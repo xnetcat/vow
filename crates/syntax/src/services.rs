@@ -668,6 +668,8 @@ impl Expander<'_> {
             return Some(None);
         }
         let given = args.args.len();
+        // What is added has no text of its own: what is asked about the name is about what is called.
+        let added = Span::new(span.file, span.end, span.end);
         let arity = |expected: usize| format!("`{path}` must be called with all its arguments: expected exactly {expected}, found {given}");
         if let Some((name, service, i)) = self.operation(path) {
             let how = self.source(&name, &service, path, span)?;
@@ -679,7 +681,7 @@ impl Expander<'_> {
             return Some(Some(match how {
                 How::Variables(n) => {
                     if op.params.is_empty() {
-                        args.args.push(named(absolute(UNIT_UNIT), span));
+                        args.args.push(named(absolute(UNIT_UNIT), added));
                     }
                     named(variable(&name, &op.name, n), span)
                 }
@@ -712,7 +714,7 @@ impl Expander<'_> {
             // Its error is where the proc is declared.
             let service = self.env.globals.services.get(name).cloned()?;
             match self.source(name, &service, path, span) {
-                Some(how) => args.args.extend(service.ops.iter().map(|op| self.function(name, op, &how, span))),
+                Some(how) => args.args.extend(service.ops.iter().map(|op| self.function(name, op, &how, added))),
                 None => ok = false,
             }
         }

@@ -26,10 +26,10 @@ The first version that is meant to be published.
   full, `vow fmt --light` writes it short, and messages show `i < n` instead of `Eq(Bool, i < n, true)`.
 - In the arms of `match x`, `auto` knows what `x` is, so facts about `x` are facts about its fields. It knows the length of a
   string literal, and finds laws about a function of a call by their names, such as `Str.len_push` and `vec.len_push`.
-
 - What a proc asks of the world in its signature: `proc save(..) -> io.Done needs fs.Files`, given by `main` for real or by a test with
   `provide`. The library has services for files, clocks, random numbers, the environment, the log and HTTP, and a fake of each
   (`std/fake.vow`). They are parameters after parsing: no checker has a rule about them, and they cost nothing at run time.
+  An operation may have a condition, `read(at: i64) -> i64 where 0 <= at`.
 - `let s = fs.read(path)?;` passes a failure on, after freeing everything owned that is alive. The compiler writes that `match` out before
   the checkers see it, and `vow expand` shows it.
 - A lambda may borrow linear variables when it is an argument of a call or the value of a `let`.
@@ -45,7 +45,7 @@ The first version that is meant to be published.
   SHA-256. Checked declarations are cached.
 - `vow lsp`, a language server, with an extension for VS Code and setups for other editors, and
   `vow query`, which gives the same facts to agents: types, goals, what is in scope.
-- `vow guide`: the guide for agents out of the compiler, whole or in parts, and for twenty codes of errors a program that has it
+- `vow guide`: the guide for agents out of the compiler, whole or in parts, and for the usual codes of errors a program that has it
   with its repair; diagnostics end with the command. `vow help CMD` has the options of one command and an example. `vow new`
   writes an `AGENTS.md`. A skill in `skills/vow`.
 - The site at https://xnetcat.github.io/vow/, whose pages a Vow program makes from the documents (`site/build.vow`).

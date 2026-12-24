@@ -26,7 +26,7 @@ proc sum(lo: i64, hi: i64) -> i64 {
       if i < hi { continue(i + 1, s + i) } else { break(s) }
     }
   } else {
-    let mid = lo + i64.div(hi - lo, 2, auto);
+    let mid = lo + i64.div(hi - lo, 2);
     par let a = sum(lo, mid), b = sum(mid, hi);
     a + b
   }
@@ -34,7 +34,7 @@ proc sum(lo: i64, hi: i64) -> i64 {
 
 // prints: 499999500000
 proc main() {
-  io.print_i64(sum(0, 1000000));
+  print_line(sum(0, 1000000));
 }
 ```
 
@@ -207,7 +207,7 @@ proc free(s: Str) { Str.drop(s) }
 proc produce(s: chan.Sender(Str), from: i64, to: i64) {
   loop (i: i64 = from) -> Unit {
     if i < to {
-      match chan.send(s, Str.from_i64(i)) { sent => continue(i + 1), refused(v) => { Str.drop(v); break(Unit.unit) } }
+      match chan.send(s, $"{i}") { sent => continue(i + 1), refused(v) => { Str.drop(v); break(Unit.unit) } }
     } else { break(Unit.unit) }
   };
   chan.close(s)
@@ -215,7 +215,7 @@ proc produce(s: chan.Sender(Str), from: i64, to: i64) {
 
 // prints: 340
 proc main() -> i64 {
-  match chan.new(Str, 8, auto) {
+  match chan.new(Str, 8) {
     ends(s, r) => {
       spawn produce(chan.clone_sender(s), 0, 50);
       spawn produce(s, 50, 150);
@@ -226,7 +226,7 @@ proc main() -> i64 {
         }
       };
       chan.finish(r, free);
-      io.print_i64(n);
+      print_line(n);
       0
     }
   }
@@ -302,7 +302,7 @@ proc main() -> i64 {
   match par.tabulate(i64, n, 1000, fn(i: i64, ghost l: 0 <= i, ghost h: i < n) => i * i, auto) {
     sized(squares, len) => {
       let sum = par.fold_vec(squares, 1000, 0, fn(i, ref x) => x, fn(a, b) => a + b);
-      io.print_i64(sum);
+      print_line(sum);
       vec.drop(squares);
       0
     }
@@ -364,7 +364,7 @@ proc main() {
   spawn write(shared.clone(c), "three", done);
   match chan.recv(all) { closed => Unit.unit, got(u) => u }      // when both are done
   chan.drop(all);
-  io.print_i64(shared.read(c, 100, proc(ref l, k) => vec.len(l.lines) * k + l.bytes));
+  print_line(shared.read(c, 100, proc(ref l, k) => vec.len(l.lines) * k + l.bytes));
   shared.drop(c, Log.free);
 }
 // prints: 208

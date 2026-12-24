@@ -8,6 +8,7 @@ Ten programs, each of at most 25 lines. Change them, and look at what the compil
 
 `let` gives a value a name. A value does not change, but a name can be given again. Whole numbers have 64 bits, and a sum
 that is too large wraps around to the smallest number. Other numbers are written `1.5` and have operators of their own: `+.`, `*.`, `<.`.
+A text that begins with `$"` has values in it.
 
 ## 2. Functions
 
@@ -36,7 +37,7 @@ So memory is freed at a known place, once, without a garbage collector.
 
 ## 5. A proof that fails, and its repair
 
-`Str.byte(s, i)` reads one byte of a text. It asks for a proof that there is one at `i`. Most of the time you do not see this, because the
+`s[i]` reads one byte of a text. It asks for a proof that there is one at `i`. Most of the time you do not see this, because the
 compiler finds the proof. Here it cannot, and it is right: the text might be empty.
 
 [05-proof-wrong.vow](tour/05-proof-wrong.vow)
@@ -45,15 +46,15 @@ The message has the *goal*, what had to be proved, and an example where it is fa
 
 [05-proof.vow](tour/05-proof.vow)
 
-`ghost some: Eq(Bool, 0 < Str.len(s), true)` reads: a proof, called `some`, that `0 < Str.len(s)` is true. What is `ghost` is there for the
-compiler only; the finished program does not contain it.
+What is after `where` has to be true wherever `first` is called, and the compiler proves it there. The finished program
+does not test it.
 
 ## 6. Loops
 
 [06-loops.vow](tour/06-loops.vow)
 
 A loop has variables. `continue(..)` goes round again with new values for them, and `break(..)` ends the loop with a result. The compiler
-does not guess what stays true from round to round, so you say it: here that `i` is never below zero.
+does not guess what stays true from round to round, so you say it after `where`: here that `i` is never below zero.
 
 ## 7. Errors
 
@@ -66,7 +67,8 @@ function when there is none.
 
 [08-files.vow](tour/08-files.vow)
 
-Reading and writing work the same way: each result is either what was asked for or a code that `io.message` turns into words.
+Reading and writing work the same way: each result is either what was asked for or a code that `io.message` turns into words. A `?`
+behind a call is short for such an `else` that gives the error on.
 
 ## 9. Threads
 
@@ -85,6 +87,6 @@ python3 -m http.server --directory cups
 ```
 
 A page has a state, here a number of cups. `view` says what a state looks like, `update` what comes after a click, and the library changes
-in the page what is different. The last three lines are the same in every page.
+in the page what is different. The three functions at the end are the same in every page.
 
 Next: [How to prove things](proofs.md), and the [reference](../../docs/LANGUAGE.md).

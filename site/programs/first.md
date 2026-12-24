@@ -8,8 +8,8 @@ You need the command `vow` ([Install](install.md)) and an editor. Put this into 
 vow run hello.vow
 ```
 
-`vow run` checks the program, translates it to machine code, and starts it. `main` is where a program begins, and the number at its
-end is the exit status: 0 says that all went well. A `proc` is a function that does things, such as printing.
+`vow run` checks the program, translates it to machine code, and starts it. `main` is where a program begins. A `proc` is a
+function that does things, such as printing.
 
 ## A mistake that is found before the program runs
 
@@ -17,7 +17,7 @@ Now three numbers in a row:
 
 [numbers.vow](first/numbers.vow)
 
-`Array.new(i64, 3, 7)` makes them: whole numbers (`i64`), three of them, each 7. `Array.get` reads one. `Array.drop` gives the memory
+`Array.new(3, 7)` makes them: three numbers, each 7. `a[2]` reads one. `Array.drop` gives the memory
 back. That is written out in Vow, and forgetting it is an error; there is no garbage collector that would do it later.
 
 Change the 2 to a 3. There is no such place:

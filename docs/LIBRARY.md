@@ -35,22 +35,19 @@ fn older(ref p: Person, years: i64) -> i64 { p.age + years }
 
 // prints: Ada
 proc main() -> i64 {
-  let v = vec.push(Person, vec.new(), Person.person("Ada\n", 36));
-  let n = if 0 < vec.len(v) with h {
-    io.print_str(vec.at(Person, v, 0, auto, h).name);
-    older(vec.at(Person, v, 0, auto, h), 4)
+  let v = vec.push(vec.new(Person), Person.person("Ada", 36));
+  let n = if 0 < vec.len(v) {
+    print_line(v[0].name);
+    older(v[0], 4)
   } else { 0 };
   loop (v: vec.Vec(Person) = v) -> Unit {
-    if 0 < vec.len(v) with h {
-      match vec.pop(Person, v, h) {
-        taken(rest, p) => match p { person(name, age) => {
-          Str.drop(name);
-          continue(rest)
-        } }
-      }
+    if 0 < vec.len(v) {
+      let taken(rest, p) = vec.pop(v);
+      let person(name, age) = p;
+      Str.drop(name);
+      continue(rest)
     } else {
-      ghost let nonneg = vec.len_nonneg(v);
-      break(vec.free(Person, v, auto))
+      break(vec.free(v))
     }
   };
   n - 40
@@ -139,11 +136,7 @@ proc main() -> i64 {
   let m = map.update(m, or, 0, fn(n) => n + 1);
   let m = map.update(m, to, 0, fn(n) => n + 1);
   let m = map.update(m, be, 0, fn(n) => n + 1);
-  map.each(m, proc(ref word, n) => {
-    let s = std.push_newline(std.push_i64(Str.push(Str.clone(word), 32, auto, auto), n));
-    io.print_str(s);
-    Str.drop(s)
-  });
+  map.each(m, proc(ref word, n) => print_line($"{word} {n}"));
   let r = match map.find(m, or) {
     absent => 0,
     at(i, lo, khi, vhi, same) => vec.at(i64, m.values, i, lo, vhi),
@@ -243,14 +236,10 @@ fn ranking(ref a: Player, ref b: Player) -> Bool { sort.both(score_order, name_o
 // prints: Al 7
 // prints: Bo 7
 proc main() {
-  let v = vec.push(Player, vec.new(), Player.player("Bo", 7));
+  let v = vec.push(vec.new(Player), Player.player("Bo", 7));
   let v = vec.push(v, Player.player("Cy", 9));
   let v = sort.vec(vec.push(v, Player.player("Al", 7)), ranking);
-  vec.each(v, proc(i, ref p) => {
-    let s = std.push_newline(std.push_i64(Str.push(Str.clone(p.name), 32, auto, auto), p.score));
-    io.print_str(s);
-    Str.drop(s)
-  });
+  vec.each(v, proc(i, ref p) => print_line($"{p.name} {p.score}"));
   vec.free_all(v, fn(p) => match p { player(name, score) => Str.drop(name) });
 }
 ```
@@ -301,16 +290,16 @@ fn le(a: i64, b: i64) -> Bool { a <= b }
 proc main() {
   // Both ends of a sequence.
   let d = deque.push_front(deque.push_back(i64, deque.new(), 1), 9);
-  if 0 < deque.len(d) { io.print_i64(deque.get(d, 0)) } else { Unit.unit };
+  if 0 < deque.len(d) { print_line(deque.get(d, 0)) } else { Unit.unit };
   deque.free(d, fn(x) => Unit.unit);
 
   // The smallest first.
   let h = heap.push(i64, le, heap.push(i64, le, heap.new(le), 7), 3);
-  if 0 < vec.len(h.items) { io.print_i64(h.items[0]) } else { Unit.unit };
+  if 0 < vec.len(h.items) { print_line(h.items[0]) } else { Unit.unit };
   heap.free(i64, le, h, fn(x) => Unit.unit);
 
   let s = intset.add(intset.add(intset.add(intset.new(), 5), 6), 5);
-  io.print_i64(intset.len(s));
+  print_line(intset.len(s));
   intset.free(s);
 
   // From which amount on which price: the last step that is not above 70.
@@ -318,7 +307,7 @@ proc main() {
   let m = ordmap.set(i64, i64, le, ordmap.set(i64, i64, le, m, 50, 1500), 100, 1200);
   let amount = 70;
   let price = ordmap.read(i64, i64, i64, le, m, ordmap.floor(i64, i64, le, m, amount), fn(from, price) => price);
-  match price { none => Unit.unit, some(p) => io.print_i64(p) };
+  match price { none => Unit.unit, some(p) => print_line(p) };
   ordmap.free(i64, i64, le, m, fn(k) => Unit.unit, fn(v) => Unit.unit);
 }
 ```
@@ -346,7 +335,7 @@ nothing but what the encoder writes, and capital hexadecimal digits: no line end
 import "std/encoding.vow";
 
 proc show(d: encoding.Decoded) {
-  match d { ok(s) => std.print_line(s), bad(at) => std.print_line($"wrong at {at}") }
+  match d { ok(s) => std.print_line(s), bad(at) => print_line($"wrong at {at}") }
 }
 
 // prints: SGVsbG8h
@@ -356,12 +345,12 @@ proc show(d: encoding.Decoded) {
 // prints: 4
 proc main() {
   let b = encoding.base64("Hello!");
-  std.print_line(Str.clone(b));
+  print_line(Str.clone(b));
   show(encoding.unbase64(b));
   Str.drop(b);
   show(encoding.unbase64("SGVsb*8h"));
-  std.print_line(encoding.percent("café & bar"));
-  io.print_i64(encoding.count("café"));
+  print_line(encoding.percent("café & bar"));
+  print_line(encoding.count("café"));
 }
 ```
 
@@ -384,8 +373,8 @@ import "std/url.vow";
 
 proc show(d: url.Parsed) {
   match d {
-    ok(u) => { std.print_line(url.text(u)); url.free(u) },
-    bad(at) => std.print_line($"wrong at {at}"),
+    ok(u) => { print_line(url.text(u)); url.free(u) },
+    bad(at) => print_line($"wrong at {at}"),
   }
 }
 
@@ -435,9 +424,9 @@ proc main() {
     bad(_, why) => Str.drop(why),
     ok(r) => {
       let s = "2026-12-24 and 2027-01-06";
-      std.print_line(regex.replace(r, s, "${day}.${month}.${year}"));
+      print_line(regex.replace(r, s, "${day}.${month}.${year}"));
       let all = regex.find_all(r, s);
-      io.print_i64(vec.len(all));
+      print_line(vec.len(all));
       vec.drop(all);
       Str.drop(s);
       regex.free(r)
@@ -446,7 +435,7 @@ proc main() {
   match regex.compile("a(b") {
     ok(r) => regex.free(r),
     bad(at, why) => {
-      std.print_line($"wrong at {at}: {why}");
+      print_line($"wrong at {at}: {why}");
       Str.drop(why)
     },
   };
@@ -480,7 +469,7 @@ proc main() {
       loop (i: i64 = 1) -> Unit where 0 <= i {
         if i < vec.len(rows) {
           let hours = csv.field(rows[i], 1);
-          std.print_line(Str.concat(Str.push(csv.field(rows[i], 0), ' '), hours));
+          print_line(Str.concat(Str.push(csv.field(rows[i], 0), ' '), hours));
           Str.drop(hours);
           continue(i + 1)
         } else { break(Unit.unit) }
@@ -520,28 +509,28 @@ import "std/toml.vow";
 // prints: 
 // prints: [server]
 // prints: port = 80
-proc main() -> i64 {
+proc main() {
   let s = "ports = [8081, 8082]\n[server]\nhost = '0.0.0.0'\n";
   match toml.parse(s) {
-    error(e) => std.print_line(toml.message(s, e)),
+    error(e) => print_line(toml.message(s, e)),
     ok(v) => {
-      let ports = toml.items(i64, v, "ports", fn(ref p: toml.Value) => toml.as_int(p, 0));
-      let host = toml.member(Str, v, "server", fn(ref x: toml.Value) => toml.str(x, "host", "localhost"));
-      let line = Str.concat(match host { some(host) => host, none => "localhost" }, " has ");
-      std.print_line(Str.concat(std.push_i64(line, vec.len(i64, ports)), " ports"));
-      vec.drop(i64, ports);
+      let ports = toml.items(v, "ports", fn(ref p) => toml.as_int(p, 0));
+      let host = toml.member(v, "server", fn(ref x) => toml.str(x, "host", "localhost"));
+      let host = match host { some(host) => host, none => "localhost" };
+      print_line($"{host} has {vec.len(ports)} ports");
+      Str.drop(host);
+      vec.drop(ports);
       toml.free(v)
     },
   };
   Str.drop(s);
   let bad = "a = 1\nport = \n";
-  match toml.parse(bad) { ok(v) => toml.free(v), error(e) => std.print_line(toml.message(bad, e)) };
+  match toml.parse(bad) { ok(v) => toml.free(v), error(e) => print_line(toml.message(bad, e)) };
   Str.drop(bad);
   let v = toml.put(toml.table(), "server", toml.put_int(toml.table(), "port", 80));
   let written = toml.to_str(toml.put_str(v, "name", "tea"));
   io.print_str(written);
   Str.drop(written);
-  0
 }
 ```
 
@@ -597,19 +586,15 @@ proc node(out: Str, ref n: md.Node) -> md.Took {
 // prints: <pre class="vow">1 &lt; 2
 // prints: </pre>
 // prints: 1 Tea #tea
-proc main() -> i64 {
+proc main() {
   let d = md.parse("# Tea\n\nHot *and* [cold](cold.md) <b>\n\n```vow\n1 < 2\n```\n");
   let html = md.render(d, md.safe(), node);
   io.print_str(html);
   Str.drop(html);
   let v = md.headings(d);
-  vec.each(md.Heading, v, proc(i: i64, ref h: md.Heading) => {
-    let line = Str.concat(Str.push(std.push_i64("", h.level), ' '), h.text);
-    std.print_line(Str.concat(Str.concat(line, " #"), h.id))
-  });
-  vec.free_all(md.Heading, v, md.Heading.free);
+  vec.each(v, proc(i, ref h) => print_line($"{h.level} {h.text} #{h.id}"));
+  vec.free_all(v, md.Heading.free);
   md.free(d);
-  0
 }
 ```
 
@@ -651,15 +636,15 @@ proc main() -> i64 {
   let patch = diff.unified(a, b, "a/tea", "b/tea", 3);
   io.print_str(patch);
   let v = diff.words(a, b);
-  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Unit {
-    if i < vec.len(diff.Edit, v) {
-      let e = vec.at(diff.Edit, v, i);
+  loop (i: i64 = 0) -> Unit where 0 <= i {
+    if i < vec.len(v) {
+      let e = v[i];
       let old = Str.concat(text.slice(a, e.at, e.at + e.old), " -> ");
-      std.print_line(text.append_range(old, b, e.to, e.to + e.new));
+      print_line(text.append_range(old, b, e.to, e.to + e.new));
       continue(i + 1)
     } else { break(Unit.unit) }
   };
-  vec.drop(diff.Edit, v);
+  vec.drop(v);
   let same = match diff.apply(a, patch) {
     ok(t) => { let same = Str.eq(t, b); Str.drop(t); same },
     error(_, why) => { Str.drop(why); false },
@@ -729,7 +714,7 @@ Whole numbers of any size. A `bigint.Int` is owned; the functions lend their arg
 import "std/bigint.vow";
 
 proc show(a: bigint.Int) {
-  std.print_line(bigint.text(a));
+  print_line(bigint.text(a));
   bigint.free(a)
 }
 
@@ -786,11 +771,11 @@ proc main() {
   let price = decimal.of(1999, 2);
   let three = decimal.of(3, 0);
   let sum = decimal.mul(price, three);
-  std.print_line(decimal.text(sum));
+  print_line(decimal.text(sum));
   let rate = decimal.of(19, 2);
   let exact = decimal.mul(sum, rate);
   let tax = decimal.round(exact, 2, decimal.Rounding.half_up);
-  std.print_line(decimal.text(tax));
+  print_line(decimal.text(tax));
   decimal.free(price);
   decimal.free(three);
   decimal.free(sum);
@@ -829,9 +814,9 @@ proc main() -> i64 {
   let shown = calendar.shown(m);
   let today = calendar.Date.date(shown.year, shown.month, shown.day);
   let later = calendar.add_months(today, 1);
-  std.print_line(calendar.date_text(later));
-  io.print_i64(calendar.day(later) - calendar.day(today) - 1);
-  std.print_line(calendar.http(m));
+  print_line(calendar.date_text(later));
+  print_line(calendar.day(later) - calendar.day(today) - 1);
+  print_line(calendar.http(m));
   0
 }
 ```
@@ -868,7 +853,7 @@ proc main() {
   match args.parse(p, text.List.cons("a.png", text.List.nil)) {
     ok(r) => {
       let name = args.or(r, input, "");
-      std.print_line(Str.concat(Str.push($"{args.int(r, width, 0)}", ' '), name));
+      print_line(Str.concat(Str.push($"{args.int(r, width, 0)}", ' '), name));
       Str.drop(name);
       args.free_result(r)
     },
@@ -908,7 +893,7 @@ import "std/log.vow";
 // prints: {"time":"1970-01-01T00:00:00.005Z","level":"warn","msg":"slow \"disk\"","ms":310}
 proc main() -> i64 {
   let e = log.event_at(log.Form.json, 5000000, log.Level.warn, "slow \"disk\"");
-  std.print_line(log.line(log.int(e, "ms", 310)));
+  print_line(log.line(log.int(e, "ms", 310)));
   let ok(h) = io.stderr() else { error(code) => code };
   let l = log.always(log.start(h, log.Form.text, log.Level.info), "task", "copy");
   log.send(l, log.int(log.info(l, "copied"), "files", 3));
@@ -937,7 +922,7 @@ import "std/path.vow";
 // prints: /srv/files/a.txt
 // prints: refused
 proc serve(ref name: Str) {
-  if path.is_local(name) { std.print_line(path.join("/srv/files", name)) } else { std.print_line("refused") }
+  if path.is_local(name) { print_line(path.join("/srv/files", name)) } else { std.print_line("refused") }
 }
 
 proc main() {
@@ -961,10 +946,10 @@ import "std/uuid.vow";
 // prints: 017f22e2-79b0-7000-8000-00000000002a
 // prints: 36
 proc main() -> i64 {
-  std.print_line(uuid.text(uuid.of_time(1645557742000000000, 42)));
+  print_line(uuid.text(uuid.of_time(1645557742000000000, 42)));
   let ok(id) = uuid.v4() else { error(code) => code };
   let s = uuid.text(id);
-  io.print_i64(Str.len(s));
+  print_line(Str.len(s));
   Str.drop(s);
   0
 }
@@ -988,7 +973,7 @@ proc main() -> i64 {
       1
     },
   };
-  io.print_i64(semver.compare(a, b));
+  print_line(semver.compare(a, b));
   semver.free(a);
   semver.free(b);
   0

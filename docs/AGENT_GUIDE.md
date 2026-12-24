@@ -46,9 +46,9 @@ proc total(ref v: vec.Vec(Item)) -> i64 {   // `proc`: may loop, recurse freely,
 }
 
 proc main() {                               // exit status 0; `proc main() -> i64 { .. }` gives another
-  let v = vec.push(Item, vec.new(), Item.item("pear", 3));   // shadowing is normal
+  let v = vec.push(vec.new(Item), Item.item("pear", 3));   // shadowing is normal
   let v = vec.push(v, Item.item("fig", 4));
-  io.print_i64(total(v));
+  print_line(total(v));
   vec.free_all(v, drop_item);               // every owned value is used up once
 }
 // prints: 7
@@ -127,9 +127,9 @@ fn show(a: Age) -> Str {
 
 proc main() {
   let point(x, y) = Point.point(1, 2);
-  io.print_i64(size(Shape.line(Point.point(0, y), Point.point(x, 0))));
-  std.print_line(show(parse_age("42")));     // a literal may be passed to `ref`
-  std.print_line(show(parse_age("old")));
+  print_line(size(Shape.line(Point.point(0, y), Point.point(x, 0))));
+  print_line(show(parse_age("42")));         // a literal may be passed to `ref`
+  print_line(show(parse_age("old")));
 }
 // prints: 3
 // prints: age 42
@@ -160,7 +160,7 @@ rec {
     match e { num(n) => n, add(a, b) => eval(a) + eval(b), after(s, e) => { run(s); eval(e) } }
   }
   proc run(ref s: Stmt(Expr)) {
-    match s { print(e) => io.print_i64(eval(e)), twice(e) => { eval(e); eval(e); } }
+    match s { print(e) => print_line(eval(e)), twice(e) => { eval(e); eval(e); } }
   }
 }
 ```
@@ -186,20 +186,20 @@ type Note : Own {
 type Pair(A: Own, B: Own) : Own { pair(a: A, b: B) } derive (free, show)
 
 proc main() {
-  let n = Note.note("a \"b\"", vec.push(Tag, vec.new(), Tag.other(3)), map.new(Str), 5, auto);
-  std.print_line(Note.show(n));
+  let n = Note.note("a \"b\"", vec.push(vec.new(Tag), Tag.other(3)), map.new(Str), 5);
+  print_line(n);
   let s = json.write(n, Note.to_json);
   match json.read(s, Note.from_json) {             // checks the proofs too: `0 <= stars` is tested
-    ok(m) => { io.print_i64(if Note.eq(m, n) { 1 } else { 0 }); Note.free(m) },
-    error(why) => std.print_line(why),                   // such as `.tags[0]: ..`
+    ok(m) => { print_line(Note.eq(m, n)); Note.free(m) },
+    error(why) => std.print_line(why),                   // such as `.tags[0]: ..`; prints and frees
   };
   Str.drop(s);
   let p = Pair.pair(n, "x");                  // one function for each type parameter, after the values
-  std.print_line(Pair.show(p, Note.show, std.show_str));
+  print_line(Pair.show(p, Note.show, std.show_str));
   Pair.free(p, Note.free, Str.drop);
 }
 // prints: note("a \"b\"", [other(3)], {}, 5)
-// prints: 1
+// prints: true
 // prints: pair(note("a \"b\"", [other(3)], {}, 5), "x")
 ```
 
@@ -217,7 +217,7 @@ type's `derive`, or write the function under that name. `vow expand FILE` prints
 |---|---|
 | use up | pass to a parameter without `ref`, return it, store it in a constructor, `match` it, make it a loop variable's initial value or a `continue`/`break` argument |
 | free | `Str.drop(s)`, `Array.drop(a)`, `Bytes.drop(b)`, `vec.free_all(v, drop)`, `map.free(m, drop)`; a data value: `match` it and free the parts |
-| only look | pass to a `ref` parameter: `Str.len(s)`, `io.print_str(s)`, `a[i]`, `$"{s}"`, your own `ref` params |
+| only look | pass to a `ref` parameter: `Str.len(s)`, `print_line(s)`, `a[i]`, `$"{s}"`, your own `ref` params |
 | copy | `Str.clone(s)` |
 | update | the function takes it and gives it back: `let v = vec.push(v, x);` |
 
@@ -234,10 +234,9 @@ type's `derive`, or write the function under that name. `vow expand FILE` prints
 
 ```vow-error
 // expect: E2503
-proc main() -> i64 {
-  let s = Str.from_i64(42);
-  io.print_str(s);
-  0
+proc main() {
+  let s = $"{6 * 7}";
+  print_line(s);
 }
 ```
 
@@ -302,7 +301,7 @@ fn clamp(n: i64, x: i64) -> Clamped(n) where 0 < n {
 proc main() {
   let a = Array.new(4, 9);
   let k = clamp(4, 100);
-  io.print_i64(a[k.i]);                      // proved by the field, no test
+  print_line(a[k.i]);                        // proved by the field, no test
   Array.drop(a);
 }
 // prints: 9
@@ -378,7 +377,7 @@ proc search(n: i64, ref a: Array(i64, n), key: i64) -> Found(n) where 0 <= n {
 
 proc main() {
   let a = Array.set(Array.new(4, 3), 3, 8);
-  io.print_i64(match search(a, 8) { at(i) => i, missing => -1 });
+  print_line(match search(a, 8) { at(i) => i, missing => -1 });
   Array.drop(a);
 }
 // prints: 3
@@ -389,7 +388,7 @@ proc main() {
 A literal `"..."` (`\n \t \r \0 \\ \" \xHH \u{e9}`) is a new owned `Str`; where the parameter is `ref` it costs nothing.
 A new one from values: `$"{a}, {n}"`, one buffer however many parts. In a loop build by consuming: `let s = Str.concat(s, t)`,
 `std.push_i64(s, n)`, `Str.push(s, byte)`, `text.push_byte(s, b)`; there is no `+` for strings. `print_line(x)` prints any value that a
-text can have and only looks at it; `std.print_line(s)` prints and **frees** `s`; `io.print_str(ref s)` adds no line feed, `io.print_i64(n)` does.
+text can have and only looks at it, `print(x)` the same without a line feed; `std.print_line(s)` prints and **frees** `s`.
 
 ```vow
 import "std/text.vow";
@@ -400,10 +399,10 @@ proc main() -> i64 {
   let tail = text.slice(line, eq + 1, Str.len(line));    // indexes are clamped
   let rest = text.trim(tail);
   Str.drop(tail);
-  std.print_line($"value: {rest}");
+  print_line($"value: {rest}");
   let parts = text.split(rest, ", ");                    // a text.List
   let v = text.to_vec(parts);
-  io.print_i64(vec.len(v));
+  print_line(vec.len(v));
   let joined = loop (i: i64 = 0, out: Str = "") -> Str where 0 <= i {
     if i < vec.len(v) {
       let out = Str.concat(out, v[i]);
@@ -411,7 +410,7 @@ proc main() -> i64 {
     } else { break(out) }
   };
   std.print_line(joined);
-  vec.free_all(v, fn(s) => Str.drop(s));
+  vec.free_all(v, Str.drop);
   Str.drop(rest);
   Str.drop(line);
   0
@@ -447,13 +446,13 @@ proc main() {
   let k = "apple";
   let m = map.set(m, k, 5);
   let m = map.update(m, k, 0, fn(n) => n + 1);   // start value 0 when absent
-  io.print_i64(map.get(m, k, -1));                    // -1 when absent
+  print_line(map.get(m, k, -1));                      // -1 when absent
   Str.drop(k);
   map.free(m, gone);
-  let v = vec.push(vec.push(i64, vec.new(), 3), 9);
+  let v = vec.push(vec.push(vec.new(i64), 3), 9);
   let v = sort.vec(v, bigger);                        // le(x, y): x may come first
   let v = if 0 < vec.len(v) { vec.set(v, 0, 100) } else { v };
-  vec.each(v, proc(i, ref x) => io.print_i64(x));
+  vec.each(v, proc(i, ref x) => print_line(x));
   vec.drop(v);                                        // `drop`: elements need no freeing
 }
 // prints: 6
@@ -482,17 +481,15 @@ fn nothing(e: Unit) -> Unit { e }
 // fun.new(Env, A, R, env, call, free): linear things go into `env`, copyable ones may be captured.
 proc times(k: i64) -> fun.Proc(i64, i64) { fun.new(Unit.unit, proc(ref e: Unit, a: i64) => a * k, nothing) }
 proc prefix(s: Str) -> fun.Proc(Str, Str) {
-  fun.new(s, proc(ref s: Str, a: Str) => { let r = Str.concat(Str.clone(s), a); Str.drop(a); r }, Str.drop)
+  fun.new(s, proc(ref s: Str, a: Str) => { let r = $"{s}{a}"; Str.drop(a); r }, Str.drop)
 }
 
 proc main() {
-  let v = vec.push(vec.push(fun.Proc(i64, i64), vec.new(), times(2)), times(10));
-  vec.each(v, proc(i, ref f) => io.print_i64(fun.call(f, 7)));
+  let v = vec.push(vec.push(vec.new(fun.Proc(i64, i64)), times(2)), times(10));
+  vec.each(v, proc(i, ref f) => print_line(fun.call(f, 7)));
   vec.drain(v, proc(f) => fun.drop(f));   // a proc frees them
   let p = prefix("hello ");
-  let s = fun.call(p, "you\n");
-  io.print_str(s);
-  Str.drop(s);
+  print_line(fun.call(p, "you"));
   fun.drop(p);
 }
 // prints: 14
@@ -505,7 +502,7 @@ type may contain itself through these and through `chan.Sender`: `type State : O
 
 ## Input and output: a command line tool
 
-`io.print_i64`, `io.print_str` and `std.print_line` are built in; every other `io.*` needs
+Printing is built in; every `io.*` that is not printing needs
 `import "std/io.vow";` (`std/fs.vow` brings it). Everything outside is a `proc`; every failure is a value: `io.Text` (`ok(s)`/`error(code)`),
 `io.Done` (`ok`/`error(code)`), `io.Open` (`ok(h)`/`error(code)`). A handle is linear: close it
 with `io.close` (E2503 if forgotten). `io.message(code)` gives the text of an error.
@@ -544,7 +541,7 @@ proc main() -> i64 {
     Str.drop(path);
     Str.drop(word);
     match r {
-      ok(n) => { io.print_i64(n); 0 }
+      ok(n) => { print_line(n); 0 }
       error(code) => { io.eprint_line(io.message(code)); 1 }
     }
   }
@@ -570,7 +567,7 @@ proc answer(w: http.Waiting, q: http.Request, hits: i64) -> Step {
   let path = http.path(q.target);                            // and `q.method`, `q.headers`, `q.body`
   let n = if Str.eq(path, "/hit") { hits + 1 } else { hits };
   let r = match path {
-    "/hit" => http.text(200, std.push_newline(Str.from_i64(n))),
+    "/hit" => http.text(200, $"{n}\n"),
     "/hello" => match http.query(q.target, "name") {
       some(name) => http.text(200, http.put("hello ", name)),   // `Str.concat` that frees `name`
       none => http.text(400, "no name\n"),
@@ -664,7 +661,7 @@ export proc page.stop(p: ui.Page(Model, Msg)) { ui.stop(p, free) }
 proc main() {                     // `vow run` shows the first view
   let s = Model.model(2);
   let e = view(s);
-  std.print_line(html.render(e));
+  print_line(html.render(e));
   html.free(e);
   free(s);
 }
@@ -707,7 +704,7 @@ proc main() {
   // `closed`: every sender is closed.
   let n = loop (n: i64 = 0) -> i64 { match chan.recv(all) { got(x) => continue(n + x), closed => break(n) } };
   chan.drop(all);
-  io.print_i64(shared.read(sum, n, proc(ref s, n) => s * 10 + n));
+  print_line(shared.read(sum, n, proc(ref s, n) => s * 10 + n));
   shared.drop(sum, proc(s) => Unit.unit);
 }
 // prints: 257

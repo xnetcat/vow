@@ -5,10 +5,9 @@ proc sum(lo: i64, hi: i64) -> i64 {
   }
 }
 
-proc main() -> i64 {
+proc main() {
   // Both calls run at the same time, and the next line waits for both.
   par let a = sum(0, 5000000), b = sum(5000000, 10000000);
-  io.print_i64(a + b);
-  0
+  print_line(a + b);
 }
 // prints: 49999995000000

@@ -80,7 +80,7 @@ proc roughness(n: i64, ref a: I16s(n)) -> i64 {
 proc main() {
   let a = I16s.new(5, -32768);
   let a = I16s.set(a, 2, 32767);
-  io.print_i64(roughness(a));
+  print_line(roughness(a));
   I16s.drop(a);
 }
 // prints: 65535
@@ -118,8 +118,8 @@ proc triple(n: i64, a: I32s(n)) -> I32s(n) {
 
 proc main() {
   let a = triple(I32s.set(I32s.new(2, 14), 1, 2000000000));
-  io.print_i64(a[0]);
-  io.print_i64(a[1]);
+  print_line(a[0]);
+  print_line(a[1]);
   I32s.drop(a);
 }
 // prints: 42
@@ -137,8 +137,8 @@ floats ([`FLOATS.md`](FLOATS.md)).
 ```vow
 proc main() {
   let a = F32s.set(F32s.new(2, 0.5), 1, 0.1);
-  io.print_i64(f64.to_i64(a[0] *. 1.0e12));
-  io.print_i64(f64.to_i64(a[1] *. 1.0e12));
+  print_line(f64.to_i64(a[0] *. 1.0e12));
+  print_line(f64.to_i64(a[1] *. 1.0e12));
   F32s.drop(a);
 }
 // prints: 500000000000
@@ -177,7 +177,7 @@ proc axpy(n: i64, a: f64, ref x: F32s(n), y: F32s(n)) -> F32s(n) {
 proc main() {
   let x = F32s.new(100, 0.1);
   let y = axpy(3.0, x, F32s.new(100, 0.2));
-  io.print_i64(f64.to_i64(y[99] *. 1.0e9));
+  print_line(f64.to_i64(y[99] *. 1.0e9));
   F32s.drop(x);
   F32s.drop(y);
 }

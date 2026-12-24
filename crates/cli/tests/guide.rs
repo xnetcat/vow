@@ -122,7 +122,7 @@ fn every_sample_in_the_library_text_checks() {
 fn every_error_that_is_explained_is_shown_and_repaired() {
     let text = doc("ERRORS.md");
     let (good, bad) = check_samples("errors-doc", &text);
-    assert!(good >= 20 && bad == 20, "{good} samples, {bad} failing samples");
+    assert!(good >= 21 && bad == 21, "{good} samples, {bad} failing samples");
     for part in text.split("\n## ").skip(1) {
         let code = part.split(':').next().unwrap();
         let of = |tag: &str| blocks(part).into_iter().filter(|(info, _, _)| info == tag).map(|(_, body, _)| body).collect::<Vec<_>>();
@@ -538,7 +538,7 @@ fn the_guide_is_in_the_binary() {
     let start = guide.find("\n## ").expect("a heading") + 1;
     assert_eq!(all.trim_end(), guide[start..].trim_end());
     let codes = explained();
-    assert_eq!(codes.len(), 20);
+    assert_eq!(codes.len(), 21);
     for (code, part) in codes {
         assert_eq!(out(&[&code.to_lowercase()]).trim_end(), part);
         assert!(list.contains(code), "{list}");

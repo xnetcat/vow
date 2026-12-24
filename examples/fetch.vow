@@ -26,9 +26,7 @@ proc fetch.trusting(ref url: Str, ref path: Str, l: http.Limits) -> http.Reply {
   let connected = http.connect_secure(host, port, roots, l);
   Str.drop(host);
   x509.drop(roots);
-  match http.ask(
-    connected?, "GET", target, http.add(http.Headers.nil, "connection", "close"), ""
-  ) {
+  match http.ask(connected?, "GET", target, http.add(http.Headers.nil, "connection", "close"), "") {
     error(code) => http.Reply.error(code),
     ok(c, r) => {
       http.close_client(c);

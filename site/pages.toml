@@ -379,6 +379,11 @@ heading = "A program"
 when = "a whole program, and the rules that differ from other languages"
 
 [[topic]]
+name = "short"
+heading = "What need not be written"
+when = "you want the usual, short way to write something, or a message shows a call in full"
+
+[[topic]]
 name = "types"
 heading = "Types and operators"
 when = "numbers, strings, comparisons, and what is linear"

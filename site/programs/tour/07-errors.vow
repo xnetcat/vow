@@ -8,19 +8,18 @@ fn read_age(ref s: Str) -> Age {
   if n <= 150 { Age.ok(n) } else { Age.too_large }
 }
 
-proc show(ref s: Str) -> Unit {
+proc show(ref s: Str) {
   match read_age(s) {
-    ok(n) => io.print_i64(n),
-    not_a_number => std.print_line("that is not a number"),
-    too_large => std.print_line("nobody is that old"),
+    ok(n) => print_line(n),
+    not_a_number => print_line("that is not a number"),
+    too_large => print_line("nobody is that old"),
   }
 }
 
-proc main() -> i64 {
+proc main() {
   show("36");
   show("old");
   show("1000");
-  0
 }
 // prints: 36
 // prints: that is not a number

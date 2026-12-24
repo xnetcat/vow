@@ -218,9 +218,9 @@ fn length(s: Shape) -> i64 {
 // prints: 2
 // prints: 6
 proc main() {
-  io.print_i64(size(Shape.line(0, 7)));
-  io.print_i64(word("two"));
-  io.print_i64(length(Shape.circle(3)));
+  print_line(size(Shape.line(0, 7)));
+  print_line(word("two"));
+  print_line(length(Shape.circle(3)));
 }
 ```
 
@@ -278,7 +278,7 @@ fn last(n: i64, ref a: Array(i64, n), s: Slice(n)) -> i64 {
 // prints: 7
 proc main() {
   let a = Array.set(Array.new(4, 0), 2, 7);
-  io.print_i64(last(a, Slice.slice(1, 2)));
+  print_line(last(a, Slice.slice(1, 2)));
   Array.drop(a);
 }
 ```
@@ -302,8 +302,8 @@ fn book(ghost n: i64, seats: Array(i64, n), at: i64) -> Array(i64, n) where 0 <=
 
 // The same, in full.
 fn book_in_full(
-  ghost n: i64, seats: Array(i64, n), at: i64, ghost lo: Eq(Bool, 0 <= at, true), ghost hi: Eq(Bool, at < n, true)
-) -> Array(i64, n) {
+  ghost n: i64, seats: Array(i64, n), at: i64
+) -> Array(i64, n) where lo: 0 <= at, hi: at < n {
   Array.set(i64, n, seats, at, 1, lo, hi)
 }
 
@@ -606,7 +606,7 @@ fn drop_str(s: Str) -> Unit { Str.drop(s) }
 // prints: three
 // prints: 1
 proc main() {
-  let v = vec.push(vec.push(Str, vec.new(), "one\n"), "three\n");
+  let v = vec.push(vec.push(vec.new(Str), "one\n"), "three\n");
   let limit = 4;
   let long = count_if(Str, v, fn(ref s) => limit < Str.len(s), 0, 0, auto);
   each(v, proc(i, ref s) => { io.print_i64(i); io.print_str(s) });
@@ -642,7 +642,7 @@ proc twice(f: proc(n: i64) -> i64) -> i64 { let a = f(1); a + f(2) }
 
 proc main() -> i64 {
   let s = Str.clone("abc");
-  let n = twice(proc(n: i64) => n * Str.len(s));  // `s` is lent until `twice` returns
+  let n = twice(proc(n) => n * Str.len(s));  // `s` is lent until `twice` returns
   Str.drop(s);
   n
 }
@@ -734,7 +734,7 @@ proc finder(s: Str) -> fun.Proc(i64, i64) {
 }
 
 proc use(f: fun.Proc(i64, i64)) {
-  io.print_i64(fun.call(f, 1) + fun.call(f, 2));
+  print_line(fun.call(f, 1) + fun.call(f, 2));
   fun.drop(f)
 }
 
@@ -821,10 +821,10 @@ type Shape : Own {
 // prints: {"path":{"name":"a","points":[{"x":1,"y":2}],"closed":true}}
 // prints: .path.points[0].y: a whole number is expected
 proc main() -> i64 {
-  let a = Shape.path("a", vec.push(Point, vec.new(), Point.point(1, 2)), true);
+  let a = Shape.path("a", vec.push(vec.new(Point), Point.point(1, 2)), true);
   let b = Shape.clone(a);
-  std.print_line(Shape.show(b));
-  std.print_line(json.write(b, Shape.to_json));
+  print_line(Shape.show(b));
+  print_line(json.write(b, Shape.to_json));
   match json.read("{\"path\": {\"name\": \"\", \"points\": [{\"x\": 1, \"y\": \"2\"}]}}", Shape.from_json) {
     ok(c) => Shape.free(c),
     error(why) => std.print_line(why),

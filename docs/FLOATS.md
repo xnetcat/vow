@@ -38,7 +38,7 @@ proc main() {
   Array.drop(a);
   float.print(1.0 /. 3.0);
   float.print(0.1 +. 0.2);
-  std.print_line(float.to_fixed(2.0 /. 3.0, 4));
+  print_line(float.to_fixed(2.0 /. 3.0, 4));
 }
 // prints: 1.0625
 // prints: 0.3333333333333333
@@ -101,17 +101,12 @@ import "std/math.vow";
 // Counts the point `(x, y)` in one of the eight directions from the origin.
 proc count(t: Array(i64, 8), x: f64, y: f64) -> Array(i64, 8) {
   let i = f64.to_i64(f64.floor(math.atan2(y, x) *. (4.0 /. math.pi()))) + 4;
-  if 0 <= i with lo {
-    if i < 8 with hi {
-      let n = t[i];
-      Array.set(i64, 8, t, i, n + 1, auto, auto)
-    } else { t }
-  } else { t }
+  if 0 <= i && i < 8 { let n = t[i]; Array.set(t, i, n + 1) } else { t }
 }
 
 proc main() {
-  let t = count(count(Array.new(i64, 8, 0, refl(Bool, true)), 1.0, 0.5), 3.0, 0.1);
-  io.print_i64(Array.get(i64, 8, t, 4, refl(Bool, true), refl(Bool, true)));
+  let t = count(count(Array.new(8, 0), 1.0, 0.5), 3.0, 0.1);
+  print_line(t[4]);
   Array.drop(t);
 }
 // prints: 2
@@ -145,7 +140,7 @@ import "std/float.vow";
 proc show(text: Str) {
   match float.parse(text) {
     none => std.print_line("not a number"),
-    some(x) => std.print_line(float.push_fixed(Str.push(float.to_str(x), 32, refl(Bool, true), refl(Bool, true)), x, 2)),
+    some(x) => print_line(float.push_fixed(Str.push(float.to_str(x), 32, refl(Bool, true), refl(Bool, true)), x, 2)),
   };
   Str.drop(text)
 }

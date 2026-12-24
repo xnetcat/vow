@@ -8,29 +8,28 @@ import { box, mistakes, ring, speed } from "./sections.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const START = `// Whoever books a seat has to prove that it exists.
-fn book(n: i64, seats: Array(i64, n), at: i64,
-        ghost ok: Eq(Bool, 0 <= at && at < n, true)) -> Array(i64, n) {
-  Array.set(i64, n, seats, at, 1)
+fn book(ghost n: i64, seats: Array(i64, n), at: i64) -> Array(i64, n)
+  where 0 <= at && at < n {
+  Array.set(seats, at, 1)
 }
 
-proc main() -> i64 {
-  let seats = Array.new(i64, 40, 0);
-  let seats = book(40, seats, 12);
-  io.print_i64(Array.get(i64, 40, seats, 12));
-  Array.drop(i64, 40, seats);
-  0
+proc main() {
+  let seats = Array.new(40, 0);
+  let seats = book(seats, 12);
+  print_line(seats[12]);
+  Array.drop(seats);
 }
 `;
 const swap = (a, b) => START.replace(a, b);
 // Edits to try. `code` is what the checker answers to each (a test asks it); the words are ours.
 export const TRIES = [
-  { name: "Book seat 40", code: "E2035", text: swap("seats, 12);\n  io", "seats, 40);\n  io"), at: [9, "40"], head: "There is no seat 40.",
+  { name: "Book seat 40", code: "E2035", text: swap("seats, 12)", "seats, 40)"), at: [9, "40"], head: "There is no seat 40.",
     say: "Seats run from 0 to 39, so <code>0 &lt;= 40 &amp;&amp; 40 &lt; 40</code> is false, and <code>book</code> demands it from every caller." },
-  { name: "Promise too little", code: "E2035", text: swap("at < n,", "at <= n,"), at: [4, "at"], head: "It breaks when <span class=v>at = 0</span> and <span class=v>n = 0</span>.",
+  { name: "Promise too little", code: "E2035", text: swap("at < n {", "at <= n {"), at: [4, "at"], head: "It breaks when <span class=v>at = 0</span> and <span class=v>n = 0</span>.",
     say: "<code>Array.set</code> needs <code>at &lt; n</code>. The promise only says <code>at &lt;= n</code>, and these numbers fit it." },
-  { name: "Forget to free", code: "E2503", text: swap("  Array.drop(i64, 40, seats);\n", ""), at: [9, "seats"], head: "<code>seats</code> is never freed.",
-    say: "Free it with <code>Array.drop(i64, 40, ..)</code>, return it, or pass it on. There is no garbage collector to clean up after you." },
-  { name: "Free it twice", code: "E2502", text: swap("  0\n}\n", "  Array.drop(i64, 40, seats);\n  0\n}\n"), at: [12, "seats"], head: "<code>seats</code> is freed twice.",
+  { name: "Forget to free", code: "E2503", text: swap("  Array.drop(seats);\n", ""), at: [9, "seats"], head: "<code>seats</code> is never freed.",
+    say: "Free it with <code>Array.drop(seats)</code>, return it, or pass it on. There is no garbage collector to clean up after you." },
+  { name: "Free it twice", code: "E2502", text: swap("  Array.drop(seats);\n", "  Array.drop(seats);\n  Array.drop(seats);\n"), at: [12, "seats"], head: "<code>seats</code> is freed twice.",
     say: "The first time is one line above. After that the name is dead: Vow does not let you use it again." },
 ];
 

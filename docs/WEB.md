@@ -75,7 +75,7 @@ export proc page.stop(p: ui.Page(Model, Msg)) { ui.stop(p, free) }
 proc main() {
   let s = Model.model(2);
   let e = view(s);
-  std.print_line(html.render(e));
+  print_line(html.render(e));
   html.free(e);
   free(s);
 }
@@ -143,10 +143,10 @@ fn list(ref fruits: vec.Vec(Fruit)) -> html.Node(Msg) {
 }
 
 proc main() {
-  let v = vec.push(Fruit, vec.new(), Fruit.fruit(1, "Figs & dates", 3));
+  let v = vec.push(vec.new(Fruit), Fruit.fruit(1, "Figs & dates", 3));
   let v = vec.push(v, Fruit.fruit(2, "<b>Pears</b>", 0));
   let e = list(v);
-  std.print_line(html.render(e));
+  print_line(html.render(e));
   html.free(e);
   vec.free_all(v, fn(f) => match f { fruit(id, name, left) => Str.drop(name) });
 }
@@ -180,7 +180,7 @@ proc main() {
   let e = html.attr(e, "title", "\" onclick=\"alert(1)");
   let e = html.attr(e, "onclick", "alert(1)");
   let e = html.add(Unit, html.el("p"), e);
-  std.print_line(html.render(e));
+  print_line(html.render(e));
   html.free(e);
 }
 // prints: <p><a href="about:invalid#refused" title="&quot; onclick=&quot;alert(1)" data-refused="onclick">&lt;/a&gt;&lt;script&gt;alert(1)&lt;/script&gt;</a></p>
@@ -316,8 +316,8 @@ proc after(fields: Str) -> Str {
 }
 
 proc main() {
-  std.print_line(after("email=ada%40example.org"));
-  std.print_line(after("email=ada"));
+  print_line(after("email=ada%40example.org"));
+  print_line(after("email=ada"));
 }
 // prints: <p role="status">Thank you.</p>
 // prints: <form novalidate="" method="post"><label for="email">E-mail address</label><input id="email" name="email" type="email" value="ada" aria-invalid="true" aria-describedby="wrong"><p id="wrong">This address has no @ in it.</p><button>Subscribe</button></form>
@@ -459,7 +459,7 @@ type Msg { start, cancel, more, done }
 
 proc is_prime(n: i64) -> Bool {
   loop (d: i64 = 2) -> Bool {
-    if n < d * d { break(true) } else { if 0 < d { if i64.rem(n, d, auto) == 0 { break(false) } else { continue(d + 1) } } else { break(false) } }
+    if n < d * d { break(true) } else { if 0 < d { if i64.rem(n, d) == 0 { break(false) } else { continue(d + 1) } } else { break(false) } }
   }
 }
 
@@ -468,8 +468,8 @@ proc count(to: i64, out: chan.Sender(Str)) {
   loop (n: i64 = 2, k: i64 = 0) -> Unit {
     if to <= n { break(Unit.unit) } else {
       let k = if is_prime(n) { k + 1 } else { k };
-      let wanted = if i64.rem(n, 10000, auto) == 0 {
-        match chan.send(out, Str.from_i64(k)) { sent => true, refused(s) => { Str.drop(s); false } }
+      let wanted = if i64.rem(n, 10000) == 0 {
+        match chan.send(out, $"{k}") { sent => true, refused(s) => { Str.drop(s); false } }
       } else { true };
       if wanted { continue(n + 1, k) } else { break(Unit.unit) }
     }
@@ -549,9 +549,9 @@ proc show(s: Str) {
     ok(v) => {
       let j = read(v);
       json.free(v);
-      std.print_line(json.to_str(write(j)))
+      print_line(json.to_str(write(j)))
     },
-    error(e) => std.print_line(json.message(s, e)),
+    error(e) => print_line(json.message(s, e)),
   };
   Str.drop(s)
 }
@@ -805,8 +805,8 @@ proc main() -> i64 {
   Str.drop(dir);
   let ok(s) = opened else { failed(why) => { std.print_line(why); 1 } };
   match net.listen(net.local(n)) {
-    error(code) => { site.free(s); std.print_line(io.message(code)); 1 },
-    ok(l) => { std.print_line(std.push_i64("Open http://127.0.0.1:", n)); run(s, l) },
+    error(code) => { site.free(s); print_line(io.message(code)); 1 },
+    ok(l) => { print_line(std.push_i64("Open http://127.0.0.1:", n)); run(s, l) },
   }
 }
 // prints: There is no index.html made by `vow build --target web`.

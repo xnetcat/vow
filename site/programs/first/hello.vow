@@ -1,5 +1,4 @@
-proc main() -> i64 {
-  std.print_line("hello");
-  0
+proc main() {
+  print_line("hello");
 }
 // prints: hello

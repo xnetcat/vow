@@ -1364,7 +1364,7 @@ fn semantic_tokens_of_short_forms() {
     // Next to services and `?`.
     tokens_are(
         "service S { op(n: i64) -> R where 0 <= n = r }\nproc s(ref a: Array(i64, 3)) where a[0] < 3, needs S { print($\"{S.op(a[0])?}\"); }\n",
-        "service:keyword S:namespace! op:function! n:parameter! ->:operator where:keyword 0:number <=:operator n:parameter =:operator r:function \
+        "service:keyword S:namespace! op:function! n:parameter! ->:operator where:keyword 0:number <=:operator n:parameter =:operator \
          proc:keyword s:function! ref:keyword a:parameter! Array:type 3:number where:keyword a:parameter 0:number <:operator 3:number needs:keyword S:namespace \
          print:function $\"{:string S:namespace op:function a:parameter 0:number ?:operator }\":string",
     );
