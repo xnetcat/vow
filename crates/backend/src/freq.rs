@@ -15,6 +15,8 @@ const MAX_DEPTH: u32 = 7;
 const RARE: f64 = 1.0 / 8.0;
 /// The same for making room in a container: the loops there run many times.
 const ROOM: f64 = 1.0 / 64.0;
+/// How often the turns of a loop, or some of them, are not for its kernel (`vector.rs`).
+const REST: f64 = 1.0 / 32.0;
 /// How often a branch goes to a block marked `rare` (`vector.rs`) from one that is not.
 const SELDOM: f64 = 1.0 / 64.0;
 
@@ -54,7 +56,9 @@ pub(crate) fn of_function(f: &Fun, cfg: &Cfg, freq: &[u64], asks: &[Asks]) -> As
 /// How often each block runs for `ENTRY` runs of the function, 1 at least: what flows into a
 /// block is divided among the ways out of it, and what flows into a loop leaves it.
 pub(crate) fn frequencies(f: &Fun, cfg: &Cfg, asks: &[Asks]) -> Vec<u64> {
-    let mut flow = Flow { f, cfg, below: below(f, cfg, asks), freq: vec![0.0; f.blocks.len()], leave: vec![1.0; cfg.loops.len()] };
+    let kernel = |b: &Block| b.insts.iter().any(|i| matches!(i, Inst::Vector { .. }));
+    let kernels = f.blocks.iter().map(kernel).collect();
+    let mut flow = Flow { f, cfg, below: below(f, cfg, asks), kernels, freq: vec![0.0; f.blocks.len()], leave: vec![1.0; cfg.loops.len()] };
     // Inner loops first: what they pass on counts for the loops around them.
     for l in (0..cfg.loops.len()).rev() {
         let left = flow.pass(&cfg.loops[l].blocks, l as u32);
@@ -80,6 +84,8 @@ struct Flow<'a> {
     cfg: &'a Cfg,
     /// What comes after each block.
     below: Vec<Below>,
+    /// Which blocks run the kernel of a loop.
+    kernels: Vec<bool>,
     freq: Vec<f64>,
     /// For each loop, what has to be multiplied to the flow over the edges that leave it, so
     /// that it leaves as often as it is entered.
@@ -143,16 +149,21 @@ impl Flow<'_> {
             };
             self.cfg.depth[first as usize] > depth && is_header(self.cfg, first)
         };
-        let work = next.iter().any(|t| enters(*t) && !(plain && copies(*t)));
+        // A test in front of a kernel mostly finds that it can be used, and behind it the loop is what is
+        // left of the turns: a few, or none.
+        let kernel = |b: B| self.kernels[b as usize];
+        let (rest, vectors) = (kernel(b), next.iter().any(|t| kernel(*t)));
+        let work = !rest && !vectors && next.iter().any(|t| enters(*t) && !(plain && copies(*t)));
         let weight = |(i, &to): (usize, &B)| {
             let ends = if ends(&self.f.blocks[to as usize].term) { 0.0 } else { 1.0 };
             let leaves = if stay && leaves(to) { 1.0 / TURNS } else { 1.0 };
-            let rare = if rare == Some(i) { RARE } else { 1.0 };
+            let rare = if rare == Some(i) && !vectors { RARE } else { 1.0 };
             let room = if plain && copies(to) { ROOM } else { 1.0 };
             let skips = if work && !enters(to) { 1.0 / TURNS } else { 1.0 };
+            let single = if vectors && !kernel(to) || rest && enters(to) { REST } else { 1.0 };
             let marked = |b: B| self.f.blocks[b as usize].rare;
             let seldom = if marked(to) && !marked(b) { SELDOM } else { 1.0 };
-            (to, ends * leaves * rare * room * skips * seldom)
+            (to, ends * leaves * rare * room * skips * seldom * single)
         };
         next.iter().enumerate().map(weight).collect()
     }
@@ -204,6 +215,7 @@ fn below(f: &Fun, cfg: &Cfg, asks: &[Asks]) -> Vec<Below> {
 mod tests {
     use super::*;
     use crate::mir::{Cc, Cond, Edge, Op};
+    use crate::vector::Kernel;
 
     fn to(b: B) -> Edge {
         Edge { to: b, args: Vec::new() }
@@ -270,6 +282,26 @@ mod tests {
         terms.push(ret());
         let freq = of(terms, None);
         assert!(freq[deep as usize] >= 1 << 20, "{freq:?}");
+    }
+
+    #[test]
+    fn a_loop_with_a_kernel_is_done_by_it() {
+        // The test for the kernel, the kernel, the loop for the rest and for when it cannot be used, and
+        // what comes after. The test is whether a number is negative, which is rare elsewhere.
+        let terms = [branch(Cc::L, 0, 1, 2), branch(Cc::Ge, 16, 3, 2), branch(Cc::L, 16, 2, 3), ret()];
+        let mut f = Fun::default();
+        f.nv = 1;
+        f.params = vec![0];
+        for (b, term) in terms.into_iter().enumerate() {
+            let kernel = Inst::Vector { kernel: Kernel::nothing().into(), args: Vec::new(), rets: Vec::new() };
+            f.add_block(Vec::new(), if b == 1 { vec![kernel] } else { Vec::new() }, term);
+        }
+        let freq = frequencies(&f, &Cfg::new(&f), &[]);
+        assert!(freq[1] * 32 > freq[0] * 30 && freq[2] < freq[1] && freq[3].abs_diff(freq[0]) <= 1, "{freq:?}");
+        // Without one it is a loop as any other.
+        f.blocks[1].insts.clear();
+        let freq = frequencies(&f, &Cfg::new(&f), &[]);
+        assert!(freq[2] > 4 * freq[0], "{freq:?}");
     }
 
     #[test]

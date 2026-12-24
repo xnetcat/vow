@@ -293,6 +293,12 @@ pub(crate) struct Kernel {
 }
 
 impl Kernel {
+    /// One that does nothing, to put into a graph.
+    #[cfg(test)]
+    pub(crate) fn nothing() -> Kernel {
+        Kernel { versions: Vec::new(), ptrs: Vec::new(), values: Vec::new(), reductions: Vec::new(), writes: false }
+    }
+
     pub(crate) fn args(&self) -> usize {
         1 + self.ptrs.len() + self.values.len() + self.reductions.len()
     }

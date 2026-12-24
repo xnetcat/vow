@@ -233,12 +233,15 @@ A map is at its worst just after it has grown: three blocks of twice the size, a
   and a loop is left as often as it is entered. Three kinds of ways are rare: a test for one character, a negative
   number, and asking for memory and then looping, which is what making room in a container looks like. `maps` and `wordcount`
   load a seventh less from memory. A call of a function that does so most of the times that it is called is
-  as rare as doing it in place (`Asks::Room`).
+  as rare as doing it in place (`Asks::Room`). Where a loop has a kernel of vector instructions the kernel is thought to
+  do nearly all of it, and the loop that is left the rest.
 - **Values around rare calls** (`ra.rs`, `Save`). A value that was needed after any call could only be in one of the
   registers that calls keep, or in memory. Now it may be in one that calls destroy, if they are rare: it is stored in front
   of each and read again behind it. This is chosen where it costs less than memory: two instructions per call, against
   one per use, half of one where the use can be an operand in memory, and none for arguments, which are moved anyway.
-  `wordcount` takes 8% fewer instructions and a fifth fewer cycles, `sorting` 7% fewer instructions.
+  A pair of instructions that never runs has a price as well, for its size. `sorting` takes 7% fewer instructions and
+  `wordcount` 4%, and that one 5 to 10% fewer cycles.
+  `crates/backend/tests/pressure.rs` has random programs with more values than registers around calls of all kinds.
 - **Calls inside a recursion** (`middle.rs`, `thin.rs`). A loop inside a recursive function is a function of its own, so
   each step down took two calls; now the small one of the two is inlined into the other. A result that is always one of
   the arguments is not returned, and an argument that is the same constant everywhere is not passed. WebAssembly had this

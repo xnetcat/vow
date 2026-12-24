@@ -180,9 +180,9 @@ pub(crate) struct Alloc {
 }
 
 /// What an instruction costs if it never runs, for the room it takes, where one that runs once for
-/// each run of the function costs 4096. With 128 `wordcount` takes a tenth more cycles, with none
-/// the code of a web server is 1.5% larger.
-const SIZE: u64 = 96;
+/// each run of the function costs 4096. With 96 the code of a web server is 6% larger, and no program
+/// measured is faster.
+const SIZE: u64 = 128;
 
 /// The registers instructions destroy: from, to, and which, as a bit set. In order.
 struct Fixed {
