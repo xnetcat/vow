@@ -92,19 +92,20 @@ code generator and on `web/vow.js`, which are not verified. The [README](../../R
 ## Size and speed
 
 `vow.wasm` has 4.76 MB: 1.16 MB with brotli at its highest quality (11), 1.31 MB at 9, 1.54 MB with gzip. A quarter of it is the text
-of `std/`. `play.js` and the workers are about 10 KB with gzip, and what runs a program 23 KB more. `proofs/` has 1.24 MB in 68 files, of which a page loads `prelude`
-(21 KB) and those of the modules that a program imports.
+of `std/`. `play.js` and the workers are about 10 KB with gzip, and what runs a program 23 KB more. `proofs/` has 1.24 MB in 68
+files, of which a page loads `prelude` (21 KB) and those of the modules that a program imports.
 
 Measured on a machine with 12 processors on which 30 to 60 other processes wanted to run, so the times are too long rather than too
-short, and they differ much from one run to the next. Each is the median of a run, over two runs in each; in brackets the best time.
+short, and they differ much from one run to the next. The numbers are the lowest and the highest median of three runs, and in
+brackets the best time.
 
 | milliseconds | Chromium | Node 22 | goal |
 |---|---|---|---|
-| start, until `ready` | 456 to 753 (241) | 372 to 447 (211) | 300, missed under this load |
-| the first `check` after it | 205 to 304 (144) | 240 (161) | |
-| `check` after a keystroke, 40 lines | 9 to 15 (4) | 10 to 14 (4) | 20 |
-| the same with `std/map.vow` | 6 to 7 (3) | 6 to 10 (4) | 60 |
-| building and running "hello" | 25 to 122 (14) | 201 to 612 (100) | 100, missed in Node |
+| start, until `ready` | 456 to 753 (241) | 372 to 465 (211) | 300, missed under this load |
+| the first `check` after it | 205 to 304 (144) | 214 to 240 (161) | |
+| `check` after a keystroke, 40 lines | 8 to 15 (4) | 8 to 14 (3) | 20 |
+| the same with `std/map.vow` | 5 to 7 (3) | 6 to 9 (3) | 60 |
+| building and running "hello" | 25 to 122 (14) | 201 to 612 (100) | 100, missed in Node, and once in Chromium |
 
 `node site/play/tests/run.mjs --speed` measures them again.
 
