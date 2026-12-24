@@ -1,0 +1,681 @@
+// Values made at random, for tests with parameters (`vow test`). `import "std/gen.vow";`
+//
+// A generator is a proc that makes a value from a `gen.Tape`: `proc T.gen(ref t: gen.Tape) -> gen.Of(T)`, which
+// `derive (gen)` writes for a type of yours (LANGUAGE.md 5.8). All that it decides it asks the tape for, each time
+// one of so many possibilities, counted from 0. The tape writes the answers down, so a value is known by a list of
+// numbers, its choices: the same choices make the same value again, on every machine.
+//
+// That is how `vow test` finds a small value for which a test fails: it makes the list shorter and its numbers
+// smaller, and lets the generator make a value from it. So there is nothing to write for that, and a value with
+// proofs in it has them always, because it was built like any other. What it asks of a generator is that a
+// smaller choice makes a simpler value, and that choices that are all 0 come to an end.
+//
+// Nothing here is trusted but the two procs under "Requests", which only `vow test` has an answer for.
+
+import "std/float.vow";
+import "std/intmap.vow";
+import "std/list.vow";
+import "std/map.vow";
+import "std/option.vow";
+import "std/random.vow";
+import "std/shared.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// ----- The tape -----
+
+// What a generator made, or that there is no value for these choices.
+type gen.Of(T: Own) : Own { made(value: T), refused }
+
+// `fresh`: choices are drawn at random; otherwise they are given. `size` says how large values should be, from 0
+// to 100. `room` is how many more choices may be drawn: after that all are 0. `tries` is how often a value may
+// still be refused and made again, and `refused` how often one was.
+type gen.Now { now(fresh: Bool, rng: random.Rng, size: i64, room: i64, tries: i64, refused: i64) }
+
+// `spans` has three numbers for each part of the tape that belongs together: what it is, where it starts and where
+// it ends, or -1. `open` has the numbers of those that have not ended.
+type gen.State : Own {
+  state(now: gen.Now, given: vec.Vec(i64), taken: vec.Vec(i64), spans: vec.Vec(i64), open: vec.Vec(i64)),
+}
+
+type gen.Tape : Own { tape(state: shared.Cell(gen.State)) }
+
+fn gen.free_state(s: gen.State) -> Unit {
+  let state(now, given, taken, spans, open) = s;
+  let a = vec.drop(i64, given);
+  let b = vec.drop(i64, taken);
+  let c = vec.drop(i64, spans);
+  vec.drop(i64, open)
+}
+
+proc gen.start(now: gen.Now, given: vec.Vec(i64)) -> gen.Tape {
+  gen.Tape.tape(shared.new(gen.State, gen.State.state(now, given, vec.new(i64), vec.new(i64), vec.new(i64))))
+}
+
+// The tape for the case `case` of `cases`, all made from the one number `seed`. Later cases are larger; the first
+// is the simplest there is.
+proc gen.tape(seed: i64, case: i64, cases: i64) -> gen.Tape {
+  let first = random.next(random.from(seed + case * 7809847782465536323));
+  let size = if case <= 0 { 0 } else if cases <= case { 100 } else { 1 + i64.div(case * 99, cases) };
+  gen.start(gen.Now.now(true, random.from(first.value), size, 6000, 1000, 0), vec.new(i64))
+}
+
+// A tape that gives these choices, and then only 0.
+proc gen.replay(choices: vec.Vec(i64)) -> gen.Tape { gen.start(gen.Now.now(false, random.from(0), 0, 0, 0, 0), choices) }
+
+// Gives the tape back.
+proc gen.end(t: gen.Tape) -> Unit {
+  let tape(cell) = t;
+  shared.drop(gen.State, cell, gen.free_state)
+}
+
+// ----- Choices -----
+
+// Whether `a` is less than `b`, both without sign.
+fn gen.less(a: i64, b: i64) -> Bool { i64.xor(a, -9223372036854775808) < i64.xor(b, -9223372036854775808) }
+
+type gen.Ask { ask(n: i64, wish: i64) }
+
+fn gen.answer(s: gen.State, q: gen.Ask) -> shared.Did(gen.State, i64) {
+  let state(now, given, taken, spans, open) = s;
+  let ask(n, wish) = q;
+  let i = vec.len(i64, taken);
+  let now(fresh, rng, size, room, tries, refused) = now;
+  let x = if fresh { if 0 < room { wish } else { 0 } } else if i < vec.len(i64, given) { vec.at(i64, given, i) } else { 0 };
+  let x = if n == 0 || gen.less(x, n) { x } else { 0 };
+  let now = gen.Now.now(fresh, rng, size, room - 1, tries, refused);
+  shared.Did.did(gen.State, i64, gen.State.state(now, given, vec.push(i64, taken, x), spans, open), x)
+}
+
+// The next choice, one of `0 .. n - 1`, or any number at all when `n` is 0. Numbers here have no sign. A tape that
+// draws at random answers `wish`, which is where a generator says what it likes to see how often (`gen.random`).
+// What a choice means must not depend on `gen.random`, `gen.size` or `gen.length`: they are 0 when choices are given.
+proc gen.choose(ref t: gen.Tape, n: i64, wish: i64) -> i64 {
+  let tape(cell) = t;
+  shared.use(gen.State, gen.Ask, i64, cell, gen.Ask.ask(n, wish), proc(s: gen.State, q: gen.Ask) => gen.answer(s, q))
+}
+
+fn gen.draw(s: gen.State) -> shared.Did(gen.State, i64) {
+  let state(now, given, taken, spans, open) = s;
+  let now(fresh, rng, size, room, tries, refused) = now;
+  let mk(x, next) = random.next(rng);
+  let now = gen.Now.now(fresh, next, size, room, tries, refused);
+  shared.Did.did(gen.State, i64, gen.State.state(now, given, taken, spans, open), if fresh { x } else { 0 })
+}
+
+// 64 random bits, for a `wish`.
+proc gen.random(ref t: gen.Tape) -> i64 {
+  let tape(cell) = t;
+  shared.use(gen.State, Unit, i64, cell, Unit.unit, proc(s: gen.State, u: Unit) => gen.draw(s))
+}
+
+// How large values should be, from 0 to 100.
+proc gen.size(ref t: gen.Tape) -> i64 {
+  let tape(cell) = t;
+  shared.read(gen.State, Unit, i64, cell, Unit.unit, proc(ref s: gen.State, u: Unit) => s.now.size)
+}
+
+// How many parts of the tape we are in: elements of a vector, values of a type inside itself.
+proc gen.depth(ref t: gen.Tape) -> i64 {
+  let tape(cell) = t;
+  shared.read(gen.State, Unit, i64, cell, Unit.unit, proc(ref s: gen.State, u: Unit) => vec.len(i64, s.open))
+}
+
+fn gen.open_span(s: gen.State, what: i64) -> gen.State {
+  let state(now, given, taken, spans, open) = s;
+  let open = vec.push(i64, open, vec.len(i64, spans));
+  let spans = vec.push(i64, vec.push(i64, vec.push(i64, spans, what), vec.len(i64, taken)), -1);
+  gen.State.state(now, given, taken, spans, open)
+}
+
+fn gen.close_span(s: gen.State) -> gen.State {
+  let state(now, given, taken, spans, open) = s;
+  if 0 < vec.len(i64, open) {
+    let removed(open, i) = vec.take_last(i64, open);
+    let spans = if 0 <= i && i < vec.len(i64, spans) - 2 { vec.set(i64, spans, i + 2, vec.len(i64, taken)) } else { spans };
+    gen.State.state(now, given, taken, spans, open)
+  } else { gen.State.state(now, given, taken, spans, open) }
+}
+
+// The choices from here to `gen.close` belong together: `vow test` tries to take them out all at once, and to put
+// a smaller part with the same `what` in their place.
+proc gen.open(ref t: gen.Tape, what: i64) -> Unit {
+  let tape(cell) = t;
+  shared.use(gen.State, i64, Unit, cell, what, proc(s: gen.State, what: i64) => shared.Did.did(gen.State, Unit, gen.open_span(s, what), Unit.unit))
+}
+
+proc gen.close(ref t: gen.Tape) -> Unit {
+  let tape(cell) = t;
+  shared.use(gen.State, Unit, Unit, cell, Unit.unit, proc(s: gen.State, u: Unit) => shared.Did.did(gen.State, Unit, gen.close_span(s), u))
+}
+
+// ----- Values that are refused -----
+
+type gen.Mark { mark(taken: i64, spans: i64, open: i64) }
+
+proc gen.mark(ref t: gen.Tape) -> gen.Mark {
+  let tape(cell) = t;
+  shared.read(gen.State, Unit, gen.Mark, cell, Unit.unit, proc(ref s: gen.State, u: Unit) =>
+    gen.Mark.mark(vec.len(i64, s.taken), vec.len(i64, s.spans), vec.len(i64, s.open)))
+}
+
+fn gen.cut(v: vec.Vec(i64), n: i64) -> vec.Vec(i64) { vec.truncate(i64, v, n, fn(x: i64) => Unit.unit) }
+
+fn gen.go_back(s: gen.State, m: gen.Mark) -> shared.Did(gen.State, Bool) {
+  let state(now, given, taken, spans, open) = s;
+  let now(fresh, rng, size, room, tries, refused) = now;
+  let mark(n, some, opened) = m;
+  if fresh && 0 < tries {
+    let now = gen.Now.now(fresh, rng, size, room + vec.len(i64, taken) - n, tries - 1, refused + 1);
+    shared.Did.did(gen.State, Bool, gen.State.state(now, given, gen.cut(taken, n), gen.cut(spans, some), gen.cut(open, opened)), true)
+  } else {
+    let now = gen.Now.now(fresh, rng, size, room, tries, refused + 1);
+    shared.Did.did(gen.State, Bool, gen.State.state(now, given, taken, spans, open), false)
+  }
+}
+
+// What `once` makes. When it refuses, its choices are forgotten and it is asked again, some hundred times for one
+// case; given choices are tried once.
+proc gen.again(ghost T: Own, ref t: gen.Tape, once: proc(ref t: gen.Tape) -> gen.Of(T)) -> gen.Of(T) {
+  let m = gen.mark(t);
+  match once(t) {
+    made(x) => gen.Of.made(T, x),
+    refused => {
+      let tape(cell) = t;
+      let more = shared.use(gen.State, gen.Mark, Bool, cell, m, proc(s: gen.State, m: gen.Mark) => gen.go_back(s, m));
+      if more { gen.again(T, t, once) } else { gen.Of.refused(T) }
+    },
+  }
+}
+
+// A value for which `test` holds. It should hold for a good part of them: otherwise make such values at once.
+proc gen.such_that(
+  ghost T: Own, ref t: gen.Tape, make: proc(ref t: gen.Tape) -> gen.Of(T), test: proc(ref x: T) -> Bool, free: proc(x: T) -> Unit,
+) -> gen.Of(T) {
+  gen.again(T, t, proc(ref t: gen.Tape) => match make(t) {
+    made(x) => { if test(x) { gen.Of.made(T, x) } else { free(x); gen.Of.refused(T) } },
+    refused => gen.Of.refused(T),
+  })
+}
+
+// ----- Numbers -----
+
+// 0, 1, -1, 2, -2, .. for 0, 1, 2, 3, 4, .., the least number last.
+fn gen.of_code(c: i64) -> i64 { if i64.and(c, 1) == 1 { i64.shr_u(c, 1) + 1 } else { -(i64.shr_u(c, 1)) } }
+
+fn gen.code_of(x: i64) -> i64 { if 0 < x { x * 2 - 1 } else if x == -9223372036854775808 { -1 } else { -(x * 2) } }
+
+// One of `0 .. n - 1` for random bits; `n` has no sign, and 0 stands for 2^64.
+fn gen.scale(bits: i64, n: i64) -> i64 { if n == 0 { bits } else { i64.mul_high(bits, n) } }
+
+fn gen.edge(i: i64) -> i64 {
+  match i {
+    0 => 0, 1 => 1, 2 => -1, 3 => 2, 4 => 9223372036854775807, 5 => -9223372036854775808, 6 => 9223372036854775806,
+    7 => -9223372036854775807, 8 => 2147483647, 9 => 2147483648, 10 => -2147483648, 11 => 4294967295, 12 => 4294967296,
+    13 => 255, 14 => 256, 15 => 9007199254740993, 16 => 1000000007, 17 => -2147483649, 18 => 127, 19 => 128, _ => 10,
+  }
+}
+
+// At most `bits` random bits, few as often as many.
+fn gen.small(a: i64, b: i64, bits: i64) -> i64 {
+  let k = gen.scale(a, bits + 1);
+  i64.shr_u(i64.shr_u(b, 1), 63 - k)
+}
+
+// What `gen.int` likes: mostly small numbers, and one in three times an edge, a power of two or any number.
+fn gen.int_wish(a: i64, b: i64, size: i64) -> i64 {
+  if size <= 0 { 0 } else {
+    let kind = i64.and(a, 15);
+    let sign = if i64.and(a, 16) == 0 { 1 } else { -1 };
+    if kind < 2 { gen.edge(gen.scale(b, 21)) }
+    else if kind == 2 { sign * (i64.shl(1, i64.and(b, 63)) + gen.scale(i64.shl(b, 8), 3) - 1) }
+    else if kind < 5 { b }
+    else { sign * gen.small(a, b, 2 + i64.div(size, 10)) }
+  }
+}
+
+// Any number. Small ones are simpler, and those above 0 simpler than those below.
+proc gen.int(ref t: gen.Tape) -> i64 {
+  let a = gen.random(t);
+  let b = gen.random(t);
+  gen.of_code(gen.choose(t, 0, gen.code_of(gen.int_wish(a, b, gen.size(t)))))
+}
+
+// Choice `c` of `lo .. hi`: the nearest to 0 comes first.
+fn gen.place(lo: i64, hi: i64, c: i64) -> i64 {
+  if 0 <= lo { lo + c } else if hi <= 0 { hi - c } else {
+    let below = -lo;
+    if gen.less(hi, below) { if gen.less(hi * 2, c) { hi - c } else { gen.of_code(c) } }
+    else if gen.less(below * 2, c) { c - below } else { gen.of_code(c) }
+  }
+}
+
+// One of `lo .. hi`, with both. The nearest to 0 is the simplest, and `lo` is what there is when `hi < lo`.
+proc gen.between(ref t: gen.Tape, lo: i64, hi: i64) -> i64 {
+  if hi <= lo { lo } else {
+    let n = hi - lo + 1;
+    let a = gen.random(t);
+    let b = gen.random(t);
+    let kind = i64.and(a, 7);
+    let wish = if gen.size(t) <= 0 { 0 }
+      // The choices for `lo` and `hi`, whichever comes later in the order last.
+      else if kind == 0 { if i64.and(a, 8) == 0 { n - 1 } else { n - 2 } }
+      else if (0 < n && n <= 256) || kind < 4 { gen.scale(b, n) }
+      else { gen.small(a, b, 12) };
+    gen.place(lo, hi, gen.choose(t, n, wish))
+  }
+}
+
+// One of `0 .. n - 1`; 0 when `n` is not positive.
+proc gen.below(ref t: gen.Tape, n: i64) -> i64 { gen.between(t, 0, n - 1) }
+
+proc gen.bool(ref t: gen.Tape) -> Bool {
+  let r = gen.random(t);
+  gen.choose(t, 2, i64.shr_u(r, 63)) == 1
+}
+
+fn gen.special(i: i64) -> f64 {
+  match i {
+    0 => -0.0, 1 => float.inf(), 2 => f64.neg(float.inf()), 3 => float.nan(), 4 => 1.7976931348623157e308,
+    5 => -1.7976931348623157e308, 6 => f64.from_bits(1), 7 => 2.2250738585072014e-308, 8 => 2.220446049250313e-16, _ => 9007199254740993.0,
+  }
+}
+
+fn gen.divisor(i: i64) -> f64 {
+  match i { 0 => 2.0, 1 => 10.0, 2 => 100.0, 3 => 1000.0, 4 => 3.0, 5 => 7.0, 6 => 1.0e10, _ => 1.0e300 }
+}
+
+// Any float: whole numbers first, then fractions, then `-0.0`, the infinities, a NaN and other edges, then any bits.
+proc gen.float(ref t: gen.Tape) -> f64 {
+  let a = gen.random(t);
+  let kind = if gen.size(t) <= 0 { 0 } else { match i64.and(a, 7) { 0 => 2, 1 => 3, 2 => 1, 3 => 1, 4 => 1, _ => 0 } };
+  match gen.choose(t, 4, kind) {
+    0 => f64.from_i64(gen.int(t)),
+    1 => {
+      let n = gen.int(t);
+      f64.from_i64(n) /. gen.divisor(gen.below(t, 8))
+    },
+    2 => gen.special(gen.below(t, 10)),
+    _ => f64.from_bits(gen.choose(t, 0, i64.xor(a, i64.shl(a, 23)))),
+  }
+}
+
+// ----- How many -----
+
+// How many elements something should have, about. Fewer inside of something else.
+proc gen.length(ref t: gen.Tape) -> i64 {
+  let r = gen.random(t);
+  let size = gen.size(t);
+  let depth = gen.depth(t);
+  let most = 1 + i64.div(size, 4 + 8 * std.min(depth, 100));
+  // Some are long: many programs do something else then.
+  let most = if depth == 0 && 30 < size && i64.and(r, 31) == 0 { most * 8 } else { most };
+  if size <= 0 { 0 } else { gen.scale(r, most + 1) }
+}
+
+// Whether there is one more element. `go`: whether it should be so.
+proc gen.more(ref t: gen.Tape, go: Bool) -> Bool { gen.choose(t, 2, if go { 1 } else { 0 }) == 1 }
+
+// ----- Strings -----
+
+// The bytes in the order of how simple they are: letters, digits, what else can be printed, the rest.
+fn gen.byte_of(i: i64) -> i64 {
+  if i < 26 { 97 + i } else if i < 36 { 22 + i } else if i < 62 { 29 + i } else if i < 78 { i - 30 } else if i < 85 { i - 20 }
+  else if i < 91 { 6 + i } else if i < 95 { 32 + i } else if i < 127 { i - 95 } else { i }
+}
+
+fn gen.of_byte(b: i64) -> i64 {
+  if b < 32 { b + 95 } else if b < 48 { b + 30 } else if b < 58 { b - 22 } else if b < 65 { b + 20 } else if b < 91 { b - 29 }
+  else if b < 97 { b - 6 } else if b < 123 { b - 97 } else if b < 127 { b - 32 } else { b }
+}
+
+// A character that can be printed, as its place in that order: often one of the first three letters, so that
+// strings are equal now and then, and one in six times one with a meaning in some format.
+fn gen.char_wish(r: i64) -> i64 {
+  let kind = i64.and(r, 15);
+  if kind < 6 { gen.scale(r, 3) } else if kind < 10 { gen.scale(r, 26) } else if kind < 13 { gen.scale(r, 95) }
+  else {
+    gen.of_byte(match gen.scale(r, 16) {
+      0 => ' ', 1 => '"', 2 => '\\', 3 => ',', 4 => '.', 5 => '/', 6 => '%', 7 => '-', 8 => '+', 9 => '=', 10 => '&', 11 => '0', 12 => '\'',
+      13 => '<', 14 => '{', _ => ':',
+    })
+  }
+}
+
+// Text of the 95 characters that ASCII can print.
+proc gen.ascii(ref t: gen.Tape) -> Str {
+  let want = gen.length(t);
+  loop (left: i64 = want, out: Str = "") -> Str {
+    // One choice for each character and one for the end.
+    let c = gen.choose(t, 96, if 0 < left { 1 + gen.char_wish(gen.random(t)) } else { 0 });
+    if c == 0 { break(out) } else { continue(left - 1, text.push_byte(out, gen.byte_of(c - 1))) }
+  }
+}
+
+// A string of bytes of `alphabet`, whose first is the simplest.
+proc gen.str_of(ref t: gen.Tape, ref alphabet: Str) -> Str {
+  let want = gen.length(t);
+  let n = Str.len(alphabet);
+  loop (left: i64 = want, out: Str = "") -> Str {
+    let c = gen.choose(t, n + 1, if 0 < left { let r = gen.random(t); 1 + gen.scale(r, n) } else { 0 });
+    if c == 0 || n == 0 { break(out) } else { continue(left - 1, text.push_byte(out, text.byte_at(alphabet, c - 1))) }
+  }
+}
+
+// The place of a character in the order for `gen.utf8`: those of ASCII as above, then by their numbers.
+fn gen.char_of(i: i64) -> i64 { if i < 128 { gen.byte_of(i) } else if i < 55296 { i } else { i + 2048 } }
+
+fn gen.utf8_wish(r: i64) -> i64 {
+  match i64.and(i64.shr_u(r, 4), 15) {
+    0 => 128 + gen.scale(r, 1920),
+    1 => 2048 + gen.scale(r, 53248),
+    2 => 55296 + gen.scale(r, 1056768),
+    // An emoji, a combining accent, the mark of the byte order, a line separator.
+    3 => match gen.scale(r, 5) { 0 => 126464, 1 => 769, 2 => 63231, 3 => 8232, _ => 1112063 },
+    4 => 95 + gen.scale(r, 33),
+    _ => gen.char_wish(r),
+  }
+}
+
+// UTF-8 text with characters of all kinds, most of them ASCII.
+proc gen.utf8(ref t: gen.Tape) -> Str {
+  let want = gen.length(t);
+  loop (left: i64 = want, out: Str = "") -> Str {
+    let c = gen.choose(t, 1112065, if 0 < left { 1 + gen.utf8_wish(gen.random(t)) } else { 0 });
+    if c == 0 { break(out) } else { continue(left - 1, text.push_char(out, gen.char_of(c - 1))) }
+  }
+}
+
+// The bytes of `é`, `€`, a face and a combining accent.
+fn gen.packed(i: i64) -> i64 { match i { 0 => 43459, 1 => 11305698, 2 => 2157486064, _ => 33228 } }
+
+// Any bytes, because a `Str` is no more than that: most are ASCII, some are longer characters of UTF-8, and some
+// are neither. This is what `derive (gen)` and tests take for a `Str`.
+proc gen.str(ref t: gen.Tape) -> Str {
+  let want = gen.length(t);
+  // `next`: the bytes of a longer character that are still to come, the first lowest.
+  loop (left: i64 = want, next: i64 = 0, out: Str = "") -> Str {
+    let r = gen.random(t);
+    let kind = i64.and(i64.shr_u(r, 4), 31);
+    let next = if next == 0 && kind == 0 { gen.packed(gen.scale(r, 4)) } else { next };
+    let b = if next != 0 { gen.of_byte(i64.and(next, 255)) } else if kind < 3 { gen.scale(r, 256) } else { gen.char_wish(r) };
+    let c = gen.choose(t, 257, if 0 < left || next != 0 { 1 + b } else { 0 });
+    if c == 0 { break(out) } else { continue(left - 1, i64.shr_u(next, 8), text.push_byte(out, gen.byte_of(c - 1))) }
+  }
+}
+
+// ----- Vectors and other containers -----
+
+proc gen.vec(ghost T: Own, ref t: gen.Tape, make: proc(ref t: gen.Tape) -> gen.Of(T), free: proc(x: T) -> Unit) -> gen.Of(vec.Vec(T)) {
+  let want = gen.length(t);
+  loop (left: i64 = want, out: vec.Vec(T) = vec.new(T)) -> gen.Of(vec.Vec(T)) {
+    gen.open(t, 0);
+    if gen.more(t, 0 < left) {
+      let made(x) = make(t) else {
+        refused => {
+          gen.close(t);
+          vec.drain(T, out, free);
+          break(gen.Of.refused(vec.Vec(T)))
+        }
+      };
+      gen.close(t);
+      continue(left - 1, vec.push(T, out, x))
+    } else {
+      gen.close(t);
+      break(gen.Of.made(vec.Vec(T), out))
+    }
+  }
+}
+
+proc gen.list(ghost T: Own, ref t: gen.Tape, make: proc(ref t: gen.Tape) -> gen.Of(T), free: proc(x: T) -> Unit) -> gen.Of(list.List(T)) {
+  match gen.vec(T, t, make, free) {
+    made(v) => gen.Of.made(list.List(T), list.of_vec(T, v)),
+    refused => gen.Of.refused(list.List(T)),
+  }
+}
+
+// A map with strings as keys. A key that comes twice has the later value.
+proc gen.map(ghost V: Own, ref t: gen.Tape, make: proc(ref t: gen.Tape) -> gen.Of(V), free: proc(x: V) -> Unit) -> gen.Of(map.Map(V)) {
+  let want = gen.length(t);
+  loop (left: i64 = want, out: map.Map(V) = map.new(V)) -> gen.Of(map.Map(V)) {
+    gen.open(t, 0);
+    if gen.more(t, 0 < left) {
+      let key = gen.str(t);
+      let made(x) = make(t) else {
+        refused => {
+          gen.close(t);
+          Str.drop(key);
+          map.drain(V, out, free);
+          break(gen.Of.refused(map.Map(V)))
+        }
+      };
+      gen.close(t);
+      match map.insert(V, out, key, x) {
+        fresh(m) => continue(left - 1, m),
+        replaced(m, old) => { free(old); continue(left - 1, m) },
+      }
+    } else {
+      gen.close(t);
+      break(gen.Of.made(map.Map(V), out))
+    }
+  }
+}
+
+proc gen.intmap(ghost V: Own, ref t: gen.Tape, make: proc(ref t: gen.Tape) -> gen.Of(V), free: proc(x: V) -> Unit) -> gen.Of(intmap.Map(V)) {
+  let want = gen.length(t);
+  loop (left: i64 = want, out: intmap.Map(V) = intmap.new(V)) -> gen.Of(intmap.Map(V)) {
+    gen.open(t, 0);
+    if gen.more(t, 0 < left) {
+      let key = gen.int(t);
+      let made(x) = make(t) else {
+        refused => {
+          gen.close(t);
+          intmap.drain(V, out, free);
+          break(gen.Of.refused(intmap.Map(V)))
+        }
+      };
+      gen.close(t);
+      match intmap.insert(V, out, key, x) {
+        fresh(m) => continue(left - 1, m),
+        replaced(m, old) => { free(old); continue(left - 1, m) },
+      }
+    } else {
+      gen.close(t);
+      break(gen.Of.made(intmap.Map(V), out))
+    }
+  }
+}
+
+// Whether there is a value: three of four times.
+proc gen.some(ref t: gen.Tape) -> Bool {
+  let r = gen.random(t);
+  gen.choose(t, 2, if i64.and(r, 3) == 0 { 0 } else { 1 }) == 1
+}
+
+proc gen.option(ghost T: Type, ref t: gen.Tape, make: proc(ref t: gen.Tape) -> gen.Of(T)) -> gen.Of(option.Option(T)) {
+  if gen.some(t) {
+    match make(t) { made(x) => gen.Of.made(option.Option(T), option.Option.some(T, x)), refused => gen.Of.refused(option.Option(T)) }
+  } else { gen.Of.made(option.Option(T), option.Option.none(T)) }
+}
+
+proc gen.owned(ghost T: Own, ref t: gen.Tape, make: proc(ref t: gen.Tape) -> gen.Of(T), free: proc(x: T) -> Unit) -> gen.Of(option.Owned(T)) {
+  if gen.some(t) {
+    match make(t) { made(x) => gen.Of.made(option.Owned(T), option.Owned.some(T, x)), refused => gen.Of.refused(option.Owned(T)) }
+  } else { gen.Of.made(option.Owned(T), option.Owned.none(T)) }
+}
+
+// ----- One of several -----
+
+// A copy of one of the `choices`; the first is the simplest. Refused when there are none.
+proc gen.one_of(ghost T: Own, ref t: gen.Tape, ref choices: vec.Vec(T), clone: proc(ref x: T) -> T) -> gen.Of(T) {
+  let i = gen.below(t, vec.len(T, choices));
+  if 0 <= i && i < vec.len(T, choices) { gen.Of.made(T, clone(vec.at(T, choices, i))) } else { gen.Of.refused(T) }
+}
+
+// What `first` makes, or what `second` makes. For more of them: `match gen.below(t, 3) { 0 => .., 1 => .., _ => .. }`.
+proc gen.either(
+  ghost T: Own, ref t: gen.Tape, first: proc(ref t: gen.Tape) -> gen.Of(T), second: proc(ref t: gen.Tape) -> gen.Of(T),
+) -> gen.Of(T) { if gen.bool(t) { second(t) } else { first(t) } }
+
+// Which constructor of a type to make, for `derive (gen)`: one of `0 .. all - 1`, of which the first `simple` do
+// not contain a value of the type again. The deeper inside, the more often it is one of these.
+proc gen.variant(ref t: gen.Tape, simple: i64, all: i64) -> i64 {
+  let r = gen.random(t);
+  let size = gen.size(t);
+  let deep = 2 + i64.div(size, 12) < gen.depth(t);
+  gen.choose(t, all, if size <= 0 { 0 } else { gen.scale(r, if deep { simple } else { all }) })
+}
+
+// ----- Trying in a program -----
+
+// Runs `run` with `cases` values and gives the number of the first case for which it is false, or -1. `vow test` does
+// more: it looks for a small one. Values that are refused do not count.
+proc gen.check(ghost A: Own, seed: i64, cases: i64, make: proc(ref t: gen.Tape) -> gen.Of(A), run: proc(a: A) -> Bool) -> i64 {
+  loop (case: i64 = 0) -> i64 {
+    if case < cases {
+      let t = gen.tape(seed, case, cases);
+      let r = make(t);
+      gen.end(t);
+      let good = match r { made(a) => run(a), refused => true };
+      if good { continue(case + 1) } else { break(case) }
+    } else { break(-1) }
+  }
+}
+
+// ----- Requests -----
+// `vow test` starts a test with parameters as a process that waits for requests, a line each, and answers them. It
+// reads them from file 3 and writes to file 4, so that input and output are left to the test.
+//
+//     r SEED FIRST LAST CASES   runs the cases FIRST to LAST - 1. For each, once it has ended: `p`, `f` or `x`
+//                               (passed, failed, refused) and how often a value was refused; after `f` no more; then `d`.
+//     g SEED CASE CASES         the choices of a case, without running it: `m` and them, `s` and the spans; or `x`.
+//     t CHOICE..                runs the value that the choices make: as for `g`, then `p` or `f`.
+//     v CHOICE..                shows it: `v`, the number of texts, and for each a line with its length, and it.
+
+// Safe: file 3, or 4, gets one more number, as in `io.standard`. A program that `vow test` has not started gets an
+// error, or, when it has a file with that number open, a second handle to it.
+builtin proc gen.requests_once() -> io.Open;
+builtin proc gen.replies_once() -> io.Open;
+
+// The numbers in `s` from `from` on, with anything but digits and `-` between them.
+proc gen.numbers(ref s: Str, from: i64) -> vec.Vec(i64) {
+  loop (i: i64 = from, x: i64 = 0, sign: i64 = 1, some: Bool = false, out: vec.Vec(i64) = vec.new(i64)) -> vec.Vec(i64) {
+    let b = text.byte_at(s, i);
+    if text.is_digit(b) { continue(i + 1, x * 10 + b - '0', sign, true, out) } else {
+      let out = if some { vec.push(i64, out, sign * x) } else { out };
+      if b < 0 || Str.len(s) <= i { break(out) } else { continue(i + 1, 0, if b == '-' { -1 } else { 1 }, false, out) }
+    }
+  }
+}
+
+fn gen.nth(ref v: vec.Vec(i64), i: i64) -> i64 { if 0 <= i && i < vec.len(i64, v) { vec.at(i64, v, i) } else { 0 } }
+
+// Appends a line with `letter` and the numbers of `v`.
+proc gen.push_line(out: Str, letter: i64, ref v: vec.Vec(i64)) -> Str {
+  loop (i: i64 = 0, out: Str = text.push_byte(out, letter), ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+    if i < vec.len(i64, v) { continue(i + 1, std.push_i64(text.push_byte(out, ' '), vec.at(i64, v, i))) }
+    else { break(std.push_newline(out)) }
+  }
+}
+
+fn gen.empty() -> gen.State {
+  gen.State.state(gen.Now.now(false, random.from(0), 0, 0, 0, 0), vec.new(i64), vec.new(i64), vec.new(i64), vec.new(i64))
+}
+
+// Ends the tape and gives what it has written down.
+proc gen.written(t: gen.Tape) -> gen.State {
+  let tape(cell) = t;
+  let s = shared.use(gen.State, Unit, gen.State, cell, Unit.unit, proc(s: gen.State, u: Unit) => shared.Did.did(gen.State, gen.State, gen.empty(), s));
+  shared.drop(gen.State, cell, gen.free_state);
+  s
+}
+
+proc gen.say(ref to: io.Handle, s: Str) -> Unit {
+  io.write_all(to, s);
+  Str.drop(s)
+}
+
+proc gen.run_cases(
+  ghost A: Own, ref to: io.Handle, ref q: vec.Vec(i64), make: proc(ref t: gen.Tape) -> gen.Of(A), run: proc(a: A) -> Bool,
+) -> Unit {
+  loop (case: i64 = gen.nth(q, 1)) -> Unit {
+    if gen.nth(q, 2) <= case { break(gen.say(to, "d\n")) } else {
+      let t = gen.tape(gen.nth(q, 0), case, gen.nth(q, 3));
+      let r = make(t);
+      let s = gen.written(t);
+      let refused = s.now.refused;
+      gen.free_state(s);
+      let letter = match r { made(a) => { if run(a) { "p " } else { "f " } }, refused => "x " };
+      let failed = text.byte_at(letter, 0) == 'f';
+      gen.say(to, std.push_newline(std.push_i64(letter, refused)));
+      if failed { break(gen.say(to, "d\n")) } else { continue(case + 1) }
+    }
+  }
+}
+
+// Makes the value of the tape and says which choices it took. `none` when it is refused.
+proc gen.remake(ghost A: Own, ref to: io.Handle, t: gen.Tape, make: proc(ref t: gen.Tape) -> gen.Of(A)) -> option.Owned(A) {
+  let r = make(t);
+  let s = gen.written(t);
+  let state(now, given, taken, spans, open) = s;
+  let line = gen.push_line(gen.push_line("", 'm', taken), 's', spans);
+  vec.drop(i64, given);
+  vec.drop(i64, taken);
+  vec.drop(i64, spans);
+  vec.drop(i64, open);
+  match r {
+    made(a) => { gen.say(to, line); option.Owned.some(A, a) },
+    refused => { Str.drop(line); gen.say(to, "x\n"); option.Owned.none(A) },
+  }
+}
+
+proc gen.show_all(ref to: io.Handle, texts: vec.Vec(Str)) -> Unit {
+  gen.say(to, std.push_newline(std.push_i64("v ", vec.len(Str, texts))));
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Unit {
+    if i < vec.len(Str, texts) {
+      gen.say(to, std.push_newline(Str.from_i64(Str.len(vec.at(Str, texts, i)))));
+      io.write_all(to, vec.at(Str, texts, i));
+      gen.say(to, "\n");
+      continue(i + 1)
+    } else { break(Unit.unit) }
+  };
+  vec.free_all(Str, texts, Str.drop)
+}
+
+// Answers requests until there are no more. `false` when there is nobody who asks.
+proc gen.serve(
+  ghost A: Own, make: proc(ref t: gen.Tape) -> gen.Of(A), run: proc(a: A) -> Bool, show: proc(a: A) -> vec.Vec(Str), free: proc(a: A) -> Unit,
+) -> Bool {
+  let ok(from) = gen.requests_once() else { error(code) => false };
+  let ok(to) = gen.replies_once() else { error(code) => { io.close(from); false } };
+  loop (r: io.Reader = io.reader(from)) -> Unit {
+    match io.read_line(r) {
+      end(r) => { io.close_reader(r); break(Unit.unit) },
+      error(r, code) => { io.close_reader(r); break(Unit.unit) },
+      line(r, s) => {
+        let what = text.byte_at(s, 0);
+        let q = gen.numbers(s, 1);
+        Str.drop(s);
+        match what {
+          'r' => { gen.run_cases(A, to, q, make, run); vec.drop(i64, q); },
+          'g' => {
+            let t = gen.tape(gen.nth(q, 0), gen.nth(q, 1), gen.nth(q, 2));
+            vec.drop(i64, q);
+            match gen.remake(A, to, t, make) { none => Unit.unit, some(a) => free(a) }
+          },
+          't' => match gen.remake(A, to, gen.replay(q), make) {
+            none => Unit.unit,
+            some(a) => gen.say(to, if run(a) { "p\n" } else { "f\n" }),
+          },
+          _ => match gen.remake(A, to, gen.replay(q), make) {
+            none => Unit.unit,
+            some(a) => gen.show_all(to, show(a)),
+          },
+        };
+        continue(r)
+      },
+    }
+  };
+  io.close(to);
+  true
+}

@@ -179,6 +179,9 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "table.tail", params: 1, runtime: 1, how: Tail },
     Builtin { name: "word.load", params: 5, runtime: 2, how: Word },
     Builtin { name: "word.store", params: 6, runtime: 3, how: SetWord },
+    // The two pipes that `vow test` gives to a test with parameters.
+    op("gen.requests_once", 0, 0, SysOp::Dup, &[K(3), K(1030), K(FIRST_HANDLE)], Handle),
+    op("gen.replies_once", 0, 0, SysOp::Dup, &[K(4), K(1030), K(FIRST_HANDLE)], Handle),
 ];
 
 pub(crate) fn find(name: &str) -> Option<&'static Builtin> {

@@ -11,6 +11,7 @@ pub mod load;
 pub mod pkg;
 pub mod render;
 pub mod say;
+pub mod shrink;
 pub mod web;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -100,6 +101,7 @@ pub const STD_MODULES: &[(&str, &str)] = &[
     ("fun.vow", include_str!("../../../std/fun.vow")),
     ("hash.vow", include_str!("../../../std/hash.vow")),
     ("shared.vow", include_str!("../../../std/shared.vow")),
+    ("gen.vow", include_str!("../../../std/gen.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {
@@ -305,6 +307,12 @@ pub struct Parsed {
 /// Parses the standard library and the loaded files. Nothing is parsed when loading reported
 /// an error.
 pub fn parse_loaded(loaded: &load::Loaded) -> Parsed {
+    parse_for(loaded, false)
+}
+
+/// The same, where `tests` says whether the tests with parameters in the first file get what
+/// runs them.
+fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
     let mut sources: Vec<Source> =
         STD_FILES.iter().map(|(path, text)| Source { path: path.to_string(), text: text.to_string() }).collect();
     sources.extend(loaded.files.iter().map(|f| Source { path: f.path.clone(), text: f.text.clone() }));
@@ -323,6 +331,9 @@ pub fn parse_loaded(loaded: &load::Loaded) -> Parsed {
         }
         // Every name under `std.` belongs to the standard library.
         globals.reserve_prefix(STD_PREFIX);
+        if tests {
+            globals.run_tests_of(loaded.first_file);
+        }
         for &file in &loaded.order {
             let Some(f) = loaded.file(file) else { continue };
             let visible: HashSet<u32> = (0..STD_FILES.len() as u32).chain(loaded.transitive_imports(file)).collect();
@@ -351,8 +362,18 @@ pub fn parse_loaded(loaded: &load::Loaded) -> Parsed {
 /// order. Nothing is checked when loading or parsing reported an error. When every
 /// declaration checks, the type of `main` (if there is one) and the signatures of `extern`s
 /// and `export`s are checked too (`E3002`, `E3014`, `E3015`).
-pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
-    let Parsed { sources, mut diags, decls, derived, packages } = parse_loaded(loaded);
+pub fn check_loaded(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
+    check_parsed(checker, parse_loaded(loaded))
+}
+
+/// [`check_loaded`] for `vow test`: with the declarations that make values for the tests of the
+/// first file that have parameters ([`Globals::run_tests_of`]).
+pub fn check_tests(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
+    check_parsed(checker, parse_for(loaded, true))
+}
+
+fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
+    let Parsed { sources, mut diags, decls, derived, packages } = parsed;
     let derived: HashMap<Span, Derived> = derived.into_iter().map(|d| (d.span, d)).collect();
     let mut declarations = 0;
     let mut user_decls = Vec::new();
