@@ -268,7 +268,8 @@ def check_files(top):
             fail(f"{f}: {why}")
         if page.titles != 1 and f.startswith("docs/"):
             fail(f"{f}: {page.titles} elements `h1`")
-        if "{{" in re.sub(r"<pre>.*?</pre>", "", read(top, f), flags=re.S):
+        # The text itself may be about `{{`, which is a brace in a `$"..{e}.."`.
+        if re.search(r"\{\{\w+\}\}", re.sub(r"<pre>.*?</pre>", "", read(top, f), flags=re.S)):
             fail(f"{f}: a place of the template is not filled in")
         for link in page.links:
             if why := links.follow(f, link):

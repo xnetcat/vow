@@ -17,20 +17,19 @@ import "std/sort.vow";
 fn bigger(a: i64, b: i64) -> Bool { b <= a }             // descending
 fn gone(x: i64) -> Unit { Unit.unit }
 
-proc main() -> i64 {
+proc main() {
   let m = map.new(i64);
   let k = "apple";
-  let m = map.set(i64, m, k, 5);
-  let m = map.update(i64, m, k, 0, fn(n: i64) => n + 1);   // start value 0 when absent
-  io.print_i64(map.get(i64, m, k, -1));                    // -1 when absent
+  let m = map.set(m, k, 5);
+  let m = map.update(m, k, 0, fn(n) => n + 1);   // start value 0 when absent
+  print_line(map.get(m, k, -1));                      // -1 when absent
   Str.drop(k);
-  map.free(i64, m, gone);
-  let v = vec.push(i64, vec.push(i64, vec.new(i64), 3), 9);
-  let v = sort.vec(i64, v, bigger);                        // le(x, y): x may come first
-  let v = if 0 < vec.len(i64, v) { vec.set(i64, v, 0, 100) } else { v };
-  vec.each(i64, v, proc(i: i64, ref x: i64) => io.print_i64(x));
-  vec.drop(i64, v);                                        // `drop`: elements need no freeing
-  0
+  map.free(m, gone);
+  let v = vec.push(vec.push(vec.new(i64), 3), 9);
+  let v = sort.vec(v, bigger);                        // le(x, y): x may come first
+  let v = if 0 < vec.len(v) { vec.set(v, 0, 100) } else { v };
+  vec.each(v, proc(i, ref x) => print_line(x));
+  vec.drop(v);                                        // `drop`: elements need no freeing
 }
 // prints: 6
 // prints: 100
@@ -44,7 +43,7 @@ proves that the result is ordered; `sort.str_le(a, b)` compares strings. A map w
 
 **Functions as arguments** (`fn`, `proc` or lambda `fn(x: i64) => e`, `proc(ref x: Str) => e`).
 A parameter is written `f: (x: i64) -> i64`, or `run: proc(x: i64) -> Unit` for one with effects.
-They cannot be stored, returned or chosen at run time, and a lambda captures only copyable values.
+They cannot be stored, returned or chosen at run time, and a lambda only borrows linear values.
 
 **Functions that are kept** (`std/fun.vow`): `fun.Proc(A, R)` is a linear value, for tables of handlers, callbacks, middleware.
 It owns one value, its environment, and takes one argument (use a data type for several).
@@ -56,21 +55,18 @@ import "std/fun.vow";
 fn nothing(e: Unit) -> Unit { e }
 
 // fun.new(Env, A, R, env, call, free): linear things go into `env`, copyable ones may be captured.
-proc times(k: i64) -> fun.Proc(i64, i64) { fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, a: i64) => a * k, nothing) }
+proc times(k: i64) -> fun.Proc(i64, i64) { fun.new(Unit.unit, proc(ref e: Unit, a: i64) => a * k, nothing) }
 proc prefix(s: Str) -> fun.Proc(Str, Str) {
-  fun.new(Str, Str, Str, s, proc(ref s: Str, a: Str) => { let r = Str.concat(Str.clone(s), a); Str.drop(a); r }, Str.drop)
+  fun.new(s, proc(ref s: Str, a: Str) => { let r = $"{s}{a}"; Str.drop(a); r }, Str.drop)
 }
 
-proc main() -> i64 {
-  let v = vec.push(fun.Proc(i64, i64), vec.push(fun.Proc(i64, i64), vec.new(fun.Proc(i64, i64)), times(2)), times(10));
-  vec.each(fun.Proc(i64, i64), v, proc(i: i64, ref f: fun.Proc(i64, i64)) => io.print_i64(fun.call(i64, i64, f, 7)));
-  vec.drain(fun.Proc(i64, i64), v, proc(f: fun.Proc(i64, i64)) => fun.drop(i64, i64, f));   // a proc frees them
+proc main() {
+  let v = vec.push(vec.push(vec.new(fun.Proc(i64, i64)), times(2)), times(10));
+  vec.each(v, proc(i, ref f) => print_line(fun.call(f, 7)));
+  vec.drain(v, proc(f) => fun.drop(f));   // a proc frees them
   let p = prefix("hello ");
-  let s = fun.call(Str, Str, p, "you\n");
-  io.print_str(s);
-  Str.drop(s);
-  fun.drop(Str, Str, p);
-  0
+  print_line(fun.call(p, "you"));
+  fun.drop(p);
 }
 // prints: 14
 // prints: 70

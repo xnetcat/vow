@@ -1,24 +1,21 @@
 # The library
 
 `std/builtins.vow` and `std/std.vow` are always there; import the rest as `std/NAME.vow`.
-`ghost` proofs left out below as `..`; `T`/`V` are type arguments.
+`..` are proofs; `T`, `V`, `A`, `n` are types and sizes, which a call leaves out when its other arguments say them.
 
 ```text
-always     Str.len(ref s) -> i64          Str.byte(ref s, i, ..) -> i64     Str.eq(ref a, ref b) -> Bool
-           Str.concat(a, ref b) -> Str    Str.clone(ref s) -> Str           Str.from_i64(n) -> Str
-           Str.push(s, byte, ..) -> Str   Array.new(T, n, fill, ..)         Array.get(T, n, ref a, i, ..) -> T
-           Array.set(T, n, a, i, v, ..)   std.print_line(s)                 std.push_i64(s, n) -> Str
-           std.push_newline(s) -> Str     std.min(a, b)  std.max(a, b)      std.abs(a)
-
+always     Str.len(ref s) -> i64  Str.byte(ref s, i, ..) -> i64  Str.eq(ref a, ref b) -> Bool  Str.concat(a, ref b) -> Str
+           Str.clone(ref s) -> Str  Str.from_i64(n) -> Str  Str.push(s, byte, ..) -> Str  Array.new(T, n, fill, ..)
+           Array.get(T, n, ref a, i, ..) -> T  Array.set(T, n, a, i, v, ..)  std.print_line(s)  std.push_i64(s, n) -> Str
+           std.push_newline(s) -> Str  std.min(a, b)  std.max(a, b)  std.abs(a)
 text       split(ref s, ref sep) -> text.List  words(ref s) / lines(ref s) -> text.List  nth(ref l, i, other) -> Str
  (strings) length(ref l) -> i64  drop_list(l)  to_vec(l) -> vec.Vec(Str)  join(ref l, ref sep) -> Str
            find(ref s, ref what, from) -> option.Option(i64)  contains(ref s, ref what) -> Bool
            find_byte(ref s, b, from) -> option.Option(i64)  slice(ref s, from, to) -> Str  trim(ref s) -> Str
            parse_i64(ref s) -> option.Option(i64)  starts_with, ends_with, compare
-vec        new(T)  len(T, v)  at(T, v, i, ..)  push(T, v, x)  pop(T, v, ..)  set(T, v, i, x, ..)
-           swap(T, v, i, x, ..)  exchange(T, v, i, j, ..)  remove(T, v, i, ..)  each(T, v, run)
-           fold(T, A, v, start, fn(acc: A, ref x: T) => ..)  drop(T, v)  truncate(T, v, n, drop)
-           each(T, v, proc(i: i64, ref x: T) => ..)  free_all(T, v, fn(x: T) => ..)
+vec        new(T)  len(T, v)  at(T, v, i, ..)  push(T, v, x)  pop(T, v, ..)  set(T, v, i, x, ..)  swap(T, v, i, x, ..)
+           exchange(T, v, i, j, ..)  remove(T, v, i, ..)  fold(T, A, v, start, fn(acc: A, ref x: T) => ..)  drop(T, v)
+           truncate(T, v, n, drop)  each(T, v, proc(i: i64, ref x: T) => ..)  free_all(T, v, fn(x: T) => ..)
            pop gives taken(v, x); remove gives removed(v, x); update gives sized(v, len)
 map        new(V) len(V, m) has(V, m, k) get(V, m, k, other) set(V, m, k, v) update(V, m, k, start, f)
            insert(V, m, k, v) remove(V, m, k) free(V, m, fn(v: V) => ..)
