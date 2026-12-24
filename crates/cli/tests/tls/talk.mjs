@@ -45,14 +45,15 @@ const running = new Set();
 process.on("exit", () => running.forEach((p) => p.kill("SIGKILL")));
 
 // Runs a program to its end. `out` is what it wrote, or with `hashed` the hash of that.
-// Its input ends at once, or when `until` stands in its output.
-const run = (command, args, { input = "", limit = 20000, hashed = false, until = "" } = {}) => new Promise((done) => {
+// Its input ends at once, or when `until` stands in its output. `heard` gets the output as it comes.
+const run = (command, args, { input = "", limit = 20000, hashed = false, until = "", heard = () => {} } = {}) => new Promise((done) => {
   const p = spawn(command, args);
   running.add(p);
   const hash = crypto.createHash("sha256"), parts = [], errors = [];
   const timer = setTimeout(() => p.kill("SIGKILL"), limit);
   p.stdout.on("data", (d) => {
     if (hashed) hash.update(d); else parts.push(d);
+    heard(d);
     if (until && Buffer.concat(parts).includes(until)) p.stdin.end();
   });
   p.stderr.on("data", (d) => errors.push(d));
@@ -92,6 +93,22 @@ const openssl = async (id, args, use) => {
   try { await use(port, p, () => said); } finally { p.kill("SIGKILL"); running.delete(p); }
 };
 
+// Types text, and `k` and `K` to change keys, into a program of OpenSSL's, and `Q` at the end. It knows a command only
+// at the beginning of what it reads at once, and leaves out the rest. So each line waits for what the one before it does:
+// `text()` has the lines that arrived, and `said()` has the word `changed` for every change.
+const type = async (p, lines, text, said, changed) => {
+  let changes = 0;
+  for (const x of lines) {
+    const command = x === "k" || x === "K";
+    if (command) changes++;
+    const done = () => command ? said().split(changed).length - 1 >= changes : text().includes(`${x}\n`);
+    p.stdin.write(`${x}\n`);
+    for (let i = 0; i < 400 && !done(); i++) await sleep(10);
+  }
+  p.stdin.write("Q\n");
+};
+const typed = ["one", "k", "two", "K", "three", "K", "K", "four"];
+
 const clean = (r) => r.code === 0 && r.signal === null;
 const suites = ["TLS_CHACHA20_POLY1305_SHA256", "TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384"];
 const request = put("request.txt", "GET / HTTP/1.0\r\n\r\n");
@@ -125,11 +142,12 @@ const withServers = async () => {
     });
   }
   // Nothing goes missing without a word: this server ends without the goodbye that TLS asks for.
-  // `k` and `K` at the beginning of a line change the server's key; with `K` it wants a new one of ours.
+  // `k` and `K` change the server's key; with `K` it wants a new one of ours.
   await openssl(ids.p256, [], async (port, p, said) => {
-    const answer = client(port, { data: small });
+    let text = "";
+    const answer = client(port, { data: small, heard: (d) => (text += d) });
     for (let i = 0; i < 200 && !said().includes("hello"); i++) await sleep(10);
-    for (const x of ["one\n", "k\n", "two\n", "K\n", "three\n", "K\n", "K\n", "four\n", "Q\n"]) { p.stdin.write(x); await sleep(40); }
+    await type(p, typed, () => text, said, "SSL_do_handshake -> 1");
     const r = await answer;
     check("client, the server's keys change", clean(r) && r.err === "connected\nread: the connection was cut off\n" && r.out.toString() === "one\ntwo\nthree\nfour\n", r.err + r.out);
   });
@@ -225,10 +243,11 @@ const withClients = async () => {
   const s = await serve(ids.p256);
   const p = spawn("openssl", ["s_client", "-connect", `127.0.0.1:${s.port}`, "-CAfile", roots]);
   running.add(p);
-  let text = "";
+  let text = "", said = "";
   p.stdout.on("data", (d) => (text += d));
+  p.stderr.on("data", (d) => (said += d));
   for (let i = 0; i < 300 && !text.includes("Verify return code"); i++) await sleep(10);
-  for (const x of ["one\n", "k\n", "two\n", "K\n", "three\n", "K\n", "K\n", "four\n", "Q\n"]) { p.stdin.write(x); await sleep(40); }
+  await type(p, typed, () => text, () => said, "KEYUPDATE\n");
   const end = await s.end;
   p.kill();
   check("server, the client's keys change", clean(end) && end.err === "" && ["one", "two", "three", "four"].every((x) => text.includes(`\n${x}\n`)), end.err + text.slice(-200));
