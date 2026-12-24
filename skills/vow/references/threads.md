@@ -5,7 +5,7 @@ earlier result, not even a proof through `auto`, and what one borrows no other c
 over channels (`std/chan.vow`) or use one value in turn (`std/shared.vow`); `std/par.vow` has folds, maps and sorting. Deadlock is possible: never use a cell inside a `shared.use`
 of the same cell, and take several in one order. `vow test FILE --schedules 1000` tries many orders of the threads, or all, and shows a deadlock or a wrong result step by step.
 
-**Many calls that wait, limits of time, stopping** (`std/task.vow`, [Threads](https://xnetcat.github.io/vow/docs/threads.md) 7): `task.all(T, n, limit, proc(i: i64) => ..)` returns when all have, with the results in
+**Many calls that wait, limits of time, stopping** (`std/task.vow`, [Threads](https://xnetcat.github.io/vow/docs/threads.md) 7): `task.all(n, limit, proc(i) => ..)` returns when all have, with the results in
 order, and may borrow; also `task.all_ok`, `race`, `first_ok`, `each`, `jobs`, `retry`. A `task.Stop` ends waits: `task.new_for(ns)`, passed as `ref s`, to `task.recv`, `task.sleep`,
 `net.dial_until`, `http.fetch_until`; ask `task.stopped(s)` in long loops; free it with `task.drop`. `http.serve_until` with `task.on_signals(s)` ends cleanly at Ctrl-C.
 
