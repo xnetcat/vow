@@ -350,7 +350,9 @@ fn only_what_changed_runs() {
     expect("seed", &["--seed", "4", "t.vow"], [same, same, ran]);
     let out = test_in(&dir, &["--cases", "30", "t.vow"]);
     assert_eq!(said(&out)[2], "t.vow: test.sums (30 cases) ran", "{}", out.stdout);
-    for limit in ["-s 4096", "-t 100", "-d 4000000"] {
+    // macOS refuses every limit for the data.
+    let limits: &[&str] = if cfg!(target_os = "macos") { &["-s 4096", "-t 100"] } else { &["-s 4096", "-t 100", "-d 4000000"] };
+    for limit in limits {
         let mut c = Command::new("sh");
         c.args(["-c", &format!("ulimit {limit}; exec \"$0\" test t.vow"), vow_bin()]);
         let out = run_cmd(c.current_dir(&dir.0).env(CACHE_DIR_VAR, dir.path("cache")), Duration::from_secs(120));

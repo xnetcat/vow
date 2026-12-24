@@ -56,6 +56,14 @@ const NO_STACK: (&str, &str, &str) = ("worker", "      put(head + 4, part);\n",
     "      if (part.length === 13) { const fall = () => 1 + fall(); fall(); }\n      put(head + 4, part);\n");
 const NO_END: (&str, &str, &str) = ("worker", "      from += part.length;\n",
     "      from += part.length;\n      if (part.length === 13) for (tell();;);\n");
+/// Of two threads that print 13 bytes each, one has the lock and waits until the other has ended the program, which it does
+/// because its stack is used up in front of the lock. Then the stack of the first one ends, too. The word 8 of `common` is free.
+const TWO_ENDS: [(&str, &str, &str); 2] = [
+    ("worker", "    lock();\n    for (let from", "    const fall = () => 1 + fall(), second = bytes.length === 13 && Atomics.add(common, 8, 1) === 1;\n    \
+     if (second) { while (Atomics.load(common, LOCK) === 0) Atomics.wait(common, LOCK, 0, 1); fall(); }\n    lock();\n    for (let from"),
+    ("worker", "      put(head + 4, part);\n",
+     "      if (part.length === 13) { while (Atomics.load(common, OVER) === 0) Atomics.wait(common, OVER, 0, 1); fall(); }\n      put(head + 4, part);\n"),
+];
 
 #[test]
 fn threads_from_javascript() {
@@ -82,14 +90,15 @@ fn threads_from_javascript() {
 fn where_the_stack_ends() {
     let d = TempDir::new("wasm-threads-stack");
     let module = module(&d);
-    let (no_stack, no_end) = (d.path("no-stack"), d.path("no-end"));
+    let (no_stack, no_end, two_ends) = (d.path("no-stack"), d.path("no-end"), d.path("two-ends"));
     changed_web(no_stack.as_ref(), &[NO_STACK]);
+    changed_web(two_ends.as_ref(), &TWO_ENDS);
     changed_web(no_end.as_ref(), &[NO_END]);
     let web = root().join("web");
     let failed = Mutex::new(String::new());
     std::thread::scope(|scope| {
         for engine in engines() {
-            let mut runs = vec![(*engine, &no_stack, "the_stack_ends_inside_print")];
+            let mut runs = vec![(*engine, &no_stack, "the_stack_ends_inside_print"), (*engine, &two_ends, "the_stack_ends_in_two_threads")];
             if *engine == "node" {
                 runs.push(("node", &no_end, "a_thread_that_does_nothing_more")); // the others cannot end a worker in a loop
                 runs.push(("node --no-liftoff", &web, "the_stack_ends_anywhere")); // so that calls take the same room all the time
@@ -137,7 +146,7 @@ fn what_the_host_does_is_needed() {
         ("threads", "      deliver();\n      return f();", "      return f();", "output_calls_the_program_before_the_next_text"),
         ("worker", "still(() => new WebAssembly.Instance(m.module, env))", "new WebAssembly.Instance(m.module, env)", "a_thread_begins_while_the_memory_stands_still"),
         ("worker", "        stay();\n        Atomics.wait(words", "        Atomics.wait(words", "a_thread_begins_while_the_memory_stands_still"),
-        ("worker", "      if (held) unlock(); // the first one waits for it\n", "", "the_stack_ends_inside_print"),
+        ("worker", "      if (held) unlock(); // the first one waits for it\n", "", "the_stack_ends_in_two_threads"),
         ("threads", " && waits()) drain();", ") drain();", "a_thread_that_does_nothing_more"),
     ];
     let d = TempDir::new("wasm-threads-mutants");
@@ -151,12 +160,13 @@ fn what_the_host_does_is_needed() {
                     let k = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let Some((file, from, to, case)) = MUTANTS.get(k) else { return };
                     let web = d.path(&format!("web{k}"));
-                    let also = match *case {
-                        "the_stack_ends_inside_print" => NO_STACK,
-                        "a_thread_that_does_nothing_more" => NO_END,
-                        _ => ("", "", ""),
+                    let mut changes = match *case {
+                        "the_stack_ends_in_two_threads" => TWO_ENDS.to_vec(),
+                        "a_thread_that_does_nothing_more" => vec![NO_END],
+                        _ => Vec::new(),
                     };
-                    changed_web(web.as_ref(), &[also, (file, from, to)]);
+                    changes.push((file, from, to));
+                    changed_web(web.as_ref(), &changes);
                     // Bun asks a worker to leave, which has to come out of its loop for that.
                     let engine = if case.starts_with("a_hundred") { "deno" } else if from.contains("Atomics.wait(words") { "bun" } else { "node" };
                     if !engines().contains(&engine) {
