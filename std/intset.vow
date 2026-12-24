@@ -1,0 +1,122 @@
+// Sets of numbers. `import "std/intset.vow";`. For strings there is `std/set.vow`.
+//
+// A set is the hash table of `std/intmap.vow` with nothing at each key: the same guarantees, the same
+// order (that in which the numbers came, until one is taken out; then the last one takes its place), and
+// the same defence against numbers chosen to collide.
+
+import "std/vec.vow";
+import "std/table.vow";
+
+type intset.Set : Own { set(t: table.Table(i64, Unit)) }
+
+fn intset.new() -> intset.Set { intset.Set.set(table.new(i64, Unit)) }
+
+fn intset.len(ref s: intset.Set) -> i64 { table.len(i64, Unit, s.t) }
+
+fn intset.has(ref s: intset.Set, k: i64) -> Bool {
+  match table.find(i64, Unit, table.same, s.t, k, table.mix(k)) { absent => false, at(i) => true }
+}
+
+// Puts `k` into the set.
+fn intset.add(s: intset.Set, k: i64) -> intset.Set {
+  let set(t) = s;
+  intset.Set.set(table.set(i64, Unit, table.mix, table.same, table.id, t, k, Unit.unit))
+}
+
+// A set after a change, and whether there was one.
+type intset.Changed : Own { changed(s: intset.Set, did: Bool) }
+
+// Puts `k` into the set, and says whether it is new there.
+fn intset.insert(s: intset.Set, k: i64) -> intset.Changed {
+  let set(t) = s;
+  match table.insert(i64, Unit, table.mix, table.same, table.done, t, k, Unit.unit) {
+    fresh(t) => intset.Changed.changed(intset.Set.set(t), true),
+    replaced(t, old) => intset.Changed.changed(intset.Set.set(t), false),
+  }
+}
+
+// Takes `k` out, and says whether it was there.
+fn intset.remove(s: intset.Set, k: i64) -> intset.Changed {
+  let set(t) = s;
+  match table.remove(i64, Unit, table.mix, table.same, t, k) {
+    missing(t) => intset.Changed.changed(intset.Set.set(t), false),
+    removed(t, key, value) => {
+      let u = table.done(key);
+      intset.Changed.changed(intset.Set.set(t), true)
+    },
+  }
+}
+
+fn intset.free(s: intset.Set) -> Unit {
+  let set(t) = s;
+  table.free(i64, Unit, t, table.done, fn(u: Unit) => u)
+}
+
+// ----- All of a set -----
+
+// `f(.. f(f(start, k0), k1) .., kn)`.
+fn intset.fold(ghost A: Own, ref s: intset.Set, start: A, f: (acc: A, ref k: i64) -> A) -> A {
+  vec.fold(i64, A, s.t.keys, start, f)
+}
+
+proc intset.each(ref s: intset.Set, run: proc(ref k: i64) -> Unit) -> Unit {
+  vec.each(i64, s.t.keys, proc(i: i64, ref k: i64) => run(k))
+}
+
+// The numbers of the set, without a copy.
+fn intset.to_vec(s: intset.Set) -> vec.Vec(i64) {
+  let set(t) = s;
+  let table(keys, values, index) = t;
+  let u = vec.drop(Unit, values);
+  let w = vec.drop(i64, index);
+  keys
+}
+
+fn intset.take_all(s: intset.Set, v: vec.Vec(i64)) -> intset.Set decreases vec.len(i64, v) {
+  if 0 < vec.len(i64, v) {
+    let removed(v, k) = vec.take_last(i64, v);
+    let changed(s, did) = intset.insert(s, k);
+    intset.take_all(s, v)
+  } else {
+    let u = vec.free(i64, v);
+    s
+  }
+}
+
+// The set of the numbers in `v`, the last one first.
+fn intset.of_vec(v: vec.Vec(i64)) -> intset.Set { intset.take_all(intset.new(), v) }
+
+fn intset.add_from(s: intset.Set, ref v: vec.Vec(i64), i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> intset.Set
+    decreases vec.len(i64, v) - i {
+  if i < vec.len(i64, v) { intset.add_from(intset.add(s, vec.at(i64, v, i)), v, i + 1) } else { s }
+}
+
+// Adds every number of `b` to `a`.
+fn intset.union(a: intset.Set, ref b: intset.Set) -> intset.Set { intset.add_from(a, b.t.keys, 0) }
+
+// Adds those of the numbers in `v` to `s` that are in `b`, or that are not when `want` is `false`.
+fn intset.pick(s: intset.Set, ref v: vec.Vec(i64), ref b: intset.Set, want: Bool, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> intset.Set
+    decreases vec.len(i64, v) - i {
+  if i < vec.len(i64, v) {
+    let keep = if intset.has(b, vec.at(i64, v, i)) { want } else { !want };
+    intset.pick(if keep { intset.add(s, vec.at(i64, v, i)) } else { s }, v, b, want, i + 1)
+  } else {
+    s
+  }
+}
+
+// What is in both.
+fn intset.intersection(ref a: intset.Set, ref b: intset.Set) -> intset.Set { intset.pick(intset.new(), a.t.keys, b, true, 0) }
+
+// What is in `a` and not in `b`.
+fn intset.difference(ref a: intset.Set, ref b: intset.Set) -> intset.Set { intset.pick(intset.new(), a.t.keys, b, false, 0) }
+
+fn intset.all_in(ref v: vec.Vec(i64), ref b: intset.Set, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool
+    decreases vec.len(i64, v) - i {
+  if i < vec.len(i64, v) { intset.has(b, vec.at(i64, v, i)) && intset.all_in(v, b, i + 1) } else { true }
+}
+
+// Whether everything in `a` is in `b`.
+fn intset.subset(ref a: intset.Set, ref b: intset.Set) -> Bool { intset.len(a) <= intset.len(b) && intset.all_in(a.t.keys, b, 0) }
+
+fn intset.same(ref a: intset.Set, ref b: intset.Set) -> Bool { intset.len(a) == intset.len(b) && intset.all_in(a.t.keys, b, 0) }

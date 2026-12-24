@@ -1,0 +1,150 @@
+// `std/heap.vow` against a vector that `std/sort.vow` keeps sorted.
+import "std/heap.vow";
+import "std/random.vow";
+import "std/sort.vow";
+
+fn up(x: i64, y: i64) -> Bool { x <= y }
+
+fn gone(x: i64) -> Unit { Unit.unit }
+
+// Whether everything comes out in order, `left` values in all.
+proc in_order(h: heap.Heap(i64, up), left: i64) -> Bool {
+  loop (h: heap.Heap(i64, up) = h, last: i64 = -9223372036854775808, left: i64 = left, ok: Bool = true) -> Bool {
+    if 0 < heap.len(i64, up, h) {
+      let popped(h, x) = heap.pop(i64, up, h);
+      continue(h, x, left - 1, ok && last <= x)
+    } else {
+      heap.free(i64, up, h, gone);
+      break(ok && left == 0)
+    }
+  }
+}
+
+proc random_vec(n: i64, seed: i64, most: i64, ghost some: Eq(Bool, 0 < most, true)) -> vec.Vec(i64) {
+  loop (i: i64 = 0, rng: random.Rng = random.from(seed), v: vec.Vec(i64) = vec.new(i64)) -> vec.Vec(i64) {
+    if i < n {
+      let mk(x, rng) = random.below(most, rng);
+      continue(i + 1, rng, vec.push(i64, v, x))
+    } else {
+      break(v)
+    }
+  }
+}
+
+proc test.every_size_comes_out_in_order() -> Bool {
+  loop (n: i64 = 0, ok: Bool = true) -> Bool {
+    if n < 200 {
+      let a = in_order(heap.of_vec(i64, up, random_vec(n, n, 1000000)), n);
+      // Many equal ones.
+      let b = in_order(heap.of_vec(i64, up, random_vec(n, n, 5)), n);
+      continue(n + 1, ok && a && b)
+    } else {
+      break(ok)
+    }
+  }
+}
+
+// The sum of the values, which shows that they are the same ones.
+fn sum(ref v: vec.Vec(i64)) -> i64 { vec.fold(i64, i64, v, 0, fn(a: i64, x: i64) => a + x * x) }
+
+proc test.values_are_kept() -> Bool {
+  let v = random_vec(5000, 3, 1000000);
+  let before = sum(v);
+  let w = heap.to_vec(i64, up, heap.of_vec(i64, up, v));
+  let after = sum(w);
+  let n = vec.len(i64, w);
+  vec.drop(i64, w);
+  before == after && n == 5000
+}
+
+// Puts `x` into the sorted `v`.
+proc insert(v: vec.Vec(i64), x: i64) -> vec.Vec(i64) { sort.vec(i64, vec.push(i64, v, x), fn(a: i64, b: i64) => b <= a) }
+
+type Run : Own { run(h: heap.Heap(i64, up), v: vec.Vec(i64), ok: Bool) }
+
+// A push, a pop or a replacement, in the heap and in the model, whose smallest value is its last.
+proc step(r: Run, op: i64, x: i64) -> Run {
+  let run(h, v, ok) = r;
+  if 0 < heap.len(i64, up, h) && 5 < op {
+    if 0 < vec.len(i64, v) {
+      let taken(v, least) = vec.pop(i64, v);
+      let shown = vec.at(i64, h.items, 0);
+      if op == 9 {
+        let popped(h, y) = heap.replace(i64, up, h, x);
+        Run.run(h, insert(v, x), ok && y == least && shown == least)
+      } else {
+        let popped(h, y) = heap.pop(i64, up, h);
+        Run.run(h, v, ok && y == least && shown == least)
+      }
+    } else {
+      Run.run(h, v, false)
+    }
+  } else {
+    Run.run(heap.push(i64, up, h, x), insert(v, x), ok)
+  }
+}
+
+proc test.random_operations() -> Bool {
+  let r = loop (i: i64 = 0, rng: random.Rng = random.from(11), r: Run = Run.run(heap.new(i64, up), vec.new(i64), true)) -> Run {
+    if i < 4000 {
+      let mk(op, rng) = random.below(10, rng);
+      let mk(x, rng) = random.below(300, rng);
+      continue(i + 1, rng, step(r, op, x))
+    } else {
+      break(r)
+    }
+  };
+  let run(h, v, ok) = r;
+  let same = heap.len(i64, up, h) == vec.len(i64, v);
+  heap.free(i64, up, h, gone);
+  vec.drop(i64, v);
+  ok && same
+}
+
+type Job : Own { job(name: Str, at: i64) }
+
+fn sooner(ref x: Job, ref y: Job) -> Bool { x.at <= y.at }
+
+fn drop_job(j: Job) -> Unit { match j { job(name, at) => Str.drop(name) } }
+
+proc test.values_that_own_memory() -> Bool {
+  let h = loop (i: i64 = 0, h: heap.Heap(Job, sooner) = heap.new(Job, sooner)) -> heap.Heap(Job, sooner) {
+    if i < 500 {
+      let at = i64.rem(i * 7919, 500);
+      continue(i + 1, heap.push(Job, sooner, h, Job.job(std.push_i64("job ", at), at)))
+    } else {
+      break(h)
+    }
+  };
+  loop (i: i64 = 0, h: heap.Heap(Job, sooner) = h, ok: Bool = true) -> Bool {
+    if i < 250 && 0 < heap.len(Job, sooner, h) {
+      let popped(h, j) = heap.pop(Job, sooner, h);
+      let job(name, at) = j;
+      let want = std.push_i64("job ", i);
+      let same = Str.eq(name, want);
+      Str.drop(name);
+      Str.drop(want);
+      continue(i + 1, h, ok && same && at == i)
+    } else {
+      let left = heap.len(Job, sooner, h);
+      heap.free(Job, sooner, h, drop_job);
+      break(ok && left == 250)
+    }
+  }
+}
+
+// An order that is none: nothing is lost, and everything ends.
+fn never(x: i64, y: i64) -> Bool { false }
+
+proc test.an_order_that_is_none() -> Bool {
+  let h = heap.of_vec(i64, never, random_vec(1000, 1, 1000));
+  loop (h: heap.Heap(i64, never) = h, n: i64 = 0) -> Bool {
+    if 0 < heap.len(i64, never, h) {
+      let popped(h, x) = heap.pop(i64, never, h);
+      continue(h, n + 1)
+    } else {
+      heap.free(i64, never, h, gone);
+      break(n == 1000)
+    }
+  }
+}

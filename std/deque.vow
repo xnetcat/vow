@@ -1,0 +1,294 @@
+// A queue with two ends: a sequence that grows and shrinks at both. `import "std/deque.vow";`
+//
+// Adding or taking a value at either end takes constant time on average, and looking at a place in the
+// middle constant time.
+//
+// It is two vectors end to end, not a ring: a ring has empty places, and a value of a linear type
+// can stand in for none, so each place would need a word that says whether it is empty. The first
+// value is the last one of `front`, and the values of `back` follow those of `front`. When a value is
+// taken from an end that has none left, the other vector moves over: all of it as long as only one end
+// has run out, as in a queue, so that each value moves once; three quarters of it after both have, so
+// that at most four values move for each one taken, in whatever order the ends are used.
+//
+// What is proved: no access is out of bounds, everything is freed once, every function ends, and the
+// lengths. That the values come out in their order is tested against a model.
+
+import "std/eq.vow";
+import "std/vec.vow";
+
+type deque.Deque(T: Own) : Own {
+  // The values in order: `front` from its last one to its first, then `back` from its first to its last.
+  // `dry`: the ends that have run out so far, 1 for the front and 2 for the back, or their sum.
+  deque(front: vec.Vec(T), back: vec.Vec(T), dry: i64),
+}
+
+fn deque.new(ghost T: Own) -> deque.Deque(T) { deque.Deque.deque(T, vec.new(T), vec.new(T), 0) }
+
+// The values of `v`, without a copy.
+fn deque.of_vec(ghost T: Own, v: vec.Vec(T)) -> deque.Deque(T) {
+  deque.Deque.deque(T, vec.new(T), v, 0)
+}
+
+fn deque.len(ghost T: Own, ref d: deque.Deque(T)) -> i64 { vec.len(T, d.front) + vec.len(T, d.back) }
+
+fn deque.push_back(ghost T: Own, d: deque.Deque(T), x: T) -> deque.Deque(T) {
+  let deque(front, back, dry) = d;
+  deque.Deque.deque(T, front, vec.push(T, back, x), dry)
+}
+
+fn deque.push_front(ghost T: Own, d: deque.Deque(T), x: T) -> deque.Deque(T) {
+  let deque(front, back, dry) = d;
+  deque.Deque.deque(T, vec.push(T, front, x), back, dry)
+}
+
+// A push makes it longer by one. (`room` always holds: a value takes at least 8 bytes.)
+fn deque.len_push_back(
+  ghost T: Own, ghost d: deque.Deque(T), ghost x: T,
+  ghost room: Eq(Bool, 0 <= deque.len(T, d) && deque.len(T, d) < 9223372036854775807, true)
+) -> Eq(i64, deque.len(T, deque.push_back(T, d, x)), deque.len(T, d) + 1) {
+  ghost let grows: (ghost room: Eq(Bool, 0 <= deque.len(T, d) && deque.len(T, d) < 9223372036854775807, true))
+      -> Eq(i64, deque.len(T, deque.push_back(T, d, x)), deque.len(T, d) + 1) = match d {
+    deque(front, back, dry) => fn(ghost room: Eq(Bool, 0 <= vec.len(T, front) + vec.len(T, back)
+        && vec.len(T, front) + vec.len(T, back) < 9223372036854775807, true)) => {
+      ghost let _ = vec.len_push(T, back, x);
+      auto
+    },
+  };
+  ghost let _ = grows(room);
+  auto
+}
+
+fn deque.len_push_front(
+  ghost T: Own, ghost d: deque.Deque(T), ghost x: T,
+  ghost room: Eq(Bool, 0 <= deque.len(T, d) && deque.len(T, d) < 9223372036854775807, true)
+) -> Eq(i64, deque.len(T, deque.push_front(T, d, x)), deque.len(T, d) + 1) {
+  ghost let grows: (ghost room: Eq(Bool, 0 <= deque.len(T, d) && deque.len(T, d) < 9223372036854775807, true))
+      -> Eq(i64, deque.len(T, deque.push_front(T, d, x)), deque.len(T, d) + 1) = match d {
+    deque(front, back, dry) => fn(ghost room: Eq(Bool, 0 <= vec.len(T, front) + vec.len(T, back)
+        && vec.len(T, front) + vec.len(T, back) < 9223372036854775807, true)) => {
+      ghost let _ = vec.len_push(T, front, x);
+      auto
+    },
+  };
+  ghost let _ = grows(room);
+  auto
+}
+
+// ----- Taking values out -----
+
+// A queue that a value was taken out of, with what is known about its length.
+type deque.Popped(T: Own, n: i64) : Own {
+  popped(rest: deque.Deque(T), value: T, ghost len: Eq(i64, deque.len(T, rest), n)),
+}
+
+// The length of a queue that was taken apart.
+fn deque.parts(
+  ghost T: Own, ghost d: deque.Deque(T), ghost front: vec.Vec(T), ghost back: vec.Vec(T), ghost dry: i64,
+  ghost is: Eq(deque.Deque(T), d, deque.Deque.deque(T, front, back, dry))
+) -> Eq(i64, deque.len(T, d), vec.len(T, front) + vec.len(T, back)) {
+  eq.cong(deque.Deque(T), i64, fn(x: deque.Deque(T)) => deque.len(T, x), d,
+    deque.Deque.deque(T, front, back, dry), is)
+}
+
+// Two vectors after values moved from the second one to the first.
+type deque.Moved(T: Own, m: i64, n: i64) : Own {
+  moved(
+    to: vec.Vec(T), from: vec.Vec(T), ghost a: Eq(i64, vec.len(T, to), m),
+    ghost b: Eq(i64, vec.len(T, from), n)
+  ),
+}
+
+// Moves the last `left` values of `from` to the end of `to`, the last one first.
+fn deque.move(
+  ghost T: Own, ghost m: i64, ghost n: i64, to: vec.Vec(T), from: vec.Vec(T), left: i64,
+  ghost lo: Eq(Bool, 0 <= left, true), ghost hi: Eq(Bool, left <= vec.len(T, from), true),
+  ghost room: Eq(Bool, vec.len(T, to) <= 9223372036854775807 - vec.len(T, from), true),
+  ghost a: Eq(i64, vec.len(T, to) + left, m), ghost b: Eq(i64, vec.len(T, from) - left, n)
+) -> deque.Moved(T, m, n) decreases left {
+  if 0 < left {
+    let removed(from, x) = vec.take_last(T, from);
+    ghost let _ = vec.len_push(T, to, x);
+    deque.move(T, m, n, vec.push(T, to, x), from, left - 1)
+  } else {
+    deque.Moved.moved(T, m, n, to, from)
+  }
+}
+
+// Two vectors with `n` values in all, of which the first has some.
+type deque.Halves(T: Own, n: i64) : Own {
+  halves(
+    a: vec.Vec(T), b: vec.Vec(T), ghost some: Eq(Bool, 0 < vec.len(T, a), true),
+    ghost all: Eq(i64, vec.len(T, a) + vec.len(T, b), n)
+  ),
+}
+
+// Moves the values of `from`, or the first three quarters of them once both ends have run out, to the
+// empty vector `to`, the first value last.
+fn deque.share(
+  ghost T: Own, to: vec.Vec(T), from: vec.Vec(T), dry: i64, ghost none: Eq(Bool, 0 < vec.len(T, to), false),
+  ghost some: Eq(Bool, 0 < vec.len(T, from), true)
+) -> deque.Halves(T, vec.len(T, from)) {
+  let n = vec.len(T, from);
+  let keep = if dry == 3 { i64.div(n, 4) } else { 0 };
+  ghost let _ = vec.len_new(T);
+  let moved(kept, from, k, f) = deque.move(T, keep, n - keep, vec.new(T), from, keep);
+  let moved(to, from, t, e) = deque.move(T, n - keep, 0, to, from, n - keep);
+  let moved(from, kept, g, z) = deque.move(T, keep, 0, from, kept, keep);
+  let u = vec.free(T, kept);
+  deque.Halves.halves(T, n, to, from)
+}
+
+// Takes the first value out.
+fn deque.pop_front(ghost T: Own, d: deque.Deque(T), ghost some: Eq(Bool, 0 < deque.len(T, d), true))
+    -> deque.Popped(T, deque.len(T, d) - 1) {
+  match d with is {
+    deque(front, back, dry) => {
+      ghost let whole = deque.parts(T, d, front, back, dry, is);
+      ghost let n: i64 = vec.len(T, front) + vec.len(T, back) - 1;
+      if 0 < vec.len(T, front) {
+        let removed(front, x) = vec.take_last(T, front);
+        deque.Popped.popped(T, n, deque.Deque.deque(T, front, back, dry), x)
+      } else {
+        let dry = i64.or(dry, 1);
+        let halves(front, back, some, all) = deque.share(T, front, back, dry);
+        let removed(front, x) = vec.take_last(T, front);
+        deque.Popped.popped(T, n, deque.Deque.deque(T, front, back, dry), x)
+      }
+    },
+  }
+}
+
+// Takes the last value out.
+fn deque.pop_back(ghost T: Own, d: deque.Deque(T), ghost some: Eq(Bool, 0 < deque.len(T, d), true))
+    -> deque.Popped(T, deque.len(T, d) - 1) {
+  match d with is {
+    deque(front, back, dry) => {
+      ghost let whole = deque.parts(T, d, front, back, dry, is);
+      ghost let n: i64 = vec.len(T, front) + vec.len(T, back) - 1;
+      if 0 < vec.len(T, back) {
+        let removed(back, x) = vec.take_last(T, back);
+        deque.Popped.popped(T, n, deque.Deque.deque(T, front, back, dry), x)
+      } else {
+        let dry = i64.or(dry, 2);
+        let halves(back, front, some, all) = deque.share(T, back, front, dry);
+        let removed(back, x) = vec.take_last(T, back);
+        deque.Popped.popped(T, n, deque.Deque.deque(T, front, back, dry), x)
+      }
+    },
+  }
+}
+
+// Gives every value to `drop` and frees the memory.
+fn deque.free(ghost T: Own, d: deque.Deque(T), drop: (x: T) -> Unit) -> Unit {
+  let deque(front, back, dry) = d;
+  let u = vec.free_all(T, front, drop);
+  vec.free_all(T, back, drop)
+}
+
+// ----- Looking at values -----
+
+// Where value number `i` is: `vec.at(T, d.front, at)` or `vec.at(T, d.back, at)`.
+type deque.Place(T: Own, d: deque.Deque(T)) {
+  front(at: i64, ghost lo: Eq(Bool, 0 <= at, true), ghost hi: Eq(Bool, at < vec.len(T, d.front), true)),
+  back(at: i64, ghost lo: Eq(Bool, 0 <= at, true), ghost hi: Eq(Bool, at < vec.len(T, d.back), true)),
+}
+
+fn deque.find(
+  ghost T: Own, ref d: deque.Deque(T), i: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i < deque.len(T, d), true)
+) -> deque.Place(T, d) {
+  let n = vec.len(T, d.front);
+  if i < n { deque.Place.front(T, d, n - 1 - i) } else { deque.Place.back(T, d, i - n) }
+}
+
+// Value number `i`, for a `T` that may be copied. The first one has the number 0.
+fn deque.get(
+  ghost T: Type, ref d: deque.Deque(T), i: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i < deque.len(T, d), true)
+) -> T {
+  match deque.find(T, d, i) {
+    front(at) => vec.at(T, d.front, at),
+    back(at) => vec.at(T, d.back, at),
+  }
+}
+
+// What `f` makes of value number `i`.
+fn deque.look(
+  ghost T: Own, ghost A: Own, ref d: deque.Deque(T), i: i64, f: (ref x: T) -> A,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < deque.len(T, d), true)
+) -> A {
+  match deque.find(T, d, i) {
+    front(at) => f(vec.at(T, d.front, at)),
+    back(at) => f(vec.at(T, d.back, at)),
+  }
+}
+
+// Puts `x` in the place of value number `i` and takes out what was there.
+fn deque.swap(
+  ghost T: Own, d: deque.Deque(T), i: i64, x: T, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i < deque.len(T, d), true)
+) -> deque.Popped(T, deque.len(T, d)) {
+  match d with is {
+    deque(front, back, dry) => {
+      ghost let whole = deque.parts(T, d, front, back, dry, is);
+      ghost let all: i64 = vec.len(T, front) + vec.len(T, back);
+      let n = vec.len(T, front);
+      if i < n {
+        let at = n - 1 - i;
+        match vec.swap(T, front, at, x) with swapped {
+          taken(rest, y) => {
+            ghost let same = vec.len_swap(T, front, at, x, auto, auto, rest, y, swapped);
+            deque.Popped.popped(T, all, deque.Deque.deque(T, rest, back, dry), y)
+          },
+        }
+      } else {
+        let at = i - n;
+        match vec.swap(T, back, at, x) with swapped {
+          taken(rest, y) => {
+            ghost let same = vec.len_swap(T, back, at, x, auto, auto, rest, y, swapped);
+            deque.Popped.popped(T, all, deque.Deque.deque(T, front, rest, dry), y)
+          },
+        }
+      }
+    },
+  }
+}
+
+fn deque.fold_front(
+  ghost T: Own, ghost A: Own, ref v: vec.Vec(T), i: i64, acc: A, f: (acc: A, ref x: T) -> A,
+  ghost hi: Eq(Bool, i <= vec.len(T, v), true)
+) -> A decreases i {
+  if 0 < i { deque.fold_front(T, A, v, i - 1, f(acc, vec.at(T, v, i - 1)), f) } else { acc }
+}
+
+// `f(.. f(f(start, x0), x1) .., xn)`.
+fn deque.fold(ghost T: Own, ghost A: Own, ref d: deque.Deque(T), start: A, f: (acc: A, ref x: T) -> A)
+    -> A {
+  vec.fold(T, A, d.back, deque.fold_front(T, A, d.front, vec.len(T, d.front), start, f), f)
+}
+
+// Calls `run` for each value, the first one first.
+proc deque.each(ghost T: Own, ref d: deque.Deque(T), run: proc(i: i64, ref x: T) -> Unit) -> Unit {
+  let n = vec.len(T, d.front);
+  loop (i: i64 = n, ghost hi: Eq(Bool, i <= n, true)) -> Unit {
+    if 0 < i { run(n - i, vec.at(T, d.front, i - 1)); continue(i - 1) } else { break(Unit.unit) }
+  };
+  vec.each(T, d.back, proc(i: i64, ref x: T) => run(n + i, x))
+}
+
+// Moves all values of `from` to the end of `to`, the last one first, and frees `from`.
+fn deque.move_all(ghost T: Own, to: vec.Vec(T), from: vec.Vec(T)) -> vec.Vec(T) decreases vec.len(T, from) {
+  if 0 < vec.len(T, from) {
+    let removed(from, x) = vec.take_last(T, from);
+    deque.move_all(T, vec.push(T, to, x), from)
+  } else {
+    let u = vec.free(T, from);
+    to
+  }
+}
+
+// The values in order, in one vector.
+fn deque.to_vec(ghost T: Own, d: deque.Deque(T)) -> vec.Vec(T) {
+  let deque(front, back, dry) = d;
+  if vec.len(T, front) == 0 { let u = vec.free(T, front); back } else { deque.move_all(T, deque.move_all(T, vec.new(T), front), deque.move_all(T, vec.new(T), back)) }
+}
