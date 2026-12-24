@@ -198,6 +198,8 @@ struct Mixer {
     calls: u32,
     mix: vow_ir::TypeId,
     ops: Vec<Simd>,
+    /// Loops over memory that become vector loops: a sum and a fill of integers, and floats times a number.
+    loops: Option<[vow_ir::FuncId; 3]>,
 }
 
 /// Memory for integers, and for each kind of floats.
@@ -214,6 +216,11 @@ fn family(l: Lanes) -> Lanes {
 }
 
 impl Mixer {
+    /// The function that is number `f` of `funs`: those of `loops` come before them.
+    fn id(&self, f: usize) -> vow_ir::FuncId {
+        vow_ir::FuncId((self.loops.map_or(0, |l| l.len()) + f) as u32)
+    }
+
     fn ty(&self, k: Kind) -> Ty {
         match k {
             Kind::Int => Ty::I64,
@@ -325,6 +332,11 @@ impl Mixer {
             return self.leaf(kind);
         }
         let d = depth - 1;
+        if let (Some([sum, ..]), Kind::Int) = (self.loops, kind) {
+            if self.r.chance(40) {
+                return self.a_loop(fb, sum, Kind::Int, d);
+            }
+        }
         match self.r.below(12) {
             0 => {
                 let (c, t) = (self.expr(fb, Kind::Bool, d), self.expr(fb, kind, d));
@@ -387,7 +399,17 @@ impl Mixer {
         let (params, _, counts) = self.funs[f].clone();
         let args = params.iter().enumerate().map(|(i, k)| if i == 0 && counts { int(self.r.below(6) as i64) } else { self.expr(fb, *k, depth) });
         let args = args.collect();
-        Some(call(vow_ir::FuncId(f as u32), args))
+        Some(call(self.id(f), args))
+    }
+
+    /// A call of one of `loops` with 32 to 95 turns; `last` is the kind of its last argument.
+    fn a_loop(&mut self, fb: &mut Fb, f: vow_ir::FuncId, last: Kind, depth: u32) -> Expr {
+        let at = PLACES[if last == Kind::Float { 2 } else { 0 }].1;
+        let (from, n) = (self.expr(fb, Kind::Int, depth), self.expr(fb, Kind::Int, depth));
+        let from = add(prim(PrimOp::And, vec![from, int(0xF8)]), int(at));
+        let n = add(prim(PrimOp::And, vec![n, int(63)]), int(32));
+        let x = self.expr(fb, last, depth);
+        call(f, vec![int(0), n, from, x])
     }
 
     /// Prints all of `x`.
@@ -412,6 +434,12 @@ impl Mixer {
     fn steps(&mut self, fb: &mut Fb, n: usize, last: &mut dyn FnMut(&mut Mixer, &mut Fb) -> Expr) -> Expr {
         if n == 0 {
             return last(self, fb);
+        }
+        if let Some([_, fill, scale]) = self.loops.filter(|_| self.r.chance(25)) {
+            let (f, x) = if self.r.chance(50) { (fill, Kind::Int) } else { (scale, Kind::Float) };
+            let one = self.a_loop(fb, f, x, 1);
+            let rest = self.steps(fb, n - 1, last);
+            return fb.seq(one, rest);
         }
         match self.r.below(10) {
             0 => {
@@ -470,7 +498,31 @@ impl Mixer {
     }
 }
 
-fn random(seed: u64) -> Program {
+/// The functions of `Mixer::loops`: `f(i, n, from, x)` does the turns from `i` to `n` with the numbers of 8 bytes at `from`.
+fn loops(pb: &mut ProgramBuilder) -> [vow_ir::FuncId; 3] {
+    let at = |p: &[Expr]| add(p[2].clone(), mul(p[0].clone(), int(8)));
+    let next = |p: &[Expr], x: Expr| vec![add(p[0].clone(), int(1)), p[1].clone(), p[2].clone(), x];
+    let sum = pb.declare("sum", &[Ty::I64; 4], Ty::I64);
+    pb.define(sum, |_, p| {
+        let more = call(sum, next(p, add(p[3].clone(), load64(at(p)))));
+        if_(lt(p[0].clone(), p[1].clone()), more, p[3].clone(), Ty::I64)
+    });
+    let fill = pb.declare("fill", &[Ty::I64; 4], Ty::Unit);
+    pb.define(fill, |fb, p| {
+        let more = fb.seq(store64(at(p), prim(PrimOp::Xor, vec![load64(at(p)), p[3].clone()])), call(fill, next(p, p[3].clone())));
+        if_(lt(p[0].clone(), p[1].clone()), more, Expr::Unit, Ty::Unit)
+    });
+    let scale = pb.declare("scale", &[Ty::I64, Ty::I64, Ty::I64, Ty::F64], Ty::Unit);
+    pb.define(scale, |fb, p| {
+        let x = prim(PrimOp::FMul, vec![prim(PrimOp::FLoad, vec![at(p)]), p[3].clone()]);
+        let more = fb.seq(prim(PrimOp::FStore, vec![at(p), x]), call(scale, next(p, p[3].clone())));
+        if_(lt(p[0].clone(), p[1].clone()), more, Expr::Unit, Ty::Unit)
+    });
+    [sum, fill, scale]
+}
+
+/// `with_loops`: with calls of [`loops`] among the variables, which on ARM64 and with SSE2 write all registers for vectors.
+fn random(seed: u64, with_loops: bool) -> Program {
     let mut r = Rng(seed);
     let mut pb = ProgramBuilder::new();
     let ty = |k: &Kind| match k {
@@ -488,7 +540,8 @@ fn random(seed: u64) -> Program {
             data.extend_from_slice(&edge(&mut r, lanes).to_le_bytes()[..lanes.bytes() as usize]);
         }
     }
-    let mut m = Mixer { r, funs: Vec::new(), vars: Vec::new(), calls: 0, mix, ops: Simd::all().collect() };
+    let loops = with_loops.then(|| loops(&mut pb));
+    let mut m = Mixer { r, funs: Vec::new(), vars: Vec::new(), calls: 0, mix, ops: Simd::all().collect(), loops };
     for _ in 0..3 + m.r.below(4) {
         // Some with more in variables than there are registers.
         let size = if m.r.chance(25) { 40 } else { 10 };
@@ -502,7 +555,7 @@ fn random(seed: u64) -> Program {
         for f in 0..m.funs.len() {
             let (params, kind, counts) = m.funs[f].clone();
             let args = params.iter().enumerate().map(|(i, k)| if i == 0 && counts { int(7) } else { m.leaf(*k) }).collect();
-            let result = call(vow_ir::FuncId(f as u32), args);
+            let result = call(m.id(f), args);
             let one = m.shown(fb, kind, result);
             out = fb.seq(one, out);
         }
@@ -511,6 +564,43 @@ fn random(seed: u64) -> Program {
     let mut p = pb.finish(main);
     p.data = vec![(PLACES[0].1, data)];
     p
+}
+
+/// Branches whose two sides differ only in a vector: `a64twins.rs` leaves one side where a conditional move can
+/// tell it the value, and there is none for vectors.
+#[test]
+fn sides_that_differ_in_a_vector() {
+    let mut programs = Vec::new();
+    for wide in [false, true] {
+        for lanes in [Lanes::I64, Lanes::F64] {
+            let ty = if wide { Ty::V256 } else { Ty::V128 };
+            let load = move |at: i64| simd(SimdOp::Load, lanes, wide, vec![int(at)]);
+            let mut pb = ProgramBuilder::new();
+            // Stores one of two vectors, and gives back the sum of a third one and one of two.
+            let f = pb.func("f", &[Ty::I64, ty, ty, ty], ty, |fb, p| {
+                let stored = |v: &Expr| simd(SimdOp::Store, lanes, wide, vec![int(2048), v.clone()]);
+                let one = if_(lt(p[0].clone(), int(3)), stored(&p[1]), stored(&p[2]), Ty::Unit);
+                let sum = |v: &Expr| simd(SimdOp::Add, lanes, wide, vec![p[3].clone(), v.clone()]);
+                let two = if_(lt(int(1), p[0].clone()), sum(&p[2]), sum(&p[1]), ty);
+                fb.seq(one, two)
+            });
+            // The compiler knows neither the number nor the vectors.
+            let step = pb.declare("step", &[Ty::I64], Ty::I64);
+            pb.define(step, |fb, p| {
+                let from = |k: i64| simd(SimdOp::Load, lanes, wide, vec![add(int(AT + 32 * k), mul(p[0].clone(), int(8)))]);
+                let shown = show(fb, call(f, vec![p[0].clone(), from(0), from(1), from(2)]), lanes, wide);
+                let kept = show(fb, load(2048), lanes, wide);
+                let both = fb.seq(shown, kept);
+                let next = fb.seq(both, call(step, vec![add(p[0].clone(), int(1))]));
+                if_(lt(p[0].clone(), int(5)), next, int(0), Ty::I64)
+            });
+            let main = pb.func("main", &[], Ty::I64, |_, _| call(step, vec![int(0)]));
+            let mut p = pb.finish(main);
+            p.data = vec![(AT, (0..20).flat_map(|k| (f64::from(k) * 1.5 + 1.0).to_le_bytes()).collect())];
+            programs.push((format!("{lanes:?}, wide: {wide}"), p));
+        }
+    }
+    compare_all(&programs);
 }
 
 /// 32 bytes that are loaded and never looked at.
@@ -531,8 +621,197 @@ fn vectors_that_nobody_needs() {
 
 #[test]
 fn random_programs_with_vectors_everywhere() {
-    let programs: Vec<(String, Program)> = (0..400).map(|s| (format!("seed {s}"), random(s))).collect();
+    let programs: Vec<(String, Program)> = (0..400).map(|s| (format!("seed {s}"), random(s, false))).collect();
     compare_all(&programs);
+}
+
+/// The same with vectors that live on while a loop over memory, which has vector instructions of its own, runs.
+#[test]
+fn random_programs_with_vectors_around_vector_loops() {
+    let programs: Vec<(String, Program)> = (0..200).map(|s| (format!("seed {s} with loops"), random(s, true))).collect();
+    compare_all(&programs);
+}
+
+/// Prints the 8 words of memory from `at` on.
+fn words(fb: &mut Fb, at: Expr) -> Expr {
+    (0..8).rev().fold(Expr::Unit, |out, k| fb.seq(print(load64(add(at.clone(), int(8 * k)))), out))
+}
+
+/// The first and the last 16 or 32 bytes of the memory, before and after it grows, at addresses that the compiler knows and
+/// does not know: what is next to them stays.
+#[test]
+fn the_ends_of_the_memory() {
+    let mut programs = Vec::new();
+    for wide in [false, true] {
+        let size = if wide { 32 } else { 16 };
+        for known in [false, true] {
+            let p = main_only(|fb| {
+                let mut out = int(0);
+                for grow in [65536, 0] {
+                    let end = if known { int(INITIAL_MEMORY + grow) } else { mem_size() };
+                    for (from, seen) in [(int(0), int(0)), (sub(end.clone(), int(size)), sub(end.clone(), int(64)))] {
+                        let v = simd(SimdOp::Load, Lanes::U8, wide, vec![from.clone()]);
+                        let v = simd(SimdOp::Add, Lanes::U8, wide, vec![v, simd(SimdOp::Splat, Lanes::U8, wide, vec![int(7 + size)])]);
+                        let write = simd(SimdOp::Store, Lanes::U8, wide, vec![from, v]);
+                        let shown = words(fb, seen);
+                        let both = fb.seq(write, shown);
+                        out = fb.seq(both, out);
+                    }
+                    if grow == 65536 {
+                        out = fb.seq(print(mem_grow(int(65536))), out);
+                    }
+                }
+                out
+            });
+            programs.push((format!("wide: {wide}, known: {known}"), p));
+        }
+    }
+    compare_all(&programs);
+}
+
+/// With checks an access of which any byte is outside of the memory ends the program.
+#[test]
+fn vectors_that_leave_the_memory() {
+    let mut programs = Vec::new();
+    for wide in [false, true] {
+        let size = if wide { 32 } else { 16 };
+        for at in [INITIAL_MEMORY - size + 1, INITIAL_MEMORY - 1, INITIAL_MEMORY, -1, -size, i64::MIN, i64::MAX, i64::MAX - size + 1, (1 << 32) + 8] {
+            for known in [true, false] {
+                let at = if known { int(at) } else { add(mem_size(), int(at.wrapping_sub(INITIAL_MEMORY))) };
+                let load = main_only(|_| simd(SimdOp::Bits, Lanes::U8, wide, vec![simd(SimdOp::Load, Lanes::U8, wide, vec![at.clone()])]));
+                let store = main_only(|fb| {
+                    let v = simd(SimdOp::Splat, Lanes::U8, wide, vec![int(1)]);
+                    fb.seq(simd(SimdOp::Store, Lanes::U8, wide, vec![at.clone(), v]), int(0))
+                });
+                programs.extend([(format!("a load at {at:?}, wide: {wide}"), load), (format!("a store at {at:?}, wide: {wide}"), store)]);
+            }
+        }
+    }
+    in_both_modes(|| {
+        let modules: Vec<Vec<u8>> = programs.iter().map(|(_, p)| emit_wasm(p).unwrap()).collect();
+        let wasm = run_wasm_batch(&modules);
+        let mode = optimize();
+        let elfs = parallel(&programs, |(_, p)| emit_executable_with(p, mode).unwrap());
+        let ran = parallel(&elfs, |elf| run_elf(elf).err());
+        for (((name, p), wasm), elf) in programs.iter().zip(wasm).zip(ran) {
+            assert!(vow_backend::interpret(p, FUEL).is_err(), "{name}");
+            assert!(wasm.is_err(), "{name}: {wasm:?}");
+            assert!(elf.as_ref().is_some_and(|e| e.contains("signal")), "{name}: {elf:?}");
+        }
+    });
+}
+
+/// Loops whose vectors are at a base and an index with a constant, around the limits of what one instruction holds: on
+/// ARM64 a multiple of 16 below 65536, or any number from -256 to 255, and an index times 1 or 16.
+#[test]
+fn addresses_of_vectors_in_loops() {
+    const CONSTANTS: [i64; 22] = [0, 1, 8, 15, 16, 24, 32, 240, 255, 256, 257, 4080, 4095, 4096, 32752, 32768, 65488, 65504, 65505, 65519, 65520, 65536];
+    let mut r = Rng(0xADD);
+    let mut programs = Vec::new();
+    for k in 0..60 {
+        let mut pb = ProgramBuilder::new();
+        // A step of the index, and what it is multiplied with.
+        let scale = [1, 2, 4, 8, 16, 32][r.below(6)];
+        let below = r.chance(50);
+        let one = |r: &mut Rng| {
+            let c = CONSTANTS[r.below(CONSTANTS.len())];
+            (if below { -c } else { c }, r.chance(40), r.chance(35))
+        };
+        let accesses: Vec<(i64, bool, bool)> = (0..1 + r.below(5)).map(|_| one(&mut r)).collect();
+        let f = pb.declare("f", &[Ty::I64, Ty::I64, Ty::I64], Ty::I64);
+        pb.define(f, |fb, p| {
+            let mut e = Expr::Unit;
+            for (c, wide, store) in accesses.iter().rev() {
+                let index = if scale == 1 { p[0].clone() } else { mul(p[0].clone(), int(scale)) };
+                let at = add(add(p[1].clone(), index), int(*c));
+                let v = simd(SimdOp::Load, Lanes::I16, *wide, vec![at.clone()]);
+                let act = if *store {
+                    let x = simd(SimdOp::Splat, Lanes::I16, *wide, vec![add(p[0].clone(), int(*c))]);
+                    simd(SimdOp::Store, Lanes::I16, *wide, vec![at, simd(SimdOp::Add, Lanes::I16, *wide, vec![v, x])])
+                } else {
+                    print(simd(SimdOp::Bits, Lanes::I16, *wide, vec![v]))
+                };
+                e = fb.seq(act, e);
+            }
+            let next = fb.seq(e, call(f, vec![add(p[0].clone(), int(1)), p[1].clone(), p[2].clone()]));
+            if_(lt(p[0].clone(), p[2].clone()), next, p[0].clone(), Ty::I64)
+        });
+        // A hash of the memory.
+        let hash = pb.declare("hash", &[Ty::I64, Ty::I64], Ty::I64);
+        pb.define(hash, |_, p| {
+            let sum = add(mul(p[1].clone(), int(0x0100_0000_01B3)), load64(p[0].clone()));
+            if_(lt(p[0].clone(), int(3 * 65536)), call(hash, vec![add(p[0].clone(), int(8)), sum]), p[1].clone(), Ty::I64)
+        });
+        // The base is read from the memory. Below it and above it there are 65536 bytes and more.
+        let main = pb.func("main", &[], Ty::I64, |fb, _| {
+            let ran = print(call(f, vec![int(0), load64(int(AT)), int(9)]));
+            let shown = fb.seq(print(call(hash, vec![int(0), int(0)])), int(0));
+            fb.seq(ran, shown)
+        });
+        let mut p = pb.finish(main);
+        let base = if below { 2 * 65536 + 1024 } else { 65536 + r.below(512) as i64 };
+        let bytes = |r: &mut Rng| (0..4096).flat_map(|_| r.next().to_le_bytes()).collect::<Vec<u8>>();
+        p.data = vec![(AT, base.to_le_bytes().to_vec()), (65536, bytes(&mut r)), (2 * 65536 - 4096, bytes(&mut r)), (3 * 65536 + 1024, vec![1])];
+        programs.push((format!("{k}: times {scale}, {accesses:?}"), p));
+    }
+    compare_all(&programs);
+}
+
+/// So many vectors at the same time that some of their places on the stack are further away than one instruction reaches.
+#[test]
+fn a_large_frame_of_vectors() {
+    /// `n` vectors that are all needed behind a call, from the last one to the first.
+    struct Many {
+        n: usize,
+        wide: bool,
+        mix: vow_ir::FuncId,
+        vars: Vec<Expr>,
+    }
+    impl Many {
+        fn ty(&self) -> Ty {
+            if self.wide { Ty::V256 } else { Ty::V128 }
+        }
+
+        fn made(&mut self, fb: &mut Fb, p: &[Expr]) -> Expr {
+            let k = self.vars.len();
+            if k == self.n {
+                let called = print(call(self.mix, vec![p[0].clone(), p[1].clone()]));
+                let last = self.vars.pop().expect("some");
+                let sum = self.sum(fb, last);
+                return fb.seq(called, sum);
+            }
+            let v = simd(SimdOp::Splat, Lanes::I32, self.wide, vec![mul(p[0].clone(), int(2 * k as i64 + 1))]);
+            fb.let_(self.ty(), v, |fb, v| {
+                self.vars.push(v);
+                self.made(fb, p)
+            })
+        }
+
+        fn sum(&mut self, fb: &mut Fb, so_far: Expr) -> Expr {
+            if self.vars.is_empty() {
+                return so_far;
+            }
+            let some = self.vars.split_off(self.vars.len().saturating_sub(16));
+            let next = some.into_iter().rev().fold(so_far, |x, v| simd(SimdOp::Sub, Lanes::I32, self.wide, vec![v, x]));
+            fb.let_(self.ty(), next, |fb, x| self.sum(fb, x))
+        }
+    }
+    let many = |n: usize, wide: bool| {
+        let mut pb = ProgramBuilder::new();
+        let mix = pb.func("mix", &[Ty::I64, Ty::F64], Ty::I64, |fb, p| {
+            fb.seq(print(bits(prim(PrimOp::FMul, vec![p[1].clone(), p[1].clone()]))), add(p[0].clone(), int(1)))
+        });
+        let mut all = Many { n, wide, mix, vars: Vec::new() };
+        let f = pb.func("f", &[Ty::I64, Ty::F64], all.ty(), |fb, p| all.made(fb, p));
+        let main = pb.func("main", &[], Ty::I64, |fb, _| {
+            let shown = show(fb, call(f, vec![load64(int(AT)), float(1.25)]), Lanes::I32, wide);
+            fb.seq(shown, int(0))
+        });
+        let mut p = pb.finish(main);
+        p.data = vec![(AT, 12345i64.to_le_bytes().to_vec())];
+        (format!("{n}, wide: {wide}"), p)
+    };
+    compare_all(&[many(40, true), many(300, false), many(1050, true)]);
 }
 
 /// `VOW_SEEDS=FROM..TO cargo test --release … -- --ignored`
@@ -541,7 +820,7 @@ fn random_programs_with_vectors_everywhere() {
 fn more_random_programs_with_vectors() {
     let seeds: Vec<u64> = seeds().collect();
     for some in seeds.chunks(500) {
-        let programs: Vec<(String, Program)> = some.iter().map(|s| (format!("seed {s}"), random(*s))).collect();
+        let programs: Vec<(String, Program)> = some.iter().map(|s| (format!("seed {s}"), random(*s, s % 2 == 1))).collect();
         compare_all(&programs);
     }
 }

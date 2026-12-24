@@ -133,7 +133,8 @@ impl Twins<'_> {
             return true;
         }
         let (Op::V(x), Op::V(y)) = (*a, b) else { return false };
-        let integers = self.f.class(x) != Class::Float && self.f.class(y) != Class::Float;
+        // `csel` chooses between two integers, and there is nothing like it for a vector.
+        let integers = self.f.class(x) == Class::Int && self.f.class(y) == Class::Int;
         if !integers || self.same.iter().any(|(_, first)| *first == x) {
             return false;
         }
