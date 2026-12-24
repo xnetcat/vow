@@ -35,7 +35,9 @@ from a number. Operations that only use it take it as `ref`.
 **An error is a value.** What can fail returns a type with a constructor `error(code)`. The code is
 the Linux error number, the same on every target. The common ones have names (`io.not_found()`,
 `io.timed_out()`, `io.broken_pipe()`), and `io.message(code)` gives the text of any. There are no
-exceptions, and nothing is a signal: writing to a closed pipe is `error(32)`.
+exceptions, and nothing is a signal: writing to a closed pipe is `error(32)`. `let s = fs.read(path)?;` passes an error on to the
+caller ([`LANGUAGE.md`](LANGUAGE.md) 6.9), and `needs fs.Files` lets a test say what the disk does (5.10,
+[`LIBRARY.md`](LIBRARY.md)).
 
 ```vow
 import "std/fs.vow";

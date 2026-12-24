@@ -87,7 +87,13 @@ impl Walk<'_, '_> {
                 self.all(groups.iter().flat_map(|g| &g.args));
             }
             ExprKind::Binary { operands, .. } | ExprKind::Logic { operands, .. } | ExprKind::Text(operands) => self.all(operands),
-            ExprKind::Neg { operand: e, .. } | ExprKind::Not { operand: e, .. } | ExprKind::Break { value: e } | ExprKind::Field { scrut: e, .. } | ExprKind::Condition(e) | ExprKind::Holds(e) => self.expr(e),
+            ExprKind::Neg { operand: e, .. }
+            | ExprKind::Not { operand: e, .. }
+            | ExprKind::Break { value: e }
+            | ExprKind::Field { scrut: e, .. }
+            | ExprKind::Try { value: e, .. }
+            | ExprKind::Condition(e)
+            | ExprKind::Holds(e) => self.expr(e),
             ExprKind::At { base, index } => self.all([&**base, &**index]),
             ExprKind::Pi { binder, dom, cod } => {
                 self.expr(dom);
@@ -119,6 +125,8 @@ impl Walk<'_, '_> {
             | ExprKind::Bool(_)
             | ExprKind::Type(_)
             | ExprKind::Hole
+            // `services` has replaced it.
+            | ExprKind::Provide(_)
             | ExprKind::Str(_)
             | ExprKind::Own
             | ExprKind::Auto

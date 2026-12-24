@@ -122,14 +122,17 @@ vow fmt FILE... [--light] [--check] the one canonical layout; `--light`: with th
 vow expand FILE                     the file in full: what each `derive` and each short form stands for
 vow new NAME, vow add NAME .., vow fetch
                                     packages, from paths or git commits, locked by SHA-256
+vow guide [TOPIC | CODE]            the guide for agents, one part of it, or an error explained
+vow help COMMAND                    the options of one command, and an example
 ```
 
-`vow` without arguments lists all options. Checked declarations are cached in `$VOW_CACHE_DIR` (default
+`vow help` lists all options. Checked declarations are cached in `$VOW_CACHE_DIR` (default
 `.vow-cache`). The standard library is built into the compiler and imported by name, as in
 `import "std/http.vow";`.
 
 An agent should read [`docs/AGENT_GUIDE.md`](docs/AGENT_GUIDE.md), one document with what is needed to write
-Vow, before writing it.
+Vow, before writing it; `vow guide` prints the same text. `vow new` puts an `AGENTS.md` into a package, and
+[`skills/vow`](skills/vow/SKILL.md) is a skill for agents that take them.
 
 ## Targets
 
@@ -175,11 +178,11 @@ lines and test modules.
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 6,587 lines | accept a false proof, if the second checker does too |
-| `crates/recheck`, the second checker | 3,230 lines | written separately; re-checks every declaration the kernel accepts |
+| `crates/kernel`, the type checker | 7,342 lines | accept a false proof, if the second checker does too |
+| `crates/recheck`, the second checker | 3,239 lines | written separately; re-checks every declaration the kernel accepts |
 | `crates/arith`, the solver behind `auto` | 3,301 lines | accept a false fact; both checkers take its word |
-| `crates/linear`, ownership | 1,071 lines | use after free, double free, leak; not re-checked |
-| `axiom`s in `std/` | 65 | 44 on arrays, byte buffers and strings, 21 on vectors (two of these name model functions) |
+| `crates/linear`, ownership | 1,301 lines | use after free, double free, leak; not re-checked |
+| `axiom`s in `std/` | 69 | 46 on arrays, byte buffers and strings, 21 on vectors (two of these name model functions), 2 on `i64.ctz` |
 | trusted `builtin`s in `std/` | 131 functions, 13 types | a signature that promises more than the code does |
 
 Also trusted are the parser and desugaring (both checkers see their output), lowering with the runtime code
@@ -197,12 +200,14 @@ a few percent are noise. They are CPU cycles relative to plain C built with `cla
 | 10 programs, plain ports, geometric mean | 0.87 | 1.06 | 0.28 | 0.32 |
 | 17 programs, with vector instructions, plain ports | 0.72 | 0.95 | 0.35 | 0.37 |
 | 17 programs, with vector instructions, Vow's tuned ports | 0.41 | - | 0.35 | 0.37 |
+| 8 programs with tuned ports in all three languages | 0.34 | - | 0.40 | 0.45 |
 
-The runs are of different states of the compiler; the last one did not contain the last work on the library.
+The runs are of different states of the compiler; the third did not contain the last work on the library.
 
 Where Vow loses:
 
-- Expert-tuned C and Rust are far ahead of plain Vow, and still ahead of tuned Vow on average.
+- Expert-tuned C and Rust are far ahead of plain Vow. Where Vow is tuned as well, it is level with
+  clang `-O3` or ahead, but for `nbody`. With `-march=native` C is ahead in `nbody`, `mandelbrot`, `queens` and `json`.
 - `maps` takes 1.62 times the cycles of clang, `wc` 1.29 and `sorting` 1.25 in the vector run (in the library
   run before it, without vector instructions: 1.52, 0.81 and 0.65). `nbody` took 1.10 there and takes 0.87 now.
 - With four processors `trees` speeds up 2.0 times, where C manages 2.7 and Rust 2.4; it is still the fastest.
@@ -236,6 +241,7 @@ makes a number wrong, endless recursion that the optimiser turns into a loop, an
 | `crates/cache` | caching of checked declarations |
 | `crates/lower`, `crates/ir`, `crates/backend` | erasure and lowering, the IR, optimiser, interpreter, emitters |
 | `crates/cli` | the `vow` command |
+| `crates/play`, `site/play/` | the compiler as a WebAssembly module, and the JavaScript with which a page uses it |
 | `std/`, `web/` | the standard library; the JavaScript that loads modules and runs pages |
 | `examples/`, `bench/` | programs with expected outputs; benchmarks |
 

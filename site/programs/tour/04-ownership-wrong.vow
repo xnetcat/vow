@@ -1,0 +1,7 @@
+// expect: E2502
+proc main() -> i64 {
+  let s = Str.from_i64(42);
+  std.print_line(s);
+  std.print_line(s);
+  0
+}

@@ -38,7 +38,7 @@ pub fn fmt(argv: &[String]) -> Result<u8, Failure> {
                 for d in &diags {
                     complain!("{}", render::human(d, &sources, file).trim_end_matches('\n'));
                 }
-                complain!("{file}: {} error(s), not formatted", diags.len());
+                complain!("{}", format!("{file}: {} error(s), not formatted\n{}", diags.len(), super::guide::more(&diags)).trim_end());
                 status = 1;
                 continue;
             }

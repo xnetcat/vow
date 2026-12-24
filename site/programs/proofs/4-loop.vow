@@ -1,0 +1,14 @@
+proc sum(n: i64, ref a: Array(i64, n)) -> i64 {
+  loop (i: i64 = 0, total: i64 = 0,
+        ghost low: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < n { continue(i + 1, total + Array.get(i64, n, a, i)) } else { break(total) }
+  }
+}
+
+proc main() -> i64 {
+  let a = Array.set(i64, 3, Array.new(i64, 3, 5), 1, 20);
+  io.print_i64(sum(3, a));
+  Array.drop(i64, 3, a);
+  0
+}
+// prints: 30

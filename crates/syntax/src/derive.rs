@@ -140,11 +140,11 @@ fn library(head: &str, op: Op) -> Option<(String, String)> {
         "intmap.Map" => "intmap",
         "option.Option" => "option",
         "option.Owned" => "owned",
-        "table.Table" if matches!(op, Op::Free | Op::Clone | Op::Show) => "table",
+        "table.Table" if matches!(op, Op::Clone | Op::Show) => "table",
         _ => "",
     };
     match (head, op) {
-        ("Str", Op::Free) => one("Str.drop"),
+        (_, Op::Free) => Some(vow_core::passing::free(head)),
         ("Str", Op::Clone) => one("Str.clone"),
         ("Str", Op::Eq) => one("Str.eq"),
         ("Str", Op::Cmp) => one("std.cmp_str"),
@@ -152,34 +152,14 @@ fn library(head: &str, op: Op) -> Option<(String, String)> {
         ("Str", Op::Show) => one("std.show_str"),
         ("Str", Op::ToJson) => one("json.of_str"),
         ("Str", Op::FromJson) => one("json.read_str"),
-        ("Array" | "Bytes" | "I32s" | "I16s" | "F32s", Op::Free) => Some((format!("{head}.drop"), format!("{head}.drop"))),
-        ("fun.Proc", Op::Free) => one("fun.drop"),
-        ("fun.Once", Op::Free) => one("fun.drop_once"),
-        ("chan.Sender", Op::Free) => one("chan.close"),
         ("chan.Sender", Op::Clone) => one("chan.clone_sender"),
-        ("chan.Receiver", Op::Free) => one("chan.finish"),
         ("chan.Receiver", Op::Clone) => one("chan.clone_receiver"),
-        ("json.Value", Op::Free) => one("json.free"),
-        ("html.Node", Op::Free) => one("html.free"),
-        ("site.Site", Op::Free) => one("site.free"),
-        ("http.Headers", Op::Free) => one("http.drop_headers"),
-        ("http.Request", Op::Free) => one("http.drop_request"),
-        ("http.Response", Op::Free) => one("http.drop_response"),
-        ("tls.Identity", Op::Free) => one("tls.drop_identity"),
         ("tls.Identity", Op::Clone) => one("tls.clone_identity"),
-        ("csv.Row", Op::Free) => one("csv.free_row"),
-        // They have no `drain` yet: elements that a proc frees are E1041.
-        ("deque.Deque" | "heap.Heap" | "ordmap.Map", Op::Free) => Some((format!("{}.free", module_of(head)?), format!("{}.drain", module_of(head)?))),
-        ("set.Set" | "intset.Set" | "url.Url", Op::Free)
-        | ("bigint.Int" | "decimal.Dec" | "semver.Version" | "regex.Regex", Op::Free)
-        | ("bigint.Int" | "decimal.Dec", Op::Clone | Op::Eq)
+        ("bigint.Int" | "decimal.Dec", Op::Clone | Op::Eq)
         | ("uuid.Uuid", Op::Eq) => one(&format!("{}.{}", module_of(head)?, op.name())),
         ("bigint.Int" | "decimal.Dec" | "semver.Version" | "uuid.Uuid" | "calendar.Moment", Op::Cmp) => {
             one(&format!("{}.compare", module_of(head)?))
         }
-        ("vec.Vec", Op::Free) => Some(("vec.free_all".into(), "vec.drain".into())),
-        ("list.List", Op::Free) => Some(("list.free_all".into(), "list.drain".into())),
-        ("map.Map" | "intmap.Map" | "table.Table", Op::Free) => Some((format!("{module}.free"), format!("{module}.drain"))),
         _ if module.is_empty() => None,
         (_, Op::ToJson) => one(&format!("json.of_{module}")),
         (_, Op::FromJson) => one(&format!("json.read_{module}")),

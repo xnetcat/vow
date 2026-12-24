@@ -1,0 +1,7 @@
+// expect: E2035
+// Is the byte at `i` followed by the same one?
+fn doubled(ref s: Str, i: i64) -> Bool {
+  if 0 <= i && i + 1 < Str.len(s) {
+    Str.byte(s, i) == Str.byte(s, i + 1)
+  } else { false }
+}

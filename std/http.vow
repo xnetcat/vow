@@ -643,7 +643,7 @@ proc http.write_both(i: http.In, head: Str, ref body: Str) -> http.Sent {
   } else {
     let r = http.write_in(i, head);
     Str.drop(head);
-    match r { ok(i) => http.write_in(i, body), error(i, code) => http.Sent.error(i, code) }
+    http.write_in(r?, body)
   }
 }
 
@@ -696,14 +696,10 @@ type http.Opened : Own { ok(c: http.Conn), error(code: i64) }
 // and `total` for all of it.
 proc http.open_tls(o: tls.Opened, l: http.Limits) -> http.Opened {
   let mk(line, headers, count, body, wait, total) = l;
-  match o {
-    error(code) => http.Opened.error(code),
-    ok(c) => {
-      tls.set_timeouts(c, wait, wait);
-      let mk(r, t) = c;
-      http.Opened.ok(http.Conn.mk(http.In.mk(r, 0, total, http.Wire.secure(t)), l, false))
-    }
-  }
+  let c = o?;
+  tls.set_timeouts(c, wait, wait);
+  let mk(r, t) = c;
+  http.Opened.ok(http.Conn.mk(http.In.mk(r, 0, total, http.Wire.secure(t)), l, false))
 }
 
 // Takes a connection from `net.accept` for HTTPS. `id` is what `tls.identity` gives.
@@ -1122,21 +1118,17 @@ proc http.authority(ref host: Str, port: i64, usual: i64) -> Str {
 // Connects to a server, by name or address.
 proc http.connect(ref host: Str, port: i64, l: http.Limits) -> http.Connected {
   let mk(line, headers, count, body, wait, total) = l;
-  match net.dial(host, port, wait) {
-    error(code) => http.Connected.error(code),
-    ok(h) => match http.open(h, l) { mk(i, l, closes) => http.Connected.ok(http.Client.mk(i, l, http.authority(host, port, 80), false)) },
-  }
+  let mk(i, l, closes) = http.open(net.dial(host, port, wait)?, l);
+  http.Connected.ok(http.Client.mk(i, l, http.authority(host, port, 80), false))
 }
 
 // The same with TLS. The server must show a certificate for `host` that one of `roots` has signed, see
 // `tls.connect`; `tls.system_roots` gives those that this machine trusts.
 proc http.connect_secure(ref host: Str, port: i64, ref roots: x509.Pool, l: http.Limits) -> http.Connected {
   let mk(line, headers, count, body, wait, total) = l;
-  let ok(h) = net.dial(host, port, wait) else { error(code) => http.Connected.error(code) };
-  match http.open_tls(tls.connect(h, host, "http/1.1", roots, wait, http.handshake(l)), l) {
-    error(code) => http.Connected.error(code),
-    ok(c) => match c { mk(i, l, closes) => http.Connected.ok(http.Client.mk(i, l, http.authority(host, port, 443), false)) },
-  }
+  let h = net.dial(host, port, wait)?;
+  let mk(i, l, closes) = http.open_tls(tls.connect(h, host, "http/1.1", roots, wait, http.handshake(l)), l)?;
+  http.Connected.ok(http.Client.mk(i, l, http.authority(host, port, 443), false))
 }
 
 proc http.close_client(c: http.Client) -> Unit { let mk(i, l, host, closes) = c; Str.drop(host); http.close_in(i) }
@@ -1293,9 +1285,7 @@ proc http.request(method: Str, ref url: Str, headers: http.Headers, body: Str, l
     }
   } else { http.connect(host, port, l) };
   Str.drop(host);
-  let ok(c) = connected else {
-    error(code) => { Str.drop(method); Str.drop(target); http.drop_headers(headers); Str.drop(body); http.Reply.error(code) }
-  };
+  let c = connected?;
   match http.ask(c, method, target, http.add(headers, "connection", "close"), body) {
     error(code) => http.Reply.error(code),
     ok(c, r) => { http.close_client(c); http.Reply.ok(r) },
@@ -1469,4 +1459,11 @@ proc http.serve_secure_with(
   answer: proc(s: S, w: http.Waiting, q: http.Request) -> http.Turn(S), free: proc(s: S) -> Unit,
 ) -> io.Done {
   http.serve_as(C, S, l, http.Front.secure(id), threads, limits, c, make, answer, free)
+}
+
+// ----- As a service (LANGUAGE.md 5.10) -----
+
+// For what asks other servers. In a test `fake_http.web` of std/fake_http.vow answers from a list and keeps what it was asked.
+service http.Web {
+  request(method: Str, ref url: Str, headers: http.Headers, body: Str, l: http.Limits) -> http.Reply = http.request,
 }

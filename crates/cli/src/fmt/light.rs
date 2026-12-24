@@ -42,11 +42,20 @@ impl Before {
         Before::seen(module, src, &|_| None, first.unwrap_or(STD_FILES.len()), true)
     }
 
+    /// The same for the root file of `loaded`.
+    pub fn of(loaded: &load::Loaded) -> Result<Before, Vec<Diag>> {
+        Before::around(loaded, STD_FILES.len(), false)
+    }
+
     /// The first `always` files that every program sees, and what `src` imports.
     fn seen(path: &str, src: &str, open: load::Open, always: usize, allow_builtin: bool) -> Result<Before, Vec<Diag>> {
         let loaded = load::load_open(path, Some(src.to_string()), FIRST_USER_FILE, open).map_err(|_| Vec::new())?;
+        Before::around(&loaded, always, allow_builtin)
+    }
+
+    fn around(loaded: &load::Loaded, always: usize, allow_builtin: bool) -> Result<Before, Vec<Diag>> {
         if !loaded.diags.is_empty() {
-            return Err(loaded.diags);
+            return Err(loaded.diags.clone());
         }
         let mut globals = Globals::with_builtins();
         let mut decls = Vec::new();
@@ -128,9 +137,9 @@ impl Before {
         Ok(text)
     }
 
-    /// `text`, one declaration, without a short form and without comments. `None` when it has no
-    /// short form.
-    fn longer(&self, text: &str) -> Result<Option<Longer>, Vec<Diag>> {
+    /// `text`, one declaration, without a short form and without comments, and whether it means the
+    /// same: see [`Longer::text`]. `None` when it has no short form.
+    fn longer(&self, text: &str) -> Result<Option<(String, bool)>, Vec<Diag>> {
         let text = &without_comments(text);
         let (decls, changes) = self.changes(text, Wanted::Full)?;
         if changes.is_empty() {
@@ -144,21 +153,19 @@ impl Before {
         }
         let all: Vec<&Change> = changes.iter().collect();
         let known = |at: Span, slot| found.iter().find(|f| f.at == at && f.slot == slot).map(|f| f.text.clone());
-        let name = decls.first().map(|d| d.name().to_string()).unwrap_or_default();
         let long = apply(text, whole(text, self.file), &all, &known).ok_or_else(Vec::new)?;
         let exact = self.meaning(text).is_ok_and(|m| self.meaning(&long).is_ok_and(|n| m == n));
-        Ok(Some(Longer { name, text: long, exact, span: Span::NONE }))
+        Ok(Some((long, exact)))
     }
 }
 
 /// A declaration without its short forms.
 pub struct Longer {
     pub name: String,
-    /// Without comments.
-    pub text: String,
-    /// Whether the text means the same as the short one. It does not when something it has to name
-    /// is hidden by another variable of that name: then it has a number after its name.
-    pub exact: bool,
+    /// The text without comments, and whether it means the same as the short one. It does not when
+    /// something it has to name is hidden by another variable of that name: then it has a number
+    /// after its name. `None` when the declaration does not check.
+    pub text: Option<(String, bool)>,
     /// The place in the file of what it is the text of.
     pub span: Span,
 }
@@ -244,17 +251,16 @@ fn shifted(mut d: Diag, file: u32, by: u32) -> Diag {
     d
 }
 
-/// The declarations of `src` that use short forms, without them; for one that does not check, its
-/// name alone.
-pub fn in_full(mut before: Before, src: &str) -> Result<Vec<Result<Longer, String>>, Vec<Diag>> {
+/// The declarations of `src` that use short forms, without them.
+pub fn in_full(mut before: Before, src: &str) -> Result<Vec<Longer>, Vec<Diag>> {
     let mut out = Vec::new();
     for item in item_spans(before.file, src)? {
         let text = &src[item.start as usize..item.end as usize];
         let name = || before.parse(text).ok().and_then(|d| d.first().map(|d| d.name().to_string())).unwrap_or_default();
         match before.longer(text) {
             Ok(None) => {}
-            Ok(Some(l)) => out.push(Ok(Longer { span: item, ..l })),
-            Err(_) => out.push(Err(name())),
+            Ok(text) => out.push(Longer { name: name(), text, span: item }),
+            Err(_) => out.push(Longer { name: name(), text: None, span: item }),
         }
         // The names are known to what comes after it even if it does not check.
         let _ = before.add(text);

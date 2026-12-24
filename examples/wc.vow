@@ -61,8 +61,7 @@ proc wc.count(h: io.Handle) -> wc.Result {
 }
 
 proc wc.opened(o: io.Open) -> wc.Result {
-  let ok(h) = o else { error(code) => wc.Result.error(code) };
-  wc.count(h)
+  wc.count(o?)
 }
 
 // Prints the counts and the name, and frees the name.

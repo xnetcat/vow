@@ -54,6 +54,11 @@ pub const E_PAR_RESULT: &str = "E2539";
 pub const E_REC_MEMBER: &str = "E2540";
 pub const E_INTERNAL: &str = "E2099";
 pub const E_FLOAT_TYPE: &str = "E2040";
+pub const E_TRY_TYPE: &str = "E2060";
+pub const E_TRY_MISMATCH: &str = "E2061";
+pub const E_TRY_NOT_FREED: &str = "E2062";
+pub const E_TRY_BORROWED: &str = "E2063";
+pub const E_TRY_RESULT_UNKNOWN: &str = "E2064";
 
 /// Every kernel code with a one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -106,6 +111,11 @@ pub const ALL: &[(&str, &str)] = &[
     (E_PARAMETER_TYPE, "a parameter of a lambda without a type, where nothing says what it is"),
     (E_NOT_INDEXED, "`a[i]` on a value that has no elements by number"),
     (E_NO_TEXT, "a value in a `$\"..{x}..\"` whose type has no text"),
+    (E_TRY_TYPE, "`e?` where the type of `e` has not one constructor `ok` or `some`, with at most one value, and others"),
+    (E_TRY_MISMATCH, "`e?` where the result type of the function has not every other constructor of the type of `e`"),
+    (E_TRY_NOT_FREED, "`?` may leave the function while a value is alive that it cannot free"),
+    (E_TRY_BORROWED, "`?` would pass on a part of a value that is only borrowed"),
+    (E_TRY_RESULT_UNKNOWN, "`?` where the result type of the function is not known"),
     (E_REST_USELESS, "an arm `_` although every constructor has an arm"),
     (E_REST_LINEAR, "an arm `_` for a constructor with a linear field, which it would lose"),
     (E_REST_TOO_LARGE, "arms `_` that stand for too much text"),

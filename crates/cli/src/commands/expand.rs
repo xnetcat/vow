@@ -2,13 +2,16 @@
 
 use std::path::Path;
 
+use vow_core::{Decl, Diag, Name};
+
 use super::Failure;
 use crate::fmt::{format, light, FormatError};
-use crate::{load, parse_loaded, render, say, FIRST_USER_FILE};
+use crate::{load, parse_loaded, render, say, Parsed, Source, FIRST_USER_FILE};
 
-/// Prints what each `derive` of the file stands for, and then each declaration that uses short
-/// forms (LANGUAGE.md 3.7) without them and without its comments, in the layout of `vow fmt` and
-/// after a comment that says what it is.
+/// Prints what the file does not say itself, in its order. In the layout of `vow fmt`, after a comment
+/// that says what it is: for each `derive` the declarations, and each declaration that uses short
+/// forms (LANGUAGE.md 3.7) without them and without its comments. For each `needs` and each `?` a
+/// comment.
 pub fn expand(argv: &[String]) -> Result<u8, Failure> {
     let [file] = argv else { return Err(Failure::Usage("`vow expand` takes one FILE".into())) };
     if file.starts_with('-') {
@@ -16,35 +19,115 @@ pub fn expand(argv: &[String]) -> Result<u8, Failure> {
     }
     let bytes = std::fs::read(Path::new(file)).map_err(|e| Failure::Io(format!("cannot read {file}: {e}")))?;
     let text = String::from_utf8(bytes).map_err(|_| Failure::Io(format!("{file} is not valid UTF-8")))?;
-    let loaded = load::load(file, Some(text.clone()), FIRST_USER_FILE).map_err(|e| Failure::Io(format!("cannot read {file}: {e}")))?;
-    let parsed = parse_loaded(&loaded);
+    let loaded = load::load(file, Some(text), FIRST_USER_FILE).map_err(|e| Failure::Io(format!("cannot read {file}: {e}")))?;
+    match written(&loaded, file) {
+        Ok(text) if text.is_empty() => Ok(0),
+        Ok(text) => {
+            say!("{}", text.trim_end());
+            Ok(0)
+        }
+        Err(Refused::Diags(sources, diags)) => {
+            let mut out: String = diags.iter().map(|d| render::human(d, &sources, file)).collect();
+            out += &format!("{} error(s)\n{}", diags.len(), super::guide::more(&diags));
+            Err(Failure::Rejected(out))
+        }
+        Err(Refused::Layout(why)) => Err(Failure::Io(why)),
+    }
+}
+
+/// Why nothing was expanded.
+pub enum Refused {
+    /// The program has errors.
+    Diags(Vec<Source>, Vec<Diag>),
+    /// What was written has none of the forms that `vow fmt` knows.
+    Layout(String),
+}
+
+/// What `vow expand` prints for the root of `loaded`, which is called `shown`.
+pub fn written(loaded: &load::Loaded, shown: &str) -> Result<String, Refused> {
+    let parsed = parse_loaded(loaded);
     if !parsed.diags.is_empty() {
-        let mut out: String = parsed.diags.iter().map(|d| render::human(d, &parsed.sources, file)).collect();
-        out += &format!("{} error(s)", parsed.diags.len());
-        return Err(Failure::Rejected(out));
+        return Err(Refused::Diags(parsed.sources, parsed.diags));
+    }
+    // Each with where it is in the file.
+    let mut found: Vec<(u32, String)> = needs(&parsed, loaded.first_file);
+    match passed(&parsed, loaded.first_file, shown) {
+        Ok(more) => found.extend(more),
+        Err(diags) => return Err(Refused::Diags(parsed.sources, diags)),
+    }
+    let mut texts: Vec<(u32, String)> = Vec::new();
+    // An import that does not check hides nothing of what the `derive`s stand for.
+    if let Some(root) = loaded.file(loaded.first_file) {
+        for l in light::Before::of(loaded).and_then(|before| light::in_full(before, &root.text)).unwrap_or_default() {
+            let (name, at) = (&l.name, l.span.start);
+            texts.push((at, match &l.text {
+                Some((text, true)) => format!("// `{name}` in full\n{text}"),
+                Some((text, false)) => format!("// `{name}` in full, where a variable that another one hides has a number after its name\n{text}"),
+                None => format!("// `{name}` uses short forms and does not check, so it is not shown in full\n"),
+            }));
+        }
     }
     let derived = parsed.derived.iter().filter(|d| d.span.file == loaded.first_file);
-    let mut texts: Vec<String> = derived.map(|d| format!("// `{}` of `{}`\n{}", d.word, d.data, d.text)).collect();
-    // An import that does not check hides nothing of what the `derive`s stand for.
-    for l in light::Before::new(file, &text, &|_| None).and_then(|before| light::in_full(before, &text)).unwrap_or_default() {
-        texts.push(match l {
-            Ok(l) if l.exact => format!("// `{}` in full\n{}", l.name, l.text),
-            Ok(l) => format!("// `{}` in full, where a variable that another one hides has a number after its name\n{}", l.name, l.text),
-            Err(name) => format!("// `{name}` uses short forms and does not check, so it is not shown in full\n"),
-        });
-    }
-    for (n, t) in texts.iter().enumerate() {
-        let text = format(t).map_err(|e| {
+    texts.extend(derived.map(|d| (d.span.start, format!("// `{}` of `{}`\n{}", d.word, d.data, d.text))));
+    for (at, text) in texts {
+        let text = format(&text).map_err(|e| {
             let why = match e {
                 FormatError::Syntax(diags) => diags.first().map(|d| d.message.clone()).unwrap_or_default(),
                 FormatError::Unfaithful(why) => why,
             };
-            Failure::Io(format!("what a short form stands for cannot be laid out: {why} (a bug in vow)"))
+            Refused::Layout(format!("what a short form stands for cannot be laid out: {why} (a bug in vow)"))
         })?;
-        if n > 0 {
-            say!("");
-        }
-        say!("{}", text.trim_end());
+        found.push((at, text));
     }
-    Ok(0)
+    // What is written for one type keeps its order.
+    found.sort_by_key(|f| f.0);
+    let mut out = String::new();
+    for (_, text) in found {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(text.trim_end());
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// The parameters that `needs` adds to each proc of `file`, as comments.
+fn needs(parsed: &Parsed, file: u32) -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    for (_, d) in &parsed.decls {
+        for f in d.fns().filter(|f| f.span.file == file) {
+            let names: Vec<Name> = f.params.iter().map(|p| p.name.clone()).collect();
+            // `SERVICE.operation`: nothing else that a parameter is called has a dot. A service is itself a
+            // proc with its operations as parameters.
+            let of = |n: &str| n.rsplit_once('.').is_some_and(|(service, _)| *service != *f.name);
+            let added = f.params.iter().enumerate().filter(|(_, p)| of(&p.name));
+            let lines: Vec<String> = added.map(|(i, p)| format!("//   {}: {}\n", p.name, vow_kernel::pretty(&p.ty, &names[..i]))).collect();
+            if !lines.is_empty() {
+                out.push((f.span.start, format!("// `{}` takes what it `needs` after its other arguments\n{}", f.name, lines.concat())));
+            }
+        }
+    }
+    out
+}
+
+/// What each `?` of `file` does with a failure, as comments. That depends on types and on what is
+/// alive, so the program is checked, as far as the last of them.
+fn passed(parsed: &Parsed, file: u32, shown: &str) -> Result<Vec<(u32, String)>, Vec<Diag>> {
+    let wanted = |d: &Decl| d.span().file == file && vow_kernel::passes_on(d);
+    let last = parsed.decls.iter().rposition(|(_, d)| wanted(d));
+    let mut env = vow_kernel::Env::new();
+    let mut out: Vec<(u32, String)> = Vec::new();
+    for (_, d) in &parsed.decls[..last.map_or(0, |i| i + 1)] {
+        if wanted(d) {
+            for p in env.passed(d) {
+                let at = parsed.sources.get(file as usize).map(|s| render::position(&s.text, p.span.start as usize));
+                let at = at.map_or(String::new(), |p| format!(":{}:{}", p.line, p.col));
+                let arms: String = p.arms.iter().map(|a| format!("//   {a}\n")).collect();
+                out.push((p.span.start, format!("// `?` at {shown}{at}\n{arms}")));
+            }
+        }
+        env.check_decl(d)?;
+    }
+    Ok(out)
 }

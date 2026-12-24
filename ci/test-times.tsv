@@ -33,6 +33,7 @@ vow-lower:test:sorting	51
 vow-cli:test:tls	40
 vow-backend:test:pressure	39
 vow-cli:test:robust	37
+vow-lower:test:passing	37
 vow-lower:test:texts	35
 vow-lower:test:chan	33
 vow-lower:test:hashes	33
@@ -40,6 +41,7 @@ vow-recheck:test:timing	32
 vow-backend:test:loops	31
 vow-backend:test:sys	30
 vow-recheck:test:forms	30
+vow-cli:test:passing	27
 vow-arith:test:compare	26
 vow-cli:test:fmt	25
 vow-cli:test:v1	25
@@ -48,13 +50,16 @@ vow-syntax:test:laws	23
 vow-lower:test:arrays	21
 vow-lower:test:library	20
 vow-backend:test:programs	18
+vow-backend:test:states	18
 vow-cli:test:test_runner	18
 vow-backend:test:shapes	17
+vow-play:test:answers	13
 vow-backend:test:addresses	13
 vow-lower:test:linear	13
 vow-backend:test:vectors	12
 vow-lower:test:maps	12
 vow-recheck:test:types	12
+vow-cli:test:services	12
 vow-backend:test:graphs	11
 vow-backend:test:wasm_threads	11
 vow-backend:test:constants	10

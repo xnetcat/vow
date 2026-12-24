@@ -27,10 +27,13 @@ impl Lowerer<'_> {
         let mut spawned = None;
         let mut cur = t;
         let body = loop {
-            let Term::Let { body, run, span, .. } = &**cur else {
+            let Term::Let { val, body, run, span, .. } = &**cur else {
                 return Err(internal(cur.span(), "a `par let` that ends before its last branch"));
             };
             let span = cx.span_or(*span);
+            if *run == Run::Spawn {
+                self.may_be_spawned(cx, val, span)?;
+            }
             cx.bind_args = true;
             let bound = self.lower_binding(cx, cur);
             cx.bind_args = false;

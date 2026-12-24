@@ -1,0 +1,21 @@
+// Whole numbers, texts, and names for them.
+proc main() -> i64 {
+  let width = 12;
+  let height = 30;
+  let area = width * height;
+  io.print_i64(area);
+
+  // The same name again is a new value. The old one has not changed.
+  let width = width + 1;
+  io.print_i64(width);
+
+  // `if` has a value, like everything else.
+  let size = if area > 100 { "large" } else { "small" };
+  std.print_line(size);
+
+  // What `main` gives back is the exit status of the program: 0 is success.
+  0
+}
+// prints: 360
+// prints: 13
+// prints: large

@@ -49,7 +49,9 @@ pub type Word = (Range<usize>, Kind, bool);
 fn of_site(kind: SiteKind) -> Kind {
     match kind {
         SiteKind::Type => Kind::Type,
-        SiteKind::Fn | SiteKind::Proc | SiteKind::Axiom | SiteKind::Derived { .. } => Kind::Function,
+        SiteKind::Fn | SiteKind::Proc | SiteKind::Axiom | SiteKind::Derived { .. } | SiteKind::Operation => Kind::Function,
+        // What it is to its operations.
+        SiteKind::Service => Kind::Module,
         SiteKind::Constructor => Kind::Constructor,
     }
 }
@@ -74,6 +76,8 @@ pub fn words(view: &View) -> Vec<Word> {
             Tok::Ident(w) if w == "derive" && names.clauses.iter().any(|c| c.keyword == at) => Kind::Keyword,
             Tok::Ident(_) if names.wheres.binary_search_by_key(&at.start, |w| w.start).is_ok() => Kind::Keyword,
             Tok::Ident(w) if w == "rec" && names.items.iter().any(|i| i.group.as_ref().is_some_and(|g| g.start == at.start)) => Kind::Keyword,
+            Tok::Ident(w) if w == "service" && names.items.iter().any(|i| i.kind == crate::outline::Kind::Service && i.span.start == at.start) => Kind::Keyword,
+            Tok::Ident(w) if (w == "needs" || w == "provide") && names.words.contains(&at) => Kind::Keyword,
             Tok::Ident(w) if w == "par" && next(&Tok::Let) => Kind::Keyword,
             Tok::Ident(w) if w == "spawn" && matches!(names.tokens.get(i + 1).map(|n| &n.tok), Some(Tok::Ident(_))) => Kind::Keyword,
             Tok::Ident(_) | Tok::Error | Tok::Eof => continue,
@@ -81,6 +85,7 @@ pub fn words(view: &View) -> Vec<Word> {
             Tok::Comma | Tok::Semi | Tok::Colon | Tok::Dot => continue,
             Tok::Int(_) | Tok::Float(_) => Kind::Number,
             Tok::Str(_) | Tok::TextOpen(_) | Tok::TextNext(_) | Tok::TextClose(_) => Kind::Str,
+            Tok::Question if vow_syntax::passes_on(&names.tokens, i) => Kind::Operator,
             Tok::Question => Kind::Hole,
             _ if names.text[at.clone()].starts_with(|c: char| c.is_ascii_alphabetic()) => Kind::Keyword,
             _ => Kind::Operator,
@@ -105,6 +110,7 @@ pub fn words(view: &View) -> Vec<Word> {
         let before = |kind: Kind| u.parts[..last].iter().map(move |p| (p.clone(), kind, false));
         match u.kind {
             UseKind::Field => out.push((u.at(), Kind::Field, false)),
+            UseKind::Operation => out.push((u.at(), Kind::Function, false)),
             UseKind::Constructor => {
                 out.extend(before(Kind::Type));
                 out.push((u.parts[last].clone(), Kind::Constructor, false));

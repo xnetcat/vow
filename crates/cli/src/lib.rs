@@ -5,8 +5,9 @@ pub mod codes;
 pub mod commands;
 pub mod files;
 pub mod fmt;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod host;
-pub use vow_lsp::json;
+pub use vow_lsp::{disk, json};
 pub mod load;
 pub mod pkg;
 pub mod render;
@@ -32,7 +33,7 @@ pub const STD_FILES: &[(&str, &str)] = &[(STD_BUILTINS_PATH, STD_BUILTINS_SOURCE
 /// `import "std/NAME.vow";`: the file's name in `std/` and its text. A module `NAME.vow`
 /// declares only names `NAME.*` (or `NAME`), may contain `builtin` declarations, and
 /// imports other modules the same way.
-pub const STD_MODULES: &[(&str, &str)] = &[
+pub static STD_MODULES: &[(&str, &str)] = &[
     ("option.vow", include_str!("../../../std/option.vow")),
     ("float.vow", include_str!("../../../std/float.vow")),
     ("math.vow", include_str!("../../../std/math.vow")),
@@ -100,6 +101,12 @@ pub const STD_MODULES: &[(&str, &str)] = &[
     ("fun.vow", include_str!("../../../std/fun.vow")),
     ("hash.vow", include_str!("../../../std/hash.vow")),
     ("shared.vow", include_str!("../../../std/shared.vow")),
+    ("md.vow", include_str!("../../../std/md.vow")),
+    ("mdtables.vow", include_str!("../../../std/mdtables.vow")),
+    ("toml.vow", include_str!("../../../std/toml.vow")),
+    ("diff.vow", include_str!("../../../std/diff.vow")),
+    ("fake.vow", include_str!("../../../std/fake.vow")),
+    ("fake_http.vow", include_str!("../../../std/fake_http.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {
@@ -445,7 +452,7 @@ fn module_of(name: &str) -> Option<(&str, &'static str)> {
     let declares = |n: &str| {
         text.lines().any(|l| {
             let words = l.trim_start_matches("builtin ");
-            let rest = ["fn ", "proc ", "type ", "axiom "].iter().find_map(|k| words.strip_prefix(k)).and_then(|r| r.strip_prefix(n));
+            let rest = ["fn ", "proc ", "type ", "axiom ", "service "].iter().find_map(|k| words.strip_prefix(k)).and_then(|r| r.strip_prefix(n));
             rest.is_some_and(|r| !r.starts_with(|c: char| c == '.' || c == '_' || c.is_ascii_alphanumeric()))
         })
     };
@@ -499,7 +506,7 @@ fn explain(d: Diag, file_of: &dyn Fn(&str) -> Option<u32>, loaded: &load::Loaded
 
 /// The axioms among the user's declarations `roots`, and those reachable from `roots`
 /// through the globals each declaration mentions, which are the library's.
-fn axioms_used(env: &Env, roots: &[Decl]) -> (Vec<String>, Vec<String>) {
+pub fn axioms_used(env: &Env, roots: &[Decl]) -> (Vec<String>, Vec<String>) {
     let own: HashSet<&str> = roots.iter().filter(|d| matches!(d, Decl::Axiom(_))).map(|d| &**d.name()).collect();
     let mut seen: HashSet<String> = HashSet::new();
     let mut work: Vec<Decl> = Vec::new();
@@ -573,15 +580,22 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let env = checked.checker.env();
-    let program = match target {
-        Target::Wasm => vow_lower::lower_wasm(env, options.threads)?,
-        native => vow_lower::lower_for(env, native.backend())?,
-    };
-    let mut bytes = emit(checked, &program, target, options)?;
     if target == Target::Wasm {
-        web::describe_exports(&mut bytes, &vow_lower::interface(env));
+        return build_wasm(checked, options);
     }
+    let program = vow_lower::lower_for(checked.checker.env(), target.backend())?;
+    emit(checked, &program, target, options)
+}
+
+/// [`build`] for [`Target::Wasm`], which uses nothing of the other targets.
+pub fn build_wasm(checked: &Checked, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
+    if !checked.ok() {
+        return Err(checked.diags.clone());
+    }
+    let env = checked.checker.env();
+    let program = vow_lower::lower_wasm(env, options.threads)?;
+    let mut bytes = emit(checked, &program, Target::Wasm, options)?;
+    web::describe_exports(&mut bytes, &vow_lower::interface(env));
     Ok(bytes)
 }
 

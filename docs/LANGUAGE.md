@@ -21,9 +21,12 @@ own document:
 
 The declarations of the builtins and `std/std.vow` are listed at the [end](#reference-every-operator-builtin-and-form).
 
-Contents: 1 design rules, 2 lexical structure, 3 grammar, 4 modules and packages, 5 types,
-6 terms and typing, 7 ownership, 8 proofs, 9 runtime and targets, 10 tools, 11 diagnostics,
-12 what the language does not have.
+Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-structure),
+[3 grammar](#3-grammar), [4 modules and packages](#4-modules-and-packages),
+[5 types](#5-types), [6 terms and typing](#6-terms-and-typing),
+[7 ownership](#7-ownership), [8 proofs](#8-proofs),
+[9 runtime and targets](#9-runtime-and-targets), [10 tools](#10-tools),
+[11 diagnostics](#11-diagnostics), [12 what the language does not have](#12-what-the-language-does-not-have).
 
 ## 1. Design rules
 
@@ -76,12 +79,16 @@ Contents: 1 design rules, 2 lexical structure, 3 grammar, 4 modules and packages
 ```text
 file     := import* (decl | group)*
 import   := "import" STRING ";"
-decl     := type_decl | fn_decl | axiom_decl | extern_decl | builtin_decl
+decl     := type_decl | fn_decl | service_decl | axiom_decl | extern_decl | builtin_decl
 group    := "rec" "{" ("export"? "proc" ..)+ "}"          each member as in fn_decl
 type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" ("derive" "(" IDENT,+ ")")?
 ctor         := IDENT ("(" param,+ ")")? ("where" condition)?
 sort         := "Type" ("(" INT ")")? | "Own"
-fn_decl      := "export"? ("fn" | "proc") path "(" param,* ")" ("->" expr)? where? ("decreases" expr)? block
+fn_decl      := "export"? "fn" path "(" param,* ")" "->" expr where? ("decreases" expr)? block
+              | "export"? "proc" path "(" param,* ")" ("->" expr)? where? ("needs" need,+)? block
+service_decl := "service" path params? "{" op,* "}"
+op           := IDENT "(" param,* ")" ("->" expr)? ("where" condition)? ("=" path)?
+need         := path ("(" expr,+ ")")?
 axiom_decl   := "axiom" path ":" expr ";"
 extern_decl  := "extern" "proc" path "(" param,* ")" ("->" expr)? "=" STRING STRING ";"
 builtin_decl := "builtin" ("fn" | "proc") path "(" param,* ")" ("->" expr)? where? ";"
@@ -95,8 +102,8 @@ path         := IDENT ("." IDENT)*
 
 Only a `proc` may leave out its result type, and `decreases` is allowed on a `fn` only. `ref` is allowed on a parameter of a `fn`, `proc`, `extern`
 or `builtin`, of a lambda and of a function type, not on a constructor field or a loop variable.
-`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive` and `where` are words with a
-meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, `where` in 3.7.
+`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service` and `needs` are words
+with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7.
 
 ### 3.2 Expressions
 
@@ -106,9 +113,9 @@ expr     := "(" param,+ ")" "->" expr              // dependent function type
           | "proc" "(" binder,+ ")" "=>" expr
           | binary ("->" expr)?                    // operators (3.3); plain function type
 unary    := ("-" | "!") unary | postfix
-postfix  := primary ( "(" expr,* ")" | "." IDENT | "[" expr "]" )*
+postfix  := primary ( "(" expr,* ")" | "." IDENT | "[" expr "]" | "?" )*    // this "?" without a space before it
 primary  := INT | FLOAT | BYTE | STRING | TEXT | "true" | "false" | path | "Type" ("(" INT ")")?
-          | "Own" | "?" | "auto" | "(" expr ")" | block | match | if | loop | lambda
+          | "Own" | "?" | "auto" | "(" expr ")" | block | match | if | loop | lambda | provide
           | "continue" "(" expr,* ")" | "break" "(" expr ")"
 lambda   := "fn" "(" binder,+ ")" "=>" expr
 binder   := ("ghost" | "ref")? IDENT (":" expr)?
@@ -121,14 +128,17 @@ stmt     := "ghost"? "let" IDENT (":" expr)? "=" expr ";"
 match    := "match" expr ("as" IDENT)? ("with" IDENT)? ("returns" expr)? "{" arm,* "}"
 arm      := pattern "=>" expr
 if       := "if" expr ("with" IDENT)? block ("else" (block | if))?
+provide  := "provide" (need "{" given,* "}" | need "=" path ("(" expr,* ")")?),+ block
+given    := IDENT "(" IDENT,* ")" "=>" expr
 loop     := "loop" "(" loop_var,* ")" "->" expr where? block
 loop_var := IDENT ":" expr "=" expr | "ghost" IDENT ":" expr ("=" expr)?
 ```
 
 A `(` starts a dependent function type exactly when it is followed by `ghost IDENT :`,
-`ref IDENT :` or `IDENT :`. An `if`, `match`, `loop` or block that is a statement needs no `;`, and
-an arm that ends with `}` no `,`. `TEXT` is a text with values (3.7). The types of all binders of a lambda
-may be left out where a function type is expected (3.7).
+`ref IDENT :` or `IDENT :`. An `if`, `match`, `loop`, `provide` or block that is a statement needs no `;`, and
+an arm that ends with `}` no `,`. `provide` is a word with a meaning only before a name (5.10). A `?` directly behind an
+expression belongs to it (6.9); any other is a hole (6.8). `TEXT` is a text with values (3.7). The types of all binders of a
+lambda may be left out where a function type is expected (3.7).
 
 ### 3.3 Operators
 
@@ -313,20 +323,21 @@ expression is the type it always was. People see a proposition in this form, too
 `Eq(Bool, e, false)` as `not e`: in diagnostics and in what an editor shows. `--json` always has the
 type in full.
 
-**`where`.** Conditions after the result type of a `fn` or `proc`, after a proc type and after the
-fields of a constructor are ghost parameters or fields, the last ones; after the result type of a
+**`where`.** Conditions after the result type of a `fn` or `proc`, of an operation of a service (5.10) and
+of a proc type, and after the fields of a constructor, are ghost parameters or fields, the last ones; after the result type of a
 `loop` they are ghost variables of the loop, whose first proof is `auto`. `where lo: 0 <= at` gives
 one the name `lo`. One without a name is called `_`: `auto` uses it, and nothing else in the program
-can mention it, so `x._` is `E1002`. A constructor and a proc type have one condition, which `&&` can
-join from several, because a comma goes on with the next constructor or parameter (`E1072`); the
+can mention it, so `x._` is `E1002`. A constructor, an operation and a proc type have one condition, which `&&` can
+join from several, because a comma goes on with the next constructor, operation or parameter (`E1072`); the
 others have a list. What stands there has to be a condition or an equation (`E1071`). `decreases`
-comes after `where`. An `extern proc` has none: the host does not know what was proved.
+and `needs` come after `where`. An `extern proc` has none: the host does not know what was proved.
 
 **First arguments.** A call may leave out all of the first arguments that follow from the others, or
 none of them. Of a declaration with `n` parameters, let `k` be the number of its facts (3.6). Its
 first `m` parameters *follow* when each stands in the type of a later parameter, where a value of
 that type shows it (`n` in `Array(T, n)`, but not in `Array(T, 2 * n)`), or, if it is ghost, in the
-result type. This is read from the text of the declaration. A call with one argument list of `g` arguments
+result type. This is read from the text of the declaration; what `needs`
+adds (5.10) does not count. A call with one argument list of `g` arguments
 
 - is the call in full, or without some facts (3.6), when `n - k <= g`,
 - leaves out the first `m`, too, when `n - m - k <= g <= n - m`,
@@ -359,7 +370,8 @@ writes an element, and none for a part of an array.
 an expression whose type has a text: `Str`, `i64`, `Bool`, `f64` with `import "std/float.vow";`, and
 every type `D` with a function `D.show(ref x: D) -> Str`, such as the one `derive (show)` writes. It
 must be in the file of `D` or of the text, so that what a text says depends on nothing else in a program
-(`E2073`). The values are computed from left to right and are only lent; a `Str` that a value makes is freed.
+(`E2073`). The values are computed from left to right and are only lent; a `Str` that a value makes is freed. A `?` in
+one (6.9) leaves the function before anything of the text is made.
 Everything is appended to one string: `$"a{n}b"` is `Str.concat(std.push_i64("a", n), "b")`. `{{` and `}}`
 are a brace, and a `}` alone is `E1070`. In a `".."` without the `$` braces are ordinary bytes.
 
@@ -368,7 +380,7 @@ text of the value `x` to the standard output, the second with a line feed, and f
 for it. A literal is written as it is.
 
 **Procs without a result.** `proc f(x: i64) { .. }` has the result type `Unit`, and so has a proc
-type, an `extern` and a `builtin` without `->`. `proc main() { .. }` is the one exception: it is
+type, an operation of a service, an `extern` and a `builtin` without `->`. `proc main() { .. }` is the one exception: it is
 `proc main() -> i64` and ends with the status 0.
 
 ### 3.8 Limits
@@ -403,9 +415,9 @@ declares is `NAME` or starts with `NAME.`, and the prefix `std` is reserved (`E1
 may contain `builtin` declarations; its axioms count as library laws.
 
 The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,
-`ordmap`, `encoding`, `url`, `regex`, `csv`, `gzip`, `bigint`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`
+`ordmap`, `encoding`, `url`, `regex`, `csv`, `gzip`, `bigint`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
 ([`LIBRARY.md`](LIBRARY.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
-([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `shared`, `par`
+([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `shared`, `par`
 ([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)).
 
 ### 4.3 Packages
@@ -466,7 +478,7 @@ polymorphism. A function type `(x: A) -> B` with `A : Type(i)` and `B : Type(j)`
 `Type(max(i, j))`. `Eq(A, a, b)` has the type of `A`'s universe.
 
 `Own` is the sort of **linear** types, beside `Type(0)`: `Own : Type(1)`. A type `A` is linear when
-`A : Own`; values of such a type are owned (7). Wherever a universe level is computed, `Own`
+`A : Own`; values of such a type are owned (section 7). Wherever a universe level is computed, `Own`
 counts as level 0: a function type whose domain or codomain is linear lives in `Type(max)`, and
 `Eq(A, a, b)` with `A : Own` has type `Type(0)`.
 
@@ -483,6 +495,7 @@ counts as level 0: a function type whose domain or codomain is linear lives in `
 | `i64.eq`, `i64.lt`, `i64.le` | `-> Bool`, signed |
 | `i64.div`, `i64.rem` | `(a, b, ghost nz: Eq(Bool, i64.eq(b, 0), false)) -> i64` |
 | `i64.mul_high` | `(a: i64) -> (b: i64) -> i64`: the high half of the product, both taken without sign |
+| `i64.ctz` | `(a: i64) -> i64`: how many zeros are below the lowest bit that is set, 64 for 0 |
 | `io.print_i64` | `proc (x: i64) -> Unit`, prints decimal and a newline |
 
 Division truncates toward zero. `i64.div(MIN, -1)` is `MIN` and `i64.rem(MIN, -1)` is `0`. The bit
@@ -492,7 +505,8 @@ zeros (logical); `i64.shr_s` fills with copies of the sign bit (arithmetic), whi
 a power of two rounding down. Every shift is defined for every count: the count is taken modulo
 64. The bit operations have no operators. The kernel computes these `i64` functions on literals, all but
 `i64.mul_high`, of which it knows nothing: `auto` proves no more about it than that equal
-arguments give equal results. It computes `Str.len` of a string literal, the number of its bytes:
+arguments give equal results. Nor does `auto` know more about `i64.ctz`, but two laws say what it is:
+`i64.ctz_range` and `i64.ctz_bit`. The kernel computes `Str.len` of a string literal, the number of its bytes, too:
 `Str.len("é")` is 2.
 
 ### 5.3 Data types
@@ -530,6 +544,8 @@ arguments give equal results. It computes `Str.len` of a string literal, the num
 - **Types that contain each other** are written with a parameter for the one that comes later:
 
   ```vow
+  import "std/vec.vow";
+
   type Stmt(E: Own) : Own { set(name: Str, e: E), print(e: E), while_(test: E, body: E) }
   type Expr : Own { num(n: i64), add(a: Expr, b: Expr), block(all: vec.Vec(Stmt(Expr)), last: Expr) }
   ```
@@ -616,9 +632,21 @@ checked like the body of a proc.
    `fn` it is an error to mention it (`E2013`, `E2014`), as for the name of a proc.
 2. A `let` whose value uses one is opaque, as with every other proc call.
 
-**What a lambda may hold.** It may use the variables around it that may be copied, function
-parameters among them, and ghost ones in its ghost parts. A linear or borrowed one is `E2509`:
-the function can be called any number of times.
+**What a lambda may use.** The variables around it that may be copied, function parameters among
+them, and ghost ones in its ghost parts. A linear or borrowed one it may *borrow* where it is an
+argument of a call or the value of a `let`, and never consume (`E2509`), for the function can be
+called any number of times. 7.2, rule 9, has the details.
+
+```vow
+proc twice(f: proc(n: i64) -> i64) -> i64 { let a = f(1); a + f(2) }
+
+proc main() -> i64 {
+  let s = Str.clone("abc");
+  let n = twice(proc(n: i64) => n * Str.len(s));  // `s` is lent until `twice` returns
+  Str.drop(s);
+  n
+}
+```
 
 **At run time.** A function is only ever passed on and called. `let f = fn(..) => ..;` is allowed.
 What is to be stored or returned is a `fun.Proc` (5.7). With a function itself, returning one, storing it in a constructor, an array or a vector, changing one from round to
@@ -723,7 +751,8 @@ state machine whose states are functions.
 
 1. **What it holds.** `env` is any value; a stored function owns it, and its type is not part of the type
    of the function. `call`, `run` and `free` are functions as in 5.5: they may also use variables around
-   them that may be copied, and a linear one is `E2509`. Give what is linear as `env`.
+   them that may be copied, and a linear or borrowed one is `E2509`, or `E2521` when the function came
+   through others: it would outlive what it uses. Give what is linear as `env`.
 2. **Ownership.** A stored function is linear: it is called through a borrow, and given back once. So `env` is
    freed once, by `free`, or used up once by `run`. A call of a `fun.Proc` borrows `env`, so two threads may
    call one at the same time.
@@ -884,6 +913,62 @@ be *used only by what runs*: a proof that calls a member would take the result w
 `rec { proc a() -> std.Empty { b() } proc b() -> std.Empty { a() } }`, which is accepted, would prove anything. No proc call is a
 term (6.5), so there is none. And *no member may count as checked before all are*, for the kernel, for the second checker and in the
 cache, where the group is one entry and what calls a member depends on all of them.
+
+### 5.10 Services
+
+What a proc does to the world outside, reading a clock or a file, can stand in its signature and be given by its
+caller. A `service` lists operations; `needs` says that a proc uses it; `provide` says for a block what carries it out.
+
+```vow
+import "std/shared.vow";
+import "std/time.vow";
+
+// After `=` the proc that really does it. An operation need not have one.
+service Clock { now() -> i64 = time.now, sleep(ns: i64) -> io.Done = time.sleep }
+
+// How long `n` pauses take.
+proc pauses(n: i64) -> i64 needs Clock {
+  let start = Clock.now();
+  loop (i: i64 = 0) -> Unit { if i < n { Clock.sleep(1000000000); continue(i + 1) } else { break(Unit.unit) } };
+  Clock.now() - start
+}
+
+proc move(ref at: shared.Cell(i64), ns: i64) -> i64 {
+  shared.use(at, ns, proc(t, ns) => shared.Did.did(t + ns, t + ns))
+}
+
+// Takes no time: this clock moves when somebody sleeps.
+proc test.pauses() -> Bool {
+  let at = shared.new(0);
+  let spent = provide Clock { now() => move(at, 0), sleep(ns) => { move(at, ns); io.Done.ok } } { pauses(3600) };
+  shared.drop(at, proc(t) => Unit.unit);
+  spent == 3600000000000
+}
+
+// `main` gets the real operations.
+proc main() -> i64 needs Clock { if pauses(0) < 0 { 1 } else { 0 } }
+```
+
+1. **`service S { op(x: A) -> R = p, .. }`** declares `S` and its operations. Parameters may be `ghost`, `ref` and mentioned by later
+   types, as in a proc; `op(x: A) where c` has the condition `c` as its last parameter and gives a `Unit` (3.7). `S(T: Own)` has parameters, which each `needs` and `provide` gives: `needs Store(Str)`. A type
+   after `=` that does not fit is an error here.
+2. **`needs S, T(A)`** after the result type of a proc and its conditions. In its body `S.op(..)` is a call like that of any proc, with all its
+   arguments but those that are left out (3.6, 3.7), and `S.op` alone a function of proc type (5.5). Services in a `fn` are `E1055`.
+3. **A call of a proc that needs `S`** passes on what the caller has: what the nearest `provide S` around the call gives, or else what its own
+   `needs S` got. Without either it is `E1050`, which names the calls down to the operation. A proc with `needs` can only be called
+   (`E1056`): where a function is wanted, a lambda that calls it takes the service from around it. So a need cannot get lost.
+4. **`provide S { op(x) => e, .. } { body }`** is an expression with the value of `body`. It gives every operation once, with names for its
+   parameters (`E1053`); the types are those of the service. A condition of the operation holds in `e` with or without a name. An operation `e` sees what is around the `provide`, and may use
+   the same service from there. It may borrow what is around it, for as long as `body` runs (7.2, rule 9), which is how a fake keeps state.
+5. **`provide S = m(a, b) { body }`** gives `m.op(a, b, x, ..)` for each `op(x, ..)`, for operations that somebody has written already. The
+   standard library has them for tests (`std/fake.vow`). Several services are given at once with commas between them; none of these sees another.
+6. **Where nobody calls.** `main`, an `export`ed proc and a test (`proc test.NAME() -> Bool`) may need only services whose every operation
+   has a real one (`E1054`), and get those. No other proc can call one of them that `needs` something (`E1056`).
+7. **Names.** The real operations are procs with the names `S.op`, and `S` is taken too. Outside of `needs` and `provide` `S` means nothing (`E1051`).
+
+A service is a way to write parameters. `needs S` adds one of proc type for each operation, and `provide` names lambdas; the
+parser's output has nothing else, so no rule of the checkers is about services, and `vow expand` lists the parameters. At run time function
+arguments are compiled away (5.5): a program that uses real operations through services has the same machine code as one that calls the procs.
 
 ## 6. Terms and typing
 
@@ -1090,6 +1175,58 @@ types that are equal by definition have the same values.
 `?` is always an error, `E2001`. The diagnostic lists the goal type and every variable in scope
 with its type and multiplicity. Checking continues past a hole so that one run reports them all.
 
+### 6.9 Passing a failure on
+
+`e?`, with the `?` directly behind `e`, is the value of `e` when that is a success. Otherwise the function ends there: what it owns is freed, and
+its result is the failure.
+
+```vow
+import "std/vec.vow";
+
+type Read : Own { ok(text: Str), error(code: i64) }
+type Size { ok(n: i64), error(code: i64) }
+
+proc read(n: i64) -> Read { if n < 3 { Read.ok(Str.from_i64(n)) } else { Read.error(n) } }
+
+proc both(n: i64) -> Size {
+  let first = read(n)?;
+  let second = read(n + 1)?;     // when this fails, `first` is freed
+  let size = Str.len(first) + Str.len(second);
+  Str.drop(first);
+  Str.drop(second);
+  Size.ok(size)
+}
+
+// What the second `?` means:
+//   let ok(second) = read(n + 1) else { error(code) => { Str.drop(first); Size.error(code) } };
+
+proc main() -> i64 { match both(2) { ok(n) => n, error(code) => 10 + code } }
+```
+
+1. **What `e` is.** A value of a data type with one constructor `ok` or `some`, which has at most one field that is not ghost, and at least one
+   other constructor (`E2060`). `e?` is that field, or `Unit.unit` when there is none: `write(h, s)?;`.
+2. **What the function gives.** Its result type has, for every other constructor of the type of `e`, one with the same name and the same fields: as
+   many, of the same types, and ghost in the same places (`E2061`, which shows both types and the `let .. else` to write). It may have more
+   constructors, and its own success may be another one or none. Nothing is converted.
+3. **Which function.** The innermost one: a lambda and an operation in a `provide` are functions of their own. Its result type
+   must be known, which that of a lambda in a `let` without a type is not (`E2064`).
+4. **In which order.** `e?` is moved like a proc call (3.6), also in a `fn`: what stands before it in the sequence point has run, and nothing after it
+   runs unless `e` is a success. `f(p(), q()?, r())` runs `p` and `q`, and `r` only then; the result of `p` is freed when `q` fails.
+   In `par let x = f()?, y = g()?;` both calls end first (7.4); then the first failure in the order of the text is the result.
+5. **Where.** Only the rest of the function may follow, for that is what is left out: a `let`, a statement or the final expression of its body, or of an
+   arm, branch or block that ends the body. Anywhere else it is `E1058`: in a branch whose value is used after it, in the right operand of
+   `&&` and `||`, in a type or a proof, in a `spawn`. In a loop a failure is the value of the loop, by `break`. So the loop must be the end of the body, or
+   have a `?` itself: `let all = loop (..) -> Texts { let t = read(i)?; .. }?;`.
+6. **What is freed.** Every owned variable that is alive there (7.2), the last one first, and what earlier parts of the same expression made. The function
+   that does it is the one that `derive (free)` calls (5.8): `Str.drop`, `T.free`, `vec.free_all` with what frees the elements. The value of a type that
+   itself fits rule 1 needs none: what it holds is freed. If there is none, or only a proc and this is a `fn`, it is `E2062`, which names the variable. An `io.Handle`
+   has none, because closing a file can fail, and neither has a type parameter. A type that must not get lost simply has no `T.free`.
+   A failure with an owned field cannot be taken out of a value that is only borrowed (`E2063`).
+
+`e?` is a way to write a `match`. The arms are written out before anything is checked, and then every checker sees them like those of a
+program, so a value that was freed twice or not at all would be refused. In a proof about a `fn` it unfolds as that `match`. `vow expand` prints for each
+`?` what it does with a failure, and so do `vow query` and an editor at the `?`.
+
 ## 7. Ownership
 
 ### 7.1 Linear types
@@ -1179,10 +1316,29 @@ positions are ignored. Evaluation order is left to right.
 7. All arms of a `match` must consume the same set of linear variables from outside the match.
 8. A loop body may borrow, but not consume, a linear variable declared outside the loop.
    Ownership enters a loop through a loop variable's initial value and leaves through `break`.
-9. A function value cannot hold a linear or borrowed variable: a lambda or a partial
-   application that mentions one outside ghost positions is an error. A call with more arguments
-   than the declaration has parameters (possible when the result is itself a function) evaluates
-   every extra argument as consumed.
+9. A function value never consumes a variable from outside, and a partial application holds no
+   linear or borrowed argument (`E2509`). A lambda may *borrow* linear and borrowed variables from
+   outside in two positions, which show how long it is there:
+   - As an argument, for a parameter that may be copied, of a call with all its arguments of a `fn`
+     or `proc` with a body or of a function variable. What it borrows counts as borrowed by that
+     call, like a `ref` argument (rule 4).
+   - As the value of a `let`. Its name then *holds* what the lambda borrows, and may only be
+     called with all its arguments, be an argument as above, be named again by a `let`, or be used
+     in another lambda in one of these positions; the new name or lambda holds the same.
+     Anything else is `E2509`. Each use is a borrow of all that it holds, so none of that may have
+     been consumed before (`E2520`).
+
+   A lambda inside another borrows from outside of both only if both stand in such a position.
+   As with `ref` arguments, a branch of a `par let` may borrow in this way what no other branch
+   consumes (`E2532`), and what `spawn` starts may not borrow at all (`E2533`).
+
+   These rules see one declaration. The function that is called might itself keep the one it is
+   given, in a `fun.Proc` or for a thread that it starts. When a program is built or run every
+   function argument is known by its lambda (5.5), and there one that borrows and is kept is
+   `E2521`. A function cannot be kept in any other way (`E3003`, `E3004`).
+
+   A call with more arguments than the declaration has parameters (possible when the result is
+   itself a function) evaluates every extra argument as consumed.
 10. A linear variable that is not consumed on some path is an error. There is no implicit drop:
     free a builtin value with its `drop` function and take a data value apart with `match`.
 
@@ -1510,7 +1666,8 @@ enough, optimisation never changes what a program prints, what `main` returns, o
 an endless loop stays one, also when nothing uses its result. What it does change is how much stack
 a recursion needs, because it turns some recursion into loops. One that is too deep with `--no-opt`
 may then give its result, and one without an end may run for ever, where without optimisation it
-ends with a stack overflow. Do not count on either.
+ends with a stack overflow. One without an end that puts its result under a constructor (9.1) takes memory until there is none.
+Do not count on any of this.
 
 Loops become vector loops on their own ([`VECTORS.md`](VECTORS.md)). Optimised code has no bounds
 checks, since every index is proved; a program with axioms of its own gets them back.
@@ -1537,13 +1694,34 @@ vow expand FILE
 vow query FILE (--at LINE:COL | --symbols) [--json]
 vow lsp
 vow new NAME | vow add NAME (--path DIR | --git URL --rev HASH) | vow fetch
+vow guide [TOPIC... | CODE... | --list]
+vow help [COMMAND] | vow COMMAND --help
 vow --version
 ```
 
 `FILE` is the root file of the program. `--json` prints one JSON document on stdout instead of
 text. Exit status: 0 success, 1 diagnostics, 2 usage or IO error. `vow run` exits with `main`'s
 result modulo 256, 125 when the program does not check or build, and 126 when the file cannot be
-read or the executable cannot be started.
+read or the executable cannot be started. `vow help COMMAND` prints the usage of a command, its options and an example.
+
+### `vow guide`
+
+The [guide for agents](AGENT_GUIDE.md) is in the compiler, so it is there without a network and fits the version. `vow guide`
+prints all of it, `vow guide proofs loop` two of its parts, and `vow guide --list` the names of the parts, each with when to
+read it. `vow guide E2035` prints what [`ERRORS.md`](ERRORS.md) has on a code: a program with the error, and its repair. For a code
+that is not in there it prints the line of the table [below](#11-diagnostics). Where diagnostics have such a part, the text after
+them ends with the command, for at most three codes:
+
+```text
+2 error(s)
+more: vow guide E2035 E2503
+```
+
+### `vow new`
+
+`vow new app` makes the directory `app` with a package: `vow.pkg` and `vow.lock` (4.3), the library `app.vow`, `main.vow`, `tests.vow`,
+and `AGENTS.md`, which tells coding agents the commands, how to work, and ten rules that save the most turns. `CLAUDE.md` holds
+one line that takes in `AGENTS.md`, for Claude Code. Both files are yours to change.
 
 ### `vow test`
 
@@ -1588,10 +1766,15 @@ means and what is cached of it do not change. A long form with a comment inside 
 
 ### `vow expand`
 
-Prints in full what the file writes short, in the layout of `vow fmt`: first the declarations that each
-`derive` stands for (5.8), then each declaration that uses short forms (3.7), without its comments and
-with every argument that the checkers and the backends see. A name in a text that is hidden there by a
-later variable gets a number after it, which the comment above the declaration says.
+Prints what the file does not say itself, in its order. In the layout of `vow fmt`: the declarations that each `derive` stands
+for (5.8), and each declaration that uses short forms (3.7), without its comments and with every argument that the checkers and
+the backends see. A name in a text that is hidden there by a later variable gets a number after it, which the comment above the
+declaration says. And as comments the parameters that each `needs` adds (5.10) and what each `?` does with a failure (6.9), such as
+
+```text
+// `?` at prog.vow:10:27
+//   error(code) => { Str.drop(first); Size.error(code) }
+```
 
 ### `vow lsp` and `vow query`
 
@@ -1652,7 +1835,7 @@ type the functions that its `derive` writes. It takes the path of an import too,
 
 The types in the text are written with conditions (3.7). `--json` prints one object on one line, with every type in full:
 `Eq(Bool, 0 <= least, true)`. `--at`: `file`, `line`, `column`, `term`, `type`, `goal`
-(null when there is none), `name` and `comment` of the declaration, `declared[i].file .line
+(null when there is none), `failure[i]` at a `?` that passes one on (6.9), `name` and `comment` of the declaration, `declared[i].file .line
 .column`, `scope[i].name .mult .type`, where `mult` is `many`, `linear`, `ref` or `ghost`. What `derive` writes is declared at
 its word in the clause. `--symbols`: `symbols[i].name .kind .line .column .type .comment .constructors .derived`. When nothing
 is known, for example because the declaration does not parse, the exit status is 1 and `error` says why.
@@ -1722,6 +1905,14 @@ code is missing here):
 | `E1042` | A field whose type has no name to call a function by, such as a function type |
 | `E1043` | `derive (json)` for a type with a ghost field that reading could not prove |
 | `E1044` | A `rec` group with something in it that is no proc, or with nothing in it |
+| `E1050` | An operation of a service, or a proc that needs one, where nothing gives it; says who calls whom |
+| `E1051` | A name after `needs` or `provide` that is no service, or a service where a value or a type is expected |
+| `E1052` | A service with the wrong number of arguments, or twice in one `needs` or `provide` |
+| `E1053` | A `provide` that does not give every operation of its service exactly once, with its parameters |
+| `E1054` | `needs` on `main`, an `export` or a test for a service with an operation that no proc carries out |
+| `E1055` | `needs` on a `fn`, or an operation of a service in one |
+| `E1056` | A proc with `needs` as a function value, or a call of one that is started from outside |
+| `E1058` | A `?` after an expression where more than the rest of the function would be left out: in a branch, block or loop whose value is used, after `&&` or `||`, in a type or a proof |
 | `E1070` | A `}` in a text with values `$".."` that ends no value |
 | `E1071` | A `where` with something that is not a condition |
 | `E1072` | A second condition after the `where` of a constructor, which would be a constructor |
@@ -1768,6 +1959,11 @@ code is missing here):
 | `E2051` | A projection such as `vec.at` at run time with fewer arguments than parameters |
 | `E2052` | Field access on a value whose type is not a data type with exactly one constructor |
 | `E2053` | Access to a field that the type does not have; lists its fields |
+| `E2060` | `e?` where the type of `e` has not one constructor `ok` or `some`, with at most one value, and others |
+| `E2061` | `e?` where the result type of the function has not every other constructor of the type of `e`; shows both |
+| `E2062` | `?` where a value is alive that cannot be freed; names it |
+| `E2063` | `?` that would pass on an owned part of a borrowed value |
+| `E2064` | `?` in a function whose result type is not known |
 | `E2070` | An argument that a call leaves out and that does not follow from the other arguments or from the expected type |
 | `E2071` | A parameter of a lambda without a type, where nothing says what it is |
 | `E2072` | `a[i]` on a value that has no elements by number |
@@ -1785,8 +1981,10 @@ code is missing here):
 | `E2506` | An argument of linear type for a `ref` parameter is not a variable, a field, a projection of one or a string literal |
 | `E2507` | A variable is passed as a `ref` argument and consumed in the same call |
 | `E2508` | A loop body consumes a linear variable declared outside the loop |
-| `E2509` | A function value (lambda or partial application) holds a linear or borrowed value |
+| `E2509` | A function value consumes a linear variable from outside, or borrows one where it may not (7.2, rule 9) |
 | `E2510` | A borrowed part of a linear variable is used after that variable was consumed |
+| `E2520` | A function that borrows a variable is used after that variable was consumed |
+| `E2521` | A function that borrows a variable is kept, in a `fun.Proc` or by a thread, beyond the call that it was given to; found when the program is built |
 | `E2530` | A branch of a `par let`, or what `spawn` starts, is not a call that can run on its own |
 | `E2531` | A branch of a `par let` mentions the result of an earlier branch |
 | `E2532` | A variable is borrowed by one branch of a `par let` and consumed by another |
@@ -1892,7 +2090,7 @@ code is missing here):
   channel, vector and stored function types; `fn`s that call each other (procs may, 5.9); data types that are declared
   together (5.3 shows what to write instead).
 - Pure functions that are stored or returned (procs can be, 5.7); traits, type classes, overloading, methods; tuples;
-  mutation, exceptions, early `return`.
+  mutation, exceptions, `return` (but 6.9 and `let .. else`, 3.4).
 - Integer types other than `i64` (narrow arrays store them narrowly, `std/bigint.vow` has whole
   numbers of any size), no characters (a byte is an `i64`), no Unicode type.
 - In `auto`: induction, recursive functions, division by a number that may be negative, products
@@ -1927,6 +2125,9 @@ fn i64.le(a: i64, b: i64) -> Bool  // `a <= b`
 fn i64.div(a: i64, b: i64, ghost nz: Eq(Bool, i64.eq(b, 0), false)) -> i64  // quotient, toward zero
 fn i64.rem(a: i64, b: i64, ghost nz: Eq(Bool, i64.eq(b, 0), false)) -> i64  // remainder, sign of `a`
 fn i64.mul_high(a: i64, b: i64) -> i64  // the high 64 bits of the product of 128, both without sign
+fn i64.ctz(a: i64) -> i64  // how many zeros are below the lowest bit that is set; 64 for 0
+axiom i64.ctz_range: (a: i64) -> Eq(Bool, 0 <= i64.ctz(a) && i64.ctz(a) <= 64, true)  // law: a count from 0 to 64
+axiom i64.ctz_bit: (a: i64) -> (ghost nz: Eq(Bool, a == 0, false)) -> Eq(i64, i64.shl(1, i64.ctz(a)), i64.and(a, -a))  // law: where the lowest bit of `a` is, which is `a & -a`
 proc io.print_i64(x: i64) -> Unit  // writes decimal and a newline
 Eq(A, a, b)  // the proposition that `a` equals `b`, both of type `A`
 refl(A, a)  // proof of `Eq(A, a, a)`

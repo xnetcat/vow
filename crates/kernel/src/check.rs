@@ -12,6 +12,7 @@ use crate::auto::{self, Atoms};
 use crate::codes::*;
 use crate::globals::{Globals, Kind};
 use crate::laws::{extended, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
+use crate::passing::{is_try, Passing};
 use crate::place::{bind_lent, Lent};
 use crate::procs::proc_result;
 use crate::short::{leaves_out, left_out};
@@ -86,7 +87,14 @@ pub(crate) struct LoopFrame {
     mults: Vec<Mult>,
     names: Vec<Name>,
     /// The type of the loop.
-    ret: V,
+    pub(crate) ret: V,
+}
+
+impl LoopFrame {
+    /// The number of variables in scope outside the loop.
+    pub(crate) fn outside(&self) -> usize {
+        self.outer_env.len()
+    }
 }
 
 /// The function being checked when it has a `decreases` measure (section 6.5).
@@ -192,10 +200,12 @@ pub(crate) struct Checker<'g> {
     pub(crate) tried: Option<Tried>,
     /// Nodes that arms `_` have added to the declaration.
     pub(crate) copied: u64,
+    /// What is freed at each `?` (`passing`).
+    pub(crate) passing: Passing,
 }
 
 /// `c` as the pattern of an arm.
-fn written_ctor(c: &vow_core::CtorDecl) -> String {
+pub(crate) fn written_ctor(c: &vow_core::CtorDecl) -> String {
     let fields: Vec<&str> = c.fields.iter().map(|f| &*f.name).collect();
     if fields.is_empty() { c.name.to_string() } else { format!("{}({})", c.name, fields.join(", ")) }
 }
@@ -232,6 +242,7 @@ impl<'g> Checker<'g> {
             in_laws: 0,
             tried: None,
             copied: 0,
+            passing: Passing::default(),
         }
     }
 
@@ -369,6 +380,17 @@ impl<'g> Checker<'g> {
             Decl::Extern(e) => e.params.first().map(|p| p.ty.clone()),
             _ => None,
         }
+    }
+
+    /// The type of the next argument of `head` as it is declared, and the values of the variables in it.
+    /// `before`: the function type before the last argument, and that argument's value.
+    fn written(&self, head: &Term, before: Option<&(V, V)>) -> Option<(Vec<V>, TermRef)> {
+        let Some((f, v)) = before else { return Some((Vec::new(), self.first_param(head)?)) };
+        let Val::Pi(_, _, _, c) = &**f else { return None };
+        let Term::Pi { dom, .. } = &*c.body else { return None };
+        let mut env = c.env.to_vec();
+        env.push(v.clone());
+        Some((env, dom.clone()))
     }
 
     fn hole(&mut self, ctx: &Ctx, span: Span, goal: Option<&V>) {
@@ -667,7 +689,10 @@ impl<'g> Checker<'g> {
             }
             Term::Auto { span } => {
                 let argument = self.argument.take();
-                self.auto(ctx, goal, argument, *span)
+                let proof = self.proof(ctx, goal, &argument, *span);
+                let e = self.auto(ctx, goal, argument, *span)?;
+                self.note(proof);
+                Ok(e)
             }
             Term::Continue { .. } | Term::Break { .. } => self.jump(ctx, t, Some(goal), mode).map(|(e, _)| e),
             _ => {
@@ -809,7 +834,7 @@ impl<'g> Checker<'g> {
             match &*ty {
                 Val::Pi(m, pname, dom, c) => {
                     if let Term::Auto { .. } = &**arg {
-                        self.argument = Some(Param { of: Of::Call(mk(head.clone())), name: pname.clone(), position: i + 1 });
+                        self.argument = Some(Param { of: Of::Call(mk(head.clone())), name: pname.clone(), position: i + 1, whole: t.span() });
                     }
                     let am = if *m == Mult::Ghost { Mode::Ghost } else { mode };
                     let apos = if *m == Mult::Ref { Pos::Place } else { Pos::Other };
@@ -818,22 +843,17 @@ impl<'g> Checker<'g> {
                         None => self.check_arg(ctx, arg, dom, am, apos),
                     };
                     let ae = match checked {
-                        Ok(ae) => ae,
+                        Ok(ae) => {
+                            if self.noting() {
+                                if let Some((env, written)) = self.written(head, before.as_ref()) {
+                                    self.note_written(ctx, arg, &env, &written);
+                                }
+                            }
+                            ae
+                        }
                         Err(()) => {
-                            match before.as_ref().map(|(f, v)| (&**f, v)) {
-                                Some((Val::Pi(_, _, _, c), v)) => {
-                                    if let Term::Pi { dom: written, .. } = &*c.body {
-                                        let mut env = c.env.clone();
-                                        env.push(v.clone());
-                                        self.show_false_fact(ctx, arg, dom, &env, written);
-                                    }
-                                }
-                                Some(_) => {}
-                                None => {
-                                    if let Some(written) = self.first_param(head) {
-                                        self.show_false_fact(ctx, arg, dom, &[], &written);
-                                    }
-                                }
+                            if let Some((env, written)) = self.written(head, before.as_ref()) {
+                                self.show_false_fact(ctx, arg, dom, &env, &written);
                             }
                             self.note_parameter(head, (i, n), arg.span());
                             self.or_hole(Err(()), arg.span())?
@@ -901,6 +921,7 @@ impl<'g> Checker<'g> {
                 if ve.is_err() {
                     self.show_false_fact(ctx, val, &tv, &ctx.env, &te);
                 }
+                self.note_written(ctx, val, &ctx.env, &te);
                 Ok(Bound { ty: te, tyv: tv, val: ve?, mult: m })
             }
             None => {
@@ -1058,6 +1079,9 @@ impl<'g> Checker<'g> {
             if is_hole(&sty) {
                 return Err(());
             }
+            if is_try(arms) {
+                return self.no_try(ctx, &sty, arms[1].span, format!("`{}` has no constructors", self.show(ctx, &sty)));
+            }
             let d = Diag::new(E_NOT_DATA, scrut.span(), "the scrutinee of a match must have a data type")
                 .note(format!("actual: {}", self.show(ctx, &sty)));
             self.diags.push(d);
@@ -1065,6 +1089,13 @@ impl<'g> Checker<'g> {
         };
         let d = ctx.depth();
         let sv = self.eval(ctx, &se);
+        let passed;
+        let arms = if is_try(arms) {
+            passed = self.pass_on(ctx, (dname, ddecl, dargs, &sty), (arms, eq_name.is_some()), borrow, goal, pos)?;
+            &passed
+        } else {
+            arms
+        };
         let arms = &*self.all_arms(ctx, (dname, ddecl, dargs), arms, eq_name.is_some(), borrow)?;
 
         // Coverage.
@@ -1321,12 +1352,13 @@ impl<'g> Checker<'g> {
             let goal = self.ev.eval(&init_env, &te);
             let imode = if m == Mult::Ghost { Mode::Ghost } else { mode };
             if let Term::Auto { .. } = &*v.init {
-                self.argument = names.last().map(|n| Param { of: Of::Start, name: n.clone(), position: out.len() + 1 });
+                self.argument = names.last().map(|n| Param { of: Of::Start, name: n.clone(), position: out.len() + 1, whole: *span });
             }
             let ie = self.check(ctx, &v.init, &goal, imode, Pos::Other);
             if ie.is_err() {
                 self.show_false_fact(ctx, &v.init, &goal, &init_env, &te);
             }
+            self.note_written(ctx, &v.init, &init_env, &te);
             let ie = self.or_hole(ie, v.span)?;
             init_env.push(self.eval(ctx, &ie));
             let tv = self.eval(&inner, &te);
@@ -1365,12 +1397,13 @@ impl<'g> Checker<'g> {
                     let g = self.ev.eval(&env, te);
                     let amode = if *m == Mult::Ghost { Mode::Ghost } else { mode };
                     if let (Term::Auto { .. }, Some(name)) = (&**a, frame.names.get(out.len())) {
-                        self.argument = Some(Param { of: Of::Next, name: name.clone(), position: out.len() + 1 });
+                        self.argument = Some(Param { of: Of::Next, name: name.clone(), position: out.len() + 1, whole: *span });
                     }
                     let ae = self.check(ctx, a, &g, amode, Pos::Other);
                     if ae.is_err() {
                         self.show_false_fact(ctx, a, &g, &env, te);
                     }
+                    self.note_written(ctx, a, &env, te);
                     let ae = self.or_hole(ae, a.span())?;
                     env.push(self.eval(ctx, &ae));
                     out.push(ae);

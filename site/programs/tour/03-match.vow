@@ -1,0 +1,21 @@
+// A shape is one of three things, each with its own numbers.
+type Shape { dot, square(side: i64), rect(width: i64, height: i64) }
+
+// Leave out one of the arms, and the program is not accepted.
+fn area(s: Shape) -> i64 {
+  match s {
+    dot => 0,
+    square(a) => a * a,
+    rect(w, h) => w * h,
+  }
+}
+
+proc main() -> i64 {
+  io.print_i64(area(Shape.dot));
+  io.print_i64(area(Shape.square(5)));
+  io.print_i64(area(Shape.rect(3, 4)));
+  0
+}
+// prints: 0
+// prints: 25
+// prints: 12

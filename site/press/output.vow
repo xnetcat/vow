@@ -1,0 +1,86 @@
+// The directory that the site is written to, and what went wrong on the way. Nothing stops at the first mistake: all of
+// them are shown at the end, and then the build has failed.
+
+import "std/fs.vow";
+import "std/path.vow";
+
+type press.Site : Own { site(out: Str, files: i64, bytes: i64, wrong: vec.Vec(Str)) } derive (free)
+
+proc press.fail(x: press.Site, why: Str) -> press.Site {
+  let site(out, files, bytes, wrong) = x;
+  press.Site.site(out, files, bytes, vec.push(Str, wrong, why))
+}
+
+proc press.fail_all(x: press.Site, all: vec.Vec(Str)) -> press.Site {
+  let site(out, files, bytes, wrong) = x;
+  let wrong = vec.fold(
+    Str, vec.Vec(Str), all, wrong,
+    fn(v: vec.Vec(Str), ref why: Str) => vec.push(Str, v, Str.clone(why))
+  );
+  vec.free_all(Str, all, Str.drop);
+  press.Site.site(out, files, bytes, wrong)
+}
+
+// `x` after something was done with the file `name`.
+proc press.after(x: press.Site, ref name: Str, done: io.Done, size: i64) -> press.Site {
+  match done {
+    ok => {
+      let site(out, files, bytes, wrong) = x;
+      press.Site.site(out, files + 1, bytes + size, wrong)
+    },
+    error(code) => press.fail(x, std.append(Str.concat(Str.clone(name), ": "), io.message(code))),
+  }
+}
+
+// Writes `s` as the file `name` of the site.
+proc press.write(x: press.Site, ref name: Str, s: Str) -> press.Site {
+  let to = path.join(x.out, name);
+  let done = fs.write(to, s);
+  let size = Str.len(s);
+  Str.drop(s);
+  let x = press.after(x, to, done, size);
+  Str.drop(to);
+  x
+}
+
+proc press.make_dir(x: press.Site, ref name: Str) -> press.Site {
+  let to = path.join(x.out, name);
+  let x = match fs.create_dir_all(to) {
+    ok => x,
+    error(code) => press.fail(x, std.append(Str.concat(Str.clone(to), ": "), io.message(code))),
+  };
+  Str.drop(to);
+  x
+}
+
+// Copies a file of site/ to the same place in the site.
+proc press.copy(x: press.Site, ref name: Str) -> press.Site {
+  let from = Str.concat("site/", name);
+  let to = path.join(x.out, name);
+  let x = match fs.copy(from, to) {
+    ok(size) => press.after(x, from, io.Done.ok, size),
+    error(code) => press.after(x, from, io.Done.error(code), 0),
+  };
+  Str.drop(from);
+  Str.drop(to);
+  x
+}
+
+// Copies the files of a directory of site/. What begins with a point stays: editors leave such files.
+proc press.copy_dir(x: press.Site, ref name: Str) -> press.Site {
+  let from = Str.concat("site/", name);
+  let x = press.make_dir(x, name);
+  let x = match fs.list(from) {
+    error(code) => press.after(x, from, io.Done.error(code), 0),
+    ok(names) => loop (x: press.Site = x, names: text.List = names) -> press.Site {
+      let cons(file, rest) = names else { nil => break(x) };
+      let whole = path.join(name, file);
+      let x = if text.byte_at(file, 0) == '.' { x } else { press.copy(x, whole) };
+      Str.drop(whole);
+      Str.drop(file);
+      continue(x, rest)
+    },
+  };
+  Str.drop(from);
+  x
+}

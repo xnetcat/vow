@@ -158,7 +158,7 @@ impl View {
                 if let Some(g) = whole {
                     let site = self.site(g);
                     let own = last + 1 - usize::from(site.is_some_and(|s| s.name != u.path));
-                    if last > 0 && site.is_some_and(|s| s.kind == SiteKind::Constructor) {
+                    if last > 0 && site.is_some_and(|s| s.kind.is_member()) {
                         owner(&mut out);
                         out.push(one(u.parts[last].clone(), g));
                     } else if let Some(s) = site.filter(|s| own > 1 && matches!(s.kind, SiteKind::Derived { .. })) {
@@ -183,6 +183,7 @@ impl View {
                 let types = types.map(|t| t.of_field_after(&u.at())).unwrap_or_default();
                 out.push(Reference { at: u.at(), targets: self.members(from, &u.path, &types, &u.kind) });
             }
+            UseKind::Operation => out.extend(self.global(from, &u.path).map(|t| one(u.at(), t))),
             UseKind::Constructor => {
                 if last > 0 {
                     owner(&mut out);

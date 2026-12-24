@@ -16,6 +16,9 @@
 //!   instead of "binders at the current loop depth".
 //! - A place is walked by a function that returns its root, instead of being taken apart on
 //!   the stack; a binder that is a part of an owned variable has the id of that variable.
+//! - What a function value borrows is read off the finished paths through its body, and a
+//!   variable is inside or outside of it by its number; which lambdas may borrow is a list
+//!   that is carried down.
 //! - How a function variable takes its arguments is noted when the variable is bound, and
 //!   not read off its type at the call.
 //! - Shape errors (wrong argument counts, `ref` argument that is not a place, arm
@@ -65,6 +68,17 @@ struct GV {
     owner: Option<usize>,
     /// The parameters of a variable of function type.
     fun: Option<Vec<Mult>>,
+    /// The levels of the variables that this function variable borrows.
+    holds: Option<Vec<usize>>,
+}
+
+/// A lambda that is being generated.
+struct GLam {
+    frame: u32,
+    /// The variables below this level are outside.
+    base: usize,
+    may: bool,
+    held: Option<Vec<usize>>,
 }
 
 struct Gen {
@@ -74,6 +88,7 @@ struct Gen {
     frame: u32,
     frames: u32,
     lp: Option<Vec<Mult>>,
+    lams: Vec<GLam>,
     budget: i32,
     /// Per mille chance of a deliberate mistake at each decision.
     noise: usize,
@@ -118,23 +133,58 @@ impl Gen {
         self.levels(|g| g.mult == L && g.avail && g.depth == d && g.frame == fr)
     }
     fn push(&mut self, mult: Mult) {
-        self.ctx.push(GV { mult, avail: true, depth: self.depth, frame: self.frame, owner: None, fun: None });
+        self.ctx.push(GV { mult, avail: true, depth: self.depth, frame: self.frame, owner: None, fun: None, holds: None });
     }
     /// The parameters of a random function type.
     fn fun(&mut self) -> Vec<Mult> {
         let n = 1 + self.r.below(3);
         (0..n).map(|_| self.r.pick(&[G, M, L, R, R])).collect()
     }
+    /// Whether the variables of `frame` can be borrowed here.
+    fn reach(&self, frame: u32) -> bool {
+        self.lams.iter().rev().take_while(|l| l.frame != frame).all(|l| l.may)
+    }
+    /// Notes that the lambdas around borrow the variable `l`.
+    fn borrowed(&mut self, l: usize) {
+        let owners = match &self.ctx[l].holds {
+            Some(h) => h.clone(),
+            None if matches!(self.ctx[l].mult, L | R) => self.owner(l).into_iter().collect(),
+            None => return,
+        };
+        for lam in self.lams.iter_mut().filter(|lam| l < lam.base) {
+            lam.held.get_or_insert_default().extend(owners.iter().filter(|o| **o < lam.base));
+        }
+    }
+    /// The function variables that can be used here. `functions` are those that borrow.
+    fn functions(&mut self, functions: bool) -> Vec<usize> {
+        let forget = self.r.pct(20);
+        self.levels(|g| match &g.holds {
+            Some(h) => forget || self.reach(g.frame) && h.iter().all(|l| self.ctx[*l].avail),
+            None => g.fun.is_some() && !functions,
+        })
+    }
+    /// A function value that may borrow, and what it does.
+    fn function(&mut self, ms: &[Mult]) -> (TermRef, Option<Vec<usize>>) {
+        let holding = self.functions(true);
+        if !holding.is_empty() && self.r.pct(40) {
+            let l = self.r.pick(&holding);
+            self.borrowed(l);
+            return (self.var(l), self.ctx[l].holds.clone());
+        }
+        self.lambda_that(ms, true)
+    }
     /// The variables that may be lent now.
     fn lendable(&mut self) -> Vec<usize> {
-        // Sometimes forget that the owner of a part is gone, to test that rule.
+        // Sometimes forget that the owner of a part is gone, to test that rule, or that a
+        // lambda may not borrow.
         let forget = self.r.pct(25);
+        let anywhere = self.r.pct(4);
         let usable = |g: &GV| match g.mult {
             Mult::Ref => forget || g.owner.is_none_or(|o| self.ctx[o].avail),
             Mult::Linear => g.avail,
             _ => false,
         };
-        self.levels(|g| (g.frame == self.frame && usable(g)) || g.mult == M)
+        self.levels(|g| ((anywhere || self.reach(g.frame)) && usable(g)) || g.mult == M && g.holds.is_none())
     }
     /// The variable to keep unconsumed while a place with this root is in use.
     fn owner(&self, l: usize) -> Option<usize> {
@@ -146,6 +196,7 @@ impl Gen {
     }
     /// A place with the root `l`.
     fn place(&mut self, l: usize) -> TermRef {
+        self.borrowed(l);
         let mut t = self.var(l);
         while self.budget > 0 && self.r.pct(25) {
             self.budget -= 1;
@@ -208,7 +259,7 @@ impl Gen {
                 self.var(l)
             }
             3 => {
-                let m = self.levels(|g| g.mult == M && g.frame == self.frame);
+                let m = self.levels(|g| g.mult == M && g.frame == self.frame && g.holds.is_none());
                 if m.is_empty() {
                     int()
                 } else {
@@ -270,9 +321,12 @@ impl Gen {
     }
 
     fn known_call(&mut self) -> TermRef {
-        let funs = self.levels(|g| g.fun.is_some());
+        let funs = self.functions(false);
+        let mut lent = Vec::new();
         let (head, ps) = if !funs.is_empty() && self.r.pct(50) {
             let l = self.r.pick(&funs);
+            self.borrowed(l);
+            self.lend(self.ctx[l].holds.clone(), &mut lent);
             (self.var(l), self.ctx[l].fun.clone().expect("a function"))
         } else {
             let i = self.r.below(self.sigs.len());
@@ -282,7 +336,6 @@ impl Gen {
         if self.noisy() {
             n = self.r.below(ps.len() + 2);
         }
-        let mut lent = Vec::new();
         let mut args = Vec::new();
         for k in 0..n {
             let a = match ps.get(k).copied().unwrap_or(M) {
@@ -294,16 +347,16 @@ impl Gen {
                         self.value()
                     } else {
                         let l = self.r.pick(&b);
-                        // Usually keep a borrowed variable away from the call's other
-                        // arguments (rule 4); sometimes do not, to test that rule.
-                        if let Some(o) = self.owner(l).filter(|o| self.ctx[*o].avail) {
-                            if !self.r.pct(15) {
-                                self.ctx[o].avail = false;
-                                lent.push(o);
-                            }
-                        }
+                        let owner = self.owner(l).map(|o| vec![o]);
+                        self.lend(owner, &mut lent);
                         self.place(l)
                     }
+                }
+                Mult::Many if self.r.pct(40) => {
+                    let ms = self.fun();
+                    let (f, holds) = self.function(&ms);
+                    self.lend(holds, &mut lent);
+                    f
                 }
                 _ => self.value(),
             };
@@ -313,6 +366,17 @@ impl Gen {
             self.ctx[l].avail = true;
         }
         apps(head, args)
+    }
+
+    /// Usually keeps what was borrowed away from the call's other arguments (rule 4);
+    /// sometimes does not, to test that rule.
+    fn lend(&mut self, what: Option<Vec<usize>>, lent: &mut Vec<usize>) {
+        for o in what.into_iter().flatten() {
+            if self.ctx[o].avail && !self.r.pct(15) {
+                self.ctx[o].avail = false;
+                lent.push(o);
+            }
+        }
     }
 
     /// What ends in string literals only.
@@ -344,19 +408,67 @@ impl Gen {
     }
 
     fn let_(&mut self, tail: bool) -> TermRef {
-        let m = self.mult(&[M, L, L, G]);
-        let fun = (m == M && self.r.pct(40)).then(|| self.fun());
+        let m = self.mult(&[M, M, L, L, G]);
+        let fun = (m == M && self.r.pct(60)).then(|| self.fun());
+        let mut holds = None;
         let val = match &fun {
             _ if m == G => self.ghost(),
-            Some(ms) => self.lambda(ms),
+            Some(ms) => {
+                let (f, h) = self.function(ms);
+                holds = h;
+                f
+            }
             None => self.value(),
+        };
+        // An alias has the type of what it names.
+        let fun = match &*val {
+            Term::Var { idx, .. } if fun.is_some() => self.ctx[self.ctx.len() - 1 - *idx as usize].fun.clone(),
+            _ => fun,
         };
         let ty = Some(fun.as_deref().map_or_else(hole, fun_ty));
         self.push(m);
-        self.ctx.last_mut().expect("just pushed").fun = fun;
+        let bound = self.ctx.last_mut().expect("just pushed");
+        (bound.fun, bound.holds) = (fun, holds);
+        let steps = self.around_a_call(self.ctx.len() - 1);
         let body = self.body(tail);
-        self.ctx.pop();
+        self.ctx.truncate(self.ctx.len() - 1 - steps.len());
+        let body = steps.into_iter().rev().fold(body, |body, val| {
+            rc(Term::Let { mult: M, name: Rc::from("x"), ty: Some(hole()), val, body, span: sp(), run: Default::default() })
+        });
         rc(Term::Let { mult: m, name: Rc::from("x"), ty, val, body, span: sp(), run: Default::default() })
+    }
+
+    /// A call of the function variable `f` whose arguments are constants; sometimes without
+    /// the last of them, which makes another function.
+    fn simple_call(&mut self, f: usize) -> TermRef {
+        let ms = self.ctx[f].fun.clone().expect("a function");
+        let n = if self.r.pct(10) { ms.len().max(2) - 1 } else { ms.len() };
+        let args = ms[..n].iter().map(|m| match m {
+            Mult::Ghost => hole(),
+            Mult::Ref => rc(Term::Str { bytes: Rc::from(&b"s"[..]), span: sp() }),
+            _ => int(),
+        });
+        apps(self.var(f), args.collect())
+    }
+
+    /// For the function variable `f`, if it borrows an owned variable that can be consumed here:
+    /// often a call of `f`, and then or before the consumption, each to be named by a `let`.
+    fn around_a_call(&mut self, f: usize) -> Vec<TermRef> {
+        let can = self.consumable();
+        let owned = self.ctx[f].holds.iter().flatten().copied().find(|l| can.contains(l));
+        let (Some(o), true) = (owned, self.r.pct(50)) else { return vec![] };
+        let late = self.r.pct(25);
+        let mut steps = Vec::new();
+        for call in [!late, late] {
+            steps.push(if call {
+                self.simple_call(f)
+            } else {
+                self.ctx[o].avail = false;
+                apps(global("sink"), vec![self.var(o)])
+            });
+            self.push(M);
+        }
+        steps
     }
 
     /// A `par let` of two or three calls, or a `spawn`; sometimes with marks that say nothing
@@ -490,22 +602,52 @@ impl Gen {
 
     /// A lambda with these parameters. One that is copied may be a function itself.
     fn lambda(&mut self, ms: &[Mult]) -> TermRef {
+        self.lambda_that(ms, false).0
+    }
+
+    /// The same, and what it borrows if it `may`.
+    fn lambda_that(&mut self, ms: &[Mult], may: bool) -> (TermRef, Option<Vec<usize>>) {
         let saved_lp = self.lp.take();
         let saved_frame = self.frame;
         let mut doms = Vec::new();
         self.frames += 1;
         self.frame = self.frames;
+        self.lams.push(GLam { frame: self.frame, base: self.ctx.len(), may, held: None });
         for m in ms {
             let fun = (*m == M && self.r.pct(20)).then(|| self.fun());
             doms.push(fun.as_deref().map_or_else(hole, fun_ty));
             self.push(*m);
             self.ctx.last_mut().expect("just pushed").fun = fun;
         }
-        let body = self.body(false);
+        // Often start with borrowing something from outside.
+        let outer = if may && self.r.pct(60) { self.lendable() } else { vec![] };
+        let mut outer: Vec<usize> = outer.into_iter().filter(|l| matches!(self.ctx[*l].mult, L | R)).collect();
+        if !outer.is_empty() && self.r.pct(50) {
+            let functions = self.functions(true);
+            outer = if functions.is_empty() { outer } else { functions };
+        }
+        let first = (!outer.is_empty()).then(|| {
+            let l = self.r.pick(&outer);
+            if self.ctx[l].holds.is_some() {
+                self.borrowed(l);
+                return self.simple_call(l);
+            }
+            apps(global("f1"), vec![self.place(l), self.text()])
+        });
+        if first.is_some() {
+            self.push(M);
+        }
+        let mut body = self.body(false);
+        if let Some(val) = first {
+            self.ctx.pop();
+            body = rc(Term::Let { mult: M, name: Rc::from("x"), ty: Some(hole()), val, body, span: sp(), run: Default::default() });
+        }
         self.ctx.truncate(self.ctx.len() - ms.len());
         self.frame = saved_frame;
         self.lp = saved_lp;
-        ms.iter().zip(doms).rev().fold(body, |body, (m, dom)| rc(Term::Lam { mult: *m, name: Rc::from("z"), dom, body, span: sp() }))
+        let held = self.lams.pop().and_then(|l| l.held);
+        let lam = |body, (m, dom): (&Mult, _)| rc(Term::Lam { mult: *m, name: Rc::from("z"), dom, body, span: sp() });
+        (ms.iter().zip(doms).rev().fold(body, lam), held)
     }
 
     /// A term that ends a scope: everything it owns is consumed at its end.
@@ -611,7 +753,10 @@ struct VI {
 
 #[derive(Clone)]
 enum Ev {
-    Use { id: usize, borrow: bool, depth: u32, frame: u32 },
+    /// `out`: from where it may be done, seeing the lambdas around.
+    Use { id: usize, borrow: bool, depth: u32, out: bool },
+    /// A function variable is called, handed down or named again.
+    Fun { id: usize, out: bool },
     CallEnd(Vec<usize>),
     Scope(Vec<usize>),
     Sub(Vec<Path>),
@@ -634,13 +779,20 @@ struct Cx {
     lp: Option<Vec<Mult>>,
     /// Every binder introduced in the current loop body so far, loop variables first.
     owned: Vec<usize>,
+    /// The lambdas around, and whether each may borrow.
+    lams: Vec<(u32, bool)>,
 }
+
+/// The owned variables that a function value borrows; `None` when it borrows nothing.
+type Holds = Option<Vec<usize>>;
 
 struct Reference<'s> {
     sigs: &'s Sigs,
     info: Vec<VI>,
     /// Per variable, the parameters of its type.
     funs: Vec<Option<Vec<Mult>>>,
+    /// Per variable, what the function that it names borrows.
+    holds: Vec<Holds>,
     bad: bool,
     frames: u32,
     overflow: bool,
@@ -680,6 +832,7 @@ impl Reference<'_> {
         let id = self.info.len();
         self.info.push(VI { mult, depth: cx.depth, frame: cx.frame, owner: None });
         self.funs.push(None);
+        self.holds.push(None);
         cx.env.push(id);
         if cx.lp.is_some() {
             cx.owned.push(id);
@@ -716,6 +869,68 @@ impl Reference<'_> {
         acc
     }
 
+    /// Whether every lambda between here and the declaration of `id` may borrow.
+    fn out(&self, id: usize, cx: &Cx) -> bool {
+        let frame = self.info[id].frame;
+        let first = cx.lams.iter().position(|(f, _)| *f == frame).map_or(0, |i| i + 1);
+        cx.lams[first..].iter().all(|(_, may)| *may)
+    }
+
+    fn borrow(&self, id: usize, cx: &Cx) -> Ev {
+        Ev::Use { id, borrow: true, depth: cx.depth, out: self.out(id, cx) }
+    }
+
+    /// The function variable `t` that borrows something.
+    fn holder(&mut self, t: &Term, cx: &Cx) -> Option<usize> {
+        let Term::Var { idx, .. } = t else { return None };
+        self.resolve(*idx, cx).filter(|id| self.holds[*id].is_some())
+    }
+
+    /// The paths through a function value that may borrow, and what it does borrow; `None`
+    /// for a value that is not one.
+    fn function(&mut self, t: &Term, cx: &Cx) -> Option<(Vec<Path>, Holds)> {
+        if let Some(id) = self.holder(t, cx) {
+            return Some((one(vec![Ev::Fun { id, out: self.out(id, cx) }]), self.holds[id].clone()));
+        }
+        matches!(t, Term::Lam { .. }).then(|| self.lambda(t, cx, true))
+    }
+
+    fn lambda(&mut self, t: &Term, cx: &Cx, may: bool) -> (Vec<Path>, Holds) {
+        self.frames += 1;
+        let mut lams = cx.lams.clone();
+        lams.push((self.frames, may));
+        let first = self.info.len();
+        let mut inner = Cx { env: cx.env.clone(), depth: cx.depth, frame: self.frames, tail: false, lp: None, owned: vec![], lams };
+        // `fn(a, b) => ..` is one function of two parameters.
+        let mut ids = Vec::new();
+        let mut body = t;
+        while let Term::Lam { mult, dom, body: next, .. } = body {
+            let id = self.bind(&mut inner, *mult);
+            self.funs[id] = parameters(dom);
+            ids.push(id);
+            body = next;
+        }
+        let paths = self.walk(body, &inner);
+        let paths = self.close(paths, &ids);
+        let mut held = None;
+        paths.iter().for_each(|p| self.borrowed(&p.evs, first, &mut held));
+        (one(vec![Ev::Sub(paths)]), held)
+    }
+
+    /// The owners of the variables before the `first` that are borrowed on the way.
+    fn borrowed(&self, evs: &[Ev], first: usize, held: &mut Holds) {
+        for e in evs {
+            match e {
+                Ev::Use { id, borrow: true, .. } if *id < first && matches!(self.info[*id].mult, L | R) => {
+                    held.get_or_insert_default().extend(self.owner(*id));
+                }
+                Ev::Fun { id, .. } if *id < first => held.get_or_insert_default().extend(self.holds[*id].iter().flatten()),
+                Ev::Sub(paths) => paths.iter().for_each(|p| self.borrowed(&p.evs, first, held)),
+                _ => {}
+            }
+        }
+    }
+
     /// The owned variable that a place with this root keeps in use.
     fn owner(&self, id: usize) -> Option<usize> {
         match self.info[id].mult {
@@ -730,7 +945,7 @@ impl Reference<'_> {
         match t {
             Term::Var { idx, .. } => {
                 let id = self.resolve(*idx, cx)?;
-                Some((one(vec![Ev::Use { id, borrow: true, depth: cx.depth, frame: cx.frame }]), id))
+                Some((one(vec![self.borrow(id, cx)]), id))
             }
             Term::Match { scrut, eq_name: None, arms, borrow: true, .. } if arms.len() == 1 => match &*arms[0].body {
                 Term::Var { idx, .. } if (*idx as usize) < arms[0].binders.len() => self.place(scrut, cx),
@@ -753,7 +968,8 @@ impl Reference<'_> {
     }
 
     /// What a call that can run on its own is of, and the owned variables it borrows. For a
-    /// `ref` argument that has no owner the list has the number of no variable.
+    /// `ref` argument that has no owner the list has the number of no variable, and also for
+    /// a function that borrows.
     fn call(&mut self, t: &Term, cx: &Cx) -> Option<(FnKind, Vec<usize>)> {
         let mut args = Vec::new();
         let mut head = t;
@@ -773,40 +989,27 @@ impl Reference<'_> {
         if ps.len() != args.len() {
             return None;
         }
+        let mut owners = Vec::new();
+        let functions = args.iter().zip(&ps).filter(|(_, m)| **m == M).map(|(a, _)| *a).chain([head]);
+        for f in functions.filter(|f| !matches!(f, Term::Global { .. })).collect::<Vec<_>>() {
+            if let Some((_, Some(held))) = self.function(f, cx) {
+                owners.push(NO_ONE);
+                owners.extend(held);
+            }
+        }
         let refs: Vec<&Term> = args.into_iter().zip(ps).filter(|(_, m)| *m == R).map(|(a, _)| a).collect();
-        let owners = refs.into_iter().map(|a| self.place(a, cx).and_then(|(_, root)| self.owner(root)).unwrap_or(NO_ONE));
-        Some((kind, owners.collect()))
+        owners.extend(refs.into_iter().map(|a| self.place(a, cx).and_then(|(_, root)| self.owner(root)).unwrap_or(NO_ONE)));
+        Some((kind, owners))
     }
 
     fn walk(&mut self, t: &Term, cx: &Cx) -> Vec<Path> {
         let plain = Cx { tail: false, ..cx.clone() };
         match t {
             Term::Var { idx, .. } => match self.resolve(*idx, cx) {
-                Some(id) => one(vec![Ev::Use { id, borrow: false, depth: cx.depth, frame: cx.frame }]),
+                Some(id) => one(vec![Ev::Use { id, borrow: false, depth: cx.depth, out: self.info[id].frame == cx.frame }]),
                 None => one(vec![]),
             },
-            Term::Lam { .. } => {
-                self.frames += 1;
-                let mut inner = Cx {
-                    env: cx.env.clone(),
-                    depth: cx.depth,
-                    frame: self.frames,
-                    tail: false,
-                    lp: None,
-                    owned: vec![],
-                };
-                // `fn(a, b) => ..` is one function of two parameters.
-                let mut ids = Vec::new();
-                let mut body = t;
-                while let Term::Lam { mult, dom, body: next, .. } = body {
-                    let id = self.bind(&mut inner, *mult);
-                    self.funs[id] = parameters(dom);
-                    ids.push(id);
-                    body = next;
-                }
-                let paths = self.walk(body, &inner);
-                one(vec![Ev::Sub(self.close(paths, &ids))])
-            }
+            Term::Lam { .. } => self.lambda(t, cx, false).0,
             Term::App { .. } => {
                 let mut args = Vec::new();
                 let mut head = t;
@@ -844,10 +1047,29 @@ impl Reference<'_> {
                 }
                 let mut acc = one(vec![]);
                 let mut refs = Vec::new();
+                // Only a call of something with a body, with all its arguments, may be given
+                // functions that borrow, or be one of such a function.
+                let runs = match head {
+                    Term::Global { name, .. } => vow_linear::Signatures::runs(self.sigs, name).is_some(),
+                    _ => true,
+                } && args.len() == ps.len();
+                if self.holder(head, cx).is_some() {
+                    self.bad |= !runs;
+                    let (p, held) = self.function(head, cx).expect("a function");
+                    refs.extend(held.into_iter().flatten());
+                    acc = self.then(acc, p);
+                }
                 for (i, a) in args.iter().enumerate() {
                     let m = ps.get(i).copied().unwrap_or(L);
                     let b = match m {
                         Mult::Ghost => continue,
+                        Mult::Many if runs => match self.function(a, &plain) {
+                            Some((p, held)) => {
+                                refs.extend(held.into_iter().flatten());
+                                p
+                            }
+                            None => self.walk(a, &plain),
+                        },
                         Mult::Ref => match self.place(a, cx) {
                             Some((p, root)) => {
                                 refs.extend(self.owner(root));
@@ -904,7 +1126,12 @@ impl Reference<'_> {
                     let call = self.call(val, &plain);
                     self.bad |= *mult == G || call.is_none_or(|(kind, refs)| kind != FnKind::Proc || !refs.is_empty());
                 }
-                let a = if *mult == G { one(vec![]) } else { self.walk(val, &plain) };
+                let function = if *mult == M && *run == Run::Here { self.function(val, &plain) } else { None };
+                let (a, holds) = match function {
+                    Some(f) => f,
+                    None if *mult == G => (one(vec![]), None),
+                    None => (self.walk(val, &plain), None),
+                };
                 let m = if *mult == R {
                     self.bad = true;
                     G
@@ -914,6 +1141,7 @@ impl Reference<'_> {
                 let mut inner = cx.clone();
                 let id = self.bind(&mut inner, m);
                 self.funs[id] = ty.as_ref().and_then(|t| parameters(t));
+                self.holds[id] = holds;
                 let b = self.walk(body, &inner);
                 let b = self.close(b, &[id]);
                 self.then(a, b)
@@ -932,7 +1160,7 @@ impl Reference<'_> {
                         borrowed = true;
                         let id = cx.env[cx.env.len() - 1 - *idx as usize];
                         owner = self.owner(id);
-                        one(vec![Ev::Use { id, borrow: true, depth: cx.depth, frame: cx.frame }])
+                        one(vec![self.borrow(id, cx)])
                     }
                     _ if borrowed => match self.place(scrut, cx) {
                         Some((p, root)) => {
@@ -988,6 +1216,7 @@ impl Reference<'_> {
                     tail: true,
                     lp: Some(vars.iter().map(|v| v.mult).collect()),
                     owned: vec![],
+                    lams: cx.lams.clone(),
                 };
                 for v in vars {
                     let m = if v.mult == R {
@@ -1051,7 +1280,13 @@ impl Reference<'_> {
     fn check_path(&self, evs: &[Ev], counts: &mut [u8]) -> bool {
         for ev in evs {
             match ev {
-                Ev::Use { id, borrow, depth, frame } => {
+                Ev::Fun { id, out } => {
+                    if !out || self.holds[*id].iter().flatten().any(|l| counts[*l] > 0) {
+                        return false;
+                    }
+                }
+                Ev::Use { id, .. } if self.holds[*id].is_some() => return false,
+                Ev::Use { id, borrow, depth, out } => {
                     let vi = self.info[*id];
                     match vi.mult {
                         // A `ref` argument may be a variable that may be copied.
@@ -1061,7 +1296,7 @@ impl Reference<'_> {
                                 return false;
                             }
                         }
-                        _ if vi.frame != *frame => return false,
+                        _ if !out => return false,
                         Mult::Ref => {
                             if !borrow || vi.owner.is_some_and(|o| counts[o] > 0) {
                                 return false;
@@ -1107,7 +1342,7 @@ impl Reference<'_> {
 /// Whether one of the variables `ids` is used on the way, also inside a function.
 fn uses(evs: &[Ev], ids: &[usize]) -> bool {
     evs.iter().any(|e| match e {
-        Ev::Use { id, .. } => ids.contains(id),
+        Ev::Use { id, .. } | Ev::Fun { id, .. } => ids.contains(id),
         Ev::Sub(paths) => paths.iter().any(|p| uses(&p.evs, ids)),
         _ => false,
     })
@@ -1137,10 +1372,11 @@ fn literals_only(t: &Term) -> bool {
     }
 }
 
-/// `Some(accepted)`, or `None` when the term has too many paths to enumerate.
-fn reference(params: &[(Mult, Option<Vec<Mult>>)], body: &Term, sigs: &Sigs) -> Option<bool> {
-    let mut r = Reference { sigs, info: vec![], funs: vec![], bad: false, frames: 0, overflow: false };
-    let mut cx = Cx { env: vec![], depth: 0, frame: 0, tail: false, lp: None, owned: vec![] };
+/// Whether it is accepted, and whether a function variable borrows an owned variable; `None`
+/// when the term has too many paths to enumerate.
+fn reference(params: &[(Mult, Option<Vec<Mult>>)], body: &Term, sigs: &Sigs) -> Option<(bool, bool)> {
+    let mut r = Reference { sigs, info: vec![], funs: vec![], holds: vec![], bad: false, frames: 0, overflow: false };
+    let mut cx = Cx { env: vec![], depth: 0, frame: 0, tail: false, lp: None, owned: vec![], lams: vec![] };
     let ids: Vec<usize> = params.iter().map(|(m, _)| r.bind(&mut cx, *m)).collect();
     r.funs = params.iter().map(|(_, f)| f.clone()).collect();
     let paths = r.walk(body, &cx);
@@ -1149,10 +1385,11 @@ fn reference(params: &[(Mult, Option<Vec<Mult>>)], body: &Term, sigs: &Sigs) -> 
         return None;
     }
     if r.bad {
-        return Some(false);
+        return Some((false, false));
     }
     let n = r.info.len();
-    Some(paths.iter().all(|p| r.check_path(&p.evs, &mut vec![0; n])))
+    let holds = r.holds.iter().flatten().any(|h| !h.is_empty());
+    Some((paths.iter().all(|p| r.check_path(&p.evs, &mut vec![0; n])), holds))
 }
 
 // ------------------------------------------------------------------------ the test
@@ -1172,10 +1409,11 @@ fn random_sigs(r: &mut Rng) -> Sigs {
 
 #[test]
 fn checker_agrees_with_path_enumerating_reference() {
-    const CASES: u64 = 40_000;
+    const CASES: u64 = 60_000;
     let mut accepted = 0;
     let mut compared = 0;
     let mut skipped = 0;
+    let mut holding = 0;
     let mut codes: HashMap<&'static str, usize> = HashMap::new();
     for case in 0..CASES {
         let mut r = Rng(0x9E37_79B9_7F4A_7C15 ^ (case.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1));
@@ -1188,14 +1426,14 @@ fn checker_agrees_with_path_enumerating_reference() {
             (0..n_params).map(|_| (r.pick(&[M, L, L, R, G]), None)).collect();
         let noise = r.pick(&[0, 15, 50, 120]);
         let budget = 6 + r.below(22) as i32;
-        let mut g = Gen { r, ctx: vec![], depth: 0, frame: 0, frames: 0, lp: None, budget, noise, sigs: names };
+        let mut g = Gen { r, ctx: vec![], depth: 0, frame: 0, frames: 0, lp: None, lams: vec![], budget, noise, sigs: names };
         for (m, fun) in &mut params {
             *fun = (*m == M && g.r.pct(50)).then(|| g.fun());
             g.push(*m);
             g.ctx.last_mut().expect("just pushed").fun = fun.clone();
         }
         let body = g.body(false);
-        let Some(expect) = reference(&params, &body, &sigs) else {
+        let Some((expect, holds)) = reference(&params, &body, &sigs) else {
             skipped += 1;
             continue;
         };
@@ -1219,6 +1457,7 @@ fn checker_agrees_with_path_enumerating_reference() {
         compared += 1;
         if got {
             accepted += 1;
+            holding += usize::from(holds);
         }
         for d in &diags {
             *codes.entry(d.code).or_default() += 1;
@@ -1226,11 +1465,12 @@ fn checker_agrees_with_path_enumerating_reference() {
     }
     let mut codes: Vec<_> = codes.into_iter().collect();
     codes.sort();
-    println!("compared {compared}, accepted {accepted}, skipped {skipped} (too many paths); codes {codes:?}");
+    println!("compared {compared}, accepted {accepted}, of these {holding} with functions that borrow, skipped {skipped} (too many paths); codes {codes:?}");
     assert!(compared >= 30_000, "too few cases compared: {compared}");
+    assert!(holding >= 1000, "too few functions that borrow: {holding}");
     assert!(accepted * 5 >= compared, "too few accepted: {accepted} of {compared}");
     assert!((compared - accepted) * 5 >= compared, "too few rejected");
-    for code in ["E2501", "E2502", "E2503", "E2504", "E2505", "E2506", "E2507", "E2508", "E2509", "E2510", "E2530", "E2532", "E2533", "E2549"] {
+    for code in ["E2501", "E2502", "E2503", "E2504", "E2505", "E2506", "E2507", "E2508", "E2509", "E2510", "E2520", "E2530", "E2532", "E2533", "E2549"] {
         assert!(codes.iter().any(|(c, _)| *c == code), "the generator never produced {code}");
     }
 }

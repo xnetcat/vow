@@ -27,6 +27,13 @@ The first version that is meant to be published.
 - In the arms of `match x`, `auto` knows what `x` is, so facts about `x` are facts about its fields. It knows the length of a
   string literal, and finds laws about a function of a call by their names, such as `Str.len_push` and `vec.len_push`.
 
+- What a proc asks of the world in its signature: `proc save(..) -> io.Done needs fs.Files`, given by `main` for real or by a test with
+  `provide`. The library has services for files, clocks, random numbers, the environment, the log and HTTP, and a fake of each
+  (`std/fake.vow`). They are parameters after parsing: no checker has a rule about them, and they cost nothing at run time.
+- `let s = fs.read(path)?;` passes a failure on, after freeing everything owned that is alive. The compiler writes that `match` out before
+  the checkers see it, and `vow expand` shows it.
+- A lambda may borrow linear variables when it is an argument of a call or the value of a `let`.
+
 ### The compiler and the tools
 
 - Executables for Linux (x86-64 and ARM64, static) and macOS (ARM64), WebAssembly modules and
@@ -38,12 +45,22 @@ The first version that is meant to be published.
   SHA-256. Checked declarations are cached.
 - `vow lsp`, a language server, with an extension for VS Code and setups for other editors, and
   `vow query`, which gives the same facts to agents: types, goals, what is in scope.
+- `vow guide`: the guide for agents out of the compiler, whole or in parts, and for twenty codes of errors a program that has it
+  with its repair; diagnostics end with the command. `vow help CMD` has the options of one command and an example. `vow new`
+  writes an `AGENTS.md`. A skill in `skills/vow`.
+- The site at https://xnetcat.github.io/vow/, whose pages a Vow program makes from the documents (`site/build.vow`).
+- The compiler and both checkers as a WebAssembly module, for a page that checks and runs programs without a server
+  ([`site/play`](site/play/README.md)).
 
 ### The standard library
 
 - Strings, arrays, narrow arrays, vectors, lists, hash maps with a secret per process, sorting.
 - Queues, heaps, sets and ordered maps; big whole numbers, decimal numbers, calendar dates.
 - Regular expressions in linear time, URLs, base64, CSV, gzip, UUIDs, versions, paths, logs, command lines with `--help`.
+- Markdown as on GitHub, to a tree, to HTML that is safe for texts from others, and to plain text (`std/md.vow`).
+- The shortest list of changes between two sequences or texts, with a proof that it leads from the one to the other, and patches in
+  the unified format, made and applied (`std/diff.vow`).
+- TOML 1.0: reading with the line and column of what is wrong, and writing (`std/toml.vow`).
 - Files, arguments, time, random numbers, TCP and UDP, TLS 1.3, an HTTP/1.1 server and client with HTTPS, JSON,
   HTML.
 - `par let`, `spawn` and channels, without data races, on every native target and in WebAssembly, where threads are

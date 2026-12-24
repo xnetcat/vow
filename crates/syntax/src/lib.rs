@@ -4,8 +4,8 @@
 //!
 //! Pipeline for one file: [`lexer`] produces tokens, [`parser`] the imports and a surface
 //! tree per declaration with error recovery, then each declaration in source order has the
-//! final arguments it leaves out filled in ([`implied`]), is registered in [`Globals`], has
-//! its proc calls and loops hoisted ([`hoist`]) and is resolved ([`resolve`]). What a type
+//! final arguments it leaves out filled in ([`implied`]) and its services made parameters
+//! ([`services`]), is registered in [`Globals`], has its proc calls and loops hoisted ([`hoist`]) and is resolved ([`resolve`]). What a type
 //! derives ([`derive`]) is text that takes the same way right after the type.
 
 mod ast;
@@ -21,9 +21,12 @@ mod par;
 mod parser;
 mod patterns;
 mod resolve;
+mod services;
 mod similar;
+mod walk;
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use derive::TypeInfo;
 use implied::{Gives, Implied};
 use notes::Noted;
@@ -34,7 +37,7 @@ use vow_core::{Decl, Diag};
 
 pub use depth::MAX_CORE_DEPTH;
 pub use derive::WORDS as DERIVE_WORDS;
-pub use lexer::{Tok, Token};
+pub use lexer::{passes_on, Tok, Token};
 pub use notes::Wanted;
 pub use parser::{MAX_LEVEL, MAX_NESTING};
 
@@ -53,6 +56,10 @@ pub struct Globals {
     types: HashMap<String, TypeInfo>,
     /// First path segments that later files may not declare names under.
     reserved: Vec<String>,
+    /// The services. Each is also a proc of the same name ([`services`]).
+    services: HashMap<String, Rc<services::Service>>,
+    /// The procs that need some.
+    needs: HashMap<String, services::Needs>,
 }
 
 impl Globals {
@@ -70,6 +77,8 @@ impl Globals {
             implied: known.into_iter().map(|(n, i)| (n.to_string(), i)).collect(),
             types: HashMap::new(),
             reserved: Vec::new(),
+            services: HashMap::new(),
+            needs: HashMap::new(),
         }
     }
 
@@ -102,8 +111,12 @@ impl Globals {
         self.map.get(name).and_then(|(_, f)| *f)
     }
 
-    /// Looks `name` up as seen from the file of `vis`.
+    /// Looks `name` up as seen from the file of `vis`. `%.NAME`, which no program can write, is
+    /// `NAME` as its own file sees it: what [`services`] copies was looked up where it was written.
     pub(crate) fn lookup(&self, name: &str, vis: Vis) -> Lookup {
+        if let Some((kind, _)) = name.strip_prefix("%.").and_then(|n| self.map.get(n)) {
+            return Lookup::Found(*kind);
+        }
         match self.map.get(name) {
             None => Lookup::Missing,
             Some(&(kind, file)) => match file {
@@ -145,7 +158,9 @@ impl Globals {
 
     /// What a call of `name` from the file of `vis` may leave out.
     pub(crate) fn implied(&self, name: &str, vis: Vis) -> Implied {
-        let visible = self.visible_kind(name, vis).is_some();
+        // An operation of a service need not be a declaration.
+        let service = name.rsplit_once('.').filter(|(s, _)| self.services.contains_key(*s));
+        let visible = self.visible_kind(service.map_or(name, |(s, _)| s), vis).is_some();
         self.implied.get(name).filter(|_| visible).copied().unwrap_or_default()
     }
 

@@ -22,14 +22,64 @@
 //! resolver drops the `%`, so core terms carry `t0`, `t1`, ...
 //!
 //! Proc calls and loops in positions that must be pure are reported as `E1010` instead.
+//!
+//! `e?` ([`ExprKind::Try`]) is moved to the sequence point like a proc call, in the same order,
+//! as `let %t = e?;`. When all of a sequence point is there, [`finish`] makes each of these a
+//! match whose first arm has what follows (`vow_core::passing`). So what follows is left out when
+//! `e` is no success, and a sequence point can have an `e?` only when that is the rest of the
+//! function: in tail position. In a loop the way out is `break`, which leaves the function
+//! when the value of the loop is that of the function, or has a `?` itself. Elsewhere it is `E1058`.
 
 use crate::ast::*;
-use crate::codes;
-use crate::{Globals, Vis};
+use crate::{codes, services, Globals, Vis};
 use vow_core::builtins::{GlobalKind, PROC, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL};
-use vow_core::{Diag, FnKind, Span};
+use vow_core::{passing, Diag, FnKind, Span};
 
-#[derive(Clone, Copy)]
+/// What ends when an `e?` in a sequence point is no success.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exit {
+    /// The function.
+    Function,
+    /// The loop around it, and the function with it.
+    Loop,
+    /// Neither, because of this.
+    None(NoRest),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoRest {
+    /// In a branch, an arm or a block whose value is used by what follows.
+    Branch,
+    /// In a later operand of `&&` or `||`.
+    Operand,
+    /// In a loop whose value is used by what follows.
+    Loop,
+    /// What it stands in does not run.
+    NotRun(Ctx),
+    /// In a `spawn`.
+    Spawn,
+}
+
+impl NoRest {
+    fn describe(self) -> (String, &'static str) {
+        let (found, hint) = match self {
+            NoRest::Branch => (
+                "one in a branch or block whose value is used after it",
+                "write the `?` after the whole `if`, `match` or block, whose branches then have the type of the value before the `?`",
+            ),
+            NoRest::Operand => ("one after `&&` or `||`", "write an `if` with the `?` after it, or a `let` with the `?` before"),
+            NoRest::Loop => (
+                "one in a loop whose value is used after it",
+                "give the loop a result type that takes the failure, end it with `break` of a success, and write a `?` directly after its `}`",
+            ),
+            NoRest::NotRun(ctx) => return (format!("one in {}", ctx.describe()), "use `match` there"),
+            NoRest::Spawn => ("one in a `spawn`, whose result goes nowhere", "let the proc that is started deal with the failure"),
+        };
+        (found.into(), hint)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Ctx {
     Type,
     GhostLet,
@@ -91,6 +141,12 @@ struct Hoister<'a> {
     /// with whether it was declared with a `proc` type: calling it is then a proc call.
     scope: Vec<(String, bool)>,
     next: u32,
+    /// What an `e?` in tail position of the innermost function or loop leaves.
+    tail_exit: Exit,
+    /// What an `e?` in the current sequence point leaves.
+    exit: Exit,
+    /// Whether `forbid` has met an `e?` that may stand there.
+    tried: bool,
     /// The number of proc calls seen so far, to tell whether a block, `match` or `if`
     /// performs one.
     effects: u32,
@@ -112,6 +168,9 @@ impl<'a> Hoister<'a> {
             loops: Vec::new(),
             scope: Vec::new(),
             next: 0,
+            tail_exit: Exit::Function,
+            exit: Exit::Function,
+            tried: false,
             effects: 0,
             diags,
         }
@@ -171,8 +230,14 @@ pub fn hoist_fn(
     }
     match kind {
         FnKind::Total => {
+            let errors = h.diags.len();
             h.forbid(&body, Ctx::FnBody);
-            body
+            // Nothing else is moved in it.
+            if h.tried && h.diags.len() == errors {
+                h.seq_point(body, true)
+            } else {
+                body
+            }
         }
         FnKind::Proc => h.seq_point(body, true),
     }
@@ -190,11 +255,21 @@ impl<'a> Hoister<'a> {
         self.scope.push((name.name.clone(), ty.is_some_and(is_proc_type)));
     }
 
+    /// Whether the variable `name` was declared with a `proc` type.
+    fn is_proc_variable(&self, name: &str) -> bool {
+        self.scope.iter().rev().find(|(m, _)| m == name).is_some_and(|(_, p)| *p)
+    }
+
+    /// Binds other names for variables, each with the variable that it means.
+    fn bind_aliases(&mut self, names: &[(Ident, String)]) {
+        let new: Vec<_> = names.iter().map(|(id, of)| (id.name.clone(), self.is_proc_variable(of))).collect();
+        self.scope.extend(new);
+    }
+
     /// Binds the name of a `let`. Without a type it has a proc type when it is another name
     /// for a variable that does.
     fn bind_let(&mut self, name: &Ident, ty: Option<&Expr>, val: &Expr) {
-        let known = |n: &str| self.scope.iter().rev().find(|(m, _)| m == n).is_some_and(|(_, p)| *p);
-        let alias = matches!((ty, &val.kind), (None, ExprKind::Name(n)) if known(n));
+        let alias = matches!((ty, &val.kind), (None, ExprKind::Name(n)) if self.is_proc_variable(n));
         self.scope.push((name.name.clone(), alias || ty.is_some_and(is_proc_type)));
     }
 
@@ -220,7 +295,7 @@ impl<'a> Hoister<'a> {
         let ExprKind::Name(path) = &callee.kind else {
             return None;
         };
-        match path.as_str() {
+        match path.strip_prefix("%.").unwrap_or(path) {
             SPECIAL_EQ_ELIM => Some(Special::EqElim),
             SPECIAL_EQ if !self.is_local(path) => Some(Special::Eq),
             SPECIAL_REFL if !self.is_local(path) => Some(Special::Refl),
@@ -250,9 +325,24 @@ impl<'a> Hoister<'a> {
         }
     }
 
-    /// Reports every proc call in `e`, which must be pure because of `ctx`.
+    /// Reports that an `e?`, whose `?` is `at`, has no rest of the function to leave out.
+    fn no_rest(&mut self, why: NoRest, at: Span) {
+        let (found, hint) = why.describe();
+        let message = format!("`?` leaves the function: expected one that only the rest of the function follows, found {found}");
+        self.diags.push(Diag::new(codes::TRY_NO_REST, at, message).note(format!("hint: {hint}")));
+    }
+
+    /// Reports every proc call in `e`, which must be pure because of `ctx`, and every `e?` where
+    /// nothing runs.
     fn forbid(&mut self, e: &Expr, ctx: Ctx) {
         match &e.kind {
+            ExprKind::Try { value, at } => {
+                self.forbid(value, ctx);
+                match ctx {
+                    Ctx::FnBody | Ctx::Lambda => self.tried = true,
+                    _ => self.no_rest(NoRest::NotRun(ctx), *at),
+                }
+            }
             ExprKind::Call { callee, groups } => {
                 if let (Some(name), Some(g)) = (self.proc_name(callee), groups.first()) {
                     self.diags.push(Diag::new(
@@ -260,8 +350,9 @@ impl<'a> Hoister<'a> {
                         g.span,
                         format!(
                             "proc call not allowed in {}: expected a pure expression, found a call \
-                             to proc `{name}`",
-                            ctx.describe()
+                             to proc `{}`",
+                            ctx.describe(),
+                            services::shown(name)
                         ),
                     ));
                 }
@@ -285,10 +376,12 @@ impl<'a> Hoister<'a> {
             ExprKind::Neg { operand, .. } | ExprKind::Not { operand, .. } => self.forbid(operand, ctx),
             ExprKind::Rename { names, body } => {
                 let mark = self.scope.len();
-                self.scope.extend(names.iter().map(|(id, _)| (id.name.clone(), false)));
+                self.bind_aliases(names);
                 self.forbid(body, ctx);
                 self.scope.truncate(mark);
             }
+            // `services` has replaced it.
+            ExprKind::Provide(_) => {}
             ExprKind::Pi { binder, dom, cod } => {
                 self.forbid(dom, ctx);
                 let name = binder.as_ref().map_or("_", |(_, id)| id.name.as_str());
@@ -422,23 +515,39 @@ impl<'a> Hoister<'a> {
 
     /// Rewrites an expression that sits at a sequence point. Hoisted lets stay inside it.
     fn seq_point(&mut self, e: Expr, tail: bool) -> Expr {
+        let exit = if tail { self.tail_exit } else { Exit::None(NoRest::Branch) };
+        self.seq_point_with(e, tail, exit)
+    }
+
+    fn seq_point_with(&mut self, e: Expr, tail: bool, exit: Exit) -> Expr {
+        let outer = std::mem::replace(&mut self.exit, exit);
         let mut out = Vec::new();
         let span = e.span;
         let e = self.expr(e, &mut out, if tail { Pos::Tail } else { Pos::Seq });
-        if out.is_empty() {
-            e
+        self.exit = outer;
+        let b = finish(out, e, exit);
+        if b.stmts.is_empty() {
+            *b.tail
         } else {
-            Expr {
-                kind: ExprKind::Block(Block {
-                    stmts: out,
-                    tail: Box::new(e),
-                }),
-                span,
-            }
+            Expr { kind: ExprKind::Block(b), span }
         }
     }
 
+    /// The body of a function of its own.
+    fn function(&mut self, body: Expr) -> Expr {
+        let loops = std::mem::take(&mut self.loops);
+        let effects = self.effects;
+        let outer = std::mem::replace(&mut self.tail_exit, Exit::Function);
+        let body = self.seq_point(body, true);
+        self.tail_exit = outer;
+        self.effects = effects;
+        self.loops = loops;
+        body
+    }
+
     fn block(&mut self, b: Block, tail: bool) -> Block {
+        let exit = if tail { self.tail_exit } else { Exit::None(NoRest::Branch) };
+        let outer = std::mem::replace(&mut self.exit, exit);
         let mark = self.scope.len();
         let mut out = Vec::new();
         for s in b.stmts {
@@ -467,6 +576,10 @@ impl<'a> Hoister<'a> {
                     let val = if ghost {
                         self.forbid(&val, Ctx::GhostLet);
                         val
+                    } else if let ExprKind::Try { value, at } = val.kind {
+                        let value = self.tried_value(*value, &mut out);
+                        self.pass_on(name, ty, value, at, span, &mut out);
+                        continue;
                     } else {
                         self.expr(val, &mut out, Pos::LetValue)
                     };
@@ -484,21 +597,41 @@ impl<'a> Hoister<'a> {
                     out.push(Stmt::Expr { expr, span });
                 }
                 // What is hoisted out of the arguments of any branch runs before all of them.
+                // A `?` after the call of a branch comes when all of them have ended.
                 Stmt::Par { mut branches, span } => {
                     self.par_names(&branches);
+                    let mut passed = Vec::new();
                     for b in &mut branches {
                         if let Some(ty) = &b.ty {
                             self.forbid(ty, Ctx::Type);
                         }
                         let hole = Expr { kind: ExprKind::Hole, span: b.val.span };
-                        b.val = self.expr(std::mem::replace(&mut b.val, hole), &mut out, Pos::LetValue);
+                        let mut val = std::mem::replace(&mut b.val, hole);
+                        if let ExprKind::Try { value, at } = val.kind {
+                            val = *value;
+                            let result = Ident { name: self.fresh(), span: val.span };
+                            let name = std::mem::replace(&mut b.name, result.clone());
+                            let of = Expr { kind: ExprKind::Name(result.name), span: val.span };
+                            passed.push((name, b.ty.take(), of, at, b.span));
+                        }
+                        b.val = self.expr(val, &mut out, Pos::LetValue);
                     }
                     for b in &branches {
                         self.bind_let(&b.name, b.ty.as_ref(), &b.val);
                     }
                     out.push(Stmt::Par { branches, span });
+                    for (name, ty, of, at, span) in passed {
+                        self.pass_on(name, ty, of, at, span, &mut out);
+                    }
                 }
                 Stmt::Spawn { call, span } => {
+                    let call = match call.kind {
+                        ExprKind::Try { value, at } => {
+                            self.no_rest(NoRest::Spawn, at);
+                            *value
+                        }
+                        _ => call,
+                    };
                     let call = self.expr(call, &mut out, Pos::LetValue);
                     out.push(Stmt::Spawn { call, span });
                 }
@@ -506,9 +639,40 @@ impl<'a> Hoister<'a> {
         }
         let tail_expr = self.expr(*b.tail, &mut out, if tail { Pos::Tail } else { Pos::Seq });
         self.scope.truncate(mark);
-        Block {
-            stmts: out,
-            tail: Box::new(tail_expr),
+        self.exit = outer;
+        finish(out, tail_expr, exit)
+    }
+
+    /// The value before a `?`. A loop there may be left with it.
+    fn tried_value(&mut self, value: Expr, out: &mut Vec<Stmt>) -> Expr {
+        let span = value.span;
+        match value.kind {
+            ExprKind::Loop { vars, ret, body } => {
+                let exit = if let Exit::None(_) = self.exit { self.exit } else { Exit::Loop };
+                self.loop_expr(vars, *ret, *body, span, out, Pos::Inner, exit)
+            }
+            _ => self.expr(value, out, Pos::Inner),
+        }
+    }
+
+    /// `let name: ty = value?;`, where `value` calls no proc any more. `at` is the `?`.
+    fn pass_on(&mut self, name: Ident, ty: Option<Expr>, value: Expr, at: Span, span: Span, out: &mut Vec<Stmt>) {
+        if let Exit::None(why) = self.exit {
+            self.no_rest(why, at);
+        }
+        let val = Expr { span: value.span.to(at), kind: ExprKind::Try { value: Box::new(value), at } };
+        let bind = |name: Ident, ty, val| Stmt::Let { ghost: false, name, ty, val, span };
+        // The variable of a pattern has no type of its own.
+        if ty.is_some() {
+            let result = Ident { name: self.fresh(), span: val.span };
+            let of = Expr { kind: ExprKind::Name(result.name.clone()), span: val.span };
+            self.scope.push((result.name.clone(), false));
+            out.push(bind(result, None, val));
+            self.bind_let(&name, ty.as_ref(), &of);
+            out.push(bind(name, ty, of));
+        } else {
+            self.scope.push((name.name.clone(), false));
+            out.push(bind(name, None, val));
         }
     }
 
@@ -532,10 +696,17 @@ impl<'a> Hoister<'a> {
                 operand: Box::new(self.expr(*operand, out, Pos::Inner)),
             },
             ExprKind::Logic { and, ops, operands } => return self.logic(and, ops, operands, span, out),
-            // Only ever the body of an arm or a branch, so nothing is moved out of it.
+            ExprKind::Try { value, at } => {
+                let value = self.tried_value(*value, out);
+                let result = Ident { name: self.fresh(), span };
+                let of = Expr { kind: ExprKind::Name(result.name.clone()), span };
+                self.pass_on(result, None, value, at, span, out);
+                return of;
+            }
+            // Only ever the body of an arm, a branch or a lambda, so nothing is moved out of it.
             ExprKind::Rename { names, body } => {
                 let mark = self.scope.len();
-                self.scope.extend(names.iter().map(|(id, _)| (id.name.clone(), false)));
+                self.bind_aliases(&names);
                 let body = Box::new(self.seq_point(*body, pos == Pos::Tail));
                 self.scope.truncate(mark);
                 ExprKind::Rename { names, body }
@@ -552,18 +723,25 @@ impl<'a> Hoister<'a> {
                     self.forbid(&p.ty, Ctx::Type);
                     self.bind(&p.name, Some(&p.ty));
                 }
-                let loops = std::mem::take(&mut self.loops);
-                let effects = self.effects;
-                let body = Box::new(self.seq_point(*body, true));
-                self.effects = effects;
-                self.loops = loops;
+                let body = Box::new(self.function(*body));
                 self.scope.truncate(mark);
                 ExprKind::Lam { params, body, is_proc: true }
             }
             kind @ ExprKind::Lam { .. } => {
                 let e = Expr { kind, span };
+                let (outer, errors) = (std::mem::take(&mut self.tried), self.diags.len());
                 self.forbid(&e, Ctx::Lambda);
-                return e;
+                let tried = std::mem::replace(&mut self.tried, outer);
+                match e.kind {
+                    ExprKind::Lam { params, body, is_proc } if tried && self.diags.len() == errors => {
+                        let mark = self.scope.len();
+                        params.iter().for_each(|p| self.bind(&p.name, Some(&p.ty)));
+                        let body = Box::new(self.function(*body));
+                        self.scope.truncate(mark);
+                        ExprKind::Lam { params, body, is_proc }
+                    }
+                    _ => return e,
+                }
             }
             ExprKind::Block(b) => {
                 let before = self.effects;
@@ -629,7 +807,11 @@ impl<'a> Hoister<'a> {
                 return self.finish_container(kind, span, before, out, pos);
             }
             ExprKind::Loop { vars, ret, body } => {
-                return self.loop_expr(vars, *ret, *body, span, out, pos)
+                let exit = match self.tail_exit {
+                    Exit::Function if pos == Pos::Tail => Exit::Loop,
+                    _ => Exit::None(NoRest::Loop),
+                };
+                return self.loop_expr(vars, *ret, *body, span, out, pos, exit)
             }
             ExprKind::Continue { args } => {
                 let ghosts = self.loops.last().cloned().unwrap_or_default();
@@ -698,7 +880,7 @@ impl<'a> Hoister<'a> {
                 continue;
             }
             let before = self.effects;
-            let operand = self.seq_point(operand, false);
+            let operand = self.seq_point_with(operand, false, Exit::None(NoRest::Operand));
             let operand = if self.effects == before {
                 operand
             } else {
@@ -725,7 +907,8 @@ impl<'a> Hoister<'a> {
     /// A loop runs like a proc call: it stays as the whole value of a non-ghost `let` or in
     /// tail position and is hoisted everywhere else. Its runtime initial values are
     /// evaluated first, left to right, at the enclosing sequence point; its body is a
-    /// sequence point of its own.
+    /// sequence point of its own, and `exit` what an `e?` in it leaves.
+    #[allow(clippy::too_many_arguments)]
     fn loop_expr(
         &mut self,
         vars: Vec<LoopVar>,
@@ -734,6 +917,7 @@ impl<'a> Hoister<'a> {
         span: Span,
         out: &mut Vec<Stmt>,
         pos: Pos,
+        exit: Exit,
     ) -> Expr {
         let vars: Vec<LoopVar> = vars
             .into_iter()
@@ -754,7 +938,9 @@ impl<'a> Hoister<'a> {
             self.bind(&v.name, Some(&v.ty));
         }
         self.loops.push(vars.iter().map(|v| v.ghost).collect());
+        let outer = std::mem::replace(&mut self.tail_exit, exit);
         let body = self.seq_point(body, true);
+        self.tail_exit = outer;
         self.loops.pop();
         self.scope.truncate(mark);
         self.effects += 1;
@@ -773,10 +959,14 @@ impl<'a> Hoister<'a> {
         }
     }
 
+    fn fresh(&mut self) -> String {
+        self.next += 1;
+        format!("%t{}", self.next - 1)
+    }
+
     /// Binds `val` to a fresh name with a `let` pushed to `out`, and returns the name.
     fn bind_fresh(&mut self, val: Expr, span: Span, out: &mut Vec<Stmt>) -> Expr {
-        let name = format!("%t{}", self.next);
-        self.next += 1;
+        let name = self.fresh();
         out.push(Stmt::Let {
             ghost: false,
             name: Ident {
@@ -926,4 +1116,39 @@ impl<'a> Hoister<'a> {
             }
         }
     }
+}
+
+/// The block `{ stmts; tail }`, where each `let x = e?;` is a match with what follows in its first
+/// arm. `exit` is what a failure leaves.
+fn finish(mut stmts: Vec<Stmt>, mut tail: Expr, exit: Exit) -> Block {
+    if !stmts.iter().any(|s| matches!(s, Stmt::Let { val, .. } if matches!(val.kind, ExprKind::Try { .. }))) {
+        return Block { stmts, tail: Box::new(tail) };
+    }
+    // What follows, the last one first.
+    let mut rest: Vec<Stmt> = Vec::new();
+    while let Some(s) = stmts.pop() {
+        let (name, value, at) = match s {
+            Stmt::Let { name, val: Expr { kind: ExprKind::Try { value, at }, .. }, .. } => (name, *value, at),
+            s => {
+                rest.push(s);
+                continue;
+            }
+        };
+        let span = tail.span;
+        rest.reverse();
+        let body = match rest.is_empty() {
+            true => tail,
+            false => Expr { kind: ExprKind::Block(Block { stmts: std::mem::take(&mut rest), tail: Box::new(tail) }), span },
+        };
+        let hole = Expr { kind: ExprKind::Hole, span: at };
+        let failure = match exit {
+            Exit::Loop => Expr { kind: ExprKind::Break { value: Box::new(hole) }, span: at },
+            _ => hole,
+        };
+        let arm = |ctor: &str, binders, body| Arm { ctor: Ident { name: ctor.into(), span: at }, binders, body, span: at };
+        let arms = vec![arm(passing::SUCCESS, vec![name], body), arm(passing::FAILURE, Vec::new(), failure)];
+        tail = Expr { kind: ExprKind::Match(Box::new(Match { scrut: value, as_name: None, with_name: None, returns: None, arms })), span: at };
+    }
+    rest.reverse();
+    Block { stmts: rest, tail: Box::new(tail) }
 }

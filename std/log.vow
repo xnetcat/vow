@@ -310,3 +310,33 @@ proc log.send(ref l: log.Log, e: log.Event) -> io.Done {
     r
   }
 }
+
+// ----- As a service (LANGUAGE.md 5.10) -----
+
+// An event of now for the standard error, as text; those of the level `debug` are left out.
+proc log.event_now(level: log.Level, ref message: Str) -> log.Event {
+  if log.rank(level) < log.rank(log.Level.info) { log.Event.mk(false, false, "") }
+  else { log.event_at(log.Form.text, time.now(), level, message) }
+}
+
+// Writes the line of `e` to the standard error.
+proc log.send_now(e: log.Event) -> io.Done {
+  let s = log.line(e);
+  if Str.len(s) == 0 { Str.drop(s); io.Done.ok } else {
+    let s = std.push_newline(s);
+    let r = match io.stderr() {
+      error(code) => io.Done.error(code),
+      ok(h) => { let r = io.write_all(h, s); io.close(h); r },
+    };
+    Str.drop(s);
+    r
+  }
+}
+
+// For what writes a log and is not to say where. In a test `fake.log` of std/fake.vow keeps the lines. A log with
+// another form, level or handle is a `log.Log`, given with
+// `provide log.Logger { event(level, m) => log.event(l, level, m), send(e) => log.send(l, e) }`.
+service log.Logger {
+  event(level: log.Level, ref message: Str) -> log.Event = log.event_now,
+  send(e: log.Event) -> io.Done = log.send_now,
+}

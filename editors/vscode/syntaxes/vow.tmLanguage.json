@@ -108,7 +108,16 @@
     "contextual": {
       "patterns": [
         { "name": "keyword.control.concurrency.vow", "match": "\\bpar(?=\\s+let\\b)|\\bspawn(?=\\s+[A-Za-z_])" },
-        { "name": "keyword.control.where.vow", "match": "(?<!let\\s)(?<=[\\w)\\]\"]\\s)where(?=\\s)|^\\s*where(?=\\s)" }
+        { "name": "keyword.control.where.vow", "match": "(?<!let\\s)(?<=[\\w)\\]\"]\\s)where(?=\\s)|^\\s*where(?=\\s)" },
+        {
+          "match": "\\b(service)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+          "captures": {
+            "1": { "name": "storage.type.service.vow" },
+            "2": { "name": "entity.name.type.service.vow" }
+          }
+        },
+        { "name": "keyword.control.service.vow", "match": "\\b(?:needs|provide)(?=\\s+[A-Za-z_])" },
+        { "name": "keyword.operator.try.vow", "match": "(?<=[A-Za-z0-9_)\\]}\"'?])\\?" }
       ]
     },
     "names": {

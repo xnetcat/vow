@@ -130,3 +130,64 @@ fn the_way_in() {
     }
     assert_eq!(vow(&["halp"]).status, Some(2));
 }
+
+/// The help of each command: on both ways to ask for it, and with an example that is no wrong usage.
+#[test]
+fn every_command_has_help_and_an_example() {
+    use vow_cli::commands::{help, NAMES};
+    let names: Vec<&str> = help::ALL.iter().map(|c| c.name).collect();
+    for name in NAMES.iter().chain(&["check", "build", "run"]) {
+        assert!(names.contains(name), "`vow help` does not know `{name}`");
+    }
+    let dir = TempDir::new("help");
+    let run = |at: &std::path::Path, args: &[&str]| {
+        let mut c = std::process::Command::new(vow_bin());
+        run_cmd(c.args(args).current_dir(at).stdin(std::process::Stdio::null()), std::time::Duration::from_secs(120))
+    };
+    let app = dir.path("app");
+    for name in ["geom", "app"] {
+        assert_eq!(run(dir.path(".").as_path(), &["new", name]).status, Some(0));
+    }
+    std::fs::write(app.join("prog.vow"), "proc main() -> i64 {\n  let n = 1;\n  n - 1\n}\n").expect("write");
+    let overview = vow(&["help"]).stdout;
+    for c in help::ALL {
+        let out = vow(&["help", c.name]);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        assert!(out.stdout.starts_with(&format!("usage:\n  vow {}", c.name)) && out.stdout.ends_with(&format!("\nexample: {}\n", c.example)), "{}", out.stdout);
+        // No file is needed to ask, and a wrong one is no hindrance.
+        for args in [vec![c.name, "--help"], vec![c.name, "-h"], vec![c.name, "gone.vow", "--help"]] {
+            assert_eq!((vow(&args).status, vow(&args).stdout), (Some(0), out.stdout.clone()), "{args:?}");
+        }
+        assert!(overview.contains(&format!("\n  vow {}", c.name)), "{overview}");
+        let args: Vec<String> = c.example.replace("7:3", "2:7").replace("vow new app", "vow new other").split(' ').skip(1).map(String::from).collect();
+        let done = run(&app, &args.iter().map(String::as_str).collect::<Vec<_>>());
+        // The language server ends with 1 when its input ends without the word for it.
+        assert_eq!(done.status, Some(i32::from(c.name == "lsp")), "{}: {}{}", c.example, done.stdout, done.stderr);
+    }
+}
+
+/// What is wrong in one command is answered with the usage of this one, not of all.
+#[test]
+fn a_wrong_option_shows_the_usage_of_its_command() {
+    for (args, name) in [(&["check", "a.vow", "--opt"][..], "check"), (&["run"], "run"), (&["test", "--jobs", "x"], "test"), (&["guide", "--all"], "guide")] {
+        let out = vow(args);
+        assert_eq!(out.status, Some(2));
+        assert!(out.stderr.contains(&format!("\nusage:\n  vow {name}")) && out.stderr.ends_with(&format!("`vow help {name}` says more\n")), "{}", out.stderr);
+        assert_eq!(out.stderr.matches("\n  vow ").count(), 1, "{}", out.stderr);
+    }
+    assert!(vow(&["halp"]).stderr.contains("\n  vow lsp\n"));
+}
+
+/// `--help` after `--` is an argument of the program.
+#[test]
+fn the_program_gets_its_own_help_option() {
+    let dir = TempDir::new("help-run");
+    let file = dir.path("prog.vow");
+    std::fs::write(
+        &file,
+        "import \"std/env.vow\";\nproc main() -> i64 {\n  let ok(args) = env.args() else { error(code) => 1 };\n  let v = text.to_vec(args);\n  let n = vec.len(Str, v);\n  vec.each(Str, v, proc(i: i64, ref a: Str) => std.print_line(Str.clone(a)));\n  vec.free_all(Str, v, Str.drop);\n  n\n}\n",
+    )
+    .expect("write");
+    let out = vow(&["run", s(&file), "--", "--help"]);
+    assert_eq!((out.status, &*out.stdout), (Some(1), "--help\n"), "{}", out.stderr);
+}

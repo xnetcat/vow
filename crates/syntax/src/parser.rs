@@ -52,12 +52,17 @@ pub enum HeaderKind {
     TypeConst {
         params: u32,
     },
+    Service,
 }
 
 /// The word before conditions. Not a keyword: it stands only where no name can.
 const WHERE: &str = "where";
 
 const ONE_CONDITION: &str = "hint: a constructor has one condition after `where`; join several with `&&`, or write them as fields `ghost h: c`";
+/// The same for the operation of a service.
+const ONE_CONDITION_OF_OPERATION: &str = "hint: an operation has one condition after `where`; join several with `&&`, or write them as parameters `ghost h: c`";
+/// Starts the services of a proc. Not a keyword.
+const NEEDS: &str = "needs";
 
 /// `let pattern = value else { others };`.
 struct LetPattern {
@@ -83,6 +88,8 @@ struct Parser<'a> {
     prev_end: u32,
     /// Where the last `if`, `match`, `loop` or block that was read starts and ends.
     closed: (usize, usize),
+    /// The number of `e?` in the innermost block so far. The rest of the block is nested in each.
+    passed: u32,
     diags: &'a mut Vec<Diag>,
     nesting: u32,
     header: Option<Header>,
@@ -147,6 +154,7 @@ fn header_of(d: &Decl) -> Header {
         }
         Decl::TypeConst { name, params, .. } => (name, HeaderKind::TypeConst { params: count(params.len()) }),
         Decl::Axiom { name, .. } => (name, HeaderKind::Axiom),
+        Decl::Service { name, .. } => (name, HeaderKind::Service),
     };
     Header { name: name.name.clone(), kind }
 }
@@ -179,7 +187,7 @@ pub fn parse(toks: &[Token], diags: &mut Vec<Diag>) -> Vec<Item> {
                 p.pos = start + 1;
                 p.recover_import();
             }
-        } else if is_decl_start(p.cur()) {
+        } else if is_decl_start(p.cur()) || p.at_service() {
             match p.whole_decl() {
                 Ok(d) => items.push(Item::Decl(Box::new(d))),
                 Err(header) => items.push(Item::Failed(header)),
@@ -188,7 +196,7 @@ pub fn parse(toks: &[Token], diags: &mut Vec<Diag>) -> Vec<Item> {
             p.group(&mut items);
         } else {
             p.error_expected(
-                "a declaration (`type`, `fn`, `proc`, `rec`, `axiom`, `extern`, `export` or `builtin`)",
+                "a declaration (`type`, `fn`, `proc`, `rec`, `service`, `axiom`, `extern`, `export` or `builtin`)",
             );
             p.pos = start + 1;
             p.recover();
@@ -204,6 +212,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             prev_end: 0,
             closed: (0, 0),
+            passed: 0,
             diags,
             nesting: 0,
             header: None,
@@ -243,7 +252,7 @@ impl<'a> Parser<'a> {
 
     /// Skips to just after the next `;`, or to the next `import` or declaration.
     fn recover_import(&mut self) {
-        while !self.at(&Tok::Eof) && !self.at(&Tok::Import) && !is_decl_start(self.cur()) && !self.at_group() {
+        while !self.at(&Tok::Eof) && !self.at(&Tok::Import) && !is_decl_start(self.cur()) && !self.at_group() && !self.at_service() {
             let semi = self.at(&Tok::Semi);
             self.bump();
             if semi {
@@ -328,6 +337,10 @@ impl<'a> Parser<'a> {
         let span = self.span();
         let mut d = Diag::new(codes::UNEXPECTED_TOKEN, span, format!("expected {expected}, found {found}"));
         d.notes.extend(habits::instead(self.toks, self.pos, expected).map(str::to_string));
+        let after_value = self.pos.checked_sub(1).is_some_and(|i| matches!(self.toks[i].tok, Tok::Ident(_) | Tok::RParen | Tok::RBrace));
+        if self.at(&Tok::Question) && after_value && self.prev_end < span.start {
+            d = d.note("hint: a `?` that passes an error on stands directly behind the value: `f(x)?`");
+        }
         self.diags.push(d);
     }
 
@@ -357,7 +370,7 @@ impl<'a> Parser<'a> {
     fn recover(&mut self) {
         while !self.at(&Tok::Eof) {
             match self.cur() {
-                Tok::Ident(_) if self.at_group() => return,
+                Tok::Ident(_) if self.at_group() || self.at_service() => return,
                 Tok::Type | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin => return,
                 Tok::Fn | Tok::Proc if matches!(self.peek(1), Tok::Ident(_)) => return,
                 Tok::Import if matches!(self.peek(1), Tok::Str(_)) => return,
@@ -371,6 +384,12 @@ impl<'a> Parser<'a> {
     fn at_group(&self) -> bool {
         let member = matches!((self.peek(2), self.peek(3)), (Tok::Export, _) | (Tok::Proc, Tok::Ident(_)));
         self.at_word("rec") && *self.peek(1) == Tok::LBrace && member
+    }
+
+    /// Whether `service NAME` starts here. Elsewhere `service` is a name, which no other name
+    /// follows.
+    fn at_service(&self) -> bool {
+        self.at_word("service") && matches!(self.peek(1), Tok::Ident(_))
     }
 
     // ---- depth limits ----
@@ -407,6 +426,7 @@ impl<'a> Parser<'a> {
     fn whole_decl(&mut self) -> Result<Decl, Option<Header>> {
         let start = self.pos;
         self.nesting = 0;
+        self.passed = 0;
         self.header = None;
         self.spent = Spent::default();
         self.decl().map_err(|()| {
@@ -514,6 +534,7 @@ impl<'a> Parser<'a> {
             Tok::Axiom => self.axiom_decl(),
             Tok::Extern => self.extern_decl(),
             Tok::Builtin => self.builtin_decl(),
+            _ if self.at_service() => self.service_decl(),
             _ => self.fail("a declaration"),
         }
     }
@@ -609,7 +630,7 @@ impl<'a> Parser<'a> {
     /// Fails, and says that a constructor has one condition when one of `ctors`, those before the
     /// error, has one.
     fn one_condition<'c, T>(&mut self, mut ctors: impl Iterator<Item = &'c Ctor>) -> P<T> {
-        if let (Some(d), true) = (self.diags.last_mut(), ctors.any(|c| c.condition().is_some())) {
+        if let (Some(d), true) = (self.diags.last_mut(), ctors.any(|c| condition(&c.fields).is_some())) {
             d.notes.push(ONE_CONDITION.into());
         }
         Err(())
@@ -648,7 +669,7 @@ impl<'a> Parser<'a> {
             Vec::new()
         };
         // `at(x: i64, ok: Bool) where 0 <= x, ok`: this would silently be a constructor `ok`.
-        let field = before.filter(|b| b.condition().is_some() && b.fields.iter().any(|f| f.name.name == name.name));
+        let field = before.filter(|b| condition(&b.fields).is_some() && b.fields.iter().any(|f| f.name.name == name.name));
         if let (Some(b), true) = (field, fields.is_empty()) {
             let message = format!("expected a constructor, found `{}`, a field of `{}`", name.name, b.name.name);
             self.diags.push(Diag::new(codes::WHERE_LIST, name.span, message).note(ONE_CONDITION));
@@ -692,7 +713,7 @@ impl<'a> Parser<'a> {
         self.bump();
         loop {
             out.push(self.condition()?);
-            if !self.eat(Tok::Comma) || matches!(self.cur(), Tok::LBrace | Tok::Decreases | Tok::Semi) {
+            if !self.eat(Tok::Comma) || matches!(self.cur(), Tok::LBrace | Tok::Decreases | Tok::Semi) || self.at_word(NEEDS) {
                 return Ok(out);
             }
         }
@@ -712,9 +733,165 @@ impl<'a> Parser<'a> {
         Expr { kind: ExprKind::Global(UNIT), span: Span::new(self.span().file, self.prev_end, self.prev_end) }
     }
 
+    /// `"service" path params? "{" op ("," op)* ","? "}"`,
+    /// `op ::= IDENT params ("->" expr)? ("where" condition)? ("=" path)?`.
+    fn service_decl(&mut self) -> P<Decl> {
+        let start = self.bump();
+        let name = self.path("the name of the service")?;
+        self.header = Some(Header { name: name.name.clone(), kind: HeaderKind::Service });
+        let params = if self.at(&Tok::LParen) {
+            self.param_list(false, true, Some("a parameter of a service"))?
+        } else {
+            Vec::new()
+        };
+        self.expect(Tok::LBrace, if params.is_empty() { "`(` or `{`" } else { "`{`" })?;
+        let mut ops: Vec<Op> = Vec::new();
+        while ops.is_empty() || !self.at(&Tok::RBrace) {
+            let from = self.pos;
+            match self.operation(ops.is_empty()) {
+                Ok(op) => ops.push(op),
+                // `read(i: i64) -> i64 where 0 <= i, i < 9`: no operation is here.
+                Err(()) => {
+                    let after = ops.last().is_some_and(|o| condition(&o.params).is_some());
+                    if let (Some(d), true) = (self.diags.last_mut(), after && self.pos <= from + 1) {
+                        d.notes.push(ONE_CONDITION_OF_OPERATION.into());
+                    }
+                    return Err(());
+                }
+            }
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        let expected = match ops.last() {
+            Some(Op { real: Some(_), .. }) | None => "`,` or `}`",
+            Some(o) if condition(&o.params).is_some() => "`=`, `,` or `}`",
+            Some(o) if o.ret.span.start == o.ret.span.end => "`->`, `where`, `=`, `,` or `}`",
+            Some(_) => "`where`, `=`, `,` or `}`",
+        };
+        self.expect(Tok::RBrace, expected)?;
+        Ok(Decl::Service { name, params, ops, span: self.since(start) })
+    }
+
+    fn operation(&mut self, first: bool) -> P<Op> {
+        let name = self.ident(if first { "an operation, such as `now() -> i64`" } else { "an operation or `}`" })?;
+        let mut params = self.param_list(true, true, None)?;
+        let ret = self.result(FnKind::Proc)?;
+        if self.at_word(WHERE) {
+            self.bump();
+            params.push(self.condition()?);
+        }
+        let real = if self.eat(Tok::Assign) { Some(self.path("the name of the proc that does it")?) } else { None };
+        let span = self.since(name.span);
+        Ok(Op { name, params, ret, real, span })
+    }
+
+    /// `path ("(" expr ("," expr)* ","? ")")?`: a service with its type arguments.
+    fn need(&mut self) -> P<Need> {
+        let name = self.path("the name of a service")?;
+        let args = self.given_arguments()?;
+        let span = self.since(name.span);
+        Ok(Need { name, args, span })
+    }
+
+    /// An argument list that may be left out, but is not empty.
+    fn given_arguments(&mut self) -> P<Vec<Expr>> {
+        let mut args = Vec::new();
+        if self.eat(Tok::LParen) {
+            while args.is_empty() || !self.at(&Tok::RParen) {
+                args.push(self.expr()?);
+                if !self.eat(Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen, "`,` or `)`")?;
+        }
+        Ok(args)
+    }
+
+    /// `"needs" need ("," need)*`, if it is there.
+    fn needs(&mut self, kind: FnKind) -> P<Vec<Need>> {
+        let mut needs = Vec::new();
+        if !self.at_word(NEEDS) {
+            return Ok(needs);
+        }
+        let word = self.bump();
+        loop {
+            needs.push(self.need()?);
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        if kind == FnKind::Total {
+            self.diags.push(
+                Diag::new(codes::SERVICE_IN_FN, word, "`needs` on a `fn`: expected `{` to start the body, found `needs`")
+                    .note("the operations of a service are procs, and a `fn` calls none; make it a `proc`, or give it the value as an argument"),
+            );
+            needs.clear();
+        }
+        Ok(needs)
+    }
+
+    /// `"provide" given ("," given)* block`,
+    /// `given ::= need ("{" given_op ("," given_op)* ","? "}" | "=" path arguments?)`.
+    fn provide(&mut self) -> P<Expr> {
+        let start = self.bump();
+        let mut given = Vec::new();
+        loop {
+            let service = self.need()?;
+            let by = if self.eat(Tok::Assign) {
+                let module = self.path("the name before those of the procs, as `fake.clock` for `fake.clock.now`")?;
+                By::Named(module, self.given_arguments()?)
+            } else {
+                By::Ops(self.given_ops()?)
+            };
+            given.push(Given { service, by });
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        if !self.at(&Tok::LBrace) {
+            return self.fail("`,` and another service, or `{` to start what they are given to");
+        }
+        let body = self.block()?;
+        Ok(Expr { kind: ExprKind::Provide(Box::new(Provide { given, body })), span: self.since(start) })
+    }
+
+    /// `"{" IDENT "(" (IDENT ("," IDENT)* ","?)? ")" "=>" expr, .. "}"`, separated like the arms
+    /// of a match.
+    fn given_ops(&mut self) -> P<Vec<GivenOp>> {
+        self.expect(Tok::LBrace, "`{` and the operations, or `=` and a name")?;
+        let mut ops: Vec<GivenOp> = Vec::new();
+        while !self.at(&Tok::RBrace) {
+            let name = self.ident("an operation of the service or `}`")?;
+            self.expect(Tok::LParen, "`(`")?;
+            let mut params = Vec::new();
+            while !self.at(&Tok::RParen) {
+                params.push(self.ident("the name of a parameter")?);
+                if self.at(&Tok::Colon) {
+                    return self.fail("`,` or `)` (the service says the types)");
+                }
+                if !self.eat(Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen, "`,` or `)`")?;
+            self.expect(Tok::FatArrow, "`=>`")?;
+            let from = self.pos;
+            let body = self.expr()?;
+            let span = self.since(name.span);
+            ops.push(GivenOp { name, params, body, span });
+            if !self.eat(Tok::Comma) && self.closed != (from, self.pos) {
+                break;
+            }
+        }
+        self.expect(Tok::RBrace, "`,` or `}`")?;
+        Ok(ops)
+    }
+
     /// `"fn" path params "->" expr where? ("decreases" expr)? block` or
-    /// `"proc" path params ("->" expr)? where? block`, at `fn` or `proc`; `start` is the span of
-    /// `export` when there is one. `proc main() { .. }` gives the exit code 0.
+    /// `"proc" path params ("->" expr)? where? needs? block`, at `fn` or `proc`; `start` is the span
+    /// of `export` when there is one. `proc main() { .. }` gives the exit code 0.
     fn fn_decl(&mut self, start: Span, export: bool) -> P<Decl> {
         let kind = if self.at(&Tok::Fn) {
             FnKind::Total
@@ -741,6 +918,7 @@ impl<'a> Parser<'a> {
         if let Some(Header { kind: HeaderKind::Fn { params: n, .. }, .. }) = &mut self.header {
             *n = count(params.len());
         }
+        let needs = self.needs(kind)?;
         let mut decreases = None;
         if self.at(&Tok::Decreases) {
             let kw = self.bump();
@@ -766,9 +944,11 @@ impl<'a> Parser<'a> {
         if !self.at(&Tok::LBrace) {
             let whole = ret.span.start == ret.span.end;
             return self.fail(match kind {
+                _ if self.at_word(WHERE) && !needs.is_empty() => "`{` to start the body (`where` comes before `needs`)",
                 FnKind::Total if decreases.is_none() => "`where`, `decreases` or `{` to start the body",
-                FnKind::Proc if whole => "`->`, `where` or `{` to start the body",
-                FnKind::Proc => "`where` or `{` to start the body",
+                FnKind::Proc if !needs.is_empty() => "`{` to start the body",
+                FnKind::Proc if whole => "`->`, `where`, `needs` or `{` to start the body",
+                FnKind::Proc => "`where`, `needs` or `{` to start the body",
                 FnKind::Total => "`{` to start the body",
             });
         }
@@ -782,6 +962,7 @@ impl<'a> Parser<'a> {
             decreases,
             body,
             export,
+            needs,
             span: self.since(start),
         })
     }
@@ -1262,6 +1443,12 @@ impl<'a> Parser<'a> {
                 let index = Box::new(self.expr()?);
                 self.expect(Tok::RBracket, "`]`")?;
                 e = Expr { kind: ExprKind::At { base: Box::new(e), index }, span: self.since(start) };
+            } else if self.at(&Tok::Question) && self.span().start == self.prev_end {
+                // Directly behind the expression: alone it is a hole. What follows is nested in it.
+                self.enter()?;
+                self.passed += 1;
+                let at = self.bump();
+                e = Expr { kind: ExprKind::Try { value: Box::new(e), at }, span: self.since(start) };
             } else {
                 return Ok(e);
             }
@@ -1365,6 +1552,13 @@ impl<'a> Parser<'a> {
                     span,
                 })
             }
+            // As a name it would have no other name after it.
+            Tok::Ident(_) if self.at_word("provide") && matches!(self.peek(1), Tok::Ident(_)) => {
+                let from = self.pos;
+                let e = self.provide()?;
+                self.closed = (from, self.pos);
+                Ok(e)
+            }
             Tok::Ident(_) => {
                 let path = self.path("an identifier")?;
                 Ok(Expr {
@@ -1446,6 +1640,15 @@ impl<'a> Parser<'a> {
     }
 
     fn block(&mut self) -> P<Expr> {
+        let passed = std::mem::take(&mut self.passed);
+        let e = self.block_with()?;
+        for _ in 0..std::mem::replace(&mut self.passed, passed) {
+            self.leave();
+        }
+        Ok(e)
+    }
+
+    fn block_with(&mut self) -> P<Expr> {
         let exit = std::mem::take(&mut self.exit);
         let start = self.expect(Tok::LBrace, "`{`")?;
         let mut stmts = Vec::new();

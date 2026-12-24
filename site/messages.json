@@ -1,0 +1,130 @@
+[
+ {
+  "program": "proc main() -> i64 {\n  let s = Str.from_i64(42);\n  io.print_str(s);\n  0\n}",
+  "message": "prog.vow:2:3: error[E2503]: `s` is never consumed\n  |\n2 |   let s = Str.from_i64(42);\n  |   ^^^^^^^^^^^^^^^^^^^^^^^^^\n  = variable: s\n  = its scope, the rest of the block, ends here: 5:1\n  = hint: free it with `Str.drop`, return it or pass it on"
+ },
+ {
+  "program": "fn next(ref s: Str, i: i64) -> i64 {\n  if 0 <= i && i + 1 < Str.len(s) { Str.byte(s, i) } else { 0 }\n}",
+  "message": "prog.vow:2:50: error[E2035]: the arithmetic solver could not prove `hi`, argument 4 of `Str.byte`, which was left out\n  |\n2 |   if 0 <= i && i + 1 < Str.len(s) { Str.byte(s, i) } else { 0 }\n  |                                                  ^\n  = goal: Eq(Bool, i < Str.len(s), true)\n  = fact: Eq(Bool, 0 <= i && i + 1 < Str.len(s), true)\n  = fact: Str.len_nonneg: Eq(Bool, 0 <= Str.len(s), true)\n  = the goal is false, and the facts hold, when i = 9223372036854775807, Str.len(s) = 0\n  = `i + 1` does not fit into an `i64` then: it wraps around to -9223372036854775808\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 4"
+ },
+ {
+  "program": "fn largest(a: i64, b: i64) -> i64 {\n  if a < b { return b; }\n  a\n}",
+  "message": "prog.vow:2:21: error[E0100]: expected `;` or `}`, found identifier `b`\n  |\n2 |   if a < b { return b; }\n  |                     ^\n  = hint: the last expression of a block is its value, without `;` after it; there is no `return`"
+ },
+ {
+  "program": "fn is_digit(b: i64) -> Bool { '0' <= b <= '9' }",
+  "message": "prog.vow:1:40: error[E0102]: comparisons do not chain: expected the end of the comparison, found a second `<=`; for both comparisons write `a <= b && b <= c`\n  |\n1 | fn is_digit(b: i64) -> Bool { '0' <= b <= '9' }\n  |                                        ^^"
+ },
+ {
+  "program": "fn area(side: i64) -> i64 { square(side) }\nfn square(n: i64) -> i64 { n * n }",
+  "message": "prog.vow:1:29: error[E1001]: unknown name: expected a local variable or a global declared earlier, found `square`\n  |\n1 | fn area(side: i64) -> i64 { square(side) }\n  |                             ^^^^^^\n  = `square` is declared further down in this file; move its declaration up, before this one"
+ },
+ {
+  "program": "fn sum_to(n: i64) -> i64 {\n  loop (i: i64 = 0, sum: i64 = 0) -> i64 { if i < n { continue(i + 1, sum + i) } else { break(sum) } }\n}",
+  "message": "prog.vow:2:3: error[E1010]: loop not allowed in the body of a `fn`: expected a pure expression, found a `loop`\n  |\n2 |   loop (i: i64 = 0, sum: i64 = 0) -> i64 { if i < n { continue(i + 1, sum + i) } else { break(sum) } }\n  |   ^^^^"
+ },
+ {
+  "program": "fn area(width: i64, height: i64) -> i64 { width * ? }",
+  "message": "prog.vow:1:51: error[E2001]: hole\n  |\n1 | fn area(width: i64, height: i64) -> i64 { width * ? }\n  |                                                   ^\n  = goal: i64\n  = width: i64\n  = height: i64"
+ },
+ {
+  "program": "import \"std/vec.vow\";\n\nfn one() -> vec.Vec(i64) { vec.push(vec.new(i64), 1) }",
+  "message": "prog.vow:3:37: error[E2002]: type mismatch\n  |\n3 | fn one() -> vec.Vec(i64) { vec.push(vec.new(i64), 1) }\n  |                                     ^^^^^^^^^^^^\n  = expected: Own\n  = actual: vec.Vec(i64)\n  = argument 1 is for the parameter `ghost T: Own` of `vec.push(ghost T: Own, v: vec.Vec(T), x: T) -> vec.Vec(T)`"
+ },
+ {
+  "program": "fn sum_to(n: i64) -> i64 { if n <= 0 { 0 } else { n + sum_to(n - 1) } }",
+  "message": "prog.vow:1:1: error[E2011]: cannot show that `sum_to` terminates: no parameter decreases structurally in every recursive call, or a recursive call is not fully applied\n  |\n1 | fn sum_to(n: i64) -> i64 { if n <= 0 { 0 } else { n + sum_to(n - 1) } }\n  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^"
+ },
+ {
+  "program": "fn spare(ghost size: i64, used: i64) -> i64 { size - used }",
+  "message": "prog.vow:1:47: error[E2012]: ghost variable `size` used at run time\n  |\n1 | fn spare(ghost size: i64, used: i64) -> i64 { size - used }\n  |                                               ^^^^"
+ },
+ {
+  "program": "proc shown(n: i64) -> i64 { io.print_i64(n); n }\n\nfn apply(f: (n: i64) -> i64, n: i64) -> i64 { f(n) }\nfn start() -> i64 { apply(shown, 1) }",
+  "message": "prog.vow:4:27: error[E2014]: proc `shown` used in the body of a fn\n  |\n4 | fn start() -> i64 { apply(shown, 1) }\n  |                           ^^^^^"
+ },
+ {
+  "program": "fn first(ref s: Str) -> i64 { Str.byte(s, 0) }",
+  "message": "prog.vow:1:44: error[E2035]: the arithmetic solver could not prove `hi`, argument 4 of `Str.byte`, which was left out\n  |\n1 | fn first(ref s: Str) -> i64 { Str.byte(s, 0) }\n  |                                            ^\n  = goal: Eq(Bool, 0 < Str.len(s), true)\n  = fact: Str.len_nonneg: Eq(Bool, 0 <= Str.len(s), true)\n  = the goal is false, and the facts hold, when Str.len(s) = 0\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 4"
+ },
+ {
+  "program": "fn halvings(n: i64) -> i64 decreases n { if n == 0 { 0 } else { 1 + halvings(i64.div(n, 2)) } }",
+  "message": "prog.vow:1:69: error[E2037]: cannot show that the measure of `halvings` decreases at this recursive call\n  |\n1 | fn halvings(n: i64) -> i64 decreases n { if n == 0 { 0 } else { 1 + halvings(i64.div(n, 2)) } }\n  |                                                                     ^^^^^^^^^^^^^^^^^^^^^^^\n  = goal: i64.div(n, 2, refl(Bool, false)) < n\n  = goal: 0 <= i64.div(n, 2, refl(Bool, false))\n  = fact: Eq(Bool, n == 0, false)\n  = the goal is false, and the facts hold, when n = -1\n  = it would follow from `0 <= n`\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing"
+ },
+ {
+  "program": "type Person : Own { person(name: Str, age: i64) }\n\nfn name(ref p: Person) -> Str { p.name }",
+  "message": "prog.vow:3:33: error[E2050]: field `name` still belongs to the value it is part of\n  |\n3 | fn name(ref p: Person) -> Str { p.name }\n  |                                 ^^^^^^\n  = its type is linear: Str\n  = hint: pass it as a `ref` argument or `match` on it; to own it, take the value apart with `match`"
+ },
+ {
+  "program": "fn greeting(name: Str) -> i64 {\n  let s = Str.concat(\"Hello \", name);\n  Str.drop(name);\n  Str.drop(s);\n  Str.len(s)\n}",
+  "message": "prog.vow:5:11: error[E2501]: `s` is used after it was consumed\n  |\n5 |   Str.len(s)\n  |           ^\n  = variable: s\n  = first consumed here: 4:12\n  = hint: borrow it before it is consumed, or take the result of the consuming call"
+ },
+ {
+  "program": "fn twice(s: Str) -> Str { std.append(s, s) }",
+  "message": "prog.vow:1:41: error[E2502]: `s` is consumed twice\n  |\n1 | fn twice(s: Str) -> Str { std.append(s, s) }\n  |                                         ^\n  = variable: s\n  = first consumed here: 1:38\n  = hint: pass it as a `ref` argument to read it without consuming it"
+ },
+ {
+  "program": "fn keep(s: Str, long: Bool) -> i64 {\n  if long { let n = Str.len(s); Str.drop(s); n } else { 0 }\n}",
+  "message": "prog.vow:2:42: error[E2504]: `s` is consumed in arm `true` but not in arm `false`\n  |\n2 |   if long { let n = Str.len(s); Str.drop(s); n } else { 0 }\n  |                                          ^\n  = variable: s\n  = arm `true` (2:11) consumes it here: 2:42\n  = arm `false` (2:55) does not consume it\n  = hint: consume it in every arm, or in none and after the match"
+ },
+ {
+  "program": "fn with_point(ref s: Str) -> Str { Str.push(s, '.') }",
+  "message": "prog.vow:1:45: error[E2505]: borrowed variable `s` cannot be consumed\n  |\n1 | fn with_point(ref s: Str) -> Str { Str.push(s, '.') }\n  |                                             ^\n  = variable: s\n  = borrowed (`ref`) since: 1:15\n  = hint: a borrowed value can only be passed as a `ref` argument or matched on; it cannot be returned, stored in a constructor or bound by `let`"
+ },
+ {
+  "program": "fn digits(n: i64) -> i64 { Str.len(Str.from_i64(n)) }",
+  "message": "prog.vow:1:36: error[E2506]: a `ref` argument must be a variable, a field, an element or a string literal\n  |\n1 | fn digits(n: i64) -> i64 { Str.len(Str.from_i64(n)) }\n  |                                    ^^^^^^^^^^^^^^^\n  = hint: bind the value with `let` first, pass the variable as `ref`, and free it afterwards if it is owned"
+ },
+ {
+  "program": "proc dots(n: i64) -> Str {\n  let out = \"\";\n  loop (i: i64 = 0) -> Str { if i < n { continue(i + 1) } else { break(Str.push(out, '.')) } }\n}",
+  "message": "prog.vow:3:81: error[E2508]: `out` is declared outside the loop and consumed inside it\n  |\n3 |   loop (i: i64 = 0) -> Str { if i < n { continue(i + 1) } else { break(Str.push(out, '.')) } }\n  |                                                                                 ^^^\n  = variable: out\n  = the loop is here: 3:3\n  = hint: pass it in as a loop variable and give it back with `break`, or borrow it with `ref`"
+ },
+ {
+  "program": "import \"std/vec.vow\";\n\nfn count(ref v: vec.Vec(i64), ref s: Str) -> i64 {\n  vec.fold(i64, i64, v, 0, fn(n: i64, ref x: i64) => if x < Str.len(s) { n + 1 } else { n })\n}",
+  "message": "prog.vow:4:69: error[E2509]: borrowed variable `s` is used inside a function value\n  |\n4 |   vec.fold(i64, i64, v, 0, fn(n: i64, ref x: i64) => if x < Str.len(s) { n + 1 } else { n })\n  |                                                                     ^\n  = variable: s\n  = declared here: 3:31\n  = hint: a function value can be called any number of times; pass the value as an argument of the call instead"
+ },
+ {
+  "program": "fn half() -> f64 { .5 }",
+  "message": "prog.vow:1:20: error[E0007]: malformed float literal: expected digits on both sides of a decimal point and in the exponent, as in `1.0` or `2.5e-3`, found `.5`\n  |\n1 | fn half() -> f64 { .5 }\n  |                    ^^"
+ },
+ {
+  "program": "fn one_and_one() -> Eq(f64, 1.0 +. 1.0, 2.0) { refl(f64, 2.0) }",
+  "message": "prog.vow:1:48: error[E2002]: type mismatch\n  |\n1 | fn one_and_one() -> Eq(f64, 1.0 +. 1.0, 2.0) { refl(f64, 2.0) }\n  |                                                ^^^^^^^^^^^^^^\n  = expected: Eq(f64, 1.0 +. 1.0, 2.0)\n  = actual: Eq(f64, 2.0, 2.0)"
+ },
+ {
+  "program": "import \"std/fs.vow\";\n\nproc leak(ref path: Str) -> i64 {\n  match fs.open(path) {\n    error(code) => code,\n    ok(h) => 0,\n  }\n}",
+  "message": "prog.vow:6:5: error[E2503]: `h` is never consumed\n  |\n6 |     ok(h) => 0,\n  |     ^^^^^^^^^^\n  = variable: h\n  = its scope, the arm `ok`, ends here: 6:14\n  = hint: close it with `io.close`, return it or pass it on"
+ },
+ {
+  "program": "import \"std/vec.vow\";\ntype P : Own { p(name: Str) }\nfn drop_p(x: P) -> Unit { match x { p(name) => Str.drop(name) } }\nproc bad(x: P) -> i64 {\n  Str.len(x.name)\n}\nproc main() -> i64 { 0 }",
+  "message": "prog.vow:4:10: error[E2503]: `x` is never consumed\n  |\n4 | proc bad(x: P) -> i64 {\n  |          ^^^^\n  = variable: x\n  = its scope, the body, ends here: 5:17\n  = hint: take it apart with a `match` that consumes its linear fields, return it or pass it on"
+ },
+ {
+  "program": "import \"std/list.vow\";\n\n// The numbers of `l` that are at least `least`.\nproc count(ref l: list.List(i64), least: i64, ghost h: Eq(Bool, 0 <= least, true)) -> i64 {\n  let all = list.len(i64, l);\n  ?\n}",
+  "message": "prog.vow:6:3: error[E2001]: hole\n  |\n6 |   ?\n  |   ^\n  = goal: i64\n  = ref l: list.List(i64)\n  = least: i64\n  = ghost h: Eq(Bool, 0 <= least, true)\n  = all: i64"
+ },
+ {
+  "program": "proc one() -> i64 { 1 }\nproc twice(n: i64) -> i64 { n + n }\nproc main() -> i64 {\n  par let a = one(), b = twice(a);\n  b - 2\n}",
+  "message": "prog.vow:4:32: error[E2531]: a branch of a `par let` uses an earlier result: expected `b` not to depend on the branches before it, found `a`\n  |\n4 |   par let a = one(), b = twice(a);\n  |                                ^\n  = hint: the branches run at the same time; compute it with a `let` before or after the `par let`"
+ },
+ {
+  "program": "proc below_ten(n: i64) -> Eq(Bool, n < 10, true) { if n < 10 { auto } else { below_ten(n) } }\nproc digit(n: i64, ghost h: Eq(Bool, n < 10, true)) -> i64 { n }\nproc main() -> i64 {\n  let n = 40;\n  par let h = below_ten(n), d = digit(n);\n  d\n}",
+  "message": "prog.vow:5:40: error[E2035]: the arithmetic solver could not prove `h`, argument 2 of `digit`, which was left out\n  |\n5 |   par let h = below_ten(n), d = digit(n);\n  |                                        ^\n  = this fact is false: `40 < 10` computes to `false`; change the values or the statement\n  = what the other branches of this `par let` return is not known here: they run at the same time"
+ },
+ {
+  "program": "proc count(ref s: Str) -> i64 { Str.len(s) }\nproc done(s: Str) -> Unit { Str.drop(s) }\nproc main() -> i64 {\n  let s = \"text\";\n  par let n = count(s), u = done(s);\n  n - 4\n}",
+  "message": "prog.vow:5:34: error[E2532]: `s` is consumed by one branch of a `par let` while another borrows it\n  |\n5 |   par let n = count(s), u = done(s);\n  |                                  ^\n  = variable: s\n  = borrowed here: 5:21\n  = hint: the branches run at the same time; consume it in a `let` after the `par let`"
+ },
+ {
+  "program": "proc show(ref s: Str) -> Unit { io.print_str(s) }\nproc main() -> i64 {\n  let s = \"text\";\n  spawn show(s);\n  Str.drop(s);\n  0\n}",
+  "message": "prog.vow:4:14: error[E2533]: a `ref` parameter of what `spawn` starts\n  |\n4 |   spawn show(s);\n  |              ^\n  = nothing says how long the thread needs what it borrows\n  = hint: give the thread the value, and let it send it back through a channel"
+ },
+ {
+  "program": "fn store(a: I32s(8), x: i64) -> I32s(8) { I32s.set(8, a, 0, x * 3) }",
+  "message": "prog.vow:1:66: error[E2035]: the arithmetic solver could not prove `vlo`, argument 7 of `I32s.set`, which was left out\n  |\n1 | fn store(a: I32s(8), x: i64) -> I32s(8) { I32s.set(8, a, 0, x * 3) }\n  |                                                                  ^\n  = goal: Eq(Bool, -2147483648 <= x * 3, true)\n  = the goal is false when x = -715827883\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 7"
+ },
+ {
+  "program": "type Tally : Own { tally(words: Str) }\n\nexport fn both(a: Tally, ref b: Tally) -> Tally { a }",
+  "message": "prog.vow:3:26: error[E3056]: `export both`: `a` and `b` are both linear values; the host passes one\n  |\n3 | export fn both(a: Tally, ref b: Tally) -> Tally { a }\n  |                          ^^^^^^^^^^^^\n  = put them in one linear data type"
+ }
+]

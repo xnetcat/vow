@@ -1,0 +1,637 @@
+// The text of a page in Markdown: its parts put together, with headings and links that fit their new places.
+//
+// It is what the page offers as `NAME.md`, and what its HTML is made of. In the documents a link goes to a file or to a
+// heading of one, and a section is also called by its number: "(5.4)", "section 3", "[`IO.md`](IO.md), section 2". The
+// sections have no numbers here, so a number becomes a link with the name of the section. A link to a file of the
+// repository that is no page goes to the code on GitHub, and one to nothing is an error.
+
+import "plan.vow";
+import "paint.vow";
+import "std/path.vow";
+
+// A text that is being written, and what was wrong on the way.
+type press.Draft : Own {
+  draft(out: Str, wrong: vec.Vec(Str)),
+}
+
+// Where a text stands: on which page, and from which document.
+type press.Here {
+  here(page: i64, doc: i64),
+}
+
+// ----- Addresses -----
+
+fn press.page_title(ref x: press.Plan, i: i64) -> Str {
+  if 0 <= i && i < vec.len(press.Page, x.pages) {
+    Str.clone(vec.at(press.Page, x.pages, i).title)
+  } else {
+    ""
+  }
+}
+
+fn press.page_url(ref x: press.Plan, i: i64) -> Str {
+  if 0 <= i && i < vec.len(press.Page, x.pages) {
+    Str.clone(vec.at(press.Page, x.pages, i).url)
+  } else {
+    ""
+  }
+}
+
+fn press.path_of(ref x: press.Plan, doc: i64) -> Str {
+  if 0 <= doc && doc < vec.len(press.Document, x.docs) {
+    Str.clone(vec.at(press.Document, x.docs, doc).path)
+  } else {
+    ""
+  }
+}
+
+// The page that has a section, or -1.
+fn press.page_with(ref x: press.Plan, doc: i64, section: i64) -> i64 {
+  press.part_at(x.parts, intmap.get(i64, x.owners, press.key(doc, section), -1)).page
+}
+
+// The anchor of a section on its page; empty where the section is the page.
+proc press.anchor_of(ref x: press.Plan, doc: i64, section: i64) -> Str {
+  match intmap.find(Str, x.anchors, press.key(doc, section)) {
+    absent => "",
+    at(i, lo, khi, vhi, same) => Str.clone(vec.at(Str, x.anchors.values, i, lo, vhi)),
+  }
+}
+
+// What a section is called on the site.
+proc press.name_of(ref x: press.Plan, doc: i64, section: i64) -> Str {
+  let anchor = press.anchor_of(x, doc, section);
+  let page = press.page_with(x, doc, section);
+  let whole = Str.len(anchor) == 0 && 0 <= page;
+  Str.drop(anchor);
+  if whole {
+    press.page_title(x, page)
+  } else if 0 <= doc && doc < vec.len(press.Document, x.docs) && 0 <= section && section
+    < vec.len(press.Section, vec.at(press.Document, x.docs, doc).sections) {
+    Str.clone(vec.at(press.Section, vec.at(press.Document, x.docs, doc).sections, section).title)
+  } else {
+    ""
+  }
+}
+
+// The address of a section, from the page `page`.
+proc press.address(ref x: press.Plan, page: i64, doc: i64, section: i64) -> Str {
+  let there = press.page_with(x, doc, section);
+  if there < 0 {
+    // A part of a document that is not on the site, such as the README.
+    let out = press.join(Str.concat(Str.clone(x.code), "blob/main/"), press.path_of(x, doc));
+    if section <= 0 || !(0 <= doc && doc < vec.len(press.Document, x.docs)) {
+      out
+    } else if section < vec.len(press.Section, vec.at(press.Document, x.docs, doc).sections) {
+      Str.concat(
+        Str.push(out, '#'),
+        vec.at(press.Section, vec.at(press.Document, x.docs, doc).sections, section).anchor
+      )
+    } else {
+      out
+    }
+  } else {
+    let anchor = press.anchor_of(x, doc, section);
+    let out = if there == page && 0 < Str.len(anchor) {
+      ""
+    } else {
+      Str.concat(press.page_url(x, there), ".md")
+    };
+    let out = if Str.len(anchor) == 0 { out } else { Str.concat(Str.push(out, '#'), anchor) };
+    Str.drop(anchor);
+    out
+  }
+}
+
+// The section of a document that stands for the whole of it: the first one that is on the site.
+proc press.main_section(ref x: press.Plan, doc: i64) -> i64 {
+  if 0 <= doc && doc < vec.len(press.Document, x.docs) {
+    loop (i: i64 = 0) -> i64 {
+      if 0 <= press.page_with(x, doc, i) {
+        break(i)
+      } else if i < vec.len(press.Section, vec.at(press.Document, x.docs, doc).sections) {
+        continue(i + 1)
+      } else {
+        break(0)
+      }
+    }
+  } else {
+    0
+  }
+}
+
+// The section with the number in the bytes from `from` to `to` of `t`, or -1.
+proc press.numbered(ref x: press.Plan, doc: i64, ref t: Str, from: i64, to: i64) -> i64 {
+  if 0 <= doc && doc < vec.len(press.Document, x.docs) {
+    loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+      if i < vec.len(press.Section, vec.at(press.Document, x.docs, doc).sections) {
+        let n = Str.len(
+          vec.at(press.Section, vec.at(press.Document, x.docs, doc).sections, i).number
+        );
+        if 0 < n && n == to - from
+          && text.matches_at(
+            t, vec.at(press.Section, vec.at(press.Document, x.docs, doc).sections, i).number, from
+          ) {
+          break(i)
+        } else {
+          continue(i + 1)
+        }
+      } else {
+        break(-1)
+      }
+    }
+  } else {
+    -1
+  }
+}
+
+// The section with the anchor `anchor`, or -1.
+proc press.anchored(ref x: press.Plan, doc: i64, ref anchor: Str) -> i64 {
+  if 0 <= doc && doc < vec.len(press.Document, x.docs) {
+    loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+      if i < vec.len(press.Section, vec.at(press.Document, x.docs, doc).sections) {
+        if Str.eq(
+          vec.at(press.Section, vec.at(press.Document, x.docs, doc).sections, i).anchor, anchor
+        ) {
+          break(i)
+        } else {
+          continue(i + 1)
+        }
+      } else {
+        break(-1)
+      }
+    }
+  } else {
+    -1
+  }
+}
+
+// Appends `[name](address)` for a section.
+proc press.push_reference(out: Str, ref x: press.Plan, page: i64, doc: i64, section: i64) -> Str {
+  let out = press.join(Str.push(out, '['), press.name_of(x, doc, section));
+  Str.push(press.join(Str.concat(out, "]("), press.address(x, page, doc, section)), ')')
+}
+
+// ----- Links in a text -----
+
+// `[text](to)`, with the places of its parts, up to `end`.
+type press.Link {
+  none,
+  link(close: i64, to: i64, to_end: i64, end: i64),
+}
+
+// The end of the span of code whose first backtick is at `i`; when it is none, the end of the backticks.
+proc press.code_end(ref t: Str, i: i64, end: i64) -> i64 {
+  let from = md.run(t, '`', i, end);
+  loop (j: i64 = from) -> i64 {
+    let at = md.find(t, '`', j, end);
+    if at < 0 {
+      break(from)
+    } else {
+      let stop = md.run(t, '`', at, end);
+      if stop - at == from - i { break(stop) } else { continue(stop) }
+    }
+  }
+}
+
+// The link whose `[` is at `i`.
+proc press.link_at(ref t: Str, i: i64, end: i64) -> press.Link {
+  loop (j: i64 = i + 1, deep: i64 = 0) -> press.Link {
+    let b = md.byte(t, j, end);
+    if b < 0 || (b == '\n' && md.byte(t, j + 1, end) == '\n') {
+      break(press.Link.none)
+    } else if b == '\\' {
+      continue(j + 2, deep)
+    } else if b == '`' {
+      continue(press.code_end(t, j, end), deep)
+    } else if b == '[' {
+      continue(j + 1, deep + 1)
+    } else if b == ']' && 0 < deep {
+      continue(j + 1, deep - 1)
+    } else if b == ']' && md.byte(t, j + 1, end) == '(' {
+      let close = md.find(t, ')', j + 2, end);
+      let gap = md.find(t, ' ', j + 2, close);
+      break(
+        if close < 0 {
+          press.Link.none
+        } else {
+          press.Link.link(j, j + 2, if gap < 0 { close } else { gap }, close + 1)
+        }
+      )
+    } else if b == ']' {
+      break(press.Link.none)
+    } else {
+      continue(j + 1, deep)
+    }
+  }
+}
+
+// Where the number of a section begins that is said after a link to its document: `, section 5` or ` 5.4`. -1 for none.
+proc press.said_after(ref t: Str, i: i64, end: i64) -> i64 {
+  let from = md.skip(t, if md.byte(t, i, end) == ',' { i + 1 } else { i }, end);
+  if from == i {
+    -1
+  } else if text.matches_at(t, "section", from) {
+    md.skip(t, from + 7, end)
+  } else {
+    // Without the word only `5.4`, which can be nothing else.
+    let stop = press.number_at(t, from);
+    if 0 <= md.find(t, '.', from, stop) { from } else { -1 }
+  }
+}
+
+// Where the word "section" or "sections" before the number at `i` begins, or -1. A section of an RFC is none of ours.
+proc press.said_before(ref t: Str, i: i64, from: i64) -> i64 {
+  let end = loop (j: i64 = i) -> i64 {
+    if from < j && md.is_gap(text.byte_at(t, j - 1)) { continue(j - 1) } else { break(j) }
+  };
+  let at = if text.matches_at(t, "section", end - 7) {
+    end - 7
+  } else if text.matches_at(t, "sections", end - 8) {
+    end - 8
+  } else {
+    -1
+  };
+  let foreign = 0 <= md.find(t, 'F', at - 12, at)
+    && text.matches_at(t, "RFC", md.find(t, 'F', at - 12, at) - 1);
+  if at < from || end == i || foreign { -1 } else { at }
+}
+
+// A name of a file in the text: from `from` to `to`, and `at` with a quote before it. -1 for none.
+type press.File {
+  file(at: i64, from: i64, to: i64),
+}
+
+// The name of a file before the number at `i`, as in "LANGUAGE.md 5.4" and "`IO.md`, section 2".
+proc press.file_before(ref t: Str, i: i64, from: i64) -> press.File {
+  let word = press.said_before(t, i, from);
+  let before = if word < 0 { i } else { word };
+  let end = loop (j: i64 = before) -> i64 {
+    if from < j && (md.is_gap(text.byte_at(t, j - 1)) || text.byte_at(t, j - 1) == ',') {
+      continue(j - 1)
+    } else {
+      break(j)
+    }
+  };
+  let quoted = text.byte_at(t, end - 1) == '`';
+  let to = if quoted { end - 1 } else { end };
+  if end < before && from <= to - 3 && text.matches_at(t, ".md", to - 3) {
+    let start = loop (j: i64 = to - 3) -> i64 {
+      let b = text.byte_at(t, j - 1);
+      if from < j && (press.is_name_byte(b) || b == '/' || b == '.' || b == '-') {
+        continue(j - 1)
+      } else {
+        break(j)
+      }
+    };
+    press.File.file(if quoted { start - 1 } else { start }, start, to)
+  } else {
+    press.File.file(-1, 0, 0)
+  }
+}
+
+// The document that the text from `from` to `to` names in document `doc`: a file next to it, or in docs/.
+proc press.doc_named(ref x: press.Plan, doc: i64, ref t: Str, from: i64, to: i64) -> i64 {
+  let here = press.path_of(x, doc);
+  let dir = path.parent(here);
+  Str.drop(here);
+  let name = text.slice(t, from, to);
+  let near = path.join(dir, name);
+  Str.drop(dir);
+  let found = press.doc_index(x.docs, near);
+  Str.drop(near);
+  let known = path.join("docs", name);
+  Str.drop(name);
+  let found = if found < 0 { press.doc_index(x.docs, known) } else { found };
+  Str.drop(known);
+  found
+}
+
+// Whether between `from` and `i` there is only what joins two numbers of sections.
+proc press.goes_on(ref t: Str, from: i64, i: i64) -> Bool {
+  let s = text.slice(t, from, i);
+  let r = Str.eq(s, " to ") || Str.eq(s, " and ") || Str.eq(s, " or ") || Str.eq(s, ", ");
+  Str.drop(s);
+  r
+}
+
+fn press.line_number(ref t: Str, to: i64, i: i64, n: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
+  decreases Str.len(t) - i {
+  if i < to && i < Str.len(t) {
+    press.line_number(t, to, i + 1, if Str.byte(t, i) == '\n' { n + 1 } else { n })
+  } else {
+    n
+  }
+}
+
+// `docs/IO.md:12: `
+proc press.at_line(ref x: press.Plan, doc: i64, ref t: Str, i: i64) -> Str {
+  let out = Str.push(press.path_of(x, doc), ':');
+  Str.concat(std.push_i64(out, press.line_number(t, i, 0, 1)), ": ")
+}
+
+// Whether the text of a link is only the name of the file that it goes to, such as "`IO.md`".
+proc press.is_file_name(ref t: Str, from: i64, to: i64, ref file: Str) -> Bool {
+  if text.byte_at(t, from) == '`' && text.byte_at(t, to - 1) == '`' {
+    let shown = text.slice(t, from + 1, to - 1);
+    let same = 0 < Str.len(file) && text.ends_with(file, shown);
+    Str.drop(shown);
+    same
+  } else {
+    false
+  }
+}
+
+type press.Step : Own { step(out: Str, wrong: vec.Vec(Str), next: i64) }
+
+// A link to a place on the site or in the repository. `file` is the path of the target in the repository, `anchor` what
+// stood after the `#`.
+proc press.push_link(
+  out: Str, wrong: vec.Vec(Str), ref x: press.Plan, here: press.Here, ref t: Str, i: i64,
+  l: press.Link, file: Str, anchor: Str, end: i64
+) -> press.Step {
+  match l {
+    none => {
+      Str.drop(file);
+      Str.drop(anchor);
+      press.Step.step(out, wrong, end)
+    },
+    link(close, to, to_end, after) => {
+      let doc = press.doc_index(x.docs, file);
+      let said = if Str.len(anchor) == 0 && 0 <= doc {
+        press.said_after(t, after, end)
+      } else {
+        -1
+      };
+      let stop = if said < 0 { said } else { press.number_at(t, said) };
+      let numbered = press.numbered(x, doc, t, said, stop);
+      let section = if 0 <= numbered {
+        numbered
+      } else if Str.len(anchor) == 0 {
+        press.main_section(x, doc)
+      } else {
+        press.anchored(x, doc, anchor)
+      };
+      let r = if 0 <= doc && section < 0 {
+        let why = Str.concat(press.at_line(x, doc, t, i), "there is no heading for the link to ");
+        press.Step.step(out, vec.push(Str, wrong, text.append_range(why, t, to, to_end)), after)
+      } else if 0 <= doc {
+        // `[1 types](#1-types)` and a bare name of a file get the name of the page or section.
+        let first = press.number_at(t, i + 1);
+        let named = 0 <= numbered || press.is_file_name(t, i + 1, close, file)
+          || (i + 1 < first && first < close && press.numbered(x, doc, t, i + 1, first) == section);
+        if named {
+          press.Step.step(
+            press.push_reference(out, x, here.page, doc, section), wrong,
+            if 0 <= numbered { stop } else { after }
+          )
+        } else {
+          let out = text.append_range(out, t, i, to);
+          let out = press.join(out, press.address(x, here.page, doc, section));
+          press.Step.step(text.append_range(out, t, to_end, after), wrong, after)
+        }
+      } else {
+        match fs.metadata(file) {
+          error(code) => {
+            let why = Str.concat(
+              press.at_line(x, here.doc, t, i), "there is no file for the link to "
+            );
+            press.Step.step(out, vec.push(Str, wrong, text.append_range(why, t, to, to_end)), after)
+          },
+          ok(kind, _, _, _) => {
+            let out = Str.concat(text.append_range(out, t, i, to), x.code);
+            let out = Str.concat(
+              out, if kind == fs.directory() { "tree/main/" } else { "blob/main/" }
+            );
+            let out = Str.concat(out, file);
+            let out = if Str.len(anchor) == 0 {
+              out
+            } else {
+              Str.concat(Str.push(out, '#'), anchor)
+            };
+            press.Step.step(text.append_range(out, t, to_end, after), wrong, after)
+          },
+        }
+      };
+      Str.drop(file);
+      Str.drop(anchor);
+      r
+    },
+  }
+}
+
+// Appends the link `l` that begins at `i`, as it has to be on the page.
+proc press.relink(
+  out: Str, wrong: vec.Vec(Str), ref x: press.Plan, here: press.Here, ref t: Str, i: i64,
+  l: press.Link, end: i64
+) -> press.Step {
+  match l {
+    none => press.Step.step(text.append_range(out, t, i, i + 1), wrong, i + 1),
+    link(close, to, to_end, after) => {
+      let target = text.slice(t, to, to_end);
+      let hash = option.or(i64, text.find_byte(target, '#', 0), Str.len(target));
+      let own = hash == 0;
+      if text.contains(target, "://") || text.starts_with(target, "mailto:") {
+        Str.drop(target);
+        press.Step.step(text.append_range(out, t, i, after), wrong, after)
+      } else {
+        let path = press.path_of(x, here.doc);
+        let file = if own {
+          Str.clone(path)
+        } else {
+          let name = text.slice(target, 0, hash);
+          let dir = path.parent(path);
+          let file = path.resolve(dir, name);
+          Str.drop(name);
+          Str.drop(dir);
+          file
+        };
+        Str.drop(path);
+        let anchor = text.slice(target, hash + 1, Str.len(target));
+        Str.drop(target);
+        press.push_link(out, wrong, x, here, t, i, l, file, anchor, end)
+      }
+    },
+  }
+}
+
+// Appends a block of code. One that is no program may say "(3.3)", too, as the grammar does in its comments.
+proc press.push_block(out: Str, ref x: press.Plan, doc: i64, ref t: Str, i: i64, end: i64) -> Str {
+  let info = text.skip(t, md.run(t, '`', i, end), true);
+  if !text.matches_at(t, "text", md.run(t, '`', i, end)) || info < 0 {
+    text.append_range(out, t, i, end)
+  } else {
+    loop (out: Str = out, done: i64 = i, j: i64 = i) -> Str {
+      let at = md.find(t, '(', j, end);
+      if at < 0 {
+        break(text.append_range(out, t, done, end))
+      } else {
+        let stop = press.number_at(t, at + 1);
+        let dotted = 0 <= md.find(t, '.', at + 1, stop) && md.byte(t, stop, end) == ')';
+        let section = if dotted { press.numbered(x, doc, t, at + 1, stop) } else { -1 };
+        if 0 <= section {
+          let out = press.join(
+            text.append_range(out, t, done, at + 1), press.name_of(x, doc, section)
+          );
+          continue(out, stop, stop)
+        } else {
+          continue(out, done, at + 1)
+        }
+      }
+    }
+  }
+}
+
+// Appends the bytes from `from` to `to` of a document, with its links and numbers of sections changed.
+proc press.push_prose(
+  d: press.Draft, ref x: press.Plan, here: press.Here, ref t: Str, from: i64, to: i64
+) -> press.Draft {
+  let draft(out, wrong) = d;
+  // `done`: how far the text is written; `last`: the end of the number of a section that was just written, or -1.
+  loop (
+    out: Str = out, wrong: vec.Vec(Str) = wrong, done: i64 = from, i: i64 = from, last: i64 = -1
+  ) -> press.Draft {
+    let b = md.byte(t, i, to);
+    let fence = if b == '`' && (i == from || text.byte_at(t, i - 1) == '\n') {
+      press.fence_at(t, i)
+    } else {
+      0
+    };
+    if b < 0 {
+      break(press.Draft.draft(text.append_range(out, t, done, to), wrong))
+    } else if 0 < fence {
+      let end = std.min(to, press.block_end(t, i, fence));
+      let out = press.push_block(text.append_range(out, t, done, i), x, here.doc, t, i, end);
+      continue(out, wrong, end, end, -1)
+    } else if b == '`' {
+      continue(out, wrong, done, press.code_end(t, i, to), last)
+    } else if b == '[' {
+      let step(out, wrong, next) = press.relink(
+        text.append_range(out, t, done, i), wrong, x, here, t, i, press.link_at(t, i, to), to
+      );
+      continue(out, wrong, next, next, next)
+    } else if text.is_digit(b) && !press.is_name_byte(text.byte_at(t, i - 1))
+      && text.byte_at(t, i - 1) != '.' {
+      let stop = press.number_at(t, i);
+      let file = press.file_before(t, i, done);
+      let doc = if file.at < 0 {
+        here.doc
+      } else {
+        press.doc_named(x, here.doc, t, file.from, file.to)
+      };
+      let word = if 0 <= file.at {
+        file.at
+      } else if i <= done {
+        -1
+      } else {
+        press.said_before(t, i, done)
+      };
+      let goes_on = 0 <= last && last <= i && press.goes_on(t, last, i);
+      let meant = 0 <= word || goes_on || 0 <= md.find(t, '.', i, stop);
+      let section = if meant && !press.is_name_byte(text.byte_at(t, stop)) {
+        press.numbered(x, doc, t, i, stop)
+      } else {
+        -1
+      };
+      if section < 0 {
+        // "section 9" of a document that has none.
+        let wrong = if 0 <= word && 0 <= doc {
+          let why = Str.concat(press.at_line(x, here.doc, t, i), "there is no section ");
+          vec.push(Str, wrong, text.append_range(why, t, i, stop))
+        } else {
+          wrong
+        };
+        continue(out, wrong, done, stop, -1)
+      } else {
+        let out = text.append_range(out, t, done, if 0 <= word { word } else { i });
+        continue(press.push_reference(out, x, here.page, doc, section), wrong, stop, stop, stop)
+      }
+    } else {
+      continue(out, wrong, done, i + 1, last)
+    }
+  }
+}
+
+// ----- A page -----
+
+proc press.push_hashes(out: Str, n: i64) -> Str {
+  loop (out: Str = out, n: i64 = n) -> Str {
+    if n <= 0 { break(out) } else { continue(Str.push(out, '#'), n - 1) }
+  }
+}
+
+// Appends the sections of part `p` in the order of their document.
+proc press.push_part(d: press.Draft, ref x: press.Plan, p: i64) -> press.Draft {
+  let part = press.part_at(x.parts, p);
+  let here = press.Here.here(part.page, part.doc);
+  if 0 <= part.doc && part.doc < vec.len(press.Document, x.docs) {
+    let title = press.is_title(x.pages, x.docs, x.parts, p);
+    // Under the title of the page the headings begin with `##`.
+    let shift = (if title { 1 } else { 2 })
+      - press.level_of(vec.at(press.Document, x.docs, part.doc), part.section);
+    loop (d: press.Draft = d, i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> press.Draft {
+      if i < vec.len(press.Section, vec.at(press.Document, x.docs, part.doc).sections) {
+        let mine = intmap.get(i64, x.owners, press.key(part.doc, i), -1) == p
+          && !press.is_left_out(vec.at(press.Document, x.docs, part.doc), x.owners, part.doc, i);
+        if !mine {
+          continue(d, i + 1)
+        } else {
+          let draft(out, wrong) = d;
+          let out = if title && i == part.section {
+            out
+          } else {
+            let level = vec.at(
+              press.Section, vec.at(press.Document, x.docs, part.doc).sections, i
+            ).level
+              + shift;
+            let out = Str.push(press.push_hashes(out, std.max(2, level)), ' ');
+            let out = Str.concat(
+              out, vec.at(press.Section, vec.at(press.Document, x.docs, part.doc).sections, i).title
+            );
+            Str.push(out, '\n')
+          };
+          let body = vec.at(
+            press.Section, vec.at(press.Document, x.docs, part.doc).sections, i
+          ).body;
+          let end = press.section_end(vec.at(press.Document, x.docs, part.doc), i);
+          let from = if title && i == part.section {
+            md.skip(vec.at(press.Document, x.docs, part.doc).text, body, end)
+          } else {
+            body
+          };
+          let d = press.push_prose(
+            press.Draft.draft(out, wrong), x, here, vec.at(press.Document, x.docs, part.doc).text,
+            from, end
+          );
+          let draft(out, wrong) = d;
+          // A blank line before the next heading, also where the document ends.
+          let out = loop (out: Str = out) -> Str {
+            if text.ends_with(out, "\n\n") { break(out) } else { continue(Str.push(out, '\n')) }
+          };
+          continue(press.Draft.draft(out, wrong), i + 1)
+        }
+      } else {
+        break(d)
+      }
+    }
+  } else {
+    d
+  }
+}
+
+// The text of page number `page` in Markdown.
+proc press.markdown(ref x: press.Plan, page: i64) -> press.Draft {
+  let head = Str.concat(press.join("# ", press.page_title(x, page)), "\n\n");
+  let d = loop (d: press.Draft = press.Draft.draft(head, vec.new(Str)), p: i64 = 0) -> press.Draft {
+    if p >= vec.len(press.Part, x.parts) {
+      break(d)
+    } else if press.part_at(x.parts, p).page == page {
+      continue(press.push_part(d, x, p), p + 1)
+    } else {
+      continue(d, p + 1)
+    }
+  };
+  let draft(out, wrong) = d;
+  let end = text.trimmed_end(out, Str.len(out));
+  press.Draft.draft(Str.push(text.truncate(out, end), '\n'), wrong)
+}

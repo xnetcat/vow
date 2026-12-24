@@ -94,7 +94,7 @@ proc copy.compare(a: io.Handle, b: io.Handle) -> io.Value {
 
 // Writes the copy, and has the system put it on the disk. After an error there is no copy.
 proc copy.write(ref from: Str, ref to: Str) -> io.Done {
-  let ok(source) = fs.open(from) else { error(code) => io.Done.error(code) };
+  let source = fs.open(from)?;
   let ok(target) = fs.create_new(to) else {
     error(code) => {
       io.close(source);
@@ -121,7 +121,7 @@ proc copy.write(ref from: Str, ref to: Str) -> io.Done {
 }
 
 proc copy.verify(ref from: Str, ref to: Str) -> io.Value {
-  let ok(a) = fs.open(from) else { error(code) => io.Value.error(code) };
+  let a = fs.open(from)?;
   let ok(b) = fs.open(to) else {
     error(code) => {
       io.close(a);

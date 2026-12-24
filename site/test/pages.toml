@@ -1,0 +1,24 @@
+# Two documents on three pages, for site/tests.vow: section 1.1 of the rules has a page of its own.
+base = "https://a.b/c/"
+code = "https://d.e/f/"
+
+[[page]]
+group = "G"
+title = "The rules"
+url = "rules"
+about = "R."
+from = ["site/test/rules.md"]
+
+[[page]]
+group = "G"
+title = "Long names"
+url = "long"
+about = "L."
+from = ["site/test/rules.md#Long names"]
+
+[[page]]
+group = "H"
+title = "Uses"
+url = "uses"
+about = "U."
+from = ["site/test/uses.md"]

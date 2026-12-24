@@ -122,6 +122,11 @@ fn facts_at_end(params: &[P]) -> usize {
     (0..params.len()).rev().take_while(fact).count()
 }
 
+/// How many of the last of `params`, which are completed, are facts.
+pub(crate) fn facts(params: &[Param]) -> usize {
+    facts_at_end(&listed(params))
+}
+
 /// Calls `f` with every variable that a value of the type `ty` shows: one that stands as the type
 /// itself, or as an argument of a data type or a builtin type, a side of an equation or a part of a
 /// function type that is one. An argument of any other function does not count: `2 * n` does not say
@@ -249,6 +254,13 @@ fn of_decl(d: &Decl, globals: &Globals, vis: Vis) -> Vec<(String, Implied)> {
             vec![(name.name.clone(), of_params(&params, gives(&params, ty), &all_shown(ty, &is_type), &is_type))]
         }
         Decl::TypeConst { .. } => Vec::new(),
+        Decl::Service { name, ops, .. } => ops
+            .iter()
+            .map(|o| {
+                let params = listed(&o.params);
+                (format!("{}.{}", name.name, o.name.name), of_params(&params, gives(&params, &o.ret), &all_shown(&o.ret, &is_type), &is_type))
+            })
+            .collect(),
     }
 }
 
@@ -282,12 +294,26 @@ pub fn complete(ds: &mut [&mut Decl], globals: &Globals, vis: Vis, later: &HashM
                     c.locals.truncate(mark);
                 }
             }
-            Decl::Fn { params, ret, .. } | Decl::Extern { params, ret, .. } => {
+            Decl::Fn { params, ret, needs, .. } => {
+                c.params(params);
+                c.ty(ret);
+                needs.iter_mut().flat_map(|n| &mut n.args).for_each(|a| c.expr(a));
+            }
+            Decl::Extern { params, ret, .. } => {
                 c.params(params);
                 c.ty(ret);
             }
             Decl::TypeConst { params, .. } => c.params(params),
             Decl::Axiom { ty, .. } => c.ty(ty),
+            Decl::Service { params, ops, .. } => {
+                c.params(params);
+                for op in ops {
+                    let mark = c.locals.len();
+                    c.params(&mut op.params);
+                    c.ty(&mut op.ret);
+                    c.locals.truncate(mark);
+                }
+            }
         }
     }
     let own: Vec<_> = ds.iter().flat_map(|d| of_decl(d, globals, vis)).collect();
@@ -343,6 +369,13 @@ impl Completer<'_> {
                 for c in ctors {
                     let facts = facts_at_end(&listed(&c.fields));
                     self.notes.facts(&placed(&c.fields), if facts == 1 { 1 } else { 0 }, c.name.span.end, c.span.end, None, "");
+                }
+            }
+            Decl::Service { ops, .. } => {
+                for o in ops {
+                    let facts = facts_at_end(&listed(&o.params));
+                    self.notes.facts(&placed(&o.params), if facts == 1 { 1 } else { 0 }, o.name.span.end, o.ret.span.end, None, "");
+                    self.notes.result(&o.ret, matches!(&o.ret.kind, ExprKind::Name(n) if n == UNIT && !hidden(&o.params, n)));
                 }
             }
             Decl::Fn { kind, name, params, ret, body, .. } => {
@@ -656,7 +689,7 @@ impl Completer<'_> {
                 self.notes.parts(span, parts);
             }
             ExprKind::Neg { operand, .. } | ExprKind::Not { operand, .. } => self.expr(operand),
-            ExprKind::Field { scrut, .. } => self.expr(scrut),
+            ExprKind::Field { scrut: e, .. } | ExprKind::Try { value: e, .. } => self.expr(e),
             ExprKind::At { base, index } => {
                 self.expr(base);
                 self.expr(index);
@@ -732,6 +765,21 @@ impl Completer<'_> {
                 }
             }
             ExprKind::Rename { names, body } => self.scoped(names.iter().map(|(id, _)| id), body),
+            ExprKind::Provide(p) => {
+                for g in &mut p.given {
+                    g.service.args.iter_mut().for_each(|a| self.expr(a));
+                    match &mut g.by {
+                        By::Ops(ops) => {
+                            // Each is the body of a lambda.
+                            let loops = std::mem::take(&mut self.loops);
+                            ops.iter_mut().for_each(|o| self.scoped(&o.params, &mut o.body));
+                            self.loops = loops;
+                        }
+                        By::Named(_, args) => args.iter_mut().for_each(|a| self.expr(a)),
+                    }
+                }
+                self.expr(&mut p.body);
+            }
             ExprKind::If { cond, with_name, then_, else_ } => {
                 self.expr(cond);
                 for e in [then_, else_] {

@@ -3,6 +3,32 @@
 One small program per common mistake, in Vow, C, safe Rust, C# and JavaScript. Each is
 built and run, and what happens is compared with what `run.py` records.
 
+## What happens
+
+What the words mean is [below](#outcomes). Rust is the optimised build; in one without options the overflow that gives a wrong number and the infinite recursion are stopped at run time.
+
+| Mistake | Vow | C | C+san | Rust | C# | JavaScript |
+| --- | --- | --- | --- | --- | --- | --- |
+| out-of-bounds read | compile error | silently wrong | stopped at run time | stopped at run time | stopped at run time | silently wrong |
+| out-of-bounds write | compile error | silently wrong | reported, continued | stopped at run time | stopped at run time | silently wrong |
+| use after free or move | compile error | silently wrong | stopped at run time | compile error | stopped at run time | silently wrong |
+| double free | compile error | stopped at run time | stopped at run time | compile error | not expressible | not expressible |
+| memory leak | compile error | undetected | stopped at run time | undetected | undetected | undetected |
+| missing (null) value used | compile error | silently wrong | stopped at run time | stopped at run time | stopped at run time | stopped at run time |
+| division by zero | compile error | stopped at run time | stopped at run time | stopped at run time | stopped at run time | silently wrong |
+| integer overflow leading to a wrong index | compile error | silently wrong | stopped at run time | stopped at run time | stopped at run time | silently wrong |
+| integer overflow giving a wrong number | silently wrong | silently wrong | reported, continued | silently wrong | silently wrong | silently wrong |
+| forgotten case in a match or switch | compile error | silently wrong | silently wrong | compile error | stopped at run time | silently wrong |
+| infinite recursion | undetected | silently wrong | stopped at run time | silently wrong | stopped at run time | stopped at run time |
+| infinite loop | undetected | silently wrong | undetected | undetected | undetected | undetected |
+| data race | compile error | silently wrong | silently wrong | compile error | silently wrong | silently wrong |
+| clamp that breaks its specification | compile error | stopped at run time | stopped at run time | stopped at run time | silently wrong | stopped at run time |
+
+An overflow that only makes a number wrong stops none of these programs; the sanitizers of C report it. In Vow it is a
+compile error as soon as the program states a bound for the number.
+
+## Running it
+
 ```sh
 python3 bench/safety/run.py                  # from the repository root
 VOW=/path/to/vow python3 bench/safety/run.py # another compiler

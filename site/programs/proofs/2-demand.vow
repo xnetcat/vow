@@ -1,0 +1,17 @@
+// The average of the numbers in `a`. Whoever calls it proves that there is one.
+fn average(n: i64, total: i64, ghost some: Eq(Bool, 0 < n, true)) -> i64 {
+  i64.div(total, n)
+}
+
+proc report(n: i64, total: i64) -> Unit {
+  // Inside of this `if` the compiler knows that 0 < n, and says so for us.
+  if 0 < n { io.print_i64(average(n, total)) } else { std.print_line("nothing yet") }
+}
+
+proc main() -> i64 {
+  report(4, 30);
+  report(0, 0);
+  0
+}
+// prints: 7
+// prints: nothing yet

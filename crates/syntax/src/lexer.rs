@@ -214,6 +214,15 @@ fn keyword(s: &str) -> Option<Tok> {
     })
 }
 
+/// Whether the token at `i` is a `?` that passes a failure on: it stands directly behind a value. Any
+/// other one is a hole. The parser tells them apart by the expression before it.
+pub fn passes_on(toks: &[Token], i: usize) -> bool {
+    use Tok::*;
+    let (Some(t), Some(before)) = (toks.get(i), i.checked_sub(1).map(|i| &toks[i])) else { return false };
+    let value = matches!(before.tok, Ident(_) | Int(_) | Float(_) | Str(_) | TextClose(_) | True | False | Auto | Question | Own | Universe | RParen | RBracket | RBrace);
+    t.tok == Question && value && before.span.end == t.span.start
+}
+
 /// Splits `src` into tokens. The result always ends with `Eof`. Lexing errors are pushed
 /// to `diags` and leave a `Tok::Error` in the stream.
 pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {

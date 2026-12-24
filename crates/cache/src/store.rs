@@ -8,12 +8,17 @@
 //! no file or a complete one; a file torn by a crash (rename without a data sync) fails
 //! the checksum and is a miss.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use vow_kernel::sha256;
+
+use crate::pack::{self, Packs};
 
 /// Subdirectory for this entry format. Bump together with `FORMAT_VERSION`.
 pub(crate) const FORMAT_DIR: &str = "v9";
@@ -28,6 +33,24 @@ const SUM: usize = 32;
 #[derive(Clone, Debug)]
 pub struct Cache {
     root: PathBuf,
+    /// Instead of the directory: entries that are only read.
+    packs: Option<Arc<RwLock<Packs>>>,
+}
+
+/// What a cache has for a key: the hash of the added globals and the serialised declaration.
+pub(crate) enum Entry {
+    /// An entry file that is intact and for this key.
+    File(Vec<u8>),
+    Packed([u8; 32], Arc<Vec<u8>>, Range<usize>),
+}
+
+impl Entry {
+    pub(crate) fn parts(&self) -> Option<(&[u8; 32], &[u8])> {
+        match self {
+            Entry::File(file) => file.get(MAGIC.len() + KEY..file.len().checked_sub(SUM)?)?.split_first_chunk(),
+            Entry::Packed(added, text, decl) => Some((added, text.get(decl.clone())?)),
+        }
+    }
 }
 
 pub(crate) fn hex(key: &[u8; 32]) -> String {
@@ -69,7 +92,51 @@ impl Cache {
     pub fn open(dir: &Path) -> io::Result<Cache> {
         let root = dir.join(FORMAT_DIR);
         fs::create_dir_all(&root)?;
-        Ok(Cache { root })
+        Ok(Cache { root, packs: None })
+    }
+
+    /// The entries of the directory that are not in `packed` as one text, for [`Cache::add`]. They are in
+    /// `packed` then. An entry that is not intact is an error.
+    pub fn pack(&self, packed: &mut BTreeSet<PathBuf>) -> io::Result<Vec<u8>> {
+        let mut names = Vec::new();
+        for entry in fs::read_dir(&self.root)? {
+            names.push(entry?.path());
+        }
+        names.retain(|n| packed.insert(n.clone()));
+        names.sort();
+        let files = names.iter().map(fs::read).collect::<io::Result<Vec<_>>>()?;
+        let mut entries = Vec::new();
+        for (name, file) in names.iter().zip(&files) {
+            let key: Option<&[u8; 32]> = file.get(MAGIC.len()..).and_then(|f| f.first_chunk());
+            let key = key.filter(|k| name.file_name().is_some_and(|n| *n == *hex(k)));
+            let intact = key.and_then(|k| decode_entry(file, k).map(|(added, decl)| (k, added, decl)));
+            entries.push(intact.ok_or_else(|| io::Error::other(format!("{} is not an intact entry", name.display())))?);
+        }
+        pack::pack(entries.into_iter()).ok_or_else(|| io::Error::other("an entry is too long"))
+    }
+
+    /// A cache whose entries are those that [`Cache::add`] gives it. Nothing is ever written to it.
+    pub fn packed() -> Cache {
+        Cache { root: PathBuf::new(), packs: Some(Arc::default()) }
+    }
+
+    /// Adds the entries of `pack`, which [`Cache::pack`] made, to a cache that is [`Cache::packed`] and to all
+    /// its clones. They are trusted as a cache directory is, and only what is damaged by accident or made by other
+    /// versions of the checkers is refused here.
+    pub fn add(&self, pack: Vec<u8>) -> Result<(), &'static str> {
+        let packs = self.packs.as_ref().ok_or("this cache is a directory")?;
+        packs.write().unwrap_or_else(PoisonError::into_inner).add(pack)
+    }
+
+    /// The entry for `key`, if there is an intact one.
+    pub(crate) fn entry(&self, key: &[u8; 32]) -> Option<Entry> {
+        if let Some(packs) = &self.packs {
+            let (added, text, decl) = packs.read().unwrap_or_else(PoisonError::into_inner).get(key)?;
+            return Some(Entry::Packed(added, text, decl));
+        }
+        let file = self.read(key)?;
+        decode_entry(&file, key)?;
+        Some(Entry::File(file))
     }
 
     /// The directory holding the entry files.
@@ -82,7 +149,7 @@ impl Cache {
     }
 
     /// The raw bytes of the entry file for `key`, if it can be read.
-    pub(crate) fn read(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
+    fn read(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
         let f = File::open(self.entry_path(key)).ok()?;
         let mut bytes = Vec::new();
         f.take(MAX_FILE + 1).read_to_end(&mut bytes).ok()?;
@@ -95,6 +162,9 @@ impl Cache {
     /// Atomically replaces the entry file for `key` with `bytes`. On error nothing is left
     /// behind but possibly the old entry.
     pub(crate) fn write(&self, key: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
+        if self.packs.is_some() {
+            return Ok(());
+        }
         let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp = self.root.join(format!(".tmp-{}-{}-{n}", hex(key), std::process::id()));
         let r = (|| {

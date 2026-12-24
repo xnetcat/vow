@@ -1,0 +1,277 @@
+// The numbers and programs that the start page and the playground draw from: data/speed.json, data/mistakes.json and
+// data/examples.json. The first two come from the recorded runs in bench/, so they say what bench/RESULTS.md says.
+
+import "std/fs.vow";
+import "std/json.vow";
+import "std/path.vow";
+import "plan.vow";
+
+// A result, and what went wrong on the way.
+type press.Made : Own {
+  made(text: Str, wrong: vec.Vec(Str)),
+}
+
+type press.Json : Own { json(value: json.Value, wrong: vec.Vec(Str)) }
+
+// The JSON in a file; `null` when it cannot be read, with the reason in `wrong`.
+proc press.read_json(ref file: Str, wrong: vec.Vec(Str)) -> press.Json {
+  let ok(s) = fs.read(file) else {
+    error(code) => press.Json.json(
+      json.Value.null,
+      vec.push(Str, wrong, press.join(Str.concat(Str.clone(file), ": "), io.message(code)))
+    ),
+  };
+  let r = match json.parse(s) {
+    ok(v) => press.Json.json(v, wrong),
+    error(e) => press.Json.json(
+      json.Value.null,
+      vec.push(Str, wrong, press.join(Str.concat(Str.clone(file), ": "), json.message(s, e)))
+    ),
+  };
+  Str.drop(s);
+  r
+}
+
+// Values that will be a list, and what went wrong with it.
+type press.Items : Own {
+  items(all: vec.Vec(json.Value), wrong: vec.Vec(Str)),
+}
+
+// ----- Speed -----
+
+// The cycles that `language` needed for a program; 0 when it was not measured.
+fn press.cycles(ref app: json.Value, ref language: Str) -> f64 {
+  match json.member(
+    f64, app, Str.clone(language), fn(ref x: json.Value) => json.num(x, "cycles", 0.0)
+  ) {
+    some(x) => x,
+    none => 0.0,
+  }
+}
+
+// Adds `name: language / base` in three decimals.
+proc press.put_ratio(
+  out: json.Value, ref app: json.Value, ref name: Str, ref language: Str, ref base: Str
+) -> json.Value {
+  let mine = press.cycles(app, language);
+  let c = press.cycles(app, base);
+  if 0.0 <. mine && 0.0 <. c {
+    json.put_num(out, Str.clone(name), f64.round(mine /. c *. 1000.0) /. 1000.0)
+  } else {
+    out
+  }
+}
+
+// What a run is about: the names in the file and those in the answer. Vow and two others are compared with `base`.
+type press.Run : Own {
+  run(
+    name: Str, file: Str, base: Str, vow: Str, one: Str, one_in_file: Str, two: Str,
+    two_in_file: Str
+  ),
+} derive (free)
+
+// The programs of a run, each with its numbers.
+proc press.ratios(ref v: json.Value, ref r: press.Run) -> json.Value {
+  match v {
+    object(names, values) => loop (
+      out: json.Value = json.object(), i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)
+    ) -> json.Value {
+      if i < vec.len(Str, names) && i < vec.len(json.Value, values) {
+        let o = press.put_ratio(json.object(), vec.at(json.Value, values, i), "vow", r.vow, r.base);
+        let o = press.put_ratio(o, vec.at(json.Value, values, i), r.one, r.one_in_file, r.base);
+        let o = press.put_ratio(o, vec.at(json.Value, values, i), r.two, r.two_in_file, r.base);
+        continue(json.put(out, Str.clone(vec.at(Str, names, i)), o), i + 1)
+      } else {
+        break(out)
+      }
+    },
+    _ => json.object(),
+  }
+}
+
+// The same from the whole file, which has them under `results`.
+proc press.results(ref v: json.Value, ref r: press.Run) -> json.Value {
+  match v {
+    object(names, values) => {
+      let at = json.find_from(names, "results", vec.len(Str, names));
+      if 0 <= at && at < vec.len(json.Value, values) {
+        press.ratios(vec.at(json.Value, values, at), r)
+      } else {
+        json.object()
+      }
+    },
+    _ => json.object(),
+  }
+}
+
+fn press.is_empty(ref v: json.Value) -> Bool {
+  match v {
+    object(names, values) => vec.len(Str, names) == 0,
+    _ => true,
+  }
+}
+
+// The run `r` as a member of `out`.
+proc press.add_run(x: press.Json, r: press.Run) -> press.Json {
+  let json(out, wrong) = x;
+  let json(v, wrong) = press.read_json(r.file, wrong);
+  let run = press.results(v, r);
+  json.free(v);
+  let wrong = if press.is_empty(run) {
+    vec.push(Str, wrong, Str.concat(Str.clone(r.file), ": there are no results"))
+  } else {
+    wrong
+  };
+  let out = json.put(out, Str.clone(r.name), run);
+  press.Run.free(r);
+  press.Json.json(out, wrong)
+}
+
+// Cycles relative to plain C, for the chart of the start page.
+proc press.speed(wrong: vec.Vec(Str)) -> press.Made {
+  let x = press.Json.json(json.object(), wrong);
+  let x = press.add_run(
+    x,
+    press.Run.run(
+      "x86", "bench/results/vectors.json", "c-O3", "vow", "rust", "rust", "tuned", "c-tuned"
+    ),
+  );
+  // The run on ARM64 has only Vow and C.
+  let x = press.add_run(
+    x,
+    press.Run.run(
+      "arm", "bench/results/arm64.json", "c-O3", "vow", "rust", "rust", "tuned", "c-tuned"
+    ),
+  );
+  let x = press.add_run(
+    x,
+    press.Run.run(
+      "wasm", "bench/results/wasm.json", "c-wasm", "vow-wasm", "js", "node", "tuned", "c-tuned-wasm"
+    ),
+  );
+  let json(out, wrong) = x;
+  press.Made.made(json.to_str(out), wrong)
+}
+
+// ----- Mistakes -----
+
+// Whether the member `name` of `v` is the text `is`.
+proc press.says(ref v: json.Value, ref name: Str, ref is: Str) -> Bool {
+  let s = json.str(v, Str.clone(name), "");
+  let r = Str.eq(s, is);
+  Str.drop(s);
+  r
+}
+
+// The programs that make a mistake in each language, and what came of it: the member `cells` of a mistake.
+proc press.cells(ref cases: json.Value, ref mistake: Str) -> json.Value {
+  match cases {
+    list(cases) => loop (
+      out: json.Value = json.object(), i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)
+    ) -> json.Value {
+      if i < vec.len(json.Value, cases) {
+        if press.says(vec.at(json.Value, cases, i), "mistake", mistake)
+          && press.says(vec.at(json.Value, cases, i), "kind", "table") {
+          let file = json.str(vec.at(json.Value, cases, i), "file", "");
+          let at = Str.concat("bench/safety/", file);
+          // What cannot be written has no file.
+          let source = match fs.read(at) {
+            ok(s) => s,
+            error(_) => "",
+          };
+          Str.drop(at);
+          let cell = json.put_str(
+            json.object(), "outcome", json.str(vec.at(json.Value, cases, i), "outcome", "")
+          );
+          let cell = json.put_str(
+            cell, "evidence", json.str(vec.at(json.Value, cases, i), "evidence", "")
+          );
+          let cell = json.put_str(json.put_str(cell, "file", file), "source", source);
+          continue(
+            json.put(out, json.str(vec.at(json.Value, cases, i), "language", ""), cell), i + 1
+          )
+        } else {
+          continue(out, i + 1)
+        }
+      } else {
+        break(out)
+      }
+    },
+    _ => json.object(),
+  }
+}
+
+proc press.mistakes_of(ref all: json.Value, ref cases: json.Value) -> json.Value {
+  match all {
+    object(ids, all) => loop (
+      out: vec.Vec(json.Value) = vec.new(json.Value), i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)
+    ) -> json.Value {
+      if i < vec.len(Str, ids) && i < vec.len(json.Value, all) {
+        let o = json.put_str(json.object(), "id", Str.clone(vec.at(Str, ids, i)));
+        let o = json.put_str(o, "title", json.str(vec.at(json.Value, all, i), "title", ""));
+        let o = json.put(o, "cells", press.cells(cases, vec.at(Str, ids, i)));
+        continue(vec.push(json.Value, out, o), i + 1)
+      } else {
+        break(json.Value.list(out))
+      }
+    },
+    _ => json.array(),
+  }
+}
+
+proc press.table(ref v: json.Value) -> json.Value {
+  match v {
+    object(names, values) => {
+      let all = json.find_from(names, "mistakes", vec.len(Str, names));
+      let cases = json.find_from(names, "cases", vec.len(Str, names));
+      if 0 <= all && all < vec.len(json.Value, values) && 0 <= cases && cases
+        < vec.len(json.Value, values) {
+        press.mistakes_of(vec.at(json.Value, values, all), vec.at(json.Value, values, cases))
+      } else {
+        json.array()
+      }
+    },
+    _ => json.array(),
+  }
+}
+
+// One entry for each mistake of bench/safety, for the table of the start page.
+proc press.mistakes(wrong: vec.Vec(Str)) -> press.Made {
+  let json(v, wrong) = press.read_json("bench/safety/results.json", wrong);
+  let out = press.table(v);
+  json.free(v);
+  press.Made.made(json.to_str(out), wrong)
+}
+
+// ----- Programs to start from in the playground -----
+
+proc press.examples(ref all: vec.Vec(press.Example), wrong: vec.Vec(Str)) -> press.Made {
+  let x = loop (
+    x: press.Items = press.Items.items(vec.new(json.Value), wrong), i: i64 = 0,
+    ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> press.Items {
+    if i < vec.len(press.Example, all) {
+      let items(out, wrong) = x;
+      match fs.read(vec.at(press.Example, all, i).file) {
+        ok(s) => {
+          let o = json.put_str(
+            json.object(), "name", Str.clone(vec.at(press.Example, all, i).name)
+          );
+          continue(
+            press.Items.items(vec.push(json.Value, out, json.put_str(o, "text", s)), wrong), i + 1
+          )
+        },
+        error(code) => {
+          let why = Str.concat(Str.clone(vec.at(press.Example, all, i).file), ": ");
+          continue(
+            press.Items.items(out, vec.push(Str, wrong, press.join(why, io.message(code)))), i + 1
+          )
+        },
+      }
+    } else {
+      break(x)
+    }
+  };
+  let items(out, wrong) = x;
+  press.Made.made(json.to_str(json.Value.list(out)), wrong)
+}

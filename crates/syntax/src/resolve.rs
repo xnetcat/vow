@@ -14,6 +14,7 @@ use crate::implied;
 use crate::lexer;
 use crate::notes::Noted;
 use crate::parser::{self, Header, HeaderKind, Item};
+use crate::services;
 use crate::habits::instead_of_name;
 use crate::similar::similar;
 use crate::{Derived, Globals, Lookup, Vis};
@@ -31,7 +32,7 @@ fn name(s: &str) -> Name {
 
 /// The core binder name of a local: hoisting temporaries are `%tN` in the surface tree, so
 /// that no user name can refer to them, and `tN` in core terms. The binder `%x%N` of a
-/// pattern is `x`.
+/// pattern or of a service is `x`.
 fn binder_name(s: &str) -> Name {
     let s = s.strip_prefix('%').unwrap_or(s);
     name(s.split('%').next().unwrap_or(s))
@@ -56,7 +57,7 @@ fn count(n: usize) -> u32 {
 
 fn global(n: &str, span: Span) -> TermRef {
     Rc::new(Term::Global {
-        name: name(n),
+        name: name(n.strip_prefix("%.").unwrap_or(n)),
         span,
     })
 }
@@ -136,6 +137,7 @@ pub(crate) fn resolve_items(
             Item::Group(mut members, span) => {
                 let before = diags.len();
                 let own = implied::complete(&mut members.iter_mut().collect::<Vec<_>>(), globals, vis, &later, notes.at(src), diags);
+                with_services(globals, &mut members, src, vis, &later, diags);
                 let mut r = Resolver { globals, vis, allow_builtin, locals: Vec::new(), aliases: Vec::new(), loops: Vec::new(), size: false, later: &later, diags };
                 // Every member is declared before the first body is read. A signature that
                 // mentions one is refused by the kernel, which checks them with none declared.
@@ -149,6 +151,24 @@ pub(crate) fn resolve_items(
                     globals.insert_implied(n, i);
                 }
             }
+            Item::Decl(mut d) if matches!(*d, ast::Decl::Service { .. }) => {
+                let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), diags);
+                for (n, i) in own {
+                    globals.insert_implied(n, i);
+                }
+                let ast::Decl::Service { name, params, ops, span } = *d else { continue };
+                let before = diags.len();
+                let (service, decls) = services::declare(&name, &params, &ops, span, globals, vis, diags);
+                for d in decls {
+                    // Each would report the same names.
+                    if diags.len() == before {
+                        let items = vec![Item::Decl(Box::new(d))];
+                        out.extend(resolve_items(globals, items, file, &mut Noted::default(), &mut Vec::new(), diags));
+                    }
+                }
+                let service = service.checked(diags.len() == before);
+                globals.services.entry(name.name).or_insert(Rc::new(service));
+            }
             Item::Decl(mut d) => {
                 let before = diags.len();
                 let ty = derive::type_info(&d).map(|(n, i)| (n.to_string(), i));
@@ -157,6 +177,7 @@ pub(crate) fn resolve_items(
                     ast::Decl::Data { derives, .. } if !derives.is_empty() => Some((d.clone(), derives.clone())),
                     _ => None,
                 };
+                with_services(globals, std::slice::from_mut(&mut *d), src, vis, &later, diags);
                 let mut r = Resolver {
                     globals,
                     vis,
@@ -209,6 +230,20 @@ pub(crate) fn resolve_items(
     out
 }
 
+/// Makes parameters of the services in `decls`, which are one declaration or a group, and
+/// remembers what each needs.
+fn with_services(globals: &mut Globals, decls: &mut [ast::Decl], src: &str, vis: Vis, later: &HashMap<String, bool>, diags: &mut Vec<Diag>) {
+    let own: Vec<_> = decls.iter().filter_map(|d| services::needs_of(d, src)).collect();
+    let env = services::Env { globals, vis, own: &own, later: &|n| later.contains_key(n) };
+    let uses: Vec<_> = decls.iter_mut().map(|d| services::expand(d, &env, diags)).collect();
+    let names = decls.iter().map(|d| declared_by(d).pop());
+    let uses: HashMap<_, _> = names.zip(uses).filter_map(|(n, u)| Some((n?, u))).collect();
+    for (name, needs) in own {
+        let needs = needs.using(uses.get(&name).cloned().unwrap_or_default());
+        globals.needs.entry(name).or_insert(needs);
+    }
+}
+
 /// The names that `item` declares, of its constructors too.
 fn declared(item: &Item) -> Vec<String> {
     let (name, ctors): (&str, Vec<&str>) = match item {
@@ -235,6 +270,9 @@ fn is_proc(item: &Item) -> bool {
 fn declared_by(d: &ast::Decl) -> Vec<String> {
     match d {
         ast::Decl::Data { name, ctors, .. } => with_ctors(&name.name, ctors.iter().map(|c| c.name.name.as_str()).collect()),
+        ast::Decl::Service { name, ops, .. } => {
+            with_ctors(&name.name, ops.iter().filter(|o| o.real.is_some()).map(|o| o.name.name.as_str()).collect())
+        }
         ast::Decl::Fn { name, .. }
         | ast::Decl::Extern { name, .. }
         | ast::Decl::TypeConst { name, .. }
@@ -290,6 +328,10 @@ fn register_header(globals: &mut Globals, h: Header, file: u32) {
         HeaderKind::Axiom => globals.insert(h.name, GlobalKind::Const, file),
         HeaderKind::TypeConst { params } => {
             globals.insert(h.name, GlobalKind::TypeConst { params }, file)
+        }
+        HeaderKind::Service => {
+            globals.services.insert(h.name.clone(), Rc::new(services::Service::failed()));
+            globals.insert(h.name, GlobalKind::Proc { params: 0 }, file)
         }
     }
 }
@@ -425,7 +467,7 @@ impl<'a> Resolver<'a> {
 
     /// The function `d`, for which [`Resolver::declare_function`] returned `ok`.
     fn function(&mut self, d: ast::Decl, ok: bool) -> Option<FnDecl> {
-        let ast::Decl::Fn { kind, name: id, params, ret, decreases, body, export, span } = d else { return None };
+        let ast::Decl::Fn { kind, name: id, params, ret, decreases, body, export, needs: _, span } = d else { return None };
         let env = hoist::Env {
             globals: self.globals,
             vis: self.vis,
@@ -585,6 +627,8 @@ impl<'a> Resolver<'a> {
                     span,
                 }))
             }
+            // `resolve_items` has replaced it.
+            ast::Decl::Service { .. } => None,
             ast::Decl::Fn { .. } => {
                 let ok = self.declare_function(&d);
                 self.function(d, ok).map(Decl::Fn)
@@ -717,7 +761,7 @@ impl<'a> Resolver<'a> {
                 self.locals.push(p.name.name.clone());
                 Param {
                     mult: p.mult,
-                    name: name(&p.name.name),
+                    name: binder_name(&p.name.name),
                     ty,
                     span: p.span,
                 }
@@ -743,12 +787,12 @@ impl<'a> Resolver<'a> {
         if path == "_" {
             return Head::Underscore;
         }
-        if !path.contains('.') {
+        if !path.contains('.') || path.starts_with('%') {
             if let Some(i) = self.lookup(path) {
                 return Head::Local(i);
             }
         }
-        match path {
+        match path.strip_prefix("%.").unwrap_or(path) {
             SPECIAL_EQ => return Head::Special(SPECIAL_EQ, 3),
             SPECIAL_REFL => return Head::Special(SPECIAL_REFL, 2),
             SPECIAL_EQ_ELIM => return Head::Special(SPECIAL_EQ_ELIM, 6),
@@ -1031,7 +1075,9 @@ impl<'a> Resolver<'a> {
                 span,
             }),
             ExprKind::Bool(b) => boolean(*b, span),
-            ExprKind::Hole => hole(span),
+            // `services` has replaced it.
+            // The last two are gone here, but for errors.
+            ExprKind::Hole | ExprKind::Provide(_) | ExprKind::Try { .. } => hole(span),
             ExprKind::Str(bytes) => Rc::new(Term::Str {
                 bytes: bytes.clone(),
                 span,
@@ -1187,7 +1233,7 @@ impl<'a> Resolver<'a> {
                 self.locals.pop();
                 Rc::new(Term::Pi {
                     mult: m,
-                    name: name(n),
+                    name: binder_name(n),
                     dom,
                     cod,
                     span,
@@ -1215,7 +1261,7 @@ impl<'a> Resolver<'a> {
                     };
                     body = Rc::new(Term::Lam {
                         mult: p.mult,
-                        name: name(&p.name.name),
+                        name: binder_name(&p.name.name),
                         dom,
                         body,
                         span: s,

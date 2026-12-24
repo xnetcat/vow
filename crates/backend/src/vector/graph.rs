@@ -887,34 +887,35 @@ impl Reader<'_> {
     /// `n` as a reduction of parameter `k`.
     fn reduction(&mut self, k: u32, n: N) -> Option<Reduce> {
         let depends = self.depends(|p| p == k);
-        // A sum that is cut to 32 or fewer bits, signed or unsigned, in every turn.
-        let mut wrap = None;
-        let mut n = n;
-        match self.get(n) {
-            Node::Bin(BinOp::ShrS, a, s) => {
-                if let (Node::Bin(BinOp::Shl, x, t), Node::Inv(Op::I(bits @ (32 | 48 | 56)))) = (self.get(a), self.get(s)) {
-                    if s == t {
-                        (n, wrap) = (x, Some(Wrap { bits: 64 - bits as u8, signed: true }));
-                    }
+        // A sum that is cut to 32 or fewer bits, signed or unsigned, in every turn. What is cut may
+        // also be a choice between sums. If it is no sum, then the mask is a part like others:
+        // `x & 255` may be an `and` of the variable itself.
+        let cut = match self.get(n) {
+            Node::Bin(BinOp::ShrS, a, s) => match (self.get(a), self.get(s)) {
+                (Node::Bin(BinOp::Shl, x, t), Node::Inv(Op::I(bits @ (32 | 48 | 56)))) if s == t => {
+                    Some((x, Wrap { bits: 64 - bits as u8, signed: true }))
                 }
+                _ => None,
+            },
+            Node::Bin(BinOp::And, x, m) => match self.get(m) {
+                Node::Inv(Op::I(m @ (0xFF | 0xFFFF | 0xFFFF_FFFF))) => Some((x, Wrap { bits: m.count_ones() as u8, signed: false })),
+                _ => None,
+            },
+            _ => None,
+        };
+        let sum = cut.and_then(|(x, wrap)| {
+            let (mut op, mut parts) = (None, Vec::new());
+            self.reduce(k, x, TRUE, &depends, &mut op, &mut parts, 24)?;
+            (op == Some(ReduceOp::Add)).then_some((ReduceOp::Add, parts, Some(wrap)))
+        });
+        let (op, parts, wrap) = match sum {
+            Some(sum) => sum,
+            None => {
+                let (mut op, mut parts) = (None, Vec::new());
+                self.reduce(k, n, TRUE, &depends, &mut op, &mut parts, 24)?;
+                (op?, parts, None)
             }
-            Node::Bin(BinOp::And, x, m) => {
-                if let Node::Inv(Op::I(m @ (0xFF | 0xFFFF | 0xFFFF_FFFF))) = self.get(m) {
-                    // `x & 255` may also be an `and` of the variable itself.
-                    if matches!(self.get(x), Node::Bin(BinOp::Add | BinOp::Sub, ..)) {
-                        (n, wrap) = (x, Some(Wrap { bits: m.count_ones() as u8, signed: false }));
-                    }
-                }
-            }
-            _ => {}
-        }
-        let mut op = None;
-        let mut parts = Vec::new();
-        self.reduce(k, n, TRUE, &depends, &mut op, &mut parts, 24)?;
-        let op = op?;
-        if wrap.is_some() && op != ReduceOp::Add {
-            return None;
-        }
+        };
         let (first, rest) = parts.split_first()?;
         let mut of = *first;
         for p in rest {

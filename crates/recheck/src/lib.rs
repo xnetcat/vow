@@ -358,6 +358,7 @@ impl Core {
             (I64_EQ, Prim::Eq, bin(BOOL)),
             (I64_LT, Prim::Lt, bin(BOOL)),
             (I64_LE, Prim::Le, bin(BOOL)),
+            (I64_CTZ, Prim::TrailingZeros, pi(Mult::Many, i64t(), i64t())),
         ];
         for (name, op, ty) in prims {
             rc.globals.insert(name.into(), Global { ty, kind: Kind::Prim(op) });

@@ -49,6 +49,7 @@ mod chan;
 mod funcs;
 mod holes;
 mod host;
+mod kept;
 mod narrow;
 mod par;
 mod rt;
@@ -109,6 +110,8 @@ pub mod codes {
     pub const E_EXPORT_OPEN_TYPE: &str = "E3055";
     pub const E_EXPORT_HANDLES: &str = "E3056";
     pub const E_EXPORT_NAME: &str = "E3057";
+    /// Of the ownership rules: only lowering sees every function that is kept.
+    pub use vow_linear::codes::E_HOLDER_KEPT;
     pub const E_INTERNAL: &str = "E3999";
     pub const E_PAGE_WAITS: &str = "E3060";
 
@@ -312,17 +315,27 @@ fn lower_with(env: &Env, view: View, start: Start, built: &Rc<Built>, threaded: 
     if !l.diags.is_empty() {
         return Err(l.diags);
     }
-    if view.holes {
-        holes::fill(&mut l.fns, &l.types, &l.imports);
-    }
+    let mut filled = if view.holes { holes::fill(&mut l.fns, &l.types, &l.imports) } else { Vec::new() };
     let data = l.fns.data();
     let funcs: Vec<Func> = l.fns.funcs.into_iter().map(|f| f.unwrap_or_else(placeholder)).collect();
-    let program = Program { types: l.types.into_defs(), funcs, main, imports: l.imports, exports: l.exports, data };
+    let mut program = Program { types: l.types.into_defs(), funcs, main, imports: l.imports, exports: l.exports, data };
     let (main_span, has) = (l.main_span, l.concurrency);
     if let (Start::Page, Some(d)) = (start, par::page_waits(&program, &l.waits)) {
         return Err(vec![d]);
     }
-    match vow_backend::validate(&program) {
+    let mut checked = vow_backend::validate(&program);
+    let over = |r: &Result<(), vow_backend::BackendError>| matches!(r, Err(e) if e.kind == vow_backend::ErrorKind::Limit);
+    if over(&checked) && !filled.is_empty() {
+        // A program must not stop compiling for a second version of a function.
+        let too_large = vow_backend::over_limit(&program);
+        holes::undo(&mut program, &mut filled, Some(&too_large));
+        checked = vow_backend::validate(&program);
+        if over(&checked) {
+            holes::undo(&mut program, &mut filled, None);
+            checked = vow_backend::validate(&program);
+        }
+    }
+    match checked {
         Ok(()) => Ok((program, has)),
         Err(e) if e.kind == vow_backend::ErrorKind::Limit => Err(vec![Diag::new(
             E_LIMIT,
@@ -396,11 +409,18 @@ struct Entry {
     slot: Slot,
     /// A linear binder (`Mult::Linear`): an owned value that the program consumes.
     lin: bool,
+    /// A borrowed variable (`Mult::Ref`).
+    lent: bool,
 }
 
 impl Entry {
+    /// With the multiplicity of its binder.
+    fn bound(self, mult: Mult) -> Entry {
+        Entry { lin: mult == Mult::Linear, lent: mult == Mult::Ref, ..self }
+    }
+
     fn new(name: &Name, ty: &TermRef, def: Def, slot: Slot) -> Entry {
-        Entry { name: name.clone(), ty: ty.clone(), def, slot, lin: false }
+        Entry { name: name.clone(), ty: ty.clone(), def, slot, lin: false, lent: false }
     }
 }
 
@@ -659,6 +679,7 @@ fn prim(name: &str) -> Option<(PrimOp, usize)> {
         F64_TO_BITS => (PrimOp::FToBits, 1),
         F32S_ROUND => (PrimOp::FRound32, 1),
         I64_MUL_HIGH => (PrimOp::MulHigh, 2),
+        I64_CTZ => (PrimOp::Ctz, 1),
         _ => return None,
     })
 }
@@ -1505,7 +1526,7 @@ impl<'e> Lowerer<'e> {
         for (i, p) in f.params.iter().enumerate() {
             let nf = self.normalize_in(&entries, &p.ty, param_span(f, p))?;
             let layout = LayoutParam::of(&nf.term);
-            let mut entry = Entry { lin: p.mult == Mult::Linear, ..Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased) };
+            let mut entry = Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased).bound(p.mult);
             let mut func = None;
             let arg = || args.get(i).copied().ok_or_else(|| internal(span, "missing argument"));
             if p.mult == Mult::Ghost && layout != LayoutParam::Value {
@@ -2091,7 +2112,7 @@ impl<'e> Lowerer<'e> {
             } else {
                 Slot::Erased
             };
-            inner_entries.push(Entry { lin: v.mult == Mult::Linear, ..Entry::new(&v.name, &v.ty, Def::Abstract, slot) });
+            inner_entries.push(Entry::new(&v.name, &v.ty, Def::Abstract, slot).bound(v.mult));
         }
         let nparams = u32::try_from(locals.len()).unwrap_or(u32::MAX);
         let mut inner = Cx::new(inner_entries, locals, span, name.clone());
@@ -2179,7 +2200,7 @@ impl<'e> Lowerer<'e> {
                             }
                             None => Slot::Erased,
                         };
-                        cx.entries.push(Entry { lin: mult == Mult::Linear, ..Entry::new(x, &fty, Def::Abstract, slot) });
+                        cx.entries.push(Entry::new(x, &fty, Def::Abstract, slot).bound(mult));
                     }
                     let nf = c.fields.len() as u32;
                     let shifted: Vec<TermRef> = st_args.iter().map(|a| shift(a, nf)).collect();

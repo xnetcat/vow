@@ -46,6 +46,9 @@ const LAWS: [&str; 4] = ["nonneg", "lo", "hi", "is"];
 const MAX_LAWS: usize = 16;
 /// Uses of equations for one goal.
 const MAX_REWRITES: usize = 16;
+/// The most nodes of a term that the use of an equation makes: chains such as `x = c(y, y)`,
+/// `y = c(z, z)`, .. double it with each.
+const MAX_REWRITTEN: usize = 4096;
 /// Unknowns shown in a counterexample.
 const MAX_SHOWN: usize = 8;
 
@@ -54,6 +57,16 @@ pub(crate) const GOAL_FALSE: &str = "the goal is false";
 /// Where a fact comes from that nothing in scope implies.
 const HOW_TO_KNOW: &str =
     "hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing";
+
+/// The nodes of `t`, and how often the variable `x` stands in it.
+fn size(t: &Term, x: u32) -> (usize, usize) {
+    let mut n = (0, 0);
+    walk(t, 0, &mut |c, under| {
+        n.0 += 1;
+        n.1 += usize::from(matches!(c, Term::Var { idx, .. } if u64::from(*idx) == u64::from(x) + u64::from(under)));
+    });
+    n
+}
 
 /// A proof that `auto` found by its name, in scope of the context of the goal.
 #[derive(Clone)]
@@ -87,6 +100,8 @@ pub(crate) struct Param {
     pub name: Name,
     /// Counted from 1.
     pub position: usize,
+    /// The call, the loop or the `continue`.
+    pub whole: Span,
 }
 
 /// `{ ghost let _ = law1; ghost let _ = law2; body }`.
@@ -306,6 +321,10 @@ impl Checker<'_> {
             for (of, t) in atoms.typed_terms().filter(|(_, t)| has_var(t, x)) {
                 let sides = sides.get_or_insert_with(|| Some((self.ev.quote(d, a)?, self.ev.quote(d, b)?)));
                 let Some((a, b)) = sides else { break };
+                let ((own, uses), (new, _)) = (size(t, x), size(b, x));
+                if uses.saturating_mul(new).saturating_add(own) > MAX_REWRITTEN {
+                    continue;
+                }
                 let eq = |ty: TermRef, lhs: TermRef, rhs: TermRef| mk(Term::Eq { ty, lhs, rhs, span });
                 let lam = |name: &str, ty: TermRef, body: TermRef| {
                     mk(Term::Lam { mult: Mult::Ghost, name: name.into(), dom: ty, body, span })
@@ -393,10 +412,12 @@ impl Checker<'_> {
             let mut shown = Vec::new();
             for (u, x) in values.iter().take(MAX_SHOWN) {
                 let Some(t) = show(*u) else { continue };
-                shown.push(match u {
-                    Unknown::Atom(_) => format!("{t} = {x}"),
-                    Unknown::Flag(_) => format!("{t} = {}", *x == 1),
-                });
+                let value = match u {
+                    Unknown::Atom(_) => x.to_string(),
+                    Unknown::Flag(_) => (*x == 1).to_string(),
+                };
+                shown.push(format!("{t} = {value}"));
+                d.values.push((t, value));
             }
             let more = if hidden > 0 { format!(", and {hidden} more values") } else { String::new() };
             let holding = if facts.is_empty() { "" } else { ", and the facts hold," };

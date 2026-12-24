@@ -37,11 +37,14 @@ pub struct Diag {
     pub span: Span,
     /// Extra lines such as `expected: ...`, `actual: ...`, or a hole's goal and context.
     pub notes: Vec<String>,
+    /// Values for which a goal is false, each a term and its value, as a note says it: for programs that
+    /// show diagnostics in a way of their own.
+    pub values: Vec<(String, String)>,
 }
 
 impl Diag {
     pub fn new(code: &'static str, span: Span, message: impl Into<String>) -> Diag {
-        Diag { code, message: message.into(), span, notes: Vec::new() }
+        Diag { code, message: message.into(), span, notes: Vec::new(), values: Vec::new() }
     }
 
     pub fn note(mut self, note: impl Into<String>) -> Diag {

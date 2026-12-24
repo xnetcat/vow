@@ -219,11 +219,13 @@ pub(super) fn push(fb: &mut Fb, spill: FuncId, p: Expr, size: Expr) -> Expr {
 }
 
 /// After an allocation: from which address on the new block `p` is untouched. A small block
-/// is taken to have been used.
+/// is taken to have been used. Of the largest small size it may have been given a rest of 16 bytes
+/// too, and then its header has [`SMALL_LIMIT`]: no `rt.large` was there to say what is untouched.
 pub(super) fn untouched_after(fb: &mut Fb, p: Expr) -> Expr {
+    const { assert!(MIN_BLOCK == 32, "a rest has 16 bytes at most") };
     let header = prim(PrimOp::LoadWord, vec![sub(p, int(8))]);
     fb.let_(Ty::I64, size_of(header), |_, size| {
-        if_(lt(size, int(SMALL_LIMIT)), int(i64::MAX), load(add(own(), int(NOWHERE + UNTOUCHED))), Ty::I64)
+        if_(le(size, int(SMALL_LIMIT)), int(i64::MAX), load(add(own(), int(NOWHERE + UNTOUCHED))), Ty::I64)
     })
 }
 

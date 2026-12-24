@@ -9,23 +9,33 @@
 mod common;
 use common::*;
 
-/// `(info string, body, line)` of every fenced code block.
+/// `(info string, body, line)` of every fenced code block, those in lists without their indentation.
 fn blocks(text: &str) -> Vec<(String, String, usize)> {
     let mut out = Vec::new();
     let mut cur: Option<(String, String, usize)> = None;
+    let mut deep = 0;
     for (i, line) in text.lines().enumerate() {
-        if let Some(rest) = line.strip_prefix("```") {
+        if let Some(rest) = line.trim_start().strip_prefix("```") {
             match cur.take() {
                 Some(b) => out.push(b),
-                None => cur = Some((rest.trim().to_string(), String::new(), i + 1)),
+                None => {
+                    deep = line.len() - line.trim_start().len();
+                    cur = Some((rest.trim().to_string(), String::new(), i + 1));
+                }
             }
         } else if let Some((_, body, _)) = cur.as_mut() {
-            body.push_str(line);
+            body.push_str(line.get(deep..).unwrap_or(""));
             body.push('\n');
         }
     }
     assert!(cur.is_none(), "unterminated code block");
     out
+}
+
+#[test]
+fn a_block_in_a_list_is_a_block() {
+    let found = blocks("- One:\n\n  ```vow\n  fn a() -> i64 {\n\n    1\n  }\n  ```\n\n```sh\nls\n```\n");
+    assert_eq!(found, [("vow".into(), "fn a() -> i64 {\n\n  1\n}\n".into(), 3), ("sh".into(), "ls\n".into(), 10)]);
 }
 
 /// Checks every sample of `text`: how many are programs, and how many are rejected ones.
@@ -96,11 +106,61 @@ fn doc(name: &str) -> String {
 }
 
 #[test]
-fn every_sample_in_the_reference_and_the_library_text_checks() {
+fn every_sample_in_the_reference_checks() {
     let (good, bad) = check_samples("reference-doc", &doc("LANGUAGE.md"));
     assert!(good >= 6 && bad >= 1, "{good} samples, {bad} failing samples");
+}
+
+#[test]
+fn every_sample_in_the_library_text_checks() {
     let (good, bad) = check_samples("library-doc", &doc("LIBRARY.md"));
     assert!(good >= 3 && bad == 0, "{good} samples, {bad} failing samples");
+}
+
+/// Each of the codes that docs/ERRORS.md treats has a program with exactly this error, and one without.
+#[test]
+fn every_error_that_is_explained_is_shown_and_repaired() {
+    let text = doc("ERRORS.md");
+    let (good, bad) = check_samples("errors-doc", &text);
+    assert!(good >= 20 && bad == 20, "{good} samples, {bad} failing samples");
+    for part in text.split("\n## ").skip(1) {
+        let code = part.split(':').next().unwrap();
+        let of = |tag: &str| blocks(part).into_iter().filter(|(info, _, _)| info == tag).map(|(_, body, _)| body).collect::<Vec<_>>();
+        let wrong = of("vow-error");
+        assert!(wrong.len() == 1 && wrong[0].starts_with(&format!("// expect: {code}\n")), "the part on {code}");
+        assert!(!of("vow").is_empty(), "the part on {code} has no repair");
+    }
+}
+
+#[test]
+fn the_program_in_the_skill_checks() {
+    let skill = std::fs::read_to_string(root().join("skills/vow/SKILL.md")).expect("the skill");
+    assert!(skill.starts_with("---\nname: vow\ndescription: ") && skill.lines().count() < 150);
+    let (good, bad) = check_samples("skill", &skill);
+    assert!(good >= 1 && bad == 0, "{good} samples, {bad} failing samples");
+}
+
+/// The pages that are being written have their programs in files (`site/programs/README.md`).
+#[test]
+fn the_programs_of_the_new_pages_check() {
+    let (mut text, mut wrong) = (String::new(), 0);
+    for part in ["first", "tour", "proofs"] {
+        let dir = root().join("site/programs").join(part);
+        let page = std::fs::read_to_string(dir.with_extension("md")).expect("the draft");
+        let names = std::fs::read_dir(&dir).expect("programs").map(|e| e.expect("entry").file_name().into_string().expect("a name"));
+        let mut names: Vec<_> = names.filter(|n| n.ends_with(".vow")).collect();
+        names.sort();
+        for name in &names {
+            assert!(page.contains(&format!("\n\n[{name}]({part}/{name})\n")), "{part}.md does not show {name}");
+            let program = std::fs::read_to_string(dir.join(name)).expect("program");
+            let lines = program.lines().filter(|l| !l.starts_with("// prints: ") && !l.starts_with("// expect: ")).count();
+            assert!(lines <= 25, "{part}/{name} has {lines} lines");
+            wrong += name.ends_with("-wrong.vow") as usize;
+            text += &format!("```{}\n{program}```\n", if name.ends_with("-wrong.vow") { "vow-error" } else { "vow" });
+        }
+    }
+    let (good, bad) = check_samples("new-pages", &text);
+    assert!(good >= 18 && bad == wrong, "{good} samples, {bad} failing samples");
 }
 
 #[test]
@@ -452,4 +512,79 @@ fn the_example_of_the_readme_is_what_it_says() {
     std::fs::write(&file, wrong.replace("from + len <= n", "len <= n - from")).expect("write");
     let out = vow(&["run", s(&file)]);
     assert_eq!((out.status, out.stdout.as_str()), (Some(0), "30\n-1\n"), "{}", out.stderr);
+}
+
+/// `vow guide` prints the guide of this version, whole or in parts.
+#[test]
+fn the_guide_is_in_the_binary() {
+    use vow_cli::commands::guide::{explained, TOPICS};
+    let out = |args: &[&str]| {
+        let out = vow(&[&["guide"], args].concat());
+        assert_eq!(out.status, Some(0), "{args:?}: {}", out.stderr);
+        out.stdout
+    };
+    let guide = doc("AGENT_GUIDE.md");
+    assert_eq!(out(&[]).trim_end(), guide.trim_end());
+    let list = out(&["--list"]);
+    let mut all = String::new();
+    for (name, heading, when) in TOPICS {
+        let part = out(&[name]);
+        assert!(part.starts_with("## ") && part.lines().next().unwrap()[3..].replace('`', "") == *heading, "{name}: {part}");
+        assert!(list.contains(&format!("vow guide {name} ")) && list.contains(when), "{list}");
+        all += &part;
+        all.push('\n');
+    }
+    // Together the parts are the guide without its first lines, so nothing is left out and nothing is there twice.
+    let start = guide.find("\n## ").expect("a heading") + 1;
+    assert_eq!(all.trim_end(), guide[start..].trim_end());
+    let codes = explained();
+    assert_eq!(codes.len(), 20);
+    for (code, part) in codes {
+        assert_eq!(out(&[&code.to_lowercase()]).trim_end(), part);
+        assert!(list.contains(code), "{list}");
+    }
+    assert_eq!(out(&["proofs", "E2503"]), format!("{}\n{}", out(&["proofs"]), out(&["E2503"])));
+    // A code without a part of its own has its meaning.
+    assert!(out(&["E1002"]).contains("`_` referenced"));
+    for wrong in ["nope", "E9999", ""] {
+        assert_eq!(vow(&["guide", wrong]).status, Some(2), "{wrong}");
+    }
+}
+
+/// The skill and the site have the parts of the guide under the same names.
+#[test]
+fn the_parts_of_the_guide_are_those_of_the_site() {
+    let pages = std::fs::read_to_string(root().join("site/pages.toml")).expect("the pages");
+    let listed: Vec<String> = pages.split("[[topic]]\n").skip(1).map(|t| t.lines().take(3).map(|l| format!("{l}\n")).collect()).collect();
+    let here: Vec<String> = vow_cli::commands::guide::TOPICS
+        .iter()
+        .map(|(name, heading, when)| format!("name = \"{name}\"\nheading = \"{heading}\"\nwhen = \"{when}\"\n"))
+        .collect();
+    assert_eq!(listed, here);
+}
+
+/// Diagnostics end with the command that explains them, if there is one.
+#[test]
+fn diagnostics_name_the_part_of_the_guide() {
+    let dir = TempDir::new("more");
+    let file = dir.path("prog.vow");
+    let last = |src: &str, args: &[&str]| {
+        std::fs::write(&file, src).expect("write");
+        let out = vow(&[args, &[s(&file)]].concat());
+        assert_ne!(out.status, Some(0));
+        (out.stderr.lines().last().unwrap_or("").to_string(), out.stdout)
+    };
+    let open = "fn f(ref s: Str) -> i64 { Str.byte(s, 0) }\n";
+    for command in ["check", "build", "run", "test"] {
+        assert_eq!(last(open, &[command]).0, "more: vow guide E2035", "{command}");
+    }
+    assert_eq!(last("fn f(", &["fmt"]).0, "more: vow guide E0100");
+    assert_eq!(last("fn f(", &["expand"]).0, "more: vow guide E0100");
+    // Each code once, in the order of the errors, and no more than three.
+    let many = format!("{open}{}fn a(s: Str) -> i64 {{ 1 }}\nfn b(n: i64) -> Str {{ n }}\nfn c() -> i64 {{ ? }}\n", open.replace("fn f", "fn g"));
+    assert_eq!(last(&many, &["check"]).0, "more: vow guide E2035 E2503 E2002");
+    // Nothing for a code without a part, and JSON stays JSON.
+    assert_eq!(last("fn f() -> i64 { 1 }\nfn f() -> i64 { 1 }\n", &["check"]).0, "1 error(s)");
+    let (err, json) = last(open, &["check", "--json"]);
+    assert!(err.is_empty() && json.trim_end().ends_with('}') && !json.contains("vow guide"), "{err}{json}");
 }

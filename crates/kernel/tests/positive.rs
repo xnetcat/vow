@@ -275,6 +275,10 @@ fn i64_computes_by_refl() {
         ("shr_u_min", bin("i64.shr_u", int(MIN), int(127)), 1),
         ("shr_s", bin("i64.shr_s", int(-5), int(1)), -3),
         ("shr_s_min", bin("i64.shr_s", int(MIN), int(-1)), -1),
+        ("ctz", ap(x("i64.ctz"), vec![int(-40)]), 3),
+        ("ctz_one", ap(x("i64.ctz"), vec![int(1)]), 0),
+        ("ctz_min", ap(x("i64.ctz"), vec![int(MIN)]), 63),
+        ("ctz_none", ap(x("i64.ctz"), vec![int(0)]), 64),
     ];
     for (name, lhs, rhs) in cases {
         ok(&mut env, by_refl(name, lhs, rhs));
@@ -292,6 +296,7 @@ fn i64_computes_by_refl() {
     rejects(&mut env, by_refl("bad", bin("i64.add", int(2), int(2)), 5), "E2002");
     rejects(&mut env, by_refl("bad_and", bin("i64.and", int(-10), int(12)), 5), "E2002");
     rejects(&mut env, by_refl("bad_shift", bin("i64.shr_s", int(-5), int(1)), -2), "E2002");
+    rejects(&mut env, by_refl("bad_ctz", ap(x("i64.ctz"), vec![int(0)]), 63), "E2002");
 }
 
 #[test]

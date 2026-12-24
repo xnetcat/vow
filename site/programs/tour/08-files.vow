@@ -1,0 +1,23 @@
+import "std/fs.vow";
+
+// Writes a file, adds to it, reads it. Each step may fail, and its result says so.
+proc notes(ref path: Str) -> io.Text {
+  let ok() = fs.write(path, "tea\n") else { error(code) => io.Text.error(code) };
+  let ok() = fs.append_text(path, "bread\n") else {
+    error(code) => io.Text.error(code)
+  };
+  fs.read(path)
+}
+
+proc main() -> i64 {
+  let path = "notes-of-the-tour.txt";
+  let status = match notes(path) {
+    ok(s) => { io.print_str(s); Str.drop(s); 0 }
+    error(code) => { io.eprint_line(io.message(code)); 1 }
+  };
+  fs.remove(path);
+  Str.drop(path);
+  status
+}
+// prints: tea
+// prints: bread

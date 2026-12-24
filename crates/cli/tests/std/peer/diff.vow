@@ -1,0 +1,42 @@
+// Answers for `ci/diff_test.py`: a patch from two texts, a text with a patch applied, and the edits line by line or word by word.
+import "cases.vow";
+import "std/diff.vow";
+
+// `at old to new` for each edit.
+proc shown(v: vec.Vec(diff.Edit)) -> Str {
+  let out = loop (i: i64 = 0, out: Str = "") -> Str {
+    if i < vec.len(diff.Edit, v) {
+      let edit(at, old, to, new) = diff.edit_at(v, i);
+      let out = Str.push(std.push_i64(Str.push(std.push_i64(out, at), ' '), old), ' ');
+      continue(i + 1, Str.push(std.push_i64(Str.push(std.push_i64(out, to), ' '), new), '\n'))
+    } else {
+      break(out)
+    }
+  };
+  vec.drop(diff.Edit, v);
+  out
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let r = match op {
+    "diff" => diff.unified(a, b, "a/x y", "b/x", 3),
+    "diff0" => diff.unified(a, b, "a/x y", "b/x", 0),
+    "lines" => shown(diff.lines(a, b)),
+    "words" => shown(diff.words(a, b)),
+    _ => match diff.apply(a, b) {
+      ok(t) => std.append("ok: ", t),
+      error(line, why) => {
+        let r = Str.concat(Str.concat(std.push_i64("", line), ": "), why);
+        Str.drop(why);
+        r
+      },
+    },
+  };
+  Str.drop(a);
+  Str.drop(b);
+  let h = encoding.hex(r);
+  Str.drop(r);
+  if Str.len(h) == 0 { Str.concat(h, "-") } else { h }
+}
+
+proc main() -> i64 { cases.run(answer) }

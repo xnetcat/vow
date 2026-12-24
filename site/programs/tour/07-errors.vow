@@ -1,0 +1,27 @@
+import "std/text.vow";
+
+// What can go wrong is a value like any other. Nothing is thrown.
+type Age { ok(years: i64), not_a_number, too_large }
+
+fn read_age(ref s: Str) -> Age {
+  let some(n) = text.parse_i64(s) else { none => Age.not_a_number };
+  if n <= 150 { Age.ok(n) } else { Age.too_large }
+}
+
+proc show(ref s: Str) -> Unit {
+  match read_age(s) {
+    ok(n) => io.print_i64(n),
+    not_a_number => std.print_line("that is not a number"),
+    too_large => std.print_line("nobody is that old"),
+  }
+}
+
+proc main() -> i64 {
+  show("36");
+  show("old");
+  show("1000");
+  0
+}
+// prints: 36
+// prints: that is not a number
+// prints: nobody is that old

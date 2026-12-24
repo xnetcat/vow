@@ -42,7 +42,7 @@ use crate::limits::{
 };
 use crate::resources::{self, Resources};
 use crate::wasm::{ENTRY_BYTES, ENTRY_BYTES_PER_PARAM, THREAD_EXPORT, THREAD_IMPORT};
-use crate::{BackendError, Target};
+use crate::{BackendError, ErrorKind, Target};
 use vow_ir::{Expr, Func, FuncId, LocalId, PrimOp, Program, SysArg, SysOp, Ty, TypeId, SECRET_WORDS};
 
 /// What validation learned that the emitters need.
@@ -182,7 +182,8 @@ impl Uses {
             | PrimOp::FToI64
             | PrimOp::FFromBits
             | PrimOp::FToBits
-            | PrimOp::MulHigh => {}
+            | PrimOp::MulHigh
+            | PrimOp::Ctz => {}
         }
     }
 }
@@ -204,7 +205,7 @@ pub(crate) fn prim_signature(op: PrimOp) -> (&'static [Ty], Ty) {
         | PrimOp::MulHigh => (&[Ty::I64, Ty::I64], Ty::I64),
         PrimOp::Eq | PrimOp::Lt | PrimOp::Le => (&[Ty::I64, Ty::I64], Ty::Bool),
         PrimOp::PrintI64 | PrimOp::Abort => (&[Ty::I64], Ty::Unit),
-        PrimOp::Load64 | PrimOp::Load8 | PrimOp::Load16 | PrimOp::Load32 | PrimOp::MemGrow => (&[Ty::I64], Ty::I64),
+        PrimOp::Load64 | PrimOp::Load8 | PrimOp::Load16 | PrimOp::Load32 | PrimOp::MemGrow | PrimOp::Ctz => (&[Ty::I64], Ty::I64),
         PrimOp::Store64 | PrimOp::Store8 | PrimOp::Store16 | PrimOp::Store32 | PrimOp::PrintBytes => {
             (&[Ty::I64, Ty::I64], Ty::Unit)
         }
@@ -329,6 +330,19 @@ pub(crate) fn validate(program: &Program) -> Result<Validated, BackendError> {
         )));
     }
     Ok(Validated { layout, resources: all, uses })
+}
+
+/// The functions of `program` that are over a limit by themselves.
+pub(crate) fn over_limit(program: &Program) -> Vec<FuncId> {
+    let Ok(layout) = Layout::new(&program.types) else { return Vec::new() };
+    let over = |(index, func): &(usize, &Func)| {
+        let r = check_signature(program, &layout, func).and_then(|()| scan(&func.body, &mut Uses::default())).and_then(|()| {
+            let r = resources::measure(program, &layout, FuncId(*index as u32), func);
+            check_resources(&layout, func, &r)
+        });
+        r.is_err_and(|e| e.kind == ErrorKind::Limit)
+    };
+    program.funcs.iter().enumerate().filter(over).map(|(i, _)| FuncId(i as u32)).collect()
 }
 
 /// The bytes that the program's data takes, with [`DATA_PIECE_BYTES`] for each piece.

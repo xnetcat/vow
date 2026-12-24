@@ -31,6 +31,7 @@ jobs:
       - run: python3 ci/check_links.py --self-test
       - run: python3 ci/check_links.py
       - run: python3 ci/arm_orders.py
+      - run: python3 ci/trusted.py
 
   clippy:
     runs-on: ubuntu-24.04
@@ -90,6 +91,28 @@ jobs:
           package-manager-cache: false
       - run: cargo build --release -p vow-cli
       - run: python3 ci/examples.py
+
+  # The compiler as a WebAssembly module (site/play) gives the same answers as `vow`.
+  page:
+    name: the compiler in a page
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache: page
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: cargo build --release -p vow-cli
+      - run: python3 site/play/build.py
+      - run: node ci/play.mjs
+      - run: VOW_BROWSER="$(command -v google-chrome)" node site/play/tests/run.mjs
 
   benchmarks:
     name: benchmarks (outputs only)

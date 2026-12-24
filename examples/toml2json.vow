@@ -1,0 +1,68 @@
+// A TOML file as JSON: `toml2json FILE`. Dates and times become strings; `nan` and `inf`, which JSON does not have, `null`.
+import "std/env.vow";
+import "std/fs.vow";
+import "std/io.vow";
+import "std/json.vow";
+import "std/toml.vow";
+
+proc to_json(ref v: toml.Value) -> json.Value {
+  match v {
+    bool(b) => json.Value.bool(b),
+    int(n) => json.Value.int(n),
+    num(x) => json.Value.num(x),
+    text(s) => json.Value.text(Str.clone(s)),
+    list(items) => json.list_of(toml.Value, items, to_json),
+    table(names, values) => loop (
+      i: i64 = 0, out: json.Value = json.object(), ghost lo: Eq(Bool, 0 <= i, true)
+    ) -> json.Value {
+      if i < vec.len(Str, names) && i < vec.len(toml.Value, values) {
+        let inner = to_json(vec.at(toml.Value, values, i));
+        continue(i + 1, json.put(out, Str.clone(vec.at(Str, names, i)), inner))
+      } else {
+        break(out)
+      }
+    },
+    // The dates and times.
+    _ => json.Value.text(toml.push_value("", v)),
+  }
+}
+
+// Prints what is wrong with `file` on standard error; the status of the program.
+proc complain(ref file: Str, why: Str) -> i64 {
+  let line = Str.concat(Str.concat(Str.clone(file), ": "), why);
+  Str.drop(why);
+  io.eprint_line(line);
+  1
+}
+
+proc convert(ref file: Str) -> i64 {
+  match fs.read(file) {
+    error(code) => complain(file, io.message(code)),
+    ok(s) => {
+      let r = match toml.parse(s) {
+        error(e) => complain(file, toml.message(s, e)),
+        ok(v) => {
+          let j = to_json(v);
+          toml.free(v);
+          std.print_line(json.to_str(j));
+          0
+        },
+      };
+      Str.drop(s);
+      r
+    },
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let v = text.to_vec(args);
+  let status = if vec.len(Str, v) == 1 {
+    convert(vec.at(Str, v, 0))
+  } else {
+    io.eprint_line("usage: toml2json FILE");
+    2
+  };
+  vec.free_all(Str, v, Str.drop);
+  status
+}

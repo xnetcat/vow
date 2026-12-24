@@ -14,7 +14,9 @@
 //! by its length, so two different sets of files never give the same input.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::Read;
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::manifest::MANIFEST;
@@ -134,6 +136,7 @@ pub fn temporary(parent: &Path) -> PathBuf {
 }
 
 /// Removes a directory of the cache, which is read-only.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn remove_read_only(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mut todo = vec![dir.to_path_buf()];
@@ -149,6 +152,7 @@ pub fn remove_read_only(dir: &Path) -> std::io::Result<()> {
     std::fs::remove_dir_all(dir)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn write_tree(tree: &Tree, dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     std::fs::create_dir(dir)?;
@@ -176,8 +180,15 @@ fn write_tree(tree: &Tree, dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// There is no cache in a browser.
+#[cfg(target_arch = "wasm32")]
+pub fn store(_cache: &Path, _tree: &Tree) -> Result<PathBuf, String> {
+    Err("packages cannot be fetched here".into())
+}
+
 /// Puts `tree` into the cache at `cache/HASH`: written elsewhere and renamed into place,
 /// read-only. An entry that is there with other contents is replaced.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn store(cache: &Path, tree: &Tree) -> Result<PathBuf, String> {
     let dir = cache.join(tree.hash());
     let intact = |d: &Path| Tree::read(d).is_ok_and(|t| t == *tree);

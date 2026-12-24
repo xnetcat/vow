@@ -17,7 +17,9 @@ use vow_core::{Decl, Mult, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, SHOW_LIMIT, TOO_LARGE, R};
 use crate::globals::data_decl;
+use crate::passing::Passed;
 use crate::pretty::{mult_prefix, render_in, unique_names};
+use crate::proofs::Proof;
 use crate::stack;
 use crate::term_util::{mk, spine};
 use crate::value::{Head, Val, V};
@@ -59,18 +61,29 @@ pub struct Look {
     pub types: Vec<Shown>,
     /// The variables in scope, outermost first.
     pub scope: Vec<Variable>,
+    /// What a `?` at this place does with a failure, as in [`Passed::arms`].
+    pub passed: Vec<String>,
 }
 
 /// What was found for the things that a declaration leaves out ([`Env::found`]).
 pub(crate) type Finds = Rc<RefCell<Vec<Found>>>;
 
-/// The place looked at and what was seen there so far.
+/// What a check whose outcome is thrown away takes notes of.
 pub(crate) struct Watch {
-    at: Span,
-    seen: RefCell<Option<Seen>>,
+    pub notes: Notes,
+    /// What each `?` of the declaration stands for.
+    pub passed: RefCell<Vec<Passed>>,
 }
 
-struct Seen {
+/// The notes that are only taken if someone asked for them.
+pub(crate) enum Notes {
+    /// The place looked at and what was seen there so far.
+    Place { at: Span, seen: RefCell<Option<Seen>> },
+    /// What was proved so far (`proofs.rs`).
+    Proofs(RefCell<Vec<Proof>>),
+}
+
+pub(crate) struct Seen {
     span: Span,
     ctx: Ctx,
     goal: Option<V>,
@@ -90,13 +103,18 @@ fn path_length(mut t: &Term) -> usize {
 }
 
 impl Watch {
+    pub fn new(notes: Notes) -> Watch {
+        Watch { notes, passed: RefCell::default() }
+    }
+
     /// Notes that `t` is about to be checked. Whether it is now the smallest term seen.
     fn enter(&self, ctx: &Ctx, t: &Term, goal: Option<&V>) -> bool {
-        let (span, at) = (t.span(), self.at);
+        let Notes::Place { at, seen } = &self.notes else { return false };
+        let span = t.span();
         if span.file != at.file || span.start > at.start || span.end < at.end {
             return false;
         }
-        let mut seen = self.seen.borrow_mut();
+        let mut seen = seen.borrow_mut();
         if seen.as_ref().is_some_and(|s| s.span.end - s.span.start <= span.end - span.start) {
             return false;
         }
@@ -106,7 +124,8 @@ impl Watch {
 
     /// Notes the type of `t`.
     fn typed(&self, t: &Term, ty: &V) {
-        if let Some(s) = self.seen.borrow_mut().as_mut().filter(|s| s.open && s.span == t.span()) {
+        let Notes::Place { seen, .. } = &self.notes else { return };
+        if let Some(s) = seen.borrow_mut().as_mut().filter(|s| s.open && s.span == t.span()) {
             // Taking a field is checked as a match, whose terms have the same span.
             if s.types.len() + 1 == path_length(t) {
                 s.types.push(ty.clone());
@@ -115,7 +134,8 @@ impl Watch {
     }
 
     fn leave(&self) {
-        if let Some(s) = self.seen.borrow_mut().as_mut() {
+        let Notes::Place { seen, .. } = &self.notes else { return };
+        if let Some(s) = seen.borrow_mut().as_mut() {
             s.open = false;
         }
     }
@@ -138,7 +158,7 @@ impl Checker<'_> {
 
     /// Whether a place is watched, in a term of the source: laws are not that.
     fn watched(&self) -> bool {
-        self.ev.budget.watch.is_some() && self.in_laws == 0
+        matches!(self.ev.budget.watch.as_deref(), Some(Watch { notes: Notes::Place { .. }, .. })) && self.in_laws == 0
     }
 
     fn infer_watched(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
@@ -265,21 +285,37 @@ impl Env {
     /// declaration is accepted is not told.
     pub fn look(&self, decl: &Decl, at: Span) -> Option<Look> {
         stack::on_big_stack(|| {
-            let watch = Rc::new(Watch { at, seen: RefCell::new(None) });
+            let watch = Rc::new(Watch::new(Notes::Place { at, seen: RefCell::new(None) }));
             let mut env = self.clone();
             env.watch = Some(watch.clone());
             let _ = env.check_decl(decl);
-            let seen = watch.seen.borrow_mut().take()?;
+            let Notes::Place { seen, .. } = &watch.notes else { return None };
+            let seen = seen.borrow_mut().take()?;
             let ck = Checker::new(&env.globals, false);
+            let passed = watch.passed.take().into_iter().find(|p| p.span == at).map_or_else(Vec::new, |p| p.arms);
             let types = seen.ctx.tys.iter().map(|t| ck.data_name(t));
             let scope = ck.scope(&seen.ctx).into_iter().zip(types).zip(&seen.ctx.names);
             let scope = scope.map(|(((name, mult, text), data), written)| Variable { name, written: written.to_string(), mult, ty: Shown { text, data } });
             Some(Look {
                 span: seen.span,
                 goal: seen.goal.as_ref().map(|g| ck.shown(&seen.ctx, g)),
-                types: seen.types.iter().map(|t| ck.shown(&seen.ctx, t)).collect(),
+                // What frees something has its place at the `?` too, and says nothing about it.
+                types: if passed.is_empty() { seen.types.iter().map(|t| ck.shown(&seen.ctx, t)).collect() } else { Vec::new() },
                 scope: scope.collect(),
+                passed,
             })
+        })
+    }
+
+    /// What each `?` in `decl`, a declaration that this environment does not have yet, stands for, in the
+    /// order in which they are checked. As with [`Env::look`], whether it is accepted is not told.
+    pub fn passed(&self, decl: &Decl) -> Vec<Passed> {
+        stack::on_big_stack(|| {
+            let watch = Rc::new(Watch::new(Notes::Place { at: Span::NONE, seen: RefCell::new(None) }));
+            let mut env = self.clone();
+            env.watch = Some(watch.clone());
+            let _ = env.check_decl(decl);
+            watch.passed.take()
         })
     }
 }

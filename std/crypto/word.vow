@@ -111,3 +111,31 @@ proc word.fill(
     }
   }
 }
+
+// ----- Text that ends with a zero -----
+
+// A byte that is not zero is in front of the zero at `end`. So a loop over text that ends with a
+// zero needs no test of its place: that the byte it looked at was a letter proves that there is
+// a next one.
+fn word.before_zero(
+  ghost n: i64, ghost b: Bytes(n), i: i64, end: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= end, true), ghost inside: Eq(Bool, end < n, true),
+  ghost zero: Eq(i64, Bytes.get(n, b, end), 0), ghost some: Eq(Bool, Bytes.get(n, b, i) == 0, false)
+) -> Eq(Bool, i < end, true) {
+  if i < end {
+    auto
+  } else {
+    ghost let at: Eq(i64, end, i) = auto;
+    ghost let same = std.subst(
+      i64,
+      fn(j: i64) => (ghost l: Eq(Bool, 0 <= j, true)) -> (ghost h: Eq(Bool, j < n, true))
+        -> Eq(i64, Bytes.get(n, b, j, l, h), Bytes.get(n, b, end)),
+      end, i, at,
+      fn(ghost l: Eq(Bool, 0 <= end, true), ghost h: Eq(Bool, end < n, true)) => Bytes.get_irrel(
+        n, b, end, l, h, auto, auto
+      ),
+    );
+    ghost let _ = same(auto, auto);
+    auto
+  }
+}

@@ -1,0 +1,20 @@
+// A text has one owner. This function takes one and gives another back.
+fn shout(s: Str) -> Str { Str.concat(s, "!") }
+
+// With `ref` it only borrows the text.
+fn is_long(ref s: Str) -> Bool { Str.len(s) > 10 }
+
+proc main() -> i64 {
+  let s = "good morning";
+  // Given away. `s` is now the text that came back.
+  let s = shout(s);
+  // Lent, so it is still there afterwards.
+  let long = is_long(s);
+  let copy = Str.clone(s);
+  // Prints it and frees it: from here on there is no `s`.
+  std.print_line(s);
+  std.print_line(if long { Str.concat(copy, " (a long one)") } else { copy });
+  0
+}
+// prints: good morning!
+// prints: good morning! (a long one)

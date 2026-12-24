@@ -343,10 +343,8 @@ proc net.set_timeout(ref h: io.Handle, name: i64, ns: i64, ghost known: Eq(Bool,
 // How long one read and one write (or connecting, or accepting) may wait, in nanoseconds. 0:
 // for ever. Less than a microsecond counts as one, also what is left of a time that is over.
 proc net.set_timeouts(ref h: io.Handle, reading: i64, writing: i64) -> io.Done {
-  match net.set_timeout(h, 20, reading) {
-    error(code) => io.Done.error(code),
-    ok => net.set_timeout(h, 21, writing),
-  }
+  net.set_timeout(h, 20, reading)?;
+  net.set_timeout(h, 21, writing)
 }
 
 // Sends small pieces at once instead of gathering them for up to 40 ms.
@@ -369,7 +367,7 @@ proc net.socket(a: net.Address, kind: i64) -> io.Open {
 }
 
 proc net.bind(ref h: io.Handle, a: net.Address) -> io.Done {
-  let ok(b) = net.encoded(a) else { error(code) => io.Done.error(code) };
+  let b = net.encoded(a)?;
   let r = net.bind_once(40, h, b, 28);
   Bytes.drop(40, b);
   r
@@ -378,7 +376,7 @@ proc net.bind(ref h: io.Handle, a: net.Address) -> io.Done {
 // Listens on an address of this machine. Port 0 is any free one: `net.listener_address` says
 // which. An IPv6 address takes IPv6 connections only.
 proc net.listen(a: net.Address) -> net.Listening {
-  let ok(h) = net.socket(a, 1) else { error(code) => net.Listening.error(code) };
+  let h = net.socket(a, 1)?;
   // The port can be used again at once after a program that had it.
   net.set(h, 1, 2, 1, 0, false);
   if net.is_v6(a) { net.set(h, 41, 26, 1, 0, false); }
@@ -438,8 +436,8 @@ proc net.far_address(ref h: io.Handle) -> net.Named { net.named(net.far_once(h, 
 // Connects to an address. `wait`: how long that may take, in nanoseconds; 0 is as long as
 // the system tries (minutes).
 proc net.connect(a: net.Address, wait: i64) -> io.Open {
-  let ok(b) = net.encoded(a) else { error(code) => io.Open.error(code) };
-  let ok(h) = net.socket(a, 1) else { error(code) => { Bytes.drop(40, b); io.Open.error(code) } };
+  let b = net.encoded(a)?;
+  let h = net.socket(a, 1)?;
   net.set_timeout(h, 21, wait);
   let r = loop () -> io.Done {
     match net.connect_once(40, h, b, 28) {
@@ -474,7 +472,7 @@ type net.UdpOpen : Own {
 
 // A socket for datagrams at an address of this machine; port 0 is any free one.
 proc net.udp(a: net.Address) -> net.UdpOpen {
-  let ok(h) = net.socket(a, 2) else { error(code) => net.UdpOpen.error(code) };
+  let h = net.socket(a, 2)?;
   match net.bind(h, a) {
     ok => net.UdpOpen.ok(net.Udp.mk(h)),
     error(code) => { io.close(h); net.UdpOpen.error(code) }
@@ -493,7 +491,7 @@ proc net.set_udp_timeout(ref u: net.Udp, ns: i64) -> io.Done {
 // Sends `s` as one datagram.
 proc net.send_to(ref u: net.Udp, a: net.Address, ref s: Str) -> io.Done {
   let mk(h) = u;
-  let ok(b) = net.encoded(a) else { error(code) => io.Done.error(code) };
+  let b = net.encoded(a)?;
   let r = loop () -> io.Done {
     match net.send_to_once(40, h, b, 28, s, 0, Str.len(s)) {
       ok(count) => break(io.Done.ok),
@@ -738,9 +736,7 @@ fn net.same_address(a: net.Address, b: net.Address) -> Bool {
 // Asks a server over UDP and waits until `time.monotonic()` is `until`. Datagrams that are not from
 // the server, or do not answer the question, are passed over.
 proc net.ask_udp(server: net.Address, ref question: Str, kind: i64, port: i64, until: i64) -> net.Answer {
-  let ok(u) = net.udp(if net.is_v6(server) { net.Address.v6(0, 0, 0) } else { net.any(0) }) else {
-    error(code) => net.Answer.error(code),
-  };
+  let u = net.udp(if net.is_v6(server) { net.Address.v6(0, 0, 0) } else { net.any(0) })?;
   let r = match net.send_to(u, server, question) {
     error(code) => net.Answer.error(code),
     ok => loop () -> net.Answer {
@@ -795,7 +791,7 @@ proc net.ask_tcp(server: net.Address, ref question: Str, kind: i64, port: i64, u
   // A limit of 0 would be none.
   let left = until - time.monotonic();
   let opened = if left <= 0 { io.Open.error(io.timed_out()) } else { net.connect(server, left) };
-  let ok(h) = opened else { error(code) => net.Answer.error(code) };
+  let h = opened?;
   let left = until - time.monotonic();
   net.set_timeout(h, 21, if left <= 0 { 1 } else { left });
   let n = Str.len(question);
@@ -822,23 +818,18 @@ proc net.ask_tcp(server: net.Address, ref question: Str, kind: i64, port: i64, u
 // Asks one name server for the addresses of `name`; `kind` as in `net.question`. It takes at most
 // `wait` nanoseconds, over UDP and TCP together.
 proc net.ask(server: net.Address, ref name: Str, kind: i64, port: i64, wait: i64) -> net.Answer {
-  match random.seed() {
+  // The number is random: who cannot see the question cannot answer it.
+  let question = net.question(name, kind, random.seed()?);
+  let until = time.after(time.monotonic(), wait);
+  let r = match net.ask_udp(server, question, kind, port, until) {
+    cut => net.ask_tcp(server, question, kind, port, until),
+    addresses(l) => net.Answer.addresses(l),
+    unknown => net.Answer.unknown,
+    other => net.Answer.other,
     error(code) => net.Answer.error(code),
-    // The number is random: who cannot see the question cannot answer it.
-    ok(id) => {
-      let question = net.question(name, kind, id);
-      let until = time.after(time.monotonic(), wait);
-      let r = match net.ask_udp(server, question, kind, port, until) {
-        cut => net.ask_tcp(server, question, kind, port, until),
-        addresses(l) => net.Answer.addresses(l),
-        unknown => net.Answer.unknown,
-        other => net.Answer.other,
-        error(code) => net.Answer.error(code),
-      };
-      Str.drop(question);
-      r
-    }
-  }
+  };
+  Str.drop(question);
+  r
 }
 
 proc net.ask_each(ref servers: net.Addresses, ref name: Str, kind: i64, port: i64, code: i64) -> net.Answer {
@@ -897,7 +888,7 @@ proc net.settings(path: Str) -> io.Text {
 }
 
 proc net.lookup_name(ref name: Str, port: i64) -> net.Found {
-  let ok(hosts) = net.settings("/etc/hosts") else { error(code) => net.Found.error(code) };
+  let hosts = net.settings("/etc/hosts")?;
   match net.in_hosts(hosts, name, port) {
     cons(a, rest) => net.Found.ok(net.Addresses.cons(a, rest)),
     nil => {
@@ -905,7 +896,7 @@ proc net.lookup_name(ref name: Str, port: i64) -> net.Found {
       let is_here = text.same_ignoring_case(name, here);
       Str.drop(here);
       if is_here { net.found_one(net.local(port)) } else {
-        let ok(conf) = net.settings("/etc/resolv.conf") else { error(code) => net.Found.error(code) };
+        let conf = net.settings("/etc/resolv.conf")?;
         let servers = net.servers(conf);
         let r = net.lookup_at(servers, name, port);
         net.drop_addresses(servers);
@@ -929,15 +920,13 @@ proc net.lookup(ref name: Str, port: i64) -> net.Found {
 // Connects to a machine by name or address: to the first of its addresses that answers.
 // `wait`: how long each may take, as for `net.connect`.
 proc net.dial(ref name: Str, port: i64, wait: i64) -> io.Open {
-  match net.lookup(name, port) {
-    error(code) => io.Open.error(code),
-    ok(l) => loop (l: net.Addresses = l, code: i64 = io.failed()) -> io.Open {
-      let cons(a, rest) = l else { nil => break(io.Open.error(code)) };
-      match net.connect(a, wait) {
-        ok(h) => { net.drop_addresses(rest); break(io.Open.ok(h)) },
-        error(code) => continue(rest, code),
-      }
-    },
+  let l = net.lookup(name, port)?;
+  loop (l: net.Addresses = l, code: i64 = io.failed()) -> io.Open {
+    let cons(a, rest) = l else { nil => break(io.Open.error(code)) };
+    match net.connect(a, wait) {
+      ok(h) => { net.drop_addresses(rest); break(io.Open.ok(h)) },
+      error(code) => continue(rest, code),
+    }
   }
 }
 
@@ -949,12 +938,8 @@ builtin proc net.share_once(ref h: io.Handle) -> io.Open;
 // Another listener for the same address, for another thread. A connection comes out of one of
 // them.
 proc net.share_listener(ref l: net.Listener) -> net.Listening {
-  match l {
-    mk(h) => match net.share_once(h) {
-      ok(h) => net.Listening.ok(net.Listener.mk(h)),
-      error(code) => net.Listening.error(code),
-    }
-  }
+  let mk(h) = l;
+  net.Listening.ok(net.Listener.mk(net.share_once(h)?))
 }
 
 // Ends listening on `l` and on all that share it: `net.accept` waits no more and is the error

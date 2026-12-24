@@ -54,7 +54,7 @@ fn said(client: &Client, path: &Path, text: &str, all: &[Value]) -> Vec<Said> {
 fn shown(text: &str, path: &Path, all: Vec<Said>) -> Vec<Said> {
     let own = all.into_iter().filter(|d| d.path == path);
     let shown = own.map(|d| {
-        let diag = vow_core::Diag { code: "", span: vow_core::Span::NONE, message: d.message, notes: d.notes };
+        let diag = vow_core::Diag { notes: d.notes, ..vow_core::Diag::new("", vow_core::Span::NONE, d.message) };
         Said { message: vow_cli::render::bounded(diag.message.clone()), notes: vow_cli::render::notes_in(&diag, Some(text)), ..d }
     });
     let mut out: Vec<Said> = Vec::new();
@@ -385,6 +385,120 @@ fn groups() {
     c.shut_down();
 }
 
+/// Services with their operations, needed and given in both ways.
+const SERVICES: &str = "import \"std/time.vow\";
+
+type Found(T: Own) : Own { none, some(x: T) }
+
+// Where things are kept.
+service app.Store(T: Own) { get(ref key: Str) -> Found(T), put(key: Str, value: T) -> Unit }
+
+service Clock { now() -> i64 = time.now, sleep(ns: i64) -> io.Done = time.sleep }
+
+// How long it takes.
+proc pause(n: i64) -> i64 needs Clock {
+  let needs = Clock.now();
+  Clock.sleep(n);
+  Clock.now() - needs
+}
+
+proc keep(service: Str) -> i64 needs app.Store(Str), Clock { app.Store.put(\"a\", service); pause(1) }
+
+proc still.now(ref at: Str) -> i64 { Str.len(at) }
+
+proc still.sleep(ref at: Str, ns: i64) -> io.Done { io.Done.ok }
+
+proc test.keep() -> Bool {
+  let at = Str.concat(\"a\", \"b\");
+  let n = provide Clock = still(at), app.Store(Str) {
+    get(key) => Found.none(Str),
+    put(key, value) => { Str.drop(key); Str.drop(value); },
+  } { keep(\"x\") };
+  Str.drop(at);
+  n + provide Clock { now() => 1, sleep(ns) => { ns; io.Done.ok } } { pause(1) } == 0
+}
+";
+
+/// A service is a declaration, and its operations are members of it, wherever they are named.
+#[test]
+fn services() {
+    let dir = directory("services");
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("a.vow"), SERVICES);
+    assert_eq!(c.diagnostics(&uri), []);
+    let at = |word: &str| {
+        assert_eq!(SERVICES.matches(word).count(), 1, "{word}");
+        SERVICES.find(word).expect("the word")
+    };
+    let hover = |c: &mut Client, at: usize| {
+        let found = c.request("textDocument/hover", &c.at(&uri, at, "")).expect("an answer");
+        found.at(&["contents", "value"]).as_str().unwrap_or_default().to_string()
+    };
+    // What a call of an operation is, what a service has, and what a proc needs.
+    assert!(hover(&mut c, at("put(\"a\"")).contains("app.Store.put(key: Str, value: T) -> Unit"));
+    let needed = hover(&mut c, at("Clock { app"));
+    assert!(needed.contains("service Clock { now() -> i64 = time.now, sleep(ns: i64) -> io.Done = time.sleep }"), "{needed}");
+    assert!(hover(&mut c, at("Store(Str) {")).contains("Where things are kept."));
+    let pause = hover(&mut c, at("pause(1) }\n"));
+    assert!(pause.contains("proc pause(n: i64) -> i64 needs Clock") && pause.contains("How long it takes."), "{pause}");
+    assert!(hover(&mut c, at("now() => 1")).contains("Clock.now() -> i64 = time.now"));
+    assert!(hover(&mut c, at("ns; io")).contains("ns: i64"));
+    // `needs` and `service` are names, too.
+    assert!(hover(&mut c, at("needs\n")).contains("needs: i64") && hover(&mut c, at("service); pause")).contains("service: Str"));
+    let places = |c: &mut Client, method: &str, at: usize, more: &str| -> Vec<usize> {
+        let found = c.request(method, &c.at(&uri, at, more)).expect("an answer");
+        found.items().iter().map(|p| c.bytes(SERVICES, p.get("range")).start).collect()
+    };
+    assert_eq!(places(&mut c, "textDocument/definition", at("sleep(n)"), ""), [at("sleep(ns: i64) -> io.Done = ")]);
+    assert_eq!(places(&mut c, "textDocument/definition", at("get(key)"), ""), [at("get(ref")]);
+    let all = r#","context":{"includeDeclaration":true}"#;
+    let sleeps = [at("sleep(ns: i64) -> io.Done = "), at("sleep(n)"), at("sleep(ns) =>")];
+    assert_eq!(places(&mut c, "textDocument/references", at("sleep(n)"), all), sleeps);
+    let stores = [at("app.Store(T"), at("app.Store(Str), Clock"), at("app.Store.put"), at("app.Store(Str) {")];
+    assert_eq!(places(&mut c, "textDocument/references", at("app.Store(T"), all), stores);
+    // An operation below its service.
+    let symbols = c.request("textDocument/documentSymbol", &c.about(&uri, "")).expect("an answer");
+    let names = |s: &Value| -> Vec<String> { s.items().iter().filter_map(|s| s.get("name").as_str()).map(str::to_string).collect() };
+    assert_eq!(names(&symbols), ["Found", "app.Store", "Clock", "pause", "keep", "still.now", "still.sleep", "test.keep"]);
+    assert_eq!(names(symbols.items()[1].get("children")), ["get", "put"]);
+    // New names, and what they change.
+    let rename = |c: &mut Client, from: &str, to: &str| {
+        let edit = c.request("textDocument/rename", &c.at(&uri, at(from), &format!(r#","newName":"{to}""#)))?;
+        Ok::<_, (i64, String)>(c.edited(&edit)[&uri].clone())
+    };
+    let changed = |all: &[(&str, &str)]| all.iter().fold(SERVICES.to_string(), |t, (a, b)| t.replace(a, b));
+    assert_eq!(rename(&mut c, "put(\"a\"", "set"), Ok(changed(&[("put(", "set(")])));
+    assert_eq!(rename(&mut c, "app.Store(T", "Shelf"), Ok(changed(&[("app.Store", "Shelf")])));
+    assert_eq!(rename(&mut c, "Clock { app", "Time"), Ok(changed(&[("Clock", "Time")])));
+    assert_eq!(rename(&mut c, "ns; io", "n2"), Ok(changed(&[("sleep(ns) => { ns;", "sleep(n2) => { n2;")])));
+    assert_eq!(rename(&mut c, "needs\n", "start"), Ok(changed(&[("let needs", "let start"), ("- needs\n", "- start\n")])));
+    // `still` would have nothing for it.
+    let refused = rename(&mut c, "sleep(n)", "wait");
+    assert!(matches!(&refused, Err((-32803, why)) if why.contains("expected a proc `still.wait`")), "{refused:?}");
+    // What can stand there.
+    let mut labels = |from: &str, to: &str| {
+        assert_eq!(SERVICES.matches(from).count(), 1, "{from}");
+        let (text, at) = cursor(&SERVICES.replace(from, to));
+        c.set(&uri, &text);
+        let found = c.request("textDocument/completion", &c.at(&uri, at, "")).expect("an answer");
+        found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(labels("Clock.sleep(n);", "Clock.|"), ["now", "sleep"]);
+    assert_eq!(labels("Clock.sleep(n);", "Clock.sl| ;"), ["sleep"]);
+    assert_eq!(labels("needs app.Store(Str), Clock {", "needs app.|"), ["Store"]);
+    assert_eq!(labels("needs app.Store(Str), Clock {", "needs app.Store(Str), Cl| {"), ["Clock"]);
+    assert_eq!(labels("sleep(ns) => { ns; io.Done.ok } }", "| }"), ["sleep"]);
+    assert_eq!(labels("get(key) => Found.none(Str),", "get(key) => Found.| ,"), ["none", "some"]);
+    // Nothing where a new name is written.
+    assert_eq!(labels("sleep(ns: i64) -> io.Done = ", "sleep(n|: i64) -> io.Done = "), Vec::<String>::new());
+    // A signature while its call is written.
+    let (text, open) = cursor(&SERVICES.replace("Clock.sleep(n)", "Clock.sleep(|"));
+    c.set(&uri, &text);
+    let help = c.request("textDocument/signatureHelp", &c.at(&uri, open, "")).expect("an answer");
+    assert_eq!(help.get("signatures").items()[0].get("label").as_str(), Some("Clock.sleep(ns: i64) -> io.Done = time.sleep"), "{help:?}");
+    c.shut_down();
+}
+
 /// The functions of `derive` have no text of their own: what is known about them is at the word
 /// that writes them.
 #[test]
@@ -517,6 +631,12 @@ fn hover_and_signatures() {
     // A hole, and an `auto` that proves nothing.
     assert_eq!(hover("fn f(n: i64, ghost h: Eq(Bool, 0 < n, true)) -> i64 { let m = n + 1; |? }"), "goal: i64\nn: i64\nghost h: 0 < n\nm: i64");
     assert_eq!(hover("fn f(n: i64) -> Eq(Bool, n < 3, true) { a|uto }"), "goal: n < 3\nn: i64");
+    // What a `?` that passes a failure on does.
+    let passes = |body: &str| format!("type R {{ ok(n: i64), error(code: i64) }}\nfn r(n: i64) -> R {{ R.ok(n) }}\nfn f(s: Str) -> R {{ {body} }}");
+    assert_eq!(hover(&passes("let a = r(1)|?; Str.drop(s); R.ok(a)")), "error(code) => { Str.drop(s); R.error(code) }");
+    assert_eq!(hover(&passes("let |a = r(1)?; Str.drop(s); R.ok(a)")), "a: i64");
+    assert_eq!(hover(&passes("let a = r(1)?; Str.drop(s); R.ok(|a)")), "a: i64");
+    assert_eq!(hover(&passes("let k = loop (i: i64 = 0) -> R { break(r(|i)) }?; Str.drop(s); R.ok(k)")), "");
     // What the compiler has of itself.
     assert_eq!(hover("proc f() -> Unit { io.pr|int_i64(1) }"), "io.print_i64: i64 -> Unit");
     // The error in the call does not hide what is known around it.
@@ -597,7 +717,7 @@ fn short_forms() {
 /// Everything in the examples that can be renamed: afterwards the compiler says the same.
 #[test]
 fn renaming_keeps_the_program() {
-    let names = ["examples/tree.vow", "examples/inventory.vow", "examples/webapp/view.vow", "examples/workspace/packages/shapes/shapes.vow", "examples/ledger/lib/account.vow"];
+    let names = ["examples/tree.vow", "examples/inventory.vow", "examples/webapp/view.vow", "examples/workspace/packages/shapes/shapes.vow", "examples/ledger/lib/account.vow", "examples/services.vow"];
     at_once(&names, |n, name| {
         let path = repository().join(name);
         let folder = path.parent().expect("a folder").to_path_buf();
@@ -624,6 +744,8 @@ fn renaming_keeps_the_program() {
                 Ok(e) => e,
                 // The laws of a function go with it, and a law cannot go alone.
                 Err((-32803, why)) if why.contains("as a law of") => continue,
+                // Only `main` gets the real operations of what it needs.
+                Err((-32803, why)) if old == "main" && why.contains("means something else in `main`") => continue,
                 Err(e) => panic!("{old} in {name}: {e:?}"),
             };
             let changed = c.edited(&edit);
@@ -661,6 +783,7 @@ fn renaming_refuses_what_would_change_the_meaning() {
         ("fn |g() -> i64 { 1 }\nfn f(a: i64) -> i64 { a + g() }", "f", Err("declared already")),
         ("fn |g() -> i64 { 1 }", "std.g", Err("error")),
         ("fn |g() -> i64 { 1 }", "let", Err("no name")),
+        ("proc one() -> i64 { 1 }\nservice S { op() -> i64 = one }\nproc |main() -> i64 needs S { S.op() }", "start", Err("means something else")),
         ("fn |g() -> i64 { 1 }", "a b", Err("no name")),
         ("fn |g() -> i64 { 1 }", "g(", Err("no name")),
         ("fn |g() -> i64 { 1 }", "", Err("no name")),
@@ -1116,10 +1239,12 @@ fn a_huge_message_is_left_out() {
     c.shut_down();
 }
 
-/// The client closes the pipe while the server writes.
+/// The client no longer reads: the server ends with the first thing that it cannot say. That may not be its first
+/// answer, because a process that another test has just started holds the other end of the pipe until it is a program.
 #[test]
 fn a_client_that_is_gone() {
     use std::io::{Read, Write};
+    use std::time::{Duration, Instant};
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_vow"))
         .arg("lsp")
         .stdin(std::process::Stdio::piped())
@@ -1130,10 +1255,20 @@ fn a_client_that_is_gone() {
     drop(child.stdout.take());
     let mut input = child.stdin.take().expect("its input");
     let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#;
-    // It may be gone before it has read this.
-    let _ = write!(input, "Content-Length: {}\r\n\r\n{body}", body.len());
-    let _ = input.flush();
-    let status = child.wait().expect("it ends");
+    let end = Instant::now() + Duration::from_secs(120);
+    let status = loop {
+        // It may be gone before it has read this. A second `initialize` is answered, too.
+        let _ = write!(input, "Content-Length: {}\r\n\r\n{body}", body.len());
+        let _ = input.flush();
+        std::thread::sleep(Duration::from_millis(20));
+        if let Some(status) = child.try_wait().expect("its status") {
+            break status;
+        }
+        if Instant::now() > end {
+            let _ = child.kill();
+            panic!("the server goes on without a client");
+        }
+    };
     let mut said = String::new();
     child.stderr.take().expect("its errors").read_to_string(&mut said).expect("text");
     assert_eq!((status.code(), &*said), (Some(1), ""));
@@ -1206,10 +1341,15 @@ fn a_long_session_has_bounded_memory() {
 #[test]
 fn semantic_tokens() {
     tokens_are(
-        "// é\ntype T { t(x: i64) } derive (eq)\nproc f(a: T) -> i64 { let b = a.x; g.h(b) + 1 }\nrec { proc r() -> Unit { r() } }\n",
+        "// é\ntype T { t(x: i64) } derive (eq)\nproc f(a: T) -> i64 { let b = a.x; g.h(b) + 1 }\nrec { proc r() -> Unit { r() } }\n\
+         service S { op(n: i64) -> T = r }\nproc s(needs: i64) -> i64 needs S { provide S { op(n) => S.op(needs) } { 1 } }\nfn q() -> T { op(1)? + ? }\n",
         "// é:comment type:keyword T:type! t:enumMember! x:property! derive:keyword eq:function! proc:keyword f:function! a:parameter! T:type ->:operator \
          let:keyword b:variable! =:operator a:parameter x:property b:variable +:operator 1:number \
-         rec:keyword proc:keyword r:function! ->:operator r:function",
+         rec:keyword proc:keyword r:function! ->:operator r:function \
+         service:keyword S:namespace! op:function! n:parameter! ->:operator T:type =:operator r:function \
+         proc:keyword s:function! needs:parameter! ->:operator needs:keyword S:namespace \
+         provide:keyword S:namespace op:function n:parameter! =>:operator S:namespace op:function needs:parameter 1:number \
+         fn:keyword q:function! ->:operator T:type 1:number ?:operator +:operator ?:macro",
     );
 }
 
@@ -1220,6 +1360,13 @@ fn semantic_tokens_of_short_forms() {
         "proc:keyword f:function! ref:keyword a:parameter! Array:type 3:number n:parameter! where:keyword lo:parameter! 0:number <=:operator n:parameter n:parameter <:operator 3:number \
          print_line:function $\"n {:string n:parameter +:operator 0x1f:number } {{ {:string a:parameter n:parameter }\":string \
          fn:keyword where:function! where:parameter! ->:operator where:parameter",
+    );
+    // Next to services and `?`.
+    tokens_are(
+        "service S { op(n: i64) -> R where 0 <= n = r }\nproc s(ref a: Array(i64, 3)) where a[0] < 3, needs S { print($\"{S.op(a[0])?}\"); }\n",
+        "service:keyword S:namespace! op:function! n:parameter! ->:operator where:keyword 0:number <=:operator n:parameter =:operator r:function \
+         proc:keyword s:function! ref:keyword a:parameter! Array:type 3:number where:keyword a:parameter 0:number <:operator 3:number needs:keyword S:namespace \
+         print:function $\"{:string S:namespace op:function a:parameter 0:number ?:operator }\":string",
     );
 }
 

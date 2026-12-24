@@ -1084,6 +1084,14 @@ impl<'a> FuncGen<'a> {
                 self.asm.store(a, RAX);
                 return Ok(());
             }
+            PrimOp::Ctz => {
+                self.asm.load(RAX, a);
+                self.asm.bytes(&[0xB9, 64, 0, 0, 0]); // mov ecx, 64
+                self.asm.bytes(&[0x48, 0x0F, 0xBC, 0xC0]); // bsf rax, rax: the zero flag is set for 0
+                self.asm.bytes(&[0x48, 0x0F, 0x44, 0xC1]); // cmovz rax, rcx
+                self.asm.store(a, RAX);
+                return Ok(());
+            }
             PrimOp::FSqrt
             | PrimOp::FAbs
             | PrimOp::FNeg
@@ -1242,7 +1250,8 @@ impl<'a> FuncGen<'a> {
             | PrimOp::Load16
             | PrimOp::Load32
             | PrimOp::FLoad32
-            | PrimOp::LoadWord => unreachable!("handled above"),
+            | PrimOp::LoadWord
+            | PrimOp::Ctz => unreachable!("handled above"),
         }
         self.asm.store(a, RAX);
         Ok(())

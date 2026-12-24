@@ -1,0 +1,1386 @@
+// The shortest list of changes that makes one sequence of another: of numbers, of texts line by line or word by word; as a
+// patch, and back. `import "std/diff.vow";`
+//
+//   let patch = diff.unified(old, new, "a/f.txt", "b/f.txt", 3);          // as `diff -u` writes it, "" when they are the same
+//   match diff.apply(old, patch) { ok(t) => .., error(line, why) => .. }   // t is `new`
+//   let v = diff.words(old, new);                                          // the changes as places in the two texts
+//
+// Proved: `diff.numbers(a, b)` returns a `diff.Script(a, b)`, which has a proof that `diff.rebuild`, given `a` and the script, but
+// not `b`, returns `b`. The proof rests on the laws of `vec.Vec` alone. It works like the one in `std/sort.vow`: the search
+// marks what the two have in common, and about that nothing is proved. A look at the result finds that it is `b`, which proves
+// it; if it were not, a script that replaces everything follows, which is proved to make `b`.
+//
+// Tested, not proved: that the script is the shortest one; and what is about texts, since no law says what bytes a string has
+// after two were joined. `ci/diff_test.py` compares with the programs `diff` and `patch`.
+//
+// The search is that of Myers ("An O(ND) Difference Algorithm and Its Variations", 1986) in linear space, after everything that
+// is in only one of the two is set aside. It takes O((n + m) * d) steps for `d` changes among the rest. The script is the
+// shortest one up to 2000 such changes. In a part with more, the search goes on from the best place that it found by then, and
+// the script may be longer.
+
+import "std/eq.vow";
+import "std/intmap.vow";
+import "std/map.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// At the place `at` of the first sequence, `old` elements go and `new` ones of the second, from its place `to` on, come.
+type diff.Edit {
+  edit(at: i64, old: i64, to: i64, new: i64),
+} derive (eq, show)
+
+// Element `i`, or 0 for a place that is not there.
+fn diff.item(ref v: vec.Vec(i64), i: i64) -> i64 {
+  if 0 <= i && i < vec.len(i64, v) { vec.at(i64, v, i) } else { 0 }
+}
+
+fn diff.edit_at(ref v: vec.Vec(diff.Edit), i: i64) -> diff.Edit {
+  if 0 <= i && i < vec.len(diff.Edit, v) {
+    vec.at(diff.Edit, v, i)
+  } else {
+    diff.Edit.edit(0, 0, 0, 0)
+  }
+}
+
+// Appends the elements of `v` from `i` up to and without `end`.
+fn diff.push_range(out: vec.Vec(i64), ref v: vec.Vec(i64), i: i64, end: i64) -> vec.Vec(i64)
+  decreases vec.len(i64, v) - i {
+  if 0 <= i && i < end && i < vec.len(i64, v) {
+    diff.push_range(vec.push(i64, out, diff.item(v, i)), v, i + 1, end)
+  } else {
+    out
+  }
+}
+
+// ----- What a script says -----
+//
+// The edits of a script stand in order. `added` has the elements that come, one edit after the other, so that the second sequence can
+// be made of the first one and the script alone.
+
+fn diff.rebuild_from(
+  out: vec.Vec(i64), ref a: vec.Vec(i64), ref edits: vec.Vec(diff.Edit), ref added: vec.Vec(i64),
+  k: i64, i: i64, j: i64
+) -> vec.Vec(i64) decreases vec.len(diff.Edit, edits) - k {
+  if 0 <= k && k < vec.len(diff.Edit, edits) {
+    diff.rebuild_from(
+      diff.push_range(
+        diff.push_range(out, a, i, diff.edit_at(edits, k).at), added, j,
+        j + diff.edit_at(edits, k).new
+      ),
+      a, edits, added, k + 1, diff.edit_at(edits, k).at + diff.edit_at(edits, k).old,
+      j + diff.edit_at(edits, k).new
+    )
+  } else {
+    diff.push_range(out, a, i, vec.len(i64, a))
+  }
+}
+
+// The second sequence, made of the first one and a script.
+fn diff.rebuild(
+  ref a: vec.Vec(i64), ref edits: vec.Vec(diff.Edit), ref added: vec.Vec(i64)
+) -> vec.Vec(i64) {
+  diff.rebuild_from(vec.new(i64), a, edits, added, 0, 0, 0)
+}
+
+// ----- The proof -----
+//
+// An `if` whose condition is known is one of its branches.
+
+fn diff.then(ghost A: Own, ghost b: Bool, ghost x: A, ghost y: A, ghost h: Eq(Bool, b, true)) -> Eq(
+  A, if b { x } else { y }, x
+) {
+  Eq.elim(
+    Bool, true, b, fn(z: Bool, e: Eq(Bool, true, z)) => Eq(A, if z { x } else { y }, x),
+    eq.sym(Bool, b, true, h), refl(A, x)
+  )
+}
+
+fn diff.otherwise(
+  ghost A: Own, ghost b: Bool, ghost x: A, ghost y: A, ghost h: Eq(Bool, b, false)
+) -> Eq(A, if b { x } else { y }, y) {
+  Eq.elim(
+    Bool, false, b, fn(z: Bool, e: Eq(Bool, false, z)) => Eq(A, if z { x } else { y }, y),
+    eq.sym(Bool, b, false, h), refl(A, y)
+  )
+}
+
+// One step of `diff.push_range`, and none.
+
+fn diff.push_none(
+  ghost out: vec.Vec(i64), ghost v: vec.Vec(i64), ghost i: i64, ghost end: i64,
+  ghost h: Eq(Bool, 0 <= i && i < end && i < vec.len(i64, v), false)
+) -> Eq(vec.Vec(i64), diff.push_range(out, v, i, end), out) {
+  eq.trans(
+    vec.Vec(i64), diff.push_range(out, v, i, end),
+    if 0 <= i && i < end && i < vec.len(i64, v) {
+      diff.push_range(vec.push(i64, out, diff.item(v, i)), v, i + 1, end)
+    } else {
+      out
+    },
+    out, diff.push_range.unfold(out, v, i, end),
+    diff.otherwise(
+      vec.Vec(i64), 0 <= i && i < end && i < vec.len(i64, v),
+      diff.push_range(vec.push(i64, out, diff.item(v, i)), v, i + 1, end), out, h
+    ),
+  )
+}
+
+fn diff.push_one(
+  ghost out: vec.Vec(i64), ghost v: vec.Vec(i64), ghost i: i64, ghost end: i64,
+  ghost h: Eq(Bool, 0 <= i && i < end && i < vec.len(i64, v), true)
+) -> Eq(
+  vec.Vec(i64), diff.push_range(out, v, i, end),
+  diff.push_range(vec.push(i64, out, diff.item(v, i)), v, i + 1, end)
+) {
+  eq.trans(
+    vec.Vec(i64), diff.push_range(out, v, i, end),
+    if 0 <= i && i < end && i < vec.len(i64, v) {
+      diff.push_range(vec.push(i64, out, diff.item(v, i)), v, i + 1, end)
+    } else {
+      out
+    },
+    diff.push_range(vec.push(i64, out, diff.item(v, i)), v, i + 1, end),
+    diff.push_range.unfold(out, v, i, end),
+    diff.then(
+      vec.Vec(i64), 0 <= i && i < end && i < vec.len(i64, v),
+      diff.push_range(vec.push(i64, out, diff.item(v, i)), v, i + 1, end), out, h
+    ),
+  )
+}
+
+// The element does not depend on how its place is written.
+fn diff.same_at(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost j: i64, ghost ilo: Eq(Bool, 0 <= i, true),
+  ghost ihi: Eq(Bool, i < vec.len(T, v), true), ghost jlo: Eq(Bool, 0 <= j, true),
+  ghost jhi: Eq(Bool, j < vec.len(T, v), true), ghost same: Eq(i64, i, j)
+) -> Eq(T, vec.at(T, v, i, ilo, ihi), vec.at(T, v, j, jlo, jhi)) {
+  let at = Eq.elim(
+    i64, i, j,
+    fn(z: i64, e: Eq(i64, i, z)) => (
+      ghost zlo: Eq(Bool, 0 <= z, true), ghost zhi: Eq(Bool, z < vec.len(T, v), true)
+    ) -> Eq(T, vec.at(T, v, i, ilo, ihi), vec.at(T, v, z, zlo, zhi)),
+    same,
+    fn(
+      ghost zlo: Eq(Bool, 0 <= i, true), ghost zhi: Eq(Bool, i < vec.len(T, v), true)
+    ) => vec.at_irrel(T, v, i, ilo, ihi, zlo, zhi),
+  );
+  at(jlo, jhi)
+}
+
+// `diff.item` inside of the vector.
+fn diff.item_is(
+  ghost v: vec.Vec(i64), ghost i: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i < vec.len(i64, v), true)
+) -> Eq(i64, diff.item(v, i), vec.at(i64, v, i, lo, hi)) {
+  ghost let _ = vec.at_irrel(i64, v, i, auto, auto, lo, hi);
+  auto
+}
+
+// The first `i` elements of `v` with the next one are the first `i + 1`.
+fn diff.prefix_push(
+  ghost v: vec.Vec(i64), ghost i: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i < vec.len(i64, v), true), ghost le: Eq(Bool, i <= vec.len(i64, v), true),
+  ghost lo2: Eq(Bool, 0 <= i + 1, true), ghost le2: Eq(Bool, i + 1 <= vec.len(i64, v), true)
+) -> Eq(
+  vec.Vec(i64), vec.push(i64, vec.prefix(i64, v, i, lo, le), diff.item(v, i)),
+  vec.prefix(i64, v, i + 1, lo2, le2)
+) {
+  ghost let p = vec.prefix(i64, v, i, lo, le);
+  ghost let x = diff.item(v, i);
+  ghost let q = vec.push(i64, p, x);
+  ghost let r = vec.prefix(i64, v, i + 1, lo2, le2);
+  ghost let n = vec.len_prefix(i64, v, i, lo, le);
+  ghost let m = vec.len_prefix(i64, v, i + 1, lo2, le2);
+  ghost let l = vec.len_push(i64, p, x);
+  vec.ext(
+    i64, q, r, auto, fn(
+      ghost k: i64, ghost klo: Eq(Bool, 0 <= k, true),
+      ghost khi: Eq(Bool, k < vec.len(i64, q), true),
+      ghost khi2: Eq(Bool, k < vec.len(i64, r), true)
+    ) => {
+      ghost let _ = vec.at_prefix(i64, v, i + 1, lo2, le2, k, klo, auto, khi2);
+      if k < i {
+        ghost let _ = vec.at_push_other(i64, p, x, k, klo, auto, klo, khi);
+        ghost let _ = vec.at_prefix(i64, v, i, lo, le, k, klo);
+        auto
+      } else {
+        ghost let _ = diff.same_at(i64, q, k, vec.len(i64, p), klo, khi);
+        ghost let _ = vec.at_push_last(i64, p, x);
+        ghost let _ = diff.same_at(i64, v, k, i, klo, auto, lo, hi);
+        ghost let _ = diff.item_is(v, i, lo, hi);
+        auto
+      }
+    },
+  )
+}
+
+// All of `v` that is not in `out`, the first `i` elements, pushed onto it: this is `v`.
+fn diff.push_rest(
+  ref v: vec.Vec(i64), ghost out: vec.Vec(i64), i: i64, ghost end: i64,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost le: Eq(Bool, i <= vec.len(i64, v), true),
+  ghost all: Eq(Bool, vec.len(i64, v) <= end, true),
+  ghost is: Eq(vec.Vec(i64), out, vec.prefix(i64, v, i, lo, le))
+) -> Eq(vec.Vec(i64), diff.push_range(out, v, i, end), v) decreases vec.len(i64, v) - i {
+  if i < vec.len(i64, v) {
+    ghost let next = vec.push(i64, out, diff.item(v, i));
+    ghost let longer = eq.trans(
+      vec.Vec(i64), next, vec.push(i64, vec.prefix(i64, v, i, lo, le), diff.item(v, i)),
+      vec.prefix(i64, v, i + 1),
+      eq.cong(
+        vec.Vec(i64), vec.Vec(i64), fn(o: vec.Vec(i64)) => vec.push(i64, o, diff.item(v, i)), out,
+        vec.prefix(i64, v, i, lo, le), is
+      ),
+      diff.prefix_push(v, i, lo, auto, le)
+    );
+    ghost let rest = diff.push_rest(v, next, i + 1, end, auto, auto, all, longer);
+    eq.trans(
+      vec.Vec(i64), diff.push_range(out, v, i, end), diff.push_range(next, v, i + 1, end), v,
+      diff.push_one(out, v, i, end), rest
+    )
+  } else {
+    ghost let n = vec.len_prefix(i64, v, i, lo, le);
+    ghost let whole = vec.ext(
+      i64, vec.prefix(i64, v, i, lo, le), v, auto,
+      fn(
+        ghost k: i64, ghost klo: Eq(Bool, 0 <= k, true),
+        ghost khi: Eq(Bool, k < vec.len(i64, vec.prefix(i64, v, i, lo, le)), true),
+        ghost khi2: Eq(Bool, k < vec.len(i64, v), true)
+      ) => vec.at_prefix(i64, v, i, lo, le, k, klo, khi2, khi),
+    );
+    eq.trans(
+      vec.Vec(i64), diff.push_range(out, v, i, end), out, v, diff.push_none(out, v, i, end),
+      eq.trans(vec.Vec(i64), out, vec.prefix(i64, v, i, lo, le), v, is, whole)
+    )
+  }
+}
+
+// `diff.push_range` can copy all of a vector.
+fn diff.push_all(
+  ref v: vec.Vec(i64), ghost end: i64, ghost all: Eq(Bool, vec.len(i64, v) <= end, true)
+) -> Eq(vec.Vec(i64), diff.push_range(vec.new(i64), v, 0, end), v) {
+  ghost let n = vec.len_prefix(i64, v, 0);
+  ghost let none = vec.ext(
+    i64, vec.new(i64), vec.prefix(i64, v, 0), auto,
+    fn(
+      ghost k: i64, ghost klo: Eq(Bool, 0 <= k, true),
+      ghost khi: Eq(Bool, k < vec.len(i64, vec.new(i64)), true),
+      ghost khi2: Eq(Bool, k < vec.len(i64, vec.prefix(i64, v, 0)), true)
+    ) => auto,
+  );
+  diff.push_rest(v, vec.new(i64), 0, end, auto, auto, all, none)
+}
+
+// Behind the last edit only the rest of `a` follows.
+fn diff.rebuild_end(
+  ghost out: vec.Vec(i64), ghost a: vec.Vec(i64), ghost edits: vec.Vec(diff.Edit),
+  ghost added: vec.Vec(i64), ghost k: i64, ghost i: i64, ghost j: i64,
+  ghost h: Eq(Bool, 0 <= k && k < vec.len(diff.Edit, edits), false)
+) -> Eq(
+  vec.Vec(i64), diff.rebuild_from(out, a, edits, added, k, i, j),
+  diff.push_range(out, a, i, vec.len(i64, a))
+) {
+  ghost let e = diff.edit_at(edits, k);
+  ghost let next = diff.rebuild_from(
+    diff.push_range(
+      diff.push_range(out, a, i, diff.edit_at(edits, k).at), added, j,
+      j + diff.edit_at(edits, k).new
+    ),
+    a, edits, added, k + 1, diff.edit_at(edits, k).at + diff.edit_at(edits, k).old,
+    j + diff.edit_at(edits, k).new
+  );
+  eq.trans(
+    vec.Vec(i64), diff.rebuild_from(out, a, edits, added, k, i, j),
+    if 0 <= k && k < vec.len(diff.Edit, edits) {
+      next
+    } else {
+      diff.push_range(out, a, i, vec.len(i64, a))
+    },
+    diff.push_range(out, a, i, vec.len(i64, a)),
+    diff.rebuild_from.unfold(out, a, edits, added, k, i, j),
+    diff.otherwise(
+      vec.Vec(i64), 0 <= k && k < vec.len(diff.Edit, edits), next,
+      diff.push_range(out, a, i, vec.len(i64, a)), h
+    ),
+  )
+}
+
+fn diff.rebuild_step(
+  ghost out: vec.Vec(i64), ghost a: vec.Vec(i64), ghost edits: vec.Vec(diff.Edit),
+  ghost added: vec.Vec(i64), ghost k: i64, ghost i: i64, ghost j: i64,
+  ghost h: Eq(Bool, 0 <= k && k < vec.len(diff.Edit, edits), true)
+) -> Eq(
+  vec.Vec(i64), diff.rebuild_from(out, a, edits, added, k, i, j),
+  diff.rebuild_from(
+    diff.push_range(
+      diff.push_range(out, a, i, diff.edit_at(edits, k).at), added, j,
+      j + diff.edit_at(edits, k).new
+    ),
+    a, edits, added, k + 1, diff.edit_at(edits, k).at + diff.edit_at(edits, k).old,
+    j + diff.edit_at(edits, k).new
+  ),
+) {
+  ghost let next = diff.rebuild_from(
+    diff.push_range(
+      diff.push_range(out, a, i, diff.edit_at(edits, k).at), added, j,
+      j + diff.edit_at(edits, k).new
+    ),
+    a, edits, added, k + 1, diff.edit_at(edits, k).at + diff.edit_at(edits, k).old,
+    j + diff.edit_at(edits, k).new
+  );
+  eq.trans(
+    vec.Vec(i64), diff.rebuild_from(out, a, edits, added, k, i, j),
+    if 0 <= k && k < vec.len(diff.Edit, edits) {
+      next
+    } else {
+      diff.push_range(out, a, i, vec.len(i64, a))
+    },
+    next, diff.rebuild_from.unfold(out, a, edits, added, k, i, j),
+    diff.then(
+      vec.Vec(i64), 0 <= k && k < vec.len(diff.Edit, edits), next,
+      diff.push_range(out, a, i, vec.len(i64, a)), h
+    ),
+  )
+}
+
+// One edit that takes all of `a` away and puts `b` there gives `b`.
+fn diff.whole_is(
+  ref a: vec.Vec(i64), ref b: vec.Vec(i64), ghost edits: vec.Vec(diff.Edit),
+  ghost added: vec.Vec(i64), ghost one: Eq(i64, vec.len(diff.Edit, edits), 1),
+  ghost at: Eq(i64, diff.edit_at(edits, 0).at, 0),
+  ghost old: Eq(i64, diff.edit_at(edits, 0).old, vec.len(i64, a)),
+  ghost new: Eq(i64, diff.edit_at(edits, 0).new, vec.len(i64, added)),
+  ghost same: Eq(vec.Vec(i64), added, b)
+) -> Eq(vec.Vec(i64), diff.rebuild(a, edits, added), b) {
+  ghost let none: vec.Vec(i64) = vec.new(i64);
+  ghost let kept = diff.push_range(none, a, 0, diff.edit_at(edits, 0).at);
+  ghost let end = 0 + diff.edit_at(edits, 0).new;
+  ghost let i = diff.edit_at(edits, 0).at + diff.edit_at(edits, 0).old;
+  ghost let out = diff.push_range(kept, added, 0, end);
+  ghost let first = diff.rebuild_step(none, a, edits, added, 0, 0, 0);
+  ghost let last = diff.rebuild_end(out, a, edits, added, 0 + 1, i, end);
+  ghost let rest = diff.push_none(out, a, i, vec.len(i64, a));
+  ghost let is_new = eq.trans(
+    vec.Vec(i64), out, diff.push_range(none, added, 0, end), added,
+    eq.cong(
+      vec.Vec(i64), vec.Vec(i64), fn(o: vec.Vec(i64)) => diff.push_range(o, added, 0, end), kept,
+      none, diff.push_none(none, a, 0, diff.edit_at(edits, 0).at)
+    ),
+    diff.push_all(added, end)
+  );
+  eq.trans(
+    vec.Vec(i64), diff.rebuild(a, edits, added), out, b,
+    eq.trans(
+      vec.Vec(i64), diff.rebuild(a, edits, added),
+      diff.rebuild_from(out, a, edits, added, 0 + 1, i, end), out, first,
+      eq.trans(
+        vec.Vec(i64), diff.rebuild_from(out, a, edits, added, 0 + 1, i, end),
+        diff.push_range(out, a, i, vec.len(i64, a)), out, last, rest
+      ),
+    ),
+    eq.trans(vec.Vec(i64), out, added, b, is_new, same)
+  )
+}
+
+// A script with the proof that it makes `b` of `a`.
+type diff.Script(a: vec.Vec(i64), b: vec.Vec(i64)) : Own {
+  script(
+    edits: vec.Vec(diff.Edit), added: vec.Vec(i64),
+    ghost is: Eq(vec.Vec(i64), diff.rebuild(a, edits, added), b)
+  ),
+}
+
+// The same for a branch that uses the proof of the condition.
+fn diff.given(
+  ghost b: Bool, ghost f: (ghost h: Eq(Bool, b, true)) -> diff.Edit, ghost d: diff.Edit,
+  ghost same: diff.Edit, is: (ghost h: Eq(Bool, b, true)) -> Eq(diff.Edit, f(h), same),
+  ghost h: Eq(Bool, b, true)
+) -> Eq(diff.Edit, if b with z { f(z) } else { d }, same) {
+  Eq.elim(
+    Bool, true, b,
+    fn(y: Bool, e: Eq(Bool, true, y)) => (
+      ghost f: (ghost h: Eq(Bool, y, true)) -> diff.Edit,
+      is: (ghost h: Eq(Bool, y, true)) -> Eq(diff.Edit, f(h), same)
+    ) -> Eq(diff.Edit, if y with z { f(z) } else { d }, same),
+    eq.sym(Bool, b, true, h),
+    fn(
+      ghost f: (ghost h: Eq(Bool, true, true)) -> diff.Edit,
+      is: (ghost h: Eq(Bool, true, true)) -> Eq(diff.Edit, f(h), same)
+    ) => is(refl(Bool, true)),
+  )(f, is)
+}
+
+// `diff.edit_at` inside of the vector.
+fn diff.edit_is(
+  ghost v: vec.Vec(diff.Edit), ghost i: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i < vec.len(diff.Edit, v), true)
+) -> Eq(diff.Edit, diff.edit_at(v, i), vec.at(diff.Edit, v, i, lo, hi)) {
+  diff.given(
+    0 <= i && i < vec.len(diff.Edit, v),
+    fn(ghost h: Eq(Bool, 0 <= i && i < vec.len(diff.Edit, v), true)) => vec.at(diff.Edit, v, i),
+    diff.Edit.edit(0, 0, 0, 0), vec.at(diff.Edit, v, i, lo, hi),
+    fn(ghost h: Eq(Bool, 0 <= i && i < vec.len(diff.Edit, v), true)) => vec.at_irrel(
+      diff.Edit, v, i, auto, auto, lo, hi
+    ),
+  )
+}
+
+// The only edit of a script with one, field by field.
+fn diff.only_at(ghost e: diff.Edit) -> Eq(
+  diff.Edit, diff.edit_at(vec.push(diff.Edit, vec.new(diff.Edit), e), 0), e
+) {
+  ghost let v = vec.push(diff.Edit, vec.new(diff.Edit), e);
+  ghost let n = vec.len(diff.Edit, vec.new(diff.Edit));
+  ghost let zero = vec.len_new(diff.Edit);
+  ghost let one = vec.len_push(diff.Edit, vec.new(diff.Edit), e);
+  eq.trans(
+    diff.Edit, diff.edit_at(v, 0), vec.at(diff.Edit, v, n), e,
+    eq.trans(
+      diff.Edit, diff.edit_at(v, 0), vec.at(diff.Edit, v, 0), vec.at(diff.Edit, v, n),
+      diff.edit_is(v, 0), diff.same_at(diff.Edit, v, 0, n)
+    ),
+    vec.at_push_last(diff.Edit, vec.new(diff.Edit), e)
+  )
+}
+
+// The script that takes all of `a` away and puts `b` there.
+fn diff.whole(ref a: vec.Vec(i64), ref b: vec.Vec(i64)) -> diff.Script(a, b) {
+  let e = diff.Edit.edit(0, vec.len(i64, a), 0, vec.len(i64, b));
+  let edits = vec.push(diff.Edit, vec.new(diff.Edit), e);
+  let added = diff.push_range(vec.new(i64), b, 0, vec.len(i64, b));
+  ghost let _ = vec.len_push(diff.Edit, vec.new(diff.Edit), e);
+  ghost let only = diff.only_at(e);
+  ghost let first = diff.edit_at(vec.push(diff.Edit, vec.new(diff.Edit), e), 0);
+  ghost let at = eq.cong(diff.Edit, i64, fn(x: diff.Edit) => x.at, first, e, only);
+  ghost let old = eq.cong(diff.Edit, i64, fn(x: diff.Edit) => x.old, first, e, only);
+  ghost let new = eq.cong(diff.Edit, i64, fn(x: diff.Edit) => x.new, first, e, only);
+  ghost let same = diff.push_all(b, vec.len(i64, b));
+  ghost let long = eq.cong(
+    vec.Vec(i64), i64, fn(v: vec.Vec(i64)) => vec.len(i64, v), added, b, same
+  );
+  ghost let is = diff.whole_is(a, b, edits, added, auto, auto, auto, auto, same);
+  diff.Script.script(a, b, edits, added, is)
+}
+
+type diff.Same(v: vec.Vec(i64), w: vec.Vec(i64)) { yes(ghost is: Eq(vec.Vec(i64), v, w)), no }
+
+// Whether two vectors are the same, with the proof.
+fn diff.same_from(
+  ref v: vec.Vec(i64), ref w: vec.Vec(i64), i: i64,
+  ghost len: Eq(i64, vec.len(i64, v), vec.len(i64, w)), ghost lo: Eq(Bool, 0 <= i, true),
+  ghost before: (ghost k: i64, ghost klo: Eq(Bool, 0 <= k, true), ghost khi: Eq(Bool, k < i, true))
+    -> Eq(i64, diff.item(v, k), diff.item(w, k)),
+) -> diff.Same(v, w) decreases vec.len(i64, v) - i {
+  if i < vec.len(i64, v) {
+    if diff.item(v, i) == diff.item(w, i) {
+      diff.same_from(
+        v, w, i + 1, len, auto, fn(
+          ghost k: i64, ghost klo: Eq(Bool, 0 <= k, true), ghost khi: Eq(Bool, k < i + 1, true)
+        ) => if k < i {
+          before(k, klo, auto)
+        } else {
+          ghost let _ = eq.cong(i64, i64, fn(z: i64) => diff.item(v, z), k, i, auto);
+          ghost let _ = eq.cong(i64, i64, fn(z: i64) => diff.item(w, z), k, i, auto);
+          auto
+        },
+      )
+    } else {
+      diff.Same.no(v, w)
+    }
+  } else {
+    diff.Same.yes(
+      v, w, vec.ext(
+        i64, v, w, len, fn(
+          ghost k: i64, ghost klo: Eq(Bool, 0 <= k, true),
+          ghost khi: Eq(Bool, k < vec.len(i64, v), true),
+          ghost khi2: Eq(Bool, k < vec.len(i64, w), true)
+        ) => {
+          ghost let _ = before(k, klo, auto);
+          ghost let _ = diff.item_is(v, k, klo, khi);
+          ghost let _ = diff.item_is(w, k, klo, khi2);
+          auto
+        },
+      ),
+    )
+  }
+}
+
+// The elements that come, in order.
+proc diff.added(ref b: vec.Vec(i64), ref edits: vec.Vec(diff.Edit)) -> vec.Vec(i64) {
+  loop (k: i64 = 0, out: vec.Vec(i64) = vec.new(i64)) -> vec.Vec(i64) {
+    if k < vec.len(diff.Edit, edits) {
+      let e = diff.edit_at(edits, k);
+      continue(k + 1, diff.push_range(out, b, e.to, e.to + e.new))
+    } else {
+      break(out)
+    }
+  }
+}
+
+// The script of these edits, when they make `b` of `a`; or else one that does.
+proc diff.proved(
+  ref a: vec.Vec(i64), ref b: vec.Vec(i64), edits: vec.Vec(diff.Edit)
+) -> diff.Script(a, b) {
+  let added = diff.added(b, edits);
+  let r = diff.rebuild(a, edits, added);
+  let same: diff.Same(r, b) = if vec.len(i64, r) == vec.len(i64, b) {
+    diff.same_from(
+      r, b, 0, auto, auto,
+      fn(ghost k: i64, ghost klo: Eq(Bool, 0 <= k, true), ghost khi: Eq(Bool, k < 0, true)) => auto
+    )
+  } else {
+    diff.Same.no(r, b)
+  };
+  match same {
+    yes(is) => {
+      vec.drop(i64, r);
+      diff.Script.script(a, b, edits, added, is)
+    },
+    no => {
+      vec.drop(i64, r);
+      vec.drop(diff.Edit, edits);
+      vec.drop(i64, added);
+      diff.whole(a, b)
+    },
+  }
+}
+
+// ----- The search -----
+//
+// A path goes from the corner (0, 0) to (n, m): a step to the right takes an element of `x` away, a step down puts one of `y`
+// there, and where the two elements are the same it goes on diagonally for nothing. Paths are followed from both corners. `ahead` says how far
+// to the right the ones from the first corner are on each diagonal `i - j`, `back` the ones from the last corner. Where the two
+// meet, the box is cut in two.
+
+// How many changes one step of the search follows from each of the two corners.
+fn diff.most() -> i64 {
+  1000
+}
+
+fn diff.put(v: vec.Vec(i64), i: i64, x: i64) -> vec.Vec(i64) {
+  if 0 <= i && i < vec.len(i64, v) { vec.set(i64, v, i, x) } else { v }
+}
+
+proc diff.zeros(n: i64) -> vec.Vec(i64) {
+  loop (i: i64 = 0, v: vec.Vec(i64) = vec.with_capacity(i64, n)) -> vec.Vec(i64) {
+    if i < n { continue(i + 1, vec.push(i64, v, 0)) } else { break(v) }
+  }
+}
+
+// The part of `x` from `i` up to `i_end` against that of `y` from `j` up to `j_end`.
+type diff.Box {
+  box(i: i64, i_end: i64, j: i64, j_end: i64),
+}
+
+fn diff.box_at(ref v: vec.Vec(diff.Box), i: i64) -> diff.Box {
+  if 0 <= i && i < vec.len(diff.Box, v) { vec.at(diff.Box, v, i) } else { diff.Box.box(0, 0, 0, 0) }
+}
+
+// The first place in `x` from `i` on that is not the same as the one in `y` from `j` on.
+fn diff.slide(
+  ref x: vec.Vec(i64), ref y: vec.Vec(i64), i: i64, i_end: i64, j: i64, j_end: i64
+) -> i64
+  decreases vec.len(i64, x) - i {
+  if 0 <= i && i < i_end && 0 <= j && j < j_end && i < vec.len(i64, x) && j < vec.len(i64, y) {
+    if vec.at(i64, x, i) == vec.at(i64, y, j) {
+      diff.slide(x, y, i + 1, i_end, j + 1, j_end)
+    } else {
+      i
+    }
+  } else {
+    i
+  }
+}
+
+// The same backwards: the elements before `i` and `j`, down to `i_lo` and `j_lo`.
+fn diff.slide_back(
+  ref x: vec.Vec(i64), ref y: vec.Vec(i64), i: i64, i_lo: i64, j: i64, j_lo: i64
+) -> i64
+  decreases i {
+  if 0 < i && i_lo < i && 0 < j && j_lo < j && i <= vec.len(i64, x) && j <= vec.len(i64, y) {
+    if vec.at(i64, x, i - 1) == vec.at(i64, y, j - 1) {
+      diff.slide_back(x, y, i - 1, i_lo, j - 1, j_lo)
+    } else {
+      i
+    }
+  } else {
+    i
+  }
+}
+
+// One more change in all paths of one direction: the places on the diagonals, and where a path met one of the other direction.
+type diff.Round : Own {
+  apart(v: vec.Vec(i64)),
+  met(v: vec.Vec(i64), i: i64, j: i64),
+}
+
+// `ahead` on the diagonals from `lo` to `hi`, every other one. `mid` is where the diagonal 0 is. The paths of `back` are on the diagonals
+// from `blo` to `bhi`, and `meets` says that this direction is the one in which they can meet.
+proc diff.forward(
+  ref x: vec.Vec(i64), ref y: vec.Vec(i64), b: diff.Box, mid: i64, lo: i64, hi: i64,
+  ahead: vec.Vec(i64), ref back: vec.Vec(i64), blo: i64, bhi: i64, meets: Bool
+) -> diff.Round {
+  loop (d: i64 = hi, ahead: vec.Vec(i64) = ahead) -> diff.Round {
+    if d < lo {
+      break(diff.Round.apart(ahead))
+    } else {
+      let left = diff.item(ahead, mid + d - 1);
+      let above = diff.item(ahead, mid + d + 1);
+      let i = if above <= left { left + 1 } else { above };
+      let i = diff.slide(x, y, i, b.i_end, i - d, b.j_end);
+      let ahead = diff.put(ahead, mid + d, i);
+      if meets && blo <= d && d <= bhi && diff.item(back, mid + d) <= i {
+        break(diff.Round.met(ahead, i, i - d))
+      } else {
+        continue(d - 2, ahead)
+      }
+    }
+  }
+}
+
+proc diff.backward(
+  ref x: vec.Vec(i64), ref y: vec.Vec(i64), b: diff.Box, mid: i64, lo: i64, hi: i64,
+  back: vec.Vec(i64), ref ahead: vec.Vec(i64), flo: i64, fhi: i64, meets: Bool
+) -> diff.Round {
+  loop (d: i64 = hi, back: vec.Vec(i64) = back) -> diff.Round {
+    if d < lo {
+      break(diff.Round.apart(back))
+    } else {
+      let left = diff.item(back, mid + d - 1);
+      let above = diff.item(back, mid + d + 1);
+      let i = if left < above { left } else { above - 1 };
+      let i = diff.slide_back(x, y, i, b.i, i - d, b.j);
+      let back = diff.put(back, mid + d, i);
+      if meets && flo <= d && d <= fhi && i <= diff.item(ahead, mid + d) {
+        break(diff.Round.met(back, i, i - d))
+      } else {
+        continue(d - 2, back)
+      }
+    }
+  }
+}
+
+// The place on `v` that is furthest from the corner it began at, inside of the box. `sign` is 1 for `ahead` and -1 for `back`.
+type diff.Best {
+  best(i: i64, j: i64),
+}
+
+proc diff.best(
+  ref v: vec.Vec(i64), b: diff.Box, mid: i64, lo: i64, hi: i64, sign: i64
+) -> diff.Best {
+  loop (
+    d: i64 = lo,
+    best: diff.Best = if 0 < sign {
+      diff.Best.best(b.i, b.j)
+    } else {
+      diff.Best.best(b.i_end, b.j_end)
+    },
+  ) -> diff.Best {
+    if hi < d {
+      break(best)
+    } else {
+      let i = std.max(b.i, std.min(b.i_end, diff.item(v, mid + d)));
+      let j = std.max(b.j, std.min(b.j_end, i - d));
+      let i = std.max(b.i, std.min(b.i_end, j + d));
+      continue(
+        d + 2,
+        if (best.i + best.j) * sign < (i + j) * sign && i - j == d {
+          diff.Best.best(i, j)
+        } else {
+          best
+        },
+      )
+    }
+  }
+}
+
+type diff.Cut : Own { cut(ahead: vec.Vec(i64), back: vec.Vec(i64), i: i64, j: i64) }
+
+// Where to cut a box whose first elements differ, and whose last ones, too, and of which no side is empty.
+proc diff.middle(
+  ref x: vec.Vec(i64), ref y: vec.Vec(i64), b: diff.Box, mid: i64, ahead: vec.Vec(i64),
+  back: vec.Vec(i64)
+) -> diff.Cut {
+  // The diagonals that go through the box, and those of its two corners.
+  let least = b.i - b.j_end;
+  let greatest = b.i_end - b.j;
+  let from = b.i - b.j;
+  let to = b.i_end - b.j_end;
+  let odd = i64.and(from - to, 1) == 1;
+  let none = 4611686018427387904;
+  loop (
+    n: i64 = 1, flo: i64 = from, fhi: i64 = from, blo: i64 = to, bhi: i64 = to,
+    ahead: vec.Vec(i64) = diff.put(ahead, mid + from, b.i),
+    back: vec.Vec(i64) = diff.put(back, mid + to, b.i_end)
+  ) -> diff.Cut {
+    // One diagonal more on each side, or one less where the box ends.
+    let ahead = if least < flo { diff.put(ahead, mid + flo - 2, -1) } else { ahead };
+    let flo = if least < flo { flo - 1 } else { flo + 1 };
+    let ahead = if fhi < greatest { diff.put(ahead, mid + fhi + 2, -1) } else { ahead };
+    let fhi = if fhi < greatest { fhi + 1 } else { fhi - 1 };
+    match diff.forward(x, y, b, mid, flo, fhi, ahead, back, blo, bhi, odd) {
+      met(ahead, i, j) => break(diff.Cut.cut(ahead, back, i, j)),
+      apart(ahead) => {
+        let back = if least < blo { diff.put(back, mid + blo - 2, none) } else { back };
+        let blo = if least < blo { blo - 1 } else { blo + 1 };
+        let back = if bhi < greatest { diff.put(back, mid + bhi + 2, none) } else { back };
+        let bhi = if bhi < greatest { bhi + 1 } else { bhi - 1 };
+        match diff.backward(x, y, b, mid, blo, bhi, back, ahead, flo, fhi, !odd) {
+          met(back, i, j) => break(diff.Cut.cut(ahead, back, i, j)),
+          apart(back) => if n < diff.most() {
+            continue(n + 1, flo, fhi, blo, bhi, ahead, back)
+          } else {
+            let f = diff.best(ahead, b, mid, flo, fhi, 1);
+            let g = diff.best(back, b, mid, blo, bhi, -1);
+            let far = b.i_end + b.j_end - g.i - g.j < f.i + f.j - b.i - b.j;
+            break(
+              diff.Cut.cut(ahead, back, if far { f.i } else { g.i }, if far { f.j } else { g.j })
+            )
+          },
+        }
+      },
+    }
+  }
+}
+
+// What is the same in both: `x[i]` is kept when `keep_x[i]` is 1, and the kept ones of both are pairs, in order.
+type diff.Kept : Own {
+  kept(x: vec.Vec(i64), y: vec.Vec(i64)),
+}
+
+// Marks `n` pairs from `i` and `j` on. `px` and `py` say where the elements stood before others were set aside.
+proc diff.mark(
+  k: diff.Kept, ref px: vec.Vec(i64), ref py: vec.Vec(i64), i: i64, j: i64, n: i64
+) -> diff.Kept {
+  let kept(x, y) = k;
+  loop (k: i64 = 0, x: vec.Vec(i64) = x, y: vec.Vec(i64) = y) -> diff.Kept {
+    if k < n {
+      let at = diff.item(px, i + k);
+      let to = diff.item(py, j + k);
+      continue(k + 1, diff.put(x, at, 1), diff.put(y, to, 1))
+    } else {
+      break(diff.Kept.kept(x, y))
+    }
+  }
+}
+
+type diff.Popped : Own { popped(rest: vec.Vec(diff.Box), box: diff.Box) }
+
+proc diff.pop(v: vec.Vec(diff.Box)) -> diff.Popped {
+  if 0 < vec.len(diff.Box, v) {
+    let taken(rest, b) = vec.pop(diff.Box, v);
+    diff.Popped.popped(rest, b)
+  } else {
+    diff.Popped.popped(v, diff.Box.box(0, 0, 0, 0))
+  }
+}
+
+proc diff.search(
+  ref x: vec.Vec(i64), ref y: vec.Vec(i64), ref px: vec.Vec(i64), ref py: vec.Vec(i64),
+  kept: diff.Kept
+) -> diff.Kept {
+  let n = vec.len(i64, x);
+  let m = vec.len(i64, y);
+  loop (
+    boxes: vec.Vec(diff.Box) = vec.push(diff.Box, vec.new(diff.Box), diff.Box.box(0, n, 0, m)),
+    kept: diff.Kept = kept, ahead: vec.Vec(i64) = diff.zeros(n + m + 5),
+    back: vec.Vec(i64) = diff.zeros(n + m + 5)
+  ) -> diff.Kept {
+    if vec.len(diff.Box, boxes) == 0 {
+      vec.drop(diff.Box, boxes);
+      vec.drop(i64, ahead);
+      vec.drop(i64, back);
+      break(kept)
+    } else {
+      let popped(boxes, b) = diff.pop(boxes);
+      let i = diff.slide(x, y, b.i, b.i_end, b.j, b.j_end);
+      let j = b.j + i - b.i;
+      let kept = diff.mark(kept, px, py, b.i, b.j, i - b.i);
+      let i_end = diff.slide_back(x, y, b.i_end, i, b.j_end, j);
+      let j_end = b.j_end - (b.i_end - i_end);
+      let kept = diff.mark(kept, px, py, i_end, j_end, b.i_end - i_end);
+      if i_end <= i || j_end <= j {
+        continue(boxes, kept, ahead, back)
+      } else {
+        let cut(ahead, back, ci, cj) = diff.middle(
+          x, y, diff.Box.box(i, i_end, j, j_end), m + 2, ahead, back
+        );
+        let boxes = vec.push(diff.Box, boxes, diff.Box.box(i, ci, j, cj));
+        continue(vec.push(diff.Box, boxes, diff.Box.box(ci, i_end, cj, j_end)), kept, ahead, back)
+      }
+    }
+  }
+}
+
+// The elements of `v` that are marked in `there`, and where they stand.
+type diff.Some : Own {
+  some(items: vec.Vec(i64), places: vec.Vec(i64)),
+}
+
+proc diff.common(ref v: vec.Vec(i64), ref there: vec.Vec(i64)) -> diff.Some {
+  loop (
+    i: i64 = 0, items: vec.Vec(i64) = vec.new(i64), places: vec.Vec(i64) = vec.new(i64)
+  ) -> diff.Some {
+    if i < vec.len(i64, v) {
+      let x = diff.item(v, i);
+      if diff.item(there, x) == 1 {
+        continue(i + 1, vec.push(i64, items, x), vec.push(i64, places, i))
+      } else {
+        continue(i + 1, items, places)
+      }
+    } else {
+      break(diff.Some.some(items, places))
+    }
+  }
+}
+
+// 1 for each number below `n` that is in `v`.
+proc diff.there(ref v: vec.Vec(i64), n: i64) -> vec.Vec(i64) {
+  loop (i: i64 = 0, out: vec.Vec(i64) = diff.zeros(n)) -> vec.Vec(i64) {
+    if i < vec.len(i64, v) {
+      continue(i + 1, diff.put(out, diff.item(v, i), 1))
+    } else {
+      break(out)
+    }
+  }
+}
+
+// The end of the elements from `i` on whose mark is `mark`.
+fn diff.run_end(ref v: vec.Vec(i64), mark: i64, i: i64) -> i64
+  decreases vec.len(i64, v) - i {
+  if 0 <= i && i < vec.len(i64, v) {
+    if vec.at(i64, v, i) == mark { diff.run_end(v, mark, i + 1) } else { i }
+  } else {
+    i
+  }
+}
+
+proc diff.edits(k: diff.Kept) -> vec.Vec(diff.Edit) {
+  let kept(x, y) = k;
+  loop (
+    i: i64 = 0, j: i64 = 0, x: vec.Vec(i64) = x, y: vec.Vec(i64) = y,
+    out: vec.Vec(diff.Edit) = vec.new(diff.Edit)
+  ) -> vec.Vec(diff.Edit) {
+    let same = std.min(diff.run_end(x, 1, i) - i, diff.run_end(y, 1, j) - j);
+    let i = i + same;
+    let j = j + same;
+    let old = diff.run_end(x, 0, i) - i;
+    let new = diff.run_end(y, 0, j) - j;
+    if old == 0 && new == 0 {
+      vec.drop(i64, x);
+      vec.drop(i64, y);
+      break(out)
+    } else {
+      continue(i + old, j + new, x, y, vec.push(diff.Edit, out, diff.Edit.edit(i, old, j, new)))
+    }
+  }
+}
+
+// The edits for numbers of which none is below 0 or above `most`.
+proc diff.shortest(ref a: vec.Vec(i64), ref b: vec.Vec(i64), most: i64) -> vec.Vec(diff.Edit) {
+  let in_a = diff.there(a, most + 1);
+  let in_b = diff.there(b, most + 1);
+  let some(x, px) = diff.common(a, in_b);
+  let some(y, py) = diff.common(b, in_a);
+  vec.drop(i64, in_a);
+  vec.drop(i64, in_b);
+  let kept = diff.search(
+    x, y, px, py, diff.Kept.kept(diff.zeros(vec.len(i64, a)), diff.zeros(vec.len(i64, b)))
+  );
+  vec.drop(i64, x);
+  vec.drop(i64, y);
+  vec.drop(i64, px);
+  vec.drop(i64, py);
+  diff.edits(kept)
+}
+
+fn diff.all_below(
+  ref v: vec.Vec(i64), most: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true)
+) -> Bool decreases vec.len(i64, v) - i {
+  if i < vec.len(i64, v) {
+    let x = vec.at(i64, v, i);
+    if 0 <= x && x <= most { diff.all_below(v, most, i + 1) } else { false }
+  } else {
+    true
+  }
+}
+
+type diff.Named : Own { named(v: vec.Vec(i64), names: intmap.Map(i64)) }
+
+// `v` with 0, 1, .. for each number, in the order in which they come.
+proc diff.rename(ref v: vec.Vec(i64), names: intmap.Map(i64)) -> diff.Named {
+  loop (
+    i: i64 = 0, out: vec.Vec(i64) = vec.new(i64), names: intmap.Map(i64) = names
+  ) -> diff.Named {
+    if i < vec.len(i64, v) {
+      let x = diff.item(v, i);
+      let next = intmap.len(i64, names);
+      let n = intmap.get(i64, names, x, next);
+      continue(
+        i + 1, vec.push(i64, out, n),
+        if n == next { intmap.set(i64, names, x, next) } else { names }
+      )
+    } else {
+      break(diff.Named.named(out, names))
+    }
+  }
+}
+
+// The shortest script that makes `b` of `a`, two sequences of numbers. For sequences of something else, give the same number to what is the same.
+proc diff.numbers(ref a: vec.Vec(i64), ref b: vec.Vec(i64)) -> diff.Script(a, b) {
+  let most = vec.len(i64, a) + vec.len(i64, b);
+  let edits = if diff.all_below(a, most, 0) && diff.all_below(b, most, 0) {
+    diff.shortest(a, b, most)
+  } else {
+    let named(x, names) = diff.rename(a, intmap.new(i64));
+    let named(y, names) = diff.rename(b, names);
+    intmap.free(i64, names, fn(n: i64) => Unit.unit);
+    let edits = diff.shortest(x, y, most);
+    vec.drop(i64, x);
+    vec.drop(i64, y);
+    edits
+  };
+  diff.proved(a, b, edits)
+}
+
+// ----- Texts -----
+
+// A text in pieces: `starts` has the place of each one and then the end of the text, `numbers` one number for each, the same for the same
+// piece. `known` has the numbers.
+type diff.Pieces : Own {
+  pieces(starts: vec.Vec(i64), numbers: vec.Vec(i64), known: map.Map(i64)),
+}
+
+// The end of the line that begins at `i`, after its newline.
+fn diff.line_end(ref s: Str, i: i64) -> i64 {
+  match text.find_byte(s, '\n', i) {
+    some(n) => n + 1,
+    none => Str.len(s),
+  }
+}
+
+// 1 for what words are made of, 2 for blanks, 0 for all else.
+fn diff.kind(b: i64) -> i64 {
+  if text.is_digit(b) || b == '_' || 127 < b || (97 <= i64.or(b, 32) && i64.or(b, 32) <= 122) {
+    1
+  } else if b == ' ' || b == '\t' {
+    2
+  } else {
+    0
+  }
+}
+
+fn diff.kind_end(ref s: Str, kind: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
+  decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    if diff.kind(Str.byte(s, i)) == kind { diff.kind_end(s, kind, i + 1) } else { i }
+  } else {
+    i
+  }
+}
+
+// The end of the word, of the blanks or of the one other byte at `i`.
+fn diff.word_end(ref s: Str, i: i64) -> i64 {
+  let kind = diff.kind(text.byte_at(s, i));
+  if 0 < kind && 0 <= i { diff.kind_end(s, kind, i) } else { i + 1 }
+}
+
+proc diff.cut(ref s: Str, words: Bool, known: map.Map(i64)) -> diff.Pieces {
+  loop (
+    i: i64 = 0, starts: vec.Vec(i64) = vec.new(i64), numbers: vec.Vec(i64) = vec.new(i64),
+    known: map.Map(i64) = known
+  ) -> diff.Pieces {
+    if Str.len(s) <= i {
+      break(diff.Pieces.pieces(vec.push(i64, starts, i), numbers, known))
+    } else {
+      let end = if words { diff.word_end(s, i) } else { diff.line_end(s, i) };
+      let piece = text.slice(s, i, end);
+      let next = map.len(i64, known);
+      let n = map.get(i64, known, piece, next);
+      let known = if n == next { map.set(i64, known, piece, next) } else { known };
+      Str.drop(piece);
+      continue(end, vec.push(i64, starts, i), vec.push(i64, numbers, n), known)
+    }
+  }
+}
+
+// The edits between two texts, counted in pieces, and where the pieces are.
+type diff.Texts : Own {
+  texts(edits: vec.Vec(diff.Edit), a: vec.Vec(i64), b: vec.Vec(i64)),
+}
+
+proc diff.texts(ref a: Str, ref b: Str, words: Bool) -> diff.Texts {
+  let pieces(a_starts, x, known) = diff.cut(a, words, map.new(i64));
+  let pieces(b_starts, y, known) = diff.cut(b, words, known);
+  map.free(i64, known, fn(n: i64) => Unit.unit);
+  match diff.numbers(x, y) {
+    script(edits, added, _) => {
+      vec.drop(i64, added);
+      vec.drop(i64, x);
+      vec.drop(i64, y);
+      diff.Texts.texts(edits, a_starts, b_starts)
+    },
+  }
+}
+
+// The edits counted in bytes.
+proc diff.in_bytes(t: diff.Texts) -> vec.Vec(diff.Edit) {
+  let texts(edits, a, b) = t;
+  loop (
+    k: i64 = 0, edits: vec.Vec(diff.Edit) = edits, a: vec.Vec(i64) = a, b: vec.Vec(i64) = b
+  ) -> vec.Vec(diff.Edit) {
+    if k < vec.len(diff.Edit, edits) && 0 <= k {
+      let edit(at, old, to, new) = vec.at(diff.Edit, edits, k);
+      let i = diff.item(a, at);
+      let j = diff.item(b, to);
+      let e = diff.Edit.edit(i, diff.item(a, at + old) - i, j, diff.item(b, to + new) - j);
+      continue(k + 1, vec.set(diff.Edit, edits, k, e), a, b)
+    } else {
+      vec.drop(i64, a);
+      vec.drop(i64, b);
+      break(edits)
+    }
+  }
+}
+
+// What to change in the text `a` to get `b`, whole lines at a time: places and lengths in bytes, in order. `text.slice(a, e.at, e.at + e.old)`
+// goes, and `text.slice(b, e.to, e.to + e.new)` comes.
+proc diff.lines(ref a: Str, ref b: Str) -> vec.Vec(diff.Edit) {
+  diff.in_bytes(diff.texts(a, b, false))
+}
+
+// The same with words, runs of blanks, and single other characters. A word is made of letters, digits, `_` and everything that is not ASCII.
+proc diff.words(ref a: Str, ref b: Str) -> vec.Vec(diff.Edit) {
+  diff.in_bytes(diff.texts(a, b, true))
+}
+
+// ----- Patches -----
+
+// Appends the name of a file for a header, in quotes and with escapes when it has bytes that would end the line or the name.
+proc diff.push_name(out: Str, ref name: Str) -> Str {
+  let plain = loop (i: i64 = 0) -> Bool {
+    let b = text.byte_at(name, i);
+    if b < 0 {
+      break(true)
+    } else if b < 32 || b == 127 || b == '"' || b == '\\' {
+      break(false)
+    } else {
+      continue(i + 1)
+    }
+  };
+  if plain {
+    // Behind a tab `patch` expects the time, so that a name may have spaces.
+    let out = Str.concat(out, name);
+    match text.find_byte(name, ' ', 0) {
+      some(_) => Str.push(out, '\t'),
+      none => out,
+    }
+  } else {
+    loop (i: i64 = 0, out: Str = Str.push(out, '"')) -> Str {
+      let b = text.byte_at(name, i);
+      if b < 0 {
+        break(Str.push(out, '"'))
+      } else if b == '"' || b == '\\' {
+        continue(i + 1, text.push_byte(Str.push(out, '\\'), b))
+      } else if b < 32 || b == 127 {
+        let out = text.push_byte(Str.push(out, '\\'), '0' + i64.shr_u(b, 6));
+        continue(
+          i + 1,
+          text.push_byte(
+            text.push_byte(out, '0' + i64.and(i64.shr_u(b, 3), 7)), '0' + i64.and(b, 7)
+          ),
+        )
+      } else {
+        continue(i + 1, text.push_byte(out, b))
+      }
+    }
+  }
+}
+
+// `7,3`, for three lines from line 7 on (`at` counts from 0); `7` for one; `6,0` for none after line 6.
+fn diff.push_place(out: Str, at: i64, n: i64) -> Str {
+  let out = std.push_i64(out, if n == 0 { at } else { at + 1 });
+  if n == 1 { out } else { std.push_i64(Str.push(out, ','), n) }
+}
+
+// Appends the lines from `i` up to `end`, each after `mark`.
+proc diff.push_lines(
+  out: Str, ref s: Str, ref starts: vec.Vec(i64), i: i64, end: i64, mark: i64
+) -> Str {
+  loop (i: i64 = i, out: Str = out) -> Str {
+    if i < end {
+      let to = diff.item(starts, i + 1);
+      let out = text.append_range(text.push_byte(out, mark), s, diff.item(starts, i), to);
+      continue(
+        i + 1,
+        if text.byte_at(s, to - 1) == '\n' {
+          out
+        } else {
+          Str.concat(out, "\n\\ No newline at end of file\n")
+        },
+      )
+    } else {
+      break(out)
+    }
+  }
+}
+
+// The changes from `a` to `b` as a patch in the unified format, with `context` lines around them (3 is usual); "" when the texts are the
+// same. `old` and `new` are the names of the files in the header.
+proc diff.unified(ref a: Str, ref b: Str, ref old: Str, ref new: Str, context: i64) -> Str {
+  let texts(edits, xs, ys) = diff.texts(a, b, false);
+  let context = text.clamp(context, 0, 1000000000);
+  let count = vec.len(diff.Edit, edits);
+  let lines = vec.len(i64, xs) - 1;
+  let out = if count == 0 {
+    ""
+  } else {
+    let out = Str.concat(diff.push_name("--- ", old), "\n+++ ");
+    Str.push(diff.push_name(out, new), '\n')
+  };
+  let out = loop (k: i64 = 0, out: Str = out) -> Str {
+    if count <= k {
+      break(out)
+    } else {
+      // The edits from `k` up to `last` whose lines around them touch are one hunk.
+      let last = loop (last: i64 = k) -> i64 {
+        let e = diff.edit_at(edits, last);
+        if last + 1 < count && diff.edit_at(edits, last + 1).at - (e.at + e.old) <= 2 * context {
+          continue(last + 1)
+        } else {
+          break(last)
+        }
+      };
+      let first = diff.edit_at(edits, k);
+      let end = diff.edit_at(edits, last);
+      let from = std.max(0, first.at - context);
+      let to = first.to - (first.at - from);
+      let stop = std.min(lines, end.at + end.old + context);
+      let out = Str.concat(diff.push_place(Str.concat(out, "@@ -"), from, stop - from), " +");
+      let out = Str.concat(
+        diff.push_place(out, to, end.to + end.new + (stop - (end.at + end.old)) - to), " @@\n"
+      );
+      let out = loop (k: i64 = k, i: i64 = from, out: Str = out) -> Str {
+        if last < k {
+          break(diff.push_lines(out, a, xs, i, stop, ' '))
+        } else {
+          let e = diff.edit_at(edits, k);
+          let out = diff.push_lines(
+            diff.push_lines(out, a, xs, i, e.at, ' '), a, xs, e.at, e.at + e.old, '-'
+          );
+          continue(k + 1, e.at + e.old, diff.push_lines(out, b, ys, e.to, e.to + e.new, '+'))
+        }
+      };
+      continue(last + 1, out)
+    }
+  };
+  vec.drop(diff.Edit, edits);
+  vec.drop(i64, xs);
+  vec.drop(i64, ys);
+  out
+}
+
+// `error` has the line of the patch, counted from 1, and what is wrong there.
+type diff.Applied : Own {
+  ok(text: Str),
+  error(line: i64, why: Str),
+}
+
+// The header of a hunk: lines from `at` (counted from 0) on, `old` and `new` of them.
+type diff.Hunk {
+  hunk(at: i64, old: i64, new: i64),
+  none,
+}
+
+// A number at `i` and the place after it; -1 for no number, or one above a billion.
+type diff.Number {
+  number(n: i64, next: i64),
+}
+
+proc diff.number(ref s: Str, i: i64) -> diff.Number {
+  loop (j: i64 = i, n: i64 = 0) -> diff.Number {
+    let b = text.byte_at(s, j);
+    if text.is_digit(b) && n <= 1000000000 {
+      continue(j + 1, n * 10 + b - '0')
+    } else {
+      break(diff.Number.number(if j == i || 1000000000 < n { -1 } else { n }, j))
+    }
+  }
+}
+
+// `7,3` at `i`; without a comma, one line.
+type diff.Range { range(at: i64, n: i64, next: i64) }
+
+proc diff.range(ref s: Str, i: i64) -> diff.Range {
+  let number(at, next) = diff.number(s, i);
+  if text.byte_at(s, next) == ',' {
+    let number(n, next) = diff.number(s, next + 1);
+    diff.Range.range(at, n, next)
+  } else {
+    diff.Range.range(at, 1, next)
+  }
+}
+
+// Reads `@@ -7,3 +7,4 @@` at `i`.
+proc diff.hunk(ref s: Str, i: i64) -> diff.Hunk {
+  let range(at, old, next) = diff.range(s, i + 4);
+  let range(to, new, end) = if text.matches_at(s, " +", next) {
+    diff.range(s, next + 2)
+  } else {
+    diff.Range.range(-1, -1, next)
+  };
+  if at < 0 || old < 0 || to < 0 || new < 0 || (at == 0 && 0 < old)
+    || !text.matches_at(s, " @@", end) {
+    diff.Hunk.none
+  } else {
+    diff.Hunk.hunk(if old == 0 { at } else { at - 1 }, old, new)
+  }
+}
+
+// Whether the `n` bytes of `a` from `i` on are those of `b` from `j` on.
+fn diff.same_bytes(ref a: Str, i: i64, ref b: Str, j: i64, n: i64) -> Bool {
+  if 0 <= i && 0 <= j && 0 <= n && n <= Str.len(a) - i && n <= Str.len(b) - j {
+    text.common(a, i, b, j, n) == n
+  } else {
+    false
+  }
+}
+
+// While a patch is applied: the text so far; the place in the old text, and the lines before it; whether the text so far ends
+// without a newline, so that nothing may follow; the place in the patch and its line.
+type diff.State : Own {
+  state(out: Str, at: i64, line: i64, closed: Bool, next: i64, number: i64),
+  failed(number: i64, why: Str),
+}
+
+fn diff.fail(out: Str, number: i64, why: Str) -> diff.State {
+  Str.drop(out);
+  diff.State.failed(number, why)
+}
+
+// The place in `s` after `n` lines from `i` on, or -1 when it has fewer.
+proc diff.after_lines(ref s: Str, i: i64, n: i64) -> i64 {
+  loop (i: i64 = i, n: i64 = n) -> i64 {
+    if n <= 0 {
+      break(i)
+    } else if Str.len(s) <= i {
+      break(-1)
+    } else {
+      continue(diff.line_end(s, i), n - 1)
+    }
+  }
+}
+
+// The lines of one hunk, from `next` in the patch on.
+proc diff.hunk_lines(
+  ref a: Str, ref patch: Str, out: Str, at: i64, line: i64, closed: Bool, next: i64, number: i64,
+  old: i64, new: i64
+) -> diff.State {
+  loop (
+    out: Str = out, at: i64 = at, line: i64 = line, closed: Bool = closed, next: i64 = next,
+    number: i64 = number, old: i64 = old, new: i64 = new
+  ) -> diff.State {
+    if old == 0 && new == 0 {
+      break(diff.State.state(out, at, line, closed, next, number))
+    } else {
+      let mark = text.byte_at(patch, next);
+      let end = diff.line_end(patch, next);
+      // Some programs take the space away from an empty line.
+      let bare = mark == '\n';
+      let from = if bare { next } else { next + 1 };
+      let mark = if bare { ' ' } else { mark };
+      let open = text.byte_at(patch, end) == '\\';
+      let stop = if open { end - 1 } else { end };
+      let after = if open { diff.line_end(patch, end) } else { end };
+      let count = if open { 2 } else { 1 };
+      let takes = mark == ' ' || mark == '-';
+      let gives = mark == ' ' || mark == '+';
+      if mark < 0 {
+        break(diff.fail(out, number, "the patch ends inside of a hunk"))
+      } else if text.byte_at(patch, end - 1) != '\n' {
+        break(diff.fail(out, number, "the patch ends inside of a line"))
+      } else if stop <= from {
+        break(diff.fail(out, number, "an empty line without a newline"))
+      } else if !takes && !gives {
+        break(diff.fail(out, number, "a line of a hunk begins with a space, `+` or `-`"))
+      } else if (takes && old == 0) || (gives && new == 0) {
+        break(diff.fail(out, number, "the hunk has more lines than its header says"))
+      } else if takes
+        && !(
+          diff.same_bytes(a, at, patch, from, stop - from) && diff.line_end(a, at) == at + stop
+            - from
+        ) {
+        break(diff.fail(out, number, "the text has another line here"))
+      } else if gives && closed {
+        break(diff.fail(out, number, "a line after one without a newline"))
+      } else {
+        let out = if gives { text.append_range(out, patch, from, stop) } else { out };
+        let closed = closed || (gives && text.byte_at(patch, stop - 1) != '\n') || (gives && open);
+        continue(
+          out, if takes { at + stop - from } else { at }, if takes { line + 1 } else { line },
+          closed, after, number + count, if takes { old - 1 } else { old },
+          if gives { new - 1 } else { new }
+        )
+      }
+    }
+  }
+}
+
+// Applies a patch in the unified format to the text `a`. It has to fit exactly: each hunk at the line that it names, and each line of it
+// the same as in `a`. What stands before the first hunk and after the last one does not count, but a patch for a second file is an error.
+proc diff.apply(ref a: Str, ref patch: Str) -> diff.Applied {
+  loop (
+    out: Str = "", at: i64 = 0, line: i64 = 0, closed: Bool = false, next: i64 = 0, number: i64 = 1,
+    any: Bool = false
+  ) -> diff.Applied {
+    if Str.len(patch) <= next {
+      if !any && 0 < Str.len(patch) {
+        Str.drop(out);
+        break(diff.Applied.error(1, "there is no hunk in the patch"))
+      } else if closed && at < Str.len(a) {
+        Str.drop(out);
+        break(diff.Applied.error(number - 1, "a line after one without a newline"))
+      } else {
+        break(diff.Applied.ok(text.append_range(out, a, at, Str.len(a))))
+      }
+    } else if text.matches_at(patch, "@@ -", next) {
+      match diff.hunk(patch, next) {
+        none => {
+          Str.drop(out);
+          break(diff.Applied.error(number, "this is no header of a hunk"))
+        },
+        hunk(begin, old, new) => {
+          let to = if begin < line { -1 } else { diff.after_lines(a, at, begin - line) };
+          if to < 0 {
+            Str.drop(out);
+            break(
+              diff.Applied.error(
+                number,
+                if begin < line { "the hunks are not in order" } else { "the text has fewer lines" }
+              )
+            )
+          } else if closed && at < to {
+            Str.drop(out);
+            break(diff.Applied.error(number, "a line after one without a newline"))
+          } else {
+            let closed = closed || (at < to && text.byte_at(a, to - 1) != '\n');
+            let out = text.append_range(out, a, at, to);
+            match diff.hunk_lines(
+              a, patch, out, to, begin, closed, diff.line_end(patch, next), number + 1, old, new
+            ) {
+              failed(number, why) => break(diff.Applied.error(number, why)),
+              state(out, at, line, closed, next, number) => continue(
+                out, at, line, closed, next, number, true
+              ),
+            }
+          }
+        },
+      }
+    } else if any
+      && (text.matches_at(patch, "--- ", next) || text.matches_at(patch, "diff ", next)) {
+      Str.drop(out);
+      break(diff.Applied.error(number, "a patch for a second file"))
+    } else {
+      continue(out, at, line, closed, diff.line_end(patch, next), number + 1, any)
+    }
+  }
+}

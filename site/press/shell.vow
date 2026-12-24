@@ -1,0 +1,197 @@
+// What stands around the text of a page: site/templates/doc.html with its places filled in.
+
+import "body.vow";
+
+// Appends a link, `current` when it goes to the page that it is on.
+proc press.push_page_link(out: Str, ref prefix: Str, ref page: press.Page, current: Bool) -> Str {
+  let out = Str.concat(
+    md.push_address(md.push_address(Str.concat(out, "<a href=\""), prefix), page.url), ".html\""
+  );
+  let out = Str.concat(out, if current { " aria-current=\"page\">" } else { ">" });
+  Str.concat(md.push_escaped(out, page.title), "</a>")
+}
+
+// The list of all pages by groups. `prefix` is what leads to them.
+proc press.tree(ref pages: vec.Vec(press.Page), ref prefix: Str, current: i64) -> Str {
+  loop (out: Str = "", i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+    if i < vec.len(press.Page, pages) {
+      let first = if 0 < i {
+        !Str.eq(vec.at(press.Page, pages, i - 1).group, vec.at(press.Page, pages, i).group)
+      } else {
+        true
+      };
+      let out = if first {
+        let out = Str.concat(if 0 < i { Str.concat(out, "</ul>\n") } else { out }, "<h2>");
+        Str.concat(md.push_escaped(out, vec.at(press.Page, pages, i).group), "</h2>\n<ul>")
+      } else {
+        out
+      };
+      let out = press.push_page_link(
+        Str.concat(out, "<li>"), prefix, vec.at(press.Page, pages, i), i == current
+      );
+      continue(Str.concat(out, "</li>\n"), i + 1)
+    } else {
+      break(Str.concat(out, "</ul>"))
+    }
+  }
+}
+
+// The headings of the page: those of the second level, and in them those of the third.
+proc press.here(ref heads: vec.Vec(md.Heading)) -> Str {
+  let n = vec.fold(
+    md.Heading, i64, heads, 0, fn(n: i64, ref h: md.Heading) => if h.level == 2 { n + 1 } else { n }
+  );
+  if n < 2 {
+    ""
+  } else {
+    loop (
+      out: Str = "<p>On this page</p>\n<ul>", i: i64 = 0, last: i64 = 0,
+      ghost lo: Eq(Bool, 0 <= i, true)
+    ) -> Str {
+      if i < vec.len(md.Heading, heads) {
+        let level = vec.at(md.Heading, heads, i).level;
+        if level == 2 || (level == 3 && 0 < last) {
+          let out = if level == last {
+            Str.concat(out, "</li>\n")
+          } else if last == 0 {
+            out
+          } else if level == 3 {
+            Str.concat(out, "\n<ul>")
+          } else {
+            Str.concat(out, "</li></ul></li>\n")
+          };
+          let id = press.anchor_id(vec.at(md.Heading, heads, i).id);
+          let out = Str.concat(md.push_escaped(Str.concat(out, "<li><a href=\"#"), id), "\">");
+          Str.drop(id);
+          continue(
+            Str.concat(md.push_escaped(out, vec.at(md.Heading, heads, i).text), "</a>"), i + 1,
+            level
+          )
+        } else {
+          continue(out, i + 1, last)
+        }
+      } else {
+        break(Str.concat(out, if last == 3 { "</li></ul></li></ul>" } else { "</li></ul>" }))
+      }
+    }
+  }
+}
+
+// The link to the page before or after.
+proc press.turn(ref pages: vec.Vec(press.Page), i: i64, label: Str) -> Str {
+  if 0 <= i && i < vec.len(press.Page, pages) {
+    let out = Str.concat(
+      md.push_address("<a href=\"", vec.at(press.Page, pages, i).url), ".html\"><small>"
+    );
+    Str.concat(
+      md.push_escaped(
+        Str.concat(press.join(out, label), "</small>"), vec.at(press.Page, pages, i).title
+      ),
+      "</a>"
+    )
+  } else {
+    Str.drop(label);
+    ""
+  }
+}
+
+fn press.put(m: map.Map(Str), name: Str, value: Str) -> map.Map(Str) {
+  match map.insert(Str, m, name, value) {
+    fresh(m) => m,
+    replaced(m, old) => {
+      Str.drop(old);
+      m
+    },
+  }
+}
+
+// `template` with the value of `name` for each `{{name}}`. A place without a value stays, and `ci/site.py` finds it.
+proc press.fill(ref template: Str, m: map.Map(Str)) -> Str {
+  let out = loop (out: Str = "", i: i64 = 0) -> Str {
+    match text.find(template, "{{", i) {
+      none => break(text.append_range(out, template, i, Str.len(template))),
+      some(at) => {
+        let end = option.or(i64, text.find(template, "}}", at), at);
+        let name = text.slice(template, at + 2, end);
+        let out = text.append_range(out, template, i, at);
+        let r = match map.find(Str, m, name) {
+          absent => text.append_range(out, template, at, end + 2),
+          at(k, lo, khi, vhi, same) => Str.concat(out, vec.at(Str, m.values, k, lo, vhi)),
+        };
+        Str.drop(name);
+        continue(r, end + 2)
+      },
+    }
+  };
+  map.free(Str, m, Str.drop);
+  out
+}
+
+proc press.escaped(ref s: Str) -> Str { md.push_escaped("", s) }
+
+// Where the source of a page is on GitHub.
+proc press.source(ref x: press.Plan, page: i64) -> Str {
+  loop (p: i64 = 0) -> Str {
+    let part = press.part_at(x.parts, p);
+    if part.page < 0 {
+      break(Str.concat(Str.clone(x.code), "tree/main/docs"))
+    } else if part.page == page {
+      break(press.join(Str.concat(Str.clone(x.code), "blob/main/"), press.path_of(x, part.doc)))
+    } else {
+      continue(p + 1)
+    }
+  }
+}
+
+// What is around the text on every page of the documentation. `page` is -1 for the list of all pages.
+proc press.page_html(
+  ref template: Str, ref x: press.Plan, page: i64, ref title: Str, ref about: Str, ref url: Str,
+  live: Bool, b: press.Body
+) -> Str {
+  let body(html, heads) = b;
+  let m = press.put(map.new(Str), "title", press.escaped(title));
+  let m = press.put(m, "description", press.escaped(about));
+  let m = press.put(m, "markdown", Str.concat(Str.clone(url), ".md"));
+  let m = press.put(m, "root", "../");
+  let m = press.put(m, "live", if live { " data-live" } else { "" });
+  let m = press.put(m, "tree", press.tree(x.pages, "", page));
+  let m = press.put(m, "body", html);
+  let m = press.put(m, "here", press.here(heads));
+  let m = press.put(
+    m, "previous", if page < 0 { "" } else { press.turn(x.pages, page - 1, "Before") }
+  );
+  let m = press.put(
+    m, "next", press.turn(x.pages, page + 1, if page < 0 { "Begin with" } else { "Next" })
+  );
+  let m = press.put(m, "source", press.source(x, page));
+  vec.free_all(md.Heading, heads, md.Heading.free);
+  press.fill(template, m)
+}
+
+// The list of all pages, in Markdown.
+proc press.contents(ref x: press.Plan) -> Str {
+  let head = "# Documentation\n\nEach page is also there as Markdown: write `.md` for `.html` in its address.\n";
+  loop (out: Str = head, i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+    if i < vec.len(press.Page, x.pages) {
+      let first = if 0 < i {
+        !Str.eq(vec.at(press.Page, x.pages, i - 1).group, vec.at(press.Page, x.pages, i).group)
+      } else {
+        true
+      };
+      let out = if first {
+        Str.concat(
+          Str.concat(Str.concat(out, "\n## "), vec.at(press.Page, x.pages, i).group), "\n\n"
+        )
+      } else {
+        out
+      };
+      let out = Str.concat(Str.concat(out, "- ["), vec.at(press.Page, x.pages, i).title);
+      let out = Str.concat(
+        Str.concat(Str.concat(out, "]("), vec.at(press.Page, x.pages, i).url), ".md): "
+      );
+      continue(Str.push(Str.concat(out, vec.at(press.Page, x.pages, i).about), '\n'), i + 1)
+    } else {
+      break(out)
+    }
+  }
+}

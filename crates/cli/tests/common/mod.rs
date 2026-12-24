@@ -60,7 +60,16 @@ pub struct Out {
 pub fn cache_dir() -> &'static Path {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("vow-cache-{}", std::process::id()));
+        let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        // Nothing removes the directory of a process that ends, so the next one does.
+        for old in std::fs::read_dir(tmp).into_iter().flatten().flatten() {
+            let name = old.file_name();
+            let pid = name.to_str().and_then(|n| n.strip_prefix("vow-cache-")).filter(|n| n.parse::<u32>().is_ok());
+            if pid.is_some_and(|pid| Path::new("/proc/self").exists() && !Path::new("/proc").join(pid).exists()) {
+                let _ = std::fs::remove_dir_all(old.path());
+            }
+        }
+        let dir = tmp.join(format!("vow-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     })

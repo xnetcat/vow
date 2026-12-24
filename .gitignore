@@ -4,3 +4,7 @@ target/
 /out/
 __pycache__/
 /dist/
+/site/compiler
+# Made by site/build.vow.
+/site/data/
+/site/play/dist/

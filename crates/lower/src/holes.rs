@@ -56,7 +56,7 @@
 use std::cmp::Ordering;
 
 use vow_backend::limits::{MAX_FRAME_SLOTS, MAX_NESTING, MAX_PARAM_SLOTS};
-use vow_ir::{Expr, Func, FuncId, Import, LocalId, MatchArm, ParCall, PrimOp, Ty, TypeId};
+use vow_ir::{Expr, Func, FuncId, Import, LocalId, MatchArm, ParCall, PrimOp, Program, Ty, TypeId};
 
 use crate::rt::{add, int, loc, store, FnTable};
 use crate::types::Types;
@@ -65,8 +65,31 @@ use crate::types::Types;
 /// functions near another limit of the backends: a program must not stop compiling for this.
 const MAX_NODES: usize = 100_000;
 
+/// A function that got a second version, and what it was before.
+pub(crate) struct Filled {
+    id: FuncId,
+    to: FuncId,
+    before: Func,
+}
+
+/// Takes the second versions back: of the functions of which one version is in `over`, or of all.
+/// A computed field becomes a local, so a function with many large values can grow out of what
+/// the backends have room for.
+pub(crate) fn undo(program: &mut Program, filled: &mut Vec<Filled>, over: Option<&[FuncId]>) {
+    filled.retain(|f| {
+        let keep = over.is_some_and(|over| !over.contains(&f.id) && !over.contains(&f.to));
+        if !keep {
+            program.funcs[f.id.0 as usize] = f.before.clone();
+            // Only the two versions called it.
+            program.funcs[f.to.0 as usize] = crate::placeholder();
+        }
+        keep
+    });
+}
+
 /// Gives every function of the table that has a hole its second version.
-pub(crate) fn fill(fns: &mut FnTable, types: &Types, imports: &[Import]) {
+pub(crate) fn fill(fns: &mut FnTable, types: &Types, imports: &[Import]) -> Vec<Filled> {
+    let mut filled = Vec::new();
     for i in 0..fns.funcs.len() {
         let id = FuncId(i as u32);
         let Some(f) = &fns.funcs[i] else { continue };
@@ -74,6 +97,7 @@ pub(crate) fn fill(fns: &mut FnTable, types: &Types, imports: &[Import]) {
             continue;
         }
         let f = f.clone();
+        let before = f.clone();
         let mut p = Pass { fns, types, imports, id, to: id, locals: f.locals };
         let body = p.sunk(f.body);
         if !p.has_hole(&body) {
@@ -88,7 +112,9 @@ pub(crate) fn fill(fns: &mut FnTable, types: &Types, imports: &[Import]) {
         let to = Func { name: format!("{}.to", f.name), params: f.params + 1, locals: locals.clone(), ret: Ty::Unit, body: to };
         fns.define(target, with_last_param(to, dest));
         fns.define(id, compact(Func { name: f.name, params: f.params, locals, ret: f.ret, body }));
+        filled.push(Filled { id, to: target, before });
     }
+    filled
 }
 
 /// Whether there is room for one more parameter and the few locals and levels that this adds.

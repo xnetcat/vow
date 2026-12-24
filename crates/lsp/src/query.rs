@@ -9,7 +9,7 @@ use vow_kernel::{Look, Variable};
 use vow_syntax::{Derived, Tok};
 
 use crate::json::Json;
-use crate::names::{Names, SiteKind};
+use crate::names::{Names, SiteKind, UseKind};
 use crate::outline::range;
 use crate::session::{one_line, written, Session, Symbol};
 use crate::text::{line_and_column, offset_of};
@@ -60,7 +60,10 @@ pub fn at(session: &mut Session, path: &Path, shown: &str, line: usize, column: 
     if let Some((at, _)) = &of {
         word = at.clone();
     }
-    let look = session.look(path, word.clone(), &never).unwrap_or(None);
+    // What a service stands for is not what its names mean.
+    let given = matches!(names.use_at(offset), Some((u, _)) if u.kind == UseKind::Operation);
+    let service = given || names.services.contains(&word) || names.sites.iter().any(|s| matches!(s.kind, SiteKind::Service | SiteKind::Operation) && s.at == word);
+    let look = if service { None } else { session.look(path, word.clone(), &never).unwrap_or(None) };
     let hover = session.hover(path, offset, &never).unwrap_or(None);
     let declared = session.definition(path, offset, &never).unwrap_or_default();
     if look.is_none() && hover.is_none() {
@@ -102,6 +105,11 @@ pub fn at(session: &mut Session, path: &Path, shown: &str, line: usize, column: 
         out.push_str(&format!("goal: {}\n", conditions(goal)));
     }
     json.push(("goal", or_null(goal.as_ref())));
+    let failure = look.as_ref().map(|l| &l.passed[..]).unwrap_or_default();
+    if !failure.is_empty() {
+        failure.iter().for_each(|arm| out.push_str(&format!("failure: {arm}\n")));
+        json.push(("failure", Json::Arr(failure.iter().map(|arm| Json::str(arm.as_str())).collect())));
+    }
     if let Some(h) = hover.filter(|h| h.declaration || ty.is_none() && goal.is_none()) {
         out.push_str(&format!("name: {}\n", h.code.replace('\n', "\n      ")));
         json.push(("name", Json::str(h.code.as_str())));
@@ -139,6 +147,8 @@ fn kind(s: &Symbol) -> &'static str {
         SiteKind::Axiom => "axiom",
         SiteKind::Constructor => "constructor",
         SiteKind::Derived { .. } => "derived",
+        SiteKind::Service => "service",
+        SiteKind::Operation => "operation",
     }
 }
 

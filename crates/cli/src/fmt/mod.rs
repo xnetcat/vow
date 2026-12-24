@@ -93,6 +93,10 @@ impl<'a> Source<'a> {
         &self.tokens[i].tok
     }
 
+    fn passes_on(&self, i: usize) -> bool {
+        vow_syntax::passes_on(&self.tokens, i)
+    }
+
     fn spelled(&self, i: usize) -> &str {
         let s = self.tokens[i].span;
         &self.src[s.start as usize..s.end as usize]
@@ -225,6 +229,8 @@ impl Formatter<'_> {
         let (x, y) = (self.s.tok(a), self.s.tok(b));
         match (x, y) {
             (LParen | LBracket | Dot | Bang, _) | (_, RParen | LBracket | RBracket | Comma | Semi | Dot) => false,
+            (_, Question) if self.s.passes_on(b) => false,
+            (Question, LParen) if self.s.passes_on(a) => false,
             (_, Colon) => header,
             (Minus, _) if a == 0 || !ends_operand(self.s.tok(a - 1)) => false,
             (Ident(_) | RParen | RBracket | Universe | Continue | Break | Fn | Proc, LParen) => false,
@@ -280,6 +286,7 @@ impl Formatter<'_> {
                     Node::Tok(t) => {
                         let tok = self.s.tok(*t);
                         matches!(tok, Tok::Returns | Tok::Decreases)
+                            || self.is_needs(&nodes[i - 1..])
                             || (is_operator(tok) && !(*tok == Tok::Minus && !prev.is_some_and(|p| ends_operand(self.s.tok(p)))))
                     }
                     Node::Group { .. } => false,
@@ -500,10 +507,11 @@ impl Formatter<'_> {
             matches!(v.first(), Some(Node::Tok(i)) if matches!(self.s.tok(*i), Tok::Ident(_) | Tok::True | Tok::False | Tok::Int(_) | Tok::Str(_)))
                 && (fat(v.get(1)) || (matches!(v.get(1), Some(Node::Group { .. })) && fat(v.get(2))))
         };
-        // The constructors of a data type: names with fields, separated by commas.
-        let ctors = self.is_type_body(*open);
-        let commas = arm(inside) || ctors;
-        let parts = if ctors { split(&self.s, inside, &Tok::Comma) } else { self.statements(inside, commas) };
+        // The constructors of a data type: names with fields, separated by commas. So are the
+        // operations of a service, which are long enough for lines of their own.
+        let (ctors, ops) = (self.is_type_body(*open), self.is_service_body(*open));
+        let commas = arm(inside) || ctors || ops;
+        let parts = if ctors || ops { split(&self.s, inside, &Tok::Comma) } else { self.statements(inside, commas) };
         let mut body = Vec::new();
         // A block whose last statement ends with `;` has no final expression.
         let many = parts.len() > 1 || (!commas && parts.iter().any(|(_, sep)| sep.is_some()));
@@ -533,7 +541,7 @@ impl Formatter<'_> {
     /// of a `match`, each with its comma.
     fn statements<'n>(&self, nodes: &'n [Node], arms: bool) -> Vec<(&'n [Node], Option<usize>)> {
         let mut out = Vec::new();
-        for (part, sep) in split(&self.s, nodes, if arms { &Tok::Comma } else { &Tok::Semi }) {
+        for (part, sep) in if arms { self.arms(nodes) } else { split(&self.s, nodes, &Tok::Semi) } {
             let mut rest = part;
             let body = |v: &[Node]| {
                 let arrow = |n: &Node| matches!(n, Node::Tok(i) if *self.s.tok(*i) == Tok::FatArrow);
@@ -548,7 +556,56 @@ impl Formatter<'_> {
         out
     }
 
-    /// Whether the statement `part` needs its `;`: it is not an `if`, `match`, `loop` or
+    /// `nodes` between the commas after arms: not at one between two services of a `provide`.
+    fn arms<'n>(&self, nodes: &'n [Node]) -> Vec<(&'n [Node], Option<usize>)> {
+        let mut out: Vec<(&[Node], Option<usize>)> = Vec::new();
+        let mut start = 0;
+        for (part, sep) in split(&self.s, nodes, &Tok::Comma) {
+            let end = start + part.len();
+            let from = match out.last() {
+                // Goes on with the arm before, whose `provide` had no block yet.
+                Some((before, _)) if self.open_provide(before) => {
+                    let from = start - before.len() - 1;
+                    out.pop();
+                    from
+                }
+                _ => start,
+            };
+            out.push((&nodes[from..end], sep));
+            start = end + 1;
+        }
+        out
+    }
+
+    /// Whether the last arm in `part` ends inside of a `provide`, before the block of it.
+    fn open_provide(&self, mut part: &[Node]) -> bool {
+        while let Some(arrow) = part.iter().position(|n| matches!(n, Node::Tok(i) if *self.s.tok(*i) == Tok::FatArrow)) {
+            let body = &part[arrow + 1..];
+            match self.closed(body) {
+                // An arm that ends with `}` may have no comma after it.
+                Some(end) => part = &body[end..],
+                None => return self.is_provide(body),
+            }
+        }
+        false
+    }
+
+    /// Whether `nodes` starts with a `provide`, which can be a name elsewhere.
+    fn is_provide(&self, nodes: &[Node]) -> bool {
+        matches!(nodes, [Node::Tok(a), Node::Tok(b), ..] if self.is_word(*a, "provide") && matches!(self.s.tok(*b), Tok::Ident(_)))
+    }
+
+    /// Whether the second of `nodes` is the `needs` of a proc: a word between an operand and a name.
+    fn is_needs(&self, nodes: &[Node]) -> bool {
+        matches!(nodes, [before, Node::Tok(word), Node::Tok(name), ..]
+            if self.is_word(*word, "needs") && ends_operand(self.s.tok(before.last())) && matches!(self.s.tok(*name), Tok::Ident(_)))
+    }
+
+    fn is_word(&self, i: usize, word: &str) -> bool {
+        matches!(self.s.tok(i), Tok::Ident(w) if &**w == word)
+    }
+
+    /// Whether the statement `part` needs its `;`: it is not an `if`, `match`, `loop`, `provide` or
     /// block, it is the last one, or what follows would be read as a part of it.
     fn needs_semi(&self, part: &[Node], next: Option<&(&[Node], Option<usize>)>) -> bool {
         self.closed(part) != Some(part.len()) || next.and_then(|(p, _)| p.first()).is_none_or(|n| self.goes_on(n))
@@ -557,12 +614,12 @@ impl Formatter<'_> {
     /// Whether an expression goes on with `n` after a `}`.
     fn goes_on(&self, n: &Node) -> bool {
         match n {
-            Node::Tok(i) => *self.s.tok(*i) == Tok::Dot || is_operator(self.s.tok(*i)),
+            Node::Tok(i) => *self.s.tok(*i) == Tok::Dot || is_operator(self.s.tok(*i)) || self.s.passes_on(*i),
             Node::Group { open, .. } => matches!(self.s.tok(*open), Tok::LParen | Tok::LBracket),
         }
     }
 
-    /// Where the `if`, `match`, `loop` or block that `nodes` starts with ends.
+    /// Where the `if`, `match`, `loop`, `provide` or block that `nodes` starts with ends.
     fn closed(&self, nodes: &[Node]) -> Option<usize> {
         let tok = |i: usize| match nodes.get(i) {
             Some(Node::Tok(t)) => Some(self.s.tok(*t)),
@@ -571,6 +628,22 @@ impl Formatter<'_> {
         let block = |i: usize| matches!(nodes.get(i), Some(Node::Group { open, .. }) if *self.s.tok(*open) == Tok::LBrace);
         if block(0) {
             return Some(1);
+        }
+        if self.is_provide(nodes) {
+            // Services with commas between them, each with its operations or `=` and a name, then a block.
+            let mut i = 1;
+            loop {
+                i += nodes[i..].iter().position(|n| matches!(n, Node::Group { open, .. } if *self.s.tok(*open) == Tok::LBrace) || matches!(n, Node::Tok(t) if matches!(self.s.tok(*t), Tok::Comma | Tok::Assign)))?;
+                if tok(i) == Some(&Tok::Assign) {
+                    i += nodes[i..].iter().position(|n| matches!(n, Node::Group { open, .. } if *self.s.tok(*open) == Tok::LBrace) || matches!(n, Node::Tok(t) if *self.s.tok(*t) == Tok::Comma))?;
+                } else {
+                    i += 1;
+                }
+                if tok(i) != Some(&Tok::Comma) {
+                    return block(i).then_some(i + 1);
+                }
+                i += 1;
+            }
         }
         if !matches!(tok(0), Some(Tok::If | Tok::Match | Tok::Loop)) {
             return None;
@@ -599,6 +672,34 @@ impl Formatter<'_> {
             Tok::Fn | Tok::Proc | Tok::Axiom | Tok::LBrace | Tok::RBrace => Some(false),
             _ => None,
         }) == Some(true)
+    }
+
+    /// Whether the `{` at `open` starts the operations of a service: `service NAME {` or
+    /// `service NAME(..) {`, which nothing else looks like.
+    fn is_service_body(&self, open: usize) -> bool {
+        let mut i = open;
+        if i > 0 && *self.s.tok(i - 1) == Tok::RParen {
+            let mut depth = 0;
+            loop {
+                if i == 0 {
+                    return false;
+                }
+                i -= 1;
+                match self.s.tok(i) {
+                    Tok::RParen => depth += 1,
+                    Tok::LParen => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+        // Back over the name to the word before it.
+        while i > 2 && *self.s.tok(i - 2) == Tok::Dot {
+            i -= 2;
+        }
+        i > 1 && matches!(self.s.tok(i - 1), Tok::Ident(_)) && self.is_word(i - 2, "service")
     }
 
     /// The top level: imports and declarations, each on lines of their own.
@@ -638,6 +739,8 @@ impl Formatter<'_> {
             Some(Tok::Import | Tok::Type | Tok::Proc | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin) => true,
             // Not the `fn` of a lambda.
             Some(Tok::Fn) => matches!(rest.get(1).and_then(kind), Some(Tok::Ident(_))),
+            // `service` can be a name elsewhere, but not before another one.
+            Some(Tok::Ident(w)) if &**w == "service" => matches!(rest.get(1).and_then(kind), Some(Tok::Ident(_))),
             _ => self.rec_group(rest).is_some(),
         };
         let mut i = 0;
@@ -687,9 +790,8 @@ impl Formatter<'_> {
         // The body, when the declaration ends in one, is laid out after its head, so that
         // a head broken over lines does not indent it further. It shares the
         // declaration's group: when the whole does not fit, the body is broken.
-        let derive = |i: usize| matches!(self.s.tok(i), Tok::Ident(w) if &**w == "derive");
         if let ([head @ .., body @ Node::Group { .. }, Node::Tok(word), list @ Node::Group { .. }], true) = (nodes, is_type) {
-            if derive(*word) && !head.is_empty() {
+            if self.is_word(*word, "derive") && !head.is_empty() {
                 let mut out = vec![self.line(head, true), text(" "), self.braces(body), text(" ")];
                 self.token(*word, &mut out);
                 out.push(text(" "));

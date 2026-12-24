@@ -1,0 +1,52 @@
+// Answers for `ci/toml_test.py`: a text read as the tagged JSON of the test suite of TOML, or read and written again.
+import "cases.vow";
+import "std/json.vow";
+import "std/toml.vow";
+
+proc tagged(kind: Str, value: Str) -> json.Value {
+  json.put_str(json.put_str(json.object(), "type", kind), "value", value)
+}
+
+proc json_of(ref v: toml.Value) -> json.Value {
+  match v {
+    bool(_) => tagged("bool", toml.push_value("", v)),
+    int(_) => tagged("integer", toml.push_value("", v)),
+    num(_) => tagged("float", toml.push_value("", v)),
+    text(s) => tagged("string", Str.clone(s)),
+    moment(_) => tagged("datetime", toml.push_value("", v)),
+    local(_, _) => tagged("datetime-local", toml.push_value("", v)),
+    date(_) => tagged("date-local", toml.push_value("", v)),
+    time(_) => tagged("time-local", toml.push_value("", v)),
+    list(items) => json.list_of(toml.Value, items, json_of),
+    table(names, values) => loop (
+      i: i64 = 0, out: json.Value = json.object(), ghost lo: Eq(Bool, 0 <= i, true)
+    ) -> json.Value {
+      if i < vec.len(Str, names) && i < vec.len(toml.Value, values) {
+        let inner = json_of(vec.at(toml.Value, values, i));
+        continue(i + 1, json.put(out, Str.clone(vec.at(Str, names, i)), inner))
+      } else {
+        break(out)
+      }
+    },
+  }
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  Str.drop(b);
+  let r = match toml.parse(a) {
+    error(e) => std.append("error: ", toml.message(a, e)),
+    ok(v) => if Str.eq(op, "write") {
+      toml.to_str(v)
+    } else {
+      let j = json_of(v);
+      toml.free(v);
+      json.to_str(j)
+    },
+  };
+  Str.drop(a);
+  let h = encoding.hex(r);
+  Str.drop(r);
+  h
+}
+
+proc main() -> i64 { cases.run(answer) }

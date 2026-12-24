@@ -459,11 +459,12 @@ export async function mount(root, module, { name = "page", effects = {}, imports
     ended: (error) => attempt(() => { throw error; }), // by one of its threads
     imports: {
       ...imports,
+      // A module imports only what its program can need: one without effects has no `effect`.
       "vow-ui": {
         apply: { params: ["view", "view"], result: "unit", fn: apply },
-        effect: { params: ["i64", "i64", "i64", "str", "str", "str"], result: "unit", fn: (id, kind, number, a, b, c) => start[kind](id, number, a, b, c) },
-        cancel: { params: ["i64"], result: "unit", fn: (id) => { running.get(id)?.(); running.delete(id); } },
-        caught: { params: ["i64"], result: "unit", fn: (what) => { caught |= what; } },
+        effect: { params: ["i64", "i64", "i64", "str", "str", "str"], result: "unit", fn: (id, kind, number, a, b, c) => start[kind](id, number, a, b, c), optional: true },
+        cancel: { params: ["i64"], result: "unit", fn: (id) => { running.get(id)?.(); running.delete(id); }, optional: true },
+        caught: { params: ["i64"], result: "unit", fn: (what) => { caught |= what; }, optional: true },
         channel: { params: [], result: "i64", fn: () => ++lastChannel, optional: true },
         tell: { params: ["i64", "bool", "str"], result: "bool", fn: tell, optional: true },
       },

@@ -212,6 +212,12 @@ proc main() -> i64 {
     } else { print_line(k); break(0) }
   }
 }";
+    in_32_mib(src);
+}
+
+/// Builds `src` and runs it with room for 32 MiB.
+#[track_caller]
+fn in_32_mib(src: &str) {
     let dir = TempDir::new("light");
     let (file, exe) = (dir.path("p.vow"), dir.path("p"));
     std::fs::write(&file, src).expect("write");
@@ -247,18 +253,17 @@ fn both_ways(what: &str, before: &Before, src: &str, hidden: &mut Vec<String>) -
     assert!(before.meaning(&short).is_ok_and(|m| m == wanted), "{what}: the short forms are another program");
     let mut long = short.clone();
     for l in in_full(before.clone(), &short).unwrap_or_else(|d| panic!("{what}: {d:?}")).into_iter().rev() {
-        let l = l.unwrap_or_else(|name| panic!("{what}: `{name}` has no text in full"));
-        if l.exact {
-            long.replace_range(l.span.start as usize..l.span.end as usize, &l.text);
-        } else {
-            hidden.push(format!("{what}: {}", l.name));
+        match l.text {
+            Some((text, true)) => long.replace_range(l.span.start as usize..l.span.end as usize, &text),
+            Some((_, false)) => hidden.push(format!("{what}: {}", l.name)),
+            None => panic!("{what}: `{}` has no text in full", l.name),
         }
     }
     let now = before.meaning(&long).unwrap_or_else(|d| panic!("{what}: in full it does not check: {:?}\n{}", d[0], around(&long, d[0].span)));
     let differ: Vec<&String> = now.iter().zip(&wanted).filter(|(x, y)| x != y).map(|(x, _)| &x.0).collect();
     assert!(now.len() == wanted.len() && differ.is_empty(), "{what}: in full {differ:?} are other declarations");
     let left = in_full(before.clone(), &long).unwrap_or_default();
-    assert!(left.iter().flatten().all(|l| !l.exact), "{what}: a short form is left");
+    assert!(left.iter().all(|l| matches!(l.text, Some((_, false)))), "{what}: a short form is left");
     short
 }
 

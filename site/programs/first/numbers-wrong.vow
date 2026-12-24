@@ -1,0 +1,7 @@
+// expect: E2035
+proc main() -> i64 {
+  let a = Array.new(i64, 3, 7);
+  io.print_i64(Array.get(i64, 3, a, 3));
+  Array.drop(i64, 3, a);
+  0
+}

@@ -49,6 +49,11 @@ fn what_a_branch_may_be() {
         assert_eq!(body(&format!("par let a = one(), b = {call}; 0")).first().map(String::as_str), Some("E2530"), "{call}");
         assert_eq!(body(&format!("par let b = {call}, a = one(); 0")).first().map(String::as_str), Some("E2530"), "{call}");
     }
+    // A computed argument for a `ref` parameter is bound first, so this is a `let` around a call.
+    let lends = "fn at(ghost T: Own, ref x: T, g: (ref x: T) -> i64) -> i64 { g(x) }
+        proc t(a: i64) -> i64 { par let x = at(i64, a + 1, fn(ref x: i64) => x), y = at(i64, a, fn(ref x: i64) => x); x + y }";
+    assert_eq!(codes(lends), ["E2530"]);
+    assert_eq!(codes(&lends.replace("{ par let x = at(i64, a + 1", "{ let b = a + 1; par let x = at(i64, b")), OK);
     // Not a call with all arguments.
     assert!(!body("par let a = one(), b = add(1); 0").is_empty());
     // A `fn` that is no `proc` cannot call one in a branch either.

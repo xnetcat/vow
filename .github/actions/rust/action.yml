@@ -24,17 +24,17 @@ runs:
         for t in $TARGETS; do rustup target add --toolchain "$RUST_TOOLCHAIN" "$t"; done
         echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
 
-    # Only an exact match is restored: the build of exactly these sources.
+    # Only an exact match is restored: the build of exactly these sources (`vow guide` has two documents in it).
     - name: Cache
       id: cache
       if: inputs.cache != ''
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: target
-        key: ${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/**', 'std/**', 'web/**') }}
+        key: ${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/**', 'std/**', 'web/**', 'docs/AGENT_GUIDE.md', 'docs/ERRORS.md') }}
 
     # Cargo compares times, and a fresh checkout is newer than the restored build.
     - name: Age the sources of a restored build
       if: steps.cache.outputs.cache-hit == 'true'
       shell: bash
-      run: find Cargo.toml Cargo.lock crates std web -exec touch -t 200001010000 {} +
+      run: find Cargo.toml Cargo.lock crates std web docs/AGENT_GUIDE.md docs/ERRORS.md -exec touch -t 200001010000 {} +

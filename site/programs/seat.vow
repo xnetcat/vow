@@ -1,0 +1,13 @@
+// Whoever books a seat has to prove that it exists.
+fn book(n: i64, seats: Array(i64, n), at: i64,
+        ghost ok: Eq(Bool, 0 <= at && at < n, true)) -> Array(i64, n) {
+  Array.set(i64, n, seats, at, 1)
+}
+
+proc main() -> i64 {
+  let seats = Array.new(i64, 40, 0);
+  let seats = book(40, seats, 12);
+  io.print_i64(Array.get(i64, 40, seats, 12));
+  Array.drop(i64, 40, seats);
+  0
+}

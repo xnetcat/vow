@@ -45,7 +45,7 @@ pub(crate) struct FuncTy {
 
 /// A function value: a template and the locals that hold its captures.
 pub(crate) struct FuncVal {
-    template: usize,
+    pub(crate) template: usize,
     pub(crate) captured: Vec<LocalId>,
     pub(crate) ty: Rc<FuncTy>,
 }
@@ -58,8 +58,10 @@ pub(crate) struct Template {
     params: Vec<(Mult, Name, TermRef)>,
     body: TermRef,
     ret: Rt,
-    span: Span,
+    pub(crate) span: Span,
     name: String,
+    /// A variable from outside that it borrows, if it does ([`crate::kept`]).
+    pub(crate) borrows: Option<Name>,
 }
 
 /// Whether a normal-form type is a function type that ends in a universe: a function on
@@ -226,7 +228,11 @@ impl Lowerer<'_> {
                     Slot::Func(f) => write!(id, "@{}", f.template),
                 };
             }
-            entries.push(Entry { name: e.name.clone(), ty: ety, def, slot, lin: e.lin });
+            entries.push(Entry { name: e.name.clone(), ty: ety, def, slot, lin: e.lin, lent: e.lent });
+        }
+        let borrows = self.borrowed_in(cx, t, 0, &mut Vec::new());
+        if borrows.is_some() {
+            id.push('!');
         }
         let template = match self.template_by_key.get(&id) {
             Some(i) => *i,
@@ -254,6 +260,7 @@ impl Lowerer<'_> {
                     ret: ty.ret,
                     span,
                     name: format!("{}.fn{}", cx.name, self.templates.len()),
+                    borrows,
                 }));
                 self.template_by_key.insert(id, self.templates.len() - 1);
                 self.templates.len() - 1
@@ -342,7 +349,7 @@ impl Lowerer<'_> {
                     self.func_param(v, &mut locals)
                 }
             };
-            entries.push(Entry { lin: *mult == Mult::Linear, ..Entry::new(name, dom, Def::Abstract, slot) });
+            entries.push(Entry::new(name, dom, Def::Abstract, slot).bound(*mult));
         }
         let id = self.fns.reserve();
         let sig = Sig {

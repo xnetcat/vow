@@ -1,0 +1,484 @@
+# The pages of the documentation, in the order in which they are read. site/build.vow makes them.
+#
+# from   what the page is made of: a document, or `document#Heading` for one section of it, without its number and without
+#        backticks. What no page names goes to the page of the heading above it, or stops the build.
+# about  one line for the list of pages and for search engines
+# when   for llms.txt: when an agent should read it. Only pages with it are listed there.
+
+base = "https://xnetcat.github.io/vow/"
+code = "https://github.com/xnetcat/vow/"
+
+# The groups whose pages llms-full.txt has, in this order.
+full = ["For agents", "The language", "The library", "Pages in the browser", "Tools"]
+
+# ---- The language
+
+[[page]]
+group = "The language"
+title = "The reference"
+url = "reference"
+about = "What the reference covers, and the rules by which the language was designed."
+from = ["docs/LANGUAGE.md"]
+
+[[page]]
+group = "The language"
+title = "Words and literals"
+url = "words"
+about = "Comments, names, numbers, strings, keywords and punctuation."
+from = ["docs/LANGUAGE.md#Lexical structure"]
+
+[[page]]
+group = "The language"
+title = "Grammar"
+url = "grammar"
+about = "Declarations, expressions, operators, patterns, and what the short forms stand for."
+when = "the parser says E01xx, or you do not know how something is written"
+from = ["docs/LANGUAGE.md#Grammar"]
+
+[[page]]
+group = "The language"
+title = "Modules and packages"
+url = "packages"
+about = "Imports, the standard library, vow.pkg, vow.lock and dependencies."
+from = ["docs/LANGUAGE.md#Modules and packages"]
+
+[[page]]
+group = "The language"
+title = "Types"
+url = "types"
+about = "Data types, equality, functions as arguments, stored functions, derive, and procs that call each other."
+when = "you declare generic or recursive types, pass or store functions, or use derive"
+from = ["docs/LANGUAGE.md#Types"]
+
+[[page]]
+group = "The language"
+title = "Terms and typing"
+url = "terms"
+about = "How match, fields, recursion, loops and holes are checked."
+from = ["docs/LANGUAGE.md#Terms and typing"]
+
+[[page]]
+group = "The language"
+title = "Ownership"
+url = "ownership"
+about = "Which values have one owner, what uses them up, and what may be lent."
+when = "an E25xx is not clear from its message"
+from = ["docs/LANGUAGE.md#Ownership"]
+
+[[page]]
+group = "The language"
+title = "Proofs"
+url = "proofs"
+about = "What the solver behind auto can prove, which facts it is given, and the laws of the library."
+when = "auto cannot prove something that you think is true"
+from = ["docs/LANGUAGE.md#Proofs"]
+
+[[page]]
+group = "The language"
+title = "Threads"
+url = "threads"
+about = "par let and spawn: the rules, why they are sound, and threads in WebAssembly."
+when = "a program does several things at the same time"
+from = ["docs/THREADS.md"]
+
+[[page]]
+group = "The language"
+title = "Channels"
+url = "channels"
+about = "Sending values from one thread to another with std/chan.vow."
+from = ["docs/THREADS.md#Channels: std/chan.vow"]
+
+[[page]]
+group = "The language"
+title = "Floating point"
+url = "floats"
+about = "f64: how it is written, computed, printed and treated in proofs."
+from = ["docs/FLOATS.md"]
+
+[[page]]
+group = "The language"
+title = "Vector instructions"
+url = "simd"
+about = "Which loops become vector loops, and arrays of narrow numbers."
+from = ["docs/VECTORS.md"]
+
+[[page]]
+group = "The language"
+title = "Runtime and targets"
+url = "runtime"
+about = "What runs, how values are laid out, the interface to a host, and what differs between targets."
+from = ["docs/LANGUAGE.md#Runtime and targets"]
+
+[[page]]
+group = "The language"
+title = "What Vow does not have"
+url = "limits"
+about = "What is left out on purpose, or is not there yet."
+from = ["docs/LANGUAGE.md#What the language does not have"]
+
+[[page]]
+group = "The language"
+title = "Every builtin"
+url = "builtins"
+about = "The declarations that every program has without an import, one on a line."
+when = "you need the exact signature of something in Str, Array, Bytes, i64, f64, io or std"
+from = ["docs/LANGUAGE.md#Reference: every operator, builtin and form"]
+
+# ---- The library
+
+[[page]]
+group = "The library"
+title = "The library"
+url = "library"
+about = "What the modules on these pages have in common, and their limits."
+from = ["docs/LIBRARY.md"]
+
+[[page]]
+group = "The library"
+title = "Vectors"
+url = "vec"
+about = "std/vec.vow: arrays that grow, and the laws about them."
+from = ["docs/LIBRARY.md#Vectors", "docs/LIBRARY.md#std/vec.vow, the part written in Vow"]
+
+[[page]]
+group = "The library"
+title = "Lists and maps"
+url = "maps"
+about = "std/list.vow, std/map.vow, std/intmap.vow and std/hash.vow."
+from = ["docs/LIBRARY.md#std/map.vow and std/intmap.vow", "docs/LIBRARY.md#std/list.vow", "docs/LIBRARY.md#What derive uses"]
+
+[[page]]
+group = "The library"
+title = "Sorting"
+url = "sorting"
+about = "std/sort.vow: sorting vectors and arrays, with a proof that the result is ordered if you want one."
+from = ["docs/LIBRARY.md#std/sort.vow"]
+
+[[page]]
+group = "The library"
+title = "Sets, queues and heaps"
+url = "containers"
+about = "Ordered maps, sets, double-ended queues and heaps."
+from = ["docs/LIBRARY.md#More containers"]
+
+[[page]]
+group = "The library"
+title = "Shared values and parallel loops"
+url = "parallel"
+about = "std/par.vow, std/shared.vow and servers with several threads."
+from = ["docs/THREADS.md#The library"]
+
+[[page]]
+group = "The library"
+title = "Files and streams"
+url = "files"
+about = "Files, directories, arguments, lines, and the standard streams."
+when = "a program reads or writes anything"
+from = ["docs/IO.md"]
+
+[[page]]
+group = "The library"
+title = "Time and random numbers"
+url = "time"
+about = "std/time.vow and std/random.vow."
+from = ["docs/IO.md#Time and random numbers"]
+
+[[page]]
+group = "The library"
+title = "The network"
+url = "network"
+about = "TCP, UDP and looking up names with std/net.vow."
+from = ["docs/IO.md#The network"]
+
+[[page]]
+group = "The library"
+title = "HTTP"
+url = "http"
+about = "A server and a client with std/http.vow."
+when = "you write a server or fetch something"
+from = ["docs/IO.md#HTTP"]
+
+[[page]]
+group = "The library"
+title = "TLS"
+url = "tls"
+about = "HTTPS for clients and servers, what is spoken, and what the cryptography rests on."
+from = ["docs/TLS.md"]
+
+[[page]]
+group = "The library"
+title = "Regular expressions"
+url = "regex"
+about = "std/regex.vow, in time that is linear in the text."
+from = ["docs/LIBRARY.md#std/regex.vow"]
+
+[[page]]
+group = "The library"
+title = "CSV and TOML"
+url = "csv-toml"
+about = "std/csv.vow and std/toml.vow."
+from = ["docs/LIBRARY.md#std/csv.vow", "docs/LIBRARY.md#std/toml.vow"]
+
+[[page]]
+group = "The library"
+title = "Markdown and diffs"
+url = "markdown"
+about = "std/md.vow and std/diff.vow."
+from = ["docs/LIBRARY.md#std/md.vow", "docs/LIBRARY.md#std/diff.vow"]
+
+[[page]]
+group = "The library"
+title = "Encodings, addresses, gzip"
+url = "encoding"
+about = "Hexadecimal, Base64, URLs and gzip."
+from = ["docs/LIBRARY.md#Text"]
+
+[[page]]
+group = "The library"
+title = "Large and decimal numbers"
+url = "numbers"
+about = "std/bigint.vow and std/decimal.vow."
+from = ["docs/LIBRARY.md#Numbers"]
+
+[[page]]
+group = "The library"
+title = "Dates"
+url = "dates"
+about = "std/calendar.vow: dates, times of day and time zones."
+from = ["docs/LIBRARY.md#std/calendar.vow"]
+
+[[page]]
+group = "The library"
+title = "Command lines, logs, paths"
+url = "programs"
+about = "What a command line program needs: arguments with help, a log, paths, UUIDs and versions."
+from = ["docs/LIBRARY.md#Programs"]
+
+# ---- Pages in the browser
+
+[[page]]
+group = "Pages in the browser"
+title = "A page"
+url = "web"
+about = "State, messages and a view: how a page in the browser is written with std/ui.vow."
+when = "you write something that runs in a browser"
+from = ["docs/WEB.md"]
+
+[[page]]
+group = "Pages in the browser"
+title = "Requests, timers, storage"
+url = "web-effects"
+about = "What a page does besides drawing, and work in the background."
+from = ["docs/WEB.md#Effects: requests, timers, addresses, storage", "docs/WEB.md#Work in the background"]
+
+[[page]]
+group = "Pages in the browser"
+title = "JSON"
+url = "json"
+about = "std/json.vow: reading, writing, and types that turn into JSON by themselves."
+from = ["docs/WEB.md#JSON"]
+
+[[page]]
+group = "Pages in the browser"
+title = "A complete application"
+url = "web-app"
+about = "A page and its server in one program."
+from = ["docs/WEB.md#A complete application"]
+
+[[page]]
+group = "Pages in the browser"
+title = "Building and serving"
+url = "web-build"
+about = "What vow build --target web writes, what JavaScript may pass to a program, and what a page costs."
+from = [
+  "docs/WEB.md#vow build --target web", "docs/WEB.md#What JavaScript may pass to a program", "docs/WEB.md#Threads",
+  "docs/WEB.md#What it costs, and limits",
+]
+
+# ---- Tools
+
+[[page]]
+group = "Tools"
+title = "Commands"
+url = "commands"
+about = "vow check, run, build, test, fmt, expand, query and lsp."
+from = ["docs/LANGUAGE.md#Tools"]
+
+[[page]]
+group = "Tools"
+title = "Editors"
+url = "editors"
+about = "The language server in VS Code, Neovim, Helix, Zed and others."
+from = ["docs/EDITORS.md"]
+
+[[page]]
+group = "Tools"
+title = "Error codes"
+url = "errors"
+about = "Every code of the compiler, and what to do about it."
+when = "the message of an error does not say enough"
+from = ["docs/ERRORS.md", "docs/LANGUAGE.md#Diagnostics"]
+
+# ---- For agents
+
+[[page]]
+group = "For agents"
+title = "Writing Vow"
+url = "agent-guide"
+about = "All that is needed to write Vow programs, in one document."
+when = "always, before you write any Vow"
+from = ["docs/AGENT_GUIDE.md"]
+
+[[page]]
+group = "For agents"
+title = "Setting up an agent"
+url = "agents"
+about = "vow guide, AGENTS.md in a new package, and the skill for Claude Code, Codex, Cursor and OpenCode."
+from = ["docs/AGENT_SETUP.md"]
+
+# ---- How good is it
+
+[[page]]
+group = "How good is it"
+title = "What is trusted"
+url = "trust"
+about = "Which parts have to be right for a proof to mean something, and what Vow does not promise."
+from = ["README.md#What is trusted", "README.md#Status and limits"]
+
+[[page]]
+group = "How good is it"
+title = "Benchmarks"
+url = "benchmarks"
+about = "Speed, size and memory against C, Rust, C#, JavaScript and Python, with what Vow loses."
+from = ["bench/RESULTS.md", "bench/README.md#What is measured", "bench/README.md#Rules of fairness"]
+
+[[page]]
+group = "How good is it"
+title = "Safety"
+url = "safety"
+about = "Fourteen common mistakes in five languages, and what happens to each."
+from = ["bench/safety/README.md"]
+
+[[page]]
+group = "How good is it"
+title = "What is open"
+url = "roadmap"
+about = "What is missing, and what is planned."
+from = ["docs/ROADMAP.md"]
+
+# ---- The agent guide in parts: the references of the skill, and what `vow guide NAME` prints
+
+[[topic]]
+name = "loop"
+heading = "The loop"
+when = "the commands, and how to ask the compiler instead of reading"
+
+[[topic]]
+name = "program"
+heading = "A program"
+when = "a whole program, and the rules that differ from other languages"
+
+[[topic]]
+name = "types"
+heading = "Types and operators"
+when = "numbers, strings, comparisons, and what is linear"
+
+[[topic]]
+name = "data"
+heading = "Data types, match, errors as values"
+when = "you declare a type, match on it, or return an error"
+
+[[topic]]
+name = "ownership"
+heading = "Ownership in one page"
+when = "an E25xx, or a value that is used twice or not at all"
+
+[[topic]]
+name = "proofs"
+heading = "Proofs: what auto does for you"
+when = "`auto` cannot prove something (E2035), or you write a precondition"
+
+[[topic]]
+name = "invariants"
+heading = "Loops and invariants"
+when = "a loop needs a fact about its variables"
+
+[[topic]]
+name = "strings"
+heading = "Strings"
+when = "you take text apart or build it"
+
+[[topic]]
+name = "containers"
+heading = "Containers"
+when = "vectors, maps, sets, sorting"
+
+[[topic]]
+name = "files"
+heading = "Input and output: a command line tool"
+when = "files, arguments, standard input"
+
+[[topic]]
+name = "http"
+heading = "An HTTP server"
+when = "you write a server"
+
+[[topic]]
+name = "page"
+heading = "A page in the browser"
+when = "the program is a page"
+
+[[topic]]
+name = "threads"
+heading = "Threads"
+when = "work on several threads"
+
+[[topic]]
+name = "tests"
+heading = "Tests and packages"
+when = "you write tests, or a package with dependencies"
+
+[[topic]]
+name = "library"
+heading = "The library"
+when = "what there already is, so that you do not write it again"
+
+[[topic]]
+name = "diagnostics"
+heading = "Diagnostics and what to change"
+when = "an error code and the usual repair"
+
+[[topic]]
+name = "limits"
+heading = "What Vow cannot do"
+when = "before you promise a feature"
+
+# ---- What the playground offers to start from
+
+[[example]]
+name = "Booking a seat"
+file = "site/programs/seat.vow"
+
+[[example]]
+name = "Binary search"
+file = "examples/search.vow"
+
+[[example]]
+name = "A queue"
+file = "examples/queue.vow"
+
+[[example]]
+name = "A configuration file"
+file = "examples/config.vow"
+
+[[example]]
+name = "Work on two threads"
+file = "examples/parallel.vow"
+
+[[example]]
+name = "A small machine"
+file = "examples/machine.vow"
+
+[[example]]
+name = "Accounts"
+file = "examples/bank.vow"

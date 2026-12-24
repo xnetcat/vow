@@ -32,9 +32,12 @@ What else CI runs, and you can run the same way:
 ```sh
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release -p vow-cli && python3 ci/examples.py   # all examples, native and Wasm
+site/play/build.py && node ci/play.mjs                       # the compiler in a page answers as `vow` does
+node site/play/tests/run.mjs                                 # and its JavaScript, in Node and Chromium
 python3 ci/bench_smoke.py                                    # benchmark programs print what C prints
 python3 ci/check_links.py                                    # links in the Markdown files
 python3 ci/arm_orders.py                                     # the order of memory of threads on ARM64
+python3 ci/trusted.py                                        # the sizes of what is trusted, in README.md and on the site
 ci/package.sh x86_64-unknown-linux-musl dist                 # a release archive, tried in an empty directory
 ```
 
@@ -57,7 +60,9 @@ A source file passes through these crates, in this order:
 | Erasure and lowering to the IR | `crates/lower`, `crates/ir` |
 | Optimiser, interpreter, x86-64 and WebAssembly emitters | `crates/backend` |
 | The `vow` command, packages, formatter, web pages | `crates/cli` |
+| The site | `site/`: `vow run site/build.vow -- OUT` makes it from `docs/` and the page list `site/pages.toml`; `python3 ci/site.py` checks it, and with `--update` writes what is made from the documents and kept here |
 | The language server and `vow query` | `crates/lsp`; the kernel's side is `crates/kernel/src/look.rs` |
+| The compiler in a page | `crates/play` on the engine of `crates/lsp`, and [`site/play`](site/play/README.md); what `auto` proved is from `crates/kernel/src/proofs.rs` |
 
 `std/` (the standard library) and `web/` (the JavaScript of pages) are built into the compiler.
 
@@ -104,7 +109,7 @@ in `std/`. If it has to be a builtin:
    `crates/backend`. A builtin that computes something while checking needs that rule in
    `crates/kernel` and in `crates/recheck`.
 5. Add it to the list of declarations in [`docs/LANGUAGE.md`](docs/LANGUAGE.md) and correct the
-   counts of trusted declarations in the documents and `README.md`.
+   counts of trusted declarations in the documents; `ci/trusted.py --update` does it in `README.md`.
 6. Test it at the edges (zero, the largest values, empty, out of memory) in the interpreter,
    natively and as WebAssembly, and check that no heap block stays allocated.
 

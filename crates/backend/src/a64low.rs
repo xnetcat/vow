@@ -403,6 +403,7 @@ pub(crate) fn legalize(f: &mut Fun) {
                     x.register(a);
                     x.register(b);
                 }
+                Inst::Ctz { a, .. } => x.register(a),
                 Inst::MulHi { dst, a, k } => {
                     let (mut a, mut k) = (*a, Op::I(*k));
                     x.register(&mut a);

@@ -1,8 +1,8 @@
 # Benchmarks
 
 Seventeen programs, each written in Vow, C, Rust, C#, JavaScript and Python
-(`apps/NAME/NAME.*`), and most of them once more in C and Rust, and those that are loops over
-arrays in Vow, as an expert would tune them (`apps/NAME/NAME.tuned.*`). Two, `maps` and
+(`apps/NAME/NAME.*`), and most of them once more in Vow, C and Rust, as an expert would tune
+them (`apps/NAME/NAME.tuned.*`). Two, `maps` and
 `sorting`, measure the standard libraries. `blur` (a picture of bytes) and `saxpy` (`y = a x + y`
 on 4-byte floats) are for vector instructions. `run.py` builds them, checks that every language
 prints the same bytes, and measures them.
@@ -48,8 +48,8 @@ quick mode: `c-tuned` (clang -O3), `c-native` (the same file with `-march=native
 `rust-tuned`. Where there is no tuned port, because no change helped or because the program
 measures a library, it is the plain port, and the output says so. `c-wasm` is the C port
 compiled by clang for Wasm with the small C library in `wasm/`, under Node like `vow-wasm`.
-For vector instructions there are, not in the quick mode either: `vow-tuned` and `vow-tuned-wasm`
-(`NAME.tuned.vow`), `c-O3-native` (the plain C port with clang `-O3 -march=native`), and
+Not in the quick mode either: `vow-tuned` and `vow-tuned-wasm` (`NAME.tuned.vow`, with the ideas of the tuned C
+port and every proof checked), and for vector instructions `c-O3-native` (the plain C port with clang `-O3 -march=native`), and
 `c-wasm-simd` and `c-tuned-wasm` (the plain and the tuned C port for Wasm with clang
 `-O3 -msimd128`).
 

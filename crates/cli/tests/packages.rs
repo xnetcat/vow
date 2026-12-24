@@ -122,6 +122,31 @@ impl Drop for World {
 
 const MAIN_USES_A: &str = "import \"pkg:a/a.vow\";\nproc main() -> i64 { io.print_i64(a.f()); 0 }\n";
 
+/// What `vow new` writes for coding agents: short, and each command in it works in the new package.
+#[test]
+fn a_new_package_tells_agents_how_to_work_in_it() {
+    let w = World::new("pkg-agents");
+    w.ok(".", &["new", "app"]);
+    w.ok(".", &["new", "dep"]);
+    // The line stands for the other file in Claude Code.
+    assert_eq!(w.read("app/CLAUDE.md"), "@AGENTS.md\n");
+    let text = w.read("app/AGENTS.md");
+    assert!(text.lines().count() <= 60, "{} lines", text.lines().count());
+    let commands: Vec<&str> = text.split("```sh\n").nth(1).expect("commands").split("```").next().unwrap().lines().collect();
+    assert!(commands.len() >= 6, "{commands:?}");
+    for line in commands {
+        let line = line.split(" #").next().unwrap().replace("NAME", "dep").replace("DIR", "../dep").replace("7:3", "4:20");
+        let args: Vec<&str> = line.split_whitespace().skip(1).collect();
+        w.ok("app", &args);
+    }
+    for named in text.split("`vow guide ").skip(1) {
+        let args: Vec<&str> = std::iter::once("guide").chain(named.split('`').next().unwrap().split_whitespace()).collect();
+        w.ok("app", &args);
+    }
+    // The files are in the layout that they are to be kept in.
+    w.ok("app", &["fmt", "--check", "app.vow", "main.vow", "tests.vow"]);
+}
+
 #[test]
 fn new_add_and_run_with_path_dependencies() {
     let w = World::new("pkg-path");

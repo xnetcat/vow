@@ -1,0 +1,535 @@
+// The text of a page as HTML: what std/md.vow makes, with programs in colours, tables that can scroll, headings that are
+// links to themselves, and links from error codes and names of files to where they are explained.
+
+import "links.vow";
+import "std/json.vow";
+
+// What the texts of all pages need to know.
+type press.World : Own {
+  world(
+    plan: press.Plan,
+    // What `vow check` says about the programs that are wrong on purpose, from site/messages.json.
+    messages: map.Map(Str),
+    // The codes of the reference, and those that have a section of their own.
+    codes: set.Set,
+    explained: set.Set
+  ),
+} derive (free)
+
+// ----- What is known -----
+
+// The codes in the first column of a table, with their backticks.
+proc press.codes_in(ref t: Str, codes: set.Set) -> set.Set {
+  loop (codes: set.Set = codes, i: i64 = 0) -> set.Set {
+    if i >= Str.len(t) {
+      break(codes)
+    } else {
+      let next = press.line_end(t, i) + 1;
+      if text.matches_at(t, "| `E", i) && press.is_code_at(t, i + 3) {
+        let code = text.slice(t, i + 3, i + 8);
+        let codes = set.add(codes, code);
+        Str.drop(code);
+        continue(codes, next)
+      } else {
+        continue(codes, next)
+      }
+    }
+  }
+}
+
+proc press.all_codes(ref docs: vec.Vec(press.Document)) -> set.Set {
+  loop (codes: set.Set = set.new(), i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> set.Set {
+    if i < vec.len(press.Document, docs) {
+      continue(press.codes_in(vec.at(press.Document, docs, i).text, codes), i + 1)
+    } else {
+      break(codes)
+    }
+  }
+}
+
+// The codes with which a heading of a page begins.
+proc press.all_explained(ref x: press.Plan) -> set.Set {
+  intmap.fold(
+    Str, set.Set, x.anchors, set.new(),
+    fn(all: set.Set, key: i64, ref anchor: Str) => if press.is_code_at(anchor, 0) {
+      set.add(all, anchor)
+    } else {
+      all
+    },
+  )
+}
+
+type press.Message : Own { message(program: Str, message: Str) } derive (free, json)
+
+// The messages by their programs, and what is wrong with the file.
+type press.Messages : Own {
+  messages(all: map.Map(Str), wrong: vec.Vec(Str)),
+}
+
+proc press.messages(ref s: Str) -> press.Messages {
+  match json.read(
+    vec.Vec(press.Message), s,
+    proc(ref v: json.Value) => json.read_vec(
+      press.Message, v, press.Message.from_json, press.Message.free
+    ),
+  ) {
+    error(why) => press.Messages.messages(
+      map.new(Str), vec.push(Str, vec.new(Str), press.join("site/messages.json: ", why))
+    ),
+    ok(all) => loop (
+      all: vec.Vec(press.Message) = all, m: map.Map(Str) = map.new(Str)
+    ) -> press.Messages {
+      if 0 < vec.len(press.Message, all) {
+        let taken(all, last) = vec.pop(press.Message, all);
+        let message(program, message) = last;
+        let m = match map.insert(Str, m, program, message) {
+          fresh(m) => m,
+          replaced(m, old) => {
+            Str.drop(old);
+            m
+          },
+        };
+        continue(all, m)
+      } else {
+        vec.free_all(press.Message, all, press.Message.free);
+        break(press.Messages.messages(m, vec.new(Str)))
+      }
+    },
+  }
+}
+
+// ----- Links inside of a text -----
+
+// The address in HTML for one in Markdown: `types.md#equality` is `types.html#equality`.
+proc press.to_html(ref to: Str) -> Str {
+  let hash = option.or(i64, text.find_byte(to, '#', 0), Str.len(to));
+  if text.contains(to, "://") || !text.matches_at(to, ".md", hash - 3) {
+    Str.clone(to)
+  } else {
+    text.append_range(Str.concat(text.slice(to, 0, hash - 3), ".html"), to, hash, Str.len(to))
+  }
+}
+
+proc press.bare(ref w: press.World, out: Str, ref n: md.Node) -> md.Took { md.Took.usual(out) }
+
+proc press.push_inside(out: Str, ref w: press.World, ref inner: vec.Vec(md.Node)) -> Str {
+  md.push_nodes(press.World, out, inner, false, md.safe(), w, press.bare)
+}
+
+proc press.push_code_link(out: Str, ref code: Str) -> Str {
+  let out = Str.concat(Str.concat(out, "<a href=\"errors.html#"), code);
+  Str.concat(Str.concat(Str.concat(out, "\">"), code), "</a>")
+}
+
+// Appends a text, with a link on each code of a diagnostic.
+proc press.push_coded(out: Str, ref w: press.World, ref t: Str) -> Str {
+  loop (out: Str = out, done: i64 = 0, i: i64 = 0) -> Str {
+    let at = md.find(t, 'E', i, Str.len(t));
+    if at < 0 {
+      break(press.push_text(out, t, done, Str.len(t)))
+    } else if press.is_code_at(t, at) {
+      let code = text.slice(t, at, at + 5);
+      let known = set.has(w.codes, code);
+      let out = press.push_text(out, t, done, at);
+      let out = if known { press.push_code_link(out, code) } else { Str.concat(out, code) };
+      Str.drop(code);
+      continue(out, at + 5, at + 5)
+    } else {
+      continue(out, done, at + 1)
+    }
+  }
+}
+
+fn press.is_place(ref t: Str) -> Bool {
+  (
+    text.starts_with(t, "std/") || text.starts_with(t, "docs/") || text.starts_with(t, "examples/")
+      || text.starts_with(t, "bench/") || text.starts_with(t, "crates/")
+      || text.starts_with(t, "ci/") || text.starts_with(t, "editors/")
+      || text.starts_with(t, "web/") || text.starts_with(t, "site/")
+  ) && !text.contains(t, "..")
+}
+
+// Where a name of a file in the repository leads: to its page, or to the code; empty when there is no such file.
+proc press.place(ref w: press.World, ref t: Str) -> Str {
+  if !press.is_place(t) {
+    ""
+  } else {
+    let doc = press.doc_index(w.plan.docs, t);
+    if 0 <= doc && 0 <= press.page_with(w.plan, doc, press.main_section(w.plan, doc)) {
+      let to = press.address(w.plan, -1, doc, press.main_section(w.plan, doc));
+      let r = press.to_html(to);
+      Str.drop(to);
+      r
+    } else {
+      match fs.metadata(t) {
+        error(_) => "",
+        ok(kind, _, _, _) => {
+          let out = Str.concat(
+            Str.clone(w.plan.code), if kind == fs.directory() { "tree/main/" } else { "blob/main/" }
+          );
+          Str.concat(out, t)
+        },
+      }
+    }
+  }
+}
+
+// What stands in a line.
+proc press.inline(ref w: press.World, out: Str, ref n: md.Node) -> md.Took {
+  match n {
+    text(t) => md.Took.mine(press.push_coded(out, w, t)),
+    code(t) => if Str.len(t) == 5 && set.has(w.codes, t) {
+      md.Took.mine(Str.concat(press.push_code_link(Str.concat(out, "<code>"), t), "</code>"))
+    } else {
+      let to = press.place(w, t);
+      let r = if Str.len(to) == 0 {
+        md.Took.usual(out)
+      } else {
+        let out = Str.concat(md.push_address(Str.concat(out, "<a href=\""), to), "\"><code>");
+        md.Took.mine(Str.concat(md.push_escaped(out, t), "</code></a>"))
+      };
+      Str.drop(to);
+      r
+    },
+    link(to, title, inner) => {
+      let to = press.to_html(to);
+      let out = Str.concat(md.push_address(Str.concat(out, "<a href=\""), to), "\">");
+      Str.drop(to);
+      md.Took.mine(Str.concat(press.push_inside(out, w, inner), "</a>"))
+    },
+    _ => md.Took.usual(out),
+  }
+}
+
+// ----- Programs -----
+
+// A program without the lines that begin with `mark`, or only what stands after `mark` in them.
+proc press.lines_with(ref t: Str, mark: Str, keep: Bool) -> Str {
+  let out = loop (out: Str = "", i: i64 = 0) -> Str {
+    if i >= Str.len(t) {
+      break(out)
+    } else {
+      let next = std.min(press.line_end(t, i) + 1, Str.len(t));
+      let marked = text.matches_at(t, mark, i);
+      let out = if keep && marked {
+        text.append_range(out, t, i + Str.len(mark), next)
+      } else if !keep && !marked {
+        text.append_range(out, t, i, next)
+      } else {
+        out
+      };
+      continue(out, next)
+    }
+  };
+  Str.drop(mark);
+  out
+}
+
+fn press.trimmed(s: Str) -> Str {
+  let r = text.slice(s, md.skip(s, 0, Str.len(s)), text.trimmed_end(s, Str.len(s)));
+  Str.drop(s);
+  r
+}
+
+// A program of the documents as it is shown: without what is written for the tests.
+proc press.shown(ref t: Str) -> Str {
+  let a = press.lines_with(t, "// expect: ", false);
+  let b = press.lines_with(a, "// prints: ", false);
+  Str.drop(a);
+  press.trimmed(b)
+}
+
+// Whether a program needs what a page does not have: files, arguments, the network, or threads, which a browser allows only
+// where the server sends two headers.
+fn press.is_native(ref t: Str) -> Bool {
+  text.contains(t, "std/fs.vow") || text.contains(t, "std/env.vow")
+    || text.contains(t, "std/net.vow") || text.contains(t, "std/http.vow")
+    || text.contains(t, "std/tls.vow") || text.contains(t, "std/chan.vow")
+    || text.contains(t, "std/par.vow") || text.contains(t, "std/shared.vow")
+    || text.contains(t, "std/work.vow") || text.contains(t, "spawn ")
+}
+
+// What a page can do with a program: `page` shows it, `run` runs it, `check` and `native` only check it.
+fn press.use_of(ref t: Str) -> Str {
+  if text.contains(t, "export proc page.start") {
+    "page"
+  } else if !text.contains(t, "proc main(") {
+    "check"
+  } else if press.is_native(t) {
+    "native"
+  } else {
+    "run"
+  }
+}
+
+proc press.push_program(out: Str, ref w: press.World, ref t: Str, wrong: Bool) -> Str {
+  let shown = press.shown(t);
+  let use = if wrong { "check" } else { press.use_of(t) };
+  let out = Str.concat(Str.concat(md.fresh_line(out), "<div class=\"program\" data-use=\""), use);
+  let out = Str.concat(out, if wrong { "\" data-state=\"broken\"><pre>" } else { "\"><pre>" });
+  Str.drop(use);
+  let out = Str.concat(press.push_painted(out, shown), "\n</pre>");
+  let answer = if wrong {
+    match map.find(Str, w.messages, shown) {
+      absent => "",
+      at(i, lo, khi, vhi, same) => Str.clone(vec.at(Str, w.messages.values, i, lo, vhi)),
+    }
+  } else {
+    press.lines_with(t, "// prints: ", true)
+  };
+  Str.drop(shown);
+  let answer = press.trimmed(answer);
+  let out = if Str.len(answer) == 0 {
+    out
+  } else {
+    let out = Str.concat(
+      out,
+      if wrong { "<div class=\"answer\"><pre>" } else { "<div class=\"answer\"><p>Prints</p><pre>" }
+    );
+    Str.concat(md.push_escaped(out, answer), "\n</pre></div>")
+  };
+  Str.drop(answer);
+  Str.concat(out, "</div>\n")
+}
+
+// ----- Tables, headings, blocks -----
+
+// The code with which the first cell of a row begins, or nothing.
+proc press.row_code(ref row: md.Node) -> Str {
+  match row {
+    row(cells) => if 0 < vec.len(md.Node, cells) {
+      match vec.at(md.Node, cells, 0) {
+        cell(inner) => if 0 < vec.len(md.Node, inner) {
+          match vec.at(md.Node, inner, 0) {
+            code(t) => if Str.len(t) == 5 && press.is_code_at(t, 0) { Str.clone(t) } else { "" },
+            _ => "",
+          }
+        } else {
+          ""
+        },
+        _ => "",
+      }
+    } else {
+      ""
+    },
+    _ => "",
+  }
+}
+
+// The table of all codes: each row is a place that a link can go to, unless the code has a section.
+proc press.push_codes(out: Str, ref w: press.World, ref rows: vec.Vec(md.Node)) -> Str {
+  let out = Str.concat(
+    md.fresh_line(out),
+    "<div class=\"table\"><table class=\"codes\">\n<thead><tr><th>Code</th><th>What it means</th></tr></thead>\n<tbody>\n",
+  );
+  let out = loop (out: Str = out, i: i64 = 1, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+    if i < vec.len(md.Node, rows) {
+      let code = press.row_code(vec.at(md.Node, rows, i));
+      let out = if set.has(w.explained, code) {
+        let out = press.push_code_link(Str.concat(out, "<tr><td><code>"), code);
+        Str.concat(out, "</code></td>")
+      } else {
+        let out = Str.concat(Str.concat(Str.concat(out, "<tr id=\""), code), "\"><td><code>");
+        Str.concat(Str.concat(out, code), "</code></td>")
+      };
+      Str.drop(code);
+      let out = match vec.at(md.Node, rows, i) {
+        row(cells) => if 1 < vec.len(md.Node, cells) {
+          match vec.at(md.Node, cells, 1) {
+            cell(inner) => Str.concat(
+              md.push_nodes(
+                press.World, Str.concat(out, "<td>"), inner, false, md.safe(), w, press.inline
+              ),
+              "</td>"
+            ),
+            _ => out,
+          }
+        } else {
+          out
+        },
+        _ => out,
+      };
+      continue(Str.concat(out, "</tr>\n"), i + 1)
+    } else {
+      break(out)
+    }
+  };
+  Str.concat(out, "</tbody>\n</table></div>\n")
+}
+
+// The anchor of a heading: that of std/md.vow, but `E2035` where the heading begins with that code.
+fn press.anchor_id(ref id: Str) -> Str {
+  let upper = Str.concat("E", id);
+  let rest = text.slice(upper, 2, Str.len(upper));
+  let code = Str.concat("E", rest);
+  Str.drop(rest);
+  Str.drop(upper);
+  // `code` is `id` with a large first letter.
+  if text.byte_at(id, 0) == 'e' && (Str.len(id) == 5 || text.byte_at(id, 5) == '-')
+    && press.is_code_at(code, 0) {
+    text.truncate(code, 5)
+  } else {
+    Str.drop(code);
+    Str.clone(id)
+  }
+}
+
+proc press.block(ref w: press.World, out: Str, ref n: md.Node) -> md.Took {
+  match n {
+    heading(level, id, inner) => {
+      let out = std.push_i64(Str.concat(md.fresh_line(out), "<h"), level);
+      if level == 1 {
+        md.Took.mine(Str.concat(press.push_inside(Str.push(out, '>'), w, inner), "</h1>\n"))
+      } else {
+        let id = press.anchor_id(id);
+        let out = Str.concat(
+          md.push_escaped(Str.concat(out, " id=\""), id), "\"><a class=\"at\" href=\"#"
+        );
+        let out = Str.concat(md.push_escaped(out, id), "\">");
+        Str.drop(id);
+        let out = std.push_i64(Str.concat(press.push_inside(out, w, inner), "</a></h"), level);
+        md.Took.mine(Str.concat(out, ">\n"))
+      }
+    },
+    table(columns, rows) => {
+      let code = if 1 < vec.len(md.Node, rows) {
+        press.row_code(vec.at(md.Node, rows, 1))
+      } else {
+        ""
+      };
+      let codes = 0 < Str.len(code);
+      Str.drop(code);
+      if codes {
+        md.Took.mine(press.push_codes(out, w, rows))
+      } else {
+        md.Took.around(Str.concat(md.fresh_line(out), "<div class=\"table\">"), "</div>\n")
+      }
+    },
+    code_block(info, t) => if Str.eq(info, "vow") {
+      md.Took.mine(press.push_program(out, w, t, false))
+    } else if Str.eq(info, "vow-error") {
+      md.Took.mine(press.push_program(out, w, t, true))
+    } else {
+      // Commands are there to be copied.
+      let sh = Str.eq(info, "sh");
+      let out = Str.concat(
+        md.fresh_line(out),
+        if sh { "<div class=\"program\" data-use=\"copy\"><pre>" } else { "<pre>" }
+      );
+      md.Took.mine(
+        Str.concat(md.push_escaped(out, t), if sh { "</pre></div>\n" } else { "</pre>\n" })
+      )
+    },
+    _ => press.inline(w, out, n),
+  }
+}
+
+// Whether node `i` is the message of the wrong program before it. The page shows that message under the program.
+proc press.is_shown(ref v: vec.Vec(md.Node), i: i64) -> Bool {
+  if 0 < i && i < vec.len(md.Node, v) {
+    let after = match vec.at(md.Node, v, i - 1) {
+      code_block(info, t) => Str.eq(info, "vow-error"),
+      _ => false,
+    };
+    after && match vec.at(md.Node, v, i) {
+      code_block(info, t) => Str.eq(info, "text") && text.contains(t, ": error[E"),
+      _ => false,
+    }
+  } else {
+    false
+  }
+}
+
+type press.Body : Own { body(html: Str, heads: vec.Vec(md.Heading)) } derive (free)
+
+proc press.body(ref w: press.World, ref markdown: Str) -> press.Body {
+  let d = md.parse(markdown);
+  let heads = md.headings(d);
+  let html = loop (out: Str = "", i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+    if i < vec.len(md.Node, d.nodes) {
+      if press.is_shown(d.nodes, i) {
+        continue(out, i + 1)
+      } else {
+        continue(
+          md.push_node(
+            press.World, out, vec.at(md.Node, d.nodes, i), false, md.safe(), w, press.block
+          ),
+          i + 1
+        )
+      }
+    } else {
+      break(out)
+    }
+  };
+  md.free(d);
+  press.Body.body(html, heads)
+}
+
+// ----- What does not lead anywhere -----
+
+// The codes that a text names and that do not exist, and the wrong programs without a message.
+proc press.check_text(ref w: press.World, ref url: Str, ref t: Str, wrong: vec.Vec(Str)) -> vec.Vec(
+  Str
+) {
+  let wrong = loop (wrong: vec.Vec(Str) = wrong, i: i64 = 0) -> vec.Vec(Str) {
+    let at = md.find(t, 'E', i, Str.len(t));
+    if at < 0 {
+      break(wrong)
+    } else if press.is_code_at(t, at) {
+      let code = text.slice(t, at, at + 5);
+      let wrong = if set.has(w.codes, code) {
+        wrong
+      } else {
+        vec.push(
+          Str, wrong,
+          Str.concat(Str.concat(Str.clone(url), ".md: the reference has no code "), code)
+        )
+      };
+      Str.drop(code);
+      continue(wrong, at + 5)
+    } else {
+      continue(wrong, at + 1)
+    }
+  };
+  let d = md.parse(t);
+  let wrong = loop (
+    wrong: vec.Vec(Str) = wrong, i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> vec.Vec(Str) {
+    if i < vec.len(md.Node, d.nodes) {
+      let missing = match vec.at(md.Node, d.nodes, i) {
+        code_block(info, t) => if Str.eq(info, "vow-error") {
+          let shown = press.shown(t);
+          let r = !map.has(Str, w.messages, shown);
+          Str.drop(shown);
+          r
+        } else {
+          false
+        },
+        _ => false,
+      };
+      let wrong = if missing {
+        vec.push(
+          Str, wrong,
+          Str.concat(
+            Str.clone(url),
+            ".md: site/messages.json lacks a program; run `python3 ci/site.py --update`"
+          ),
+        )
+      } else {
+        wrong
+      };
+      continue(wrong, i + 1)
+    } else {
+      break(wrong)
+    }
+  };
+  md.free(d);
+  wrong
+}
+
+// What the pages are made with.
+proc press.world(plan: press.Plan, messages: map.Map(Str)) -> press.World {
+  let codes = press.all_codes(plan.docs);
+  let explained = press.all_explained(plan);
+  press.World.world(plan, messages, codes, explained)
+}

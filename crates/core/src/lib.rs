@@ -7,6 +7,7 @@
 pub mod builtins;
 pub mod decl;
 pub mod diag;
+pub mod passing;
 pub mod sha256;
 pub mod rewrite;
 pub mod shown;

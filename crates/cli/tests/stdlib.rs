@@ -25,9 +25,13 @@ fn passes(name: &str) {
     let wasm = dir.path("all.wasm");
     let built = vow(&["build", s(&all), "--target", "wasm", "-o", s(&wasm)]);
     assert_eq!(built.status, Some(0), "{name}:\n{}", built.stderr);
+    let threads = std::fs::read(&wasm).expect("read").windows(11).any(|w| w == b"vow.threads");
     let runner = root().join("crates/cli/tests/run_wasm.mjs");
-    let out = run_cmd(Command::new("node").arg(&runner).arg(&wasm), Duration::from_secs(300));
+    let mut node = if threads { in_engine("node", &wasm) } else { Command::new("node") };
+    let out = if threads { node.env("VOW_LIVE", "1") } else { node.arg(&runner).arg(&wasm) };
+    let out = run_cmd(out, Duration::from_secs(300));
     assert_eq!(out.status, Some(0), "{name} in WebAssembly:\n{}{}", out.stdout, out.stderr);
+    assert!(!threads || out.stderr == "live: {\"blocks\":0,\"bytes\":0}\n", "{name} in WebAssembly:\n{}", out.stderr);
     for t in &tests {
         assert!(out.stdout.contains(&format!("\nok {t}\n")), "{name}: {t} in WebAssembly");
     }
@@ -54,7 +58,7 @@ macro_rules! modules {
     };
 }
 
-modules! { deque heap set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip calendar }
+modules! { deque heap set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http }
 
 /// Compares `std/NAME.vow` with Node: `tests/std/peer/NAME.mjs` makes random and damaged inputs and knows
 /// the answers, `tests/std/peer/NAME.vow` answers them.
@@ -91,7 +95,7 @@ fn the_library_text_names_what_is_there() {
         }
         let source = std::fs::read_to_string(root().join(format!("std/{module}.vow"))).expect("read");
         let item = item.split('.').next().unwrap_or(item);
-        let declared = ["fn", "proc", "type"].iter().any(|k| {
+        let declared = ["fn", "proc", "type", "service"].iter().any(|k| {
             source.lines().any(|l| {
                 l.strip_prefix(&format!("{k} {module}.{item}")).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
             })
@@ -128,4 +132,68 @@ fn the_example_with_arguments() {
         assert_eq!((web.status, web.stderr.as_str()), (Some(0), error), "{args:?} in WebAssembly");
         assert_eq!(web.stdout, format!("{}main: {status}\n", native.stdout), "{args:?} in WebAssembly");
     }
+}
+
+/// `examples/pages.vow` makes the pages of two files that link to each other, and says which file it could not read.
+#[test]
+fn the_example_that_makes_pages() {
+    let dir = TempDir::new("pages");
+    let (exe, a, b, out) = (dir.path("pages"), dir.path("a.md"), dir.path("b.md"), dir.path("site"));
+    let built = vow(&["build", s(&root().join("examples/pages.vow")), "--target", native(), "-o", s(&exe)]);
+    assert_eq!(built.status, Some(0), "{}", built.stderr);
+    std::fs::write(&a, "# One & \\<two>\n\n## Next\n\n[to b](b.md#there) [out](https://c.d/e.md) <b>\n").expect("write");
+    std::fs::write(&b, "no heading").expect("write");
+    let missing = dir.path("c.md");
+    let run = run_cmd(Command::new(&exe).args([&out, &a, &b, &missing]), Duration::from_secs(60));
+    assert_eq!((run.status, run.stdout.as_str()), (Some(1), ""));
+    assert!(run.stderr.ends_with("c.md: no such file or directory\n"), "{}", run.stderr);
+    let page = |name: &str| std::fs::read_to_string(out.join(name)).expect("read");
+    let start = "<!DOCTYPE html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<title>";
+    let want = concat!(
+        "One &amp; &lt;two&gt;</title>\n<nav>\n<ul>\n<li><a href=\"#next\">Next</a></li>\n</ul>\n</nav>\n<main>\n",
+        "<h1 id=\"one--two\"><a href=\"#one--two\">One &amp; &lt;two&gt;</a></h1>\n<h2 id=\"next\"><a href=\"#next\">Next</a></h2>\n",
+        "<p><a href=\"b.html#there\">to b</a> <a href=\"https://c.d/e.md\">out</a> &lt;b&gt;</p>\n</main>\n</html>\n",
+    );
+    assert_eq!(page("a.html"), format!("{start}{want}"));
+    assert_eq!(page("b.html"), format!("{start}b.html</title>\n<nav>\n<ul>\n</ul>\n</nav>\n<main>\n<p>no heading</p>\n</main>\n</html>\n"));
+}
+
+/// `examples/toml2json.vow`: the JSON of a file with each kind of value, and an error with its place.
+#[test]
+fn the_example_that_makes_json_of_toml() {
+    let dir = TempDir::new("toml2json");
+    let (exe, good, bad) = (dir.path("toml2json"), dir.path("good.toml"), dir.path("bad.toml"));
+    let built = vow(&["build", s(&root().join("examples/toml2json.vow")), "--target", native(), "-o", s(&exe)]);
+    assert_eq!(built.status, Some(0), "{}", built.stderr);
+    std::fs::write(&good, "a = [1, 2.5, true, nan]\n[[b.c]]\nd = 1979-05-27\n[[b.c]]\n'e\"' = 07:32:00.5\n").expect("write");
+    std::fs::write(&bad, "a = 1\n[b\n").expect("write");
+    let convert = |file: &std::path::Path| run_cmd(Command::new(&exe).arg(file), Duration::from_secs(60));
+    let run = convert(&good);
+    assert_eq!((run.status, run.stderr.as_str()), (Some(0), ""));
+    assert_eq!(run.stdout, "{\"a\":[1,2.5,true,null],\"b\":{\"c\":[{\"d\":\"1979-05-27\"},{\"e\\\"\":\"07:32:00.5\"}]}}\n");
+    let run = convert(&bad);
+    assert_eq!((run.status, run.stdout.as_str()), (Some(1), ""));
+    assert!(run.stderr.ends_with("bad.toml: line 2, column 3: a `]` is expected here\n"), "{}", run.stderr);
+}
+
+/// `examples/udiff.vow`: a patch of two files, the second file again from the first one and the patch, and a patch that does not fit.
+#[test]
+fn the_example_that_makes_patches() {
+    let dir = TempDir::new("udiff");
+    let (exe, old, new, patch) = (dir.path("udiff"), dir.path("old"), dir.path("new"), dir.path("patch"));
+    let built = vow(&["build", s(&root().join("examples/udiff.vow")), "--target", native(), "-o", s(&exe)]);
+    assert_eq!(built.status, Some(0), "{}", built.stderr);
+    std::fs::write(&old, "1\n2\n3\n4\n5\n6\n").expect("write");
+    std::fs::write(&new, "1\n2\n3\n4\nx\n6").expect("write");
+    let udiff = |args: &[&std::ffi::OsStr]| run_cmd(Command::new(&exe).args(args), Duration::from_secs(60));
+    let run = udiff(&[old.as_os_str(), new.as_os_str()]);
+    let hunk = "@@ -2,5 +2,5 @@\n 2\n 3\n 4\n-5\n-6\n+x\n+6\n\\ No newline at end of file\n";
+    assert_eq!((run.status, run.stdout.as_str()), (Some(1), format!("--- {}\n+++ {}\n{hunk}", old.display(), new.display()).as_str()));
+    std::fs::write(&patch, &run.stdout).expect("write");
+    let run = udiff(&["--apply".as_ref(), old.as_os_str(), patch.as_os_str()]);
+    assert_eq!((run.status, run.stdout.as_str()), (Some(0), "1\n2\n3\n4\nx\n6"));
+    let run = udiff(&["--apply".as_ref(), new.as_os_str(), patch.as_os_str()]);
+    assert_eq!((run.status, run.stdout.as_str()), (Some(2), ""));
+    assert!(run.stderr.ends_with("patch: line 7: the text has another line here\n"), "{}", run.stderr);
+    assert_eq!(udiff(&[old.as_os_str(), old.as_os_str()]).status, Some(0));
 }

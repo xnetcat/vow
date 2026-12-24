@@ -10,7 +10,8 @@ How they are measured, and the rules for the sources, are in [`README.md`](READM
   5% of each other (`sieve`, `editdist`, `queens`, `path` against clang; `json` and
   `wordcount` against Rust) are ties at the precision of this machine.
 - Against the better of clang and Rust in each program, the mean is 0.90.
-- **C and Rust tuned by an expert are about three times as fast as Vow** (0.28 and 0.32).
+- **C and Rust tuned by an expert are about three times as fast as Vow** (0.28 and 0.32). That compares them with
+  plain Vow; ports in Vow with the same ideas are [below](#tuned-programs-in-every-language-24-december-2026), and level.
 - Every Vow program was built with all its proofs checked and has no run-time bounds
   checks. Building one took 0.04 to 0.19 CPU seconds.
 
@@ -140,7 +141,7 @@ Node in seven of the ten programs.
 - The Vow sources of `life`, `path` and `wordcount` changed since version 1, because the
   language gained byte arrays and records in arrays. Their improvement is partly the
   source, not only the compiler.
-- The Vow sources are plain, like the C and Rust ones; there is no expert-tuned Vow.
+- The Vow sources are plain, like the C and Rust ones; there was no expert-tuned Vow in this run.
 - These are small programs without threads; [below](#several-processors-23-december-2026) are two with them.
 - The proofs in these programs are about memory: every access is in bounds, everything is
   freed exactly once. That the answers are right is checked by comparing the outputs.
@@ -447,6 +448,62 @@ runs. C has a struct with a function pointer and a pointer to what it holds, Rus
 and the body is compiled into the caller. With several, a processor guesses the comparisons well when
 the order repeats. When it does not, up to three guesses for eight places can go wrong where a jump
 has one: 1.5 times the cycles of C.
+
+## Tuned programs in every language, 24 December 2026
+
+Eight programs whose C and Rust ports were tuned by hand now have a port in Vow with the same ideas (`NAME.tuned.vow`; its header
+says which). Every proof in them is checked, with no axiom of their own and no access that is not proved to be in bounds. Where a
+test at run time was cheaper than a proof, the source says so (`RUNTIME CHECK`): in `json`, `sieve` and `wordcount`.
+
+Millions of cycles, the lower quartile of 11 interleaved runs at a load of 13 to 38 (`results/tuned.json`). "Native" is
+`-march=native`, which Vow does not need to be told.
+
+| App | Vow, plain | Vow, tuned | tuned C, clang -O3 | tuned C, native | tuned Rust |
+|---|---:|---:|---:|---:|---:|
+| queens | 1045 | 153 | 152 | 143 | 150 |
+| wordcount | 265 | 156 | 156 | 150 | 170 |
+| path | 711 | 455 | 471 | 505 | 464 |
+| json | 750 | 520 | 504 | 490 | 578 |
+| sieve | 401 | 56 | 69 | 69 | 79 |
+| vm | 480 | 386 | 400 | 419 | 529 |
+| trees | 552 | 559 | 995 | 1023 | - |
+| blur | 102 | 82 | 132 | 108 | 117 |
+| mean, of plain C with clang -O2 | 0.69 | 0.34 | 0.40 | 0.39 | 0.45 |
+
+(For `trees`, which has no tuned port in Rust, the mean counts the plain one. It allocates with `malloc` in C. The C and Rust ports of
+`queens` tried each free column; now they take the lowest free bit, too, which more than halved their cycles.)
+
+As WebAssembly under Node, without the start of the engine; C with clang `-O3 -msimd128`:
+
+| App | Vow, plain | Vow, tuned | tuned C |
+|---|---:|---:|---:|
+| queens | 1149 | 199 | 186 |
+| wordcount | 429 | 250 | 350 |
+| path | 931 | 712 | 912 |
+| json | 1046 | 789 | 706 |
+| sieve | 535 | 137 | 233 |
+| vm | 989 | 818 | 1436 |
+| trees | 970 | 928 | 877 |
+| blur | 245 | 183 | 474 |
+
+**Where Vow is behind.**
+
+- `json` is 3% behind clang -O3 (in its best run 2% ahead), with as many instructions (1355 million) and 10% more branches guessed
+  wrong. As WebAssembly it is 12% behind, with 8% more instructions.
+- `queens` is 7% behind `-march=native`, where clang picks the lowest bit of a number and takes it off with one instruction each (`blsi`,
+  `blsr`). Vow makes programs for every x86-64 processor and looks for AVX2 only.
+- `wordcount` is level, but executes 17% more instructions than C. The time goes to one load, which waits for the shared cache in both;
+  in its best run, when the cache was free, C was up to 10% ahead.
+- `trees` as WebAssembly: 6%. A pointer has 4 bytes in C there, so its nodes are smaller; a word of Vow has 8.
+
+**What it took.** The first versions of `wordcount`, `json` and `vm` were 5 to 25% behind clang. The compiler learned to
+keep a value in different places in different loops, to keep a product or an address in place of a number that is only multiplied, to
+make displacements short, to see a test of bits as a case, and to sum under a condition with vector instructions; the language got
+`i64.ctz`. [`docs/internals/speed.md`](../docs/internals/speed.md#6-the-optimiser) says what each of them brought. Of the 24 plain
+ports `deque` takes 9% fewer cycles by that, and the others what they took.
+
+Checking all proofs and compiling takes 0.03 to 0.13 CPU seconds, and 1.2 for `json`, which proves of 24 places that they are inside
+the text.
 
 ## Machine
 
