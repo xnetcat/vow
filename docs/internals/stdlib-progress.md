@@ -3,10 +3,10 @@
 For whoever goes on with the branch. Deleted when everything is done.
 
 **Done** (code, tests in `crates/cli/tests/std/`, run by `crates/cli/tests/stdlib.rs`): deque, heap, set, intset, ordmap,
-encoding, url, args, regex; each with its part of `docs/LIBRARY.md`.
+encoding, url, args, regex, bigint; each with its part of `docs/LIBRARY.md`.
 
-**Next**, in this order: bigint, decimal; csv, log, path,
-uuid, semver; gzip; calendar; an example for bigint; benchmarks (`bench/apps/NAME`, Vow and Rust).
+**Next**, in this order: decimal; csv, log, path,
+uuid, semver; gzip; calendar; benchmarks (`bench/apps/NAME`, Vow and Rust).
 
 `crates/cli/tests/std/peer/NAME.{vow,mjs}` compares a module with Node on random and damaged input (`peers!` in the harness).
 
@@ -25,8 +25,13 @@ uuid, semver; gzip; calendar; an example for bigint; benchmarks (`bench/apps/NAM
   DFA is made whole by `compile` if it has 128 states at most, else for each search. Tried without gain: blocks of 128 to
   1024 bytes. Left out: looking for a literal first, which is what makes Rust 11 times faster on `mail`.
 
+- `bigint` has digits of 28 bits in an `I32s`: the rows of a product are added up without a carry, in a loop that becomes a
+  vector loop. That is as fast as the 64-bit digits of `num-bigint`, so `i64.mul_high` of `feat/tls` would bring little.
+  Division works the same way, with digits of the quotient that are only near the right ones and may be negative.
+
 **Speed** (cycles of Vow over cycles of Rust 1.100, one run on a busy machine): deque 1.9, heap 0.7, ordmap 1.07, base64 1.96
-(crate `base64` 0.22), hex 0.15 (crate `hex`, which goes digit by digit), regex 1.75 (crate `regex`; per expression 1.4 to 3.7, and 11 for `mail`).
+(crate `base64` 0.22), hex 0.15 (crate `hex`, which goes digit by digit), regex 1.75 (crate `regex`; per expression 1.4 to 3.7, and 11 for `mail`),
+bigint against `num-bigint`: product 0.9, of 300000 bits 1.7, quotient 1.2, to text 1.5, from text 1.75, modular power 1.2, gcd 0.5.
 
 **Problems of the language and the compiler**
 

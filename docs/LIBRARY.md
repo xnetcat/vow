@@ -1,6 +1,6 @@
 # The library
 
-Containers and sorting (sections 1 to 3), text (section 4) and programs (section 5). `vow check` proves everything
+Containers and sorting (sections 1 to 3), text (section 4), numbers (section 5) and programs (section 6). `vow check` proves everything
 in these modules except the laws of vectors; none of them adds an `axiom`. The examples are checked by
 `crates/cli/tests/guide.rs`, and what each module leaves to tests stands in its first lines.
 How the functions on text are made fast is in [`internals/speed.md`](internals/speed.md).
@@ -435,7 +435,59 @@ proc main() -> i64 {
 
 `examples/links.vow` finds the links in a text and writes others.
 
-## 5. Programs
+## 5. Numbers
+
+### `std/bigint.vow`
+
+Whole numbers of any size. A `bigint.Int` is owned; the functions lend their arguments and make a new number.
+
+| Function | What it does |
+|---|---|
+| `bigint.of(n)`, `bigint.to_i64(a)` | From an `i64`, and back if it fits. |
+| `bigint.parse(s)`, `bigint.text(a)`, `bigint.parse_hex(s)`, `bigint.hex(a)` | Decimal and hexadecimal text. A text that is no number gives `none`. |
+| `bigint.add(a, b)`, `bigint.sub(a, b)`, `bigint.mul(a, b)` | Sum, difference, product. |
+| `bigint.div_rem(a, b)`, `bigint.div(a, b)`, `bigint.rem(a, b)` | Quotient and remainder, rounded toward 0 as `i64.div` does. For `b` 0 the quotient is 0 and the remainder `a`. |
+| `bigint.mod(a, m)` | The remainder that is not negative. |
+| `bigint.pow(a, n)`, `bigint.pow_mod(a, e, m)`, `bigint.gcd(a, b)` | Power, power modulo `m` (`none` for a negative `e` or `m` 0), greatest common divisor. |
+| `bigint.compare(a, b)`, `bigint.eq(a, b)`, `bigint.sign(a)`, `bigint.is_zero(a)`, `bigint.bits(a)` | Order, sign and size. |
+| `bigint.neg(a)`, `bigint.abs(a)`, `bigint.clone(a)`, `bigint.free(a)` | `neg` and `abs` take their argument. |
+
+```vow
+import "std/bigint.vow";
+
+proc show(a: bigint.Int) -> Unit {
+  std.print_line(bigint.text(a));
+  bigint.free(a)
+}
+
+// prints: 1267650600228229401496703205376
+// prints: 42535295865117307932921825928971026432
+// prints: -4
+proc main() -> i64 {
+  let two = bigint.of(2);
+  let a = bigint.pow(two, 100);
+  let b = bigint.pow(two, 25);
+  let c = bigint.mul(a, b);
+  show(a);
+  show(c);
+  bigint.free(b);
+  bigint.free(two);
+  match bigint.parse("-100000000000000000000000000004") {
+    none => Unit.unit,
+    some(n) => {
+      let ten = bigint.of(10);
+      show(bigint.rem(n, ten));
+      bigint.free(ten);
+      bigint.free(n)
+    },
+  };
+  0
+}
+```
+
+`examples/pi.vow` calculates digits of pi.
+
+## 6. Programs
 
 ### `std/args.vow`
 
@@ -484,7 +536,7 @@ proc main() -> i64 {
 }
 ```
 
-## 6. Limits
+## 7. Limits
 
 - A key in a map, and an element that `sort` compares, is compared by the function that is
   given; there is no equality or order for every type.

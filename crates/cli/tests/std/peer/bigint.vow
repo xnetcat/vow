@@ -1,0 +1,94 @@
+import "cases.vow";
+import "std/bigint.vow";
+
+fn number(ref s: Str) -> bigint.Int {
+  match bigint.parse_hex(s) {
+    none => bigint.of(0),
+    some(x) => x,
+  }
+}
+
+fn shown(x: bigint.Int) -> Str {
+  let s = bigint.hex(x);
+  let u = bigint.free(x);
+  s
+}
+
+fn either(x: option.Owned(bigint.Int)) -> Str {
+  match x {
+    none => "none",
+    some(x) => shown(x),
+  }
+}
+
+fn two(x: bigint.Int, y: bigint.Int) -> Str {
+  let s = Str.push(shown(x), ' ');
+  let t = shown(y);
+  let r = Str.concat(s, t);
+  let u = Str.drop(t);
+  r
+}
+
+fn calculated(ref op: Str, ref a: bigint.Int, ref b: Str) -> Str {
+  let mid = option.or(i64, text.find_byte(b, ' ', 0), Str.len(b));
+  let t = text.slice(b, 0, mid);
+  let x = number(t);
+  let u = Str.drop(t);
+  let r = if Str.eq(op, "add") {
+    shown(bigint.add(a, x))
+  } else if Str.eq(op, "sub") {
+    shown(bigint.sub(a, x))
+  } else if Str.eq(op, "mul") {
+    shown(bigint.mul(a, x))
+  } else if Str.eq(op, "div") {
+    let divided(q, r) = bigint.div_rem(a, x);
+    two(q, r)
+  } else if Str.eq(op, "quot") {
+    two(bigint.div(a, x), bigint.rem(a, x))
+  } else if Str.eq(op, "mod") {
+    shown(bigint.mod(a, x))
+  } else if Str.eq(op, "gcd") {
+    shown(bigint.gcd(a, x))
+  } else if Str.eq(op, "cmp") {
+    std.push_i64("", bigint.compare(a, x))
+  } else if Str.eq(op, "pow") {
+    let n = option.or(i64, bigint.to_i64(x), 0);
+    if 0 <= n { shown(bigint.pow(a, n)) } else { "" }
+  } else if Str.eq(op, "powmod") {
+    let t = text.slice(b, mid + 1, Str.len(b));
+    let m = number(t);
+    let u = Str.drop(t);
+    let r = either(bigint.pow_mod(a, x, m));
+    let u = bigint.free(m);
+    r
+  } else if Str.eq(op, "text") {
+    bigint.text(a)
+  } else if Str.eq(op, "bits") {
+    std.push_i64("", bigint.bits(a))
+  } else {
+    match bigint.to_i64(a) {
+      none => "none",
+      some(n) => std.push_i64("", n),
+    }
+  };
+  let u = bigint.free(x);
+  r
+}
+
+fn answer(ref op: Str, a: Str, b: Str) -> Str {
+  let r = if Str.eq(op, "parse") {
+    either(bigint.parse(a))
+  } else if Str.eq(op, "unhex") {
+    either(bigint.parse_hex(a))
+  } else {
+    let x = number(a);
+    let r = calculated(op, x, b);
+    let u = bigint.free(x);
+    r
+  };
+  let u = Str.drop(a);
+  let u = Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }
