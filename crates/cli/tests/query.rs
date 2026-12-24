@@ -114,6 +114,65 @@ fn the_declarations_of_a_file() {
     assert!(found.get("symbols").items().iter().any(|s| s.get("name").as_str() == Some("list.push")));
 }
 
+/// The scope has the names that the program can write there, and what is proved without a name. It has
+/// no value without a name, none that was moved out of an expression, and no part of a pattern.
+#[test]
+fn the_scope_has_no_names_that_nobody_wrote() {
+    let text = "type R { ok(n: i64), error(code: i64) }
+type P { p(a: i64, b: i64) }
+proc r(n: i64) -> R { if 0 < n { R.ok(n) } else { R.error(n) } }
+proc f(q: i64, t0: i64) -> R {
+  Str.drop(\"a\");
+  let _ = 3;
+  let z = r(q)?;
+  r(z)?;
+  ghost let _ = refl(i64, 1);
+  if 0 < q { ? } else { ? }
+}
+fn g(x: P, y: R, _: Str) -> i64 where 0 < x.a { let p(a, _) = x; match y { ok(3) => a, _ => ? } }
+";
+    let path = file("scope.vow", text);
+    let scope = |at: &str| {
+        let (status, out, errors) = query(&["scope.vow", "--at", at]);
+        assert_eq!(status, 0, "{errors}");
+        out.split_once("scope:\n").expect("a scope").1.lines().map(|l| l.trim_start().to_string()).collect::<Vec<_>>()
+    };
+    let first = ["q: i64", "t0: i64", "z: i64", "fact: Eq(i64, 1, 1)", "fact: 0 < q"];
+    assert_eq!(scope("10:14"), first);
+    assert_eq!(scope("10:25")[4], "fact: not (0 < q)");
+    let last = scope("12:90");
+    assert_eq!(last[..4], ["x: P", "y: R", "fact: 0 < x.a", "a: i64"], "{last:?}");
+    assert!(last[4..].iter().all(|l| l.starts_with("fact: ")), "{last:?}");
+    // A fact has no name in the JSON either.
+    let found = json(&["scope.vow", "--at", "10:14", "--json"]);
+    let names: Vec<Option<&str>> = found.get("scope").items().iter().map(|v| v.get("name").as_str()).collect();
+    assert_eq!(names, [Some("q"), Some("t0"), Some("z"), None, None]);
+    // And `vow check` lists the same.
+    let out = Command::new(env!("CARGO_BIN_EXE_vow")).args(["check", "--no-cache"]).arg(path).output().expect("vow runs");
+    let errors = String::from_utf8(out.stderr).expect("text");
+    let notes: Vec<&str> = errors.lines().filter_map(|l| l.strip_prefix("  = ")).skip(1).take(first.len() + 1).collect();
+    assert_eq!(notes, first.iter().copied().chain(["goal: R"]).collect::<Vec<_>>(), "{errors}");
+}
+
+/// What `vow query` names, it also takes: a module of the library has the path of its import, also in
+/// an answer about that module.
+#[test]
+fn a_module_is_not_a_file_of_the_directory() {
+    let lines = |file: &str, at: &str| {
+        let (status, out, errors) = query(&[file, "--at", at]);
+        assert_eq!(status, 0, "{errors}");
+        out.lines().filter_map(|l| l.strip_prefix("declared: ")).map(str::to_string).collect::<Vec<_>>()
+    };
+    // `list.len` in its own module, where it is declared and where it is used.
+    let (_, out, _) = query(&["std/list.vow", "--symbols"]);
+    let line = out.lines().find(|l| l.contains(": fn list.len(")).and_then(|l| l.split(':').next()).expect("the function");
+    let declared = lines("std/list.vow", &format!("{line}:9"));
+    assert_eq!(declared, [format!("std/list.vow:{line}:4")]);
+    let (place, _) = declared[0].rsplit_once(':').expect("a column");
+    let (file, line) = place.split_once(':').expect("a line");
+    assert_eq!(lines(file, &format!("{line}:9")), declared);
+}
+
 #[test]
 fn signatures_end_where_the_declaration_does() {
     let text = "type P { mk(n: i64) }\nderive Eq for P;\n\nfn a(ref s: Str, p: P) -> i64 { Str.len(s) }\nstored fn b() -> i64 { 1 }\naxiom c : (n: i64) -> Eq(i64, n, n);\n";

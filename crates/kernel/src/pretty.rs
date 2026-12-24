@@ -50,7 +50,7 @@ pub(crate) fn unique_names(names: &[Name]) -> Vec<String> {
     let mut taken: HashSet<String> = HashSet::with_capacity(names.len());
     let mut next_suffix: HashMap<&str, u64> = HashMap::new();
     for n in names {
-        let base: &str = if n.is_empty() || &**n == "_" { "x" } else { n };
+        let base = base(n);
         let chosen = if taken.contains(base) {
             let i = next_suffix.entry(base).or_insert(1);
             loop {
@@ -69,8 +69,13 @@ pub(crate) fn unique_names(names: &[Name]) -> Vec<String> {
     out
 }
 
-fn fresh(base: &str, scope: &[String]) -> String {
-    let base = if base.is_empty() || base == "_" { "x" } else { base };
+/// What the printed name of a variable called `name` begins with.
+fn base(name: &str) -> &str {
+    if name.is_empty() || name == "_" { "x" } else { vow_core::shown::name(name) }
+}
+
+fn fresh(name: &str, scope: &[String]) -> String {
+    let base = base(name);
     if !scope.iter().any(|s| s == base) {
         return base.to_string();
     }

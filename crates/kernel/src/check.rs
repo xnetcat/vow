@@ -394,13 +394,13 @@ impl<'g> Checker<'g> {
     }
 
     fn hole(&mut self, ctx: &Ctx, span: Span, goal: Option<&V>) {
-        let goal = match goal {
+        let shown = match goal {
             Some(g) => self.show(ctx, g),
             None => "unknown (a hole in an inferred position)".to_string(),
         };
-        let mut d = Diag::new(E_HOLE, span, "hole").note(format!("goal: {goal}"));
-        for (name, mult, ty) in self.scope(ctx) {
-            d = d.note(format!("{}{name}: {ty}", mult_prefix(mult)));
+        let mut d = Diag::new(E_HOLE, span, "hole").note(format!("goal: {shown}"));
+        for v in self.scope(ctx, goal).iter().filter(|v| v.listed) {
+            d = d.note(v.to_string());
         }
         self.diags.push(d);
     }
@@ -1006,7 +1006,7 @@ impl<'g> Checker<'g> {
                 return self.err(
                     E_CANNOT_INFER,
                     body.span(),
-                    format!("the type of this block depends on `{name}`, which is bound to a proc call"),
+                    format!("the type of this block depends on `{}`, which is bound to a proc call", vow_core::shown::name(name)),
                 );
             }
             Ok((be, bt))

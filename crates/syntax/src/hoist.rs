@@ -18,8 +18,8 @@
 //! so a proc call inside one is hoisted to just before the `continue` or `break`.
 //!
 //! Fresh binders are named `%t0`, `%t1`, ... (per declaration) in the surface tree: `%`
-//! cannot occur in an identifier, so they never capture or shadow a user name. The
-//! resolver drops the `%`, so core terms carry `t0`, `t1`, ...
+//! cannot occur in an identifier, so they never capture or shadow a user name. Core terms
+//! carry the same names; printed, they are `t0`, `t1`, ... (`vow_core::shown::name`).
 //!
 //! Proc calls and loops in positions that must be pure are reported as `E1010` instead.
 //!

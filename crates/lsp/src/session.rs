@@ -565,5 +565,5 @@ impl Session {
 /// The goal and the variables in scope, as the diagnostic of a hole lists them.
 pub fn goal(look: &Look) -> Option<String> {
     let goal = format!("goal: {}", look.goal.as_ref()?.text);
-    Some([goal].into_iter().chain(look.scope.iter().map(Variable::to_string)).collect::<Vec<_>>().join("\n"))
+    Some([goal].into_iter().chain(look.scope.iter().filter(|v| v.listed).map(Variable::to_string)).collect::<Vec<_>>().join("\n"))
 }

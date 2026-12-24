@@ -1216,7 +1216,8 @@ types that are equal by definition have the same values.
 ### 6.8 Holes
 
 `?` is always an error, `E2001`. The diagnostic lists the goal type and every variable in scope
-with its type and multiplicity. Checking continues past a hole so that one run reports them all.
+that the program can name, with its type and multiplicity; what is proved there without a name is
+a `fact: ..`. Checking continues past a hole so that one run reports them all.
 
 ### 6.9 Passing a failure on
 
@@ -1962,9 +1963,9 @@ type the functions that its `derive` writes. It takes the path of an import too,
 The types in the text are written with conditions (3.7). `--json` prints one object on one line, with every type in full:
 `Eq(Bool, 0 <= least, true)`. `--at`: `file`, `line`, `column`, `term`, `type`, `goal`
 (null when there is none), `failure[i]` at a `?` that passes one on (6.9), `name` and `comment` of the declaration, `declared[i].file .line
-.column`, `scope[i].name .mult .type`, where `mult` is `many`, `linear`, `ref` or `ghost`. What `derive` writes is declared at
-its word in the clause. `--symbols`: `symbols[i].name .kind .line .column .type .comment .constructors .derived`. When nothing
-is known, for example because the declaration does not parse, the exit status is 1 and `error` says why.
+.column`, `scope[i].name .mult .type`, where `mult` is `many`, `linear`, `ref` or `ghost`, and `name` is null for what is proved
+without a name. What `derive` writes is declared at its word in the clause. `--symbols`: `symbols[i].name .kind .line .column .type
+.comment .constructors .derived`. When nothing is known, for example because the declaration does not parse, the exit status is 1 and `error` says why.
 
 ## 11. Diagnostics
 

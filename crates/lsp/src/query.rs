@@ -42,7 +42,8 @@ fn variable(v: &Variable) -> Json {
         Mult::Linear => "linear",
         Mult::Many => "many",
     };
-    Json::Obj(vec![("name", Json::str(v.name.as_str())), ("mult", Json::str(mult)), ("type", Json::str(v.ty.text.as_str()))])
+    let name = if v.is_fact() { Json::Null } else { Json::str(v.name.as_str()) };
+    Json::Obj(vec![("name", name), ("mult", Json::str(mult)), ("type", Json::str(v.ty.text.as_str()))])
 }
 
 /// What is known at `line` and `column`, counted as `vow check` prints them, of `path`, a file
@@ -128,7 +129,8 @@ pub fn at(session: &mut Session, path: &Path, shown: &str, line: usize, column: 
         places.push(Json::Obj(vec![("file", Json::Str(file)), ("line", num(l)), ("column", num(c))]));
     }
     json.push(("declared", Json::Arr(places)));
-    let scope = look.map(|l: Look| l.scope).unwrap_or_default();
+    let mut scope = look.map(|l: Look| l.scope).unwrap_or_default();
+    scope.retain(|v| v.listed);
     if !scope.is_empty() {
         out.push_str("scope:\n");
         for v in &scope {

@@ -30,12 +30,10 @@ fn name(s: &str) -> Name {
     Rc::from(s)
 }
 
-/// The core binder name of a local: hoisting temporaries are `%tN` in the surface tree, so
-/// that no user name can refer to them, and `tN` in core terms. The binder `%x%N` of a
-/// pattern or of a service is `x`.
+/// The core binder name of a local: the binder `%x%N` of a pattern or of a service is `x`. A name
+/// that the program does not have, `%tN` or `%part`, keeps its mark ([`vow_core::shown::name`]).
 fn binder_name(s: &str) -> Name {
-    let s = s.strip_prefix('%').unwrap_or(s);
-    name(s.split('%').next().unwrap_or(s))
+    name(crate::services::unnumbered(s))
 }
 
 /// The global that a `decreases` function `f` declares beside itself.

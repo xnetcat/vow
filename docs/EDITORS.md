@@ -6,8 +6,8 @@ and set the editor up as below.
 | | |
 |---|---|
 | Diagnostics | while you type, from the texts in the editor: those of `vow check`, and with an unfinished declaration also those of the others |
-| Hover | the type, with conditions as they are written (`0 <= i`, not `Eq(Bool, 0 <= i, true)`); for a name its declaration and comment; for `?` and a failed `auto` the goal and what is in scope |
-| Go to definition, references | in all files of the program and the workspace, packages and the library. A function that `derive` writes is at its word in the clause |
+| Hover | the type, with conditions as they are written (`0 <= i`, not `Eq(Bool, 0 <= i, true)`); for a name its declaration and comment; for `?` and a failed `auto` the goal and what is in scope: the variables that the program can name, and as `fact:` what is proved without a name |
+| Go to definition, references | in all files of the program and the workspace, packages and the library. A function that `derive` writes is at its word in the clause. When the program of a file that has the name does not load (an unfinished `import`, no `vow.lock`), its references are not known, and the editor shows a message with the file |
 | Symbols | of the file and the workspace |
 | Completion | names in scope, members after `std.`, fields after `x.`, in a `match` the constructors that have no arm yet, and after `derive (` the words that are not there yet |
 | Signature help | for functions, constructors and variables that are functions |
