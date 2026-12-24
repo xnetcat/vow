@@ -503,8 +503,13 @@ proc update(m: Model, msg: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
   page waits. The page draws at most once for each frame, however many come.
 - **Cancelling** is `ui.cancel`, or another effect with the same name. No message comes any more, and the next `chan.send` of the thread is
   refused, which is how it learns that it can stop. So a thread that may be cancelled sends something now and then.
-- **The page's own thread never waits.** An export of the page that reaches `chan.send` or `chan.recv` outside of a `spawn` is
-  `E3060`. `par let` in `update` or `view` runs in order; in a thread it uses the processors.
+- **The page's own thread never waits for what another one does.** An export of the page that reaches `chan.send` or `chan.recv` outside of a
+  `spawn` is `E3060`. `par let` in `update` or `view` runs in order; in a thread it uses the processors.
+- **It shares the memory with them**, and so the lock of the allocator, which a thread holds for less than a millisecond, with one exception:
+  when a thread asks for a block above 1008 bytes for which no free one is large enough, all small blocks that threads have freed and nobody uses
+  are first put together again. That takes about 30 milliseconds for a million of them, more when all processors are busy, and `update` or
+  `view` waits so long if it needs the lock then. A thread that builds and frees millions of small values beside large ones may cost the page
+  some frames that way.
 - **An `extern proc` that a thread calls runs on the page**, so it may use the document, and holds up the page as long as it takes.
 - **Two headers.** Threads share memory, which browsers allow only on a page that cannot share a process with another site. The server has to
   send these with the page and its files, over https or from localhost:
@@ -938,8 +943,10 @@ app.stop();                             // ends all threads; also when nothing g
 ```
 
 - **The thread that calls `loadVow`** starts the workers, runs the `extern proc`s and writes the output, so it must come back to its event
-  loop. `app.exports.f(..)` runs on it, and if the program has to wait for another thread there, that is an error, which ends the program. For a
-  lock that another thread holds for a moment it does wait.
+  loop. `app.exports.f(..)` runs on it, and if the program has to wait for another thread there, that is an error, which ends the program. For the
+  lock of the memory it does wait ("Work in the background" says how long that may be). Nothing of yours runs meanwhile: `output` gets
+  what the others print when the export has returned, or prints itself. `output` may call exports.
+- **`main` runs once.** A second `app.main()`, during the first or after it, is an error, and changes nothing for the first.
 - **The end.** When `main` returns, the program is over, whatever its threads do. When a thread aborts, overflows its stack or finds no
   memory, or an `extern proc` throws, everything ends: each `app.call` and `app.main` that has not returned fails with the error, and if there
   is none, the function `ended` is told. After the end every call is an error.

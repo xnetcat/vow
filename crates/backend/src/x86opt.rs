@@ -837,58 +837,41 @@ impl Gen<'_> {
         }
     }
 
-    /// Exchanges two places.
-    fn swap(&mut self, x: Src, y: Src) {
+    /// Exchanges two places. Returns whether it did: only two of one kind hold what may be in the other.
+    fn swap(&mut self, x: Src, y: Src) -> bool {
         match (x, y) {
             (Src::R(r), Src::R(s)) if is_float(r) && is_float(s) => {
                 for (r, s) in [(r, s), (s, r), (r, s)] {
                     sse(&mut self.a, 0, false, XORPS, r, Rm::R(s));
                 }
             }
-            (Src::R(r), Src::W(d)) | (Src::W(d), Src::R(r)) => {
-                // What was in memory goes over the stack to it, one word at a time.
-                enc(&mut self.a, true, false, &[LEA], RSP, stack(-16)); // keeps the flags
-                sse(&mut self.a, 0, false, 0x11, r, stack(0));
-                sse(&mut self.a, 0, false, 0x10, r, stack(d + 16));
-                // `pop` computes its address after it has moved `rsp`.
-                enc(&mut self.a, false, false, &[0x8F], 0, stack(d + 8));
-                enc(&mut self.a, false, false, &[0x8F], 0, stack(d + 8));
-            }
+            (Src::R(r), _) | (_, Src::R(r)) if is_float(r) => return false,
+            (Src::R(r), other @ (Src::R(_) | Src::M(_))) | (other @ Src::M(_), Src::R(r)) => enc(&mut self.a, true, false, &[0x87], r, other.rm()),
             (Src::W(d), Src::W(e)) => {
                 self.swap(Src::M(d), Src::M(e));
                 self.swap(Src::M(d + 8), Src::M(e + 8));
             }
-            (Src::R(r), other) | (other, Src::R(r)) if is_float(r) => self.swap_float(r, other),
-            (other, Src::R(r)) if is_float(r) => self.swap_float(r, other),
-            (Src::R(r), other) | (other, Src::R(r)) => enc(&mut self.a, true, false, &[0x87], r, other.rm()),
             (Src::M(d), Src::M(e)) => {
                 enc(&mut self.a, false, false, &[0xFF], 6, stack(d));
                 enc(&mut self.a, false, false, &[0xFF], 6, stack(e + 8));
                 enc(&mut self.a, false, false, &[0x8F], 0, stack(d + 8));
                 enc(&mut self.a, false, false, &[0x8F], 0, stack(e));
             }
-            _ => unreachable!("constants are not in cycles"),
+            _ => return false,
         }
+        true
     }
 
-    /// Exchanges a float register and a place that is none, through the stack.
-    fn swap_float(&mut self, x: u8, other: Src) {
-        // The pushed value is at `rsp`, and stack slots are 8 bytes further from it.
-        let other = match other {
-            Src::M(d) => {
-                enc(&mut self.a, false, false, &[0xFF], 6, stack(d));
-                stack(d + 8)
-            }
-            other => {
-                let r = in_reg(other);
-                self.a.put(if r >= 8 { &[0x41] } else { &[] });
-                self.a.put(&[0x50 | (r & 7)]); // push r
-                Rm::R(r)
-            }
-        };
-        mov_rm_r(&mut self.a, other, x);
-        mov_r_rm(&mut self.a, x, stack(0));
-        enc(&mut self.a, true, false, &[LEA], RSP, stack(8)); // keeps the flags
+    /// Puts what is in `d` out of the way for the moves that read it. A register for floats may hold a pair, and
+    /// then all of it is needed. It goes behind the end of the stack, where signals leave 128 bytes as they are
+    /// and the `push` in [`Gen::mov`] uses the first 8.
+    fn aside(&mut self, d: Src, pending: &mut [Move], free: Set) {
+        const AT: i32 = -32;
+        let wide = |x: Src| matches!(x, Src::W(_)) || matches!(x, Src::R(r) if is_float(r));
+        self.mov(if wide(d) { Src::W(AT) } else { Src::M(AT) }, d, free);
+        for (to, x) in pending.iter_mut().filter(|(_, x)| *x == d) {
+            *x = if wide(d) && wide(*to) { Src::W(AT) } else { Src::M(AT) };
+        }
     }
 
     /// Does all of `moves` (destination, source) at once. `free` are registers that hold
@@ -911,9 +894,14 @@ impl Gen<'_> {
                     self.mov(d, s, free);
                 }
                 None => {
-                    // Only cycles are left: put one value in place, the other out of the way.
-                    let (d, s) = pending.remove(0);
-                    self.swap(d, s);
+                    // Only cycles are left: put one value in place, the other out of the way. A cycle ends
+                    // before the next one begins.
+                    let (d, s) = pending[0];
+                    if !self.swap(d, s) {
+                        self.aside(d, &mut pending, free);
+                        continue;
+                    }
+                    pending.remove(0);
                     for (_, x) in &mut pending {
                         if *x == d {
                             *x = s;

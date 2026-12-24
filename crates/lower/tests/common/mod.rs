@@ -433,7 +433,8 @@ pub fn expected_sorted(n: i64, seed: i64) -> String {
 /// also with threads that sleep soon.
 pub fn race_modules(p: &Program) -> Vec<race::Module> {
     let module = |optimize| {
-        let options = Options { optimize, bounds_checks: true, vectors: Vectors::Off, threads: true, ..OPTS };
+        // There are no vector instructions with bounds checks.
+        let options = Options { optimize, bounds_checks: !optimize, threads: true, ..OPTS };
         race::Module::new(&vow_backend::emit_wasm(p, &options).expect("emit Wasm"))
     };
     let quick = |mut m: race::Module| {

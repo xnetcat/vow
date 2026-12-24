@@ -51,7 +51,7 @@ read whole. So every row is an atomic write that an atomic read sees, with the p
 | an event of a channel | `i64.atomic.store` of the number, under the lock, then `memory.atomic.notify` | `memory.atomic.wait64` with the number seen under the lock |
 | the header of a block, whose lowest bit another thread changes under the lock of the shared heap while the owner reads the size without it | `i64.atomic.store` | `i64.atomic.load` |
 | how many full lists the store has, which is looked at before the lock is taken | `i64.atomic.store` | `i64.atomic.load` |
-| the size of the memory | `i64.atomic.store`, under a lock | `i64.atomic.load` |
+| the size of the memory, and how often it grew | `i64.atomic.store` and `i32.atomic.rmw.add`, under a lock | `i64.atomic.load`, `i32.atomic.load` |
 | the data that a program starts with | copied by the first instance, then `i32.atomic.store` | `i32.atomic.load`, before an instance runs anything |
 
 The rows with the event, the header and the store are words that are read without the lock under which they are written. The runtime
@@ -94,11 +94,17 @@ handler that reports the overflow.
 - *Instances.* Every thread is an instance of the module in a worker of its own. What belongs to one thread is in globals and
   locals; the memory is shared. The runtime's words lie below the program's memory, whose addresses the emitters move up by a constant,
   so nothing that a program computes reaches them, and the program's memory grows at its end.
+- *The size of the memory.* An engine may tell an instance late, or never, that another thread made the memory larger, and then
+  a valid access traps. So each instance compares a shared count of the growths with the one it has seen wherever it may get an address from another thread:
+  after it took a lock, when it begins a call, after it waited for a result, and in an export with an `i64` argument. If they differ, `memory.grow` with 0
+  brings its size up to date. An engine may also go wrong when an instance is made while the memory grows. So a host makes one with the
+  lock held under which the memory grows. `wasmpar.rs` ("A size that is out of date") says which engine does what.
 - *Threads.* An instance cannot start another. It asks the host (`wasi.thread-spawn`, as in the proposal wasi-threads). A thread that
   is done sleeps in the module until the next `spawn` needs one. The host may forbid a thread to sleep, as a browser forbids
   a page's own. Such a thread makes all calls of a `par let` itself, and goes on looking while it waits for a lock.
 - *The host* is `web/vow-threads.js` and `web/vow-worker.js`. The thread that loaded the program calls its `extern proc`s and writes its output, which
-  the others put into a ring in shared memory under a lock that a print takes once.
+  the others put into a ring in shared memory under a lock that a print takes once. While it waits for a lock of the program it only empties the ring and
+  calls nothing of the page's, which could call the program: that has stopped in the middle of the allocator.
 - *The end.* As above, the thread that ends the program takes the lock of the output for ever. Then the host ends the workers. Not every
   engine is able to end one that sleeps: so a thread tells the host where it is about to sleep (`vow.sleeping`), and is woken and leaves.
 
@@ -111,6 +117,7 @@ work, on one processor and on several; and all of them as WebAssembly in Node, B
 JavaScript may do with such a module, `crates/cli/tests/browser/queens.mjs` a page. The order of memory accesses cannot be tested by running modules on
 x86-64, which hides most mistakes. So `crates/backend/tests/common/race.rs` is a machine that runs a module, interrupts its threads in an order given by a
 seed, and stops when two threads access the same bytes, one of them writes, and no chain of atomic accesses
-is between the two. Without such a race a module does the same as if all its accesses were atomic. The runtime, the allocator and
+is between the two, or when one accesses memory that another one got and whose size it has not asked for. (`crates/backend/tests/wasm_threads.rs` does
+such accesses in the engines, too.) Without such a race a module does the same as if all its accesses were atomic. The runtime, the allocator and
 channels run on it in thousands of orders. Mutations of the runtime (a lock left out, a wake-up left out, an instruction
 without its `lock` prefix, a result announced too early, a plain store in place of an atomic one) and of the host were planted to see that these tests fail.

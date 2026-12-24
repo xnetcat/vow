@@ -148,6 +148,7 @@ pub fn wasm(programs: &[(String, Program)], wants: &[Outcome], vectors: Vectors,
     if jobs.is_empty() {
         return;
     }
+    on_the_race_machine(programs, wants, &some);
     parallel(&engines(), |engine| {
         for (k, run) in some.iter().zip(run_wasm_sessions_in(engine, &jobs)) {
             let (name, want) = (&programs[*k].0, &wants[*k]);
@@ -162,4 +163,30 @@ pub fn first_difference(got: &[u8], want: &[u8]) -> String {
     let at = got.iter().zip(want).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len()));
     let show = |b: &[u8]| String::from_utf8_lossy(&b[at.saturating_sub(30)..b.len().min(at + 30)]).into_owned();
     format!("output of {} and {} bytes, different at {}: {:?} and {:?}", got.len(), want.len(), at, show(got), show(want))
+}
+
+/// The same as modules with threads on the machine that finds races, which has its own idea of what each vector instruction
+/// does and to which bytes. These programs have one thread; for more there is `par.rs`.
+fn on_the_race_machine(programs: &[(String, Program)], wants: &[Outcome], some: &[usize]) {
+    let ran = parallel(some, |k| {
+        let (name, mut p) = (&programs[*k].0, programs[*k].1.clone());
+        // An operation that only a program with threads has, where it does nothing.
+        let main = p.main.0 as usize;
+        let f = &mut p.funcs[main];
+        f.locals.push(Ty::Unit);
+        let body = std::mem::replace(&mut f.body, Expr::Unit);
+        f.body = Expr::Let { local: LocalId(f.locals.len() as u32 - 1), val: Box::new(if_(Expr::Bool(false), prim(PrimOp::Lock, vec![int(8)]), Expr::Unit, Ty::Unit)), body: Box::new(body) };
+        let module = race::Module::new(&vow_backend::emit_wasm(&p, &Options { threads: true, ..Options::default() }).unwrap_or_else(|e| panic!("{name}: emit Wasm: {e}")));
+        let mut m = race::Machine::new(&module, race::Host { pages: 1024, steps: 1 << 32, ..race::Host::default() });
+        let end = m.main();
+        assert!(m.output == wants[*k].output, "{name} (race machine): {end:?}, {}", first_difference(&m.output, &wants[*k].output));
+        let want = match wants[*k].exit {
+            Exit::Return(n) => race::End::Returned(n),
+            Exit::Abort(n) => race::End::Abort(n),
+        };
+        assert_eq!(end, want, "{name} (race machine)");
+        !m.vectors.is_empty()
+    });
+    // A loop may be there for more turns than it ever makes, in a few programs in every one.
+    assert!(ran.len() < 20 || ran.iter().any(|yes| *yes), "none of {} programs with vectors used them", ran.len());
 }
