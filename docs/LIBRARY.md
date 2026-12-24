@@ -435,6 +435,43 @@ proc main() -> i64 {
 
 `examples/links.vow` finds the links in a text and writes others.
 
+### `std/csv.vow`
+
+Comma-separated values by RFC 4180, one record at a time from a file or a pipe, or a whole text at once.
+
+| Function | What it does |
+|---|---|
+| `csv.reader(h, separator, most)`, `csv.close(r)` | Records from a handle of `std/io.vow`, each of `most` bytes at most. The separator is a byte, such as `','` or `'\t'`. |
+| `csv.next(r)` | `row(r)`, with the record in `r.row`; `end(r)`; `bad(r, line, why)`; or `error(r, code)`. |
+| `csv.parse(s, separator)`, `csv.free_rows(rows)` | All records of a text: `ok(rows)`, or `bad(line, why)`. |
+| `csv.count(row)`, `csv.field(row, i)`, `csv.is(row, i, s)`, `csv.fields(row)` | How many fields; one as a new text; whether one is `s`, without a copy; all of them. |
+| `csv.place(row, name)` | Which field is `name`, for the record with the names of the columns; or -1. |
+| `csv.push(out, fields, separator)`, `csv.push_field(out, s, separator)` | Appends a record, or one field, with quotes where they are needed. |
+
+```vow
+import "std/csv.vow";
+
+// prints: Ann 30
+// prints: O"Neill, Bob 7
+proc main() -> i64 {
+  match csv.parse("name,hours\nAnn,30\n\"O\"\"Neill, Bob\",7\n", ',') {
+    bad(line, why) => Str.drop(why),
+    ok(rows) => {
+      loop (i: i64 = 1, ghost lo: Eq(Bool, 0 <= i, true)) -> Unit {
+        if i < vec.len(csv.Row, rows) {
+          let hours = csv.field(vec.at(csv.Row, rows, i), 1);
+          std.print_line(Str.concat(Str.push(csv.field(vec.at(csv.Row, rows, i), 0), ' '), hours));
+          Str.drop(hours);
+          continue(i + 1)
+        } else { break(Unit.unit) }
+      };
+      csv.free_rows(rows)
+    },
+  };
+  0
+}
+```
+
 ## 5. Numbers
 
 ### `std/bigint.vow`

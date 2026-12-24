@@ -1,0 +1,161 @@
+import "cases.vow";
+import "std/csv.vow";
+import "std/encoding.vow";
+import "std/env.vow";
+
+// ` hex hex;` for each record.
+fn push_row(out: Str, ref x: csv.Row) -> Str {
+  let v = csv.fields(x);
+  let out = vec.fold(
+    Str, Str, v, out, fn(out: Str, ref s: Str) => {
+      let h = encoding.hex(s);
+      let r = Str.concat(Str.push(out, ' '), h);
+      let _ = Str.drop(h);
+      r
+    },
+  );
+  let _ = vec.free_all(Str, v, fn(s: Str) => Str.drop(s));
+  Str.push(out, ';')
+}
+
+fn wrong(line: i64, why: Str) -> Str {
+  let r = Str.concat(Str.push(std.push_i64("bad ", line), ' '), why);
+  let _ = Str.drop(why);
+  r
+}
+
+// The same as `csv.parse`, but the text comes in pieces of `size` bytes.
+fn in_pieces(
+  ghost n: i64, ref b: Bytes(n), i: i64, end: i64, size: i64, separator: i64, s: Str,
+  ends: vec.Vec(i64), mode: i64, line: i64, out: Str, left: i64,
+  ghost ok: Eq(Bool, 0 <= i && i <= end && end <= n && n <= 1000000, true)
+) -> Str
+  decreases left {
+  let stop = if 0 < size && size < end - i { i + size } else { end };
+  let scan(j, s, ends, mode) = csv.scan(n, b, i, i, stop, separator, 1000000, s, ends, mode);
+  let last(s, ends, mode) = if mode < 6 && end <= j {
+    csv.last(s, ends, mode)
+  } else {
+    csv.Last.last(s, ends, mode)
+  };
+  if 10 <= mode {
+    let _ = csv.free_row(csv.Row.row(s, ends));
+    let _ = Str.drop(out);
+    wrong(line, csv.why(mode))
+  } else if left <= 0 || (end <= j && mode == 7) {
+    let _ = csv.free_row(csv.Row.row(s, ends));
+    out
+  } else if mode < 6 {
+    in_pieces(n, b, j, end, size, separator, s, ends, mode, line, out, left - 1)
+  } else {
+    let next = line + 1 + csv.newlines(s, 0, 0);
+    let row = csv.Row.row(s, ends);
+    let out = if mode == 6 { push_row(out, row) } else { out };
+    let _ = csv.free_row(row);
+    if end <= j {
+      out
+    } else {
+      in_pieces(n, b, j, end, size, separator, "", vec.new(i64), 0, next, out, left - 1)
+    }
+  }
+}
+
+fn fields_of(ref a: Str, from: i64, v: vec.Vec(Str)) -> vec.Vec(Str) decreases Str.len(a) - from {
+  match text.find_byte(a, 1, from) {
+    none => v,
+    some(end) => if from <= end && end < Str.len(a) && 0 <= from {
+      fields_of(a, end + 1, vec.push(Str, v, text.slice(a, from, end)))
+    } else {
+      v
+    },
+  }
+}
+
+fn answer(ref op: Str, a: Str, b: Str) -> Str {
+  let separator = text.byte_at(b, 0);
+  let r = if Str.eq(op, "write") {
+    // The fields stand in `a`, with a byte 1 after each.
+    let v = vec.new(Str);
+    let v = fields_of(a, 0, v);
+    let out = csv.push("", v, separator);
+    let _ = vec.free_all(Str, v, fn(s: Str) => Str.drop(s));
+    let h = encoding.hex(out);
+    let _ = Str.drop(out);
+    h
+  } else if Str.eq(op, "pieces") {
+    let c = Str.clone(a);
+    let n = Str.len(c);
+    let bytes = Str.to_bytes(c);
+    let out = if n <= 1000000 {
+      in_pieces(
+        n, bytes, 0, n, text.byte_at(b, 1) - 48, separator, "", vec.new(i64), -1, 1, "", 4000000
+      )
+    } else {
+      ""
+    };
+    let _ = Bytes.drop(n, bytes);
+    out
+  } else {
+    match csv.parse(a, separator) {
+      bad(line, why) => wrong(line, why),
+      ok(rows) => {
+        let out = vec.fold(csv.Row, Str, rows, "", push_row);
+        let _ = csv.free_rows(rows);
+        out
+      },
+    }
+  };
+  let _ = Str.drop(a);
+  let _ = Str.drop(b);
+  r
+}
+
+// The records of the standard input.
+proc piped() -> i64 {
+  match io.stdin() {
+    error(code) => 1,
+    ok(h) => loop (r: csv.Reader = csv.reader(h, ',', 200000), out: Str = "") -> i64 {
+      match csv.next(r) {
+        row(r) => {
+          let out = push_row(out, r.row);
+          if Str.len(out) < 65536 {
+            continue(r, out)
+          } else {
+            io.print_str(out);
+            continue(r, text.clear(out))
+          }
+        },
+        end(r) => {
+          io.print_str(out);
+          Str.drop(out);
+          let done = csv.close(r);
+          break(0)
+        },
+        bad(r, line, why) => {
+          io.print_str(out);
+          Str.drop(out);
+          std.print_line(wrong(line, why));
+          let done = csv.close(r);
+          break(0)
+        },
+        error(r, code) => {
+          Str.drop(out);
+          let done = csv.close(r);
+          break(1)
+        },
+      }
+    },
+  }
+}
+
+proc main() -> i64 {
+  let some = match env.args() {
+    ok(l) => {
+      let n = text.length(l);
+      text.drop_list(l);
+      0 < n
+    },
+    error(_) => false,
+  };
+  if some { piped() } else { cases.run(answer) }
+}
