@@ -53,6 +53,7 @@ use crate::mir::{
     WideOp, NONE, V,
 };
 use crate::range::{dividends, Range, ALL};
+use crate::simd::lanewise::{self, Has, Known as Folded};
 use crate::unroll;
 use std::rc::Rc;
 
@@ -80,23 +81,25 @@ pub(crate) struct Traits {
     pub(crate) inline_in_loop: usize,
     /// There are registers for two numbers, and instructions for them (`slp.rs`).
     pub(crate) pairs: bool,
+    /// The instructions for vectors that a program writes itself.
+    pub(crate) has: Has,
 }
 
 impl Traits {
     pub(crate) const fn x86(bounds_checks: bool, registers: usize) -> Traits {
-        Traits { bounds_checks, mul_high: true, x86_forms: true, arm64_forms: false, free_jumps: true, frame: Some(registers), inline_in_loop: 160, pairs: false }
+        Traits { bounds_checks, mul_high: true, x86_forms: true, arm64_forms: false, free_jumps: true, frame: Some(registers), inline_in_loop: 160, pairs: false, has: Has::Sse2 }
     }
 
     /// The same choices as on x86-64, with 8 registers of each kind for arguments and results.
     pub(crate) const fn arm64(bounds_checks: bool) -> Traits {
-        Traits { x86_forms: false, arm64_forms: true, ..Traits::x86(bounds_checks, 8) }
+        Traits { x86_forms: false, arm64_forms: true, has: Has::Neon, ..Traits::x86(bounds_checks, 8) }
     }
 
     /// The engine checks accesses, picks instructions and lays out frames. Code is downloaded
     /// and compiled before it runs, so less of it is copied: with 160 as above the modules of
     /// `bench/apps` are half as large again and no faster.
     pub(crate) const fn wasm() -> Traits {
-        Traits { bounds_checks: false, mul_high: false, x86_forms: false, arm64_forms: false, free_jumps: false, frame: None, inline_in_loop: 60, pairs: false }
+        Traits { bounds_checks: false, mul_high: false, x86_forms: false, arm64_forms: false, free_jumps: false, frame: None, inline_in_loop: 60, pairs: false, has: Has::Wasm }
     }
 }
 
@@ -548,6 +551,11 @@ fn key(i: &Inst) -> Inst {
     }
     if let Inst::Set { cond, .. } = &mut k {
         *cond = canonical(*cond);
+    }
+    if let Inst::Lanes { op, args: [Op::V(x), Op::V(y), _], .. } = &mut k {
+        if op.commutes() && x > y {
+            std::mem::swap(x, y);
+        }
     }
     if let Inst::FBin { op, a, b, .. } = &mut k {
         if op.commutes() && swap_floats(*a, *b) {
@@ -1072,6 +1080,11 @@ impl Numberer<'_> {
                 Simple::Inst(Inst::Store { wide, addr: self.plain_addr(addr), val })
             }
             Inst::FBin { op, dst, a, b } => self.float_bin(op, dst, a, b),
+            Inst::Wide { .. } | Inst::Lanes { .. } => match lanewise::simplify(&|o| self.def(o), i) {
+                Some(Folded::Is(op)) => Simple::Is(op),
+                Some(Folded::Inst(i)) => Simple::Inst(i),
+                None => Simple::Inst(i.clone()),
+            },
             Inst::FUn { op, dst, a } => self.float_un(op, dst, a),
             Inst::Conv { op, dst, a } => self.convert(op, dst, a),
             _ => Simple::Inst(i.clone()),
@@ -1878,6 +1891,7 @@ fn speculation_cost(i: &Inst) -> Option<u32> {
         Inst::FBin { .. } | Inst::Conv { .. } => 3,
         Inst::FUn { op, .. } if !matches!(op, FUnOp::Abs | FUnOp::Neg | FUnOp::Narrow) => 6,
         Inst::FUn { op: FUnOp::Narrow, .. } => 2,
+        Inst::Lanes { op, .. } => op.cost(),
         _ => 1,
     })
 }
@@ -2018,7 +2032,7 @@ fn convert_branches(f: &mut Fun) -> bool {
             }
             let differ = x.0.args.iter().zip(&y.0.args).filter(|(a, b)| a != b).count();
             // Registers for floats have no conditional move.
-            let float = |a: &Op, b: &Op| a != b && f.class_of(*a) == Class::Float && min_max(cond, *a, *b).is_none();
+            let float = |a: &Op, b: &Op| a != b && f.class_of(*a) != Class::Int && min_max(cond, *a, *b).is_none();
             if x.0.args.iter().zip(&y.0.args).any(|(a, b)| float(a, b)) {
                 continue;
             }
@@ -3064,6 +3078,7 @@ fn legalize(f: &mut Fun) {
                 | Inst::MemSize { .. }
                 | Inst::Own { .. }
                 | Inst::Arm { .. }
+                | Inst::Lanes { .. }
                 | Inst::Secret { .. }
                 | Inst::Call { .. }
                 | Inst::Vector { .. }
@@ -3417,6 +3432,11 @@ pub(crate) fn split_edges(f: &mut Fun) {
 /// expects. Returns the block that may hold the prologue (see [`split_frame`]).
 pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<B> {
     let bounds_checks = traits.bounds_checks;
+    if lanewise::any(f) {
+        lanewise::lower(f, traits.has);
+        check(f, "lanewise::lower");
+        simplify_as(f, funcs, false, 1);
+    }
     if !bounds_checks && unroll::run(f) {
         check(f, "unroll");
         // Once is enough: more rounds changed next to nothing, and most of these functions are large.

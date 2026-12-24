@@ -494,9 +494,11 @@ pub fn emit_elf_x86_64(program: &Program, options: &Options) -> Result<Vec<u8>, 
     })
 }
 
-/// `program` without the operations on vectors that are written in it. `None`: it has none.
-fn vectors_go_first(program: &Program, validated: &check::Validated, _options: &Options) -> Option<Program> {
-    if validated.uses.simd { simd::scalar::scalar(program) } else { None }
+/// `program` without the operations on vectors that are written in it, where its code must not have any: when it is
+/// not optimised, without vectors, and with a check of every access. `None`: it stays as it is.
+fn vectors_go_first(program: &Program, validated: &check::Validated, options: &Options) -> Option<Program> {
+    let vectors = options.optimize && !options.bounds_checks && matches!(options.vectors, Vectors::Base | Vectors::Auto);
+    if validated.uses.simd && !vectors { simd::scalar::scalar(program) } else { None }
 }
 
 /// What `emit`, which knows no vectors, makes of `program`.

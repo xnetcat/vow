@@ -87,11 +87,14 @@ use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinO
 use crate::mopt::{self, Traits};
 use crate::near;
 use crate::ra::*;
+use crate::simd::lanewise::{self, Has};
 use crate::x86::{self, Asm, Label};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
 use crate::{split, vector, BackendError, Options, Vectors};
 use vow_ir::Program;
+
+pub(crate) mod lanes;
 
 const CC_AE: u8 = 0x3;
 const CC_B: u8 = 0x2;
@@ -148,6 +151,11 @@ pub(crate) trait Code {
 
     /// The four bytes that say where entry `k` of the pool is, relative to what follows them.
     fn put_pool(&mut self, k: u32);
+
+    /// [`Body::vex`]
+    fn vex(&self) -> Option<bool> {
+        None
+    }
 }
 
 impl Code for Asm {
@@ -160,8 +168,8 @@ impl Code for Asm {
     }
 }
 
-/// `[rex] opcode modrm [sib] [disp]` with `reg` in the ModRM reg field. A constant from the
-/// pool only where no immediate follows.
+/// `[rex] opcode modrm [sib] [disp]` with `reg` in the ModRM reg field. If an immediate follows a
+/// constant from the pool, [`Body::imm`] writes it.
 pub(crate) fn enc(a: &mut impl Code, w: bool, byte_regs: bool, opcode: &[u8], reg: u8, rm: Rm) {
     let (x, b) = match rm {
         // The numbers of the registers for floats have one bit more.
@@ -222,8 +230,46 @@ fn is_float(r: u8) -> bool {
     r >= XMM0
 }
 
-/// `prefix [rex] 0F opcode modrm`, a float instruction. `w`: with a 64-bit integer.
+/// An instruction with a VEX prefix: which of the older ones it has the meaning of (0: none, 1: 66, 2: F3, 3: F2),
+/// its table (1: 0F, 2: 0F 38, 3: 0F 3A) and its number there.
+#[derive(Clone, Copy)]
+pub(crate) struct Form(pub(crate) u8, pub(crate) u8, pub(crate) u8);
+
+/// `vex opcode modrm`. `v`: the first of two sources, or 0 if there is one only. `wide`: 32 bytes. `w`: with
+/// 64-bit integers.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn vex(a: &mut impl Code, wide: bool, w: bool, Form(pp, map, op): Form, reg: u8, v: u8, rm: Rm) {
+    let (x, b) = match rm {
+        Rm::R(r) => (0, (r >> 3) & 1),
+        Rm::M { base, index, .. } => (index.map_or(0, |i| i.0 >> 3), base.map_or(0, |b| b >> 3)),
+        Rm::Abs(_) | Rm::Pool(_) => (0, 0),
+    };
+    let not = |bit: u8| (bit & 1) ^ 1;
+    let last = (!v & 15) << 3 | u8::from(wide) << 2 | pp;
+    if x == 0 && b == 0 && !w && map == 1 {
+        a.put(&[0xC5, not(reg >> 3) << 7 | last]);
+    } else {
+        a.put(&[0xC4, not(reg >> 3) << 7 | not(x) << 6 | not(b) << 5 | map, u8::from(w) << 7 | last]);
+    }
+    a.put(&[op]);
+    modrm(a, reg, rm);
+}
+
+/// `prefix [rex] 0F opcode modrm`, a float instruction. `w`: with a 64-bit integer. In code with VEX
+/// prefixes it is the one of these that does the same.
 fn sse(a: &mut impl Code, prefix: u8, w: bool, opcode: u8, reg: u8, rm: Rm) {
+    if a.vex().is_some() {
+        let pp = [0, 0x66, 0xF3, 0xF2].iter().position(|p| *p == prefix).expect("a prefix") as u8;
+        let v = match (opcode, rm) {
+            // A shift by a constant: `reg` is a part of its number.
+            (0x71..=0x73, Rm::R(r)) => r,
+            // Moves, conversions to integers, comparisons that set the flags, and what makes a whole register of another.
+            (0x10 | 0x11 | 0x28 | 0x2C | 0x2E | 0x6E | 0x7E, _) => 0,
+            (0x51 | 0x5A, _) if matches!(prefix, 0 | 0x66) => 0,
+            _ => reg,
+        };
+        return vex(a, false, w, Form(pp, 1, opcode), reg, v, rm);
+    }
     if prefix != 0 {
         a.put(&[prefix]);
     }
@@ -246,6 +292,8 @@ const XORPS: u8 = 0x57;
 pub(crate) fn mov_r_rm(a: &mut impl Code, r: u8, rm: Rm) {
     match (is_float(r), rm) {
         _ if rm == Rm::R(r) => {}
+        // All of what is in it, whatever that is.
+        (true, Rm::R(s)) if is_float(s) && a.vex() == Some(true) => vex(a, true, false, Form(0, 1, 0x28), r, 0, rm),
         (true, Rm::R(s)) if is_float(s) => sse(a, 0, false, 0x28, r, rm), // movaps
         (true, Rm::R(_)) => sse(a, 0x66, true, 0x6E, r, rm),             // movq xmm, r64
         (true, _) => sse(a, SD, false, 0x10, r, rm),                     // movsd
@@ -326,8 +374,9 @@ pub(crate) enum Mark {
     Align { end: u32 },
     /// `jmp [index * 8 + table]`, with the table's entries.
     Table { index: u8, table: u32 },
-    /// Where an entry of the pool is, relative to the end of these four bytes.
-    Pool(u32),
+    /// Where an entry of the pool is, relative to the end of the instruction, which has so many
+    /// bytes more after these four.
+    Pool(u32, u8),
 }
 
 /// One function's code: bytes, and between them the jumps, whose encoding depends on
@@ -341,6 +390,9 @@ pub(crate) struct Body {
     labels: u32,
     /// The constants the code reads, of 8, 16 or 32 bytes: the first ones of each.
     pool: Vec<([u64; 4], usize)>,
+    /// All instructions on the registers for floats have a VEX prefix, for a processor with AVX2.
+    /// `Some(true)`: some of these registers hold 32 bytes (`x86opt/lanes.rs`).
+    vex: Option<bool>,
 }
 
 impl Code for Body {
@@ -349,7 +401,11 @@ impl Code for Body {
     }
 
     fn put_pool(&mut self, k: u32) {
-        self.mark(Mark::Pool(k));
+        self.mark(Mark::Pool(k, 0));
+    }
+
+    fn vex(&self) -> Option<bool> {
+        self.vex
     }
 }
 
@@ -399,7 +455,7 @@ fn length(m: &Mark, long: bool, here: u64, size: u64) -> u64 {
     match m {
         Mark::Jump { .. } if !long => 2,
         Mark::Jump { cc: None, .. } | Mark::Call { .. } => 5,
-        Mark::Pool(_) => 4,
+        Mark::Pool(..) => 4,
         Mark::Jump { cc: Some(_), .. } | Mark::Far { .. } => 6,
         Mark::Here(_) => 0,
         Mark::Align { .. } => padding(here, size),
@@ -408,6 +464,16 @@ fn length(m: &Mark, long: bool, here: u64, size: u64) -> u64 {
 }
 
 impl Body {
+    /// The immediate byte at the end of an instruction whose operand may be in the pool.
+    fn imm(&mut self, k: u8) {
+        if let Some((at, Mark::Pool(_, after))) = self.marks.last_mut() {
+            if *at == self.code.len() {
+                *after += 1;
+            }
+        }
+        self.code.push(k);
+    }
+
     pub(crate) fn label(&mut self) -> u32 {
         self.labels += 1;
         self.labels - 1
@@ -558,7 +624,7 @@ impl Body {
                     let to = table_at[table as usize] as i32;
                     enc(asm, false, false, &[0xFF], 4, Rm::M { base: None, index: Some((index, 3)), disp: to });
                 }
-                Mark::Pool(k) => asm.bytes(&(pool_at[k as usize].wrapping_sub(here + 4) as i32).to_le_bytes()),
+                Mark::Pool(k, after) => asm.bytes(&(pool_at[k as usize].wrapping_sub(here + 4 + u64::from(after)) as i32).to_le_bytes()),
             }
         }
         asm.bytes(&self.code[done..]);
@@ -602,6 +668,8 @@ enum Src {
     Secret(u8),
     /// Two words from `[rsp + disp]` on. They are never part of an `M`.
     W(i32),
+    /// Four of them.
+    Q(i32),
     /// Two words that are constants. Never a destination.
     P(u64, u64),
 }
@@ -610,7 +678,7 @@ impl Src {
     fn rm(self) -> Rm {
         match self {
             Src::R(r) => Rm::R(r),
-            Src::M(d) | Src::W(d) => stack(d),
+            Src::M(d) | Src::W(d) | Src::Q(d) => stack(d),
             Src::Secret(k) => x86rt::secret(k),
             Src::I(_) | Src::F(_) | Src::P(..) => unreachable!("a constant has no address"),
         }
@@ -707,14 +775,15 @@ impl Gen<'_> {
         match op {
             Op::I(v) => Src::I(v),
             Op::F(x) => Src::F(x),
-            Op::V(v) => self.place(self.alloc.loc[v as usize], self.f.class(v) == Class::Pair),
+            Op::V(v) => self.place(self.alloc.loc[v as usize], self.f.class(v)),
         }
     }
 
-    fn place(&self, l: Loc, pair: bool) -> Src {
+    fn place(&self, l: Loc, class: Class) -> Src {
         match l {
             Loc::R(r) => Src::R(r),
-            Loc::S(s) if pair => Src::W(self.slot(s)),
+            Loc::S(s) if class == Class::Pair => Src::W(self.slot(s)),
+            Loc::S(s) if class == Class::Quad => Src::Q(self.slot(s)),
             Loc::S(s) => Src::M(self.slot(s)),
             Loc::K(k) => Src::I(k),
             Loc::F(x) => Src::F(x),
@@ -787,6 +856,7 @@ impl Gen<'_> {
             Src::F(k) => mov_r_imm(&mut self.a, r, k as i64, keep_flags),
             Src::I(v) => mov_r_imm(&mut self.a, r, v, keep_flags),
             Src::P(0, 0) => sse(&mut self.a, 0, false, XORPS, r, Rm::R(r)),
+            Src::Q(d) => vex(&mut self.a, true, false, Form(0, 1, 0x10), r, 0, stack(d)), // vmovups
             Src::W(_) | Src::P(..) => {
                 let m = self.frm(src);
                 sse(&mut self.a, 0, false, 0x10, r, m); // movups
@@ -804,6 +874,11 @@ impl Gen<'_> {
             (Src::W(d), Src::W(e)) => {
                 self.mov(Src::M(d), Src::M(e), free);
                 self.mov(Src::M(d + 8), Src::M(e + 8), free);
+            }
+            (Src::Q(d), Src::R(s)) => vex(&mut self.a, true, false, Form(0, 1, 0x11), s, 0, stack(d)), // vmovups
+            (Src::Q(d), Src::Q(e)) => {
+                self.mov(Src::W(d), Src::W(e), free);
+                self.mov(Src::W(d + 16), Src::W(e + 16), free);
             }
             (Src::W(d), Src::P(x, y)) => {
                 self.mov(Src::M(d), Src::I(x as i64), free);
@@ -834,7 +909,7 @@ impl Gen<'_> {
                 enc(&mut self.a, false, false, &[0x8F], 0, stack(d));
             }
             (Src::I(_) | Src::F(_) | Src::Secret(_) | Src::P(..), _) => unreachable!("a constant is no destination"),
-            (Src::W(_), _) | (_, Src::W(_) | Src::P(..)) => unreachable!("a pair and a single number"),
+            (Src::W(_) | Src::Q(_), _) | (_, Src::W(_) | Src::Q(_) | Src::P(..)) => unreachable!("a pair and a single number"),
         }
     }
 
@@ -843,7 +918,10 @@ impl Gen<'_> {
         match (x, y) {
             (Src::R(r), Src::R(s)) if is_float(r) && is_float(s) => {
                 for (r, s) in [(r, s), (s, r), (r, s)] {
-                    sse(&mut self.a, 0, false, XORPS, r, Rm::R(s));
+                    match self.a.vex {
+                        Some(true) => vex(&mut self.a, true, false, Form(0, 1, XORPS), r, r, Rm::R(s)),
+                        _ => sse(&mut self.a, 0, false, XORPS, r, Rm::R(s)),
+                    }
                 }
             }
             (Src::R(r), _) | (_, Src::R(r)) if is_float(r) => return false,
@@ -851,6 +929,10 @@ impl Gen<'_> {
             (Src::W(d), Src::W(e)) => {
                 self.swap(Src::M(d), Src::M(e));
                 self.swap(Src::M(d + 8), Src::M(e + 8));
+            }
+            (Src::Q(d), Src::Q(e)) => {
+                self.swap(Src::W(d), Src::W(e));
+                self.swap(Src::W(d + 16), Src::W(e + 16));
             }
             (Src::M(d), Src::M(e)) => {
                 enc(&mut self.a, false, false, &[0xFF], 6, stack(d));
@@ -867,11 +949,23 @@ impl Gen<'_> {
     /// then all of it is needed. It goes behind the end of the stack, where signals leave 128 bytes as they are
     /// and the `push` in [`Gen::mov`] uses the first 8.
     fn aside(&mut self, d: Src, pending: &mut [Move], free: Set) {
-        const AT: i32 = -32;
-        let wide = |x: Src| matches!(x, Src::W(_)) || matches!(x, Src::R(r) if is_float(r));
-        self.mov(if wide(d) { Src::W(AT) } else { Src::M(AT) }, d, free);
+        const AT: i32 = -64;
+        // As much of it as there may be, and of that what goes to `to`: a register may be the place of any.
+        let all = self.a.vex == Some(true);
+        let size = |x: Src| match x {
+            Src::Q(_) => 4,
+            Src::R(r) if is_float(r) => if all { 4 } else { 2 },
+            Src::W(_) => 2,
+            _ => 1,
+        };
+        let place = |n: u8| match n {
+            4 => Src::Q(AT),
+            2 => Src::W(AT),
+            _ => Src::M(AT),
+        };
+        self.mov(place(size(d)), d, free);
         for (to, x) in pending.iter_mut().filter(|(_, x)| *x == d) {
-            *x = if wide(d) && wide(*to) { Src::W(AT) } else { Src::M(AT) };
+            *x = place(size(d).min(size(*to)));
         }
     }
 
@@ -984,7 +1078,7 @@ impl Gen<'_> {
             (false, Src::R(r), Src::I(0)) => enc(&mut self.a, true, false, &[0x85], r, Rm::R(r)),
             (false, _, Src::I(k)) => alu_imm(&mut self.a, 7, sa.rm(), k as i32),
             (false, _, Src::R(r)) => enc(&mut self.a, true, false, &[0x39], r, sa.rm()),
-            (_, _, Src::M(_) | Src::F(_) | Src::Secret(_) | Src::W(_) | Src::P(..)) => unreachable!("the second operand of a comparison has a register"),
+            (_, _, Src::M(_) | Src::F(_) | Src::Secret(_) | Src::W(_) | Src::Q(_) | Src::P(..)) => unreachable!("the second operand of a comparison has a register"),
         }
         Ok(Test::One(cc as u8))
     }
@@ -1196,7 +1290,18 @@ impl Gen<'_> {
         }
     }
 
+    /// Clears the upper halves of the registers, if something may be in them: before other code runs, which has
+    /// instructions without VEX prefix that would wait for them.
+    fn clear_upper(&mut self) {
+        if self.a.vex == Some(true) {
+            self.a.put(&[0xC5, 0xF8, 0x77]); // vzeroupper
+        }
+    }
+
     fn inst(&mut self, i: &Inst, number: u32) {
+        if let Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } = i {
+            self.clear_upper();
+        }
         match i {
             Inst::Bin { op, dst, a, b } => {
                 let Some(d) = self.dst(*dst) else { return };
@@ -1330,6 +1435,7 @@ impl Gen<'_> {
                         sse(&mut self.a, SS, false, 0x5A, d, m); // cvtss2sd
                     }
                     Elem::Pair => sse(&mut self.a, 0, false, 0x10, d, m), // movups
+                    Elem::Quad => vex(&mut self.a, true, false, Form(0, 1, 0x10), d, 0, m),
                     Elem::Shared => mov_r_rm(&mut self.a, d, m),
                     Elem::U8 | Elem::Word => unreachable!("an `Inst::Load`"),
                 }
@@ -1353,6 +1459,7 @@ impl Gen<'_> {
                     }
                     (Elem::I32, s) => enc(&mut self.a, false, false, &[0x89], in_reg(s), m),
                     (Elem::Pair, s) => sse(&mut self.a, 0, false, 0x11, in_reg(s), m), // movups
+                    (Elem::Quad, s) => vex(&mut self.a, true, false, Form(0, 1, 0x11), in_reg(s), 0, m),
                     (Elem::Shared, Src::I(v)) => {
                         enc(&mut self.a, true, false, &[0xC7], 0, m);
                         self.a.put(&(v as i32).to_le_bytes());
@@ -1469,6 +1576,10 @@ impl Gen<'_> {
                 let Some(d) = self.dst(*dst) else { return };
                 self.wide(*op, d, self.src(*a), self.src(*b));
             }
+            Inst::Lanes { op, dst, args } => {
+                let Some(d) = self.dst(*dst) else { return };
+                self.lanes(*op, d, *args);
+            }
         }
     }
 
@@ -1547,7 +1658,7 @@ impl Gen<'_> {
                 self.load(d, a, true);
                 let m = self.frm(b);
                 sse(&mut self.a, 0x66, false, 0xC6, d, m); // shufpd
-                self.a.put(&[x | y << 1]);
+                self.a.imm(x | y << 1);
             }
         }
     }
@@ -1610,7 +1721,7 @@ impl Gen<'_> {
                 match b {
                     Src::I(c) => return enc(&mut self.a, true, false, &[LEA], d, based(x, c as i32)),
                     Src::R(y) => return enc(&mut self.a, true, false, &[LEA], d, Rm::M { base: Some(x), index: Some((y, 0)), disp: 0 }),
-                    Src::M(_) | Src::F(_) | Src::Secret(_) | Src::W(_) | Src::P(..) => {}
+                    Src::M(_) | Src::F(_) | Src::Secret(_) | Src::W(_) | Src::Q(_) | Src::P(..) => {}
                 }
             }
         }
@@ -1754,16 +1865,16 @@ impl Gen<'_> {
                 self.begin(number);
                 // Registers that a call destroys: their values are on the stack meanwhile.
                 let first = self.saves;
-                while let Some(Save { reg, pair, at, .. }) = self.alloc.saves.get(self.saves).copied().filter(|s| s.number == number) {
+                while let Some(Save { reg, kind, at, .. }) = self.alloc.saves.get(self.saves).copied().filter(|s| s.number == number) {
                     if let Loc::S(_) = at {
-                        self.mov(self.place(at, pair), Src::R(reg), 0);
+                        self.mov(self.place(at, kind), Src::R(reg), 0);
                     }
                     self.saves += 1;
                 }
                 self.inst(inst, number);
                 for s in first..self.saves {
-                    let Save { reg, pair, at, .. } = self.alloc.saves[s];
-                    self.load(reg, self.place(at, pair), false);
+                    let Save { reg, kind, at, .. } = self.alloc.saves[s];
+                    self.load(reg, self.place(at, kind), false);
                 }
                 self.end();
                 // Moves leave the flags alone, except for zeroing a register.
@@ -1777,6 +1888,7 @@ impl Gen<'_> {
                     Inst::FUn { op, .. } => matches!(op, FUnOp::Sqrt | FUnOp::Abs | FUnOp::Neg | FUnOp::Narrow),
                     Inst::Conv { op, .. } => *op != ConvOp::ToInt,
                     Inst::Wide { .. } => true,
+                    Inst::Lanes { op, .. } => lanes::keeps_flags(*op),
                     _ => false,
                 };
                 if !kept {
@@ -1804,6 +1916,9 @@ impl Gen<'_> {
     }
 
     fn term(&mut self, t: &Term, number: u32, next: B, bare: bool) {
+        if let Term::Ret(_) | Term::Tail { .. } | Term::Exit(_) = t {
+            self.clear_upper();
+        }
         match t {
             Term::Jmp(e) => {
                 let moves = self.edge_moves(&e.args, &self.f.blocks[e.to as usize].params);
@@ -1902,6 +2017,9 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let traits = Traits { pairs: vectors != Vectors::Off, ..Traits::x86(options.bounds_checks, ARG_REGS.len()) };
     let mut module = middle(program, validated, &records, &traits, &[program.main.0])?;
     let detect = vector::run(&mut module, vector::x86_isas(vectors));
+    // A function with operations on vectors has a second body, for processors with AVX2.
+    let twice = |f: &Fun| vectors == Vectors::Auto && lanewise::any(f);
+    let detect = detect || module.funs.iter().flatten().any(twice);
     let mut asm = Asm::default();
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     let abort_134 = asm.label();
@@ -1975,14 +2093,33 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let mut asks = vec![Asks::Never; func_labels.len()];
     let mut kernels = vector::x86::Kernels::default();
     for &i in &module.order {
-        let mut f = module.funs[i].take().expect("reached functions are kept");
-        let frame = mopt::finish(&mut f, &module.effects, &traits);
-        kernels.add(&f, &mut asm);
-        let here = origin + asm.code.len() as u64;
-        pad(&mut asm, padding(here, 0) as usize);
-        asm.bind(func_labels[i]);
-        function(f, frame, options.bounds_checks, &mut asks, &mut destroys, i, &func_labels, &kernels, rt, &mut asm, origin)
-            .map_err(|e| in_func(program, i, e))?;
+        let f = module.funs[i].take().expect("reached functions are kept");
+        let mut versions = vec![(None, f)];
+        if twice(&versions[0].1) {
+            versions.push((Some(asm.label()), versions[0].1.clone()));
+        }
+        let second = versions.last().and_then(|v| v.0);
+        let mut destroyed = 0;
+        for (label, mut f) in versions {
+            let has = if label.is_some() { Has::Avx2 } else { Has::Sse2 };
+            let frame = mopt::finish(&mut f, &module.effects, &Traits { has, ..traits });
+            kernels.add(&f, &mut asm);
+            let here = origin + asm.code.len() as u64;
+            pad(&mut asm, padding(here, 0) as usize);
+            asm.bind(label.unwrap_or(func_labels[i]));
+            if let (Some(to), None) = (second, label) {
+                enc(&mut asm, false, false, &[0x80], 7, vector::x86::AVX2); // cmp byte [AVX2], 0
+                asm.bytes(&[0]);
+                asm.jcc(CC_NE, to);
+            }
+            // What a call of itself destroys is not known before both are there.
+            destroys[i] = CALLER_SAVED;
+            let vex = label.is_some().then(|| (0..f.nv).any(|v| f.class(v) == Class::Quad));
+            function(f, frame, vex, options.bounds_checks, &mut asks, &mut destroys, i, &func_labels, &kernels, rt, &mut asm, origin)
+                .map_err(|e| in_func(program, i, e))?;
+            destroyed |= destroys[i];
+        }
+        destroys[i] = destroyed;
         if asm.code.len() as u64 > MAX_PROGRAM_BYTES {
             return Err(BackendError::limit("the optimised program exceeds the code size limit"));
         }
@@ -2050,6 +2187,7 @@ pub(crate) fn layout(f: &Fun, cfg: &Cfg) -> Vec<B> {
 fn function(
     mut f: Fun,
     frame: Option<B>,
+    vex: Option<bool>,
     bounds_checks: bool,
     asks: &mut [Asks],
     destroys: &mut [Set],
@@ -2071,7 +2209,9 @@ fn function(
     let destroyed = |i: &Inst| match i {
         // Passing arguments and results writes their registers, too.
         Inst::Call { func, args, rets } => {
-            destroys[*func as usize] | registers(&op_places(f, args)) | registers(&v_places(f, rets))
+            // The upper halves are cleared before it.
+            let halves = if vex == Some(true) { 0xFFFF << XMM0 } else { 0 };
+            destroys[*func as usize] | halves | registers(&op_places(f, args)) | registers(&v_places(f, rets))
         }
         Inst::Vector { args, .. } => VECTOR_ARGS[..args.len()].iter().fold(vector::x86::CLOBBERS, |m, r| m | 1 << r),
         _ => CALLER_SAVED,
@@ -2093,6 +2233,7 @@ fn function(
             Inst::Div { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => writes |= 1 << RAX | 1 << RDX,
             Inst::Bin { op, .. } if op.is_shift() => writes |= 1 << RCX,
             Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } | Inst::StoreAs { elem: Elem::F32, .. } | Inst::Wide { .. } => writes |= 1 << FTEMP,
+            Inst::Lanes { op, args, .. } => writes |= lanes::clobbers(*op, args),
             Inst::FUn { op, .. } if !matches!(op, FUnOp::Sqrt | FUnOp::Abs | FUnOp::Neg | FUnOp::Narrow) => writes |= 1 << FTEMP | 1 << RAX,
             _ => {}
         }
@@ -2150,7 +2291,7 @@ fn function(
     // A block without instructions whose jump needs no moves is never entered: its
     // predecessors go to where it goes.
     let mut gen = Gen {
-        a: Body { labels: f.blocks.len() as u32, ..Body::default() },
+        a: Body { labels: f.blocks.len() as u32, vex, ..Body::default() },
         f,
         alloc,
         func_labels,
@@ -2466,6 +2607,28 @@ mod tests {
         assert_eq!(bytes(|a| mov_r_imm(a, RCX, -1, false)), [0x48, 0xC7, 0xC1, 0xFF, 0xFF, 0xFF, 0xFF]);
         assert_eq!(bytes(|a| mov_r_imm(a, R8, 0, false)), [0x45, 0x31, 0xC0]);
         assert_eq!(bytes(|a| mov_r_imm(a, R8, 0, true)), [0x41, 0xB8, 0, 0, 0, 0]);
+    }
+
+    /// `rip` is the end of the instruction, which an immediate is a part of.
+    #[test]
+    fn constants_are_found_with_and_without_an_immediate() {
+        for immediates in 0..2 {
+            let mut body = Body::default();
+            body.put(&[0x90; 3]);
+            let m = body.pooled([0x1122_3344_5566_7788, 0x99AA_BBCC_DDEE_FF00, 0, 0], 16);
+            sse(&mut body, 0x66, false, 0xC6, XMM0, m);
+            (0..immediates).for_each(|_| body.imm(1));
+            body.put(&[0xC3]);
+            let mut asm = Asm::default();
+            let origin = 0x40_0100;
+            body.flush(&mut asm, origin);
+            // 3 bytes, a prefix, two of opcode, ModRM, and then the distance.
+            let far = i32::from_le_bytes(asm.code[7..11].try_into().unwrap()) as usize;
+            let end = 11 + immediates;
+            assert_eq!(asm.code[end], 0xC3);
+            assert_eq!(asm.code[end + far..][..8], 0x1122_3344_5566_7788u64.to_le_bytes());
+            assert_eq!((origin as usize + end + far) % 16, 0);
+        }
     }
 
     #[test]

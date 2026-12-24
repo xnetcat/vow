@@ -22,8 +22,18 @@ pub(crate) enum Class {
     Int,
     /// An `F64` in every constructor that uses the slot.
     Float,
-    /// Two slots in one register: no slot of a value is this, only what `slp.rs` makes.
+    /// Two slots in one register: no slot of a value is this, only what `slp.rs` makes and the vectors of 16
+    /// bytes within a function (`simd/lanewise.rs`).
     Pair,
+    /// Four slots in one register, as `Pair`. Only x86-64 with AVX2 has such registers.
+    Quad,
+}
+
+impl Class {
+    /// Whether it is several slots in one register.
+    pub(crate) fn vector(self) -> bool {
+        matches!(self, Class::Pair | Class::Quad)
+    }
 }
 
 pub(crate) struct Layout {

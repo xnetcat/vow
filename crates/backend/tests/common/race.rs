@@ -1287,6 +1287,10 @@ impl<'m> Machine<'m> {
                 let from = |k: u8| if k < 16 { a >> (8 * k) } else { b >> (8 * (k - 16)) };
                 lanes(8, |k| from((vectors[i.a as usize] >> (8 * k)) as u8) as u64)
             }
+            0x0E => {
+                let (at, a) = (pop(), pop());
+                each(8, at, 0, |k, _, _| if k < 16 { lane(a, 8, k as u32) } else { 0 })
+            }
             0x0F..=0x12 => {
                 let x = pop() as u64;
                 lanes(8 << (op - 0x0F), |_| x)
@@ -1311,6 +1315,15 @@ impl<'m> Machine<'m> {
             0x27 | 0x31 | 0x3B | 0xD9 => {
                 let (b, a) = (pop(), pop());
                 each(width_of(op, [0x27, 0x31, 0x3B, 0xD9]), a, b, |a, b, w| all_ones(signed(a, w) > signed(b, w)))
+            }
+            0x26 => {
+                let (b, a) = (pop(), pop());
+                each(8, a, b, |a, b, _| all_ones(a < b))
+            }
+            0x2F | 0x39 | 0xD8 => {
+                let (b, a) = (pop(), pop());
+                let w = if op == 0x2F { 16 } else if op == 0x39 { 32 } else { 64 };
+                each(w, a, b, |a, b, w| all_ones(signed(a, w) < signed(b, w)))
             }
             0x41 | 0x43 | 0x45 | 0x47 | 0x49 | 0x4B => {
                 let (b, a) = (pop(), pop());
@@ -1348,6 +1361,8 @@ impl<'m> Machine<'m> {
                     bits(y, w)
                 })
             }
+            0xE0 => each(32, pop(), 0, |x, _, _| x & 0x7FFF_FFFF),
+            0xE1 => each(32, pop(), 0, |x, _, _| x ^ 0x8000_0000),
             0xEC => each(64, pop(), 0, |x, _, _| x & !(1 << 63)),
             0xED => each(64, pop(), 0, |x, _, _| x ^ 1 << 63),
             0xE3 | 0xEF => {
@@ -1399,8 +1414,19 @@ impl<'m> Machine<'m> {
                 let (b, a) = (pop(), pop());
                 each(w, a, b, |a, b, _| a.wrapping_mul(b))
             }
+            0x6F | 0x70 | 0x72 | 0x73 | 0x8F | 0x90 | 0x92 | 0x93 => {
+                let (b, a) = (pop(), pop());
+                let (plus, sign) = (op & 0x1F < 0x12, matches!(op & 0x1F, 0x0F | 0x12));
+                each(w, a, b, |a, b, w| {
+                    let (a, b) = if sign { (signed(a, w), signed(b, w)) } else { (a as i64, b as i64) };
+                    let (least, most) = if sign { (-(1 << (w - 1)), (1 << (w - 1)) - 1) } else { (0, (1 << w) - 1) };
+                    (if plus { a + b } else { a - b }).clamp(least, most) as u64
+                })
+            }
             // The rest is the same in each group of 32 codes.
-            _ => match op.wrapping_sub(0x60) % 0x20 {
+            0x60.. => match (op - 0x60) % 0x20 {
+                0x00 => each(w, pop(), 0, |x, _, w| signed(x, w).wrapping_abs() as u64),
+                0x01 => each(w, pop(), 0, |x, _, _| x.wrapping_neg()),
                 k @ 0x07..=0x0A => {
                     let x = pop();
                     extend(if k & 1 == 0 { x >> 64 } else { x }, w / 2, k < 0x09)
@@ -1426,6 +1452,7 @@ impl<'m> Machine<'m> {
                 }
                 _ => panic!("no vector instruction {op:#x} here"),
             },
+            _ => panic!("no vector instruction {op:#x} here"),
         };
         self.threads[t].stack.push(result);
         Ok(())

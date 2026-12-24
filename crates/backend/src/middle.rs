@@ -5,6 +5,7 @@
 use crate::check::Validated;
 use crate::mir::{self, Fun, Inst, Term};
 use crate::mopt::{self, Effects, Inliner, Traits};
+use crate::simd::lanewise::fuse;
 use crate::x86par::Records;
 use crate::{opt, thin, BackendError};
 use vow_ir::{FuncId, Program};
@@ -48,6 +49,7 @@ pub(crate) fn middle(
             .map_err(|e| in_func(program, i, e))?;
         funs.push(Some(f));
     }
+    funs.iter_mut().flatten().for_each(fuse);
     if !records.targets.is_empty() {
         funs.push(Some(mir::build_run(program, &validated.layout, records, mir::MAX_INSTS)?));
         roots.push(n as u32);
@@ -90,6 +92,7 @@ pub(crate) fn middle(
         if calls {
             mopt::tidy(&mut f, &effects);
             inl.inline(&mut f, i);
+            fuse(&mut f);
         }
         mopt::simplify(&mut f, &effects);
         mopt::renumber(&mut f);
@@ -156,6 +159,7 @@ fn inline_in_cycles(funs: &mut [Option<Fun>], effects: &[Effects], mut room: usi
             changed = true;
         }
         if changed {
+            fuse(f);
             mopt::simplify(f, effects);
         }
     }

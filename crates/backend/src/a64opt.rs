@@ -67,6 +67,8 @@ use crate::x86par::Records;
 use crate::{a64par, vector, BackendError, Options, Vectors};
 use vow_ir::{FuncId, Program};
 
+mod lanes;
+
 /// What is in front of the memory, relative to its address: its size, the size minus 7 (what
 /// the address of a word has to be below), the bytes that can be used, those reserved, and
 /// the words of the secret.
@@ -220,14 +222,14 @@ impl Gen<'_> {
         match op {
             Op::I(v) => Src::I(v),
             Op::F(x) => Src::F(x),
-            Op::V(v) => self.place(self.alloc.loc[v as usize], self.f.class(v) == Class::Pair),
+            Op::V(v) => self.place(self.alloc.loc[v as usize], self.f.class(v)),
         }
     }
 
-    fn place(&self, l: Loc, pair: bool) -> Src {
+    fn place(&self, l: Loc, class: Class) -> Src {
         match l {
             Loc::R(r) => Src::R(r),
-            Loc::S(s) if pair => Src::W(self.frame.slot(s)),
+            Loc::S(s) if class == Class::Pair => Src::W(self.frame.slot(s)),
             Loc::S(s) => Src::M(self.frame.slot(s)),
             Loc::K(k) => Src::I(k),
             Loc::F(x) => Src::F(x),
@@ -757,6 +759,14 @@ impl Gen<'_> {
                 self.flags = None;
             }
             Inst::Wide { op, a, b, .. } => self.wide(*op, d, self.src(*a), self.src(*b)),
+            Inst::Lanes { op, args, .. } => {
+                let args = args.map(|a| match a {
+                    Op::V(_) => lanes::Arg::R(self.reg(a)),
+                    Op::I(k) => lanes::Arg::Count(k),
+                    Op::F(_) => unreachable!("folded"),
+                });
+                self.a.puts(lanes::lanes(*op, d, args));
+            }
         }
     }
 
@@ -831,10 +841,10 @@ impl Gen<'_> {
     /// are read again: which entries of `alloc.saves` these are.
     fn save_around(&mut self, number: u32) -> std::ops::Range<usize> {
         let first = self.saves;
-        while let Some(Save { reg, pair, at, .. }) = self.alloc.saves.get(self.saves).copied().filter(|s| s.number == number) {
+        while let Some(Save { reg, kind, at, .. }) = self.alloc.saves.get(self.saves).copied().filter(|s| s.number == number) {
             // A constant is made again.
             if let Loc::S(_) = at {
-                self.mov(self.place(at, pair), Src::R(reg));
+                self.mov(self.place(at, kind), Src::R(reg));
             }
             self.saves += 1;
         }
@@ -895,8 +905,8 @@ impl Gen<'_> {
                 let saves = self.save_around(number);
                 self.inst(inst);
                 for s in saves {
-                    let Save { reg, pair, at, .. } = self.alloc.saves[s];
-                    self.load(reg, self.place(at, pair));
+                    let Save { reg, kind, at, .. } = self.alloc.saves[s];
+                    self.load(reg, self.place(at, kind));
                 }
                 self.end();
             }

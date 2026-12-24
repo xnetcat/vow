@@ -35,6 +35,17 @@ pub(crate) enum V3 {
     MaxU,
     MinS,
     MinU,
+    /// The nearest number that fits, with signs and without.
+    AddSatS,
+    AddSatU,
+    SubSatS,
+    SubSatU,
+    /// To the left by the number in the lowest byte of the lane of `m`, or if it is negative to the right, which
+    /// repeats the sign or not.
+    ShiftS,
+    ShiftU,
+    /// The sums of each two neighbours: of `n`, then of `m`.
+    Pairs,
 }
 
 /// `d.T = n.T op m.T`
@@ -50,8 +61,15 @@ pub(crate) fn three(op: V3, l: Lane, d: u8, n: u8, m: u8) -> u32 {
         V3::MaxU => (U, 0b01100),
         V3::MinS => (0, 0b01101),
         V3::MinU => (U, 0b01101),
+        V3::AddSatS => (0, 0b00001),
+        V3::AddSatU => (U, 0b00001),
+        V3::SubSatS => (0, 0b00101),
+        V3::SubSatU => (U, 0b00101),
+        V3::ShiftS => (0, 0b01000),
+        V3::ShiftU => (U, 0b01000),
+        V3::Pairs => (0, 0b10111),
     };
-    assert!(l < 3 || matches!(op, V3::Add | V3::Sub | V3::Eq | V3::Greater | V3::GreaterU), "no such lanes");
+    assert!(l < 3 || !matches!(op, V3::Mul | V3::MaxS | V3::MaxU | V3::MinS | V3::MinU), "no such lanes");
     0x0E20_0400 | Q | u | size(l) | code << 11 | v(m) << 16 | v(n) << 5 | v(d)
 }
 
@@ -243,6 +261,18 @@ pub(crate) fn extend(signed: bool, high: bool, from: Lane, d: u8, n: u8, k: u8) 
     0x0F00_A400 | if high { Q } else { 0 } | if signed { 0 } else { U } | shift(from, k.into()) | v(n) << 5 | v(d)
 }
 
+/// `sqxtun` (to numbers without a sign) and `sqxtn`: the lanes of `n`, or the nearest numbers that fit half as
+/// many bits, in the lower half of `d`, or with `high` in the upper one, and then the lower stays. `l` is the narrow lane.
+pub(crate) fn narrow(signed: bool, high: bool, l: Lane, d: u8, n: u8) -> u32 {
+    assert!(l < 3, "no such lanes");
+    (if signed { 0x0E21_4800 } else { 0x2E21_2800 }) | if high { Q } else { 0 } | size(l) | v(n) << 5 | v(d)
+}
+
+/// `tbl d.16b, { n.16b }, m.16b`: byte `m[k]` of `n` in lane `k`, or 0 if it has none.
+pub(crate) fn table(d: u8, n: u8, m: u8) -> u32 {
+    0x0E00_0000 | Q | v(m) << 16 | v(n) << 5 | v(d)
+}
+
 /// How lanes are taken from two registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pick {
@@ -274,6 +304,11 @@ fn lane(l: Lane, k: u8) -> u32 {
 /// The low bits of the integer register `n` in every lane.
 pub(crate) fn dup(l: Lane, d: u8, n: u8) -> u32 {
     0x0E00_0C00 | Q | lane(l, 0) | x(n) << 5 | v(d)
+}
+
+/// Lane `k` of `n` in every lane.
+pub(crate) fn dup_lane(l: Lane, d: u8, n: u8, k: u8) -> u32 {
+    0x0E00_0400 | Q | lane(l, k) | v(n) << 5 | v(d)
 }
 
 /// Lane `k` of `d` = the low bits of the integer register `n`.
