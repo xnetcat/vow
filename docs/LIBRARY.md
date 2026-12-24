@@ -602,6 +602,42 @@ proc main() -> i64 {
 }
 ```
 
+### `std/calendar.vow`
+
+Days are numbers, counted from 1 January 1970, so that `day + 14` is two weeks later. A `calendar.Moment` is a point in time with
+the distance from UTC, in minutes, at which it is told.
+
+| Function | What it does |
+|---|---|
+| `calendar.day(d)`, `calendar.date_of(day)` | The number of a `calendar.Date.date(year, month, day)`, and back. |
+| `calendar.weekday(day)`, `calendar.days_in(year, month)`, `calendar.is_leap(year)`, `calendar.is_date(d)` | 0 is Sunday. |
+| `calendar.add_months(d, n)` | The same day in another month, or its last one. |
+| `calendar.at(d, hour, minute, second, offset)`, `calendar.of_ns(ns, offset)` | A moment, from a date or from `time.now()`. |
+| `calendar.shown(m)`, `calendar.with_offset(m, offset)` | What calendar and clock show, as a `time.Civil`; the same moment elsewhere. |
+| `calendar.add_seconds(m, n)`, `calendar.compare(a, b)`, `calendar.ns(m)` | Counting with moments. |
+| `calendar.parse(s)`, `calendar.text(m)`, `calendar.parse_date(s)`, `calendar.date_text(d)` | RFC 3339: `2026-01-31T23:59:59.25+01:00`. |
+| `calendar.parse_http(s, year)`, `calendar.http(m)` | `Sat, 31 Jan 2026 22:59:59 GMT`; the two old forms are read, too. |
+
+There are no time zones by name.
+
+```vow
+import "std/calendar.vow";
+
+// prints: 2026-02-28
+// prints: 27
+// prints: Sat, 31 Jan 2026 22:59:59 GMT
+proc main() -> i64 {
+  let some(m) = calendar.parse("2026-01-31T23:59:59.25+01:00") else { none => 1 };
+  let shown = calendar.shown(m);
+  let today = calendar.Date.date(shown.year, shown.month, shown.day);
+  let later = calendar.add_months(today, 1);
+  std.print_line(calendar.date_text(later));
+  io.print_i64(calendar.day(later) - calendar.day(today) - 1);
+  std.print_line(calendar.http(m));
+  0
+}
+```
+
 ## 6. Programs
 
 ### `std/args.vow`

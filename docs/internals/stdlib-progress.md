@@ -3,10 +3,10 @@
 For whoever goes on with the branch. Deleted when everything is done.
 
 **Done** (code, tests in `crates/cli/tests/std/`, run by `crates/cli/tests/stdlib.rs`): deque, heap, set, intset, ordmap,
-encoding, url, args, regex, bigint, decimal, csv, log, path, uuid, semver, gzip; each with its part of `docs/LIBRARY.md`.
+encoding, url, args, regex, bigint, decimal, csv, log, path, uuid, semver, gzip, calendar; each with its part of `docs/LIBRARY.md`.
 
 **Next**, in this order:
-calendar; the last checks; benchmarks (`bench/apps/NAME`, Vow and Rust).
+the documents that list what is missing (`README.md`, `docs/LANGUAGE.md`, `docs/AGENT_GUIDE.md`, `docs/ROADMAP.md`, `bench/README.md`); clippy, the whole test suite, the examples.
 
 `crates/cli/tests/std/peer/NAME.{vow,mjs}` compares a module with Node on random and damaged input (`peers!` in the harness).
 
