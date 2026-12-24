@@ -941,18 +941,18 @@ fn open(rt: &mut Runtime, asm: &mut Asm) {
     asm.jump_bit(true, 1, 22, no_name);
     asm.put(a64::logic_imm(Logic::And, 9, 1, 3)); // to read, to write or both
     for (bit, flag) in [
-        (6, 0x200),      // O_CREAT
-        (7, 0x800),      // O_EXCL
-        (8, 0x2_0000),   // O_NOCTTY
-        (9, 0x400),      // O_TRUNC
-        (10, 0x8),       // O_APPEND
+        (6, 0x200),    // O_CREAT
+        (7, 0x800),    // O_EXCL
+        (8, 0x2_0000), // O_NOCTTY
+        (9, 0x400),    // O_TRUNC
+        (10, 0x8),     // O_APPEND
         (11, O_NONBLOCK),
-        (12, 0x40_0000), // O_DSYNC
-        (13, 0x40),      // O_ASYNC
-        (16, 0x10_0000), // O_DIRECTORY
-        (17, 0x100),     // O_NOFOLLOW
+        (12, 0x40_0000),  // O_DSYNC
+        (13, 0x40),       // O_ASYNC
+        (16, 0x10_0000),  // O_DIRECTORY
+        (17, 0x100),      // O_NOFOLLOW
         (19, 0x100_0000), // O_CLOEXEC
-        (20, 0x80),      // O_SYNC
+        (20, 0x80),       // O_SYNC
     ] {
         let without = asm.label();
         asm.jump_bit(false, 1, bit, without);
@@ -1245,7 +1245,7 @@ fn entries(rt: &mut Runtime, asm: &mut Asm) {
     asm.put(load(Mem::X, 8, 4, 0));
     asm.bind(no_number);
     asm.put(pair(false, 8, ZR, 2, 0, Step::None)); // d_ino, d_off
-    // Nothing, a file, directory, block device, character device, link, socket, pipe: DT_*.
+                                                   // Nothing, a file, directory, block device, character device, link, socket, pipe: DT_*.
     asm.mov_imm(9, 0x1CA2_6480);
     asm.put(a64::shift_imm(Shift::Lsl, 7, 7, 2));
     asm.put(a64::shift_by(Shift::Lsr, 9, 9, 7));
@@ -1745,7 +1745,7 @@ const MOST_IN_DATAGRAM: i64 = 65_527;
 /// is no signal for a connection that is closed anyway.
 fn message_flags(asm: &mut Asm) {
     asm.put(a64::logic_imm(Logic::And, 9, 3, 7)); // MSG_OOB, MSG_PEEK, MSG_DONTROUTE
-    // MSG_TRUNC, MSG_DONTWAIT, MSG_EOR, MSG_WAITALL
+                                                  // MSG_TRUNC, MSG_DONTWAIT, MSG_EOR, MSG_WAITALL
     for (bit, flag) in [(5, 0x10), (6, 0x80), (7, 0x8), (8, 0x40)] {
         let without = asm.label();
         asm.jump_bit(false, 3, bit, without);

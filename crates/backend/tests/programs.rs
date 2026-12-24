@@ -113,8 +113,23 @@ fn every_way(op: PrimOp, f: fn(i64, i64) -> i64, values: &[i64], others: &[i64])
 fn the_high_half_of_a_product_of_numbers_without_sign() {
     let high = |a: i64, b: i64| ((a as u64 as u128 * b as u64 as u128) >> 64) as i64;
     let values = [
-        0, 1, -1, 2, -2, 3, MIN, MAX, MIN + 1, 0xffff_ffff, 1 << 32, (1 << 32) + 1, -(1 << 32), 0x0123_4567_89AB_CDEF,
-        -0x7000_0000_0000_1234, 0x7fff_ffff_ffff_0001, -0xffff_ffff,
+        0,
+        1,
+        -1,
+        2,
+        -2,
+        3,
+        MIN,
+        MAX,
+        MIN + 1,
+        0xffff_ffff,
+        1 << 32,
+        (1 << 32) + 1,
+        -(1 << 32),
+        0x0123_4567_89AB_CDEF,
+        -0x7000_0000_0000_1234,
+        0x7fff_ffff_ffff_0001,
+        -0xffff_ffff,
     ];
     every_way(PrimOp::MulHigh, high, &values, &values);
 }
@@ -235,7 +250,11 @@ fn if_and_match_nesting() {
             x if x < 10 => x,
             x => {
                 let d = x - x / 2;
-                if d <= 10 { x * 100 + x / 2 } else { d }
+                if d <= 10 {
+                    x * 100 + x / 2
+                } else {
+                    d
+                }
             }
         })
         .collect();
@@ -258,10 +277,7 @@ fn data_types_of_every_shape() {
             ("W5", &[Ty::I64, Ty::I64, Ty::I64, Ty::I64, Ty::I64]),
         ],
     );
-    let nest = pb.data(
-        "Nest",
-        &[("N", &[Ty::Data(wide), Ty::Data(flag), Ty::Data(unit_box), Ty::Data(wide)]), ("Empty", &[])],
-    );
+    let nest = pb.data("Nest", &[("N", &[Ty::Data(wide), Ty::Data(flag), Ty::Data(unit_box), Ty::Data(wide)]), ("Empty", &[])]);
     // sum(w): adds a Wide's integer fields, counting a true Bool as 1000.
     let b2i = |b: Expr| if_(b, int(1000), int(0), Ty::I64);
     let sum = pb.func("sum", &[Ty::Data(wide)], Ty::I64, |fb, p| {
@@ -327,8 +343,7 @@ fn data_types_of_every_shape() {
         4 => k + k * 3,
         _ => k + 2 + 3 + 4 + 50,
     };
-    let want: Vec<i64> =
-        (0..8).map(|k| sum_r(k) + sum_r(k + 1) * 100_000 + if k < 4 { 1000 } else { 0 } + k * 7 + 3).collect();
+    let want: Vec<i64> = (0..8).map(|k| sum_r(k) + sum_r(k + 1) * 100_000 + if k < 4 { 1000 } else { 0 } + k * 7 + 3).collect();
     expect("data", pb.finish(m), &want, -1);
 }
 
@@ -341,7 +356,12 @@ fn functions_taking_and_returning_data() {
         fb.match_(p[0].clone(), pair, Ty::Data(pair), |_, _, f| ctor(pair, 0, vec![f[1].clone(), f[0].clone()]))
     });
     let find = pb.func("find", &[Ty::I64], Ty::Data(opt), |_, p| {
-        if_(lt(p[0].clone(), int(0)), ctor(opt, 0, vec![]), ctor(opt, 1, vec![ctor(pair, 0, vec![p[0].clone(), mul(p[0].clone(), int(3))])]), Ty::Data(opt))
+        if_(
+            lt(p[0].clone(), int(0)),
+            ctor(opt, 0, vec![]),
+            ctor(opt, 1, vec![ctor(pair, 0, vec![p[0].clone(), mul(p[0].clone(), int(3))])]),
+            Ty::Data(opt),
+        )
     });
     let m = pb.func("main", &[], Ty::I64, |fb, _| {
         let mut body = int(11);
@@ -405,9 +425,7 @@ fn evaluation_order_is_left_to_right() {
             fb.let_(Ty::I64, prim_args, |fb, b| {
                 let m = fb.match_(fields, triple, Ty::I64, |_, _, g| add(g[0].clone(), add(g[1].clone(), g[2].clone())));
                 fb.let_(Ty::I64, m, |fb, c| {
-                    fb.let_(Ty::I64, cond, |fb, d| {
-                        fb.let_(Ty::I64, let_val, |_, e| add(add(a, b), add(add(c, d), e)))
-                    })
+                    fb.let_(Ty::I64, cond, |fb, d| fb.let_(Ty::I64, let_val, |_, e| add(add(a, b), add(add(c, d), e))))
                 })
             })
         })
@@ -420,12 +438,7 @@ fn fib_program(n: i64) -> Program {
     let fib = pb.declare("fib", &[Ty::I64], Ty::I64);
     pb.define(fib, |_, p| {
         let n = p[0].clone();
-        if_(
-            lt(n.clone(), int(2)),
-            n.clone(),
-            add(call(fib, vec![sub(n.clone(), int(1))]), call(fib, vec![sub(n, int(2))])),
-            Ty::I64,
-        )
+        if_(lt(n.clone(), int(2)), n.clone(), add(call(fib, vec![sub(n.clone(), int(1))]), call(fib, vec![sub(n, int(2))])), Ty::I64)
     });
     let m = pb.func("main", &[], Ty::I64, |_, _| call(fib, vec![int(n)]));
     pb.finish(m)
@@ -511,18 +524,7 @@ fn many_parameters_and_data_parameters() {
     let mut pb = ProgramBuilder::new();
     let pair = pb.data("Pair", &[("P", &[Ty::I64, Ty::I64])]);
     let either = pb.data("Either", &[("L", &[Ty::I64]), ("R", &[Ty::Data(pair), Ty::Bool])]);
-    let params = [
-        Ty::I64,
-        Ty::Data(pair),
-        Ty::I64,
-        Ty::Bool,
-        Ty::I64,
-        Ty::Unit,
-        Ty::Data(either),
-        Ty::I64,
-        Ty::I64,
-        Ty::I64,
-    ];
+    let params = [Ty::I64, Ty::Data(pair), Ty::I64, Ty::Bool, Ty::I64, Ty::Unit, Ty::Data(either), Ty::I64, Ty::I64, Ty::I64];
     // weigh(a, p, b, flag, c, u, e, d, x, y) = a + 2b + 3c + 4d + 5x + 6y + 7p.0 + 8p.1 + flag*1000 + e-part
     let weigh = pb.func("weigh", &params, Ty::I64, |fb, p| {
         let pp = fb.match_(p[1].clone(), pair, Ty::I64, |_, _, f| add(mul(f[0].clone(), int(7)), mul(f[1].clone(), int(8))));
@@ -574,7 +576,18 @@ fn many_parameters_and_data_parameters() {
         );
         let w2 = call(
             weigh,
-            vec![int(-1), ctor(pair, 0, vec![int(0), int(1)]), int(0), boolean(false), int(0), Expr::Unit, ctor(either, 0, vec![int(9)]), int(0), int(0), int(MAX)],
+            vec![
+                int(-1),
+                ctor(pair, 0, vec![int(0), int(1)]),
+                int(0),
+                boolean(false),
+                int(0),
+                Expr::Unit,
+                ctor(either, 0, vec![int(9)]),
+                int(0),
+                int(0),
+                int(MAX),
+            ],
         );
         let r = call(rotate, (0..10).map(|i| int(if i == 0 { 3 } else { i })).collect());
         let rest = fb.seq(print(w2), r);
@@ -614,7 +627,9 @@ fn results_that_are_sometimes_an_argument() {
                 let more = if_(eq(n(), int(1)), CASES[second](f, p), more, Ty::I64);
                 if_(eq(n(), int(0)), first(f, p), more, Ty::I64)
             });
-            shown.extend((0..6).map(|n| print(call(f, vec![add(sub(mem_size(), mem_size()), int(n)), mem_size(), sub(mem_size(), int(5 + n))]))));
+            shown.extend(
+                (0..6).map(|n| print(call(f, vec![add(sub(mem_size(), mem_size()), int(n)), mem_size(), sub(mem_size(), int(5 + n))]))),
+            );
         }
         let main = pb.func("main", &[], Ty::I64, |fb, _| shown.into_iter().rev().fold(int(0), |rest, s| fb.seq(s, rest)));
         programs.push((format!("the first case is {number}"), pb.finish(main)));

@@ -32,7 +32,9 @@ pub enum SiteKind {
     Operation,
     /// What a word of a `derive` clause stands for, declared at that word: the text says no more
     /// than the name. If it is not `certain`, it depends on the type whether there is such a one.
-    Derived { certain: bool },
+    Derived {
+        certain: bool,
+    },
 }
 
 impl SiteKind {
@@ -204,7 +206,8 @@ impl Names {
             if let Some((name, at)) = &item.name {
                 out.site(Site { name: name.clone(), kind, at: at.clone(), item: i, whole: item.span.clone() });
             }
-            let mut scan = Scan { tokens: &tokens, i: item.rest, end: item.tokens.end, item: i, visible: Vec::new(), depth: 0, out: &mut out };
+            let mut scan =
+                Scan { tokens: &tokens, i: item.rest, end: item.tokens.end, item: i, visible: Vec::new(), depth: 0, out: &mut out };
             scan.item(item);
         }
         let first = items.first().map_or(tokens.len(), |i| i.tokens.start);
@@ -669,7 +672,13 @@ impl Scan<'_> {
                 let at = range(&self.tokens[self.i]);
                 for (function, certain) in derived(&word) {
                     let name = format!("{}.{function}", owner.as_deref().unwrap_or_default());
-                    self.out.site(Site { name, kind: SiteKind::Derived { certain: *certain }, at: at.clone(), item: self.item, whole: at.clone() });
+                    self.out.site(Site {
+                        name,
+                        kind: SiteKind::Derived { certain: *certain },
+                        at: at.clone(),
+                        item: self.item,
+                        whole: at.clone(),
+                    });
                 }
                 words.push((word, at));
             }
@@ -762,7 +771,15 @@ impl Scan<'_> {
                     self.list();
                     expect = false;
                 }
-                Tok::Int(_) | Tok::Str(_) | Tok::Float(_) | Tok::True | Tok::False | Tok::Universe | Tok::Own | Tok::Auto | Tok::Question => {
+                Tok::Int(_)
+                | Tok::Str(_)
+                | Tok::Float(_)
+                | Tok::True
+                | Tok::False
+                | Tok::Universe
+                | Tok::Own
+                | Tok::Auto
+                | Tok::Question => {
                     self.i += 1;
                     expect = false;
                 }

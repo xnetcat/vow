@@ -58,7 +58,11 @@ impl Proofs {
             consumed: self
                 .consumed
                 .iter()
-                .map(|c| Consumed { places: c.places.iter().map(|(s, by)| (moved(*s), by.clone())).collect(), declared: moved(c.declared), ..c.clone() })
+                .map(|c| Consumed {
+                    places: c.places.iter().map(|(s, by)| (moved(*s), by.clone())).collect(),
+                    declared: moved(c.declared),
+                    ..c.clone()
+                })
                 .collect(),
         }
     }

@@ -82,7 +82,10 @@ pub const ALL: &[(&str, &str)] = &[
     (E_PACKAGE_NAME, "a name that no package may have"),
     (E_PACKAGE_VERSION, "a package version that is not MAJOR.MINOR.PATCH"),
     (E_DEPENDENCY_ENTRY, "a dependency listed twice, out of order or on itself"),
-    (E_DEPENDENCY_SOURCE, "a dependency address that is refused: an absolute path, a git address that may not be fetched, a partial commit hash"),
+    (
+        E_DEPENDENCY_SOURCE,
+        "a dependency address that is refused: an absolute path, a git address that may not be fetched, a partial commit hash",
+    ),
     (E_DEPENDENCY_UNREADABLE, "a dependency that cannot be read, has no `vow.pkg` or has another name there"),
     (E_VERSION_CONFLICT, "two versions of one package in a program"),
     (E_GIT_PATH_DEPENDENCY, "a git package with a path dependency or a `file:` dependency it may not have"),

@@ -61,7 +61,11 @@ impl Lanes {
 
     /// The type of the number in a lane.
     pub fn scalar(self) -> Ty {
-        if self.float() { Ty::F64 } else { Ty::I64 }
+        if self.float() {
+            Ty::F64
+        } else {
+            Ty::I64
+        }
     }
 
     /// The lanes of half the size with which `Narrow` and `Widen` of these work.
@@ -233,7 +237,11 @@ impl Simd {
 
     /// The type of the vectors it works on.
     pub fn vector(self) -> Ty {
-        if self.wide { Ty::V256 } else { Ty::V128 }
+        if self.wide {
+            Ty::V256
+        } else {
+            Ty::V128
+        }
     }
 
     /// The types of the operands and of the result.
@@ -246,7 +254,9 @@ impl Simd {
                     SimdOp::Splat => (&[$s], $v),
                     SimdOp::Get => (&[$v, Ty::I64], $s),
                     SimdOp::Set => (&[$v, Ty::I64, $s], $v),
-                    SimdOp::Not | SimdOp::Neg | SimdOp::Abs | SimdOp::Sqrt | SimdOp::WidenLow | SimdOp::WidenHigh | SimdOp::OfInt => (&[$v], $v),
+                    SimdOp::Not | SimdOp::Neg | SimdOp::Abs | SimdOp::Sqrt | SimdOp::WidenLow | SimdOp::WidenHigh | SimdOp::OfInt => {
+                        (&[$v], $v)
+                    }
                     SimdOp::Shl | SimdOp::ShrU | SimdOp::ShrS => (&[$v, Ty::I64], $v),
                     SimdOp::Select => (&[$v, $v, $v], $v),
                     SimdOp::Bits => (&[$v], Ty::I64),

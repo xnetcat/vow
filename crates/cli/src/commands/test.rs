@@ -17,9 +17,9 @@ use vow_syntax::PROPERTY;
 
 use super::{orders, property, Failure};
 use crate::effects::Effects;
+use crate::host::{self, Watch};
 use crate::json::Json;
 use crate::load::{self, is_package, package_dir};
-use crate::host::{self, Watch};
 use crate::remember::{Contents, Key, Passed, Store};
 use crate::{build_test, cache_dir, check_tests, codes, new_checker, render, Checked, Target, FIRST_USER_FILE, NO_HOST};
 
@@ -96,9 +96,8 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
         order: None,
     };
     let mut it = argv.iter();
-    let value = |it: &mut std::slice::Iter<String>, opt: &str| {
-        it.next().cloned().ok_or_else(|| Failure::Usage(format!("{opt} needs a value")))
-    };
+    let value =
+        |it: &mut std::slice::Iter<String>, opt: &str| it.next().cloned().ok_or_else(|| Failure::Usage(format!("{opt} needs a value")));
     let from = |it: &mut std::slice::Iter<String>, opt: &str, min: u64, max: u64| {
         let v = value(it, opt)?;
         v.parse::<u64>()
@@ -267,10 +266,7 @@ impl Scratch {
         use std::os::unix::fs::DirBuilderExt;
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let dir = std::env::temp_dir().join(format!("vow-tests-{}-{nanos}", std::process::id()));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|e| Failure::Io(format!("cannot create {}: {e}", dir.display())))?;
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| Failure::Io(format!("cannot create {}: {e}", dir.display())))?;
         Ok(Scratch(dir))
     }
 }
@@ -475,7 +471,17 @@ fn run_property(job: &Job, exe: &Path, args: &Args, watch: &Watch) -> Outcome {
     };
     let property::Outcome { failure, stdout, stderr, report } = property::run(exe, &settings, watch);
     let millis = start.elapsed().as_millis() as u64;
-    Outcome { file: job.file, name: job.name.clone(), failure, stdout, stderr, millis, property: Some(report), orders: None, unchanged: false }
+    Outcome {
+        file: job.file,
+        name: job.name.clone(),
+        failure,
+        stdout,
+        stderr,
+        millis,
+        property: Some(report),
+        orders: None,
+        unchanged: false,
+    }
 }
 
 fn run_orders(job: &Job, p: &orders::Program, args: &Args) -> Outcome {
@@ -572,7 +578,8 @@ pub fn verdict(code: Option<i32>, signal: Option<i32>, stderr: &str) -> Option<S
 /// The beginning of the shell command that runs one test again.
 fn one_test(file: &str, name: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+,=".contains(c);
-    let quoted = if file.chars().all(plain) && !file.starts_with('-') { file.to_string() } else { format!("'{}'", file.replace('\'', "'\\''")) };
+    let quoted =
+        if file.chars().all(plain) && !file.starts_with('-') { file.to_string() } else { format!("'{}'", file.replace('\'', "'\\''")) };
     format!("vow test {quoted} --filter {name}")
 }
 
@@ -752,7 +759,10 @@ fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Dia
         match &o.failure {
             None => {
                 let cases = o.property.as_ref().map_or(String::new(), |r| format!(" ({})", cases_text(args, r)));
-                let orders = o.orders.as_ref().map_or(String::new(), |r| format!(" ({})", if args.order.is_some() { "this order".into() } else { r.text() }));
+                let orders = o
+                    .orders
+                    .as_ref()
+                    .map_or(String::new(), |r| format!(" ({})", if args.order.is_some() { "this order".into() } else { r.text() }));
                 let same = if o.unchanged { " (unchanged)" } else { "" };
                 let _ = writeln!(out, "ok   {}: {}{cases}{orders}{same}", file(o.file), o.name);
             }

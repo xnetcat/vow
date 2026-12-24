@@ -70,7 +70,8 @@ fn chains_of_comparisons_with_constants() {
             if_(lt(int(0), i.clone()), body, y.clone(), Ty::I64)
         });
         let start = rng.next() as i64;
-        let values: Vec<i64> = (0..8).map(|_| if rng.chance(20) { EXTREMES[rng.below(10)] } else { from + rng.below(range as usize) as i64 }).collect();
+        let values: Vec<i64> =
+            (0..8).map(|_| if rng.chance(20) { EXTREMES[rng.below(10)] } else { from + rng.below(range as usize) as i64 }).collect();
         let m = pb.func("main", &[], Ty::I64, |fb, _| {
             let mut body = fb.let_(Ty::I64, call(run, vec![int(300), int(start), int(5)]), |fb, r| fb.seq(print(r.clone()), r));
             if memory {
@@ -130,13 +131,19 @@ fn functions_that_return_early() {
             let slow = if second { if_(eq(rem(pick(rng, p), int(5)), int(2)), other, slow, ret) } else { slow };
             if_(le(p[0].clone(), int(0)), early, slow, ret)
         });
-        let args: Vec<Vec<Expr>> = (0..4).map(|k| (0..n).map(|i| if i == 0 { int(k * 2) } else { int(rng.next() as i64 >> rng.below(60)) }).collect()).collect();
+        let args: Vec<Vec<Expr>> =
+            (0..4).map(|k| (0..n).map(|i| if i == 0 { int(k * 2) } else { int(rng.next() as i64 >> rng.below(60)) }).collect()).collect();
         let m = pb.func("main", &[], Ty::I64, |fb, _| {
             let mut body = int(0);
             for a in args {
                 let shown = fb.let_(ret, call(f, a), |fb, r| {
                     if wide {
-                        fb.match_(r, pair, Ty::Unit, |fb, c, x| if c == 0 { fb.seq(print(x[0].clone()), print(x[1].clone())) } else { print(int(-7)) })
+                        fb.match_(
+                            r,
+                            pair,
+                            Ty::Unit,
+                            |fb, c, x| if c == 0 { fb.seq(print(x[0].clone()), print(x[1].clone())) } else { print(int(-7)) },
+                        )
                     } else {
                         print(r)
                     }
@@ -173,9 +180,7 @@ fn values_changed_in_place() {
                     1 => fb.let_(Ty::I64, load64(at.clone()), |fb, v| fb.seq(store64(at, arith(v.clone(), by, rng)), print(v))),
                     2 => {
                         let between = place(rng);
-                        fb.let_(Ty::I64, load64(at.clone()), |fb, v| {
-                            fb.seq(store64(between, x.clone()), store64(at, arith(v, by, rng)))
-                        })
+                        fb.let_(Ty::I64, load64(at.clone()), |fb, v| fb.seq(store64(between, x.clone()), store64(at, arith(v, by, rng))))
                     }
                     3 => store8(add(at.clone(), int(rng.below(8) as i64)), arith(load8(at), by, rng)),
                     _ => store64(at.clone(), arith(load64(at), by, rng)),
@@ -308,7 +313,11 @@ fn loads_under_a_condition() {
         let use_loaded = rng.below(3);
         pb.define(f, |fb, p| {
             let (i, given, sum) = (p[0].clone(), p[1].clone(), p[2].clone());
-            let index = if fresh_index { load64(add(int(INDICES), mul(prim(PrimOp::And, vec![i.clone(), int(7)]), int(8)))) } else { given.clone() };
+            let index = if fresh_index {
+                load64(add(int(INDICES), mul(prim(PrimOp::And, vec![i.clone(), int(7)]), int(8))))
+            } else {
+                given.clone()
+            };
             let step = fb.let_(Ty::I64, index, |fb, k| {
                 let at = |d: i64| add(add(int(TABLE + 8), mul(k.clone(), int(8))), int(d));
                 let loaded = if narrow { load8(at(disp)) } else { load64(at(disp)) };
@@ -455,7 +464,8 @@ fn sides_that_do_the_same_with_other_values() {
             });
             if_(lt(int(0), p[0].clone()), step, add(p[1].clone(), p[2].clone()), Ty::I64)
         });
-        let words: Vec<i64> = (0..8).map(|_| if rng.chance(20) { EXTREMES[rng.below(EXTREMES.len())] } else { rng.below(50) as i64 }).collect();
+        let words: Vec<i64> =
+            (0..8).map(|_| if rng.chance(20) { EXTREMES[rng.below(EXTREMES.len())] } else { rng.below(50) as i64 }).collect();
         let m = pb.func("main", &[], Ty::I64, |fb, _| {
             let sum = (0..8).fold(int(0), |sum, k| add(mul(sum, int(31)), load64(int(WORDS + 8 * k))));
             let runs = [print(call(f, vec![int(40), int(1), int(2)])), print(sum), print(call(f, vec![int(9), int(-5), int(5)]))];
@@ -512,11 +522,17 @@ fn recursion_that_accumulates() {
                     sum = fb.seq(store64(int(256), add(load64(int(256)), x.clone())), sum);
                 }
                 sum = Expr::Let { local: kept, val: Box::new(arith(x.clone(), y.clone(), rng)), body: Box::new(sum) };
-                body = if_(eq(rem(prim(PrimOp::ShrU, vec![add(x.clone(), i.clone()), int(1)]), int(paths as i64)), int(path as i64)), sum, body, Ty::I64);
+                body = if_(
+                    eq(rem(prim(PrimOp::ShrU, vec![add(x.clone(), i.clone()), int(1)]), int(paths as i64)), int(path as i64)),
+                    sum,
+                    body,
+                    Ty::I64,
+                );
             }
             if_(le(i, int(0)), pick(rng, &[int(0), int(1), x.clone(), y.clone(), sub(x, y)]), body, Ty::I64)
         });
-        let args: Vec<i64> = (0..6).map(|k| if k % 2 == 0 { rng.next() as i64 >> rng.below(63) } else { EXTREMES[rng.below(10)] }).collect();
+        let args: Vec<i64> =
+            (0..6).map(|k| if k % 2 == 0 { rng.next() as i64 >> rng.below(63) } else { EXTREMES[rng.below(10)] }).collect();
         let m = pb.func("main", &[], Ty::I64, |fb, _| {
             let mut body = load64(int(256));
             for (k, a) in args.chunks(2).enumerate() {

@@ -124,10 +124,7 @@ proc fill(a: Array(Cell, 4)) -> Array(Cell, 4) {
   Array.drop(Cell, 4, a);
 "#,
     );
-    let want = bits(&[0.25, -0.25, 0.0])
-        + &bits(&[f64::NAN, f64::NAN, -0.0])
-        + &bits(&[0.0, -0.0, f64::NAN])
-        + &bits(&[-0.0, 0.0, -0.25]);
+    let want = bits(&[0.25, -0.25, 0.0]) + &bits(&[f64::NAN, f64::NAN, -0.0]) + &bits(&[0.0, -0.0, f64::NAN]) + &bits(&[-0.0, 0.0, -0.25]);
     assert_eq!(run_all(&src), (want, 0));
 }
 

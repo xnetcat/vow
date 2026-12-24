@@ -21,10 +21,8 @@ pub const FIXTURES: &[(&str, &str)] = &[
 ];
 
 /// The standard library, in load order: the builtin declarations, then `std.vow`.
-pub const STD: &[(&str, &str)] = &[
-    ("builtins.vow", include_str!("../../../../std/builtins.vow")),
-    ("std.vow", include_str!("../../../../std/std.vow")),
-];
+pub const STD: &[(&str, &str)] =
+    &[("builtins.vow", include_str!("../../../../std/builtins.vow")), ("std.vow", include_str!("../../../../std/std.vow"))];
 
 /// The single-file version 1 fixtures of the front end, and the files of the
 /// multi-file one (dependencies first).

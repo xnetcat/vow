@@ -459,7 +459,10 @@ impl<W: Write> Server<'_, W> {
         let yes = || Json::Bool(true);
         let list = |items: &[&str]| Json::Arr(items.iter().map(|i| Json::str(*i)).collect());
         let rename = has(&["textDocument", "rename", "prepareSupport"]);
-        let legend = obj(vec![("tokenTypes", Json::Arr(KINDS.iter().map(|k| Json::str(k.1)).collect())), ("tokenModifiers", list(&["declaration"]))]);
+        let legend = obj(vec![
+            ("tokenTypes", Json::Arr(KINDS.iter().map(|k| Json::str(k.1)).collect())),
+            ("tokenModifiers", list(&["declaration"])),
+        ]);
         let folders = obj(vec![("supported", yes()), ("changeNotifications", yes())]);
         let sync = vec![("openClose", yes()), ("change", Json::Num(2)), ("save", obj(vec![("includeText", Json::Bool(false))]))];
         let capabilities = vec![
@@ -498,7 +501,12 @@ impl<W: Write> Server<'_, W> {
                 self.next_id += 1;
                 let id = Json::Str(format!("vow-{}", self.next_id));
                 let params = obj(vec![("registrations", Json::Arr(vec![one]))]);
-                self.send(obj(vec![("jsonrpc", Json::str("2.0")), ("id", id), ("method", Json::str("client/registerCapability")), ("params", params)]));
+                self.send(obj(vec![
+                    ("jsonrpc", Json::str("2.0")),
+                    ("id", id),
+                    ("method", Json::str("client/registerCapability")),
+                    ("params", params),
+                ]));
             }
             "textDocument/didOpen" => {
                 let (Some(path), Some(text)) = (path_of(uri), params.at(&["textDocument", "text"]).as_str()) else { return };
@@ -621,7 +629,8 @@ impl<W: Write> Server<'_, W> {
                 all.push(said);
             }
         }
-        let uris: Vec<(String, Option<i64>)> = self.open.iter().filter(|(_, o)| o.canon == file).map(|(u, o)| (u.clone(), o.version)).collect();
+        let uris: Vec<(String, Option<i64>)> =
+            self.open.iter().filter(|(_, o)| o.canon == file).map(|(u, o)| (u.clone(), o.version)).collect();
         let is_open = !uris.is_empty();
         if all.is_empty() && !is_open && !self.told.contains(file) {
             return;
@@ -695,7 +704,9 @@ impl<W: Write> Server<'_, W> {
                 let hover = self.session.hover(&path, at()?, stop)?;
                 // A declaration is shown as it is written.
                 let code = |h: &Hover| if h.declaration { h.code.clone() } else { conditions(&h.code) };
-                Ok(hover.map_or(Json::Null, |h| obj(vec![("contents", markup(&self.client, &code(&h), &h.comment)), ("range", range(&h.range))])))
+                Ok(hover.map_or(Json::Null, |h| {
+                    obj(vec![("contents", markup(&self.client, &code(&h), &h.comment)), ("range", range(&h.range))])
+                }))
             }
             "textDocument/definition" => {
                 let places = self.session.definition(&path, at()?, stop)?;
@@ -707,7 +718,11 @@ impl<W: Write> Server<'_, W> {
                 if let Some(first) = uncovered.first() {
                     // The answer has no place for this.
                     let others = if uncovered.len() == 1 { String::new() } else { format!(" (and {} other files)", uncovered.len() - 1) };
-                    let text = format!("The references in `{}`{others} are not known, because its program does not load: {}", first.file.display(), first.why);
+                    let text = format!(
+                        "The references in `{}`{others} are not known, because its program does not load: {}",
+                        first.file.display(),
+                        first.why
+                    );
                     self.notify("window/showMessage", obj(vec![("type", Json::Num(2)), ("message", Json::Str(text))]));
                 }
                 Ok(Json::Arr(places.iter().filter_map(|p| self.location(p)).collect()))
@@ -805,7 +820,12 @@ impl<W: Write> Server<'_, W> {
                 let all = actions.into_iter().map(|a| {
                     let file = FileEdits { canon: path.clone(), names: names.clone(), edits: a.edits };
                     let edit = self.workspace_edit(&[file]);
-                    obj(vec![("title", Json::Str(a.title)), ("kind", Json::str("quickfix")), ("isPreferred", Json::Bool(true)), ("edit", edit)])
+                    obj(vec![
+                        ("title", Json::Str(a.title)),
+                        ("kind", Json::str("quickfix")),
+                        ("isPreferred", Json::Bool(true)),
+                        ("edit", edit),
+                    ])
                 });
                 Ok(Json::Arr(all.collect()))
             }
@@ -958,7 +978,11 @@ fn completion_kind(k: complete::Kind) -> i64 {
 fn nested(s: &Symbol, range: &dyn Fn(&Range<usize>) -> Json) -> Json {
     // Below its type a constructor or a derived function needs no more than its own name, nor does
     // an operation below its service.
-    let name = if s.kind.is_member() || matches!(s.kind, SiteKind::Derived { .. }) { s.name.rsplit('.').next().unwrap_or(&s.name) } else { &s.name };
+    let name = if s.kind.is_member() || matches!(s.kind, SiteKind::Derived { .. }) {
+        s.name.rsplit('.').next().unwrap_or(&s.name)
+    } else {
+        &s.name
+    };
     let mut out = vec![
         ("name", Json::str(name)),
         ("detail", Json::str(s.signature.as_str())),

@@ -20,8 +20,52 @@ fn simd(op: SimdOp, lanes: Lanes, wide: bool, args: Vec<Expr>) -> Expr {
 
 /// Bits of a lane that are likely to be treated wrongly somewhere.
 fn edge(r: &mut Rng, lanes: Lanes) -> u64 {
-    let ints = [0i64, 1, 2, 7, 15, 16, 17, 127, 128, 129, 254, 255, 256, 32767, 32768, 65535, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff, -1, -2, -127, -128, -32768, i64::MIN, i64::MAX];
-    let floats = [0.0, -0.0, 1.0, -1.5, 0.1, 3.0e10, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, f64::MAX, f64::MIN_POSITIVE, 5.0e-324, 1.0e-40, 1.4e-45, 3.5e38, 16777217.0];
+    let ints = [
+        0i64,
+        1,
+        2,
+        7,
+        15,
+        16,
+        17,
+        127,
+        128,
+        129,
+        254,
+        255,
+        256,
+        32767,
+        32768,
+        65535,
+        0x7fff_ffff,
+        0x8000_0000,
+        0xffff_ffff,
+        -1,
+        -2,
+        -127,
+        -128,
+        -32768,
+        i64::MIN,
+        i64::MAX,
+    ];
+    let floats = [
+        0.0,
+        -0.0,
+        1.0,
+        -1.5,
+        0.1,
+        3.0e10,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+        f64::MAX,
+        f64::MIN_POSITIVE,
+        5.0e-324,
+        1.0e-40,
+        1.4e-45,
+        3.5e38,
+        16777217.0,
+    ];
     match (r.below(4), lanes) {
         (0, _) => r.next(),
         (1, Lanes::F64) => 0xfff8_0000_0000_0000 | r.next(),
@@ -210,7 +254,11 @@ const FIELDS: [&[Kind]; 3] = [
 ];
 
 fn family(l: Lanes) -> Lanes {
-    if l.float() { l } else { Lanes::I64 }
+    if l.float() {
+        l
+    } else {
+        Lanes::I64
+    }
 }
 
 impl Mixer {
@@ -219,7 +267,13 @@ impl Mixer {
             Kind::Int => Ty::I64,
             Kind::Bool => Ty::Bool,
             Kind::Float => Ty::F64,
-            Kind::Vector(_, wide) => if wide { Ty::V256 } else { Ty::V128 },
+            Kind::Vector(_, wide) => {
+                if wide {
+                    Ty::V256
+                } else {
+                    Ty::V128
+                }
+            }
             Kind::Mix => Ty::Data(self.mix),
         }
     }
@@ -297,16 +351,14 @@ impl Mixer {
             Kind::Int => int(edge(&mut self.r, Lanes::I64) as i64),
             Kind::Bool => boolean(self.r.chance(50)),
             Kind::Float => float(f64::from_bits(edge(&mut self.r, Lanes::F64))),
-            Kind::Vector(l, wide) => {
-                match self.r.below(3) {
-                    0 if l.float() => simd(SimdOp::Splat, l, wide, vec![float(f64::from_bits(edge(&mut self.r, Lanes::F64)))]),
-                    0 => {
-                        let lanes = [Lanes::U8, Lanes::I16, Lanes::I32, Lanes::I64][self.r.below(4)];
-                        simd(SimdOp::Splat, lanes, wide, vec![int(edge(&mut self.r, lanes) as i64)])
-                    }
-                    _ => simd(SimdOp::Load, l, wide, vec![int(self.fixed_place(l))]),
+            Kind::Vector(l, wide) => match self.r.below(3) {
+                0 if l.float() => simd(SimdOp::Splat, l, wide, vec![float(f64::from_bits(edge(&mut self.r, Lanes::F64)))]),
+                0 => {
+                    let lanes = [Lanes::U8, Lanes::I16, Lanes::I32, Lanes::I64][self.r.below(4)];
+                    simd(SimdOp::Splat, lanes, wide, vec![int(edge(&mut self.r, lanes) as i64)])
                 }
-            }
+                _ => simd(SimdOp::Load, l, wide, vec![int(self.fixed_place(l))]),
+            },
             Kind::Mix => {
                 let c = self.r.below(3);
                 let args = FIELDS[c].iter().map(|k| self.leaf(*k)).collect();
@@ -352,7 +404,11 @@ impl Mixer {
                 ctor(self.mix, c as u32, args)
             }
             Kind::Int | Kind::Float if self.r.chance(40) => {
-                let ops = if kind == Kind::Int { [PrimOp::Add, PrimOp::Mul, PrimOp::Xor, PrimOp::Sub] } else { [PrimOp::FAdd, PrimOp::FMul, PrimOp::FMin, PrimOp::FSub] };
+                let ops = if kind == Kind::Int {
+                    [PrimOp::Add, PrimOp::Mul, PrimOp::Xor, PrimOp::Sub]
+                } else {
+                    [PrimOp::FAdd, PrimOp::FMul, PrimOp::FMin, PrimOp::FSub]
+                };
                 let args = vec![self.expr(fb, kind, d), self.expr(fb, kind, d)];
                 prim(ops[self.r.below(4)], args)
             }
@@ -385,7 +441,8 @@ impl Mixer {
         self.calls -= 1;
         let f = some[self.r.below(some.len())];
         let (params, _, counts) = self.funs[f].clone();
-        let args = params.iter().enumerate().map(|(i, k)| if i == 0 && counts { int(self.r.below(6) as i64) } else { self.expr(fb, *k, depth) });
+        let args =
+            params.iter().enumerate().map(|(i, k)| if i == 0 && counts { int(self.r.below(6) as i64) } else { self.expr(fb, *k, depth) });
         let args = args.collect();
         Some(call(vow_ir::FuncId(f as u32), args))
     }
@@ -477,7 +534,13 @@ fn random(seed: u64) -> Program {
         Kind::Int => Ty::I64,
         Kind::Bool => Ty::Bool,
         Kind::Float => Ty::F64,
-        Kind::Vector(_, wide) => if *wide { Ty::V256 } else { Ty::V128 },
+        Kind::Vector(_, wide) => {
+            if *wide {
+                Ty::V256
+            } else {
+                Ty::V128
+            }
+        }
         Kind::Mix => unreachable!("it has no fields of its own kind"),
     };
     let fields: Vec<Vec<Ty>> = FIELDS.iter().map(|f| f.iter().map(ty).collect()).collect();

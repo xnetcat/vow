@@ -402,60 +402,180 @@ pub(crate) enum RtFn {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Inst {
-    Bin { op: BinOp, dst: V, a: Op, b: Op },
+    Bin {
+        op: BinOp,
+        dst: V,
+        a: Op,
+        b: Op,
+    },
     /// Truncating division or remainder; the divisor is not zero when it is executed.
-    Div { rem: bool, dst: V, a: Op, b: Op },
+    Div {
+        rem: bool,
+        dst: V,
+        a: Op,
+        b: Op,
+    },
     /// The high 64 bits of the signed 128-bit product `a * k`.
-    MulHi { dst: V, a: Op, k: i64 },
+    MulHi {
+        dst: V,
+        a: Op,
+        k: i64,
+    },
     /// The high 64 bits of the 128-bit product of two numbers without sign (x86-64 only).
-    MulHigh { dst: V, a: Op, b: Op },
+    MulHigh {
+        dst: V,
+        a: Op,
+        b: Op,
+    },
     /// How many zeros are below the lowest bit of `a` that is set. For 0 it is 64 if `zero`; otherwise `a` is
     /// not 0 where the result is used, and what comes out for 0 is any number.
-    Ctz { dst: V, a: Op, zero: bool },
+    Ctz {
+        dst: V,
+        a: Op,
+        zero: bool,
+    },
     /// The address itself.
-    Lea { dst: V, addr: Addr },
+    Lea {
+        dst: V,
+        addr: Addr,
+    },
     /// 1 if the condition holds, else 0.
-    Set { dst: V, cond: Cond },
+    Set {
+        dst: V,
+        cond: Cond,
+    },
     /// Between floats only what [`min_max`] knows.
-    Select { dst: V, cond: Cond, t: Op, f: Op },
+    Select {
+        dst: V,
+        cond: Cond,
+        t: Op,
+        f: Op,
+    },
     /// A constant in a register, where an instruction cannot take it as an immediate.
-    Const { dst: V, val: i64 },
-    Copy { dst: V, src: Op },
-    Load { wide: bool, dst: V, addr: Addr },
-    Store { wide: bool, addr: Addr, val: Op },
+    Const {
+        dst: V,
+        val: i64,
+    },
+    Copy {
+        dst: V,
+        src: Op,
+    },
+    Load {
+        wide: bool,
+        dst: V,
+        addr: Addr,
+    },
+    Store {
+        wide: bool,
+        addr: Addr,
+        val: Op,
+    },
     /// `dst = a op load64(addr)`.
-    BinMem { op: BinOp, dst: V, a: Op, addr: Addr },
+    BinMem {
+        op: BinOp,
+        dst: V,
+        a: Op,
+        addr: Addr,
+    },
     /// `store64(addr, load64(addr) op val)`.
-    Update { op: BinOp, addr: Addr, val: Op },
+    Update {
+        op: BinOp,
+        addr: Addr,
+        val: Op,
+    },
     /// Stops the program (`ud2`) unless the access at `addr` lies inside the memory.
-    Check { wide: bool, addr: Op },
-    MemSize { dst: V },
-    Call { func: u32, args: Vec<Op>, rets: Vec<V> },
-    Rt { f: RtFn, args: Vec<Op>, ret: Option<V> },
-    FBin { op: FBinOp, dst: V, a: Op, b: Op },
-    FUn { op: FUnOp, dst: V, a: Op },
-    Conv { op: ConvOp, dst: V, a: Op },
+    Check {
+        wide: bool,
+        addr: Op,
+    },
+    MemSize {
+        dst: V,
+    },
+    Call {
+        func: u32,
+        args: Vec<Op>,
+        rets: Vec<V>,
+    },
+    Rt {
+        f: RtFn,
+        args: Vec<Op>,
+        ret: Option<V>,
+    },
+    FBin {
+        op: FBinOp,
+        dst: V,
+        a: Op,
+        b: Op,
+    },
+    FUn {
+        op: FUnOp,
+        dst: V,
+        a: Op,
+    },
+    Conv {
+        op: ConvOp,
+        dst: V,
+        a: Op,
+    },
     /// A float constant in a register.
-    FConst { dst: V, bits: u64 },
+    FConst {
+        dst: V,
+        bits: u64,
+    },
     /// `dst = a op fload(addr)`.
-    FBinMem { op: FBinOp, dst: V, a: Op, addr: Addr },
+    FBinMem {
+        op: FBinOp,
+        dst: V,
+        a: Op,
+        addr: Addr,
+    },
     /// The word of the thread. Not pure: `Routine::SetOwn` changes it.
-    Own { dst: V },
+    Own {
+        dst: V,
+    },
     /// Reads or writes a number with fewer than 64 bits, or a pair.
-    LoadAs { elem: Elem, dst: V, addr: Addr },
-    StoreAs { elem: Elem, addr: Addr, val: Op },
+    LoadAs {
+        elem: Elem,
+        dst: V,
+        addr: Addr,
+    },
+    StoreAs {
+        elem: Elem,
+        addr: Addr,
+        val: Op,
+    },
     /// A loop in vector instructions (`vector.rs`). The operands and results are those that
     /// [`Kernel`] describes, all of them integers.
-    Vector { kernel: Rc<Kernel>, args: Vec<Op>, rets: Vec<V> },
+    Vector {
+        kernel: Rc<Kernel>,
+        args: Vec<Op>,
+        rets: Vec<V>,
+    },
     /// A word of the process's secret: a constant whose value nobody knows here. Pure.
-    Secret { dst: V, word: u8 },
+    Secret {
+        dst: V,
+        word: u8,
+    },
     /// Works on two numbers at once ([`Class::Pair`]), or makes pairs or takes them apart. Pure.
     /// An operation without a second operand has `I(0)` there. `slp.rs` makes them.
-    Wide { op: WideOp, dst: V, a: Op, b: Op },
+    Wide {
+        op: WideOp,
+        dst: V,
+        a: Op,
+        b: Op,
+    },
     /// An instruction only ARM64 has (`a64low.rs`), of up to four integers. Pure.
-    Arm { op: ArmOp, dst: V, args: [Op; 4] },
+    Arm {
+        op: ArmOp,
+        dst: V,
+        args: [Op; 4],
+    },
     /// An operation on vectors that the program asks for (`simd/lanewise.rs`). Pure.
-    Lanes { op: Lanewise, dst: V, args: [Op; 3] },
+    Lanes {
+        op: Lanewise,
+        dst: V,
+        args: [Op; 3],
+    },
 }
 
 /// What an [`Inst::Wide`] does. The two numbers of a pair are called lanes, and lane 0 is the
@@ -556,12 +676,20 @@ impl Elem {
 
     /// What a [`Inst::Load`] or [`Inst::Store`] moves.
     pub(crate) fn of(wide: bool) -> Elem {
-        if wide { Elem::Word } else { Elem::U8 }
+        if wide {
+            Elem::Word
+        } else {
+            Elem::U8
+        }
     }
 
     /// What is known of one of the two is known of the other.
     pub(crate) fn plain(self) -> Elem {
-        if self == Elem::Shared { Elem::Word } else { self }
+        if self == Elem::Shared {
+            Elem::Word
+        } else {
+            self
+        }
     }
 
     /// The intervals of the integers it can hold: what is read lies in it.
@@ -878,13 +1006,24 @@ pub(crate) struct Edge {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Term {
     Jmp(Edge),
-    Br { cond: Cond, t: Edge, f: Edge },
+    Br {
+        cond: Cond,
+        t: Edge,
+        f: Edge,
+    },
     /// Edge `v`, or the last one if there is none (`v` counts as unsigned). `exact`: `v` is
     /// always in range.
-    Switch { v: Op, edges: Vec<Edge>, exact: bool },
+    Switch {
+        v: Op,
+        edges: Vec<Edge>,
+        exact: bool,
+    },
     Ret(Vec<Op>),
     /// A call in tail position that reuses the frame (only made just before code generation).
-    Tail { func: u32, args: Vec<Op> },
+    Tail {
+        func: u32,
+        args: Vec<Op>,
+    },
     /// Ends the program with this status.
     Exit(Op),
 }
@@ -1134,13 +1273,7 @@ pub(crate) fn build(
 
 /// The graph of a function of any size as the program has it, with every check: no recursion but
 /// a tail call becomes a loop (LANGUAGE.md 9.5). For a backend that has no other one behind it.
-pub(crate) fn build_plain(
-    program: &Program,
-    layout: &Layout,
-    records: &Records,
-    fid: FuncId,
-    func: &Func,
-) -> Result<Fun, BackendError> {
+pub(crate) fn build_plain(program: &Program, layout: &Layout, records: &Records, fid: FuncId, func: &Func) -> Result<Fun, BackendError> {
     build_within(usize::MAX, program, layout, records, fid, func, true)
 }
 
@@ -1804,9 +1937,7 @@ impl Builder<'_> {
             PrimOp::FFromI64 => Inst::Conv { op: ConvOp::FromInt, dst, a: a[0] },
             PrimOp::FToI64 => Inst::Conv { op: ConvOp::ToInt, dst, a: a[0] },
             PrimOp::FFromBits => Inst::Conv { op: ConvOp::FromBits, dst, a: a[0] },
-            _ if fbin_of(op).is_some() => {
-                Inst::FBin { op: fbin_of(op).expect("tested"), dst, a: a[0], b: a[1] }
-            }
+            _ if fbin_of(op).is_some() => Inst::FBin { op: fbin_of(op).expect("tested"), dst, a: a[0], b: a[1] },
             _ if fun_of(op).is_some() => Inst::FUn { op: fun_of(op).expect("tested"), dst, a: a[0] },
             _ => {
                 let op = bin_of(op).ok_or_else(|| BackendError::new("internal error: unhandled operation"))?;
@@ -2015,17 +2146,8 @@ impl Cfg {
                 }
             }
         }
-        let mut cfg = Cfg {
-            succ,
-            rpo,
-            index,
-            preds,
-            idom,
-            span: vec![(0, 0); n],
-            loops: Vec::new(),
-            loop_of: vec![NONE; n],
-            depth: vec![0; n],
-        };
+        let mut cfg =
+            Cfg { succ, rpo, index, preds, idom, span: vec![(0, 0); n], loops: Vec::new(), loop_of: vec![NONE; n], depth: vec![0; n] };
         cfg.number_tree(n);
         cfg.find_loops(n);
         cfg
@@ -2223,7 +2345,10 @@ fn well_classed(f: &Fun, i: &Inst) -> bool {
         Inst::LoadAs { elem, addr: a, .. } => addr(a) && dst(elem.class()),
         Inst::StoreAs { elem, addr: a, val } => addr(a) && is(val, elem.class()),
         Inst::Vector { kernel, args, rets } => {
-            args.len() == kernel.args() && rets.len() == kernel.rets() && args.iter().all(|a| is(a, Int)) && rets.iter().all(|r| f.class(*r) == Int)
+            args.len() == kernel.args()
+                && rets.len() == kernel.rets()
+                && args.iter().all(|a| is(a, Int))
+                && rets.iter().all(|r| f.class(*r) == Int)
         }
         Inst::Wide { op, a, b, .. } => {
             let (x, y, z) = op.classes();

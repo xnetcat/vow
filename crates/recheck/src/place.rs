@@ -100,4 +100,3 @@ impl Checker<'_> {
         r
     }
 }
-

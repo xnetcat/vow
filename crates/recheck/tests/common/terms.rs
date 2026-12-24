@@ -77,9 +77,7 @@ pub fn with_children(t: &Term, c: Vec<TermRef>) -> TermRef {
         }
         Term::Eq { span, .. } => Term::Eq { ty: n(), lhs: n(), rhs: n(), span: *span },
         Term::Refl { span, .. } => Term::Refl { ty: n(), val: n(), span: *span },
-        Term::EqElim { span, .. } => {
-            Term::EqElim { ty: n(), lhs: n(), rhs: n(), motive: n(), proof: n(), base: n(), span: *span }
-        }
+        Term::EqElim { span, .. } => Term::EqElim { ty: n(), lhs: n(), rhs: n(), motive: n(), proof: n(), base: n(), span: *span },
         Term::Match { scrut_ty, eq_name, motive, arms, borrow, span, .. } => {
             let scrut = n();
             let scrut_ty = scrut_ty.as_ref().map(|_| n());

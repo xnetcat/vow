@@ -4,9 +4,9 @@
 use vow_core::{Decl, Name};
 use vow_lsp::json::Json;
 
+use super::test::{driver, tests_of};
 use super::Failure;
 use crate::effects::{Effects, Kinds, Step, Ways};
-use super::test::{driver, tests_of};
 use crate::{check_tests, load, new_checker, render, say, Checked, FIRST_USER_FILE};
 
 /// `dir/file.vow:3:7`, or nothing for a place that is unknown.

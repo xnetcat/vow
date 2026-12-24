@@ -103,9 +103,14 @@ pub enum What {
     /// It goes on with what it waited in, and may have to wait again.
     GoesOn(Op),
     Makes(Op),
-    Starts { thread: usize, places: Places },
+    Starts {
+        thread: usize,
+        places: Places,
+    },
     /// It runs a call of a `par let` that was free for any thread to take, `whose` it is.
-    Takes { from: usize },
+    Takes {
+        from: usize,
+    },
     Ends,
     /// All wait, so the time is now this many nanoseconds after the start.
     Time(i64),
@@ -125,7 +130,10 @@ pub enum End {
     Aborted(i64),
     /// Every thread waits. `free`: calls of a `par let` that no thread has taken, which only helps where a processor
     /// has nothing else to do.
-    Deadlock { waiting: Vec<Waiting>, free: usize },
+    Deadlock {
+        waiting: Vec<Waiting>,
+        free: usize,
+    },
     /// It did more operations than [`Limits::steps`].
     Endless,
     /// It took longer than [`Limits::time`].
@@ -449,9 +457,7 @@ impl Plan {
 
     fn choose(&mut self, can: &[usize], stays: bool) -> Option<usize> {
         match &mut self.chooser {
-            Chooser::Tape(tape) if can.len() > 1 => {
-                Some(tape.get(self.tape.len()).map_or(0, |n| *n as usize % can.len()))
-            }
+            Chooser::Tape(tape) if can.len() > 1 => Some(tape.get(self.tape.len()).map_or(0, |n| *n as usize % can.len())),
             Chooser::Tape(_) => Some(0),
             Chooser::Random(r) => Some(r.choose(can)),
             Chooser::All(a) => {
@@ -704,7 +710,10 @@ pub fn has_orders(program: &Program) -> bool {
 /// Runs `program` in many orders, until `passes` does not hold for one (whose steps are not told yet). That one is then made simpler. `between` is
 /// called before every run.
 pub fn explore(
-    program: &Program, s: &Settings, passes: &dyn Fn(&Ran) -> bool, between: &mut dyn FnMut(),
+    program: &Program,
+    s: &Settings,
+    passes: &dyn Fn(&Ran) -> bool,
+    between: &mut dyn FnMut(),
 ) -> Result<Explored, BackendError> {
     crate::validate(program)?;
     let start = Instant::now();

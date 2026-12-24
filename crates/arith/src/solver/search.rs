@@ -227,7 +227,8 @@ impl Solver<'_> {
         let mut used: Vec<usize> = (0..case.uses.len()).filter(|v| case.uses.get(*v).is_some_and(|u| !u.is_empty())).collect();
         used.retain(|v| self.info[*v].lo < self.info[*v].hi);
         // A number of times that a sum wraps around, or a bit.
-        let mut small: Vec<usize> = self.vars.iter().filter(|(k, _)| matches!(k, Key::Quot(_) | Key::Sign(_) | Key::Flag(_))).map(|(_, v)| *v).collect();
+        let mut small: Vec<usize> =
+            self.vars.iter().filter(|(k, _)| matches!(k, Key::Quot(_) | Key::Sign(_) | Key::Flag(_))).map(|(_, v)| *v).collect();
         small.retain(|v| used.binary_search(v).is_ok());
         small.sort_unstable();
         // l <= at or l >= at + 1; first the one with 0: no wrapping.

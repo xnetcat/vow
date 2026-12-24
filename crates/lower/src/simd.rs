@@ -29,7 +29,11 @@ fn vector(name: &str) -> Option<(Lanes, bool)> {
 }
 
 fn ty(wide: bool) -> Ty {
-    if wide { Ty::V256 } else { Ty::V128 }
+    if wide {
+        Ty::V256
+    } else {
+        Ty::V128
+    }
 }
 
 /// What a builtin does.
@@ -140,7 +144,8 @@ impl Lowerer<'_> {
             .map(|((a, p), ty)| (*a, if p.mult == Mult::Ref { ArgPos::Borrowed(Some(ty)) } else { ArgPos::Passed(Some(ty)) }))
             .collect();
         let op = |op: SimdOp, args: Vec<Expr>| rt::prim(PrimOp::Simd(Simd { op, lanes, wide }), args);
-        let at = |v: &[Expr], from: i64| rt::add(rt::add(v[0].clone(), rt::int(from)), rt::mul(v[1].clone(), rt::int(lanes.bytes().into())));
+        let at =
+            |v: &[Expr], from: i64| rt::add(rt::add(v[0].clone(), rt::int(from)), rt::mul(v[1].clone(), rt::int(lanes.bytes().into())));
         self.with_args(cx, &args, matches!(what, What::At(..)), |_, cx, v| {
             Ok(match what {
                 What::Op(o) => op(o, v),

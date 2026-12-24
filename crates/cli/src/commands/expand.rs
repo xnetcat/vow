@@ -61,11 +61,16 @@ pub fn written(loaded: &load::Loaded, shown: &str, checker: impl FnOnce() -> Box
     if let Some(root) = loaded.file(loaded.first_file) {
         for l in light::Before::of(loaded).and_then(|before| light::in_full(before, &root.text)).unwrap_or_default() {
             let (name, at) = (&l.name, l.span.start);
-            texts.push((at, match &l.text {
-                Some((text, true)) => format!("// `{name}` in full\n{text}"),
-                Some((text, false)) => format!("// `{name}` in full, where a variable that another one hides has a number after its name\n{text}"),
-                None => format!("// `{name}` uses short forms and does not check, so it is not shown in full\n"),
-            }));
+            texts.push((
+                at,
+                match &l.text {
+                    Some((text, true)) => format!("// `{name}` in full\n{text}"),
+                    Some((text, false)) => {
+                        format!("// `{name}` in full, where a variable that another one hides has a number after its name\n{text}")
+                    }
+                    None => format!("// `{name}` uses short forms and does not check, so it is not shown in full\n"),
+                },
+            ));
         }
     }
     let derived = parsed.derived.iter().filter(|d| d.span.file == loaded.first_file);
@@ -114,7 +119,12 @@ fn needs(parsed: &Parsed, file: u32) -> Vec<(u32, String)> {
 
 /// What each `?` of `file` does with a failure, as comments. That depends on types and on what is
 /// alive, so the program is checked, as far as the last of them.
-fn passed(parsed: &Parsed, file: u32, shown: &str, checker: impl FnOnce() -> Box<dyn DeclChecker>) -> Result<Vec<(u32, String)>, Vec<Diag>> {
+fn passed(
+    parsed: &Parsed,
+    file: u32,
+    shown: &str,
+    checker: impl FnOnce() -> Box<dyn DeclChecker>,
+) -> Result<Vec<(u32, String)>, Vec<Diag>> {
     let wanted = |d: &Decl| d.span().file == file && vow_kernel::passes_on(d);
     let Some(last) = parsed.decls.iter().rposition(|(_, d)| wanted(d)) else { return Ok(Vec::new()) };
     let mut checker = checker();

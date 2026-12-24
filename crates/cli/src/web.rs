@@ -11,8 +11,8 @@ use vow_lower::{HostType, Interface};
 use crate::codes;
 use crate::files::write_file;
 use crate::json::Json;
-use vow_core::sha256::{hex, Sha256};
 use crate::{Checked, Target};
+use vow_core::sha256::{hex, Sha256};
 
 /// The custom section that describes the exports of a module to `web/vow.js`.
 pub const SECTION: &str = "vow";
@@ -150,7 +150,8 @@ fn page_problem(interface: &Interface) -> Option<Diag> {
     if fits().is_some() {
         return None;
     }
-    let missing: Vec<String> = ["page.start", "page.step", "page.stop"].iter().filter(|n| find(n).is_none()).map(|n| format!("`{n}`")).collect();
+    let missing: Vec<String> =
+        ["page.start", "page.step", "page.stop"].iter().filter(|n| find(n).is_none()).map(|n| format!("`{n}`")).collect();
     let what = if missing.is_empty() {
         "the exports `page.start`, `page.step` and `page.stop` do not fit together".to_string()
     } else {
@@ -166,9 +167,10 @@ fn page_problem(interface: &Interface) -> Option<Diag> {
 }
 
 fn no_script(checked: &Checked, module: &str, name: &str) -> Diag {
-    let decl = checked.user_decls.iter().find(|d| {
-        matches!(d, Decl::Extern(e) if matches!(&e.link, Link::Import { module: m, name: n } if **m == *module && **n == *name))
-    });
+    let decl = checked
+        .user_decls
+        .iter()
+        .find(|d| matches!(d, Decl::Extern(e) if matches!(&e.link, Link::Import { module: m, name: n } if **m == *module && **n == *name)));
     let what = decl.map_or_else(|| format!("\"{module}\" \"{name}\""), |d| format!("`{}`", d.name()));
     Diag::new(
         codes::E_UNSUPPORTED_ON_TARGET,
@@ -378,7 +380,10 @@ mod tests {
         let all = [(true, true), (true, false), (false, true), (false, false)].map(|(s, k)| runtime(s, k, None));
         let threads = runtime(true, true, Some("worker.0123456789abcdef.js"));
         for all in all.iter().chain([&threads, &worker(true), &worker(false)]) {
-            assert!(!all.contains("import {") && !all.contains("import(") && !all.lines().any(|l| l.starts_with("export ")), "the parts are one module");
+            assert!(
+                !all.contains("import {") && !all.contains("import(") && !all.lines().any(|l| l.starts_with("export ")),
+                "the parts are one module"
+            );
             assert!(!all.contains("vow-worker.js\""), "a file that is not there");
         }
         assert_eq!(threads.matches("new URL(\"./worker.0123456789abcdef.js\", import.meta.url)").count(), 2);

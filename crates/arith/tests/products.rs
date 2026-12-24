@@ -55,11 +55,7 @@ fn must_prove(w: u32) -> Vec<Case> {
         ("g * (a + b) == g * a + g * b", vec![], eq(mul(r(), add(h(), k())), add(mul(r(), h()), mul(r(), k())))),
         ("x * y == y * x", vec![], eq(mul(r(), h()), mul(h(), r()))),
         ("(x * y) * z == x * (z * y)", vec![], eq(mul(mul(r(), h()), k()), mul(r(), mul(k(), h())))),
-        (
-            "(x + y) * (x - y) == x * x - y * y",
-            vec![],
-            eq(mul(add(r(), h()), sub(r(), h())), sub(mul(r(), r()), mul(h(), h()))),
-        ),
+        ("(x + y) * (x - y) == x * x - y * y", vec![], eq(mul(add(r(), h()), sub(r(), h())), sub(mul(r(), r()), mul(h(), h())))),
         ("(x + 1) * (x + 1) == x * x + 2 * x + 1", vec![], {
             let y = || add(r(), c(1));
             eq(mul(y(), y()), add(add(mul(r(), r()), mul(c(2), r())), c(1)))
@@ -79,9 +75,11 @@ fn must_prove(w: u32) -> Vec<Case> {
         ("cell, h <= max / w => 0 <= r * w + c", with(cell(), by_division()), le(c(0), at())),
         ("cell, (h * w) / w == h => r * w + c < h * w", with(cell(), checked()), lt(at(), area())),
         ("cell, (h * w) / w == h => 0 <= r * w + c", with(cell(), checked()), le(c(0), at())),
-        ("cell, n == h * w, bounded sides => r * w + c < n", {
-            with(with(cell(), literal_bounds(max)), vec![eq(a(3), area())])
-        }, lt(at(), a(3))),
+        (
+            "cell, n == h * w, bounded sides => r * w + c < n",
+            { with(with(cell(), literal_bounds(max)), vec![eq(a(3), area())]) },
+            lt(at(), a(3)),
+        ),
         ("cell, bounded sides => r * w <= (h - 1) * w", with(cell(), literal_bounds(max)), le(mul(r(), wd()), mul(sub(h(), c(1)), wd()))),
         ("cell => c + w * r is the same index", cell(), eq(add(k(), mul(wd(), r())), at())),
         ("cell, bounded sides => (r * w + c) / w == r", with(cell(), literal_bounds(max)), eq(div(at(), wd()), r())),
@@ -92,11 +90,7 @@ fn must_prove(w: u32) -> Vec<Case> {
             vec![le(c(0), r()), le(r(), h()), le(c(0), wd()), le(h(), c(3)), le(wd(), c(max / 3))],
             le(mul(r(), wd()), mul(h(), wd())),
         ),
-        (
-            "0 <= x, 0 <= y, bounded => 0 <= x * y",
-            with(vec![le(c(0), h()), le(c(0), wd())], literal_bounds(max)),
-            le(c(0), area()),
-        ),
+        ("0 <= x, 0 <= y, bounded => 0 <= x * y", with(vec![le(c(0), h()), le(c(0), wd())], literal_bounds(max)), le(c(0), area())),
         // Division by an unknown.
         ("0 < y => x % y < y", vec![lt(c(0), h())], lt(rem(r(), h()), h())),
         ("0 <= x, 0 < y => 0 <= x % y", vec![le(c(0), r()), lt(c(0), h())], le(c(0), rem(r(), h()))),
@@ -106,11 +100,7 @@ fn must_prove(w: u32) -> Vec<Case> {
         ("0 < y => x == (x / y) * y + x % y", vec![lt(c(0), h())], eq(r(), add(mul(div(r(), h()), h()), rem(r(), h())))),
         ("0 < y => -y < x % y", vec![lt(c(0), h())], lt(sub(c(0), h()), rem(r(), h()))),
         ("0 <= x < y => x % y == x", vec![le(c(0), r()), lt(r(), h())], eq(rem(r(), h()), r())),
-        (
-            "0 <= x <= z, 0 < y => x / y <= z / y",
-            vec![le(c(0), r()), le(r(), k()), lt(c(0), h())],
-            le(div(r(), h()), div(k(), h())),
-        ),
+        ("0 <= x <= z, 0 < y => x / y <= z / y", vec![le(c(0), r()), le(r(), k()), lt(c(0), h())], le(div(r(), h()), div(k(), h()))),
         ("0 < x => x / 2 < x", vec![lt(c(0), r())], lt(div(r(), c(2)), r())),
         // `if` inside arithmetic: minimum, maximum, absolute value.
         ("min(x, y) <= x", vec![], le(ite(lt(r(), h()), r(), h()), r())),
@@ -123,11 +113,7 @@ fn must_prove(w: u32) -> Vec<Case> {
             le(c(0), sub(sub(h(), c(1)), ite(lt(r(), sub(h(), c(1))), r(), sub(h(), c(1))))),
         ),
         ("-max <= x => 0 <= |x|", vec![le(c(-max), r())], le(c(0), ite(lt(r(), c(0)), sub(c(0), r()), r()))),
-        (
-            "x < min(y, z) => x < y",
-            vec![lt(r(), ite(lt(h(), k()), h(), k()))],
-            lt(r(), h()),
-        ),
+        ("x < min(y, z) => x < y", vec![lt(r(), ite(lt(h(), k()), h(), k()))], lt(r(), h())),
         // Conditions joined by "and", "or" and "not".
         ("a && b => a", vec![is(both(lt(r(), h()), lt(h(), k())))], lt(r(), h())),
         ("a && b => b", vec![is(both(lt(r(), h()), lt(h(), k())))], lt(h(), k())),
@@ -137,22 +123,14 @@ fn must_prove(w: u32) -> Vec<Case> {
             vec![is_not(either(lt(r(), c(0)), lt(c(6), r())))],
             is(both(le(c(0), r()), lt(r(), c(7)))),
         ),
-        (
-            "x == 1 || x == 3 => 0 < x",
-            vec![is(either(eq(r(), c(1)), eq(r(), c(3))))],
-            lt(c(0), r()),
-        ),
+        ("x == 1 || x == 3 => 0 < x", vec![is(either(eq(r(), c(1)), eq(r(), c(3))))], lt(c(0), r())),
         ("not (a && b), a => not b", vec![is_not(both(lt(r(), h()), lt(h(), k()))), lt(r(), h())], le(k(), h())),
         ("!!a => a", vec![is(ite(is(ite(lt(r(), h()), c(0), c(1))), c(0), c(1)))], lt(r(), h())),
         ("flag && x < y => flag", vec![is(ite(is(flag(0)), truth(lt(r(), h())), c(0)))], is(flag(0))),
         ("=> flag <= 1", vec![], le(flag(0), c(1))),
         ("flag == other flag, other => flag", vec![eq(flag(0), flag(1)), is(flag(1))], is(flag(0))),
         // Bits: fields that do not overlap, masks and rotations.
-        (
-            "0 <= b < 4 => (x << 2 | b) & 3 == b",
-            vec![le(c(0), h()), lt(h(), c(4))],
-            eq(and(or(shl(r(), c(2)), h()), c(3)), h()),
-        ),
+        ("0 <= b < 4 => (x << 2 | b) & 3 == b", vec![le(c(0), h()), lt(h(), c(4))], eq(and(or(shl(r(), c(2)), h()), c(3)), h())),
         (
             "0 <= b < 4 => (x << 2 | b) == 4 * x + b",
             vec![le(c(0), h()), lt(h(), c(4))],
@@ -177,9 +155,11 @@ fn must_prove(w: u32) -> Vec<Case> {
         ("(x ^ y) ^ z == x ^ (z ^ y)", vec![], eq(xor(xor(r(), h()), k()), xor(r(), xor(k(), h())))),
         ("(x & y) + (x | y) == x + y", vec![], eq(add(and(r(), h()), or(r(), h())), add(r(), h()))),
         ("0 <= x, 0 <= y => x <= x | y", vec![le(c(0), r()), le(c(0), h())], le(r(), or(r(), h()))),
-        ("0 <= x, 0 <= y, x + y in range => x | y <= x + y", {
-            vec![le(c(0), r()), le(r(), c(3)), le(c(0), h()), le(h(), c(3))]
-        }, le(or(r(), h()), add(r(), h()))),
+        (
+            "0 <= x, 0 <= y, x + y in range => x | y <= x + y",
+            { vec![le(c(0), r()), le(r(), c(3)), le(c(0), h()), le(h(), c(3))] },
+            le(or(r(), h()), add(r(), h())),
+        ),
         ("x <= -1 => x >>> 1 is 2^(bits-1) more than x >> 1", vec![le(r(), c(-1))], {
             eq(shr_u(r(), c(1)), add(shr_s(r(), c(1)), c(min_of(w))))
         }),
@@ -195,10 +175,16 @@ fn must_refuse(w: u32) -> Vec<Case> {
     vec![
         ("cell => r * w + c < h * w (h * w may wrap)", cell(), lt(at(), area())),
         ("cell => 0 <= r * w + c (it may wrap)", cell(), le(c(0), at())),
-        ("cell, 0 <= h * w => r * w + c < h * w (a wrapped product may be positive)", with(cell(), vec![le(c(0), area())]), lt(at(), area())),
-        ("bounded sides, c <= w => r * w + c < h * w", {
-            with(vec![le(c(0), r()), lt(r(), h()), le(c(0), k()), le(k(), wd())], literal_bounds(max))
-        }, lt(at(), area())),
+        (
+            "cell, 0 <= h * w => r * w + c < h * w (a wrapped product may be positive)",
+            with(cell(), vec![le(c(0), area())]),
+            lt(at(), area()),
+        ),
+        (
+            "bounded sides, c <= w => r * w + c < h * w",
+            { with(vec![le(c(0), r()), lt(r(), h()), le(c(0), k()), le(k(), wd())], literal_bounds(max)) },
+            lt(at(), area()),
+        ),
         ("x * y == x + y", vec![], eq(mul(r(), h()), add(r(), h()))),
         ("x * y == x * z => y == z (x may be 0, or even)", vec![eq(mul(r(), h()), mul(r(), k()))], eq(h(), k())),
         ("2 * x == 2 * y => x == y (they may differ in the top bit)", vec![eq(mul(c(2), r()), mul(c(2), h()))], eq(r(), h())),
@@ -209,7 +195,11 @@ fn must_refuse(w: u32) -> Vec<Case> {
         ("a || b => a", vec![is(either(lt(r(), h()), lt(h(), k())))], lt(r(), h())),
         ("not (a && b) => not a", vec![is_not(both(lt(r(), h()), lt(h(), k())))], le(h(), r())),
         ("flag => other flag", vec![is(flag(0))], is(flag(1))),
-        ("(x << 1 | b) >>> 1 == x (the top bit of x is lost)", vec![le(c(0), h()), lt(h(), c(2))], eq(shr_u(or(shl(r(), c(1)), h()), c(1)), r())),
+        (
+            "(x << 1 | b) >>> 1 == x (the top bit of x is lost)",
+            vec![le(c(0), h()), lt(h(), c(2))],
+            eq(shr_u(or(shl(r(), c(1)), h()), c(1)), r()),
+        ),
         ("(x << 2 | b) & 3 == b (b may be large)", vec![], eq(and(or(shl(r(), c(2)), h()), c(3)), h())),
         ("(x | y) == x + y", vec![le(c(0), r()), le(c(0), h())], eq(or(r(), h()), add(r(), h()))),
         ("x ^ y ^ x == x", vec![], eq(xor(xor(r(), h()), r()), r())),

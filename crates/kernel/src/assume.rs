@@ -231,16 +231,11 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             // types are evaluated, then completed.
             let g = Global { ty, kind: Kind::Opaque, decl: None, checked: false };
             env.globals.insert(d.name.clone(), g);
-            let self_ty = |k: usize| {
-                (0..np).fold(global(&d.name), |t, j| app(t, var(u32::try_from(k + np - 1 - j).unwrap_or(u32::MAX))))
-            };
+            let self_ty = |k: usize| (0..np).fold(global(&d.name), |t, j| app(t, var(u32::try_from(k + np - 1 - j).unwrap_or(u32::MAX))));
             let ctor_tys: Vec<_> = {
                 let ev = Ev::new(&env.globals);
-                let tys: Vec<_> = d
-                    .ctors
-                    .iter()
-                    .map(|c| ev.eval(&[], &pis(&d.params, true, pis(&c.fields, false, self_ty(c.fields.len())))))
-                    .collect();
+                let tys: Vec<_> =
+                    d.ctors.iter().map(|c| ev.eval(&[], &pis(&d.params, true, pis(&c.fields, false, self_ty(c.fields.len()))))).collect();
                 if ev.budget.spent() {
                     env.globals.remove(&d.name);
                     return Err(refuse(E_GAVE_UP, span, "gave up evaluating the constructor types"));

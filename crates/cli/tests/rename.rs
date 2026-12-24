@@ -293,7 +293,15 @@ fn what_is_found_by_its_name() {
         let found = rename(&dir, &files, active, at, case.new);
         match (&found, &case.expected) {
             (Ok(found), Ok(names)) => {
-                let expected: Texts = files.iter().map(|(f, t)| (f.clone(), if f.ends_with(".vow") { names.iter().fold(t.clone(), |t, (old, new)| t.replace(old, new)) } else { t.clone() })).collect();
+                let expected: Texts = files
+                    .iter()
+                    .map(|(f, t)| {
+                        (
+                            f.clone(),
+                            if f.ends_with(".vow") { names.iter().fold(t.clone(), |t, (old, new)| t.replace(old, new)) } else { t.clone() },
+                        )
+                    })
+                    .collect();
                 assert_eq!(found, &expected, "{}", case.what);
                 write(&dir, found);
                 assert_eq!(codes(&dir, found), before, "{}", case.what);
@@ -467,7 +475,11 @@ fn program(r: &mut Random) -> Texts {
             file("app/main.vow", format!("import \"pkg:geom/a.vow\";\nimport \"b.vow\";\n{main}")),
         ],
         n => {
-            let mut all = vec![file("a.vow", a), file("b.vow", format!("import \"a.vow\";\n{b}")), file("main.vow", format!("import \"a.vow\";\nimport \"b.vow\";\n{main}"))];
+            let mut all = vec![
+                file("a.vow", a),
+                file("b.vow", format!("import \"a.vow\";\n{b}")),
+                file("main.vow", format!("import \"a.vow\";\nimport \"b.vow\";\n{main}")),
+            ];
             all.extend((n == 1).then(|| file("vow.pkg", MANIFEST.into())));
             all
         }
@@ -477,7 +489,8 @@ fn program(r: &mut Random) -> Texts {
 
 /// What the program prints, and how it ends.
 fn run(path: PathBuf) -> (String, Option<i32>) {
-    let out = Command::new(env!("CARGO_BIN_EXE_vow")).env("VOW_CACHE_DIR", "/dev/null/none").arg("run").arg(path).output().expect("vow runs");
+    let out =
+        Command::new(env!("CARGO_BIN_EXE_vow")).env("VOW_CACHE_DIR", "/dev/null/none").arg("run").arg(path).output().expect("vow runs");
     (String::from_utf8(out.stdout).expect("text"), out.status.code())
 }
 
@@ -501,9 +514,15 @@ fn what_is_accepted_changes_nothing() {
             let printed = run(dir.join(&main));
             assert_eq!(printed.1, Some(0), "{files:#?}");
             for _ in 0..10 {
-                let sources: BTreeMap<&String, Names> = files.iter().filter(|f| f.0.ends_with(".vow")).map(|(f, t)| (f, Names::of(t.as_str().into()))).collect();
-                let all: Vec<(String, SiteKind)> = sources.values().flat_map(|n| n.sites.iter().map(|s| (s.name.clone(), s.kind))).collect();
-                let sites: Vec<_> = sources.iter().flat_map(|(f, n)| n.sites.iter().map(move |s| (*f, s))).filter(|(_, s)| !matches!(s.kind, SiteKind::Derived { .. })).collect();
+                let sources: BTreeMap<&String, Names> =
+                    files.iter().filter(|f| f.0.ends_with(".vow")).map(|(f, t)| (f, Names::of(t.as_str().into()))).collect();
+                let all: Vec<(String, SiteKind)> =
+                    sources.values().flat_map(|n| n.sites.iter().map(|s| (s.name.clone(), s.kind))).collect();
+                let sites: Vec<_> = sources
+                    .iter()
+                    .flat_map(|(f, n)| n.sites.iter().map(move |s| (*f, s)))
+                    .filter(|(_, s)| !matches!(s.kind, SiteKind::Derived { .. }))
+                    .collect();
                 let of = |kind: SiteKind| all.iter().filter(|s| s.1 == kind).map(|s| s.0.as_str()).collect::<Vec<_>>();
                 let last = |n: &str| n.rsplit('.').next().expect("a name").to_string();
                 let (mut active, site) = *r.pick(&sites);
@@ -512,14 +531,24 @@ fn what_is_accepted_changes_nothing() {
                     (r.pick(&names.binders).at.start, r.pick(&["fresh", "n", "x", "k", "s"]).to_string(), false)
                 } else if site.kind.is_member() {
                     let usual = r.below(2) == 0;
-                    (site.at.start, if usual { "fresh".to_string() } else { r.pick(&["ok", "error", "some", "gone", "none", "get", "put", "nil"]).to_string() }, usual)
+                    (
+                        site.at.start,
+                        if usual {
+                            "fresh".to_string()
+                        } else {
+                            r.pick(&["ok", "error", "some", "gone", "none", "get", "put", "nil"]).to_string()
+                        },
+                        usual,
+                    )
                 } else {
                     let (module, _) = site.name.rsplit_once('.').unwrap_or(("", ""));
                     let any = |r: &mut Random| r.pick(&all).0.clone();
                     let new = match r.below(8) {
                         0..=2 => format!("{module}.fresh"),
                         3 => format!("{module}.{}", r.pick(&LASTS)),
-                        4 if !of(SiteKind::Type).is_empty() => format!("{}.{}", r.pick(&of(SiteKind::Type)), r.pick(&["free", "eq", "show", "gen", "free_with"])),
+                        4 if !of(SiteKind::Type).is_empty() => {
+                            format!("{}.{}", r.pick(&of(SiteKind::Type)), r.pick(&["free", "eq", "show", "gen", "free_with"]))
+                        }
                         5 => format!("{}_{}", any(r), last(&any(r))),
                         6 => format!("{}{}", any(r), r.pick(&["_nonneg", "_is"])),
                         _ => r.pick(&["main", "test.fresh", "zoo.fresh", "json.fresh", "geom.fresh"]).to_string(),
@@ -536,7 +565,10 @@ fn what_is_accepted_changes_nothing() {
                     Err(why) => {
                         // A name that nobody has is no trouble, but where something finds the old one.
                         let known = ["by its name", "goes by the names", "starts at `main`", "belongs to package"];
-                        assert!(!usual || known.iter().any(|k| why.contains(k)) || why.contains("already"), "{new} at {at} of {active}: {why}\n{files:#?}");
+                        assert!(
+                            !usual || known.iter().any(|k| why.contains(k)) || why.contains("already"),
+                            "{new} at {at} of {active}: {why}\n{files:#?}"
+                        );
                         let mut c = counts.lock().expect("a count");
                         c.1 += 1;
                         c.3.push(why);

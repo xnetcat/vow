@@ -31,8 +31,7 @@ impl Lowerer<'_> {
             VEC_EXCHANGE => (8, &[V, INT, INT]),
             _ => return Err(unknown()),
         };
-        let runtime: Vec<&TermRef> =
-            args.iter().zip(&e.params).filter(|(_, p)| p.mult != Mult::Ghost).map(|(a, _)| *a).collect();
+        let runtime: Vec<&TermRef> = args.iter().zip(&e.params).filter(|(_, p)| p.mult != Mult::Ghost).map(|(a, _)| *a).collect();
         if args.len() != arity || e.params.len() != arity || runtime.len() != shape.len() {
             return Err(unknown());
         }
@@ -44,11 +43,8 @@ impl Lowerer<'_> {
             self.elem_rt(&nf, span)?
         };
         let elem = ir(elem_rt);
-        let args: Vec<(&TermRef, ArgPos)> = runtime
-            .into_iter()
-            .zip(shape)
-            .map(|(a, k)| (a, ArgPos::Passed(if *k == ELEM { elem_rt } else { Some(Ty::I64) })))
-            .collect();
+        let args: Vec<(&TermRef, ArgPos)> =
+            runtime.into_iter().zip(shape).map(|(a, k)| (a, ArgPos::Passed(if *k == ELEM { elem_rt } else { Some(Ty::I64) }))).collect();
         let taken = |rest: Expr, value: Expr| -> LResult<Expr> {
             let Some(Ty::Data(ty)) = want else { return Err(internal(span, "`vec.Taken` is not a data type")) };
             let mut args = vec![rest];

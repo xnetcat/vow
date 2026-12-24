@@ -165,10 +165,7 @@ pub fn new(args: &[String]) -> Result<u8, Failure> {
             format!("{name}.vow"),
             format!("// The library of package `{name}`. Every name here starts with `{name}.`.\n\nfn {name}.answer() -> i64 {{ 42 }}\n"),
         ),
-        (
-            "main.vow".to_string(),
-            format!("import \"{name}.vow\";\n\nproc main() {{\n  print_line({name}.answer());\n}}\n"),
-        ),
+        ("main.vow".to_string(), format!("import \"{name}.vow\";\n\nproc main() {{\n  print_line({name}.answer());\n}}\n")),
         (
             "tests.vow".to_string(),
             format!("// Run with `vow test`.\nimport \"{name}.vow\";\n\nproc test.answer() -> Bool {{ {name}.answer() == 42 }}\n"),

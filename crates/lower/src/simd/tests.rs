@@ -7,7 +7,11 @@ use vow_syntax::{parse_file, Globals, ParseOptions};
 /// The declarations of the two files.
 fn declared() -> Vec<Decl> {
     let mut globals = Globals::with_builtins();
-    let files = [include_str!("../../../../std/builtins.vow"), include_str!("../../../../std/simd.vow"), include_str!("../../../../std/simd32.vow")];
+    let files = [
+        include_str!("../../../../std/builtins.vow"),
+        include_str!("../../../../std/simd.vow"),
+        include_str!("../../../../std/simd32.vow"),
+    ];
     let decls = files.iter().enumerate().map(|(i, src)| {
         parse_file(&mut globals, i as u32, src, &ParseOptions { allow_builtin: true, visible: None }).unwrap_or_else(|d| panic!("{d:#?}"))
     });
@@ -66,7 +70,11 @@ fn the_library_declares_the_operations_that_there_are() {
             _ => (vec![lanes; of.len()], lanes),
         };
         assert_eq!(of, operands, "{}", e.name);
-        assert!(result.is_none_or(|r| r == to) && of.iter().all(|l| *l == lanes || !matches!(what, What::Op(Low | High | Join))), "{}", e.name);
+        assert!(
+            result.is_none_or(|r| r == to) && of.iter().all(|l| *l == lanes || !matches!(what, What::Op(Low | High | Join))),
+            "{}",
+            e.name
+        );
         if let What::Op(op) | What::At(op, _) = what {
             found.insert(Simd { op, lanes, wide });
         }
@@ -79,7 +87,8 @@ fn the_library_declares_the_operations_that_there_are() {
 /// What keeps a load, a store and a lane within what is there: the proof that each declaration asks for.
 #[test]
 fn every_access_asks_for_a_proof_that_all_lanes_are_there() {
-    let text = [include_str!("../../../../std/simd.vow"), include_str!("../../../../std/simd32.vow")].map(|f| f.split_whitespace().collect::<Vec<_>>().join(" ").replace("( ", "(").replace(", )", ")").replace(" )", ")"));
+    let text = [include_str!("../../../../std/simd.vow"), include_str!("../../../../std/simd32.vow")]
+        .map(|f| f.split_whitespace().collect::<Vec<_>>().join(" ").replace("( ", "(").replace(", )", ")").replace(" )", ")"));
     let mut accesses = 0;
     for decl in text.iter().flat_map(|t| t.split("builtin fn ").skip(1)) {
         let (name, rest) = decl.split_once('(').expect("parameters");
@@ -99,7 +108,9 @@ fn every_access_asks_for_a_proof_that_all_lanes_are_there() {
         let within = format!("ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= n - {n}, true)");
         let lane = format!("ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < {n}, true)");
         let want = match what {
-            What::At(..) if name.ends_with("load_str") => format!("ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(s) - {n}, true)"),
+            What::At(..) if name.ends_with("load_str") => {
+                format!("ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(s) - {n}, true)")
+            }
             What::At(SimdOp::Load, _) => format!("ghost n: i64, ref a: {element}, i: i64, {within}"),
             What::At(..) => format!("ghost n: i64, a: {element}, i: i64, v: {ty}, {within}"),
             What::Op(SimdOp::Get) => format!("v: {ty}, k: i64, {lane}"),
@@ -119,10 +130,31 @@ fn every_access_asks_for_a_proof_that_all_lanes_are_there() {
 fn only_the_types_that_there_are() {
     assert_eq!(vector("simd.u8x16"), Some((Lanes::U8, false)));
     assert_eq!(vector("simd32.f64x4"), Some((Lanes::F64, true)));
-    for no in ["simd.u8x32", "simd32.u8x16", "simd.u8", "simd.u8x", "simd.u8x016 ", "simd.i8x16", "u8x16", "simd", "simd.u8x16.add", "simd3.u8x16"] {
+    for no in [
+        "simd.u8x32",
+        "simd32.u8x16",
+        "simd.u8",
+        "simd.u8x",
+        "simd.u8x016 ",
+        "simd.i8x16",
+        "u8x16",
+        "simd",
+        "simd.u8x16.add",
+        "simd3.u8x16",
+    ] {
         assert_eq!(vector(no), None, "{no}");
     }
-    for no in ["simd.u8x16.mul", "simd.u8x16", "simd.f32x4.and", "simd.f32x4.bytes", "simd.i64x2.min", "simd.u8x16.lo", "simd.i16x8.shuffle", "simd32.i64x4.make", "simd.add"] {
+    for no in [
+        "simd.u8x16.mul",
+        "simd.u8x16",
+        "simd.f32x4.and",
+        "simd.f32x4.bytes",
+        "simd.i64x2.min",
+        "simd.u8x16.lo",
+        "simd.i16x8.shuffle",
+        "simd32.i64x4.make",
+        "simd.add",
+    ] {
         assert!(!is_operation(no), "{no}");
     }
 }

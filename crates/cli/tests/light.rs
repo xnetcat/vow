@@ -108,15 +108,33 @@ fn what_a_call_leaves_out_is_what_the_long_one_says() {
         ("fn t() -> option.Option(i64) { option.Option.none() }", "fn t() -> option.Option(i64) { option.Option.none(i64) }"),
         ("fn t() -> option.Option(i64) { option.Option.some(3) }", "fn t() -> option.Option(i64) { option.Option.some(i64, 3) }"),
         // A lambda without types.
-        ("fn t(ref v: vec.Vec(i64)) -> i64 { vec.fold(v, 0, fn(acc, ref x) => acc + x) }", "fn t(ref v: vec.Vec(i64)) -> i64 { vec.fold(i64, i64, v, 0, fn(acc: i64, ref x: i64) => acc + x) }"),
-        ("fn t(v: list.List(i64)) -> list.List(i64) { list.map(v, fn(x) => x + 1) }", "fn t(v: list.List(i64)) -> list.List(i64) { list.map(i64, i64, v, fn(x: i64) => x + 1) }"),
-        ("fn t(f: i64 -> i64) -> i64 { f(1) } fn u() -> i64 { t(fn(x) => x * 2) }", "fn t(f: i64 -> i64) -> i64 { f(1) } fn u() -> i64 { t(fn(x: i64) => x * 2) }"),
+        (
+            "fn t(ref v: vec.Vec(i64)) -> i64 { vec.fold(v, 0, fn(acc, ref x) => acc + x) }",
+            "fn t(ref v: vec.Vec(i64)) -> i64 { vec.fold(i64, i64, v, 0, fn(acc: i64, ref x: i64) => acc + x) }",
+        ),
+        (
+            "fn t(v: list.List(i64)) -> list.List(i64) { list.map(v, fn(x) => x + 1) }",
+            "fn t(v: list.List(i64)) -> list.List(i64) { list.map(i64, i64, v, fn(x: i64) => x + 1) }",
+        ),
+        (
+            "fn t(f: i64 -> i64) -> i64 { f(1) } fn u() -> i64 { t(fn(x) => x * 2) }",
+            "fn t(f: i64 -> i64) -> i64 { f(1) } fn u() -> i64 { t(fn(x: i64) => x * 2) }",
+        ),
         // Equations show their parts.
-        ("fn t(ghost a: i64, ghost b: i64, ghost h: Eq(i64, a, b)) -> Eq(i64, b, a) { std.sym(h) }", "fn t(ghost a: i64, ghost b: i64, ghost h: Eq(i64, a, b)) -> Eq(i64, b, a) { std.sym(i64, a, b, h) }"),
+        (
+            "fn t(ghost a: i64, ghost b: i64, ghost h: Eq(i64, a, b)) -> Eq(i64, b, a) { std.sym(h) }",
+            "fn t(ghost a: i64, ghost b: i64, ghost h: Eq(i64, a, b)) -> Eq(i64, b, a) { std.sym(i64, a, b, h) }",
+        ),
         // One that a later parameter with its name hides from the types after it, not from the one before.
-        ("fn f(ghost n: i64, ref b: Bytes(n), n: i64) -> i64 { n } fn t(ref b: Bytes(4)) -> i64 { f(b, 7) }", "fn f(ghost n: i64, ref b: Bytes(n), n: i64) -> i64 { n } fn t(ref b: Bytes(4)) -> i64 { f(4, b, 7) }"),
+        (
+            "fn f(ghost n: i64, ref b: Bytes(n), n: i64) -> i64 { n } fn t(ref b: Bytes(4)) -> i64 { f(b, 7) }",
+            "fn f(ghost n: i64, ref b: Bytes(n), n: i64) -> i64 { n } fn t(ref b: Bytes(4)) -> i64 { f(4, b, 7) }",
+        ),
         // A type parameter of the declaration itself.
-        ("fn t(ghost T: Own, v: vec.Vec(T), x: T) -> vec.Vec(T) { vec.push(v, x) }", "fn t(ghost T: Own, v: vec.Vec(T), x: T) -> vec.Vec(T) { vec.push(T, v, x) }"),
+        (
+            "fn t(ghost T: Own, v: vec.Vec(T), x: T) -> vec.Vec(T) { vec.push(v, x) }",
+            "fn t(ghost T: Own, v: vec.Vec(T), x: T) -> vec.Vec(T) { vec.push(T, v, x) }",
+        ),
     ] {
         same(&format!("{lib}{short}"), &format!("{lib}{long}"));
     }
@@ -128,14 +146,22 @@ fn a_size_is_not_computed_again() {
     let f = "fn len(n: i64, ref a: Array(i64, n)) -> i64 { n }
 fn slow(n: i64) -> i64 decreases n { if 0 < n { slow(n - 1) + slow(n - 1) } else { 1 } }
 proc make(n: i64) -> Array(i64, n) where 0 <= n { Array.new(n, 0) }\n";
-    let proc = |call: &str| format!("{f}proc t(k: i64) {{ let n = slow(k); if 0 <= n {{ let a = make(n); print({call}); Array.drop(a); }} else {{ Unit.unit }} }}");
+    let proc = |call: &str| {
+        format!(
+            "{f}proc t(k: i64) {{ let n = slow(k); if 0 <= n {{ let a = make(n); print({call}); Array.drop(a); }} else {{ Unit.unit }} }}"
+        )
+    };
     same(&proc("len(a)"), &proc("len(n, a)"));
-    let proc = |call: &str| format!("{f}proc t(k: i64) {{ if 0 <= slow(k) {{ let a = make(slow(k)); print({call}); Array.drop(a); }} else {{ Unit.unit }} }}");
+    let proc = |call: &str| {
+        format!("{f}proc t(k: i64) {{ if 0 <= slow(k) {{ let a = make(slow(k)); print({call}); Array.drop(a); }} else {{ Unit.unit }} }}")
+    };
     meaning(&proc("len(slow(k), a)"));
     let said = one("E2070", &proc("len(a)"));
     assert!(said.contains("`n` and would compute it again: `slow(k)`") && said.contains("`len(n, a)`"), "{said}");
     // Arithmetic and fields are what they cost.
-    let proc = |call: &str| format!("{f}type P {{ mk(w: i64, h: i64) }}\nproc t(p: P) {{ if 0 <= p.w * p.h {{ let a = make(p.w * p.h); print({call}); Array.drop(a); }} else {{ Unit.unit }} }}");
+    let proc = |call: &str| {
+        format!("{f}type P {{ mk(w: i64, h: i64) }}\nproc t(p: P) {{ if 0 <= p.w * p.h {{ let a = make(p.w * p.h); print({call}); Array.drop(a); }} else {{ Unit.unit }} }}")
+    };
     meaning(&proc("len(p.w * p.h, a)"));
 }
 
@@ -178,7 +204,10 @@ fn texts() {
         ),
     );
     // What a call gives is freed after it was added.
-    same("fn f(n: i64) -> Str { \"x\" } fn t() -> Str { $\"{f(1)}\" }", "fn f(n: i64) -> Str { \"x\" } fn t() -> Str { std.append(\"\", f(1)) }");
+    same(
+        "fn f(n: i64) -> Str { \"x\" } fn t() -> Str { $\"{f(1)}\" }",
+        "fn f(n: i64) -> Str { \"x\" } fn t() -> Str { std.append(\"\", f(1)) }",
+    );
     same("proc t(ref s: Str, n: i64) { print(n); print_line(n); print(s); print_line($\"{n}\") }", "proc t(ref s: Str, n: i64) -> Unit { std.print(std.push_i64(\"\", n)); std.print(Str.concat(std.push_i64(\"\", n), \"\\n\")); std.print(Str.concat(\"\", s)); std.print(Str.concat(std.push_i64(\"\", n), \"\\n\")) }");
 }
 
@@ -232,7 +261,8 @@ fn in_32_mib(src: &str) {
     let built = vow(&["build", s(&file), "--target", native(), "-o", s(&exe)]);
     assert_eq!(built.status, Some(0), "{}", built.stderr);
     let limit = limited(&file, &exe, true, 32 << 10);
-    let out = run_cmd(std::process::Command::new("sh").arg("-c").arg(format!("{limit}exec {}", s(&exe))), std::time::Duration::from_secs(60));
+    let out =
+        run_cmd(std::process::Command::new("sh").arg("-c").arg(format!("{limit}exec {}", s(&exe))), std::time::Duration::from_secs(60));
     assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
 }
 
@@ -267,7 +297,8 @@ fn both_ways(what: &str, before: &Before, src: &str, hidden: &mut Vec<String>) -
             None => panic!("{what}: `{}` has no text in full", l.name),
         }
     }
-    let now = before.meaning(&long).unwrap_or_else(|d| panic!("{what}: in full it does not check: {:?}\n{}", d[0], around(&long, d[0].span)));
+    let now =
+        before.meaning(&long).unwrap_or_else(|d| panic!("{what}: in full it does not check: {:?}\n{}", d[0], around(&long, d[0].span)));
     let differ: Vec<&String> = now.iter().zip(&wanted).filter(|(x, y)| x != y).map(|(x, _)| &x.0).collect();
     assert!(now.len() == wanted.len() && differ.is_empty(), "{what}: in full {differ:?} are other declarations");
     let left = in_full(before.clone(), &long).unwrap_or_default();
@@ -345,7 +376,9 @@ fn write_the_library() {
 fn short_forms_capture_nothing() {
     let f = "fn f(ghost n: i64, i: i64) -> i64 where 0 <= i, i < n { i }\n";
     for name in ["Bool", "Eq", "i64", "Unit", "Str", "std", "auto_", "_n"] {
-        let t = |x: &str| format!("fn t({x}: i64, n: i64, ref s: Str) -> Str where 0 <= n, 1 <= n && n < {x} {{ $\"{{n}} {{s}} {{n < {x}}}\" }}");
+        let t = |x: &str| {
+            format!("fn t({x}: i64, n: i64, ref s: Str) -> Str where 0 <= n, 1 <= n && n < {x} {{ $\"{{n}} {{s}} {{n < {x}}}\" }}")
+        };
         // A type of the header would be the parameter.
         if !["i64", "Str"].contains(&name) {
             same(&t(name), &t("other"));
@@ -354,7 +387,10 @@ fn short_forms_capture_nothing() {
         same(&t(name), &t("other"));
     }
     // A condition without a name is not the variable before it, nor that of the caller.
-    same(&format!("{f}fn t(a: i64) -> i64 where 0 <= a, a < 9 {{ f(9, a) }}"), &format!("{f}fn t(a: i64, ghost x: Eq(Bool, 0 <= a, true), ghost y: Eq(Bool, a < 9, true)) -> i64 {{ f(9, a, auto, auto) }}"));
+    same(
+        &format!("{f}fn t(a: i64) -> i64 where 0 <= a, a < 9 {{ f(9, a) }}"),
+        &format!("{f}fn t(a: i64, ghost x: Eq(Bool, 0 <= a, true), ghost y: Eq(Bool, a < 9, true)) -> i64 {{ f(9, a, auto, auto) }}"),
+    );
     // Two conditions, two facts: none of them hides the other.
     meaning("fn t(a: i64, b: i64) -> i64 < 3 where 0 <= a, a < b, b < 3 { auto }".replace("i64 < 3", "a < 3").as_str());
 }
@@ -377,31 +413,75 @@ fn nothing_wrong_gets_in() {
     let sized = "type Box(ghost n: i64) { mk(i: i64) }\nfn both(ghost n: i64, a: Box(n), b: Box(n)) -> i64 { 0 }\nfn len(n: i64, b: Box(n)) -> i64 { n }\n";
     for (head, short, long) in [
         // Conditions that do not hold.
-        (book, "proc t() { let a = book(Array.new(40, 0), 40); Array.drop(a); }", "proc t() { let a = book(40, Array.new(i64, 40, 0, auto), 40, auto, auto); Array.drop(i64, 40, a); }"),
+        (
+            book,
+            "proc t() { let a = book(Array.new(40, 0), 40); Array.drop(a); }",
+            "proc t() { let a = book(40, Array.new(i64, 40, 0, auto), 40, auto, auto); Array.drop(i64, 40, a); }",
+        ),
         ("type T { mk(n: i64) where 0 <= n }\n", "fn t(n: i64) -> T { T.mk(n) }", "fn t(n: i64) -> T { T.mk(n, auto) }"),
-        ("", "proc t(n: i64) -> i64 { loop (i: i64 = n) -> i64 where 0 <= i { break(i) } }", "proc t(n: i64) -> i64 { loop (i: i64 = n, ghost l: Eq(Bool, 0 <= i, true) = auto) -> i64 { break(i) } }"),
-        ("", "proc t() -> i64 { loop (i: i64 = 0) -> i64 where 0 <= i { continue(i - 1) } }", "proc t() -> i64 { loop (i: i64 = 0, ghost l: Eq(Bool, 0 <= i, true) = auto) -> i64 { continue(i - 1, auto) } }"),
-        ("", "fn t(n: i64) -> 0 < n where 0 <= n { auto }", "fn t(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> Eq(Bool, 0 < n, true) { auto }"),
+        (
+            "",
+            "proc t(n: i64) -> i64 { loop (i: i64 = n) -> i64 where 0 <= i { break(i) } }",
+            "proc t(n: i64) -> i64 { loop (i: i64 = n, ghost l: Eq(Bool, 0 <= i, true) = auto) -> i64 { break(i) } }",
+        ),
+        (
+            "",
+            "proc t() -> i64 { loop (i: i64 = 0) -> i64 where 0 <= i { continue(i - 1) } }",
+            "proc t() -> i64 { loop (i: i64 = 0, ghost l: Eq(Bool, 0 <= i, true) = auto) -> i64 { continue(i - 1, auto) } }",
+        ),
+        (
+            "",
+            "fn t(n: i64) -> 0 < n where 0 <= n { auto }",
+            "fn t(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> Eq(Bool, 0 < n, true) { auto }",
+        ),
         // Something that owns memory as a value that may be copied.
         (twice, "fn t(s: Str) -> i64 { let p = twice(s); 0 }", "fn t(s: Str) -> i64 { let p = twice(Str, s); 0 }"),
         // Two sizes for one, and a size that is not the one shown.
         (sized, "fn t(a: Box(1), b: Box(2)) -> i64 { both(a, b) }", "fn t(a: Box(1), b: Box(2)) -> i64 { both(1, a, b) }"),
-        ("type P(ghost a: i64, ghost b: i64) { mk(i: i64) }\nfn same(ghost n: i64, p: P(n, n)) -> i64 { 0 }\n", "fn t(p: P(1, 2)) -> i64 { same(p) }", "fn t(p: P(1, 2)) -> i64 { same(1, p) }"),
+        (
+            "type P(ghost a: i64, ghost b: i64) { mk(i: i64) }\nfn same(ghost n: i64, p: P(n, n)) -> i64 { 0 }\n",
+            "fn t(p: P(1, 2)) -> i64 { same(p) }",
+            "fn t(p: P(1, 2)) -> i64 { same(1, p) }",
+        ),
         // A size that is another one for each argument of a function value is none of the call's.
-        ("type Box(ghost n: i64) { mk(i: i64) }\nfn of(ghost n: i64, g: (x: i64) -> Box(n)) -> i64 { 0 }\n", "fn t(g: (x: i64) -> Box(x)) -> i64 { of(g) }", "fn t(g: (x: i64) -> Box(x)) -> i64 { of(0, g) }"),
+        (
+            "type Box(ghost n: i64) { mk(i: i64) }\nfn of(ghost n: i64, g: (x: i64) -> Box(n)) -> i64 { 0 }\n",
+            "fn t(g: (x: i64) -> Box(x)) -> i64 { of(g) }",
+            "fn t(g: (x: i64) -> Box(x)) -> i64 { of(0, g) }",
+        ),
         // What exists only while a program is checked, at run time.
         (sized, "fn t(ghost n: i64, b: Box(n)) -> i64 { len(b) }", "fn t(ghost n: i64, b: Box(n)) -> i64 { len(n, b) }"),
         // A recursive call that does not get smaller.
-        (sized, "fn t(n: i64, b: Box(n)) -> i64 decreases n { if 0 < n { t(b) } else { 0 } }", "fn t(n: i64, b: Box(n)) -> i64 decreases n { if 0 < n { t(n, b) } else { 0 } }"),
+        (
+            sized,
+            "fn t(n: i64, b: Box(n)) -> i64 decreases n { if 0 < n { t(b) } else { 0 } }",
+            "fn t(n: i64, b: Box(n)) -> i64 decreases n { if 0 < n { t(n, b) } else { 0 } }",
+        ),
         // Effects, moves and leaks inside a text.
         ("proc p() -> i64 { 1 }\n", "fn t() -> Str { $\"{p()}\" }", "fn t() -> Str { std.push_i64(\"\", p()) }"),
-        ("", "proc t(s: Str) { print($\"{s}\"); print($\"{Str.concat(s, \"\")}{s}\"); }", "proc t(s: Str) -> Unit { io.print_str(s); std.print(Str.concat(std.append(\"\", Str.concat(s, \"\")), s)); }"),
+        (
+            "",
+            "proc t(s: Str) { print($\"{s}\"); print($\"{Str.concat(s, \"\")}{s}\"); }",
+            "proc t(s: Str) -> Unit { io.print_str(s); std.print(Str.concat(std.append(\"\", Str.concat(s, \"\")), s)); }",
+        ),
         ("", "proc t(s: Str) { print($\"{s}\"); }", "proc t(s: Str) -> Unit { io.print_str(s); }"),
         ("", "proc t(s: Str) { Str.drop(s); print(s); }", "proc t(s: Str) -> Unit { Str.drop(s); io.print_str(s); }"),
-        ("", "proc t() { let s = Str.concat(\"a\", \"b\"); print(s); }", "proc t() -> Unit { let s = Str.concat(\"a\", \"b\"); io.print_str(s); }"),
+        (
+            "",
+            "proc t() { let s = Str.concat(\"a\", \"b\"); print(s); }",
+            "proc t() -> Unit { let s = Str.concat(\"a\", \"b\"); io.print_str(s); }",
+        ),
         // A lambda that takes what it may only look at.
-        ("import \"std/vec.vow\";\n", "fn t(ref v: vec.Vec(Str)) -> i64 { vec.fold(v, 0, fn(n, ref x) => { Str.drop(x); n }) }", "fn t(ref v: vec.Vec(Str)) -> i64 { vec.fold(Str, i64, v, 0, fn(n: i64, ref x: Str) => { Str.drop(x); n }) }"),
-        ("import \"std/vec.vow\";\n", "fn t(ref v: vec.Vec(Str)) -> i64 { vec.fold(v, 0, fn(n, x) => n) }", "fn t(ref v: vec.Vec(Str)) -> i64 { vec.fold(Str, i64, v, 0, fn(n: i64, x: Str) => n) }"),
+        (
+            "import \"std/vec.vow\";\n",
+            "fn t(ref v: vec.Vec(Str)) -> i64 { vec.fold(v, 0, fn(n, ref x) => { Str.drop(x); n }) }",
+            "fn t(ref v: vec.Vec(Str)) -> i64 { vec.fold(Str, i64, v, 0, fn(n: i64, ref x: Str) => { Str.drop(x); n }) }",
+        ),
+        (
+            "import \"std/vec.vow\";\n",
+            "fn t(ref v: vec.Vec(Str)) -> i64 { vec.fold(v, 0, fn(n, x) => n) }",
+            "fn t(ref v: vec.Vec(Str)) -> i64 { vec.fold(Str, i64, v, 0, fn(n: i64, x: Str) => n) }",
+        ),
     ] {
         let codes = |text: &str| refused(&format!("{head}{text}")).into_iter().map(|d| d.0).collect::<Vec<_>>();
         assert_eq!(codes(short), codes(long), "{short}");
@@ -434,7 +514,8 @@ fn what_does_not_follow_is_an_error() {
     let said = one("E2002", &format!("{lib}fn t(ref v: vec.Vec(i64)) -> i64 {{ vec.fold(i64, v, 0, fn(a: i64, ref x: i64) => a) }}"));
     assert!(said.contains("gives 4 of 5 arguments"), "{said}");
     // A function that waits for its last arguments has the look of a short call.
-    let size = "type Box(n: i64) { mk(x: i64) }\nfn size(n: i64, b: Box(n)) -> i64 { n }\nfn on(f: (b: Box(3)) -> i64) -> i64 { f(Box.mk(4)) }\n";
+    let size =
+        "type Box(n: i64) { mk(x: i64) }\nfn size(n: i64, b: Box(n)) -> i64 { n }\nfn on(f: (b: Box(3)) -> i64) -> i64 { f(Box.mk(4)) }\n";
     let said = one("E2002", &format!("{size}fn t() -> i64 {{ on(size(3)) }}"));
     assert!(said.contains("leaves out `n`") && said.contains("`fn(b) => size(n, b)`"), "{said}");
     meaning(&format!("{size}fn t() -> i64 {{ on(fn(b) => size(3, b)) }}"));
@@ -474,12 +555,23 @@ fn the_text_of_a_float_is_the_one_of_the_library() {
     let own = "fn float.push(s: Str, x: f64) -> Str { Str.concat(s, \"own\") }\n";
     write("own.vow", own);
     write("lib.vow", "import \"std/float.vow\";\n");
-    for refused in [format!("{own}{main}"), format!("import \"own.vow\";\n{main}"), format!("fn f64.show(x: f64) -> Str {{ \"own\" }}\n{main}")] {
+    for refused in
+        [format!("{own}{main}"), format!("import \"own.vow\";\n{main}"), format!("fn f64.show(x: f64) -> Str {{ \"own\" }}\n{main}")]
+    {
         let out = run(&refused);
-        assert!(out.status == Some(125) && out.stderr.contains("error[E2073]") && out.stderr.contains("import \"std/float.vow\";"), "{refused}{}{}", out.stdout, out.stderr);
+        assert!(
+            out.status == Some(125) && out.stderr.contains("error[E2073]") && out.stderr.contains("import \"std/float.vow\";"),
+            "{refused}{}{}",
+            out.stdout,
+            out.stderr
+        );
     }
     // The same declarations with the library, which the first ones in the cache must not answer for.
-    for shown in [format!("import \"std/float.vow\";\n{main}"), format!("import \"lib.vow\";\n{main}"), format!("import \"std/float.vow\";\nfn f64.show(x: f64) -> Str {{ \"own\" }}\n{main}")] {
+    for shown in [
+        format!("import \"std/float.vow\";\n{main}"),
+        format!("import \"lib.vow\";\n{main}"),
+        format!("import \"std/float.vow\";\nfn f64.show(x: f64) -> Str {{ \"own\" }}\n{main}"),
+    ] {
         let out = run(&shown);
         assert_eq!((out.status, out.stdout.as_str()), (Some(0), "1.5\n"), "{shown}{}", out.stderr);
     }
@@ -631,7 +723,12 @@ fn expand_of_what_does_not_check() {
     std::fs::write(&file, "fn a(n: i64) -> i64 where 0 <= n { n }\nfn b(n: i64) -> i64 { a(n) }\nfn c(n: i64) -> i64 where 1 <= n { a(n) }\ntype D { d } derive (show)\n").expect("write");
     let out = vow(&["expand", s(&file)]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
-    for text in ["// `show` of `D`", "// `a` in full\nfn a(n: i64, ghost _: Eq(Bool, 0 <= n, true))", "// `b` uses short forms and does not check", "{ a(n, auto) }"] {
+    for text in [
+        "// `show` of `D`",
+        "// `a` in full\nfn a(n: i64, ghost _: Eq(Bool, 0 <= n, true))",
+        "// `b` uses short forms and does not check",
+        "{ a(n, auto) }",
+    ] {
         assert!(out.stdout.contains(text), "no {text:?} in\n{}", out.stdout);
     }
     // A name that another one hides.
@@ -873,7 +970,8 @@ proc b(ref a: Array(i64, 3), s: Str) -> S needs Put(i64) {
     let src = vow_cli::fmt::format_file("p.vow", &format!("{lib}{long}")).unwrap_or_else(|_| panic!("{long}"));
     let before = Before::new("p.vow", &src, &|_| None).expect("the library");
     let mut hidden = Vec::new();
-    let short = vow_cli::fmt::format_file("p.vow", &both_ways("services", &before, &src, &mut hidden)).unwrap_or_else(|_| panic!("the layout"));
+    let short =
+        vow_cli::fmt::format_file("p.vow", &both_ways("services", &before, &src, &mut hidden)).unwrap_or_else(|_| panic!("the layout"));
     for part in [
         ") -> R\n  where 0 <= i && i < n needs Disk {",
         "at(a, i)?",
@@ -892,7 +990,16 @@ proc b(ref a: Array(i64, 3), s: Str) -> S needs Put(i64) {
     std::fs::write(dir.path("p.vow"), &short).expect("write");
     let out = vow(&["expand", s(&dir.path("p.vow"))]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
-    for part in ["// `sum` takes what it `needs` after its other arguments\n", "\n// `sum` in full\n", "at(n, a, i)?", "Disk.read(x * 0, auto)", "\n// `Put` in full\nservice Put(", "Put.put(4, 1, auto)", "Put.get(3, a)", "// `?` at "] {
+    for part in [
+        "// `sum` takes what it `needs` after its other arguments\n",
+        "\n// `sum` in full\n",
+        "at(n, a, i)?",
+        "Disk.read(x * 0, auto)",
+        "\n// `Put` in full\nservice Put(",
+        "Put.put(4, 1, auto)",
+        "Put.get(3, a)",
+        "// `?` at ",
+    ] {
         assert!(out.stdout.contains(part), "no `{part}` in\n{}", out.stdout);
     }
 }

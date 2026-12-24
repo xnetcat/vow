@@ -73,7 +73,11 @@ const AMOUNT: usize = 1;
 
 /// The number of globals of a type that are not for variables.
 pub(super) fn reserved(ty: Vt) -> usize {
-    if ty == Vt::I32 { AMOUNT + 1 } else { 0 }
+    if ty == Vt::I32 {
+        AMOUNT + 1
+    } else {
+        0
+    }
 }
 
 /// The new graph of a function: the blocks it had, except that the entry has moved, and the
@@ -162,7 +166,8 @@ fn counter(f: &Fun, cfg: &Cfg, sums: &Map<V, (V, i64)>, h: B) -> Option<Counter>
         });
         let first = first.map(constant).collect::<Option<Vec<i64>>>().and_then(|all| all.into_iter().min());
         let last = last.collect::<Option<Vec<i64>>>().and_then(|all| all.into_iter().max());
-        let short = step > 0 && matches!((first, last), (Some(a), Some(b)) if (i128::from(b) - i128::from(a)) / i128::from(step) < i128::from(BLOCK));
+        let short = step > 0
+            && matches!((first, last), (Some(a), Some(b)) if (i128::from(b) - i128::from(a)) / i128::from(step) < i128::from(BLOCK));
         Some(Counter { v: p, mask: i64::from(BLOCK - 1) << low, short })
     })
 }
@@ -177,7 +182,11 @@ impl Plan {
         let mut blocks = ends.len() as B;
         let mut block = |wanted: bool| {
             blocks += B::from(wanted);
-            if wanted { blocks - 1 } else { NONE }
+            if wanted {
+                blocks - 1
+            } else {
+                NONE
+            }
         };
         let (entry, pick) = (block(true), block(true));
         let points: Vec<Point> = chosen
@@ -237,12 +246,20 @@ impl Plan {
 
     /// Where a block of the function is in the new graph.
     pub(super) fn home(&self, b: B) -> B {
-        if b == 0 { self.entry } else { b }
+        if b == 0 {
+            self.entry
+        } else {
+            b
+        }
     }
 
     /// The block of the function that `b` is, if it is one.
     pub(super) fn original(&self, b: B) -> Option<B> {
-        if b == self.entry { Some(0) } else { (b != 0 && b < self.entry).then_some(b) }
+        if b == self.entry {
+            Some(0)
+        } else {
+            (b != 0 && b < self.entry).then_some(b)
+        }
     }
 
     /// Puts the instructions of the function's blocks in their new places and adds those of
@@ -470,8 +487,22 @@ mod tests {
         let ends = super::super::ends(f);
         let plan = Plan::new(f, &cfg, &ends).expect("it has points");
         let Shape { negate, .. } = shape::shape(&plan.cfg, &plan.ends, |_| false).unwrap();
-        let idx = Indices { print_i64: 0, print_bytes: 0, abort: 0, sys: 0, user_imports: 0, funcs: vec![], fill: 0, grow: 0, extra: 0, secrets: 0, size: 0, threads: None };
-        let (nodes, mut ty) = select(f, &cfg, &Options::default(), &idx, &super::super::Kernels::default(), |b| negate[plan.home(b) as usize]);
+        let idx = Indices {
+            print_i64: 0,
+            print_bytes: 0,
+            abort: 0,
+            sys: 0,
+            user_imports: 0,
+            funcs: vec![],
+            fill: 0,
+            grow: 0,
+            extra: 0,
+            secrets: 0,
+            size: 0,
+            threads: None,
+        };
+        let (nodes, mut ty) =
+            select(f, &cfg, &Options::default(), &idx, &super::super::Kernels::default(), |b| negate[plan.home(b) as usize]);
         let mut shared = Shared::default();
         let nodes = plan.fill(nodes, &mut ty, &f.params, &[Vt::I64], START, &negate, &mut shared);
         let point = shared.global(Vt::I32 as u8, POINT);
@@ -537,7 +568,13 @@ mod tests {
                 }
                 b = match &plan.ends[b as usize] {
                     End::Jump(t) => *t,
-                    End::Branch(t, f) => if (end[0] != 0) != negate[b as usize] { *t } else { *f },
+                    End::Branch(t, f) => {
+                        if (end[0] != 0) != negate[b as usize] {
+                            *t
+                        } else {
+                            *f
+                        }
+                    }
                     End::Table(all) => all[(end[0] as usize).min(all.len() - 1)],
                     End::Return => break end[0],
                     End::Stop => unreachable!("no exits"),

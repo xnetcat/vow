@@ -768,7 +768,16 @@ pub(crate) struct Asm {
 
 impl Asm {
     pub(crate) fn new(reach: Reach) -> Asm {
-        Asm { words: Vec::new(), items: Vec::new(), labels: Vec::new(), pool: Vec::new(), pooled: Default::default(), pairs: Vec::new(), paired: Default::default(), reach }
+        Asm {
+            words: Vec::new(),
+            items: Vec::new(),
+            labels: Vec::new(),
+            pool: Vec::new(),
+            pooled: Default::default(),
+            pairs: Vec::new(),
+            paired: Default::default(),
+            reach,
+        }
     }
 
     pub(crate) fn label(&mut self) -> Label {
@@ -1002,7 +1011,13 @@ impl Asm {
         let within = |d: i64, reach: i64| (-reach..reach).contains(&d);
         let r = self.reach;
         match *i {
-            Item::Jump(to) | Item::Call(to) => if now == 1 && within(far(to, here), r.jump) { 1 } else { 3 },
+            Item::Jump(to) | Item::Call(to) => {
+                if now == 1 && within(far(to, here), r.jump) {
+                    1
+                } else {
+                    3
+                }
+            }
             Item::If(_, to) | Item::Zero(_, _, to) | Item::Bit(_, _, _, to) => {
                 let near = if matches!(i, Item::Bit(..)) { r.bit } else { r.branch };
                 if now == 1 && within(far(to, here), near) {
@@ -1013,7 +1028,13 @@ impl Asm {
                     4
                 }
             }
-            Item::Address(_, to) | Item::Load(_, _, to) => if now == 1 && within(far(to, here), r.address) { 1 } else { 2 },
+            Item::Address(_, to) | Item::Load(_, _, to) => {
+                if now == 1 && within(far(to, here), r.address) {
+                    1
+                } else {
+                    2
+                }
+            }
             Item::Data(..) | Item::Distance(..) | Item::Align(_) => now,
         }
     }

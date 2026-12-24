@@ -94,12 +94,23 @@ fn types_in(stage: &Stage, at: usize) -> Option<Types> {
 /// its body in one line.
 pub fn written(texts: &[Derived], data: &str) -> Vec<(String, String)> {
     let names = texts.iter().filter(|d| d.data == data).map(|d| Names::of(d.text.as_str().into()));
-    names.flat_map(|n| n.items.iter().enumerate().filter_map(|(i, item)| Some((item.name.clone()?.0, one_line(n.signature(i))))).collect::<Vec<_>>()).collect()
+    names
+        .flat_map(|n| {
+            n.items.iter().enumerate().filter_map(|(i, item)| Some((item.name.clone()?.0, one_line(n.signature(i))))).collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// `text` in one line.
 pub fn one_line(text: &str) -> String {
-    text.lines().map(|l| l.split("//").next().unwrap_or(l)).flat_map(str::split_whitespace).collect::<Vec<_>>().join(" ").replace("( ", "(").replace(", )", ")").replace(", }", " }")
+    text.lines()
+        .map(|l| l.split("//").next().unwrap_or(l))
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("( ", "(")
+        .replace(", )", ")")
+        .replace(", }", " }")
 }
 
 impl Session {
@@ -250,7 +261,13 @@ impl Session {
             let place = range(&names.tokens[i]);
             let look = self.look(path, place.clone(), stop)?;
             // One that passes a failure on: what it does then.
-            let code = look.and_then(|l| if vow_syntax::passes_on(&names.tokens, i) { (!l.passed.is_empty()).then(|| l.passed.join("\n")) } else { goal(&l) });
+            let code = look.and_then(|l| {
+                if vow_syntax::passes_on(&names.tokens, i) {
+                    (!l.passed.is_empty()).then(|| l.passed.join("\n"))
+                } else {
+                    goal(&l)
+                }
+            });
             return Ok(code.map(|code| Hover { range: place, code, declaration: false, comment: String::new() }));
         }
         let Some((view, found)) = self.named(path, at, stop)? else {
@@ -269,14 +286,19 @@ impl Session {
                 }
                 let data = site.name.rsplit_once('.').map_or("", |n| n.0);
                 let written = written(texts.as_deref().unwrap_or_default(), data);
-                let meant = found.targets.iter().filter_map(|t| view.site(*t)).filter_map(|s| Some(written.iter().find(|w| w.0 == s.name)?.1.clone()));
+                let meant = found
+                    .targets
+                    .iter()
+                    .filter_map(|t| view.site(*t))
+                    .filter_map(|s| Some(written.iter().find(|w| w.0 == s.name)?.1.clone()));
                 let code = meant.collect::<Vec<_>>().join("\n");
                 let comment = format!("Written by `derive ({})` of `{data}`.", &file.names.text[site.at.clone()]);
                 return Ok((!code.is_empty()).then(|| Hover { range: found.at.clone(), code, declaration: true, comment }));
             }
             let item = &file.names.items[site.item];
             let comment = file.names.comment_above(item.span.start);
-            let code = if site.kind == SiteKind::Operation { file.names.declaration(site) } else { file.names.signature(site.item).to_string() };
+            let code =
+                if site.kind == SiteKind::Operation { file.names.declaration(site) } else { file.names.signature(site.item).to_string() };
             return Ok(Some(Hover { range: found.at.clone(), code, declaration: true, comment }));
         }
         let Some(binder) = view.binder(target) else { return Ok(None) };

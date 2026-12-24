@@ -44,7 +44,8 @@ fn line(text: &str, n: usize) -> usize {
 fn a_deadlock_step_by_step() {
     let out = test_with(&["--schedules", "1000", "--filter", "two_ways"]);
     let (a, b, start) = (line("let a = shared.new", 0), line("let b = shared.new", 0), line("task.start(2, proc(i: i64) => if", 0));
-    let (outer, call, inner) = (line("shared.use(i64, i64, Unit, from", 0), line("    add(to, n);", 0), line("shared.use(i64, i64, Unit, c", 0));
+    let (outer, call, inner) =
+        (line("shared.use(i64, i64, Unit, from", 0), line("    add(to, n);", 0), line("shared.use(i64, i64, Unit, c", 0));
     let at = format!("(`shared.use` at threads.vow:{inner}, in `add` at threads.vow:{call}, in `shared.use` at threads.vow:{outer})");
     let want = format!(
         "FAIL threads.vow: test.two_ways: a deadlock: both threads wait for ever
@@ -69,14 +70,21 @@ fn a_deadlock_step_by_step() {
     let story = |t: &str| t.lines().filter(|l| !l.contains(" tried)")).map(String::from).collect::<Vec<_>>();
     assert_eq!(story(&again), story(&want));
     let out = test_with(&["--filter", "test.two_ways", "--order", "0"]);
-    assert_eq!((said(&out).as_str(), out.status), ("ok   threads.vow: test.two_ways (this order)\n1 passed, 6 filtered out\n".replace("1 passed,", "1 passed, 0 failed,").as_str(), Some(0)));
+    assert_eq!(
+        (said(&out).as_str(), out.status),
+        (
+            "ok   threads.vow: test.two_ways (this order)\n1 passed, 6 filtered out\n".replace("1 passed,", "1 passed, 0 failed,").as_str(),
+            Some(0)
+        )
+    );
 }
 
 /// What runs in many orders, and what as it always does.
 #[test]
 fn each_test_in_its_way() {
     let out = test_with(&["--schedules", "500", "--cases", "20"]);
-    let lines: Vec<String> = said(&out).lines().filter(|l| l.starts_with("ok ") || l.starts_with("FAIL")).map(|l| l.replace("threads.vow: test.", "")).collect();
+    let lines: Vec<String> =
+        said(&out).lines().filter(|l| l.starts_with("ok ") || l.starts_with("FAIL")).map(|l| l.replace("threads.vow: test.", "")).collect();
     let want = [
         "FAIL two_ways: a deadlock: both threads wait for ever",
         "ok   one_way (all 4 orders)",
@@ -126,8 +134,11 @@ fn what_a_program_reads() {
     vow_cli::json::parse(&out.stdout).expect("JSON");
     let text = &out.stdout;
     for part in [
-        "\"passed\":0,\"failed\":1", "\"reason\":\"a deadlock: both threads wait for ever\"", "\"orders\":{\"orders\":1,\"all\":false",
-        "\"steps\":[{\"number\":1,\"text\":\"main starts thread 1 (`spawn` at threads.vow:", "\"order\":\"0\"",
+        "\"passed\":0,\"failed\":1",
+        "\"reason\":\"a deadlock: both threads wait for ever\"",
+        "\"orders\":{\"orders\":1,\"all\":false",
+        "\"steps\":[{\"number\":1,\"text\":\"main starts thread 1 (`spawn` at threads.vow:",
+        "\"order\":\"0\"",
         "main waits for a value in channel 2; nobody has sent, and it is not closed (`chan.recv` at threads.vow:",
     ] {
         assert!(text.contains(part), "{part}\n{text}");
@@ -205,7 +216,11 @@ proc test.says() -> Bool {
     let line = out.stdout.lines().next().unwrap_or("");
     assert!(line.starts_with("ok   t.vow: test.long (") && line.ends_with(" s, not all)"), "{line}");
     let out = test_of("limits", src, &["--schedules", "3", "--shrink", "0", "--filter", "endless"]);
-    assert!(out.stdout.starts_with("FAIL t.vow: test.endless: no end after 100000 operations on channels, cells and tokens\n"), "{}", out.stdout);
+    assert!(
+        out.stdout.starts_with("FAIL t.vow: test.endless: no end after 100000 operations on channels, cells and tokens\n"),
+        "{}",
+        out.stdout
+    );
     assert!(out.stdout.contains("more steps\n") && out.stdout.lines().count() < 80, "{}", out.stdout);
     // One that computes for ever never comes to an operation, so nothing but the clock ends it.
     let start = std::time::Instant::now();

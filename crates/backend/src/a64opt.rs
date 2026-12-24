@@ -61,8 +61,8 @@ use crate::middle::{in_func, middle};
 use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, WideOp, B, NONE, V};
 use crate::mopt::{self, Traits};
 use crate::ra::{allocate, on_stack, registers, Alloc, Brief, Loc, Place, Save, Set};
-use crate::x86opt::layout;
 use crate::vector::arm::{self, Kernels};
+use crate::x86opt::layout;
 use crate::x86par::Records;
 use crate::{a64par, vector, BackendError, Options, Vectors};
 use vow_ir::{FuncId, Program};
@@ -495,7 +495,11 @@ impl Gen<'_> {
         match short {
             Some((None, set)) => {
                 let r = self.reg(c.a);
-                if set { self.a.jump_not_zero(r, to) } else { self.a.jump_zero(r, to) }
+                if set {
+                    self.a.jump_not_zero(r, to)
+                } else {
+                    self.a.jump_zero(r, to)
+                }
             }
             Some((Some(bit), set)) => {
                 let r = self.reg(c.a);
@@ -946,7 +950,9 @@ impl Gen<'_> {
                 let v = match self.src(*v) {
                     Src::I(k) => {
                         let to = to[(k as u64).min(to.len() as u64 - 1) as usize];
-                        return if to != next { self.a.jump(self.to(to)) };
+                        return if to != next {
+                            self.a.jump(self.to(to))
+                        };
                     }
                     s => in_reg(s),
                 };
@@ -1051,7 +1057,11 @@ fn wide(op: WideOp, d: u8, a: u8, b: u8) -> Vec<u32> {
         WideOp::Unary(_) | WideOp::Int(_) | WideOp::Shift(..) | WideOp::Const(..) => unreachable!("not made for pairs"),
     };
     // A move to where it is already.
-    if a64::is_float(d) && one == neon::mov(d, d) { Vec::new() } else { vec![one] }
+    if a64::is_float(d) && one == neon::mov(d, d) {
+        Vec::new()
+    } else {
+        vec![one]
+    }
 }
 
 /// Where the innermost loops start: at a multiple of so many bytes.
@@ -1255,7 +1265,8 @@ pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way) -> 
     let records = Records::new(program, &validated.layout);
     let layout = &validated.layout;
     let funcs = program.funcs.iter().enumerate();
-    let built = funcs.map(|(i, func)| (i, mir::build_plain(program, layout, &records, FuncId(i as u32), func).map_err(|e| in_func(program, i, e))));
+    let built =
+        funcs.map(|(i, func)| (i, mir::build_plain(program, layout, &records, FuncId(i as u32), func).map_err(|e| in_func(program, i, e))));
     let run = (!records.targets.is_empty()).then(|| (program.funcs.len(), mir::build_run(program, layout, &records, usize::MAX)));
     let functions = built.chain(run).map(|(i, f)| {
         let mut f = f?;

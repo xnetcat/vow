@@ -84,7 +84,11 @@ impl Shapes {
             // `l + d <= r` for the exact distance, when it is small.
             5 | 6 if strict && r.checked_sub(l).is_some_and(|d| d < 6) => {
                 let d = c(wrap(r - l, self.w));
-                if self.rng.chance(50) { eq(y, add(x, d)) } else { le(add(x, d), y) }
+                if self.rng.chance(50) {
+                    eq(y, add(x, d))
+                } else {
+                    le(add(x, d), y)
+                }
             }
             7 if strict => le(add(x, c(1)), y),
             8 if strict && apart => lt(sub(x, y), c(0)),

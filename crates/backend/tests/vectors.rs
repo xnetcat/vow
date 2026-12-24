@@ -41,8 +41,7 @@ struct Stream {
     shift: i64,
 }
 
-const INTS: [i64; 22] =
-    [0, 1, 2, 3, 5, 7, 10, 16, 48, 100, 127, 128, 255, 256, 1000, 65535, 65536, 1 << 31, -1, -2, -128, i64::MIN];
+const INTS: [i64; 22] = [0, 1, 2, 3, 5, 7, 10, 16, 48, 100, 127, 128, 255, 256, 1000, 65535, 65536, 1 << 31, -1, -2, -128, i64::MIN];
 const FLOATS: [f64; 18] = [
     0.0,
     -0.0,
@@ -98,7 +97,11 @@ impl Gen {
     fn address(&mut self, s: &Stream) -> Expr {
         let i = if s.scale == 1 { self.turn.clone() } else { mul(self.turn.clone(), int(s.scale)) };
         let at = add(local(s.param), i);
-        if s.shift == 0 { at } else { add(at, int(s.shift)) }
+        if s.shift == 0 {
+            at
+        } else {
+            add(at, int(s.shift))
+        }
     }
 
     fn read(&mut self, float: bool) -> Option<Expr> {
@@ -148,7 +151,11 @@ impl Gen {
                 let mask = self.pick(&[255, 1023, 65535, 0xFFFF_FFFF, i64::MAX, -1]);
                 let x = prim(PrimOp::And, vec![self.int(d), int(mask)]);
                 let by = int(self.pick(&[1, 2, 3, 7, 10, 16, 255, 641, 1009, 65537, -3]));
-                if self.rng.chance(50) { div(x, by) } else { rem(x, by) }
+                if self.rng.chance(50) {
+                    div(x, by)
+                } else {
+                    rem(x, by)
+                }
             }
             15 if d > 0 => prim(PrimOp::FToBits, vec![self.float(d)]),
             16 => {
@@ -171,7 +178,11 @@ impl Gen {
 
     fn float(&mut self, depth: u32) -> Expr {
         let x = self.float64(depth);
-        if self.single && self.rng.chance(80) { prim(PrimOp::FRound32, vec![x]) } else { x }
+        if self.single && self.rng.chance(80) {
+            prim(PrimOp::FRound32, vec![x])
+        } else {
+            x
+        }
     }
 
     fn float64(&mut self, depth: u32) -> Expr {
@@ -192,7 +203,16 @@ impl Gen {
         let d = depth - 1;
         match self.rng.below(12) {
             0..=5 => {
-                let op = self.pick(&[PrimOp::FAdd, PrimOp::FSub, PrimOp::FMul, PrimOp::FAdd, PrimOp::FMul, PrimOp::FDiv, PrimOp::FMin, PrimOp::FMax]);
+                let op = self.pick(&[
+                    PrimOp::FAdd,
+                    PrimOp::FSub,
+                    PrimOp::FMul,
+                    PrimOp::FAdd,
+                    PrimOp::FMul,
+                    PrimOp::FDiv,
+                    PrimOp::FMin,
+                    PrimOp::FMax,
+                ]);
                 prim(op, vec![self.float(d), self.float(d)])
             }
             6 | 7 => {
@@ -335,7 +355,12 @@ fn random_loop(rng: &mut Rng, funcs: &mut Vec<Func>, exits: bool) -> Vec<Case> {
             // What keeps a loop from being one of vectors.
             18 if g.rng.chance(20) => {
                 let (at, x) = (g.rng.below(70) as i64, g.int(0));
-                let effect = if g.rng.chance(50) { print(x) } else { let u = g.fresh(Ty::Unit); Expr::Let { local: u, val: Box::new(print(x)), body: Box::new(abort(int(7))) } };
+                let effect = if g.rng.chance(50) {
+                    print(x)
+                } else {
+                    let u = g.fresh(Ty::Unit);
+                    Expr::Let { local: u, val: Box::new(print(x)), body: Box::new(abort(int(7))) }
+                };
                 steps.push(Step::Do(if_(eq(local(0), int(at)), effect, Expr::Unit, Ty::Unit)));
             }
             _ => {}
@@ -462,7 +487,15 @@ fn random_loop(rng: &mut Rng, funcs: &mut Vec<Func>, exits: bool) -> Vec<Case> {
                 let end = last.wrapping_add(step).wrapping_sub(slack);
                 // A limit behind the largest number would be a small one.
                 let wraps = if step > 0 { end < start && count > 0 } else { end > start && count > 0 };
-                if wraps { if step > 0 { i64::MAX } else { i64::MIN } } else { end }
+                if wraps {
+                    if step > 0 {
+                        i64::MAX
+                    } else {
+                        i64::MIN
+                    }
+                } else {
+                    end
+                }
             }
             1 => last.wrapping_add(slack),
             _ => last.wrapping_add(step),
@@ -525,7 +558,11 @@ fn contents(rng: &mut Rng) -> Vec<(i64, Vec<u8>)> {
             match k {
                 1 | 2 => {
                     let x = if rng.chance(50) { FLOATS[rng.below(FLOATS.len())] } else { (rng.below(2001) as f64 - 1000.0) / 8.0 };
-                    if k == 1 { bytes.extend(x.to_le_bytes()) } else { bytes.extend((x as f32).to_le_bytes()) }
+                    if k == 1 {
+                        bytes.extend(x.to_le_bytes())
+                    } else {
+                        bytes.extend((x as f32).to_le_bytes())
+                    }
                 }
                 _ if kind == 0 => bytes.push(rng.below(3) as u8),
                 _ if kind == 1 => bytes.extend((rng.below(200) as i64 - 100).to_le_bytes()),

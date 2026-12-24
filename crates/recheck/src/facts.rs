@@ -245,8 +245,7 @@ fn truth(t: &Term) -> Option<bool> {
 
 /// Whether `t` is one of the operations and comparisons above, with its arguments.
 fn is_arithmetic(t: &TermRef) -> bool {
-    const BINARY: [&str; 12] =
-        [I64_ADD, I64_SUB, I64_MUL, I64_AND, I64_OR, I64_XOR, I64_SHL, I64_SHR_U, I64_SHR_S, I64_EQ, I64_LT, I64_LE];
+    const BINARY: [&str; 12] = [I64_ADD, I64_SUB, I64_MUL, I64_AND, I64_OR, I64_XOR, I64_SHL, I64_SHR_U, I64_SHR_S, I64_EQ, I64_LT, I64_LE];
     binary(t).is_some_and(|(op, _, _)| BINARY.contains(&op.as_str())) || division(t).is_some()
 }
 

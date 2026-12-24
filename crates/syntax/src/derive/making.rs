@@ -55,7 +55,12 @@ impl Gen<'_> {
         let Some(first) = order.first().map(|o| o.0).filter(|i| *i != Inside::Always) else {
             let why = if ctors.is_empty() { "it has no constructor" } else { "every constructor contains one again" };
             let message = format!("{}: no value of `{}` ever ends, because {why}", self.cannot(), self.data);
-            self.error(codes::GEN_ENDLESS, self.word, message, "a value is made from the inside out, so there must be one to start with".into());
+            self.error(
+                codes::GEN_ENDLESS,
+                self.word,
+                message,
+                "a value is made from the inside out, so there must be one to start with".into(),
+            );
             return String::new();
         };
         let simple = order.iter().filter(|o| o.0 == first).count();
@@ -68,8 +73,14 @@ impl Gen<'_> {
             [one] => one.clone(),
             _ => {
                 let last = arms.len() - 1;
-                let arm = |(i, a): (usize, &String)| format!("    {} => {{\n{a}\n    }},\n", if i == last { "_".to_string() } else { i.to_string() });
-                format!("  match gen.variant({t}, {simple}, {}) {{\n{}  }}", arms.len(), arms.iter().enumerate().map(arm).collect::<String>())
+                let arm = |(i, a): (usize, &String)| {
+                    format!("    {} => {{\n{a}\n    }},\n", if i == last { "_".to_string() } else { i.to_string() })
+                };
+                format!(
+                    "  match gen.variant({t}, {simple}, {}) {{\n{}  }}",
+                    arms.len(),
+                    arms.iter().enumerate().map(arm).collect::<String>()
+                )
             }
         };
         let tested = ctors.iter().flat_map(|c| &c.fields).any(|f| f.ghost || is_proof(f.ty));
@@ -78,7 +89,9 @@ impl Gen<'_> {
             false => text,
         };
         let text = match recursive {
-            true => format!("  gen.open({t}, {});\n  let {r}: gen.Of({whole}) = {{\n{text}\n  }};\n  gen.close({t});\n  {r}", label(self.data)),
+            true => {
+                format!("  gen.open({t}, {});\n  let {r}: gen.Of({whole}) = {{\n{text}\n  }};\n  gen.close({t});\n  {r}", label(self.data))
+            }
             false => text,
         };
         self.header("gen", &self.first(), &Op::Gen.result(&whole)) + &format!("{text}\n}}\n")

@@ -23,7 +23,10 @@ fn assembled(name: &str, lines: &[String]) -> Option<Vec<u32>> {
     // The section `.text` of an ELF object: the first one with code (flag 4) that is not empty.
     let number = |at: usize, n: usize| bytes[at..at + n].iter().rev().fold(0usize, |k, b| k << 8 | usize::from(*b));
     let (sections, size, count) = (number(0x28, 8), number(0x3A, 2), number(0x3C, 2));
-    let at = (0..count).map(|k| sections + k * size).find(|s| number(s + 8, 8) & 4 != 0 && number(s + 0x20, 8) > 0).expect("a section with code");
+    let at = (0..count)
+        .map(|k| sections + k * size)
+        .find(|s| number(s + 8, 8) & 4 != 0 && number(s + 0x20, 8) > 0)
+        .expect("a section with code");
     let code = &bytes[number(at + 0x18, 8)..][..number(at + 0x20, 8)];
     Some(code.chunks(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect())
 }
@@ -40,17 +43,29 @@ fn compare(name: &str, forms: Vec<(u32, String)>) {
 
 /// `xN`, with `xzr` for 31.
 fn r(n: u8) -> String {
-    if n == ZR { "xzr".into() } else { format!("x{}", n) }
+    if n == ZR {
+        "xzr".into()
+    } else {
+        format!("x{}", n)
+    }
 }
 
 /// The same with `sp`.
 fn rs(n: u8) -> String {
-    if n == SP { "sp".into() } else { format!("x{}", n) }
+    if n == SP {
+        "sp".into()
+    } else {
+        format!("x{}", n)
+    }
 }
 
 /// The lower half.
 fn w(n: u8) -> String {
-    if n == ZR { "wzr".into() } else { format!("w{}", n) }
+    if n == ZR {
+        "wzr".into()
+    } else {
+        format!("w{}", n)
+    }
 }
 
 fn d(n: u8) -> String {
@@ -346,7 +361,8 @@ fn floats_are_encoded_as_clang_does() {
     for (a, b, c) in [(0, 1, 2), (31, 0, 30), (30, 31, 0), (21, 10, 31), (10, 21, 15)] {
         let (i, j) = (a.min(30), b.min(30));
         let (a, b, c) = (a + V0, b + V0, c + V0);
-        for (op, name) in [(F2::Mul, "fmul"), (F2::Div, "fdiv"), (F2::Add, "fadd"), (F2::Sub, "fsub"), (F2::Max, "fmax"), (F2::Min, "fmin")] {
+        for (op, name) in [(F2::Mul, "fmul"), (F2::Div, "fdiv"), (F2::Add, "fadd"), (F2::Sub, "fsub"), (F2::Max, "fmax"), (F2::Min, "fmin")]
+        {
             forms.push((float2(op, a, b, c), format!("{} {}, {}, {}", name, d(a), d(b), d(c))));
         }
         for (op, name) in [
@@ -443,11 +459,27 @@ fn follow(code: &[u8], origin: u64, at: u64, taken: bool) -> u64 {
         // The opposite of the condition jumps over what follows.
         0x54 | 0xB4 | 0xB5 => {
             let to = near(sign(i >> 5 & 0x7_FFFF, 19));
-            if to == at + 8 || to == at + 16 { if taken { follow(code, origin, at + 4, true) } else { origin + to } } else { origin + to }
+            if to == at + 8 || to == at + 16 {
+                if taken {
+                    follow(code, origin, at + 4, true)
+                } else {
+                    origin + to
+                }
+            } else {
+                origin + to
+            }
         }
         0x36 | 0x37 | 0xB6 | 0xB7 => {
             let to = near(sign(i >> 5 & 0x3FFF, 14));
-            if to == at + 8 || to == at + 16 { if taken { follow(code, origin, at + 4, true) } else { origin + to } } else { origin + to }
+            if to == at + 8 || to == at + 16 {
+                if taken {
+                    follow(code, origin, at + 4, true)
+                } else {
+                    origin + to
+                }
+            } else {
+                origin + to
+            }
         }
         _ if i >> 31 == 1 && i >> 24 & 0x1F == 0x10 => {
             let page = ((origin + at) >> 12) as i64 + sign((i >> 5 & 0x7_FFFF) << 2 | i >> 29 & 3, 21);
@@ -562,7 +594,8 @@ fn addresses_and_constants_are_found_near_and_far() {
                 0xF9 => regs[d] = read(regs[n] + 8 * u64::from(i >> 10 & 0xFFF)),
                 0xFD => regs[d + 32] = read(regs[n] + 8 * u64::from(i >> 10 & 0xFFF)),
                 0x9C | 0x3D => {
-                    let from = if i >> 24 == 0x9C { here.wrapping_add((wide & !3) as u64) } else { regs[n] + 16 * u64::from(i >> 10 & 0xFFF) };
+                    let from =
+                        if i >> 24 == 0x9C { here.wrapping_add((wide & !3) as u64) } else { regs[n] + 16 * u64::from(i >> 10 & 0xFFF) };
                     assert_eq!(from % 16, 0);
                     (regs[d + 32], upper[d]) = (read(from), read(from + 8));
                 }
@@ -660,7 +693,10 @@ fn operations_of_vectors_are_encoded_as_clang_does() {
         for wide in [false, true] {
             let l = 2 + u8::from(wide);
             for (op, name) in floats {
-                forms.push((neon::float3(op, wide, a, b, c), format!("{} {}, {}, {}", name, vt(a, l, false), vt(b, l, false), vt(c, l, false))));
+                forms.push((
+                    neon::float3(op, wide, a, b, c),
+                    format!("{} {}, {}, {}", name, vt(a, l, false), vt(b, l, false), vt(c, l, false)),
+                ));
             }
             for (op, name) in one {
                 forms.push((neon::float2(op, wide, a, b), format!("{} {}, {}", name, vt(a, l, false), vt(b, l, false))));
@@ -678,7 +714,10 @@ fn operations_of_vectors_are_encoded_as_clang_does() {
                         format!("{}mull{} {}, {}, {}", s, two, vt(a, l + 1, false), vt(b, l, half), vt(c, l, half)),
                     ));
                     for k in [0, 1, (8 << l) - 1] {
-                        forms.push((neon::extend(signed, high, l, a, b, k), format!("{}shll{} {}, {}, #{}", s, two, vt(a, l + 1, false), vt(b, l, half), k)));
+                        forms.push((
+                            neon::extend(signed, high, l, a, b, k),
+                            format!("{}shll{} {}, {}, #{}", s, two, vt(a, l + 1, false), vt(b, l, half), k),
+                        ));
                     }
                     for (long, wide, name) in [(VLong::Add, VLong::AddWide, "add"), (VLong::Sub, VLong::SubWide, "sub")] {
                         let (to, n, m) = (vt(a, l + 1, false), vt(b, l, half), vt(c, l, half));
@@ -692,7 +731,10 @@ fn operations_of_vectors_are_encoded_as_clang_does() {
         for l in 0..3 {
             for high in [false, true] {
                 for (signed, name) in [(true, "sqxtn"), (false, "sqxtun")] {
-                    forms.push((neon::narrow(signed, high, l, a, b), format!("{}{} {}, {}", name, if high { "2" } else { "" }, vt(a, l, !high), vt(b, l + 1, false))));
+                    forms.push((
+                        neon::narrow(signed, high, l, a, b),
+                        format!("{}{} {}, {}", name, if high { "2" } else { "" }, vt(a, l, !high), vt(b, l + 1, false)),
+                    ));
                 }
             }
             forms.push((two(V2::Rev64, l, a, b), format!("rev64 {}, {}", vt(a, l, false), vt(b, l, false))));
@@ -726,7 +768,8 @@ fn shifts_and_lanes_of_vectors_are_encoded_as_clang_does() {
                 forms.push((shr(true, l, a, b, k + 1), format!("sshr {}, {}, #{}", to, from, k + 1)));
                 forms.push((shr(false, l, a, b, k + 1), format!("ushr {}, {}, #{}", to, from, k + 1)));
                 if l < 3 {
-                    forms.push((shr_narrow(false, l, a, b, k + 1), format!("shrn {}, {}, #{}", vt(a, l, true), vt(b, l + 1, false), k + 1)));
+                    forms
+                        .push((shr_narrow(false, l, a, b, k + 1), format!("shrn {}, {}, #{}", vt(a, l, true), vt(b, l + 1, false), k + 1)));
                     forms.push((shr_narrow(true, l, a, b, k + 1), format!("shrn2 {}, {}, #{}", to, vt(b, l + 1, false), k + 1)));
                 }
             }
@@ -774,7 +817,10 @@ fn loads_and_stores_of_vectors_are_encoded_as_clang_does() {
                     }
                     let scaled = k >= 0 && k % z == 0;
                     let op = if scaled { op.to_string() } else { op.replace("r", "ur").replace("sturr", "stur").replace("ldurr", "ldur") };
-                    forms.push((access(load, s, t, n, k), format!("{} {}{}, [{}, #{}]", op, ["b", "h", "s", "d", "q"][s as usize], t - V0, rs(n), k)));
+                    forms.push((
+                        access(load, s, t, n, k),
+                        format!("{} {}{}, [{}, #{}]", op, ["b", "h", "s", "d", "q"][s as usize], t - V0, rs(n), k),
+                    ));
                 }
             }
             for k in [0, 16, 336, 1008, -16, -688, -1024] {
@@ -830,7 +876,16 @@ fn constants_of_vectors_are_encoded_as_clang_does() {
         ask(u64::from(single) * 0x0000_0001_0000_0001, Some(text));
     }
     // What needs an integer register.
-    for k in [0x0102_0304_0506_0708, 0x0101_0101_0101_0100, 0x1234_1234_1234_1234, 1, 1 << 63, f64::to_bits(0.1), 0x3DCC_CCCD_3DCC_CCCD, 0x0001_0101_0001_0101] {
+    for k in [
+        0x0102_0304_0506_0708,
+        0x0101_0101_0101_0100,
+        0x1234_1234_1234_1234,
+        1,
+        1 << 63,
+        f64::to_bits(0.1),
+        0x3DCC_CCCD_3DCC_CCCD,
+        0x0001_0101_0001_0101,
+    ] {
         ask(k, None);
     }
     assert_eq!(made, 6 + 4 * 12 + 5 + 12);
@@ -839,7 +894,9 @@ fn constants_of_vectors_are_encoded_as_clang_does() {
 
 #[test]
 fn sums_with_any_constant_take_the_steps_they_need() {
-    for (k, words) in [(0, 0), (1, 1), (-1, 1), (4095, 1), (4096, 1), (4097, 2), (-4097, 2), (0xFF_FFFF, 2), (0x100_0000, 2), (-0x123_4568, 3)] {
+    for (k, words) in
+        [(0, 0), (1, 1), (-1, 1), (4095, 1), (4096, 1), (4097, 2), (-4097, 2), (0xFF_FFFF, 2), (0x100_0000, 2), (-0x123_4568, 3)]
+    {
         let mut a = Asm::new(Reach::FULL);
         a.add_imm(SP, SP, k);
         assert_eq!(a.words.len(), words, "{}", k);

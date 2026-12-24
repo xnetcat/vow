@@ -143,105 +143,36 @@ pub const TRY_NO_REST: &str = "E1058";
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
     (UNEXPECTED_CHAR, "a character that cannot start any token"),
-    (
-        INT_OUT_OF_RANGE,
-        "an integer literal outside the range of i64",
-    ),
-    (
-        MALFORMED_INT,
-        "an integer literal with a misplaced `_` separator",
-    ),
-    (
-        UNTERMINATED_STRING,
-        "a string literal without a closing quote",
-    ),
+    (INT_OUT_OF_RANGE, "an integer literal outside the range of i64"),
+    (MALFORMED_INT, "an integer literal with a misplaced `_` separator"),
+    (UNTERMINATED_STRING, "a string literal without a closing quote"),
     (NEWLINE_IN_STRING, "a line break inside a string literal"),
     (BAD_ESCAPE, "an invalid escape in a string or byte literal, or a number in `\\u{..}` that no character has"),
     (UNEXPECTED_TOKEN, "a token the grammar does not allow here"),
-    (
-        MIXED_OPERATORS,
-        "two different comparisons in one chain, without parentheses",
-    ),
+    (MIXED_OPERATORS, "two different comparisons in one chain, without parentheses"),
     (CHAINED_COMPARISON, "a comparison used as an operand of the same comparison"),
-    (
-        NESTING_TOO_DEEP,
-        "expressions nested too deeply or a core term too deep",
-    ),
-    (
-        LEVEL_OUT_OF_RANGE,
-        "a universe level larger than u32::MAX - 1",
-    ),
-    (
-        REF_NOT_ALLOWED,
-        "`ref` on a parameter that cannot be borrowed",
-    ),
+    (NESTING_TOO_DEEP, "expressions nested too deeply or a core term too deep"),
+    (LEVEL_OUT_OF_RANGE, "a universe level larger than u32::MAX - 1"),
+    (REF_NOT_ALLOWED, "`ref` on a parameter that cannot be borrowed"),
     (DECREASES_ON_PROC, "`decreases` on a proc"),
     (IMPORT_AFTER_DECL, "an import after a declaration"),
-    (
-        NOT_UTF8,
-        "an import path or extern name that is not valid UTF-8",
-    ),
-    (
-        UNKNOWN_NAME,
-        "a name that is not a local or an earlier global",
-    ),
-    (
-        UNDERSCORE,
-        "`_` referenced or used where a real name is required",
-    ),
-    (
-        DUPLICATE_DECL,
-        "a declaration name that is already declared",
-    ),
-    (
-        DUPLICATE_CTOR,
-        "two constructors with the same name in one type",
-    ),
-    (
-        DUPLICATE_BINDER,
-        "two binders with the same name in one match arm",
-    ),
-    (
-        ZERO_PARAM_CALL,
-        "a zero-parameter fn or proc used other than as `f()`",
-    ),
-    (
-        EMPTY_ARGS,
-        "`()` on something that is not a zero-parameter fn or proc",
-    ),
-    (
-        PROC_ARITY,
-        "a proc not called with exactly its number of arguments",
-    ),
-    (
-        SPECIAL_ARITY,
-        "a special form not applied to exactly its arguments",
-    ),
-    (
-        PROC_CALL_FORBIDDEN,
-        "a proc call or loop in a ghost let, type, lambda, fn body or known ghost argument",
-    ),
-    (
-        RESERVED_PREFIX,
-        "a declaration under a reserved path prefix such as `std`",
-    ),
-    (
-        BUILTIN_NOT_ALLOWED,
-        "a builtin declaration outside the standard library",
-    ),
+    (NOT_UTF8, "an import path or extern name that is not valid UTF-8"),
+    (UNKNOWN_NAME, "a name that is not a local or an earlier global"),
+    (UNDERSCORE, "`_` referenced or used where a real name is required"),
+    (DUPLICATE_DECL, "a declaration name that is already declared"),
+    (DUPLICATE_CTOR, "two constructors with the same name in one type"),
+    (DUPLICATE_BINDER, "two binders with the same name in one match arm"),
+    (ZERO_PARAM_CALL, "a zero-parameter fn or proc used other than as `f()`"),
+    (EMPTY_ARGS, "`()` on something that is not a zero-parameter fn or proc"),
+    (PROC_ARITY, "a proc not called with exactly its number of arguments"),
+    (SPECIAL_ARITY, "a special form not applied to exactly its arguments"),
+    (PROC_CALL_FORBIDDEN, "a proc call or loop in a ghost let, type, lambda, fn body or known ghost argument"),
+    (RESERVED_PREFIX, "a declaration under a reserved path prefix such as `std`"),
+    (BUILTIN_NOT_ALLOWED, "a builtin declaration outside the standard library"),
     (OUTSIDE_LOOP, "continue or break outside a loop"),
-    (
-        CONTINUE_ARITY,
-        "continue with the wrong number of arguments",
-    ),
-    (
-        NOT_VISIBLE,
-        "a global declared in a file that is not imported",
-    ),
-    (
-        MALFORMED_FLOAT,
-        "a float literal not of the form `1.0` or `2.5e-3`",
-    ),
+    (CONTINUE_ARITY, "continue with the wrong number of arguments"),
+    (NOT_VISIBLE, "a global declared in a file that is not imported"),
+    (MALFORMED_FLOAT, "a float literal not of the form `1.0` or `2.5e-3`"),
     (FLOAT_OUT_OF_RANGE, "a float literal too large for an f64"),
     (PROC_WITHOUT_TYPE, "a `proc(..) => ..` as the value of a `let` without a type"),
     (PATTERN_PATH, "a constructor in a pattern written with its type"),

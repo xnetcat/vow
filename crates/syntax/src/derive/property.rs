@@ -30,9 +30,15 @@ pub(crate) fn property(d: &ast::Decl, src: &str, globals: &Globals, vis: Vis) ->
         } else if matches!(p.ty.kind, ExprKind::Own | ExprKind::Type(_)) {
             diags.push(not(&format!("`{}` is a type, and none is made at random", p.name.name)).note("test it with a type such as i64"));
         } else if is_function(&p.ty) {
-            diags.push(not(&format!("`{}` is a function, and none is made at random", p.name.name)).note("make a number, and let it choose between functions"));
+            diags.push(
+                not(&format!("`{}` is a function, and none is made at random", p.name.name))
+                    .note("make a number, and let it choose between functions"),
+            );
         } else if p.mult == Mult::Ghost && !is_proof(&p.ty) {
-            diags.push(not(&format!("the ghost parameter `{}` is no equation", p.name.name)).note("a ghost parameter is a condition on the values, such as `where 0 <= n`"));
+            diags.push(
+                not(&format!("the ghost parameter `{}` is no equation", p.name.name))
+                    .note("a ghost parameter is a condition on the values, such as `where 0 <= n`"),
+            );
         }
         for t in lexer::lex(0, src.get(p.ty.span.start as usize..p.ty.span.end as usize).unwrap_or(""), &mut Vec::new()) {
             if let Tok::Ident(n) = &t.tok {
@@ -46,7 +52,8 @@ pub(crate) fn property(d: &ast::Decl, src: &str, globals: &Globals, vis: Vis) ->
     // The conditions without a name get one here, which no parameter and no type has.
     taken.extend(params.iter().map(|p| p.name.name.clone()));
     let mut free = (0..).map(|i| format!("h{i}")).filter(|n| !taken.contains(n));
-    let names: Vec<String> = params.iter().map(|p| if p.name.name == "_" { free.next().unwrap_or_default() } else { p.name.name.clone() }).collect();
+    let names: Vec<String> =
+        params.iter().map(|p| if p.name.name == "_" { free.next().unwrap_or_default() } else { p.name.name.clone() }).collect();
     drop(free);
     let fields = params.iter().zip(&names).map(|(p, name)| Field { name, ghost: p.mult == Mult::Ghost, ty: &p.ty, span: p.span });
     let ctors = vec![Ctor { name: "case", fields: fields.collect() }];
@@ -55,7 +62,10 @@ pub(crate) fn property(d: &ast::Decl, src: &str, globals: &Globals, vis: Vis) ->
         return Some(Err(vec![Diag::new(codes::PROPERTY_PARAM, name.span, message).note(format!("give the other `{data}` another name"))]));
     }
     if globals.visible_kind("gen.serve", vis).is_none() {
-        let message = format!("`{}` cannot be tested: it has parameters, whose values `std/gen.vow` makes, and this file does not see that", name.name);
+        let message = format!(
+            "`{}` cannot be tested: it has parameters, whose values `std/gen.vow` makes, and this file does not see that",
+            name.name
+        );
         return Some(Err(vec![Diag::new(codes::DERIVE_FUNCTION, name.span, message).note("add `import \"std/gen.vow\";`")]));
     }
     let mut g = Gen {
@@ -122,7 +132,8 @@ impl Gen<'_> {
             }
             self.op = Op::Show;
             let text = self.one(Op::Show, f, &names, &["x"]).text;
-            show += &format!("let {out_var} = vec.push(Str, {out_var}, \"{}\"); let {out_var} = vec.push(Str, {out_var}, {text}); ", f.name);
+            show +=
+                &format!("let {out_var} = vec.push(Str, {out_var}, \"{}\"); let {out_var} = vec.push(Str, {out_var}, {text}); ", f.name);
             self.op = Op::Free;
             let text = self.one(Op::Free, f, &names, &["x"]).text;
             if !text.is_empty() {

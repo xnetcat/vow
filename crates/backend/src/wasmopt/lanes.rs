@@ -98,7 +98,9 @@ impl Select<'_> {
                 let high = self.step(13, Imm::Lanes(1, 1), vec![x, x]);
                 (95, Imm::None, vec![high])
             }
-            Act::Ir(op @ (SimdOp::Shl | SimdOp::ShrU | SimdOp::ShrS)) => (number(one(op).expect("a shift")), Imm::None, vec![self.wide(x), self.low(y)]),
+            Act::Ir(op @ (SimdOp::Shl | SimdOp::ShrU | SimdOp::ShrS)) => {
+                (number(one(op).expect("a shift")), Imm::None, vec![self.wide(x), self.low(y)])
+            }
             Act::Spread => (number([108, 140, 172, 204, 0, 0]), Imm::None, vec![self.wide(x), Arg::I32(lanes.bits() as i32 - 1)]),
             // The mask is the last one.
             Act::Blend => (82, Imm::None, vec![self.wide(y), self.wide(z), self.wide(x)]),

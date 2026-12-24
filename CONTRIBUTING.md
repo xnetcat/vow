@@ -44,8 +44,9 @@ ci/package.sh x86_64-unknown-linux-musl dist                 # a release archive
 `ci/platforms.json` says which platforms have CI jobs of their own and a release archive;
 `enabled` there is the switch.
 
-The code has no agreed rustfmt style yet, so CI does not check the format (`ci/format.sh` is
-ready for when it does). Do not reformat what you do not change.
+The Rust code is laid out by `cargo fmt --all` with `rustfmt.toml`, the Vow code in `std/`, `examples/`
+and `bench/` by `vow fmt`. CI checks the first (`ci/format.sh`). `std/builtins.vow` and `std/std.vow` have
+a layout of their own.
 
 ## How it fits together
 

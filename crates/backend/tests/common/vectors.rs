@@ -175,8 +175,15 @@ fn on_the_race_machine(programs: &[(String, Program)], wants: &[Outcome], some: 
         let f = &mut p.funcs[main];
         f.locals.push(Ty::Unit);
         let body = std::mem::replace(&mut f.body, Expr::Unit);
-        f.body = Expr::Let { local: LocalId(f.locals.len() as u32 - 1), val: Box::new(if_(Expr::Bool(false), prim(PrimOp::Lock, vec![int(8)]), Expr::Unit, Ty::Unit)), body: Box::new(body) };
-        let module = race::Module::new(&vow_backend::emit_wasm(&p, &Options { threads: true, ..Options::default() }).unwrap_or_else(|e| panic!("{name}: emit Wasm: {e}")));
+        f.body = Expr::Let {
+            local: LocalId(f.locals.len() as u32 - 1),
+            val: Box::new(if_(Expr::Bool(false), prim(PrimOp::Lock, vec![int(8)]), Expr::Unit, Ty::Unit)),
+            body: Box::new(body),
+        };
+        let module = race::Module::new(
+            &vow_backend::emit_wasm(&p, &Options { threads: true, ..Options::default() })
+                .unwrap_or_else(|e| panic!("{name}: emit Wasm: {e}")),
+        );
         let mut m = race::Machine::new(&module, race::Host { pages: 1024, steps: 1 << 32, ..race::Host::default() });
         let end = m.main();
         assert!(m.output == wants[*k].output, "{name} (race machine): {end:?}, {}", first_difference(&m.output, &wants[*k].output));

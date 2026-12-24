@@ -36,14 +36,11 @@
 
 use crate::float;
 use crate::layout::Layout;
-use crate::limits::{
-    MAX_EXPORTS, MAX_FRAME_SLOTS, MAX_IMPORTS, MAX_NESTING, MAX_PARAM_SLOTS, MAX_PROGRAM_BYTES,
-    MAX_WASM_FUNCTION_BYTES,
-};
+use crate::limits::{MAX_EXPORTS, MAX_FRAME_SLOTS, MAX_IMPORTS, MAX_NESTING, MAX_PARAM_SLOTS, MAX_PROGRAM_BYTES, MAX_WASM_FUNCTION_BYTES};
 use crate::resources::{self, Resources};
+use crate::simd::scalar::scalar;
 use crate::wasm::{ENTRY_BYTES, ENTRY_BYTES_PER_PARAM, THREAD_EXPORT, THREAD_IMPORT};
 use crate::{BackendError, ErrorKind, Target};
-use crate::simd::scalar::scalar;
 use vow_ir::{Expr, Func, FuncId, LocalId, PrimOp, Program, SimdOp, SysArg, SysOp, Ty, TypeId, SECRET_WORDS};
 
 /// What validation learned that the emitters need.
@@ -214,14 +211,10 @@ pub(crate) fn prim_signature(op: PrimOp) -> (&'static [Ty], Ty) {
         PrimOp::Eq | PrimOp::Lt | PrimOp::Le => (&[Ty::I64, Ty::I64], Ty::Bool),
         PrimOp::PrintI64 | PrimOp::Abort => (&[Ty::I64], Ty::Unit),
         PrimOp::Load64 | PrimOp::Load8 | PrimOp::Load16 | PrimOp::Load32 | PrimOp::MemGrow | PrimOp::Ctz => (&[Ty::I64], Ty::I64),
-        PrimOp::Store64 | PrimOp::Store8 | PrimOp::Store16 | PrimOp::Store32 | PrimOp::PrintBytes => {
-            (&[Ty::I64, Ty::I64], Ty::Unit)
-        }
+        PrimOp::Store64 | PrimOp::Store8 | PrimOp::Store16 | PrimOp::Store32 | PrimOp::PrintBytes => (&[Ty::I64, Ty::I64], Ty::Unit),
         PrimOp::Fill64 => (&[Ty::I64, Ty::I64, Ty::I64], Ty::Unit),
         PrimOp::MemSize => (&[], Ty::I64),
-        PrimOp::FAdd | PrimOp::FSub | PrimOp::FMul | PrimOp::FDiv | PrimOp::FMin | PrimOp::FMax => {
-            (&[Ty::F64, Ty::F64], Ty::F64)
-        }
+        PrimOp::FAdd | PrimOp::FSub | PrimOp::FMul | PrimOp::FDiv | PrimOp::FMin | PrimOp::FMax => (&[Ty::F64, Ty::F64], Ty::F64),
         PrimOp::FSqrt
         | PrimOp::FAbs
         | PrimOp::FNeg
@@ -303,15 +296,13 @@ fn as_it_is(program: &Program) -> Result<Validated, BackendError> {
         .get(program.main.0 as usize)
         .ok_or_else(|| BackendError::new(format!("main is function {}, which does not exist", program.main.0)))?;
     if main.params != 0 || main.ret != Ty::I64 {
-        return Err(BackendError::new(format!(
-            "main ({}) must take no parameters and return I64",
-            main.name
-        )));
+        return Err(BackendError::new(format!("main ({}) must take no parameters and return I64", main.name)));
     }
     check_imports(program)?;
 
-    let in_func = |index: usize, func: &Func, e: BackendError| {
-        BackendError { kind: e.kind, message: format!("function {} ({}): {}", index, func.name, e.message) }
+    let in_func = |index: usize, func: &Func, e: BackendError| BackendError {
+        kind: e.kind,
+        message: format!("function {} ({}): {}", index, func.name, e.message),
     };
     // Signatures first, so that checking a call can rely on the callee's.
     for (index, func) in program.funcs.iter().enumerate() {
@@ -333,9 +324,7 @@ fn as_it_is(program: &Program) -> Result<Validated, BackendError> {
         .fold(0u64, u64::saturating_add);
     let (mut wasm_total, mut x86_total) = (names.saturating_add(data), data);
     for (index, func) in program.funcs.iter().enumerate() {
-        scan(&func.body, &mut uses)
-            .and_then(|()| check_body(program, func))
-            .map_err(|e| in_func(index, func, e))?;
+        scan(&func.body, &mut uses).and_then(|()| check_body(program, func)).map_err(|e| in_func(index, func, e))?;
         let r = resources::measure(program, &layout, FuncId(index as u32), func);
         check_resources(&layout, func, &r).map_err(|e| in_func(index, func, e))?;
         wasm_total = wasm_total.saturating_add(r.wasm_bytes);
@@ -345,10 +334,7 @@ fn as_it_is(program: &Program) -> Result<Validated, BackendError> {
     wasm_total = wasm_total.saturating_add(resources::WASM_RUNTIME_BYTES);
     x86_total = x86_total.saturating_add(resources::X86_RUNTIME_BYTES);
     if wasm_total.max(x86_total) > MAX_PROGRAM_BYTES {
-        return Err(BackendError::limit(format!(
-            "the program needs more than {} bytes of code (implementation limit)",
-            MAX_PROGRAM_BYTES
-        )));
+        return Err(BackendError::limit(format!("the program needs more than {} bytes of code (implementation limit)", MAX_PROGRAM_BYTES)));
     }
     Ok(Validated { layout, resources: all, uses })
 }
@@ -398,19 +384,12 @@ fn host_result(ty: Ty) -> bool {
 
 fn check_imports(program: &Program) -> Result<(), BackendError> {
     if program.imports.len() > MAX_IMPORTS {
-        return Err(BackendError::limit(format!(
-            "more than {} imports (implementation limit)",
-            MAX_IMPORTS
-        )));
+        return Err(BackendError::limit(format!("more than {} imports (implementation limit)", MAX_IMPORTS)));
     }
     for (index, import) in program.imports.iter().enumerate() {
         let what = || format!("import {} ({}.{})", index, import.module, import.name);
         if import.params.len() as u64 > MAX_PARAM_SLOTS {
-            return Err(BackendError::limit(format!(
-                "{} takes more than {} parameters (implementation limit)",
-                what(),
-                MAX_PARAM_SLOTS
-            )));
+            return Err(BackendError::limit(format!("{} takes more than {} parameters (implementation limit)", what(), MAX_PARAM_SLOTS)));
         }
         if let Some(p) = import.params.iter().position(|t| !host_param(*t)) {
             return Err(BackendError::new(format!(
@@ -433,27 +412,21 @@ fn check_imports(program: &Program) -> Result<(), BackendError> {
 
 fn check_exports(program: &Program) -> Result<(), BackendError> {
     if program.exports.len() > MAX_EXPORTS {
-        return Err(BackendError::limit(format!(
-            "more than {} exports (implementation limit)",
-            MAX_EXPORTS
-        )));
+        return Err(BackendError::limit(format!("more than {} exports (implementation limit)", MAX_EXPORTS)));
     }
     let mut names = std::collections::HashSet::new();
     for (index, export) in program.exports.iter().enumerate() {
         let what = || format!("export {} ({})", index, export.name);
         if export.name == "main" || export.name == "memory" {
-            return Err(BackendError::new(format!(
-                "{}: the name {:?} is reserved for the module's own export",
-                what(),
-                export.name
-            )));
+            return Err(BackendError::new(format!("{}: the name {:?} is reserved for the module's own export", what(), export.name)));
         }
         if !names.insert(export.name.as_str()) {
             return Err(BackendError::new(format!("{}: the name is exported more than once", what())));
         }
-        let func = program.funcs.get(export.func.0 as usize).ok_or_else(|| {
-            BackendError::new(format!("{}: function {} does not exist", what(), export.func.0))
-        })?;
+        let func = program
+            .funcs
+            .get(export.func.0 as usize)
+            .ok_or_else(|| BackendError::new(format!("{}: function {} does not exist", what(), export.func.0)))?;
         // Signatures are already checked, so the slice is in range.
         let params = &func.locals[..func.params as usize];
         if let Some(p) = params.iter().position(|t| !host_param(*t)) {
@@ -496,30 +469,21 @@ fn check_resources(layout: &Layout, func: &Func, r: &Resources) -> Result<(), Ba
         )));
     }
     if r.wasm_bytes > MAX_WASM_FUNCTION_BYTES {
-        return Err(BackendError::limit(format!(
-            "its code may exceed {} bytes (implementation limit)",
-            MAX_WASM_FUNCTION_BYTES
-        )));
+        return Err(BackendError::limit(format!("its code may exceed {} bytes (implementation limit)", MAX_WASM_FUNCTION_BYTES)));
     }
     Ok(())
 }
 
 fn check_ty(program: &Program, ty: Ty) -> Result<(), BackendError> {
     match ty {
-        Ty::Data(t) if t.0 as usize >= program.types.len() => {
-            Err(BackendError::new(format!("type {} does not exist", t.0)))
-        }
+        Ty::Data(t) if t.0 as usize >= program.types.len() => Err(BackendError::new(format!("type {} does not exist", t.0))),
         _ => Ok(()),
     }
 }
 
 fn check_signature(program: &Program, layout: &Layout, func: &Func) -> Result<(), BackendError> {
     if func.params as usize > func.locals.len() {
-        return Err(BackendError::new(format!(
-            "{} parameters but only {} locals",
-            func.params,
-            func.locals.len()
-        )));
+        return Err(BackendError::new(format!("{} parameters but only {} locals", func.params, func.locals.len())));
     }
     check_ty(program, func.ret)?;
     for ty in &func.locals {
@@ -527,10 +491,7 @@ fn check_signature(program: &Program, layout: &Layout, func: &Func) -> Result<()
     }
     let (param_slots, _) = local_slots(layout, func);
     if param_slots > MAX_PARAM_SLOTS {
-        return Err(BackendError::limit(format!(
-            "parameters flatten to more than {} slots (implementation limit)",
-            MAX_PARAM_SLOTS
-        )));
+        return Err(BackendError::limit(format!("parameters flatten to more than {} slots (implementation limit)", MAX_PARAM_SLOTS)));
     }
     Ok(())
 }
@@ -541,10 +502,7 @@ fn scan(body: &Expr, uses: &mut Uses) -> Result<(), BackendError> {
     let mut stack: Vec<(&Expr, usize)> = vec![(body, 0)];
     while let Some((e, depth)) = stack.pop() {
         if depth > MAX_NESTING {
-            return Err(BackendError::limit(format!(
-                "expressions nest more than {} deep (implementation limit)",
-                MAX_NESTING
-            )));
+            return Err(BackendError::limit(format!("expressions nest more than {} deep (implementation limit)", MAX_NESTING)));
         }
         let inner = depth + 1;
         match e {
@@ -584,12 +542,8 @@ fn scan(body: &Expr, uses: &mut Uses) -> Result<(), BackendError> {
 fn check_body(program: &Program, func: &Func) -> Result<(), BackendError> {
     let n = func.locals.len();
     let params = func.params as usize;
-    let mut checker = Checker {
-        program,
-        func,
-        assigned: (0..n).map(|i| i < params).collect(),
-        in_scope: (0..n).map(|i| i < params).collect(),
-    };
+    let mut checker =
+        Checker { program, func, assigned: (0..n).map(|i| i < params).collect(), in_scope: (0..n).map(|i| i < params).collect() };
     let ty = checker.expr(&func.body)?;
     expect("the body", func.ret, ty)?;
     if let Some(i) = checker.assigned.iter().position(|a| !a) {
@@ -663,11 +617,7 @@ impl<'a> Checker<'a> {
     }
 
     fn ctor_fields(&self, ty: TypeId, ctor: u32) -> Result<&'a [Ty], BackendError> {
-        let def = self
-            .program
-            .types
-            .get(ty.0 as usize)
-            .ok_or_else(|| BackendError::new(format!("type {} does not exist", ty.0)))?;
+        let def = self.program.types.get(ty.0 as usize).ok_or_else(|| BackendError::new(format!("type {} does not exist", ty.0)))?;
         def.ctors
             .get(ctor as usize)
             .map(|c| c.fields.as_slice())
@@ -677,12 +627,7 @@ impl<'a> Checker<'a> {
     /// `what` describes the callee for error messages; it is only formatted on an error.
     fn args(&mut self, what: impl Fn() -> String, args: &[Expr], tys: &[Ty]) -> Result<(), BackendError> {
         if args.len() != tys.len() {
-            return Err(BackendError::new(format!(
-                "{} takes {} arguments, given {}",
-                what(),
-                tys.len(),
-                args.len()
-            )));
+            return Err(BackendError::new(format!("{} takes {} arguments, given {}", what(), tys.len(), args.len())));
         }
         for (i, (arg, ty)) in args.iter().zip(tys).enumerate() {
             let actual = self.expr(arg)?;
@@ -756,9 +701,11 @@ impl<'a> Checker<'a> {
                 Ok(Ty::Unit)
             }
             Expr::CallImport { import, args } => {
-                let def = self.program.imports.get(import.0 as usize).ok_or_else(|| {
-                    BackendError::new(format!("call to import {}, which does not exist", import.0))
-                })?;
+                let def = self
+                    .program
+                    .imports
+                    .get(import.0 as usize)
+                    .ok_or_else(|| BackendError::new(format!("call to import {}, which does not exist", import.0)))?;
                 self.args(|| format!("call to import {}.{}", def.module, def.name), args, &def.params)?;
                 Ok(def.ret)
             }
@@ -804,12 +751,7 @@ impl<'a> Checker<'a> {
                 expect("a match scrutinee", Ty::Data(*ty), s)?;
                 let ctors = self.program.types[ty.0 as usize].ctors.len();
                 if arms.len() != ctors {
-                    return Err(BackendError::new(format!(
-                        "match on type {} has {} arms for {} constructors",
-                        ty.0,
-                        arms.len(),
-                        ctors
-                    )));
+                    return Err(BackendError::new(format!("match on type {} has {} arms for {} constructors", ty.0, arms.len(), ctors)));
                 }
                 for (c, arm) in arms.iter().enumerate() {
                     let fields = self.ctor_fields(*ty, c as u32)?;

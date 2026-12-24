@@ -26,7 +26,11 @@ impl Signature {
         let params = self.params.join(", ");
         let ret = self.ret.as_ref().map_or_else(String::new, |r| format!(" -> {r}"));
         let all = format!("{}({params}){ret}", self.name);
-        if all.len() <= SHOWN { all } else { self.name.clone() }
+        if all.len() <= SHOWN {
+            all
+        } else {
+            self.name.clone()
+        }
     }
 }
 

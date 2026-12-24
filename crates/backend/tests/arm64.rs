@@ -159,7 +159,10 @@ fn the_tools_accept_the_files() {
                 (&["codesign", "-d", "-vvv"], &["Signature=adhoc", "Identifier=vow-program"]),
                 (&["otool", "-l"], &["LC_MAIN", "minos 11.0", "/usr/lib/libSystem.B.dylib", "LC_CODE_SIGNATURE"]),
                 (&["otool", "-Iv"], &["__got", "__exit"]),
-                (&["dyld_info", "-platform", "-segments", "-linked_dylibs", "-fixups", "-imports"], &["arm64", "macOS", "libSystem/__exit"]),
+                (
+                    &["dyld_info", "-platform", "-segments", "-linked_dylibs", "-fixups", "-imports"],
+                    &["arm64", "macOS", "libSystem/__exit"],
+                ),
             ];
             for (command, words) in says {
                 let Some(out) = tool(command, &macos) else { continue };
@@ -216,7 +219,9 @@ fn the_same_program_gives_the_same_file() {
 #[test]
 fn only_programs_with_threads_have_code_for_them() {
     // `ldxr`, `stxr` and those that acquire or release, of 32 or 64 bits.
-    let exclusive = |file: &[u8], target| code(file, target).as_chunks::<4>().0.iter().filter(|w| u32::from_le_bytes(**w) & 0xBFA0_7C00 == 0x8800_7C00).count();
+    let exclusive = |file: &[u8], target| {
+        code(file, target).as_chunks::<4>().0.iter().filter(|w| u32::from_le_bytes(**w) & 0xBFA0_7C00 == 0x8800_7C00).count()
+    };
     for target in ARM64 {
         for optimize in MODES {
             assert_eq!(exclusive(&emit(&everything(), target, optimize), target), 0, "{target:?}");
@@ -273,9 +278,8 @@ fn a_division_by_zero_ends_the_plain_program() {
         let mut pb = ProgramBuilder::new();
         let zero = pb.func("zero", &[], Ty::I64, |_, _| sub(mem_size(), mem_size()));
         let m = pb.func("main", &[], Ty::I64, |fb, _| {
-            let q = fb.let_(Ty::I64, prim(op, vec![int(7), call(zero, vec![])]), |fb, q| {
-                fb.seq(print(int(2)), if used { q } else { int(0) })
-            });
+            let q =
+                fb.let_(Ty::I64, prim(op, vec![int(7), call(zero, vec![])]), |fb, q| fb.seq(print(int(2)), if used { q } else { int(0) }));
             fb.seq(print(int(1)), q)
         });
         run_elf(&emit_executable_with(&pb.finish(m), false).expect("emit")).expect_err("a signal")

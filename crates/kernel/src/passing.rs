@@ -176,8 +176,12 @@ impl Checker<'_> {
             (true, Some(l), _) => l.ret.clone(),
             (_, _, Some(g)) => g.clone(),
             _ => {
-                let d = Diag::new(E_TRY_RESULT_UNKNOWN, at, "`?` gives a result of the function around it, whose result type is not known here")
-                    .note("write the function as a `proc` or `fn` with a name, or pass it where a function type is expected");
+                let d = Diag::new(
+                    E_TRY_RESULT_UNKNOWN,
+                    at,
+                    "`?` gives a result of the function around it, whose result type is not known here",
+                )
+                .note("write the function as a `proc` or `fn` with a name, or pass it where a function type is expected");
                 self.diags.push(d);
                 return Err(());
             }
@@ -247,7 +251,8 @@ impl Checker<'_> {
 
     /// Reports a `?` after a value of the type `actual`, whose constructors do not say what it means.
     pub(crate) fn no_try<T>(&mut self, ctx: &Ctx, actual: &V, at: Span, why: String) -> R<T> {
-        let msg = format!("`?` needs a type with one constructor `ok` or `some`, which holds at most one value, and others to pass on: {why}");
+        let msg =
+            format!("`?` needs a type with one constructor `ok` or `some`, which holds at most one value, and others to pass on: {why}");
         self.diags.push(Diag::new(E_TRY_TYPE, at, msg).note(format!("actual: {}", self.show(ctx, actual))));
         Err(())
     }
@@ -270,10 +275,11 @@ impl Checker<'_> {
         };
         let ok = data.ctors.iter().enumerate().find(|(i, _)| !others.contains(i)).map_or_else(String::new, |(_, c)| written_ctor(c));
         let arms: Vec<String> = others.iter().map(|&i| format!("{} => ..", written_ctor(&data.ctors[i]))).collect();
-        let d = Diag::new(E_TRY_MISMATCH, at, format!("`?` cannot pass on {}: the result type has no such constructor", passed.join(" and ")))
-            .note(format!("passed on: {}", self.show(ctx, actual)))
-            .note(format!("result: {}, {has}", self.show(ctx, goal)))
-            .note(format!("write `let {ok} = .. else {{ {} }};`", arms.join(", ")));
+        let d =
+            Diag::new(E_TRY_MISMATCH, at, format!("`?` cannot pass on {}: the result type has no such constructor", passed.join(" and ")))
+                .note(format!("passed on: {}", self.show(ctx, actual)))
+                .note(format!("result: {}, {has}", self.show(ctx, goal)))
+                .note(format!("write `let {ok} = .. else {{ {} }};`", arms.join(", ")));
         self.diags.push(d);
         Err(())
     }
@@ -341,7 +347,11 @@ impl Checker<'_> {
             }
         }
         self.passing.taken.insert(key, out.iter().rev().map(|(l, _)| *l).collect());
-        if ok { Ok(out) } else { Err(()) }
+        if ok {
+            Ok(out)
+        } else {
+            Err(())
+        }
     }
 
     /// Why no value of the type `ty` can be freed.
@@ -356,9 +366,10 @@ impl Checker<'_> {
     fn not_freed(&mut self, ctx: &Ctx, level: usize, at: Span, why: String) {
         let name = unique_names(&ctx.names)[level].clone();
         let ty = self.show(ctx, &ctx.tys[level]);
-        let d = Diag::new(E_TRY_NOT_FREED, at, format!("`?` may leave the function here while `{name}` is alive, and cannot free it: {why}"))
-            .note(format!("variable: {name}: {ty}"))
-            .note("consume it before, or write `let .. else` and consume it in its arms");
+        let d =
+            Diag::new(E_TRY_NOT_FREED, at, format!("`?` may leave the function here while `{name}` is alive, and cannot free it: {why}"))
+                .note(format!("variable: {name}: {ty}"))
+                .note("consume it before, or write `let .. else` and consume it in its arms");
         self.diags.push(d);
     }
 

@@ -147,7 +147,11 @@ fn walk(f: &Fun, cfg: &Cfg, done: &Done, l: u32) -> Option<Turns> {
         to = match term {
             Term::Jmp(e) => e,
             Term::Br { cond, t, f } => {
-                if cond.known()? { t } else { f }
+                if cond.known()? {
+                    t
+                } else {
+                    f
+                }
             }
             Term::Switch { v: Op::I(k), mut edges, .. } => {
                 let last = edges.len() - 1;
@@ -169,7 +173,13 @@ fn known(i: &Inst) -> Option<Op> {
         Inst::Bin { op: BinOp::Add | BinOp::Sub, a, b: Op::I(0), .. } => a,
         Inst::Lea { addr: Addr { base: Op::I(x), index: Op::I(0), disp, .. }, .. } => Op::I(x.wrapping_add(disp)),
         Inst::Set { cond, .. } => Op::I(cond.known()?.into()),
-        Inst::Select { cond, t, f, .. } => if cond.known()? { t } else { f },
+        Inst::Select { cond, t, f, .. } => {
+            if cond.known()? {
+                t
+            } else {
+                f
+            }
+        }
         _ => return None,
     })
 }
@@ -273,15 +283,18 @@ mod tests {
         let sum = |dst, a, b| Inst::Bin { op: BinOp::Add, dst, a, b };
         let loops = |start: Op, limit: i64, between: bool, end: i64| {
             let on = |x: Op| if between { to(6, &[]) } else { to(3, &[x]) };
-            of(6, vec![
-                (vec![], vec![], Term::Jmp(to(1, &[start]))),
-                (vec![1], vec![], less(1, 3, to(2, &[]), on(Op::V(1)))),
-                (vec![], next(2, 1), less(2, limit, to(1, &[Op::V(2)]), on(Op::I(100)))),
-                (vec![3], vec![], less(3, end, to(4, &[]), to(5, &[]))),
-                (vec![], vec![sum(4, Op::V(3), Op::V(1))], Term::Jmp(to(3, &[Op::V(4)]))),
-                (vec![], vec![sum(5, Op::V(3), Op::V(1))], Term::Ret(vec![Op::V(3)])),
-                (vec![], vec![], Term::Jmp(to(3, &[Op::V(1)]))),
-            ])
+            of(
+                6,
+                vec![
+                    (vec![], vec![], Term::Jmp(to(1, &[start]))),
+                    (vec![1], vec![], less(1, 3, to(2, &[]), on(Op::V(1)))),
+                    (vec![], next(2, 1), less(2, limit, to(1, &[Op::V(2)]), on(Op::I(100)))),
+                    (vec![3], vec![], less(3, end, to(4, &[]), to(5, &[]))),
+                    (vec![], vec![sum(4, Op::V(3), Op::V(1))], Term::Jmp(to(3, &[Op::V(4)]))),
+                    (vec![], vec![sum(5, Op::V(3), Op::V(1))], Term::Ret(vec![Op::V(3)])),
+                    (vec![], vec![], Term::Jmp(to(3, &[Op::V(1)]))),
+                ],
+            )
         };
         // The numbers that the loops end with. The second one may have no turn at all.
         let cases = [(9, false, 5, 3, 6), (2, false, 5, 1, 100), (9, true, 5, 3, 6), (2, true, 5, 1, 5), (9, true, 3, 3, 3)];

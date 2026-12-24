@@ -94,12 +94,7 @@ fn operators_are_the_named_functions() {
 /// Comparisons do not chain, as on integers.
 #[test]
 fn comparisons_do_not_chain() {
-    for (e, code) in [
-        ("a <. b <. a", "E0102"),
-        ("a ==. b ==. a", "E0102"),
-        ("a !=. b !=. a", "E0102"),
-        ("a <. b < a", "E0101"),
-    ] {
+    for (e, code) in [("a <. b <. a", "E0102"), ("a ==. b ==. a", "E0102"), ("a !=. b !=. a", "E0102"), ("a <. b < a", "E0101")] {
         let diags = errs_std(&format!("fn t(a: f64, b: f64) -> f64 {{ {e} }}"));
         assert!(diags.iter().any(|d| d.code == code), "{e}: {}", render(&diags));
     }

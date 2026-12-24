@@ -180,7 +180,11 @@ pub(crate) mod atomic {
 
     /// The alignment that the instruction must be given, as a power of 2.
     pub(crate) fn align(op: u8) -> u8 {
-        if matches!(op, WAIT64 | I64_LOAD | I64_STORE | I64_ADD | I64_CMPXCHG) { 3 } else { 2 }
+        if matches!(op, WAIT64 | I64_LOAD | I64_STORE | I64_ADD | I64_CMPXCHG) {
+            3
+        } else {
+            2
+        }
     }
 }
 
@@ -320,7 +324,9 @@ impl Threads {
         match p {
             Part::RawLock | Part::RawUnlock | Part::Lock | Part::Unlock | Part::Wait | Part::Wake | Part::Init => true,
             Part::New | Part::Claim | Part::Task | Part::Fresh | Part::Start | Part::Thread => self.runs,
-            Part::Open | Part::Push | Part::Pop | Part::Await | Part::Take | Part::Look | Part::WakePool | Part::Search => self.runs && self.par,
+            Part::Open | Part::Push | Part::Pop | Part::Await | Part::Take | Part::Look | Part::WakePool | Part::Search => {
+                self.runs && self.par
+            }
             Part::Refresh => self.grows,
         }
     }
@@ -1109,14 +1115,8 @@ impl Threads {
     }
 
     fn take(&self, a: &mut Asm, takes: bool) {
-        let (n, i, left, b, q, r) = (
-            a.local(op::I32),
-            a.local(op::I32),
-            a.local(op::I32),
-            a.local(op::I32),
-            a.local(op::I64),
-            a.local(op::I32),
-        );
+        let (n, i, left, b, q, r) =
+            (a.local(op::I32), a.local(op::I32), a.local(op::I32), a.local(op::I32), a.local(op::I64), a.local(op::I32));
         self.blocks(a);
         a.tee(n);
         a.set(left);
@@ -1191,14 +1191,8 @@ impl Threads {
     }
 
     fn wait_for_record(&self, a: &mut Asm) {
-        let (r, thief, taken, left, q, nap) = (
-            a.local(op::I32),
-            a.local(op::I32),
-            a.local(op::I32),
-            a.local(op::I64),
-            a.local(op::I64),
-            a.local(op::I64),
-        );
+        let (r, thief, taken, left, q, nap) =
+            (a.local(op::I32), a.local(op::I32), a.local(op::I32), a.local(op::I64), a.local(op::I64), a.local(op::I64));
         a.get(0);
         a.op(op::I32_WRAP_I64);
         a.set(r);

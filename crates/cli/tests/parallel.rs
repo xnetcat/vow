@@ -29,7 +29,8 @@ fn built(name: &str, src: &str) -> Built {
     let dir = TempDir::new(name);
     let file = dir.path("p.vow");
     std::fs::write(&file, src).expect("write");
-    let build = |mode: &str, flag: &[&str], target: &str| vow(&[&["build", s(&file), "--target", target, "-o", s(&dir.path(mode))], flag].concat());
+    let build =
+        |mode: &str, flag: &[&str], target: &str| vow(&[&["build", s(&file), "--target", target, "-o", s(&dir.path(mode))], flag].concat());
     for (mode, flag) in MODES.iter().zip([&[][..], &["--no-opt"]]) {
         let out = build(mode, flag, native());
         assert_eq!(out.status, Some(0), "{name}: {}{}", out.stdout, out.stderr);
@@ -1019,7 +1020,9 @@ proc main() -> i64 {
         pieces(lo, hi, grain, &mut want);
         want += "\n";
     }
-    for (lo, hi) in [(most, least), (6_000_000_000_000_000_000, -6_000_000_000_000_000_000), (0, least), (most, -2), (most, most), (least, least)] {
+    for (lo, hi) in
+        [(most, least), (6_000_000_000_000_000_000, -6_000_000_000_000_000_000), (0, least), (most, -2), (most, most), (least, least)]
+    {
         for grain in [least, 0, 1, most] {
             calls += &format!("nothing({lo}, {hi}, {grain});\n");
             want += "0\n";

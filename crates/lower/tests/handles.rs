@@ -133,7 +133,10 @@ fn the_description_tells_types_and_owners() {
     let sig = |name: &str| i.exports.iter().find(|e| e.name == name).unwrap();
     let ty = |t: &HostType| if let HostType::Handle(n) = t { i.types[*n].as_str() } else { "-" };
     let two = sig("two");
-    assert_eq!((ty(&two.params[0].0), &two.params[1..], ty(&two.ret)), ("Kinds", &[(HostType::Str, false), (HostType::Bool, false)][..], "Kinds"));
+    assert_eq!(
+        (ty(&two.params[0].0), &two.params[1..], ty(&two.ret)),
+        ("Kinds", &[(HostType::Str, false), (HostType::Bool, false)][..], "Kinds")
+    );
     assert_eq!(sig("name").params, [(two.ret.clone(), true)]);
     assert_eq!(sig("both").params, [(HostType::Str, true), (HostType::Str, false), (HostType::I64, false)]);
     assert_eq!(ty(&sig("row_free").params[0].0), "Array(i64, 3)");

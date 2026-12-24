@@ -61,7 +61,9 @@ pub fn parts(p: &mut impl Pass, e: &mut Expr) {
             p.expr(callee);
             groups.iter_mut().flat_map(|g| &mut g.args).for_each(|a| p.expr(a));
         }
-        ExprKind::Binary { operands, .. } | ExprKind::Logic { operands, .. } | ExprKind::Text(operands) => operands.iter_mut().for_each(|o| p.expr(o)),
+        ExprKind::Binary { operands, .. } | ExprKind::Logic { operands, .. } | ExprKind::Text(operands) => {
+            operands.iter_mut().for_each(|o| p.expr(o))
+        }
         ExprKind::Pi { binder, dom, cod } => {
             p.expr(dom);
             if let Some((_, id)) = binder {

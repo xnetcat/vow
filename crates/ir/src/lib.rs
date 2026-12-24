@@ -388,27 +388,60 @@ pub enum Expr {
     Unit,
     /// Evaluates `val`, stores it in `local`, then evaluates `body`. Each `LocalId` is
     /// assigned by exactly one `Let` or `MatchArm` binder, or is a parameter.
-    Let { local: LocalId, val: Box<Expr>, body: Box<Expr> },
-    Call { func: FuncId, args: Vec<Expr> },
+    Let {
+        local: LocalId,
+        val: Box<Expr>,
+        body: Box<Expr>,
+    },
+    Call {
+        func: FuncId,
+        args: Vec<Expr>,
+    },
     /// Calls a host function.
-    CallImport { import: ImportId, args: Vec<Expr> },
-    Prim { op: PrimOp, args: Vec<Expr> },
+    CallImport {
+        import: ImportId,
+        args: Vec<Expr>,
+    },
+    Prim {
+        op: PrimOp,
+        args: Vec<Expr>,
+    },
     /// Builds a value of `ty` with constructor number `ctor`.
-    Ctor { ty: TypeId, ctor: u32, args: Vec<Expr> },
+    Ctor {
+        ty: TypeId,
+        ctor: u32,
+        args: Vec<Expr>,
+    },
     /// `cond` has type `Bool`; both branches have type `result`.
-    If { cond: Box<Expr>, then: Box<Expr>, els: Box<Expr>, result: Ty },
+    If {
+        cond: Box<Expr>,
+        then: Box<Expr>,
+        els: Box<Expr>,
+        result: Ty,
+    },
     /// `scrut` has type `Data(ty)`. `arms[i]` handles constructor `i`; there is one arm
     /// per constructor. Every arm body has type `result`.
-    Match { scrut: Box<Expr>, ty: TypeId, arms: Vec<MatchArm>, result: Ty },
+    Match {
+        scrut: Box<Expr>,
+        ty: TypeId,
+        arms: Vec<MatchArm>,
+        result: Ty,
+    },
     /// An `F64` constant by its bits. A NaN has the bits `0x7ff8000000000000`.
     F64(u64),
     /// Evaluates the arguments of all `calls`, in order, then makes the calls, at the same
     /// time or in any order, waits for all of them, stores their results, and evaluates
     /// `body`. A result is in scope only in `body`.
-    Par { calls: Vec<ParCall>, body: Box<Expr> },
+    Par {
+        calls: Vec<ParCall>,
+        body: Box<Expr>,
+    },
     /// Evaluates the arguments, starts a thread that calls `func`, which returns `Unit`, and
     /// goes on: `Unit`.
-    Spawn { func: FuncId, args: Vec<Expr> },
+    Spawn {
+        func: FuncId,
+        args: Vec<Expr>,
+    },
 }
 
 /// One call of a [`Expr::Par`] and the local that gets its result, assigned like that of a

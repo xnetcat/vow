@@ -112,8 +112,7 @@ const VOCAB: &[&str] = &[
     "spawn",
 ];
 
-const PRELUDE: &str =
-    "type Nat { zero, succ(n: Nat) } proc p(x: i64) -> i64 { x } fn f(x: i64) -> i64 { x }\n";
+const PRELUDE: &str = "type Nat { zero, succ(n: Nat) } proc p(x: i64) -> i64 { x } fn f(x: i64) -> i64 { x }\n";
 
 /// Runs every entry point on `src`: as a library with builtins allowed, as a user file
 /// after the standard library with restricted visibility, and `imports`.
@@ -121,10 +120,7 @@ fn run(src: &str) {
     let mut globals = Globals::with_builtins();
     let _ = parse_file(&mut globals, 0, src, &ParseOptions::default());
     let mut globals = Globals::with_builtins();
-    let lib = ParseOptions {
-        allow_builtin: true,
-        visible: None,
-    };
+    let lib = ParseOptions { allow_builtin: true, visible: None };
     let _ = parse_file(&mut globals, 0, src, &lib);
     let imports = vow_syntax::imports(0, src);
     // Whatever follows its import section, a text imports the same.
@@ -137,10 +133,7 @@ fn run(src: &str) {
 /// Like [`run`], with the standard library loaded and only it visible.
 fn run_std(globals: &Globals, src: &str) {
     let visible: std::collections::HashSet<u32> = [0].into();
-    let options = ParseOptions {
-        allow_builtin: false,
-        visible: Some(&visible),
-    };
+    let options = ParseOptions { allow_builtin: false, visible: Some(&visible) };
     let _ = parse_file(&mut globals.clone(), 1, src, &options);
 }
 
@@ -152,13 +145,7 @@ fn random_token_soup() {
         let mut src = String::new();
         if i % 2 == 0 {
             src.push_str(PRELUDE);
-            src.push_str(
-                [
-                    "fn t(x: i64) -> i64 { ",
-                    "proc t(n: Nat) -> i64 { ",
-                    "type T { ",
-                ][rng.below(3)],
-            );
+            src.push_str(["fn t(x: i64) -> i64 { ", "proc t(n: Nat) -> i64 { ", "type T { "][rng.below(3)]);
         }
         for _ in 0..len {
             src.push_str(VOCAB[rng.below(VOCAB.len())]);
@@ -227,10 +214,7 @@ fn fixture_sources() -> Vec<String> {
         }
     }
     let mut out = vec![common::STD.to_string()];
-    walk(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"),
-        &mut out,
-    );
+    walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"), &mut out);
     out
 }
 
@@ -270,11 +254,7 @@ fn mutated_fixtures() {
 fn deep_error(src: &str) {
     let mut globals = Globals::with_builtins();
     let diags = parse_file(&mut globals, 0, src, &ParseOptions::default()).expect_err("too deep");
-    assert!(
-        diags.iter().any(|d| d.code == "E0103"),
-        "{}",
-        common::render(&diags)
-    );
+    assert!(diags.iter().any(|d| d.code == "E0103"), "{}", common::render(&diags));
 }
 
 /// Runs `f` with a sixteenth of the smallest stack that the compiler gives itself
@@ -293,16 +273,8 @@ fn pathological_depth_is_an_error_not_a_crash() {
 
 fn pathological_depth() {
     let n = 100_000;
-    deep_error(&format!(
-        "fn t() -> i64 {{ {}1{} }}",
-        "(".repeat(n),
-        ")".repeat(n)
-    ));
-    deep_error(&format!(
-        "fn t() -> i64 {{ {}1{} }}",
-        "{".repeat(n),
-        "}".repeat(n)
-    ));
+    deep_error(&format!("fn t() -> i64 {{ {}1{} }}", "(".repeat(n), ")".repeat(n)));
+    deep_error(&format!("fn t() -> i64 {{ {}1{} }}", "{".repeat(n), "}".repeat(n)));
     deep_error(&format!("fn t() -> i64 {{ {}1 }}", "-".repeat(n)));
     deep_error(&format!("fn t() -> i64 {{ {}1 }}", "- ".repeat(n)));
     deep_error(&format!("fn t() -> i64 {{ 1{} }}", " + 1".repeat(n)));
@@ -311,22 +283,10 @@ fn pathological_depth() {
     deep_error(&format!("fn t() -> i64 {{ f({}) }}", "1, ".repeat(n)));
     deep_error(&format!("fn t() -> i64 {{ f{} }}", "(1)".repeat(n)));
     deep_error(&format!("fn t() -> i64 {{ {}1 }}", "let x = 1; ".repeat(n)));
-    deep_error(&format!(
-        "fn t() -> i64 {{ {}1 }}",
-        "fn(x: i64) => ".repeat(n)
-    ));
-    deep_error(&format!(
-        "fn t() -> i64 {{ {} 1 }}",
-        "if true { 1 } else ".repeat(n)
-    ));
-    deep_error(&format!(
-        "fn t(n: Nat) -> i64 {{ {}1 }}",
-        "match n { zero => ".repeat(n)
-    ));
-    deep_error(&format!(
-        "fn t() -> Type {{ {}i64 }}",
-        "(x: i64) -> ".repeat(n)
-    ));
+    deep_error(&format!("fn t() -> i64 {{ {}1 }}", "fn(x: i64) => ".repeat(n)));
+    deep_error(&format!("fn t() -> i64 {{ {} 1 }}", "if true { 1 } else ".repeat(n)));
+    deep_error(&format!("fn t(n: Nat) -> i64 {{ {}1 }}", "match n { zero => ".repeat(n)));
+    deep_error(&format!("fn t() -> Type {{ {}i64 }}", "(x: i64) -> ".repeat(n)));
     // Regression: chains inside chains. Each level is shallow for the parser, but the
     // core term would be hundreds of thousands of levels deep.
     let mut e = "1".to_string();
@@ -350,27 +310,16 @@ fn pathological_depth() {
     deep_error(&format!("fn t({}) -> i64 {{ 0 }}", params.join(", ")));
     deep_error(&format!("type T {{ mk({}) }}", params.join(", ")));
     let binders: Vec<String> = (0..n).map(|i| format!("x{i}")).collect();
-    deep_error(&format!(
-        "fn t(b: Bool) -> i64 {{ match b {{ mk({}) => 0 }} }}",
-        binders.join(", ")
-    ));
+    deep_error(&format!("fn t(b: Bool) -> i64 {{ match b {{ mk({}) => 0 }} }}", binders.join(", ")));
     let deep_ty = format!("{}i64", "i64 -> ".repeat(1000));
-    let params: Vec<String> = (0..3500)
-        .map(|i| format!("x{i}: {}", if i == 3400 { &deep_ty } else { "i64" }))
-        .collect();
+    let params: Vec<String> = (0..3500).map(|i| format!("x{i}: {}", if i == 3400 { &deep_ty } else { "i64" })).collect();
     deep_error(&format!("fn t({}) -> i64 {{ 0 }}", params.join(", ")));
     // Version 1 forms.
-    deep_error(&format!(
-        "proc t() -> i64 {{ {}break(1) }}",
-        "loop () -> i64 { ".repeat(n)
-    ));
+    deep_error(&format!("proc t() -> i64 {{ {}break(1) }}", "loop () -> i64 { ".repeat(n)));
     deep_error(&format!("proc t() -> i64 {{ {}1 }}", "break(".repeat(n)));
     deep_error(&format!("proc t() -> i64 {{ {}1 }}", "continue(".repeat(n)));
     let vars: Vec<String> = (0..n).map(|i| format!("x{i}: i64 = 0")).collect();
-    deep_error(&format!(
-        "proc t() -> i64 {{ loop ({}) -> i64 {{ break(0) }} }}",
-        vars.join(", ")
-    ));
+    deep_error(&format!("proc t() -> i64 {{ loop ({}) -> i64 {{ break(0) }} }}", vars.join(", ")));
     run(&format!("import {}", "\"a\"; import ".repeat(n)));
     run(&format!("fn t() -> Str {{ \"{}\" }}", "\\x41".repeat(n)));
     // Unterminated constructs at the end of a deep input.
@@ -394,52 +343,25 @@ fn depth_just_under_the_limit() {
     common::ok(&src);
     let src = format!("fn t() -> i64 {{ 1{} }}", " + 1".repeat(1900));
     common::ok(&src);
-    let src = format!(
-        "fn t(x: i64) -> i64 {{ {}{{ x }} }}",
-        "if x == 0 { 1 } else ".repeat(k)
-    );
+    let src = format!("fn t(x: i64) -> i64 {{ {}{{ x }} }}", "if x == 0 { 1 } else ".repeat(k));
     common::ok(&src);
     // Many hoisted calls.
-    let src = format!(
-        "{PRELUDE} proc t() -> i64 {{ p(1){} }}",
-        " + p(1)".repeat(1000)
-    );
+    let src = format!("{PRELUDE} proc t() -> i64 {{ p(1){} }}", " + p(1)".repeat(1000));
     common::ok(&src);
     // Deep recursion through the hoister and the resolver in a proc body.
-    let src = format!(
-        "{PRELUDE} proc t() -> i64 {{ {}1{} }}",
-        "p(".repeat(k),
-        ")".repeat(k)
-    );
+    let src = format!("{PRELUDE} proc t() -> i64 {{ {}1{} }}", "p(".repeat(k), ")".repeat(k));
     common::ok(&src);
-    let src = format!(
-        "{PRELUDE} proc t() -> i64 {{ {}p(1){} }}",
-        "{ let a = p(1); ".repeat(k),
-        " }".repeat(k)
-    );
+    let src = format!("{PRELUDE} proc t() -> i64 {{ {}p(1){} }}", "{ let a = p(1); ".repeat(k), " }".repeat(k));
     common::ok(&src);
-    let src = format!(
-        "{PRELUDE} proc t(n: Nat) -> i64 {{ {}p(1){} }}",
-        "match n { zero => 0, succ(n) => ".repeat(k),
-        " }".repeat(k)
-    );
+    let src = format!("{PRELUDE} proc t(n: Nat) -> i64 {{ {}p(1){} }}", "match n { zero => 0, succ(n) => ".repeat(k), " }".repeat(k));
     common::ok(&src);
-    let src = format!(
-        "{PRELUDE} fn t() -> i64 -> i64 {{ {}1 }}",
-        "fn(x: i64) => ".repeat(k)
-    );
+    let src = format!("{PRELUDE} fn t() -> i64 -> i64 {{ {}1 }}", "fn(x: i64) => ".repeat(k));
     common::ok(&src);
     // Nested loops, each hoisting a proc call out of a `continue` argument.
-    let src = format!(
-        "{PRELUDE} proc t() -> i64 {{ {}continue(p(1)){} }}",
-        "loop (i: i64 = 0) -> i64 { ".repeat(k / 2),
-        " }".repeat(k / 2)
-    );
+    let src =
+        format!("{PRELUDE} proc t() -> i64 {{ {}continue(p(1)){} }}", "loop (i: i64 = 0) -> i64 { ".repeat(k / 2), " }".repeat(k / 2));
     common::ok(&src);
     let vars: Vec<String> = (0..1500).map(|i| format!("x{i}: i64 = p({i})")).collect();
-    let src = format!(
-        "{PRELUDE} proc t() -> i64 {{ loop ({}) -> i64 {{ break(0) }} }}",
-        vars.join(", ")
-    );
+    let src = format!("{PRELUDE} proc t() -> i64 {{ loop ({}) -> i64 {{ break(0) }} }}", vars.join(", "));
     common::ok(&src);
 }

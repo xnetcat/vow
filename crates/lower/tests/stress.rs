@@ -58,7 +58,12 @@ fn hundreds_of_thousands_of_blocks_in_bounded_memory() {
     for i in 0..80_000i64 {
         let k = (i * 7919) % 41;
         let len = 2 * (i * k).to_string().len() as i64;
-        let big = if i % 500 == 0 { let n = i % 3000; n * (n + 1) / 2 } else { 0 };
+        let big = if i % 500 == 0 {
+            let n = i % 3000;
+            n * (n + 1) / 2
+        } else {
+            0
+        };
         expect += len + big;
     }
     let p = lower(STRESS);

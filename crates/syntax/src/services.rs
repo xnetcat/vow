@@ -164,9 +164,7 @@ impl Service {
 
     /// `now() => .., sleep(ns) => ..`.
     fn sketch(&self) -> String {
-        let op = |o: &Operation| {
-            format!("{}({}) => ..", o.name, o.given().join(", "))
-        };
+        let op = |o: &Operation| format!("{}({}) => ..", o.name, o.given().join(", "));
         self.ops.iter().map(op).collect::<Vec<_>>().join(", ")
     }
 }
@@ -303,7 +301,15 @@ fn parameters(name: &str, service: &Service, args: &[Expr], span: Span, types_at
 
 /// The declarations that `service name(params) { ops }` stands for: the first one checks it,
 /// the others are its real operations.
-pub(crate) fn declare(name: &Ident, params: &[Param], ops: &[Op], span: Span, globals: &Globals, vis: Vis, diags: &mut Vec<Diag>) -> (Service, Vec<Decl>) {
+pub(crate) fn declare(
+    name: &Ident,
+    params: &[Param],
+    ops: &[Op],
+    span: Span,
+    globals: &Globals,
+    vis: Vis,
+    diags: &mut Vec<Diag>,
+) -> (Service, Vec<Decl>) {
     let mut service = Service::of(params, ops, globals, vis);
     for (i, op) in ops.iter().enumerate() {
         if ops[..i].iter().any(|o| o.name.name == op.name.name) {
@@ -382,7 +388,16 @@ struct Expander<'a> {
 /// Rewrites what `d` says about services. Returns what it uses each of them for.
 pub(crate) fn expand(d: &mut Decl, env: &Env, diags: &mut Vec<Diag>) -> Vec<(String, String)> {
     let is_outside = outside(d);
-    let new = |decl: &str, kind, diags| Expander { env, decl: decl.to_string(), kind, locals: Vec::new(), given: Vec::new(), next: 0, uses: Vec::new(), diags };
+    let new = |decl: &str, kind, diags| Expander {
+        env,
+        decl: decl.to_string(),
+        kind,
+        locals: Vec::new(),
+        given: Vec::new(),
+        next: 0,
+        uses: Vec::new(),
+        diags,
+    };
     match d {
         Decl::Fn { kind, name, params, ret, decreases, body, needs, .. } => {
             // A type calls no proc, whatever the declaration needs.
@@ -517,7 +532,12 @@ impl Expander<'_> {
                 }
                 Lookup::Found(_) => {
                     let message = format!("`{name}` is no service: expected the name of a `service`, found another declaration");
-                    self.error(codes::NOT_A_SERVICE, span, message, vec!["hint: a service lists its operations: `service Clock { now() -> i64 = time.now }`".into()]);
+                    self.error(
+                        codes::NOT_A_SERVICE,
+                        span,
+                        message,
+                        vec!["hint: a service lists its operations: `service Clock { now() -> i64 = time.now }`".into()],
+                    );
                 }
                 Lookup::Missing => {
                     let known = globals.services.keys().filter(|s| self.visible(s).is_some()).map(String::as_str);
@@ -529,7 +549,12 @@ impl Expander<'_> {
                     } else {
                         vec![format!("hint: did you mean {}?", list(near).replace(", ", " or "))]
                     };
-                    self.error(codes::UNKNOWN_NAME, span, format!("unknown service: expected one that is declared earlier, found `{name}`"), notes);
+                    self.error(
+                        codes::UNKNOWN_NAME,
+                        span,
+                        format!("unknown service: expected one that is declared earlier, found `{name}`"),
+                        notes,
+                    );
                 }
             }
             return None;
@@ -595,7 +620,11 @@ impl Expander<'_> {
             return (!given.broken).then(|| how.clone());
         }
         let is_op = what.strip_prefix(name).is_some_and(|w| w.strip_prefix('.').is_some_and(|o| service.op(o).is_some()));
-        let uses = if is_op { format!("`{what}` is an operation of the service `{name}`") } else { format!("`{what}` needs the service `{name}`") };
+        let uses = if is_op {
+            format!("`{what}` is an operation of the service `{name}`")
+        } else {
+            format!("`{what}` needs the service `{name}`")
+        };
         if self.kind == FnKind::Total {
             let message = format!("{uses}: expected a `proc` around it, found a `fn` or a type");
             self.error(codes::SERVICE_IN_FN, span, message, vec!["the operations of a service are procs, and a `fn` calls none".into()]);
@@ -627,7 +656,8 @@ impl Expander<'_> {
                 let proc = named(absolute(&format!("{name}.{}", op.name)), span);
                 if op.params.is_empty() {
                     // Its parameter of type `Unit`.
-                    let params = vec![Param { mult: Mult::Many, name: Ident { name: "_".into(), span }, ty: named(absolute(UNIT), span), span }];
+                    let params =
+                        vec![Param { mult: Mult::Many, name: Ident { name: "_".into(), span }, ty: named(absolute(UNIT), span), span }];
                     let body = Box::new(call(proc, args.clone(), span));
                     at(ExprKind::Lam { params, body, is_proc: true }, span)
                 } else if args.is_empty() {
@@ -666,9 +696,14 @@ impl Expander<'_> {
         let hint = if needs.params.is_empty() {
             format!("hint: call it, `{path}()`")
         } else {
-            format!("hint: pass a proc that calls it, `proc({}) => {path}({})`: it takes them from here", needs.params.join(", "), args.join(", "))
+            format!(
+                "hint: pass a proc that calls it, `proc({}) => {path}({})`: it takes them from here",
+                needs.params.join(", "),
+                args.join(", ")
+            )
         };
-        let message = format!("`{path}` needs {}, so it is no function value: expected a call of it, found its name", list(&needs.services));
+        let message =
+            format!("`{path}` needs {}, so it is no function value: expected a call of it, found its name", list(&needs.services));
         self.error(codes::SERVICE_LOST, span, message, vec![hint]);
     }
 
@@ -708,14 +743,25 @@ impl Expander<'_> {
         }
         let Some(needs) = self.needs(path).cloned() else { return Some(None) };
         if needs.outside {
-            let message = format!("`{path}` is started from outside and takes {} from there: expected a call of another proc, found one of `{path}`", list(&needs.services));
-            self.error(codes::SERVICE_LOST, span, message, vec!["hint: move what it does into a proc that needs the same, and call that one from both".into()]);
+            let message = format!(
+                "`{path}` is started from outside and takes {} from there: expected a call of another proc, found one of `{path}`",
+                list(&needs.services)
+            );
+            self.error(
+                codes::SERVICE_LOST,
+                span,
+                message,
+                vec!["hint: move what it does into a proc that needs the same, and call that one from both".into()],
+            );
             return None;
         }
         if given != needs.params.len() {
             let mut notes = Vec::new();
             if given < needs.params.len() {
-                notes.push(format!("to pass it on as a function, write `proc(..) => {path}(..)`, because it needs {}", list(&needs.services)));
+                notes.push(format!(
+                    "to pass it on as a function, write `proc(..) => {path}(..)`, because it needs {}",
+                    list(&needs.services)
+                ));
             }
             self.error(codes::PROC_ARITY, args.span, arity(needs.params.len()), notes);
             return None;
@@ -812,13 +858,22 @@ impl Expander<'_> {
         let mut bodies: Vec<Option<Expr>> = vec![None; service.ops.len()];
         for mut op in ops {
             let Some(i) = service.ops.iter().position(|o| o.name == op.name.name) else {
-                let message = format!("`{name}` has no such operation: expected one of {}, found `{}`", list(service.ops.iter().map(|o| &o.name)), op.name.name);
+                let message = format!(
+                    "`{name}` has no such operation: expected one of {}, found `{}`",
+                    list(service.ops.iter().map(|o| &o.name)),
+                    op.name.name
+                );
                 self.error(codes::SERVICE_OPERATIONS, op.name.span, message, Vec::new());
                 continue;
             };
             let (of, count) = (&service.ops[i], op.params.len());
             if bodies[i].is_some() {
-                self.error(codes::SERVICE_OPERATIONS, op.name.span, format!("the operation `{}` is given twice: expected each once, found it again", of.name), Vec::new());
+                self.error(
+                    codes::SERVICE_OPERATIONS,
+                    op.name.span,
+                    format!("the operation `{}` is given twice: expected each once, found it again", of.name),
+                    Vec::new(),
+                );
                 continue;
             }
             // The facts of the operation hold in its body, whether they have a name or not.
@@ -846,7 +901,12 @@ impl Expander<'_> {
         let missing: Vec<&str> = service.ops.iter().zip(&bodies).filter(|(_, b)| b.is_none()).map(|(o, _)| o.name.as_str()).collect();
         if !missing.is_empty() {
             let message = format!("operations of `{name}` are missing: expected all of them, found none for {}", list(&missing));
-            self.error(codes::SERVICE_OPERATIONS, need.span, message, vec![format!("hint: `provide {name} {{ {} }} {{ .. }}`", service.sketch())]);
+            self.error(
+                codes::SERVICE_OPERATIONS,
+                need.span,
+                message,
+                vec![format!("hint: `provide {name} {{ {} }} {{ .. }}`", service.sketch())],
+            );
         }
         bodies.into_iter().map(|b| b.unwrap_or(at(ExprKind::Hole, need.span))).collect()
     }
@@ -860,7 +920,15 @@ impl Expander<'_> {
             let found = match self.env.globals.lookup(&path, self.env.vis) {
                 Lookup::Found(_) => true,
                 Lookup::Hidden => {
-                    self.error(codes::NOT_VISIBLE, span, format!("`{path}` is declared in a file that is not imported: expected a proc for the operation `{}`, found `{path}`", op.name), Vec::new());
+                    self.error(
+                        codes::NOT_VISIBLE,
+                        span,
+                        format!(
+                            "`{path}` is declared in a file that is not imported: expected a proc for the operation `{}`, found `{path}`",
+                            op.name
+                        ),
+                        Vec::new(),
+                    );
                     false
                 }
                 Lookup::Missing => {
@@ -900,7 +968,10 @@ impl Pass for Calls<'_, '_> {
                 self.found |= match &callee.kind {
                     // The variable for an operation is no local of the program.
                     ExprKind::Name(path) if !self.of.is_local(path) && (!path.starts_with('%') || path.starts_with("%.")) => {
-                        matches!(self.of.env.globals.visible_kind(path, self.of.env.vis), Some(GlobalKind::Fn { .. } | GlobalKind::Proc { .. }))
+                        matches!(
+                            self.of.env.globals.visible_kind(path, self.of.env.vis),
+                            Some(GlobalKind::Fn { .. } | GlobalKind::Proc { .. })
+                        )
                     }
                     _ => true,
                 }

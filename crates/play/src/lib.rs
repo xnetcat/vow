@@ -80,8 +80,12 @@ impl Reason {
     pub fn says(self, what: &str) -> (&'static str, String) {
         use vow_kernel::codes::{E_GAVE_UP, E_INTERNAL, E_TOO_DEEP};
         match self {
-            Reason::TooDeep => (E_TOO_DEEP, format!("{what} is nested too deeply for the stack of this browser; `vow check` has a larger one")),
-            Reason::TooLong => (E_GAVE_UP, format!("checking {what} took too long in this browser and was stopped; `vow check` has no such limit")),
+            Reason::TooDeep => {
+                (E_TOO_DEEP, format!("{what} is nested too deeply for the stack of this browser; `vow check` has a larger one"))
+            }
+            Reason::TooLong => {
+                (E_GAVE_UP, format!("checking {what} took too long in this browser and was stopped; `vow check` has no such limit"))
+            }
             Reason::Panicked => (E_INTERNAL, format!("internal error: checking {what} failed")),
         }
     }
@@ -218,7 +222,17 @@ impl Play {
         let declarations = if all { engine.prelude_size() + decls().map(|r| r.decls.len()).sum::<usize>() } else { 0 };
         let checker = engine.checkers(&self.root).unwrap_or_else(|| vow_cache::CachedEnv::new(None));
         let (axioms, laws) = vow_cli::axioms_used(checker.env(), &user_decls);
-        Checked { checker: Box::new(checker), sources, diags, declarations, axioms, laws, user_decls, packages: Vec::new(), derived: Default::default() }
+        Checked {
+            checker: Box::new(checker),
+            sources,
+            diags,
+            declarations,
+            axioms,
+            laws,
+            user_decls,
+            packages: Vec::new(),
+            derived: Default::default(),
+        }
     }
 
     /// The program as a WebAssembly module, or one with the exports of a page (`std/ui.vow`), and
@@ -248,10 +262,13 @@ impl Play {
 
     /// The canonical layout of `text`, as `vow fmt` writes it.
     pub fn format(&mut self, text: &str) -> Json {
-        answer::text(vow_cli::fmt::format(text).map_err(|e| match e {
-            vow_cli::fmt::FormatError::Syntax(diags) => diags,
-            vow_cli::fmt::FormatError::Unfaithful(why) => vec![Diag::new(vow_kernel::codes::E_INTERNAL, Span::NONE, why)],
-        }), text)
+        answer::text(
+            vow_cli::fmt::format(text).map_err(|e| match e {
+                vow_cli::fmt::FormatError::Syntax(diags) => diags,
+                vow_cli::fmt::FormatError::Unfaithful(why) => vec![Diag::new(vow_kernel::codes::E_INTERNAL, Span::NONE, why)],
+            }),
+            text,
+        )
     }
 
     /// What each `derive` of the program stands for, as `vow expand` writes it.

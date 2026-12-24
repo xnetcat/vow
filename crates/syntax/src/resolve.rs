@@ -9,21 +9,21 @@ use crate::ast::{self, Arm as SArm, BinOp, Expr, ExprKind, Param as SParam, Stmt
 use crate::codes;
 use crate::depth::{self, MAX_CORE_DEPTH};
 use crate::derive;
+use crate::habits::instead_of_name;
 use crate::hoist;
 use crate::implied;
 use crate::lexer;
 use crate::notes::Noted;
 use crate::parser::{self, Header, HeaderKind, Item};
 use crate::services;
-use crate::habits::instead_of_name;
 use crate::similar::similar;
 use crate::{Derived, Globals, Lookup, Vis};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use vow_core::builtins::*;
 use vow_core::{
-    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Form, Link, LoopVar,
-    Motive, Mult, Name, Param, RecDecl, Run, Span, Term, TermRef, TypeConstDecl,
+    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Form, Link, LoopVar, Motive, Mult, Name, Param, RecDecl,
+    Run, Span, Term, TermRef, TypeConstDecl,
 };
 
 fn name(s: &str) -> Name {
@@ -54,10 +54,7 @@ fn count(n: usize) -> u32 {
 }
 
 fn global(n: &str, span: Span) -> TermRef {
-    Rc::new(Term::Global {
-        name: name(n.strip_prefix("%.").unwrap_or(n)),
-        span,
-    })
+    Rc::new(Term::Global { name: name(n.strip_prefix("%.").unwrap_or(n)), span })
 }
 
 fn hole(span: Span) -> TermRef {
@@ -75,13 +72,7 @@ fn boolean(value: bool, span: Span) -> TermRef {
 /// A match on a `Bool`: `if scrut with proof { then_ } else { else_ }`. `!a`, `a && b` and
 /// `a || b` are that, too.
 fn cond(scrut: TermRef, proof: Option<&str>, then_: (TermRef, Span), else_: (TermRef, Span), span: Span) -> TermRef {
-    let arm = |ctor: &str, (body, span): (TermRef, Span)| Arm {
-        ctor: name(ctor),
-        binders: Vec::new(),
-        mults: Vec::new(),
-        body,
-        span,
-    };
+    let arm = |ctor: &str, (body, span): (TermRef, Span)| Arm { ctor: name(ctor), binders: Vec::new(), mults: Vec::new(), body, span };
     let arms = vec![arm("true", then_), arm("false", else_)];
     Rc::new(Term::Match { scrut, scrut_ty: None, eq_name: proof.map(name), motive: None, arms, borrow: false, span })
 }
@@ -137,7 +128,17 @@ pub(crate) fn resolve_items(
                 let own = implied::complete(&mut members.iter_mut().collect::<Vec<_>>(), globals, vis, &later, notes.at(src), diags);
                 let tests: Vec<_> = members.iter().filter_map(|d| tested(globals, d, vis)).collect();
                 with_services(globals, &mut members, src, vis, &later, diags);
-                let mut r = Resolver { globals, vis, allow_builtin, locals: Vec::new(), aliases: Vec::new(), loops: Vec::new(), size: false, later: &later, diags };
+                let mut r = Resolver {
+                    globals,
+                    vis,
+                    allow_builtin,
+                    locals: Vec::new(),
+                    aliases: Vec::new(),
+                    loops: Vec::new(),
+                    size: false,
+                    later: &later,
+                    diags,
+                };
                 // Every member is declared before the first body is read. A signature that
                 // mentions one is refused by the kernel, which checks them with none declared.
                 let declared: Vec<bool> = members.iter().map(|d| r.declare_function(d)).collect();
@@ -232,7 +233,14 @@ pub(crate) fn resolve_items(
 
 /// Makes parameters of the services in `decls`, which are one declaration or a group, and
 /// remembers what each needs.
-fn with_services(globals: &mut Globals, decls: &mut [ast::Decl], src: &str, vis: Vis, later: &HashMap<String, bool>, diags: &mut Vec<Diag>) {
+fn with_services(
+    globals: &mut Globals,
+    decls: &mut [ast::Decl],
+    src: &str,
+    vis: Vis,
+    later: &HashMap<String, bool>,
+    diags: &mut Vec<Diag>,
+) {
     let own: Vec<_> = decls.iter().filter_map(|d| services::needs_of(d, src)).collect();
     let env = services::Env { globals, vis, own: &own, later: &|n| later.contains_key(n) };
     let uses: Vec<_> = decls.iter_mut().map(|d| services::expand(d, &env, diags)).collect();
@@ -312,10 +320,9 @@ fn declared_by(d: &ast::Decl) -> Vec<String> {
         ast::Decl::Service { name, ops, .. } => {
             with_ctors(&name.name, ops.iter().filter(|o| o.real.is_some()).map(|o| o.name.name.as_str()).collect())
         }
-        ast::Decl::Fn { name, .. }
-        | ast::Decl::Extern { name, .. }
-        | ast::Decl::TypeConst { name, .. }
-        | ast::Decl::Axiom { name, .. } => vec![name.name.clone()],
+        ast::Decl::Fn { name, .. } | ast::Decl::Extern { name, .. } | ast::Decl::TypeConst { name, .. } | ast::Decl::Axiom { name, .. } => {
+            vec![name.name.clone()]
+        }
     }
 }
 
@@ -335,10 +342,7 @@ fn fn_kind(kind: FnKind, params: u32) -> GlobalKind {
 }
 
 fn register_header(globals: &mut Globals, h: Header, file: u32) {
-    if has_underscore_segment(&h.name)
-        || globals.is_taken(&h.name)
-        || globals.reserved_prefix(&h.name).is_some()
-    {
+    if has_underscore_segment(&h.name) || globals.is_taken(&h.name) || globals.reserved_prefix(&h.name).is_some() {
         return;
     }
     match h.kind {
@@ -351,11 +355,7 @@ fn register_header(globals: &mut Globals, h: Header, file: u32) {
                 }
             }
         }
-        HeaderKind::Fn {
-            kind,
-            params,
-            decreases,
-        } => {
+        HeaderKind::Fn { kind, params, decreases } => {
             let unfold = unfold_name(&h.name);
             // The types are not known, so a call that gives fewer arguments is no error.
             globals.insert_implied(h.name.clone(), implied::Implied { params, facts: params, ..implied::Implied::default() });
@@ -365,9 +365,7 @@ fn register_header(globals: &mut Globals, h: Header, file: u32) {
             }
         }
         HeaderKind::Axiom => globals.insert(h.name, GlobalKind::Const, file),
-        HeaderKind::TypeConst { params } => {
-            globals.insert(h.name, GlobalKind::TypeConst { params }, file)
-        }
+        HeaderKind::TypeConst { params } => globals.insert(h.name, GlobalKind::TypeConst { params }, file),
         HeaderKind::Service => {
             globals.services.insert(h.name.clone(), Rc::new(services::Service::failed()));
             globals.insert(h.name, GlobalKind::Proc { params: 0 }, file)
@@ -423,11 +421,7 @@ impl<'a> Resolver<'a> {
         if self.allow_builtin {
             return true;
         }
-        let kw = Span::new(
-            span.file,
-            span.start,
-            span.start.saturating_add(7).min(span.end),
-        );
+        let kw = Span::new(span.file, span.start, span.start.saturating_add(7).min(span.end));
         self.error(
             codes::BUILTIN_NOT_ALLOWED,
             kw,
@@ -446,10 +440,7 @@ impl<'a> Resolver<'a> {
             self.error(
                 codes::UNDERSCORE,
                 id.span,
-                format!(
-                    "invalid declaration name: expected a name without a `_` segment, found `{}`",
-                    id.name
-                ),
+                format!("invalid declaration name: expected a name without a `_` segment, found `{}`", id.name),
             );
             false
         } else if let Some(prefix) = self.globals.reserved_prefix(&id.name) {
@@ -507,20 +498,9 @@ impl<'a> Resolver<'a> {
     /// The function `d`, for which [`Resolver::declare_function`] returned `ok`.
     fn function(&mut self, d: ast::Decl, ok: bool) -> Option<FnDecl> {
         let ast::Decl::Fn { kind, name: id, params, ret, decreases, body, export, needs: _, span } = d else { return None };
-        let env = hoist::Env {
-            globals: self.globals,
-            vis: self.vis,
-        };
+        let env = hoist::Env { globals: self.globals, vis: self.vis };
         let reported = self.diags.len();
-        let body = hoist::hoist_fn(
-            env,
-            kind,
-            &params,
-            &ret,
-            decreases.as_ref(),
-            body,
-            self.diags,
-        );
+        let body = hoist::hoist_fn(env, kind, &params, &ret, decreases.as_ref(), body, self.diags);
         let n = params.len();
         let types = params.iter().enumerate().map(|(i, p)| (&p.ty, i));
         let measure = decreases.iter().map(|m| (m, n));
@@ -538,72 +518,38 @@ impl<'a> Resolver<'a> {
         let decreases = decreases.as_ref().map(|m| self.expr(m));
         let body = self.expr(&body);
         // A name reported there may have been moved to where it is unknown.
-        let par: Vec<Span> =
-            self.diags[reported..].iter().filter(|d| d.code == codes::PAR_EARLIER_RESULT).map(|d| d.span).collect();
+        let par: Vec<Span> = self.diags[reported..].iter().filter(|d| d.code == codes::PAR_EARLIER_RESULT).map(|d| d.span).collect();
         self.diags.retain(|d| d.code != codes::UNKNOWN_NAME || !par.contains(&d.span));
         self.locals.clear();
         if let Some(at) = unfold {
             self.declare_unfold(&id.name, count(n), at);
         }
-        Some(FnDecl {
-            kind,
-            name: name(&id.name),
-            params: core_params,
-            ret,
-            body,
-            export,
-            decreases,
-            span,
-        })
+        Some(FnDecl { kind, name: name(&id.name), params: core_params, ret, body, export, decreases, span })
     }
 
     /// Resolves one declaration. Returns `None` when it is too deep to resolve; the
     /// caller drops it anyway when any error was reported.
     fn decl(&mut self, d: ast::Decl) -> Option<Decl> {
         match d {
-            ast::Decl::Data {
-                name: id,
-                params,
-                sort,
-                ctors,
-                derives: _,
-                span,
-            } => {
+            ast::Decl::Data { name: id, params, sort, ctors, derives: _, span } => {
                 let ok = self.decl_name_ok(&id);
                 let n_params = count(params.len());
                 if ok {
                     self.insert(id.name.clone(), GlobalKind::Data { params: n_params });
                 }
-                hoist::check_data(
-                    hoist::Env {
-                        globals: self.globals,
-                        vis: self.vis,
-                    },
-                    &params,
-                    &ctors,
-                    self.diags,
-                );
+                hoist::check_data(hoist::Env { globals: self.globals, vis: self.vis }, &params, &ctors, self.diags);
                 let n = params.len();
-                let types = params.iter().enumerate().map(|(i, p)| (&p.ty, i)).chain(
-                    ctors.iter().flat_map(|c| {
-                        c.fields
-                            .iter()
-                            .enumerate()
-                            .map(move |(i, f)| (&f.ty, n + i))
-                    }),
-                );
+                let types = params
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| (&p.ty, i))
+                    .chain(ctors.iter().flat_map(|c| c.fields.iter().enumerate().map(move |(i, f)| (&f.ty, n + i))));
                 if self.too_deep(types) {
                     for c in &ctors {
                         let full = format!("{}.{}", id.name, c.name.name);
                         if ok && c.name.name != "_" && !self.globals.is_taken(&full) {
                             let fields = count(c.fields.len());
-                            self.insert(
-                                full,
-                                GlobalKind::Ctor {
-                                    params: n_params,
-                                    fields,
-                                },
-                            );
+                            self.insert(full, GlobalKind::Ctor { params: n_params, fields });
                         }
                     }
                     return None;
@@ -640,31 +586,15 @@ impl<'a> Resolver<'a> {
                     }
                     let fields = self.params(&c.fields);
                     self.locals.truncate(params.len());
-                    core_ctors.push(CtorDecl {
-                        name: name(&c.name.name),
-                        fields,
-                        span: c.span,
-                    });
+                    core_ctors.push(CtorDecl { name: name(&c.name.name), fields, span: c.span });
                 }
                 self.locals.clear();
                 if ok {
                     for (full, fields) in to_register {
-                        self.insert(
-                            full,
-                            GlobalKind::Ctor {
-                                params: n_params,
-                                fields,
-                            },
-                        );
+                        self.insert(full, GlobalKind::Ctor { params: n_params, fields });
                     }
                 }
-                Some(Decl::Data(DataDecl {
-                    name: name(&id.name),
-                    params: core_params,
-                    sort,
-                    ctors: core_ctors,
-                    span,
-                }))
+                Some(Decl::Data(DataDecl { name: name(&id.name), params: core_params, sort, ctors: core_ctors, span }))
             }
             // `resolve_items` has replaced it.
             ast::Decl::Service { .. } => None,
@@ -672,27 +602,12 @@ impl<'a> Resolver<'a> {
                 let ok = self.declare_function(&d);
                 self.function(d, ok).map(Decl::Fn)
             }
-            ast::Decl::Extern {
-                kind,
-                name: id,
-                params,
-                ret,
-                link,
-                span,
-            } => {
+            ast::Decl::Extern { kind, name: id, params, ret, link, span } => {
                 let allowed = link != Link::Builtin || self.check_builtin_allowed(span);
                 if self.decl_name_ok(&id) {
                     self.insert(id.name.clone(), fn_kind(kind, count(params.len())));
                 }
-                hoist::check_signature(
-                    hoist::Env {
-                        globals: self.globals,
-                        vis: self.vis,
-                    },
-                    &params,
-                    Some(&ret),
-                    self.diags,
-                );
+                hoist::check_signature(hoist::Env { globals: self.globals, vis: self.vis }, &params, Some(&ret), self.diags);
                 let n = params.len();
                 let types = params.iter().enumerate().map(|(i, p)| (&p.ty, i));
                 if !allowed || self.too_deep(types.chain([(&ret, n)])) {
@@ -701,57 +616,25 @@ impl<'a> Resolver<'a> {
                 let core_params = self.params(&params);
                 let ret = self.expr(&ret);
                 self.locals.clear();
-                Some(Decl::Extern(ExternDecl {
-                    kind,
-                    name: name(&id.name),
-                    params: core_params,
-                    ret,
-                    link,
-                    span,
-                }))
+                Some(Decl::Extern(ExternDecl { kind, name: name(&id.name), params: core_params, ret, link, span }))
             }
-            ast::Decl::TypeConst {
-                name: id,
-                params,
-                sort,
-                span,
-            } => {
+            ast::Decl::TypeConst { name: id, params, sort, span } => {
                 let allowed = self.check_builtin_allowed(span);
                 if self.decl_name_ok(&id) {
                     let n = count(params.len());
                     self.insert(id.name.clone(), GlobalKind::TypeConst { params: n });
                 }
-                hoist::check_signature(
-                    hoist::Env {
-                        globals: self.globals,
-                        vis: self.vis,
-                    },
-                    &params,
-                    None,
-                    self.diags,
-                );
+                hoist::check_signature(hoist::Env { globals: self.globals, vis: self.vis }, &params, None, self.diags);
                 let types = params.iter().enumerate().map(|(i, p)| (&p.ty, i));
                 if !allowed || self.too_deep(types) {
                     return None;
                 }
                 let core_params = self.params(&params);
                 self.locals.clear();
-                Some(Decl::TypeConst(TypeConstDecl {
-                    name: name(&id.name),
-                    params: core_params,
-                    sort,
-                    span,
-                }))
+                Some(Decl::TypeConst(TypeConstDecl { name: name(&id.name), params: core_params, sort, span }))
             }
             ast::Decl::Axiom { name: id, ty, span } => {
-                hoist::check_axiom(
-                    hoist::Env {
-                        globals: self.globals,
-                        vis: self.vis,
-                    },
-                    &ty,
-                    self.diags,
-                );
+                hoist::check_axiom(hoist::Env { globals: self.globals, vis: self.vis }, &ty, self.diags);
                 if self.too_deep([(&ty, 0)]) {
                     if self.decl_name_ok(&id) {
                         self.insert(id.name.clone(), GlobalKind::Const);
@@ -762,11 +645,7 @@ impl<'a> Resolver<'a> {
                 if self.decl_name_ok(&id) {
                     self.insert(id.name.clone(), GlobalKind::Const);
                 }
-                Some(Decl::Axiom(AxiomDecl {
-                    name: name(&id.name),
-                    ty: core_ty,
-                    span,
-                }))
+                Some(Decl::Axiom(AxiomDecl { name: name(&id.name), ty: core_ty, span }))
             }
         }
     }
@@ -798,12 +677,7 @@ impl<'a> Resolver<'a> {
                 let ty = self.expr(&p.ty);
                 self.size = false;
                 self.locals.push(p.name.name.clone());
-                Param {
-                    mult: p.mult,
-                    name: binder_name(&p.name.name),
-                    ty,
-                    span: p.span,
-                }
+                Param { mult: p.mult, name: binder_name(&p.name.name), ty, span: p.span }
             })
             .collect()
     }
@@ -851,11 +725,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn underscore_error(&mut self, span: Span) {
-        self.error(
-            codes::UNDERSCORE,
-            span,
-            "`_` cannot be referenced: expected a named variable, found `_`".to_string(),
-        );
+        self.error(codes::UNDERSCORE, span, "`_` cannot be referenced: expected a named variable, found `_`".to_string());
     }
 
     fn unknown_error(&mut self, path: &str, span: Span) {
@@ -921,11 +791,9 @@ impl<'a> Resolver<'a> {
             Head::Local(idx) => return Rc::new(Term::Var { idx, span }),
             Head::Field(idx) => return self.field_access(idx, path, span),
             Head::Special(form, arity) => self.special_error(form, arity, None, span),
-            Head::Global(GlobalKind::Fn { params: 0 } | GlobalKind::Proc { params: 0 }) => self.error(
-                codes::ZERO_PARAM_CALL,
-                span,
-                format!("`{path}` has no parameters: expected `{path}()`, found `{path}`"),
-            ),
+            Head::Global(GlobalKind::Fn { params: 0 } | GlobalKind::Proc { params: 0 }) => {
+                self.error(codes::ZERO_PARAM_CALL, span, format!("`{path}` has no parameters: expected `{path}()`, found `{path}`"))
+            }
             Head::Global(GlobalKind::Proc { params }) => self.error(
                 codes::PROC_ARITY,
                 span,
@@ -970,18 +838,11 @@ impl<'a> Resolver<'a> {
         Some(self.args(&g.args).into_iter().fold(f, |f, x| app(f, x, g.span)))
     }
 
-    fn apply(
-        &mut self,
-        mut head: TermRef,
-        groups: &[ast::ArgGroup],
-        ctor_hint: Option<&str>,
-    ) -> TermRef {
+    fn apply(&mut self, mut head: TermRef, groups: &[ast::ArgGroup], ctor_hint: Option<&str>) -> TermRef {
         for g in groups {
             if g.args.is_empty() {
                 let message = match ctor_hint {
-                    Some(c) => format!(
-                        "a constructor with no fields takes no parentheses: expected `{c}`, found `{c}()`"
-                    ),
+                    Some(c) => format!("a constructor with no fields takes no parentheses: expected `{c}`, found `{c}()`"),
                     None => "empty argument list: expected at least one argument (`()` is only for a fn or proc \
                              with no parameters), found `()`"
                         .to_string(),
@@ -1025,26 +886,9 @@ impl<'a> Resolver<'a> {
                     let s = g0.span;
                     let c = |i: usize| a[i].clone();
                     Rc::new(match form {
-                        SPECIAL_EQ => Term::Eq {
-                            ty: c(0),
-                            lhs: c(1),
-                            rhs: c(2),
-                            span: s,
-                        },
-                        SPECIAL_REFL => Term::Refl {
-                            ty: c(0),
-                            val: c(1),
-                            span: s,
-                        },
-                        _ => Term::EqElim {
-                            ty: c(0),
-                            lhs: c(1),
-                            rhs: c(2),
-                            motive: c(3),
-                            proof: c(4),
-                            base: c(5),
-                            span: s,
-                        },
+                        SPECIAL_EQ => Term::Eq { ty: c(0), lhs: c(1), rhs: c(2), span: s },
+                        SPECIAL_REFL => Term::Refl { ty: c(0), val: c(1), span: s },
+                        _ => Term::EqElim { ty: c(0), lhs: c(1), rhs: c(2), motive: c(3), proof: c(4), base: c(5), span: s },
                     })
                 };
                 self.apply(head, rest, None)
@@ -1057,10 +901,7 @@ impl<'a> Resolver<'a> {
                     self.error(
                         codes::ZERO_PARAM_CALL,
                         g0.span,
-                        format!(
-                            "`{path}` has no parameters: expected `{path}()`, found {n} argument{}",
-                            if n == 1 { "" } else { "s" }
-                        ),
+                        format!("`{path}` has no parameters: expected `{path}()`, found {n} argument{}", if n == 1 { "" } else { "s" }),
                     );
                     self.args(&g0.args);
                     hole(g0.span)
@@ -1081,8 +922,7 @@ impl<'a> Resolver<'a> {
                     );
                     hole(g0.span)
                 } else {
-                    a.into_iter()
-                        .fold(global(path, span), |f, x| app(f, x, g0.span))
+                    a.into_iter().fold(global(path, span), |f, x| app(f, x, g0.span))
                 };
                 self.apply(head, rest, None)
             }
@@ -1109,18 +949,12 @@ impl<'a> Resolver<'a> {
     fn expr(&mut self, e: &Expr) -> TermRef {
         let span = e.span;
         match &e.kind {
-            ExprKind::Int(value) => Rc::new(Term::Int {
-                value: *value,
-                span,
-            }),
+            ExprKind::Int(value) => Rc::new(Term::Int { value: *value, span }),
             ExprKind::Bool(b) => boolean(*b, span),
             // `services` has replaced it.
             // The last two are gone here, but for errors.
             ExprKind::Hole | ExprKind::Provide(_) | ExprKind::Try { .. } => hole(span),
-            ExprKind::Str(bytes) => Rc::new(Term::Str {
-                bytes: bytes.clone(),
-                span,
-            }),
+            ExprKind::Str(bytes) => Rc::new(Term::Str { bytes: bytes.clone(), span }),
             ExprKind::Own => Rc::new(Term::Own { span }),
             ExprKind::Float(bits) => Rc::new(Term::Float { bits: *bits, span }),
             ExprKind::Auto => Rc::new(Term::Auto { span }),
@@ -1138,7 +972,11 @@ impl<'a> Resolver<'a> {
                 let mut acc: Option<TermRef> = None;
                 for p in parts {
                     let x = self.expr(p);
-                    let form = if matches!(&p.kind, ExprKind::Name(n) if hoist::is_fresh(n)) { Form::Take { floats } } else { Form::Show { floats } };
+                    let form = if matches!(&p.kind, ExprKind::Name(n) if hoist::is_fresh(n)) {
+                        Form::Take { floats }
+                    } else {
+                        Form::Show { floats }
+                    };
                     acc = Some(match acc {
                         Some(text) => Rc::new(Term::ByType { form, args: [text, x], span: Span::new(span.file, span.start, p.span.end) }),
                         None => x,
@@ -1174,10 +1012,7 @@ impl<'a> Resolver<'a> {
                 }
                 Rc::new(Term::Break { value, span })
             }
-            ExprKind::Type(level) => Rc::new(Term::Type {
-                level: *level,
-                span,
-            }),
+            ExprKind::Type(level) => Rc::new(Term::Type { level: *level, span }),
             ExprKind::Name(path) => self.name_ref(path, span),
             ExprKind::Call { callee, groups } => self.call(callee, groups),
             ExprKind::Field { scrut, field } => {
@@ -1223,10 +1058,7 @@ impl<'a> Resolver<'a> {
             }
             ExprKind::Neg { op_span, operand } => {
                 let x = self.expr(operand);
-                let zero = Rc::new(Term::Int {
-                    value: 0,
-                    span: *op_span,
-                });
+                let zero = Rc::new(Term::Int { value: 0, span: *op_span });
                 app(app(global(I64_SUB, *op_span), zero, span), x, span)
             }
             ExprKind::Not { operand, .. } => {
@@ -1272,13 +1104,7 @@ impl<'a> Resolver<'a> {
                 self.locals.push(n.to_string());
                 let cod = self.expr(cod);
                 self.locals.pop();
-                Rc::new(Term::Pi {
-                    mult: m,
-                    name: binder_name(n),
-                    dom,
-                    cod,
-                    span,
-                })
+                Rc::new(Term::Pi { mult: m, name: binder_name(n), dom, cod, span })
             }
             ExprKind::Lam { params, body, .. } => {
                 self.loops.push(None);
@@ -1295,18 +1121,8 @@ impl<'a> Resolver<'a> {
                 self.locals.truncate(mark);
                 self.loops.pop();
                 for (i, (p, dom)) in params.iter().zip(doms).enumerate().rev() {
-                    let s = if i == 0 {
-                        span
-                    } else {
-                        Span::new(span.file, p.span.start, span.end)
-                    };
-                    body = Rc::new(Term::Lam {
-                        mult: p.mult,
-                        name: binder_name(&p.name.name),
-                        dom,
-                        body,
-                        span: s,
-                    });
+                    let s = if i == 0 { span } else { Span::new(span.file, p.span.start, span.end) };
+                    body = Rc::new(Term::Lam { mult: p.mult, name: binder_name(&p.name.name), dom, body, span: s });
                 }
                 body
             }
@@ -1315,13 +1131,7 @@ impl<'a> Resolver<'a> {
                 let mut parts = Vec::new();
                 for s in &b.stmts {
                     match s {
-                        Stmt::Let {
-                            ghost,
-                            name: id,
-                            ty,
-                            val,
-                            span: s,
-                        } => {
+                        Stmt::Let { ghost, name: id, ty, val, span: s } => {
                             let ty = ty.as_ref().map(|t| self.expr(t));
                             let val = self.expr(val);
                             parts.push((mult(*ghost), id.name.as_str(), ty, val, *s, Run::Here));
@@ -1352,15 +1162,7 @@ impl<'a> Resolver<'a> {
                 self.locals.truncate(mark);
                 for (m, n, ty, val, s, run) in parts.into_iter().rev() {
                     let s = Span::new(span.file, s.start, span.end);
-                    body = Rc::new(Term::Let {
-                        mult: m,
-                        name: binder_name(n),
-                        ty,
-                        val,
-                        body,
-                        span: s,
-                        run,
-                    });
+                    body = Rc::new(Term::Let { mult: m, name: binder_name(n), ty, val, body, span: s, run });
                 }
                 body
             }
@@ -1371,10 +1173,7 @@ impl<'a> Resolver<'a> {
                     self.locals.push(n.to_string());
                     let body = self.expr(r);
                     self.locals.pop();
-                    Motive {
-                        name: name(n),
-                        body,
-                    }
+                    Motive { name: name(n), body }
                 });
                 // Arms for `true` and `false` have the proof as the branches of `if` do. So has a
                 // match on a variable, for `auto`, unless it is `match x { c(a, b) => a }`: that is
@@ -1384,22 +1183,9 @@ impl<'a> Resolver<'a> {
                 let on_variable = matches!(&*scrut, Term::Var { .. }) && !place && !m.arms.is_empty();
                 let proof = m.with_name.as_ref().map(|h| h.name.as_str()).or((on_bool || on_variable).then_some(UNNAMED));
                 let arms = m.arms.iter().map(|arm| self.arm(arm, m.with_name.as_ref(), proof)).collect();
-                Rc::new(Term::Match {
-                    scrut,
-                    scrut_ty: None,
-                    eq_name: proof.map(name),
-                    motive,
-                    arms,
-                    borrow: false,
-                    span,
-                })
+                Rc::new(Term::Match { scrut, scrut_ty: None, eq_name: proof.map(name), motive, arms, borrow: false, span })
             }
-            ExprKind::If {
-                cond: test,
-                with_name,
-                then_,
-                else_,
-            } => {
+            ExprKind::If { cond: test, with_name, then_, else_ } => {
                 let scrut = self.expr(test);
                 let h = with_name.as_ref().map_or(UNNAMED, |h| h.name.as_str());
                 self.locals.push(h.to_string());
@@ -1411,18 +1197,8 @@ impl<'a> Resolver<'a> {
     }
 
     fn outside_loop(&mut self, form: &str, span: Span) {
-        let found = if self.loops.is_empty() {
-            "outside any loop"
-        } else {
-            "inside a lambda, which a loop cannot be left through"
-        };
-        self.error(
-            codes::OUTSIDE_LOOP,
-            span,
-            format!(
-                "`{form}` outside a loop: expected it in the body of a `loop`, found it {found}"
-            ),
-        );
+        let found = if self.loops.is_empty() { "outside any loop" } else { "inside a lambda, which a loop cannot be left through" };
+        self.error(codes::OUTSIDE_LOOP, span, format!("`{form}` outside a loop: expected it in the body of a `loop`, found it {found}"));
     }
 
     /// `loop (vars) -> ret { body }`: each initial value and `ret` are in the scope outside
@@ -1436,24 +1212,13 @@ impl<'a> Resolver<'a> {
         for (v, init) in vars.iter().zip(inits) {
             let ty = self.expr(&v.ty);
             self.locals.push(v.name.name.clone());
-            core_vars.push(LoopVar {
-                mult: mult(v.ghost),
-                name: name(&v.name.name),
-                ty,
-                init,
-                span: v.span,
-            });
+            core_vars.push(LoopVar { mult: mult(v.ghost), name: name(&v.name.name), ty, init, span: v.span });
         }
         self.loops.push(Some(vars.len()));
         let body = self.expr(body);
         self.loops.pop();
         self.locals.truncate(mark);
-        Rc::new(Term::Loop {
-            vars: core_vars,
-            ret,
-            body,
-            span,
-        })
+        Rc::new(Term::Loop { vars: core_vars, ret, body, span })
     }
 
     /// An arm in scope of the proof `proof`, which the program named `with_name`.
@@ -1464,16 +1229,12 @@ impl<'a> Resolver<'a> {
                 self.error(
                     codes::DUPLICATE_BINDER,
                     b.span,
-                    format!(
-                        "duplicate binder in match arm: expected distinct names, found `{}` twice",
-                        b.name
-                    ),
+                    format!("duplicate binder in match arm: expected distinct names, found `{}` twice", b.name),
                 );
             }
         }
         let mark = self.locals.len();
-        self.locals
-            .extend(arm.binders.iter().map(|b| b.name.clone()));
+        self.locals.extend(arm.binders.iter().map(|b| b.name.clone()));
         self.locals.extend(proof.map(str::to_string));
         let body = self.expr(&arm.body);
         self.locals.truncate(mark);

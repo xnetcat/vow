@@ -177,7 +177,8 @@ type Pair(A: Own, B: Type) : Own { pair(a: A, b: B) } derive (free, clone, eq, c
     let mut last = Vec::new();
     for n in &loaded.order {
         let options = ParseOptions { allow_builtin: true, visible: None };
-        last = parse_file_expanding(&mut globals, *n, &loaded.file(*n).expect("a file").text, &options).unwrap_or_else(|e| panic!("{e:?}")).1;
+        last =
+            parse_file_expanding(&mut globals, *n, &loaded.file(*n).expect("a file").text, &options).unwrap_or_else(|e| panic!("{e:?}")).1;
     }
     assert_eq!(last.len(), 4 * DERIVE_WORDS.len());
     let names = Names::of(own.into());
@@ -195,7 +196,8 @@ type Pair(A: Own, B: Type) : Own { pair(a: A, b: B) } derive (free, clone, eq, c
             }
         }
         for name in written.iter().filter(|n| !sites.contains_key(n.as_str())) {
-            let helper = ["Spine", "which", "eq_same"].iter().any(|h| name.ends_with(h)) || name.contains("_onto") || name.contains("_back");
+            let helper =
+                ["Spine", "which", "eq_same"].iter().any(|h| name.ends_with(h)) || name.contains("_onto") || name.contains("_back");
             assert!(helper, "`{name}`, which `{}` writes, is not known", d.word);
         }
     }

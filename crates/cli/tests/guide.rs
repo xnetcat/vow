@@ -72,13 +72,17 @@ fn check_samples(name: &str, text: &str) -> (usize, usize) {
                     }
                     let run = run_cmd(&mut std::process::Command::new(&exe), std::time::Duration::from_secs(60));
                     assert!(run.status.is_some() && !run.timed_out, "sample at line {line} crashed or hung");
-                    let prints: String =
-                        body.lines().filter_map(|l| l.strip_prefix("// prints: ")).map(|l| format!("{l}\n")).collect();
+                    let prints: String = body.lines().filter_map(|l| l.strip_prefix("// prints: ")).map(|l| format!("{l}\n")).collect();
                     assert_eq!(run.stdout, prints, "output of the sample at line {line}");
                     let module = std::fs::read(&wasm).expect("the module");
                     if module.windows(11).any(|w| w == b"vow.threads") && !body.contains("// native only") {
                         let there = run_cmd(&mut in_engine("node", &wasm), std::time::Duration::from_secs(60));
-                        assert_eq!((there.status, &*there.stdout), (run.status, &*prints), "sample at line {line} in Node: {}", there.stderr);
+                        assert_eq!(
+                            (there.status, &*there.stdout),
+                            (run.status, &*prints),
+                            "sample at line {line} in Node: {}",
+                            there.stderr
+                        );
                     }
                 }
             }
@@ -395,10 +399,7 @@ fn the_reference_lists_every_standard_library_declaration_with_its_signature() {
     for (file, at_least) in [("std/builtins.vow", 44), ("std/std.vow", 24)] {
         let source = std::fs::read_to_string(root().join(file)).expect("std file");
         let decls = declarations(&source);
-        let keywords = source
-            .lines()
-            .filter(|l| ["builtin ", "fn ", "proc ", "type ", "axiom "].iter().any(|k| l.starts_with(k)))
-            .count();
+        let keywords = source.lines().filter(|l| ["builtin ", "fn ", "proc ", "type ", "axiom "].iter().any(|k| l.starts_with(k))).count();
         assert!(decls.len() >= at_least && decls.len() == keywords, "{file}: parsed {} of {keywords}", decls.len());
         for (name, head) in decls {
             let found = lines.iter().any(|l| l.split_once("  // ").is_some_and(|(h, m)| h == head && !m.is_empty()));
@@ -417,9 +418,7 @@ fn the_reference_names_every_kernel_builtin() {
             let before = reference[..i].chars().next_back();
             let mut after = reference[i + name.len()..].chars();
             let (next, then) = (after.next(), after.next());
-            !before.is_some_and(|c| part(c) || c == '.')
-                && !next.is_some_and(part)
-                && !(next == Some('.') && then.is_some_and(part))
+            !before.is_some_and(|c| part(c) || c == '.') && !next.is_some_and(part) && !(next == Some('.') && then.is_some_and(part))
         });
         assert!(whole, "the reference does not mention the builtin `{name}`");
     }
@@ -493,8 +492,19 @@ fn the_text_on_the_web_names_what_is_there() {
     }
     let effects = heads("ui").into_iter().filter(|h| h.contains("s: ui.Step(S, M), ") && !h.contains("kind: i64"));
     let elements = heads("html").into_iter().filter(|h| h.ends_with("-> html.Node(M)") && h.contains("(ghost M: Type, e: html.Node(M), "));
-    let inner = ["html.cut_attr", "html.put_attr", "html.set_attr", "html.refuse", "html.set_flag", "html.first_class", "html.more_class", "html.handler", "html.add_text"];
-    let missing: Vec<String> = effects.chain(elements).map(|h| name(&h)).filter(|n| !seen.contains(n) && !inner.contains(&n.as_str())).collect();
+    let inner = [
+        "html.cut_attr",
+        "html.put_attr",
+        "html.set_attr",
+        "html.refuse",
+        "html.set_flag",
+        "html.first_class",
+        "html.more_class",
+        "html.handler",
+        "html.add_text",
+    ];
+    let missing: Vec<String> =
+        effects.chain(elements).map(|h| name(&h)).filter(|n| !seen.contains(n) && !inner.contains(&n.as_str())).collect();
     assert!(missing.is_empty(), "docs/WEB.md does not name {missing:?}");
     assert!(seen.len() >= 50, "{seen:?}");
 }
@@ -606,7 +616,8 @@ fn diagnostics_name_the_part_of_the_guide() {
     assert_eq!(last("fn f(", &["fmt"]).0, "more: vow guide E0100");
     assert_eq!(last("fn f(", &["expand"]).0, "more: vow guide E0100");
     // Each code once, in the order of the errors, and no more than three.
-    let many = format!("{open}{}fn a(s: Str) -> i64 {{ 1 }}\nfn b(n: i64) -> Str {{ n }}\nfn c() -> i64 {{ ? }}\n", open.replace("fn f", "fn g"));
+    let many =
+        format!("{open}{}fn a(s: Str) -> i64 {{ 1 }}\nfn b(n: i64) -> Str {{ n }}\nfn c() -> i64 {{ ? }}\n", open.replace("fn f", "fn g"));
     assert_eq!(last(&many, &["check"]).0, "more: vow guide E2035 E2503 E2002");
     // Nothing for a code without a part, and JSON stays JSON.
     assert_eq!(last("fn f() -> i64 { 1 }\nfn f() -> i64 { 1 }\n", &["check"]).0, "1 error(s)");

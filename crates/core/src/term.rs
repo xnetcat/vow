@@ -49,15 +49,7 @@ pub enum Term {
     /// `refl(ty, val) : Eq(ty, val, val)`.
     Refl { ty: TermRef, val: TermRef, span: Span },
     /// `Eq.elim(ty, lhs, rhs, motive, proof, base)`.
-    EqElim {
-        ty: TermRef,
-        lhs: TermRef,
-        rhs: TermRef,
-        motive: TermRef,
-        proof: TermRef,
-        base: TermRef,
-        span: Span,
-    },
+    EqElim { ty: TermRef, lhs: TermRef, rhs: TermRef, motive: TermRef, proof: TermRef, base: TermRef, span: Span },
     /// `match scrut as z with h returns T { arms }`.
     Match {
         scrut: TermRef,
@@ -235,7 +227,9 @@ mod tests {
 
     #[test]
     fn every_nan_is_one_value_and_nothing_else_changes() {
-        for nan in [0x7ff0_0000_0000_0001, 0x7ff8_0000_0000_0000, 0x7fff_ffff_ffff_ffff, 0xfff0_0000_0000_0001, 0xfff8_0000_0000_0000, u64::MAX] {
+        for nan in
+            [0x7ff0_0000_0000_0001, 0x7ff8_0000_0000_0000, 0x7fff_ffff_ffff_ffff, 0xfff0_0000_0000_0001, 0xfff8_0000_0000_0000, u64::MAX]
+        {
             assert!(f64::from_bits(nan).is_nan());
             assert_eq!(canonical_f64(nan), CANONICAL_NAN);
         }

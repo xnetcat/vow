@@ -42,7 +42,9 @@ fn refused(src: &str) -> String {
 /// saw, would show.
 #[test]
 fn what_happens_in_a_cell_happens_at_once() {
-    in_all_orders(200, "
+    in_all_orders(
+        200,
+        "
 type Two : Own { two(a: Str, b: Str) }
 proc free(t: Two) -> Unit { match t { two(a, b) => { Str.drop(a); Str.drop(b) } } }
 proc work(c: shared.Cell(Two), wrong: chan.Sender(i64), left: i64) -> Unit {
@@ -72,14 +74,18 @@ proc main() -> i64 {
   io.print_i64(shared.read(Two, i64, i64, c, 100, proc(ref t: Two, k: i64) => Str.len(t.a) * k + Str.len(t.b)));
   shared.drop(Two, c, free);
   0
-}", "0\n1212\n");
+}",
+        "0\n1212\n",
+    );
 }
 
 /// The value is freed once, by whoever gives the last handle back, also when that is while another
 /// thread has the value, or when nobody ever used it.
 #[test]
 fn the_last_handle_frees_the_value() {
-    in_all_orders(200, "
+    in_all_orders(
+        200,
+        "
 proc free(s: Str) -> Unit { io.print_str(s); Str.drop(s) }
 proc once(c: shared.Cell(Str)) -> Unit {
   let u = shared.use(Str, Unit, Unit, c, Unit.unit, proc(s: Str, u: Unit) => shared.Did.did(Str, Unit, Str.push(s, 'x'), u));
@@ -93,14 +99,18 @@ proc main() -> i64 {
   shared.drop(Str, unused, free);
   0
 }
-", "_xx.");
+",
+        "_xx.",
+    );
 }
 
 /// Two cells, taken in the same order by everybody: the shape that cannot deadlock. The outer function
 /// gets the inner cell as its argument.
 #[test]
 fn a_cell_inside_of_another() {
-    in_all_orders(200, "
+    in_all_orders(
+        200,
+        "
 type Move : Own { move(n: i64, to: shared.Cell(i64)) }
 proc transfer(from: shared.Cell(i64), to: shared.Cell(i64), n: i64) -> Unit {
   shared.use(i64, Move, Unit, from, Move.move(n, to), proc(have: i64, m: Move) => {
@@ -121,14 +131,17 @@ proc main() -> i64 {
   shared.drop(i64, a, proc(n: i64) => Unit.unit);
   shared.drop(i64, b, proc(n: i64) => Unit.unit);
   0
-}", "58\n42\n");
+}",
+        "58\n42\n",
+    );
 }
 
 /// The rule about deadlock: a cell used inside of its own use waits for itself, through a handle in the
 /// argument or through the cell itself. The interpreter sees that no thread can go on.
 #[test]
 fn a_cell_in_its_own_use_waits_for_ever() {
-    let p = program("
+    let p = program(
+        "
 proc main() -> i64 {
   let c = shared.new(i64, 1);
   let n = shared.use(i64, shared.Cell(i64), i64, c, shared.clone(i64, c), proc(n: i64, c: shared.Cell(i64)) => {
@@ -138,9 +151,11 @@ proc main() -> i64 {
   });
   shared.drop(i64, c, proc(n: i64) => Unit.unit);
   n
-}");
+}",
+    );
     waits_for_ever(&p);
-    let p = program("
+    let p = program(
+        "
 proc main() -> i64 {
   let c = shared.new(i64, 1);
   let n = shared.use(i64, Unit, i64, c, Unit.unit, proc(n: i64, u: Unit) => {
@@ -149,7 +164,8 @@ proc main() -> i64 {
   });
   shared.drop(i64, c, proc(n: i64) => Unit.unit);
   n
-}");
+}",
+    );
     waits_for_ever(&p);
 }
 
@@ -164,13 +180,21 @@ fn waits_for_ever(p: &vow_ir::Program) {
 /// value from inside, and to use a handle after it was given back.
 #[test]
 fn what_a_cell_does_not_allow() {
-    let main = |body: &str| format!("
+    let main = |body: &str| {
+        format!(
+            "
 proc id(s: Str) -> Unit {{ Str.drop(s) }}
-proc main() -> i64 {{ let c = shared.new(Str, \"a\"); let t = \"b\"; {body} shared.drop(Str, c, id); Str.drop(t); 0 }}");
+proc main() -> i64 {{ let c = shared.new(Str, \"a\"); let t = \"b\"; {body} shared.drop(Str, c, id); Str.drop(t); 0 }}"
+        )
+    };
     let did = "shared.Did.did(Str, Unit, s, u)";
-    check_files(&[FILES[0], FILES[1], &main(&format!("shared.use(Str, Unit, Unit, c, Unit.unit, proc(s: Str, u: Unit) => {did});"))]).expect("the right one");
+    check_files(&[FILES[0], FILES[1], &main(&format!("shared.use(Str, Unit, Unit, c, Unit.unit, proc(s: Str, u: Unit) => {did});"))])
+        .expect("the right one");
     let cases = [
-        ("let s = shared.use(Str, Unit, Str, c, Unit.unit, proc(s: Str, u: Unit) => shared.Did.did(Str, Str, s, s)); Str.drop(s);", "E2502"),
+        (
+            "let s = shared.use(Str, Unit, Str, c, Unit.unit, proc(s: Str, u: Unit) => shared.Did.did(Str, Str, s, s)); Str.drop(s);",
+            "E2502",
+        ),
         ("shared.use(Str, Unit, Unit, c, Unit.unit, proc(s: Str, u: Unit) => shared.Did.did(Str, Unit, \"x\", u));", "E2503"),
         ("shared.read(Str, Unit, Str, c, Unit.unit, proc(ref s: Str, u: Unit) => s);", "E2505"),
         ("shared.use(Str, Unit, Unit, c, Unit.unit, proc(s: Str, u: Unit) => { Str.drop(t); shared.Did.did(Str, Unit, s, u) });", "E2509"),

@@ -162,11 +162,16 @@ fn new_add_and_run_with_path_dependencies() {
     }
 
     w.package("b", "b", "", &[("lib/b.vow", "fn b.g() -> i64 { 40 }\n")]);
-    w.package("a", "a", "dep b path \"../b\"\n", &[
-        ("a.vow", "import \"sub/one.vow\";\n"),
-        ("sub/one.vow", "import \"pkg:b/lib/b.vow\";\nimport \"../sub/two.vow\";\nfn a.f() -> i64 { b.g() + a.two() }\n"),
-        ("sub/two.vow", "fn a.two() -> i64 { 2 }\n"),
-    ]);
+    w.package(
+        "a",
+        "a",
+        "dep b path \"../b\"\n",
+        &[
+            ("a.vow", "import \"sub/one.vow\";\n"),
+            ("sub/one.vow", "import \"pkg:b/lib/b.vow\";\nimport \"../sub/two.vow\";\nfn a.f() -> i64 { b.g() + a.two() }\n"),
+            ("sub/two.vow", "fn a.two() -> i64 { 2 }\n"),
+        ],
+    );
     // Before the dependency is added, its files cannot be named.
     w.put("app/main.vow", MAIN_USES_A);
     w.fails("app", &["check", "main.vow"], "E4024");
@@ -259,7 +264,16 @@ fn a_package_file_cannot_leave_its_package() {
     let w = World::new("pkg-escape");
     w.put("secret.vow", "fn a.secret() -> i64 { 1 }\n");
     w.package("app", "app", "dep a path \"../a\"\n", &[("main.vow", MAIN_USES_A), ("own.vow", "fn app.x() -> i64 { 1 }\n")]);
-    w.package("a", "a", "", &[("a.vow", "fn a.f() -> i64 { 1 }\n"), ("inner/vow.pkg", "package inner\nversion 0.1.0\n"), ("inner/i.vow", "fn a.i() -> i64 { 1 }\n")]);
+    w.package(
+        "a",
+        "a",
+        "",
+        &[
+            ("a.vow", "fn a.f() -> i64 { 1 }\n"),
+            ("inner/vow.pkg", "package inner\nversion 0.1.0\n"),
+            ("inner/i.vow", "fn a.i() -> i64 { 1 }\n"),
+        ],
+    );
     w.ok("app", &["fetch"]);
     let secret = w.path("secret.vow");
     std::os::unix::fs::symlink(&secret, w.path("a/link.vow")).expect("link");
@@ -367,7 +381,12 @@ fn one_version_of_each_package() {
 #[test]
 fn a_dependency_s_axioms_and_externs_are_reported_and_checked_at_run_time() {
     let w = World::new("pkg-axioms");
-    w.package("app", "app", "dep a path \"../a\"\n", &[("main.vow", "import \"pkg:a/a.vow\";\nproc main() -> i64 { a.read(100000000) }\n")]);
+    w.package(
+        "app",
+        "app",
+        "dep a path \"../a\"\n",
+        &[("main.vow", "import \"pkg:a/a.vow\";\nproc main() -> i64 { a.read(100000000) }\n")],
+    );
     // A false axiom "proves" every index in bounds.
     let lie = "axiom a.lie: (ghost i: i64) -> (ghost n: i64) -> Eq(Bool, i < n, true);\n\
                axiom a.low: (ghost i: i64) -> Eq(Bool, 0 <= i, true);\n\
@@ -379,7 +398,10 @@ fn a_dependency_s_axioms_and_externs_are_reported_and_checked_at_run_time() {
     let out = w.ok("app", &["check", "main.vow"]);
     assert!(out.stdout.contains("assumed from package a: axioms a.lie, a.low; assumed from package a: externs a.host"), "{}", out.stdout);
     let out = w.ok("app", &["check", "main.vow", "--json"]);
-    assert_eq!(node_json(&out.stdout, "j.packages[0].name + ':' + j.packages[0].axioms + ':' + j.packages[0].externs"), "a:a.lie,a.low:a.host");
+    assert_eq!(
+        node_json(&out.stdout, "j.packages[0].name + ':' + j.packages[0].axioms + ':' + j.packages[0].externs"),
+        "a:a.lie,a.low:a.host"
+    );
     // The bounds check stops the program.
     for args in [["run", "main.vow"].as_slice(), &["run", "main.vow", "--no-opt"]] {
         let out = w.vow_in("app", args);
@@ -394,10 +416,15 @@ fn git_world(tag: &str) -> (World, String, String) {
     w.package("base", "base", "", &[("base.vow", "fn base.one() -> i64 { 1 }\n")]);
     let (base_url, base_rev) = w.publish("base");
     let deps = format!("dep base git \"{base_url}\" rev {base_rev}\n");
-    w.package("lib", "lib", &deps, &[
-        ("lib.vow", "import \"src/more.vow\";\n"),
-        ("src/more.vow", "import \"pkg:base/base.vow\";\nfn lib.two() -> i64 { base.one() + 1 }\n"),
-    ]);
+    w.package(
+        "lib",
+        "lib",
+        &deps,
+        &[
+            ("lib.vow", "import \"src/more.vow\";\n"),
+            ("src/more.vow", "import \"pkg:base/base.vow\";\nfn lib.two() -> i64 { base.one() + 1 }\n"),
+        ],
+    );
     let (url, rev) = w.publish("lib");
     w.package("app", "app", "", &[("main.vow", "import \"pkg:lib/lib.vow\";\nproc main() -> i64 { io.print_i64(lib.two()); 0 }\n")]);
     (w, url, rev)

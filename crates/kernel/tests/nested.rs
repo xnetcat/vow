@@ -50,17 +50,19 @@ fn a_carried_parameter_may_be_the_type_itself() {
         accepts(env, field);
     }
     // With parameters of its own, in order.
-    ok(
-        &mut env(),
-        data("Rose", vec![p("A", typ())], 0, vec![("rose", vec![p("a", x("A")), p("kids", l(ap(x("Rose"), vec![x("A")])))])]),
-    );
+    ok(&mut env(), data("Rose", vec![p("A", typ())], 0, vec![("rose", vec![p("a", x("A")), p("kids", l(ap(x("Rose"), vec![x("A")])))])]));
     // And then it carries them: a type through a type through a type.
     let mut e = env();
     ok(&mut e, data("Rose", vec![p("A", typ())], 0, vec![("rose", vec![p("a", x("A")), p("kids", l(ap(x("Rose"), vec![x("A")])))])]));
     ok(&mut e, data("D", vec![], 0, vec![("mk", vec![p("f", ap(x("Rose"), vec![pair(x("D"), x("D"))]))])]));
     // Statements that contain expressions that contain statements.
     let mut e = env();
-    let stmt = data("Stmt", vec![p("E", typ())], 0, vec![("eval", vec![p("e", x("E"))]), ("both", vec![p("a", ap(x("Stmt"), vec![x("E")])), p("e", x("E"))])]);
+    let stmt = data(
+        "Stmt",
+        vec![p("E", typ())],
+        0,
+        vec![("eval", vec![p("e", x("E"))]), ("both", vec![p("a", ap(x("Stmt"), vec![x("E")])), p("e", x("E"))])],
+    );
     ok(&mut e, stmt);
     ok(&mut e, data("Expr", vec![], 0, vec![("num", vec![p("n", x("i64"))]), ("block", vec![p("b", l(ap(x("Stmt"), vec![x("Expr")])))])]));
     // A parameter that occurs nowhere is carried too.
@@ -121,11 +123,7 @@ fn everything_else_in_a_field_refuses_the_parameter() {
         let e = with(two(t.clone()), field.clone());
         let mut e = e();
         // `W(D, g)` needs such a `g`; a parameter of `D` is one if it could be written at all.
-        rejects(
-            &mut e,
-            data("D", vec![], 0, vec![("mk", vec![p("f", pi("g", hide(&t), ap(x("W"), vec![x("D"), x("g")])))])]),
-            "E2010",
-        );
+        rejects(&mut e, data("D", vec![], 0, vec![("mk", vec![p("f", pi("g", hide(&t), ap(x("W"), vec![x("D"), x("g")])))])]), "E2010");
     }
     // One of two parameters is carried, the other is not.
     let ab = || vec![p("A", typ()), p("B", typ())];
@@ -218,7 +216,9 @@ fn the_paradox_stays_out() {
         ok(&mut e, data("Wrap", vec![p("A", typ())], 0, vec![("mk", vec![p("n", ap(x("Neg"), vec![x("A")]))])]));
         e
     };
-    for field in [ap(x("Neg"), vec![x("Bad")]), ap(x("Wrap"), vec![x("Bad")]), l(ap(x("Wrap"), vec![x("Bad")])), ap(x("Wrap"), vec![l(x("Bad"))])] {
+    for field in
+        [ap(x("Neg"), vec![x("Bad")]), ap(x("Wrap"), vec![x("Bad")]), l(ap(x("Wrap"), vec![x("Bad")])), ap(x("Wrap"), vec![l(x("Bad"))])]
+    {
         rejects(&mut e(), data("Bad", vec![], 0, vec![("mk", vec![p("f", field)])]), "E2010");
     }
     let mut e = env();
@@ -238,9 +238,8 @@ fn tree_env() -> Env {
 #[test]
 fn recursion_on_what_a_nested_value_contains() {
     let mut e = tree_env();
-    let first = |rec: N| {
-        mat(x("t"), vec![arm("node", &["v", "ks"], mat(x("ks"), vec![arm("nil", &[], x("v")), arm("cons", &["h", "r"], rec)]))])
-    };
+    let first =
+        |rec: N| mat(x("t"), vec![arm("node", &["v", "ks"], mat(x("ks"), vec![arm("nil", &[], x("v")), arm("cons", &["h", "r"], rec)]))]);
     let t = || vec![p("t", x("Tree"))];
     ok(&mut e, func("leftmost", t(), x("Nat"), first(ap(x("leftmost"), vec![x("h")]))));
     // It computes.
@@ -266,7 +265,11 @@ fn recursion_on_what_a_nested_value_contains() {
             mat(x("i"), vec![arm("mk", &["q"], mat(x("q"), vec![arm("mk", &["j", "n"], ap(x("no_inf"), vec![x("j")]))]))]),
         ),
     );
-    rejects(&mut e, func("inf", vec![], x("Inf"), ap(x("Inf.mk"), vec![ap(x("Pair.mk"), vec![x("Inf"), x("i64"), x("inf"), int(0)])])), "E2011");
+    rejects(
+        &mut e,
+        func("inf", vec![], x("Inf"), ap(x("Inf.mk"), vec![ap(x("Pair.mk"), vec![x("Inf"), x("i64"), x("inf"), int(0)])])),
+        "E2011",
+    );
 }
 
 /// A declaration that comes out of the cache carries what the checked one does.

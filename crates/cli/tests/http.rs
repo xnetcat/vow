@@ -154,7 +154,11 @@ impl<'a> Parser<'a> {
 
     /// No room is left, not even for the empty line.
     fn overdrawn<T>(&self) -> Result<T, i64> {
-        if self.rest.is_empty() || self.rest.starts_with(b"\n") { Err(400) } else { Err(431) }
+        if self.rest.is_empty() || self.rest.starts_with(b"\n") {
+            Err(400)
+        } else {
+            Err(431)
+        }
     }
 
     fn take(&mut self, n: usize) -> Result<&'a [u8], i64> {
@@ -385,7 +389,11 @@ fn serve_in_world(inputs: &[Vec<u8>], mut cut: impl FnMut(&[u8]) -> Vec<Event>) 
 }
 
 fn whole(bytes: &[u8]) -> Vec<Event> {
-    if bytes.is_empty() { Vec::new() } else { vec![Event::Data(bytes.to_vec())] }
+    if bytes.is_empty() {
+        Vec::new()
+    } else {
+        vec![Event::Data(bytes.to_vec())]
+    }
 }
 
 /// Requests and the status of the answer; 0: no answer, the connection just ends.
@@ -606,7 +614,12 @@ fn some_requests(rng: &mut Rng) -> Vec<u8> {
         let line_end: &[u8] = if rng.chance(2) { b"\n" } else { b"\r\n" };
         v.extend(mostly(rng, 95, 6, &["GET", "POST", "PUT", "HEADER", "OPTIONS", "get", "CONNECT"]));
         v.push(b' ');
-        v.extend(mostly(rng, 85, 2, &["/", "/a/b?c=d", "*", "http://h/x", "/%00", "x", "HTTP://i:81?/", "http://a:b/", "http://[::1]/", "/#"]));
+        v.extend(mostly(
+            rng,
+            85,
+            2,
+            &["/", "/a/b?c=d", "*", "http://h/x", "/%00", "x", "HTTP://i:81?/", "http://a:b/", "http://[::1]/", "/#"],
+        ));
         v.extend(mostly(rng, 90, 2, &[" HTTP/1.1", " HTTP/1.0", " HTTP/1.2", " HTTP/2.0", " HTTP/1.x", ""]));
         v.extend(line_end);
         let body: Vec<u8> = (0..rng.below(30)).map(|_| *rng.pick(b"ab\r\n0:3")).collect();
@@ -616,20 +629,38 @@ fn some_requests(rng: &mut Rng) -> Vec<u8> {
         }
         let chunked = rng.chance(40);
         if chunked {
-            let names = ["Transfer-Encoding: chunked", "transfer-encoding:Chunked", "Transfer-Encoding: gzip", "Transfer-Encoding: chunked, x"];
+            let names =
+                ["Transfer-Encoding: chunked", "transfer-encoding:Chunked", "Transfer-Encoding: gzip", "Transfer-Encoding: chunked, x"];
             fields.push(mostly(rng, 95, 2, &names).to_vec());
         }
         if (!chunked && rng.chance(80)) || rng.chance(3) {
             let n = if rng.chance(95) { body.len() } else { rng.below(40) };
-            fields.push(match rng.below(20) {
-                0 => format!("Content-Length: +{n}"),
-                1 => format!("Content-Length: {n}, {n}"),
-                2 => format!("content-length:0{n}"),
-                _ => format!("Content-Length: {n}"),
-            }.into_bytes());
+            fields.push(
+                match rng.below(20) {
+                    0 => format!("Content-Length: +{n}"),
+                    1 => format!("Content-Length: {n}, {n}"),
+                    2 => format!("content-length:0{n}"),
+                    _ => format!("Content-Length: {n}"),
+                }
+                .into_bytes(),
+            );
         }
-        let others = ["A: b", "Connection: close", "Connection: keep-alive", "Connection: a,b", "Expect: 100-continue", "x-y: \u{fc}",
-            "Expect: x", " folded", "bad name: x", "no colon", "A: b", "Content-Length: 1", "Transfer-Encoding: chunked", "Host: i"];
+        let others = [
+            "A: b",
+            "Connection: close",
+            "Connection: keep-alive",
+            "Connection: a,b",
+            "Expect: 100-continue",
+            "x-y: \u{fc}",
+            "Expect: x",
+            " folded",
+            "bad name: x",
+            "no colon",
+            "A: b",
+            "Content-Length: 1",
+            "Transfer-Encoding: chunked",
+            "Host: i",
+        ];
         while rng.chance(40) {
             fields.push(mostly(rng, 93, 7, &others).to_vec());
         }
@@ -859,9 +890,7 @@ fn slow_requests_end() {
     assert_eq!(run(vec![data("GET /"), Event::Pause(11 * SECOND), data(&get[5..])]), (vec![408], 408));
     assert_eq!(run(vec![data("GET /"), Event::Pause(9 * SECOND), data(&get[5..])]), (vec![200], 0));
     // One byte every five seconds: never silent for long, but it does not end in time.
-    let drip = |s: &str, every: i64| -> Vec<Event> {
-        s.bytes().flat_map(|b| [Event::Pause(every), Event::Data(vec![b])]).collect()
-    };
+    let drip = |s: &str, every: i64| -> Vec<Event> { s.bytes().flat_map(|b| [Event::Pause(every), Event::Data(vec![b])]).collect() };
     assert_eq!(run(drip(get, 5 * SECOND)), (vec![408], 408));
     assert_eq!(run(drip(get, 2 * SECOND)), (vec![200], 0));
     let post = "POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 30\r\n\r\n";
@@ -914,7 +943,8 @@ fn the_largest_limits_are_no_limits() {
 /// sends something else than a front part of what it should.
 #[test]
 fn every_operation_of_the_server_can_fail() {
-    let requests = "GET /a HTTP/1.1\r\nHost: h\r\n\r\nPOST /stream HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
+    let requests =
+        "GET /a HTTP/1.1\r\nHost: h\r\n\r\nPOST /stream HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
     let setup = |w: &mut World| {
         w.set_args(&["serve", "2"]);
         w.add_incoming(vec![Event::Data(requests.as_bytes()[..40].to_vec()), Event::Data(requests.as_bytes()[40..].to_vec())]);
@@ -1014,7 +1044,9 @@ const NATIVE: [Target; 2] = [Target::Native, Target::Plain];
 /// answer: a server that closes with something unread makes the system throw it away.
 #[test]
 fn an_answer_is_not_lost_when_more_is_sent_after_it() {
-    for (target, last) in NATIVE.into_iter().flat_map(|t| [(t, "GET /a HTTP/1.0\r\n\r\n"), (t, "GET /a HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")]) {
+    for (target, last) in
+        NATIVE.into_iter().flat_map(|t| [(t, "GET /a HTTP/1.0\r\n\r\n"), (t, "GET /a HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")])
+    {
         let mut s = Running::start(server(), target, &["1"]);
         let mut c = s.connect();
         c.write_all(last.as_bytes()).expect("write");
@@ -1132,7 +1164,8 @@ fn the_example_server_works() {
         let c = s.connect();
         let mut from = BufReader::new(c.try_clone().expect("clone"));
         let mut ask = |method: &str, target: &str, body: &str| {
-            let head = format!("{method} {target} HTTP/1.1\r\nHost: h\r\nContent-Type: a/b\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            let head =
+                format!("{method} {target} HTTP/1.1\r\nHost: h\r\nContent-Type: a/b\r\nContent-Length: {}\r\n\r\n{body}", body.len());
             (&c).write_all(head.as_bytes()).expect("write");
             let a = read_answer(&mut from, method == "HEAD").expect("answer");
             (a.status, String::from_utf8(a.body.clone()).expect("text"), a)
@@ -1191,7 +1224,8 @@ fn at_the_end(line: &str) -> Vec<i64> {
 /// `http.serve_with` returns. (`interpret_in` checks that no block and no handle is left.)
 #[test]
 fn every_thread_has_a_state_of_its_own() {
-    let connection = |targets: &[&str]| whole(targets.iter().map(|t| format!("GET {t} HTTP/1.1\r\nHost: h\r\n\r\n")).collect::<String>().as_bytes());
+    let connection =
+        |targets: &[&str]| whole(targets.iter().map(|t| format!("GET {t} HTTP/1.1\r\nHost: h\r\n\r\n")).collect::<String>().as_bytes());
     for order in 0..60 {
         let (it, result) = states().interpret_in(Some(order), |w| {
             w.set_args(&["states", "3"]);
@@ -1201,7 +1235,13 @@ fn every_thread_has_a_state_of_its_own() {
         });
         let output = String::from_utf8_lossy(it.output()).into_owned();
         let end = at_the_end(output.lines().nth(1).expect("the last line"));
-        let bodies: Vec<Vec<i64>> = it.world().connections().iter().flat_map(|c| answers(&c.sent)).map(|a| at_the_end(std::str::from_utf8(&a.body).expect("text"))).collect();
+        let bodies: Vec<Vec<i64>> = it
+            .world()
+            .connections()
+            .iter()
+            .flat_map(|c| answers(&c.sent))
+            .map(|a| at_the_end(std::str::from_utf8(&a.body).expect("text")))
+            .collect();
         // A connection that nobody took before the end has no answers.
         let n = bodies.len() as i64;
         assert_eq!(end, [3, 3, n, n, n], "order {order}");
@@ -1271,7 +1311,9 @@ fn states_under_load() {
         all.extend(ask(&s, &["/stop"]));
         let n = all.len() as i64;
         assert_eq!(n, 12 * 20 * 10 + 1);
-        for (what, mut numbers) in [("shared", all.iter().map(|b| (0, b[2])).collect::<Vec<_>>()), ("own", all.iter().map(|b| (b[0], b[1])).collect())] {
+        for (what, mut numbers) in
+            [("shared", all.iter().map(|b| (0, b[2])).collect::<Vec<_>>()), ("own", all.iter().map(|b| (b[0], b[1])).collect())]
+        {
             numbers.sort_unstable();
             numbers.dedup();
             assert_eq!(numbers.len() as i64, n, "{target:?}: the {what} numbers are all different");
@@ -1388,8 +1430,14 @@ fn the_client_reads_right_and_wrong_answers() {
         ("HTTP/1.1 200\r\nContent-Length: 0\r\n\r\n".into(), "200\nContent-Length=0\n\n\n"),
         ("HTTP/1.1 200 \r\nContent-Length: 0\r\n\r\n".into(), "200\nContent-Length=0\n\n\n"),
         ("HTTP/1.0 200 OK\r\n\r\nup to the end".into(), "200\n\nup to the end\n"),
-        ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n1;x\r\nd\r\n0\r\nA: b\r\n\r\n".into(), "200\nTransfer-Encoding=chunked\n\nabcd\n"),
-        ("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Hints\r\nA: b\r\n\r\nHTTP/1.1 404 No\r\nContent-Length: 1\r\n\r\nx".into(), "404\nContent-Length=1\n\nx\n"),
+        (
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n1;x\r\nd\r\n0\r\nA: b\r\n\r\n".into(),
+            "200\nTransfer-Encoding=chunked\n\nabcd\n",
+        ),
+        (
+            "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Hints\r\nA: b\r\n\r\nHTTP/1.1 404 No\r\nContent-Length: 1\r\n\r\nx".into(),
+            "404\nContent-Length=1\n\nx\n",
+        ),
         ("HTTP/1.1 204 None\r\nContent-Length: 5\r\n\r\n".into(), "204\nContent-Length=5\n\n\n"),
         ("HTTP/1.1 304 Same\r\n\r\n".into(), "304\n\n\n"),
         ("".into(), "error 71\n"),
@@ -1454,7 +1502,10 @@ fn a_client_without_limits() {
         for size in [answer.len(), 1] {
             let (it, _) = client().interpret(|w| {
                 // A client that never gets on uses it up.
-                w.add_server("127.0.0.1:81".parse().expect("address"), answer.as_bytes().chunks(size).map(|c| Event::Data(c.to_vec())).collect());
+                w.add_server(
+                    "127.0.0.1:81".parse().expect("address"),
+                    answer.as_bytes().chunks(size).map(|c| Event::Data(c.to_vec())).collect(),
+                );
                 w.set_args(&["ask", "127.0.0.1", "81", &largest, "-1", "-1", "GET", "/", ""]);
             });
             let got = String::from_utf8_lossy(it.output()).into_owned();
@@ -1473,8 +1524,19 @@ fn the_client_sends_no_wrong_request() {
         });
         (String::from_utf8_lossy(it.output()).into_owned(), String::from_utf8_lossy(&it.world().connections()[0].sent).into_owned())
     };
-    let wrong = [("GET", "/a b"), ("GET", "/a\r\nX: y"), ("G T", "/"), ("", "/"), ("GET", ""), ("GET", "a"), ("GET", "/\u{e9}"), ("GET", "/a#b"),
-        ("GET", "*"), ("OPTIONS", "*x"), ("GET", "http://h/")];
+    let wrong = [
+        ("GET", "/a b"),
+        ("GET", "/a\r\nX: y"),
+        ("G T", "/"),
+        ("", "/"),
+        ("GET", ""),
+        ("GET", "a"),
+        ("GET", "/\u{e9}"),
+        ("GET", "/a#b"),
+        ("GET", "*"),
+        ("OPTIONS", "*x"),
+        ("GET", "http://h/"),
+    ];
     for (method, target) in wrong {
         assert_eq!(run(method, target, ""), ("error 22\n".into(), String::new()), "{method} {target}");
     }
@@ -1489,7 +1551,8 @@ fn the_client_sends_no_wrong_request() {
 fn every_operation_of_the_client_can_fail() {
     let setup = |w: &mut World| {
         w.add_file("/etc/hosts", "127.0.0.1 server\n");
-        let answer = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\nHTTP/1.1 404 No\r\nContent-Length: 4\r\n\r\nnone";
+        let answer =
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\nHTTP/1.1 404 No\r\nContent-Length: 4\r\n\r\nnone";
         w.add_server("127.0.0.1:80".parse().expect("address"), answer.as_bytes().chunks(30).map(|c| Event::Data(c.to_vec())).collect());
         w.set_args(&["ask", "server", "80", "1000", "10000", "60000", "GET", "/", ""]);
     };
@@ -1510,7 +1573,10 @@ fn random_answers() {
         let body: String = (0..rng.below(20)).map(|_| *rng.pick(&['a', '\r', '\n', '0'])).collect();
         let mut v = match rng.below(3) {
             0 => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()),
-            1 => format!("HTTP/1.1 100 C\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n", body.len().max(1)),
+            1 => format!(
+                "HTTP/1.1 100 C\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+                body.len().max(1)
+            ),
             _ => format!("HTTP/1.0 404\r\nA: b\r\n\r\n{body}"),
         }
         .into_bytes();

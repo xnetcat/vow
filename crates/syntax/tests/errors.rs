@@ -22,20 +22,10 @@ const LIBRARY: ParseOptions = ParseOptions { allow_builtin: true, visible: None 
 /// what was expected and what was found, and records the code as covered.
 fn only(code: &'static str, src: &str) -> String {
     let diags = errs(&format!("{PRELUDE}\n{src}"));
-    assert!(
-        diags.len() == 1 && diags[0].code == code,
-        "expected exactly one {code} for {src:?}, got:\n{}",
-        render(&diags)
-    );
+    assert!(diags.len() == 1 && diags[0].code == code, "expected exactly one {code} for {src:?}, got:\n{}", render(&diags));
     let m = &diags[0].message;
-    assert!(
-        m.contains("expected") && m.contains("found"),
-        "message lacks expected/found: {m}"
-    );
-    assert!(
-        !m.ends_with('.') && !m.contains('\n'),
-        "message must be one line without a period: {m}"
-    );
+    assert!(m.contains("expected") && m.contains("found"), "message lacks expected/found: {m}");
+    assert!(!m.ends_with('.') && !m.contains('\n'), "message must be one line without a period: {m}");
     SEEN.lock().unwrap().insert(code);
     m.clone()
 }
@@ -82,14 +72,8 @@ fn parse_errors() {
     only("E0100", "type T { a b }");
     only("E0100", "fn t(x: i64) -> i64 { fn() => x }");
     only("E0100", "fn t(x: i64) -> i64 -> i64 { fn(y: i64,) => x }");
-    only(
-        "E0100",
-        "fn t(n: Nat) -> Nat { match n { zero => n, succ() => n } }",
-    );
-    only(
-        "E0100",
-        "fn t(n: Nat) -> Nat { match n { zero => n, succ(k,,) => n } }",
-    );
+    only("E0100", "fn t(n: Nat) -> Nat { match n { zero => n, succ() => n } }");
+    only("E0100", "fn t(n: Nat) -> Nat { match n { zero => n, succ(k,,) => n } }");
     only("E0100", "fn t(n: Nat) -> Nat { match n { _ } }");
     only("E0100", "fn t(c: Bool) -> i64 { if c 1 else { 2 } }");
     only("E0100", "fn t(c: Bool) -> i64 { if c { 1 } else 2 }");
@@ -132,11 +116,7 @@ fn operator_errors() {
 
 #[test]
 fn depth_and_level_errors() {
-    let deep = format!(
-        "fn t() -> i64 {{ {}1{} }}",
-        "(".repeat(300),
-        ")".repeat(300)
-    );
+    let deep = format!("fn t() -> i64 {{ {}1{} }}", "(".repeat(300), ")".repeat(300));
     only("E0103", &deep);
     let chain = format!("fn t() -> i64 {{ 1{} }}", " + 1".repeat(5000));
     only("E0103", &chain);
@@ -156,10 +136,7 @@ fn depth_and_level_errors() {
         e = format!("f({e}{})", ", 1".repeat(100));
     }
     only("E0103", &format!("fn t(f: i64) -> i64 {{ {e} }}"));
-    only(
-        "E0103",
-        &format!("proc t() -> i64 {{ p(1){} }}", " + p(1)".repeat(1900)),
-    );
+    only("E0103", &format!("proc t() -> i64 {{ p(1){} }}", " + p(1)".repeat(1900)));
     only("E0104", "fn t() -> Type(4294967297) { Type(4294967296) }");
 }
 
@@ -183,14 +160,8 @@ fn resolution_errors() {
     only("E1003", "axiom refl: i64;");
     only("E1003", "fn T.a() -> i64 { 0 } type T { a }");
     only("E1004", "type T { a, b, a }");
-    only(
-        "E1005",
-        "fn t(x: Pair(i64, i64)) -> i64 { match x { mk(a, a) => a } }",
-    );
-    only(
-        "E1005",
-        "fn t(x: Pair(i64, i64)) -> i64 { match x with h { mk(h, b) => b } }",
-    );
+    only("E1005", "fn t(x: Pair(i64, i64)) -> i64 { match x { mk(a, a) => a } }");
+    only("E1005", "fn t(x: Pair(i64, i64)) -> i64 { match x with h { mk(h, b) => b } }");
 }
 
 #[test]
@@ -223,9 +194,7 @@ fn forbidden_proc_call() {
 
 #[test]
 fn several_errors_in_one_declaration() {
-    let diags = errs(&format!(
-        "{PRELUDE}\nfn t() -> i64 {{ let a = nope; let b = _; five }}"
-    ));
+    let diags = errs(&format!("{PRELUDE}\nfn t() -> i64 {{ let a = nope; let b = _; five }}"));
     let codes: Vec<_> = diags.iter().map(|d| d.code).collect();
     assert_eq!(codes, ["E1001", "E1002", "E1006"]);
 }
@@ -240,36 +209,19 @@ axiom e: ;
 fn ok() -> i64 { 1 }";
     let diags = errs(src);
     let codes: Vec<_> = diags.iter().map(|d| d.code).collect();
-    assert_eq!(
-        codes,
-        ["E0100", "E1004", "E0100", "E1001", "E0100"],
-        "{}",
-        render(&diags)
-    );
+    assert_eq!(codes, ["E0100", "E1004", "E0100", "E1001", "E0100"], "{}", render(&diags));
     // Errors are sorted by position and lines up with the declarations.
-    let lines: Vec<usize> = diags
-        .iter()
-        .map(|d| src[..d.span.start as usize].matches('\n').count())
-        .collect();
+    let lines: Vec<usize> = diags.iter().map(|d| src[..d.span.start as usize].matches('\n').count()).collect();
     assert_eq!(lines, [0, 1, 2, 3, 4]);
     // Junk before the first declaration is one error, then parsing resumes.
     let diags = errs("1 2 3 } fn ok() -> i64 { nope }");
-    assert_eq!(
-        diags.iter().map(|d| d.code).collect::<Vec<_>>(),
-        ["E0100", "E1001"]
-    );
+    assert_eq!(diags.iter().map(|d| d.code).collect::<Vec<_>>(), ["E0100", "E1001"]);
     // A lambda inside a body does not look like a recovery point.
     let diags = errs("fn a() -> i64 { let f = fn(x: i64) => x; 1 + } fn b() -> i64 { nope }");
-    assert_eq!(
-        diags.iter().map(|d| d.code).collect::<Vec<_>>(),
-        ["E0100", "E1001"]
-    );
+    assert_eq!(diags.iter().map(|d| d.code).collect::<Vec<_>>(), ["E0100", "E1001"]);
     // A declaration cut short by the next one.
     let diags = errs("fn a() -> i64 { 1\nfn b() -> i64 { nope }");
-    assert_eq!(
-        diags.iter().map(|d| d.code).collect::<Vec<_>>(),
-        ["E0100", "E1001"]
-    );
+    assert_eq!(diags.iter().map(|d| d.code).collect::<Vec<_>>(), ["E0100", "E1001"]);
 }
 
 #[test]
@@ -292,13 +244,7 @@ fn good2(t: T(i64)) -> T(i64) { T.a(i64) }",
     assert!(diags.iter().all(|d| d.code == "E0100"));
     assert_eq!(g.kind("bad"), Some(GlobalKind::Fn { params: 1 }));
     assert_eq!(g.kind("T"), Some(GlobalKind::Data { params: 1 }));
-    assert_eq!(
-        g.kind("T.a"),
-        Some(GlobalKind::Ctor {
-            params: 1,
-            fields: 0
-        })
-    );
+    assert_eq!(g.kind("T.a"), Some(GlobalKind::Ctor { params: 1, fields: 0 }));
     assert_eq!(g.kind("T.b"), None);
     assert_eq!(g.kind("pr"), Some(GlobalKind::Proc { params: 2 }));
     assert_eq!(g.kind("ax"), Some(GlobalKind::Const));
@@ -307,47 +253,22 @@ fn good2(t: T(i64)) -> T(i64) { T.a(i64) }",
 
     // Resolution failures.
     let mut g = Globals::with_builtins();
-    let diags = parse_file(
-        &mut g,
-        0,
-        "fn bad() -> i64 { nope } type U { u(x: nope) } fn good() -> U { U.u(bad()) }",
-        &ParseOptions::default(),
-    )
-    .unwrap_err();
-    assert_eq!(
-        diags.iter().map(|d| d.code).collect::<Vec<_>>(),
-        ["E1001", "E1001"]
-    );
-    assert_eq!(
-        g.kind("U.u"),
-        Some(GlobalKind::Ctor {
-            params: 0,
-            fields: 1
-        })
-    );
+    let diags =
+        parse_file(&mut g, 0, "fn bad() -> i64 { nope } type U { u(x: nope) } fn good() -> U { U.u(bad()) }", &ParseOptions::default())
+            .unwrap_err();
+    assert_eq!(diags.iter().map(|d| d.code).collect::<Vec<_>>(), ["E1001", "E1001"]);
+    assert_eq!(g.kind("U.u"), Some(GlobalKind::Ctor { params: 0, fields: 1 }));
 
     // A failure before the name is known registers nothing.
     let mut g = Globals::with_builtins();
-    parse_file(
-        &mut g,
-        0,
-        "fn (x: i64) -> i64 { x }",
-        &ParseOptions::default(),
-    )
-    .unwrap_err();
+    parse_file(&mut g, 0, "fn (x: i64) -> i64 { x }", &ParseOptions::default()).unwrap_err();
     assert_eq!(g.kind("x"), None);
 }
 
 #[test]
 fn reserved_prefix_errors() {
     let mut globals = Globals::with_builtins();
-    parse_file(
-        &mut globals,
-        0,
-        "fn std.one() -> i64 { 1 }\ntype std.Unit2 { u }",
-        &ParseOptions::default(),
-    )
-    .expect("library parses");
+    parse_file(&mut globals, 0, "fn std.one() -> i64 { 1 }\ntype std.Unit2 { u }", &ParseOptions::default()).expect("library parses");
     globals.reserve_prefix("std");
     for (src, name) in [
         ("fn std.two() -> i64 { 2 }", "std.two"),
@@ -355,22 +276,17 @@ fn reserved_prefix_errors() {
         ("type std.T { a }", "std.T"),
         ("axiom std.x.y: i64;", "std.x.y"),
     ] {
-        let diags =
-            parse_file(&mut globals.clone(), 1, src, &ParseOptions::default()).expect_err(src);
+        let diags = parse_file(&mut globals.clone(), 1, src, &ParseOptions::default()).expect_err(src);
         assert_eq!(diags.len(), 1, "{src}: {}", render(&diags));
         assert_eq!(diags[0].code, codes::RESERVED_PREFIX, "{src}");
         let m = &diags[0].message;
-        assert!(
-            m.contains("expected") && m.contains("found") && m.contains(name),
-            "{m}"
-        );
+        assert!(m.contains("expected") && m.contains("found") && m.contains(name), "{m}");
         SEEN.lock().unwrap().insert(codes::RESERVED_PREFIX);
     }
     // Library names stay usable, and names that merely start with the same letters are
     // not reserved.
     let ok = "fn standard() -> i64 { std.one() }\nfn stdx.f(u: std.Unit2) -> i64 { 0 }";
-    parse_file(&mut globals.clone(), 1, ok, &ParseOptions::default())
-        .unwrap_or_else(|d| panic!("{}", render(&d)));
+    parse_file(&mut globals.clone(), 1, ok, &ParseOptions::default()).unwrap_or_else(|d| panic!("{}", render(&d)));
 }
 
 #[test]
@@ -414,13 +330,7 @@ fn string_errors() {
     let src = format!("{PRELUDE}\nfn t() -> i64 {{ \"ab\\qc\" }} fn u() -> i64 {{ nope }}");
     let diags = errs(&src);
     let at = src.find("\\q").unwrap() as u32;
-    assert_eq!(
-        diags
-            .iter()
-            .map(|d| (d.code, d.span.start, d.span.end))
-            .collect::<Vec<_>>()[0],
-        ("E0006", at, at + 2)
-    );
+    assert_eq!(diags.iter().map(|d| (d.code, d.span.start, d.span.end)).collect::<Vec<_>>()[0], ("E0006", at, at + 2));
     assert_eq!(diags[1].code, "E1001");
 }
 
@@ -429,10 +339,7 @@ fn version_1_syntax_errors() {
     let m = only("E0105", "type T { mk(ref x: i64) }");
     assert!(m.contains("a constructor field"), "{m}");
     only("E0105", "type T(ref A: Type) { mk }");
-    only(
-        "E0105",
-        "proc t() -> i64 { loop (ref i: i64 = 0) -> i64 { break(i) } }",
-    );
+    only("E0105", "proc t() -> i64 { loop (ref i: i64 = 0) -> i64 { break(i) } }");
     let m = only("E0106", "proc t(n: i64) -> i64 decreases n { 0 }");
     assert!(m.contains("only a `fn`"), "{m}");
     only("E0107", "import \"a.vow\";");
@@ -447,31 +354,17 @@ fn version_1_syntax_errors() {
     only("E0100", "proc t() -> i64 { break() }");
     only("E0100", "proc t() -> i64 { break(1, 2) }");
     only("E0100", "proc t() -> i64 { continue }");
-    only(
-        "E0100",
-        "proc t() -> i64 { loop (i: i64) -> i64 { break(i) } }",
-    );
-    only(
-        "E0100",
-        "proc t() -> i64 { loop (i = 0) -> i64 { break(i) } }",
-    );
-    only(
-        "E0100",
-        "proc t() -> i64 { loop (i: i64 = 0) { break(i) } }",
-    );
+    only("E0100", "proc t() -> i64 { loop (i: i64) -> i64 { break(i) } }");
+    only("E0100", "proc t() -> i64 { loop (i = 0) -> i64 { break(i) } }");
+    only("E0100", "proc t() -> i64 { loop (i: i64 = 0) { break(i) } }");
     only("E0100", "proc t() -> i64 { loop -> i64 { break(0) } }");
     only("E0100", "fn t(n: i64) -> i64 decreases { 0 }");
     only("E0100", "type T : Own() { a }");
     only("E0100", "type T : i64 { a }");
     only("E0100", "fn t(ghost ref x: i64) -> i64 { 0 }");
     // A failed `export fn` does not stop recovery at its own `fn`.
-    let diags = errs(&format!(
-        "{PRELUDE}\nexport fn e( {{ 0 }} fn u() -> i64 {{ nope }}"
-    ));
-    assert_eq!(
-        diags.iter().map(|d| d.code).collect::<Vec<_>>(),
-        ["E0100", "E1001"]
-    );
+    let diags = errs(&format!("{PRELUDE}\nexport fn e( {{ 0 }} fn u() -> i64 {{ nope }}"));
+    assert_eq!(diags.iter().map(|d| d.code).collect::<Vec<_>>(), ["E0100", "E1001"]);
 }
 
 #[test]
@@ -481,20 +374,11 @@ fn version_1_resolution_errors() {
     only("E1012", "builtin type T : Own;");
     only("E1013", "proc t() -> i64 { continue(1) }");
     only("E1013", "proc t() -> i64 { break(0) }");
-    let m = only(
-        "E1013",
-        "proc t() -> i64 { loop () -> i64 { let f = fn(x: i64) => break(x); break(0) } }",
-    );
+    let m = only("E1013", "proc t() -> i64 { loop () -> i64 { let f = fn(x: i64) => break(x); break(0) } }");
     assert!(m.contains("inside a lambda"), "{m}");
-    only(
-        "E1014",
-        "proc t() -> i64 { loop (i: i64 = 0) -> i64 { continue(1, 2) } }",
-    );
+    only("E1014", "proc t() -> i64 { loop (i: i64 = 0) -> i64 { continue(1, 2) } }");
     only("E1010", "fn t() -> i64 { loop () -> i64 { break(0) } }");
-    only(
-        "E1010",
-        "proc t() -> i64 { loop (i: i64 = 0, ghost g: i64 = 0) -> i64 { continue(1, p(2)) } }",
-    );
+    only("E1010", "proc t() -> i64 { loop (i: i64 = 0, ghost g: i64 = 0) -> i64 { continue(1, p(2)) } }");
 }
 
 #[test]
@@ -502,10 +386,7 @@ fn not_visible_error() {
     let mut globals = Globals::with_builtins();
     parse_file(&mut globals, 0, PRELUDE, &ParseOptions::default()).expect("library parses");
     let hidden = std::collections::HashSet::new();
-    let options = ParseOptions {
-        allow_builtin: false,
-        visible: Some(&hidden),
-    };
+    let options = ParseOptions { allow_builtin: false, visible: Some(&hidden) };
     for (src, name) in [
         ("fn t(n: Nat) -> i64 { 0 }", "Nat"),
         ("fn t() -> i64 { five() }", "five"),
@@ -517,11 +398,7 @@ fn not_visible_error() {
         assert_eq!(diags[0].code, codes::NOT_VISIBLE, "{src}");
         let m = &diags[0].message;
         assert!(m.contains("expected") && m.contains("found"), "{m}");
-        assert!(
-            m.contains("declared in a file that is not imported")
-                && m.contains(&format!("`{name}`")),
-            "{m}"
-        );
+        assert!(m.contains("declared in a file that is not imported") && m.contains(&format!("`{name}`")), "{m}");
         SEEN.lock().unwrap().insert(codes::NOT_VISIBLE);
     }
 }
@@ -575,7 +452,10 @@ fn derive_errors() {
     for (code, src) in [
         ("E1041", "type B { b } type A { a(x: B) } derive (eq)"),
         ("E1042", "type A { a(x: (Nat) -> Nat) } derive (eq)"),
-        ("E1043", "type json.Value { int(n: i64) } fn json.put(v: json.Value) -> json.Value { v } type A { a(ghost m: i64) } derive (json)"),
+        (
+            "E1043",
+            "type json.Value { int(n: i64) } fn json.put(v: json.Value) -> json.Value { v } type A { a(ghost m: i64) } derive (json)",
+        ),
     ] {
         // As a file of the library, whose functions derived code calls.
         let src = format!("{PRELUDE}\n{src}");
@@ -717,7 +597,10 @@ fn service_errors() {
     e("E1055", "fn t() -> i64 { Clock.now() }");
     e("E1055", "proc a() -> i64 needs Clock { 1 } fn t() -> i64 { a() }");
     // What would lose the need: the name as a value, and a call of what is started from outside.
-    let m = e("E1056", "proc a(x: i64) -> i64 needs Clock { x } proc ap(f: proc(x: i64) -> i64) -> i64 { f(1) } proc t() -> i64 needs Clock { ap(a) }");
+    let m = e(
+        "E1056",
+        "proc a(x: i64) -> i64 needs Clock { x } proc ap(f: proc(x: i64) -> i64) -> i64 { f(1) } proc t() -> i64 needs Clock { ap(a) }",
+    );
     assert!(m.contains("`Clock`"), "{m}");
     e("E1056", "proc main() -> i64 needs Clock { 1 } proc t() -> i64 { main() }");
 }
@@ -755,10 +638,12 @@ proc service() -> i64 { let provide = 1; needs(provide, provide) }";
 /// Who calls whom down to the operation, and both ways to repair it.
 #[test]
 fn a_missing_service_says_why_and_what_to_do() {
-    let d = errs(&format!("{PRELUDE} {CLOCK}
+    let d = errs(&format!(
+        "{PRELUDE} {CLOCK}
 proc a(n: i64) -> i64 needs Clock {{ Clock.sleep(n) }}
 proc b(n: i64) -> i64 needs Fake, Clock {{ a(n) }}
-proc c(n: i64) -> i64 needs Fake {{ b(n) }}"));
+proc c(n: i64) -> i64 needs Fake {{ b(n) }}"
+    ));
     assert_eq!((d.len(), d[0].code), (1, "E1050"), "{}", render(&d));
     assert_eq!(
         d[0].notes,

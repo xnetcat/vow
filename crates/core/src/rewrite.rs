@@ -135,7 +135,14 @@ fn render(src: &str, within: Span, edits: &[&Edit], found: &dyn Fn(Span, Slot) -
                 Piece::Source(s) => {
                     // All of it lies in what this edit takes away or outside of every edit, so
                     // this ends.
-                    let own: Vec<&Edit> = edits.iter().enumerate().filter(|(j, o)| *j != i && o.span.start >= s.start && o.span.end <= s.end && o.after.is_none_or(|from| s.start <= from)).map(|(_, o)| *o).collect();
+                    let own: Vec<&Edit> = edits
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, o)| {
+                            *j != i && o.span.start >= s.start && o.span.end <= s.end && o.after.is_none_or(|from| s.start <= from)
+                        })
+                        .map(|(_, o)| *o)
+                        .collect();
                     out.push_str(&render(src, *s, &own, found)?);
                     moved = Some(*s);
                 }
@@ -169,7 +176,12 @@ mod tests {
     fn insertions_at_one_place_nest() {
         let src = "a[i][j]";
         let mut inner = Change::default();
-        inner.before(0, 0, vec![Piece::Found(whole(src), Slot::Element)]).replace(1, 2, 0, vec![", ".into()]).replace(3, 4, 0, vec![")".into()]);
+        inner.before(0, 0, vec![Piece::Found(whole(src), Slot::Element)]).replace(1, 2, 0, vec![", ".into()]).replace(
+            3,
+            4,
+            0,
+            vec![")".into()],
+        );
         let mut outer = Change::default();
         outer.before(0, 0, vec!["GET(".into()]).replace(4, 5, 0, vec![", ".into()]).replace(6, 7, 0, vec![")".into()]);
         assert_eq!(run(src, &[&inner, &outer]).as_deref(), Some("GET(get(a, i), j)"));

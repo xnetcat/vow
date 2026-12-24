@@ -215,7 +215,9 @@ rose(\"r\", [rose(\"s\", []), rose(\"t\", [])])
 /// The loops of a list: a million elements in a stack of a few megabytes, without the optimiser too.
 #[test]
 fn a_long_list_does_not_use_the_stack() {
-    let src = files(&format!("{RECURSIVE}{}", "
+    let src = files(&format!(
+        "{RECURSIVE}{}",
+        "
 proc chain(k: i64) -> Chain(Str) {
   loop (i: i64 = 0, c: Chain(Str) = Chain.nil(Str)) -> Chain(Str) {
     if i < k { continue(i + 1, Chain.cons(Str, Str.from_i64(i), c)) } else { break(c) }
@@ -235,7 +237,8 @@ proc main() -> i64 {
   // `free`, `eq` and `clone` of this one are loops for each constructor.
   let b = back(1000000); let e = Back.clone(b); yes(Back.eq(b, e)); Back.free(b); Back.free(e);
   0
-}"));
+}"
+    ));
     let env = check_files(&src.iter().map(String::as_str).collect::<Vec<_>>()).unwrap_or_else(|d| panic!("{d:#?}"));
     let linux = vow_lower::lower_for(&env, Target::X86_64Linux).unwrap_or_else(|d| panic!("{d:#?}"));
     for (name, o) in [("plain", native(&linux)), ("optimised", native_with(&linux, &Options::default()))] {
@@ -454,17 +457,29 @@ fn errors_name_the_field_and_the_function() {
         ("type A { a } derive (free, copy)", "E1040", "expected each of the words once, found `copy`"),
         ("type A { a } derive (eq, eq)", "E1040", "found `eq` again"),
         ("type A { a } derive ()", "E0100", "expected a word such as `free` or `eq`"),
-        ("type B { b } type A { a(x: B) } derive (eq)", "E1041", "field `x` needs `B.eq`, which does not exist\nwrite `B.eq` before `A`, or add `eq` to the `derive` of `B`"),
+        (
+            "type B { b } type A { a(x: B) } derive (eq)",
+            "E1041",
+            "field `x` needs `B.eq`, which does not exist\nwrite `B.eq` before `A`, or add `eq` to the `derive` of `B`",
+        ),
         ("type B { b } type A { a(x: B) } derive (json)", "E1041", "cannot derive `to_json` for `A`: field `x` needs `B.to_json`"),
         ("type B : Own { b } type A : Own { a(x: vec.Vec(B)) } derive (clone)", "E1041", "field `x` needs `B.clone`"),
         ("type B : Own { b } type A : Own { a(x: B) } derive (free)", "E1041", "field `x` needs `B.free`"),
-        ("type B { b } fn B.eq(x: i64) -> Bool { true } type A { a(x: B) } derive (eq)", "E1041", "needs `B.eq` with 2 parameters, found 1"),
+        (
+            "type B { b } fn B.eq(x: i64) -> Bool { true } type A { a(x: B) } derive (eq)",
+            "E1041",
+            "needs `B.eq` with 2 parameters, found 1",
+        ),
         ("type A : Own { a(x: map.Map(Str)) } derive (hash)", "E1041", "field `x` needs `hash.of_map`, which does not exist"),
         ("type A { a(f: (i64) -> i64) } derive (eq)", "E1042", "the type of field `f` has no name"),
         ("type A : Own { a(p: vec.Vec(proc(x: i64) -> i64)) } derive (show)", "E1042", "the type of field `p` has no name"),
         ("type A { a(n: i64, ghost m: i64) } derive (json)", "E1043", "the ghost field `m`"),
         ("type A { a(n: i64, ghost h: Eq(i64, n, 0)) } derive (json)", "E2035", "could not prove `h`"),
-        ("type A : Own { eq(f: Str), b } derive (eq)", "E1003", "found `A.eq` which is already declared\nthis is in what `derive` wrote for `eq`"),
+        (
+            "type A : Own { eq(f: Str), b } derive (eq)",
+            "E1003",
+            "found `A.eq` which is already declared\nthis is in what `derive` wrote for `eq`",
+        ),
         ("fn A.eq(x: i64) -> i64 { x } type A { a } derive (eq)", "E1003", "found `A.eq`"),
         // Not derived twice, and no way to hide that something is linear.
         ("type A { a(s: Str) } derive (clone)", "E2028", "field `s` has a linear type"),

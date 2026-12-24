@@ -85,8 +85,8 @@ use std::rc::Rc;
 
 use vow_core::builtins::*;
 use vow_core::{
-    AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Param, RecDecl, Sort, Span, Term,
-    TermRef, TypeConstDecl,
+    AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Param, RecDecl, Sort, Span, Term, TermRef,
+    TypeConstDecl,
 };
 
 use check::{Checker, Mode, Pos, Rec};
@@ -190,7 +190,6 @@ impl Worker {
         }
     }
 }
-
 
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -325,7 +324,8 @@ impl Core {
     fn new() -> Self {
         let mut rc = Core { globals: Globals::default(), assumptions: Vec::new() };
         rc.globals.insert(I64.into(), Global { ty: sort_term(Sort::Type(0)), kind: Kind::Opaque });
-        let effect = Term::Pi { mult: Mult::Many, name: "_".into(), dom: sort_term(Sort::Own), cod: sort_term(Sort::Type(0)), span: Span::NONE };
+        let effect =
+            Term::Pi { mult: Mult::Many, name: "_".into(), dom: sort_term(Sort::Own), cod: sort_term(Sort::Type(0)), span: Span::NONE };
         rc.globals.insert(PROC.into(), Global { ty: mk(effect), kind: Kind::Opaque });
         for (name, ctors) in [(BOOL, &["true", "false"][..]), (UNIT, &["unit"][..])] {
             let ctors = ctors.iter().map(|c| CtorDecl { name: (*c).into(), fields: Vec::new(), span: Span::NONE });
@@ -571,7 +571,10 @@ impl Core {
                     return err(
                         E_POSITIVITY,
                         f.span,
-                        format!("`{}` occurs in field `{}` other than as its whole type on its parameters or as a type that is held there", d.name, f.name),
+                        format!(
+                            "`{}` occurs in field `{}` other than as its whole type on its parameters or as a type that is held there",
+                            d.name, f.name
+                        ),
                     );
                 }
                 let k = ck.check_type(&mut ctx, &f.ty)?;

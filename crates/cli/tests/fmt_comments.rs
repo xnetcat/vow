@@ -112,32 +112,34 @@ fn a_comment_at_every_place() {
     let all = std::env::var_os("VOW_TEST_ALL_COMMENTS").is_some();
     let found = std::sync::Mutex::new((0, BTreeMap::<&str, Vec<(String, String)>>::new()));
     let parts: Vec<&[(&str, &str)]> = FORMS.chunks(FORMS.len().div_ceil(4)).collect();
-    at_once(&parts, |_, forms| for (_, program) in *forms {
-        let src = *program;
-        assert!(format(src).is_ok(), "{src}");
-        let tokens = tokens(src);
-        let n = tokens.len() + 1;
-        let mut cases: Vec<Vec<(usize, usize, &str)>> = (0..n * 3).map(|k| vec![(k / 3, k % 3, "a")]).collect();
-        let pairs = (0..n * 3).flat_map(|k| (k / 3..n).flat_map(move |j| (0..3).map(move |g| vec![(k / 3, k % 3, "a"), (j, g, "b")])));
-        cases.extend(pairs.enumerate().filter(|(i, _)| all || i % 7 == 0).map(|p| p.1));
-        for c in cases {
-            let src = commented(&tokens, &c);
-            // One that says more stands where the short one does.
-            let longer = |short: &str| short.replace("// a\n", &format!("// {LONG}\n"));
-            let longer = |once: &str| Some(format(&longer(&src)).ok()?).filter(|l| *l != longer(once));
-            let result = trouble(format, &src).and_then(|once| match longer(&once) {
-                Some(other) => Err(("another layout with a longer comment", format!("{once}--- longer\n{other}"))),
-                None => Ok(()),
-            });
-            let mut found = match result {
-                Ok(()) => found.lock().expect("a count"),
-                Err((what, why)) => {
-                    let mut f = found.lock().expect("a count");
-                    f.1.entry(what).or_default().push((src, why));
-                    f
-                }
-            };
-            found.0 += 1;
+    at_once(&parts, |_, forms| {
+        for (_, program) in *forms {
+            let src = *program;
+            assert!(format(src).is_ok(), "{src}");
+            let tokens = tokens(src);
+            let n = tokens.len() + 1;
+            let mut cases: Vec<Vec<(usize, usize, &str)>> = (0..n * 3).map(|k| vec![(k / 3, k % 3, "a")]).collect();
+            let pairs = (0..n * 3).flat_map(|k| (k / 3..n).flat_map(move |j| (0..3).map(move |g| vec![(k / 3, k % 3, "a"), (j, g, "b")])));
+            cases.extend(pairs.enumerate().filter(|(i, _)| all || i % 7 == 0).map(|p| p.1));
+            for c in cases {
+                let src = commented(&tokens, &c);
+                // One that says more stands where the short one does.
+                let longer = |short: &str| short.replace("// a\n", &format!("// {LONG}\n"));
+                let longer = |once: &str| Some(format(&longer(&src)).ok()?).filter(|l| *l != longer(once));
+                let result = trouble(format, &src).and_then(|once| match longer(&once) {
+                    Some(other) => Err(("another layout with a longer comment", format!("{once}--- longer\n{other}"))),
+                    None => Ok(()),
+                });
+                let mut found = match result {
+                    Ok(()) => found.lock().expect("a count"),
+                    Err((what, why)) => {
+                        let mut f = found.lock().expect("a count");
+                        f.1.entry(what).or_default().push((src, why));
+                        f
+                    }
+                };
+                found.0 += 1;
+            }
         }
     });
     let (count, mut found) = found.into_inner().expect("a count");

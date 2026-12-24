@@ -17,10 +17,7 @@ fn base() -> Program {
     Program {
         types: vec![TypeDef {
             name: "Pair".into(),
-            ctors: vec![
-                CtorDef { name: "P".into(), fields: vec![Ty::I64, Ty::Bool] },
-                CtorDef { name: "Q".into(), fields: vec![] },
-            ],
+            ctors: vec![CtorDef { name: "P".into(), fields: vec![Ty::I64, Ty::Bool] }, CtorDef { name: "Q".into(), fields: vec![] }],
         }],
         funcs: vec![func(0, vec![], Ty::I64, int(0))],
         main: FuncId(0),
@@ -77,10 +74,7 @@ fn let_(local: u32, val: Expr, body: Expr) -> Expr {
 #[test]
 fn the_base_programs_are_valid() {
     accept(&base());
-    accept(&main_with(
-        vec![Ty::I64, Ty::Bool],
-        match_pair(pair(1, true), vec![LocalId(0), LocalId(1)], Ty::I64, l(0), int(2)),
-    ));
+    accept(&main_with(vec![Ty::I64, Ty::Bool], match_pair(pair(1, true), vec![LocalId(0), LocalId(1)], Ty::I64, l(0), int(2))));
 }
 
 #[test]
@@ -131,10 +125,7 @@ fn locals() {
     // Used before its binder.
     reject(main_with(vec![Ty::I64], let_(0, l(0), l(0))), "outside its binder's scope");
     // Used after its binder's scope ended.
-    reject(
-        main_with(vec![Ty::I64, Ty::I64], add(let_(0, int(1), l(0)), l(0))),
-        "outside its binder's scope",
-    );
+    reject(main_with(vec![Ty::I64, Ty::I64], add(let_(0, int(1), l(0)), l(0))), "outside its binder's scope");
     // A match binder used in another arm.
     reject(
         main_with(vec![Ty::I64, Ty::Bool], match_pair(pair(1, true), vec![LocalId(0), LocalId(1)], Ty::I64, int(1), l(0))),
@@ -142,10 +133,7 @@ fn locals() {
     );
     reject(with_func(1, vec![Ty::I64], Ty::I64, let_(0, int(1), int(2))), "assigns parameter 0");
     reject(main_with(vec![Ty::I64], let_(0, int(1), let_(0, int(2), l(0)))), "assigned more than once");
-    reject(
-        main_with(vec![Ty::I64], add(let_(0, int(1), l(0)), let_(0, int(2), l(0)))),
-        "assigned more than once",
-    );
+    reject(main_with(vec![Ty::I64], add(let_(0, int(1), l(0)), let_(0, int(2), l(0)))), "assigned more than once");
     reject(
         main_with(
             vec![Ty::I64, Ty::Bool],
@@ -205,10 +193,7 @@ fn ifs() {
 fn matches() {
     let locals = vec![Ty::I64, Ty::Bool];
     let binders = vec![LocalId(0), LocalId(1)];
-    reject(
-        main_with(locals.clone(), match_pair(int(3), binders.clone(), Ty::I64, int(1), int(2))),
-        "a match scrutinee has type I64",
-    );
+    reject(main_with(locals.clone(), match_pair(int(3), binders.clone(), Ty::I64, int(1), int(2))), "a match scrutinee has type I64");
     reject(
         main_with(locals.clone(), match_pair(pair(1, true), vec![LocalId(0)], Ty::I64, int(1), int(2))),
         "match arm 0 has 1 binders for 2 fields",
@@ -231,10 +216,7 @@ fn matches() {
         *ty = TypeId(8);
     }
     reject(main_with(locals.clone(), wrong_ty), "type 8 does not exist");
-    reject(
-        main_with(locals, match_pair(pair(1, true), binders, Ty::Data(TypeId(2)), int(1), int(2))),
-        "type 2 does not exist",
-    );
+    reject(main_with(locals, match_pair(pair(1, true), binders, Ty::Data(TypeId(2)), int(1), int(2))), "type 2 does not exist");
 }
 
 #[test]
@@ -395,10 +377,7 @@ fn export_names_and_signatures() {
     reject(with_exports(vec![], Ty::I64, int(0), &[("f", 1), ("g", 0), ("f", 0)]), "export 2 (f): the name is exported more than once");
     reject(with_exports(vec![], Ty::I64, int(0), &[("f", 7)]), "export 0 (f): function 7 does not exist");
     reject(with_exports(vec![Ty::Unit], Ty::I64, int(0), &[("f", 1)]), "parameter 0 of f has type Unit");
-    reject(
-        with_exports(vec![Ty::I64, Ty::Data(TypeId(0))], Ty::I64, int(0), &[("f", 1)]),
-        "export parameters must be I64, F64 or Bool",
-    );
+    reject(with_exports(vec![Ty::I64, Ty::Data(TypeId(0))], Ty::I64, int(0), &[("f", 1)]), "export parameters must be I64, F64 or Bool");
     reject(
         with_exports(vec![], Ty::Data(TypeId(0)), ctor(TypeId(0), 1, vec![]), &[("f", 1)]),
         "export results must be I64, F64, Bool or Unit",

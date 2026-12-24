@@ -82,7 +82,11 @@ proc main() -> i64 {{
     let expected = |n: i64| {
         let l: Vec<i64> = (0..n).map(|x| x + 7).chain(3..9).collect();
         let sum = |l: &[i64]| l.iter().fold(0i64, |a, x| a.wrapping_mul(31).wrapping_add(*x));
-        let some = l.iter().flat_map(|&x| match x & 3 { 0 => vec![], 1 => vec![x, -x], _ => vec![x] });
+        let some = l.iter().flat_map(|&x| match x & 3 {
+            0 => vec![],
+            1 => vec![x, -x],
+            _ => vec![x],
+        });
         let named: Vec<i64> = some.map(|x| x * 3).filter(|y| *y >= 100).collect();
         [sum(&l), sum(&named)]
     };
@@ -208,7 +212,11 @@ proc main() -> i64 {{
     let total = |n: i64, up: i64| {
         (1..=n).rev().fold(0i64, |acc, i| {
             let k = i.to_string().len() as i64;
-            if i % 2 == 0 { acc.wrapping_mul(3).wrapping_add(i + up + k) } else { acc.wrapping_mul(5).wrapping_add(i + (i + 1 + up) * 7 + i + 2 + k) }
+            if i % 2 == 0 {
+                acc.wrapping_mul(3).wrapping_add(i + up + k)
+            } else {
+                acc.wrapping_mul(5).wrapping_add(i + (i + 1 + up) * 7 + i + 2 + k)
+            }
         })
     };
     assert_eq!(lines(&same(&src(40)))[..3], [total(40, 0), total(40, 0), total(40, 1)]);
@@ -423,7 +431,12 @@ fn the_call_is_a_tail_call() {
     let calls = |name: &str| {
         let f = p.funcs.iter().find(|f| f.name == name).unwrap();
         let shown = format!("{:?}", f.body);
-        p.funcs.iter().enumerate().filter(|(i, _)| shown.contains(&format!("func: FuncId({i})"))).map(|(_, f)| f.name.clone()).collect::<Vec<_>>()
+        p.funcs
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| shown.contains(&format!("func: FuncId({i})")))
+            .map(|(_, f)| f.name.clone())
+            .collect::<Vec<_>>()
     };
     assert!(!calls("upto").contains(&"upto".to_string()));
     assert!(calls("upto.to").contains(&"upto.to".to_string()));

@@ -104,10 +104,7 @@ impl<'a> Source<'a> {
     }
 
     fn comments(&self) -> Vec<String> {
-        self.trivia
-            .iter()
-            .flat_map(|t| t.leading.iter().map(|c| c.text.clone()).chain(t.trailing.clone()))
-            .collect()
+        self.trivia.iter().flat_map(|t| t.leading.iter().map(|c| c.text.clone()).chain(t.trailing.clone())).collect()
     }
 
     /// The comments before token `i`, and the empty line before it when `blanks`.
@@ -237,10 +234,52 @@ fn is_operator(t: &Tok) -> bool {
     use Tok::*;
     !matches!(
         t,
-        Ident(_) | Int(_) | Float(_) | Str(_) | Type | Fn | Proc | Axiom | Ghost | Let | Match | With | As | Returns | If | Else | True
-            | False | Universe | Own | Ref | Loop | Continue | Break | Auto | Import | Extern | Export | Builtin
-            | Decreases | LParen | RParen | LBrace | RBrace | LBracket | RBracket | Comma | Semi | Colon | Dot | Question | Error | Eof
-            | Assign | FatArrow | Bang
+        Ident(_)
+            | Int(_)
+            | Float(_)
+            | Str(_)
+            | Type
+            | Fn
+            | Proc
+            | Axiom
+            | Ghost
+            | Let
+            | Match
+            | With
+            | As
+            | Returns
+            | If
+            | Else
+            | True
+            | False
+            | Universe
+            | Own
+            | Ref
+            | Loop
+            | Continue
+            | Break
+            | Auto
+            | Import
+            | Extern
+            | Export
+            | Builtin
+            | Decreases
+            | LParen
+            | RParen
+            | LBrace
+            | RBrace
+            | LBracket
+            | RBracket
+            | Comma
+            | Semi
+            | Colon
+            | Dot
+            | Question
+            | Error
+            | Eof
+            | Assign
+            | FatArrow
+            | Bang
     )
 }
 
@@ -344,7 +383,8 @@ impl Formatter<'_> {
                 }
                 Node::Tok(t) => self.token(*t, out),
                 Node::Group { .. } => {
-                    let call = prev.is_some_and(|p| matches!(self.s.tok(p), Tok::Ident(_) | Tok::RParen | Tok::RBracket | Tok::Loop | Tok::Continue));
+                    let call = prev
+                        .is_some_and(|p| matches!(self.s.tok(p), Tok::Ident(_) | Tok::RParen | Tok::RBracket | Tok::Loop | Tok::Continue));
                     let binders = matches!(nodes.get(i + 1), Some(Node::Tok(t)) if *self.s.tok(*t) == Tok::FatArrow);
                     let lambda = prev.is_some_and(|p| matches!(self.s.tok(p), Tok::Fn));
                     let index = *self.s.tok(here) == Tok::LBracket;
@@ -460,11 +500,7 @@ impl Formatter<'_> {
         for (n, (part, comma)) in parts.iter().enumerate() {
             let last = n + 1 == parts.len();
             let mut item = Vec::new();
-            let comma_doc = if !last {
-                Some(text(","))
-            } else {
-                list.then_some(Doc::IfBroken(","))
-            };
+            let comma_doc = if !last { Some(text(",")) } else { list.then_some(Doc::IfBroken(",")) };
             // Also in the head of a `type`, the `:` of a parameter has no space before it.
             self.item(part, *comma, comma_doc, false, false, &mut item);
             items.push(Doc::Concat(item));
@@ -573,9 +609,15 @@ impl Formatter<'_> {
             let mut rest = part;
             let body = |v: &[Node]| {
                 let arrow = |n: &Node| matches!(n, Node::Tok(i) if *self.s.tok(*i) == Tok::FatArrow);
-                if arms { v.iter().position(arrow).map(|i| i + 1) } else { Some(0) }
+                if arms {
+                    v.iter().position(arrow).map(|i| i + 1)
+                } else {
+                    Some(0)
+                }
             };
-            while let Some(end) = body(rest).and_then(|b| Some(b + self.closed(&rest[b..])?)).filter(|&end| end < rest.len() && !self.goes_on(&rest[end])) {
+            while let Some(end) =
+                body(rest).and_then(|b| Some(b + self.closed(&rest[b..])?)).filter(|&end| end < rest.len() && !self.goes_on(&rest[end]))
+            {
                 out.push((&rest[..end], None));
                 rest = &rest[end..];
             }
@@ -661,9 +703,15 @@ impl Formatter<'_> {
             // Services with commas between them, each with its operations or `=` and a name, then a block.
             let mut i = 1;
             loop {
-                i += nodes[i..].iter().position(|n| matches!(n, Node::Group { open, .. } if *self.s.tok(*open) == Tok::LBrace) || matches!(n, Node::Tok(t) if matches!(self.s.tok(*t), Tok::Comma | Tok::Assign)))?;
+                i += nodes[i..].iter().position(|n| {
+                    matches!(n, Node::Group { open, .. } if *self.s.tok(*open) == Tok::LBrace)
+                        || matches!(n, Node::Tok(t) if matches!(self.s.tok(*t), Tok::Comma | Tok::Assign))
+                })?;
                 if tok(i) == Some(&Tok::Assign) {
-                    i += nodes[i..].iter().position(|n| matches!(n, Node::Group { open, .. } if *self.s.tok(*open) == Tok::LBrace) || matches!(n, Node::Tok(t) if *self.s.tok(*t) == Tok::Comma))?;
+                    i += nodes[i..].iter().position(|n| {
+                        matches!(n, Node::Group { open, .. } if *self.s.tok(*open) == Tok::LBrace)
+                            || matches!(n, Node::Tok(t) if *self.s.tok(*t) == Tok::Comma)
+                    })?;
                 } else {
                     i += 1;
                 }
@@ -892,8 +940,7 @@ pub fn format_open(path: &str, src: &str, open: crate::load::Open) -> Result<Str
 pub fn format(src: &str) -> Result<String, FormatError> {
     let before = vow_syntax::tree_text(src).map_err(FormatError::Syntax)?;
     let out = layout(src);
-    let after = vow_syntax::tree_text(&out)
-        .map_err(|d| FormatError::Unfaithful(format!("the result does not parse: {}", d[0].message)))?;
+    let after = vow_syntax::tree_text(&out).map_err(|d| FormatError::Unfaithful(format!("the result does not parse: {}", d[0].message)))?;
     if before != after {
         return Err(FormatError::Unfaithful("the result parses to another program".into()));
     }

@@ -14,8 +14,16 @@ proc line(n: i64) -> Unit { io.print_i64(n) }
 ";
 
 const LIBRARY: [&str; 10] = [
-    "std/option.vow", "std/vec.vow", "std/chan.vow", "std/shared.vow", "std/deque.vow", "std/text.vow", "std/io.vow", "std/time.vow",
-    "std/random.vow", "std/task.vow",
+    "std/option.vow",
+    "std/vec.vow",
+    "std/chan.vow",
+    "std/shared.vow",
+    "std/deque.vow",
+    "std/text.vow",
+    "std/io.vow",
+    "std/time.vow",
+    "std/random.vow",
+    "std/task.vow",
 ];
 
 fn files(body: &str) -> Vec<&str> {

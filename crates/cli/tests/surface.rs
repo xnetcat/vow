@@ -317,7 +317,10 @@ fn what_is_not_a_law() {
         assert!(e.contains("fn used"), "{law}\n{e}");
     }
     // Declared too late.
-    rejected(&format!("{}{HALF_USED}{}", &HALF[..HALF.find("fn half_nonneg").expect("law")], &HALF[HALF.find("fn half_nonneg").expect("law")..]), "E2035");
+    rejected(
+        &format!("{}{HALF_USED}{}", &HALF[..HALF.find("fn half_nonneg").expect("law")], &HALF[HALF.find("fn half_nonneg").expect("law")..]),
+        "E2035",
+    );
 }
 
 /// A file is accepted or not whatever else the program contains: a law in a third file, neither
@@ -550,14 +553,23 @@ fn patterns_do_not_explode() {
     };
     // Each arm tests another field, so the last is reached in many ways.
     let arms: Vec<String> = (0..n).map(arm).collect();
-    let src = format!("{TYPES}type Wide {{ mk({}) }}\nfn f(w: Wide) -> i64 {{ match w {{ {}, _ => 99 }} }}\n", fields.join(", "), arms.join(", "));
+    let src = format!(
+        "{TYPES}type Wide {{ mk({}) }}\nfn f(w: Wide) -> i64 {{ match w {{ {}, _ => 99 }} }}\n",
+        fields.join(", "),
+        arms.join(", ")
+    );
     accepted(&src);
     let pairs = |i: usize| {
         let ps: Vec<&str> = (0..n).map(|j| if j / 2 == i { "some(_)" } else { "_" }).collect();
         format!("mk({}) => {i}", ps.join(", "))
     };
     let arms: Vec<String> = (0..n / 2).map(pairs).collect();
-    let src = format!("{TYPES}type Wide {{ mk({}) }}\nfn f(w: Wide) -> i64 {{ match w {{ {}, _ => {} }} }}\n", fields.join(", "), arms.join(", "), ["1"; 40].join(" + "));
+    let src = format!(
+        "{TYPES}type Wide {{ mk({}) }}\nfn f(w: Wide) -> i64 {{ match w {{ {}, _ => {} }} }}\n",
+        fields.join(", "),
+        arms.join(", "),
+        ["1"; 40].join(" + ")
+    );
     rejected(&src, "E0115");
     let many: Vec<String> = (0..300).map(|i| format!("{i} => {i}")).collect();
     rejected(&format!("fn f(n: i64) -> i64 {{ match n {{ {}, _ => 0 }} }}", many.join(", ")), "E0115");
@@ -690,7 +702,10 @@ fn the_facts_of_a_loop() {
     let e = rejected("proc main() -> i64 { loop (i: i64) -> i64 { break(i) } }", "E0100");
     assert!(e.contains("expected `=` and the initial value"), "{e}");
     // Nothing is known of the result of a loop but its type.
-    let e = rejected("proc main() -> i64 { let n = loop (i: i64 = 0) -> i64 { if i < 5 { continue(i + 1) } else { break(i) } }; i64.div(1, n) }", "E2035");
+    let e = rejected(
+        "proc main() -> i64 { let n = loop (i: i64 = 0) -> i64 { if i < 5 { continue(i + 1) } else { break(i) } }; i64.div(1, n) }",
+        "E2035",
+    );
     assert!(e.contains("`n` is the result of a loop or a proc, of which only its type is known"), "{e}");
 }
 
@@ -805,7 +820,10 @@ fn an_arm_knows_what_was_matched() {
         ("d: R", "match d { some(n) => [f(d) == n && 0 < f(d)], none => [f(d) < 0] }"),
         ("d: Two, h: Eq(Bool, sum(d) == 7, true)", "{ let two(a, b) = d; [a + b == 7 && d.a == a] }"),
         ("d: Two, h: Eq(Bool, d.a < 5, true)", "match d { two(3, b) => [b == d.b], two(a, b) => [a < 5] }"),
-        ("d: R, e: R, h: Eq(Bool, f(d) < f(e), true)", "match d { some(n) => match e { some(m) => [n < m], none => [false] }, none => [true] }"),
+        (
+            "d: R, e: R, h: Eq(Bool, f(d) < f(e), true)",
+            "match d { some(n) => match e { some(m) => [n < m], none => [false] }, none => [true] }",
+        ),
         // The equation by its name says the same.
         ("d: R, h: Eq(Bool, f(d) == 7, true)", "match d with same { some(n) => [n == 7], none => [false] }"),
         // An equation that was given.
@@ -865,20 +883,23 @@ fn small(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> i64 { if n < 9 with k { hal
     ] {
         accepted(&read(test, use_));
     }
-    for (test, use_) in [
-        ("Array.get(i64, n, a, i, lo, hi) < 7", "Array.get(i64, n, a, j) < 7"),
-        ("vec.at(P, v, i, lo, vh).x < 7", "vec.at(P, v, i).y < 7"),
-    ] {
+    for (test, use_) in
+        [("Array.get(i64, n, a, i, lo, hi) < 7", "Array.get(i64, n, a, j) < 7"), ("vec.at(P, v, i, lo, vh).x < 7", "vec.at(P, v, i).y < 7")]
+    {
         rejected(&read(test, use_), "E2035");
     }
     // Through a name for the fact, and of a recursive function. What is not a proof counts,
     // before the proof and after it.
     accepted(&format!("{elements}fn f(n: i64, ghost p: Eq(Bool, 0 < n, true), ghost q: Pos(n), ghost k: Eq(Bool, half(n, p) < 7, true)) -> Eq(Bool, half(n, q) < 7, true) {{ auto }}\n"));
-    let below = |more: &str, m: &str| format!("{elements}fn f(n: i64, m: i64, ghost p: Eq(Bool, 0 <= n, true), ghost q: Eq(Bool, 0 <= {m}, true){more}, ghost k: Eq(Bool, down(n, p) < 7, true)) -> Eq(Bool, down({m}, q) < 7, true) {{ auto }}\n");
+    let below = |more: &str, m: &str| {
+        format!("{elements}fn f(n: i64, m: i64, ghost p: Eq(Bool, 0 <= n, true), ghost q: Eq(Bool, 0 <= {m}, true){more}, ghost k: Eq(Bool, down(n, p) < 7, true)) -> Eq(Bool, down({m}, q) < 7, true) {{ auto }}\n")
+    };
     accepted(&below("", "n"));
     accepted(&below(", ghost e: Eq(i64, n, m)", "n"));
     rejected(&below("", "m"), "E2035");
-    let last = |y: &str| format!("{elements}fn g(n: i64, ghost h: Eq(Bool, 0 <= n, true), x: i64) -> i64 decreases n {{ if n == 0 {{ x }} else {{ g(n - 1, auto, x) }} }}\nfn f(n: i64, ghost p: Eq(Bool, 0 <= n, true), ghost q: Eq(Bool, 0 <= n, true), ghost k: Eq(Bool, g(n, p, 1) < 7, true)) -> Eq(Bool, g(n, q, {y}) < 7, true) {{ auto }}\n");
+    let last = |y: &str| {
+        format!("{elements}fn g(n: i64, ghost h: Eq(Bool, 0 <= n, true), x: i64) -> i64 decreases n {{ if n == 0 {{ x }} else {{ g(n - 1, auto, x) }} }}\nfn f(n: i64, ghost p: Eq(Bool, 0 <= n, true), ghost q: Eq(Bool, 0 <= n, true), ghost k: Eq(Bool, g(n, p, 1) < 7, true)) -> Eq(Bool, g(n, q, {y}) < 7, true) {{ auto }}\n")
+    };
     accepted(&last("1"));
     rejected(&last("2"), "E2035");
 }

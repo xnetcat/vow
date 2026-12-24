@@ -48,7 +48,13 @@ fn the_hash_is_of_what_the_declarations_say() {
     }
     // Every other text of a declaration has another hash, and so has another order.
     let lines: Vec<&str> = GOOD.lines().collect();
-    let others = [GOOD.replace("n + 2", "n + 3"), GOOD.replace("half", "part"), GOOD.replace("low", "at_least"), lines[0].to_string(), format!("fn a() -> i64 {{ 1 }}\n{GOOD}")];
+    let others = [
+        GOOD.replace("n + 2", "n + 3"),
+        GOOD.replace("half", "part"),
+        GOOD.replace("low", "at_least"),
+        lines[0].to_string(),
+        format!("fn a() -> i64 {{ 1 }}\n{GOOD}"),
+    ];
     let mut seen = vec![hash.clone()];
     for other in others {
         let answer = check(&mut play, &other);
@@ -132,8 +138,14 @@ fn what_was_proved_follows_the_text() {
     let short = "fn low(n: i64) -> i64 where 0 <= n, n < 9 { n }\nfn f(n: i64, ref a: Array(i64, n), i: i64) -> i64 where 0 <= i && i < n && i < 5 { a[i] + low(i) }\n\
         proc g(k: i64) -> i64 where 0 <= k { loop (i: i64 = k) -> i64 where 0 <= i { if i < 3 { continue(i + 1) } else { break(i) } } }\n";
     let whole = "loop (i: i64 = k) -> i64 where 0 <= i { if i < 3 { continue(i + 1) } else { break(i) } }";
-    let facts = own(&[("i", "0 <= i", "`lo` of `Array.get`"), ("i", "i < n", "`hi` of `Array.get`"), ("low(i)", "0 <= i", "`0 <= n` of `low`"),
-        ("low(i)", "i < 9", "`n < 9` of `low`"), (whole, "0 <= k", "`0 <= i` when the loop starts"), ("continue(i + 1)", "0 <= i + 1", "`0 <= i` of `continue`")]);
+    let facts = own(&[
+        ("i", "0 <= i", "`lo` of `Array.get`"),
+        ("i", "i < n", "`hi` of `Array.get`"),
+        ("low(i)", "0 <= i", "`0 <= n` of `low`"),
+        ("low(i)", "i < 9", "`n < 9` of `low`"),
+        (whole, "0 <= k", "`0 <= i` when the loop starts"),
+        ("continue(i + 1)", "0 <= i + 1", "`0 <= i` of `continue`"),
+    ]);
     assert_eq!(proved(&mut play, short), facts);
     let said = check(&mut play, &format!("{short}fn wrong() -> i64 {{ low(9) }}\n"));
     let message = text(list(said.get("diagnostics"))[0].get("message"));
@@ -151,7 +163,10 @@ fn what_was_proved_in_the_examples() {
     for name in ["bounded", "queue", "records", "sha256", "tokens"] {
         let program = std::fs::read_to_string(dir.join(format!("{name}.vow"))).expect("an example");
         for (place, goal, by) in proved(&mut play, &program) {
-            assert!((!goal.starts_with("Eq(Bool") || goal.ends_with(", false)")) && goal != "true" && !place.is_empty(), "{name}: {place}: {goal} {by}");
+            assert!(
+                (!goal.starts_with("Eq(Bool") || goal.ends_with(", false)")) && goal != "true" && !place.is_empty(),
+                "{name}: {place}: {goal} {by}"
+            );
             if goal.ends_with(" once") {
                 assert!(goal.starts_with(&place), "{name}: {place}: {goal}");
             } else {

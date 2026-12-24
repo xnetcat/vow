@@ -64,9 +64,11 @@ fn every(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         match e {
             Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => {}
             Expr::Let { val, body, .. } => todo.extend([&mut **val, &mut **body]),
-            Expr::Call { args, .. } | Expr::CallImport { args, .. } | Expr::Prim { args, .. } | Expr::Ctor { args, .. } | Expr::Spawn { args, .. } => {
-                todo.extend(args)
-            }
+            Expr::Call { args, .. }
+            | Expr::CallImport { args, .. }
+            | Expr::Prim { args, .. }
+            | Expr::Ctor { args, .. }
+            | Expr::Spawn { args, .. } => todo.extend(args),
             Expr::If { cond, then, els, .. } => todo.extend([&mut **cond, &mut **then, &mut **els]),
             Expr::Match { scrut, arms, .. } => {
                 todo.push(scrut);
@@ -384,7 +386,11 @@ impl Made {
                 SimdOp::Min | SimdOp::Max => {
                     let (x, y) = (b.keep(Ty::I64, x), b.keep(Ty::I64, y));
                     let less = lt(x.clone(), y.clone());
-                    if op == SimdOp::Min { choose(less, x, y, Ty::I64) } else { choose(less, y, x, Ty::I64) }
+                    if op == SimdOp::Min {
+                        choose(less, x, y, Ty::I64)
+                    } else {
+                        choose(less, y, x, Ty::I64)
+                    }
                 }
                 _ => unreachable!("no operation on two integers"),
             }

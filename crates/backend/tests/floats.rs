@@ -59,7 +59,11 @@ fn min(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
         f64::NAN
     } else if a == 0.0 && b == 0.0 {
-        if a.is_sign_negative() { a } else { b }
+        if a.is_sign_negative() {
+            a
+        } else {
+            b
+        }
     } else {
         a.min(b)
     }
@@ -190,7 +194,12 @@ fn operations_on_unknown_values() {
             let c = prim(op, vec![first(i.clone()), second(i.clone())]);
             // As a value, as a branch either way round, and as a choice between integers.
             let branch = |a: i64, b: i64| if_(c.clone(), print(int(a)), print(int(b)), Ty::Unit);
-            vec![print(as_int(c.clone())), branch(10, 20), print(if_(c.clone(), i.clone(), int(-1), Ty::I64)), print(if_(c.clone(), int(-1), i, Ty::I64))]
+            vec![
+                print(as_int(c.clone())),
+                branch(10, 20),
+                print(if_(c.clone(), i.clone(), int(-1), Ty::I64)),
+                print(if_(c.clone(), int(-1), i, Ty::I64)),
+            ]
         }));
         wants.push(
             pairs()
@@ -219,7 +228,20 @@ fn operations_on_unknown_values() {
 
 #[test]
 fn integers_become_the_nearest_floats() {
-    let ints = [0, 1, -1, 7, i64::MAX, i64::MIN, (1 << 53) + 1, (1 << 53) + 3, -(1 << 53) - 1, i64::MAX - 511, i64::MAX - 512, 0x7fff_ffff_ffff_fdff];
+    let ints = [
+        0,
+        1,
+        -1,
+        7,
+        i64::MAX,
+        i64::MIN,
+        (1 << 53) + 1,
+        (1 << 53) + 3,
+        -(1 << 53) - 1,
+        i64::MAX - 511,
+        i64::MAX - 512,
+        0x7fff_ffff_ffff_fdff,
+    ];
     let mut cases = Vec::new();
     for n in ints {
         // The memory is zero there, which the compiler does not know.
@@ -301,9 +323,7 @@ fn rotating_more_values_than_registers() {
             args.extend((0..floats).map(|i| fs[(i + 1) % floats].clone()));
             args.extend((0..ints).map(|i| is[(i + 1) % ints].clone()));
             // The place counts, so a wrong order gives another sum.
-            let sum = fs.iter().fold(float(0.0), |s, x| {
-                prim(PrimOp::FAdd, vec![prim(PrimOp::FMul, vec![s, float(1.5)]), x.clone()])
-            });
+            let sum = fs.iter().fold(float(0.0), |s, x| prim(PrimOp::FAdd, vec![prim(PrimOp::FMul, vec![s, float(1.5)]), x.clone()]));
             let isum = is.iter().fold(int(0), |s, x| add(mul(s, int(3)), x.clone()));
             let done = prim(PrimOp::FAdd, vec![sum, prim(PrimOp::FFromI64, vec![isum])]);
             if_(eq(p[0].clone(), int(0)), done, call(f, args), Ty::F64)
@@ -380,8 +400,7 @@ fn calls_with_many_floats() {
         }
     }
     let added: f64 = (0..9).map(|k| 0.5 + k as f64).sum();
-    let want: Vec<i64> =
-        (0..22).map(|i| if fields[i] == Ty::F64 { (w[i] + added).to_bits() as i64 } else { w[i] as i64 + 45 }).collect();
+    let want: Vec<i64> = (0..22).map(|i| if fields[i] == Ty::F64 { (w[i] + added).to_bits() as i64 } else { w[i] as i64 + 45 }).collect();
     expect("many floats", pb.finish(m), &want, 0);
 }
 
@@ -450,7 +469,11 @@ fn floats_cross_the_host_interface_as_numbers() {
     let back = pb.func("back", &[Ty::I64], f, |_, p| prim(PrimOp::FFromBits, vec![p[0].clone()]));
     let all = pb.func("all", &[f], f, |fb, p| {
         let bad = prim(PrimOp::FFromBits, vec![int(-1)]);
-        let stmts = vec![call_import(unit, vec![bad.clone()]), call_import(unit, vec![call_import(nan, vec![])]), print(bits(call_import(nan, vec![])))];
+        let stmts = vec![
+            call_import(unit, vec![bad.clone()]),
+            call_import(unit, vec![call_import(nan, vec![])]),
+            print(bits(call_import(nan, vec![]))),
+        ];
         let last = call_import(mix, vec![call_import(mix, vec![p[0].clone(), int(-3), float(0.25)]), int(4), bad]);
         block(fb, stmts, last)
     });
@@ -536,9 +559,10 @@ fn a_loop_keeps_its_floats_in_registers() {
                     fb.let_(Ty::F64, square, |fb, square| {
                         let far = f(PrimOp::FMul, &square, &prim(PrimOp::FSqrt, vec![square.clone()]));
                         fb.let_(Ty::F64, f(PrimOp::FDiv, &names[3], &far), |fb, m| {
-                            let stores = [&dx, &dy, &dz].into_iter().zip(3..).map(|(d, k)| {
-                                prim(PrimOp::FStore, vec![place(k), f(PrimOp::FAdd, &load(k), &f(PrimOp::FMul, d, &m))])
-                            });
+                            let stores = [&dx, &dy, &dz]
+                                .into_iter()
+                                .zip(3..)
+                                .map(|(d, k)| prim(PrimOp::FStore, vec![place(k), f(PrimOp::FAdd, &load(k), &f(PrimOp::FMul, d, &m))]));
                             let mut args = vec![sub(p[0].clone(), int(1)), p[1].clone(), p[2].clone(), p[3].clone()];
                             args.extend([&dx, &dy, &dz].into_iter().zip(4..).map(|(d, k)| f(PrimOp::FSub, &p[k], &f(PrimOp::FMul, d, &m))));
                             block(fb, stores.collect(), call(pull, args))
@@ -552,9 +576,8 @@ fn a_loop_keeps_its_floats_in_registers() {
     });
     let m = pb.func("main", &[], Ty::I64, |fb, _| {
         let x = |k: i64| prim(PrimOp::FFromI64, vec![load64(int(k))]);
-        let mut stmts: Vec<Expr> = (0..56)
-            .map(|k| prim(PrimOp::FStore, vec![int(k * 8), prim(PrimOp::FFromI64, vec![int(k * k + 3)])]))
-            .collect();
+        let mut stmts: Vec<Expr> =
+            (0..56).map(|k| prim(PrimOp::FStore, vec![int(k * 8), prim(PrimOp::FFromI64, vec![int(k * k + 3)])])).collect();
         stmts.push(print(bits(call(pull, vec![int(7), x(8), x(16), x(24), x(32), x(40), x(48)]))));
         fb.let_(Ty::I64, mem_grow(int(4096)), |fb, _| block(fb, stmts, int(0)))
     });
@@ -596,7 +619,16 @@ const NARROWED: [f64; 14] = [
 #[test]
 fn narrow_floats_are_rounded_once() {
     let all: Vec<f64> = VALUES.into_iter().chain(NARROWED).collect();
-    let want: Vec<i64> = all.iter().flat_map(|x| [canonical(f64::from(*x as f32)), i64::from(0x7F7F_7F7Fu32) << 32 | i64::from(if x.is_nan() { 0 } else { (*x as f32).to_bits() }), canonical(f64::from(*x as f32))]).collect();
+    let want: Vec<i64> = all
+        .iter()
+        .flat_map(|x| {
+            [
+                canonical(f64::from(*x as f32)),
+                i64::from(0x7F7F_7F7Fu32) << 32 | i64::from(if x.is_nan() { 0 } else { (*x as f32).to_bits() }),
+                canonical(f64::from(*x as f32)),
+            ]
+        })
+        .collect();
     // The number again, and the word around it, whose other half stays. (The bits of a NaN in
     // memory are not specified.)
     let show = |x: Expr, at: i64| {
@@ -616,7 +648,8 @@ fn narrow_floats_are_rounded_once() {
     });
     // Numbers that the optimiser does not know: they come from memory.
     let unknown = main_only(|fb| {
-        let mut stmts: Vec<Expr> = all.iter().enumerate().map(|(i, x)| prim(PrimOp::FStore, vec![int(1024 + 8 * i as i64), float(*x)])).collect();
+        let mut stmts: Vec<Expr> =
+            all.iter().enumerate().map(|(i, x)| prim(PrimOp::FStore, vec![int(1024 + 8 * i as i64), float(*x)])).collect();
         stmts.push(prim(PrimOp::PrintBytes, vec![int(0), int(0)]));
         for i in 0..all.len() as i64 {
             stmts.extend(show(prim(PrimOp::FLoad, vec![int(1024 + 8 * i)]), 512));

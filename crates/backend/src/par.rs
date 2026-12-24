@@ -118,8 +118,7 @@ impl Rewrite<'_> {
                 }
                 Expr::Par { calls, body } => {
                     let keep = (self.keep)(&calls);
-                    let mut calls: Vec<ParCall> =
-                        calls.into_iter().map(|c| ParCall { args: self.all(c.args), ..c }).collect();
+                    let mut calls: Vec<ParCall> = calls.into_iter().map(|c| ParCall { args: self.all(c.args), ..c }).collect();
                     if keep {
                         bound.push(Bound::Par(calls));
                     } else {

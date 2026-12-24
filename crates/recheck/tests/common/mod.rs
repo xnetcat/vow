@@ -123,7 +123,10 @@ pub fn string_literals(src: &str) -> Vec<String> {
             i += 1;
             continue;
         }
-        if b[i] == b'r' && (b.get(i + 1) == Some(&b'#') || b.get(i + 1) == Some(&b'"')) && (i == 0 || !b[i - 1].is_ascii_alphanumeric() && b[i - 1] != b'_') {
+        if b[i] == b'r'
+            && (b.get(i + 1) == Some(&b'#') || b.get(i + 1) == Some(&b'"'))
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric() && b[i - 1] != b'_')
+        {
             let mut j = i + 1;
             let mut hashes = 0;
             while b.get(j) == Some(&b'#') {
@@ -195,7 +198,8 @@ pub fn corpus() -> Vec<Program> {
     }
     for dir in ["crates/lower/tests", "crates/kernel/tests", "crates/cli/tests", "crates/cache/tests"] {
         let Ok(rd) = std::fs::read_dir(root.join(dir)) else { continue };
-        let mut rs: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "rs")).collect();
+        let mut rs: Vec<PathBuf> =
+            rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "rs")).collect();
         rs.sort();
         for f in rs {
             for (k, s) in string_literals(&read(&f)).into_iter().enumerate() {

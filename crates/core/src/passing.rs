@@ -40,10 +40,14 @@ pub fn free(head: &str) -> (String, String) {
         "args.Spec" => one("args.free_spec"),
         "args.Result" => one("args.free_result"),
         "x509.Pool" => one("x509.drop"),
-        "set.Set" | "intset.Set" | "url.Url" | "bigint.Int" | "decimal.Dec" | "semver.Version" | "regex.Regex" => one(&format!("{module}.free")),
+        "set.Set" | "intset.Set" | "url.Url" | "bigint.Int" | "decimal.Dec" | "semver.Version" | "regex.Regex" => {
+            one(&format!("{module}.free"))
+        }
         "vec.Vec" | "list.List" => (format!("{module}.free_all"), format!("{module}.drain")),
         // The first three have no `drain` yet.
-        "deque.Deque" | "heap.Heap" | "ordmap.Map" | "map.Map" | "intmap.Map" | "table.Table" => (format!("{module}.free"), format!("{module}.drain")),
+        "deque.Deque" | "heap.Heap" | "ordmap.Map" | "map.Map" | "intmap.Map" | "table.Table" => {
+            (format!("{module}.free"), format!("{module}.drain"))
+        }
         _ => (format!("{head}.free"), format!("{head}.free_with")),
     }
 }

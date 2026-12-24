@@ -35,8 +35,7 @@ fn example_projects() -> Vec<PathBuf> {
 
 /// Programs with a committed `.expected` output: printed lines, then `main: N`.
 fn runnable() -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> =
-        vow_files(&examples()).into_iter().chain(example_projects()).chain(vow_files(&fixtures())).collect();
+    let mut v: Vec<PathBuf> = vow_files(&examples()).into_iter().chain(example_projects()).chain(vow_files(&fixtures())).collect();
     // Programs for these tests that import the standard library, which the fixtures of the parser cannot.
     v.extend(vow_files(&root().join("crates/cli/tests/programs")));
     v.retain(|p| p.with_extension("expected").exists());
@@ -63,8 +62,7 @@ fn interpret(path: &Path) -> String {
 
 #[test]
 fn every_example_and_fixture_checks() {
-    let all: Vec<PathBuf> =
-        vow_files(&examples()).into_iter().chain(example_projects()).chain(vow_files(&fixtures())).collect();
+    let all: Vec<PathBuf> = vow_files(&examples()).into_iter().chain(example_projects()).chain(vow_files(&fixtures())).collect();
     assert!(all.len() >= 13, "{all:?}");
     for p in all {
         let out = vow(&["check", s(&p)]);
@@ -89,12 +87,8 @@ fn runnable_programs_agree_on_wasm_native_and_the_interpreter() {
             std::thread::spawn(move || {
                 let dir = TempDir::new("agree");
                 let expected = std::fs::read_to_string(p.with_extension("expected")).expect("expected file");
-                let result: i64 = expected
-                    .lines()
-                    .last()
-                    .and_then(|l| l.strip_prefix("main: "))
-                    .and_then(|r| r.parse().ok())
-                    .expect("main line");
+                let result: i64 =
+                    expected.lines().last().and_then(|l| l.strip_prefix("main: ")).and_then(|r| r.parse().ok()).expect("main line");
                 let printed: String = expected.lines().filter(|l| !l.starts_with("main: ")).map(|l| format!("{l}\n")).collect();
                 // Optimised and with `--no-opt`, on both targets, with the same output.
                 for (tag, opt) in [("opt", &[][..]), ("noopt", &["--no-opt"][..])] {
@@ -146,10 +140,7 @@ fn rejected_examples_fail_with_exactly_their_diagnostic() {
 
 /// `// expect: CODE` on one of the first lines.
 fn expected_code(text: &str) -> String {
-    text.lines()
-        .find_map(|l| l.strip_prefix("// expect: "))
-        .map(|c| c.trim().to_string())
-        .expect("an `// expect: CODE` line")
+    text.lines().find_map(|l| l.strip_prefix("// expect: ")).map(|c| c.trim().to_string()).expect("an `// expect: CODE` line")
 }
 
 #[test]
@@ -362,17 +353,15 @@ fn diagnostics_point_at_the_source_with_carets() {
     std::fs::write(&f, "fn f(x: i64) -> Bool {\n  x\n}\n").expect("write");
     let out = vow(&["check", s(&f)]);
     assert_eq!(out.status, Some(1));
-    let want = format!(
-        "{}:2:3: error[E2002]: type mismatch\n  |\n2 |   x\n  |   ^\n  = expected: Bool\n  = actual: i64\n",
-        s(&f)
-    );
+    let want = format!("{}:2:3: error[E2002]: type mismatch\n  |\n2 |   x\n  |   ^\n  = expected: Bool\n  = actual: i64\n", s(&f));
     assert!(out.stderr.starts_with(&want), "{}", out.stderr);
 }
 
 /// The summary's `N declarations, R reused from cache` numbers.
 fn counts(out: &Out) -> (usize, usize) {
     let line = out.stdout.lines().find(|l| l.starts_with("ok: ")).unwrap_or_else(|| panic!("no summary: {}", out.stdout));
-    let nums: Vec<usize> = line.split(|c: char| !c.is_ascii_digit()).filter(|w| !w.is_empty()).map(|w| w.parse().expect("number")).collect();
+    let nums: Vec<usize> =
+        line.split(|c: char| !c.is_ascii_digit()).filter(|w| !w.is_empty()).map(|w| w.parse().expect("number")).collect();
     (nums[0], nums[1])
 }
 
@@ -420,7 +409,11 @@ fn cache_reuses_unchanged_declarations_and_nothing_else() {
     // The JSON report carries the same count.
     std::fs::write(&file, source).expect("write");
     let json = vow_with_cache(&cache, &["check", s(&file), "--json"]);
-    assert!(json.stdout.contains(&format!("\"reused\":{total}")) || json.stdout.contains(&format!("\"reused\": {total}")), "{}", json.stdout);
+    assert!(
+        json.stdout.contains(&format!("\"reused\":{total}")) || json.stdout.contains(&format!("\"reused\": {total}")),
+        "{}",
+        json.stdout
+    );
 }
 
 #[test]
@@ -492,7 +485,12 @@ fn vow_rejecting(cache: &Path, reject: &str, args: &[&str]) -> Out {
 fn cache_entries(cache: &Path) -> usize {
     let mut n = 0;
     for dir in std::fs::read_dir(cache).into_iter().flatten().flatten() {
-        n += std::fs::read_dir(dir.path()).into_iter().flatten().flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')).count();
+        n += std::fs::read_dir(dir.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .count();
     }
     n
 }
@@ -576,7 +574,10 @@ fn check_applies_the_host_interface_rules() {
             for _ in 0..2 {
                 let c = vow(&["check", s(&file), "--json"]);
                 assert_eq!(c.status, Some(1), "{src}: {}", c.stdout);
-                assert_eq!(node_json(&c.stdout, "[j.ok, j.diagnostics.map(d => d.code), j.diagnostics[0].line].join(';')"), format!("false;{code};1"));
+                assert_eq!(
+                    node_json(&c.stdout, "[j.ok, j.diagnostics.map(d => d.code), j.diagnostics[0].line].join(';')"),
+                    format!("false;{code};1")
+                );
             }
         }
         std::fs::write(&file, format!("{decl}{main}")).expect("write");
@@ -589,7 +590,8 @@ fn check_applies_the_host_interface_rules() {
         }
     }
     // A legal interface still checks.
-    std::fs::write(&file, format!("extern proc ep(x: i64) -> i64 = \"m\" \"n\";\nexport proc f(x: i64) -> i64 {{ ep(x) }}\n{main}")).expect("write");
+    std::fs::write(&file, format!("extern proc ep(x: i64) -> i64 = \"m\" \"n\";\nexport proc f(x: i64) -> i64 {{ ep(x) }}\n{main}"))
+        .expect("write");
     let c = vow(&["check", s(&file)]);
     assert_eq!(c.status, Some(0), "{}", c.stderr);
 }

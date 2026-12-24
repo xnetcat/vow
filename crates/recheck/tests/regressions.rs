@@ -14,10 +14,7 @@ use vow_recheck::Rechecker;
 fn empty_match_with_variable_motive() {
     let mut env = vow_kernel::Env::new();
     let mut rc = Rechecker::new();
-    for d in [
-        data("Empty", vec![], 0, vec![]),
-        func("absurd", vec![gp("A", typ()), p("e", x("Empty"))], x("A"), kc::mat(x("e"), vec![])),
-    ] {
+    for d in [data("Empty", vec![], 0, vec![]), func("absurd", vec![gp("A", typ()), p("e", x("Empty"))], x("A"), kc::mat(x("e"), vec![]))] {
         let e = env.check_decl(&d).expect("kernel");
         rc.add(&e).expect("rechecker");
     }
@@ -100,7 +97,8 @@ fn bit_operations() {
         _ => from(&|i| bit(a, (i + places(b)).min(63))),
     };
     assert_eq!(reference("xor", -10, 12), -10 ^ 12);
-    let values = [0, 1, -1, 2, 63, 64, 65, -64, 255, 0x1234_5678_9abc_def0, -0x1234_5678_9abc_def0, 1 << 32, i64::MIN, i64::MIN + 1, i64::MAX];
+    let values =
+        [0, 1, -1, 2, 63, 64, 65, -64, 255, 0x1234_5678_9abc_def0, -0x1234_5678_9abc_def0, 1 << 32, i64::MIN, i64::MIN + 1, i64::MAX];
     vow_kernel::with_big_stack(move || {
         let mut env = kc::linear_prelude();
         let mut rc = Rechecker::new();
@@ -130,7 +128,12 @@ fn bit_operations() {
             func("mask", ps(), lt_t(op("and", x("a"), int(255)), int(256)), auto()),
             func("top", ps(), lt_t(op("shr_u", x("a"), int(56)), int(256)), auto()),
             func("shl", ps(), i64_eq(op("shl", x("a"), int(4)), bin("i64.mul", x("a"), int(16))), auto()),
-            func("split", ps(), i64_eq(bin("i64.add", op("shl", op("shr_s", x("a"), int(4)), int(4)), op("and", x("a"), int(15))), x("a")), auto()),
+            func(
+                "split",
+                ps(),
+                i64_eq(bin("i64.add", op("shl", op("shr_s", x("a"), int(4)), int(4)), op("and", x("a"), int(15))), x("a")),
+                auto(),
+            ),
             func("or", ps(), i64_eq(op("or", x("a"), x("a")), x("a")), auto()),
             func("xor", ps(), i64_eq(op("xor", x("a"), x("a")), int(0)), auto()),
             func("le", vec![p("a", x("i64")), gp("h", le_t(int(0), x("a")))], le_t(op("shr_u", x("a"), int(3)), x("a")), auto()),

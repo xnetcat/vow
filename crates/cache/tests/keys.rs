@@ -80,10 +80,7 @@ fn changing_a_dependency_meaning_changes_dependents_keys() {
 #[test]
 fn whitespace_and_comments_change_only_that_declaration() {
     let a = keys(BASE);
-    let edited = BASE.replace(
-        "    succ(k) => Nat.succ(add(k, m)),",
-        "    // the recursive case\n    succ(k) =>   Nat.succ( add(k, m) ),",
-    );
+    let edited = BASE.replace("    succ(k) => Nat.succ(add(k, m)),", "    // the recursive case\n    succ(k) =>   Nat.succ( add(k, m) ),");
     let b = keys(&edited);
     assert_ne!(key(&a, "add"), key(&b, "add"), "spans inside `add` moved");
     for n in ["Nat", "two", "other"] {

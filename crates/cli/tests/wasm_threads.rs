@@ -23,12 +23,23 @@ fn module(d: &TempDir) -> PathBuf {
 /// `wasm_threads.mjs`.
 fn cases(engine: &str, module: &PathBuf, web: &PathBuf, cases: &[&str], part: &str, fails: bool) -> Out {
     let mut c = Command::new("sh");
-    let limit = if !fails { "580" } else if engine == "node" { "15" } else { "60" };
+    let limit = if !fails {
+        "580"
+    } else if engine == "node" {
+        "15"
+    } else {
+        "60"
+    };
     c.args(["-c", "(sleep 0.3; head -c 200000 /dev/zero) | timeout \"$@\"", "sh", limit]).args(engine.split(' '));
     if engine == "deno" {
         c.args(["run", "--quiet", "--no-lock", "-A"]);
     }
-    c.arg(root().join("crates/cli/tests/wasm_threads.mjs")).arg(module).args(cases).stdin(Stdio::null()).env("VOW_WEB", web).env("VOW_PART", part);
+    c.arg(root().join("crates/cli/tests/wasm_threads.mjs"))
+        .arg(module)
+        .args(cases)
+        .stdin(Stdio::null())
+        .env("VOW_WEB", web)
+        .env("VOW_PART", part);
     if fails {
         c.env("VOW_LIMIT", if engine == "node" { "6000" } else { "40000" }).env("VOW_PROGRAMS", "40");
     }
@@ -52,10 +63,13 @@ fn changed_web(web: &std::path::Path, changes: &[(&str, &str, &str)]) {
 
 /// What `print` in `vow-worker.js` does with a text of 13 bytes, while the thread has the lock of the output: it uses up the
 /// stack in the middle of it, or goes no further after it.
-const NO_STACK: (&str, &str, &str) = ("worker", "      put(head + 4, part);\n",
-    "      if (part.length === 13) { const fall = () => 1 + fall(); fall(); }\n      put(head + 4, part);\n");
-const NO_END: (&str, &str, &str) = ("worker", "      from += part.length;\n",
-    "      from += part.length;\n      if (part.length === 13) for (tell();;);\n");
+const NO_STACK: (&str, &str, &str) = (
+    "worker",
+    "      put(head + 4, part);\n",
+    "      if (part.length === 13) { const fall = () => 1 + fall(); fall(); }\n      put(head + 4, part);\n",
+);
+const NO_END: (&str, &str, &str) =
+    ("worker", "      from += part.length;\n", "      from += part.length;\n      if (part.length === 13) for (tell();;);\n");
 
 #[test]
 fn threads_from_javascript() {
@@ -92,7 +106,8 @@ fn where_the_stack_ends() {
             let mut runs = vec![(*engine, &no_stack, "the_stack_ends_inside_print")];
             if *engine == "node" {
                 runs.push(("node", &no_end, "a_thread_that_does_nothing_more")); // the others cannot end a worker in a loop
-                runs.push(("node --no-liftoff", &web, "the_stack_ends_anywhere")); // so that calls take the same room all the time
+                runs.push(("node --no-liftoff", &web, "the_stack_ends_anywhere"));
+                // so that calls take the same room all the time
             }
             for (engine, web, case) in runs {
                 let (module, failed) = (&module, &failed);
@@ -158,7 +173,13 @@ fn what_the_host_does_is_needed() {
                     };
                     changed_web(web.as_ref(), &[also, (file, from, to)]);
                     // Bun asks a worker to leave, which has to come out of its loop for that.
-                    let engine = if case.starts_with("a_hundred") { "deno" } else if from.contains("Atomics.wait(words") { "bun" } else { "node" };
+                    let engine = if case.starts_with("a_hundred") {
+                        "deno"
+                    } else if from.contains("Atomics.wait(words") {
+                        "bun"
+                    } else {
+                        "node"
+                    };
                     if !engines().contains(&engine) {
                         continue;
                     }

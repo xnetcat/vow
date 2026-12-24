@@ -240,7 +240,9 @@ impl Gen<'_> {
                 self.shuffle(FTEMP, FTEMP, 0x08);
                 self.three(false, Form(1, 1, 0x62), d, d, Rm::R(FTEMP));
             }
-            SimdOp::Min | SimdOp::Max if lanes == Lanes::I32 => self.three(wide, Form(1, 2, if act == SimdOp::Min { 0x39 } else { 0x3D }), d, a, rb),
+            SimdOp::Min | SimdOp::Max if lanes == Lanes::I32 => {
+                self.three(wide, Form(1, 2, if act == SimdOp::Min { 0x39 } else { 0x3D }), d, a, rb)
+            }
             SimdOp::Min => self.three(wide, Form(1, 1, [0xDA, 0xEA][l]), d, a, rb),
             SimdOp::Max => self.three(wide, Form(1, 1, [0xDE, 0xEE][l]), d, a, rb),
             SimdOp::Eq if lanes == Lanes::I64 && avx => self.three(wide, Form(1, 2, 0x29), d, a, rb),
@@ -324,7 +326,8 @@ impl Gen<'_> {
                     }
                     self.two(false, Form(1, 1, 0xD7), d, Rm::R(FTEMP));
                     if !wide {
-                        enc(&mut self.a, false, true, &[0x0F, 0xB6], d, Rm::R(d)); // movzx d32, d8
+                        enc(&mut self.a, false, true, &[0x0F, 0xB6], d, Rm::R(d));
+                        // movzx d32, d8
                     }
                 }
                 _ => self.two(wide, Form(u8::from(lanes == Lanes::I64), 1, 0x50), d, ra),
@@ -352,7 +355,8 @@ impl Gen<'_> {
         if lanes == Lanes::F32 {
             let x = super::in_reg(x);
             if self.a.vex.is_some() {
-                vex(&mut self.a, false, false, Form(3, 1, 0x5A), d, x, Rm::R(x)); // vcvtsd2ss
+                vex(&mut self.a, false, false, Form(3, 1, 0x5A), d, x, Rm::R(x));
+            // vcvtsd2ss
             } else {
                 sse(&mut self.a, SD, false, 0x5A, d, Rm::R(x));
             }

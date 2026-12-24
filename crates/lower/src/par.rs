@@ -105,9 +105,13 @@ pub(crate) fn page_waits(program: &Program, waits: &[(FuncId, Span, String)]) ->
             let export = program.exports.iter().find(|e| e.func == first).map_or("", |e| &e.name);
             let path: Vec<String> = path.iter().rev().map(|f| format!("`{}`", program.funcs[f.0 as usize].name)).collect();
             return Some(
-                err(E_PAGE_WAITS, *span, format!("`{name}` may wait, and the page's own thread must not: it draws the page and handles its events"))
-                    .note(format!("the export `{export}` gets there on that thread: {}", path.join(", ")))
-                    .note("do it in a thread (`spawn`), and take what it finds out as messages, with `work.receive` of std/work.vow"),
+                err(
+                    E_PAGE_WAITS,
+                    *span,
+                    format!("`{name}` may wait, and the page's own thread must not: it draws the page and handles its events"),
+                )
+                .note(format!("the export `{export}` gets there on that thread: {}", path.join(", ")))
+                .note("do it in a thread (`spawn`), and take what it finds out as messages, with `work.receive` of std/work.vow"),
             );
         }
         calls_of(&program.funcs[f.0 as usize].body, &mut |g| {

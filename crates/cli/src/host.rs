@@ -83,7 +83,7 @@ pub fn limit(command: &mut Command, memory: u64, seconds: u64) {
             // The test dies with `vow test`, however that ends (on macOS, `Watch` sees to it).
             #[cfg(target_os = "linux")]
             prctl(1, 9, 0, 0, 0); // PR_SET_PDEATHSIG, SIGKILL
-            // A limit the user already set lower stays: raising it fails, harmlessly.
+                                  // A limit the user already set lower stays: raising it fails, harmlessly.
             for (resource, value) in limits {
                 setrlimit(resource, &RLimit { current: value, maximum: value });
             }

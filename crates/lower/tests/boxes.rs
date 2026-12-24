@@ -194,7 +194,9 @@ proc main() -> i64 {
 /// The functions that `derive` writes borrow and take values in every way there is.
 #[test]
 fn derived_functions() {
-    let out = run_with(&["std/vec.vow", "std/list.vow"], "
+    let out = run_with(
+        &["std/vec.vow", "std/list.vow"],
+        "
 type D : Own { nil, d(x: Tag(D), next: D), many(all: vec.Vec(Tag(D)), kids: list.List(D), t: Tag(Tag(D))) } derive (free, clone, eq, show)
 proc main() -> i64 {
   let a = D.d(Tag.tag(D, 1), D.d(Tag.tag(D, 2), D.nil));
@@ -209,7 +211,8 @@ proc main() -> i64 {
   std.print_line(D.show(c));
   D.free(c);
   0
-}");
+}",
+    );
     let shown = "many([tag(5), tag(6)], [d(tag(1), d(tag(2), nil))], tag(7))";
     assert_eq!(out, format!("1\n{shown}\n{shown}\n{shown}\n"));
 }
@@ -352,13 +355,16 @@ proc main() -> i64 {
 /// The host has a value of such a type as the address of a block of its own.
 #[test]
 fn values_of_the_host() {
-    let p = lower(&format!("{TYPES}{}", "
+    let p = lower(&format!(
+        "{TYPES}{}",
+        "
 type D : Own { d(x: Tag(D), n: i64) }
 export proc make(n: i64) -> D { D.d(Tag.tag(D, n), n + 1) }
 export proc look(ref d: D) -> i64 { d.x.n * 10 + d.n }
 export proc bump(d: D) -> D { match d { d(x, n) => D.d(Tag.tag(D, x.n + n), n) } }
 export proc take(d: D) -> i64 { match d { d(x, n) => x.n } }
-proc main() -> i64 { 0 }"));
+proc main() -> i64 { 0 }"
+    ));
     // Without a second value, all blocks of a size have one of two addresses; the calls below find
     // them by the results of `make` and `bump`.
     let first = wasm_session(&p, &[("make", vec![4])]).exits[0].code();
@@ -367,7 +373,14 @@ proc main() -> i64 { 0 }"));
     assert_eq!(s.exits[1..], [Exit::Return(45), Exit::Return(45)]);
     let calls = [("make", vec![4]), ("look", vec![first]), ("bump", vec![first])];
     let second = wasm_session(&p, &calls).exits[2].code();
-    let calls = [("make", vec![4]), ("look", vec![first]), ("bump", vec![first]), ("look", vec![second]), ("look", vec![second]), ("take", vec![second])];
+    let calls = [
+        ("make", vec![4]),
+        ("look", vec![first]),
+        ("bump", vec![first]),
+        ("look", vec![second]),
+        ("look", vec![second]),
+        ("take", vec![second]),
+    ];
     let s = wasm_session(&p, &calls);
     assert_eq!(s.exits[3..], [Exit::Return(95), Exit::Return(95), Exit::Return(9)]);
     assert_eq!((s.live_blocks, s.live_bytes), (0, 0));

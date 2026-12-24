@@ -16,7 +16,7 @@ use std::rc::Rc;
 use vow_core::rewrite::{Found, Slot};
 use vow_core::{Decl, Mult, Span, Term, TermRef};
 
-use crate::check::{Checker, Ctx, Mode, Pos, SHOW_LIMIT, TOO_LARGE, R};
+use crate::check::{Checker, Ctx, Mode, Pos, R, SHOW_LIMIT, TOO_LARGE};
 use crate::globals::data_decl;
 use crate::passing::Passed;
 use crate::pretty::{mult_prefix, render_in, unique_names};

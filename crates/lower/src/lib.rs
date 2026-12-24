@@ -64,12 +64,11 @@ mod vec;
 
 /// The runtime's memory map, for tests and hosts that inspect a program's memory.
 pub mod runtime {
-    pub use crate::rt::{
-        CLASSES, CLASS_BASE, EMPTY_STR, FIT_TRIES, FREE, FREE_BYTES, GROUP_BASE, GROW_MIN, HEAP_START, HEAP_TOP,
-        HIGH_GROUP, LIVE_BLOCKS, LIVE_BYTES, MAX_REQUEST, MIN_BLOCK, OOM_STATUS, PREV_FREE, QUICK_BASE, QUICK_LIMIT,
-        SMALL_LIMIT, STR_BYTES, USED_END,
-    };
     pub use crate::rt::shared::SHARED_HEAP_START;
+    pub use crate::rt::{
+        CLASSES, CLASS_BASE, EMPTY_STR, FIT_TRIES, FREE, FREE_BYTES, GROUP_BASE, GROW_MIN, HEAP_START, HEAP_TOP, HIGH_GROUP, LIVE_BLOCKS,
+        LIVE_BYTES, MAX_REQUEST, MIN_BLOCK, OOM_STATUS, PREV_FREE, QUICK_BASE, QUICK_LIMIT, SMALL_LIMIT, STR_BYTES, USED_END,
+    };
 }
 
 use std::cell::RefCell;
@@ -79,9 +78,7 @@ use std::rc::Rc;
 use vow_backend::Target;
 use vow_core::builtins::*;
 use vow_core::{DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Name, Run, Sort, Span, Term, TermRef};
-use vow_ir::{
-    CtorDef, Export, Expr, Func, FuncId, Import, ImportId, LocalId, MatchArm, ParCall, PrimOp, Program, Ty, TypeDef, TypeId,
-};
+use vow_ir::{CtorDef, Export, Expr, Func, FuncId, Import, ImportId, LocalId, MatchArm, ParCall, PrimOp, Program, Ty, TypeDef, TypeId};
 use vow_kernel::{pretty, Binding, Env};
 
 pub use host::{interface, ExportSig, HostType, Interface, STR_DROP as HOST_STR_DROP, STR_NEW as HOST_STR_NEW};
@@ -136,14 +133,20 @@ pub mod codes {
         (E_EMPTY_TYPE, "a runtime value of a data type with no constructors"),
         (E_ELIM_REPR, "an Eq.elim at run time whose result has a different representation than its base"),
         (E_LIMIT, "the lowered program exceeds a backend implementation limit"),
-        (E_TOO_MANY_INSTANCES, "a function or data type needs too many instances (it calls itself with ever new type or function arguments)"),
+        (
+            E_TOO_MANY_INSTANCES,
+            "a function or data type needs too many instances (it calls itself with ever new type or function arguments)",
+        ),
         (E_EXTERN_SIG, "an `extern proc` whose signature the host interface does not allow (9.11)"),
         (E_EXPORT_SIG, "an `export` function whose signature or name the host interface does not allow (9.11)"),
         (E_EXPORT_OPEN_TYPE, "an `export` function with a linear parameter or result whose type depends on another parameter"),
         (E_EXPORT_HANDLES, "an `export` function with more than one linear parameter besides strings"),
         (E_EXPORT_NAME, "an `export` function with a name that belongs to the runtime (`vow.*`)"),
         (E_INTERNAL, "lowering produced an invalid program (a compiler bug)"),
-        (E_PAGE_WAITS, "a page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait"),
+        (
+            E_PAGE_WAITS,
+            "a page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait",
+        ),
     ];
 }
 
@@ -308,7 +311,12 @@ fn lower_places(env: &Env, view: View, start: Start, library: Option<&[u32]>) ->
 /// The program, the places it names, and what it has of threads. `threaded`: it allocates as a program must whose
 /// memory threads share.
 fn lower_with(
-    env: &Env, view: View, start: Start, built: &Rc<Built>, threaded: bool, sites: Option<Sites>,
+    env: &Env,
+    view: View,
+    start: Start,
+    built: &Rc<Built>,
+    threaded: bool,
+    sites: Option<Sites>,
 ) -> Result<(Program, Vec<Site>, Concurrency), Vec<Diag>> {
     let mut l = Lowerer::new(env);
     l.sites = sites;
@@ -360,14 +368,10 @@ fn lower_with(
     }
     match checked {
         Ok(()) => Ok((program, places, has)),
-        Err(e) if e.kind == vow_backend::ErrorKind::Limit => Err(vec![Diag::new(
-            E_LIMIT,
-            main_span,
-            "the program exceeds a backend implementation limit",
-        )
-        .note(e.message)]),
-        Err(e) => Err(vec![Diag::new(E_INTERNAL, main_span, "internal error: lowering produced an invalid program")
-            .note(e.message)]),
+        Err(e) if e.kind == vow_backend::ErrorKind::Limit => {
+            Err(vec![Diag::new(E_LIMIT, main_span, "the program exceeds a backend implementation limit").note(e.message)])
+        }
+        Err(e) => Err(vec![Diag::new(E_INTERNAL, main_span, "internal error: lowering produced an invalid program").note(e.message)]),
     }
 }
 
@@ -913,8 +917,11 @@ impl<'e> Lowerer<'e> {
         }
         let kind = if f.kind == FnKind::Proc { "proc" } else { "fn" };
         let names: Vec<Name> = f.params.iter().map(|p| p.name.clone()).collect();
-        Err(err(E_MAIN_TYPE, f.span, "`main` must be declared as `proc main() -> i64`")
-            .note(format!("actual: {kind} main with {} parameter(s) returning {}", f.params.len(), pretty(&f.ret, &names))))
+        Err(err(E_MAIN_TYPE, f.span, "`main` must be declared as `proc main() -> i64`").note(format!(
+            "actual: {kind} main with {} parameter(s) returning {}",
+            f.params.len(),
+            pretty(&f.ret, &names)
+        )))
     }
 
     /// The `main` of a test program: `if name() { pass } else { fail }`.
@@ -1231,9 +1238,13 @@ impl<'e> Lowerer<'e> {
                     .note(format!("type: {}", nf.show())))
             }
             Term::Pi { .. } => {
-                return Err(err(E_FUNCTION_VALUE, span, format!("{what} is a function; at run time a function can only be passed as an argument and called"))
-                    .note(format!("type: {}", nf.show()))
-                    .note("to store or return one, make a `fun.Proc` of it (std/fun.vow)"))
+                return Err(err(
+                    E_FUNCTION_VALUE,
+                    span,
+                    format!("{what} is a function; at run time a function can only be passed as an argument and called"),
+                )
+                .note(format!("type: {}", nf.show()))
+                .note("to store or return one, make a `fun.Proc` of it (std/fun.vow)"))
             }
             _ => {}
         }
@@ -1282,7 +1293,9 @@ impl<'e> Lowerer<'e> {
         Err(err(
             E_NOT_RUNTIME_TYPE,
             span,
-            format!("{what} has a type that does not normalise to i64, f64, Bool, Unit, Str, Array, Bytes, I32s, I16s, F32s or a data type"),
+            format!(
+                "{what} has a type that does not normalise to i64, f64, Bool, Unit, Str, Array, Bytes, I32s, I16s, F32s or a data type"
+            ),
         )
         .note(format!("type: {}", nf.show())))
     }
@@ -1330,7 +1343,15 @@ impl<'e> Lowerer<'e> {
     /// instance `ty` with the type arguments `args` is known. The type is worked out here, not
     /// with the instance: it contains the instance. (Nor is it part of the instance's layout,
     /// which types with different blocks may share.)
-    fn in_block(&mut self, cx: &mut Cx, d: &DataDecl, (ctor, field): (usize, usize), args: &[TermRef], ty: TypeId, span: Span) -> LResult<TypeId> {
+    fn in_block(
+        &mut self,
+        cx: &mut Cx,
+        d: &DataDecl,
+        (ctor, field): (usize, usize),
+        args: &[TermRef],
+        ty: TypeId,
+        span: Span,
+    ) -> LResult<TypeId> {
         let fields = &d.ctors[ctor].fields;
         if matches!(&**spine(&fields[field].ty).0, Term::Global { name, .. } if *name == d.name) {
             return Ok(ty);
@@ -1365,8 +1386,9 @@ impl<'e> Lowerer<'e> {
     fn data_instance(&mut self, d: &DataDecl, args: &[TermRef], at: &Nf, span: Span) -> LResult<TypeId> {
         let shown = || format!("type: {}", at.show());
         if d.ctors.is_empty() {
-            return Err(err(E_EMPTY_TYPE, span, format!("`{}` has no constructors, so no value of it can exist at run time", d.name))
-                .note(shown()));
+            return Err(
+                err(E_EMPTY_TYPE, span, format!("`{}` has no constructors, so no value of it can exist at run time", d.name)).note(shown())
+            );
         }
         // In a linear type, a field whose type is the type itself or another data type that has
         // it as an argument is boxed: values of finite size are not possible otherwise. The block
@@ -1379,7 +1401,10 @@ impl<'e> Lowerer<'e> {
                     return Err(err(
                         E_RECURSIVE_DATA,
                         span,
-                        format!("`{}` is recursive (field `{}` of `{}.{}`); only linear (`: Own`) recursive data types exist at run time", d.name, f.name, d.name, c.name),
+                        format!(
+                            "`{}` is recursive (field `{}` of `{}.{}`); only linear (`: Own`) recursive data types exist at run time",
+                            d.name, f.name, d.name, c.name
+                        ),
                     )
                     .note(shown()));
                 }
@@ -1440,8 +1465,7 @@ impl<'e> Lowerer<'e> {
                 } else {
                     let what = format!("field `{}` of `{}.{}`", f.name, d.name, c.name);
                     let fspan = if f.span == Span::NONE { span } else { f.span };
-                    self.rt_of(&entries, &f.ty, fspan, &what)
-                        .map_err(|e| e.note(format!("in the data type {}", at.show())))?
+                    self.rt_of(&entries, &f.ty, fspan, &what).map_err(|e| e.note(format!("in the data type {}", at.show())))?
                 };
                 // What nobody builds needs no room for its fields.
                 rts.push(rt.filter(|_| built));
@@ -1463,8 +1487,9 @@ impl<'e> Lowerer<'e> {
             None => {
                 let Some(id) = self.types.add(TypeDef { name, ctors: ctor_defs }) else {
                     let most = vow_backend::limits::MAX_VALUE_SLOTS;
-                    return Err(err(E_LIMIT, span, format!("a value of `{}` takes more than {most} slots of 8 bytes", at.show()))
-                        .note("limit: a value of a data type is stored whole, with the values in its fields; put large data in an `Array`"));
+                    return Err(err(E_LIMIT, span, format!("a value of `{}` takes more than {most} slots of 8 bytes", at.show())).note(
+                        "limit: a value of a data type is stored whole, with the values in its fields; put large data in an `Array`",
+                    ));
                 };
                 self.insts.push(Rc::new(DataInst {
                     fields,
@@ -1628,8 +1653,10 @@ impl<'e> Lowerer<'e> {
                 let l = cx.entries.len().checked_sub(1 + *idx as usize).ok_or_else(|| internal(span, "unbound variable"))?;
                 match &cx.entries[l].slot {
                     Slot::Local(id) => Ok(Expr::Local(*id)),
-                    Slot::Func(_) => Err(err(E_FUNCTION_VALUE, span, "at run time a function can only be passed as an argument and called")
-                        .note(format!("term: {}", pretty(t, &cx.names())))),
+                    Slot::Func(_) => {
+                        Err(err(E_FUNCTION_VALUE, span, "at run time a function can only be passed as an argument and called")
+                            .note(format!("term: {}", pretty(t, &cx.names()))))
+                    }
                     Slot::Erased => Err(internal(span, format!("erased variable `{}` used at run time", cx.entries[l].name))),
                 }
             }
@@ -1673,8 +1700,9 @@ impl<'e> Lowerer<'e> {
                 }
                 self.lower(cx, base, want)
             }
-            Term::Lam { .. } => Err(err(E_FUNCTION_VALUE, span, "a lambda cannot be used at run time")
-                .note(format!("term: {}", pretty(t, &cx.names())))),
+            Term::Lam { .. } => {
+                Err(err(E_FUNCTION_VALUE, span, "a lambda cannot be used at run time").note(format!("term: {}", pretty(t, &cx.names()))))
+            }
             Term::Hole { .. } => Err(internal(span, "a hole reached lowering")),
             Term::Field { .. } => Err(internal(span, "a field access reached lowering")),
             Term::LeftOut { .. } | Term::ByType { .. } => Err(internal(span, "a short form reached lowering")),
@@ -1865,12 +1893,10 @@ impl<'e> Lowerer<'e> {
                 let ctor = u32::try_from(ci).unwrap_or(u32::MAX);
                 self.with_args(cx, &fields, false, |_, _, args| Ok(Expr::Ctor { ty: tid, ctor, args }))
             }
-            Some(Decl::Axiom(_)) => Err(err(
-                E_AXIOM_AT_RUNTIME,
-                span,
-                format!("axiom `{name}` has no implementation and cannot be used at run time"),
-            )
-            .note(format!("term: {}", pretty(t, &cx.names())))),
+            Some(Decl::Axiom(_)) => {
+                Err(err(E_AXIOM_AT_RUNTIME, span, format!("axiom `{name}` has no implementation and cannot be used at run time"))
+                    .note(format!("term: {}", pretty(t, &cx.names()))))
+            }
             Some(Decl::Data(_)) | Some(Decl::TypeConst(_)) => {
                 Err(err(E_TYPE_VALUE, span, format!("the type `{name}` cannot be a runtime value")))
             }
@@ -2042,10 +2068,13 @@ impl<'e> Lowerer<'e> {
             .iter()
             .zip(&params)
             .map(|(a, p)| {
-                (*a, match p {
-                    HostParam::Scalar(t) => ArgPos::Passed(Some(*t)),
-                    HostParam::RefStr => ArgPos::Borrowed(Some(Ty::I64)),
-                })
+                (
+                    *a,
+                    match p {
+                        HostParam::Scalar(t) => ArgPos::Passed(Some(*t)),
+                        HostParam::RefStr => ArgPos::Borrowed(Some(Ty::I64)),
+                    },
+                )
             })
             .collect();
         let ret = self.imports[id.0 as usize].ret;
@@ -2119,8 +2148,7 @@ impl<'e> Lowerer<'e> {
         cx.loops += 1;
         let name = format!("{}.loop{}", cx.name, cx.loops);
         let mut locals: Vec<Ty> = var_info.iter().filter(|(r, _)| *r).map(|(_, rt)| ir(*rt)).collect();
-        let mut inner_entries: Vec<Entry> =
-            cx.entries.iter().map(|e| Entry { slot: Slot::Erased, ..e.clone() }).collect();
+        let mut inner_entries: Vec<Entry> = cx.entries.iter().map(|e| Entry { slot: Slot::Erased, ..e.clone() }).collect();
         let mut captured_outer = Vec::new();
         let mut captured_inner = Vec::new();
         for l in &levels {
@@ -2237,10 +2265,8 @@ impl<'e> Lowerer<'e> {
                     }
                     let nf = c.fields.len() as u32;
                     let shifted: Vec<TermRef> = st_args.iter().map(|a| shift(a, nf)).collect();
-                    let ctor = (0..nf).fold(
-                        shifted.into_iter().fold(global(&format!("{}.{}", d.name, c.name)), app),
-                        |acc, j| app(acc, var(nf - 1 - j)),
-                    );
+                    let ctor = (0..nf)
+                        .fold(shifted.into_iter().fold(global(&format!("{}.{}", d.name, c.name)), app), |acc, j| app(acc, var(nf - 1 - j)));
                     self.push_eq(cx, eq_name, &shift(&st, nf), &shift(scrut, nf), ctor);
                     let r = self.lower_as(cx, &arm.body, want, lent);
                     cx.entries.truncate(base);

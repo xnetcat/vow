@@ -29,7 +29,7 @@
 //! hold something: that costs a state transition on some processors. So the AVX2 version ends
 //! with `vzeroupper`, and moves between register files have the prefix, too.
 
-use super::{Isa, Kernel, Lane, Mem, Reg, ReduceOp, Version, Vi, Vop, NO};
+use super::{Isa, Kernel, Lane, Mem, ReduceOp, Reg, Version, Vi, Vop, NO};
 use crate::mir::{Fun, Inst, Map};
 use crate::ra::*;
 use crate::x86::{Asm, Label};
@@ -396,7 +396,11 @@ impl Gen<'_> {
     }
 
     fn bytes(&self) -> i32 {
-        if self.vex { 32 } else { 16 }
+        if self.vex {
+            32
+        } else {
+            16
+        }
     }
 
     /// The whole version. Returns the slots it needs on the stack.
@@ -423,7 +427,8 @@ impl Gen<'_> {
         let (top, bottom, out) = (self.b.label(), self.b.label(), self.b.label());
         self.b.mark(Mark::Align { end: bottom });
         self.b.bind(top);
-        let exact = v.body.iter().find_map(|i| if let Vop::Leave { exact: true, lane, before } = i.op { Some((lane, before)) } else { None });
+        let exact =
+            v.body.iter().find_map(|i| if let Vop::Leave { exact: true, lane, before } = i.op { Some((lane, before)) } else { None });
         self.run(&v.body, if exact.is_some() { out } else { bottom });
         for (p, s) in self.k.ptrs.iter().enumerate().filter(|(_, s)| scale(**s).is_none()) {
             alu_imm(self.b, 0, Rm::R(VECTOR_ARGS[1 + p]), (*s * i64::from(turns)) as i32);
@@ -608,7 +613,11 @@ impl Gen<'_> {
 
     fn pool(&mut self, k: u16) -> Rm {
         let bits = self.v.consts[k as usize];
-        if self.vex { self.b.pooled(bits, 32) } else { self.b.pooled([bits[0], bits[1], 0, 0], 16) }
+        if self.vex {
+            self.b.pooled(bits, 32)
+        } else {
+            self.b.pooled([bits[0], bits[1], 0, 0], 16)
+        }
     }
 
     fn constant(&mut self, x: u8, k: u16) {
@@ -617,7 +626,8 @@ impl Gen<'_> {
         if bits.iter().all(|b| *b == 0) {
             insn(self.b, self.vex, false, false, PXOR, x, x, Rm::R(x));
         } else if bits.iter().all(|b| *b == u64::MAX) {
-            insn(self.b, self.vex, self.vex, false, form(1, 1, 0x76), x, x, Rm::R(x)); // pcmpeqd
+            insn(self.b, self.vex, self.vex, false, form(1, 1, 0x76), x, x, Rm::R(x));
+        // pcmpeqd
         } else {
             let from = self.pool(k);
             self.mov(x, from);
@@ -747,7 +757,9 @@ impl Gen<'_> {
         let is_reg = |m: Rm| matches!(m, Rm::R(_));
         let home = if let Home::Reg(x) = self.home[i.dst as usize] { Some(Rm::R(x)) } else { None };
         // The first operand is the one to overwrite, or with VEX has to be in a register.
-        let swap = commutes && imm.is_none() && if self.vex { !is_reg(a) && is_reg(b) } else { home == Some(b) || home != Some(a) && !(is_reg(a) && da) && is_reg(b) && db };
+        let swap = commutes
+            && imm.is_none()
+            && if self.vex { !is_reg(a) && is_reg(b) } else { home == Some(b) || home != Some(a) && !(is_reg(a) && da) && is_reg(b) && db };
         if swap {
             std::mem::swap(&mut a, &mut b);
             std::mem::swap(&mut da, &mut db);
@@ -864,13 +876,16 @@ impl Gen<'_> {
             return self.put(i, x);
         }
         if lane == Lane::W8 {
-            insn(self.b, false, false, false, form(1, 1, 0x6C), x, 0, Rm::R(x)); // punpcklqdq
+            insn(self.b, false, false, false, form(1, 1, 0x6C), x, 0, Rm::R(x));
+        // punpcklqdq
         } else {
             if lane == Lane::W1 {
-                insn(self.b, false, false, false, form(1, 1, 0x60), x, 0, Rm::R(x)); // punpcklbw
+                insn(self.b, false, false, false, form(1, 1, 0x60), x, 0, Rm::R(x));
+                // punpcklbw
             }
             if lane <= Lane::W2 {
-                insn(self.b, false, false, false, form(1, 1, 0x61), x, 0, Rm::R(x)); // punpcklwd
+                insn(self.b, false, false, false, form(1, 1, 0x61), x, 0, Rm::R(x));
+                // punpcklwd
             }
             insn(self.b, false, false, false, PSHUFD, x, 0, Rm::R(x));
             self.b.put(&[0]);
@@ -881,7 +896,8 @@ impl Gen<'_> {
     /// Puts the lowest lane of register `a` together with the integer register `to`.
     fn fold(&mut self, a: u8, to: u8, op: ReduceOp, lane: Lane, signed: bool) {
         if matches!(op, ReduceOp::FMin | ReduceOp::FMax) {
-            return insn(self.b, self.vex, false, true, form(1, 1, 0x7E), a, 0, Rm::R(to)); // movq
+            return insn(self.b, self.vex, false, true, form(1, 1, 0x7E), a, 0, Rm::R(to));
+            // movq
         }
         insn(self.b, self.vex, false, lane == Lane::W8, form(1, 1, 0x7E), a, 0, Rm::R(RDX));
         let rdx = Rm::R(RDX);

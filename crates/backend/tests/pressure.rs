@@ -269,7 +269,13 @@ fn random_function(rng: &mut Rng, me: FuncId, others: &[(FuncId, Vec<Ty>)]) -> (
         prim(PrimOp::Xor, vec![mul(s, int(0x0100_0000_01B3)), x])
     });
     let goes_on = if_(lt(local(2), int(3)), lt(local(0), local(1)), boolean(false), Ty::Bool);
-    let f = Func { name: format!("f{}", me.0), params: params.len() as u32, locals: g.locals, ret: Ty::I64, body: if_(goes_on, body, sum, Ty::I64) };
+    let f = Func {
+        name: format!("f{}", me.0),
+        params: params.len() as u32,
+        locals: g.locals,
+        ret: Ty::I64,
+        body: if_(goes_on, body, sum, Ty::I64),
+    };
     (f, params)
 }
 

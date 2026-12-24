@@ -124,7 +124,13 @@ fn what_is_reported() {
     assert_eq!(node_json(&out.stdout, small), "n,50,false,99,true,true,true,vow test t.vow --filter test.small --replay 99");
     assert_eq!(node_json(&out.stdout, "j.tests[3].property"), "null");
     // What makes no sense.
-    for wrong in [&["--replay", "1"][..], &["--filter", "test.without", "--replay", "1"], &["--filter", "small", "--replay", "1,"], &["--cases", "0"], &["--seed", "-1"]] {
+    for wrong in [
+        &["--replay", "1"][..],
+        &["--filter", "test.without", "--replay", "1"],
+        &["--filter", "small", "--replay", "1,"],
+        &["--cases", "0"],
+        &["--seed", "-1"],
+    ] {
         assert_eq!(run_in(&dir.0, &[&["t.vow"], wrong].concat()).status, Some(2), "{wrong:?}");
     }
     // One of three times nothing fails. What was made smaller stays so for a seed.
@@ -149,21 +155,38 @@ fn what_else_can_go_wrong() {
     let run = |name: &str, body: &str| run_for(name, "2", body);
     // Two times in three it fails.
     let text = run("a.vow", "proc test.a(n: i64) -> Bool { i64.rem(time.now(), 3) == 0 }");
-    assert!(text.contains("the test depends on more than its values") || text.contains("smaller values failed too, but not each time") || text.contains("n = 0\n"), "{text}");
-    let gen = |n: &str| format!("type P {{ p(x: i64) }} derive (show)\nproc P.gen(ref t: gen.Tape) -> gen.Of(P) {{ let n = gen.int(t); gen.Of.made(P, P.p(if n > 100 {{ {n} }} else {{ n }})) }}\nproc test.a(p: P) -> Bool {{ true }}");
+    assert!(
+        text.contains("the test depends on more than its values")
+            || text.contains("smaller values failed too, but not each time")
+            || text.contains("n = 0\n"),
+        "{text}"
+    );
+    let gen = |n: &str| {
+        format!("type P {{ p(x: i64) }} derive (show)\nproc P.gen(ref t: gen.Tape) -> gen.Of(P) {{ let n = gen.int(t); gen.Of.made(P, P.p(if n > 100 {{ {n} }} else {{ n }})) }}\nproc test.a(p: P) -> Bool {{ true }}")
+    };
     let text = run_for("b.vow", "20", &gen("deep(1000000000)"));
     assert!(text.contains("test.a: stack overflow\n") && text.contains("this happened while the values were made"), "{text}");
     assert!(text.contains("again: vow test b.vow --filter test.a --cases 200 --seed 0 --timeout 20\n"), "{text}");
     let text = run("c.vow", &gen("loop (i: i64 = 0) -> i64 { continue(i + 1) }"));
     assert!(text.contains("test.a: timed out after 2 s\n") && text.contains("this happened while the values were made"), "{text}");
-    let show = |s: &str| format!("type P {{ p(x: i64) }} derive (gen)\nproc P.show(p: P) -> Str {{ match p {{ p(x) => {s} }} }}\nproc test.a(p: P) -> Bool {{ match p {{ p(x) => x < 10 }} }}");
+    let show = |s: &str| {
+        format!("type P {{ p(x: i64) }} derive (gen)\nproc P.show(p: P) -> Str {{ match p {{ p(x) => {s} }} }}\nproc test.a(p: P) -> Bool {{ match p {{ p(x) => x < 10 }} }}")
+    };
     let text = run_for("d.vow", "20", &show("Str.from_i64(deep(1000000000))"));
-    assert!(text.contains("test.a: returned false\n") && text.contains("the values cannot be shown: stack overflow") && text.contains("--replay 19 "), "{text}");
+    assert!(
+        text.contains("test.a: returned false\n")
+            && text.contains("the values cannot be shown: stack overflow")
+            && text.contains("--replay 19 "),
+        "{text}"
+    );
     let text = run("e.vow", &show("\"one\\ntwo\""));
     assert!(text.contains("\n  p = one\n      two\n"), "{text}");
     // Slow, but only the larger values too slow: what is shown must have failed with the whole time.
-    let text = run("f.vow", "proc until(end: i64) -> Unit { loop (i: i64 = 0) -> Unit { if time.now() < end { continue(i + 1) } else { break(Unit.unit) } } }
-proc test.a(n: i64) -> Bool { if n > 20 { until(time.now() + (if n > 40 { 60000000000 } else { 1000000000 })) } else { Unit.unit }; true }");
+    let text = run(
+        "f.vow",
+        "proc until(end: i64) -> Unit { loop (i: i64 = 0) -> Unit { if time.now() < end { continue(i + 1) } else { break(Unit.unit) } } }
+proc test.a(n: i64) -> Bool { if n > 20 { until(time.now() + (if n > 40 { 60000000000 } else { 1000000000 })) } else { Unit.unit }; true }",
+    );
     let n: i64 = text.lines().find_map(|l| l.strip_prefix("  n = ")?.parse().ok()).expect("a value");
     assert!(n > 40 && text.contains("test.a: timed out after 2 s\n"), "{text}");
 }
@@ -174,8 +197,16 @@ fn a_test_that_cannot_be_made_is_an_error() {
     let gen = "import \"std/gen.vow\";\n";
     for (text, code, needles) in [
         ("proc test.a(n: i64) -> Bool { true }", "E1041", &["`test.a` cannot be tested", "add `import \"std/gen.vow\";`"][..]),
-        (&format!("{gen}type P {{ p(x: i64) }} derive (show)\nproc test.a(p: P) -> Bool {{ true }}"), "E1041", &["`P.gen`", "add `gen` to the `derive` of `P`"]),
-        (&format!("{gen}type P {{ p(x: i64) }} derive (gen)\nproc test.a(p: P) -> Bool {{ true }}"), "E1041", &["`P.show`", "add `show` to the `derive` of `P`"]),
+        (
+            &format!("{gen}type P {{ p(x: i64) }} derive (show)\nproc test.a(p: P) -> Bool {{ true }}"),
+            "E1041",
+            &["`P.gen`", "add `gen` to the `derive` of `P`"],
+        ),
+        (
+            &format!("{gen}type P {{ p(x: i64) }} derive (gen)\nproc test.a(p: P) -> Bool {{ true }}"),
+            "E1041",
+            &["`P.show`", "add `show` to the `derive` of `P`"],
+        ),
         (&format!("{gen}proc test.a(n: i64, ref a: Array(i64, n)) -> Bool {{ true }}"), "E1041", &["`Array` is built in"]),
         (&format!("{gen}proc test.a(f: (i64) -> i64) -> Bool {{ true }}"), "E1061", &["`f` is a function"]),
         (&format!("{gen}proc test.a(ghost T: Type, n: i64) -> Bool {{ true }}"), "E1061", &["`T` is a type"]),
@@ -184,8 +215,16 @@ fn a_test_that_cannot_be_made_is_an_error() {
         (&format!("{gen}proc test.a(ghost _: i64) -> Bool {{ true }}"), "E1061", &["a name of its own"]),
         (&format!("{gen}type P : Own {{ p(x: P) }} derive (free, show, gen)"), "E1060", &["no value of `P` ever ends"]),
         (&format!("{gen}fn flag() -> Type {{ Bool }}\nproc test.a(n: i64) -> flag() {{ true }}"), "E4028", &["in this very word"]),
-        (&format!("{gen}type test.a.Case {{ c }}\nproc test.a(n: i64) -> Bool {{ true }}"), "E1061", &["`test.a.Case` is what `vow test` declares"]),
-        (&format!("{gen}proc test.a(n: i64) -> Bool {{ true }}\nproc test.a.Case.serve() -> Bool {{ true }}"), "E1003", &["test.a.Case.serve"]),
+        (
+            &format!("{gen}type test.a.Case {{ c }}\nproc test.a(n: i64) -> Bool {{ true }}"),
+            "E1061",
+            &["`test.a.Case` is what `vow test` declares"],
+        ),
+        (
+            &format!("{gen}proc test.a(n: i64) -> Bool {{ true }}\nproc test.a.Case.serve() -> Bool {{ true }}"),
+            "E1003",
+            &["test.a.Case.serve"],
+        ),
     ] {
         std::fs::write(dir.path("t.vow"), format!("{text}\n")).expect("write");
         let out = run_in(&dir.0, &["t.vow"]);
@@ -194,7 +233,11 @@ fn a_test_that_cannot_be_made_is_an_error() {
         assert!(out.stderr.contains(&format!("error[{code}]")) && needles.iter().all(|n| out.stderr.contains(n)), "{text}: {}", out.stderr);
     }
     // To `vow check` and `vow run` a test with parameters is a proc like others.
-    std::fs::write(dir.path("t.vow"), "proc test.a(f: (i64) -> i64) -> Bool { f(1) == 1 }\nproc main() -> i64 { if test.a(fn(x: i64) => x) { 3 } else { 4 } }\n").expect("write");
+    std::fs::write(
+        dir.path("t.vow"),
+        "proc test.a(f: (i64) -> i64) -> Bool { f(1) == 1 }\nproc main() -> i64 { if test.a(fn(x: i64) => x) { 3 } else { 4 } }\n",
+    )
+    .expect("write");
     assert_eq!(vow(&["run", s(&dir.path("t.vow"))]).status, Some(3));
 }
 

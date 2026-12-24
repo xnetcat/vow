@@ -31,7 +31,8 @@ impl Built {
 
     /// For a program that starts with the function `first` and those that the host may call.
     pub(crate) fn of(env: &Env, first: Option<&str>, exports: &[&str]) -> Built {
-        let mut s = Scan { env, built: HashSet::new(), seen: HashSet::new(), types: HashSet::new(), waiting: HashMap::new(), queue: Vec::new() };
+        let mut s =
+            Scan { env, built: HashSet::new(), seen: HashSet::new(), types: HashSet::new(), waiting: HashMap::new(), queue: Vec::new() };
         // What comparisons and statements give.
         for ctor in [BOOL_TRUE, BOOL_FALSE, UNIT_UNIT] {
             s.build(ctor);

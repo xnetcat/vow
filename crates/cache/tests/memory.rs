@@ -149,10 +149,7 @@ const SLOTS: &[&[&str]] = &[
         "proc main() -> i64 { let p = Pair.pair(1, 2); ghost let _: Eq(Bool, 0 <= twice(3), true) = auto; true }",
     ],
     // The bodies are the same: which laws there are decides.
-    &[
-        "fn last(n: i64) -> Eq(Bool, 0 <= size(n) + 1, true) { auto }",
-        "fn last(n: i64) -> Eq(Bool, 0 <= size(n), true) { size_nonneg(n) }",
-    ],
+    &["fn last(n: i64) -> Eq(Bool, 0 <= size(n) + 1, true) { auto }", "fn last(n: i64) -> Eq(Bool, 0 <= size(n), true) { size_nonneg(n) }"],
 ];
 
 struct Random(u64);
@@ -177,8 +174,7 @@ fn random_programs(second: bool, seed: u64, count: usize) {
             let i = r.below(SLOTS.len());
             chosen[i] = r.below(SLOTS[i].len());
             space[r.below(SLOTS.len())] = r.below(4);
-            let src: String =
-                (0..SLOTS.len()).map(|i| format!("{}{}\n", "\n".repeat(space[i]), SLOTS[i][chosen[i]])).collect();
+            let src: String = (0..SLOTS.len()).map(|i| format!("{}{}\n", "\n".repeat(space[i]), SLOTS[i][chosen[i]])).collect();
             checked += compare(&memory, second, &src);
             all += parse(&src).len();
         }
@@ -210,7 +206,8 @@ fn a_law_counts_only_in_the_files_where_auto_finds_it() {
             let mut env = fresh(true).with_memory(&memory);
             let mut last = None;
             for (file, src) in files.iter().enumerate() {
-                let (decls, _) = parse_file_partly(&mut globals, file as u32, src, &ParseOptions::default(), &mut Vec::new(), &mut Vec::new());
+                let (decls, _) =
+                    parse_file_partly(&mut globals, file as u32, src, &ParseOptions::default(), &mut Vec::new(), &mut Vec::new());
                 for d in &decls {
                     last = Some(env.check_decl(d));
                 }
@@ -225,7 +222,8 @@ fn a_law_counts_only_in_the_files_where_auto_finds_it() {
 fn a_text_follows_the_functions_that_there_are() {
     vow_kernel::with_big_stack(|| {
         const SEAT: &str = "type Seat { seat(n: i64) }\n";
-        const TEXT: &str = "fn text(x: Seat) -> Str { $\"{x}\" }\nfn first(ref a: Array(i64, 2)) -> i64 { a[0] }\nproc main() { print(1) }\n";
+        const TEXT: &str =
+            "fn text(x: Seat) -> Str { $\"{x}\" }\nfn first(ref a: Array(i64, 2)) -> i64 { a[0] }\nproc main() { print(1) }\n";
         let show = |body: &str| format!("{SEAT}fn Seat.show(x: Seat) -> {body}\n");
         let memory = Memory::new(1 << 24);
         let versions = [
@@ -265,14 +263,19 @@ proc held(v: Plain) -> R { let s = r(1)?; match v { plain(p) => Str.drop(p) }; R
 proc both(v: R) -> R { let s = r(1)?; match v { ok(p) => Str.drop(p), error(c) => {} }; R.ok(s) }
 fn goal(n: i64) -> Eq(Bool, 0 - 1 < size(grown(n)), true) { auto }
 ";
-        let free_r = |code: &str| format!("proc R.free(v: R) -> Unit {{ io.print_i64({code}); match v {{ ok(s) => Str.drop(s), error(c) => {{}} }} }}\n");
+        let free_r = |code: &str| {
+            format!("proc R.free(v: R) -> Unit {{ io.print_i64({code}); match v {{ ok(s) => Str.drop(s), error(c) => {{}} }} }}\n")
+        };
         let free_plain = "fn Plain.free(v: Plain) -> Unit { match v { plain(s) => Str.drop(s) } }\n".to_string();
         let law = "axiom size_grown: (n: i64) -> Eq(Bool, 0 <= size(grown(n)), true);\n".to_string();
         let versions = [String::new(), free_plain.clone(), free_r("1"), law.clone(), free_r("true"), free_r("2") + &free_plain + &law];
         let memory = Memory::new(1 << 24);
         let mut accepted = Vec::new();
         for more in versions.iter().chain(&versions).chain(versions.iter().rev()) {
-            let decls = common::parse_with_std(&[&format!("{TYPES}{more}{}", if more.contains("R.free") { USES } else { USES.split_once('\n').expect("lines").1 })]);
+            let decls = common::parse_with_std(&[&format!(
+                "{TYPES}{more}{}",
+                if more.contains("R.free") { USES } else { USES.split_once('\n').expect("lines").1 }
+            )]);
             let (want, _) = run(fresh(true), &decls);
             let (got, _) = run(fresh(true).with_memory(&memory), &decls);
             for ((n, w), (_, g)) in want.iter().zip(&got) {
@@ -280,7 +283,14 @@ fn goal(n: i64) -> Eq(Bool, 0 - 1 < size(grown(n)), true) { auto }
             }
             accepted.push(["held", "both", "goal"].map(|n| got.iter().find(|r| r.0 == n).is_some_and(|r| r.1.is_ok())));
         }
-        let expected = [[false, true, false], [true, true, false], [false, true, false], [false, true, true], [false, true, false], [true, true, true]];
+        let expected = [
+            [false, true, false],
+            [true, true, false],
+            [false, true, false],
+            [false, true, true],
+            [false, true, false],
+            [true, true, true],
+        ];
         assert_eq!(accepted[..6], expected);
     });
 }

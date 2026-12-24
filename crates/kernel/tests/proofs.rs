@@ -7,7 +7,8 @@ use vow_syntax::{parse_file, Globals, ParseOptions};
 /// What the last declaration of `src` proves.
 fn proofs(src: &str) -> Proofs {
     with_big_stack(|| {
-        let decls: Vec<Decl> = parse_file(&mut Globals::with_builtins(), 0, src, &ParseOptions::default()).unwrap_or_else(|e| panic!("{e:?}"));
+        let decls: Vec<Decl> =
+            parse_file(&mut Globals::with_builtins(), 0, src, &ParseOptions::default()).unwrap_or_else(|e| panic!("{e:?}"));
         let (last, before) = decls.split_last().expect("a declaration");
         let mut env = Env::new();
         for d in before {
@@ -50,12 +51,16 @@ const AT: &str = "fn at(n: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost 
 #[test]
 fn arguments_that_are_left_out_have_the_place_of_the_call() {
     let src = format!("{AT}fn f(n: i64, i: i64) -> i64 {{ if 0 <= i {{ if i < n {{ at(n, i) }} else {{ 0 }} }} else {{ 0 }} }}");
-    assert_eq!(facts(&src), own(&[("at(n, i)", "Eq(Bool, 0 <= i, true)", "`lo` of `at`"), ("at(n, i)", "Eq(Bool, i < n, true)", "`hi` of `at`")]));
+    assert_eq!(
+        facts(&src),
+        own(&[("at(n, i)", "Eq(Bool, 0 <= i, true)", "`lo` of `at`"), ("at(n, i)", "Eq(Bool, i < n, true)", "`hi` of `at`")])
+    );
 }
 
 #[test]
 fn an_auto_that_is_written_has_its_own_place() {
-    let src = format!("{AT}fn f(n: i64, i: i64, ghost h: Eq(Bool, 0 <= i, true)) -> i64 {{ if i < n {{ at(n, i, h, auto) }} else {{ 0 }} }}");
+    let src =
+        format!("{AT}fn f(n: i64, i: i64, ghost h: Eq(Bool, 0 <= i, true)) -> i64 {{ if i < n {{ at(n, i, h, auto) }} else {{ 0 }} }}");
     assert_eq!(facts(&src), own(&[("auto", "Eq(Bool, i < n, true)", "`hi` of `at`")]));
     let src = "fn f(i: i64, ghost h: Eq(Bool, 0 < i, true)) -> i64 { ghost let k: Eq(Bool, 0 <= i, true) = auto; i }";
     assert_eq!(facts(src), own(&[("auto", "Eq(Bool, 0 <= i, true)", "")]));
@@ -65,7 +70,10 @@ fn an_auto_that_is_written_has_its_own_place() {
 #[test]
 fn facts_about_literals_are_shown_as_they_are_written() {
     let src = format!("{AT}fn f() -> i64 {{ at(4, 2) }}");
-    assert_eq!(facts(&src), own(&[("at(4, 2)", "Eq(Bool, 0 <= 2, true)", "`lo` of `at`"), ("at(4, 2)", "Eq(Bool, 2 < 4, true)", "`hi` of `at`")]));
+    assert_eq!(
+        facts(&src),
+        own(&[("at(4, 2)", "Eq(Bool, 0 <= 2, true)", "`lo` of `at`"), ("at(4, 2)", "Eq(Bool, 2 < 4, true)", "`hi` of `at`")])
+    );
     let first = "fn first(ghost h: Eq(Bool, 1 < 2, true)) -> i64 { 1 }\nfn f() -> i64 { first() }";
     assert_eq!(facts(first), own(&[("first()", "Eq(Bool, 1 < 2, true)", "`h` of `first`")]));
     let written = "fn f() -> i64 { ghost let k: Eq(Bool, 1 <= 2, true) = auto; 1 }";
@@ -89,7 +97,13 @@ fn facts_with_and_and_or_are_shown() {
 #[test]
 fn loops_say_where_their_invariant_is_proved() {
     let src = "fn need(ghost h: Eq(Bool, 0 <= 1, true)) -> i64 { 1 }\nproc f(n: i64) -> i64 { loop (i: i64 = 0, ghost low: Eq(Bool, 0 <= i, true) = auto) -> i64 { if i < n { continue(i + 1, auto) } else { break(i) } } }";
-    assert_eq!(facts(src), own(&[("auto", "Eq(Bool, 0 <= 0, true)", "`low` when the loop starts"), ("auto", "Eq(Bool, 0 <= i + 1, true)", "`low` of `continue`")]));
+    assert_eq!(
+        facts(src),
+        own(&[
+            ("auto", "Eq(Bool, 0 <= 0, true)", "`low` when the loop starts"),
+            ("auto", "Eq(Bool, 0 <= i + 1, true)", "`low` of `continue`")
+        ])
+    );
 }
 
 const BOX: &str = "type U { u }\ntype Box : Own { box(n: i64) }\nproc Box.drop(b: Box) -> U { match b { box(n) => U.u } }\nproc size(ref b: Box) -> i64 { match b { box(n) => n } }\nproc same(s: Box) -> Box { s }\n";

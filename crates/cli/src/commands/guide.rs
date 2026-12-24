@@ -64,11 +64,18 @@ pub fn explained() -> Vec<(&'static str, &'static str)> {
 
 /// What a code means, from the tables of all crates.
 fn meaning(code: &str) -> Option<&'static str> {
-    [vow_syntax::codes::ALL, vow_kernel::codes::ALL, vow_linear::codes::ALL, vow_recheck::codes::ALL, vow_lower::codes::ALL, crate::codes::ALL]
-        .iter()
-        .flat_map(|all| all.iter())
-        .find(|(c, _)| *c == code)
-        .map(|(_, meaning)| *meaning)
+    [
+        vow_syntax::codes::ALL,
+        vow_kernel::codes::ALL,
+        vow_linear::codes::ALL,
+        vow_recheck::codes::ALL,
+        vow_lower::codes::ALL,
+        crate::codes::ALL,
+    ]
+    .iter()
+    .flat_map(|all| all.iter())
+    .find(|(c, _)| *c == code)
+    .map(|(_, meaning)| *meaning)
 }
 
 fn list() -> String {

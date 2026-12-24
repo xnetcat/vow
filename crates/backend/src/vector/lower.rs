@@ -125,7 +125,11 @@ pub(super) fn plan(b: &Body) -> Option<Plan> {
         } else {
             let w = if b.single[n as usize] { 4 } else { 8 };
             want(need, n, w);
-            if uniform[n as usize] { 4 } else { w }
+            if uniform[n as usize] {
+                4
+            } else {
+                w
+            }
         }
     };
     for a in &b.accesses {
@@ -299,7 +303,11 @@ fn last_width(b: &Body, k: u32, n: N) -> Option<u8> {
 
 /// The width of a float of which `need` bytes are needed.
 fn float_width(need: u8) -> u8 {
-    if need == 4 { 4 } else { 8 }
+    if need == 4 {
+        4
+    } else {
+        8
+    }
 }
 
 /// One reduction while the vector loop runs: the registers it is in, one for each copy of the
@@ -449,8 +457,26 @@ impl Lower<'_> {
                 let start = match r.op {
                     ReduceOp::Add | ReduceOp::Or | ReduceOp::Xor => self.splat(0, 8),
                     ReduceOp::And => self.splat(-1, 8),
-                    ReduceOp::Min => self.splat(if w == 8 { i64::MAX } else if signed { (1 << (8 * w - 1)) - 1 } else { (1 << (8 * w)) - 1 }, w),
-                    ReduceOp::Max => self.splat(if w == 8 { i64::MIN } else if signed { -1 << (8 * w - 1) } else { 0 }, w),
+                    ReduceOp::Min => self.splat(
+                        if w == 8 {
+                            i64::MAX
+                        } else if signed {
+                            (1 << (8 * w - 1)) - 1
+                        } else {
+                            (1 << (8 * w)) - 1
+                        },
+                        w,
+                    ),
+                    ReduceOp::Max => self.splat(
+                        if w == 8 {
+                            i64::MIN
+                        } else if signed {
+                            -1 << (8 * w - 1)
+                        } else {
+                            0
+                        },
+                        w,
+                    ),
                     // Nothing changes if a number is taken twice.
                     ReduceOp::FMin | ReduceOp::FMax => self.op(Vop::SoFar(Lane::W8, accs.len() as u16), NO, NO),
                     ReduceOp::Last => return None,
@@ -533,7 +559,11 @@ impl Lower<'_> {
     }
 
     fn push(&mut self, i: Vi) -> Reg {
-        if self.front { self.setup.push(i) } else { self.body.push(i) }
+        if self.front {
+            self.setup.push(i)
+        } else {
+            self.body.push(i)
+        }
         i.dst
     }
 
@@ -696,7 +726,11 @@ impl Lower<'_> {
         };
         // AVX2 packs the two halves of the registers apart.
         let full = self.n * u32::from(w) > 16;
-        if self.avx() && full { self.op(Vop::Permute(0xD8), r, NO) } else { r }
+        if self.avx() && full {
+            self.op(Vop::Permute(0xD8), r, NO)
+        } else {
+            r
+        }
     }
 
     /// The registers `parts`, whose lanes are `from` bytes wide, with lanes of `to` bytes.
@@ -715,7 +749,13 @@ impl Lower<'_> {
         while w > to {
             let half = w / 2;
             let fits = if mask { Some(true) } else { fits(half) };
-            parts = parts.chunks(2).map(|c| (c[0], c.get(1).copied())).collect::<Vec<_>>().into_iter().map(|(a, b)| self.narrow(a, b, w, fits)).collect();
+            parts = parts
+                .chunks(2)
+                .map(|c| (c[0], c.get(1).copied()))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|(a, b)| self.narrow(a, b, w, fits))
+                .collect();
             w = half;
         }
         parts
@@ -1142,7 +1182,9 @@ impl Lower<'_> {
                 let signed = self.long(x, y, w / 2)?;
                 let (xs, ys) = (self.rep(x, w / 2)?, self.rep(y, w / 2)?);
                 let count = if self.plan.uniform[n as usize] { 1 } else { self.count(w) };
-                (0..count).map(|i| self.op(Vop::MulLong { from: Lane::of(w / 2), signed, high: i % 2 == 1 }, xs[i / 2], ys[i / 2])).collect()
+                (0..count)
+                    .map(|i| self.op(Vop::MulLong { from: Lane::of(w / 2), signed, high: i % 2 == 1 }, xs[i / 2], ys[i / 2]))
+                    .collect()
             }
             Node::Bin(BinOp::Mul, x, y) => {
                 let (xs, ys) = (self.rep(x, w)?, self.rep(y, w)?);
@@ -1150,7 +1192,9 @@ impl Lower<'_> {
                 xs.into_iter().zip(ys).map(|(x, y)| self.multiply(x, y, w, a, b)).collect::<Option<_>>()?
             }
             // A mask that keeps all bits of a lane.
-            Node::Bin(BinOp::And, x, y) if matches!(self.b.nodes[y as usize], Node::Inv(Op::I(k)) if !k << (64 - 8 * w) == 0) => self.rep(x, w)?,
+            Node::Bin(BinOp::And, x, y) if matches!(self.b.nodes[y as usize], Node::Inv(Op::I(k)) if !k << (64 - 8 * w) == 0) => {
+                self.rep(x, w)?
+            }
             Node::Bin(op, x, y) => {
                 let (xs, ys) = (self.rep(x, w)?, self.rep(y, w)?);
                 let op = match op {
@@ -1220,7 +1264,9 @@ impl Lower<'_> {
                 let count = if self.plan.uniform[n as usize] { 1 } else { self.count(8) };
                 if self.neon() {
                     let wide = |s: &mut Self, i: usize| s.widen(xs[i / 2], 4, true, i % 2 == 1);
-                    return Some((0..count).map(|i| wide(self, i)).collect::<Vec<_>>().into_iter().map(|x| self.op(Vop::FromI64, x, NO)).collect());
+                    return Some(
+                        (0..count).map(|i| wide(self, i)).collect::<Vec<_>>().into_iter().map(|x| self.op(Vop::FromI64, x, NO)).collect(),
+                    );
                 }
                 (0..count)
                     .map(|i| {
@@ -1240,7 +1286,9 @@ impl Lower<'_> {
     /// Whether both operands of a product fit lanes of `w` bytes, and then whether these are signed.
     fn long(&self, x: N, y: N, w: u8) -> Option<bool> {
         let (x, y) = (self.b.range[x as usize], self.b.range[y as usize]);
-        [false, true].into_iter().find(|signed| [x, y].iter().all(|r| fit(*r, w) == Some(*signed) || *signed && r.lo >= 0 && r.hi < 1 << (8 * w - 1)))
+        [false, true]
+            .into_iter()
+            .find(|signed| [x, y].iter().all(|r| fit(*r, w) == Some(*signed) || *signed && r.lo >= 0 && r.hi < 1 << (8 * w - 1)))
     }
 
     /// A choice between the two sides of its own comparison, if there is an instruction for it.
@@ -1266,7 +1314,11 @@ impl Lower<'_> {
             BinOp::Shl if k >= bits => self.zero(),
             BinOp::Shl => self.op(Vop::Shl(l, k), x, NO),
             BinOp::ShrU | BinOp::ShrS if nonneg => {
-                if k >= bits { self.zero() } else { self.op(Vop::ShrU(l, k), x, NO) }
+                if k >= bits {
+                    self.zero()
+                } else {
+                    self.op(Vop::ShrU(l, k), x, NO)
+                }
             }
             BinOp::ShrU => self.op(Vop::ShrU(l, k), x, NO),
             _ if w < 8 || !matches!(self.isa, Isa::Sse2 | Isa::Avx2) => self.op(Vop::ShrS(l, k.min(bits - 1)), x, NO),
@@ -1334,7 +1386,11 @@ impl Lower<'_> {
             let (m, s) = magic(d, most, 16)?;
             let m = self.splat(m as i64, 2);
             let q = self.op(Vop::MulHigh16, x, m);
-            if s == 0 { q } else { self.op(Vop::ShrU(l, s), q, NO) }
+            if s == 0 {
+                q
+            } else {
+                self.op(Vop::ShrU(l, s), q, NO)
+            }
         } else {
             let (m, s) = magic(d, most.min(u32::MAX.into()), 32)?;
             if self.neon() {
@@ -1345,7 +1401,11 @@ impl Lower<'_> {
                     self.op(Vop::ShrU(Lane::W8, 32 + s), q, NO)
                 } else {
                     let q = self.op(Vop::MulHigh32, x, m);
-                    if s == 0 { q } else { self.op(Vop::ShrU(l, s), q, NO) }
+                    if s == 0 {
+                        q
+                    } else {
+                        self.op(Vop::ShrU(l, s), q, NO)
+                    }
                 }
             } else if w == 8 {
                 let m = self.splat(m as i64, 8);
@@ -1638,7 +1698,11 @@ impl Lower<'_> {
                         s.op(op, a, b)
                     } else {
                         let more = s.compare(Cc::G, a, b, Lane::of(w), acc.signed)?;
-                        if max { s.blend(more, a, b) } else { s.blend(more, b, a) }
+                        if max {
+                            s.blend(more, a, b)
+                        } else {
+                            s.blend(more, b, a)
+                        }
                     }
                 }
             })

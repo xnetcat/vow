@@ -196,11 +196,19 @@ fn cost(kind: Kind, arm64: bool) -> i64 {
 /// Getting two numbers of this class into one register, one of them twice into it, or the one
 /// in a lane out of it.
 fn join_cost(c: Class) -> i64 {
-    if c == Class::Int { 5 } else { 2 }
+    if c == Class::Int {
+        5
+    } else {
+        2
+    }
 }
 
 fn splat_cost(c: Class) -> i64 {
-    if c == Class::Int { 3 } else { 2 }
+    if c == Class::Int {
+        3
+    } else {
+        2
+    }
 }
 
 fn lane_cost(c: Class, lane: u8) -> i64 {
@@ -252,7 +260,8 @@ impl Slp<'_> {
         }
         let mut uses = vec![0; nv];
         list.iter().for_each(|(v, _)| uses[*v as usize] += 1);
-        let edges = || f.blocks.iter().enumerate().flat_map(|(b, block)| (0..).zip(block.term.edges()).map(move |(k, e)| (e.to, (b as B, k))));
+        let edges =
+            || f.blocks.iter().enumerate().flat_map(|(b, block)| (0..).zip(block.term.edges()).map(move |(k, e)| (e.to, (b as B, k))));
         Slp {
             f,
             cfg,
@@ -374,7 +383,8 @@ impl Slp<'_> {
         if l == NONE || self.cfg.loops[l as usize].header != b {
             return;
         }
-        let floats: Vec<V> = self.f.blocks[b as usize].params.iter().copied().filter(|p| self.f.class(*p) == Class::Float).take(16).collect();
+        let floats: Vec<V> =
+            self.f.blocks[b as usize].params.iter().copied().filter(|p| self.f.class(*p) == Class::Float).take(16).collect();
         for (i, x) in floats.iter().enumerate() {
             for y in &floats[i + 1..] {
                 if self.of[*x as usize].0 == NONE && self.of[*y as usize].0 == NONE {
@@ -441,7 +451,11 @@ impl Slp<'_> {
         match (&insts[i as usize], &insts[j as usize]) {
             (Inst::Load { wide: true, addr: p, .. }, Inst::Load { wide: true, addr: q, .. }) => {
                 let next = Addr { disp: p.disp.checked_add(8)?, ..*p };
-                if next == *q && !self.apart.contains(&(b, *p)) { new(Kind::Load, Vec::new()) } else { None }
+                if next == *q && !self.apart.contains(&(b, *p)) {
+                    new(Kind::Load, Vec::new())
+                } else {
+                    None
+                }
             }
             (Inst::FBin { op, a: p, b: q, .. }, Inst::FBin { op: o, a: r, b: s, .. }) if op == o => {
                 new(Kind::Op(WideOp::Float(*op)), self.matched([*p, *q], [*r, *s], op.commutes()))
@@ -504,11 +518,17 @@ impl Slp<'_> {
         };
         match (i, j) {
             (Inst::Load { wide: true, addr: p, .. }, Inst::Load { wide: true, addr: q, .. }) => {
-                if p.disp.checked_add(8).is_some_and(|disp| Addr { disp, ..*p } == *q) { 10 } else { 1 }
+                if p.disp.checked_add(8).is_some_and(|disp| Addr { disp, ..*p } == *q) {
+                    10
+                } else {
+                    1
+                }
             }
             (Inst::FBin { op, a, b, .. }, Inst::FBin { op: o, a: c, b: d, .. }) if op == o => 6 + below([*a, *b], [*c, *d], op.commutes()),
             (Inst::Bin { op, a, b, .. }, Inst::Bin { op: o, a: c, b: d, .. }) if op == o => 6 + below([*a, *b], [*c, *d], op.commutes()),
-            (Inst::FUn { op, a, .. }, Inst::FUn { op: o, a: b, .. }) if op == o => 6 + if depth == 0 { 0 } else { self.alike([*a, *b], depth - 1) / 4 },
+            (Inst::FUn { op, a, .. }, Inst::FUn { op: o, a: b, .. }) if op == o => {
+                6 + if depth == 0 { 0 } else { self.alike([*a, *b], depth - 1) / 4 }
+            }
             _ => 0,
         }
     }
@@ -563,7 +583,11 @@ impl Slp<'_> {
             (0..2).for_each(|k| self.of[lanes[k] as usize] = (n, k as u8));
         } else {
             for k in at {
-                if on { self.stores.insert((block, k), n) } else { self.stores.remove(&(block, k)) };
+                if on {
+                    self.stores.insert((block, k), n)
+                } else {
+                    self.stores.remove(&(block, k))
+                };
             }
         }
         if kind != Kind::Phi {

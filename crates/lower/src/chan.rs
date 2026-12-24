@@ -25,8 +25,7 @@ impl Lowerer<'_> {
             "chan.clone_sender" | "chan.clone_receiver" | "chan.recv" | "chan.close" | "chan.stop" => (2, 1),
             _ => return Err(unknown()),
         };
-        let passed: Vec<&TermRef> =
-            args.iter().zip(&e.params).filter(|(_, p)| p.mult != Mult::Ghost).map(|(a, _)| *a).collect();
+        let passed: Vec<&TermRef> = args.iter().zip(&e.params).filter(|(_, p)| p.mult != Mult::Ghost).map(|(a, _)| *a).collect();
         if args.len() != arity || e.params.len() != arity || passed.len() != runtime {
             return Err(unknown());
         }
@@ -37,11 +36,8 @@ impl Lowerer<'_> {
         let nf = self.normalize_in(&cx.entries, args[0], span)?;
         let elem_rt = self.elem_rt(&nf, span)?;
         let elem = ir(elem_rt);
-        let args: Vec<(&TermRef, ArgPos)> = passed
-            .into_iter()
-            .enumerate()
-            .map(|(i, a)| (a, ArgPos::Passed(if i == 1 { elem_rt } else { Some(Ty::I64) })))
-            .collect();
+        let args: Vec<(&TermRef, ArgPos)> =
+            passed.into_iter().enumerate().map(|(i, a)| (a, ArgPos::Passed(if i == 1 { elem_rt } else { Some(Ty::I64) }))).collect();
         let data = match want {
             Some(Ty::Data(ty)) => Some(ty),
             _ => None,

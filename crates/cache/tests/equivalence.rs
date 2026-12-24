@@ -6,8 +6,8 @@ use common::*;
 use std::collections::HashSet;
 
 use vow_cache::CachedEnv;
-use vow_kernel::deps;
 use vow_core::{Decl, Name};
+use vow_kernel::deps;
 
 struct Run {
     results: Vec<String>,
@@ -173,7 +173,8 @@ fn a_proof_is_not_reused_when_its_law_moved_to_another_file() {
 /// a stored result of the one is none of the other.
 #[test]
 fn a_function_that_frees_counts_from_when_it_is_declared() {
-    const TYPE: &str = "type R : Own { ok(s: Str), error(code: i64) }\nproc r(n: i64) -> R { if 0 < n { R.ok(\"x\") } else { R.error(n) } }\n";
+    const TYPE: &str =
+        "type R : Own { ok(s: Str), error(code: i64) }\nproc r(n: i64) -> R { if 0 < n { R.ok(\"x\") } else { R.error(n) } }\n";
     const FREE: &str = "proc R.free(v: R) -> Unit { io.print_i64(7); match v { ok(s) => Str.drop(s), error(c) => {} } }\n";
     const USE: &str = "proc both(v: R) -> R { let s = r(1)?; match v { ok(p) => Str.drop(p), error(c) => {} }; R.ok(s) }\n";
     let dir = TempDir::new("later-free");

@@ -6,7 +6,9 @@
 //! here never decides what a program means.
 
 use crate::ast::*;
-use vow_core::builtins::{BOOL, FLOAT_PUSH, INDEXED, IO_PRINT_STR, SPECIAL_EQ, STD_APPEND, STD_PRINT, STD_PUSH_I64, STD_SHOW_BOOL, STR_CONCAT};
+use vow_core::builtins::{
+    BOOL, FLOAT_PUSH, INDEXED, IO_PRINT_STR, SPECIAL_EQ, STD_APPEND, STD_PRINT, STD_PUSH_I64, STD_SHOW_BOOL, STR_CONCAT,
+};
 use vow_core::rewrite::{Change, Piece, Slot};
 use vow_core::Span;
 
@@ -178,7 +180,11 @@ impl Notes<'_> {
     pub fn condition(&mut self, span: Span) {
         if self.full() && span.start < span.end {
             let mut change = Change::default();
-            change.before(span.start, span.file, vec![format!("{SPECIAL_EQ}({BOOL}, ").as_str().into()]).after(span.end, span.file, vec![", true)".into()]);
+            change.before(span.start, span.file, vec![format!("{SPECIAL_EQ}({BOOL}, ").as_str().into()]).after(
+                span.end,
+                span.file,
+                vec![", true)".into()],
+            );
             self.add(change);
         }
     }
@@ -194,7 +200,10 @@ impl Notes<'_> {
 
     /// `ghost a: T` for each of `facts`, for the end of a list that is not empty.
     fn parameters(&self, facts: &[Fact], value: &str) -> Vec<Piece> {
-        facts.iter().flat_map(|(name, ty, _)| [format!(", ghost {}: ", name.name).as_str().into(), Piece::Source(ty.span), value.into()]).collect()
+        facts
+            .iter()
+            .flat_map(|(name, ty, _)| [format!(", ghost {}: ", name.name).as_str().into(), Piece::Source(ty.span), value.into()])
+            .collect()
     }
 
     /// ` where c, name: c` for `facts`. A name that is `used` nowhere is left out.
@@ -386,7 +395,9 @@ impl Notes<'_> {
         if INDEXED.iter().any(|(_, get)| *get == f) {
             // `T, n, a, i, lo, hi`.
             let given = args.iter().take_while(|a| !matches!(a.kind, ExprKind::Auto)).count();
-            let (Some([a, i]), true) = (given.checked_sub(2).and_then(|k| args.get(k..given)), args[given..].iter().all(|a| matches!(a.kind, ExprKind::Auto))) else {
+            let (Some([a, i]), true) =
+                (given.checked_sub(2).and_then(|k| args.get(k..given)), args[given..].iter().all(|a| matches!(a.kind, ExprKind::Auto)))
+            else {
                 return;
             };
             let atom = matches!(a.kind, ExprKind::Name(_) | ExprKind::Call { .. } | ExprKind::Field { .. } | ExprKind::At { .. });
@@ -423,7 +434,8 @@ impl Notes<'_> {
         let mut parts: Vec<Result<&Expr, &str>> = Vec::new();
         let mut inner = Vec::new();
         let mut at = e;
-        let literal = |x: &Expr| self.of(x.span).strip_prefix('"').and_then(|s| s.strip_suffix('"')).filter(|_| matches!(x.kind, ExprKind::Str(_)));
+        let literal =
+            |x: &Expr| self.of(x.span).strip_prefix('"').and_then(|s| s.strip_suffix('"')).filter(|_| matches!(x.kind, ExprKind::Str(_)));
         let start = loop {
             if let Some(start) = literal(at) {
                 break start;
@@ -463,7 +475,8 @@ impl Notes<'_> {
         between.push('"');
         change.replace(from, e.span.end, file, vec![between.as_str().into()]);
         // The texts that this one starts with were noted before.
-        self.changes.retain(|c| !(inner.iter().any(|s| s.start == c.start() && c.edits.last().is_some_and(|l| l.span.end == s.end)) && is_text(c)));
+        self.changes
+            .retain(|c| !(inner.iter().any(|s| s.start == c.start() && c.edits.last().is_some_and(|l| l.span.end == s.end)) && is_text(c)));
         self.add(change);
     }
 
@@ -609,7 +622,9 @@ impl Notes<'_> {
 /// the arms after the `else` of one, with whether it is a block.
 fn exits<'e>(e: &'e Expr, block: bool, out: &mut Vec<(&'e Expr, bool)>) {
     match &e.kind {
-        ExprKind::Block(b) if matches!(b.tail.kind, ExprKind::Match(_) | ExprKind::If { .. } | ExprKind::Rename { .. }) => exits(&b.tail, false, out),
+        ExprKind::Block(b) if matches!(b.tail.kind, ExprKind::Match(_) | ExprKind::If { .. } | ExprKind::Rename { .. }) => {
+            exits(&b.tail, false, out)
+        }
         ExprKind::Match(m) => m.arms.iter().for_each(|a| exits(&a.body, false, out)),
         ExprKind::If { then_, else_, .. } => [then_, else_].into_iter().for_each(|e| exits(e, false, out)),
         ExprKind::Rename { body, .. } => exits(body, false, out),

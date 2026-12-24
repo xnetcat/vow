@@ -80,7 +80,8 @@ pub fn edit(text: &str, r: &mut Random) -> Edit {
     match r.below(12) {
         // Typing.
         0 | 1 => {
-            let new = *r.pick(&["x", " ", "\n", "(", ")", "}", "{", ".", ",", ";", "?", "0", "\"", "/", "é", "𝕏", "-", "auto", "// c\n", "fn "]);
+            let new =
+                *r.pick(&["x", " ", "\n", "(", ")", "}", "{", ".", ",", ";", "?", "0", "\"", "/", "é", "𝕏", "-", "auto", "// c\n", "fn "]);
             Edit { range: at..at, text: new.into() }
         }
         2 => Edit { range: at..boundary(text, at + 1 + r.below(12)).max(at), text: String::new() },
@@ -109,7 +110,9 @@ pub fn edit(text: &str, r: &mut Random) -> Edit {
             }
         }
         // A whole new text.
-        _ if r.below(8) == 0 => Edit { range: 0..text.len(), text: r.pick(&["", "fn", "import \"", "\u{feff}", "fn f() -> i64 { ? }"]).to_string() },
+        _ if r.below(8) == 0 => {
+            Edit { range: 0..text.len(), text: r.pick(&["", "fn", "import \"", "\u{feff}", "fn f() -> i64 { ? }"]).to_string() }
+        }
         _ => Edit { range: at..at, text: format!("{}", r.below(1000)) },
     }
 }

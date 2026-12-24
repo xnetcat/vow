@@ -27,8 +27,8 @@ use crate::{Globals, Vis};
 
 mod making;
 mod property;
-pub use property::CASE;
 pub(crate) use property::property;
+pub use property::CASE;
 
 /// How the values of a parameter of a type are used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,8 +192,7 @@ fn library(head: &str, op: Op) -> Option<(String, String)> {
         ("chan.Sender", Op::Clone) => one("chan.clone_sender"),
         ("chan.Receiver", Op::Clone) => one("chan.clone_receiver"),
         ("tls.Identity", Op::Clone) => one("tls.clone_identity"),
-        ("bigint.Int" | "decimal.Dec", Op::Clone | Op::Eq)
-        | ("uuid.Uuid", Op::Eq) => one(&format!("{}.{}", module_of(head)?, op.name())),
+        ("bigint.Int" | "decimal.Dec", Op::Clone | Op::Eq) | ("uuid.Uuid", Op::Eq) => one(&format!("{}.{}", module_of(head)?, op.name())),
         ("bigint.Int" | "decimal.Dec" | "semver.Version" | "uuid.Uuid" | "calendar.Moment", Op::Cmp) => {
             one(&format!("{}.compare", module_of(head)?))
         }
@@ -211,8 +210,9 @@ fn library(head: &str, op: Op) -> Option<(String, String)> {
 fn module_of(name: &str) -> Option<&str> {
     let module = name.split('.').next()?;
     const MODULES: [&str; 32] = [
-        "bigint", "calendar", "chan", "csv", "decimal", "deque", "float", "fs", "fun", "gen", "hash", "heap", "html", "http", "intmap", "intset", "io",
-        "json", "list", "map", "net", "option", "ordmap", "regex", "semver", "set", "site", "table", "tls", "url", "uuid", "vec",
+        "bigint", "calendar", "chan", "csv", "decimal", "deque", "float", "fs", "fun", "gen", "hash", "heap", "html", "http", "intmap",
+        "intset", "io", "json", "list", "map", "net", "option", "ordmap", "regex", "semver", "set", "site", "table", "tls", "url", "uuid",
+        "vec",
     ];
     MODULES.contains(&module).then_some(module)
 }
@@ -355,7 +355,12 @@ pub(crate) fn expand(d: &ast::Decl, word: &str, span: Span, src: &str, globals: 
             .zip(&named)
             .map(|(c, names)| Ctor {
                 name: &c.name.name,
-                fields: c.fields.iter().zip(names).map(|(f, name)| Field { name, ghost: f.mult == Mult::Ghost, ty: &f.ty, span: f.span }).collect(),
+                fields: c
+                    .fields
+                    .iter()
+                    .zip(names)
+                    .map(|(f, name)| Field { name, ghost: f.mult == Mult::Ghost, ty: &f.ty, span: f.span })
+                    .collect(),
             })
             .collect(),
         src,
@@ -506,7 +511,10 @@ impl<'a> Gen<'a> {
         for (p, _, sort) in &self.params {
             let proc = if self.procs { "proc" } else { "" };
             let mut one = |op: Op| {
-                out.push((self.var(&format!("{}_{p}", op.prefix())), format!("{proc}{} -> {}", self.binders(op, p, *sort == ParamSort::Owned), op.result(p))));
+                out.push((
+                    self.var(&format!("{}_{p}", op.prefix())),
+                    format!("{proc}{} -> {}", self.binders(op, p, *sort == ParamSort::Owned), op.result(p)),
+                ));
             };
             match sort {
                 ParamSort::Value => {}
@@ -736,20 +744,31 @@ impl<'a> Gen<'a> {
             Some(GlobalKind::Fn { params } | GlobalKind::Proc { params }) => params as usize,
             _ => {
                 let (what, note) = match module_of(&name) {
-                    _ if vector => ("which vectors do not have: their functions work on each lane", format!("write the function for `{}` by hand", self.data)),
+                    _ if vector => (
+                        "which vectors do not have: their functions work on each lane",
+                        format!("write the function for `{}` by hand", self.data),
+                    ),
                     Some(m) if !self.sees_module(m) => ("which this file does not see", format!("add `import \"std/{m}.vow\";`")),
                     Some(_) => ("which does not exist", format!("write the function for `{}` by hand", self.data)),
-                    None if self.globals.kind(&name).is_some() => ("which this file does not see", format!("import the file that declares `{name}`")),
+                    None if self.globals.kind(&name).is_some() => {
+                        ("which this file does not see", format!("import the file that declares `{name}`"))
+                    }
                     None if matches!(h, "Array" | "Bytes" | "I32s" | "I16s" | "F32s") => (
                         "which does not exist",
                         match self.test {
-                            Some(_) => format!("`{h}` is built in; test with a type of your own around it, and write its functions by hand"),
+                            Some(_) => {
+                                format!("`{h}` is built in; test with a type of your own around it, and write its functions by hand")
+                            }
                             None => format!("`{h}` is built in; write the function for `{}` by hand", self.data),
                         },
                     ),
                     None => (
                         "which does not exist",
-                        format!("write `{name}` before `{}`, or add `{}` to the `derive` of `{h}`", self.test.unwrap_or(self.data), op.word()),
+                        format!(
+                            "write `{name}` before `{}`, or add `{}` to the `derive` of `{h}`",
+                            self.test.unwrap_or(self.data),
+                            op.word()
+                        ),
                     ),
                 };
                 let message = format!("{}: {} needs `{name}`, {what}", self.cannot(), self.field(f));
@@ -892,7 +911,11 @@ impl<'a> Gen<'a> {
                 move |i: usize, _: &Field| used[i]
             };
             let rest = if ctors.len() > 1 { format!(", _ => {other}") } else { String::new() };
-            out += &format!("    {} => match {b} {{ {} => {body}{rest} }},\n", self.pattern(c, "a", used("a")), self.pattern(c, "b", used("b")));
+            out += &format!(
+                "    {} => match {b} {{ {} => {body}{rest} }},\n",
+                self.pattern(c, "a", used("a")),
+                self.pattern(c, "b", used("b"))
+            );
         }
         out + "  }\n}\n"
     }
@@ -930,7 +953,12 @@ impl<'a> Gen<'a> {
             if !self.with {
                 let ghosts: String = self.params.iter().map(|(p, ty, _)| format!("ghost {p}: {ty}, ")).collect();
                 let x = self.var("x");
-                out += &format!("fn {}.which({ghosts}{}{x}: {}) -> i64 {{\n  match {x} {{\n", self.data, self.borrowed(Op::Cmp, self.linear), self.whole());
+                out += &format!(
+                    "fn {}.which({ghosts}{}{x}: {}) -> i64 {{\n  match {x} {{\n",
+                    self.data,
+                    self.borrowed(Op::Cmp, self.linear),
+                    self.whole()
+                );
                 for (i, c) in ctors.iter().enumerate() {
                     out += &format!("    {} => {i},\n", self.pattern(c, "x", |_, _| false));
                 }
@@ -940,9 +968,14 @@ impl<'a> Gen<'a> {
         out += &self.header("cmp", &self.first(), "i64");
         out + &self.both(ctors, &other, |g, c, names| {
             let fields: Vec<&Field> = c.fields.iter().filter(|f| !f.ghost).collect();
-            let parts: Vec<String> = fields.iter().map(|f| g.one(Op::Cmp, f, names, &["a", "b"]).text).filter(|p| !p.is_empty() && p != "0").collect();
+            let parts: Vec<String> =
+                fields.iter().map(|f| g.one(Op::Cmp, f, names, &["a", "b"]).text).filter(|p| !p.is_empty() && p != "0").collect();
             let r = g.var("r");
-            parts.into_iter().rev().reduce(|rest, p| format!("{{ let {r} = {p}; if {r} == 0 {{ {rest} }} else {{ {r} }} }}")).unwrap_or_else(|| "0".into())
+            parts
+                .into_iter()
+                .rev()
+                .reduce(|rest, p| format!("{{ let {r} = {p}; if {r} == 0 {{ {rest} }} else {{ {r} }} }}"))
+                .unwrap_or_else(|| "0".into())
         })
     }
 
@@ -1003,7 +1036,8 @@ impl<'a> Gen<'a> {
                     text += &format!("let {out_var} = std.append({out_var}, {p}); ");
                 }
             }
-            let pattern = self.pattern(c, "x", |i, f| used.contains(&i) && mentions(&text, &self.field_var("x", f.name)) || Some(i) == last);
+            let pattern =
+                self.pattern(c, "x", |i, f| used.contains(&i) && mentions(&text, &self.field_var("x", f.name)) || Some(i) == last);
             let name = if c.is_bare() { c.name.to_string() } else { format!("{}(", c.name) };
             arms += &match (chain, last) {
                 (false, _) if c.is_bare() => format!("    {pattern} => \"{name}\",\n"),
@@ -1022,7 +1056,8 @@ impl<'a> Gen<'a> {
         if !chain {
             return self.header("show", &first, "Str") + &format!("  match {x} {{\n{arms}  }}\n}}\n");
         }
-        let onto: Vec<String> = [format!("{out_var}: Str")].into_iter().chain(first.iter().cloned()).chain([format!("{open}: i64")]).collect();
+        let onto: Vec<String> =
+            [format!("{out_var}: Str")].into_iter().chain(first.iter().cloned()).chain([format!("{open}: i64")]).collect();
         let out = self.header("show_onto", &onto, "Str") + &format!("  match {x} {{\n{arms}  }}\n}}\n");
         out + &self.header("show", &first, "Str") + &format!("  {}\n}}\n", self.own_call("show_onto", &["\"\"", &x, "0"]))
     }
@@ -1061,7 +1096,11 @@ impl<'a> Gen<'a> {
         let mut text = format!("json.As.error({whole}, \"no constructor of `{}` is here\")", self.data);
         for c in ctors.iter().rev() {
             text = if c.fields.is_empty() {
-                format!("if json.is_text({v}, \"{}\") {{ json.As.ok({whole}, {}) }}\n  else {{ {text} }}", c.name, self.build(self.data, c.name, &[]))
+                format!(
+                    "if json.is_text({v}, \"{}\") {{ json.As.ok({whole}, {}) }}\n  else {{ {text} }}",
+                    c.name,
+                    self.build(self.data, c.name, &[])
+                )
             } else {
                 let read = self.read(c, 0, &mut Vec::new(), &mut Names::new());
                 format!("if json.has({v}, \"{0}\") {{ json.field({whole}, {v}, \"{0}\", proc(ref {v}: json.Value) => {{\n{read}\n  }}) }}\n  else {{ {text} }}", c.name)
@@ -1083,7 +1122,8 @@ impl<'a> Gen<'a> {
             }
         };
         let Some(f) = c.fields.get(i) else {
-            let fields: Vec<String> = c.fields.iter().map(|f| if f.ghost || is_proof(f.ty) { "auto".into() } else { self.field_var("x", f.name) }).collect();
+            let fields: Vec<String> =
+                c.fields.iter().map(|f| if f.ghost || is_proof(f.ty) { "auto".into() } else { self.field_var("x", f.name) }).collect();
             return format!("  {}({whole}, {})", if making { "gen.Of.made" } else { "json.As.ok" }, self.build(self.data, c.name, &fields));
         };
         if f.ghost || is_proof(f.ty) {
@@ -1150,7 +1190,10 @@ impl<'a> Gen<'a> {
                 if d.name != c.name {
                     let other: Vec<String> = d.fields.iter().map(|f| self.field_var("b", f.name)).collect();
                     let goal = format!("Eq({whole}, {}, {})", built(&left), self.build(self.data, d.name, &other));
-                    arms += &format!("      {} => fn(ghost {h}: Eq(Bool, false, true)) => std.impossible({goal}, {h}),\n", self.pattern(d, "b", |_, _| true));
+                    arms += &format!(
+                        "      {} => fn(ghost {h}: Eq(Bool, false, true)) => std.impossible({goal}, {h}),\n",
+                        self.pattern(d, "b", |_, _| true)
+                    );
                     continue;
                 }
                 // One field after the other, from the last: a step rewrites field `i` where the
@@ -1175,7 +1218,17 @@ impl<'a> Gen<'a> {
                         }
                     };
                     let at = |with: &str| {
-                        let fields: Vec<String> = (0..left.len()).map(|j| if j < i { right[j].clone() } else if j == i { with.to_string() } else { left[j].clone() }).collect();
+                        let fields: Vec<String> = (0..left.len())
+                            .map(|j| {
+                                if j < i {
+                                    right[j].clone()
+                                } else if j == i {
+                                    with.to_string()
+                                } else {
+                                    left[j].clone()
+                                }
+                            })
+                            .collect();
                         built(&fields)
                     };
                     let step = format!("std.cong({ty}, {whole}, fn({y}: {ty}) => {}, {l}, {r}, {same})", at(&y));

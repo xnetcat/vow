@@ -222,17 +222,16 @@ enum From<'a> {
 fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<(String, Vec<Limit>, Option<Graph>), Vec<Diag>> {
     let fail = |code, msg: String| vec![Diag::new(code, Span::NONE, msg)];
     let path = dir.join(MANIFEST);
-    let text = disk::read_to_string(&path)
-        .map_err(|e| fail(codes::E_DEPENDENCY_UNREADABLE, format!("cannot read {}: {e}", path.display())))?;
+    let text =
+        disk::read_to_string(&path).map_err(|e| fail(codes::E_DEPENDENCY_UNREADABLE, format!("cannot read {}: {e}", path.display())))?;
     let file = sources.add(&path, text.clone());
     let root = manifest::parse_manifest(file, &text)?;
     if root.deps.is_empty() {
         return Ok((root.name.clone(), root.limits().collect(), None));
     }
     let lock_path = dir.join(LOCK);
-    let text = disk::read_to_string(&lock_path).map_err(|e| {
-        fail(codes::E_LOCK_STALE, format!("cannot read {}: {e}; run `vow fetch`", lock_path.display()))
-    })?;
+    let text = disk::read_to_string(&lock_path)
+        .map_err(|e| fail(codes::E_LOCK_STALE, format!("cannot read {}: {e}; run `vow fetch`", lock_path.display())))?;
     let file = sources.add(&lock_path, text.clone());
     let lock = manifest::parse_lock(file, &text)?;
     let graph = graph::resolve(dir, &root, Some(&lock), graph::Mode::Offline, sources)?;
@@ -359,8 +358,11 @@ impl Loader<'_> {
         if let Some(name) = import.path.strip_prefix(LIBRARY) {
             let Some((name, text)) = crate::STD_MODULES.iter().find(|(n, _)| *n == name) else {
                 let known: Vec<String> = crate::STD_MODULES.iter().map(|(n, _)| format!("`{LIBRARY}{n}`")).collect();
-                let d = err(codes::E_IMPORT_UNREADABLE, format!("the standard library has no module `{}`", import.path))
-                    .note(format!("its modules are {}; for a directory of your own write `./{}`", known.join(", "), import.path));
+                let d = err(codes::E_IMPORT_UNREADABLE, format!("the standard library has no module `{}`", import.path)).note(format!(
+                    "its modules are {}; for a directory of your own write `./{}`",
+                    known.join(", "),
+                    import.path
+                ));
                 self.loaded.diags.push(d);
                 return None;
             };
@@ -372,10 +374,7 @@ impl Loader<'_> {
         }
         let rel = Path::new(&import.path);
         if rel.is_absolute() || import.path.starts_with('/') {
-            let msg = format!(
-                "import path `{}` is absolute: expected a path relative to the importing file's directory",
-                import.path
-            );
+            let msg = format!("import path `{}` is absolute: expected a path relative to the importing file's directory", import.path);
             self.loaded.diags.push(err(codes::E_IMPORT_ABSOLUTE, msg));
             return None;
         }
@@ -449,9 +448,10 @@ impl Loader<'_> {
             let msg = format!("`{}` is not a package import: expected `{PACKAGE}NAME/file.vow`, without `.` or `..`", import.path);
             return fail(self, codes::E_PACKAGE_IMPORT_PATH, msg);
         }
-        let dep = self.graph.as_ref().and_then(|g| {
-            g.get(&own.name).filter(|p| p.deps.iter().any(|d| d == name)).and_then(|_| g.get(name)).cloned()
-        });
+        let dep = self
+            .graph
+            .as_ref()
+            .and_then(|g| g.get(&own.name).filter(|p| p.deps.iter().any(|d| d == name)).and_then(|_| g.get(name)).cloned());
         let Some(dep) = dep else {
             let msg = format!("`{name}` is not a dependency of package `{}`, the package of this file", own.name);
             self.loaded.diags.push(
@@ -538,8 +538,7 @@ impl Loader<'_> {
         if let Some(&target) = self.by_canon.get(&canon) {
             if self.on_stack[self.index(target)] {
                 let pos = self.stack.iter().position(|f| f.file == target).unwrap_or(0);
-                let mut names: Vec<&str> =
-                    self.stack[pos..].iter().map(|f| self.loaded.files[self.index(f.file)].path.as_str()).collect();
+                let mut names: Vec<&str> = self.stack[pos..].iter().map(|f| self.loaded.files[self.index(f.file)].path.as_str()).collect();
                 names.push(&self.loaded.files[self.index(target)].path);
                 let msg = format!("import cycle: {}", names.join(" -> "));
                 self.loaded.diags.push(err(codes::E_IMPORT_CYCLE, msg));
@@ -632,10 +631,7 @@ mod tests {
     }
 
     fn names(l: &Loaded, files: &[u32]) -> Vec<String> {
-        files
-            .iter()
-            .map(|&f| Path::new(&l.file(f).expect("file").path).file_name().expect("name").to_string_lossy().into_owned())
-            .collect()
+        files.iter().map(|&f| Path::new(&l.file(f).expect("file").path).file_name().expect("name").to_string_lossy().into_owned()).collect()
     }
 
     #[test]
@@ -751,7 +747,10 @@ mod tests {
                 let x = l.file(f).expect("file");
                 for decl in vow_syntax::parse_file(&mut globals, f, &x.text, &options).expect("parses") {
                     for n in decl.names() {
-                        assert!(x.path != format!("<std>/{file}") || **n == *prefix || n.starts_with(&format!("{prefix}.")), "{file} declares {n}");
+                        assert!(
+                            x.path != format!("<std>/{file}") || **n == *prefix || n.starts_with(&format!("{prefix}.")),
+                            "{file} declares {n}"
+                        );
                     }
                 }
             }

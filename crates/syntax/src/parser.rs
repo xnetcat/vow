@@ -58,9 +58,11 @@ pub enum HeaderKind {
 /// The word before conditions. Not a keyword: it stands only where no name can.
 const WHERE: &str = "where";
 
-const ONE_CONDITION: &str = "hint: a constructor has one condition after `where`; join several with `&&`, or write them as fields `ghost h: c`";
+const ONE_CONDITION: &str =
+    "hint: a constructor has one condition after `where`; join several with `&&`, or write them as fields `ghost h: c`";
 /// The same for the operation of a service.
-const ONE_CONDITION_OF_OPERATION: &str = "hint: an operation has one condition after `where`; join several with `&&`, or write them as parameters `ghost h: c`";
+const ONE_CONDITION_OF_OPERATION: &str =
+    "hint: an operation has one condition after `where`; join several with `&&`, or write them as parameters `ghost h: c`";
 /// Starts the services of a proc. Not a keyword.
 const NEEDS: &str = "needs";
 
@@ -133,10 +135,7 @@ fn exit_arm(body: Expr) -> Expr {
 }
 
 fn is_decl_start(t: &Tok) -> bool {
-    matches!(
-        t,
-        Tok::Type | Tok::Fn | Tok::Proc | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin
-    )
+    matches!(t, Tok::Type | Tok::Fn | Tok::Proc | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin)
 }
 
 /// What stays known of a declaration that is given up after it was parsed.
@@ -145,9 +144,7 @@ fn header_of(d: &Decl) -> Header {
         Decl::Fn { name, kind, params, decreases, .. } => {
             (name, HeaderKind::Fn { kind: *kind, params: count(params.len()), decreases: decreases.is_some() })
         }
-        Decl::Extern { name, kind, params, .. } => {
-            (name, HeaderKind::Fn { kind: *kind, params: count(params.len()), decreases: false })
-        }
+        Decl::Extern { name, kind, params, .. } => (name, HeaderKind::Fn { kind: *kind, params: count(params.len()), decreases: false }),
         Decl::Data { name, params, ctors, .. } => {
             let ctors = ctors.iter().map(|c| (c.name.name.clone(), count(c.fields.len()))).collect();
             (name, HeaderKind::Data { params: count(params.len()), ctors })
@@ -195,9 +192,7 @@ pub fn parse(toks: &[Token], diags: &mut Vec<Diag>) -> Vec<Item> {
         } else if p.at_word("rec") {
             p.group(&mut items);
         } else {
-            p.error_expected(
-                "a declaration (`type`, `fn`, `proc`, `rec`, `service`, `axiom`, `extern`, `export` or `builtin`)",
-            );
+            p.error_expected("a declaration (`type`, `fn`, `proc`, `rec`, `service`, `axiom`, `extern`, `export` or `builtin`)");
             p.pos = start + 1;
             p.recover();
         }
@@ -242,10 +237,7 @@ impl<'a> Parser<'a> {
     /// `"import" STRING ";"`. The import's span is that of the string.
     fn import(&mut self) -> P<Import> {
         self.bump();
-        let (path, span) = self.utf8_string(
-            "the imported file's path (a string literal)",
-            "an import path",
-        )?;
+        let (path, span) = self.utf8_string("the imported file's path (a string literal)", "an import path")?;
         self.expect(Tok::Semi, "`;`")?;
         Ok(Import { path, span })
     }
@@ -559,40 +551,16 @@ impl<'a> Parser<'a> {
             name.push('.');
             name.push_str(&seg.name);
         }
-        Ok(Ident {
-            name,
-            span: self.since(first.span),
-        })
+        Ok(Ident { name, span: self.since(first.span) })
     }
 
     fn type_decl(&mut self) -> P<Decl> {
         let start = self.bump();
         let name = self.path("a type name")?;
-        let params = if self.at(&Tok::LParen) {
-            self.param_list(false, true, Some("a data type parameter"))?
-        } else {
-            Vec::new()
-        };
-        self.header = Some(Header {
-            name: name.name.clone(),
-            kind: HeaderKind::Data {
-                params: count(params.len()),
-                ctors: Vec::new(),
-            },
-        });
-        let sort = if self.eat(Tok::Colon) {
-            self.sort()?
-        } else {
-            Sort::Type(0)
-        };
-        self.expect(
-            Tok::LBrace,
-            if params.is_empty() {
-                "`(`, `:` or `{`"
-            } else {
-                "`:` or `{`"
-            },
-        )?;
+        let params = if self.at(&Tok::LParen) { self.param_list(false, true, Some("a data type parameter"))? } else { Vec::new() };
+        self.header = Some(Header { name: name.name.clone(), kind: HeaderKind::Data { params: count(params.len()), ctors: Vec::new() } });
+        let sort = if self.eat(Tok::Colon) { self.sort()? } else { Sort::Type(0) };
+        self.expect(Tok::LBrace, if params.is_empty() { "`(`, `:` or `{`" } else { "`:` or `{`" })?;
         let mut ctors = Vec::new();
         loop {
             if self.at(&Tok::RBrace) {
@@ -604,11 +572,7 @@ impl<'a> Parser<'a> {
                 Err(()) if self.span() == at => return self.one_condition(ctors.last().into_iter()),
                 c => c?,
             };
-            if let Some(Header {
-                kind: HeaderKind::Data { ctors: known, .. },
-                ..
-            }) = &mut self.header
-            {
+            if let Some(Header { kind: HeaderKind::Data { ctors: known, .. }, .. }) = &mut self.header {
                 known.push((c.name.name.clone(), count(c.fields.len())));
             }
             ctors.push(c);
@@ -647,8 +611,12 @@ impl<'a> Parser<'a> {
             if !known || words.iter().any(|w| w.name == word.name) {
                 let found = if known { "again" } else { "" };
                 self.diags.push(
-                    Diag::new(codes::DERIVE_WORD, word.span, format!("cannot derive this: expected each of the words once, found `{}` {found}", word.name).trim_end())
-                        .note(format!("the words are {}", derive::WORDS.map(|w| format!("`{w}`")).join(", "))),
+                    Diag::new(
+                        codes::DERIVE_WORD,
+                        word.span,
+                        format!("cannot derive this: expected each of the words once, found `{}` {found}", word.name).trim_end(),
+                    )
+                    .note(format!("the words are {}", derive::WORDS.map(|w| format!("`{w}`")).join(", "))),
                 );
             }
             words.push(word);
@@ -663,11 +631,7 @@ impl<'a> Parser<'a> {
     /// `IDENT ("(" param,+ ")")? ("where" condition)?`, after the constructor `before`.
     fn ctor(&mut self, before: Option<&Ctor>) -> P<Ctor> {
         let name = self.ident("a constructor name or `}`")?;
-        let mut fields = if self.at(&Tok::LParen) {
-            self.param_list(false, true, Some("a constructor field"))?
-        } else {
-            Vec::new()
-        };
+        let mut fields = if self.at(&Tok::LParen) { self.param_list(false, true, Some("a constructor field"))? } else { Vec::new() };
         // `at(x: i64, ok: Bool) where 0 <= x, ok`: this would silently be a constructor `ok`.
         let field = before.filter(|b| condition(&b.fields).is_some() && b.fields.iter().any(|f| f.name.name == name.name));
         if let (Some(b), true) = (field, fields.is_empty()) {
@@ -739,11 +703,7 @@ impl<'a> Parser<'a> {
         let start = self.bump();
         let name = self.path("the name of the service")?;
         self.header = Some(Header { name: name.name.clone(), kind: HeaderKind::Service });
-        let params = if self.at(&Tok::LParen) {
-            self.param_list(false, true, Some("a parameter of a service"))?
-        } else {
-            Vec::new()
-        };
+        let params = if self.at(&Tok::LParen) { self.param_list(false, true, Some("a parameter of a service"))? } else { Vec::new() };
         self.expect(Tok::LBrace, if params.is_empty() { "`(` or `{`" } else { "`{`" })?;
         let mut ops: Vec<Op> = Vec::new();
         while ops.is_empty() || !self.at(&Tok::RBrace) {
@@ -824,8 +784,9 @@ impl<'a> Parser<'a> {
         }
         if kind == FnKind::Total {
             self.diags.push(
-                Diag::new(codes::SERVICE_IN_FN, word, "`needs` on a `fn`: expected `{` to start the body, found `needs`")
-                    .note("the operations of a service are procs, and a `fn` calls none; make it a `proc`, or give it the value as an argument"),
+                Diag::new(codes::SERVICE_IN_FN, word, "`needs` on a `fn`: expected `{` to start the body, found `needs`").note(
+                    "the operations of a service are procs, and a `fn` calls none; make it a `proc`, or give it the value as an argument",
+                ),
             );
             needs.clear();
         }
@@ -893,22 +854,12 @@ impl<'a> Parser<'a> {
     /// `"proc" path params ("->" expr)? where? needs? block`, at `fn` or `proc`; `start` is the span
     /// of `export` when there is one. `proc main() { .. }` gives the exit code 0.
     fn fn_decl(&mut self, start: Span, export: bool) -> P<Decl> {
-        let kind = if self.at(&Tok::Fn) {
-            FnKind::Total
-        } else {
-            FnKind::Proc
-        };
+        let kind = if self.at(&Tok::Fn) { FnKind::Total } else { FnKind::Proc };
         self.bump();
         let name = self.path("a function name")?;
         let mut params = self.param_list(true, true, None)?;
-        self.header = Some(Header {
-            name: name.name.clone(),
-            kind: HeaderKind::Fn {
-                kind,
-                params: count(params.len()),
-                decreases: false,
-            },
-        });
+        self.header =
+            Some(Header { name: name.name.clone(), kind: HeaderKind::Fn { kind, params: count(params.len()), decreases: false } });
         let main = kind == FnKind::Proc && !self.at(&Tok::Arrow) && name.name == "main";
         let ret = match self.result(kind)? {
             Expr { span, .. } if main => Expr { kind: ExprKind::Global(I64), span },
@@ -932,11 +883,7 @@ impl<'a> Parser<'a> {
                 ));
             } else {
                 decreases = Some(measure);
-                if let Some(Header {
-                    kind: HeaderKind::Fn { decreases: d, .. },
-                    ..
-                }) = &mut self.header
-                {
+                if let Some(Header { kind: HeaderKind::Fn { decreases: d, .. }, .. }) = &mut self.header {
                     *d = true;
                 }
             }
@@ -954,17 +901,7 @@ impl<'a> Parser<'a> {
         }
         self.exit = main;
         let body = self.block()?;
-        Ok(Decl::Fn {
-            kind,
-            name,
-            params,
-            ret,
-            decreases,
-            body,
-            export,
-            needs,
-            span: self.since(start),
-        })
+        Ok(Decl::Fn { kind, name, params, ret, decreases, body, export, needs, span: self.since(start) })
     }
 
     /// `"extern" "proc" path params ("->" expr)? "=" STRING STRING ";"`.
@@ -982,18 +919,14 @@ impl<'a> Parser<'a> {
         let params = self.param_list(true, true, None)?;
         self.header = Some(Header {
             name: name.name.clone(),
-            kind: HeaderKind::Fn {
-                kind: FnKind::Proc,
-                params: count(params.len()),
-                decreases: false,
-            },
+            kind: HeaderKind::Fn { kind: FnKind::Proc, params: count(params.len()), decreases: false },
         });
         let ret = self.result(FnKind::Proc)?;
-        self.expect(Tok::Assign, if ret.span.start == ret.span.end { "`->`, or `=` and the host module and name" } else { "`=` and the host module and name" })?;
-        let (module, _) = self.utf8_string(
-            "the host module (a string literal)",
-            "an extern module name",
+        self.expect(
+            Tok::Assign,
+            if ret.span.start == ret.span.end { "`->`, or `=` and the host module and name" } else { "`=` and the host module and name" },
         )?;
+        let (module, _) = self.utf8_string("the host module (a string literal)", "an extern module name")?;
         let (item, _) = self.utf8_string("the host name (a string literal)", "an extern name")?;
         self.expect(Tok::Semi, "`;`")?;
         Ok(Decl::Extern {
@@ -1001,10 +934,7 @@ impl<'a> Parser<'a> {
             name,
             params,
             ret,
-            link: Link::Import {
-                module: Rc::from(module),
-                name: Rc::from(item),
-            },
+            link: Link::Import { module: Rc::from(module), name: Rc::from(item) },
             span: self.since(start),
         })
     }
@@ -1019,85 +949,39 @@ impl<'a> Parser<'a> {
             Tok::Type => {
                 self.bump();
                 let name = self.path("a type name")?;
-                let params = if self.at(&Tok::LParen) {
-                    self.param_list(false, true, Some("a type parameter"))?
-                } else {
-                    Vec::new()
-                };
-                self.header = Some(Header {
-                    name: name.name.clone(),
-                    kind: HeaderKind::TypeConst {
-                        params: count(params.len()),
-                    },
-                });
-                self.expect(
-                    Tok::Colon,
-                    if params.is_empty() {
-                        "`(` or `:`"
-                    } else {
-                        "`:`"
-                    },
-                )?;
+                let params = if self.at(&Tok::LParen) { self.param_list(false, true, Some("a type parameter"))? } else { Vec::new() };
+                self.header = Some(Header { name: name.name.clone(), kind: HeaderKind::TypeConst { params: count(params.len()) } });
+                self.expect(Tok::Colon, if params.is_empty() { "`(` or `:`" } else { "`:`" })?;
                 let sort = self.sort()?;
                 self.expect(Tok::Semi, "`;`")?;
-                return Ok(Decl::TypeConst {
-                    name,
-                    params,
-                    sort,
-                    span: self.since(start),
-                });
+                return Ok(Decl::TypeConst { name, params, sort, span: self.since(start) });
             }
             _ => return self.fail("`fn`, `proc` or `type` after `builtin`"),
         };
         self.bump();
         let name = self.path("a function name")?;
         let mut params = self.param_list(true, true, None)?;
-        self.header = Some(Header {
-            name: name.name.clone(),
-            kind: HeaderKind::Fn {
-                kind,
-                params: count(params.len()),
-                decreases: false,
-            },
-        });
+        self.header =
+            Some(Header { name: name.name.clone(), kind: HeaderKind::Fn { kind, params: count(params.len()), decreases: false } });
         let ret = self.result(kind)?;
         params.extend(self.conditions()?);
         self.expect(Tok::Semi, "`;` (a builtin has no body)")?;
-        Ok(Decl::Extern {
-            kind,
-            name,
-            params,
-            ret,
-            link: Link::Builtin,
-            span: self.since(start),
-        })
+        Ok(Decl::Extern { kind, name, params, ret, link: Link::Builtin, span: self.since(start) })
     }
 
     fn axiom_decl(&mut self) -> P<Decl> {
         let start = self.bump();
         let name = self.path("an axiom name")?;
-        self.header = Some(Header {
-            name: name.name.clone(),
-            kind: HeaderKind::Axiom,
-        });
+        self.header = Some(Header { name: name.name.clone(), kind: HeaderKind::Axiom });
         self.expect(Tok::Colon, "`:`")?;
         let ty = self.expr()?;
         self.expect(Tok::Semi, "`;`")?;
-        Ok(Decl::Axiom {
-            name,
-            ty,
-            span: self.since(start),
-        })
+        Ok(Decl::Axiom { name, ty, span: self.since(start) })
     }
 
     /// `"(" param ("," param)* ","? ")"`, optionally empty, optionally with a trailing comma.
     /// `no_ref` names what the parameters are when `ref` is not allowed on them.
-    fn param_list(
-        &mut self,
-        allow_empty: bool,
-        allow_trailing: bool,
-        no_ref: Option<&str>,
-    ) -> P<Vec<Param>> {
+    fn param_list(&mut self, allow_empty: bool, allow_trailing: bool, no_ref: Option<&str>) -> P<Vec<Param>> {
         self.params_of(allow_empty, allow_trailing, no_ref, false)
     }
 
@@ -1107,9 +991,7 @@ impl<'a> Parser<'a> {
         self.expect(Tok::LParen, "`(`")?;
         let mut params = Vec::new();
         loop {
-            if self.at(&Tok::RParen)
-                && ((params.is_empty() && allow_empty) || (!params.is_empty() && allow_trailing))
-            {
+            if self.at(&Tok::RParen) && ((params.is_empty() && allow_empty) || (!params.is_empty() && allow_trailing)) {
                 break;
             }
             params.push(self.param(no_ref, untyped)?);
@@ -1153,23 +1035,14 @@ impl<'a> Parser<'a> {
             Mult::Many
         };
         let ghost = mult != Mult::Many;
-        let name = self.ident(if ghost {
-            "a parameter name"
-        } else {
-            "a parameter"
-        })?;
+        let name = self.ident(if ghost { "a parameter name" } else { "a parameter" })?;
         let ty = if untyped && matches!(self.cur(), Tok::Comma | Tok::RParen) {
             Expr { kind: ExprKind::LeftOut, span: name.span }
         } else {
             self.expect(Tok::Colon, "`:`")?;
             self.expr()?
         };
-        Ok(Param {
-            mult,
-            name,
-            ty,
-            span: self.since(start),
-        })
+        Ok(Param { mult, name, ty, span: self.since(start) })
     }
 
     fn universe(&mut self) -> P<(u32, Span)> {
@@ -1225,14 +1098,7 @@ impl<'a> Parser<'a> {
         let lhs = self.binary()?;
         if self.eat(Tok::Arrow) {
             let cod = self.expr()?;
-            return Ok(Expr {
-                kind: ExprKind::Pi {
-                    binder: None,
-                    dom: Box::new(lhs),
-                    cod: Box::new(cod),
-                },
-                span: self.since(start),
-            });
+            return Ok(Expr { kind: ExprKind::Pi { binder: None, dom: Box::new(lhs), cod: Box::new(cod) }, span: self.since(start) });
         }
         Ok(lhs)
     }
@@ -1330,7 +1196,10 @@ impl<'a> Parser<'a> {
         let rhs = self.chain(Level::Sum)?;
         if let Some(op) = self.bin_op() {
             let (code, what) = if op == cmp {
-                (codes::CHAINED_COMPARISON, format!("comparisons do not chain: expected the end of the comparison, found a second `{}`", op.text()))
+                (
+                    codes::CHAINED_COMPARISON,
+                    format!("comparisons do not chain: expected the end of the comparison, found a second `{}`", op.text()),
+                )
             } else {
                 let what = format!(
                     "cannot mix `{}` and `{}` without parentheses: expected the end of the comparison, found `{}`",
@@ -1344,13 +1213,7 @@ impl<'a> Parser<'a> {
             self.diags.push(Diag::new(code, self.span(), what + &hint));
             return Err(());
         }
-        Ok(Expr {
-            kind: ExprKind::Binary {
-                ops: vec![(cmp, cmp_span)],
-                operands: vec![lhs, rhs],
-            },
-            span: self.since(start),
-        })
+        Ok(Expr { kind: ExprKind::Binary { ops: vec![(cmp, cmp_span)], operands: vec![lhs, rhs] }, span: self.since(start) })
     }
 
     /// Operands joined by operators of one arithmetic level, or a single operand.
@@ -1366,10 +1229,7 @@ impl<'a> Parser<'a> {
         if ops.is_empty() {
             return operands.pop().ok_or(());
         }
-        Ok(Expr {
-            kind: ExprKind::Binary { ops, operands },
-            span: self.since(start),
-        })
+        Ok(Expr { kind: ExprKind::Binary { ops, operands }, span: self.since(start) })
     }
 
     /// `-a`, `!a`, or an operand with its calls and field accesses.
@@ -1402,31 +1262,19 @@ impl<'a> Parser<'a> {
                         return Err(());
                     }
                 };
-                return Ok(Expr {
-                    kind: ExprKind::Int(value),
-                    span,
-                });
+                return Ok(Expr { kind: ExprKind::Int(value), span });
             }
         }
         if let Tok::Float(bits) = *self.cur() {
             if self.peek(1) != &Tok::LParen {
                 let lit = self.bump();
-                return Ok(Expr {
-                    kind: ExprKind::Float(bits ^ 1 << 63),
-                    span: op_span.to(lit),
-                });
+                return Ok(Expr { kind: ExprKind::Float(bits ^ 1 << 63), span: op_span.to(lit) });
             }
         }
         self.enter()?;
         let operand = self.unary()?;
         self.leave();
-        Ok(Expr {
-            kind: ExprKind::Neg {
-                op_span,
-                operand: Box::new(operand),
-            },
-            span: self.since(op_span),
-        })
+        Ok(Expr { kind: ExprKind::Neg { op_span, operand: Box::new(operand) }, span: self.since(op_span) })
     }
 
     fn postfix(&mut self) -> P<Expr> {
@@ -1471,18 +1319,9 @@ impl<'a> Parser<'a> {
                 }
             }
             self.expect(Tok::RParen, "`,` or `)`")?;
-            groups.push(ArgGroup {
-                args,
-                span: self.since(start),
-            });
+            groups.push(ArgGroup { args, span: self.since(start) });
         }
-        Ok(Expr {
-            kind: ExprKind::Call {
-                callee: Box::new(callee),
-                groups,
-            },
-            span: self.since(start),
-        })
+        Ok(Expr { kind: ExprKind::Call { callee: Box::new(callee), groups }, span: self.since(start) })
     }
 
     /// A text with values, at its first part.
@@ -1514,19 +1353,13 @@ impl<'a> Parser<'a> {
         if let Tok::Str(bytes) = self.cur() {
             let bytes: Rc<[u8]> = Rc::from(bytes.as_slice());
             let span = self.bump();
-            return Ok(Expr {
-                kind: ExprKind::Str(bytes),
-                span,
-            });
+            return Ok(Expr { kind: ExprKind::Str(bytes), span });
         }
         match *self.cur() {
             Tok::Int(value) => {
                 let span = self.bump();
                 match value {
-                    Some(v) if v <= i64::MAX as u64 => Ok(Expr {
-                        kind: ExprKind::Int(v as i64),
-                        span,
-                    }),
+                    Some(v) if v <= i64::MAX as u64 => Ok(Expr { kind: ExprKind::Int(v as i64), span }),
                     _ => {
                         self.diags.push(Diag::new(
                             codes::INT_OUT_OF_RANGE,
@@ -1539,18 +1372,12 @@ impl<'a> Parser<'a> {
             }
             Tok::Float(bits) => {
                 let span = self.bump();
-                Ok(Expr {
-                    kind: ExprKind::Float(bits),
-                    span,
-                })
+                Ok(Expr { kind: ExprKind::Float(bits), span })
             }
             Tok::True | Tok::False => {
                 let value = self.at(&Tok::True);
                 let span = self.bump();
-                Ok(Expr {
-                    kind: ExprKind::Bool(value),
-                    span,
-                })
+                Ok(Expr { kind: ExprKind::Bool(value), span })
             }
             // As a name it would have no other name after it.
             Tok::Ident(_) if self.at_word("provide") && matches!(self.peek(1), Tok::Ident(_)) => {
@@ -1561,17 +1388,11 @@ impl<'a> Parser<'a> {
             }
             Tok::Ident(_) => {
                 let path = self.path("an identifier")?;
-                Ok(Expr {
-                    kind: ExprKind::Name(path.name),
-                    span: path.span,
-                })
+                Ok(Expr { kind: ExprKind::Name(path.name), span: path.span })
             }
             Tok::Universe => {
                 let (level, span) = self.universe()?;
-                Ok(Expr {
-                    kind: ExprKind::Type(level),
-                    span,
-                })
+                Ok(Expr { kind: ExprKind::Type(level), span })
             }
             Tok::Question | Tok::Own | Tok::Auto => {
                 let kind = match self.cur() {
@@ -1596,31 +1417,20 @@ impl<'a> Parser<'a> {
                     }
                 }
                 self.expect(Tok::RParen, "`,` or `)`")?;
-                Ok(Expr {
-                    kind: ExprKind::Continue { args },
-                    span: self.since(start),
-                })
+                Ok(Expr { kind: ExprKind::Continue { args }, span: self.since(start) })
             }
             Tok::Break => {
                 self.bump();
                 self.expect(Tok::LParen, "`(` after `break`")?;
                 let value = self.expr()?;
                 self.expect(Tok::RParen, "`)` (`break` takes one value)")?;
-                Ok(Expr {
-                    kind: ExprKind::Break {
-                        value: Box::new(value),
-                    },
-                    span: self.since(start),
-                })
+                Ok(Expr { kind: ExprKind::Break { value: Box::new(value) }, span: self.since(start) })
             }
             Tok::LParen => {
                 self.bump();
                 let inner = self.expr()?;
                 self.expect(Tok::RParen, "`)`")?;
-                Ok(Expr {
-                    kind: inner.kind,
-                    span: self.since(start),
-                })
+                Ok(Expr { kind: inner.kind, span: self.since(start) })
             }
             Tok::LBrace | Tok::Match | Tok::If | Tok::Loop => {
                 let from = self.pos;
@@ -1694,19 +1504,16 @@ impl<'a> Parser<'a> {
             if exit {
                 l.others = l.others.into_iter().map(|c| Case { body: exit_arm(c.body), ..c }).collect();
             }
-            let body = Expr { span: tail.span, kind: ExprKind::Block(Block { stmts: std::mem::replace(&mut stmts, before), tail: Box::new(tail) }) };
+            let body = Expr {
+                span: tail.span,
+                kind: ExprKind::Block(Block { stmts: std::mem::replace(&mut stmts, before), tail: Box::new(tail) }),
+            };
             let mut cases = vec![Case { pattern: l.pattern, body, span: l.span }];
             cases.extend(l.others);
             tail = self.match_with(l.value, None, None, None, cases, Span::new(l.span.file, l.span.start, whole.end))?;
             self.leave();
         }
-        Ok(Expr {
-            kind: ExprKind::Block(Block {
-                stmts,
-                tail: Box::new(tail),
-            }),
-            span: whole,
-        })
+        Ok(Expr { kind: ExprKind::Block(Block { stmts, tail: Box::new(tail) }), span: whole })
     }
 
     /// `let C(..) = value;` or `let C(..) = value else { .. };`.
@@ -1735,21 +1542,11 @@ impl<'a> Parser<'a> {
         let ghost = self.eat(Tok::Ghost);
         self.expect(Tok::Let, "`let`")?;
         let name = self.ident("a variable name")?;
-        let ty = if self.eat(Tok::Colon) {
-            Some(self.expr()?)
-        } else {
-            None
-        };
+        let ty = if self.eat(Tok::Colon) { Some(self.expr()?) } else { None };
         self.expect(Tok::Assign, if ty.is_none() { "`:` or `=`" } else { "`=`" })?;
         let val = self.expr()?;
         self.expect(Tok::Semi, "`;`")?;
-        Ok(Stmt::Let {
-            ghost,
-            name,
-            ty,
-            val,
-            span: self.since(start),
-        })
+        Ok(Stmt::Let { ghost, name, ty, val, span: self.since(start) })
     }
 
     /// Whether the current token is the word `word`, which is not a keyword.
@@ -1782,21 +1579,9 @@ impl<'a> Parser<'a> {
     fn match_expr(&mut self) -> P<Expr> {
         let start = self.bump();
         let scrut = self.expr()?;
-        let as_name = if self.eat(Tok::As) {
-            Some(self.ident("a name after `as`")?)
-        } else {
-            None
-        };
-        let with_name = if self.eat(Tok::With) {
-            Some(self.ident("a name after `with`")?)
-        } else {
-            None
-        };
-        let returns = if self.eat(Tok::Returns) {
-            Some(self.expr()?)
-        } else {
-            None
-        };
+        let as_name = if self.eat(Tok::As) { Some(self.ident("a name after `as`")?) } else { None };
+        let with_name = if self.eat(Tok::With) { Some(self.ident("a name after `with`")?) } else { None };
+        let returns = if self.eat(Tok::Returns) { Some(self.expr()?) } else { None };
         let expected = match (&as_name, &with_name, &returns) {
             (None, None, None) => "`as`, `with`, `returns` or `{`",
             (_, None, None) => "`with`, `returns` or `{`",
@@ -1865,12 +1650,10 @@ impl<'a> Parser<'a> {
                 let bytes: Rc<[u8]> = Rc::from(bytes.as_slice());
                 Pattern::Str(bytes, self.bump())
             }
-            Tok::Int(_) | Tok::Minus if matches!((self.cur(), self.peek(1)), (Tok::Int(_), _) | (_, Tok::Int(_))) => {
-                match self.unary()? {
-                    Expr { kind: ExprKind::Int(n), span } => Pattern::Int(n, span),
-                    _ => return self.fail("a pattern"),
-                }
-            }
+            Tok::Int(_) | Tok::Minus if matches!((self.cur(), self.peek(1)), (Tok::Int(_), _) | (_, Tok::Int(_))) => match self.unary()? {
+                Expr { kind: ExprKind::Int(n), span } => Pattern::Int(n, span),
+                _ => return self.fail("a pattern"),
+            },
             Tok::Ident(n) => {
                 let mut name = name(n);
                 self.bump();
@@ -1923,17 +1706,9 @@ impl<'a> Parser<'a> {
     fn if_expr(&mut self) -> P<Expr> {
         let start = self.bump();
         let cond = self.expr()?;
-        let with_name = if self.eat(Tok::With) {
-            Some(self.ident("a name after `with`")?)
-        } else {
-            None
-        };
+        let with_name = if self.eat(Tok::With) { Some(self.ident("a name after `with`")?) } else { None };
         if !self.at(&Tok::LBrace) {
-            return self.fail(if with_name.is_none() {
-                "`with` or `{`"
-            } else {
-                "`{`"
-            });
+            return self.fail(if with_name.is_none() { "`with` or `{`" } else { "`{`" });
         }
         let then_ = self.block()?;
         let else_ = if self.eat(Tok::Else) {
@@ -1954,12 +1729,7 @@ impl<'a> Parser<'a> {
             nothing(Span::new(start.file, self.prev_end, self.prev_end))
         };
         Ok(Expr {
-            kind: ExprKind::If {
-                cond: Box::new(cond),
-                with_name,
-                then_: Box::new(then_),
-                else_: Box::new(else_),
-            },
+            kind: ExprKind::If { cond: Box::new(cond), with_name, then_: Box::new(then_), else_: Box::new(else_) },
             span: self.since(start),
         })
     }
@@ -1993,14 +1763,7 @@ impl<'a> Parser<'a> {
             return self.fail("`where` or `{` to start the loop body");
         }
         let body = self.block()?;
-        Ok(Expr {
-            kind: ExprKind::Loop {
-                vars,
-                ret: Box::new(ret),
-                body: Box::new(body),
-            },
-            span: self.since(start),
-        })
+        Ok(Expr { kind: ExprKind::Loop { vars, ret: Box::new(ret), body: Box::new(body) }, span: self.since(start) })
     }
 
     /// `IDENT ":" expr "=" expr` or `"ghost" IDENT ":" expr ("=" expr)?`: a fact that `auto`
@@ -2011,11 +1774,7 @@ impl<'a> Parser<'a> {
             self.ref_not_allowed("a loop variable");
         }
         let ghost = self.eat(Tok::Ghost);
-        let name = self.ident(if ghost {
-            "a variable name"
-        } else {
-            "a loop variable or `)`"
-        })?;
+        let name = self.ident(if ghost { "a variable name" } else { "a loop variable or `)`" })?;
         self.expect(Tok::Colon, "`:`")?;
         let ty = self.expr()?;
         let init = if ghost && matches!(self.cur(), Tok::Comma | Tok::RParen) {
@@ -2024,13 +1783,7 @@ impl<'a> Parser<'a> {
             self.expect(Tok::Assign, "`=` and the initial value")?;
             self.expr()?
         };
-        Ok(LoopVar {
-            ghost,
-            name,
-            ty,
-            init,
-            span: self.since(start),
-        })
+        Ok(LoopVar { ghost, name, ty, init, span: self.since(start) })
     }
 
     fn lambda(&mut self) -> P<Expr> {
@@ -2038,13 +1791,6 @@ impl<'a> Parser<'a> {
         let params = self.params_of(false, false, None, true)?;
         self.expect(Tok::FatArrow, "`=>`")?;
         let body = self.expr()?;
-        Ok(Expr {
-            kind: ExprKind::Lam {
-                params,
-                body: Box::new(body),
-                is_proc: false,
-            },
-            span: self.since(start),
-        })
+        Ok(Expr { kind: ExprKind::Lam { params, body: Box::new(body), is_proc: false }, span: self.since(start) })
     }
 }

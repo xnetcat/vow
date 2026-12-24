@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use vow_cache::{testing, CachedEnv};
 use vow_core::{
-    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Name, Param, RecDecl, Sort,
-    Run, Span, Term, TermRef, TypeConstDecl,
+    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Name, Param, RecDecl, Run, Sort,
+    Span, Term, TermRef, TypeConstDecl,
 };
 
 fn mk(t: Term) -> TermRef {
@@ -45,13 +45,7 @@ fn every_term_shape() -> TermRef {
             body: mk(Term::Hole { span: sp(111) }),
             span: sp(112),
         },
-        Arm {
-            ctor: "cons".into(),
-            binders: vec!["a".into(), "b".into()],
-            mults: vec![Mult::Ghost, Mult::Many],
-            body: v(0),
-            span: sp(113),
-        },
+        Arm { ctor: "cons".into(), binders: vec!["a".into(), "b".into()], mults: vec![Mult::Ghost, Mult::Many], body: v(0), span: sp(113) },
     ];
     let matches = [
         mk(Term::Match { scrut: v(1), scrut_ty: None, eq_name: None, motive: None, arms: arms.clone(), borrow: false, span: sp(120) }),
@@ -66,20 +60,29 @@ fn every_term_shape() -> TermRef {
         }),
     ];
     let lets = [
-        mk(Term::Let { mult: Mult::Ghost, name: "x".into(), ty: None, val: int.clone(), body: v(0), span: sp(130), run: Default::default() }),
-        mk(Term::Let { mult: Mult::Many, name: "".into(), ty: Some(ty.clone()), val: int.clone(), body: v(0), span: sp(131), run: Default::default() }),
+        mk(Term::Let {
+            mult: Mult::Ghost,
+            name: "x".into(),
+            ty: None,
+            val: int.clone(),
+            body: v(0),
+            span: sp(130),
+            run: Default::default(),
+        }),
+        mk(Term::Let {
+            mult: Mult::Many,
+            name: "".into(),
+            ty: Some(ty.clone()),
+            val: int.clone(),
+            body: v(0),
+            span: sp(131),
+            run: Default::default(),
+        }),
     ];
     let eq = mk(Term::Eq { ty: ty.clone(), lhs: v(2), rhs: v(3), span: sp(140) });
     let refl = mk(Term::Refl { ty: ty.clone(), val: v(2), span: sp(141) });
-    let elim = mk(Term::EqElim {
-        ty: ty.clone(),
-        lhs: v(0),
-        rhs: v(1),
-        motive: g("P"),
-        proof: refl.clone(),
-        base: eq.clone(),
-        span: sp(142),
-    });
+    let elim =
+        mk(Term::EqElim { ty: ty.clone(), lhs: v(0), rhs: v(1), motive: g("P"), proof: refl.clone(), base: eq.clone(), span: sp(142) });
     let own = mk(Term::Own { span: sp(160) });
     let strs = [
         mk(Term::Str { bytes: Rc::from(&b""[..]), span: sp(161) }),
@@ -135,20 +138,10 @@ fn every_decl_and_term_shape_by_hand() {
         param("r", t.clone(), Mult::Ref, 203),
     ];
     let f = |kind, name: &str, export, decreases: Option<TermRef>| {
-        Decl::Fn(FnDecl {
-            kind,
-            name: name.into(),
-            params: ps.clone(),
-            ret: t.clone(),
-            body: t.clone(),
-            export,
-            decreases,
-            span: BASE,
-        })
+        Decl::Fn(FnDecl { kind, name: name.into(), params: ps.clone(), ret: t.clone(), body: t.clone(), export, decreases, span: BASE })
     };
-    let ext = |kind, name: &str, link| {
-        Decl::Extern(ExternDecl { kind, name: name.into(), params: ps.clone(), ret: t.clone(), link, span: BASE })
-    };
+    let ext =
+        |kind, name: &str, link| Decl::Extern(ExternDecl { kind, name: name.into(), params: ps.clone(), ret: t.clone(), link, span: BASE });
     let decls = [
         Decl::Data(DataDecl {
             name: "D".into(),
@@ -239,10 +232,18 @@ impl Rng {
         [Run::Here, Run::WithNext, Run::Spawn][self.below(3) as usize]
     }
     fn sort(&mut self) -> Sort {
-        if self.below(3) == 0 { Sort::Own } else { Sort::Type(self.u32()) }
+        if self.below(3) == 0 {
+            Sort::Own
+        } else {
+            Sort::Type(self.u32())
+        }
     }
     fn kind(&mut self) -> FnKind {
-        if self.below(2) == 0 { FnKind::Total } else { FnKind::Proc }
+        if self.below(2) == 0 {
+            FnKind::Total
+        } else {
+            FnKind::Proc
+        }
     }
     fn bytes(&mut self) -> Rc<[u8]> {
         let n = self.below(6);
@@ -260,7 +261,11 @@ impl Rng {
         }
     }
     fn opt_term(&mut self, depth: u32) -> Option<TermRef> {
-        if self.below(2) == 0 { None } else { Some(self.term(depth)) }
+        if self.below(2) == 0 {
+            None
+        } else {
+            Some(self.term(depth))
+        }
     }
     fn term(&mut self, depth: u32) -> TermRef {
         let leaf = depth == 0;
@@ -276,7 +281,15 @@ impl Rng {
             5 => Term::Pi { mult: self.mult(), name: self.name(), dom: self.term(d), cod: self.term(d), span },
             6 => Term::Lam { mult: self.mult(), name: self.name(), dom: self.term(d), body: self.term(d), span },
             7 => Term::App { fun: self.term(d), arg: self.term(d), span },
-            8 => Term::Let { mult: self.mult(), name: self.name(), ty: self.opt_term(d), val: self.term(d), body: self.term(d), span, run: self.run() },
+            8 => Term::Let {
+                mult: self.mult(),
+                name: self.name(),
+                ty: self.opt_term(d),
+                val: self.term(d),
+                body: self.term(d),
+                span,
+                run: self.run(),
+            },
             9 => Term::Eq { ty: self.term(d), lhs: self.term(d), rhs: self.term(d), span },
             10 => Term::Refl { ty: self.term(d), val: self.term(d), span },
             11 => Term::EqElim {
@@ -349,11 +362,7 @@ impl Rng {
             1 => Decl::Fn(self.function(name)),
             2 => {
                 let kind = self.kind();
-                let link = if self.below(2) == 0 {
-                    Link::Builtin
-                } else {
-                    Link::Import { module: self.name(), name: self.name() }
-                };
+                let link = if self.below(2) == 0 { Link::Builtin } else { Link::Import { module: self.name(), name: self.name() } };
                 Decl::Extern(ExternDecl { kind, name, params: self.params(), ret: self.term(4), link, span: BASE })
             }
             3 => Decl::TypeConst(TypeConstDecl { name, params: self.params(), sort: self.sort(), span: BASE }),
@@ -477,12 +486,7 @@ fn deep_terms_round_trip_and_cache() {
 fn decoder_bounds_nesting() {
     // 19_001 nested nodes decode (the kernel accepts up to 20_000 deep). Building
     // and dropping such a term in the test itself needs a big stack.
-    std::thread::Builder::new()
-        .stack_size(1 << 28)
-        .spawn(|| round_trip_bytes(&deep_fn(9_500)))
-        .expect("spawn")
-        .join()
-        .expect("round trip");
+    std::thread::Builder::new().stack_size(1 << 28).spawn(|| round_trip_bytes(&deep_fn(9_500))).expect("spawn").join().expect("round trip");
     // ... and a forged input nesting far deeper is refused without overflowing the stack.
     let mut bytes = vec![2u8];
     bytes.extend_from_slice(&1u32.to_le_bytes());

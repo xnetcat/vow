@@ -10,17 +10,12 @@ use vow_core::{Decl, Span, Term};
 use vow_syntax::{import_section, imports, parse_file, Globals, Import, ParseOptions};
 
 fn opts(visible: &HashSet<u32>) -> ParseOptions<'_> {
-    ParseOptions {
-        allow_builtin: false,
-        visible: Some(visible),
-    }
+    ParseOptions { allow_builtin: false, visible: Some(visible) }
 }
 
 /// The printed body of `proc t(params) -> ret { body }` after the standard library.
 fn pb(params: &str, ret: &str, body: &str) -> String {
-    let printed = ok_std(&format!(
-        "proc p(x: i64) -> i64 {{ x }}\nproc t({params}) -> {ret} {{ {body} }}"
-    ));
+    let printed = ok_std(&format!("proc p(x: i64) -> i64 {{ x }}\nproc t({params}) -> {ret} {{ {body} }}"));
     let line = printed.lines().last().unwrap_or_default();
     line[line.find(" = ").expect("body") + 3..].to_string()
 }
@@ -32,17 +27,12 @@ fn string_literal_escapes() {
     let src = r#"fn t() -> Str { "a\n\t\r\0\\\"\x41\xfF é" }"#;
     let decls = parse_std(src).unwrap_or_else(|d| panic!("{}", render(&d)));
     let Decl::Fn(f) = &decls[0] else { panic!("fn") };
-    let Term::Str { bytes, span } = &*f.body else {
-        panic!("str")
-    };
+    let Term::Str { bytes, span } = &*f.body else { panic!("str") };
     let mut expected = b"a\n\t\r\0\\\"A\xff ".to_vec();
     expected.extend_from_slice("é".as_bytes());
     assert_eq!(&**bytes, &expected[..]);
     let start = src.find('"').unwrap() as u32;
-    assert_eq!(
-        *span,
-        Span::new(1, start, src.rfind('"').unwrap() as u32 + 1)
-    );
+    assert_eq!(*span, Span::new(1, start, src.rfind('"').unwrap() as u32 + 1));
     // A character by its number is its UTF-8 bytes.
     let src = r#"fn t() -> Str { "\u{41}\u{e9}\u{0000E9}\u{d7ff}\u{e000}\u{fffd}\u{1F600}\u{10ffff}\u{0}" }"#;
     let decls = parse_std(src).unwrap_or_else(|d| panic!("{}", render(&d)));
@@ -50,45 +40,19 @@ fn string_literal_escapes() {
     let Term::Str { bytes, .. } = &*f.body else { panic!("str") };
     assert_eq!(&**bytes, "Aéé\u{d7ff}\u{e000}\u{fffd}😀\u{10ffff}\0".as_bytes());
     assert_eq!(pb("", "Str", r#""""#), r#""""#);
-    assert_eq!(
-        pb("", "Str", r#""// not a comment""#),
-        r#""// not a comment""#
-    );
+    assert_eq!(pb("", "Str", r#""// not a comment""#), r#""// not a comment""#);
 }
 
 #[test]
 fn new_keywords_are_not_identifiers() {
-    for kw in [
-        "Own",
-        "ref",
-        "loop",
-        "continue",
-        "break",
-        "auto",
-        "import",
-        "extern",
-        "export",
-        "builtin",
-        "decreases",
-    ] {
+    for kw in ["Own", "ref", "loop", "continue", "break", "auto", "import", "extern", "export", "builtin", "decreases"] {
         let diags = errs(&format!("fn t({kw}: i64) -> i64 {{ 0 }}"));
-        assert!(
-            diags.iter().all(|d| d.code == "E0100"),
-            "{kw}: {}",
-            render(&diags)
-        );
+        assert!(diags.iter().all(|d| d.code == "E0100"), "{kw}: {}", render(&diags));
         let diags = errs(&format!("fn {kw}() -> i64 {{ 0 }}"));
-        assert!(
-            diags.iter().all(|d| d.code == "E0100"),
-            "{kw}: {}",
-            render(&diags)
-        );
+        assert!(diags.iter().all(|d| d.code == "E0100"), "{kw}: {}", render(&diags));
     }
     // Longer identifiers that start with a keyword are still identifiers.
-    assert_eq!(
-        ok("fn t(loops: i64, refs: i64, Owner: i64) -> i64 { loops }"),
-        "fn t(loops: i64, refs: i64, Owner: i64) -> i64 = loops@2"
-    );
+    assert_eq!(ok("fn t(loops: i64, refs: i64, Owner: i64) -> i64 { loops }"), "fn t(loops: i64, refs: i64, Owner: i64) -> i64 = loops@2");
 }
 
 // ---- declarations ----
@@ -96,16 +60,10 @@ fn new_keywords_are_not_identifiers() {
 #[test]
 fn own_types_and_sorts() {
     assert_eq!(ok("type L : Own { nil }"), "type L() : Own { nil }");
-    assert_eq!(
-        ok("type L : Own { nil, cons(h: i64, t: L) }"),
-        "type L() : Own { nil | cons(h: i64, t: L) }"
-    );
+    assert_eq!(ok("type L : Own { nil, cons(h: i64, t: L) }"), "type L() : Own { nil | cons(h: i64, t: L) }");
     assert_eq!(ok("type T : Type(2) { a }"), "type T() : Type(2) { a }");
     assert_eq!(ok("fn t() -> Type(1) { Own }"), "fn t() -> Type(1) = Own");
-    assert_eq!(
-        ok("fn t(A: Own) -> Own -> Type(1) { fn(B: Own) => Own }"),
-        "fn t(A: Own) -> (pi _: Own. Type(1)) = (lam B: Own. Own)"
-    );
+    assert_eq!(ok("fn t(A: Own) -> Own -> Type(1) { fn(B: Own) => Own }"), "fn t(A: Own) -> (pi _: Own. Type(1)) = (lam B: Own. Own)");
 }
 
 #[test]
@@ -122,10 +80,7 @@ fn ref_export_and_decreases() {
         ok("fn down(n: i64, m: i64) -> i64 decreases n - m { 0 }"),
         "fn down(n: i64, m: i64) -> i64 decreases (i64.sub n@1 m@0) = 0"
     );
-    assert_eq!(
-        ok("export fn f(n: i64) -> i64 decreases n { 0 }"),
-        "export fn f(n: i64) -> i64 decreases n@0 = 0"
-    );
+    assert_eq!(ok("export fn f(n: i64) -> i64 decreases n { 0 }"), "export fn f(n: i64) -> i64 decreases n@0 = 0");
 }
 
 #[test]
@@ -133,12 +88,8 @@ fn decreases_declares_unfold() {
     let mut g = Globals::with_builtins();
     let src = "fn f(a: i64, b: i64) -> i64 decreases a { 0 }
 fn use_it(x: i64) -> Eq(i64, f(x, 1), 0) { f.unfold(x, 1) }";
-    let decls = parse_file(&mut g, 3, src, &ParseOptions::default())
-        .unwrap_or_else(|d| panic!("{}", render(&d)));
-    assert_eq!(
-        decl(&decls[1]),
-        "fn use_it(x: i64) -> (Eq i64 (f x@0 1) 0) = (f.unfold x@0 1)"
-    );
+    let decls = parse_file(&mut g, 3, src, &ParseOptions::default()).unwrap_or_else(|d| panic!("{}", render(&d)));
+    assert_eq!(decl(&decls[1]), "fn use_it(x: i64) -> (Eq i64 (f x@0 1) 0) = (f.unfold x@0 1)");
     assert_eq!(g.kind("f.unfold"), Some(GlobalKind::Fn { params: 2 }));
     assert_eq!(g.file_of("f.unfold"), Some(3));
     // A user cannot declare it, before or after.
@@ -149,29 +100,13 @@ fn use_it(x: i64) -> Eq(i64, f(x, 1), 0) { f.unfold(x, 1) }";
     assert_eq!(diags.iter().map(|d| d.code).collect::<Vec<_>>(), ["E1003"]);
     let at = src.find("a + 1").unwrap() as u32;
     assert_eq!(diags[0].span, Span::new(0, at, at + 5));
-    assert!(
-        diags[0].message.contains("`f.unfold`"),
-        "{}",
-        diags[0].message
-    );
+    assert!(diags[0].message.contains("`f.unfold`"), "{}", diags[0].message);
     // The body cannot use its own lemma, and a fn without `decreases` has none.
-    assert_eq!(
-        codes("fn f(a: i64) -> i64 decreases a { f.unfold(a) }"),
-        ["E1001"]
-    );
-    assert_eq!(
-        codes("fn f(a: i64) -> i64 { 0 } fn g() -> i64 { f.unfold(1) }"),
-        ["E1001"]
-    );
+    assert_eq!(codes("fn f(a: i64) -> i64 decreases a { f.unfold(a) }"), ["E1001"]);
+    assert_eq!(codes("fn f(a: i64) -> i64 { 0 } fn g() -> i64 { f.unfold(1) }"), ["E1001"]);
     // A declaration that fails to parse after its measure still declares the lemma.
     let mut g = Globals::with_builtins();
-    parse_file(
-        &mut g,
-        0,
-        "fn f(a: i64) -> i64 decreases a { a + }",
-        &ParseOptions::default(),
-    )
-    .unwrap_err();
+    parse_file(&mut g, 0, "fn f(a: i64) -> i64 decreases a { a + }", &ParseOptions::default()).unwrap_err();
     assert_eq!(g.kind("f.unfold"), Some(GlobalKind::Fn { params: 1 }));
 }
 
@@ -181,14 +116,8 @@ fn extern_and_builtin_declarations() {
         ok_std(r#"extern proc host.log(level: i64, ref msg: Str) -> Unit = "env" "log";"#),
         r#"extern proc host.log(level: i64, ref msg: Str) -> Unit = "env" "log""#
     );
-    assert_eq!(
-        ok_std(r#"extern proc now() -> i64 = "" "\x41";"#),
-        r#"extern proc now() -> i64 = "" "A""#
-    );
-    let lib = ParseOptions {
-        allow_builtin: true,
-        visible: None,
-    };
+    assert_eq!(ok_std(r#"extern proc now() -> i64 = "" "\x41";"#), r#"extern proc now() -> i64 = "" "A""#);
+    let lib = ParseOptions { allow_builtin: true, visible: None };
     let mut g = Globals::with_builtins();
     let src = "builtin type Box(T: Type) : Own;
 builtin type Flag : Type;
@@ -211,21 +140,13 @@ builtin proc Box.show(ghost T: Type, ref b: Box(T)) -> Unit;";
     assert_eq!(g.kind("Box.show"), Some(GlobalKind::Proc { params: 2 }));
     // A builtin proc is a proc: it is hoisted.
     let user = "proc t() -> i64 { let b = Box.new(i64, 1); Box.show(i64, b) ; 0 }";
-    let d = parse_file(&mut g, 1, user, &ParseOptions::default())
-        .unwrap_or_else(|d| panic!("{}", render(&d)));
-    assert_eq!(
-        decl(&d[0]),
-        "proc t() -> i64 = (let b = (Box.new i64 1). (let _ = (Box.show i64 b@0). 0))"
-    );
+    let d = parse_file(&mut g, 1, user, &ParseOptions::default()).unwrap_or_else(|d| panic!("{}", render(&d)));
+    assert_eq!(decl(&d[0]), "proc t() -> i64 = (let b = (Box.new i64 1). (let _ = (Box.show i64 b@0). 0))");
 }
 
 #[test]
 fn builtin_rejected_outside_the_library() {
-    for (src, name) in [
-        ("builtin type T : Own;", "T"),
-        ("builtin fn f(x: i64) -> i64;", "f"),
-        ("builtin proc p(x: i64) -> i64;", "p"),
-    ] {
+    for (src, name) in [("builtin type T : Own;", "T"), ("builtin fn f(x: i64) -> i64;", "f"), ("builtin proc p(x: i64) -> i64;", "p")] {
         let mut g = Globals::with_builtins();
         let diags = parse_file(&mut g, 0, src, &ParseOptions::default()).unwrap_err();
         assert_eq!(diags.len(), 1, "{src}: {}", render(&diags));
@@ -239,10 +160,7 @@ fn builtin_rejected_outside_the_library() {
 #[test]
 fn std_builtins_parse_in_full() {
     let mut g = Globals::with_builtins();
-    let lib = ParseOptions {
-        allow_builtin: true,
-        visible: None,
-    };
+    let lib = ParseOptions { allow_builtin: true, visible: None };
     let decls = parse_file(&mut g, 0, STD, &lib).unwrap_or_else(|d| panic!("{}", render(&d)));
     let count = |kind: fn(&Decl) -> bool| decls.iter().filter(|d| kind(d)).count();
     assert_eq!(count(|d| matches!(d, Decl::TypeConst(_))), 7);
@@ -278,11 +196,7 @@ fn std_builtins_parse_in_full() {
         vow_core::builtins::STR_DROP,
         vow_core::builtins::IO_PRINT_STR,
     ] {
-        assert_eq!(
-            g.file_of(name),
-            Some(0),
-            "{name} is declared by std/builtins.vow"
-        );
+        assert_eq!(g.file_of(name), Some(0), "{name} is declared by std/builtins.vow");
     }
     assert_eq!(g.kind("Array"), Some(GlobalKind::TypeConst { params: 2 }));
     assert_eq!(g.kind("Bytes"), Some(GlobalKind::TypeConst { params: 1 }));
@@ -304,11 +218,7 @@ ghost lo: (Eq Bool (i64.le 0 i@0) Bool.true), ghost hi: (Eq Bool (i64.lt i@1 n@3
 fn auto_and_strings_in_expressions() {
     assert_eq!(pb("n: i64", "Eq(Bool, 0 <= n, true)", "auto"), "auto");
     assert_eq!(
-        pb(
-            "ref s: Str",
-            "i64",
-            r#"let t = "x"; Str.eq(s, t); Str.drop(t); 0"#
-        ),
+        pb("ref s: Str", "i64", r#"let t = "x"; Str.eq(s, t); Str.drop(t); 0"#),
         r#"(let t = "x". (let _ = (Str.eq s@1 t@0). (let _ = (Str.drop t@1). 0)))"#
     );
 }
@@ -318,11 +228,7 @@ fn loop_scoping() {
     // Each init and the result type in the outer scope, each type in scope of the
     // earlier variables, the body in scope of all.
     assert_eq!(
-        pb(
-            "n: i64",
-            "i64",
-            "loop (i: i64 = n, ghost h: Eq(Bool, i <= n, true) = auto, acc: i64 = n) -> i64 { break(acc + i) }"
-        ),
+        pb("n: i64", "i64", "loop (i: i64 = n, ghost h: Eq(Bool, i <= n, true) = auto, acc: i64 = n) -> i64 { break(acc + i) }"),
         "(loop (i: i64 = n@0, ghost h: (Eq Bool (i64.le i@0 n@1) Bool.true) = auto, acc: i64 = n@0) -> i64. \
 (break (i64.add acc@0 i@2)))"
     );
@@ -331,15 +237,9 @@ fn loop_scoping() {
 #[test]
 fn loop_init_cannot_see_loop_variables() {
     // `i` in the third init is not in scope (the param `j` is): an unknown name.
-    assert_eq!(
-        codes("proc t(j: i64) -> i64 { loop (i: i64 = 0, k: i64 = j, m: i64 = i) -> i64 { break(m) } }"),
-        ["E1001"]
-    );
+    assert_eq!(codes("proc t(j: i64) -> i64 { loop (i: i64 = 0, k: i64 = j, m: i64 = i) -> i64 { break(m) } }"), ["E1001"]);
     // The result type cannot see them either.
-    assert_eq!(
-        codes("proc t() -> i64 { loop (i: Type = i64) -> i { break(0) } }"),
-        ["E1001"]
-    );
+    assert_eq!(codes("proc t() -> i64 { loop (i: Type = i64) -> i { break(0) } }"), ["E1001"]);
 }
 
 #[test]
@@ -373,23 +273,13 @@ fn loop_de_bruijn() {
     // Shadowing: a loop variable shadows a parameter, and an inner variable an outer one;
     // each init still sees the outer binding.
     assert_eq!(
-        pb(
-            "x: i64",
-            "i64",
-            "loop (x: i64 = x + 1) -> i64 { let y = loop (x: i64 = x * 2) -> i64 { break(x) }; break(x + y) }"
-        ),
+        pb("x: i64", "i64", "loop (x: i64 = x + 1) -> i64 { let y = loop (x: i64 = x * 2) -> i64 { break(x) }; break(x + y) }"),
         "(loop (x: i64 = (i64.add x@0 1)) -> i64. (let y = (loop (x: i64 = (i64.mul x@0 2)) -> i64. (break x@0)). \
 (break (i64.add x@1 y@0))))"
     );
     // A loop with no variables.
-    assert_eq!(
-        pb("", "i64", "loop () -> i64 { break(1) }"),
-        "(loop () -> i64. (break 1))"
-    );
-    assert_eq!(
-        pb("", "i64", "loop () -> i64 { continue() }"),
-        "(loop () -> i64. (continue))"
-    );
+    assert_eq!(pb("", "i64", "loop () -> i64 { break(1) }"), "(loop () -> i64. (break 1))");
+    assert_eq!(pb("", "i64", "loop () -> i64 { continue() }"), "(loop () -> i64. (continue))");
 }
 
 // ---- hoisting ----
@@ -400,42 +290,22 @@ fn loops_hoisted_like_proc_calls() {
     let core = "(loop (i: i64 = 0) -> i64. (break i@0))";
     // Tail position and the whole value of a `let` or a statement: in place.
     assert_eq!(pb("", "i64", lp), core);
-    assert_eq!(
-        pb("", "i64", &format!("let a = {lp}; a")),
-        format!("(let a = {core}. a@0)")
-    );
-    assert_eq!(
-        pb("", "i64", &format!("{lp}; 0")),
-        format!("(let _ = {core}. 0)")
-    );
-    assert_eq!(
-        pb("c: Bool", "i64", &format!("if c {{ {lp} }} else {{ 0 }}")),
-        format!("(match c@0 with _ | true => {core} | false => 0)")
-    );
+    assert_eq!(pb("", "i64", &format!("let a = {lp}; a")), format!("(let a = {core}. a@0)"));
+    assert_eq!(pb("", "i64", &format!("{lp}; 0")), format!("(let _ = {core}. 0)"));
+    assert_eq!(pb("c: Bool", "i64", &format!("if c {{ {lp} }} else {{ 0 }}")), format!("(match c@0 with _ | true => {core} | false => 0)"));
     // Nested inside an expression: bound first, in left-to-right order with proc calls.
     assert_eq!(
         pb("", "i64", &format!("p(1) + {lp} + p(2)")),
         format!("(let t0 = (p 1). (let t1 = {core}. (let t2 = (p 2). (i64.add (i64.add t0@2 t1@1) t2@0))))")
     );
+    assert_eq!(pb("", "i64", &format!("p({lp})")), format!("(let t0 = {core}. (p t0@0))"));
     assert_eq!(
-        pb("", "i64", &format!("p({lp})")),
-        format!("(let t0 = {core}. (p t0@0))")
-    );
-    assert_eq!(
-        pb(
-            "",
-            "i64",
-            "match loop () -> Bool { break(true) } { true => 1, false => 0 }"
-        ),
+        pb("", "i64", "match loop () -> Bool { break(true) } { true => 1, false => 0 }"),
         "(let t0 = (loop () -> Bool. (break Bool.true)). (match t0@0 with _ | true => 1 | false => 0))"
     );
     // A non-tail sequence point hoists within its own arm.
     assert_eq!(
-        pb(
-            "c: Bool",
-            "i64",
-            &format!("let a = if c {{ {lp} }} else {{ 0 }}; a")
-        ),
+        pb("c: Bool", "i64", &format!("let a = if c {{ {lp} }} else {{ 0 }}; a")),
         format!("(let a = (match c@0 with _ | true => (let t0 = {core}. t0@0) | false => 0). a@0)")
     );
     // A block containing a loop and nested in an expression is hoisted whole.
@@ -470,22 +340,12 @@ fn hoisting_inside_loops() {
     );
     // A loop variable shadows a proc of the same name.
     assert_eq!(
-        pb(
-            "",
-            "i64",
-            "loop (p: i64 -> i64 = fn(x: i64) => x) -> i64 { break(p(1) + 1) }"
-        ),
+        pb("", "i64", "loop (p: i64 -> i64 = fn(x: i64) => x) -> i64 { break(p(1) + 1) }"),
         "(loop (p: (pi _: i64. i64) = (lam x: i64. x@0)) -> i64. (break (i64.add (p@0 1) 1)))"
     );
     // Temporaries are numbered per declaration.
-    let printed = ok_std(
-        "proc p(x: i64) -> i64 { x } proc a() -> i64 { p(1) + p(2) } proc b() -> i64 { p(3) + p(4) }",
-    );
-    assert!(
-        printed
-            .ends_with("proc b() -> i64 = (let t0 = (p 3). (let t1 = (p 4). (i64.add t0@1 t1@0)))"),
-        "{printed}"
-    );
+    let printed = ok_std("proc p(x: i64) -> i64 { x } proc a() -> i64 { p(1) + p(2) } proc b() -> i64 { p(3) + p(4) }");
+    assert!(printed.ends_with("proc b() -> i64 = (let t0 = (p 3). (let t1 = (p 4). (i64.add t0@1 t1@0)))"), "{printed}");
 }
 
 #[test]
@@ -509,17 +369,10 @@ fn loops_forbidden_where_proc_calls_are() {
             .replace("continue(p(1), p(2))", "continue(0, p(2))"),
     ] {
         let diags = errs(&src);
-        assert!(
-            diags.len() == 1 && diags[0].code == "E1010",
-            "{src}: {}",
-            render(&diags)
-        );
+        assert!(diags.len() == 1 && diags[0].code == "E1010", "{src}: {}", render(&diags));
     }
     let diags = errs(&format!("fn t() -> i64 {{ {lp} }}"));
-    assert_eq!(
-        diags[0].message,
-        "loop not allowed in the body of a `fn`: expected a pure expression, found a `loop`"
-    );
+    assert_eq!(diags[0].message, "loop not allowed in the body of a `fn`: expected a pure expression, found a `loop`");
     assert_eq!(diags[0].span, Span::new(0, 16, 20));
 }
 
@@ -537,18 +390,10 @@ fn continue_and_break_placement() {
         assert_eq!(codes(src), ["E1013"], "{src}");
     }
     let diags = errs("proc t() -> i64 { let f = fn(x: i64) => x; continue(1) }");
-    assert!(
-        diags[0].message.contains("outside any loop"),
-        "{}",
-        diags[0].message
-    );
+    assert!(diags[0].message.contains("outside any loop"), "{}", diags[0].message);
     // An inner loop's init refers to the outer loop.
     assert_eq!(
-        pb(
-            "",
-            "i64",
-            "loop (i: i64 = 0) -> i64 { loop (j: i64 = continue(1)) -> i64 { break(j) } }"
-        ),
+        pb("", "i64", "loop (i: i64 = 0) -> i64 { loop (j: i64 = continue(1)) -> i64 { break(j) } }"),
         "(loop (i: i64 = 0) -> i64. (loop (j: i64 = (continue 1)) -> i64. (break j@0)))"
     );
     for src in [
@@ -559,10 +404,7 @@ fn continue_and_break_placement() {
         assert_eq!(codes(src), ["E1014"], "{src}");
     }
     let diags = errs("proc t() -> i64 { loop (i: i64 = 0) -> i64 { continue(1, 2) } }");
-    assert_eq!(
-        diags[0].message,
-        "wrong number of arguments to `continue`: expected 1, one per variable of the innermost loop, found 2"
-    );
+    assert_eq!(diags[0].message, "wrong number of arguments to `continue`: expected 1, one per variable of the innermost loop, found 2");
 }
 
 // ---- imports and visibility ----
@@ -575,14 +417,8 @@ fn imports_api() {
     assert_eq!(
         found,
         [
-            Import {
-                path: "a.vow".into(),
-                span: Span::new(4, at("\"a.vow"), at("\"a.vow") + 7)
-            },
-            Import {
-                path: "dir/b.vow".into(),
-                span: Span::new(4, at("\"dir"), at("\"dir") + 11)
-            },
+            Import { path: "a.vow".into(), span: Span::new(4, at("\"a.vow"), at("\"a.vow") + 7) },
+            Import { path: "dir/b.vow".into(), span: Span::new(4, at("\"dir"), at("\"dir") + 11) },
         ]
     );
     // The lexer error in the body is left to `parse_file`.
@@ -590,18 +426,9 @@ fn imports_api() {
     assert_eq!(imports(0, "fn f() -> i64 { 0 }"), Ok(Vec::new()));
     assert_eq!(imports(0, ""), Ok(Vec::new()));
     // Escapes are decoded.
-    assert_eq!(
-        imports(0, r#"import "\x61.vow";"#).unwrap()[0].path,
-        "a.vow"
-    );
+    assert_eq!(imports(0, r#"import "\x61.vow";"#).unwrap()[0].path, "a.vow");
     // Errors in the import section.
-    let e = |src: &str| {
-        imports(0, src)
-            .unwrap_err()
-            .iter()
-            .map(|d| d.code)
-            .collect::<Vec<_>>()
-    };
+    let e = |src: &str| imports(0, src).unwrap_err().iter().map(|d| d.code).collect::<Vec<_>>();
     assert_eq!(e("import a.vow;"), ["E0100"]);
     assert_eq!(e("import \"a.vow\""), ["E0100"]);
     assert_eq!(e("import \"a.vow\" fn f() -> i64 { 0 }"), ["E0100"]);
@@ -616,10 +443,7 @@ fn imports_api() {
     assert_eq!(imports(0, src), Ok(Vec::new()));
     assert_eq!(codes(src), ["E0107"]);
     // `parse_file` accepts the imports at the top and ignores them.
-    assert_eq!(
-        ok("import \"a.vow\"; import \"b.vow\"; fn f() -> i64 { 0 }"),
-        "fn f() -> i64 = 0"
-    );
+    assert_eq!(ok("import \"a.vow\"; import \"b.vow\"; fn f() -> i64 { 0 }"), "fn f() -> i64 = 0");
 }
 
 #[test]
@@ -656,25 +480,11 @@ fn two_files() {
     assert_eq!(g.file_of("Shape.box"), Some(0));
     assert_eq!(g.file_of("i64.add"), None);
     let vis: HashSet<u32> = [0].into();
-    let d = parse_file(
-        &mut g,
-        1,
-        "proc main() -> i64 { base.say(Shape.size(Shape.box(2))) }",
-        &opts(&vis),
-    )
-    .unwrap_or_else(|d| panic!("{}", render(&d)));
-    assert_eq!(
-        decl(&d[0]),
-        "proc main() -> i64 = (base.say (Shape.size (Shape.box 2)))"
-    );
+    let d = parse_file(&mut g, 1, "proc main() -> i64 { base.say(Shape.size(Shape.box(2))) }", &opts(&vis))
+        .unwrap_or_else(|d| panic!("{}", render(&d)));
+    assert_eq!(decl(&d[0]), "proc main() -> i64 = (base.say (Shape.size (Shape.box 2)))");
     // `None` means every file parsed so far.
-    parse_file(
-        &mut g.clone(),
-        2,
-        "fn f() -> Shape { Shape.dot }",
-        &ParseOptions::default(),
-    )
-    .unwrap_or_else(|d| panic!("{}", render(&d)));
+    parse_file(&mut g.clone(), 2, "fn f() -> Shape { Shape.dot }", &ParseOptions::default()).unwrap_or_else(|d| panic!("{}", render(&d)));
 }
 
 #[test]
@@ -692,11 +502,7 @@ fn not_visible() {
 imported file or the standard library, found `Shape`"
     );
     assert_eq!(diags[0].span, Span::new(1, 8, 13));
-    assert_eq!(
-        g.file_of("Shape"),
-        Some(0),
-        "the driver names the file to import"
-    );
+    assert_eq!(g.file_of("Shape"), Some(0), "the driver names the file to import");
     // Calls, constructors and procs are hidden the same way, with no follow-on errors.
     for src in [
         "fn f() -> i64 { Shape.size(Shape.dot) }",
@@ -705,31 +511,16 @@ imported file or the standard library, found `Shape`"
         "fn f() -> Shape { Shape.box(1)(2) }",
     ] {
         let diags = parse_file(&mut g.clone(), 1, src, &opts(&none)).unwrap_err();
-        assert!(
-            diags.iter().all(|d| d.code == "E1015"),
-            "{src}: {}",
-            render(&diags)
-        );
+        assert!(diags.iter().all(|d| d.code == "E1015"), "{src}: {}", render(&diags));
     }
     // The builtin table is always visible, and so is the file's own declarations.
-    parse_file(
-        &mut g.clone(),
-        1,
-        "fn f(x: i64) -> Bool { x < 1 } fn g() -> Bool { f(1) }",
-        &opts(&none),
-    )
-    .unwrap_or_else(|d| panic!("{}", render(&d)));
+    parse_file(&mut g.clone(), 1, "fn f(x: i64) -> Bool { x < 1 } fn g() -> Bool { f(1) }", &opts(&none))
+        .unwrap_or_else(|d| panic!("{}", render(&d)));
     // A hidden name cannot be redeclared.
     let diags = parse_file(&mut g.clone(), 1, "type Shape { s }", &opts(&none)).unwrap_err();
     assert_eq!(diags.iter().map(|d| d.code).collect::<Vec<_>>(), ["E1003"]);
     // A local of the same name shadows the hidden global.
-    parse_file(
-        &mut g.clone(),
-        1,
-        "fn f(Shape: i64) -> i64 { Shape }",
-        &opts(&none),
-    )
-    .unwrap_or_else(|d| panic!("{}", render(&d)));
+    parse_file(&mut g.clone(), 1, "fn f(Shape: i64) -> i64 { Shape }", &opts(&none)).unwrap_or_else(|d| panic!("{}", render(&d)));
 }
 
 #[test]
@@ -739,35 +530,14 @@ fn three_files_with_a_transitive_import() {
     let empty: HashSet<u32> = HashSet::new();
     parse_file(&mut g, 10, "fn a.one() -> i64 { 1 }", &opts(&empty)).unwrap();
     let b_vis: HashSet<u32> = [10].into();
-    parse_file(
-        &mut g,
-        11,
-        "fn b.two() -> i64 { a.one() + a.one() }",
-        &opts(&b_vis),
-    )
-    .unwrap();
+    parse_file(&mut g, 11, "fn b.two() -> i64 { a.one() + a.one() }", &opts(&b_vis)).unwrap();
     let c_vis: HashSet<u32> = [10, 11].into();
-    let d = parse_file(
-        &mut g,
-        12,
-        "fn c.three() -> i64 { b.two() + a.one() }",
-        &opts(&c_vis),
-    )
-    .unwrap_or_else(|d| panic!("{}", render(&d)));
+    let d = parse_file(&mut g, 12, "fn c.three() -> i64 { b.two() + a.one() }", &opts(&c_vis)).unwrap_or_else(|d| panic!("{}", render(&d)));
     assert_eq!(decl(&d[0]), "fn c.three() -> i64 = (i64.add b.two a.one)");
     // A sibling that imports only a cannot see b or c.
     let d_vis: HashSet<u32> = [10].into();
-    let diags = parse_file(
-        &mut g.clone(),
-        13,
-        "fn d() -> i64 { b.two() + c.three() + a.one() }",
-        &opts(&d_vis),
-    )
-    .unwrap_err();
-    assert_eq!(
-        diags.iter().map(|d| d.code).collect::<Vec<_>>(),
-        ["E1015", "E1015"]
-    );
+    let diags = parse_file(&mut g.clone(), 13, "fn d() -> i64 { b.two() + c.three() + a.one() }", &opts(&d_vis)).unwrap_err();
+    assert_eq!(diags.iter().map(|d| d.code).collect::<Vec<_>>(), ["E1015", "E1015"]);
     assert_eq!(g.file_of("c.three"), Some(12));
 }
 
@@ -778,29 +548,16 @@ fn loop_spans() {
     let src = "proc t(n: i64) -> i64 { loop (i: i64 = 0, ghost h: Eq(Bool, 0 <= i, true) = auto) -> i64 { continue(i + 1, auto) } }";
     let decls = parse_std(src).unwrap_or_else(|d| panic!("{}", render(&d)));
     let Decl::Fn(f) = &decls[0] else { panic!("fn") };
-    let Term::Loop {
-        vars,
-        ret,
-        body,
-        span,
-    } = &*f.body
-    else {
-        panic!("loop")
-    };
+    let Term::Loop { vars, ret, body, span } = &*f.body else { panic!("loop") };
     let at = |n: &str| src.find(n).unwrap() as u32;
     let whole = |n: &str| Span::new(1, at(n), at(n) + n.len() as u32);
     assert_eq!(*span, Span::new(1, at("loop"), src.len() as u32 - 2));
     assert_eq!(vars[0].span, whole("i: i64 = 0"));
-    assert_eq!(
-        vars[1].span,
-        whole("ghost h: Eq(Bool, 0 <= i, true) = auto")
-    );
+    assert_eq!(vars[1].span, whole("ghost h: Eq(Bool, 0 <= i, true) = auto"));
     assert_eq!(vars[1].init.span(), whole("auto"));
     let arrow = src.rfind("-> i64 {").unwrap() as u32;
     assert_eq!(ret.span(), Span::new(1, arrow + 3, arrow + 6));
-    let Term::Continue { args, span } = &**body else {
-        panic!("continue")
-    };
+    let Term::Continue { args, span } = &**body else { panic!("continue") };
     assert_eq!(*span, whole("continue(i + 1, auto)"));
     assert_eq!(args[0].span(), whole("i + 1"));
 }

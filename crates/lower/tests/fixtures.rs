@@ -86,7 +86,10 @@ fn host_exports_and_imports_under_node() {
     assert_eq!(s.imports, "vow.print_i64,vow.abort,env.log");
     assert_eq!(s.exports, "main,add,greet,memory");
     assert_eq!(String::from_utf8(s.output).unwrap(), "42\n[7] hello from vow\n[-1] hello from vow\n");
-    assert_eq!(s.exits, vec![vow_backend::Exit::Return(0), vow_backend::Exit::Return(5), vow_backend::Exit::Return(0), vow_backend::Exit::Return(0)]);
+    assert_eq!(
+        s.exits,
+        vec![vow_backend::Exit::Return(0), vow_backend::Exit::Return(5), vow_backend::Exit::Return(0), vow_backend::Exit::Return(0)]
+    );
     assert_eq!((s.live_blocks, s.live_bytes), (0, 0));
     // For Linux, exports have no effect, so the extern is unreachable and the program builds.
     let linux = vow_lower::lower_for(&env, vow_backend::Target::X86_64Linux).unwrap();

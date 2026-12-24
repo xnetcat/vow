@@ -147,7 +147,7 @@ pub(crate) fn executable(code: &[u8], functions: &[&str], state: u64) -> Vec<u8>
             name: "__DATA_CONST",
             at: [BASE + text, POINTERS, text, POINTERS],
             protection: READ | WRITE,
-            flags: 0x10, // read-only after the loader has done its work
+            flags: 0x10,                                                       // read-only after the loader has done its work
             section: Some(("__got", [BASE + text, pointers], text as u32, 6)), // pointers to symbols
         },
         Segment {
@@ -194,7 +194,7 @@ pub(crate) fn executable(code: &[u8], functions: &[&str], state: u64) -> Vec<u8>
     }
     command(0x8000_0034, &|c| c.u32s(&[place(0), fixups.len()])); // LC_DYLD_CHAINED_FIXUPS
     command(2, &|c| c.u32s(&[place(symbols), functions.len() as u32, place(strings), names.len()])); // LC_SYMTAB
-    // LC_DYSYMTAB: no local symbols, none for others, and then those from elsewhere.
+                                                                                                     // LC_DYSYMTAB: no local symbols, none for others, and then those from elsewhere.
     command(0xB, &|c| {
         c.u32s(&[0, 0, 0, 0, 0, functions.len() as u32]);
         c.u32s(&[0; 6]);
@@ -213,7 +213,7 @@ pub(crate) fn executable(code: &[u8], functions: &[&str], state: u64) -> Vec<u8>
     command(0x1B, &|c| c.0.extend(&id[..16]));
     command(0x32, &|c| c.u32s(&[1, OLDEST, OLDEST, 0])); // LC_BUILD_VERSION, for macOS
     command(0x8000_0028, &|c| c.u64s(&[CODE, 0])); // LC_MAIN, with a stack of the usual size
-    // LC_LOAD_DYLIB: no particular version
+                                                   // LC_LOAD_DYLIB: no particular version
     command(0xC, &|c| {
         c.u32s(&[24, 2, 1 << 16, 1 << 16]);
         c.0.extend(b"/usr/lib/libSystem.B.dylib\0");

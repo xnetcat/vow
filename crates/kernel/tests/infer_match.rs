@@ -49,8 +49,16 @@ fn hoisted_if_with_proc_calls() {
     // The let is opaque, as a checked one would be.
     rejects(
         &mut env,
-        proc_("q2", bool_param(), x("i64"),
-            let_("t", if_c(call(1), call(1)), let_t("e", eq(x("i64"), x("t"), ap(x("k"), vec![int(1), int(0)])), refl(x("i64"), int(1)), int(0)))),
+        proc_(
+            "q2",
+            bool_param(),
+            x("i64"),
+            let_(
+                "t",
+                if_c(call(1), call(1)),
+                let_t("e", eq(x("i64"), x("t"), ap(x("k"), vec![int(1), int(0)])), refl(x("i64"), int(1)), int(0)),
+            ),
+        ),
         "E2002",
     );
     // Placement and modes as for a checked match.
@@ -72,7 +80,13 @@ fn arms_of_different_types_point_at_the_second_arm() {
         motive: None,
         // Written `false` first: constructor order makes `true` the first arm.
         arms: vec![
-            Arm { ctor: "false".into(), binders: vec![], mults: vec![], body: Rc::new(Term::Global { name: "Bool.true".into(), span: sp(20) }), span: sp(2) },
+            Arm {
+                ctor: "false".into(),
+                binders: vec![],
+                mults: vec![],
+                body: Rc::new(Term::Global { name: "Bool.true".into(), span: sp(20) }),
+                span: sp(2),
+            },
             Arm { ctor: "true".into(), binders: vec![], mults: vec![], body: Rc::new(Term::Int { value: 1, span: sp(10) }), span: sp(3) },
         ],
         borrow: false,
@@ -113,7 +127,12 @@ fn nested_inferred_matches() {
     // A Nat match whose first constructor has no fields and whose later arm uses its field.
     ok(
         &mut env,
-        func("pred", vec![p("n", x("Nat"))], x("Nat"), let_("v", mat(x("n"), vec![arm("succ", &["k"], x("k")), arm("zero", &[], zero())]), x("v"))),
+        func(
+            "pred",
+            vec![p("n", x("Nat"))],
+            x("Nat"),
+            let_("v", mat(x("n"), vec![arm("succ", &["k"], x("k")), arm("zero", &[], zero())]), x("v")),
+        ),
     );
     // An inferred match in a type position.
     ok(&mut env, func("T", bool_param(), ty(1), let_("A", if_c(x("Nat"), x("Bool")), typ())));
@@ -126,32 +145,60 @@ fn inferred_motive_cannot_smuggle_arm_scoped_types() {
     // Through the `with` equation.
     rejects(
         &mut env,
-        func("s1", bool_param(), x("Nat"),
-            let_("e", if_c(refl(eq(x("Bool"), x("c"), x("Bool.true")), x("h")), refl(eq(x("Bool"), x("c"), x("Bool.false")), x("h"))).with("h"), zero())),
+        func(
+            "s1",
+            bool_param(),
+            x("Nat"),
+            let_(
+                "e",
+                if_c(refl(eq(x("Bool"), x("c"), x("Bool.true")), x("h")), refl(eq(x("Bool"), x("c"), x("Bool.false")), x("h"))).with("h"),
+                zero(),
+            ),
+        ),
         "E2021",
     );
     // Through a field whose type is another field.
     ok(&mut env, data("Dyn", vec![], 1, vec![("mk", vec![p("A", typ()), p("a", x("A"))])]));
-    rejects(&mut env, func("s2", vec![p("d", x("Dyn"))], x("Nat"), let_("v", mat(x("d"), vec![arm("mk", &["A", "a"], x("a"))]), zero())), "E2021");
+    rejects(
+        &mut env,
+        func("s2", vec![p("d", x("Dyn"))], x("Nat"), let_("v", mat(x("d"), vec![arm("mk", &["A", "a"], x("a"))]), zero())),
+        "E2021",
+    );
     // Through an opaque let inside the arm.
     rejects(
         &mut env,
-        proc_("s3", bool_param(), x("Nat"),
-            let_("r", if_c(let_("a", x("flip"), refl(x("Bool"), x("a"))), refl(x("Bool"), x("Bool.true"))), zero())),
+        proc_(
+            "s3",
+            bool_param(),
+            x("Nat"),
+            let_("r", if_c(let_("a", x("flip"), refl(x("Bool"), x("a"))), refl(x("Bool"), x("Bool.true"))), zero()),
+        ),
         "E2021",
     );
     // Through the first arm's binder when the second arm would fit: still refused.
     rejects(
         &mut env,
-        func("s4", vec![p("n", x("Nat"))], x("Nat"),
-            let_("v", mat(x("n"), vec![arm("zero", &[], refl(x("Nat"), zero())), arm("succ", &["k"], refl(x("Nat"), x("k")))]), zero())),
+        func(
+            "s4",
+            vec![p("n", x("Nat"))],
+            x("Nat"),
+            let_("v", mat(x("n"), vec![arm("zero", &[], refl(x("Nat"), zero())), arm("succ", &["k"], refl(x("Nat"), x("k")))]), zero()),
+        ),
         "E2002",
     );
     // A type that mentions a binder only before normalisation is independent of it.
     ok(
         &mut env,
-        func("s5", vec![p("n", x("Nat"))], x("Nat"),
-            let_("v", mat(x("n"), vec![arm("zero", &[], zero()), arm("succ", &["k"], ap(lam("y", x("Nat"), x("y")), vec![x("k")]))]), x("v"))),
+        func(
+            "s5",
+            vec![p("n", x("Nat"))],
+            x("Nat"),
+            let_(
+                "v",
+                mat(x("n"), vec![arm("zero", &[], zero()), arm("succ", &["k"], ap(lam("y", x("Nat"), x("y")), vec![x("k")]))]),
+                x("v"),
+            ),
+        ),
     );
     // The inferred type of a match cannot be used to prove false.
     rejects(&mut env, func("boom", bool_param(), x("Empty"), let_("v", if_c(x("Unit.unit"), x("Unit.unit")), x("v"))), "E2002");

@@ -266,7 +266,15 @@ mod tests {
             std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
             std::fs::write(p, d).expect("write");
         };
-        for (p, d) in [("vow.pkg", "m"), ("sub/a.vow", "a"), (".git/config", "g"), (".vow-cache/x", "c"), ("nested/vow.pkg", "n"), ("nested/b.vow", "b"), (".hidden", "h")] {
+        for (p, d) in [
+            ("vow.pkg", "m"),
+            ("sub/a.vow", "a"),
+            (".git/config", "g"),
+            (".vow-cache/x", "c"),
+            ("nested/vow.pkg", "n"),
+            ("nested/b.vow", "b"),
+            (".hidden", "h"),
+        ] {
             put(p, d);
         }
         std::fs::create_dir_all(base.join("empty")).expect("mkdir");

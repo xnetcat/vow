@@ -8,7 +8,8 @@ use crate::lexer::{Tok, Token};
 const BACK: usize = 60;
 
 const LOOP: &str = "hint: the only loop is `loop (i: i64 = 0) -> T { if i < n { continue(i + 1) } else { break(x) } }`; what changes from one round to the next is a loop variable";
-const CHANGE: &str = "hint: a variable never changes: `let x = ..;` makes a new one with the same name, and a loop gets new values with `continue(..)`";
+const CHANGE: &str =
+    "hint: a variable never changes: `let x = ..;` makes a new one with the same name, and a loop gets new values with `continue(..)`";
 const BLOCK_VALUE: &str = "hint: the last expression of a block is its value, without `;` after it; there is no `return`";
 const TYPE_DECL: &str = "hint: a type lists its constructors: `type Point { at(x: i64, y: i64) }`, `type Colour { red, green }`";
 const FUNCTION: &str = "hint: `fn name(a: T) -> R { .. }`, or `proc` when it has effects or a loop; a constant is a `fn` without parameters, a lemma a `fn` that returns a proof";
@@ -26,9 +27,13 @@ pub(crate) fn instead(toks: &[Token], at: usize, expected: &str) -> Option<&'sta
     if expected.starts_with("a declaration") {
         return match (here, word(at)) {
             (_, "struct" | "enum" | "data" | "class" | "record" | "union") => Some(TYPE_DECL),
-            (_, "use" | "from" | "include" | "require" | "using" | "module") => Some("hint: `import \"std/vec.vow\";`, at the top of the file"),
+            (_, "use" | "from" | "include" | "require" | "using" | "module") => {
+                Some("hint: `import \"std/vec.vow\";`, at the top of the file")
+            }
             (Tok::Let | Tok::Ghost, _) => Some(FUNCTION),
-            (_, "def" | "func" | "function" | "fun" | "const" | "var" | "pub" | "public" | "static" | "lemma" | "theorem" | "async") => Some(FUNCTION),
+            (_, "def" | "func" | "function" | "fun" | "const" | "var" | "pub" | "public" | "static" | "lemma" | "theorem" | "async") => {
+                Some(FUNCTION)
+            }
             _ => None,
         };
     }
@@ -36,7 +41,9 @@ pub(crate) fn instead(toks: &[Token], at: usize, expected: &str) -> Option<&'sta
         (Tok::Ref | Tok::Ghost, Some(Tok::Colon)) => return Some(MODIFIER),
         (Tok::Colon, _) if tok(at + 1) == Some(&Tok::Colon) => return Some("hint: a dot joins the parts of a name: `i64.div`, `Point.at`"),
         (Tok::Lt, Some(Tok::Lt)) => return Some("hint: `i64.shl(a, n)` shifts to the left"),
-        (Tok::Gt, Some(Tok::Gt)) => return Some("hint: `i64.shr_s(a, n)` shifts to the right and keeps the sign, `i64.shr_u(a, n)` does not"),
+        (Tok::Gt, Some(Tok::Gt)) => {
+            return Some("hint: `i64.shr_s(a, n)` shifts to the right and keeps the sign, `i64.shr_u(a, n)` does not")
+        }
         (Tok::RParen, Some(Tok::LParen)) if expected.ends_with("a pattern") => {
             return Some("hint: the arm of a constructor without fields is its name alone: `nil => ..`")
         }
@@ -70,7 +77,11 @@ pub(crate) fn instead(toks: &[Token], at: usize, expected: &str) -> Option<&'sta
         ("while" | "for", _) => return Some(LOOP),
         ("return", _) => return Some(BLOCK_VALUE),
         ("var" | "const" | "mut" | "assert", _) if first < at => {
-            return Some(if word(first) == "assert" { "hint: `ghost let _: Eq(Bool, c, true) = auto;` makes the compiler prove `c`" } else { CHANGE })
+            return Some(if word(first) == "assert" {
+                "hint: `ghost let _: Eq(Bool, c, true) = auto;` makes the compiler prove `c`"
+            } else {
+                CHANGE
+            })
         }
         (n, Tok::Assign) if !n.is_empty() => return Some(CHANGE),
         _ => {}

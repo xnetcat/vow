@@ -119,10 +119,7 @@ impl Layout {
 }
 
 fn too_big(t: usize, def: &TypeDef) -> BackendError {
-    BackendError::limit(format!(
-        "type {} ({}) flattens to more than {} slots (implementation limit)",
-        t, def.name, MAX_VALUE_SLOTS
-    ))
+    BackendError::limit(format!("type {} ({}) flattens to more than {} slots (implementation limit)", t, def.name, MAX_VALUE_SLOTS))
 }
 
 #[cfg(test)]
@@ -136,10 +133,7 @@ mod tests {
         let types = [
             TypeDef { name: "V".into(), ctors: vec![ctor(vec![Ty::F64, Ty::I64, Ty::F64])] },
             // Slot 1: float in both. 2: float and integer. 3: float in one, unused in the other.
-            TypeDef {
-                name: "S".into(),
-                ctors: vec![ctor(vec![Ty::F64, Ty::F64, Ty::F64]), ctor(vec![Ty::F64, Ty::Bool]), ctor(vec![])],
-            },
+            TypeDef { name: "S".into(), ctors: vec![ctor(vec![Ty::F64, Ty::F64, Ty::F64]), ctor(vec![Ty::F64, Ty::Bool]), ctor(vec![])] },
             // The nested value's slots keep their classes; a mixed slot stays an integer slot.
             TypeDef { name: "N".into(), ctors: vec![ctor(vec![Ty::Unit, Ty::Data(TypeId(1)), Ty::F64])] },
         ];

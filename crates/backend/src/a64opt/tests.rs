@@ -135,7 +135,10 @@ fn operations_on_pairs_do_what_they_should_in_any_registers() {
                 // Which bits a NaN has is not specified, and says nothing.
                 let nan = |x: u64| f64::from_bits(x).is_nan();
                 let floats = matches!(op, WideOp::Float(_) | WideOp::Unary(_));
-                assert!((0..2).all(|k| got[k] == want[k] || floats && nan(got[k]) && nan(want[k])), "{op:?} v{d}, v{a}, v{b}: {got:x?} and not {want:x?}");
+                assert!(
+                    (0..2).all(|k| got[k] == want[k] || floats && nan(got[k]) && nan(want[k])),
+                    "{op:?} v{d}, v{a}, v{b}: {got:x?} and not {want:x?}"
+                );
                 // Nothing else changes.
                 for n in (0..32).filter(|n| *n != d as usize) {
                     assert!(r.x[n] == before.x[n] && r.v[n] == before.v[n], "{op:?} changes register {n}");

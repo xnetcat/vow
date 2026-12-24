@@ -130,7 +130,9 @@ fn assume_refuses_a_recursive_fn_that_is_not_structural() {
 /// After `assume_decl`, a further check sees the same environment as after `check_decl`.
 #[test]
 fn assumed_and_checked_environments_agree() {
-    let src = format!("{NAT}{ADD}fn four() -> Eq(Nat, add(two(), two()), Nat.succ(Nat.succ(two()))) {{\n  refl(Nat, Nat.succ(Nat.succ(two())))\n}}\n");
+    let src = format!(
+        "{NAT}{ADD}fn four() -> Eq(Nat, add(two(), two()), Nat.succ(Nat.succ(two()))) {{\n  refl(Nat, Nat.succ(Nat.succ(two())))\n}}\n"
+    );
     let decls = parse(&src);
     let mut checked = CachedEnv::new(None);
     let mut assumed = Env::new();

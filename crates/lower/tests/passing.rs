@@ -62,8 +62,7 @@ fn refused(src: &str, code: &str, words: &[&str]) {
 /// The last value made is freed first, and only those that are alive.
 #[test]
 fn frees_what_is_alive() {
-    let out = run(
-        "proc f(n: i64) -> Num {
+    let out = run("proc f(n: i64) -> Num {
   let a = loud(1);
   let x = num(n)?;
   let b = loud(2);
@@ -73,8 +72,7 @@ fn frees_what_is_alive() {
   Loud.free(b);
   Num.ok(x + y + z)
 }
-proc main() -> i64 { show(f(0)); show(f(3)); show(f(7)); show(f(11)); 0 }",
-    );
+proc main() -> i64 { show(f(0)); show(f(3)); show(f(7)); show(f(11)); 0 }");
     let ok = "num 0, num 5, free 1, num 9, free 2, 14";
     let third = "num 3, num 8, free 1, num 12, free 2, error 12";
     let second = "num 7, num 12, free 2, free 1, error 12";
@@ -84,19 +82,16 @@ proc main() -> i64 { show(f(0)); show(f(3)); show(f(7)); show(f(11)); 0 }",
 /// Everything before a `?` has run and nothing after it, and what an earlier argument owns is freed.
 #[test]
 fn arguments_run_in_order() {
-    let out = run(
-        "proc both(a: Loud, n: i64, b: Loud) -> Num { Loud.free(a); Loud.free(b); Num.ok(n) }
+    let out = run("proc both(a: Loud, n: i64, b: Loud) -> Num { Loud.free(a); Loud.free(b); Num.ok(n) }
 proc f(n: i64, m: i64) -> Num { both(loud(n), num(n)? * num(m)?, loud(m)) }
-proc main() -> i64 { show(f(2, 3)); show(f(2, 30)); show(f(20, 3)); 0 }",
-    );
+proc main() -> i64 { show(f(2, 3)); show(f(2, 30)); show(f(20, 3)); 0 }");
     assert_eq!(out, "num 2, num 3, free 2, free 3, 6, num 2, num 30, free 2, error 30, num 20, free 20, error 20");
 }
 
 /// Containers with elements that are owned, copied or need a proc, and results in them.
 #[test]
 fn frees_containers() {
-    let out = run(
-        "proc f(n: i64) -> Num {
+    let out = run("proc f(n: i64) -> Num {
   let numbers = vec.push(i64, vec.new(i64), 5);
   let louds = vec.push(Loud, vec.push(Loud, vec.new(Loud), loud(1)), loud(2));
   let deep = vec.push(vec.Vec(Str), vec.new(vec.Vec(Str)), vec.push(Str, vec.new(Str), Str.from_i64(n)));
@@ -116,8 +111,7 @@ fn frees_containers() {
   match other { ok(l) => Loud.free(l), error(v) => vec.drain(Loud, v, Loud.free) };
   Num.ok(k)
 }
-proc main() -> i64 { show(f(1)); show(f(10)); 0 }",
-    );
+proc main() -> i64 { show(f(1)); show(f(10)); 0 }");
     let way = |n: i64, order: [i64; 5]| format!("num {n}, {}", order.map(|i| format!("free {i}")).join(", "));
     assert_eq!(out, [way(1, [2, 1, 3, 5, 6]), "1".into(), way(10, [6, 5, 3, 2, 1]), "error 10".into()].join(", "));
 }
@@ -138,13 +132,11 @@ proc main() -> i64 { shown(f(loud(1), 2)); shown(f(loud(2), 6)); shown(f(loud(3)
 /// A success without a value, one that is thrown away, one with a type written, and `some`.
 #[test]
 fn forms_of_let() {
-    let out = run(
-        "proc f(n: i64) -> Num { check(n)?; num(n)?; let x: i64 = num(n + 1)?; let _ = check(n)?; Num.ok(num(x)? + 1) }
+    let out = run("proc f(n: i64) -> Num { check(n)?; num(n)?; let x: i64 = num(n + 1)?; let _ = check(n)?; Num.ok(num(x)? + 1) }
 fn lesser(n: i64) -> Opt { Opt.some(less(less(n)?)?) }
 fn sum(n: i64) -> Num { Num.ok(small(n)? + small(n + 1)?) }
 proc opt(n: i64) -> Unit { match lesser(n) { some(n) => io.print_i64(n), none => io.print_str(\"none\\n\") } }
-proc main() -> i64 { show(f(1)); show(f(9)); show(f(10)); opt(12); opt(6); opt(3); show(sum(2)); show(sum(9)); 0 }",
-    );
+proc main() -> i64 { show(f(1)); show(f(9)); show(f(10)); opt(12); opt(6); opt(3); show(sum(2)); show(sum(9)); 0 }");
     assert_eq!(out, "num 1, num 2, num 2, 3, num 9, num 10, error 10, error 10, 4, none, none, 5, error 10");
 }
 
@@ -213,8 +205,7 @@ proc main() -> i64 { shown(f(false, false)); shown(f(false, true)); shown(f(true
 /// In a function that is an argument, `?` leaves that one.
 #[test]
 fn functions_as_arguments() {
-    let out = run(
-        "proc apply(f: proc(n: i64, l: Loud) -> Num, n: i64) -> Num { let k = f(n, loud(n))?; Num.ok(k + 100) }
+    let out = run("proc apply(f: proc(n: i64, l: Loud) -> Num, n: i64) -> Num { let k = f(n, loud(n))?; Num.ok(k + 100) }
 fn twice(f: (n: i64) -> Num, n: i64) -> Num { f(f(n)?) }
 service Get { get(n: i64) -> Num = num }
 proc user(n: i64) -> Num needs Get { let a = Get.get(n)?; let b = Get.get(n + a)?; Num.ok(a + b) }
@@ -226,16 +217,14 @@ proc main() -> i64 needs Get {
   show(user(2));
   show(provide Get { get(n) => Num.ok(num(n + 1)? * 2) } { user(3) });
   0
-}",
-    );
+}");
     assert_eq!(out, "num 1, num 6, free 1, 107, num 6, num 11, free 6, error 11, 10, error 19, num 2, num 4, 6, num 4, num 12, error 12");
 }
 
 /// A part of a value that is borrowed, a function that borrows, and a value that outlives both.
 #[test]
 fn borrowed_values() {
-    let out = run(
-        "type Pair : Own { pair(l: Loud, n: Num, t: Str) } derive (free)
+    let out = run("type Pair : Own { pair(l: Loud, n: Num, t: Str) } derive (free)
 proc f(ref p: Pair, n: i64) -> Num { let own = loud(n); let a = p.n?; let b = num(n)?; Loud.free(own); Num.ok(a + b + Str.len(p.t)) }
 proc g(n: i64) -> Num {
   let p = Pair.pair(loud(7), small(n), Str.from_i64(n));
@@ -246,18 +235,19 @@ proc g(n: i64) -> Num {
   Pair.free(p);
   Num.ok(a + b + c)
 }
-proc main() -> i64 { show(g(1)); show(g(6)); show(g(10)); show(g(9)); 0 }",
-    );
+proc main() -> i64 { show(g(1)); show(g(6)); show(g(10)); show(g(9)); 0 }");
     // `f` fails with its own `loud`, then `g` frees the pair.
-    assert_eq!(out, "num 6, free 6, free 7, 11, num 11, free 11, free 7, error 11, free 15, free 7, error 10, num 14, free 14, free 7, error 14");
+    assert_eq!(
+        out,
+        "num 6, free 6, free 7, 11, num 11, free 11, free 7, error 11, free 15, free 7, error 10, num 14, free 14, free 7, error 14"
+    );
 }
 
 /// The body of an arm that stands for several constructors is there several times, each with its own
 /// variables; so is one behind a nested pattern.
 #[test]
 fn arms_that_are_copied() {
-    let out = run(
-        "type Many : Own { a(l: Loud), b(l: Loud, n: i64), c, d(n: i64), e }
+    let out = run("type Many : Own { a(l: Loud), b(l: Loud, n: i64), c, d(n: i64), e }
 type Two : Own { two(x: option.Owned(Loud), y: option.Owned(Loud)) }
 proc f(m: Many, n: i64) -> Num {
   let kept = loud(50);
@@ -282,8 +272,7 @@ proc main() -> i64 {
   show(g(Two.two(option.Owned.none(Loud), option.Owned.none(Loud)), 9));
   show(g(Two.two(option.Owned.none(Loud), option.Owned.some(Loud, loud(2))), 8));
   0
-}",
-    );
+}");
     let f = "num 10, free 1, free 50, error 10, free 2, num 10, free 50, error 10, num 10, free 50, error 10, num 4, free 50, 4, num 10, free 50, error 10";
     let g = "num 10, free 2, free 1, error 10, num 10, free 1, error 10, num 10, error 10, num 10, free 2, error 10";
     assert_eq!(out, format!("{f}, {g}"));
@@ -338,25 +327,36 @@ fn what_the_result_must_take() {
         ("", "i64", "which has no constructors"),
         ("", "Str", "which has no constructors"),
     ] {
-        refused(&f(&format!("{v}\n{t}"), result), "E2061", &[missing, "passed on: V", "let ok(a) = .. else { error(code) => .., late => .. };"]);
+        refused(
+            &f(&format!("{v}\n{t}"), result),
+            "E2061",
+            &[missing, "passed on: V", "let ok(a) = .. else { error(code) => .., late => .. };"],
+        );
     }
     // The types are those with the arguments put in, and a failure may depend on them.
     let at = "type At(n: i64) { ok(i: i64), error(i: i64, ghost out: Eq(Bool, i < n, false)) }";
     refused(&format!("{at}\nfn f(a: At(3)) -> At(4) {{ let i = a?; At.ok(4, i) }}"), "E2061", &["i < 3", "i < 4"]);
     refused("fn f(r: Res(i64, Str)) -> Res(i64, Bool) { let i = r?; Res.ok(i64, Bool, i) }", "E2061", &["`error(why: Str)`"]);
-    check_files(&files(&format!("{at}\nfn f(a: At(1 + 2)) -> At(3) {{ let i = a?; At.ok(3, i) }}\nproc main() -> i64 {{ 0 }}"))).expect("the same types");
+    check_files(&files(&format!("{at}\nfn f(a: At(1 + 2)) -> At(3) {{ let i = a?; At.ok(3, i) }}\nproc main() -> i64 {{ 0 }}")))
+        .expect("the same types");
 }
 
 /// What a `?` cannot free is named. Nothing is taken apart that is not a result: `Token` has no
 /// function that frees it on purpose.
 #[test]
 fn what_cannot_be_freed() {
-    let f = |t: &str| format!("proc keep(ghost T: Own, v: T) -> Unit {{ keep(T, v) }}\nproc f(v: {t}) -> Num {{ let x = num(3)?; keep({t}, v); Num.ok(x) }}");
+    let f = |t: &str| {
+        format!(
+            "proc keep(ghost T: Own, v: T) -> Unit {{ keep(T, v) }}\nproc f(v: {t}) -> Num {{ let x = num(3)?; keep({t}, v); Num.ok(x) }}"
+        )
+    };
     for t in ["Token", "Res(Token, Str)", "Res(i64, Res(Token, i64))", "vec.Vec(Token)", "option.Owned(Res(Str, vec.Vec(Token)))"] {
         refused(&f(t), "E2062", &["there is no `Token.free`", &format!("variable: v: {t}")]);
     }
     // A type that says why there is no such function.
-    let d = check_files(&["std/option.vow", "std/vec.vow", "std/text.vow", "std/io.vow", TYPES, &f("io.Handle")]).err().expect("a file is left open");
+    let d = check_files(&["std/option.vow", "std/vec.vow", "std/text.vow", "std/io.vow", TYPES, &f("io.Handle")])
+        .err()
+        .expect("a file is left open");
     assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), ["E2062"]);
     assert!(d[0].message.contains("closing an `io.Handle` can fail, and `io.close` says so"), "{d:?}");
     for (free, t) in [
@@ -368,9 +368,17 @@ fn what_cannot_be_freed() {
         ("fn V.free(v: V, n: i64) -> Unit { let v(s) = v; Str.drop(s) }", "Res(V, Str)"),
         ("fn V.free() -> Unit { Unit.unit }", "V"),
     ] {
-        refused(&format!("type V : Own {{ v(s: Str) }}\n{free}\n{}", f(t)), "E2062", &["`V.free` does not take the value and give a `Unit`"]);
+        refused(
+            &format!("type V : Own {{ v(s: Str) }}\n{free}\n{}", f(t)),
+            "E2062",
+            &["`V.free` does not take the value and give a `Unit`"],
+        );
     }
-    refused(&format!("type V : Own {{ v(s: Str) }}\nfn V.free(n: i64) -> Unit {{ Unit.unit }}\n{}", f("V")), "E2062", &["does not fit here"]);
+    refused(
+        &format!("type V : Own {{ v(s: Str) }}\nfn V.free(n: i64) -> Unit {{ Unit.unit }}\n{}", f("V")),
+        "E2062",
+        &["does not fit here"],
+    );
     refused(
         "proc f(ghost T: Own, v: vec.Vec(T), free: proc(v: T) -> Unit) -> Num { let x = num(3)?; vec.drain(T, v, free); Num.ok(x) }",
         "E2062",
@@ -409,7 +417,8 @@ fn what_is_borrowed() {
     // The success is borrowed too, so it cannot be kept.
     let d = wrong(&format!("{v}\nfn f(ref v: V) -> Text {{ let x = v.t?; Text.ok(x) }}"));
     assert!(d.iter().all(|d| d.code.starts_with("E25")), "{d:#?}");
-    check_files(&files(&format!("{v}\nfn f(ref v: V) -> Num {{ let x = v.t?; Num.ok(v.n? + Str.len(x)) }}\nproc main() -> i64 {{ 0 }}"))).expect("nothing owned leaves");
+    check_files(&files(&format!("{v}\nfn f(ref v: V) -> Num {{ let x = v.t?; Num.ok(v.n? + Str.len(x)) }}\nproc main() -> i64 {{ 0 }}")))
+        .expect("nothing owned leaves");
 }
 
 /// A lambda whose result type nothing says.
@@ -530,7 +539,11 @@ impl Bodies {
                     let vars: Vec<String> = alive.iter().map(|v| format!("{v}: Loud = {v}")).collect();
                     let inner = self.body(alive.clone(), depth - 1, "break(Num.ok(1))");
                     let next = format!("continue({})", ["i + 1".to_string()].into_iter().chain(alive).collect::<Vec<_>>().join(", "));
-                    return format!("{out}loop (i: i64 = 0, {}) -> Num {{ if i < 2 {{ let q = {}; {next} }} else {{\n{inner}}} }}\n", vars.join(", "), self.step());
+                    return format!(
+                        "{out}loop (i: i64 = 0, {}) -> Num {{ if i < 2 {{ let q = {}; {next} }} else {{\n{inner}}} }}\n",
+                        vars.join(", "),
+                        self.step()
+                    );
                 }
                 _ => {}
             }

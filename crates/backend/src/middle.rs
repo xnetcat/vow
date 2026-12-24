@@ -175,8 +175,7 @@ mod tests {
     use super::*;
     use vow_ir::{Expr, Func, LocalId, PrimOp, Ty};
 
-    const TARGETS: [Traits; 5] =
-        [Traits::x86(false, 6), Traits::x86(true, 6), Traits::arm64(false), Traits::arm64(true), Traits::wasm()];
+    const TARGETS: [Traits; 5] = [Traits::x86(false, 6), Traits::x86(true, 6), Traits::arm64(false), Traits::arm64(true), Traits::wasm()];
 
     fn local(n: u32) -> Expr {
         Expr::Local(LocalId(n))

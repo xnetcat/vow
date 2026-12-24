@@ -72,9 +72,8 @@ fn deep_terms_check_on_a_small_stack() {
         ok(&mut env, func_raw("lets", vec![], i64t(), let_chain(DEPTH)));
         ok(&mut env, func_raw("matches", vec![], i64t(), match_chain(DEPTH)));
         // Thousands of parameters.
-        let params: Vec<Param> = (0..3000)
-            .map(|i| Param { mult: Mult::Many, name: format!("p{i}").into(), ty: i64t(), span: Span::NONE })
-            .collect();
+        let params: Vec<Param> =
+            (0..3000).map(|i| Param { mult: Mult::Many, name: format!("p{i}").into(), ty: i64t(), span: Span::NONE }).collect();
         ok(&mut env, func_raw("many", params, i64t(), t(Term::Var { idx: 2999, span: Span::NONE })));
         let call = (0..3000).fold(g("many"), |f, i| app(f, lit(i)));
         assert_eq!(pretty(&env.normalize(&call), &[]), "0");
@@ -143,7 +142,8 @@ fn nested_with_big_stack_runs_inline_and_propagates_panics() {
         // A panic inside propagates to the caller, nested or not.
         let r = std::panic::catch_unwind(|| vow_kernel::with_big_stack(|| -> u8 { panic!("inner failure") }));
         assert!(r.is_err());
-        let r = std::panic::catch_unwind(|| vow_kernel::with_big_stack(|| vow_kernel::with_big_stack(|| -> u8 { panic!("nested failure") })));
+        let r =
+            std::panic::catch_unwind(|| vow_kernel::with_big_stack(|| vow_kernel::with_big_stack(|| -> u8 { panic!("nested failure") })));
         assert!(r.is_err());
         // The kernel still works afterwards.
         vow_kernel::with_big_stack(|| {

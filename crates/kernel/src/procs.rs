@@ -121,12 +121,10 @@ impl Checker<'_> {
                 Some(g) if matches!(g.kind, Kind::Proc { .. } | Kind::Fn { .. } | Kind::Builtin(_) | Kind::Ctor { .. }) => g.ty.clone(),
                 _ => return Ok(None),
             },
-            Term::Var { idx, .. } if args.is_empty() => {
-                match ctx.depth().checked_sub(*idx as usize + 1).and_then(|l| ctx.tys.get(l)) {
-                    Some(t) => t.clone(),
-                    None => return Ok(None),
-                }
-            }
+            Term::Var { idx, .. } if args.is_empty() => match ctx.depth().checked_sub(*idx as usize + 1).and_then(|l| ctx.tys.get(l)) {
+                Some(t) => t.clone(),
+                None => return Ok(None),
+            },
             _ => return Ok(None),
         };
         // Only ghost arguments may be given already: a value would be computed at each call.

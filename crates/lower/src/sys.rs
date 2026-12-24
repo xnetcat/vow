@@ -15,7 +15,7 @@
 //! it is not larger is made, so that promise rests on no host.
 
 use crate::rt::{add, call, if_, int, le, load, lt, prim, store, sub, Fb, FnTable, STR_BYTES};
-use crate::{ArgPos, Cx, Lowerer, LResult, Rt};
+use crate::{ArgPos, Cx, LResult, Lowerer, Rt};
 use vow_core::{Diag, ExternDecl, Mult, Span, TermRef};
 use vow_ir::{Expr, FuncId, PrimOp, SysOp, Ty, FIRST_HANDLE, NONBLOCK};
 
@@ -155,12 +155,7 @@ const BUILTINS: &[Builtin] = &[
         name: "net.receive_from_once",
         params: 6,
         runtime: 3,
-        how: Address(
-            1,
-            SysOp::Recvfrom,
-            &[V(0), Data(1, 40), V(2), K(0), Data(1, 0), Data(1, ADDRESS_LENGTH)],
-            Read(1, 2),
-        ),
+        how: Address(1, SysOp::Recvfrom, &[V(0), Data(1, 40), V(2), K(0), Data(1, 0), Data(1, ADDRESS_LENGTH)], Read(1, 2)),
     },
     Builtin { name: "text.append", params: 7, runtime: 4, how: Append },
     Builtin { name: "text.append_bytes", params: 8, runtime: 4, how: Append },
@@ -267,11 +262,14 @@ impl Lowerer<'_> {
             .iter()
             .zip(&e.params)
             .map(|(a, p)| {
-                (*a, match p.mult {
-                    Mult::Ghost => ArgPos::Ghost,
-                    Mult::Ref => ArgPos::Borrowed(Some(Ty::I64)),
-                    Mult::Many | Mult::Linear => ArgPos::Passed(Some(Ty::I64)),
-                })
+                (
+                    *a,
+                    match p.mult {
+                        Mult::Ghost => ArgPos::Ghost,
+                        Mult::Ref => ArgPos::Borrowed(Some(Ty::I64)),
+                        Mult::Many | Mult::Linear => ArgPos::Passed(Some(Ty::I64)),
+                    },
+                )
             })
             .collect();
         self.with_args(cx, &args, true, |l, cx, v| {
@@ -336,7 +334,9 @@ impl Lowerer<'_> {
                         })
                     })
                 }),
-                Append | Cut | WithCapacity | PushWord | Word | Common | How::Secret(_) | Tail | SetWord => return Err(internal(span, b.name, "has no result type")),
+                Append | Cut | WithCapacity | PushWord | Word | Common | How::Secret(_) | Tail | SetWord => {
+                    return Err(internal(span, b.name, "has no result type"))
+                }
             })
         })
     }
@@ -402,9 +402,7 @@ impl FnTable {
             let r = fb.p(0);
             let sys = |op, args| prim(PrimOp::Sys(op), args);
             let again = sys(SysOp::Dup, vec![r.clone(), int(1030), int(FIRST_HANDLE)]);
-            let again = fb.let_(Ty::I64, again, |fb, other| {
-                fb.let_(Ty::I64, sys(SysOp::Close, vec![r.clone()]), |_, _| other)
-            });
+            let again = fb.let_(Ty::I64, again, |fb, other| fb.let_(Ty::I64, sys(SysOp::Close, vec![r.clone()]), |_, _| other));
             let low = if_(lt(r.clone(), int(0)), r.clone(), again, Ty::I64);
             let body = if_(le(int(FIRST_HANDLE), r.clone()), r, low, Ty::I64);
             fb.finish("rt.handle", Ty::I64, body)
@@ -443,10 +441,7 @@ impl FnTable {
         let bytes = self.memo("rt.common_bytes", |_, me| {
             let fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64, Ty::I64]);
             let (a, b, k, n) = (fb.p(0), fb.p(1), fb.p(2), fb.p(3));
-            let same = prim(PrimOp::Eq, vec![
-                crate::rt::load8(add(a.clone(), k.clone())),
-                crate::rt::load8(add(b.clone(), k.clone())),
-            ]);
+            let same = prim(PrimOp::Eq, vec![crate::rt::load8(add(a.clone(), k.clone())), crate::rt::load8(add(b.clone(), k.clone()))]);
             let next = call(me, vec![a, b, add(k.clone(), int(1)), n.clone()]);
             let body = if_(lt(k.clone(), n), if_(same, next, k.clone(), Ty::I64), k, Ty::I64);
             fb.finish("rt.common_bytes", Ty::I64, body)

@@ -289,8 +289,7 @@ pub(crate) struct Threads {
 impl Threads {
     pub(crate) fn new(asm: &mut Asm) -> Threads {
         let first = asm.labels(ROUTINES);
-        let [run, lock, unlock, wake, take, look, task, block, launch, search, no_thread, grow] =
-            std::array::from_fn(|_| asm.label());
+        let [run, lock, unlock, wake, take, look, task, block, launch, search, no_thread, grow] = std::array::from_fn(|_| asm.label());
         Threads { first, run, lock, unlock, wake, take, look, task, block, launch, search, no_thread, grow }
     }
 
@@ -1032,8 +1031,7 @@ fn emit_pool(asm: &mut Asm, t: &Threads, _: &Around) {
     alu_imm(asm, 0, Rm::R(RSP), MASK + 16);
     ret(asm);
 
-    let (scan, found, rise, sleep, wait, last) =
-        (asm.label(), asm.label(), asm.label(), asm.label(), asm.label(), asm.label());
+    let (scan, found, rise, sleep, wait, last) = (asm.label(), asm.label(), asm.label(), asm.label(), asm.label(), asm.label());
     asm.bind(t.search);
     mov_r_imm(asm, R8, SPINS, false);
     asm.bind(scan);

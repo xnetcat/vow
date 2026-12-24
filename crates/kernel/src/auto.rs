@@ -47,8 +47,8 @@ use std::rc::Rc;
 
 use vow_arith::{Expr, Fact, Rel, Unknown};
 use vow_core::builtins::{
-    BOOL, BOOL_FALSE, BOOL_TRUE, I64, I64_ADD, I64_AND, I64_DIV, I64_EQ, I64_LE, I64_LT, I64_MUL, I64_OR, I64_REM,
-    I64_SHL, I64_SHR_S, I64_SHR_U, I64_SUB, I64_XOR,
+    BOOL, BOOL_FALSE, BOOL_TRUE, I64, I64_ADD, I64_AND, I64_DIV, I64_EQ, I64_LE, I64_LT, I64_MUL, I64_OR, I64_REM, I64_SHL, I64_SHR_S,
+    I64_SHR_U, I64_SUB, I64_XOR,
 };
 use vow_core::{Name, Term, TermRef};
 

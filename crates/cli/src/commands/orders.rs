@@ -96,7 +96,8 @@ pub fn prepare(checked: &Checked, effects: &Effects, name: &str) -> Result<Optio
     }
     let words = |way: Vec<crate::effects::Step>| way.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(" -> ");
     let inside = Kinds::of(&INSIDE);
-    let mut outside: Vec<(String, Vec<_>)> = reached.ways().into_iter().filter(|(k, _)| !inside.has(*k)).map(|(k, way)| (k.word().to_string(), way)).collect();
+    let mut outside: Vec<(String, Vec<_>)> =
+        reached.ways().into_iter().filter(|(k, _)| !inside.has(*k)).map(|(k, way)| (k.word().to_string(), way)).collect();
     if outside.is_empty() {
         let wants = reached.procs.iter().find(|p| OUTSIDE.contains(&&***p));
         outside.extend(wants.map(|p| ("signals or files".to_string(), reached.way(p))));
@@ -109,22 +110,27 @@ pub fn prepare(checked: &Checked, effects: &Effects, name: &str) -> Result<Optio
         let refuse = |(what, way): (String, Vec<crate::effects::Step>)| {
             let at = way.iter().rev().find(own).map_or(Span::NONE, |s| s.span);
             let proc = way.last().map_or("", |s| s.name.as_str()).to_string();
-            Diag::new(codes::E_ORDERS_OUTSIDE, at, format!("`{name}` cannot run in many orders: it reaches the outside world ({what}) through `{proc}`"))
-                .note(words(way))
-                .note("give the test a fake: a `service` with an `impl` for tests, as those of std/fake.vow")
+            Diag::new(
+                codes::E_ORDERS_OUTSIDE,
+                at,
+                format!("`{name}` cannot run in many orders: it reaches the outside world ({what}) through `{proc}`"),
+            )
+            .note(words(way))
+            .note("give the test a fake: a `service` with an `impl` for tests, as those of std/fake.vow")
         };
         return Err(outside.into_iter().map(refuse).collect());
     }
     let library: Vec<u32> = (0..checked.sources.len() as u32).filter(|f| effects.is_library(*f)).collect();
-    let (program, sites) =
-        vow_lower::lower_schedules(checked.checker.env(), name, i64::from(PASS), i64::from(FAIL), &library)?;
+    let (program, sites) = vow_lower::lower_schedules(checked.checker.env(), name, i64::from(PASS), i64::from(FAIL), &library)?;
     if !schedule::has_orders(&program) {
         return Ok(None);
     }
     let mut lines = HashMap::new();
     let place = |s: vow_lower::Site| {
         let source = checked.sources.get(s.span.file as usize);
-        let line = *lines.entry((s.span.file, s.span.start)).or_insert_with(|| source.map_or(0, |f| render::position(&f.text, s.span.start as usize).line));
+        let line = *lines
+            .entry((s.span.file, s.span.start))
+            .or_insert_with(|| source.map_or(0, |f| render::position(&f.text, s.span.start as usize).line));
         let file = source.map_or("", |f| f.path.as_str());
         // The line above has the way to the file of the test.
         let short = if s.span.file == FIRST_USER_FILE { file.rsplit('/').next().unwrap_or(file) } else { file };
@@ -138,7 +144,11 @@ pub fn run(p: &Program, s: &Settings) -> (Option<String>, String, Report) {
     let limits = Limits { memory: s.memory.min(i64::MAX as u64) as i64, fuel: MOST_CALLS, steps: MOST_STEPS, time: s.time };
     let passes = |r: &Ran| r.end == End::Returned(i64::from(PASS));
     let nothing = |e: vow_backend::BackendError| {
-        (Some(format!("cannot run: {e}")), String::new(), Report { orders: 0, all: false, stopped: false, elapsed: Duration::ZERO, failed: None })
+        (
+            Some(format!("cannot run: {e}")),
+            String::new(),
+            Report { orders: 0, all: false, stopped: false, elapsed: Duration::ZERO, failed: None },
+        )
     };
     if let Some(tape) = &s.order {
         let start = std::time::Instant::now();
@@ -187,7 +197,11 @@ fn why(end: &End, time: Duration) -> String {
 /// `3:1,7:2`: the choices that are not 0, each with how many come before it.
 pub fn order_text(tape: &[u32]) -> String {
     let chosen: Vec<String> = tape.iter().enumerate().filter(|(_, n)| **n != 0).map(|(i, n)| format!("{i}:{n}")).collect();
-    if chosen.is_empty() { "0".into() } else { chosen.join(",") }
+    if chosen.is_empty() {
+        "0".into()
+    } else {
+        chosen.join(",")
+    }
 }
 
 /// The choices that [`order_text`] wrote.
@@ -206,7 +220,11 @@ pub fn order_of(text: &str) -> Option<Vec<u32>> {
 }
 
 fn thread(t: usize) -> String {
-    if t == 0 { "main".into() } else { format!("thread {t}") }
+    if t == 0 {
+        "main".into()
+    } else {
+        format!("thread {t}")
+    }
 }
 
 /// Something that threads share, in the story.
@@ -227,7 +245,11 @@ impl Program {
     fn at(&self, places: &Places) -> String {
         let one = |p: &u32| format!("`{}` at {}", self.places[*p as usize].name, self.places[*p as usize].at);
         let all: Vec<String> = places.iter().flatten().map(one).collect();
-        if all.is_empty() { String::new() } else { format!(" ({})", all.join(", in ")) }
+        if all.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", all.join(", in "))
+        }
     }
 
     /// What the thread does with `thing`.
@@ -258,7 +280,9 @@ impl Program {
         let step = |(t, s): (usize, usize)| format!("{} in step {s}", who(t));
         let name = thing.map_or("something", |t| t.name.as_str());
         let cell = name.starts_with(CELL);
-        let last = |verb: &str, by: Option<(usize, usize)>| by.map_or(format!("nobody has {verb}"), |b| format!("the last one was {verb} by {}", step(b)));
+        let last = |verb: &str, by: Option<(usize, usize)>| {
+            by.map_or(format!("nobody has {verb}"), |b| format!("the last one was {verb} by {}", step(b)))
+        };
         match (self.name(op.site), thing) {
             ("chan.recv", Some(t)) if cell => match t.received {
                 Some(by) => format!("{name}, which was taken by {}", step(by)),
@@ -345,10 +369,17 @@ impl Program {
         let mut waiting = Vec::new();
         if let End::Deadlock { waiting: w, free } = &ran.end {
             for w in w {
-                waiting.push(format!("{} waits for {}{}", thread(w.thread), self.wants(&w.op, things.get(&w.op.object), w.thread), self.at(&w.op.places)));
+                waiting.push(format!(
+                    "{} waits for {}{}",
+                    thread(w.thread),
+                    self.wants(&w.op, things.get(&w.op.object), w.thread),
+                    self.at(&w.op.places)
+                ));
             }
             if *free > 0 {
-                waiting.push("a branch of a `par let` has not begun: that needs a processor with nothing else to do, which there need not be".into());
+                waiting.push(
+                    "a branch of a `par let` has not begun: that needs a processor with nothing else to do, which there need not be".into(),
+                );
             }
         }
         let mut left_out = 0;

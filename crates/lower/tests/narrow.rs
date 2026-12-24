@@ -175,7 +175,9 @@ fn too_many_elements_are_out_of_memory() {
     for n in [1i64 << 40, i64::MAX, i64::MAX / 4 + 2, i64::MAX / 2 + 5, 1 << 62] {
         for make in ["I32s.new(n, 1)", "I16s.new(n, 1)", "F32s.new(n, 1.0)"] {
             let ty = &make[..4];
-            let src = format!("proc main() -> i64 {{\n  let n = {n};\n  let a = {make};\n  let k = {ty}.len(n, a);\n  {ty}.drop(n, a);\n  k\n}}\n");
+            let src = format!(
+                "proc main() -> i64 {{\n  let n = {n};\n  let a = {make};\n  let k = {ty}.len(n, a);\n  {ty}.drop(n, a);\n  k\n}}\n"
+            );
             let p = lower(&src);
             assert_eq!(interp_counted(&p).0.exit, Exit::Abort(134), "{make} of {n}");
             assert_eq!(native(&p).exit, Exit::Return(134), "{make} of {n}");

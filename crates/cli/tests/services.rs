@@ -48,16 +48,22 @@ fn services_between_files() {
 #[test]
 fn tests_with_and_without_fakes() {
     let dir = TempDir::new("service-tests");
-    write(&dir, &[
-        ("lib.vow", LIB),
-        ("main.vow", r#"
+    write(
+        &dir,
+        &[
+            ("lib.vow", LIB),
+            (
+                "main.vow",
+                r#"
 import "./lib.vow";
 proc test.fake() -> Bool { provide lib.Files { read(p) => lib.Text.none } { lib.size("abc") == -1 } }
 proc test.real() -> Bool needs lib.Files { lib.size("abc") == 3 }
 proc test.wrong() -> Bool needs lib.Files { lib.size("abc") == 4 }
 proc main() -> i64 { 0 }
-"#),
-    ]);
+"#,
+            ),
+        ],
+    );
     let out = vow(&["test", s(&dir.path("main.vow"))]);
     assert_eq!(out.status, Some(1), "{}{}", out.stdout, out.stderr);
     assert!(out.stdout.contains("2 passed, 1 failed"), "{}", out.stdout);
@@ -82,10 +88,10 @@ proc main() -> i64 {needs} {{ work(100, \"abc\") }}
     };
     let dir = TempDir::new("service-cost");
     let service = "service Clock { now() -> i64 = time.now, add(a: i64, ref s: Str) -> i64 = plus }";
-    write(&dir, &[
-        ("with.vow", &program("needs Clock", "Clock.now", "Clock.add", service)),
-        ("without.vow", &program("", "time.now", "plus", "")),
-    ]);
+    write(
+        &dir,
+        &[("with.vow", &program("needs Clock", "Clock.now", "Clock.add", service)), ("without.vow", &program("", "time.now", "plus", ""))],
+    );
     let build = |name: &str, target: &str| {
         let out = dir.path(&format!("{name}-{target}"));
         let built = vow(&["build", s(&dir.path(&format!("{name}.vow"))), "--target", target, "-o", s(&out)]);

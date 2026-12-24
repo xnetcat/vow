@@ -6,7 +6,7 @@ mod common;
 
 use common::terms::*;
 use common::*;
-use vow_core::{Decl, DataDecl, FnDecl, FnKind, Mult, Param, Sort, Span, Term, TermRef, TypeConstDecl};
+use vow_core::{DataDecl, Decl, FnDecl, FnKind, Mult, Param, Sort, Span, Term, TermRef, TypeConstDecl};
 use vow_kernel::{decl_hash, Env};
 use vow_recheck::Rechecker;
 use vow_syntax::{parse_file, Globals, ParseOptions};

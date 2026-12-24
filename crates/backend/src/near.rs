@@ -75,7 +75,11 @@ fn plain(a: &Addr) -> impl Iterator<Item = V> {
 
 /// The one that cannot, as it is scaled.
 fn scaled(a: &Addr) -> Option<V> {
-    if let (Op::V(v), true) = (a.index, a.shift > 0) { Some(v) } else { None }
+    if let (Op::V(v), true) = (a.index, a.shift > 0) {
+        Some(v)
+    } else {
+        None
+    }
 }
 
 fn short(disp: i64) -> i64 {
@@ -174,7 +178,8 @@ fn round(f: &mut Fun, cfg: &Cfg, freq: &[u64]) -> bool {
     let mut chosen = vec![false; f.nv as usize];
     for g in good {
         // Two of them in one address: one is enough, and the next round knows that.
-        chosen[g as usize] = !together.iter().any(|(a, b)| a == b && *a == g || *a == g && chosen[*b as usize] || *b == g && chosen[*a as usize]);
+        chosen[g as usize] =
+            !together.iter().any(|(a, b)| a == b && *a == g || *a == g && chosen[*b as usize] || *b == g && chosen[*a as usize]);
     }
     if !chosen.iter().any(|c| *c) {
         return false;
@@ -239,7 +244,9 @@ fn apply(f: &mut Fun, cfg: &Cfg, moved: &mut Vec<bool>) {
                 if addr.shift > 0 {
                     needed(f, moved, &mut addr.index);
                 }
-                if let Inst::Store { val: o, .. } | Inst::StoreAs { val: o, .. } | Inst::Update { val: o, .. } | Inst::BinMem { a: o, .. } = &mut i {
+                if let Inst::Store { val: o, .. } | Inst::StoreAs { val: o, .. } | Inst::Update { val: o, .. } | Inst::BinMem { a: o, .. } =
+                    &mut i
+                {
                     needed(f, moved, o);
                 }
             } else {

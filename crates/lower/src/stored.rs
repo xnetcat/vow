@@ -273,12 +273,7 @@ impl Lowerer<'_> {
             _ if makers.len() == 1 => return arms.remove(0),
             0 => prim(PrimOp::ShrU, vec![f, int(1)]),
             n if n == makers.len() => load(f),
-            _ => if_(
-                eq(prim(PrimOp::And, vec![f.clone(), int(1)]), int(0)),
-                load(f.clone()),
-                prim(PrimOp::ShrU, vec![f, int(1)]),
-                Ty::I64,
-            ),
+            _ => if_(eq(prim(PrimOp::And, vec![f.clone(), int(1)]), int(0)), load(f.clone()), prim(PrimOp::ShrU, vec![f, int(1)]), Ty::I64),
         };
         fb.let_(Ty::I64, number, |_, k| choose(&k, 0, arms, result))
     }

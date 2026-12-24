@@ -135,7 +135,17 @@ fn loop_function(pb: &mut ProgramBuilder, g: &mut Gen, k: usize) -> FuncId {
         let sums: Vec<Expr> = (0..1 + g.rng.below(2)).map(|_| g.sum(&v)).collect();
         let (by, along) = (g.step(), g.step());
         let next = |acc: Expr| {
-            call(f, vec![add(i.clone(), int(by)), sub(left.clone(), int(1)), base.clone(), other.clone(), add(pointer.clone(), int(along)), acc])
+            call(
+                f,
+                vec![
+                    add(i.clone(), int(by)),
+                    sub(left.clone(), int(1)),
+                    base.clone(),
+                    other.clone(),
+                    add(pointer.clone(), int(along)),
+                    acc,
+                ],
+            )
         };
         // The statements, last first.
         let mut steps: Vec<Step> = Vec::new();

@@ -284,7 +284,11 @@ impl Splitter<'_> {
             }
         };
         let cfg = self.cfg;
-        let all: Vec<B> = if n.inside { cfg.loops[n.around as usize].blocks.clone() } else { cfg.rpo.iter().copied().filter(|b| self.behind(n.at, *b)).collect() };
+        let all: Vec<B> = if n.inside {
+            cfg.loops[n.around as usize].blocks.clone()
+        } else {
+            cfg.rpo.iter().copied().filter(|b| self.behind(n.at, *b)).collect()
+        };
         for b in all {
             let block = &mut self.f.blocks[b as usize];
             block.insts.iter_mut().for_each(|i| i.ops_mut(fix));
@@ -305,14 +309,22 @@ impl Splitter<'_> {
 
 /// Allocates `f` for x86-64. The function that comes back, if any, is `f` with more names; the allocation is
 /// for that one.
-pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], frame: Option<B>, calls: &dyn Fn(&Inst) -> Set) -> (Option<Fun>, Alloc) {
+pub(crate) fn allocate(
+    f: &Fun,
+    cfg: &Cfg,
+    order: &[B],
+    freq: &[u64],
+    frame: Option<B>,
+    calls: &dyn Fn(&Inst) -> Set,
+) -> (Option<Fun>, Alloc) {
     let first = ra::allocate(f, cfg, order, freq, &X86, calls);
     if cfg.loops.is_empty() || !first.loc.iter().any(|l| matches!(l, Loc::S(_))) || f.size() > MAX_INSTS {
         return (None, first);
     }
     let mut least = cost(f, &first, freq);
     let mut best = (None, first);
-    let work = cfg.rpo.iter().fold(0u64, |sum, b| sum.saturating_add(freq[*b as usize].saturating_mul(f.blocks[*b as usize].insts.len() as u64)));
+    let work =
+        cfg.rpo.iter().fold(0u64, |sum, b| sum.saturating_add(freq[*b as usize].saturating_mul(f.blocks[*b as usize].insts.len() as u64)));
     let mut s = Splitter { f: f.clone(), cfg, freq, frame, names: Vec::new(), work, tried: Map::default() };
     let mut last: Option<Alloc> = None;
     for _ in 0..ROUNDS {

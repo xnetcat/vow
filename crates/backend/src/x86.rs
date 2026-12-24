@@ -81,8 +81,8 @@
 use crate::check::{Uses, Validated};
 use crate::float;
 use crate::layout::Layout;
-use crate::resources::Resources;
 use crate::ra::RSP;
+use crate::resources::Resources;
 use crate::x86opt::{alu_imm, based, emit_complain, emit_fault_handler, emit_handle_faults, mov_r_imm, mov_r_rm, mov_rm_r, Rm};
 use crate::x86par::{self, Around, Records, Routine, Threads};
 use crate::x86rt::{self, Labels, Place};
@@ -777,9 +777,7 @@ impl<'a> FuncGen<'a> {
             Expr::Unit => {}
             Expr::F64(bits) => self.constant(*bits as i64, d)?,
             Expr::Call { func, args } => self.call(*func, args, d, tail)?,
-            Expr::CallImport { .. } => {
-                return Err(BackendError::new("internal error: a host import reached the x86 emitter"))
-            }
+            Expr::CallImport { .. } => return Err(BackendError::new("internal error: a host import reached the x86 emitter")),
             Expr::Spawn { func, args } => {
                 let callee = &self.program.funcs[func.0 as usize];
                 let mut next = d;
@@ -1079,7 +1077,7 @@ impl<'a> FuncGen<'a> {
                 self.check_narrow(if op == PrimOp::Load16 { 2 } else { 4 });
                 match op {
                     PrimOp::Load16 => self.asm.bytes(&[0x49, 0x0F, 0xBF, 0x04, 0x07]), // movsx rax, word [r15 + rax]
-                    PrimOp::Load32 => self.asm.bytes(&[0x49, 0x63, 0x04, 0x07]), // movsxd rax, dword [r15 + rax]
+                    PrimOp::Load32 => self.asm.bytes(&[0x49, 0x63, 0x04, 0x07]),       // movsxd rax, dword [r15 + rax]
                     _ => {
                         self.asm.bytes(&[0xF3, 0x41, 0x0F, 0x5A, 0x04, 0x07]); // cvtss2sd xmm0, [r15 + rax]
                         self.asm.bytes(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
@@ -1160,7 +1158,7 @@ impl<'a> FuncGen<'a> {
                 self.check_narrow(if op == PrimOp::Store16 { 2 } else { 4 });
                 match op {
                     PrimOp::Store16 => self.asm.bytes(&[0x66, 0x41, 0x89, 0x0C, 0x07]), // mov [r15 + rax], cx
-                    PrimOp::Store32 => self.asm.bytes(&[0x41, 0x89, 0x0C, 0x07]), // mov [r15 + rax], ecx
+                    PrimOp::Store32 => self.asm.bytes(&[0x41, 0x89, 0x0C, 0x07]),       // mov [r15 + rax], ecx
                     _ => {
                         self.asm.bytes(&[0x66, 0x48, 0x0F, 0x6E, 0xC1]); // movq xmm0, rcx
                         self.asm.bytes(&[0xF2, 0x0F, 0x5A, 0xC0]); // cvtsd2ss xmm0, xmm0
@@ -1169,8 +1167,8 @@ impl<'a> FuncGen<'a> {
                 }
                 return Ok(());
             }
-            PrimOp::Add => self.asm.bytes(&[0x48, 0x01, 0xC8]), // add rax, rcx
-            PrimOp::Sub => self.asm.bytes(&[0x48, 0x29, 0xC8]), // sub rax, rcx
+            PrimOp::Add => self.asm.bytes(&[0x48, 0x01, 0xC8]),       // add rax, rcx
+            PrimOp::Sub => self.asm.bytes(&[0x48, 0x29, 0xC8]),       // sub rax, rcx
             PrimOp::Mul => self.asm.bytes(&[0x48, 0x0F, 0xAF, 0xC1]), // imul rax, rcx
             PrimOp::Div | PrimOp::Rem => {
                 // `idiv` faults on MIN / -1, so divisor -1 is handled apart:
@@ -1197,10 +1195,10 @@ impl<'a> FuncGen<'a> {
                 self.asm.bytes(&[0x48, 0x89, 0xD0]); // mov rax, rdx
             }
             PrimOp::And => self.asm.bytes(&[0x48, 0x21, 0xC8]), // and rax, rcx
-            PrimOp::Or => self.asm.bytes(&[0x48, 0x09, 0xC8]), // or rax, rcx
+            PrimOp::Or => self.asm.bytes(&[0x48, 0x09, 0xC8]),  // or rax, rcx
             PrimOp::Xor => self.asm.bytes(&[0x48, 0x31, 0xC8]), // xor rax, rcx
             // 64-bit shifts take `cl` modulo 64, as the IR does.
-            PrimOp::Shl => self.asm.bytes(&[0x48, 0xD3, 0xE0]), // shl rax, cl
+            PrimOp::Shl => self.asm.bytes(&[0x48, 0xD3, 0xE0]),  // shl rax, cl
             PrimOp::ShrU => self.asm.bytes(&[0x48, 0xD3, 0xE8]), // shr rax, cl
             PrimOp::ShrS => self.asm.bytes(&[0x48, 0xD3, 0xF8]), // sar rax, cl
             PrimOp::Eq | PrimOp::Lt | PrimOp::Le => {
@@ -1287,7 +1285,7 @@ impl<'a> FuncGen<'a> {
                 self.asm.bytes(&[0x66, 0x0F, 0x2E]); // ucomisd xmm0, [a]
                 self.asm.modrm_mem(0, a);
                 match op {
-                    PrimOp::FLt => self.asm.bytes(&[0x0F, 0x90 | CC_A, 0xC0]), // seta al
+                    PrimOp::FLt => self.asm.bytes(&[0x0F, 0x90 | CC_A, 0xC0]),  // seta al
                     PrimOp::FLe => self.asm.bytes(&[0x0F, 0x90 | CC_AE, 0xC0]), // setae al
                     _ => {
                         self.asm.bytes(&[0x0F, 0x90 | CC_E, 0xC0]); // sete al
@@ -1303,8 +1301,8 @@ impl<'a> FuncGen<'a> {
                 self.sd_mem(0x10, 0, a); // movsd xmm0, [a]
                 self.sd_mem(0x10, 1, b); // movsd xmm1, [b]
                 self.asm.bytes(&[0x0F, 0x28, 0xD0]); // movaps xmm2, xmm0
-                // `minsd x, y` is `x < y ? x : y`: the second operand for a NaN or two zeros.
-                // Both orders together hold any NaN and any -0.0.
+                                                     // `minsd x, y` is `x < y ? x : y`: the second operand for a NaN or two zeros.
+                                                     // Both orders together hold any NaN and any -0.0.
                 self.asm.bytes(&[0xF2, 0x0F, 0x5D, 0xC1]); // minsd xmm0, xmm1
                 self.asm.bytes(&[0xF2, 0x0F, 0x5D, 0xCA]); // minsd xmm1, xmm2
                 self.asm.bytes(&[0x0F, 0x56, 0xC1]); // orps xmm0, xmm1
@@ -1313,9 +1311,9 @@ impl<'a> FuncGen<'a> {
                 self.sd_mem(0x10, 0, a); // movsd xmm0, [a]
                 self.sd_mem(0x10, 1, b); // movsd xmm1, [b]
                 self.asm.bytes(&[0x0F, 0x28, 0xD0]); // movaps xmm2, xmm0
-                // With t and u the two orders: they are equal bits, or zeros of different
-                // signs, or one is NaN. `d = u ^ t`; `(t | d) - d` is t; -0.0 - -0.0, which
-                // is 0.0; or NaN.
+                                                     // With t and u the two orders: they are equal bits, or zeros of different
+                                                     // signs, or one is NaN. `d = u ^ t`; `(t | d) - d` is t; -0.0 - -0.0, which
+                                                     // is 0.0; or NaN.
                 self.asm.bytes(&[0xF2, 0x0F, 0x5F, 0xC1]); // maxsd xmm0, xmm1
                 self.asm.bytes(&[0xF2, 0x0F, 0x5F, 0xCA]); // maxsd xmm1, xmm2
                 self.asm.bytes(&[0x0F, 0x57, 0xC8]); // xorps xmm1, xmm0

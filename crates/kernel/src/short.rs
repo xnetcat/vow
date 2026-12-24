@@ -123,7 +123,9 @@ impl Checker<'_> {
             (Val::Neu(Head::Global(a), xs), Val::Neu(Head::Global(b), ys)) if a == b && xs.len() == ys.len() && self.shows_arguments(a) => {
                 xs.iter().zip(ys).for_each(|(x, y)| self.read(outer, d, x, y, found));
             }
-            (Val::Eq(a, x, y), Val::Eq(b, v, w)) => [(a, b), (x, v), (y, w)].into_iter().for_each(|(p, t)| self.read(outer, d, p, t, found)),
+            (Val::Eq(a, x, y), Val::Eq(b, v, w)) => {
+                [(a, b), (x, v), (y, w)].into_iter().for_each(|(p, t)| self.read(outer, d, p, t, found))
+            }
             (Val::Pi(_, _, p, pc), Val::Pi(_, _, t, tc)) => {
                 self.read(outer, d, p, t, found);
                 let x = vvar(d);
@@ -214,8 +216,9 @@ impl Checker<'_> {
             // Nor does a program compute anything that its text does not say.
             if am == Mode::Runtime && self.computes(&written) {
                 let (name, shown) = (&dom.name, render(&written, &ctx.names));
-                let d = Diag::new(E_LEFT_OUT, span, format!("this call leaves out `{name}` and would compute it again: `{shown}`"))
-                    .note(format!("hint: {}, or give the value a name with a `let` before the first use of it", self.in_full(head, args.len())));
+                let d = Diag::new(E_LEFT_OUT, span, format!("this call leaves out `{name}` and would compute it again: `{shown}`")).note(
+                    format!("hint: {}, or give the value a name with a `let` before the first use of it", self.in_full(head, args.len())),
+                );
                 self.diags.push(d);
                 return Err(());
             }
@@ -230,7 +233,10 @@ impl Checker<'_> {
                         d.span = span;
                     }
                     let (name, shown, ty) = (&dom.name, self.show(ctx, &v), self.show(ctx, &dom.ty));
-                    self.note_last(format!("this call leaves out `{name}: {ty}`, which follows to be `{shown}`; {}", self.in_full(head, args.len())));
+                    self.note_last(format!(
+                        "this call leaves out `{name}: {ty}`, which follows to be `{shown}`; {}",
+                        self.in_full(head, args.len())
+                    ));
                     return Err(());
                 }
             }
@@ -246,7 +252,9 @@ impl Checker<'_> {
         walk(t, 0, &mut |n, _| {
             found |= match n {
                 Term::Match { .. } => true,
-                Term::Global { name, .. } => self.ev.g.get(name).is_some_and(|g| matches!(g.decl.as_deref(), Some(Decl::Fn(_) | Decl::Rec(_)))),
+                Term::Global { name, .. } => {
+                    self.ev.g.get(name).is_some_and(|g| matches!(g.decl.as_deref(), Some(Decl::Fn(_) | Decl::Rec(_))))
+                }
                 _ => false,
             }
         });
@@ -295,7 +303,9 @@ impl Checker<'_> {
             };
             if !fits {
                 let expected = self.show_open(ctx, call, i);
-                let mut d = Diag::new(E_MISMATCH, arg.span(), "type mismatch").note(format!("expected: {expected}")).note(format!("actual: {}", self.show(ctx, &ty)));
+                let mut d = Diag::new(E_MISMATCH, arg.span(), "type mismatch")
+                    .note(format!("expected: {expected}"))
+                    .note(format!("actual: {}", self.show(ctx, &ty)));
                 d.notes.extend(self.conversion(ctx, &now.ty, &ty));
                 self.diags.push(d);
                 self.note_waiting(call.head, (i, call.args.len(), left_out(call.args)), arg.span());
@@ -308,7 +318,15 @@ impl Checker<'_> {
     }
 
     /// Checks `arg`, argument `i`, whose parameter has a type `dom` that is not known completely.
-    fn read_argument(&mut self, ctx: &mut Ctx, call: &mut Call, i: usize, arg: &Term, dom: &V, (mode, pos): (Mode, Pos)) -> R<(TermRef, V)> {
+    fn read_argument(
+        &mut self,
+        ctx: &mut Ctx,
+        call: &mut Call,
+        i: usize,
+        arg: &Term,
+        dom: &V,
+        (mode, pos): (Mode, Pos),
+    ) -> R<(TermRef, V)> {
         // A proc that is passed on is the lambda that calls it, once its parameters are known.
         let mut parameters = dom.clone();
         let mut d = ctx.depth();
@@ -332,7 +350,9 @@ impl Checker<'_> {
     /// Checks the lambda `t`, argument `i`, in scope of the parameters `path` that are around it.
     fn read_lambda(&mut self, ctx: &mut Ctx, call: &mut Call, i: usize, t: &Term, path: &mut Vec<V>, mode: Mode) -> R<(TermRef, V)> {
         let outer = ctx.depth() - path.len();
-        let expected = |me: &Self, call: &Call, path: &[V]| me.parameter(&call.ty, call.before(i)).and_then(|d| me.applied(&d.ty, path.iter().cloned()));
+        let expected = |me: &Self, call: &Call, path: &[V]| {
+            me.parameter(&call.ty, call.before(i)).and_then(|d| me.applied(&d.ty, path.iter().cloned()))
+        };
         let Some(pattern) = expected(self, call, path) else { return Err(()) };
         let (Term::Lam { mult, name, dom, body, span }, Val::Pi(_, _, pdom, _)) = (t, &*pattern) else {
             let (e, ty) = match proc_result(&pattern) {
@@ -396,7 +416,14 @@ impl Checker<'_> {
     /// name of its parameter.
     fn named(&self, scope: &mut Ctx, call: &Call) -> Vec<V> {
         let mut vals: Vec<V> = Vec::new();
-        for v in call.found.iter().cloned().chain(call.rest.iter().cloned().map(Some)).chain(std::iter::repeat_n(None, call.args.len())).take(call.args.len()) {
+        for v in call
+            .found
+            .iter()
+            .cloned()
+            .chain(call.rest.iter().cloned().map(Some))
+            .chain(std::iter::repeat_n(None, call.args.len()))
+            .take(call.args.len())
+        {
             let v = v.unwrap_or_else(|| {
                 let name = self.parameter(&call.ty, vals.iter().cloned()).map_or_else(|| "_".into(), |d| d.name);
                 scope.push_var(name, Mult::Ghost, vbad());
@@ -457,7 +484,9 @@ impl Checker<'_> {
             return Err(());
         }
         let found = match &*aty {
-            Val::Neu(Head::Global(n), sp) => INDEXED.iter().find(|(t, _)| *t == &**n).filter(|(_, f)| self.is_builtin_fn(f)).map(|(_, f)| (*f, sp.len())),
+            Val::Neu(Head::Global(n), sp) => {
+                INDEXED.iter().find(|(t, _)| *t == &**n).filter(|(_, f)| self.is_builtin_fn(f)).map(|(_, f)| (*f, sp.len()))
+            }
             _ => None,
         };
         let Some((f, of)) = found else {
@@ -481,7 +510,15 @@ impl Checker<'_> {
     /// `buf` with the text of the value `x` after it. With `take`, `x` is a variable that is used only
     /// here: what it owns is used up. An `f64` has a text only with `floats`: which function a value
     /// has must never depend on that another one is missing, because nothing remembers that.
-    fn shown_value(&mut self, ctx: &mut Ctx, [buf, x]: &[TermRef; 2], (take, floats): (bool, bool), span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+    fn shown_value(
+        &mut self,
+        ctx: &mut Ctx,
+        [buf, x]: &[TermRef; 2],
+        (take, floats): (bool, bool),
+        span: Span,
+        mode: Mode,
+        pos: Pos,
+    ) -> R<(TermRef, V)> {
         let be = self.check(ctx, buf, &vglobal(STR), mode, Pos::Other)?;
         // What a block or a branch gives is a value of its own, never a place.
         let place = if matches!(&**x, Term::Let { .. } | Term::Match { .. }) { Pos::Other } else { Pos::Place };
@@ -552,7 +589,9 @@ impl Checker<'_> {
 
     fn no_text<T>(&mut self, ctx: &Ctx, ty: &V, span: Span) -> R<T> {
         let hint = match &**ty {
-            Val::Neu(Head::Global(n), _) if &**n == F64 => "hint: add `import \"std/float.vow\";`, which has the text of an `f64`".to_string(),
+            Val::Neu(Head::Global(n), _) if &**n == F64 => {
+                "hint: add `import \"std/float.vow\";`, which has the text of an `f64`".to_string()
+            }
             Val::Neu(Head::Global(n), _) => {
                 format!("hint: `Str`, `i64`, `f64` and `Bool` have one, and so has a type with a function `fn {n}.show(ref x: ..) -> Str` in its file or in this one; `derive (show)` writes it")
             }
@@ -573,7 +612,16 @@ impl Checker<'_> {
 
     /// The call `f(args)`, where `given` are the first arguments that are not left out, elaborated.
     #[allow(clippy::too_many_arguments)]
-    fn call_of(&mut self, ctx: &mut Ctx, f: &str, args: Vec<TermRef>, given: Vec<(TermRef, V)>, span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+    fn call_of(
+        &mut self,
+        ctx: &mut Ctx,
+        f: &str,
+        args: Vec<TermRef>,
+        given: Vec<(TermRef, V)>,
+        span: Span,
+        mode: Mode,
+        pos: Pos,
+    ) -> R<(TermRef, V)> {
         let head = mk(global_at(f, span));
         let t = args.into_iter().fold(head, |fun, arg| mk(Term::App { fun, arg, span }));
         self.infer_call(ctx, &t, given, mode, pos)

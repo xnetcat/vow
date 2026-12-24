@@ -464,11 +464,10 @@ impl<'a> Checker<'a> {
         let of = |ty: &Option<String>| ty.as_ref().map_or("linear".to_string(), |t| format!("`{t}`"));
         let (span, msg, notes) = match b.origin {
             Origin::Field(data, ctor, index) => {
-                let field = data
-                    .and_then(|t| match spine(t).0 {
-                        Term::Global { name, .. } => self.sigs.field(&format!("{name}.{ctor}"), index),
-                        _ => None,
-                    });
+                let field = data.and_then(|t| match spine(t).0 {
+                    Term::Global { name, .. } => self.sigs.field(&format!("{name}.{ctor}"), index),
+                    _ => None,
+                });
                 // The type is written in terms of the declaration's parameters, so only a
                 // name without arguments means the same here.
                 let ty = field.as_ref().and_then(|f| self.type_name(&f.ty, 0));
@@ -552,7 +551,9 @@ impl<'a> Checker<'a> {
                 (_, None) => {
                     self.diags.push(
                         Diag::new(E_REF_NOT_VAR, t.span(), "a `ref` argument must be a variable, a field, an element or a string literal")
-                            .note("hint: bind the value with `let` first, pass the variable as `ref`, and free it afterwards if it is owned"),
+                            .note(
+                                "hint: bind the value with `let` first, pass the variable as `ref`, and free it afterwards if it is owned",
+                            ),
                     );
                     self.tasks.push(Task::Eval(t, false));
                 }
@@ -697,13 +698,7 @@ impl<'a> Checker<'a> {
             Term::Let { mult, name, ty, val, body, span, run } => {
                 self.tasks.push(Task::LetEnd { span: *span });
                 self.tasks.push(Task::Eval(body, tail));
-                self.tasks.push(Task::LetBind {
-                    mult: *mult,
-                    name,
-                    span: *span,
-                    ty: ty.as_deref(),
-                    val: val.span(),
-                });
+                self.tasks.push(Task::LetBind { mult: *mult, name, span: *span, ty: ty.as_deref(), val: val.span() });
                 if *run == Run::Spawn {
                     if *mult == Mult::Ghost {
                         self.internal(*span, "`spawn` on a ghost `let`");
@@ -767,10 +762,7 @@ impl<'a> Checker<'a> {
                 let mults = ctx.mults.clone();
                 self.tasks.push(Task::Jump { span: *span, what: "continue" });
                 if mults.len() != args.len() {
-                    self.internal(
-                        *span,
-                        format!("`continue` has {} arguments for {} loop variables", args.len(), mults.len()),
-                    );
+                    self.internal(*span, format!("`continue` has {} arguments for {} loop variables", args.len(), mults.len()));
                     for a in args.iter().rev() {
                         self.tasks.push(Task::Eval(a, false));
                     }
@@ -841,12 +833,8 @@ impl<'a> Checker<'a> {
                         if matches!(m, Mult::Linear | Mult::Ref) {
                             let what = if *m == Mult::Ref { "a `ref`" } else { "a linear" };
                             self.diags.push(
-                                Diag::new(
-                                    E_CAPTURED,
-                                    a.span(),
-                                    format!("partial application of `{name}` holds {what} argument"),
-                                )
-                                .note("hint: a function value can be called any number of times; give it all its arguments"),
+                                Diag::new(E_CAPTURED, a.span(), format!("partial application of `{name}` holds {what} argument"))
+                                    .note("hint: a function value can be called any number of times; give it all its arguments"),
                             );
                         }
                     }
@@ -924,9 +912,7 @@ impl<'a> Checker<'a> {
                 Mult::Linear if partial => format!("function value holds the linear argument `{name}`"),
                 _ => continue,
             };
-            self.diags.push(
-                Diag::new(E_CAPTURED, span, msg).note("hint: bind the function with `let` first and call the variable"),
-            );
+            self.diags.push(Diag::new(E_CAPTURED, span, msg).note("hint: bind the function with `let` first and call the variable"));
         }
     }
 
@@ -1074,8 +1060,7 @@ impl<'a> Checker<'a> {
         match (self.status[level], u) {
             (Status::Consumed { span: first, .. }, Use::Consume) => {
                 let msg = format!("`{name}` is consumed twice");
-                let notes =
-                    vec![format!("variable: {name}"), format!("first consumed here: {}", show(first)), HINT_REF.into()];
+                let notes = vec![format!("variable: {name}"), format!("first consumed here: {}", show(first)), HINT_REF.into()];
                 self.report(level, E_CONSUMED_TWICE, span, msg, notes);
             }
             (Status::Consumed { span: first, seq }, Use::Borrow(seq0)) if seq >= seq0 => {
@@ -1103,8 +1088,7 @@ impl<'a> Checker<'a> {
                     let notes = vec![
                         format!("variable: {name}"),
                         format!("the loop is here: {}", show(loop_span)),
-                        "hint: pass it in as a loop variable and give it back with `break`, or borrow it with `ref`"
-                            .into(),
+                        "hint: pass it in as a loop variable and give it back with `break`, or borrow it with `ref`".into(),
                     ];
                     self.report(level, E_LOOP_OUTER_CONSUMED, span, msg, notes);
                 } else {
@@ -1156,25 +1140,16 @@ impl<'a> Checker<'a> {
         self.status.clone_from(&m.snapshot);
         self.reachable = m.snap_reachable;
         let mults: Vec<Mult> = if arm.mults.len() != arm.binders.len() {
-            self.internal(
-                arm.span,
-                format!("arm `{}` has {} multiplicities for {} binders", arm.ctor, arm.mults.len(), arm.binders.len()),
-            );
+            self.internal(arm.span, format!("arm `{}` has {} multiplicities for {} binders", arm.ctor, arm.mults.len(), arm.binders.len()));
             vec![Mult::Ghost; arm.binders.len()]
         } else {
             let mut ms = arm.mults.clone();
             for (k, m) in ms.iter_mut().enumerate() {
                 if borrowed && *m == Mult::Linear {
-                    self.internal(
-                        arm.span,
-                        format!("binder `{}` of a borrowing match is linear instead of `ref`", arm.binders[k]),
-                    );
+                    self.internal(arm.span, format!("binder `{}` of a borrowing match is linear instead of `ref`", arm.binders[k]));
                     *m = Mult::Ghost;
                 } else if !borrowed && *m == Mult::Ref {
-                    self.internal(
-                        arm.span,
-                        format!("binder `{}` is `ref` but the match does not borrow", arm.binders[k]),
-                    );
+                    self.internal(arm.span, format!("binder `{}` is `ref` but the match does not borrow", arm.binders[k]));
                     *m = Mult::Ghost;
                 }
             }
@@ -1211,12 +1186,10 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let c0 = matches!(first[level], Status::Consumed { .. });
-            let Some((other_arm, other)) = rest.iter().find(|(_, s)| matches!(s[level], Status::Consumed { .. }) != c0)
-            else {
+            let Some((other_arm, other)) = rest.iter().find(|(_, s)| matches!(s[level], Status::Consumed { .. }) != c0) else {
                 continue;
             };
-            let (yes_arm, yes_state, no_arm) =
-                if c0 { (first_arm, &first, *other_arm) } else { (*other_arm, other, first_arm) };
+            let (yes_arm, yes_state, no_arm) = if c0 { (first_arm, &first, *other_arm) } else { (*other_arm, other, first_arm) };
             let Status::Consumed { span, .. } = yes_state[level] else { continue };
             let yes = &m.arms[yes_arm];
             let no = &m.arms[no_arm];

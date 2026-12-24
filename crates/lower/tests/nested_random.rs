@@ -107,7 +107,11 @@ fn random_type(r: &mut Rng, ds: &[Data], me: &Data, linear: bool, depth: usize) 
                     // The type itself is what makes a case interesting.
                     let me_too = *own && me.linear && r.percent(40);
                     let sort = *own && r.percent(75);
-                    if me_too { Ty::Itself } else { random_type(r, ds, me, sort, depth - 1) }
+                    if me_too {
+                        Ty::Itself
+                    } else {
+                        random_type(r, ds, me, sort, depth - 1)
+                    }
                 };
                 Ty::Data(i, ds[i].params.iter().map(arg).collect())
             }
@@ -160,7 +164,9 @@ impl Types {
             Ty::Itself if me.params.is_empty() => me.name.clone(),
             Ty::Itself => format!("{}({})", me.name, (0..me.params.len()).map(|k| format!("P{k}")).collect::<Vec<_>>().join(", ")),
             Ty::Param(k) => format!("P{k}"),
-            Ty::Data(i, args) => format!("{}({})", self.0[*i].name, args.iter().map(|a| self.show_type(a, me)).collect::<Vec<_>>().join(", ")),
+            Ty::Data(i, args) => {
+                format!("{}({})", self.0[*i].name, args.iter().map(|a| self.show_type(a, me)).collect::<Vec<_>>().join(", "))
+            }
             Ty::Vec(t) => format!("vec.Vec({})", self.show_type(t, me)),
         }
     }
@@ -168,12 +174,22 @@ impl Types {
     fn declarations(&self) -> String {
         let mut s = String::new();
         for d in &self.0 {
-            let params: Vec<String> = d.params.iter().enumerate().map(|(k, own)| format!("P{k}: {}", if *own { "Own" } else { "Type" })).collect();
+            let params: Vec<String> =
+                d.params.iter().enumerate().map(|(k, own)| format!("P{k}: {}", if *own { "Own" } else { "Type" })).collect();
             let params = if params.is_empty() { String::new() } else { format!("({})", params.join(", ")) };
-            let ctors: Vec<String> = d.ctors.iter().enumerate().map(|(c, fields)| {
-                let fields: Vec<String> = fields.iter().enumerate().map(|(j, t)| format!("f{j}: {}", self.show_type(t, d))).collect();
-                if fields.is_empty() { format!("c{c}") } else { format!("c{c}({})", fields.join(", ")) }
-            }).collect();
+            let ctors: Vec<String> = d
+                .ctors
+                .iter()
+                .enumerate()
+                .map(|(c, fields)| {
+                    let fields: Vec<String> = fields.iter().enumerate().map(|(j, t)| format!("f{j}: {}", self.show_type(t, d))).collect();
+                    if fields.is_empty() {
+                        format!("c{c}")
+                    } else {
+                        format!("c{c}({})", fields.join(", "))
+                    }
+                })
+                .collect();
             let (own, words) = if d.linear { (" : Own", "free, clone, eq, show") } else { ("", "eq, show") };
             let _ = writeln!(s, "type {}{params}{own} {{ {} }} derive ({words})", d.name, ctors.join(", "));
         }
@@ -201,7 +217,11 @@ impl Types {
     }
 
     fn data(&self, t: &Ty) -> &Data {
-        if let Ty::Data(i, _) = t { &self.0[*i] } else { self.root() }
+        if let Ty::Data(i, _) = t {
+            &self.0[*i]
+        } else {
+            self.root()
+        }
     }
 
     /// A value, or nothing when `depth` is not enough for one; `left` bounds its size.
@@ -241,7 +261,11 @@ impl Types {
                 let types = types.iter().map(|a| self.show_type(a, self.root()));
                 let args: Vec<String> = types.chain(self.fields(t, *c).iter().zip(vs).map(|(t, v)| self.expr(t, v))).collect();
                 let name = format!("{}.c{c}", self.data(t).name);
-                if args.is_empty() { name } else { format!("{name}({})", args.join(", ")) }
+                if args.is_empty() {
+                    name
+                } else {
+                    format!("{name}({})", args.join(", "))
+                }
             }
             _ => shown(v),
         }
@@ -287,29 +311,43 @@ impl Types {
         let (root, mut calls, mut arms, mut inside) = (self.root(), 0, String::new(), false);
         let pattern = |c: usize, n: usize, v: &str| {
             let vars: Vec<String> = (0..n).map(|j| format!("{v}{j}")).collect();
-            if n == 0 { format!("c{c}") } else { format!("c{c}({})", vars.join(", ")) }
+            if n == 0 {
+                format!("c{c}")
+            } else {
+                format!("c{c}({})", vars.join(", "))
+            }
         };
         for c in 0..root.ctors.len() {
             let fields = self.fields(&Ty::Itself, c);
             let opened = self.opened(&fields);
             // The fields made again, the calls that get a name in `lets`.
             let mut made = |fields: &[Ty], v: &str, lets: &mut String| -> Vec<String> {
-                fields.iter().enumerate().map(|(j, t)| match t {
-                    Ty::Int => format!("{v}{j} + 1"),
-                    Ty::Itself => {
-                        calls += 1;
-                        if r.percent(50) {
-                            return format!("{name}({v}{j})");
+                fields
+                    .iter()
+                    .enumerate()
+                    .map(|(j, t)| match t {
+                        Ty::Int => format!("{v}{j} + 1"),
+                        Ty::Itself => {
+                            calls += 1;
+                            if r.percent(50) {
+                                return format!("{name}({v}{j})");
+                            }
+                            *lets += &format!("let {v}r{j} = {name}({v}{j}); ");
+                            format!("{v}r{j}")
                         }
-                        *lets += &format!("let {v}r{j} = {name}({v}{j}); ");
-                        format!("{v}r{j}")
-                    }
-                    _ => format!("{v}{j}"),
-                }).collect()
+                        _ => format!("{v}{j}"),
+                    })
+                    .collect()
             };
             let mut lets = String::new();
             let args = made(&fields, "f", &mut lets);
-            let whole = |args: &[String]| if args.is_empty() { format!("{}.c{c}", root.name) } else { format!("{}.c{c}({})", root.name, args.join(", ")) };
+            let whole = |args: &[String]| {
+                if args.is_empty() {
+                    format!("{}.c{c}", root.name)
+                } else {
+                    format!("{}.c{c}({})", root.name, args.join(", "))
+                }
+            };
             let body = match opened {
                 None => whole(&args),
                 Some(at) => {
@@ -321,7 +359,11 @@ impl Types {
                         let mut lets = String::new();
                         let own: Vec<String> = types.iter().cloned().chain(made(&of, "g", &mut lets)).collect();
                         let mut args = args.clone();
-                        args[at] = if own.is_empty() { format!("{}.c{k}", self.0[*i].name) } else { format!("{}.c{k}({})", self.0[*i].name, own.join(", ")) };
+                        args[at] = if own.is_empty() {
+                            format!("{}.c{k}", self.0[*i].name)
+                        } else {
+                            format!("{}.c{k}({})", self.0[*i].name, own.join(", "))
+                        };
                         format!("{} => {{ {lets}{} }}", pattern(k, of.len(), "g"), whole(&args))
                     });
                     format!("match f{at} {{ {} }}", inner.collect::<Vec<_>>().join(", "))
@@ -459,7 +501,8 @@ fn seeds(from: u64, to: u64) {
         }
     };
     let [copyable, reads, calls] = std::thread::scope(|scope| {
-        let all: Vec<_> = (0..4).map(|_| std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(scope, work).expect("a thread")).collect();
+        let all: Vec<_> =
+            (0..4).map(|_| std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(scope, work).expect("a thread")).collect();
         all.into_iter().map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).fold([0; 3], sum)
     });
     println!("{} programs, {copyable} types inside of a copyable one, {reads} fields read, {calls} calls under a constructor", to - from);

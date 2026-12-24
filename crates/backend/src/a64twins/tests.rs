@@ -45,7 +45,9 @@ fn trace(f: &Fun, args: [i64; OUTSIDE]) -> Vec<i64> {
                     values[*dst as usize] = if *op == BinOp::Add { a.wrapping_add(b) } else { a.wrapping_sub(b) };
                 }
                 Inst::Select { dst, cond, t, f } => values[*dst as usize] = of(&values, if holds(&values, cond) { *t } else { *f }),
-                Inst::Load { dst, addr, .. } => values[*dst as usize] = memory[(of(&values, addr.base).wrapping_add(addr.disp) & 7) as usize],
+                Inst::Load { dst, addr, .. } => {
+                    values[*dst as usize] = memory[(of(&values, addr.base).wrapping_add(addr.disp) & 7) as usize]
+                }
                 Inst::Store { addr, val, .. } => {
                     let (to, val) = (of(&values, addr.base).wrapping_add(addr.disp) & 7, of(&values, *val));
                     memory[to as usize] = val;
@@ -105,7 +107,8 @@ fn side(f: &mut Fun, rng: &mut Rng, b: B, join: B, known: &mut Vec<V>, deep: usi
             }
             k => {
                 known.push(f.fresh());
-                let (op, b) = (if k == 2 { BinOp::Add } else { BinOp::Sub }, if rng.below(3) == 0 { Op::I(rng.below(4) as i64) } else { c });
+                let (op, b) =
+                    (if k == 2 { BinOp::Add } else { BinOp::Sub }, if rng.below(3) == 0 { Op::I(rng.below(4) as i64) } else { c });
                 insts.push(Inst::Bin { op, dst: known[known.len() - 1], a, b });
             }
         }
@@ -135,7 +138,15 @@ fn side(f: &mut Fun, rng: &mut Rng, b: B, join: B, known: &mut Vec<V>, deep: usi
 /// Values from outside are other ones now and then; `wrong` counts down to a change.
 fn copy(f: &mut Fun, rng: &mut Rng, from: B, mut wrong: usize) {
     let end = f.blocks.len() as B;
-    let block = |b: B| if b == 1 { 2 } else if b >= from { b - from + end } else { b };
+    let block = |b: B| {
+        if b == 1 {
+            2
+        } else if b >= from {
+            b - from + end
+        } else {
+            b
+        }
+    };
     (from..end).for_each(|_| _ = f.add_block(vec![], vec![], Term::Ret(vec![])));
     let mut names: Vec<V> = (0..f.nv).collect();
     let made = (from..end).chain([1]).flat_map(|b| f.blocks[b as usize].insts.iter().filter_map(Inst::dst)).collect::<Vec<_>>();
@@ -192,7 +203,11 @@ fn alike_sides_do_the_same_as_one() {
         copy(&mut f, &mut rng, 4, wrong);
         verify(&f, "made");
         let before = f.clone();
-        if run(&mut f) { joined += 1 } else { kept += 1 }
+        if run(&mut f) {
+            joined += 1
+        } else {
+            kept += 1
+        }
         verify(&f, "twins");
         for _ in 0..8 {
             let args = [0; OUTSIDE].map(|_| rng.below(5) as i64);

@@ -45,7 +45,8 @@ fn every_kind_of_call_takes_a_literal() {
 /// Each different literal is there once, as a block in use, and only when it is borrowed.
 #[test]
 fn what_the_memory_starts_with() {
-    let p = lower(r#"proc main() -> i64 { io.print_str("one"); io.print_str("one"); io.print_str(""); io.print_str("0123456789abcdef"); 0 }"#);
+    let p =
+        lower(r#"proc main() -> i64 { io.print_str("one"); io.print_str("one"); io.print_str(""); io.print_str("0123456789abcdef"); 0 }"#);
     let [(at, top), (first, blocks)] = &p.data[..] else { panic!("{:?}", p.data) };
     assert_eq!((*at, *first), (HEAP_TOP, HEAP_START));
     assert_eq!(top[..], (HEAP_START + 96).to_le_bytes());
@@ -125,7 +126,9 @@ fn many_and_long_literals() {
         want += text.len() as i64;
         body.push_str(&format!("let n = n + Str.len(\"{text}\");\n"));
     }
-    let src = format!("proc main() -> i64 {{\nlet n = 0;\n{body}let s = Str.clone(\"0-\");\nio.print_str(s);\nStr.drop(s);\nio.print_i64(n);\n0\n}}");
+    let src = format!(
+        "proc main() -> i64 {{\nlet n = 0;\n{body}let s = Str.clone(\"0-\");\nio.print_str(s);\nStr.drop(s);\nio.print_i64(n);\n0\n}}"
+    );
     let p = lower(&src);
     assert!(p.initial_memory() > vow_ir::INITIAL_MEMORY);
     assert_eq!(run_all(&src), (format!("0-{want}\n"), 0));

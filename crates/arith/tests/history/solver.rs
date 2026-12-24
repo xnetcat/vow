@@ -196,10 +196,7 @@ pub fn prove_width_counted(bits: u32, hyps: &[Fact], goal: &Fact) -> (bool, u64)
 /// it falls back to, exposed so that tests check its soundness on its own.
 #[doc(hidden)]
 pub fn prove_width_opaque(bits: u32, hyps: &[Fact], goal: &Fact) -> bool {
-    (2..=64).contains(&bits)
-        && Solver::new(bits, false, MAX_STEPS)
-            .and_then(|mut s| s.refute(hyps, goal))
-            .unwrap_or(false)
+    (2..=64).contains(&bits) && Solver::new(bits, false, MAX_STEPS).and_then(|mut s| s.refute(hyps, goal)).unwrap_or(false)
 }
 
 /// Steps of work one call of [`prove`] may take, over all its attempts: a step is a term
@@ -241,17 +238,11 @@ struct Lin {
 
 impl Lin {
     fn constant(k: i128) -> Lin {
-        Lin {
-            terms: Vec::new(),
-            k,
-        }
+        Lin { terms: Vec::new(), k }
     }
 
     fn var(v: usize) -> Lin {
-        Lin {
-            terms: vec![(v, 1)],
-            k: 0,
-        }
+        Lin { terms: vec![(v, 1)], k: 0 }
     }
 
     fn as_const(&self) -> Option<i128> {
@@ -287,10 +278,7 @@ impl Lin {
                 terms.push((v, c));
             }
         }
-        Some(Lin {
-            terms,
-            k: self.k.checked_add(other.k.checked_mul(m)?)?,
-        })
+        Some(Lin { terms, k: self.k.checked_add(other.k.checked_mul(m)?)? })
     }
 
     fn scale(&self, m: i128) -> Option<Lin> {
@@ -298,10 +286,7 @@ impl Lin {
     }
 
     fn plus(&self, k: i128) -> Option<Lin> {
-        Some(Lin {
-            terms: self.terms.clone(),
-            k: self.k.checked_add(k)?,
-        })
+        Some(Lin { terms: self.terms.clone(), k: self.k.checked_add(k)? })
     }
 }
 
@@ -468,14 +453,8 @@ impl Solver {
         let mut out = Vec::new();
         for v in used {
             let (lo, hi) = self.bounds[v];
-            out.push(Lin {
-                terms: vec![(v, -1)],
-                k: lo,
-            });
-            out.push(Lin {
-                terms: vec![(v, 1)],
-                k: hi.checked_neg()?,
-            });
+            out.push(Lin { terms: vec![(v, -1)], k: lo });
+            out.push(Lin { terms: vec![(v, 1)], k: hi.checked_neg()? });
         }
         Some(out)
     }
@@ -522,11 +501,7 @@ impl Solver {
                     (Some(c), _) => self.fit(b.scale(c)?),
                     (_, Some(c)) => self.fit(a.scale(c)?),
                     _ => {
-                        let key = if a <= b {
-                            Key::Prod(a, b)
-                        } else {
-                            Key::Prod(b, a)
-                        };
+                        let key = if a <= b { Key::Prod(a, b) } else { Key::Prod(b, a) };
                         Some(Lin::var(self.var(key, (self.min, self.max))?))
                     }
                 }
@@ -686,11 +661,7 @@ impl Solver {
     fn divide(&mut self, a: Lin, d: i128, rem: bool) -> Option<Lin> {
         if let Some(c) = a.as_const() {
             // In i128 neither operation overflows; the quotient wraps as `i64.div` does.
-            let v = if rem {
-                c.checked_rem(d)?
-            } else {
-                c.checked_div(d)?
-            };
+            let v = if rem { c.checked_rem(d)? } else { c.checked_div(d)? };
             return Some(Lin::constant(self.wrap(v)?));
         }
         match (d, rem) {
@@ -701,8 +672,8 @@ impl Solver {
         }
         let (lo, hi) = self.range(&a)?;
         let m = d.checked_abs()?.checked_sub(1)?; // |r| <= m
-        // Truncated division is monotone: increasing in the dividend for d > 0,
-        // decreasing for d < 0.
+                                                  // Truncated division is monotone: increasing in the dividend for d > 0,
+                                                  // decreasing for d < 0.
         let (x, y) = (lo.checked_div(d)?, hi.checked_div(d)?);
         let q = self.var(Key::Div(a.clone(), d), (x.min(y), x.max(y)))?;
         // The remainder has the sign of the dividend and is no larger in magnitude.
@@ -710,9 +681,7 @@ impl Solver {
         let r_hi = m.min(hi.max(0));
         let r = self.var(Key::Rem(a.clone(), d), (r_lo, r_hi))?;
         // a - d q - r = 0, as two inequalities.
-        let def = a
-            .add_scaled(&Lin::var(q), d.checked_neg()?)?
-            .add_scaled(&Lin::var(r), -1)?;
+        let def = a.add_scaled(&Lin::var(q), d.checked_neg()?)?.add_scaled(&Lin::var(r), -1)?;
         self.defs.push(def.scale(-1)?);
         self.defs.push(def);
         if lo < 0 && hi > 0 {
@@ -755,9 +724,7 @@ impl Solver {
             let q_lo = div_ceil(lo.checked_sub(self.max)?, m)?;
             let q_hi = div_floor(hi.checked_sub(self.min)?, m)?;
             let q = self.var(Key::Quot(exact.clone()), (q_lo, q_hi))?;
-            let def = Lin::var(u)
-                .add_scaled(&exact, -1)?
-                .add_scaled(&Lin::var(q), m)?;
+            let def = Lin::var(u).add_scaled(&exact, -1)?.add_scaled(&Lin::var(q), m)?;
             self.defs.push(def.scale(-1)?);
             self.defs.push(def);
         }
@@ -820,9 +787,7 @@ impl Solver {
     }
 
     fn wrap(&self, x: i128) -> Option<i128> {
-        x.checked_sub(self.min)?
-            .checked_rem_euclid(self.modulus)?
-            .checked_add(self.min)
+        x.checked_sub(self.min)?.checked_rem_euclid(self.modulus)?.checked_add(self.min)
     }
 
     /// The variable for `key`, whose value lies within `(lo, hi)`.
@@ -923,16 +888,9 @@ fn eliminate(mut cs: Vec<Lin>, work: &mut usize, limit: usize, left: &mut u64) -
                 }
                 continue;
             }
-            let g = c
-                .terms
-                .iter()
-                .fold(0u128, |g, t| gcd(g, t.1.unsigned_abs()));
+            let g = c.terms.iter().fold(0u128, |g, t| gcd(g, t.1.unsigned_abs()));
             let g = i128::try_from(g).ok()?;
-            let terms = c
-                .terms
-                .iter()
-                .map(|&(v, a)| Some((v, a.checked_div(g)?)))
-                .collect::<Option<_>>()?;
+            let terms = c.terms.iter().map(|&(v, a)| Some((v, a.checked_div(g)?))).collect::<Option<_>>()?;
             let k = div_ceil(c.k, g)?;
             let e = tight.entry(terms).or_insert(k);
             *e = (*e).max(k);
@@ -959,10 +917,7 @@ fn eliminate(mut cs: Vec<Lin>, work: &mut usize, limit: usize, left: &mut u64) -
         // Better: a variable with coefficient 1 in an equality `t + k = 0`. Combining only
         // with the equality's two halves substitutes it away, exactly and without blow-up.
         let pivot = tight.iter().find_map(|(t, &k)| {
-            let flipped: Vec<_> = t
-                .iter()
-                .map(|&(v, a)| Some((v, a.checked_neg()?)))
-                .collect::<Option<_>>()?;
+            let flipped: Vec<_> = t.iter().map(|&(v, a)| Some((v, a.checked_neg()?))).collect::<Option<_>>()?;
             let unit = t.iter().find(|u| u.1 == 1)?.0;
             (tight.get(&flipped) == Some(&k.checked_neg()?)).then(|| (unit, t.clone(), flipped))
         });
@@ -984,10 +939,7 @@ fn eliminate(mut cs: Vec<Lin>, work: &mut usize, limit: usize, left: &mut u64) -
                 let with_neg = pos.iter().map(|p| (p, neg_half));
                 with_neg.chain(neg.iter().map(|q| (pos_half, q))).collect()
             }
-            None => pos
-                .iter()
-                .flat_map(|p| neg.iter().map(move |q| (p, q)))
-                .collect(),
+            None => pos.iter().flat_map(|p| neg.iter().map(move |q| (p, q))).collect(),
         };
         *work = work.saturating_add(pairs.len());
         if *work > limit {
@@ -997,10 +949,7 @@ fn eliminate(mut cs: Vec<Lin>, work: &mut usize, limit: usize, left: &mut u64) -
             charge(left, p.terms.len().saturating_add(q.terms.len()))?;
             // (-b) p + a q, divided by gcd(a, b), has no x and positive multipliers.
             let g = i128::try_from(gcd(a.unsigned_abs(), b.unsigned_abs())).ok()?;
-            rest.push(
-                p.scale(b.checked_neg()?.checked_div(g)?)?
-                    .add_scaled(q, a.checked_div(g)?)?,
-            );
+            rest.push(p.scale(b.checked_neg()?.checked_div(g)?)?.add_scaled(q, a.checked_div(g)?)?);
         }
         cs = rest;
     }

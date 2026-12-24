@@ -42,7 +42,9 @@ pub(super) fn lanes(what: Lanewise, d: u8, args: [Arg; 3]) -> Vec<u32> {
         Act::Sum => {
             // Sums of neighbours until the lowest lane, or for bytes each of the two lowest, has all.
             let steps = if l == 0 { 3 } else { 4 - l };
-            let mut out: Vec<u32> = (0..steps).map(|k| neon::three(V3::Pairs, l, FTEMP, if k == 0 { a } else { FTEMP }, if k == 0 { a } else { FTEMP })).collect();
+            let mut out: Vec<u32> = (0..steps)
+                .map(|k| neon::three(V3::Pairs, l, FTEMP, if k == 0 { a } else { FTEMP }, if k == 0 { a } else { FTEMP }))
+                .collect();
             out.push(neon::first(false, l.max(1), d, FTEMP));
             return out;
         }
@@ -99,7 +101,13 @@ pub(super) fn lanes(what: Lanewise, d: u8, args: [Arg; 3]) -> Vec<u32> {
         SimdOp::Narrow => {
             // The first half is written before `b` is read.
             let to = if d == b { FTEMP } else { d };
-            let half = |high: bool, n: u8| if lanes == Lanes::F32 { neon::narrow_float(high, to, n) } else { neon::narrow(signed, high, l, to, n) };
+            let half = |high: bool, n: u8| {
+                if lanes == Lanes::F32 {
+                    neon::narrow_float(high, to, n)
+                } else {
+                    neon::narrow(signed, high, l, to, n)
+                }
+            };
             let mut out = vec![half(false, a), half(true, b)];
             if to != d {
                 out.push(neon::mov(d, to));

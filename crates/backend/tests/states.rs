@@ -387,7 +387,11 @@ fn random_program(seed: u64) -> Program {
             let pointer = (1 + shape.states..shape.first_int()).contains(&k);
             args.push(if pointer {
                 add(int(OUT), prim(PrimOp::And, vec![load64(int(TABLE + 8 * at)), int(8 * (WORDS - 1))]))
-            } else if ty == Ty::F64 { prim(PrimOp::FLoad, vec![int(FLOATS + 8 * at)]) } else { load64(int(TABLE + 8 * at)) });
+            } else if ty == Ty::F64 {
+                prim(PrimOp::FLoad, vec![int(FLOATS + 8 * at)])
+            } else {
+                load64(int(TABLE + 8 * at))
+            });
         }
         steps.push(print(call(*f, args)));
     }

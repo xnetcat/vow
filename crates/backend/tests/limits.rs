@@ -317,9 +317,7 @@ fn more_locals_than_the_optimising_wasm_emitter_makes() {
     let build = |values: usize| {
         let mut pb = ProgramBuilder::new();
         let t = big(&mut pb, 998);
-        let make = pb.func("make", &[Ty::I64], Ty::Data(t), |_, p| {
-            ctor(t, 0, (0..998).map(|i| add(p[0].clone(), int(8 * i))).collect())
-        });
+        let make = pb.func("make", &[Ty::I64], Ty::Data(t), |_, p| ctor(t, 0, (0..998).map(|i| add(p[0].clone(), int(8 * i))).collect()));
         fn with(fb: &mut Fb, t: TypeId, make: FuncId, left: usize, had: Vec<Expr>) -> Expr {
             if left > 0 {
                 return fb.match_(call(make, vec![int(8 * left as i64)]), t, Ty::I64, |fb, _, more| {
@@ -348,7 +346,9 @@ fn the_largest_functions_are_optimised() {
     // what happens above the limit of the optimising emitters, which is far from this).
     let p = main_only(|fb| {
         fb.let_(Ty::I64, mem_size(), |fb, x| {
-            let stores: Vec<Expr> = (0..14_000).map(|k| store64(prim(PrimOp::And, vec![mul(x.clone(), int(k)), int(0x7ff8)]), add(x.clone(), int(k)))).collect();
+            let stores: Vec<Expr> = (0..14_000)
+                .map(|k| store64(prim(PrimOp::And, vec![mul(x.clone(), int(k)), int(0x7ff8)]), add(x.clone(), int(k))))
+                .collect();
             fn all(fb: &mut Fb, stores: &[Expr]) -> Expr {
                 match stores {
                     [one] => one.clone(),

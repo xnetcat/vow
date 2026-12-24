@@ -72,7 +72,10 @@ fn filters_files_and_exit_status() {
     std::fs::write(dir.path("d.vow"), "fn d() -> Bool { true }\nproc test.imported() -> Bool { false }\n").expect("write");
     let out = run_in(&dir, &["a.vow", "b.vow", "c.vow"]);
     assert_eq!(out.status, Some(1));
-    assert_eq!(out.stdout, "ok   a.vow: test.one\nFAIL a.vow: test.two: returned false\nok   b.vow: test.one\nok   c.vow: test.three\n3 passed, 1 failed\n");
+    assert_eq!(
+        out.stdout,
+        "ok   a.vow: test.one\nFAIL a.vow: test.two: returned false\nok   b.vow: test.one\nok   c.vow: test.three\n3 passed, 1 failed\n"
+    );
     let out = run_in(&dir, &["a.vow", "b.vow", "--filter", "one"]);
     assert_eq!((out.status, out.stdout.ends_with("2 passed, 0 failed, 1 filtered out\n")), (Some(0), true), "{}", out.stdout);
     // A broken file is reported and the others still run.
@@ -103,7 +106,9 @@ fn what_is_under_test_dot_must_be_a_test() {
         assert!(out.stderr.contains("error[E4028]"), "{decl}: {}", out.stderr);
     }
     // Tests in a group are tests, and what is wrong with one is said there too.
-    let group = |ret: &str| format!("rec {{\n  proc test.a() -> Bool {{ helper(2) }}\n  proc helper(n: i64) -> Bool {{ if n == 0 {{ true }} else {{ helper(n - 1) }} }}\n  proc test.b() -> {ret}\n}}\n");
+    let group = |ret: &str| {
+        format!("rec {{\n  proc test.a() -> Bool {{ helper(2) }}\n  proc helper(n: i64) -> Bool {{ if n == 0 {{ true }} else {{ helper(n - 1) }} }}\n  proc test.b() -> {ret}\n}}\n")
+    };
     std::fs::write(dir.path("t.vow"), group("Bool { let x = test.a(); !x }")).expect("write");
     let out = run_in(&dir, &["t.vow"]);
     assert_eq!(out.stdout, "ok   t.vow: test.a\nFAIL t.vow: test.b: returned false\n1 passed, 1 failed\n", "{}", out.stderr);

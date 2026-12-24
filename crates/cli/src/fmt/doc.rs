@@ -17,19 +17,28 @@ pub enum Doc {
     /// An empty line before what follows, at a place where a line has been broken.
     Blank,
     /// A comment: ends its line. With `own_line` it also starts one.
-    Comment { text: String, own_line: bool },
+    Comment {
+        text: String,
+        own_line: bool,
+    },
     Concat(Vec<Doc>),
     /// Line breaks inside are indented one step more.
     Nest(Box<Doc>),
     /// Printed on one line if it fits, otherwise its own `Line`s and `Soft`s all break.
-    Group { docs: Box<Doc>, forced: bool },
+    Group {
+        docs: Box<Doc>,
+        forced: bool,
+    },
     /// A group that is broken only when nothing before it on its line can be.
     Last(Box<Doc>),
     /// Text only when the group around is broken (a trailing comma).
     IfBroken(&'static str),
     /// Items separated by a space or, for each item that does not fit, a line break;
     /// `indent` indents the items after a break.
-    Fill { items: Vec<Doc>, indent: bool },
+    Fill {
+        items: Vec<Doc>,
+        indent: bool,
+    },
 }
 
 pub fn text(s: impl Into<String>) -> Doc {

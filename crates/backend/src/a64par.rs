@@ -38,7 +38,9 @@
 //! - A store that releases and a later load that acquires stay in this order, at any two places. So of two
 //!   threads that each write one word and then read the other's, one sees what the other wrote.
 
-use crate::a64::{self, load, load_acquire, mov, pair, store, store_release, Asm, Cc, Else, Label, Logic, Mem, Order, Shift, Step, LR, SP, X16, X17, ZR};
+use crate::a64::{
+    self, load, load_acquire, mov, pair, store, store_release, Asm, Cc, Else, Label, Logic, Mem, Order, Shift, Step, LR, SP, X16, X17, ZR,
+};
 use crate::a64low::MEMORY;
 use crate::a64rt::{back, keep, Runtime, HANDLER_STACK};
 use crate::x86par::{Records, Routine, CODE, DONE, OWNER_SLEEPS, RECORDS, ROUTINES, STATUS, THIEF};
@@ -138,8 +140,25 @@ pub(crate) struct Threads {
 impl Threads {
     pub(crate) fn new(asm: &mut Asm, records: &Records) -> Threads {
         let first = asm.labels(ROUTINES);
-        let [run, lock, unlock, wait, wake, call, take, look, task, block, launch, search, no_thread] = std::array::from_fn(|_| asm.label());
-        Threads { first, run, size: i64::from(records.size), lock, unlock, wait, wake, call, take, look, task, block, launch, search, no_thread }
+        let [run, lock, unlock, wait, wake, call, take, look, task, block, launch, search, no_thread] =
+            std::array::from_fn(|_| asm.label());
+        Threads {
+            first,
+            run,
+            size: i64::from(records.size),
+            lock,
+            unlock,
+            wait,
+            wake,
+            call,
+            take,
+            look,
+            task,
+            block,
+            launch,
+            search,
+            no_thread,
+        }
     }
 
     pub(crate) fn label(&self, r: Routine) -> Label {
@@ -531,7 +550,7 @@ fn parking(rt: &mut Runtime, asm: &mut Asm) {
     asm.jump_zero(9, out);
     asm.put(a64::extract(false, 0, 0, 0, 32));
     asm.jump_zero(0, sleep); // woken by nobody
-    // Too late: out of the list.
+                             // Too late: out of the list.
     asm.add_imm(22, 21, HEAD);
     asm.bind(find);
     asm.put(load(Mem::X, 9, 22, 0));

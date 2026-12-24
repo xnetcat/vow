@@ -152,26 +152,14 @@ pub(crate) fn map_free(t: &TermRef, k: u32, f: &mut dyn FnMut(u32, u32) -> TermR
         }
         Term::Continue { args, span } => mk(Term::Continue { args: args.iter().map(|a| go(a, k, f)).collect(), span: *span }),
         Term::Break { value, span } => mk(Term::Break { value: go(value, k, f), span: *span }),
-        Term::Field { scrut, field, span } => {
-            mk(Term::Field { scrut: go(scrut, k, f), field: field.clone(), span: *span })
+        Term::Field { scrut, field, span } => mk(Term::Field { scrut: go(scrut, k, f), field: field.clone(), span: *span }),
+        Term::ByType { form, args: [a, b], span } => mk(Term::ByType { form: *form, args: [go(a, k, f), go(b, k, f)], span: *span }),
+        Term::Pi { mult, name, dom, cod, span } => {
+            mk(Term::Pi { mult: *mult, name: name.clone(), dom: go(dom, k, f), cod: go(cod, k + 1, f), span: *span })
         }
-        Term::ByType { form, args: [a, b], span } => {
-            mk(Term::ByType { form: *form, args: [go(a, k, f), go(b, k, f)], span: *span })
+        Term::Lam { mult, name, dom, body, span } => {
+            mk(Term::Lam { mult: *mult, name: name.clone(), dom: go(dom, k, f), body: go(body, k + 1, f), span: *span })
         }
-        Term::Pi { mult, name, dom, cod, span } => mk(Term::Pi {
-            mult: *mult,
-            name: name.clone(),
-            dom: go(dom, k, f),
-            cod: go(cod, k + 1, f),
-            span: *span,
-        }),
-        Term::Lam { mult, name, dom, body, span } => mk(Term::Lam {
-            mult: *mult,
-            name: name.clone(),
-            dom: go(dom, k, f),
-            body: go(body, k + 1, f),
-            span: *span,
-        }),
         Term::App { fun, arg, span } => mk(Term::App { fun: go(fun, k, f), arg: go(arg, k, f), span: *span }),
         Term::Let { mult, name, ty, val, body, span, run } => mk(Term::Let {
             mult: *mult,
@@ -182,9 +170,7 @@ pub(crate) fn map_free(t: &TermRef, k: u32, f: &mut dyn FnMut(u32, u32) -> TermR
             span: *span,
             run: *run,
         }),
-        Term::Eq { ty, lhs, rhs, span } => {
-            mk(Term::Eq { ty: go(ty, k, f), lhs: go(lhs, k, f), rhs: go(rhs, k, f), span: *span })
-        }
+        Term::Eq { ty, lhs, rhs, span } => mk(Term::Eq { ty: go(ty, k, f), lhs: go(lhs, k, f), rhs: go(rhs, k, f), span: *span }),
         Term::Refl { ty, val, span } => mk(Term::Refl { ty: go(ty, k, f), val: go(val, k, f), span: *span }),
         Term::EqElim { ty, lhs, rhs, motive, proof, base, span } => mk(Term::EqElim {
             ty: go(ty, k, f),
@@ -200,10 +186,7 @@ pub(crate) fn map_free(t: &TermRef, k: u32, f: &mut dyn FnMut(u32, u32) -> TermR
             scrut_ty: scrut_ty.as_ref().map(|st| go(st, k, f)),
             eq_name: eq_name.clone(),
             motive: motive.as_ref().map(|m| Motive { name: m.name.clone(), body: go(&m.body, k + 1, f) }),
-            arms: arms
-                .iter()
-                .map(|a| Arm { body: go(&a.body, k + arm_binds(a, eq_name.is_some()), f), ..a.clone() })
-                .collect(),
+            arms: arms.iter().map(|a| Arm { body: go(&a.body, k + arm_binds(a, eq_name.is_some()), f), ..a.clone() }).collect(),
             borrow: *borrow,
             span: *span,
         }),

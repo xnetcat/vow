@@ -301,7 +301,10 @@ fn only_functions_of_the_library() {
     let dir = TempDir::new("derive-library");
     let file = dir.path("p.vow");
     for (src, said) in [
-        ("fn float.to_str(x: f64) -> Str { Str.concat(\"\", \"own\") }\ntype T { t(x: f64) } derive (show)", "field `x` needs `float.to_str`, which this file does not see"),
+        (
+            "fn float.to_str(x: f64) -> Str { Str.concat(\"\", \"own\") }\ntype T { t(x: f64) } derive (show)",
+            "field `x` needs `float.to_str`, which this file does not see",
+        ),
         ("import \"std/simd.vow\";\ntype T { t(x: simd.f64x2) } derive (eq)", "field `x` needs `simd.f64x2.eq`, which vectors do not have"),
     ] {
         std::fs::write(&file, src).expect("write");

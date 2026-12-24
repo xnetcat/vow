@@ -134,7 +134,11 @@ fn what_the_kernel_refuses() {
     ] {
         let src = format!("{cheat}{src}");
         // The last is a proc, and may claim what it likes as well.
-        if code.is_empty() { drop(both(&src)) } else { rejects(&src, code) }
+        if code.is_empty() {
+            drop(both(&src))
+        } else {
+            rejects(&src, code)
+        }
     }
     for (src, code) in [
         // Inside of the group.
@@ -174,7 +178,11 @@ fn the_second_checker_refuses_what_is_no_group_of_procs() {
 
 /// The member of number `i`.
 fn member(r: &mut RecDecl, i: usize) -> &mut FnDecl {
-    if i == 0 { &mut r.first } else { &mut r.rest[i - 1] }
+    if i == 0 {
+        &mut r.first
+    } else {
+        &mut r.rest[i - 1]
+    }
 }
 
 /// A signature that mentions a member: before it, after it, or itself.

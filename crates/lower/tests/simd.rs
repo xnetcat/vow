@@ -186,7 +186,9 @@ proc main() -> i64 {
 }
 "#;
     let (out, _) = run_all_files(&with(src));
-    let sum = |n: i64, whole: i64, a: i64, b: i64| (0..n).fold(0i64, |s, i| s.wrapping_mul(3).wrapping_add(if i < n / whole * whole { a } else { b }));
+    let sum = |n: i64, whole: i64, a: i64, b: i64| {
+        (0..n).fold(0i64, |s, i| s.wrapping_mul(3).wrapping_add(if i < n / whole * whole { a } else { b }))
+    };
     let want: Vec<String> = (0..=100).flat_map(|n| [sum(n, 16, 10, 5), sum(n, 2, 8, 7)]).map(|x| x.to_string()).collect();
     assert_eq!(out.lines().collect::<Vec<_>>(), want);
 }

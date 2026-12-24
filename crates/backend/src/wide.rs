@@ -74,10 +74,7 @@ fn by_halves() -> Func {
     ];
     let other = add(mul(A0, B1), low(local(MIDDLE)));
     let result = add(add(mul(A1, B1), high(local(MIDDLE))), high(other));
-    let body = steps.into_iter().rev().fold(result, |body, (n, val)| Expr::Let {
-        local: LocalId(n),
-        val: Box::new(val),
-        body: Box::new(body),
-    });
+    let body =
+        steps.into_iter().rev().fold(result, |body, (n, val)| Expr::Let { local: LocalId(n), val: Box::new(val), body: Box::new(body) });
     Func { name: "mul_high".into(), params: 2, locals: vec![Ty::I64; 7], ret: Ty::I64, body }
 }

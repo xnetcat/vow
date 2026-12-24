@@ -178,7 +178,10 @@ fn vgrep_prints_what_ripgrep_prints() {
     // Errors are named, and the rest is searched all the same.
     let (out, err, status) = say(&["half", "missing", "code/one.vow", "."], &files.join("text"));
     assert_eq!(status, Some(2));
-    assert_eq!(err.lines().collect::<Vec<_>>(), ["vgrep: missing: no such file or directory", "vgrep: code/one.vow: no such file or directory"]);
+    assert_eq!(
+        err.lines().collect::<Vec<_>>(),
+        ["vgrep: missing: no such file or directory", "vgrep: code/one.vow: no such file or directory"]
+    );
     assert!(out.starts_with("./words:2:") || out.starts_with("./words:"), "{out}");
     let (_, err, status) = say(&["half("], &files);
     assert_eq!((err.as_str(), status), ("vgrep: the expression is wrong at byte 4: this ( is not closed\n", Some(2)));
@@ -374,7 +377,8 @@ fn vjq_prints_what_jq_prints() {
         assert_eq!(String::from_utf8_lossy(&ran.stderr), "vjq: error: writing the results failed: no space left\n");
     }
     std::fs::write(files.join("long"), "[1,2,3]\n".repeat(500_000)).expect("a file");
-    let mut child = Command::new(&exe).args([".", "long"]).current_dir(&files).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start");
+    let mut child =
+        Command::new(&exe).args([".", "long"]).current_dir(&files).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start");
     let mut first = [0; 4];
     child.stdout.take().expect("the output").read_exact(&mut first).expect("the first bytes");
     let ran = child.wait_with_output().expect("the end");

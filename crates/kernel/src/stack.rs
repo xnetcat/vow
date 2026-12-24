@@ -40,13 +40,7 @@ pub(crate) fn nesting(t: &Term) -> usize {
         | Term::Str { .. }
         | Term::Auto { .. }
         | Term::Float { .. } => 0,
-        Term::Loop { vars, ret, body, .. } => vars
-            .iter()
-            .map(|v| n(&v.ty).max(n(&v.init)))
-            .max()
-            .unwrap_or(0)
-            .max(n(ret))
-            .max(n(body)),
+        Term::Loop { vars, ret, body, .. } => vars.iter().map(|v| n(&v.ty).max(n(&v.init))).max().unwrap_or(0).max(n(ret)).max(n(body)),
         Term::Continue { args, .. } => args.iter().map(|a| n(a)).max().unwrap_or(0),
         Term::Break { value, .. } => n(value),
         Term::Field { scrut, .. } => n(scrut),

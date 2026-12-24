@@ -15,8 +15,7 @@ fn agree(name: &str, p: &Program, calls: &[Call], want: &Session) {
     assert_eq!(&interp, want, "{}: interpreter", name);
     for opt in MODES {
         let wasm = emit_wasm_with(p, opt).unwrap_or_else(|e| panic!("{}: emit_wasm: {}", name, e));
-        let (interface, session) =
-            run_wasm_sessions(&[(wasm, calls.to_vec())]).remove(0).unwrap_or_else(|e| panic!("{}: {}", name, e));
+        let (interface, session) = run_wasm_sessions(&[(wasm, calls.to_vec())]).remove(0).unwrap_or_else(|e| panic!("{}: {}", name, e));
         assert_eq!(interface, expected_interface(p), "{} (optimize {}): interface", name, opt);
         assert_eq!(&session, want, "{} (optimize {}): Wasm", name, opt);
     }
@@ -104,21 +103,7 @@ fn exports_called_with_arguments_keep_state_in_memory() {
     let r = Exit::Return;
     let want = Session {
         output: lines(&[77, 78, 79]),
-        exits: vec![
-            r(5),
-            r(-7),
-            r(-7),
-            r(-7),
-            r(-7),
-            r(0),
-            r(1),
-            r(0),
-            r(0),
-            r(0),
-            r(i64::MAX),
-            r(i64::MIN),
-            Exit::Abort(300),
-        ],
+        exits: vec![r(5), r(-7), r(-7), r(-7), r(-7), r(0), r(1), r(0), r(0), r(0), r(i64::MAX), r(i64::MIN), Exit::Abort(300)],
     };
     agree("counter", &p, &calls, &want);
 
@@ -236,13 +221,7 @@ fn a_host_function_reads_bytes_from_the_exported_memory() {
     ];
     let want = Session {
         output: b"hello".to_vec(),
-        exits: vec![
-            Exit::Return(hello),
-            Exit::Return(200),
-            Exit::Return(0),
-            Exit::Return(207),
-            Exit::Return(hello + 207),
-        ],
+        exits: vec![Exit::Return(hello), Exit::Return(200), Exit::Return(0), Exit::Return(207), Exit::Return(hello + 207)],
     };
     agree("memory reader", &p, &calls, &want);
 }

@@ -212,11 +212,7 @@ pub const DEFAULT_CACHE_DIR: &str = ".vow-cache";
 /// by its version. A cache directory that cannot be opened is reported on standard error
 /// and checking proceeds without it.
 pub fn new_checker(no_cache: bool, recheck: bool) -> Box<dyn DeclChecker> {
-    let second: Option<Box<dyn vow_cache::SecondChecker>> = if recheck {
-        Some(Box::new(vow_recheck::Rechecker::new()))
-    } else {
-        None
-    };
+    let second: Option<Box<dyn vow_cache::SecondChecker>> = if recheck { Some(Box::new(vow_recheck::Rechecker::new())) } else { None };
     new_checker_with(no_cache, second)
 }
 
@@ -299,13 +295,10 @@ pub fn check_program(checker: Box<dyn DeclChecker>, path: &str, text: &str) -> C
         Ok(loaded) => check_loaded(checker, &loaded),
         // Unreachable: the root's text is given.
         Err(e) => {
-            let mut c = check_loaded(checker, &load::Loaded {
-                first_file: FIRST_USER_FILE,
-                files: Vec::new(),
-                order: Vec::new(),
-                diags: Vec::new(),
-                limits: Vec::new(),
-            });
+            let mut c = check_loaded(
+                checker,
+                &load::Loaded { first_file: FIRST_USER_FILE, files: Vec::new(), order: Vec::new(), diags: Vec::new(), limits: Vec::new() },
+            );
             c.diags.push(Diag::new(vow_lower::codes::E_INTERNAL, Span::NONE, format!("cannot load {path}: {e}")));
             c
         }
@@ -333,8 +326,7 @@ pub fn parse_loaded(loaded: &load::Loaded) -> Parsed {
 /// The same, where `tests` says whether the tests with parameters in the first file get what
 /// runs them.
 fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
-    let mut sources: Vec<Source> =
-        STD_FILES.iter().map(|(path, text)| Source { path: path.to_string(), text: text.to_string() }).collect();
+    let mut sources: Vec<Source> = STD_FILES.iter().map(|(path, text)| Source { path: path.to_string(), text: text.to_string() }).collect();
     sources.extend(loaded.files.iter().map(|f| Source { path: f.path.clone(), text: f.text.clone() }));
     let mut derived = Vec::new();
     let mut globals = Globals::with_builtins();
@@ -460,11 +452,7 @@ fn outside_package(p: &load::FilePackage, name: &str, span: Span) -> Option<Diag
         span,
         format!("`{name}` is declared in package `{0}`: every name it declares must be `{0}` or start with `{0}.`", p.name),
     );
-    Some(if p.dependency && first == "test" {
-        d.note("put tests in a file of their own that other packages do not import")
-    } else {
-        d
-    })
+    Some(if p.dependency && first == "test" { d.note("put tests in a file of their own that other packages do not import") } else { d })
 }
 
 fn record_assumptions(packages: &mut BTreeMap<String, PackageAssumptions>, name: &str, decls: &[Decl]) {
@@ -474,9 +462,11 @@ fn record_assumptions(packages: &mut BTreeMap<String, PackageAssumptions>, name:
         if !is_axiom && !is_extern {
             continue;
         }
-        let p = packages
-            .entry(name.to_string())
-            .or_insert_with(|| PackageAssumptions { name: name.to_string(), axioms: Vec::new(), externs: Vec::new() });
+        let p = packages.entry(name.to_string()).or_insert_with(|| PackageAssumptions {
+            name: name.to_string(),
+            axioms: Vec::new(),
+            externs: Vec::new(),
+        });
         let list = if is_axiom { &mut p.axioms } else { &mut p.externs };
         list.push(d.name().to_string());
     }
@@ -496,7 +486,8 @@ fn module_of(name: &str) -> Option<(&str, &'static str)> {
     let declares = |n: &str| {
         text.lines().any(|l| {
             let words = l.trim_start_matches("builtin ");
-            let rest = ["fn ", "proc ", "type ", "axiom ", "service "].iter().find_map(|k| words.strip_prefix(k)).and_then(|r| r.strip_prefix(n));
+            let rest =
+                ["fn ", "proc ", "type ", "axiom ", "service "].iter().find_map(|k| words.strip_prefix(k)).and_then(|r| r.strip_prefix(n));
             rest.is_some_and(|r| !r.starts_with(|c: char| c == '.' || c == '_' || c.is_ascii_alphanumeric()))
         })
     };
@@ -665,10 +656,7 @@ fn emit(checked: &Checked, program: &vow_ir::Program, target: Target, options: &
     if let (Some(import), true) = (program.imports.first(), target != Target::Wasm) {
         return Err(vec![extern_without_host(checked, target, &import.module, &import.name)]);
     }
-    let options = vow_backend::Options {
-        bounds_checks: options.bounds_checks || checked.declares_axioms(),
-        ..options.clone()
-    };
+    let options = vow_backend::Options { bounds_checks: options.bounds_checks || checked.declares_axioms(), ..options.clone() };
     let bytes = match target {
         Target::Wasm => vow_backend::emit_wasm(program, &options),
         native => vow_backend::emit_native(program, &options, native.backend()),
@@ -685,9 +673,10 @@ fn emit(checked: &Checked, program: &vow_ir::Program, target: Target, options: &
 
 /// `E3900` at the `extern proc` that is linked to `module` `name`.
 fn extern_without_host(checked: &Checked, target: Target, module: &str, name: &str) -> Diag {
-    let decl = checked.user_decls.iter().find(|d| {
-        matches!(d, Decl::Extern(e) if matches!(&e.link, Link::Import { module: m, name: n } if **m == *module && **n == *name))
-    });
+    let decl = checked
+        .user_decls
+        .iter()
+        .find(|d| matches!(d, Decl::Extern(e) if matches!(&e.link, Link::Import { module: m, name: n } if **m == *module && **n == *name)));
     let span = decl.map_or(Span::NONE, |d| d.span());
     let what = decl.map_or_else(|| format!("\"{module}\" \"{name}\""), |d| format!("`{}`", d.name()));
     Diag::new(

@@ -378,9 +378,7 @@ fn oom(fb: &mut Fb, ty: Ty) -> Expr {
 
 /// Puts the block of `size < SMALL_LIMIT` bytes with the contents at `p` in its quick list.
 fn push_quick(fb: &mut Fb, p: Expr, size: Expr) -> Expr {
-    fb.let_(Ty::I64, quick_slot(size), |fb, slot| {
-        fb.seq(store(p.clone(), load(slot.clone())), store(slot, p))
-    })
+    fb.let_(Ty::I64, quick_slot(size), |fb, slot| fb.seq(store(p.clone(), load(slot.clone())), store(slot, p)))
 }
 
 /// A block of `size` bytes is no longer live.
@@ -622,19 +620,14 @@ impl FnTable {
     /// free lists or the heap top.
     fn take(&mut self) -> FuncId {
         self.memo("rt.take", |t, _| {
-            let (slot_of, fit, carve, search, more) =
-                (t.class_slot(), t.first_fit(), t.carve(), t.search(), t.more());
+            let (slot_of, fit, carve, search, more) = (t.class_slot(), t.first_fit(), t.carve(), t.search(), t.more());
             let mut fb = Fb::new(&[Ty::I64]);
             let total = fb.p(0);
             let listed = fb.let_(Ty::I64, call(slot_of, vec![total.clone()]), |fb, slot| {
                 // Every block of a small class has the same size.
                 let head = load(slot.clone());
-                let own = if_(
-                    lt(total.clone(), int(SMALL_LIMIT)),
-                    head.clone(),
-                    call(fit, vec![head, total.clone(), int(FIT_TRIES)]),
-                    Ty::I64,
-                );
+                let own =
+                    if_(lt(total.clone(), int(SMALL_LIMIT)), head.clone(), call(fit, vec![head, total.clone(), int(FIT_TRIES)]), Ty::I64);
                 fb.let_(Ty::I64, own, |_, own| {
                     let found = call(carve, vec![own.clone(), total.clone(), slot.clone()]);
                     ne0(own, found, call(search, vec![total.clone(), slot]), Ty::I64)
@@ -700,11 +693,7 @@ impl FnTable {
             let first = CLASS_BASE + 8 * (SMALL_LIMIT / 16);
             let from = |k: i64| call(large, vec![size.clone(), int((SMALL_LIMIT / 8) << k), int(first + 64 * k)]);
             let below = |limit: i64, then: Expr, els: Expr| if_(lt(size.clone(), int(limit)), then, els, Ty::I64);
-            let body = below(
-                SMALL_LIMIT,
-                small,
-                below(SMALL_LIMIT << 8, from(0), below(SMALL_LIMIT << 16, from(8), from(16))),
-            );
+            let body = below(SMALL_LIMIT, small, below(SMALL_LIMIT << 8, from(0), below(SMALL_LIMIT << 16, from(8), from(16))));
             fb.finish("rt.class_slot", Ty::I64, body)
         })
     }
@@ -779,12 +768,8 @@ impl FnTable {
                 // there is none, this group is the highest that can have one.
                 let next = call(scan, vec![add(counter.clone(), int(8)), add(load(int(HIGH_GROUP)), int(8))]);
                 let above = fb.let_(Ty::I64, next, |fb, g| {
-                    let lower = if_(
-                        lt(counter.clone(), load(int(HIGH_GROUP))),
-                        store(int(HIGH_GROUP), counter.clone()),
-                        Expr::Unit,
-                        Ty::Unit,
-                    );
+                    let lower =
+                        if_(lt(counter.clone(), load(int(HIGH_GROUP))), store(int(HIGH_GROUP), counter.clone()), Expr::Unit, Ty::Unit);
                     let fresh = fb.seq(lower, call(more, vec![total.clone()]));
                     let there = fb.let_(Ty::I64, first(g.clone()), |fb, first| {
                         let s = call(scan, vec![first.clone(), add(first, int(64))]);
@@ -981,9 +966,7 @@ impl FnTable {
         self.memo("rt.free_small", |t, _| {
             let mut fb = Fb::new(&[Ty::I64]);
             let p = fb.p(0);
-            let body = fb.let_(Ty::I64, size_of(t.load_word(sub(p.clone(), int(8)))), |fb, size| {
-                t.push_small(fb, p, size)
-            });
+            let body = fb.let_(Ty::I64, size_of(t.load_word(sub(p.clone(), int(8)))), |fb, size| t.push_small(fb, p, size));
             fb.finish("rt.free_small", Ty::Unit, body)
         })
     }
@@ -1008,9 +991,7 @@ impl FnTable {
                             let mark = fb.seq(t.store_word(end.clone(), add(next.clone(), int(PREV_FREE))), end.clone());
                             if_flag(next, FREE, take, mark)
                         });
-                        let list = fb.let_(Ty::I64, next, |_, stop| {
-                            call(insert, vec![start.clone(), sub(stop, start.clone())])
-                        });
+                        let list = fb.let_(Ty::I64, next, |_, stop| call(insert, vec![start.clone(), sub(stop, start.clone())]));
                         let at_top = eq(end.clone(), load(int(HEAP_TOP)));
                         let used = max(fb, load(int(USED_END)), end);
                         let lower = fb.seq(store(int(USED_END), used), store(int(HEAP_TOP), start.clone()));
@@ -1030,10 +1011,7 @@ impl FnTable {
         self.memo("rt.copy", |_, me| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
             let (d, s, end) = (fb.p(0), fb.p(1), fb.p(2));
-            let step = fb.seq(
-                store(d.clone(), load(s.clone())),
-                call(me, vec![add(d, int(8)), add(s.clone(), int(8)), end.clone()]),
-            );
+            let step = fb.seq(store(d.clone(), load(s.clone())), call(me, vec![add(d, int(8)), add(s.clone(), int(8)), end.clone()]));
             let body = if_(lt(s, end), step, Expr::Unit, Ty::Unit);
             fb.finish("rt.copy", Ty::Unit, body)
         })
@@ -1054,9 +1032,7 @@ impl FnTable {
             let (a, words, w, untouched) = (fb.p(0), fb.p(1), fb.p(2), fb.p(3));
             // Negative when no word needs a store.
             let used = prim(PrimOp::ShrS, vec![sub(untouched, a.clone()), int(3)]);
-            let fewer = fb.let_(Ty::I64, used, |_, used| {
-                if_(lt(used.clone(), words.clone()), used, words.clone(), Ty::I64)
-            });
+            let fewer = fb.let_(Ty::I64, used, |_, used| if_(lt(used.clone(), words.clone()), used, words.clone(), Ty::I64));
             let words = if_(eq(w.clone(), int(0)), fewer, words, Ty::I64);
             let body = prim(PrimOp::Fill64, vec![a, words, w]);
             fb.finish("rt.fill", Ty::Unit, body)
@@ -1073,9 +1049,7 @@ impl FnTable {
             let next = call(me, vec![add(a, int(8)), add(b, int(8)), sub(n.clone(), int(8))]);
             // The last word, of 1 to 8 bytes: the bytes after the end are the high ones, and
             // the shift by 64 - 8 n (taken modulo 64) drops them.
-            let last = |d: Expr| {
-                eq(prim(PrimOp::Shl, vec![d, sub(int(0), mul(n.clone(), int(8)))]), int(0))
-            };
+            let last = |d: Expr| eq(prim(PrimOp::Shl, vec![d, sub(int(0), mul(n.clone(), int(8)))]), int(0));
             let some = fb.let_(Ty::I64, differ, |_, d| {
                 let whole = if_(eq(d.clone(), int(0)), next, Expr::Bool(false), Ty::Bool);
                 if_(lt(int(8), n.clone()), whole, last(d), Ty::Bool)
@@ -1318,9 +1292,8 @@ impl FnTable {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
             let (a, m) = (fb.p(0), fb.p(1));
             let digit = store8(a.clone(), sub(int(48), rem(m.clone(), 10)));
-            let rest = fb.let_(Ty::I64, div(m, 10), |_, q| {
-                if_(eq(q.clone(), int(0)), Expr::Unit, call(me, vec![sub(a, int(1)), q]), Ty::Unit)
-            });
+            let rest =
+                fb.let_(Ty::I64, div(m, 10), |_, q| if_(eq(q.clone(), int(0)), Expr::Unit, call(me, vec![sub(a, int(1)), q]), Ty::Unit));
             let body = fb.seq(digit, rest);
             fb.finish("rt.write_digits", Ty::Unit, body)
         });
@@ -1719,9 +1692,8 @@ mod tests {
             });
             fb.finish("run", Ty::I64, body)
         });
-        let flush_all = t.memo("flush_all", |_, _| {
-            Fb::new(&[]).finish("flush_all", Ty::Unit, call(flush, vec![int(QUICK_BASE + MIN_BLOCK / 2)]))
-        });
+        let flush_all =
+            t.memo("flush_all", |_, _| Fb::new(&[]).finish("flush_all", Ty::Unit, call(flush, vec![int(QUICK_BASE + MIN_BLOCK / 2)])));
         let longer = t.memo("longer", |_, _| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
             let (p, n, w) = (fb.p(0), fb.p(1), fb.p(2));
@@ -1732,12 +1704,8 @@ mod tests {
             fb.finish("longer", Ty::I64, body)
         });
         t.define(main, Fb::new(&[]).finish("main", Ty::I64, call(run, vec![int(0)])));
-        let import = |name: &str, params: usize, ret: Ty| Import {
-            module: "t".into(),
-            name: name.into(),
-            params: vec![Ty::I64; params],
-            ret,
-        };
+        let import =
+            |name: &str, params: usize, ret: Ty| Import { module: "t".into(), name: name.into(), params: vec![Ty::I64; params], ret };
         let imports = vec![import("next", 1, Ty::I64), import("word", 0, Ty::I64), import("zeroed", 2, Ty::Unit)];
         let exports = [("alloc", filled), ("free", free), ("flush", flush_all), ("extend", longer)]
             .map(|(name, func)| Export { name: name.into(), func })

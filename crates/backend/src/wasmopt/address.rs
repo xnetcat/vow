@@ -265,7 +265,9 @@ impl<'a> Addresses<'a> {
                     };
                     let write = |o: Op| {
                         let param = |k: usize| add(Step::Take(turn.args[k]));
-                        self.fold(o, &turn, &root, &mut MAX_REPEATED.clone(), &|o| add(Step::Take(o)), &param, &|op, a, b, _| add(Step::Make(op, a, b)))
+                        self.fold(o, &turn, &root, &mut MAX_REPEATED.clone(), &|o| add(Step::Take(o)), &param, &|op, a, b, _| {
+                            add(Step::Make(op, a, b))
+                        })
                     };
                     let (Some(base), Some(index)) = (write(sum.0), write(sum.1)) else { continue };
                     firsts.push(First { sum, disp: addr.disp, part, steps: steps.into_inner(), base, index });

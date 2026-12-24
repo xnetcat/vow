@@ -66,15 +66,18 @@ impl Checker<'_> {
             }
         }
         let Some(rest) = arms.iter().find(|a| is_rest(a)) else { return Ok(arms) };
-        let missing: Vec<usize> =
-            (0..data.ctors.len()).filter(|&i| !arms.iter().any(|a| a.ctor == data.ctors[i].name)).collect();
+        let missing: Vec<usize> = (0..data.ctors.len()).filter(|&i| !arms.iter().any(|a| a.ctor == data.ctors[i].name)).collect();
         if missing.is_empty() && &*rest.ctor == REST {
             return self.err(E_REST_USELESS, rest.span, format!("the arm `_` is never reached: every constructor of `{name}` has an arm"));
         }
         let size = tree_size(&rest.body, MAX_COPIED);
         self.copied = self.copied.saturating_add(size.saturating_mul(missing.len().saturating_sub(1) as u64));
         if self.copied > MAX_COPIED {
-            let d = Diag::new(E_REST_TOO_LARGE, rest.span, "the arms `_` of this declaration stand for too much text: each is checked once for every constructor it covers");
+            let d = Diag::new(
+                E_REST_TOO_LARGE,
+                rest.span,
+                "the arms `_` of this declaration stand for too much text: each is checked once for every constructor it covers",
+            );
             self.diags.push(d.note("move the body of the arm into a function"));
             return Err(());
         }
@@ -87,7 +90,13 @@ impl Checker<'_> {
             }
             let n = u32::try_from(c.fields.len()).unwrap_or(u32::MAX);
             let body = map_free(&rest.body, u32::from(proof), &|v| v.saturating_add(n));
-            out.push(Arm { ctor: c.name.clone(), binders: vec![Name::from("_"); c.fields.len()], mults: Vec::new(), body, span: rest.span });
+            out.push(Arm {
+                ctor: c.name.clone(),
+                binders: vec![Name::from("_"); c.fields.len()],
+                mults: Vec::new(),
+                body,
+                span: rest.span,
+            });
         }
         if let Some((ctor, field)) = lost.first() {
             let mut d = Diag::new(
@@ -140,7 +149,9 @@ impl Checker<'_> {
         let d = Diag::new(
             E_VARIABLE_IS_CTOR,
             arm.span,
-            format!("`{name}` in this pattern is a variable, which takes every `{data}` and is not used, not the constructor `{data}.{name}`"),
+            format!(
+                "`{name}` in this pattern is a variable, which takes every `{data}` and is not used, not the constructor `{data}.{name}`"
+            ),
         );
         self.diags.push(d.note(format!("write `{name}()` for the constructor, or `_` for any value")));
         Err(())

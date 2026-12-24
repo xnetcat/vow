@@ -28,8 +28,8 @@
 //!
 //! `words.rs` has other operations in place of those of NEON, for versions whose registers are two general ones.
 
-use super::{words, Half, Isa, Kernel, Lane, Mem, Reg, ReduceOp, Version, Vi, Vop, NO};
-use crate::a64::neon::{self, Bits, Pick, V2, V3, VF2, VF3, VLong};
+use super::{words, Half, Isa, Kernel, Lane, Mem, ReduceOp, Reg, Version, Vi, Vop, NO};
+use crate::a64::neon::{self, Bits, Pick, VLong, V2, V3, VF2, VF3};
 use crate::a64::{self, Asm, Cc, Else, Label, Logic, Shift, Step, SP, V0, X16, X17};
 use crate::a64low::MEMORY;
 use crate::mir::{Fun, Inst, Map};
@@ -80,7 +80,9 @@ pub(super) fn join(v: &mut Version) {
                 let shift = |r: Reg| {
                     let q = made[r as usize].filter(|_| read[r as usize].len() == 1)?;
                     match v.body[q].op {
-                        Vop::ShrU(from, k) | Vop::ShrS(from, k) if from as u8 == l as u8 + 1 && (1..=8 * l.bytes()).contains(&k) => Some((q, k)),
+                        Vop::ShrU(from, k) | Vop::ShrS(from, k) if from as u8 == l as u8 + 1 && (1..=8 * l.bytes()).contains(&k) => {
+                            Some((q, k))
+                        }
                         _ => None,
                     }
                 };
@@ -124,7 +126,14 @@ const REGS: [u8; 31] = {
     let mut all = [0; 31];
     let mut k = 0;
     while k < 31 {
-        all[k] = V0 + if k < 8 { k } else if k < 23 { k + 8 } else { k - 15 } as u8;
+        all[k] = V0
+            + if k < 8 {
+                k
+            } else if k < 23 {
+                k + 8
+            } else {
+                k - 15
+            } as u8;
         k += 1;
     }
     all
@@ -134,7 +143,11 @@ const FREE: usize = 23;
 
 /// The registers for `isa`, and how many of them a call may destroy.
 fn registers(isa: Isa) -> (&'static [u8], usize) {
-    if isa == Isa::Words { (&words::REGS, 0) } else { (&REGS, FREE) }
+    if isa == Isa::Words {
+        (&words::REGS, 0)
+    } else {
+        (&REGS, FREE)
+    }
 }
 
 /// An instruction with its registers. `before`: what is first moved to `d`, where the
@@ -381,7 +394,11 @@ fn emit(asm: &mut Asm, k: &Kernel) {
         .map(|p| {
             let at = || code().filter_map(|i| i.mem.filter(|m| m.ptr == p).map(|m| (moves(i.op), i64::from(m.disp))));
             let near = |(s, d): (u8, i64)| if k.versions[0].isa == Isa::Words { a64::pair_offset(d) } else { neon::offset(s, d) };
-            if at().all(near) { 0 } else { at().map(|a| a.1).min().unwrap_or(0) }
+            if at().all(near) {
+                0
+            } else {
+                at().map(|a| a.1).min().unwrap_or(0)
+            }
         })
         .collect();
     for (p, b) in bias.iter().enumerate() {
@@ -424,7 +441,8 @@ impl Gen<'_> {
         code.setup.iter().for_each(|i| self.inst(i, bottom));
         self.asm.align(16);
         self.asm.bind(top);
-        let exact = code.body.iter().find_map(|i| if let Vop::Leave { exact: true, lane, before } = i.op { Some((lane, before)) } else { None });
+        let exact =
+            code.body.iter().find_map(|i| if let Vop::Leave { exact: true, lane, before } = i.op { Some((lane, before)) } else { None });
         let to = if exact.is_some() { out } else { bottom };
         self.body(&code.body, to);
         for (p, s) in self.k.ptrs.iter().enumerate() {
@@ -604,8 +622,12 @@ impl Gen<'_> {
             }
             Vop::Extend { from, signed, high } => neon::extend(signed, high, of(from), d, a, 0),
             Vop::ShlLong(Half { from, signed, high }, k) => neon::extend(signed, high, of(from), d, a, k),
-            Vop::AddWide { sub, half } => neon::add_long(if sub { VLong::SubWide } else { VLong::AddWide }, half.signed, half.high, of(half.from), d, a, b),
-            Vop::AddLong { sub, half } => neon::add_long(if sub { VLong::Sub } else { VLong::Add }, half.signed, half.high, of(half.from), d, a, b),
+            Vop::AddWide { sub, half } => {
+                neon::add_long(if sub { VLong::SubWide } else { VLong::AddWide }, half.signed, half.high, of(half.from), d, a, b)
+            }
+            Vop::AddLong { sub, half } => {
+                neon::add_long(if sub { VLong::Sub } else { VLong::Add }, half.signed, half.high, of(half.from), d, a, b)
+            }
             Vop::ShrNarrow(l, k) => neon::shr_narrow(false, of(l), d, a, k),
             Vop::ShrNarrowHigh(l, k) => neon::shr_narrow(true, of(l), d, b, k),
             Vop::Even(l) => neon::pick(Pick::Even, of(l), d, a, b),

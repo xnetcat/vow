@@ -135,10 +135,7 @@ impl<'a> Measure<'a> {
                 if tail && *func == self.fid {
                     // Wasm: a `local.set` per parameter slot, `br` + 5-byte LEB.
                     // x86: a copy per parameter slot, `jmp` rel32.
-                    self.bytes(
-                        params.saturating_mul(WASM_LOCAL_OP).saturating_add(6),
-                        params.saturating_mul(X86_COPY).saturating_add(5),
-                    );
+                    self.bytes(params.saturating_mul(WASM_LOCAL_OP).saturating_add(6), params.saturating_mul(X86_COPY).saturating_add(5));
                 } else {
                     // Wasm: `call` + 5-byte LEB. x86: copies of arguments and results, `call`.
                     self.r.out = self.r.out.max(copies);

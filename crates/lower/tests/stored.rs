@@ -74,8 +74,12 @@ fn every_maker_is_found() {
         // Even ones hold nothing, odd ones a number.
         let arms: String = (0..n)
             .map(|k| match k % 2 {
-                0 => format!("if k == {k} {{ fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, a: i64) => a * 100 + {k}, nothing) }} else "),
-                _ => format!("if k == {k} {{ fun.new(i64, i64, i64, k, proc(ref e: i64, a: i64) => a * 100 + e, proc(e: i64) => Unit.unit) }} else "),
+                0 => format!(
+                    "if k == {k} {{ fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, a: i64) => a * 100 + {k}, nothing) }} else "
+                ),
+                _ => format!(
+                    "if k == {k} {{ fun.new(i64, i64, i64, k, proc(ref e: i64, a: i64) => a * 100 + e, proc(e: i64) => Unit.unit) }} else "
+                ),
             })
             .collect();
         let src = format!(
@@ -353,15 +357,26 @@ proc main() -> i64 { let s = maybe(0); io.print_i64(ask(s)); drop_slot(s); 0 }")
 fn ownership() {
     let holds = "proc main() -> i64 { let s = \"x\"; let f = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, a: i64) => Str.len(s), nothing); Str.drop(s); use(f, 1) }";
     rejected(holds, "E2509");
-    rejected("proc f(ref s: Str) -> fun.Proc(i64, i64) { fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, a: i64) => Str.len(s), nothing) }", "E2509");
+    rejected(
+        "proc f(ref s: Str) -> fun.Proc(i64, i64) { fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, a: i64) => Str.len(s), nothing) }",
+        "E2509",
+    );
     // The environment is only lent to a call, and freed by neither it nor a second drop.
-    let env = |call: &str| format!("proc f(s: Str) -> fun.Proc(i64, Str) {{ fun.new(Str, i64, Str, s, proc(ref e: Str, a: i64) => {call}, free) }}");
+    let env = |call: &str| {
+        format!("proc f(s: Str) -> fun.Proc(i64, Str) {{ fun.new(Str, i64, Str, s, proc(ref e: Str, a: i64) => {call}, free) }}")
+    };
     rejected(&env("e"), "E2505");
     rejected(&env("{ Str.drop(e); \"\" }"), "E2505");
-    rejected("proc f(s: Str) -> fun.Proc(i64, i64) { fun.new(Str, i64, i64, s, proc(ref e: Str, a: i64) => a, proc(e: Str) => Unit.unit) }", "E2503");
+    rejected(
+        "proc f(s: Str) -> fun.Proc(i64, i64) { fun.new(Str, i64, i64, s, proc(ref e: Str, a: i64) => a, proc(e: Str) => Unit.unit) }",
+        "E2503",
+    );
     rejected("proc f(s: Str) -> fun.Proc(i64, i64) { let g = length(s); Str.drop(s); g }", "E2502");
     // An owned environment where a lent one is asked for, and the reverse.
-    rejected("proc f(s: Str) -> fun.Proc(i64, i64) { fun.new(Str, i64, i64, s, proc(e: Str, a: i64) => { Str.drop(e); a }, free) }", "E2023");
+    rejected(
+        "proc f(s: Str) -> fun.Proc(i64, i64) { fun.new(Str, i64, i64, s, proc(e: Str, a: i64) => { Str.drop(e); a }, free) }",
+        "E2023",
+    );
     rejected("proc f(s: Str) -> fun.Once(i64, i64) { fun.once(Str, i64, i64, s, proc(ref e: Str, a: i64) => a, free) }", "E2023");
     // Forgotten, dropped twice, called after the drop, run twice, lent and given away at once.
     let once = "proc o() -> fun.Once(i64, i64) { fun.once(Unit, i64, i64, Unit.unit, proc(e: Unit, a: i64) => a, nothing) }";

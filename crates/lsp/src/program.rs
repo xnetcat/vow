@@ -274,7 +274,9 @@ fn roots(d: &Decl) -> Vec<TermRef> {
     match d {
         Decl::Data(d) => types(&d.params).into_iter().chain(d.ctors.iter().flat_map(|c| types(&c.fields))).collect(),
         Decl::Fn(_) | Decl::Rec(_) => {
-            let of = |f: &FnDecl| types(&f.params).into_iter().chain([f.ret.clone()]).chain(f.decreases.clone()).chain([f.body.clone()]).collect::<Vec<_>>();
+            let of = |f: &FnDecl| {
+                types(&f.params).into_iter().chain([f.ret.clone()]).chain(f.decreases.clone()).chain([f.body.clone()]).collect::<Vec<_>>()
+            };
             d.fns().flat_map(of).collect()
         }
         Decl::Extern(e) => types(&e.params).into_iter().chain([e.ret.clone()]).collect(),
@@ -296,7 +298,9 @@ pub(crate) fn children(t: &Term) -> Vec<TermRef> {
         | Term::Str { .. }
         | Term::Auto { .. }
         | Term::Float { .. } => Vec::new(),
-        Term::Pi { dom: a, cod: b, .. } | Term::Lam { dom: a, body: b, .. } | Term::App { fun: a, arg: b, .. } => vec![a.clone(), b.clone()],
+        Term::Pi { dom: a, cod: b, .. } | Term::Lam { dom: a, body: b, .. } | Term::App { fun: a, arg: b, .. } => {
+            vec![a.clone(), b.clone()]
+        }
         Term::Let { ty, val, body, .. } => ty.iter().chain([val, body]).cloned().collect(),
         Term::Eq { ty, lhs, rhs, .. } => vec![ty.clone(), lhs.clone(), rhs.clone()],
         Term::Refl { ty, val, .. } => vec![ty.clone(), val.clone()],
@@ -342,7 +346,10 @@ impl Renaming {
             Decl::TypeConst(t) => format!("{:?} {:?}", t.sort, mults(&t.params)),
             Decl::Axiom(_) => String::new(),
         };
-        if std::mem::discriminant(old) != std::mem::discriminant(new) || head(old) != head(new) || old.names().zip(new.names()).any(|(a, b)| !self.global(a, b)) {
+        if std::mem::discriminant(old) != std::mem::discriminant(new)
+            || head(old) != head(new)
+            || old.names().zip(new.names()).any(|(a, b)| !self.global(a, b))
+        {
             return false;
         }
         if let (Decl::Data(a), Decl::Data(b)) = (old, new) {
@@ -350,7 +357,9 @@ impl Renaming {
                 a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.mult == b.mult && renamed(&self.field, &a.name, &b.name))
             };
             let ctors = a.ctors.iter().zip(&b.ctors);
-            if a.ctors.len() != b.ctors.len() || !ctors.into_iter().all(|(a, b)| renamed(&self.constructor, &a.name, &b.name) && fields(&a.fields, &b.fields)) {
+            if a.ctors.len() != b.ctors.len()
+                || !ctors.into_iter().all(|(a, b)| renamed(&self.constructor, &a.name, &b.name) && fields(&a.fields, &b.fields))
+            {
                 return false;
             }
         }
@@ -385,7 +394,9 @@ impl Renaming {
         let between = |s: &str| s.replace(word, "");
         let words = |s: &str| s.split(|c| !word(c)).map(str::to_string).collect::<Vec<_>>();
         let (x, y) = (words(a), words(b));
-        between(a) == between(b) && x.len() == y.len() && x.iter().zip(&y).all(|(a, b)| renamed(&self.constructor, a, b) || renamed(&self.field, a, b))
+        between(a) == between(b)
+            && x.len() == y.len()
+            && x.iter().zip(&y).all(|(a, b)| renamed(&self.constructor, a, b) || renamed(&self.field, a, b))
     }
 
     /// Whether two terms are the same but for the terms in them.
@@ -398,13 +409,22 @@ impl Renaming {
             (Term::Str { bytes: a, .. }, Term::Str { bytes: b, .. }) => a == b,
             (Term::Float { bits: a, .. }, Term::Float { bits: b, .. }) => a == b,
             (Term::Pi { mult: a, .. }, Term::Pi { mult: b, .. }) | (Term::Lam { mult: a, .. }, Term::Lam { mult: b, .. }) => a == b,
-            (Term::Let { mult: a, ty: t, run: r, .. }, Term::Let { mult: b, ty: u, run: s, .. }) => a == b && t.is_some() == u.is_some() && r == s,
-            (Term::Match { eq_name: p, motive: m, arms: x, scrut_ty: t, borrow: r, .. }, Term::Match { eq_name: q, motive: n, arms: y, scrut_ty: u, borrow: s, .. }) => {
-                let same = |(a, b): (&vow_core::Arm, &vow_core::Arm)| renamed(&self.constructor, &a.ctor, &b.ctor) && a.binders.len() == b.binders.len() && a.mults == b.mults;
+            (Term::Let { mult: a, ty: t, run: r, .. }, Term::Let { mult: b, ty: u, run: s, .. }) => {
+                a == b && t.is_some() == u.is_some() && r == s
+            }
+            (
+                Term::Match { eq_name: p, motive: m, arms: x, scrut_ty: t, borrow: r, .. },
+                Term::Match { eq_name: q, motive: n, arms: y, scrut_ty: u, borrow: s, .. },
+            ) => {
+                let same = |(a, b): (&vow_core::Arm, &vow_core::Arm)| {
+                    renamed(&self.constructor, &a.ctor, &b.ctor) && a.binders.len() == b.binders.len() && a.mults == b.mults
+                };
                 let arms = x.len() == y.len() && x.iter().zip(y).all(same);
                 arms && p.is_some() == q.is_some() && m.is_some() == n.is_some() && t.is_some() == u.is_some() && r == s
             }
-            (Term::Loop { vars: a, .. }, Term::Loop { vars: b, .. }) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.mult == b.mult),
+            (Term::Loop { vars: a, .. }, Term::Loop { vars: b, .. }) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.mult == b.mult)
+            }
             (Term::Field { field: a, .. }, Term::Field { field: b, .. }) => renamed(&self.field, a, b),
             (Term::ByType { form: a, .. }, Term::ByType { form: b, .. }) => a == b,
             (Term::App { .. }, Term::App { .. })

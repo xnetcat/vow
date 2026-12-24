@@ -41,7 +41,11 @@ fn words(a: &[u8]) -> Vec<&[u8]> {
 }
 
 fn find(a: &[u8], b: &[u8]) -> Option<usize> {
-    if b.is_empty() { Some(0) } else { a.windows(b.len()).position(|w| w == b) }
+    if b.is_empty() {
+        Some(0)
+    } else {
+        a.windows(b.len()).position(|w| w == b)
+    }
 }
 
 fn split<'a>(mut a: &'a [u8], b: &[u8]) -> Vec<&'a [u8]> {
@@ -132,7 +136,11 @@ fn expected(op: &str, a: &[u8], b: &[u8]) -> String {
         "tohex" => format!("{:x}", parse(a).unwrap_or(0)),
         "lines" => {
             let whole = a.strip_suffix(b"\n").unwrap_or(a);
-            if a.is_empty() { String::new() } else { list(whole.split(|b| *b == b'\n')) }
+            if a.is_empty() {
+                String::new()
+            } else {
+                list(whole.split(|b| *b == b'\n'))
+            }
         }
         "words" => list(words(a)),
         "sort" => {
@@ -192,8 +200,8 @@ fn dates(ns: i64) -> String {
 }
 
 const OPERATIONS: [&str; 19] = [
-    "find", "contains", "starts", "ends", "compare", "same", "split", "join", "query", "slice", "trim", "parse", "hex", "tohex",
-    "lines", "words", "sort", "decode", "ip",
+    "find", "contains", "starts", "ends", "compare", "same", "split", "join", "query", "slice", "trim", "parse", "hex", "tohex", "lines",
+    "words", "sort", "decode", "ip",
 ];
 
 /// A text in which matches, separators and odd bytes are likely.
@@ -422,9 +430,7 @@ fn file_operation(dir: &Path, op: &str, a: &[u8], b: &[u8]) -> String {
     let r = match op {
         "read" => std::fs::read(&a_path).map(|v| format!(" {}", encode(&v))),
         "write" => done(std::fs::write(&a_path, b)),
-        "append" => {
-            done(std::fs::OpenOptions::new().append(true).create(true).open(&a_path).and_then(|mut f| f.write_all(b)))
-        }
+        "append" => done(std::fs::OpenOptions::new().append(true).create(true).open(&a_path).and_then(|mut f| f.write_all(b))),
         "new" => done(std::fs::OpenOptions::new().write(true).create_new(true).open(&a_path).and_then(|mut f| f.write_all(b))),
         "patch" => std::fs::OpenOptions::new().read(true).write(true).open(&a_path).and_then(|f| {
             f.write_all_at(b, 3)?;
@@ -481,7 +487,11 @@ fn some_name(rng: &mut Rng) -> Vec<u8> {
         name.extend(one(rng));
     }
     // Not above the directory of the test, and no absolute path.
-    if name.starts_with(b"/") || name.windows(2).any(|w| w == b"..") { b"a/../b".to_vec() } else { name }
+    if name.starts_with(b"/") || name.windows(2).any(|w| w == b"..") {
+        b"a/../b".to_vec()
+    } else {
+        name
+    }
 }
 
 /// Random operations on files have the results that Rust's library has, on every target and
@@ -583,9 +593,8 @@ fn lines_through_a_reader_and_a_writer() {
     let p = program("crates/cli/tests/outside/lines.vow");
     let mut rng = Rng(3);
     let dir = Dir::new("lines");
-    let mut inputs: Vec<(Vec<u8>, usize)> = [&b""[..], b"\n", b"a", b"a\n", b"\n\n", b"abc\nabcd\n", b"abc\nabc", b"abcd"]
-        .map(|v| (v.to_vec(), 3))
-        .to_vec();
+    let mut inputs: Vec<(Vec<u8>, usize)> =
+        [&b""[..], b"\n", b"a", b"a\n", b"\n\n", b"abc\nabcd\n", b"abc\nabc", b"abcd"].map(|v| (v.to_vec(), 3)).to_vec();
     for bytes in [100, 65_536, 200_000] {
         inputs.push((some_lines(&mut rng, bytes), usize::MAX >> 1));
     }
@@ -635,12 +644,7 @@ fn lines_through_a_reader_and_a_writer() {
 fn slow_input() {
     let p = program("crates/cli/tests/outside/lines.vow");
     for target in TARGETS {
-        let mut child = p
-            .command(target)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("start");
+        let mut child = p.command(target).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().expect("start");
         let mut to = child.stdin.take().expect("stdin");
         for piece in ["one\ntw", "o", "\n", "\nfour", "", " and more"] {
             to.write_all(piece.as_bytes()).expect("write");
@@ -736,9 +740,8 @@ fn failed_or_same(good: &Outcome, failed: &Outcome, what: &str) {
 
 #[test]
 fn every_operation_can_fail() {
-    let files = |paths: &'static [&'static str]| {
-        move |w: &World| paths.iter().map(|p| w.file(p).unwrap_or(b"(none)").to_vec()).collect::<Vec<_>>()
-    };
+    let files =
+        |paths: &'static [&'static str]| move |w: &World| paths.iter().map(|p| w.file(p).unwrap_or(b"(none)").to_vec()).collect::<Vec<_>>();
     let lines = program("crates/cli/tests/outside/lines.vow");
     for path in ["-", "/out"] {
         let input = "first\nsecond\n\nlast";
@@ -798,13 +801,19 @@ fn every_operation_can_fail() {
     let script = "write a hello\nappend a more\nnew b x\npatch a XY\ncopy a c\nrename c d\nmkdirs x%2fy%2fz\nlist x\nlist %2f\n\
                   read a\nstat a\nstat x\nexists b\nremove b\nrmdir x%2fy%2fz\n";
     let setup = |w: &mut World| w.set_stdin(script);
-    let good = with_faults(program("crates/cli/tests/outside/files.vow"), &[EIO], setup, |_| Vec::new(), |good, failed, what| {
-        assert!(failed.result != 0 || failed.output != good.output || failed == good, "{what}");
-        if failed.result == 0 {
-            let count = |o: &Outcome| o.output.iter().filter(|b| **b == b'\n').count();
-            assert_eq!(count(failed), count(good), "{what}");
-        }
-    });
+    let good = with_faults(
+        program("crates/cli/tests/outside/files.vow"),
+        &[EIO],
+        setup,
+        |_| Vec::new(),
+        |good, failed, what| {
+            assert!(failed.result != 0 || failed.output != good.output || failed == good, "{what}");
+            if failed.result == 0 {
+                let count = |o: &Outcome| o.output.iter().filter(|b| **b == b'\n').count();
+                assert_eq!(count(failed), count(good), "{what}");
+            }
+        },
+    );
     let want = "ok\nok\nok\nok 9\nok 9\nok\nok\nok y,\nok a,b,d,proc,x,\nok helXYmore\nok 8 9\nok 4 0\nyes\nok\nok\n";
     assert_eq!(String::from_utf8_lossy(&good.output), want);
 }

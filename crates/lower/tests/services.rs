@@ -217,7 +217,9 @@ proc main() -> i64 {
 #[test]
 fn the_types_are_checked() {
     let store = |src: &str| wrong(&format!("{STORE}{src}"));
-    let get = |body: &str| format!("proc main() -> i64 {{ provide Store(Str) {{ get(k) => {body}, put(k, v) => Str.drop(v), both(a, i, _) => 1, each(f, x) => 1 }} {{ 0 }} }}");
+    let get = |body: &str| {
+        format!("proc main() -> i64 {{ provide Store(Str) {{ get(k) => {body}, put(k, v) => Str.drop(v), both(a, i, _) => 1, each(f, x) => 1 }} {{ 0 }} }}")
+    };
     check_files(&["std/vec.vow", "std/fun.vow", &format!("{STORE}{}", get("Maybe.none(Str)"))]).expect("the right one");
     assert_eq!(store(&get("Maybe.none(i64)")), ["E2002"]);
     assert_eq!(store(&get("Maybe.none(Str)").replace("Str.drop(v)", "Unit.unit")), ["E2503"]);

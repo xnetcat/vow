@@ -111,7 +111,8 @@ fn scratch(ext: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("lower-{}-{n}.{ext}", std::process::id()))
 }
 
-const OPTS: Options = Options { optimize: false, bounds_checks: true, vectors: Vectors::Auto, most_memory: None, deletes_itself: false, threads: false };
+const OPTS: Options =
+    Options { optimize: false, bounds_checks: true, vectors: Vectors::Auto, most_memory: None, deletes_itself: false, threads: false };
 
 /// The target whose programs run here.
 pub fn host() -> Target {
@@ -427,7 +428,6 @@ pub fn expected_sorted(n: i64, seed: i64) -> String {
     v.sort();
     v.iter().map(|x| format!("{x}\n")).collect()
 }
-
 
 /// Modules with threads for [`race::Machine`], by the plain and by the optimising emitter, and each
 /// also with threads that sleep soon.

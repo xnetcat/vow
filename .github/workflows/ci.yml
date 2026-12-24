@@ -44,8 +44,7 @@ jobs:
         with:
           components: clippy rustfmt
           cache: clippy
-      # The format check is off until the code has an agreed rustfmt style (ci/format.sh).
-      # - run: ci/format.sh
+      - run: ci/format.sh
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:

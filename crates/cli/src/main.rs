@@ -11,7 +11,10 @@ use std::process::ExitCode;
 use vow_cli::commands::{guide, help};
 use vow_cli::files::write_file;
 use vow_cli::json::Json;
-use vow_cli::{build, commands, host, check_loaded, complain, load, new_checker, new_checker_with, render, say, web, Checked, DeclChecker, Target, FIRST_USER_FILE, NO_HOST};
+use vow_cli::{
+    build, check_loaded, commands, complain, host, load, new_checker, new_checker_with, render, say, web, Checked, DeclChecker, Target,
+    FIRST_USER_FILE, NO_HOST,
+};
 use vow_core::Diag;
 
 const TARGETS: &str = "wasm, linux-x86_64, linux-arm64, macos-arm64 or web";
@@ -245,7 +248,11 @@ fn summary(c: &Checked) -> String {
             }
         }
     }
-    format!("ok: {} declarations, {} reused from cache, {second}; axioms used: {axioms}{laws}{packages}", c.declarations, c.checker.reused())
+    format!(
+        "ok: {} declarations, {} reused from cache, {second}; axioms used: {axioms}{laws}{packages}",
+        c.declarations,
+        c.checker.reused()
+    )
 }
 
 /// Prints diagnostics and the summary (text) or the JSON document.
@@ -267,7 +274,11 @@ fn report(args: &Args, c: &Checked, diags: &[Diag]) {
                         .iter()
                         .map(|p| {
                             let names = |v: &[String]| Json::Arr(v.iter().map(|a| Json::str(a.clone())).collect());
-                            Json::Obj(vec![("name", Json::str(p.name.clone())), ("axioms", names(&p.axioms)), ("externs", names(&p.externs))])
+                            Json::Obj(vec![
+                                ("name", Json::str(p.name.clone())),
+                                ("axioms", names(&p.axioms)),
+                                ("externs", names(&p.externs)),
+                            ])
                         })
                         .collect(),
                 ),

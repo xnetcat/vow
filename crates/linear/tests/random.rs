@@ -500,9 +500,9 @@ impl Gen {
         }
         let body = self.body(tail);
         self.ctx.truncate(base);
-        lets.into_iter().rev().fold(body, |body, (mult, val, run)| {
-            rc(Term::Let { mult, name: Rc::from("x"), ty: Some(hole()), val, body, span: sp(), run })
-        })
+        lets.into_iter()
+            .rev()
+            .fold(body, |body, (mult, val, run)| rc(Term::Let { mult, name: Rc::from("x"), ty: Some(hole()), val, body, span: sp(), run }))
     }
 
     fn match_(&mut self, tail: bool) -> TermRef {
@@ -689,11 +689,7 @@ impl Gen {
             for &l in &cons {
                 self.ctx[l].avail = false;
             }
-            let value = if cons.is_empty() {
-                self.value()
-            } else {
-                apps(global("sink"), cons.iter().map(|&l| self.var(l)).collect())
-            };
+            let value = if cons.is_empty() { self.value() } else { apps(global("sink"), cons.iter().map(|&l| self.var(l)).collect()) };
             return rc(Term::Break { value, span: sp() });
         }
         let mut reserved = Vec::new();
@@ -754,9 +750,17 @@ struct VI {
 #[derive(Clone)]
 enum Ev {
     /// `out`: from where it may be done, seeing the lambdas around.
-    Use { id: usize, borrow: bool, depth: u32, out: bool },
+    Use {
+        id: usize,
+        borrow: bool,
+        depth: u32,
+        out: bool,
+    },
     /// A function variable is called, handed down or named again.
-    Fun { id: usize, out: bool },
+    Fun {
+        id: usize,
+        out: bool,
+    },
     CallEnd(Vec<usize>),
     Scope(Vec<usize>),
     Sub(Vec<Path>),
@@ -979,9 +983,7 @@ impl Reference<'_> {
         }
         args.reverse();
         let (kind, ps) = match head {
-            Term::Global { name, .. } => {
-                (vow_linear::Signatures::runs(self.sigs, name)?, vow_linear::Signatures::params(self.sigs, name)?)
-            }
+            Term::Global { name, .. } => (vow_linear::Signatures::runs(self.sigs, name)?, vow_linear::Signatures::params(self.sigs, name)?),
             // The types the generator gives to variables have no effects.
             Term::Var { idx, .. } => (FnKind::Total, self.resolve(*idx, cx).and_then(|id| self.funs[id].clone())?),
             _ => return None,
@@ -1152,8 +1154,7 @@ impl Reference<'_> {
                 let mut owner = None;
                 let a = match &**scrut {
                     Term::Var { idx, .. }
-                        if cx.env.len() > *idx as usize
-                            && self.info[cx.env[cx.env.len() - 1 - *idx as usize]].mult == R =>
+                        if cx.env.len() > *idx as usize && self.info[cx.env[cx.env.len() - 1 - *idx as usize]].mult == R =>
                     {
                         // The mark must be there.
                         self.bad |= !borrowed;
@@ -1422,8 +1423,7 @@ fn checker_agrees_with_path_enumerating_reference() {
             sigs.0.iter().filter(|(k, _)| *k != "at").map(|(k, v)| (Rc::from(k.as_str()), v.clone())).collect();
         names.sort_by(|a, b| a.0.cmp(&b.0));
         let n_params = 1 + r.below(4);
-        let mut params: Vec<(Mult, Option<Vec<Mult>>)> =
-            (0..n_params).map(|_| (r.pick(&[M, L, L, R, G]), None)).collect();
+        let mut params: Vec<(Mult, Option<Vec<Mult>>)> = (0..n_params).map(|_| (r.pick(&[M, L, L, R, G]), None)).collect();
         let noise = r.pick(&[0, 15, 50, 120]);
         let budget = 6 + r.below(22) as i32;
         let mut g = Gen { r, ctx: vec![], depth: 0, frame: 0, frames: 0, lp: None, lams: vec![], budget, noise, sigs: names };
@@ -1470,7 +1470,10 @@ fn checker_agrees_with_path_enumerating_reference() {
     assert!(holding >= 1000, "too few functions that borrow: {holding}");
     assert!(accepted * 5 >= compared, "too few accepted: {accepted} of {compared}");
     assert!((compared - accepted) * 5 >= compared, "too few rejected");
-    for code in ["E2501", "E2502", "E2503", "E2504", "E2505", "E2506", "E2507", "E2508", "E2509", "E2510", "E2520", "E2530", "E2532", "E2533", "E2549"] {
+    for code in [
+        "E2501", "E2502", "E2503", "E2504", "E2505", "E2506", "E2507", "E2508", "E2509", "E2510", "E2520", "E2530", "E2532", "E2533",
+        "E2549",
+    ] {
         assert!(codes.iter().any(|(c, _)| *c == code), "the generator never produced {code}");
     }
 }

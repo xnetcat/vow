@@ -11,7 +11,7 @@ mod kc;
 
 use common::terms::*;
 use common::*;
-use kc::{arr, ap, data, eq, func, func_dec, gp, int as nint, lam, p, typ, x, N};
+use kc::{ap, arr, data, eq, func, func_dec, gp, int as nint, lam, p, typ, x, N};
 use vow_core::{Decl, ExternDecl, FnDecl, FnKind, Link, Mult, Param, Run, Sort, Span, Term, TermRef};
 use vow_kernel::Env;
 use vow_recheck::Rechecker;
@@ -352,7 +352,8 @@ fn match_motive_not_a_type() {
 #[test]
 fn match_dependent_motive_wrong_arm() {
     // `returns Eq(Bool, z, z)`: arms must prove the instance for their constructor.
-    let tgt = "fn r(b: Bool) -> Eq(Bool, b, b) { match b as z returns Eq(Bool, z, z) { true => refl(Bool, true), false => refl(Bool, false) } }";
+    let tgt =
+        "fn r(b: Bool) -> Eq(Bool, b, b) { match b as z returns Eq(Bool, z, z) { true => refl(Bool, true), false => refl(Bool, false) } }";
     let f = edit_match(|t| {
         let mut t2 = t.clone();
         if let Term::Match { arms, .. } = &mut t2 {
@@ -441,15 +442,9 @@ fn match_equation_wrong_use() {
 fn let_without_type() {
     let tgt = "fn l() -> i64 { let a: i64 = 1; a }";
     let f = body_edit(|t| match &**t {
-        Term::Let { mult, name, val, body, span, run, .. } => Some(mk(Term::Let {
-            mult: *mult,
-            name: name.clone(),
-            ty: None,
-            val: val.clone(),
-            body: body.clone(),
-            span: *span,
-            run: *run,
-        })),
+        Term::Let { mult, name, val, body, span, run, .. } => {
+            Some(mk(Term::Let { mult: *mult, name: name.clone(), ty: None, val: val.clone(), body: body.clone(), span: *span, run: *run }))
+        }
         _ => None,
     });
     mutant("", tgt, f, "E2621", Kernel::Recomputes);
@@ -646,12 +641,7 @@ fn proc_in_a_type() {
 #[test]
 fn proc_call_nested_in_an_expression() {
     let pre = "proc q() -> i64 { 1 }";
-    let d = kc::proc_(
-        "p",
-        vec![],
-        x("i64"),
-        ap(x("i64.add"), vec![ap(x("q"), vec![]), nint(1)]),
-    );
+    let d = kc::proc_("p", vec![], x("i64"), ap(x("i64.add"), vec![ap(x("q"), vec![]), nint(1)]));
     direct(pre, d, "E2615", Kernel::Rejects);
 }
 
@@ -745,7 +735,8 @@ fn hole_rejected() {
 
 // ----- loops -----
 
-const LOOP: &str = "proc s(n: i64) -> i64 { loop (i: i64 = 0, acc: i64 = 0) -> i64 { if i < n { continue(i + 1, acc + i) } else { break(acc) } } }";
+const LOOP: &str =
+    "proc s(n: i64) -> i64 { loop (i: i64 = 0, acc: i64 = 0) -> i64 { if i < n { continue(i + 1, acc + i) } else { break(acc) } } }";
 
 fn edit_loop_body(f: impl Fn(&TermRef) -> Option<TermRef> + Clone) -> impl Fn(&Decl) -> Decl {
     move |d| {
@@ -828,14 +819,12 @@ fn recursion_on_a_rebuilt_value() {
 #[test]
 fn recursion_with_swapped_arguments() {
     let tgt = "fn f(n: Nat, k: Nat) -> Nat { match n { zero => k, succ(m) => f(m, k) } }";
-    let f = body_edit(|t| {
-        match &**t {
-            Term::App { fun, arg, .. } => match &**fun {
-                Term::App { fun: g, arg: a1, .. } if is_global(g, "f") => Some(app(g.clone(), &[arg.clone(), a1.clone()])),
-                _ => None,
-            },
+    let f = body_edit(|t| match &**t {
+        Term::App { fun, arg, .. } => match &**fun {
+            Term::App { fun: g, arg: a1, .. } if is_global(g, "f") => Some(app(g.clone(), &[arg.clone(), a1.clone()])),
             _ => None,
-        }
+        },
+        _ => None,
     });
     mutant(NAT, tgt, f, "E2611", Kernel::Rejects);
 }
@@ -897,12 +886,7 @@ fn decreases_function_never_unfolds() {
 
 #[test]
 fn unfold_lemma_at_the_wrong_type() {
-    let d = func(
-        "t",
-        vec![p("n", x("i64"))],
-        eq(x("i64"), ap(x("count"), vec![x("n")]), nint(0)),
-        ap(x("count.unfold"), vec![x("n")]),
-    );
+    let d = func("t", vec![p("n", x("i64"))], eq(x("i64"), ap(x("count"), vec![x("n")]), nint(0)), ap(x("count.unfold"), vec![x("n")]));
     direct(COUNT, d, "E2602", Kernel::Rejects);
 }
 
@@ -972,16 +956,27 @@ fn auto_on_equal_sides_of_bool_is_accepted() {
 fn short_forms_are_not_elaborated_terms() {
     let left_out = || mk(Term::LeftOut { span: Span::NONE });
     let same = "fn same(ghost n: i64, h: Eq(i64, n, n)) -> i64 { 1 }\n";
-    mutant(same, "fn f(a: i64) -> i64 { same(a, refl(i64, a)) }", |d| {
-        let call = |fun, arg| mk(Term::App { fun, arg, span: Span::NONE });
-        with_body(d, call(call(gl("same"), left_out()), mk(Term::Refl { ty: gl("i64"), val: var(0), span: Span::NONE })))
-    }, "E2621", Kernel::Recomputes);
+    mutant(
+        same,
+        "fn f(a: i64) -> i64 { same(a, refl(i64, a)) }",
+        |d| {
+            let call = |fun, arg| mk(Term::App { fun, arg, span: Span::NONE });
+            with_body(d, call(call(gl("same"), left_out()), mk(Term::Refl { ty: gl("i64"), val: var(0), span: Span::NONE })))
+        },
+        "E2621",
+        Kernel::Recomputes,
+    );
     let shown = |d: &Decl| {
         let args = [mk(Term::Str { bytes: (*b"a").into(), span: Span::NONE }), var(0)];
         with_body(d, mk(Term::ByType { form: vow_core::Form::Show { floats: true }, args, span: Span::NONE }))
     };
     mutant("", "fn f(a: i64) -> Str { std.push_i64(\"a\", a) }", shown, "E2621", Kernel::Recomputes);
-    let element = |d: &Decl| with_body(d, mk(Term::ByType { form: vow_core::Form::At, args: [var(0), mk(Term::Int { value: 1, span: Span::NONE })], span: Span::NONE }));
+    let element = |d: &Decl| {
+        with_body(
+            d,
+            mk(Term::ByType { form: vow_core::Form::At, args: [var(0), mk(Term::Int { value: 1, span: Span::NONE })], span: Span::NONE }),
+        )
+    };
     mutant("", "fn f(ref a: Array(i64, 3)) -> i64 { Array.get(i64, 3, a, 1, auto, auto) }", element, "E2621", Kernel::Recomputes);
 }
 
@@ -1000,15 +995,9 @@ proc eat(s: Str) -> Unit { Str.drop(s) } proc see(ref s: Str) -> Unit { io.print
 /// Marks the first `let` whose value has the head `head` with `run`.
 fn mark(head: &'static str, run: Run) -> impl Fn(&Decl) -> Decl {
     body_edit(move |t| match &**t {
-        Term::Let { mult, name, ty, val, body, span, .. } if is_global(head_of(val), head) => Some(mk(Term::Let {
-            mult: *mult,
-            name: name.clone(),
-            ty: ty.clone(),
-            val: val.clone(),
-            body: body.clone(),
-            span: *span,
-            run,
-        })),
+        Term::Let { mult, name, ty, val, body, span, .. } if is_global(head_of(val), head) => {
+            Some(mk(Term::Let { mult: *mult, name: name.clone(), ty: ty.clone(), val: val.clone(), body: body.clone(), span: *span, run }))
+        }
         _ => None,
     })
 }
@@ -1116,7 +1105,10 @@ proc one() -> i64 { 1 }";
     for (target, head) in [
         ("proc t(n: i64) -> i64 { let h = less(n, 10); let a = one(); let y = need(n, auto); a + y }", "one"),
         ("proc t(n: i64) -> i64 { let h = less(n, 10); let a = one(); let y = need(n, h); a + y }", "one"),
-        ("proc t(n: i64) -> i64 { let k = 4; let a = one(); par let y = need(k, auto), z = id(Eq(i64, k, 4), refl(i64, 4)); a + y }", "one"),
+        (
+            "proc t(n: i64) -> i64 { let k = 4; let a = one(); par let y = need(k, auto), z = id(Eq(i64, k, 4), refl(i64, 4)); a + y }",
+            "one",
+        ),
         ("proc t(n: i64) -> i64 { let h = less(n, 10); let a = one(); need(n, auto) }", "less"),
         ("proc t(n: i64) -> i64 { let h = less(n, 9); let k = less(n, 8); let g = less(n, 10); need(n, g) }", "less"),
         ("proc t(n: i64) -> i64 { let a = one(); par let h = less(a, 10), b = one(); need(a, h) }", "less"),

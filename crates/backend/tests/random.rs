@@ -128,10 +128,7 @@ impl Gen {
     fn types(&mut self) {
         for t in 0..self.rng.below(5) {
             let ctors = (0..1 + self.rng.below(4))
-                .map(|c| CtorDef {
-                    name: format!("C{}_{}", t, c),
-                    fields: (0..self.rng.below(4)).map(|_| self.ty()).collect(),
-                })
+                .map(|c| CtorDef { name: format!("C{}_{}", t, c), fields: (0..self.rng.below(4)).map(|_| self.ty()).collect() })
                 .collect();
             self.types.push(TypeDef { name: format!("T{}", t), ctors });
         }
@@ -194,7 +191,11 @@ impl Gen {
                     let op = [PrimOp::FAdd, PrimOp::FSub, PrimOp::FMax, PrimOp::FMul, PrimOp::FAdd][self.rng.below(5)];
                     sum = if self.rng.chance(50) { prim(op, vec![sum, Expr::Local(*l)]) } else { prim(op, vec![Expr::Local(*l), sum]) };
                 }
-                locals.into_iter().zip(vals).rev().fold(sum, |body, (local, val)| Expr::Let { local, val: Box::new(val), body: Box::new(body) })
+                locals.into_iter().zip(vals).rev().fold(sum, |body, (local, val)| Expr::Let {
+                    local,
+                    val: Box::new(val),
+                    body: Box::new(body),
+                })
             }
             20 => {
                 // The same twice, from locals and constants only.
@@ -239,11 +240,7 @@ impl Gen {
     /// `let b = e; if b == 0 { 1 } else { b }`: a divisor that is never zero.
     fn nonzero(&mut self, e: Expr) -> Expr {
         let b = self.fresh(Ty::I64);
-        Expr::Let {
-            local: b,
-            val: Box::new(e),
-            body: Box::new(if_(eq(Expr::Local(b), int(0)), int(1), Expr::Local(b), Ty::I64)),
-        }
+        Expr::Let { local: b, val: Box::new(e), body: Box::new(if_(eq(Expr::Local(b), int(0)), int(1), Expr::Local(b), Ty::I64)) }
     }
 
     fn call_to(&mut self, f: usize, depth: u32, env: &[(LocalId, Ty)]) -> Expr {
@@ -283,8 +280,7 @@ impl Gen {
             }
             4 if !self.types.is_empty() => self.match_on(ty, d, env, |g, ty, d, env| g.expr(ty, d, env)),
             5 if self.calls_left > 0 => {
-                let callees: Vec<usize> =
-                    (0..self.current).filter(|&f| self.sigs[f].ret == ty && !self.sigs[f].forever).collect();
+                let callees: Vec<usize> = (0..self.current).filter(|&f| self.sigs[f].ret == ty && !self.sigs[f].forever).collect();
                 if callees.is_empty() {
                     return self.leaf(ty, env);
                 }
@@ -394,11 +390,7 @@ impl Gen {
                 }
                 _ => {
                     // effect; e2   (the effect is usually a print)
-                    let effect = if self.rng.chance(60) {
-                        print(self.expr(Ty::I64, d, env))
-                    } else {
-                        self.shaped(Ty::Unit, d, env)
-                    };
+                    let effect = if self.rng.chance(60) { print(self.expr(Ty::I64, d, env)) } else { self.shaped(Ty::Unit, d, env) };
                     let rest = self.expr(Ty::I64, d, env);
                     let u = self.fresh(Ty::Unit);
                     Expr::Let { local: u, val: Box::new(effect), body: Box::new(rest) }
@@ -554,8 +546,7 @@ impl Gen {
         let val = self.expr(Ty::I64, d, env);
         let mut inner = env.to_vec();
         inner.push((a, Ty::I64));
-        let callees: Vec<usize> =
-            (0..self.current).filter(|&f| self.sigs[f].ret == Ty::I64 && !self.sigs[f].forever).collect();
+        let callees: Vec<usize> = (0..self.current).filter(|&f| self.sigs[f].ret == Ty::I64 && !self.sigs[f].forever).collect();
         let b = self.fresh(Ty::I64);
         let call = if callees.is_empty() || self.calls_left == 0 {
             self.expr(Ty::I64, d, &inner)
@@ -635,8 +626,7 @@ impl Gen {
             g.current = f;
             g.locals = g.sigs[f].params.clone();
             g.calls_left = 4;
-            let env: Vec<(LocalId, Ty)> =
-                g.sigs[f].params.iter().enumerate().map(|(i, t)| (LocalId(i as u32), *t)).collect();
+            let env: Vec<(LocalId, Ty)> = g.sigs[f].params.iter().enumerate().map(|(i, t)| (LocalId(i as u32), *t)).collect();
             let ret = g.sigs[f].ret;
             let depth = 3 + g.rng.below(3) as u32;
             let body = if g.sigs[f].forever {

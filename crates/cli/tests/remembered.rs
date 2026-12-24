@@ -489,10 +489,15 @@ fn the_fingerprint_covers_what_is_compiled_in() {
         let text = std::fs::read_to_string(&file).expect("read");
         for (at, _) in text.match_indices("include_str!(\"").chain(text.match_indices("include_bytes!(\"")) {
             let path = text[at..].split('"').nth(1).expect("a path");
-            let full = file.parent().expect("a directory").join(path).canonicalize().unwrap_or_else(|e| panic!("{}: {path}: {e}", file.display()));
+            let full =
+                file.parent().expect("a directory").join(path).canonicalize().unwrap_or_else(|e| panic!("{}: {path}: {e}", file.display()));
             let rel = full.strip_prefix(root()).expect("in the repository").to_path_buf();
             let first = rel.components().next().expect("a part").as_os_str().to_string_lossy().into_owned();
-            assert!(first != "crates" || rel.components().nth(2).is_some_and(|c| c.as_os_str() == "src"), "{} is not covered", rel.display());
+            assert!(
+                first != "crates" || rel.components().nth(2).is_some_and(|c| c.as_os_str() == "src"),
+                "{} is not covered",
+                rel.display()
+            );
             dirs.insert(first);
         }
     }

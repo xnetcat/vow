@@ -206,11 +206,7 @@ pub(super) fn push(fb: &mut Fb, spill: FuncId, p: Expr, size: Expr) -> Expr {
     fb.let_(Ty::I64, record(own(), size.clone()), |fb, r| {
         fb.let_(Ty::I64, load(add(r.clone(), int(8))), |fb, room| {
             let put = fb.seqs(
-                vec![
-                    store(p.clone(), load(r.clone())),
-                    store(r.clone(), p.clone()),
-                    store(add(r, int(8)), sub(room.clone(), int(1))),
-                ],
+                vec![store(p.clone(), load(r.clone())), store(r.clone(), p.clone()), store(add(r, int(8)), sub(room.clone(), int(1)))],
                 Expr::Unit,
             );
             if_(le(room, int(1)), call(spill, vec![p, size]), put, Ty::Unit)
@@ -263,9 +259,7 @@ impl FnTable {
             });
             let area = locked(&mut fb, found);
             let body = fb.let_(Ty::I64, area, |fb, a| {
-                fb.let_(Ty::I64, sub(a, int(NOWHERE)), |fb, own| {
-                    fb.seq(prim(PrimOp::SetOwn, vec![own.clone()]), own)
-                })
+                fb.let_(Ty::I64, sub(a, int(NOWHERE)), |fb, own| fb.seq(prim(PrimOp::SetOwn, vec![own.clone()]), own))
             });
             fb.finish("rt.new_area", Ty::I64, body)
         })
@@ -477,10 +471,7 @@ impl FnTable {
                                             let others = lt(b.clone(), last.clone());
                                             let set_last = store(last.clone(), given.clone());
                                             let list = call(chain, vec![b.clone(), total.clone(), last.clone()]);
-                                            let many = fb.seqs(
-                                                vec![set_last, list, store(r.clone(), add(b.clone(), int(8)))],
-                                                Expr::Unit,
-                                            );
+                                            let many = fb.seqs(vec![set_last, list, store(r.clone(), add(b.clone(), int(8)))], Expr::Unit);
                                             let room = add(sub(batch(total.clone()), n.clone()), int(1));
                                             let first = if_(others.clone(), total.clone(), given.clone(), Ty::I64);
                                             // The size changes, the flag stays.
@@ -508,10 +499,8 @@ impl FnTable {
                         // Too small for a block of this size: back to the heap.
                         let give = t.give_block();
                         let refill = t.refill();
-                        let small = fb.seqs(
-                            vec![store(at.clone(), int(0)), call(give, vec![b.clone()])],
-                            call(refill, vec![total.clone()]),
-                        );
+                        let small =
+                            fb.seqs(vec![store(at.clone(), int(0)), call(give, vec![b.clone()])], call(refill, vec![total.clone()]));
                         ne0(n, cut, small, Ty::I64)
                     })
                 })
@@ -573,11 +562,7 @@ impl FnTable {
                 fb.let_(Ty::I64, size_of(load(b.clone())), |fb, size| {
                     let p = add(b.clone(), int(8));
                     let more = fb.seqs(
-                        vec![
-                            store(p.clone(), load(r.clone())),
-                            store(r.clone(), p.clone()),
-                            bump_word(add(r.clone(), int(8)), int(-1)),
-                        ],
+                        vec![store(p.clone(), load(r.clone())), store(r.clone(), p.clone()), bump_word(add(r.clone(), int(8)), int(-1))],
                         call(me, vec![total.clone(), r, sub(n.clone(), int(1))]),
                     );
                     let more = if_(eq(n, int(1)), p.clone(), more, Ty::I64);
@@ -602,11 +587,7 @@ impl FnTable {
                     let put = fb.seq(store(r.clone(), p.clone()), store(add(r.clone(), int(8)), sub(room.clone(), int(1))));
                     let spare = add(r.clone(), int(SPARES));
                     let full = fb.let_(Ty::I64, load(spare.clone()), |fb, old| {
-                        let start = vec![
-                            store(spare, p),
-                            store(r.clone(), int(0)),
-                            store(add(r.clone(), int(8)), batch(size.clone())),
-                        ];
+                        let start = vec![store(spare, p), store(r.clone(), int(0)), store(add(r.clone(), int(8)), batch(size.clone()))];
                         fb.seqs(start, ne0(old.clone(), call(give, vec![old, r, size]), Expr::Unit, Ty::Unit))
                     });
                     fb.seq(link, if_(eq(room, int(1)), full, put, Ty::Unit))
@@ -654,11 +635,8 @@ impl FnTable {
                 let taken = fb.let_(Ty::I64, from, |fb, from| {
                     fb.let_(Ty::I64, call(take, vec![total]), |fb, b| {
                         let size = size_of(load(b.clone()));
-                        let done = vec![
-                            store(add(own, int(NOWHERE + UNTOUCHED)), from),
-                            count(LIVE_BLOCKS, int(1)),
-                            count(LIVE_BYTES, size),
-                        ];
+                        let done =
+                            vec![store(add(own, int(NOWHERE + UNTOUCHED)), from), count(LIVE_BLOCKS, int(1)), count(LIVE_BYTES, size)];
                         fb.seqs(done, add(b, int(8)))
                     })
                 });
@@ -705,10 +683,7 @@ impl FnTable {
             let mut fb = Fb::new(&[Ty::I64]);
             let a = fb.p(0);
             let first = add(a.clone(), int(STORED + MIN_BLOCK));
-            let one = fb.seq(
-                call(lists, vec![first, int(MIN_BLOCK)]),
-                call(me, vec![load(add(a.clone(), int(NEXT)))]),
-            );
+            let one = fb.seq(call(lists, vec![first, int(MIN_BLOCK)]), call(me, vec![load(add(a.clone(), int(NEXT)))]));
             let body = ne0(a, one, Expr::Unit, Ty::Unit);
             fb.finish("rt.empty_store", Ty::Unit, body)
         })
@@ -724,11 +699,7 @@ impl FnTable {
             let batches = fb.let_(Ty::I64, load(slot.clone()), |fb, b| {
                 // The link to the next batch, before the block that holds it is gone.
                 let first = fb.seqs(
-                    vec![
-                        store(slot.clone(), load(add(b.clone(), int(8)))),
-                        bump_stored(size.clone(), -1),
-                        call(list, vec![b.clone()]),
-                    ],
+                    vec![store(slot.clone(), load(add(b.clone(), int(8)))), bump_stored(size.clone(), -1), call(list, vec![b.clone()])],
                     call(me, vec![slot.clone(), size.clone()]),
                 );
                 ne0(b, first, call(me, vec![add(slot, int(16)), add(size.clone(), int(16))]), Ty::Unit)
@@ -744,9 +715,8 @@ impl FnTable {
             let release = t.release();
             let mut fb = Fb::new(&[Ty::I64]);
             let p = fb.p(0);
-            let one = fb.let_(Ty::I64, load(p.clone()), |fb, next| {
-                fb.seq(call(release, vec![sub(p.clone(), int(8))]), call(me, vec![next]))
-            });
+            let one =
+                fb.let_(Ty::I64, load(p.clone()), |fb, next| fb.seq(call(release, vec![sub(p.clone(), int(8))]), call(me, vec![next])));
             let body = ne0(p, one, Expr::Unit, Ty::Unit);
             fb.finish("rt.release_list", Ty::Unit, body)
         })
@@ -815,10 +785,7 @@ impl FnTable {
                 let listed = sub(n.clone(), load(add(r.clone(), int(8))));
                 let spare = ne0(load(add(r, int(SPARES))), n, int(0), Ty::I64);
                 fb.let_(Ty::I64, add(listed, spare), |fb, held| {
-                    fb.seq(
-                        count(LIVE_BLOCKS, sub(int(0), held.clone())),
-                        count(LIVE_BYTES, sub(int(0), mul(held, size))),
-                    )
+                    fb.seq(count(LIVE_BLOCKS, sub(int(0), held.clone())), count(LIVE_BYTES, sub(int(0), mul(held, size))))
                 })
             });
             fb.finish("rt.uncount_record", Ty::Unit, body)
@@ -834,10 +801,8 @@ impl FnTable {
             let records = t.memo("rt.settle_records", |_, me| {
                 let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
                 let (r, size) = (fb.p(0), fb.p(1));
-                let step = fb.seq(
-                    call(uncount, vec![r.clone(), size.clone()]),
-                    call(me, vec![add(r, int(16)), add(size.clone(), int(16))]),
-                );
+                let step =
+                    fb.seq(call(uncount, vec![r.clone(), size.clone()]), call(me, vec![add(r, int(16)), add(size.clone(), int(16))]));
                 let body = if_(lt(size, int(SMALL_LIMIT)), step, Expr::Unit, Ty::Unit);
                 fb.finish("rt.settle_records", Ty::Unit, body)
             });

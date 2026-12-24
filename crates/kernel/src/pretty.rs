@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use vow_core::builtins::{
-    BOOL_FALSE, BOOL_TRUE, F64_ADD, F64_DIV, F64_EQ, F64_LE, F64_LT, F64_MUL, F64_SUB, I64_ADD, I64_EQ, I64_LE, I64_LT,
-    I64_MUL, I64_SUB, PROC,
+    BOOL_FALSE, BOOL_TRUE, F64_ADD, F64_DIV, F64_EQ, F64_LE, F64_LT, F64_MUL, F64_SUB, I64_ADD, I64_EQ, I64_LE, I64_LT, I64_MUL, I64_SUB,
+    PROC,
 };
 use vow_core::{canonical_f64, Form, Mult, Name, Run, Term};
 
@@ -71,7 +71,11 @@ pub(crate) fn unique_names(names: &[Name]) -> Vec<String> {
 
 /// What the printed name of a variable called `name` begins with.
 fn base(name: &str) -> &str {
-    if name.is_empty() || name == "_" { "x" } else { vow_core::shown::name(name) }
+    if name.is_empty() || name == "_" {
+        "x"
+    } else {
+        vow_core::shown::name(name)
+    }
 }
 
 fn fresh(name: &str, scope: &[String]) -> String {

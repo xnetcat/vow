@@ -252,35 +252,21 @@ pub(crate) fn map_vars(t: &TermRef, k: u32, f: &dyn Fn(u32, u32, Span) -> TermRe
         | Term::Auto { .. }
         | Term::Float { .. } => t.clone(),
         Term::Loop { vars, ret, body, span } => mk(Term::Loop {
-            vars: vars
-                .iter()
-                .enumerate()
-                .map(|(i, v)| LoopVar { ty: under(&v.ty, i), init: go(&v.init), ..v.clone() })
-                .collect(),
+            vars: vars.iter().enumerate().map(|(i, v)| LoopVar { ty: under(&v.ty, i), init: go(&v.init), ..v.clone() }).collect(),
             ret: go(ret),
             body: under(body, vars.len()),
             span: *span,
         }),
         Term::Continue { args, span } => mk(Term::Continue { args: args.iter().map(go).collect(), span: *span }),
         Term::Break { value, span } => mk(Term::Break { value: go(value), span: *span }),
-        Term::Field { scrut, field, span } => {
-            mk(Term::Field { scrut: go(scrut), field: field.clone(), span: *span })
-        }
+        Term::Field { scrut, field, span } => mk(Term::Field { scrut: go(scrut), field: field.clone(), span: *span }),
         Term::ByType { form, args: [a, b], span } => mk(Term::ByType { form: *form, args: [go(a), go(b)], span: *span }),
-        Term::Pi { mult, name, dom, cod, span } => mk(Term::Pi {
-            mult: *mult,
-            name: name.clone(),
-            dom: go(dom),
-            cod: under(cod, 1),
-            span: *span,
-        }),
-        Term::Lam { mult, name, dom, body, span } => mk(Term::Lam {
-            mult: *mult,
-            name: name.clone(),
-            dom: go(dom),
-            body: under(body, 1),
-            span: *span,
-        }),
+        Term::Pi { mult, name, dom, cod, span } => {
+            mk(Term::Pi { mult: *mult, name: name.clone(), dom: go(dom), cod: under(cod, 1), span: *span })
+        }
+        Term::Lam { mult, name, dom, body, span } => {
+            mk(Term::Lam { mult: *mult, name: name.clone(), dom: go(dom), body: under(body, 1), span: *span })
+        }
         Term::App { fun, arg, span } => mk(Term::App { fun: go(fun), arg: go(arg), span: *span }),
         Term::Let { mult, name, ty, val, body, span, run } => mk(Term::Let {
             mult: *mult,
@@ -291,30 +277,17 @@ pub(crate) fn map_vars(t: &TermRef, k: u32, f: &dyn Fn(u32, u32, Span) -> TermRe
             span: *span,
             run: *run,
         }),
-        Term::Eq { ty, lhs, rhs, span } => {
-            mk(Term::Eq { ty: go(ty), lhs: go(lhs), rhs: go(rhs), span: *span })
-        }
+        Term::Eq { ty, lhs, rhs, span } => mk(Term::Eq { ty: go(ty), lhs: go(lhs), rhs: go(rhs), span: *span }),
         Term::Refl { ty, val, span } => mk(Term::Refl { ty: go(ty), val: go(val), span: *span }),
-        Term::EqElim { ty, lhs, rhs, motive, proof, base, span } => mk(Term::EqElim {
-            ty: go(ty),
-            lhs: go(lhs),
-            rhs: go(rhs),
-            motive: go(motive),
-            proof: go(proof),
-            base: go(base),
-            span: *span,
-        }),
+        Term::EqElim { ty, lhs, rhs, motive, proof, base, span } => {
+            mk(Term::EqElim { ty: go(ty), lhs: go(lhs), rhs: go(rhs), motive: go(motive), proof: go(proof), base: go(base), span: *span })
+        }
         Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span } => mk(Term::Match {
             scrut: go(scrut),
             scrut_ty: scrut_ty.as_ref().map(go),
             eq_name: eq_name.clone(),
-            motive: motive
-                .as_ref()
-                .map(|m| Motive { name: m.name.clone(), body: under(&m.body, 1) }),
-            arms: arms
-                .iter()
-                .map(|a| Arm { body: under(&a.body, arm_binds(a, eq_name.is_some())), ..a.clone() })
-                .collect(),
+            motive: motive.as_ref().map(|m| Motive { name: m.name.clone(), body: under(&m.body, 1) }),
+            arms: arms.iter().map(|a| Arm { body: under(&a.body, arm_binds(a, eq_name.is_some())), ..a.clone() }).collect(),
             borrow: *borrow,
             span: *span,
         }),

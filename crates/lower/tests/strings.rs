@@ -352,7 +352,8 @@ fn proved_lengths_are_the_lengths() {
         (r#"Str.concat("a\0", "\u{fffd}")"#, 5),
         (r#"Str.push(Str.concat(Str.push("", 255), "bc"), 1)"#, 4),
     ] {
-        checks += &format!("{{ ghost let _: Eq(i64, Str.len({text}), {n}) = auto; let s = {text}; io.print_i64(Str.len(s)); Str.drop(s); }}\n");
+        checks +=
+            &format!("{{ ghost let _: Eq(i64, Str.len({text}), {n}) = auto; let s = {text}; io.print_i64(Str.len(s)); Str.drop(s); }}\n");
         expected += &format!("{n}\n");
     }
     let (out, _) = run_all(&format!("proc main() -> i64 {{\n{checks} 0 }}"));

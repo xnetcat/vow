@@ -35,18 +35,8 @@ impl Rng {
     }
 }
 
-const BINS: [BinOp; 10] = [
-    BinOp::Add,
-    BinOp::Sub,
-    BinOp::Mul,
-    BinOp::And,
-    BinOp::Or,
-    BinOp::Xor,
-    BinOp::Shl,
-    BinOp::ShrU,
-    BinOp::ShrS,
-    BinOp::Rotl,
-];
+const BINS: [BinOp; 10] =
+    [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::And, BinOp::Or, BinOp::Xor, BinOp::Shl, BinOp::ShrU, BinOp::ShrS, BinOp::Rotl];
 const CCS: [Cc; 10] = [Cc::E, Cc::Ne, Cc::L, Cc::Ge, Cc::Le, Cc::G, Cc::UL, Cc::UGe, Cc::ULe, Cc::UG];
 
 fn shift(shift: Shift, x: i64, by: u8) -> i64 {
@@ -61,7 +51,11 @@ fn shift(shift: Shift, x: i64, by: u8) -> i64 {
 /// The lowest `width` bits of `x`, with zeros or copies of the last one above.
 fn field(signed: bool, x: i64, width: u8) -> i64 {
     let up = 64 - width;
-    if signed { x << up >> up } else { ((x as u64) << up >> up) as i64 }
+    if signed {
+        x << up >> up
+    } else {
+        ((x as u64) << up >> up) as i64
+    }
 }
 
 /// What the comment at each [`ArmOp`] says.
@@ -95,7 +89,11 @@ fn arm(op: ArmOp, [a, b, c, d]: [i64; 4]) -> i64 {
 }
 
 fn holds(test: bool, cc: Cc, a: i64, b: i64) -> bool {
-    if test { cc.eval(a & b, 0) } else { cc.eval(a, b) }
+    if test {
+        cc.eval(a & b, 0)
+    } else {
+        cc.eval(a, b)
+    }
 }
 
 fn at(values: &BTreeMap<V, i64>, o: Op) -> i64 {
@@ -227,7 +225,8 @@ fn the_forms_do_what_the_operations_did() {
     let shifted = |ops: &[BinOp], shifts: &[Shift]| -> Vec<String> {
         ops.iter().flat_map(|op| shifts.iter().map(move |s| format!("{op:?} {s:?} false"))).collect()
     };
-    let mut want: Vec<String> = ["MulAdd", "MulSub", "MulHigh", "Extract false", "Extract true", "Insert false", "Insert true"].map(String::from).into();
+    let mut want: Vec<String> =
+        ["MulAdd", "MulSub", "MulHigh", "Extract false", "Extract true", "Insert false", "Insert true"].map(String::from).into();
     want.extend(shifted(&[BinOp::Add, BinOp::Sub], &[Shift::Lsl, Shift::Lsr, Shift::Asr]));
     want.extend(shifted(&[BinOp::And, BinOp::Or, BinOp::Xor], &[Shift::Lsl, Shift::Lsr, Shift::Asr, Shift::Ror]));
     want.extend(["And", "Or", "Xor"].map(|op| format!("{op} Lsl true")));
@@ -246,7 +245,14 @@ fn legal(i: &Inst) {
     let cond = |c: &Cond| {
         if known(*c).is_none() {
             register(c.a);
-            assert!(constant(c.b).is_none_or(|k| if c.test { a64::bitmask(k as u64).is_some() } else { a64::add_imm(k.unsigned_abs()).is_some() }), "{i:?}");
+            assert!(
+                constant(c.b).is_none_or(|k| if c.test {
+                    a64::bitmask(k as u64).is_some()
+                } else {
+                    a64::add_imm(k.unsigned_abs()).is_some()
+                }),
+                "{i:?}"
+            );
         }
     };
     match i {
@@ -290,7 +296,15 @@ fn what_is_known_of_a_comparison_is_true() {
                     let Some(outcome) = known(Cond { test, cc, a, b }) else { continue };
                     for x in numbers {
                         for y in numbers {
-                            let at = |o: Op| if let Op::I(k) = o { k } else if o == Op::V(0) { x } else { y };
+                            let at = |o: Op| {
+                                if let Op::I(k) = o {
+                                    k
+                                } else if o == Op::V(0) {
+                                    x
+                                } else {
+                                    y
+                                }
+                            };
                             assert_eq!(outcome, holds(test, cc, at(a), at(b)), "{cc:?} {test} {a:?} {b:?}");
                         }
                     }
@@ -325,7 +339,11 @@ fn a_part_that_moves_out_of_a_loop_takes_the_constant_with_it() {
     ];
     let done = f.fresh();
     f.add_block(vec![j, done], body, Term::Br { cond: less(next), t: jump(2, &[v(next), v(sum)]), f: jump(3, &[]) });
-    f.add_block(vec![], vec![bin(BinOp::Add, more, i, Op::I(1))], Term::Br { cond: less(more), t: jump(1, &[v(more), v(sum)]), f: jump(4, &[]) });
+    f.add_block(
+        vec![],
+        vec![bin(BinOp::Add, more, i, Op::I(1))],
+        Term::Br { cond: less(more), t: jump(1, &[v(more), v(sum)]), f: jump(4, &[]) },
+    );
     f.add_block(vec![], vec![], Term::Ret(vec![v(sum)]));
     pointers(&mut f);
     let addresses: Vec<Addr> = f.blocks.iter().flat_map(|b| &b.insts).filter_map(Inst::access).map(|(a, _)| *a).collect();

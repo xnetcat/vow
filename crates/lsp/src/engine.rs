@@ -864,7 +864,14 @@ impl Engine {
         let second = self.recheck.then(|| Box::new(vow_recheck::Rechecker::new()) as Box<dyn vow_cache::SecondChecker>);
         let checker = CachedEnv::with_second_checker(self.cache.clone(), second).with_memory(&self.memory);
         self.prelude_size = 0;
-        let mut state = State { globals: Globals::with_builtins(), checker, given: HashSet::new(), broken: false, broken_law: false, broken_free: false };
+        let mut state = State {
+            globals: Globals::with_builtins(),
+            checker,
+            given: HashSet::new(),
+            broken: false,
+            broken_law: false,
+            broken_free: false,
+        };
         for (i, (_, text)) in self.host.prelude().iter().enumerate() {
             let options = ParseOptions { allow_builtin: true, visible: None };
             let (decls, _) = parse_file_partly(&mut state.globals, i as u32, text, &options, &mut Vec::new(), &mut Vec::new());
@@ -1048,7 +1055,13 @@ impl Engine {
                 }
             }
         }
-        let as_check = if partly { loading } else if front > 0 { front } else { diags.len() };
+        let as_check = if partly {
+            loading
+        } else if front > 0 {
+            front
+        } else {
+            diags.len()
+        };
         let root = self.files.number(path);
         for d in diags.iter_mut().filter(|d| d.span == Span::NONE) {
             d.span = Span { file: root, start: 0, end: 0 };
@@ -1102,7 +1115,8 @@ impl Engine {
         let base = before.checked_sub(1).and_then(|i| stages.get(i)).map_or([0; 32], |s| s.key);
         // The front end was here before, if this is the text of the last analysis.
         let known = stages.get(before).filter(|s| *s.report.text == **text);
-        let known = known.map(|s| &s.report).map(|r| (r.decls.iter().map(|c| c.decl.clone()).collect(), r.derived.clone(), r.front.clone()));
+        let known =
+            known.map(|s| &s.report).map(|r| (r.decls.iter().map(|c| c.decl.clone()).collect(), r.derived.clone(), r.front.clone()));
         let stages = stages[..before.min(stages.len())].to_vec();
 
         let mut looked = match self.looked.take().filter(|l| l.base == base && l.text == *text) {

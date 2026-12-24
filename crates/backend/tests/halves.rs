@@ -46,20 +46,16 @@ const SHAPES: &[Shape] = &[
     ("xor", |x, k| turned(PrimOp::Xor, and(x.clone(), LOW), x, k), |x, k| rotated(x, k)),
     ("sum", |x, k| turned(PrimOp::Add, and(x.clone(), LOW), x, k), |x, k| rotated(x, k)),
     // The number has no high half, and the mask in the middle goes away.
-    (
-        "narrow",
-        |x, k| turned(PrimOp::Or, and(and(x.clone(), LOW), LOW), and(x, LOW), k),
-        |x, k| rotated(x, k),
-    ),
-    (
-        "shifted",
-        |x, k| turned(PrimOp::Or, and(shr_u(x.clone(), 32), LOW), shr_u(x, 32), k),
-        |x, k| rotated(shr(x, 32), k),
-    ),
+    ("narrow", |x, k| turned(PrimOp::Or, and(and(x.clone(), LOW), LOW), and(x, LOW), k), |x, k| rotated(x, k)),
+    ("shifted", |x, k| turned(PrimOp::Or, and(shr_u(x.clone(), 32), LOW), shr_u(x, 32), k), |x, k| rotated(shr(x, 32), k)),
     // No rotations: the low part has a high half; it is of another number; it has fewer bits; the
     // other part is not shifted by 32; and the shift repeats the sign.
     ("wide", |x, k| turned(PrimOp::Or, x.clone(), x, k), |x, k| shr(x | (x << 32), k) & LOW),
-    ("other", |x, k| turned(PrimOp::Or, and(add(x.clone(), int(1)), LOW), x, k), |x, k| shr((x.wrapping_add(1) & LOW) | (x << 32), k) & LOW),
+    (
+        "other",
+        |x, k| turned(PrimOp::Or, and(add(x.clone(), int(1)), LOW), x, k),
+        |x, k| shr((x.wrapping_add(1) & LOW) | (x << 32), k) & LOW,
+    ),
     ("fewer", |x, k| turned(PrimOp::Or, and(x.clone(), 0xffff), x, k), |x, k| shr((x & 0xffff) | (x << 32), k) & LOW),
     (
         "nearer",

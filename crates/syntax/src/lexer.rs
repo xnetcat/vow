@@ -219,7 +219,10 @@ fn keyword(s: &str) -> Option<Tok> {
 pub fn passes_on(toks: &[Token], i: usize) -> bool {
     use Tok::*;
     let (Some(t), Some(before)) = (toks.get(i), i.checked_sub(1).map(|i| &toks[i])) else { return false };
-    let value = matches!(before.tok, Ident(_) | Int(_) | Float(_) | Str(_) | TextClose(_) | True | False | Auto | Question | Own | Universe | RParen | RBracket | RBrace);
+    let value = matches!(
+        before.tok,
+        Ident(_) | Int(_) | Float(_) | Str(_) | TextClose(_) | True | False | Auto | Question | Own | Universe | RParen | RBracket | RBrace
+    );
     t.tok == Question && value && before.span.end == t.span.start
 }
 
@@ -317,19 +320,14 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                 } else {
                     let mut value: Option<u64> = Some(0);
                     for d in text.bytes().filter(|d| d.is_ascii_digit()) {
-                        value = value
-                            .and_then(|v| v.checked_mul(10))
-                            .and_then(|v| v.checked_add(u64::from(d - b'0')));
+                        value = value.and_then(|v| v.checked_mul(10)).and_then(|v| v.checked_add(u64::from(d - b'0')));
                     }
                     Tok::Int(value)
                 }
             }
             _ => {
                 if let Some((tok, len)) = float_operator(&bytes[i..]) {
-                    out.push(Token {
-                        tok,
-                        span: Span::new(file, pos(i), pos(i + len)),
-                    });
+                    out.push(Token { tok, span: Span::new(file, pos(i), pos(i + len)) });
                     i += len;
                     continue;
                 }
@@ -424,10 +422,7 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                     _ => {
                         // `i` is always on a character boundary here: every other branch
                         // advances over ASCII bytes or to a newline.
-                        let c = src
-                            .get(i..)
-                            .and_then(|s| s.chars().next())
-                            .unwrap_or('\u{FFFD}');
+                        let c = src.get(i..).and_then(|s| s.chars().next()).unwrap_or('\u{FFFD}');
                         i += c.len_utf8().max(1);
                         let instead = habits::instead_of_char(c);
                         diags.push(Diag::new(
@@ -440,15 +435,9 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                 }
             }
         };
-        out.push(Token {
-            tok,
-            span: Span::new(file, pos(start), pos(i)),
-        });
+        out.push(Token { tok, span: Span::new(file, pos(start), pos(i)) });
     }
-    out.push(Token {
-        tok: Tok::Eof,
-        span: Span::new(file, pos(bytes.len()), pos(bytes.len())),
-    });
+    out.push(Token { tok: Tok::Eof, span: Span::new(file, pos(bytes.len()), pos(bytes.len())) });
     out
 }
 
@@ -484,10 +473,7 @@ fn float_operator(rest: &[u8]) -> Option<(Tok, usize)> {
         (b"<.", Tok::LtDot),
         (b">.", Tok::GtDot),
     ];
-    OPERATORS
-        .into_iter()
-        .find(|(text, _)| rest.starts_with(text))
-        .map(|(text, tok)| (tok, text.len()))
+    OPERATORS.into_iter().find(|(text, _)| rest.starts_with(text)).map(|(text, tok)| (tok, text.len()))
 }
 
 /// The end of the float literal, or of what was meant as one, that starts at `start`: a
@@ -529,9 +515,7 @@ fn float(file: u32, src: &str, start: usize, end: usize, diags: &mut Vec<Diag>) 
         Some((m, e)) => (m, Some(e.strip_prefix(['+', '-']).unwrap_or(e))),
         None => (text, None),
     };
-    let digits = |run: &str| {
-        run.starts_with(|c: char| c.is_ascii_digit()) && !run.ends_with('_') && !run.contains("__")
-    };
+    let digits = |run: &str| run.starts_with(|c: char| c.is_ascii_digit()) && !run.ends_with('_') && !run.contains("__");
     let ok = mantissa.split_once('.').is_some_and(|(a, b)| digits(a) && digits(b)) && exponent.is_none_or(digits);
     if !ok {
         diags.push(Diag::new(
@@ -700,10 +684,7 @@ fn quoted(file: u32, src: &str, start: usize, literal: Literal, diags: &mut Vec<
                     }
                     Some(_) => {
                         // Step over one whole character so `i` stays on a boundary.
-                        let c = src
-                            .get(i + 1..)
-                            .and_then(|s| s.chars().next())
-                            .unwrap_or('?');
+                        let c = src.get(i + 1..).and_then(|s| s.chars().next()).unwrap_or('?');
                         i += 1 + c.len_utf8();
                         None
                     }
@@ -721,11 +702,7 @@ fn quoted(file: u32, src: &str, start: usize, literal: Literal, diags: &mut Vec<
                             .unwrap_or("\\")
                             .chars()
                             .flat_map(|c| {
-                                let s: Vec<char> = if c.is_control() {
-                                    c.escape_default().collect()
-                                } else {
-                                    vec![c]
-                                };
+                                let s: Vec<char> = if c.is_control() { c.escape_default().collect() } else { vec![c] };
                                 s
                             })
                             .collect();
@@ -755,7 +732,10 @@ fn quoted(file: u32, src: &str, start: usize, literal: Literal, diags: &mut Vec<
         diags.push(Diag::new(
             codes::NOT_ONE_BYTE,
             Span::new(file, pos(start), pos(i)),
-            format!("a literal in single quotes is the number of one byte: expected one byte, found {}; a string stands in double quotes", out.len()),
+            format!(
+                "a literal in single quotes is the number of one byte: expected one byte, found {}; a string stands in double quotes",
+                out.len()
+            ),
         ));
     }
     let tok = match (literal, value) {

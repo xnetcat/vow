@@ -62,14 +62,20 @@ pub(crate) enum Isa {
 
 impl Isa {
     fn bytes(self) -> u32 {
-        if self == Isa::Avx2 { 32 } else { 16 }
+        if self == Isa::Avx2 {
+            32
+        } else {
+            16
+        }
     }
 
     /// Whether there is an instruction for this minimum or maximum.
     fn has(self, op: Vop) -> bool {
         match op {
             Vop::Best { lane: Lane::W8, .. } => self == Isa::Words,
-            Vop::Best { lane, signed, .. } if self == Isa::Sse2 => (lane, signed) == (Lane::W1, false) || (lane, signed) == (Lane::W2, true),
+            Vop::Best { lane, signed, .. } if self == Isa::Sse2 => {
+                (lane, signed) == (Lane::W1, false) || (lane, signed) == (Lane::W2, true)
+            }
             _ => true,
         }
     }
@@ -127,7 +133,11 @@ enum Vop {
     /// As many binary32 numbers as fit once they are binary64 (x86).
     LoadF32,
     /// As many lanes as fit once they are wider (not SSE2).
-    LoadExtend { from: Lane, to: Lane, signed: bool },
+    LoadExtend {
+        from: Lane,
+        to: Lane,
+        signed: bool,
+    },
     /// `a` with one lane from memory.
     LoadLane(Lane, u8),
     /// The first so many bytes of `a`.
@@ -163,7 +173,11 @@ enum Vop {
     Eq(Lane),
     /// Signed.
     Greater(Lane),
-    Best { lane: Lane, signed: bool, max: bool },
+    Best {
+        lane: Lane,
+        signed: bool,
+        max: bool,
+    },
     /// The lanes of the low or the high halves of `a` and `b` in turn (x86).
     UnpackLow(Lane),
     UnpackHigh(Lane),
@@ -173,7 +187,11 @@ enum Vop {
     /// The same with unsigned results of signed lanes.
     PackU(Lane),
     /// The lanes of one half, twice as wide (not SSE2).
-    Extend { from: Lane, signed: bool, high: bool },
+    Extend {
+        from: Lane,
+        signed: bool,
+        high: bool,
+    },
     /// The upper half (AVX2).
     Upper,
     /// `a` in the lower and `b` in the upper half (AVX2).
@@ -198,13 +216,23 @@ enum Vop {
     /// The even lanes of `a`, then those of `b` (ARM64).
     Even(Lane),
     /// The products of the lanes in the low or the high halves, twice as wide (ARM64).
-    MulLong { from: Lane, signed: bool, high: bool },
+    MulLong {
+        from: Lane,
+        signed: bool,
+        high: bool,
+    },
     /// The upper halves of the products of unsigned lanes of 32 bits (ARM64).
     MulHigh32,
     /// The sums of each two lanes, twice as wide (ARM64).
-    Pairs { from: Lane, signed: bool },
+    Pairs {
+        from: Lane,
+        signed: bool,
+    },
     /// `a` and in addition the same of `b` (ARM64).
-    AddPairs { from: Lane, signed: bool },
+    AddPairs {
+        from: Lane,
+        signed: bool,
+    },
     /// Without a sign (ARM64).
     GreaterU(Lane),
     /// (ARM64)
@@ -217,9 +245,15 @@ enum Vop {
     /// The low half of `a`, and in the high half `b` as binary32 (ARM64).
     ToF32High,
     /// `a` plus or minus one half of the lanes of `b`, made twice as wide (ARM64, see `arm::join`).
-    AddWide { sub: bool, half: Half },
+    AddWide {
+        sub: bool,
+        half: Half,
+    },
     /// The same where that half of `a` is made wider, too.
-    AddLong { sub: bool, half: Half },
+    AddLong {
+        sub: bool,
+        half: Half,
+    },
     /// One half of the lanes, twice as wide and moved up.
     ShlLong(Half, u8),
     /// The lower halves of the lanes, moved down, in the low half; in the high half with `a` below.
@@ -252,7 +286,11 @@ enum Vop {
     /// Ends the vector loop if any lane of `a` is all ones. `exact`: the turns in front of the
     /// first such lane are done, and `before` ones in front of those. Otherwise only whole
     /// rounds of the loop are.
-    Leave { lane: Lane, exact: bool, before: u32 },
+    Leave {
+        lane: Lane,
+        exact: bool,
+        before: u32,
+    },
     /// Puts the lowest lane of `a` together with what the reduction is so far. For floats, which
     /// began with that, and for `ReduceOp::Last` it is the result.
     Out(Out),
@@ -585,7 +623,14 @@ fn entries(f: &Fun, cfg: &Cfg, l: u32) -> (usize, Vec<Op>) {
     (edges.len(), edges.last().map_or(Vec::new(), |e| e.args.clone()))
 }
 
-fn plan(f: &Fun, cfg: &Cfg, l: u32, (at, tested): &(Vec<Range>, Map<V, Range>), defs: &dyn Fn(V) -> Option<Inst>, isas: &[Isa]) -> Option<Made> {
+fn plan(
+    f: &Fun,
+    cfg: &Cfg,
+    l: u32,
+    (at, tested): &(Vec<Range>, Map<V, Range>),
+    defs: &dyn Fn(V) -> Option<Inst>,
+    isas: &[Isa],
+) -> Option<Made> {
     let mut body = graph::read(f, cfg, l, at, tested, defs)?;
     let header = &f.blocks[cfg.loops[l as usize].header as usize];
     let mut front = Front { blocks: Vec::new(), insts: Vec::new(), nv: body.nv, floats: std::mem::take(&mut body.floats) };
@@ -657,7 +702,11 @@ fn plan(f: &Fun, cfg: &Cfg, l: u32, (at, tested): &(Vec<Range>, Map<V, Range>), 
         .iter()
         .map(|g| {
             let far = g.at.iter().any(|(_, c)| !disp_ok(c.wrapping_mul(2)));
-            if far { g.at.iter().map(|a| a.1).min().unwrap_or(0) } else { 0 }
+            if far {
+                g.at.iter().map(|a| a.1).min().unwrap_or(0)
+            } else {
+                0
+            }
         })
         .collect();
     let mut places = vec![Place { ptr: 0, disp: 0, stride: 0 }; body.accesses.len()];
@@ -703,7 +752,8 @@ fn plan(f: &Fun, cfg: &Cfg, l: u32, (at, tested): &(Vec<Range>, Map<V, Range>), 
     let step = c.step.unsigned_abs();
     let (small, large) = if up { (before, limit) } else { (limit, before) };
     let most = (i128::from(large.hi) - i128::from(small.lo)).max(0) as u128 / u128::from(step) + 1;
-    let wraps = i64::try_from(i128::from(large.hi) - i128::from(small.lo)).is_err() || i64::try_from(i128::from(large.lo) - i128::from(small.hi)).is_err();
+    let wraps = i64::try_from(i128::from(large.hi) - i128::from(small.lo)).is_err()
+        || i64::try_from(i128::from(large.lo) - i128::from(small.hi)).is_err();
 
     // The vector loops.
     let widths = lower::plan(&body)?;
@@ -793,7 +843,11 @@ fn plan(f: &Fun, cfg: &Cfg, l: u32, (at, tested): &(Vec<Range>, Map<V, Range>), 
     let mut moved: Vec<Inst> = Vec::new();
     let mut later: Vec<Inst> = Vec::new();
     for (i, early) in body_front.into_iter().zip(take) {
-        if early { moved.push(i) } else { later.push(i) }
+        if early {
+            moved.push(i)
+        } else {
+            later.push(i)
+        }
     }
     let moving = body.accesses.iter().any(|a| a.store) && moved.iter().any(|i| i.access().is_some());
     let first = search.then(|| First { count: body.count.clone(), least, insts: moved.clone(), moving });

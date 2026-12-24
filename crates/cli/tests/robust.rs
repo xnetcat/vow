@@ -35,7 +35,13 @@ fn tokens(src: &str) -> Vec<String> {
     let mut cur = String::new();
     let mut kind = 0u8;
     for c in src.chars() {
-        let k = if c.is_alphanumeric() || c == '_' { 1 } else if c.is_whitespace() { 2 } else { 3 };
+        let k = if c.is_alphanumeric() || c == '_' {
+            1
+        } else if c.is_whitespace() {
+            2
+        } else {
+            3
+        };
         if k != kind || k == 3 {
             if !cur.is_empty() {
                 out.push(std::mem::take(&mut cur));
@@ -121,10 +127,7 @@ fn mutated_examples_never_panic_hang_or_build_after_a_failed_check() {
                     let target = if n % 2 == 0 { native() } else { "wasm" };
                     let out = dir.path(&format!("m{n}.out"));
                     let limit = Duration::from_secs(60);
-                    let b = run_cmd(
-                        Command::new(vow_bin()).args(["build", s(&file), "--target", target, "-o", s(&out)]),
-                        limit,
-                    );
+                    let b = run_cmd(Command::new(vow_bin()).args(["build", s(&file), "--target", target, "-o", s(&out)]), limit);
                     let what = format!("mutant {n}:\n{shown}\nstderr:\n{}", b.stderr);
                     assert!(!b.timed_out, "build hung on {what}");
                     assert!(!b.stderr.contains("panicked"), "build panicked on {what}");
@@ -219,7 +222,19 @@ fn a_small_program_builds_in_little_address_space() {
     for kib in ["2000000", "1000000", "400000"] {
         for target in [native(), "wasm"] {
             let mut c = Command::new("sh");
-            c.args(["-c", "ulimit -v $0 && exec \"$@\"", kib, vow_bin(), "build", s(&file), "--no-cache", "--target", target, "-o", s(&dir.path("p.out"))]);
+            c.args([
+                "-c",
+                "ulimit -v $0 && exec \"$@\"",
+                kib,
+                vow_bin(),
+                "build",
+                s(&file),
+                "--no-cache",
+                "--target",
+                target,
+                "-o",
+                s(&dir.path("p.out")),
+            ]);
             let out = run_cmd(&mut c, Duration::from_secs(120));
             assert_eq!(out.status, Some(0), "{kib} KiB: {}{}", out.stdout, out.stderr);
         }
@@ -247,11 +262,7 @@ fn only_regular_files_up_to_a_limit_are_read() {
         let script = format!("ulimit -v 4194304 && {script}");
         run_cmd(Command::new("sh").args(["-c", &script, vow_bin(), s(file)]), Duration::from_secs(60))
     };
-    let cases = [
-        ("zero.vow", "not a regular file"),
-        ("pipe.vow", "not a regular file"),
-        ("huge.vow", "a source file has at most 16 MiB"),
-    ];
+    let cases = [("zero.vow", "not a regular file"), ("pipe.vow", "not a regular file"), ("huge.vow", "a source file has at most 16 MiB")];
     for (file, why) in cases {
         std::fs::write(&main, format!("import \"{file}\";\nproc main() -> i64 {{ 0 }}\n")).expect("write");
         let out = run("exec \"$0\" check --no-cache \"$1\"", &main);
@@ -282,8 +293,13 @@ fn a_reader_that_goes_away_is_no_panic() {
     // `good` is on one line, so `vow fmt --check` prints its name.
     let out_file = dir.path("p.out");
     let build = ["build", s(&good), "--no-cache", "--target", native(), "-o", s(&out_file)];
-    let closed_out: [&[&str]; 5] =
-        [&["--help"], &["check", s(&good), "--no-cache"], &["check", s(&bad), "--no-cache", "--json"], &build, &["fmt", s(&good), "--check"]];
+    let closed_out: [&[&str]; 5] = [
+        &["--help"],
+        &["check", s(&good), "--no-cache"],
+        &["check", s(&bad), "--no-cache", "--json"],
+        &build,
+        &["fmt", s(&good), "--check"],
+    ];
     for args in closed_out {
         let (reader, writer) = std::io::pipe().expect("a pipe");
         drop(reader);
@@ -291,7 +307,9 @@ fn a_reader_that_goes_away_is_no_panic() {
         let said = String::from_utf8_lossy(&out.stderr);
         assert_eq!((out.status.code(), &*said), (Some(2), ""), "{args:?}");
     }
-    for (args, status) in [(["check", s(&bad), "--no-cache"], 1), (["check", "missing.vow", "--no-cache"], 2), (["fmt", s(&bad), "--bad"], 2)] {
+    for (args, status) in
+        [(["check", s(&bad), "--no-cache"], 1), (["check", "missing.vow", "--no-cache"], 2), (["fmt", s(&bad), "--bad"], 2)]
+    {
         let (reader, writer) = std::io::pipe().expect("a pipe");
         drop(reader);
         let out = Command::new(vow_bin()).args(args).current_dir(dir.path("")).stderr(writer).output().expect("vow starts");

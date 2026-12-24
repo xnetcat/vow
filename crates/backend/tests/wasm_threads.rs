@@ -63,7 +63,8 @@ fn a_par() -> Program {
     let mut pb = ProgramBuilder::new();
     let count = count(&mut pb);
     main_of(pb, |fb| {
-        let calls: Vec<ParCall> = (1..3).map(|i| ParCall { local: fb.fresh(Ty::I64), func: count, args: vec![int(i * 1000), int(0)] }).collect();
+        let calls: Vec<ParCall> =
+            (1..3).map(|i| ParCall { local: fb.fresh(Ty::I64), func: count, args: vec![int(i * 1000), int(0)] }).collect();
         let sum = add(Expr::Local(calls[0].local), Expr::Local(calls[1].local));
         vec![Expr::Par { calls, body: Box::new(print(sum)) }]
     })
@@ -108,7 +109,13 @@ fn the_interface() {
                 "main:function,memory:memory,wasi_thread_start:function"
             )
         );
-        assert_eq!(face(&a_lock(), threads), of("vow.print_i64:function,vow.cannot:function,vow.sleeping:function,vow.sleeps:global,vow.memory:memory", "main:function,memory:memory"));
+        assert_eq!(
+            face(&a_lock(), threads),
+            of(
+                "vow.print_i64:function,vow.cannot:function,vow.sleeping:function,vow.sleeps:global,vow.memory:memory",
+                "main:function,memory:memory"
+            )
+        );
     }
     // To be asked for threads changes nothing in a program that has no use for them.
     let mut pb = ProgramBuilder::new();
@@ -207,7 +214,11 @@ fn memory_that_was_just_made() {
         pb.define(give, |fb, p| {
             let n = p[0].clone();
             let full = seqs(fb, vec![unlock(), call(pause, vec![int(500)])], call(give, vec![n.clone()]));
-            let fill = seqs(fb, vec![store64(int(BOX), add(mem_grow(int(STEP)), int(STEP - 512))), unlock()], call(give, vec![sub(n.clone(), int(1))]));
+            let fill = seqs(
+                fb,
+                vec![store64(int(BOX), add(mem_grow(int(STEP)), int(STEP - 512))), unlock()],
+                call(give, vec![sub(n.clone(), int(1))]),
+            );
             let look = fb.seq(lock(), if_(eq(load64(int(BOX)), int(0)), fill, full, Ty::Unit));
             if_(eq(n, int(0)), call(finish, vec![]), look, Ty::Unit)
         });
@@ -229,11 +240,22 @@ fn memory_that_was_just_made() {
             let look = fb.seq(lock(), look);
             if_(eq(n, int(0)), sum.clone(), look, Ty::I64)
         });
-        main_of(pb, |_| vec![Expr::Spawn { func: give, args: vec![int(ROUNDS)] }, print(call(take, vec![int(ROUNDS), int(0)])), call(join, vec![int(1)])])
+        main_of(pb, |_| {
+            vec![
+                Expr::Spawn { func: give, args: vec![int(ROUNDS)] },
+                print(call(take, vec![int(ROUNDS), int(0)])),
+                call(join, vec![int(1)]),
+            ]
+        })
     };
-    let modules: Vec<Vec<u8>> = uses.iter().enumerate().flat_map(|(i, (_, access))| NATIVE_MODES.map(|mode| emit_wasm_threads(&program(*access, i < 2), mode))).collect();
+    let modules: Vec<Vec<u8>> = uses
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (_, access))| NATIVE_MODES.map(|mode| emit_wasm_threads(&program(*access, i < 2), mode)))
+        .collect();
     let bare = "node --disable-wasm-trap-handler";
-    let known = Command::new("node").args(["--disable-wasm-trap-handler", "-e", "0"]).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let known =
+        Command::new("node").args(["--disable-wasm-trap-handler", "-e", "0"]).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
     std::thread::scope(|scope| {
         for engine in engines().into_iter().chain(known.then_some(bare)) {
             let modules = &modules;
@@ -273,7 +295,9 @@ fn an_address_from_the_host() {
     names.iter().zip(uses).for_each(|(name, f)| pb.export(name, f));
     let p = main_of(pb, |_| vec![Expr::Spawn { func: finish, args: vec![] }, call(join, vec![int(1)])]);
     for optimize in MODES {
-        let module = Module::new(&vow_backend::emit_wasm(&p, &Options { threads: true, optimize, vectors: Vectors::Off, ..Options::default() }).unwrap());
+        let module = Module::new(
+            &vow_backend::emit_wasm(&p, &Options { threads: true, optimize, vectors: Vectors::Off, ..Options::default() }).unwrap(),
+        );
         let [_, refreshes] = module.refreshes();
         assert_eq!(refreshes.len(), names.len() + 1);
         let calls = |module: &Module, name: &str| {
@@ -303,7 +327,8 @@ fn too_many_threads() {
     let forever = pb.func("forever", &[], Ty::Unit, |_, _| prim(PrimOp::Wait, vec![int(64), int(0), int(-1)]));
     let start = pb.declare("start", &[Ty::I64], Ty::Unit);
     pb.define(start, |fb, p| {
-        let one = seqs(fb, vec![print(p[0].clone()), Expr::Spawn { func: forever, args: vec![] }], call(start, vec![add(p[0].clone(), int(1))]));
+        let one =
+            seqs(fb, vec![print(p[0].clone()), Expr::Spawn { func: forever, args: vec![] }], call(start, vec![add(p[0].clone(), int(1))]));
         if_(eq(p[0].clone(), int(2000)), Expr::Unit, one, Ty::Unit)
     });
     let p = main_of(pb, |_| vec![call(start, vec![int(0)])]);
@@ -323,7 +348,10 @@ fn a_thread_that_may_not_sleep() {
     }
     for run in run_with(&spawns(3), "\"sleeps\":false") {
         // The threads may all be done before it looks.
-        assert!(run.clone().is_ok_and(|o| o == Outcome::returned(&[7], 0)) || run.clone().is_err_and(|e| e.contains("would sleep")), "{run:?}");
+        assert!(
+            run.clone().is_ok_and(|o| o == Outcome::returned(&[7], 0)) || run.clone().is_err_and(|e| e.contains("would sleep")),
+            "{run:?}"
+        );
     }
     // Four threads that take a lock again and again, and this one, too.
     let mut pb = ProgramBuilder::new();
@@ -388,11 +416,15 @@ fn any_thread_ends_the_program() {
     let mut pb = ProgramBuilder::new();
     let (_, join) = finish_and_join(&mut pb);
     let count = count(&mut pb);
-    let end = pb.func("end", &[Ty::I64], Ty::Unit, |fb, p| seqs(fb, vec![lock(), store64(int(64), call(count, vec![int(1000), int(0)]))], abort(p[0].clone())));
+    let end = pb.func("end", &[Ty::I64], Ty::Unit, |fb, p| {
+        seqs(fb, vec![lock(), store64(int(64), call(count, vec![int(1000), int(0)]))], abort(p[0].clone()))
+    });
     let forever = pb.declare("forever", &[], Ty::Unit);
     pb.define(forever, |fb, _| fb.seq(prim(PrimOp::StoreWord, vec![int(72), int(1)]), call(forever, vec![])));
     let p = main_of(pb, |_| {
-        let threads = (0..2).map(|_| Expr::Spawn { func: forever, args: vec![] }).chain((0..3).map(|_| Expr::Spawn { func: end, args: vec![int(41)] }));
+        let threads = (0..2)
+            .map(|_| Expr::Spawn { func: forever, args: vec![] })
+            .chain((0..3).map(|_| Expr::Spawn { func: end, args: vec![int(41)] }));
         threads.chain([call(join, vec![int(1)]), print(int(6))]).collect()
     });
     for run in run_with(&p, "\"processors\":2") {

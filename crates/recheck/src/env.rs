@@ -44,22 +44,36 @@ impl Prim {
 pub(crate) enum Kind {
     /// A data type whose constructors are known: it may be matched on. `held` says which of
     /// its parameters are types that its values hold (`termination::held`).
-    Data { decl: Rc<DataDecl>, held: Rc<[bool]> },
+    Data {
+        decl: Rc<DataDecl>,
+        held: Rc<[bool]>,
+    },
     /// A data type while its own constructors are checked: a constant, not matchable.
     DataPending,
     /// Constructor number `index` of the data type `data`.
-    Ctor { data: Rc<DataDecl>, index: usize },
+    Ctor {
+        data: Rc<DataDecl>,
+        index: usize,
+    },
     /// A total function. `body` is `None` when it never unfolds (`decreases`,
     /// or while its own body is being checked). `rec_arg` is the structurally decreasing
     /// parameter of a recursive one.
-    Fn { arity: usize, body: Option<TermRef>, rec_arg: Option<usize> },
+    Fn {
+        arity: usize,
+        body: Option<TermRef>,
+        rec_arg: Option<usize>,
+    },
     /// A `builtin fn` with this many parameters: total, and never unfolds.
-    BuiltinFn { arity: usize },
+    BuiltinFn {
+        arity: usize,
+    },
     /// `builtin fn Str.len(ref s: Str) -> i64`: the number of bytes of a string literal, and
     /// stuck on anything else.
     Length,
     /// A procedure (declared, builtin or extern): never unfolds, runtime only.
-    Proc { arity: usize },
+    Proc {
+        arity: usize,
+    },
     Prim(Prim),
     /// A `builtin type` (an opaque type constructor).
     BuiltinType,

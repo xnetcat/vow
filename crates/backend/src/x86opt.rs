@@ -130,7 +130,11 @@ const SIGN: u64 = 1 << 63;
 pub(crate) enum Rm {
     R(u8),
     /// `[base + (index << shift) + disp]`
-    M { base: Option<u8>, index: Option<(u8, u8)>, disp: i32 },
+    M {
+        base: Option<u8>,
+        index: Option<(u8, u8)>,
+        disp: i32,
+    },
     /// An absolute 32-bit address.
     Abs(i32),
     /// An entry of the function's pool of constants ([`Body::constant`]).
@@ -295,8 +299,8 @@ pub(crate) fn mov_r_rm(a: &mut impl Code, r: u8, rm: Rm) {
         // All of what is in it, whatever that is.
         (true, Rm::R(s)) if is_float(s) && a.vex() == Some(true) => vex(a, true, false, Form(0, 1, 0x28), r, 0, rm),
         (true, Rm::R(s)) if is_float(s) => sse(a, 0, false, 0x28, r, rm), // movaps
-        (true, Rm::R(_)) => sse(a, 0x66, true, 0x6E, r, rm),             // movq xmm, r64
-        (true, _) => sse(a, SD, false, 0x10, r, rm),                     // movsd
+        (true, Rm::R(_)) => sse(a, 0x66, true, 0x6E, r, rm),              // movq xmm, r64
+        (true, _) => sse(a, SD, false, 0x10, r, rm),                      // movsd
         (false, Rm::R(s)) if is_float(s) => sse(a, 0x66, true, 0x7E, s, Rm::R(r)), // movq r64, xmm
         _ => enc(a, true, false, &[0x8B], r, rm),
     }
@@ -925,7 +929,9 @@ impl Gen<'_> {
                 }
             }
             (Src::R(r), _) | (_, Src::R(r)) if is_float(r) => return false,
-            (Src::R(r), other @ (Src::R(_) | Src::M(_))) | (other @ Src::M(_), Src::R(r)) => enc(&mut self.a, true, false, &[0x87], r, other.rm()),
+            (Src::R(r), other @ (Src::R(_) | Src::M(_))) | (other @ Src::M(_), Src::R(r)) => {
+                enc(&mut self.a, true, false, &[0x87], r, other.rm())
+            }
             (Src::W(d), Src::W(e)) => {
                 self.swap(Src::M(d), Src::M(e));
                 self.swap(Src::M(d + 8), Src::M(e + 8));
@@ -954,7 +960,13 @@ impl Gen<'_> {
         let all = self.a.vex == Some(true);
         let size = |x: Src| match x {
             Src::Q(_) => 4,
-            Src::R(r) if is_float(r) => if all { 4 } else { 2 },
+            Src::R(r) if is_float(r) => {
+                if all {
+                    4
+                } else {
+                    2
+                }
+            }
             Src::W(_) => 2,
             _ => 1,
         };
@@ -1078,7 +1090,9 @@ impl Gen<'_> {
             (false, Src::R(r), Src::I(0)) => enc(&mut self.a, true, false, &[0x85], r, Rm::R(r)),
             (false, _, Src::I(k)) => alu_imm(&mut self.a, 7, sa.rm(), k as i32),
             (false, _, Src::R(r)) => enc(&mut self.a, true, false, &[0x39], r, sa.rm()),
-            (_, _, Src::M(_) | Src::F(_) | Src::Secret(_) | Src::W(_) | Src::Q(_) | Src::P(..)) => unreachable!("the second operand of a comparison has a register"),
+            (_, _, Src::M(_) | Src::F(_) | Src::Secret(_) | Src::W(_) | Src::Q(_) | Src::P(..)) => {
+                unreachable!("the second operand of a comparison has a register")
+            }
         }
         Ok(Test::One(cc as u8))
     }
@@ -1467,7 +1481,7 @@ impl Gen<'_> {
                     (Elem::Shared, s) => mov_rm_r(&mut self.a, m, in_reg(s)),
                     (Elem::F32, s) => {
                         sse(&mut self.a, SD, false, 0x5A, FTEMP, Rm::R(in_reg(s))); // cvtsd2ss
-                        sse(&mut self.a, SS, false, 0x11, FTEMP, m);                // movss
+                        sse(&mut self.a, SS, false, 0x11, FTEMP, m); // movss
                     }
                     (Elem::U8 | Elem::Word, _) => unreachable!("an `Inst::Store`"),
                 }
@@ -1742,9 +1756,7 @@ impl Gen<'_> {
         }
         self.load(d, a, false);
         match b {
-            Src::I(c) => {
-                alu_imm(&mut self.a, alu_number(op), Rm::R(d), c as i32)
-            }
+            Src::I(c) => alu_imm(&mut self.a, alu_number(op), Rm::R(d), c as i32),
             other => self.alu(op, d, other.rm()),
         }
     }
@@ -1975,7 +1987,8 @@ impl Gen<'_> {
             }
             Term::Tail { func, args } => {
                 // All of them are in registers (`mopt::tail_calls`).
-                let moves: Vec<Move> = args.iter().zip(op_places(self.f, args)).map(|(a, p)| (self.incoming(p, 0), self.home(*a))).collect();
+                let moves: Vec<Move> =
+                    args.iter().zip(op_places(self.f, args)).map(|(a, p)| (self.incoming(p, 0), self.home(*a))).collect();
                 self.moves(moves, self.alloc.free_at(4 * number));
                 if !bare {
                     self.epilogue();
@@ -2232,7 +2245,9 @@ fn function(
             Inst::Rt { .. } => writes |= CALLER_SAVED,
             Inst::Div { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => writes |= 1 << RAX | 1 << RDX,
             Inst::Bin { op, .. } if op.is_shift() => writes |= 1 << RCX,
-            Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } | Inst::StoreAs { elem: Elem::F32, .. } | Inst::Wide { .. } => writes |= 1 << FTEMP,
+            Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } | Inst::StoreAs { elem: Elem::F32, .. } | Inst::Wide { .. } => {
+                writes |= 1 << FTEMP
+            }
             Inst::Lanes { op, args, .. } => writes |= lanes::clobbers(*op, args),
             Inst::FUn { op, .. } if !matches!(op, FUnOp::Sqrt | FUnOp::Abs | FUnOp::Neg | FUnOp::Narrow) => writes |= 1 << FTEMP | 1 << RAX,
             _ => {}
@@ -2396,11 +2411,11 @@ pub(crate) fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label, thre
     mov_r_imm(asm, RSI, 0, false);
     mov_r_imm(asm, RAX, 131, false); // sigaltstack
     asm.bytes(&[0x0F, 0x05]); // syscall
-    // rt_sigaction(SIGSEGV, &{ handler, flags, end, no signals }, NULL, 8)
+                              // rt_sigaction(SIGSEGV, &{ handler, flags, end, no signals }, NULL, 8)
     asm.bytes(&[0x6A, 0x00]); // push 0
     asm.address(RAX, end);
     asm.bytes(&[0x50]); // push rax
-    // SA_SIGINFO | SA_ONSTACK | SA_RESTORER | SA_RESETHAND
+                        // SA_SIGINFO | SA_ONSTACK | SA_RESTORER | SA_RESETHAND
     mov_r_imm(asm, RAX, if threads { 0x0C00_0004 } else { 0x8C00_0004 }, false);
     asm.bytes(&[0x50]); // push rax
     asm.address(RAX, handler);
@@ -2659,7 +2674,8 @@ mod tests {
                 }
                 // The jump back reaches the first byte of the loop.
                 let jump = &asm.code[start + size..asm.code.len() - 1];
-                let back = if jump.len() == 2 { i64::from(jump[1] as i8) } else { i64::from(i32::from_le_bytes(jump[2..].try_into().unwrap())) };
+                let back =
+                    if jump.len() == 2 { i64::from(jump[1] as i8) } else { i64::from(i32::from_le_bytes(jump[2..].try_into().unwrap())) };
                 assert_eq!(back, -(whole as i64));
             }
         }
@@ -2788,7 +2804,21 @@ mod tests {
             };
             asm.bind(main);
             let kernels = vector::x86::Kernels::default();
-            function(f, None, None, false, &mut [Asks::Never], &mut [CALLER_SAVED], 0, &[main], &kernels, rt, &mut asm, x86::code_address(false)).unwrap();
+            function(
+                f,
+                None,
+                None,
+                false,
+                &mut [Asks::Never],
+                &mut [CALLER_SAVED],
+                0,
+                &[main],
+                &kernels,
+                rt,
+                &mut asm,
+                x86::code_address(false),
+            )
+            .unwrap();
             let file = dir.join(format!("{seed}"));
             std::fs::write(&file, x86::elf_with_bss(&asm.finish().unwrap(), None)).unwrap();
             std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();

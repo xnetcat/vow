@@ -50,7 +50,11 @@ pub(crate) fn of_function(f: &Fun, cfg: &Cfg, freq: &[u64], asks: &[Asks]) -> As
     if all.first < all.last && freq[cfg.rpo[all.first as usize] as usize] >= ENTRY as u64 / 4 {
         return Asks::Room;
     }
-    if cfg.rpo.iter().any(|b| self::asks(&f.blocks[*b as usize], asks) != Asks::Never) { Asks::Maybe } else { Asks::Never }
+    if cfg.rpo.iter().any(|b| self::asks(&f.blocks[*b as usize], asks) != Asks::Never) {
+        Asks::Maybe
+    } else {
+        Asks::Never
+    }
 }
 
 /// How often each block runs for `ENTRY` runs of the function, 1 at least: what flows into a
@@ -311,7 +315,16 @@ mod tests {
         let freq = of(push(), Some(1));
         assert!(freq[1] * 32 < freq[0] && freq[4].abs_diff(4096) <= 1, "{freq:?}");
         // So it is when a loop looks for memory first, on one of two ways to get it.
-        let two_ways = vec![branch(Cc::L, 7, 7, 1), branch(Cc::L, 7, 2, 4), branch(Cc::L, 7, 3, 7), jump(2), jump(5), branch(Cc::L, 7, 6, 7), jump(5), ret()];
+        let two_ways = vec![
+            branch(Cc::L, 7, 7, 1),
+            branch(Cc::L, 7, 2, 4),
+            branch(Cc::L, 7, 3, 7),
+            jump(2),
+            jump(5),
+            branch(Cc::L, 7, 6, 7),
+            jump(5),
+            ret(),
+        ];
         let freq = of(two_ways, Some(4));
         assert!(freq[1] * 32 < freq[0], "{freq:?}");
         // Or when only one of two ways to get it asks the system.

@@ -136,7 +136,10 @@ fn a_page_is_a_directory_of_files_with_hashes_in_their_names() {
     let res = build_site(&source, &foreign, &options);
     assert_eq!(res.status, Some(2));
     assert!(res.stderr.contains("index.html that `vow build` did not write"), "{}", res.stderr);
-    assert_eq!((names(&foreign), std::fs::read_to_string(foreign.join("index.html")).unwrap()), (vec!["index.html".to_string()], "<p>mine</p>".to_string()));
+    assert_eq!(
+        (names(&foreign), std::fs::read_to_string(foreign.join("index.html")).unwrap()),
+        (vec!["index.html".to_string()], "<p>mine</p>".to_string())
+    );
     // Nor is one that is not UTF-8, that cannot be read, or that is a link to nothing: only no file is no page.
     let page = foreign.join("index.html");
     let refused = |what: &str| {
@@ -206,7 +209,10 @@ fn a_page_needs_its_three_exports() {
     check(format!("{head}{start}{stop}"), Some("does not export `page.step`"));
     let unfit = Some("do not fit together");
     check(format!("{head}{start}{step}{}", stop.replace("p: S", "p: T").replace("s(n)", "t(n)")), unfit);
-    check(format!("{head}{start}{}{stop}", step.replace("p: S", "ref p: S").replace("Str.drop(event); p", "Str.drop(event); S.s(p.n)")), unfit);
+    check(
+        format!("{head}{start}{}{stop}", step.replace("p: S", "ref p: S").replace("Str.drop(event); p", "Str.drop(event); S.s(p.n)")),
+        unfit,
+    );
     check(format!("{head}{}{step}{stop}", start.replace("url: Str", "url: i64").replace("Str.drop(url); ", "")), unfit);
     check(format!("{head}{}{step}{stop}", start.replace("-> S", "-> i64").replace("S.s(0)", "0")), unfit);
     // `main` is for elsewhere, such as the server in the same file: a page needs none, and has nothing of it.
@@ -231,7 +237,11 @@ fn the_example_application_works_on_both_sides() {
     let dir = work_dir("webapp-build");
     let app = root().join("examples/webapp");
     let (site, server) = (dir.join("site"), dir.join("server"));
-    let res = build_site(&app.join("browser.vow"), &site, &["--base", "/", "--title", "Before we launch", "--style", app.join("style.css").to_str().unwrap()]);
+    let res = build_site(
+        &app.join("browser.vow"),
+        &site,
+        &["--base", "/", "--title", "Before we launch", "--style", app.join("style.css").to_str().unwrap()],
+    );
     assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
     let res = vow(&["build", app.join("main.vow").to_str().unwrap(), "--target", native(), "-o", server.to_str().unwrap()]);
     assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);

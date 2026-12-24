@@ -55,7 +55,8 @@ pub fn at(session: &mut Session, path: &Path, shown: &str, line: usize, column: 
     let Some(offset) = offset_of(&text, line, column) else { return Err(format!("{shown} has no line {line} with a column {column}")) };
     let names = session.names(&text);
     // The word at the place, or one that ends there.
-    let around = |end: usize| names.tokens.iter().filter(|t| t.tok != Tok::Eof).map(range).find(|r| r.start <= offset && offset < r.end + end);
+    let around =
+        |end: usize| names.tokens.iter().filter(|t| t.tok != Tok::Eof).map(range).find(|r| r.start <= offset && offset < r.end + end);
     let Some(mut word) = around(0).or_else(|| around(1)) else { return Err("there is only space or a comment here".into()) };
     let of = names.use_at(offset).map(|(u, part)| (u.at(), part));
     if let Some((at, _)) = &of {
@@ -63,7 +64,9 @@ pub fn at(session: &mut Session, path: &Path, shown: &str, line: usize, column: 
     }
     // What a service stands for is not what its names mean.
     let given = matches!(names.use_at(offset), Some((u, _)) if u.kind == UseKind::Operation);
-    let service = given || names.services.contains(&word) || names.sites.iter().any(|s| matches!(s.kind, SiteKind::Service | SiteKind::Operation) && s.at == word);
+    let service = given
+        || names.services.contains(&word)
+        || names.sites.iter().any(|s| matches!(s.kind, SiteKind::Service | SiteKind::Operation) && s.at == word);
     let look = if service { None } else { session.look(path, word.clone(), &never).unwrap_or(None) };
     let hover = session.hover(path, offset, &never).unwrap_or(None);
     let declared = session.definition(path, offset, &never).unwrap_or_default();
@@ -72,7 +75,9 @@ pub fn at(session: &mut Session, path: &Path, shown: &str, line: usize, column: 
         let own = session.engine.file(path);
         let broken = names.item_at(offset).map(|i| names.items[i].span.clone());
         let told = analysis.iter().flat_map(|a| &a.diags).find(|d| {
-            d.span.file == own && d.span != Span::NONE && broken.as_ref().is_some_and(|b| b.start <= d.span.start as usize && d.span.start as usize <= b.end)
+            d.span.file == own
+                && d.span != Span::NONE
+                && broken.as_ref().is_some_and(|b| b.start <= d.span.start as usize && d.span.start as usize <= b.end)
         });
         return Err(match told {
             Some(d) => {
@@ -186,7 +191,10 @@ pub fn symbols(shown: &str, text: &str, derived: &[Derived]) -> Answer {
             item.push(("constructors", Json::Arr(constructors.map(|c| entry(&c.name, c.at.start, &c.signature)).collect())));
             // Only what is there, and no helpers.
             let functions = written(derived, &s.name);
-            let sites = names.sites.iter().filter(|x| matches!(x.kind, SiteKind::Derived { .. }) && names.items[x.item].name.as_ref().is_some_and(|n| n.0 == s.name));
+            let sites = names
+                .sites
+                .iter()
+                .filter(|x| matches!(x.kind, SiteKind::Derived { .. }) && names.items[x.item].name.as_ref().is_some_and(|n| n.0 == s.name));
             let functions: Vec<_> = sites.filter_map(|x| Some((x, &functions.iter().find(|f| f.0 == x.name)?.1))).collect();
             for (site, signature) in &functions {
                 out.push_str(&format!("{}: {signature}  // derive\n", place(text, site.at.start).0));

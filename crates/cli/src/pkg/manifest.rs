@@ -29,7 +29,10 @@ pub const LOCK: &str = "vow.lock";
 pub enum Source {
     /// A directory, relative to the directory of the manifest that names it.
     Path(String),
-    Git { url: String, rev: String },
+    Git {
+        url: String,
+        rev: String,
+    },
 }
 
 impl Source {
@@ -200,9 +203,36 @@ fn lines(file: u32, text: &str, code: &'static str, diags: &mut Vec<Diag>) -> Ve
 
 /// Words that a package may not be called, besides the names the compiler already uses.
 const RESERVED: &[&str] = &[
-    "std", "test", "main", "pkg", "type", "fn", "proc", "axiom", "ghost", "let", "match", "with", "as", "returns",
-    "if", "else", "true", "false", "ref", "loop", "continue", "break", "auto", "import", "extern", "export",
-    "builtin", "decreases", "par", "spawn",
+    "std",
+    "test",
+    "main",
+    "pkg",
+    "type",
+    "fn",
+    "proc",
+    "axiom",
+    "ghost",
+    "let",
+    "match",
+    "with",
+    "as",
+    "returns",
+    "if",
+    "else",
+    "true",
+    "false",
+    "ref",
+    "loop",
+    "continue",
+    "break",
+    "auto",
+    "import",
+    "extern",
+    "export",
+    "builtin",
+    "decreases",
+    "par",
+    "spawn",
 ];
 
 /// Why `name` cannot be a package name, or `None` if it can.
@@ -229,9 +259,9 @@ pub fn name_error(name: &str) -> Option<String> {
 fn is_version(v: &str) -> bool {
     let parts: Vec<&str> = v.split('.').collect();
     parts.len() == 3
-        && parts.iter().all(|p| {
-            !p.is_empty() && p.len() <= 9 && p.bytes().all(|b| b.is_ascii_digit()) && (p.len() == 1 || !p.starts_with('0'))
-        })
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 9 && p.bytes().all(|b| b.is_ascii_digit()) && (p.len() == 1 || !p.starts_with('0')))
 }
 
 /// A full commit hash: 40 lower-case hexadecimal digits.
@@ -314,9 +344,7 @@ pub fn parse_manifest(file: u32, text: &str) -> Result<Manifest, Vec<Diag>> {
     for words in &lines {
         let head = &words[0];
         let whole = head.span.to(words[words.len() - 1].span);
-        let syntax = |expected: &str| {
-            Diag::new(codes::E_MANIFEST_SYNTAX, whole, format!("expected `{expected}`"))
-        };
+        let syntax = |expected: &str| Diag::new(codes::E_MANIFEST_SYNTAX, whole, format!("expected `{expected}`"));
         match head.text.as_str() {
             "package" if !head.quoted => match &words[1..] {
                 [n] if !n.quoted && name.is_none() && version.is_none() && deps.is_empty() => {
@@ -325,11 +353,9 @@ pub fn parse_manifest(file: u32, text: &str) -> Result<Manifest, Vec<Diag>> {
                     }
                     name = Some(n.text.clone());
                 }
-                [n] if !n.quoted => diags.push(Diag::new(
-                    codes::E_MANIFEST_SYNTAX,
-                    whole,
-                    "`package NAME` is the first line of the file and appears once",
-                )),
+                [n] if !n.quoted => {
+                    diags.push(Diag::new(codes::E_MANIFEST_SYNTAX, whole, "`package NAME` is the first line of the file and appears once"))
+                }
                 _ => diags.push(syntax("package NAME")),
             },
             "version" if !head.quoted => match &words[1..] {
@@ -343,11 +369,9 @@ pub fn parse_manifest(file: u32, text: &str) -> Result<Manifest, Vec<Diag>> {
                     }
                     version = Some(v.text.clone());
                 }
-                [v] if !v.quoted => diags.push(Diag::new(
-                    codes::E_MANIFEST_SYNTAX,
-                    whole,
-                    "`version` is the second line of the file and appears once",
-                )),
+                [v] if !v.quoted => {
+                    diags.push(Diag::new(codes::E_MANIFEST_SYNTAX, whole, "`version` is the second line of the file and appears once"))
+                }
                 _ => diags.push(syntax("version MAJOR.MINOR.PATCH")),
             },
             "allow" if !head.quoted => {
@@ -367,8 +391,7 @@ pub fn parse_manifest(file: u32, text: &str) -> Result<Manifest, Vec<Diag>> {
                         Some((n, Source::Path(dir.text.clone()), dir.span))
                     }
                     [n, kind, url, k, rev]
-                        if !n.quoted && !kind.quoted && kind.text == "git" && url.quoted && !k.quoted
-                            && k.text == "rev" && !rev.quoted =>
+                        if !n.quoted && !kind.quoted && kind.text == "git" && url.quoted && !k.quoted && k.text == "rev" && !rev.quoted =>
                     {
                         if !is_commit(&rev.text) {
                             diags.push(Diag::new(
@@ -548,7 +571,8 @@ mod tests {
             "package app\nversion 1.2.0\nallow files clock\ndep a path \"allow\" allow none\ndep allow path \"x\" allow input\ndep b git \"https://x.example/b.git\" rev {REV} allow network // all\n"
         );
         let m = parse_manifest(0, &text).expect("parses");
-        let limits: Vec<_> = m.limits().map(|l| (l.package, l.kinds.words(), text[l.span.start as usize..l.span.end as usize].to_string())).collect();
+        let limits: Vec<_> =
+            m.limits().map(|l| (l.package, l.kinds.words(), text[l.span.start as usize..l.span.end as usize].to_string())).collect();
         let expected = [
             ("app", "read-files write-files clock", "allow files clock"),
             ("a", "none", "allow none"),
@@ -606,9 +630,23 @@ mod tests {
             assert_eq!(url_error(ok), None, "{ok}");
         }
         for bad in [
-            "http://x/r", "git://x/r", "git@x:r", "ext::sh -c id", "/tmp/r", "-u", "--upload-pack=x", "file://r",
-            "https://user:pw@x/r", "https://token@x/r", "ssh://u:pw@x/r", "ssh://-oProxyCommand=id/r",
-            "ssh://-u@x/r", "https://x/r?token=1", "https:///r", "https://x/a b", "https://x/\n",
+            "http://x/r",
+            "git://x/r",
+            "git@x:r",
+            "ext::sh -c id",
+            "/tmp/r",
+            "-u",
+            "--upload-pack=x",
+            "file://r",
+            "https://user:pw@x/r",
+            "https://token@x/r",
+            "ssh://u:pw@x/r",
+            "ssh://-oProxyCommand=id/r",
+            "ssh://-u@x/r",
+            "https://x/r?token=1",
+            "https:///r",
+            "https://x/a b",
+            "https://x/\n",
         ] {
             assert!(url_error(bad).is_some(), "{bad}");
         }

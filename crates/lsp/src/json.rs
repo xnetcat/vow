@@ -256,7 +256,11 @@ impl Reader<'_> {
         while matches!(self.peek(), Some(b'0'..=b'9')) {
             self.at += 1;
         }
-        if self.at == from { Err(self.wrong("a digit")) } else { Ok(()) }
+        if self.at == from {
+            Err(self.wrong("a digit"))
+        } else {
+            Ok(())
+        }
     }
 
     fn number(&mut self) -> Result<Value, String> {
@@ -394,8 +398,34 @@ mod tests {
     #[test]
     fn refuses_what_is_no_json() {
         let bad = [
-            "", " ", "{", "[", "[1", "[1,", "[1,]", "{\"a\"}", "{\"a\":}", "{\"a\":1,}", "{a:1}", "nul", "01", "-", "1.", "1e", "+1",
-            "\"", "\"\\", "\"\\x\"", "\"\\u12\"", "\"\\u12é\"", "\"\\ud83d\\u\"", "\"\n\"", "1 2", "'a'", "NaN", "\u{feff}1",
+            "",
+            " ",
+            "{",
+            "[",
+            "[1",
+            "[1,",
+            "[1,]",
+            "{\"a\"}",
+            "{\"a\":}",
+            "{\"a\":1,}",
+            "{a:1}",
+            "nul",
+            "01",
+            "-",
+            "1.",
+            "1e",
+            "+1",
+            "\"",
+            "\"\\",
+            "\"\\x\"",
+            "\"\\u12\"",
+            "\"\\u12é\"",
+            "\"\\ud83d\\u\"",
+            "\"\n\"",
+            "1 2",
+            "'a'",
+            "NaN",
+            "\u{feff}1",
         ];
         for t in bad {
             assert!(parse(t).is_err(), "{t:?}");

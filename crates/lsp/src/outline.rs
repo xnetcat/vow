@@ -146,7 +146,14 @@ pub fn items(tokens: &[Token]) -> Vec<Item> {
         let rest = name.as_ref().map_or(keyword + 1, |n| n.2);
         let from = range(&tokens[i]).start;
         let to = range(&tokens[rest - 1]).end;
-        out.push(Item { kind, name: name.map(|(n, at, _)| (n, at)), tokens: i..rest, rest, span: from..to, group: within.as_ref().map(|w| w.0.clone()) });
+        out.push(Item {
+            kind,
+            name: name.map(|(n, at, _)| (n, at)),
+            tokens: i..rest,
+            rest,
+            span: from..to,
+            group: within.as_ref().map(|w| w.0.clone()),
+        });
         i = rest;
     }
     out
@@ -165,7 +172,10 @@ mod tests {
     fn the_procs_of_a_group_are_declarations_of_their_own() {
         let shown = |text: &str| -> Vec<(String, String, String)> {
             let part = |r: Range<usize>| text[r].to_string();
-            items(&vow_syntax::tokens(text)).into_iter().map(|i| (i.name.map(|n| n.0).unwrap_or_default(), part(i.span), i.group.map(part).unwrap_or_default())).collect()
+            items(&vow_syntax::tokens(text))
+                .into_iter()
+                .map(|i| (i.name.map(|n| n.0).unwrap_or_default(), part(i.span), i.group.map(part).unwrap_or_default()))
+                .collect()
         };
         let own = |(a, b, c): (&str, &str, &str)| (a.to_string(), b.to_string(), c.to_string());
         let group = "rec { proc a() -> i64 { b() } export proc b() -> i64 { match rec { x => 1 } } }";
@@ -182,9 +192,16 @@ mod tests {
         assert_eq!(shown(open), [("a", "proc a() -> i64 { b()", open), ("b", "proc b(", open)].map(own));
         // Nor does it take what comes after the group.
         let open = "rec { proc a() -> i64 { if c { b() proc b() -> i64 { 1 } }";
-        assert_eq!(shown(&format!("{open} proc c() -> i64 {{ 1 }}")), [("a", "proc a() -> i64 { if c { b()", open), ("b", "proc b() -> i64 { 1 }", open), ("c", "proc c() -> i64 { 1 }", "")].map(own));
+        assert_eq!(
+            shown(&format!("{open} proc c() -> i64 {{ 1 }}")),
+            [("a", "proc a() -> i64 { if c { b()", open), ("b", "proc b() -> i64 { 1 }", open), ("c", "proc c() -> i64 { 1 }", "")]
+                .map(own)
+        );
         let open = "rec { proc a() -> i64 { b(";
-        assert_eq!(shown(&format!("{open} fn c() -> i64 {{ 1 }}")), [("a", "proc a() -> i64 { b(", open), ("c", "fn c() -> i64 { 1 }", "")].map(own));
+        assert_eq!(
+            shown(&format!("{open} fn c() -> i64 {{ 1 }}")),
+            [("a", "proc a() -> i64 { b(", open), ("c", "fn c() -> i64 { 1 }", "")].map(own)
+        );
         assert_eq!(shown("rec {").len() + shown("rec").len() + shown("rec { proc").len(), 0);
     }
 

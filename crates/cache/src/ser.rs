@@ -18,8 +18,8 @@
 use std::rc::Rc;
 
 use vow_core::{
-    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Form, Link, LoopVar, Motive, Mult, Name, Param, RecDecl, Run, Sort,
-    Span, Term, TermRef, TypeConstDecl,
+    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Form, Link, LoopVar, Motive, Mult, Name, Param, RecDecl, Run,
+    Sort, Span, Term, TermRef, TypeConstDecl,
 };
 
 /// The deepest term nesting the reader accepts. Equal to the kernel's own limit, so

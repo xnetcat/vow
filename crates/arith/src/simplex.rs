@@ -142,8 +142,7 @@ impl Table {
         let row = |side: &[Bound]| self.rows.get(side.get(of).copied()??.1);
         // k - sum <= 0, and sum + k <= 0
         let low = row(&self.lower).filter(|r| {
-            r.lin.terms.len() == terms.len()
-                && r.lin.terms.iter().zip(terms).all(|(m, t)| m.0 == t.0 && Some(m.1) == t.1.checked_neg())
+            r.lin.terms.len() == terms.len() && r.lin.terms.iter().zip(terms).all(|(m, t)| m.0 == t.0 && Some(m.1) == t.1.checked_neg())
         });
         let high = row(&self.upper).filter(|r| r.lin.terms == terms);
         [low.map(|r| (r.lin.k, r.deps)), high.and_then(|r| Some((r.lin.k.checked_neg()?, r.deps)))]

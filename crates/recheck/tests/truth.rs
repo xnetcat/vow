@@ -173,8 +173,7 @@ struct Checkers {
 
 impl Checkers {
     fn new() -> Checkers {
-        let mut c =
-            Checkers { globals: Globals::with_builtins(), assumed: Env::new(), env: Env::new(), rc: Rechecker::new() };
+        let mut c = Checkers { globals: Globals::with_builtins(), assumed: Env::new(), env: Env::new(), rc: Rechecker::new() };
         for (src, builtin) in std_sources().into_iter().chain([(PRELUDE.to_string(), false)]) {
             for d in c.parse(&src, builtin) {
                 let e = c.env.check_decl(&d).expect("the prelude checks");
@@ -227,12 +226,8 @@ fn verdicts_agree_with_values() {
         }
         let statement = format!("Eq(Bool, {}, {want})", goal.text());
         // The first fact is that of a branch, the others are parameters.
-        let ghosts: String = facts
-            .iter()
-            .skip(1)
-            .enumerate()
-            .map(|(j, (f, holds))| format!(", ghost h{j}: Eq(Bool, {}, {holds})", f.text()))
-            .collect();
+        let ghosts: String =
+            facts.iter().skip(1).enumerate().map(|(j, (f, holds))| format!(", ghost h{j}: Eq(Bool, {}, {holds})", f.text())).collect();
         let goal_here = format!("ghost let g: {statement} = todo({statement}); 1");
         let body = match facts.first() {
             None => goal_here,

@@ -30,8 +30,7 @@ fn fnv1a(hash: &mut u64, bytes: &[u8]) {
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let root = manifest.join("../..");
-    let mut crates: Vec<PathBuf> =
-        fs::read_dir(root.join("crates")).expect("crates").map(|e| e.expect("directory entry").path()).collect();
+    let mut crates: Vec<PathBuf> = fs::read_dir(root.join("crates")).expect("crates").map(|e| e.expect("directory entry").path()).collect();
     crates.sort();
     let mut roots: Vec<PathBuf> = crates.iter().map(|c| c.join("src")).filter(|d| d.is_dir()).collect();
     roots.extend([root.join("std"), root.join("web"), root.join("docs")]);

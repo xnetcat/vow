@@ -171,7 +171,11 @@ struct Signed {
 
 impl Signed {
     fn sub(a: Num, b: Num) -> Signed {
-        if a.less(&b) { Signed { minus: true, size: b.sub(a) } } else { Signed { minus: false, size: a.sub(b) } }
+        if a.less(&b) {
+            Signed { minus: true, size: b.sub(a) }
+        } else {
+            Signed { minus: false, size: a.sub(b) }
+        }
     }
 
     fn add(self, o: Signed) -> Signed {
@@ -196,7 +200,11 @@ impl Signed {
 fn parts(x: f64) -> (u64, i32) {
     let b = x.to_bits();
     let (e, m) = ((b >> 52) as i32 & 2047, b & ((1 << 52) - 1));
-    if e == 0 { (m, -1074) } else { (m | 1 << 52, e - 1075) }
+    if e == 0 {
+        (m, -1074)
+    } else {
+        (m | 1 << 52, e - 1075)
+    }
 }
 
 /// `|x|`, exact when it has no bits below the last.
@@ -213,7 +221,11 @@ fn inverse<const N: usize>(k: u64, hyperbolic: bool) -> Fix<N> {
     let (mut plus, mut minus, mut n) = (Fix::ZERO, Fix::ZERO, 0u64);
     while !p.is_zero() {
         let t = p.over(2 * n + 1);
-        if n % 2 == 1 && !hyperbolic { minus = minus.add(t) } else { plus = plus.add(t) }
+        if n % 2 == 1 && !hyperbolic {
+            minus = minus.add(t)
+        } else {
+            plus = plus.add(t)
+        }
         p = p.over(k * k);
         n += 1;
     }
@@ -252,7 +264,11 @@ fn exp(x: Signed) -> (Num, i32) {
     let small = r.size.shift(-8);
     let (mut even, mut odd, mut p, mut k) = (Num::ZERO, Num::ZERO, Num::int(1), 1u64);
     while !p.is_zero() {
-        if k % 2 == 1 { even = even.add(p) } else { odd = odd.add(p) }
+        if k % 2 == 1 {
+            even = even.add(p)
+        } else {
+            odd = odd.add(p)
+        }
         p = p.mul(small).over(k);
         k += 1;
     }
@@ -308,7 +324,13 @@ fn turn(x: f64) -> [Signed; 2] {
         }
         quarter %= 4;
     };
-    let whole = if e >= 0 { m } else if e > -64 { m >> -e } else { 0 };
+    let whole = if e >= 0 {
+        m
+    } else if e > -64 {
+        m >> -e
+    } else {
+        0
+    };
     (0..64).rev().for_each(|i| step(&mut r, whole >> i & 1));
     (0..e.max(0)).for_each(|_| step(&mut r, 0));
     if e < 0 {
@@ -336,7 +358,8 @@ fn corrected(guess: f64, s: Signed) -> Signed {
     assert!(s.size.exp() < -45, "a bad guess");
     let z = s.size.mul(s.size);
     // s + s^3/6 + 3 s^5/40 + 5 s^7/112
-    let t = s.size.add(s.size.mul(z).over(6)).add(s.size.mul(z).mul(z).times(3).over(40)).add(s.size.mul(z).mul(z).mul(z).times(5).over(112));
+    let t =
+        s.size.add(s.size.mul(z).over(6)).add(s.size.mul(z).mul(z).times(3).over(40)).add(s.size.mul(z).mul(z).mul(z).times(5).over(112));
     Signed::of(guess).add(Signed { minus: s.minus, size: t })
 }
 
@@ -368,10 +391,20 @@ fn error(got: f64, exact: Signed, e: i32) -> f64 {
     if got.is_infinite() || got.is_nan() {
         // Infinite is right from half a unit below 2^1024.
         let limit = Num::int(1).shift(1024 - 970).sub(Num::int(1)).shift(970 - 1024).shift(1023 - place + 1);
-        return if got.is_infinite() && (got < 0.0) == exact.minus && place >= 1023 && !exact_at_one.less(&limit) { 0.5 } else { f64::INFINITY };
+        return if got.is_infinite() && (got < 0.0) == exact.minus && place >= 1023 && !exact_at_one.less(&limit) {
+            0.5
+        } else {
+            f64::INFINITY
+        };
     }
     let (m, q) = parts(got);
-    let size = if m == 0 { Num::ZERO } else if q - place > 60 { return f64::INFINITY } else { Num::new(m, q - place) };
+    let size = if m == 0 {
+        Num::ZERO
+    } else if q - place > 60 {
+        return f64::INFINITY;
+    } else {
+        Num::new(m, q - place)
+    };
     let d = Signed { minus: got < 0.0, size }.add(Signed { minus: !exact.minus, size: exact_at_one });
     d.size.value() / 2f64.powi(unit)
 }
@@ -401,7 +434,8 @@ fn check(name: &str, x: f64, y: f64, got: f64) -> f64 {
             let (m, e) = parts(y);
             // The logarithm times 2^s has its first bit next to the point.
             let s = -l.size.exp();
-            let p = l.size.shift(s).times(m >> 1).shift(-53).add(if m & 1 == 1 { l.size.shift(s - 54) } else { Num::ZERO }).shift(e + 54 - s);
+            let p =
+                l.size.shift(s).times(m >> 1).shift(-53).add(if m & 1 == 1 { l.size.shift(s - 54) } else { Num::ZERO }).shift(e + 54 - s);
             let (r, n) = exp(Signed { minus: l.minus != (y < 0.0), size: p });
             error(got, Signed { minus: x < 0.0 && y % 2.0 != 0.0, size: r }, n)
         }
@@ -583,9 +617,24 @@ proc main() -> i64 {{
 
 /// The largest error of each function that `std/math.vow` states, in units in the last place.
 const BOUNDS: [(&str, f64); 18] = [
-    ("exp", 0.63), ("exp2", 0.62), ("log", 0.65), ("log2", 0.51), ("log10", 0.51), ("pow", 0.62),
-    ("sin", 0.65), ("cos", 0.65), ("tan", 0.76), ("asin", 0.65), ("acos", 0.65), ("atan", 0.72), ("atan2", 0.75),
-    ("sinh", 0.70), ("cosh", 0.61), ("tanh", 0.60), ("hypot", 0.51), ("cbrt", 0.51),
+    ("exp", 0.63),
+    ("exp2", 0.62),
+    ("log", 0.65),
+    ("log2", 0.51),
+    ("log10", 0.51),
+    ("pow", 0.62),
+    ("sin", 0.65),
+    ("cos", 0.65),
+    ("tan", 0.76),
+    ("asin", 0.65),
+    ("acos", 0.65),
+    ("atan", 0.72),
+    ("atan2", 0.75),
+    ("sinh", 0.70),
+    ("cosh", 0.61),
+    ("tanh", 0.60),
+    ("hypot", 0.51),
+    ("cbrt", 0.51),
 ];
 
 #[test]
@@ -665,17 +714,59 @@ fn literal(x: f64) -> String {
 #[test]
 fn special_arguments_give_what_c99_says() {
     const VALUES: [f64; 34] = [
-        0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 2.5, 1.0 / 3.0, 1.0e-10, 1.0e-30, 1.0e300, f64::MIN_POSITIVE, 5e-324, 1.5e-310, f64::MAX,
-        f64::INFINITY, 1.0 + f64::EPSILON, 1.0 - f64::EPSILON / 2.0, 4503599627370497.0, 9007199254740991.0, 9007199254740992.0,
-        9007199254740994.0, 1.0e22, 709.782712893384, 709.7827128933841, 710.4758600739439, 710.475860073944, 744.4400719213812,
-        745.1332191019411, 745.1332191019412, 1023.9999999999999, 1024.0, 1075.0, 1074.0,
+        0.0,
+        0.5,
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        2.5,
+        1.0 / 3.0,
+        1.0e-10,
+        1.0e-30,
+        1.0e300,
+        f64::MIN_POSITIVE,
+        5e-324,
+        1.5e-310,
+        f64::MAX,
+        f64::INFINITY,
+        1.0 + f64::EPSILON,
+        1.0 - f64::EPSILON / 2.0,
+        4503599627370497.0,
+        9007199254740991.0,
+        9007199254740992.0,
+        9007199254740994.0,
+        1.0e22,
+        709.782712893384,
+        709.7827128933841,
+        710.4758600739439,
+        710.475860073944,
+        744.4400719213812,
+        745.1332191019411,
+        745.1332191019412,
+        1023.9999999999999,
+        1024.0,
+        1075.0,
+        1074.0,
     ];
     type Of1 = (&'static str, fn(f64) -> f64);
     type Of2 = (&'static str, fn(f64, f64) -> f64);
     const ONE: [Of1; 15] = [
-        ("exp", f64::exp), ("exp2", f64::exp2), ("log", f64::ln), ("log2", f64::log2), ("log10", f64::log10), ("sin", f64::sin),
-        ("cos", f64::cos), ("tan", f64::tan), ("asin", f64::asin), ("acos", f64::acos), ("atan", f64::atan), ("sinh", f64::sinh),
-        ("cosh", f64::cosh), ("tanh", f64::tanh), ("cbrt", f64::cbrt),
+        ("exp", f64::exp),
+        ("exp2", f64::exp2),
+        ("log", f64::ln),
+        ("log2", f64::log2),
+        ("log10", f64::log10),
+        ("sin", f64::sin),
+        ("cos", f64::cos),
+        ("tan", f64::tan),
+        ("asin", f64::asin),
+        ("acos", f64::acos),
+        ("atan", f64::atan),
+        ("sinh", f64::sinh),
+        ("cosh", f64::cosh),
+        ("tanh", f64::tanh),
+        ("cbrt", f64::cbrt),
     ];
     const TWO: [Of2; 4] = [("pow", f64::powf), ("atan2", f64::atan2), ("hypot", f64::hypot), ("fmod", |x, y| x % y)];
     let values: Vec<f64> = VALUES.iter().flat_map(|v| [*v, -*v]).chain([f64::NAN]).collect();

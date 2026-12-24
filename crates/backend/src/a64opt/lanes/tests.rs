@@ -31,15 +31,27 @@ fn each(w: u32, f: impl Fn(u32) -> u64) -> u128 {
 }
 
 fn number(x: u64, w: u32) -> f64 {
-    if w == 32 { f32::from_bits(x as u32).into() } else { f64::from_bits(x) }
+    if w == 32 {
+        f32::from_bits(x as u32).into()
+    } else {
+        f64::from_bits(x)
+    }
 }
 
 fn format(x: f64, w: u32) -> u64 {
-    if w == 32 { (x as f32).to_bits().into() } else { x.to_bits() }
+    if w == 32 {
+        (x as f32).to_bits().into()
+    } else {
+        x.to_bits()
+    }
 }
 
 fn mask(yes: bool) -> u64 {
-    if yes { u64::MAX } else { 0 }
+    if yes {
+        u64::MAX
+    } else {
+        0
+    }
 }
 
 /// Does what `i` says, of the instructions that [`lanes`] writes.
@@ -70,7 +82,12 @@ fn step(r: &mut Regs, i: u32) {
         // fcvt s, d
         _ if i & 0xFFFF_FC00 == 0x1E62_4000 => format(f64::from_bits(a as u64), 32).into(),
         // tbl of one register
-        _ if i & 0xFFE0_FC00 == 0x4E00_0000 => each(8, |k| lane(b, 8, k)).to_le_bytes().map(|k| if k < 16 { a.to_le_bytes()[k as usize] } else { 0 }).into_iter().rev().fold(0, |x, y| x << 8 | u128::from(y)),
+        _ if i & 0xFFE0_FC00 == 0x4E00_0000 => each(8, |k| lane(b, 8, k))
+            .to_le_bytes()
+            .map(|k| if k < 16 { a.to_le_bytes()[k as usize] } else { 0 })
+            .into_iter()
+            .rev()
+            .fold(0, |x, y| x << 8 | u128::from(y)),
         // dup from a lane, and from a general register
         _ if i & 0xFFE0_FC00 == 0x4E00_0400 => {
             let by = m.trailing_zeros();
@@ -116,12 +133,30 @@ fn step(r: &mut Regs, i: u32) {
                         (0b10011, false) => x.wrapping_mul(y),
                         (0b10001, true) => mask(x == y),
                         (0b00110, _) => mask(sx > sy),
-                        (0b01100, _) => if sx > sy { x } else { y },
-                        (0b01101, _) => if sx < sy { x } else { y },
+                        (0b01100, _) => {
+                            if sx > sy {
+                                x
+                            } else {
+                                y
+                            }
+                        }
+                        (0b01101, _) => {
+                            if sx < sy {
+                                x
+                            } else {
+                                y
+                            }
+                        }
                         (0b00001, _) => near(sx + sy),
                         (0b00101, _) => near(sx - sy),
                         (0b01000, _) => match i32::from(y as u8 as i8) {
-                            by @ 0.. => if by < 64 { x << by } else { 0 },
+                            by @ 0.. => {
+                                if by < 64 {
+                                    x << by
+                                } else {
+                                    0
+                                }
+                            }
                             by => (sx >> (-by).min(127)) as u64,
                         },
                         _ => panic!("{i:08x}"),
@@ -145,7 +180,11 @@ fn step(r: &mut Regs, i: u32) {
         _ if i & 0x9F3E_0C00 == 0x0E20_0800 => {
             let half = |f: &dyn Fn(u32) -> u64, w: u32| {
                 let new = (0..64 / w).fold(0u128, |x, k| x | (u128::from(f(k)) & low(w)) << (w * k));
-                if upper { old & low(64) | new << 64 } else { new }
+                if upper {
+                    old & low(64) | new << 64
+                } else {
+                    new
+                }
             };
             let one = |f: &dyn Fn(f64) -> f64| {
                 let w = 32 << (size & 1);
@@ -183,7 +222,29 @@ fn meant(what: Lanewise, x: Half, y: Half, z: Half, count: i64) -> Half {
 
 /// Lanes at the edges of their numbers.
 fn operand(seed: &mut u64, lanes: Lanes) -> Half {
-    let ints = [0i64, 1, 2, 15, 16, 127, 128, 255, 256, 32767, 32768, 65535, 0x7FFF_FFFF, 0x8000_0000, -1, -2, -128, -129, -32768, i64::MIN, i64::MAX];
+    let ints = [
+        0i64,
+        1,
+        2,
+        15,
+        16,
+        127,
+        128,
+        255,
+        256,
+        32767,
+        32768,
+        65535,
+        0x7FFF_FFFF,
+        0x8000_0000,
+        -1,
+        -2,
+        -128,
+        -129,
+        -32768,
+        i64::MIN,
+        i64::MAX,
+    ];
     let floats = [0.0, -0.0, 1.5, -2.25, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 1.0e39, 1.0e-40, 0.1, 16777217.0];
     let mut out = [0; 16];
     for k in 0..lanes.count() as usize {
@@ -203,8 +264,12 @@ fn operand(seed: &mut u64, lanes: Lanes) -> Half {
 #[test]
 fn every_operation_does_what_it_should_in_any_registers() {
     use SimdOp::{And, Bits, Get, High, Join, Load, Low, Not, Or, Select, Set, Store, Xor};
-    let made_of_others = |s: &Simd| matches!(s.op, Load | Store | Get | Set | Not | Select | Bits | Low | High | Join) || matches!(s.op, And | Or | Xor) && s.lanes != Lanes::I64;
-    let mut all: Vec<Lanewise> = Simd::all().filter(|s| !s.wide && !made_of_others(s)).map(|s| Lanewise::ir(s.op, s.lanes, false)).collect();
+    let made_of_others = |s: &Simd| {
+        matches!(s.op, Load | Store | Get | Set | Not | Select | Bits | Low | High | Join)
+            || matches!(s.op, And | Or | Xor) && s.lanes != Lanes::I64
+    };
+    let mut all: Vec<Lanewise> =
+        Simd::all().filter(|s| !s.wide && !made_of_others(s)).map(|s| Lanewise::ir(s.op, s.lanes, false)).collect();
     all.extend([Lanes::U8, Lanes::I16, Lanes::I32, Lanes::I64].map(|lanes| Lanewise { act: Act::Spread, lanes, wide: false }));
     all.extend([Act::Blend, Act::AndNot].map(|act| Lanewise { act, lanes: Lanes::I64, wide: false }));
     let mut seed = 1;
@@ -252,7 +317,11 @@ fn every_operation_does_what_it_should_in_any_registers() {
                 let got = r.v[d as usize].to_le_bytes();
                 let compares = matches!(act, Act::Ir(SimdOp::Eq | SimdOp::Lt | SimdOp::Le));
                 // Which bits a NaN has is not specified.
-                let same = if lanes.float() && !compares { (0..lanes.count() as usize).all(|k| meaning::get(lanes, &got, k) == meaning::get(lanes, &want, k)) } else { got == want };
+                let same = if lanes.float() && !compares {
+                    (0..lanes.count() as usize).all(|k| meaning::get(lanes, &got, k) == meaning::get(lanes, &want, k))
+                } else {
+                    got == want
+                };
                 assert!(same, "{what:?} d{d} a{a} b{b} c{c}, by {count}: {x:x?} give {got:x?} and not {want:x?}");
                 for n in (0..32).filter(|n| *n != d as usize && *n != usize::from(FTEMP - V0)) {
                     assert!(r.v[n] == before.v[n], "{what:?} changes vector register {n}");
@@ -279,10 +348,15 @@ fn the_highest_bits_of_all_lanes_come_together() {
                 let n = l.bytes() as usize;
                 let kept: Half = std::array::from_fn(|i| {
                     let k = i / n % if l == Lanes::U8 { 8 } else { 16 };
-                    if x[i / n * n + n - 1] >> 7 == 1 && i % n == 0 { 1 << k } else { 0 }
+                    if x[i / n * n + n - 1] >> 7 == 1 && i % n == 0 {
+                        1 << k
+                    } else {
+                        0
+                    }
                 });
                 r.v[a as usize] = u128::from_le_bytes(kept);
-                let code = super::lanes(Lanewise { act: Act::Sum, lanes: l, wide: false }, d, [Arg::R(a + V0), Arg::Count(0), Arg::Count(0)]);
+                let code =
+                    super::lanes(Lanewise { act: Act::Sum, lanes: l, wide: false }, d, [Arg::R(a + V0), Arg::Count(0), Arg::Count(0)]);
                 code.iter().for_each(|i| step(&mut r, *i));
                 assert_eq!(r.x[d as usize] as i64, meaning::bits(l, &x), "{l:?}");
             }

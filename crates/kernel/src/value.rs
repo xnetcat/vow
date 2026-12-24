@@ -254,18 +254,12 @@ impl<'g> Ev<'g> {
             }
             Term::Global { name, .. } => self.unfold(name.clone(), Vec::new()),
             Term::Type { level, .. } => Rc::new(Val::Type(*level)),
-            Term::Pi { mult, name, dom, cod, .. } => Rc::new(Val::Pi(
-                *mult,
-                name.clone(),
-                self.eval(env, dom),
-                Clo { env: self.capture(env), body: cod.clone() },
-            )),
-            Term::Lam { mult, name, dom, body, .. } => Rc::new(Val::Lam(
-                *mult,
-                name.clone(),
-                self.eval(env, dom),
-                Clo { env: self.capture(env), body: body.clone() },
-            )),
+            Term::Pi { mult, name, dom, cod, .. } => {
+                Rc::new(Val::Pi(*mult, name.clone(), self.eval(env, dom), Clo { env: self.capture(env), body: cod.clone() }))
+            }
+            Term::Lam { mult, name, dom, body, .. } => {
+                Rc::new(Val::Lam(*mult, name.clone(), self.eval(env, dom), Clo { env: self.capture(env), body: body.clone() }))
+            }
             Term::App { fun, arg, .. } => {
                 let f = self.eval(env, fun);
                 let a = self.eval(env, arg);
@@ -276,23 +270,14 @@ impl<'g> Ev<'g> {
                 self.eval(&self.extend(env, [v]), body)
             }
             Term::Int { value, .. } => Rc::new(Val::Int(*value)),
-            Term::Eq { ty, lhs, rhs, .. } => {
-                Rc::new(Val::Eq(self.eval(env, ty), self.eval(env, lhs), self.eval(env, rhs)))
-            }
+            Term::Eq { ty, lhs, rhs, .. } => Rc::new(Val::Eq(self.eval(env, ty), self.eval(env, lhs), self.eval(env, rhs))),
             Term::Refl { ty, val, .. } => Rc::new(Val::Refl(self.eval(env, ty), self.eval(env, val))),
             Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => {
                 let h = self.eval(env, proof);
                 if let Val::Refl(..) = &*h {
                     return self.eval(env, base);
                 }
-                let parts = [
-                    self.eval(env, ty),
-                    self.eval(env, lhs),
-                    self.eval(env, rhs),
-                    self.eval(env, motive),
-                    h,
-                    self.eval(env, base),
-                ];
+                let parts = [self.eval(env, ty), self.eval(env, lhs), self.eval(env, rhs), self.eval(env, motive), h, self.eval(env, base)];
                 Rc::new(Val::Neu(Head::Elim(Rc::new(parts)), Vec::new()))
             }
             Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, .. } => {
@@ -330,7 +315,12 @@ impl<'g> Ev<'g> {
             Term::Str { bytes, .. } => Rc::new(Val::Str(bytes.clone())),
             Term::Auto { .. } => Rc::new(Val::Neu(Head::Auto, Vec::new())),
             Term::Float { bits, .. } => Rc::new(Val::Float(canonical_f64(*bits))),
-            Term::Loop { .. } | Term::Continue { .. } | Term::Break { .. } | Term::Field { .. } | Term::LeftOut { .. } | Term::ByType { .. } => vbad(),
+            Term::Loop { .. }
+            | Term::Continue { .. }
+            | Term::Break { .. }
+            | Term::Field { .. }
+            | Term::LeftOut { .. }
+            | Term::ByType { .. } => vbad(),
         }
     }
 
@@ -339,9 +329,7 @@ impl<'g> Ev<'g> {
     fn as_ctor<'v>(&self, v: &'v Val) -> Option<(&'g Name, &'g Name, usize, &'v [V])> {
         let Val::Neu(Head::Global(c), args) = v else { return None };
         match self.g.get(c).map(|g| &g.kind) {
-            Some(Kind::Ctor { data, bare, params, fields }) if args.len() == params + fields => {
-                Some((data, bare, *params, args))
-            }
+            Some(Kind::Ctor { data, bare, params, fields }) if args.len() == params + fields => Some((data, bare, *params, args)),
             _ => None,
         }
     }
@@ -561,12 +549,7 @@ impl<'g> Ev<'g> {
                 span: Span::NONE,
             }),
             Val::Int(value) => mk(Term::Int { value: *value, span: Span::NONE }),
-            Val::Eq(a, x, y) => mk(Term::Eq {
-                ty: self.q(d, a)?,
-                lhs: self.q(d, x)?,
-                rhs: self.q(d, y)?,
-                span: Span::NONE,
-            }),
+            Val::Eq(a, x, y) => mk(Term::Eq { ty: self.q(d, a)?, lhs: self.q(d, x)?, rhs: self.q(d, y)?, span: Span::NONE }),
             Val::Refl(a, x) => mk(Term::Refl { ty: self.q(d, a)?, val: self.q(d, x)?, span: Span::NONE }),
             Val::Neu(h, sp) => {
                 let mut t = self.quote_head(d, h)?;
@@ -612,10 +595,7 @@ impl<'g> Ev<'g> {
                     scrut: self.q(d, &m.scrut)?,
                     scrut_ty: Some(self.q(d, &m.scrut_ty)?),
                     eq_name: m.eq_name.clone(),
-                    motive: Some(Motive {
-                        name: m.motive_name.clone(),
-                        body: self.q(d + 1, &self.inst(&m.motive, vvar(d)))?,
-                    }),
+                    motive: Some(Motive { name: m.motive_name.clone(), body: self.q(d + 1, &self.inst(&m.motive, vvar(d)))? }),
                     arms,
                     borrow: m.borrow,
                     span: Span::NONE,
@@ -679,16 +659,13 @@ impl<'g> Ev<'g> {
             (Val::Pi(m1, _, a1, c1), Val::Pi(m2, _, a2, c2)) => {
                 (*m1 == Mult::Ghost) == (*m2 == Mult::Ghost)
                     && (*m1 == Mult::Ref) == (*m2 == Mult::Ref)
-                    && self.conv_in(d, a1, a2) && self.conv_clo(d, c1, c2)
+                    && self.conv_in(d, a1, a2)
+                    && self.conv_clo(d, c1, c2)
             }
-            (Val::Eq(a1, x1, y1), Val::Eq(a2, x2, y2)) => {
-                self.conv_in(d, a1, a2) && self.conv_in(d, x1, x2) && self.conv_in(d, y1, y2)
-            }
+            (Val::Eq(a1, x1, y1), Val::Eq(a2, x2, y2)) => self.conv_in(d, a1, a2) && self.conv_in(d, x1, x2) && self.conv_in(d, y1, y2),
             (Val::Refl(a1, x1), Val::Refl(a2, x2)) => self.conv_in(d, a1, a2) && self.conv_in(d, x1, x2),
             (Val::Neu(h1, s1), Val::Neu(h2, s2)) => {
-                s1.len() == s2.len()
-                    && self.conv_head(d, h1, h2)
-                    && s1.iter().zip(s2).all(|(x, y)| self.conv_in(d, x, y))
+                s1.len() == s2.len() && self.conv_head(d, h1, h2) && s1.iter().zip(s2).all(|(x, y)| self.conv_in(d, x, y))
             }
             _ => false,
         }
@@ -718,11 +695,7 @@ impl<'g> Ev<'g> {
                             let vars: Vec<V> = (0..=k).map(|i| vvar(d + i)).collect();
                             let (n1, n2) = (k + usize::from(m1.eq_name.is_some()), k + usize::from(m2.eq_name.is_some()));
                             k == a2.binders.len()
-                                && self.conv_in(
-                                    d + k + 1,
-                                    &self.inst_n(&a1.body, &vars[..n1]),
-                                    &self.inst_n(&a2.body, &vars[..n2]),
-                                )
+                                && self.conv_in(d + k + 1, &self.inst_n(&a1.body, &vars[..n1]), &self.inst_n(&a2.body, &vars[..n2]))
                         })
                     })
             }
@@ -740,9 +713,7 @@ fn vbool(b: bool) -> V {
 fn measures_strings(g: &Global) -> bool {
     let named = |t: &Term, name: &str| matches!(t, Term::Global { name: n, .. } if **n == *name);
     match g.decl.as_deref() {
-        Some(Decl::Extern(e)) => {
-            e.link == Link::Builtin && matches!(&e.params[..], [s] if named(&s.ty, STR)) && named(&e.ret, I64)
-        }
+        Some(Decl::Extern(e)) => e.link == Link::Builtin && matches!(&e.params[..], [s] if named(&s.ty, STR)) && named(&e.ret, I64),
         _ => false,
     }
 }

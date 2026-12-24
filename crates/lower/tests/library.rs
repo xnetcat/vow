@@ -165,9 +165,7 @@ proc main() -> i64 {{ run(0, 1); run(1, 2); run(2, 3); 0 }}
         let mut m: Model<i64> = Model::default();
         let (mut x, mut sum): (i64, i64) = (seed, 0);
         let report = |m: &Model<i64>, sum: i64, want: &mut String| {
-            let fold = m.entries.iter().fold(7i64, |a, (k, v)| {
-                a.wrapping_mul(31).wrapping_add(*k).wrapping_mul(31).wrapping_add(*v)
-            });
+            let fold = m.entries.iter().fold(7i64, |a, (k, v)| a.wrapping_mul(31).wrapping_add(*k).wrapping_mul(31).wrapping_add(*v));
             want.push_str(&format!("{sum}\n{}\n{fold}\n", m.entries.len()));
         };
         for i in 0..steps {
@@ -189,7 +187,11 @@ proc main() -> i64 {{ run(0, 1); run(1, 2); run(2, 3); 0 }}
                 _ => {
                     let old = m.at(k).map(|v| *v);
                     m.set(k, old.unwrap_or(i).wrapping_mul(5));
-                    if old.is_some() { 1 } else { 2 }
+                    if old.is_some() {
+                        1
+                    } else {
+                        2
+                    }
                 }
             };
             sum = sum.wrapping_mul(31).wrapping_add(r);
@@ -449,7 +451,12 @@ proc main() -> i64 {
 "#;
     let sorted = |n: i64, seed: i64, shift: u32| {
         let mut x = seed;
-        let mut v: Vec<i64> = (0..n).map(|_| { x = next(x); shr(x, shift) }).collect();
+        let mut v: Vec<i64> = (0..n)
+            .map(|_| {
+                x = next(x);
+                shr(x, shift)
+            })
+            .collect();
         v.sort_unstable();
         v
     };
@@ -583,20 +590,32 @@ fn show(ref s: Str) -> i64 { Str.len(s) }
 ";
     let cases: &[(&str, &str)] = &[
         // The place found in a map that is freed, or changed, before it is used.
-        ("fn f(m: map.Map(Str), ref k: Str) -> i64 {
+        (
+            "fn f(m: map.Map(Str), ref k: Str) -> i64 {
             match map.find(Str, m, k) {
               absent => match map.free(Str, m, Str.drop) { unit => 0 },
               at(i, lo, khi, vhi, same) => match map.free(Str, m, Str.drop) { unit => show(vec.at(Str, m.values, i, lo, vhi)) },
-            } }", "E2501"),
+            } }",
+            "E2501",
+        ),
         // A position in one map used in another one.
-        ("fn f(ref m: map.Map(i64), ref n: map.Map(i64), ref k: Str) -> i64 {
-            match map.find(i64, m, k) { absent => 0, at(i, lo, khi, vhi, same) => vec.at(i64, n.values, i, lo, vhi) } }", "E2002"),
+        (
+            "fn f(ref m: map.Map(i64), ref n: map.Map(i64), ref k: Str) -> i64 {
+            match map.find(i64, m, k) { absent => 0, at(i, lo, khi, vhi, same) => vec.at(i64, n.values, i, lo, vhi) } }",
+            "E2002",
+        ),
         // A value taken out of a map that keeps it.
-        ("fn f(ref m: map.Map(Str), ref k: Str) -> Str {
-            match map.find(Str, m, k) { absent => \"\", at(i, lo, khi, vhi, same) => vec.at(Str, m.values, i, lo, vhi) } }", "E2050"),
+        (
+            "fn f(ref m: map.Map(Str), ref k: Str) -> Str {
+            match map.find(Str, m, k) { absent => \"\", at(i, lo, khi, vhi, same) => vec.at(Str, m.values, i, lo, vhi) } }",
+            "E2050",
+        ),
         // A map given to a function that already borrows it.
-        ("fn f(m: map.Map(Str)) -> i64 {
-            map.fold(Str, i64, m, 0, fn(a: i64, ref k: Str, ref v: Str) => match map.free(Str, m, Str.drop) { unit => a }) }", "E2509"),
+        (
+            "fn f(m: map.Map(Str)) -> i64 {
+            map.fold(Str, i64, m, 0, fn(a: i64, ref k: Str, ref v: Str) => match map.free(Str, m, Str.drop) { unit => a }) }",
+            "E2509",
+        ),
         // Values that own memory: not set and forgotten, not read as a copy, not dropped.
         ("fn f(m: map.Map(Str), ref k: Str, v: Str) -> map.Map(Str) { map.set(Str, m, k, v) }", "E2002"),
         ("fn f(ref m: map.Map(Str), ref k: Str) -> Str { map.get(Str, m, k, \"\") }", "E2002"),
@@ -605,17 +624,26 @@ fn show(ref s: Str) -> i64 { Str.len(s) }
         // Fields that are there to be read only.
         ("fn f(m: map.Map(i64)) -> i64 { vec.len(i64, vec.push(i64, m.values, 1)) }", "E2050"),
         // An order that is none has no proof, and the one of other values does not fit.
-        ("fn bad() -> sort.Preorder(i64, fn(x: i64, y: i64) => x < y) {
+        (
+            "fn bad() -> sort.Preorder(i64, fn(x: i64, y: i64) => x < y) {
             sort.Preorder.preorder(i64, fn(x: i64, y: i64) => x < y, fn(x: i64, y: i64, ghost no: Eq(Bool, x < y, false)) => auto,
-              fn(x: i64, y: i64, z: i64, ghost xy: Eq(Bool, x < y, true), ghost yz: Eq(Bool, y < z, true)) => auto) }", "E2035"),
-        ("fn f(v: vec.Vec(i64), ghost some: Eq(Bool, 1 < vec.len(i64, v), true)) -> Unit {
+              fn(x: i64, y: i64, z: i64, ghost xy: Eq(Bool, x < y, true), ghost yz: Eq(Bool, y < z, true)) => auto) }",
+            "E2035",
+        ),
+        (
+            "fn f(v: vec.Vec(i64), ghost some: Eq(Bool, 1 < vec.len(i64, v), true)) -> Unit {
             match sort.sorted(i64, v, fn(x: i64, y: i64) => y <= x) {
               sorted(w, len, swaps, same, ordered) => {
                 ghost let h = ordered(sort.i64_order(), 0, 1, auto, auto, auto, auto, auto);
                 vec.drop(i64, w)
-              } } }", "E2002"),
+              } } }",
+            "E2002",
+        ),
         // A comparison that keeps what it is lent.
-        ("fn f(v: vec.Vec(Str)) -> vec.Vec(Str) { sort.vec(Str, v, fn(ref a: Str, ref b: Str) => match Str.drop(a) { unit => true }) }", "E2505"),
+        (
+            "fn f(v: vec.Vec(Str)) -> vec.Vec(Str) { sort.vec(Str, v, fn(ref a: Str, ref b: Str) => match Str.drop(a) { unit => true }) }",
+            "E2505",
+        ),
     ];
     let mut wrong = Vec::new();
     for (src, code) in cases {

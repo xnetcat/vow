@@ -214,10 +214,7 @@ fn is_atom(e: &Expr) -> bool {
 
 /// `let b0 = v0; ...; body`
 fn lets(bindings: Vec<(LocalId, Expr)>, body: Expr) -> Expr {
-    bindings
-        .into_iter()
-        .rev()
-        .fold(body, |body, (local, val)| Expr::Let { local, val: Box::new(val), body: Box::new(body) })
+    bindings.into_iter().rev().fold(body, |body, (local, val)| Expr::Let { local, val: Box::new(val), body: Box::new(body) })
 }
 
 fn callees(e: &Expr, out: &mut Vec<u32>) {
@@ -313,7 +310,8 @@ fn summarize(e: &Expr, s: &mut Summary) -> usize {
 impl Info {
     pub(crate) fn new(p: &Program) -> Info {
         let n = p.funcs.len();
-        let (mut size, mut nest, mut succ, mut effect) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
+        let (mut size, mut nest, mut succ, mut effect) =
+            (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
         for f in &p.funcs {
             let mut s = Summary::default();
             nest.push(summarize(&f.body, &mut s));
@@ -492,9 +490,7 @@ fn fold_float(op: PrimOp, args: &mut [Expr]) -> Option<Expr> {
                 return float::binary(op, x, y).map(F64).or_else(|| float::compare(op, x, y).map(Bool));
             }
             Some(match (op, bits(a), bits(b)) {
-                (PrimOp::FMul | PrimOp::FDiv, _, Some(ONE))
-                | (PrimOp::FSub, _, Some(0))
-                | (PrimOp::FAdd, _, Some(MINUS_ZERO)) => take(a),
+                (PrimOp::FMul | PrimOp::FDiv, _, Some(ONE)) | (PrimOp::FSub, _, Some(0)) | (PrimOp::FAdd, _, Some(MINUS_ZERO)) => take(a),
                 (PrimOp::FMul, Some(ONE), _) | (PrimOp::FAdd, Some(MINUS_ZERO), _) => take(b),
                 (PrimOp::FMul | PrimOp::FDiv, _, Some(MINUS_ONE)) => Expr::Prim { op: PrimOp::FNeg, args: vec![take(a)] },
                 (PrimOp::FMul, Some(MINUS_ONE), _) | (PrimOp::FSub, Some(MINUS_ZERO), _) => {
@@ -645,9 +641,7 @@ pub(crate) fn speculable(e: &Expr) -> bool {
                     | PrimOp::FToBits,
                 args,
             } => args.iter().all(|a| go(a, budget)),
-            Expr::Prim { op: PrimOp::Div | PrimOp::Rem, args } => {
-                matches!(args[1], Expr::Int(c) if c != 0) && go(&args[0], budget)
-            }
+            Expr::Prim { op: PrimOp::Div | PrimOp::Rem, args } => matches!(args[1], Expr::Int(c) if c != 0) && go(&args[0], budget),
             _ => false,
         }
     }
@@ -787,8 +781,19 @@ pub(crate) fn inline(p: &mut Program, info: &Info, layout: &Layout, small: usize
     for g in 0..p.funcs.len() {
         let Func { locals, body, .. } = &mut p.funcs[g];
         let slots = locals.iter().map(|t| u64::from(layout.slots(*t))).sum();
-        let mut cx =
-            Inliner { g, snapshot: &snapshot, info, root: &root, layout, locals, nodes: info.size[g], slots, small, budget: *budget, changed: false };
+        let mut cx = Inliner {
+            g,
+            snapshot: &snapshot,
+            info,
+            root: &root,
+            layout,
+            locals,
+            nodes: info.size[g],
+            slots,
+            small,
+            budget: *budget,
+            changed: false,
+        };
         cx.walk(body, 0);
         *budget = cx.budget;
         changed[g] = cx.changed;
@@ -947,9 +952,7 @@ pub(crate) fn compact_locals(func: &mut Func) {
         match e {
             Expr::Local(l) => *l = LocalId(map[l.0 as usize]),
             Expr::Let { local, .. } => *local = LocalId(map[local.0 as usize]),
-            Expr::Match { arms, .. } => {
-                arms.iter_mut().flat_map(|a| &mut a.binders).for_each(|b| *b = LocalId(map[b.0 as usize]))
-            }
+            Expr::Match { arms, .. } => arms.iter_mut().flat_map(|a| &mut a.binders).for_each(|b| *b = LocalId(map[b.0 as usize])),
             Expr::Par { calls, .. } => calls.iter_mut().for_each(|c| c.local = LocalId(map[c.local.0 as usize])),
             _ => {}
         }
@@ -1000,10 +1003,7 @@ mod tests {
     fn program(funcs: Vec<Func>, main: u32) -> Program {
         let types = vec![TypeDef {
             name: "Pair".into(),
-            ctors: vec![
-                CtorDef { name: "None".into(), fields: vec![] },
-                CtorDef { name: "Some".into(), fields: vec![Ty::I64, Ty::Bool] },
-            ],
+            ctors: vec![CtorDef { name: "None".into(), fields: vec![] }, CtorDef { name: "Some".into(), fields: vec![Ty::I64, Ty::Bool] }],
         }];
         Program { types, funcs, main: FuncId(main), imports: vec![], exports: vec![], data: vec![] }
     }
@@ -1075,10 +1075,7 @@ mod tests {
         let body = Expr::Match {
             scrut: Box::new(scrut),
             ty: TypeId(0),
-            arms: vec![
-                MatchArm { binders: vec![], body: Int(0) },
-                MatchArm { binders: vec![LocalId(0), LocalId(1)], body: l(0) },
-            ],
+            arms: vec![MatchArm { binders: vec![], body: Int(0) }, MatchArm { binders: vec![LocalId(0), LocalId(1)], body: l(0) }],
             result: Ty::I64,
         };
         let pr = program(vec![func(0, vec![Ty::I64, Ty::Bool, Ty::Unit], Ty::I64, body)], 0);
@@ -1094,11 +1091,7 @@ mod tests {
     #[test]
     fn keeps_effects_in_dead_looking_bindings() {
         // let u = print(1); let x = load(8); let y = 3; 4  -- print stays, load and 3 go
-        let body = let_(
-            0,
-            p(PrimOp::PrintI64, vec![Int(1)]),
-            let_(1, p(PrimOp::Load64, vec![Int(8)]), let_(2, Int(3), Int(4))),
-        );
+        let body = let_(0, p(PrimOp::PrintI64, vec![Int(1)]), let_(1, p(PrimOp::Load64, vec![Int(8)]), let_(2, Int(3), Int(4))));
         let pr = program(vec![func(0, vec![Ty::Unit, Ty::I64, Ty::I64], Ty::I64, body)], 0);
         let out = optimized(&pr);
         assert_eq!(main_body(&out), &let_(0, p(PrimOp::PrintI64, vec![Int(1)]), Int(4)));
@@ -1110,11 +1103,7 @@ mod tests {
         let body = let_(
             0,
             p(PrimOp::Load64, vec![Int(8)]),
-            let_(
-                1,
-                p(PrimOp::Store64, vec![Int(8), Int(5)]),
-                p(PrimOp::Add, vec![l(0), p(PrimOp::Load64, vec![Int(8)])]),
-            ),
+            let_(1, p(PrimOp::Store64, vec![Int(8), Int(5)]), p(PrimOp::Add, vec![l(0), p(PrimOp::Load64, vec![Int(8)])])),
         );
         let pr = program(vec![func(0, vec![Ty::I64, Ty::Unit], Ty::I64, body.clone())], 0);
         assert_eq!(main_body(&optimized(&pr)), &body);
@@ -1173,7 +1162,11 @@ mod tests {
         let body = if_(
             p(PrimOp::Le, vec![l(0), Int(1)]),
             l(1),
-            if_(even.clone(), step(p(PrimOp::Div, vec![l(0), Int(2)])), step(p(PrimOp::Add, vec![p(PrimOp::Mul, vec![l(0), Int(3)]), Int(1)]))),
+            if_(
+                even.clone(),
+                step(p(PrimOp::Div, vec![l(0), Int(2)])),
+                step(p(PrimOp::Add, vec![p(PrimOp::Mul, vec![l(0), Int(3)]), Int(1)])),
+            ),
         );
         let mut f = func(2, vec![Ty::I64, Ty::I64], Ty::I64, body);
         assert!(sink_calls(&mut f, &[vec![Ty::I64, Ty::I64]]));

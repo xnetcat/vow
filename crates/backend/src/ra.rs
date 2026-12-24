@@ -31,7 +31,7 @@
 //! same or do not touch.
 
 use crate::a64low;
-use crate::mir::{Cfg, Class as Kind, Elem, Fun, FBinOp, FUnOp, Inst, Lists, Map, Op, Term, Until, WideOp, B, NONE, V};
+use crate::mir::{Cfg, Class as Kind, Elem, FBinOp, FUnOp, Fun, Inst, Lists, Map, Op, Term, Until, WideOp, B, NONE, V};
 use std::collections::{BTreeMap, BinaryHeap};
 
 pub(crate) const RAX: u8 = 0;
@@ -79,7 +79,8 @@ pub(crate) struct Machine {
     pub(crate) halves: Set,
 }
 
-pub(crate) static X86: Machine = Machine { ints: &ORDER, floats: &XMMS, int_args: &ARG_REGS, float_args: &FARG_REGS, arm64: false, lost: CALLER_SAVED, halves: 0 };
+pub(crate) static X86: Machine =
+    Machine { ints: &ORDER, floats: &XMMS, int_args: &ARG_REGS, float_args: &FARG_REGS, arm64: false, lost: CALLER_SAVED, halves: 0 };
 
 /// Where the first argument slots and result slots of a call travel.
 pub(crate) const ARG_REGS: [u8; 6] = [RDI, RSI, RCX, R8, R9, R10];
@@ -270,7 +271,11 @@ impl Fixed {
 
     /// Of the registers `mask`, which something destroys, those in which a value of this kind is lost.
     fn lost(&self, mask: Set, kind: Kind) -> Set {
-        if kind.vector() { mask } else { mask & !self.halves }
+        if kind.vector() {
+            mask
+        } else {
+            mask & !self.halves
+        }
     }
 
     /// The registers in which a value of this kind is destroyed at some position in `segs`.
@@ -419,7 +424,9 @@ fn clobbers(i: &Inst, m: &Machine, calls: &dyn Fn(&Inst) -> Set) -> (Set, Until)
         Inst::Div { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => (1 << RAX | 1 << RDX, Until::Clobber),
         Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } => (calls(i), Until::Clobber),
         Inst::StoreAs { elem: Elem::F32, .. } => (1 << FTEMP, Until::Clobber),
-        Inst::Wide { op: WideOp::Float(FBinOp::Min | FBinOp::Max) | WideOp::Join(Kind::Int) | WideOp::Lane(Kind::Int, 1), .. } => (1 << FTEMP, Until::End),
+        Inst::Wide { op: WideOp::Float(FBinOp::Min | FBinOp::Max) | WideOp::Join(Kind::Int) | WideOp::Lane(Kind::Int, 1), .. } => {
+            (1 << FTEMP, Until::End)
+        }
         Inst::Lanes { op, args, .. } => (crate::x86opt::lanes::clobbers(*op, args), Until::End),
         _ => (0, Until::Start),
     }
@@ -475,7 +482,13 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
                 if let Op::V(v) = o {
                     uses.push((v, (Use { number, until, memory, pooled, moved }, b)));
                     cost[v as usize] += w;
-                    passed[v as usize] += if moved { w } else if memory { w / 2 } else { 0 };
+                    passed[v as usize] += if moved {
+                        w
+                    } else if memory {
+                        w / 2
+                    } else {
+                        0
+                    };
                 }
             };
             if m.arm64 {
@@ -725,7 +738,23 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
         k.passed += passed;
     }
 
-    let mut a = Assigner { cfg, freq, uses: &uses, def_block: &def_block, classes, class_of, next: next_member, hints, busy: vec![BTreeMap::new(); REGS], fixed, look: 0, seen: Vec::new(), queue: BinaryHeap::new(), used: 0, machine: m };
+    let mut a = Assigner {
+        cfg,
+        freq,
+        uses: &uses,
+        def_block: &def_block,
+        classes,
+        class_of,
+        next: next_member,
+        hints,
+        busy: vec![BTreeMap::new(); REGS],
+        fixed,
+        look: 0,
+        seen: Vec::new(),
+        queue: BinaryHeap::new(),
+        used: 0,
+        machine: m,
+    };
     for c in 0..a.classes.len() as u32 {
         if a.classes[c as usize].members > 0 {
             a.enqueue(c);
@@ -835,7 +864,18 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
     saves.sort_by_key(|s| (s.number, s.reg));
     brief.sort_by_key(|b| (b.number, b.result, b.v));
     debug_assert!(a.nothing_lost(), "internal error: a register is destroyed while it holds a value");
-    Alloc { loc, slots: (first_quad + 4 * quad_slots.len()) as u32, pair_slots: first_pair as u32, brief, saves, start, used: a.used, machine: m, busy: a.busy, fixed: a.fixed }
+    Alloc {
+        loc,
+        slots: (first_quad + 4 * quad_slots.len()) as u32,
+        pair_slots: first_pair as u32,
+        brief,
+        saves,
+        start,
+        used: a.used,
+        machine: m,
+        busy: a.busy,
+        fixed: a.fixed,
+    }
 }
 
 struct Assigner<'a> {
@@ -1203,7 +1243,11 @@ mod tests {
         const M: &Machine = &a64low::ARM64;
         let rare = around_a_call(13, 512, M);
         assert!(rare.loc[..15].iter().all(|l| matches!(l, Loc::R(_))), "{:?}", rare.loc);
-        assert!(rare.saves.iter().all(|s| matches!(s.at, Loc::S(_)) && s.kind == Kind::Int && M.lost & 1 << s.reg != 0), "{:?}", rare.saves);
+        assert!(
+            rare.saves.iter().all(|s| matches!(s.at, Loc::S(_)) && s.kind == Kind::Int && M.lost & 1 << s.reg != 0),
+            "{:?}",
+            rare.saves
+        );
         assert_eq!(rare.saves.len(), 13 - 9);
         let often = around_a_call(13, 32768, M);
         assert_eq!(often.loc[..13].iter().filter(|l| matches!(l, Loc::S(_))).count(), 13 - 9, "{:?}", often.loc);
@@ -1246,7 +1290,11 @@ mod tests {
         // Around a rare call it is stored as a whole, wherever it is.
         let (rare, [x, y, p]) = a_pair_around_a_call(64, M, all);
         assert!(kept(x) && kept(y) && matches!(p, Loc::R(_)), "{x:?} {y:?} {p:?}");
-        assert!(matches!(rare.saves[..], [Save { kind: Kind::Pair, at: Loc::S(s), reg, .. }] if s == rare.pair_slots && Loc::R(reg) == p), "{:?}", rare.saves);
+        assert!(
+            matches!(rare.saves[..], [Save { kind: Kind::Pair, at: Loc::S(s), reg, .. }] if s == rare.pair_slots && Loc::R(reg) == p),
+            "{:?}",
+            rare.saves
+        );
         // What a function does not touch is as it was, both halves.
         let free = M.floats[M.floats.len() - 1];
         let (known, [.., p]) = a_pair_around_a_call(32768, M, all & !(1 << free));
@@ -1266,7 +1314,11 @@ mod tests {
         let loops = Term::Br { cond: Cond::cmp(Cc::L, Op::I(0), Op::I(1)), t: to(2, vec![]), f: to(3, vec![]) };
         f.add_block(vec![p], vec![store(p), store(p)], loops);
         let double = Inst::FBin { op: FBinOp::Add, dst: next, a: Op::V(p), b: Op::V(p) };
-        f.add_block(Vec::new(), vec![Inst::Call { func: 0, args: Vec::new(), rets: Vec::new() }, double], Term::Jmp(to(1, vec![Op::V(next)])));
+        f.add_block(
+            Vec::new(),
+            vec![Inst::Call { func: 0, args: Vec::new(), rets: Vec::new() }, double],
+            Term::Jmp(to(1, vec![Op::V(next)])),
+        );
         f.add_block(Vec::new(), Vec::new(), Term::Ret(Vec::new()));
         let a = allocate(&f, &Cfg::new(&f), &[0, 1, 2, 3], &[4096, 32768, 512, 4096], &X86, &|_| CALLER_SAVED);
         assert!(matches!(a.loc[p as usize], Loc::R(_)) && a.loc[p as usize] == a.loc[k as usize], "{:?}", a.loc);

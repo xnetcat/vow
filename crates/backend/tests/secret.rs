@@ -52,9 +52,8 @@ fn program() -> Program {
     let g = pb.func("g", &[Ty::I64], Ty::I64, |_, p| add(mul(p[0].clone(), int(3)), int(1)));
     let after = pb.declare("after_a_call", &[Ty::I64], Ty::I64);
     pb.define(after, |fb, p| fb.let_(Ty::I64, secret(2), |fb, s| fb.let_(Ty::I64, call(g, vec![p[0].clone()]), |_, r| xor(s, r))));
-    let all = pb.func("all", &[Ty::I64], Ty::I64, |_, p| {
-        (0..SECRET_WORDS).fold(p[0].clone(), |a, k| xor(a, rotl(secret(k), i64::from(k) + 1)))
-    });
+    let all =
+        pb.func("all", &[Ty::I64], Ty::I64, |_, p| (0..SECRET_WORDS).fold(p[0].clone(), |a, k| xor(a, rotl(secret(k), i64::from(k) + 1))));
     let main = pb.func("main", &[], Ty::I64, |fb, _| {
         let mut steps: Vec<Expr> = (0..SECRET_WORDS).map(|k| print(secret(k))).collect();
         steps.push(print(call(after, vec![int(7)])));
@@ -62,9 +61,15 @@ fn program() -> Program {
         let mine = fb.fresh(Ty::I64);
         let (a, b) = (fb.fresh(Ty::I64), fb.fresh(Ty::I64));
         let calls = vec![ParCall { local: a, func: all, args: vec![int(0)] }, ParCall { local: b, func: all, args: vec![int(0)] }];
-        let same = if_(eq(Expr::Local(a), Expr::Local(mine)), if_(eq(Expr::Local(b), Expr::Local(mine)), int(1), int(0), Ty::I64), int(0), Ty::I64);
+        let same = if_(
+            eq(Expr::Local(a), Expr::Local(mine)),
+            if_(eq(Expr::Local(b), Expr::Local(mine)), int(1), int(0), Ty::I64),
+            int(0),
+            Ty::I64,
+        );
         let both = Expr::Par { calls, body: Box::new(print(same)) };
-        let shown = Expr::Let { local: mine, val: Box::new(call(all, vec![int(0)])), body: Box::new(fb.seq(print(Expr::Local(mine)), both)) };
+        let shown =
+            Expr::Let { local: mine, val: Box::new(call(all, vec![int(0)])), body: Box::new(fb.seq(print(Expr::Local(mine)), both)) };
         steps.push(shown);
         seqs(fb, steps, int(0))
     });

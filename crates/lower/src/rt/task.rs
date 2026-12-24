@@ -242,11 +242,7 @@ impl FnTable {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
             let (s, c, event) = (fb.p(0), fb.p(1), fb.p(2));
             let make = fb.let_(Ty::I64, block, |fb, e| {
-                let steps = vec![
-                    store(at(&e, CHANNEL), c),
-                    store(at(&e, EVENT), event),
-                    call(link, vec![at(&s, WAITERS), e.clone()]),
-                ];
+                let steps = vec![store(at(&e, CHANNEL), c), store(at(&e, EVENT), event), call(link, vec![at(&s, WAITERS), e.clone()])];
                 fb.seqs(steps, e)
             });
             let entry = ne0(flag(&s), int(0), make, Ty::I64);
@@ -276,12 +272,7 @@ impl FnTable {
             let (s, c, event, ns) = (fb.p(0), fb.p(1), fb.p(2), fb.p(3));
             let sleep = fb.let_(Ty::I64, add(c.clone(), event), |fb, e| {
                 fb.let_(Ty::I64, load(e.clone()), |fb, seen| {
-                    let steps = vec![
-                        change(&e, WAITING, 1),
-                        unlock(&c),
-                        prim(PrimOp::Wait, vec![e.clone(), seen, ns]),
-                        lock(&c),
-                    ];
+                    let steps = vec![change(&e, WAITING, 1), unlock(&c), prim(PrimOp::Wait, vec![e.clone(), seen, ns]), lock(&c)];
                     fb.seqs(steps, change(&e, WAITING, -1))
                 })
             });
@@ -346,9 +337,8 @@ impl FnTable {
         self.memo(&name.clone(), |_, _| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64, elem, Ty::I64]);
             let (c, s, x, ns) = (fb.p(0), fb.p(1), fb.p(2), fb.p(3));
-            let full = |yes: Expr, no: Expr, ty: Ty| {
-                ne0(field(&c, REFUSES), no.clone(), if_(lt(field(&c, LEN), field(&c, CAP)), no, yes, ty), ty)
-            };
+            let full =
+                |yes: Expr, no: Expr, ty: Ty| ne0(field(&c, REFUSES), no.clone(), if_(lt(field(&c, LEN), field(&c, CAP)), no, yes, ty), ty);
             let slow = fb.let_(Ty::I64, call(enter, vec![s.clone(), c.clone(), int(ROOM)]), |fb, e| {
                 let again = full(call(wait, vec![s.clone(), c.clone(), int(ROOM), ns.clone()]), Expr::Unit, Ty::Unit);
                 let look = fb.let_(ty, call(now, vec![c.clone(), x.clone()]), |fb, r| fb.seq(call(leave, vec![s, e.clone()]), r));
@@ -385,9 +375,8 @@ impl FnTable {
                     if_(lt(prim(PrimOp::Or, vec![a, b]), int(0)), bad, good, Ty::I64)
                 })
             });
-            let make = fb.let_(Ty::I64, sys(SysOp::Pipe, vec![at(&s, PIPE), int(CLOEXEC)]), |_, r| {
-                if_(lt(r.clone(), int(0)), r, keep, Ty::I64)
-            });
+            let make =
+                fb.let_(Ty::I64, sys(SysOp::Pipe, vec![at(&s, PIPE), int(CLOEXEC)]), |_, r| if_(lt(r.clone(), int(0)), r, keep, Ty::I64));
             let some = ne0(field(&s, PIPE), ends(&s), make, Ty::I64);
             let some = ne0(flag(&s), int(0), some, Ty::I64);
             let some = fb.let_(Ty::I64, some, |fb, r| fb.seq(unlock(&s), r));
@@ -401,10 +390,7 @@ impl FnTable {
             let body = fb.let_(Ty::I64, call(ear, vec![s]), |fb, ear| {
                 let wait = fb.let_(Ty::I64, block, |fb, b| {
                     let what = if_(writing, int(OUT), int(IN), Ty::I64);
-                    let ask = vec![
-                        store(b.clone(), asked(h, what)),
-                        store(at(&b, 8), asked(sub(ear.clone(), int(1)), int(IN))),
-                    ];
+                    let ask = vec![store(b.clone(), asked(h, what)), store(at(&b, 8), asked(sub(ear.clone(), int(1)), int(IN)))];
                     // Rounded up: at the end of the time it is over.
                     let ms = add(prim(PrimOp::Div, vec![ns.clone(), int(1_000_000)]), int(1));
                     let ms = if_(lt(int(LONGEST), ms.clone()), int(LONGEST), ms, Ty::I64);
@@ -468,13 +454,7 @@ impl FnTable {
             let some = fb.let_(Ty::I64, call(new, vec![int(1)]), |fb, c| {
                 let started = held(fb, vec![int(1), n.clone(), c.clone()]);
                 let mine = held(fb, vec![int(0)]);
-                let steps = vec![
-                    call(start, started),
-                    call(run, mine),
-                    call(close, vec![c.clone()]),
-                    lock(&c),
-                    call(all, vec![c.clone()]),
-                ];
+                let steps = vec![call(start, started), call(run, mine), call(close, vec![c.clone()]), lock(&c), call(all, vec![c.clone()])];
                 fb.seqs(steps, call(free, vec![c]))
             });
             let body = if_(lt(int(0), n.clone()), some, Expr::Unit, Ty::Unit);

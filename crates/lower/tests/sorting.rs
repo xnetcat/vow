@@ -20,10 +20,22 @@ fn value(pattern: i64, i: i64, n: i64, x: i64) -> i64 {
         2 => n - i,
         3 => x & 3,
         4 => i.min(n - i),
-        5 => if i < n - 5 { i * 1000 } else { x & 0xFFFF },
+        5 => {
+            if i < n - 5 {
+                i * 1000
+            } else {
+                x & 0xFFFF
+            }
+        }
         6 => 7,
         7 => i & 15,
-        _ => if i == 0 { 1 << 40 } else { i },
+        _ => {
+            if i == 0 {
+                1 << 40
+            } else {
+                i
+            }
+        }
     }
 }
 
@@ -112,9 +124,9 @@ proc main() -> i64 {{
             let start = all.clone();
             let report = |want: &mut String, all: &[(i64, i64)]| {
                 let order = all.iter().fold(7i64, |h, (k, _)| h.wrapping_mul(31).wrapping_add(*k));
-                let same = all.iter().fold(0i64, |h, (k, at)| {
-                    h.wrapping_add((k + 1).wrapping_mul(at * at + 5)).wrapping_add(k.to_string().len() as i64)
-                });
+                let same = all
+                    .iter()
+                    .fold(0i64, |h, (k, at)| h.wrapping_add((k + 1).wrapping_mul(at * at + 5)).wrapping_add(k.to_string().len() as i64));
                 want.push_str(&format!("{order}\n{same}\n"));
             };
             all.sort_by_key(|(k, _)| *k);
@@ -231,9 +243,21 @@ impl Killer {
 
     fn median(&mut self, i: usize, j: usize, k: usize) -> usize {
         match (self.test(i, j), self.test(i, k)) {
-            (true, true) => if self.test(j, k) { j } else { k },
+            (true, true) => {
+                if self.test(j, k) {
+                    j
+                } else {
+                    k
+                }
+            }
             (true, false) | (false, true) => i,
-            _ => if self.test(j, k) { k } else { j },
+            _ => {
+                if self.test(j, k) {
+                    k
+                } else {
+                    j
+                }
+            }
         }
     }
 

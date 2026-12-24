@@ -67,21 +67,13 @@ fn decreasing(f: &str, n: usize, p: usize, t: &Term, depth: usize, smaller: &mut
             }
             go(head, depth, smaller) && args.iter().all(|(a, _)| go(a, depth, smaller))
         }
-        Term::Pi { dom, cod: body, .. } | Term::Lam { dom, body, .. } => {
-            go(dom, depth, smaller) && go(body, depth + 1, smaller)
-        }
+        Term::Pi { dom, cod: body, .. } | Term::Lam { dom, body, .. } => go(dom, depth, smaller) && go(body, depth + 1, smaller),
         Term::Let { ty, val, body, .. } => {
-            ty.as_ref().is_none_or(|ty| go(ty, depth, smaller))
-                && go(val, depth, smaller)
-                && go(body, depth + 1, smaller)
+            ty.as_ref().is_none_or(|ty| go(ty, depth, smaller)) && go(val, depth, smaller) && go(body, depth + 1, smaller)
         }
-        Term::Eq { ty, lhs, rhs, .. } => {
-            go(ty, depth, smaller) && go(lhs, depth, smaller) && go(rhs, depth, smaller)
-        }
+        Term::Eq { ty, lhs, rhs, .. } => go(ty, depth, smaller) && go(lhs, depth, smaller) && go(rhs, depth, smaller),
         Term::Refl { ty, val, .. } => go(ty, depth, smaller) && go(val, depth, smaller),
-        Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => {
-            [ty, lhs, rhs, motive, proof, base].iter().all(|x| go(x, depth, smaller))
-        }
+        Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => [ty, lhs, rhs, motive, proof, base].iter().all(|x| go(x, depth, smaller)),
         Term::Match { scrut, scrut_ty, eq_name, motive, arms, .. } => {
             if !go(scrut, depth, smaller)
                 || !scrut_ty.as_ref().is_none_or(|s| go(s, depth, smaller))
@@ -205,7 +197,8 @@ impl Fields<'_> {
         match target {
             Target::Itself => {
                 if let Term::App { .. } = t {
-                    if matches!(spine(t).0, Term::Global { name, .. } if **name != *self.data && matches!((self.former)(name), Former::Handle)) {
+                    if matches!(spine(t).0, Term::Global { name, .. } if **name != *self.data && matches!((self.former)(name), Former::Handle))
+                    {
                         return false;
                     }
                 }
@@ -229,9 +222,7 @@ pub(crate) fn carried(d: &DataDecl, former: &dyn Fn(&str) -> Former) -> Rc<[bool
     let carries = |j: usize| {
         matches!(&*d.params[j].ty, Term::Type { .. } | Term::Own { .. })
             && !d.params[j + 1..].iter().enumerate().any(|(k, p)| mentions_var(&p.ty, k))
-            && d.ctors.iter().all(|c| {
-                c.fields.iter().enumerate().all(|(i, f)| fields.find(&f.ty, i, Target::Param(j)) != Found::Elsewhere)
-            })
+            && d.ctors.iter().all(|c| c.fields.iter().enumerate().all(|(i, f)| fields.find(&f.ty, i, Target::Param(j)) != Found::Elsewhere))
     };
     (0..d.params.len()).map(carries).collect()
 }

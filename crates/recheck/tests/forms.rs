@@ -63,7 +63,11 @@ impl Rng {
                 (n.clone(), n)
             } else {
                 let v = self.pick(vars).clone();
-                if self.below(2) == 0 { v } else { (v.1, v.0) }
+                if self.below(2) == 0 {
+                    v
+                } else {
+                    (v.1, v.0)
+                }
             };
         }
         let (a, b) = self.value(depth - 1, vars);

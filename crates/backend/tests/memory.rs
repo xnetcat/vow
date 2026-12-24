@@ -44,12 +44,7 @@ fn sum_loop(pb: &mut ProgramBuilder) -> FuncId {
     let f = pb.declare("sum64", &[Ty::I64, Ty::I64, Ty::I64, Ty::I64], Ty::I64);
     pb.define(f, |_, p| {
         let (i, to, step, acc) = (p[0].clone(), p[1].clone(), p[2].clone(), p[3].clone());
-        if_(
-            lt(i.clone(), to.clone()),
-            call(f, vec![add(i.clone(), step.clone()), to, step, add(acc.clone(), load64(i))]),
-            acc,
-            Ty::I64,
-        )
+        if_(lt(i.clone(), to.clone()), call(f, vec![add(i.clone(), step.clone()), to, step, add(acc.clone(), load64(i))]), acc, Ty::I64)
     });
     f
 }
@@ -88,12 +83,7 @@ fn loads_and_stores_round_trip_extreme_values() {
         block(fb, stmts, load8(int(42)))
     });
     let word40 = 255 | (255 << 16) | (0x34 << 24) | (0xFF << 40);
-    expect(
-        "round trips",
-        p,
-        &[MIN, MAX, -1, 255, 255, 8, 1, 255, 255, word40, MIN + 5, 5, 0x80, INITIAL_MEMORY],
-        255,
-    );
+    expect("round trips", p, &[MIN, MAX, -1, 255, 255, 8, 1, 255, 255, word40, MIN + 5, 5, 0x80, INITIAL_MEMORY], 255);
 }
 
 #[test]
@@ -126,12 +116,7 @@ fn first_and_last_valid_bytes_before_and_after_growth() {
         })
     });
     let s = INITIAL_MEMORY;
-    expect(
-        "first and last bytes",
-        p,
-        &[254, -2, 22, 22 << 56, MAX, s, 0, 33, (22 << 48) | (33 << 56), MIN],
-        s + 1,
-    );
+    expect("first and last bytes", p, &[254, -2, 22, 22 << 56, MAX, s, 0, 33, (22 << 48) | (33 << 56), MIN], s + 1);
 }
 
 #[test]
@@ -240,9 +225,7 @@ fn abort_in_nested_calls_and_in_a_tail_loop() {
     });
     let f2 = pb.func("f2", &[Ty::I64], Ty::I64, |_, p| add(call(f3, vec![mul(p[0].clone(), int(2))]), int(1)));
     let f1 = pb.func("f1", &[Ty::I64], Ty::Unit, |_, p| print(call(f2, vec![p[0].clone()])));
-    let m = pb.func("main", &[], Ty::I64, |fb, _| {
-        block(fb, vec![print(int(5)), call(f1, vec![int(10)]), print(int(6))], int(0))
-    });
+    let m = pb.func("main", &[], Ty::I64, |fb, _| block(fb, vec![print(int(5)), call(f1, vec![int(10)]), print(int(6))], int(0)));
     expect_outcome("abort in nested calls", pb.finish(m), Outcome { output: lines(&[5, 20]), exit: Exit::Abort(21) });
 
     // A tail loop that aborts on its fourth iteration, with a code beyond eight bits, in a
@@ -311,12 +294,7 @@ fn bump_and_free_list_allocators_build_arrays_and_lists() {
     let cell = pb.func("cell", &[Ty::I64, Ty::I64], Ty::I64, |fb, p| {
         let (v, next) = (p[0].clone(), p[1].clone());
         fb.let_(Ty::I64, load64(int(8)), |fb, head| {
-            let c = if_(
-                eq(head.clone(), int(0)),
-                call(alloc, vec![int(16)]),
-                fb.seq(store64(int(8), load64(head.clone())), head),
-                Ty::I64,
-            );
+            let c = if_(eq(head.clone(), int(0)), call(alloc, vec![int(16)]), fb.seq(store64(int(8), load64(head.clone())), head), Ty::I64);
             fb.let_(Ty::I64, c, |fb, c| block(fb, vec![store64(c.clone(), v), store64(add(c.clone(), int(8)), next)], c))
         })
     });
@@ -334,15 +312,17 @@ fn bump_and_free_list_allocators_build_arrays_and_lists() {
     pb.define(free_all, |fb, p| {
         let l = p[0].clone();
         let step = fb.let_(Ty::I64, load64(add(l.clone(), int(8))), |fb, next| {
-            block(fb, vec![store64(add(l.clone(), int(8)), int(0)), store64(l.clone(), load64(int(8))), store64(int(8), l.clone())], call(free_all, vec![next]))
+            block(
+                fb,
+                vec![store64(add(l.clone(), int(8)), int(0)), store64(l.clone(), load64(int(8))), store64(int(8), l.clone())],
+                call(free_all, vec![next]),
+            )
         });
         if_(eq(l, int(0)), Expr::Unit, step, Ty::Unit)
     });
     let m = pb.func("main", &[], Ty::I64, |fb, _| {
-        let arrays: Vec<Expr> = [0, 10, 1000, 100_000]
-            .iter()
-            .map(|&n| print(call(array_sum, vec![call(new_array, vec![int(n)])])))
-            .collect();
+        let arrays: Vec<Expr> =
+            [0, 10, 1000, 100_000].iter().map(|&n| print(call(array_sum, vec![call(new_array, vec![int(n)])]))).collect();
         let mut stmts = vec![call(init, vec![])];
         stmts.extend(arrays);
         stmts.push(print(load64(int(0))));
@@ -418,11 +398,7 @@ fn building_a_string_in_memory() {
         block(fb, stmts, load64(int(S)))
     });
     let text = format!("x=-12345,{},{},0,7\n", MIN, MAX);
-    expect_outcome(
-        "string building",
-        pb.finish(m),
-        Outcome { output: text.clone().into_bytes(), exit: Exit::Return(text.len() as i64) },
-    );
+    expect_outcome("string building", pb.finish(m), Outcome { output: text.clone().into_bytes(), exit: Exit::Return(text.len() as i64) });
 }
 
 /// Grows by `step` bytes until growth fails; prints nothing.
@@ -463,11 +439,7 @@ fn growth_to_the_limit_ends_as_abort_134_on_all_three() {
         let mut pb = ProgramBuilder::new();
         let lp = pb.declare("lp", &[Ty::I64], Ty::I64);
         pb.define(lp, |fb, p| {
-            let stmts = vec![
-                print(p[0].clone()),
-                grow_statement(4 * MIB),
-                store8(sub(mem_size(), int(1)), int(1)),
-            ];
+            let stmts = vec![print(p[0].clone()), grow_statement(4 * MIB), store8(sub(mem_size(), int(1)), int(1))];
             block(fb, stmts, call(lp, vec![add(p[0].clone(), int(1))]))
         });
         let m = pb.func("main", &[], Ty::I64, |_, _| call(lp, vec![int(0)]));
@@ -480,10 +452,7 @@ fn growth_to_the_limit_ends_as_abort_134_on_all_three() {
 
         // The interpreter's default maximum is 1 GiB.
         let p = main_only(|fb| block(fb, vec![print(mem_grow(int((1 << 30) - INITIAL_MEMORY - 1)))], mem_grow(int(2))));
-        assert_eq!(
-            vow_backend::interpret(&p, FUEL).unwrap(),
-            Run { output: lines(&[INITIAL_MEMORY]), exit: Exit::Abort(134) }
-        );
+        assert_eq!(vow_backend::interpret(&p, FUEL).unwrap(), Run { output: lines(&[INITIAL_MEMORY]), exit: Exit::Abort(134) });
     });
 }
 
@@ -588,7 +557,8 @@ fn narrow_numbers_keep_their_low_bits_and_their_sign() {
     let of = |op, args| prim(op, args);
     let (load16, store16) = (|a| prim(PrimOp::Load16, vec![a]), |a, v| of(PrimOp::Store16, vec![a, v]));
     let (load32, store32) = (|a| prim(PrimOp::Load32, vec![a]), |a, v| of(PrimOp::Store32, vec![a, v]));
-    let values = [0, 1, -1, 127, 128, 32767, 32768, -32768, -32769, 65535, 65536, 0x7FFF_FFFF, 0x8000_0000, -0x8000_0001, 0x1_0000_0000, MIN, MAX];
+    let values =
+        [0, 1, -1, 127, 128, 32767, 32768, -32768, -32769, 65535, 65536, 0x7FFF_FFFF, 0x8000_0000, -0x8000_0001, 0x1_0000_0000, MIN, MAX];
     let mut want = Vec::new();
     for v in values {
         let (low16, low32) = (v & 0xFFFF, v & 0xFFFF_FFFF);
@@ -639,7 +609,11 @@ fn narrow_accesses_outside_the_memory_fail() {
     let ops: [(PrimOp, i64); 3] = [(PrimOp::Load16, 2), (PrimOp::Load32, 4), (PrimOp::FLoad32, 4)];
     let load = |op, at| {
         let x = prim(op, vec![at]);
-        if op == PrimOp::FLoad32 { bits(x) } else { x }
+        if op == PrimOp::FLoad32 {
+            bits(x)
+        } else {
+            x
+        }
     };
     let store = |op, at| match op {
         PrimOp::Load16 => prim(PrimOp::Store16, vec![at, int(-5)]),
@@ -689,12 +663,7 @@ fn fills_of_every_length_leave_their_surroundings_alone() {
     let sum = pb.declare("sum", &[Ty::I64, Ty::I64, Ty::I64], Ty::I64);
     pb.define(sum, |_, p| {
         let next = add(mul(p[2].clone(), int(31)), load8(p[0].clone()));
-        if_(
-            lt(p[0].clone(), p[1].clone()),
-            call(sum, vec![add(p[0].clone(), int(1)), p[1].clone(), next]),
-            p[2].clone(),
-            Ty::I64,
-        )
+        if_(lt(p[0].clone(), p[1].clone()), call(sum, vec![add(p[0].clone(), int(1)), p[1].clone(), next]), p[2].clone(), Ty::I64)
     });
     let lengths: Vec<i64> = (0..=40).chain(124..=132).chain([255, 256, 1000]).collect();
     let mut want = Vec::new();

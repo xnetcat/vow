@@ -91,9 +91,8 @@ fn the_second_checker_counts_itself() {
         let (decls, _, rc) = with_std(&format!("fn f() -> Eq(i64, Str.len({s}), {n}) {{ refl(i64, {n}) }}")).unwrap();
         rc.clone().add(&decls[0]).unwrap();
         for m in [n - 1, n + 1, -1, i64::MAX] {
-            let wrong = map_terms(&decls[0], &mut |t| {
-                rewrite(t, &mut |t| matches!(&**t, Term::Int { value, .. } if *value == n).then(|| int(m)))
-            });
+            let wrong =
+                map_terms(&decls[0], &mut |t| rewrite(t, &mut |t| matches!(&**t, Term::Int { value, .. } if *value == n).then(|| int(m))));
             let e = rc.clone().add(&wrong).expect_err("a wrong length");
             assert_eq!(e[0].code, "E2602", "{s} {m}: {e:?}");
         }
@@ -179,9 +178,13 @@ fn the_longest_string_does_not_grow() {
 #[test]
 fn a_law_about_a_function_of_a_call_is_used_by_its_name() {
     const VEC: &str = "import \"std/vec.vow\";\nfn f(ghost T: Own, ghost v: vec.Vec(T), ghost x: T";
-    both(&format!("{VEC}, ghost r: Eq(Bool, vec.len(T, v) < 1000, true)) -> Eq(i64, vec.len(T, vec.push(T, v, x)), vec.len(T, v) + 1) {{ auto }}"));
+    both(&format!(
+        "{VEC}, ghost r: Eq(Bool, vec.len(T, v) < 1000, true)) -> Eq(i64, vec.len(T, vec.push(T, v, x)), vec.len(T, v) + 1) {{ auto }}"
+    ));
     both(&format!("{VEC}) -> Eq(i64, vec.len(T, vec.push(T, vec.new(T), x)), 1) {{ auto }}"));
-    both(&format!("{VEC}, ghost r: Eq(Bool, 0 < vec.len(T, v), true)) -> Eq(i64, vec.len(T, vec.put(T, v, 0, x)), vec.len(T, v)) {{ auto }}"));
+    both(&format!(
+        "{VEC}, ghost r: Eq(Bool, 0 < vec.len(T, v), true)) -> Eq(i64, vec.len(T, vec.put(T, v, 0, x)), vec.len(T, v)) {{ auto }}"
+    ));
     // Its condition has to hold.
     rejected(&format!("{VEC}) -> Eq(i64, vec.len(T, vec.push(T, v, x)), vec.len(T, v) + 1) {{ auto }}"), "E2035");
     const SIZE: &str = "type L { nil, cons(n: i64, l: L) }
@@ -219,7 +222,15 @@ fn the_second_checker_needs_the_law() {
                     let truth = || common::terms::gl("Bool.true");
                     let ty = common::terms::mk(Term::Eq { ty: common::terms::gl("Bool"), lhs: truth(), rhs: truth(), span: *span });
                     let val = common::terms::mk(Term::Refl { ty: common::terms::gl("Bool"), val: truth(), span: *span });
-                    common::terms::mk(Term::Let { mult: *mult, name: name.clone(), ty: Some(ty), val, body: body.clone(), run: *run, span: *span })
+                    common::terms::mk(Term::Let {
+                        mult: *mult,
+                        name: name.clone(),
+                        ty: Some(ty),
+                        val,
+                        body: body.clone(),
+                        run: *run,
+                        span: *span,
+                    })
                 })
             }
             _ => None,
@@ -237,9 +248,8 @@ fn equations_that_double_a_term_do_not_stop_the_search() {
     for (fields, levels) in [(4usize, 12usize), (30, 5)] {
         let own: Vec<String> = (0..fields).map(|i| format!("a{i}: Q")).collect();
         let xs: Vec<String> = (0..=levels).map(|i| format!("ghost x{i}: Q")).collect();
-        let hs: Vec<String> = (0..levels)
-            .map(|i| format!("ghost h{i}: Eq(Q, x{i}, Q.q({}))", vec![format!("x{}", i + 1); fields].join(", ")))
-            .collect();
+        let hs: Vec<String> =
+            (0..levels).map(|i| format!("ghost h{i}: Eq(Q, x{i}, Q.q({}))", vec![format!("x{}", i + 1); fields].join(", "))).collect();
         let src = format!(
             "type Q : Own {{ e, q({}) }}
             fn g(ghost x: Q, n: i64) -> i64 decreases n {{ if n <= 0 {{ 1 }} else {{ g(x, n - 1) }} }}

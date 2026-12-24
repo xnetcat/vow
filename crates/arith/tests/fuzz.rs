@@ -76,10 +76,7 @@ fn run_width(w: u32, count: u64) -> Stats {
                 })
             })
             .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("fuzz thread panicked"))
-            .collect()
+        handles.into_iter().map(|h| h.join().expect("fuzz thread panicked")).collect()
     });
     let mut total = Stats::default();
     for p in parts {
@@ -118,10 +115,7 @@ fn has_bits(f: &common::Fact) -> bool {
 
 #[test]
 fn proofs_agree_with_brute_force() {
-    let count: u64 = std::env::var("VOW_ARITH_FUZZ")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(60_000);
+    let count: u64 = std::env::var("VOW_ARITH_FUZZ").ok().and_then(|v| v.parse().ok()).unwrap_or(60_000);
     let mut failures = Vec::new();
     for w in [2, 3, 4, 5] {
         let start = Instant::now();
@@ -150,11 +144,7 @@ fn proofs_agree_with_brute_force() {
             failures.push(msg);
         }
     }
-    assert!(
-        failures.is_empty(),
-        "unsound answers:\n{}",
-        failures.join("\n\n")
-    );
+    assert!(failures.is_empty(), "unsound answers:\n{}", failures.join("\n\n"));
 }
 
 /// Diagnostic: prints valid problems the solver does not prove.
@@ -167,12 +157,7 @@ fn show_unproved() {
     for i in 0..5000u64 {
         let seed = (u64::from(w) << 40) ^ i.wrapping_mul(0x2545_F491_4F6C_DD1D);
         let (hyps, goal) = Gen::new(w, seed).problem();
-        let never = Fact {
-            rel: Rel::Lt,
-            lhs: common::c(0),
-            rhs: common::c(0),
-            holds: true,
-        };
+        let never = Fact { rel: Rel::Lt, lhs: common::c(0), rhs: common::c(0), holds: true };
         let only_div = std::env::var("VOW_SHOW_DIV").is_ok();
         if only_div && !hyps.iter().chain([&goal]).any(has_div) {
             continue;
@@ -183,12 +168,7 @@ fn show_unproved() {
         if valid(w, &hyps, &goal) && !prove_width(w, &hyps, &goal) {
             let vacuous = valid(w, &hyps, &never);
             let hs: Vec<_> = hyps.iter().map(show).collect();
-            println!(
-                "{}{} |- {}",
-                if vacuous { "[vacuous] " } else { "" },
-                hs.join(", "),
-                show(&goal)
-            );
+            println!("{}{} |- {}", if vacuous { "[vacuous] " } else { "" }, hs.join(", "), show(&goal));
             shown += 1;
             if shown == 40 {
                 break;

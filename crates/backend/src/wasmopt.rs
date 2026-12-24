@@ -58,13 +58,15 @@ mod stack;
 use crate::check::Validated;
 use crate::limits::{MAX_FRAME_SLOTS, MAX_PROGRAM_BYTES, MAX_WASM_FUNCTION_BYTES, MAX_WASM_MEMORY};
 use crate::middle::{call_sites, middle};
-use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Edge, Elem, FBinOp, FUnOp, Fun, Inst, Map, Op, RtFn, Term, WideOp, B, NONE, V};
+use crate::mir::{
+    min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Edge, Elem, FBinOp, FUnOp, Fun, Inst, Map, Op, RtFn, Term, WideOp, B, NONE, V,
+};
 use crate::mopt::{self, Traits};
 use crate::range::{Range, Walk, ALL};
+use crate::vector::{self, wasm::Kernels, Isa};
 use crate::wasm::{self, op, sleb, uleb, Indices, Shared};
 use crate::wasmpar::{self, atomic};
 use crate::x86par::{Records, Routine};
-use crate::vector::{self, wasm::Kernels, Isa};
 use crate::{BackendError, Options, Vectors};
 use address::{Addresses, Known, Part, Step, NOWHERE};
 use shape::{End, Item};
@@ -136,11 +138,17 @@ enum Code {
     Prefixed(u8, u32),
     /// A load or store at the first operand plus the offset. With numbers of 32 bits also the
     /// conversion from or to 64.
-    Mem { op: u8, offset: u32 },
+    Mem {
+        op: u8,
+        offset: u32,
+    },
     /// A vector instruction with this number.
     Simd(u32, Imm),
     /// The same for an atomic access of a word.
-    Atomic { op: u8, offset: u32 },
+    Atomic {
+        op: u8,
+        offset: u32,
+    },
     /// The size of the memory in a module with threads.
     SharedSize,
     Call(u32),
@@ -224,7 +232,8 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     wasm::assemble(program, validated, &records, &order, |i, shared, idx| {
         let mut f = module.funs[i].take().expect("reached functions are kept");
         mopt::finish(&mut f, &module.effects, &traits);
-        let vectors = f.blocks.iter().flat_map(|b| &b.insts).filter_map(|i| if let Inst::Vector { kernel, .. } = i { Some(kernel) } else { None });
+        let vectors =
+            f.blocks.iter().flat_map(|b| &b.insts).filter_map(|i| if let Inst::Vector { kernel, .. } = i { Some(kernel) } else { None });
         vectors.for_each(|k| kernels.add(k, idx.extra, idx.base(), shared));
         let cfg = Cfg::new(&f);
         let returned = f.blocks.iter().find_map(|b| match &b.term {
@@ -421,7 +430,14 @@ struct Select<'a> {
 
 /// The instructions of each block, and the type of each value. Values keep the numbers they
 /// have in `f`; new ones follow.
-fn select(f: &Fun, cfg: &Cfg, options: &Options, idx: &Indices, kernels: &Kernels, negate: impl Fn(B) -> bool) -> (Vec<Vec<Node>>, Vec<Vt>) {
+fn select(
+    f: &Fun,
+    cfg: &Cfg,
+    options: &Options,
+    idx: &Indices,
+    kernels: &Kernels,
+    negate: impl Fn(B) -> bool,
+) -> (Vec<Vec<Node>>, Vec<Vt>) {
     let mut s = Select {
         walk: Walk::new(f, cfg, LAST),
         addresses: Addresses::new(f, cfg),
@@ -695,7 +711,11 @@ impl Select<'_> {
             let index = if shift == 0 { index } else { self.num(Vt::I64, op::I64_SHL, &[index, Arg::I64(i64::from(shift))]) };
             sum = if sum == Arg::I64(0) { index } else { self.plus(sum, index) };
         }
-        if disp == 0 { sum } else { self.num(Vt::I64, op::I64_ADD, &[sum, Arg::I64(disp)]) }
+        if disp == 0 {
+            sum
+        } else {
+            self.num(Vt::I64, op::I64_ADD, &[sum, Arg::I64(disp)])
+        }
     }
 
     fn plus(&mut self, a: Arg, b: Arg) -> Arg {
@@ -734,7 +754,9 @@ impl Select<'_> {
             return (Arg::I32(if (0..=LAST).contains(&at) { at as i32 } else { -1 }), 0);
         }
         let apart = a.disp >= 0 && lo - disp >= 0;
-        let (at, offset) = if let Some((v, d, _)) = before.and_then(|k| k.anchor).filter(|n| known && (0..=i64::from(u32::MAX)).contains(&(a.disp - n.1))) {
+        let (at, offset) = if let Some((v, d, _)) =
+            before.and_then(|k| k.anchor).filter(|n| known && (0..=i64::from(u32::MAX)).contains(&(a.disp - n.1)))
+        {
             (Arg::V(v), a.disp - d)
         } else if let (false, true, Some((part, by))) = (known, near, self.addresses.carried(&key, a.disp)) {
             let mut sum = Arg::V(by);
@@ -905,10 +927,13 @@ impl Select<'_> {
                     (true, _) if float => (op::F64_STORE, self.wide(*val)),
                     (true, _) => (op::I64_STORE, self.wide(*val)),
                     (false, false) => (op::I64_STORE8, self.wide(*val)),
-                    (false, true) => (op::I32_STORE8, match self.low(*val) {
-                        Arg::I32(k) => Arg::I32(i32::from(k as i8)),
-                        v => v,
-                    }),
+                    (false, true) => (
+                        op::I32_STORE8,
+                        match self.low(*val) {
+                            Arg::I32(k) => Arg::I32(i32::from(k as i8)),
+                            v => v,
+                        },
+                    ),
                 };
                 self.access(op, offset, vec![at, val], None);
             }
@@ -929,7 +954,9 @@ impl Select<'_> {
                     Elem::I16 => op::I64_LOAD16_S,
                     Elem::I32 => op::I64_LOAD32_S,
                     Elem::F32 => op::F32_LOAD,
-                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Shared | Elem::Quad => unreachable!("an `Inst::Load`, a pair or a `Routine`"),
+                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Shared | Elem::Quad => {
+                        unreachable!("an `Inst::Load`, a pair or a `Routine`")
+                    }
                 };
                 self.access(op, offset, vec![at], Some(*dst));
             }
@@ -939,7 +966,9 @@ impl Select<'_> {
                     Elem::I16 => op::I64_STORE16,
                     Elem::I32 => op::I64_STORE32,
                     Elem::F32 => op::F32_STORE,
-                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Shared | Elem::Quad => unreachable!("an `Inst::Store`, a pair or a `Routine`"),
+                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Shared | Elem::Quad => {
+                        unreachable!("an `Inst::Store`, a pair or a `Routine`")
+                    }
                 };
                 let val = self.wide(*val);
                 self.access(op, offset, vec![at, val], None);
@@ -1024,7 +1053,12 @@ impl Select<'_> {
             Inst::FConst { dst, bits } => self.same[*dst as usize] = Some(Op::F(*bits)),
             Inst::Wide { op, dst, a, b } => self.pair(*op, *dst, *a, *b),
             Inst::Lanes { op, dst, args } => self.lanes(*op, *dst, *args),
-            Inst::MulHi { .. } | Inst::MulHigh { .. } | Inst::BinMem { .. } | Inst::Update { .. } | Inst::Check { .. } | Inst::FBinMem { .. } => {
+            Inst::MulHi { .. }
+            | Inst::MulHigh { .. }
+            | Inst::BinMem { .. }
+            | Inst::Update { .. }
+            | Inst::Check { .. }
+            | Inst::FBinMem { .. } => {
                 unreachable!("not made for Wasm")
             }
         }

@@ -69,7 +69,11 @@ struct Collected(BTreeMap<PathBuf, FileEdits>);
 
 impl Collected {
     fn add(&mut self, canon: &Path, names: &Rc<Names>, at: Range<usize>, new: &str) {
-        let file = self.0.entry(canon.to_path_buf()).or_insert_with(|| FileEdits { canon: canon.to_path_buf(), names: names.clone(), edits: Vec::new() });
+        let file = self.0.entry(canon.to_path_buf()).or_insert_with(|| FileEdits {
+            canon: canon.to_path_buf(),
+            names: names.clone(),
+            edits: Vec::new(),
+        });
         file.edits.push((at, new.to_string()));
     }
 
@@ -167,7 +171,15 @@ fn known(programs: &[Candidate]) -> Declared {
             let package = p.loaded.package(f.file);
             for s in f.names.sites.iter().filter(|s| s.kind != SiteKind::Derived { certain: false }) {
                 let exported = is_exported(&f.names, s);
-                let new = || Known { kind: s.kind, proves: false, fixed: false, library: false, exported: false, package: None, files: Vec::new() };
+                let new = || Known {
+                    kind: s.kind,
+                    proves: false,
+                    fixed: false,
+                    library: false,
+                    exported: false,
+                    package: None,
+                    files: Vec::new(),
+                };
                 let k = out.entry(s.name.clone()).or_insert_with(new);
                 k.fixed |= f.fixed;
                 k.library |= f.library;
@@ -208,7 +220,8 @@ fn links(names: &HashMap<&str, Form>, touched: &HashSet<&str>) -> BTreeSet<Link>
         }
     }
     let constructor = |n: &str| names.get(n).is_some_and(|f| f.kind == SiteKind::Constructor);
-    let successful: HashSet<&str> = names.keys().filter(|n| constructor(n) && SUCCESSES.contains(&last(n))).filter_map(|n| Some(n.rsplit_once('.')?.0)).collect();
+    let successful: HashSet<&str> =
+        names.keys().filter(|n| constructor(n) && SUCCESSES.contains(&last(n))).filter_map(|n| Some(n.rsplit_once('.')?.0)).collect();
     for (name, form) in names {
         match form.kind {
             SiteKind::Type => {
@@ -322,7 +335,8 @@ impl Session {
     pub fn rename(&mut self, path: &Path, at: usize, new: &str, stop: Stop) -> Result<Vec<FileEdits>, Refused> {
         let (view, _, target) = self.renamable(path, at, stop)?;
         let tokens = vow_syntax::tokens(new);
-        let whole = outline::path(&tokens, 0).filter(|(path, at, next)| path == new && at.len() == new.len() && tokens[*next].tok == Tok::Eof);
+        let whole =
+            outline::path(&tokens, 0).filter(|(path, at, next)| path == new && at.len() == new.len() && tokens[*next].tok == Tok::Eof);
         let dotted = view.site(target).is_some_and(|s| !s.kind.is_member());
         if whole.is_none() || new.split('.').any(|p| p == "_") || (!dotted && new.contains('.')) {
             let what = if dotted { "a name, or several with dots between them" } else { "a name without dots" };
@@ -407,7 +421,8 @@ impl Session {
             }
             let count = changes.len();
             together(&mut changes, &known, &reached.programs, &compared)?;
-            let new_files: Vec<PathBuf> = changes[count..].iter().filter_map(|c| known.get(&c.0)).flat_map(|k| k.files.iter().cloned()).collect();
+            let new_files: Vec<PathBuf> =
+                changes[count..].iter().filter_map(|c| known.get(&c.0)).flat_map(|k| k.files.iter().cloned()).collect();
             let mut more = false;
             for f in new_files {
                 more |= declaring.insert(f);
@@ -437,16 +452,19 @@ impl Session {
         let new_names: Vec<(String, Form)> = known.iter().map(|(n, k)| (after(n), k.form())).collect();
         let moved: BTreeSet<_> = laws(&names).iter().map(|(l, of)| (after(l), after(of))).collect();
         if let Some((law, of)) = moved.symmetric_difference(&laws(&new_names.iter().map(|n| &*n.0).collect())).next() {
-            return because(format!("`auto` finds `{law}` as a law of `{of}` by its name, and the change would add or take away such a law"));
+            return because(format!(
+                "`auto` finds `{law}` as a law of `{of}` by its name, and the change would add or take away such a law"
+            ));
         }
         let found = self.found_otherwise(&known, &new_names, &renaming);
 
         let edits = self.edits_of(&programs, view, target, &changes, &known, new, stop)?;
         drop(programs);
-        let with = self.same_front(&compared, &edits, &mut renaming, new, stop).map_err(|e| match (e, found_by_front(&changes, &known)) {
-            (Refused::Because(why), Some(found)) => Refused::Because(format!("{found}: {why}")),
-            (e, _) => e,
-        })?;
+        let with =
+            self.same_front(&compared, &edits, &mut renaming, new, stop).map_err(|e| match (e, found_by_front(&changes, &known)) {
+                (Refused::Because(why), Some(found)) => Refused::Because(format!("{found}: {why}")),
+                (e, _) => e,
+            })?;
         if let Some(link) = found {
             self.same_results(&compared, &with, &link, &renaming, stop)?;
         }
@@ -476,7 +494,16 @@ impl Session {
 
     /// The places of the names that change, in all files.
     #[allow(clippy::too_many_arguments)]
-    fn edits_of(&mut self, programs: &[Candidate], view: &View, target: Target, changes: &[(String, String)], known: &Declared, new: &str, stop: Stop) -> Result<Vec<FileEdits>, Refused> {
+    fn edits_of(
+        &mut self,
+        programs: &[Candidate],
+        view: &View,
+        target: Target,
+        changes: &[(String, String)],
+        known: &Declared,
+        new: &str,
+        stop: Stop,
+    ) -> Result<Vec<FileEdits>, Refused> {
         let declaring = &view.place(target).0.canon;
         let mut edits = Collected::default();
         let mut done: HashSet<PathBuf> = HashSet::new();
@@ -518,7 +545,14 @@ impl Session {
 
     /// Refuses `edits` if the front end makes something else of the programs `compared` with them, but
     /// for the new names. The programs with the edits.
-    fn same_front(&mut self, compared: &[Compared], edits: &[FileEdits], renaming: &mut Renaming, new: &str, stop: Stop) -> Result<Vec<Rc<Loaded>>, Refused> {
+    fn same_front(
+        &mut self,
+        compared: &[Compared],
+        edits: &[FileEdits],
+        renaming: &mut Renaming,
+        new: &str,
+        stop: Stop,
+    ) -> Result<Vec<Rc<Loaded>>, Refused> {
         let texts: HashMap<PathBuf, Rc<str>> = edits.iter().map(|f| (f.canon.clone(), Rc::from(f.apply()))).collect();
         let mut out = Vec::new();
         let mut done: HashSet<u32> = HashSet::new();
@@ -556,14 +590,23 @@ impl Session {
 
     /// Refuses if the checkers make something else of the programs `with` the edits than of `compared`,
     /// but for the new names: `link` is found otherwise.
-    fn same_results(&mut self, compared: &[Compared], with: &[Rc<Loaded>], link: &Link, renaming: &Renaming, stop: Stop) -> Result<(), Refused> {
+    fn same_results(
+        &mut self,
+        compared: &[Compared],
+        with: &[Rc<Loaded>],
+        link: &Link,
+        renaming: &Renaming,
+        stop: Stop,
+    ) -> Result<(), Refused> {
         let refuse = |what: String| because(format!("{}: with the change {what}", told(link)));
         for (p, with) in compared.iter().zip(with) {
             let before = self.engine.results(&p.loaded, stop).ok_or(Refused::Stopped)?;
             let after = self.engine.results(with, stop).ok_or(Refused::Stopped)?;
             for a in &before {
                 let place = self.engine.path(a.report.file).unwrap_or(Path::new("")).display().to_string();
-                let Some(b) = after.iter().find(|b| b.report.file == a.report.file) else { return refuse(format!("`{place}` does not load")) };
+                let Some(b) = after.iter().find(|b| b.report.file == a.report.file) else {
+                    return refuse(format!("`{place}` does not load"));
+                };
                 if let Some(what) = other_result(&a.report, &b.report, renaming) {
                     return refuse(format!("{what}, in `{place}`"));
                 }
@@ -629,7 +672,9 @@ fn known_outside(old: &str, new: &str, known: &Known) -> Option<String> {
         return Some(format!("what is called `test.*` is run by `vow test`, and `{which}` {what}"));
     }
     match &known.package {
-        Some(p) if first(old) == p && first(new) != p => Some(format!("`{old}` belongs to package `{p}`: every name that it declares for others is `{p}` or starts with `{p}.`")),
+        Some(p) if first(old) == p && first(new) != p => {
+            Some(format!("`{old}` belongs to package `{p}`: every name that it declares for others is `{p}` or starts with `{p}.`"))
+        }
         _ => None,
     }
 }
@@ -715,7 +760,14 @@ fn derived_by<'f>(front: &'f Front, d: &Decl) -> Option<&'f Derived> {
 }
 
 /// Refuses if `after` is not `before` with the new names. `changed` are the changes in the file.
-fn same_file(before: &Front, after: &Front, changed: Option<&FileEdits>, renaming: &Renaming, new: &str, file: &Path) -> Result<(), Refused> {
+fn same_file(
+    before: &Front,
+    after: &Front,
+    changed: Option<&FileEdits>,
+    renaming: &Renaming,
+    new: &str,
+    file: &Path,
+) -> Result<(), Refused> {
     let within = |d: &Decl, at: &Range<usize>| d.span().start as usize <= at.start && at.end <= d.span().end as usize;
     for (at, _) in changed.iter().flat_map(|f| &f.edits) {
         if !before.decls.iter().any(|d| within(d, at)) {

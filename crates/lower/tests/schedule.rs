@@ -10,8 +10,16 @@ use vow_backend::schedule::{every_order, explore, replay, End, Explored, Limits,
 use vow_lower::Site;
 
 const LIBRARY: [&str; 10] = [
-    "std/option.vow", "std/vec.vow", "std/chan.vow", "std/shared.vow", "std/deque.vow", "std/text.vow", "std/io.vow", "std/time.vow",
-    "std/random.vow", "std/task.vow",
+    "std/option.vow",
+    "std/vec.vow",
+    "std/chan.vow",
+    "std/shared.vow",
+    "std/deque.vow",
+    "std/text.vow",
+    "std/io.vow",
+    "std/time.vow",
+    "std/random.vow",
+    "std/task.vow",
 ];
 
 const LIMITS: Limits = Limits { memory: 1 << 28, fuel: 50_000_000, steps: 20_000, time: Duration::from_secs(60) };
@@ -33,8 +41,8 @@ const BEFORE: u32 = 3 + LIBRARY.len() as u32;
 fn lowered(src: &str) -> Lowered {
     let files: Vec<&str> = LIBRARY.into_iter().chain([src]).collect();
     let env = check_files(&files).unwrap_or_else(|d| panic!("check failed: {d:#?}"));
-    let (program, sites) =
-        vow_lower::lower_schedules(&env, "test.it", 1, 0, &(0..BEFORE).collect::<Vec<_>>()).unwrap_or_else(|d| panic!("lower failed: {d:#?}"));
+    let (program, sites) = vow_lower::lower_schedules(&env, "test.it", 1, 0, &(0..BEFORE).collect::<Vec<_>>())
+        .unwrap_or_else(|d| panic!("lower failed: {d:#?}"));
     Lowered { program, sites, text: src.to_string() }
 }
 
@@ -60,7 +68,10 @@ fn fails(name: &str, src: &str, changes: u32) -> (Lowered, vow_backend::schedule
     let p = lowered(src);
     let r = p.explore(10_000);
     let f = r.failed.unwrap_or_else(|| panic!("{name}: {} orders pass", r.orders));
-    println!("{name}: {:?} in order {} after {:?}; {} changes, first {}, {} tried", f.ran.end, r.orders, r.elapsed, f.ran.changes, f.first_changes, f.tries);
+    println!(
+        "{name}: {:?} in order {} after {:?}; {} changes, first {}, {} tried",
+        f.ran.end, r.orders, r.elapsed, f.ran.changes, f.first_changes, f.tries
+    );
     assert!(f.ran.changes <= changes, "{name}: {} changes", f.ran.changes);
     assert!(f.fewest, "{name}");
     for _ in 0..3 {
@@ -246,12 +257,14 @@ proc test.it() -> Bool {{
 #[test]
 fn a_counter_in_two_steps() {
     let src = |body: &str| {
-        with_numbers(&format!("
+        with_numbers(&format!(
+            "
 proc test.it() -> Bool {{
   let c = shared.new(i64, 0);
   task.start(3, proc(i: i64) => {{ {body} }});
   last(c) == 3
-}}"))
+}}"
+        ))
     };
     let (p, f) = fails("a counter in two steps", &src("let n = get(c); set(c, n + 1)"), 1);
     assert_eq!(f.ran.end, End::Returned(0));

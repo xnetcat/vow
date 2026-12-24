@@ -14,12 +14,12 @@ use crate::globals::{Globals, Kind};
 use crate::laws::{extended, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
 use crate::passing::{is_try, Passing};
 use crate::place::{bind_lent, Lent};
+use crate::pretty::{mult_prefix, render as pretty, unique_names};
 use crate::procs::proc_result;
 use crate::short::{leaves_out, left_out};
 use crate::signature::is_no_value;
-use crate::pretty::{mult_prefix, render as pretty, unique_names};
 use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, unshift, walk};
-use crate::value::{is_hole, vbad, vglobal, vvar, Budget, Clo, Ev, Head, Val, V, STEP_LIMIT};
+use crate::value::{is_hole, vbad, vglobal, vvar, Budget, Clo, Ev, Head, Val, STEP_LIMIT, V};
 
 pub(crate) type R<T> = Result<T, ()>;
 
@@ -207,7 +207,11 @@ pub(crate) struct Checker<'g> {
 /// `c` as the pattern of an arm.
 pub(crate) fn written_ctor(c: &vow_core::CtorDecl) -> String {
     let fields: Vec<&str> = c.fields.iter().map(|f| &*f.name).collect();
-    if fields.is_empty() { c.name.to_string() } else { format!("{}({})", c.name, fields.join(", ")) }
+    if fields.is_empty() {
+        c.name.to_string()
+    } else {
+        format!("{}({})", c.name, fields.join(", "))
+    }
 }
 
 /// The parts of a match shared by all its arms.
@@ -445,11 +449,7 @@ impl<'g> Checker<'g> {
     pub fn binder_mult(&mut self, m: Mult, sort: Sort, allow_ref: bool, span: Span) -> R<Mult> {
         match m {
             Mult::Ghost => Ok(Mult::Ghost),
-            Mult::Ref if !allow_ref => self.err(
-                E_REF,
-                span,
-                "`ref` is allowed only on a parameter of a function",
-            ),
+            Mult::Ref if !allow_ref => self.err(E_REF, span, "`ref` is allowed only on a parameter of a function"),
             Mult::Ref if sort != Sort::Own => {
                 let d = Diag::new(E_REF, span, "a `ref` parameter must have a linear type");
                 self.diags.push(d.note(
@@ -507,8 +507,7 @@ impl<'g> Checker<'g> {
             Val::Own => Ok((e, Sort::Own)),
             v if is_hole(v) => Ok((e, Sort::Type(0))),
             _ => {
-                let mut d = Diag::new(E_NOT_TYPE, t.span(), "expected a type")
-                    .note(format!("actual: {}", self.show(ctx, &ty)));
+                let mut d = Diag::new(E_NOT_TYPE, t.span(), "expected a type").note(format!("actual: {}", self.show(ctx, &ty)));
                 if matches!(&*ty, Val::Neu(Head::Global(n), _) if **n == *BOOL) {
                     d = d.note("hint: `Eq(Bool, b, true)` is the proposition that `b` is true; a comparison, `&&`, `||`, `!`, a call of a function with the result `Bool` and a variable declared as `Bool` stand for it by themselves");
                 }
@@ -522,11 +521,7 @@ impl<'g> Checker<'g> {
     fn tail_ok(&mut self, t: &Term, pos: Pos) -> R<()> {
         let jump = matches!(t, Term::Continue { .. } | Term::Break { .. });
         if jump && pos != Pos::LoopTail {
-            let _: R<()> = self.err(
-                E_LOOP_TAIL,
-                t.span(),
-                "`continue` and `break` may appear only in tail position of a loop body",
-            );
+            let _: R<()> = self.err(E_LOOP_TAIL, t.span(), "`continue` and `break` may appear only in tail position of a loop body");
             self.note_last("hint: a branch of a loop body ends with one of them, without `;` after it".into());
             return Err(());
         }
@@ -544,11 +539,7 @@ impl<'g> Checker<'g> {
                 let d = ctx.depth();
                 let i = *idx as usize;
                 if i >= d {
-                    return self.err(
-                        E_UNBOUND,
-                        *span,
-                        format!("variable index {idx} is out of scope ({d} variables bound)"),
-                    );
+                    return self.err(E_UNBOUND, *span, format!("variable index {idx} is out of scope ({d} variables bound)"));
                 }
                 let l = d - 1 - i;
                 if mode == Mode::Runtime && ctx.mults[l] == Mult::Ghost {
@@ -610,9 +601,7 @@ impl<'g> Checker<'g> {
                 let e = mk(Term::Refl { ty: te, val: ve, span: *span });
                 Ok((e, Rc::new(Val::Eq(tv, vv.clone(), vv))))
             }
-            Term::EqElim { ty, lhs, rhs, motive, proof, base, span } => {
-                self.elim(ctx, [ty, lhs, rhs, motive, proof, base], *span, mode)
-            }
+            Term::EqElim { ty, lhs, rhs, motive, proof, base, span } => self.elim(ctx, [ty, lhs, rhs, motive, proof, base], *span, mode),
             Term::Match { .. } => self.match_(ctx, t, None, mode, pos),
             Term::Hole { span } => {
                 self.hole(ctx, *span, None);
@@ -621,8 +610,7 @@ impl<'g> Checker<'g> {
             Term::Own { .. } => Ok((Rc::new(t.clone()), Rc::new(Val::Type(1)))),
             Term::Str { span, .. } => {
                 let declared = self.ev.g.get(STR).is_some_and(|g| {
-                    g.checked
-                        && matches!(g.decl.as_deref(), Some(Decl::TypeConst(c)) if c.params.is_empty() && c.sort == Sort::Own)
+                    g.checked && matches!(g.decl.as_deref(), Some(Decl::TypeConst(c)) if c.params.is_empty() && c.sort == Sort::Own)
                 });
                 if !declared {
                     return self.err(
@@ -641,8 +629,7 @@ impl<'g> Checker<'g> {
             // can distinguish. The elaborated literal has canonical bits.
             Term::Float { bits, span } => {
                 let declared = self.ev.g.get(F64).is_some_and(|g| {
-                    g.checked
-                        && matches!(g.decl.as_deref(), Some(Decl::TypeConst(c)) if c.params.is_empty() && c.sort == Sort::Type(0))
+                    g.checked && matches!(g.decl.as_deref(), Some(Decl::TypeConst(c)) if c.params.is_empty() && c.sort == Sort::Type(0))
                 });
                 if !declared {
                     return self.err(
@@ -790,8 +777,7 @@ impl<'g> Checker<'g> {
             let (na, nb) = match (&*a, &*b) {
                 (Val::Pi(m1, x, d1, c1), Val::Pi(m2, _, d2, c2)) => {
                     let kind = |m: &Mult| (*m == Mult::Ghost, *m == Mult::Ref);
-                    let same = kind(m1) == kind(m2)
-                        || (kind(m1).0 == kind(m2).0 && (mode == Mode::Ghost || !self.is_linear(ctx, d2)));
+                    let same = kind(m1) == kind(m2) || (kind(m1).0 == kind(m2).0 && (mode == Mode::Ghost || !self.is_linear(ctx, d2)));
                     if !same || !self.conv(ctx, d1, d2) {
                         break false;
                     }
@@ -857,7 +843,11 @@ impl<'g> Checker<'g> {
             }
             _ => self.infer(ctx, head, mode, Pos::Other)?,
         };
-        let ready = if left_out(&args) > 0 || !given.is_empty() { self.follow(ctx, (head, &fty), &args, goal.as_ref(), given, mode)? } else { Vec::new() };
+        let ready = if left_out(&args) > 0 || !given.is_empty() {
+            self.follow(ctx, (head, &fty), &args, goal.as_ref(), given, mode)?
+        } else {
+            Vec::new()
+        };
         // The function type before the last argument, and that argument's value.
         let mut before: Option<(V, V)> = None;
         let mut lent: Vec<Lent> = Vec::new();
@@ -867,7 +857,8 @@ impl<'g> Checker<'g> {
             match &*ty {
                 Val::Pi(m, pname, dom, c) => {
                     if let Term::Auto { .. } = &**arg {
-                        self.argument = Some(Param { of: Of::Call(mk(head.clone())), name: pname.clone(), position: i + 1, whole: t.span() });
+                        self.argument =
+                            Some(Param { of: Of::Call(mk(head.clone())), name: pname.clone(), position: i + 1, whole: t.span() });
                     }
                     let am = if *m == Mult::Ghost { Mode::Ghost } else { mode };
                     let apos = if *m == Mult::Ref { Pos::Place } else { Pos::Other };
@@ -975,7 +966,14 @@ impl<'g> Checker<'g> {
     /// hold without it. That is why its type and value are checked in the context before
     /// the statement, where no result of the statement is known to anything, by name or as
     /// a fact for `auto`.
-    fn branch_value(&mut self, ctx: &mut Ctx, beside: u32, parts: (Mult, Option<&TermRef>, &TermRef, Span), mode: Mode, pos: Pos) -> R<Bound> {
+    fn branch_value(
+        &mut self,
+        ctx: &mut Ctx,
+        beside: u32,
+        parts: (Mult, Option<&TermRef>, &TermRef, Span),
+        mode: Mode,
+        pos: Pos,
+    ) -> R<Bound> {
         let (mult, ty, val, span) = parts;
         let own = (ty.map(|t| unshift(t, beside)).transpose(), unshift(val, beside));
         let (Ok(ty), Ok(val)) = own else {
@@ -1184,9 +1182,7 @@ impl<'g> Checker<'g> {
             (m.name.clone(), r?.0)
         } else if let Some(g) = goal {
             let var_lvl = match scrut {
-                Term::Var { idx, .. } if (*idx as usize) < d && !ctx.lets[d - 1 - *idx as usize] => {
-                    Some(d - 1 - *idx as usize)
-                }
+                Term::Var { idx, .. } if (*idx as usize) < d && !ctx.lets[d - 1 - *idx as usize] => Some(d - 1 - *idx as usize),
                 _ => None,
             };
             // Generalising over the scrutinee replaces every occurrence of it, so no
@@ -1630,9 +1626,9 @@ impl<'g> Checker<'g> {
             span,
             format!("cannot show that the measure of `{}` decreases at this recursive call", rec.name),
         );
-        let d = [(&next, "<", &now), (&Rc::new(Val::Int(0)), "<=", &next)].into_iter().fold(d, |d, (a, op, b)| {
-            d.note(format!("goal: {} {op} {}", self.show_fact(ctx, a), self.show_fact(ctx, b)))
-        });
+        let d = [(&next, "<", &now), (&Rc::new(Val::Int(0)), "<=", &next)]
+            .into_iter()
+            .fold(d, |d, (a, op, b)| d.note(format!("goal: {} {op} {}", self.show_fact(ctx, a), self.show_fact(ctx, b))));
         self.unproved(&known, d, failed, &None)
     }
 }

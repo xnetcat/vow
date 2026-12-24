@@ -12,14 +12,20 @@ use std::time::Duration;
 fn passes(name: &str) {
     let file = root().join(format!("crates/cli/tests/std/{name}.vow"));
     let text = std::fs::read_to_string(&file).expect("read");
-    let tests: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("proc ")?.split_once("() -> Bool")).map(|(n, _)| n).filter(|n| n.starts_with("test.")).collect();
+    let tests: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("proc ")?.split_once("() -> Bool"))
+        .map(|(n, _)| n)
+        .filter(|n| n.starts_with("test."))
+        .collect();
     assert_eq!(tests.len(), text.matches("proc test.").count(), "{name}: a test that this function does not see");
     let native = run_cmd(Command::new(vow_bin()).args(["test", s(&file), "--timeout", "100"]), Duration::from_secs(300));
     assert_eq!(native.status, Some(0), "{name}:\n{}{}", native.stdout, native.stderr);
     assert!(native.stdout.contains(&format!("{} passed, 0 failed", tests.len())), "{name}:\n{}", native.stdout);
 
     let dir = TempDir::new(name);
-    let calls: String = tests.iter().map(|t| format!("  io.print_str(if {t}() {{ \"\\nok {t}\\n\" }} else {{ \"\\nfailed {t}\\n\" }});\n")).collect();
+    let calls: String =
+        tests.iter().map(|t| format!("  io.print_str(if {t}() {{ \"\\nok {t}\\n\" }} else {{ \"\\nfailed {t}\\n\" }});\n")).collect();
     let all = dir.path("all.vow");
     std::fs::write(&all, format!("{text}\nproc main() -> i64 {{\n{calls}  0\n}}\n")).expect("write");
     let wasm = dir.path("all.wasm");
@@ -97,7 +103,8 @@ fn the_library_text_names_what_is_there() {
         let item = item.split('.').next().unwrap_or(item);
         let declared = ["fn", "proc", "type", "service"].iter().any(|k| {
             source.lines().any(|l| {
-                l.strip_prefix(&format!("{k} {module}.{item}")).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+                l.strip_prefix(&format!("{k} {module}.{item}"))
+                    .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
             })
         });
         assert!(declared, "docs/LIBRARY.md names `{module}.{item}`, which std/{module}.vow does not declare");

@@ -30,12 +30,7 @@ fn fnv1a(hash: &mut u64, bytes: &[u8]) {
 
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let roots = [
-        manifest.join("src"),
-        manifest.join("../core/src"),
-        manifest.join("../arith/src"),
-        manifest.join("../linear/src"),
-    ];
+    let roots = [manifest.join("src"), manifest.join("../core/src"), manifest.join("../arith/src"), manifest.join("../linear/src")];
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for (i, root) in roots.iter().enumerate() {
         println!("cargo:rerun-if-changed={}", root.display());

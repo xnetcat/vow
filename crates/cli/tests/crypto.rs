@@ -51,8 +51,20 @@ fn published_vectors() {
 
 /// How many random questions of each kind; the wide test asks 25 times as many.
 const GROUPS: &[(&str, usize)] = &[
-    ("sha", 420), ("hmac", 150), ("chacha", 360), ("gcm", 380), ("f25519", 2000), ("x25519", 60), ("power", 120), ("ecdsa", 24),
-    ("rsa", 10), ("base64", 400), ("signature", 200), ("time", 300), ("ecdh", 20), ("keys", 8),
+    ("sha", 420),
+    ("hmac", 150),
+    ("chacha", 360),
+    ("gcm", 380),
+    ("f25519", 2000),
+    ("x25519", 60),
+    ("power", 120),
+    ("ecdsa", 24),
+    ("rsa", 10),
+    ("base64", 400),
+    ("signature", 200),
+    ("time", 300),
+    ("ecdh", 20),
+    ("keys", 8),
 ];
 
 #[test]
@@ -127,9 +139,19 @@ fn the_same_work_for_all_secrets() {
         return;
     }
     let cases = [
-        ("sha256", 500), ("sha384", 500), ("hkdf", 32), ("chacha-seal", 1532), ("chacha-open", 1532), ("aes128-seal", 1516),
-        ("aes256-seal", 1532), ("aes256-open", 1532), ("x25519", 64),
-        ("power", 384), ("ecdsa-256", 32), ("ecdsa-384", 48), ("ecdh", 32),
+        ("sha256", 500),
+        ("sha384", 500),
+        ("hkdf", 32),
+        ("chacha-seal", 1532),
+        ("chacha-open", 1532),
+        ("aes128-seal", 1516),
+        ("aes256-seal", 1532),
+        ("aes256-open", 1532),
+        ("x25519", 64),
+        ("power", 384),
+        ("ecdsa-256", 32),
+        ("ecdsa-384", 48),
+        ("ecdh", 32),
     ];
     let mut rng = Rng(5);
     for (what, size) in cases {

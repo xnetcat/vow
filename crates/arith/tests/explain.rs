@@ -72,12 +72,18 @@ fn what_is_missing_is_likely() {
 fn a_product_that_may_wrap() {
     let (r, col, h, w) = (a(0), a(1), a(2), a(3));
     let hyps = [le(c(0), r.clone()), lt(r.clone(), h.clone()), le(c(0), col.clone()), lt(col.clone(), w.clone())];
-    for goal in [
-        le(c(0), add(mul(r.clone(), w.clone()), col.clone())),
-        lt(add(mul(r.clone(), w.clone()), col.clone()), mul(h.clone(), w.clone())),
-    ] {
+    for goal in
+        [le(c(0), add(mul(r.clone(), w.clone()), col.clone())), lt(add(mul(r.clone(), w.clone()), col.clone()), mul(h.clone(), w.clone()))]
+    {
         let (values, missing) = of(&hyps, &goal);
-        assert!(values.len() == 4 && values[0].checked_mul(values[3]).and_then(|p| p.checked_add(values[1])).is_none_or(|_| values[2].checked_mul(values[3]).is_none()), "{values:?}");
+        assert!(
+            values.len() == 4
+                && values[0]
+                    .checked_mul(values[3])
+                    .and_then(|p| p.checked_add(values[1]))
+                    .is_none_or(|_| values[2].checked_mul(values[3]).is_none()),
+            "{values:?}"
+        );
         assert_eq!(missing.len(), 2, "{missing:?}");
     }
 }
@@ -123,9 +129,8 @@ fn random_problems_on_64_bits() {
     let count: u64 = std::env::var("VOW_ARITH_WIDE").ok().and_then(|n| n.parse().ok()).unwrap_or(4000);
     let threads = 4;
     let parts: Vec<(u64, u64, u64)> = std::thread::scope(|s| {
-        let work: Vec<_> = (0..threads)
-            .map(|t| s.spawn(move || (t..count).step_by(threads as usize).map(one_problem).collect::<Vec<_>>()))
-            .collect();
+        let work: Vec<_> =
+            (0..threads).map(|t| s.spawn(move || (t..count).step_by(threads as usize).map(one_problem).collect::<Vec<_>>())).collect();
         work.into_iter().flat_map(|w| w.join().expect("no panic")).collect()
     });
     let sum = |f: fn(&(u64, u64, u64)) -> u64| parts.iter().map(f).sum::<u64>();

@@ -24,11 +24,8 @@ fn keywords() -> BTreeSet<String> {
     let lexer = lexer();
     let from = lexer.find("fn keyword(").expect("fn keyword");
     let body = &lexer[from..from + lexer[from..].find("_ => return None").expect("last arm")];
-    let words: BTreeSet<String> = body
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix('"')?.split_once("\" => Tok::"))
-        .map(|(word, _)| word.to_string())
-        .collect();
+    let words: BTreeSet<String> =
+        body.lines().filter_map(|l| l.trim().strip_prefix('"')?.split_once("\" => Tok::")).map(|(word, _)| word.to_string()).collect();
     assert!(words.len() >= 26, "{words:?}");
     words
 }

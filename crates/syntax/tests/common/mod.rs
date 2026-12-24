@@ -41,35 +41,19 @@ pub fn term(t: &Term, names: &mut Vec<String>) -> String {
     match t {
         Term::Var { idx, .. } => {
             let i = *idx as usize;
-            let n = if i < names.len() {
-                names[names.len() - 1 - i].clone()
-            } else {
-                "?".to_string()
-            };
+            let n = if i < names.len() { names[names.len() - 1 - i].clone() } else { "?".to_string() };
             format!("{n}@{idx}")
         }
         Term::Global { name, .. } => name.to_string(),
         Term::Type { level, .. } => format!("Type({level})"),
-        Term::Pi {
-            mult,
-            name,
-            dom,
-            cod,
-            ..
-        } => {
+        Term::Pi { mult, name, dom, cod, .. } => {
             let d = term(dom, names);
             names.push(name.to_string());
             let c = term(cod, names);
             names.pop();
             format!("(pi {}{name}: {d}. {c})", g(*mult))
         }
-        Term::Lam {
-            mult,
-            name,
-            dom,
-            body,
-            ..
-        } => {
+        Term::Lam { mult, name, dom, body, .. } => {
             let d = term(dom, names);
             names.push(name.to_string());
             let b = term(body, names);
@@ -91,18 +75,8 @@ pub fn term(t: &Term, names: &mut Vec<String>) -> String {
             s.push(')');
             s
         }
-        Term::Let {
-            mult,
-            name,
-            ty,
-            val,
-            body,
-            ..
-        } => {
-            let ty = ty
-                .as_ref()
-                .map(|t| format!(": {}", term(t, names)))
-                .unwrap_or_default();
+        Term::Let { mult, name, ty, val, body, .. } => {
+            let ty = ty.as_ref().map(|t| format!(": {}", term(t, names))).unwrap_or_default();
             let v = term(val, names);
             names.push(name.to_string());
             let b = term(body, names);
@@ -111,23 +85,10 @@ pub fn term(t: &Term, names: &mut Vec<String>) -> String {
         }
         Term::Int { value, .. } => value.to_string(),
         Term::Eq { ty, lhs, rhs, .. } => {
-            format!(
-                "(Eq {} {} {})",
-                term(ty, names),
-                term(lhs, names),
-                term(rhs, names)
-            )
+            format!("(Eq {} {} {})", term(ty, names), term(lhs, names), term(rhs, names))
         }
         Term::Refl { ty, val, .. } => format!("(refl {} {})", term(ty, names), term(val, names)),
-        Term::EqElim {
-            ty,
-            lhs,
-            rhs,
-            motive,
-            proof,
-            base,
-            ..
-        } => format!(
+        Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => format!(
             "(Eq.elim {} {} {} {} {} {})",
             term(ty, names),
             term(lhs, names),
@@ -136,13 +97,7 @@ pub fn term(t: &Term, names: &mut Vec<String>) -> String {
             term(proof, names),
             term(base, names)
         ),
-        Term::Match {
-            scrut,
-            eq_name,
-            motive,
-            arms,
-            ..
-        } => {
+        Term::Match { scrut, eq_name, motive, arms, .. } => {
             let mut s = format!("(match {}", term(scrut, names));
             if let Some(h) = eq_name {
                 s.push_str(&format!(" with {h}"));
@@ -185,9 +140,7 @@ pub fn term(t: &Term, names: &mut Vec<String>) -> String {
         }
         Term::Str { bytes, .. } => format!("{:?}", String::from_utf8_lossy(bytes)),
         Term::Float { bits, .. } => format!("{:?}", f64::from_bits(*bits)),
-        Term::Loop {
-            vars, ret, body, ..
-        } => {
+        Term::Loop { vars, ret, body, .. } => {
             let mark = names.len();
             let inits: Vec<String> = vars.iter().map(|v| term(&v.init, names)).collect();
             let r = term(ret, names);
@@ -243,12 +196,7 @@ pub fn decl(d: &Decl) -> String {
                     }
                 })
                 .collect();
-            format!(
-                "type {}{ps} : {} {{ {} }}",
-                d.name,
-                sort(d.sort),
-                ctors.join(" | ")
-            )
+            format!("type {}{ps} : {} {{ {} }}", d.name, sort(d.sort), ctors.join(" | "))
         }
         Decl::Fn(f) => {
             let kw = match f.kind {
@@ -257,11 +205,7 @@ pub fn decl(d: &Decl) -> String {
             };
             let ps = params(&f.params, &mut names);
             let ret = term(&f.ret, &mut names);
-            let dec = f
-                .decreases
-                .as_ref()
-                .map(|m| format!(" decreases {}", term(m, &mut names)))
-                .unwrap_or_default();
+            let dec = f.decreases.as_ref().map(|m| format!(" decreases {}", term(m, &mut names))).unwrap_or_default();
             // The names that only the front end gave have a mark, which says nothing about the tree.
             let body = term(&f.body, &mut names).replace("%t", "t").replace("%part", "part");
             let export = if f.export { "export " } else { "" };
@@ -296,10 +240,7 @@ pub fn decl(d: &Decl) -> String {
 /// Globals with the standard library (`std/builtins.vow`, file 0) loaded.
 pub fn std_globals() -> Globals {
     let mut globals = Globals::with_builtins();
-    let options = ParseOptions {
-        allow_builtin: true,
-        visible: None,
-    };
+    let options = ParseOptions { allow_builtin: true, visible: None };
     if let Err(diags) = parse_file(&mut globals, 0, STD, &options) {
         panic!("std/builtins.vow failed:\n{}", render(&diags));
     }
@@ -310,10 +251,7 @@ pub fn std_globals() -> Globals {
 pub fn parse_std(src: &str) -> Result<Vec<Decl>, Vec<Diag>> {
     let mut globals = std_globals();
     let visible: HashSet<u32> = [0].into();
-    let options = ParseOptions {
-        allow_builtin: false,
-        visible: Some(&visible),
-    };
+    let options = ParseOptions { allow_builtin: false, visible: Some(&visible) };
     parse_file(&mut globals, 1, src, &options)
 }
 
@@ -328,10 +266,7 @@ pub fn ok_std(src: &str) -> String {
 /// Like [`errs`], after the standard library.
 pub fn errs_std(src: &str) -> Vec<Diag> {
     match parse_std(src) {
-        Ok(decls) => panic!(
-            "expected errors for {src:?}, got:\n{}",
-            decls.iter().map(decl).collect::<Vec<_>>().join("\n")
-        ),
+        Ok(decls) => panic!("expected errors for {src:?}, got:\n{}", decls.iter().map(decl).collect::<Vec<_>>().join("\n")),
         Err(diags) => diags,
     }
 }
@@ -354,10 +289,7 @@ pub fn last(src: &str) -> String {
 pub fn errs(src: &str) -> Vec<Diag> {
     let mut globals = Globals::with_builtins();
     match parse_file(&mut globals, 0, src, &ParseOptions::default()) {
-        Ok(decls) => panic!(
-            "expected errors for {src:?}, got:\n{}",
-            decls.iter().map(decl).collect::<Vec<_>>().join("\n")
-        ),
+        Ok(decls) => panic!("expected errors for {src:?}, got:\n{}", decls.iter().map(decl).collect::<Vec<_>>().join("\n")),
         Err(diags) => diags,
     }
 }
@@ -367,11 +299,7 @@ pub fn codes(src: &str) -> Vec<&'static str> {
 }
 
 pub fn render(diags: &[Diag]) -> String {
-    diags
-        .iter()
-        .map(|d| format!("{} {}..{}: {}", d.code, d.span.start, d.span.end, d.message))
-        .collect::<Vec<_>>()
-        .join("\n")
+    diags.iter().map(|d| format!("{} {}..{}: {}", d.code, d.span.start, d.span.end, d.message)).collect::<Vec<_>>().join("\n")
 }
 
 /// The body of a one-off `proc t(...)` wrapped around `body`, printed.

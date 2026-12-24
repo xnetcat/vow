@@ -69,9 +69,8 @@ fn the_body_of_a_proc_lambda_is_a_body_of_its_own() {
     assert_eq!(hb("", "f(1, pure(fn(x: i64) => x))"), hb("", "f(1, pure(fn(x: i64) => x))"));
     assert!(!hb("", "f(1, pure(proc(x: i64) => p(x)))").starts_with("(let"));
     // Jumps do not cross it.
-    let inside = |e: &str| {
-        format!("{PRELUDE}\nproc t() -> i64 {{ loop (i: i64 = 0) -> i64 {{ let a = run(proc(x: i64) => {e}); break(a) }} }}")
-    };
+    let inside =
+        |e: &str| format!("{PRELUDE}\nproc t() -> i64 {{ loop (i: i64 = 0) -> i64 {{ let a = run(proc(x: i64) => {e}); break(a) }} }}");
     assert_eq!(codes(&inside("break(1)")), [codes::OUTSIDE_LOOP]);
     assert_eq!(codes(&inside("continue(1)")), [codes::OUTSIDE_LOOP]);
     ok(&inside("loop (j: i64 = 0) -> i64 { break(j) }"));

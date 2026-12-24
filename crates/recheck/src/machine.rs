@@ -333,9 +333,7 @@ impl<'g> Machine<'g> {
                 let nv = u32::try_from(vars.len()).unwrap_or(u32::MAX);
                 Term::Loop { vars: out, ret: f(ret, 0)?, body: f(body, nv)?, span: *span }
             }
-            Term::Continue { args, span } => {
-                Term::Continue { args: args.iter().map(|a| f(a, 0)).collect::<R<_>>()?, span: *span }
-            }
+            Term::Continue { args, span } => Term::Continue { args: args.iter().map(|a| f(a, 0)).collect::<R<_>>()?, span: *span },
             Term::Break { value, span } => Term::Break { value: f(value, 0)?, span: *span },
             Term::Field { scrut, field, span } => Term::Field { scrut: f(scrut, 0)?, field: field.clone(), span: *span },
             Term::ByType { form, args: [a, b], span } => Term::ByType { form: *form, args: [f(a, 0)?, f(b, 0)?], span: *span },
@@ -505,10 +503,9 @@ impl<'g> Machine<'g> {
                 same_kind(*m1, *m2) && e(d1, d2)? && e(b1, b2)?
             }
             (Term::App { fun: f1, arg: a1, .. }, Term::App { fun: f2, arg: a2, .. }) => e(f1, f2)? && e(a1, a2)?,
-            (
-                Term::Let { mult: m1, ty: t1, val: v1, body: b1, .. },
-                Term::Let { mult: m2, ty: t2, val: v2, body: b2, .. },
-            ) => same_kind(*m1, *m2) && oe(t1, t2)? && e(v1, v2)? && e(b1, b2)?,
+            (Term::Let { mult: m1, ty: t1, val: v1, body: b1, .. }, Term::Let { mult: m2, ty: t2, val: v2, body: b2, .. }) => {
+                same_kind(*m1, *m2) && oe(t1, t2)? && e(v1, v2)? && e(b1, b2)?
+            }
             (Term::Eq { ty: t1, lhs: l1, rhs: r1, .. }, Term::Eq { ty: t2, lhs: l2, rhs: r2, .. }) => {
                 e(t1, t2)? && e(l1, l2)? && e(r1, r2)?
             }
@@ -684,9 +681,7 @@ impl<'g> Machine<'g> {
                 }
                 Some(self.rebind(&arm.body, &vals, 0)?)
             }
-            Term::EqElim { proof, base, .. } => {
-                matches!(&*self.whnf(ctx, proof)?, Term::Refl { .. }).then(|| base.clone())
-            }
+            Term::EqElim { proof, base, .. } => matches!(&*self.whnf(ctx, proof)?, Term::Refl { .. }).then(|| base.clone()),
             _ => None,
         })
     }
@@ -830,9 +825,7 @@ impl<'g> Machine<'g> {
             (Term::Str { bytes: x, .. }, Term::Str { bytes: y, .. }) => x == y,
             (Term::Float { bits: x, .. }, Term::Float { bits: y, .. }) => same_float(*x, *y),
             (Term::Pi { mult: m1, dom: d1, cod: c1, .. }, Term::Pi { mult: m2, dom: d2, cod: c2, .. }) => {
-                same_kind(*m1, *m2)
-                    && self.conv(ctx, d1, d2)?
-                    && self.under(ctx, 1, |c| self.conv(c, c1, c2))?
+                same_kind(*m1, *m2) && self.conv(ctx, d1, d2)? && self.under(ctx, 1, |c| self.conv(c, c1, c2))?
             }
             (Term::Eq { ty: t1, lhs: l1, rhs: r1, .. }, Term::Eq { ty: t2, lhs: l2, rhs: r2, .. }) => {
                 self.conv(ctx, t1, t2)? && self.conv(ctx, l1, l2)? && self.conv(ctx, r1, r2)?
@@ -940,23 +933,13 @@ impl<'g> Machine<'g> {
             | Term::Auto { .. }
             | Term::Float { .. } => return Ok(t),
             Term::App { fun, arg, span } => Term::App { fun: go(ctx, fun)?, arg: go(ctx, arg)?, span: *span },
-            Term::Pi { mult, name, dom, cod, span } => Term::Pi {
-                mult: *mult,
-                name: name.clone(),
-                dom: go(ctx, dom)?,
-                cod: self.under(ctx, 1, |c| go(c, cod))?,
-                span: *span,
-            },
-            Term::Lam { mult, name, dom, body, span } => Term::Lam {
-                mult: *mult,
-                name: name.clone(),
-                dom: go(ctx, dom)?,
-                body: self.under(ctx, 1, |c| go(c, body))?,
-                span: *span,
-            },
-            Term::Eq { ty, lhs, rhs, span } => {
-                Term::Eq { ty: go(ctx, ty)?, lhs: go(ctx, lhs)?, rhs: go(ctx, rhs)?, span: *span }
+            Term::Pi { mult, name, dom, cod, span } => {
+                Term::Pi { mult: *mult, name: name.clone(), dom: go(ctx, dom)?, cod: self.under(ctx, 1, |c| go(c, cod))?, span: *span }
             }
+            Term::Lam { mult, name, dom, body, span } => {
+                Term::Lam { mult: *mult, name: name.clone(), dom: go(ctx, dom)?, body: self.under(ctx, 1, |c| go(c, body))?, span: *span }
+            }
+            Term::Eq { ty, lhs, rhs, span } => Term::Eq { ty: go(ctx, ty)?, lhs: go(ctx, lhs)?, rhs: go(ctx, rhs)?, span: *span },
             Term::Refl { ty, val, span } => Term::Refl { ty: go(ctx, ty)?, val: go(ctx, val)?, span: *span },
             Term::EqElim { ty, lhs, rhs, motive, proof, base, span } => Term::EqElim {
                 ty: go(ctx, ty)?,
@@ -978,9 +961,7 @@ impl<'g> Machine<'g> {
                     scrut_ty: scrut_ty.as_ref().map(|s| go(ctx, s)).transpose()?,
                     eq_name: eq_name.clone(),
                     motive: match motive {
-                        Some(m) => {
-                            Some(Motive { name: m.name.clone(), body: self.under(ctx, 1, |c| go(c, &m.body))? })
-                        }
+                        Some(m) => Some(Motive { name: m.name.clone(), body: self.under(ctx, 1, |c| go(c, &m.body))? }),
                         None => None,
                     },
                     arms: out,

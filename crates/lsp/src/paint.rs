@@ -75,8 +75,14 @@ pub fn words(view: &View) -> Vec<Word> {
             // Names come below; these are words of the language only at one place.
             Tok::Ident(w) if w == "derive" && names.clauses.iter().any(|c| c.keyword == at) => Kind::Keyword,
             Tok::Ident(_) if names.wheres.binary_search_by_key(&at.start, |w| w.start).is_ok() => Kind::Keyword,
-            Tok::Ident(w) if w == "rec" && names.items.iter().any(|i| i.group.as_ref().is_some_and(|g| g.start == at.start)) => Kind::Keyword,
-            Tok::Ident(w) if w == "service" && names.items.iter().any(|i| i.kind == crate::outline::Kind::Service && i.span.start == at.start) => Kind::Keyword,
+            Tok::Ident(w) if w == "rec" && names.items.iter().any(|i| i.group.as_ref().is_some_and(|g| g.start == at.start)) => {
+                Kind::Keyword
+            }
+            Tok::Ident(w)
+                if w == "service" && names.items.iter().any(|i| i.kind == crate::outline::Kind::Service && i.span.start == at.start) =>
+            {
+                Kind::Keyword
+            }
             Tok::Ident(w) if (w == "needs" || w == "provide") && names.words.contains(&at) => Kind::Keyword,
             Tok::Ident(w) if w == "par" && next(&Tok::Let) => Kind::Keyword,
             Tok::Ident(w) if w == "spawn" && matches!(names.tokens.get(i + 1).map(|n| &n.tok), Some(Tok::Ident(_))) => Kind::Keyword,

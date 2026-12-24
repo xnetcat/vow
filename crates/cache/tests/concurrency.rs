@@ -34,8 +34,7 @@ fn two_envs_interleaved_on_one_directory() {
 fn threads_writing_the_same_keys() {
     let dir = TempDir::new("threads");
     let path = dir.path().to_path_buf();
-    let expected: Vec<Vec<String>> =
-        FIXTURES.iter().map(|(_, src)| describe_all(&run(&mut CachedEnv::new(None), &parse(src)))).collect();
+    let expected: Vec<Vec<String>> = FIXTURES.iter().map(|(_, src)| describe_all(&run(&mut CachedEnv::new(None), &parse(src)))).collect();
     let threads = 8;
     let barrier = Arc::new(Barrier::new(threads));
     let handles: Vec<_> = (0..threads)

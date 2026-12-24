@@ -27,7 +27,10 @@ fn field_in_too_high_a_universe() {
     rejects(&mut env, data("Box2", vec![], 0, vec![("mk", vec![p("f", arr(typ(), x("i64")))])]), "E2008");
     ok(&mut env, data("Box3", vec![], 1, vec![("mk", vec![p("A", typ())])]));
     // A parameter may live anywhere.
-    ok(&mut env, data("List", vec![p("A", typ())], 0, vec![("nil", vec![]), ("cons", vec![p("h", x("A")), p("t", ap(x("List"), vec![x("A")]))])]));
+    ok(
+        &mut env,
+        data("List", vec![p("A", typ())], 0, vec![("nil", vec![]), ("cons", vec![p("h", x("A")), p("t", ap(x("List"), vec![x("A")]))])]),
+    );
 }
 
 #[test]
@@ -50,7 +53,18 @@ fn non_positive_data_types() {
     // Without its parameter it is not a type at all.
     rejects(&mut env, data("Under", vec![p("A", typ())], 0, vec![("mk", vec![p("t", x("Under"))])]), "E2006");
     // Parameters may be used after earlier fields: the indices shift.
-    ok(&mut env, data("Tree", vec![p("A", typ())], 0, vec![("leaf", vec![]), ("node", vec![p("l", ap(x("Tree"), vec![x("A")])), p("v", x("A")), p("r", ap(x("Tree"), vec![x("A")]))])]));
+    ok(
+        &mut env,
+        data(
+            "Tree",
+            vec![p("A", typ())],
+            0,
+            vec![
+                ("leaf", vec![]),
+                ("node", vec![p("l", ap(x("Tree"), vec![x("A")])), p("v", x("A")), p("r", ap(x("Tree"), vec![x("A")]))]),
+            ],
+        ),
+    );
 }
 
 #[test]
@@ -107,12 +121,7 @@ fn non_terminating_fns() {
     // Recursion through a lambda wrapper.
     rejects(
         &mut env,
-        func(
-            "loop6",
-            vec![p("n", x("Nat"))],
-            x("Nat"),
-            ap(lam("m", x("Nat"), ap(x("loop6"), vec![x("m")])), vec![x("n")]),
-        ),
+        func("loop6", vec![p("n", x("Nat"))], x("Nat"), ap(lam("m", x("Nat"), ap(x("loop6"), vec![x("m")])), vec![x("n")])),
         "E2011",
     );
     // The name is still registered (opaque) for error recovery, but its rejected body
@@ -132,7 +141,12 @@ fn ghost_variable_at_run_time() {
     // As a runtime scrutinee.
     rejects(
         &mut env,
-        func("h", vec![gp("b", x("Bool"))], x("Bool"), mat(x("b"), vec![arm("true", &[], x("Bool.true")), arm("false", &[], x("Bool.false"))])),
+        func(
+            "h",
+            vec![gp("b", x("Bool"))],
+            x("Bool"),
+            mat(x("b"), vec![arm("true", &[], x("Bool.true")), arm("false", &[], x("Bool.false"))]),
+        ),
         "E2012",
     );
     // A ghost field read at run time.
@@ -184,17 +198,17 @@ fn proc_nested_as_argument() {
     // As a scrutinee, even through a let.
     rejects(
         &mut env,
-        proc_("q3", vec![], x("i64"), mat(bin("i64.eq", ap(x("p"), vec![int(1)]), int(0)), vec![arm("true", &[], int(0)), arm("false", &[], int(1))])),
+        proc_(
+            "q3",
+            vec![],
+            x("i64"),
+            mat(bin("i64.eq", ap(x("p"), vec![int(1)]), int(0)), vec![arm("true", &[], int(0)), arm("false", &[], int(1))]),
+        ),
         "E2015",
     );
     rejects(
         &mut env,
-        proc_(
-            "q4",
-            vec![],
-            x("i64"),
-            ap(lam("v", x("i64"), x("v")), vec![let_("t", ap(x("p"), vec![int(1)]), x("t"))]),
-        ),
+        proc_("q4", vec![], x("i64"), ap(lam("v", x("i64"), x("v")), vec![let_("t", ap(x("p"), vec![int(1)]), x("t"))])),
         "E2015",
     );
     // Inside a lambda.
@@ -231,12 +245,20 @@ fn match_with_no_inferable_type() {
     // Arms whose type depends on their own binders.
     rejects(
         &mut env,
-        func("f", vec![p("n", x("Nat"))], x("Nat"),
-            let_("v", mat(x("n"), vec![arm("zero", &[], zero()), arm("succ", &["k"], refl(x("Nat"), x("k")))]).ret("_", x("Nat")), zero())),
+        func(
+            "f",
+            vec![p("n", x("Nat"))],
+            x("Nat"),
+            let_("v", mat(x("n"), vec![arm("zero", &[], zero()), arm("succ", &["k"], refl(x("Nat"), x("k")))]).ret("_", x("Nat")), zero()),
+        ),
         "E2002",
     );
     ok(&mut env, data("Box", vec![], 0, vec![("mk", vec![p("v", x("Nat"))])]));
-    rejects(&mut env, func("g", vec![p("b", x("Box"))], x("Nat"), let_("e", mat(x("b"), vec![arm("mk", &["v"], refl(x("Nat"), x("v")))]), zero())), "E2021");
+    rejects(
+        &mut env,
+        func("g", vec![p("b", x("Box"))], x("Nat"), let_("e", mat(x("b"), vec![arm("mk", &["v"], refl(x("Nat"), x("v")))]), zero())),
+        "E2021",
+    );
     // A match with no arms needs `returns` or an expected type.
     rejects(&mut env, func("h", vec![p("e", x("Empty"))], x("Nat"), let_("v", mat(x("e"), vec![]), x("v"))), "E2021");
     // An inferred match type is a constant motive; a scrutinee of type i64 is not data.
@@ -263,7 +285,8 @@ fn goal_that_cannot_be_generalised() {
         "g2",
         vec![p("n", x("Nat")), p("h", ty_h())],
         eq(ty_h(), x("h"), x("h")),
-        mat(x("n"), vec![arm("zero", &[], refl(ty_h(), x("h"))), arm("succ", &["k"], refl(ty_h(), x("h")))]).ret("_", eq(ty_h(), x("h"), x("h"))),
+        mat(x("n"), vec![arm("zero", &[], refl(ty_h(), x("h"))), arm("succ", &["k"], refl(ty_h(), x("h")))])
+            .ret("_", eq(ty_h(), x("h"), x("h"))),
     );
     ok(&mut env, d);
 }
@@ -286,7 +309,11 @@ fn unknown_globals() {
     rejects(&mut env, axiom("selfref", x("selfref")), "E2004");
     rejects(&mut env, data("D", vec![p("x", x("D"))], 0, vec![]), "E2004");
     // Arms use bare names, so a qualified arm name is unknown.
-    rejects(&mut env, func("g", vec![p("n", x("Nat"))], x("Nat"), mat(x("n"), vec![arm("Nat.zero", &[], zero()), arm("succ", &["k"], x("k"))])), "E2020");
+    rejects(
+        &mut env,
+        func("g", vec![p("n", x("Nat"))], x("Nat"), mat(x("n"), vec![arm("Nat.zero", &[], zero()), arm("succ", &["k"], x("k"))])),
+        "E2020",
+    );
 }
 
 #[test]

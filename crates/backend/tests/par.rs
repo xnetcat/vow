@@ -289,7 +289,11 @@ impl Gen {
                             Ty::Bool => boolean(round == 1),
                             Ty::V128 | Ty::V256 => unreachable!("they have tests of their own, in `simd.rs`"),
                             Ty::Unit => Expr::Unit,
-                            Ty::Data(d) => ctor(*d, 0, if *d == g.types[0] { vec![int(round), float(2.5), boolean(true)] } else { vec![boolean(false)] }),
+                            Ty::Data(d) => ctor(
+                                *d,
+                                0,
+                                if *d == g.types[0] { vec![int(round), float(2.5), boolean(true)] } else { vec![boolean(false)] },
+                            ),
                         });
                     }
                     b.bind(s.ret, call(s.func, args));
@@ -364,7 +368,13 @@ fn compare(seeds: impl Iterator<Item = u64>, times: usize) {
             }
             let mut m = Machine::new(&module, Host { seed: seed + 10 * *i as u64, wakes: seed == 2, ..Host::default() });
             let end = m.main();
-            assert!((end.clone(), &m.output) == (End::Returned(want.value()), &want.output), "{name} (optimize {optimize}), order {seed}: {end:?} for {}, {:?} for {:?}", want.value(), String::from_utf8_lossy(&m.output), String::from_utf8_lossy(&want.output));
+            assert!(
+                (end.clone(), &m.output) == (End::Returned(want.value()), &want.output),
+                "{name} (optimize {optimize}), order {seed}: {end:?} for {}, {:?} for {:?}",
+                want.value(),
+                String::from_utf8_lossy(&m.output),
+                String::from_utf8_lossy(&want.output)
+            );
         }
     });
 }
@@ -449,10 +459,21 @@ fn nothing_moves_across_a_par() {
         let rest = fb.let_(Ty::I64, load64(int(a)), |fb, before| {
             par(
                 fb,
-                vec![(Ty::Unit, put, vec![int(a), int(100), int(1)]), (Ty::I64, sum, vec![int(b), int(100), int(0)]), (Ty::Unit, put, vec![int(a + 800), int(100), int(2)])],
+                vec![
+                    (Ty::Unit, put, vec![int(a), int(100), int(1)]),
+                    (Ty::I64, sum, vec![int(b), int(100), int(0)]),
+                    (Ty::Unit, put, vec![int(a + 800), int(100), int(2)]),
+                ],
                 |fb, r| {
                     fb.let_(Ty::I64, load64(int(a)), |fb, after| {
-                        let steps = vec![store64(int(b), int(9)), print(before), print(after), print(r[1].clone()), print(load64(int(b))), print(load64(int(a + 800)))];
+                        let steps = vec![
+                            store64(int(b), int(9)),
+                            print(before),
+                            print(after),
+                            print(r[1].clone()),
+                            print(load64(int(b))),
+                            print(load64(int(a + 800))),
+                        ];
                         seqs(fb, steps, int(0))
                     })
                 },
@@ -470,9 +491,10 @@ fn nothing_is_hoisted_out_of_a_loop_with_a_par() {
     let (_, put) = sum_and_put(&mut pb);
     let turn = pb.declare("turn", &[Ty::I64, Ty::I64], Ty::I64);
     pb.define(turn, |fb, p| {
-        let more = par(fb, vec![(Ty::Unit, put, vec![int(1024), int(20), int(1)]), (Ty::Unit, put, vec![int(2048), int(20), int(3)])], |_, _| {
-            call(turn, vec![sub(p[0].clone(), int(1)), add(p[1].clone(), mul(load64(int(1024)), load64(int(2048 + 152))))])
-        });
+        let more =
+            par(fb, vec![(Ty::Unit, put, vec![int(1024), int(20), int(1)]), (Ty::Unit, put, vec![int(2048), int(20), int(3)])], |_, _| {
+                call(turn, vec![sub(p[0].clone(), int(1)), add(p[1].clone(), mul(load64(int(1024)), load64(int(2048 + 152))))])
+            });
         if_(eq(p[0].clone(), int(0)), p[1].clone(), more, Ty::I64)
     });
     let main = pb.func("main", &[], Ty::I64, |_, _| call(turn, vec![int(1000), int(0)]));
@@ -491,8 +513,9 @@ fn a_par_that_is_not_worth_it_is_plain_calls() {
         let (sum, _) = sum_and_put(&mut pb);
         let small = pb.func("small", &[Ty::I64], Ty::I64, |_, p| mul(p[0].clone(), int(7)));
         let main = pb.func("main", &[], Ty::I64, |fb, _| {
-            let all: Vec<(FuncId, Vec<Expr>)> =
-                (0..4).map(|i| if i < large { (sum, vec![int(1024), int(50), int(i as i64)]) } else { (small, vec![load64(int(8 * i as i64))]) }).collect();
+            let all: Vec<(FuncId, Vec<Expr>)> = (0..4)
+                .map(|i| if i < large { (sum, vec![int(1024), int(50), int(i as i64)]) } else { (small, vec![load64(int(8 * i as i64))]) })
+                .collect();
             if with_par {
                 let calls = all.into_iter().map(|(f, args)| (Ty::I64, f, args)).collect();
                 return par(fb, calls, |_, r| add(add(r[0].clone(), r[1].clone()), add(r[2].clone(), r[3].clone())));
@@ -500,7 +523,11 @@ fn a_par_that_is_not_worth_it_is_plain_calls() {
             let calls: Vec<ParCall> = all.into_iter().map(|(func, args)| ParCall { local: fb.fresh(Ty::I64), func, args }).collect();
             let r: Vec<Expr> = calls.iter().map(|c| Expr::Local(c.local)).collect();
             let sum = add(add(r[0].clone(), r[1].clone()), add(r[2].clone(), r[3].clone()));
-            calls.into_iter().rev().fold(sum, |body, c| Expr::Let { local: c.local, val: Box::new(call(c.func, c.args)), body: Box::new(body) })
+            calls.into_iter().rev().fold(sum, |body, c| Expr::Let {
+                local: c.local,
+                val: Box::new(call(c.func, c.args)),
+                body: Box::new(body),
+            })
         });
         pb.finish(main)
     };
@@ -647,9 +674,8 @@ struct Common {
 }
 
 fn common(pb: &mut ProgramBuilder) -> Common {
-    let finish = pb.func("finish", &[], Ty::Unit, |fb, _| {
-        seqs(fb, vec![lock(), change_event(DONE, 1), unlock(), wake(DONE, 1)], Expr::Unit)
-    });
+    let finish =
+        pb.func("finish", &[], Ty::Unit, |fb, _| seqs(fb, vec![lock(), change_event(DONE, 1), unlock(), wake(DONE, 1)], Expr::Unit));
     let join = pb.declare("join", &[Ty::I64], Ty::Unit);
     pb.define(join, |fb, p| {
         let look = fb.let_(Ty::I64, load64(int(DONE)), |fb, n| {
@@ -701,9 +727,7 @@ fn a_lock_excludes() {
             let more = seqs(fb, vec![lock(), change(COUNT, 1), unlock()], more);
             if_(eq(p[0].clone(), int(0)), call(c.finish, vec![]), more, Ty::Unit)
         });
-        main_of(pb, |fb| {
-            vec![spawns(fb, turns, 5, |i| vec![int(n + i)]), call(c.join, vec![int(5)]), print(load64(int(COUNT)))]
-        })
+        main_of(pb, |fb| vec![spawns(fb, turns, 5, |i| vec![int(n + i)]), call(c.join, vec![int(5)]), print(load64(int(COUNT)))])
     };
     everywhere("lock", (10, 20_000), 15, make, |n| vec![5 * n + 10]);
 }
@@ -788,7 +812,11 @@ fn every_atomic_instruction_is_needed() {
             let mut m = module.clone();
             m.weaken((f, at, op));
             let from_runtime = f as isize - module.runtime() as isize;
-            let key = if from_runtime < if module.refreshes()[0].is_empty() { 0 } else { -1 } { from_runtime - 1000 * k as isize } else { from_runtime };
+            let key = if from_runtime < if module.refreshes()[0].is_empty() { 0 } else { -1 } {
+                from_runtime - 1000 * k as isize
+            } else {
+                from_runtime
+            };
             changes.entry((key, at, op)).or_default().push((k, m));
         }
     }
@@ -842,7 +870,13 @@ fn locks_and_events() -> (Program, String) {
         // The size may be any here, but not less than at the start.
         let grown = fb.let_(Ty::I64, mem_grow(int(40_000)), |fb, at| {
             let same = sub(load64(at.clone()), p[0].clone());
-            let steps = vec![store64(at.clone(), p[0].clone()), lock(), change(COUNT, 1), store64(int(COUNT), add(load64(int(COUNT)), same)), unlock()];
+            let steps = vec![
+                store64(at.clone(), p[0].clone()),
+                lock(),
+                change(COUNT, 1),
+                store64(int(COUNT), add(load64(int(COUNT)), same)),
+                unlock(),
+            ];
             seqs(fb, steps, call(c.finish, vec![]))
         });
         if_(lt(mem_size(), int(INITIAL_MEMORY)), abort(int(1)), grown, Ty::Unit)
@@ -907,7 +941,9 @@ fn growing_tree() -> (Program, String) {
     let mut pb = ProgramBuilder::new();
     let c = common(&mut pb);
     // `n` in new memory.
-    let new = pb.func("new", &[Ty::I64], Ty::I64, |fb, p| fb.let_(Ty::I64, mem_grow(int(65536)), |fb, at| fb.seq(store64(at.clone(), p[0].clone()), at)));
+    let new = pb.func("new", &[Ty::I64], Ty::I64, |fb, p| {
+        fb.let_(Ty::I64, mem_grow(int(65536)), |fb, at| fb.seq(store64(at.clone(), p[0].clone()), at))
+    });
     // Adds up what the threads get, and writes to what the one before got.
     let count = pb.func("count", &[Ty::I64], Ty::Unit, |fb, p| {
         fb.let_(Ty::I64, load64(p[0].clone()), |fb, x| {
@@ -1017,9 +1053,7 @@ fn taking_turns() {
             let look = fb.seq(lock(), if_(eq(load64(int(EVENT)), me), mine, other, Ty::Unit));
             if_(eq(n, int(0)), call(c.finish, vec![]), look, Ty::Unit)
         });
-        main_of(pb, |fb| {
-            vec![spawns(fb, turn, 2, |i| vec![int(i), int(n)]), call(c.join, vec![int(2)]), print(load64(int(COUNT)))]
-        })
+        main_of(pb, |fb| vec![spawns(fb, turn, 2, |i| vec![int(i), int(n)]), call(c.join, vec![int(2)]), print(load64(int(COUNT)))])
     };
     everywhere("turns", (5, 5_000), 10, make, |n| vec![2 * n]);
 }
@@ -1229,23 +1263,24 @@ fn threads_and_par_together() {
 fn any_thread_ends_the_program() {
     let mut pb = ProgramBuilder::new();
     let c = common(&mut pb);
-    let end = pb.func("end", &[Ty::I64], Ty::Unit, |fb, p| seqs(fb, vec![print(int(5)), call(c.spin, vec![int(1000)]), abort(p[0].clone())], Expr::Unit));
+    let end = pb.func("end", &[Ty::I64], Ty::Unit, |fb, p| {
+        seqs(fb, vec![print(int(5)), call(c.spin, vec![int(1000)]), abort(p[0].clone())], Expr::Unit)
+    });
     let forever = pb.declare("forever", &[], Ty::Unit);
     pb.define(forever, |fb, _| fb.seq(call(c.spin, vec![int(10)]), call(forever, vec![])));
     let p = main_of(pb, |fb| {
-        vec![
-            spawns(fb, forever, 2, |_| vec![]),
-            spawns(fb, end, 3, |_| vec![int(41)]),
-            call(c.join, vec![int(1)]),
-            print(int(6)),
-        ]
+        vec![spawns(fb, forever, 2, |_| vec![]), spawns(fb, end, 3, |_| vec![int(41)]), call(c.join, vec![int(1)]), print(int(6))]
     });
     for mode in NATIVE_MODES {
         let elf = emit_native(&p, mode).expect("emit");
         for i in 0..20 {
             let (output, status) = run_elf_bounded(&elf).unwrap_or_else(|e| panic!("{mode:?} run {i}: {e}"));
             assert_eq!(status, 41, "{mode:?} run {i}");
-            assert!([&b"5\n"[..], b"5\n5\n", b"5\n5\n5\n"].contains(&&output[..]), "{mode:?} run {i}: {:?}", String::from_utf8_lossy(&output));
+            assert!(
+                [&b"5\n"[..], b"5\n5\n", b"5\n5\n5\n"].contains(&&output[..]),
+                "{mode:?} run {i}: {:?}",
+                String::from_utf8_lossy(&output)
+            );
         }
     }
 }
@@ -1315,9 +1350,8 @@ fn what_a_record_carries() {
     let many = pb.data("Many", &[("Many", &[Ty::I64; WORDS as usize])]);
     // Each word is `k` times its own number: what is not is in the first result.
     let word = |k: &Expr, i: i64| mul(k.clone(), int(2 * i + 3));
-    let wrong = |k: &Expr, words: &[Expr]| {
-        (0..).zip(words).fold(int(0), |sum, (i, w)| or(sum, prim(PrimOp::Xor, vec![w.clone(), word(k, i)])))
-    };
+    let wrong =
+        |k: &Expr, words: &[Expr]| (0..).zip(words).fold(int(0), |sum, (i, w)| or(sum, prim(PrimOp::Xor, vec![w.clone(), word(k, i)])));
     let mut params = vec![Ty::I64, Ty::I64];
     params.extend([Ty::I64; WORDS as usize]);
     let carry = pb.func("carry", &params, Ty::Data(many), |fb, p| {
@@ -1339,7 +1373,8 @@ fn what_a_record_carries() {
             fb.match_(r[0].clone(), many, Ty::I64, |fb, _, a| {
                 fb.match_(r[1].clone(), many, Ty::I64, |_, _, b| {
                     let bad = [(n, &a), (&other, &b)].into_iter().fold(p[1].clone(), |sum, (k, r)| {
-                        let rest = (1..).zip(&r[1..]).fold(r[0].clone(), |sum, (i, w)| or(sum, prim(PrimOp::Xor, vec![w.clone(), word(k, i)])));
+                        let rest =
+                            (1..).zip(&r[1..]).fold(r[0].clone(), |sum, (i, w)| or(sum, prim(PrimOp::Xor, vec![w.clone(), word(k, i)])));
                         or(sum, rest)
                     });
                     call(rounds, vec![sub(n.clone(), int(1)), bad])
@@ -1375,7 +1410,11 @@ fn what_a_lock_guards() {
     });
     let n = 1_000_000;
     let p = main_of(pb, |fb| {
-        vec![spawns(fb, turns, 3, |_| vec![int(n)]), call(c.join, vec![int(3)]), print(add(load64(int(COUNT)), sub(load64(at(0)), int(3 * n))))]
+        vec![
+            spawns(fb, turns, 3, |_| vec![int(n)]),
+            call(c.join, vec![int(3)]),
+            print(add(load64(int(COUNT)), sub(load64(at(0)), int(3 * n)))),
+        ]
     });
     never_wrong("lock", 2, &p);
 }
@@ -1409,7 +1448,8 @@ fn a_push_is_never_overlooked() {
         // Threads of the pool search for some microseconds before they sleep: every time in that range
         // comes up.
         let pause = call(c.spin, vec![prim(PrimOp::And, vec![mul(n.clone(), int(1_237)), int((1 << 16) - 1)])]);
-        let more = par(fb, calls, |_, r| if_(eq(r[0].clone(), int(0)), call(rounds, vec![sub(n.clone(), int(1)), int(0)]), int(1), Ty::I64));
+        let more =
+            par(fb, calls, |_, r| if_(eq(r[0].clone(), int(0)), call(rounds, vec![sub(n.clone(), int(1)), int(0)]), int(1), Ty::I64));
         let more = fb.seq(pause, more);
         if_(eq(n.clone(), int(0)), p[1].clone(), more, Ty::I64)
     });
@@ -1481,7 +1521,13 @@ fn vector_loops_side_by_side() {
             let all = (0..3).map(|i| (Ty::I64, sum, vec![int(start), int(LENGTHS.iter().sum()), int(i)])).collect();
             steps.push(par(fb, all, |_, r| print(add(r[0].clone(), add(r[1].clone(), r[2].clone())))));
             for reads in 0..3 {
-                let mixed = parts().map(|(at, n, i)| if i == reads { (Ty::I64, sum, vec![int(at), int(n), int(0)]) } else { (Ty::Unit, put, vec![int(at), int(n), int(1)]) });
+                let mixed = parts().map(|(at, n, i)| {
+                    if i == reads {
+                        (Ty::I64, sum, vec![int(at), int(n), int(0)])
+                    } else {
+                        (Ty::Unit, put, vec![int(at), int(n), int(1)])
+                    }
+                });
                 steps.push(par(fb, mixed.collect(), |_, r| print(r[reads as usize].clone())));
             }
             steps.push(print(call(sum, vec![int(start), int(LENGTHS.iter().sum()), int(0)])));

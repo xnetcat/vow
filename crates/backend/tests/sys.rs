@@ -227,7 +227,8 @@ fn files_in_the_world_and_on_linux_agree() {
 fn every_kind_of_name_gives_the_same_answer() {
     let names = [
         "a", "a/", "a/.", "a/..", "a/x", "b", "b/", "b/.", "b/..", "b/x", "d", "d/", "d/.", "d/..", "d/a", "d/a/", "d/b", "d/b/", "d/e",
-        "d/e/", "d/e/.", "d/e/..", "d/e/x", "d/../a", "d/../b", "d//e", "", "/", "//", ".", "./", "..", "a/L", "b/L", "d/L", "d/L/", "d/L/x",
+        "d/e/", "d/e/.", "d/e/..", "d/e/x", "d/../a", "d/../b", "d//e", "", "/", "//", ".", "./", "..", "a/L", "b/L", "d/L", "d/L/",
+        "d/L/x",
     ];
     // Longer than the name of a file can be.
     let long = "n".repeat(256);
@@ -244,12 +245,18 @@ fn every_kind_of_name_gives_the_same_answer() {
     let far = |name: &str| elsewhere && name.starts_with('/');
     // Of a file with a slash that would replace the directory it is in, newer kernels say that
     // the directory is not empty, and older ones that the file is no directory.
-    let two_answers = |from: &str, to: &str| from.starts_with("d/a") && matches!(to, "d" | "d/") && (from.ends_with('/') || to.ends_with('/'));
+    let two_answers =
+        |from: &str, to: &str| from.starts_with("d/a") && matches!(to, "d" | "d/") && (from.ends_with('/') || to.ends_with('/'));
     for (kind, name) in names.iter().enumerate() {
         let one = |op, value| (format!("{op:?} {value:o} {name:?}"), op, value, vec![*name]);
         work.extend(flags.iter().map(|f| one(SysOp::Open, *f)));
         work.extend([SysOp::Mkdir, SysOp::Rmdir, SysOp::Unlink, SysOp::Stat, SysOp::Lstat].map(|op| one(op, kind as i64)));
-        work.extend(names.iter().filter(|to| far(name) == far(to) && !two_answers(name, to)).map(|to| (format!("Rename {name:?} {to:?}"), SysOp::Rename, 0, vec![*name, *to])));
+        work.extend(
+            names
+                .iter()
+                .filter(|to| far(name) == far(to) && !two_answers(name, to))
+                .map(|to| (format!("Rename {name:?} {to:?}"), SysOp::Rename, 0, vec![*name, *to])),
+        );
     }
     let (long_names, others): (Vec<Work>, Vec<Work>) = work.into_iter().partition(|(.., names)| names.iter().any(|n| n.contains('L')));
     let parts: Vec<&[_]> = others.chunks(64).chain(long_names.chunks(16)).collect();
@@ -259,7 +266,8 @@ fn every_kind_of_name_gives_the_same_answer() {
             let (op, value) = (*op, *value);
             let root = format!("k{i}");
             // Some names are the same for all.
-            let own = |name: &str| if name.starts_with(['a', 'b', 'd']) { format!("{root}/{}", name.replace('L', &long)) } else { name.into() };
+            let own =
+                |name: &str| if name.starts_with(['a', 'b', 'd']) { format!("{root}/{}", name.replace('L', &long)) } else { name.into() };
             let at = |s: &mut Steps, name: &str| s.text(&own(name));
             for dir in ["", "/d", "/d/e"] {
                 let dir = s.text(&format!("{root}{dir}"));
@@ -419,9 +427,7 @@ fn a_connection_works_in_the_world_and_on_linux() {
     s.sys(SysOp::Close, &[3]);
     s.sys(SysOp::Close, &[3]);
     let p = s.program(int(7));
-    let want = |port: &str| {
-        format!("3\n0\n0\n0\n16\nport {}\n4\n0\n2\n0\n5\n5\n-11\n0\n-32\n0\n0\n-9\n", port)
-    };
+    let want = |port: &str| format!("3\n0\n0\n0\n16\nport {}\n4\n0\n2\n0\n5\n5\n-11\n0\n-32\n0\n0\n-9\n", port);
 
     let mut it = Interpreter::new(&p).expect("valid");
     it.world_mut().add_incoming(vec![Event::Data(b"hello".to_vec()), Event::Silence]);
@@ -808,7 +814,14 @@ fn harmless(op: SysOp) -> Vec<i64> {
             // No flags: a newer Linux may give one a meaning that the world does not know.
             SysArg::Int if op == SysOp::Open => 0,
             // Counts are 8; a handle is -1; a clock is none.
-            SysArg::Int if row.args.iter().any(|b| matches!(b, SysArg::Reads(Extent::Operand(j)) | SysArg::Writes(Extent::Operand(j)) if *j as usize == i)) => 8,
+            SysArg::Int
+                if row
+                    .args
+                    .iter()
+                    .any(|b| matches!(b, SysArg::Reads(Extent::Operand(j)) | SysArg::Writes(Extent::Operand(j)) if *j as usize == i)) =>
+            {
+                8
+            }
             SysArg::Int => -1,
         })
         .collect()
@@ -1146,12 +1159,7 @@ fn writing_to_a_closed_pipe_is_an_error_value() {
     let mut s = Steps::new();
     let at = s.bytes(b"x");
     s.quietly(SysOp::Write, &[1, at, 1]);
-    s.push(if_(
-        eq(sys(SysOp::Write, vec![int(1), int(at), int(1)]), int(-32)),
-        abort(int(9)),
-        Expr::Unit,
-        Ty::Unit,
-    ));
+    s.push(if_(eq(sys(SysOp::Write, vec![int(1), int(at), int(1)]), int(-32)), abort(int(9)), Expr::Unit, Ty::Unit));
     let p = s.program(int(0));
     for mode in NATIVE_MODES {
         let (reader, writer) = std::io::pipe().expect("pipe");

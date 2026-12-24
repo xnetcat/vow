@@ -102,7 +102,14 @@ impl Session {
     /// The programs that have one of the files `declaring`: `own`, and those of the files of the
     /// workspace, but without `all` only of those that have one of `words`. Not covered are the files
     /// that have one of the words and whose programs do not load.
-    pub fn reached(&mut self, own: Candidate, declaring: &HashSet<PathBuf>, words: &[String], all: bool, stop: Stop) -> Result<Reached, Stopped> {
+    pub fn reached(
+        &mut self,
+        own: Candidate,
+        declaring: &HashSet<PathBuf>,
+        words: &[String],
+        all: bool,
+        stop: Stop,
+    ) -> Result<Reached, Stopped> {
         let files = self.workspace();
         // The library has no path: every file can have it.
         let library = declaring.iter().any(|p| !p.is_absolute());
@@ -110,7 +117,10 @@ impl Session {
         let own_root = own.root.clone();
         let mut uncovered: Vec<Uncovered> = own.loaded.trouble().map(|why| Uncovered { file: own_root.clone(), why }).into_iter().collect();
         if files.len() >= MAX_FILES {
-            uncovered.push(Uncovered { file: own_root.clone(), why: format!("the workspace has more than {MAX_FILES} files, and the others were not looked at") });
+            uncovered.push(Uncovered {
+                file: own_root.clone(),
+                why: format!("the workspace has more than {MAX_FILES} files, and the others were not looked at"),
+            });
         }
         let mut programs = vec![own];
         for path in files.into_iter().filter(|p| *p != own_root && near.contains(p)) {

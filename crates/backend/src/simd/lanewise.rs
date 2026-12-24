@@ -209,7 +209,8 @@ impl Code<'_> {
 
     /// The slots of a vector.
     fn scatter(&mut self, v: Op, wide: bool) -> Vec<Op> {
-        let halves = if wide { vec![self.ir(SimdOp::Low, Lanes::U8, true, &[v]), self.ir(SimdOp::High, Lanes::U8, true, &[v])] } else { vec![v] };
+        let halves =
+            if wide { vec![self.ir(SimdOp::Low, Lanes::U8, true, &[v]), self.ir(SimdOp::High, Lanes::U8, true, &[v])] } else { vec![v] };
         halves.into_iter().flat_map(|h| [0, 1].map(|k| self.pair(WideOp::Lane(Class::Int, k), h, Op::I(0)))).collect()
     }
 
@@ -281,7 +282,8 @@ impl Code<'_> {
                 x
             })
             .collect();
-        let ones = |lane: i64| move |h: Half| meaning::binary(SimdOp::Eq, ints, &h, &meaning::splat(ints, Num::Int(lane))).expect("a comparison");
+        let ones =
+            |lane: i64| move |h: Half| meaning::binary(SimdOp::Eq, ints, &h, &meaning::splat(ints, Num::Int(lane))).expect("a comparison");
         let known = if let Op::I(k) = k { Some(halves.iter().copied().map(ones(k)).collect::<Vec<Half>>()) } else { None };
         let consts: Vec<Op> = known.as_ref().unwrap_or(&halves).iter().map(|h| self.constant(false, *h)).collect();
         let whole = if wide { self.ir(SimdOp::Join, Lanes::U8, true, &consts) } else { consts[0] };
@@ -398,7 +400,11 @@ pub(crate) fn simplify<'a>(def: Def<'a>, i: &Inst) -> Option<Known> {
                 _ => {}
             }
             match (def(a)?, def(b)?) {
-                (Inst::Wide { op: WideOp::Lane(x, 0), a: v, .. }, Inst::Wide { op: WideOp::Lane(y, 1), a: w, .. }) if v == w && (*x, *y) == (c, c) => Some(Known::Is(*v)),
+                (Inst::Wide { op: WideOp::Lane(x, 0), a: v, .. }, Inst::Wide { op: WideOp::Lane(y, 1), a: w, .. })
+                    if v == w && (*x, *y) == (c, c) =>
+                {
+                    Some(Known::Is(*v))
+                }
                 _ => None,
             }
         }
@@ -425,7 +431,11 @@ fn lanes<'a>(def: Def<'a>, op: Lanewise, dst: V, args: [Op; 3]) -> Option<Known>
         let (a, b) = halves(x);
         Some(Known::Inst(match op.classes().1 {
             Class::Pair => Inst::Wide { op: WideOp::Const(a, b), dst, a: Op::I(0), b: Op::I(0) },
-            _ => Inst::Lanes { op: Lanewise { act: Act::Repeat, lanes: Lanes::I64, wide: true }, dst, args: [Op::I(a as i64), Op::I(b as i64), Op::I(0)] },
+            _ => Inst::Lanes {
+                op: Lanewise { act: Act::Repeat, lanes: Lanes::I64, wide: true },
+                dst,
+                args: [Op::I(a as i64), Op::I(b as i64), Op::I(0)],
+            },
         }))
     };
     let is = |x: Op| Some(Known::Is(x));
@@ -442,7 +452,9 @@ fn lanes<'a>(def: Def<'a>, op: Lanewise, dst: V, args: [Op; 3]) -> Option<Known>
                 return made(x);
             }
             match def(args[0])? {
-                Inst::Lanes { op: Lanewise { act: Act::Ir(SimdOp::Join), .. }, args: [low, high, _], .. } => is(if o == SimdOp::Low { *low } else { *high }),
+                Inst::Lanes { op: Lanewise { act: Act::Ir(SimdOp::Join), .. }, args: [low, high, _], .. } => {
+                    is(if o == SimdOp::Low { *low } else { *high })
+                }
                 _ => None,
             }
         }
@@ -600,7 +612,8 @@ pub(crate) fn lower(f: &mut Fun, has: Has) {
     let mut known: HashMap<V, Inst> = HashMap::new();
     for i in f.blocks.iter().flat_map(|b| &b.insts) {
         match i {
-            Inst::Wide { op: WideOp::Const(..), dst, .. } | Inst::Lanes { op: Lanewise { act: Act::Repeat | Act::Ir(SimdOp::And | SimdOp::ShrU), .. }, dst, .. } => {
+            Inst::Wide { op: WideOp::Const(..), dst, .. }
+            | Inst::Lanes { op: Lanewise { act: Act::Repeat | Act::Ir(SimdOp::And | SimdOp::ShrU), .. }, dst, .. } => {
                 known.insert(*dst, i.clone());
             }
             _ => {}
@@ -689,7 +702,8 @@ impl Code<'_> {
             Act::Ir(SimdOp::Bits) if has == Has::Neon => {
                 let all = self.lanes(Lanewise { act: Act::Spread, lanes, wide }, &[x]);
                 let mut bits = [0; 16];
-                (0..lanes.count()).for_each(|k| meaning::set(lanes, &mut bits, k as usize, Num::Int(1 << if lanes == Lanes::U8 { k % 8 } else { k })));
+                (0..lanes.count())
+                    .for_each(|k| meaning::set(lanes, &mut bits, k as usize, Num::Int(1 << if lanes == Lanes::U8 { k % 8 } else { k })));
                 let bits = self.constant(wide, bits);
                 let one = self.ir(SimdOp::And, bitwise, wide, &[all, bits]);
                 self.lanes(Lanewise { act: Act::Sum, lanes, wide }, &[one])

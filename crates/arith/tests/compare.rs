@@ -104,7 +104,12 @@ fn nothing_that_was_proved_is_lost() {
     let st = compare(64, from, count(10_000));
     println!(
         "{} problems, {} proved before and {} now, {} false goals refused, {} lost, {} steps at most",
-        st.problems, st.old, st.new, st.false_goals, st.lost.len(), st.most_steps
+        st.problems,
+        st.old,
+        st.new,
+        st.false_goals,
+        st.lost.len(),
+        st.most_steps
     );
     assert!(st.unsound.is_empty(), "unsound:\n{}", st.unsound.join("\n"));
     let shown: Vec<_> = st.lost.iter().take(40).map(|(i, l)| format!("problem {i}: {l}")).collect();
@@ -139,7 +144,12 @@ fn proofs_survive_changes_that_do_not_matter() {
                             if !r {
                                 lost[k] += 1;
                                 if show_lost && k < 4 {
-                                    println!("GONE {} {i} steps {st}: {}\n   from {}", names[k], text::write(&v.hyps, &v.goal), lines(&p.hyps, &p.goal));
+                                    println!(
+                                        "GONE {} {i} steps {st}: {}\n   from {}",
+                                        names[k],
+                                        text::write(&v.hyps, &v.goal),
+                                        lines(&p.hyps, &p.goal)
+                                    );
                                 }
                             }
                         }

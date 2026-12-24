@@ -110,9 +110,11 @@ pub fn let_(m: Mult, x: &'static str, val: N, body: N) -> N {
 /// `par let x = .., y = ..; body`
 pub fn par(branches: Vec<(Mult, &'static str, N)>, body: N) -> N {
     let last = branches.len() - 1;
-    branches.into_iter().enumerate().rev().fold(body, |body, (i, (m, x, val))| {
-        N::Run(if i == last { Run::Here } else { Run::WithNext }, m, x, Box::new(val), Box::new(body))
-    })
+    branches
+        .into_iter()
+        .enumerate()
+        .rev()
+        .fold(body, |body, (i, (m, x, val))| N::Run(if i == last { Run::Here } else { Run::WithNext }, m, x, Box::new(val), Box::new(body)))
 }
 pub fn spawn(call: N, body: N) -> N {
     N::Run(Run::Spawn, M, "_", Box::new(call), Box::new(body))
@@ -224,9 +226,7 @@ impl Builder {
                 self.scope.push((x, M));
                 let body = self.term(body);
                 self.scope.pop();
-                let ty = ms.iter().rev().fold(hole(), |cod, m| {
-                    Rc::new(Term::Pi { mult: *m, name: Rc::from("_"), dom: hole(), cod, span })
-                });
+                let ty = ms.iter().rev().fold(hole(), |cod, m| Rc::new(Term::Pi { mult: *m, name: Rc::from("_"), dom: hole(), cod, span }));
                 Term::Let { mult: M, name: Rc::from(*x), ty: Some(ty), val, body, span, run: Default::default() }
             }
             N::Lam(m, x, body) => {
@@ -319,12 +319,7 @@ pub fn fn_decl(params: &[(&'static str, Mult)], body: TermRef) -> Decl {
         params: params
             .iter()
             .enumerate()
-            .map(|(i, (x, m))| Param {
-                mult: *m,
-                name: Rc::from(*x),
-                ty: hole(),
-                span: Span::new(0, i as u32, i as u32 + 1),
-            })
+            .map(|(i, (x, m))| Param { mult: *m, name: Rc::from(*x), ty: hole(), span: Span::new(0, i as u32, i as u32 + 1) })
             .collect(),
         ret: hole(),
         body,

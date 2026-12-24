@@ -36,12 +36,20 @@ impl Narrow {
     }
 
     pub(crate) fn bytes(self) -> i64 {
-        if self == Narrow::I16 { 2 } else { 4 }
+        if self == Narrow::I16 {
+            2
+        } else {
+            4
+        }
     }
 
     /// The type of an element outside the array.
     pub(crate) fn ty(self) -> Ty {
-        if self == Narrow::F32 { Ty::F64 } else { Ty::I64 }
+        if self == Narrow::F32 {
+            Ty::F64
+        } else {
+            Ty::I64
+        }
     }
 
     pub(crate) fn load(self) -> PrimOp {
@@ -88,7 +96,8 @@ impl Lowerer<'_> {
             .zip(&shape)
             .map(|((a, p), rt)| (*a, if borrowed(p.mult) { ArgPos::Borrowed(*rt) } else { ArgPos::Passed(*rt) }))
             .collect();
-        if e.params.len() != arity || args.len() != shape.len() || e.params.iter().filter(|p| p.mult != Mult::Ghost).count() != shape.len() {
+        if e.params.len() != arity || args.len() != shape.len() || e.params.iter().filter(|p| p.mult != Mult::Ghost).count() != shape.len()
+        {
             return Err(unknown());
         }
         let at = |a: Expr, i: Expr| rt::add(rt::add(a, rt::int(8)), rt::mul(i, rt::int(kind.bytes())));

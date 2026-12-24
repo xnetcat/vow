@@ -143,7 +143,11 @@ fn a_branch_of_a_par_let_may_get_a_function_that_borrows() {
     ok(&[("s", L)], par(vec![(M, "x", look()), (M, "y", look())], drop_(v("s"))));
     errs(&[("s", L)], par(vec![(M, "x", look()), (M, "y", call("free", vec![v("s")]))], N::Int), &[(E_PAR_BORROW_AND_CONSUME, "s")]);
     let g = |body| let_fn(&[M], "g", looks_at("s"), body);
-    errs(&[("s", L)], g(par(vec![(M, "x", ap("g", vec![N::Int])), (M, "y", call("free", vec![v("s")]))], N::Int)), &[(E_PAR_BORROW_AND_CONSUME, "s")]);
+    errs(
+        &[("s", L)],
+        g(par(vec![(M, "x", ap("g", vec![N::Int])), (M, "y", call("free", vec![v("s")]))], N::Int)),
+        &[(E_PAR_BORROW_AND_CONSUME, "s")],
+    );
 }
 
 #[test]

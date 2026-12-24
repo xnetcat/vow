@@ -76,8 +76,8 @@
 
 use crate::check::Validated;
 use crate::layout::Layout;
-use crate::middle::in_func;
 use crate::limits::{MAX_WASM_FUNCTION_BYTES, MAX_WASM_MEMORY};
+use crate::middle::in_func;
 use crate::resources::Resources;
 use crate::wasmpar::{self, atomic, Part, Threads};
 use crate::x86par::{Records, Routine, CODE, THIEF, VALUES};
@@ -900,20 +900,7 @@ impl<'a> FuncGen<'a> {
             local_base.push(next);
             next += layout.slots(*ty);
         }
-        FuncGen {
-            program,
-            layout,
-            records,
-            types,
-            idx,
-            fid,
-            func,
-            local_base,
-            fixed: next,
-            scratch_used: 0,
-            depth: 0,
-            code: Vec::new(),
-        }
+        FuncGen { program, layout, records, types, idx, fid, func, local_base, fixed: next, scratch_used: 0, depth: 0, code: Vec::new() }
     }
 
     /// The function body. `bounds` is what `validate` measured; exceeding it would be a
@@ -1055,8 +1042,7 @@ impl<'a> FuncGen<'a> {
                     self.expr(arg, false, sd)?;
                 }
                 if tail && *func == self.fid {
-                    let param_slots: u32 =
-                        self.func.locals[..self.func.params as usize].iter().map(|t| self.layout.slots(*t)).sum();
+                    let param_slots: u32 = self.func.locals[..self.func.params as usize].iter().map(|t| self.layout.slots(*t)).sum();
                     for s in (0..param_slots).rev() {
                         self.local_set(s);
                     }

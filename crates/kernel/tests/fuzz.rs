@@ -26,7 +26,11 @@ impl Rng {
         self.0
     }
     fn below(&mut self, n: u64) -> u64 {
-        if n == 0 { 0 } else { self.next() % n }
+        if n == 0 {
+            0
+        } else {
+            self.next() % n
+        }
     }
     fn chance(&mut self, k: u64) -> bool {
         self.below(k) == 0
@@ -34,9 +38,38 @@ impl Rng {
 }
 
 const GLOBALS: &[&str] = &[
-    "Nat", "Nat.zero", "Nat.succ", "add", "Empty", "cong", "Bool", "Bool.true", "Bool.false", "Unit",
-    "Unit.unit", "i64", "i64.add", "i64.div", "i64.rem", "i64.eq", "i64.lt", "io.print_i64", "nope", "f64", "f64.add", "f64.eq", "f64.to_bits",
-    "Pair", "Pair.mk", "fst", "List", "List.nil", "List.cons", "len", "P", "pp",
+    "Nat",
+    "Nat.zero",
+    "Nat.succ",
+    "add",
+    "Empty",
+    "cong",
+    "Bool",
+    "Bool.true",
+    "Bool.false",
+    "Unit",
+    "Unit.unit",
+    "i64",
+    "i64.add",
+    "i64.div",
+    "i64.rem",
+    "i64.eq",
+    "i64.lt",
+    "io.print_i64",
+    "nope",
+    "f64",
+    "f64.add",
+    "f64.eq",
+    "f64.to_bits",
+    "Pair",
+    "Pair.mk",
+    "fst",
+    "List",
+    "List.nil",
+    "List.cons",
+    "len",
+    "P",
+    "pp",
 ];
 const CTORS: &[&str] = &["zero", "succ", "true", "false", "unit", "mk", "nil", "cons", "bogus"];
 
@@ -76,7 +109,13 @@ fn rand_term(r: &mut Rng, depth: u32) -> TermRef {
         match r.below(12) {
             9 => Term::Loop {
                 vars: (0..r.below(3))
-                    .map(|_| vow_core::LoopVar { mult: rand_mult(r), name: "v".into(), ty: rand_term(r, d), init: rand_term(r, d), span: sp() })
+                    .map(|_| vow_core::LoopVar {
+                        mult: rand_mult(r),
+                        name: "v".into(),
+                        ty: rand_term(r, d),
+                        init: rand_term(r, d),
+                        span: sp(),
+                    })
                     .collect(),
                 ret: rand_term(r, d),
                 body: rand_term(r, d),
@@ -142,7 +181,10 @@ fn count(t: &Term) -> usize {
         Term::Refl { ty, val, .. } => count(ty) + count(val),
         Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => [ty, lhs, rhs, motive, proof, base].iter().map(|x| count(x)).sum(),
         Term::Match { scrut, scrut_ty, motive, arms, .. } => {
-            count(scrut) + scrut_ty.as_ref().map_or(0, |t| count(t)) + motive.as_ref().map_or(0, |m| count(&m.body)) + arms.iter().map(|a| count(&a.body)).sum::<usize>()
+            count(scrut)
+                + scrut_ty.as_ref().map_or(0, |t| count(t))
+                + motive.as_ref().map_or(0, |m| count(&m.body))
+                + arms.iter().map(|a| count(&a.body)).sum::<usize>()
         }
         _ => 0,
     }
@@ -155,17 +197,47 @@ fn mutate(r: &mut Rng, t: &TermRef, target: &mut isize) -> TermRef {
         return match (&**t, r.below(6)) {
             (Term::Var { idx, .. }, 0) => Rc::new(Term::Var { idx: idx.wrapping_add(1), span: sp() }),
             (Term::Var { idx, .. }, 1) => Rc::new(Term::Var { idx: idx.saturating_sub(1), span: sp() }),
-            (Term::Pi { mult, name, dom, cod, span }, _) => Rc::new(Term::Pi { mult: if *mult == Mult::Ghost { Mult::Many } else { Mult::Ghost }, name: name.clone(), dom: dom.clone(), cod: cod.clone(), span: *span }),
-            (Term::Lam { mult, name, dom, body, span }, _) => Rc::new(Term::Lam { mult: if *mult == Mult::Ghost { Mult::Many } else { Mult::Ghost }, name: name.clone(), dom: dom.clone(), body: body.clone(), span: *span }),
+            (Term::Pi { mult, name, dom, cod, span }, _) => Rc::new(Term::Pi {
+                mult: if *mult == Mult::Ghost { Mult::Many } else { Mult::Ghost },
+                name: name.clone(),
+                dom: dom.clone(),
+                cod: cod.clone(),
+                span: *span,
+            }),
+            (Term::Lam { mult, name, dom, body, span }, _) => Rc::new(Term::Lam {
+                mult: if *mult == Mult::Ghost { Mult::Many } else { Mult::Ghost },
+                name: name.clone(),
+                dom: dom.clone(),
+                body: body.clone(),
+                span: *span,
+            }),
             (Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span }, k) => {
                 let mut arms = arms.clone();
-                if k == 0 && arms.len() > 1 { arms.swap(0, 1); }
-                if k == 1 { arms.pop(); }
+                if k == 0 && arms.len() > 1 {
+                    arms.swap(0, 1);
+                }
+                if k == 1 {
+                    arms.pop();
+                }
                 Rc::new(Term::Match {
                     scrut: scrut.clone(),
                     scrut_ty: if k == 2 { Some(rand_term(r, 1)) } else { scrut_ty.clone() },
-                    eq_name: if k == 3 { if eq_name.is_some() { None } else { Some("h".into()) } } else { eq_name.clone() },
-                    motive: if k == 4 { None } else if k == 5 { Some(Motive { name: "z".into(), body: rand_term(r, 1) }) } else { motive.clone() },
+                    eq_name: if k == 3 {
+                        if eq_name.is_some() {
+                            None
+                        } else {
+                            Some("h".into())
+                        }
+                    } else {
+                        eq_name.clone()
+                    },
+                    motive: if k == 4 {
+                        None
+                    } else if k == 5 {
+                        Some(Motive { name: "z".into(), body: rand_term(r, 1) })
+                    } else {
+                        motive.clone()
+                    },
                     arms,
                     borrow: *borrow,
                     span: *span,
@@ -177,24 +249,55 @@ fn mutate(r: &mut Rng, t: &TermRef, target: &mut isize) -> TermRef {
     *target -= 1;
     let mut go = |x: &TermRef| mutate(r, x, target);
     Rc::new(match &**t {
-        Term::Pi { mult, name, dom, cod, span } => { let dom = go(dom); let cod = go(cod); Term::Pi { mult: *mult, name: name.clone(), dom, cod, span: *span } }
-        Term::Lam { mult, name, dom, body, span } => { let dom = go(dom); let body = go(body); Term::Lam { mult: *mult, name: name.clone(), dom, body, span: *span } }
-        Term::App { fun, arg, span } => { let fun = go(fun); let arg = go(arg); Term::App { fun, arg, span: *span } }
+        Term::Pi { mult, name, dom, cod, span } => {
+            let dom = go(dom);
+            let cod = go(cod);
+            Term::Pi { mult: *mult, name: name.clone(), dom, cod, span: *span }
+        }
+        Term::Lam { mult, name, dom, body, span } => {
+            let dom = go(dom);
+            let body = go(body);
+            Term::Lam { mult: *mult, name: name.clone(), dom, body, span: *span }
+        }
+        Term::App { fun, arg, span } => {
+            let fun = go(fun);
+            let arg = go(arg);
+            Term::App { fun, arg, span: *span }
+        }
         Term::Let { mult, name, ty, val, body, span, run } => {
-            let ty = ty.as_ref().map(&mut go); let val = go(val); let body = go(body);
+            let ty = ty.as_ref().map(&mut go);
+            let val = go(val);
+            let body = go(body);
             Term::Let { mult: *mult, name: name.clone(), ty, val, body, span: *span, run: *run }
         }
-        Term::Eq { ty, lhs, rhs, span } => { let a = go(ty); let b = go(lhs); let c = go(rhs); Term::Eq { ty: a, lhs: b, rhs: c, span: *span } }
-        Term::Refl { ty, val, span } => { let a = go(ty); let b = go(val); Term::Refl { ty: a, val: b, span: *span } }
+        Term::Eq { ty, lhs, rhs, span } => {
+            let a = go(ty);
+            let b = go(lhs);
+            let c = go(rhs);
+            Term::Eq { ty: a, lhs: b, rhs: c, span: *span }
+        }
+        Term::Refl { ty, val, span } => {
+            let a = go(ty);
+            let b = go(val);
+            Term::Refl { ty: a, val: b, span: *span }
+        }
         Term::EqElim { ty, lhs, rhs, motive, proof, base, span } => {
-            let a = go(ty); let b = go(lhs); let c = go(rhs); let d = go(motive); let e = go(proof); let f = go(base);
+            let a = go(ty);
+            let b = go(lhs);
+            let c = go(rhs);
+            let d = go(motive);
+            let e = go(proof);
+            let f = go(base);
             Term::EqElim { ty: a, lhs: b, rhs: c, motive: d, proof: e, base: f, span: *span }
         }
         Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span } => {
             let scrut = go(scrut);
             let scrut_ty = scrut_ty.as_ref().map(&mut go);
             let motive = motive.as_ref().map(|m| Motive { name: m.name.clone(), body: go(&m.body) });
-            let arms = arms.iter().map(|a| Arm { ctor: a.ctor.clone(), binders: a.binders.clone(), mults: a.mults.clone(), body: go(&a.body), span: a.span }).collect();
+            let arms = arms
+                .iter()
+                .map(|a| Arm { ctor: a.ctor.clone(), binders: a.binders.clone(), mults: a.mults.clone(), body: go(&a.body), span: a.span })
+                .collect();
             Term::Match { scrut, scrut_ty, eq_name: eq_name.clone(), motive, arms, borrow: *borrow, span: *span }
         }
         other => other.clone(),
@@ -207,7 +310,12 @@ fn fuzz_prelude() -> (Env, Vec<Decl>) {
     for d in [
         data("Pair", vec![p("A", typ()), p("B", typ())], 0, vec![("mk", vec![p("a", x("A")), p("b", x("B"))])]),
         data("List", vec![p("A", typ())], 0, vec![("nil", vec![]), ("cons", vec![p("h", x("A")), p("t", ap(x("List"), vec![x("A")]))])]),
-        func("fst", vec![gp("A", typ()), gp("B", typ()), p("q", ap(x("Pair"), vec![x("A"), x("B")]))], x("A"), mat(x("q"), vec![arm("mk", &["a", "b"], x("a"))])),
+        func(
+            "fst",
+            vec![gp("A", typ()), gp("B", typ()), p("q", ap(x("Pair"), vec![x("A"), x("B")]))],
+            x("A"),
+            mat(x("q"), vec![arm("mk", &["a", "b"], x("a"))]),
+        ),
         func(
             "len",
             vec![gp("A", typ()), p("l", ap(x("List"), vec![x("A")]))],
@@ -240,14 +348,18 @@ fn mutate_decl(r: &mut Rng, d: &Decl, name: &str) -> Decl {
         Decl::Fn(f) => {
             let mut f = f.clone();
             f.name = name.into();
-            if r.chance(4) { f.kind = if f.kind == FnKind::Proc { FnKind::Total } else { FnKind::Proc }; }
+            if r.chance(4) {
+                f.kind = if f.kind == FnKind::Proc { FnKind::Total } else { FnKind::Proc };
+            }
             let rounds = 1 + r.below(3);
             for _ in 0..rounds {
                 let which = r.below(f.params.len() as u64 + 3) as usize;
                 if which < f.params.len() {
                     let mut tg = r.below(count(&f.params[which].ty) as u64) as isize;
                     f.params[which].ty = mutate(r, &f.params[which].ty, &mut tg);
-                    if r.chance(3) { f.params[which].mult = rand_mult(r); }
+                    if r.chance(3) {
+                        f.params[which].mult = rand_mult(r);
+                    }
                 } else if which == f.params.len() {
                     let mut tg = r.below(count(&f.ret) as u64) as isize;
                     f.ret = mutate(r, &f.ret, &mut tg);
@@ -265,7 +377,15 @@ fn mutate_decl(r: &mut Rng, d: &Decl, name: &str) -> Decl {
         Decl::Data(dd) => {
             let mut dd = dd.clone();
             dd.name = name.into();
-            if r.chance(5) { dd.sort = [vow_core::Sort::Type(0), vow_core::Sort::Type(1), vow_core::Sort::Type(u32::MAX), vow_core::Sort::Type(u32::MAX - 1), vow_core::Sort::Own][r.below(5) as usize]; }
+            if r.chance(5) {
+                dd.sort = [
+                    vow_core::Sort::Type(0),
+                    vow_core::Sort::Type(1),
+                    vow_core::Sort::Type(u32::MAX),
+                    vow_core::Sort::Type(u32::MAX - 1),
+                    vow_core::Sort::Own,
+                ][r.below(5) as usize];
+            }
             for c in &mut dd.ctors {
                 for f in &mut c.fields {
                     f.ty = rename(&f.ty, d.name(), name);
@@ -276,7 +396,11 @@ fn mutate_decl(r: &mut Rng, d: &Decl, name: &str) -> Decl {
                 }
             }
             if r.chance(4) {
-                dd.ctors.push(CtorDecl { name: "extra".into(), fields: vec![Param { mult: rand_mult(r), name: "q".into(), ty: rand_term(r, 3), span: sp() }], span: sp() });
+                dd.ctors.push(CtorDecl {
+                    name: "extra".into(),
+                    fields: vec![Param { mult: rand_mult(r), name: "q".into(), ty: rand_term(r, 3), span: sp() }],
+                    span: sp(),
+                });
             }
             Decl::Data(dd)
         }
@@ -309,18 +433,33 @@ fn rename(t: &TermRef, from: &str, to: &str) -> TermRef {
         Rc::new(match &**t {
             Term::Global { name, span } if &**name == from => Term::Global { name: to.into(), span: *span },
             Term::Pi { mult, name, dom, cod, span } => Term::Pi { mult: *mult, name: name.clone(), dom: g(dom), cod: g(cod), span: *span },
-            Term::Lam { mult, name, dom, body, span } => Term::Lam { mult: *mult, name: name.clone(), dom: g(dom), body: g(body), span: *span },
+            Term::Lam { mult, name, dom, body, span } => {
+                Term::Lam { mult: *mult, name: name.clone(), dom: g(dom), body: g(body), span: *span }
+            }
             Term::App { fun, arg, span } => Term::App { fun: g(fun), arg: g(arg), span: *span },
-            Term::Let { mult, name, ty, val, body, span, run } => Term::Let { mult: *mult, name: name.clone(), ty: ty.as_ref().map(g), val: g(val), body: g(body), span: *span, run: *run },
+            Term::Let { mult, name, ty, val, body, span, run } => {
+                Term::Let { mult: *mult, name: name.clone(), ty: ty.as_ref().map(g), val: g(val), body: g(body), span: *span, run: *run }
+            }
             Term::Eq { ty, lhs, rhs, span } => Term::Eq { ty: g(ty), lhs: g(lhs), rhs: g(rhs), span: *span },
             Term::Refl { ty, val, span } => Term::Refl { ty: g(ty), val: g(val), span: *span },
-            Term::EqElim { ty, lhs, rhs, motive, proof, base, span } => Term::EqElim { ty: g(ty), lhs: g(lhs), rhs: g(rhs), motive: g(motive), proof: g(proof), base: g(base), span: *span },
+            Term::EqElim { ty, lhs, rhs, motive, proof, base, span } => {
+                Term::EqElim { ty: g(ty), lhs: g(lhs), rhs: g(rhs), motive: g(motive), proof: g(proof), base: g(base), span: *span }
+            }
             Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span } => Term::Match {
                 scrut: g(scrut),
                 scrut_ty: scrut_ty.as_ref().map(g),
                 eq_name: eq_name.clone(),
                 motive: motive.as_ref().map(|m| Motive { name: m.name.clone(), body: g(&m.body) }),
-                arms: arms.iter().map(|a| Arm { ctor: a.ctor.clone(), binders: a.binders.clone(), mults: a.mults.clone(), body: g(&a.body), span: a.span }).collect(),
+                arms: arms
+                    .iter()
+                    .map(|a| Arm {
+                        ctor: a.ctor.clone(),
+                        binders: a.binders.clone(),
+                        mults: a.mults.clone(),
+                        body: g(&a.body),
+                        span: a.span,
+                    })
+                    .collect(),
                 borrow: *borrow,
                 span: *span,
             },
@@ -337,32 +476,40 @@ fn fuzz(seed_base: u64, iters: u64, secs: u64) {
     let res = std::panic::catch_unwind(AssertUnwindSafe(|| {
         // One big-stack thread for the whole run: without it every kernel call below spawns
         // its own, which dominates the run time on a loaded machine.
-        watchdog(secs, move || vow_kernel::with_big_stack(move || {
-            std::panic::set_hook(Box::new(|_| {}));
-            let mut found: Vec<String> = Vec::new();
-            for i in 0..iters {
-                let seed = seed_base.wrapping_mul(1_000_003).wrapping_add(i).wrapping_add(1);
-                cur2.store(seed, Ordering::SeqCst);
-                let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-                let (mut env, seeds) = fuzz_prelude();
-                let base = &seeds[r.below(seeds.len() as u64) as usize];
-                let d = mutate_decl(&mut r, base, "fz");
-                let out = catch_unwind(AssertUnwindSafe(|| {
-                    let ok = env.check_decl(&d).is_ok();
-                    let t = rand_term(&mut r, 4);
-                    let _ = env.normalize(&t);
-                    if ok {
-                        let call = Rc::new(Term::App { fun: Rc::new(Term::Global { name: "fz".into(), span: sp() }), arg: rand_term(&mut r, 2), span: sp() });
-                        let _ = env.normalize(&call);
+        watchdog(secs, move || {
+            vow_kernel::with_big_stack(move || {
+                std::panic::set_hook(Box::new(|_| {}));
+                let mut found: Vec<String> = Vec::new();
+                for i in 0..iters {
+                    let seed = seed_base.wrapping_mul(1_000_003).wrapping_add(i).wrapping_add(1);
+                    cur2.store(seed, Ordering::SeqCst);
+                    let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+                    let (mut env, seeds) = fuzz_prelude();
+                    let base = &seeds[r.below(seeds.len() as u64) as usize];
+                    let d = mutate_decl(&mut r, base, "fz");
+                    let out = catch_unwind(AssertUnwindSafe(|| {
+                        let ok = env.check_decl(&d).is_ok();
+                        let t = rand_term(&mut r, 4);
+                        let _ = env.normalize(&t);
+                        if ok {
+                            let call = Rc::new(Term::App {
+                                fun: Rc::new(Term::Global { name: "fz".into(), span: sp() }),
+                                arg: rand_term(&mut r, 2),
+                                span: sp(),
+                            });
+                            let _ = env.normalize(&call);
+                        }
+                    }));
+                    if out.is_err() {
+                        found.push(format!("seed {seed}: panic on {d:#?}"));
+                        if found.len() > 2 {
+                            break;
+                        }
                     }
-                }));
-                if out.is_err() {
-                    found.push(format!("seed {seed}: panic on {d:#?}"));
-                    if found.len() > 2 { break; }
                 }
-            }
-            found
-        }))
+                found
+            })
+        })
     }));
     match res {
         Ok(found) => assert!(found.is_empty(), "{}", found.join("\n\n")),

@@ -41,8 +41,8 @@ use std::rc::Rc;
 
 use vow_core::builtins::*;
 use vow_core::{
-    AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Name, Param, RecDecl, Sort, Span, Term,
-    TermRef, TypeConstDecl,
+    AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Name, Param, RecDecl, Sort, Span, Term, TermRef,
+    TypeConstDecl,
 };
 
 use check::{level, Checker, Ctx, Mode, Pos, RecInfo};
@@ -50,7 +50,7 @@ use codes::*;
 use globals::{Global, Globals, Kind, Op};
 use passing::Alive;
 use term_util::{app, global, mk, pi, pis, var};
-use value::{vglobal, vvar, Budget, Ev, Val, V, STEP_LIMIT};
+use value::{vglobal, vvar, Budget, Ev, Val, STEP_LIMIT, V};
 
 pub use auto::facts as arith_facts;
 pub use hash::{decl_hash, deps, sha256, KERNEL_VERSION};
@@ -241,7 +241,15 @@ pub struct Binding {
 impl Env {
     /// An environment containing the builtins of LANGUAGE.md section 5.2.
     pub fn new() -> Env {
-        let mut env = Env { globals: HashMap::new(), axioms: Vec::new(), derived: HashSet::new(), tainted: false, budget: Budget::new(STEP_LIMIT), watch: None, finds: None };
+        let mut env = Env {
+            globals: HashMap::new(),
+            axioms: Vec::new(),
+            derived: HashSet::new(),
+            tainted: false,
+            budget: Budget::new(STEP_LIMIT),
+            watch: None,
+            finds: None,
+        };
         let i64g = Global { ty: Rc::new(Val::Type(0)), kind: Kind::Opaque, decl: None, checked: true };
         env.globals.insert(I64.into(), i64g);
         // `proc : (T: Own) -> Type(0)`, about which nothing else is known.
@@ -620,7 +628,14 @@ impl Env {
     }
 
     /// The elaborated body of `f`, and what its `?` free: what is `alive`, or a guess.
-    fn check_body_with(&self, f: &FnDecl, mut ctx: Ctx, ret: &V, alive: Option<Alive>, budget: Rc<Budget>) -> Result<(TermRef, Alive), Vec<Diag>> {
+    fn check_body_with(
+        &self,
+        f: &FnDecl,
+        mut ctx: Ctx,
+        ret: &V,
+        alive: Option<Alive>,
+        budget: Rc<Budget>,
+    ) -> Result<(TermRef, Alive), Vec<Diag>> {
         let is_proc = f.kind == FnKind::Proc;
         let mut ck = Checker::with_budget(&self.globals, is_proc, budget);
         ck.passing.known = alive;
@@ -643,9 +658,7 @@ impl Env {
 
     /// Ownership (LANGUAGE.md 7.2).
     fn check_ownership(&self, elab: &FnDecl) -> Result<(), Vec<Diag>> {
-        let own = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            vow_linear::check_fn(elab, &Sigs { env: self, current: elab })
-        }));
+        let own = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vow_linear::check_fn(elab, &Sigs { env: self, current: elab })));
         match own {
             Ok(diags) if diags.is_empty() => Ok(()),
             Ok(diags) => Err(once(diags)),
@@ -924,11 +937,7 @@ impl Env {
         }
         let elab = DataDecl { params, ctors, ..d.clone() };
         // `D(params)` under the parameters and `k` fields.
-        let self_ty = |k: usize| {
-            (0..np).fold(global(&d.name), |t, j| {
-                app(t, var(u32::try_from(k + np - 1 - j).unwrap_or(u32::MAX)))
-            })
-        };
+        let self_ty = |k: usize| (0..np).fold(global(&d.name), |t, j| app(t, var(u32::try_from(k + np - 1 - j).unwrap_or(u32::MAX))));
         let ctor_tys: Vec<_> = elab
             .ctors
             .iter()

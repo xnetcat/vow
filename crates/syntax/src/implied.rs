@@ -258,7 +258,10 @@ fn of_decl(d: &Decl, globals: &Globals, vis: Vis) -> Vec<(String, Implied)> {
             .iter()
             .map(|o| {
                 let params = listed(&o.params);
-                (format!("{}.{}", name.name, o.name.name), of_params(&params, gives(&params, &o.ret), &all_shown(&o.ret, &is_type), &is_type))
+                (
+                    format!("{}.{}", name.name, o.name.name),
+                    of_params(&params, gives(&params, &o.ret), &all_shown(&o.ret, &is_type), &is_type),
+                )
             })
             .collect(),
     }
@@ -280,7 +283,14 @@ fn gives(ty: &Expr, hidden: &dyn Fn(&str) -> bool) -> Gives {
 
 /// Fills in what the declarations `ds` leave out: one, or the members of a group. `notes` takes
 /// down what they could leave out and what they do. Returns what calls of them may leave out.
-pub fn complete(ds: &mut [&mut Decl], globals: &Globals, vis: Vis, later: &HashMap<String, bool>, notes: Notes, diags: &mut Vec<Diag>) -> Vec<(String, Implied)> {
+pub fn complete(
+    ds: &mut [&mut Decl],
+    globals: &Globals,
+    vis: Vis,
+    later: &HashMap<String, bool>,
+    notes: Notes,
+    diags: &mut Vec<Diag>,
+) -> Vec<(String, Implied)> {
     let mut c = Completer { own: Vec::new(), globals, vis, later, locals: Vec::new(), loops: Vec::new(), notes, diags };
     // No type of theirs mentions one of them, so what may be left out is known before the bodies.
     for d in ds.iter_mut() {
@@ -401,7 +411,9 @@ impl Completer<'_> {
     /// Whether `ty` is `Eq(Bool, c, true)` with a `c` that is written as a condition.
     fn is_equation(&self, ty: &Expr) -> bool {
         match &ty.kind {
-            ExprKind::Call { groups, .. } => is_fact(ty, &|n| self.local(n).is_some()) && groups.iter().any(|g| g.args.get(1).is_some_and(|c| self.is_condition(c))),
+            ExprKind::Call { groups, .. } => {
+                is_fact(ty, &|n| self.local(n).is_some()) && groups.iter().any(|g| g.args.get(1).is_some_and(|c| self.is_condition(c)))
+            }
             _ => false,
         }
     }
@@ -476,7 +488,11 @@ impl Completer<'_> {
             return Gives::Bool;
         }
         let i = self.implied(callee);
-        if i.params as usize == args { i.gives } else { Gives::Other }
+        if i.params as usize == args {
+            i.gives
+        } else {
+            Gives::Other
+        }
     }
 
     /// Whether `e`, completed, is written as a condition.
@@ -494,7 +510,11 @@ impl Completer<'_> {
             ExprKind::Type(_) | ExprKind::Own | ExprKind::Pi { .. } | ExprKind::Holds(_) | ExprKind::Global(_) => true,
             ExprKind::Name(n) if self.local(n).is_none() && is_type_name(n, self.globals, self.vis) => true,
             ExprKind::Call { callee, .. } => match &callee.kind {
-                ExprKind::Name(n) if self.local(n).is_none() && (n == SPECIAL_EQ || n == PROC || is_type_name(n, self.globals, self.vis)) => true,
+                ExprKind::Name(n)
+                    if self.local(n).is_none() && (n == SPECIAL_EQ || n == PROC || is_type_name(n, self.globals, self.vis)) =>
+                {
+                    true
+                }
                 _ => self.gives(e) == Gives::Type,
             },
             _ => self.gives(e) == Gives::Type,
@@ -514,8 +534,12 @@ impl Completer<'_> {
                 self.notes.condition(span);
                 if self.is_type(&cond) {
                     self.diags.push(
-                        Diag::new(codes::WHERE_CONDITION, span, "expected a condition after `where` (a `Bool`, or an equation of the type `i64` or `Bool`), found another type")
-                            .note("hint: any other proposition is a parameter or a field, `ghost h: P`, and calls give the proof of it"),
+                        Diag::new(
+                            codes::WHERE_CONDITION,
+                            span,
+                            "expected a condition after `where` (a `Bool`, or an equation of the type `i64` or `Bool`), found another type",
+                        )
+                        .note("hint: any other proposition is a parameter or a field, `ghost h: P`, and calls give the proof of it"),
                     );
                 }
                 Expr { kind: ExprKind::Holds(Box::new(cond)), span }
@@ -624,12 +648,18 @@ impl Completer<'_> {
                     self.bind(&v.name, &v.ty);
                 }
                 let facts = {
-                    let list: Vec<_> = vars.iter().map(|v| (if v.ghost { Mult::Ghost } else { Mult::Many }, v.name.name.as_str(), &v.ty)).collect();
+                    let list: Vec<_> =
+                        vars.iter().map(|v| (if v.ghost { Mult::Ghost } else { Mult::Many }, v.name.name.as_str(), &v.ty)).collect();
                     let shadowed = |n: &str| self.locals.get(..mark).is_some_and(|l| l.iter().any(|x| x.name == n));
                     let shadowed = [SPECIAL_EQ, BOOL, I64].into_iter().any(shadowed);
                     // What is written as a condition is one whatever those names are.
-                    let holds = list.iter().rev().take_while(|(m, _, ty)| *m == Mult::Ghost && matches!(ty.kind, ExprKind::Holds(_))).count();
-                    if shadowed { holds } else { facts_at_end(&list) }
+                    let holds =
+                        list.iter().rev().take_while(|(m, _, ty)| *m == Mult::Ghost && matches!(ty.kind, ExprKind::Holds(_))).count();
+                    if shadowed {
+                        holds
+                    } else {
+                        facts_at_end(&list)
+                    }
                 };
                 let all: Vec<_> = vars.iter().map(|v| (&v.name, &v.ty, v.span)).collect();
                 let starts = vars.iter().rev().take(facts).take_while(|v| matches!(v.init.kind, ExprKind::Auto)).count();
@@ -706,7 +736,9 @@ impl Completer<'_> {
                 if let ExprKind::Pi { binder: Some((Mult::Ghost, name)), dom: cond, cod: ret } = &cod.kind {
                     // The last parameter of a proc type.
                     if let (ExprKind::Call { callee, groups }, true) = (&ret.kind, is_fact(cond, &|n| self.local(n).is_some())) {
-                        if let (true, Some(ret)) = (matches!(&callee.kind, ExprKind::Name(n) if n == PROC), groups.first().and_then(|g| g.args.first())) {
+                        if let (true, Some(ret)) =
+                            (matches!(&callee.kind, ExprKind::Name(n) if n == PROC), groups.first().and_then(|g| g.args.first()))
+                        {
                             self.notes.proc_type(dom, name, cond, ret);
                         }
                     }

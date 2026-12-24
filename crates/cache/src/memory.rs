@@ -199,9 +199,8 @@ fn map_ranges(note: &str, f: &dyn Fn(u32, u32) -> Option<(u32, u32)>) -> Option<
 /// `ds` with positions relative to `base`, the span of the declaration they are about. `None`
 /// when one points somewhere else.
 fn detach(ds: &[Diag], base: Span) -> Option<Rc<[Diag]>> {
-    let relative = |start: u32, end: u32| {
-        (base.start <= start && start <= end && end <= base.end).then(|| (start - base.start, end - base.start))
-    };
+    let relative =
+        |start: u32, end: u32| (base.start <= start && start <= end && end <= base.end).then(|| (start - base.start, end - base.start));
     let one = |d: &Diag| {
         let span = match d.span {
             Span::NONE => Span::NONE,

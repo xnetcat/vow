@@ -109,12 +109,18 @@ fn names_that_do_not_exist() {
 fn arguments_of_a_call() {
     const HALF: &str = "fn half(n: i64, d: i64, ghost ok: Eq(Bool, 0 < d, true)) -> i64 { i64.div(n, d) }\n";
     for (src, says) in [
-        ("fn f(n: i64) -> i64 { half(n) }", "it has 1 argument and needs 3, next `d: i64`, of `half(n: i64, d: i64, ghost ok: 0 < d) -> i64`"),
+        (
+            "fn f(n: i64) -> i64 { half(n) }",
+            "it has 1 argument and needs 3, next `d: i64`, of `half(n: i64, d: i64, ghost ok: 0 < d) -> i64`",
+        ),
         ("proc f() -> Unit { io.print_i64(half) }", "it has no arguments and needs 3, next `n: i64`"),
         ("fn f() -> i64 { half(4, 2, auto, 3) }", "too many arguments for `half`: expected 3, found 4"),
         ("fn f() -> i64 { half(\"a\", 2) }", "argument 1 is for the parameter `n: i64` of `half("),
         ("fn f(ref a: Array(i64, 4)) -> i64 { Array.get(a, 4, a, 0) }", "argument 1 is for the parameter `ghost T: Type` of `Array.get("),
-        ("type Box(T: Type) { box(value: T) } fn f() -> Box(i64) { Box.box(i64, 1, 2) }", "too many arguments for `Box.box`: expected 2, found 3"),
+        (
+            "type Box(T: Type) { box(value: T) } fn f() -> Box(i64) { Box.box(i64, 1, 2) }",
+            "too many arguments for `Box.box`: expected 2, found 3",
+        ),
     ] {
         let e = refused(&format!("{HALF}{src}"));
         assert!(e.contains(says), "{src}\nexpected {says}, got\n{e}");
@@ -153,13 +159,18 @@ fn every_command_has_help_and_an_example() {
     for c in help::ALL {
         let out = vow(&["help", c.name]);
         assert_eq!(out.status, Some(0), "{}", out.stderr);
-        assert!(out.stdout.starts_with(&format!("usage:\n  vow {}", c.name)) && out.stdout.ends_with(&format!("\nexample: {}\n", c.example)), "{}", out.stdout);
+        assert!(
+            out.stdout.starts_with(&format!("usage:\n  vow {}", c.name)) && out.stdout.ends_with(&format!("\nexample: {}\n", c.example)),
+            "{}",
+            out.stdout
+        );
         // No file is needed to ask, and a wrong one is no hindrance.
         for args in [vec![c.name, "--help"], vec![c.name, "-h"], vec![c.name, "gone.vow", "--help"]] {
             assert_eq!((vow(&args).status, vow(&args).stdout), (Some(0), out.stdout.clone()), "{args:?}");
         }
         assert!(overview.contains(&format!("\n  vow {}", c.name)), "{overview}");
-        let args: Vec<String> = c.example.replace("7:3", "2:7").replace("vow new app", "vow new other").split(' ').skip(1).map(String::from).collect();
+        let args: Vec<String> =
+            c.example.replace("7:3", "2:7").replace("vow new app", "vow new other").split(' ').skip(1).map(String::from).collect();
         let done = run(&app, &args.iter().map(String::as_str).collect::<Vec<_>>());
         // The language server ends with 1 when its input ends without the word for it.
         assert_eq!(done.status, Some(i32::from(c.name == "lsp")), "{}: {}{}", c.example, done.stdout, done.stderr);
@@ -169,10 +180,16 @@ fn every_command_has_help_and_an_example() {
 /// What is wrong in one command is answered with the usage of this one, not of all.
 #[test]
 fn a_wrong_option_shows_the_usage_of_its_command() {
-    for (args, name) in [(&["check", "a.vow", "--opt"][..], "check"), (&["run"], "run"), (&["test", "--jobs", "x"], "test"), (&["guide", "--all"], "guide")] {
+    for (args, name) in
+        [(&["check", "a.vow", "--opt"][..], "check"), (&["run"], "run"), (&["test", "--jobs", "x"], "test"), (&["guide", "--all"], "guide")]
+    {
         let out = vow(args);
         assert_eq!(out.status, Some(2));
-        assert!(out.stderr.contains(&format!("\nusage:\n  vow {name}")) && out.stderr.ends_with(&format!("`vow help {name}` says more\n")), "{}", out.stderr);
+        assert!(
+            out.stderr.contains(&format!("\nusage:\n  vow {name}")) && out.stderr.ends_with(&format!("`vow help {name}` says more\n")),
+            "{}",
+            out.stderr
+        );
         assert_eq!(out.stderr.matches("\n  vow ").count(), 1, "{}", out.stderr);
     }
     assert!(vow(&["halp"]).stderr.contains("\n  vow lsp\n"));
@@ -194,7 +211,10 @@ proc main() { match env.args() { ok(words) => { print_line(n(words)); text.drop_
     // A program that runs says what it says, and nothing of the compiler, but for what is only assumed.
     let dir = TempDir::new("hints-run");
     let file = dir.path("main.vow");
-    for (src, says) in [("proc main() { print_line(1) }", ""), ("axiom no: Eq(Bool, true, false);\nproc main() { ghost let _ = no; print_line(1) }", "axioms used: no")] {
+    for (src, says) in [
+        ("proc main() { print_line(1) }", ""),
+        ("axiom no: Eq(Bool, true, false);\nproc main() { ghost let _ = no; print_line(1) }", "axioms used: no"),
+    ] {
         std::fs::write(&file, src).expect("write");
         let out = vow(&["run", s(&file)]);
         assert_eq!(out.stdout, "1\n");

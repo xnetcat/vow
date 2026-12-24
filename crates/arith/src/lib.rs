@@ -246,9 +246,7 @@ pub fn prove_within(hyps: &[Fact], goal: &Fact, steps: u64) -> (bool, u64) {
 fn counted(bits: u32, hyps: &[Fact], goal: &Fact, steps: u64) -> (bool, u64) {
     let mut budget = Budget { left: steps };
     let proved = (2..=64).contains(&bits)
-        && Problem::new(bits, hyps, goal, MAX_NODES)
-            .and_then(|p| refuted(bits, &p, 0, true, &mut budget))
-            .unwrap_or(false);
+        && Problem::new(bits, hyps, goal, MAX_NODES).and_then(|p| refuted(bits, &p, 0, true, &mut budget)).unwrap_or(false);
     (proved, steps.saturating_sub(budget.left))
 }
 
@@ -258,9 +256,7 @@ fn counted(bits: u32, hyps: &[Fact], goal: &Fact, steps: u64) -> (bool, u64) {
 pub fn prove_width_opaque(bits: u32, hyps: &[Fact], goal: &Fact) -> bool {
     let mut budget = Budget { left: MAX_STEPS };
     (2..=64).contains(&bits)
-        && Problem::new(bits, hyps, goal, MAX_NODES)
-            .and_then(|p| refuted(bits, &p, 0, false, &mut budget))
-            .unwrap_or(false)
+        && Problem::new(bits, hyps, goal, MAX_NODES).and_then(|p| refuted(bits, &p, 0, false, &mut budget)).unwrap_or(false)
 }
 
 /// Whether nothing satisfies all of `problem`: the solver shows it, or it does so for both

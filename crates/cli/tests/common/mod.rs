@@ -190,9 +190,7 @@ pub fn node_json(json: &str, expr: &str) -> String {
     let dir = TempDir::new("json");
     let file = dir.path("doc.json");
     std::fs::write(&file, json).expect("write json");
-    let script = format!(
-        "const j = JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')); console.log({expr});"
-    );
+    let script = format!("const j = JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')); console.log({expr});");
     let out = run_cmd(Command::new("node").arg("-e").arg(script).arg(&file), Duration::from_secs(60));
     assert_eq!(out.status, Some(0), "node rejected the JSON: {}\n{json}", out.stderr);
     out.stdout.trim_end().to_string()

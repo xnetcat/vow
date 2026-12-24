@@ -34,12 +34,7 @@ fn most_steps() -> u64 {
 /// Runs `f` on a thread with a large stack, since building and dropping deep `Expr`
 /// trees recurses in the test itself (the solver does not).
 fn big_stack(f: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new()
-        .stack_size(1 << 30)
-        .spawn(f)
-        .expect("spawn")
-        .join()
-        .expect("test thread panicked");
+    std::thread::Builder::new().stack_size(1 << 30).spawn(f).expect("spawn").join().expect("test thread panicked");
 }
 
 #[test]
@@ -85,11 +80,7 @@ fn huge_problems_answer_within_the_step_bound() {
     let mut worst = Duration::ZERO;
     let mut rng = Rng::new(7);
     for round in 0..40u64 {
-        let w = if round % 2 == 0 {
-            64
-        } else {
-            2 + (round % 63) as u32
-        };
+        let w = if round % 2 == 0 { 64 } else { 2 + (round % 63) as u32 };
         let atoms = 1 + rng.below(60) as u32;
         let nhyps = rng.below(400) as usize;
         let mut g = Gen::new(w, round);
@@ -104,21 +95,13 @@ fn huge_problems_answer_within_the_step_bound() {
                 2 => mul(x, y.clone()),
                 _ => x,
             };
-            Fact {
-                rel,
-                lhs,
-                rhs: add(y, c(rng.below(5) as i64)),
-                holds: rng.chance(80),
-            }
+            Fact { rel, lhs, rhs: add(y, c(rng.below(5) as i64)), holds: rng.chance(80) }
         };
         let hyps: Vec<Fact> = (0..nhyps).map(|_| hyp(&mut rng)).collect();
         let goal = hyp(&mut rng);
         let (_, t) = timed(w, &hyps, &goal);
         worst = worst.max(t);
-        assert!(
-            t < LIMIT,
-            "round {round}: {nhyps} hyps over {atoms} atoms took {t:?}"
-        );
+        assert!(t < LIMIT, "round {round}: {nhyps} hyps over {atoms} atoms took {t:?}");
     }
     println!("worst time on huge problems: {worst:?}, most steps {}", most_steps());
 }
@@ -136,10 +119,7 @@ fn chains_and_dense_systems_answer_within_the_step_bound() {
     for x in 0..12 {
         for y in 0..12 {
             if x != y {
-                dense.push(le(
-                    add(a(x), c(i64::from(x))),
-                    add(a(y), c(i64::from(y) * 3)),
-                ));
+                dense.push(le(add(a(x), c(i64::from(x))), add(a(y), c(i64::from(y) * 3))));
                 dense.push(not(eq(a(x), a(y))));
             }
         }
@@ -154,11 +134,7 @@ fn extreme_constants_do_not_overflow_the_solver() {
     let mut rng = Rng::new(3);
     for _ in 0..20_000 {
         let mut e = || {
-            let mut t = if rng.chance(50) {
-                a(rng.below(3) as u32)
-            } else {
-                c(rng.pick(&ext))
-            };
+            let mut t = if rng.chance(50) { a(rng.below(3) as u32) } else { c(rng.pick(&ext)) };
             for _ in 0..rng.below(6) {
                 let k = c(rng.pick(&ext));
                 t = match rng.below(3) {
@@ -183,16 +159,11 @@ fn dense_exact_systems_answer_within_the_step_bound() {
     let mut rng = Rng::new(11);
     for round in 0..60 {
         let atoms = 4 + rng.below(14) as u32;
-        let mut hyps: Vec<Fact> = (0..atoms)
-            .flat_map(|k| [le(c(-1000), a(k)), le(a(k), c(1000))])
-            .collect();
+        let mut hyps: Vec<Fact> = (0..atoms).flat_map(|k| [le(c(-1000), a(k)), le(a(k), c(1000))]).collect();
         for _ in 0..(10 + rng.below(50)) {
             let mut lhs = c(rng.below(20) as i64 - 10);
             for _ in 0..3 {
-                let term = mul(
-                    c(rng.below(11) as i64 - 5),
-                    a(rng.below(u64::from(atoms)) as u32),
-                );
+                let term = mul(c(rng.below(11) as i64 - 5), a(rng.below(u64::from(atoms)) as u32));
                 lhs = add(lhs, term);
             }
             let rel = rng.pick(&[Rel::Le, Rel::Lt, Rel::Eq]);
@@ -202,11 +173,7 @@ fn dense_exact_systems_answer_within_the_step_bound() {
         let goal = lt(a(0), add(a(1), c(rng.below(5) as i64)));
         let (_, t) = timed(64, &hyps, &goal);
         worst = worst.max(t);
-        assert!(
-            t < LIMIT,
-            "round {round}: {} hyps over {atoms} atoms took {t:?}",
-            hyps.len()
-        );
+        assert!(t < LIMIT, "round {round}: {} hyps over {atoms} atoms took {t:?}", hyps.len());
     }
     println!("worst time on dense exact systems: {worst:?}, most steps {}", most_steps());
 }
@@ -218,23 +185,14 @@ fn wide_constraints_answer_within_the_step_bound() {
     let mut rng = Rng::new(5);
     for round in 0..20 {
         let atoms = 40 + rng.below(60) as u32;
-        let mut hyps: Vec<Fact> = (0..atoms)
-            .flat_map(|k| [le(c(-100), a(k)), le(a(k), c(100))])
-            .collect();
+        let mut hyps: Vec<Fact> = (0..atoms).flat_map(|k| [le(c(-100), a(k)), le(a(k), c(100))]).collect();
         for _ in 0..(20 + rng.below(40)) {
             let mut lhs = a(rng.below(u64::from(atoms)) as u32);
             for _ in 0..(5 + rng.below(25)) {
-                let term = mul(
-                    c(rng.below(7) as i64 - 3),
-                    a(rng.below(u64::from(atoms)) as u32),
-                );
+                let term = mul(c(rng.below(7) as i64 - 3), a(rng.below(u64::from(atoms)) as u32));
                 lhs = add(lhs, term);
             }
-            hyps.push(fact(
-                rng.pick(&[Rel::Le, Rel::Eq]),
-                lhs,
-                c(rng.below(9) as i64 - 4),
-            ));
+            hyps.push(fact(rng.pick(&[Rel::Le, Rel::Eq]), lhs, c(rng.below(9) as i64 - 4)));
         }
         for k in 0..4 {
             hyps.push(not(eq(a(k), a(k + 1))));
@@ -242,11 +200,7 @@ fn wide_constraints_answer_within_the_step_bound() {
         let goal = eq(a(0), a(1));
         let (_, t) = timed(64, &hyps, &goal);
         worst = worst.max(t);
-        assert!(
-            t < LIMIT,
-            "round {round}: {} hyps over {atoms} atoms took {t:?}",
-            hyps.len()
-        );
+        assert!(t < LIMIT, "round {round}: {} hyps over {atoms} atoms took {t:?}", hyps.len());
     }
     println!("worst time on wide constraints: {worst:?}, most steps {}", most_steps());
 }

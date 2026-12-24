@@ -333,7 +333,9 @@ proc main() -> i64 {
 #[test]
 fn capacities() {
     let cap = |n: &str| {
-        format!("proc main() -> i64 {{ let v = vec.push(i64, vec.with_capacity(i64, {n}), 6); let n = vec.len(i64, v); vec.drop(i64, v); n }}")
+        format!(
+            "proc main() -> i64 {{ let v = vec.push(i64, vec.with_capacity(i64, {n}), 6); let n = vec.len(i64, v); vec.drop(i64, v); n }}"
+        )
     };
     for n in ["0", "1", "100", "0 - 5", "0 - 9223372036854775807"] {
         assert_eq!(run(&cap(n)).1, 1, "{n}");

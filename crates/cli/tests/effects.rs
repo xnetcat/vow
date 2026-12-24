@@ -57,7 +57,11 @@ fn every_kind_is_found() {
         (time, "let t = time.sleep(1)", "clock wait"),
         ("import \"std/random.vow\";", "let r = random.seed()", "random"),
         ("import \"std/env.vow\";", "match env.var(\"A\") { value(s) => { Str.drop(s); }, missing => {}, error(_) => {} }", "environment"),
-        ("import \"std/env.vow\"; import \"std/text.vow\";", "match env.args() { ok(l) => { text.drop_list(l); }, error(_) => {} }", "arguments"),
+        (
+            "import \"std/env.vow\"; import \"std/text.vow\";",
+            "match env.args() { ok(l) => { text.drop_list(l); }, error(_) => {} }",
+            "arguments",
+        ),
         ("proc quiet(n: i64) -> Unit { let a = n; }", "spawn quiet(1)", "threads"),
         ("proc one(n: i64) -> i64 { n }", "par let a = one(1), b = one(2)", "threads"),
         ("extern proc h.f(n: i64) -> i64 = \"h\" \"f\";", "let a = h.f(1)", "host"),
@@ -143,7 +147,13 @@ fn packages(app: &str, lib: &str, deep: &str) -> TempDir {
     put(&dir, "app/vow.pkg", &format!("package app\nversion 0.1.0\n{app}\n"));
     put(&dir, "lib/vow.pkg", &format!("package lib\nversion 0.1.0\n{lib}\n"));
     put(&dir, "deep/vow.pkg", &format!("package deep\nversion 0.1.0\n{deep}\n"));
-    put(&dir, "deep/deep.vow", "import \"std/time.vow\";\nproc deep.now() -> i64 { time.now() }\nproc deep.rare() -> Bool { fs() }\n".replace("fs()", "true").as_str());
+    put(
+        &dir,
+        "deep/deep.vow",
+        "import \"std/time.vow\";\nproc deep.now() -> i64 { time.now() }\nproc deep.rare() -> Bool { fs() }\n"
+            .replace("fs()", "true")
+            .as_str(),
+    );
     put(
         &dir,
         "lib/lib.vow",
@@ -217,7 +227,11 @@ fn what_is_not_allowed_is_refused() {
                 Some((package, kind)) => {
                     assert_eq!(out.status, Some(if args[0] == "run" { 125 } else { 1 }), "{args:?} {app} | {lib} | {deep}");
                     let text = format!("error[E5050]: package `{package}` reaches `{kind}`, which is not allowed");
-                    assert!(out.stderr.contains(&text) && out.stderr.matches("error[").count() == 1, "{app} | {lib} | {deep}: {}", out.stderr);
+                    assert!(
+                        out.stderr.contains(&text) && out.stderr.matches("error[").count() == 1,
+                        "{app} | {lib} | {deep}: {}",
+                        out.stderr
+                    );
                     assert!(out.stderr.contains("  = main -> ") && out.stderr.contains(&format!("add `{kind}` there")), "{}", out.stderr);
                     assert!(!dir.path("app/out").exists());
                 }
@@ -241,7 +255,10 @@ fn a_library_is_held_to_its_own_limits() {
     assert_eq!(out.status, Some(1), "{}", out.stdout);
     let row = "[j.diagnostics[0].code, j.diagnostics[0].file, j.diagnostics[0].line, j.diagnostics[0].notes[1]].join()";
     let got = node_json(&out.stdout, row);
-    assert!(got.starts_with("E5050,lib.vow,4,") && got.ends_with("vow.pkg:3 says `allow clock`; add `read-files` there if it is meant"), "{got}");
+    assert!(
+        got.starts_with("E5050,lib.vow,4,") && got.ends_with("vow.pkg:3 says `allow clock`; add `read-files` there if it is meant"),
+        "{got}"
+    );
     // A file that is in no package has no limits.
     put(&dir, "app/vow.pkg", &format!("package app\nversion 0.1.0\nallow none\n{LIB}\n"));
     put(&dir, "alone.vow", "proc main() -> i64 { io.print_i64(1); 0 }\n");
@@ -262,13 +279,17 @@ fn what_runs_a_test_with_values_counts() {
         proc test.itself(n: i64) -> Bool { gen.serve(i64, proc(ref t: gen.Tape) => gen.Of.made(i64, n), proc(a: i64) => true, proc(a: i64) => vec.new(Str), proc(a: i64) => Unit.unit) }\n";
     let out = effects(text);
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines[..5], [
-        "test.plain: none",
-        "test.needs: output",
-        "  output: test.needs -> Log.say -> say -> std.print -> io.print_str",
-        "test.given: none",
-        "test.made: read-files",
-    ], "{out}");
+    assert_eq!(
+        lines[..5],
+        [
+            "test.plain: none",
+            "test.needs: output",
+            "  output: test.needs -> Log.say -> say -> std.print -> io.print_str",
+            "test.given: none",
+            "test.made: read-files",
+        ],
+        "{out}"
+    );
     assert!(lines[5].starts_with("  read-files: test.made -> test.made.Case.gen -> P.gen -> fs.exists -> "), "{out}");
     assert_eq!((lines[6], lines.len()), ("test.itself: input output", 9), "{out}");
     // It is an error here, too, when nothing can make the values.

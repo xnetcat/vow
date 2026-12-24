@@ -63,7 +63,8 @@ scope:
     let found = json(&["hole.vow", "--json", "--at", "9:14"]);
     assert_eq!(found.get("goal").as_str(), Some("Eq(Bool, 0 <= s.n + 1, true)"));
     assert!(found.get("type").is_null());
-    let scope: Vec<_> = found.get("scope").items().iter().map(|v| ["name", "mult", "type"].map(|k| v.get(k).as_str().expect("a text"))).collect();
+    let scope: Vec<_> =
+        found.get("scope").items().iter().map(|v| ["name", "mult", "type"].map(|k| v.get(k).as_str().expect("a text"))).collect();
     assert_eq!(scope, [["s", "many", "Size"], ["h", "ghost", "Eq(Bool, s.n < 9, true)"], ["m", "many", "i64"]]);
 }
 
@@ -74,7 +75,10 @@ fn a_name_has_a_type_and_a_place() {
     let found = json(&["name.vow", "--at", "8:13", "--json"]);
     assert_eq!((found.get("term").as_str(), found.get("type").as_str()), (Some("s.n"), Some("i64")));
     let declared = &found.get("declared").items()[0];
-    assert_eq!((declared.get("file").as_str(), declared.get("line").as_int(), declared.get("column").as_int()), (Some("name.vow"), Some(4), Some(16)));
+    assert_eq!(
+        (declared.get("file").as_str(), declared.get("line").as_int(), declared.get("column").as_int()),
+        (Some("name.vow"), Some(4), Some(16))
+    );
     // A name of the library: how it is declared, and what is said about it.
     let (_, out, _) = query(&["name.vow", "--at", "15:19"]);
     assert!(out.contains("fn list.len(ghost T: Own, ref l: list.List(T)) -> i64\n"), "{out}");
@@ -105,7 +109,12 @@ fn the_declarations_of_a_file() {
 ";
     assert_eq!(out, expected);
     let found = json(&["symbols.vow", "--symbols", "--json"]);
-    let all: Vec<_> = found.get("symbols").items().iter().map(|s| (s.get("name").as_str().expect("a name"), s.get("kind").as_str().expect("a kind"))).collect();
+    let all: Vec<_> = found
+        .get("symbols")
+        .items()
+        .iter()
+        .map(|s| (s.get("name").as_str().expect("a name"), s.get("kind").as_str().expect("a kind")))
+        .collect();
     assert_eq!(all, [("Size", "type"), ("Size.next", "fn"), ("sizes", "proc")]);
     let mk = &found.get("symbols").items()[0].get("constructors").items()[0];
     assert_eq!((mk.get("name").as_str(), mk.get("line").as_int()), (Some("Size.mk"), Some(4)));
@@ -178,7 +187,10 @@ fn signatures_end_where_the_declaration_does() {
     let text = "type P { mk(n: i64) }\nderive Eq for P;\n\nfn a(ref s: Str, p: P) -> i64 { Str.len(s) }\nstored fn b() -> i64 { 1 }\naxiom c : (n: i64) -> Eq(i64, n, n);\n";
     file("ends.vow", text);
     let (_, out, _) = query(&["ends.vow", "--symbols"]);
-    assert_eq!(out, "1: type P { mk(n: i64) }\n4: fn a(ref s: Str, p: P) -> i64\n5: fn b() -> i64\n6: axiom c : (n: i64) -> Eq(i64, n, n)\n");
+    assert_eq!(
+        out,
+        "1: type P { mk(n: i64) }\n4: fn a(ref s: Str, p: P) -> i64\n5: fn b() -> i64\n6: axiom c : (n: i64) -> Eq(i64, n, n)\n"
+    );
     let (_, out, _) = query(&["ends.vow", "--at", "4:33"]);
     assert!(out.contains("name: builtin fn Str.len(ref s: Str) -> i64\n"), "{out}");
 }
@@ -250,7 +262,10 @@ fn services() {
     let text = "// The time.\nservice C { now() -> i64, wait(ns: i64) -> i64 }\nproc a(n: i64) -> i64 needs C { C.wait(n) }\nproc b() -> i64 { provide C { now() => 1, wait(ns) => ns } { a(2) } }\n";
     file("service.vow", text);
     let (_, out, _) = query(&["service.vow", "--symbols"]);
-    assert_eq!(out, "// The time.\n2: service C { now() -> i64, wait(ns: i64) -> i64 }\n3: proc a(n: i64) -> i64 needs C\n4: proc b() -> i64\n");
+    assert_eq!(
+        out,
+        "// The time.\n2: service C { now() -> i64, wait(ns: i64) -> i64 }\n3: proc a(n: i64) -> i64 needs C\n4: proc b() -> i64\n"
+    );
     let all = json(&["service.vow", "--symbols", "--json"]);
     assert_eq!(all.get("symbols").items()[0].get("kind").as_str(), Some("service"));
     let service = "`C`\nname: service C { now() -> i64, wait(ns: i64) -> i64 }\ncomment: The time.\ndeclared: service.vow:2:9\n";
@@ -258,9 +273,13 @@ fn services() {
         assert_eq!(query(&["service.vow", "--at", at]).1, format!("service.vow:{at}: {service}"));
     }
     // At the name of a called proc is the call, not what is added to it.
-    file("needs.vow", "service C { now() -> i64 }\nproc a(n: i64) -> Bool where 0 <= n needs C { n < C.now() }\nproc b() -> Bool needs C { a(2) }\n");
+    file(
+        "needs.vow",
+        "service C { now() -> i64 }\nproc a(n: i64) -> Bool where 0 <= n needs C { n < C.now() }\nproc b() -> Bool needs C { a(2) }\n",
+    );
     let (_, out, _) = query(&["needs.vow", "--at", "3:28"]);
-    let wanted = "needs.vow:3:28: `a(2)`\ntype: Bool\ngoal: Bool\nname: proc a(n: i64) -> Bool where 0 <= n needs C\ndeclared: needs.vow:2:6\n";
+    let wanted =
+        "needs.vow:3:28: `a(2)`\ntype: Bool\ngoal: Bool\nname: proc a(n: i64) -> Bool where 0 <= n needs C\ndeclared: needs.vow:2:6\n";
     assert!(out.starts_with(wanted), "{out}");
     let (_, out, _) = query(&["needs.vow", "--at", "2:53"]);
     assert!(out.contains("name: C.now() -> i64"), "{out}");

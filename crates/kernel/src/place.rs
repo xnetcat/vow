@@ -139,13 +139,10 @@ impl<'g> Checker<'g> {
         };
         let [ctor] = decl.ctors.as_slice() else {
             let names: Vec<&str> = decl.ctors.iter().map(|c| &*c.name).collect();
-            let d = Diag::new(
-                E_FIELD_ACCESS,
-                span,
-                format!("`.{field}` needs a type with one constructor, and `{dname}` has {}", names.len()),
-            )
-            .note(format!("constructors: {}", names.join(", ")))
-            .note("hint: `match` on the value and handle every constructor");
+            let d =
+                Diag::new(E_FIELD_ACCESS, span, format!("`.{field}` needs a type with one constructor, and `{dname}` has {}", names.len()))
+                    .note(format!("constructors: {}", names.join(", ")))
+                    .note("hint: `match` on the value and handle every constructor");
             self.diags.push(d);
             return Err(());
         };

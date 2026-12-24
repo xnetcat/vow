@@ -17,7 +17,6 @@ use common::*;
 use std::process::Command;
 use std::time::Duration;
 
-
 /// `if cond { then } else { els }` of type I64.
 fn if64(cond: Expr, then: Expr, els: Expr) -> Expr {
     if_(cond, then, els, Ty::I64)
@@ -234,15 +233,9 @@ fn calls() -> (Program, &'static str) {
     let lp = pb.declare("loop", &[Ty::I64, Ty::I64], Ty::I64);
     pb.define(lp, |_, p| {
         let (i, acc) = (l(&p[0]), l(&p[1]));
-        if64(
-            eq(i.clone(), int(0)),
-            acc.clone(),
-            call(lp, vec![sub(i.clone(), int(1)), call(g, vec![acc.clone(), i.clone(), add(acc, i)])]),
-        )
+        if64(eq(i.clone(), int(0)), acc.clone(), call(lp, vec![sub(i.clone(), int(1)), call(g, vec![acc.clone(), i.clone(), add(acc, i)])]))
     });
-    let twice = pb.func("twice", &[], Ty::I64, |_, _| {
-        add(call(lp, vec![int(100_000_000), int(1)]), call(g, vec![int(1), int(2), int(3)]))
-    });
+    let twice = pb.func("twice", &[], Ty::I64, |_, _| add(call(lp, vec![int(100_000_000), int(1)]), call(g, vec![int(1), int(2), int(3)])));
     let lp2 = pb.func("start", &[], Ty::I64, |_, _| add(call(lp, vec![int(100_000_000), int(2)]), call(twice, vec![])));
     let m = main_printing(&mut pb, lp2, vec![]);
     let c = r#"
@@ -426,7 +419,9 @@ fn compile_time_of_a_few_thousand_functions() {
 #[ignore]
 fn dump_executables() {
     let dir = std::path::PathBuf::from(std::env::var("VOW_DUMP").expect("VOW_DUMP"));
-    for (name, make) in [("lcg", lcg as Bench), ("collatz", collatz), ("fib38", fib), ("array50m", array), ("nested", nested), ("calls", calls)] {
+    for (name, make) in
+        [("lcg", lcg as Bench), ("collatz", collatz), ("fib38", fib), ("array50m", array), ("nested", nested), ("calls", calls)]
+    {
         let (p, _) = make();
         for opt in MODES {
             std::fs::write(dir.join(format!("{}-{}", name, opt)), emit_executable_with(&p, opt).unwrap()).unwrap();

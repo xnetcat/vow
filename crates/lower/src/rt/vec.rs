@@ -155,7 +155,5 @@ impl FnTable {
 
 /// Exchanges the words at `a` and `b`, which may be the same.
 fn exchange_word(fb: &mut Fb, a: Expr, b: Expr) -> Expr {
-    fb.let_(Ty::I64, load(a.clone()), |fb, x| {
-        fb.let_(Ty::I64, load(b.clone()), |fb, y| fb.seq(store(a, y), store(b, x)))
-    })
+    fb.let_(Ty::I64, load(a.clone()), |fb, x| fb.let_(Ty::I64, load(b.clone()), |fb, y| fb.seq(store(a, y), store(b, x))))
 }

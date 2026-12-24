@@ -87,12 +87,8 @@ impl Builder {
         }
         let before = self.left;
         let (c, x, y) = match (lhs, rhs) {
-            (Expr::If(c, x, y), _) => {
-                (c, self.relation(rel, x, rhs, holds, deeper)?, self.relation(rel, y, rhs, holds, deeper)?)
-            }
-            (_, Expr::If(c, x, y)) => {
-                (c, self.relation(rel, lhs, x, holds, deeper)?, self.relation(rel, lhs, y, holds, deeper)?)
-            }
+            (Expr::If(c, x, y), _) => (c, self.relation(rel, x, rhs, holds, deeper)?, self.relation(rel, y, rhs, holds, deeper)?),
+            (_, Expr::If(c, x, y)) => (c, self.relation(rel, lhs, x, holds, deeper)?, self.relation(rel, lhs, y, holds, deeper)?),
             _ => {
                 self.left = self.left.checked_sub(1)?;
                 return Some(Form::Lit(Fact { rel, lhs: lhs.clone(), rhs: rhs.clone(), holds }));

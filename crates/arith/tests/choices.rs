@@ -27,12 +27,7 @@ const STEPS: [i64; 6] = [-1, 1, 2, 3, 4, -2];
 fn walk(cases: usize) -> Vec<(Vec<Fact>, Fact)> {
     let values: Vec<i64> = STEPS.iter().copied().cycle().take(cases).collect();
     let step = table(&a(I), &values);
-    let hyps = vec![
-        lt(a(I), a(N)),
-        le(c(0), a(I)),
-        lt(c(0), step.clone()),
-        le(step.clone(), sub(a(N), a(I))),
-    ];
+    let hyps = vec![lt(a(I), a(N)), le(c(0), a(I)), lt(c(0), step.clone()), le(step.clone(), sub(a(N), a(I)))];
     let next = add(a(I), step.clone());
     vec![
         (hyps.clone(), lt(sub(a(N), next.clone()), sub(a(N), a(I)))),

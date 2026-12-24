@@ -50,7 +50,14 @@ fn induction_add_zero() {
                     &["k"],
                     ap(
                         x("cong"),
-                        vec![x("Nat"), x("Nat"), x("Nat.succ"), ap(x("add"), vec![x("k"), zero()]), x("k"), ap(x("add_zero"), vec![x("k")])],
+                        vec![
+                            x("Nat"),
+                            x("Nat"),
+                            x("Nat.succ"),
+                            ap(x("add"), vec![x("k"), zero()]),
+                            x("k"),
+                            ap(x("add_zero"), vec![x("k")]),
+                        ],
                     ),
                 ),
             ],
@@ -88,14 +95,7 @@ fn trans() -> Decl {
             p("h2", eq(x("A"), x("b"), x("c"))),
         ],
         eq(x("A"), x("a"), x("c")),
-        elim(
-            x("A"),
-            x("b"),
-            x("c"),
-            lam("y", x("A"), lam("_", eq(x("A"), x("b"), x("y")), eq(x("A"), x("a"), x("y")))),
-            x("h2"),
-            x("h1"),
-        ),
+        elim(x("A"), x("b"), x("c"), lam("y", x("A"), lam("_", eq(x("A"), x("b"), x("y")), eq(x("A"), x("a"), x("y")))), x("h2"), x("h1")),
     )
 }
 
@@ -111,14 +111,7 @@ fn subst() -> Decl {
             p("pa", ap(x("P"), vec![x("a")])),
         ],
         ap(x("P"), vec![x("b")]),
-        elim(
-            x("A"),
-            x("a"),
-            x("b"),
-            lam("y", x("A"), lam("_", eq(x("A"), x("a"), x("y")), ap(x("P"), vec![x("y")]))),
-            x("h"),
-            x("pa"),
-        ),
+        elim(x("A"), x("a"), x("b"), lam("y", x("A"), lam("_", eq(x("A"), x("a"), x("y")), ap(x("P"), vec![x("y")]))), x("h"), x("pa")),
     )
 }
 
@@ -177,20 +170,12 @@ fn is_tf() -> Decl {
         "IsTF",
         vec![p("b", x("Bool"))],
         0,
-        vec![
-            ("yes", vec![gp("p", eq(x("Bool"), x("b"), x("Bool.true")))]),
-            ("no", vec![gp("p", eq(x("Bool"), x("b"), x("Bool.false")))]),
-        ],
+        vec![("yes", vec![gp("p", eq(x("Bool"), x("b"), x("Bool.true")))]), ("no", vec![gp("p", eq(x("Bool"), x("b"), x("Bool.false")))])],
     )
 }
 
 fn not() -> Decl {
-    func(
-        "not",
-        vec![p("b", x("Bool"))],
-        x("Bool"),
-        mat(x("b"), vec![arm("true", &[], x("Bool.false")), arm("false", &[], x("Bool.true"))]),
-    )
+    func("not", vec![p("b", x("Bool"))], x("Bool"), mat(x("b"), vec![arm("true", &[], x("Bool.false")), arm("false", &[], x("Bool.true"))]))
 }
 
 #[test]
@@ -207,10 +192,7 @@ fn ghost_proof_field_and_match_with_equation() {
             ap(x("IsTF"), vec![nb()]),
             mat(
                 nb(),
-                vec![
-                    arm("true", &[], ap(x("IsTF.yes"), vec![nb(), x("h")])),
-                    arm("false", &[], ap(x("IsTF.no"), vec![nb(), x("h")])),
-                ],
+                vec![arm("true", &[], ap(x("IsTF.yes"), vec![nb(), x("h")])), arm("false", &[], ap(x("IsTF.no"), vec![nb(), x("h")]))],
             )
             .with("h"),
         ),
@@ -218,18 +200,10 @@ fn ghost_proof_field_and_match_with_equation() {
     // A positive integer: a runtime value with a ghost proof.
     ok(
         &mut env,
-        data(
-            "Pos",
-            vec![],
-            0,
-            vec![("mk", vec![p("n", x("i64")), gp("p", eq(x("Bool"), bin("i64.lt", int(0), x("n")), x("Bool.true")))])],
-        ),
+        data("Pos", vec![], 0, vec![("mk", vec![p("n", x("i64")), gp("p", eq(x("Bool"), bin("i64.lt", int(0), x("n")), x("Bool.true")))])]),
     );
     ok(&mut env, func("five", vec![], x("Pos"), ap(x("Pos.mk"), vec![int(5), refl(x("Bool"), x("Bool.true"))])));
-    ok(
-        &mut env,
-        func("val", vec![p("q", x("Pos"))], x("i64"), mat(x("q"), vec![arm("mk", &["n", "p"], x("n"))])),
-    );
+    ok(&mut env, func("val", vec![p("q", x("Pos"))], x("i64"), mat(x("q"), vec![arm("mk", &["n", "p"], x("n"))])));
     assert_eq!(show(&env, ap(x("val"), vec![x("five")])), "5");
 }
 
@@ -367,11 +341,7 @@ fn elaboration_fills_annotations() {
         "double",
         vec![p("n", x("Nat"))],
         x("Nat"),
-        let_(
-            "m",
-            x("n"),
-            mat(x("n"), vec![arm("zero", &[], zero()), arm("succ", &["k"], succ(succ(ap(x("double"), vec![x("k")]))))]),
-        ),
+        let_("m", x("n"), mat(x("n"), vec![arm("zero", &[], zero()), arm("succ", &["k"], succ(succ(ap(x("double"), vec![x("k")]))))])),
     );
     let Decl::Fn(f) = ok(&mut env, d) else { panic!("not a fn") };
     let Term::Let { ty: Some(ty), body, .. } = &*f.body else { panic!("let.ty not filled: {:?}", f.body) };
@@ -395,7 +365,10 @@ fn generalised_motive_is_recorded() {
     let Decl::Fn(f) = ok(&mut env, d) else { panic!() };
     let Term::Match { motive: Some(m), .. } = &*f.body else { panic!() };
     assert_eq!(pretty(&m.body, &["n".into(), "z".into()]), "Eq(Nat, z, z)");
-    assert_eq!(pretty(&f.body, &["n".into()]), "match n as n1 returns Eq(Nat, n1, n1) { zero => refl(Nat, Nat.zero), succ(k) => refl(Nat, Nat.succ(k)) }");
+    assert_eq!(
+        pretty(&f.body, &["n".into()]),
+        "match n as n1 returns Eq(Nat, n1, n1) { zero => refl(Nat, Nat.zero), succ(k) => refl(Nat, Nat.succ(k)) }"
+    );
 }
 
 #[test]
@@ -415,7 +388,14 @@ fn elaborated_declarations_recheck_identically() {
                     &["k"],
                     ap(
                         x("cong"),
-                        vec![x("Nat"), x("Nat"), x("Nat.succ"), ap(x("add"), vec![x("k"), zero()]), x("k"), ap(x("add_zero"), vec![x("k")])],
+                        vec![
+                            x("Nat"),
+                            x("Nat"),
+                            x("Nat.succ"),
+                            ap(x("add"), vec![x("k"), zero()]),
+                            x("k"),
+                            ap(x("add_zero"), vec![x("k")]),
+                        ],
                     ),
                 ),
             ],
@@ -452,15 +432,9 @@ fn scramble(t: &TermRef) -> TermRef {
         Term::Int { value, .. } => Term::Int { value: *value, span: sp },
         Term::Eq { ty, lhs, rhs, .. } => Term::Eq { ty: s(ty), lhs: s(lhs), rhs: s(rhs), span: sp },
         Term::Refl { ty, val, .. } => Term::Refl { ty: s(ty), val: s(val), span: sp },
-        Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => Term::EqElim {
-            ty: s(ty),
-            lhs: s(lhs),
-            rhs: s(rhs),
-            motive: s(motive),
-            proof: s(proof),
-            base: s(base),
-            span: sp,
-        },
+        Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => {
+            Term::EqElim { ty: s(ty), lhs: s(lhs), rhs: s(rhs), motive: s(motive), proof: s(proof), base: s(base), span: sp }
+        }
         Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, .. } => Term::Match {
             scrut: s(scrut),
             scrut_ty: scrut_ty.as_ref().map(s),
@@ -468,7 +442,13 @@ fn scramble(t: &TermRef) -> TermRef {
             motive: motive.as_ref().map(|m| Motive { name: nm(), body: s(&m.body) }),
             arms: arms
                 .iter()
-                .map(|a| Arm { ctor: a.ctor.clone(), binders: a.binders.iter().map(|_| nm()).collect(), mults: a.mults.clone(), body: s(&a.body), span: sp })
+                .map(|a| Arm {
+                    ctor: a.ctor.clone(),
+                    binders: a.binders.iter().map(|_| nm()).collect(),
+                    mults: a.mults.clone(),
+                    body: s(&a.body),
+                    span: sp,
+                })
                 .collect(),
             borrow: *borrow,
             span: sp,
@@ -480,10 +460,7 @@ fn scramble(t: &TermRef) -> TermRef {
         Term::Str { bytes, .. } => Term::Str { bytes: bytes.clone(), span: sp },
         Term::Float { bits, .. } => Term::Float { bits: *bits, span: sp },
         Term::Loop { vars, ret, body, .. } => Term::Loop {
-            vars: vars
-                .iter()
-                .map(|v| vow_core::LoopVar { mult: v.mult, name: nm(), ty: s(&v.ty), init: s(&v.init), span: sp })
-                .collect(),
+            vars: vars.iter().map(|v| vow_core::LoopVar { mult: v.mult, name: nm(), ty: s(&v.ty), init: s(&v.init), span: sp }).collect(),
             ret: s(ret),
             body: s(body),
             span: sp,
@@ -500,11 +477,8 @@ fn decl_hash_ignores_spans_and_binder_names() {
     let Decl::Fn(f) = add() else { panic!() };
     let mut g = f.clone();
     g.span = Span::new(3, 4, 5);
-    g.params = f
-        .params
-        .iter()
-        .map(|p| vow_core::Param { name: "q".into(), ty: scramble(&p.ty), span: Span::new(1, 1, 1), ..p.clone() })
-        .collect();
+    g.params =
+        f.params.iter().map(|p| vow_core::Param { name: "q".into(), ty: scramble(&p.ty), span: Span::new(1, 1, 1), ..p.clone() }).collect();
     g.ret = scramble(&f.ret);
     g.body = scramble(&f.body);
     let nat_hash = |n: &str| if n == "Nat" { Some([1u8; 32]) } else { None };
@@ -526,12 +500,7 @@ fn decl_hash_ignores_spans_and_binder_names() {
 #[test]
 fn holes_report_goal_and_context_and_checking_continues() {
     let mut env = prelude();
-    let d = func(
-        "f",
-        vec![p("n", x("Nat")), gp("m", x("Nat"))],
-        x("Nat"),
-        ap(x("add"), vec![hole(), succ(hole())]),
-    );
+    let d = func("f", vec![p("n", x("Nat")), gp("m", x("Nat"))], x("Nat"), ap(x("add"), vec![hole(), succ(hole())]));
     let ds = errs(&mut env, d);
     assert_eq!(codes(&ds), vec!["E2001", "E2001"]);
     for d in &ds {
@@ -601,11 +570,6 @@ fn pretty_printing() {
 fn moderate_depth_computation() {
     let mut env = prelude();
     // add(500, 500) == 1000 by refl: 500 unfoldings and a 1000-deep value.
-    let d = func(
-        "big",
-        vec![],
-        eq(x("Nat"), ap(x("add"), vec![num(500), num(500)]), num(1000)),
-        refl(x("Nat"), num(1000)),
-    );
+    let d = func("big", vec![], eq(x("Nat"), ap(x("add"), vec![num(500), num(500)]), num(1000)), refl(x("Nat"), num(1000)));
     ok(&mut env, d);
 }

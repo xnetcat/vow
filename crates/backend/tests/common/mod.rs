@@ -48,13 +48,7 @@ impl ProgramBuilder {
 
     /// Declares a function so that it can be called before it is defined.
     pub fn declare(&mut self, name: &str, params: &[Ty], ret: Ty) -> FuncId {
-        self.funcs.push(Func {
-            name: name.into(),
-            params: params.len() as u32,
-            locals: params.to_vec(),
-            ret,
-            body: Expr::Unit,
-        });
+        self.funcs.push(Func { name: name.into(), params: params.len() as u32, locals: params.to_vec(), ret, body: Expr::Unit });
         FuncId(self.funcs.len() as u32 - 1)
     }
 
@@ -116,13 +110,7 @@ impl Fb<'_> {
     }
 
     /// `match scrut { c(binders) => arm(c, binders) }` with one arm per constructor.
-    pub fn match_(
-        &mut self,
-        scrut: Expr,
-        ty: TypeId,
-        result: Ty,
-        mut arm: impl FnMut(&mut Self, u32, Vec<Expr>) -> Expr,
-    ) -> Expr {
+    pub fn match_(&mut self, scrut: Expr, ty: TypeId, result: Ty, mut arm: impl FnMut(&mut Self, u32, Vec<Expr>) -> Expr) -> Expr {
         let ctors: Vec<Vec<Ty>> = self.types[ty.0 as usize].ctors.iter().map(|c| c.fields.clone()).collect();
         let arms = ctors
             .iter()
@@ -315,7 +303,8 @@ pub fn emit_wasm_in(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Res
 const MOST_MEMORY: Option<u64> = Some(4 << 30);
 /// A module in which a `Par` runs its calls on threads.
 pub fn emit_wasm_threads(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Vec<u8> {
-    vow_backend::emit_wasm(p, &Options { optimize, bounds_checks, threads: true, ..Options::default() }).expect("emit a module with threads")
+    vow_backend::emit_wasm(p, &Options { optimize, bounds_checks, threads: true, ..Options::default() })
+        .expect("emit a module with threads")
 }
 
 pub fn emit_native(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Result<Vec<u8>, BackendError> {
@@ -471,10 +460,28 @@ pub fn expected_interface(p: &Program) -> (String, String) {
         }
     }
     p.funcs.iter().for_each(|f| walk(&f.body, &mut used));
-    let memory = [PrimOp::Load64, PrimOp::Store64, PrimOp::Load8, PrimOp::Store8, PrimOp::Fill64, PrimOp::MemSize, PrimOp::MemGrow, PrimOp::PrintBytes]
-        .iter()
-        .chain(&[PrimOp::FLoad, PrimOp::FStore, PrimOp::Load16, PrimOp::Store16, PrimOp::Load32, PrimOp::Store32, PrimOp::FLoad32, PrimOp::FStore32])
-        .any(|op| used.contains(op));
+    let memory = [
+        PrimOp::Load64,
+        PrimOp::Store64,
+        PrimOp::Load8,
+        PrimOp::Store8,
+        PrimOp::Fill64,
+        PrimOp::MemSize,
+        PrimOp::MemGrow,
+        PrimOp::PrintBytes,
+    ]
+    .iter()
+    .chain(&[
+        PrimOp::FLoad,
+        PrimOp::FStore,
+        PrimOp::Load16,
+        PrimOp::Store16,
+        PrimOp::Load32,
+        PrimOp::Store32,
+        PrimOp::FLoad32,
+        PrimOp::FStore32,
+    ])
+    .any(|op| used.contains(op));
     let sys = used.iter().any(|op| matches!(op, PrimOp::Sys(_)));
     let memory = memory || sys || !p.data.is_empty();
     let mut imports = Vec::new();
@@ -793,7 +800,12 @@ fn run_jobs(engine: &str, jobs: &[(Vec<u8>, Vec<Call>)], more: &str) -> Vec<Wasm
                 format!("[{}]", items.join(","))
             })
             .collect();
-        spec.push_str(&format!("{}{{\"path\":{:?},\"calls\":[{}]{more}}}", if i > 0 { "," } else { "" }, p.display().to_string(), calls.join(",")));
+        spec.push_str(&format!(
+            "{}{{\"path\":{:?},\"calls\":[{}]{more}}}",
+            if i > 0 { "," } else { "" },
+            p.display().to_string(),
+            calls.join(",")
+        ));
         paths.push(p);
     }
     spec.push(']');
@@ -859,10 +871,7 @@ pub fn run_wasm_batch(modules: &[Vec<u8>]) -> Vec<Result<Outcome, String>> {
 
 pub fn run_wasm_batch_in(engine: &str, modules: &[Vec<u8>]) -> Vec<Result<Outcome, String>> {
     let jobs: Vec<(Vec<u8>, Vec<Call>)> = modules.iter().map(|m| (m.clone(), vec![("main", vec![])])).collect();
-    run_wasm_sessions_in(engine, &jobs)
-        .into_iter()
-        .map(|r| r.map(|(_, s)| Outcome { output: s.output, exit: s.exits[0] }))
-        .collect()
+    run_wasm_sessions_in(engine, &jobs).into_iter().map(|r| r.map(|(_, s)| Outcome { output: s.output, exit: s.exits[0] })).collect()
 }
 
 /// Runs an executable for this machine (an ELF file, or a Mach-O file on macOS), under
@@ -871,12 +880,7 @@ pub fn run_wasm_batch_in(engine: &str, modules: &[Vec<u8>]) -> Vec<Result<Outcom
 pub fn run_elf_limited(elf: &[u8], limit_kib: Option<u64>) -> Result<(Vec<u8>, i32), String> {
     let path = scratch_path("program", "elf");
     {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o755)
-            .open(&path)
-            .expect("create elf");
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&path).expect("create elf");
         f.write_all(elf).expect("write elf");
     }
     // Another test thread may fork while this file is open for writing, which makes exec
@@ -902,11 +906,7 @@ pub fn run_elf_limited(elf: &[u8], limit_kib: Option<u64>) -> Result<(Vec<u8>, i
     let _ = std::fs::remove_file(&path);
     match output.status.code() {
         Some(code) => Ok((output.stdout, code)),
-        None => Err(format!(
-            "killed by a signal: {:?}; printed {:?}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout)
-        )),
+        None => Err(format!("killed by a signal: {:?}; printed {:?}", output.status, String::from_utf8_lossy(&output.stdout))),
     }
 }
 
@@ -1076,8 +1076,7 @@ pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
         executables.extend(LONG_BRANCHES.iter().filter_map(|mode| emit_with_long_branches(p, *mode)));
         (NATIVE_MODES.map(wasm).to_vec(), executables)
     });
-    let modules: Vec<(Vec<u8>, Vec<Call>)> =
-        emitted.iter().flat_map(|e| &e.0).map(|w| (w.clone(), vec![("main", vec![])])).collect();
+    let modules: Vec<(Vec<u8>, Vec<Call>)> = emitted.iter().flat_map(|e| &e.0).map(|w| (w.clone(), vec![("main", vec![])])).collect();
     let natively = emitted.iter().enumerate().filter(|(i, _)| runs_natively(*i, programs.len()));
     let elfs: Vec<&Vec<u8>> = natively.flat_map(|(_, e)| &e.1).collect();
     let mut wasm_runs = run_wasm_sessions(&modules).into_iter();

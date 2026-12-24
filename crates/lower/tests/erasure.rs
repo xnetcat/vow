@@ -216,10 +216,7 @@ fn self_tail_calls_stay_in_tail_position() {
     let (walk_id, walk) = p.funcs.iter().enumerate().find(|(_, f)| f.name == "walk").expect("walk");
     let mut t = Vec::new();
     tails(&walk.body, &mut t);
-    let self_calls = t
-        .iter()
-        .filter(|e| matches!(e, Expr::Call { func, .. } if func.0 as usize == walk_id))
-        .count();
+    let self_calls = t.iter().filter(|e| matches!(e, Expr::Call { func, .. } if func.0 as usize == walk_id)).count();
     assert_eq!(self_calls, 2, "{t:?}");
     assert_eq!(run_fuel(&p, 10_000_000), (vec![], 1));
 }

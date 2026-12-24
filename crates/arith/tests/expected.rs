@@ -21,128 +21,40 @@ fn must_prove(big: i64) -> Vec<Case> {
     let (lo, hi) = (|| a(I), || a(N));
     let (x, y, z) = (|| a(I), || a(N), || a(J));
     vec![
-        (
-            "i < n => i + 1 <= n",
-            vec![lt(i(), n())],
-            le(add(i(), c(1)), n()),
-        ),
+        ("i < n => i + 1 <= n", vec![lt(i(), n())], le(add(i(), c(1)), n())),
         ("i < n => i <= n", vec![lt(i(), n())], le(i(), n())),
-        (
-            "0 <= i, i < n => 0 <= i + 1",
-            vec![le(c(0), i()), lt(i(), n())],
-            le(c(0), add(i(), c(1))),
-        ),
-        (
-            "a <= b, b <= c => a <= c",
-            vec![le(x(), y()), le(y(), z())],
-            le(x(), z()),
-        ),
-        (
-            "a < b, b <= c => a < c",
-            vec![lt(x(), y()), le(y(), z())],
-            lt(x(), z()),
-        ),
-        (
-            "a <= b, b < c => a < c",
-            vec![le(x(), y()), lt(y(), z())],
-            lt(x(), z()),
-        ),
-        (
-            "a < b, b < c => a < c",
-            vec![lt(x(), y()), lt(y(), z())],
-            lt(x(), z()),
-        ),
-        (
-            "a < b, b < c => a + 1 < c",
-            vec![lt(x(), y()), lt(y(), z())],
-            lt(add(x(), c(1)), z()),
-        ),
-        (
-            "0 < n => n - 1 < n",
-            vec![lt(c(0), n())],
-            lt(sub(n(), c(1)), n()),
-        ),
-        (
-            "0 < n => 0 <= n - 1",
-            vec![lt(c(0), n())],
-            le(c(0), sub(n(), c(1))),
-        ),
-        (
-            "not (i < n), i <= n => i == n",
-            vec![not(lt(i(), n())), le(i(), n())],
-            eq(i(), n()),
-        ),
-        (
-            "not (a < b) => b <= a",
-            vec![not(lt(x(), y()))],
-            le(y(), x()),
-        ),
-        (
-            "not (a <= b) => b < a",
-            vec![not(le(x(), y()))],
-            lt(y(), x()),
-        ),
+        ("0 <= i, i < n => 0 <= i + 1", vec![le(c(0), i()), lt(i(), n())], le(c(0), add(i(), c(1)))),
+        ("a <= b, b <= c => a <= c", vec![le(x(), y()), le(y(), z())], le(x(), z())),
+        ("a < b, b <= c => a < c", vec![lt(x(), y()), le(y(), z())], lt(x(), z())),
+        ("a <= b, b < c => a < c", vec![le(x(), y()), lt(y(), z())], lt(x(), z())),
+        ("a < b, b < c => a < c", vec![lt(x(), y()), lt(y(), z())], lt(x(), z())),
+        ("a < b, b < c => a + 1 < c", vec![lt(x(), y()), lt(y(), z())], lt(add(x(), c(1)), z())),
+        ("0 < n => n - 1 < n", vec![lt(c(0), n())], lt(sub(n(), c(1)), n())),
+        ("0 < n => 0 <= n - 1", vec![lt(c(0), n())], le(c(0), sub(n(), c(1)))),
+        ("not (i < n), i <= n => i == n", vec![not(lt(i(), n())), le(i(), n())], eq(i(), n())),
+        ("not (a < b) => b <= a", vec![not(lt(x(), y()))], le(y(), x())),
+        ("not (a <= b) => b < a", vec![not(le(x(), y()))], lt(y(), x())),
         ("=> a <= a", vec![], le(x(), x())),
-        (
-            "lo <= hi, not (lo == hi) => lo < hi",
-            vec![le(lo(), hi()), not(eq(lo(), hi()))],
-            lt(lo(), hi()),
-        ),
-        (
-            "0 <= i, i < n, 0 <= j, j < i => j < n",
-            vec![le(c(0), i()), lt(i(), n()), le(c(0), j()), lt(j(), i())],
-            lt(j(), n()),
-        ),
-        (
-            "0 <= lo, lo < hi => 0 <= hi - lo",
-            vec![le(c(0), lo()), lt(lo(), hi())],
-            le(c(0), sub(hi(), lo())),
-        ),
+        ("lo <= hi, not (lo == hi) => lo < hi", vec![le(lo(), hi()), not(eq(lo(), hi()))], lt(lo(), hi())),
+        ("0 <= i, i < n, 0 <= j, j < i => j < n", vec![le(c(0), i()), lt(i(), n()), le(c(0), j()), lt(j(), i())], lt(j(), n())),
+        ("0 <= lo, lo < hi => 0 <= hi - lo", vec![le(c(0), lo()), lt(lo(), hi())], le(c(0), sub(hi(), lo()))),
         (
             "0 <= lo, lo < hi => hi - (lo + 1) < hi - lo",
             vec![le(c(0), lo()), lt(lo(), hi())],
             lt(sub(hi(), add(lo(), c(1))), sub(hi(), lo())),
         ),
-        (
-            "0 <= lo, lo < hi => 0 <= hi - (lo + 1)",
-            vec![le(c(0), lo()), lt(lo(), hi())],
-            le(c(0), sub(hi(), add(lo(), c(1)))),
-        ),
-        (
-            "0 <= i, i < n, n <= big => 2 * i < 2 * big",
-            vec![le(c(0), i()), lt(i(), n()), le(n(), c(big))],
-            lt(mul(c(2), i()), c(2 * big)),
-        ),
+        ("0 <= lo, lo < hi => 0 <= hi - (lo + 1)", vec![le(c(0), lo()), lt(lo(), hi())], le(c(0), sub(hi(), add(lo(), c(1))))),
+        ("0 <= i, i < n, n <= big => 2 * i < 2 * big", vec![le(c(0), i()), lt(i(), n()), le(n(), c(big))], lt(mul(c(2), i()), c(2 * big))),
         (
             "0 <= i, i < n, n <= big => i * 2 + 1 < 2 * n + 1",
             vec![le(c(0), i()), lt(i(), n()), le(n(), c(big))],
             lt(add(mul(i(), c(2)), c(1)), add(mul(c(2), n()), c(1))),
         ),
-        (
-            "x == y, y < z => x < z",
-            vec![eq(x(), y()), lt(y(), z())],
-            lt(x(), z()),
-        ),
-        (
-            "a < b, b < a => a == b + 7",
-            vec![lt(x(), y()), lt(y(), x())],
-            eq(x(), add(y(), c(7))),
-        ),
-        (
-            "a < b, b < a => 0 <= x * x",
-            vec![lt(x(), y()), lt(y(), x())],
-            le(c(0), mul(a(X), a(X))),
-        ),
-        (
-            "0 <= i, i < len => i < len",
-            vec![le(c(0), i()), lt(i(), n())],
-            lt(i(), n()),
-        ),
-        (
-            "=> i + 1 == 1 + i",
-            vec![],
-            eq(add(i(), c(1)), add(c(1), i())),
-        ),
+        ("x == y, y < z => x < z", vec![eq(x(), y()), lt(y(), z())], lt(x(), z())),
+        ("a < b, b < a => a == b + 7", vec![lt(x(), y()), lt(y(), x())], eq(x(), add(y(), c(7)))),
+        ("a < b, b < a => 0 <= x * x", vec![lt(x(), y()), lt(y(), x())], le(c(0), mul(a(X), a(X)))),
+        ("0 <= i, i < len => i < len", vec![le(c(0), i()), lt(i(), n())], lt(i(), n())),
+        ("=> i + 1 == 1 + i", vec![], eq(add(i(), c(1)), add(c(1), i()))),
         // Division by a literal (binary search's midpoint, LANGUAGE.md 8.1).
         (
             "0 <= lo, lo < hi => lo <= lo + (hi - lo) / 2",
@@ -159,41 +71,17 @@ fn must_prove(big: i64) -> Vec<Case> {
             vec![le(c(0), lo()), le(lo(), hi())],
             le(add(lo(), div(sub(hi(), lo()), c(2))), hi()),
         ),
-        (
-            "0 <= x => 0 <= x % 7 and x % 7 < 7",
-            vec![le(c(0), x())],
-            lt(rem(x(), c(7)), c(7)),
-        ),
+        ("0 <= x => 0 <= x % 7 and x % 7 < 7", vec![le(c(0), x())], lt(rem(x(), c(7)), c(7))),
         ("=> -7 < x % 7", vec![], lt(c(-7), rem(x(), c(7)))),
         ("=> x % -7 < 7", vec![], lt(rem(x(), c(-7)), c(7))),
-        (
-            "x < 0 => x % 3 <= 0",
-            vec![lt(x(), c(0))],
-            le(rem(x(), c(3)), c(0)),
-        ),
-        (
-            "=> x == 3 * (x / 3) + x % 3",
-            vec![],
-            eq(x(), add(mul(c(3), div(x(), c(3))), rem(x(), c(3)))),
-        ),
-        (
-            "0 <= x => x / 2 <= x",
-            vec![le(c(0), x())],
-            le(div(x(), c(2)), x()),
-        ),
-        (
-            "0 <= x => 0 <= x / 4",
-            vec![le(c(0), x())],
-            le(c(0), div(x(), c(4))),
-        ),
+        ("x < 0 => x % 3 <= 0", vec![lt(x(), c(0))], le(rem(x(), c(3)), c(0))),
+        ("=> x == 3 * (x / 3) + x % 3", vec![], eq(x(), add(mul(c(3), div(x(), c(3))), rem(x(), c(3))))),
+        ("0 <= x => x / 2 <= x", vec![le(c(0), x())], le(div(x(), c(2)), x())),
+        ("0 <= x => 0 <= x / 4", vec![le(c(0), x())], le(c(0), div(x(), c(4)))),
         ("=> x / 1 == x", vec![], eq(div(x(), c(1)), x())),
         ("=> x % -1 == 0", vec![], eq(rem(x(), c(-1)), c(0))),
         ("=> x / -1 == 0 - x", vec![], eq(div(x(), c(-1)), sub(c(0), x()))),
-        (
-            "x / y == x / y (same divisor, not a literal)",
-            vec![],
-            eq(div(x(), y()), div(x(), y())),
-        ),
+        ("x / y == x / y (same divisor, not a literal)", vec![], eq(div(x(), y()), div(x(), y()))),
         ("=> 7 / -2 == -3", vec![], eq(div(c(7), c(-2)), c(-3))),
         ("=> -7 % 2 == -1", vec![], eq(rem(c(-7), c(2)), c(-1))),
         // Bit operations: masks (of any value, also negative), shifts, and how they relate.
@@ -225,16 +113,8 @@ fn must_prove(big: i64) -> Vec<Case> {
         ("0 <= x => 0 <= x >>> y", vec![le(c(0), x())], le(c(0), shr_u(x(), y()))),
         ("=> x << 2 == 4 * x", vec![], eq(shl(x(), c(2)), mul(c(4), x()))),
         ("=> x << 0 == x", vec![], eq(shl(x(), c(0)), x())),
-        (
-            "0 <= lo < hi => lo + ((hi - lo) >>> 1) < hi",
-            vec![le(c(0), x()), lt(x(), y())],
-            lt(add(x(), shr_u(sub(y(), x()), c(1))), y()),
-        ),
-        (
-            "0 <= x, y < 4 => x ^ y < 4",
-            vec![le(c(0), x()), lt(x(), c(4)), le(c(0), y()), lt(y(), c(4))],
-            lt(xor(x(), y()), c(4)),
-        ),
+        ("0 <= lo < hi => lo + ((hi - lo) >>> 1) < hi", vec![le(c(0), x()), lt(x(), y())], lt(add(x(), shr_u(sub(y(), x()), c(1))), y())),
+        ("0 <= x, y < 4 => x ^ y < 4", vec![le(c(0), x()), lt(x(), c(4)), le(c(0), y()), lt(y(), c(4))], lt(xor(x(), y()), c(4))),
         (
             "0 <= x, y < 3 => (x | y) & 3 is in 0..4",
             vec![le(c(0), x()), lt(x(), c(3)), le(c(0), y()), lt(y(), c(3))],
@@ -253,74 +133,26 @@ fn must_refuse() -> Vec<Case> {
     let (i, n, j) = (|| a(I), || a(N), || a(J));
     vec![
         ("=> i < i + 1", vec![], lt(i(), add(i(), c(1)))),
-        (
-            "0 <= b => a <= a + b",
-            vec![le(c(0), n())],
-            le(i(), add(i(), n())),
-        ),
-        (
-            "0 <= n => 0 <= n + 1",
-            vec![le(c(0), n())],
-            le(c(0), add(n(), c(1))),
-        ),
-        (
-            "a < b => a - b < 0",
-            vec![lt(i(), n())],
-            lt(sub(i(), n()), c(0)),
-        ),
+        ("0 <= b => a <= a + b", vec![le(c(0), n())], le(i(), add(i(), n()))),
+        ("0 <= n => 0 <= n + 1", vec![le(c(0), n())], le(c(0), add(n(), c(1)))),
+        ("a < b => a - b < 0", vec![lt(i(), n())], lt(sub(i(), n()), c(0))),
         ("=> 0 <= x * x", vec![], le(c(0), mul(a(X), a(X)))),
-        (
-            "0 <= i, i < len => j < len (no leak)",
-            vec![le(c(0), i()), lt(i(), n())],
-            lt(j(), n()),
-        ),
-        (
-            "0 <= i, i < len => 0 <= j (no leak)",
-            vec![le(c(0), i()), lt(i(), n())],
-            le(c(0), j()),
-        ),
-        (
-            "i < n => i + 2 <= n",
-            vec![lt(i(), n())],
-            le(add(i(), c(2)), n()),
-        ),
-        (
-            "lo <= hi => 0 <= hi - lo",
-            vec![le(i(), n())],
-            le(c(0), sub(n(), i())),
-        ),
+        ("0 <= i, i < len => j < len (no leak)", vec![le(c(0), i()), lt(i(), n())], lt(j(), n())),
+        ("0 <= i, i < len => 0 <= j (no leak)", vec![le(c(0), i()), lt(i(), n())], le(c(0), j())),
+        ("i < n => i + 2 <= n", vec![lt(i(), n())], le(add(i(), c(2)), n())),
+        ("lo <= hi => 0 <= hi - lo", vec![le(i(), n())], le(c(0), sub(n(), i()))),
         ("=> n - 1 < n", vec![], lt(sub(n(), c(1)), n())),
-        (
-            "=> i * 2 == i + i is valid; => i * 2 < i + i is not",
-            vec![],
-            lt(mul(i(), c(2)), add(i(), i())),
-        ),
-        (
-            "=> 2 * i != 1 is valid; => 2 * i != 2 is not",
-            vec![],
-            not(eq(mul(c(2), i()), c(2))),
-        ),
-        (
-            "a <= b => a <= b - 1",
-            vec![le(i(), n())],
-            le(i(), sub(n(), c(1))),
-        ),
+        ("=> i * 2 == i + i is valid; => i * 2 < i + i is not", vec![], lt(mul(i(), c(2)), add(i(), i()))),
+        ("=> 2 * i != 1 is valid; => 2 * i != 2 is not", vec![], not(eq(mul(c(2), i()), c(2)))),
+        ("a <= b => a <= b - 1", vec![le(i(), n())], le(i(), sub(n(), c(1)))),
         // Division: truncation toward zero, the sign of the remainder, `MIN / -1`, and no
         // knowledge about a divisor that is not a literal (or is 0).
         ("=> 0 <= x % 2 (x may be negative)", vec![], le(c(0), rem(i(), c(2)))),
-        (
-            "x < 0 => x / 2 * 2 <= x (that is floor, not truncation)",
-            vec![lt(i(), c(0))],
-            le(mul(div(i(), c(2)), c(2)), i()),
-        ),
+        ("x < 0 => x / 2 * 2 <= x (that is floor, not truncation)", vec![lt(i(), c(0))], le(mul(div(i(), c(2)), c(2)), i())),
         ("x < 0 => 0 < x / -1 (false only at MIN: MIN / -1 = MIN)", vec![lt(i(), c(0))], lt(c(0), div(i(), c(-1)))),
         ("x < 0 => x % -1 < 0", vec![lt(i(), c(0))], lt(rem(i(), c(-1)), c(0))),
         ("=> x % 2 < 1", vec![le(c(0), i())], lt(rem(i(), c(2)), c(1))),
-        (
-            "0 <= x, 0 < y => x / y <= x / 2 (y unknown)",
-            vec![le(c(0), i()), lt(c(0), n())],
-            le(div(i(), n()), div(i(), c(2))),
-        ),
+        ("0 <= x, 0 < y => x / y <= x / 2 (y unknown)", vec![le(c(0), i()), lt(c(0), n())], le(div(i(), n()), div(i(), c(2)))),
         ("=> x / 0 == 0 (division by zero is unknown)", vec![], eq(div(i(), c(0)), c(0))),
         ("=> x % 0 == x", vec![], eq(rem(i(), c(0)), i())),
         (
@@ -328,20 +160,12 @@ fn must_refuse() -> Vec<Case> {
             vec![le(c(0), i()), le(i(), n())],
             lt(add(i(), div(sub(n(), i()), c(2))), n()),
         ),
-        (
-            "lo < hi => lo <= lo + (hi - lo) / 2 (hi - lo may wrap)",
-            vec![lt(i(), n())],
-            le(i(), add(i(), div(sub(n(), i()), c(2)))),
-        ),
+        ("lo < hi => lo <= lo + (hi - lo) / 2 (hi - lo may wrap)", vec![lt(i(), n())], le(i(), add(i(), div(sub(n(), i()), c(2))))),
         // Bit operations.
         ("=> x & 3 < 3", vec![], lt(and(i(), c(3)), c(3))),
         ("=> x & 3 <= x (x may be negative)", vec![], le(and(i(), c(3)), i())),
         ("=> x & 5 <= 3 (5 is not a power of two less one)", vec![], le(and(i(), c(5)), c(3))),
-        (
-            "0 <= x < 4, 0 <= y < 2 => x | y < 2",
-            vec![le(c(0), i()), lt(i(), c(4)), le(c(0), n()), lt(n(), c(2))],
-            lt(or(i(), n()), c(2)),
-        ),
+        ("0 <= x < 4, 0 <= y < 2 => x | y < 2", vec![le(c(0), i()), lt(i(), c(4)), le(c(0), n()), lt(n(), c(2))], lt(or(i(), n()), c(2))),
         ("0 <= x < 4 => 0 <= x ^ y (y may be negative)", vec![le(c(0), i()), lt(i(), c(4))], le(c(0), xor(i(), n()))),
         ("=> 0 <= x & y", vec![], le(c(0), and(i(), n()))),
         ("=> x & (cap - 1) < cap (cap may be 0)", vec![le(c(0), n())], lt(and(i(), sub(n(), c(1))), n())),
@@ -357,11 +181,7 @@ fn must_refuse() -> Vec<Case> {
         ("0 <= x => 0 <= x << 1 (it may wrap)", vec![le(c(0), i())], le(c(0), shl(i(), c(1)))),
         ("0 <= x => 0 <= x << y", vec![le(c(0), i())], le(c(0), shl(i(), n()))),
         ("=> x >>> y == y >>> x", vec![], eq(shr_u(i(), n()), shr_u(n(), i()))),
-        (
-            "0 <= x, y < 3 => x | y < 3",
-            vec![le(c(0), i()), lt(i(), c(3)), le(c(0), n()), lt(n(), c(3))],
-            lt(or(i(), n()), c(3)),
-        ),
+        ("0 <= x, y < 3 => x | y < 3", vec![le(c(0), i()), lt(i(), c(3)), le(c(0), n()), lt(n(), c(3))], lt(or(i(), n()), c(3))),
         ("x < 4, y < 4 => x ^ y < 4 (they may be negative)", vec![lt(i(), c(4)), lt(n(), c(4))], lt(xor(i(), n()), c(4))),
     ]
 }
@@ -371,16 +191,8 @@ fn must_refuse() -> Vec<Case> {
 fn wrapping_identities() -> Vec<Case> {
     let (i, n) = (|| a(I), || a(N));
     vec![
-        (
-            "=> a + b - b == a",
-            vec![],
-            eq(sub(add(i(), n()), n()), i()),
-        ),
-        (
-            "=> i * 2 == i + i",
-            vec![],
-            eq(mul(i(), c(2)), add(i(), i())),
-        ),
+        ("=> a + b - b == a", vec![], eq(sub(add(i(), n()), n()), i())),
+        ("=> i * 2 == i + i", vec![], eq(mul(i(), c(2)), add(i(), i()))),
         ("=> not (2 * i == 1)", vec![], not(eq(mul(c(2), i()), c(1)))),
     ]
 }
@@ -403,11 +215,7 @@ fn expected_proofs_at_width_64() {
 
 #[test]
 fn expected_refusals_at_width_64() {
-    let wrong: Vec<_> = must_refuse()
-        .into_iter()
-        .filter(|(_, h, g)| prove(h, g))
-        .map(|c| c.0)
-        .collect();
+    let wrong: Vec<_> = must_refuse().into_iter().filter(|(_, h, g)| prove(h, g)).map(|c| c.0).collect();
     assert!(wrong.is_empty(), "proved although false: {wrong:#?}");
 }
 
@@ -415,40 +223,19 @@ fn expected_refusals_at_width_64() {
 fn expectations_hold_by_brute_force() {
     for w in [4, 5, 6] {
         for (name, hyps, goal) in must_prove(3) {
-            assert!(hyps
-                .iter()
-                .chain([&goal])
-                .all(|f| small(&f.lhs) && small(&f.rhs)));
-            assert!(
-                valid(w, &hyps, &goal),
-                "width {w}: expected proof is invalid: {name}"
-            );
+            assert!(hyps.iter().chain([&goal]).all(|f| small(&f.lhs) && small(&f.rhs)));
+            assert!(valid(w, &hyps, &goal), "width {w}: expected proof is invalid: {name}");
             // Not required, but the same shape should go through at small widths too.
-            assert!(
-                prove_width(w, &hyps, &goal),
-                "width {w}: not proved: {name}"
-            );
+            assert!(prove_width(w, &hyps, &goal), "width {w}: not proved: {name}");
         }
         for (name, hyps, goal) in must_refuse() {
-            assert!(
-                !valid(w, &hyps, &goal),
-                "width {w}: expected refusal is valid: {name}"
-            );
-            assert!(
-                !prove_width(w, &hyps, &goal),
-                "width {w}: proved although false: {name}"
-            );
+            assert!(!valid(w, &hyps, &goal), "width {w}: expected refusal is valid: {name}");
+            assert!(!prove_width(w, &hyps, &goal), "width {w}: proved although false: {name}");
         }
         for (name, hyps, goal) in wrapping_identities() {
-            assert!(
-                valid(w, &hyps, &goal),
-                "width {w}: identity is invalid: {name}"
-            );
+            assert!(valid(w, &hyps, &goal), "width {w}: identity is invalid: {name}");
             // Sound either way; record what the solver does.
-            println!(
-                "width {w}: {name}: proved = {}",
-                prove_width(w, &hyps, &goal)
-            );
+            println!("width {w}: {name}: proved = {}", prove_width(w, &hyps, &goal));
         }
     }
     for (name, hyps, goal) in wrapping_identities() {

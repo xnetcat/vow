@@ -308,17 +308,8 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
     asm.jmp(write_all);
 
     // out(rsi = bytes, rdx = how many > 0)
-    let (full, ask, copy, long, words, small, one, last, set) = (
-        asm.label(),
-        asm.label(),
-        asm.label(),
-        asm.label(),
-        asm.label(),
-        asm.label(),
-        asm.label(),
-        asm.label(),
-        asm.label(),
-    );
+    let (full, ask, copy, long, words, small, one, last, set) =
+        (asm.label(), asm.label(), asm.label(), asm.label(), asm.label(), asm.label(), asm.label(), asm.label(), asm.label());
     asm.bind(rt.raw_out);
     alu_imm(asm, 7, MODE, HOLD);
     asm.jcc(CC_NE, ask);

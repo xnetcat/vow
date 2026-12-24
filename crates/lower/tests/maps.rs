@@ -37,7 +37,11 @@ impl<V: Clone> Model<V> {
     }
     /// The key that a removal takes: mostly one that is there.
     fn chosen(&self, op: i64, k: i64) -> i64 {
-        if op == 0 || self.entries.is_empty() { k } else { self.entries[k as usize % self.entries.len()].0 }
+        if op == 0 || self.entries.is_empty() {
+            k
+        } else {
+            self.entries[k as usize % self.entries.len()].0
+        }
     }
     fn remove(&mut self, k: i64) -> Option<V> {
         let i = self.at.remove(&k)?;

@@ -7,7 +7,7 @@
 //! once stays on the operand stack where the order of loads and stores allows it; the others
 //! have locals, which are used again when their value is no longer needed.
 
-use super::{Kernel, Lane, Reg, ReduceOp, Version, Vi, Vop, NO};
+use super::{Kernel, Lane, ReduceOp, Reg, Version, Vi, Vop, NO};
 use crate::mir::Map;
 use crate::wasm::{op, sleb, uleb, Shared};
 use std::rc::Rc;

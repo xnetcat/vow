@@ -99,11 +99,7 @@ fn attack_linear_type_as_type_argument() {
     ok(&mut env, pair());
     rejects(&mut env, func("a1", vec![gp("q", ap(x("Pair"), vec![x("Str"), x("i64")]))], x("Unit"), unit()), "E2002");
     ok(&mut env, func("L", vec![p("u", x("Unit"))], own(), x("Str")));
-    rejects(
-        &mut env,
-        func("a2", vec![gp("q", ap(x("Pair"), vec![ap(x("L"), vec![unit()]), x("i64")]))], x("Unit"), unit()),
-        "E2002",
-    );
+    rejects(&mut env, func("a2", vec![gp("q", ap(x("Pair"), vec![ap(x("L"), vec![unit()]), x("i64")]))], x("Unit"), unit()), "E2002");
     rejects(
         &mut env,
         func(
@@ -115,17 +111,9 @@ fn attack_linear_type_as_type_argument() {
         "E2002",
     );
     let m = mat(x("b"), vec![arm("true", &[], x("Str")), arm("false", &[], x("Str"))]).ret("z", own());
-    rejects(
-        &mut env,
-        func("a4", vec![gp("b", x("Bool")), gp("q", ap(x("Pair"), vec![m, x("i64")]))], x("Unit"), unit()),
-        "E2002",
-    );
+    rejects(&mut env, func("a4", vec![gp("b", x("Bool")), gp("q", ap(x("Pair"), vec![m, x("i64")]))], x("Unit"), unit()), "E2002");
     // A type-level function over `Type` cannot be applied to a linear type either.
-    rejects(
-        &mut env,
-        func("a5", vec![gp("F", arr(typ(), typ())), gp("q", ap(x("F"), vec![x("Str")]))], x("Unit"), unit()),
-        "E2002",
-    );
+    rejects(&mut env, func("a5", vec![gp("F", arr(typ(), typ())), gp("q", ap(x("F"), vec![x("Str")]))], x("Unit"), unit()), "E2002");
     // A polymorphic function cannot be instantiated at a linear type to copy a value.
     ok(&mut env, func("id", vec![gp("T", typ()), p("v", x("T"))], x("T"), x("v")));
     rejects(&mut env, func("dup", vec![p("s", x("Str"))], x("Str"), ap(x("id"), vec![x("Str"), x("s")])), "E2002");
@@ -220,7 +208,10 @@ fn arm_multiplicities() {
     let Term::Match { arms, .. } = &*arms[0].body else { panic!() };
     assert_eq!(arms[0].mults, vec![Mult::Ref, Mult::Many, Mult::Ghost]);
     // A non-linear data type has no linear binders.
-    let f = fn_of(ok(&mut env, func("nn", vec![p("n", x("Nat"))], x("Nat"), mat(x("n"), vec![arm("zero", &[], zero()), arm("succ", &["k"], x("k"))]))));
+    let f = fn_of(ok(
+        &mut env,
+        func("nn", vec![p("n", x("Nat"))], x("Nat"), mat(x("n"), vec![arm("zero", &[], zero()), arm("succ", &["k"], x("k"))])),
+    ));
     let Term::Match { arms, .. } = &*f.body else { panic!() };
     assert_eq!(arms[1].mults, vec![Mult::Many]);
 }
@@ -373,7 +364,8 @@ fn loops_in_procs() {
     // As the value of a let, in a match arm, and nested.
     ok(&mut env, proc_("sum2", vec![p("n", x("i64"))], x("i64"), let_("r", sum_loop(), add_(x("r"), int(1)))));
     ok(&mut env, proc_("sum3", vec![p("n", x("i64")), p("b", x("Bool"))], x("i64"), if_(x("b"), sum_loop(), int(0))));
-    let inner = loop_(vec![lv("j", x("i64"), int(0))], x("i64"), if_(bin("i64.lt", x("j"), int(3)), cont(vec![add_(x("j"), int(1))]), brk(x("j"))));
+    let inner =
+        loop_(vec![lv("j", x("i64"), int(0))], x("i64"), if_(bin("i64.lt", x("j"), int(3)), cont(vec![add_(x("j"), int(1))]), brk(x("j"))));
     let outer = loop_(
         vec![lv("i", x("i64"), int(0)), lv("s", x("i64"), int(0))],
         x("i64"),
@@ -384,7 +376,8 @@ fn loops_in_procs() {
     let body = let_("u", ap(x("io.print_i64"), vec![x("i")]), cont(vec![add_(x("i"), int(1))]));
     ok(&mut env, proc_("forever", vec![], x("i64"), loop_(vec![lv("i", x("i64"), int(0))], x("i64"), body)));
     // A linear loop variable.
-    let f = fn_of(ok(&mut env, proc_("ls", vec![p("s", x("Str"))], x("Str"), loop_(vec![lv("t", x("Str"), x("s"))], x("Str"), brk(x("t"))))));
+    let f =
+        fn_of(ok(&mut env, proc_("ls", vec![p("s", x("Str"))], x("Str"), loop_(vec![lv("t", x("Str"), x("s"))], x("Str"), brk(x("t"))))));
     assert!(matches!(&*f.body, Term::Loop { vars, .. } if vars[0].mult == Mult::Linear));
 }
 
@@ -438,11 +431,16 @@ fn loop_variable_scoping_and_types() {
     };
     ok(&mut env, proc_("d1", vec![], x("i64"), dep(x("k"))));
     rejects(&mut env, proc_("d2", vec![], x("i64"), dep(int(4))), "E2002");
-    let bad_init = loop_(vec![lv("k", x("i64"), int(4)), glv("h", eq(x("i64"), x("k"), int(3)), refl(x("i64"), int(3)))], x("i64"), brk(x("k")));
+    let bad_init =
+        loop_(vec![lv("k", x("i64"), int(4)), glv("h", eq(x("i64"), x("k"), int(3)), refl(x("i64"), int(3)))], x("i64"), brk(x("k")));
     rejects(&mut env, proc_("d3", vec![], x("i64"), bad_init), "E2002");
     // Ghost variables are checked in ghost mode, runtime ones in runtime mode.
     ok(&mut env, proc_("g1", vec![gp("g", x("i64"))], x("i64"), loop_(vec![glv("w", x("i64"), x("g"))], x("i64"), brk(int(0)))));
-    rejects(&mut env, proc_("g2", vec![gp("g", x("i64"))], x("i64"), loop_(vec![lv("w", x("i64"), x("g"))], x("i64"), brk(int(0)))), "E2012");
+    rejects(
+        &mut env,
+        proc_("g2", vec![gp("g", x("i64"))], x("i64"), loop_(vec![lv("w", x("i64"), x("g"))], x("i64"), brk(int(0)))),
+        "E2012",
+    );
     rejects(&mut env, proc_("g3", vec![], x("i64"), loop_(vec![glv("w", x("i64"), int(0))], x("i64"), brk(x("w")))), "E2012");
     // `R` is outside the loop: it cannot name a loop variable (here `i` resolves to an
     // unknown global), and the initial values cannot either.
@@ -692,7 +690,8 @@ fn decreases_rejected_when_not_proved() {
     let ds = rejects(&mut env, d, "E2037");
     assert_eq!(ds[0].notes[..2].to_vec(), vec!["goal: n < n".to_string(), "goal: 0 <= n".to_string()]);
     // Also when the call is in ghost code or under a lambda in the body.
-    let ghost = glet_t("e", eq(x("i64"), ap(x("g"), vec![x("n")]), ap(x("g"), vec![x("n")])), refl(x("i64"), ap(x("g"), vec![x("n")])), int(0));
+    let ghost =
+        glet_t("e", eq(x("i64"), ap(x("g"), vec![x("n")]), ap(x("g"), vec![x("n")])), refl(x("i64"), ap(x("g"), vec![x("n")])), int(0));
     rejects(&mut env, func_dec("g", vec![p("n", x("i64"))], x("i64"), x("n"), ghost), "E2037");
     let lam_call = let_("k", lam("u", x("Unit"), ap(x("h"), vec![x("n")])), int(0));
     rejects(&mut env, func_dec("h", vec![p("n", x("i64"))], x("i64"), x("n"), lam_call), "E2037");
@@ -758,7 +757,15 @@ fn hash_covers_new_fields() {
         let mut f = fn_of(r.clone());
         if let Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span } = &*f.body {
             let arms = arms.iter().map(|a| vow_core::Arm { mults: m.clone(), ..a.clone() }).collect();
-            f.body = Rc::new(Term::Match { scrut: scrut.clone(), scrut_ty: scrut_ty.clone(), eq_name: eq_name.clone(), motive: motive.clone(), arms, borrow: *borrow, span: *span });
+            f.body = Rc::new(Term::Match {
+                scrut: scrut.clone(),
+                scrut_ty: scrut_ty.clone(),
+                eq_name: eq_name.clone(),
+                motive: motive.clone(),
+                arms,
+                borrow: *borrow,
+                span: *span,
+            });
         }
         Decl::Fn(f)
     };
@@ -772,10 +779,7 @@ fn hash_covers_new_fields() {
     let h1 = decl_hash(&Decl::Fn(e.clone()), &|_| None);
     e.export = true;
     assert_ne!(h1, decl_hash(&Decl::Fn(e), &|_| None));
-    assert_ne!(
-        decl_hash(&data_own("D", vec![], vec![]), &|_| None),
-        decl_hash(&data("D", vec![], 0, vec![]), &|_| None)
-    );
+    assert_ne!(decl_hash(&data_own("D", vec![], vec![]), &|_| None), decl_hash(&data("D", vec![], 0, vec![]), &|_| None));
     // `assume_decl` refuses a match whose arms lack their multiplicities.
     let mut env2 = linear_prelude();
     ok(&mut env2, boxd());

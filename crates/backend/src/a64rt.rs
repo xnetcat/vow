@@ -24,7 +24,9 @@
 //! destroy (`a64low::LOST`) and the emitter's registers. `sp` is a multiple of 16
 //! wherever something is called.
 
-use crate::a64::{self, access, access_at, addsub_imm, load, mov, pair, store, Asm, Cc, Else, Label, Logic, Mem, Shift, Step, LR, SP, V0, ZR};
+use crate::a64::{
+    self, access, access_at, addsub_imm, load, mov, pair, store, Asm, Cc, Else, Label, Logic, Mem, Shift, Step, LR, SP, V0, ZR,
+};
 use crate::a64low::MEMORY;
 use crate::a64opt::{Way, COMMITTED, RESERVED, SECRET, SIZE, SIZE_7};
 use crate::check::Uses;
@@ -156,13 +158,31 @@ pub(crate) fn back(asm: &mut Asm, r: u8, s: u8, at: i64) {
 
 impl Runtime {
     pub(crate) fn new(asm: &mut Asm, way: Way, uses: &Uses, checks: bool, records: &Records) -> Runtime {
-        let [print_i64, print_bytes, grow, fill, abort, no_memory, fault, no_divisor, flush, out, error] = std::array::from_fn(|_| asm.label());
+        let [print_i64, print_bytes, grow, fill, abort, no_memory, fault, no_divisor, flush, out, error] =
+            std::array::from_fn(|_| asm.label());
         let sys = asm.labels(SYS_TABLE.len());
         let ends_134 = uses.memory.then_some(no_memory);
         let threads = (uses.threads() || uses.sync).then(|| a64par::Threads::new(asm, records));
         let [raw_flush, raw_out, raw_grow] = if threads.is_some() { std::array::from_fn(|_| asm.label()) } else { [flush, out, grow] };
-        let labels =
-            Labels { print_i64, print_bytes, grow, fill, abort, no_memory, ends_134, fault, no_divisor, flush, out, raw_flush, raw_out, raw_grow, threads, error, sys };
+        let labels = Labels {
+            print_i64,
+            print_bytes,
+            grow,
+            fill,
+            abort,
+            no_memory,
+            ends_134,
+            fault,
+            no_divisor,
+            flush,
+            out,
+            raw_flush,
+            raw_out,
+            raw_grow,
+            threads,
+            error,
+            sys,
+        };
         Runtime { way, uses: *uses, checks, labels, shared: a64mac::Shared::new(asm), functions: Vec::new() }
     }
 

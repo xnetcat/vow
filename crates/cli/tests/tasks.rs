@@ -34,7 +34,12 @@ fn everything_that_waits_for_a_socket() {
 fn connecting() {
     for target in NATIVE {
         let ran = run(tasks().command(target).arg("connect"), b"");
-        assert_eq!((ran.text(), ran.status), ("11\nconnect 125 125 125\n", Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        assert_eq!(
+            (ran.text(), ran.status),
+            ("11\nconnect 125 125 125\n", Some(0)),
+            "{target:?}: {}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
     }
 }
 
@@ -163,10 +168,17 @@ fn a_server_ends_after_what_it_has_begun() {
         let closed = start.elapsed();
         assert!(refused(server.port), "{target:?}");
         let answer = all(slow);
-        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n") && answer.contains("\r\nconnection: close\r\n") && answer.ends_with("\r\n\r\n2\n"), "{target:?}: {answer}");
+        assert!(
+            answer.starts_with("HTTP/1.1 200 OK\r\n") && answer.contains("\r\nconnection: close\r\n") && answer.ends_with("\r\n\r\n2\n"),
+            "{target:?}: {answer}"
+        );
         let port = server.port;
         assert_eq!(server.running.end(), (Some(0), None, "ended\n2\n".into()), "{target:?}");
-        assert!(closed < Duration::from_secs(5) && start.elapsed() < Duration::from_secs(20), "{target:?}: {closed:?}, {:?}", start.elapsed());
+        assert!(
+            closed < Duration::from_secs(5) && start.elapsed() < Duration::from_secs(20),
+            "{target:?}: {closed:?}, {:?}",
+            start.elapsed()
+        );
         assert!(refused(port));
         server = Server::start(target, "0", &[]);
         server.running.signal("INT");
@@ -232,8 +244,13 @@ fn a_server_with_tls() {
         let server = Server::start(target, "30000", &identity);
         let ask = |path: &str| {
             let url = format!("https://localhost:{}{path}", server.port);
-            Command::new("curl").args(["-s", "-i", "--max-time", "30", "--cacert", identity[0], "--resolve"]).arg(format!("localhost:{}:127.0.0.1", server.port)).arg(url)
-                .stdout(Stdio::piped()).spawn().expect("curl")
+            Command::new("curl")
+                .args(["-s", "-i", "--max-time", "30", "--cacert", identity[0], "--resolve"])
+                .arg(format!("localhost:{}:127.0.0.1", server.port))
+                .arg(url)
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("curl")
         };
         let text = |c: Child| String::from_utf8(c.wait_with_output().expect("curl").stdout).expect("text");
         let one = text(ask("/"));
@@ -301,7 +318,8 @@ fn the_crawler() {
         let ran = run(&mut crawl.command(target), b"");
         let text = ran.text();
         let port: String = text.split("127.0.0.1:").nth(1).expect("an address").chars().take_while(char::is_ascii_digit).collect();
-        let want = "404 http://here/about/map, on http://here/about/\n404 http://here/news/3, on http://here/news/2\n5 pages, broken links: 2\n";
+        let want =
+            "404 http://here/about/map, on http://here/about/\n404 http://here/news/3, on http://here/news/2\n5 pages, broken links: 2\n";
         assert_eq!((text.replace(&format!("127.0.0.1:{port}"), "here").as_str(), ran.status), (want, Some(1)), "{target:?}");
 
         let (port, seen) = site(false);
@@ -315,7 +333,11 @@ fn the_crawler() {
         let ran = run(crawl.command(target).args([&address, "13", "2"]), b"");
         let want = ("13 pages, broken links: 0, and not everything was read\n", Some(1));
         assert_eq!((ran.text(), ran.status), want, "{target:?}");
-        assert!(start.elapsed() >= Duration::from_secs(2) && start.elapsed() < Duration::from_secs(20), "{target:?}: {:?}", start.elapsed());
+        assert!(
+            start.elapsed() >= Duration::from_secs(2) && start.elapsed() < Duration::from_secs(20),
+            "{target:?}: {:?}",
+            start.elapsed()
+        );
 
         let mut child = crawl.command(target).args([&address, "13"]).stdout(Stdio::piped()).spawn().expect("start");
         std::thread::sleep(Duration::from_secs(1));

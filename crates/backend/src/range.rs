@@ -421,8 +421,7 @@ impl<'a> Walk<'a> {
 mod tests {
     use super::*;
 
-    const ENDS: [i64; 15] =
-        [i64::MIN, i64::MIN + 1, -(1 << 32), -65, -3, -2, -1, 0, 1, 2, 3, 64, 1 << 32, i64::MAX - 1, i64::MAX];
+    const ENDS: [i64; 15] = [i64::MIN, i64::MIN + 1, -(1 << 32), -65, -3, -2, -1, 0, 1, 2, 3, 64, 1 << 32, i64::MAX - 1, i64::MAX];
 
     fn ranges() -> impl Iterator<Item = Range> {
         ENDS.iter().flat_map(|lo| ENDS.iter().filter(move |hi| lo <= hi).map(move |hi| Range { lo: *lo, hi: *hi }))

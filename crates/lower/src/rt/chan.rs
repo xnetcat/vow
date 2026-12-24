@@ -65,9 +65,7 @@ pub(super) fn unlock(c: &Expr) -> Expr {
 
 /// `n` modulo the capacity, for `0 <= n < 2 CAP`.
 fn wrapped(fb: &mut Fb, c: &Expr, n: Expr) -> Expr {
-    fb.let_(Ty::I64, n, |fb, n| {
-        fb.let_(Ty::I64, field(c, CAP), |_, cap| if_(lt(n.clone(), cap.clone()), n.clone(), sub(n, cap), Ty::I64))
-    })
+    fb.let_(Ty::I64, n, |fb, n| fb.let_(Ty::I64, field(c, CAP), |_, cap| if_(lt(n.clone(), cap.clone()), n.clone(), sub(n, cap), Ty::I64)))
 }
 
 /// The first constructor of a result type of `std/chan.vow`, which has no fields.
@@ -138,12 +136,7 @@ impl FnTable {
             let body = fb.let_(Ty::I64, add(c.clone(), event), |fb, e| {
                 fb.let_(Ty::I64, load(e.clone()), |fb, seen| {
                     fb.seqs(
-                        vec![
-                            change(&e, WAITING, 1),
-                            unlock(&c),
-                            prim(PrimOp::Wait, vec![e.clone(), seen, int(-1)]),
-                            lock(&c),
-                        ],
+                        vec![change(&e, WAITING, 1), unlock(&c), prim(PrimOp::Wait, vec![e.clone(), seen, int(-1)]), lock(&c)],
                         change(&e, WAITING, -1),
                     )
                 })

@@ -1,8 +1,8 @@
 //! The translation of a problem into linear constraints, and the search for a contradiction.
 //! The steps and why each is sound: the crate documentation.
 
-use crate::linear::{Answer, Deps, Linear, Row, ALWAYS};
 use crate::form::{when, Form};
+use crate::linear::{Answer, Deps, Linear, Row, ALWAYS};
 use crate::num::{clip, div_ceil, div_floor, inverse, is_infinite, scale_bound, Lin, Map, Poly, Set, INF};
 use crate::{Budget, Expr, Fact, Rel};
 use std::collections::BTreeMap;
@@ -484,8 +484,7 @@ impl<'b> Solver<'b> {
             out.push(Row { lin: Lin { terms: vec![(v, -1)], k: i.hi }, deps: i.hi_deps });
         }
         self.budget.charge(les.len())?;
-        let mut near: Vec<&Row> =
-            les.iter().filter(|c| c.lin.coef(v) != 0 && (2..=4).contains(&c.lin.terms.len())).collect();
+        let mut near: Vec<&Row> = les.iter().filter(|c| c.lin.coef(v) != 0 && (2..=4).contains(&c.lin.terms.len())).collect();
         near.sort_by_key(|c| c.lin.terms.len());
         out.extend(near.into_iter().filter_map(|c| Some(Row { lin: c.lin.scale(-1)?, deps: c.deps })));
         out.truncate(MAX_FACTORS);
@@ -628,10 +627,10 @@ impl<'b> Solver<'b> {
                     d.plus(1).zip(above).map(|(a, b)| Con::Any(vec![Con::Le(a), Con::Le(b)]))
                 }
             }
-            (Rel::Le, true) => Some(Con::Le(d)),                              // d <= 0
-            (Rel::Lt, true) => d.plus(1).map(Con::Le),                        // d <= -1
+            (Rel::Le, true) => Some(Con::Le(d)),                                  // d <= 0
+            (Rel::Lt, true) => d.plus(1).map(Con::Le),                            // d <= -1
             (Rel::Le, false) => d.scale(-1).and_then(|n| n.plus(1)).map(Con::Le), // d >= 1
-            (Rel::Lt, false) => d.scale(-1).map(Con::Le),                     // d >= 0
+            (Rel::Lt, false) => d.scale(-1).map(Con::Le),                         // d >= 0
         };
         Some(c)
     }

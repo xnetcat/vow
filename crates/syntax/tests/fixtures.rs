@@ -21,10 +21,7 @@ fn every_fixture_parses() {
     // end-to-end tests in vow-cli compare against.
     let on_disk = std::fs::read_dir(&dir)
         .expect("fixtures dir")
-        .filter(|e| {
-            e.as_ref()
-                .is_ok_and(|e| e.path().extension().is_some_and(|x| x == "vow"))
-        })
+        .filter(|e| e.as_ref().is_ok_and(|e| e.path().extension().is_some_and(|x| x == "vow")))
         .count();
     assert_eq!(on_disk, FIXTURES.len(), "every fixture file is listed here");
     for (name, src) in FIXTURES {
@@ -53,10 +50,7 @@ fn three_plus_zero() -> (Eq Nat (add three Nat.zero) three) = (add_zero three)";
 #[test]
 fn fib_fixture_hoists_in_order() {
     let printed = ok(FIXTURES[4].1);
-    let main = printed
-        .lines()
-        .find(|l| l.starts_with("proc main"))
-        .expect("main");
+    let main = printed.lines().find(|l| l.starts_with("proc main")).expect("main");
     assert_eq!(
         main,
         "proc main() -> i64 = \
@@ -65,10 +59,7 @@ fn fib_fixture_hoists_in_order() {
 (let x = (fib_slow 15). (let _ = (io.print_i64 x@0). \
 (let t2 = (fib 20). (let t3 = (fib_slow 20). (let _ = (io.print_i64 (i64.sub t2@1 t3@0)). 0)))))))))"
     );
-    let slow = printed
-        .lines()
-        .find(|l| l.starts_with("proc fib_slow"))
-        .expect("fib_slow");
+    let slow = printed.lines().find(|l| l.starts_with("proc fib_slow")).expect("fib_slow");
     assert_eq!(
         slow,
         "proc fib_slow(n: i64) -> i64 = (match (i64.lt n@0 2) with _ | true => n@1 | false => (let t0 = (fib_slow (i64.sub n@1 1)). (let t1 = (fib_slow (i64.sub n@2 2)). (i64.add t0@1 t1@0))))"
@@ -81,20 +72,10 @@ fn fixtures_as_stdlib_then_user_file() {
     let mut globals = Globals::with_builtins();
     parse_file(&mut globals, 0, FIXTURES[0].1, &ParseOptions::default()).expect("library parses");
     let user = "proc main() -> i64 { to_i64(add(three(), three())) }";
-    let decls =
-        parse_file(&mut globals, 1, user, &ParseOptions::default()).expect("user file parses");
-    assert_eq!(
-        decl(&decls[0]),
-        "proc main() -> i64 = (to_i64 (add three three))"
-    );
+    let decls = parse_file(&mut globals, 1, user, &ParseOptions::default()).expect("user file parses");
+    assert_eq!(decl(&decls[0]), "proc main() -> i64 = (to_i64 (add three three))");
     // Redeclaring a library name in the user file is a duplicate.
-    let diags = parse_file(
-        &mut globals,
-        1,
-        "fn add(a: i64) -> i64 { a }",
-        &ParseOptions::default(),
-    )
-    .unwrap_err();
+    let diags = parse_file(&mut globals, 1, "fn add(a: i64) -> i64 { a }", &ParseOptions::default()).unwrap_err();
     assert_eq!(diags[0].code, "E1003");
 }
 
@@ -118,25 +99,15 @@ fn every_v1_fixture_parses() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1");
     let on_disk = std::fs::read_dir(&dir)
         .expect("v1 fixtures dir")
-        .filter(|e| {
-            e.as_ref()
-                .is_ok_and(|e| e.path().extension().is_some_and(|x| x == "vow"))
-        })
+        .filter(|e| e.as_ref().is_ok_and(|e| e.path().extension().is_some_and(|x| x == "vow")))
         .count();
-    assert_eq!(
-        on_disk,
-        V1.len(),
-        "every single-file v1 fixture is listed here"
-    );
+    assert_eq!(on_disk, V1.len(), "every single-file v1 fixture is listed here");
     for (name, src) in V1 {
         assert_eq!(vow_syntax::imports(1, src), Ok(Vec::new()), "{name}");
         if let Err(diags) = parse_std(src) {
             panic!("{name} failed:\n{}", render(&diags));
         }
-        assert!(
-            src.contains("Expected output:"),
-            "{name} documents its output"
-        );
+        assert!(src.contains("Expected output:"), "{name} documents its output");
     }
 }
 
@@ -151,18 +122,11 @@ fn geometry_fixture_resolves_its_import() {
     let at = GEOMETRY_MAIN.find("\"shapes.vow\"").unwrap() as u32;
     assert_eq!(imports[0].span, vow_core::Span::new(2, at, at + 12));
     let std_only: HashSet<u32> = [0].into();
-    let options = ParseOptions {
-        allow_builtin: false,
-        visible: Some(&std_only),
-    };
+    let options = ParseOptions { allow_builtin: false, visible: Some(&std_only) };
     parse_file(&mut globals, 1, SHAPES, &options).unwrap_or_else(|d| panic!("{}", render(&d)));
     let both: HashSet<u32> = [0, 1].into();
-    let options = ParseOptions {
-        allow_builtin: false,
-        visible: Some(&both),
-    };
-    let decls = parse_file(&mut globals, 2, GEOMETRY_MAIN, &options)
-        .unwrap_or_else(|d| panic!("{}", render(&d)));
+    let options = ParseOptions { allow_builtin: false, visible: Some(&both) };
+    let decls = parse_file(&mut globals, 2, GEOMETRY_MAIN, &options).unwrap_or_else(|d| panic!("{}", render(&d)));
     assert_eq!(
         decl(&decls[0]),
         "proc main() -> i64 = (let _ = (io.print_i64 (Rect.area (Rect.mk 3 4))). \
@@ -171,20 +135,7 @@ fn geometry_fixture_resolves_its_import() {
     // Without the import the same file cannot see the shapes.
     let mut globals2 = std_globals();
     parse_file(&mut globals2, 1, SHAPES, &ParseOptions::default()).expect("shapes");
-    let diags = parse_file(
-        &mut globals2,
-        2,
-        GEOMETRY_MAIN,
-        &ParseOptions {
-            allow_builtin: false,
-            visible: Some(&std_only),
-        },
-    )
-    .unwrap_err();
-    assert!(
-        diags.iter().all(|d| d.code == "E1015"),
-        "{}",
-        render(&diags)
-    );
+    let diags = parse_file(&mut globals2, 2, GEOMETRY_MAIN, &ParseOptions { allow_builtin: false, visible: Some(&std_only) }).unwrap_err();
+    assert!(diags.iter().all(|d| d.code == "E1015"), "{}", render(&diags));
     assert_eq!(diags.len(), 4);
 }

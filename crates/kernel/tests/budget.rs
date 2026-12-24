@@ -23,11 +23,8 @@ fn numerals() -> Env {
         "pow2",
         vec![p("n", x("Nat"))],
         x("Nat"),
-        mat(
-            x("n"),
-            vec![arm("zero", &[], succ(x("Nat.zero"))), arm("succ", &["m"], ap(x("twice"), vec![ap(x("pow2"), vec![x("m")])]))],
-        )
-        .ret("_", x("Nat")),
+        mat(x("n"), vec![arm("zero", &[], succ(x("Nat.zero"))), arm("succ", &["m"], ap(x("twice"), vec![ap(x("pow2"), vec![x("m")])]))])
+            .ret("_", x("Nat")),
     );
     for d in [nat, twice, pow2] {
         env.check_decl(&d).expect("prelude");

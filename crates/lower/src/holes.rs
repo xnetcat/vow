@@ -121,9 +121,7 @@ pub(crate) fn fill(fns: &mut FnTable, types: &Types, imports: &[Import]) -> Vec<
 fn fits(f: &Func, types: &Types) -> bool {
     let slots = |tys: &[Ty]| tys.iter().map(|t| types.value_slots(*t)).sum::<u64>();
     let mut nodes = 0;
-    slots(&f.locals[..f.params as usize]) < MAX_PARAM_SLOTS
-        && slots(&f.locals) < MAX_FRAME_SLOTS / 4
-        && measure(&f.body, 1, &mut nodes)
+    slots(&f.locals[..f.params as usize]) < MAX_PARAM_SLOTS && slots(&f.locals) < MAX_FRAME_SLOTS / 4 && measure(&f.body, 1, &mut nodes)
 }
 
 /// Counts nodes, and says whether they are few and not nested too deep.
@@ -220,9 +218,7 @@ impl Pass<'_> {
     fn sink(&self, r: LocalId, made: &Expr, e: &Expr) -> Option<Expr> {
         match e {
             Expr::Local(l) if *l == r => Some(made.clone()),
-            Expr::Let { local, val, body } if self.stays(r, val) => {
-                Some(let_(*local, (**val).clone(), self.sink(r, made, body)?))
-            }
+            Expr::Let { local, val, body } if self.stays(r, val) => Some(let_(*local, (**val).clone(), self.sink(r, made, body)?)),
             Expr::If { cond, then, els, result } if self.stays(r, cond) => Some(Expr::If {
                 cond: cond.clone(),
                 then: Box::new(self.sink(r, made, then)?),

@@ -51,7 +51,11 @@ impl Gen {
 
     fn int(&mut self) -> Expr {
         let x = self.ints[self.rng.below(self.ints.len())].clone();
-        if self.rng.chance(20) { add(x, int(self.constant())) } else { x }
+        if self.rng.chance(20) {
+            add(x, int(self.constant()))
+        } else {
+            x
+        }
     }
 
     fn compare(&mut self, a: Expr, b: Expr) -> Expr {
@@ -122,7 +126,8 @@ impl Gen {
 }
 
 fn operands(rng: &mut Rng) -> Vec<i64> {
-    let mut x: Vec<i64> = EDGES.iter().flat_map(|k| [k.wrapping_sub(2), k.wrapping_sub(1), *k, k.wrapping_add(1), k.wrapping_add(2)]).collect();
+    let mut x: Vec<i64> =
+        EDGES.iter().flat_map(|k| [k.wrapping_sub(2), k.wrapping_sub(1), *k, k.wrapping_add(1), k.wrapping_add(2)]).collect();
     x.extend((0..40).map(|_| rng.next() as i64 >> rng.below(64)));
     x
 }
@@ -152,9 +157,9 @@ fn program(seed: u64) -> Program {
         .collect();
     let main = pb.func("main", &[], Ty::I64, |fb, _| {
         let calls = fs.iter().rev().fold(int(0), |rest, f| {
-            [(0, 0, false), (5, -3, true)].into_iter().fold(rest, |rest, (a, b, flag)| {
-                fb.seq(print(call(*f, vec![int(0), int(a), int(b), boolean(flag)])), rest)
-            })
+            [(0, 0, false), (5, -3, true)]
+                .into_iter()
+                .fold(rest, |rest, (a, b, flag)| fb.seq(print(call(*f, vec![int(0), int(a), int(b), boolean(flag)])), rest))
         });
         xs.iter().enumerate().fold(calls, |rest, (i, x)| fb.seq(store64(int(8 * i as i64), int(*x)), rest))
     });
@@ -268,12 +273,20 @@ fn choices_inside_choices() {
                                 // one, so that no two ends are the same.
                                 if k % 8 < 4 {
                                     let choice = if_(inner.clone(), t, e, Ty::I64);
-                                    let s = if k % 4 < 2 { if_(outer, choice, s.clone(), Ty::I64) } else { if_(outer, s.clone(), choice, Ty::I64) };
+                                    let s = if k % 4 < 2 {
+                                        if_(outer, choice, s.clone(), Ty::I64)
+                                    } else {
+                                        if_(outer, s.clone(), choice, Ty::I64)
+                                    };
                                     return fb.let_(Ty::I64, s, |_, s| next(s, inner));
                                 }
                                 let inside = if_(inner, next(t, boolean(true)), next(e, boolean(true)), Ty::I64);
                                 let outside = next(s.clone(), boolean(false));
-                                if k % 4 < 2 { if_(outer, inside, outside, Ty::I64) } else { if_(outer, outside, inside, Ty::I64) }
+                                if k % 4 < 2 {
+                                    if_(outer, inside, outside, Ty::I64)
+                                } else {
+                                    if_(outer, outside, inside, Ty::I64)
+                                }
                             })
                         });
                         if_(lt(i.clone(), int(3 * n)), step, s.clone(), Ty::I64)
@@ -282,9 +295,8 @@ fn choices_inside_choices() {
                 })
                 .collect();
             let main = pb.func("main", &[], Ty::I64, |fb, _| {
-                let calls = fs.iter().rev().fold(int(0), |rest, f| {
-                    fb.seq(print(call(*f, vec![int(0), int(0), int(0), boolean(false)])), rest)
-                });
+                let calls =
+                    fs.iter().rev().fold(int(0), |rest, f| fb.seq(print(call(*f, vec![int(0), int(0), int(0), boolean(false)])), rest));
                 small.iter().enumerate().fold(calls, |rest, (i, x)| fb.seq(store64(int(8 * i as i64), int(*x)), rest))
             });
             (format!("outer {p}"), pb.finish(main))

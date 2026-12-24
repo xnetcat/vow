@@ -70,12 +70,7 @@ pub fn operands(e: &Expr) -> Vec<&Expr> {
     }
 }
 pub fn fact(rel: Rel, lhs: Expr, rhs: Expr) -> Fact {
-    Fact {
-        rel,
-        lhs,
-        rhs,
-        holds: true,
-    }
+    Fact { rel, lhs, rhs, holds: true }
 }
 pub fn lt(l: Expr, r: Expr) -> Fact {
     fact(Rel::Lt, l, r)
@@ -87,10 +82,7 @@ pub fn eq(l: Expr, r: Expr) -> Fact {
     fact(Rel::Eq, l, r)
 }
 pub fn not(f: Fact) -> Fact {
-    Fact {
-        holds: !f.holds,
-        ..f
-    }
+    Fact { holds: !f.holds, ..f }
 }
 
 pub fn min_of(w: u32) -> i64 {
@@ -206,10 +198,7 @@ pub fn counterexample(w: u32, hyps: &[Fact], goal: &Fact) -> Option<Vec<i64>> {
     }
     ids.sort_unstable();
     ids.dedup();
-    assert!(
-        ids.iter().all(|&k| k < FLAGS + MAX_FLAGS),
-        "brute force supports atoms 0..8 and flags 0..2"
-    );
+    assert!(ids.iter().all(|&k| k < FLAGS + MAX_FLAGS), "brute force supports atoms 0..8 and flags 0..2");
     let range = |k: usize| if k < FLAGS { (min_of(w), max_of(w)) } else { (0, 1) };
     let mut env: Vec<i64> = (0..FLAGS + MAX_FLAGS).map(|k| range(k).0).collect();
     loop {
@@ -274,11 +263,7 @@ const RELS: [Rel; 3] = [Rel::Eq, Rel::Lt, Rel::Le];
 
 impl Gen {
     pub fn new(w: u32, seed: u64) -> Gen {
-        Gen {
-            rng: Rng::new(seed),
-            w,
-            atoms: Vec::new(),
-        }
+        Gen { rng: Rng::new(seed), w, atoms: Vec::new() }
     }
 
     pub fn constant(&mut self) -> i64 {
@@ -288,20 +273,14 @@ impl Gen {
             6 | 7 => self.rng.pick(&[lo, lo + 1, hi, hi - 1]),
             8 => self.rng.pick(&[lo + 2, hi - 2, hi / 2, lo / 2]),
             // Outside the range: denotes its wrapped value.
-            _ if self.w < 62 => self
-                .rng
-                .pick(&[hi + 1, lo - 1, 1 << self.w, -(1 << self.w) + 3]),
+            _ if self.w < 62 => self.rng.pick(&[hi + 1, lo - 1, 1 << self.w, -(1 << self.w) + 3]),
             _ => self.rng.pick(&[i64::MIN, i64::MAX]),
         }
     }
 
     pub fn expr(&mut self, depth: u32) -> Expr {
         if depth == 0 || self.rng.chance(45) {
-            return if self.rng.chance(60) {
-                a(self.rng.pick(&self.atoms))
-            } else {
-                c(self.constant())
-            };
+            return if self.rng.chance(60) { a(self.rng.pick(&self.atoms)) } else { c(self.constant()) };
         }
         let (x, y) = (self.expr(depth - 1), self.expr(depth - 1));
         match self.rng.below(17) {
@@ -521,12 +500,7 @@ impl Gen {
             let d = 1 + self.rng.below(2) as u32;
             (self.expr(d), self.expr(d))
         };
-        Fact {
-            rel,
-            lhs: l,
-            rhs: r,
-            holds: self.rng.chance(70),
-        }
+        Fact { rel, lhs: l, rhs: r, holds: self.rng.chance(70) }
     }
 
     /// A small change to `f` that often keeps it true.
@@ -600,11 +574,7 @@ impl Gen {
                     2 => mul(c(2), i),
                     _ => i,
                 };
-                let rhs = if self.rng.chance(50) {
-                    m
-                } else {
-                    c(self.rng.below(2) as i64)
-                };
+                let rhs = if self.rng.chance(50) { m } else { c(self.rng.below(2) as i64) };
                 let g = fact(self.rng.pick(&RELS), lhs, rhs);
                 self.perturb(&g)
             }
@@ -616,9 +586,7 @@ impl Gen {
 pub fn show_expr(e: &Expr) -> String {
     match e {
         Expr::Const(v) => v.to_string(),
-        Expr::Atom(k) => ["i", "n", "j", "x", "y", "z", "u", "v"]
-            .get(*k as usize)
-            .map_or(format!("a{k}"), |s| s.to_string()),
+        Expr::Atom(k) => ["i", "n", "j", "x", "y", "z", "u", "v"].get(*k as usize).map_or(format!("a{k}"), |s| s.to_string()),
         Expr::Add(x, y) => format!("({} + {})", show_expr(x), show_expr(y)),
         Expr::Sub(x, y) => format!("({} - {})", show_expr(x), show_expr(y)),
         Expr::Mul(x, y) => format!("({} * {})", show_expr(x), show_expr(y)),

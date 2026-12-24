@@ -37,7 +37,8 @@ pub fn conditions(text: &str) -> String {
                 continue;
             }
             '(' | '[' | '{' => {
-                let eq = c == '(' && out.strip_suffix("Eq").is_some_and(|b| !b.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.'));
+                let eq =
+                    c == '(' && out.strip_suffix("Eq").is_some_and(|b| !b.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.'));
                 out.push(c);
                 open.push(Open { at: out.len(), parts: vec![out.len()], eq });
                 continue;

@@ -25,13 +25,13 @@ mod services;
 mod similar;
 mod walk;
 
-use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use derive::TypeInfo;
 use implied::{Gives, Implied};
 use notes::Noted;
-use vow_core::rewrite::Change;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use vow_core::builtins::{GlobalKind, BUILTINS, I64_DIV, I64_EQ, I64_LE, I64_LT, I64_REM, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL};
+use vow_core::rewrite::Change;
 use vow_core::Span;
 use vow_core::{Decl, Diag};
 
@@ -68,10 +68,7 @@ pub struct Globals {
 
 impl Globals {
     pub fn with_builtins() -> Globals {
-        let map = BUILTINS
-            .iter()
-            .map(|(n, k)| (n.to_string(), (*k, None)))
-            .collect();
+        let map = BUILTINS.iter().map(|(n, k)| (n.to_string(), (*k, None))).collect();
         // `i64.div(a, b, nonzero)`.
         let division = Implied { params: 3, facts: 1, ..Implied::default() };
         let comparison = Implied { params: 2, gives: Gives::Bool, ..Implied::default() };
@@ -108,10 +105,7 @@ impl Globals {
     /// The reserved prefix `name` falls under, if any.
     pub(crate) fn reserved_prefix(&self, name: &str) -> Option<&str> {
         let first = name.split('.').next().unwrap_or(name);
-        self.reserved
-            .iter()
-            .find(|r| *r == first)
-            .map(String::as_str)
+        self.reserved.iter().find(|r| *r == first).map(String::as_str)
     }
 
     /// The kind of the global `name`, whichever file declared it.
@@ -274,12 +268,7 @@ pub struct ParseOptions<'a> {
 /// On error, every diagnostic found is returned, sorted by position. Declarations that
 /// parsed are still added to `globals`, and so is a failed declaration whose name and
 /// parameter count are known.
-pub fn parse_file(
-    globals: &mut Globals,
-    file: u32,
-    src: &str,
-    options: &ParseOptions,
-) -> Result<Vec<Decl>, Vec<Diag>> {
+pub fn parse_file(globals: &mut Globals, file: u32, src: &str, options: &ParseOptions) -> Result<Vec<Decl>, Vec<Diag>> {
     parse_file_noting(globals, file, src, options, &mut Vec::new())
 }
 
@@ -364,7 +353,13 @@ pub fn parse_file_partly(
 
 /// [`parse_file`], and the changes of a kind that would write the same program in another way
 /// (docs/LANGUAGE.md 3.7). They are proposals: only the core terms tell whether it is the same.
-pub fn parse_file_changing(globals: &mut Globals, file: u32, src: &str, options: &ParseOptions, wanted: Wanted) -> Result<(Vec<Decl>, Vec<Change>), Vec<Diag>> {
+pub fn parse_file_changing(
+    globals: &mut Globals,
+    file: u32,
+    src: &str,
+    options: &ParseOptions,
+    wanted: Wanted,
+) -> Result<(Vec<Decl>, Vec<Change>), Vec<Diag>> {
     let mut noted = Noted { wanted, ..Noted::default() };
     let (decls, diags) = parse_file_noted(globals, file, src, options, &mut noted, &mut Vec::new());
     if diags.is_empty() {
@@ -382,7 +377,9 @@ pub fn item_spans(file: u32, src: &str) -> Result<Vec<Span>, Vec<Diag>> {
     if diags.is_empty() {
         // The span of a type ends before its `derive (..)`.
         let end = |d: &ast::Decl| match d {
-            ast::Decl::Data { derives, .. } => derives.last().and_then(|w| tokens.iter().find(|t| t.span.start >= w.span.end && t.tok == Tok::RParen)),
+            ast::Decl::Data { derives, .. } => {
+                derives.last().and_then(|w| tokens.iter().find(|t| t.span.start >= w.span.end && t.tok == Tok::RParen))
+            }
             _ => None,
         };
         let span = |i| match i {
@@ -415,11 +412,15 @@ fn parse_file_noted(
     } else {
         globals.library.remove(&file);
     }
-    let vis = Vis {
-        file,
-        visible: options.visible,
-    };
-    let decls = resolve::resolve_items(globals, items, resolve::File { src, vis, allow_builtin: options.allow_builtin }, noted, derived, &mut diags);
+    let vis = Vis { file, visible: options.visible };
+    let decls = resolve::resolve_items(
+        globals,
+        items,
+        resolve::File { src, vis, allow_builtin: options.allow_builtin },
+        noted,
+        derived,
+        &mut diags,
+    );
     diags.sort_by_key(|d| (d.span.start, d.span.end));
     (decls, diags)
 }

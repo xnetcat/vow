@@ -22,7 +22,11 @@ fn have_ipv6() -> bool {
 }
 
 fn versions() -> &'static [&'static str] {
-    if have_ipv6() { &["4", "6"] } else { &["4"] }
+    if have_ipv6() {
+        &["4", "6"]
+    } else {
+        &["4"]
+    }
 }
 
 #[test]
@@ -197,7 +201,8 @@ fn run(args: &[&str], setup: impl Fn(&mut World)) -> String {
     String::from_utf8_lossy(it.output()).into_owned()
 }
 
-const HOSTS: &str = "# 1.1.1.1 commented\n127.0.0.1 localhost\n10.0.0.1\tServer server.lan # x\n\n::5 server\n10.0.0.2 other#name\nfe80::1%lo zone\n\
+const HOSTS: &str =
+    "# 1.1.1.1 commented\n127.0.0.1 localhost\n10.0.0.1\tServer server.lan # x\n\n::5 server\n10.0.0.2 other#name\nfe80::1%lo zone\n\
                      10.0.0.3 other\nbad server\n10.0.0.4 server";
 
 #[test]
@@ -355,10 +360,16 @@ fn every_operation_of_a_lookup_can_fail() {
         w.add_server("192.0.2.2:80".parse().expect("address"), vec![Event::Silence]);
         w.add_server("[2001:db8::7]:80".parse().expect("address"), vec![Event::Silence]);
     };
-    let good = with_faults(net(), &[5, 11, 24, 101], setup, |_| Vec::new(), |good, failed, what| {
-        let next: &[u8] = b"[2001:db8::7]:80\n";
-        assert!(failed.result != 0 || failed.output == good.output || failed.output == next, "{what}: {failed:?}");
-    });
+    let good = with_faults(
+        net(),
+        &[5, 11, 24, 101],
+        setup,
+        |_| Vec::new(),
+        |good, failed, what| {
+            let next: &[u8] = b"[2001:db8::7]:80\n";
+            assert!(failed.result != 0 || failed.output == good.output || failed.output == next, "{what}: {failed:?}");
+        },
+    );
     assert_eq!(String::from_utf8_lossy(&good.output), "192.0.2.2:80\n");
     // A name server that cuts its answer is asked over TCP.
     let setup = |w: &mut World| {

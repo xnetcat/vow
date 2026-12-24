@@ -145,7 +145,15 @@ pub(crate) fn binary(op: SimdOp, lanes: Lanes, a: &Half, b: &Half) -> Option<Hal
             _ => return None,
         };
         // A comparison of floats gives lanes full of ones, which are no float.
-        let as_int = if lanes.float() && matches!(n, Num::Int(_)) { if lanes == Lanes::F32 { Lanes::I32 } else { Lanes::I64 } } else { lanes };
+        let as_int = if lanes.float() && matches!(n, Num::Int(_)) {
+            if lanes == Lanes::F32 {
+                Lanes::I32
+            } else {
+                Lanes::I64
+            }
+        } else {
+            lanes
+        };
         set(as_int, &mut out, k, n);
     }
     Some(out)

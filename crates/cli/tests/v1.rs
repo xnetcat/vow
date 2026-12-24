@@ -250,7 +250,10 @@ fn diagnostics_in_an_imported_file_point_at_that_file() {
     assert_eq!(out.status, Some(1));
     assert!(out.stderr.starts_with(&format!("{lib}:3:3: error[E2002]: type mismatch\n  |\n3 |   true\n")), "{}", out.stderr);
     let j = vow(&["check", s(&dir.path("main.vow")), "--json"]);
-    assert_eq!(node_json(&j.stdout, "[j.ok, j.diagnostics[0].file, j.diagnostics[0].line, j.diagnostics[0].col].join(' ')"), format!("false {lib} 3 3"));
+    assert_eq!(
+        node_json(&j.stdout, "[j.ok, j.diagnostics[0].file, j.diagnostics[0].line, j.diagnostics[0].col].join(' ')"),
+        format!("false {lib} 3 3")
+    );
     // A parse error too.
     std::fs::write(dir.path("lib/l.vow"), "fn g(x: i64) -> i64 {\n  x +\n}\n").expect("write");
     let out = vow(&["check", s(&dir.path("main.vow"))]);
@@ -276,16 +279,8 @@ fn user_files_cannot_declare_builtins_or_std_names() {
 }
 
 /// Every version 1 fixture `vow check` accepts.
-const V1_ACCEPTED: &[&str] = &[
-    "array_max.vow",
-    "array_sum.vow",
-    "countdown.vow",
-    "host.vow",
-    "invariant.vow",
-    "list.vow",
-    "strings.vow",
-    "geometry/main.vow",
-];
+const V1_ACCEPTED: &[&str] =
+    &["array_max.vow", "array_sum.vow", "countdown.vow", "host.vow", "invariant.vow", "list.vow", "strings.vow", "geometry/main.vow"];
 
 /// `--json` output without the `reused` and `rechecked` counts, which depend on the cache.
 fn without_reused(json: &str) -> String {
@@ -322,7 +317,13 @@ fn version_1_fixtures_check_cold_warm_and_without_a_cache() {
         assert_eq!(rechecked(&warm.stdout), 0, "{f}: a warm run re-checks nothing");
         let text = vow_in(&cache, &["check", s(&p)]);
         assert_eq!(text.status, Some(0));
-        assert!(text.stdout.starts_with(&format!("ok: {decls} declarations, {decls} reused from cache, 0 re-checked by the second checker; axioms used: ")), "{}", text.stdout);
+        assert!(
+            text.stdout.starts_with(&format!(
+                "ok: {decls} declarations, {decls} reused from cache, 0 re-checked by the second checker; axioms used: "
+            )),
+            "{}",
+            text.stdout
+        );
     }
 }
 
@@ -362,10 +363,7 @@ fn an_extern_without_a_host_is_a_diagnostic_at_its_declaration() {
     let dir = TempDir::new("extern");
     write_all(
         &dir,
-        &[(
-            "e.vow",
-            "extern proc host_log(x: i64) -> Unit = \"env\" \"log\";\n\nproc main() -> i64 {\n  host_log(7);\n  0\n}\n",
-        )],
+        &[("e.vow", "extern proc host_log(x: i64) -> Unit = \"env\" \"log\";\n\nproc main() -> i64 {\n  host_log(7);\n  0\n}\n")],
     );
     let p = dir.path("e.vow");
     let wasm = dir.path("e.wasm");
@@ -516,12 +514,24 @@ fn optimisation_and_programs_that_never_end() {
     }
     use End::*;
     let cases = [
-        ("loop", "proc f(n: i64) -> i64 { loop (i: i64 = n) -> i64 { continue(i + 1) } }", "let x = f(0); io.print_i64(2); 0", Never, Never),
+        (
+            "loop",
+            "proc f(n: i64) -> i64 { loop (i: i64 = n) -> i64 { continue(i + 1) } }",
+            "let x = f(0); io.print_i64(2); 0",
+            Never,
+            Never,
+        ),
         ("call", "proc f(n: i64) -> i64 { if n == 5 { 7 } else { f(n) } }", "let x = f(3); io.print_i64(2); 0", Never, Never),
         ("sum", "proc f(n: i64) -> i64 { 1 + f(n + 1) }", "f(0)", Overflow, Never),
         ("unused", "proc f(n: i64) -> i64 { 1 + f(n + 1) }", "let x = f(0); 0", Overflow, Never),
         ("both", "proc f(n: i64) -> i64 { let a = f(n + 1); let b = f(n + 2); i64.xor(a, b) }", "f(0)", Overflow, Overflow),
-        ("deep", "proc f(n: i64) -> i64 { if n == 0 { 0 } else { 1 + f(n - 1) } }", "io.print_i64(f(20000000)); 0", Overflow, Prints("1\n20000000\n")),
+        (
+            "deep",
+            "proc f(n: i64) -> i64 { if n == 0 { 0 } else { 1 + f(n - 1) } }",
+            "io.print_i64(f(20000000)); 0",
+            Overflow,
+            Prints("1\n20000000\n"),
+        ),
     ];
     let dir = TempDir::new("never-end");
     for (name, decls, body, plain, optimised) in cases {
@@ -605,7 +615,12 @@ proc f(n: i64) -> i64 {
         let script = format!("ulimit -c 0; {limit}exec '{}'", exe.display());
         let out = std::process::Command::new("sh").args(["-c", &script]).output().expect("run");
         assert_eq!(
-            (String::from_utf8_lossy(&out.stdout).as_ref(), String::from_utf8_lossy(&out.stderr).as_ref(), out.status.signal(), out.status.code()),
+            (
+                String::from_utf8_lossy(&out.stdout).as_ref(),
+                String::from_utf8_lossy(&out.stderr).as_ref(),
+                out.status.signal(),
+                out.status.code()
+            ),
             ("1\n", stderr, signal, code),
             "{name}"
         );

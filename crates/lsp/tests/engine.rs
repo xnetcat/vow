@@ -295,10 +295,13 @@ fn goal(n: i64) -> Eq(Bool, 0 - 1 < size(grown(n)), true) { auto }
 ";
     let free = "fn T.free(v: T) -> Unit { match v { t(s) => Str.drop(s) } }\n";
     let law = "axiom size_grown: (n: i64) -> Eq(Bool, 0 <= size(grown(n)), true);\n";
-    let broken = "fn T.free(v: T -> Unit { match v { t(s) => Str.drop(s) } }\naxiom size_grown (n: i64) -> Eq(Bool, 0 <= size(grown(n)), true);\n";
+    let broken =
+        "fn T.free(v: T -> Unit { match v { t(s) => Str.drop(s) } }\naxiom size_grown (n: i64) -> Eq(Bool, 0 <= size(grown(n)), true);\n";
     let mut session = Session::new();
     let missing = ["E2035", "E2062"];
-    for (more, expected) in [("", &missing[..]), (free, &missing[..1]), (law, &missing[1..]), ("", &missing), (&format!("{free}{law}"), &[])] {
+    for (more, expected) in
+        [("", &missing[..]), (free, &missing[..1]), (law, &missing[1..]), ("", &missing), (&format!("{free}{law}"), &[])]
+    {
         session.set(&path, &format!("{before}{more}{after}"));
         session.compare(&path, more);
         let mut codes: Vec<String> = session.said(&path).into_iter().map(|d| d.code).collect();
@@ -379,9 +382,16 @@ fn programs_behind_one_library_are_as_checked_alone() {
         // `std/heap.vow` declares this too, but the program does not import it.
         ("collides.vow", "import \"std/list.vow\";\nfn heap.len(n: i64) -> i64 { n }\nfn one(l: list.List(i64)) -> i64 { heap.len(1) }\n"),
         ("hidden.vow", "import \"std/list.vow\";\nfn one(ghost T: Own, h: heap.Heap(T)) -> i64 { 1 }\nfn two() -> i64 { 2 }\n"),
-        ("wrong.vow", "import \"std/list.vow\";\nfn one() -> i64 { true }\nfn two(l: list.List(i64)) -> i64 { one() }\nfn three() -> i64 { 3 }\n"),
+        (
+            "wrong.vow",
+            "import \"std/list.vow\";\nfn one() -> i64 { true }\nfn two(l: list.List(i64)) -> i64 { one() }\nfn three() -> i64 { 3 }\n",
+        ),
     ];
-    let mut paths: Vec<PathBuf> = ["heap", "tree", "turnstile", "json"].iter().map(|n| repository().join(format!("examples/{n}.vow"))).filter(|p| p.exists()).collect();
+    let mut paths: Vec<PathBuf> = ["heap", "tree", "turnstile", "json"]
+        .iter()
+        .map(|n| repository().join(format!("examples/{n}.vow")))
+        .filter(|p| p.exists())
+        .collect();
     paths.push(repository().join("std/heap.vow"));
     for (name, text) in own {
         std::fs::write(root.join(name), text).expect("a file");

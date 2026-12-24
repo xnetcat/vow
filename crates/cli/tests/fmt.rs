@@ -58,8 +58,7 @@ fn every_file_of_the_repository_keeps_its_tree_and_is_stable() {
             formatted += 1;
             // Only what cannot be broken is longer than 100 columns: a long comment, or a
             // line with a long literal or name.
-            let long: Vec<&str> =
-                out.lines().filter(|l| l.chars().count() > 100 && !l.contains("//") && !l.contains('"')).collect();
+            let long: Vec<&str> = out.lines().filter(|l| l.chars().count() > 100 && !l.contains("//") && !l.contains('"')).collect();
             assert!(long.len() <= 2, "{what}: {long:#?}");
         }
     }

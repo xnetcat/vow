@@ -325,7 +325,10 @@ fn program(seed: u64) -> Program {
     pb.define(fill, |fb, p| {
         let [i, n, at, x] = [0, 1, 2, 3].map(|k| p[k].clone());
         let next = add(mul(x.clone(), int(6_364_136_223_846_793_005)), int(1_442_695_040_888_963_407));
-        let store = store64(add(at.clone(), mul(i.clone(), int(8))), prim(PrimOp::ShrS, vec![x, mul(prim(PrimOp::And, vec![i.clone(), int(7)]), int(8))]));
+        let store = store64(
+            add(at.clone(), mul(i.clone(), int(8))),
+            prim(PrimOp::ShrS, vec![x, mul(prim(PrimOp::And, vec![i.clone(), int(7)]), int(8))]),
+        );
         let again = call(fill, vec![add(i.clone(), int(1)), n.clone(), at, next]);
         let body = fb.seq(store, again);
         if_(lt(i, n), body, Expr::Unit, Ty::Unit)
@@ -465,7 +468,8 @@ fn what_the_next_turn_needs_is_kept_while_the_rest_is_computed() {
             });
             // Twice, so that it stays a function.
             let main = pb.func("main", &[], Ty::I64, |fb, _| {
-                let start = |k: i64| call(f, (0..count).map(|i| if i == counter { int(4 + k) } else { load64(int(8 * i as i64)) }).collect());
+                let start =
+                    |k: i64| call(f, (0..count).map(|i| if i == counter { int(4 + k) } else { load64(int(8 * i as i64)) }).collect());
                 let (one, two) = (start(1), start(5));
                 let fill = fill64(int(0), int(8), int(1_000_003));
                 fb.seq(fill, add(mul(one, int(3)), two))
@@ -497,7 +501,14 @@ fn parameters_are_there_again_when_a_loop_goes_on() {
     let more = pb.declare("more", &[Ty::I64; 6], Ty::I64);
     pb.define(more, |_, p| {
         let p: Vec<Expr> = p.to_vec();
-        let next = vec![sub(p[0].clone(), int(1)), add(p[2].clone(), p[0].clone()), mul(p[3].clone(), int(5)), add(p[4].clone(), p[5].clone()), p[1].clone(), sub(p[2].clone(), p[4].clone())];
+        let next = vec![
+            sub(p[0].clone(), int(1)),
+            add(p[2].clone(), p[0].clone()),
+            mul(p[3].clone(), int(5)),
+            add(p[4].clone(), p[5].clone()),
+            p[1].clone(),
+            sub(p[2].clone(), p[4].clone()),
+        ];
         let sum = p[1..].iter().cloned().reduce(add).expect("a variable");
         if_(lt(int(0), p[0].clone()), call(more, next), sum, Ty::I64)
     });

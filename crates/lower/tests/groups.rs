@@ -65,22 +65,29 @@ proc main() -> i64 { let y = unused(); io.print_i64(y); 0 }";
 #[test]
 fn a_call_that_never_returns_is_not_left_out() {
     let program = |body: &str| {
-        let env = check(&format!("
+        let env = check(&format!(
+            "
 rec {{
   proc ping(n: i64) -> i64 {{ {body} }}
   proc pong(n: i64) -> i64 {{ ping(n + 1) }}
 }}
-proc main() -> i64 {{ let x = ping(1); io.print_str(\"past\"); 0 }}"));
+proc main() -> i64 {{ let x = ping(1); io.print_str(\"past\"); 0 }}"
+        ));
         vow_lower::lower(&env).expect("lowers")
     };
     for body in ["pong(n)", "let r = pong(n); r + 1"] {
         for optimize in [true, false] {
             let options = vow_backend::Options { optimize, ..Default::default() };
             let exe = vow_backend::emit_native(&program(body), &options, host()).expect("emit an executable");
-            let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("never-{}-{optimize}-{}", std::process::id(), body.len()));
+            let path =
+                std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("never-{}-{optimize}-{}", std::process::id(), body.len()));
             std::fs::write(&path, exe).unwrap();
             std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-            let mut child = std::process::Command::new(&path).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().expect("runs");
+            let mut child = std::process::Command::new(&path)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("runs");
             std::thread::sleep(std::time::Duration::from_secs(1));
             // It may have ended with a stack overflow.
             let _ = child.kill();
@@ -95,7 +102,9 @@ proc main() -> i64 {{ let x = ping(1); io.print_str(\"past\"); 0 }}"));
 /// Members at several types, that need each other's instances, and one that stands at its own.
 #[test]
 fn generic_members_make_instances_of_each_other() {
-    let out = run_with(VEC, "
+    let out = run_with(
+        VEC,
+        "
 type Box(T: Own) : Own { box(x: T) }
 rec {
   proc walk(ghost T: Own, ref x: T, n: i64, size: proc(ref x: T) -> i64) -> i64 {
@@ -115,7 +124,8 @@ proc main() -> i64 {
   let seven = 7;
   io.print_i64(walk(i64, seven, 2, proc(ref n: i64) => n));
   0
-}");
+}",
+    );
     // 5: +1, 4*100, 3: +1, 2*100, 1: +1, 0*100, then the length.
     assert_eq!(out, "607\n108\n");
 }
@@ -123,7 +133,8 @@ proc main() -> i64 {
 /// A group whose members call each other at ever larger types has no end of instances.
 #[test]
 fn instances_without_end_are_refused() {
-    rejects("
+    rejects(
+        "
 type Box(T: Own) : Own { box(x: T) }
 rec {
   proc grow(ghost T: Own, x: T, n: i64, free: proc(x: T) -> i64) -> i64 {
@@ -133,12 +144,16 @@ rec {
     grow(Box(T), Box.box(T, x), n, proc(b: Box(T)) => match b { box(x) => free(x) })
   }
 }
-proc main() -> i64 { grow(i64, 1, 3, proc(n: i64) => n) }", "E3013");
+proc main() -> i64 { grow(i64, 1, 3, proc(n: i64) => n) }",
+        "E3013",
+    );
 }
 
 #[test]
 fn members_are_stored_passed_and_called_in_loops() {
-    let out = run_with(&["std/vec.vow", "std/fun.vow"], "
+    let out = run_with(
+        &["std/vec.vow", "std/fun.vow"],
+        "
 rec {
   proc choose(n: i64) -> fun.Proc(i64, i64) {
     fun.new(i64, i64, i64, n, proc(ref k: i64, a: i64) => { let r = work(a - k); r + 1 }, proc(k: i64) => Unit.unit)
@@ -160,7 +175,8 @@ rec {
     if n > 100 { sum(3) } else { f(n) }
   }
 }
-proc main() -> i64 { io.print_i64(sum(10)); io.print_i64(apply(proc(n: i64) => n, 101)); 0 }");
+proc main() -> i64 { io.print_i64(sum(10)); io.print_i64(apply(proc(n: i64) => n, 101)); 0 }",
+    );
     assert_eq!(out, "45\n3\n");
 }
 
@@ -203,12 +219,14 @@ proc main() -> i64 {
 /// Deep recursion through two procs that hold a value across the call: 200_000 frames.
 #[test]
 fn deep_recursion_through_a_group() {
-    let (out, code) = run_interp("
+    let (out, code) = run_interp(
+        "
 rec {
   proc down(n: i64) -> i64 { if n <= 0 { 0 } else { let r = along(n - 1); r + 1 } }
   proc along(n: i64) -> i64 { if n <= 0 { 0 } else { let r = down(n - 1); r + 1 } }
 }
-proc main() -> i64 { io.print_i64(down(2_000)); 0 }");
+proc main() -> i64 { io.print_i64(down(2_000)); 0 }",
+    );
     assert_eq!((out.as_str(), code), ("2000\n", 0));
 }
 
@@ -217,7 +235,9 @@ proc main() -> i64 { io.print_i64(down(2_000)); 0 }");
 /// Statements in expressions in statements, matched on, borrowed and freed.
 #[test]
 fn a_type_contains_itself_through_its_own_part() {
-    let out = run_with(&["std/vec.vow", "std/list.vow"], "
+    let out = run_with(
+        &["std/vec.vow", "std/list.vow"],
+        "
 type Stmt(E: Own) : Own { set(name: Str, e: E), while_(cond: E, body: list.List(Stmt(E))) }
 type Expr : Own { num(n: i64), add(a: Expr, b: Expr), block(all: list.List(Stmt(Expr)), last: Expr), empty }
 rec {
@@ -268,7 +288,8 @@ proc main() -> i64 {
   io.print_i64(size(e));
   drop(e);
   0
-}");
+}",
+    );
     // inner: 1 + (1 + 3) + 2 = 7; while: 7 + 2; set yy: 2; last: 1; block: 1.
     assert_eq!(out, "13\n");
 }
@@ -361,7 +382,9 @@ proc main() -> i64 {
 /// Many levels: what is boxed is allocated and freed once for each level.
 #[test]
 fn a_long_chain_of_nested_values() {
-    let out = run_with(&["std/vec.vow"], "
+    let out = run_with(
+        &["std/vec.vow"],
+        "
 type Opt(T: Own) : Own { none, some(x: T) }
 type Node : Own { node(n: i64, next: Opt(Node)) }
 proc build(n: i64) -> Node {
@@ -370,14 +393,17 @@ proc build(n: i64) -> Node {
   }
 }
 proc sum(l: Node, s: i64) -> i64 { match l { node(n, next) => match next { none => s + n, some(l) => sum(l, s + n) } } }
-proc main() -> i64 { let l = build(1000); io.print_i64(sum(l, 0)); 0 }");
+proc main() -> i64 { let l = build(1000); io.print_i64(sum(l, 0)); 0 }",
+    );
     assert_eq!(out, "499500\n");
 }
 
 /// `derive` on a type that is nested, and structural recursion on a copyable one in a proof.
 #[test]
 fn derived_functions_for_nested_types() {
-    let out = run_with(&["std/vec.vow", "std/list.vow"], "
+    let out = run_with(
+        &["std/vec.vow", "std/list.vow"],
+        "
 type Tree : Own { node(n: i64, name: Str, kids: list.List(Tree)) } derive(eq, clone, free)
 proc main() -> i64 {
   let leaf = Tree.node(1, \"leaf\", list.List.nil(Tree));
@@ -388,7 +414,8 @@ proc main() -> i64 {
   Tree.free(t);
   Tree.free(u);
   0
-}");
+}",
+    );
     assert_eq!(out, "1\n");
 }
 
@@ -425,13 +452,15 @@ fn types_of_the_library_that_carry_their_parameter() {
 /// Exported members have the names and signatures of the host, and call the others.
 #[test]
 fn members_are_exported() {
-    let p = lower("
+    let p = lower(
+        "
 rec {
   export proc collatz(n: i64) -> i64 { if n <= 1 { 0 } else { let r = halve(n); r + 1 } }
   proc halve(n: i64) -> i64 { if i64.and(n, 1) == 0 { collatz(i64.shr_s(n, 1)) } else { collatz(3 * n + 1) } }
   export proc print(ref s: Str) -> Unit { io.print_i64({ let n = collatz(Str.len(s)); n }) }
 }
-proc main() -> i64 { 0 }");
+proc main() -> i64 { 0 }",
+    );
     let s = wasm_session(&p, &[("collatz", vec![27]), ("collatz", vec![1])]);
     assert_eq!(s.exits, [vow_backend::Exit::Return(111), vow_backend::Exit::Return(0)]);
     let exports: Vec<&str> = s.exports.split(',').collect();
@@ -441,7 +470,9 @@ proc main() -> i64 { 0 }");
 /// Members that start each other in threads, in several orders of the threads.
 #[test]
 fn members_run_in_threads() {
-    let env = check_files(&["std/chan.vow", "
+    let env = check_files(&[
+        "std/chan.vow",
+        "
 rec {
   proc spread(s: chan.Sender(i64), n: i64) -> Unit {
     if n > 1 {
@@ -464,7 +495,9 @@ proc main() -> i64 {
   chan.drop(i64, r);
   io.print_i64(n);
   0
-}"]).unwrap_or_else(|d| panic!("{d:#?}"));
+}",
+    ])
+    .unwrap_or_else(|d| panic!("{d:#?}"));
     let p = vow_lower::lower(&env).expect("lowers");
     // total(n) = n + total(n - 1) + total(n - 2), total(1) = 1, total(0) = 0.
     for seed in 0..40 {

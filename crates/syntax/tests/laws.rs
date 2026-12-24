@@ -183,7 +183,11 @@ fn fits(v: &V, end: i64) -> i64 {
 /// `F32s.round`, on bits.
 fn round(v: &V) -> i64 {
     let x = f64::from(f64::from_bits(int(v) as u64) as f32);
-    if x.is_nan() { f64::NAN.to_bits() as i64 } else { x.to_bits() as i64 }
+    if x.is_nan() {
+        f64::NAN.to_bits() as i64
+    } else {
+        x.to_bits() as i64
+    }
 }
 
 const I32: i64 = 1 << 31;
@@ -243,7 +247,8 @@ fn eval(t: &TermRef, env: &[V]) -> V {
         ("i64.ctz", [x]) => V::Int((0..64).take_while(|k| int(x) >> k & 1 == 0).count() as i64),
         ("Array.new", [_, n, fill, V::Proof]) => new(n, int(fill)),
         ("Array.len", [_, _, s]) | ("Bytes.len" | "I32s.len" | "I16s.len" | "F32s.len", [_, s]) | ("Str.len", [s]) => V::Int(seq(s).len),
-        ("Array.get", [_, n, s, i, V::Proof, V::Proof]) | ("Bytes.get" | "I32s.get" | "I16s.get" | "F32s.get", [n, s, i, V::Proof, V::Proof]) => {
+        ("Array.get", [_, n, s, i, V::Proof, V::Proof])
+        | ("Bytes.get" | "I32s.get" | "I16s.get" | "F32s.get", [n, s, i, V::Proof, V::Proof]) => {
             assert_eq!(int(n), seq(s).len);
             V::Int(seq(s).get(int(i)))
         }
@@ -276,9 +281,7 @@ fn eval(t: &TermRef, env: &[V]) -> V {
         ("vec.len", [_, s]) => V::Int(seq(s).len),
         ("vec.at", [_, s, i, V::Proof, V::Proof]) => V::Int(seq(s).get(int(i))),
         ("vec.push", [_, s, x]) => V::Seq(seq(s).push(int(x))),
-        ("vec.put", [_, s, i, x, V::Proof, V::Proof]) | ("vec.set", [_, s, i, x, V::Proof, V::Proof]) => {
-            V::Seq(seq(s).set(int(i), int(x)))
-        }
+        ("vec.put", [_, s, i, x, V::Proof, V::Proof]) | ("vec.set", [_, s, i, x, V::Proof, V::Proof]) => V::Seq(seq(s).set(int(i), int(x))),
         ("vec.prefix", [_, s, n, V::Proof, V::Proof]) => V::Seq(seq(s).prefix(int(n))),
         ("vec.Taken.taken", [_, s, x]) => V::Taken(seq(s).clone(), int(x)),
         ("vec.pop", [_, s, V::Proof]) => {
@@ -473,11 +476,7 @@ fn wrong_laws_are_caught() {
         ),
         ("Str.len_concat", "{ Str.len(a) + Str.len(b) } else { 9223372036854775807 }", "{ Str.len(a) + Str.len(b) } else { Str.len(a) }"),
         ("Str.len_concat", "{ Str.len(a) + Str.len(b) } else", "{ Str.len(a) } else"),
-        (
-            "Bytes.get_set_other",
-            "-> (ghost ne: Eq(Bool, i == j, false))\n  -> Eq(i64, Bytes",
-            "-> Eq(i64, Bytes",
-        ),
+        ("Bytes.get_set_other", "-> (ghost ne: Eq(Bool, i == j, false))\n  -> Eq(i64, Bytes", "-> Eq(i64, Bytes"),
         (
             "Bytes.get_new",
             "Bytes.get(n, Bytes.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill)",
@@ -486,7 +485,11 @@ fn wrong_laws_are_caught() {
         ("I32s.get_hi", "I32s.get(n, a, i, lo, hi) < 2147483648", "I32s.get(n, a, i, lo, hi) < 2147483647"),
         ("I16s.get_lo", "-32768 <= I16s.get(n, a, i, lo, hi)", "-32767 <= I16s.get(n, a, i, lo, hi)"),
         ("I32s.len_nonneg", "(ghost a: I32s(n)) -> Eq(Bool, 0 <= n, true)", "Eq(Bool, 0 <= n, true)"),
-        ("I16s.get_set_same", "I16s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)", "I16s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), i)"),
+        (
+            "I16s.get_set_same",
+            "I16s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)",
+            "I16s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), i)",
+        ),
         ("i64.ctz_range", "i64.ctz(a) <= 64, true)", "i64.ctz(a) <= 63, true)"),
         ("i64.ctz_range", "0 <= i64.ctz(a) &&", "0 < i64.ctz(a) &&"),
         // 1 shifted by 64 is 1, and 0 has no lowest bit.

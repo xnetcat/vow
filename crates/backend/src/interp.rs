@@ -15,12 +15,12 @@
 //! bounds (which the IR contract rules out) are reported as errors.
 
 use crate::schedule::{self, Acts, Op, Places, Plan, What};
+use crate::simd::meaning::{self, Half, Num};
 use crate::threads::{Shared, Stop, Threads, Turn};
 use crate::{check, float, on_big_stack, BackendError, World, STACK_BYTES};
 use std::rc::Rc;
 use std::sync::{Mutex, PoisonError};
 use std::thread::Scope;
-use crate::simd::meaning::{self, Half, Num};
 use std::time::Instant;
 use vow_ir::{Expr, Extent, Func, FuncId, ImportId, ParCall, PrimOp, Program, Simd, SimdOp, SysArg, SysOp, Ty, MAX_SYS_ARGS, SECRET_WORDS};
 
@@ -231,12 +231,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         let func = &self.program.funcs[export.func.0 as usize];
         let params = &func.locals[..func.params as usize];
         if args.len() != params.len() {
-            return Err(BackendError::runtime(format!(
-                "export {} takes {} arguments, given {}",
-                name,
-                params.len(),
-                args.len()
-            )));
+            return Err(BackendError::runtime(format!("export {} takes {} arguments, given {}", name, params.len(), args.len())));
         }
         self.run(export.func, args.to_vec())
     }
@@ -296,7 +291,12 @@ impl<'p, 'h> Interpreter<'p, 'h> {
 }
 
 /// Runs a valid program whose threads do what `plan` says: how it ended, what it printed, and the plan.
-pub(crate) fn run_planned(program: &Program, acts: &Acts, plan: Plan, limits: &schedule::Limits) -> (Result<Exit, BackendError>, Vec<u8>, Plan) {
+pub(crate) fn run_planned(
+    program: &Program,
+    acts: &Acts,
+    plan: Plan,
+    limits: &schedule::Limits,
+) -> (Result<Exit, BackendError>, Vec<u8>, Plan) {
     let mut it = Interpreter::valid(program, true);
     it.set_fuel(limits.fuel);
     it.state.until = Instant::now().checked_add(limits.time);
@@ -320,7 +320,13 @@ fn outcome(r: R<Value>) -> Option<Result<Exit, BackendError>> {
 }
 
 /// Calls `fid` as `main` of a program that may start threads. `acts` belongs to a plan for them.
-fn run_with_threads(program: &Program, acts: Option<&Acts>, state: &mut State, fid: FuncId, args: Vec<Value>) -> Result<Exit, BackendError> {
+fn run_with_threads(
+    program: &Program,
+    acts: Option<&Acts>,
+    state: &mut State,
+    fid: FuncId,
+    args: Vec<Value>,
+) -> Result<Exit, BackendError> {
     let seed = state.threads.seed;
     let empty = State {
         fuel: 0,
@@ -363,7 +369,13 @@ fn run_with_threads(program: &Program, acts: Option<&Acts>, state: &mut State, f
 
 /// Runs `func` as the thread `me`.
 fn run_thread<'s, 'p: 's, 'h>(
-    program: &'p Program, acts: Option<&'p Acts>, scope: &'s Scope<'s, 'p>, shared: Shared<'s, 'h>, me: usize, func: FuncId, args: Vec<Sent>,
+    program: &'p Program,
+    acts: Option<&'p Acts>,
+    scope: &'s Scope<'s, 'p>,
+    shared: Shared<'s, 'h>,
+    me: usize,
+    func: FuncId,
+    args: Vec<Sent>,
 ) where
     'h: 'p,
 {
@@ -477,7 +489,11 @@ fn computed(simd: Simd, args: &[Value]) -> Option<Value> {
     Some(match (op, args) {
         (SimdOp::Splat, [x]) => {
             let half = meaning::splat(lanes, number(x)?);
-            if simd.wide { wide(half, half) } else { Value::Vector(half) }
+            if simd.wide {
+                wide(half, half)
+            } else {
+                Value::Vector(half)
+            }
         }
         (SimdOp::Get, [Value::Vector(x), Value::Int(k)]) => value(meaning::get(lanes, x, place(*k, 1)?.1)),
         (SimdOp::Get, [Value::Wide(x), Value::Int(k)]) => {
@@ -836,17 +852,10 @@ where
             ))
             .into());
         };
-        let call = HostCall {
-            import: id,
-            module: &import.module,
-            name: &import.name,
-            args,
-            memory: &mut state.memory,
-            output: &mut state.output,
-        };
-        let result = host(call).map_err(|message| {
-            BackendError::runtime(format!("host import {}.{} failed: {}", import.module, import.name, message))
-        })?;
+        let call =
+            HostCall { import: id, module: &import.module, name: &import.name, args, memory: &mut state.memory, output: &mut state.output };
+        let result = host(call)
+            .map_err(|message| BackendError::runtime(format!("host import {}.{} failed: {}", import.module, import.name, message)))?;
         Ok(match import.ret {
             Ty::I64 => Value::Int(result),
             // As in the Wasm module: any non-zero result is true.
@@ -1086,9 +1095,7 @@ where
                 Value::Unit
             }
             PrimOp::Own => Value::Int(self.own),
-            PrimOp::Secret(k) => {
-                Value::Int(*self.state.secret.get(usize::from(k)).ok_or_else(|| bug("a word beyond the secret"))?)
-            }
+            PrimOp::Secret(k) => Value::Int(*self.state.secret.get(usize::from(k)).ok_or_else(|| bug("a word beyond the secret"))?),
             PrimOp::SetOwn => {
                 self.own = a;
                 Value::Unit

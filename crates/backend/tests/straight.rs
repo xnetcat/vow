@@ -59,17 +59,8 @@ const FBIN: [PrimOp; 12] = [
     PrimOp::FMax,
 ];
 const FUN: [PrimOp; 5] = [PrimOp::FSqrt, PrimOp::FSqrt, PrimOp::FNeg, PrimOp::FAbs, PrimOp::FFloor];
-const BIN: [PrimOp; 9] = [
-    PrimOp::Add,
-    PrimOp::Add,
-    PrimOp::Sub,
-    PrimOp::And,
-    PrimOp::Or,
-    PrimOp::Xor,
-    PrimOp::Xor,
-    PrimOp::Mul,
-    PrimOp::Shl,
-];
+const BIN: [PrimOp; 9] =
+    [PrimOp::Add, PrimOp::Add, PrimOp::Sub, PrimOp::And, PrimOp::Or, PrimOp::Xor, PrimOp::Xor, PrimOp::Mul, PrimOp::Shl];
 
 /// What a function is called with.
 #[derive(Clone)]
@@ -146,7 +137,11 @@ impl Gen<'_> {
     }
 
     fn constant(&mut self, ty: Ty) -> Expr {
-        if ty == Ty::F64 { float(self.pick(&FLOATS)) } else { int(self.pick(&WHOLE)) }
+        if ty == Ty::F64 {
+            float(self.pick(&FLOATS))
+        } else {
+            int(self.pick(&WHOLE))
+        }
     }
 
     fn one(&mut self, ty: Ty) -> Expr {
@@ -196,11 +191,19 @@ impl Gen<'_> {
     }
 
     fn load(ty: Ty) -> PrimOp {
-        if ty == Ty::F64 { PrimOp::FLoad } else { PrimOp::Load64 }
+        if ty == Ty::F64 {
+            PrimOp::FLoad
+        } else {
+            PrimOp::Load64
+        }
     }
 
     fn store(ty: Ty) -> PrimOp {
-        if ty == Ty::F64 { PrimOp::FStore } else { PrimOp::Store64 }
+        if ty == Ty::F64 {
+            PrimOp::FStore
+        } else {
+            PrimOp::Store64
+        }
     }
 
     /// Something that a pair cannot hold.
@@ -233,7 +236,8 @@ impl Gen<'_> {
                 // Part of a word.
                 let [at, _] = self.places(Ty::I64);
                 let at = add(at, int(self.rng.below(9) as i64));
-                let (load, store) = self.pick(&[(PrimOp::Load8, PrimOp::Store8), (PrimOp::Load16, PrimOp::Store16), (PrimOp::Load32, PrimOp::Store32)]);
+                let (load, store) =
+                    self.pick(&[(PrimOp::Load8, PrimOp::Store8), (PrimOp::Load16, PrimOp::Store16), (PrimOp::Load32, PrimOp::Store32)]);
                 if self.rng.chance(50) {
                     let x = self.one(Ty::I64);
                     self.effect(prim(store, vec![at, x]));
@@ -722,7 +726,8 @@ fn a_pair_lives_through_a_vector_loop() {
     pb.define(change, |fb, p| {
         let (n, a) = (p[0].clone(), p[1].clone());
         // Each constant has a register of its own.
-        let new = (0..26).fold(load64(a.clone()), |x, k| prim(if k % 2 == 0 { PrimOp::Xor } else { PrimOp::Add }, vec![x, int(0x1234_5677 * (k + 3))]));
+        let new = (0..26)
+            .fold(load64(a.clone()), |x, k| prim(if k % 2 == 0 { PrimOp::Xor } else { PrimOp::Add }, vec![x, int(0x1234_5677 * (k + 3))]));
         let body = fb.seq(store64(a.clone(), new), call(change, vec![sub(n.clone(), int(1)), at(&a, 1)]));
         if_(lt(int(0), n), body, Expr::Unit, Ty::Unit)
     });
@@ -908,7 +913,8 @@ fn known_turns_after_known_turns() {
         let f = pb.declare("f", &[Ty::I64; 4], Ty::I64);
         pb.define(f, |fb, p| {
             let place = add(p[3].clone(), mul(p[0].clone(), int(8)));
-            let x = fb.let_(Ty::I64, load64(place.clone()), |_, x| prim(PrimOp::Store64, vec![place.clone(), add(mul(x, int(3)), p[0].clone())]));
+            let x = fb
+                .let_(Ty::I64, load64(place.clone()), |_, x| prim(PrimOp::Store64, vec![place.clone(), add(mul(x, int(3)), p[0].clone())]));
             let next = call(f, vec![add(p[0].clone(), int(1)), p[1].clone(), p[2].clone(), p[3].clone()]);
             let turn = fb.seq(x, next);
             let early = if_(eq(p[0].clone(), p[2].clone()), sub(int(1), p[0].clone()), turn, Ty::I64);
@@ -1122,7 +1128,11 @@ fn changing_places([pairs, singles, changes]: [usize; 3], sums: [usize; 2], turn
         next.push(new);
         next.extend(q);
         next.extend(v[5 + singles..].iter().cloned());
-        let turn = turn.all.into_iter().rev().fold(call(f, next), |body, (local, val)| Expr::Let { local, val: Box::new(val), body: Box::new(body) });
+        let turn = turn.all.into_iter().rev().fold(call(f, next), |body, (local, val)| Expr::Let {
+            local,
+            val: Box::new(val),
+            body: Box::new(body),
+        });
         let end = v[3..5 + singles].iter().rev().fold(int(0), |rest, x| fb.seq(print(bits(x.clone())), rest));
         if_(lt(v[0].clone(), v[1].clone()), turn, end, Ty::I64)
     });
@@ -1159,7 +1169,8 @@ fn many_numbers_at_once_compile_fast() {
     let n = 7500;
     let program = on_arrays(ProgramBuilder::new(), |fb, a, b| {
         let read: Vec<(LocalId, Expr)> = (0..n).map(|k| (fb.fresh(Ty::F64), fload(at(&a, k)))).collect();
-        let write = read.iter().enumerate().rev().fold(Expr::Unit, |rest, (k, (l, _))| fb.seq(fstore(at(&b, k as i64), Expr::Local(*l)), rest));
+        let write =
+            read.iter().enumerate().rev().fold(Expr::Unit, |rest, (k, (l, _))| fb.seq(fstore(at(&b, k as i64), Expr::Local(*l)), rest));
         read.into_iter().rev().fold(write, |body, (local, val)| Expr::Let { local, val: Box::new(val), body: Box::new(body) })
     });
     let start = std::time::Instant::now();

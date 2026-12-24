@@ -112,7 +112,11 @@ fn every_request_on_every_file() {
             for e in edits.items() {
                 formatted.replace_range(c.bytes(&text, e.get("range")), e.get("newText").as_str().expect("a text"));
             }
-            assert!(formatted == vow_cli::fmt::format_file(&path.to_string_lossy(), &text).expect("a formatted text"), "{}", path.display());
+            assert!(
+                formatted == vow_cli::fmt::format_file(&path.to_string_lossy(), &text).expect("a formatted text"),
+                "{}",
+                path.display()
+            );
 
             // Names, and any places.
             let mut places: Vec<(usize, bool)> = (0..6).map(|_| (r.below(text.len() + 1), false)).collect();
@@ -124,7 +128,9 @@ fn every_request_on_every_file() {
                     continue;
                 }
                 let hover = c.request("textDocument/hover", &c.at(&uri, at, "")).unwrap_or_else(|e| panic!("{e:?}: {}", what("hover", at)));
-                let definition = c.request("textDocument/definition", &c.at(&uri, at, "")).unwrap_or_else(|e| panic!("{e:?}: {}", what("definition", at)));
+                let definition = c
+                    .request("textDocument/definition", &c.at(&uri, at, ""))
+                    .unwrap_or_else(|e| panic!("{e:?}: {}", what("definition", at)));
                 let u = names.use_at(at).map(|(u, _)| u);
                 // Nothing declares these in a file.
                 let special = u.is_some_and(|u| ["Eq", "refl", "Eq.elim"].contains(&&*u.path));
@@ -135,11 +141,13 @@ fn every_request_on_every_file() {
                     // The file is there, and has the name there.
                     for place in definition.items() {
                         let file = vow_lsp::server::path_of(place.get("uri").as_str().expect("a URI")).expect("a path");
-                        let there = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}: {}", file.display(), what("definition", at)));
+                        let there = std::fs::read_to_string(&file)
+                            .unwrap_or_else(|e| panic!("{}: {e}: {}", file.display(), what("definition", at)));
                         let found = &there[c.bytes(&there, place.get("range"))];
                         let last = |n: &str| n.rsplit('.').next().map(str::to_string);
                         let written = u.map(|u| u.path.trim_end_matches(".unfold").to_string()).unwrap_or_default();
-                        let part = written.split('.').any(|p| Some(p.to_string()) == last(found) || derived(found).iter().any(|f| f.0 == p));
+                        let part =
+                            written.split('.').any(|p| Some(p.to_string()) == last(found) || derived(found).iter().any(|f| f.0 == p));
                         // `print(x)` goes to the function that writes the text of `x`.
                         let part = part || (["print", "print_line"].contains(&&*written) && found.contains(".print"));
                         assert!(part, "`{found}` in {}: {}: {u:?}", file.display(), what("definition", at));
@@ -541,7 +549,10 @@ fn derived_functions() {
     let (text, open) = cursor(&FORMS.replace("Point.eq(p, Point.point(1, 2))", "Point.eq(p, |"));
     c.set(&uri, &text);
     let help = c.request("textDocument/signatureHelp", &c.at(&uri, open, "")).expect("an answer");
-    assert!(help.get("signatures").items()[0].get("label").as_str().is_some_and(|l| l.starts_with("fn Point.eq(a: Point, b: Point)")), "{help:?}");
+    assert!(
+        help.get("signatures").items()[0].get("label").as_str().is_some_and(|l| l.starts_with("fn Point.eq(a: Point, b: Point)")),
+        "{help:?}"
+    );
     assert_eq!(help.get("activeParameter").as_int(), Some(1));
     c.shut_down();
 }
@@ -556,7 +567,8 @@ fn completion() {
         let (text, at) = cursor(&format!("{SHAPES}{more}"));
         c.set(&uri, &text);
         let found = c.request("textDocument/completion", &c.at(&uri, at, "")).expect("an answer");
-        let labels: Vec<String> = found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect();
+        let labels: Vec<String> =
+            found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect();
         (labels, found)
     };
     let has = |l: &[String], names: &[&str]| names.iter().all(|n| l.iter().any(|x| x == n));
@@ -585,7 +597,10 @@ fn completion() {
     // Names in scope, the innermost first; what comes later is not in scope.
     let (l, _) = labels("fn f(alpha: i64) -> i64 { let beta = { let gamma = 1; gamma }; | let delta = 1; delta }\nfn later() -> i64 { 1 }");
     assert_eq!(l[..2], ["beta", "alpha"]);
-    assert!(has(&l, &["f", "geo", "Shape", "first", "len"]) && !has(&l, &["gamma"]) && !has(&l, &["delta"]) && !has(&l, &["later"]), "{l:?}");
+    assert!(
+        has(&l, &["f", "geo", "Shape", "first", "len"]) && !has(&l, &["gamma"]) && !has(&l, &["delta"]) && !has(&l, &["later"]),
+        "{l:?}"
+    );
     assert_eq!(labels("fn f(alpha: i64) -> i64 { al| }").0, ["alpha"]);
     // The constructors that have no arm yet.
     assert_eq!(labels("fn f(s: Shape) -> i64 { match s { | } }").0, ["dot(p)", "line(from, to)", "none"]);
@@ -625,7 +640,17 @@ fn completion() {
     let (l, _) = labels("type T { a(earlier: i64), b(ghost g: 0 < |) }");
     assert!(!has(&l, &["earlier"]), "{l:?}");
     // Nothing where a new name is written, in a comment or a string.
-    for text in ["fn f(a|", "fn f(ghost a|", "fn f(n: i64, |", "type T { t(|", "type T { t(x: i64, |) }", "fn f(a: i64) -> i64 { let b| = 1; b }", "// ge|", "fn f() -> Str { \"ge|\" }", "fn |"] {
+    for text in [
+        "fn f(a|",
+        "fn f(ghost a|",
+        "fn f(n: i64, |",
+        "type T { t(|",
+        "type T { t(x: i64, |) }",
+        "fn f(a: i64) -> i64 { let b| = 1; b }",
+        "// ge|",
+        "fn f() -> Str { \"ge|\" }",
+        "fn |",
+    ] {
         assert_eq!(labels(text).0, Vec::<String>::new(), "{text}");
     }
     c.shut_down();
@@ -650,21 +675,28 @@ fn hover_and_signatures() {
     assert_eq!(hover("fn f(p: geo.Point) -> i64 { let q = p; let |q = q.x; q }"), "q: i64");
     assert_eq!(hover("fn f(s: Shape) -> i64 { match s { dot(|a) => a.x, _ => 0 } }"), "a: geo.Point");
     assert_eq!(hover("fn f(n: i64) -> i64 { if n < 1 with |h { n } else { 1 } }"), "ghost h: n < 1");
+    assert_eq!(hover("fn f(n: i64, h: i64) -> i64 { match n < h with |h { true => n, false => 1 } }"), "ghost h: n < h");
     assert_eq!(
-        hover("fn f(n: i64, h: i64) -> i64 { match n < h with |h { true => n, false => 1 } }"),
-        "ghost h: n < h"
+        hover("fn f(p: geo.Point) -> i64 { geo.rig|ht(p) }"),
+        "fn geo.right(p: geo.Point) -> i64\n\nHow far to the right, for a dot."
     );
-    assert_eq!(hover("fn f(p: geo.Point) -> i64 { geo.rig|ht(p) }"), "fn geo.right(p: geo.Point) -> i64\n\nHow far to the right, for a dot.");
-    assert_eq!(hover("fn f(s: Shape) -> i64 { match s { do|t(a) => a.x, _ => 0 } }"), "type Shape { dot(p: geo.Point), line(from: geo.Point, to: geo.Point), none }");
+    assert_eq!(
+        hover("fn f(s: Shape) -> i64 { match s { do|t(a) => a.x, _ => 0 } }"),
+        "type Shape { dot(p: geo.Point), line(from: geo.Point, to: geo.Point), none }"
+    );
     assert_eq!(hover("fn f(p: i64) -> Unit { list.Li|st }").lines().next(), Some("type list.List(T: Own) : Own {"));
     // Nor do names that nobody declares yet.
     assert_eq!(hover("fn f(p: geo.Point) -> i64 { let a = missing(p.|x, other.gone); let b = p; gone.f(a) }"), "x: i64");
     assert_eq!(hover("fn f(p: geo.Point) -> i64 { let a = missing(p.x, other.gone); let |b = p; gone.f(a) }"), "b: geo.Point");
     // A hole, and an `auto` that proves nothing.
-    assert_eq!(hover("fn f(n: i64, ghost h: Eq(Bool, 0 < n, true)) -> i64 { let m = n + 1; |? }"), "goal: i64\nn: i64\nghost h: 0 < n\nm: i64");
+    assert_eq!(
+        hover("fn f(n: i64, ghost h: Eq(Bool, 0 < n, true)) -> i64 { let m = n + 1; |? }"),
+        "goal: i64\nn: i64\nghost h: 0 < n\nm: i64"
+    );
     assert_eq!(hover("fn f(n: i64) -> Eq(Bool, n < 3, true) { a|uto }"), "goal: n < 3\nn: i64");
     // What a `?` that passes a failure on does.
-    let passes = |body: &str| format!("type R {{ ok(n: i64), error(code: i64) }}\nfn r(n: i64) -> R {{ R.ok(n) }}\nfn f(s: Str) -> R {{ {body} }}");
+    let passes =
+        |body: &str| format!("type R {{ ok(n: i64), error(code: i64) }}\nfn r(n: i64) -> R {{ R.ok(n) }}\nfn f(s: Str) -> R {{ {body} }}");
     assert_eq!(hover(&passes("let a = r(1)|?; Str.drop(s); R.ok(a)")), "error(code) => { Str.drop(s); R.error(code) }");
     assert_eq!(hover(&passes("let |a = r(1)?; Str.drop(s); R.ok(a)")), "a: i64");
     assert_eq!(hover(&passes("let a = r(1)?; Str.drop(s); R.ok(|a)")), "a: i64");
@@ -680,7 +712,8 @@ fn hover_and_signatures() {
         c.set(&uri, &text);
         let found = c.request("textDocument/signatureHelp", &c.at(&uri, at, "")).expect("an answer");
         let one = found.get("signatures").items().first().cloned().unwrap_or(Value::Null);
-        let parameters: Vec<String> = one.get("parameters").items().iter().map(|p| p.get("label").as_str().expect("a label").to_string()).collect();
+        let parameters: Vec<String> =
+            one.get("parameters").items().iter().map(|p| p.get("label").as_str().expect("a label").to_string()).collect();
         (one.get("label").as_str().unwrap_or_default().to_string(), parameters, found.get("activeParameter").as_int())
     };
     let (label, parameters, active) = help("fn f() -> i64 { geo.Point.at(1, |");
@@ -711,7 +744,10 @@ fn short_forms() {
     assert_eq!(hover("fn f(n: i64) -> i64 where 0 <= |n { n }"), "n: i64");
     assert_eq!(hover("fn f(n: i64) -> i64 where |lo: 0 <= n { n }"), "ghost lo: 0 <= n");
     assert_eq!(hover("fn f(n: i64) -> Eq(Bool, 0 <= n, true) where lo: 0 <= n { l|o }"), "ghost lo: 0 <= n");
-    assert_eq!(hover("fn f(n: i64) -> i64 { le|n(1, 2) }"), "fn len(ghost n: i64, ref a: Array(i64, n), k: i64) -> i64 where lo: 0 <= k, k < n");
+    assert_eq!(
+        hover("fn f(n: i64) -> i64 { le|n(1, 2) }"),
+        "fn len(ghost n: i64, ref a: Array(i64, n), k: i64) -> i64 where lo: 0 <= k, k < n"
+    );
     assert_eq!(hover("proc f(n: i64) { print($\"a {|n} b\"); }"), "n: i64");
     assert_eq!(hover("proc f(ref a: Array(i64, 3)) { print_line(a[1] + |a[0]); }"), "a: Array(i64, 3)");
     assert_eq!(hover("fn f(v: list.List(i64)) -> list.List(i64) { list.map(v, fn(|x) => x + 1) }"), "x: i64");
@@ -741,15 +777,28 @@ fn short_forms() {
         rename("fn f(|n: i64) -> Str where lo: 0 <= n, n < 9 { $\"n {n} {n + 1}\" }", "m"),
         "fn f(m: i64) -> Str where lo: 0 <= m, m < 9 { $\"n {m} {m + 1}\" }"
     );
-    assert_eq!(rename("fn f(n: i64) -> Eq(Bool, 0 <= n, true) where |lo: 0 <= n { lo }", "low"), "fn f(n: i64) -> Eq(Bool, 0 <= n, true) where low: 0 <= n { low }");
-    assert_eq!(rename("fn f(v: list.List(i64)) -> list.List(i64) { list.map(v, fn(|x) => x + 1) }", "e"), "fn f(v: list.List(i64)) -> list.List(i64) { list.map(v, fn(e) => e + 1) }");
+    assert_eq!(
+        rename("fn f(n: i64) -> Eq(Bool, 0 <= n, true) where |lo: 0 <= n { lo }", "low"),
+        "fn f(n: i64) -> Eq(Bool, 0 <= n, true) where low: 0 <= n { low }"
+    );
+    assert_eq!(
+        rename("fn f(v: list.List(i64)) -> list.List(i64) { list.map(v, fn(|x) => x + 1) }", "e"),
+        "fn f(v: list.List(i64)) -> list.List(i64) { list.map(v, fn(e) => e + 1) }"
+    );
     c.shut_down();
 }
 
 /// Everything in the examples that can be renamed: afterwards the compiler says the same.
 #[test]
 fn renaming_keeps_the_program() {
-    let names = ["examples/tree.vow", "examples/inventory.vow", "examples/webapp/view.vow", "examples/workspace/packages/shapes/shapes.vow", "examples/ledger/lib/account.vow", "examples/services.vow"];
+    let names = [
+        "examples/tree.vow",
+        "examples/inventory.vow",
+        "examples/webapp/view.vow",
+        "examples/workspace/packages/shapes/shapes.vow",
+        "examples/ledger/lib/account.vow",
+        "examples/services.vow",
+    ];
     at_once(&names, |n, name| {
         let path = repository().join(name);
         let folder = path.parent().expect("a folder").to_path_buf();
@@ -782,7 +831,8 @@ fn renaming_keeps_the_program() {
             let changed = c.edited(&edit);
             assert!(changed.contains_key(&uri), "{old}: {edit:?}");
             // Back again gives the same text.
-            let open: HashMap<PathBuf, String> = changed.iter().map(|(u, t)| (vow_lsp::server::path_of(u).expect("a path"), t.clone())).collect();
+            let open: HashMap<PathBuf, String> =
+                changed.iter().map(|(u, t)| (vow_lsp::server::path_of(u).expect("a path"), t.clone())).collect();
             for file in open.keys() {
                 assert_eq!(fresh(file, &file.to_string_lossy(), &open, true), [], "{old} in {name}\n{}", open[file]);
             }
@@ -915,13 +965,28 @@ fn what_an_action_changes_checks() {
     let uri = c.open(&path, "");
     let shape = "type S { dot(x: i64), line(a: i64, b: i64), none }\n";
     let cases = [
-        ("fn f(s: S) -> i64 {\n  match s {\n    dot(x) => x,\n  }\n}\n", Some("fn f(s: S) -> i64 {\n  match s {\n    dot(x) => x,\n    line(a, b) => ?,\n    none => ?,\n  }\n}\n")),
-        ("fn f(s: S) -> i64 { match s { none => 1 } }\n", Some("fn f(s: S) -> i64 { match s { none => 1, dot(x) => ?, line(a, b) => ? } }\n")),
-        ("fn f(s: S) -> i64 {\n  match s {}\n}\n", Some("fn f(s: S) -> i64 {\n  match s {\n    dot(x) => ?,\n    line(a, b) => ?,\n    none => ?,\n  }\n}\n")),
-        ("fn f(s: S) -> i64 { let dot(x) = s; x }\n", Some("fn f(s: S) -> i64 { let dot(x) = s else { line(a, b) => ?, none => ? }; x }\n")),
+        (
+            "fn f(s: S) -> i64 {\n  match s {\n    dot(x) => x,\n  }\n}\n",
+            Some("fn f(s: S) -> i64 {\n  match s {\n    dot(x) => x,\n    line(a, b) => ?,\n    none => ?,\n  }\n}\n"),
+        ),
+        (
+            "fn f(s: S) -> i64 { match s { none => 1 } }\n",
+            Some("fn f(s: S) -> i64 { match s { none => 1, dot(x) => ?, line(a, b) => ? } }\n"),
+        ),
+        (
+            "fn f(s: S) -> i64 {\n  match s {}\n}\n",
+            Some("fn f(s: S) -> i64 {\n  match s {\n    dot(x) => ?,\n    line(a, b) => ?,\n    none => ?,\n  }\n}\n"),
+        ),
+        (
+            "fn f(s: S) -> i64 { let dot(x) = s; x }\n",
+            Some("fn f(s: S) -> i64 { let dot(x) = s else { line(a, b) => ?, none => ? }; x }\n"),
+        ),
         // What is missing is in a field.
         ("type O { some(s: S), nothing }\nfn f(o: O) -> i64 { match o { some(dot(x)) => x, nothing => 0 } }\n", None),
-        ("fn f(l: list.List(i64)) -> list.List(i64) { l }\n", Some("import \"std/list.vow\";\n\nHERE\nfn f(l: list.List(i64)) -> list.List(i64) { l }\n")),
+        (
+            "fn f(l: list.List(i64)) -> list.List(i64) { l }\n",
+            Some("import \"std/list.vow\";\n\nHERE\nfn f(l: list.List(i64)) -> list.List(i64) { l }\n"),
+        ),
         ("fn f() -> i64 { other.one() }\n", Some("import \"other.vow\";\n\nHERE\nfn f() -> i64 { other.one() }\n")),
         ("fn f() -> i64 { circle.one() }\n", None),
         ("fn f() -> i64 { nowhere.one() }\n", None),
@@ -971,14 +1036,19 @@ fn places_in_other_files() {
     let rest = import.split_once('/').expect("a path").1;
     assert!(found.items()[0].get("uri").as_str().is_some_and(|u| u.ends_with(rest)), "{found:?}");
     // A name of a package: its declaration is there, and it is used in several files.
-    let u = names.uses.iter().find(|u| matches!(u.kind, UseKind::Path { variable: None }) && (u.path.starts_with("shapes.") || u.path.starts_with("numbers."))).expect("a use");
+    let u = names
+        .uses
+        .iter()
+        .find(|u| matches!(u.kind, UseKind::Path { variable: None }) && (u.path.starts_with("shapes.") || u.path.starts_with("numbers.")))
+        .expect("a use");
     let found = c.request("textDocument/definition", &c.at(&uri, u.at().end, "")).expect("an answer");
     let place = &found.items()[0];
     let file = vow_lsp::server::path_of(place.get("uri").as_str().expect("a URI")).expect("a path");
     let there = std::fs::read_to_string(&file).expect("the file");
     let last = u.path.rsplit('.').next().expect("a name");
     assert!(there[c.bytes(&there, place.get("range"))].ends_with(last));
-    let all = c.request("textDocument/references", &c.at(&uri, u.at().start, r#","context":{"includeDeclaration":true}"#)).expect("an answer");
+    let all =
+        c.request("textDocument/references", &c.at(&uri, u.at().start, r#","context":{"includeDeclaration":true}"#)).expect("an answer");
     let mut files: Vec<&str> = all.items().iter().filter_map(|p| p.get("uri").as_str()).collect();
     files.dedup();
     assert!(files.len() > 1, "{files:?}");
@@ -1000,7 +1070,10 @@ fn places_in_other_files() {
     let copy = c.open(&path, &format!("{there}\nfn broken"));
     assert!(c.diagnostics(&copy).is_empty());
     let symbols = c.request("workspace/symbol", r#"{"query":"area"}"#).expect("symbols");
-    assert!(!symbols.items().is_empty() && symbols.items().iter().all(|s| s.get("name").as_str().is_some_and(|n| n.contains("area"))), "{symbols:?}");
+    assert!(
+        !symbols.items().is_empty() && symbols.items().iter().all(|s| s.get("name").as_str().is_some_and(|n| n.contains("area"))),
+        "{symbols:?}"
+    );
     c.shut_down();
 }
 
@@ -1050,7 +1123,8 @@ fn references_in_files_that_are_not_open() {
     let dir = directory("references");
     let shop = "type shop.Box : Type {\n  full(n: i64),\n  empty, // here\n}\n";
     let uses = "fn NAME(b: shop.Box) -> i64 {\n  match b {\n    full(n) => n,\n    empty => 0, // here\n  }\n}\n";
-    let other = "type Bag : Type { full(n: i64), empty }\nfn bag(b: Bag) -> i64 {\n  match b {\n    full(n) => n,\n    empty => 0,\n  }\n}\n";
+    let other =
+        "type Bag : Type { full(n: i64), empty }\nfn bag(b: Bag) -> i64 {\n  match b {\n    full(n) => n,\n    empty => 0,\n  }\n}\n";
     let of = |name: &str| uses.replace("NAME", name);
     let texts = [
         ("a.vow", format!("import \"std/heap.vow\";\nimport \"shop.vow\";\n{other}{}", of("take"))),
@@ -1078,7 +1152,8 @@ fn references_in_files_that_are_not_open() {
     }
     // The second time from what the first left.
     for _ in 0..2 {
-        let all = c.request("textDocument/references", &c.at(&uri, at + 1, r#","context":{"includeDeclaration":true}"#)).expect("an answer");
+        let all =
+            c.request("textDocument/references", &c.at(&uri, at + 1, r#","context":{"includeDeclaration":true}"#)).expect("an answer");
         let mut found: Vec<(String, usize)> = Vec::new();
         for p in all.items() {
             let file = vow_lsp::server::path_of(p.get("uri").as_str().expect("a URI")).expect("a path");
@@ -1314,7 +1389,14 @@ fn odd_clients() {
     c.notify("$/nothing", "null");
     for method in ["hover", "completion", "rename", "codeAction", "definition"] {
         let method = format!("textDocument/{method}");
-        for params in ["null", "[]", "{}", r#"{"textDocument":{"uri":7}}"#, r#"{"textDocument":{"uri":"file:///nowhere.vow"},"position":{"line":0,"character":0}}"#, &c.about(&uri, "")] {
+        for params in [
+            "null",
+            "[]",
+            "{}",
+            r#"{"textDocument":{"uri":7}}"#,
+            r#"{"textDocument":{"uri":"file:///nowhere.vow"},"position":{"line":0,"character":0}}"#,
+            &c.about(&uri, ""),
+        ] {
             assert_eq!(codes(c.request(&method, params)), -32602, "{method} {params}");
         }
         for place in [r#"{"line":-1,"character":0}"#, r#"{"line":0.5,"character":0}"#, r#"{"line":"0"}"#] {
@@ -1326,8 +1408,16 @@ fn odd_clients() {
     c.request("textDocument/hover", &far).expect("an answer");
     // Changes that make no sense.
     c.notify("textDocument/didChange", r#"{"textDocument":{"uri":"file:///nowhere.vow","version":3},"contentChanges":[{"text":"x"}]}"#);
-    for change in ["null", "[]", "[{}]", r#"[{"range":{"start":{"line":9,"character":9},"end":{"line":0,"character":0}},"text":"fn f() -> i64 { 1 }"}]"#] {
-        c.notify("textDocument/didChange", &format!(r#"{{"textDocument":{{"uri":{},"version":2}},"contentChanges":{change}}}"#, string(&uri)));
+    for change in [
+        "null",
+        "[]",
+        "[{}]",
+        r#"[{"range":{"start":{"line":9,"character":9},"end":{"line":0,"character":0}},"text":"fn f() -> i64 { 1 }"}]"#,
+    ] {
+        c.notify(
+            "textDocument/didChange",
+            &format!(r#"{{"textDocument":{{"uri":{},"version":2}},"contentChanges":{change}}}"#, string(&uri)),
+        );
     }
     c.texts.insert(uri.clone(), (String::new(), 2));
     // No JSON, no messages, wrong lengths.
@@ -1598,7 +1688,8 @@ fn latency() {
     row("completion right after a keystroke", complete);
     row("hover right after a keystroke", hover);
     // Another number in a body: it parses, and the declaration and its users are checked again.
-    let numbers: Vec<usize> = names.tokens.iter().filter(|t| matches!(t.tok, vow_syntax::Tok::Int(_))).map(|t| t.span.end as usize).collect();
+    let numbers: Vec<usize> =
+        names.tokens.iter().filter(|t| matches!(t.tok, vow_syntax::Tok::Int(_))).map(|t| t.span.end as usize).collect();
     let (mut values, mut slow) = (Vec::new(), Vec::new());
     for _ in 0..60 {
         let at = *r.pick(&numbers);
@@ -1613,7 +1704,13 @@ fn latency() {
     }
     row("keystroke in a number, to the diagnostics", values);
     slow.sort();
-    for (method, more) in [("hover", ""), ("completion", ""), ("signatureHelp", ""), ("definition", ""), ("references", r#","context":{"includeDeclaration":true}"#)] {
+    for (method, more) in [
+        ("hover", ""),
+        ("completion", ""),
+        ("signatureHelp", ""),
+        ("definition", ""),
+        ("references", r#","context":{"includeDeclaration":true}"#),
+    ] {
         let times = (0..60).map(|_| timed(&mut c, &format!("textDocument/{method}"), *r.pick(&within), more)).collect();
         row(method, times);
     }

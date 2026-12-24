@@ -29,7 +29,8 @@ pub fn plain(goal: &str) -> &str {
 /// The name and the statement of a note `fact: ..`. A name is a word, maybe with dots; the statement of
 /// a fact without one starts with a call.
 fn fact(note: &str) -> Json {
-    let named = note.split_once(": ").filter(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.'));
+    let named =
+        note.split_once(": ").filter(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.'));
     let (name, text) = named.map_or((Json::Null, note), |(n, t)| (Json::str(n), t));
     Json::Obj(vec![("name", name), ("text", Json::str(plain(text)))])
 }
@@ -48,7 +49,8 @@ fn diagnostic(d: &Diag, sources: &[Source], root: &str) -> Json {
     let notes = render::notes(d, sources);
     let goal = notes.iter().find_map(|n| n.strip_prefix("goal: "));
     let facts = notes.iter().filter_map(|n| n.strip_prefix("fact: ")).map(fact).collect();
-    let values = d.values.iter().map(|(name, value)| Json::Obj(vec![("name", Json::str(name.as_str())), ("value", Json::str(value.as_str()))]));
+    let values =
+        d.values.iter().map(|(name, value)| Json::Obj(vec![("name", Json::str(name.as_str())), ("value", Json::str(value.as_str()))]));
     Json::Obj(vec![
         ("code", Json::str(d.code)),
         ("message", Json::Str(render::bounded(conditions(&d.message)))),
@@ -132,7 +134,10 @@ pub fn text(made: Result<String, Vec<Diag>>, source: &str) -> Json {
         Ok(text) => Json::Obj(vec![("ok", Json::Bool(true)), ("text", Json::Str(text)), ("diagnostics", Json::Arr(Vec::new()))]),
         Err(diags) => {
             // The only file has the number 0 here.
-            let diags: Vec<Diag> = diags.into_iter().map(|d| Diag { span: if d.span == Span::NONE { d.span } else { Span { file: 0, ..d.span } }, ..d }).collect();
+            let diags: Vec<Diag> = diags
+                .into_iter()
+                .map(|d| Diag { span: if d.span == Span::NONE { d.span } else { Span { file: 0, ..d.span } }, ..d })
+                .collect();
             refused(&diags, &[Source { path: "main.vow".into(), text: source.into() }], "main.vow")
         }
     }
@@ -171,11 +176,7 @@ pub fn completions(c: &Completions, units: &Units) -> Json {
             ("comment", Json::str(i.comment.as_str())),
         ])
     });
-    Json::Obj(vec![
-        ("from", num(units.unit(c.range.start))),
-        ("to", num(units.unit(c.range.end))),
-        ("items", Json::Arr(items.collect())),
-    ])
+    Json::Obj(vec![("from", num(units.unit(c.range.start))), ("to", num(units.unit(c.range.end))), ("items", Json::Arr(items.collect()))])
 }
 
 pub fn paint(words: &[Word], units: &Units) -> Json {

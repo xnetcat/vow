@@ -112,13 +112,7 @@ fn source_note(chain: &[String], source: &Source, version: &str) -> String {
 /// Resolves the package at `root_dir` (canonical), whose manifest is `root`, numbered
 /// `root_file` in `sources`. `lock` is the current `vow.lock`, when there is a readable
 /// one.
-pub fn resolve(
-    root_dir: &Path,
-    root: &Manifest,
-    lock: Option<&Lock>,
-    mode: Mode,
-    sources: &mut Sources,
-) -> Result<Graph, Vec<Diag>> {
+pub fn resolve(root_dir: &Path, root: &Manifest, lock: Option<&Lock>, mode: Mode, sources: &mut Sources) -> Result<Graph, Vec<Diag>> {
     let mut graph = Graph { root: root.name.clone(), packages: BTreeMap::new(), limits: Vec::new() };
     graph.packages.insert(
         root.name.clone(),
@@ -197,9 +191,7 @@ pub fn resolve(
             };
             let text = match text {
                 Some(Ok(t)) => t,
-                Some(Err(e)) => {
-                    return Err(fail(codes::E_DEPENDENCY_UNREADABLE, format!("cannot read {}: {e}", manifest_path.display())))
-                }
+                Some(Err(e)) => return Err(fail(codes::E_DEPENDENCY_UNREADABLE, format!("cannot read {}: {e}", manifest_path.display()))),
                 None => return Err(fail(codes::E_DEPENDENCY_UNREADABLE, format!("`{}` has no {MANIFEST} at its root", dep.name))),
             };
             let file = sources.add(&manifest_path, text.clone());
@@ -236,14 +228,7 @@ pub fn resolve(
 }
 
 /// The cache directory and verified contents of a git dependency.
-fn git_package(
-    name: &str,
-    url: &str,
-    rev: &str,
-    lock: Option<&Lock>,
-    mode: Mode,
-    span: Span,
-) -> Result<(PathBuf, Tree), Vec<Diag>> {
+fn git_package(name: &str, url: &str, rev: &str, lock: Option<&Lock>, mode: Mode, span: Span) -> Result<(PathBuf, Tree), Vec<Diag>> {
     let fail = |code, msg: String| vec![diag(code, span, msg)];
     let cache = tree::cache_dir().map_err(|e| fail(codes::E_NOT_FETCHED, e))?;
     let cache = std::fs::canonicalize(&cache).unwrap_or(cache);
@@ -259,12 +244,9 @@ fn git_package(
                         Ok(t) => (format!("their SHA-256 is {}", t.hash()), t.describe()),
                         Err(e) => (e, Vec::new()),
                     };
-                    let mut d = diag(
-                        codes::E_HASH_MISMATCH,
-                        span,
-                        format!("the contents of `{name}` in {} do not match vow.lock", dir.display()),
-                    )
-                    .note(format!("vow.lock records {sha}; {what}"));
+                    let mut d =
+                        diag(codes::E_HASH_MISMATCH, span, format!("the contents of `{name}` in {} do not match vow.lock", dir.display()))
+                            .note(format!("vow.lock records {sha}; {what}"));
                     for line in files {
                         d = d.note(line);
                     }
@@ -276,7 +258,9 @@ fn git_package(
     }
     if mode == Mode::Offline {
         return Err(match locked {
-            Some(_) => fail(codes::E_NOT_FETCHED, format!("`{name}` has not been fetched: run `vow fetch` (a build never uses the network)")),
+            Some(_) => {
+                fail(codes::E_NOT_FETCHED, format!("`{name}` has not been fetched: run `vow fetch` (a build never uses the network)"))
+            }
             None => fail(codes::E_LOCK_STALE, format!("vow.lock has no entry for the commit of `{name}`: run `vow fetch`")),
         });
     }

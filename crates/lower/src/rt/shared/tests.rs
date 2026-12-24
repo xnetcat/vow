@@ -114,9 +114,8 @@ fn program(s: &Shape) -> Program {
                 let slot = add(table.clone(), add(int(SLOTS), mul(pick(x.clone(), 48, s.slots), int(8))));
                 fb.let_(Ty::I64, slot, |fb, slot| {
                     let lock = |op| prim(op, vec![add(table.clone(), int(TABLE_LOCK))]);
-                    let swapped = fb.let_(Ty::I64, load(slot.clone()), |fb, q| {
-                        fb.seqs(vec![store(slot, p.clone()), lock(PrimOp::Unlock)], q)
-                    });
+                    let swapped =
+                        fb.let_(Ty::I64, load(slot.clone()), |fb, q| fb.seqs(vec![store(slot, p.clone()), lock(PrimOp::Unlock)], q));
                     let swapped = fb.seq(lock(PrimOp::Lock), swapped);
                     let theirs = if_(eq(pick(x.clone(), 44, 3), int(0)), p, swapped, Ty::I64);
                     fb.let_(Ty::I64, theirs, |fb, q| {
@@ -617,9 +616,14 @@ fn native(s: &Shape, runs: usize) {
     };
     let p = program(s);
     for optimize in [true, false] {
-        let elf = vow_backend::emit_native(&p, &Options { optimize, bounds_checks: false, ..Options::default() }, host).expect("emit an executable");
+        let elf = vow_backend::emit_native(&p, &Options { optimize, bounds_checks: false, ..Options::default() }, host)
+            .expect("emit an executable");
         // Next to the test itself, in the target directory.
-        let path = std::env::current_exe().expect("the path of this test").with_file_name(format!("shared-{}-{optimize}-{}", std::process::id(), s.spread));
+        let path = std::env::current_exe().expect("the path of this test").with_file_name(format!(
+            "shared-{}-{optimize}-{}",
+            std::process::id(),
+            s.spread
+        ));
         std::fs::write(&path, elf).unwrap();
         {
             use std::os::unix::fs::PermissionsExt;
@@ -672,9 +676,8 @@ fn after_a_large_one(bytes: i64) -> Program {
     let hold = t.memo("test.hold", |_, me| {
         let mut fb = Fb::new(&[Ty::I64]);
         let k = fb.p(0);
-        let one = fb.let_(Ty::I64, call(new, vec![int(bytes)]), |fb, p| {
-            fb.seq(call(me, vec![sub(k.clone(), int(1))]), call(free, vec![p]))
-        });
+        let one =
+            fb.let_(Ty::I64, call(new, vec![int(bytes)]), |fb, p| fb.seq(call(me, vec![sub(k.clone(), int(1))]), call(free, vec![p])));
         fb.finish("test.hold", Ty::Unit, if_(lt(int(0), k), one, Expr::Unit, Ty::Unit))
     });
     let mut fb = Fb::new(&[]);

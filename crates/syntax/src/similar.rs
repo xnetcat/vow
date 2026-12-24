@@ -6,8 +6,7 @@ const LISTED: usize = 3;
 /// The names among `known` closest to `name`, the closest first; none when all are unlike it.
 pub(crate) fn similar<'a>(name: &str, known: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
     let wanted = name.to_lowercase();
-    let mut found: Vec<(usize, usize, &str)> =
-        known.filter_map(|k| Some((distance(&wanted, &k.to_lowercase())?, k.len(), k))).collect();
+    let mut found: Vec<(usize, usize, &str)> = known.filter_map(|k| Some((distance(&wanted, &k.to_lowercase())?, k.len(), k))).collect();
     found.sort_unstable();
     found.dedup();
     found.into_iter().take(LISTED).map(|(_, _, k)| k).collect()

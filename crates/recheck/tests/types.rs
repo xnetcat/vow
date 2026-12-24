@@ -190,8 +190,11 @@ fn linear_values_stay_linear() {
         // A borrow and a use of the same linear variable.
         ("proc g(ghost T: Own, ref a: T, b: T) -> T { b } proc f(s: Str) -> Str { g(Str, s, s) }", "E2507"),
         // `Eq.elim` moves a value: from `Str` to an unknown `T` it stays linear.
-        ("fn f(ghost T: Own, ghost h: Eq(Own, Str, T), s: Str) -> Unit {
-            let t = Eq.elim(Own, Str, T, fn(X: Own, e: Eq(Own, Str, X)) => X, h, s); Unit.unit }", "E2503"),
+        (
+            "fn f(ghost T: Own, ghost h: Eq(Own, Str, T), s: Str) -> Unit {
+            let t = Eq.elim(Own, Str, T, fn(X: Own, e: Eq(Own, Str, X)) => X, h, s); Unit.unit }",
+            "E2503",
+        ),
     ] {
         rejects(&format!("{BOX}{src}"), code);
     }
@@ -356,7 +359,13 @@ fn a_type_that_was_left_out_is_an_occurrence() {
             rejects(&format!("{PEOPLE}{helpers}type D{sort} {{ c(ghost x: D, {field}), e }}"), "E2010");
         }
     }
-    for field in ["n: { let y = 3; i64 }", "n: same({ let y = k; y })", "ghost n: Eq(i64, { let y = k; y }, k)", "n: { let y = Q.q(i64, 3); i64 }", "w: W(i64)"] {
+    for field in [
+        "n: { let y = 3; i64 }",
+        "n: same({ let y = k; y })",
+        "ghost n: Eq(i64, { let y = k; y }, k)",
+        "n: { let y = Q.q(i64, 3); i64 }",
+        "w: W(i64)",
+    ] {
         both(&format!("{PEOPLE}{helpers}type D {{ c(x: D, k: i64, {field}), e }}"));
     }
 }
@@ -426,11 +435,9 @@ fn negative_occurrences_through_vectors_are_rejected() {
     }
     // Without the import the name means what the program declares: here with its parameter
     // to the left of an arrow, or nothing at all.
-    for vec in [
-        "type vec.Vec(T: Own) : Own { mk(ghost f: T -> i64) }\n",
-        "axiom vec.Vec: (T: Own) -> Own;\n",
-        "fn vec.Vec(T: Own) -> Own { T }\n",
-    ] {
+    for vec in
+        ["type vec.Vec(T: Own) : Own { mk(ghost f: T -> i64) }\n", "axiom vec.Vec: (T: Own) -> Own;\n", "fn vec.Vec(T: Own) -> Own { T }\n"]
+    {
         for d in ["type D : Own { d(v: vec.Vec(D)) }", "type D : Own { d(v: vec.Vec(vec.Vec(D))) }"] {
             rejects(&format!("{vec}{d}"), "E2010");
         }
@@ -593,7 +600,8 @@ fn the_second_checker_rejects_negative_occurrences_itself() {
 
 /// The parameters of a function that gets a vector of strings with an element, and one of
 /// records with an element.
-const LENT: &str = "ref v: vec.Vec(Str), ref ps: vec.Vec(P), ghost h: Eq(Bool, 0 < vec.len(Str, v), true), ghost k: Eq(Bool, 0 < vec.len(P, ps), true)";
+const LENT: &str =
+    "ref v: vec.Vec(Str), ref ps: vec.Vec(P), ghost h: Eq(Bool, 0 < vec.len(Str, v), true), ghost k: Eq(Bool, 0 < vec.len(P, ps), true)";
 /// Element 0 of each.
 const V0: &str = "vec.at(Str, v, 0, auto, h)";
 const P0: &str = "vec.at(P, ps, 0, auto, k)";
@@ -784,9 +792,7 @@ fn the_second_checker_checks_places_itself() {
 fn parse_shifted(t: &TermRef) -> TermRef {
     match &**t {
         Term::Var { idx, span } => Rc::new(Term::Var { idx: idx + 1, span: *span }),
-        Term::App { fun, arg, span } => {
-            Rc::new(Term::App { fun: parse_shifted(fun), arg: parse_shifted(arg), span: *span })
-        }
+        Term::App { fun, arg, span } => Rc::new(Term::App { fun: parse_shifted(fun), arg: parse_shifted(arg), span: *span }),
         _ => t.clone(),
     }
 }
@@ -1189,7 +1195,8 @@ fn the_type_of_the_last_of_many_versions_is_small() {
 /// conditions than it takes, so both checkers first ask it with the call left as it is.
 #[test]
 fn a_measure_that_mentions_a_computed_value() {
-    let cases = "if i < 1 { -1 } else { if i < 2 { 1 } else { if i < 3 { 2 } else { if i < 4 { 3 } else { if i < 5 { 4 } else { -2 } } } } }";
+    let cases =
+        "if i < 1 { -1 } else { if i < 2 { 1 } else { if i < 3 { 2 } else { if i < 4 { 3 } else { if i < 5 { 4 } else { -2 } } } } }";
     both(&format!(
         "fn step(i: i64) -> i64 {{ {cases} }}
 fn walk(n: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases n - i {{

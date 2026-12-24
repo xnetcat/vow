@@ -8,8 +8,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use vow_core::{
-    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Param,
-    RecDecl, Sort, Span, Term, TermRef, TypeConstDecl,
+    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Param, RecDecl, Sort, Span,
+    Term, TermRef, TypeConstDecl,
 };
 use vow_kernel::Env;
 
@@ -26,7 +26,13 @@ pub enum N {
     Eq(Box<N>, Box<N>, Box<N>),
     Refl(Box<N>, Box<N>),
     Elim(Vec<N>),
-    Match { scrut: Box<N>, z: String, with: Option<String>, returns: Option<Box<N>>, arms: Vec<(String, Vec<String>, N)> },
+    Match {
+        scrut: Box<N>,
+        z: String,
+        with: Option<String>,
+        returns: Option<Box<N>>,
+        arms: Vec<(String, Vec<String>, N)>,
+    },
     Hole,
     Own,
     Str(Vec<u8>),
@@ -513,14 +519,7 @@ pub fn empty() -> Decl {
 pub fn cong() -> Decl {
     func(
         "cong",
-        vec![
-            p("A", typ()),
-            p("B", typ()),
-            p("f", arr(x("A"), x("B"))),
-            p("a", x("A")),
-            p("b", x("A")),
-            p("h", eq(x("A"), x("a"), x("b"))),
-        ],
+        vec![p("A", typ()), p("B", typ()), p("f", arr(x("A"), x("B"))), p("a", x("A")), p("b", x("A")), p("h", eq(x("A"), x("a"), x("b")))],
         eq(x("B"), ap(x("f"), vec![x("a")]), ap(x("f"), vec![x("b")])),
         elim(
             x("A"),

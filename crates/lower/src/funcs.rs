@@ -133,7 +133,11 @@ impl Lowerer<'_> {
             Term::Global { name, .. } => {
                 let telescope = self.telescope(name).ok_or_else(|| internal(span, format!("`{name}` has no parameters")))?;
                 if args.len() >= telescope.len() {
-                    return Err(shown(err(E_FUNCTION_VALUE, span, format!("`{name}` returns a function; a function can only be passed as an argument"))));
+                    return Err(shown(err(
+                        E_FUNCTION_VALUE,
+                        span,
+                        format!("`{name}` returns a function; a function can only be passed as an argument"),
+                    )));
                 }
                 let (given, rest) = telescope.split_at(args.len());
                 if given.iter().any(|(m, _, _)| *m != Mult::Ghost) {

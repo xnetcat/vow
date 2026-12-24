@@ -200,10 +200,12 @@ mod tests {
                     for i in 0..500 {
                         let owned = shared.clone();
                         // SAFETY: an `Rc` is the documented permitted case.
-                        let n = unsafe { on_big_stack(move || {
-                            owned.borrow_mut().push(t * i);
-                            owned.borrow().len()
-                        }) };
+                        let n = unsafe {
+                            on_big_stack(move || {
+                                owned.borrow_mut().push(t * i);
+                                owned.borrow().len()
+                            })
+                        };
                         assert_eq!((n as u64, std::rc::Rc::strong_count(&shared)), (i + 1, 1));
                     }
                     assert_eq!(shared.borrow().iter().sum::<u64>(), t * (499 * 500 / 2));
@@ -232,7 +234,11 @@ mod tests {
     #[test]
     fn deep_recursion_fits() {
         fn depth(n: u64) -> u64 {
-            if n == 0 { 0 } else { 1 + std::hint::black_box(depth(n - 1)) }
+            if n == 0 {
+                0
+            } else {
+                1 + std::hint::black_box(depth(n - 1))
+            }
         }
         assert_eq!(with_big_stack(|| depth(1_000_000)), 1_000_000);
     }

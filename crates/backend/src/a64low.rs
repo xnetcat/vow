@@ -86,7 +86,15 @@ pub(crate) const LOST: Set = 0xFFFF | 0xFF << a64::V0 | 0x7FFF << (a64::V0 + 16)
 
 /// Registers as in the procedure call standard, where the first eight integers and the first
 /// eight floats have registers, except that results travel like arguments.
-pub(crate) static ARM64: Machine = Machine { ints: &INTS, floats: &FLOATS, int_args: &INT_ARGS, float_args: &FLOAT_ARGS, arm64: true, lost: LOST & !HALVES, halves: HALVES };
+pub(crate) static ARM64: Machine = Machine {
+    ints: &INTS,
+    floats: &FLOATS,
+    int_args: &INT_ARGS,
+    float_args: &FLOAT_ARGS,
+    arm64: true,
+    lost: LOST & !HALVES,
+    halves: HALVES,
+};
 
 // ---------------------------------------------------------------------------------------
 // For the allocator
@@ -102,7 +110,10 @@ pub(crate) fn clobbers(i: &Inst, calls: &dyn Fn(&Inst) -> Set) -> (Set, Until) {
 /// The operands of `i`. All are read before the result is written, and only moves take one
 /// from the stack; to take one number out of a pair there is a move, too.
 pub(crate) fn operands(i: &Inst, mut f: impl FnMut(Op, Until, bool)) {
-    let moves = matches!(i, Inst::Copy { .. } | Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } | Inst::Wide { op: WideOp::Lane(..), .. });
+    let moves = matches!(
+        i,
+        Inst::Copy { .. } | Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } | Inst::Wide { op: WideOp::Lane(..), .. }
+    );
     i.operands(|o, _, _| f(o, Until::Start, moves));
 }
 
@@ -148,8 +159,20 @@ pub(crate) fn hints(f: &Fun, i: &Inst, m: &Machine, mut hint: impl FnMut(Op, Hin
 pub(crate) fn mem(elem: Elem, class: Class, load: bool) -> Mem {
     match (elem, class) {
         (Elem::U8, _) => Mem::B,
-        (Elem::I16, _) => if load { Mem::Sh } else { Mem::H },
-        (Elem::I32, _) => if load { Mem::Sw } else { Mem::W },
+        (Elem::I16, _) => {
+            if load {
+                Mem::Sh
+            } else {
+                Mem::H
+            }
+        }
+        (Elem::I32, _) => {
+            if load {
+                Mem::Sw
+            } else {
+                Mem::W
+            }
+        }
         (Elem::F32, _) => Mem::S,
         // Every `ldr` and `str` of 64 bits at a multiple of 8 is whole, and more is not needed.
         (Elem::Word | Elem::Shared, Class::Int) => Mem::X,
@@ -245,14 +268,22 @@ pub(crate) fn pointers(f: &mut Fun) {
                         let p = start(&mut make);
                         let sum = ArmOp::Shifted { op: BinOp::Add, not: false, shift: Shift::Lsl, by: shift };
                         let p = make(sum, p, index);
-                        if a64::offset(m, disp) { at(p, none, 0, disp) } else { at(make(ArmOp::Pointer, p, Op::I(disp)), none, 0, 0) }
+                        if a64::offset(m, disp) {
+                            at(p, none, 0, disp)
+                        } else {
+                            at(make(ArmOp::Pointer, p, Op::I(disp)), none, 0, 0)
+                        }
                     }
                 }
                 // One access to it, or several to the same part.
                 _ if disp == 0 && count == 1 && base != none => at(Op::V(memory), base, 0, 0),
                 _ => {
                     let p = start(&mut make);
-                    if a64::offset(m, disp) { at(p, none, 0, disp) } else { at(make(ArmOp::Pointer, p, Op::I(disp)), none, 0, 0) }
+                    if a64::offset(m, disp) {
+                        at(p, none, 0, disp)
+                    } else {
+                        at(make(ArmOp::Pointer, p, Op::I(disp)), none, 0, 0)
+                    }
                 }
             };
             out.push(i);
@@ -637,7 +668,9 @@ fn joined<'a>(i: &Inst, part: &impl Fn(Op) -> Option<&'a Inst>) -> Option<Inst> 
                         return arm(if op == BinOp::Add { ArmOp::MulAdd } else { ArmOp::MulSub }, dst, [m, n, x, zero]);
                     }
                     // One more if the condition holds.
-                    Some(&Inst::Set { cond, .. }) if op == BinOp::Add && !cond.cc.float() && known(cond).is_none() && matches!(x, Op::V(_)) => {
+                    Some(&Inst::Set { cond, .. })
+                        if op == BinOp::Add && !cond.cc.float() && known(cond).is_none() && matches!(x, Op::V(_)) =>
+                    {
                         return arm(ArmOp::Choose { test: cond.test, cc: cond.cc.negate(), other: Else::Inc }, dst, [cond.a, cond.b, x, x]);
                     }
                     p => {
@@ -653,8 +686,11 @@ fn joined<'a>(i: &Inst, part: &impl Fn(Op) -> Option<&'a Inst>) -> Option<Inst> 
             let width = low_mask(mask)?;
             let (x, shift, from) = shifted(part(a))?;
             // The bits that a shift with a sign copies are not in the field.
-            (matches!(shift, Shift::Lsr | Shift::Asr) && from + width <= 64)
-                .then_some(Inst::Arm { op: ArmOp::Extract { signed: false, from, width }, dst, args: [x, zero, zero, zero] })
+            (matches!(shift, Shift::Lsr | Shift::Asr) && from + width <= 64).then_some(Inst::Arm {
+                op: ArmOp::Extract { signed: false, from, width },
+                dst,
+                args: [x, zero, zero, zero],
+            })
         }
         Inst::Bin { op: op @ (BinOp::And | BinOp::Or | BinOp::Xor), dst, a, b: b @ Op::V(_) } => {
             for (x, y) in [(a, b), (b, a)] {
@@ -692,7 +728,8 @@ fn joined<'a>(i: &Inst, part: &impl Fn(Op) -> Option<&'a Inst>) -> Option<Inst> 
                 _ => None,
             };
             let plain = |o: Op| matches!(o, Op::V(_) | Op::I(0));
-            let choose = |cc: Cc, other: Else, keep: Op, x: Op| arm(ArmOp::Choose { test: cond.test, cc, other }, dst, [cond.a, cond.b, keep, x]);
+            let choose =
+                |cc: Cc, other: Else, keep: Op, x: Op| arm(ArmOp::Choose { test: cond.test, cc, other }, dst, [cond.a, cond.b, keep, x]);
             match (other(t), other(f)) {
                 (_, Some((x, o))) if plain(t) => choose(cond.cc, o, t, x),
                 (Some((x, o)), _) if plain(f) => choose(cond.cc.negate(), o, f, x),

@@ -24,8 +24,14 @@ pub(super) enum Ins {
     Set(u32),
     Tee(u32),
     /// The halves of a move to a block parameter. Both vanish if the two share a local.
-    MoveGet { from: u32, to: u32 },
-    MoveSet { from: u32, to: u32 },
+    MoveGet {
+        from: u32,
+        to: u32,
+    },
+    MoveSet {
+        from: u32,
+        to: u32,
+    },
     Drop,
     I32(i32),
     I64(i64),

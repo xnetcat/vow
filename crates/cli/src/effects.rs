@@ -506,8 +506,7 @@ impl<'a> Effects<'a> {
     /// Where a program starts: `main` and every `export`. A file with neither is a library or has
     /// tests, and what counts are its procs for which `callable` holds.
     pub fn starts(&self, callable: &dyn Fn(&str) -> bool) -> Vec<Name> {
-        let mut all: Vec<&FnDecl> =
-            self.env.decls().into_iter().filter(|d| !self.is_library(d.span().file)).flat_map(Decl::fns).collect();
+        let mut all: Vec<&FnDecl> = self.env.decls().into_iter().filter(|d| !self.is_library(d.span().file)).flat_map(Decl::fns).collect();
         // In the order of the text.
         all.sort_by_key(|f| (f.span.file, f.span.start));
         let names = |which: &dyn Fn(&FnDecl) -> bool| all.iter().filter(|f| which(f)).map(|f| f.name.clone()).collect::<Vec<Name>>();
@@ -552,13 +551,9 @@ pub fn check_limits(effects: &Effects) -> Vec<Diag> {
             });
             let names: Vec<&str> = way.iter().map(|s| s.name.as_str()).collect();
             out.push(
-                Diag::new(
-                    codes::E_NOT_ALLOWED,
-                    at,
-                    format!("package `{}` reaches `{}`, which is not allowed", limit.package, kind.word()),
-                )
-                .note(names.join(" -> "))
-                .note(format!("{file}:{line} says `allow {}`; add `{}` there if it is meant", limit.kinds.words(), kind.word())),
+                Diag::new(codes::E_NOT_ALLOWED, at, format!("package `{}` reaches `{}`, which is not allowed", limit.package, kind.word()))
+                    .note(names.join(" -> "))
+                    .note(format!("{file}:{line} says `allow {}`; add `{}` there if it is meant", limit.kinds.words(), kind.word())),
             );
         }
     }

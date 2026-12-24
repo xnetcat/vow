@@ -79,7 +79,9 @@ impl Client {
     pub fn start(folder: &Path, capabilities: &str, variables: &[(&str, &str)]) -> Client {
         let mut c = Client::spawn(variables);
         let folder = string(&uri_of(folder));
-        let params = format!(r#"{{"processId":null,"rootUri":{folder},"workspaceFolders":[{{"uri":{folder},"name":"a"}}],"capabilities":{capabilities}}}"#);
+        let params = format!(
+            r#"{{"processId":null,"rootUri":{folder},"workspaceFolders":[{{"uri":{folder},"name":"a"}}],"capabilities":{capabilities}}}"#
+        );
         let answer = c.request("initialize", &params).expect("it starts");
         c.encoding = match answer.at(&["capabilities", "positionEncoding"]).as_str() {
             Some("utf-8") => Encoding::Utf8,
@@ -214,7 +216,8 @@ impl Client {
             text.replace_range(range.clone(), new);
         }
         let version = version + 1;
-        let params = format!(r#"{{"textDocument":{{"uri":{},"version":{version}}},"contentChanges":[{}]}}"#, string(uri), changes.join(","));
+        let params =
+            format!(r#"{{"textDocument":{{"uri":{},"version":{version}}},"contentChanges":[{}]}}"#, string(uri), changes.join(","));
         self.notify("textDocument/didChange", &params);
         self.texts.insert(uri.to_string(), (text, version));
     }
@@ -222,7 +225,8 @@ impl Client {
     /// Replaces the whole text.
     pub fn set(&mut self, uri: &str, text: &str) {
         let version = self.texts[uri].1 + 1;
-        let params = format!(r#"{{"textDocument":{{"uri":{},"version":{version}}},"contentChanges":[{{"text":{}}}]}}"#, string(uri), string(text));
+        let params =
+            format!(r#"{{"textDocument":{{"uri":{},"version":{version}}},"contentChanges":[{{"text":{}}}]}}"#, string(uri), string(text));
         self.notify("textDocument/didChange", &params);
         self.texts.insert(uri.to_string(), (text.to_string(), version));
     }
@@ -261,7 +265,8 @@ impl Client {
                 Some((t, _)) => t.clone(),
                 None => std::fs::read_to_string(vow_lsp::server::path_of(uri).expect("a path")).expect("a file"),
             };
-            let mut all: Vec<_> = edits.iter().map(|e| (self.bytes(&text, e.get("range")), e.get("newText").as_str().expect("a text"))).collect();
+            let mut all: Vec<_> =
+                edits.iter().map(|e| (self.bytes(&text, e.get("range")), e.get("newText").as_str().expect("a text"))).collect();
             all.sort_by_key(|e| e.0.start);
             let mut new = text.clone();
             for (range, with) in all.into_iter().rev() {

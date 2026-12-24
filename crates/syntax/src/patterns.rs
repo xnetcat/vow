@@ -35,7 +35,10 @@ pub const REST_IF_ANY: &str = "%_";
 pub enum Pattern {
     /// A variable, or `_`: any value.
     Any(Ident),
-    Ctor { name: Ident, args: Vec<Pattern> },
+    Ctor {
+        name: Ident,
+        args: Vec<Pattern>,
+    },
     Int(i64, Span),
     Str(Rc<[u8]>, Span),
 }
@@ -80,7 +83,11 @@ pub fn match_(m: Match, cases: Vec<Case>, span: Span, spent: &mut Spent, diags: 
     if let Some(arms) = plain(&cases) {
         return Expr { kind: ExprKind::Match(Box::new(Match { arms, ..m })), span };
     }
-    let given = [("as", m.as_name.as_ref().map(|n| n.span)), ("with", m.with_name.as_ref().map(|n| n.span)), ("returns", m.returns.as_ref().map(|r| r.span))];
+    let given = [
+        ("as", m.as_name.as_ref().map(|n| n.span)),
+        ("with", m.with_name.as_ref().map(|n| n.span)),
+        ("returns", m.returns.as_ref().map(|r| r.span)),
+    ];
     if let Some((word, at)) = given.into_iter().find_map(|(w, at)| at.map(|at| (w, at))) {
         diags.push(
             Diag::new(
@@ -220,15 +227,19 @@ impl Compiler<'_> {
         }
         let Some(first) = rows.first() else {
             // Only for numbers and strings: a missing constructor is reported by the kernel.
-            return self.fail(
-                Diag::new(codes::NO_DEFAULT, self.whole, "a match on numbers or strings: expected `_ => ..` as its last arm, found none")
-            );
+            return self.fail(Diag::new(
+                codes::NO_DEFAULT,
+                self.whole,
+                "a match on numbers or strings: expected `_ => ..` as its last arm, found none",
+            ));
         };
         if tests > MAX_TESTS {
             return self.fail(Diag::new(
                 codes::TOO_MANY_CASES,
                 self.whole,
-                format!("too many patterns: expected at most {MAX_TESTS} tests one after the other, found more; use a table or several matches"),
+                format!(
+                    "too many patterns: expected at most {MAX_TESTS} tests one after the other, found more; use a table or several matches"
+                ),
             ));
         }
         match (0..places.len()).find(|&j| !first.any(j)) {
@@ -285,7 +296,10 @@ impl Compiler<'_> {
                     None => found.push((name, args.len())),
                 },
                 Some(p @ (Pattern::Int(..) | Pattern::Str(..))) => {
-                    return self.disagree(p.span(), "patterns of one place: expected a constructor or `_`, as in another arm, found a number or a string".into());
+                    return self.disagree(
+                        p.span(),
+                        "patterns of one place: expected a constructor or `_`, as in another arm, found a number or a string".into(),
+                    );
                 }
                 _ => {}
             }
@@ -293,13 +307,21 @@ impl Compiler<'_> {
         let place = &places[j];
         let mut arms = Vec::with_capacity(found.len() + 1);
         for (ctor, n) in &found {
-            let here: Vec<&Row> =
-                rows.iter().filter(|r| r.any(j) || matches!(&r.patterns[j], Pattern::Ctor { name, .. } if name.name == ctor.name)).collect();
+            let here: Vec<&Row> = rows
+                .iter()
+                .filter(|r| r.any(j) || matches!(&r.patterns[j], Pattern::Ctor { name, .. } if name.name == ctor.name))
+                .collect();
             // A field that every arm calls the same is a binder with that name.
             let binders: Vec<Ident> = (0..*n)
                 .map(|f| {
                     let mut names = here.iter().map(|r| match &r.patterns[j] {
-                        Pattern::Ctor { args, .. } => if let Pattern::Any(id) = &args[f] { Some(id) } else { None },
+                        Pattern::Ctor { args, .. } => {
+                            if let Pattern::Any(id) = &args[f] {
+                                Some(id)
+                            } else {
+                                None
+                            }
+                        }
                         _ => None,
                     });
                     let first = names.next().flatten();
@@ -357,7 +379,11 @@ impl Compiler<'_> {
         for r in rows.iter().filter(|r| !r.any(j)) {
             let p = &r.patterns[j];
             if !matches!((number, p), (true, Pattern::Int(..)) | (false, Pattern::Str(..))) {
-                return self.disagree(p.span(), "patterns of one place: expected all numbers, all strings or all constructors, found different kinds in the arms".into());
+                return self.disagree(
+                    p.span(),
+                    "patterns of one place: expected all numbers, all strings or all constructors, found different kinds in the arms"
+                        .into(),
+                );
             }
             if !found.iter().any(|q| same(q, p)) {
                 found.push(p);
@@ -369,7 +395,8 @@ impl Compiler<'_> {
         for (i, literal) in found.iter().enumerate().rev() {
             let sub = rows.iter().filter(|r| r.any(j) || same(&r.patterns[j], literal)).map(|r| r.at(j, place, Vec::new())).collect();
             let then_ = self.rows(&others, sub, tests + i + 1);
-            let kind = ExprKind::If { cond: Box::new(test(place, literal)), with_name: None, then_: Box::new(then_), else_: Box::new(value) };
+            let kind =
+                ExprKind::If { cond: Box::new(test(place, literal)), with_name: None, then_: Box::new(then_), else_: Box::new(value) };
             value = Expr { kind, span: self.whole };
         }
         value
@@ -386,7 +413,9 @@ fn test(place: &Expr, literal: &Pattern) -> Expr {
             let callee = Box::new(Expr { kind: ExprKind::Name(STR_EQ.into()), span });
             ExprKind::Call { callee, groups: vec![ArgGroup { args, span }] }
         }
-        Pattern::Int(n, _) => ExprKind::Binary { ops: vec![(BinOp::Eq, span)], operands: vec![place, Expr { kind: ExprKind::Int(*n), span }] },
+        Pattern::Int(n, _) => {
+            ExprKind::Binary { ops: vec![(BinOp::Eq, span)], operands: vec![place, Expr { kind: ExprKind::Int(*n), span }] }
+        }
         _ => ExprKind::Hole,
     };
     Expr { kind, span }

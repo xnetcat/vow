@@ -192,7 +192,10 @@ impl Gen {
                 let op = self.one(&[PrimOp::FAdd, PrimOp::FSub, PrimOp::FMul, PrimOp::FDiv, PrimOp::FMin, PrimOp::FMax]);
                 prim(op, vec![self.float(env, d), self.float(env, d)])
             }
-            5 => prim(self.one(&[PrimOp::FSqrt, PrimOp::FAbs, PrimOp::FNeg, PrimOp::FFloor, PrimOp::FNearest, PrimOp::FRound32]), vec![self.float(env, d)]),
+            5 => prim(
+                self.one(&[PrimOp::FSqrt, PrimOp::FAbs, PrimOp::FNeg, PrimOp::FFloor, PrimOp::FNearest, PrimOp::FRound32]),
+                vec![self.float(env, d)],
+            ),
             6 => prim(PrimOp::FFromI64, vec![self.value(env, d)]),
             7 => if_(self.cond(env, d), self.float(env, d), self.float(env, d), Ty::F64),
             // Stays near where it is.
@@ -496,7 +499,11 @@ impl Gen {
                 let mask = self.one(&[7, 255, 1023, 2047]);
                 let c = eq(prim(PrimOp::And, vec![v, int(mask)]), int(self.rng.below(mask as usize) as i64));
                 let r = self.result(&env, ret);
-                return if self.rng.chance(50) { if_(c, r, next, ty) } else { if_(prim(PrimOp::Eq, vec![if_(c, int(1), int(0), Ty::I64), int(0)]), next, r, ty) };
+                return if self.rng.chance(50) {
+                    if_(c, r, next, ty)
+                } else {
+                    if_(prim(PrimOp::Eq, vec![if_(c, int(1), int(0), Ty::I64), int(0)]), next, r, ty)
+                };
             }
             return next;
         }
@@ -627,7 +634,11 @@ impl Gen {
     fn turns(&mut self, m: &Machine) -> i64 {
         let most = ((COST / 4) / m.cost.max(1)) as i64;
         let turns = self.one(&[0, 1, 2, 3, 7, 50, 300, 1023, 1024, 1025, 2048, 2049, 3000, 5200, 9000, 25_000]);
-        if m.step == Step::Half { turns % 40 } else { turns.min(most) }
+        if m.step == Step::Half {
+            turns % 40
+        } else {
+            turns.min(most)
+        }
     }
 
     /// Straight code that is too long to be put into its caller.
@@ -830,16 +841,23 @@ fn check(seeds: std::ops::Range<u64>) {
     let runs: Vec<_> = runs.into_iter().flatten().collect();
     assert!(all.len() - runs.len() <= all.len() / 10, "{} of {} programs run out of fuel", all.len() - runs.len(), all.len());
     for engine in engines() {
-        let jobs: Vec<(Vec<u8>, Vec<Call>)> = runs
-            .iter()
-            .flat_map(|(_, calls, _, modules)| modules.iter().map(|m| (m.clone(), calls.clone())))
-            .collect();
+        let jobs: Vec<(Vec<u8>, Vec<Call>)> =
+            runs.iter().flat_map(|(_, calls, _, modules)| modules.iter().map(|m| (m.clone(), calls.clone()))).collect();
         let mut got = run_wasm_sessions_in(engine, &jobs).into_iter();
         for (seed, calls, want, _) in &runs {
             for how in ["with tests of addresses", "without", "plain"] {
                 let r = got.next().expect("a run for each module");
                 let (_, session) = r.unwrap_or_else(|e| panic!("seed {} {} under {}: {}", seed, how, engine, e));
-                assert!(session == *want, "seed {} {} under {}: {:?}\n got {:?}\nwant {:?}", seed, how, engine, calls, show(&session), show(want));
+                assert!(
+                    session == *want,
+                    "seed {} {} under {}: {:?}\n got {:?}\nwant {:?}",
+                    seed,
+                    how,
+                    engine,
+                    calls,
+                    show(&session),
+                    show(want)
+                );
             }
         }
     }

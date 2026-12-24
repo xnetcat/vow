@@ -55,7 +55,8 @@ fn a_condition_is_the_proposition_that_it_holds() {
                 "type t(ghost n: i64, ghost b: Bool, ghost x: f64, ghost p: (n: i64) -> Bool) { mk(ghost h: T, i: i64) }",
                 "proc t(PARAMS, f: proc(x: i64) -> T) -> i64 { 0 }",
             ] {
-                let text = |ty: &str| format!("{F}{}", place.replace("PARAMS", params).replace('T', &format!("({ty})")).replace("(Bool)", "Bool"));
+                let text =
+                    |ty: &str| format!("{F}{}", place.replace("PARAMS", params).replace('T', &format!("({ty})")).replace("(Bool)", "Bool"));
                 // `Type` has a `T`, too.
                 let text = |ty: &str| text(ty).replace(&format!("({ty})ype"), "Type");
                 same(&text(short), &text(long));
@@ -63,8 +64,14 @@ fn a_condition_is_the_proposition_that_it_holds() {
         }
     }
     // Without brackets, too: a condition ends where a type does.
-    same("fn t(n: i64, ghost h: 0 <= n) -> n < n + 1 { h }", "fn t(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> Eq(Bool, n < n + 1, true) { h }");
-    same("axiom a : (n: i64, ghost h: 0 <= n) -> 0 <= n + 1;", "axiom a : (n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> Eq(Bool, 0 <= n + 1, true);");
+    same(
+        "fn t(n: i64, ghost h: 0 <= n) -> n < n + 1 { h }",
+        "fn t(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> Eq(Bool, n < n + 1, true) { h }",
+    );
+    same(
+        "axiom a : (n: i64, ghost h: 0 <= n) -> 0 <= n + 1;",
+        "axiom a : (n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> Eq(Bool, 0 <= n + 1, true);",
+    );
 }
 
 /// Only the form of the text and the declared result of a function count, and what a name means here.
@@ -88,27 +95,45 @@ fn where_adds_ghost_parameters() {
         "fn t(n: i64, ghost lo: Eq(Bool, 0 <= n, true), ghost _: Eq(Bool, n < 9, true), ghost _: Eq(i64, n, 3)) -> Eq(Bool, 0 <= n, true) { lo }",
     );
     // A later condition can mention the proof of an earlier one, as parameters can.
-    same("fn t(n: i64) -> i64 where a: 0 <= n, Eq(Bool, 0 <= n, true) { n }", "fn t(n: i64, ghost a: Eq(Bool, 0 <= n, true), ghost _: Eq(Bool, 0 <= n, true)) -> i64 { n }");
+    same(
+        "fn t(n: i64) -> i64 where a: 0 <= n, Eq(Bool, 0 <= n, true) { n }",
+        "fn t(n: i64, ghost a: Eq(Bool, 0 <= n, true), ghost _: Eq(Bool, 0 <= n, true)) -> i64 { n }",
+    );
     same("fn t() -> i64 where 1 < 2 { 1 }", "fn t(ghost _: Eq(Bool, 1 < 2, true)) -> i64 { 1 }");
     same(
         "fn t(n: i64) -> i64 where 0 <= n decreases n { if 0 < n { t(n - 1) } else { 0 } }",
         "fn t(n: i64, ghost _: Eq(Bool, 0 <= n, true)) -> i64 decreases n { if 0 < n { t(n - 1, auto) } else { 0 } }",
     );
     same("proc t(n: i64) where 0 <= n {}", "proc t(n: i64, ghost _: Eq(Bool, 0 <= n, true)) -> Unit { Unit.unit }");
-    same("proc t(f: proc(i: i64) -> i64 where 0 <= i) -> i64 { f(1, auto) }", "proc t(f: proc(i: i64, ghost _: Eq(Bool, 0 <= i, true)) -> i64) -> i64 { f(1, auto) }");
-    same("proc t(f: proc(i: i64) where c: 0 <= i) -> i64 { 0 }", "proc t(f: proc(i: i64, ghost c: Eq(Bool, 0 <= i, true)) -> Unit) -> i64 { 0 }");
-    same("type T { a(n: i64) where 0 <= n, b, c where ok: 1 < 2 }", "type T { a(n: i64, ghost _: Eq(Bool, 0 <= n, true)), b, c(ghost ok: Eq(Bool, 1 < 2, true)) }");
+    same(
+        "proc t(f: proc(i: i64) -> i64 where 0 <= i) -> i64 { f(1, auto) }",
+        "proc t(f: proc(i: i64, ghost _: Eq(Bool, 0 <= i, true)) -> i64) -> i64 { f(1, auto) }",
+    );
+    same(
+        "proc t(f: proc(i: i64) where c: 0 <= i) -> i64 { 0 }",
+        "proc t(f: proc(i: i64, ghost c: Eq(Bool, 0 <= i, true)) -> Unit) -> i64 { 0 }",
+    );
+    same(
+        "type T { a(n: i64) where 0 <= n, b, c where ok: 1 < 2 }",
+        "type T { a(n: i64, ghost _: Eq(Bool, 0 <= n, true)), b, c(ghost ok: Eq(Bool, 1 < 2, true)) }",
+    );
     same(
         "proc t() -> i64 { loop (i: i64 = 0) -> i64 where 0 <= i, i < 9 { if i < 5 { continue(i + 1) } else { break(i) } } }",
         "proc t() -> i64 { loop (i: i64 = 0, ghost _: Eq(Bool, 0 <= i, true) = auto, ghost _: Eq(Bool, i < 9, true) = auto) -> i64 { if i < 5 { continue(i + 1, auto, auto) } else { break(i) } } }",
     );
-    same("fn t() -> i64 { loop () -> i64 where 1 < 2 { break(1) } }".replace("fn", "proc").as_str(), "proc t() -> i64 { loop (ghost _: Eq(Bool, 1 < 2, true) = auto) -> i64 { break(1) } }");
+    same(
+        "fn t() -> i64 { loop () -> i64 where 1 < 2 { break(1) } }".replace("fn", "proc").as_str(),
+        "proc t() -> i64 { loop (ghost _: Eq(Bool, 1 < 2, true) = auto) -> i64 { break(1) } }",
+    );
 }
 
 /// `where` is a word only after what it belongs to.
 #[test]
 fn where_is_a_name_elsewhere() {
-    same("fn t(where: i64) -> i64 { let where = where + 1; where }", "fn t(w: i64) -> i64 { let w = w + 1; w }".replace('w', "where").as_str());
+    same(
+        "fn t(where: i64) -> i64 { let where = where + 1; where }",
+        "fn t(w: i64) -> i64 { let w = w + 1; w }".replace('w', "where").as_str(),
+    );
     assert_eq!(ok_std("fn where(n: i64) -> i64 { n } proc t(where: i64) -> i64 where where < 1 { where }").lines().count(), 2);
     assert_eq!(ok_std("type where { where(where: i64) where where < 1 }").lines().count(), 1);
 }
@@ -211,7 +236,11 @@ fn counting_does_not_depend_on_how_a_condition_is_written() {
         ] {
             for args in ["", "auto", "1", "1, auto", "true, 1", "1, true, auto"] {
                 let text = |c: &str| format!("{} fn t() -> i64 {{ let x = f({args}); 0 }}", f.replace('C', c));
-                let printed = |src: &str| parse_std(src).map(|d| d.iter().map(decl).collect::<Vec<_>>()).map_err(|d| d.into_iter().map(|d| d.code).collect::<Vec<_>>());
+                let printed = |src: &str| {
+                    parse_std(src)
+                        .map(|d| d.iter().map(decl).collect::<Vec<_>>())
+                        .map_err(|d| d.into_iter().map(|d| d.code).collect::<Vec<_>>())
+                };
                 assert_eq!(printed(&text(short)), printed(&text(long)), "{f} {args}");
             }
         }
@@ -240,7 +269,9 @@ fn the_count_is_the_rule() {
             let (ty, shows, sort) = match (of.first(), next(4)) {
                 (Some(j), 0) => (format!("Pair({}, i64)", name(*j)), vec![*j], false),
                 (Some(j), 1) => (format!("Pair(id({}), i64)", name(*j)), vec![], false),
-                (Some(j), _) => (format!("Pair(i64, {}) -> Pair({}, i64)", name(*j), name(of[of.len() - 1])), vec![*j, of[of.len() - 1]], false),
+                (Some(j), _) => {
+                    (format!("Pair(i64, {}) -> Pair({}, i64)", name(*j), name(of[of.len() - 1])), vec![*j, of[of.len() - 1]], false)
+                }
                 (None, 0) => ("Type".to_string(), vec![], true),
                 (None, _) => ("i64".to_string(), vec![], false),
             };
@@ -272,7 +303,10 @@ fn procs_without_a_result_give_a_unit() {
     same("proc t(s: Str) { Str.drop(s) }", "proc t(s: Str) -> Unit { Str.drop(s) }");
     same("extern proc t(n: i64) = \"m\" \"n\";", "extern proc t(n: i64) -> Unit = \"m\" \"n\";");
     same("proc t(f: proc(n: i64)) { f(1) }", "proc t(f: proc(n: i64) -> Unit) -> Unit { f(1) }");
-    same("rec { proc a(n: i64) { b(n) } proc b(n: i64) { a(n) } }", "rec { proc a(n: i64) -> Unit { b(n) } proc b(n: i64) -> Unit { a(n) } }");
+    same(
+        "rec { proc a(n: i64) { b(n) } proc b(n: i64) { a(n) } }",
+        "rec { proc a(n: i64) -> Unit { b(n) } proc b(n: i64) -> Unit { a(n) } }",
+    );
     // `Unit` is the type of the language, whatever the names here mean.
     assert!(ok_std("proc t(Unit: i64) { true }").contains("-> Unit ="));
     assert_eq!(one("fn t(n: i64) { n }").0, "E0100");
@@ -286,8 +320,14 @@ fn main_without_a_result_has_the_code_0() {
     same("proc main() {}", "proc main() -> i64 { 0 }");
     // A `let` with a pattern: the rest is in its arm, and the others end the program, too.
     let ty = "type T { a(n: i64), b, c }\nfn x() -> T { T.b }\n";
-    same(&format!("{ty}proc main() {{ let a(n) = x() else {{ b => {{}}, c => {{ io.print_i64(3); }} }}; io.print_i64(n); }}"), &format!("{ty}proc main() -> i64 {{ let a(n) = x() else {{ b => 0, c => {{ io.print_i64(3); 0 }} }}; io.print_i64(n); 0 }}"));
-    same(&format!("{ty}proc main() {{ let a(n) = x() else {{ b => {{}}, c => io.print_i64(3) }}; io.print_i64(2) }}"), &format!("{ty}proc main() -> i64 {{ let a(n) = x() else {{ b => 0, c => {{ let _: Unit = io.print_i64(3); 0 }} }}; {done} }}"));
+    same(
+        &format!("{ty}proc main() {{ let a(n) = x() else {{ b => {{}}, c => {{ io.print_i64(3); }} }}; io.print_i64(n); }}"),
+        &format!("{ty}proc main() -> i64 {{ let a(n) = x() else {{ b => 0, c => {{ io.print_i64(3); 0 }} }}; io.print_i64(n); 0 }}"),
+    );
+    same(
+        &format!("{ty}proc main() {{ let a(n) = x() else {{ b => {{}}, c => io.print_i64(3) }}; io.print_i64(2) }}"),
+        &format!("{ty}proc main() -> i64 {{ let a(n) = x() else {{ b => 0, c => {{ let _: Unit = io.print_i64(3); 0 }} }}; {done} }}"),
+    );
     // Any other proc is what it says.
     assert!(ok_std("proc mains() { io.print_i64(1); }").contains("-> Unit"));
 }
@@ -324,7 +364,12 @@ fn texts_know_whether_there_is_one_of_a_float() {
             parse_file(&mut globals, file, src, &ParseOptions { allow_builtin, visible: None }).expect(src);
         }
         let visible = if sees { [0, 1].into() } else { [0].into() };
-        let decls = parse_file(&mut globals, 2, "fn t(x: f64) -> Str { $\"{x}\" }", &ParseOptions { allow_builtin: false, visible: Some(&visible) });
+        let decls = parse_file(
+            &mut globals,
+            2,
+            "fn t(x: f64) -> Str { $\"{x}\" }",
+            &ParseOptions { allow_builtin: false, visible: Some(&visible) },
+        );
         decl(&decls.expect("parses")[0]).contains("ShowAll")
     };
     assert_eq!([of(true, true), of(true, false), of(false, true)], [true, false, false]);
@@ -332,7 +377,10 @@ fn texts_know_whether_there_is_one_of_a_float() {
 
 #[test]
 fn numbers_in_hexadecimal() {
-    same("fn t() -> i64 { 0xff + 0x7fff_ffff_ffff_ffff + -0x10 + 0xDEAD_beef }", "fn t() -> i64 { 255 + 9223372036854775807 + -16 + 3735928559 }");
+    same(
+        "fn t() -> i64 { 0xff + 0x7fff_ffff_ffff_ffff + -0x10 + 0xDEAD_beef }",
+        "fn t() -> i64 { 255 + 9223372036854775807 + -16 + 3735928559 }",
+    );
     same("fn t() -> i64 { -0x8000_0000_0000_0000 }", "fn t() -> i64 { -9223372036854775808 }");
 }
 
@@ -347,7 +395,10 @@ fn elements_by_number() {
 fn the_places_of_declarations() {
     let src = "import \"a.vow\";\n// c\nexport fn f() -> i64 { 1 }\ntype T { a } derive (show, eq)\nrec { proc a() { b() } proc b() { a() } }\nproc main() {}";
     let texts: Vec<&str> = item_spans(0, src).expect("it parses").iter().map(|s| &src[s.start as usize..s.end as usize]).collect();
-    assert_eq!(texts, ["export fn f() -> i64 { 1 }", "type T { a } derive (show, eq)", "rec { proc a() { b() } proc b() { a() } }", "proc main() {}"]);
+    assert_eq!(
+        texts,
+        ["export fn f() -> i64 { 1 }", "type T { a } derive (show, eq)", "rec { proc a() { b() } proc b() { a() } }", "proc main() {}"]
+    );
     assert!(item_spans(0, "fn f(").is_err());
 }
 
@@ -357,7 +408,12 @@ fn changes_are_in_the_text() {
     let src = "proc t(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> Unit { io.print_str(\"a\\n\") }";
     let changes = |wanted| parse_file_changing(&mut std_globals(), 1, src, &ParseOptions::default(), wanted).expect("it parses").1;
     assert!(changes(Wanted::Nothing).is_empty());
-    let all: Vec<Span> = [Wanted::Forms, Wanted::Arguments, Wanted::Parameters, Wanted::Full].into_iter().flat_map(changes).flat_map(|c| c.edits).map(|e| e.span).collect();
+    let all: Vec<Span> = [Wanted::Forms, Wanted::Arguments, Wanted::Parameters, Wanted::Full]
+        .into_iter()
+        .flat_map(changes)
+        .flat_map(|c| c.edits)
+        .map(|e| e.span)
+        .collect();
     assert!(all.len() >= 6 && all.iter().all(|s| s.start <= s.end && src.get(s.start as usize..s.end as usize).is_some()), "{all:?}");
     let _ = Globals::with_builtins();
 }

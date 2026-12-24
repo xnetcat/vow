@@ -8,10 +8,7 @@ use vow_core::{Arm, Decl, Span, Term};
 use vow_linear::codes::*;
 
 fn eqelim(base: N) -> N {
-    N::EqElim(
-        [Box::new(N::Hole), Box::new(N::Hole), Box::new(N::Hole), Box::new(N::Hole), Box::new(N::Hole)],
-        Box::new(base),
-    )
+    N::EqElim([Box::new(N::Hole), Box::new(N::Hole), Box::new(N::Hole), Box::new(N::Hole), Box::new(N::Hole)], Box::new(base))
 }
 
 // ---------------------------------------------------------------- rule 1 and 9
@@ -70,11 +67,7 @@ fn forgotten_drop_in_one_arm_only() {
     assert!(d[0].message.contains("arm `true`") && d[0].message.contains("arm `false`"), "{d:#?}");
     // Consuming it after the match in the arm that did not is still a mismatch.
     // Consuming it after the match does not help the arm that did not; no cascade either.
-    errs(
-        &[("a", L), ("c", M)],
-        let_(M, "_", ite(v("c"), drop_(v("a")), N::Int), drop_(v("a"))),
-        &[(E_ARMS_DISAGREE, "a")],
-    );
+    errs(&[("a", L), ("c", M)], let_(M, "_", ite(v("c"), drop_(v("a")), N::Int), drop_(v("a"))), &[(E_ARMS_DISAGREE, "a")]);
     ok(&[("a", L), ("c", M)], ite(v("c"), drop_(v("a")), drop_(v("a"))));
     ok(&[("a", L), ("c", M)], let_(M, "_", ite(v("c"), N::Int, N::Int), drop_(v("a"))));
 }
@@ -162,11 +155,7 @@ fn borrow_after_consume() {
 
 #[test]
 fn match_after_consume() {
-    errs(
-        &[("a", L)],
-        let_(M, "_", call("consume", vec![v("a")]), mat(v("a"), vec![arm("mk", &[], N::Int)])),
-        &[(E_CONSUMED_TWICE, "a")],
-    );
+    errs(&[("a", L)], let_(M, "_", call("consume", vec![v("a")]), mat(v("a"), vec![arm("mk", &[], N::Int)])), &[(E_CONSUMED_TWICE, "a")]);
 }
 
 // ---------------------------------------------------------------- rule 4
@@ -175,11 +164,7 @@ fn match_after_consume() {
 fn ref_then_consume_in_same_call() {
     errs(&[("a", L)], call("f", vec![v("a"), call("consume", vec![v("a")])]), &[(E_BORROW_AND_CONSUME, "a")]);
     // Consumed deep inside another argument.
-    errs(
-        &[("a", L)],
-        call("f", vec![v("a"), call("g", vec![N::Int, call("consume", vec![v("a")])])]),
-        &[(E_BORROW_AND_CONSUME, "a")],
-    );
+    errs(&[("a", L)], call("f", vec![v("a"), call("g", vec![N::Int, call("consume", vec![v("a")])])]), &[(E_BORROW_AND_CONSUME, "a")]);
 }
 
 #[test]
@@ -211,12 +196,7 @@ fn consuming_match_binds_linear_fields() {
     let body = mat(v("p"), vec![arm("mk", &[("x", L), ("y", L)], drop_(v("x")))]);
     errs(&[("p", L)], body, &[(E_NOT_CONSUMED, "y")]);
     // The scrutinee is consumed.
-    let body = let_(
-        M,
-        "_",
-        mat(v("p"), vec![arm("mk", &[("x", L), ("y", L)], call("Pair.mk", vec![v("x"), v("y")]))]),
-        drop_(v("p")),
-    );
+    let body = let_(M, "_", mat(v("p"), vec![arm("mk", &[("x", L), ("y", L)], call("Pair.mk", vec![v("x"), v("y")]))]), drop_(v("p")));
     let d = check(&[("p", L)], body);
     assert!(d.iter().any(|d| d.code == E_CONSUMED_TWICE && d.message.contains("`p`")), "{d:#?}");
 }
@@ -245,18 +225,14 @@ fn match_binder_multiplicities_must_fit_the_scrutinee() {
 fn recursive_list_by_borrow() {
     let body = mat(
         v("l"),
-        vec![
-            arm("nil", &[], N::Int),
-            arm("cons", &[("h", M), ("t", R)], call("add", vec![v("h"), call("sum", vec![v("t")])])),
-        ],
+        vec![arm("nil", &[], N::Int), arm("cons", &[("h", M), ("t", R)], call("add", vec![v("h"), call("sum", vec![v("t")])]))],
     );
     ok(&[("l", R)], body);
 }
 
 #[test]
 fn recursive_list_by_consumption() {
-    let body =
-        mat(v("l"), vec![arm("nil", &[], N::Int), arm("cons", &[("h", M), ("t", L)], call("free", vec![v("t")]))]);
+    let body = mat(v("l"), vec![arm("nil", &[], N::Int), arm("cons", &[("h", M), ("t", L)], call("free", vec![v("t")]))]);
     ok(&[("l", L)], body.clone());
     let leak = mat(v("l"), vec![arm("nil", &[], N::Int), arm("cons", &[("h", M), ("t", L)], v("h"))]);
     errs(&[("l", L)], leak, &[(E_NOT_CONSUMED, "t")]);
@@ -264,11 +240,7 @@ fn recursive_list_by_consumption() {
 
 #[test]
 fn match_with_equation_binder() {
-    let body = N::Match(
-        Box::new(v("p")),
-        Some("h"),
-        vec![arm("mk", &[("x", L)], let_(G, "q", N::Refl(Box::new(v("h"))), drop_(v("x"))))],
-    );
+    let body = N::Match(Box::new(v("p")), Some("h"), vec![arm("mk", &[("x", L)], let_(G, "q", N::Refl(Box::new(v("h"))), drop_(v("x"))))]);
     ok(&[("p", L)], body);
 }
 
@@ -278,11 +250,7 @@ fn match_with_equation_binder() {
 fn arms_must_agree_on_outer_variables() {
     let body = mat(
         v("c"),
-        vec![
-            arm("a", &[], let_(M, "_", drop_(v("x")), N::Int)),
-            arm("b", &[], let_(M, "_", drop_(v("y")), N::Int)),
-            arm("c", &[], N::Int),
-        ],
+        vec![arm("a", &[], let_(M, "_", drop_(v("x")), N::Int)), arm("b", &[], let_(M, "_", drop_(v("y")), N::Int)), arm("c", &[], N::Int)],
     );
     let d = errs(&[("x", L), ("y", L), ("c", M)], body, &[(E_ARMS_DISAGREE, "x"), (E_ARMS_DISAGREE, "y")]);
     assert!(d[1].message.contains("arm `b`") && d[1].message.contains("arm `a`"), "{d:#?}");
@@ -316,10 +284,7 @@ fn loop_borrowing_an_outer_array() {
     let body = let_(
         M,
         "n",
-        lp(
-            vec![(M, "i", N::Int)],
-            ite(v("i"), cont(vec![call("add", vec![v("i"), get(v("x"))])]), brk(call("peek", vec![v("x")]))),
-        ),
+        lp(vec![(M, "i", N::Int)], ite(v("i"), cont(vec![call("add", vec![v("i"), get(v("x"))])]), brk(call("peek", vec![v("x")])))),
         drop_(v("x")),
     );
     ok(&[("x", L)], body);
@@ -333,17 +298,14 @@ fn loop_branch_forgets_a_loop_variable() {
 
 #[test]
 fn loop_body_binder_must_be_consumed_before_continue() {
-    let body = lp(
-        vec![(L, "b", v("a"))],
-        let_(L, "t", new_arr(), ite(N::Int, cont(vec![v("b")]), let_(M, "_", drop_(v("t")), brk(v("b"))))),
-    );
+    let body =
+        lp(vec![(L, "b", v("a"))], let_(L, "t", new_arr(), ite(N::Int, cont(vec![v("b")]), let_(M, "_", drop_(v("t")), brk(v("b"))))));
     errs(&[("a", L)], body, &[(E_NOT_CONSUMED, "t")]);
 }
 
 #[test]
 fn ghost_loop_variable_is_skipped() {
-    let body =
-        lp(vec![(G, "inv", v("a")), (L, "b", v("a"))], ite(N::Int, cont(vec![v("b"), set(v("b"))]), brk(v("b"))));
+    let body = lp(vec![(G, "inv", v("a")), (L, "b", v("a"))], ite(N::Int, cont(vec![v("b"), set(v("b"))]), brk(v("b"))));
     ok(&[("a", L)], body);
 }
 
@@ -369,11 +331,7 @@ fn loop_body_must_end_in_continue_or_break() {
 #[test]
 fn continue_and_break_placement() {
     errs(&[], cont(vec![]), &[(E_INTERNAL, "")]);
-    errs(
-        &[],
-        lp(vec![(M, "i", N::Int)], call("add", vec![brk(N::Int), N::Int])),
-        &[(E_INTERNAL, ""), (E_INTERNAL, "")],
-    );
+    errs(&[], lp(vec![(M, "i", N::Int)], call("add", vec![brk(N::Int), N::Int])), &[(E_INTERNAL, ""), (E_INTERNAL, "")]);
     errs(&[], lp(vec![(M, "i", N::Int)], cont(vec![])), &[(E_INTERNAL, "")]);
     // `continue` inside a lambda inside a loop does not belong to the loop.
     let body = lp(vec![(M, "i", N::Int)], let_(M, "k", lam(M, "x", cont(vec![N::Int])), brk(N::Int)));
@@ -396,12 +354,7 @@ fn ghost_uses_of_a_consumed_variable() {
                 M,
                 "_",
                 call("ghostf", vec![v("a")]),
-                let_(
-                    M,
-                    "_",
-                    call("Array.get", vec![v("a"), v("a"), v("b"), N::Int, v("a"), N::Refl(Box::new(v("a")))]),
-                    drop_(v("b")),
-                ),
+                let_(M, "_", call("Array.get", vec![v("a"), v("a"), v("b"), N::Int, v("a"), N::Refl(Box::new(v("a")))]), drop_(v("b"))),
             ),
         ),
     );
@@ -468,11 +421,7 @@ fn over_application_is_a_call_whose_result_is_applied_to_the_rest() {
 #[test]
 fn every_violation_is_reported_once() {
     let body = call("mystery", vec![v("a"), v("a"), v("a"), call("peek", vec![v("a")]), v("r"), v("r")]);
-    errs(
-        &[("a", L), ("r", R), ("b", L)],
-        body,
-        &[(E_CONSUMED_TWICE, "a"), (E_BORROW_CONSUMED, "r"), (E_NOT_CONSUMED, "b")],
-    );
+    errs(&[("a", L), ("r", R), ("b", L)], body, &[(E_CONSUMED_TWICE, "a"), (E_BORROW_CONSUMED, "r"), (E_NOT_CONSUMED, "b")]);
 }
 
 #[test]
@@ -590,7 +539,15 @@ fn deep_nested_lets() {
         // let x1 = set(a); let x2 = set(x1); ... drop(x_DEEP)
         let mut t = app(global("Array.drop"), vec![hole(), hole(), var(0)]);
         for _ in 0..DEEP {
-            t = Rc::new(Term::Let { mult: L, name: Rc::from("x"), ty: None, val: set_t(var(0)), body: t, span: sp(), run: Default::default() });
+            t = Rc::new(Term::Let {
+                mult: L,
+                name: Rc::from("x"),
+                ty: None,
+                val: set_t(var(0)),
+                body: t,
+                span: sp(),
+                run: Default::default(),
+            });
         }
         let d = vow_linear::check_decl(&fn_decl(&[("a", L)], t.clone()), &std_sigs());
         assert!(d.is_empty(), "{d:?}");

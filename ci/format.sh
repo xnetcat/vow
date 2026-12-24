@@ -1,7 +1,5 @@
 #!/bin/sh
-# Fails when a source file is not laid out as rustfmt would. CI does not call this yet: the
-# code has no agreed rustfmt style. When it has one, uncomment the line that runs this in
-# .github/workflows/ci.yml.
+# Fails when a source file is not laid out as rustfmt does it with rustfmt.toml. `cargo fmt --all` mends it.
 set -eu
 cd "$(dirname "$0")/.."
 exec cargo fmt --all --check

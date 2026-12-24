@@ -409,7 +409,12 @@ pub enum Decl {
 impl Decl {
     pub fn span(&self) -> Span {
         match self {
-            Decl::Data { span, .. } | Decl::Fn { span, .. } | Decl::Extern { span, .. } | Decl::TypeConst { span, .. } | Decl::Axiom { span, .. } | Decl::Service { span, .. } => *span,
+            Decl::Data { span, .. }
+            | Decl::Fn { span, .. }
+            | Decl::Extern { span, .. }
+            | Decl::TypeConst { span, .. }
+            | Decl::Axiom { span, .. }
+            | Decl::Service { span, .. } => *span,
         }
     }
 }

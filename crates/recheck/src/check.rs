@@ -98,9 +98,7 @@ impl<'g> Checker<'g> {
             Mult::Ref if !allow_ref => err(E_REF, span, "`ref` on a binder that is not a function parameter"),
             Mult::Ref if !linear => err(E_REF, span, "a `ref` parameter must have a linear type"),
             Mult::Ref => Ok(()),
-            Mult::Linear if !linear && sort != Sort::Type(0) => {
-                err(E_MULT_SORT, span, "a `linear` binder whose type is not linear")
-            }
+            Mult::Linear if !linear && sort != Sort::Type(0) => err(E_MULT_SORT, span, "a `linear` binder whose type is not linear"),
             Mult::Many if linear => err(E_MULT_SORT, span, "a binder of linear type that is not marked linear"),
             Mult::Linear | Mult::Many => Ok(()),
         }
@@ -222,9 +220,11 @@ impl<'g> Checker<'g> {
             Term::Let { .. } => self.let_(ctx, t, None, mode, pos),
             Term::Int { .. } => Ok(global(I64)),
             Term::Str { span, .. } => {
-                let ok = self.m.g.get(STR).is_some_and(|g| {
-                    matches!(g.kind, Kind::BuiltinType) && matches!(&*g.ty, Term::Type { .. } | Term::Own { .. })
-                });
+                let ok = self
+                    .m
+                    .g
+                    .get(STR)
+                    .is_some_and(|g| matches!(g.kind, Kind::BuiltinType) && matches!(&*g.ty, Term::Type { .. } | Term::Own { .. }));
                 if !ok {
                     return err(E_STR_TYPE, *span, "a string literal needs `Str` declared as a builtin type without parameters");
                 }
@@ -233,9 +233,8 @@ impl<'g> Checker<'g> {
             // The type is abstract and its operations never compute, so a literal is a
             // constant that conversion compares with other literals only.
             Term::Float { span, .. } => {
-                let ok = self.m.g.get(F64).is_some_and(|g| {
-                    matches!(g.kind, Kind::BuiltinType) && matches!(&*g.ty, Term::Type { level: 0, .. })
-                });
+                let ok =
+                    self.m.g.get(F64).is_some_and(|g| matches!(g.kind, Kind::BuiltinType) && matches!(&*g.ty, Term::Type { level: 0, .. }));
                 if !ok {
                     return err(
                         E_FLOAT_TYPE,
@@ -295,12 +294,7 @@ impl<'g> Checker<'g> {
         let r = (|| {
             let inner = self.m.whnf(ctx, c1)?;
             let Term::Pi { dom: d2, cod: c2, .. } = &*inner else { return Ok(false) };
-            let want = mk(Term::Eq {
-                ty: self.m.shift(a_ty, 1)?,
-                lhs: self.m.shift(a, 1)?,
-                rhs: var(0),
-                span: Span::NONE,
-            });
+            let want = mk(Term::Eq { ty: self.m.shift(a_ty, 1)?, lhs: self.m.shift(a, 1)?, rhs: var(0), span: Span::NONE });
             if !self.m.conv(ctx, d2, &want)? {
                 return Ok(false);
             }
@@ -468,12 +462,7 @@ impl<'g> Checker<'g> {
             self.m.shift(&ty?, earlier)?
         };
         let opaque = self.m.opaque_value(val) || self.effects != effects;
-        ctx.e.push(Entry {
-            name: name.clone(),
-            ty,
-            mult: *mult,
-            def: if opaque { None } else { Some(val.clone()) },
-        });
+        ctx.e.push(Entry { name: name.clone(), ty, mult: *mult, def: if opaque { None } else { Some(val.clone()) } });
         let r = match goal {
             Some(g) => self.m.shift(g, 1).and_then(|g1| match next {
                 Some(n) => self.let_after(ctx, body, n, Some(&g1), mode, pos).map(|_| g.clone()),
@@ -624,8 +613,7 @@ impl<'g> Checker<'g> {
                     // Ghost code is not run, so there only ghost-ness means anything. (A
                     // normal form in a type keeps the marks of the body it was unfolded
                     // from, where the scrutinee may have been a borrowed variable.)
-                    let ok = a.mults[j] == want
-                        || (mode == Mode::Ghost && a.mults[j] != Mult::Ghost && want != Mult::Ghost);
+                    let ok = a.mults[j] == want || (mode == Mode::Ghost && a.mults[j] != Mult::Ghost && want != Mult::Ghost);
                     if !ok {
                         return err(E_MULT_SORT, a.span, format!("arm binder `{}` has the wrong multiplicity", a.binders[j]));
                     }
@@ -642,12 +630,8 @@ impl<'g> Checker<'g> {
                 let mut ctor = apps(global(&cname(&c.name)), &cargs);
                 let mut extra = 0;
                 if let Some(h) = eq_name {
-                    let eq = mk(Term::Eq {
-                        ty: self.m.shift(&w, k32)?,
-                        lhs: self.m.shift(scrut, k32)?,
-                        rhs: ctor.clone(),
-                        span: Span::NONE,
-                    });
+                    let eq =
+                        mk(Term::Eq { ty: self.m.shift(&w, k32)?, lhs: self.m.shift(scrut, k32)?, rhs: ctor.clone(), span: Span::NONE });
                     ctx.push(h.clone(), eq, Mult::Ghost);
                     ctor = self.m.shift(&ctor, 1)?;
                     extra = 1;

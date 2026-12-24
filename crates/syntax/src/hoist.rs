@@ -213,15 +213,7 @@ pub fn check_signature(env: Env, params: &[Param], ret: Option<&Expr>, diags: &m
 }
 
 /// Checks a `fn` or `proc` and returns its body with proc calls and loops hoisted.
-pub fn hoist_fn(
-    env: Env,
-    kind: FnKind,
-    params: &[Param],
-    ret: &Expr,
-    decreases: Option<&Expr>,
-    body: Expr,
-    diags: &mut Vec<Diag>,
-) -> Expr {
+pub fn hoist_fn(env: Env, kind: FnKind, params: &[Param], ret: &Expr, decreases: Option<&Expr>, body: Expr, diags: &mut Vec<Diag>) -> Expr {
     let mut h = Hoister::new(env, diags);
     h.params(params);
     h.forbid(ret, Ctx::Type);
@@ -434,20 +426,13 @@ impl<'a> Hoister<'a> {
                 }
                 for arm in &m.arms {
                     let mark = self.scope.len();
-                    self.scope
-                        .extend(arm.binders.iter().map(|b| (b.name.clone(), false)));
-                    self.scope
-                        .extend(m.with_name.iter().map(|h| (h.name.clone(), false)));
+                    self.scope.extend(arm.binders.iter().map(|b| (b.name.clone(), false)));
+                    self.scope.extend(m.with_name.iter().map(|h| (h.name.clone(), false)));
                     self.forbid(&arm.body, ctx);
                     self.scope.truncate(mark);
                 }
             }
-            ExprKind::If {
-                cond,
-                with_name,
-                then_,
-                else_,
-            } => {
+            ExprKind::If { cond, with_name, then_, else_ } => {
                 self.forbid(cond, ctx);
                 let mark = self.scope.len();
                 self.scope.extend(with_name.iter().map(|h| (h.name.clone(), false)));
@@ -457,18 +442,11 @@ impl<'a> Hoister<'a> {
             }
             ExprKind::Loop { vars, ret, body } => {
                 // The keyword `loop`.
-                let kw = Span::new(
-                    e.span.file,
-                    e.span.start,
-                    e.span.start.saturating_add(4).min(e.span.end),
-                );
+                let kw = Span::new(e.span.file, e.span.start, e.span.start.saturating_add(4).min(e.span.end));
                 self.diags.push(Diag::new(
                     codes::PROC_CALL_FORBIDDEN,
                     kw,
-                    format!(
-                        "loop not allowed in {}: expected a pure expression, found a `loop`",
-                        ctx.describe()
-                    ),
+                    format!("loop not allowed in {}: expected a pure expression, found a `loop`", ctx.describe()),
                 ));
                 for v in vars {
                     self.forbid(&v.init, ctx);
@@ -552,13 +530,7 @@ impl<'a> Hoister<'a> {
         let mut out = Vec::new();
         for s in b.stmts {
             match s {
-                Stmt::Let {
-                    ghost,
-                    name,
-                    ty,
-                    val,
-                    span,
-                } => {
+                Stmt::Let { ghost, name, ty, val, span } => {
                     if let Some(ty) = &ty {
                         self.forbid(ty, Ctx::Type);
                     }
@@ -584,13 +556,7 @@ impl<'a> Hoister<'a> {
                         self.expr(val, &mut out, Pos::LetValue)
                     };
                     self.bind_let(&name, ty.as_ref(), &val);
-                    out.push(Stmt::Let {
-                        ghost,
-                        name,
-                        ty,
-                        val,
-                        span,
-                    });
+                    out.push(Stmt::Let { ghost, name, ty, val, span });
                 }
                 Stmt::Expr { expr, span } => {
                     let expr = self.expr(expr, &mut out, Pos::LetValue);
@@ -680,21 +646,11 @@ impl<'a> Hoister<'a> {
         let span = e.span;
         let kind = match e.kind {
             ExprKind::Call { callee, groups } => return self.call(*callee, groups, span, out, pos),
-            ExprKind::Binary { ops, operands } => ExprKind::Binary {
-                ops,
-                operands: operands
-                    .into_iter()
-                    .map(|o| self.expr(o, out, Pos::Inner))
-                    .collect(),
-            },
-            ExprKind::Neg { op_span, operand } => ExprKind::Neg {
-                op_span,
-                operand: Box::new(self.expr(*operand, out, Pos::Inner)),
-            },
-            ExprKind::Not { op_span, operand } => ExprKind::Not {
-                op_span,
-                operand: Box::new(self.expr(*operand, out, Pos::Inner)),
-            },
+            ExprKind::Binary { ops, operands } => {
+                ExprKind::Binary { ops, operands: operands.into_iter().map(|o| self.expr(o, out, Pos::Inner)).collect() }
+            }
+            ExprKind::Neg { op_span, operand } => ExprKind::Neg { op_span, operand: Box::new(self.expr(*operand, out, Pos::Inner)) },
+            ExprKind::Not { op_span, operand } => ExprKind::Not { op_span, operand: Box::new(self.expr(*operand, out, Pos::Inner)) },
             ExprKind::Logic { and, ops, operands } => return self.logic(and, ops, operands, span, out),
             ExprKind::Try { value, at } => {
                 let value = self.tried_value(*value, out);
@@ -749,13 +705,7 @@ impl<'a> Hoister<'a> {
                 return self.finish_container(kind, span, before, out, pos);
             }
             ExprKind::Match(m) => {
-                let Match {
-                    scrut,
-                    as_name,
-                    with_name,
-                    returns,
-                    arms,
-                } = *m;
+                let Match { scrut, as_name, with_name, returns, arms } = *m;
                 let scrut = self.expr(scrut, out, Pos::Inner);
                 if let Some(r) = &returns {
                     let name = as_name.as_ref().map_or("_", |id| id.name.as_str());
@@ -768,29 +718,17 @@ impl<'a> Hoister<'a> {
                     .into_iter()
                     .map(|arm| {
                         let mark = self.scope.len();
-                        self.scope
-                            .extend(arm.binders.iter().map(|b| (b.name.clone(), false)));
+                        self.scope.extend(arm.binders.iter().map(|b| (b.name.clone(), false)));
                         self.scope.extend(with_name.iter().map(|h| (h.name.clone(), false)));
                         let body = self.seq_point(arm.body, pos == Pos::Tail);
                         self.scope.truncate(mark);
                         Arm { body, ..arm }
                     })
                     .collect();
-                let kind = ExprKind::Match(Box::new(Match {
-                    scrut,
-                    as_name,
-                    with_name,
-                    returns,
-                    arms,
-                }));
+                let kind = ExprKind::Match(Box::new(Match { scrut, as_name, with_name, returns, arms }));
                 return self.finish_container(kind, span, before, out, pos);
             }
-            ExprKind::If {
-                cond,
-                with_name,
-                then_,
-                else_,
-            } => {
+            ExprKind::If { cond, with_name, then_, else_ } => {
                 let cond = self.expr(*cond, out, Pos::Inner);
                 let before = self.effects;
                 let mark = self.scope.len();
@@ -798,12 +736,7 @@ impl<'a> Hoister<'a> {
                 let then_ = self.seq_point(*then_, pos == Pos::Tail);
                 let else_ = self.seq_point(*else_, pos == Pos::Tail);
                 self.scope.truncate(mark);
-                let kind = ExprKind::If {
-                    cond: Box::new(cond),
-                    with_name,
-                    then_: Box::new(then_),
-                    else_: Box::new(else_),
-                };
+                let kind = ExprKind::If { cond: Box::new(cond), with_name, then_: Box::new(then_), else_: Box::new(else_) };
                 return self.finish_container(kind, span, before, out, pos);
             }
             ExprKind::Loop { vars, ret, body } => {
@@ -811,7 +744,7 @@ impl<'a> Hoister<'a> {
                     Exit::Function if pos == Pos::Tail => Exit::Loop,
                     _ => Exit::None(NoRest::Loop),
                 };
-                return self.loop_expr(vars, *ret, *body, span, out, pos, exit)
+                return self.loop_expr(vars, *ret, *body, span, out, pos, exit);
             }
             ExprKind::Continue { args } => {
                 let ghosts = self.loops.last().cloned().unwrap_or_default();
@@ -829,17 +762,11 @@ impl<'a> Hoister<'a> {
                     .collect();
                 ExprKind::Continue { args }
             }
-            ExprKind::Break { value } => ExprKind::Break {
-                value: Box::new(self.expr(*value, out, Pos::Inner)),
-            },
-            ExprKind::Field { scrut, field } => ExprKind::Field {
-                scrut: Box::new(self.expr(*scrut, out, Pos::Inner)),
-                field,
-            },
-            ExprKind::At { base, index } => ExprKind::At {
-                base: Box::new(self.expr(*base, out, Pos::Inner)),
-                index: Box::new(self.expr(*index, out, Pos::Inner)),
-            },
+            ExprKind::Break { value } => ExprKind::Break { value: Box::new(self.expr(*value, out, Pos::Inner)) },
+            ExprKind::Field { scrut, field } => ExprKind::Field { scrut: Box::new(self.expr(*scrut, out, Pos::Inner)), field },
+            ExprKind::At { base, index } => {
+                ExprKind::At { base: Box::new(self.expr(*base, out, Pos::Inner)), index: Box::new(self.expr(*index, out, Pos::Inner)) }
+            }
             ExprKind::Text(parts) => ExprKind::Text(parts.into_iter().map(|p| self.expr(p, out, Pos::Inner)).collect()),
             kind @ (ExprKind::Condition(_) | ExprKind::Holds(_)) => {
                 let e = Expr { kind, span };
@@ -889,12 +816,7 @@ impl<'a> Hoister<'a> {
                 let known = self.bind_fresh(decided, decided_at, out);
                 let constant = Expr { kind: ExprKind::Bool(!and), span: at };
                 let (then_, else_) = if and { (operand, constant) } else { (constant, operand) };
-                let kind = ExprKind::If {
-                    cond: Box::new(known.clone()),
-                    with_name: None,
-                    then_: Box::new(then_),
-                    else_: Box::new(else_),
-                };
+                let kind = ExprKind::If { cond: Box::new(known.clone()), with_name: None, then_: Box::new(then_), else_: Box::new(else_) };
                 done.push(known);
                 self.bind_fresh(Expr { kind, span: at }, at, out)
             };
@@ -909,16 +831,7 @@ impl<'a> Hoister<'a> {
     /// evaluated first, left to right, at the enclosing sequence point; its body is a
     /// sequence point of its own, and `exit` what an `e?` in it leaves.
     #[allow(clippy::too_many_arguments)]
-    fn loop_expr(
-        &mut self,
-        vars: Vec<LoopVar>,
-        ret: Expr,
-        body: Expr,
-        span: Span,
-        out: &mut Vec<Stmt>,
-        pos: Pos,
-        exit: Exit,
-    ) -> Expr {
+    fn loop_expr(&mut self, vars: Vec<LoopVar>, ret: Expr, body: Expr, span: Span, out: &mut Vec<Stmt>, pos: Pos, exit: Exit) -> Expr {
         let vars: Vec<LoopVar> = vars
             .into_iter()
             .map(|v| {
@@ -944,14 +857,7 @@ impl<'a> Hoister<'a> {
         self.loops.pop();
         self.scope.truncate(mark);
         self.effects += 1;
-        let e = Expr {
-            kind: ExprKind::Loop {
-                vars,
-                ret: Box::new(ret),
-                body: Box::new(body),
-            },
-            span,
-        };
+        let e = Expr { kind: ExprKind::Loop { vars, ret: Box::new(ret), body: Box::new(body) }, span };
         if pos.keeps_proc_call() {
             e
         } else {
@@ -968,32 +874,13 @@ impl<'a> Hoister<'a> {
     /// Binds `val` to a fresh name with a `let` pushed to `out`, and returns the name.
     fn bind_fresh(&mut self, val: Expr, span: Span, out: &mut Vec<Stmt>) -> Expr {
         let name = self.fresh();
-        out.push(Stmt::Let {
-            ghost: false,
-            name: Ident {
-                name: name.clone(),
-                span,
-            },
-            ty: None,
-            val,
-            span,
-        });
-        Expr {
-            kind: ExprKind::Name(name),
-            span,
-        }
+        out.push(Stmt::Let { ghost: false, name: Ident { name: name.clone(), span }, ty: None, val, span });
+        Expr { kind: ExprKind::Name(name), span }
     }
 
     /// A block, `match` or `if` nested in a larger expression is hoisted as a whole when
     /// its body performs a proc call. The calls inside stay inside their arm or branch.
-    fn finish_container(
-        &mut self,
-        kind: ExprKind,
-        span: Span,
-        effects_before: u32,
-        out: &mut Vec<Stmt>,
-        pos: Pos,
-    ) -> Expr {
+    fn finish_container(&mut self, kind: ExprKind, span: Span, effects_before: u32, out: &mut Vec<Stmt>, pos: Pos) -> Expr {
         let e = Expr { kind, span };
         if pos == Pos::Inner && self.effects > effects_before {
             self.bind_fresh(e, span, out)
@@ -1013,14 +900,7 @@ impl<'a> Hoister<'a> {
         self.globals.visible_kind(path, self.vis)
     }
 
-    fn call(
-        &mut self,
-        callee: Expr,
-        groups: Vec<ArgGroup>,
-        span: Span,
-        out: &mut Vec<Stmt>,
-        pos: Pos,
-    ) -> Expr {
+    fn call(&mut self, callee: Expr, groups: Vec<ArgGroup>, span: Span, out: &mut Vec<Stmt>, pos: Pos) -> Expr {
         if let Some(special) = self.special(&callee) {
             let groups = groups
                 .into_iter()
@@ -1038,11 +918,7 @@ impl<'a> Hoister<'a> {
                                     Special::EqElim => ai < 5,
                                 };
                             if ghost {
-                                let ctx = if matches!(special, Special::Eq) {
-                                    Ctx::Type
-                                } else {
-                                    Ctx::GhostArg
-                                };
+                                let ctx = if matches!(special, Special::Eq) { Ctx::Type } else { Ctx::GhostArg };
                                 self.forbid(&a, ctx);
                                 a
                             } else {
@@ -1053,13 +929,7 @@ impl<'a> Hoister<'a> {
                     ArgGroup { args, span: g.span }
                 })
                 .collect();
-            return Expr {
-                kind: ExprKind::Call {
-                    callee: Box::new(callee),
-                    groups,
-                },
-                span,
-            };
+            return Expr { kind: ExprKind::Call { callee: Box::new(callee), groups }, span };
         }
 
         // A proc with some of its arguments is not called: it is a function to be passed on.
@@ -1095,26 +965,14 @@ impl<'a> Hoister<'a> {
                 if n_groups == 1 && pos.keeps_proc_call() {
                     break;
                 }
-                let call = Expr {
-                    kind: ExprKind::Call {
-                        callee: Box::new(callee),
-                        groups: std::mem::take(&mut done),
-                    },
-                    span: g.span,
-                };
+                let call = Expr { kind: ExprKind::Call { callee: Box::new(callee), groups: std::mem::take(&mut done) }, span: g.span };
                 callee = self.bind_fresh(call, g.span, out);
             }
         }
         if done.is_empty() {
             callee
         } else {
-            Expr {
-                kind: ExprKind::Call {
-                    callee: Box::new(callee),
-                    groups: done,
-                },
-                span,
-            }
+            Expr { kind: ExprKind::Call { callee: Box::new(callee), groups: done }, span }
         }
     }
 }
@@ -1153,7 +1011,8 @@ fn finish(mut stmts: Vec<Stmt>, mut tail: Expr, exit: Exit) -> Block {
         };
         let arm = |ctor: &str, binders, body| Arm { ctor: Ident { name: ctor.into(), span: at }, binders, body, span: at };
         let arms = vec![arm(passing::SUCCESS, vec![name], body), arm(passing::FAILURE, Vec::new(), failure)];
-        tail = Expr { kind: ExprKind::Match(Box::new(Match { scrut: value, as_name: None, with_name: None, returns: None, arms })), span: at };
+        tail =
+            Expr { kind: ExprKind::Match(Box::new(Match { scrut: value, as_name: None, with_name: None, returns: None, arms })), span: at };
     }
     rest.reverse();
     Block { stmts: rest, tail: Box::new(tail) }

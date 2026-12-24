@@ -287,7 +287,8 @@ fn spread<K: Ord + Clone>(families: &[(&str, Vec<K>)], hash: impl Fn(&[i64; 5], 
         let mut keys = keys.clone();
         keys.sort_unstable();
         keys.dedup();
-        let random: Vec<(f64, usize, usize)> = (0..SECRETS).map(|_| probes(&keys.iter().map(|_| rng.next() as i64).collect::<Vec<_>>())).collect();
+        let random: Vec<(f64, usize, usize)> =
+            (0..SECRETS).map(|_| probes(&keys.iter().map(|_| rng.next() as i64).collect::<Vec<_>>())).collect();
         let got: Vec<(f64, usize, usize)> = secrets.iter().map(|s| probes(&keys.iter().map(|k| hash(s, k)).collect::<Vec<_>>())).collect();
         let mean = |v: &[(f64, usize, usize)]| v.iter().map(|x| x.0).sum::<f64>() / v.len() as f64;
         let worst = |v: &[(f64, usize, usize)]| v.iter().map(|x| x.0).fold(0.0, f64::max);
@@ -297,7 +298,12 @@ fn spread<K: Ord + Clone>(families: &[(&str, Vec<K>)], hash: impl Fn(&[i64; 5], 
         assert!(m < r * 1.06, "{name}: {m:.3} slots per search, a random function {r:.3}");
         assert!(worst(&got) < worst(&random) * 1.5, "{name}: {:.3} under one secret, a random function {:.3}", worst(&got), worst(&random));
         assert!(longest(&got) < 3 * longest(&random), "{name}: {} slots at most, a random function {}", longest(&got), longest(&random));
-        assert!(same(&got) <= same(&random) + 4, "{name}: {} pairs with the same high half, a random function {}", same(&got), same(&random));
+        assert!(
+            same(&got) <= same(&random) + 4,
+            "{name}: {} pairs with the same high half, a random function {}",
+            same(&got),
+            same(&random)
+        );
     }
 }
 
@@ -343,8 +349,26 @@ fn strings_with_a_structure_spread_as_random_ones() {
         ("two bytes", (0..n).map(|i| vec![(i & 255) as u8, (i >> 8) as u8]).collect()),
         ("one or two bytes", (0..n).map(|i| if i < 256 { vec![i as u8] } else { vec![(i & 255) as u8, (i >> 8) as u8] }).collect()),
         ("zeros of each length", (0..600).map(|i| vec![0; i]).collect()),
-        ("one byte different", (0..n).map(|i| { let mut v = vec![b'a'; 16]; v[i % 16] = (i / 16) as u8; v }).collect()),
-        ("eight bytes, one bit each", (0..n).map(|i| { let mut v = vec![0u8; 8 + i / 64]; v[(i % 64) / 8] = 1 << (i % 8); v }).collect()),
+        (
+            "one byte different",
+            (0..n)
+                .map(|i| {
+                    let mut v = vec![b'a'; 16];
+                    v[i % 16] = (i / 16) as u8;
+                    v
+                })
+                .collect(),
+        ),
+        (
+            "eight bytes, one bit each",
+            (0..n)
+                .map(|i| {
+                    let mut v = vec![0u8; 8 + i / 64];
+                    v[(i % 64) / 8] = 1 << (i % 8);
+                    v
+                })
+                .collect(),
+        ),
         ("words of a text", text((0..n).map(|i| format!("{}{}", ["the", "of", "and", "a", "to", "in"][i % 6], i / 6)).collect())),
     ];
     spread(&families, |s, k| sip13(s[3], s[4], k));

@@ -11,9 +11,19 @@ use super::tree::{self, component_error, is_excluded_name, Tree, MAX_BYTES, MAX_
 
 /// Variables that would point `git` at another repository or configuration than ours.
 const CLEARED: &[&str] = &[
-    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_EXEC_PATH",
-    "GIT_TEMPLATE_DIR", "GIT_SHALLOW_FILE",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_EXEC_PATH",
+    "GIT_TEMPLATE_DIR",
+    "GIT_SHALLOW_FILE",
 ];
 
 fn git(repo: &Path) -> Command {
@@ -129,10 +139,8 @@ fn fetch_into(url: &str, rev: &str, repo: &Path) -> Result<Tree, String> {
         }
         files.push((path.to_string(), object.to_string()));
     }
-    let nested: Vec<String> = files
-        .iter()
-        .filter_map(|(p, _)| p.strip_suffix(MANIFEST).filter(|d| d.ends_with('/')).map(str::to_string))
-        .collect();
+    let nested: Vec<String> =
+        files.iter().filter_map(|(p, _)| p.strip_suffix(MANIFEST).filter(|d| d.ends_with('/')).map(str::to_string)).collect();
     files.retain(|(p, _)| !nested.iter().any(|d| p.starts_with(d.as_str())));
     if !files.iter().any(|(p, _)| p == MANIFEST) {
         return Err(format!("commit {rev} has no {MANIFEST} at its root"));

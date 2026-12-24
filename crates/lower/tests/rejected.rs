@@ -56,10 +56,7 @@ fn externs_cannot_bind_the_runtime_module() {
         assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), [E_EXTERN_SIG], "{decl}");
         assert!(d[0].message.contains("reserved for the runtime"), "{}", d[0].message);
     }
-    rejects(
-        "extern proc die(code: i64) -> Unit = \"vow\" \"abort\";\nproc main() -> i64 { die(7); 0 }",
-        E_EXTERN_SIG,
-    );
+    rejects("extern proc die(code: i64) -> Unit = \"vow\" \"abort\";\nproc main() -> i64 { die(7); 0 }", E_EXTERN_SIG);
 }
 
 #[test]
@@ -80,9 +77,7 @@ fn externs_of_one_import_with_different_signatures() {
         assert!(d[0].message.contains("`z`"), "{}", d[0].message);
     }
     // Another module or another name is another import.
-    let ok = format!(
-        "{first}\nextern proc a(a: i64) -> Unit = \"env\" \"g\";\nextern proc b(a: i64) -> Unit = \"env2\" \"f\";\n{MAIN}"
-    );
+    let ok = format!("{first}\nextern proc a(a: i64) -> Unit = \"env\" \"g\";\nextern proc b(a: i64) -> Unit = \"env2\" \"f\";\n{MAIN}");
     assert!(vow_lower::lower(&check(&ok)).is_ok());
 }
 

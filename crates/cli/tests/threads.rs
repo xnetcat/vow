@@ -131,7 +131,12 @@ fn what_one_branch_borrows_no_other_consumes() {
     // One branch does both.
     let both = "proc both(ref a: Str, b: Str) -> i64 { let n = Str.len(a); Str.drop(b); n }";
     assert!(!codes(&format!("{both} proc t() -> i64 {{ let s = make(1); par let n = both(s, s), m = one(); n }}")).is_empty());
-    assert_eq!(codes(&format!("{both} proc t() -> i64 {{ let s = make(1); let t = make(2); par let n = both(s, t), m = len(s); Str.drop(s); n + m }}")), OK);
+    assert_eq!(
+        codes(&format!(
+            "{both} proc t() -> i64 {{ let s = make(1); let t = make(2); par let n = both(s, t), m = len(s); Str.drop(s); n + m }}"
+        )),
+        OK
+    );
     // A place is a borrow of its root.
     let two = "proc free(p: Two) -> Unit { match p { two(a, b) => { Str.drop(a); Str.drop(b) } } }";
     let t = |s: &str| codes(&format!("{two} proc t() -> i64 {{ let p = Two.two(make(1), make(2)); {s} }}"));
@@ -176,7 +181,10 @@ fn what_may_be_spawned() {
     // Consumed: it cannot be used again, and it need not be freed.
     assert_eq!(t("spawn done(s); Str.drop(s); 0"), ["E2502"]);
     // No borrows.
-    assert_eq!(codes("proc show(ref s: Str) -> Unit { io.print_str(s) } proc t() -> i64 { let s = make(1); spawn show(s); Str.drop(s); 0 }"), ["E2533"]);
+    assert_eq!(
+        codes("proc show(ref s: Str) -> Unit { io.print_str(s) } proc t() -> i64 { let s = make(1); spawn show(s); Str.drop(s); 0 }"),
+        ["E2533"]
+    );
     // The result must be nothing.
     assert!(!t("spawn one(); Str.drop(s); 0").is_empty());
     // A call, of a proc with a body.
@@ -207,7 +215,8 @@ fn which_modules_have_threads() {
         assert_eq!(has(b"vow.threads"), has(b"\x03vow\x06memory"), "{src}");
         has(b"vow.threads")
     };
-    let par = "proc fib(n: i64) -> i64 { if n < 2 { n } else { par let a = fib(n - 1), b = fib(n - 2); a + b } } proc main() -> i64 { fib(9) }";
+    let par =
+        "proc fib(n: i64) -> i64 { if n < 2 { n } else { par let a = fib(n - 1), b = fib(n - 2); a + b } } proc main() -> i64 { fib(9) }";
     let make = "match chan.new(i64, 1, auto) { ends(s, r) => { chan.close(i64, s); chan.drop(i64, r); 0 } }";
     for (src, by_itself, asked) in [
         ("proc main() -> i64 { spawn say(1); 0 }".to_string(), true, true),
@@ -284,7 +293,8 @@ proc there(s: chan.Sender(i64)) -> Unit { let sent = chan.put(i64, s, cell() + s
 proc apart() -> i64 { let ends(s, r) = chan.new(i64, 1); spawn there(s); chan.drop(i64, r); 0 }
 ";
     let page = |body: &str| {
-        let c = vow_cli::check_program(vow_cli::new_checker(false, true), "t.vow", &format!("{parts}export proc step() -> i64 {{ {body} }}"));
+        let c =
+            vow_cli::check_program(vow_cli::new_checker(false, true), "t.vow", &format!("{parts}export proc step() -> i64 {{ {body} }}"));
         assert!(c.ok(), "{:?}", c.diags);
         vow_lower::lower_page(c.checker.env(), false).map(|_| ()).map_err(|d| d[0].code.to_string())
     };

@@ -304,9 +304,8 @@ impl Search {
     }
 
     fn start(&mut self) -> Values {
-        let size = |f: &dyn Fn(&Unknown) -> Option<u32>| {
-            self.unknowns.iter().filter_map(f).max().map_or(0, |n| (n as usize).saturating_add(1))
-        };
+        let size =
+            |f: &dyn Fn(&Unknown) -> Option<u32>| self.unknowns.iter().filter_map(f).max().map_or(0, |n| (n as usize).saturating_add(1));
         let atoms = size(&|u| if let Unknown::Atom(a) = u { Some(*a) } else { None });
         let flags = size(&|u| if let Unknown::Flag(a) = u { Some(*a) } else { None });
         let mut v = Values { atoms: vec![0; atoms], flags: vec![0; flags] };
@@ -527,10 +526,14 @@ fn missing(hyps: &[Fact], goal: &Fact, samples: &[Values]) -> Vec<Fact> {
             facts.push(fact(Rel::Le, &Expr::Const(*c), x, true));
         }
     }
-    facts.extend(seen.iter().filter_map(|u| match u {
-        Unknown::Flag(a) => Some([1, 0].map(|b| fact(Rel::Eq, &Expr::Flag(*a), &Expr::Const(b), true))),
-        Unknown::Atom(_) => None,
-    }).flatten());
+    facts.extend(
+        seen.iter()
+            .filter_map(|u| match u {
+                Unknown::Flag(a) => Some([1, 0].map(|b| fact(Rel::Eq, &Expr::Flag(*a), &Expr::Const(b), true))),
+                Unknown::Atom(_) => None,
+            })
+            .flatten(),
+    );
     let mut facts: Vec<Vec<Fact>> = facts.into_iter().map(|f| vec![f]).collect();
     let factors = [&goal.lhs, &goal.rhs].into_iter().flat_map(products).filter(|(x, y)| simple(x) && simple(y));
     let pairs: Vec<Vec<Fact>> = factors.map(|(x, y)| vec![small(x), small(y)]).collect();

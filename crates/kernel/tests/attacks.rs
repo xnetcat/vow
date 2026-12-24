@@ -31,7 +31,11 @@ fn universe_tricks() {
     // Impredicative function types are not small.
     rejects(&mut env, func("imp", vec![], ty(1), pi("A", ty(1), x("A"))), "E2002");
     // A type-valued function cannot return a universe it lives in.
-    rejects(&mut env, func("tt", vec![p("b", x("Bool"))], typ(), mat(x("b"), vec![arm("true", &[], typ()), arm("false", &[], typ())])), "E2002");
+    rejects(
+        &mut env,
+        func("tt", vec![p("b", x("Bool"))], typ(), mat(x("b"), vec![arm("true", &[], typ()), arm("false", &[], typ())])),
+        "E2002",
+    );
 }
 
 // ---- Recursion -------------------------------------------------------------------
@@ -58,7 +62,11 @@ fn recursion_tricks() {
             "f2",
             vec![p("n", x("Nat"))],
             x("Empty"),
-            let_("n", succ(x("n")), mat(x("n"), vec![arm("zero", &[], ap(x("f2"), vec![x("n")])), arm("succ", &["k"], ap(x("f2"), vec![x("k")]))])),
+            let_(
+                "n",
+                succ(x("n")),
+                mat(x("n"), vec![arm("zero", &[], ap(x("f2"), vec![x("n")])), arm("succ", &["k"], ap(x("f2"), vec![x("k")]))]),
+            ),
         ),
         "E2011",
     );
@@ -70,7 +78,11 @@ fn recursion_tricks() {
             vec![p("n", x("Nat"))],
             x("Nat"),
             ap(
-                lam("n", x("Nat"), mat(x("n"), vec![arm("zero", &[], zero()), arm("succ", &["k"], ap(x("f3"), vec![x("k")]))]).ret("_", x("Nat"))),
+                lam(
+                    "n",
+                    x("Nat"),
+                    mat(x("n"), vec![arm("zero", &[], zero()), arm("succ", &["k"], ap(x("f3"), vec![x("k")]))]).ret("_", x("Nat")),
+                ),
                 vec![succ(x("n"))],
             ),
         ),
@@ -103,7 +115,14 @@ fn recursion_tricks() {
                         &["k"],
                         ap(
                             x("f5"),
-                            vec![elim(x("Nat"), x("n"), x("n"), lam("y", x("Nat"), lam("_", eq(x("Nat"), x("n"), x("y")), x("Nat"))), refl(x("Nat"), x("n")), x("n"))],
+                            vec![elim(
+                                x("Nat"),
+                                x("n"),
+                                x("n"),
+                                lam("y", x("Nat"), lam("_", eq(x("Nat"), x("n"), x("y")), x("Nat"))),
+                                refl(x("Nat"), x("n")),
+                                x("n"),
+                            )],
                         ),
                     ),
                 ],
@@ -114,12 +133,7 @@ fn recursion_tricks() {
     // A recursive call on the parameter inside a type annotation.
     rejects(
         &mut env,
-        func(
-            "f6",
-            vec![p("n", x("Nat"))],
-            x("Nat"),
-            let_t("e", eq(x("Nat"), ap(x("f6"), vec![x("n")]), zero()), hole(), zero()),
-        ),
+        func("f6", vec![p("n", x("Nat"))], x("Nat"), let_t("e", eq(x("Nat"), ap(x("f6"), vec![x("n")]), zero()), hole(), zero())),
         "E2001",
     );
     rejects(
@@ -128,7 +142,12 @@ fn recursion_tricks() {
             "f6b",
             vec![p("n", x("Nat"))],
             x("Nat"),
-            glet_t("e", arr(eq(x("Nat"), ap(x("f6b"), vec![x("n")]), zero()), x("Nat")), lam("q", eq(x("Nat"), ap(x("f6b"), vec![x("n")]), zero()), zero()), zero()),
+            glet_t(
+                "e",
+                arr(eq(x("Nat"), ap(x("f6b"), vec![x("n")]), zero()), x("Nat")),
+                lam("q", eq(x("Nat"), ap(x("f6b"), vec![x("n")]), zero()), zero()),
+                zero(),
+            ),
         ),
         "E2011",
     );
@@ -143,7 +162,14 @@ fn recursion_tricks() {
                 x("n"),
                 vec![
                     arm("zero", &[], zero()),
-                    arm("succ", &["k"], ap(lam("g", arr(x("Nat"), x("Nat")), ap(x("g"), vec![x("k")])), vec![lam("j", x("Nat"), ap(x("f7"), vec![x("j")]))])),
+                    arm(
+                        "succ",
+                        &["k"],
+                        ap(
+                            lam("g", arr(x("Nat"), x("Nat")), ap(x("g"), vec![x("k")])),
+                            vec![lam("j", x("Nat"), ap(x("f7"), vec![x("j")]))],
+                        ),
+                    ),
                 ],
             ),
         ),
@@ -249,13 +275,23 @@ fn motive_tricks() {
     // A motive that is not a type.
     rejects(
         &mut env,
-        func("m4", vec![p("b", x("Bool"))], x("Bool"), mat(x("b"), vec![arm("true", &[], x("b")), arm("false", &[], x("b"))]).ret("z", x("z"))),
+        func(
+            "m4",
+            vec![p("b", x("Bool"))],
+            x("Bool"),
+            mat(x("b"), vec![arm("true", &[], x("b")), arm("false", &[], x("b"))]).ret("z", x("z")),
+        ),
         "E2006",
     );
     // No matching on equality proofs (no axiom K, no UIP).
     rejects(
         &mut env,
-        func("m5", vec![p("A", typ()), p("a", x("A")), p("h", eq(x("A"), x("a"), x("a")))], eq(eq(x("A"), x("a"), x("a")), x("h"), refl(x("A"), x("a"))), mat(x("h"), vec![])),
+        func(
+            "m5",
+            vec![p("A", typ()), p("a", x("A")), p("h", eq(x("A"), x("a"), x("a")))],
+            eq(eq(x("A"), x("a"), x("a")), x("h"), refl(x("A"), x("a"))),
+            mat(x("h"), vec![]),
+        ),
         "E2016",
     );
     // Supplying a bogus `scrut_ty` changes nothing: it is recomputed.
@@ -296,7 +332,15 @@ fn equality_tricks() {
                 x("Bool"),
                 x("Bool.true"),
                 x("Bool.true"),
-                lam("y", x("Bool"), lam("_", eq(x("Bool"), x("Bool.true"), x("y")), mat(x("y"), vec![arm("true", &[], x("Empty")), arm("false", &[], x("Unit"))]).ret("z", typ()))),
+                lam(
+                    "y",
+                    x("Bool"),
+                    lam(
+                        "_",
+                        eq(x("Bool"), x("Bool.true"), x("y")),
+                        mat(x("y"), vec![arm("true", &[], x("Empty")), arm("false", &[], x("Unit"))]).ret("z", typ()),
+                    ),
+                ),
                 x("h"),
                 x("Unit.unit"),
             ),
@@ -365,7 +409,12 @@ fn proc_tricks() {
     let inner = mat(let_("b", x("flip"), x("b")), vec![arm("true", &[], int(0)), arm("false", &[], int(1))]).with("h2");
     rejects(
         &mut env,
-        proc_("two3", vec![], x("i64"), mat(let_("a", x("flip"), x("a")), vec![arm("true", &[], inner.clone()), arm("false", &[], int(2))]).with("h1")),
+        proc_(
+            "two3",
+            vec![],
+            x("i64"),
+            mat(let_("a", x("flip"), x("a")), vec![arm("true", &[], inner.clone()), arm("false", &[], int(2))]).with("h1"),
+        ),
         "E2015",
     );
     // A proc returning a type gives an opaque type.
@@ -376,12 +425,7 @@ fn proc_tricks() {
     ok(&mut env, proc_("mkbox", vec![], x("Unit"), x("Unit.unit")));
     rejects(
         &mut env,
-        proc_(
-            "esc",
-            vec![],
-            x("Unit"),
-            let_("u", let_("a", x("flip"), ap(x("Box.mk"), vec![x("a")])), x("Unit.unit")),
-        ),
+        proc_("esc", vec![], x("Unit"), let_("u", let_("a", x("flip"), ap(x("Box.mk"), vec![x("a")])), x("Unit.unit"))),
         "E2021",
     );
 }
@@ -400,7 +444,14 @@ fn ghost_tricks() {
             "g3",
             vec![gp("n", x("i64"))],
             x("i64"),
-            elim(x("i64"), int(0), int(0), lam("y", x("i64"), lam("_", eq(x("i64"), int(0), x("y")), x("i64"))), refl(x("i64"), int(0)), x("n")),
+            elim(
+                x("i64"),
+                int(0),
+                int(0),
+                lam("y", x("i64"), lam("_", eq(x("i64"), int(0), x("y")), x("i64"))),
+                refl(x("i64"), int(0)),
+                x("n"),
+            ),
         ),
         "E2012",
     );
@@ -488,44 +539,76 @@ fn verifier_soundness_attempts() {
     // Arguments from a match on the other parameter, or swapped.
     rejects(
         &mut env,
-        func("r1", vec![p("n", x("Nat")), p("m", x("Nat"))], x("Empty"),
-            mat(x("m"), vec![arm("zero", &[], ap(x("r1"), vec![x("n"), x("m")])), arm("succ", &["k"], ap(x("r1"), vec![x("k"), x("k")]))])),
+        func(
+            "r1",
+            vec![p("n", x("Nat")), p("m", x("Nat"))],
+            x("Empty"),
+            mat(x("m"), vec![arm("zero", &[], ap(x("r1"), vec![x("n"), x("m")])), arm("succ", &["k"], ap(x("r1"), vec![x("k"), x("k")]))]),
+        ),
         "E2011",
     );
     rejects(
         &mut env,
-        func("r2", vec![p("n", x("Nat")), p("m", x("Nat"))], x("Empty"),
-            mat(x("n"), vec![arm("zero", &[], ap(x("r2"), vec![x("m"), x("m")])), arm("succ", &["k"], ap(x("r2"), vec![x("k"), x("m")]))])),
+        func(
+            "r2",
+            vec![p("n", x("Nat")), p("m", x("Nat"))],
+            x("Empty"),
+            mat(x("n"), vec![arm("zero", &[], ap(x("r2"), vec![x("m"), x("m")])), arm("succ", &["k"], ap(x("r2"), vec![x("k"), x("m")]))]),
+        ),
         "E2011",
     );
     rejects(
         &mut env,
-        func("r3", vec![p("n", x("Nat"))], x("Empty"),
-            ap(lam("g", arr(x("Nat"), x("Empty")), ap(x("g"), vec![x("n")])), vec![lam("j", x("Nat"), ap(x("r3"), vec![x("j")]))])),
+        func(
+            "r3",
+            vec![p("n", x("Nat"))],
+            x("Empty"),
+            ap(lam("g", arr(x("Nat"), x("Empty")), ap(x("g"), vec![x("n")])), vec![lam("j", x("Nat"), ap(x("r3"), vec![x("j")]))]),
+        ),
         "E2011",
     );
     // Eq.elim cannot turn refl(true) into a proof of true = false.
     rejects(
         &mut env,
-        func("e1", vec![], eq(x("Bool"), x("Bool.true"), x("Bool.false")),
-            elim(x("Bool"), x("Bool.true"), x("Bool.false"),
+        func(
+            "e1",
+            vec![],
+            eq(x("Bool"), x("Bool.true"), x("Bool.false")),
+            elim(
+                x("Bool"),
+                x("Bool.true"),
+                x("Bool.false"),
                 lam("y", x("Bool"), lam("_", eq(x("Bool"), x("Bool.true"), x("y")), eq(x("Bool"), x("Bool.true"), x("y")))),
-                refl(x("Bool"), x("Bool.true")), refl(x("Bool"), x("Bool.true")))),
+                refl(x("Bool"), x("Bool.true")),
+                refl(x("Bool"), x("Bool.true")),
+            ),
+        ),
         "E2002",
     );
     // The `with` equation points from the scrutinee to the constructor, not to `true`.
     rejects(
         &mut env,
-        func("w1", vec![p("b", x("Bool"))], eq(x("Bool"), x("b"), x("Bool.true")),
-            mat(x("b"), vec![arm("true", &[], x("h")), arm("false", &[], x("h"))]).with("h")),
+        func(
+            "w1",
+            vec![p("b", x("Bool"))],
+            eq(x("Bool"), x("b"), x("Bool.true")),
+            mat(x("b"), vec![arm("true", &[], x("h")), arm("false", &[], x("h"))]).with("h"),
+        ),
         "E2012",
     );
     rejects(
         &mut env,
-        func("w2", vec![p("b", x("Bool"))], x("Unit"),
-            glet_t("e", eq(x("Bool"), x("b"), x("Bool.true")),
+        func(
+            "w2",
+            vec![p("b", x("Bool"))],
+            x("Unit"),
+            glet_t(
+                "e",
+                eq(x("Bool"), x("b"), x("Bool.true")),
                 mat(x("b"), vec![arm("true", &[], x("h")), arm("false", &[], x("h"))]).with("h"),
-                x("Unit.unit"))),
+                x("Unit.unit"),
+            ),
+        ),
         "E2002",
     );
     // Large field types hidden behind a fn or a let.
@@ -547,7 +630,12 @@ fn proc_calls_in_let_value_blocks() {
     // Such a let is opaque: two identical blocks are not definitionally equal.
     rejects(
         &mut env,
-        proc_("q3", c(), x("i64"), let_("a", pick(), let_("b", pick(), let_t("e", eq(x("i64"), x("a"), x("b")), refl(x("i64"), x("a")), int(0))))),
+        proc_(
+            "q3",
+            c(),
+            x("i64"),
+            let_("a", pick(), let_("b", pick(), let_t("e", eq(x("i64"), x("a"), x("b")), refl(x("i64"), x("a")), int(0)))),
+        ),
         "E2002",
     );
     // Still rejected in a ghost let and in a fn.
@@ -555,9 +643,5 @@ fn proc_calls_in_let_value_blocks() {
     rejects(&mut env, func("f1", c(), x("i64"), let_("r", pick(), x("r"))), "E2014");
     rejects(&mut env, func("f2", vec![], x("i64"), let_("a", let_("b", int(1), ap(x("pid"), vec![x("b")])), x("a"))), "E2014");
     // And the let value of a let that is not itself in statement position.
-    rejects(
-        &mut env,
-        proc_("q5", c(), x("i64"), ap(x("i64.add"), vec![let_("r", pick(), x("r")), int(1)])),
-        "E2015",
-    );
+    rejects(&mut env, proc_("q5", c(), x("i64"), ap(x("i64.add"), vec![let_("r", pick(), x("r")), int(1)])), "E2015");
 }

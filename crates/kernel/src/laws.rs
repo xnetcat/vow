@@ -108,15 +108,7 @@ pub(crate) struct Param {
 pub(crate) fn under_laws(laws: &[Law], body: TermRef, span: Span) -> TermRef {
     let up = |t: &TermRef, n: usize| shift(t, u32::try_from(n).unwrap_or(u32::MAX));
     laws.iter().enumerate().rev().fold(up(&body, laws.len()), |body, (i, l)| {
-        mk(Term::Let {
-            mult: Mult::Ghost,
-            name: Name::from("_"),
-            ty: Some(up(&l.ty, i)),
-            val: up(&l.proof, i),
-            body,
-            run: Run::Here,
-            span,
-        })
+        mk(Term::Let { mult: Mult::Ghost, name: Name::from("_"), ty: Some(up(&l.ty, i)), val: up(&l.proof, i), body, run: Run::Here, span })
     })
 }
 
@@ -326,9 +318,8 @@ impl Checker<'_> {
                     continue;
                 }
                 let eq = |ty: TermRef, lhs: TermRef, rhs: TermRef| mk(Term::Eq { ty, lhs, rhs, span });
-                let lam = |name: &str, ty: TermRef, body: TermRef| {
-                    mk(Term::Lam { mult: Mult::Ghost, name: name.into(), dom: ty, body, span })
-                };
+                let lam =
+                    |name: &str, ty: TermRef, body: TermRef| mk(Term::Lam { mult: Mult::Ghost, name: name.into(), dom: ty, body, span });
                 let changed = map_free(t, 0, &|j| if j == x { 1 } else { j.saturating_add(2) });
                 let same = eq(shift(a, 1), var(x.saturating_add(1)), var(0));
                 out.push(mk(Term::EqElim {
@@ -440,8 +431,7 @@ impl Checker<'_> {
                     .to_string()
             });
         }
-        let missing: Option<Vec<String>> =
-            found.missing.iter().map(|f| written(f, &atoms).map(|t| pretty(&t, &ctx.names))).collect();
+        let missing: Option<Vec<String>> = found.missing.iter().map(|f| written(f, &atoms).map(|t| pretty(&t, &ctx.names))).collect();
         let missing = missing.filter(|fs| !fs.is_empty()).map(|fs| fs.join(" && "));
         if let Some(fs) = &missing {
             d = d.note(format!("it would follow from `{fs}`"));
@@ -540,7 +530,8 @@ fn written(f: &Fact, atoms: &Atoms) -> Option<TermRef> {
         if holds {
             return c;
         }
-        let arm = |ctor: &str, v: &str| vow_core::Arm { ctor: ctor.into(), binders: vec![], mults: vec![], body: global(v), span: Span::NONE };
+        let arm =
+            |ctor: &str, v: &str| vow_core::Arm { ctor: ctor.into(), binders: vec![], mults: vec![], body: global(v), span: Span::NONE };
         mk(Term::Match {
             scrut: c,
             scrut_ty: Some(global(BOOL)),

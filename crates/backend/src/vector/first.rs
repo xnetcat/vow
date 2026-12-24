@@ -57,9 +57,7 @@ impl First {
 
         // The test. A turn was done in front of it, so that the counter is behind the limit by
         // less than a step: the difference is only wrong if it is 2^63 or more, and negative then.
-        let fresh_params = |f: &mut Fun| -> Vec<V> {
-            f.blocks[h as usize].params.clone().into_iter().map(|p| f.fresh_like(p)).collect()
-        };
+        let fresh_params = |f: &mut Fun| -> Vec<V> { f.blocks[h as usize].params.clone().into_iter().map(|p| f.fresh_like(p)).collect() };
         let params = fresh_params(f);
         let ops = |params: &[V]| -> Vec<Op> { params.iter().map(|p| Op::V(*p)).collect() };
         let Count { cc, start, step, limit, swapped } = self.count;

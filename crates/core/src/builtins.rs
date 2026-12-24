@@ -132,15 +132,8 @@ pub const PROJECTIONS: &[&str] = &[VEC_AT];
 /// The builtin types with elements by number, each with the function that `a[i]` is for a value
 /// of the type. The parameters of the function are those of the type, the value, the number and
 /// the proofs that it is in bounds.
-pub const INDEXED: &[(&str, &str)] = &[
-    (ARRAY, ARRAY_GET),
-    (VEC, VEC_AT),
-    (STR, STR_BYTE),
-    (BYTES, BYTES_GET),
-    (I32S, "I32s.get"),
-    (I16S, "I16s.get"),
-    (F32S, "F32s.get"),
-];
+pub const INDEXED: &[(&str, &str)] =
+    &[(ARRAY, ARRAY_GET), (VEC, VEC_AT), (STR, STR_BYTE), (BYTES, BYTES_GET), (I32S, "I32s.get"), (I16S, "I16s.get"), (F32S, "F32s.get")];
 
 /// The functions of the standard library that the parts of `$"..{x}.."` are, together with
 /// `Str.concat`: each adds something to a text, and `std.append` frees what it added.

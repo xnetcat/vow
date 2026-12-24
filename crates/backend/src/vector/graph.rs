@@ -20,7 +20,11 @@ pub(super) enum Node {
     Param(u32),
     Bin(BinOp, N, N),
     /// The divisor is neither 0 nor -1.
-    Div { rem: bool, a: N, d: i64 },
+    Div {
+        rem: bool,
+        a: N,
+        d: i64,
+    },
     /// What access `k` reads.
     Load(u32),
     /// A condition: `cc` is `E` or `G` for integers, `FEq`, `FLt` or `FLe` for floats.
@@ -404,7 +408,11 @@ struct Reader<'a> {
 /// The part of `a` that is in `b`, too. If there is none, any interval is right.
 fn meet(a: Range, b: Range) -> Range {
     let r = Range { lo: a.lo.max(b.lo), hi: a.hi.min(b.hi) };
-    if r.lo <= r.hi { r } else { a }
+    if r.lo <= r.hi {
+        r
+    } else {
+        a
+    }
 }
 
 fn join(a: Range, b: Range) -> Range {
@@ -483,7 +491,11 @@ impl Reader<'_> {
     /// The operand outside the loop that `o` is, if it is one.
     fn outside(&mut self, o: Op) -> Option<Op> {
         let n = self.op(o);
-        if let Node::Inv(x) = self.get(n) { Some(x) } else { None }
+        if let Node::Inv(x) = self.get(n) {
+            Some(x)
+        } else {
+            None
+        }
     }
 
     fn not(&mut self, m: N) -> N {
@@ -581,7 +593,13 @@ impl Reader<'_> {
     fn select(&mut self, m: N, t: N, f: N, r: Range) -> N {
         match self.get(m) {
             _ if t == f => t,
-            Node::Mask(b) => if b { t } else { f },
+            Node::Mask(b) => {
+                if b {
+                    t
+                } else {
+                    f
+                }
+            }
             Node::Not(x) => self.select(x, f, t, r),
             _ => {
                 self.cost += 1;
@@ -655,10 +673,20 @@ impl Reader<'_> {
         };
         let m = match known {
             // Only where the intervals hold: elsewhere the outcome is not used.
-            Some(b) => if b { TRUE } else { FALSE },
+            Some(b) => {
+                if b {
+                    TRUE
+                } else {
+                    FALSE
+                }
+            }
             None => self.node(Node::Cmp(cc, a, b), ALL),
         };
-        if not { self.not(m) } else { m }
+        if not {
+            self.not(m)
+        } else {
+            m
+        }
     }
 
     fn bin(&mut self, op: BinOp, a: N, b: N, r: Range) -> N {
@@ -926,7 +954,11 @@ impl Reader<'_> {
                 ReduceOp::Xor => self.bin(BinOp::Xor, of, *p, ALL),
                 ReduceOp::Min | ReduceOp::Max => {
                     let more = self.node(Node::Cmp(Cc::G, of, *p), ALL);
-                    if op == ReduceOp::Max { self.select(more, of, *p, ALL) } else { self.select(more, *p, of, ALL) }
+                    if op == ReduceOp::Max {
+                        self.select(more, of, *p, ALL)
+                    } else {
+                        self.select(more, *p, of, ALL)
+                    }
                 }
                 ReduceOp::FMin => self.node(Node::FBin(FBinOp::Min, of, *p), ALL),
                 ReduceOp::FMax => self.node(Node::FBin(FBinOp::Max, of, *p), ALL),

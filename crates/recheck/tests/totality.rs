@@ -74,9 +74,25 @@ fn deep_allowed() {
     timed(&mut rc, &d, Duration::from_secs(60)).expect("accepted");
     let mut l = var(0);
     for _ in 0..15_000 {
-        l = mk(Term::Let { mult: Mult::Many, name: "a".into(), ty: Some(gl("i64")), val: int(2), body: l, span: Span::NONE, run: Default::default() });
+        l = mk(Term::Let {
+            mult: Mult::Many,
+            name: "a".into(),
+            ty: Some(gl("i64")),
+            val: int(2),
+            body: l,
+            span: Span::NONE,
+            run: Default::default(),
+        });
     }
-    let l = mk(Term::Let { mult: Mult::Many, name: "a".into(), ty: Some(gl("i64")), val: int(2), body: l, span: Span::NONE, run: Default::default() });
+    let l = mk(Term::Let {
+        mult: Mult::Many,
+        name: "a".into(),
+        ty: Some(gl("i64")),
+        val: int(2),
+        body: l,
+        span: Span::NONE,
+        run: Default::default(),
+    });
     let goal = mk(Term::Eq { ty: gl("i64"), lhs: l, rhs: int(2), span: Span::NONE });
     let proof = mk(Term::Refl { ty: gl("i64"), val: int(2), span: Span::NONE });
     let d2 = fn_decl("lets", vec![], goal, proof);
@@ -137,7 +153,12 @@ fn extreme_values_are_handled() {
         fn_decl("d", vec![], gl("i64"), app(gl("i64.div"), &[int(i64::MIN), int(-1), gl("nope")])),
         fn_decl("e", vec![], gl("missing"), gl("missing")),
         fn_decl("f", vec![], gl("i64"), mk(Term::Continue { args: vec![], span: Span::NONE })),
-        fn_decl("g", vec![], gl("i64"), mk(Term::Match { scrut: var(0), scrut_ty: None, eq_name: None, motive: None, arms: vec![], borrow: false, span: Span::NONE })),
+        fn_decl(
+            "g",
+            vec![],
+            gl("i64"),
+            mk(Term::Match { scrut: var(0), scrut_ty: None, eq_name: None, motive: None, arms: vec![], borrow: false, span: Span::NONE }),
+        ),
         fn_decl(
             "h",
             vec![],

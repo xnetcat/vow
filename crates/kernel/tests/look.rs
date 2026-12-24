@@ -70,7 +70,8 @@ fn what_comes_after_an_error_is_looked_at() {
     // An argument, and an initial value of a loop.
     let l = look("fn g(a: i64, b: i64) -> i64 { a }\nfn f(n: i64) -> i64 { g(true, «n») }");
     assert_eq!(types(&l), ["i64"]);
-    let l = look("proc f(n: i64) -> i64 { loop (i: i64 = true, s: i64 = 0) -> i64 { if i < n { continue(true, «s») } else { break(s) } } }");
+    let l =
+        look("proc f(n: i64) -> i64 { loop (i: i64 = true, s: i64 = 0) -> i64 { if i < n { continue(true, «s») } else { break(s) } } }");
     assert_eq!((types(&l), l.goal.as_ref().map(|g| g.text.as_str())), (vec!["i64"], Some("i64")));
 }
 
@@ -135,7 +136,8 @@ fn looking_changes_nothing() {
     let files = ["nat", "eq", "bounded", "fib", "light", "misc"];
     let group = "rec {\n  proc a(k: i64) -> i64 { if k < 1 { 0 } else { b(k - 1) } }\n  proc b(k: i64) -> i64 { a(true) }\n}\nproc c() -> i64 { let x = a(2); b(x) }\n";
     with_big_stack(|| {
-        let fixture = |f| std::fs::read_to_string(format!("{}/../syntax/tests/fixtures/{f}.vow", env!("CARGO_MANIFEST_DIR"))).expect("a fixture");
+        let fixture =
+            |f| std::fs::read_to_string(format!("{}/../syntax/tests/fixtures/{f}.vow", env!("CARGO_MANIFEST_DIR"))).expect("a fixture");
         for src in files.map(fixture).into_iter().chain([group.to_string()]) {
             let (mut plain, mut looked) = (Env::new(), Env::new());
             for d in parse(&src) {

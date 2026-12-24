@@ -77,13 +77,7 @@ fn auto_discharges_array_bounds() {
     let mut env = linear_prelude();
     let d = func(
         "get",
-        vec![
-            gp("n", x("i64")),
-            rp("a", arr(x("n"))),
-            p("i", x("i64")),
-            gp("lo", le_t(int(0), x("i"))),
-            gp("hi", lt_t(x("i"), x("n"))),
-        ],
+        vec![gp("n", x("i64")), rp("a", arr(x("n"))), p("i", x("i64")), gp("lo", le_t(int(0), x("i"))), gp("hi", lt_t(x("i"), x("n")))],
         x("i64"),
         ap(x("Array.get"), vec![x("i64"), x("n"), x("a"), x("i"), auto(), auto()]),
     );
@@ -221,12 +215,7 @@ fn auto_is_opaque() {
 fn auto_proofs_are_irrelevant() {
     let mut env = linear_prelude();
     let fact = lt_t(x("a"), int(5));
-    let d = func(
-        "irr",
-        vec![p("a", x("i64")), gp("h", lt_t(x("a"), int(3)))],
-        eq(fact.clone(), auto(), auto()),
-        refl(fact, auto()),
-    );
+    let d = func("irr", vec![p("a", x("i64")), gp("h", lt_t(x("a"), int(3)))], eq(fact.clone(), auto(), auto()), refl(fact, auto()));
     ok(&mut env, d);
 }
 
@@ -247,11 +236,8 @@ fn decreases_accepted() {
     // The lemma unfolds one step: `sum(0) = 0` (the body computes on the literal).
     ok(&mut env, func("s0", vec![], eq(x("i64"), ap(x("sum"), vec![int(0)]), int(0)), ap(x("sum.unfold"), vec![int(0)])));
     // A call under a lambda, with the fact in scope.
-    let body = if_with(
-        bin("i64.lt", int(0), x("n")),
-        ap(lam("u", x("Unit"), ap(x("f"), vec![sub_(x("n"), int(1))])), vec![unit()]),
-        int(0),
-    );
+    let body =
+        if_with(bin("i64.lt", int(0), x("n")), ap(lam("u", x("Unit"), ap(x("f"), vec![sub_(x("n"), int(1))])), vec![unit()]), int(0));
     ok(&mut env, func_dec("f", vec![p("n", x("i64"))], x("i64"), x("n"), body));
     // A measure over several parameters. It needs `0 <= i`: for `i = -1` and the largest
     // `n`, `n - i` wraps around and the measure does not decrease.
@@ -277,12 +263,8 @@ fn attack_decreases_false_equation() {
     let body = if_with(bin("i64.le", int(0), x("n")), ap(x("upw"), vec![add_(x("n"), int(1))]), int(0));
     rejects(&mut env, func_dec("upw", vec![p("n", x("i64"))], x("i64"), x("n"), body), "E2037");
     // A recursive call in ghost code still needs a decreasing measure.
-    let ghost = glet_t(
-        "e",
-        eq(x("i64"), ap(x("gh"), vec![x("n")]), ap(x("gh"), vec![x("n")])),
-        refl(x("i64"), ap(x("gh"), vec![x("n")])),
-        int(0),
-    );
+    let ghost =
+        glet_t("e", eq(x("i64"), ap(x("gh"), vec![x("n")]), ap(x("gh"), vec![x("n")])), refl(x("i64"), ap(x("gh"), vec![x("n")])), int(0));
     rejects(&mut env, func_dec("gh", vec![p("n", x("i64"))], x("i64"), x("n"), ghost), "E2037");
     // A fact about the wrong variable does not help.
     let body = if_with(bin("i64.lt", int(0), x("m")), ap(x("wv"), vec![sub_(x("n"), int(1)), x("m")]), int(0));
@@ -309,11 +291,7 @@ fn ownership_accepts_correct_use() {
 fn attack_array_used_twice() {
     let mut env = linear_prelude();
     let three = || int(3);
-    let body = let_(
-        "u",
-        ap(x("Array.drop"), vec![x("i64"), three(), x("a")]),
-        ap(x("Array.drop"), vec![x("i64"), three(), x("a")]),
-    );
+    let body = let_("u", ap(x("Array.drop"), vec![x("i64"), three(), x("a")]), ap(x("Array.drop"), vec![x("i64"), three(), x("a")]));
     rejects_ownership(&mut env, func("twice", vec![p("a", arr(int(3)))], x("Unit"), body));
 }
 
@@ -345,17 +323,11 @@ fn attack_linear_value_unused_or_duplicated() {
     // A borrowed parameter cannot be returned.
     rejects_ownership(&mut env, func("ret_ref", vec![rp("s", x("Str"))], x("Str"), x("s")));
     // A lambda capturing a linear value would duplicate it.
-    let body = let_(
-        "g",
-        lam("u", x("Unit"), ap(x("Str.drop"), vec![x("s")])),
-        let_("a", ap(x("g"), vec![unit()]), ap(x("g"), vec![unit()])),
-    );
+    let body =
+        let_("g", lam("u", x("Unit"), ap(x("Str.drop"), vec![x("s")])), let_("a", ap(x("g"), vec![unit()]), ap(x("g"), vec![unit()])));
     rejects_ownership(&mut env, func("cap", vec![p("s", x("Str"))], x("Unit"), body));
     // A match whose arms consume different variables.
-    let body = mat(
-        x("c"),
-        vec![arm("true", &[], ap(x("Str.drop"), vec![x("s")])), arm("false", &[], unit())],
-    );
+    let body = mat(x("c"), vec![arm("true", &[], ap(x("Str.drop"), vec![x("s")])), arm("false", &[], unit())]);
     rejects_ownership(&mut env, func("arms", vec![p("c", x("Bool")), p("s", x("Str"))], x("Unit"), body));
 }
 
@@ -372,11 +344,7 @@ fn attack_loop_consumes_outer() {
 #[test]
 fn ownership_knows_recursive_signatures() {
     let mut env = linear_prelude();
-    let body = if_with(
-        bin("i64.lt", int(0), x("n")),
-        ap(x("walk"), vec![x("s"), sub_(x("n"), int(1))]),
-        ap(x("Str.len"), vec![x("s")]),
-    );
+    let body = if_with(bin("i64.lt", int(0), x("n")), ap(x("walk"), vec![x("s"), sub_(x("n"), int(1))]), ap(x("Str.len"), vec![x("s")]));
     ok(&mut env, func_dec("walk", vec![rp("s", x("Str")), p("n", x("i64"))], x("i64"), x("n"), body));
 }
 

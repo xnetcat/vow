@@ -300,14 +300,19 @@ impl Session {
         if names_parameter(&names, start) {
             return Ok(None);
         }
-        let texts: HashMap<u32, Rc<[Derived]>> = view.files.iter().filter_map(|f| Some((f.file, self.engine.derived_before(path, f.file)?))).collect();
+        let texts: HashMap<u32, Rc<[Derived]>> =
+            view.files.iter().filter_map(|f| Some((f.file, self.engine.derived_before(path, f.file)?))).collect();
         let written = |f: &FileView, data: &str| written(texts.get(&f.file).map_or(&[], |t| t), data);
         let globals = |prefix: &str| globals(&view, prefix, u.at().start, &written);
         let mut items = match &u.kind {
             UseKind::Constructor if part == 0 => {
-                let Some(m) = names.matches.iter().filter(|m| m.arms.contains(&start)).min_by_key(|m| m.arms.len()) else { return Ok(None) };
+                let Some(m) = names.matches.iter().filter(|m| m.arms.contains(&start)).min_by_key(|m| m.arms.len()) else {
+                    return Ok(None);
+                };
                 match self.data_at(path, &text, m.value.clone(), None, stop)? {
-                    Some(data) => constructors(&view, &data).into_iter().filter(|(name, _)| !m.covered.contains(name)).map(|c| c.1).collect(),
+                    Some(data) => {
+                        constructors(&view, &data).into_iter().filter(|(name, _)| !m.covered.contains(name)).map(|c| c.1).collect()
+                    }
                     None => Vec::new(),
                 }
             }
@@ -316,7 +321,9 @@ impl Session {
             UseKind::Operation => {
                 let around = |at: usize| names.given.iter().filter(|g| g.start <= at && at <= g.end).min_by_key(|g| g.len());
                 let given = |c: &Completion| {
-                    names.uses.iter().any(|o| o.kind == UseKind::Operation && around(o.at().start) == around(start) && o.path.rsplit('.').next() == Some(&c.label))
+                    names.uses.iter().any(|o| {
+                        o.kind == UseKind::Operation && around(o.at().start) == around(start) && o.path.rsplit('.').next() == Some(&c.label)
+                    })
                 };
                 let service = &u.path[..u.path.rfind('.').map_or(0, |i| i + 1)];
                 globals(service).into_iter().filter(|c| c.kind == Kind::Site(SiteKind::Operation) && !given(c)).collect()
@@ -350,7 +357,9 @@ impl Session {
                 let mut items: Vec<Completion> = variables.collect();
                 let globals = globals("");
                 // A variable hides the global with its name, but not longer names.
-                items.extend(globals.into_iter().filter(|g| g.kind == Kind::Module || !names.variables_at(start).iter().any(|b| b.name == g.label)));
+                items.extend(
+                    globals.into_iter().filter(|g| g.kind == Kind::Module || !names.variables_at(start).iter().any(|b| b.name == g.label)),
+                );
                 items
             }
         };
@@ -471,7 +480,12 @@ fn globals(view: &View, prefix: &str, at: usize, written: Written) -> Vec<Comple
                 let data = site.name.rsplit_once('.').map_or("", |n| n.0);
                 let detail = written(&view.files[f], data).into_iter().find(|w| w.0 == site.name).map(|w| w.1);
                 if (certain || detail.is_some()) && known.insert(rest.to_string()) {
-                    out.push(Completion { label: rest.to_string(), kind: Kind::Site(site.kind), detail: detail.unwrap_or_default(), comment: String::new() });
+                    out.push(Completion {
+                        label: rest.to_string(),
+                        kind: Kind::Site(site.kind),
+                        detail: detail.unwrap_or_default(),
+                        comment: String::new(),
+                    });
                 }
             } else if known.insert(rest.to_string()) {
                 let signature = one_line(&names.declaration(site));
@@ -502,13 +516,23 @@ fn globals(view: &View, prefix: &str, at: usize, written: Written) -> Vec<Comple
         let file = unfolds.map(|t| view.place(t).0).unwrap_or_else(|| view.root());
         if file.names.tokens[file.names.items[site.item].tokens.clone()].iter().any(|t| t.tok == Tok::Decreases) {
             let label = UNFOLD_SUFFIX.trim_start_matches('.').to_string();
-            out.push(Completion { label, kind: Kind::Site(SiteKind::Fn), detail: format!("the equation of `{}`", site.name), comment: String::new() });
+            out.push(Completion {
+                label,
+                kind: Kind::Site(SiteKind::Fn),
+                detail: format!("the equation of `{}`", site.name),
+                comment: String::new(),
+            });
         }
     }
     out.sort_by(|a, b| a.label.cmp(&b.label));
     // A type is also the first part of its constructors.
     let types: Vec<String> = out.iter().map(|o| o.label.clone()).collect();
-    out.extend(modules.into_iter().filter(|m| !types.contains(m)).map(|label| Completion { label, kind: Kind::Module, detail: String::new(), comment: String::new() }));
+    out.extend(modules.into_iter().filter(|m| !types.contains(m)).map(|label| Completion {
+        label,
+        kind: Kind::Module,
+        detail: String::new(),
+        comment: String::new(),
+    }));
     out
 }
 
@@ -541,9 +565,11 @@ fn fields(view: &View, data: &str) -> Vec<Completion> {
     let Some((f, s)) = data_site(view, data) else { return Vec::new() };
     let names = &view.files[f].names;
     let item = names.sites[s].item;
-    let sites: Vec<usize> = (0..names.sites.len()).filter(|c| names.sites[*c].kind == SiteKind::Constructor && names.sites[*c].item == item).collect();
+    let sites: Vec<usize> =
+        (0..names.sites.len()).filter(|c| names.sites[*c].kind == SiteKind::Constructor && names.sites[*c].item == item).collect();
     let [ctor] = sites.as_slice() else { return Vec::new() };
-    let fields = (0..names.binders.len()).filter(|b| names.binders[*b].role == Role::Field(*ctor)).map(|b| (b, view.binder(Target::Binder(f, b))));
+    let fields =
+        (0..names.binders.len()).filter(|b| names.binders[*b].role == Role::Field(*ctor)).map(|b| (b, view.binder(Target::Binder(f, b))));
     let shown = fields.filter_map(|(_, b)| {
         let b = b?;
         // `name: T`, up to the end of its type.

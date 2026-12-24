@@ -106,7 +106,12 @@ fn query_at_a_question_mark() {
     let want = "goal: Num\nfailure: error(code) => { Str.drop(s); break(Num.error(code)) }\nscope:\n  n: i64\n  i: i64\n  s: Str\n";
     assert!(o.status == Some(0) && o.stdout.contains(want), "{}{}", o.stdout, o.stderr);
     let o = vow(&["query", s(&file), "--at", "8:37", "--json"]);
-    assert!(o.stdout.contains(r#""failure":["late => { vec.free_all(Read, later, Read.free); Read.late }","error(code) =>"#), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains(r#""failure":["late => { vec.free_all(Read, later, Read.free); Read.late }","error(code) =>"#),
+        "{}{}",
+        o.stdout,
+        o.stderr
+    );
 }
 
 /// Every function that `vow_core::passing::free` names is in the library and frees the type that it is
@@ -123,14 +128,19 @@ fn the_functions_of_the_library_that_free() {
         "Array" => "Array(i64, n)".into(),
         "Bytes" | "I32s" | "I16s" | "F32s" => format!("{t}(n)"),
         "fun.Proc" | "fun.Once" => format!("{t}(Str, vec.Vec(Str))"),
-        "chan.Sender" | "chan.Receiver" | "shared.Cell" | "vec.Vec" | "list.List" | "deque.Deque" | "map.Map" | "intmap.Map" => format!("{t}(vec.Vec(Str))"),
+        "chan.Sender" | "chan.Receiver" | "shared.Cell" | "vec.Vec" | "list.List" | "deque.Deque" | "map.Map" | "intmap.Map" => {
+            format!("{t}(vec.Vec(Str))")
+        }
         "table.Table" => "table.Table(Str, vec.Vec(json.Value))".into(),
         "ordmap.Map" => "ordmap.Map(Str, vec.Vec(Str), order)".into(),
         "heap.Heap" => "heap.Heap(Str, order)".into(),
         "html.Node" => "html.Node(i64)".into(),
         _ => t.to_string(),
     };
-    let mut imports: Vec<String> = named.iter().filter_map(|t| Some(format!("import \"std/{}.vow\";\n", t.split_once('.')?.0.replace("x509", "crypto/x509")))).collect();
+    let mut imports: Vec<String> = named
+        .iter()
+        .filter_map(|t| Some(format!("import \"std/{}.vow\";\n", t.split_once('.')?.0.replace("x509", "crypto/x509"))))
+        .collect();
     imports.sort();
     imports.dedup();
     let mut src = imports.concat() + "type Num { ok(n: i64), error(code: i64) }\nfn order(ref a: Str, ref b: Str) -> Bool { true }\nproc keep(ghost T: Own, v: T) -> Unit { keep(T, v) }\n";

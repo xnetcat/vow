@@ -78,13 +78,36 @@ enum Kind {
     Stdin,
     Stdout,
     Stderr,
-    File { file: usize, at: usize, read: bool, write: bool, append: bool },
-    Dir { path: Vec<u8>, entries: Vec<(Vec<u8>, bool)>, at: usize },
+    File {
+        file: usize,
+        at: usize,
+        read: bool,
+        write: bool,
+        append: bool,
+    },
+    Dir {
+        path: Vec<u8>,
+        entries: Vec<(Vec<u8>, bool)>,
+        at: usize,
+    },
     /// A stream socket before it listens or connects.
-    Socket { v6: bool, bound: Option<SocketAddr> },
-    Listener { bound: SocketAddr },
-    Stream { connection: usize, near: SocketAddr, far: SocketAddr },
-    Datagram { v6: bool, bound: Option<SocketAddr>, arrived: VecDeque<(SocketAddr, Vec<u8>)> },
+    Socket {
+        v6: bool,
+        bound: Option<SocketAddr>,
+    },
+    Listener {
+        bound: SocketAddr,
+    },
+    Stream {
+        connection: usize,
+        near: SocketAddr,
+        far: SocketAddr,
+    },
+    Datagram {
+        v6: bool,
+        bound: Option<SocketAddr>,
+        arrived: VecDeque<(SocketAddr, Vec<u8>)>,
+    },
     /// An end of the pipe with this number; `true`: the one to write to.
     Pipe(usize, bool),
 }
@@ -102,7 +125,11 @@ struct Place {
 
 impl Place {
     fn named(self) -> Result<Place, i64> {
-        if self.long { Err(ENAMETOOLONG) } else { Ok(self) }
+        if self.long {
+            Err(ENAMETOOLONG)
+        } else {
+            Ok(self)
+        }
     }
 }
 
@@ -305,8 +332,16 @@ impl World {
         self.operations += 1;
         let waits = matches!(
             op,
-            SysOp::Read | SysOp::Write | SysOp::Open | SysOp::Fsync | SysOp::Sleep | SysOp::Getrandom | SysOp::Connect
-                | SysOp::Accept | SysOp::Sendto | SysOp::Recvfrom
+            SysOp::Read
+                | SysOp::Write
+                | SysOp::Open
+                | SysOp::Fsync
+                | SysOp::Sleep
+                | SysOp::Getrandom
+                | SysOp::Connect
+                | SysOp::Accept
+                | SysOp::Sendto
+                | SysOp::Recvfrom
         );
         if let Some(e) = self.failures.get(&n).copied().filter(|e| *e != EINTR || waits) {
             if op == SysOp::Close {

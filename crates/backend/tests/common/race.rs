@@ -453,7 +453,10 @@ struct Frame {
 enum State {
     Runs,
     /// At an address, for some time or for ever.
-    Waits { at: usize, timed: bool },
+    Waits {
+        at: usize,
+        timed: bool,
+    },
     /// Returned.
     Done,
 }
@@ -657,7 +660,19 @@ impl<'m> Machine<'m> {
         let n = self.threads.len();
         let mut clock = vec![0; n + 1];
         clock[n] = 1;
-        let mut t = Thread { state: State::Runs, frames: vec![], stack: vec![], labels: vec![], globals, clock, entry: Some(entry), sleeps, about: None, returns, sees: self.module.initial };
+        let mut t = Thread {
+            state: State::Runs,
+            frames: vec![],
+            stack: vec![],
+            labels: vec![],
+            globals,
+            clock,
+            entry: Some(entry),
+            sleeps,
+            about: None,
+            returns,
+            sees: self.module.initial,
+        };
         if let Some(f) = self.module.start {
             enter(self.module, &mut t, f as usize - self.module.imports.len());
         }
@@ -928,7 +943,12 @@ impl<'m> Machine<'m> {
                 let taken = i.op != 0x04 || pop!() as u32 != 0;
                 let height = x.stack.len() - params;
                 let again = i.op == 0x03;
-                x.labels.push(Label { to: if again { frame.pc } else { end + 1 }, height, arity: if again { params } else { results }, again });
+                x.labels.push(Label {
+                    to: if again { frame.pc } else { end + 1 },
+                    height,
+                    arity: if again { params } else { results },
+                    again,
+                });
                 if !taken {
                     let other = (i.b & u64::from(u32::MAX)) as usize;
                     frame.pc = if other == 0 { end } else { other };
@@ -1124,7 +1144,11 @@ impl<'m> Machine<'m> {
                 if a.is_nan() || b.is_nan() {
                     f64::NAN.to_bits()
                 } else if a == b {
-                    if less { a.to_bits() | b.to_bits() } else { a.to_bits() & b.to_bits() }
+                    if less {
+                        a.to_bits() | b.to_bits()
+                    } else {
+                        a.to_bits() & b.to_bits()
+                    }
                 } else if (a < b) == less {
                     a.to_bits()
                 } else {
@@ -1322,7 +1346,13 @@ impl<'m> Machine<'m> {
             }
             0x2F | 0x39 | 0xD8 => {
                 let (b, a) = (pop(), pop());
-                let w = if op == 0x2F { 16 } else if op == 0x39 { 32 } else { 64 };
+                let w = if op == 0x2F {
+                    16
+                } else if op == 0x39 {
+                    32
+                } else {
+                    64
+                };
                 each(w, a, b, |a, b, w| all_ones(signed(a, w) < signed(b, w)))
             }
             0x41 | 0x43 | 0x45 | 0x47 | 0x49 | 0x4B => {
@@ -1367,7 +1397,13 @@ impl<'m> Machine<'m> {
             0xED => each(64, pop(), 0, |x, _, _| x ^ 1 << 63),
             0xE3 | 0xEF => {
                 let w = if op == 0xE3 { 32 } else { 64 };
-                each(w, pop(), 0, |x, _, _| if w == 32 { f32::from_bits(x as u32).sqrt().to_bits().into() } else { f64::from_bits(x).sqrt().to_bits() })
+                each(w, pop(), 0, |x, _, _| {
+                    if w == 32 {
+                        f32::from_bits(x as u32).sqrt().to_bits().into()
+                    } else {
+                        f64::from_bits(x).sqrt().to_bits()
+                    }
+                })
             }
             0xE4..=0xE9 | 0xF0..=0xF5 => {
                 let (b, a) = (pop(), pop());
@@ -1447,7 +1483,11 @@ impl<'m> Machine<'m> {
                     let (b, a) = (pop(), pop());
                     each(w, a, b, |a, b, w| {
                         let less = if k % 2 == 0 { signed(a, w) < signed(b, w) } else { a < b };
-                        if less == (k < 0x18) { a } else { b }
+                        if less == (k < 0x18) {
+                            a
+                        } else {
+                            b
+                        }
                     })
                 }
                 _ => panic!("no vector instruction {op:#x} here"),
@@ -1540,7 +1580,11 @@ fn signed(x: u64, w: u32) -> i64 {
 }
 
 fn all_ones(yes: bool) -> u64 {
-    if yes { u64::MAX } else { 0 }
+    if yes {
+        u64::MAX
+    } else {
+        0
+    }
 }
 
 fn width_of(op: u16, all: [u16; 4]) -> u32 {
@@ -1549,11 +1593,19 @@ fn width_of(op: u16, all: [u16; 4]) -> u32 {
 
 /// A number of `w` bits, 32 or 64, of which every one of 32 is one of 64.
 fn float(x: u64, w: u32) -> f64 {
-    if w == 64 { f64::from_bits(x) } else { f32::from_bits(x as u32).into() }
+    if w == 64 {
+        f64::from_bits(x)
+    } else {
+        f32::from_bits(x as u32).into()
+    }
 }
 
 fn bits(x: f64, w: u32) -> u64 {
-    if w == 64 { x.to_bits() } else { (x as f32).to_bits().into() }
+    if w == 64 {
+        x.to_bits()
+    } else {
+        (x as f32).to_bits().into()
+    }
 }
 
 /// `fNN.min` or `fNN.max`.
@@ -1563,7 +1615,11 @@ fn best(a: u64, b: u64, w: u32, less: bool) -> u64 {
         bits(f64::NAN, w)
     } else if x == y {
         // They differ only in the sign of a zero.
-        if less { a | b } else { a & b }
+        if less {
+            a | b
+        } else {
+            a & b
+        }
     } else if (x < y) == less {
         a
     } else {

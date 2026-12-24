@@ -49,8 +49,8 @@
 use crate::a64low;
 use crate::float;
 use crate::mir::{
-    min_max, verify, Addr, BinOp, Block, Cc, Cfg, Class, Classes, Cond, ConvOp, Edge, Elem, FBinOp, FUnOp, Fun, Inst, Lists, Map, Op, RtFn, Term, B,
-    WideOp, NONE, V,
+    min_max, verify, Addr, BinOp, Block, Cc, Cfg, Class, Classes, Cond, ConvOp, Edge, Elem, FBinOp, FUnOp, Fun, Inst, Lists, Map, Op, RtFn,
+    Term, WideOp, B, NONE, V,
 };
 use crate::range::{dividends, Range, ALL};
 use crate::simd::lanewise::{self, Has, Known as Folded};
@@ -87,7 +87,17 @@ pub(crate) struct Traits {
 
 impl Traits {
     pub(crate) const fn x86(bounds_checks: bool, registers: usize) -> Traits {
-        Traits { bounds_checks, mul_high: true, x86_forms: true, arm64_forms: false, free_jumps: true, frame: Some(registers), inline_in_loop: 160, pairs: false, has: Has::Sse2 }
+        Traits {
+            bounds_checks,
+            mul_high: true,
+            x86_forms: true,
+            arm64_forms: false,
+            free_jumps: true,
+            frame: Some(registers),
+            inline_in_loop: 160,
+            pairs: false,
+            has: Has::Sse2,
+        }
     }
 
     /// The same choices as on x86-64, with 8 registers of each kind for arguments and results.
@@ -99,7 +109,17 @@ impl Traits {
     /// and compiled before it runs, so less of it is copied: with 160 as above the modules of
     /// `bench/apps` are half as large again and no faster.
     pub(crate) const fn wasm() -> Traits {
-        Traits { bounds_checks: false, mul_high: false, x86_forms: false, arm64_forms: false, free_jumps: false, frame: None, inline_in_loop: 60, pairs: false, has: Has::Wasm }
+        Traits {
+            bounds_checks: false,
+            mul_high: false,
+            x86_forms: false,
+            arm64_forms: false,
+            free_jumps: false,
+            frame: None,
+            inline_in_loop: 60,
+            pairs: false,
+            has: Has::Wasm,
+        }
     }
 }
 
@@ -669,9 +689,11 @@ impl Numberer<'_> {
             _ => match self.def(op) {
                 Some(Inst::Conv { op: ConvOp::FromInt, .. }) => true,
                 Some(Inst::FConst { bits, .. }) => *bits != float::NAN,
-                Some(Inst::FUn { op: FUnOp::Abs | FUnOp::Neg | FUnOp::Floor | FUnOp::Ceil | FUnOp::Trunc | FUnOp::Nearest | FUnOp::Narrow, a, .. }) => {
-                    fuel > 0 && self.number(*a, fuel - 1)
-                }
+                Some(Inst::FUn {
+                    op: FUnOp::Abs | FUnOp::Neg | FUnOp::Floor | FUnOp::Ceil | FUnOp::Trunc | FUnOp::Nearest | FUnOp::Narrow,
+                    a,
+                    ..
+                }) => fuel > 0 && self.number(*a, fuel - 1),
                 _ => false,
             },
         }
@@ -701,7 +723,11 @@ impl Numberer<'_> {
             let mask = (1i64 << bits) - 1;
             op = match (outer, self.def(a)) {
                 (BinOp::And, _) if k & mask == mask => a,
-                (BinOp::ShrS | BinOp::ShrU, Some(&Inst::Bin { op: BinOp::Shl, a: x, b: Op::I(j), .. })) if j == k && (0..=64 - bits).contains(&k) => x,
+                (BinOp::ShrS | BinOp::ShrU, Some(&Inst::Bin { op: BinOp::Shl, a: x, b: Op::I(j), .. }))
+                    if j == k && (0..=64 - bits).contains(&k) =>
+                {
+                    x
+                }
                 _ => break,
             };
         }
@@ -1340,7 +1366,10 @@ fn number_values(f: &mut Fun, funcs: &[Effects], late: bool) -> bool {
                     }
                 }
             }
-            let mut block = std::mem::replace(&mut f.blocks[b as usize], Block { params: vec![], insts: vec![], term: Term::Exit(Op::I(0)), rare: false });
+            let mut block = std::mem::replace(
+                &mut f.blocks[b as usize],
+                Block { params: vec![], insts: vec![], term: Term::Exit(Op::I(0)), rare: false },
+            );
             nb.block(&mut block);
             f.blocks[b as usize] = block;
             exits[b as usize] = Some(Exit { writes: nb.writes, sizes: nb.sizes, known: nb.known.clone(), size: nb.size });
@@ -1437,7 +1466,10 @@ fn clean_blocks(f: &mut Fun) -> bool {
             if npreds[t as usize] == 1 {
                 // The target's only predecessor: one block.
                 let Term::Jmp(e) = std::mem::replace(&mut f.blocks[b as usize].term, Term::Exit(Op::I(0))) else { unreachable!() };
-                let target = std::mem::replace(&mut f.blocks[t as usize], Block { params: vec![], insts: vec![], term: Term::Exit(Op::I(0)), rare: false });
+                let target = std::mem::replace(
+                    &mut f.blocks[t as usize],
+                    Block { params: vec![], insts: vec![], term: Term::Exit(Op::I(0)), rare: false },
+                );
                 for (p, a) in target.params.iter().zip(e.args) {
                     rep.set(*p, a);
                 }
@@ -1469,7 +1501,8 @@ fn clean_blocks(f: &mut Fun) -> bool {
         .enumerate()
         .map(|(b, block)| match &block.term {
             Term::Jmp(e) if b != 0 && block.insts.is_empty() && e.to != b as B => {
-                let only_here = block.params.iter().all(|p| used[*p as usize] as usize == e.args.iter().filter(|a| **a == Op::V(*p)).count());
+                let only_here =
+                    block.params.iter().all(|p| used[*p as usize] as usize == e.args.iter().filter(|a| **a == Op::V(*p)).count());
                 only_here.then(|| (block.params.clone(), e.clone()))
             }
             _ => None,
@@ -1677,12 +1710,8 @@ fn thread(f: &mut Fun) -> bool {
             continue;
         }
         changed = true;
-        let values = block
-            .params
-            .iter()
-            .enumerate()
-            .map(|(k, v)| (*v, j, copies.iter().map(|(c, args)| (*c, args[k])).collect()))
-            .collect();
+        let values =
+            block.params.iter().enumerate().map(|(k, v)| (*v, j, copies.iter().map(|(c, args)| (*c, args[k])).collect())).collect();
         repair(f, values);
     }
     changed
@@ -2002,7 +2031,8 @@ fn convert_branches(f: &mut Fun) -> bool {
             let mut direct = (t.clone(), e.clone());
             let mut tree = None;
             if whole {
-                let first = |b: B| preds[b as usize] == 1 && conditions(f, &preds, cfg.preds[b as usize][0]).is_some_and(|t| t.inner.contains(&b));
+                let first =
+                    |b: B| preds[b as usize] == 1 && conditions(f, &preds, cfg.preds[b as usize][0]).is_some_and(|t| t.inner.contains(&b));
                 if first(b) {
                     continue;
                 }
@@ -2255,9 +2285,7 @@ fn spread_dispatch(f: &mut Fun) -> bool {
         insts.len() <= MAX_DISPATCH && !insts.iter().any(|i| matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. }))
     };
     let table = |t: &Term| matches!(t, Term::Switch { edges, .. } if edges.len() >= MIN_CASES);
-    let Some(&d) = cfg.rpo.iter().find(|b| {
-        cfg.depth[**b as usize] > 0 && table(&f.blocks[**b as usize].term) && small(f, **b)
-    }) else {
+    let Some(&d) = cfg.rpo.iter().find(|b| cfg.depth[**b as usize] > 0 && table(&f.blocks[**b as usize].term) && small(f, **b)) else {
         return false;
     };
     let edges_into = |f: &Fun, cfg: &Cfg, b: B| -> Vec<(B, usize)> {
@@ -2276,7 +2304,11 @@ fn spread_dispatch(f: &mut Fun) -> bool {
     let inside: Vec<B> = cfg.preds[d as usize].iter().copied().filter(|p| cfg.dominates(d, *p)).collect();
     if let [test] = inside[..] {
         let entries = edges_into(f, &cfg, test);
-        if test != d && small(f, test) && matches!(f.blocks[test as usize].term, Term::Br { .. }) && (2..=MAX_DISPATCHES).contains(&entries.len()) {
+        if test != d
+            && small(f, test)
+            && matches!(f.blocks[test as usize].term, Term::Br { .. })
+            && (2..=MAX_DISPATCHES).contains(&entries.len())
+        {
             let values = duplicate(f, test, &entries[1..].iter().map(|e| vec![*e]).collect::<Vec<_>>());
             repair(f, values);
             changed = true;
@@ -2870,7 +2902,17 @@ fn lower(f: &mut Fun, traits: &Traits) {
             def.set(d, i);
         }
     }
-    let mut lo = Lower { def, def_block: crate::mir::def_blocks(f), cfg: &cfg, needed: needed_values(f, &cfg), dividends: dividends(f, &cfg), here: NONE, out: Vec::new(), mul_high: traits.mul_high, half_registers: traits.x86_forms || traits.arm64_forms };
+    let mut lo = Lower {
+        def,
+        def_block: crate::mir::def_blocks(f),
+        cfg: &cfg,
+        needed: needed_values(f, &cfg),
+        dividends: dividends(f, &cfg),
+        here: NONE,
+        out: Vec::new(),
+        mul_high: traits.mul_high,
+        half_registers: traits.x86_forms || traits.arm64_forms,
+    };
     for &b in &cfg.rpo {
         lo.here = cfg.loop_of[b as usize];
         let mut insts = std::mem::take(&mut f.blocks[b as usize].insts);
@@ -3018,7 +3060,13 @@ fn legalize(f: &mut Fun) {
                         x.register(&mut a);
                         x.float(&mut b);
                         for o in [&mut cond.a, &mut cond.b, t, f] {
-                            *o = if *o == x0 { a } else if *o == y0 { b } else { *o };
+                            *o = if *o == x0 {
+                                a
+                            } else if *o == y0 {
+                                b
+                            } else {
+                                *o
+                            };
                         }
                     }
                     None => {
@@ -3241,10 +3289,12 @@ fn fold_memory(f: &mut Fun) {
     for (b, block) in f.blocks.iter_mut().enumerate() {
         let b = b as B;
         let l = cfg.loop_of[b as usize];
-        let fixed = |a: &Addr| [a.base, a.index].iter().all(|o| match o {
-            Op::V(v) => l == NONE || !cfg.in_loop(home[*v as usize], l),
-            Op::I(_) | Op::F(_) => true,
-        });
+        let fixed = |a: &Addr| {
+            [a.base, a.index].iter().all(|o| match o {
+                Op::V(v) => l == NONE || !cfg.in_loop(home[*v as usize], l),
+                Op::I(_) | Op::F(_) => true,
+            })
+        };
         let insts = &mut block.insts;
         gone.clear();
         gone.resize(insts.len(), false);
@@ -3261,7 +3311,9 @@ fn fold_memory(f: &mut Fun) {
                     _ => None,
                 };
                 let new = match insts[k] {
-                    Inst::Store { wide: true, addr, val: Op::V(w) } if updates && fixed(&addr) && uses[w as usize] == 1 && def[w as usize].0 == b => {
+                    Inst::Store { wide: true, addr, val: Op::V(w) }
+                        if updates && fixed(&addr) && uses[w as usize] == 1 && def[w as usize].0 == b =>
+                    {
                         match insts[def[w as usize].1 as usize] {
                             Inst::Bin { op, a, b, .. } if folds(op) => [(a, b), (b, a)]
                                 .into_iter()
@@ -3627,7 +3679,11 @@ mod tests {
                         continue;
                     };
                     assert!(m > 0 && if s < 64 { m <= i64::from(i32::MAX) } else { s == 64 });
-                    if s < 64 { short += 1 } else { long += 1 }
+                    if s < 64 {
+                        short += 1
+                    } else {
+                        long += 1
+                    }
                     let q = most / d;
                     for j in [0, 1, 2, q / 3, q / 2, q.saturating_sub(1), q, q + 1] {
                         for n in [(j.saturating_mul(d)).saturating_sub(1), j.saturating_mul(d), most] {
@@ -3653,7 +3709,8 @@ mod tests {
         let n = cases.len();
         for (k, &(bits, is)) in cases.iter().enumerate() {
             let and = Inst::Bin { op: BinOp::And, dst: tag, a: Op::V(w), b: Op::I(7) };
-            let cond = if bits { Cond { test: true, cc: Cc::E, a: Op::V(w), b: Op::I(mask) } } else { Cond::cmp(Cc::E, Op::V(tag), Op::I(is)) };
+            let cond =
+                if bits { Cond { test: true, cc: Cc::E, a: Op::V(w), b: Op::I(mask) } } else { Cond::cmp(Cc::E, Op::V(tag), Op::I(is)) };
             f.add_block(Vec::new(), if k == 0 { vec![and] } else { Vec::new() }, Term::Br { cond, t: to(n + 1 + k), f: to(k + 1) });
         }
         for k in 0..=n {

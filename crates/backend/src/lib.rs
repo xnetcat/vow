@@ -499,7 +499,11 @@ pub fn emit_elf_x86_64(program: &Program, options: &Options) -> Result<Vec<u8>, 
 /// not optimised, without vectors, and with a check of every access. `None`: it stays as it is.
 fn vectors_go_first(program: &Program, validated: &check::Validated, options: &Options) -> Option<Program> {
     let vectors = options.optimize && !options.bounds_checks && matches!(options.vectors, Vectors::Base | Vectors::Auto);
-    if validated.uses.simd && !vectors { simd::scalar::scalar(program) } else { None }
+    if validated.uses.simd && !vectors {
+        simd::scalar::scalar(program)
+    } else {
+        None
+    }
 }
 
 /// What `emit`, which knows no vectors, makes of `program`.
@@ -520,11 +524,7 @@ fn without_vectors(
 /// code); the caller then uses `program` itself. An invalid result is an optimiser bug and
 /// always an internal error: an optimiser that produced one invalid program cannot be
 /// trusted on the next, so it is never hidden behind the unoptimised path.
-fn optimized(
-    program: &Program,
-    validated: &check::Validated,
-    target: Target,
-) -> Result<Option<(Program, check::Validated)>, BackendError> {
+fn optimized(program: &Program, validated: &check::Validated, target: Target) -> Result<Option<(Program, check::Validated)>, BackendError> {
     let small = match target {
         Target::Wasm => opt::INLINE_SMALL_WASM,
         Target::X86_64Linux | Target::Arm64Linux | Target::Arm64Macos => opt::INLINE_SMALL,

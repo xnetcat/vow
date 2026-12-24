@@ -175,20 +175,31 @@ fn a_function_that_is_kept_may_not_borrow() {
         ));
         assert!(m.contains("`fun.new` in `"), "{made}: {m}");
     }
-    for made in [format!("go({looks})"), format!("go_on({looks})"), format!("go_far(2, {looks})"), format!("{{ let f: proc(n: i64) -> i64 = {looks}; go(f) }}")] {
+    for made in [
+        format!("go({looks})"),
+        format!("go_on({looks})"),
+        format!("go_far(2, {looks})"),
+        format!("{{ let f: proc(n: i64) -> i64 = {looks}; go(f) }}"),
+    ] {
         let m = kept(&format!("{KEEPS}proc main() -> i64 {{ let s = Str.clone(\"abc\"); {made}; Str.drop(s); 0 }}"));
         assert!(m.contains("`spawn` in `"), "{made}: {m}");
     }
     // A borrowed parameter is not there for ever either.
-    kept(&format!("{KEEPS}proc of(ref s: Str) -> fun.Proc(i64, i64) {{ keep({looks}) }}
-proc main() -> i64 {{ let s = Str.clone(\"abc\"); let p = of(s); Str.drop(s); last(p) }}"));
+    kept(&format!(
+        "{KEEPS}proc of(ref s: Str) -> fun.Proc(i64, i64) {{ keep({looks}) }}
+proc main() -> i64 {{ let s = Str.clone(\"abc\"); let p = of(s); Str.drop(s); last(p) }}"
+    ));
 }
 
 /// What the ownership checker sees itself.
 #[test]
 fn where_a_lambda_may_not_borrow() {
-    let body = |b: &str| format!("{TOOLS}type D {{ d(f: (n: i64) -> i64) }} proc eat(s: Str, f: proc(n: i64) -> i64) -> i64 {{ let a = f(1); Str.drop(s); a }}
-proc main() -> i64 {{ let s = Str.clone(\"abc\"); {b} }}");
+    let body = |b: &str| {
+        format!(
+            "{TOOLS}type D {{ d(f: (n: i64) -> i64) }} proc eat(s: Str, f: proc(n: i64) -> i64) -> i64 {{ let a = f(1); Str.drop(s); a }}
+proc main() -> i64 {{ let s = Str.clone(\"abc\"); {b} }}"
+        )
+    };
     for (b, code) in [
         // Consumed in the same call, before it, or by the function.
         ("eat(s, proc(n: i64) => Str.len(s))", "E2501"),

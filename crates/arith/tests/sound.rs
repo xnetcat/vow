@@ -68,14 +68,17 @@ fn enriched(rng: &mut Rng, w: u32, p: &Problem, atoms: u32) -> (Vec<Fact>, Fact)
         match e {
             Expr::Atom(_) if rng.chance(22) => {
                 let k = rng.below(values.len() as u64) as usize;
-                if rng.chance(65) { values[k].clone() } else { again[k].clone() }
+                if rng.chance(65) {
+                    values[k].clone()
+                } else {
+                    again[k].clone()
+                }
             }
             Expr::Atom(x) => a(x % atoms),
             _ => map(e, &mut |x| go(x, rng, atoms, values, again)),
         }
     }
-    let mut hyps: Vec<Fact> =
-        p.hyps.iter().map(|h| map_fact(h, &mut |e| go(e, rng, atoms, &values, &again))).collect();
+    let mut hyps: Vec<Fact> = p.hyps.iter().map(|h| map_fact(h, &mut |e| go(e, rng, atoms, &values, &again))).collect();
     if rng.chance(60) {
         hyps.push(eq(a(v), by));
     }
@@ -100,9 +103,9 @@ fn lines(hyps: &[Fact], goal: &Fact) -> String {
 fn sum(n: u64, check: impl Fn(u64) -> [u64; 3] + Sync) -> [u64; 3] {
     std::thread::scope(|s| {
         let check = &check;
-        let hs: Vec<_> = (0..4u64).map(|t| s.spawn(move || {
-            (t..n).step_by(4).map(check).fold([0; 3], |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2]])
-        })).collect();
+        let hs: Vec<_> = (0..4u64)
+            .map(|t| s.spawn(move || (t..n).step_by(4).map(check).fold([0; 3], |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2]])))
+            .collect();
         hs.into_iter().map(|h| h.join().expect("a thread panicked")).fold([0; 3], |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2]])
     })
 }

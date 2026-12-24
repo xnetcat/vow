@@ -135,7 +135,13 @@ fn collect(t: &TermRef, out: &mut Vec<TermRef>) {
 /// Renames a declaration (and its own recursive references) to `new`; of a group the members
 /// after the first to `new` and a number.
 fn rename(d: &Decl, new: &str) -> Decl {
-    let news = |i: usize| -> Name { if i == 0 { new.into() } else { format!("{new}.{i}").into() } };
+    let news = |i: usize| -> Name {
+        if i == 0 {
+            new.into()
+        } else {
+            format!("{new}.{i}").into()
+        }
+    };
     let olds: Vec<Name> = d.names().cloned().collect();
     let mut fix = |t: &TermRef| {
         rewrite(t, &mut |n| match &**n {
@@ -253,16 +259,13 @@ fn mutate(rng: &mut Rng, d: &Decl, p: &Pools, op: &str) -> Option<Decl> {
             let v = choices[r.below(choices.len())];
             (v != *value).then(|| mk(Term::Int { value: v, span: *span }))
         }),
-        "swap-args" => at_random_node(
-            rng,
-            d,
-            &|t| matches!(t, Term::App { fun, .. } if matches!(&**fun, Term::App { .. })),
-            &mut |_, t| {
+        "swap-args" => {
+            at_random_node(rng, d, &|t| matches!(t, Term::App { fun, .. } if matches!(&**fun, Term::App { .. })), &mut |_, t| {
                 let Term::App { fun, arg: b, span } = &**t else { return None };
                 let Term::App { fun: f, arg: a, span: s2 } = &**fun else { return None };
                 Some(mk(Term::App { fun: mk(Term::App { fun: f.clone(), arg: b.clone(), span: *s2 }), arg: a.clone(), span: *span }))
-            },
-        ),
+            })
+        }
         "change-global" => at_random_node(rng, d, &|t| matches!(t, Term::Global { .. }), &mut |r, t| {
             let Term::Global { name, span } = &**t else { return None };
             let g = *p.group_of.get(name)?;
@@ -385,7 +388,10 @@ fn same_term(a: &TermRef, b: &TermRef) -> bool {
     match (&**a, &**b) {
         (Term::Auto { .. }, Term::Refl { .. }) => true,
         (Term::Auto { .. }, Term::Let { mult: Mult::Ghost, body, .. }) => same_term(a, body),
-        (Term::Match { scrut: s1, eq_name: q1, motive: m1, arms: a1, .. }, Term::Match { scrut: s2, eq_name: q2, motive: m2, arms: a2, .. }) => {
+        (
+            Term::Match { scrut: s1, eq_name: q1, motive: m1, arms: a1, .. },
+            Term::Match { scrut: s2, eq_name: q2, motive: m2, arms: a2, .. },
+        ) => {
             same_term(s1, s2)
                 && q1.is_some() == q2.is_some()
                 && match (m1, m2) {
@@ -534,11 +540,7 @@ fn campaign(n: usize, seed: u64) -> Report {
                             kc.sort();
                             kc.dedup();
                             // Ownership (E25xx, LANGUAGE.md 7.2) is out of the rechecker's scope.
-                            let class = if kc.iter().all(|c| c.starts_with("E25")) {
-                                "ownership-only"
-                            } else {
-                                "rechecker-accepts-only"
-                            };
+                            let class = if kc.iter().all(|c| c.starts_with("E25")) { "ownership-only" } else { "rechecker-accepts-only" };
                             rep.note(format!("{class} [{op}] kernel:{}", kc.join(",")), format!("{} {k:?}", sample()));
                         }
                     }
