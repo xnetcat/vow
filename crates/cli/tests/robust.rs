@@ -117,7 +117,7 @@ fn mutated_examples_never_panic_hang_or_build_after_a_failed_check() {
                     }
                     let file = dir.path(&format!("m{n}.vow"));
                     std::fs::write(&file, &text).expect("write");
-                    let target = if n % 2 == 0 { "linux-x86_64" } else { "wasm" };
+                    let target = if n % 2 == 0 { native() } else { "wasm" };
                     let out = dir.path(&format!("m{n}.out"));
                     let limit = Duration::from_secs(60);
                     let b = run_cmd(
@@ -189,6 +189,10 @@ fn a_check_that_would_copy_gigabytes_of_environments_gives_up_in_bounded_memory(
     let dir = TempDir::new("envcopy");
     let file = dir.path("k.vow");
     std::fs::write(&file, src).expect("write");
+    if !ULIMIT {
+        println!("skipped: nothing limits the memory of `vow` here");
+        return;
+    }
     for extra in ["", "--no-recheck"] {
         let script = format!("ulimit -v 4194304 && exec \"$0\" check --no-cache {extra} \"$1\"");
         let out = run_cmd(Command::new("sh").args(["-c", &script, vow_bin(), s(&file)]), Duration::from_secs(240));
@@ -204,11 +208,15 @@ fn a_check_that_would_copy_gigabytes_of_environments_gives_up_in_bounded_memory(
 /// smaller stack (`vow_core::stack`): a small program needs little.
 #[test]
 fn a_small_program_builds_in_little_address_space() {
+    if !ULIMIT {
+        println!("skipped: nothing limits the memory of `vow` here");
+        return;
+    }
     let dir = TempDir::new("robust-limit");
     let file = dir.path("p.vow");
     std::fs::write(&file, "proc main() -> i64 { io.print_i64(1); 0 }\n").expect("write");
     for kib in ["2000000", "1000000", "400000"] {
-        for target in ["linux-x86_64", "wasm"] {
+        for target in [native(), "wasm"] {
             let mut c = Command::new("sh");
             c.args(["-c", "ulimit -v $0 && exec \"$@\"", kib, vow_bin(), "build", s(&file), "--no-cache", "--target", target, "-o", s(&dir.path("p.out"))]);
             let out = run_cmd(&mut c, Duration::from_secs(120));
@@ -229,7 +237,7 @@ fn a_reader_that_goes_away_is_no_panic() {
     std::fs::write(&bad, "proc main() -> i64 { nothing_of_that_name }\n").expect("write");
     // `good` is on one line, so `vow fmt --check` prints its name.
     let out_file = dir.path("p.out");
-    let build = ["build", s(&good), "--no-cache", "--target", "linux-x86_64", "-o", s(&out_file)];
+    let build = ["build", s(&good), "--no-cache", "--target", native(), "-o", s(&out_file)];
     let closed_out: [&[&str]; 5] =
         [&["--help"], &["check", s(&good), "--no-cache"], &["check", s(&bad), "--no-cache", "--json"], &build, &["fmt", s(&good), "--check"]];
     for args in closed_out {

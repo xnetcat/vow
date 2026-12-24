@@ -38,9 +38,13 @@ fn check_samples(name: &str, text: &str) -> (usize, usize) {
                 std::fs::write(&file, &body).expect("write");
                 let out = vow(&["check", s(&file)]);
                 assert_eq!(out.status, Some(0), "sample at line {line}:\n{body}\n{}", out.stderr);
+                good += 1;
                 if body.contains("proc main()") {
                     let exe = dir.path(&format!("sample{n}"));
-                    let b = vow(&["build", s(&file), "--target", "linux-x86_64", "-o", s(&exe)]);
+                    let b = vow(&["build", s(&file), "--target", native(), "-o", s(&exe)]);
+                    // Where there are no threads, a sample that needs them builds for where they are.
+                    let runs = !b.stderr.contains("E3050") || threads();
+                    let b = if runs { b } else { vow(&["build", s(&file), "--target", "linux-x86_64", "-o", s(&exe)]) };
                     assert_eq!(b.status, Some(0), "sample at line {line} does not build:\n{}", b.stderr);
                     let wasm = dir.path(&format!("sample{n}.wasm"));
                     let w = vow(&["build", s(&file), "--target", "wasm", "-o", s(&wasm)]);
@@ -49,13 +53,15 @@ fn check_samples(name: &str, text: &str) -> (usize, usize) {
                     } else {
                         assert_eq!(w.status, Some(0), "sample at line {line} does not build for wasm:\n{}", w.stderr);
                     }
+                    if !runs {
+                        continue;
+                    }
                     let run = run_cmd(&mut std::process::Command::new(&exe), std::time::Duration::from_secs(60));
                     assert!(run.status.is_some() && !run.timed_out, "sample at line {line} crashed or hung");
                     let prints: String =
                         body.lines().filter_map(|l| l.strip_prefix("// prints: ")).map(|l| format!("{l}\n")).collect();
                     assert_eq!(run.stdout, prints, "output of the sample at line {line}");
                 }
-                good += 1;
             }
             "vow-error" => {
                 let code = body

@@ -429,9 +429,13 @@ fn a_block_is_freed_while_the_next_one_is_cut() {
 }
 
 fn native(s: &Shape, runs: usize) {
+    let Some(host) = vow_backend::Target::host().filter(|t| t.threads()) else {
+        println!("skipped: programs for this machine have no threads yet");
+        return;
+    };
     let p = program(s);
     for optimize in [true, false] {
-        let elf = vow_backend::emit_elf_x86_64(&p, &Options { optimize, bounds_checks: false, ..Options::default() }).expect("emit ELF");
+        let elf = vow_backend::emit_native(&p, &Options { optimize, bounds_checks: false, ..Options::default() }, host).expect("emit an executable");
         // Next to the test itself, in the target directory.
         let path = std::env::current_exe().expect("the path of this test").with_file_name(format!("shared-{}-{optimize}-{}", std::process::id(), s.spread));
         std::fs::write(&path, elf).unwrap();

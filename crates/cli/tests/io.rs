@@ -458,9 +458,11 @@ fn file_operation(dir: &Path, op: &str, a: &[u8], b: &[u8]) -> String {
 
 fn some_name(rng: &mut Rng) -> Vec<u8> {
     let long = [b'n'; 256];
+    // The file system of macOS takes only UTF-8.
+    let odd: &[u8] = if cfg!(target_os = "macos") { "\u{fffd}".as_bytes() } else { b"\xff\xfe" };
     let one = |rng: &mut Rng| -> Vec<u8> {
         let names: [&[u8]; 14] =
-            [b"a", b"b", b"c", b"d", b"new\nline", b"\xff\xfe", "ü".as_bytes(), b" ", b"-x", b"..", b".", b"", &long[..255], &long];
+            [b"a", b"b", b"c", b"d", b"new\nline", odd, "ü".as_bytes(), b" ", b"-x", b"..", b".", b"", &long[..255], &long];
         match rng.below(20) {
             0 => b"nul\0byte".to_vec(),
             n if n < 12 => names[n % 4].to_vec(),
@@ -502,25 +504,38 @@ fn files_agree_with_rust() {
     assert!(good > 800, "only {good} operations succeeded");
 
     let p = program("crates/cli/tests/outside/files.vow");
-    let compare = |got: &[u8], what: &str| {
-        let got = String::from_utf8_lossy(got);
-        for (i, (g, w)) in got.lines().zip(&want).enumerate() {
+    let (it, result) = p.interpret(|w| w.set_stdin(input.clone()));
+    assert_eq!(result, 0);
+    // The arguments and the environment are files in the same tree.
+    let world = String::from_utf8_lossy(it.output()).replace("proc,", "");
+    let world: Vec<&str> = world.lines().collect();
+    // Which of several errors an operation reports is up to the system. The interpreter's world
+    // says what Linux does, and so does a native program for macOS. Rust's library and Node, which
+    // runs WebAssembly, say there what macOS does.
+    let own_errors = cfg!(target_os = "macos");
+    let compare = |got: &[&str], what: &str, any_error: bool| {
+        assert_eq!(got.len(), want.len(), "{what}");
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
             // `c/` where `c` is a file: Rust says that it exists, the library that it is no directory.
-            let alike = operations[i].0 == "mkdirs" && [g, w].iter().all(|r| ["17", "20"].contains(r));
+            let alike = operations[i].0 == "mkdirs" && [g, &&w[..]].iter().all(|r| ["17", "20"].contains(r));
+            let error = |r: &str| r.parse::<u32>().is_ok();
+            let alike = alike || any_error && error(g) && error(w);
             assert!(alike || g == w, "{what}: operation {i}, `{}`: {g} and not {w}", input.lines().nth(i).unwrap_or("?"));
         }
-        assert_eq!(got.lines().count(), want.len(), "{what}");
     };
+    compare(&world, "interpreter", own_errors);
     for target in TARGETS {
         let dir = Dir::new("files");
         let ran = p.run::<&str>(target, &[], input.as_bytes(), &dir.0);
         assert_eq!(ran.status, Some(0), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
-        compare(&ran.stdout, &format!("{target:?}"));
+        let got: Vec<&str> = ran.text().lines().collect();
+        if own_errors && target != Target::Wasm {
+            let differs = got.iter().zip(&world).position(|(g, w)| g != w);
+            let line = |i: usize| format!("operation {i}, `{}`: {} and not {}", input.lines().nth(i).unwrap_or("?"), got[i], world[i]);
+            assert_eq!((got.len(), differs.map(line)), (world.len(), None), "{target:?}");
+        }
+        compare(&got, &format!("{target:?}"), own_errors);
     }
-    let (it, result) = p.interpret(|w| w.set_stdin(input.clone()));
-    assert_eq!(result, 0);
-    // The arguments and the environment are files in the same tree.
-    compare(String::from_utf8_lossy(it.output()).replace("proc,", "").as_bytes(), "interpreter");
 }
 
 // ----- Lines -----
@@ -692,7 +707,11 @@ fn times_of_files() {
         let _ = writeln!(input, "modified {i} ");
         let _ = writeln!(want, "ok {}", ns.min(i64::MAX.into()));
     }
-    assert!(far > 0, "this file system keeps no time after the year 2262");
+    if cfg!(target_os = "macos") {
+        println!("skipped: a time after the year 2262, which the file system of macOS cannot keep");
+    } else {
+        assert!(far > 0, "this file system keeps no time after the year 2262");
+    }
     for target in TARGETS {
         let ran = program("crates/cli/tests/outside/files.vow").run::<&str>(target, &[], input.as_bytes(), &dir.0);
         assert_eq!(ran.text(), want, "{target:?}");
@@ -860,14 +879,16 @@ fn vow_run_passes_arguments() {
             stdin,
         )
     };
-    let odd = [OsStr::from_bytes(b"\xff odd\nname"), OsStr::new("--no-opt"), OsStr::new("--"), OsStr::new("")];
+    // (The file system of macOS takes only UTF-8.)
+    let first: &[u8] = if cfg!(target_os = "macos") { b"\xc3\xbc odd\nname" } else { b"\xff odd\nname" };
+    let odd = [OsStr::from_bytes(first), OsStr::new("--no-opt"), OsStr::new("--"), OsStr::new("")];
     for name in &odd[..3] {
         std::fs::write(dir.0.join(name), "a b\n").expect("write");
     }
     let f = file.as_os_str();
     let dashes = OsStr::new("--");
     let ran = vow(&[&[f, dashes][..], &odd].concat(), b"");
-    let want = [&b"1 2 4 \xff odd\nname\n1 2 4 --no-opt\n1 2 4 --\n3 6 12 total\n"[..]].concat();
+    let want = [b"1 2 4 ", first, b"\n1 2 4 --no-opt\n1 2 4 --\n3 6 12 total\n"].concat();
     assert_eq!((ran.status, String::from_utf8_lossy(&ran.stdout)), (Some(1), String::from_utf8_lossy(&want)));
     assert!(ran.stderr.ends_with(b"wc: : no such file or directory\n"), "{}", String::from_utf8_lossy(&ran.stderr));
     // No arguments, with and without the dashes; and the standard input arrives, too.
@@ -890,11 +911,18 @@ fn odd_files() {
     let lines = program("crates/cli/tests/outside/lines.vow");
     let files = program("crates/cli/tests/outside/files.vow");
     std::fs::write(dir.path("empty"), "").expect("write");
+    let linux = cfg!(target_os = "linux");
+    if !linux {
+        println!("skipped: a file of the system without a size, and /dev/full, which only Linux has");
+    }
     for target in TARGETS {
         let ran = wc.run(target, &["/dev/stdin", "empty", "/dev/null"], b"a b\n", &dir.0);
         assert_eq!((ran.status, ran.text()), (Some(0), "1 2 4 /dev/stdin\n0 0 0 empty\n0 0 0 /dev/null\n1 2 4 total\n"), "{target:?}");
         let ran = wc.run(target, &["."], b"", &dir.0);
         assert_eq!((ran.status, &ran.stderr[..]), (Some(1), &b"wc: .: is a directory\n"[..]), "{target:?}");
+        if !linux {
+            continue;
+        }
         // Size 0 and yet not empty.
         let ran = files.run::<&str>(target, &[], b"read %2fproc%2fself%2fmounts\n", &dir.0);
         assert!(ran.text().starts_with("ok ") && ran.stdout.len() > 50, "{target:?}: {}", ran.text());
@@ -902,9 +930,10 @@ fn odd_files() {
         assert_eq!((ran.status, &ran.stderr[..]), (Some(28), &b"no space left\n"[..]), "{target:?}");
     }
     for target in [Target::Native, Target::Plain] {
-        // What `print` holds back does not fit: the status says so.
-        let full = std::fs::OpenOptions::new().write(true).open("/dev/full").expect("open");
-        let status = wc.command(target).arg("/dev/null").stdout(full).status().expect("run");
+        // What `print` holds back does not fit: the status says so. (A file that is only open for
+        // reading is as good as a full one.)
+        let full = std::fs::OpenOptions::new().read(true).write(linux).open(if linux { "/dev/full" } else { "/dev/null" });
+        let status = wc.command(target).arg("/dev/null").stdout(full.expect("open")).status().expect("run");
         assert_ne!(status.code(), Some(0), "{target:?}");
         // Without standard streams, the file that is opened first does not take their place.
         let exe = wc.build(target);
