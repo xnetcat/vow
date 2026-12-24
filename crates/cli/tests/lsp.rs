@@ -1076,10 +1076,19 @@ fn a_client_that_is_gone() {
     drop(child.stdout.take());
     let mut input = child.stdin.take().expect("its input");
     let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#;
-    // It may be gone before it has read this.
-    let _ = write!(input, "Content-Length: {}\r\n\r\n{body}", body.len());
-    let _ = input.flush();
-    let status = child.wait().expect("it ends");
+    // More than once: a process that another test starts at this moment has the pipe open for a little
+    // longer, and an answer that goes there is no error.
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("it can be asked") {
+            break status;
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(60), "it does not end");
+        // It may be gone before it has read this.
+        let _ = write!(input, "Content-Length: {}\r\n\r\n{body}", body.len());
+        let _ = input.flush();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
     let mut said = String::new();
     child.stderr.take().expect("its errors").read_to_string(&mut said).expect("text");
     assert_eq!((status.code(), &*said), (Some(1), ""));
