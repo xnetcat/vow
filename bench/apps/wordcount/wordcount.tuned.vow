@@ -1,0 +1,274 @@
+// Word frequencies: generates about 12 MB of text, counts its words in an open-addressing
+// hash table with linear probing, and prints the ten most frequent (tuned port).
+//
+// Tuned: a slot holds the first eight letters of its word instead of the hash and the
+// length, so that a lookup reads one slot of 16 bytes (the plain port: 32 bytes, then the
+// text where the word was first seen). The text is allocated once, a word is written as one
+// number without a branch, and zero bytes end it: a loop over letters needs no test of its place
+// (`word.before_zero`). The first letters are read as a little-endian number.
+
+import "std/crypto/word.vow";
+
+type Seed { mk(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) }
+
+fn next(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) -> Seed {
+  Seed.mk(i64.rem(x * 1366 + 150889, 714025))
+}
+
+// A consonant-like letter b..u and one of a..e behind it, for 0 <= k < 100.
+fn syllable(k: i64) -> i64 {
+  let high = i64.div(k, 5);
+  98 + high + i64.shl(97 + (k - 5 * high), 8)
+}
+
+// The text: `len` bytes, and then zeros up to the size of the buffer.
+type Text(n: i64) : Own {
+  mk(
+    data: Bytes(n), len: i64, ghost lo: Eq(Bool, 0 <= len, true),
+    ghost hi: Eq(Bool, len <= n - 8, true), ghost zero: Eq(i64, Bytes.get(n, data, len), 0)
+  ),
+}
+
+// Half of the words are among 100, three in ten among 3,000, the rest among 30,000. A word
+// is two syllables, or three from 10,000 on. There are 2,000,000 words of at most 7 bytes with the
+// space behind them.
+proc text() -> Text(14000008) {
+  loop (
+    i: i64 = 0, x: i64 = 5, column: i64 = 1, at: i64 = 0,
+    b: Bytes(14000008) = Bytes.new(14000008, 0), ghost lo: Eq(Bool, 0 <= x, true),
+    ghost hi: Eq(Bool, x < 714025, true), ghost i_lo: Eq(Bool, 0 <= i, true),
+    ghost at_lo: Eq(Bool, 0 <= at, true), ghost at_hi: Eq(Bool, at <= 7 * i, true),
+    ghost i_hi: Eq(Bool, i <= 2000000, true)
+  ) -> Text(14000008) {
+    if i < 2000000 {
+      let mk(y) = next(x);
+      let mk(z) = next(y);
+      let kind = i64.rem(y, 10);
+      let id = i64.rem(z, if kind < 5 { 100 } else if kind < 8 { 3000 } else { 30000 });
+      let rest = i64.div(id, 100);
+      let two = i64.or(syllable(i64.rem(id, 100)), i64.shl(syllable(i64.rem(rest, 100)), 16));
+      // The third syllable, and the space after two or three.
+      let space = if column == 12 { '\n' } else { ' ' };
+      let three = i64.or(syllable(i64.div(rest, 100)), i64.shl(space, 16));
+      let end = if id < 10000 { space } else { three };
+      let len = if id < 10000 { 5 } else { 7 };
+      let b = word.store(14000008, b, at, i64.or(two, i64.shl(end, 32)));
+      continue(i + 1, z, if column == 12 { 1 } else { column + 1 }, at + len, b)
+    } else {
+      break(
+        Text.mk(
+          14000008, Bytes.set(14000008, b, at, 0), at, auto, auto,
+          Bytes.get_set_same(14000008, b, at, 0)
+        )
+      )
+    }
+  }
+}
+
+fn is_letter(c: i64) -> Bool { 97 <= c && c <= 122 }
+
+// A word of the text: its first eight letters (zero after its end), and in one number its
+// position (the low half) and its count. A count of 0 is an empty slot. The proof that the word
+// lies inside the text cannot be stored with it, because the element type of an array may not
+// mention a run-time value (E3009).
+type Slot { mk(head: i64, place: i64) }
+
+fn Slot.start(s: Slot) -> i64 { i64.and(s.place, 4294967295) }
+fn Slot.count(s: Slot) -> i64 { i64.shr_u(s.place, 32) }
+
+// One more of the word in the slot, and the first one of the word at `start`.
+fn Slot.more(s: Slot) -> Slot {
+  Slot.mk(s.head, s.place + 4294967296)
+}
+fn Slot.first(head: i64, start: i64) -> Slot { Slot.mk(head, start + 4294967296) }
+
+// Whether the `len` letters at `a` are the word at `b`, if the first eight are.
+proc same(
+  ghost n: i64, ref t: Bytes(n), a: i64, b: i64, len: i64, ghost a1: Eq(Bool, 0 <= a, true),
+  ghost a2: Eq(Bool, a <= n - 8 - len, true), ghost b1: Eq(Bool, 0 <= b, true),
+  ghost b2: Eq(Bool, b <= n - 8 - len, true), ghost some: Eq(Bool, 8 <= len, true),
+  ghost fits: Eq(Bool, len <= n - 8, true)
+) -> Bool {
+  loop (k: i64 = 8, ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k <= len, true)) -> Bool {
+    if k < len {
+      if Bytes.get(n, t, a + k) == Bytes.get(n, t, b + k) { continue(k + 1) } else { break(false) }
+    } else {
+      break(!is_letter(Bytes.get(n, t, b + len)))
+    }
+  }
+}
+
+// Counts the word of `len` letters at `start`, in the text that ends at `end`.
+proc add(
+  ghost n: i64, ref t: Bytes(n), end: i64, table: Array(Slot, 65536), start: i64, len: i64,
+  hash: i64, ghost lo: Eq(Bool, 0 <= start, true), ghost some: Eq(Bool, 0 < len, true),
+  ghost fits: Eq(Bool, len <= end, true), ghost hi: Eq(Bool, start <= end - len, true),
+  ghost inside: Eq(Bool, end <= n - 8, true), ghost n_lo: Eq(Bool, 8 <= n, true)
+) -> Array(Slot, 65536) {
+  let first = word.load(n, t, start);
+  if len < 8 {
+    // The first letters are all of the word.
+    let head = i64.and(first, i64.shl(1, 8 * len) - 1);
+    loop (
+      i: i64 = i64.and(hash, 65535), a: Array(Slot, 65536) = table,
+      ghost i1: Eq(Bool, 0 <= i, true), ghost i2: Eq(Bool, i < 65536, true)
+    ) -> Array(Slot, 65536) {
+      let slot = Array.get(Slot, 65536, a, i);
+      if slot.head == head {
+        break(Array.set(Slot, 65536, a, i, Slot.more(slot)))
+      } else if Slot.count(slot) == 0 {
+        break(Array.set(Slot, 65536, a, i, Slot.first(head, start)))
+      } else {
+        continue(i64.and(i + 1, 65535), a)
+      }
+    }
+  } else {
+    loop (
+      i: i64 = i64.and(hash, 65535), a: Array(Slot, 65536) = table,
+      ghost i1: Eq(Bool, 0 <= i, true), ghost i2: Eq(Bool, i < 65536, true)
+    ) -> Array(Slot, 65536) {
+      let slot = Array.get(Slot, 65536, a, i);
+      // RUNTIME CHECK: the slot cannot carry the proof that its word is inside `t`.
+      let hit = if slot.head == first && Slot.start(slot) <= end - len {
+        same(n, t, start, Slot.start(slot), len)
+      } else {
+        false
+      };
+      if hit {
+        break(Array.set(Slot, 65536, a, i, Slot.more(slot)))
+      } else if Slot.count(slot) == 0 {
+        break(Array.set(Slot, 65536, a, i, Slot.first(first, start)))
+      } else {
+        continue(i64.and(i + 1, 65535), a)
+      }
+    }
+  }
+}
+
+// The end of the word whose first letter is at `start`, and its hash.
+type End(start: i64, end: i64) {
+  mk(at: i64, hash: i64, ghost lo: Eq(Bool, start < at, true), ghost hi: Eq(Bool, at <= end, true)),
+}
+
+proc word_end(
+  ghost n: i64, ref t: Bytes(n), end: i64, start: i64, first: i64,
+  ghost lo: Eq(Bool, 0 <= start, true), ghost hi: Eq(Bool, start < end, true),
+  ghost inside: Eq(Bool, end < n, true), ghost zero: Eq(i64, Bytes.get(n, t, end), 0)
+) -> End(start, end) {
+  loop (
+    i: i64 = start + 1, h: i64 = first, ghost i1: Eq(Bool, start < i, true),
+    ghost i2: Eq(Bool, i <= end, true)
+  ) -> End(start, end) {
+    let c = Bytes.get(n, t, i);
+    if is_letter(c) {
+      ghost let _ = word.before_zero(n, t, i, end);
+      continue(i + 1, h * 31 + c)
+    } else {
+      break(End.mk(start, end, i, h))
+    }
+  }
+}
+
+proc count(
+  ghost n: i64, ref t: Bytes(n), len: i64, ghost lo: Eq(Bool, 0 <= len, true),
+  ghost hi: Eq(Bool, len <= n - 8, true), ghost n_lo: Eq(Bool, 8 <= n, true),
+  ghost zero: Eq(i64, Bytes.get(n, t, len), 0)
+) -> Array(Slot, 65536) {
+  loop (
+    i: i64 = 0, a: Array(Slot, 65536) = Array.new(Slot, 65536, Slot.mk(0, 0)),
+    ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= len, true)
+  ) -> Array(Slot, 65536) {
+    if i < len {
+      let c = Bytes.get(n, t, i);
+      if is_letter(c) {
+        let mk(at, h) = word_end(n, t, len, i, c);
+        continue(at, add(n, t, len, a, i, at - i, h))
+      } else {
+        continue(i + 1, a)
+      }
+    } else {
+      break(a)
+    }
+  }
+}
+
+// The letters from `start` on.
+proc letters(
+  ghost n: i64, ref t: Bytes(n), end: i64, start: i64, ghost lo: Eq(Bool, 0 <= start, true),
+  ghost hi: Eq(Bool, start <= end, true), ghost inside: Eq(Bool, end < n, true),
+  ghost zero: Eq(i64, Bytes.get(n, t, end), 0)
+) -> Str {
+  loop (
+    i: i64 = start, o: Str = "", ghost i1: Eq(Bool, 0 <= i, true),
+    ghost i2: Eq(Bool, i <= end, true)
+  ) -> Str {
+    let c = Bytes.get(n, t, i);
+    if is_letter(c) {
+      ghost let _ = word.before_zero(n, t, i, end);
+      continue(i + 1, Str.push(o, c))
+    } else {
+      break(o)
+    }
+  }
+}
+
+// Prints the ten most frequent words (earlier words first among equals): the most frequent after
+// the one with `limit` occurrences first seen at `after`, and so on, `left` times.
+proc top(
+  ghost n: i64, ref t: Bytes(n), end: i64, ref a: Array(Slot, 65536), left: i64,
+  ghost lo: Eq(Bool, 0 <= end, true), ghost inside: Eq(Bool, end < n, true),
+  ghost zero: Eq(i64, Bytes.get(n, t, end), 0)
+) -> Unit {
+  loop (left: i64 = left, limit: i64 = 1000000000, after: i64 = 4294967295) -> Unit {
+    if left <= 0 {
+      break(Unit.unit)
+    } else {
+      let best = loop (
+        i: i64 = 0, best: Slot = Slot.mk(0, 0), ghost lo: Eq(Bool, 0 <= i, true)
+      ) -> Slot {
+        if i < 65536 {
+          let slot = Array.get(Slot, 65536, a, i);
+          let c = Slot.count(slot);
+          let next = c != 0 && (if c == limit { after < Slot.start(slot) } else { c < limit });
+          let more = Slot.count(best) < c
+            || (Slot.count(best) == c && Slot.start(slot) < Slot.start(best));
+          continue(i + 1, if next && more { slot } else { best })
+        } else {
+          break(best)
+        }
+      };
+      if Slot.count(best) == 0 {
+        break(Unit.unit)
+      } else {
+        // RUNTIME CHECK: the slot cannot carry the proof that its word is inside `t`.
+        let line = if Slot.start(best) <= end { letters(n, t, end, Slot.start(best)) } else { "" };
+        std.print_line(std.push_i64(Str.push(line, ' '), Slot.count(best)));
+        continue(left - 1, Slot.count(best), Slot.start(best))
+      }
+    }
+  }
+}
+
+type Totals { mk(words: i64, distinct: i64) }
+
+proc main() -> i64 {
+  let mk(t, len, lo, hi, zero) = text();
+  io.print_i64(len);
+  let a = count(14000008, t, len, lo, hi, auto, zero);
+  let totals = loop (
+    i: i64 = 0, words: i64 = 0, distinct: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> Totals {
+    if i < 65536 {
+      let c = Slot.count(Array.get(Slot, 65536, a, i));
+      continue(i + 1, words + c, if c == 0 { distinct } else { distinct + 1 })
+    } else {
+      break(Totals.mk(words, distinct))
+    }
+  };
+  io.print_i64(totals.words);
+  io.print_i64(totals.distinct);
+  top(14000008, t, len, a, 10, lo, auto, zero);
+  Array.drop(Slot, 65536, a);
+  Bytes.drop(14000008, t);
+  0
+}

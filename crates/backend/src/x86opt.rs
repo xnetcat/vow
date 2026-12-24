@@ -89,7 +89,7 @@ use crate::ra::*;
 use crate::x86::{self, Asm, Label};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
-use crate::{vector, BackendError, Options, Vectors};
+use crate::{split, vector, BackendError, Options, Vectors};
 use vow_ir::Program;
 
 const CC_AE: u8 = 0x3;
@@ -1289,9 +1289,9 @@ impl Gen<'_> {
                 }
             }
             Inst::Copy { dst, src } => {
-                if let Some(d) = self.dst(*dst) {
-                    let s = self.src(*src);
-                    self.load(d, s, false);
+                if self.alloc.loc[*dst as usize] != Loc::None {
+                    let free = self.alloc.free_at(4 * number + 2) & self.scratch;
+                    self.mov(self.home(Op::V(*dst)), self.src(*src), free);
                 }
             }
             Inst::Load { wide, dst, addr } => {
@@ -2070,7 +2070,8 @@ fn function(
         Inst::Vector { args, .. } => VECTOR_ARGS[..args.len()].iter().fold(vector::x86::CLOBBERS, |m, r| m | 1 << r),
         _ => CALLER_SAVED,
     };
-    let alloc = allocate(f, &cfg, &order, &freq, &X86, &destroyed);
+    let (named, alloc) = split::allocate(f, &cfg, &order, &freq, frame, &destroyed);
+    let f = named.as_ref().unwrap_or(f);
 
     let mut out = 0usize;
     // Registers the code writes besides the allocated ones.
