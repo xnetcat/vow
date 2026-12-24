@@ -169,6 +169,28 @@ fn a_proof_is_not_reused_when_its_law_moved_to_another_file() {
     eq_lines("moved law", &cold, &describe_all(&run(&mut cached(dir.path()), &elsewhere)));
 }
 
+/// A `?` frees the parts of a value whose type has no `T.free`, and calls `T.free` when there is one:
+/// a stored result of the one is none of the other.
+#[test]
+fn a_function_that_frees_counts_from_when_it_is_declared() {
+    const TYPE: &str = "type R : Own { ok(s: Str), error(code: i64) }\nproc r(n: i64) -> R { if 0 < n { R.ok(\"x\") } else { R.error(n) } }\n";
+    const FREE: &str = "proc R.free(v: R) -> Unit { io.print_i64(7); match v { ok(s) => Str.drop(s), error(c) => {} } }\n";
+    const USE: &str = "proc both(v: R) -> R { let s = r(1)?; match v { ok(p) => Str.drop(p), error(c) => {} }; R.ok(s) }\n";
+    let dir = TempDir::new("later-free");
+    let (without, with) = (parse_with_std(&[TYPE, "", USE]), parse_with_std(&[TYPE, FREE, USE]));
+    for (decls, calls) in [(&without, false), (&with, true), (&without, false), (&with, true)] {
+        let cold = describe_all(&run(&mut CachedEnv::new(None), decls));
+        let mut env = cached(dir.path());
+        let warm = describe_all(&run(&mut env, decls));
+        assert_eq!(cold.last().is_some_and(|r| r.contains("R.free")), calls, "{:?}", cold.last());
+        eq_lines("a function that frees", &cold, &warm);
+    }
+    // What has no `?` is still reused.
+    let mut env = cached(dir.path());
+    assert!(run(&mut env, &with).iter().all(|r| r.is_ok()));
+    assert_eq!(env.checked(), 0);
+}
+
 /// So it is with the function that gives the text of a value.
 #[test]
 fn a_text_is_not_reused_when_its_function_changed_or_moved() {

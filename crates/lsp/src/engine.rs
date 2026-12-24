@@ -139,8 +139,10 @@ struct State {
     given: HashSet<Name>,
     /// Whether there was an error of the front end so far.
     broken: bool,
-    /// Whether a law may be missing because its declaration is broken: `auto` finds laws by name.
+    /// Whether a law may be missing because its declaration is broken: `auto` finds laws by name. So
+    /// does a `?` the functions that free something.
     broken_law: bool,
+    broken_free: bool,
 }
 
 impl State {
@@ -151,6 +153,7 @@ impl State {
             given: self.given.clone(),
             broken: self.broken,
             broken_law: self.broken_law,
+            broken_free: self.broken_free,
         }
     }
 }
@@ -358,10 +361,6 @@ fn key(decl: &Decl, report: &Report) -> String {
         Some(d) => format!("{} in {}", decl.name(), d.text),
         None => report.text.get(span.start as usize..span.end as usize).unwrap_or_default().to_string(),
     }
-}
-
-fn is_law(name: &str) -> bool {
-    ["_nonneg", "_lo", "_hi", "_is", ".len_nonneg"].iter().any(|s| name.ends_with(s))
 }
 
 impl Engine {
@@ -784,7 +783,7 @@ impl Engine {
         let second = self.recheck.then(|| Box::new(vow_recheck::Rechecker::new()) as Box<dyn vow_cache::SecondChecker>);
         let checker = CachedEnv::with_second_checker(self.cache.clone(), second).with_memory(&self.memory);
         self.prelude_size = 0;
-        let mut state = State { globals: Globals::with_builtins(), checker, given: HashSet::new(), broken: false, broken_law: false };
+        let mut state = State { globals: Globals::with_builtins(), checker, given: HashSet::new(), broken: false, broken_law: false, broken_free: false };
         for (i, (_, text)) in self.host.prelude().iter().enumerate() {
             let options = ParseOptions { allow_builtin: true, visible: None };
             let (decls, _) = parse_file_partly(&mut state.globals, i as u32, text, &options, &mut Vec::new(), &mut Vec::new());
@@ -868,7 +867,10 @@ impl Engine {
             state.broken = true;
             let good: HashSet<&str> = decls.iter().flat_map(Decl::names).map(|n| &**n).collect();
             let names = outline::names(&file.text);
-            state.broken_law |= names.iter().any(|n| is_law(n) && !good.contains(n.as_str()));
+            let lost = |n: &&String| !good.contains(n.as_str());
+            let known = |n: &str| state.globals.kind(n).is_some() || names.iter().any(|o| o == n);
+            state.broken_law |= names.iter().filter(lost).any(|n| vow_cache::about(n).any(known));
+            state.broken_free |= names.iter().filter(lost).any(|n| vow_cache::frees(n));
         }
         // A text that nobody saved is not worth a place on disk.
         let path = self.files.paths.get(file.file as usize);
@@ -878,7 +880,7 @@ impl Engine {
     }
 
     fn check(&mut self, current: &mut Current, decl: Decl) -> Result<Checked, ()> {
-        let State { globals, checker, given, broken, broken_law } = &mut current.state;
+        let State { globals, checker, given, broken, broken_law, broken_free } = &mut current.state;
         let decl = Rc::new(decl);
         let from = current.report.derived.iter().find(|d| d.span == decl.span());
         if from.is_some_and(|d| current.refused.contains(&*d.data)) {
@@ -910,9 +912,12 @@ impl Engine {
         Ok(match result {
             Ok(elab) => Checked { decl, elab: Some(Rc::new(elab)), diags: Vec::new(), skipped: false },
             Err(mut diags) => {
-                use vow_kernel::codes::{E_AUTO_UNPROVED, E_DECREASES_UNPROVED};
+                use vow_kernel::codes::{E_AUTO_UNPROVED, E_DECREASES_UNPROVED, E_TRY_NOT_FREED};
                 if *broken_law {
                     diags.retain(|d| d.code != E_AUTO_UNPROVED && d.code != E_DECREASES_UNPROVED);
+                }
+                if *broken_free {
+                    diags.retain(|d| d.code != E_TRY_NOT_FREED);
                 }
                 if let Some(from) = from {
                     diags = diags.into_iter().map(|d| d.note(derived_note(&from.word))).collect();

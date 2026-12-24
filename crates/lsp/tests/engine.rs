@@ -278,6 +278,38 @@ fn edits_in_the_imports() {
     }
 }
 
+/// What a `?` or `auto` finds by its name counts from when it is written, and nothing is said about
+/// its absence while it is there and broken.
+#[test]
+fn a_function_that_is_found_by_its_name_is_written_later() {
+    let dir = directory("found");
+    let path = dir.join("main.vow");
+    let before = "type T : Own { t(s: Str) }
+type R : Own { ok(n: i64), error(code: i64) }
+fn size(n: i64) -> i64 decreases n { if 0 < n { size(n - 1) } else { 0 } }
+fn grown(n: i64) -> i64 decreases n { if 0 < n { grown(n - 1) } else { 1 } }
+";
+    let after = "proc r(n: i64) -> R { R.ok(n) }
+proc held(v: T) -> R { let n = r(1)?; match v { t(s) => Str.drop(s) }; R.ok(n) }
+fn goal(n: i64) -> Eq(Bool, 0 - 1 < size(grown(n)), true) { auto }
+";
+    let free = "fn T.free(v: T) -> Unit { match v { t(s) => Str.drop(s) } }\n";
+    let law = "axiom size_grown: (n: i64) -> Eq(Bool, 0 <= size(grown(n)), true);\n";
+    let broken = "fn T.free(v: T -> Unit { match v { t(s) => Str.drop(s) } }\naxiom size_grown (n: i64) -> Eq(Bool, 0 <= size(grown(n)), true);\n";
+    let mut session = Session::new();
+    let missing = ["E2035", "E2062"];
+    for (more, expected) in [("", &missing[..]), (free, &missing[..1]), (law, &missing[1..]), ("", &missing), (&format!("{free}{law}"), &[])] {
+        session.set(&path, &format!("{before}{more}{after}"));
+        session.compare(&path, more);
+        let mut codes: Vec<String> = session.said(&path).into_iter().map(|d| d.code).collect();
+        codes.sort();
+        assert_eq!(codes, expected, "{more}");
+    }
+    session.set(&path, &format!("{before}{broken}{after}"));
+    session.compare(&path, broken);
+    assert!(session.said(&path).iter().all(|d| is_front(&d.code)), "{:#?}", session.said(&path));
+}
+
 /// A mistake that keeps one declaration from being parsed leaves the others as they were.
 #[test]
 fn a_syntax_error_does_not_hide_the_rest_and_invents_nothing() {
