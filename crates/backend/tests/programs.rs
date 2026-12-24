@@ -451,7 +451,7 @@ fn self_tail_call_loop_50_million_native() {
         eprintln!("50M-iteration loop under Node (incl. startup): {:?}", start.elapsed());
         assert_eq!(out, Ok(Outcome::returned(&[want], want)));
 
-        let elf = emit_elf_x86_64(&p).unwrap();
+        let elf = emit_executable(&p).unwrap();
         let start = std::time::Instant::now();
         let (output, status) = run_elf(&elf).unwrap();
         eprintln!("50M-iteration loop as ELF: {:?}", start.elapsed());
@@ -592,31 +592,40 @@ fn unit_and_bool_values_cross_calls() {
 }
 
 #[test]
-fn emitted_wasm_and_elf_have_the_expected_shape() {
+fn emitted_files_have_the_expected_shape() {
     in_both_modes(|| {
         let p = fib_program(10);
         let wasm = emit_wasm(&p).unwrap();
         assert_eq!(&wasm[..8], b"\0asm\x01\0\0\0");
-        let elf = emit_elf_x86_64(&p).unwrap();
-        assert_eq!(&elf[..4], b"\x7fELF");
-        if std::path::Path::new("/usr/bin/readelf").exists() || which("readelf") {
-            let path = scratch_path("readelf", "elf");
-            std::fs::write(&path, &elf).unwrap();
-            for flag in ["-h", "-l"] {
-                let out = std::process::Command::new("readelf").arg("-W").arg(flag).arg(&path).output().unwrap();
-                let text = String::from_utf8_lossy(&out.stdout);
-                let err = String::from_utf8_lossy(&out.stderr);
-                assert!(out.status.success() && err.trim().is_empty(), "readelf {}: {}", flag, err);
-                if flag == "-h" {
-                    assert!(text.contains("EXEC (Executable file)") && text.contains("X86-64"), "{}", text);
-                } else {
-                    assert!(text.contains("LOAD") && text.contains("GNU_STACK"), "{}", text);
-                    assert!(!text.contains("INTERP") && !text.contains("DYNAMIC"), "{}", text);
-                }
+        let options = Options { optimize: optimize(), ..Options::default() };
+        for (target, machine) in [(Target::X86_64Linux, "X86-64"), (Target::Arm64Linux, "AArch64")] {
+            let elf = vow_backend::emit_native(&p, &options, target).unwrap();
+            assert_eq!(&elf[..4], b"\x7fELF");
+            if which("readelf") {
+                readelf(&elf, machine);
             }
-            let _ = std::fs::remove_file(path);
         }
+        let macos = vow_backend::emit_native(&p, &options, Target::Arm64Macos).unwrap();
+        assert_eq!(&macos[..4], [0xCF, 0xFA, 0xED, 0xFE]); // see `arm64.rs`
     });
+}
+
+fn readelf(elf: &[u8], machine: &str) {
+    let path = scratch_path("readelf", "elf");
+    std::fs::write(&path, elf).unwrap();
+    for flag in ["-h", "-l"] {
+        let out = std::process::Command::new("readelf").arg("-W").arg(flag).arg(&path).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && err.trim().is_empty(), "readelf {}: {}", flag, err);
+        if flag == "-h" {
+            assert!(text.contains("EXEC (Executable file)") && text.contains(machine), "{}", text);
+        } else {
+            assert!(text.contains("LOAD") && text.contains("GNU_STACK"), "{}", text);
+            assert!(!text.contains("INTERP") && !text.contains("DYNAMIC"), "{}", text);
+        }
+    }
+    let _ = std::fs::remove_file(path);
 }
 
 fn which(cmd: &str) -> bool {

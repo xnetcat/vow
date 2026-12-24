@@ -1,0 +1,305 @@
+//! What only the targets for ARM64 have: files that Apple's and LLVM's tools accept, a
+//! signature that covers all of the program, long branches in a real program, and a limit for
+//! the memory. (What programs do, `check_all` compares in every other file.)
+
+mod common;
+
+use common::*;
+use std::process::{Command, Output};
+use vow_core::sha256::sha256;
+
+const ARM64: [Target; 2] = [Target::Arm64Linux, Target::Arm64Macos];
+
+fn emit(p: &Program, target: Target, optimize: bool) -> Vec<u8> {
+    vow_backend::emit_native(p, &Options { optimize, ..Options::default() }, target).expect("emit")
+}
+
+/// A program that uses every part of the runtime: memory, both ways to print, growth, `fill`, the
+/// secret, data and every operation.
+fn everything() -> Program {
+    let mut p = main_only(|fb| {
+        let mut steps = vec![print(mem_grow(int(65536))), fill64(int(0), int(8), int(7)), print_bytes(int(64), int(4))];
+        steps.push(print(prim(PrimOp::Secret(0), vec![])));
+        for row in SYS_TABLE {
+            // Handles that are not open and addresses inside the memory.
+            let args = row.args.iter().map(|a| match a {
+                SysArg::Int => int(99),
+                SysArg::Is(k) => int(*k),
+                _ => int(1024),
+            });
+            steps.push(print(sys(row.op, args.collect())));
+        }
+        steps.into_iter().rev().fold(int(0), |rest, s| fb.seq(s, rest))
+    });
+    p.data = vec![(64, b"data".to_vec()), (1000, vec![1; 9000])];
+    p
+}
+
+/// A program so small that it needs the least of everything.
+fn nothing() -> Program {
+    main_only(|_| int(3))
+}
+
+fn u32_at(b: &[u8], at: usize) -> usize {
+    u32::from_le_bytes(b[at..at + 4].try_into().expect("4 bytes")) as usize
+}
+
+fn u64_at(b: &[u8], at: usize) -> usize {
+    u64::from_le_bytes(b[at..at + 8].try_into().expect("8 bytes")) as usize
+}
+
+/// The numbers of a signature have their highest byte first.
+fn big_at(b: &[u8], at: usize) -> usize {
+    u32::from_be_bytes(b[at..at + 4].try_into().expect("4 bytes")) as usize
+}
+
+/// The commands of a Mach-O file: what kind each is, and its bytes.
+fn commands(file: &[u8]) -> Vec<(usize, &[u8])> {
+    let mut at = 32;
+    let end = at + u32_at(file, 20);
+    let list: Vec<_> = (0..u32_at(file, 16))
+        .map(|_| {
+            let c = &file[at..at + u32_at(file, at + 4)];
+            at += c.len();
+            (u32_at(c, 0), c)
+        })
+        .collect();
+    assert_eq!(at, end, "the sizes of the commands add up");
+    list
+}
+
+/// The code of an executable for ARM64.
+fn code(file: &[u8], target: Target) -> &[u8] {
+    if target == Target::Arm64Linux {
+        // From the entry point to the end of the first segment.
+        let base = u64_at(file, 64 + 16);
+        return &file[u64_at(file, 24) - base..u64_at(file, 64 + 32)];
+    }
+    let (_, text) = commands(file).into_iter().find(|(k, c)| *k == 0x19 && c[8..].starts_with(b"__TEXT\0")).expect("a segment for code");
+    let (size, at) = (u64_at(text, 72 + 40), u32_at(text, 72 + 48));
+    &file[at..at + size]
+}
+
+#[test]
+fn the_signature_covers_every_page() {
+    for p in [everything(), nothing()] {
+        for optimize in MODES {
+            let file = emit(&p, Target::Arm64Macos, optimize);
+            let (_, command) = commands(&file).into_iter().find(|(k, _)| *k == 0x1D).expect("LC_CODE_SIGNATURE");
+            let (start, size) = (u32_at(command, 8), u32_at(command, 12));
+            assert_eq!(start + size, file.len(), "nothing comes after the signature");
+            let blob = &file[start..];
+            assert_eq!((big_at(blob, 0), big_at(blob, 4), big_at(blob, 8)), (0xFADE_0CC0, size, 1));
+            let directory = &blob[big_at(blob, 16)..];
+            assert_eq!((big_at(directory, 0), big_at(directory, 12)), (0xFADE_0C02, 0x2_0002));
+            let (hashes, pages, limit) = (big_at(directory, 16), big_at(directory, 28), big_at(directory, 32));
+            assert_eq!((limit, pages), (start, start.div_ceil(4096)), "up to the signature itself");
+            for (i, page) in file[..start].chunks(4096).enumerate() {
+                let at = hashes + 32 * i;
+                assert_eq!(directory[at..at + 32], sha256(page), "page {i}");
+            }
+        }
+    }
+}
+
+/// macOS promises nothing about system calls, so only functions of libSystem make them.
+#[test]
+fn macos_programs_make_no_system_calls() {
+    let calls = |target| {
+        let file = emit(&everything(), target, true);
+        code(&file, target).as_chunks::<4>().0.iter().filter(|w| u32::from_le_bytes(**w) & 0xFFE0_001F == 0xD400_0001).count()
+    };
+    assert_eq!(calls(Target::Arm64Macos), 0);
+    assert!(calls(Target::Arm64Linux) > SYS_TABLE.len());
+}
+
+/// Runs a tool on the file. `None`, and a line that says so, if the tool is not here.
+fn tool(command: &[&str], file: &std::path::Path) -> Option<Output> {
+    match Command::new(command[0]).args(&command[1..]).arg(file).output() {
+        Ok(out) => Some(out),
+        Err(_) => {
+            println!("skipped: {} is not here to look at the file", command[0]);
+            None
+        }
+    }
+}
+
+#[test]
+fn the_tools_accept_the_files() {
+    for (name, p) in [("everything", everything()), ("nothing", nothing())] {
+        for optimize in MODES {
+            let macos = scratch_path(name, "macho");
+            std::fs::write(&macos, emit(&p, Target::Arm64Macos, optimize)).expect("write");
+            let says: [(&[&str], &[&str]); 5] = [
+                (&["codesign", "-v", "--strict", "-vvvv"], &["valid on disk", "satisfies its Designated Requirement"]),
+                (&["codesign", "-d", "-vvv"], &["Signature=adhoc", "Identifier=vow-program"]),
+                (&["otool", "-l"], &["LC_MAIN", "minos 11.0", "/usr/lib/libSystem.B.dylib", "LC_CODE_SIGNATURE"]),
+                (&["otool", "-Iv"], &["__got", "__exit"]),
+                (&["dyld_info", "-platform", "-segments", "-linked_dylibs", "-fixups", "-imports"], &["arm64", "macOS", "libSystem/__exit"]),
+            ];
+            for (command, words) in says {
+                let Some(out) = tool(command, &macos) else { continue };
+                let text = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
+                assert!(out.status.success(), "{command:?}: {text}");
+                for word in words {
+                    assert!(text.contains(word), "{command:?} says nothing of {word}: {text}");
+                }
+                for bad in ["malformed", "error:", "invalid", "truncated"] {
+                    assert!(!text.contains(bad), "{command:?}: {text}");
+                }
+            }
+            let linux = scratch_path(name, "elf");
+            std::fs::write(&linux, emit(&p, Target::Arm64Linux, optimize)).expect("write");
+            if let Some(out) = tool(&["llvm-objdump", "-p"], &linux) {
+                let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                assert!(out.status.success() && text.contains("elf64-littleaarch64") && text.contains("STACK"), "{text}");
+            }
+            for f in [macos, linux] {
+                std::fs::remove_file(f).expect("remove");
+            }
+        }
+    }
+}
+
+/// The kernel compares each page with the signature: a file that somebody changed does not run.
+#[test]
+fn a_changed_program_does_not_start() {
+    if host() != Target::Arm64Macos {
+        println!("skipped: only macOS looks at signatures");
+        return;
+    }
+    let file = emit(&nothing(), Target::Arm64Macos, true);
+    assert_eq!(run_elf(&file).expect("runs"), (vec![], 3));
+    // The status: mov x0, #3.
+    let mut changed = file.clone();
+    let at = file.as_chunks::<4>().0.iter().rposition(|w| *w == 0xD280_0060_u32.to_le_bytes()).expect("the status");
+    changed[4 * at] ^= 0x20;
+    let e = run_elf(&changed).expect_err("it is killed");
+    assert!(e.contains("signal") && e.contains("(9)"), "{e}");
+}
+
+#[test]
+fn the_same_program_gives_the_same_file() {
+    for target in ARM64 {
+        assert!(emit(&everything(), target, true) == emit(&everything(), target, true));
+    }
+}
+
+#[test]
+fn threads_are_refused() {
+    let mut pb = ProgramBuilder::new();
+    let f = pb.func("f", &[], Ty::Unit, |_, _| Expr::Unit);
+    let m = pb.func("main", &[], Ty::I64, |fb, _| fb.seq(Expr::Spawn { func: f, args: vec![] }, int(0)));
+    let p = pb.finish(m);
+    vow_backend::validate(&p).expect("the program itself is right");
+    for target in ARM64 {
+        let e = vow_backend::emit_native(&p, &Options::default(), target).unwrap_err();
+        assert!(e.kind == ErrorKind::Unsupported && e.message.contains("starts a thread"), "{e}");
+    }
+}
+
+/// `f(n)`: a condition, then so much work that no conditional branch of the usual form reaches
+/// over it, which is 1 MiB, and a jump back.
+#[test]
+fn branches_over_more_than_a_mebibyte() {
+    // Every constant takes four instructions, and the call one.
+    fn work(fb: &mut Fb, numbers: std::ops::Range<i64>) -> Expr {
+        let (from, n) = (numbers.start, numbers.end - numbers.start);
+        if n == 1 {
+            return print(int(from.wrapping_mul(0x1E37_79B9_7F4A_7C15)));
+        }
+        let first = work(fb, from..from + n / 2);
+        let second = work(fb, from + n / 2..numbers.end);
+        fb.seq(first, second)
+    }
+    let mut pb = ProgramBuilder::new();
+    let f = pb.declare("f", &[Ty::I64], Ty::I64);
+    pb.define(f, |fb, p| {
+        let again = call(f, vec![sub(p[0].clone(), int(1))]);
+        let work = work(fb, 1..60_000);
+        let far = fb.seq(work, again);
+        if_(eq(p[0].clone(), int(0)), int(9), far, Ty::I64)
+    });
+    let m = pb.func("main", &[], Ty::I64, |_, _| call(f, vec![int(2)]));
+    let p = pb.finish(m);
+    for target in ARM64 {
+        for optimize in MODES {
+            assert!(code(&emit(&p, target, optimize), target).len() > 1 << 20);
+        }
+    }
+    let want = interp_session(&p, &[("main", vec![])], None).expect("interpret");
+    for mode in NATIVE_MODES {
+        assert_eq!(run_elf_bounded(&emit_native(&p, mode).expect("emit")).expect("runs"), (want.output.clone(), 9), "{mode:?}");
+    }
+}
+
+/// ARM64 has no trap for a division by zero: `sdiv` gives 0. The language proves every divisor, but an
+/// axiom can be wrong, and without optimisation nothing may go on with a made-up number then:
+/// it ends as on x86-64, also where nobody reads the result.
+#[test]
+fn a_division_by_zero_ends_the_plain_program() {
+    if !host().arm64() {
+        println!("skipped: x86-64 has a trap for it");
+        return;
+    }
+    let ends = |used: bool, op: PrimOp| {
+        let mut pb = ProgramBuilder::new();
+        let zero = pb.func("zero", &[], Ty::I64, |_, _| sub(mem_size(), mem_size()));
+        let m = pb.func("main", &[], Ty::I64, |fb, _| {
+            let q = fb.let_(Ty::I64, prim(op, vec![int(7), call(zero, vec![])]), |fb, q| {
+                fb.seq(print(int(2)), if used { q } else { int(0) })
+            });
+            fb.seq(print(int(1)), q)
+        });
+        run_elf(&emit_executable_with(&pb.finish(m), false).expect("emit")).expect_err("a signal")
+    };
+    for used in [false, true] {
+        for op in [PrimOp::Div, PrimOp::Rem] {
+            let e = ends(used, op);
+            assert!(e.contains("(8)") && e.contains(r#""1\n""#), "SIGFPE after what was printed before: {e}");
+        }
+    }
+}
+
+/// `vow run` on macOS. The file is gone as soon as the program runs, and nothing else changes.
+#[test]
+fn a_program_can_delete_its_own_file() {
+    if host() != Target::Arm64Macos {
+        println!("skipped: only macOS needs this");
+        return;
+    }
+    let p = main_only(|fb| fb.seq(print(int(5)), int(3)));
+    for optimize in MODES {
+        let options = Options { optimize, deletes_itself: true, ..Options::default() };
+        let path = scratch_path("deletes itself", "macho");
+        std::fs::write(&path, vow_backend::emit_native(&p, &options, host()).expect("emit")).expect("write");
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+        let out = Command::new(&path).output().expect("runs");
+        assert_eq!((out.stdout, out.status.code()), (b"5\n".to_vec(), Some(3)));
+        assert!(!path.exists());
+    }
+}
+
+/// The memory grows to the limit and not one step further.
+#[test]
+fn the_memory_has_a_limit() {
+    if !host().arm64() {
+        println!("skipped: on x86-64 `setrlimit` limits the memory");
+        return;
+    }
+    let mut pb = ProgramBuilder::new();
+    let more = pb.declare("more", &[], Ty::I64);
+    pb.define(more, |fb, _| {
+        let steps = vec![print(mem_grow(int(65536))), store8(sub(mem_size(), int(1)), int(1))];
+        steps.into_iter().rev().fold(call(more, vec![]), |rest, s| fb.seq(s, rest))
+    });
+    let p = pb.finish(more);
+    for (limit, steps) in [(65536, 0), (65537, 0), (3 * 65536, 2), (1 << 20, 15), (100 << 20, 1599)] {
+        in_both_modes(|| {
+            let want: Vec<i64> = (0..steps).map(|k| INITIAL_MEMORY + 65536 * k).collect();
+            assert_eq!(run_with_memory(&p, limit), (lines(&want), 134), "{limit}");
+        });
+    }
+    // Not even the memory at the start.
+    assert_eq!(run_with_memory(&p, 65535), (vec![], 134));
+}

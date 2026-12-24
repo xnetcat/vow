@@ -219,6 +219,107 @@ fn files_in_the_world_and_on_linux_agree() {
     });
 }
 
+/// Operations on names of every kind: files, directories, nothing, and those with a slash or
+/// dots at the end. What a system says about them differs more than anything else, so each
+/// answer is compared, and each operation has files of its own.
+#[test]
+fn every_kind_of_name_gives_the_same_answer() {
+    let names = [
+        "a", "a/", "a/.", "a/..", "a/x", "b", "b/", "b/.", "b/..", "b/x", "d", "d/", "d/.", "d/..", "d/a", "d/a/", "d/b", "d/b/", "d/e",
+        "d/e/", "d/e/.", "d/e/..", "d/e/x", "d/../a", "d/../b", "d//e", "", "/", "//", ".", "./", "..",
+    ];
+    // Reading, writing and both; with O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_DIRECTORY.
+    let flags = [0, 1, 2, 0o100, 0o101, 0o102, 0o300, 0o301, 0o1000, 0o1001, 0o1101, 0o2001, 0o2101, 0o200_000, 0o200_001];
+    // What it is, the operation with a value, and its one or two names.
+    type Work = (String, SysOp, i64, Vec<&'static str>);
+    let mut work: Vec<Work> = Vec::new();
+    // Between two file systems, Linux says only that.
+    let device = |path: &Path| std::os::unix::fs::MetadataExt::dev(&std::fs::metadata(path).expect("metadata"));
+    let here = temp_dir();
+    let elsewhere = device(&here) != device(Path::new("/"));
+    std::fs::remove_dir(&here).expect("remove temp dir");
+    let far = |name: &str| elsewhere && name.starts_with('/');
+    for (kind, name) in names.iter().enumerate() {
+        let one = |op, value| (format!("{op:?} {value:o} {name:?}"), op, value, vec![*name]);
+        work.extend(flags.iter().map(|f| one(SysOp::Open, *f)));
+        work.extend([SysOp::Mkdir, SysOp::Rmdir, SysOp::Unlink, SysOp::Stat, SysOp::Lstat].map(|op| one(op, kind as i64)));
+        work.extend(names.iter().filter(|to| far(name) == far(to)).map(|to| (format!("Rename {name:?} {to:?}"), SysOp::Rename, 0, vec![*name, *to])));
+    }
+    let parts: Vec<&[_]> = work.chunks(64).collect();
+    let different = parallel(&parts, |part| {
+        let mut s = Steps::new();
+        for (i, (_, op, value, names)) in part.iter().enumerate() {
+            let (op, value) = (*op, *value);
+            let root = format!("k{i}");
+            // Some names are the same for all.
+            let own = |name: &str| if name.starts_with(['a', 'b', 'd']) { format!("{root}/{name}") } else { name.into() };
+            let at = |s: &mut Steps, name: &str| s.text(&own(name));
+            for dir in ["", "/d", "/d/e"] {
+                let dir = s.text(&format!("{root}{dir}"));
+                s.quietly(SysOp::Mkdir, &[dir, 0o755]);
+            }
+            for file in ["a", "d/a"] {
+                let file = at(&mut s, file);
+                s.push(sys(SysOp::Close, vec![sys(SysOp::Open, vec![int(file), int(0o101), int(0o644)])]));
+            }
+            let first = at(&mut s, names[0]);
+            match op {
+                // The handle itself says nothing, but a write says what it is for.
+                SysOp::Open => {
+                    let opened = sys(op, vec![int(first), int(value), int(0o644)]);
+                    let write = sys(SysOp::Write, vec![int(3), int(first), int(1)]);
+                    let read = sys(SysOp::Read, vec![int(3), int(BUF), int(1)]);
+                    s.push(print(opened));
+                    s.push(print(write));
+                    s.push(print(read));
+                    s.quietly(SysOp::Close, &[3]);
+                }
+                SysOp::Mkdir => s.sys(op, &[first, 0o755]),
+                SysOp::Rename => {
+                    let second = at(&mut s, names[1]);
+                    s.sys(op, &[first, second]);
+                }
+                SysOp::Stat | SysOp::Lstat => s.sys(op, &[first, BUF]),
+                _ => s.sys(op, &[first]),
+            }
+        }
+        let p = s.program(int(0));
+        let mut it = Interpreter::new(&p).expect("valid");
+        it.run_main().expect("runs");
+        let mut different = Vec::new();
+        for mode in NATIVE_MODES {
+            let dir = temp_dir();
+            let program = install(&p, mode);
+            let got = output(Command::new(&program.0).current_dir(&dir));
+            let files = tree(&dir);
+            std::fs::remove_dir_all(&dir).expect("remove temp dir");
+            assert!(got.status.success(), "{:?}", got.status);
+            let (got, want) = (String::from_utf8_lossy(&got.stdout).into_owned(), String::from_utf8_lossy(it.output()).into_owned());
+            let (mut got, mut want) = (got.lines(), want.lines());
+            for (what, op, ..) in *part {
+                let n = if *op == SysOp::Open { 3 } else { 1 };
+                let (got, want): (Vec<_>, Vec<_>) = (got.by_ref().take(n).collect(), want.by_ref().take(n).collect());
+                if got != want {
+                    different.push(format!("{what} {mode:?}: {got:?}, not {want:?}"));
+                }
+            }
+            for (path, contents) in &files {
+                let same = match contents {
+                    Some(c) => it.world().file(path) == Some(&c[..]),
+                    None => it.world().is_dir(path),
+                };
+                if !same {
+                    let (what, ..) = &part[path[2..].split('/').next().map_or(0, |k| k.parse().expect("a number"))];
+                    different.push(format!("{what} {mode:?}: {path} is there"));
+                }
+            }
+        }
+        different
+    });
+    let different = different.concat();
+    assert!(different.is_empty(), "{} differences:\n{}", different.len(), different.join("\n"));
+}
+
 #[test]
 fn directories_list_their_entries_in_every_buffer_size() {
     // Reads a directory with 60 names through a buffer of 280 bytes and prints the names.
@@ -476,7 +577,9 @@ fn a_closed_or_full_output_ends_the_program() {
     for mode in NATIVE_MODES {
         for p in [&long, &short] {
             let program = install(p, mode);
-            let full = std::fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full");
+            // A file that is only read takes no output either, where there is no device for this.
+            let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+            let full = full.unwrap_or_else(|_| std::fs::File::open("/dev/null").expect("/dev/null"));
             let got = spawn(Command::new(&program.0).stdout(full).stderr(Stdio::piped())).wait_with_output().expect("wait");
             assert_eq!(got.status.code(), Some(1), "{:?}", mode);
             assert_eq!(String::from_utf8_lossy(&got.stderr), "cannot write to standard output\n");
@@ -565,6 +668,8 @@ fn harmless(op: SysOp) -> Vec<i64> {
             SysArg::Text => TEXT, // empty text: no such file
             SysArg::Reads(_) | SysArg::Writes(_) => BUF + 256 * i as i64,
             SysArg::Updates(_) => TEXT + 8, // a length of 0
+            // No flags: a newer Linux may give one a meaning that the world does not know.
+            SysArg::Int if op == SysOp::Open => 0,
             // Counts are 8; a handle is -1; a clock is none.
             SysArg::Int if row.args.iter().any(|b| matches!(b, SysArg::Reads(Extent::Operand(j)) | SysArg::Writes(Extent::Operand(j)) if *j as usize == i)) => 8,
             SysArg::Int => -1,

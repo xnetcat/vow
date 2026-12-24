@@ -108,7 +108,7 @@ fn scratch(ext: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("lower-{}-{n}.{ext}", std::process::id()))
 }
 
-const OPTS: Options = Options { optimize: false, bounds_checks: true, vectors: Vectors::Auto };
+const OPTS: Options = Options { optimize: false, bounds_checks: true, vectors: Vectors::Auto, most_memory: None, deletes_itself: false };
 
 /// Builds and runs the native executable. The exit is `Return(status)` (low eight bits).
 pub fn native(p: &Program) -> Outcome {

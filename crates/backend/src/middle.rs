@@ -171,6 +171,9 @@ mod tests {
     use super::*;
     use vow_ir::{Expr, Func, LocalId, PrimOp, Ty};
 
+    const TARGETS: [Traits; 5] =
+        [Traits::x86(false, 6), Traits::x86(true, 6), Traits::arm64(false), Traits::arm64(true), Traits::wasm()];
+
     fn local(n: u32) -> Expr {
         Expr::Local(LocalId(n))
     }
@@ -214,7 +217,7 @@ mod tests {
             data: vec![],
         };
         let validated = crate::check::validate(&program).unwrap();
-        for traits in [Traits::x86(false, 6), Traits::x86(true, 6), Traits::wasm()] {
+        for traits in TARGETS {
             let records = Records::new(&program, &validated.layout);
             let module = middle(&program, &validated, &records, &traits, &[2]).unwrap();
             let mut recursive = 0;
@@ -245,7 +248,7 @@ mod tests {
         let main = LEVELS + 1;
         let program = Program { types: vec![], funcs, main: FuncId(main), imports: vec![], exports: vec![], data: vec![] };
         let validated = crate::check::validate(&program).unwrap();
-        for traits in [Traits::x86(false, 6), Traits::x86(true, 6), Traits::wasm()] {
+        for traits in TARGETS {
             let records = Records::new(&program, &validated.layout);
             let module = middle(&program, &validated, &records, &traits, &[main]).unwrap();
             for (i, f) in module.funs.iter().enumerate().filter_map(|(i, f)| Some((i, f.as_ref()?))) {

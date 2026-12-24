@@ -52,6 +52,8 @@ impl Elem {
     }
 }
 
+/// For x86-64, the native target with vector loops, also on a host that cannot run it: which programs have
+/// such loops can be seen everywhere.
 pub fn native(p: &Program, vectors: Vectors) -> Vec<u8> {
     vow_backend::emit_elf_x86_64(p, &Options { vectors, ..Options::default() }).expect("emit ELF")
 }
@@ -80,6 +82,10 @@ pub fn compare(programs: &[(String, Program)]) -> usize {
         let auto = native(p, Vectors::Auto);
         if auto == native(p, Vectors::Off) {
             return Vec::new();
+        }
+        if host().arm64() {
+            // The same loops as scalar code.
+            return vec![(*k, "ARM64", emit_executable(p).expect("emit"))];
         }
         let mut jobs = vec![(*k, "SSE2 only", native(p, Vectors::Base))];
         jobs.extend(without_avx2(&auto).map(|elf| (*k, "AVX2 absent", elf)));

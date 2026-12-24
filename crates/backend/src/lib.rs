@@ -9,9 +9,10 @@
 //! - [`interpret`] and [`Interpreter`] are the reference semantics. Tests compare both
 //!   emitters against them.
 //! - [`emit_wasm`] produces a WebAssembly binary module.
-//! - [`emit_elf_x86_64`] produces a static x86-64 Linux ELF executable.
+//! - [`emit_native`] produces an executable: a static ELF file for x86-64 Linux
+//!   ([`emit_elf_x86_64`]) or ARM64 Linux, or a signed Mach-O file for ARM64 macOS.
 //!
-//! # Value layout (both targets)
+//! # Value layout (all targets)
 //!
 //! Every type is flattened into a fixed number of 64-bit slots (see [`layout`]):
 //! `I64`, `F64` and `Bool` take one slot (`Bool` is 0 or 1), `Unit` takes none, and `Data(t)` takes
@@ -21,7 +22,7 @@
 //!
 //! Values live on the machine stack (in Wasm, in locals and on the operand stack). The
 //! only other storage is the IR's linear memory, which exists only in programs that use
-//! a memory operation; see `wasm.rs` and `x86.rs` for how each target provides it.
+//! a memory operation; see `wasm.rs`, `x86.rs` and `a64opt.rs` for how each target provides it.
 //!
 //! # Growth that fails
 //!
@@ -29,13 +30,14 @@
 //! the target cannot provide `n` more bytes, the program ends as `Abort(134)` does. The
 //! point at which memory runs out depends on the target: the interpreter's maximum is
 //! configurable ([`Interpreter::set_max_memory`], 1 GiB by default), Wasm stops at
-//! [`limits::MAX_WASM_MEMORY`] or the engine's limit, and Linux at what the kernel grants.
+//! [`limits::MAX_WASM_MEMORY`] or the engine's limit, Linux at what the kernel grants, and macOS,
+//! whose kernel grants everything, at the memory of the machine.
 //!
 //! # The outside world
 //!
 //! `PrimOp::Sys` performs one operation of the table in `vow-ir`: a system call on Linux
-//! (`x86rt.rs`, which also holds back printed output and writes it out in time), a call of
-//! the import `vow.sys` in Wasm, and an action on a [`World`] in memory in the interpreter.
+//! (`x86rt.rs` and `a64rt.rs`, which also hold back printed output and write it out in time), calls
+//! of functions of libSystem on macOS (`a64mac.rs`), a call of the import `vow.sys` in Wasm, and an action on a [`World`] in memory in the interpreter.
 //!
 //! # Optimisation
 //!
@@ -50,19 +52,28 @@
 //! 2. The middle end (`middle.rs`), which is the same for both targets: each function becomes a
 //!    graph of blocks in SSA form (`mir.rs`), which the passes of `mopt.rs` improve. What
 //!    differs between the targets are options of the passes (`mopt::Traits`).
-//! 3. An emitter for each target: `x86opt.rs`, which allocates registers (`ra.rs`), and
-//!    `wasmopt.rs`, which makes structured control flow and uses the operand stack.
+//! 3. An emitter for each target: `x86opt.rs` and `a64opt.rs`, which allocate registers (`ra.rs`),
+//!    and `wasmopt.rs`, which makes structured control flow and uses the operand stack.
+//!
+//! ARM64 has no plain emitter of its own: `a64opt.rs` translates the graph as step 2 finds it.
 //!
 //! Where a function is over one of the limits of steps 2 and 3, the plain emitter takes the
 //! whole program (for Wasm the one from step 1, if that fits). Semantics never change: output
 //! bytes, results, aborts, termination and effect order are the same in both modes, and so is
 //! the interface of a Wasm module.
 
+mod a64;
+mod a64low;
+mod a64mac;
+mod a64opt;
+mod a64rt;
 mod check;
+mod elf;
 mod float;
 mod freq;
 mod interp;
 mod layout;
+mod macho;
 mod middle;
 mod mir;
 mod mopt;
@@ -172,11 +183,48 @@ pub mod limits {
     pub const MAX_WASM_MEMORY: i64 = 65535 * 65536;
 }
 
-/// A compilation target, for [`validate_for`].
+/// A compilation target, for [`validate_for`] and [`emit_native`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Wasm,
     X86_64Linux,
+    Arm64Linux,
+    Arm64Macos,
+}
+
+impl Target {
+    /// Those that are programs for a machine.
+    pub const NATIVE: [Target; 3] = [Target::X86_64Linux, Target::Arm64Linux, Target::Arm64Macos];
+
+    /// The one whose programs run where this code runs, if there is one.
+    pub fn host() -> Option<Target> {
+        match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("linux", "x86_64") => Some(Target::X86_64Linux),
+            ("linux", "aarch64") => Some(Target::Arm64Linux),
+            ("macos", "aarch64") => Some(Target::Arm64Macos),
+            _ => None,
+        }
+    }
+
+    /// Whether a program can have several threads there.
+    pub fn threads(self) -> bool {
+        self == Target::X86_64Linux
+    }
+
+    /// Whether it is ARM64.
+    pub fn arm64(self) -> bool {
+        matches!(self, Target::Arm64Linux | Target::Arm64Macos)
+    }
+
+    /// The name of a target in messages.
+    fn name(self) -> &'static str {
+        match self {
+            Target::Wasm => "WebAssembly",
+            Target::X86_64Linux => "x86-64 Linux",
+            Target::Arm64Linux => "ARM64 Linux",
+            Target::Arm64Macos => "ARM64 macOS",
+        }
+    }
 }
 
 /// Options for the emitters.
@@ -200,8 +248,15 @@ pub struct Options {
     /// Has no effect with `optimize: false`: that code always checks.
     pub bounds_checks: bool,
     /// The vector instructions that optimised code may use. None with `bounds_checks`, as a
-    /// vector loop makes one access of many.
+    /// vector loop makes one access of many. (ARM64 has none yet.)
     pub vectors: Vectors,
+    /// The most bytes the linear memory of an ARM64 program may grow to, for one that has to
+    /// be kept from taking all there is: macOS cannot limit the memory of a process. `None`: as
+    /// many as the system gives. (On x86-64 `setrlimit` limits it.)
+    pub most_memory: Option<u64>,
+    /// A program for macOS deletes its own file when it starts: `vow run` wants to leave none, and
+    /// a file that is gone cannot be started there. For the other targets this does nothing.
+    pub deletes_itself: bool,
 }
 
 /// Which vector instructions there are.
@@ -218,7 +273,7 @@ pub enum Vectors {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { optimize: true, bounds_checks: false, vectors: Vectors::Auto }
+        Options { optimize: true, bounds_checks: false, vectors: Vectors::Auto, most_memory: None, deletes_itself: false }
     }
 }
 
@@ -239,14 +294,15 @@ fn on_big_stack<T: Send>(f: impl FnOnce() -> Result<T, BackendError> + Send) -> 
 /// Checks the IR invariants documented in vow-ir (types of every expression, locals
 /// assigned once, arm counts, acyclic types, main's signature, import and export
 /// signatures) and the implementation limits in [`limits`]. Target independent: if it
-/// accepts a program, [`emit_wasm`] succeeds on it, and so does [`emit_elf_x86_64`]
+/// accepts a program, [`emit_wasm`] succeeds on it, and so does [`emit_native`]
 /// unless the program has imports (see [`validate_for`]).
 pub fn validate(program: &Program) -> Result<(), BackendError> {
     on_big_stack(|| check::validate(program).map(|_| ()))
 }
 
-/// [`validate`], plus what `target` cannot do: a program with any import is rejected for
-/// [`Target::X86_64Linux`] with [`ErrorKind::Unsupported`]. If this accepts a program,
+/// [`validate`], plus what `target` cannot do: a program with any import is rejected for the
+/// native ones with [`ErrorKind::Unsupported`], and one that starts threads for those that have
+/// none. If this accepts a program,
 /// the emitter for `target` succeeds on it.
 pub fn validate_for(program: &Program, target: Target) -> Result<(), BackendError> {
     on_big_stack(|| check::validate_for(program, target).map(|_| ()))
@@ -306,6 +362,60 @@ pub fn optimized_wasm(program: &Program, bounds_checks: bool) -> Result<Vec<u8>,
     })
 }
 
+/// An executable for this machine and system, a file that needs no other tool to be made or
+/// run; see [`emit_elf_x86_64`], and `a64opt.rs` for ARM64. Its exit status is `main`'s result
+/// (or the code given to `Abort`). Every host can make them for every target.
+///
+/// # Panics
+///
+/// If `target` is [`Target::Wasm`].
+pub fn emit_native(program: &Program, options: &Options, target: Target) -> Result<Vec<u8>, BackendError> {
+    match target {
+        Target::Wasm => panic!("a module is no executable"),
+        Target::X86_64Linux => emit_elf_x86_64(program, options),
+        Target::Arm64Linux => emit_arm64(program, options, a64rt::Os::Linux, a64::Reach::FULL),
+        Target::Arm64Macos => emit_arm64(program, options, a64rt::Os::Mac, a64::Reach::FULL),
+    }
+}
+
+/// [`emit_native`] for ARM64, with branches and addresses that reach as far as `reach` says.
+fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::Reach) -> Result<Vec<u8>, BackendError> {
+    let target = match os {
+        a64rt::Os::Linux => Target::Arm64Linux,
+        a64rt::Os::Mac => Target::Arm64Macos,
+    };
+    let way = a64opt::Way { os, reach, most_memory: options.most_memory, deletes_itself: options.deletes_itself };
+    on_big_stack(|| {
+        let mut validated = check::validate_for(program, target)?;
+        let in_order = par::in_order(program);
+        let program = in_order.as_ref().unwrap_or(program);
+        if in_order.is_some() {
+            validated = check::validate_for(program, target)?;
+        }
+        if options.optimize {
+            let result = match optimized(program, &validated, target)? {
+                Some((optimized, v)) => a64opt::emit(&optimized, &v, options, way),
+                None => a64opt::emit(program, &validated, options, way),
+            };
+            match result {
+                // Over a limit of the optimising passes. Without them there is none.
+                Err(e) if e.kind == ErrorKind::Limit => {}
+                other => return other,
+            }
+        }
+        a64opt::emit_plain(program, &validated, way)
+    })
+}
+
+/// [`emit_native`] for ARM64 where no short form of a branch or an address reaches further than
+/// a few instructions, so that small programs have the forms that otherwise only programs over the
+/// real limits need. For tests.
+#[doc(hidden)]
+pub fn emit_arm64_with_long_branches(program: &Program, options: &Options, target: Target) -> Result<Vec<u8>, BackendError> {
+    let os = if target == Target::Arm64Macos { a64rt::Os::Mac } else { a64rt::Os::Linux };
+    emit_arm64(program, options, os, a64::Reach::NEAR)
+}
+
 /// A static x86-64 Linux ELF executable whose exit status is `main`'s result (or the
 /// code given to `Abort`). Rejects programs with imports ([`ErrorKind::Unsupported`]).
 pub fn emit_elf_x86_64(program: &Program, options: &Options) -> Result<Vec<u8>, BackendError> {
@@ -344,7 +454,7 @@ fn optimized(
 ) -> Result<Option<(Program, check::Validated)>, BackendError> {
     let small = match target {
         Target::Wasm => opt::INLINE_SMALL_WASM,
-        Target::X86_64Linux => opt::INLINE_SMALL,
+        Target::X86_64Linux | Target::Arm64Linux | Target::Arm64Macos => opt::INLINE_SMALL,
     };
     let Some(optimized) = opt::optimize(program, &validated.layout, small) else { return Ok(None) };
     match check::validate_for(&optimized, target) {

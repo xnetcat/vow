@@ -824,7 +824,7 @@ impl World {
         }
         let file = match self.nodes.get(&place.path).cloned() {
             Some(_) if create && exclusive => return Err(EEXIST),
-            Some(Node::Dir) if write || create => return Err(EISDIR),
+            Some(Node::Dir) if write || create || truncate => return Err(EISDIR),
             Some(Node::Dir) => {
                 let mut entries = vec![(b".".to_vec(), true), (b"..".to_vec(), true)];
                 entries.extend(self.children(&place.path));

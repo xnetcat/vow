@@ -27,6 +27,7 @@
 //! numbers from [`XMM0`] on are those of floats. Everything above holds for both, and spill
 //! slots are shared.
 
+use crate::a64low;
 use crate::mir::{Cfg, Class as Kind, Elem, Fun, FBinOp, FUnOp, Inst, Lists, Op, Term, Until, B, NONE, V};
 use std::collections::{BTreeMap, BinaryHeap};
 
@@ -50,20 +51,58 @@ pub(crate) const R15: u8 = 15;
 pub(crate) const XMM0: u8 = 16;
 /// What the longer sequences of float instructions use for themselves.
 pub(crate) const FTEMP: u8 = XMM0 + 15;
-/// All registers.
-const REGS: usize = 32;
+/// All registers of the machine that has the most: a set of them is a [`Set`].
+const REGS: usize = 64;
+
+/// A set of registers, one bit each.
+pub(crate) type Set = u64;
+
+/// What the allocation has to know about the machine. Registers have the numbers of the
+/// emitter; no register has the same number as one of the other kind.
+pub(crate) struct Machine {
+    /// The registers for integers and those for floats, in the order they are tried.
+    pub(crate) ints: &'static [u8],
+    pub(crate) floats: &'static [u8],
+    /// Where the first slots of a call's arguments, and of its results, travel.
+    pub(crate) int_args: &'static [u8],
+    pub(crate) float_args: &'static [u8],
+    /// Instructions have the forms of ARM64: what each reads, writes and prefers is said by
+    /// `a64low.rs`, and nothing but a move takes an operand from the stack.
+    pub(crate) arm64: bool,
+}
+
+pub(crate) static X86: Machine = Machine { ints: &ORDER, floats: &XMMS, int_args: &ARG_REGS, float_args: &FARG_REGS, arm64: false };
 
 /// Where the first argument slots and result slots of a call travel.
 pub(crate) const ARG_REGS: [u8; 6] = [RDI, RSI, RCX, R8, R9, R10];
 /// The same for slots that hold floats, which are counted apart.
 const FARG_REGS: [u8; 8] = [XMM0, XMM0 + 1, XMM0 + 2, XMM0 + 3, XMM0 + 4, XMM0 + 5, XMM0 + 6, XMM0 + 7];
+/// All registers for floats, in the order they are tried.
+const XMMS: [u8; 16] = [
+    XMM0,
+    XMM0 + 1,
+    XMM0 + 2,
+    XMM0 + 3,
+    XMM0 + 4,
+    XMM0 + 5,
+    XMM0 + 6,
+    XMM0 + 7,
+    XMM0 + 8,
+    XMM0 + 9,
+    XMM0 + 10,
+    XMM0 + 11,
+    XMM0 + 12,
+    XMM0 + 13,
+    XMM0 + 14,
+    FTEMP,
+];
 /// All registers but `rsp`, in the order they are tried: a call may destroy the first nine.
 const ORDER: [u8; 15] = [RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11, RBX, RBP, R12, R13, R14, R15];
 pub(crate) const CALLEE_SAVED: [u8; 6] = [RBX, RBP, R12, R13, R14, R15];
 /// The registers for integers a call may destroy, as a bit set.
-pub(crate) const CALLER_SAVED_INT: u32 = 1 << RAX | 1 << RCX | 1 << RDX | 1 << RSI | 1 << RDI | 1 << R8 | 1 << R9 | 1 << R10 | 1 << R11;
+pub(crate) const CALLER_SAVED_INT: Set = 1 << RAX | 1 << RCX | 1 << RDX | 1 << RSI | 1 << RDI | 1 << R8 | 1 << R9 | 1 << R10 | 1 << R11;
 /// Every register a call may destroy, as a bit set: all for floats are among them.
-pub(crate) const CALLER_SAVED: u32 = CALLER_SAVED_INT | 0xFFFF << XMM0;
+pub(crate) const CALLER_SAVED: Set = CALLER_SAVED_INT | 0xFFFF << XMM0;
 
 /// Where the operands of an `Inst::Vector` are: first those a call may destroy.
 pub(crate) const VECTOR_ARGS: [u8; 13] = [RDI, RSI, RCX, R8, R9, R10, R11, RBX, RBP, R12, R13, R14, R15];
@@ -82,28 +121,40 @@ pub(crate) enum Place {
     Stack(u32),
 }
 
-/// The places of values of these kinds: the first ones in the registers of their kind, the
-/// others on the stack in their order.
-pub(crate) fn places(kinds: impl IntoIterator<Item = Kind>) -> Vec<Place> {
-    let (mut ints, mut floats, mut stack) = (ARG_REGS.iter(), FARG_REGS.iter(), 0);
-    let place = |k: Kind| {
-        let reg = match k {
-            Kind::Int => ints.next(),
-            Kind::Float => floats.next(),
+impl Machine {
+    /// The places of values of these kinds: the first ones in the registers of their kind, the
+    /// others on the stack in their order.
+    pub(crate) fn places(&self, kinds: impl IntoIterator<Item = Kind>) -> Vec<Place> {
+        let (mut ints, mut floats, mut stack) = (self.int_args.iter(), self.float_args.iter(), 0);
+        let place = |k: Kind| {
+            let reg = match k {
+                Kind::Int => ints.next(),
+                Kind::Float => floats.next(),
+            };
+            reg.map_or_else(
+                || {
+                    stack += 1;
+                    Place::Stack(stack - 1)
+                },
+                |r| Place::Reg(*r),
+            )
         };
-        reg.map_or_else(
-            || {
-                stack += 1;
-                Place::Stack(stack - 1)
-            },
-            |r| Place::Reg(*r),
-        )
-    };
-    kinds.into_iter().map(place).collect()
+        kinds.into_iter().map(place).collect()
+    }
+
+    /// [`Machine::places`] of the values `ops`.
+    pub(crate) fn op_places(&self, f: &Fun, ops: &[Op]) -> Vec<Place> {
+        self.places(ops.iter().map(|o| f.class_of(*o)))
+    }
+
+    /// [`Machine::places`] of the values of the vregs `vs`.
+    pub(crate) fn v_places(&self, f: &Fun, vs: &[V]) -> Vec<Place> {
+        self.places(vs.iter().map(|v| f.class(*v)))
+    }
 }
 
 /// The registers among `places`, as a bit set.
-pub(crate) fn registers(places: &[Place]) -> u32 {
+pub(crate) fn registers(places: &[Place]) -> Set {
     places.iter().fold(0, |m, p| if let Place::Reg(r) = p { m | 1 << r } else { m })
 }
 
@@ -112,14 +163,14 @@ pub(crate) fn on_stack(places: &[Place]) -> usize {
     places.iter().filter(|p| matches!(p, Place::Stack(_))).count()
 }
 
-/// [`places`] of the values `ops`.
+/// [`Machine::places`] of the values `ops` on x86-64.
 pub(crate) fn op_places(f: &Fun, ops: &[Op]) -> Vec<Place> {
-    places(ops.iter().map(|o| f.class_of(*o)))
+    X86.op_places(f, ops)
 }
 
-/// [`places`] of the values of the vregs `vs`.
+/// [`Machine::places`] on x86-64 of the values of the vregs `vs`.
 pub(crate) fn v_places(f: &Fun, vs: &[V]) -> Vec<Place> {
-    places(vs.iter().map(|v| f.class(*v)))
+    X86.v_places(f, vs)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,7 +205,8 @@ pub(crate) struct Alloc {
     /// The number each block starts at.
     pub(crate) start: Vec<u32>,
     /// Registers in use, as a bit set (those only destroyed by calls not counted).
-    pub(crate) used: u32,
+    pub(crate) used: Set,
+    machine: &'static Machine,
     /// What occupies each register: start to (end, class).
     busy: Vec<BTreeMap<u32, (u32, u32)>>,
     fixed: Fixed,
@@ -162,14 +214,14 @@ pub(crate) struct Alloc {
 
 /// The registers instructions destroy: from, to, and which, as a bit set. In order.
 struct Fixed {
-    list: Vec<(u32, u32, u32)>,
+    list: Vec<(u32, u32, Set)>,
     /// Those that any of them destroys.
-    any: u32,
+    any: Set,
 }
 
 impl Fixed {
     /// The registers destroyed at some position in `segs`.
-    fn within(&self, segs: &[(u32, u32)]) -> u32 {
+    fn within(&self, segs: &[(u32, u32)]) -> Set {
         let mut all = 0;
         for &(s, e) in segs {
             let first = self.list.partition_point(|f| f.1 <= s);
@@ -186,10 +238,10 @@ impl Fixed {
 
 impl Alloc {
     /// Registers that hold nothing at `position`, as a bit set.
-    pub(crate) fn free_at(&self, position: u32) -> u32 {
+    pub(crate) fn free_at(&self, position: u32) -> Set {
         let fixed = self.fixed.within(&[(position, position + 1)]);
         let mut free = 0;
-        for r in ORDER.into_iter().chain(XMM0..=FTEMP) {
+        for &r in self.machine.ints.iter().chain(self.machine.floats) {
             let taken = self.busy[r as usize].range(..=position).next_back().is_some_and(|(_, (e, _))| *e > position);
             if !taken && fixed & (1 << r) == 0 {
                 free |= 1 << r;
@@ -245,7 +297,7 @@ struct Class {
 }
 
 #[derive(Clone, Copy)]
-enum Hint {
+pub(crate) enum Hint {
     Reg(u8),
     /// The register of the class of this vreg.
     Same(V),
@@ -262,8 +314,9 @@ struct Use {
 }
 
 /// The fixed registers instruction `i` destroys, and until when they stay reserved.
-fn clobbers(i: &Inst, calls: &dyn Fn(&Inst) -> u32) -> (u32, Until) {
+fn clobbers(i: &Inst, m: &Machine, calls: &dyn Fn(&Inst) -> Set) -> (Set, Until) {
     match i {
+        _ if m.arm64 => a64low::clobbers(i, calls),
         Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } | Inst::FUn { op: FUnOp::Nearest, .. } => (1 << FTEMP, Until::End),
         Inst::FUn { op: FUnOp::Floor | FUnOp::Ceil | FUnOp::Trunc, .. } => (1 << FTEMP | 1 << RAX, Until::End),
         Inst::Bin { op, b: Op::V(_), .. } if op.is_shift() => (1 << RCX, Until::End),
@@ -276,7 +329,7 @@ fn clobbers(i: &Inst, calls: &dyn Fn(&Inst) -> u32) -> (u32, Until) {
 
 /// Assigns locations. `order` is the order of the code, `calls` the registers a call
 /// instruction destroys, `freq` how often each block runs relative to the entry.
-pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dyn Fn(&Inst) -> u32) -> Alloc {
+pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'static Machine, calls: &dyn Fn(&Inst) -> Set) -> Alloc {
     let nv = f.nv as usize;
     let mut start = vec![NONE; f.blocks.len()];
     let mut next = 0;
@@ -293,8 +346,10 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
     let mut cost = vec![0u64; nv];
     let mut hints: Vec<(V, (Hint, u64))> = Vec::with_capacity(2 * nv);
     let mut fixed = Fixed { list: Vec::new(), any: 0 };
+    // Those that are always in the same register, which holds nothing else.
+    let mut placed: Vec<(V, u8)> = Vec::new();
     let args_at = |p: Place| if let Place::Reg(r) = p { Some(Hint::Reg(r)) } else { None };
-    for (p, at) in f.params.iter().zip(v_places(f, &f.params)) {
+    for (p, at) in f.params.iter().zip(m.v_places(f, &f.params)) {
         def_pos[*p as usize] = 0;
         def_block[*p as usize] = 0;
         def_moved[*p as usize] = true;
@@ -316,12 +371,20 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
         for (k, i) in block.insts.iter().enumerate() {
             let number = s + 1 + k as u32;
             let moved = matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. });
-            i.operands(|o, until, memory| {
+            let mut note = |o: Op, until: Until, memory: bool| {
                 if let Op::V(v) = o {
                     uses.push((v, (Use { number, until, memory, moved }, b)));
                     cost[v as usize] += w;
                 }
-            });
+            };
+            if m.arm64 {
+                a64low::operands(i, note);
+            } else {
+                i.operands(&mut note);
+            }
+            if let Some(at) = a64low::home(i) {
+                placed.push((i.dst().expect("a value"), at));
+            }
             i.defs(|v| {
                 def_pos[v as usize] = 4 * number + 2;
                 def_block[v as usize] = b;
@@ -334,7 +397,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
                 Inst::Secret { dst, word } => constant[*dst as usize] = Some(Loc::Secret(*word)),
                 _ => {}
             }
-            let (mask, until) = clobbers(i, calls);
+            let (mask, until) = clobbers(i, m, calls);
             if mask != 0 {
                 fixed.list.push((4 * number + 1, 4 * number + until as u32, mask));
                 fixed.any |= mask;
@@ -345,6 +408,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
                 }
             };
             match i {
+                _ if m.arm64 => a64low::hints(f, i, m, hint),
                 Inst::Bin { op, dst, a, b } => {
                     if let Op::V(x) = a {
                         hint(*a, Hint::Same(*dst));
@@ -415,10 +479,10 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
             }
         };
         let moved = matches!(block.term, Term::Ret(_) | Term::Tail { .. } | Term::Exit(_));
-        block.term.own_ops(|o, memory| note(o, memory, moved));
+        block.term.own_ops(|o, memory| note(o, memory && (moved || !m.arm64), moved));
         block.term.edges().flat_map(|e| &e.args).for_each(|a| note(*a, true, true));
         if let Term::Ret(vals) | Term::Tail { args: vals, .. } = &block.term {
-            for (v, p) in vals.iter().zip(op_places(f, vals)) {
+            for (v, p) in vals.iter().zip(m.op_places(f, vals)) {
                 if let (Op::V(v), Some(h)) = (v, args_at(p)) {
                     hints.push((*v, (h, w)));
                 }
@@ -426,6 +490,8 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
         }
     }
 
+    let at_home: Vec<V> = placed.iter().map(|p| p.0).collect();
+    uses.retain(|(v, _)| !at_home.contains(v));
     let uses = Lists::group(nv, || uses.iter().copied());
     let hints = Lists::group(nv, || hints.iter().copied());
 
@@ -529,7 +595,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
         k.cost += cost;
     }
 
-    let mut a = Assigner { classes, class_of, next: next_member, hints, busy: vec![BTreeMap::new(); REGS], fixed, queue: BinaryHeap::new(), used: 0 };
+    let mut a = Assigner { classes, class_of, next: next_member, hints, busy: vec![BTreeMap::new(); REGS], fixed, queue: BinaryHeap::new(), used: 0, machine: m };
     for c in 0..a.classes.len() as u32 {
         if a.classes[c as usize].members > 0 {
             a.enqueue(c);
@@ -602,9 +668,10 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
             v = a.next[v as usize];
         }
     }
+    placed.into_iter().for_each(|(v, r)| loc[v as usize] = Loc::R(r));
     brief.sort_by_key(|b| (b.number, b.result, b.v));
     debug_assert!(a.nothing_lost(), "internal error: a register is destroyed while it holds a value");
-    Alloc { loc, slots: slots.len() as u32, brief, start, used: a.used, busy: a.busy, fixed: a.fixed }
+    Alloc { loc, slots: slots.len() as u32, brief, start, used: a.used, machine: m, busy: a.busy, fixed: a.fixed }
 }
 
 struct Assigner {
@@ -617,7 +684,8 @@ struct Assigner {
     fixed: Fixed,
     /// (uses per length, cost, class)
     queue: BinaryHeap<(u64, u64, std::cmp::Reverse<u32>)>,
-    used: u32,
+    used: Set,
+    machine: &'static Machine,
 }
 
 /// How often a class may lose its register to others.
@@ -682,8 +750,8 @@ impl Assigner {
         let class = &self.classes[c as usize];
         let kind = class.kind;
         let mut order: Vec<u8> = match kind {
-            Kind::Int => ORDER.to_vec(),
-            Kind::Float => (XMM0..=FTEMP).collect(),
+            Kind::Int => self.machine.ints.to_vec(),
+            Kind::Float => self.machine.floats.to_vec(),
         };
         let mut score = [0u64; REGS];
         let mut v = class.first;

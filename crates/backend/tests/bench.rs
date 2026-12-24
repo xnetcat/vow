@@ -322,7 +322,7 @@ fn benchmarks() {
         let mut want = None;
         let mut times = Vec::new();
         for opt in MODES {
-            let elf = emit_elf_with(&p, opt).unwrap();
+            let elf = emit_executable_with(&p, opt).unwrap();
             let path = dir.join(format!("vow-{}", opt));
             std::fs::write(&path, &elf).unwrap();
             std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -384,7 +384,13 @@ pub fn many_functions(n: usize) -> Program {
 /// The processor time this process has used, which other work on the machine does not
 /// change much. In steps of 10 ms.
 fn cpu_time() -> Duration {
-    let stat = std::fs::read_to_string("/proc/self/stat").expect("Linux");
+    let Ok(stat) = std::fs::read_to_string("/proc/self/stat") else {
+        // macOS: minutes, seconds and hundredths.
+        let ps = std::process::Command::new("ps").args(["-o", "time=", "-p", &std::process::id().to_string()]).output().expect("ps");
+        let text = String::from_utf8(ps.stdout).expect("text");
+        let (minutes, seconds) = text.trim().split_once(':').expect("minutes and seconds");
+        return Duration::from_secs_f64(minutes.parse::<f64>().expect("a number") * 60.0 + seconds.parse::<f64>().expect("a number"));
+    };
     // The fields after the command, which is in parentheses: utime and stime are 14 and 15.
     let fields: Vec<&str> = stat.rsplit(')').next().unwrap().split_whitespace().collect();
     let ticks: u64 = fields[11..13].iter().map(|t| t.parse::<u64>().unwrap()).sum();
@@ -398,13 +404,13 @@ fn compile_time_of_a_few_thousand_functions() {
     let nodes: usize = p.funcs.len();
     let mut report = Vec::new();
     for opt in MODES {
-        for target in ["wasm", "x86"] {
+        for target in ["wasm", "native"] {
             let mut best = Duration::MAX;
             for _ in 0..3 {
                 let start = cpu_time();
                 match target {
                     "wasm" => emit_wasm_with(&p, opt).map(|_| ()).unwrap(),
-                    _ => emit_elf_with(&p, opt).map(|_| ()).unwrap(),
+                    _ => emit_executable_with(&p, opt).map(|_| ()).unwrap(),
                 }
                 best = best.min(cpu_time() - start);
             }
@@ -423,7 +429,7 @@ fn dump_executables() {
     for (name, make) in [("lcg", lcg as Bench), ("collatz", collatz), ("fib38", fib), ("array50m", array), ("nested", nested), ("calls", calls)] {
         let (p, _) = make();
         for opt in MODES {
-            std::fs::write(dir.join(format!("{}-{}", name, opt)), emit_elf_with(&p, opt).unwrap()).unwrap();
+            std::fs::write(dir.join(format!("{}-{}", name, opt)), emit_executable_with(&p, opt).unwrap()).unwrap();
         }
     }
 }
