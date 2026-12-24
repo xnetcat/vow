@@ -1,0 +1,43 @@
+// Answers for `ci/md_spec.py`: the first word of a line says how the text in the second is read and written.
+import "cases.vow";
+import "std/md.vow";
+
+proc written(ref s: Str, d: md.Dialect, allow: md.Allow) -> Str {
+  let doc = md.parse_as(s, d);
+  let r = md.render(doc, allow, proc(out: Str, ref n: md.Node) => md.Took.usual(out));
+  md.free(doc);
+  r
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  Str.drop(b);
+  let all = md.Allow.allow(true, true);
+  let r = match op {
+    "plain" => written(a, md.plain(), all),
+    "github" => written(a, md.Dialect.dialect(true, true, true, true, false), all),
+    "text" => {
+      let d = md.parse(a);
+      let r = md.to_text(d);
+      md.free(d);
+      r
+    },
+    "tree" => {
+      let d = md.parse(a);
+      let r = md.Doc.show(d);
+      md.free(d);
+      r
+    },
+    _ => {
+      let d = md.parse(a);
+      let r = md.to_html(d);
+      md.free(d);
+      r
+    },
+  };
+  Str.drop(a);
+  let h = encoding.hex(r);
+  Str.drop(r);
+  h
+}
+
+proc main() -> i64 { cases.run(answer) }

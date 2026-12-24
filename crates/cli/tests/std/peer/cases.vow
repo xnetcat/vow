@@ -15,7 +15,7 @@ proc cases.text(ref l: text.List, i: i64) -> Str {
   r
 }
 
-proc cases.run(answer: (ref op: Str, a: Str, b: Str) -> Str) -> i64 {
+proc cases.run(answer: proc(ref op: Str, a: Str, b: Str) -> Str) -> i64 {
   let ok(input) = io.stdin() else { error(_) => 1 };
   let ok(output) = io.stdout() else {
     error(_) => {

@@ -1,0 +1,302 @@
+// `std/toml.vow`: each kind of value, tables and names, what is refused and where, looking, building, writing, and long
+// hostile input. `ci/toml_test.py` runs it over the test suite of TOML.
+import "std/toml.vow";
+
+// The table that `s` is, written again; or the message.
+proc shown(ref s: Str) -> Str {
+  match toml.parse(s) {
+    ok(v) => toml.to_str(v),
+    error(e) => toml.message(s, e),
+  }
+}
+
+proc gives(ref s: Str, ref want: Str) -> Bool {
+  let r = shown(s);
+  let good = Str.eq(r, want);
+  if good { Str.drop(r) } else { std.print_line(r) }
+  good
+}
+
+// That `s` is written as it stands, except for white space at its ends.
+proc stays(ref s: Str) -> Bool {
+  gives(s, s)
+}
+
+proc test.strings() -> Bool {
+  gives(
+    "a = \"x\\ty\\u00e9\\U0001F600\\\"\\\\\\b\\f\\r\\n\"",
+    "a = \"x\\ty\u{e9}\u{1f600}\\\"\\\\\\b\\f\\r\\n\"\n"
+  ) && gives("a = 'C:\\n \"x\"'", "a = \"C:\\\\n \\\"x\\\"\"\n")
+    && gives("a = \"\"\"\nb\r\nc\\\n   \r\n \t d\"\"\"", "a = \"b\\ncd\"\n")
+    && gives("a = \"\"\"\"\"x\"\"\"\"\"", "a = \"\\\"\\\"x\\\"\\\"\"\n")
+    && gives("a = '''\r\n'x''\\'''''", "a = \"'x''\\\\''\"\n")
+    && gives(
+      "a = \"\"\nb = ''\nc = \"\"\"\"\"\"\nd = ''''''", "a = \"\"\nb = \"\"\nc = \"\"\nd = \"\"\n"
+    ) && gives("a = \"\\u007f\\u0000\"", "a = \"\\u007f\\u0000\"\n")
+}
+
+proc test.strings_that_are_wrong() -> Bool {
+  gives("a = \"x\nb = 1", "line 1, column 7: a string is not closed")
+    && gives("a = \"x", "line 1, column 7: a string is not closed")
+    && gives("a = '''x''", "line 1, column 11: a string is not closed")
+    && gives("a = \"x\\", "line 1, column 7: a string is not closed")
+    && gives("a = \"\\q\"", "line 1, column 6: there is no such escape")
+    && gives("a = \"\\ud800\"", "line 1, column 6: there is no such escape")
+    && gives("a = \"\\U00110000\"", "line 1, column 6: there is no such escape")
+    && gives("a = \"\\u12g4\"", "line 1, column 6: there is no such escape")
+    && gives("a = \"\\ \n\"", "line 1, column 6: there is no such escape")
+    && gives("a = \"\"\"\\ x\"\"\"", "line 1, column 8: there is no such escape")
+    && gives("a = 'x\x01'", "line 1, column 7: a control character has to be written as an escape")
+    && gives(
+      "a = \"\"\"\r\"\"\"", "line 1, column 8: a control character has to be written as an escape"
+    ) && gives("a = '\xff'", "line 1, column 6: this is not UTF-8")
+    && gives("a = '\xed\xa0\x80'", "line 1, column 6: this is not UTF-8")
+}
+
+proc test.numbers() -> Bool {
+  gives(
+    "a = +1_000\nb = -0\nc = 9223372036854775807\nd = -9223372036854775808",
+    "a = 1000\nb = 0\nc = 9223372036854775807\nd = -9223372036854775808\n"
+  )
+    && gives(
+      "a = 0xDEAD_beef\nb = 0o755\nc = 0b1101\nd = 0x7fffffffffffffff",
+      "a = 3735928559\nb = 493\nc = 13\nd = 9223372036854775807\n"
+    )
+    && gives(
+      "a = 1.0\nb = 5e+22\nc = -2E-2\nd = 6.626e-34\ne = 1_0.0_1",
+      "a = 1.0\nb = 5.0e22\nc = -0.02\nd = 6.626e-34\ne = 10.01\n"
+    ) && gives("a = inf\nb = +inf\nc = -inf\nd = -nan", "a = inf\nb = inf\nc = -inf\nd = nan\n")
+    && gives("a = 9223372036854775808", "line 1, column 5: this number is too large")
+    && gives("a = 0x8000000000000000", "line 1, column 5: this number is too large")
+    && gives("a = 1e999", "line 1, column 5: this number is too large")
+}
+
+proc no_number(ref s: Str) -> Bool {
+  let t = Str.concat("a = ", s);
+  let r = gives(t, "line 1, column 5: this is no number");
+  Str.drop(t);
+  r
+}
+
+proc test.numbers_that_are_wrong() -> Bool {
+  no_number("01") && no_number("1_") && no_number("1__0") && no_number("-") && no_number("+-1")
+    && no_number("1.") && no_number("1._0") && no_number("1e") && no_number("1e+")
+    && no_number("1.e1") && no_number("0x") && no_number("0x_1") && no_number("0b2")
+    && no_number("-01.5") && no_number("+in")
+}
+
+proc test.dates() -> Bool {
+  gives(
+    "a = 1979-05-27T07:32:00Z\nb = 1979-05-27 00:32:00.999999-07:00",
+    "a = 1979-05-27T07:32:00Z\nb = 1979-05-27T00:32:00.999999-07:00\n"
+  )
+    && gives(
+      "a = 1979-05-27T07:32:00.5\nb = 1979-05-27 \nc = 00:32:00.123456789123",
+      "a = 1979-05-27T07:32:00.5\nb = 1979-05-27\nc = 00:32:00.123456789\n"
+    ) && gives("a = 1979-05-27 # b", "a = 1979-05-27\n")
+    && gives("a = 1990-12-31T23:59:60Z", "a = 1991-01-01T00:00:00Z\n")
+    && gives("a = 2023-02-29", "line 1, column 5: there is no such date or time")
+    && gives("a = 24:00:00", "line 1, column 5: there is no such date or time")
+    && gives("a = 12:30", "line 1, column 5: there is no such date or time")
+    && gives("a = 12:30:00.", "line 1, column 5: there is no such date or time")
+    && gives("a = 2023-02-28T", "line 1, column 5: there is no such date or time")
+    && gives("a = 12:30:00Z", "line 1, column 5: there is no such date or time")
+    && gives("a = 2023-02-28T12:30:00+25:00", "line 1, column 5: there is no such date or time")
+}
+
+proc test.lists_and_braces() -> Bool {
+  gives("a = [1, 'x', [ ], # c\n\n 2.0,\r\n]", "a = [1, \"x\", [], 2.0]\n")
+    && gives("a = { b.c = 1, b.d = 2, 'e f' = [{}] }", "[a.b]\nc = 1\nd = 2\n\n[[a.\"e f\"]]\n")
+    && gives("a = [{ b.c = 1, b.d = 2 }, 1]", "a = [{ b = { c = 1, d = 2 } }, 1]\n")
+    && gives("a = {}", "[a]\n")
+    && gives("a = [1 2]", "line 1, column 8: a `,` or `]` is expected here")
+    && gives("a = [,]", "line 1, column 6: a value is expected here")
+    && gives("a = [1", "line 1, column 7: a `,` or `]` is expected here")
+    && gives("a = {b = 1,}", "line 1, column 12: a name is expected here")
+    && gives("a = {b = 1\n}", "line 1, column 11: a table in braces ends on its line")
+    && gives("a = {b = 1 c = 2}", "line 1, column 12: a `,` or `}` is expected here")
+    && gives("a = {b = 1, b = 2}", "line 1, column 13: this name has a value already")
+}
+
+proc test.tables() -> Bool {
+  stays("a = 1\n\n[b]\nc = 2\n\n[b.d]\n\n[[e]]\nf = 1\n\n[[e.g]]\nh = 1\n\n[[e]]\nf = 2\n")
+    && gives("[a.b.c]\nx = 1\n[a]\ny = 2", "[a]\ny = 2\n\n[a.b.c]\nx = 1\n")
+    && gives("\"a.b\".\"\" . c = 1", "[\"a.b\".\"\"]\nc = 1\n") && gives("1.2 = 3", "[1]\n2 = 3\n")
+    && gives("[a]\nb.c = 1\nb.d = 2\n[a.b.e]\nf = 3", "[a.b]\nc = 1\nd = 2\n\n[a.b.e]\nf = 3\n")
+  // `b` was only mentioned, so that names may still be put into it.
+  && gives("[a.b.c]\n[a]\nb.d = 1", "[a.b]\nd = 1\n\n[a.b.c]\n") && gives("", "")
+    && gives("\xef\xbb\xbfa = 1 # \u{e9}", "a = 1\n")
+}
+
+proc test.tables_that_are_wrong() -> Bool {
+  gives("a = 1\na = 2", "line 2, column 1: this name has a value already")
+    && gives("[a]\n[a]", "line 2, column 2: this table is defined already")
+    && gives("[a]\n[[a]]", "line 2, column 3: this table is defined already")
+    && gives("[[a]]\n[a]", "line 2, column 2: this table is defined already")
+    && gives("a = []\n[[a]]", "line 2, column 3: this name has a value already")
+    && gives("a = {}\n[a.b]", "line 2, column 2: this is no table to which something can be added")
+    && gives("a.b = 1\n[a]", "line 2, column 2: this table is defined already")
+    && gives("a = 1\na.b = 2", "line 2, column 1: this is no table to which something can be added")
+    && gives(
+      "[a.b]\n[a]\nb.c = 1", "line 3, column 1: this is no table to which something can be added"
+    )
+    && gives(
+      "a = {b = {}}\na.b.c = 1",
+      "line 2, column 1: this is no table to which something can be added"
+    ) && gives("[a.b.c]\n[a]\nb.d = 1\n[a.b]", "line 4, column 2: this table is defined already")
+}
+
+proc test.lines_that_are_wrong() -> Bool {
+  gives("a = 1 b = 2", "line 1, column 7: nothing but a comment may follow on this line")
+    && gives("a", "line 1, column 2: a `=` is expected here")
+    && gives("a =", "line 1, column 4: a value is expected here")
+    && gives("= 1", "line 1, column 1: a name is expected here")
+    && gives("a. = 1", "line 1, column 4: a name is expected here")
+    && gives("[a", "line 1, column 3: a `]` is expected here")
+    && gives("[[a] ]", "line 1, column 4: a `]` is expected here")
+    && gives("[]", "line 1, column 2: a name is expected here")
+    && gives("[a] x", "line 1, column 5: nothing but a comment may follow on this line")
+    && gives("a = 1\r", "line 1, column 6: a carriage return without a line feed")
+    && gives("# \x01", "line 1, column 3: a control character in a comment")
+    && gives("\n# \xff", "line 2, column 3: this is not UTF-8")
+    && gives("a = truex", "line 1, column 9: nothing but a comment may follow on this line")
+    && gives("\"\"\"a\"\"\" = 1", "line 1, column 1: a name is expected here")
+    && gives("a = 1 #\x00", "line 1, column 8: a control character in a comment")
+}
+
+proc test.looking() -> Bool {
+  let ok(v) = toml.parse(
+    "t = 'x'\nn = 3\nx = 1.5\nb = true\nl = [1, 2, 'c']\nd = 2024-02-29\nm = 1970-01-01T00:01:00Z\n[s]\nport = 80",
+  ) else { error(_) => false };
+  let title = toml.str(v, "t", "");
+  let other = toml.str(v, "n", "none");
+  let l = toml.items(i64, v, "l", fn(ref x: toml.Value) => toml.as_int(x, -1));
+  let sum = vec.fold(i64, i64, l, 0, fn(a: i64, ref x: i64) => a * 10 + x);
+  let port = toml.member(i64, v, "s", fn(ref x: toml.Value) => toml.int(x, "port", 0));
+  let day = toml.member(
+    option.Option(calendar.Date), v, "d", fn(ref x: toml.Value) => toml.maybe_date(x)
+  );
+  let at = toml.member(
+    option.Option(calendar.Moment), v, "m", fn(ref x: toml.Value) => toml.maybe_moment(x)
+  );
+  let port = match port {
+    some(n) => n == 80,
+    none => false,
+  };
+  let day = match day {
+    some(some(d)) => d.day == 29,
+    _ => false,
+  };
+  let at = match at {
+    some(some(m)) => m.seconds == 60,
+    _ => false,
+  };
+  let good = Str.eq(title, "x") && Str.eq(other, "none") && toml.int(v, "n", 0) == 3
+    && toml.int(v, "x", 7) == 7 && toml.num(v, "x", 0.0) ==. 1.5 && toml.num(v, "n", 0.0) ==. 3.0
+    && toml.bool(v, "b", false) && !toml.bool(v, "t", false) && toml.has(v, "s")
+    && !toml.has(v, "port") && sum == 119 && port && day && at;
+  Str.drop(title);
+  Str.drop(other);
+  vec.drop(i64, l);
+  toml.free(v);
+  good
+}
+
+proc test.building() -> Bool {
+  let v = toml.put_str(toml.put_int(toml.table(), "n", 1), "a b", "\"\n");
+  let v = toml.put_bool(toml.put_int(toml.put_num(v, "x", 0.0), "n", 2), "yes", true);
+  let inner = toml.put_int(toml.put(toml.Value.text("gone"), "k", toml.table()), "i", 1);
+  let numbers = vec.push(i64, vec.push(i64, vec.new(i64), 1), 2);
+  let v = toml.put(
+    toml.put(v, "in.ner", inner), "l",
+    toml.list_of(i64, numbers, proc(ref n: i64) => toml.put_int(toml.table(), "n", n))
+  );
+  vec.drop(i64, numbers);
+  let r = toml.to_str(v);
+  let good = Str.eq(
+    r,
+    "n = 2\n\"a b\" = \"\\\"\\n\"\nx = 0.0\nyes = true\n\n[\"in.ner\"]\ni = 1\n\n[\"in.ner\".k]\n\n[[l]]\nn = 1\n\n[[l]]\nn = 2\n",
+  );
+  Str.drop(r);
+  let none = toml.to_str(toml.Value.int(1));
+  let empty = Str.len(none) == 0;
+  Str.drop(none);
+  good && empty
+}
+
+proc many(ref s: Str, n: i64) -> Str {
+  loop (i: i64 = 0, out: Str = "") -> Str {
+    if i < n { continue(i + 1, Str.concat(out, s)) } else { break(out) }
+  }
+}
+
+proc nested(before: Str, ref open: Str, middle: Str, ref close: Str, n: i64) -> Str {
+  let a = many(open, n);
+  let b = many(close, n);
+  let r = Str.concat(Str.concat(Str.concat(before, a), middle), b);
+  Str.drop(a);
+  Str.drop(b);
+  Str.drop(middle);
+  r
+}
+
+proc reads(s: Str, good: Bool) -> Bool {
+  let r = match toml.parse(s) {
+    ok(v) => {
+      toml.free(v);
+      true
+    },
+    error(_) => false,
+  };
+  Str.drop(s);
+  if good { r } else { !r }
+}
+
+// 256 tables and lists inside each other are read, 257 are refused, and a great many do not use up the stack.
+proc test.nesting() -> Bool {
+  reads(nested("a = ", "[", "", "]", 256), true) && reads(nested("a = ", "[", "", "]", 257), false)
+    && reads(nested("a = ", "[", "", "", 200000), false)
+    && reads(nested("a = ", "{a = ", "1", "}", 256), true)
+    && reads(nested("a = ", "{a = ", "1", "}", 257), false)
+    && reads(nested("", "a.", "a = 1", "", 256), true)
+    && reads(nested("", "a.", "a = 1", "", 257), false)
+    && reads(nested("", "a.", "a = 1", "", 200000), false)
+    && reads(nested("[[", "a.", "a]]", "", 254), true)
+    && reads(nested("[[", "a.", "a]]", "", 255), false)
+    && reads(nested("[", "a.", "a]", "", 256), false)
+    && reads(nested("[a.b]\nc = ", "[", "", "]", 254), true)
+    && reads(nested("[a.b]\nc = ", "[", "", "]", 255), false)
+  // What was read can be written and read again.
+  && {
+    let s = nested("[[", "a.", "a]]\n", "", 98);
+    let t = nested("", "a.", "a = ", "", 100);
+    let u = nested("", "{a = ", "1", "}", 56);
+    let s = Str.concat(Str.concat(s, t), u);
+    Str.drop(t);
+    Str.drop(u);
+    let once = shown(s);
+    let twice = shown(once);
+    let good = Str.eq(once, twice) && 700 < Str.len(once);
+    Str.drop(once);
+    Str.drop(twice);
+    Str.drop(s);
+    good
+  }
+}
+
+// Many names in one table: looking each one up again would take minutes.
+proc test.many_names() -> Bool {
+  let s = loop (i: i64 = 0, out: Str = "") -> Str {
+    if i < 50000 {
+      continue(i + 1, Str.concat(std.push_i64(Str.push(out, 'k'), i), " = 1\n"))
+    } else {
+      break(out)
+    }
+  };
+  let s = Str.concat(s, "k7 = 1");
+  let r = shown(s);
+  let good = Str.eq(r, "line 50001, column 1: this name has a value already");
+  Str.drop(r);
+  Str.drop(s);
+  good
+}

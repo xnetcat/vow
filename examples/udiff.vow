@@ -1,0 +1,71 @@
+// Two files as a patch, and back, with `std/diff.vow`:
+//
+//   udiff OLD NEW > PATCH          prints what changed; the status is 1 when the files differ, as with `diff`
+//   udiff --apply OLD PATCH        prints OLD with the patch applied
+import "std/diff.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/io.vow";
+
+// Prints what is wrong with `file` on standard error; the status of the program.
+proc complain(ref file: Str, why: Str) -> i64 {
+  let line = Str.concat(Str.concat(Str.clone(file), ": "), why);
+  Str.drop(why);
+  io.eprint_line(line);
+  2
+}
+
+proc run(ref a: Str, ref b: Str, ref a_file: Str, ref b_file: Str, apply: Bool) -> i64 {
+  if apply {
+    match diff.apply(a, b) {
+      ok(t) => {
+        io.print_str(t);
+        Str.drop(t);
+        0
+      },
+      error(line, why) => complain(
+        b_file, std.append(Str.concat(std.push_i64("line ", line), ": "), why)
+      ),
+    }
+  } else {
+    let patch = diff.unified(a, b, a_file, b_file, 3);
+    io.print_str(patch);
+    let status = if Str.len(patch) == 0 { 0 } else { 1 };
+    Str.drop(patch);
+    status
+  }
+}
+
+proc both(ref a_file: Str, ref b_file: Str, apply: Bool) -> i64 {
+  match fs.read(a_file) {
+    error(code) => complain(a_file, io.message(code)),
+    ok(a) => {
+      let status = match fs.read(b_file) {
+        error(code) => complain(b_file, io.message(code)),
+        ok(b) => {
+          let status = run(a, b, a_file, b_file, apply);
+          Str.drop(b);
+          status
+        },
+      };
+      Str.drop(a);
+      status
+    },
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let v = text.to_vec(args);
+  let n = vec.len(Str, v);
+  let status = if n == 3 && Str.eq(vec.at(Str, v, 0), "--apply") {
+    both(vec.at(Str, v, 1), vec.at(Str, v, 2), true)
+  } else if n == 2 {
+    both(vec.at(Str, v, 0), vec.at(Str, v, 1), false)
+  } else {
+    io.eprint_line("usage: udiff OLD NEW, or udiff --apply OLD PATCH");
+    2
+  };
+  vec.free_all(Str, v, Str.drop);
+  status
+}
