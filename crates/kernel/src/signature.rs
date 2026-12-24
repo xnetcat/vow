@@ -121,6 +121,20 @@ impl Checker<'_> {
         self.note_last(note);
     }
 
+    /// The same for an argument of a call that leaves out its first `left` of `n`: when those exist at
+    /// run time, the others may have been meant for them, in a function that waits for the rest.
+    pub(crate) fn note_waiting(&mut self, head: &Term, (i, n, left): (usize, usize, usize), at: Span) {
+        self.note_parameter(head, (i, n), at);
+        let Some(s) = self.signature(head).filter(|s| s.params.first().is_some_and(|p| !p.starts_with("ghost "))) else { return };
+        let Some((name, names)) = self.parameter_names(head) else { return };
+        let names: Vec<&str> = names.iter().map(|n| &**n).collect();
+        let waits = names.get(n - left..).unwrap_or_default();
+        if s.params.len() == n && !waits.contains(&"_") && self.diags.last().is_some_and(|d| d.code == E_MISMATCH && d.span == at) {
+            let (out, waits, all) = (names[..left].join("`, `"), waits.join(", "), names.join(", "));
+            self.note_last(format!("hint: this call leaves out `{out}`, which the others say; a function that waits for the rest is `fn({waits}) => {name}({all})`"));
+        }
+    }
+
     /// Adds to the last diagnostic, a function where a value of another type is expected,
     /// which arguments `t` lacks.
     pub(crate) fn note_missing(&mut self, t: &Term) {

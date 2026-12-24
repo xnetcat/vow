@@ -415,6 +415,13 @@ fn what_does_not_follow_is_an_error() {
     assert!(said.contains("gives 2 of 5 arguments"), "{said}");
     let said = one("E2002", &format!("{lib}fn t(ref v: vec.Vec(i64)) -> i64 {{ vec.fold(i64, v, 0, fn(a: i64, ref x: i64) => a) }}"));
     assert!(said.contains("gives 4 of 5 arguments"), "{said}");
+    // A function that waits for its last arguments has the look of a short call.
+    let size = "type Box(n: i64) { mk(x: i64) }\nfn size(n: i64, b: Box(n)) -> i64 { n }\nfn on(f: (b: Box(3)) -> i64) -> i64 { f(Box.mk(4)) }\n";
+    let said = one("E2002", &format!("{size}fn t() -> i64 {{ on(size(3)) }}"));
+    assert!(said.contains("leaves out `n`") && said.contains("`fn(b) => size(n, b)`"), "{said}");
+    meaning(&format!("{size}fn t() -> i64 {{ on(fn(b) => size(3, b)) }}"));
+    let said = one("E2002", &format!("{lib}fn t(v: vec.Vec(i64)) -> vec.Vec(i64) {{ vec.push(v, true) }}"));
+    assert!(!said.contains("waits"), "{said}");
 }
 
 /// Which text a value has does not depend on what else a program contains.

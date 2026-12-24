@@ -264,7 +264,7 @@ impl Checker<'_> {
         let ae = if given.is_none() && self.known(ctx, &dom.ty).is_some() {
             let r = self.check_arg(ctx, arg, &dom.ty, am, pos);
             if r.is_err() {
-                self.note_parameter(call.head, (i, call.args.len()), arg.span());
+                self.note_waiting(call.head, (i, call.args.len(), left_out(call.args)), arg.span());
             }
             self.or_hole(r, arg.span())?
         } else {
@@ -295,7 +295,7 @@ impl Checker<'_> {
                 let expected = self.show_open(ctx, call, i);
                 let d = Diag::new(E_MISMATCH, arg.span(), "type mismatch").note(format!("expected: {expected}")).note(format!("actual: {}", self.show(ctx, &ty)));
                 self.diags.push(d);
-                self.note_parameter(call.head, (i, call.args.len()), arg.span());
+                self.note_waiting(call.head, (i, call.args.len(), left_out(call.args)), arg.span());
                 return Err(());
             }
             ae

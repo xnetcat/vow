@@ -324,16 +324,17 @@ comes after `where`. An `extern proc` has none: the host does not know what was 
 
 **First arguments.** A call may leave out all of the first arguments that follow from the others, or
 none of them. Of a declaration with `n` parameters, let `k` be the number of its facts (3.6). Its
-first `m` parameters *follow* when each stands in the type of a later parameter, where a value of that type shows it
-(`n` in `Array(T, n)`, but not in `Array(T, 2 * n)`), or, if it is ghost, in the result type. This is read from the text of the declaration. A call with one argument list of `g`
-arguments
+first `m` parameters *follow* when each stands in the type of a later parameter, where a value of
+that type shows it (`n` in `Array(T, n)`, but not in `Array(T, 2 * n)`), or, if it is ghost, in the
+result type. This is read from the text of the declaration. A call with one argument list of `g` arguments
 
 - is the call in full, or without some facts (3.6), when `n - k <= g`,
 - leaves out the first `m`, too, when `n - m - k <= g <= n - m`,
 - is what it is without this rule otherwise: a function that waits for the rest, or an error.
 
 The first line wins where both fit, so who gives the proofs of a call gives all its arguments. A
-call whose first argument is a type, for a parameter that is a type, is never short.
+call whose first argument is a type, for a parameter that is a type, is never short. For any other
+function with arguments that follow, one that waits for the rest is written `fn(b) => size(3, b)`.
 `Option.none()`, with brackets, is a short call; `Option.none` alone is a function. A call of a local
 variable, and one with a second argument list, leave nothing out.
 
@@ -342,8 +343,8 @@ mentions it, or, when there is none, the type that the call is expected to have.
 matching, with nothing tried and taken back, and the call is checked with what was found like any
 other. `E2070` says what does not follow, and how the call is written in full. It also refuses two
 arguments that would be right but hide something: one that is owned, which the call would take
-without a word, and one that exists at run time and whose value calls a function: for `fn size(n:
-i64, b: Box(n)) -> i64` and a `make(n: i64) -> Box(n)`, the call `size(make(slow(k)))` would compute
+without a word, and one that exists at run time and whose value calls a function. With
+`size(n: i64, b: Box(n))` and `make(n: i64) -> Box(n)`, the call `size(make(slow(k)))` would compute
 `slow(k)` twice. Fields, arithmetic and variables are fine.
 
 A lambda that is passed to a function may leave out the types of its parameters when the arguments

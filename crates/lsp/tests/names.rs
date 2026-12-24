@@ -100,7 +100,7 @@ fn variables_have_the_scopes_of_the_compiler() {
             }
             // What is no variable is a global.
             for u in names.uses.iter().filter(|u| matches!(u.kind, UseKind::Path { variable: None })) {
-                let special = ["Eq", "refl", "Eq.elim"].contains(&&*u.path);
+                let special = ["Eq", "refl", "Eq.elim", "print", "print_line"].contains(&&*u.path);
                 assert!(special || globals.kind(&u.path).is_some(), "{}: `{}` is unknown", path.display(), u.path);
             }
         }
