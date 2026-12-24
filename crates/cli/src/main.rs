@@ -16,7 +16,7 @@ use vow_core::Diag;
 const USAGE: &str = "\
 usage:
   vow check FILE [--json] [--no-cache] [--no-recheck]
-  vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd]
+  vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--threads]
   vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]
   vow run FILE [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [-- ARG...]
 {COMMANDS}
@@ -31,6 +31,9 @@ only).
 --no-opt      do not optimise the generated code
 --no-simd     use no vector instructions: for WebAssembly engines without simd128
 --target T    what to build for, on any machine; without it, and for `vow run` and `vow test`, this one
+--threads     for WebAssembly: `par let` uses threads also in a program without `spawn` and channels.
+              Such a module shares its memory, which a browser allows only on a page that is served
+              with two headers (docs/WEB.md)
 --target web  write a directory for a web server: a page written with std/ui.vow as a module, the
               scripts that run it, and index.html, whose title, language (en), style sheet and
               start of all addresses (such as / when it is shown at several) are options;
@@ -65,6 +68,7 @@ struct Args {
     no_recheck: bool,
     no_opt: bool,
     no_simd: bool,
+    threads: bool,
     target: Option<Target>,
     out: Option<String>,
     /// For `--target web`: the page's title, language, style sheet, script and base.
@@ -108,6 +112,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         no_recheck: false,
         no_opt: false,
         no_simd: false,
+        threads: false,
         target: None,
         out: None,
         site: None,
@@ -125,6 +130,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             "--no-recheck" => args.no_recheck = true,
             "--no-opt" if cmd != Cmd::Check => args.no_opt = true,
             "--no-simd" if cmd != Cmd::Check => args.no_simd = true,
+            "--threads" if cmd == Cmd::Build => args.threads = true,
             "--target" if cmd == Cmd::Build => {
                 let target = it.next().map(String::as_str);
                 web = target == Some("web");
@@ -163,6 +169,9 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     args.file = file.ok_or("missing FILE")?;
     if cmd == Cmd::Build && args.target.is_none() {
         args.target = Some(Target::host().ok_or_else(|| format!("{NO_HOST}; --target is one of {TARGETS}"))?);
+    }
+    if args.threads && args.target != Some(Target::Wasm) {
+        return Err("--threads is an option of --target wasm and web; a program for linux-x86_64 uses threads without it, one for ARM64 has none".into());
     }
     if web {
         args.site = Some(site);
@@ -344,7 +353,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 fn options(args: &Args) -> vow_backend::Options {
     let vectors = if args.no_simd { vow_backend::Vectors::Off } else { vow_backend::Vectors::Auto };
-    vow_backend::Options { optimize: !args.no_opt, vectors, ..Default::default() }
+    vow_backend::Options { optimize: !args.no_opt, vectors, threads: args.threads, ..Default::default() }
 }
 
 fn compile(c: &Checked, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {

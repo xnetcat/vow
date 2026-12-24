@@ -7,6 +7,10 @@ arrays in Vow, as an expert would tune them (`apps/NAME/NAME.tuned.*`). Two, `ma
 on 4-byte floats) are for vector instructions. `run.py` builds them, checks that every language
 prints the same bytes, and measures them.
 
+`apps/` has seven more, for one module of the library each: `base64`, `bigint`, `deque`, `gzip`, `heap`, `ordmap` and `regex`, in
+Vow and in Rust only, against the crates that people use for it or Rust's own library. `run.py` does not build them, because
+the crates have to be there; the first lines of each say what it does and what its arguments are.
+
 ## Running
 
 Needs Linux with `perf` (user-mode counters allowed) and GNU time at `/usr/bin/time`, or macOS,
@@ -29,6 +33,7 @@ compiler), `results/current.json` (every language), `results/vow-c-rust.json` (V
 and Rust, 15 runs), `results/float.json` (`nbody` and `mandelbrot`, every language),
 `results/wc.json` (the program that reads a file), `results/library.json` (`maps` and
 `sorting`), `results/wasm.json` (Wasm and JavaScript), `results/threads.json` (several processors),
+`results/wasm_threads.json` (the same in WebAssembly),
 `results/speed.json` (before and after the work on the library and scalar code),
 `results/vectors.json` (all programs with vector instructions, native and in Wasm) and
 `results/maps.json` (`maps` and `wordcount` before and after the secret in the hashes of the maps) and
@@ -89,6 +94,8 @@ run it.
 python3 bench/threads/run.py                          # 1, 2 and 4 processors, 15 runs of each
 python3 bench/threads/run.py --cycles                 # also the cycles of all threads; needs perf
 python3 bench/threads/run.py --threads 1,2,4,8 --runs 40 --langs vow,c
+python3 bench/threads/run.py --langs vow,node,bun,deno --runs 10                          # Vow as WebAssembly with threads
+python3 bench/threads/run.py --langs vow,node,bun,deno --runs 7 --apps start,pingpong --threads 2,4
 ```
 
 Two programs in Vow, C (pthreads), Rust (`std::thread::scope`) and C# (`Parallel`), which use
@@ -99,6 +106,12 @@ those that did least in the moment before.
   and freed by several threads (a fork at each of its first levels), and then many small ones
   are, each by one.
 - `threads/mandelbrot` is a loop over rows that take very different times.
+- `threads/start` and `threads/pingpong` are only in Vow, to compare its WebAssembly modules with the native program:
+  one thread is started and heard from, and two threads hand a number to and fro 100,000 times over two channels, so that at
+  each step one of them waits for the other.
+
+`node`, `bun` and `deno` are the engines that run the program of `vow build --target wasm --threads`. Their times contain the
+start of the engine and of its workers, which `threads/start` shows alone.
 
 Every port divides the work as is usual in its language. C and Rust start a thread for each
 fork and each loop, as many as there are processors, and take the next piece of a loop from an atomic

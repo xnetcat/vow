@@ -3,7 +3,7 @@
 //!
 //! | Offset | Content |
 //! |---|---|
-//! | [`LOCK`] | the lock; every other word is used with it held |
+//! | [`LOCK`] | the lock; every other word is used with it held, but for the numbers of the events |
 //! | [`SENDERS`], [`RECEIVERS`] | the numbers of ends |
 //! | [`CAP`], [`HEAD`], [`LEN`] | a ring of `CAP` values, of which `LEN` from number `HEAD` on are in use |
 //! | [`REFUSES`] | 1 when the last receiver is being stopped |
@@ -11,7 +11,8 @@
 //! | [`VALUES`] .. | the values, as in a vector |
 //!
 //! An event is two words: a number that changes each time the event happens while somebody
-//! waits for it, and how many threads wait. A thread waits like this: with the lock held it
+//! waits for it (by a `StoreWord`, since `Wait` looks at it without the lock), and how many threads
+//! wait. A thread waits like this: with the lock held it
 //! counts itself and reads the number; it gives the lock back, waits until the number is
 //! another one, takes the lock, and looks at everything again. A thread that makes something
 //! happen changes the number with the lock held, and wakes afterwards. So a waiting thread
@@ -120,7 +121,7 @@ impl FnTable {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
             let (c, event, n) = (fb.p(0), fb.p(1), fb.p(2));
             let body = fb.let_(Ty::I64, add(c.clone(), event), |fb, e| {
-                let changed = store(e.clone(), add(load(e.clone()), int(1)));
+                let changed = prim(PrimOp::StoreWord, vec![e.clone(), add(load(e.clone()), int(1))]);
                 let wake = fb.seqs(vec![changed, unlock(&c)], prim(PrimOp::Wake, vec![e.clone(), n]));
                 ne0(load(at(&e, WAITING)), wake, unlock(&c), Ty::Unit)
             });

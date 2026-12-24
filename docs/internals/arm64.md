@@ -114,7 +114,8 @@ Where the table gives no reason, nobody has looked for one. Runs differ by a few
 - x86-64 keeps the order of loads and of stores, and `x86par.rs` rests on it: a plain store publishes a result, and a plain load
   sees it. ARM64 keeps neither. Each place in the table of [`threads.md`](threads.md) needs its own instruction: `stlr` for what
   publishes, `ldar` for what looks, `ldaxr` and `stlxr` (or `casal` and `ldaddal`, which every Mac has and
-  the first servers do not) for locks, and `dmb ish` where a store must be seen before a later load.
+  the first servers do not) for locks, and `dmb ish` where a store must be seen before a later load. The words that the allocator
+  and channels read without a lock are `PrimOp::LoadWord` and `StoreWord` in the IR; `mir.rs` makes plain loads and stores of them for ARM64.
 - Linux has `futex` and `clone` there, too. macOS has neither for programs: `pthread_create` and
   `os_sync_wait_on_address` (14.4) or a mutex with a condition are the documented ways.
 - `disconnectx` wakes an `accept` of another thread on macOS, but not a `poll`.

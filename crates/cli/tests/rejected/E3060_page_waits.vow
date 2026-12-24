@@ -1,0 +1,26 @@
+// expect: E3060
+// The exports of a page run on the browser's own thread, which must not wait. In a module for other hosts, and natively,
+// they may.
+import "std/chan.vow";
+
+proc next(ref r: chan.Receiver(i64)) -> i64 {
+  match chan.recv(i64, r) { closed => 0, got(n) => n }
+}
+
+proc give(s: chan.Sender(i64)) -> Unit {
+  let sent = chan.put(i64, s, 3);
+  chan.close(i64, s)
+}
+
+export proc page.step() -> i64 {
+  match chan.new(i64, 1, auto) {
+    ends(s, r) => {
+      spawn give(s);
+      let n = next(r);
+      chan.drop(i64, r);
+      n
+    }
+  }
+}
+
+proc main() -> i64 { page.step() - 3 }

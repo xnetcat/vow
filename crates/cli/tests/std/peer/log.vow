@@ -1,0 +1,16 @@
+import "cases.vow";
+import "std/encoding.vow";
+import "std/log.vow";
+
+// The line of an event with a field named `a` and the value `b`, which is its message, too.
+fn answer(ref op: Str, a: Str, b: Str) -> Str {
+  let form = if Str.eq(op, "json") { log.Form.json } else { log.Form.text };
+  let line = log.line(log.str(log.event_at(form, 0, log.Level.info, b), a, b));
+  let _ = Str.drop(a);
+  let _ = Str.drop(b);
+  let r = encoding.hex(line);
+  let _ = Str.drop(line);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

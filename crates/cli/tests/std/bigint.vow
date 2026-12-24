@@ -1,0 +1,253 @@
+// `std/bigint.vow`: known numbers, signs, sizes at which the way of calculating changes, and hostile text.
+// `peer/bigint.mjs` compares it with the BigInt of Node on random numbers.
+import "std/bigint.vow";
+
+fn is(a: bigint.Int, ref want: Str) -> Bool {
+  let s = bigint.text(a);
+  let _ = bigint.free(a);
+  let r = Str.eq(s, want);
+  let _ = Str.drop(s);
+  r
+}
+
+fn num(ref s: Str) -> bigint.Int {
+  match bigint.parse(s) {
+    none => bigint.of(0),
+    some(a) => a,
+  }
+}
+
+// What `f` makes of the numbers `a` and `b`.
+fn makes(
+  f: (ref a: bigint.Int, ref b: bigint.Int) -> bigint.Int, ref a: Str, ref b: Str, ref want: Str
+) -> Bool {
+  let x = num(a);
+  let y = num(b);
+  let r = is(f(x, y), want);
+  let _ = bigint.free(x);
+  let _ = bigint.free(y);
+  r
+}
+
+fn times_small(a: bigint.Int, n: i64) -> bigint.Int {
+  let b = bigint.of(n);
+  let r = bigint.mul(a, b);
+  let _ = bigint.free(a);
+  let _ = bigint.free(b);
+  r
+}
+
+proc test.known_numbers() -> Bool {
+  let f = loop (i: i64 = 1, f: bigint.Int = bigint.of(1)) -> bigint.Int {
+    if i <= 30 { continue(i + 1, times_small(f, i)) } else { break(f) }
+  };
+  let two = bigint.of(2);
+  let p = bigint.pow(two, 200);
+  bigint.free(two);
+  let h = bigint.hex(p);
+  let good = is(f, "265252859812191058636308480000000")
+    && Str.eq(h, "100000000000000000000000000000000000000000000000000") && bigint.bits(p) == 201;
+  Str.drop(h);
+  is(p, "1606938044258990275541962092341162602522202993782792835301376") && good
+}
+
+proc test.signs() -> Bool {
+  makes(bigint.div, "7", "2", "3") && makes(bigint.div, "-7", "2", "-3")
+    && makes(bigint.div, "7", "-2", "-3") && makes(bigint.div, "-7", "-2", "3")
+    && makes(bigint.rem, "7", "-2", "1") && makes(bigint.rem, "-7", "2", "-1")
+    && makes(bigint.mod, "-7", "2", "1") && makes(bigint.mod, "-7", "-2", "1")
+    && makes(bigint.mod, "-6", "2", "0") && makes(bigint.div, "5", "0", "0")
+    && makes(bigint.rem, "-5", "0", "-5") && makes(bigint.add, "-5", "5", "0")
+    && makes(bigint.sub, "-5", "5", "-10") && makes(bigint.sub, "3", "10", "-7")
+    && makes(bigint.mul, "-3", "0", "0") && makes(bigint.gcd, "-12", "18", "6")
+    && makes(bigint.gcd, "0", "-5", "5") && makes(bigint.gcd, "0", "0", "0")
+}
+
+fn back(x: i64) -> Bool {
+  let a = bigint.of(x);
+  let r = match bigint.to_i64(a) {
+    none => false,
+    some(y) => x == y,
+  };
+  let s = std.push_i64("", x);
+  let r = is(a, s) && r;
+  let _ = Str.drop(s);
+  r
+}
+
+fn too_large(ref s: Str) -> Bool {
+  let a = num(s);
+  let r = match bigint.to_i64(a) {
+    none => true,
+    some(_) => false,
+  };
+  let _ = bigint.free(a);
+  r
+}
+
+proc test.small_numbers() -> Bool {
+  back(0) && back(1) && back(-1) && back(268435455) && back(268435456) && back(-268435456)
+    && back(72057594037927936) && back(9223372036854775807) && back(-9223372036854775807 - 1)
+    && too_large("9223372036854775808") && too_large("-9223372036854775809")
+    && too_large("18446744073709551616") && too_large("-18446744073709551617")
+}
+
+fn less(ref a: Str, ref b: Str) -> Bool {
+  let x = num(a);
+  let y = num(b);
+  let r = bigint.compare(x, y) < 0 && 0 < bigint.compare(y, x) && !bigint.eq(x, y)
+    && bigint.eq(x, x);
+  let _ = bigint.free(x);
+  let _ = bigint.free(y);
+  r
+}
+
+proc test.order() -> Bool {
+  less("-5", "3") && less("-5", "-3") && less("3", "5") && less("0", "1") && less("-1", "0")
+    && less("99999999999999999999", "100000000000000000000")
+    && less("-100000000000000000000", "-99999999999999999999")
+}
+
+fn wrong(ref s: Str) -> Bool {
+  let a = match bigint.parse(s) {
+    none => true,
+    some(a) => {
+      let _ = bigint.free(a);
+      false
+    },
+  };
+  let b = match bigint.parse_hex(s) {
+    none => true,
+    some(a) => {
+      let _ = bigint.free(a);
+      false
+    },
+  };
+  a && b
+}
+
+proc test.text() -> Bool {
+  let h = bigint.parse_hex("-DeadBeefCafe0123456789");
+  let hex = match h {
+    none => false,
+    some(a) => is(a, "-269202023516260331422050185"),
+  };
+  hex && wrong("") && wrong("-") && wrong("+-1") && wrong("1 ") && wrong(" 1") && wrong("0x1")
+    && wrong("1_000") && wrong("12345678901234567890g")
+    && is(num("-000000000000000000000000000000"), "0") && is(num("+007"), "7")
+}
+
+fn repeated(s: Str, ref what: Str, n: i64) -> Str decreases n {
+  if 0 < n { repeated(Str.concat(s, what), what, n - 1) } else { s }
+}
+
+// (10^n - 1)^2 is 99..9800..01, and divided by 10^n - 1 it is 10^n - 1 again.
+fn nines(n: i64) -> Bool {
+  let s = repeated("", "9", n);
+  let a = num(s);
+  let b = bigint.mul(a, a);
+  let want = Str.push(repeated(Str.push(repeated("", "9", n - 1), '8'), "0", n - 1), '1');
+  let got = bigint.text(b);
+  let divided(q, r) = bigint.div_rem(b, a);
+  let good = Str.eq(got, want) && bigint.eq(q, a) && bigint.is_zero(r);
+  let _ = Str.drop(s);
+  let _ = Str.drop(want);
+  let _ = Str.drop(got);
+  let _ = bigint.free(a);
+  let _ = bigint.free(b);
+  let _ = bigint.free(q);
+  let _ = bigint.free(r);
+  good
+}
+
+proc test.many_sizes() -> Bool {
+  nines(1) && nines(8) && nines(9) && nines(17) && nines(300) && nines(1680) && nines(1700)
+    && nines(3400) && nines(20000)
+}
+
+// The Fibonacci numbers `n` and `n + 1`, the first of which is `a`.
+fn fib(n: i64, a: bigint.Int, b: bigint.Int) -> bigint.Int
+  decreases n {
+  if 0 < n {
+    let c = bigint.add(a, b);
+    let _ = bigint.free(a);
+    fib(n - 1, b, c)
+  } else {
+    let _ = bigint.free(b);
+    a
+  }
+}
+
+proc test.common_divisors() -> Bool {
+  // The greatest common divisor of two Fibonacci numbers is the one whose number is that of theirs: the longest way for Euclid.
+  let a = fib(3000, bigint.of(0), bigint.of(1));
+  let b = fib(2000, bigint.of(0), bigint.of(1));
+  let next = fib(3001, bigint.of(0), bigint.of(1));
+  let c = fib(1000, bigint.of(0), bigint.of(1));
+  let g = bigint.gcd(a, b);
+  let one = bigint.gcd(a, next);
+  let good = is(one, "1") && bigint.eq(g, c);
+  bigint.free(a);
+  bigint.free(b);
+  bigint.free(c);
+  bigint.free(g);
+  bigint.free(next);
+  good
+}
+
+// `a` to the `e` modulo `2^k + add`.
+fn power_is(
+  ref a: Str, ref e: Str, k: i64, add: i64, ref want: Str, ghost ok: Eq(Bool, 0 <= k, true)
+) -> Bool {
+  let two = bigint.of(2);
+  let p = bigint.pow(two, k);
+  let d = bigint.of(add);
+  let m = bigint.add(p, d);
+  let x = num(a);
+  let y = num(e);
+  let r = match bigint.pow_mod(x, y, m) {
+    none => Str.eq(want, "none"),
+    some(r) => is(r, want),
+  };
+  let _ = bigint.free(two);
+  let _ = bigint.free(p);
+  let _ = bigint.free(d);
+  let _ = bigint.free(m);
+  let _ = bigint.free(x);
+  let _ = bigint.free(y);
+  r
+}
+
+proc test.powers_modulo() -> Bool {
+  // 2^127 - 1 and 2^521 - 1 are primes, so x^(p - 1) is 1.
+  let one = bigint.of(1);
+  let two = bigint.of(2);
+  let p = bigint.pow(two, 521);
+  let e = bigint.sub(p, two);
+  let s = bigint.text(e);
+  bigint.free(one);
+  bigint.free(two);
+  bigint.free(p);
+  bigint.free(e);
+  let good = power_is("3", "170141183460469231731687303715884105726", 127, -1, "1")
+    && power_is("123456789", s, 521, -1, "1") && power_is("-3", "3", 4, 0, "5")
+    && power_is("7", "0", 3, 0, "1") && power_is("7", "0", 0, 0, "0")
+    && power_is("7", "-1", 3, 1, "none") && power_is("7", "1", 0, -1, "none")
+    && power_is("10", "30", 100, 0, "1000000000000000000000000000000");
+  Str.drop(s);
+  good
+}
+
+// Long text takes the time of a few multiplications, not the square of its length.
+proc test.long_text() -> Bool {
+  let s = repeated("", "1234567890", 30000);
+  let a = num(s);
+  let t = bigint.text(a);
+  let bad = Str.push(Str.clone(s), '!');
+  let good = Str.eq(s, t) && wrong(bad);
+  bigint.free(a);
+  Str.drop(bad);
+  Str.drop(s);
+  Str.drop(t);
+  good
+}

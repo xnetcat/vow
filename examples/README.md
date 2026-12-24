@@ -40,7 +40,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `bank.vow` | accounts in an array whose balances stay in range, and transfers that keep the sum of two balances |
 | `parallel.vow` | primes counted with `par let`; a vector made, folded and sorted by several threads (`std/par.vow`) |
 | `ledger/` | three files with imports; an account type whose balance is proved to stay in `0..=limit` |
-| `workers.vow` | threads and channels (`spawn`, `std/chan.vow`): workers that take jobs, and a thread that keeps what they share and answers questions about it; Linux only |
+| `workers.vow` | threads and channels (`spawn`, `std/chan.vow`): workers that take jobs, and a thread that keeps what they share and answers questions about it |
 | `wc.vow` | counts lines, words and bytes of files or the standard input, as the system's `wc` does |
 | `grep.vow` | prints the lines with a word in them; the statuses 0, 1 and 2 of `grep` |
 | `copy.vow` | copies a file, reads both back and compares them byte by byte |
@@ -49,13 +49,17 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `https_server.vow` | the same over TLS, with the files of a certificate and its key as arguments |
 | `fetch.vow` | fetches an `http://` or `https://` address to a file, and checks the server's certificate |
 | `webapp/` | a task list for a crew: one program for the server and one for the browser, which share the jobs, their rules and the view; the first page is HTML, the browser goes on with it; adding, changing, ordering, filtering, dragging, work without a connection |
+| `times.vow` | arguments declared and read with `std/args.vow`: a flag, options with text and with a number, `--help`, and what is said when they are wrong |
+| `links.vow` | regular expressions with `std/regex.vow`: the links and the headings of a Markdown text, and the text as HTML |
+| `pi.vow` | whole numbers of any size with `std/bigint.vow`: 100 digits of pi, 50!, and the Mersenne primes up to 2^607 - 1 |
 | `workspace/` | an application and two packages (`vow.pkg`, `vow.lock`, `pkg:` imports), with tests for `vow test` |
 | `rejected/hole.vow` | deliberately fails: a hole's goal and context, and a missing proof |
 | `rejected/*.vow` | one ownership mistake each (use after move, double free, forgotten drop, consumed in one branch, returned borrow, `ref` of a non-variable, borrowed and consumed in one call, loop consuming an outer value), with the exact diagnostic in its `// error:` line |
 
 The programs that read files or the network have no `.expected` file: `crates/cli/tests/io.rs`,
 `net.rs`, `http.rs`, `tls.rs` and `ui.rs` compare them with the tools of the system and talk to them. Nor has
-`workers.vow`, which cannot be built for WebAssembly: `crates/cli/tests/parallel.rs` runs it.
+`times.vow`, which `stdlib.rs` runs with arguments, or
+`workers.vow`, which needs workers in WebAssembly: `crates/cli/tests/parallel.rs` runs it, there and natively.
 
 ```sh
 vow check examples/bounded.vow          # prints the axioms the program uses (none)
@@ -68,7 +72,8 @@ vow run examples/webapp/main.vow -- out/crew out/jobs.json 8081    # then open h
 (cd examples/workspace && vow test)     # the tests of the application's package
 ```
 
-`web/index.html` runs a WebAssembly build in a browser:
+`web/queens.vow` is a page that computes in the background with several threads, and its server; `web/README.md` says how to
+build it. `web/index.html` runs a WebAssembly build in a browser:
 
 ```sh
 vow build examples/div.vow --target wasm -o examples/web/prog.wasm

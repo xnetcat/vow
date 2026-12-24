@@ -1,0 +1,172 @@
+// `std/gzip.vow`: known streams, each thing that can be wrong, the limit, and hostile input. `peer/gzip.mjs` compares it with
+// zlib in Node, on what each of them packs and on damaged streams.
+import "std/gzip.vow";
+
+// The text, `long`, or the reason.
+fn shown(most: i64, r: gzip.Unpacked(most)) -> Str {
+  match r {
+    ok(s) => s,
+    too_long => "long",
+    bad(why) => why,
+  }
+}
+
+fn gives(got: Str, ref want: Str) -> Bool {
+  let good = Str.eq(got, want);
+  let _ = Str.drop(got);
+  good
+}
+
+fn raw(ref s: Str, ref want: Str) -> Bool { gives(shown(1000, gzip.inflate(s, 1000)), want) }
+
+fn zlib(ref s: Str, ref want: Str) -> Bool { gives(shown(1000, gzip.unzlib(s, 1000)), want) }
+
+fn member(ref s: Str, ref want: Str) -> Bool { gives(shown(1000, gzip.decompress(s, 1000)), want) }
+
+proc test.checksums() -> Bool {
+  gzip.crc32("123456789") == 3421780262 && gzip.crc32("") == 0 && gzip.adler32("Wikipedia")
+    == 300286872 && gzip.adler32("") == 1
+    && gzip.crc32("The quick brown fox jumps over the lazy dog") == 1095738169
+}
+
+// The three kinds of blocks, the first two with more than one block.
+proc test.blocks() -> Bool {
+  raw("\x01\x05\x00\xfa\xffhello", "hello")
+    && raw("\x00\x02\x00\xfd\xffhe\x01\x03\x00\xfc\xffllo", "hello")
+    && raw("\x4b\x4c\x4a\x4e\x49\x4d\x03\x00", "abcdef") && raw("\x4b\x4c\x84\x00\x00", "aaaaaaaa")
+    && raw("\x03\x00", "")
+    && raw(
+      "\x25\xce\xcb\x15\xc4\x30\x08\x43\xd1\x56\x5e\x09\x31\x06\x8c\x3b\x4b\xa6\xfa\xe1\xb3\xf1\xe2\x1e\x59\xe8\x81\xc5\x8b\xf2\x7e\xdc\x7c\x7e\x2c\x07\xb1\xb4\xed\x85\x3a\xea\x0a\x51\xc9\x5d\x28\xda\xa8\x07\x8e\x24\x4a\xe1\x5e\x93\x14\xb8\xfd\xbf\xa3\xe7\x99\xd6\x54\x4b\xe0\x4e\xeb\x14\xdc\x05\xda\xda\x03\x6c\xb2\x01\x5e\x05\x72\x0a\x23\x1a\x2d\x07\x48\xdd\x8a\x1a\x84\xcf\xb1\x6d\xb9\xbf\x66\x45\xd7\xba\xb7\xfe\x01",
+      "0  1 x 4 xy 9 xyz 16  25 x 36 xy 49 xyz 64  81 x 3 xy 24 xyz 47  72 x 2 xy 31 xyz 62  95 x 33 xy 70 xyz 12  53 x 96 xy 44 xyz 91  43 x 94 xy 50 xyz 8  65 x 27 xy 88 xyz 54  22 x 89 xy 61 xyz 35  11 x 86 xy 66 xyz ",
+    )
+}
+
+proc test.formats() -> Bool {
+  zlib("\x78\x9c\x4b\x4c\x4a\x06\x00\x02\x4d\x01\x27", "abc")
+    && member(
+      "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\x4b\x4c\x4a\x06\x00\xc2\x41\x24\x35\x03\x00\x00\x00",
+      "abc"
+    )
+}
+
+// A code may have a single word, and there may be none for distances.
+proc test.small_codes() -> Bool {
+  raw("\x05\xc0\x81\x08\x00\x00\x00\x00\x20\x7f\xeb\x03", "")
+}
+
+// A copy does not reach into the member before, even if the checksum would be right then.
+proc test.members_are_apart() -> Bool {
+  member(
+    "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\x4b\x4c\x4a\x06\x00\xc2\x41\x24\x35\x03\x00\x00\x00\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\x03\x02\x00\xed\xa4\xbb\x2f\x03\x00\x00\x00",
+    "a copy from before the beginning"
+  )
+}
+
+// Each reason, and the end of the data at every place.
+proc test.what_is_wrong() -> Bool {
+  raw("", "the data ends too early") && raw("\x4b\x4c", "the data ends too early")
+    && raw("\x07", "a block of an unknown kind") && raw("\x03\x00x", "something after the end")
+    && raw("\x01\x05\x00\xfa\xfehello", "the two lengths of a stored block do not match")
+    && raw("\x01\x05\x00\xfa\xffhell", "the data ends too early")
+    && raw("\x03\x02\x00", "a copy from before the beginning")
+    && raw("\x4b\x04\x42\x00", "a copy from before the beginning")
+    && raw("\x1b\x03\x00\x00\x00\x00", "a word that no code has")
+    && raw("\xfd\x00\x00\x00\x00\x00\x00\x00", "too many symbols")
+    && raw("\x05\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", "lengths of words that make no code")
+    && raw("\x05\x1f\x00\x00\x00\x00\x00", "too many symbols")
+    && raw("\x05\xc0\x81\x08\x00\x00\x00\x00\xa0\xf7\x97\x2e\x00", "a block without an end")
+    && raw(
+      "\x05\xc0\x05\x09\x00\x00\x00\x00\xa0\xf8\x3f\x5a\x00", "lengths of words that make no code"
+    ) && zlib("\x78\x9c\x4b\x4c\x4a\x06\x00\x02\x4d\x01\x28", "the checksum is wrong")
+    && zlib("\x78\x9d\x4b\x4c\x4a\x06\x00\x02\x4d\x01\x27", "no such format")
+    && zlib("\x78\xbb\x00\x00\x00\x01", "it needs a dictionary")
+    && zlib("\x78", "the data ends too early")
+    && zlib("\x78\x9c\x4b\x4c\x4a\x06\x00\x02\x4d\x01", "the data ends too early")
+    && member(
+      "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\x4b\x4c\x4a\x06\x00\xc2\x41\x24\x35\x04\x00\x00\x00",
+      "the length is wrong"
+    ) && member("PK\x03\x04aaaaaaaaaaaa", "no such format")
+}
+
+fn many(ref piece: Str, n: i64, out: Str) -> Str decreases n {
+  if 0 < n { many(piece, n - 1, Str.concat(out, piece)) } else { out }
+}
+
+// Text of numbers that follow each other as if by chance. `bytes`: with all bytes.
+fn noise(n: i64, x: i64, bytes: Bool, out: Str) -> Str
+  decreases n {
+  if 0 < n {
+    let x = x * 6364136223846793005 + 1442695040888963407;
+    let y = i64.shr_u(x, 40);
+    noise(
+      n - 1, x, bytes,
+      if bytes { text.push_byte(out, y) } else { std.push_i64(out, i64.and(y, 1023)) }
+    )
+  } else {
+    out
+  }
+}
+
+fn there_and_back(ref s: Str, level: gzip.Level) -> Bool {
+  let n = Str.len(s);
+  let g = gzip.compress(s, level);
+  let z = gzip.zlib(s, level);
+  let r = gzip.deflate(s, level);
+  // What cannot be packed grows by five bytes for each 16384, and by the header.
+  let small = Str.len(g) <= n + 5 * (i64.div(n, 16384) + 1) + 18;
+  let good = small && gives(shown(n, gzip.decompress(g, n)), s)
+    && gives(shown(n, gzip.unzlib(z, n)), s) && gives(shown(n, gzip.inflate(r, n)), s)
+    && (n == 0 || gives(shown(n - 1, gzip.decompress(g, n - 1)), "long"));
+  let _ = Str.drop(g);
+  let _ = Str.drop(z);
+  let _ = Str.drop(r);
+  good
+}
+
+fn on_all_levels(s: Str) -> Bool {
+  let good = there_and_back(s, gzip.Level.fast) && there_and_back(s, gzip.Level.usual)
+    && there_and_back(s, gzip.Level.best);
+  let _ = Str.drop(s);
+  good
+}
+
+proc test.there_and_back() -> Bool {
+  on_all_levels("") && on_all_levels("a") && on_all_levels("abcabcabcabcabcabc")
+    && on_all_levels(noise(200000, 1, true, "")) && on_all_levels(noise(100000, 2, false, ""))
+    && on_all_levels(many("a", 300000, ""))
+    && on_all_levels(many("0123456789abcdefghijklmnopqrstuvwxyz", 9000, ""))
+}
+
+// A pack of zeros says nothing of its size; a hundred bytes of it cost no more than a hundred bytes of anything.
+proc test.a_bomb() -> Bool {
+  let s = many("\x00\x00\x00\x00\x00\x00\x00\x00", 1000000, "");
+  let g = gzip.compress(s, gzip.Level.usual);
+  let good = Str.len(g) < 10000 && gives(shown(100, gzip.decompress(g, 100)), "long")
+    && gives(shown(0, gzip.decompress(g, 0)), "long")
+    && gives(shown(-5, gzip.decompress(g, -5)), "long")
+    && gives(shown(8000000, gzip.decompress(g, 8000000)), s);
+  Str.drop(s);
+  Str.drop(g);
+  good
+}
+
+// Two hundred thousand blocks with nothing in them, and ten thousand members.
+proc test.many_small_ones() -> Bool {
+  let blocks = many("\x02\x08\x20\x80\x00", 50000, "");
+  let blocks = Str.concat(blocks, "\x03\x00");
+  let members = many(
+    "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\x4b\x04\x00\x43\xbe\xb7\xe8\x01\x00\x00\x00", 10000,
+    ""
+  );
+  let want = many("a", 10000, "");
+  let good = raw(blocks, "") && gives(shown(10000, gzip.decompress(members, 10000)), want)
+    && gives(shown(9999, gzip.decompress(members, 9999)), "long");
+  let padded = many("\x00", 100000, members);
+  let zeros = gives(shown(10000, gzip.decompress(padded, 10000)), want);
+  let dirty = Str.push(padded, 1);
+  let more = gives(shown(10000, gzip.decompress(dirty, 10000)), "no such format");
+  Str.drop(dirty);
+  Str.drop(blocks);
+  Str.drop(want);
+  good && zeros && more
+}

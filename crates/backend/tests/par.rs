@@ -7,7 +7,9 @@
 //! loses one, changes a result.
 
 mod common;
+use common::race::{End, Host, Machine, Module};
 use common::*;
+use vow_backend::Vectors;
 
 // ----- Random programs -----
 
@@ -340,6 +342,53 @@ fn compare(seeds: impl Iterator<Item = u64>, times: usize) {
             }
         }
     }
+    // The same in WebAssembly, where it is made of plain calls unless asked for. The workers take a
+    // while to start, so that every program gets one mode, and the other engines only a few.
+    let mode = |i: usize| NATIVE_MODES[i % NATIVE_MODES.len()];
+    let numbers: Vec<usize> = (0..programs.len()).collect();
+    let modules = parallel(&numbers, |i| emit_wasm_threads(&programs[*i].1, mode(*i)));
+    for (k, engine) in engines().into_iter().enumerate() {
+        let some = if k == 0 { modules.len() } else { modules.len().min(9) };
+        for (i, run) in run_wasm_batch_in(engine, &modules[..some]).into_iter().enumerate() {
+            let what = format!("{} {:?} in {engine}", programs[i].0, mode(i));
+            assert!(run.unwrap_or_else(|e| panic!("{what}: {e}")) == want[i], "{what} differs from the interpreter");
+        }
+    }
+    // And on a machine that sees a race.
+    parallel(&numbers, |i| {
+        let ((name, p), want) = (&programs[*i], &want[*i]);
+        for (optimize, seed) in [(false, 0), (true, 0), (true, 1), (true, 2)] {
+            let mut module = module_for_races(p, optimize);
+            if seed > 0 {
+                module.hurry();
+            }
+            let mut m = Machine::new(&module, Host { seed: seed + 10 * *i as u64, wakes: seed == 2, ..Host::default() });
+            let end = m.main();
+            assert!((end.clone(), &m.output) == (End::Returned(want.value()), &want.output), "{name} (optimize {optimize}), order {seed}: {end:?} for {}, {:?} for {:?}", want.value(), String::from_utf8_lossy(&m.output), String::from_utf8_lossy(&want.output));
+        }
+    });
+}
+
+/// A module for [`Machine`], which has no vectors.
+fn module_for_races(p: &Program, optimize: bool) -> Module {
+    let options = Options { optimize, bounds_checks: true, threads: true, vectors: Vectors::Off, ..Options::default() };
+    Module::new(&vow_backend::emit_wasm(p, &options).expect("emit"))
+}
+
+/// Runs a program that ends with 0 in many orders: none has a race, and each prints `text`.
+fn in_many_orders(name: &str, p: &Program, orders: u64, text: &str) {
+    for optimize in MODES {
+        let module = module_for_races(p, optimize);
+        let mut quick = module.clone();
+        quick.hurry();
+        let seeds: Vec<u64> = (0..orders).collect();
+        parallel(&seeds, |seed| {
+            let mut m = Machine::new(if seed % 4 == 0 { &module } else { &quick }, Host { seed: *seed, ..Host::default() });
+            let end = m.main();
+            let got = String::from_utf8_lossy(&m.output);
+            assert_eq!((end, &got[..]), (End::Returned(0), text), "{name} (optimize {optimize}), order {seed}");
+        });
+    }
 }
 
 #[test]
@@ -480,7 +529,7 @@ fn threads() -> bool {
 
 /// `make(n)` is a program with `Spawn` that prints `printed(n)` whatever its threads do, with work in
 /// proportion to `n`. It runs with little work in the interpreter, in `15 * times` orders, and with
-/// much natively, in all modes, `times` times each.
+/// much natively and in WebAssembly, in all modes, some times each.
 fn everywhere(name: &str, (few, many): (i64, i64), times: usize, make: impl Fn(i64) -> Program, printed: impl Fn(i64) -> Vec<i64>) {
     let text = |n| printed(n).iter().map(|x| format!("{x}\n")).collect::<String>();
     let p = make(few);
@@ -499,9 +548,22 @@ fn everywhere(name: &str, (few, many): (i64, i64), times: usize, make: impl Fn(i
             assert_eq!((String::from_utf8(output).unwrap(), status), (text(many), 0), "{name} {mode:?} run {i}");
         }
     }
-    let wasm = vow_backend::emit_wasm(&p, &Options { bounds_checks: true, ..Options::default() });
-    assert_eq!(wasm.map(|_| ()).map_err(|e| e.kind), Err(ErrorKind::Unsupported), "{name}: WebAssembly has no threads");
+    in_many_orders(name, &make(few), 20 * times as u64, &text(few));
+    let n = (many / WASM_LESS).max(few);
+    let p = make(n);
+    for (k, engine) in engines().into_iter().enumerate() {
+        let times = if k == 0 { times.min(3) } else { 1 };
+        let modules: Vec<Vec<u8>> = NATIVE_MODES.iter().flat_map(|mode| vec![emit_wasm_threads(&p, *mode); times]).collect();
+        for (i, run) in run_wasm_batch_in(engine, &modules).into_iter().enumerate() {
+            let mode = NATIVE_MODES[i / times];
+            let run = run.unwrap_or_else(|e| panic!("{name} {mode:?} in {engine}: {e}"));
+            assert_eq!((String::from_utf8(run.output).unwrap(), run.exit), (text(n), Exit::Return(0)), "{name} {mode:?} in {engine}");
+        }
+    }
 }
+
+/// How much less work the modules do than the executables: there are three engines.
+const WASM_LESS: i64 = 4;
 
 const LOCK: i64 = 1024;
 const COUNT: i64 = 1088;
@@ -530,6 +592,16 @@ fn change(at: i64, by: i64) -> Expr {
     store64(int(at), add(load64(int(at)), int(by)))
 }
 
+/// A store to a word that other threads look at without the lock, as a `Wait` does.
+fn store_word(at: i64, v: Expr) -> Expr {
+    prim(PrimOp::StoreWord, vec![int(at), v])
+}
+
+/// The same for a word that another thread may wait for.
+fn change_event(at: i64, by: i64) -> Expr {
+    store_word(at, add(load64(int(at)), int(by)))
+}
+
 /// The steps one after the other, and then `last`.
 fn seqs(fb: &mut Fb, steps: Vec<Expr>, last: Expr) -> Expr {
     steps.into_iter().rev().fold(last, |rest, s| fb.seq(s, rest))
@@ -551,7 +623,7 @@ struct Common {
 
 fn common(pb: &mut ProgramBuilder) -> Common {
     let finish = pb.func("finish", &[], Ty::Unit, |fb, _| {
-        seqs(fb, vec![lock(), change(DONE, 1), unlock(), wake(DONE, 1)], Expr::Unit)
+        seqs(fb, vec![lock(), change_event(DONE, 1), unlock(), wake(DONE, 1)], Expr::Unit)
     });
     let join = pb.declare("join", &[Ty::I64], Ty::Unit);
     pb.define(join, |fb, p| {
@@ -563,9 +635,10 @@ fn common(pb: &mut ProgramBuilder) -> Common {
         fb.seq(lock(), look)
     });
     let spin = pb.declare("spin", &[Ty::I64], Ty::Unit);
-    // The addition is one that no optimiser takes for nothing: it ends in memory nobody reads.
+    // The addition is one that no optimiser takes for nothing: it ends in memory nobody reads, and all
+    // threads may write.
     pb.define(spin, |fb, p| {
-        let more = fb.seq(store64(int(8), p[0].clone()), call(spin, vec![sub(p[0].clone(), int(1))]));
+        let more = fb.seq(store_word(8, p[0].clone()), call(spin, vec![sub(p[0].clone(), int(1))]));
         if_(le(p[0].clone(), int(0)), Expr::Unit, more, Ty::Unit)
     });
     Common { finish, join, spin }
@@ -609,7 +682,7 @@ fn a_wake_wakes_as_many_as_it_says() {
             let c = common(&mut pb);
             let sleep = pb.func("sleep", &[Ty::I64], Ty::Unit, |fb, p| {
                 // Until the event is another one than this thread saw when it counted itself.
-                let steps = vec![change(WAITING, 1), unlock(), wake(WAITING, 1), wait(EVENT, int(0)), call(c.finish, vec![])];
+                let steps = vec![change_event(WAITING, 1), unlock(), wake(WAITING, 1), wait(EVENT, int(0)), call(c.finish, vec![])];
                 let _ = p;
                 let rest = seqs(fb, steps, Expr::Unit);
                 fb.seq(lock(), rest)
@@ -630,7 +703,7 @@ fn a_wake_wakes_as_many_as_it_says() {
                     // Time to fall asleep.
                     call(c.spin, vec![int(n)]),
                     lock(),
-                    store64(int(EVENT), int(1)),
+                    store_word(EVENT, int(1)),
                     unlock(),
                     wake(EVENT, number),
                     call(c.join, vec![int(6)]),
@@ -640,6 +713,193 @@ fn a_wake_wakes_as_many_as_it_says() {
         };
         everywhere(&format!("wake {number}"), (1, 1_000_000), 3, make, |_| vec![6]);
     }
+}
+
+/// Every atomic access of the runtime and of `LoadWord` and `StoreWord` is needed, and so is every
+/// notification, but for [`NOT_NEEDED`]: with an ordinary access in its place, or without it,
+/// some program has a race, waits for ever or gives another result. So these programs reach all of
+/// them, and [`Machine`] sees what an engine on x86-64 would not.
+#[test]
+fn every_atomic_instruction_is_needed() {
+    let programs = [locks_and_events(), tree_on_threads()];
+    // How the first of some orders ends that does not end well.
+    let fails = |k: usize, module: &Module, orders: u64| {
+        let mut quick = module.clone();
+        quick.hurry();
+        (0..orders).find_map(|seed| {
+            let host = Host { seed, steps: 2_000_000, ..Host::default() };
+            let mut m = Machine::new(if seed % 8 == 7 { module } else { &quick }, host);
+            m.also("other", &[5]);
+            let end = m.main();
+            (end != End::Returned(0) || m.output != programs[k].1.as_bytes()).then(|| format!("order {seed}: {end:?}"))
+        })
+    };
+    for optimize in MODES {
+        for (k, (p, _)) in programs.iter().enumerate() {
+            assert_eq!(fails(k, &module_for_races(p, optimize), 240), None, "program {k}, optimize {optimize}");
+        }
+    }
+    // The runtime is the same in both programs and with both emitters, so that one module is enough to
+    // show it. The key is the number of the function, from the first of the runtime, or before that in
+    // one of the programs.
+    let mut changes: std::collections::BTreeMap<(isize, usize, u8), Vec<(usize, Module)>> = Default::default();
+    for (k, (p, _)) in programs.iter().enumerate() {
+        let module = module_for_races(p, false);
+        for (f, at, op) in module.atomics() {
+            if op == 0x01 || op == 0x02 {
+                continue; // Not to sleep is only slow.
+            }
+            let mut m = module.clone();
+            m.weaken((f, at, op));
+            let from_runtime = f as isize - module.runtime() as isize;
+            let key = if from_runtime < 0 { from_runtime - 1000 * k as isize } else { from_runtime };
+            changes.entry((key, at, op)).or_default().push((k, m));
+        }
+    }
+    // The locks: where each of the first four functions (a lock is taken and given back, by the runtime and
+    // for the program) is called.
+    let module = module_for_races(&programs[0].0, false);
+    let locks: Vec<(usize, usize)> = (0..4).flat_map(|i| module.calls(module.runtime() + i)).collect();
+    assert!(locks.len() >= 10, "{}", locks.len());
+    parallel(&locks, |at| {
+        let mut m = module.clone();
+        m.leave_out(*at);
+        assert!(fails(0, &m, 240).is_some(), "nothing shows that the call at {at:?} is needed");
+    });
+    let changes: Vec<_> = changes.into_iter().collect();
+    let left = parallel(&changes, |((f, at, op), all)| {
+        let name = if *f >= 0 { format!("{f} {op:#x}") } else { format!("{f}:{at} {op:#x}") };
+        let orders = if NOT_NEEDED.contains(&&name[..]) { 40 } else { 240 };
+        let found = all.iter().any(|(k, m)| fails(*k, m, orders).is_some());
+        (!found).then_some(name)
+    });
+    assert!(changes.len() > 60, "only {} instructions", changes.len());
+    let left: Vec<String> = left.into_iter().flatten().collect();
+    assert_eq!(left, NOT_NEEDED, "nothing shows that these of {} are needed", changes.len());
+}
+
+/// The function of the runtime and the instruction. Two notifications: a thread that waits
+/// for a record sleeps for a short time only (`Task`), and what nobody comes for its owner does itself
+/// (`WakePool`; see [`the_pool_wakes_up_again`]). And the exchange of `POOL`: who gets there has made a
+/// thread search when none did, and the next one can only do so when that is over, so the word `IDLE`
+/// gives the order.
+const NOT_NEEDED: [&str; 3] = ["9 0x0", "19 0x41", "19 0x0"];
+
+/// A program for the test above, and what it prints. The host calls `other` in another thread.
+fn locks_and_events() -> (Program, String) {
+    let mut pb = ProgramBuilder::new();
+    let c = common(&mut pb);
+    let tree = tree(&mut pb, c.spin);
+    let work = pb.func("work", &[Ty::I64], Ty::Unit, |fb, p| {
+        // The size may be any here, but not less than at the start.
+        let grown = fb.let_(Ty::I64, mem_grow(int(40_000)), |fb, at| {
+            let same = sub(load64(at.clone()), p[0].clone());
+            let steps = vec![store64(at.clone(), p[0].clone()), lock(), change(COUNT, 1), store64(int(COUNT), add(load64(int(COUNT)), same)), unlock()];
+            seqs(fb, steps, call(c.finish, vec![]))
+        });
+        if_(lt(mem_size(), int(INITIAL_MEMORY)), abort(int(1)), grown, Ty::Unit)
+    });
+    let other = pb.func("other", &[Ty::I64], Ty::I64, |fb, p| {
+        let x = load64(int(TEXT));
+        let size = if_(lt(mem_grow(int(0)), int(INITIAL_MEMORY)), abort(int(2)), Expr::Unit, Ty::Unit);
+        let sum = store64(int(COUNT), add(load64(int(COUNT)), mul(x, p[0].clone())));
+        seqs(fb, vec![size, lock(), sum, unlock(), call(c.finish, vec![])], int(0))
+    });
+    pb.export("other", other);
+    let mut p = main_of(pb, |fb| {
+        vec![
+            spawns(fb, work, 4, |i| vec![int(i + 1)]),
+            call(c.join, vec![int(5)]),
+            spawns(fb, work, 3, |i| vec![int(i + 1)]),
+            call(c.join, vec![int(8)]),
+            print(load64(int(COUNT))),
+            print(call(tree, vec![int(2)])),
+        ]
+    });
+    p.data.push((TEXT, 100i64.to_le_bytes().to_vec()));
+    (p, "507\n9\n".to_string())
+}
+
+/// Where these programs have the number 100 from the start.
+const TEXT: i64 = 2048;
+
+/// Another one, with `Par` in several threads, and in one of them again after a quiet time.
+fn tree_on_threads() -> (Program, String) {
+    let mut pb = ProgramBuilder::new();
+    let c = common(&mut pb);
+    let tree = tree(&mut pb, c.spin);
+    let thread = pb.func("thread", &[Ty::I64], Ty::Unit, |fb, p| {
+        fb.let_(Ty::I64, call(tree, vec![p[0].clone()]), |fb, x| {
+            let sum = store64(int(COUNT), add(load64(int(COUNT)), x));
+            seqs(fb, vec![lock(), sum, unlock()], call(c.finish, vec![]))
+        })
+    });
+    let other = pb.func("other", &[Ty::I64], Ty::I64, |_, _| int(0));
+    pb.export("other", other);
+    let p = main_of(pb, |fb| {
+        vec![
+            spawns(fb, thread, 2, |_| vec![int(3)]),
+            print(call(tree, vec![int(4)])),
+            call(c.join, vec![int(2)]),
+            print(load64(int(COUNT))),
+            call(c.spin, vec![int(2000)]),
+            // More threads than before, so that there are new ones.
+            spawns(fb, thread, 4, |_| vec![int(1)]),
+            print(call(tree, vec![int(3)])),
+            call(c.join, vec![int(6)]),
+            print(load64(int(COUNT))),
+        ]
+    });
+    (p, "81\n54\n27\n66\n".to_string())
+}
+
+/// The threads of the pool sleep when there is nothing to do, and what is pushed later wakes one:
+/// then the second of two calls can end before the first, which it never does in one thread.
+#[test]
+fn the_pool_wakes_up_again() {
+    let mut pb = ProgramBuilder::new();
+    let c = common(&mut pb);
+    let tree = tree(&mut pb, c.spin);
+    let say = pb.func("say", &[Ty::I64], Ty::Unit, |fb, p| seqs(fb, vec![call(c.spin, vec![int(3000)]), print(p[0].clone())], Expr::Unit));
+    let p = main_of(pb, |fb| {
+        let quiet = call(c.spin, vec![int(20_000)]);
+        let two = par(fb, vec![(Ty::Unit, say, vec![int(1)]), (Ty::Unit, say, vec![int(2)])], |_, _| Expr::Unit);
+        vec![print(call(tree, vec![int(2)])), quiet, two]
+    });
+    for optimize in MODES {
+        let mut module = module_for_races(&p, optimize);
+        module.hurry();
+        // How often the second call was the first to end.
+        let turned = |module: &Module| {
+            let seeds: Vec<u64> = (0..40).collect();
+            let turned = parallel(&seeds, |seed| {
+                let mut m = Machine::new(module, Host { seed: *seed, ..Host::default() });
+                assert_eq!(m.main(), End::Returned(0));
+                let text = String::from_utf8_lossy(&m.output);
+                assert!(["9\n1\n2\n", "9\n2\n1\n"].contains(&&text[..]), "{text}");
+                text.ends_with("1\n")
+            });
+            turned.iter().filter(|t| **t).count()
+        };
+        assert!(turned(&module) > 5, "{}", turned(&module));
+        let wake = module.atomics().into_iter().find(|(f, _, op)| (*f, *op) == (module.runtime() + 19, 0)).expect("the notification");
+        module.weaken(wake);
+        assert_eq!(turned(&module), 0, "without the notification of `WakePool`");
+    }
+}
+
+/// `tree(n)` is `3^n`, counted by as many calls, each of which takes a while.
+fn tree(pb: &mut ProgramBuilder, spin: FuncId) -> FuncId {
+    let tree = pb.declare("tree", &[Ty::I64], Ty::I64);
+    pb.define(tree, |fb, p| {
+        let less = || vec![sub(p[0].clone(), int(1))];
+        let more = par(fb, vec![(Ty::I64, tree, less()), (Ty::I64, tree, less()), (Ty::I64, tree, less())], |_, r| {
+            add(add(r[0].clone(), r[1].clone()), r[2].clone())
+        });
+        let one = fb.seq(call(spin, vec![int(60)]), int(1));
+        if_(eq(p[0].clone(), int(0)), one, more, Ty::I64)
+    });
+    tree
 }
 
 /// Two threads take turns, and each wakes the other: a wake-up that is lost ends it.
@@ -654,7 +914,7 @@ fn taking_turns() {
             let (me, n) = (p[0].clone(), p[1].clone());
             let mine = seqs(
                 fb,
-                vec![change(COUNT, 1), store64(int(EVENT), sub(int(1), me.clone())), unlock(), wake(EVENT, 1)],
+                vec![change(COUNT, 1), store_word(EVENT, sub(int(1), me.clone())), unlock(), wake(EVENT, 1)],
                 call(turn, vec![me.clone(), sub(n.clone(), int(1))]),
             );
             let other = seqs(fb, vec![unlock(), wait(EVENT, sub(int(1), me.clone()))], call(turn, vec![me.clone(), n.clone()]));

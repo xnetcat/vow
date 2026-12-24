@@ -1,0 +1,312 @@
+// Lines about what a program does, with a level and named values, for people or for machines.
+// `import "std/log.vow";`
+//
+// Each event is one line, written by one call, so the lines of several tasks do not mix. As text it is
+// `time=2026-01-31T23:59:59.123Z level=info msg="request done" status=200`, as JSON an object with the same names. An event below
+// the level of the log costs a comparison: nothing is put together and the clock is not read.
+//
+// No text that is logged can forge a second line or steer a terminal: control characters, among them ends of lines and escape,
+// come out as `\n` or `\u001b`, and bytes that are not UTF-8 as U+FFFD. Names may appear twice; nothing looks for that.
+
+import "std/io.vow";
+import "std/json.vow";
+import "std/time.vow";
+
+type log.Level { debug, info, warn, error }
+
+type log.Form { text, json }
+
+fn log.rank(level: log.Level) -> i64 {
+  match level {
+    debug => 0,
+    info => 1,
+    warn => 2,
+    error => 3,
+  }
+}
+
+fn log.level_name(level: log.Level) -> Str {
+  match level {
+    debug => "debug",
+    info => "info",
+    warn => "warn",
+    error => "error",
+  }
+}
+
+// The level with this name, in any case: for an option or a variable of the environment.
+fn log.parse_level(ref s: Str) -> option.Option(log.Level) {
+  if text.same_ignoring_case(s, "debug") {
+    option.Option.some(log.Level, log.Level.debug)
+  } else {
+    if text.same_ignoring_case(s, "info") {
+      option.Option.some(log.Level, log.Level.info)
+    } else {
+      if text.same_ignoring_case(s, "warn") || text.same_ignoring_case(s, "warning") {
+        option.Option.some(log.Level, log.Level.warn)
+      } else {
+        if text.same_ignoring_case(s, "error") {
+          option.Option.some(log.Level, log.Level.error)
+        } else {
+          option.Option.none(log.Level)
+        }
+      }
+    }
+  }
+}
+
+// ----- Values as text -----
+
+// The character at `i`, if it must not be written as it is: a control character, or one of the two other ends of lines
+// of Unicode. -1 for any other; `n` is its length.
+fn log.hidden_at(ref s: Str, i: i64, n: i64) -> i64 {
+  let b = text.byte_at(s, i);
+  if n == 1 {
+    if b < 32 || b == 127 { b } else { -1 }
+  } else {
+    let c = text.byte_at(s, i + 1);
+    if n == 2 {
+      if b == 194 && c < 160 { c } else { -1 }
+    } else {
+      let d = text.byte_at(s, i + 2);
+      if n == 3 && b == 226 && c == 128 && (d == 168 || d == 169) { 8064 + d } else { -1 }
+    }
+  }
+}
+
+fn log.push_hidden(out: Str, c: i64) -> Str {
+  if c < 32 {
+    json.push_control(out, c)
+  } else {
+    let out = json.push_all(out, "\\u");
+    let out = text.push_byte(out, text.hex_byte(i64.and(i64.shr_u(c, 12), 15)));
+    let out = text.push_byte(out, text.hex_byte(i64.and(i64.shr_u(c, 8), 15)));
+    let out = text.push_byte(out, text.hex_byte(i64.and(i64.shr_u(c, 4), 15)));
+    text.push_byte(out, text.hex_byte(i64.and(c, 15)))
+  }
+}
+
+// The characters of `s` from `i` on; those from `from` on are still to be appended.
+fn log.quoted_from(
+  out: Str, ref s: Str, from: i64, i: i64, ghost ok: Eq(Bool, 0 <= i, true)
+) -> Str
+  decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = Str.byte(s, i);
+    let n = if b < 128 { 1 } else { text.utf8_at(s, i) };
+    if n <= 0 {
+      let out = text.push_char(text.append_range(out, s, from, i), 65533);
+      if n < 0 && -4 < n {
+        log.quoted_from(out, s, i - n, i - n)
+      } else {
+        log.quoted_from(out, s, i + 1, i + 1)
+      }
+    } else {
+      let c = log.hidden_at(s, i, n);
+      if 0 <= c {
+        if n <= 4 {
+          log.quoted_from(log.push_hidden(text.append_range(out, s, from, i), c), s, i + n, i + n)
+        } else {
+          out
+        }
+      } else {
+        if b == 34 || b == 92 {
+          log.quoted_from(
+            text.push_byte(text.push_byte(text.append_range(out, s, from, i), 92), b), s, i + 1,
+            i + 1
+          )
+        } else {
+          if n <= 4 { log.quoted_from(out, s, from, i + n) } else { out }
+        }
+      }
+    }
+  } else {
+    text.append_range(out, s, from, Str.len(s))
+  }
+}
+
+// `s` as a string of JSON.
+fn log.push_quoted(out: Str, ref s: Str) -> Str {
+  text.push_byte(log.quoted_from(text.push_byte(out, 34), s, 0, 0), 34)
+}
+
+// Whether `s` from `i` on has only visible characters of ASCII that mean nothing in a line of text.
+fn log.is_plain(ref s: Str, i: i64, ghost ok: Eq(Bool, 0 <= i, true)) -> Bool
+  decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = Str.byte(s, i);
+    if 32 < b && b < 127 && b != 34 && b != 61 && b != 92 { log.is_plain(s, i + 1) } else { false }
+  } else {
+    true
+  }
+}
+
+// `s` as it is if it is one plain word, else in quotes.
+fn log.push_word(out: Str, ref s: Str) -> Str {
+  if 0 < Str.len(s) && log.is_plain(s, 0) { Str.concat(out, s) } else { log.push_quoted(out, s) }
+}
+
+// ----- Events -----
+
+// A line that is being put together. `on`: whether it will be written.
+type log.Event : Own {
+  mk(on: Bool, json: Bool, out: Str),
+}
+
+fn log.push_name(json: Bool, out: Str, ref name: Str) -> Str {
+  if json {
+    text.push_byte(log.push_quoted(text.push_byte(out, 44), name), 58)
+  } else {
+    text.push_byte(log.push_word(text.push_byte(out, 32), name), 61)
+  }
+}
+
+// Adds `name` and a text.
+fn log.str(e: log.Event, ref name: Str, ref value: Str) -> log.Event {
+  let mk(on, json, out) = e;
+  if on {
+    let out = log.push_name(json, out, name);
+    log.Event.mk(
+      on, json, if json { log.push_quoted(out, value) } else { log.push_word(out, value) }
+    )
+  } else {
+    log.Event.mk(on, json, out)
+  }
+}
+
+fn log.int(e: log.Event, ref name: Str, value: i64) -> log.Event {
+  let mk(on, json, out) = e;
+  if on {
+    log.Event.mk(on, json, std.push_i64(log.push_name(json, out, name), value))
+  } else {
+    log.Event.mk(on, json, out)
+  }
+}
+
+// `null` for a `NaN` or an infinity.
+fn log.num(e: log.Event, ref name: Str, value: f64) -> log.Event {
+  let mk(on, json, out) = e;
+  if on {
+    log.Event.mk(on, json, json.push_num(log.push_name(json, out, name), value))
+  } else {
+    log.Event.mk(on, json, out)
+  }
+}
+
+fn log.bool(e: log.Event, ref name: Str, value: Bool) -> log.Event {
+  let mk(on, json, out) = e;
+  if on {
+    let out = log.push_name(json, out, name);
+    log.Event.mk(on, json, json.push_all(out, if value { "true" } else { "false" }))
+  } else {
+    log.Event.mk(on, json, out)
+  }
+}
+
+// An event at a given time, in nanoseconds since 1970.
+fn log.event_at(form: log.Form, ns: i64, level: log.Level, ref message: Str) -> log.Event {
+  let t = time.rfc3339(ns);
+  let ms = time.floor_div(ns, 1000000) - time.floor_div(ns, 1000000000) * 1000;
+  let at = text.push_byte(
+    time.push_padded(text.push_byte(text.slice(t, 0, Str.len(t) - 1), 46), ms, 3), 90
+  );
+  let _ = Str.drop(t);
+  let name = log.level_name(level);
+  let e = match form {
+    text => {
+      let e = log.Event.mk(true, false, Str.concat("time=", at));
+      log.str(log.str(e, "level", name), "msg", message)
+    },
+    json => {
+      let e = log.Event.mk(true, true, Str.push(Str.concat("{\"time\":\"", at), 34));
+      log.str(log.str(e, "level", name), "msg", message)
+    },
+  };
+  let _ = Str.drop(at);
+  let _ = Str.drop(name);
+  e
+}
+
+// The line of an event, without an end; empty if the event is below the level of its log.
+fn log.line(e: log.Event) -> Str {
+  let mk(on, json, out) = e;
+  if on && json { text.push_byte(out, 125) } else { out }
+}
+
+// ----- Logs -----
+
+// Where the lines go, from which level on, and the fields that all of them have.
+type log.Log : Own {
+  mk(h: io.Handle, form: log.Form, least: log.Level, fields: Str),
+}
+
+// Writes to `h` the events from `least` on. `io.stderr()` is the usual handle.
+fn log.start(h: io.Handle, form: log.Form, least: log.Level) -> log.Log {
+  log.Log.mk(h, form, least, "")
+}
+
+proc log.close(l: log.Log) -> io.Done {
+  let mk(h, form, least, fields) = l;
+  Str.drop(fields);
+  io.close(h)
+}
+
+fn log.is_json(form: log.Form) -> Bool {
+  match form {
+    text => false,
+    json => true,
+  }
+}
+
+// From now on every event has this field, after its message.
+fn log.always(l: log.Log, ref name: Str, ref value: Str) -> log.Log {
+  let mk(h, form, least, fields) = l;
+  let e = log.str(log.Event.mk(true, log.is_json(form), fields), name, value);
+  let mk(on, json, fields) = e;
+  log.Log.mk(h, form, least, fields)
+}
+
+// Whether events of this level are written: to leave out work that only the log needs.
+fn log.takes(ref l: log.Log, level: log.Level) -> Bool {
+  log.rank(l.least) <= log.rank(level)
+}
+
+// An event of now. Add fields to it and give it to `log.send`.
+proc log.event(ref l: log.Log, level: log.Level, ref message: Str) -> log.Event {
+  if log.takes(l, level) {
+    let mk(on, json, out) = log.event_at(l.form, time.now(), level, message);
+    log.Event.mk(on, json, Str.concat(out, l.fields))
+  } else {
+    log.Event.mk(false, false, "")
+  }
+}
+
+proc log.debug(ref l: log.Log, ref message: Str) -> log.Event {
+  log.event(l, log.Level.debug, message)
+}
+
+proc log.info(ref l: log.Log, ref message: Str) -> log.Event {
+  log.event(l, log.Level.info, message)
+}
+
+proc log.warn(ref l: log.Log, ref message: Str) -> log.Event {
+  log.event(l, log.Level.warn, message)
+}
+
+proc log.error(ref l: log.Log, ref message: Str) -> log.Event {
+  log.event(l, log.Level.error, message)
+}
+
+// Writes the line of `e`, at once.
+proc log.send(ref l: log.Log, e: log.Event) -> io.Done {
+  let s = log.line(e);
+  if Str.len(s) == 0 {
+    Str.drop(s);
+    io.Done.ok
+  } else {
+    let s = std.push_newline(s);
+    let r = io.write_all(l.h, s);
+    Str.drop(s);
+    r
+  }
+}

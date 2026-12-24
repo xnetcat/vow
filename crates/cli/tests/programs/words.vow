@@ -1,0 +1,110 @@
+// `word.load`, `word.store` and `i64.mul_high` on pseudo-random numbers against the same made from single bytes and
+// from halves. The number that is printed at the end depends on all results; Node's big integers give the same one.
+import "std/crypto/word.vow";
+
+fn next(x: i64) -> i64 { (x * 6364136223846793005) + 1442695040888963407 }
+
+// A quarter of them is one of the numbers at the edges.
+fn number(x: i64) -> i64 {
+  let mixed = i64.xor(x, i64.shr_u(x, 29)) * 5871781006564002453;
+  match i64.and(i64.shr_u(x, 40), 15) {
+    0 => 0,
+    1 => 0 - 1,
+    2 => i64.shl(1, 63),
+    3 => i64.shl(1, 63) - 1,
+    _ => i64.xor(mixed, i64.shr_u(mixed, 32)),
+  }
+}
+
+// The high half of the product of two numbers from 0 to 2^64 - 1, from products of their halves.
+fn high_of_halves(a: i64, b: i64) -> i64 {
+  let a0 = word.low32(a);
+  let a1 = i64.shr_u(a, 32);
+  let b0 = word.low32(b);
+  let b1 = i64.shr_u(b, 32);
+  let mid = (a1 * b0) + i64.shr_u(a0 * b0, 32);
+  let low = (a0 * b1) + word.low32(mid);
+  (a1 * b1) + i64.shr_u(mid, 32) + i64.shr_u(low, 32)
+}
+
+// Eight bytes of `b` from `i` on, one by one.
+proc by_bytes(ref b: Bytes(40), i: i64) -> i64 {
+  loop (k: i64 = 0, x: i64 = 0) -> i64 {
+    if k < 8 {
+      let at = i + k;
+      let one = if 0 <= at with lo {
+        if at < 40 with hi { Bytes.get(40, b, at) } else { 0 }
+      } else {
+        0
+      };
+      continue(k + 1, i64.or(x, i64.shl(one, k * 8)))
+    } else {
+      break(x)
+    }
+  }
+}
+
+// How many bytes of `b` are not what they were in `old`, or in the eight from `i` on not those of `x`.
+proc strangers(ref b: Bytes(40), ref old: Bytes(40), i: i64, x: i64) -> i64 {
+  loop (at: i64 = 0, wrong: i64 = 0, ghost lo: Eq(Bool, 0 <= at, true)) -> i64 {
+    if at < 40 {
+      let k = at - i;
+      let want = if 0 <= k && k < 8 {
+        i64.and(i64.shr_u(x, k * 8), 255)
+      } else {
+        Bytes.get(40, old, at)
+      };
+      continue(at + 1, if Bytes.get(40, b, at) == want { wrong } else { wrong + 1 })
+    } else {
+      break(wrong)
+    }
+  }
+}
+
+proc load(ref b: Bytes(40), i: i64) -> i64 {
+  if 0 <= i with lo { if i <= 40 - 8 with hi { word.load(40, b, i, lo, hi) } else { 0 } } else { 0 }
+}
+
+proc store(b: Bytes(40), i: i64, x: i64) -> Bytes(40) {
+  if 0 <= i with lo {
+    if i <= 40 - 8 with hi { word.store(40, b, i, x, lo, hi) } else { b }
+  } else {
+    b
+  }
+}
+
+// From 0 to 32.
+fn place(x: i64) -> i64 {
+  i64.and(i64.shr_u(x, 32), 31) + i64.and(i64.shr_u(x, 38), 1)
+}
+
+type Round { mk(wrong: i64, sum: i64) }
+
+proc main() -> i64 {
+  let mk(wrong, sum) = loop (
+    n: i64 = 0, x: i64 = 1, b: Bytes(40) = Bytes.new(40, 0), wrong: i64 = 0, sum: i64 = 0
+  ) -> Round {
+    if n < 4000 {
+      let x1 = next(x);
+      let x2 = next(x1);
+      let p = number(x1);
+      let q = number(x2);
+      let i = place(x1);
+      let j = place(x2);
+      let old = word.put_bytes(40, Bytes.new(40, 0), 0, 40, b, 0, 40);
+      let b = store(b, i, p);
+      let w = strangers(b, old, i, p);
+      Bytes.drop(40, old);
+      let got = load(b, j);
+      let w = if got == by_bytes(b, j) { w } else { w + 1 };
+      let high = i64.mul_high(p, q);
+      let w = if high == high_of_halves(p, q) { w } else { w + 1 };
+      continue(n + 1, x2, b, wrong + w, (i64.xor(sum, got) * 6364136223846793005) + high)
+    } else {
+      Bytes.drop(40, b);
+      break(Round.mk(wrong, sum))
+    }
+  };
+  io.print_i64(sum);
+  wrong
+}

@@ -78,6 +78,25 @@ pub const STD_MODULES: &[(&str, &str)] = &[
     ("crypto/ecdh.vow", include_str!("../../../std/crypto/ecdh.vow")),
     ("crypto/keys.vow", include_str!("../../../std/crypto/keys.vow")),
     ("tls.vow", include_str!("../../../std/tls.vow")),
+    ("deque.vow", include_str!("../../../std/deque.vow")),
+    ("heap.vow", include_str!("../../../std/heap.vow")),
+    ("set.vow", include_str!("../../../std/set.vow")),
+    ("intset.vow", include_str!("../../../std/intset.vow")),
+    ("ordmap.vow", include_str!("../../../std/ordmap.vow")),
+    ("encoding.vow", include_str!("../../../std/encoding.vow")),
+    ("url.vow", include_str!("../../../std/url.vow")),
+    ("args.vow", include_str!("../../../std/args.vow")),
+    ("regex.vow", include_str!("../../../std/regex.vow")),
+    ("bigint.vow", include_str!("../../../std/bigint.vow")),
+    ("decimal.vow", include_str!("../../../std/decimal.vow")),
+    ("csv.vow", include_str!("../../../std/csv.vow")),
+    ("log.vow", include_str!("../../../std/log.vow")),
+    ("path.vow", include_str!("../../../std/path.vow")),
+    ("uuid.vow", include_str!("../../../std/uuid.vow")),
+    ("semver.vow", include_str!("../../../std/semver.vow")),
+    ("gzip.vow", include_str!("../../../std/gzip.vow")),
+    ("calendar.vow", include_str!("../../../std/calendar.vow")),
+    ("work.vow", include_str!("../../../std/work.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {
@@ -524,10 +543,14 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let program = vow_lower::lower_for(checked.checker.env(), target.backend())?;
+    let env = checked.checker.env();
+    let program = match target {
+        Target::Wasm => vow_lower::lower_wasm(env, options.threads)?,
+        native => vow_lower::lower_for(env, native.backend())?,
+    };
     let mut bytes = emit(checked, &program, target, options)?;
     if target == Target::Wasm {
-        web::describe_exports(&mut bytes, &vow_lower::interface(checked.checker.env()));
+        web::describe_exports(&mut bytes, &vow_lower::interface(env));
     }
     Ok(bytes)
 }

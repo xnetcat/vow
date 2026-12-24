@@ -145,8 +145,8 @@ Vow, before writing it.
 | `linux-x86_64` | a static executable | yes | yes |
 | `linux-arm64` | a static executable | not yet | not yet |
 | `macos-arm64` | an executable that uses only `libSystem`, signed ad hoc | not yet | not yet |
-| `wasm` | a WebAssembly module and nothing else | no | yes |
-| `web` | a directory for a web server: the module, its scripts and `index.html` | no | yes |
+| `wasm` | a WebAssembly module and nothing else | in workers | yes |
+| `web` | a directory for a web server: the module, its scripts and `index.html` | in workers | yes |
 
 Where there are no threads, `par let` runs in order, and a program that can reach a `spawn` or a channel does
 not build. Everything else is the same: a program prints the same bytes on each of them.
@@ -170,7 +170,7 @@ found what its tests did not. Expect to meet errors in the compiler. Besides:
 - Functions are passed down but not stored or returned; there are no traits, mutual recursion, universe
   polymorphism or integer types besides `i64`.
 - Native code is for x86-64 Linux, ARM64 Linux and ARM64 macOS. On ARM64 there are no threads and no vector
-  instructions yet. WebAssembly has no threads and no sockets.
+  instructions yet. WebAssembly has no sockets.
 - The cryptography for TLS is written in Vow and tested against OpenSSL, but nobody from outside has audited it
   ([`docs/TLS.md`](docs/TLS.md)).
 
@@ -228,7 +228,7 @@ makes a number wrong, endless recursion that the optimiser turns into a loop, an
 |---|---|
 | [`docs/AGENT_GUIDE.md`](docs/AGENT_GUIDE.md) | how to write Vow, for an agent |
 | [`docs/LANGUAGE.md`](docs/LANGUAGE.md) | the reference: syntax, types, ownership, proofs, runtime, targets, diagnostics |
-| [`docs/LIBRARY.md`](docs/LIBRARY.md) | vectors, lists, maps, sorting |
+| [`docs/LIBRARY.md`](docs/LIBRARY.md) | the library: containers, text, numbers and dates, programs |
 | [`docs/IO.md`](docs/IO.md), [`docs/WEB.md`](docs/WEB.md) | input and output; pages and servers |
 | [`docs/THREADS.md`](docs/THREADS.md), [`docs/FLOATS.md`](docs/FLOATS.md), [`docs/VECTORS.md`](docs/VECTORS.md) | threads; floating point; vector loops and narrow arrays |
 | [`docs/internals/`](docs/internals) | for work on the compiler: threads, vector pass, Wasm, speed |

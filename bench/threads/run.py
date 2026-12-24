@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """How much faster programs with several threads get with more processors: wall time and CPU
-time with 1, 2 and 4 of them, in Vow, C, Rust and C#. Standard library only; Linux."""
+time with 1, 2 and 4 of them, in Vow, C, Rust and C#, and in Vow as WebAssembly. With `--apps start,pingpong`,
+what starting a thread and handing a value to another cost, in Vow only. Standard library only; Linux."""
 
 import argparse
 import json
@@ -14,7 +15,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "release", "vow")))
 APPS = ["trees", "mandelbrot"]
-LANGS = {"vow": "vow", "c": "clang", "rust": "rustc", "cs": "dotnet"}
+CHANNELS = ["start", "pingpong"]
+LANGS = {"vow": "vow", "c": "clang", "rust": "rustc", "cs": "dotnet", "node": "node", "bun": "bun", "deno": "deno"}
+# Vow as WebAssembly: how each engine runs a script.
+ENGINES = {"node": ["node"], "bun": ["bun"], "deno": ["deno", "run", "-A"]}
+HOST = os.path.join(ROOT, "crates", "cli", "tests", "program.mjs")
 
 ENV = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1", DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1")
 
@@ -23,7 +28,10 @@ def build(app, lang, out):
     """Builds one program; returns the command that runs it."""
     path = os.path.join(out, f"{app}-{lang}")
     source = os.path.join(HERE, app)
-    if lang == "vow":
+    if lang in ENGINES:
+        path += ".wasm"
+        command = [VOW, "build", source + ".vow", "--target", "wasm", "--threads", "--no-cache", "-o", path]
+    elif lang == "vow":
         command = [VOW, "build", source + ".vow", "--target", "linux-x86_64", "--no-cache", "-o", path]
     elif lang == "c":
         command = ["clang", "-O2", "-pthread", source + ".c", "-o", path]
@@ -46,6 +54,8 @@ def build(app, lang, out):
     done = subprocess.run(command, capture_output=True, text=True, env=ENV)
     if done.returncode != 0:
         sys.exit(f"{' '.join(command)}:\n{done.stdout}{done.stderr}")
+    if lang in ENGINES:
+        return ENGINES[lang] + [HOST, path]
     return ["dotnet", os.path.join(path, "bin", f"{app}.dll")] if lang == "cs" else [path]
 
 
@@ -103,7 +113,7 @@ def main():
     langs = [lang for lang in args.langs.split(",") if shutil.which(LANGS[lang]) or lang == "vow"]
     results = {}
     for app in args.apps.split(","):
-        programs = {lang: build(app, lang, args.out) for lang in langs}
+        programs = {lang: build(app, lang, args.out) for lang in langs if app in APPS or lang == "vow" or lang in ENGINES}
         cases = [(lang, t) for lang in programs for t in counts]
         runs = {case: [] for case in cases}
         counted = {case: [] for case in cases}
@@ -118,7 +128,7 @@ def main():
                     counted[lang, t].append(cycles(programs[lang], t))
         if len(outputs) != 1:
             sys.exit(f"{app}: the programs print different things")
-        print(f"{app} (the best of {args.runs} runs)")
+        print(f"{app} (the best of {args.runs} runs)", flush=True)
         print(f"  {'':10}{'processors':>10}{'wall ms':>10}{'speed-up':>10}{'CPU ms':>10}"
               + f"{'10^6 cycles':>13}" * args.cycles)
         for lang, t in cases:
