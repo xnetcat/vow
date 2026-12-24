@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -43,37 +44,42 @@ fn rechecker_within_3x_of_kernel() {
     let ratio = tr.as_secs_f64() / tk.as_secs_f64().max(1e-9);
     // Printed only: one sample of each says little on a machine that does other work.
     eprintln!("timing (public APIs): {n} declarations; kernel {tk:?}, rechecker {tr:?}, ratio {ratio:.2}");
-    // The comparison that counts: the kernel already on its big stack (no thread per
-    // declaration) against the rechecker through its public API, which includes one
-    // hand-off to its own thread per declaration. Rounds alternate and the fastest of
-    // each side is kept, so that load from other processes does not decide the result.
+    // The comparison that counts: both on one thread with a big stack, so that neither hands anything to another
+    // thread, in the time that the processor worked for this thread. Rounds alternate and the fastest of each side
+    // is kept. So other work on the machine decides little.
     let job = Carry(elaborated);
-    let (mut best_k, mut best_r) = (Duration::MAX, Duration::MAX);
-    for _ in 0..7 {
-        let j = Carry(&job.0 as *const Vec<Elaborated>);
-        let tk2 = vow_kernel::with_big_stack(move || {
-            let j = j;
-            // SAFETY: `job` outlives this call, which joins before returning.
-            let es = unsafe { &*j.0 };
-            let t0 = Instant::now();
-            for e in es {
+    let Carry((best_k, best_r)) = vow_kernel::with_big_stack(move || {
+        let Carry(elaborated) = { job };
+        let (mut best_k, mut best_r) = (Duration::MAX, Duration::MAX);
+        for _ in 0..7 {
+            let start = worked();
+            for e in &elaborated {
                 let mut env = Env::new();
                 for d in &e.decls {
                     env.check_decl(d).expect("kernel accepts its own output");
                 }
             }
-            Carry(t0.elapsed())
-        })
-        .0;
-        best_k = best_k.min(tk2);
-        best_r = best_r.min(mine(&job.0));
-    }
+            let middle = worked();
+            mine(&elaborated);
+            best_k = best_k.min(middle - start);
+            best_r = best_r.min(worked() - middle);
+        }
+        Carry((best_k, best_r))
+    });
     let ratio2 = best_r.as_secs_f64() / best_k.as_secs_f64().max(1e-9);
     eprintln!("timing (kernel on one big stack, best of 7): kernel {best_k:?}, rechecker {best_r:?}, ratio {ratio2:.2}");
-    // About 2 in the optimised build, which is what people run, and 3.5 in a test build, where the
-    // small functions of the rechecker are not inlined.
-    let most = if cfg!(debug_assertions) { 5.0 } else { 3.0 };
-    assert!(ratio2 < most, "rechecker is {ratio2:.2}x the kernel on one stack (kernel {best_k:?}, rechecker {best_r:?})");
+    // It is about 1.
+    assert!(ratio2 < 3.0, "rechecker is {ratio2:.2}x the kernel on one stack (kernel {best_k:?}, rechecker {best_r:?})");
+}
+
+/// How long the processor has worked for this thread, where the system says that, and else the time.
+fn worked() -> Duration {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    let ran = std::fs::read_to_string("/proc/thread-self/schedstat").ok();
+    match ran.and_then(|t| t.split(' ').next()?.parse().ok()) {
+        Some(ns) => Duration::from_nanos(ns),
+        None => START.elapsed(),
+    }
 }
 
 /// Moves a value to and from the kernel's big-stack thread, which runs while the caller
