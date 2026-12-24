@@ -31,35 +31,35 @@
 use super::*;
 
 const LOCK: i64 = 0;
-const SENDERS: i64 = 8;
+pub(super) const SENDERS: i64 = 8;
 const RECEIVERS: i64 = 16;
-const CAP: i64 = 24;
+pub(super) const CAP: i64 = 24;
 const HEAD: i64 = 32;
-const LEN: i64 = 40;
-const REFUSES: i64 = 48;
-const READY: i64 = 56;
-const ROOM: i64 = 72;
+pub(super) const LEN: i64 = 40;
+pub(super) const REFUSES: i64 = 48;
+pub(super) const READY: i64 = 56;
+pub(super) const ROOM: i64 = 72;
 /// The second word of an event.
-const WAITING: i64 = 8;
+pub(super) const WAITING: i64 = 8;
 const VALUES: i64 = 88;
 
-fn at(c: &Expr, offset: i64) -> Expr {
+pub(super) fn at(c: &Expr, offset: i64) -> Expr {
     add(c.clone(), int(offset))
 }
 
-fn field(c: &Expr, offset: i64) -> Expr {
+pub(super) fn field(c: &Expr, offset: i64) -> Expr {
     load(at(c, offset))
 }
 
-fn change(c: &Expr, offset: i64, by: i64) -> Expr {
+pub(super) fn change(c: &Expr, offset: i64, by: i64) -> Expr {
     store(at(c, offset), add(field(c, offset), int(by)))
 }
 
-fn lock(c: &Expr) -> Expr {
+pub(super) fn lock(c: &Expr) -> Expr {
     prim(PrimOp::Lock, vec![at(c, LOCK)])
 }
 
-fn unlock(c: &Expr) -> Expr {
+pub(super) fn unlock(c: &Expr) -> Expr {
     prim(PrimOp::Unlock, vec![at(c, LOCK)])
 }
 
@@ -116,7 +116,7 @@ impl FnTable {
 
     /// `Chan.happens(c, event, n) -> Unit`: gives the lock back and wakes up to `n` threads
     /// that wait for the event at the offset `event`.
-    fn chan_happens(&mut self) -> FuncId {
+    pub(super) fn chan_happens(&mut self) -> FuncId {
         self.memo("Chan.happens", |_, _| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
             let (c, event, n) = (fb.p(0), fb.p(1), fb.p(2));
@@ -131,7 +131,7 @@ impl FnTable {
 
     /// `Chan.await(c, event) -> Unit`: gives the lock back, waits for the event, and takes the
     /// lock again. It may also return without the event.
-    fn chan_await(&mut self) -> FuncId {
+    pub(super) fn chan_await(&mut self) -> FuncId {
         self.memo("Chan.await", |_, _| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
             let (c, event) = (fb.p(0), fb.p(1));
@@ -141,7 +141,7 @@ impl FnTable {
                         vec![
                             change(&e, WAITING, 1),
                             unlock(&c),
-                            prim(PrimOp::Wait, vec![e.clone(), seen]),
+                            prim(PrimOp::Wait, vec![e.clone(), seen, int(-1)]),
                             lock(&c),
                         ],
                         change(&e, WAITING, -1),
@@ -152,22 +152,28 @@ impl FnTable {
         })
     }
 
+    /// Puts `x` into the ring, which has room, with the lock held, gives that back, and is `then`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn chan_put(&mut self, types: &Types, elem: Ty, fb: &mut Fb, c: &Expr, x: &Expr, happens: FuncId, then: Expr) -> Expr {
+        let stride = vec::vec_stride(types, elem);
+        let slot = wrapped(fb, c, add(field(c, HEAD), field(c, LEN)));
+        fb.let_(Ty::I64, slot, |fb, i| {
+            let value = self.store_val(types, elem, add(at(c, VALUES), mul(i, int(stride))), x.clone());
+            let steps = vec![value, change(c, LEN, 1), call(happens, vec![c.clone(), int(READY), int(1)])];
+            fb.seqs(steps, then)
+        })
+    }
+
     /// `chan.send(c, x)`, of the type `sent`.
     pub(crate) fn chan_send(&mut self, types: &Types, elem: Ty, erased: bool, sent: TypeId) -> FuncId {
         let name = format!("Chan.send({})", sent.0);
-        let stride = vec::vec_stride(types, elem);
         let (happens, wait) = (self.chan_happens(), self.chan_await());
         // With the lock held.
         let locked = self.memo(&format!("{name}.locked"), |t, me| {
             let mut fb = Fb::new(&[Ty::I64, elem]);
             let (c, x) = (fb.p(0), fb.p(1));
             let full = fb.seq(call(wait, vec![c.clone(), int(ROOM)]), call(me, vec![c.clone(), x.clone()]));
-            let slot = wrapped(&mut fb, &c, add(field(&c, HEAD), field(&c, LEN)));
-            let put = fb.let_(Ty::I64, slot, |fb, i| {
-                let value = t.store_val(types, elem, add(at(&c, VALUES), mul(i, int(stride))), x.clone());
-                let steps = vec![value, change(&c, LEN, 1), call(happens, vec![c.clone(), int(READY), int(1)])];
-                fb.seqs(steps, without(sent))
-            });
+            let put = t.chan_put(types, elem, &mut fb, &c, &x, happens, without(sent));
             let back = if erased { vec![] } else { vec![x] };
             let refused = fb.seq(unlock(&c), with(sent, back));
             let ty = Ty::Data(sent);
@@ -184,7 +190,7 @@ impl FnTable {
     }
 
     /// `Chan.take(c) -> value`: the first value, which there is; the lock is held.
-    fn chan_take(&mut self, types: &Types, elem: Ty) -> FuncId {
+    pub(super) fn chan_take(&mut self, types: &Types, elem: Ty) -> FuncId {
         let name = format!("Chan.take({elem:?})");
         let stride = vec::vec_stride(types, elem);
         self.memo(&name.clone(), |t, _| {

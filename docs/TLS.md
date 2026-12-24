@@ -93,6 +93,8 @@ in the older forms, without a password). It is an error when the key is not that
 `http.open`, and below that `tls.accept(h, id, protocol, wait, total)`. For HTTPS both come from the limits of
 HTTP: `wait` for each read or write of the handshake, and `total` for all of it.
 
+`http.serve_secure_until` ends when a token is stopped, and `tls.accept_until` and `tls.connect_until` are handshakes that do ([`THREADS.md`](THREADS.md), section 7).
+
 The files are read once. A new certificate needs a new start of the server.
 
 A server that shares a port among threads gives each its own copy of the key (`tls.clone_identity`). A

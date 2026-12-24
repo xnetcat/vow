@@ -163,7 +163,7 @@ Vow is young: one implementation, written for this language and its examples, wi
 found what its tests did not. Expect to meet errors in the compiler. Besides:
 
 - Arithmetic wraps around. An overflow that does not break a bound that is stated is not an error.
-- A `fn` is total; a `proc` may loop for ever, deadlock on channels or overflow the stack.
+- A `fn` is total; a `proc` may loop for ever, deadlock on channels or overflow the stack. `vow test --schedules` runs a test in many orders of its threads, or all, and finds deadlocks in them.
 - `auto` does no induction and does not look into recursive functions; such facts need lemmas.
 - Pure functions are passed down but not stored or returned (procs can be); there are no traits, `fn`s that call each other (procs can), universe
   polymorphism or integer types besides `i64`.
@@ -185,7 +185,7 @@ lines and test modules.
 | `crates/arith`, the solver behind `auto` | 3,301 lines | accept a false fact; both checkers take its word |
 | `crates/linear`, ownership | 1,310 lines | use after free, double free, leak; not re-checked |
 | `axiom`s in `std/` | 69 | 46 on arrays, byte buffers and strings, 21 on vectors (two of these name model functions), 2 on `i64.ctz` |
-| trusted `builtin`s in `std/` | 428 functions, 25 types; 295 and 12 of them are vectors, with no law about them | a signature that promises more than the code does |
+| trusted `builtin`s in `std/` | 444 functions, 26 types; 295 and 12 of them are vectors, with no law about them | a signature that promises more than the code does |
 
 Also trusted are the parser and desugaring (both checkers see their output), lowering with the runtime code
 of the builtins, the backends and the optimiser (tested against a reference interpreter), and whoever

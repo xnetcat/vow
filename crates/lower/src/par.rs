@@ -34,6 +34,8 @@ impl Lowerer<'_> {
             if *run == Run::Spawn {
                 self.may_be_spawned(cx, val, span)?;
             }
+            let mark = if *run == Run::Spawn { "spawn" } else { "par let" };
+            let at = self.at(cx, mark, span);
             cx.bind_args = true;
             let bound = self.lower_binding(cx, cur);
             cx.bind_args = false;
@@ -45,13 +47,18 @@ impl Lowerer<'_> {
                 match (value, run) {
                     (Expr::Call { func, args }, Run::Spawn) => {
                         self.concurrency.spawn = true;
-                        let func = if self.fns.threaded { self.spawned(func)? } else { func };
+                        let sig = self.sigs.get(&func).ok_or_else(|| internal(Span::NONE, "function without a signature"))?;
+                        let params = sig.locals.clone();
+                        let func = self.fns.spawned(func, &params);
                         spawned = Some((local, Expr::Spawn { func, args }));
                     }
                     (Expr::Call { func, args }, _) => calls.push(ParCall { local, func, args }),
                     (_, Run::Spawn) => return Err(internal(span, "a spawned value that is not a call")),
                     (v, _) => plain.push((local, v)),
                 }
+            }
+            if let Some(at) = at {
+                before.push((cx.fresh(Ty::Unit), at));
             }
             cur = body;
             if *run != Run::WithNext {
@@ -68,20 +75,6 @@ impl Lowerer<'_> {
         }
         before.extend(plain);
         Ok(before.into_iter().rev().fold(result, |acc, (local, v)| Expr::Let { local, val: Box::new(v), body: Box::new(acc) }))
-    }
-
-    /// The function that a new thread runs: `func`, and then it gives back what it holds of
-    /// the heap.
-    fn spawned(&mut self, func: FuncId) -> LResult<FuncId> {
-        let leave = self.fns.leave();
-        let sig = self.sigs.get(&func).ok_or_else(|| internal(Span::NONE, "function without a signature"))?;
-        let params = sig.locals.clone();
-        Ok(self.fns.memo(&format!("rt.spawned.{}", func.0), |_, _| {
-            let mut fb = Fb::new(&params);
-            let args = (0..params.len() as u32).map(|i| fb.p(i)).collect();
-            let body = fb.seq(call(func, args), call(leave, vec![]));
-            fb.finish("rt.spawned", Ty::Unit, body)
-        }))
     }
 
     /// The function that runs `main` and then makes the counters of live blocks exact.

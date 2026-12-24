@@ -251,6 +251,13 @@ A thread serves one connection at a time. `http.serve` uses several threads, and
 of them a state, such as a handle to what they share ([`THREADS.md`](THREADS.md), section 4). For a server of
 your own, `net.share_listener` gives each thread its own handle of the same listener.
 
+**Waiting that can be stopped.** `net.accept_until`, `connect_until`, `dial_until`, `lookup_until`, `fill_until`, `write_until` and `receive_until` take a `task.Stop` as their
+last argument ([`THREADS.md`](THREADS.md), section 7) and return `io.stopped()` when it is stopped or its deadline is over, whatever they wait for. Three things to know:
+
+- The limits of `net.set_timeouts` do not hold for them. For a limit of one operation give it a child with a deadline, `task.child_for(s, ns)`.
+- `net.accept_until` makes the listener one that does not wait, for everybody who shares it: from then on `net.accept` on it returns `io.timed_out()` when nobody is there.
+- After `io.stopped()` from `net.write_until` a part of the text may have been sent, so the connection is of no more use for a protocol.
+
 ## HTTP
 
 A server is a loop over connections, and in each a loop over requests. `http.next` gives a request
@@ -322,6 +329,8 @@ proc run(l: net.Listener) -> i64 {
 
 A client fetches one document with `http.fetch(url, limits)`, sends any request with `http.request`, or
 several on one connection with `http.connect` and `http.ask`. It has the same limits and is as strict.
+`http.fetch_until`, `http.request_until` and `http.connect_until` give up when a token is stopped, and `http.serve_until` is a server that ends with one, after the requests
+that have begun ([`THREADS.md`](THREADS.md), section 7).
 Redirections are not followed. An `https://` address is fetched with TLS from a server whose certificate this
 machine trusts, and `http.serve_secure` is a server with a certificate of its own: [`TLS.md`](TLS.md).
 
@@ -370,7 +379,7 @@ one of several. What the systems themselves do differently stays: the usual file
 
 ## What is trusted
 
-The declarations with `builtin` in the modules are believed, not proved. There are 40 and the type
+The declarations with `builtin` in the modules are believed, not proved. There are 41 and the type
 `io.Handle`. Each does one operation of the system, or one step on a string, and the comment on each says why it is safe. In general:
 
 - An address given to the system is the start of a `Bytes` or `Str` the program owns or borrows,

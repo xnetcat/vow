@@ -49,6 +49,7 @@ fn in_all_orders(name: &str, n: u64, src: &str, want: &str) {
     for (seed, run) in race_runs(&p, n / 2).into_iter().enumerate() {
         assert_eq!(run, (End::Returned(0), want.to_string(), 0, 0), "{name}, order {seed} in WebAssembly");
     }
+    in_planned_orders(name, &["std/chan.vow", &format!("{PRELUDE}{src}")], n, want);
 }
 
 /// Room for less than the threads want to send, for as much, and for more.

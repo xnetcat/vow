@@ -1006,6 +1006,10 @@ impl<'a> FuncGen<'a> {
                     let b = self.temp(d + 1)?;
                     self.asm.load(RSI, b);
                 }
+                if args.len() > 2 {
+                    let c = self.temp(d + 2)?;
+                    self.asm.load(RDX, c);
+                }
                 self.routine(match op {
                     PrimOp::Lock => Routine::Lock,
                     PrimOp::Unlock => Routine::Unlock,

@@ -42,6 +42,8 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--cases", "--cases N          make so many values for a test with parameters, not 200"),
     ("--seed", "--seed N           make other values"),
     ("--shrink", "--shrink SECONDS   look for smaller values that fail for at most this time, not 20 seconds"),
+    ("--schedules", "--schedules N      run a test with threads in up to N orders of them, and in all when there are no more"),
+    ("--order", "--order ORDER      run one test with threads again in the order that a failure printed"),
     ("--replay", "--replay CHOICES   run one case again, with the choices that a failure printed"),
     ("--check", "--check       write nothing; exit with 1 when a file is not in the layout"),
     ("--at", "--at LINE:COL what is at this place: its type, the goal, a name's signature and comment, what is in scope"),
@@ -106,13 +108,14 @@ CLAUDE.md, which tell coding agents how to work there.",
         name: "test",
         usage: "  vow test [FILE...] [--filter TEXT] [--json] [--timeout SECONDS] [--memory MIB] [--jobs N]
            [--cases N] [--seed N] [--shrink SECONDS] [--replay CHOICES]
-           [--rerun] [--no-cache] [--no-recheck] [--no-opt]",
+           [--schedules N] [--order ORDER] [--rerun] [--no-cache] [--no-recheck] [--no-opt]",
         about: "Runs every `proc test.NAME(..) -> Bool` of the files, without files those of the package here, each in a process of its
 own. `true` passes. One with parameters has to hold for all values: it runs with many, and the smallest that fail are printed.
+With --schedules one with threads runs in many orders of them, and the simplest that fails is told step by step.
 One that passed and cannot end otherwise is not run again. Exit status: 0 all passed, 1 one failed or a file does not check,
 2 usage or IO error.",
         options: &[
-            "--filter", "--timeout", "--memory", "--jobs", "--cases", "--seed", "--shrink", "--replay", "--rerun", "--json", "--no-cache", "--no-recheck", "--no-opt",
+            "--filter", "--timeout", "--memory", "--jobs", "--cases", "--seed", "--shrink", "--replay", "--schedules", "--order", "--rerun", "--json", "--no-cache", "--no-recheck", "--no-opt",
         ],
         example: "vow test --filter parse",
     },

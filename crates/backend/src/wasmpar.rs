@@ -382,7 +382,8 @@ impl Threads {
         let (params, results): (&[u8], &[u8]) = match p {
             Part::RawLock | Part::RawUnlock | Part::Task => (&[I32], &[]),
             Part::Lock | Part::Unlock | Part::Start | Part::Push | Part::Await => (&[I64], &[]),
-            Part::Wait | Part::Wake => (&[I64, I64], &[]),
+            Part::Wait => (&[I64, I64, I64], &[]),
+            Part::Wake => (&[I64, I64], &[]),
             Part::Init | Part::WakePool | Part::Search | Part::Refresh => (&[], &[]),
             Part::New | Part::Claim | Part::Take | Part::Look => (&[], &[I32]),
             Part::Fresh | Part::Pop => (&[], &[I64]),
@@ -665,6 +666,7 @@ impl Threads {
     /// accesses are promises about those of the same size.
     fn wait(&self, a: &mut Asm) {
         const SEEN: u32 = 1;
+        const LIMIT: u32 = 2;
         let (at, left) = (a.local(op::I32), a.local(op::I32));
         self.pointer(a, 0);
         a.set(at);
@@ -689,7 +691,7 @@ impl Threads {
         self.sleeping(a, Some(at), 0);
         a.get(at);
         a.get(SEEN);
-        a.i64(-1);
+        a.get(LIMIT);
         a.atomic(atomic::WAIT64, 0);
         a.op(op::DROP);
     }

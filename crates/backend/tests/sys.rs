@@ -455,6 +455,82 @@ fn a_connection_works_in_the_world_and_on_linux() {
     }
 }
 
+/// `poll` says which of two is ready, and stops at its limit; a pipe whose end to write to is closed is over; and a
+/// connection that must not wait says so.
+#[test]
+fn files_that_are_waited_for() {
+    let mut s = Steps::new();
+    let address = s.bytes(&[2, 0, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let length = s.bytes(&28u32.to_le_bytes());
+    let (yes, no) = (s.bytes(&[1, 0, 0, 0]), s.bytes(&[0, 0, 0, 0]));
+    let ask = |a: i64, b: i64, what: i64| [(a & 0xFFFF_FFFF) | what << 32, (b & 0xFFFF_FFFF) | 1 << 32];
+    let poll = |s: &mut Steps, a: i64, b: i64, what: i64, ms: i64| {
+        let words = ask(a, b, what);
+        s.push(store64(int(BUF), int(words[0])));
+        s.push(store64(int(BUF + 8), int(words[1])));
+        s.sys(SysOp::Poll, &[BUF, 2, ms]);
+        for i in 0..2 {
+            s.push(print(prim(PrimOp::ShrU, vec![load64(int(BUF + 8 * i)), int(48)])));
+        }
+    };
+    s.sys(SysOp::Pipe, &[BUF + 64, 0o2_000_000]);
+    s.push(print(load64(int(BUF + 64))));
+    poll(&mut s, 3, -1, 1, 0);
+    poll(&mut s, 3, -1, 1, 5);
+    s.sys(SysOp::Nonblock, &[3, 0x5421, yes]);
+    s.sys(SysOp::Socket, &[2, 1 | 0o2_000_000, 0]);
+    s.sys(SysOp::Bind, &[5, address, 16]);
+    s.sys(SysOp::Listen, &[5, 16]);
+    s.quietly(SysOp::Getsockname, &[5, BUF, length]);
+    s.say("port ");
+    s.push(print(add(mul(load8(int(BUF + 2)), int(256)), load8(int(BUF + 3)))));
+    poll(&mut s, 5, 3, 1, -1); // somebody connects
+    s.sys(SysOp::Accept, &[5, 0, 0, 0o2_000_000]);
+    s.sys(SysOp::Nonblock, &[6, 0x5421, yes]);
+    s.sys(SysOp::Read, &[6, BUF, 100]); // EAGAIN at once
+    poll(&mut s, 6, 3, 4, -1); // room to write
+    s.sys(SysOp::Write, &[6, yes, 1]);
+    poll(&mut s, 6, 3, 1, -1); // the answer
+    s.sys(SysOp::Read, &[6, BUF, 100]);
+    s.sys(SysOp::Read, &[6, BUF, 100]);
+    poll(&mut s, 6, 3, 1, 5);
+    s.sys(SysOp::Close, &[4]);
+    poll(&mut s, 6, 3, 1, -1); // POLLHUP
+    s.sys(SysOp::Nonblock, &[6, 0x5421, no]);
+    poll(&mut s, 99, 3, 1, -1); // POLLNVAL
+    let p = s.program(int(7));
+    let want = |port: &str| {
+        let first = format!("0\n{}\n0\n0\n0\n0\n0\n0\n0\n5\n0\n0\nport {port}\n", 3 | 4i64 << 32);
+        first + "1\n1\n0\n6\n0\n-11\n1\n4\n0\n1\n1\n1\n0\n5\n-11\n0\n0\n0\n0\n1\n0\n16\n0\n2\n32\n16\n"
+    };
+    let port = |out: &str| out.lines().find_map(|l| l.strip_prefix("port ").map(String::from)).expect("a port");
+
+    let mut it = Interpreter::new(&p).expect("valid");
+    it.world_mut().add_incoming(vec![Event::Pause(3_000_000), Event::Data(b"hello".to_vec()), Event::Silence, Event::Silence]);
+    assert_eq!(it.run_main().expect("runs"), Exit::Return(7));
+    let out = String::from_utf8(it.take_output()).expect("text");
+    assert_eq!(out, want(&port(&out)));
+
+    for mode in NATIVE_MODES {
+        let program = install(&p, mode);
+        let mut child = spawn(Command::new(&program.0).stdout(Stdio::piped()));
+        let mut out = child.stdout.take().expect("piped");
+        let mut text = String::new();
+        let mut byte = [0];
+        while !text.contains("port ") || !text.ends_with('\n') {
+            out.read_exact(&mut byte).expect("the port");
+            text.push(char::from(byte[0]));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", port(&text).parse().expect("a number"))).expect("connect");
+        client.read_exact(&mut byte).expect("the question");
+        client.write_all(b"hello").expect("send");
+        out.read_to_string(&mut text).expect("the rest");
+        assert_eq!(text, want(&port(&text)), "{mode:?}");
+        assert_eq!(child.wait().expect("wait").code(), Some(7));
+    }
+}
+
 /// A datagram arrives whole up to the longest that there is, and a longer one is `EMSGSIZE`. (macOS
 /// has a limit of 9216 bytes unless the socket asks for more, and drops one of IPv6 that is too long.)
 #[test]
@@ -746,16 +822,24 @@ fn every_operation_runs_on_every_target() {
     }
     let p = s.program(int(0));
     vow_backend::validate(&p).expect("valid");
-    let (out, _, n) = interp(&p, |_| {});
-    assert_eq!(n, SYS_TABLE.len() as u64);
+    // The two that would wait for ever on Linux (`files_that_are_waited_for`, and `tasks.rs` of the command line).
+    let waits = |op| matches!(op, SysOp::Poll | SysOp::Sigwait);
+    let table: Vec<_> = SYS_TABLE.iter().filter(|r| !waits(r.op)).collect();
+    let mut s = Steps::new();
+    for row in &table {
+        s.sys(row.op, &harmless(row.op));
+    }
+    let on_linux = s.program(int(0));
+    let (out, _, n) = interp(&on_linux, |_| {});
+    assert_eq!(n, table.len() as u64);
     let shown = String::from_utf8(out).expect("text");
     let results: Vec<i64> = shown.lines().map(|l| l.parse().expect("a number")).collect();
-    assert_eq!(results.len(), SYS_TABLE.len());
+    assert_eq!(results.len(), table.len());
     for mode in NATIVE_MODES {
-        let got = output(&mut Command::new(&install(&p, mode).0));
+        let got = output(&mut Command::new(&install(&on_linux, mode).0));
         let lines: Vec<i64> = String::from_utf8(got.stdout).expect("text").lines().map(|l| l.parse().expect("a number")).collect();
         assert_eq!(lines.len(), results.len(), "{:?}: {:?}", mode, got.status);
-        for ((row, here), there) in SYS_TABLE.iter().zip(&lines).zip(&results) {
+        for ((row, here), there) in table.iter().zip(&lines).zip(&results) {
             assert!(*here < 0 && *there < 0, "{}: {} on Linux, {} in the world", row.name, here, there);
         }
     }
@@ -991,7 +1075,7 @@ fn a_thread_that_fails_says_why_the_program_ends() {
         let fails = make(&mut b);
         let thread = b.func("thread", &[Ty::I64], Ty::Unit, |fb, a| fb.let_(Ty::I64, call(fails, vec![a[0].clone()]), |_, _| Expr::Unit));
         let main = b.func("main", &[], Ty::I64, |fb, _| {
-            let wait = prim(PrimOp::Wait, vec![int(64), int(0)]);
+            let wait = prim(PrimOp::Wait, vec![int(64), int(0), int(-1)]);
             let two = fb.seq(Expr::Spawn { func: thread, args: vec![int(1)] }, Expr::Spawn { func: thread, args: vec![int(2)] });
             let both = fb.seq(two, wait);
             fb.seq(both, int(0))

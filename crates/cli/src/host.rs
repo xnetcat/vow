@@ -223,3 +223,86 @@ impl Default for Watch {
         Watch::new()
     }
 }
+
+/// Keeps this thread, and those that it starts, on one processor at a time, until it is dropped: when only one of them
+/// does something at a time, waking another processor for each is most of the work. Only Linux can.
+pub struct OneProcessor {
+    #[cfg(target_os = "linux")]
+    all: Option<Processors>,
+    #[cfg(target_os = "linux")]
+    since: std::time::Instant,
+}
+
+/// A bit for each processor, as the system has them.
+#[cfg(target_os = "linux")]
+type Processors = [u64; 128];
+
+#[cfg(target_os = "linux")]
+extern "C" {
+    fn sched_getaffinity(thread: i32, size: usize, processors: *mut u64) -> i32;
+    fn sched_setaffinity(thread: i32, size: usize, processors: *const u64) -> i32;
+    fn sched_getcpu() -> i32;
+}
+
+#[cfg(target_os = "linux")]
+impl OneProcessor {
+    pub fn here() -> OneProcessor {
+        let mut all: Processors = [0; 128];
+        // SAFETY: the call writes at most as many bytes as it is told, and `all` has them.
+        let got = unsafe { sched_getaffinity(0, size_of::<Processors>(), all.as_mut_ptr()) };
+        let one = OneProcessor { all: (got >= 0).then_some(all), since: std::time::Instant::now() };
+        one.choose();
+        one
+    }
+
+    /// Now and then chooses again: the processor may have got something else to do.
+    pub fn again(&mut self) {
+        if self.since.elapsed() > std::time::Duration::from_millis(50) {
+            self.free();
+            self.choose();
+            self.since = std::time::Instant::now();
+        }
+    }
+
+    fn choose(&self) {
+        if self.all.is_none() {
+            return;
+        }
+        // The system chooses a processor when a thread wakes up.
+        std::thread::sleep(std::time::Duration::from_micros(1));
+        // SAFETY: a call without arguments that has no effect.
+        let here = unsafe { sched_getcpu() };
+        let mut only: Processors = [0; 128];
+        if let Some(word) = usize::try_from(here).ok().and_then(|h| only.get_mut(h / 64)) {
+            *word = 1 << (here % 64);
+            Self::set(&only);
+        }
+    }
+
+    fn free(&self) {
+        if let Some(all) = &self.all {
+            Self::set(all);
+        }
+    }
+
+    fn set(processors: &Processors) {
+        // SAFETY: the call reads as many bytes as it is told, and `processors` has them. That it fails does no harm.
+        unsafe { sched_setaffinity(0, size_of::<Processors>(), processors.as_ptr()) };
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for OneProcessor {
+    fn drop(&mut self) {
+        self.free();
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl OneProcessor {
+    pub fn here() -> OneProcessor {
+        OneProcessor {}
+    }
+
+    pub fn again(&mut self) {}
+}

@@ -1,0 +1,587 @@
+// Tasks that end together, waiting that can be stopped, and limits of time.
+// `import "std/task.vow";`
+//
+// A `task.Stop` is a token that says "stop". Whoever may have to stop early borrows one, asks it
+// with `task.stopped`, and waits with the functions here, which take the token and return when it is stopped.
+// Nobody is stopped from outside: a task ends by returning, so everything that it owns is freed as always.
+//
+// A token can have a deadline, at which it is stopped by itself. A child (`task.child`) is stopped
+// with its parent and not the other way round, and ends no later. `task.share` makes one more handle to the same
+// token, for another thread; every handle is given back with `task.drop`.
+//
+// `task.all`, `task.race` and the others run a function many times at once and return when every call has
+// returned. So the function may borrow from around it, and nothing goes on behind the back of the caller. The calls run on
+// threads of their own, at most `limit` at a time, not on those of `par let`: they may wait, and a piece of
+// computation is better off with `std/par.vow`. A `par let` inside of a task is fine.
+//
+// docs/THREADS.md, section 7.
+
+import "std/chan.vow";
+import "std/shared.vow";
+import "std/vec.vow";
+import "std/deque.vow";
+import "std/option.vow";
+import "std/time.vow";
+import "std/random.vow";
+
+builtin type task.Stop : Own;
+
+// ----- What the compiler gives -----
+// Times are of `time.monotonic()`; a wait of a negative number of nanoseconds has no limit. The procs that wait may return early.
+
+builtin proc task.make(until: i64) -> task.Stop;
+builtin proc task.sprout(ref parent: task.Stop, until: i64) -> task.Stop;
+builtin proc task.flag(ref s: task.Stop) -> Bool;
+builtin proc task.until(ref s: task.Stop) -> i64;
+builtin proc task.pause_once(ref s: task.Stop, ns: i64) -> Unit;
+builtin proc task.ticket(ref s: task.Stop) -> i64;
+
+// `stopped`: the token was stopped before anything came.
+type task.Got(T: Own) : Own {
+  stopped,
+  closed,
+  got(value: T),
+}
+
+// `stopped`: the token was stopped before there was room. `refused`: every receiver is gone. Both give the value back.
+type task.Sent(T: Own) : Own {
+  sent,
+  stopped(value: T),
+  refused(value: T),
+}
+
+// Here `stopped` only means that nothing came, or that there was no room.
+builtin proc task.recv_once(ghost T: Own, ref r: chan.Receiver(T), ref s: task.Stop, ns: i64) -> task.Got(T);
+builtin proc task.send_once(ghost T: Own, ref c: chan.Sender(T), ref s: task.Stop, value: T, ns: i64) -> task.Sent(T);
+// 1 when `h` is ready to be read, or written, and 0 when it is not.
+builtin proc task.ready_once(ref s: task.Stop, ref h: io.Handle, writing: Bool, ns: i64) -> io.Value;
+
+// Calls `run` with 0 to `n - 1`, all at once, and waits for all of them.
+builtin proc task.threads(n: i64, run: proc(i: i64) -> Unit) -> Unit;
+
+// `rt_sigprocmask(how, set)` for this thread and those that it starts from now on. With 0 for `how` a signal of the set
+// waits until somebody asks for it, instead of ending the program; 1 is the way back. Safe: it reads the eight bytes.
+builtin proc task.mask_once(how: i64, ref set: Bytes(8)) -> io.Done;
+// Waits for a signal of the set, and is its number. Safe in the same way.
+builtin proc task.signal_once(ref set: Bytes(8)) -> io.Value;
+
+// ----- Tokens -----
+
+// The deadline of a token that has none.
+fn task.never() -> i64 { 9223372036854775807 }
+
+// The time in `ns` nanoseconds.
+proc task.in_ns(ns: i64) -> i64 { time.after(time.monotonic(), ns) }
+
+proc task.new() -> task.Stop { task.make(task.never()) }
+
+// A token that is stopped in `ns` nanoseconds at the latest.
+proc task.new_for(ns: i64) -> task.Stop { task.make(task.in_ns(ns)) }
+
+proc task.child(ref parent: task.Stop) -> task.Stop { task.sprout(parent, task.never()) }
+proc task.child_for(ref parent: task.Stop, ns: i64) -> task.Stop { task.sprout(parent, task.in_ns(ns)) }
+
+// One more handle to the same token.
+builtin proc task.share(ref s: task.Stop) -> task.Stop;
+
+// Stops the token and all that come from it, for good, and wakes everybody who waits with one of them.
+builtin proc task.stop(ref s: task.Stop) -> Unit;
+
+// Gives a handle back. That stops nothing.
+builtin proc task.drop(s: task.Stop) -> Unit;
+
+// The nanoseconds that are left: 0 when it is stopped, and `task.never()` when there is no deadline.
+proc task.left(ref s: task.Stop) -> i64 {
+  if task.flag(s) { 0 } else {
+    let until = task.until(s);
+    if until == task.never() { until } else {
+      let left = until - time.monotonic();
+      if left < 0 { 0 } else { left }
+    }
+  }
+}
+
+// Whether to stop. This reads one word, and the clock if there is a deadline.
+proc task.stopped(ref s: task.Stop) -> Bool { task.left(s) == 0 }
+
+// ----- Waiting -----
+
+// The next value of a channel. When the token is stopped it takes nothing, not even what is there.
+proc task.recv(ghost T: Own, ref r: chan.Receiver(T), ref s: task.Stop) -> task.Got(T) {
+  loop () -> task.Got(T) {
+    let left = task.left(s);
+    if left == 0 { break(task.Got.stopped(T)) } else {
+      match task.recv_once(T, r, s, if left == task.never() { -1 } else { left }) {
+        stopped => continue(),
+        closed => break(task.Got.closed(T)),
+        got(value) => break(task.Got.got(T, value)),
+      }
+    }
+  }
+}
+
+// Sends `value`, and waits while the channel is full.
+proc task.send(ghost T: Own, ref c: chan.Sender(T), ref s: task.Stop, value: T) -> task.Sent(T) {
+  loop (value: T = value) -> task.Sent(T) {
+    let left = task.left(s);
+    if left == 0 { break(task.Sent.stopped(T, value)) } else {
+      match task.send_once(T, c, s, value, if left == task.never() { -1 } else { left }) {
+        sent => break(task.Sent.sent(T)),
+        stopped(value) => continue(value),
+        refused(value) => break(task.Sent.refused(T, value)),
+      }
+    }
+  }
+}
+
+// Waits until reading from `h`, or writing to it, does not wait, or is over; no longer than `ns` nanoseconds if that is positive (then it
+// is the error `io.timed_out()`), and no longer than until the token is stopped (`io.stopped()`).
+proc task.ready(ref s: task.Stop, ref h: io.Handle, writing: Bool, ns: i64) -> io.Done {
+  let end = if 0 < ns { task.in_ns(ns) } else { task.never() };
+  loop () -> io.Done {
+    let left = task.left(s);
+    if left == 0 { break(io.Done.error(io.stopped())) } else {
+      let more = if end == task.never() { end } else { end - time.monotonic() };
+      if more <= 0 { break(io.Done.error(io.timed_out())) } else {
+        let least = if left < more { left } else { more };
+        match task.ready_once(s, h, writing, if least == task.never() { -1 } else { least }) {
+          ok(so) => if so == 0 { continue() } else { break(io.Done.ok) },
+          error(code) => break(io.Done.error(code)),
+        }
+      }
+    }
+  }
+}
+
+// Waits for so many nanoseconds, and says whether it did: `false` when the token was stopped before.
+proc task.sleep(ref s: task.Stop, ns: i64) -> Bool {
+  let end = task.in_ns(ns);
+  loop () -> Bool {
+    let left = task.left(s);
+    if left == 0 { break(false) } else {
+      let more = end - time.monotonic();
+      if ns <= 0 { break(true) } else if more <= 0 { break(true) } else {
+        task.pause_once(s, if left < more { left } else { more });
+        continue()
+      }
+    }
+  }
+}
+
+// Waits until the token is stopped.
+proc task.wait(ref s: task.Stop) -> Unit {
+  loop () -> Unit {
+    let left = task.left(s);
+    if left == 0 { break(Unit.unit) } else {
+      task.pause_once(s, if left == task.never() { -1 } else { left });
+      continue()
+    }
+  }
+}
+
+// `stopped`: the function was not called, and here is its argument.
+type task.Used(A: Own, R: Own) : Own {
+  stopped(a: A),
+  used(r: R),
+}
+
+// `shared.use` that does not wait for the cell longer than until the token is stopped.
+proc task.use(
+  ghost S: Own, ghost A: Own, ghost R: Own, ref c: shared.Cell(S), ref s: task.Stop, a: A, f: proc(s: S, a: A) -> shared.Did(S, R),
+) -> task.Used(A, R) {
+  let cell(back, out) = c;
+  match task.recv(S, out, s) {
+    got(value) => {
+      let did(value, r) = f(value, a);
+      shared.put_back(S, back, value);
+      task.Used.used(A, R, r)
+    }
+    stopped => task.Used.stopped(A, R, a),
+    // Never: the handle has a sender of the channel.
+    closed => task.Used.stopped(A, R, a),
+  }
+}
+
+// `shared.read` in the same way.
+proc task.read(
+  ghost S: Own, ghost A: Own, ghost R: Own, ref c: shared.Cell(S), ref s: task.Stop, a: A, f: proc(ref s: S, a: A) -> R,
+) -> task.Used(A, R) {
+  task.use(S, A, R, c, s, a, proc(value: S, a: A) => { let r = f(value, a); shared.Did.did(S, R, value, r) })
+}
+
+// ----- Signals -----
+
+proc task.watch(s: task.Stop, set: Bytes(8)) -> Unit {
+  loop () -> Unit {
+    match task.signal_once(set) {
+      ok(signal) => break(Unit.unit),
+      error(code) => if code == io.interrupted() { continue() } else { break(Unit.unit) },
+    }
+  };
+  task.stop(s);
+  task.drop(s);
+  // The next one ends the program, as long as there is a thread that it can reach.
+  let done = task.mask_once(1, set);
+  Bytes.drop(8, set);
+  let end = task.new();
+  task.wait(end);
+  task.drop(end)
+}
+
+// Stops the token at the first SIGINT (Ctrl-C) or SIGTERM. A second one ends the program at once, as without this call.
+// To be called before the first `spawn`, `par let` or group: a thread that runs already is reached by signals as before.
+proc task.on_signals(ref s: task.Stop) -> io.Done {
+  let set = Bytes.set(8, Bytes.set(8, Bytes.new(8, 0), 0, 2), 1, 64);
+  match task.mask_once(0, set) {
+    ok => { spawn task.watch(task.share(s), set); io.Done.ok }
+    error(code) => { Bytes.drop(8, set); io.Done.error(code) }
+  }
+}
+
+// ----- Groups -----
+
+// `task.threads` for a function that borrows.
+proc task.start(n: i64, run: proc(i: i64) -> Unit) -> Unit { task.threads(n, run) }
+
+// The number of threads for `n` calls.
+fn task.crew(n: i64, limit: i64) -> i64 {
+  if limit < 1 { if n < 1 { 0 } else { 1 } } else if n < limit { n } else { limit }
+}
+
+// Sends into a channel that has room and a receiver.
+proc task.give(ghost T: Own, ref c: chan.Sender(T), x: T) -> Unit {
+  match chan.send(T, c, x) {
+    sent => Unit.unit,
+    refused(x) => task.give(T, c, x),
+  }
+}
+
+// A result with the number that it belongs to.
+type task.At(T: Own) : Own { at(i: i64, value: T) }
+
+// `all` followed by the elements of `more`, last one first.
+proc task.pour(ghost T: Own, all: vec.Vec(T), more: vec.Vec(T)) -> vec.Vec(T) {
+  loop (all: vec.Vec(T) = all, more: vec.Vec(T) = more) -> vec.Vec(T) {
+    if 0 < vec.len(T, more) {
+      let removed(rest, x) = vec.take_last(T, more);
+      continue(vec.push(T, all, x), rest)
+    } else {
+      vec.free(T, more, auto);
+      break(all)
+    }
+  }
+}
+
+// The values in the order of their numbers, which are 0 to `n - 1`, each once.
+proc task.order(ghost T: Own, v: vec.Vec(task.At(T))) -> vec.Vec(T) {
+  let n = vec.len(task.At(T), v);
+  // Every exchange puts a value where it stays, and the first number is to be the last one.
+  let v = loop (v: vec.Vec(task.At(T)) = v, j: i64 = 0) -> vec.Vec(task.At(T)) {
+    if 0 <= j && j < vec.len(task.At(T), v) with hj {
+      let i = vec.len(task.At(T), v) - 1 - vec.at(task.At(T), v, j).i;
+      if i == j { continue(v, j + 1) }
+      else if 0 <= i && i < vec.len(task.At(T), v) with hi { continue(vec.exchange(task.At(T), v, i, j), j) }
+      else { continue(v, j + 1) }
+    } else { break(v) }
+  };
+  loop (v: vec.Vec(task.At(T)) = v, out: vec.Vec(T) = vec.with_capacity(T, n)) -> vec.Vec(T) {
+    if 0 < vec.len(task.At(T), v) {
+      let removed(rest, last) = vec.take_last(task.At(T), v);
+      let at(i, value) = last;
+      continue(rest, vec.push(T, out, value))
+    } else {
+      vec.free(task.At(T), v, auto);
+      break(out)
+    }
+  }
+}
+
+// What the threads of a group have made: a vector from each. All of them have ended.
+proc task.gather(ghost T: Own, r: chan.Receiver(vec.Vec(task.At(T)))) -> vec.Vec(T) {
+  loop (r: chan.Receiver(vec.Vec(task.At(T))) = r, all: vec.Vec(task.At(T)) = vec.new(task.At(T))) -> vec.Vec(T) {
+    match chan.stop(vec.Vec(task.At(T)), r) {
+      stopped => break(task.order(T, all)),
+      left(some, r) => continue(r, task.pour(task.At(T), all, some)),
+    }
+  }
+}
+
+// `run(i)` for every `i` from 0 to `n - 1`, at most `limit` at a time. A thread that is done with one takes the next, so a lower number
+// never starts after a higher one. The results are in the order of the numbers.
+proc task.all(ghost T: Own, n: i64, limit: i64, run: proc(i: i64) -> T) -> vec.Vec(T) {
+  let crew = task.crew(n, limit);
+  if 0 < crew {
+    let ends(send, come) = chan.new(vec.Vec(task.At(T)), crew);
+    let next = task.new();
+    task.start(crew, proc(k: i64) => {
+      let mine = loop (v: vec.Vec(task.At(T)) = vec.new(task.At(T))) -> vec.Vec(task.At(T)) {
+        let i = task.ticket(next);
+        if i < n { let x = run(i); continue(vec.push(task.At(T), v, task.At.at(T, i, x))) } else { break(v) }
+      };
+      task.give(vec.Vec(task.At(T)), send, mine)
+    });
+    task.drop(next);
+    chan.close(vec.Vec(task.At(T)), send);
+    task.gather(T, come)
+  } else { vec.new(T) }
+}
+
+// Calls `run` for every element of `v`, at most `limit` at a time, until `s` is stopped, and says whether it was called for all.
+proc task.each(ghost T: Own, ref v: vec.Vec(T), limit: i64, ref s: task.Stop, run: proc(i: i64, ref x: T) -> Unit) -> Bool {
+  // Stopped when an element was left out.
+  let next = task.new();
+  task.start(task.crew(vec.len(T, v), limit), proc(k: i64) => loop () -> Unit {
+    let i = task.ticket(next);
+    if 0 <= i && i < vec.len(T, v) with some {
+      if task.stopped(s) { task.stop(next); break(Unit.unit) } else { run(i, vec.at(T, v, i)); continue() }
+    } else { break(Unit.unit) }
+  });
+  let whole = if task.flag(next) { false } else { true };
+  task.drop(next);
+  whole
+}
+
+type task.Result(T: Own, E: Own) : Own {
+  ok(value: T),
+  error(error: E),
+}
+
+// The first value in a channel, whose senders are gone, and the others to `drop`.
+proc task.first(ghost T: Own, r: chan.Receiver(T), drop: proc(x: T) -> Unit) -> option.Owned(T) {
+  let first = match chan.recv(T, r) { closed => option.Owned.none(T), got(x) => option.Owned.some(T, x) };
+  chan.finish(T, r, drop);
+  first
+}
+
+// As `task.all`, for calls that can fail. The first error, in time, is the result: it stops the token that the other calls have, a child of `s`,
+// and no more are started. `drop` gets the results that are not wanted then. If `s` is stopped, the calls that are left still happen, with a token
+// that is stopped.
+proc task.all_ok(
+  ghost T: Own, ghost E: Own, n: i64, limit: i64, ref s: task.Stop,
+  run: proc(i: i64, ref s: task.Stop) -> task.Result(T, E), drop: proc(r: task.Result(T, E)) -> Unit,
+) -> task.Result(vec.Vec(T), E) {
+  let crew = task.crew(n, limit);
+  if 0 < crew {
+    let ends(send, come) = chan.new(vec.Vec(task.At(T)), crew);
+    let ends(fail, failed) = chan.new(E, crew);
+    let group = task.child(s);
+    // Stopped by an error, and only by that.
+    let next = task.new();
+    task.start(crew, proc(k: i64) => {
+      let mine = loop (v: vec.Vec(task.At(T)) = vec.new(task.At(T))) -> vec.Vec(task.At(T)) {
+        let i = task.ticket(next);
+        if task.flag(next) { break(v) } else if i < n {
+          match run(i, group) {
+            ok(x) => continue(vec.push(task.At(T), v, task.At.at(T, i, x))),
+            error(e) => { task.give(E, fail, e); task.stop(next); task.stop(group); break(v) }
+          }
+        } else { break(v) }
+      };
+      task.give(vec.Vec(task.At(T)), send, mine)
+    });
+    task.drop(next);
+    task.drop(group);
+    chan.close(vec.Vec(task.At(T)), send);
+    chan.close(E, fail);
+    match task.first(E, failed, proc(e: E) => drop(task.Result.error(T, E, e))) {
+      none => task.Result.ok(vec.Vec(T), E, task.gather(T, come)),
+      some(e) => {
+        chan.finish(vec.Vec(task.At(T)), come, proc(v: vec.Vec(task.At(T))) =>
+          vec.drain(task.At(T), v, proc(x: task.At(T)) => { let at(i, value) = x; drop(task.Result.ok(T, E, value)) }));
+        task.Result.error(vec.Vec(T), E, e)
+      }
+    }
+  } else { task.Result.ok(vec.Vec(T), E, vec.new(T)) }
+}
+
+// The first success, in time, or the first error when there is none. A success stops the token that the other calls have.
+proc task.first_ok(
+  ghost T: Own, ghost E: Own, n: i64, limit: i64, ref s: task.Stop,
+  run: proc(i: i64, ref s: task.Stop) -> task.Result(T, E), drop: proc(r: task.Result(T, E)) -> Unit, ghost some: Eq(Bool, 0 < n, true),
+) -> task.Result(T, E) {
+  let crew = if limit < 1 { 1 } else if n < limit { n } else { limit };
+  let ends(win, won) = chan.new(T, if 0 < crew { crew } else { 1 });
+  let ends(fail, failed) = chan.new(E, 1);
+  let group = task.child(s);
+  let next = task.new();
+  task.start(crew, proc(k: i64) => loop () -> Unit {
+    let i = task.ticket(next);
+    if task.flag(next) { break(Unit.unit) } else if i < n {
+      match run(i, group) {
+        ok(x) => { task.give(T, win, x); task.stop(next); task.stop(group); break(Unit.unit) }
+        // There is room for the first one only.
+        error(e) => match task.send_once(E, fail, next, e, 0) {
+          sent => continue(),
+          stopped(e) => { drop(task.Result.error(T, E, e)); continue() }
+          refused(e) => { drop(task.Result.error(T, E, e)); continue() }
+        },
+      }
+    } else { break(Unit.unit) }
+  });
+  task.drop(next);
+  task.drop(group);
+  chan.close(T, win);
+  chan.close(E, fail);
+  let error = task.first(E, failed, proc(e: E) => drop(task.Result.error(T, E, e)));
+  match task.first(T, won, proc(x: T) => drop(task.Result.ok(T, E, x))) {
+    some(x) => { match error { none => Unit.unit, some(e) => drop(task.Result.error(T, E, e)) } task.Result.ok(T, E, x) }
+    none => match error {
+      some(e) => task.Result.error(T, E, e),
+      // Never: `run` was called at least once.
+      none => run(0, s),
+    },
+  }
+}
+
+// Calls `run(0, ..)` to `run(n - 1, ..)` all at once and gives the result of the one that returns first. That stops the token of the others, whose
+// results `drop` gets.
+proc task.race(
+  ghost T: Own, n: i64, ref s: task.Stop, run: proc(i: i64, ref s: task.Stop) -> T, drop: proc(x: T) -> Unit, ghost some: Eq(Bool, 0 < n, true),
+) -> T {
+  let ends(win, won) = chan.new(T, n);
+  let group = task.child(s);
+  task.start(n, proc(i: i64) => { task.give(T, win, run(i, group)); task.stop(group) });
+  task.drop(group);
+  chan.close(T, win);
+  match task.first(T, won, drop) {
+    some(x) => x,
+    // Never: every call has given its result.
+    none => run(0, s),
+  }
+}
+
+// `run` with a token that is stopped after `ns` nanoseconds, or with `s`. It runs on this thread and is waited for: it is up to it to ask.
+proc task.within(ghost T: Own, ns: i64, ref s: task.Stop, run: proc(ref s: task.Stop) -> T) -> T {
+  let c = task.child_for(s, ns);
+  let x = run(c);
+  task.drop(c);
+  x
+}
+
+// ----- Jobs that make jobs -----
+
+// `open`: the jobs that wait or run. `idle`: the threads that wait for one.
+type task.Jobs(J: Own) : Own { jobs(queue: deque.Deque(J), open: i64, idle: i64) }
+
+type task.Queue(J: Own) : Own {
+  queue(state: shared.Cell(task.Jobs(J)), bell: chan.Sender(Unit), heard: chan.Receiver(Unit)),
+}
+
+type task.Next(J: Own) : Own {
+  job(job: J),
+  wait,
+  done,
+}
+
+// Wakes `n` threads that wait. Each has said so once, so there is room for this.
+proc task.ring(ghost J: Own, ref q: task.Queue(J), n: i64) -> Unit {
+  loop (n: i64 = n) -> Unit {
+    if 0 < n { task.give(Unit, q.bell, Unit.unit); continue(n - 1) } else { break(Unit.unit) }
+  }
+}
+
+// One more job for `task.jobs`. This does not wait for it.
+proc task.add(ghost J: Own, ref q: task.Queue(J), job: J) -> Unit {
+  let wake = shared.use(task.Jobs(J), J, i64, q.state, job, proc(s: task.Jobs(J), job: J) => {
+    let jobs(queue, open, idle) = s;
+    let wake = if 0 < idle { 1 } else { 0 };
+    shared.Did.did(task.Jobs(J), i64, task.Jobs.jobs(J, deque.push_back(J, queue, job), open + 1, idle - wake), wake)
+  });
+  task.ring(J, q, wake)
+}
+
+proc task.next_job(ghost J: Own, ref q: task.Queue(J)) -> task.Next(J) {
+  shared.use(task.Jobs(J), Unit, task.Next(J), q.state, Unit.unit, proc(s: task.Jobs(J), u: Unit) => {
+    let jobs(queue, open, idle) = s;
+    if 0 < deque.len(J, queue) {
+      let popped(queue, job) = deque.pop_front(J, queue);
+      shared.Did.did(task.Jobs(J), task.Next(J), task.Jobs.jobs(J, queue, open, idle), task.Next.job(J, job))
+    } else if 0 < open {
+      shared.Did.did(task.Jobs(J), task.Next(J), task.Jobs.jobs(J, queue, open, idle + 1), task.Next.wait(J))
+    } else { shared.Did.did(task.Jobs(J), task.Next(J), task.Jobs.jobs(J, queue, open, idle), task.Next.done(J)) }
+  })
+}
+
+// One job is done. After the last one nobody waits any more.
+proc task.job_done(ghost J: Own, ref q: task.Queue(J)) -> Unit {
+  let wake = shared.use(task.Jobs(J), Unit, i64, q.state, Unit.unit, proc(s: task.Jobs(J), u: Unit) => {
+    let jobs(queue, open, idle) = s;
+    let wake = if open == 1 { idle } else { 0 };
+    shared.Did.did(task.Jobs(J), i64, task.Jobs.jobs(J, queue, open - 1, idle - wake), wake)
+  });
+  task.ring(J, q, wake)
+}
+
+// Runs the jobs in `first` and all that they add with `task.add`, at most `limit` at a time and in the order in which they were added, until none is
+// left or `s` is stopped. Then `drop` gets those that did not start, and the result is `false` if there were any.
+proc task.jobs(
+  ghost J: Own, first: vec.Vec(J), limit: i64, ref s: task.Stop, run: proc(job: J, ref q: task.Queue(J)) -> Unit, drop: proc(job: J) -> Unit,
+) -> Bool {
+  let crew = if limit < 1 { 1 } else { limit };
+  let ends(bell, heard) = chan.new(Unit, if 0 < crew { crew } else { 1 });
+  let open = vec.len(J, first);
+  let q = task.Queue.queue(J, shared.new(task.Jobs(J), task.Jobs.jobs(J, deque.of_vec(J, first), open, 0)), bell, heard);
+  task.start(crew, proc(k: i64) => loop () -> Unit {
+    if task.stopped(s) { break(Unit.unit) } else {
+      match task.next_job(J, q) {
+        job(job) => { run(job, q); task.job_done(J, q); continue() }
+        wait => match task.recv(Unit, q.heard, s) { got(u) => continue(), stopped => break(Unit.unit), closed => break(Unit.unit) },
+        done => break(Unit.unit),
+      }
+    }
+  });
+  let queue(state, bell, heard) = q;
+  chan.close(Unit, bell);
+  chan.drop(Unit, heard);
+  let whole = shared.read(task.Jobs(J), Unit, Bool, state, Unit.unit, proc(ref s: task.Jobs(J), u: Unit) => deque.len(J, s.queue) == 0);
+  shared.drop(task.Jobs(J), state, proc(s: task.Jobs(J)) => {
+    let jobs(queue, open, idle) = s;
+    vec.drain(J, deque.to_vec(J, queue), drop)
+  });
+  whole
+}
+
+// ----- Again and again -----
+
+// `tries` calls at most. After the first failure a wait of `first` nanoseconds, after each other one of twice as many as before it, but never
+// more than `most`.
+type task.Again { again(tries: i64, first: i64, most: i64) }
+
+// Calls `run`, with the number of the call from 0 on, until it succeeds, until `worth` says of its error that another try is of no use, or until there
+// are no more tries. From each wait up to a half is taken away at random, so that many who failed together do not come back together. When `s` is
+// stopped it waits no more, and the last error is the result; `drop` gets the others.
+proc task.retry(
+  ghost T: Own, ghost E: Own, ref s: task.Stop, how: task.Again, run: proc(i: i64, ref s: task.Stop) -> task.Result(T, E),
+  worth: proc(ref e: E) -> Bool, drop: proc(e: E) -> Unit,
+) -> task.Result(T, E) {
+  loop (i: i64 = 0, wait: i64 = if how.most < how.first { how.most } else { how.first }) -> task.Result(T, E) {
+    match run(i, s) {
+      ok(x) => break(task.Result.ok(T, E, x)),
+      error(e) => if i + 1 < how.tries && worth(e) {
+        let r = match random.seed() { ok(r) => i64.shr_u(r, 1), error(code) => 0 };
+        let half = i64.div(wait, 2, auto);
+        let less = if 0 < half with some { i64.rem(r, half, auto) } else { 0 };
+        if task.sleep(s, wait - less) {
+          drop(e);
+          continue(i + 1, if wait < how.most - wait { wait + wait } else { how.most })
+        } else { break(task.Result.error(T, E, e)) }
+      } else { break(task.Result.error(T, E, e)) },
+    }
+  }
+}
+
+// Calls `run(0)` in `ns` nanoseconds, `run(1)` after twice as many, and so on, until `s` is stopped. The times are those from the start, so they do not drift.
+// When a call takes longer than that, the numbers whose time has passed meanwhile are left out.
+proc task.every(ref s: task.Stop, ns: i64, run: proc(i: i64) -> Unit) -> Unit {
+  let step = if ns < 1 { 1 } else { ns };
+  let start = time.monotonic();
+  loop (i: i64 = 0) -> Unit {
+    let passed = time.monotonic() - start;
+    if task.sleep(s, step - i64.rem(passed, step, auto)) {
+      let now = i64.div(time.monotonic() - start, step, auto) - 1;
+      let i = if now < i { i } else { now };
+      run(i);
+      continue(i + 1)
+    } else { break(Unit.unit) }
+  }
+}

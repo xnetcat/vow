@@ -1061,6 +1061,25 @@ impl Runtime {
             SysOp::Getsockname => self.svc(asm, 204),
             SysOp::Getpeername => self.svc(asm, 205),
             SysOp::Setsockopt => self.svc(asm, 208),
+            SysOp::Poll => {
+                // ppoll(x0, x1, struct timespec, no signals)
+                asm.mov_imm(9, 1000);
+                asm.put(a64::udiv(10, 2, 9));
+                asm.put(a64::madd(true, 11, 10, 9, 2));
+                asm.mov_imm(9, 1_000_000);
+                asm.put(a64::madd(false, 11, 11, 9, ZR));
+                asm.put(pair(false, 10, 11, SP, -16, Step::Before));
+                asm.add_imm(3, SP, 0);
+                asm.put(a64::cmp_imm(2, 0));
+                asm.put(a64::select(a64::Else::Same, 2, ZR, 3, a64::Cc::Lt));
+                asm.mov_imm(3, 0);
+                self.svc(asm, 73);
+                asm.add_imm(SP, SP, 16);
+            }
+            SysOp::Pipe => self.svc(asm, 59),
+            SysOp::Nonblock => self.svc(asm, 29),
+            SysOp::Sigmask => self.svc(asm, 135),
+            SysOp::Sigwait => self.svc(asm, 137),
         }
     }
 

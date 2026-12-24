@@ -14,12 +14,14 @@
 //! calls too deep for the interpreter, dividing by zero and accessing memory out of
 //! bounds (which the IR contract rules out) are reported as errors.
 
+use crate::schedule::{self, Acts, Op, Places, Plan, What};
 use crate::threads::{Shared, Stop, Threads, Turn};
 use crate::{check, float, on_big_stack, BackendError, World, STACK_BYTES};
 use std::rc::Rc;
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::thread::Scope;
 use crate::simd::meaning::{self, Half, Num};
+use std::time::Instant;
 use vow_ir::{Expr, Extent, Func, FuncId, ImportId, ParCall, PrimOp, Program, Simd, SimdOp, SysArg, SysOp, Ty, MAX_SYS_ARGS, SECRET_WORDS};
 
 /// Bounds the interpreter's own recursion (one level per nested expression or call).
@@ -102,6 +104,8 @@ pub struct Interpreter<'p, 'h> {
 
 pub(crate) struct State<'h> {
     fuel: u64,
+    /// When the program is to end, which is looked at now and then.
+    until: Option<Instant>,
     max_memory: i64,
     pub(crate) memory: Vec<u8>,
     output: Vec<u8>,
@@ -128,16 +132,32 @@ fn initial_memory(program: &Program) -> Vec<u8> {
     memory
 }
 
+impl State<'_> {
+    pub(crate) fn world_mut(&mut self) -> &mut World {
+        &mut self.world
+    }
+
+    pub(crate) fn threads_and_world(&mut self) -> (&mut Threads, &mut World) {
+        (&mut self.threads, &mut self.world)
+    }
+}
+
 impl<'p, 'h> Interpreter<'p, 'h> {
     /// Validates `program` (target independently) and creates an instance with fresh
     /// memory, unlimited fuel and the default maximum memory.
     pub fn new(program: &'p Program) -> Result<Self, BackendError> {
         let uses = on_big_stack(|| check::validate(program).map(|v| v.uses))?;
-        Ok(Interpreter {
+        Ok(Interpreter::valid(program, uses.spawn))
+    }
+
+    /// [`Interpreter::new`] for a program that is known to be valid.
+    fn valid(program: &'p Program, spawns: bool) -> Self {
+        Interpreter {
             program,
-            spawns: uses.spawn,
+            spawns,
             state: State {
                 fuel: u64::MAX,
+                until: None,
                 max_memory: DEFAULT_MAX_MEMORY,
                 memory: initial_memory(program),
                 output: Vec::new(),
@@ -148,7 +168,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                 aborted: None,
                 secret: DEFAULT_SECRET,
             },
-        })
+        }
     }
 
     /// Bounds the number of calls (tail calls included) from now on.
@@ -263,9 +283,9 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                 })
                 .collect();
             if spawns {
-                return run_with_threads(program, state, fid, args);
+                return run_with_threads(program, None, state, fid, args);
             }
-            let mut interp = Interp { program, state: Turn::Alone(state), scope: None, depth: 0, own: 0 };
+            let mut interp = Interp::new(program, None, Turn::Alone(state), None);
             outcome(interp.call(fid, args)).unwrap_or_else(|| Err(bug("a thread that ended")))
         })?;
         if let Exit::Abort(code) = exit {
@@ -273,6 +293,20 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         }
         Ok(exit)
     }
+}
+
+/// Runs a valid program whose threads do what `plan` says: how it ended, what it printed, and the plan.
+pub(crate) fn run_planned(program: &Program, acts: &Acts, plan: Plan, limits: &schedule::Limits) -> (Result<Exit, BackendError>, Vec<u8>, Plan) {
+    let mut it = Interpreter::valid(program, true);
+    it.set_fuel(limits.fuel);
+    it.state.until = Instant::now().checked_add(limits.time);
+    it.set_max_memory(limits.memory);
+    it.state.threads.plan = Some(Box::new(plan));
+    it.state.world.stand_still();
+    let state = &mut it.state;
+    let exit = on_big_stack(move || run_with_threads(program, Some(acts), state, program.main, Vec::new()));
+    let plan = it.state.threads.plan.take().expect("the plan of the run");
+    (exit, it.take_output(), *plan)
 }
 
 /// How the program ended, when what a thread ran decides that.
@@ -285,11 +319,12 @@ fn outcome(r: R<Value>) -> Option<Result<Exit, BackendError>> {
     }
 }
 
-/// Calls `fid` as `main` of a program that may start threads.
-fn run_with_threads(program: &Program, state: &mut State, fid: FuncId, args: Vec<Value>) -> Result<Exit, BackendError> {
+/// Calls `fid` as `main` of a program that may start threads. `acts` belongs to a plan for them.
+fn run_with_threads(program: &Program, acts: Option<&Acts>, state: &mut State, fid: FuncId, args: Vec<Value>) -> Result<Exit, BackendError> {
     let seed = state.threads.seed;
     let empty = State {
         fuel: 0,
+        until: None,
         max_memory: 0,
         memory: Vec::new(),
         output: Vec::new(),
@@ -301,16 +336,24 @@ fn run_with_threads(program: &Program, state: &mut State, fid: FuncId, args: Vec
         secret: state.secret,
     };
     let mutex = Mutex::new(std::mem::replace(state, empty));
-    let turn = Condvar::new();
-    let shared = Shared { state: &mutex, turn: &turn };
+    let shared = Shared { state: &mutex };
     let main = std::thread::scope(|scope| {
-        let mut interp = Interp { program, state: Turn::main(shared), scope: Some(scope), depth: 0, own: 0 };
-        let r = outcome(interp.call(fid, args));
+        let mut interp = Interp::new(program, acts, Turn::main(shared), Some(scope));
+        let mut r = outcome(interp.call(fid, args));
+        if matches!(r, Some(Ok(Exit::Return(_)))) {
+            r = match interp.state.close() {
+                Ok(()) => r,
+                Err(Stop::Over) => None,
+                Err(Stop::Error(e)) => Some(Err(e)),
+            };
+        }
         interp.state.finish();
         r
     });
     *state = mutex.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let plan = state.threads.plan.take();
     state.threads = Threads::new(seed);
+    state.threads.plan = plan;
     match (main, state.ended.take()) {
         (Some(r), _) => r,
         (None, Some(r)) => r.map(Exit::Abort),
@@ -319,15 +362,17 @@ fn run_with_threads(program: &Program, state: &mut State, fid: FuncId, args: Vec
 }
 
 /// Runs `func` as the thread `me`.
-fn run_thread<'s, 'p: 's, 'h>(program: &'p Program, scope: &'s Scope<'s, 'p>, shared: Shared<'s, 'h>, me: usize, func: FuncId, args: Vec<Sent>)
-where
+fn run_thread<'s, 'p: 's, 'h>(
+    program: &'p Program, acts: Option<&'p Acts>, scope: &'s Scope<'s, 'p>, shared: Shared<'s, 'h>, me: usize, func: FuncId, args: Vec<Sent>,
+) where
     'h: 'p,
 {
     let Some(state) = Turn::thread(shared, me) else { return };
     let args = args.into_iter().map(Sent::value).collect();
-    let mut interp = Interp { program, state, scope: Some(scope), depth: 0, own: 0 };
+    let mut interp = Interp::new(program, acts, state, Some(scope));
     let end = match interp.call(func, args) {
-        Ok(_) => match interp.state.end() {
+        // Only a call of a `par let` has somebody who wants the result.
+        Ok(v) => match interp.state.end(acts.map(|_| Sent::new(&v))) {
             Ok(()) | Err(Stop::Over) => return,
             Err(Stop::Error(e)) => {
                 let mut s = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -344,7 +389,7 @@ where
 }
 
 /// A value on its way to another thread.
-enum Sent {
+pub(crate) enum Sent {
     Int(i64),
     Bool(bool),
     Unit,
@@ -510,6 +555,16 @@ struct Interp<'p, 's, 'h> {
     depth: u32,
     /// The word that belongs to this thread.
     own: i64,
+    /// With a plan for the threads: which functions have something for it.
+    acts: Option<&'p Acts>,
+    /// The same: what each function that runs has announced last.
+    announced: Vec<Announced>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Announced {
+    at: Option<u32>,
+    op: Option<Op>,
 }
 
 type Env = [Option<Value>];
@@ -524,15 +579,33 @@ impl<'p, 's, 'h> Interp<'p, 's, 'h>
 where
     'h: 'p,
 {
+    fn new(program: &'p Program, acts: Option<&'p Acts>, state: Turn<'s, 'h>, scope: Option<&'s Scope<'s, 'p>>) -> Self {
+        Interp { program, state, scope, depth: 0, own: 0, acts, announced: Vec::new() }
+    }
+
     fn burn_fuel(&mut self) -> Result<(), BackendError> {
         if self.state.fuel == 0 {
             return Err(BackendError::runtime("out of fuel"));
         }
         self.state.fuel -= 1;
+        // The clock costs more than a call.
+        if self.state.fuel.is_multiple_of(4096) && self.state.until.is_some_and(|u| Instant::now() >= u) {
+            return Err(BackendError::runtime(schedule::OUT_OF_TIME));
+        }
         Ok(())
     }
 
     fn call(&mut self, fid: FuncId, args: Vec<Value>) -> R<Value> {
+        if self.acts.is_none() {
+            return self.call_here(fid, args);
+        }
+        self.announced.push(Announced::default());
+        let r = self.call_here(fid, args);
+        self.announced.pop();
+        r
+    }
+
+    fn call_here(&mut self, fid: FuncId, args: Vec<Value>) -> R<Value> {
         let func: &'p Func = &self.program.funcs[fid.0 as usize];
         let mut env: Vec<Option<Value>> = vec![None; func.locals.len()];
         let mut args = args;
@@ -657,27 +730,103 @@ where
         for c in calls {
             args.push(c.args.iter().map(|a| self.value(fid, a, env)).collect::<R<Vec<_>>>()?);
         }
+        if self.acts.is_some_and(|acts| calls.iter().any(|c| acts.has(c.func))) {
+            return self.par_with_plan(calls, args, env);
+        }
         for (c, args) in calls.iter().zip(args) {
             env[c.local.0 as usize] = Some(self.call(c.func, args)?);
         }
         Ok(())
     }
 
+    /// Each call but the first is there for any thread to take, and this one runs what is left when it comes to it.
+    fn par_with_plan(&mut self, calls: &[ParCall], args: Vec<Vec<Value>>, env: &mut Env) -> R<()> {
+        let places = self.places();
+        let mut offered = Vec::with_capacity(calls.len());
+        for (c, args) in calls.iter().zip(&args).skip(1) {
+            let thread = self.state.offer(places);
+            self.start(thread, c.func, args.iter().map(Sent::new).collect())?;
+            offered.push(thread);
+        }
+        for ((c, args), thread) in calls.iter().zip(args).zip(std::iter::once(None).chain(offered.into_iter().map(Some))) {
+            let result = match thread {
+                Some(t) => self.state.take_back(t, places)?.map(Sent::value),
+                None => None,
+            };
+            env[c.local.0 as usize] = Some(match result {
+                Some(v) => v,
+                None => self.call(c.func, args)?,
+            });
+        }
+        Ok(())
+    }
+
+    /// Where the user's code is.
+    fn places(&self) -> Places {
+        let mut all = self.announced.iter().rev().filter_map(|a| a.at);
+        [all.next(), all.next(), all.next()]
+    }
+
     fn spawn(&mut self, func: FuncId, args: Vec<Sent>) -> R<()> {
+        let me = self.state.start();
+        let places = self.places();
+        self.state.note(What::Starts { thread: me, places });
+        self.start(me, func, args)?;
+        Ok(self.state.preempt()?)
+    }
+
+    /// Starts the thread `me`, which has its number already.
+    fn start(&mut self, me: usize, func: FuncId, args: Vec<Sent>) -> R<()> {
         let (Some(scope), Some(shared)) = (self.scope, self.state.others()) else {
             return Err(bug("a program that starts a thread unexpectedly").into());
         };
-        let program = self.program;
-        let me = self.state.start();
+        let (program, acts) = (self.program, self.acts);
         std::thread::Builder::new()
             .stack_size(STACK_BYTES)
-            .spawn_scoped(scope, move || run_thread(program, scope, shared, me, func, args))
+            .spawn_scoped(scope, move || run_thread(program, acts, scope, shared, me, func, args))
             .map_err(|e| BackendError::runtime(format!("cannot start a thread: {e}")))?;
-        Ok(self.state.preempt()?)
+        Ok(())
+    }
+
+    /// Tells the plan in which operation this thread is about to wait. That need not be the one it announced last: a
+    /// group of threads waits for them after what it has done itself.
+    fn waits(&mut self) {
+        if let Some(op) = self.announced.iter().rev().find_map(|a| a.op) {
+            self.state.waits_in(op);
+        }
+    }
+
+    /// What the program says about itself for the plan.
+    fn announce(&mut self, name: &str, args: &[i64]) -> R<Value> {
+        let site = args.first().and_then(|n| u32::try_from(*n).ok());
+        let op = |places, object, token| Op { site, places, object, token };
+        match (name, args) {
+            (schedule::AT, [_]) => {
+                if let Some(a) = self.announced.last_mut() {
+                    a.at = site;
+                }
+            }
+            (schedule::OP, [_, object, token]) => {
+                let op = op(self.places(), *object, *token);
+                if let Some(a) = self.announced.last_mut() {
+                    a.op = Some(op);
+                }
+                self.state.before(op)?;
+            }
+            (schedule::MADE, [_, object]) => {
+                let places = self.places();
+                self.state.note(What::Makes(op(places, *object, schedule::NO_TOKEN)));
+            }
+            _ => return Err(bug("an announcement that is none").into()),
+        }
+        Ok(Value::Unit)
     }
 
     fn call_import(&mut self, id: ImportId, args: &[i64]) -> R<Value> {
         let import = &self.program.imports[id.0 as usize];
+        if self.acts.is_some() && import.module == schedule::MODULE {
+            return self.announce(&import.name, args);
+        }
         let state = &mut *self.state;
         let Some(host) = state.host.as_mut() else {
             return Err(BackendError::runtime(format!(
@@ -884,6 +1033,18 @@ where
         computed(simd, &args).ok_or_else(|| bug("an operation on vectors").into())
     }
 
+    /// Sleeping with a plan, so that others run meanwhile.
+    fn sleeps(&mut self, args: &[i64]) -> R<i64> {
+        let before = self.state.world.monotonic();
+        let result = self.sys(SysOp::Sleep, args)?;
+        let ns = self.state.world.take_back(before);
+        if result == 0 {
+            self.waits();
+            self.state.rest(ns)?;
+        }
+        Ok(result)
+    }
+
     fn prim(&mut self, fid: FuncId, op: PrimOp, args: &[Expr], env: &mut Env) -> R<Value> {
         if let PrimOp::Simd(simd) = op {
             return self.simd(fid, simd, args, env);
@@ -916,7 +1077,10 @@ where
                 match op {
                     PrimOp::Lock => self.state.lock(a)?,
                     PrimOp::Unlock => self.state.unlock(a)?,
-                    PrimOp::Wait => self.state.sleep(a, b)?,
+                    PrimOp::Wait => {
+                        self.waits();
+                        self.state.sleep(a, b, ints[2])?;
+                    }
                     _ => self.state.wake(a, b)?,
                 }
                 Value::Unit
@@ -1011,6 +1175,7 @@ where
                 Value::Unit
             }
             PrimOp::Abort => return Err(Halt::Abort(a)),
+            PrimOp::Sys(SysOp::Sleep) if self.acts.is_some() => Value::Int(self.sleeps(&ints[..args.len()])?),
             PrimOp::Sys(op) => Value::Int(self.sys(op, &ints[..args.len()])?),
             _ => return Err(bug("float primitive").into()),
         })

@@ -1,7 +1,8 @@
 //! `vow test`: every `proc test.NAME(..) -> Bool` of the given files is built into an
 //! executable of its own and run in its own process, with limits on time and memory and
-//! its output captured. One with parameters is run for many values (`property.rs`). One that
-//! passed before and can only pass again is not run (`remember.rs`).
+//! its output captured. One with parameters is run for many values (`property.rs`), and with `--schedules` one with
+//! threads in many orders of them (`orders.rs`). One that passed before and can only pass again is not run
+//! (`remember.rs`).
 
 use std::io::{Read, Write};
 use std::os::unix::process::ExitStatusExt;
@@ -14,7 +15,8 @@ use std::time::{Duration, Instant};
 use vow_core::{Decl, Diag, FnDecl, FnKind, Term};
 use vow_syntax::PROPERTY;
 
-use super::{property, Failure};
+use super::{orders, property, Failure};
+use crate::effects::Effects;
 use crate::json::Json;
 use crate::load::{self, is_package, package_dir};
 use crate::host::{self, Watch};
@@ -23,8 +25,8 @@ use crate::{build_test, cache_dir, check_tests, codes, new_checker, render, Chec
 
 /// What a test program exits with when the test returns `true` and `false`. Not 0 and 1,
 /// so that a program that stops in some other way never counts as a verdict.
-const PASS: u8 = 100;
-const FAIL: u8 = 101;
+pub const PASS: u8 = 100;
+pub const FAIL: u8 = 101;
 
 /// The most output kept of each stream of one test.
 const MAX_OUTPUT: usize = 64 << 10;
@@ -47,6 +49,10 @@ struct Args {
     shrink: u64,
     replay: Option<Vec<u64>>,
     rerun: bool,
+    /// In how many orders a test with threads runs.
+    schedules: Option<u64>,
+    /// The only order in which one test runs.
+    order: Option<Vec<u32>>,
 }
 
 impl Args {
@@ -86,6 +92,8 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
         shrink: property::DEFAULT_SHRINK,
         replay: None,
         rerun: false,
+        schedules: None,
+        order: None,
     };
     let mut it = argv.iter();
     let value = |it: &mut std::slice::Iter<String>, opt: &str| {
@@ -113,6 +121,12 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
             "--cases" => a.cases = number(&mut it, arg, 1_000_000_000)?,
             "--seed" => a.seed = from(&mut it, arg, 0, i64::MAX as u64)?,
             "--shrink" => a.shrink = from(&mut it, arg, 0, 86_400)?,
+            "--schedules" => a.schedules = Some(number(&mut it, arg, 1_000_000_000)?),
+            "--order" => {
+                let text = value(&mut it, arg)?;
+                let bad = || Failure::Usage(format!("--order needs what a failed test printed, such as `3:1,7:2`, not `{text}`"));
+                a.order = Some(orders::order_of(&text).ok_or_else(bad)?);
+            }
             "--replay" => a.replay = Some(choices(&value(&mut it, arg)?)?),
             s if s.starts_with('-') => return Err(Failure::Usage(format!("unknown option `{s}`"))),
             s => a.files.push(s.to_string()),
@@ -213,6 +227,8 @@ struct Outcome {
     millis: u64,
     /// For a test with parameters.
     property: Option<property::Report>,
+    /// For one that ran in many orders of its threads.
+    orders: Option<orders::Report>,
     /// Whether it did not run, because it passed before and nothing changed.
     unchanged: bool,
 }
@@ -229,6 +245,8 @@ struct Job {
 /// What there is to do for a test.
 enum What {
     Run(PathBuf),
+    /// In many orders of its threads.
+    Order(Box<orders::Program>),
     /// It passed before.
     Known(Passed),
 }
@@ -297,11 +315,25 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
         let mut diags = wrong;
         // A line to replay a case names one test, though the name may be a part of others.
         let contents = Contents::new(&checked, &loaded);
-        let exactly = args.replay.is_some() && tests.iter().any(|t| Some(&t.name) == args.filter.as_ref());
+        let effects = (args.schedules.is_some() || args.order.is_some()).then(|| Effects::new(&checked, &loaded));
+        let exactly = (args.replay.is_some() || args.order.is_some()) && tests.iter().any(|t| Some(&t.name) == args.filter.as_ref());
         for Test { name, property } in tests {
             if args.filter.as_ref().is_some_and(|f| if exactly { name != *f } else { !name.contains(f.as_str()) }) {
                 filtered += 1;
                 continue;
+            }
+            if let Some(effects) = effects.as_ref().filter(|_| !property) {
+                match orders::prepare(&checked, effects, &name) {
+                    Ok(Some(p)) => {
+                        jobs.push(Job { file: index, name, property, key: None, what: What::Order(Box::new(p)) });
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(ds) => {
+                        diags.extend(ds);
+                        continue;
+                    }
+                }
             }
             let entry = if property { driver(&name) } else { name.clone() };
             let key = store.as_ref().and_then(|_| contents.key(&entry, property, &conditions(&args, &checked, target, &options, property)));
@@ -322,13 +354,16 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
                 }
             }
         }
-        drop(contents);
+        drop((contents, effects));
         if !diags.is_empty() {
             broken.push((file.clone(), checked, diags));
         }
     }
     if args.replay.is_some() && broken.is_empty() && !(jobs.len() == 1 && jobs[0].property) {
         return Err(Failure::Usage("--replay runs one test with parameters: name it with --filter".into()));
+    }
+    if args.order.is_some() && broken.is_empty() && !matches!(&*jobs, [Job { what: What::Order(_), .. }]) {
+        return Err(Failure::Usage("--order runs one test with threads: name it with --filter".into()));
     }
     let _numbers = property::Numbers::hold().map_err(|e| Failure::Io(format!("cannot open /dev/null: {e}")))?;
     let outcomes = run_all(&jobs, &args, store.as_ref());
@@ -348,6 +383,7 @@ fn run_all(jobs: &[Job], args: &Args, store: Option<&Store>) -> Vec<Outcome> {
                 let outcome = match &job.what {
                     What::Known(passed) => known(job, passed),
                     What::Run(exe) => run_one(job, exe, args, &watch),
+                    What::Order(p) => run_orders(job, p, args),
                 };
                 if let (Some(store), Some(key), false) = (store, &job.key, outcome.unchanged) {
                     keep(store, key, &outcome);
@@ -374,6 +410,7 @@ fn known(job: &Job, passed: &Passed) -> Outcome {
         stderr: passed.stderr.clone(),
         millis: 0,
         property: passed.cases.map(report),
+        orders: None,
         unchanged: true,
     }
 }
@@ -438,7 +475,23 @@ fn run_property(job: &Job, exe: &Path, args: &Args, watch: &Watch) -> Outcome {
     };
     let property::Outcome { failure, stdout, stderr, report } = property::run(exe, &settings, watch);
     let millis = start.elapsed().as_millis() as u64;
-    Outcome { file: job.file, name: job.name.clone(), failure, stdout, stderr, millis, property: Some(report), unchanged: false }
+    Outcome { file: job.file, name: job.name.clone(), failure, stdout, stderr, millis, property: Some(report), orders: None, unchanged: false }
+}
+
+fn run_orders(job: &Job, p: &orders::Program, args: &Args) -> Outcome {
+    let settings = orders::Settings {
+        orders: args.schedules.unwrap_or(1),
+        seed: args.seed,
+        time: Duration::from_secs(args.limit(false)),
+        shrink: Duration::from_secs(args.shrink),
+        memory: args.memory.saturating_mul(1 << 20),
+        order: args.order.clone(),
+    };
+    let start = Instant::now();
+    let (failure, stdout, report) = orders::run(p, &settings);
+    let millis = start.elapsed().as_millis() as u64;
+    let name = job.name.clone();
+    Outcome { file: job.file, name, failure, stdout, stderr: String::new(), millis, property: None, orders: Some(report), unchanged: false }
 }
 
 fn run_one(job: &Job, exe: &Path, args: &Args, watch: &Watch) -> Outcome {
@@ -458,6 +511,7 @@ fn run_one(job: &Job, exe: &Path, args: &Args, watch: &Watch) -> Outcome {
         stderr,
         millis: start.elapsed().as_millis() as u64,
         property: None,
+        orders: None,
         unchanged: false,
     };
     let mut child = match spawn(&mut command) {
@@ -515,11 +569,22 @@ pub fn verdict(code: Option<i32>, signal: Option<i32>, stderr: &str) -> Option<S
     })
 }
 
-/// The shell command that runs the case that failed again.
-fn again(args: &Args, file: &str, name: &str, f: &property::Failed) -> String {
+/// The beginning of the shell command that runs one test again.
+fn one_test(file: &str, name: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+,=".contains(c);
     let quoted = if file.chars().all(plain) && !file.starts_with('-') { file.to_string() } else { format!("'{}'", file.replace('\'', "'\\''")) };
-    let mut line = format!("vow test {quoted} --filter {name}");
+    format!("vow test {quoted} --filter {name}")
+}
+
+/// The one that runs the order that failed again.
+fn again_in_order(args: &Args, file: &str, name: &str, f: &orders::Failed) -> String {
+    let memory = if args.memory != DEFAULT_MEMORY_MIB { format!(" --memory {}", args.memory) } else { String::new() };
+    format!("{} --order {}{memory}", one_test(file, name), orders::order_text(&f.order))
+}
+
+/// The one that runs the case that failed again.
+fn again(args: &Args, file: &str, name: &str, f: &property::Failed) -> String {
+    let mut line = one_test(file, name);
     match &f.tape {
         Some(t) => line.push_str(&format!(" --replay {}", choices_text(t))),
         // Without its choices, the case is only one of all.
@@ -605,6 +670,31 @@ fn property_json(args: &Args, file: &str, name: &str, r: &property::Report) -> J
     ])
 }
 
+fn orders_json(args: &Args, file: &str, name: &str, r: &orders::Report) -> Json {
+    let count = |n: u64| Json::Num(n.min(i64::MAX as u64) as i64);
+    let texts = |t: &[String]| Json::Arr(t.iter().map(|s| Json::str(s.clone())).collect());
+    let failed = r.failed.as_ref().map_or(Json::Null, |f| {
+        let step = |(n, text): (usize, &str)| Json::Obj(vec![("number", count(n as u64)), ("text", Json::str(text))]);
+        Json::Obj(vec![
+            ("names", texts(&f.names)),
+            ("steps", Json::Arr(f.numbered().map(step).collect())),
+            ("waiting", texts(&f.waiting)),
+            ("changes", count(f.changes.into())),
+            ("fewest", f.search.as_ref().map_or(Json::Null, |s| Json::Bool(s.fewest))),
+            ("tried", f.search.as_ref().map_or(Json::Null, |s| count(s.tries))),
+            ("order", Json::str(orders::order_text(&f.order))),
+            ("again", Json::str(again_in_order(args, file, name, f))),
+        ])
+    });
+    Json::Obj(vec![
+        ("orders", count(r.orders)),
+        ("all", Json::Bool(r.all)),
+        ("stopped", Json::Bool(r.stopped)),
+        ("seed", count(args.seed)),
+        ("failed", failed),
+    ])
+}
+
 fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Diag>)], filtered: usize) -> u8 {
     let failed = outcomes.iter().filter(|o| o.failure.is_some()).count();
     let passed = outcomes.len() - failed;
@@ -626,6 +716,7 @@ fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Dia
                     ("millis", Json::Num(o.millis as i64)),
                     ("unchanged", Json::Bool(o.unchanged)),
                     ("property", o.property.as_ref().map_or(Json::Null, |r| property_json(args, file(o.file), &o.name, r))),
+                    ("orders", o.orders.as_ref().map_or(Json::Null, |r| orders_json(args, file(o.file), &o.name, r))),
                 ])
             })
             .collect();
@@ -661,13 +752,19 @@ fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Dia
         match &o.failure {
             None => {
                 let cases = o.property.as_ref().map_or(String::new(), |r| format!(" ({})", cases_text(args, r)));
+                let orders = o.orders.as_ref().map_or(String::new(), |r| format!(" ({})", if args.order.is_some() { "this order".into() } else { r.text() }));
                 let same = if o.unchanged { " (unchanged)" } else { "" };
-                let _ = writeln!(out, "ok   {}: {}{cases}{same}", file(o.file), o.name);
+                let _ = writeln!(out, "ok   {}: {}{cases}{orders}{same}", file(o.file), o.name);
             }
             Some(why) => {
                 let _ = writeln!(out, "FAIL {}: {}: {why}", file(o.file), o.name);
                 if let Some(f) = o.property.as_ref().and_then(|r| r.failed.as_ref()) {
                     for line in failed_lines(args, file(o.file), &o.name, f) {
+                        let _ = writeln!(out, "  {line}");
+                    }
+                }
+                if let Some((r, f)) = o.orders.as_ref().and_then(|r| Some((r, r.failed.as_ref()?))) {
+                    for line in f.lines(r.orders, r.elapsed, &again_in_order(args, file(o.file), &o.name, f)) {
                         let _ = writeln!(out, "  {line}");
                     }
                 }

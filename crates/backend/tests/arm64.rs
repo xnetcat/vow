@@ -51,7 +51,7 @@ fn threads() -> Program {
         let (a, b) = (fb.fresh(Ty::I64), fb.fresh(Ty::I64));
         let calls = [(a, 5), (b, 6)].map(|(local, n)| ParCall { local, func: work, args: vec![int(n)] });
         let par = Expr::Par { calls: calls.into(), body: Box::new(add(Expr::Local(a), Expr::Local(b))) };
-        let wait = fb.seq(prim(PrimOp::Wait, vec![int(72), int(1)]), par);
+        let wait = fb.seq(prim(PrimOp::Wait, vec![int(72), int(1), int(-1)]), par);
         fb.seq(Expr::Spawn { func: thread, args: vec![] }, wait)
     });
     let mut p = pb.finish(main);

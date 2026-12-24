@@ -132,6 +132,8 @@ fn io.bad_handle() -> i64 { 9 }
 // Nothing came within the time allowed.
 fn io.timed_out() -> i64 { 11 }
 fn io.exists() -> i64 { 17 }
+// The operation was not finished because the token was stopped with which it waited (`std/task.vow`): ECANCELED.
+fn io.stopped() -> i64 { 125 }
 fn io.not_directory() -> i64 { 20 }
 fn io.is_directory() -> i64 { 21 }
 fn io.invalid() -> i64 { 22 }

@@ -887,7 +887,7 @@ proc sent(c: tls.Conn, ref s: Str) -> tls.Conn {
 
 proc sent_message(c: tls.Conn, m: Str) -> tls.Conn {
   let mk(r, t) = c;
-  let t = match tls.send_message(r, t, m, false, tls.limit(0, 0)) {
+  let t = match tls.send_message(r, t, m, false, tls.limit(0, 0), net.limit) {
     ok(t) => t,
     error(t, code) => {
       fail("send", code);

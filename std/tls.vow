@@ -756,6 +756,17 @@ proc tls.record(r: io.Reader, t: tls.State) -> tls.Record {
   }
 }
 
+// Whether `tls.record` would read: what is here is the beginning of a record and no whole one.
+proc tls.reads(ref r: io.Reader, ref t: tls.State) -> Bool {
+  let mk(h, b, at, end, ended) = r;
+  let mk(in, out, from, to, part, owed, done, server, spare) = t;
+  let kind = if from < to { Bytes.get(65536, b, from) } else { 20 };
+  if ended || kind < 20 || 23 < kind { false } else if 5 <= to - from {
+    let len = 256 * Bytes.get(65536, b, from + 3) + Bytes.get(65536, b, from + 4);
+    len <= 16640 && to - from - 5 < len
+  } else { true }
+}
+
 // `s` with the content of a record appended.
 proc tls.with_content(
   s: Str, ref r: io.Reader, at: i64, end: i64, ghost lo: Eq(Bool, 0 <= at, true),
@@ -1501,31 +1512,31 @@ type tls.Limit {
 
 proc tls.limit(wait: i64, total: i64) -> tls.Limit { tls.Limit.mk(wait, tls.until(total)) }
 
-// Lets the next read (20) or write (21) of `h` wait as long as it may. False when the time for all is over.
+// Before a read or write of `h`, which then waits as long as it may. `ready` is `net.limit`, or `net.limit_until` with a token.
 proc tls.set_limit(
-  ref h: io.Handle, name: i64, l: tls.Limit, ghost known: Eq(Bool, net.known_option(1, name), true)
-) -> Bool {
+  ref h: io.Handle, writing: Bool, l: tls.Limit, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
+) -> io.Done {
   let mk(wait, until) = l;
   let left = if until == 0 { 0 } else { until - time.monotonic() };
   if until != 0 && left <= 0 {
-    false
+    io.Done.error(io.timed_out())
   } else {
-    net.set_timeout(h, name, if 0 < wait && (until == 0 || wait < left) { wait } else { left });
-    true
+    ready(h, writing, if 0 < wait && (until == 0 || wait < left) { wait } else { left })
   }
 }
 
 // Writes all of `s`.
-proc tls.send(ref h: io.Handle, ref s: Str, l: tls.Limit) -> io.Done {
+proc tls.send(
+  ref h: io.Handle, ref s: Str, l: tls.Limit, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
+) -> io.Done {
   let n = Str.len(s);
   loop (
     at: i64 = 0, ghost lo: Eq(Bool, 0 <= at, true), ghost hi: Eq(Bool, at <= n, true)
   ) -> io.Done {
     if at == n {
       break(io.Done.ok)
-    } else if !tls.set_limit(h, 21, l) {
-      break(io.Done.error(io.timed_out()))
     } else {
+      let ok() = tls.set_limit(h, true, l, ready) else { error(code) => break(io.Done.error(code)) };
       match io.write_text_once(h, s, at, n - at) {
         ok(count) => if count == 0 {
           break(io.Done.error(io.failed()))
@@ -1542,14 +1553,11 @@ proc tls.send(ref h: io.Handle, ref s: Str, l: tls.Limit) -> io.Done {
   }
 }
 
-proc tls.send_to(ref r: io.Reader, ref s: Str, l: tls.Limit) -> io.Done {
+proc tls.send_to(
+  ref r: io.Reader, ref s: Str, l: tls.Limit, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
+) -> io.Done {
   let mk(h, b, at, end, ended) = r;
-  tls.send(h, s, l)
-}
-
-proc tls.set_read_limit(ref r: io.Reader, l: tls.Limit) -> Bool {
-  let mk(h, b, at, end, ended) = r;
-  tls.set_limit(h, 20, l)
+  tls.send(h, s, l, ready)
 }
 
 // How long the message that begins at `at` in `part` is with its head, as far as that can be said, or -1 when
@@ -1601,14 +1609,17 @@ type tls.Got : Own {
 }
 
 // Waits for the next message of the handshake. `first`: it is the first of all.
-proc tls.next_message(r: io.Reader, t: tls.State, l: tls.Limit, first: Bool) -> tls.Got {
+proc tls.next_message(
+  r: io.Reader, t: tls.State, l: tls.Limit, first: Bool, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
+) -> tls.Got {
   loop (r: io.Reader = r, t: tls.State = t) -> tls.Got {
     match tls.take_message(t) {
       some(t, m) => break(tls.Got.some(r, t, m)),
       bad(t) => break(tls.Got.error(r, t, tls.malformed())),
-      none(t) => if !tls.set_read_limit(r, l) {
-        break(tls.Got.error(r, t, io.timed_out()))
-      } else {
+      none(t) => {
+        // To wait for more than is needed could be to wait for ever.
+        let may = if tls.reads(r, t) { tls.set_limit(r.h, false, l, ready) } else { io.Done.ok };
+        let ok() = may else { error(code) => break(tls.Got.error(r, t, code)) };
         match tls.record(r, t) {
           none(r, t) => continue(r, t),
           end(r, t) => break(tls.Got.error(r, t, tls.cut_off())),
@@ -1696,10 +1707,11 @@ proc tls.broken(t: tls.State, code: i64) -> tls.State {
 // Ends a handshake that failed.
 proc tls.give_up(r: io.Reader, t: tls.State, code: i64) -> tls.Opened {
   let s = tls.last_words(tls.broken(t, code));
-  if Str.len(s) == 0 {
+  // Who was told to stop does not wait for a goodbye either.
+  if Str.len(s) == 0 || code == io.stopped() {
     io.close_reader(r);
   } else {
-    tls.send_to(r, s, tls.limit(0, 1000000000));
+    tls.send_to(r, s, tls.limit(0, 1000000000), net.limit);
     tls.linger(r);
   }
   Str.drop(s);
@@ -1730,9 +1742,11 @@ proc tls.add_message(t: tls.State, ref m: Str, bare: Bool) -> tls.State {
 }
 
 // Sends what has to be sent.
-proc tls.flush(ref r: io.Reader, t: tls.State, l: tls.Limit) -> tls.Sent {
+proc tls.flush(
+  ref r: io.Reader, t: tls.State, l: tls.Limit, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
+) -> tls.Sent {
   let mk(in, out, from, to, part, owed, done, server, spare) = t;
-  let sent = tls.send_to(r, owed, l);
+  let sent = tls.send_to(r, owed, l, ready);
   Str.drop(owed);
   let t = tls.State.mk(in, out, from, to, part, "", done, server, spare);
   match sent {
@@ -1742,9 +1756,10 @@ proc tls.flush(ref r: io.Reader, t: tls.State, l: tls.Limit) -> tls.Sent {
 }
 
 proc tls.send_message(
-  ref r: io.Reader, t: tls.State, ref m: Str, bare: Bool, l: tls.Limit
+  ref r: io.Reader, t: tls.State, ref m: Str, bare: Bool, l: tls.Limit,
+  ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
 ) -> tls.Sent {
-  tls.flush(r, tls.add_message(t, m, bare), l)
+  tls.flush(r, tls.add_message(t, m, bare), l, ready)
 }
 
 // The same record after a message.
@@ -1791,20 +1806,16 @@ proc tls.opened(r: io.Reader, t: tls.State) -> tls.Opened {
   tls.Opened.ok(tls.Conn.mk(io.Reader.mk(h, b, at, end, ended), t))
 }
 
-// Opens a connection to the server `host` over `h`, as `net.dial` gives it. It is an error unless the server
-// shows a certificate for this name or address that one of `roots` has signed, directly or through others.
-// `protocol`: what is to be spoken, such as "http/1.1", or empty to say nothing about it. Each read and write may
-// take `wait` nanoseconds and all of this `total` (0: any time); after it reads and writes wait for ever, until
-// `tls.set_timeouts` says otherwise. After an error the connection is closed.
-proc tls.connect(
-  h: io.Handle, ref host: Str, ref protocol: Str, ref roots: x509.Pool, wait: i64, total: i64
+proc tls.connect_by(
+  h: io.Handle, ref host: Str, ref protocol: Str, ref roots: x509.Pool, wait: i64, total: i64,
+  ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
 ) -> tls.Opened {
   let l = tls.limit(wait, total);
   net.set_no_delay(h);
   let r = io.reader(h);
   let t = tls.start(false);
   let ok(c, hello) = tls.begin(host, protocol) else { error(code) => tls.give_up(r, t, code) };
-  let sent = tls.send_message(r, t, hello, false, l);
+  let sent = tls.send_message(r, t, hello, false, l, ready);
   Str.drop(hello);
   let ok(t) = sent else {
     error(t, code) => {
@@ -1814,7 +1825,7 @@ proc tls.connect(
   };
   let now = i64.div(time.now(), 1000000000);
   loop (r: io.Reader = r, t: tls.State = t, c: tls.Client = c, bare: Bool = true) -> tls.Opened {
-    let some(r, t, m) = tls.next_message(r, t, l, false) else {
+    let some(r, t, m) = tls.next_message(r, t, l, false, ready) else {
       error(r, t, code) => {
         tls.drop_client(c);
         break(tls.give_up(r, t, code))
@@ -1829,7 +1840,7 @@ proc tls.connect(
         let sent = if tls.in_part(t) {
           tls.Sent.error(t, tls.unexpected())
         } else {
-          tls.send_message(r, t, reply, bare, l)
+          tls.send_message(r, t, reply, bare, l, ready)
         };
         Str.drop(reply);
         match sent {
@@ -1852,7 +1863,7 @@ proc tls.connect(
         let sent = if tls.in_part(t) {
           tls.Sent.error(t, tls.unexpected())
         } else {
-          tls.send_message(r, t, reply, bare, l)
+          tls.send_message(r, t, reply, bare, l, ready)
         };
         Str.drop(reply);
         match sent {
@@ -1866,6 +1877,28 @@ proc tls.connect(
       },
     }
   }
+}
+
+// Opens a connection to the server `host` over `h`, as `net.dial` gives it. It is an error unless the server
+// shows a certificate for this name or address that one of `roots` has signed, directly or through others.
+// `protocol`: what is to be spoken, such as "http/1.1", or empty to say nothing about it. Each read and write may
+// take `wait` nanoseconds and all of this `total` (0: any time); after it reads and writes wait for ever, until
+// `tls.set_timeouts` says otherwise. After an error the connection is closed.
+proc tls.connect(
+  h: io.Handle, ref host: Str, ref protocol: Str, ref roots: x509.Pool, wait: i64, total: i64
+) -> tls.Opened {
+  tls.connect_by(h, host, protocol, roots, wait, total, net.limit)
+}
+
+// The same with a token of `std/task.vow` for the handshake: when it is stopped, this is the error `io.stopped()`.
+proc tls.connect_until(
+  h: io.Handle, ref host: Str, ref protocol: Str, ref roots: x509.Pool, wait: i64, total: i64,
+  ref s: task.Stop
+) -> tls.Opened {
+  tls.connect_by(
+    h, host, protocol, roots, wait, total,
+    proc(ref h: io.Handle, writing: Bool, ns: i64) => net.limit_until(s, h, writing, ns)
+  )
 }
 
 // How long one read and one write of the connection may wait from now on, in nanoseconds; 0: for ever.
@@ -2117,7 +2150,7 @@ proc tls.write(c: tls.Conn, ref s: Str) -> tls.Written {
 proc tls.close(c: tls.Conn) -> io.Done {
   let mk(r, t) = c;
   let s = tls.last_words(t);
-  let sent = tls.send_to(r, s, tls.limit(0, 1000000000));
+  let sent = tls.send_to(r, s, tls.limit(0, 1000000000), net.limit);
   Str.drop(s);
   match sent {
     ok => tls.linger(r),
@@ -2680,11 +2713,9 @@ proc tls.too_early(s: tls.ServerStep) -> i64 {
   }
 }
 
-// Answers a client that has connected to `h`, as `net.accept` gives it, and shows `id`. `protocol`: what is
-// spoken here, such as "http/1.1"; a client that names others only is refused. Empty: whatever the client
-// wants. For `wait` and `total` see `tls.connect`.
-proc tls.accept(
-  h: io.Handle, ref id: tls.Identity, ref protocol: Str, wait: i64, total: i64
+proc tls.accept_by(
+  h: io.Handle, ref id: tls.Identity, ref protocol: Str, wait: i64, total: i64,
+  ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
 ) -> tls.Opened {
   let l = tls.limit(wait, total);
   net.set_no_delay(h);
@@ -2692,7 +2723,7 @@ proc tls.accept(
     r: io.Reader = io.reader(h), t: tls.State = tls.start(true),
     s: tls.Server = tls.Server.hello("", 0, 0), first: Bool = true
   ) -> tls.Opened {
-    let some(r, t, m) = tls.next_message(r, t, l, first) else {
+    let some(r, t, m) = tls.next_message(r, t, l, first, ready) else {
       error(r, t, code) => {
         tls.drop_server(s);
         break(tls.give_up(r, t, code))
@@ -2707,7 +2738,7 @@ proc tls.accept(
         fail(code) => break(tls.give_up(r, t, code)),
         again(s, reply, early) => {
           let t = tls.with_early(t, early);
-          let sent = tls.flush(r, tls.bare(tls.add_message(t, reply, false)), l);
+          let sent = tls.flush(r, tls.bare(tls.add_message(t, reply, false)), l, ready);
           Str.drop(reply);
           match sent {
             ok(t) => continue(r, t, s, false),
@@ -2721,7 +2752,7 @@ proc tls.accept(
           let t = tls.with_keys(
             tls.add_message(tls.with_early(t, early), hello, false), in, keys, false
           );
-          let sent = tls.flush(r, tls.add_message(t, rest, first), l);
+          let sent = tls.flush(r, tls.add_message(t, rest, first), l, ready);
           Str.drop(hello);
           Str.drop(rest);
           match sent {
@@ -2737,4 +2768,23 @@ proc tls.accept(
       }
     }
   }
+}
+
+// Answers a client that has connected to `h`, as `net.accept` gives it, and shows `id`. `protocol`: what is
+// spoken here, such as "http/1.1"; a client that names others only is refused. Empty: whatever the client
+// wants. For `wait` and `total` see `tls.connect`.
+proc tls.accept(
+  h: io.Handle, ref id: tls.Identity, ref protocol: Str, wait: i64, total: i64
+) -> tls.Opened {
+  tls.accept_by(h, id, protocol, wait, total, net.limit)
+}
+
+// The same with a token, as `tls.connect_until`.
+proc tls.accept_until(
+  h: io.Handle, ref id: tls.Identity, ref protocol: Str, wait: i64, total: i64, ref s: task.Stop
+) -> tls.Opened {
+  tls.accept_by(
+    h, id, protocol, wait, total,
+    proc(ref h: io.Handle, writing: Bool, ns: i64) => net.limit_until(s, h, writing, ns)
+  )
 }

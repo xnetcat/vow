@@ -1075,7 +1075,15 @@ proc main() -> i64 needs fs.Files, log.Logger { if save("/nowhere/notes", "text"
 `provide log.Logger { event(level, m) => log.event(l, level, m), send(e) => log.send(l, e) } { .. }`. The fake for HTTP is in a module of its own
 because it needs all of HTTP and TLS.
 
+### Threads
+
+`std/chan.vow` (channels), `std/shared.vow` (a value that several threads use in turn), `std/par.vow` (folds, maps and sorting in pieces) and `std/task.vow` are in
+[`THREADS.md`](THREADS.md). `std/task.vow` has tokens that end waiting, with deadlines, and groups of calls that run at once: `task.all`, `task.all_ok`, `task.first_ok`, `task.race`,
+`task.each`, `task.jobs`, `task.within`, `task.retry` and `task.every` (section 7 there).
+
 ## 7. Tests
+
+`vow test FILE --schedules N` runs a test with threads in every order of them, or in `N` ([`THREADS.md`](THREADS.md), section 8); fakes from section 6 may be used by its threads.
 
 ### `std/gen.vow`
 

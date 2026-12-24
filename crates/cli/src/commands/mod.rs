@@ -11,6 +11,8 @@ pub mod guide;
 pub mod help;
 pub mod lsp;
 #[cfg(not(target_arch = "wasm32"))]
+mod orders;
+#[cfg(not(target_arch = "wasm32"))]
 mod project;
 #[cfg(not(target_arch = "wasm32"))]
 mod property;

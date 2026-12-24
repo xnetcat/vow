@@ -17,7 +17,7 @@
 use crate::rt::{add, call, if_, int, le, load, lt, prim, store, sub, Fb, FnTable, STR_BYTES};
 use crate::{ArgPos, Cx, Lowerer, LResult, Rt};
 use vow_core::{Diag, ExternDecl, Mult, Span, TermRef};
-use vow_ir::{Expr, FuncId, PrimOp, SysOp, Ty, FIRST_HANDLE};
+use vow_ir::{Expr, FuncId, PrimOp, SysOp, Ty, FIRST_HANDLE, NONBLOCK};
 
 /// `EIO`, for a host whose answer makes no sense.
 const BAD_ANSWER: i64 = 5;
@@ -179,6 +179,9 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "table.tail", params: 1, runtime: 1, how: Tail },
     Builtin { name: "word.load", params: 5, runtime: 2, how: Word },
     Builtin { name: "word.store", params: 6, runtime: 3, how: SetWord },
+    op("task.mask_once", 2, 2, SysOp::Sigmask, &[V(0), Data(1, 0), K(0), K(8)], Done),
+    op("task.signal_once", 1, 1, SysOp::Sigwait, &[Data(0, 0), K(0), K(0), K(8)], Value),
+    op("net.blocking_once", 2, 2, SysOp::Nonblock, &[V(0), K(NONBLOCK), Data(1, 0)], Done),
     // The two pipes that `vow test` gives to a test with parameters.
     op("gen.requests_once", 0, 0, SysOp::Dup, &[K(3), K(1030), K(FIRST_HANDLE)], Handle),
     op("gen.replies_once", 0, 0, SysOp::Dup, &[K(4), K(1030), K(FIRST_HANDLE)], Handle),
@@ -209,7 +212,7 @@ impl Outcome {
 
 impl Cx {
     /// `let x: i64 = val; body(x)`
-    fn bind(&mut self, val: Expr, body: impl FnOnce(&mut Cx, Expr) -> Expr) -> Expr {
+    pub(crate) fn bind(&mut self, val: Expr, body: impl FnOnce(&mut Cx, Expr) -> Expr) -> Expr {
         let local = self.fresh(Ty::I64);
         let body = body(self, Expr::Local(local));
         Expr::Let { local, val: Box::new(val), body: Box::new(body) }
@@ -307,7 +310,8 @@ impl Lowerer<'_> {
                 Op(op, args, give) => {
                     let args = args.iter().map(|a| operand(*a, &v)).collect();
                     let handle = matches!(give, Handle).then(|| l.fns.handle());
-                    perform(cx, *op, args, *give, handle, &out, &v)
+                    let e = perform(cx, *op, args, *give, handle, &out, &v);
+                    l.announced(cx, b.name, span, &v, e)
                 }
                 Address(at, op, args, give) => {
                     let room = store(add(v[*at].clone(), int(STR_BYTES + ADDRESS_LENGTH)), int(ADDRESS_BYTES));
@@ -392,7 +396,7 @@ impl FnTable {
     /// `rt.handle(r) -> I64`: the result of an operation that opens something, which is not
     /// one of the numbers 0 to 2: a program started without a standard output must not find
     /// its next file there, where everything it prints would go.
-    fn handle(&mut self) -> FuncId {
+    pub(crate) fn handle(&mut self) -> FuncId {
         self.memo("rt.handle", |_, _| {
             let mut fb = Fb::new(&[Ty::I64]);
             let r = fb.p(0);

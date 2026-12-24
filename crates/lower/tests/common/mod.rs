@@ -470,3 +470,53 @@ pub fn race_runs(p: &Program, orders: u64) -> Vec<(race::End, String, i64, i64)>
     runs.sort_by_key(|r| r.0);
     runs.into_iter().map(|r| r.1).collect()
 }
+
+/// Runs `main` of the last of `files` in up to `orders` orders of its threads that are decided completely
+/// (`vow_backend::schedule`): each prints `want`.
+#[allow(dead_code)]
+pub fn in_planned_orders(name: &str, files: &[&str], orders: u64, want: &str) {
+    use vow_backend::schedule::{explore, Limits, Ran, Settings};
+    let test = format!("{}\nproc test.whole() -> Bool {{ main() == 0 }}\n", files[files.len() - 1]);
+    let all: Vec<&str> = files[..files.len() - 1].iter().copied().chain([&*test]).collect();
+    let env = check_files(&all).unwrap_or_else(|d| panic!("{name}: {d:#?}"));
+    // The library comes first, with three files that are always there.
+    let library: Vec<u32> = (0..files.len() as u32 + 2).collect();
+    let (program, _) = vow_lower::lower_schedules(&env, "test.whole", 1, 0, &library).unwrap_or_else(|d| panic!("{name}: {d:#?}"));
+    let limits = Limits { memory: 1 << 28, fuel: 50_000_000, steps: 50_000, time: std::time::Duration::from_secs(60) };
+    let minute = std::time::Duration::from_secs(60);
+    let settings = Settings { orders, seed: 0, time: minute, shrink: minute / 3, limits };
+    let passes = |r: &Ran| r.end == vow_backend::schedule::End::Returned(1) && r.output == want.as_bytes();
+    let found = on_one_processor(|| explore(&program, &settings, &passes, &mut || {}).expect("a valid program"));
+    println!("{name}: {} orders, all {}, {:?}", found.orders, found.all, found.elapsed);
+    if let Some(f) = found.failed {
+        panic!("{name}: {:?} and {:?} with {:?}: {:#?}", f.ran.end, String::from_utf8_lossy(&f.ran.output), f.ran.tape, f.ran.steps);
+    }
+}
+
+/// Runs `f`, whose threads take turns, on the processor where this thread is: that is many times faster than waking another
+/// one for every turn.
+#[allow(dead_code)]
+pub fn on_one_processor<T>(f: impl FnOnce() -> T) -> T {
+    #[cfg(target_os = "linux")]
+    {
+        extern "C" {
+            fn sched_getaffinity(thread: i32, size: usize, processors: *mut u64) -> i32;
+            fn sched_setaffinity(thread: i32, size: usize, processors: *const u64) -> i32;
+            fn sched_getcpu() -> i32;
+        }
+        let (mut all, mut one) = ([0u64; 128], [0u64; 128]);
+        // SAFETY: the calls read and write arrays of the size that they are told.
+        unsafe {
+            sched_getaffinity(0, 1024, all.as_mut_ptr());
+            let here = sched_getcpu().max(0) as usize;
+            one[here / 64] = 1 << (here % 64);
+            sched_setaffinity(0, 1024, one.as_ptr());
+        }
+        let result = f();
+        // SAFETY: as above.
+        unsafe { sched_setaffinity(0, 1024, all.as_ptr()) };
+        result
+    }
+    #[cfg(not(target_os = "linux"))]
+    f()
+}

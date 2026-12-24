@@ -4,10 +4,14 @@
 // `io.close` work on it. Everything here waits: use `net.set_timeouts` where the other side
 // could be silent for ever. After the time given, the operation is the error
 // `io.timed_out()`.
+//
+// The procs whose name ends in `_until` take a token (`std/task.vow`) and wait no longer than until it is stopped; then
+// they are the error `io.stopped()`.
 
 import "std/fs.vow";
 import "std/time.vow";
 import "std/random.vow";
+import "std/task.vow";
 
 // ----- Trusted operations -----
 // An address is a `struct sockaddr_in` or `sockaddr_in6` in a buffer of the program: at most
@@ -31,6 +35,10 @@ builtin proc net.listen_once(ref h: io.Handle, waiting: i64) -> io.Done;
 builtin proc net.accept_once(ref h: io.Handle) -> io.Open;
 
 builtin proc net.shutdown_once(ref h: io.Handle, how: i64) -> io.Done;
+
+// `ioctl(h, FIONBIO, b)`, with 1 or 0 in the four bytes: whether everything that would wait is the error
+// `io.timed_out()` instead, also through other handles of the same socket. Safe: it reads the four bytes.
+builtin proc net.blocking_once(ref h: io.Handle, ref b: Bytes(4)) -> io.Done;
 
 // The options this library sets, as (level, name). The proof keeps out every other one:
 // there are options whose value holds a pointer, which the kernel would follow.
@@ -350,6 +358,14 @@ proc net.set_timeouts(ref h: io.Handle, reading: i64, writing: i64) -> io.Done {
 // Sends small pieces at once instead of gathering them for up to 40 ms.
 proc net.set_no_delay(ref h: io.Handle) -> io.Done { net.set(h, 6, 1, 1, 0, false) }
 
+// Whether everything on `h` that would wait is the error `io.timed_out()` instead. That holds for the socket, so for every handle of it.
+proc net.set_at_once(ref h: io.Handle, yes: Bool) -> io.Done {
+  let b = Bytes.set(4, Bytes.new(4, 0), 0, if yes { 1 } else { 0 });
+  let r = net.blocking_once(h, b);
+  Bytes.drop(4, b);
+  r
+}
+
 // ----- TCP -----
 
 // A program's end of a port, on which connections arrive.
@@ -407,6 +423,23 @@ proc net.accept(ref l: net.Listener) -> io.Open {
   }
 }
 
+// `net.accept` with a token. The listener does not wait by itself any more afterwards, so all who share it are to use this.
+proc net.accept_until(ref l: net.Listener, ref s: task.Stop) -> io.Open {
+  let mk(h) = l;
+  net.set_at_once(h, true)?;
+  loop () -> io.Open {
+    match task.ready(s, h, false, 0) {
+      error(code) => break(io.Open.error(code)),
+      ok => match net.accept_once(h) {
+        ok(c) => break(io.Open.ok(c)),
+        // Another thread was faster; or it is over because of what the token says.
+        error(code) => if code == io.timed_out() || code == io.interrupted() || net.gone_before(code) || task.stopped(s) { continue() }
+          else { break(io.Open.error(code)) },
+      },
+    }
+  }
+}
+
 // How long `net.accept` may wait. 0: for ever.
 proc net.set_accept_timeout(ref l: net.Listener, ns: i64) -> io.Done {
   let mk(h) = l;
@@ -455,6 +488,67 @@ proc net.connect(a: net.Address, wait: i64) -> io.Open {
       io.Open.error(if code == 115 { io.timed_out() } else { code })
     }
   }
+}
+
+// What the operations below do before one that could wait at most `ns` nanoseconds. Without a token they limit that one,
+// and with a token they wait here, so that it does not have to.
+proc net.limit(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done {
+  if writing { net.set_timeout(h, 21, ns) } else { net.set_timeout(h, 20, ns) }
+}
+
+proc net.limit_until(ref s: task.Stop, ref h: io.Handle, writing: Bool, ns: i64) -> io.Done {
+  // A datagram can turn out to be a wrong one after it was announced, so there is a limit for what comes then, too.
+  net.limit(h, writing, ns)?;
+  task.ready(s, h, writing, ns)
+}
+
+// `net.connect` for as long as the token is not stopped.
+proc net.connect_until(a: net.Address, wait: i64, ref s: task.Stop) -> io.Open {
+  if task.stopped(s) { io.Open.error(io.stopped()) } else {
+    let b = net.encoded(a)?;
+    let h = net.socket(a, 1)?;
+    net.set_at_once(h, true);
+    let r = loop () -> io.Done {
+      match net.connect_once(40, h, b, 28) {
+        ok => break(io.Done.ok),
+        // EISCONN: the same call again, after it was done. EINPROGRESS and EALREADY: it goes on.
+        error(code) => if code == 106 { break(io.Done.ok) } else if code == io.interrupted() { continue() }
+          else if code == 115 || code == 114 {
+            match task.ready(s, h, true, wait) { ok => continue(), error(code) => break(io.Done.error(code)) }
+          } else { break(io.Done.error(code)) },
+      }
+    };
+    Bytes.drop(40, b);
+    match r {
+      ok => { net.set_at_once(h, false); io.Open.ok(h) }
+      error(code) => { io.close(h); io.Open.error(code) }
+    }
+  }
+}
+
+// `io.fill` with a token.
+proc net.fill_until(r: io.Reader, ref s: task.Stop) -> io.Fill {
+  if 0 < io.buffered(r) || r.ended { io.fill(r) } else {
+    match task.ready(s, r.h, false, 0) { ok => io.fill(r), error(code) => io.Fill.error(r, code) }
+  }
+}
+
+// `io.write_all` with a token, for a connection.
+proc net.write_until(ref h: io.Handle, ref t: Str, ref s: task.Stop) -> io.Done {
+  net.set_at_once(h, true)?;
+  let n = Str.len(t);
+  let r = loop (at: i64 = 0, ghost lo: Eq(Bool, 0 <= at, true), ghost hi: Eq(Bool, at <= n, true)) -> io.Done {
+    if at == n { break(io.Done.ok) } else if task.stopped(s) { break(io.Done.error(io.stopped())) } else {
+      match io.write_text_once(h, t, at, n - at) {
+        ok(count) => continue(at + count),
+        error(code) => if code == io.interrupted() { continue(at) } else if code == io.timed_out() {
+          match task.ready(s, h, true, 0) { ok => continue(at), error(code) => break(io.Done.error(code)) }
+        } else { break(io.Done.error(code)) },
+      }
+    }
+  };
+  net.set_at_once(h, false);
+  r
 }
 
 // Says that nothing more will be sent; the other side then reads the end of the input. What
@@ -528,7 +622,24 @@ proc net.receive_from(ref u: net.Udp) -> net.Datagram {
   }
 }
 
+// `net.receive_from` with a token.
+proc net.receive_until(ref u: net.Udp, ref s: task.Stop) -> net.Datagram {
+  net.set_at_once(u.h, true)?;
+  let r = loop () -> net.Datagram {
+    match task.ready(s, u.h, false, 0) {
+      error(code) => break(net.Datagram.error(code)),
+      ok => match net.receive_from(u) {
+        ok(from, t) => break(net.Datagram.ok(from, t)),
+        error(code) => if code == io.timed_out() { continue() } else { break(net.Datagram.error(code)) },
+      },
+    }
+  };
+  net.set_at_once(u.h, false);
+  r
+}
+
 // ----- Names -----
+// `ready` is `net.limit`, or `net.limit_until` with a token. `connect` goes with it.
 
 type net.Addresses : Own {
   nil,
@@ -735,14 +846,16 @@ fn net.same_address(a: net.Address, b: net.Address) -> Bool {
 
 // Asks a server over UDP and waits until `time.monotonic()` is `until`. Datagrams that are not from
 // the server, or do not answer the question, are passed over.
-proc net.ask_udp(server: net.Address, ref question: Str, kind: i64, port: i64, until: i64) -> net.Answer {
+proc net.ask_udp(
+  server: net.Address, ref question: Str, kind: i64, port: i64, until: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
+) -> net.Answer {
   let u = net.udp(if net.is_v6(server) { net.Address.v6(0, 0, 0) } else { net.any(0) })?;
   let r = match net.send_to(u, server, question) {
     error(code) => net.Answer.error(code),
     ok => loop () -> net.Answer {
       let left = until - time.monotonic();
       if left <= 0 { break(net.Answer.error(io.timed_out())) } else {
-        net.set_udp_timeout(u, left);
+        let ok() = ready(u.h, false, left) else { error(code) => break(net.Answer.error(code)) };
         let ok(from, reply) = net.receive_from(u) else { error(code) => break(net.Answer.error(code)) };
         let answer = if net.same_address(from, server) { net.read_answer(reply, question, kind, port) } else { net.Answer.other };
         Str.drop(reply);
@@ -760,25 +873,22 @@ proc net.ask_udp(server: net.Address, ref question: Str, kind: i64, port: i64, u
   r
 }
 
-proc net.set_reader_timeout(ref r: io.Reader, ns: i64) -> io.Done {
-  let mk(h, b, at, end, ended) = r;
-  net.set_timeout(h, 20, ns)
-}
-
 // The next `n` bytes, as `io.take_exact`, when they are there before `time.monotonic()` is `until`: a time
 // limit for each read alone would let the other side send one byte at a time for as long as it likes.
-proc net.take_until(r: io.Reader, n: i64, until: i64) -> io.Exact {
+proc net.take_until(r: io.Reader, n: i64, until: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done) -> io.Exact {
   loop (r: io.Reader = r, s: Str = "") -> io.Exact {
     let missing = n - Str.len(s);
     let mk(r, s) = io.take(r, s, missing);
     if n <= Str.len(s) { break(io.Exact.ok(r, s)) } else {
       let left = until - time.monotonic();
       if left <= 0 { break(io.Exact.error(r, s, io.timed_out())) } else {
-        net.set_reader_timeout(r, left);
-        match io.fill(r) {
-          some(r) => continue(r, s),
-          end(r) => break(io.Exact.end(r, s)),
-          error(r, code) => break(io.Exact.error(r, s, code)),
+        match ready(r.h, false, left) {
+          error(code) => break(io.Exact.error(r, s, code)),
+          ok => match io.fill(r) {
+            some(r) => continue(r, s),
+            end(r) => break(io.Exact.end(r, s)),
+            error(r, code) => break(io.Exact.error(r, s, code)),
+          },
         }
       }
     }
@@ -787,10 +897,13 @@ proc net.take_until(r: io.Reader, n: i64, until: i64) -> io.Exact {
 
 // Asks a server over TCP, for answers too long for a datagram, and waits until `time.monotonic()` is
 // `until`, however the answer comes.
-proc net.ask_tcp(server: net.Address, ref question: Str, kind: i64, port: i64, until: i64) -> net.Answer {
+proc net.ask_tcp(
+  server: net.Address, ref question: Str, kind: i64, port: i64, until: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
+  connect: proc(a: net.Address, wait: i64) -> io.Open,
+) -> net.Answer {
   // A limit of 0 would be none.
   let left = until - time.monotonic();
-  let opened = if left <= 0 { io.Open.error(io.timed_out()) } else { net.connect(server, left) };
+  let opened = if left <= 0 { io.Open.error(io.timed_out()) } else { connect(server, left) };
   let h = opened?;
   let left = until - time.monotonic();
   net.set_timeout(h, 21, if left <= 0 { 1 } else { left });
@@ -799,13 +912,13 @@ proc net.ask_tcp(server: net.Address, ref question: Str, kind: i64, port: i64, u
   let sent = io.write_all(h, message);
   Str.drop(message);
   let ok() = sent else { error(code) => { io.close(h); net.Answer.error(code) } };
-  let ok(r, s) = net.take_until(io.reader(h), 2, until) else {
+  let ok(r, s) = net.take_until(io.reader(h), 2, until, ready) else {
     end(r, s) => { io.close_reader(r); Str.drop(s); net.Answer.error(io.failed()) }
     error(r, s, code) => { io.close_reader(r); Str.drop(s); net.Answer.error(code) }
   };
   let size = net.pair(s, 0);
   Str.drop(s);
-  let ok(r, s) = net.take_until(r, size, until) else {
+  let ok(r, s) = net.take_until(r, size, until, ready) else {
     end(r, s) => { io.close_reader(r); Str.drop(s); net.Answer.error(io.failed()) }
     error(r, s, code) => { io.close_reader(r); Str.drop(s); net.Answer.error(code) }
   };
@@ -817,12 +930,15 @@ proc net.ask_tcp(server: net.Address, ref question: Str, kind: i64, port: i64, u
 
 // Asks one name server for the addresses of `name`; `kind` as in `net.question`. It takes at most
 // `wait` nanoseconds, over UDP and TCP together.
-proc net.ask(server: net.Address, ref name: Str, kind: i64, port: i64, wait: i64) -> net.Answer {
+proc net.ask_by(
+  server: net.Address, ref name: Str, kind: i64, port: i64, wait: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
+  connect: proc(a: net.Address, wait: i64) -> io.Open,
+) -> net.Answer {
   // The number is random: who cannot see the question cannot answer it.
   let question = net.question(name, kind, random.seed()?);
   let until = time.after(time.monotonic(), wait);
-  let r = match net.ask_udp(server, question, kind, port, until) {
-    cut => net.ask_tcp(server, question, kind, port, until),
+  let r = match net.ask_udp(server, question, kind, port, until, ready) {
+    cut => net.ask_tcp(server, question, kind, port, until, ready, connect),
     addresses(l) => net.Answer.addresses(l),
     unknown => net.Answer.unknown,
     other => net.Answer.other,
@@ -832,21 +948,31 @@ proc net.ask(server: net.Address, ref name: Str, kind: i64, port: i64, wait: i64
   r
 }
 
-proc net.ask_each(ref servers: net.Addresses, ref name: Str, kind: i64, port: i64, code: i64) -> net.Answer {
+proc net.ask(server: net.Address, ref name: Str, kind: i64, port: i64, wait: i64) -> net.Answer {
+  net.ask_by(server, name, kind, port, wait, net.limit, net.connect)
+}
+
+proc net.ask_each(
+  ref servers: net.Addresses, ref name: Str, kind: i64, port: i64, code: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
+  connect: proc(a: net.Address, wait: i64) -> io.Open,
+) -> net.Answer {
   let cons(server, rest) = servers else { nil => net.Answer.error(code) };
-  match net.ask(server, name, kind, port, 2000000000) {
+  match net.ask_by(server, name, kind, port, 2000000000, ready, connect) {
     addresses(l) => net.Answer.addresses(l),
     unknown => net.Answer.unknown,
-    cut => net.ask_each(rest, name, kind, port, io.failed()),
-    other => net.ask_each(rest, name, kind, port, io.failed()),
-    error(code) => net.ask_each(rest, name, kind, port, code),
+    cut => net.ask_each(rest, name, kind, port, io.failed(), ready, connect),
+    other => net.ask_each(rest, name, kind, port, io.failed(), ready, connect),
+    error(code) => net.ask_each(rest, name, kind, port, code, ready, connect),
   }
 }
 
 // Asks the servers one after the other, twice, 2 seconds each, until one answers.
-proc net.ask_any(ref servers: net.Addresses, ref name: Str, kind: i64, port: i64) -> net.Answer {
-  match net.ask_each(servers, name, kind, port, io.failed()) {
-    error(code) => net.ask_each(servers, name, kind, port, code),
+proc net.ask_any(
+  ref servers: net.Addresses, ref name: Str, kind: i64, port: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
+  connect: proc(a: net.Address, wait: i64) -> io.Open,
+) -> net.Answer {
+  match net.ask_each(servers, name, kind, port, io.failed(), ready, connect) {
+    error(code) => net.ask_each(servers, name, kind, port, code, ready, connect),
     addresses(l) => net.Answer.addresses(l),
     unknown => net.Answer.unknown,
     cut => net.Answer.cut,
@@ -854,9 +980,11 @@ proc net.ask_any(ref servers: net.Addresses, ref name: Str, kind: i64, port: i64
   }
 }
 
-// The addresses that these name servers know of `name`, which must be a good one (`net.good_name`).
-proc net.lookup_at(ref servers: net.Addresses, ref name: Str, port: i64) -> net.Found {
-  if net.good_name(name) { match net.ask_any(servers, name, 1, port) {
+proc net.lookup_by(
+  ref servers: net.Addresses, ref name: Str, port: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
+  connect: proc(a: net.Address, wait: i64) -> io.Open,
+) -> net.Found {
+  if net.good_name(name) { match net.ask_any(servers, name, 1, port, ready, connect) {
     unknown => net.Found.error(io.not_found()),
     cut => net.Found.error(io.failed()),
     other => net.Found.error(io.failed()),
@@ -864,7 +992,7 @@ proc net.lookup_at(ref servers: net.Addresses, ref name: Str, port: i64) -> net.
     addresses(four) => {
       // Without an answer about these the others are still good; but when there are no others,
       // nobody has said that there is no such name.
-      let six = match net.ask_any(servers, name, 28, port) {
+      let six = match net.ask_any(servers, name, 28, port, ready, connect) {
         addresses(l) => net.Found.ok(l),
         unknown => net.Found.error(io.not_found()),
         cut => net.Found.error(io.failed()),
@@ -880,6 +1008,11 @@ proc net.lookup_at(ref servers: net.Addresses, ref name: Str, port: i64) -> net.
   } } else { net.Found.error(io.not_found()) }
 }
 
+// The addresses that these name servers know of `name`, which must be a good one (`net.good_name`).
+proc net.lookup_at(ref servers: net.Addresses, ref name: Str, port: i64) -> net.Found {
+  net.lookup_by(servers, name, port, net.limit, net.connect)
+}
+
 // The contents of a file, or nothing when there is no such file.
 proc net.settings(path: Str) -> io.Text {
   let r = fs.read(path);
@@ -887,7 +1020,9 @@ proc net.settings(path: Str) -> io.Text {
   match r { ok(s) => io.Text.ok(s), error(code) => if code == io.not_found() { io.Text.ok("") } else { io.Text.error(code) } }
 }
 
-proc net.lookup_name(ref name: Str, port: i64) -> net.Found {
+proc net.lookup_name(
+  ref name: Str, port: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done, connect: proc(a: net.Address, wait: i64) -> io.Open,
+) -> net.Found {
   let hosts = net.settings("/etc/hosts")?;
   match net.in_hosts(hosts, name, port) {
     cons(a, rest) => net.Found.ok(net.Addresses.cons(a, rest)),
@@ -898,7 +1033,7 @@ proc net.lookup_name(ref name: Str, port: i64) -> net.Found {
       if is_here { net.found_one(net.local(port)) } else {
         let conf = net.settings("/etc/resolv.conf")?;
         let servers = net.servers(conf);
-        let r = net.lookup_at(servers, name, port);
+        let r = net.lookup_by(servers, name, port, ready, connect);
         net.drop_addresses(servers);
         r
       }
@@ -906,28 +1041,43 @@ proc net.lookup_name(ref name: Str, port: i64) -> net.Found {
   }
 }
 
+proc net.lookup_with(
+  ref name: Str, port: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done, connect: proc(a: net.Address, wait: i64) -> io.Open,
+) -> net.Found {
+  if net.is_port(port) { match net.parse_ip(name, port) {
+    some(a) => net.found_one(a),
+    none => if net.good_name(name) { net.lookup_name(name, port, ready, connect) } else { net.Found.error(io.not_found()) },
+  } } else { net.Found.error(io.invalid()) }
+}
+
 // The addresses of a machine, with this port: at least one, the IPv4 ones first. `name` is an
 // address in text, a name in `/etc/hosts`, or one the name servers in `/etc/resolv.conf`
 // know (its other settings are not used). `io.not_found()`: there is no such name;
 // `io.invalid()`: there is no such port.
-proc net.lookup(ref name: Str, port: i64) -> net.Found {
-  if net.is_port(port) { match net.parse_ip(name, port) {
-    some(a) => net.found_one(a),
-    none => if net.good_name(name) { net.lookup_name(name, port) } else { net.Found.error(io.not_found()) },
-  } } else { net.Found.error(io.invalid()) }
+proc net.lookup(ref name: Str, port: i64) -> net.Found { net.lookup_with(name, port, net.limit, net.connect) }
+
+proc net.lookup_until(ref name: Str, port: i64, ref s: task.Stop) -> net.Found {
+  net.lookup_with(name, port, proc(ref h: io.Handle, writing: Bool, ns: i64) => net.limit_until(s, h, writing, ns),
+    proc(a: net.Address, wait: i64) => net.connect_until(a, wait, s))
 }
 
-// Connects to a machine by name or address: to the first of its addresses that answers.
-// `wait`: how long each may take, as for `net.connect`.
-proc net.dial(ref name: Str, port: i64, wait: i64) -> io.Open {
-  let l = net.lookup(name, port)?;
+// Connects to the first that answers.
+proc net.connect_any(l: net.Addresses, wait: i64, connect: proc(a: net.Address, wait: i64) -> io.Open) -> io.Open {
   loop (l: net.Addresses = l, code: i64 = io.failed()) -> io.Open {
     let cons(a, rest) = l else { nil => break(io.Open.error(code)) };
-    match net.connect(a, wait) {
+    match connect(a, wait) {
       ok(h) => { net.drop_addresses(rest); break(io.Open.ok(h)) },
       error(code) => continue(rest, code),
     }
   }
+}
+
+// Connects to a machine by name or address: to the first of its addresses that answers.
+// `wait`: how long each may take, as for `net.connect`.
+proc net.dial(ref name: Str, port: i64, wait: i64) -> io.Open { net.connect_any(net.lookup(name, port)?, wait, net.connect) }
+
+proc net.dial_until(ref name: Str, port: i64, wait: i64, ref s: task.Stop) -> io.Open {
+  net.connect_any(net.lookup_until(name, port, s)?, wait, proc(a: net.Address, wait: i64) => net.connect_until(a, wait, s))
 }
 
 // ----- Listening on several threads -----
