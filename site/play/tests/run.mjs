@@ -37,12 +37,14 @@ for (const name of ["prelude", "list"]) {
 
 // A declaration whose check takes seconds: ten times ten times ten is evaluated in natural numbers, again and again.
 const product = "mul(ten(), mul(ten(), ten()))";
+// Many sums, as a longer one would be nested too deeply for a browser.
+const sums = Array(8).fill(Array(100).fill(`same(refl(Nat, ${product}))`).join(" + "));
 const slow = `type Nat { zero, succ(n: Nat) }
 fn add(n: Nat, m: Nat) -> Nat { match n { zero => m, succ(k) => Nat.succ(add(k, m)) } }
 fn mul(n: Nat, m: Nat) -> Nat { match n { zero => Nat.zero, succ(k) => add(m, mul(k, m)) } }
 fn ten() -> Nat { ${"Nat.succ(".repeat(10)}Nat.zero${")".repeat(10)} }
 fn same(ghost h: Eq(Nat, ${product}, mul(mul(ten(), ten()), ten()))) -> i64 { 1 }
-fn slow() -> i64 { ${Array(150).fill(`same(refl(Nat, ${product}))`).join(" + ")} }
+fn slow() -> i64 { ${sums.map((sum, i) => `let s${i} = ${sum}; `).join("")}s0 }
 `;
 
 let failed = 0;

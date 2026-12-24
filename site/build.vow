@@ -212,6 +212,7 @@ proc build.files(x: press.Site) -> press.Site {
   let x = press.copy_dir(press.copy_dir(press.copy_dir(x, "css"), "js"), "fonts");
   let x = press.make_dir(press.make_dir(x, "play"), "programs");
   let x = press.copy(press.copy(x, "index.html"), "play/index.html");
+  let x = press.copy(x, "icon.svg");
   // What the scripts of these two pages load.
   press.copy(press.copy(x, "programs/seats.vow"), "shared-memory.js")
 }

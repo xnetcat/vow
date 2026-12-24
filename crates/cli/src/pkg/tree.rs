@@ -202,11 +202,13 @@ pub fn store(cache: &Path, tree: &Tree) -> Result<PathBuf, String> {
         remove_read_only(&dir).map_err(fail)?;
     }
     let tmp = temporary(cache);
-    // macOS renames no directory that is read-only, so that it becomes so in its place.
-    let read_only = std::os::unix::fs::PermissionsExt::from_mode(0o555);
-    let done = write_tree(tree, &tmp).and_then(|()| std::fs::rename(&tmp, &dir)).and_then(|()| std::fs::set_permissions(&dir, read_only));
-    match done {
-        Ok(()) => Ok(dir),
+    match write_tree(tree, &tmp).and_then(|()| std::fs::rename(&tmp, &dir)) {
+        Ok(()) => {
+            // Only now, as macOS renames no directory that is read-only. This keeps people from changing an entry by
+            // mistake and nothing depends on it: whoever uses an entry compares its contents with the hash.
+            let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o555));
+            Ok(dir)
+        }
         Err(e) => {
             let _ = remove_read_only(&tmp);
             // Another process may have stored the same package first.
