@@ -329,6 +329,13 @@ about = "All that is needed to write Vow programs, in one document."
 when = "always, before you write any Vow"
 from = ["docs/AGENT_GUIDE.md"]
 
+[[page]]
+group = "For agents"
+title = "Setting up an agent"
+url = "agents"
+about = "vow guide, AGENTS.md in a new package, and the skill for Claude Code, Codex, Cursor and OpenCode."
+from = ["docs/AGENT_SETUP.md"]
+
 # ---- How good is it
 
 [[page]]
@@ -429,7 +436,7 @@ when = "work on several threads"
 [[topic]]
 name = "tests"
 heading = "Tests and packages"
-when = "`vow test`, properties, vow.pkg"
+when = "you write tests, or a package with dependencies"
 
 [[topic]]
 name = "library"

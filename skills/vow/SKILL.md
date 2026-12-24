@@ -97,7 +97,7 @@ Read the one that fits, not all of them.
 | [http](references/http.md) | you write a server |
 | [page](references/page.md) | the program is a page |
 | [threads](references/threads.md) | work on several threads |
-| [tests](references/tests.md) | `vow test`, properties, vow.pkg |
+| [tests](references/tests.md) | you write tests, or a package with dependencies |
 | [library](references/library.md) | what there already is, so that you do not write it again |
 | [diagnostics](references/diagnostics.md) | an error code and the usual repair |
 | [limits](references/limits.md) | before you promise a feature |

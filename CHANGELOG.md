@@ -34,6 +34,10 @@ The first version that is meant to be published.
   SHA-256. Checked declarations are cached.
 - `vow lsp`, a language server, with an extension for VS Code and setups for other editors, and
   `vow query`, which gives the same facts to agents: types, goals, what is in scope.
+- `vow guide`: the guide for agents out of the compiler, whole or in parts, and for twenty codes of errors a program that has it
+  with its repair; diagnostics end with the command. `vow help CMD` has the options of one command and an example. `vow new`
+  writes an `AGENTS.md`. A skill in `skills/vow`.
+- The site at https://xnetcat.github.io/vow/, whose pages a Vow program makes from the documents (`site/build.vow`).
 
 ### The standard library
 

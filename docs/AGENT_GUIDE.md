@@ -1,8 +1,7 @@
 # Writing Vow: a guide for agents
 
-All that is needed to write Vow programs. The full reference is [`LANGUAGE.md`](LANGUAGE.md). Every `vow` block here
-passes `vow check`; one with a `main` is also built for both targets and run, and its `// prints:` lines are its exact
-output. A `vow-error` block fails with the code on its first line. `crates/cli/tests/guide.rs` checks all of it.
+All that is needed to write Vow programs; the full reference is [`LANGUAGE.md`](LANGUAGE.md). Every `vow` block passes `vow
+check`, and its `// prints:` lines are its exact output; a `vow-error` block fails with the code on its first line. Tests see to it.
 
 ## The loop
 
@@ -17,6 +16,7 @@ vow query prog.vow --at 7:3    # type, goal and scope at a place; --symbols: wha
 
 Exit status: 0 ok, 1 diagnostics, 2 usage or IO error (`vow run`: 125 does not check, 126 cannot start). Write a little,
 check, fix the **first** diagnostic first. For a term you do not know write `?`: E2001 shows its type and what is in scope.
+`vow guide E2035` prints a program with that error and its repair, `vow guide proofs` one part of this text.
 
 **Ask instead of reading.** `vow query FILE --at LINE:COL` gives the `type` of the term there, its `goal`, the signature
 and comment of a name, where it is `declared`, and the `scope`, also when the rest of the file is broken. `vow query
@@ -741,7 +741,7 @@ proc test.double_wraps() -> Bool { double(9223372036854775807) == -2 }
 
 ```sh
 vow new app                        # vow.pkg, app.vow, main.vow, tests.vow
-vow add json --path ../json        # or --git https://host/json.git --rev <40 hex digits>
+vow add geom --path ../geom        # or --git https://host/geom.git --rev <40 hex digits>
 vow fetch                          # after editing vow.pkg by hand
 ```
 

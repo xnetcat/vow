@@ -402,7 +402,7 @@ fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Dia
         for d in diags {
             let _ = err.write_all(render::human(d, &c.sources, f).as_bytes());
         }
-        let _ = writeln!(err, "{f}: {} error(s), not tested", diags.len());
+        let _ = write!(err, "{f}: {} error(s), not tested\n{}", diags.len(), super::guide::more(diags));
     }
     for o in outcomes {
         match &o.failure {

@@ -8,44 +8,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use vow_cli::commands::{guide, help};
 use vow_cli::files::write_file;
 use vow_cli::json::Json;
 use vow_cli::{build, commands, host, check_loaded, complain, load, new_checker, new_checker_with, render, say, web, Checked, DeclChecker, Target, FIRST_USER_FILE, NO_HOST};
 use vow_core::Diag;
-
-const USAGE: &str = "\
-usage:
-  vow check FILE [--json] [--no-cache] [--no-recheck]
-  vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--threads]
-  vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]
-  vow run FILE [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [-- ARG...]
-{COMMANDS}
-  vow --version
-FILE is the root file; the files it imports are loaded with it. Every declaration is
-checked by the kernel and re-checked by an independent second checker; it is accepted
-only when both accept it (linear ownership is checked by the kernel's ownership checker
-only).
---json        print one JSON document on stdout instead of text
---no-cache    check every declaration, reading and writing no proof cache
---no-recheck  check with the kernel alone, without the second checker
---no-opt      do not optimise the generated code
---no-simd     use no vector instructions: for WebAssembly engines without simd128
---target T    what to build for, on any machine; without it, and for `vow run` and `vow test`, this one
---threads     for WebAssembly: `par let` uses threads also in a program without `spawn` and channels.
-              Such a module shares its memory, which a browser allows only on a page that is served
-              with two headers (docs/WEB.md)
---target web  write a directory for a web server: a page written with std/ui.vow as a module, the
-              scripts that run it, and index.html, whose title, language (en), style sheet and
-              start of all addresses (such as / when it is shown at several) are options;
-              --script gives the browser's side of the program's own `extern proc`s
--- ARG...     arguments for the program (`env.args` of std/env.vow)
-exit status: 0 ok, 1 diagnostics, 2 usage or IO error. `vow run` exits with the
-program's status (main's result, low 8 bits), or 125 if the program does not check or
-build, 126 if FILE cannot be read or the executable cannot be written or started";
-
-fn usage() -> String {
-    USAGE.replace("{COMMANDS}", commands::USAGE)
-}
 
 const TARGETS: &str = "wasm, linux-x86_64, linux-arm64, macos-arm64 or web";
 
@@ -189,8 +156,8 @@ fn main() -> ExitCode {
 
 fn run() -> ExitCode {
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if argv.first().is_some_and(|a| a == "--help" || a == "-h" || a == "help") {
-        say!("{}", usage());
+    if let Some(text) = help::asked(argv.iter().map(|a| a.to_str().unwrap_or(""))) {
+        say!("{text}");
         return ExitCode::SUCCESS;
     }
     if argv.first().is_some_and(|a| a == "--version" || a == "-V" || a == "version") {
@@ -202,12 +169,13 @@ fn run() -> ExitCode {
             complain!("error: an argument is not valid UTF-8");
             return ExitCode::from(2);
         };
-        return commands::run(&argv, &usage());
+        return commands::run(&argv);
     }
+    let command = argv.first().map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
     let args = match parse_args(argv) {
         Ok(a) => a,
         Err(e) => {
-            complain!("vow: {e}\n{}", usage());
+            complain!("vow: {e}\n{}", help::usage(&command));
             return ExitCode::from(2);
         }
     };
@@ -230,7 +198,7 @@ fn run() -> ExitCode {
                 "vow: the output {} is the input file {}; choose another -o\n{}",
                 out.display(),
                 input.display(),
-                usage()
+                help::usage("build")
             );
             return ExitCode::from(2);
         }
@@ -319,7 +287,7 @@ fn report(args: &Args, c: &Checked, diags: &[Diag]) {
             say!("{}", summary(c));
         }
     } else {
-        let _ = writeln!(err, "{} error(s)", diags.len());
+        let _ = write!(err, "{} error(s)\n{}", diags.len(), guide::more(diags));
     }
 }
 

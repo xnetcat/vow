@@ -11,7 +11,7 @@ proc test.double_wraps() -> Bool { double(9223372036854775807) == -2 }
 
 ```sh
 vow new app                        # vow.pkg, app.vow, main.vow, tests.vow
-vow add json --path ../json        # or --git https://host/json.git --rev <40 hex digits>
+vow add geom --path ../geom        # or --git https://host/geom.git --rev <40 hex digits>
 vow fetch                          # after editing vow.pkg by hand
 ```
 

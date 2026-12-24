@@ -163,7 +163,7 @@ pub fn new(args: &[String]) -> Result<u8, Failure> {
         (LOCK.to_string(), Lock::default().to_text()),
         (
             format!("{name}.vow"),
-            format!("// The library of package `{name}`. Every name here starts with `{name}.`.\n\nfn {name}.answer() -> i64 {{\n  42\n}}\n"),
+            format!("// The library of package `{name}`. Every name here starts with `{name}.`.\n\nfn {name}.answer() -> i64 {{ 42 }}\n"),
         ),
         (
             "main.vow".to_string(),
@@ -171,9 +171,12 @@ pub fn new(args: &[String]) -> Result<u8, Failure> {
         ),
         (
             "tests.vow".to_string(),
-            format!("// Run with `vow test`.\nimport \"{name}.vow\";\n\nproc test.answer() -> Bool {{\n  {name}.answer() == 42\n}}\n"),
+            format!("// Run with `vow test`.\nimport \"{name}.vow\";\n\nproc test.answer() -> Bool {{ {name}.answer() == 42 }}\n"),
         ),
         (".gitignore".to_string(), ".vow-cache/\n".to_string()),
+        // For coding agents: most read AGENTS.md, Claude Code reads CLAUDE.md, where this line stands for the other file.
+        ("AGENTS.md".to_string(), include_str!("new/AGENTS.md").to_string()),
+        ("CLAUDE.md".to_string(), "@AGENTS.md\n".to_string()),
     ];
     for (file, text) in files {
         write(&dir.join(file), &text)?;

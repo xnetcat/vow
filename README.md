@@ -130,14 +130,17 @@ vow fmt FILE... [--check]           the one canonical layout
 vow expand FILE                     what each `derive` of the file wrote
 vow new NAME, vow add NAME .., vow fetch
                                     packages, from paths or git commits, locked by SHA-256
+vow guide [TOPIC | CODE]            the guide for agents, one part of it, or an error explained
+vow help COMMAND                    the options of one command, and an example
 ```
 
-`vow` without arguments lists all options. Checked declarations are cached in `$VOW_CACHE_DIR` (default
+`vow help` lists all options. Checked declarations are cached in `$VOW_CACHE_DIR` (default
 `.vow-cache`). The standard library is built into the compiler and imported by name, as in
 `import "std/http.vow";`.
 
 An agent should read [`docs/AGENT_GUIDE.md`](docs/AGENT_GUIDE.md), one document with what is needed to write
-Vow, before writing it.
+Vow, before writing it; `vow guide` prints the same text. `vow new` puts an `AGENTS.md` into a package, and
+[`skills/vow`](skills/vow/SKILL.md) is a skill for agents that take them.
 
 ## Targets
 

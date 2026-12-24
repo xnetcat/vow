@@ -57,6 +57,7 @@ A source file passes through these crates, in this order:
 | Erasure and lowering to the IR | `crates/lower`, `crates/ir` |
 | Optimiser, interpreter, x86-64 and WebAssembly emitters | `crates/backend` |
 | The `vow` command, packages, formatter, web pages | `crates/cli` |
+| The site | `site/`: `vow run site/build.vow -- OUT` makes it from `docs/` and the page list `site/pages.toml`; `python3 ci/site.py` checks it, and with `--update` writes what is made from the documents and kept here |
 | The language server and `vow query` | `crates/lsp`; the kernel's side is `crates/kernel/src/look.rs` |
 
 `std/` (the standard library) and `web/` (the JavaScript of pages) are built into the compiler.

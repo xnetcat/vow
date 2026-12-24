@@ -19,7 +19,7 @@ pub fn expand(argv: &[String]) -> Result<u8, Failure> {
     let parsed = parse_loaded(&loaded);
     if !parsed.diags.is_empty() {
         let mut out: String = parsed.diags.iter().map(|d| render::human(d, &parsed.sources, file)).collect();
-        out += &format!("{} error(s)", parsed.diags.len());
+        out += &format!("{} error(s)\n{}", parsed.diags.len(), super::guide::more(&parsed.diags));
         return Err(Failure::Rejected(out));
     }
     for (n, d) in parsed.derived.iter().filter(|d| d.span.file == loaded.first_file).enumerate() {

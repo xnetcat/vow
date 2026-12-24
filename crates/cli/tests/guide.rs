@@ -106,9 +106,13 @@ fn doc(name: &str) -> String {
 }
 
 #[test]
-fn every_sample_in_the_reference_and_the_library_text_checks() {
+fn every_sample_in_the_reference_checks() {
     let (good, bad) = check_samples("reference-doc", &doc("LANGUAGE.md"));
     assert!(good >= 6 && bad >= 1, "{good} samples, {bad} failing samples");
+}
+
+#[test]
+fn every_sample_in_the_library_text_checks() {
     let (good, bad) = check_samples("library-doc", &doc("LIBRARY.md"));
     assert!(good >= 3 && bad == 0, "{good} samples, {bad} failing samples");
 }
@@ -485,4 +489,79 @@ fn the_example_of_the_readme_is_what_it_says() {
     std::fs::write(&file, wrong.replace("from + len <= n", "len <= n - from")).expect("write");
     let out = vow(&["run", s(&file)]);
     assert_eq!((out.status, out.stdout.as_str()), (Some(0), "30\n-1\n"), "{}", out.stderr);
+}
+
+/// `vow guide` prints the guide of this version, whole or in parts.
+#[test]
+fn the_guide_is_in_the_binary() {
+    use vow_cli::commands::guide::{explained, TOPICS};
+    let out = |args: &[&str]| {
+        let out = vow(&[&["guide"], args].concat());
+        assert_eq!(out.status, Some(0), "{args:?}: {}", out.stderr);
+        out.stdout
+    };
+    let guide = doc("AGENT_GUIDE.md");
+    assert_eq!(out(&[]).trim_end(), guide.trim_end());
+    let list = out(&["--list"]);
+    let mut all = String::new();
+    for (name, heading, when) in TOPICS {
+        let part = out(&[name]);
+        assert!(part.starts_with("## ") && part.lines().next().unwrap()[3..].replace('`', "") == *heading, "{name}: {part}");
+        assert!(list.contains(&format!("vow guide {name} ")) && list.contains(when), "{list}");
+        all += &part;
+        all.push('\n');
+    }
+    // Together the parts are the guide without its first lines, so nothing is left out and nothing is there twice.
+    let start = guide.find("\n## ").expect("a heading") + 1;
+    assert_eq!(all.trim_end(), guide[start..].trim_end());
+    let codes = explained();
+    assert_eq!(codes.len(), 20);
+    for (code, part) in codes {
+        assert_eq!(out(&[&code.to_lowercase()]).trim_end(), part);
+        assert!(list.contains(code), "{list}");
+    }
+    assert_eq!(out(&["proofs", "E2503"]), format!("{}\n{}", out(&["proofs"]), out(&["E2503"])));
+    // A code without a part of its own has its meaning.
+    assert!(out(&["E1002"]).contains("`_` referenced"));
+    for wrong in ["nope", "E9999", ""] {
+        assert_eq!(vow(&["guide", wrong]).status, Some(2), "{wrong}");
+    }
+}
+
+/// The skill and the site have the parts of the guide under the same names.
+#[test]
+fn the_parts_of_the_guide_are_those_of_the_site() {
+    let pages = std::fs::read_to_string(root().join("site/pages.toml")).expect("the pages");
+    let listed: Vec<String> = pages.split("[[topic]]\n").skip(1).map(|t| t.lines().take(3).map(|l| format!("{l}\n")).collect()).collect();
+    let here: Vec<String> = vow_cli::commands::guide::TOPICS
+        .iter()
+        .map(|(name, heading, when)| format!("name = \"{name}\"\nheading = \"{heading}\"\nwhen = \"{when}\"\n"))
+        .collect();
+    assert_eq!(listed, here);
+}
+
+/// Diagnostics end with the command that explains them, if there is one.
+#[test]
+fn diagnostics_name_the_part_of_the_guide() {
+    let dir = TempDir::new("more");
+    let file = dir.path("prog.vow");
+    let last = |src: &str, args: &[&str]| {
+        std::fs::write(&file, src).expect("write");
+        let out = vow(&[args, &[s(&file)]].concat());
+        assert_ne!(out.status, Some(0));
+        (out.stderr.lines().last().unwrap_or("").to_string(), out.stdout)
+    };
+    let open = "fn f(ref s: Str) -> i64 { Str.byte(s, 0) }\n";
+    for command in ["check", "build", "run", "test"] {
+        assert_eq!(last(open, &[command]).0, "more: vow guide E2035", "{command}");
+    }
+    assert_eq!(last("fn f(", &["fmt"]).0, "more: vow guide E0100");
+    assert_eq!(last("fn f(", &["expand"]).0, "more: vow guide E0100");
+    // Each code once, in the order of the errors, and no more than three.
+    let many = format!("{open}{}fn a(s: Str) -> i64 {{ 1 }}\nfn b(n: i64) -> Str {{ n }}\nfn c() -> i64 {{ ? }}\n", open.replace("fn f", "fn g"));
+    assert_eq!(last(&many, &["check"]).0, "more: vow guide E2035 E2503 E2002");
+    // Nothing for a code without a part, and JSON stays JSON.
+    assert_eq!(last("fn f() -> i64 { 1 }\nfn f() -> i64 { 1 }\n", &["check"]).0, "1 error(s)");
+    let (err, json) = last(open, &["check", "--json"]);
+    assert!(err.is_empty() && json.trim_end().ends_with('}') && !json.contains("vow guide"), "{err}{json}");
 }

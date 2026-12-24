@@ -1,0 +1,206 @@
+//! `vow help`, and `vow help CMD` or `vow CMD --help`: the usage of one command, what it does, its options and an example.
+
+/// A command as the help shows it.
+pub struct Command {
+    pub name: &'static str,
+    /// One or more lines, each beginning with two spaces and `vow`.
+    usage: &'static str,
+    about: &'static str,
+    /// Of [`OPTIONS`], in this order.
+    options: &'static [&'static str],
+    pub example: &'static str,
+}
+
+/// What each option means, by the names that [`Command::options`] uses.
+const OPTIONS: &[(&str, &str)] = &[
+    ("--json", "--json        print one JSON document on stdout instead of text"),
+    ("--no-cache", "--no-cache    check every declaration, reading and writing no proof cache"),
+    ("--no-recheck", "--no-recheck  check with the kernel alone, without the second checker"),
+    ("--no-opt", "--no-opt      do not optimise the generated code"),
+    ("--no-simd", "--no-simd     use no vector instructions: for WebAssembly engines without simd128"),
+    ("--target", "--target T    what to build for, on any machine; without it, and for `vow run` and `vow test`, this one"),
+    ("-o", "-o OUT        the file to write, or the directory for a page; without it, one named after FILE"),
+    (
+        "--threads",
+        "--threads     for WebAssembly: `par let` uses threads also in a program without `spawn` and channels.
+              Such a module shares its memory, which a browser allows only on a page that is served
+              with two headers (docs/WEB.md)",
+    ),
+    (
+        "web",
+        "--target web  write a directory for a web server: a page written with std/ui.vow as a module, the
+              scripts that run it, and index.html, whose title, language (en), style sheet and
+              start of all addresses (such as / when it is shown at several) are options;
+              --script gives the browser's side of the program's own `extern proc`s",
+    ),
+    ("--", "-- ARG...     arguments for the program (`env.args` of std/env.vow)"),
+    ("--filter", "--filter TEXT      run only the tests with TEXT in their names"),
+    ("--timeout", "--timeout SECONDS  stop a test after this time"),
+    ("--memory", "--memory MIB       the most memory that a test may take"),
+    ("--jobs", "--jobs N           run so many tests at the same time"),
+    ("--check", "--check       write nothing; exit with 1 when a file is not in the layout"),
+    ("--at", "--at LINE:COL what is at this place: its type, the goal, a name's signature and comment, what is in scope"),
+    ("--symbols", "--symbols     every declaration of the file, without the bodies"),
+    ("--path", "--path DIR    the package in a directory, relative to this package"),
+    ("--git", "--git URL     the package in a git repository, at the commit --rev, given in full"),
+    ("--list", "--list        the names of the parts, each with when to read it"),
+];
+
+/// Those that the overview explains.
+const COMMON: &[&str] = &["--json", "--no-cache", "--no-recheck", "--no-opt", "--no-simd", "--target", "--threads", "web", "--"];
+
+pub const ALL: &[Command] = &[
+    Command {
+        name: "check",
+        usage: "  vow check FILE [--json] [--no-cache] [--no-recheck]",
+        about: "Checks a program and builds nothing. FILE is its root file; the files it imports are loaded with it.
+Exit status: 0 it is right, 1 diagnostics, 2 usage or IO error.",
+        options: &["--json", "--no-cache", "--no-recheck"],
+        example: "vow check prog.vow",
+    },
+    Command {
+        name: "build",
+        usage: "  vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--threads]
+  vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]",
+        about: "Checks a program and writes an executable, a WebAssembly module or a page.
+Exit status: 0 written, 1 diagnostics, 2 usage or IO error.",
+        options: &["--target", "-o", "web", "--threads", "--no-opt", "--no-simd", "--json", "--no-cache", "--no-recheck"],
+        example: "vow build prog.vow -o prog",
+    },
+    Command {
+        name: "run",
+        usage: "  vow run FILE [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [-- ARG...]",
+        about: "Checks a program, builds it for this machine and starts it. Exit status: that of the program (main's result, low 8 bits),
+125 if it does not check or build, 126 if FILE cannot be read or the executable cannot be written or started.",
+        options: &["--", "--no-opt", "--no-simd", "--no-cache", "--no-recheck"],
+        example: "vow run prog.vow -- input.txt",
+    },
+    Command {
+        name: "new",
+        usage: "  vow new NAME",
+        about: "Makes a package in the new directory NAME: vow.pkg and vow.lock, a library, a program, a test, and AGENTS.md with
+CLAUDE.md, which tell coding agents how to work there.",
+        options: &[],
+        example: "vow new app",
+    },
+    Command {
+        name: "add",
+        usage: "  vow add NAME --path DIR | --git URL --rev COMMIT",
+        about: "Adds a dependency to the package that the working directory is in: to vow.pkg and vow.lock.",
+        options: &["--path", "--git"],
+        example: "vow add geom --path ../geom",
+    },
+    Command {
+        name: "fetch",
+        usage: "  vow fetch",
+        about: "Gets the dependencies in git and writes vow.lock again, after vow.pkg was changed by hand.",
+        options: &[],
+        example: "vow fetch",
+    },
+    Command {
+        name: "test",
+        usage: "  vow test [FILE...] [--filter TEXT] [--json] [--timeout SECONDS] [--memory MIB] [--jobs N]
+           [--no-cache] [--no-recheck] [--no-opt]",
+        about: "Runs every `proc test.NAME() -> Bool` of the files, without files those of the package here, each in a process of its
+own. `true` passes. Exit status: 0 all passed, 1 one failed or a file does not check, 2 usage or IO error.",
+        options: &["--filter", "--timeout", "--memory", "--jobs", "--json", "--no-cache", "--no-recheck", "--no-opt"],
+        example: "vow test --filter parse",
+    },
+    Command {
+        name: "fmt",
+        usage: "  vow fmt FILE... [--check]",
+        about: "Writes the files in the one layout. Exit status: 0 done, 1 a file cannot be parsed, or with --check is not in the layout.",
+        options: &["--check"],
+        example: "vow fmt prog.vow",
+    },
+    Command {
+        name: "expand",
+        usage: "  vow expand FILE",
+        about: "Prints the functions that each `derive` of the file stands for.",
+        options: &[],
+        example: "vow expand prog.vow",
+    },
+    Command {
+        name: "query",
+        usage: "  vow query FILE --at LINE:COL | --symbols [--json]",
+        about: "Answers a question about a file, also about one that does not check. FILE may be a module of the library, such as
+std/vec.vow.",
+        options: &["--at", "--symbols", "--json"],
+        example: "vow query prog.vow --at 7:3",
+    },
+    Command {
+        name: "lsp",
+        usage: "  vow lsp",
+        about: "The language server, which an editor starts; docs/EDITORS.md says how.",
+        options: &[],
+        example: "vow lsp",
+    },
+    Command {
+        name: "guide",
+        usage: "  vow guide [TOPIC... | CODE... | --list]",
+        about: "Prints the guide for agents, for this version of the language: all of it, or the parts that are named. For the code of an
+error it prints a program that has it, and its repair.",
+        options: &["--list"],
+        example: "vow guide proofs",
+    },
+];
+
+fn option(name: &str) -> &'static str {
+    OPTIONS.iter().find(|(n, _)| *n == name).map_or("", |(_, text)| text)
+}
+
+/// The usage of all commands.
+pub fn overview() -> String {
+    let usages: Vec<&str> = ALL.iter().map(|c| c.usage).collect();
+    let options: Vec<&str> = COMMON.iter().map(|o| option(o)).collect();
+    format!(
+        "\
+usage:
+{}
+  vow help COMMAND, or vow COMMAND --help
+  vow --version
+FILE is the root file; the files it imports are loaded with it. Every declaration is
+checked by the kernel and re-checked by an independent second checker; it is accepted
+only when both accept it (linear ownership is checked by the kernel's ownership checker
+only).
+{}
+exit status: 0 ok, 1 diagnostics, 2 usage or IO error. `vow run` exits with the
+program's status (main's result, low 8 bits), or 125 if the program does not check or
+build, 126 if FILE cannot be read or the executable cannot be written or started",
+        usages.join("\n"),
+        options.join("\n")
+    )
+}
+
+/// The help for one command.
+pub fn of(name: &str) -> Option<String> {
+    let c = ALL.iter().find(|c| c.name == name)?;
+    let mut out = format!("usage:\n{}\n{}\n", c.usage, c.about);
+    for o in c.options {
+        out += option(o);
+        out.push('\n');
+    }
+    Some(format!("{out}example: {}", c.example))
+}
+
+/// What follows the message about wrong arguments: the usage of the command, or of all when it is none.
+pub fn usage(name: &str) -> String {
+    match ALL.iter().find(|c| c.name == name) {
+        Some(c) => format!("usage:\n{}\n`vow help {name}` says more", c.usage),
+        None => overview(),
+    }
+}
+
+/// The help that the arguments ask for, if they do: `vow help`, `vow help CMD`, `vow CMD .. --help`.
+/// What follows `--` is for the program that is run.
+pub fn asked<'a>(args: impl Iterator<Item = &'a str>) -> Option<String> {
+    let args: Vec<&str> = args.take_while(|a| *a != "--").collect();
+    let help = |a: &str| a == "--help" || a == "-h";
+    match args.as_slice() {
+        ["help"] => Some(overview()),
+        [first, ..] if help(first) => Some(overview()),
+        ["help", name, ..] => of(name),
+        [name, rest @ ..] if rest.iter().any(|a| help(a)) => of(name),
+        _ => None,
+    }
+}

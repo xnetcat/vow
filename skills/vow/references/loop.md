@@ -11,6 +11,7 @@ vow query prog.vow --at 7:3    # type, goal and scope at a place; --symbols: wha
 
 Exit status: 0 ok, 1 diagnostics, 2 usage or IO error (`vow run`: 125 does not check, 126 cannot start). Write a little,
 check, fix the **first** diagnostic first. For a term you do not know write `?`: E2001 shows its type and what is in scope.
+`vow guide E2035` prints a program with that error and its repair, `vow guide proofs` one part of this text.
 
 **Ask instead of reading.** `vow query FILE --at LINE:COL` gives the `type` of the term there, its `goal`, the signature
 and comment of a name, where it is `declared`, and the `scope`, also when the rest of the file is broken. `vow query

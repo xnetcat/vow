@@ -1443,13 +1443,34 @@ vow expand FILE
 vow query FILE (--at LINE:COL | --symbols) [--json]
 vow lsp
 vow new NAME | vow add NAME (--path DIR | --git URL --rev HASH) | vow fetch
+vow guide [TOPIC... | CODE... | --list]
+vow help [COMMAND] | vow COMMAND --help
 vow --version
 ```
 
 `FILE` is the root file of the program. `--json` prints one JSON document on stdout instead of
 text. Exit status: 0 success, 1 diagnostics, 2 usage or IO error. `vow run` exits with `main`'s
 result modulo 256, 125 when the program does not check or build, and 126 when the file cannot be
-read or the executable cannot be started.
+read or the executable cannot be started. `vow help COMMAND` prints the usage of a command, its options and an example.
+
+### `vow guide`
+
+The [guide for agents](AGENT_GUIDE.md) is in the compiler, so it is there without a network and fits the version. `vow guide`
+prints all of it, `vow guide proofs loop` two of its parts, and `vow guide --list` the names of the parts, each with when to
+read it. `vow guide E2035` prints what [`ERRORS.md`](ERRORS.md) has on a code: a program with the error, and its repair. For a code
+that is not in there it prints the line of the table [below](#11-diagnostics). Where diagnostics have such a part, the text after
+them ends with the command, for at most three codes:
+
+```text
+2 error(s)
+more: vow guide E2035 E2503
+```
+
+### `vow new`
+
+`vow new app` makes the directory `app` with a package: `vow.pkg` and `vow.lock` (4.3), the library `app.vow`, `main.vow`, `tests.vow`,
+and `AGENTS.md`, which tells coding agents the commands, how to work, and ten rules that save the most turns. `CLAUDE.md` holds
+one line that takes in `AGENTS.md`, for Claude Code. Both files are yours to change.
 
 ### `vow test`
 
