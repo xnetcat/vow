@@ -194,26 +194,24 @@ can write to the proof cache (`--no-cache` checks everything again). `--no-reche
 
 ## Speed and safety
 
-All numbers are from [`bench/RESULTS.md`](bench/RESULTS.md), measured on one busy virtual machine; ratios of
-a few percent are noise. They are CPU cycles relative to plain C built with `clang -O2`; below 1 is faster.
+Seventeen programs, each written in Vow, C and Rust and printing the same bytes. The numbers are CPU cycles relative to plain C built with `clang -O3`;
+below 1 is faster, and the mean is the geometric one ([`bench/RESULTS.md`](bench/RESULTS.md)).
 
-| Run | Vow | Rust | tuned C | tuned Rust |
-|---|---:|---:|---:|---:|
-| 10 programs, plain ports, geometric mean | 0.87 | 1.06 | 0.28 | 0.32 |
-| 17 programs, with vector instructions, plain ports | 0.72 | 0.95 | 0.35 | 0.37 |
-| 17 programs, with vector instructions, Vow's tuned ports | 0.41 | - | 0.35 | 0.37 |
-| 8 programs with tuned ports in all three languages | 0.34 | - | 0.40 | 0.45 |
+| | Vow | Rust | C | Vow, tuned | Rust, tuned | C, tuned |
+|---|---:|---:|---:|---:|---:|---:|
+| x86-64 (AMD EPYC) | 0.67 | 0.96 | 1 | 0.27 | 0.36 | 0.34 |
+| ARM64 (Apple M4) | 0.73 | 1.06 | 1 | 0.41 | 0.44 | 0.42 |
 
-The runs are of different states of the compiler; the third did not contain the last work on the library.
+"Tuned" is another port of the same program, written for speed with better algorithms and vector instructions. In Vow all proofs are checked there, too.
+As WebAssembly under Node, Vow takes 0.48 of the cycles of the module that clang makes from the plain C port. Checking all proofs and compiling takes 0.12 CPU seconds
+in the mean, half of what `clang -O3` takes, and an executable has 11 KiB.
 
 Where Vow loses:
 
-- Expert-tuned C and Rust are far ahead of plain Vow. Where Vow is tuned as well, it is level with
-  clang `-O3` or ahead, but for `nbody`. With `-march=native` C is ahead in `nbody`, `mandelbrot`, `queens` and `json`.
-- `maps` takes 1.62 times the cycles of clang, `wc` 1.29 and `sorting` 1.25 in the vector run (in the library
-  run before it, without vector instructions: 1.52, 0.81 and 0.65). `nbody` took 1.10 there and takes 0.87 now.
+- `maps` takes 1.6 times the cycles of C, which has a map written for the program; `json` and `queens` 1.1 times, unless tuned.
+- Against C that is compiled for one processor alone (`-march=native`, mean 0.29), Vow is behind in `mandelbrot` and `wordcount`, by 10 and 16%.
+- Library modules against Rust's: a queue takes twice the cycles, `base64` and regular expressions 1.6 to 1.9 times.
 - With four processors `trees` speeds up 2.0 times, where C manages 2.7 and Rust 2.4; it is still the fastest.
-- As WebAssembly under Node, clang's modules are ahead in `json`, `queens`, `maps` and `sorting`.
 - The browser page takes five to ten times as long as hand-written DOM code for a small change
   ([`bench/WEB.md`](bench/WEB.md)).
 

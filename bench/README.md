@@ -28,7 +28,8 @@ python3 bench/run.py --apps wc --input F  # the program that reads a file, with 
 
 The Vow compiler is `$VOW`, or `target/release/vow` (`cargo build --release`). Programs are built under
 `target/bench` (`--out`), and the results are written there as `results.json` unless
-`--json` says otherwise. The recorded runs are `results/baseline.json` (version 1 of the
+`--json` says otherwise. The run that counts is `results/release.json`, with `results/release_engines.json` for what runs in an engine:
+version 0.1.0 with all 17 programs. The others are older: `results/baseline.json` (version 1 of the
 compiler), `results/current.json` (every language), `results/vow-c-rust.json` (Vow, clang
 and Rust, 15 runs), `results/float.json` (`nbody` and `mandelbrot`, every language),
 `results/wc.json` (the program that reads a file), `results/library.json` (`maps` and

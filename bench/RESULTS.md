@@ -1,4 +1,122 @@
-# Results, 22 December 2026
+# Results
+
+Seventeen programs, each written in every language and printing the same bytes in all of them, are the measure. The numbers are
+CPU cycles in user mode, divided by those of plain C built with `clang -O3`: below 1 is faster than C. How they are measured, and the
+rules for the sources, are in [`README.md`](README.md). **This first part is the state of version 0.1.0**, 24 December 2026; the parts
+after it say how it got there, each with the compiler of its day.
+
+- Written the obvious way, Vow takes **0.67** of the cycles of clang, and safe Rust 0.96. Vow is ahead of clang by more than 5% in 11 of
+  the 17 programs, behind by more than 5% in 3 (`maps`, `json`, `queens`), and level in 3.
+- Tuned by hand, Vow takes **0.27**, C 0.34 (0.29 with `-march=native`, for this processor only) and Rust 0.36. Vow is ahead of the
+  tuned C in 11 of the 14 programs that have such a port in both, and behind in `nbody` and slightly in `json` and `wordcount`. With the vectors
+  of `std/simd.vow` it is ahead in `nbody` and `json`, too.
+- Every Vow program was built with all its proofs checked, and no read or write in it is tested for its bounds unless the source does so.
+
+## Native programs
+
+The least of 7 runs, one at a time on a machine with nothing else to do (`results/release.json`). "Native" is `-march=native`,
+which Vow does not need, because its programs look for AVX2 when they start. "-" is where there is no such port: no change helped, or the program
+measures a library. The mean counts the plain port there.
+
+| App | Vow | Vow, tuned | Vow, named vectors | clang -O3, native | gcc -O2 | tuned C | tuned C, native | Rust | tuned Rust |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| life | 0.07 | 0.04 | - | 1.15 | 1.13 | 0.06 | 0.04 | 1.42 | 0.05 |
+| blur | 0.24 | 0.18 | - | 0.48 | 1.91 | 0.31 | 0.25 | 0.34 | 0.27 |
+| trees | 0.32 | 0.32 | - | 1.01 | 1.00 | 0.64 | 0.59 | 0.92 | - |
+| matmul | 0.57 | 0.08 | - | 0.49 | 1.95 | 0.10 | 0.11 | 1.00 | 0.12 |
+| sorting | 0.61 | - | - | 0.95 | 1.04 | - | - | 0.58 | - |
+| saxpy | 0.64 | - | - | 0.71 | 4.89 | - | - | 1.14 | - |
+| vm | 0.81 | 0.63 | - | 1.02 | 1.05 | 0.68 | 0.70 | 0.96 | 0.88 |
+| sieve | 0.82 | 0.11 | - | 0.98 | 1.17 | 0.14 | 0.13 | 0.97 | 0.16 |
+| nbody | 0.86 | 0.88 | 0.62 | 0.85 | 0.99 | 0.79 | 0.64 | 1.01 | 0.98 |
+| wc | 0.88 | 0.05 | - | 1.02 | 0.92 | 0.07 | 0.06 | 0.95 | 0.05 |
+| path | 0.92 | 0.60 | - | 1.05 | 1.08 | 0.63 | 0.67 | 0.91 | 0.63 |
+| wordcount | 0.95 | 0.56 | - | 0.93 | 1.40 | 0.52 | 0.48 | 0.94 | 0.56 |
+| editdist | 0.96 | 0.06 | - | 0.93 | 0.93 | 0.12 | 0.06 | 1.04 | 0.11 |
+| mandelbrot | 1.01 | 0.24 | 0.24 | 0.95 | 0.98 | 0.38 | 0.21 | 1.00 | 0.37 |
+| queens | 1.07 | 0.15 | - | 1.02 | 1.04 | 0.16 | 0.15 | 1.11 | 0.16 |
+| json | 1.11 | 0.79 | 0.65 | 1.09 | 1.03 | 0.75 | 0.73 | 1.02 | 0.79 |
+| maps | 1.61 | - | - | 1.08 | 1.06 | - | - | 2.00 | - |
+| **geometric mean** | **0.67** | **0.27** | **0.58** | **0.90** | **1.24** | **0.34** | **0.29** | **0.96** | **0.36** |
+
+**Where Vow loses.**
+
+- `maps` takes 1.6 times the cycles of C, where the map is written for the program. Rust's own map takes 2.0 times.
+- `sorting`: Rust's sort takes 5% fewer cycles than the one in Vow's library.
+- Tuned ports: `nbody` takes 1.11 times the cycles of tuned C, unless it names its vectors (0.79 times). Compared with C
+  for this processor alone, `mandelbrot` takes 1.10 and `wordcount` 1.16 times as many.
+- Seven more programs use one module of the library each and are compared with Rust [below](#arm64-24-december-2026): Vow takes 1.4 times the
+  cycles there, and twice as many for a queue.
+
+The same program differs from run to run by 14% in the median, those that wait for memory (`trees`, `wordcount`) by half; the least of
+them is what counts here. Differences of a few percent are noise.
+
+## Languages with an engine
+
+The least of 5 runs, two at a time (`results/release_engines.json`), relative to native clang -O3. The start of the engine, its compiler and its garbage
+collector are included. The JavaScript is the same program for all three engines.
+
+| App | Vow as Wasm | C# | Bun | Deno | Node |
+|---|---:|---:|---:|---:|---:|
+| life | 0.36 | 1.67 | 1.83 | 2.17 | 2.27 |
+| trees | 0.55 | 0.80 | 0.99 | 0.78 | 0.89 |
+| nbody | 0.80 | 1.20 | 2.08 | 1.61 | 1.62 |
+| blur | 0.94 | 3.62 | 5.19 | 4.62 | 6.47 |
+| sorting | 1.12 | 1.57 | 5.47 | 4.09 | 4.37 |
+| mandelbrot | 1.22 | 1.20 | 1.09 | 1.24 | 1.21 |
+| queens | 1.24 | 1.69 | 0.93 | 0.99 | 1.48 |
+| matmul | 1.31 | 1.60 | 2.62 | 2.40 | 3.54 |
+| wc | 1.40 | 1.49 | 1.32 | 1.91 | 1.62 |
+| path | 1.48 | 1.65 | 1.38 | 1.35 | 1.51 |
+| sieve | 1.48 | 1.54 | 1.49 | 1.49 | 1.72 |
+| editdist | 1.54 | 2.72 | 1.41 | 2.09 | 3.87 |
+| json | 1.57 | 2.26 | 2.92 | 3.01 | 3.22 |
+| vm | 1.87 | 1.49 | 1.98 | 2.64 | 3.79 |
+| wordcount | 2.00 | 1.99 | 3.58 | 3.28 | 4.03 |
+| maps | 2.44 | 1.84 | 3.08 | 5.54 | 5.81 |
+| saxpy | 2.67 | 6.60 | 11.57 | 12.38 | 16.00 |
+| **geometric mean** | **1.27** | **1.81** | **2.23** | **2.36** | **2.82** |
+
+## WebAssembly
+
+The same run, under Node without what an empty module needs, relative to the plain C port built by clang -O2 for Wasm:
+
+| App | Vow | Vow, tuned | clang -O3 -msimd128 | tuned C | JavaScript |
+|---|---:|---:|---:|---:|---:|
+| life | 0.08 | 0.06 | 1.04 | 0.09 | 1.07 |
+| blur | 0.10 | 0.07 | 0.58 | 0.19 | 1.07 |
+| saxpy | 0.16 | - | 0.28 | - | 1.13 |
+| nbody | 0.25 | 0.46 | 0.87 | 0.53 | 0.57 |
+| matmul | 0.46 | 0.07 | 0.70 | 0.24 | 1.35 |
+| wc | 0.48 | 0.07 | 0.99 | 0.06 | 0.60 |
+| sieve | 0.52 | 0.13 | 0.54 | 0.21 | 0.68 |
+| editdist | 0.56 | 0.08 | 1.07 | 0.21 | 1.62 |
+| vm | 0.62 | 0.56 | 1.00 | 0.94 | 1.39 |
+| wordcount | 0.62 | 0.38 | 0.88 | 0.49 | 1.56 |
+| trees | 0.63 | 0.72 | 1.06 | 0.74 | 1.14 |
+| mandelbrot | 0.68 | 0.34 | 1.00 | 0.69 | 0.74 |
+| sorting | 0.78 | - | 1.01 | - | 3.62 |
+| path | 0.95 | 0.65 | 0.91 | 0.84 | 1.04 |
+| queens | 0.99 | 0.17 | 1.00 | 0.15 | 1.26 |
+| json | 1.03 | 0.79 | 1.01 | 0.70 | 2.32 |
+| maps | 1.33 | - | 0.91 | - | 3.27 |
+| **geometric mean** | **0.48** | **0.25** | **0.84** | **0.36** | **1.25** |
+
+## Compiling, size and memory
+
+Geometric means over the 17 programs. Vow checks every proof, with no cache; Rust's executables contain its standard library.
+
+| | Vow | clang -O3 | Rust |
+|---|---:|---:|---:|
+| compiling, CPU seconds | 0.12 | 0.25 | 0.85 |
+| size of the executable, KiB | 11 | 16 | 4394 |
+| memory at most, MiB | 1.5 | 3.9 | 4.7 |
+
+## How it got there
+
+The parts from here on are older. What they say about speed was true of the compiler of their day.
+
+## Ten programs, 22 December 2026
 
 Ten programs, each printing the same bytes in every language. The numbers are CPU cycles
 in user mode divided by those of plain C built with `clang -O2`: below 1 is faster than C.
@@ -15,7 +133,7 @@ How they are measured, and the rules for the sources, are in [`README.md`](READM
 - Every Vow program was built with all its proofs checked and has no run-time bounds
   checks. Building one took 0.04 to 0.19 CPU seconds.
 
-## Vow, C and Rust
+### Vow, C and Rust
 
 The minimum of 15 interleaved runs (`results/vow-c-rust.json`). The first column is version
 1 of the compiler against clang in its own run of 5 (`results/baseline.json`).
@@ -34,7 +152,7 @@ The minimum of 15 interleaved runs (`results/vow-c-rust.json`). The first column
 | wordcount | 2.70 | 1.20 | 1.21 |
 | geometric mean | 2.52 | 0.87 | 1.06 |
 
-## The other languages
+### The other languages
 
 The minimum of 5 runs (`results/current.json`), again relative to clang -O2. In that run
 Vow's own mean was 0.87 too. "Tuned" is `NAME.tuned.c` with clang -O3 and `NAME.tuned.rs`;
@@ -58,7 +176,7 @@ The runtimes of C#, Bun, Deno and Node are included, with their start and JIT co
 Python takes 10 to 67 times Vow's cycles in the six programs it runs at full size, and is
 left out of the table because the other four run at a smaller size.
 
-## Floating point
+### Floating point
 
 `nbody` and `mandelbrot` were added with `f64` and measured on 23 December, in a run of their
 own (`results/float.json`, the minimum of 5 runs, relative to clang -O2). They are not part of
@@ -82,7 +200,7 @@ Scalar is `-fno-vectorize -fno-slp-vectorize`, `-fno-tree-vectorize -fno-tree-sl
 `-C no-vectorize-loops -C no-vectorize-slp`. The machine code of the ten earlier programs did not
 change by a byte when `f64` was added.
 
-## Maps and sorting
+### Maps and sorting
 
 Two programs that spend their time in the standard library (`results/library.json`, the
 minimum of 5 runs, relative to clang -O2). They are not part of the means above, because every
@@ -104,7 +222,7 @@ language runs an algorithm of its own.
 - The Vow programs are 18 and 15 KiB and need the least memory of all, 12 and 18 MiB. Building one,
   with the library's proofs checked again, takes 0.3 and 1.2 CPU seconds.
 
-## Compile time, size and memory
+### Compile time, size and memory
 
 | | Vow | clang | Rust | C# | Node |
 |---|---:|---:|---:|---:|---:|
@@ -116,7 +234,7 @@ The range is over the ten programs. A C# assembly needs the .NET runtime, which 
 counted. Peak memory of `sieve` fell from 152 MiB to 19 MiB since version 1 and that of
 `path` from 240 to 19, because flags and small numbers can now be stored in bytes.
 
-## Reading the numbers
+### Reading the numbers
 
 **Where Vow wins.** `trees` is allocation: Vow's allocator is compiled into the program,
 while C and Rust call glibc's `malloc`. A faster `malloc` would narrow that gap. Without

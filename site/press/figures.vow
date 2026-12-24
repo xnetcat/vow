@@ -56,11 +56,11 @@ proc press.put_ratio(
   }
 }
 
-// What a run is about: the names in the file and those in the answer. Vow and two others are compared with `base`.
+// What a run is about: the names in the file. Vow, the same tuned by hand, C tuned by hand and one more language, whose name
+// in the answer is `other`, are compared with `base`.
 type press.Run : Own {
   run(
-    name: Str, file: Str, base: Str, vow: Str, one: Str, one_in_file: Str, two: Str,
-    two_in_file: Str
+    name: Str, file: Str, base: Str, vow: Str, hand: Str, tuned: Str, other: Str, other_in_file: Str
   ),
 } derive (free)
 
@@ -71,8 +71,9 @@ proc press.ratios(ref v: json.Value, ref r: press.Run) -> json.Value {
       where 0 <= i {
       if i < vec.len(names) && i < vec.len(values) {
         let o = press.put_ratio(json.object(), values[i], "vow", r.vow, r.base);
-        let o = press.put_ratio(o, values[i], r.one, r.one_in_file, r.base);
-        let o = press.put_ratio(o, values[i], r.two, r.two_in_file, r.base);
+        let o = press.put_ratio(o, values[i], "hand", r.hand, r.base);
+        let o = press.put_ratio(o, values[i], "tuned", r.tuned, r.base);
+        let o = press.put_ratio(o, values[i], r.other, r.other_in_file, r.base);
         continue(json.put(out, Str.clone(names[i]), o), i + 1)
       } else {
         break(out)
@@ -122,20 +123,20 @@ proc press.speed(wrong: vec.Vec(Str)) -> press.Made {
   let x = press.add_run(
     x,
     press.Run.run(
-      "x86", "bench/results/vectors.json", "c-O3", "vow", "rust", "rust", "tuned", "c-tuned"
-    ),
-  );
-  // The run on ARM64 has only Vow and C.
-  let x = press.add_run(
-    x,
-    press.Run.run(
-      "arm", "bench/results/arm64.json", "c-O3", "vow", "rust", "rust", "tuned", "c-tuned"
+      "x86", "bench/results/release.json", "c-O3", "vow", "vow-tuned", "c-tuned", "rust", "rust"
     ),
   );
   let x = press.add_run(
     x,
     press.Run.run(
-      "wasm", "bench/results/wasm.json", "c-wasm", "vow-wasm", "js", "node", "tuned", "c-tuned-wasm"
+      "arm", "bench/results/arm64.json", "c-O3", "vow", "vow-tuned", "c-tuned", "rust", "rust"
+    ),
+  );
+  let x = press.add_run(
+    x,
+    press.Run.run(
+      "wasm", "bench/results/release_engines.json", "c-wasm", "vow-wasm", "vow-tuned-wasm",
+      "c-tuned-wasm", "js", "node"
     ),
   );
   let json(out, wrong) = x;

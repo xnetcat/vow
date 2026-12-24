@@ -172,10 +172,11 @@ export function ring(root) {
 
 // ---- Speed ---------------------------------------------------------------------------------
 
+const HAND = ["hand", "Vow tuned by hand", "var(--kept)"], TUNED = ["tuned", "C tuned by hand", "var(--broken)"], RUST = ["rust", "Rust", "var(--deep)"];
 const RUNS = {
-  x86: { base: "clang -O3", also: [["rust", "Rust", "var(--deep)"], ["tuned", "C tuned by hand", "var(--broken)"]], note: "On an AMD EPYC. C tuned by hand uses vector instructions its author wrote out." },
-  arm: { base: "clang -O3", also: [], note: "On an Apple M4, against Apple&rsquo;s clang." },
-  wasm: { base: "clang&rsquo;s own WebAssembly", also: [["js", "the same in JavaScript", "var(--broken)"]], note: "Both run by Node, whose start is included." },
+  x86: { base: "clang -O3", also: [HAND, TUNED, RUST], note: "On an AMD EPYC. Tuned by hand means another algorithm or vector instructions; in Vow every proof is still checked." },
+  arm: { base: "clang -O3", also: [HAND, TUNED, RUST], note: "On an Apple M4, against Apple&rsquo;s clang." },
+  wasm: { base: "clang&rsquo;s own WebAssembly", also: [HAND, TUNED, ["js", "the same in JavaScript", "var(--deep)"]], note: "All run by Node, whose start is included." },
 };
 
 export async function speed(root) {
@@ -184,20 +185,20 @@ export async function speed(root) {
   choose($(".pick", root), (b) => {
     const run = RUNS[b.dataset.on];
     const rows = Object.entries(data[b.dataset.on]).sort((p, q) => p[1].vow - q[1].vow);
-    const mean = Math.exp(rows.reduce((n, [, r]) => n + Math.log(r.vow), 0) / rows.length);
+    const mean = (key) => `<b>${Math.exp(rows.reduce((n, [, r]) => n + Math.log(r[key]), 0) / rows.length).toFixed(2)}&times;</b>`;
     const faster = rows.filter(([, r]) => r.vow < 0.95).length;
     const slower = rows.filter(([, r]) => r.vow > 1.05).length;
     $(".base", root).innerHTML = run.base;
-    $(".mean", root).innerHTML = `<b>${mean.toFixed(2)}&times;</b> the processor cycles of ${run.base}, as the geometric mean of ${rows.length} programs. ${faster} need fewer, ${slower} more, ${rows.length - faster - slower} about the same.`;
+    $(".mean", root).innerHTML = `${mean("vow")} the processor cycles of ${run.base}, as the geometric mean of ${rows.length} programs. ${faster} need fewer, ${slower} more, ${rows.length - faster - slower} about the same. Tuned by hand, Vow needs ${mean("hand")} and C ${mean("tuned")}.`;
     const W = Math.max(330, Math.round($("figure", root).clientWidth || 700));
     const small = W < 520;
     const [left, right, gap] = [small ? 86 : 104, small ? 22 : 34, 30];
     const H = rows.length * gap + 44;
-    const [lo, hi] = [Math.log(1 / 16), Math.log(4)];
-    const x = (v) => left + ((Math.log(Math.max(1 / 16, Math.min(4, v))) - lo) / (hi - lo)) * (W - left - right);
-    const marks = [1 / 16, 1 / 8, 1 / 4, 1 / 2, 1, 2, 4];
+    const [least, most] = [1 / 32, 4], [lo, hi] = [Math.log(least), Math.log(most)];
+    const x = (v) => left + ((Math.log(Math.max(least, Math.min(most, v))) - lo) / (hi - lo)) * (W - left - right);
+    const marks = [1 / 32, 1 / 16, 1 / 8, 1 / 4, 1 / 2, 1, 2, 4];
     const name = (v) => (v < 1 ? `${1 / v}&times; fewer` : v > 1 ? `${v}&times; more` : "the same");
-    let out = marks.map((v, i) => `<path d="M${x(v)} 26V${H}" stroke="${v === 1 ? "var(--ink)" : "var(--line)"}" stroke-width="${v === 1 ? 2 : 1}"/><text class="${v === 1 ? "" : "dim"}" x="${x(v)}" y="14" text-anchor="middle">${i % 2 ? "" : small && v !== 1 ? `${v < 1 ? `1/${1 / v}` : v}&times;` : name(v)}</text>`).join("");
+    let out = marks.map((v, i) => `<path d="M${x(v)} 26V${H}" stroke="${v === 1 ? "var(--ink)" : "var(--line)"}" stroke-width="${v === 1 ? 2 : 1}"/><text class="${v === 1 ? "" : "dim"}" x="${x(v)}" y="14" text-anchor="middle">${i % 2 === 0 ? "" : small && v !== 1 ? `${v < 1 ? `1/${1 / v}` : v}&times;` : name(v)}</text>`).join("");
     rows.forEach(([app, r], i) => {
       const y = 44 + i * gap;
       const [a, z] = [x(r.vow), x(1)];
@@ -221,12 +222,12 @@ export async function speed(root) {
 const BOX = [
   ["Proof", "Types that depend on values, a solver for arithmetic, invariants on loops and data, lemmas, laws of the library. Two checkers, and a counterexample when one says no."],
   ["Memory", "One owner for each value, checked. No garbage collector, no lifetimes to write, no unsafe blocks."],
-  ["Threads", "Parallel <code>let</code>, spawned work, channels, shared cells. A data race does not compile."],
+  ["Threads", "Parallel <code>let</code>, channels, shared cells, groups of tasks with deadlines. A data race does not compile, and <code>vow test --schedules</code> finds deadlocks."],
   ["Effects", "<code>vow effects</code> lists what a program can touch: files, the network, the clock. One line, <code>allow</code>, limits it, for each dependency too."],
   ["Tests", "A test with parameters gets random values, and a failure is made small. Fakes for the clock, files and HTTP. A model checker that tries every order of steps."],
   ["Network and pages", "TCP, UDP, HTTP/1.1, and TLS 1.3 written in Vow and tested against OpenSSL. Pages run as WebAssembly; the server can fill in the first one."],
   ["Data", "JSON, CSV, TOML, regular expressions in linear time, gzip, big and decimal numbers, dates, maps, heaps. One word derives printing, comparing or JSON for a type."],
-  ["Tools", "Checker, compiler, formatter, tests, packages and a language server for VS Code, Neovim, Helix and Zed, in one file of 13 MB."],
+  ["Tools", "Checker, compiler, formatter, tests, packages and a language server for VS Code, Neovim, Helix and Zed, in one file of 16 MB."],
   ["Targets", "Linux on x86-64 and ARM64, macOS on ARM64, WebAssembly and web pages. Each machine builds for all, without a linker. Vectors with names give the same results on each."],
 ];
 export function box(root) {

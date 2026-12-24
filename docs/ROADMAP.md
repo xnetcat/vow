@@ -71,8 +71,6 @@ links. The order within a part is not a schedule.
 
 ## Speed
 
-- **Measure the merged compiler.** The last run of the vector work did not contain the last work on the
-  library, so `bench/RESULTS.md` has no run with both.
 - **Branches with two sides that are alike** become one side with conditional moves only on ARM64 (`a64twins.rs`). It made the
   heap of `path` 1.6 times as fast there; nobody has measured it on x86-64.
 - **Maps lose to C**, because keys and values are kept apart from the index: a lookup is two dependent
