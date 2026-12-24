@@ -404,8 +404,8 @@ transitively (`E1015` otherwise, with a note naming the file to import). Each fi
 however often it is imported; it is identified by its canonical path (symbolic links and `..`
 resolved). An import cycle, an unreadable file and a path that is not a `.vow` file are `E4xxx`
 errors. An absolute path is `E4004`. A relative path may use `..` and may leave the root file's
-directory. A program has at most 10,000 files (`E4006`). The file given on the command line is
-the root and must contain `main`.
+directory. A program has at most 10,000 files (`E4006`), each a regular file of at most 16 MiB.
+The file given on the command line is the root and must contain `main`; it can also be a pipe.
 
 ### 4.2 The standard library
 

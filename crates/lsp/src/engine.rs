@@ -319,7 +319,7 @@ fn copy(checker: &CachedEnv) -> CachedEnv {
 }
 
 /// The identity of a file: its canonical path, or that of its directory and its name when there
-/// is no such file.
+/// is no such file, or its absolute path when there is no such directory either.
 pub fn identity(path: &Path) -> PathBuf {
     if let Ok(p) = disk::canonicalize(path) {
         return p;
@@ -327,7 +327,7 @@ pub fn identity(path: &Path) -> PathBuf {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     match (disk::canonicalize(dir), path.file_name()) {
         (Ok(d), Some(name)) => d.join(name),
-        _ => path.to_path_buf(),
+        _ => std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
     }
 }
 

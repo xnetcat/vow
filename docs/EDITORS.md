@@ -17,8 +17,9 @@ and set the editor up as below.
 | Code actions | add the missing arms of a `match`, import the module that has a name, write what the message of an error says |
 
 A file is checked as `vow check FILE` checks it, so a module that only makes sense in a program
-shows the same errors as there. Files on disk are read when no editor has them open. Definitions in
-the library open as a copy in `~/.cache/vow/library`.
+shows the same errors as there. Files on disk are read when no editor has them open. The files of a
+workspace are the regular files in it that end in `.vow`: not a device, nor a link that leads out of
+it. Definitions in the library open as a copy in `~/.cache/vow/library`.
 
 ## VS Code
 

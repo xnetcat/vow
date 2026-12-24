@@ -141,7 +141,7 @@ fn package_tests(dir: &Path) -> Result<Vec<String>, Failure> {
                     todo.push(path);
                 }
             } else if kind.is_file() && path.extension().is_some_and(|x| x == "vow") {
-                let text = std::fs::read(&path).map_err(fail)?;
+                let text = crate::disk::read(&path).map_err(|e| Failure::Io(format!("cannot read {}: {e}", path.display())))?;
                 if vow_syntax::declares_tests(&String::from_utf8_lossy(&text)) {
                     let shown = cwd.as_ref().and_then(|c| path.strip_prefix(c).ok()).unwrap_or(&path);
                     found.push(shown.display().to_string());

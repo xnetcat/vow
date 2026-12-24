@@ -17,7 +17,7 @@ pub fn expand(argv: &[String]) -> Result<u8, Failure> {
     if file.starts_with('-') {
         return Err(Failure::Usage(format!("unknown option `{file}`")));
     }
-    let bytes = std::fs::read(Path::new(file)).map_err(|e| Failure::Io(format!("cannot read {file}: {e}")))?;
+    let bytes = crate::disk::read_named(Path::new(file)).map_err(|e| Failure::Io(format!("cannot read {file}: {e}")))?;
     let text = String::from_utf8(bytes).map_err(|_| Failure::Io(format!("{file} is not valid UTF-8")))?;
     let loaded = load::load(file, Some(text), FIRST_USER_FILE).map_err(|e| Failure::Io(format!("cannot read {file}: {e}")))?;
     match written(&loaded, file, || new_checker(false, true)) {

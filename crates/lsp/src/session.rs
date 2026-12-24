@@ -336,8 +336,11 @@ impl Session {
                 let Ok(kind) = entry.file_type() else { continue };
                 if kind.is_dir() && !name.starts_with('.') && name != "target" && name != "node_modules" {
                     dirs.push(entry.path());
-                } else if name.ends_with(".vow") && !kind.is_dir() && out.len() < MAX_FILES {
-                    out.push(crate::engine::identity(&entry.path()));
+                } else if name.ends_with(".vow") && out.len() < MAX_FILES {
+                    let file = crate::engine::identity(&entry.path());
+                    // A link can lead to anything, and out of the workspace.
+                    let ours = kind.is_file() || kind.is_symlink() && file.is_file() && self.folders.iter().any(|f| file.starts_with(f));
+                    out.extend(ours.then_some(file));
                 }
             }
         }
@@ -351,7 +354,7 @@ impl Session {
     pub fn text(&self, path: &Path) -> Option<Rc<str>> {
         match self.engine.text(path) {
             Some(t) => Some(t.clone()),
-            None => String::from_utf8(std::fs::read(path).ok()?).ok().map(Rc::from),
+            None => crate::disk::read_to_string(path).ok().map(Rc::from),
         }
     }
 

@@ -1099,6 +1099,45 @@ fn files_that_import_each_other() {
     c.shut_down();
 }
 
+/// The files of the workspace are its regular files, also behind a link that stays in it. A link to
+/// something without an end, a pipe, or a file elsewhere is none of them.
+#[cfg(unix)]
+#[test]
+fn what_is_no_file_of_the_workspace() {
+    use std::os::unix::fs::symlink;
+    let dir = directory("regular");
+    let outside = directory("regular-outside");
+    let text = "fn kept.one() -> i64 { 1 }\nfn two() -> i64 { kept.one() }\n";
+    let other = "import \"a.vow\";\nfn NAME() -> i64 { kept.one() }\n";
+    let write = |path: PathBuf, text: &str| std::fs::write(path, text).expect("a file");
+    write(dir.join("a.vow"), text);
+    std::fs::create_dir(dir.join(".kept")).expect("a directory");
+    write(dir.join(".kept/in.vow"), &other.replace("a.vow", "../a.vow").replace("NAME", "kept.inside"));
+    write(outside.join("out.vow"), &other.replace("a.vow", "../lsp-regular/a.vow").replace("NAME", "kept.outside"));
+    symlink(dir.join(".kept/in.vow"), dir.join("in.vow")).expect("a link");
+    symlink(outside.join("out.vow"), dir.join("out.vow")).expect("a link");
+    symlink(dir.join("nowhere.vow"), dir.join("dangling.vow")).expect("a link");
+    assert!(std::process::Command::new("mkfifo").arg(dir.join("pipe.vow")).status().expect("mkfifo runs").success());
+    symlink(dir.join("pipe.vow"), dir.join("to_pipe.vow")).expect("a link");
+    // Zeros are text, and would be read whole.
+    let huge = std::fs::File::create(dir.join("huge.vow")).expect("a file");
+    huge.set_len(vow_lsp::disk::MAX_SOURCE as u64 + 1).expect("a length");
+
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("a.vow"), text);
+    let at = text.find("one").expect("the name");
+    let name = |v: &Value| v.as_str().expect("a URI").rsplit('/').next().expect("a name").to_string();
+    let all = c.request("textDocument/references", &c.at(&uri, at, r#","context":{"includeDeclaration":true}"#)).expect("an answer");
+    let mut found: Vec<String> = all.items().iter().map(|p| name(p.get("uri"))).collect();
+    found.sort();
+    assert_eq!(found, ["a.vow", "a.vow", "in.vow"]);
+    let all = c.request("workspace/symbol", r#"{"query":"kept."}"#).expect("an answer");
+    let mut found: Vec<&str> = all.items().iter().map(|s| s.get("name").as_str().expect("a name")).collect();
+    found.sort();
+    assert_eq!(found, ["kept.inside", "kept.one"]);
+    c.shut_down();
+}
+
 /// The language grows, and a file can be of a newer compiler: what the server does not know, or
 /// has no parser for, does not disturb the rest.
 #[test]

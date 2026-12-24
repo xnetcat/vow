@@ -1,11 +1,44 @@
 //! What loading a program asks of the disk. In a browser there is none: there the files are those
 //! that the page gave ([`put`]), below the directory `/`.
 
+/// The most bytes a source file may have, for every command (LANGUAGE.md 4.1).
+pub const MAX_SOURCE: usize = 16 << 20;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod real {
+    use std::fs::File;
+    use std::io::{Error, ErrorKind, Read, Result};
     use std::path::Path;
 
-    pub use std::fs::{canonicalize, read, read_to_string};
+    pub use std::fs::canonicalize;
+
+    use super::MAX_SOURCE;
+
+    /// The bytes of a source file that something else than the command line names. It is a regular
+    /// file: a device may have no end, and a pipe nobody who writes to it.
+    pub fn read(path: impl AsRef<Path>) -> Result<Vec<u8>> {
+        let kind = std::fs::metadata(&path)?.file_type();
+        // What is wrong with a directory, reading it says.
+        if !kind.is_file() && !kind.is_dir() {
+            return Err(Error::other("not a regular file"));
+        }
+        read_named(path)
+    }
+
+    /// The bytes of the source file `path` that the command line names, which can be a pipe.
+    pub fn read_named(path: impl AsRef<Path>) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        File::open(path)?.take(MAX_SOURCE as u64 + 1).read_to_end(&mut out)?;
+        if out.len() > MAX_SOURCE {
+            return Err(Error::other(format!("a source file has at most {} MiB", MAX_SOURCE >> 20)));
+        }
+        Ok(out)
+    }
+
+    /// [`read`] as text.
+    pub fn read_to_string(path: impl AsRef<Path>) -> Result<String> {
+        String::from_utf8(read(path)?).map_err(|_| Error::new(ErrorKind::InvalidData, "not valid UTF-8"))
+    }
 
     /// Whether `path` is there and is no directory. A link counts wherever it leads.
     pub fn is_entry(path: &Path) -> bool {
@@ -66,15 +99,17 @@ mod given {
         read_to_string(path).map(String::into_bytes)
     }
 
+    pub use read as read_named;
+
     pub fn is_entry(path: &Path) -> bool {
         FILES.with(|f| f.borrow().contains_key(&absolute(path)))
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use given::{canonicalize, is_entry, put, read, read_to_string};
+pub use given::{canonicalize, is_entry, put, read, read_named, read_to_string};
 #[cfg(not(target_arch = "wasm32"))]
-pub use real::{canonicalize, is_entry, read, read_to_string};
+pub use real::{canonicalize, is_entry, read, read_named, read_to_string};
 
 #[cfg(test)]
 mod tests {
@@ -87,6 +122,7 @@ mod tests {
         for name in ["lib/x.vow", "./lib/x.vow", "lib/../lib/x.vow", "/lib/x.vow", "../lib/x.vow"] {
             assert_eq!(canonicalize(name).expect("a file"), PathBuf::from("/lib/x.vow"), "{name}");
             assert_eq!(read_to_string(name).expect("a file"), "b");
+            assert_eq!(read_named(name).expect("a file"), b"b");
         }
         assert_eq!(canonicalize("lib").expect("a directory"), PathBuf::from("/lib"));
         assert_eq!(canonicalize("").expect("the directory"), PathBuf::from("/"));

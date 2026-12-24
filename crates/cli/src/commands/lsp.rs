@@ -58,7 +58,7 @@ pub fn query(argv: &[String]) -> Result<u8, Failure> {
     let text = match module {
         Some((_, text)) => text.to_string(),
         None => {
-            let bytes = std::fs::read(file).map_err(|e| Failure::Io(format!("cannot read {file}: {e}")))?;
+            let bytes = crate::disk::read_named(file).map_err(|e| Failure::Io(format!("cannot read {file}: {e}")))?;
             String::from_utf8(bytes).map_err(|_| Failure::Io(format!("{file} is not valid UTF-8")))?
         }
     };
