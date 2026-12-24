@@ -1,3 +1,0 @@
-// expect: E2035
-// The byte at the place `i` of a text.
-fn at(ref s: Str, i: i64) -> i64 { s[i] }

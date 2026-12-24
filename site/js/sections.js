@@ -222,12 +222,12 @@ const BOX = [
   ["Proof", "Types that depend on values, a solver for arithmetic, invariants on loops and data, lemmas, laws of the library. Two checkers, and a counterexample when one says no."],
   ["Memory", "One owner for each value, checked. No garbage collector, no lifetimes to write, no unsafe blocks."],
   ["Threads", "Parallel <code>let</code>, spawned work, channels, shared cells. A data race does not compile."],
-  ["The network", "TCP, UDP, HTTP/1.1 server and client, TLS 1.3 written in Vow and tested against OpenSSL."],
-  ["Pages", "State, messages and a view, in WebAssembly. The server fills in the first page from the same program."],
-  ["Data", "JSON, CSV, regular expressions in linear time, gzip, big and decimal numbers, dates, hash maps, ordered maps, heaps, sorting with a proof."],
-  ["Derived code", "Freeing, copying, comparing, hashing, printing and JSON for your types, in one word each. <code>vow expand</code> shows it."],
+  ["Effects", "<code>vow effects</code> lists what a program can touch: files, the network, the clock. One line, <code>allow</code>, limits it, for each dependency too."],
+  ["Tests", "A test with parameters gets random values, and a failure is made small. Fakes for the clock, files and HTTP. A model checker that tries every order of steps."],
+  ["Network and pages", "TCP, UDP, HTTP/1.1, and TLS 1.3 written in Vow and tested against OpenSSL. Pages run as WebAssembly; the server can fill in the first one."],
+  ["Data", "JSON, CSV, TOML, regular expressions in linear time, gzip, big and decimal numbers, dates, maps, heaps. One word derives printing, comparing or JSON for a type."],
   ["Tools", "Checker, compiler, formatter, tests, packages and a language server for VS Code, Neovim, Helix and Zed, in one file of 13 MB."],
-  ["Targets", "Linux on x86-64 and ARM64, macOS on ARM64, WebAssembly and web pages. Any machine builds for all of them, without a linker."],
+  ["Targets", "Linux on x86-64 and ARM64, macOS on ARM64, WebAssembly and web pages. Each machine builds for all, without a linker. Vectors with names give the same results on each."],
 ];
 export function box(root) {
   $(".cols", root).innerHTML = BOX.map(([h, p]) => `<section><h3>${h}</h3><p>${p}</p></section>`).join("");

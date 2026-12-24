@@ -11,7 +11,7 @@ guess, look it up here.
 
 ## Before you write
 
-- Is `vow` there? `vow --version`. If not: https://github.com/xnetcat/vow#install
+- Is `vow` there? `vow --version`. If not: https://xnetcat.github.io/vow/docs/install.md
 - The same texts are in the compiler, for its own version: `vow guide`, `vow guide proofs`, `vow guide E2035`. If they differ from
   the files here, the compiler is right.
 

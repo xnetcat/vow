@@ -1,9 +1,0 @@
-// Is the byte at `i` followed by the same one?
-fn doubled(ref s: Str, i: i64) -> Bool {
-  if 0 <= i && i < Str.len(s) - 1 { s[i] == s[i + 1] } else { false }
-}
-
-proc main() {
-  print_line(if doubled("letter", 2) { "yes" } else { "no" });
-}
-// prints: yes

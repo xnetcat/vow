@@ -96,6 +96,10 @@
   "message": "prog.vow:4:58: error[E2509]: linear variable `title` is used inside a function value\n  |\n4 |   vec.fold(v, \"\", fn(text, x) => std.push_i64(Str.concat(title, text), x))\n  |                                                          ^^^^^\n  = variable: title\n  = declared here: 3:32\n  = hint: a function value can be called any number of times; pass the value as an argument of the call instead\nprog.vow:4:19: error[E2503]: `text` is never consumed\n  |\n4 |   vec.fold(v, \"\", fn(text, x) => std.push_i64(Str.concat(title, text), x))\n  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  = variable: text\n  = its scope, the function body, ends here: 4:73\n  = hint: free it with `Str.drop`, return it or pass it on"
  },
  {
+  "program": "proc main() {\n  let a = Array.new(3, 7);\n  print_line(a[3]);\n  Array.drop(a);\n}",
+  "message": "prog.vow:3:16: error[E2035]: the arithmetic solver could not prove `hi`, argument 6 of `Array.get`\n  |\n3 |   print_line(a[3]);\n  |                ^\n  = this fact is false: `3 < 3` computes to `false`; change the values or the statement"
+ },
+ {
   "program": "fn half() -> f64 { .5 }",
   "message": "prog.vow:1:20: error[E0007]: malformed float literal: expected digits on both sides of a decimal point and in the exponent, as in `1.0` or `2.5e-3`, found `.5`\n  |\n1 | fn half() -> f64 { .5 }\n  |                    ^^"
  },
@@ -116,6 +120,22 @@
   "message": "prog.vow:6:3: error[E2001]: hole\n  |\n6 |   ?\n  |   ^\n  = goal: i64\n  = ref l: list.List(i64)\n  = least: i64\n  = ghost h: 0 <= least\n  = all: i64"
  },
  {
+  "program": "// The byte at the place `i` of a text.\nfn at(ref s: Str, i: i64) -> i64 { s[i] }",
+  "message": "prog.vow:2:38: error[E2035]: the arithmetic solver could not prove `lo`, argument 3 of `Str.byte`\n  |\n2 | fn at(ref s: Str, i: i64) -> i64 { s[i] }\n  |                                      ^\n  = goal: 0 <= i\n  = the goal is false when i = -1\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 3"
+ },
+ {
+  "program": "// Is the byte at `i` followed by the same one?\nfn doubled(ref s: Str, i: i64) -> Bool {\n  if 0 <= i && i + 1 < Str.len(s) { s[i] == s[i + 1] } else { false }\n}",
+  "message": "prog.vow:3:39: error[E2035]: the arithmetic solver could not prove `hi`, argument 4 of `Str.byte`\n  |\n3 |   if 0 <= i && i + 1 < Str.len(s) { s[i] == s[i + 1] } else { false }\n  |                                       ^\n  = goal: i < Str.len(s)\n  = fact: 0 <= i && i + 1 < Str.len(s)\n  = fact: Str.len_nonneg: 0 <= Str.len(s)\n  = the goal is false, and the facts hold, when i = 9223372036854775807, Str.len(s) = 0\n  = `i + 1` does not fit into an `i64` then: it wraps around to -9223372036854775808\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 4"
+ },
+ {
+  "program": "proc sum(n: i64, ref a: Array(i64, n)) -> i64 {\n  loop (i: i64 = 0, total: i64 = 0) -> i64 {\n    if i < n { continue(i + 1, total + a[i]) } else { break(total) }\n  }\n}",
+  "message": "prog.vow:3:42: error[E2035]: the arithmetic solver could not prove `lo`, argument 5 of `Array.get`\n  |\n3 |     if i < n { continue(i + 1, total + a[i]) } else { break(total) }\n  |                                          ^\n  = goal: 0 <= i\n  = fact: i < n\n  = fact: Array.len_nonneg: 0 <= n\n  = the goal is false, and the facts hold, when i = -1, n = 0\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 5"
+ },
+ {
+  "program": "type Account { account(balance: i64) where ok: 0 <= balance }\n\nfn withdraw(a: Account, sum: i64) -> Account {\n  Account.account(a.balance - sum)\n}",
+  "message": "prog.vow:4:34: error[E2035]: the arithmetic solver could not prove `ok`, argument 2 of `Account.account`, which was left out\n  |\n4 |   Account.account(a.balance - sum)\n  |                                  ^\n  = goal: 0 <= a.balance - sum\n  = fact: a.ok: 0 <= a.balance\n  = the goal is false, and the facts hold, when a.balance = 0, sum = 1\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 2"
+ },
+ {
   "program": "proc one() -> i64 { 1 }\nproc twice(n: i64) -> i64 { n + n }\nproc main() -> i64 {\n  par let a = one(), b = twice(a);\n  b - 2\n}",
   "message": "prog.vow:4:32: error[E2531]: a branch of a `par let` uses an earlier result: expected `b` not to depend on the branches before it, found `a`\n  |\n4 |   par let a = one(), b = twice(a);\n  |                                ^\n  = hint: the branches run at the same time; compute it with a `let` before or after the `par let`"
  },
@@ -130,6 +150,14 @@
  {
   "program": "proc show(ref s: Str) -> Unit { io.print_str(s) }\nproc main() -> i64 {\n  let s = \"text\";\n  spawn show(s);\n  Str.drop(s);\n  0\n}",
   "message": "prog.vow:4:14: error[E2533]: a `ref` parameter of what `spawn` starts\n  |\n4 |   spawn show(s);\n  |              ^\n  = nothing says how long the thread needs what it borrows\n  = hint: give the thread the value, and let it send it back through a channel"
+ },
+ {
+  "program": "proc main() {\n  let s = $\"{6 * 7}\";\n  Str.drop(s);\n  Str.drop(s);\n}",
+  "message": "prog.vow:4:12: error[E2502]: `s` is consumed twice\n  |\n4 |   Str.drop(s);\n  |            ^\n  = variable: s\n  = first consumed here: 3:12\n  = hint: pass it as a `ref` argument to read it without consuming it"
+ },
+ {
+  "program": "// The first byte of a text.\nfn first(ref s: Str) -> i64 { s[0] }\n\nproc main() {\n  print_line(first(\"abc\"));\n}",
+  "message": "prog.vow:2:33: error[E2035]: the arithmetic solver could not prove `hi`, argument 4 of `Str.byte`\n  |\n2 | fn first(ref s: Str) -> i64 { s[0] }\n  |                                 ^\n  = goal: 0 < Str.len(s)\n  = fact: Str.len_nonneg: 0 <= Str.len(s)\n  = the goal is false, and the facts hold, when Str.len(s) = 0\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 4"
  },
  {
   "program": "fn store(a: I32s(8), x: i64) -> I32s(8) { I32s.set(8, a, 0, x * 3) }",

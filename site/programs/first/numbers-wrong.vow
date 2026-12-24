@@ -1,6 +1,0 @@
-// expect: E2035
-proc main() {
-  let a = Array.new(3, 7);
-  print_line(a[3]);
-  Array.drop(a);
-}

@@ -45,7 +45,8 @@ article strong { font-weight: 700; }
 
 /* A program: it can be changed, checked and run where it stands. */
 .program { position: relative; background: var(--sheet); border-radius: 14px; }
-.program pre, article > pre, article li > pre { margin: 0; padding: 17px 20px 18px; overflow-x: auto; font-size: 0.84375rem; line-height: 1.65; tab-size: 2; }
+.program pre { margin: 0; }
+.program pre, article > pre, article li > pre { padding: 17px 20px 18px; overflow-x: auto; font-size: 0.84375rem; line-height: 1.65; tab-size: 2; }
 article > pre, article li > pre { background: var(--sheet); border-radius: 14px; }
 article li > pre { margin: 10px 0 12px; }
 .program .acts { display: flex; align-items: center; gap: 8px; padding: 0 12px 12px 20px; min-height: 42px; }

@@ -11,6 +11,51 @@ code = "https://github.com/xnetcat/vow/"
 # The groups whose pages llms-full.txt has, in this order.
 full = ["For agents", "The language", "The library", "Pages in the browser", "Tools"]
 
+# ---- Start here
+
+[[page]]
+group = "Start here"
+title = "Install"
+url = "install"
+about = "One command, the systems it is for, and how to remove it."
+when = "`vow` is not there"
+from = ["docs/INSTALL.md"]
+
+[[page]]
+group = "Start here"
+title = "A first program"
+url = "first"
+about = "A program of three lines, a mistake that is found before it runs, and how to read the message."
+from = ["docs/FIRST.md"]
+
+[[page]]
+group = "Start here"
+title = "A tour in ten steps"
+url = "tour"
+about = "Ten short programs, from a sum to a page in the browser."
+from = ["docs/TOUR.md"]
+
+[[page]]
+group = "Start here"
+title = "How to prove things"
+url = "proving"
+about = "For people who have never seen a proof: what to do when the compiler says that it cannot prove something."
+from = ["docs/PROOFS.md"]
+
+[[page]]
+group = "Start here"
+title = "Tests"
+url = "testing"
+about = "Tests that make up their own values, a clock that a test can set, and what a program may touch."
+from = ["docs/TESTING.md"]
+
+[[page]]
+group = "Start here"
+title = "Coming from another language"
+url = "from"
+about = "Python, TypeScript, Rust, Go and C: what you know, what it is here, and what is missing."
+from = ["docs/FROM.md"]
+
 # ---- The language
 
 [[page]]
@@ -39,7 +84,7 @@ from = ["docs/LANGUAGE.md#Grammar"]
 group = "The language"
 title = "Modules and packages"
 url = "packages"
-about = "Imports, the standard library, vow.pkg, vow.lock and dependencies."
+about = "Imports, the standard library, vow.pkg, vow.lock, dependencies, and allow, which says what a program may reach."
 from = ["docs/LANGUAGE.md#Modules and packages"]
 
 [[page]]
@@ -49,6 +94,13 @@ url = "types"
 about = "Data types, equality, functions as arguments, stored functions, derive, and procs that call each other."
 when = "you declare generic or recursive types, pass or store functions, or use derive"
 from = ["docs/LANGUAGE.md#Types"]
+
+[[page]]
+group = "The language"
+title = "Services"
+url = "services"
+about = "What a proc needs from the world outside, such as a clock, and how its caller gives it."
+from = ["docs/LANGUAGE.md#Services"]
 
 [[page]]
 group = "The language"
@@ -101,6 +153,13 @@ title = "Vector instructions"
 url = "simd"
 about = "Which loops become vector loops, and arrays of narrow numbers."
 from = ["docs/VECTORS.md"]
+
+[[page]]
+group = "The language"
+title = "Named vectors"
+url = "named-vectors"
+about = "std/simd.vow and std/simd32.vow: vectors of 16 and 32 bytes with the same results on each processor."
+from = ["docs/VECTORS.md#Vectors that a program names"]
 
 [[page]]
 group = "The language"
@@ -214,6 +273,13 @@ from = ["docs/LIBRARY.md#std/regex.vow"]
 
 [[page]]
 group = "The library"
+title = "Searching for words"
+url = "searching"
+about = "std/search.vow: one or several words in a text, 32 places at once."
+from = ["docs/LIBRARY.md#std/search.vow"]
+
+[[page]]
+group = "The library"
 title = "CSV and TOML"
 url = "csv-toml"
 about = "std/csv.vow and std/toml.vow."
@@ -253,6 +319,13 @@ title = "Command lines, logs, paths"
 url = "programs"
 about = "What a command line program needs: arguments with help, a log, paths, UUIDs and versions."
 from = ["docs/LIBRARY.md#Programs"]
+
+[[page]]
+group = "The library"
+title = "For tests"
+url = "test-tools"
+about = "Random values that shrink, a clock, files and a web that a test makes up, and models searched state by state."
+from = ["docs/LIBRARY.md#Tests", "docs/LIBRARY.md#std/fake.vow and std/fake_http.vow"]
 
 # ---- Pages in the browser
 
@@ -351,6 +424,20 @@ title = "Benchmarks"
 url = "benchmarks"
 about = "Speed, size and memory against C, Rust, C#, JavaScript and Python, with what Vow loses."
 from = ["bench/RESULTS.md", "bench/README.md#What is measured", "bench/README.md#Rules of fairness"]
+
+[[page]]
+group = "How good is it"
+title = "A grep and a jq in Vow"
+url = "vgrep-vjq"
+about = "Two programs of the repository: what they can do, and what is different from ripgrep and jq."
+from = ["examples/tools/README.md"]
+
+[[page]]
+group = "How good is it"
+title = "vgrep and vjq, measured"
+url = "vgrep-vjq-times"
+about = "Time, cycles and memory next to ripgrep, grep and jq, with what they lose."
+from = ["bench/tools/README.md"]
 
 [[page]]
 group = "How good is it"

@@ -113,6 +113,8 @@ async function search(tab) {
 }
 
 /** Presses Run or Check at each program of a page. What comes out has to be what the page showed before. */
+/** How many letters of programs have a colour, and how many get another one when the compiler paints the program again. */
+const letters = { all: 0, other: 0, where: [] };
 async function programs(tab, place) {
   await tab.size(1440, 900);
   await tab.goto(address + place);
@@ -125,13 +127,24 @@ async function programs(tab, place) {
       const text = p.querySelector("pre").textContent.trimEnd();
       const said = () => [...(p.querySelector(".answer pre")?.childNodes ?? [])].filter((n) => n.className !== "errors").map((n) => n.textContent).join("").trimEnd();
       const before = said();
+      // The colour of each letter that is no gap.
+      const colours = () => {
+        const walk = document.createTreeWalker(p.querySelector("pre"), NodeFilter.SHOW_TEXT), out = [];
+        while (walk.nextNode()) for (const c of walk.currentNode.data) if (c.trim()) out.push([c, /\bt-(.)/.exec(walk.currentNode.parentElement.className)?.[1] ?? ""]);
+        return out;
+      };
+      const old = colours();
       const go = p.querySelector(".go");
       go.click();
       const end = Date.now() + 40000;
       while (go.disabled && Date.now() < end) await new Promise((r) => setTimeout(r, 10));
-      return { use, broken: state === "broken", kept: p.dataset.state === "kept", text, before, after: said(), says: p.querySelector(".acts p").textContent };
+      const now = colours(), other = [];
+      now.forEach(([c, kind], k) => { if (kind !== old[k]?.[1]) { if (other.at(-1)?.k === k - 1) { other.at(-1).word += c; other.at(-1).k = k; } else other.push({ k, word: `${old[k]?.[1] || "-"}${kind || "-"} ${c}` }); } });
+      return { letters: now.filter(([, kind]) => kind).length, other: other.map((o) => o.word), use, broken: state === "broken", kept: p.dataset.state === "kept", text, before, after: said(), says: p.querySelector(".acts p").textContent };
     }, i);
     const what = `/${place}: the program "${r.text.split("\n").find((l) => l && !/^import/.test(l))?.slice(0, 50)}"`;
+    letters.all += r.letters;
+    for (const word of r.other) { letters.other += word.length - 3; letters.where.push(`/${place}: ${word}`); }
     // The page names the file `main.vow`, the message in the text `prog.vow`.
     if (r.broken) { if (r.kept || r.after.replaceAll("main.vow", "prog.vow") !== r.before) wrong.add(`${what} is told: ${r.after.slice(0, 200)}`); }
     else if (!r.kept) wrong.add(`${what} does not check in the page: ${r.after.slice(0, 200)}`);
@@ -186,6 +199,9 @@ try {
 } finally {
   await browser.close();
 }
+if (letters.all) console.log(`${letters.all} coloured letters in programs, ${letters.other} get another colour from the compiler in the page`);
+if (process.env.SITE_COLOURS) for (const w of letters.where) console.log(w);
+if (letters.other * 100 > letters.all) wrong.add("the compiler in the page colours more than one letter in a hundred differently from site/press/paint.vow; SITE_COLOURS=1 shows them");
 for (const w of [...wrong].sort()) console.log(`FAIL ${w}`);
 console.log(`${count} views of ${pages.length} pages, by day and under the lamp${compiler ? `; ${ran} programs run or checked in their pages` : ""}`);
 process.exitCode = wrong.size ? 1 : 0;

@@ -62,8 +62,7 @@ def files_of(top):
 
 def documents():
     """The Markdown files that pages are made of."""
-    found = [os.path.join("docs", f) for f in sorted(os.listdir(os.path.join(ROOT, "docs"))) if f.endswith(".md")]
-    return found + ["README.md", "bench/README.md", "bench/RESULTS.md", "bench/safety/README.md"]
+    return sorted(set(re.findall(r'"([^"#\s]+\.md)[#"]', read(ROOT, "site", "pages.toml"))))
 
 
 def blocks(text, tag):
@@ -73,7 +72,7 @@ def blocks(text, tag):
 
 def shown(program):
     """A program as its page shows it: `press.shown` of site/press/body.vow."""
-    lines = [l for l in program.split("\n") if not l.startswith(("// expect: ", "// prints: "))]
+    lines = [l for l in program.split("\n") if not l.startswith(("// expect: ", "// prints: ", "// fails: "))]
     return "\n".join(lines).strip()
 
 
@@ -370,7 +369,8 @@ def check_colours(top):
     for f in files_of(top):
         if not (f.startswith("docs/") and f.endswith(".html")):
             continue
-        for block in re.findall(r'<div class="program"[^>]*><pre>(.*?)</pre>', read(top, f), re.S):
+        # What is there to copy is for a shell, not Vow.
+        for block in re.findall(r'<div class="program" data-use="(?!copy")[^>]*><pre>(.*?)</pre>', read(top, f), re.S):
             text, words = "", {}
             for kind, word, plain in re.findall(r'<span class="t-(.)">(.*?)</span>|([^<]+)', block, re.S):
                 word = html.unescape(word or plain)
@@ -381,13 +381,14 @@ def check_colours(top):
             programs.append(text)
             painted.append(words)
     wrong = total = 0
-    for f, mine, real in zip(shown_in, painted, real_colours(programs)):
+    for f, text, mine, real in zip(shown_in, programs, painted, real_colours(programs)):
         total += len(real)
         for at, word in real.items():
             if mine.get(at) != word:
                 wrong += 1
                 if os.environ.get("SITE_COLOURS"):
-                    print(f"{f}: {word} is painted as {mine.get(at)}")
+                    line = text.encode("utf-16-le")[:2 * at].decode("utf-16-le").count("\n")
+                    print(f"{f}: {word} is painted as {mine.get(at)} in: {text.split(chr(10))[line].strip()}")
     print(f"{len(programs)} programs, {total} coloured words, {wrong} coloured differently by `vow lsp`")
     if wrong * 100 > total:
         fail("site/press/paint.vow disagrees with `vow lsp` about more than one word in a hundred; SITE_COLOURS=1 shows them")

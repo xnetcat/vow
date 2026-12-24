@@ -274,8 +274,15 @@ fn press.look_of(
   } else if set.has(names, whole) {
     press.Look.look(0, 'p')
   } else if press.is_upper(text.byte_at(last, 0)) {
-    // One letter is a parameter of a type or a function, such as `T`.
-    press.Look.look(0, if Str.len(last) == 1 { 0 } else { 't' })
+    // One letter is a parameter of a type or a function, such as `T`, if no type has this name. `m.T` is a type. A
+    // service has the look of a module.
+    let declared = $"{last}:";
+    let service = $"{last}.";
+    let known = (Str.len(last) > 1 || !alone || set.has(names, declared))
+      && !set.has(names, service);
+    Str.drop(declared);
+    Str.drop(service);
+    press.Look.look(0, if known { 't' } else { 0 })
   } else if alone {
     press.Look.look(0, if press.is_scalar(last) { 't' } else { 0 })
   } else {
@@ -366,7 +373,36 @@ proc press.is_small_word(ref s: Str, ref v: vec.Vec(press.Token), i: i64) -> Boo
 
 fn press.always() -> set.Set { set.add(set.add(set.add(set.new(), "std."), "print"), "print_line") }
 
-// The functions that the program declares, by their whole names, the modules that it imports, and what is always there.
+// The token behind the arguments that begin at `i`, or `i` when there are none.
+proc press.after_arguments(ref v: vec.Vec(press.Token), i: i64) -> i64 {
+  if press.token_at(v, i).kind == '(' { press.after_group(v, i) } else { i }
+}
+
+// Adds `NAME.` for each service in the list `A, m.B` or `A = f(x), m.B { .. }` that begins at token `i`: it is to its operations what a module is to
+// its functions.
+proc press.with_services(
+  names: set.Set, ref s: Str, ref v: vec.Vec(press.Token), i: i64
+) -> set.Set {
+  loop (names: set.Set = names, i: i64 = i) -> set.Set {
+    let end = press.path_end(v, i);
+    let last = press.token_at(v, end);
+    let name = Str.push(text.slice(s, last.from, last.to), '.');
+    let names = set.add(names, name);
+    Str.drop(name);
+    let next = press.after_arguments(v, end + 1);
+    let next = if press.token_at(v, next).kind == '=' {
+      press.after_arguments(v, press.path_end(v, next + 1) + 1)
+    } else if press.token_at(v, next).kind == '{' {
+      press.after_group(v, next)
+    } else {
+      next
+    };
+    if press.token_at(v, next).kind == ',' { continue(names, next + 1) } else { break(names) }
+  }
+}
+
+// The functions that the program declares, by their whole names, the modules that it imports, the services that it names,
+// types of one letter as `T:`, and what is always there.
 proc press.declared(ref s: Str, ref v: vec.Vec(press.Token)) -> set.Set {
   loop (names: set.Set = press.always(), i: i64 = 0) -> set.Set {
     let t = press.token_at(v, i);
@@ -379,13 +415,22 @@ proc press.declared(ref s: Str, ref v: vec.Vec(press.Token)) -> set.Set {
       let names = set.add(names, name);
       Str.drop(name);
       continue(names, end + 1)
-    } else if t.kind == 'i' && press.is_text(s, t, "service") && press.is_small_word(s, v, i) {
-      // It is to its operations what a module is to its functions.
+    } else if t.kind == 'k' && press.is_text(s, t, "type") && press.token_at(v, i + 1).kind == 'i' {
       let next = press.token_at(v, i + 1);
-      let name = Str.push(text.slice(s, next.from, next.to), '.');
-      let names = set.add(names, name);
-      Str.drop(name);
-      continue(names, i + 2)
+      if next.to - next.from == 1 {
+        let name = Str.push(text.slice(s, next.from, next.to), ':');
+        let names = set.add(names, name);
+        Str.drop(name);
+        continue(names, i + 1)
+      } else {
+        continue(names, i + 1)
+      }
+    } else if t.kind == 'i'
+      && (
+        press.is_text(s, t, "service") || press.is_text(s, t, "needs")
+          || press.is_text(s, t, "provide")
+      ) && press.is_small_word(s, v, i) {
+      continue(press.with_services(names, s, v, i + 1), i + 1)
     } else if t.kind == 's' {
       let name = press.module_of(s, t);
       let names = set.add(names, name);

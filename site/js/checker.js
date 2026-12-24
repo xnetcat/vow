@@ -69,4 +69,16 @@ export function print(hash, text) {
 
 // The colours that the compiler gives, in the kinds of css/vow.css.
 const KIND = { comment: "c", string: "s", keyword: "k", type: "t", enumMember: "t", number: "n", function: "p" };
-export const paint = async (vow, text) => (await vow.paint(text)).filter((t) => KIND[t.kind]).map((t) => ({ ...t, kind: KIND[t.kind] }));
+// It has none for what nothing declares, `i64` and such: they look as in site/press/paint.vow.
+const BUILT_IN = /(?<![\w.])(?:((?:Unit|Bool)\.(?:unit|true|false)|i64|f64|Unit|Bool|Eq)(?![\w.])|(?:i64|f64)\.(\w+))/g;
+export async function paint(vow, text) {
+  const known = await vow.paint(text);
+  const more = [];
+  let i = 0;
+  for (const m of text.matchAll(BUILT_IN)) {
+    const to = m.index + m[0].length, from = to - (m[1] ?? m[2]).length;
+    while (known[i]?.to <= from) i++;
+    if (!(known[i]?.from < to)) more.push({ from, to, kind: m[1] ? "t" : "p" });
+  }
+  return [...known.filter((t) => KIND[t.kind]).map((t) => ({ ...t, kind: KIND[t.kind] })), ...more].sort((a, b) => a.from - b.from);
+}

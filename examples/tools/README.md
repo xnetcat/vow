@@ -40,7 +40,7 @@ What is different from ripgrep:
 | operators | `+ - * / %` `== != < <= > >=` `and or` `//` |
 | functions | `empty not length type values keys keys_unsorted has contains to_entries from_entries with_entries map select add first last min max min_by max_by sort sort_by group_by unique unique_by reverse tostring tonumber tojson ascii_downcase ascii_upcase startswith endswith ltrimstr rtrimstr split join` |
 
-Everything else is refused by its name before anything is read, with the status 3: `vjq: error in the filter at byte 0: `reduce` is not in vjq`.
+Everything else is refused by its name before anything is read, with the status 3: ``vjq: error in the filter at byte 0: `reduce` is not in vjq``.
 Results, messages of errors and the exit status are those of jq (package 1.7.1-3ubuntu0.24.04.4). A number that is only passed on or compared keeps all its digits.
 
 What is different from jq:
