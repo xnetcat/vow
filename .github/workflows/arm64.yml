@@ -1,0 +1,53 @@
+name: ARM64
+
+# The tests that build native programs, on the two systems that run them on ARM64. `ci.yml` has
+# x86-64 Linux. What a system cannot run prints a line that begins with `skipped:`.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: "1.100.1"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  test:
+    name: test (${{ matrix.runner }}, ${{ matrix.part.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, macos-15]
+        part:
+          - { name: backend, packages: "-p vow-backend" }
+          - { name: others, packages: "--workspace --exclude vow-backend" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      # The encoder is compared with clang, the files are read by llvm-objdump and readelf, and
+      # strace counts system calls.
+      - name: Tools for the tests
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang llvm strace
+      - run: cargo test --no-fail-fast ${{ matrix.part.packages }} -- --show-output
