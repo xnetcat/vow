@@ -158,7 +158,8 @@ on without waiting. `spawn` has this meaning only in front of a name at the star
    nothing says how long the thread will need what it borrows.
 3. The thread runs until its call returns or until the program ends, whichever comes first. The program
    ends when `main` returns, whatever its threads are doing; nothing waits for them. There is no
-   handle for a thread and no way to stop one: use a channel to wait for it or to tell it something.
+   handle for a thread and no way to end one from outside: use a channel to wait for it, and give it a token (section 7)
+   to tell it to stop. A group (section 7) waits for its threads by itself.
 4. In WebAssembly a thread is a worker, and the module needs a host that starts it (section 5).
 
 ```vow-error
@@ -274,7 +275,7 @@ one exception to "a borrowed value is only read", so it needs a reason of its ow
 other to send, a thread that receives from a channel whose only sender it holds itself, a branch of a `par let`
 that waits for a value that another branch of the same `par let` is to send (the branches may run in order, so the
 second may not have started). Nothing in the language or the library detects it when a program is checked. A program in which all
-threads wait stops there; the interpreter in the compiler's tests reports it. The safe
+threads wait stops there. `vow test --schedules` finds such orders in a test and says who waits for whom (section 8). The safe
 shapes are a pipeline (every channel points the same way, and no thread waits for one before it) and a
 request that carries the sender for its answer.
 
@@ -431,6 +432,7 @@ proc run(l: net.Listener) -> i64 {
   of the system, and the memory of the server stays within what `threads` requests need.
 - **After `stop`** no connection is accepted; those that are open are served until their client is done
   or a limit is reached, and then `http.serve` returns.
+- **To end a server from elsewhere**, such as at Ctrl-C, give it a token: `http.serve_until` (section 7).
 
 ## 5. WebAssembly
 
@@ -462,7 +464,7 @@ const status = await app.main();
 
 ## 6. Limits
 
-- Deadlock is possible with channels (section 3) and with cells, which are channels (section 4). It is not with `par let` alone.
+- Deadlock is possible with channels (section 3) and with cells, which are channels (section 4). It is not with `par let` alone. Section 8 has the tool that looks for it.
 - A `par let` helps only when its branches do enough work. The compiler makes plain calls of one in which at most one call can take
   long: of functions without a loop and without calls. It knows nothing else about how long a call takes.
 - Blocks above 1008 bytes (large arrays, long strings) are allocated and freed under one lock. A program whose
@@ -476,3 +478,224 @@ const status = await app.main();
   is limited to a share of the time of the processors (a container with a quota) still gets one for each it may run on.
 - Threads that were spawned have no priority over the pool, nor the reverse; the system shares the processors.
 - Nothing is freed for a thread that still runs when `main` returns.
+
+## 7. Stopping, limits of time, groups of tasks: `std/task.vow`
+
+```vow
+import "std/task.vow";
+
+// Counts to five, with a wait before each number, unless it is to stop.
+proc count(ref s: task.Stop, wait: i64) -> i64 {
+  loop (n: i64 = 0) -> i64 {
+    if n < 5 { if task.sleep(s, wait) { continue(n + 1) } else { break(n) } } else { break(n) }
+  }
+}
+
+// prints: 60, 5, 0
+proc main() -> i64 {
+  let s = task.new_for(60 * 1000000000);
+  // Four calls, at most two at a time. The results are in the order of the numbers.
+  let v = task.all(i64, 4, 2, proc(i: i64) => 10 * i);
+  let sum = vec.fold(i64, i64, v, 0, proc(sum: i64, ref x: i64) => sum + x);
+  vec.drop(i64, v);
+  // The first one that returns stops the other, which waits for an hour each time.
+  let wait = fn(i: i64) => if i == 0 { 1000000 } else { 3600000000000 };
+  let first = task.race(i64, 2, s, proc(i: i64, ref s: task.Stop) => count(s, wait(i)), proc(n: i64) => Unit.unit);
+  // A millisecond for five hours.
+  let late = task.within(i64, 1000000, s, proc(ref s: task.Stop) => count(s, 3600000000000));
+  task.drop(s);
+  std.print_line(std.push_i64(Str.concat(std.push_i64(Str.concat(std.push_i64("", sum), ", "), first), ", "), late));
+  0
+}
+```
+
+**A thread is never ended from outside.** What it owns has to be freed, and only it knows what that is. So it is told: a `task.Stop` is a
+token that whoever may have to stop early borrows. That stands in the signature, and a call that does not pass one on cannot be stopped.
+
+| Tokens | |
+|---|---|
+| `task.new()`, `task.new_for(ns)` | a token, the second one with a deadline |
+| `task.child(ref s)`, `task.child_for(ref s, ns)` | a token that is stopped with `s` or before it. Stopping it does not stop `s` |
+| `task.share(ref s)`, `task.drop(s)` | one more handle, for a thread of its own; every handle is given back |
+| `task.stop(ref s)` | stops the token and its children, for good, and wakes everybody who waits with one of them |
+| `task.stopped(ref s)`, `task.left(ref s)` | whether it is stopped; the nanoseconds that are left. One atomic load, and with a deadline the clock is read, too |
+| `task.on_signals(ref s)` | from now on the first SIGINT (Ctrl-C) or SIGTERM stops the token, and the second ends the program. Call it before the first `spawn`, `par let` or group: a thread that runs already gets signals as before, and they end the program |
+
+| Waiting that ends when the token stops | |
+|---|---|
+| `task.recv(T, ref r, ref s)`, `task.send(T, ref c, ref s, x)` | a channel: `task.Got` and `task.Sent` have `stopped` besides what `chan.recv` and `chan.send` say, and the value comes back |
+| `task.use(S, A, R, ref c, ref s, a, f)`, `task.read(..)` | a cell: `task.Used.stopped(a)` when `f` was not called |
+| `task.sleep(ref s, ns)`, `task.wait(ref s)` | some time (`false` when it was cut short); only the token |
+| `task.ready(ref s, ref h, writing, ns)` | a socket or a pipe that can be read or written without waiting |
+| `net.accept_until`, `net.connect_until`, `net.dial_until`, `net.lookup_until`, `net.fill_until`, `net.write_until`, `net.receive_until`, `tls.connect_until`, `tls.accept_until`, `http.fetch_until`, `http.request_until`, `http.serve_until` | what the proc without `_until` does ([`IO.md`](IO.md)). The error is `io.stopped()` |
+
+None of them looks again and again: a thread sleeps until what it waits for happens, the token is stopped or its deadline is there. The library has nothing that starts
+other programs, so there is no waiting for one either.
+
+| Groups | |
+|---|---|
+| `task.all(T, n, limit, run)` | `run(0)` to `run(n - 1)`; the results in the order of the numbers |
+| `task.each(T, ref v, limit, ref s, run)` | `run(i, v[i])` for its effects, until `s` is stopped; whether it was called for all |
+| `task.all_ok(T, E, n, limit, ref s, run, drop)` | all results, or the error that came **first in time** (not the one with the lowest number). It stops the token of the others, and no more are started |
+| `task.first_ok(T, E, n, limit, ref s, run, drop)` | the first success, which stops the others, or the first error when there is none |
+| `task.race(T, n, ref s, run, drop)` | the result of the one that returns first |
+| `task.within(T, ns, ref s, run)` | `run` on this thread, with a token that has a deadline |
+| `task.jobs(J, first, limit, ref s, run, drop)` | a queue: `run` gets a job and may add more with `task.add` ([`examples/crawl.vow`](../examples/crawl.vow)) |
+| `task.retry(..)`, `task.every(ref s, ns, run)` | again after a failure, with waits that grow and have a random part; again and again at fixed times |
+
+- **A group returns when every call has returned**, also the ones it has stopped. So `run` may borrow whatever is alive around it, such as a cell or a listener,
+  and nothing goes on behind the back of the caller. A call that does not ask its token is waited for to its end.
+- **What nobody wants goes to `drop`**: the results of those who lost, and jobs that were not started. Nothing is left behind.
+- **Threads.** A group has `limit` threads, of which the calling one is the first, not one for each call: 100,000 calls with a limit of 8 start seven. Each takes the next number
+  when it is done with one. They are not the threads of `par let`, of which there are as many as processors: a task may wait, and one that waits there would hold up a
+  computation. So the two add up: a `par let` in a task offers its branches to the one pool that the program has.
+  For a computation that is cut into pieces use `std/par.vow`, for calls that wait use a group.
+- **A stop is final**, and a wait with a token that is stopped ends at once, even when there is something to receive. When `s` is stopped before `task.all_ok` has begun all calls, it still makes the
+  others, with a token that is stopped, because each number needs a result.
+- **What is not used costs nothing.** A program that does not reach `std/task.vow` has the machine code that it had without it: `chan.recv`, `net.read` and
+  the others do not know tokens. What a token costs is at the end of this section.
+
+**Servers.** `http.serve_until(l, threads, limits, ref s, grace, answer)` is an `http.serve` that ends cleanly when `s` is stopped, and `http.serve_secure_until` the same with TLS.
+No connection is accepted any more, those on which nothing is being read or answered are closed, a request that has begun gets its answer with `connection: close`, and
+after `grace` nanoseconds reading and writing is over for these, too. An answer that waits for something else, or computes for long, asks the token that `http.token(ref w)` gives.
+With `task.on_signals` that is a server that finishes its requests at Ctrl-C:
+
+```vow
+import "std/http.vow";
+
+proc answer(w: http.Waiting, q: http.Request) -> http.Step {
+  http.drop_request(q);
+  http.Step.go(http.respond(w, http.text(200, "hello\n")))
+}
+
+proc serve(port: i64) -> io.Done {
+  let s = task.new();
+  task.on_signals(s);
+  let done = match net.listen(net.local(port)) {
+    error(code) => io.Done.error(code),
+    ok(l) => http.serve_until(l, 16, http.limits(), s, 5 * 1000000000, answer),
+  };
+  task.drop(s);
+  done
+}
+```
+
+`std/site.vow` makes answers and has no loop of its own: a server that uses `site.page` and `site.file` in the `answer` of `http.serve_until` ends in the same way.
+
+**Why it is sound.** No checker has a new rule for this.
+
+- *For the logic* everything here is a proc, about whose result nothing is known except what its type says. The type of tokens and the
+  procs with `builtin` are declarations without a definition, as those of channels are, and `vow check` counts no axiom for them.
+- *For ownership* a token is linear and is only passed as `ref`, except to `task.drop`. That several threads change one that is borrowed is the exception
+  that channels are (section 3): all that a program can learn from a token is whether it was stopped, when it will be, and a number that nobody else gets, and only through procs.
+- *Borrowing by several threads.* `run` is a function value that borrows from its caller, which LANGUAGE.md 7.2, rule 9, allows where it is an argument of a call. Whoever is called may only
+  call it or pass it on: a program in which a function that borrows is kept, in a `fun.Proc` or by a `spawn`, is refused when it is built (`E2521`, and `E2533` for a `spawn` that gets it directly).
+  `task.threads`, the one builtin that starts the threads of a group, returns when all calls have returned, whatever they do. So the borrow lasts no longer than the call, which is what
+  rule 9 promises, and the threads only read what is borrowed, as the branches of a `par let` do (section 1). A function value consumes nothing from outside, so no two calls consume the same thing.
+- *For memory* each thread of a group gives back a sender of a channel when its call has returned, and the caller waits for the last one. So what the calls did is visible to it, as what comes out of a channel is (section 3). [`internals/threads.md`](internals/threads.md) has how a wait for two things works.
+
+**What it costs** (user and kernel cycles, medians of five runs with `perf` on x86-64, on a machine with much else to do):
+
+| | Without `std/task.vow` | With a token | With a token that has a deadline |
+|---|---|---|---|
+| A value sent and received, nobody waits | 53 + 2 | 73 + 2 | 570 + 2800 |
+| There and back between two threads that wait each time | 17,500 + 65,000 | 17,000 + 72,000 | |
+| A request to a server (`http.serve`, `http.serve_until`) | 18,300 + 81,000 (before there were tokens: 18,300 + 81,000) | 21,600 + 96,000 | 23,300 + 98,000 |
+
+- **A deadline makes every operation read the clock**, which is a system call. That is nothing for a request, and much for a channel through which numbers go. Where
+  that counts, wait with a token without a deadline, or send more at a time.
+- **100,000 small calls** with `task.all` cost 500 + 220 cycles each with 8 threads and 70 + 120 with one. Written by hand, with 8 threads that take jobs from a channel and send
+  results into another one, they cost 3,200 + 19,000.
+- **To start a thread and wait for its end** costs 13,000 + 260,000 cycles (for `pthread_create` and `pthread_join` in C 41,000 + 750,000), so a group is for calls that take
+  longer than that together.
+
+## 8. Every order of the threads: `vow test --schedules`
+
+A program with threads that is wrong is usually wrong in few of the orders in which they can run, so a test of it passes, and fails once a month.
+`vow test FILE --schedules N` runs a test with threads in up to `N` orders, decides each of them completely, and tells the simplest that
+fails step by step. These two transfers take two cells, each the one it takes from first:
+
+```vow
+import "std/task.vow";
+
+proc add(ref c: shared.Cell(i64), n: i64) -> Unit {
+  shared.use(i64, i64, Unit, c, n, proc(t: i64, n: i64) => shared.Did.did(i64, Unit, t + n, Unit.unit))
+}
+
+proc move(ref from: shared.Cell(i64), ref to: shared.Cell(i64), n: i64) -> Unit {
+  shared.use(i64, i64, Unit, from, n, proc(a: i64, n: i64) => { add(to, n); shared.Did.did(i64, Unit, a - n, Unit.unit) })
+}
+
+proc last(c: shared.Cell(i64)) -> i64 {
+  let n = shared.read(i64, Unit, i64, c, Unit.unit, proc(ref t: i64, u: Unit) => t);
+  shared.drop(i64, c, proc(n: i64) => Unit.unit);
+  n
+}
+
+proc test.transfers() -> Bool {
+  let a = shared.new(i64, 10);
+  let b = shared.new(i64, 20);
+  task.start(2, proc(i: i64) => if i == 0 { move(a, b, 3) } else { move(b, a, 5) });
+  last(a) + last(b) == 30
+}
+```
+
+```text
+FAIL t.vow: test.transfers: a deadlock: both threads wait for ever
+  cell 1 was made by main (`shared.new` at t.vow:18)
+  cell 2 was made by main (`shared.new` at t.vow:19)
+    1. main starts thread 1 (`task.start` at t.vow:20)
+    2. thread 1 takes cell 2 (`shared.use` at t.vow:8, in `move` at t.vow:20)
+    3. main takes cell 1 (`shared.use` at t.vow:8, in `move` at t.vow:20, in `task.start` at t.vow:20)
+    4. main takes cell 2 (`shared.use` at t.vow:4, in `add` at t.vow:8, in `shared.use` at t.vow:8), and has to wait
+    5. thread 1 takes cell 1 (`shared.use` at t.vow:4, in `add` at t.vow:8, in `shared.use` at t.vow:8), and has to wait
+  main waits for cell 2, which was taken by thread 1 in step 2 (`shared.use` at t.vow:4, in `add` at t.vow:8, in `shared.use` at t.vow:8)
+  thread 1 waits for cell 1, which was taken by main in step 3 (`shared.use` at t.vow:4, in `add` at t.vow:8, in `shared.use` at t.vow:8)
+  order 9, after 0.01 s, with 1 change of the thread, and none with fewer fails (3 tried)
+  again: vow test t.vow --filter test.transfers --order 1:1
+```
+
+- **What it says when a test passes** is one of two different things: `all 312 orders` means that there are no others, and `200 orders, not all` that 200 of
+  many passed.
+- **A deadlock is exact**: no thread can go on, and none waits for a time. The report has each thread with the place where it waits, what for, and who has that.
+  A test with one thread that waits for itself is found in the same way.
+- **The line with `again`** runs exactly that order again, and prints the same steps. The numbers hold as long as the program stays as it is.
+- **`--seed N`** makes other random orders, `--timeout S` ends the search for one test (30 s, as for a test that runs once), and `--shrink S` limits the time in which a failure is made simpler.
+- **Which tests.** Those with parameters, and those that have neither threads nor channels, run as they always do. A test with threads that reaches the outside world (files, the network,
+  the standard input, an `extern proc`) is refused with the way there (`E5070`), since that would not be the same in every order. Give it a fake ([`LIBRARY.md`](LIBRARY.md),
+  `std/fake.vow`): what several threads do with a file of `fake.files` is then tried in every order, too.
+
+**How it works.** The test runs in the reference interpreter of the compiler, one thread at a time. Another one gets its turn only before an operation that others can notice: on a channel or a cell, on a token,
+sleeping, the start and the end of threads, a branch of a `par let`. What a thread does in between nobody else can see, because threads share nothing that changes except channels and tokens (sections 1 to 3
+and 7), so these orders have every result that a run on a machine can have, but for what the limits below name. Every choice is a number: 0 goes on with the same thread, and
+the same numbers are the same run.
+
+Two searches take turns. One goes through all orders, and leaves out those that differ from an earlier one only in the order of operations that have nothing to do with
+each other: threads that share nothing have one order, however long they are. The other gives the threads random ranks, and changes them at up to three places. Most mistakes need one change or two at the right places, and this
+finds those early in a test that has too many orders. The failure is then tried with fewer changes of the thread, down to none, until none with fewer fails or the time is over.
+
+**Time is made up.** It stands still while a thread can go on, and when all wait it jumps to the first limit. So a test that sleeps for an hour ends at once, and a deadline that is an hour
+away is never over because the machine is slow. A thread that only asks a token or the clock again and again lets the others go first, and after a while the time moves on.
+
+**What it finds.** [`mistakes.vow`](../crates/cli/tests/orders/mistakes.vow) has six mistakes that people make. Two of them hang in every run. The other four depend on the order, and none of them failed in 40 usual runs on 12 processors. With `--schedules`, for 20 different seeds, on a machine with much else to do:
+
+| Mistake | Found in order | At the latest after | Changes of the thread | In 40 usual runs |
+|---|---|---|---|---|
+| Two cells, taken in different order | 4 to 9 | 0.39 s | 1 | 0 fail |
+| A channel with room for two, which only its reader writes | 1 | 0.05 s | 0 | all hang |
+| A sender that is given back too late, so the channel never ends | 1 | 0.09 s | 0 | all hang |
+| A lost wake-up: who waits says so after it has looked | 8 or 9 | 0.32 s | 1 | 0 fail |
+| Check, then act: two threads see the last seat | 3 to 9 | 0.43 s | 1 | 0 fail |
+| A counter that is read in one step and written in another | 4 or 5 | 0.27 s | 1 | 0 fail |
+
+The corrected programs pass in all their orders, 1 to 120 of them (`crates/lower/tests/schedule.rs`). The tests of channels, cells and groups in `crates/lower/tests` run in this way, too.
+
+**What it does not show.**
+
+- *All orders* are those of one test with the values it has: other values, or more threads, have others.
+- A deadline is over only when all threads wait. That a computation takes longer than its deadline is not tried.
+- The numbers of `std/random.vow` are the same in every order.
+- What is printed is no operation that others notice, so the order of the lines of two threads is not tried in all ways.
+- A test that does very much is slow in the interpreter, which is far slower than the program. After 100,000 operations on channels, cells and tokens in one order it counts as one that does not end.
+- When `main` returns, the threads that were spawned go on in one order until they wait, and the time does not move any more.
+- The orders are those of the operations. That the runtime does each of them right on a processor that reorders memory accesses is tested in another way ([`internals/threads.md`](internals/threads.md)).

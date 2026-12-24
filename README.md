@@ -170,7 +170,7 @@ Vow is young: one implementation, written for this language and its examples, wi
 found what its tests did not. Expect to meet errors in the compiler. Besides:
 
 - Arithmetic wraps around. An overflow that does not break a bound that is stated is not an error.
-- A `fn` is total; a `proc` may loop for ever, deadlock on channels or overflow the stack.
+- A `fn` is total; a `proc` may loop for ever, deadlock on channels or overflow the stack. `vow test --schedules` runs a test in many orders of its threads, or all, and finds deadlocks in them.
 - `auto` does no induction and does not look into recursive functions; such facts need lemmas.
 - Pure functions are passed down but not stored or returned (procs can be); there are no traits, `fn`s that call each other (procs can), universe
   polymorphism or integer types besides `i64`.

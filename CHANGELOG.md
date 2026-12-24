@@ -42,6 +42,8 @@ The first version that is meant to be published.
 - Tests with parameters: `vow test` makes values for them, and shows the smallest for which the test fails, crashes or never
   ends, with a line to run them again (`std/gen.vow`, [how small](docs/internals/properties.md)).
 - `vow test` does not run a test again that can only pass again, because nothing it reaches has changed. `--rerun` runs all.
+- `vow test --schedules N` runs a test with threads in up to `N` orders of them, in all if there are no more, with made up time. It finds results that are wrong in
+  some orders, and deadlocks exactly, and tells the simplest order that fails step by step, with a line to run it again.
 - `vow effects` says what a program and each of its dependencies reach of the system: files, network, clock and so on. With `allow` in
   `vow.pkg`, a program or a dependency that reaches more is refused.
 - `vow lsp`, a language server, with an extension for VS Code and setups for other editors, and
@@ -67,6 +69,8 @@ The first version that is meant to be published.
 - `par let`, `spawn` and channels, without data races, on every native target and in WebAssembly, where threads are
   workers of the browser, Node, Bun or Deno. `std/shared.vow`: a value that several threads use in turn, and
   `http.serve_with`, a server whose threads each have a state.
+- `std/task.vow`: tokens with deadlines that end every wait (channels, cells, sleeping, sockets), and groups that return when all their calls have:
+  all results, the first error, the first success, the first of all, a queue of jobs. `http.serve_until` finishes what it has begun and ends, such as at Ctrl-C.
 - `std/model.vow`, a model checker: it goes through every state of a protocol and prints a shortest way to one that is wrong or
   has no next one.
 - A page in the browser and its server from one program.

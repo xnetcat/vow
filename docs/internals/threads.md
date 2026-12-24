@@ -77,6 +77,14 @@ a program with threads may use up to twice the memory of its largest live data, 
 and size of block. Requests above 1008 bytes go to the shared heap under the lock. The memory grows from any thread;
 the size is stored before an address behind the old end is given out.
 
+**Tokens and groups** (`crates/lower/src/rt/task.rs`, which begins with the details; [`../THREADS.md`](../THREADS.md), section 7). A token is a block with a lock, a word that says whether it was stopped, and
+two lists: its children, and those who wait. They need nothing from the machine that channels do not need. A thread that waits for a channel or a token sleeps at the event of
+the channel, and has put that event into the list of the token first. Who stops the token writes the word, and then makes each event in the list happen. The thread reads the word with
+the lock of the channel held, after it counted itself among those who wait: so it sees the word, or the event happens after it read the event's number, and `futex` returns at once. That is the
+last row of the table above with the token in place of a value. A thread that waits for a descriptor sleeps in `poll`, with one end of a pipe as a second descriptor: the other
+end is closed when the token is stopped, which nobody can miss, at whatever time it looks. The pipe is made when somebody waits in this way for the first time. Locks are taken from a parent to its
+children to channels, and never the other way round. The threads of a group are those of `spawn`. Each has a sender of a channel through which nothing is sent, and gives it back when its call has returned; the caller waits until the last one is back.
+
 **Output.** What a program prints is held back in one buffer, under a lock that a print takes once. So a line that
 is printed by one call stays whole, and one that is put together from several prints may not: make the text first,
 then print it. The buffer is written before anything that may wait, as without threads.
@@ -110,8 +118,9 @@ handler that reports the overflow.
 
 **What was tested.** `crates/backend/tests/par.rs` compares random programs with nested `Par`s with the interpreter, natively and
 in WebAssembly, and runs locks, events and growing memory from many threads.
-`crates/lower/src/rt/shared/tests.rs` and `crates/lower/tests/chan.rs` run the allocator and channels in the interpreter,
-which interrupts threads at any memory access in an order given by a seed. `crates/cli/tests/parallel.rs` has whole programs: 15 million
+`crates/lower/src/rt/shared/tests.rs`, `crates/lower/tests/chan.rs` and `task.rs` run the allocator, channels and tokens in the interpreter,
+which interrupts threads at any memory access in an order given by a seed. The programs of `chan.rs`, `shared.rs` and `task.rs` also run in every order of their operations, or in many
+([`../THREADS.md`](../THREADS.md), section 8). `crates/cli/tests/parallel.rs` has whole programs: 15 million
 forks, more branches than processors, random pauses, faults, signals, the end of the program while threads
 work, on one processor and on several; and all of them as WebAssembly in Node, Bun and Deno. `crates/cli/tests/wasm_threads.rs` tests what a program in
 JavaScript may do with such a module, `crates/cli/tests/browser/queens.mjs` a page. The order of memory accesses cannot be tested by running modules on
