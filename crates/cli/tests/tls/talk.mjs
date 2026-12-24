@@ -81,16 +81,24 @@ const client = (port, { host = "localhost", trust = roots, protocol = "", data =
   run(PEER, ["client", String(port), host, trust, protocol, data, String(limit), String(wait)], { ...rest, limit: 20000 + 4 * limit });
 
 let last = 21000 + (process.pid * 7) % 9000;
-// OpenSSL's server, which must be listening before this ends.
+// OpenSSL's server, which must be listening before this ends. If something else has the port, it takes the next one.
 const openssl = async (id, args, use) => {
-  const port = last++;
-  const p = spawn("openssl", ["s_server", "-accept", `127.0.0.1:${port}`, "-cert", id.chain, ...id.rest, "-key", id.key, "-tls1_3", ...args]);
-  running.add(p);
-  let said = "";
-  p.stdout.on("data", (d) => (said += d));
-  p.stderr.on("data", (d) => (said += d));
-  for (let i = 0; i < 200 && !said.includes("ACCEPT"); i++) await sleep(10);
-  try { await use(port, p, () => said); } finally { p.kill("SIGKILL"); running.delete(p); }
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const port = last++;
+    const p = spawn("openssl", ["s_server", "-accept", `127.0.0.1:${port}`, "-cert", id.chain, ...id.rest, "-key", id.key, "-tls1_3", ...args]);
+    running.add(p);
+    let said = "", ended = false;
+    p.stdout.on("data", (d) => (said += d));
+    p.stderr.on("data", (d) => (said += d));
+    p.on("close", () => (ended = true));
+    try {
+      // On a busy machine it may take seconds.
+      for (let i = 0; i < 6000 && !ended && !said.includes("ACCEPT"); i++) await sleep(10);
+      if (said.includes("ACCEPT")) return await use(port, p, () => said);
+      if (!said.includes("in use")) throw new Error(`openssl s_server ${args.join(" ")} does not listen: ${said}`);
+    } finally { p.kill("SIGKILL"); running.delete(p); }
+  }
+  throw new Error("no port for openssl s_server");
 };
 
 // Types text, and `k` and `K` to change keys, into a program of OpenSSL's, and `Q` at the end. It knows a command only
