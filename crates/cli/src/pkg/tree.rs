@@ -152,11 +152,12 @@ pub fn remove_read_only(dir: &Path) -> std::io::Result<()> {
     std::fs::remove_dir_all(dir)
 }
 
+/// Writes `tree` with everything inside of `dir` read-only, but not `dir` itself: `store` renames it.
 #[cfg(not(target_arch = "wasm32"))]
 fn write_tree(tree: &Tree, dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     std::fs::create_dir(dir)?;
-    let mut dirs = vec![dir.to_path_buf()];
+    let mut dirs = Vec::new();
     for (rel, data) in &tree.0 {
         let path = dir.join(rel);
         let parent = path.parent().unwrap_or(dir);
@@ -201,7 +202,9 @@ pub fn store(cache: &Path, tree: &Tree) -> Result<PathBuf, String> {
         remove_read_only(&dir).map_err(fail)?;
     }
     let tmp = temporary(cache);
-    let done = write_tree(tree, &tmp).and_then(|()| std::fs::rename(&tmp, &dir));
+    // macOS renames no directory that is read-only, so that it becomes so in its place.
+    let read_only = std::os::unix::fs::PermissionsExt::from_mode(0o555);
+    let done = write_tree(tree, &tmp).and_then(|()| std::fs::rename(&tmp, &dir)).and_then(|()| std::fs::set_permissions(&dir, read_only));
     match done {
         Ok(()) => Ok(dir),
         Err(e) => {
@@ -291,7 +294,9 @@ mod tests {
         let cache = base.join("nested/cache");
         let at = store(&cache, &t).expect("stores");
         assert_eq!(Tree::read(&at).expect("reads"), t);
-        assert!(std::fs::metadata(at.join("sub/a.vow")).expect("meta").permissions().readonly());
+        for p in ["", "sub", "sub/a.vow"] {
+            assert!(std::fs::metadata(at.join(p)).expect("meta").permissions().readonly(), "{p}");
+        }
         // A damaged entry is replaced.
         remove_read_only(&at).expect("rm");
         std::fs::create_dir_all(&at).expect("mkdir");

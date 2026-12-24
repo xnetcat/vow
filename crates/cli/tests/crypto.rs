@@ -121,10 +121,12 @@ fn work(what: &str, secrets: &[u8]) -> Option<(i64, i64)> {
         let mut child = cmd.spawn().ok()?;
         std::io::Write::write_all(&mut child.stdin.take()?, secrets).ok()?;
         let out = child.wait_with_output().ok()?;
-        assert!(out.status.code() != Some(1), "{what} gave no result");
         let text = String::from_utf8_lossy(&out.stderr).into_owned();
         let mut counts = text.lines().filter_map(|l| l.split(',').next()?.parse().ok());
-        Some((counts.next()?, counts.next()?))
+        let counts = (counts.next()?, counts.next()?);
+        // Only now: without counts it may be `perf` itself that ended with 1.
+        assert!(out.status.code() != Some(1), "{what} gave no result");
+        Some(counts)
     };
     let runs: Vec<(i64, i64)> = (0..5).map(|_| count()).collect::<Option<_>>()?;
     runs.into_iter().min()
