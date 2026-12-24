@@ -38,6 +38,8 @@ pub fn free(head: &str) -> (String, String) {
         "shared.Cell" => one("shared.drop"),
         "args.Program" => one("args.free"),
         "args.Spec" => one("args.free_spec"),
+        "args.Result" => one("args.free_result"),
+        "x509.Pool" => one("x509.drop"),
         "set.Set" | "intset.Set" | "url.Url" | "bigint.Int" | "decimal.Dec" | "semver.Version" | "regex.Regex" => one(&format!("{module}.free")),
         "vec.Vec" | "list.List" => (format!("{module}.free_all"), format!("{module}.drain")),
         // The first three have no `drain` yet.

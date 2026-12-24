@@ -46,13 +46,11 @@ import "std/net.vow";
 
 // Sends `question` to port `port` of `host` and gives all that comes back.
 proc ask(ref host: Str, port: i64, ref question: Str) -> io.Text {
-  let ok(roots) = tls.system_roots() else { error(code) => io.Text.error(code) };
-  let ok(h) = net.dial(host, port, 5000000000) else {
-    error(code) => { x509.drop(roots); io.Text.error(code) }
-  };
+  let roots = tls.system_roots()?;
+  let h = net.dial(host, port, 5000000000)?;    // an error is the result, and `roots` is freed
   let opened = tls.connect(h, host, "", roots, 10000000000, 60000000000);
   x509.drop(roots);
-  let ok(c) = opened else { error(code) => io.Text.error(code) };
+  let c = opened?;
   tls.set_timeouts(c, 10000000000, 10000000000);
   let ok(c) = tls.write(c, question) else { error(c, code) => { tls.close(c); io.Text.error(code) } };
   loop (c: tls.Conn = c, all: Str = "") -> io.Text {

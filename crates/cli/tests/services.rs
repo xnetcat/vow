@@ -96,3 +96,30 @@ proc main() -> i64 {needs} {{ work(100, \"abc\") }}
         assert!(build("with", target) == build("without", target), "{target}");
     }
 }
+
+/// The example: its tests with fakes, and the program with the files and the clock of the machine.
+#[test]
+fn the_example() {
+    let example = root().join("examples/services.vow");
+    let out = vow(&["test", s(&example)]);
+    assert!(out.status == Some(0) && out.stdout.contains("3 passed, 0 failed"), "{}{}", out.stdout, out.stderr);
+
+    let dir = TempDir::new("reminders");
+    let (program, file) = (dir.path("remind"), dir.path("reminders.txt"));
+    assert_eq!(vow(&["build", s(&example), "-o", s(&program)]).status, Some(0));
+    let remind = |args: &[&str]| {
+        let out = std::process::Command::new(&program).arg(&file).args(args).output().expect("run");
+        (out.status.code(), String::from_utf8(out.stdout).expect("text"), String::from_utf8(out.stderr).expect("text"))
+    };
+    let (status, out, err) = remind(&[]);
+    assert!(status == Some(1) && out.is_empty() && err == "no such file or directory\n", "{out}{err}");
+    for (seconds, what) in [("3600", "tea"), ("0", "eggs"), ("-5", "a walk")] {
+        assert_eq!(remind(&[seconds, what]), (Some(0), String::new(), String::new()));
+    }
+    assert_eq!(remind(&["soon", "tea"]), (Some(1), String::new(), "invalid argument\n".into()));
+    assert_eq!(remind(&[]), (Some(0), "eggs\na walk\n".into(), String::new()));
+    assert_eq!(remind(&[]), (Some(0), String::new(), String::new()));
+    let left = std::fs::read_to_string(&file).expect("the file");
+    assert!(left.ends_with(" tea\n") && left.lines().count() == 1, "{left}");
+    assert_eq!(std::fs::read_dir(file.parent().expect("a folder")).expect("list").count(), 2, "a file was left behind");
+}

@@ -23,6 +23,13 @@ The first version that is meant to be published.
 - In the arms of `match x`, `auto` knows what `x` is, so facts about `x` are facts about its fields. It knows the length of a
   string literal, and finds laws about a function of a call by their names, such as `Str.len_push` and `vec.len_push`.
 
+- What a proc asks of the world in its signature: `proc save(..) -> io.Done needs fs.Files`, given by `main` for real or by a test with
+  `provide`. The library has services for files, clocks, random numbers, the environment, the log and HTTP, and a fake of each
+  (`std/fake.vow`). They are parameters after parsing: no checker has a rule about them, and they cost nothing at run time.
+- `let s = fs.read(path)?;` passes a failure on, after freeing everything owned that is alive. The compiler writes that `match` out before
+  the checkers see it, and `vow expand` shows it.
+- A lambda may borrow linear variables when it is an argument of a call or the value of a `let`.
+
 ### The compiler and the tools
 
 - Executables for Linux (x86-64 and ARM64, static) and macOS (ARM64), WebAssembly modules and

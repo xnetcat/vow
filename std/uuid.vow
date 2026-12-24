@@ -105,10 +105,8 @@ proc uuid.v4() -> uuid.Made {
 
 // An identifier of version 7, of now.
 proc uuid.v7() -> uuid.Made {
-  match random.seed() {
-    error(code) => uuid.Made.error(code),
-    ok(b) => uuid.Made.ok(uuid.of_time(time.now(), b)),
-  }
+  let b = random.seed()?;
+  uuid.Made.ok(uuid.of_time(time.now(), b))
 }
 
 // The time in an identifier of version 7, in milliseconds since 1970.

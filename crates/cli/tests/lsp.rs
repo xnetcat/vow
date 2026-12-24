@@ -663,7 +663,7 @@ fn hover_and_signatures() {
 /// Everything in the examples that can be renamed: afterwards the compiler says the same.
 #[test]
 fn renaming_keeps_the_program() {
-    let names = ["examples/tree.vow", "examples/inventory.vow", "examples/webapp/view.vow", "examples/workspace/packages/shapes/shapes.vow", "examples/ledger/lib/account.vow"];
+    let names = ["examples/tree.vow", "examples/inventory.vow", "examples/webapp/view.vow", "examples/workspace/packages/shapes/shapes.vow", "examples/ledger/lib/account.vow", "examples/services.vow"];
     at_once(&names, |n, name| {
         let path = repository().join(name);
         let folder = path.parent().expect("a folder").to_path_buf();
@@ -690,6 +690,8 @@ fn renaming_keeps_the_program() {
                 Ok(e) => e,
                 // The laws of a function go with it, and a law cannot go alone.
                 Err((-32803, why)) if why.contains("as a law of") => continue,
+                // Only `main` gets the real operations of what it needs.
+                Err((-32803, why)) if old == "main" && why.contains("means something else in `main`") => continue,
                 Err(e) => panic!("{old} in {name}: {e:?}"),
             };
             let changed = c.edited(&edit);
@@ -727,6 +729,7 @@ fn renaming_refuses_what_would_change_the_meaning() {
         ("fn |g() -> i64 { 1 }\nfn f(a: i64) -> i64 { a + g() }", "f", Err("declared already")),
         ("fn |g() -> i64 { 1 }", "std.g", Err("error")),
         ("fn |g() -> i64 { 1 }", "let", Err("no name")),
+        ("proc one() -> i64 { 1 }\nservice S { op() -> i64 = one }\nproc |main() -> i64 needs S { S.op() }", "start", Err("means something else")),
         ("fn |g() -> i64 { 1 }", "a b", Err("no name")),
         ("fn |g() -> i64 { 1 }", "g(", Err("no name")),
         ("fn |g() -> i64 { 1 }", "", Err("no name")),

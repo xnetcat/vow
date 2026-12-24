@@ -130,7 +130,7 @@ fn the_functions_of_the_library_that_free() {
         "html.Node" => "html.Node(i64)".into(),
         _ => t.to_string(),
     };
-    let mut imports: Vec<String> = named.iter().filter_map(|t| Some(format!("import \"std/{}.vow\";\n", t.split_once('.')?.0))).collect();
+    let mut imports: Vec<String> = named.iter().filter_map(|t| Some(format!("import \"std/{}.vow\";\n", t.split_once('.')?.0.replace("x509", "crypto/x509")))).collect();
     imports.sort();
     imports.dedup();
     let mut src = imports.concat() + "type Num { ok(n: i64), error(code: i64) }\nfn order(ref a: Str, ref b: Str) -> Bool { true }\nproc keep(ghost T: Own, v: T) -> Unit { keep(T, v) }\n";

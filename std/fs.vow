@@ -202,7 +202,7 @@ proc fs.exists(ref path: Str) -> Bool {
 
 // All bytes of a file, however long it says it is: files in /proc say 0.
 proc fs.read(ref path: Str) -> io.Text {
-  let ok(h) = fs.open(path) else { error(code) => io.Text.error(code) };
+  let h = fs.open(path)?;
   let size = match fs.metadata_of_handle(h) { ok(kind, size, mode, modified) => size, error(code) => 0 };
   let r = match io.read_onto(h, "", if size == 0 { 4095 } else { size }) {
     ok(s, count) => io.Text.ok(s),
@@ -214,7 +214,7 @@ proc fs.read(ref path: Str) -> io.Text {
 
 // Writes `s` through a handle and closes it. `ok`: all of it was written.
 proc fs.write_and_close(opened: io.Open, ref s: Str) -> io.Done {
-  let ok(h) = opened else { error(code) => io.Done.error(code) };
+  let h = opened?;
   match io.write_all(h, s) {
     ok => io.close(h),
     error(code) => { io.close(h); io.Done.error(code) }
@@ -272,7 +272,7 @@ proc fs.leads_elsewhere(ref path: Str, ref h: io.Handle) -> io.Done {
 // bytes. A file is not copied onto itself, by whatever names: that would empty it, and is
 // the error `io.invalid()`.
 proc fs.copy(ref from: Str, ref to: Str) -> io.Value {
-  let ok(source) = fs.open(from) else { error(code) => io.Value.error(code) };
+  let source = fs.open(from)?;
   let opened = match fs.leads_elsewhere(to, source) {
     ok => fs.create(to),
     error(code) => io.Open.error(if code == io.exists() { io.invalid() } else { code }),
@@ -420,7 +420,7 @@ proc fs.entry_names(ref b: Bytes(32768), count: i64, names: text.List,
 // The names in a directory, in byte order, without `.` and `..`.
 proc fs.list(ref path: Str) -> fs.Names {
   // 65536: the path must lead to a directory.
-  let ok(h) = fs.open_with(path, 65536, 0) else { error(code) => fs.Names.error(code) };
+  let h = fs.open_with(path, 65536, 0)?;
   let b = Bytes.new(32768, 0);
   let r = loop (b: Bytes(32768) = b, names: text.List = text.List.nil) -> fs.Names {
     let ok(b, count) = fs.entries_once(32768, h, b, 32768) else {

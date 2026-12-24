@@ -56,6 +56,7 @@ vow-lower:test:linear	13
 vow-backend:test:vectors	12
 vow-lower:test:maps	12
 vow-recheck:test:types	12
+vow-cli:test:services	12
 vow-backend:test:graphs	11
 vow-backend:test:wasm_threads	11
 vow-backend:test:constants	10
