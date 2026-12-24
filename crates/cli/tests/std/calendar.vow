@@ -1,0 +1,157 @@
+// `std/calendar.vow`: every day of ten thousand years, counting with months, and the texts of RFC 3339 and HTTP.
+// `peer/calendar.mjs` compares it with the `Date` of Node.
+import "std/calendar.vow";
+
+// From day to day: the date is the one after the last, and leads back to the day.
+fn walk(day: i64, end: i64, year: i64, month: i64, d: i64, weekday: i64) -> Bool
+  decreases end - day {
+  if -1000000 < day && day < end && end < 10000000 {
+    let x = calendar.date_of(day);
+    let good = x.year == year && x.month == month && x.day == d && calendar.day(x) == day
+      && calendar.weekday(day) == weekday;
+    let next = if weekday == 6 { 0 } else { weekday + 1 };
+    if good {
+      if d < calendar.days_in(year, month) {
+        walk(day + 1, end, year, month, d + 1, next)
+      } else {
+        if month < 12 {
+          walk(day + 1, end, year, month + 1, 1, next)
+        } else {
+          walk(day + 1, end, year + 1, 1, 1, next)
+        }
+      }
+    } else {
+      false
+    }
+  } else {
+    day == end
+  }
+}
+
+// From 1 January 401 BC to the end of the year 9999. 1 January 1970 was a Thursday.
+proc test.every_day() -> Bool {
+  let first = calendar.day(calendar.Date.date(-400, 1, 1));
+  let last = calendar.day(calendar.Date.date(10000, 1, 1));
+  first == -865625 && last == 2932897 && walk(first, last, -400, 1, 1, calendar.weekday(first))
+    && calendar.weekday(0) == 4 && calendar.day(calendar.Date.date(1970, 1, 1)) == 0
+}
+
+fn same_date(d: calendar.Date, ref want: Str) -> Bool {
+  let s = calendar.date_text(d);
+  let good = Str.eq(s, want);
+  let _ = Str.drop(s);
+  good
+}
+
+proc test.counting() -> Bool {
+  let d = calendar.Date.date(2024, 1, 31);
+  same_date(calendar.add_months(d, 1), "2024-02-29")
+    && same_date(calendar.add_months(d, 13), "2025-02-28")
+    && same_date(calendar.add_months(d, -1), "2023-12-31")
+    && same_date(calendar.add_months(d, -2), "2023-11-30")
+    && same_date(calendar.add_months(d, 0), "2024-01-31")
+    && same_date(calendar.date_of(calendar.day(d) + 366), "2025-01-31")
+    && calendar.day(calendar.Date.date(2024, 3, 0)) == calendar.day(calendar.Date.date(2024, 2, 29))
+    && calendar.day(calendar.Date.date(2023, 13, 1)) == calendar.day(calendar.Date.date(2024, 1, 1))
+    && calendar.day(calendar.Date.date(2024, -11, 1))
+    == calendar.day(calendar.Date.date(2023, 1, 1)) && calendar.days_in(1900, 2) == 28
+    && calendar.days_in(2000, 2) == 29 && calendar.days_in(2000, 13) == 0
+    && same_date(calendar.Date.date(-1, 2, 3), "-0001-02-03")
+    && same_date(calendar.Date.date(12345, 2, 3), "12345-02-03")
+}
+
+fn reads(ref s: Str, ref want: Str) -> Bool {
+  match calendar.parse(s) {
+    none => Str.eq(want, "none"),
+    some(m) => {
+      let t = calendar.text(m);
+      let good = Str.eq(t, want);
+      let _ = Str.drop(t);
+      good
+    },
+  }
+}
+
+fn same(ref s: Str) -> Bool { reads(s, s) }
+
+// The examples of RFC 3339, 5.8, are among these.
+proc test.rfc3339() -> Bool {
+  same("1985-04-12T23:20:50.52Z") && same("1996-12-19T16:39:57-08:00")
+    && same("1937-01-01T12:00:27.87+00:20") && same("0000-01-01T00:00:00Z")
+    && same("9999-12-31T23:59:59.999999999+23:59") && same("2024-02-29T00:00:00.000000001Z")
+    && reads("1990-12-31T23:59:60Z", "1991-01-01T00:00:00Z")
+    && reads("1990-12-31t15:59:60.5-08:00", "1990-12-31T16:00:00-08:00")
+    && reads("2026-01-31 23:59:59z", "2026-01-31T23:59:59Z")
+    && reads("2026-01-31T23:59:59-00:00", "2026-01-31T23:59:59Z")
+    && reads("2026-01-31T23:59:59.1234567899999Z", "2026-01-31T23:59:59.123456789Z")
+    && reads("2026-01-31T23:59:59.000Z", "2026-01-31T23:59:59Z")
+}
+
+fn not_one(ref s: Str) -> Bool { reads(s, "none") }
+
+proc test.what_is_no_moment() -> Bool {
+  not_one("") && not_one("2026-01-31") && not_one("2026-01-31T23:59:59")
+    && not_one("2026-02-29T00:00:00Z") && not_one("2026-13-01T00:00:00Z")
+    && not_one("2026-00-01T00:00:00Z") && not_one("2026-01-00T00:00:00Z")
+    && not_one("2026-01-31T24:00:00Z") && not_one("2026-01-31T23:60:00Z")
+    && not_one("2026-01-31T23:59:61Z") && not_one("2026-01-30T23:59:60Z")
+    && not_one("2026-01-31T22:59:60Z") && not_one("2026-01-31T23:59:59.Z")
+    && not_one("2026-01-31T23:59:59+24:00") && not_one("2026-01-31T23:59:59+01:60")
+    && not_one("2026-01-31T23:59:59+0100") && not_one("2026-01-31T23:59:59Zz")
+    && not_one("2026-01-31T23:59:59+01:00 ") && not_one("26-01-31T23:59:59Z")
+    && not_one("2026/01/31T23:59:59Z") && not_one("2026-01-31X23:59:59Z")
+    && not_one("2026-01-31T23.59.59Z") && not_one("+026-01-31T23:59:59Z")
+}
+
+fn http(ref s: Str, year: i64, ref want: Str) -> Bool {
+  match calendar.parse_http(s, year) {
+    none => Str.eq(want, "none"),
+    some(m) => {
+      let t = calendar.http(m);
+      let good = Str.eq(t, want);
+      let _ = Str.drop(t);
+      good
+    },
+  }
+}
+
+proc test.http() -> Bool {
+  let day = "Sun, 06 Nov 1994 08:49:37 GMT";
+  let good = http(day, 2026, day) && http("Sunday, 06-Nov-94 08:49:37 GMT", 2026, day)
+    && http("Sun Nov  6 08:49:37 1994", 2026, day)
+    && http("Sun Nov 16 08:49:37 1994", 2026, "Wed, 16 Nov 1994 08:49:37 GMT")
+    && http("Sunday, 06-Nov-76 08:49:37 GMT", 2026, "Fri, 06 Nov 2076 08:49:37 GMT")
+    && http("Sunday, 06-Nov-77 08:49:37 GMT", 2026, "Sun, 06 Nov 1977 08:49:37 GMT")
+    && http("Sunday, 06-Nov-05 08:49:37 GMT", 2095, "Fri, 06 Nov 2105 08:49:37 GMT");
+  Str.drop(day);
+  good && http("", 2026, "none") && http("Sun, 06 Nov 1994 08:49:37", 2026, "none")
+    && http("Sun, 06 nov 1994 08:49:37 GMT", 2026, "none")
+    && http("Son, 06 Nov 1994 08:49:37 GMT", 2026, "none")
+    && http("Sun, 31 Nov 1994 08:49:37 GMT", 2026, "none")
+    && http("Sunda, 06-Nov-94 08:49:37 GMT", 2026, "none")
+    && http("Sun, 06 Nov 1994 08:49:37 UTC", 2026, "none")
+    && http(", 06-Nov-94 08:49:37 GMT", 2026, "none")
+    && http("Sunday,Monday, 06-Nov-94 08:49:37 GMT", 2026, "none")
+    && http("Sun, 6 Nov 1994 08:49:37 GMT", 2026, "none")
+    && http("Sun Nov 6 08:49:37 1994", 2026, "none")
+}
+
+proc test.moments() -> Bool {
+  let a = calendar.at(calendar.Date.date(2026, 1, 31), 23, 0, 0, 60);
+  let b = calendar.at(calendar.Date.date(2026, 1, 31), 22, 0, 0, 0);
+  let c = calendar.add_seconds(b, 86400);
+  let early = calendar.of_ns(-1, 0);
+  let ns = match calendar.ns(early) {
+    none => 0,
+    some(n) => n,
+  };
+  let far = match calendar.ns(calendar.at(calendar.Date.date(2262, 5, 1), 0, 0, 0, 0)) {
+    none => true,
+    some(_) => false,
+  };
+  calendar.compare(a, b) == 0 && calendar.compare(b, c) == -1 && calendar.compare(c, a) == 1
+    && early.nanosecond == 999999999 && early.seconds == -1 && ns == -1 && far
+    && calendar.shown(c).day == 1 && calendar.shown(c).month == 2
+    && calendar.shown(calendar.with_offset(b, 180)).day == 1 && calendar.shown(b).weekday == 6
+    && calendar.compare(calendar.of_ns(1, 0), calendar.of_ns(2, 0)) == -1
+}

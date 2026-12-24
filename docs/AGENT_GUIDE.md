@@ -370,6 +370,8 @@ A byte is `Str.byte(s, i)` (0..255) for `0 <= i < Str.len(s)`; `'x'` literals co
 | `Bytes(n)` | byte buffers | like `Array`, one byte each; `I32s`, `I16s`, `F32s` are narrower number arrays |
 | `vec.Vec(T)` | growable, any `T` | `std/vec.vow`; `push`, `pop`, `at`, `swap`, `set` (copyable `T`) |
 | `map.Map(V)` | keys `Str` | `std/map.vow`; `intmap.Map(V)` (`std/intmap.vow`) for `i64` keys |
+| `ordmap.Map(K, V, le)` | any keys, in order | `std/ordmap.vow`; the comparison `le` is part of the type, as in `heap.Heap(T, le)` |
+| `set.Set`, `deque.Deque(T)` | words seen; queues | `std/set.vow`, `std/intset.vow`, `std/deque.vow` |
 | `list.List(T)` | induction, proofs | linked list; a vector is better otherwise |
 
 ```vow
@@ -706,6 +708,10 @@ par        fold(C, T, ref c, lo, hi, grain, start, fn(ref c: C, i: i64) => .., f
 float,math float.print to_str to_fixed parse;  math.exp log pow sin cos atan2 pi
 ```
 
+These have a table of their functions and an example each in [`LIBRARY.md`](LIBRARY.md): `deque`, `heap`, `set`, `intset`,
+`ordmap` (containers); `encoding` (hex, base64), `url`, `regex`, `csv`, `gzip` (text and packed data); `bigint`,
+`decimal`, `calendar` (numbers and dates); `args` (command lines with `--help`), `log`, `path`, `uuid`, `semver` (programs).
+
 Every module has a comment on each declaration: its source is `std/NAME.vow`.
 
 **Axioms and laws.** The check report names `axioms used` (your own assumptions: aim for none,
@@ -746,8 +752,8 @@ itself). Every declaration is re-checked by a second checker; an `E26xx` other t
   with `stack overflow`), deadlock. Proofs prove what you state, and every index, divisor and free.
 - No mutation, exceptions, early `return`, tuples, traits/interfaces, overloading, methods,
   closures that are stored or returned, mutual recursion, universe polymorphism.
-- Only `i64` and `f64` numbers (no unsigned, no big integers); strings are bytes; map keys are
-  `Str` or `i64`.
+- Only `i64` and `f64` numbers (none unsigned; `std/bigint.vow` and `std/decimal.vow` are slower);
+  strings are bytes; keys of hash maps are `Str` or `i64`, those of `std/ordmap.vow` anything.
 - Native code is for Linux (x86-64, ARM64) and macOS (ARM64); `extern` works only in WebAssembly;
   sockets only natively; threads only natively; TLS is 1.3 only, and its cryptography has
   had no outside audit.

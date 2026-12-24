@@ -1,0 +1,62 @@
+// Prints a table of products. The arguments are declared with `std/args.vow`, which also writes the text
+// for `--help` and says what is wrong with them:
+//   vow run examples/times.vow -- 3 -c 5 --title "Three times five"
+import "std/args.vow";
+
+// One line: `y` times 1 to `columns`.
+proc line(y: i64, columns: i64, ref between: Str) -> Unit {
+  let s = loop (x: i64 = 1, s: Str = "") -> Str {
+    if x <= columns {
+      let s = if x == 1 { s } else { Str.concat(s, between) };
+      continue(x + 1, std.push_i64(s, x * y))
+    } else {
+      break(s)
+    }
+  };
+  std.print_line(s)
+}
+
+proc main() -> i64 {
+  let p = args.program("times", "Prints a table of products.");
+  let added(p, title) = args.option(p, "title", "t", "TEXT", "A line above the table.");
+  let added(p, between) = args.option(
+    p, "between", "b", "TEXT", "What stands between two numbers."
+  );
+  let p = args.preset(p, "\t");
+  let added(p, numbered) = args.flag(p, "numbered", "n", "Puts the number of each row before it.");
+  let added(p, columns) = args.number(
+    p, "columns", "c", "N", 1, 1000, "How many columns, if not as many as rows."
+  );
+  let added(p, rows) = args.positional_number(p, "ROWS", 1, 1000, "How many rows.");
+  match args.read(p) {
+    stop(status) => status,
+    ok(r) => {
+      match args.get(r, title) {
+        none => Unit.unit,
+        some(s) => std.print_line(s),
+      }
+      let rows = args.int(r, rows, 1);
+      let columns = args.int(r, columns, rows);
+      let between = args.or(r, between, "");
+      let numbered = args.has(r, numbered);
+      args.free_result(r);
+      loop (y: i64 = 1) -> Unit {
+        if y <= rows {
+          if numbered {
+            let s = Str.concat(std.push_i64("", y), ": ");
+            io.print_str(s);
+            Str.drop(s)
+          } else {
+            Unit.unit
+          }
+          line(y, columns, between);
+          continue(y + 1)
+        } else {
+          break(Unit.unit)
+        }
+      }
+      Str.drop(between);
+      0
+    },
+  }
+}

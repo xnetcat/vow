@@ -14,7 +14,8 @@ links. The order within a part is not a schedule.
 - **The laws of arrays, strings and vectors are axioms.** Tests evaluate them in a model; proving them
   from a definition of memory would take them out of the trusted base.
 - **Some properties of the library are only tested.** That a key in a map is found, and that
-  `sort.stable` keeps the order of equal elements, are not proved.
+  `sort.stable` keeps the order of equal elements, are not proved, nor that `heap` and `ordmap` keep
+  their order, that a regex finds the leftmost match, and that unpacking gives back what was packed.
 
 ## Proving
 
@@ -36,6 +37,14 @@ links. The order within a part is not a schedule.
   makes some programs longer or not expressible; none was needed by the programs so far.
 - **`std/box.vow`** (an explicit heap cell) was planned and has not been written; recursive data types
   cover most of its uses.
+
+## The library
+
+- **No time zones by name**, no letters beyond ASCII in the classes `\w` and `(?i)` of `regex`, no exponents in the
+  text of `decimal`, no ranges such as `^1.2` in `semver`.
+- **`gzip` packs and unpacks whole texts.** A stream that does not fit into memory needs a version that
+  goes on from where it stopped, as `csv` does.
+- **`regex` does not look for a literal first**, which makes Rust's eleven times faster where one is rare.
 
 ## Safety
 

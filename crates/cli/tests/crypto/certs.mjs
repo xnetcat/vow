@@ -1,5 +1,6 @@
 // Certificates made by hand, so that they can be wrong in every way. `node certs.mjs SEED` prints questions
 // for `tool.vow` with the right answers, as `oracle.mjs` does; `openssl verify` must agree about the good ones.
+// `node certs.mjs costly`: certificates that are made to take as much work as can be.
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -61,23 +62,78 @@ export const pair = (kind, id = 0) => (keys[kind + id] ??= make(kind));
 export const NOW = 1_800_000_000;
 let serial = 1;
 
-// Signs with the key of `by`; `subject` and `issuer` are common names.
+// Signs with the key of `by`; `subject` and `issuer` are common names. `signature`: takes this for one.
 export const certificate = (o) => {
   const by = o.by ?? o.key;
   const alg = algorithms[o.alg ?? (by.privateKey.asymmetricKeyType === "rsa" ? "sha256-rsa" : by.privateKey.asymmetricKeyDetails.namedCurve === "secp384r1" ? "sha384-ec" : "sha256-ec")];
   const hash = (o.alg ?? (by.privateKey.asymmetricKeyDetails.namedCurve === "secp384r1" ? "sha384" : "sha256")).split("-")[0];
   const version = o.version ?? 3;
   const body = seq(
-    version === 1 ? [] : tlv(160, int(version - 1)), tlv(2, [1, serial++ & 255, 7]), o.inner ? algorithms[o.inner] : alg, name(o.issuer), seq(time(o.from ?? NOW - 86400), time(o.to ?? NOW + 86400)),
+    version === 1 ? [] : tlv(160, int(version - 1)), tlv(2, o.serial ?? [1, serial++ & 255, 7]), o.inner ? algorithms[o.inner] : alg, name(o.issuer), seq(time(o.from ?? NOW - 86400), time(o.to ?? NOW + 86400)),
     name(o.subject), o.spki ?? o.key.publicKey.export({ format: "der", type: "spki" }), o.exts ? tlv(163, seq(...o.exts)) : []);
-  return seq(body, alg, tlv(3, [0], crypto.sign(hash, body, by.privateKey)));
+  return seq(body, alg, tlv(3, [0], o.signature ?? crypto.sign(hash, body, by.privateKey)));
 };
 export const pem = (label, der) => `-----BEGIN ${label}-----\n${der.toString("base64").replace(/.{1,64}/g, "$&\n")}-----END ${label}-----\n`;
 export const file = (...ders) => ders.map((d) => pem("CERTIFICATE", d)).join("");
 
+const text = (s) => Buffer.from(s, "latin1").toString("hex") || "-";
+const [UNKNOWN, SIGNATURE, EXPIRED, NOT_YET, NAME, USE, STRANGE, FORBIDDEN, UNREADABLE, COSTLY] = [
+  "the certificate comes from nobody who is trusted", "the signature of a certificate is wrong", "a certificate has expired", "a certificate is not valid yet",
+  "the certificate is for another name", "a certificate may not be used for this", "a certificate has a critical part that is not understood",
+  "a certificate has a name that its issuer may not give", "the certificate cannot be read", "the certificates take too much work to check"];
+
+// What a hostile server can send in the largest message that is taken, 131072 bytes: everything of which there can
+// be many is there as often as there is room for, against everything that it is compared with.
+const costly = () => {
+  const host = "www.example.com", room = 131000;
+  const rk = pair("P-256"), a = pair("P-256", 1), b = pair("P-256", 2), big = pair("P-384");
+  const signs = [ca(), usage(4)];
+  const root = certificate({ subject: "root", issuer: "root", key: rk, exts: signs });
+  const many = (n, f) => Array.from({ length: n }, (_, i) => f(i));
+  const ask = (answer, what, ...sent) => {
+    const size = sent.reduce((n, c) => n + c.length + 5, 4);
+    if (size > room + 72) throw new Error(`${what}: ${size}`);
+    console.log(`x509 ${host} ${NOW} ${text(file(root))} ${text(file(...sent))}\t${answer}\t${what}`);
+  };
+  const site = (...more) => [names(host, ...more)];
+  const dns = (s) => tlv(130, Buffer.from(s));
+
+  // Names against limits: signed by nobody, signed by each other, and by somebody who is trusted.
+  const short = site(...many(19000, () => dns("a"))), few = many(11000, () => dns("b"));
+  const leaf = (o) => certificate({ subject: "leaf", issuer: "m", key: a, by: b, exts: short, ...o });
+  const above = (o) => certificate({ subject: "m", issuer: "root", key: b, by: rk, exts: [...signs, limits(undefined, few)], ...o });
+  ask(COSTLY, "names and limits, 25 between", leaf({ issuer: "s", by: a }), ...many(25, () => certificate({ subject: "s", issuer: "m", key: a, by: b, exts: signs })), above({ issuer: "nobody" }));
+  ask(COSTLY, "names and limits, nobody trusted", leaf(), above({ issuer: "nobody" }));
+  ask(COSTLY, "names and limits", leaf(), above());
+  const long = (last) => "a".repeat(240) + last;
+  ask(COSTLY, "long names and limits", leaf({ exts: site(...many(250, () => dns(long("b")))) }), above({ exts: [...signs, limits(undefined, many(250, () => dns(long("c"))))] }));
+  ask(UNREADABLE, "groups of limits", leaf(), above({ exts: [...signs, ext("2.5.29.30", seq(...many(30000, () => tlv(161))), true)] }));
+  // A name that begins with a star is compared from the first dot of the host on.
+  ask(NAME, "names with a star", leaf({ exts: [names(...many(26000, () => dns("*.a")))] }));
+
+  // Signatures: a large certificate that many could have signed, and many that have signed each other.
+  const odd = (n) => ext("1.2.3.4", Buffer.alloc(n));
+  const wrong = certificate({ subject: "m", issuer: "x", key: big, by: a, exts: signs });
+  ask(COSTLY, "signatures of a large certificate", certificate({ subject: "leaf", issuer: "m", key: a, by: pair("P-384", 1), alg: "sha256-ec", exts: [...site(), odd(room - 20000)] }), ...many(31, () => wrong));
+  // Their names are long, too: at each step the issuer is compared with all of them.
+  const same = "m".repeat(1700), round = many(31, () => certificate({ subject: same, issuer: same, key: big, by: big, exts: signs }));
+  ask(COSTLY, "certificates that sign each other", certificate({ subject: "leaf", issuer: same, key: a, by: big, exts: site() }), ...round);
+  // The largest RSA keys, with the largest exponent. (Nobody has the secret keys, but that is not known before.)
+  const spki = seq(seq(oid("1.2.840.113549.1.1.1"), tlv(5)), tlv(3, [0], seq(tlv(2, [0], Buffer.alloc(512, 255)), tlv(2, [0], Buffer.alloc(4, 255)))));
+  ask(COSTLY, "signatures with large keys", certificate({ subject: "leaf", issuer: "m", key: a, alg: "sha256-rsa", signature: Buffer.alloc(512, 254), exts: [...site(), odd(room - 40000)] }), ...many(31, () => certificate({ subject: "m", issuer: "x", spki, by: a, exts: signs })));
+  // Names of issuers that differ in the last byte only.
+  const far = (i) => "n".repeat(1900) + String.fromCharCode(65 + i);
+  ask(UNKNOWN, "names of issuers", certificate({ subject: "leaf", issuer: far(0), key: a, by: a, exts: site() }), ...many(31, (i) => certificate({ subject: far(i + 1), issuer: far(i), key: a, by: a, exts: signs })));
+
+  // Extensions, which are compared with each other.
+  const id = (...bytes) => seq(tlv(6, [42, ...bytes]), tlv(4));
+  ask(UNREADABLE, "extensions", leaf({ exts: [...site(), ...many(13000, (i) => id(1 + (i >> 7), i & 127))] }));
+  ask(UNKNOWN, "long names of extensions", leaf({ exts: [...site(), ...many(63, (i) => id(...many(2000, () => 1), i))] }));
+};
+
 const main = () => {
+  if (process.argv[2] === "costly") return costly();
   const lines = [];
-  const text = (s) => Buffer.from(s, "latin1").toString("hex") || "-";
   const tmp = fileURLToPath(new URL("../../../../target/tmp", import.meta.url));
   mkdirSync(tmp, { recursive: true });
   const dir = mkdtempSync(join(tmp, "certs-"));
@@ -90,10 +146,6 @@ const main = () => {
     const kind = /^[\d.]+$|:/.test(host) ? "-verify_ip" : "-verify_hostname";
     execFileSync("openssl", ["verify", "-attime", String(NOW), "-purpose", "sslserver", "-partial_chain", "-CAfile", join(dir, "roots"), "-untrusted", join(dir, "rest"), kind, host.replace(/\.$/, ""), join(dir, "leaf")], { stdio: "pipe" });
   };
-  const [UNKNOWN, SIGNATURE, EXPIRED, NOT_YET, NAME, USE, STRANGE, FORBIDDEN, UNREADABLE] = [
-    "the certificate comes from nobody who is trusted", "the signature of a certificate is wrong", "a certificate has expired", "a certificate is not valid yet",
-    "the certificate is for another name", "a certificate may not be used for this", "a certificate has a critical part that is not understood",
-    "a certificate has a name that its issuer may not give", "the certificate cannot be read"];
   const host = "www.example.com";
   const sign = usage(4), site = [names(host)];
   const rk = pair("2048"), mk = pair("P-384"), lk = pair("P-256"), ek = pair("P-256", 1), xk = pair("2048", 1);
@@ -220,6 +272,13 @@ const main = () => {
   ask(STRANGE, host, [root], [leaf({ exts: [...site, ext("2.5.29.36", seq(tlv(128, [0])), true)] }), m]);
   ask("fine", host, [root], [leaf({ exts: [...site, ext("2.5.29.32", seq(seq(oid("1.2.3"))), true)] }), m]);
   ask(UNREADABLE, host, [root], [leaf({ exts: [...site, ...site] }), m]);
+  for (const c of [true, false]) ask(UNREADABLE, host, [root], [leaf({ exts: [...site, odd(false), sign, odd(c)] }), m]);
+  ask("fine", host, [root], [leaf({ exts: [...site, ...Array.from({ length: 63 }, (_, i) => ext("1.2.3." + i, seq()))] }), m]);
+  ask(UNREADABLE, host, [root], [leaf({ exts: [...site, ...Array.from({ length: 64 }, (_, i) => ext("1.2.3." + i, seq()))] }), m]);
+  ask(UNREADABLE, host, [root], [leaf({ exts: [...site, seq(tlv(6), tlv(4))] }), m]);
+  // Serial numbers. Some authorities that everybody trusts have 0.
+  for (const n of [[0], [127], [0, 128], Array(20).fill(100)]) ask("fine", host, [root], [leaf({ serial: n }), m]);
+  for (const n of [[], [128], [255], [255, 1], [0, 1], [0, 0], [0, 127, 9]]) ask(UNREADABLE, host, [root], [leaf({ serial: n }), m]);
   ask(UNREADABLE, host, [root], [leaf({ exts: [] }), m]);
   ask(UNREADABLE, host, [root], [leaf({ version: 1 }), m]);
   ask(UNREADABLE, host, [root], [leaf({ version: 2 }), m]);
@@ -238,7 +297,21 @@ const main = () => {
   ask("fine", host, [root], [named("*.example.com"), within(["example.com"])]);
   ask(FORBIDDEN, host, [root], [named("*.example.com"), within(["www.example.com"])]);
   ask(FORBIDDEN, host, [root], [named("*.example.com"), within(undefined, ["secret.example.com"])]);
-  ask(FORBIDDEN, host, [root], [l, within([tlv(164, name("x"))])]);
+  ask("fine", host, [root], [l, within([""])]);
+  ask(FORBIDDEN, host, [root], [l, within(undefined, [""])]);
+  // Limits that would seem to say something and mean nothing here, whether they permit or exclude.
+  const cidr = (n) => tlv(135, Buffer.alloc(n));
+  for (const p of ["example.com.", "*.example.com", "*", ".", "..example.com", "example..com", "www.*.com", "example.com ", "ex\u00e4mple.com", "http://example.com", tlv(164, name("x")), cidr(4), cidr(16), cidr(0)]) {
+    ask(STRANGE, host, [root], [l, within(["com", p])]);
+    ask(STRANGE, host, [root], [l, within(undefined, ["org", p])]);
+    ask(STRANGE, host, [root], [l, within(["com"], [p])]);
+  }
+  const bent = (...parts) => middle({ exts: [ca(), sign, ext("2.5.29.30", seq(...parts), true)] });
+  const org = seq(general("org")), com = seq(general("com"));
+  ask("fine", host, [root], [l, bent(tlv(160, com), tlv(161, org))]);
+  for (const part of [[128, [0]], [129, [3]]]) ask(STRANGE, host, [root], [l, bent(tlv(160, com), tlv(161, seq(general("org"), tlv(...part))))]);
+  for (const parts of [[], [tlv(160)], [tlv(161)], [tlv(160, com), tlv(161)], [tlv(161, org), tlv(160, com)], [tlv(161, org), tlv(161, com)], [tlv(160, com), tlv(162, org)], [tlv(160, com, [1])], [tlv(160, general("com"))]])
+    ask(UNREADABLE, host, [root], [l, bent(...parts)]);
   ask(FORBIDDEN, host, [root], [named(host, tlv(129, Buffer.from("a@b.c"))), within([tlv(129, Buffer.from("b.c"))])]);
   ask("fine", host, [root], [l, within([tlv(129, Buffer.from("b.c"))])]);
   // From two above, and from the root.

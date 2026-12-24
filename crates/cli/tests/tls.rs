@@ -42,7 +42,7 @@ fn after_the_handshake() {
     if !threads() {
         return;
     }
-    all_well(&peer("late"), 1057);
+    all_well(&peer("late"), 2137);
 }
 
 /// Runs parts of `talk.mjs`; of its attacks every `step`th is made, on data of `size` MiB.
@@ -82,7 +82,7 @@ fn changed_messages_and_bytes() {
 
 #[test]
 fn time_limits_and_noise() {
-    talk("waits", 1, 1, 1);
+    talk("early,waits", 1, 1, 1);
 }
 
 #[test]

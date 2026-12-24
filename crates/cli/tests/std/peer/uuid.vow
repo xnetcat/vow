@@ -1,0 +1,37 @@
+import "cases.vow";
+import "std/encoding.vow";
+import "std/uuid.vow";
+
+fn half(ref s: Str, from: i64) -> i64 {
+  let d = text.slice(s, from, from + 8);
+  let r = match text.parse_hex(d) {
+    none => 0,
+    some(n) => n,
+  };
+  let _ = Str.drop(d);
+  r
+}
+
+fn number(ref s: Str) -> i64 { i64.or(i64.shl(half(s, 0), 32), half(s, 8)) }
+
+// `text`: what the two halves (16 digits each) are as text, and their order. `read`: the text again, or `none`.
+fn answer(ref op: Str, a: Str, b: Str) -> Str {
+  let r = if Str.eq(op, "read") {
+    match uuid.parse(a) {
+      none => "none",
+      some(id) => uuid.text(id),
+    }
+  } else {
+    let x = number(a);
+    let y = number(b);
+    std.push_i64(
+      Str.push(uuid.text(uuid.Uuid.mk(x, y)), ' '),
+      uuid.compare(uuid.Uuid.mk(x, y), uuid.Uuid.mk(y, x))
+    )
+  };
+  let _ = Str.drop(a);
+  let _ = Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

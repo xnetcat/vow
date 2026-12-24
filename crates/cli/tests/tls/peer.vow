@@ -47,7 +47,8 @@ proc limit(ref a: text.List, i: i64) -> i64 {
   r
 }
 
-// client PORT HOST ROOTS PROTOCOL FILE LIMIT: sends the file, then writes out what comes.
+// client PORT HOST ROOTS PROTOCOL FILE LIMIT WAIT: sends the file, then writes out what comes. The handshake may take
+// LIMIT milliseconds, and one read of it WAIT.
 proc client(ref a: text.List) -> Unit {
   let port = text.nth(a, 1, "0");
   let host = text.nth(a, 2, "");
@@ -63,7 +64,7 @@ proc client(ref a: text.List) -> Unit {
     ok(roots) => {
       match net.connect(net.local(option.or(i64, text.parse_i64(port), 0)), 5000000000) {
         error(code) => fail("connect", code),
-        ok(h) => match tls.connect(h, host, protocol, roots, limit(a, 6)) {
+        ok(h) => match tls.connect(h, host, protocol, roots, limit(a, 7), limit(a, 6)) {
           error(code) => fail("handshake", code),
           ok(c) => {
             io.eprint_line("connected");
@@ -145,7 +146,7 @@ proc answer(c: tls.Conn, ref mode: Str, ref what: Str) -> tls.Conn {
   }
 }
 
-// server CERTIFICATES KEY PROTOCOL MODE COUNT FILE LIMIT: serves COUNT connections at a port that it writes first.
+// server CERTIFICATES KEY PROTOCOL MODE COUNT FILE LIMIT WAIT: serves COUNT connections at a port that it writes first.
 proc server(ref a: text.List) -> Unit {
   let chain = text.nth(a, 1, "");
   let key = text.nth(a, 2, "");
@@ -178,7 +179,7 @@ proc server(ref a: text.List) -> Unit {
             } else {
               match net.accept(l) {
                 error(code) => fail("accept", code),
-                ok(h) => match tls.accept(h, id, protocol, limit(a, 7)) {
+                ok(h) => match tls.accept(h, id, protocol, limit(a, 8), limit(a, 7)) {
                   error(code) => fail("handshake", code),
                   ok(c) => match tls.close(answer(c, mode, what)) {
                     ok => Unit.unit,
@@ -358,8 +359,8 @@ proc feed_client(
 proc feed_server(s: Server, m: Str, ref id: tls.Identity, ref protocol: Str) -> FedServer {
   let r = match s {
     waits(s, out) => match tls.server_step(s, m, id, protocol) {
-      again(s, reply) => FedServer.mk(Server.waits(s, out), split(reply)),
-      flight(s, hello, first, rest, in, next) => {
+      again(s, reply, early) => FedServer.mk(Server.waits(s, out), split(reply)),
+      flight(s, hello, first, rest, in, next, early) => {
         tls.drop_keys(first);
         tls.drop_keys(in);
         tls.drop_keys(out);
@@ -387,10 +388,10 @@ fn same_secret(ref a: tls.Keys, ref b: tls.Keys) -> Bool {
     shut(s1, k1, i1, n1, x) => match b {
       shut(s2, k2, i2, n2, y) => text.compare(x, y) == 0 && s1 == s2 && 0 < Str.len(x),
       open => false,
-      over => false,
+      over(code) => false,
     },
     open => false,
-    over => false,
+    over(code) => false,
   }
 }
 
@@ -712,7 +713,7 @@ proc must_be(ref what: Str, got: Str, ref want: Str) -> Unit {
 proc secret_of(k: tls.Keys) -> Str {
   match k {
     open => "",
-    over => "",
+    over(code) => "",
     shut(suite, key, iv, seq, secret) => {
       let r = Str.clone(secret);
       tls.drop_keys(tls.Keys.shut(suite, key, iv, seq, secret));
@@ -817,7 +818,7 @@ type Two : Own { mk(c: tls.Conn, s: tls.Conn) }
 fn at(k: tls.Keys, n: i64) -> tls.Keys {
   match k {
     open => tls.Keys.open,
-    over => tls.Keys.over,
+    over(code) => tls.Keys.over(code),
     shut(suite, key, iv, seq, secret) => tls.Keys.shut(suite, key, iv, n, secret),
   }
 }
@@ -886,7 +887,7 @@ proc sent(c: tls.Conn, ref s: Str) -> tls.Conn {
 
 proc sent_message(c: tls.Conn, m: Str) -> tls.Conn {
   let mk(r, t) = c;
-  let t = match tls.send_message(r, t, m, false, 0) {
+  let t = match tls.send_message(r, t, m, false, tls.limit(0, 0)) {
     ok(t) => t,
     error(t, code) => {
       fail("send", code);
@@ -900,7 +901,7 @@ proc sent_message(c: tls.Conn, m: Str) -> tls.Conn {
 // A record of a kind that `tls.write` would not make.
 proc sent_record(c: tls.Conn, kind: i64, ref s: Str) -> tls.Conn {
   let mk(r, t) = c;
-  let mk(in, out, from, to, part, owed, done, server) = t;
+  let mk(in, out, from, to, part, owed, done, server, spare) = t;
   let b = Bytes.new(1000, 0);
   let n = if Str.len(s) <= 900 { Str.len(s) } else { 0 };
   let mk(b, out) = tls.pack(1000, b, 0, out, kind, s, 0, n);
@@ -908,7 +909,7 @@ proc sent_record(c: tls.Conn, kind: i64, ref s: Str) -> tls.Conn {
   Bytes.drop(1000, b);
   io.write_back(r, x);
   Str.drop(x);
-  tls.Conn.mk(r, tls.State.mk(in, out, from, to, part, owed, done, server))
+  tls.Conn.mk(r, tls.State.mk(in, out, from, to, part, owed, done, server, spare))
 }
 
 proc sent_raw(c: tls.Conn, ref s: Str) -> tls.Conn {
@@ -925,7 +926,7 @@ proc end_writing(ref r: io.Reader) -> Unit {
 fn count(ref k: tls.Keys) -> i64 {
   match k {
     open => -1,
-    over => -2,
+    over(code) => -2,
     shut(suite, key, iv, seq, secret) => seq,
   }
 }
@@ -940,11 +941,28 @@ proc closed(p: Two) -> Unit {
   io.close_reader(r2);
 }
 
-// The server reads what the client has sent, and must find `want`; the client is told what is wrong.
+// The server reads what the client has sent, and must find `want`, and the same when it tries again, also to write;
+// the client is told what is wrong.
 proc finds(p: Two, ref what: Str, want: i64) -> Unit {
   let mk(c, s) = p;
   let mk(s, code) = read_one(s, "");
   expect(what, code, want);
+  let mk(s, code) = read_one(s, "");
+  expect(what, code, want);
+  let s = if want == 2 {
+    s
+  } else {
+    match tls.write(s, "x") {
+      ok(s) => {
+        std.print_line("wrong write after an error");
+        s
+      },
+      error(s, code) => {
+        expect(what, code, want);
+        s
+      },
+    }
+  };
   let mk(r, t) = s;
   let owed = Str.len(t.owed);
   let x = tls.last_words(t);
@@ -979,16 +997,18 @@ proc late_messages(ref l: net.Listener, port: i64) -> Unit {
   expect("data while the key changes", bad, 0);
   expect("records with the next key", count(c.t.out), 12);
   expect("records with the next key at the other side", count(s.t.in), 12);
-  // The other side wants a new key, 300 times.
+  // The other side wants a new key, as often as it may without data.
   let c = loop (i: i64 = 0, c: tls.Conn = c) -> tls.Conn {
-    if i == 300 {
+    if i == 32 {
       break(c)
     } else {
       let mk(r, t) = sent_message(c, tls.update(true));
-      let mk(in, out, from, to, part, owed, done, server) = t;
+      let mk(in, out, from, to, part, owed, done, server, spare) = t;
       continue(
         i + 1,
-        tls.Conn.mk(r, tls.State.mk(in, tls.next_keys(out), from, to, part, owed, done, server))
+        tls.Conn.mk(
+          r, tls.State.mk(in, tls.next_keys(out), from, to, part, owed, done, server, spare)
+        ),
       )
     }
   };
@@ -1101,18 +1121,151 @@ proc late_messages(ref l: net.Listener, port: i64) -> Unit {
     let mk(s, code) = read_one(s, "");
     expect("cut in the middle of a record", code, 5000);
     let mk(s, code) = read_one(s, "");
-    expect("nothing after an error", code, 2);
+    expect("the same error again", code, 5000);
+    let mk(s, code) = read_one(s, "");
+    expect("and again", code, 5000);
     match tls.write(s, "x") {
       ok(s) => {
         std.print_line("wrong write after an error");
         closed(Two.mk(tls.Conn.mk(r, t), s))
       },
       error(s, code) => {
-        expect("write after an error", code, io.broken_pipe());
+        expect("write after an error", code, 5000);
         closed(Two.mk(tls.Conn.mk(r, t), s))
       },
     }
   }
+}
+
+// `n` records without data from the client: of the kind 0, empty ones; 1, new keys; 2, warnings that mean nothing;
+// 3, parts of a message.
+proc idle(c: tls.Conn, kind: i64, n: i64) -> tls.Conn {
+  loop (i: i64 = 0, c: tls.Conn = c) -> tls.Conn {
+    if i == n {
+      break(c)
+    } else if kind == 0 {
+      continue(i + 1, sent_record(c, 23, ""))
+    } else if kind == 1 {
+      let mk(r, t) = sent_message(c, tls.update(false));
+      let mk(in, out, from, to, part, owed, done, server, spare) = t;
+      let t = tls.State.mk(in, tls.next_keys(out), from, to, part, owed, done, server, spare);
+      continue(i + 1, tls.Conn.mk(r, t))
+    } else if kind == 2 {
+      continue(i + 1, sent_record(c, 21, "\x01\x5a"))
+    } else {
+      continue(i + 1, sent_record(c, 22, if i == 0 { "\x04" } else { "\x00" }))
+    }
+  }
+}
+
+// Records that bring nothing cannot keep a reader for ever, but some of them are fine.
+proc idle_records(ref l: net.Listener, port: i64) -> Unit {
+  loop (kind: i64 = 0) -> Unit {
+    if kind == 4 {
+      break(Unit.unit)
+    } else {
+      let what = std.push_i64("records without data ", kind);
+      if kind < 3 {
+        let mk(c, s) = two(l, port, 0);
+        let mk(c, s) = loop (i: i64 = 0, c: tls.Conn = c, s: tls.Conn = s) -> Two {
+          if i == 3 {
+            break(Two.mk(c, s))
+          } else {
+            let c = sent(idle(c, kind, 32), "abc");
+            let mk(s, code) = read_one(s, "abc");
+            expect(what, code, 0);
+            continue(i + 1, c, s)
+          }
+        };
+        closed(Two.mk(c, s))
+      }
+      {
+        let mk(c, s) = two(l, port, 0);
+        finds(Two.mk(idle(c, kind, 33), s), what, 2010)
+      }
+      Str.drop(what);
+      continue(kind + 1)
+    }
+  }
+  // Many small tickets in one record are passed over, and none is copied.
+  let mk(c, s) = two(l, port, 0);
+  let tickets = loop (i: i64 = 0, all: Str = "") -> Str {
+    if i == 4096 { break(all) } else { continue(i + 1, Str.concat(all, "\x04\x00\x00\x00")) }
+  };
+  let s = sent(sent_message(s, tickets), "abc");
+  let mk(c, code) = read_one(c, "abc");
+  expect("4096 tickets in a record", code, 0);
+  closed(Two.mk(c, s))
+}
+
+// ----- A server's wish for another hello -----
+
+// What a client makes of a wish for another hello with these bytes in the extension for the cookie: 0 if it says
+// hello again, or the error. `group`: whether another key is wished for, too.
+proc cookie(ref content: Str, group: Bool) -> i64 {
+  let host = "localhost";
+  let r = match tls.begin(host, "") {
+    error(code) => code,
+    ok(c, hello) => {
+      let s = Str.concat(
+        "\x03\x03",
+        "\xcf\x21\xad\x74\xe5\x9a\x61\x11\xbe\x1d\x8c\x02\x1e\x65\xb8\x91\xc2\xa2\x11\x16\x7a\xbb\x8c\x5e\x07\x9e\x09\xe2\xc8\xa8\x33\x9c",
+      );
+      let s = tls.put(s, 1, text.slice(hello, 39, 71));
+      let s = Str.concat(s, "\x13\x03\x00");
+      let e = tls.extension("", 43, "\x03\x04");
+      let e = if group { tls.extension(e, 51, "\x00\x17") } else { e };
+      let m = tls.framed(2, tls.put(s, 2, tls.extension(e, 44, Str.clone(content))));
+      Str.drop(hello);
+      let roots = x509.empty();
+      let r = match tls.client_step(c, m, host, "", roots, 0) {
+        again(c, reply) => {
+          tls.drop_client(c);
+          // The cookie comes back as it was.
+          let back = option.is_some(i64, text.find(reply, content, 0));
+          Str.drop(reply);
+          if back { 0 } else { 1 }
+        },
+        next(c) => {
+          tls.drop_client(c);
+          2
+        },
+        keys(c, in, out) => {
+          tls.drop_client(c);
+          tls.drop_keys(in);
+          tls.drop_keys(out);
+          2
+        },
+        done(reply, in, out) => {
+          Str.drop(reply);
+          tls.drop_keys(in);
+          tls.drop_keys(out);
+          2
+        },
+        fail(code) => code,
+      };
+      Str.drop(m);
+      x509.drop(roots);
+      r
+    },
+  };
+  Str.drop(host);
+  r
+}
+
+proc cookies() -> Unit {
+  expect("a cookie", cookie("\x00\x03abc", false), 0);
+  expect("a cookie and a group", cookie("\x00\x03abc", true), 0);
+  expect("no cookie in its place", cookie("", false), 2050);
+  expect("no cookie in its place, and a group", cookie("", true), 2050);
+  expect("an empty cookie", cookie("\x00\x00", false), 2050);
+  expect("an empty cookie and a group", cookie("\x00\x00", true), 2050);
+  expect("half a length", cookie("\x07", false), 2050);
+  expect("a cookie that is too short", cookie("\x00\x03ab", true), 2050);
+  expect("a cookie that is too long", cookie("\x00\x03abcd", false), 2050);
+  let large = tls.joined("\xea\x61", ecdsa.repeated(60001, 1));
+  expect("a cookie that our hello has no room for", cookie(large, false), 2050);
+  Str.drop(large)
 }
 
 proc late() -> Unit {
@@ -1124,6 +1277,8 @@ proc late() -> Unit {
         error(code) => 0,
       };
       late_messages(l, port);
+      idle_records(l, port);
+      cookies();
       net.close_listener(l);
     },
   }
@@ -1134,7 +1289,7 @@ proc hurried_answer(w: http.Waiting, q: http.Request) -> http.Step {
   http.Step.go(http.respond(w, http.text(200, "here\n")))
 }
 
-// hurried CERTS KEY: an HTTPS server with one thread, 300 milliseconds for a read and 900 for a request.
+// hurried CERTS KEY WAIT TOTAL: an HTTPS server with one thread, and so many milliseconds for a read and a request.
 proc hurried(ref a: text.List) -> Unit {
   let chain = text.nth(a, 1, "");
   let key = text.nth(a, 2, "");
@@ -1152,10 +1307,10 @@ proc hurried(ref a: text.List) -> Unit {
         match net.listener_address(l) {
           ok(x) => std.print_line(Str.from_i64(net.port(x))),
           error(code) => fail("address", code),
-        };
-        let l1 = http.Limits.mk(8192, 65536, 100, 1048576, 300000000, 900000000);
+        }
+        let l1 = http.Limits.mk(8192, 65536, 100, 1048576, limit(a, 3), limit(a, 4));
         http.serve_secure(l, id, 1, l1, hurried_answer);
-        Unit.unit
+
       },
     },
   }

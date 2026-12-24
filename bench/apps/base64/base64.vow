@@ -1,0 +1,46 @@
+// Base64 there and back, a megabyte at a time.
+import "std/encoding.vow";
+import "std/io.vow";
+import "std/text.vow";
+
+fn bytes(i: i64, x: i64, r: Str) -> Str decreases i {
+  if 0 < i {
+    let x = x * 6364136223846793005 + 1442695040888963407;
+    bytes(i - 1, x, text.push_byte(r, i64.shr_u(x, 40)))
+  } else {
+    r
+  }
+}
+
+fn sum(ref s: Str, i: i64, h: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(s)
+  - i {
+  if i <= Str.len(s) - 8 { sum(s, i + 8, (h + text.word(s, i)) * 31) } else { h }
+}
+
+fn decoded(d: encoding.Decoded, h: i64) -> i64 {
+  match d {
+    ok(s) => {
+      let r = sum(s, 0, h);
+      let u = Str.drop(s);
+      r
+    },
+    bad(at) => at,
+  }
+}
+
+proc main() -> i64 {
+  let s = bytes(1048573, 1, "");
+  let h = loop (k: i64 = 0, h: i64 = 0) -> i64 {
+    if k < 200 {
+      let b = encoding.base64(s);
+      let h = decoded(encoding.unbase64(b), sum(b, 0, h));
+      Str.drop(b);
+      continue(k + 1, h)
+    } else {
+      break(h)
+    }
+  };
+  Str.drop(s);
+  io.print_i64(h);
+  0
+}

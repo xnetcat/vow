@@ -1,0 +1,71 @@
+import "cases.vow";
+import "std/encoding.vow";
+import "std/gzip.vow";
+
+fn number(ref s: Str) -> i64 {
+  match text.parse_i64(s) {
+    none => 0,
+    some(n) => n,
+  }
+}
+
+// `ok`, the length and both checksums; `long`; or `bad`.
+fn shown(most: i64, r: gzip.Unpacked(most)) -> Str {
+  match r {
+    ok(s) => {
+      let out = Str.push(std.push_i64("ok ", Str.len(s)), ' ');
+      let out = Str.push(std.push_i64(out, gzip.crc32(s)), ' ');
+      let out = std.push_i64(out, gzip.adler32(s));
+      let _ = Str.drop(s);
+      out
+    },
+    too_long => "long",
+    bad(why) => {
+      let _ = Str.drop(why);
+      "bad"
+    },
+  }
+}
+
+// To pack is `level format`, and to unpack is a format and, in `b`, the limit.
+fn answer(ref op: Str, a: Str, b: Str) -> Str {
+  let kind = text.byte_at(op, 0);
+  let most = number(b);
+  let level = if kind == '1' {
+    gzip.Level.fast
+  } else {
+    if kind == '2' { gzip.Level.usual } else { gzip.Level.best }
+  };
+  let packed = if kind < '1' || '3' < kind {
+    ""
+  } else {
+    let format = text.byte_at(op, 1);
+    let s = if format == 'g' {
+      gzip.compress(a, level)
+    } else {
+      if format == 'z' { gzip.zlib(a, level) } else { gzip.deflate(a, level) }
+    };
+    let h = encoding.hex(s);
+    let _ = Str.drop(s);
+    h
+  };
+  let r = if '1' <= kind && kind <= '3' {
+    packed
+  } else {
+    let _ = Str.drop(packed);
+    if kind == 'g' {
+      shown(most, gzip.decompress(a, most))
+    } else {
+      if kind == 'z' {
+        shown(most, gzip.unzlib(a, most))
+      } else {
+        shown(most, gzip.inflate(a, most))
+      }
+    }
+  };
+  let _ = Str.drop(a);
+  let _ = Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }
