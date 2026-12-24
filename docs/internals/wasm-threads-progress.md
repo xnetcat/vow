@@ -20,9 +20,16 @@ This file is deleted at the end of the work.
 
 ## Done
 
+- `crates/ir`, `crates/backend`: `LoadWord`, `StoreWord`, `src/wasmpar.rs` (the runtime), both emitters, and
+  `tests/common/race.rs` (a machine that runs modules in seeded orders and ends at a data race). `tests/par.rs`,
+  `tests/wasm_threads.rs`.
+- `crates/lower/src/rt.rs`, `rt/shared.rs`, `rt/chan.rs`: the words that are read without a lock. The output of all examples
+  is the same as before, byte for byte.
+
 ## Next
 
-- IR, checks, runtime, both emitters, `crates/backend/tests/par.rs` in Node.
+- Lowering for Wasm with threads (`E3050` goes, `E3060` for a page that would wait), `--threads`.
+- `web/`: `vow-threads.js`, `vow-worker.js`; bundle; pages; the headers; tests of the command; docs.
 
 ## Ruled out
 
