@@ -1,0 +1,8 @@
+proc main() -> i64 {
+  // Three numbers, each of them 7. Their places are 0, 1 and 2.
+  let a = Array.new(i64, 3, 7);
+  io.print_i64(Array.get(i64, 3, a, 2));
+  Array.drop(i64, 3, a);
+  0
+}
+// prints: 7

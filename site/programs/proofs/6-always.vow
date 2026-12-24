@@ -1,0 +1,14 @@
+// No account is ever below zero: one that is cannot be made.
+type Account { account(balance: i64, ghost ok: Eq(Bool, 0 <= balance, true)) }
+
+fn withdraw(a: Account, sum: i64) -> Account {
+  if 0 <= sum && sum <= a.balance { Account.account(a.balance - sum) } else { a }
+}
+
+proc main() -> i64 {
+  let a = withdraw(Account.account(100), 30);
+  let a = withdraw(a, 500);
+  io.print_i64(a.balance);
+  0
+}
+// prints: 70

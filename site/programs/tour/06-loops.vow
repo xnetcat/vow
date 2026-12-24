@@ -1,0 +1,20 @@
+// How often a byte is in a text.
+proc count(ref s: Str, byte: i64) -> i64 {
+  // `i` and `n` get new values each time round. `low` is a promise about `i`
+  // that has to hold each time: without it `Str.byte` below is not accepted.
+  loop (i: i64 = 0, n: i64 = 0,
+        ghost low: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < Str.len(s) {
+      let found = Str.byte(s, i) == byte;
+      continue(i + 1, if found { n + 1 } else { n })
+    } else {
+      break(n)
+    }
+  }
+}
+
+proc main() -> i64 {
+  io.print_i64(count("banana", 'a'));
+  0
+}
+// prints: 3

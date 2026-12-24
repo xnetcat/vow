@@ -1,0 +1,4 @@
+// expect: E2035
+type Account { account(balance: i64, ghost ok: Eq(Bool, 0 <= balance, true)) }
+
+fn withdraw(a: Account, sum: i64) -> Account { Account.account(a.balance - sum) }

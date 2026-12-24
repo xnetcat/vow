@@ -140,6 +140,29 @@ fn the_program_in_the_skill_checks() {
     assert!(good >= 1 && bad == 0, "{good} samples, {bad} failing samples");
 }
 
+/// The pages that are being written have their programs in files (`site/programs/README.md`).
+#[test]
+fn the_programs_of_the_new_pages_check() {
+    let (mut text, mut wrong) = (String::new(), 0);
+    for part in ["first", "tour", "proofs"] {
+        let dir = root().join("site/programs").join(part);
+        let page = std::fs::read_to_string(dir.with_extension("md")).expect("the draft");
+        let names = std::fs::read_dir(&dir).expect("programs").map(|e| e.expect("entry").file_name().into_string().expect("a name"));
+        let mut names: Vec<_> = names.filter(|n| n.ends_with(".vow")).collect();
+        names.sort();
+        for name in &names {
+            assert!(page.contains(&format!("\n\n[{name}]({part}/{name})\n")), "{part}.md does not show {name}");
+            let program = std::fs::read_to_string(dir.join(name)).expect("program");
+            let lines = program.lines().filter(|l| !l.starts_with("// prints: ") && !l.starts_with("// expect: ")).count();
+            assert!(lines <= 25, "{part}/{name} has {lines} lines");
+            wrong += name.ends_with("-wrong.vow") as usize;
+            text += &format!("```{}\n{program}```\n", if name.ends_with("-wrong.vow") { "vow-error" } else { "vow" });
+        }
+    }
+    let (good, bad) = check_samples("new-pages", &text);
+    assert!(good >= 18 && bad == wrong, "{good} samples, {bad} failing samples");
+}
+
 #[test]
 fn every_sample_on_threads_checks() {
     let (good, bad) = check_samples("threads-doc", &doc("THREADS.md"));
