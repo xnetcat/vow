@@ -176,7 +176,7 @@ const HAND = ["hand", "Vow tuned by hand", "var(--kept)"], TUNED = ["tuned", "C 
 const RUNS = {
   x86: { base: "clang -O3", also: [HAND, TUNED, RUST], note: "On an AMD EPYC. Tuned by hand means another algorithm or vector instructions; in Vow every proof is still checked." },
   arm: { base: "clang -O3", also: [HAND, TUNED, RUST], note: "On an Apple M4, against Apple&rsquo;s clang." },
-  wasm: { base: "clang&rsquo;s own WebAssembly", also: [HAND, TUNED, ["js", "the same in JavaScript", "var(--deep)"]], note: "All run by Node, whose start is included." },
+  wasm: { base: "clang -O3 for WebAssembly", also: [HAND, TUNED, ["js", "the same in JavaScript", "var(--deep)"]], note: "All run by Node, without the time that Node needs to start." },
 };
 
 export async function speed(root) {
@@ -192,7 +192,7 @@ export async function speed(root) {
     $(".mean", root).innerHTML = `<b>${mean("vow")}</b> the processor cycles of ${run.base}, as the geometric mean of ${rows.length} programs. ${faster} need fewer, ${slower} more, ${rows.length - faster - slower} about the same. Tuned by hand, Vow needs ${mean("hand")} and C ${mean("tuned")}.`;
     const W = Math.max(330, Math.round($("figure", root).clientWidth || 700));
     const small = W < 520;
-    const [left, right, gap] = [small ? 86 : 104, small ? 22 : 34, 30];
+    const [left, right, gap] = [small ? 94 : 104, small ? 22 : 34, 30];
     const H = rows.length * gap + 44;
     const [least, most] = [1 / 32, 4], [lo, hi] = [Math.log(least), Math.log(most)];
     const x = (v) => left + ((Math.log(Math.max(least, Math.min(most, v))) - lo) / (hi - lo)) * (W - left - right);

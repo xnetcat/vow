@@ -713,10 +713,13 @@ fn a_module_comes_with_what_loads_it() {
     assert_eq!(out.status, Some(0), "{}", out.stderr);
     assert!(there("vow-threads.js") && there("vow-worker.js"));
 
-    write("vow.js", "export const mine = 1;\n");
-    let out = build("lib.vow", &["--loader"]);
-    assert!(out.status == Some(2) && out.stderr.contains("is there already"), "{}", out.stderr);
-    assert_eq!(std::fs::read_to_string(dir.path("vow.js")).expect("read"), "export const mine = 1;\n");
+    std::fs::remove_file(dir.path("lib.wasm")).expect("remove");
+    for mine in [&b"export const mine = 1;\n"[..], b"", b"\xff\xfe\n\x00"] {
+        std::fs::write(dir.path("vow.js"), mine).expect("write");
+        let out = build("lib.vow", &["--loader"]);
+        assert!(out.status == Some(2) && out.stderr.contains("is there already"), "{}", out.stderr);
+        assert!(std::fs::read(dir.path("vow.js")).expect("read") == mine && !there("lib.wasm"));
+    }
 
     // An executable begins somewhere, and it has no use for a loader.
     let file = dir.path("lib.vow");

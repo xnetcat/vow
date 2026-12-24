@@ -363,19 +363,23 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
         }
     };
     let out = output_path(args, target);
+    let loader = if args.loader { web::loader(&bytes) } else { Vec::new() };
+    for (name, text) in &loader {
+        // A file of this name that is not one of ours is somebody's work.
+        let path = out.with_file_name(name);
+        let ours = |old: &[u8]| String::from_utf8_lossy(old).lines().nth(1) == text.lines().nth(1);
+        if path.symlink_metadata().is_ok() && !std::fs::read(&path).is_ok_and(|old| ours(&old)) {
+            complain!("vow: {} is there already and is not from `vow build`; move it, or write the module elsewhere", path.display());
+            return ExitCode::from(2);
+        }
+    }
     let mode = if target == Target::Wasm { 0o644 } else { 0o755 };
     if let Err(e) = write_file(&out, &bytes, mode) {
         complain!("vow: cannot write {}: {e}", out.display());
         return ExitCode::from(2);
     }
-    let loader = if args.loader { web::loader(&bytes) } else { Vec::new() };
     for (name, text) in &loader {
         let path = out.with_file_name(name);
-        // A file of this name that is not one of ours is somebody's work.
-        if std::fs::read_to_string(&path).is_ok_and(|old| old.lines().nth(1) != text.lines().nth(1)) {
-            complain!("vow: {} is there already and is not from `vow build`; move it, or write the module elsewhere", path.display());
-            return ExitCode::from(2);
-        }
         if let Err(e) = write_file(&path, text.as_bytes(), 0o644) {
             complain!("vow: cannot write {}: {e}", path.display());
             return ExitCode::from(2);

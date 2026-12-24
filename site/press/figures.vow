@@ -43,13 +43,30 @@ fn press.cycles(ref app: json.Value, ref language: Str) -> f64 {
   }
 }
 
+// The cycles that an empty program needs, for engines that take long to start: the file `all` has them.
+proc press.start(ref all: json.Value, ref language: Str) -> f64 {
+  match all {
+    object(names, values) => {
+      let at = json.find_from(names, "empty_program_cycles", vec.len(names));
+      if 0 <= at && at < vec.len(values) {
+        json.num(values[at], Str.clone(language), 0.0)
+      } else {
+        0.0
+      }
+    },
+    _ => 0.0,
+  }
+}
+
 // Adds `name: language / base` in five decimals: the page takes means of them.
 proc press.put_ratio(
-  out: json.Value, ref app: json.Value, ref name: Str, ref language: Str, ref base: Str
+  out: json.Value, ref all: json.Value, ref app: json.Value, ref name: Str, ref language: Str,
+  ref base: Str
 ) -> json.Value {
-  let mine = press.cycles(app, language);
-  let c = press.cycles(app, base);
-  if 0.0 <. mine && 0.0 <. c {
+  let measured = press.cycles(app, language);
+  let mine = measured -. press.start(all, language);
+  let c = press.cycles(app, base) -. press.start(all, base);
+  if 0.0 <. measured && 0.0 <. mine && 0.0 <. c {
     json.put_num(out, Str.clone(name), f64.round(mine /. c *. 100000.0) /. 100000.0)
   } else {
     out
@@ -65,15 +82,15 @@ type press.Run : Own {
 } derive (free)
 
 // The programs of a run, each with its numbers.
-proc press.ratios(ref v: json.Value, ref r: press.Run) -> json.Value {
+proc press.ratios(ref all: json.Value, ref v: json.Value, ref r: press.Run) -> json.Value {
   match v {
     object(names, values) => loop (out: json.Value = json.object(), i: i64 = 0) -> json.Value
       where 0 <= i {
       if i < vec.len(names) && i < vec.len(values) {
-        let o = press.put_ratio(json.object(), values[i], "vow", r.vow, r.base);
-        let o = press.put_ratio(o, values[i], "hand", r.hand, r.base);
-        let o = press.put_ratio(o, values[i], "tuned", r.tuned, r.base);
-        let o = press.put_ratio(o, values[i], r.other, r.other_in_file, r.base);
+        let o = press.put_ratio(json.object(), all, values[i], "vow", r.vow, r.base);
+        let o = press.put_ratio(o, all, values[i], "hand", r.hand, r.base);
+        let o = press.put_ratio(o, all, values[i], "tuned", r.tuned, r.base);
+        let o = press.put_ratio(o, all, values[i], r.other, r.other_in_file, r.base);
         continue(json.put(out, Str.clone(names[i]), o), i + 1)
       } else {
         break(out)
@@ -88,7 +105,7 @@ proc press.results(ref v: json.Value, ref r: press.Run) -> json.Value {
   match v {
     object(names, values) => {
       let at = json.find_from(names, "results", vec.len(names));
-      if 0 <= at && at < vec.len(values) { press.ratios(values[at], r) } else { json.object() }
+      if 0 <= at && at < vec.len(values) { press.ratios(v, values[at], r) } else { json.object() }
     },
     _ => json.object(),
   }

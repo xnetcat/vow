@@ -63,6 +63,8 @@ proc main() -> i64 {
 `http.Step.go(http.respond(w, r))` or `stop(..)`. State that requests share goes into a cell (see Threads), with a
 handle for each thread: `http.serve_with(C, S, l, threads, limits, c, make, answer, free)` gives each thread the state
 `make(c)`, and `answer(s, w, q)` returns `http.Turn.go(S, s, http.respond(w, r))`, as in `examples/http_server.vow`.
+JSON: `http.json(200, json.write(x, T.to_json))` answers with a value (Data types), `json.read(q.body, T.from_json)` takes one.
+A page: `http.html(200, text)`. `http.add(headers, name, value)` adds a header, it does not replace one.
 Client: `http.fetch(url, http.limits())`.
 
 HTTPS: `http.fetch` takes `https://` addresses and checks the certificate; `tls.message(code)` instead of
