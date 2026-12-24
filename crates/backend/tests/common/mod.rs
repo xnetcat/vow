@@ -798,7 +798,7 @@ fn run_jobs(engine: &str, jobs: &[(Vec<u8>, Vec<Call>)], more: &str) -> Vec<Wasm
         .spawn()
         .unwrap_or_else(|e| panic!("`{}` must be installed to run the WebAssembly tests: {}", engine, e));
     // Generous: a module that never ends is a miscompilation and must fail the test.
-    let (stdout, status) = wait_with_timeout(child, RUN_LIMIT * 5).unwrap_or_else(|| panic!("{} did not finish: a module does not terminate", engine));
+    let (stdout, status) = wait_with_timeout(child, RUN_LIMIT).unwrap_or_else(|| panic!("{} did not finish: a module does not terminate", engine));
     assert!(status.success(), "{} failed: {:?}", engine, status);
     let stdout = String::from_utf8(stdout).expect("the runner's output is UTF-8");
     let results: Vec<WasmRun> = stdout
@@ -938,9 +938,10 @@ fn wait_with_timeout(mut child: std::process::Child, timeout: std::time::Duratio
     status.map(|s| (out, s))
 }
 
-/// How long one compiled program may run in the differential tests: none comes close, so
-/// reaching it means a miscompilation that does not terminate.
-pub const RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long one compiled program may run in the differential tests. The longest take a few seconds, and those
+/// whose threads wake each other many thousand times more than a minute on a machine that has too much to do.
+/// Reaching it means a miscompilation that does not terminate.
+pub const RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// `run_elf`, failing instead of waiting forever when the program does not end.
 pub fn run_elf_bounded(elf: &[u8]) -> Result<(Vec<u8>, i32), String> {
@@ -1025,7 +1026,7 @@ pub fn parallel<T: Sync, R: Send>(jobs: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
 /// Whether the executables of program `i` of `n` run here. macOS looks at each new executable
 /// before it starts, at twenty a second for the whole machine, so of many programs every fourth
 /// has to do there. `VOW_ALL=1` runs all.
-fn runs_natively(i: usize, n: usize) -> bool {
+pub fn runs_natively(i: usize, n: usize) -> bool {
     static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let all = *ALL.get_or_init(|| host() != Target::Arm64Macos || std::env::var_os("VOW_ALL").is_some());
     all || n < 100 || i.is_multiple_of(4)

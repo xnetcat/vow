@@ -85,7 +85,7 @@ pub(crate) const CALLER_SAVED: Set = 0xFFFF | 0xFF << a64::V0 | 0x7FFF << (a64::
 
 /// Registers as in the procedure call standard, where the first eight integers and the first
 /// eight floats have registers, except that results travel like arguments.
-pub(crate) static ARM64: Machine = Machine { ints: &INTS, floats: &FLOATS, int_args: &INT_ARGS, float_args: &FLOAT_ARGS, arm64: true };
+pub(crate) static ARM64: Machine = Machine { ints: &INTS, floats: &FLOATS, int_args: &INT_ARGS, float_args: &FLOAT_ARGS, arm64: true, saves: false };
 
 // ---------------------------------------------------------------------------------------
 // For the allocator
@@ -145,8 +145,11 @@ pub(crate) fn mem(elem: Elem, class: Class, load: bool) -> Mem {
         (Elem::I16, _) => if load { Mem::Sh } else { Mem::H },
         (Elem::I32, _) => if load { Mem::Sw } else { Mem::W },
         (Elem::F32, _) => Mem::S,
-        (Elem::Word, Class::Int) => Mem::X,
+        // Every `ldr` and `str` of 64 bits at a multiple of 8 is whole, and more is not needed.
+        (Elem::Word | Elem::Shared, Class::Int) => Mem::X,
         (Elem::Word, Class::Float) => Mem::D,
+        (Elem::Word, Class::Pair) | (Elem::Pair, _) => unreachable!("no pairs for this target"),
+        (Elem::Shared, _) => unreachable!("an integer"),
     }
 }
 
@@ -475,6 +478,7 @@ pub(crate) fn legalize(f: &mut Fun) {
                     _ => args.iter_mut().for_each(|a| x.register(a)),
                 },
                 Inst::BinMem { .. } | Inst::FBinMem { .. } | Inst::Update { .. } => unreachable!("only made for x86-64"),
+                Inst::Wide { .. } => unreachable!("no pairs for this target"),
                 Inst::Const { .. }
                 | Inst::FConst { .. }
                 | Inst::Copy { .. }

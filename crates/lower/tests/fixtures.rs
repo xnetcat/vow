@@ -47,6 +47,11 @@ fn countdown() {
 }
 
 #[test]
+fn group() {
+    single("group.vow");
+}
+
+#[test]
 fn host() {
     single("host.vow");
 }

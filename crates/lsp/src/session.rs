@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use vow_core::Decl;
 use vow_kernel::{Look, Variable};
-use vow_syntax::{Tok, Token};
+use vow_syntax::{Derived, Tok, Token};
 
 use crate::engine::{Engine, Loaded, Stage};
 use crate::names::{Binder, Names, Role, SiteKind, Use, UseKind};
@@ -50,7 +50,7 @@ pub struct Hover {
     pub comment: String,
 }
 
-/// A declaration for a list. Constructors are the children of a type.
+/// A declaration for a list. Constructors and what is derived are the children of a type.
 pub struct Symbol {
     pub name: String,
     pub kind: SiteKind,
@@ -87,6 +87,13 @@ fn types_in(stage: &Stage, at: usize) -> Option<Types> {
     let around = |d: &Decl| d.span().start as usize <= at && at <= d.span().end as usize;
     let decl = stage.report.decls.iter().filter_map(|c| c.elab.as_ref()).find(|d| around(d))?;
     Some(Types::of(decl))
+}
+
+/// The declarations that `texts` have for the type `data`: each name, and the declaration without
+/// its body in one line.
+pub fn written(texts: &[Derived], data: &str) -> Vec<(String, String)> {
+    let names = texts.iter().filter(|d| d.data == data).map(|d| Names::of(d.text.as_str().into()));
+    names.flat_map(|n| n.items.iter().enumerate().filter_map(|(i, item)| Some((item.name.clone()?.0, one_line(n.signature(i))))).collect::<Vec<_>>()).collect()
 }
 
 /// `text` in one line.
@@ -175,8 +182,10 @@ impl Session {
         let at_root = |t| view.place(t).1;
         let sites = (0..root.names.sites.len()).map(|i| Target::Site(view.root, i));
         let binders = (0..root.names.binders.len()).map(|i| Target::Binder(view.root, i));
-        if let Some(t) = sites.chain(binders).find(|t| around(&at_root(*t))) {
-            let reference = Reference { at: at_root(t), targets: vec![t] };
+        if let Some(t) = sites.clone().chain(binders).find(|t| around(&at_root(*t))) {
+            // A word of a `derive` clause declares several.
+            let same = sites.filter(|s| *s != t && at_root(*s) == at_root(t));
+            let reference = Reference { at: at_root(t), targets: [t].into_iter().chain(same).collect() };
             return Ok(Some((view, reference)));
         }
         let Some((u, _)) = root.names.use_at(at) else { return Ok(None) };
@@ -249,6 +258,18 @@ impl Session {
         let typed = |code: String| Ok(Some(Hover { range: found.at.clone(), code, declaration: false, comment: String::new() }));
         if let Some(site) = view.site(target) {
             let file = view.place(target).0;
+            if let SiteKind::Derived { .. } = site.kind {
+                let texts = self.engine.derived(path, file.file, &file.names.text, stop);
+                if texts.is_none() && stop() {
+                    return Err(Stopped);
+                }
+                let data = site.name.rsplit_once('.').map_or("", |n| n.0);
+                let written = written(texts.as_deref().unwrap_or_default(), data);
+                let meant = found.targets.iter().filter_map(|t| view.site(*t)).filter_map(|s| Some(written.iter().find(|w| w.0 == s.name)?.1.clone()));
+                let code = meant.collect::<Vec<_>>().join("\n");
+                let comment = format!("Written by `derive ({})` of `{data}`.", &file.names.text[site.at.clone()]);
+                return Ok((!code.is_empty()).then(|| Hover { range: found.at.clone(), code, declaration: true, comment }));
+            }
             let item = &file.names.items[site.item];
             let comment = file.names.comment_above(item.span.start);
             let code = file.names.signature(site.item).to_string();
@@ -282,7 +303,9 @@ impl Session {
             return Ok(file.map(|f| Place { canon: f.canon.clone(), names: f.names.clone(), range: 0..0 }).into_iter().collect());
         }
         let Some((view, found)) = self.named(path, at, stop)? else { return Ok(Vec::new()) };
-        Ok(found.targets.iter().map(|t| self.place(&view, *t)).collect())
+        let mut places: Vec<Place> = found.targets.iter().map(|t| self.place(&view, *t)).collect();
+        places.dedup_by(|a, b| a.canon == b.canon && a.range == b.range);
+        Ok(places)
     }
 
     /// The file that `import` in the file `path` means.
@@ -436,7 +459,8 @@ impl Session {
             out.extend(uses.into_iter().map(|(range, _)| Place { canon: path.to_path_buf(), names: view.root().names.clone(), range }));
         }
         if !global.is_empty() {
-            let words: Vec<String> = global.iter().map(|t| view.place(*t)).map(|(f, at)| f.names.text[at].rsplit('.').next().unwrap_or_default().to_string()).collect();
+            let name = |t: &Target| view.site(*t).map(|s| &s.name).or(view.binder(*t).map(|b| &b.name));
+            let words: Vec<String> = global.iter().filter_map(name).filter_map(|n| Some(n.rsplit('.').next()?.to_string())).collect();
             let words: Vec<&str> = words.iter().map(String::as_str).collect();
             let mut done: HashSet<PathBuf> = HashSet::new();
             // One search for all: a name that the types do not decide can have many.
@@ -472,26 +496,41 @@ impl Session {
         let mut out: Vec<Symbol> = Vec::new();
         for site in &names.sites {
             let constructor = site.kind == SiteKind::Constructor;
-            let signature = if constructor { &names.text[site.whole.clone()] } else { names.signature(site.item) };
+            let derived = matches!(site.kind, SiteKind::Derived { .. });
+            if site.kind == (SiteKind::Derived { certain: false }) {
+                continue;
+            }
+            let signature = match site.kind {
+                SiteKind::Constructor => &names.text[site.whole.clone()],
+                SiteKind::Derived { .. } => "derive",
+                _ => names.signature(site.item),
+            };
             let symbol = Symbol {
                 name: site.name.clone(),
                 kind: site.kind,
                 constructors: 0,
                 signature: one_line(signature),
-                comment: if constructor { String::new() } else { names.comment_above(site.whole.start) },
+                comment: if constructor || derived { String::new() } else { names.comment_above(site.whole.start) },
                 at: site.at.clone(),
                 whole: site.whole.clone(),
                 children: Vec::new(),
             };
             match out.last_mut() {
-                Some(ty) if constructor => {
-                    ty.constructors += 1;
+                Some(ty) if constructor || derived => {
+                    ty.constructors += usize::from(constructor);
                     ty.children.push(symbol);
                 }
                 _ => out.push(symbol),
             }
         }
         out
+    }
+
+    /// What every `derive` in `text`, which is that of the file `shown`, stands for, as far as the
+    /// front end understands it.
+    pub fn derived_in(&mut self, shown: &str, text: &str) -> Vec<Derived> {
+        let loaded = self.engine.read(shown, text, &HashMap::new());
+        self.engine.front(&loaded).pop().map(|f| f.derived).unwrap_or_default()
     }
 
     /// The declarations of the workspace whose names contain the letters of `query` in order.

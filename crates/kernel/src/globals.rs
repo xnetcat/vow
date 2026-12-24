@@ -3,8 +3,10 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use vow_core::builtins::{HANDLES, VEC};
 use vow_core::{DataDecl, Decl, Name, TermRef};
 
+use crate::structural::Former;
 use crate::value::V;
 
 /// A builtin `i64` operation (LANGUAGE.md section 5.2).
@@ -38,7 +40,8 @@ impl Op {
 #[derive(Clone)]
 pub(crate) enum Kind {
     /// A data type with this many parameters. Its constructors are in `Global::decl`.
-    Data { params: usize },
+    /// `carried`: see `structural::carried`.
+    Data { params: usize, carried: Rc<[bool]> },
     /// A constructor of `data`, with its bare name and its data type's parameter count.
     Ctor { data: Name, bare: Name, params: usize, fields: usize },
     /// A total function. `body` is `None` while the body is being checked or when it
@@ -73,6 +76,18 @@ pub(crate) struct Global {
 }
 
 pub(crate) type Globals = HashMap<Name, Global>;
+
+/// What the global `name` means for the positivity of a data type that mentions it. Only the
+/// builtin types count, not declarations of the program that have their names.
+pub(crate) fn former(globals: &Globals, name: &str) -> Former {
+    let Some(g) = globals.get(name) else { return Former::Other };
+    match (&g.kind, g.decl.as_deref()) {
+        (Kind::Data { carried, .. }, _) => Former::Data(carried.clone()),
+        (_, Some(Decl::TypeConst(_))) if name == VEC => Former::Vector,
+        (_, Some(Decl::TypeConst(_))) if HANDLES.contains(&name) => Former::Handle,
+        _ => Former::Other,
+    }
+}
 
 pub(crate) fn data_decl(g: &Global) -> Option<&DataDecl> {
     match g.decl.as_deref() {

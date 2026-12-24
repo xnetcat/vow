@@ -24,6 +24,34 @@ pub enum SiteKind {
     Proc,
     Axiom,
     Constructor,
+    /// What a word of a `derive` clause stands for, declared at that word: the text says no more
+    /// than the name. If it is not `certain`, it depends on the type whether there is such a one.
+    Derived { certain: bool },
+}
+
+/// The functions that `word` writes for a type `T`, after `T.`, and whether that is certain
+/// (LANGUAGE.md 5.8). Helpers of these are left out: nobody else is to call them.
+pub fn derived(word: &str) -> &'static [(&'static str, bool)] {
+    match word {
+        "free" => &[("free", true), ("free_with", false)],
+        "clone" => &[("clone", true), ("clone_with", false)],
+        "eq" => &[("eq", true), ("eq_with", false), ("eq_true", false)],
+        "cmp" => &[("cmp", true), ("cmp_with", false)],
+        "hash" => &[("hash", true), ("hash_with", false)],
+        "show" => &[("show", true), ("show_with", false)],
+        "json" => &[("to_json", true), ("from_json", true)],
+        _ => &[],
+    }
+}
+
+/// `derive (free, eq)` after a type.
+#[derive(Clone, Debug)]
+pub struct Clause {
+    /// The bytes of `derive`.
+    pub keyword: Range<usize>,
+    /// The bytes between the brackets.
+    pub inside: Range<usize>,
+    pub words: Vec<(String, Range<usize>)>,
 }
 
 /// Where a global name is declared.
@@ -111,6 +139,7 @@ pub struct Names {
     /// In the order of the text.
     pub uses: Vec<Use>,
     pub matches: Vec<Match>,
+    pub clauses: Vec<Clause>,
     /// The paths of the imports and their bytes, with the quotes.
     pub imports: Vec<(String, Range<usize>)>,
     declared: HashMap<String, usize>,
@@ -120,7 +149,7 @@ impl Names {
     pub fn of(text: Rc<str>) -> Names {
         let tokens = tokens(&text);
         let items = items(&tokens);
-        let mut out = Names { text, items: items.clone(), sites: Vec::new(), binders: Vec::new(), uses: Vec::new(), matches: Vec::new(), imports: Vec::new(), declared: HashMap::new(), tokens: Vec::new() };
+        let mut out = Names { text, items: items.clone(), sites: Vec::new(), binders: Vec::new(), uses: Vec::new(), matches: Vec::new(), clauses: Vec::new(), imports: Vec::new(), declared: HashMap::new(), tokens: Vec::new() };
         for (i, item) in items.iter().enumerate() {
             let kind = match item.kind {
                 outline::Kind::Type => SiteKind::Type,
@@ -146,7 +175,12 @@ impl Names {
     }
 
     fn site(&mut self, site: Site) {
-        self.declared.entry(site.name.clone()).or_insert(self.sites.len());
+        let index = self.sites.len();
+        let first = *self.declared.entry(site.name.clone()).or_insert(index);
+        // What is written there counts more than what `derive` may write.
+        if self.sites.get(first).is_some_and(|s| s.kind == SiteKind::Derived { certain: false }) {
+            self.declared.insert(site.name.clone(), index);
+        }
         self.sites.push(site);
     }
 
@@ -300,6 +334,9 @@ impl Scan<'_> {
                 Tok::LBrace if constructors => {
                     constructors = false;
                     self.constructors();
+                    if self.word(0, "derive") && self.ahead(1) == &Tok::LParen {
+                        self.derives();
+                    }
                 }
                 Tok::LBrace => self.block(),
                 _ => self.expr(true),
@@ -362,6 +399,28 @@ impl Scan<'_> {
                 _ => self.i += 1,
             }
         }
+    }
+
+    /// `derive (free, eq)`, as far as it is there.
+    fn derives(&mut self) {
+        let keyword = range(&self.tokens[self.i]);
+        self.i += 2;
+        let from = self.before();
+        let owner = self.out.items[self.item].name.clone().map(|n| n.0);
+        let mut words = Vec::new();
+        while let Tok::Ident(_) | Tok::Comma = self.tok() {
+            if let Tok::Ident(word) = self.tok().clone() {
+                let at = range(&self.tokens[self.i]);
+                for (function, certain) in derived(&word) {
+                    let name = format!("{}.{function}", owner.as_deref().unwrap_or_default());
+                    self.out.site(Site { name, kind: SiteKind::Derived { certain: *certain }, at: at.clone(), item: self.item, whole: at.clone() });
+                }
+                words.push((word, at));
+            }
+            self.i += 1;
+        }
+        self.out.clauses.push(Clause { keyword, inside: from..self.here(), words });
+        self.eat(&Tok::RParen);
     }
 
     /// An expression, up to something that cannot belong to it. With `head`, a `{` after a

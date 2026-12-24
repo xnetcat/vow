@@ -8,7 +8,7 @@ use vow_syntax::{parse_file_partly, Globals, ParseOptions};
 
 fn parse(src: &str) -> Vec<Decl> {
     let mut globals = Globals::with_builtins();
-    parse_file_partly(&mut globals, 0, src, &ParseOptions::default(), &mut Vec::new()).0
+    parse_file_partly(&mut globals, 0, src, &ParseOptions::default(), &mut Vec::new(), &mut Vec::new()).0
 }
 
 fn fresh(second: bool) -> CachedEnv {
@@ -26,11 +26,12 @@ fn run(mut env: CachedEnv, decls: &[Decl]) -> (Results, CachedEnv) {
 /// What a declaration says and where. Its body is left out: a proof that was found without a law
 /// is still one when the law is declared, and then a fresh check would use the law.
 fn statement(d: &Decl) -> String {
+    let statement = |f: &vow_core::FnDecl| {
+        let body = std::rc::Rc::new(vow_core::Term::Hole { span: vow_core::Span::NONE });
+        format!("{:?}", vow_core::FnDecl { body, ..f.clone() })
+    };
     match d {
-        Decl::Fn(f) => {
-            let body = std::rc::Rc::new(vow_core::Term::Hole { span: vow_core::Span::NONE });
-            format!("{:?}", vow_core::FnDecl { body, ..f.clone() })
-        }
+        Decl::Fn(_) | Decl::Rec(_) => d.fns().map(statement).collect(),
         _ => format!("{d:?}"),
     }
 }
@@ -111,8 +112,37 @@ const SLOTS: &[&[&str]] = &[
         "fn use(p: Pair) -> Eq(Bool, 0 <= size(first(p)), true) { auto }",
         "fn use(p: Pair) -> Eq(i64, first(p), 7) { refl(i64, 7) }",
     ],
+    // A group: one entry, but after an error each member with a good signature is declared.
+    &[
+        "rec { proc ping(n: i64) -> i64 { if n < 0 { 0 } else { pong(n - 1) } } proc pong(n: i64) -> i64 { ping(size(n)) } }",
+        "rec { proc pong(n: i64) -> i64 { ping(size(n)) } proc ping(n: i64) -> i64 { if n < 0 { 0 } else { pong(n - 1) } } }",
+        "rec { proc ping(n: i64) -> i64 { if n < 0 { 0 } else { pong(n - 1) } } proc pong(n: i64) -> i64 { ping(true) } }",
+        "rec { proc ping(n: i64) -> i64 { if n < 0 { 0 } else { pong(n - 1) } } proc pong(n: size) -> i64 { ping(1) } }",
+        "rec { proc ping(n: size) -> i64 { pong(n - 1) } proc pong(n: i64) -> i64 { 1 } }",
+        "rec { proc ping(n: i64) -> Bool { ? } proc pong(m: i64) -> i64 { ? } }",
+        "rec { proc ping(n: i64) -> i64 { ping(n) } }",
+        "",
+    ],
+    &[
+        "proc play(n: i64) -> i64 { let a = ping(n); pong(a) }",
+        "proc play(n: i64) -> i64 { pong(n) }",
+        "proc play(n: i64) -> i64 { ping(n) }",
+    ],
+    // The declarations that a `derive` stands for all have the position of its word.
+    &[
+        "type Suit { club(n: i64), heart } derive (free, clone)",
+        "type Suit { club(n: i64), heart } derive (clone)",
+        "type Suit { club(n: i64), heart(p: Pair) } derive (clone, free)",
+        "type Suit { club(n: 3), heart } derive (free, clone)",
+    ],
+    &[
+        "fn tidy(s: Suit) -> Unit { Suit.free(Suit.clone(s)) }",
+        "fn tidy(s: Suit) -> Unit { Suit.free(Suit.heart) }",
+        "fn tidy(s: Suit) -> Unit { Suit.clone(s) }",
+    ],
     &[
         "proc main() -> i64 { let p = Pair.pair(1, 2); io.print_i64(first(p)); 0 }",
+        "proc main() -> i64 { let p = Pair.pair(1, 2); let a = play(size(first(p))); ping(a) }",
         "proc main() -> i64 { let p = Pair.pair(1, 2); let h = use(p); size(first(p)) }",
         "proc main() -> i64 { let p = Pair.pair(1, 2); ghost let _: Eq(Bool, 0 <= twice(3), true) = auto; true }",
     ],
@@ -178,7 +208,7 @@ fn a_law_counts_only_in_the_files_where_auto_finds_it() {
             let mut env = fresh(true).with_memory(&memory);
             let mut last = None;
             for (file, src) in files.iter().enumerate() {
-                let (decls, _) = parse_file_partly(&mut globals, file as u32, src, &ParseOptions::default(), &mut Vec::new());
+                let (decls, _) = parse_file_partly(&mut globals, file as u32, src, &ParseOptions::default(), &mut Vec::new(), &mut Vec::new());
                 for d in &decls {
                     last = Some(env.check_decl(d));
                 }

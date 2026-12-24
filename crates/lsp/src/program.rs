@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use vow_core::{Decl, Name, Span, Term, TermRef};
+use vow_core::{Decl, FnDecl, Name, Span, Term, TermRef};
 
 use crate::names::{Binder, Names, Role, Site, SiteKind, Use, UseKind};
 
@@ -88,10 +88,21 @@ impl View {
     /// The declaration of the global `name` for a use in the file `from`. `f.unfold` is declared
     /// with `f`.
     pub fn global(&self, from: usize, name: &str) -> Option<Target> {
-        let find = |name: &str| self.visible(from).find_map(|f| self.files[f].names.declared_index(name).map(|s| Target::Site(f, s)));
+        let find = |name: &str| {
+            let mut unsure = None;
+            for f in self.visible(from) {
+                let names = &self.files[f].names;
+                let Some(s) = names.declared_index(name) else { continue };
+                if names.sites[s].kind != (SiteKind::Derived { certain: false }) {
+                    return Some(Target::Site(f, s));
+                }
+                unsure = unsure.or(Some(Target::Site(f, s)));
+            }
+            unsure
+        };
         find(name).or_else(|| {
             let f = find(name.strip_suffix(vow_core::builtins::UNFOLD_SUFFIX)?)?;
-            (self.site(f)?.kind == SiteKind::Fn).then_some(f)
+            matches!(self.site(f)?.kind, SiteKind::Fn | SiteKind::Derived { .. }).then_some(f)
         })
     }
 
@@ -139,11 +150,16 @@ impl View {
                 let whole = (last > 0 || variable.is_none()).then(|| self.global(from, &u.path)).flatten();
                 if let Some(g) = whole {
                     let site = self.site(g);
+                    let own = last + 1 - usize::from(site.is_some_and(|s| s.name != u.path));
                     if last > 0 && site.is_some_and(|s| s.kind == SiteKind::Constructor) {
                         owner(&mut out);
                         out.push(one(u.parts[last].clone(), g));
+                    } else if let Some(s) = site.filter(|s| own > 1 && matches!(s.kind, SiteKind::Derived { .. })) {
+                        // The type, and what is derived for it.
+                        let ty = s.name.rsplit_once('.').and_then(|(t, _)| self.global(from, t));
+                        out.extend(ty.map(|t| one(u.parts[0].start..u.parts[own - 2].end, t)));
+                        out.push(one(u.parts[own - 1].clone(), g));
                     } else {
-                        let own = last + 1 - usize::from(site.is_some_and(|s| s.name != u.path));
                         out.push(one(u.parts[0].start..u.parts[own - 1].end, g));
                     }
                 } else if let Some(v) = variable {
@@ -247,7 +263,10 @@ fn roots(d: &Decl) -> Vec<TermRef> {
     let types = |ps: &[vow_core::Param]| ps.iter().map(|p| p.ty.clone()).collect::<Vec<_>>();
     match d {
         Decl::Data(d) => types(&d.params).into_iter().chain(d.ctors.iter().flat_map(|c| types(&c.fields))).collect(),
-        Decl::Fn(f) => types(&f.params).into_iter().chain([f.ret.clone()]).chain(f.decreases.clone()).chain([f.body.clone()]).collect(),
+        Decl::Fn(_) | Decl::Rec(_) => {
+            let of = |f: &FnDecl| types(&f.params).into_iter().chain([f.ret.clone()]).chain(f.decreases.clone()).chain([f.body.clone()]).collect::<Vec<_>>();
+            d.fns().flat_map(of).collect()
+        }
         Decl::Extern(e) => types(&e.params).into_iter().chain([e.ret.clone()]).collect(),
         Decl::TypeConst(t) => types(&t.params),
         Decl::Axiom(a) => vec![a.ty.clone()],
@@ -301,16 +320,17 @@ impl Renaming {
         self.globals.get(old).map_or(old, String::as_str) == new
     }
 
-    /// Whether `new` is `old` with the new names, whatever its variables are called.
-    pub fn same(&self, old: &Decl, new: &Decl) -> bool {
+    /// Whether `new` is `old` with the new names, whatever its variables are called. In a `derived`
+    /// one the names of constructors and fields are in strings too, which it shows or reads.
+    pub fn same(&self, old: &Decl, new: &Decl, derived: bool) -> bool {
         let head = |d: &Decl| match d {
             Decl::Data(d) => format!("{:?} {:?}", d.sort, mults(&d.params)),
-            Decl::Fn(f) => format!("{:?} {:?} {}", f.kind, mults(&f.params), f.export),
+            Decl::Fn(_) | Decl::Rec(_) => d.fns().map(|f| format!("{:?} {:?} {};", f.kind, mults(&f.params), f.export)).collect(),
             Decl::Extern(e) => format!("{:?} {:?} {:?}", e.kind, mults(&e.params), e.link),
             Decl::TypeConst(t) => format!("{:?} {:?}", t.sort, mults(&t.params)),
             Decl::Axiom(_) => String::new(),
         };
-        if std::mem::discriminant(old) != std::mem::discriminant(new) || head(old) != head(new) || !self.global(old.name(), new.name()) {
+        if std::mem::discriminant(old) != std::mem::discriminant(new) || head(old) != head(new) || old.names().zip(new.names()).any(|(a, b)| !self.global(a, b)) {
             return false;
         }
         if let (Decl::Data(a), Decl::Data(b)) = (old, new) {
@@ -329,12 +349,23 @@ impl Renaming {
         }
         while let Some((a, b)) = open.pop() {
             let (x, y) = (children(&a), children(&b));
-            if x.len() != y.len() || !self.same_head(&a, &b) {
+            if x.len() != y.len() || !(self.same_head(&a, &b) || derived && self.same_words(&a, &b)) {
                 return false;
             }
             open.extend(x.into_iter().zip(y));
         }
         true
+    }
+
+    /// Whether two strings are the same but for the names in them.
+    fn same_words(&self, a: &Term, b: &Term) -> bool {
+        let (Term::Str { bytes: a, .. }, Term::Str { bytes: b, .. }) = (a, b) else { return false };
+        let (Ok(a), Ok(b)) = (std::str::from_utf8(a), std::str::from_utf8(b)) else { return false };
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let between = |s: &str| s.replace(word, "");
+        let words = |s: &str| s.split(|c| !word(c)).map(str::to_string).collect::<Vec<_>>();
+        let (x, y) = (words(a), words(b));
+        between(a) == between(b) && x.len() == y.len() && x.iter().zip(&y).all(|(a, b)| renamed(&self.constructor, a, b) || renamed(&self.field, a, b))
     }
 
     /// Whether two terms are the same but for the terms in them.

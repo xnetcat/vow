@@ -745,8 +745,9 @@ mod tests {
             for &f in &l.order {
                 let x = l.file(f).expect("file");
                 for decl in vow_syntax::parse_file(&mut globals, f, &x.text, &options).expect("parses") {
-                    let n = decl.name();
-                    assert!(x.path != format!("<std>/{file}") || **n == *prefix || n.starts_with(&format!("{prefix}.")), "{file} declares {n}");
+                    for n in decl.names() {
+                        assert!(x.path != format!("<std>/{file}") || **n == *prefix || n.starts_with(&format!("{prefix}.")), "{file} declares {n}");
+                    }
                 }
             }
         }

@@ -232,7 +232,19 @@ A map is at its worst just after it has grown: three blocks of twice the size, a
   around the block, less for each rare branch before it. Now what flows into a block is divided among the ways out of it,
   and a loop is left as often as it is entered. Three kinds of ways are rare: a test for one character, a negative
   number, and asking for memory and then looping, which is what making room in a container looks like. `maps` and `wordcount`
-  load a seventh less from memory.
+  load a seventh less from memory. A call of a function that does so most of the times that it is called is
+  as rare as doing it in place (`Asks::Room`). Where a loop has a kernel of vector instructions the kernel is thought to
+  do nearly all of it, and the loop that is left the rest.
+- **Values around rare calls** (`ra.rs`, `Save`). A value that was needed after any call could only be in one of the
+  registers that calls keep, or in memory. Now it may be in one that calls destroy, if they are rare: it is stored in front
+  of each and read again behind it. This is chosen where it costs less than memory: two instructions per call, against
+  one per use, half of one where the use can be an operand in memory, and none for arguments, which are moved anyway.
+  A pair of instructions that never runs has a price as well, for its size. And since nobody knows how often two loops
+  run that have nothing to do with each other, a value may cost at most an eighth of an instruction for each turn of a
+  loop that does not need it (`SPARE`): without that the search in `regex`, which calls a function for each place where
+  a match may begin, stored what only the making of its table needed. `deque` takes 8% fewer instructions, `sorting` 7%, `gzip` 5% and
+  `wordcount` 4%, and that one 5 to 10% fewer cycles.
+  `crates/backend/tests/pressure.rs` has random programs with more values than registers around calls of all kinds.
 - **Calls inside a recursion** (`middle.rs`, `thin.rs`). A loop inside a recursive function is a function of its own, so
   each step down took two calls; now the small one of the two is inlined into the other. A result that is always one of
   the arguments is not returned, and an argument that is the same constant everywhere is not passed. WebAssembly had this
@@ -284,9 +296,21 @@ The optimiser and the allocator:
 
 - Not inlining functions with loops into rare places: no clear gain.
 - Comparing with a byte in memory directly in `queens`, whose time goes to 30 million branches that nothing predicts.
-- Keeping a value in a register in one part of a function and in memory in another. A map operation would save four
-  or five loads. It is a large change to the register allocator.
+- Keeping a value in a register in one part of a function and in memory in another, other than around calls. For
+  `maps` it would not matter: with the values in registers around its rare calls it takes 1% fewer instructions and as
+  many cycles as before.
 - Keeping the length of a string in a register while a loop appends bytes: the loop would be 1.3 times as fast. It needs
-  loads to move across the branch that makes room.
-- Asking for memory in pieces of 2 MB: no difference.
+  loads to move across the branch that makes room. The capacity would still be read each time: the byte that is
+  written at an unknown index may be part of it, for all that the optimiser knows.
+- Asking for memory in pieces of 2 MB: no difference. (The heap asks for huge pages already, so what `maps` waits for
+  is memory that is in no cache, twice for each lookup, and not the translation of addresses.)
+- Straight-line code four numbers at a time, with AVX2. The tuned C for `nbody` gets 18% from it. As pairs of pairs, with
+  a test at each place whether the processor can, it brings little: in C with intrinsics, two at a time but for the square
+  roots and divisions, four of those at once take 8% fewer cycles, and 4% with the tests and the clearing of the upper
+  halves. That is on a Zen 2, which divides four numbers in the time of two; processors of Intel take twice as long for
+  four. To get more, each such function would need a second copy in which every instruction is one of AVX.
+- `nbody` with all positions, speeds and masses in one array, laid out for pairs: as fast as the plain program
+  (969 against 963 million cycles).
+- Two stores of 8 bytes that are read again as one pair: the processor waits 21 cycles until both are in the cache. The
+  cost model does not count this; no program here does it in a loop.
 - `std/text.vow` on top of `std/sort.vow`: checking each program with text would take ten times as long.

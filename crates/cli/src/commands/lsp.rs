@@ -61,11 +61,11 @@ pub fn query(argv: &[String]) -> Result<u8, Failure> {
             String::from_utf8(bytes).map_err(|_| Failure::Io(format!("{file} is not valid UTF-8")))?
         }
     };
+    let engine = Engine::new(Box::new(Driver), Driver.cache_dir(Some(Path::new(""))).as_deref().filter(|_| at.is_some()), true);
+    let mut session = Session::new(engine);
     let answer = match at {
-        None => Ok(query::symbols(file, &text)),
+        None => Ok(query::symbols(file, &text, &session.derived_in(file, &text))),
         Some((line, column)) => {
-            let engine = Engine::new(Box::new(Driver), Driver.cache_dir(Some(Path::new(""))).as_deref(), true);
-            let mut session = Session::new(engine);
             let path = identity(Path::new(file));
             session.engine.set_text(&path, file, text.as_str().into());
             query::at(&mut session, &path, file, line, column)
@@ -96,9 +96,9 @@ impl Rules for Loaded {
         crate::explain(d, file_of, &self.0)
     }
 
-    fn misplaced(&self, file: u32, decl: &Decl) -> Option<Diag> {
-        let package = self.0.file(file)?.package.as_ref().filter(|_| file != self.0.first_file)?;
-        crate::outside_package(package, decl)
+    fn misplaced(&self, file: u32, decl: &Decl) -> Vec<Diag> {
+        let package = self.0.file(file).filter(|_| file != self.0.first_file).and_then(|f| f.package.as_ref());
+        package.into_iter().flat_map(|p| decl.named().filter_map(|(name, span)| crate::outside_package(p, name, span))).collect()
     }
 }
 

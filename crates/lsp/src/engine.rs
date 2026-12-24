@@ -26,9 +26,10 @@ use std::rc::{Rc, Weak};
 use std::time::SystemTime;
 
 use vow_cache::{Cache, CachedEnv, Memory};
+use vow_core::builtins::UNFOLD_SUFFIX;
 use vow_core::{Decl, Diag, Name, Span};
 use vow_kernel::{sha256, Look};
-use vow_syntax::{parse_file_partly, Globals, ParseOptions};
+use vow_syntax::{derived_note, parse_file_partly, Derived, Globals, ParseOptions};
 
 use crate::host::{Host, Program, Rules};
 use crate::outline;
@@ -170,6 +171,9 @@ pub struct Report {
     pub text: Rc<str>,
     /// The declarations that the front end accepts.
     pub decls: Vec<Checked>,
+    /// What each `derive` stands for. Its declarations are among `decls`, right behind the type, and
+    /// their places are that of the word.
+    pub derived: Rc<[Derived]>,
     /// The front end's diagnostics.
     front: Vec<Diag>,
     /// The files that declare the names in question in `front`.
@@ -199,6 +203,7 @@ pub struct Front {
     pub file: u32,
     /// The declarations that it accepts.
     pub decls: Vec<Decl>,
+    pub derived: Vec<Derived>,
     pub diags: Vec<Diag>,
 }
 
@@ -213,6 +218,8 @@ struct Pass {
 struct Current {
     state: State,
     todo: std::vec::IntoIter<Decl>,
+    /// The types that did not check. What is derived for one of these would only repeat its error.
+    refused: HashSet<Name>,
     report: Report,
 }
 
@@ -252,6 +259,9 @@ pub struct Engine {
     pub panic_on: Option<String>,
 }
 
+/// The declarations of a text, what was derived in it, and what is wrong.
+type Parsed = (Vec<Rc<Decl>>, Rc<[Derived]>, Vec<Diag>);
+
 struct Looked {
     base: Hash,
     text: Rc<str>,
@@ -259,6 +269,8 @@ struct Looked {
     used: Rc<str>,
     front: Vec<Diag>,
     decls: Vec<Rc<Decl>>,
+    /// Behind these words stands text that is not in the file.
+    derived: Rc<[Derived]>,
     /// What is known before the first of `decls`, and after the first `done` of them.
     start: CachedEnv,
     checker: CachedEnv,
@@ -268,7 +280,8 @@ struct Looked {
 impl Looked {
     /// The declaration around `at`.
     fn index(&self, at: Span) -> Option<usize> {
-        self.decls.iter().position(|d| d.span().start <= at.start && at.end <= d.span().end)
+        let written = |s: Span| self.derived.iter().all(|d| d.span != s);
+        self.decls.iter().map(|d| d.span()).position(|s| s.start <= at.start && at.end <= s.end && written(s))
     }
 
     /// The declaration around `at` is not there, because of errors in it. The text with a hole for
@@ -276,7 +289,8 @@ impl Looked {
     fn with_holes(&self, at: Span) -> Option<Rc<str>> {
         let tokens = vow_syntax::tokens(&self.used);
         let around = |s: &Range<usize>| s.start <= at.start as usize && at.end as usize <= s.end;
-        let item = outline::items(&tokens).into_iter().map(|i| i.span).find(around)?;
+        // One wrong name in a group is in the way of all its procs.
+        let item = outline::items(&tokens).into_iter().map(|i| i.group.unwrap_or(i.span)).find(around)?;
         let mut text = self.used.to_string();
         for d in &self.front {
             let name = d.span.start as usize..d.span.end as usize;
@@ -343,13 +357,12 @@ fn quoted(message: &str) -> Option<&str> {
 }
 
 /// The names that `d` declares.
-fn declared(d: &Decl) -> Vec<Name> {
-    let mut out = vec![d.name().clone()];
-    match d {
-        Decl::Data(d) => out.extend(d.ctors.iter().map(|c| Name::from(format!("{}.{}", d.name, c.name)))),
-        Decl::Fn(f) if f.decreases.is_some() => out.push(format!("{}.unfold", f.name).into()),
-        _ => {}
+pub fn declared(d: &Decl) -> Vec<Name> {
+    let mut out: Vec<Name> = d.names().cloned().collect();
+    if let Decl::Data(d) = d {
+        out.extend(d.ctors.iter().map(|c| Name::from(format!("{}.{}", d.name, c.name))));
     }
+    out.extend(d.fns().filter(|f| f.decreases.is_some()).map(|f| Name::from(format!("{}{UNFOLD_SUFFIX}", f.name))));
     out
 }
 
@@ -695,8 +708,9 @@ impl Engine {
         let files = loaded.order().map(|file| {
             let visible: HashSet<u32> = file.visible.iter().copied().collect();
             let options = ParseOptions { allow_builtin: file.library, visible: Some(&visible) };
-            let (decls, diags) = parse_file_partly(&mut globals, file.file, &file.text, &options, &mut Vec::new());
-            Front { file: file.file, decls, diags }
+            let mut derived = Vec::new();
+            let (decls, diags) = parse_file_partly(&mut globals, file.file, &file.text, &options, &mut Vec::new(), &mut derived);
+            Front { file: file.file, decls, derived, diags }
         });
         files.collect()
     }
@@ -737,7 +751,7 @@ impl Engine {
         let mut state = State { globals: Globals::with_builtins(), checker, given: HashSet::new(), broken: false, broken_law: false };
         for (i, (_, text)) in self.host.prelude().iter().enumerate() {
             let options = ParseOptions { allow_builtin: true, visible: None };
-            let (decls, _) = parse_file_partly(&mut state.globals, i as u32, text, &options, &mut Vec::new());
+            let (decls, _) = parse_file_partly(&mut state.globals, i as u32, text, &options, &mut Vec::new(), &mut Vec::new());
             for d in &decls {
                 let _ = state.checker.check_decl(d);
                 state.given.extend(declared(d));
@@ -809,45 +823,53 @@ impl Engine {
         assert!(!asked.is_some_and(|p| file.text.contains(p)), "a test asked for a panic");
         let visible: HashSet<u32> = file.visible.iter().copied().collect();
         let options = ParseOptions { allow_builtin: file.library, visible: Some(&visible) };
-        let (decls, front) = parse_file_partly(&mut state.globals, file.file, &file.text, &options, &mut Vec::new());
+        let mut derived = Vec::new();
+        let (decls, front) = parse_file_partly(&mut state.globals, file.file, &file.text, &options, &mut Vec::new(), &mut derived);
         let named = front.iter().filter_map(|d| quoted(&d.message));
         let declared_in = named.filter_map(|n| Some((n.to_string(), state.globals.file_of(n)?))).collect();
         if !front.is_empty() {
             state.broken = true;
-            let good: HashSet<&str> = decls.iter().map(|d| &**d.name()).collect();
+            let good: HashSet<&str> = decls.iter().flat_map(Decl::names).map(|n| &**n).collect();
             let names = outline::names(&file.text);
             state.broken_law |= names.iter().any(|n| is_law(n) && !good.contains(n.as_str()));
         }
         // A text that nobody saved is not worth a place on disk.
         let path = self.files.paths.get(file.file as usize);
         state.checker.write_results(path.and_then(|p| self.open.get(p)).is_none_or(|d| d.saved));
-        let report = Report { file: file.file, text: file.text.clone(), decls: Vec::new(), front, declared_in };
-        Current { state, todo: decls.into_iter(), report }
+        let report = Report { file: file.file, text: file.text.clone(), decls: Vec::new(), derived: derived.into(), front, declared_in };
+        Current { state, todo: decls.into_iter(), refused: HashSet::new(), report }
     }
 
     fn check(&mut self, current: &mut Current, decl: Decl) -> Result<Checked, ()> {
         let State { globals, checker, given, broken, broken_law } = &mut current.state;
         let decl = Rc::new(decl);
+        let from = current.report.derived.iter().find(|d| d.span == decl.span());
+        if from.is_some_and(|d| current.refused.contains(&*d.data)) {
+            return Ok(Checked { decl, elab: None, diags: Vec::new(), skipped: true });
+        }
         // A name that some file declares and that the checkers never saw.
         let missing = |n: &Name| !given.contains(n) && globals.file_of(n).is_some();
         if *broken && vow_kernel::deps(&decl).iter().any(missing) {
             return Ok(Checked { decl, elab: None, diags: Vec::new(), skipped: true });
         }
         let span = decl.span();
-        let text = current.report.text.get(span.start as usize..span.end as usize).unwrap_or_default();
-        if self.panicked.contains(text) {
+        let text = match from {
+            Some(d) => format!("{} in {}", decl.name(), d.text),
+            None => current.report.text.get(span.start as usize..span.end as usize).unwrap_or_default().to_string(),
+        };
+        if self.panicked.contains(&text) {
             *broken = true;
             let message = format!("internal error: checking `{}` failed", decl.name());
             let d = Diag::new(vow_kernel::codes::E_INTERNAL, span, message);
             return Ok(Checked { decl, elab: None, diags: vec![d], skipped: true });
         }
-        let asked = self.panic_on.as_deref() == Some(&**decl.name());
+        let asked = decl.names().any(|n| self.panic_on.as_deref() == Some(&**n));
         let result = catch_unwind(AssertUnwindSafe(|| {
             assert!(!asked, "a test asked for a panic");
             checker.check_decl(&decl)
         }));
         let Ok(result) = result else {
-            self.panicked.insert(text.to_string());
+            self.panicked.insert(text);
             return Err(());
         };
         given.extend(declared(&decl));
@@ -857,6 +879,12 @@ impl Engine {
                 use vow_kernel::codes::{E_AUTO_UNPROVED, E_DECREASES_UNPROVED};
                 if *broken_law {
                     diags.retain(|d| d.code != E_AUTO_UNPROVED && d.code != E_DECREASES_UNPROVED);
+                }
+                if let Some(from) = from {
+                    diags = diags.into_iter().map(|d| d.note(derived_note(&from.word))).collect();
+                }
+                if let Decl::Data(d) = &*decl {
+                    current.refused.insert(d.name.clone());
                 }
                 Checked { decl, elab: None, diags, skipped: false }
             }
@@ -885,7 +913,7 @@ impl Engine {
                 diags.push(loaded.ours(&program.rules.explain(theirs, &file_of)));
             }
             if r.front.is_empty() && !partly {
-                let misplaced = r.decls.iter().filter_map(|c| program.rules.misplaced(*n, &c.decl));
+                let misplaced = r.decls.iter().flat_map(|c| program.rules.misplaced(*n, &c.decl));
                 diags.extend(misplaced);
             }
         }
@@ -948,20 +976,19 @@ impl Engine {
         let base = before.checked_sub(1).and_then(|i| stages.get(i)).map_or([0; 32], |s| s.key);
         // The front end was here before, if this is the text of the last analysis.
         let known = stages.get(before).filter(|s| *s.report.text == **text);
-        let known: Option<(Vec<Rc<Decl>>, Vec<Diag>)> =
-            known.map(|s| (s.report.decls.iter().map(|c| c.decl.clone()).collect(), s.report.front.clone()));
+        let known = known.map(|s| &s.report).map(|r| (r.decls.iter().map(|c| c.decl.clone()).collect(), r.derived.clone(), r.front.clone()));
         let stages = stages[..before.min(stages.len())].to_vec();
 
         let mut looked = match self.looked.take().filter(|l| l.base == base && l.text == *text) {
             Some(l) => l,
             None => {
                 let state = self.state_after(&loaded, &stages, before)?;
-                let (decls, front, mut start) = match known {
-                    Some((decls, front)) => (decls, front, state.checker),
+                let ((decls, derived, front), mut start) = match known {
+                    Some(front) => (front, state.checker),
                     None => self.front_of(state, own, text),
                 };
                 start.write_results(false);
-                Looked { base, text: text.clone(), used: text.clone(), front, decls, checker: copy(&start), start, done: 0 }
+                Looked { base, text: text.clone(), used: text.clone(), front, decls, derived, checker: copy(&start), start, done: 0 }
             }
         };
         let span = Span { file: own.file, start: at.start as u32, end: at.end as u32 };
@@ -973,7 +1000,7 @@ impl Engine {
             }
             let Some(used) = looked.with_holes(span) else { break };
             let state = self.state_after(&loaded, &stages, before)?;
-            (looked.decls, looked.front, _) = self.front_of(state, own, &used);
+            ((looked.decls, looked.derived, looked.front), _) = self.front_of(state, own, &used);
             (looked.used, looked.checker, looked.done) = (used, copy(&looked.start), 0);
             index = looked.index(span);
         }
@@ -997,11 +1024,40 @@ impl Engine {
         seen
     }
 
+    /// What every `derive` stands for in `file`, with this text, of the program of the open file
+    /// `path`. `None` when the program does not have it, or `stop` said so.
+    pub fn derived(&mut self, path: &Path, file: u32, text: &Rc<str>, stop: &dyn Fn() -> bool) -> Option<Rc<[Derived]>> {
+        let of = |r: &Report| (r.file == file && r.text == *text).then(|| r.derived.clone());
+        while !stop() {
+            let root = &self.open.get(path)?.root;
+            if !root.stale {
+                let stages = root.pass.iter().flat_map(|p| &p.stages).chain(root.analysis.iter().flat_map(|a| &a.stages));
+                let current = root.pass.iter().filter_map(|p| p.current.as_ref()).map(|c| &c.report);
+                if let Some(found) = stages.map(|s| &s.report).chain(current).find_map(of) {
+                    return Some(found);
+                }
+            }
+            if !self.is_pending(path) {
+                return None;
+            }
+            self.step_root(path);
+        }
+        None
+    }
+
+    /// [`Engine::derived`] as far as it is known without any work, for some text that `file` had.
+    pub fn derived_before(&self, path: &Path, file: u32) -> Option<Rc<[Derived]>> {
+        let root = &self.open.get(path)?.root;
+        let stages = root.pass.iter().flat_map(|p| &p.stages).chain(root.analysis.iter().flat_map(|a| &a.stages));
+        let current = root.pass.iter().filter_map(|p| p.current.as_ref()).map(|c| &c.report);
+        current.chain(stages.map(|s| &s.report)).find(|r| r.file == file).map(|r| r.derived.clone())
+    }
+
     /// What the front end makes of `text` in the place of the text of `file`.
-    fn front_of(&self, state: State, file: &LoadedFile, text: &Rc<str>) -> (Vec<Rc<Decl>>, Vec<Diag>, CachedEnv) {
+    fn front_of(&self, state: State, file: &LoadedFile, text: &Rc<str>) -> (Parsed, CachedEnv) {
         let file = LoadedFile { text: text.clone(), path: String::new(), visible: file.visible.clone(), ..*file };
         let current = self.open_file(state, &file);
-        (current.todo.map(Rc::new).collect(), current.report.front, current.state.checker)
+        ((current.todo.map(Rc::new).collect(), current.report.derived, current.report.front), current.state.checker)
     }
 
     /// The state after the first `count` files of `loaded`, for which `stages` were made.

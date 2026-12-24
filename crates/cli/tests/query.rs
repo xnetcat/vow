@@ -145,11 +145,42 @@ fn wrong_questions() {
     }
 }
 
-/// The guide for agents shows what is really printed.
+/// The procs of a group are declarations of their own, and what `derive` writes is listed with
+/// the place of its word.
 #[test]
-fn the_guide_shows_real_answers() {
-    let guide = include_str!("../../../docs/AGENT_GUIDE.md");
-    let part = guide.split("## Asking instead of reading").nth(1).and_then(|p| p.split("\n## ").next()).expect("the section");
+fn groups_and_derived_functions() {
+    let text = "type P { p(x: i64) } derive (eq, show)\n\nrec {\n  // One.\n  proc a(n: i64) -> P { b(n) }\n  proc b(k: i64) -> P { let r = a(k - 1); P.p(r.x) }\n}\n\nfn c(v: P) -> Bool { P.eq(v, v) }\n";
+    file("forms.vow", text);
+    let (status, out, _) = query(&["forms.vow", "--symbols"]);
+    assert_eq!(status, 0);
+    let expected = "1: type P { p(x: i64) }
+1: fn P.eq(a: P, b: P) -> Bool  // derive
+1: fn P.eq_true(a: P, b: P, ghost h: Eq(Bool, P.eq(a, b), true)) -> Eq(P, a, b)  // derive
+1: fn P.show(x: P) -> Str  // derive
+// One.
+5: proc a(n: i64) -> P
+6: proc b(k: i64) -> P
+9: fn c(v: P) -> Bool
+";
+    assert_eq!(out, expected);
+    let all = json(&["forms.vow", "--symbols", "--json"]);
+    let symbols = all.get("symbols").items();
+    let names = |all: &[Value]| all.iter().map(|d| d.get("name").as_str().expect("a name").to_string()).collect::<Vec<_>>();
+    assert_eq!(names(symbols), ["P", "a", "b", "c"]);
+    let derived = symbols[0].get("derived").items();
+    assert_eq!(names(derived), ["P.eq", "P.eq_true", "P.show"]);
+    assert_eq!((derived[0].get("line").as_int(), derived[0].get("column").as_int()), (Some(1), Some(30)));
+    let (_, out, _) = query(&["forms.vow", "--at", "6:49"]);
+    assert_eq!(out, "forms.vow:6:49: `r.x`\ntype: i64\ngoal: i64\ndeclared: forms.vow:1:12\nscope:\n  k: i64\n  r: P\n");
+    let (_, out, _) = query(&["forms.vow", "--at", "9:25"]);
+    assert_eq!(out, "forms.vow:9:22: `P.eq(v, v)`\ntype: Bool\nname: fn P.eq(a: P, b: P) -> Bool\ndeclared: forms.vow:1:30\nscope:\n  v: P\n");
+}
+
+/// The language reference shows what is really printed.
+#[test]
+fn the_reference_shows_real_answers() {
+    let guide = include_str!("../../../docs/LANGUAGE.md");
+    let part = guide.split("\n### `vow lsp` and `vow query`\n").nth(1).and_then(|p| p.split("\n## ").next()).expect("the section");
     let blocks: Vec<(&str, &str)> = part.split("\n```").skip(1).step_by(2).filter_map(|b| b.split_once('\n')).collect();
     let program = blocks.iter().find(|b| b.0 == "vow-error").expect("the program").1;
     file("prog.vow", &format!("{program}\n"));

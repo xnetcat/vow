@@ -85,6 +85,7 @@ that make a vector longer check the size and stop the program when memory runs o
 | `vec.update(T, v, i, f, lo, hi)` | Replaces element `i` by what `f` makes of it. The length is proved to stay (`vec.Sized`). |
 | `vec.truncate(T, v, n, drop)`, `vec.free_all(T, v, drop)` | Give elements to `drop`, from the end: those from `n` on, or all of them; `free_all` also frees the vector. |
 | `vec.each(T, v, run)` | A proc that calls `run(i, x)` for every element, in order. |
+| `vec.drain(T, v, run)` | A proc that gives every element to `run`, from the end, and frees the memory: `vec.free_all` for elements that a proc has to give back, such as files and stored functions. |
 | `vec.fold(T, A, v, start, f)` | `f(.. f(f(start, x0), x1) .., xn)`. |
 
 `std/eq.vow` has the lemmas `eq.sym`, `eq.trans`, `eq.cong` and `eq.subst` for equations between values of
@@ -186,6 +187,27 @@ function ends, and that a key that is found is the one that was looked for. That
 that is in the map is found is tested (against a model, with keys that collide and that wrap
 around the end of the index), not proved. A map holds at most 3221225472 keys; one more ends the
 program like running out of memory.
+
+### What `derive` uses
+
+`derive` ([`LANGUAGE.md`](LANGUAGE.md) 5.8) writes functions such as `Job.clone` that call one for each field. Those for containers are
+there for any program:
+
+| Function | What it does |
+|---|---|
+| `vec.clone(T, v, f)`, `list.clone`, `map.clone`, `intmap.clone` | A copy, with what `f: (ref x: T) -> T` makes of each element or value. |
+| `vec.eq(T, a, b, f)`, `list.eq`, `map.eq`, `intmap.eq` | Whether both have equal elements by `f: (ref a: T, ref b: T) -> Bool`; two maps are equal when they have the same keys with equal values, in any order. |
+| `vec.cmp(T, a, b, f)`, `list.cmp` | -1, 0 or 1 by the first elements that differ; what is shorter comes first. |
+| `vec.show(T, v, f)`, `list.show`, `map.show`, `intmap.show` | `[1, 2]` or `{"a": 1}`, with the text that `f` makes of each. |
+| `list.drain(T, l, run)`, `map.drain`, `intmap.drain` | Like `vec.drain`. |
+
+Each has another one that ends in `_with` and takes a proc. `option.Option` and `option.Owned` have `option.Option.eq`,
+`option.Owned.clone` and so on, which `derive` wrote.
+
+`std/hash.vow` has the hashes: `hash.add(h, x)` is the hash of what gave `h` and then the number `x`, and `hash.of_bool`, `of_float`,
+`of_vec`, `of_list`, `of_option` and `of_owned` those of values; a string has `table.hash_str`. They are made for keys of
+`table.Table(K, V)`, with `K.eq` and `K.hash` of a type `K` of your own, and depend on the secret of the process, so they are no use in
+a file. There is none for a map.
 
 ### `std/sort.vow`
 

@@ -3,17 +3,18 @@
 //! What is before the cursor counts. To learn a type there, the declaration is cut off behind
 //! the value in question and closed so that it parses ([`closed`]); the checker then looks at that.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 
 use vow_core::builtins::UNFOLD_SUFFIX;
-use vow_syntax::Tok;
+use vow_syntax::{tree_text, Derived, Tok, DERIVE_WORDS};
 
-use crate::names::{Names, Role, SiteKind, UseKind};
+use crate::names::{derived, Names, Role, SiteKind, UseKind};
 use crate::outline::{self, range};
-use crate::program::{Target, View};
-use crate::session::{one_line, Session, Stop, Stopped};
+use crate::program::{FileView, Target, View};
+use crate::session::{one_line, written, Session, Stop, Stopped};
 
 /// What a completion is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +24,8 @@ pub enum Kind {
     Site(SiteKind),
     /// The first part of longer names.
     Module,
+    /// A word of the language.
+    Word,
 }
 
 #[derive(Clone, Debug)]
@@ -86,7 +89,8 @@ fn names_parameter(names: &Names, at: usize) -> bool {
 }
 
 /// `text` up to `cut`, the end of a value in its last declaration, and then what is missing so that
-/// this declaration parses. What follows is left out: nothing before it depends on it.
+/// this declaration parses. What follows is left out: nothing before it depends on it, but for the
+/// other procs of a group, which stay with their signatures.
 pub fn closed(text: &str, cut: usize) -> String {
     let before = &text[..cut];
     let tokens = vow_syntax::tokens(before);
@@ -149,6 +153,18 @@ pub fn closed(text: &str, cut: usize) -> String {
     if matches!(item.kind, outline::Kind::Fn | outline::Kind::Proc) && !body {
         out.push_str(if arrow { " { ? }" } else { " -> Unit { ? }" });
     }
+    if let Some(group) = item.group {
+        let names = Names::of(text.into());
+        for (i, other) in names.items.iter().enumerate() {
+            if other.span.start >= cut && other.group.as_ref().is_some_and(|g| g.start == group.start) {
+                let short = format!(" {} {{ ? }}", names.signature(i));
+                if tree_text(&short).is_ok() {
+                    out.push_str(&short);
+                }
+            }
+        }
+        out.push_str(" }");
+    }
     out
 }
 
@@ -170,10 +186,22 @@ impl Session {
         // What would a name be here?
         let marked: Rc<str> = format!("{}zz{}", &text[..start], text[at..].trim_start_matches(word)).into();
         let names = Names::of(marked);
+        if let Some(clause) = names.clauses.iter().find(|c| c.inside.start <= start && start <= c.inside.end) {
+            let owner = names.item_at(start).and_then(|i| names.items[i].name.as_ref()).map_or("", |n| &n.0);
+            let left = DERIVE_WORDS.iter().filter(|w| clause.words.iter().all(|(there, _)| there != *w) && w.starts_with(&text[start..at]));
+            let items = left.map(|w| {
+                let functions: Vec<String> = derived(w).iter().filter(|f| f.1).map(|f| format!("{owner}.{}", f.0)).collect();
+                Completion { label: w.to_string(), kind: Kind::Word, detail: functions.join(", "), comment: String::new() }
+            });
+            return Ok(Some(Completions { range: start..at, items: items.collect() }));
+        }
         let Some((u, part)) = names.use_at(start + 1) else { return Ok(None) };
         if names_parameter(&names, start) {
             return Ok(None);
         }
+        let texts: HashMap<u32, Rc<[Derived]>> = view.files.iter().filter_map(|f| Some((f.file, self.engine.derived_before(path, f.file)?))).collect();
+        let written = |f: &FileView, data: &str| written(texts.get(&f.file).map_or(&[], |t| t), data);
+        let globals = |prefix: &str| globals(&view, prefix, u.at().start, &written);
         let mut items = match &u.kind {
             UseKind::Constructor if part == 0 => {
                 let Some(m) = names.matches.iter().filter(|m| m.arms.contains(&start)).min_by_key(|m| m.arms.len()) else { return Ok(None) };
@@ -199,7 +227,7 @@ impl Session {
                     let data = self.data_at(path, &text, base, Some(part - 1), stop)?;
                     items = data.map(|d| fields(&view, &d)).unwrap_or_default();
                 }
-                items.extend(globals(&view, &prefix, u.at().start));
+                items.extend(globals(&prefix));
                 items
             }
             UseKind::Path { .. } => {
@@ -210,7 +238,7 @@ impl Session {
                     comment: String::new(),
                 });
                 let mut items: Vec<Completion> = variables.collect();
-                let globals = globals(&view, "", u.at().start);
+                let globals = globals("");
                 // A variable hides the global with its name, but not longer names.
                 items.extend(globals.into_iter().filter(|g| g.kind == Kind::Module || !names.variables_at(start).iter().any(|b| b.name == g.label)));
                 items
@@ -255,6 +283,15 @@ impl Session {
             let file = target.map(|t| view.place(t).0).unwrap_or_else(|| view.root());
             let item = &file.names.items[site.item];
             let constructor = site.kind == SiteKind::Constructor;
+            if let SiteKind::Derived { .. } = site.kind {
+                let texts = self.engine.derived(path, file.file, &file.names.text, stop);
+                if texts.is_none() && stop() {
+                    return Err(Stopped);
+                }
+                let all = written(texts.as_deref().unwrap_or_default(), site.name.rsplit_once('.').map_or("", |n| n.0));
+                let label = all.into_iter().find(|w| w.0 == site.name).map(|w| w.1);
+                return Ok(label.map(|label| Call { parameters: parameters(&label), label, comment: String::new(), active }));
+            }
             let label = one_line(if constructor { &file.names.text[site.whole.clone()] } else { file.names.signature(site.item) });
             let comment = file.names.comment_above(item.span.start);
             return Ok(Some(Call { parameters: parameters(&label), label, comment, active }));
@@ -300,23 +337,35 @@ fn parameters(label: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// The names under `prefix` that can be used in the root of `view`, before byte `at`.
-fn globals(view: &View, prefix: &str, at: usize) -> Vec<Completion> {
+/// What a file derives for a type: names and declarations.
+type Written<'a> = &'a dyn Fn(&FileView, &str) -> Vec<(String, String)>;
+
+/// The names under `prefix` that can be used in the root of `view`, before byte `at`. `written`
+/// tells what a file derives for a type.
+fn globals(view: &View, prefix: &str, at: usize, written: Written) -> Vec<Completion> {
     let mut out: Vec<Completion> = Vec::new();
     let mut modules = std::collections::BTreeSet::new();
     let mut known = std::collections::HashSet::new();
     for f in view.visible(view.root) {
         let names = &view.files[f].names;
         for site in &names.sites {
-            // What is declared further down cannot be used yet, but for a function in its own body.
+            // What is declared further down cannot be used yet, but for a function in its own body,
+            // and the procs of a group.
             let item = &names.items[site.item];
-            let own = item.span.contains(&at) && matches!(site.kind, SiteKind::Fn | SiteKind::Type);
+            let own = item.span.contains(&at) && matches!(site.kind, SiteKind::Fn | SiteKind::Proc | SiteKind::Type);
+            let own = own || item.group.as_ref().is_some_and(|g| g.contains(&at));
             if f == view.root && item.span.end > at && !own {
                 continue;
             }
             let Some(rest) = site.name.strip_prefix(prefix) else { continue };
             if let Some((module, _)) = rest.split_once('.') {
                 modules.insert(module.to_string());
+            } else if let SiteKind::Derived { certain } = site.kind {
+                let data = site.name.rsplit_once('.').map_or("", |n| n.0);
+                let detail = written(&view.files[f], data).into_iter().find(|w| w.0 == site.name).map(|w| w.1);
+                if (certain || detail.is_some()) && known.insert(rest.to_string()) {
+                    out.push(Completion { label: rest.to_string(), kind: Kind::Site(site.kind), detail: detail.unwrap_or_default(), comment: String::new() });
+                }
             } else if known.insert(rest.to_string()) {
                 let constructor = site.kind == SiteKind::Constructor;
                 let signature = one_line(if constructor { &names.text[site.whole.clone()] } else { names.signature(site.item) });
@@ -412,12 +461,21 @@ mod tests {
             ("proc f(x: P) -> i64 { loop (a: P = x) -> i64 { a", " } }"),
             ("fn f(x: P, ghost h: Eq(Bool, x", ")) -> Unit { ? }"),
             ("fn a() -> i64 { 1 }\nfn f(x: P) -> Q(x", ") { ? }"),
+            ("rec { proc a() -> i64 { 1 } proc f(x: P) -> i64 { x", " } }"),
         ];
         for (text, end) in cases {
             let whole = closed(&format!("{text}.b + ("), text.len());
             assert_eq!(whole, format!("{text}{end}"));
             assert!(vow_syntax::tree_text(&whole).is_ok(), "{whole}");
         }
+    }
+
+    #[test]
+    fn the_rest_of_a_group_stays_with_its_signatures() {
+        let text = "rec {\n  proc a(n: i64) -> i64 { let o = c(n); o.x\n  }\n  proc b(\n  export proc c(n: i64) -> P { a(n) }\n}\nfn d() -> i64 { 1 }";
+        let whole = closed(text, text.find("o.x").unwrap_or_default() + 1);
+        assert_eq!(whole, "rec {\n  proc a(n: i64) -> i64 { let o = c(n); o } export proc c(n: i64) -> P { ? } }");
+        assert!(vow_syntax::tree_text(&whole).is_ok());
     }
 
     #[test]

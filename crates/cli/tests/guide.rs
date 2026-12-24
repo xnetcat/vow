@@ -248,7 +248,7 @@ fn uncommented(line: &str) -> &str {
 /// Every declaration of a standard library file as `(name, header)`: the text up to the
 /// body or `;`, without `builtin`, on one line.
 fn declarations(source: &str) -> Vec<(String, String)> {
-    let code: String = source.lines().map(|l| uncommented(l).to_string() + " ").collect();
+    let code: String = source.lines().map(|l| without_literals(uncommented(l)) + " ").collect();
     let words: Vec<&str> = code.split_whitespace().collect();
     let code = words.join(" ");
     let (mut out, mut depth, mut start, mut body) = (Vec::new(), 0i32, 0, false);
@@ -278,6 +278,26 @@ fn declarations(source: &str) -> Vec<(String, String)> {
             '}' if body && depth == 1000 => (depth, body, start) = (0, false, i + 1),
             '}' => depth -= 1,
             _ => {}
+        }
+    }
+    out
+}
+
+/// `line` with every string and byte literal empty, for the brackets in them.
+fn without_literals(line: &str) -> String {
+    let (mut out, mut quote, mut chars) = (String::new(), None, line.chars());
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(_) if c == '\\' => drop(chars.next()),
+            Some(q) if c != q => {}
+            Some(_) => {
+                quote = None;
+                out.push(c);
+            }
+            None => {
+                quote = matches!(c, '"' | '\'').then_some(c);
+                out.push(c);
+            }
         }
     }
     out

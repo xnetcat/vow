@@ -22,6 +22,8 @@ pub(crate) enum Class {
     Int,
     /// An `F64` in every constructor that uses the slot.
     Float,
+    /// Two slots in one register: no slot of a value is this, only what `slp.rs` makes.
+    Pair,
 }
 
 pub(crate) struct Layout {

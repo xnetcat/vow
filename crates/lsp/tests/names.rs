@@ -9,8 +9,8 @@ use std::rc::Rc;
 use support::{at_once, repository};
 use vow_cli::{load, FIRST_USER_FILE, STD_FILES};
 use vow_core::Decl;
-use vow_lsp::names::{Names, Role, UseKind};
-use vow_syntax::{parse_file, Globals, ParseOptions};
+use vow_lsp::names::{derived, Names, Role, SiteKind, UseKind};
+use vow_syntax::{parse_file, parse_file_expanding, Globals, ParseOptions, DERIVE_WORDS};
 
 /// All programs of the repository, those of the library included.
 fn programs() -> Vec<PathBuf> {
@@ -152,4 +152,48 @@ fn places_are_in_the_text_whatever_it_is() {
             }
         }
     });
+}
+
+/// The table of what each word of `derive` writes is that of the compiler, but for helpers.
+#[test]
+fn derived_functions_are_those_of_the_compiler() {
+    let own = "import \"std/vec.vow\";\nimport \"std/hash.vow\";\nimport \"std/json.vow\";
+type Plain { a(n: i64, b: Bool), b } derive (free, clone, eq, cmp, hash, show, json)
+type Owned : Own { end, more(s: Str, next: Owned) } derive (free, clone, eq, cmp, hash, show, json)
+type Nested : Own { node(kids: vec.Vec(Nested)) } derive (free, clone, eq, cmp, hash, show, json)
+type Pair(A: Own, B: Type) : Own { pair(a: A, b: B) } derive (free, clone, eq, cmp, hash, show, json)
+";
+    let loaded = load::load("own.vow", Some(own.into()), FIRST_USER_FILE).expect("the text is given");
+    let mut globals = Globals::with_builtins();
+    for (i, (_, t)) in STD_FILES.iter().enumerate() {
+        parse_file(&mut globals, i as u32, t, &ParseOptions { allow_builtin: true, visible: None }).expect("it parses");
+    }
+    let mut last = Vec::new();
+    for n in &loaded.order {
+        let options = ParseOptions { allow_builtin: true, visible: None };
+        last = parse_file_expanding(&mut globals, *n, &loaded.file(*n).expect("a file").text, &options).unwrap_or_else(|e| panic!("{e:?}")).1;
+    }
+    assert_eq!(last.len(), 4 * DERIVE_WORDS.len());
+    let names = Names::of(own.into());
+    let mut unsure: HashSet<String> = HashSet::new();
+    for d in &last {
+        let written: HashSet<String> = Names::of(d.text.as_str().into()).items.iter().filter_map(|i| i.name.clone()).map(|n| n.0).collect();
+        let sites = names.sites.iter().filter(|s| s.at.start == d.span.start as usize && s.at.end == d.span.end as usize);
+        let sites: HashMap<&str, SiteKind> = sites.map(|s| (s.name.as_str(), s.kind)).collect();
+        assert_eq!(sites.len(), derived(&d.word).len());
+        for (name, kind) in &sites {
+            let there = written.contains(*name);
+            assert!(there || *kind == SiteKind::Derived { certain: false }, "{name}");
+            if there && *kind == (SiteKind::Derived { certain: false }) {
+                unsure.insert(name.rsplit('.').next().unwrap_or_default().to_string());
+            }
+        }
+        for name in written.iter().filter(|n| !sites.contains_key(n.as_str())) {
+            let helper = ["Spine", "which", "eq_same"].iter().any(|h| name.ends_with(h)) || name.contains("_onto") || name.contains("_back");
+            assert!(helper, "`{name}`, which `{}` writes, is not known", d.word);
+        }
+    }
+    // Every name of the table is written for one of these types.
+    let all = DERIVE_WORDS.iter().flat_map(|w| derived(w)).filter(|f| !f.1).count();
+    assert_eq!(unsure.len(), all, "{unsure:?}");
 }

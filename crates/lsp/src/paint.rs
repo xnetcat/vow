@@ -49,7 +49,7 @@ pub type Word = (Range<usize>, Kind, bool);
 fn of_site(kind: SiteKind) -> Kind {
     match kind {
         SiteKind::Type => Kind::Type,
-        SiteKind::Fn | SiteKind::Proc | SiteKind::Axiom => Kind::Function,
+        SiteKind::Fn | SiteKind::Proc | SiteKind::Axiom | SiteKind::Derived { .. } => Kind::Function,
         SiteKind::Constructor => Kind::Constructor,
     }
 }
@@ -70,7 +70,9 @@ pub fn words(view: &View) -> Vec<Word> {
         end = at.end.max(end);
         let next = |tok: &Tok| names.tokens.get(i + 1).is_some_and(|n| n.tok == *tok);
         let kind = match &t.tok {
-            // Names come below; these two are words of the language only at one place.
+            // Names come below; these are words of the language only at one place.
+            Tok::Ident(w) if w == "derive" && names.clauses.iter().any(|c| c.keyword == at) => Kind::Keyword,
+            Tok::Ident(w) if w == "rec" && names.items.iter().any(|i| i.group.as_ref().is_some_and(|g| g.start == at.start)) => Kind::Keyword,
             Tok::Ident(w) if w == "par" && next(&Tok::Let) => Kind::Keyword,
             Tok::Ident(w) if w == "spawn" && matches!(names.tokens.get(i + 1).map(|n| &n.tok), Some(Tok::Ident(_))) => Kind::Keyword,
             Tok::Ident(_) | Tok::Error | Tok::Eof => continue,

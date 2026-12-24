@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use vow_core::builtins::UNFOLD_SUFFIX;
-use vow_core::{Decl, Diag, FnDecl, Name, Span, Term};
+use vow_core::{Decl, Diag, FnDecl, Name, RecDecl, Span, Term};
 use vow_kernel::sha256;
 
 use crate::{on_stack_for, ser, stack, CachedEnv, Hash, Sem, INLINE_DEPTH};
@@ -56,9 +56,9 @@ enum Outcome {
     /// must still have the revisions that `added` is the hash of, and its semantic hash,
     /// unless something it depends on failed.
     Checked { elab: Rc<[u8]>, names: Rc<[Name]>, added: Hash, sem: Option<Hash> },
-    /// It failed: the diagnostics relative to its position, the laws there were, and whether the
-    /// kernel registered it by its signature.
-    Failed { diags: Rc<[Diag]>, laws: Hash, registered: bool },
+    /// It failed: the diagnostics relative to its position, the laws there were, and the names
+    /// that the kernel registered by their signatures: of a group, those whose signature is right.
+    Failed { diags: Rc<[Diag]>, laws: Hash, registered: Rc<[Name]> },
 }
 
 impl Memory {
@@ -132,21 +132,22 @@ fn entry(out: &mut Vec<u8>, name: &str, h: &Hash) {
 
 /// The names that `d` declares.
 fn declared(d: &Decl) -> Vec<Name> {
-    let mut out = vec![d.name().clone()];
-    match d {
-        Decl::Data(d) => out.extend(d.ctors.iter().map(|c| Name::from(format!("{}.{}", d.name, c.name)))),
-        Decl::Fn(f) if f.decreases.is_some() => out.push(format!("{}{UNFOLD_SUFFIX}", f.name).into()),
-        _ => {}
+    let mut out: Vec<Name> = d.names().cloned().collect();
+    if let Decl::Data(d) = d {
+        out.extend(d.ctors.iter().map(|c| Name::from(format!("{}.{}", d.name, c.name))));
     }
+    out.extend(d.fns().filter(|f| f.decreases.is_some()).map(|f| Name::from(format!("{}{UNFOLD_SUFFIX}", f.name))));
     out
 }
 
 /// `d` as the kernel has it after its body failed to check: a `fn` or `proc` whose body is a
-/// hole, which the kernel registers by its signature too. Others are registered by checking
-/// them again.
+/// hole, which the kernel registers by its signature too, or a group of such. Others are
+/// registered by checking them again.
 fn signature(d: &Decl) -> Decl {
+    let short = |f: &FnDecl| FnDecl { body: Rc::new(Term::Hole { span: Span::NONE }), ..f.clone() };
     match d {
-        Decl::Fn(f) => Decl::Fn(FnDecl { body: Rc::new(Term::Hole { span: Span::NONE }), ..f.clone() }),
+        Decl::Fn(f) => Decl::Fn(short(f)),
+        Decl::Rec(r) => Decl::Rec(RecDecl { first: short(&r.first), rest: r.rest.iter().map(short).collect(), span: r.span }),
         _ => d.clone(),
     }
 }
@@ -299,7 +300,7 @@ impl CachedEnv {
     /// Checks `decl`, or takes its result from the memory.
     pub(crate) fn check_remembered(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
         let mut names = ser::deps(decl);
-        names.extend(ser::implicit_deps(decl).into_iter().filter(|n| n != decl.name()));
+        names.extend(ser::implicit_deps(decl).into_iter().filter(|n| decl.names().all(|own| own != n)));
         names.sort();
         names.dedup();
         let (deps, _) = self.revisions(&names);
@@ -322,7 +323,7 @@ impl CachedEnv {
                 }
             }
             Some(Outcome::Failed { diags, laws, registered }) if laws == self.laws(decl) => {
-                self.fail(decl, text, registered, true);
+                self.fail(decl, text, &registered, true);
                 return Err(attach(&diags, decl.span()));
             }
             _ => {}
@@ -347,13 +348,13 @@ impl CachedEnv {
             }
             Err(ds) => {
                 // Something the kernel accepted and the second checker did not is there.
-                let registered = self.env.global_type(decl.name()).is_some();
-                if !self.env.is_checked(decl.name()) {
+                let registered: Rc<[Name]> = decl.names().filter(|n| self.env.global_type(n).is_some()).cloned().collect();
+                if !decl.names().any(|n| self.env.is_checked(n)) {
                     if let Some(diags) = detach(ds, decl.span()) {
-                        memory.put(key, Outcome::Failed { diags, laws: self.laws(decl), registered });
+                        memory.put(key, Outcome::Failed { diags, laws: self.laws(decl), registered: registered.clone() });
                     }
                 }
-                self.fail(decl, text, registered, false);
+                self.fail(decl, text, &registered, false);
             }
         }
         result
@@ -375,7 +376,7 @@ impl CachedEnv {
         }
         let mut needed: HashSet<usize> = HashSet::new();
         let laws = recall.laws.iter().map(|(n, ..)| n);
-        let mut todo: Vec<Name> = names.iter().chain(laws).filter(|n| *n != decl.name()).cloned().collect();
+        let mut todo: Vec<Name> = names.iter().chain(laws).filter(|n| decl.names().all(|own| own != *n)).cloned().collect();
         while let Some(n) = todo.pop() {
             let Some(&i) = recall.owed_names.get(&n) else { continue };
             if needed.insert(i) {
@@ -428,7 +429,7 @@ impl CachedEnv {
             Err(ser::Bad::TooDeep) => stack::on_big_stack(|| ser::decode_decl(bytes, base, resolve, ser::MAX_DEPTH)).ok()?,
             r => r.ok()?,
         };
-        if elab.name() != decl.name() {
+        if !elab.names().eq(decl.names()) {
             return None;
         }
         if let Some(h) = sem {
@@ -449,8 +450,8 @@ impl CachedEnv {
             self.owe(d);
         }
         let Some(r) = &mut self.recall else { return };
-        if LAW_SUFFIXES.iter().any(|s| decl.name().ends_with(s)) {
-            r.laws.push((decl.name().clone(), decl.span().file, text));
+        for name in decl.names().filter(|n| LAW_SUFFIXES.iter().any(|s| n.ends_with(s))) {
+            r.laws.push((name.clone(), decl.span().file, text));
         }
         for n in declared(decl) {
             r.texts.insert(n, text);
@@ -476,9 +477,9 @@ impl CachedEnv {
     }
 
     /// `decl` failed: what mentions it depends on its signature. With `owed` the environment does
-    /// not have that yet.
-    fn fail(&mut self, decl: &Decl, text: Hash, registered: bool, owed: bool) {
-        let twice = self.recall.as_ref().is_some_and(|r| r.texts.contains_key(decl.name()));
+    /// not have the names that are `registered` yet.
+    fn fail(&mut self, decl: &Decl, text: Hash, registered: &[Name], owed: bool) {
+        let twice = self.recall.as_ref().is_some_and(|r| decl.names().any(|n| r.texts.contains_key(n)));
         if twice {
             // The first declaration counts.
             return;
@@ -488,9 +489,11 @@ impl CachedEnv {
         let mut names = ser::deps(&short);
         names.extend(ser::implicit_deps(&short));
         let mut b = self.whole_text(&own, &names).to_vec();
-        b.extend_from_slice(if registered { b"signature" } else { b"nothing" });
+        for n in registered {
+            entry(&mut b, n, &[1; 32]);
+        }
         self.unsure(decl, sha256(&b));
-        if owed && registered {
+        if owed && !registered.is_empty() {
             self.owe(short);
         }
         self.know(decl, text, None);

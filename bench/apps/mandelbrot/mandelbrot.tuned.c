@@ -3,7 +3,8 @@
 // of them.
 //
 // Tuned: sixteen points at a time in arrays, so that the compiler makes vectors of them. A
-// point that has left stays in the loop, no longer counted, until all sixteen have.
+// point that has left stays in the loop, no longer counted, until all sixteen have. Four steps
+// are done in registers before the next points follow.
 #include <stdint.h>
 #include <stdio.h>
 
@@ -15,15 +16,33 @@ static void iterations(const double *restrict cx, double cy, double *restrict co
   double x[LANES] = {0}, y[LANES] = {0}, xx[LANES] = {0}, yy[LANES] = {0}, in[LANES];
   for (int k = 0; k < LANES; k++) count[k] = 0, in[k] = 1;
   for (int n = 0; n < LIMIT; n += 4) {
-    for (int step = 0; step < 4; step++) {
-      for (int k = 0; k < LANES; k++) {
-        y[k] = 2 * x[k] * y[k] + cy;
-        x[k] = xx[k] - yy[k] + cx[k];
-        xx[k] = x[k] * x[k];
-        yy[k] = y[k] * y[k];
-        in[k] = xx[k] + yy[k] <= 4 ? in[k] : 0;
-        count[k] += in[k];
-      }
+    for (int k = 0; k < LANES; k++) {
+      double a = x[k], b = y[k], aa = xx[k], bb = yy[k], i = in[k], c = count[k];
+      b = 2 * a * b + cy;
+      a = aa - bb + cx[k];
+      aa = a * a;
+      bb = b * b;
+      i = aa + bb <= 4 ? i : 0;
+      c += i;
+      b = 2 * a * b + cy;
+      a = aa - bb + cx[k];
+      aa = a * a;
+      bb = b * b;
+      i = aa + bb <= 4 ? i : 0;
+      c += i;
+      b = 2 * a * b + cy;
+      a = aa - bb + cx[k];
+      aa = a * a;
+      bb = b * b;
+      i = aa + bb <= 4 ? i : 0;
+      c += i;
+      b = 2 * a * b + cy;
+      a = aa - bb + cx[k];
+      aa = a * a;
+      bb = b * b;
+      i = aa + bb <= 4 ? i : 0;
+      c += i;
+      x[k] = a, y[k] = b, xx[k] = aa, yy[k] = bb, in[k] = i, count[k] = c;
     }
     double left = 0;
     for (int k = 0; k < LANES; k++) left = in[k] > left ? in[k] : left;

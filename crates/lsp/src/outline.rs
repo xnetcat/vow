@@ -37,6 +37,9 @@ pub struct Item {
     pub rest: usize,
     /// Its bytes.
     pub span: Range<usize>,
+    /// The bytes of the group `rec { .. }` that it belongs to, up to the end of the text when that
+    /// is not closed.
+    pub group: Option<Range<usize>>,
 }
 
 /// The bytes of a token.
@@ -77,11 +80,52 @@ fn start(tokens: &[Token], i: usize) -> Option<(Kind, usize)> {
     }
 }
 
-/// The declarations among `tokens`, in order.
+/// The last token of the group `rec { proc NAME ..` at token `i`, if one starts there, and whether
+/// that is its `}`. `rec` can be a name elsewhere, but no block starts like this.
+fn group(tokens: &[Token], i: usize) -> Option<(usize, bool)> {
+    let tok = |i: usize| tokens.get(i).map(|t| &t.tok);
+    let member = matches!((tok(i + 2), tok(i + 3)), (Some(Tok::Export), _) | (Some(Tok::Proc), Some(Tok::Ident(_))));
+    if !(member && matches!(tok(i), Some(Tok::Ident(w)) if w == "rec") && tok(i + 1) == Some(&Tok::LBrace)) {
+        return None;
+    }
+    let mut open = 0usize;
+    for j in i + 1..tokens.len() {
+        match tokens[j].tok {
+            Tok::LBrace => open += 1,
+            Tok::RBrace if open == 1 => return Some((j, true)),
+            Tok::RBrace => open -= 1,
+            _ => match start(tokens, j) {
+                // A member that is being written ends where the next one starts.
+                Some((Kind::Proc, _)) => open = 1,
+                // And the group before what cannot be in it.
+                Some((_, k)) if tokens[k].tok != Tok::Export => return Some((j - 1, false)),
+                _ => {}
+            },
+        }
+    }
+    Some((tokens.len() - 1, false))
+}
+
+/// The declarations among `tokens`, in order; the procs of a group each for itself.
 pub fn items(tokens: &[Token]) -> Vec<Item> {
     let mut out: Vec<Item> = Vec::new();
     let mut i = 0;
+    // The group around token `i`, and its last token.
+    let mut within: Option<(Range<usize>, (usize, bool))> = None;
     while i < tokens.len() {
+        if within.as_ref().is_some_and(|w| w.1 .0 < i) {
+            within = None;
+        }
+        if within.as_ref().is_some_and(|w| w.1 == (i, true)) {
+            // It belongs to no member.
+            i += 1;
+            continue;
+        }
+        if let (None, Some(end)) = (&within, group(tokens, i)) {
+            within = Some((range(&tokens[i]).start..range(&tokens[end.0]).end, end));
+            i += 2;
+            continue;
+        }
         let Some((kind, keyword)) = start(tokens, i) else {
             // An import ends a declaration, wherever it is.
             let import = tokens[i].tok == Tok::Import && matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Str(_)));
@@ -98,7 +142,7 @@ pub fn items(tokens: &[Token]) -> Vec<Item> {
         let rest = name.as_ref().map_or(keyword + 1, |n| n.2);
         let from = range(&tokens[i]).start;
         let to = range(&tokens[rest - 1]).end;
-        out.push(Item { kind, name: name.map(|(n, at, _)| (n, at)), tokens: i..rest, rest, span: from..to });
+        out.push(Item { kind, name: name.map(|(n, at, _)| (n, at)), tokens: i..rest, rest, span: from..to, group: within.as_ref().map(|w| w.0.clone()) });
         i = rest;
     }
     out
@@ -112,6 +156,33 @@ pub fn names(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_procs_of_a_group_are_declarations_of_their_own() {
+        let shown = |text: &str| -> Vec<(String, String, String)> {
+            let part = |r: Range<usize>| text[r].to_string();
+            items(&vow_syntax::tokens(text)).into_iter().map(|i| (i.name.map(|n| n.0).unwrap_or_default(), part(i.span), i.group.map(part).unwrap_or_default())).collect()
+        };
+        let own = |(a, b, c): (&str, &str, &str)| (a.to_string(), b.to_string(), c.to_string());
+        let group = "rec { proc a() -> i64 { b() } export proc b() -> i64 { match rec { x => 1 } } }";
+        let text = format!("fn z() -> i64 {{ 1 }}\n{group}\nfn y() -> i64 {{ 2 }}");
+        let want = [
+            ("z", "fn z() -> i64 { 1 }", ""),
+            ("a", "proc a() -> i64 { b() }", group),
+            ("b", "export proc b() -> i64 { match rec { x => 1 } }", group),
+            ("y", "fn y() -> i64 { 2 }", ""),
+        ];
+        assert_eq!(shown(&text), want.map(own));
+        // One that is being written goes on to the end.
+        let open = "rec { proc a() -> i64 { b() proc b(";
+        assert_eq!(shown(open), [("a", "proc a() -> i64 { b()", open), ("b", "proc b(", open)].map(own));
+        // Nor does it take what comes after the group.
+        let open = "rec { proc a() -> i64 { if c { b() proc b() -> i64 { 1 } }";
+        assert_eq!(shown(&format!("{open} proc c() -> i64 {{ 1 }}")), [("a", "proc a() -> i64 { if c { b()", open), ("b", "proc b() -> i64 { 1 }", open), ("c", "proc c() -> i64 { 1 }", "")].map(own));
+        let open = "rec { proc a() -> i64 { b(";
+        assert_eq!(shown(&format!("{open} fn c() -> i64 {{ 1 }}")), [("a", "proc a() -> i64 { b(", open), ("c", "fn c() -> i64 { 1 }", "")].map(own));
+        assert_eq!(shown("rec {").len() + shown("rec").len() + shown("rec { proc").len(), 0);
+    }
 
     #[test]
     fn a_broken_declaration_does_not_hide_the_next() {

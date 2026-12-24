@@ -5,11 +5,13 @@
 //! Pipeline for one file: [`lexer`] produces tokens, [`parser`] the imports and a surface
 //! tree per declaration with error recovery, then each declaration in source order has the
 //! final arguments it leaves out filled in ([`implied`]), is registered in [`Globals`], has
-//! its proc calls and loops hoisted ([`hoist`]) and is resolved ([`resolve`]).
+//! its proc calls and loops hoisted ([`hoist`]) and is resolved ([`resolve`]). What a type
+//! derives ([`derive`]) is text that takes the same way right after the type.
 
 mod ast;
 pub mod codes;
 mod depth;
+mod derive;
 mod habits;
 mod hoist;
 mod implied;
@@ -21,12 +23,14 @@ mod resolve;
 mod similar;
 
 use std::collections::{HashMap, HashSet};
+use derive::TypeInfo;
 use implied::Implied;
 use vow_core::builtins::{GlobalKind, BUILTINS, I64_DIV, I64_REM, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL};
 use vow_core::Span;
 use vow_core::{Decl, Diag};
 
 pub use depth::MAX_CORE_DEPTH;
+pub use derive::WORDS as DERIVE_WORDS;
 pub use lexer::{Tok, Token};
 pub use parser::{MAX_LEVEL, MAX_NESTING};
 
@@ -41,6 +45,8 @@ pub struct Globals {
     map: HashMap<String, (GlobalKind, Option<u32>)>,
     /// What calls of a global may leave out; those that are not here, nothing.
     implied: HashMap<String, Implied>,
+    /// The types, for derived code. The builtin ones without a declaration may be copied.
+    types: HashMap<String, TypeInfo>,
     /// First path segments that later files may not declare names under.
     reserved: Vec<String>,
 }
@@ -56,6 +62,7 @@ impl Globals {
         Globals {
             map,
             implied: [I64_DIV, I64_REM].into_iter().map(|n| (n.to_string(), division)).collect(),
+            types: HashMap::new(),
             reserved: Vec::new(),
         }
     }
@@ -120,6 +127,14 @@ impl Globals {
 
     pub(crate) fn insert(&mut self, name: String, kind: GlobalKind, file: u32) {
         self.map.insert(name, (kind, Some(file)));
+    }
+
+    pub(crate) fn insert_type(&mut self, name: String, info: TypeInfo) {
+        self.types.entry(name).or_insert(info);
+    }
+
+    pub(crate) fn type_info(&self, name: &str) -> Option<&TypeInfo> {
+        self.types.get(name)
     }
 
     /// What a call of `name` from the file of `vis` may leave out.
@@ -210,6 +225,33 @@ pub fn parse_file(
     parse_file_noting(globals, file, src, options, &mut Vec::new())
 }
 
+/// The text that `derive` stands for at one type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Derived {
+    pub data: String,
+    pub word: String,
+    /// The word in the source, which is also the position of all that was derived.
+    pub span: Span,
+    pub text: String,
+}
+
+/// The note of an error in what `derive` wrote for `word`.
+pub fn derived_note(word: &str) -> String {
+    format!("this is in what `derive` wrote for `{word}`; `vow expand` prints it")
+}
+
+/// [`parse_file`], and the text of what each `derive` in the file stands for.
+pub fn parse_file_expanding(
+    globals: &mut Globals,
+    file: u32,
+    src: &str,
+    options: &ParseOptions,
+) -> Result<(Vec<Decl>, Vec<Derived>), Vec<Diag>> {
+    let mut derived = Vec::new();
+    let decls = parse_with(globals, file, src, options, &mut Vec::new(), &mut derived)?;
+    Ok((decls, derived))
+}
+
 /// [`parse_file`], adding to `implied` where the text writes what it could leave out, final
 /// arguments `auto`, a final `Unit.unit`, an `else` that does nothing and the start of a ghost
 /// variable of a loop as `auto`: the spans whose removal does not change the program.
@@ -220,7 +262,18 @@ pub fn parse_file_noting(
     options: &ParseOptions,
     implied: &mut Vec<Span>,
 ) -> Result<Vec<Decl>, Vec<Diag>> {
-    let (decls, diags) = parse_file_partly(globals, file, src, options, implied);
+    parse_with(globals, file, src, options, implied, &mut Vec::new())
+}
+
+fn parse_with(
+    globals: &mut Globals,
+    file: u32,
+    src: &str,
+    options: &ParseOptions,
+    implied: &mut Vec<Span>,
+    derived: &mut Vec<Derived>,
+) -> Result<Vec<Decl>, Vec<Diag>> {
+    let (decls, diags) = parse_file_partly(globals, file, src, options, implied, derived);
     if diags.is_empty() {
         Ok(decls)
     } else {
@@ -228,15 +281,16 @@ pub fn parse_file_noting(
     }
 }
 
-/// [`parse_file_noting`] for a file that may be half written: next to the diagnostics it
-/// returns the declarations that have none. One of them can mention a declaration that is not
-/// returned.
+/// [`parse_file_noting`] and [`parse_file_expanding`] for a file that may be half written: next
+/// to the diagnostics it returns the declarations that have none. One of them can mention a
+/// declaration that is not returned.
 pub fn parse_file_partly(
     globals: &mut Globals,
     file: u32,
     src: &str,
     options: &ParseOptions,
     implied: &mut Vec<Span>,
+    derived: &mut Vec<Derived>,
 ) -> (Vec<Decl>, Vec<Diag>) {
     let mut diags = Vec::new();
     let tokens = lexer::lex(file, src, &mut diags);
@@ -247,7 +301,7 @@ pub fn parse_file_partly(
         file,
         visible: options.visible,
     };
-    let decls = resolve::resolve_items(globals, items, vis, options.allow_builtin, implied, &mut diags);
+    let decls = resolve::resolve_items(globals, items, resolve::File { src, vis, allow_builtin: options.allow_builtin }, implied, derived, &mut diags);
     diags.sort_by_key(|d| (d.span.start, d.span.end));
     (decls, diags)
 }

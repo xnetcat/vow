@@ -9,8 +9,8 @@ use vow_core::Decl;
 use vow_syntax::{codes, Tok};
 
 use crate::complete::constructors;
-use crate::engine::Front;
-use crate::names::{Match, Names, Role, SiteKind};
+use crate::engine::{declared, Front};
+use crate::names::{Match, Names, Role, Site, SiteKind};
 use crate::outline::{self, range};
 use crate::program::{Reference, Renaming, Target, View};
 use crate::session::{Session, Stop, Stopped};
@@ -75,6 +75,9 @@ impl Session {
     fn renamable(&mut self, path: &Path, at: usize, stop: Stop) -> Result<(View, Reference, Target), Refused> {
         let Some((view, found)) = self.named(path, at, stop)? else { return because("there is no name here that can be changed") };
         let name = &view.root().names.text[found.at.clone()];
+        if let Some(s) = found.targets.iter().filter_map(|t| view.site(*t)).find(|s| matches!(s.kind, SiteKind::Derived { .. })) {
+            return because(format!("`derive` writes `{}`: its name comes from the type", s.name));
+        }
         let target = match found.targets.as_slice() {
             [t] => *t,
             [] => return because(format!("it is not known what `{name}` means here")),
@@ -149,7 +152,8 @@ impl Session {
             let programs = self.programs(again, &[target], &[&last(&old), &last(new)], stop)?;
             let mut names: BTreeSet<String> = BTreeSet::new();
             for p in &programs {
-                names.extend(p.view.files.iter().flat_map(|f| f.names.sites.iter().map(|s| s.name.clone())));
+                let there = |s: &&Site| s.kind != SiteKind::Derived { certain: false };
+                names.extend(p.view.files.iter().flat_map(|f| f.names.sites.iter().filter(there).map(|s| s.name.clone())));
             }
             if dotted {
                 // What `auto` finds by the name goes along with it.
@@ -159,9 +163,9 @@ impl Session {
             }
             for (old, new) in &changes {
                 renaming.globals.insert(old.clone(), new.clone());
-                // A type takes its constructors along.
+                // A type takes its constructors along, and what is derived.
                 for name in names.iter().filter(|n| n.starts_with(&format!("{old}."))) {
-                    let owned = |p: &View| p.files.iter().any(|f| f.names.sites.iter().any(|s| s.name == *name && s.kind == SiteKind::Constructor));
+                    let owned = |p: &View| p.files.iter().any(|f| f.names.sites.iter().any(|s| s.name == *name && matches!(s.kind, SiteKind::Constructor | SiteKind::Derived { .. })));
                     if programs.iter().any(|p| owned(&p.view)) {
                         renaming.globals.insert(name.clone(), format!("{new}{}", &name[old.len()..]));
                     }
@@ -221,13 +225,13 @@ impl Session {
             f.edits.sort_by_key(|e| e.0.start);
             f.edits.dedup();
         }
-        self.means_the_same(&edits, &renaming, new, stop)?;
+        self.means_the_same(&edits, &mut renaming, new, stop)?;
         Ok(edits)
     }
 
     /// Refuses `edits` if the front end makes something else of the program with them, but for the
     /// new names.
-    fn means_the_same(&mut self, edits: &[FileEdits], renaming: &Renaming, new: &str, stop: Stop) -> Result<(), Refused> {
+    fn means_the_same(&mut self, edits: &[FileEdits], renaming: &mut Renaming, new: &str, stop: Stop) -> Result<(), Refused> {
         let texts: HashMap<PathBuf, Rc<str>> = edits.iter().map(|f| (f.canon.clone(), Rc::from(f.apply()))).collect();
         let mut compared: HashSet<u32> = HashSet::new();
         for f in edits {
@@ -243,6 +247,14 @@ impl Session {
             let (before, after) = (self.engine.front(&before), self.engine.front(&after));
             if before.len() != after.len() {
                 return because("the program does not load");
+            }
+            // The helpers of what is derived have the name of the type too.
+            for d in before.iter().flat_map(|f| f.decls.iter().filter(|d| is_derived(f, d))).flat_map(declared) {
+                let ty = renaming.globals.iter().find(|(old, _)| d.strip_prefix(old.as_str()).is_some_and(|rest| rest.starts_with('.')));
+                if let Some((old, now)) = ty.filter(|_| !renaming.globals.contains_key(&*d)) {
+                    let now = format!("{now}{}", &d[old.len()..]);
+                    renaming.globals.insert(d.to_string(), now);
+                }
             }
             for (a, b) in before.iter().zip(&after) {
                 if compared.insert(a.file) {
@@ -271,10 +283,12 @@ impl Session {
                     Some(m) => self.missing_arms(path, &view, m, stop)?,
                     None => None,
                 }
-            } else if d.code == codes::UNKNOWN_NAME || d.code == codes::NOT_VISIBLE {
+            } else if [codes::UNKNOWN_NAME, codes::NOT_VISIBLE, codes::DERIVE_FUNCTION].contains(&d.code) {
                 let told = d.notes.iter().find_map(|n| Some(n.split_once("add `import \"")?.1.split_once('"')?.0.to_string()));
                 let import = match told {
                     Some(i) => Some(i),
+                    // The place is a field, and not the name in question.
+                    None if d.code == codes::DERIVE_FUNCTION => None,
                     None => self.import_of(path, &names.text[place.clone()], stop)?,
                 };
                 import.map(|i| (format!("Import {i}"), vec![new_import(&names, &i)]))
@@ -373,6 +387,11 @@ fn relative(dir: &Path, file: &Path) -> Option<String> {
     Some(parts?.join("/"))
 }
 
+/// Whether a `derive` stands for `d`, a declaration of `front`.
+fn is_derived(front: &Front, d: &Decl) -> bool {
+    front.derived.iter().any(|w| w.span == d.span())
+}
+
 /// Refuses if `after` is not `before` with the new names. `changed` are the changes in the file.
 fn same_file(before: &Front, after: &Front, changed: Option<&FileEdits>, renaming: &Renaming, new: &str) -> Result<(), Refused> {
     let within = |d: &Decl, at: &Range<usize>| d.span().start as usize <= at.start && at.end <= d.span().end as usize;
@@ -386,7 +405,7 @@ fn same_file(before: &Front, after: &Front, changed: Option<&FileEdits>, renamin
         return because(format!("with the name `{new}` there is an error: {}", d.message));
     }
     let same = before.decls.len() == after.decls.len() && before.diags.len() == after.diags.len();
-    let changed = before.decls.iter().zip(&after.decls).find(|(a, b)| !renaming.same(a, b));
+    let changed = before.decls.iter().zip(&after.decls).find(|(a, b)| !renaming.same(a, b, is_derived(before, a)));
     match changed {
         Some((d, _)) => because(format!("`{new}` means something else in `{}`, and the change would mix them up", d.name())),
         None if !same => because(format!("with the name `{new}` the program would not be the same")),

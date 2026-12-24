@@ -69,6 +69,8 @@ before anything is tested at all, and only then the tests and the vector loop fo
 
 ## How it works
 
+(This and what follows is about loops; the end of this file is about straight-line code.)
+
 The pass runs on the control-flow graph of a function after inlining, on the same graph for
 all targets, and only looks at loops. A program in which none qualifies has the same machine
 code as without the pass.
@@ -112,7 +114,61 @@ Every processor has NEON, so there is one version and no test for it. For lanes 
 build --no-simd` a module does not contain any of its instructions. A vector loop is a
 function of its own in the module, which engines compile to fast code after a few calls.
 
+## Straight-line code
+
+`crates/backend/src/slp.rs` puts two values of 64 bits into one register. A pair is a value of the
+graph with a class of its own (`Class::Pair`), and `Inst::Wide` computes one: two operations at once,
+or two numbers put together or taken apart. The passes after it, the register allocator and the emitters of
+x86-64 and WebAssembly treat it as any other value; it is spilled to two slots of the stack.
+
+The rules that keep the results the same are at the top of the file. In short: both members of a
+group are in one block, so nothing is computed that was not before; each lane does what the scalar
+instruction did; and the instructions of a block are put in an order in which each still follows what it
+needs, which for an access to memory are all accesses that it may overlap and that do not both
+read. If the members of a group need each other through anything between them, it is none.
+
+Groups grow from seeds, against the flow of values: from two stores next to each other, from
+the operands of one sum, from two variables of a loop, from two square roots. Each group's operands are
+tried as groups. Then those are given up again that cost more than they save, counted in halves of an
+addition and weighted with how often their blocks run. Two integers cost more to put together than
+two operations save, so for them mostly copies and updates in memory qualify, and an update of two words by
+one instruction each stays as it is.
+
+In a block of more than 150 instructions the order is not only kept but used: the pass puts
+square roots and divisions first, at most twelve at a time, with what they need. They take 13
+to 20 cycles each, and a processor that finds them only when it has got there waits for them at
+the end. In `nbody` this is worth 12%.
+
+`unroll.rs` writes out loops with a known number of turns before that. It walks through the
+loop as it will run, with the numbers that are known: if every branch on the way is decided and
+at most 512 instructions remain, their list takes the place of the loop. Stores that a later turn
+writes again go away. This makes no new kind of instruction, so ARM64 has it as well.
+
+### What another machine has to provide
+
+ARM64 has no pairs yet: `Traits::arm64` leaves `pairs` off, and `slp.rs` does not run. An emitter that turns it on needs
+
+- **every `WideOp`** of `mir.rs`, with the bits that `Inst::FBin` and `Inst::FUn` give in each lane: `Min` and `Max` treat a NaN
+  and the two zeros as the scalar ones do, and a product and a sum are never joined into one that rounds once;
+- `Inst::Copy` of a pair, and `LoadAs` and `StoreAs` of 16 bytes (`Elem::Pair`) at any address, a multiple of 16 or not;
+- **moves between blocks** of pairs in registers and on the stack, also in a circle. A pair on the stack has the places
+  `Loc::S(n)` and `n + 1`; `Loc::P` is a pair of constants, which is made again at each use;
+- registers: pairs share those of floats (`Machine::floats`). `ra.rs` thinks that a register that a call keeps is kept
+  as a whole. On ARM64 only the lower half of `v8`-`v15` is, so there every one of them has to count as destroyed for a
+  pair: neither `Assigner::assign` nor `Fixed` tells the two kinds apart yet;
+- costs: `cost`, `join_cost`, `splat_cost` and `lane_cost` in `slp.rs` are those of x86-64 and are used for WebAssembly,
+  too. They decide whether an integer in a general register is worth moving. The order in which square roots and
+  divisions go first counts on a processor that starts one while others are under way.
+
+The tests run programs with pairs on the machine they are on (`compare_all` in `tests/common/vectors.rs`), and
+`pairs_and_saves_are_not_made_for_arm64` in `tests/straight.rs` checks that the emitter of ARM64 meets none. The saves around calls are another
+matter: `Machine::saves` in `ra.rs` turns them on, for an emitter that writes `Alloc::saves` out around the instruction they belong to.
+
 ### Tests
+
+`crates/backend/tests/straight.rs` has random straight-line code and loops with it: arrays that overlap,
+chains with an odd operation, members that something else needs, and accesses, calls, output and an end
+of the program between them.
 
 `crates/backend/tests/vector_shapes.rs` has every kind of loop named here with 0 to 70 turns, arrays
 that overlap by any number of bytes, elements at both ends of the memory, counters at the ends of

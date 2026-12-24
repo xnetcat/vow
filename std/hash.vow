@@ -1,0 +1,50 @@
+// Hashes of values, for the keys of a `table.Table`. `import "std/hash.vow";`
+//
+// `derive (hash)` builds `T.hash` from these (LANGUAGE.md 5.8). Two values that are equal for
+// `T.eq` have the same hash. It depends on the secret of the process (std/table.vow): it is
+// another one each time a program runs, and nobody outside can choose keys that collide.
+
+import "std/table.vow";
+import "std/vec.vow";
+import "std/list.vow";
+import "std/option.vow";
+
+// The hash `h` of what came before, and then `x`.
+fn hash.add(h: i64, x: i64) -> i64 { table.mix(i64.xor(h, x)) }
+
+fn hash.of_bool(b: Bool) -> i64 { if b { 1 } else { 0 } }
+
+// `0.0` and `-0.0` are equal, and adding zero makes one of both.
+fn hash.of_float(x: f64) -> i64 { f64.to_bits(x +. 0.0) }
+
+fn hash.of_vec(ghost T: Own, ref v: vec.Vec(T), hash: (ref x: T) -> i64) -> i64 {
+  vec.fold(T, i64, v, vec.len(T, v), fn(h: i64, ref x: T) => hash.add(h, hash(x)))
+}
+
+proc hash.of_vec_with(ghost T: Own, ref v: vec.Vec(T), hash: proc(ref x: T) -> i64) -> i64 {
+  loop (i: i64 = 0, h: i64 = vec.len(T, v), ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < vec.len(T, v) { continue(i + 1, hash.add(h, hash(vec.at(T, v, i)))) } else { break(h) }
+  }
+}
+
+fn hash.of_list(ghost T: Own, ref l: list.List(T), hash: (ref x: T) -> i64) -> i64 {
+  list.fold(T, i64, l, 0, fn(h: i64, ref x: T) => hash.add(h, hash(x)))
+}
+
+proc hash.of_list_onto(ghost T: Own, h: i64, ref l: list.List(T), hash: proc(ref x: T) -> i64) -> i64 {
+  match l { nil => h, cons(head, tail) => hash.of_list_onto(T, hash.add(h, hash(head)), tail, hash) }
+}
+
+proc hash.of_list_with(ghost T: Own, ref l: list.List(T), hash: proc(ref x: T) -> i64) -> i64 { hash.of_list_onto(T, 0, l, hash) }
+
+fn hash.of_option(ghost T: Type, o: option.Option(T), hash: (x: T) -> i64) -> i64 { match o { none => 0, some(x) => hash.add(1, hash(x)) } }
+
+proc hash.of_option_with(ghost T: Type, o: option.Option(T), hash: proc(x: T) -> i64) -> i64 {
+  match o { none => 0, some(x) => { let h = hash(x); hash.add(1, h) } }
+}
+
+fn hash.of_owned(ghost T: Own, ref o: option.Owned(T), hash: (ref x: T) -> i64) -> i64 { match o { none => 0, some(x) => hash.add(1, hash(x)) } }
+
+proc hash.of_owned_with(ghost T: Own, ref o: option.Owned(T), hash: proc(ref x: T) -> i64) -> i64 {
+  match o { none => 0, some(x) => { let h = hash(x); hash.add(1, h) } }
+}

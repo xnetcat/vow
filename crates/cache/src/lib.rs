@@ -462,7 +462,7 @@ impl CachedEnv {
     /// Records that the second checker does not have `elab` (or its constructors or
     /// derived lemma).
     fn mark_unverified(&mut self, elab: &Decl) {
-        self.unverified.insert(elab.name().clone());
+        self.unverified.extend(elab.names().cloned());
         match elab {
             Decl::Data(d) => self.unverified.extend(d.ctors.iter().map(|c| Name::from(format!("{}.{}", d.name, c.name)))),
             Decl::Fn(f) if f.decreases.is_some() => {
@@ -489,7 +489,7 @@ impl CachedEnv {
             Err(ser::Bad::TooDeep) => (stack::on_big_stack(|| ser::decode_decl(bytes, base, resolve, ser::MAX_DEPTH)).ok()?, true),
             Err(ser::Bad::Malformed) => return None,
         };
-        let fits = elab.name() == decl.name() && elab.span() == decl.span() && self.added_hash(&elab, deps).as_ref() == Some(added);
+        let fits = elab.names().eq(decl.names()) && elab.span() == decl.span() && self.added_hash(&elab, deps).as_ref() == Some(added);
         if fits && self.env.assume_decl(&elab).is_ok() {
             if let Some(second) = self.second.as_mut() {
                 if let Err(ds) = second.assume(&elab) {
@@ -524,9 +524,10 @@ impl CachedEnv {
     /// Records a declaration just added to the environment, whose dependencies all have
     /// semantic hashes: its hash (computed lazily) and its span.
     fn record(&mut self, elab: &Decl) {
-        let span = elab.span();
-        if span != Span::NONE {
-            self.spans.insert((span.file, span.start), (span.end, elab.name().clone()));
+        for (name, span) in elab.named() {
+            if span != Span::NONE {
+                self.spans.insert((span.file, span.start), (span.end, name.clone()));
+            }
         }
         match elab {
             Decl::Data(d) => {
@@ -536,6 +537,12 @@ impl CachedEnv {
             }
             Decl::Fn(f) if self.env.is_derived(&format!("{}{UNFOLD_SUFFIX}", f.name)) => {
                 self.sem.insert(format!("{}{UNFOLD_SUFFIX}", f.name).into(), Sem::Alias(f.name.clone()));
+            }
+            // A group has one meaning, so whoever uses a member depends on all of them.
+            Decl::Rec(r) => {
+                for f in &r.rest {
+                    self.sem.insert(f.name.clone(), Sem::Alias(r.first.name.clone()));
+                }
             }
             _ => {}
         }

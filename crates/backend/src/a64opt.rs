@@ -54,6 +54,7 @@ use crate::a64low::{self, mem, ArmOp, ARM64, CALLEE_SAVED, CALLER_SAVED, FTEMP, 
 use crate::a64rt::{self, Labels, Os};
 use crate::a64twins;
 use crate::check::Validated;
+use crate::freq::{self, Asks};
 use crate::limits::MAX_PROGRAM_BYTES;
 use crate::middle::{in_func, middle};
 use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, B, NONE, V};
@@ -214,6 +215,7 @@ impl Gen<'_> {
                 Loc::K(k) => Src::I(k),
                 Loc::F(x) => Src::F(x),
                 Loc::Secret(k) => Src::Secret(k),
+                Loc::P(..) => unreachable!("no pairs for this target"),
                 // Only for a vreg nothing reads; its value does not matter.
                 Loc::None => Src::I(0),
             },
@@ -714,6 +716,7 @@ impl Gen<'_> {
                 self.moves(moves);
                 self.flags = None;
             }
+            Inst::Wide { .. } => unreachable!("no pairs for this target"),
         }
     }
 
@@ -942,7 +945,7 @@ fn logic_of(op: BinOp) -> Logic {
 fn function(
     f: &Fun,
     split: Option<B>,
-    asks: &mut [bool],
+    asks: &mut [Asks],
     destroys: &mut [Set],
     index: usize,
     func_labels: &[Label],
@@ -954,8 +957,8 @@ fn function(
 ) -> Result<(), BackendError> {
     let cfg = Cfg::new(f);
     let order = layout(f, &cfg);
-    asks[index] = f.blocks.iter().any(|b| crate::freq::asks(b, asks));
-    let freq = crate::freq::frequencies(f, &cfg, asks);
+    let freq = freq::frequencies(f, &cfg, asks);
+    asks[index] = freq::of_function(f, &cfg, &freq, asks);
     let destroyed = |i: &Inst| match i {
         // Passing arguments and results writes their registers, too.
         Inst::Call { func, args, rets } => {
@@ -999,7 +1002,7 @@ fn function(
         let plain = |v: V| match alloc.loc[v as usize] {
             Loc::R(r) => saved & (1 << r) == 0,
             Loc::S(_) => false,
-            Loc::None | Loc::K(_) | Loc::F(_) | Loc::Secret(_) => true,
+            Loc::None | Loc::K(_) | Loc::F(_) | Loc::Secret(_) | Loc::P(..) => true,
         };
         let outside: Vec<B> = cfg.rpo.iter().copied().filter(|b| !cfg.dominates(at, *b)).collect();
         // The parameters of the block itself are passed before the prologue runs.
@@ -1161,7 +1164,7 @@ fn executable(
     // is there.
     let mut destroys = vec![CALLER_SAVED; func_labels.len()];
     // Those that ask the system for memory (`freq::asks`).
-    let mut asks = vec![false; func_labels.len()];
+    let mut asks = vec![Asks::Never; func_labels.len()];
     // The routines for loops in vector instructions.
     let mut kernels = Kernels::default();
     for made in functions {

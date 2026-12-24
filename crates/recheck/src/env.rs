@@ -39,8 +39,9 @@ impl Prim {
 /// What a global name denotes, as far as typing and reduction need to know.
 #[derive(Clone, Debug)]
 pub(crate) enum Kind {
-    /// A data type whose constructors are known: it may be matched on.
-    Data(Rc<DataDecl>),
+    /// A data type whose constructors are known: it may be matched on. `held` says which of
+    /// its parameters are types that its values hold (`termination::held`).
+    Data { decl: Rc<DataDecl>, held: Rc<[bool]> },
     /// A data type while its own constructors are checked: a constant, not matchable.
     DataPending,
     /// Constructor number `index` of the data type `data`.
@@ -180,6 +181,11 @@ pub(crate) fn nesting(t: &Term) -> usize {
 
 /// Calls `f` on every direct subterm (ignoring binder structure).
 pub(crate) fn for_children<'a>(t: &'a Term, f: &mut dyn FnMut(&'a Term)) {
+    for_children_under(t, &mut |c, _| f(c));
+}
+
+/// The direct subterms of `t`, each with the number of variables that `t` binds in it.
+pub(crate) fn for_children_under<'a>(t: &'a Term, f: &mut dyn FnMut(&'a Term, usize)) {
     match t {
         Term::Var { .. }
         | Term::Global { .. }
@@ -190,67 +196,76 @@ pub(crate) fn for_children<'a>(t: &'a Term, f: &mut dyn FnMut(&'a Term)) {
         | Term::Str { .. }
         | Term::Auto { .. }
         | Term::Float { .. } => {}
-        Term::Pi { dom, cod, .. } => {
-            f(dom);
-            f(cod);
-        }
-        Term::Lam { dom, body, .. } => {
-            f(dom);
-            f(body);
+        Term::Pi { dom, cod: body, .. } | Term::Lam { dom, body, .. } => {
+            f(dom, 0);
+            f(body, 1);
         }
         Term::App { fun, arg, .. } => {
-            f(fun);
-            f(arg);
+            f(fun, 0);
+            f(arg, 0);
         }
         Term::Let { ty, val, body, .. } => {
             if let Some(ty) = ty {
-                f(ty);
+                f(ty, 0);
             }
-            f(val);
-            f(body);
+            f(val, 0);
+            f(body, 1);
         }
         Term::Eq { ty, lhs, rhs, .. } => {
-            f(ty);
-            f(lhs);
-            f(rhs);
+            f(ty, 0);
+            f(lhs, 0);
+            f(rhs, 0);
         }
         Term::Refl { ty, val, .. } => {
-            f(ty);
-            f(val);
+            f(ty, 0);
+            f(val, 0);
         }
         Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => {
             for x in [ty, lhs, rhs, motive, proof, base] {
-                f(x);
+                f(x, 0);
             }
         }
-        Term::Match { scrut, scrut_ty, motive, arms, .. } => {
-            f(scrut);
+        Term::Match { scrut, scrut_ty, eq_name, motive, arms, .. } => {
+            f(scrut, 0);
             if let Some(s) = scrut_ty {
-                f(s);
+                f(s, 0);
             }
             if let Some(m) = motive {
-                f(&m.body);
+                f(&m.body, 1);
             }
             for a in arms {
-                f(&a.body);
+                f(&a.body, a.binders.len() + usize::from(eq_name.is_some()));
             }
         }
         Term::Loop { vars, ret, body, .. } => {
-            for v in vars {
-                f(&v.ty);
-                f(&v.init);
+            for (i, v) in vars.iter().enumerate() {
+                f(&v.ty, i);
+                f(&v.init, 0);
             }
-            f(ret);
-            f(body);
+            f(ret, 0);
+            f(body, vars.len());
         }
         Term::Continue { args, .. } => {
             for a in args {
-                f(a);
+                f(a, 0);
             }
         }
-        Term::Break { value, .. } => f(value),
-        Term::Field { scrut, .. } => f(scrut),
+        Term::Break { value, .. } => f(value, 0),
+        Term::Field { scrut, .. } => f(scrut, 0),
     }
+}
+
+/// Whether the variable of index `idx` (at the top of `t`) occurs in `t` (explicit stack, no
+/// recursion).
+pub(crate) fn var_occurs(t: &Term, idx: usize) -> bool {
+    let mut stack = vec![(t, idx)];
+    while let Some((t, idx)) = stack.pop() {
+        if matches!(t, Term::Var { idx: i, .. } if usize::try_from(*i).ok() == Some(idx)) {
+            return true;
+        }
+        for_children_under(t, &mut |c, bound| stack.push((c, idx + bound)));
+    }
+    false
 }
 
 /// Whether any node of `t` satisfies `p` (explicit stack, no recursion).

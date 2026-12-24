@@ -88,6 +88,101 @@ fn edits_in_examples() {
     at_once(&files, |seed, name| edit_one(name, seed as u64 + 1, 60));
 }
 
+/// Groups, whose procs are checked together, and types with derived functions, which are in no text.
+const FORMS: &str = "import \"std/option.vow\";
+
+type Point { point(x: i64, y: i64) } derive (eq, cmp, show)
+
+type Chain : Own { end, more(at: Point, next: Chain) } derive (free, clone, eq)
+
+type Pair(A: Own, B: Type) : Own { pair(a: A, b: B) } derive (free, eq)
+
+type Out { out(value: i64, done: Bool) }
+
+rec {
+  // The even ones.
+  proc even(n: i64) -> Out { if n == 0 { Out.out(0, true) } else { let o = odd(n - 1); Out.out(o.value, o.done) } }
+
+  proc odd(m: i64) -> Out { if m == 0 { Out.out(1, false) } else { even(m - 1) } }
+
+  proc both(n: i64) -> i64 { let a = even(n); let b = odd(n); a.value + b.value }
+}
+
+fn same(p: Point) -> Bool { Point.eq(p, Point.point(1, 2)) }
+
+proc last(c: Chain) -> i64 {
+  let d = Chain.clone(c);
+  let e = Chain.eq(c, d);
+  Chain.free(c);
+  Chain.free(d);
+  if e { 1 } else { 0 }
+}
+
+proc main() -> i64 {
+  let p = Pair.pair(Chain, i64, Chain.end, 1);
+  Pair.free(Chain, i64, p, Chain.free);
+  last(Chain.more(Point.point(1, 2), Chain.end)) + both(3)
+}
+";
+
+#[test]
+fn edits_in_groups_and_derived_types() {
+    let path = directory("forms").join("forms.vow");
+    std::fs::write(&path, FORMS).expect("a file");
+    let seeds: Vec<u64> = (40..46).collect();
+    at_once(&seeds, |_, seed| edit_one(&path.to_string_lossy(), *seed, 60));
+    edit_one("examples/script.vow", 50, 25);
+}
+
+/// What is wrong with a derived function is said at the word of the clause, once, and not at all
+/// when its type is refused.
+#[test]
+fn derived_functions_are_said_as_vow_check_says_them() {
+    let path = directory("derived").join("a.vow");
+    let mut session = Session::new();
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        ("type T { t(x: i64) } derive (eq, show)\nfn f() -> i64 { true }\n", &[("E2002", "true")]),
+        ("type T { t(x: missing.Type) } derive (eq, show)\nfn f() -> i64 { true }\n", &[]),
+        ("type T { t(x: T, f: (n: T) -> i64) } derive (eq, show)\nfn f() -> i64 { true }\n", &[]),
+        ("type U { u(x: i64) }\ntype T { t(x: U) } derive (eq)\n", &[]),
+        ("type T { t(x: i64) } derive (hash)\n", &[]),
+        ("type T { t(x: i64) } derive (eq, eq, order)\n", &[]),
+        ("type T { t(x: i64) } derive ()\n", &[]),
+        ("type T { t(x: i64) } derive (eq)\nfn T.eq(a: T, b: T) -> Bool { true }\n", &[]),
+        ("fn T.eq(a: i64) -> Bool { true }\ntype T { t(x: i64) } derive (eq)\n", &[]),
+        ("type T : Own { t(f: (n: i64) -> i64) } derive (free, clone, eq)\n", &[]),
+        ("type T : Own { t(n: i64) } derive (show, free)\n", &[]),
+    ];
+    for (text, some) in cases {
+        session.set(&path, text);
+        session.compare(&path, text);
+        let said = session.said(&path);
+        for (code, at) in *some {
+            assert!(said.iter().any(|d| d.code == *code && &text[d.range.0 as usize..d.range.1 as usize] == *at), "{text}{said:#?}");
+        }
+        // From an empty file, and with everything known.
+        session.set(&path, "");
+        session.said(&path);
+        session.set(&path, text);
+        assert_eq!(session.said(&path), said, "{text}");
+    }
+}
+
+/// A panic in one derived function, or in one group, leaves the others.
+#[test]
+fn a_panic_in_a_derived_function_or_a_group() {
+    let path = directory("panics").join("forms.vow");
+    for (name, word) in [("Point.show", "show"), ("Chain.clone", "clone"), ("even", "rec")] {
+        let mut session = Session::new();
+        session.engine.panic_on = Some(name.into());
+        session.set(&path, &format!("{FORMS}\nfn wrong() -> i64 {{ true }}\n"));
+        let said = session.said(&path);
+        let codes: Vec<&str> = said.iter().map(|d| &*d.code).collect();
+        assert_eq!(codes, ["E2099", "E2002"], "{name}: {said:#?}");
+        assert!(FORMS[said[0].range.0 as usize..].starts_with(word), "{name}: {said:#?}");
+    }
+}
+
 #[test]
 fn edits_in_the_library() {
     // The text of a module is the root here, not the module of the library.

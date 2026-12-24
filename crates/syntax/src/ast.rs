@@ -276,6 +276,8 @@ pub enum Decl {
         params: Vec<Param>,
         sort: Sort,
         ctors: Vec<Ctor>,
+        /// The words of `derive (..)`.
+        derives: Vec<Ident>,
         span: Span,
     },
     Fn {

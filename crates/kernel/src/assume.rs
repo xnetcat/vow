@@ -9,13 +9,15 @@
 //! - the name (and, for a data type, every constructor name) is not taken;
 //! - every global the declaration mentions is a declaration (or builtin) that checked
 //!   completely, and the declaration mentions itself only where `check_decl` allows it
-//!   (a data type in its constructors' fields, a `fn` or `proc` in its own body);
+//!   (a data type in its constructors' fields, a `fn` or `proc` in its own body, a member
+//!   of a group in every body of the group);
 //! - the terms are no deeper than `check_decl` accepts, contain no hole, and have every
 //!   annotation the checker fills in (`Let.ty`, `Match.scrut_ty`, `Match.motive`);
 //! - a data type's (or builtin type's) universe level is in range, an imported function
 //!   is a proc, and a `decreases` measure is on a `fn` whose lemma name is free;
 //! - a recursive `fn` has a structurally decreasing parameter, recomputed with the
-//!   kernel's own structural check (needed anyway, because unfolding depends on it).
+//!   kernel's own structural check (needed anyway, because unfolding depends on it);
+//! - every member of a group is a proc without a measure.
 //!   A `fn` with a `decreases` measure is not re-checked (the solver's verdict is
 //!   believed); it never unfolds and its `f.unfold` lemma is declared again.
 //!
@@ -29,7 +31,7 @@ use std::rc::Rc;
 use vow_core::{Decl, Diag, FnKind, Link, Name, Sort, Span, Term};
 
 use crate::codes::*;
-use crate::globals::{Global, Kind};
+use crate::globals::{former, Global, Kind};
 use crate::term_util::{app, collect_globals, global, pis, var, walk};
 use crate::value::Ev;
 use crate::{hash, redeclared, sort_term, stack, structural, unfold_lemma, unfold_name, Env};
@@ -90,8 +92,11 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
         let msg = format!("terms nested {deepest} deep; the kernel supports {}", stack::MAX_NESTING);
         return Err(refuse(E_TOO_DEEP, span, msg));
     }
-    if env.globals.contains_key(&**name) {
-        return Err(redeclared(name, span));
+    let mut own = BTreeSet::new();
+    for n in decl.names() {
+        if env.globals.contains_key(&**n) || !own.insert(n.clone()) {
+            return Err(redeclared(n, span));
+        }
     }
     if let Some(what) = terms.iter().find_map(|t| unelaborated(t)) {
         return Err(refuse(E_INTERNAL, span, format!("`{name}` is not elaborated: it contains {what}")));
@@ -105,13 +110,12 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             let fields = d.ctors.iter().flat_map(|c| c.fields.iter().map(|f| &*f.ty)).collect();
             (params, fields)
         }
-        Decl::Fn(f) => {
-            let mut sig: Vec<&Term> = f.params.iter().map(|p| &*p.ty).collect();
-            sig.push(&f.ret);
-            if let Some(m) = &f.decreases {
-                sig.push(m);
+        Decl::Fn(_) | Decl::Rec(_) => {
+            let mut signatures: Vec<&Term> = Vec::new();
+            for f in decl.fns() {
+                signatures.extend(f.params.iter().map(|p| &*p.ty).chain([&*f.ret]).chain(f.decreases.as_deref()));
             }
-            (sig, vec![&*f.body])
+            (signatures, decl.fns().map(|f| &*f.body).collect())
         }
         Decl::Axiom(a) => (vec![&*a.ty], Vec::new()),
         Decl::Extern(e) => {
@@ -121,14 +125,12 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
         }
         Decl::TypeConst(c) => (c.params.iter().map(|p| &*p.ty).collect(), Vec::new()),
     };
-    let own_ctors: BTreeSet<String> = match decl {
-        Decl::Data(d) => d.ctors.iter().map(|c| format!("{}.{}", d.name, c.name)).collect(),
-        _ => BTreeSet::new(),
-    };
-    let mut inside_names = mentioned(inside);
-    inside_names.remove(name);
+    let inside_names: BTreeSet<Name> = mentioned(inside).difference(&own).cloned().collect();
+    if let Decl::Data(d) = decl {
+        own.extend(d.ctors.iter().map(|c| Name::from(format!("{}.{}", d.name, c.name))));
+    }
     for g in mentioned(outside).iter().chain(&inside_names) {
-        if own_ctors.contains(&**g) || **g == **name {
+        if own.contains(g) {
             return Err(refuse(E_UNKNOWN_GLOBAL, span, format!("`{name}` mentions `{g}` before it is declared")));
         }
         if !env.is_checked(g) {
@@ -177,6 +179,17 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
                 let g = Global { ty, kind: Kind::Opaque, decl: Some(rc), checked: true };
                 env.globals.insert(lemma.clone(), g);
                 env.derived.insert(lemma);
+            }
+        }
+        Decl::Rec(r) => {
+            if let Some(f) = r.members().find(|f| f.kind != FnKind::Proc || f.decreases.is_some()) {
+                return Err(refuse(E_REC_MEMBER, f.span, format!("`{}` in a `rec` group is no proc", f.name)));
+            }
+            let types = r.members().map(|f| eval_type(env, span, &pis(&f.params, false, f.ret.clone())));
+            for (f, ty) in r.members().zip(types.collect::<Result<Vec<_>, _>>()?) {
+                let kind = Kind::Proc { arity: f.params.len() };
+                let g = Global { ty, kind, decl: Some(Rc::new(Decl::Fn(f.clone()))), checked: true };
+                env.globals.insert(f.name.clone(), g);
             }
         }
         Decl::Extern(e) => {
@@ -232,6 +245,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
                 }
                 tys
             };
+            let carried = structural::carried(d, &|n| former(&env.globals, n));
             let rc = Rc::new(decl.clone());
             for (c, ty) in d.ctors.iter().zip(ctor_tys) {
                 let kind = Kind::Ctor { data: d.name.clone(), bare: c.name.clone(), params: np, fields: c.fields.len() };
@@ -239,7 +253,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
                 env.globals.insert(name, Global { ty, kind, decl: Some(rc.clone()), checked: true });
             }
             if let Some(g) = env.globals.get_mut(&d.name) {
-                g.kind = Kind::Data { params: np };
+                g.kind = Kind::Data { params: np, carried };
                 g.decl = Some(rc);
                 g.checked = true;
             }

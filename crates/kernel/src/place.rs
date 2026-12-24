@@ -82,7 +82,7 @@ impl<'g> Checker<'g> {
         let Val::Neu(Head::Global(n), sp) = &**ty else { return None };
         let g = self.ev.g.get(n)?;
         match (&g.kind, data_decl(g)) {
-            (Kind::Data { params }, Some(d)) if sp.len() == *params => Some((n, d, sp)),
+            (Kind::Data { params, .. }, Some(d)) if sp.len() == *params => Some((n, d, sp)),
             _ => None,
         }
     }

@@ -40,8 +40,8 @@ pub struct Program {
 pub trait Rules {
     /// `d`, with a note about the file that declares the name in question. `file_of` tells that.
     fn explain(&self, d: Diag, file_of: &dyn Fn(&str) -> Option<u32>) -> Diag;
-    /// The diagnostic about a declaration of `file` whose name is not the package's.
-    fn misplaced(&self, file: u32, decl: &Decl) -> Option<Diag>;
+    /// The diagnostics about names that a declaration of `file` declares outside of its package.
+    fn misplaced(&self, file: u32, decl: &Decl) -> Vec<Diag>;
 }
 
 /// Why a text was not formatted.

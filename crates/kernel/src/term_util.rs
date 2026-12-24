@@ -128,7 +128,7 @@ pub(crate) fn walk(t: &Term, k: u32, f: &mut dyn FnMut(&Term, u32)) {
 }
 
 /// Calls `f` on the terms directly inside `t`.
-fn for_children<'t>(t: &'t Term, f: &mut dyn FnMut(&'t Term)) {
+pub(crate) fn for_children<'t>(t: &'t Term, f: &mut dyn FnMut(&'t Term)) {
     match t {
         Term::Var { .. }
         | Term::Global { .. }

@@ -24,7 +24,7 @@ fn try_look(src: &str) -> Option<Look> {
         }
         let last = decls.last()?;
         let seen = env.look(last, Span { file: 0, start: start as u32, end: end as u32 });
-        assert!(!env.is_checked(last.name()) && env.decl(last.name()).is_none() && !env.has_errors());
+        assert!(last.names().all(|n| !env.is_checked(n) && env.decl(n).is_none()) && !env.has_errors());
         seen
     })
 }
@@ -107,6 +107,19 @@ fn a_law_that_auto_tries_is_not_the_place() {
     assert_eq!(l.scope.len(), 1);
 }
 
+/// Each member of a group is looked at, whatever is wrong with the others.
+#[test]
+fn a_place_in_a_group() {
+    let group = |first: &str, second: &str| {
+        format!("type Out {{ out(n: i64) }}\nrec {{\n  proc a(k: i64) -> Out {{ {first} }}\n  proc b(m: i64) -> Out {{ {second} }}\n}}")
+    };
+    let l = look(&group("let r = «b(k)»; r", "a(true)"));
+    assert_eq!((types(&l), scope(&l)), (vec!["Out"], vec!["Many k: i64".to_string()]));
+    let l = look(&group("a(true)", "let r = a(m); «?»"));
+    assert_eq!(l.goal.as_ref().map(|g| g.text.as_str()), Some("Out"));
+    assert_eq!(scope(&l), ["Many m: i64", "Many r: Out"]);
+}
+
 #[test]
 fn builtins_without_a_declaration_have_types() {
     let all = Env::primitives();
@@ -120,10 +133,10 @@ fn builtins_without_a_declaration_have_types() {
 #[test]
 fn looking_changes_nothing() {
     let files = ["nat", "eq", "bounded", "fib", "light", "misc"];
+    let group = "rec {\n  proc a(k: i64) -> i64 { if k < 1 { 0 } else { b(k - 1) } }\n  proc b(k: i64) -> i64 { a(true) }\n}\nproc c() -> i64 { let x = a(2); b(x) }\n";
     with_big_stack(|| {
-        for f in files {
-            let path = format!("{}/../syntax/tests/fixtures/{f}.vow", env!("CARGO_MANIFEST_DIR"));
-            let src = std::fs::read_to_string(path).expect("a fixture");
+        let fixture = |f| std::fs::read_to_string(format!("{}/../syntax/tests/fixtures/{f}.vow", env!("CARGO_MANIFEST_DIR"))).expect("a fixture");
+        for src in files.map(fixture).into_iter().chain([group.to_string()]) {
             let (mut plain, mut looked) = (Env::new(), Env::new());
             for d in parse(&src) {
                 let span = d.span();
@@ -131,7 +144,7 @@ fn looking_changes_nothing() {
                 for at in (span.start..span.end).step_by(7) {
                     found += usize::from(looked.look(&d, Span { start: at, end: at + 1, ..span }).is_some());
                 }
-                assert!(found > 0 || !matches!(d, Decl::Fn(_)), "nothing in {}", d.name());
+                assert!(found > 0 || d.fns().next().is_none(), "nothing in {}", d.name());
                 let (a, b) = (plain.check_decl(&d), looked.check_decl(&d));
                 assert_eq!(format!("{a:?}"), format!("{b:?}"));
             }

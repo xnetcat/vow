@@ -1,7 +1,8 @@
-//! The commands around packages and source files: `vow new`, `add`, `fetch`, `test`,
-//! `fmt`, `query` and `lsp`. Exit status as for the other commands: 0 success, 1 diagnostics, 2 usage or IO
+//! The commands around packages and source files: `vow new`, `add`, `fetch`, `test`, `fmt`,
+//! `expand`, `query` and `lsp`. Exit status as for the other commands: 0 success, 1 diagnostics, 2 usage or IO
 //! error.
 
+mod expand;
 mod fmt;
 pub mod lsp;
 mod project;
@@ -12,7 +13,7 @@ use std::process::ExitCode;
 use crate::complain;
 
 /// The commands handled here.
-pub const NAMES: &[&str] = &["new", "add", "fetch", "test", "fmt", "query", "lsp"];
+pub const NAMES: &[&str] = &["new", "add", "fetch", "test", "fmt", "expand", "query", "lsp"];
 
 /// The help text of these commands.
 pub const USAGE: &str = "  vow new NAME
@@ -21,6 +22,7 @@ pub const USAGE: &str = "  vow new NAME
   vow test [FILE...] [--filter TEXT] [--json] [--timeout SECONDS] [--memory MIB] [--jobs N]
            [--no-cache] [--no-recheck] [--no-opt]
   vow fmt FILE... [--check]
+  vow expand FILE
   vow query FILE --at LINE:COL | --symbols [--json]
   vow lsp";
 
@@ -43,6 +45,7 @@ pub fn run(argv: &[String], usage: &str) -> ExitCode {
         Some("fetch") => project::fetch(rest),
         Some("test") => test::test(rest),
         Some("fmt") => fmt::fmt(rest),
+        Some("expand") => expand::expand(rest),
         Some("query") => lsp::query(rest),
         Some("lsp") => lsp::lsp(rest),
         _ => Err(Failure::Usage("unknown command".into())),

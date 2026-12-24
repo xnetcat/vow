@@ -1313,21 +1313,36 @@ type http.Step : Own {
   stop(c: http.Conn),
 }
 
-proc http.converse_on(c: http.Conn, answer: proc(w: http.Waiting, q: http.Request) -> http.Step) -> Bool {
-  loop (c: http.Conn = c) -> Bool {
+// The same with what the thread keeps from one request to the next.
+type http.Turn(S: Own) : Own {
+  go(s: S, c: http.Conn),
+  stop(s: S, c: http.Conn),
+}
+
+// `goes`: whether the server goes on.
+type http.Talked(S: Own) : Own { talked(s: S, goes: Bool) }
+
+proc http.converse_on(ghost S: Own, c: http.Conn, s: S, answer: proc(s: S, w: http.Waiting, q: http.Request) -> http.Turn(S)) -> http.Talked(S) {
+  loop (c: http.Conn = c, s: S = s) -> http.Talked(S) {
     match http.next(c) {
-      closed(why) => break(true),
-      request(w, q) => match answer(w, q) {
-        go(c) => continue(c),
-        stop(c) => { http.close(c); break(false) },
+      closed(why) => break(http.Talked.talked(S, s, true)),
+      request(w, q) => match answer(s, w, q) {
+        go(s, c) => continue(c, s),
+        stop(s, c) => { http.close(c); break(http.Talked.talked(S, s, false)) },
       },
     }
   }
 }
 
+// `step` for a thread that keeps nothing.
+proc http.only(step: http.Step) -> http.Turn(Unit) {
+  match step { go(c) => http.Turn.go(Unit, Unit.unit, c), stop(c) => http.Turn.stop(Unit, Unit.unit, c) }
+}
+
 // Answers the requests on a connection, one after the other. Whether the server goes on.
 proc http.converse(h: io.Handle, l: http.Limits, answer: proc(w: http.Waiting, q: http.Request) -> http.Step) -> Bool {
-  http.converse_on(http.open(h, l), answer)
+  let talked(u, goes) = http.converse_on(Unit, http.open(h, l), Unit.unit, proc(u: Unit, w: http.Waiting, q: http.Request) => http.only(answer(w, q)));
+  goes
 }
 
 // What a server shows to those who connect.
@@ -1337,66 +1352,78 @@ fn http.clone_front(ref f: http.Front) -> http.Front { match f { plain => http.F
 
 proc http.drop_front(f: http.Front) -> Unit { match f { plain => Unit.unit, secure(id) => tls.drop_identity(id) } }
 
-proc http.converse_as(h: io.Handle, ref f: http.Front, l: http.Limits, answer: proc(w: http.Waiting, q: http.Request) -> http.Step) -> Bool {
+proc http.converse_as(
+  ghost S: Own, h: io.Handle, ref f: http.Front, l: http.Limits, s: S,
+  answer: proc(s: S, w: http.Waiting, q: http.Request) -> http.Turn(S),
+) -> http.Talked(S) {
   match f {
-    plain => http.converse(h, l, answer),
+    plain => http.converse_on(S, http.open(h, l), s, answer),
     secure(id) => match http.open_secure(h, id, l) {
-      ok(c) => http.converse_on(c, answer),
+      ok(c) => http.converse_on(S, c, s, answer),
       // A client that cannot or will not go on is no trouble of the server's.
-      error(code) => true,
+      error(code) => http.Talked.talked(S, s, true),
     },
   }
 }
 
+type http.Over(S: Own) : Own { over(s: S, code: i64) }
+
 // Takes connections until `answer` ends the server or accepting one fails, also on another
-// thread. Sends 0 or the code first, so that it comes before what the others then send.
+// thread. Sends 0 or the code first, so that it comes before what the others then send, and
+// closes `over` last: when all have, no thread has anything any more.
 proc http.serve_on(
-  l: net.Listener, f: http.Front, over: chan.Sender(i64), limits: http.Limits,
-  answer: proc(w: http.Waiting, q: http.Request) -> http.Step,
+  ghost S: Own, l: net.Listener, f: http.Front, over: chan.Sender(i64), limits: http.Limits, s: S,
+  answer: proc(s: S, w: http.Waiting, q: http.Request) -> http.Turn(S), free: proc(s: S) -> Unit,
 ) -> Unit {
-  let code = loop () -> i64 {
+  let over(s, code) = loop (s: S = s) -> http.Over(S) {
     match net.accept(l) {
-      ok(h) => if http.converse_as(h, f, limits, answer) { continue() } else { break(0) },
-      error(code) => break(code),
+      ok(h) => {
+        let talked(s, goes) = http.converse_as(S, h, f, limits, s, answer);
+        if goes { continue(s) } else { break(http.Over.over(S, s, 0)) }
+      },
+      error(code) => break(http.Over.over(S, s, code)),
     }
   };
-  http.drop_front(f);
   let heard = chan.put(i64, over, code);
-  chan.close(i64, over);
   net.stop_listening(l);
   net.close_listener(l);
-  Unit.unit
+  http.drop_front(f);
+  free(s);
+  chan.close(i64, over)
 }
 
 proc http.serve_as(
-  l: net.Listener, f: http.Front, threads: i64, limits: http.Limits,
-  answer: proc(w: http.Waiting, q: http.Request) -> http.Step,
+  ghost C: Own, ghost S: Own, l: net.Listener, f: http.Front, threads: i64, limits: http.Limits, ref c: C, make: proc(ref c: C) -> S,
+  answer: proc(s: S, w: http.Waiting, q: http.Request) -> http.Turn(S), free: proc(s: S) -> Unit,
 ) -> io.Done {
-  match chan.new(i64, 1, refl(Bool, true)) {
-    ends(over, news) => {
-      let failed = loop (n: i64 = 1) -> i64 {
-        if n < threads {
-          match net.share_listener(l) {
-            ok(other) => {
-              spawn http.serve_on(other, http.clone_front(f), chan.clone_sender(i64, over), limits, answer);
-              continue(n + 1)
-            },
-            error(code) => { net.stop_listening(l); break(code) },
-          }
-        } else { break(0) }
-      };
-      spawn http.serve_on(l, f, over, limits, answer);
-      let first = loop (first: i64 = 0 - 1) -> i64 {
-        match chan.recv(i64, news) {
-          closed => break(first),
-          got(code) => continue(if first < 0 { code } else { first }),
-        }
-      };
-      chan.drop(i64, news);
-      let code = if failed == 0 { first } else { failed };
-      if code == 0 { io.Done.ok } else { io.Done.error(code) }
+  let ends(over, news) = chan.new(i64, 1, auto);
+  let failed = loop (n: i64 = 1) -> i64 {
+    if n < threads {
+      match net.share_listener(l) {
+        ok(other) => {
+          spawn http.serve_on(S, other, http.clone_front(f), chan.clone_sender(i64, over), limits, make(c), answer, free);
+          continue(n + 1)
+        },
+        error(code) => { net.stop_listening(l); break(code) },
+      }
+    } else { break(0) }
+  };
+  spawn http.serve_on(S, l, f, over, limits, make(c), answer, free);
+  let first = loop (first: i64 = 0 - 1) -> i64 {
+    match chan.recv(i64, news) {
+      closed => break(first),
+      got(code) => continue(if first < 0 { code } else { first }),
     }
-  }
+  };
+  chan.drop(i64, news);
+  let code = if failed == 0 { first } else { failed };
+  if code == 0 { io.Done.ok } else { io.Done.error(code) }
+}
+
+proc http.serve_only(l: net.Listener, f: http.Front, threads: i64, limits: http.Limits, answer: proc(w: http.Waiting, q: http.Request) -> http.Step) -> io.Done {
+  let nothing = Unit.unit;
+  http.serve_as(Unit, Unit, l, f, threads, limits, nothing, proc(ref c: Unit) => Unit.unit,
+    proc(s: Unit, w: http.Waiting, q: http.Request) => http.only(answer(w, q)), proc(s: Unit) => Unit.unit)
 }
 
 // Serves connections on `threads` new threads, or one, and waits until `answer` ends the
@@ -1408,14 +1435,13 @@ proc http.serve_as(
 // processors, and `limits` so that a client that does nothing goes away soon.
 //
 // After the end no connection is accepted, and those that are open are served until their
-// client closes them or a time in `limits` is over. Requests share nothing but what `answer`
-// reaches: to keep something for all of them, give it to a thread of its own, and ask that
-// through channels.
+// client closes them or a time in `limits` is over. `answer` has nothing but the request: for more,
+// see `http.serve_with`.
 proc http.serve(
   l: net.Listener, threads: i64, limits: http.Limits,
   answer: proc(w: http.Waiting, q: http.Request) -> http.Step,
 ) -> io.Done {
-  http.serve_as(l, http.Front.plain, threads, limits, answer)
+  http.serve_only(l, http.Front.plain, threads, limits, answer)
 }
 
 // The same with TLS, with the certificate and the key from `tls.identity`.
@@ -1423,5 +1449,24 @@ proc http.serve_secure(
   l: net.Listener, id: tls.Identity, threads: i64, limits: http.Limits,
   answer: proc(w: http.Waiting, q: http.Request) -> http.Step,
 ) -> io.Done {
-  http.serve_as(l, http.Front.secure(id), threads, limits, answer)
+  http.serve_only(l, http.Front.secure(id), threads, limits, answer)
+}
+
+// `http.serve` with something of its own for each thread: a handle to what all of them share
+// (`std/shared.vow`), a connection to a database, a cache. `make(c)` makes one for each thread, before
+// it starts. `answer` gets it with each request and gives it back with the answer, changed or not, and
+// `free` gets it at the end, before `http.serve_with` returns.
+proc http.serve_with(
+  ghost C: Own, ghost S: Own, l: net.Listener, threads: i64, limits: http.Limits, ref c: C, make: proc(ref c: C) -> S,
+  answer: proc(s: S, w: http.Waiting, q: http.Request) -> http.Turn(S), free: proc(s: S) -> Unit,
+) -> io.Done {
+  http.serve_as(C, S, l, http.Front.plain, threads, limits, c, make, answer, free)
+}
+
+// The same with TLS.
+proc http.serve_secure_with(
+  ghost C: Own, ghost S: Own, l: net.Listener, id: tls.Identity, threads: i64, limits: http.Limits, ref c: C, make: proc(ref c: C) -> S,
+  answer: proc(s: S, w: http.Waiting, q: http.Request) -> http.Turn(S), free: proc(s: S) -> Unit,
+) -> io.Done {
+  http.serve_as(C, S, l, http.Front.secure(id), threads, limits, c, make, answer, free)
 }

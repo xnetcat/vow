@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use client::{string, Client, ALL};
 use support::{at_once, directory, edit, fresh, is_front, repository, Random, Said};
 use vow_lsp::json::Value;
-use vow_lsp::names::{Names, UseKind};
+use vow_lsp::names::{derived, Names, SiteKind, UseKind};
 use vow_lsp::text::Encoding;
 
 const INTERNAL: i64 = -32603;
@@ -93,8 +93,11 @@ fn every_request_on_every_file() {
                 let (whole, own) = (c.bytes(&text, s.get("range")), c.bytes(&text, s.get("selectionRange")));
                 assert!(whole.start <= own.start && own.end <= whole.end);
                 assert_eq!(s.get("name").as_str(), Some(&text[own]));
-                for constructor in s.get("children").items() {
-                    assert_eq!(constructor.get("name").as_str(), Some(&text[c.bytes(&text, constructor.get("selectionRange"))]));
+                for child in s.get("children").items() {
+                    let (name, there) = (child.get("name").as_str().expect("a name"), &text[c.bytes(&text, child.get("selectionRange"))]);
+                    // A function that `derive` writes is where its word is.
+                    let is_derived = child.get("detail").as_str() == Some("derive");
+                    assert!(if is_derived { derived(there).iter().any(|f| f.0 == name) } else { name == there }, "{name}: {there}");
                 }
             }
             let tokens = c.request("textDocument/semanticTokens/full", &c.about(&uri, "")).expect("tokens");
@@ -136,7 +139,7 @@ fn every_request_on_every_file() {
                         let found = &there[c.bytes(&there, place.get("range"))];
                         let last = |n: &str| n.rsplit('.').next().map(str::to_string);
                         let written = u.map(|u| u.path.trim_end_matches(".unfold").to_string()).unwrap_or_default();
-                        let part = written.split('.').any(|p| Some(p.to_string()) == last(found));
+                        let part = written.split('.').any(|p| Some(p.to_string()) == last(found) || derived(found).iter().any(|f| f.0 == p));
                         assert!(part, "`{found}` in {}: {}: {u:?}", file.display(), what("definition", at));
                     }
                 }
@@ -313,6 +316,121 @@ fn first(s: Shape) -> i64 {
 }
 ";
 
+/// A group, whose procs are declared together, and types with functions that no file has.
+const FORMS: &str = "// A place.
+type Point { point(x: i64, y: i64) } derive (eq, cmp, show)
+
+type Chain : Own { end, more(at: Point, next: Chain) } derive (free, clone)
+
+type Out { out(value: i64, done: Bool) }
+
+rec {
+  // The even ones.
+  proc even(n: i64) -> Out { if n == 0 { Out.out(0, true) } else { let o = odd(n - 1); Out.out(o.value, o.done) } }
+
+  proc odd(m: i64) -> Out { if m == 0 { Out.out(1, false) } else { even(m - 1) } }
+}
+
+fn same(p: Point) -> Bool { Point.eq(p, Point.point(1, 2)) }
+
+proc last(c: Chain) -> i64 { let o = even(3); Chain.free(c); o.value }
+";
+
+/// The members of a group have symbols, places and types of their own, and are checked together.
+#[test]
+fn groups() {
+    let dir = directory("groups");
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("a.vow"), FORMS);
+    assert_eq!(c.diagnostics(&uri), []);
+    let hover = |c: &mut Client, at: usize| {
+        let found = c.request("textDocument/hover", &c.at(&uri, at, "")).expect("an answer");
+        found.at(&["contents", "value"]).as_str().unwrap_or_default().to_string()
+    };
+    let at = |word: &str| FORMS.find(word).expect("the word");
+    // A later member from an earlier one, an earlier one from outside, and what is inside.
+    assert!(hover(&mut c, at("odd(n - 1)")).contains("proc odd(m: i64) -> Out"));
+    let even = hover(&mut c, at("even(3)"));
+    assert!(even.contains("proc even(n: i64) -> Out") && even.contains("The even ones."), "{even}");
+    assert!(hover(&mut c, at("o.value, o.done")).contains("o: Out"));
+    assert!(hover(&mut c, at("m - 1")).contains("m: i64"));
+    let places = |c: &mut Client, method: &str, at: usize, more: &str| -> Vec<usize> {
+        let found = c.request(method, &c.at(&uri, at, more)).expect("an answer");
+        found.items().iter().map(|p| c.bytes(FORMS, p.get("range")).start).collect()
+    };
+    assert_eq!(places(&mut c, "textDocument/definition", at("odd(n - 1)"), ""), [at("odd(m: i64)")]);
+    let all = r#","context":{"includeDeclaration":true}"#;
+    assert_eq!(places(&mut c, "textDocument/references", at("even(3)"), all), [at("even(n: i64)"), at("even(m - 1)"), at("even(3)")]);
+    let symbols = c.request("textDocument/documentSymbol", &c.about(&uri, "")).expect("an answer");
+    let names: Vec<&str> = symbols.items().iter().filter_map(|s| s.get("name").as_str()).collect();
+    assert_eq!(names, ["Point", "Chain", "Out", "even", "odd", "same", "last"]);
+    // A change in one member is seen by the others.
+    let text = FORMS.replace("odd(m: i64)", "odd(m: Bool)");
+    c.set(&uri, &text);
+    let said: Vec<usize> = c.diagnostics(&uri).iter().map(|d| c.bytes(&text, d.get("range")).start).collect();
+    assert!(said.contains(&text.find("n - 1").expect("the call")), "{said:?}");
+    // While one member is written, the others are there with their signatures.
+    let mut labels = |from: &str, to: &str| {
+        assert_eq!(FORMS.matches(from).count(), 1);
+        let (text, at) = cursor(&FORMS.replace(from, to));
+        c.set(&uri, &text);
+        let found = c.request("textDocument/completion", &c.at(&uri, at, "")).expect("an answer");
+        found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(labels("Out.out(o.value, o.done)", "o.|"), ["value", "done"]);
+    assert_eq!(labels("Out.out(o.value, o.done) } }", "o.|\n"), ["value", "done"]);
+    assert_eq!(labels("odd(n - 1);", "od| ;"), ["odd"]);
+    c.shut_down();
+}
+
+/// The functions of `derive` have no text of their own: what is known about them is at the word
+/// that writes them.
+#[test]
+fn derived_functions() {
+    let dir = directory("derived");
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("a.vow"), FORMS);
+    assert_eq!(c.diagnostics(&uri), []);
+    let at = |word: &str| FORMS.find(word).expect("the word");
+    let used = at("eq(p,");
+    let hover = c.request("textDocument/hover", &c.at(&uri, used, "")).expect("an answer");
+    let hover = hover.at(&["contents", "value"]).as_str().expect("a text");
+    assert!(hover.contains("fn Point.eq(a: Point, b: Point) -> Bool") && hover.contains("Written by `derive (eq)` of `Point`."), "{hover}");
+    let places = |c: &mut Client, method: &str, at: usize, more: &str| -> Vec<std::ops::Range<usize>> {
+        let found = c.request(method, &c.at(&uri, at, more)).expect("an answer");
+        found.items().iter().map(|p| c.bytes(FORMS, p.get("range"))).collect()
+    };
+    let word = at("eq, cmp");
+    assert_eq!(places(&mut c, "textDocument/definition", used, ""), std::slice::from_ref(&(word..word + 2)));
+    let all = r#","context":{"includeDeclaration":true}"#;
+    let free = at("free, clone");
+    assert_eq!(places(&mut c, "textDocument/references", at("free(c)"), all), [free..free + 4, at("free(c)")..at("free(c)") + 4]);
+    assert_eq!(places(&mut c, "textDocument/references", free, all), [free..free + 4, at("free(c)")..at("free(c)") + 4]);
+    // They are symbols below their type.
+    let symbols = c.request("textDocument/documentSymbol", &c.about(&uri, "")).expect("an answer");
+    let below: Vec<&str> = symbols.items()[1].get("children").items().iter().filter_map(|s| s.get("name").as_str()).collect();
+    assert_eq!(below, ["end", "more", "free", "clone"]);
+    // The words of the clause that are not there yet, and the functions of those that are.
+    let mut labels = |from: &str, to: &str| {
+        let (text, at) = cursor(&FORMS.replacen(from, to, 1));
+        c.set(&uri, &text);
+        let found = c.request("textDocument/completion", &c.at(&uri, at, "")).expect("an answer");
+        found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(labels("(eq, cmp, show)", "(|)"), vow_syntax::DERIVE_WORDS);
+    assert_eq!(labels("(eq, cmp, show)", "(eq, |, show)"), ["free", "clone", "cmp", "hash", "json"]);
+    assert_eq!(labels("(eq, cmp, show)", "(eq, s|"), ["show"]);
+    let functions = labels("Point.eq(p, Point.point(1, 2))", "Point.|");
+    assert_eq!(functions.iter().filter(|f| ["eq", "cmp", "show", "point"].contains(&f.as_str())).count(), 4, "{functions:?}");
+    assert!(!functions.iter().any(|f| f == "clone"), "{functions:?}");
+    let (text, open) = cursor(&FORMS.replace("Point.eq(p, Point.point(1, 2))", "Point.eq(p, |"));
+    c.set(&uri, &text);
+    let help = c.request("textDocument/signatureHelp", &c.at(&uri, open, "")).expect("an answer");
+    assert!(help.get("signatures").items()[0].get("label").as_str().is_some_and(|l| l.starts_with("fn Point.eq(a: Point, b: Point)")), "{help:?}");
+    assert_eq!(help.get("activeParameter").as_int(), Some(1));
+    c.shut_down();
+}
+
 #[test]
 fn completion() {
     let dir = directory("completion");
@@ -436,9 +554,11 @@ fn renaming_keeps_the_program() {
         let names = Names::of(text.as_str().into());
         let mut r = Random::new(n as u64 + 7);
         let mut done = 0;
+        // The names that `derive` makes are those of their types.
+        let sites: Vec<_> = names.sites.iter().filter(|s| !matches!(s.kind, SiteKind::Derived { .. })).collect();
         for _ in 0..14 {
             let (at, dotted) = match r.below(3) {
-                0 => (r.pick(&names.sites).at.clone(), true),
+                0 => (r.pick(&sites).at.clone(), true),
                 _ => (r.pick(&names.binders).at.clone(), false),
             };
             let old = &text[at.clone()];
@@ -532,6 +652,29 @@ fn renaming_refuses_what_would_change_the_meaning() {
             "c",
             Ok("proc f(c: i64) -> i64 { loop (a: i64 = c, b: i64 = c) -> i64 { if a < b { continue(a + 1, b) } else { break(a) } } }"),
         ),
+        // `derive` names its functions after the type, and writes the names of constructors.
+        (
+            "type |T { t(x: i64) } derive (eq, show)\nfn f(a: T) -> Bool { T.eq(a, a) }\nfn g(a: T) -> Str { T.show(a) }",
+            "V",
+            Ok("type V { t(x: i64) } derive (eq, show)\nfn f(a: V) -> Bool { V.eq(a, a) }\nfn g(a: V) -> Str { V.show(a) }"),
+        ),
+        (
+            "type T { |t(x: i64) } derive (eq, show)\nfn f(n: i64) -> Bool { T.eq(T.t(n), T.t(1)) }",
+            "v",
+            Ok("type T { v(x: i64) } derive (eq, show)\nfn f(n: i64) -> Bool { T.eq(T.v(n), T.v(1)) }"),
+        ),
+        ("type T { t(|x: i64) } derive (eq)\nfn f(a: T) -> i64 { a.x }", "y", Ok("type T { t(y: i64) } derive (eq)\nfn f(a: T) -> i64 { a.y }")),
+        ("type T { t(x: i64) } derive (eq)\nfn f(a: T) -> Bool { T.|eq(a, a) }", "same", Err("its name comes from the type")),
+        ("type T { t(x: i64) } derive (|eq)", "same", Err("its name comes from the type")),
+        ("type |T { t(x: i64) } derive (eq)\nfn V.eq(n: i64) -> i64 { n }", "V", Err("already")),
+        // The members of a group.
+        (
+            "rec {\n  proc a(n: i64) -> i64 { b(n) }\n  proc |b(n: i64) -> i64 { a(n) }\n}\nproc c() -> i64 { b(1) }",
+            "d",
+            Ok("rec {\n  proc a(n: i64) -> i64 { d(n) }\n  proc d(n: i64) -> i64 { a(n) }\n}\nproc c() -> i64 { d(1) }"),
+        ),
+        ("rec {\n  proc a(n: i64) -> i64 { b(n) }\n  proc |b(n: i64) -> i64 { a(n) }\n}", "a", Err("declared already")),
+        ("rec {\n  proc a(n: i64) -> i64 { b(n) }\n  proc b(|n: i64) -> i64 { a(n) }\n}", "k", Ok("rec {\n  proc a(n: i64) -> i64 { b(n) }\n  proc b(k: i64) -> i64 { a(k) }\n}")),
         // What does not parse is not changed, and what is broken elsewhere does not matter.
         ("fn f(|a: i64) -> i64 { a + }", "b", Err("error")),
         ("fn f(|a: i64) -> i64 { a }\nfn g( -> i64", "b", Ok("fn f(b: i64) -> i64 { b }\nfn g( -> i64")),
@@ -574,6 +717,7 @@ fn what_an_action_changes_checks() {
         ("fn f() -> i64 { other.one() }\n", Some("import \"other.vow\";\n\nHERE\nfn f() -> i64 { other.one() }\n")),
         ("fn f() -> i64 { circle.one() }\n", None),
         ("fn f() -> i64 { nowhere.one() }\n", None),
+        ("type K { k(n: i64) } derive (hash)\n", Some("import \"std/hash.vow\";\n\nHERE\ntype K { k(n: i64) } derive (hash)\n")),
         ("fn g() -> i64 { 1 }\nfn f() -> i64 { g + g }\n", Some("fn g() -> i64 { 1 }\nfn f() -> i64 { g() + g }\n")),
         ("fn f() -> S { S.none() }\n", Some("fn f() -> S { S.none }\n")),
         ("fn f(s: S) -> i64 { match s { S.none => 1, _ => 2 } }\n", Some("fn f(s: S) -> i64 { match s { none => 1, _ => 2 } }\n")),
@@ -1009,7 +1153,7 @@ fn a_long_session_has_bounded_memory() {
 fn semantic_tokens() {
     let dir = directory("tokens");
     let mut c = Client::start(&dir, "{}", &[]);
-    let text = "// é\ntype T { t(x: i64) }\nproc f(a: T) -> i64 { let b = a.x; g.h(b) + 1 }\n";
+    let text = "// é\ntype T { t(x: i64) } derive (eq)\nproc f(a: T) -> i64 { let b = a.x; g.h(b) + 1 }\nrec { proc r() -> Unit { r() } }\n";
     let uri = c.open(&dir.join("a.vow"), text);
     let found = c.request("textDocument/semanticTokens/full", &c.about(&uri, "")).expect("an answer");
     let lines: Vec<&str> = text.lines().collect();
@@ -1021,8 +1165,9 @@ fn semantic_tokens() {
         let word: String = lines[line].chars().skip(unit).take(n[2]).collect();
         words.push(format!("{word}:{}{}", vow_lsp::paint::KINDS[n[3]].1, if n[4] == 1 { "!" } else { "" }));
     }
-    let expected = "// é:comment type:keyword T:type! t:enumMember! x:property! proc:keyword f:function! a:parameter! T:type ->:operator \
-                    let:keyword b:variable! =:operator a:parameter x:property b:variable +:operator 1:number";
+    let expected = "// é:comment type:keyword T:type! t:enumMember! x:property! derive:keyword eq:function! proc:keyword f:function! a:parameter! T:type ->:operator \
+                    let:keyword b:variable! =:operator a:parameter x:property b:variable +:operator 1:number \
+                    rec:keyword proc:keyword r:function! ->:operator r:function";
     assert_eq!(words.join(" "), expected);
     assert_eq!(c.encoding, Encoding::Utf16);
     c.shut_down();

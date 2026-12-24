@@ -5,12 +5,12 @@ use std::rc::Rc;
 
 use vow_core::{Mult, Span};
 use vow_kernel::{Look, Variable};
-use vow_syntax::Tok;
+use vow_syntax::{Derived, Tok};
 
 use crate::json::Json;
 use crate::names::{Names, SiteKind};
 use crate::outline::range;
-use crate::session::{one_line, Session, Symbol};
+use crate::session::{one_line, written, Session, Symbol};
 use crate::text::{line_and_column, offset_of};
 
 /// The characters of a term that are shown.
@@ -137,11 +137,13 @@ fn kind(s: &Symbol) -> &'static str {
         SiteKind::Proc => "proc",
         SiteKind::Axiom => "axiom",
         SiteKind::Constructor => "constructor",
+        SiteKind::Derived { .. } => "derived",
     }
 }
 
-/// The declarations of `text`, which need not check.
-pub fn symbols(shown: &str, text: &str) -> Answer {
+/// The declarations of `text`, which need not check. `derived` is what each `derive` in it stands
+/// for.
+pub fn symbols(shown: &str, text: &str, derived: &[Derived]) -> Answer {
     let names = Names::of(Rc::from(text));
     let all = Session::symbols(&names);
     let mut out = String::new();
@@ -163,11 +165,22 @@ pub fn symbols(shown: &str, text: &str) -> Answer {
             item.push(("comment", Json::str(s.comment.as_str())));
         }
         if s.kind == SiteKind::Type {
-            let children = s.children.iter().map(|c| {
-                let (line, column) = place(text, c.at.start);
-                Json::Obj(vec![("name", Json::str(c.name.as_str())), ("line", num(line)), ("column", num(column)), ("type", Json::str(c.signature.as_str()))])
-            });
-            item.push(("constructors", Json::Arr(children.collect())));
+            let entry = |name: &str, at: usize, ty: &str| {
+                let (line, column) = place(text, at);
+                Json::Obj(vec![("name", Json::str(name)), ("line", num(line)), ("column", num(column)), ("type", Json::str(ty))])
+            };
+            let constructors = s.children.iter().filter(|c| c.kind == SiteKind::Constructor);
+            item.push(("constructors", Json::Arr(constructors.map(|c| entry(&c.name, c.at.start, &c.signature)).collect())));
+            // Only what is there, and no helpers.
+            let functions = written(derived, &s.name);
+            let sites = names.sites.iter().filter(|x| matches!(x.kind, SiteKind::Derived { .. }) && names.items[x.item].name.as_ref().is_some_and(|n| n.0 == s.name));
+            let functions: Vec<_> = sites.filter_map(|x| Some((x, &functions.iter().find(|f| f.0 == x.name)?.1))).collect();
+            for (site, signature) in &functions {
+                out.push_str(&format!("{}: {signature}  // derive\n", place(text, site.at.start).0));
+            }
+            if !functions.is_empty() {
+                item.push(("derived", Json::Arr(functions.iter().map(|(x, signature)| entry(&x.name, x.at.start, signature)).collect())));
+            }
         }
         items.push(Json::Obj(item));
     }

@@ -297,6 +297,10 @@ fn packages_keep_to_their_names_and_have_no_builtins() {
         let out = w.fails("app", &["check", "main.vow"], "E4027");
         assert!(out.stderr.contains("a.vow:2:1:"), "{}", out.stderr);
     }
+    // Any member of a group, not only the first.
+    w.put("a/a.vow", "rec { proc a.p() -> i64 { other() }\nproc other() -> i64 { a.p() } }\nfn a.f() -> i64 { 1 }\n");
+    let out = w.fails("app", &["check", "main.vow"], "E4027");
+    assert!(out.stderr.contains("a.vow:2:1:"), "{}", out.stderr);
     w.put("a/a.vow", "fn a.f() -> i64 { 1 }\nbuiltin fn a.zero() -> i64;\n");
     w.fails("app", &["check", "main.vow"], "E1012");
     // A type named after the package is fine, and so are its constructors.

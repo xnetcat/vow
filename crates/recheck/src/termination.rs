@@ -1,36 +1,113 @@
 //! Strict positivity (LANGUAGE.md 5.3) and structural recursion (6.5), from the spec text.
 
-use vow_core::builtins::VEC;
-use vow_core::{Term, TermRef};
+use std::rc::Rc;
 
-use crate::env::{any_node, spine, Globals, Kind};
+use vow_core::builtins::{HANDLES, VEC};
+use vow_core::{DataDecl, Term, TermRef};
+
+use crate::env::{any_node, for_children, spine, var_occurs, Globals, Kind};
 use crate::machine::{arm_binders, Machine, R};
+
+/// What must not occur just anywhere in the type of a field.
+#[derive(Clone, Copy)]
+enum Watched<'a> {
+    /// The data type that is declared.
+    Data(&'a str),
+    /// The variable of this index in the scope of the field: one of its parameters.
+    Var(usize),
+}
 
 /// Whether `field_ty`, the type of field number `field` (0-based) of a constructor of
 /// `data` with `np` parameters, mentions `data` only as the whole type
-/// `data(p1, .., pn)` on its own parameters in order, or as the type of the elements of a
-/// field that is a builtin vector (of vectors ..) of them: a vector is a finite sequence, so
-/// it is strictly positive in the type of its elements.
+/// `data(p1, .., pn)` on its own parameters in order, or as an argument that a type *holds*,
+/// again only so: the element type of a builtin vector (a finite sequence), or an argument for
+/// a parameter in [`held`] of a data type. What stands in the arguments of a builtin type for
+/// ends of channels or stored functions is not looked at: such a type is read as one set that
+/// does not depend on them.
+///
+/// All of these are polynomials: each value has finitely many values of `data` in it, each made
+/// before it. So the declaration describes a least set, and structural recursion ends.
 pub(crate) fn positive(g: &Globals, field_ty: &TermRef, data: &str, np: usize, field: usize) -> bool {
-    let mentions = |t: &Term| any_node(t, &mut |n| matches!(n, Term::Global { name, .. } if &**name == data));
-    if !mentions(field_ty) {
-        return true;
+    only_held(g, field_ty, data, np, field, Watched::Data(data))
+}
+
+/// For each parameter of `d`, whether `d` holds what is given for it: it is a type, no later
+/// parameter depends on it, and every field mentions it only as [`positive`] allows for the data
+/// type itself, or is it. `g` need not have `d`.
+pub(crate) fn held(g: &Globals, d: &DataDecl) -> Rc<[bool]> {
+    let np = d.params.len();
+    let holds = |j: usize| {
+        let is_type = matches!(&*d.params[j].ty, Term::Type { .. } | Term::Own { .. });
+        let mut later = (j + 1..np).map(|k| (&d.params[k].ty, k - 1 - j));
+        is_type
+            && !later.any(|(ty, idx)| var_occurs(ty, idx))
+            && d.ctors.iter().all(|c| {
+                let mut fields = c.fields.iter().enumerate();
+                fields.all(|(i, f)| only_held(g, &f.ty, &d.name, np, i, Watched::Var(i + np - 1 - j)))
+            })
+    };
+    (0..np).map(holds).collect()
+}
+
+/// Walks the type `field_ty` through the arguments of the types in it, from the whole inwards, and
+/// accepts `watched` only where everything around it holds it. No recursion: this also runs on
+/// threads with a small stack.
+fn only_held(g: &Globals, field_ty: &TermRef, data: &str, np: usize, field: usize, watched: Watched) -> bool {
+    let is_var = |t: &Term, k: usize| matches!(t, Term::Var { idx, .. } if usize::try_from(*idx).ok() == Some(k));
+    let mut open = vec![(field_ty.clone(), true)];
+    while let Some((t, is_held)) = open.pop() {
+        let (h, args) = spine(&t);
+        match (&*h, watched) {
+            (Term::Global { name, .. }, _) if **name == *data => {
+                // Parameter `j` is the variable of index `field + np - 1 - j` in the field's scope.
+                let itself = args.len() == np && args.iter().enumerate().all(|(j, a)| is_var(a, field + np - 1 - j));
+                if !is_held || !itself {
+                    return false;
+                }
+            }
+            (Term::Global { name, .. }, _) => {
+                let holds: Rc<[bool]> = match g.get(&**name).map(|g| &g.kind) {
+                    Some(Kind::BuiltinType) if HANDLES.contains(&&**name) => continue,
+                    Some(Kind::BuiltinType) if **name == *VEC => Rc::new([true]),
+                    Some(Kind::Data { held, .. }) => held.clone(),
+                    _ => Rc::new([]),
+                };
+                let whole = args.len() == holds.len();
+                open.extend(args.into_iter().enumerate().map(|(i, a)| (a, is_held && whole && holds[i])));
+            }
+            (h, Watched::Var(w)) if is_var(h, w) && args.is_empty() => {
+                if !is_held {
+                    return false;
+                }
+            }
+            _ if mentioned(g, &t, watched) => return false,
+            _ => {}
+        }
     }
-    let (mut h, mut args) = spine(field_ty);
-    while args.len() == 1
-        && matches!(&*h, Term::Global { name, .. }
-            if &**name == VEC && matches!(g.get(&**name).map(|g| &g.kind), Some(Kind::BuiltinType)))
-    {
-        (h, args) = spine(&args[0]);
+    true
+}
+
+/// Whether `watched` occurs in `t`. For a data type the arguments of the types in `HANDLES` are
+/// left out.
+fn mentioned(g: &Globals, t: &TermRef, watched: Watched) -> bool {
+    let data = match watched {
+        Watched::Var(idx) => return var_occurs(t, idx),
+        Watched::Data(data) => data,
+    };
+    let builtin = |n: &str| matches!(g.get(n).map(|g| &g.kind), Some(Kind::BuiltinType));
+    let mut open: Vec<&Term> = vec![t];
+    while let Some(t) = open.pop() {
+        let mut head = t;
+        while let Term::App { fun, .. } = head {
+            head = fun;
+        }
+        match head {
+            Term::Global { name, .. } if &**name == data => return true,
+            Term::Global { name, .. } if HANDLES.contains(&&**name) && builtin(name) => {}
+            _ => for_children(t, &mut |c| open.push(c)),
+        }
     }
-    if !matches!(&*h, Term::Global { name, .. } if &**name == data) || args.len() != np {
-        return false;
-    }
-    // Parameter `j` is the variable of index `field + np - 1 - j` in the field's scope.
-    args.iter().enumerate().all(|(j, a)| match &**a {
-        Term::Var { idx, .. } => usize::try_from(*idx).ok() == Some(field + np - 1 - j),
-        _ => false,
-    })
+    false
 }
 
 /// Whether `name` occurs anywhere in `t`.
