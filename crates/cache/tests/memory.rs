@@ -1,0 +1,246 @@
+//! Results kept in memory: whatever order the versions of a program come in, every
+//! declaration gets the result that checking the program afresh gives.
+
+use vow_cache::{CachedEnv, Memory};
+use vow_core::{Decl, Diag};
+use vow_recheck::Rechecker;
+use vow_syntax::{parse_file_partly, Globals, ParseOptions};
+
+fn parse(src: &str) -> Vec<Decl> {
+    let mut globals = Globals::with_builtins();
+    parse_file_partly(&mut globals, 0, src, &ParseOptions::default(), &mut Vec::new(), &mut Vec::new()).0
+}
+
+fn fresh(second: bool) -> CachedEnv {
+    let second = second.then(|| Box::new(Rechecker::new()) as Box<dyn vow_cache::SecondChecker>);
+    CachedEnv::with_second_checker(None, second)
+}
+
+type Results = Vec<(String, Result<Decl, Vec<Diag>>)>;
+
+fn run(mut env: CachedEnv, decls: &[Decl]) -> (Results, CachedEnv) {
+    let out = decls.iter().map(|d| (d.name().to_string(), env.check_decl(d))).collect();
+    (out, env)
+}
+
+/// What a declaration says and where. Its body is left out: a proof that was found without a law
+/// is still one when the law is declared, and then a fresh check would use the law.
+fn statement(d: &Decl) -> String {
+    let statement = |f: &vow_core::FnDecl| {
+        let body = std::rc::Rc::new(vow_core::Term::Hole { span: vow_core::Span::NONE });
+        format!("{:?}", vow_core::FnDecl { body, ..f.clone() })
+    };
+    match d {
+        Decl::Fn(_) | Decl::Rec(_) => d.fns().map(statement).collect(),
+        _ => format!("{d:?}"),
+    }
+}
+
+/// Checks `src` with and without `memory` and compares everything that can be seen.
+fn compare(memory: &Memory, second: bool, src: &str) -> usize {
+    let decls = parse(src);
+    let (want, plain) = run(fresh(second), &decls);
+    let (got, mut kept) = run(fresh(second).with_memory(memory), &decls);
+    for ((n, w), (_, g)) in want.iter().zip(&got) {
+        match (w, g) {
+            (Err(w), Err(g)) => assert_eq!(g, w, "{n} in\n{src}"),
+            (Ok(w), Ok(g)) => assert!(statement(g) == statement(w), "{n} in\n{src}"),
+            _ => panic!("{n}: {g:?} instead of {w:?} in\n{src}"),
+        }
+    }
+    // What a later declaration sees, once it asks for it.
+    for d in &decls {
+        kept.settle_for(d);
+        for x in vow_kernel::deps(d) {
+            assert_eq!(kept.env().is_checked(&x), plain.env().is_checked(&x), "{x} in\n{src}");
+            let ty = |e: &CachedEnv| e.env().global_type(&x).map(|t| vow_kernel::pretty(&t, &[]));
+            assert_eq!(ty(&kept), ty(&plain), "{x} in\n{src}");
+        }
+    }
+    kept.checked()
+}
+
+/// The versions of each declaration that the random programs are put together from.
+const SLOTS: &[&[&str]] = &[
+    &[
+        "type Pair { pair(a: i64, b: i64) }",
+        "type Pair { pair(first: i64, b: i64) }",
+        "type Pair { pair(a: i64, b: i64), none }",
+        "type Pair { pair(a: i64, b: 3) }",
+        "",
+    ],
+    &[
+        "fn size(n: i64) -> i64 { if n < 0 { 0 } else { n } }",
+        "fn size(m: i64) -> i64 { if m < 0 { 0 } else { m } }",
+        "fn size(n: i64) -> i64 { if n < 0 { 0 - n } else { n } }",
+        "fn size(n: i64) -> i64 { true }",
+        "fn size(n: i64) -> i64 { ? }",
+        "fn size(n: Bool) -> i64 { true }",
+        // Never unfolds, so what is known about it comes from laws.
+        "fn size(n: i64) -> i64 decreases n { if 0 < n { size(n - 1) } else { 0 } }",
+        "fn size(n: i64) -> i64 decreases n { if 0 < n { size(n - 1) } else { 1 } }",
+        "fn size(n: size) -> i64 { 1 }",
+        "",
+    ],
+    &[
+        "",
+        "fn size_nonneg(n: i64) -> Eq(Bool, 0 <= size(n), true) { if n < 0 with h { auto } else { auto } }",
+        "fn size_nonneg(n: i64) -> Eq(Bool, 0 <= size(n), true) { auto }",
+        "fn size_lo(n: i64) -> Eq(Bool, 0 <= size(n), true) { if n < 0 with h { auto } else { auto } }",
+        "fn size_nonneg(n: i64) -> Eq(Bool, 0 - 1 <= size(n), true) { if n < 0 with h { auto } else { auto } }",
+        // It checks whatever becomes of `size`.
+        "axiom size_nonneg: (n: i64) -> Eq(Bool, 0 <= size(n), true);",
+    ],
+    &[
+        "fn twice(n: i64) -> i64 { size(n) + size(n) }",
+        "fn twice(n: i64) -> i64 { size(n) + size(true) }",
+        "fn twice(n: i64) -> i64 { size(n) * 2 }",
+    ],
+    &[
+        "fn twice_nonneg(n: i64) -> Eq(Bool, 0 <= twice(n), true) { auto }",
+        "fn twice_nonneg(n: i64, ghost s: Eq(Bool, size(n) < 1000, true)) -> Eq(Bool, 0 <= twice(n), true) { auto }",
+        "",
+    ],
+    &[
+        "fn first(p: Pair) -> i64 { p.a }",
+        "fn first(p: Pair) -> i64 { match p { pair(x, y) => twice(x) } }",
+        "fn first(p: Pair) -> i64 { match p { pair(x, y) => twice(x), none => 0 } }",
+        "fn first(p: Pair) -> Bool { p }",
+    ],
+    &[
+        "fn use(p: Pair, ghost h: Eq(Bool, first(p) < 5, true)) -> Eq(Bool, first(p) < 6, true) { auto }",
+        "fn use(p: Pair) -> Eq(Bool, 0 <= size(first(p)), true) { auto }",
+        "fn use(p: Pair) -> Eq(i64, first(p), 7) { refl(i64, 7) }",
+    ],
+    // A group: one entry, but after an error each member with a good signature is declared.
+    &[
+        "rec { proc ping(n: i64) -> i64 { if n < 0 { 0 } else { pong(n - 1) } } proc pong(n: i64) -> i64 { ping(size(n)) } }",
+        "rec { proc pong(n: i64) -> i64 { ping(size(n)) } proc ping(n: i64) -> i64 { if n < 0 { 0 } else { pong(n - 1) } } }",
+        "rec { proc ping(n: i64) -> i64 { if n < 0 { 0 } else { pong(n - 1) } } proc pong(n: i64) -> i64 { ping(true) } }",
+        "rec { proc ping(n: i64) -> i64 { if n < 0 { 0 } else { pong(n - 1) } } proc pong(n: size) -> i64 { ping(1) } }",
+        "rec { proc ping(n: size) -> i64 { pong(n - 1) } proc pong(n: i64) -> i64 { 1 } }",
+        "rec { proc ping(n: i64) -> Bool { ? } proc pong(m: i64) -> i64 { ? } }",
+        "rec { proc ping(n: i64) -> i64 { ping(n) } }",
+        "",
+    ],
+    &[
+        "proc play(n: i64) -> i64 { let a = ping(n); pong(a) }",
+        "proc play(n: i64) -> i64 { pong(n) }",
+        "proc play(n: i64) -> i64 { ping(n) }",
+    ],
+    // The declarations that a `derive` stands for all have the position of its word.
+    &[
+        "type Suit { club(n: i64), heart } derive (free, clone)",
+        "type Suit { club(n: i64), heart } derive (clone)",
+        "type Suit { club(n: i64), heart(p: Pair) } derive (clone, free)",
+        "type Suit { club(n: 3), heart } derive (free, clone)",
+    ],
+    &[
+        "fn tidy(s: Suit) -> Unit { Suit.free(Suit.clone(s)) }",
+        "fn tidy(s: Suit) -> Unit { Suit.free(Suit.heart) }",
+        "fn tidy(s: Suit) -> Unit { Suit.clone(s) }",
+    ],
+    &[
+        "proc main() -> i64 { let p = Pair.pair(1, 2); io.print_i64(first(p)); 0 }",
+        "proc main() -> i64 { let p = Pair.pair(1, 2); let a = play(size(first(p))); ping(a) }",
+        "proc main() -> i64 { let p = Pair.pair(1, 2); let h = use(p); size(first(p)) }",
+        "proc main() -> i64 { let p = Pair.pair(1, 2); ghost let _: Eq(Bool, 0 <= twice(3), true) = auto; true }",
+    ],
+    // The bodies are the same: which laws there are decides.
+    &[
+        "fn last(n: i64) -> Eq(Bool, 0 <= size(n) + 1, true) { auto }",
+        "fn last(n: i64) -> Eq(Bool, 0 <= size(n), true) { size_nonneg(n) }",
+    ],
+];
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+fn random_programs(second: bool, seed: u64, count: usize) {
+    vow_kernel::with_big_stack(|| {
+        let mut r = Random(seed);
+        let memory = Memory::new(1 << 24);
+        let mut chosen = vec![0usize; SLOTS.len()];
+        let mut space = vec![0usize; SLOTS.len()];
+        let (mut checked, mut all) = (0, 0);
+        for _ in 0..count {
+            let i = r.below(SLOTS.len());
+            chosen[i] = r.below(SLOTS[i].len());
+            space[r.below(SLOTS.len())] = r.below(4);
+            let src: String =
+                (0..SLOTS.len()).map(|i| format!("{}{}\n", "\n".repeat(space[i]), SLOTS[i][chosen[i]])).collect();
+            checked += compare(&memory, second, &src);
+            all += parse(&src).len();
+        }
+        assert!(checked * 2 < all, "{checked} of {all} declarations were checked again");
+    });
+}
+
+#[test]
+fn random_versions_with_both_checkers() {
+    random_programs(true, 0x9E37_79B9_7F4A_7C15, 1500);
+}
+
+#[test]
+fn random_versions_with_the_kernel_alone() {
+    random_programs(false, 0xD1B5_4A32_D192_ED03, 1500);
+}
+
+#[test]
+fn a_law_counts_only_in_the_files_where_auto_finds_it() {
+    vow_kernel::with_big_stack(|| {
+        const SIZE: &str = "fn size(n: i64) -> i64 decreases n { if 0 < n { size(n - 1) } else { 0 } }\n";
+        const LAW: &str = "axiom size_nonneg: (n: i64) -> Eq(Bool, 0 <= size(n), true);\n";
+        const GOAL: &str = "fn goal(n: i64) -> Eq(Bool, 0 - 1 < size(n), true) { auto }\n";
+        let memory = Memory::new(1 << 20);
+        let with_law = format!("{LAW}{GOAL}");
+        // The goal has the same text in all three.
+        for (files, accepted) in [([SIZE, LAW, GOAL], false), ([SIZE, "", &with_law], true), ([SIZE, LAW, GOAL], false)] {
+            let mut globals = Globals::with_builtins();
+            let mut env = fresh(true).with_memory(&memory);
+            let mut last = None;
+            for (file, src) in files.iter().enumerate() {
+                let (decls, _) = parse_file_partly(&mut globals, file as u32, src, &ParseOptions::default(), &mut Vec::new(), &mut Vec::new());
+                for d in &decls {
+                    last = Some(env.check_decl(d));
+                }
+            }
+            assert_eq!(last.is_some_and(|r| r.is_ok()), accepted, "{files:?}");
+        }
+    });
+}
+
+#[test]
+fn a_full_memory_forgets_and_goes_on() {
+    vow_kernel::with_big_stack(|| {
+        let memory = Memory::new(4_000);
+        for n in 0..300 {
+            let src = format!("fn f() -> i64 {{ {n} }}\nfn g() -> Eq(i64, f(), {n}) {{ refl(i64, {n}) }}\nfn h() -> Bool {{ f() }}\n");
+            compare(&memory, true, &src);
+            assert!(memory.size() <= 4_000, "{}", memory.size());
+        }
+    });
+}
+
+#[test]
+fn a_copy_goes_its_own_way() {
+    vow_kernel::with_big_stack(|| {
+        let memory = Memory::new(1 << 20);
+        let decls = parse("fn a() -> i64 { 1 }\nfn b() -> Bool { a() }\nfn c() -> i64 { a() }\n");
+        let mut one = fresh(true).with_memory(&memory);
+        assert!(one.check_decl(&decls[0]).is_ok());
+        let mut two = one.copy().expect("both checkers can be copied");
+        assert!(one.check_decl(&decls[1]).is_err());
+        assert!(two.env().decl("b").is_none() && !two.env().has_errors());
+        assert!(two.check_decl(&decls[2]).is_ok() && one.env().decl("c").is_none());
+        assert!(one.check_decl(&decls[2]).is_ok());
+    });
+}

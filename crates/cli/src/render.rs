@@ -16,7 +16,7 @@ pub const MAX_TEXT: usize = 2000;
 pub const MAX_LINE: usize = 200;
 
 /// `text`, cut after [`MAX_TEXT`] characters with a note of its full length.
-fn bounded(text: String) -> String {
+pub fn bounded(text: String) -> String {
     match text.char_indices().nth(MAX_TEXT) {
         Some((cut, _)) => format!("{}... ({} characters in all)", &text[..cut], text.chars().count()),
         None => text,
@@ -78,9 +78,15 @@ pub fn locate<'a>(d: &Diag, sources: &'a [Source], fallback: &'a str) -> (&'a st
 /// diagnostic, because it does not see the source text; each such range is shown as
 /// the `LINE:COL` where it starts. Each note is [`bounded`].
 pub fn notes(d: &Diag, sources: &[Source]) -> Vec<String> {
-    let src = sources.get(d.span.file as usize).filter(|_| d.code.starts_with("E25"));
-    let Some(src) = src else { return d.notes.iter().cloned().map(bounded).collect() };
-    d.notes.iter().map(|n| bounded(ranges_to_positions(n, &src.text))).collect()
+    notes_in(d, sources.get(d.span.file as usize).map(|s| s.text.as_str()))
+}
+
+/// [`notes`], with the text of the file that `d` points into.
+pub fn notes_in(d: &Diag, text: Option<&str>) -> Vec<String> {
+    let Some(text) = text.filter(|_| d.code.starts_with("E25")) else {
+        return d.notes.iter().cloned().map(bounded).collect();
+    };
+    d.notes.iter().map(|n| bounded(ranges_to_positions(n, text))).collect()
 }
 
 /// Replaces every `START..END` (two decimal numbers, not part of a longer word) with the

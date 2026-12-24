@@ -1,0 +1,259 @@
+//! What the checker knows at a place in a declaration, for editors and agents (`vow lsp`,
+//! `vow query`).
+//!
+//! [`Env::look`] checks the declaration once more, in a copy of the environment that is dropped
+//! afterwards, and notes the smallest term around the place: its goal, its type and the
+//! variables in scope. Nothing here takes part in accepting a declaration. While a place is
+//! watched, a value that does not check counts as a hole, so that what comes after it is
+//! looked at too; that makes no declaration acceptable, because the outcome of the check is
+//! thrown away. Every other check has no watch, and then `infer` and `check` are the rules of
+//! `check.rs` and nothing else.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use vow_core::{Decl, Mult, Span, Term, TermRef};
+
+use crate::check::{Checker, Ctx, Mode, Pos, SHOW_LIMIT, TOO_LARGE, R};
+use crate::globals::data_decl;
+use crate::pretty::{mult_prefix, render_in, unique_names};
+use crate::stack;
+use crate::term_util::{mk, spine};
+use crate::value::{Head, Val, V};
+use crate::Env;
+
+/// A type as it is shown, and the data type it is, if it is one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub text: String,
+    pub data: Option<String>,
+}
+
+/// A variable in scope. Names that occur twice are told apart as in diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Variable {
+    pub name: String,
+    /// The name as the program writes it.
+    pub written: String,
+    pub mult: Mult,
+    pub ty: Shown,
+}
+
+impl std::fmt::Display for Variable {
+    /// As the diagnostic of a hole lists it.
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}{}: {}", mult_prefix(self.mult), self.name, self.ty.text)
+    }
+}
+
+/// What the checker knows at a place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Look {
+    /// Where the smallest term around the place is.
+    pub span: Span,
+    /// What it has to be, when its surroundings say so.
+    pub goal: Option<Shown>,
+    /// What it is. A path `x.f.g` is three terms at one place, `x`, `x.f` and `x.f.g`: the
+    /// types of all of them in this order, as far as they have one.
+    pub types: Vec<Shown>,
+    /// The variables in scope, outermost first.
+    pub scope: Vec<Variable>,
+}
+
+/// The place looked at and what was seen there so far.
+pub(crate) struct Watch {
+    at: Span,
+    seen: RefCell<Option<Seen>>,
+}
+
+struct Seen {
+    span: Span,
+    ctx: Ctx,
+    goal: Option<V>,
+    types: Vec<V>,
+    /// Whether the term is still being checked. An arm can be checked several times, and the
+    /// first time counts.
+    open: bool,
+}
+
+/// How many terms the path `t` consists of.
+fn path_length(mut t: &Term) -> usize {
+    let mut n = 1;
+    while let Term::Field { scrut, .. } = t {
+        (t, n) = (scrut, n + 1);
+    }
+    n
+}
+
+impl Watch {
+    /// Notes that `t` is about to be checked. Whether it is now the smallest term seen.
+    fn enter(&self, ctx: &Ctx, t: &Term, goal: Option<&V>) -> bool {
+        let (span, at) = (t.span(), self.at);
+        if span.file != at.file || span.start > at.start || span.end < at.end {
+            return false;
+        }
+        let mut seen = self.seen.borrow_mut();
+        if seen.as_ref().is_some_and(|s| s.span.end - s.span.start <= span.end - span.start) {
+            return false;
+        }
+        *seen = Some(Seen { span, ctx: ctx.clone(), goal: goal.cloned(), types: Vec::new(), open: true });
+        true
+    }
+
+    /// Notes the type of `t`.
+    fn typed(&self, t: &Term, ty: &V) {
+        if let Some(s) = self.seen.borrow_mut().as_mut().filter(|s| s.open && s.span == t.span()) {
+            // Taking a field is checked as a match, whose terms have the same span.
+            if s.types.len() + 1 == path_length(t) {
+                s.types.push(ty.clone());
+            }
+        }
+    }
+
+    fn leave(&self) {
+        if let Some(s) = self.seen.borrow_mut().as_mut() {
+            s.open = false;
+        }
+    }
+}
+
+impl Checker<'_> {
+    pub fn infer(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        if self.watched() {
+            return self.infer_watched(ctx, t, mode, pos);
+        }
+        self.infer_term(ctx, t, mode, pos)
+    }
+
+    pub fn check(&mut self, ctx: &mut Ctx, t: &Term, goal: &V, mode: Mode, pos: Pos) -> R<TermRef> {
+        if self.watched() {
+            return self.check_watched(ctx, t, goal, mode, pos);
+        }
+        self.check_term(ctx, t, goal, mode, pos)
+    }
+
+    /// Whether a place is watched, in a term of the source: laws are not that.
+    fn watched(&self) -> bool {
+        self.ev.budget.watch.is_some() && self.in_laws == 0
+    }
+
+    fn infer_watched(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        let Some(watch) = self.ev.budget.watch.clone() else { return Err(()) };
+        let new = watch.enter(ctx, t, None);
+        let r = self.infer_term(ctx, t, mode, pos);
+        match &r {
+            Ok((_, ty)) => watch.typed(t, ty),
+            // Nothing is known of a hole that is called, but its arguments are looked at.
+            Err(()) if matches!(t, Term::App { .. }) => {
+                if let (Term::Hole { .. }, args) = spine(t) {
+                    for (arg, _) in args {
+                        let _ = self.infer(ctx, arg, mode, Pos::Other);
+                    }
+                }
+            }
+            Err(()) => {}
+        }
+        if new {
+            watch.leave();
+        }
+        r
+    }
+
+    fn check_watched(&mut self, ctx: &mut Ctx, t: &Term, goal: &V, mode: Mode, pos: Pos) -> R<TermRef> {
+        let Some(watch) = self.ev.budget.watch.clone() else { return Err(()) };
+        let new = watch.enter(ctx, t, Some(goal));
+        let r = self.check_term(ctx, t, goal, mode, pos);
+        if new {
+            watch.leave();
+        }
+        r
+    }
+
+    /// `r`, or a hole for a value that did not check while a place is watched.
+    pub(crate) fn or_hole(&self, r: R<TermRef>, span: Span) -> R<TermRef> {
+        if r.is_err() && self.watched() {
+            return Ok(mk(Term::Hole { span }));
+        }
+        r
+    }
+
+    /// The type of a variable whose value did not check, `ty` if that is written and a type:
+    /// what `or_hole` is for a `let`.
+    pub(crate) fn type_or_hole(&mut self, ctx: &mut Ctx, ty: Option<&TermRef>, span: Span) -> R<(TermRef, V, Mult)> {
+        if !self.watched() {
+            return Err(());
+        }
+        if let Some(Ok((te, sort))) = ty.map(|t| self.check_type(ctx, t)) {
+            let mult = self.binder_mult(Mult::Many, sort, false, span)?;
+            let tv = self.eval(ctx, &te);
+            return Ok((te, tv, mult));
+        }
+        Ok((mk(Term::Hole { span }), Rc::new(Val::Neu(Head::Hole, Vec::new())), Mult::Many))
+    }
+
+    /// The variables in scope: their names made distinct, and their types.
+    pub(crate) fn scope(&self, ctx: &Ctx) -> Vec<(String, Mult, String)> {
+        // Entry `l` is printed in the scope of the entries before it. The names are made
+        // distinct once and the scope grows as the loop goes, so a wide context costs
+        // time linear in its size.
+        let names = unique_names(&ctx.names);
+        let mut scope: Vec<String> = Vec::with_capacity(names.len());
+        let mut out = Vec::with_capacity(names.len());
+        for (l, name) in names.into_iter().enumerate() {
+            let ty = match self.ev.quote_max(l, &ctx.tys[l], SHOW_LIMIT) {
+                Some(t) => render_in(&t, &mut scope),
+                None => TOO_LARGE.to_string(),
+            };
+            out.push((name.clone(), ctx.mults[l], ty));
+            scope.push(name);
+        }
+        out
+    }
+
+    fn data_name(&self, ty: &V) -> Option<String> {
+        let Val::Neu(Head::Global(n), _) = &**ty else { return None };
+        self.ev.g.get(n).and_then(data_decl).filter(|d| d.name == *n).map(|_| n.to_string())
+    }
+
+    fn shown(&self, ctx: &Ctx, ty: &V) -> Shown {
+        Shown { text: self.show(ctx, ty), data: self.data_name(ty) }
+    }
+}
+
+impl Env {
+    /// What every environment has before the first declaration (`i64`, `i64.add`, `Bool`,
+    /// `io.print_i64`): the names, in their order, with their types.
+    pub fn primitives() -> Vec<(String, String)> {
+        stack::on_big_stack(|| {
+            let new = Env::new();
+            let ck = Checker::new(&new.globals, false);
+            let mut all: Vec<_> = new.globals.iter().map(|(name, g)| (name.to_string(), ck.show(&Ctx::default(), &g.ty))).collect();
+            all.sort();
+            all
+        })
+    }
+
+    /// What the checker knows at `at` in `decl`, a declaration that this environment does not
+    /// have yet: about the smallest term whose span contains `at`. `None` when no term does, or
+    /// the checker did not get there. The environment stays as it is, and whether the
+    /// declaration is accepted is not told.
+    pub fn look(&self, decl: &Decl, at: Span) -> Option<Look> {
+        stack::on_big_stack(|| {
+            let watch = Rc::new(Watch { at, seen: RefCell::new(None) });
+            let mut env = self.clone();
+            env.watch = Some(watch.clone());
+            let _ = env.check_decl(decl);
+            let seen = watch.seen.borrow_mut().take()?;
+            let ck = Checker::new(&env.globals, false);
+            let types = seen.ctx.tys.iter().map(|t| ck.data_name(t));
+            let scope = ck.scope(&seen.ctx).into_iter().zip(types).zip(&seen.ctx.names);
+            let scope = scope.map(|(((name, mult, text), data), written)| Variable { name, written: written.to_string(), mult, ty: Shown { text, data } });
+            Some(Look {
+                span: seen.span,
+                goal: seen.goal.as_ref().map(|g| ck.shown(&seen.ctx, g)),
+                types: seen.types.iter().map(|t| ck.shown(&seen.ctx, t)).collect(),
+                scope: scope.collect(),
+            })
+        })
+    }
+}

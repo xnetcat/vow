@@ -6,7 +6,7 @@ pub mod commands;
 pub mod files;
 pub mod fmt;
 pub mod host;
-pub mod json;
+pub use vow_lsp::json;
 pub mod load;
 pub mod pkg;
 pub mod render;
@@ -340,7 +340,7 @@ pub fn parse_loaded(loaded: &load::Loaded) -> Parsed {
                     }
                     decls.extend(ds.into_iter().map(|d| (!f.library, d)))
                 }
-                Err(ds) => diags.extend(ds.into_iter().map(|d| explain(d, &globals, loaded))),
+                Err(ds) => diags.extend(ds.into_iter().map(|d| explain(d, &|n| globals.file_of(n), loaded))),
             }
         }
     }
@@ -455,8 +455,9 @@ fn module_of(name: &str) -> Option<(&str, &'static str)> {
 
 /// Adds to a front-end diagnostic about a global of another file the file it is
 /// declared in: for a name that is not visible, the import that would make it visible;
-/// for a duplicate declaration, where the first one is.
-fn explain(d: Diag, globals: &Globals, loaded: &load::Loaded) -> Diag {
+/// for a duplicate declaration, where the first one is. `file_of` gives the file that declares a
+/// name.
+fn explain(d: Diag, file_of: &dyn Fn(&str) -> Option<u32>, loaded: &load::Loaded) -> Diag {
     use vow_syntax::codes::{DUPLICATE_DECL, NOT_VISIBLE, UNKNOWN_NAME};
     if d.code == UNKNOWN_NAME {
         return match quoted_name(&d.message).and_then(module_of) {
@@ -472,7 +473,7 @@ fn explain(d: Diag, globals: &Globals, loaded: &load::Loaded) -> Diag {
     }
     let Some(name) = quoted_name(&d.message).map(str::to_string) else { return d };
     let name = name.as_str();
-    let Some(decl_file) = globals.file_of(name) else { return d };
+    let Some(decl_file) = file_of(name) else { return d };
     let declared = match loaded.file(decl_file) {
         Some(f) => f,
         None => return d,

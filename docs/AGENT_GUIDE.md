@@ -12,10 +12,16 @@ vow check prog.vow [--json]    # check only; --json: diagnostics[i].code .line .
 vow build prog.vow -o prog     # for this machine; or --target wasm, or web (a page, below), ...
 vow test                       # every `proc test.NAME() -> Bool` of the package
 vow fmt prog.vow               # the one layout
+vow query prog.vow --at 7:3    # type, goal and scope at a place; --symbols: what a file declares
 ```
 
 Exit status: 0 ok, 1 diagnostics, 2 usage or IO error (`vow run`: 125 does not check, 126 cannot start). Write a little,
 check, fix the **first** diagnostic first. For a term you do not know write `?`: E2001 shows its type and what is in scope.
+
+**Ask instead of reading.** `vow query FILE --at LINE:COL` gives the `type` of the term there, its `goal`, the signature
+and comment of a name, where it is `declared`, and the `scope`, also when the rest of the file is broken. `vow query
+FILE --symbols` lists all declarations without their bodies, with those that `derive` writes; FILE can be an import,
+such as `std/vec.vow`. `--json` makes one object of it ([example](LANGUAGE.md#vow-lsp-and-vow-query)).
 
 ## A program
 
@@ -758,12 +764,11 @@ always     Str.len(ref s) -> i64          Str.byte(ref s, i, ..) -> i64     Str.
            Array.set(T, n, a, i, v, ..)   std.print_line(s)                 std.push_i64(s, n) -> Str
            std.push_newline(s) -> Str     std.min(a, b)  std.max(a, b)      std.abs(a)
 
-text       split(ref s, ref sep) -> text.List   words(ref s) / lines(ref s) -> text.List
- (strings) nth(ref l, i, other) -> Str          length(ref l) -> i64        drop_list(l)
-           to_vec(l) -> vec.Vec(Str)            join(ref l, ref sep) -> Str
-           find(ref s, ref what, from) -> option.Option(i64)                contains(ref s, ref what) -> Bool
-           find_byte(ref s, b, from) -> option.Option(i64)                  slice(ref s, from, to) -> Str
-           trim(ref s) -> Str    parse_i64(ref s) -> option.Option(i64)     starts_with, ends_with, compare
+text       split(ref s, ref sep) -> text.List  words(ref s) / lines(ref s) -> text.List  nth(ref l, i, other) -> Str
+ (strings) length(ref l) -> i64  drop_list(l)  to_vec(l) -> vec.Vec(Str)  join(ref l, ref sep) -> Str
+           find(ref s, ref what, from) -> option.Option(i64)  contains(ref s, ref what) -> Bool
+           find_byte(ref s, b, from) -> option.Option(i64)  slice(ref s, from, to) -> Str  trim(ref s) -> Str
+           parse_i64(ref s) -> option.Option(i64)  starts_with, ends_with, compare
 vec        new(T)  len(T, v)  at(T, v, i, ..)  push(T, v, x)  pop(T, v, ..)  set(T, v, i, x, ..)
            swap(T, v, i, x, ..)  exchange(T, v, i, j, ..)  remove(T, v, i, ..)  each(T, v, run)
            fold(T, A, v, start, fn(acc: A, ref x: T) => ..)  drop(T, v)  truncate(T, v, n, drop)
@@ -773,8 +778,7 @@ map        new(V) len(V, m) has(V, m, k) get(V, m, k, other) set(V, m, k, v) upd
            insert(V, m, k, v) remove(V, m, k) free(V, m, fn(v: V) => ..)
            each(V, m, proc(ref k: Str, ref v: V) => ..) fold(V, A, m, start, fn(a: A, ref k: Str, ref v: V) => ..)
 intmap     the same with `i64` keys
-sort       vec(T, v, le) stable(T, v, le) array(T, n, a, le) sorted(T, v, le) str_le(a, b)
-           both(T, first, second, ref a, ref b)
+sort       vec(T, v, le) stable(T, v, le) array(T, n, a, le) sorted(T, v, le) str_le(a, b) both(T, first, second, ref a, ref b)
 list       push(T, l, x) pop(T, l) len(T, l) reverse(T, l) map(T, U, l, f) fold(T, A, l, start, f)
            each(T, l, run) free_all(T, l, drop) to_vec(T, l) of_vec(T, v)
 option     Option(T): none, some(value); or(T, o, other)  is_some(T, o); Owned(T: Own) for linear T
@@ -800,8 +804,6 @@ float,math float.print to_str to_fixed parse;  math.exp log pow sin cos atan2 pi
 These have a table of their functions and an example each in [`LIBRARY.md`](LIBRARY.md): `deque`, `heap`, `set`, `intset`,
 `ordmap` (containers); `encoding` (hex, base64), `url`, `regex`, `csv`, `gzip` (text and packed data); `bigint`,
 `decimal`, `calendar` (numbers and dates); `args` (command lines with `--help`), `log`, `path`, `uuid`, `semver` (programs).
-
-Every module has a comment on each declaration: its source is `std/NAME.vow`.
 
 **Axioms and laws.** The check report names `axioms used` (your own assumptions: aim for none, a false one proves
 anything) and `library laws used` (trusted facts about builtins such as `Array.get_set_same`, `Bytes.get_hi`,
@@ -845,5 +847,4 @@ anything) and `library laws used` (trusted facts about builtins such as `Array.g
 - Only `i64` and `f64` numbers (none unsigned; `std/bigint.vow` and `std/decimal.vow` are slower);
   strings are bytes; keys of hash maps are `Str` or `i64`, those of `std/ordmap.vow` anything.
 - Native code is for Linux (x86-64, ARM64) and macOS (ARM64); `extern` works only in WebAssembly;
-  sockets only natively; TLS is 1.3 only, and its cryptography has
-  had no outside audit.
+  sockets only natively; TLS is 1.3 only, and its cryptography has had no outside audit.

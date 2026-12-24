@@ -1,0 +1,393 @@
+//! Whatever is edited, the engine says what a fresh `vow check` says.
+
+mod support;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use support::{at_once, directory, edit, fresh, is_front, repository, Random, Said};
+use vow_cli::commands::lsp::Driver;
+use vow_lsp::engine::{Engine, Step};
+
+struct Session {
+    engine: Engine,
+    open: HashMap<PathBuf, String>,
+    shown: HashMap<PathBuf, String>,
+}
+
+impl Session {
+    fn new() -> Session {
+        Session { engine: Engine::new(Box::new(Driver), None, true), open: HashMap::new(), shown: HashMap::new() }
+    }
+
+    fn set(&mut self, path: &Path, text: &str) {
+        let shown = path.to_string_lossy().into_owned();
+        self.engine.set_text(path, &shown, text.into());
+        self.open.insert(path.into(), text.into());
+        self.shown.insert(path.into(), shown);
+    }
+
+    fn said(&mut self, path: &Path) -> Vec<Said> {
+        let analysis = self.engine.complete(path, &|| false).expect("nothing stops it");
+        let said = analysis.diags.iter().map(|d| Said {
+            path: self.engine.path(d.span.file).expect("a file of the session").to_path_buf(),
+            code: d.code.to_string(),
+            range: (d.span.start, d.span.end),
+            message: d.message.clone(),
+            notes: d.notes.clone(),
+        });
+        said.collect()
+    }
+
+    /// Compares the diagnostics of `path`. Returns whether there were errors of the front end.
+    fn compare(&mut self, path: &Path, what: &str) -> bool {
+        let (ours, theirs) = (self.said(path), fresh(path, &self.shown[path], &self.open, false));
+        let front = theirs.iter().any(|d| is_front(&d.code));
+        if !front {
+            assert_eq!(ours, theirs, "{what}\n{}", self.open[path]);
+            return false;
+        }
+        // `vow check` stops there. Loading stops it even earlier.
+        let (syntax, more): (Vec<Said>, Vec<Said>) = ours.into_iter().partition(|d| is_front(&d.code));
+        let extra: Vec<&Said> = syntax.iter().filter(|d| !theirs.contains(d)).collect();
+        assert!(theirs.iter().all(|d| syntax.contains(d)), "{what}\n{syntax:#?}\n{theirs:#?}\n{}", self.open[path]);
+        assert!(extra.iter().all(|d| d.code.starts_with("E0")), "{what}\n{extra:#?}\n{}", self.open[path]);
+        assert!(more.iter().all(|d| d.code != "E2099"), "{what}\n{more:#?}");
+        true
+    }
+}
+
+/// Edits one file `steps` times and compares after each. Sometimes it goes back to where it
+/// began, so that the text does not become nothing but errors.
+fn edit_one(name: &str, seed: u64, steps: usize) {
+    let path = repository().join(name);
+    let start = std::fs::read_to_string(&path).expect("the file");
+    let mut session = Session::new();
+    let mut r = Random::new(seed);
+    let mut text = start.clone();
+    session.set(&path, &text);
+    session.compare(&path, name);
+    let mut good = 0;
+    for step in 0..steps {
+        text = if r.below(3) == 0 { start.clone() } else { edit(&text, &mut r).apply(&text) };
+        session.set(&path, &text);
+        // Edits come in while a pass runs.
+        for _ in 0..r.below(12) {
+            session.engine.step();
+        }
+        if r.below(3) > 0 {
+            good += usize::from(!session.compare(&path, &format!("{name}, seed {seed}, step {step}")));
+        }
+    }
+    assert!(good > steps / 10, "only {good} of {steps} texts got to the checkers");
+}
+
+#[test]
+fn edits_in_examples() {
+    let files = ["examples/tree.vow", "examples/bank.vow", "examples/gcd.vow", "examples/bounded.vow", "examples/run_length.vow"];
+    at_once(&files, |seed, name| edit_one(name, seed as u64 + 1, 60));
+}
+
+/// Groups, whose procs are checked together, and types with derived functions, which are in no text.
+const FORMS: &str = "import \"std/option.vow\";
+
+type Point { point(x: i64, y: i64) } derive (eq, cmp, show)
+
+type Chain : Own { end, more(at: Point, next: Chain) } derive (free, clone, eq)
+
+type Pair(A: Own, B: Type) : Own { pair(a: A, b: B) } derive (free, eq)
+
+type Out { out(value: i64, done: Bool) }
+
+rec {
+  // The even ones.
+  proc even(n: i64) -> Out { if n == 0 { Out.out(0, true) } else { let o = odd(n - 1); Out.out(o.value, o.done) } }
+
+  proc odd(m: i64) -> Out { if m == 0 { Out.out(1, false) } else { even(m - 1) } }
+
+  proc both(n: i64) -> i64 { let a = even(n); let b = odd(n); a.value + b.value }
+}
+
+fn same(p: Point) -> Bool { Point.eq(p, Point.point(1, 2)) }
+
+proc last(c: Chain) -> i64 {
+  let d = Chain.clone(c);
+  let e = Chain.eq(c, d);
+  Chain.free(c);
+  Chain.free(d);
+  if e { 1 } else { 0 }
+}
+
+proc main() -> i64 {
+  let p = Pair.pair(Chain, i64, Chain.end, 1);
+  Pair.free(Chain, i64, p, Chain.free);
+  last(Chain.more(Point.point(1, 2), Chain.end)) + both(3)
+}
+";
+
+#[test]
+fn edits_in_groups_and_derived_types() {
+    let path = directory("forms").join("forms.vow");
+    std::fs::write(&path, FORMS).expect("a file");
+    let seeds: Vec<u64> = (40..46).collect();
+    at_once(&seeds, |_, seed| edit_one(&path.to_string_lossy(), *seed, 60));
+    edit_one("examples/script.vow", 50, 25);
+}
+
+/// What is wrong with a derived function is said at the word of the clause, once, and not at all
+/// when its type is refused.
+#[test]
+fn derived_functions_are_said_as_vow_check_says_them() {
+    let path = directory("derived").join("a.vow");
+    let mut session = Session::new();
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        ("type T { t(x: i64) } derive (eq, show)\nfn f() -> i64 { true }\n", &[("E2002", "true")]),
+        ("type T { t(x: missing.Type) } derive (eq, show)\nfn f() -> i64 { true }\n", &[]),
+        ("type T { t(x: T, f: (n: T) -> i64) } derive (eq, show)\nfn f() -> i64 { true }\n", &[]),
+        ("type U { u(x: i64) }\ntype T { t(x: U) } derive (eq)\n", &[]),
+        ("type T { t(x: i64) } derive (hash)\n", &[]),
+        ("type T { t(x: i64) } derive (eq, eq, order)\n", &[]),
+        ("type T { t(x: i64) } derive ()\n", &[]),
+        ("type T { t(x: i64) } derive (eq)\nfn T.eq(a: T, b: T) -> Bool { true }\n", &[]),
+        ("fn T.eq(a: i64) -> Bool { true }\ntype T { t(x: i64) } derive (eq)\n", &[]),
+        ("type T : Own { t(f: (n: i64) -> i64) } derive (free, clone, eq)\n", &[]),
+        ("type T : Own { t(n: i64) } derive (show, free)\n", &[]),
+    ];
+    for (text, some) in cases {
+        session.set(&path, text);
+        session.compare(&path, text);
+        let said = session.said(&path);
+        for (code, at) in *some {
+            assert!(said.iter().any(|d| d.code == *code && &text[d.range.0 as usize..d.range.1 as usize] == *at), "{text}{said:#?}");
+        }
+        // From an empty file, and with everything known.
+        session.set(&path, "");
+        session.said(&path);
+        session.set(&path, text);
+        assert_eq!(session.said(&path), said, "{text}");
+    }
+}
+
+/// A panic in one derived function, or in one group, leaves the others.
+#[test]
+fn a_panic_in_a_derived_function_or_a_group() {
+    let path = directory("panics").join("forms.vow");
+    for (name, word) in [("Point.show", "show"), ("Chain.clone", "clone"), ("even", "rec")] {
+        let mut session = Session::new();
+        session.engine.panic_on = Some(name.into());
+        session.set(&path, &format!("{FORMS}\nfn wrong() -> i64 {{ true }}\n"));
+        let said = session.said(&path);
+        let codes: Vec<&str> = said.iter().map(|d| &*d.code).collect();
+        assert_eq!(codes, ["E2099", "E2002"], "{name}: {said:#?}");
+        assert!(FORMS[said[0].range.0 as usize..].starts_with(word), "{name}: {said:#?}");
+    }
+}
+
+#[test]
+fn edits_in_the_library() {
+    // The text of a module is the root here, not the module of the library.
+    at_once(&["std/list.vow", "std/option.vow", "std/map.vow"], |seed, name| edit_one(name, seed as u64 + 20, 25));
+}
+
+#[test]
+fn edits_in_files_that_import_each_other() {
+    let root = directory("several");
+    let write = |name: &str, text: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
+        std::fs::write(&path, text).expect("a file");
+        path
+    };
+    write("vow.pkg", "package shop\nversion 0.1.0\n");
+    let price = write(
+        "price.vow",
+        "// Prices.\nfn shop.price(n: i64) -> i64 { i64.rem(n, 100) }\n\nfn shop.size(n: i64) -> i64 decreases n { if 0 < n { 1 + shop.size(n - 1) } else { 0 } }\n\nfn shop.size_nonneg(n: i64) -> 0 <= shop.size(n) decreases n {\n  if 0 < n with p { let ih = shop.size_nonneg(n - 1); ? } else { ? }\n}\n",
+    );
+    let stock = write(
+        "stock.vow",
+        "import \"price.vow\";\nimport \"std/option.vow\";\n\ntype shop.Item { item(name: i64, count: i64) }\n\nfn shop.worth(i: shop.Item) -> i64 { match i { item(n, c) => shop.price(n) } }\n",
+    );
+    let main = write(
+        "main.vow",
+        "import \"stock.vow\";\nimport \"price.vow\";\n\nfn both(n: i64) -> i64 { shop.price(n) + shop.worth(shop.Item.item(n, 1)) }\n\nfn small(n: i64) -> 0 <= shop.size(n) { shop.size_nonneg(n) }\n\nproc main() -> i64 { both(2) }\n",
+    );
+    let paths = [price, stock, main];
+    let start: Vec<String> = paths.iter().map(|p| std::fs::read_to_string(p).expect("a file")).collect();
+    let (mut front, mut all) = (0, 0);
+    for seed in 0..5 {
+        let mut session = Session::new();
+        let mut r = Random::new(seed + 100);
+        for _ in 0..70 {
+            let i = r.below(3);
+            let path = &paths[i];
+            let is_open = session.open.contains_key(path);
+            let text = match (session.open.get(path), r.below(3)) {
+                (Some(t), 2) => edit(t, &mut r).apply(t),
+                _ => start[i].clone(),
+            };
+            if is_open && r.below(8) == 0 {
+                session.engine.close(path);
+                session.open.remove(path);
+            } else {
+                session.set(path, &text);
+            }
+            for _ in 0..r.below(20) {
+                session.engine.step();
+            }
+            if r.below(2) == 0 {
+                for path in &paths {
+                    if session.open.contains_key(path) {
+                        front += usize::from(session.compare(path, &format!("seed {seed}")));
+                        all += 1;
+                    }
+                }
+            }
+        }
+        while session.engine.step() != Step::Idle {}
+    }
+    assert!(front * 4 < all * 3, "{front} of {all} had front-end errors");
+}
+
+/// A mistake that keeps one declaration from being parsed leaves the others as they were.
+#[test]
+fn a_syntax_error_does_not_hide_the_rest_and_invents_nothing() {
+    for name in ["examples/tree.vow", "std/list.vow", "examples/turnstile.vow"] {
+        let path = repository().join(name);
+        let start = std::fs::read_to_string(&path).expect("the file");
+        let items = vow_lsp::outline::items(&vow_syntax::tokens(&start));
+        let mut session = Session::new();
+        for (i, item) in items.iter().enumerate() {
+            let at = item.span.start + (item.span.len() * (i % 7 + 1)) / 9;
+            if !start.is_char_boundary(at) {
+                continue;
+            }
+            // `$` is no token, so the declaration is broken wherever that is, but for comments and
+            // strings.
+            let text = format!("{}$ {}", &start[..at], &start[at..]);
+            session.set(&path, &text);
+            let said = session.said(&path);
+            let theirs = fresh(&path, &session.shown[&path], &session.open, false);
+            if !theirs.is_empty() {
+                assert_eq!(said, theirs, "{name}: {}", &text[item.span.clone()]);
+            }
+        }
+        // An error in another declaration is still there.
+        let hole = format!("{start}\nfn extra.hole(n: i64) -> i64 {{ ? }}\n");
+        for item in items.iter().take(6) {
+            let text = format!("{}{}", &hole[..item.span.end - 1], &hole[item.span.end..]);
+            session.set(&path, &text);
+            let said = session.said(&path);
+            assert!(said.iter().any(|d| is_front(&d.code)), "{name}\n{said:#?}");
+            assert!(said.iter().any(|d| d.code == "E2001"), "{name}\n{said:#?}");
+        }
+    }
+}
+
+#[test]
+fn a_file_that_changes_on_disk_is_loaded_again() {
+    let root = directory("disk");
+    let (a, b) = (root.join("a.vow"), root.join("b.vow"));
+    std::fs::write(&a, "fn one() -> i64 { 1 }\n").expect("a file");
+    std::fs::write(&b, "import \"a.vow\";\nfn two() -> i64 { one() + 1 }\n").expect("a file");
+    let mut session = Session::new();
+    session.set(&b, "import \"a.vow\";\nfn two() -> i64 { one() + 1 }\n");
+    assert!(session.said(&b).is_empty());
+    std::fs::write(&a, "fn uno() -> i64 { 1 }\n").expect("a file");
+    session.engine.changed(false);
+    let said = session.said(&b);
+    assert_eq!(said.iter().map(|d| &*d.code).collect::<Vec<_>>(), ["E1001"]);
+    // An editor that has it open has the last word.
+    session.set(&a, "fn one() -> i64 { 2 }\n");
+    assert!(session.said(&b).is_empty());
+    session.engine.close(&a);
+    session.open.remove(&a);
+    session.compare(&b, "after closing");
+    assert_eq!(session.said(&b).len(), 1);
+    std::fs::remove_file(&a).expect("removed");
+    session.engine.changed(false);
+    session.compare(&b, "without the file");
+}
+
+/// Programs that are looked at one after the other share the library, all that any of them needed.
+/// Each says what it says alone.
+#[test]
+fn programs_behind_one_library_are_as_checked_alone() {
+    let root = directory("library");
+    let own = [
+        // `std/heap.vow` declares this too, but the program does not import it.
+        ("collides.vow", "import \"std/list.vow\";\nfn heap.len(n: i64) -> i64 { n }\nfn one(l: list.List(i64)) -> i64 { heap.len(1) }\n"),
+        ("hidden.vow", "import \"std/list.vow\";\nfn one(ghost T: Own, h: heap.Heap(T)) -> i64 { 1 }\nfn two() -> i64 { 2 }\n"),
+        ("wrong.vow", "import \"std/list.vow\";\nfn one() -> i64 { true }\nfn two(l: list.List(i64)) -> i64 { one() }\nfn three() -> i64 { 3 }\n"),
+    ];
+    let mut paths: Vec<PathBuf> = ["heap", "tree", "turnstile", "json"].iter().map(|n| repository().join(format!("examples/{n}.vow"))).filter(|p| p.exists()).collect();
+    paths.push(repository().join("std/heap.vow"));
+    for (name, text) in own {
+        std::fs::write(root.join(name), text).expect("a file");
+        paths.push(root.join(name));
+    }
+    let mut session = Session::new();
+    let first = "import \"std/heap.vow\";\nfn first() -> i64 { 1 }\n";
+    let loaded = session.engine.read("first.vow", first, &HashMap::new());
+    assert!(session.engine.root_stage(&loaded, &|| false).is_some());
+    let mut shared = Vec::new();
+    for path in &paths {
+        let text = std::fs::read_to_string(path).expect("the file");
+        let behind = |session: &mut Session| {
+            let loaded = session.engine.read(&path.to_string_lossy(), &text, &HashMap::new());
+            session.engine.root_stage(&loaded, &|| false).map(|s| s.report.decls.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>())
+        };
+        let together = behind(&mut session);
+        assert_eq!(together, behind(&mut session), "{path:?} the second time");
+        session.set(path, &text);
+        let analysis = session.engine.complete(path, &|| false).expect("nothing stops it");
+        let alone: Vec<String> = analysis.stages.last().expect("the root").report.decls.iter().map(|c| format!("{c:?}")).collect();
+        session.engine.close(path);
+        session.open.remove(path);
+        if let Some(together) = together {
+            assert_eq!(together, alone, "{path:?}");
+            shared.push(path.file_name().expect("a name").to_string_lossy().into_owned());
+        }
+    }
+    // A name twice, or one that is not there, is an error of the front end: these have to be opened.
+    assert!(["heap.vow", "collides.vow", "hidden.vow"].iter().all(|n| !shared.iter().any(|s| s == n)), "{shared:?}");
+    assert!(["tree.vow", "turnstile.vow", "wrong.vow"].iter().all(|n| shared.iter().any(|s| s == n)), "{shared:?}");
+    // And it stops when it is told to.
+    let loaded = session.engine.read("last.vow", "import \"std/tls.vow\";\nfn last() -> i64 { 1 }\n", &HashMap::new());
+    assert!(session.engine.root_stage(&loaded, &|| true).is_none());
+    assert!(session.engine.root_stage(&loaded, &|| false).is_some());
+}
+
+/// A file that is opened and closed does not take away what others are checked behind.
+#[test]
+fn what_is_known_stays_when_a_file_is_closed() {
+    let root = directory("stages");
+    let write = |name: &str, text: &str| {
+        std::fs::write(root.join(name), text).expect("a file");
+        root.join(name)
+    };
+    write("own.vow", "import \"std/list.vow\";\nfn own(n: i64) -> i64 { n }\n");
+    let user = write("user.vow", "import \"own.vow\";\nfn user() -> i64 { own(1) }\n");
+    let short = write("short.vow", "import \"std/list.vow\";\nfn short() -> i64 { 1 }\n");
+    let popped = "import \"std/list.vow\";\nimport \"std/heap.vow\";\nfn all(ghost T: Own, le: (ref x: T, ref y: T) -> Bool, ref h: heap.Heap(T, le)) -> i64 { heap.len(T, le, h) }\n";
+    let mut session = Session::new();
+    let text = std::fs::read_to_string(&user).expect("the file");
+    session.set(&user, &text);
+    assert_eq!(session.said(&user), []);
+    let good = |session: &mut Session| {
+        let loaded = session.engine.read("popped.vow", popped, &HashMap::new());
+        let stage = session.engine.root_stage(&loaded, &|| false).expect("no error of the front end");
+        stage.report.decls.iter().all(|c| c.elab.is_some())
+    };
+    assert!(good(&mut session));
+    // Now nothing but `list` may be checked again.
+    for name in ["heap.len", "own"] {
+        session.engine.panic_on = Some(name.into());
+        session.set(&short, &std::fs::read_to_string(&short).expect("the file"));
+        assert_eq!(session.said(&short), []);
+        session.engine.close(&short);
+        session.open.remove(&short);
+        assert!(good(&mut session), "{name} was checked again");
+        session.set(&user, &format!("{text}// {name}\n"));
+        assert_eq!(session.said(&user), [], "{name} was checked again");
+    }
+}

@@ -1,0 +1,133 @@
+//! What each word of a text is, for editors that show it in colours.
+
+use std::ops::Range;
+
+use vow_syntax::Tok;
+
+use crate::names::{Role, SiteKind, UseKind};
+use crate::outline::range;
+use crate::program::View;
+
+/// What a word can be, with the protocol's name for it. The number of a kind is its place here.
+pub const KINDS: [(Kind, &str); 13] = [
+    (Kind::Module, "namespace"),
+    (Kind::Type, "type"),
+    (Kind::Constructor, "enumMember"),
+    (Kind::Function, "function"),
+    (Kind::Parameter, "parameter"),
+    (Kind::Variable, "variable"),
+    (Kind::Field, "property"),
+    (Kind::Keyword, "keyword"),
+    (Kind::Comment, "comment"),
+    (Kind::Str, "string"),
+    (Kind::Number, "number"),
+    (Kind::Operator, "operator"),
+    (Kind::Hole, "macro"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Module,
+    Type,
+    Constructor,
+    Function,
+    Parameter,
+    Variable,
+    Field,
+    Keyword,
+    Comment,
+    Str,
+    Number,
+    Operator,
+    /// `?`, a hole.
+    Hole,
+}
+
+/// A word: its bytes, what it is, and whether it is declared here.
+pub type Word = (Range<usize>, Kind, bool);
+
+fn of_site(kind: SiteKind) -> Kind {
+    match kind {
+        SiteKind::Type => Kind::Type,
+        SiteKind::Fn | SiteKind::Proc | SiteKind::Axiom | SiteKind::Derived { .. } => Kind::Function,
+        SiteKind::Constructor => Kind::Constructor,
+    }
+}
+
+/// The words of the root of `view` in the order of the text.
+pub fn words(view: &View) -> Vec<Word> {
+    let names = &view.root().names;
+    let mut out: Vec<Word> = Vec::with_capacity(names.tokens.len());
+    let mut end = 0;
+    for (i, t) in names.tokens.iter().enumerate() {
+        let at = range(t);
+        // Comments are between the tokens.
+        let mut from = end;
+        while let Some(start) = names.text.get(from..at.start).and_then(|gap| gap.find("//")).map(|s| from + s) {
+            from = names.text[start..at.start].find('\n').map_or(at.start, |n| start + n);
+            out.push((start..start + names.text[start..from].trim_end().len(), Kind::Comment, false));
+        }
+        end = at.end.max(end);
+        let next = |tok: &Tok| names.tokens.get(i + 1).is_some_and(|n| n.tok == *tok);
+        let kind = match &t.tok {
+            // Names come below; these are words of the language only at one place.
+            Tok::Ident(w) if w == "derive" && names.clauses.iter().any(|c| c.keyword == at) => Kind::Keyword,
+            Tok::Ident(w) if w == "rec" && names.items.iter().any(|i| i.group.as_ref().is_some_and(|g| g.start == at.start)) => Kind::Keyword,
+            Tok::Ident(w) if w == "par" && next(&Tok::Let) => Kind::Keyword,
+            Tok::Ident(w) if w == "spawn" && matches!(names.tokens.get(i + 1).map(|n| &n.tok), Some(Tok::Ident(_))) => Kind::Keyword,
+            Tok::Ident(_) | Tok::Error | Tok::Eof => continue,
+            Tok::LParen | Tok::RParen | Tok::LBrace | Tok::RBrace | Tok::Comma | Tok::Semi | Tok::Colon | Tok::Dot => continue,
+            Tok::Int(_) | Tok::Float(_) => Kind::Number,
+            Tok::Str(_) => Kind::Str,
+            Tok::Question => Kind::Hole,
+            _ if names.text[at.clone()].starts_with(|c: char| c.is_ascii_alphabetic()) => Kind::Keyword,
+            _ => Kind::Operator,
+        };
+        out.push((at, kind, false));
+    }
+    for s in &names.sites {
+        let start = names.text[s.at.clone()].rfind('.').map_or(s.at.start, |d| s.at.start + d + 1);
+        if start > s.at.start {
+            out.push((s.at.start..start - 1, Kind::Module, false));
+        }
+        out.push((start..s.at.end, of_site(s.kind), true));
+    }
+    let of_binder = |role: Role| match role {
+        Role::Parameter => Kind::Parameter,
+        Role::Field(_) => Kind::Field,
+        Role::Variable | Role::Pattern | Role::Proof => Kind::Variable,
+    };
+    out.extend(names.binders.iter().map(|b| (b.at.clone(), of_binder(b.role), true)));
+    for u in &names.uses {
+        let last = u.parts.len() - 1;
+        let before = |kind: Kind| u.parts[..last].iter().map(move |p| (p.clone(), kind, false));
+        match u.kind {
+            UseKind::Field => out.push((u.at(), Kind::Field, false)),
+            UseKind::Constructor => {
+                out.extend(before(Kind::Type));
+                out.push((u.parts[last].clone(), Kind::Constructor, false));
+            }
+            UseKind::Path { variable } => {
+                let whole = if last > 0 || variable.is_none() { view.global(view.root, &u.path) } else { None };
+                match (whole.and_then(|t| view.site(t)), variable) {
+                    (Some(s), _) => {
+                        let owner = if s.kind == SiteKind::Constructor { Kind::Type } else { Kind::Module };
+                        out.extend(before(owner));
+                        out.push((u.parts[last].clone(), of_site(s.kind), false));
+                    }
+                    (None, Some(v)) => {
+                        out.push((u.parts[0].clone(), of_binder(names.binders[v].role), false));
+                        out.extend(u.parts[1..].iter().map(|p| (p.clone(), Kind::Field, false)));
+                    }
+                    // `Eq`, `i64` and such, which nothing declares; or a mistake.
+                    (None, None) => {}
+                }
+            }
+        }
+    }
+    out.sort_by_key(|w| (w.0.start, w.0.end));
+    // Broken text can give two names to one place.
+    out.dedup_by(|b, a| b.0.start < a.0.end);
+    out.retain(|w| !w.0.is_empty());
+    out
+}

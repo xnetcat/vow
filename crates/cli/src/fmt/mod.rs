@@ -677,7 +677,12 @@ fn layout(src: &str) -> String {
 /// The canonical form of the file `path` with contents `src`: [`format`], without the final
 /// arguments that it could leave out.
 pub fn format_file(path: &str, src: &str) -> Result<String, FormatError> {
-    format(&implied::shorten(path, src)?)
+    format_open(path, src, &|_| None)
+}
+
+/// [`format_file`], with the texts of the files that are `open`.
+pub fn format_open(path: &str, src: &str, open: crate::load::Open) -> Result<String, FormatError> {
+    format(&implied::shorten(path, src, open)?)
 }
 
 /// The canonical layout of `src`.

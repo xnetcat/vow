@@ -147,3 +147,20 @@ fn a_reused_decreases_function_declares_its_lemma() {
     assert!(names.iter().any(|n| &**n == "countdown.unfold"));
     assert_eq!(env_report(warm.env(), &names), plain.env);
 }
+
+/// `auto` finds a law in the file of the goal or in that of what the law is about. A proof that
+/// used one is no proof when the law has moved to another file: a warm run says so too.
+#[test]
+fn a_proof_is_not_reused_when_its_law_moved_to_another_file() {
+    const SIZE: &str = "fn size(n: i64) -> i64 decreases n { if 0 < n { size(n - 1) } else { 0 } }\n";
+    const LAW: &str = "axiom size_nonneg: (n: i64) -> Eq(Bool, 0 <= size(n), true);\n";
+    const GOAL: &str = "fn goal(n: i64) -> Eq(Bool, 0 - 1 < size(n), true) { auto }\n";
+    let dir = TempDir::new("moved-law");
+    let here = parse_with_std(&[SIZE, "", &format!("{LAW}{GOAL}")]);
+    let elsewhere = parse_with_std(&[SIZE, LAW, GOAL]);
+    assert!(run(&mut cached(dir.path()), &here).iter().all(|r| r.is_ok()));
+    let cold = describe_all(&run(&mut CachedEnv::new(None), &elsewhere));
+    let warm = describe_all(&run(&mut cached(dir.path()), &elsewhere));
+    assert!(cold.last().is_some_and(|r| r.contains("E2035")), "{:?}", cold.last());
+    eq_lines("moved law", &cold, &warm);
+}

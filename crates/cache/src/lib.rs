@@ -66,9 +66,11 @@
 //! checkers accepted it), and (2) checking a declaration depends only on the declaration and
 //! the meaning of the globals it mentions, which the key captures, and on the lemmas that
 //! `auto` found by their name. Those are named in the elaborated declaration only, so an entry
-//! also holds a hash of the globals that the elaboration added and of their meaning; when it
-//! differs from what the program declares now, the entry is a miss. (A lemma that is new
-//! cannot make an accepted declaration wrong, and rejected ones are not stored.)
+//! also holds a hash of the globals that the elaboration added, of their meaning and of whether
+//! they are in the file of the declaration (`auto` finds a lemma there that it may not find
+//! elsewhere); when it differs from what the program declares now, the entry is a miss. (A
+//! lemma that is new cannot make an accepted declaration wrong, and rejected ones are not
+//! stored.)
 //!
 //! # Robustness
 //!
@@ -79,6 +81,7 @@
 //! torn entry under a real name. The deserialiser never panics, never allocates more
 //! than its input justifies and bounds nesting depth.
 
+mod memory;
 mod ser;
 mod stack;
 mod store;
@@ -90,10 +93,11 @@ use vow_core::builtins::{BUILTINS, UNFOLD_SUFFIX};
 use vow_core::{Decl, Diag, Name, Span};
 use vow_kernel::{decl_hash, sha256, Env, KERNEL_VERSION};
 
+pub use memory::Memory;
 pub use store::Cache;
 
 /// Version of the key derivation and entry format. Bump with `store::FORMAT_DIR`.
-const FORMAT_VERSION: &str = "vow-cache/7";
+const FORMAT_VERSION: &str = "vow-cache/8";
 
 /// The version of `vow-recheck` this crate is built with: a fingerprint of its source.
 pub const RECHECK_VERSION: &str = concat!("vow-recheck/", env!("VOW_RECHECK_FINGERPRINT"));
@@ -110,6 +114,11 @@ pub trait SecondChecker {
     /// Registers, without checking, an elaborated declaration both checkers verified when
     /// it was stored. Same contract as `vow_recheck::Rechecker::assume`.
     fn assume(&mut self, elaborated: &Decl) -> Result<(), Vec<Diag>>;
+    /// A checker that has verified the same declarations. `None` when it cannot be copied:
+    /// only [`CachedEnv::copy`] needs that.
+    fn copy(&self) -> Option<Box<dyn SecondChecker>> {
+        None
+    }
 }
 
 impl SecondChecker for vow_recheck::Rechecker {
@@ -123,6 +132,10 @@ impl SecondChecker for vow_recheck::Rechecker {
 
     fn assume(&mut self, elaborated: &Decl) -> Result<(), Vec<Diag>> {
         vow_recheck::Rechecker::assume(self, elaborated)
+    }
+
+    fn copy(&self) -> Option<Box<dyn SecondChecker>> {
+        Some(Box::new(self.clone()))
     }
 }
 
@@ -140,7 +153,7 @@ fn mode(second: Option<&dyn SecondChecker>) -> String {
     }
 }
 
-type Hash = [u8; 32];
+pub(crate) type Hash = [u8; 32];
 
 /// The fixed semantic hash of a builtin global.
 fn builtin_hash(name: &str) -> Hash {
@@ -188,6 +201,7 @@ fn cache_key(decl: &Decl, deps: &[(Name, Hash)], mode: &str) -> Hash {
 /// The semantic hash of a recorded declaration. It is computed only when a dependent
 /// needs it: each `decl_hash` call costs a kernel thread, and most declarations (the
 /// theorems at the leaves) are never depended on.
+#[derive(Clone)]
 enum Sem {
     Done(Hash),
     Pending(Rc<Decl>),
@@ -216,6 +230,10 @@ pub struct CachedEnv {
     spans: BTreeMap<(u32, u32), (u32, Name)>,
     reused: usize,
     checked: usize,
+    /// The results kept in memory, when there is a [`Memory`].
+    recall: Option<memory::Recall>,
+    /// Whether results are written to the cache directory.
+    write: bool,
 }
 
 impl CachedEnv {
@@ -243,6 +261,8 @@ impl CachedEnv {
             spans: BTreeMap::new(),
             reused: 0,
             checked: 0,
+            recall: None,
+            write: true,
         }
     }
 
@@ -251,7 +271,10 @@ impl CachedEnv {
     /// in the kernel's environment, but nothing that depends on it is re-checked or
     /// stored).
     pub fn check_decl(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
-        self.check_here(decl)
+        match self.recall {
+            Some(_) => self.check_remembered(decl),
+            None => self.check_or_load(decl),
+        }
     }
 
     /// Whether a second checker runs.
@@ -358,6 +381,11 @@ impl CachedEnv {
         names.into_iter().map(|d| self.dep_hash(&d).map(|h| (d, h))).collect()
     }
 
+    /// Whether `name` is declared in `file`.
+    fn is_in_file(&self, name: &str, file: u32) -> bool {
+        self.env.decl(name).is_some_and(|d| d.span().file == file)
+    }
+
     /// The hash of the globals that `elab` names and its source, which names `deps`, does not:
     /// the lemmas that `auto` found, for the most part. `None` if one has no semantic hash.
     fn added_hash(&mut self, elab: &Decl, deps: &[(Name, Hash)]) -> Option<Hash> {
@@ -366,14 +394,16 @@ impl CachedEnv {
             if deps.binary_search_by(|(d, _)| d.cmp(&n)).is_err() {
                 b.extend_from_slice(&(n.len() as u64).to_le_bytes());
                 b.extend_from_slice(n.as_bytes());
+                b.push(u8::from(self.is_in_file(&n, elab.span().file)));
                 b.extend_from_slice(&self.dep_hash(&n)?);
             }
         }
         Some(sha256(&b))
     }
 
-    fn check_here(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
-        let mut dep_hashes = if self.cache.is_some() { self.dep_hashes(decl) } else { None };
+    /// [`CachedEnv::check_decl`] without the memory.
+    fn check_or_load(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
+        let mut dep_hashes = if self.cache.is_some() || self.recall.is_some() { self.dep_hashes(decl) } else { None };
         let key = dep_hashes.as_ref().map(|ds| on_stack_for(decl, || cache_key(decl, ds, &self.mode)));
         if let (Some(key), Some(deps)) = (&key, &dep_hashes) {
             match self.lookup(key, decl, deps) {
@@ -408,7 +438,7 @@ impl CachedEnv {
         if added.is_some() {
             self.record(&elab);
         }
-        if let (Some(cache), Some(key), Some(added)) = (&self.cache, &key, &added) {
+        if let (Some(cache), Some(key), Some(added)) = (self.cache.as_ref().filter(|_| self.write), &key, &added) {
             let anchor = |s: Span| self.anchor(s);
             let bytes = on_stack_for(&elab, || store::encode_entry(key, added, &ser::encode_decl(&elab, Some(&anchor))));
             // The cache is an optimisation: a failed write only costs a later miss.

@@ -1,0 +1,788 @@
+//! What the names in a text mean, as far as the text itself tells: the declarations, the
+//! variables with their scopes, and every use of a name.
+//!
+//! The scopes are those of `vow_syntax`'s parser and resolver, read from the tokens without
+//! ever giving up: what is not understood is stepped over, and the names in it still count as
+//! uses. So this works in a text that is being typed. A test renames everything in the library
+//! and the examples with what is found here and compares the core terms.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+
+use vow_syntax::{tokens, Tok, Token};
+
+use crate::outline::{self, items, range, Item};
+
+/// How deep brackets nest until their insides count as flat.
+const MAX_DEPTH: usize = 2000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiteKind {
+    Type,
+    Fn,
+    Proc,
+    Axiom,
+    Constructor,
+    /// What a word of a `derive` clause stands for, declared at that word: the text says no more
+    /// than the name. If it is not `certain`, it depends on the type whether there is such a one.
+    Derived { certain: bool },
+}
+
+/// The functions that `word` writes for a type `T`, after `T.`, and whether that is certain
+/// (LANGUAGE.md 5.8). Helpers of these are left out: nobody else is to call them.
+pub fn derived(word: &str) -> &'static [(&'static str, bool)] {
+    match word {
+        "free" => &[("free", true), ("free_with", false)],
+        "clone" => &[("clone", true), ("clone_with", false)],
+        "eq" => &[("eq", true), ("eq_with", false), ("eq_true", false)],
+        "cmp" => &[("cmp", true), ("cmp_with", false)],
+        "hash" => &[("hash", true), ("hash_with", false)],
+        "show" => &[("show", true), ("show_with", false)],
+        "json" => &[("to_json", true), ("from_json", true)],
+        _ => &[],
+    }
+}
+
+/// `derive (free, eq)` after a type.
+#[derive(Clone, Debug)]
+pub struct Clause {
+    /// The bytes of `derive`.
+    pub keyword: Range<usize>,
+    /// The bytes between the brackets.
+    pub inside: Range<usize>,
+    pub words: Vec<(String, Range<usize>)>,
+}
+
+/// Where a global name is declared.
+#[derive(Clone, Debug)]
+pub struct Site {
+    /// The full name, `TYPE.NAME` for a constructor.
+    pub name: String,
+    pub kind: SiteKind,
+    /// The bytes of the name as it is written there.
+    pub at: Range<usize>,
+    /// Its declaration, by index in [`Names::items`].
+    pub item: usize,
+    /// The bytes of the declaration, or of the constructor with its fields.
+    pub whole: Range<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Parameter,
+    /// Of a constructor; the index of its site.
+    Field(usize),
+    Variable,
+    /// A variable of a pattern.
+    Pattern,
+    /// The name of an equation, after `with`.
+    Proof,
+}
+
+/// A variable or a field.
+#[derive(Clone, Debug)]
+pub struct Binder {
+    pub name: String,
+    pub at: Range<usize>,
+    /// The bytes where it is in scope. In a loop's initial values its variables are not.
+    pub scope: Range<usize>,
+    pub role: Role,
+}
+
+/// What a use is of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UseKind {
+    /// `a.b.c`: a global, or the variable with this index in [`Names::binders`] and its fields.
+    Path { variable: Option<usize> },
+    /// The field after a value that is not a name: `f(x).name`.
+    Field,
+    /// A constructor in a pattern.
+    Constructor,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Use {
+    pub kind: UseKind,
+    pub path: String,
+    /// The bytes of each part of the path.
+    pub parts: Vec<Range<usize>>,
+}
+
+impl Use {
+    pub fn at(&self) -> Range<usize> {
+        let (first, last) = (self.parts.first(), self.parts.last());
+        first.map_or(0, |r| r.start)..last.map_or(0, |r| r.end)
+    }
+}
+
+/// A `match`, or a `let` with a constructor, as far as it is there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Match {
+    /// The bytes of the keyword and what follows it up to the arms.
+    pub head: Range<usize>,
+    /// Those of the value that is taken apart.
+    pub value: Range<usize>,
+    /// Those of the arms, with the braces. Empty behind the value of a `let` without `else`.
+    pub arms: Range<usize>,
+    /// The constructors that have an arm, and `_` or a number.
+    pub covered: Vec<String>,
+}
+
+/// The names of a text.
+pub struct Names {
+    pub text: Rc<str>,
+    pub tokens: Vec<Token>,
+    pub items: Vec<Item>,
+    pub sites: Vec<Site>,
+    pub binders: Vec<Binder>,
+    /// In the order of the text.
+    pub uses: Vec<Use>,
+    pub matches: Vec<Match>,
+    pub clauses: Vec<Clause>,
+    /// The paths of the imports and their bytes, with the quotes.
+    pub imports: Vec<(String, Range<usize>)>,
+    declared: HashMap<String, usize>,
+}
+
+impl Names {
+    pub fn of(text: Rc<str>) -> Names {
+        let tokens = tokens(&text);
+        let items = items(&tokens);
+        let mut out = Names { text, items: items.clone(), sites: Vec::new(), binders: Vec::new(), uses: Vec::new(), matches: Vec::new(), clauses: Vec::new(), imports: Vec::new(), declared: HashMap::new(), tokens: Vec::new() };
+        for (i, item) in items.iter().enumerate() {
+            let kind = match item.kind {
+                outline::Kind::Type => SiteKind::Type,
+                outline::Kind::Fn => SiteKind::Fn,
+                outline::Kind::Proc => SiteKind::Proc,
+                outline::Kind::Axiom => SiteKind::Axiom,
+            };
+            if let Some((name, at)) = &item.name {
+                out.site(Site { name: name.clone(), kind, at: at.clone(), item: i, whole: item.span.clone() });
+            }
+            let mut scan = Scan { tokens: &tokens, i: item.rest, end: item.tokens.end, item: i, visible: Vec::new(), depth: 0, out: &mut out };
+            scan.item(item);
+        }
+        let first = items.first().map_or(tokens.len(), |i| i.tokens.start);
+        for pair in tokens[..first].windows(2) {
+            if let (Tok::Import, Tok::Str(path)) = (&pair[0].tok, &pair[1].tok) {
+                out.imports.push((String::from_utf8_lossy(path).into_owned(), range(&pair[1])));
+            }
+        }
+        out.uses.sort_by_key(|u| u.at().start);
+        out.tokens = tokens;
+        out
+    }
+
+    fn site(&mut self, site: Site) {
+        let index = self.sites.len();
+        let first = *self.declared.entry(site.name.clone()).or_insert(index);
+        // What is written there counts more than what `derive` may write.
+        if self.sites.get(first).is_some_and(|s| s.kind == SiteKind::Derived { certain: false }) {
+            self.declared.insert(site.name.clone(), index);
+        }
+        self.sites.push(site);
+    }
+
+    /// The index of the site that declares `name`. If there are several, the first is what the
+    /// compiler goes on with.
+    pub fn declared_index(&self, name: &str) -> Option<usize> {
+        self.declared.get(name).copied()
+    }
+
+    /// The use at byte `at`, and the index of the part. One past its end counts.
+    pub fn use_at(&self, at: usize) -> Option<(&Use, usize)> {
+        let end = self.uses.partition_point(|u| u.at().start <= at);
+        self.uses[..end].iter().rev().take(2).find_map(|u| Some((u, u.parts.iter().position(|p| p.start <= at && at <= p.end)?)))
+    }
+
+    /// The declaration around byte `at`.
+    pub fn item_at(&self, at: usize) -> Option<usize> {
+        let end = self.items.partition_point(|i| i.span.start <= at);
+        let i = end.checked_sub(1)?;
+        (at <= self.items[i].span.end).then_some(i)
+    }
+
+    /// The variables in scope at byte `at`, the innermost first, each name once.
+    pub fn variables_at(&self, at: usize) -> Vec<&Binder> {
+        let mut out: Vec<&Binder> = Vec::new();
+        for b in self.binders.iter().rev() {
+            if b.scope.start <= at && at <= b.scope.end && !matches!(b.role, Role::Field(_)) && out.iter().all(|o| o.name != b.name) {
+                out.push(b);
+            }
+        }
+        out
+    }
+
+    /// The comment lines directly above byte `at`, where a declaration starts.
+    pub fn comment_above(&self, at: usize) -> String {
+        let mut lines = Vec::new();
+        let start = self.text[..at].rfind('\n').map_or(0, |i| i + 1);
+        for line in self.text[..start].lines().rev() {
+            let Some(comment) = line.trim_start().strip_prefix("//") else { break };
+            lines.push(comment.strip_prefix(' ').unwrap_or(comment).trim_end());
+        }
+        lines.reverse();
+        lines.join("\n")
+    }
+
+    /// The declaration `item` without its body, and a type with its constructors.
+    pub fn signature(&self, item: usize) -> &str {
+        let item = &self.items[item];
+        let body = matches!(item.kind, outline::Kind::Fn | outline::Kind::Proc);
+        let mut end = item.span.end;
+        let mut depth = 0usize;
+        // What follows can be of a form that the server does not know.
+        for t in &self.tokens[item.rest..item.tokens.end] {
+            match t.tok {
+                Tok::LBrace if depth == 0 && body => {
+                    end = range(t).start;
+                    break;
+                }
+                Tok::Semi if depth == 0 => {
+                    end = range(t).start;
+                    break;
+                }
+                Tok::LParen | Tok::LBrace => depth += 1,
+                Tok::RParen | Tok::RBrace => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            if t.tok == Tok::RBrace && depth == 0 {
+                end = range(t).end;
+                break;
+            }
+        }
+        self.text[item.span.start..end].trim_end()
+    }
+}
+
+struct Scan<'t> {
+    tokens: &'t [Token],
+    i: usize,
+    end: usize,
+    item: usize,
+    /// The variables in scope, by index in `out.binders`.
+    visible: Vec<usize>,
+    depth: usize,
+    out: &'t mut Names,
+}
+
+impl Scan<'_> {
+    fn tok(&self) -> &Tok {
+        self.ahead(0)
+    }
+
+    fn ahead(&self, n: usize) -> &Tok {
+        if self.i + n < self.end {
+            &self.tokens[self.i + n].tok
+        } else {
+            &Tok::Eof
+        }
+    }
+
+    fn eat(&mut self, tok: &Tok) -> bool {
+        let found = self.tok() == tok;
+        self.i += usize::from(found);
+        found
+    }
+
+    fn word(&self, n: usize, word: &str) -> bool {
+        matches!(self.ahead(n), Tok::Ident(w) if w == word)
+    }
+
+    /// Where the last token ends.
+    fn before(&self) -> usize {
+        range(&self.tokens[self.i - 1]).end
+    }
+
+    /// Where the next token starts, or the declaration ends.
+    fn here(&self) -> usize {
+        if self.i < self.end {
+            range(&self.tokens[self.i]).start
+        } else {
+            range(&self.tokens[self.end - 1]).end
+        }
+    }
+
+    /// Brings the variable whose name is token `at` into scope. `_` is none.
+    fn bind(&mut self, at: usize, role: Role) {
+        if let Tok::Ident(name) = &self.tokens[at].tok {
+            let binder = Binder { name: name.clone(), at: range(&self.tokens[at]), scope: self.before()..usize::MAX, role };
+            if name != "_" {
+                self.visible.push(self.out.binders.len());
+                self.out.binders.push(binder);
+            }
+        }
+    }
+
+    /// Ends the scopes of the variables after the first `mark`.
+    fn leave(&mut self, mark: usize) {
+        let end = self.here();
+        for i in self.visible.drain(mark..) {
+            self.out.binders[i].scope.end = end;
+        }
+    }
+
+    fn item(&mut self, item: &Item) {
+        if self.tok() == &Tok::LParen {
+            self.params(Role::Parameter);
+        }
+        let mut constructors = item.kind == outline::Kind::Type;
+        while self.i < self.end {
+            let start = self.i;
+            match self.tok() {
+                Tok::LBrace if constructors => {
+                    constructors = false;
+                    self.constructors();
+                    if self.word(0, "derive") && self.ahead(1) == &Tok::LParen {
+                        self.derives();
+                    }
+                }
+                Tok::LBrace => self.block(),
+                _ => self.expr(true),
+            }
+            self.i += usize::from(self.i == start);
+        }
+        self.leave(0);
+    }
+
+    /// `(mult x: T, ..)`, whose variables stay in scope. Something else in the brackets is an
+    /// expression.
+    fn params(&mut self, role: Role) {
+        self.i += 1;
+        loop {
+            match self.tok() {
+                Tok::RParen => {
+                    self.i += 1;
+                    return;
+                }
+                Tok::Eof | Tok::RBrace => return,
+                Tok::Ghost | Tok::Ref | Tok::Comma => self.i += 1,
+                Tok::Ident(_) if self.ahead(1) == &Tok::Colon => {
+                    let name = self.i;
+                    self.i += 2;
+                    self.expr(false);
+                    self.bind(name, role);
+                }
+                _ => {
+                    let start = self.i;
+                    self.expr(false);
+                    self.i += usize::from(self.i == start);
+                }
+            }
+        }
+    }
+
+    fn constructors(&mut self) {
+        self.i += 1;
+        let owner = self.out.items[self.item].name.clone().map(|n| n.0);
+        loop {
+            match self.tok() {
+                Tok::RBrace => {
+                    self.i += 1;
+                    return;
+                }
+                Tok::Eof => return,
+                Tok::Ident(name) => {
+                    let at = range(&self.tokens[self.i]);
+                    let name = format!("{}.{name}", owner.as_deref().unwrap_or_default());
+                    self.i += 1;
+                    let index = self.out.sites.len();
+                    self.out.site(Site { name, kind: SiteKind::Constructor, at: at.clone(), item: self.item, whole: at.clone() });
+                    if self.tok() == &Tok::LParen {
+                        let mark = self.visible.len();
+                        self.params(Role::Field(index));
+                        self.leave(mark);
+                    }
+                    self.out.sites[index].whole.end = self.before();
+                }
+                _ => self.i += 1,
+            }
+        }
+    }
+
+    /// `derive (free, eq)`, as far as it is there.
+    fn derives(&mut self) {
+        let keyword = range(&self.tokens[self.i]);
+        self.i += 2;
+        let from = self.before();
+        let owner = self.out.items[self.item].name.clone().map(|n| n.0);
+        let mut words = Vec::new();
+        while let Tok::Ident(_) | Tok::Comma = self.tok() {
+            if let Tok::Ident(word) = self.tok().clone() {
+                let at = range(&self.tokens[self.i]);
+                for (function, certain) in derived(&word) {
+                    let name = format!("{}.{function}", owner.as_deref().unwrap_or_default());
+                    self.out.site(Site { name, kind: SiteKind::Derived { certain: *certain }, at: at.clone(), item: self.item, whole: at.clone() });
+                }
+                words.push((word, at));
+            }
+            self.i += 1;
+        }
+        self.out.clauses.push(Clause { keyword, inside: from..self.here(), words });
+        self.eat(&Tok::RParen);
+    }
+
+    /// An expression, up to something that cannot belong to it. With `head`, a `{` after a
+    /// complete operand ends it too: it starts a body or arms.
+    fn expr(&mut self, head: bool) {
+        self.depth += 1;
+        let mark = self.visible.len();
+        // Whether an operand comes next.
+        let mut expect = true;
+        while self.depth < MAX_DEPTH {
+            match self.tok() {
+                Tok::RParen | Tok::RBrace | Tok::Comma | Tok::Semi | Tok::Eof | Tok::Assign | Tok::FatArrow | Tok::Decreases => break,
+                Tok::With | Tok::As | Tok::Returns | Tok::Else | Tok::Let | Tok::Colon => break,
+                Tok::LBrace if head && !expect => break,
+                // A second operand starts the next statement or arm.
+                Tok::Ident(_) | Tok::Int(_) | Tok::Str(_) | Tok::Float(_) | Tok::True | Tok::False if !expect => break,
+                Tok::Universe | Tok::Own | Tok::Auto | Tok::Question | Tok::LBrace | Tok::Match | Tok::If | Tok::Loop if !expect => break,
+                Tok::Continue | Tok::Break | Tok::Fn | Tok::Proc if !expect => break,
+                Tok::LBrace => {
+                    self.block();
+                    expect = false;
+                }
+                Tok::LParen => {
+                    let marked = usize::from(matches!(self.ahead(1), Tok::Ghost | Tok::Ref));
+                    if expect && matches!(self.ahead(1 + marked), Tok::Ident(_)) && self.ahead(2 + marked) == &Tok::Colon {
+                        // A function type; the variable is in scope in all that follows.
+                        self.params(Role::Parameter);
+                    } else {
+                        self.i += 1;
+                        self.list();
+                    }
+                    expect = false;
+                }
+                Tok::Fn | Tok::Proc if self.ahead(1) == &Tok::LParen => {
+                    self.i += 1;
+                    self.params(Role::Parameter);
+                    self.i += usize::from(matches!(self.tok(), Tok::FatArrow | Tok::Arrow));
+                    expect = true;
+                }
+                Tok::Match => {
+                    self.match_();
+                    expect = false;
+                }
+                Tok::If => {
+                    self.if_();
+                    expect = false;
+                }
+                Tok::Loop => {
+                    self.loop_();
+                    expect = false;
+                }
+                Tok::Ident(_) => {
+                    self.path(UseKind::Path { variable: None });
+                    expect = false;
+                }
+                Tok::Dot => {
+                    self.i += 1;
+                    if matches!(self.tok(), Tok::Ident(_)) {
+                        self.field();
+                    }
+                    expect = false;
+                }
+                Tok::Int(_) | Tok::Str(_) | Tok::Float(_) | Tok::True | Tok::False | Tok::Universe | Tok::Own | Tok::Auto | Tok::Question => {
+                    self.i += 1;
+                    expect = false;
+                }
+                // `continue` and `break`, operators, and what does not belong here.
+                _ => {
+                    self.i += 1;
+                    expect = true;
+                }
+            }
+        }
+        self.leave(mark);
+        self.depth -= 1;
+    }
+
+    /// What is left of a list of expressions, with its `)`.
+    fn list(&mut self) {
+        loop {
+            let start = self.i;
+            self.expr(false);
+            match self.tok() {
+                Tok::RParen => {
+                    self.i += 1;
+                    return;
+                }
+                Tok::Eof | Tok::RBrace => return,
+                Tok::Comma => self.i += 1,
+                _ => self.i += usize::from(self.i == start),
+            }
+        }
+    }
+
+    fn path(&mut self, kind: UseKind) {
+        let start = self.i;
+        let Some((path, _, next)) = outline::path(&self.tokens[..self.end], self.i) else { return };
+        self.i = next;
+        let parts: Vec<_> = (start..next).step_by(2).map(|i| range(&self.tokens[i])).collect();
+        let kind = match kind {
+            UseKind::Path { .. } => {
+                let first = path.split('.').next().unwrap_or_default();
+                let variable = self.visible.iter().rev().copied().find(|b| self.out.binders[*b].name == first);
+                UseKind::Path { variable }
+            }
+            k => k,
+        };
+        if path != "_" {
+            self.out.uses.push(Use { kind, path, parts });
+        }
+    }
+
+    fn field(&mut self) {
+        if let Tok::Ident(name) = &self.tokens[self.i].tok {
+            let parts = vec![range(&self.tokens[self.i])];
+            self.out.uses.push(Use { kind: UseKind::Field, path: name.clone(), parts });
+        }
+        self.i += 1;
+    }
+
+    fn block(&mut self) {
+        self.depth += 1;
+        self.i += 1;
+        let mark = self.visible.len();
+        loop {
+            let start = self.i;
+            match self.tok() {
+                Tok::RBrace | Tok::Eof => break,
+                Tok::Let => self.let_(),
+                Tok::Ident(_) if self.word(0, "par") && self.ahead(1) == &Tok::Let => self.par(),
+                Tok::Ident(_) if self.word(0, "spawn") && matches!(self.ahead(1), Tok::Ident(_)) => self.i += 1,
+                Tok::Ghost | Tok::Semi => self.i += 1,
+                _ => self.expr(false),
+            }
+            self.i += usize::from(self.i == start);
+        }
+        self.leave(mark);
+        self.eat(&Tok::RBrace);
+        self.depth -= 1;
+    }
+
+    /// `: T = e`, both optional. Returns the bytes of `e`.
+    fn value(&mut self) -> Range<usize> {
+        if self.eat(&Tok::Colon) {
+            self.expr(false);
+        }
+        let start = if self.eat(&Tok::Assign) { self.here() } else { self.before() };
+        self.expr(false);
+        start..self.before().max(start)
+    }
+
+    fn word_at(&self, i: usize) -> Option<String> {
+        self.tokens.get(i).map(|t| self.out.text[range(t)].to_string())
+    }
+
+    fn let_(&mut self) {
+        let start = self.here();
+        self.i += 1;
+        let mut names = Vec::new();
+        let mut role = Role::Variable;
+        // The constructors with an arm, if it is a pattern.
+        let mut covered = Vec::new();
+        if matches!(self.tok(), Tok::Ident(_)) && matches!(self.ahead(1), Tok::LParen | Tok::Dot) {
+            covered.extend(self.word_at(self.i));
+            self.pattern(true, &mut names);
+            role = Role::Pattern;
+        } else if matches!(self.tok(), Tok::Ident(_)) {
+            names.push(self.i);
+            self.i += 1;
+        }
+        let head = start..self.before();
+        let value = self.value();
+        let mut arms = value.end..value.end;
+        if self.eat(&Tok::Else) && self.tok() == &Tok::LBrace {
+            let open = self.here();
+            self.arms(&mut covered);
+            arms = open..self.before();
+        }
+        if role == Role::Pattern {
+            self.out.matches.push(Match { head, value, arms, covered });
+        }
+        self.eat(&Tok::Semi);
+        for n in names {
+            self.bind(n, role);
+        }
+    }
+
+    fn par(&mut self) {
+        self.i += 2;
+        let mut names = Vec::new();
+        while matches!(self.tok(), Tok::Ident(_)) {
+            names.push(self.i);
+            self.i += 1;
+            self.value();
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.eat(&Tok::Semi);
+        for n in names {
+            self.bind(n, Role::Variable);
+        }
+    }
+
+    /// A pattern, whose variables go to `names` as tokens. A name alone is a constructor when it
+    /// is the whole pattern (`outer`).
+    fn pattern(&mut self, outer: bool, names: &mut Vec<usize>) {
+        self.depth += 1;
+        match self.tok() {
+            Tok::Ident(n) if matches!(self.ahead(1), Tok::LParen | Tok::Dot) || (outer && n != "_") => {
+                self.path(UseKind::Constructor);
+                if self.eat(&Tok::LParen) {
+                    while self.depth < MAX_DEPTH {
+                        let start = self.i;
+                        match self.tok() {
+                            Tok::RParen => break,
+                            Tok::Eof | Tok::RBrace | Tok::FatArrow | Tok::Assign => break,
+                            Tok::Comma => self.i += 1,
+                            _ => self.pattern(false, names),
+                        }
+                        self.i += usize::from(self.i == start);
+                    }
+                    self.eat(&Tok::RParen);
+                }
+            }
+            Tok::Ident(_) => {
+                names.push(self.i);
+                self.i += 1;
+            }
+            Tok::True | Tok::False | Tok::Str(_) | Tok::Int(_) | Tok::Minus => self.i += 1,
+            _ => {}
+        }
+        self.depth -= 1;
+    }
+
+    /// `with NAME`.
+    fn proof(&mut self) {
+        if self.eat(&Tok::With) && matches!(self.tok(), Tok::Ident(_)) {
+            self.i += 1;
+            self.bind(self.i - 1, Role::Proof);
+        }
+    }
+
+    fn match_(&mut self) {
+        let start = self.here();
+        self.i += 1;
+        let value = self.here();
+        self.expr(true);
+        let value = value..self.before().max(value);
+        let mark = self.visible.len();
+        if self.eat(&Tok::As) && matches!(self.tok(), Tok::Ident(_)) {
+            self.i += 1;
+        }
+        let as_name = (self.tokens[self.i - 2].tok == Tok::As).then_some(self.i - 1);
+        // Both names are in scope only behind the other parts.
+        let with = self.tok() == &Tok::With;
+        if with {
+            self.i += 1 + usize::from(matches!(self.ahead(1), Tok::Ident(_)));
+        }
+        let proof = (with && self.tokens[self.i - 2].tok == Tok::With).then_some(self.i - 1);
+        if self.eat(&Tok::Returns) {
+            if let Some(n) = as_name {
+                self.bind(n, Role::Variable);
+            }
+            self.expr(true);
+            self.leave(mark);
+        }
+        if let Some(n) = proof {
+            self.bind(n, Role::Proof);
+        }
+        if self.tok() == &Tok::LBrace {
+            let (head, open) = (start..self.before(), self.here());
+            let mut covered = Vec::new();
+            self.arms(&mut covered);
+            self.out.matches.push(Match { head, value, arms: open..self.before(), covered });
+        }
+        self.leave(mark);
+    }
+
+    fn arms(&mut self, covered: &mut Vec<String>) {
+        self.depth += 1;
+        self.i += 1;
+        loop {
+            let start = self.i;
+            match self.tok() {
+                Tok::RBrace | Tok::Eof => break,
+                Tok::Comma => self.i += 1,
+                _ => {
+                    let mut names = Vec::new();
+                    self.pattern(true, &mut names);
+                    covered.extend(self.word_at(start));
+                    // Without the arrow it is no arm yet.
+                    let mark = self.visible.len();
+                    if self.eat(&Tok::FatArrow) {
+                        for n in names {
+                            self.bind(n, Role::Pattern);
+                        }
+                    }
+                    self.expr(false);
+                    self.leave(mark);
+                }
+            }
+            self.i += usize::from(self.i == start);
+        }
+        self.eat(&Tok::RBrace);
+        self.depth -= 1;
+    }
+
+    fn if_(&mut self) {
+        self.depth += 1;
+        self.i += 1;
+        self.expr(true);
+        let mark = self.visible.len();
+        self.proof();
+        if self.tok() == &Tok::LBrace {
+            self.block();
+        }
+        if self.eat(&Tok::Else) && self.depth < MAX_DEPTH {
+            match self.tok() {
+                Tok::If => self.if_(),
+                Tok::LBrace => self.block(),
+                _ => {}
+            }
+        }
+        self.leave(mark);
+        self.depth -= 1;
+    }
+
+    fn loop_(&mut self) {
+        self.i += 1;
+        let mark = self.visible.len();
+        if self.eat(&Tok::LParen) {
+            loop {
+                let start = self.i;
+                match self.tok() {
+                    Tok::RParen | Tok::Eof | Tok::RBrace => break,
+                    Tok::Ghost | Tok::Ref | Tok::Comma => self.i += 1,
+                    Tok::Ident(_) if self.ahead(1) == &Tok::Colon => {
+                        self.i += 2;
+                        self.expr(false);
+                        if self.eat(&Tok::Assign) {
+                            // An initial value is outside the loop.
+                            let own = self.visible.split_off(mark);
+                            self.expr(false);
+                            self.visible.extend(own);
+                        }
+                        self.bind(start, Role::Variable);
+                    }
+                    _ => self.expr(false),
+                }
+                self.i += usize::from(self.i == start);
+            }
+            self.eat(&Tok::RParen);
+        }
+        let own = self.visible.split_off(mark);
+        if self.eat(&Tok::Arrow) {
+            self.expr(true);
+        }
+        self.visible.extend(own);
+        if self.tok() == &Tok::LBrace {
+            self.block();
+        }
+        self.leave(mark);
+    }
+}

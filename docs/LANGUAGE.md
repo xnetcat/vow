@@ -1434,6 +1434,8 @@ vow run FILE [--no-opt] [--no-simd] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--no-cache] [--no-recheck] [--no-opt]
 vow fmt FILE... [--check]
 vow expand FILE
+vow query FILE (--at LINE:COL | --symbols) [--json]
+vow lsp
 vow new NAME | vow add NAME (--path DIR | --git URL --rev HASH) | vow fetch
 vow --version
 ```
@@ -1482,6 +1484,69 @@ the result must parse to the same program with the same comments, or nothing is 
 
 Prints the declarations that each `derive` of the file stands for (5.8), in the layout of `vow fmt`, for reading what a derived
 function does or as a start for one written by hand.
+
+### `vow lsp` and `vow query`
+
+`vow lsp` is a language server (LSP 3.17 over standard input and output). [`EDITORS.md`](EDITORS.md)
+says how to set an editor up and what it can do. Its diagnostics are those of `vow check` for the
+texts in the editor, saved or not, with one addition: after an error of the front end (`E0xxx`,
+`E1xxx`) `vow check` stops, and the server still checks the declarations that do not depend on a
+broken one.
+
+`vow query` answers for one place, or lists the declarations of a file, for programs and agents
+without an editor. What both say about types and goals is never a part of a check. `LINE:COL` is counted as in diagnostics, and
+the rest of the file may be broken: only what is needed at the place counts. With this program as `prog.vow`:
+
+```vow-error
+// expect: E2001
+import "std/list.vow";
+
+// The numbers of `l` that are at least `least`.
+proc count(ref l: list.List(i64), least: i64, ghost h: Eq(Bool, 0 <= least, true)) -> i64 {
+  let all = list.len(i64, l);
+  ?
+}
+```
+
+```sh
+vow query prog.vow --at 7:3
+```
+
+```text
+prog.vow:7:3: `?`
+goal: i64
+scope:
+  ref l: list.List(i64)
+  least: i64
+  ghost h: Eq(Bool, 0 <= least, true)
+  all: i64
+```
+
+At a name it says the `type` of the term, how the name is `declared` and where, with the comment:
+
+```sh
+vow query prog.vow --at 6:18
+```
+
+```text
+prog.vow:6:18: `list.len(i64, l)`
+type: i64
+name: fn list.len(ghost T: Own, ref l: list.List(T)) -> i64
+declared: std/list.vow:44:4
+scope:
+  ref l: list.List(i64)
+  least: i64
+  ghost h: Eq(Bool, 0 <= least, true)
+```
+
+`vow query FILE --symbols` lists the declarations of a file without their bodies: each proc of a group for itself, and after a
+type the functions that its `derive` writes. It takes the path of an import too, such as `vow query std/table.vow --symbols`.
+
+`--json` prints one object on one line. `--at`: `file`, `line`, `column`, `term`, `type`, `goal`
+(null when there is none), `name` and `comment` of the declaration, `declared[i].file .line
+.column`, `scope[i].name .mult .type`, where `mult` is `many`, `linear`, `ref` or `ghost`. What `derive` writes is declared at
+its word in the clause. `--symbols`: `symbols[i].name .kind .line .column .type .comment .constructors .derived`. When nothing
+is known, for example because the declaration does not parse, the exit status is 1 and `error` says why.
 
 ## 11. Diagnostics
 

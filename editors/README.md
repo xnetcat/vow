@@ -1,13 +1,12 @@
 # Editor support
 
-`vscode/` is a VS Code extension for `.vow` files: highlighting, comments and brackets. It has
-no build step and no dependencies. To use it from a clone, link it into the extensions folder
-and restart VS Code:
+[`docs/EDITORS.md`](../docs/EDITORS.md) says how to set up each editor.
 
-```sh
-ln -s "$PWD/editors/vscode" ~/.vscode/extensions/xnetcat.vow-0.1.0
-```
-
-`vscode/syntaxes/vow.tmLanguage.json` is a TextMate grammar, which other editors read too.
-`crates/cli/tests/editors.rs` compares its keywords and operators with the lexer
-(`crates/syntax/src/lexer.rs`), so that a new keyword fails the tests until the grammar has it.
+- `vscode/` is the VS Code extension: `extension.js` is a client of `vow lsp` without a build step
+  or dependencies. The test suite runs a user's session with a stand-in for VS Code
+  (`crates/cli/tests/vscode/`); after a change also run it in the real one, as
+  `scenario.js` there says.
+- `vscode/syntaxes/vow.tmLanguage.json` is a TextMate grammar, which other editors read too.
+  `crates/cli/tests/editors.rs` compares its keywords and operators with the lexer
+  (`crates/syntax/src/lexer.rs`), so that a new keyword fails the tests until the grammar has it.
+- `zed/` is an extension for Zed, which starts `vow lsp`.

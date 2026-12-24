@@ -12,8 +12,8 @@ use super::FormatError;
 use crate::{load, FIRST_USER_FILE, STD_FILES, STD_PREFIX};
 
 /// `src`, the text of the file `path`, without what it could leave out. One with a comment inside stays.
-pub fn shorten(path: &str, src: &str) -> Result<String, FormatError> {
-    let Some((before, mut written)) = resolve(path, src) else { return Ok(src.to_string()) };
+pub fn shorten(path: &str, src: &str, open: load::Open) -> Result<String, FormatError> {
+    let Some((before, mut written)) = resolve(path, src, open) else { return Ok(src.to_string()) };
     written.sort_by_key(|s| s.start);
     let mut out = String::with_capacity(src.len());
     let mut from = 0;
@@ -26,7 +26,7 @@ pub fn shorten(path: &str, src: &str) -> Result<String, FormatError> {
         }
     }
     out.push_str(&src[from..]);
-    if out != src && resolve(path, &out).map(|(after, _)| after) != Some(before) {
+    if out != src && resolve(path, &out, open).map(|(after, _)| after) != Some(before) {
         return Err(FormatError::Unfaithful("leaving out `auto`, `Unit.unit` or `else {}` changes the program".into()));
     }
     Ok(out)
@@ -35,8 +35,8 @@ pub fn shorten(path: &str, src: &str) -> Result<String, FormatError> {
 /// The hashes of the declarations of `src`, which do not depend on positions, and where it
 /// writes what it could leave out. `None` when it, or a file it imports, has
 /// errors.
-fn resolve(path: &str, src: &str) -> Option<(Vec<[u8; 32]>, Vec<Span>)> {
-    let loaded = load::load(path, Some(src.to_string()), FIRST_USER_FILE).ok().filter(|l| l.diags.is_empty())?;
+fn resolve(path: &str, src: &str, open: load::Open) -> Option<(Vec<[u8; 32]>, Vec<Span>)> {
+    let loaded = load::load_open(path, Some(src.to_string()), FIRST_USER_FILE, open).ok().filter(|l| l.diags.is_empty())?;
     let mut globals = Globals::with_builtins();
     for (i, (_, text)) in STD_FILES.iter().enumerate() {
         let options = ParseOptions { allow_builtin: true, visible: None };

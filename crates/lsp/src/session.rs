@@ -1,0 +1,567 @@
+//! What a session knows, in terms of files and bytes: the answers that the server gives to an
+//! editor and `vow query` to an agent.
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use vow_core::Decl;
+use vow_kernel::{Look, Variable};
+use vow_syntax::{Derived, Tok, Token};
+
+use crate::engine::{Engine, Loaded, Stage};
+use crate::names::{Binder, Names, Role, SiteKind, Use, UseKind};
+use crate::outline::range;
+use crate::program::{FileView, Reference, Target, Types, View};
+use crate::text::Lines;
+
+/// The files of a workspace that are looked at.
+const MAX_FILES: usize = 10_000;
+
+/// The request was cancelled, or a text changed before there was an answer.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stopped;
+
+/// A program of the workspace.
+pub struct Candidate {
+    pub root: PathBuf,
+    pub view: View,
+    loaded: Rc<Loaded>,
+}
+
+pub type Stop<'a> = &'a dyn Fn() -> bool;
+
+/// A piece of a file.
+#[derive(Clone)]
+pub struct Place {
+    pub canon: PathBuf,
+    pub names: Rc<Names>,
+    pub range: Range<usize>,
+}
+
+pub struct Hover {
+    pub range: Range<usize>,
+    /// In the notation of the language: `x: T`, a goal, or a declaration.
+    pub code: String,
+    /// Whether it is a declaration.
+    pub declaration: bool,
+    pub comment: String,
+}
+
+/// A declaration for a list. Constructors and what is derived are the children of a type.
+pub struct Symbol {
+    pub name: String,
+    pub kind: SiteKind,
+    /// How many constructors the type has.
+    pub constructors: usize,
+    pub signature: String,
+    pub comment: String,
+    pub at: Range<usize>,
+    pub whole: Range<usize>,
+    pub children: Vec<Symbol>,
+}
+
+pub struct Session {
+    pub engine: Engine,
+    /// The folders that the editor has open.
+    pub folders: Vec<PathBuf>,
+    prelude: Vec<(PathBuf, Rc<Names>)>,
+    primitives: Rc<Vec<(String, String)>>,
+    /// By the address of the text, which `Names` keeps alive.
+    names: HashMap<*const u8, Rc<Names>>,
+    /// The lines of the text that was asked for last.
+    lines: Option<(Rc<str>, Rc<Lines>)>,
+}
+
+fn stopped<T>(found: Option<T>, stop: Stop) -> Result<Option<T>, Stopped> {
+    if found.is_none() && stop() {
+        return Err(Stopped);
+    }
+    Ok(found)
+}
+
+/// The types in the declaration around byte `at` of the file of `stage`, if it checked.
+fn types_in(stage: &Stage, at: usize) -> Option<Types> {
+    let around = |d: &Decl| d.span().start as usize <= at && at <= d.span().end as usize;
+    let decl = stage.report.decls.iter().filter_map(|c| c.elab.as_ref()).find(|d| around(d))?;
+    Some(Types::of(decl))
+}
+
+/// The declarations that `texts` have for the type `data`: each name, and the declaration without
+/// its body in one line.
+pub fn written(texts: &[Derived], data: &str) -> Vec<(String, String)> {
+    let names = texts.iter().filter(|d| d.data == data).map(|d| Names::of(d.text.as_str().into()));
+    names.flat_map(|n| n.items.iter().enumerate().filter_map(|(i, item)| Some((item.name.clone()?.0, one_line(n.signature(i))))).collect::<Vec<_>>()).collect()
+}
+
+/// `text` in one line.
+pub fn one_line(text: &str) -> String {
+    text.lines().map(|l| l.split("//").next().unwrap_or(l)).flat_map(str::split_whitespace).collect::<Vec<_>>().join(" ").replace("( ", "(").replace(", )", ")").replace(", }", " }")
+}
+
+impl Session {
+    pub fn new(engine: Engine) -> Session {
+        let prelude = engine.host().prelude().iter().map(|(path, text)| (PathBuf::from(path), Rc::new(Names::of(Rc::from(*text)))));
+        let prelude = prelude.collect();
+        let primitives = Rc::new(vow_kernel::Env::primitives());
+        Session { engine, folders: Vec::new(), prelude, primitives, names: HashMap::new(), lines: None }
+    }
+
+    pub fn names(&mut self, text: &Rc<str>) -> Rc<Names> {
+        if let Some(n) = self.names.get(&text.as_ptr()).filter(|n| Rc::ptr_eq(&n.text, text)) {
+            return n.clone();
+        }
+        // A text that nobody else has, such as that before the last keystroke, is never asked for
+        // again. The tables of a file are many times larger than the file.
+        self.names.retain(|_, n| Rc::strong_count(&n.text) > 1);
+        let names = Rc::new(Names::of(text.clone()));
+        self.names.insert(text.as_ptr(), names.clone());
+        names
+    }
+
+    pub fn lines(&mut self, text: &Rc<str>) -> Rc<Lines> {
+        if let Some((_, lines)) = self.lines.as_ref().filter(|(t, _)| Rc::ptr_eq(t, text)) {
+            return lines.clone();
+        }
+        let lines = Rc::new(Lines::new(text));
+        self.lines = Some((text.clone(), lines.clone()));
+        lines
+    }
+
+    /// The files of `loaded` with their names.
+    pub fn view_of(&mut self, loaded: &Loaded) -> View {
+        let all: Vec<u32> = (0..self.prelude.len() as u32).collect();
+        let prelude = self.prelude.iter().enumerate().map(|(i, (canon, names))| FileView {
+            file: i as u32,
+            canon: canon.clone(),
+            library: true,
+            fixed: true,
+            visible: all.clone(),
+            names: names.clone(),
+        });
+        let mut files: Vec<FileView> = prelude.collect();
+        for f in &loaded.files {
+            files.push(FileView {
+                file: f.file,
+                canon: self.engine.path(f.file).unwrap_or(Path::new("")).to_path_buf(),
+                library: f.library,
+                fixed: f.fixed,
+                visible: f.visible.clone(),
+                names: self.names(&f.text),
+            });
+        }
+        View { files, primitives: self.primitives.clone(), root: all.len() }
+    }
+
+    /// The program of the open file `path`.
+    pub fn view(&mut self, path: &Path) -> Option<View> {
+        let loaded = self.engine.program(path)?;
+        (!loaded.files.is_empty()).then(|| self.view_of(&loaded))
+    }
+
+    pub fn place(&self, view: &View, target: Target) -> Place {
+        let (file, range) = view.place(target);
+        Place { canon: file.canon.clone(), names: file.names.clone(), range }
+    }
+
+    /// The types in the declaration around byte `at` of `file`, in the program of the open file
+    /// `path`, if it checked.
+    pub fn types(&mut self, path: &Path, file: &FileView, at: usize, stop: Stop) -> Result<Option<Types>, Stopped> {
+        let analysis = self.engine.complete(path, stop).ok_or(Stopped)?;
+        let stage = analysis.stages.iter().find(|s| s.report.file == file.file && s.report.text == file.names.text);
+        Ok(stage.and_then(|s| types_in(s, at)))
+    }
+
+    /// What is named at byte `at` of the open file `path`.
+    pub fn named(&mut self, path: &Path, at: usize, stop: Stop) -> Result<Option<(View, Reference)>, Stopped> {
+        let Some(view) = self.view(path) else { return Ok(None) };
+        let root = view.root();
+        let around = |r: &Range<usize>| r.start <= at && at <= r.end;
+        let at_root = |t| view.place(t).1;
+        let sites = (0..root.names.sites.len()).map(|i| Target::Site(view.root, i));
+        let binders = (0..root.names.binders.len()).map(|i| Target::Binder(view.root, i));
+        if let Some(t) = sites.clone().chain(binders).find(|t| around(&at_root(*t))) {
+            // A word of a `derive` clause declares several.
+            let same = sites.filter(|s| *s != t && at_root(*s) == at_root(t));
+            let reference = Reference { at: at_root(t), targets: [t].into_iter().chain(same).collect() };
+            return Ok(Some((view, reference)));
+        }
+        let Some((u, _)) = root.names.use_at(at) else { return Ok(None) };
+        let find = |types: Option<&Types>| view.refers(view.root, u, types).into_iter().rfind(|r| around(&r.at));
+        let mut found = find(None);
+        if found.as_ref().is_some_and(|r| r.targets.len() > 1) {
+            if let Some(types) = self.types(path, root, at, stop)? {
+                found = find(Some(&types));
+            }
+        }
+        Ok(found.map(|r| (view, r)))
+    }
+
+    /// What the checker knows at `at` of the open file `path`.
+    pub fn look(&mut self, path: &Path, at: Range<usize>, stop: Stop) -> Result<Option<Look>, Stopped> {
+        let Some(text) = self.engine.text(path).cloned() else { return Ok(None) };
+        stopped(self.engine.look(path, &text, at, stop), stop)
+    }
+
+    /// The variable `binder` of the open file `path` with its type.
+    fn variable(&mut self, path: &Path, names: &Names, binder: &Binder, stop: Stop) -> Result<Option<Variable>, Stopped> {
+        // Where it comes into scope, and where it is used, if nothing is known there.
+        let first = names.tokens.partition_point(|t| range(t).start < binder.scope.start);
+        let mut places: Vec<Range<usize>> = Vec::new();
+        if matches!(binder.role, Role::Parameter | Role::Proof) {
+            // The header goes on behind it: in the body, the first branch or the first arm.
+            let within: Vec<&Token> = names.tokens[first..].iter().take_while(|t| range(t).end <= binder.scope.end).collect();
+            let mut depth = 0;
+            let body = within.iter().position(|t| {
+                match t.tok {
+                    Tok::LParen => depth += 1,
+                    Tok::RParen => depth -= 1,
+                    _ => {}
+                }
+                t.tok == Tok::LBrace && depth <= 0
+            });
+            if let Some(b) = body {
+                let arms = binder.role == Role::Proof && names.matches.iter().any(|m| m.arms.start == range(within[b]).start);
+                let start = if arms { within.iter().position(|t| t.tok == Tok::FatArrow) } else { Some(b) };
+                places.extend(start.and_then(|s| within.get(s + 1)).map(|t| range(t)));
+            }
+        }
+        if binder.role != Role::Proof {
+            places.extend(names.tokens.get(first).map(range));
+        }
+        let uses = names.uses.iter().filter(|u| matches!(u.kind, UseKind::Path { variable: Some(v) } if names.binders[v].at == binder.at));
+        places.extend(uses.take(1).map(|u| u.parts[0].clone()));
+        for at in places {
+            let look = self.look(path, at, stop)?;
+            if let Some(v) = look.and_then(|l| l.scope.into_iter().rfind(|v| v.written == binder.name)) {
+                return Ok(Some(v));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn hover(&mut self, path: &Path, at: usize, stop: Stop) -> Result<Option<Hover>, Stopped> {
+        let Some(names) = self.engine.text(path).cloned().map(|t| self.names(&t)) else { return Ok(None) };
+        let hole = names.tokens.iter().find(|t| matches!(t.tok, Tok::Question | Tok::Auto) && range(t).contains(&at));
+        if let Some(t) = hole {
+            let look = self.look(path, range(t), stop)?;
+            return Ok(look.and_then(|l| Some(Hover { range: range(t), code: goal(&l)?, declaration: false, comment: String::new() })));
+        }
+        let Some((view, found)) = self.named(path, at, stop)? else {
+            let own = names.use_at(at).filter(|(u, _)| matches!(u.kind, UseKind::Path { variable: None }));
+            let typed = own.zip(self.view(path)).and_then(|((u, _), v)| Some((u.at(), format!("{}: {}", u.path, v.primitive(&u.path)?))));
+            return Ok(typed.map(|(range, code)| Hover { range, code, declaration: false, comment: String::new() }));
+        };
+        let Some(target) = found.targets.first().copied() else { return Ok(None) };
+        let typed = |code: String| Ok(Some(Hover { range: found.at.clone(), code, declaration: false, comment: String::new() }));
+        if let Some(site) = view.site(target) {
+            let file = view.place(target).0;
+            if let SiteKind::Derived { .. } = site.kind {
+                let texts = self.engine.derived(path, file.file, &file.names.text, stop);
+                if texts.is_none() && stop() {
+                    return Err(Stopped);
+                }
+                let data = site.name.rsplit_once('.').map_or("", |n| n.0);
+                let written = written(texts.as_deref().unwrap_or_default(), data);
+                let meant = found.targets.iter().filter_map(|t| view.site(*t)).filter_map(|s| Some(written.iter().find(|w| w.0 == s.name)?.1.clone()));
+                let code = meant.collect::<Vec<_>>().join("\n");
+                let comment = format!("Written by `derive ({})` of `{data}`.", &file.names.text[site.at.clone()]);
+                return Ok((!code.is_empty()).then(|| Hover { range: found.at.clone(), code, declaration: true, comment }));
+            }
+            let item = &file.names.items[site.item];
+            let comment = file.names.comment_above(item.span.start);
+            let code = file.names.signature(site.item).to_string();
+            return Ok(Some(Hover { range: found.at.clone(), code, declaration: true, comment }));
+        }
+        let Some(binder) = view.binder(target) else { return Ok(None) };
+        let written = &names.text[found.at.clone()];
+        // The type at a use can be more special than that of the declaration.
+        if let Some((u, part)) = names.use_at(at) {
+            let step = if u.kind == UseKind::Field { 0 } else { part };
+            let look = self.look(path, u.at(), stop)?;
+            let ty = look.and_then(|l| if u.kind == UseKind::Field { l.types.last().cloned() } else { l.types.get(step).cloned() });
+            if let Some(ty) = ty {
+                return typed(format!("{written}: {}", ty.text));
+            }
+        }
+        if let Role::Field(site) = binder.role {
+            let file = view.place(target).0;
+            return typed(one_line(&file.names.text[file.names.sites[site].whole.clone()]));
+        }
+        match self.variable(path, &names, binder, stop)? {
+            Some(v) => typed(Variable { name: v.written.clone(), ..v }.to_string()),
+            None => Ok(None),
+        }
+    }
+
+    pub fn definition(&mut self, path: &Path, at: usize, stop: Stop) -> Result<Vec<Place>, Stopped> {
+        let Some(view) = self.view(path) else { return Ok(Vec::new()) };
+        if let Some((import, _)) = view.root().names.imports.iter().find(|(_, r)| r.contains(&at)) {
+            let file = self.imported(&view, path, import);
+            return Ok(file.map(|f| Place { canon: f.canon.clone(), names: f.names.clone(), range: 0..0 }).into_iter().collect());
+        }
+        let Some((view, found)) = self.named(path, at, stop)? else { return Ok(Vec::new()) };
+        let mut places: Vec<Place> = found.targets.iter().map(|t| self.place(&view, *t)).collect();
+        places.dedup_by(|a, b| a.canon == b.canon && a.range == b.range);
+        Ok(places)
+    }
+
+    /// The file that `import` in the file `path` means.
+    fn imported<'v>(&self, view: &'v View, path: &Path, import: &str) -> Option<&'v FileView> {
+        let mut files = view.files.iter();
+        if let Some(rest) = import.strip_prefix("pkg:").and_then(|p| Some(p.split_once('/')?.1)) {
+            return files.find(|f| f.canon.ends_with(rest) && f.canon != path);
+        }
+        let own = crate::engine::identity(&path.parent()?.join(import));
+        files.find(|f| f.canon == own).or_else(|| {
+            let module = import.strip_prefix("std/")?;
+            view.files.iter().find(|f| f.library && f.canon.ends_with(module))
+        })
+    }
+
+    /// The files of the workspace, in order.
+    pub fn workspace(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut dirs = self.folders.clone();
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                // Links to directories can lead in circles.
+                let Ok(kind) = entry.file_type() else { continue };
+                if kind.is_dir() && !name.starts_with('.') && name != "target" && name != "node_modules" {
+                    dirs.push(entry.path());
+                } else if name.ends_with(".vow") && !kind.is_dir() && out.len() < MAX_FILES {
+                    out.push(crate::engine::identity(&entry.path()));
+                }
+            }
+        }
+        out.extend(self.engine.open_files());
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The text of `path`: as it is open, or on disk.
+    pub fn text(&self, path: &Path) -> Option<Rc<str>> {
+        match self.engine.text(path) {
+            Some(t) => Some(t.clone()),
+            None => String::from_utf8(std::fs::read(path).ok()?).ok().map(Rc::from),
+        }
+    }
+
+    /// The programs in which something may name one of `targets`, which are of the program `own`:
+    /// `own` itself, and that of every file of the workspace that has one of the words and a file
+    /// that declares one. Only their roots are to be looked at, but for `own`.
+    pub fn programs(&mut self, own: Candidate, targets: &[Target], words: &[&str], stop: Stop) -> Result<Vec<Candidate>, Stopped> {
+        let declaring: HashSet<PathBuf> = targets.iter().map(|t| own.view.place(*t).0.canon.clone()).collect();
+        let own_root = own.root.clone();
+        let mut out = vec![own];
+        for path in self.workspace() {
+            if stop() {
+                return Err(Stopped);
+            }
+            let Some(text) = self.text(&path).filter(|_| path != own_root) else { continue };
+            if words.iter().all(|w| !text.contains(w)) {
+                continue;
+            }
+            let loaded = self.engine.read(&path.to_string_lossy(), &text, &HashMap::new());
+            let known = loaded.files.iter().any(|f| self.engine.path(f.file).is_some_and(|p| declaring.contains(p)));
+            if known || declaring.contains(&path) {
+                out.push(Candidate { root: path, view: self.view_of(&loaded), loaded });
+            }
+        }
+        Ok(out)
+    }
+
+    /// The program of the open file `path`.
+    pub fn candidate(&mut self, path: &Path) -> Option<Candidate> {
+        let loaded = self.engine.program(path).filter(|l| !l.files.is_empty())?;
+        Some(Candidate { root: path.to_path_buf(), view: self.view_of(&loaded), loaded })
+    }
+
+    /// The uses in file `file` of `program` that refer to one of `targets`, and whether that is certain.
+    /// The file is the root, unless the program is open.
+    pub fn uses(&mut self, program: &Candidate, file: usize, targets: &[Target], stop: Stop) -> Result<Vec<(Range<usize>, bool)>, Stopped> {
+        let (path, view) = (&*program.root, &program.view);
+        let names = &view.files[file].names;
+        let refers = |u: &Use, types: Option<&Types>| {
+            let mut found = view.refers(file, u, types);
+            found.retain(|r| r.targets.iter().any(|t| targets.contains(t)));
+            found
+        };
+        let certain = |r: Reference| (r.at, r.targets.len() == 1);
+        let (mut out, mut open) = (Vec::new(), Vec::new());
+        for u in &names.uses {
+            let found = refers(u, None);
+            if found.iter().any(|r| r.targets.len() > 1) {
+                open.push(u);
+            } else {
+                out.extend(found.into_iter().map(certain));
+            }
+        }
+        if open.is_empty() {
+            return Ok(out);
+        }
+        // Only a member needs types, and the types of the declaration it is in.
+        let stage = if self.engine.is_open(path) { None } else { self.engine.root_stage(&program.loaded, stop) };
+        if stage.is_none() && stop() {
+            return Err(Stopped);
+        }
+        let mut types: HashMap<usize, Option<Types>> = HashMap::new();
+        let look = |session: &mut Session| {
+            for u in open {
+                let at = u.at().start;
+                let item = names.item_at(at).unwrap_or_default();
+                if let std::collections::hash_map::Entry::Vacant(e) = types.entry(item) {
+                    e.insert(match &stage {
+                        Some(s) => types_in(s, at),
+                        None => session.types(path, &view.files[file], at, stop)?,
+                    });
+                }
+                out.extend(refers(u, types[&item].as_ref()).into_iter().map(certain));
+            }
+            Ok(())
+        };
+        if stage.is_some() {
+            look(self)?;
+        } else {
+            self.while_open(path, look)?;
+        }
+        out.sort_by_key(|(r, _)| r.start);
+        Ok(out)
+    }
+
+    /// Does `f` with `path` open. One that no editor has open is closed afterwards.
+    fn while_open<T>(&mut self, path: &Path, f: impl FnOnce(&mut Session) -> T) -> T {
+        let ours = if self.engine.is_open(path) { None } else { self.text(path) };
+        let Some(text) = ours else { return f(self) };
+        self.engine.set_text(path, &path.to_string_lossy(), text);
+        // Nor does it stay open when something panics.
+        let done = catch_unwind(AssertUnwindSafe(|| f(self)));
+        self.engine.close(path);
+        done.unwrap_or_else(|panic| resume_unwind(panic))
+    }
+
+    pub fn references(&mut self, path: &Path, at: usize, declaration: bool, stop: Stop) -> Result<Vec<Place>, Stopped> {
+        let Some((view, found)) = self.named(path, at, stop)? else { return Ok(Vec::new()) };
+        let mut out = Vec::new();
+        if declaration {
+            out.extend(found.targets.iter().map(|t| self.place(&view, *t)));
+        }
+        let Some(own) = self.candidate(path) else { return Ok(out) };
+        let local = |t: &Target| view.binder(*t).is_some_and(|b| !matches!(b.role, Role::Field(_)));
+        let (local, global): (Vec<Target>, Vec<Target>) = found.targets.iter().partition(|t| local(t));
+        if !local.is_empty() {
+            let uses = self.uses(&own, view.root, &local, stop)?;
+            out.extend(uses.into_iter().map(|(range, _)| Place { canon: path.to_path_buf(), names: view.root().names.clone(), range }));
+        }
+        if !global.is_empty() {
+            let name = |t: &Target| view.site(*t).map(|s| &s.name).or(view.binder(*t).map(|b| &b.name));
+            let words: Vec<String> = global.iter().filter_map(name).filter_map(|n| Some(n.rsplit('.').next()?.to_string())).collect();
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            let mut done: HashSet<PathBuf> = HashSet::new();
+            // One search for all: a name that the types do not decide can have many.
+            for (i, program) in self.programs(own, &global, &words, stop)?.into_iter().enumerate() {
+                let other = &program.view;
+                let there = |t: &Target| {
+                    let declaring = &view.place(*t).0.canon;
+                    let file = other.files.iter().position(|f| f.canon == *declaring)?;
+                    Some(match *t {
+                        Target::Site(_, s) => Target::Site(file, s),
+                        Target::Binder(_, b) => Target::Binder(file, b),
+                    })
+                };
+                let targets: Vec<Target> = global.iter().filter_map(there).collect();
+                let files = if i == 0 { 0..other.files.len() } else { other.root..other.root + 1 };
+                for f in files {
+                    if !done.insert(other.files[f].canon.clone()) {
+                        continue;
+                    }
+                    let uses = self.uses(&program, f, &targets, stop)?;
+                    let file = &other.files[f];
+                    out.extend(uses.into_iter().map(|(range, _)| Place { canon: file.canon.clone(), names: file.names.clone(), range }));
+                }
+            }
+        }
+        out.sort_by(|a, b| (&a.canon, a.range.start).cmp(&(&b.canon, b.range.start)));
+        out.dedup_by(|a, b| a.canon == b.canon && a.range == b.range);
+        Ok(out)
+    }
+
+    /// The declarations of a text.
+    pub fn symbols(names: &Names) -> Vec<Symbol> {
+        let mut out: Vec<Symbol> = Vec::new();
+        for site in &names.sites {
+            let constructor = site.kind == SiteKind::Constructor;
+            let derived = matches!(site.kind, SiteKind::Derived { .. });
+            if site.kind == (SiteKind::Derived { certain: false }) {
+                continue;
+            }
+            let signature = match site.kind {
+                SiteKind::Constructor => &names.text[site.whole.clone()],
+                SiteKind::Derived { .. } => "derive",
+                _ => names.signature(site.item),
+            };
+            let symbol = Symbol {
+                name: site.name.clone(),
+                kind: site.kind,
+                constructors: 0,
+                signature: one_line(signature),
+                comment: if constructor || derived { String::new() } else { names.comment_above(site.whole.start) },
+                at: site.at.clone(),
+                whole: site.whole.clone(),
+                children: Vec::new(),
+            };
+            match out.last_mut() {
+                Some(ty) if constructor || derived => {
+                    ty.constructors += usize::from(constructor);
+                    ty.children.push(symbol);
+                }
+                _ => out.push(symbol),
+            }
+        }
+        out
+    }
+
+    /// What every `derive` in `text`, which is that of the file `shown`, stands for, as far as the
+    /// front end understands it.
+    pub fn derived_in(&mut self, shown: &str, text: &str) -> Vec<Derived> {
+        let loaded = self.engine.read(shown, text, &HashMap::new());
+        self.engine.front(&loaded).pop().map(|f| f.derived).unwrap_or_default()
+    }
+
+    /// The declarations of the workspace whose names contain the letters of `query` in order.
+    pub fn workspace_symbols(&mut self, query: &str, limit: usize, stop: Stop) -> Result<Vec<(Symbol, Place)>, Stopped> {
+        let matches = |name: &str| {
+            let mut name = name.chars().flat_map(char::to_lowercase);
+            query.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).all(|c| name.any(|n| n == c))
+        };
+        let mut out = Vec::new();
+        for canon in self.workspace() {
+            if stop() {
+                return Err(Stopped);
+            }
+            let Some(text) = self.text(&canon) else { continue };
+            let names = Rc::new(Names::of(text));
+            for s in Session::symbols(&names).into_iter().flat_map(|mut s| std::mem::take(&mut s.children).into_iter().chain([s])) {
+                if matches(&s.name) {
+                    let place = Place { canon: canon.clone(), names: names.clone(), range: s.at.clone() };
+                    out.push((s, place));
+                }
+                if out.len() == limit {
+                    return Ok(out);
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The goal and the variables in scope, as the diagnostic of a hole lists them.
+pub fn goal(look: &Look) -> Option<String> {
+    let goal = format!("goal: {}", look.goal.as_ref()?.text);
+    Some([goal].into_iter().chain(look.scope.iter().map(Variable::to_string)).collect::<Vec<_>>().join("\n"))
+}

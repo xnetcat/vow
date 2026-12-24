@@ -1,0 +1,203 @@
+//! The declarations of a text, found by their first tokens alone, so that a broken one does not
+//! hide the others. The parser finds the start of the next declaration after an error in the
+//! same way. Tokens that belong to no form known here stay with the declaration before them.
+
+use std::ops::Range;
+
+use vow_syntax::{Tok, Token};
+
+/// What a declaration declares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Type,
+    Fn,
+    Proc,
+    Axiom,
+}
+
+impl Kind {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Kind::Type => "type",
+            Kind::Fn => "fn",
+            Kind::Proc => "proc",
+            Kind::Axiom => "axiom",
+        }
+    }
+}
+
+/// A declaration, whole or not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub kind: Kind,
+    /// Its name and where that is, when it has one.
+    pub name: Option<(String, Range<usize>)>,
+    /// Its tokens, by index, and the first of them after the name.
+    pub tokens: Range<usize>,
+    pub rest: usize,
+    /// Its bytes.
+    pub span: Range<usize>,
+    /// The bytes of the group `rec { .. }` that it belongs to, up to the end of the text when that
+    /// is not closed.
+    pub group: Option<Range<usize>>,
+}
+
+/// The bytes of a token.
+pub fn range(t: &Token) -> Range<usize> {
+    t.span.start as usize..t.span.end as usize
+}
+
+/// A dotted name at token `i`: the name, its bytes, and the token after it. A final dot does not
+/// belong to it.
+pub fn path(tokens: &[Token], mut i: usize) -> Option<(String, Range<usize>, usize)> {
+    let Some(Token { tok: Tok::Ident(first), span }) = tokens.get(i) else { return None };
+    let (mut name, mut end) = (first.clone(), span.end as usize);
+    i += 1;
+    while let (Some(Tok::Dot), Some(Token { tok: Tok::Ident(n), span })) = (tokens.get(i).map(|t| &t.tok), tokens.get(i + 1)) {
+        name.push('.');
+        name.push_str(n);
+        end = span.end as usize;
+        i += 2;
+    }
+    Some((name, span.start as usize..end, i))
+}
+
+/// The kind of the declaration that starts at token `i`, and the token of its keyword.
+fn start(tokens: &[Token], i: usize) -> Option<(Kind, usize)> {
+    let kind = |i: usize| match tokens.get(i).map(|t| &t.tok) {
+        Some(Tok::Type) => Some(Kind::Type),
+        Some(Tok::Axiom) => Some(Kind::Axiom),
+        Some(Tok::Fn) => Some(Kind::Fn),
+        Some(Tok::Proc) => Some(Kind::Proc),
+        _ => None,
+    };
+    match tokens[i].tok {
+        // A keyword without the rest is a declaration that is being written.
+        Tok::Export | Tok::Extern | Tok::Builtin => Some(kind(i + 1).map_or((Kind::Fn, i), |k| (k, i + 1))),
+        Tok::Type | Tok::Axiom => kind(i).map(|k| (k, i)),
+        Tok::Fn | Tok::Proc if matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => kind(i).map(|k| (k, i)),
+        _ => None,
+    }
+}
+
+/// The last token of the group `rec { proc NAME ..` at token `i`, if one starts there, and whether
+/// that is its `}`. `rec` can be a name elsewhere, but no block starts like this.
+fn group(tokens: &[Token], i: usize) -> Option<(usize, bool)> {
+    let tok = |i: usize| tokens.get(i).map(|t| &t.tok);
+    let member = matches!((tok(i + 2), tok(i + 3)), (Some(Tok::Export), _) | (Some(Tok::Proc), Some(Tok::Ident(_))));
+    if !(member && matches!(tok(i), Some(Tok::Ident(w)) if w == "rec") && tok(i + 1) == Some(&Tok::LBrace)) {
+        return None;
+    }
+    let mut open = 0usize;
+    for j in i + 1..tokens.len() {
+        match tokens[j].tok {
+            Tok::LBrace => open += 1,
+            Tok::RBrace if open == 1 => return Some((j, true)),
+            Tok::RBrace => open -= 1,
+            _ => match start(tokens, j) {
+                // A member that is being written ends where the next one starts.
+                Some((Kind::Proc, _)) => open = 1,
+                // And the group before what cannot be in it.
+                Some((_, k)) if tokens[k].tok != Tok::Export => return Some((j - 1, false)),
+                _ => {}
+            },
+        }
+    }
+    Some((tokens.len() - 1, false))
+}
+
+/// The declarations among `tokens`, in order; the procs of a group each for itself.
+pub fn items(tokens: &[Token]) -> Vec<Item> {
+    let mut out: Vec<Item> = Vec::new();
+    let mut i = 0;
+    // The group around token `i`, and its last token.
+    let mut within: Option<(Range<usize>, (usize, bool))> = None;
+    while i < tokens.len() {
+        if within.as_ref().is_some_and(|w| w.1 .0 < i) {
+            within = None;
+        }
+        if within.as_ref().is_some_and(|w| w.1 == (i, true)) {
+            // It belongs to no member.
+            i += 1;
+            continue;
+        }
+        if let (None, Some(end)) = (&within, group(tokens, i)) {
+            within = Some((range(&tokens[i]).start..range(&tokens[end.0]).end, end));
+            i += 2;
+            continue;
+        }
+        let Some((kind, keyword)) = start(tokens, i) else {
+            // An import ends a declaration, wherever it is.
+            let import = tokens[i].tok == Tok::Import && matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Str(_)));
+            if let (false, Some(last)) = (import || tokens[i].tok == Tok::Eof, out.last_mut()) {
+                if last.tokens.end == i {
+                    last.tokens.end = i + 1;
+                    last.span.end = range(&tokens[i]).end;
+                }
+            }
+            i += 1;
+            continue;
+        };
+        let name = path(tokens, keyword + 1);
+        let rest = name.as_ref().map_or(keyword + 1, |n| n.2);
+        let from = range(&tokens[i]).start;
+        let to = range(&tokens[rest - 1]).end;
+        out.push(Item { kind, name: name.map(|(n, at, _)| (n, at)), tokens: i..rest, rest, span: from..to, group: within.as_ref().map(|w| w.0.clone()) });
+        i = rest;
+    }
+    out
+}
+
+/// The names of the declarations of `text`.
+pub fn names(text: &str) -> Vec<String> {
+    items(&vow_syntax::tokens(text)).into_iter().filter_map(|i| i.name.map(|n| n.0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_procs_of_a_group_are_declarations_of_their_own() {
+        let shown = |text: &str| -> Vec<(String, String, String)> {
+            let part = |r: Range<usize>| text[r].to_string();
+            items(&vow_syntax::tokens(text)).into_iter().map(|i| (i.name.map(|n| n.0).unwrap_or_default(), part(i.span), i.group.map(part).unwrap_or_default())).collect()
+        };
+        let own = |(a, b, c): (&str, &str, &str)| (a.to_string(), b.to_string(), c.to_string());
+        let group = "rec { proc a() -> i64 { b() } export proc b() -> i64 { match rec { x => 1 } } }";
+        let text = format!("fn z() -> i64 {{ 1 }}\n{group}\nfn y() -> i64 {{ 2 }}");
+        let want = [
+            ("z", "fn z() -> i64 { 1 }", ""),
+            ("a", "proc a() -> i64 { b() }", group),
+            ("b", "export proc b() -> i64 { match rec { x => 1 } }", group),
+            ("y", "fn y() -> i64 { 2 }", ""),
+        ];
+        assert_eq!(shown(&text), want.map(own));
+        // One that is being written goes on to the end.
+        let open = "rec { proc a() -> i64 { b() proc b(";
+        assert_eq!(shown(open), [("a", "proc a() -> i64 { b()", open), ("b", "proc b(", open)].map(own));
+        // Nor does it take what comes after the group.
+        let open = "rec { proc a() -> i64 { if c { b() proc b() -> i64 { 1 } }";
+        assert_eq!(shown(&format!("{open} proc c() -> i64 {{ 1 }}")), [("a", "proc a() -> i64 { if c { b()", open), ("b", "proc b() -> i64 { 1 }", open), ("c", "proc c() -> i64 { 1 }", "")].map(own));
+        let open = "rec { proc a() -> i64 { b(";
+        assert_eq!(shown(&format!("{open} fn c() -> i64 {{ 1 }}")), [("a", "proc a() -> i64 { b(", open), ("c", "fn c() -> i64 { 1 }", "")].map(own));
+        assert_eq!(shown("rec {").len() + shown("rec").len() + shown("rec { proc").len(), 0);
+    }
+
+    #[test]
+    fn a_broken_declaration_does_not_hide_the_next() {
+        let text = "import \"a.vow\";\nfn a.b(x: i64) -> { fn(y: i64) => y\nexport fn c() -> i64 { 1 } derive x;\ntype\nbuiltin type D: Own;\nextern proc e. f\nproc";
+        let found: Vec<_> = items(&vow_syntax::tokens(text))
+            .into_iter()
+            .map(|i| (i.kind, i.name.map(|n| n.0).unwrap_or_default(), text[i.span].to_string()))
+            .collect();
+        let want = [
+            (Kind::Fn, "a.b", "fn a.b(x: i64) -> { fn(y: i64) => y"),
+            (Kind::Fn, "c", "export fn c() -> i64 { 1 } derive x;"),
+            (Kind::Type, "", "type"),
+            (Kind::Type, "D", "builtin type D: Own;"),
+            (Kind::Proc, "e.f", "extern proc e. f\nproc"),
+        ];
+        assert_eq!(found, want.map(|(k, n, t)| (k, n.to_string(), t.to_string())));
+    }
+}

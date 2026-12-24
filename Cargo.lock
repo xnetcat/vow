@@ -35,6 +35,7 @@ dependencies = [
  "vow-kernel",
  "vow-linear",
  "vow-lower",
+ "vow-lsp",
  "vow-recheck",
  "vow-syntax",
 ]
@@ -54,6 +55,7 @@ dependencies = [
  "vow-arith",
  "vow-core",
  "vow-linear",
+ "vow-syntax",
 ]
 
 [[package]]
@@ -71,6 +73,19 @@ dependencies = [
  "vow-core",
  "vow-ir",
  "vow-kernel",
+ "vow-syntax",
+]
+
+[[package]]
+name = "vow-lsp"
+version = "0.1.0"
+dependencies = [
+ "vow-cache",
+ "vow-cli",
+ "vow-core",
+ "vow-kernel",
+ "vow-lower",
+ "vow-recheck",
  "vow-syntax",
 ]
 

@@ -1,0 +1,488 @@
+//! Completion and help with arguments, in a text that is being typed.
+//!
+//! What is before the cursor counts. To learn a type there, the declaration is cut off behind
+//! the value in question and closed so that it parses ([`closed`]); the checker then looks at that.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::Path;
+use std::rc::Rc;
+
+use vow_core::builtins::UNFOLD_SUFFIX;
+use vow_syntax::{tree_text, Derived, Tok, DERIVE_WORDS};
+
+use crate::names::{derived, Names, Role, SiteKind, UseKind};
+use crate::outline::{self, range};
+use crate::program::{FileView, Target, View};
+use crate::session::{one_line, written, Session, Stop, Stopped};
+
+/// What a completion is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Variable,
+    Field,
+    Site(SiteKind),
+    /// The first part of longer names.
+    Module,
+    /// A word of the language.
+    Word,
+}
+
+#[derive(Clone, Debug)]
+pub struct Completion {
+    pub label: String,
+    pub kind: Kind,
+    pub detail: String,
+    pub comment: String,
+}
+
+pub struct Completions {
+    /// The bytes that a completion replaces: what is typed of it.
+    pub range: Range<usize>,
+    /// The best ones first.
+    pub items: Vec<Completion>,
+}
+
+/// The call around a place.
+pub struct Call {
+    pub label: String,
+    pub comment: String,
+    /// The parameters, as bytes of `label`.
+    pub parameters: Vec<Range<usize>>,
+    /// The parameter that the place is in, from 0.
+    pub active: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Open {
+    Paren,
+    /// After `match`, before its arms.
+    Match,
+    If,
+    Loop,
+    /// The first branch of an `if`.
+    Then,
+    Block,
+}
+
+/// Whether what stands at `at` is the name of a parameter or a field that has no type yet.
+fn names_parameter(names: &Names, at: usize) -> bool {
+    let Some(item) = names.item_at(at).map(|i| &names.items[i]) else { return false };
+    let mut open = Vec::new();
+    let mut before = None;
+    for (i, t) in names.tokens[item.rest..item.tokens.end].iter().enumerate().take_while(|(_, t)| range(t).start < at) {
+        match t.tok {
+            Tok::LParen | Tok::LBrace => open.push((i, &t.tok)),
+            Tok::RParen | Tok::RBrace => {
+                open.pop();
+            }
+            _ => {}
+        }
+        before = Some(&t.tok);
+    }
+    let list = match *open {
+        [(0, Tok::LParen)] => true,
+        [(_, Tok::LBrace), (_, Tok::LParen)] => item.kind == outline::Kind::Type,
+        _ => false,
+    };
+    list && matches!(before, Some(Tok::LParen | Tok::Comma | Tok::Ghost | Tok::Ref))
+}
+
+/// `text` up to `cut`, the end of a value in its last declaration, and then what is missing so that
+/// this declaration parses. What follows is left out: nothing before it depends on it, but for the
+/// other procs of a group, which stay with their signatures.
+pub fn closed(text: &str, cut: usize) -> String {
+    let before = &text[..cut];
+    let tokens = vow_syntax::tokens(before);
+    let mut out = before.to_string();
+    let Some(item) = outline::items(&tokens).pop() else { return out };
+    // What is open, and whether a `let` has begun in it.
+    let mut open: Vec<(Open, bool)> = Vec::new();
+    // Whether the result type and the body have begun.
+    let (mut arrow, mut body) = (false, false);
+    for t in &tokens[item.rest..item.tokens.end] {
+        let outside = open.is_empty();
+        let top = open.last_mut();
+        match t.tok {
+            Tok::LParen => open.push((Open::Paren, false)),
+            Tok::RParen => {
+                if let Some(i) = open.iter().rposition(|o| o.0 == Open::Paren) {
+                    open.truncate(i);
+                }
+            }
+            Tok::Match => open.push((Open::Match, false)),
+            Tok::If => open.push((Open::If, false)),
+            Tok::Loop => open.push((Open::Loop, false)),
+            Tok::LBrace => {
+                body |= outside;
+                match open.last_mut() {
+                    Some(o) if matches!(o.0, Open::Match | Open::Loop) => *o = (Open::Block, false),
+                    Some(o) if o.0 == Open::If => *o = (Open::Then, false),
+                    _ => open.push((Open::Block, false)),
+                }
+            }
+            Tok::RBrace => {
+                open.pop();
+            }
+            Tok::Arrow if outside => arrow = true,
+            // The result of a loop has begun.
+            Tok::Arrow => match top {
+                Some(o) if o.0 == Open::Loop => o.1 = true,
+                _ => {}
+            },
+            Tok::Let | Tok::Semi => match top {
+                Some(o) if matches!(o.0, Open::Block | Open::Then) => o.1 = t.tok == Tok::Let,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    for (o, started) in open.into_iter().rev() {
+        out.push_str(match (o, started) {
+            (Open::Paren, _) => ")",
+            (Open::Match, _) => " { _ => ? }",
+            (Open::If, _) => " { ? } else { ? }",
+            (Open::Loop, false) => " -> Unit { ? }",
+            (Open::Loop, true) => " { ? }",
+            (Open::Then, false) => " } else { ? }",
+            (Open::Then, true) => "; ? } else { ? }",
+            (Open::Block, false) => " }",
+            (Open::Block, true) => "; ? }",
+        });
+    }
+    if matches!(item.kind, outline::Kind::Fn | outline::Kind::Proc) && !body {
+        out.push_str(if arrow { " { ? }" } else { " -> Unit { ? }" });
+    }
+    if let Some(group) = item.group {
+        let names = Names::of(text.into());
+        for (i, other) in names.items.iter().enumerate() {
+            if other.span.start >= cut && other.group.as_ref().is_some_and(|g| g.start == group.start) {
+                let short = format!(" {} {{ ? }}", names.signature(i));
+                if tree_text(&short).is_ok() {
+                    out.push_str(&short);
+                }
+            }
+        }
+        out.push_str(" }");
+    }
+    out
+}
+
+impl Session {
+    /// The data type of the value at `at`, by its full name. The text after it does not count.
+    fn data_at(&mut self, path: &Path, text: &str, at: Range<usize>, step: Option<usize>, stop: Stop) -> Result<Option<String>, Stopped> {
+        let text: Rc<str> = closed(text, at.end).into();
+        let look = self.engine.look(path, &text, at, stop);
+        if look.is_none() && stop() {
+            return Err(Stopped);
+        }
+        Ok(look.and_then(|l| step.map_or(l.types.last(), |s| l.types.get(s)).and_then(|t| t.data.clone())))
+    }
+
+    pub fn complete(&mut self, path: &Path, at: usize, stop: Stop) -> Result<Option<Completions>, Stopped> {
+        let (Some(text), Some(view)) = (self.engine.text(path).cloned(), self.view(path)) else { return Ok(None) };
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let start = text[..at].trim_end_matches(word).len();
+        // What would a name be here?
+        let marked: Rc<str> = format!("{}zz{}", &text[..start], text[at..].trim_start_matches(word)).into();
+        let names = Names::of(marked);
+        if let Some(clause) = names.clauses.iter().find(|c| c.inside.start <= start && start <= c.inside.end) {
+            let owner = names.item_at(start).and_then(|i| names.items[i].name.as_ref()).map_or("", |n| &n.0);
+            let left = DERIVE_WORDS.iter().filter(|w| clause.words.iter().all(|(there, _)| there != *w) && w.starts_with(&text[start..at]));
+            let items = left.map(|w| {
+                let functions: Vec<String> = derived(w).iter().filter(|f| f.1).map(|f| format!("{owner}.{}", f.0)).collect();
+                Completion { label: w.to_string(), kind: Kind::Word, detail: functions.join(", "), comment: String::new() }
+            });
+            return Ok(Some(Completions { range: start..at, items: items.collect() }));
+        }
+        let Some((u, part)) = names.use_at(start + 1) else { return Ok(None) };
+        if names_parameter(&names, start) {
+            return Ok(None);
+        }
+        let texts: HashMap<u32, Rc<[Derived]>> = view.files.iter().filter_map(|f| Some((f.file, self.engine.derived_before(path, f.file)?))).collect();
+        let written = |f: &FileView, data: &str| written(texts.get(&f.file).map_or(&[], |t| t), data);
+        let globals = |prefix: &str| globals(&view, prefix, u.at().start, &written);
+        let mut items = match &u.kind {
+            UseKind::Constructor if part == 0 => {
+                let Some(m) = names.matches.iter().filter(|m| m.arms.contains(&start)).min_by_key(|m| m.arms.len()) else { return Ok(None) };
+                match self.data_at(path, &text, m.value.clone(), None, stop)? {
+                    Some(data) => constructors(&view, &data).into_iter().filter(|(name, _)| !m.covered.contains(name)).map(|c| c.1).collect(),
+                    None => Vec::new(),
+                }
+            }
+            UseKind::Constructor => Vec::new(),
+            UseKind::Field => {
+                // The character before the dot belongs to the value.
+                let dot = text[..start].trim_end().len() - 1;
+                let end = text[..dot].trim_end().len();
+                let from = text[..end].char_indices().next_back().map_or(0, |c| c.0);
+                self.data_at(path, &text, from..end, None, stop)?.map(|d| fields(&view, &d)).unwrap_or_default()
+            }
+            UseKind::Path { variable } if part > 0 => {
+                let prefix = &names.text[u.parts[0].start..u.parts[part].start];
+                let prefix: String = prefix.chars().filter(|c| word(*c) || *c == '.').collect();
+                let mut items = Vec::new();
+                if variable.is_some() {
+                    let base = u.parts[0].start..u.parts[part - 1].end;
+                    let data = self.data_at(path, &text, base, Some(part - 1), stop)?;
+                    items = data.map(|d| fields(&view, &d)).unwrap_or_default();
+                }
+                items.extend(globals(&prefix));
+                items
+            }
+            UseKind::Path { .. } => {
+                let variables = names.variables_at(start).into_iter().map(|b| Completion {
+                    label: b.name.clone(),
+                    kind: Kind::Variable,
+                    detail: String::new(),
+                    comment: String::new(),
+                });
+                let mut items: Vec<Completion> = variables.collect();
+                let globals = globals("");
+                // A variable hides the global with its name, but not longer names.
+                items.extend(globals.into_iter().filter(|g| g.kind == Kind::Module || !names.variables_at(start).iter().any(|b| b.name == g.label)));
+                items
+            }
+        };
+        let typed = text[start..at].to_lowercase();
+        items.retain(|i| i.label.to_lowercase().starts_with(&typed));
+        Ok(Some(Completions { range: start..at, items }))
+    }
+
+    /// The innermost call whose arguments byte `at` is in.
+    pub fn call(&mut self, path: &Path, at: usize, stop: Stop) -> Result<Option<Call>, Stopped> {
+        let (Some(text), Some(view)) = (self.engine.text(path).cloned(), self.view(path)) else { return Ok(None) };
+        let names = view.root().names.clone();
+        // The declaration can end before the space in front of `at`.
+        let Some(item) = names.items.iter().rfind(|i| i.span.start <= at) else { return Ok(None) };
+        let tokens = &names.tokens[item.tokens.clone()];
+        // What is open: the token before the bracket, and the commas since.
+        let mut open: Vec<(Option<usize>, usize)> = Vec::new();
+        for (i, t) in tokens.iter().enumerate().take_while(|(_, t)| range(t).end <= at) {
+            match t.tok {
+                Tok::LParen => open.push((i.checked_sub(1).filter(|p| matches!(tokens[*p].tok, Tok::Ident(_))), 0)),
+                Tok::LBrace => open.push((None, usize::MAX)),
+                Tok::RParen | Tok::RBrace => {
+                    open.pop();
+                }
+                Tok::Comma => {
+                    if let Some(o) = open.last_mut() {
+                        o.1 = o.1.saturating_add(1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let call = open.into_iter().rev().take_while(|o| o.1 != usize::MAX).find_map(|(callee, commas)| Some((callee?, commas)));
+        let Some((callee, active)) = call else { return Ok(None) };
+        let end = range(&tokens[callee]).end;
+        let Some((u, _)) = names.use_at(end) else { return Ok(None) };
+        let found = view.refers(view.root, u, None).into_iter().rfind(|r| r.at.end == end);
+        let target = found.and_then(|f| f.targets.first().copied());
+        if let Some(site) = target.and_then(|t| view.site(t)) {
+            let file = target.map(|t| view.place(t).0).unwrap_or_else(|| view.root());
+            let item = &file.names.items[site.item];
+            let constructor = site.kind == SiteKind::Constructor;
+            if let SiteKind::Derived { .. } = site.kind {
+                let texts = self.engine.derived(path, file.file, &file.names.text, stop);
+                if texts.is_none() && stop() {
+                    return Err(Stopped);
+                }
+                let all = written(texts.as_deref().unwrap_or_default(), site.name.rsplit_once('.').map_or("", |n| n.0));
+                let label = all.into_iter().find(|w| w.0 == site.name).map(|w| w.1);
+                return Ok(label.map(|label| Call { parameters: parameters(&label), label, comment: String::new(), active }));
+            }
+            let label = one_line(if constructor { &file.names.text[site.whole.clone()] } else { file.names.signature(site.item) });
+            let comment = file.names.comment_above(item.span.start);
+            return Ok(Some(Call { parameters: parameters(&label), label, comment, active }));
+        }
+        if let Some(ty) = view.primitive(&u.path) {
+            let label = format!("{}: {ty}", u.path);
+            return Ok(Some(Call { parameters: parameters(&label), label, comment: String::new(), active }));
+        }
+        // A variable: its type tells what it takes.
+        let at = u.at();
+        let cut: Rc<str> = closed(&text, at.end).into();
+        let look = self.engine.look(path, &cut, at, stop);
+        if look.is_none() && stop() {
+            return Err(Stopped);
+        }
+        let ty = look.and_then(|l| l.types.last().map(|t| t.text.clone()));
+        Ok(ty.map(|t| Call { label: format!("{}: {t}", u.path), comment: String::new(), parameters: Vec::new(), active }))
+    }
+}
+
+/// The parameters in the signature `label`.
+fn parameters(label: &str) -> Vec<Range<usize>> {
+    let tokens = vow_syntax::tokens(label);
+    let Some(first) = tokens.iter().position(|t| t.tok == Tok::LParen) else { return Vec::new() };
+    let mut out = Vec::new();
+    let (mut depth, mut from) = (0usize, None);
+    for t in &tokens[first + 1..] {
+        let at = range(t);
+        match t.tok {
+            Tok::Comma | Tok::RParen if depth == 0 => {
+                out.extend(from.take());
+                if t.tok == Tok::RParen {
+                    break;
+                }
+                continue;
+            }
+            Tok::LParen => depth += 1,
+            Tok::RParen => depth -= 1,
+            _ => {}
+        }
+        from = Some(from.map_or(at.start, |f: Range<usize>| f.start)..at.end);
+    }
+    out
+}
+
+/// What a file derives for a type: names and declarations.
+type Written<'a> = &'a dyn Fn(&FileView, &str) -> Vec<(String, String)>;
+
+/// The names under `prefix` that can be used in the root of `view`, before byte `at`. `written`
+/// tells what a file derives for a type.
+fn globals(view: &View, prefix: &str, at: usize, written: Written) -> Vec<Completion> {
+    let mut out: Vec<Completion> = Vec::new();
+    let mut modules = std::collections::BTreeSet::new();
+    let mut known = std::collections::HashSet::new();
+    for f in view.visible(view.root) {
+        let names = &view.files[f].names;
+        for site in &names.sites {
+            // What is declared further down cannot be used yet, but for a function in its own body,
+            // and the procs of a group.
+            let item = &names.items[site.item];
+            let own = item.span.contains(&at) && matches!(site.kind, SiteKind::Fn | SiteKind::Proc | SiteKind::Type);
+            let own = own || item.group.as_ref().is_some_and(|g| g.contains(&at));
+            if f == view.root && item.span.end > at && !own {
+                continue;
+            }
+            let Some(rest) = site.name.strip_prefix(prefix) else { continue };
+            if let Some((module, _)) = rest.split_once('.') {
+                modules.insert(module.to_string());
+            } else if let SiteKind::Derived { certain } = site.kind {
+                let data = site.name.rsplit_once('.').map_or("", |n| n.0);
+                let detail = written(&view.files[f], data).into_iter().find(|w| w.0 == site.name).map(|w| w.1);
+                if (certain || detail.is_some()) && known.insert(rest.to_string()) {
+                    out.push(Completion { label: rest.to_string(), kind: Kind::Site(site.kind), detail: detail.unwrap_or_default(), comment: String::new() });
+                }
+            } else if known.insert(rest.to_string()) {
+                let constructor = site.kind == SiteKind::Constructor;
+                let signature = one_line(if constructor { &names.text[site.whole.clone()] } else { names.signature(site.item) });
+                let comment = if constructor { String::new() } else { names.comment_above(item.span.start) };
+                out.push(Completion { label: rest.to_string(), kind: Kind::Site(site.kind), detail: signature, comment });
+            }
+        }
+    }
+    for (name, ty) in view.primitives.iter() {
+        let Some(rest) = name.strip_prefix(prefix) else { continue };
+        if let Some((module, _)) = rest.split_once('.') {
+            modules.insert(module.to_string());
+        } else if known.insert(rest.to_string()) {
+            let kind = Kind::Site(if ty.starts_with("Type") { SiteKind::Type } else { SiteKind::Fn });
+            out.push(Completion { label: rest.to_string(), kind, detail: format!("{name}: {ty}"), comment: String::new() });
+        }
+    }
+    // `f.` leads to `f.unfold`, the equation of a function with `decreases`.
+    let unfolds = view.global(view.root, &format!("{}{UNFOLD_SUFFIX}", prefix.trim_end_matches('.')));
+    if let Some(site) = unfolds.and_then(|t| view.site(t)).filter(|s| prefix.strip_suffix('.') == Some(&s.name)) {
+        let file = unfolds.map(|t| view.place(t).0).unwrap_or_else(|| view.root());
+        if file.names.tokens[file.names.items[site.item].tokens.clone()].iter().any(|t| t.tok == Tok::Decreases) {
+            let label = UNFOLD_SUFFIX.trim_start_matches('.').to_string();
+            out.push(Completion { label, kind: Kind::Site(SiteKind::Fn), detail: format!("the equation of `{}`", site.name), comment: String::new() });
+        }
+    }
+    out.sort_by(|a, b| a.label.cmp(&b.label));
+    // A type is also the first part of its constructors.
+    let types: Vec<String> = out.iter().map(|o| o.label.clone()).collect();
+    out.extend(modules.into_iter().filter(|m| !types.contains(m)).map(|label| Completion { label, kind: Kind::Module, detail: String::new(), comment: String::new() }));
+    out
+}
+
+/// The site of the type `data`, and its file.
+fn data_site(view: &View, data: &str) -> Option<(usize, usize)> {
+    view.files.iter().enumerate().find_map(|(f, v)| {
+        let s = v.names.declared_index(data)?;
+        (v.names.sites[s].kind == SiteKind::Type).then_some((f, s))
+    })
+}
+
+/// The constructors of `data`: each name, and the pattern with its fields.
+pub fn constructors(view: &View, data: &str) -> Vec<(String, Completion)> {
+    let Some((f, s)) = data_site(view, data) else { return Vec::new() };
+    let names = &view.files[f].names;
+    let item = names.sites[s].item;
+    let sites = names.sites.iter().enumerate().filter(|(_, c)| c.kind == SiteKind::Constructor && c.item == item);
+    let all = sites.map(|(i, c)| {
+        let name = names.text[c.at.clone()].to_string();
+        let fields: Vec<&str> = names.binders.iter().filter(|b| b.role == Role::Field(i)).map(|b| b.name.as_str()).collect();
+        let label = if fields.is_empty() { name.clone() } else { format!("{name}({})", fields.join(", ")) };
+        let detail = one_line(&names.text[c.whole.clone()]);
+        (name, Completion { label, kind: Kind::Site(SiteKind::Constructor), detail, comment: String::new() })
+    });
+    all.collect()
+}
+
+/// The fields of `data`, if it has one constructor.
+fn fields(view: &View, data: &str) -> Vec<Completion> {
+    let Some((f, s)) = data_site(view, data) else { return Vec::new() };
+    let names = &view.files[f].names;
+    let item = names.sites[s].item;
+    let sites: Vec<usize> = (0..names.sites.len()).filter(|c| names.sites[*c].kind == SiteKind::Constructor && names.sites[*c].item == item).collect();
+    let [ctor] = sites.as_slice() else { return Vec::new() };
+    let fields = (0..names.binders.len()).filter(|b| names.binders[*b].role == Role::Field(*ctor)).map(|b| (b, view.binder(Target::Binder(f, b))));
+    let shown = fields.filter_map(|(_, b)| {
+        let b = b?;
+        // `name: T`, up to the end of its type.
+        let end = names.binders.iter().filter(|o| o.role == b.role && o.at.start > b.at.start).map(|o| o.at.start).min();
+        let ty = &names.text[b.at.start..end.unwrap_or(names.sites[*ctor].whole.end - 1)];
+        let ty = one_line(ty);
+        let ty = ty.trim_end_matches("ref").trim_end_matches("ghost").trim_end().trim_end_matches(',');
+        Some(Completion { label: b.name.clone(), kind: Kind::Field, detail: ty.to_string(), comment: String::new() })
+    });
+    shown.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{closed, parameters};
+
+    #[test]
+    fn what_is_open_is_closed() {
+        let cases = [
+            ("fn f(x: P) -> i64 { let a = g(1, x", "); ? }"),
+            ("fn f(x: P) -> i64 { let a = 1; x", " }"),
+            ("fn f(x: P) -> i64 { match x", " { _ => ? } }"),
+            ("fn f(x: P) -> i64 { match x { a(b) => b", " } }"),
+            ("fn f(x: P) -> i64 { if x", " { ? } else { ? } }"),
+            ("fn f(x: P) -> i64 { if c { let a = x", "; ? } else { ? } }"),
+            ("fn f(x: P) -> i64 { if c { 1 } else { x", " } }"),
+            ("proc f(x: P) -> i64 { loop (a: P = x", ") -> Unit { ? } }"),
+            ("proc f(x: P) -> i64 { loop (a: P = x) -> i64 { a", " } }"),
+            ("fn f(x: P, ghost h: Eq(Bool, x", ")) -> Unit { ? }"),
+            ("fn a() -> i64 { 1 }\nfn f(x: P) -> Q(x", ") { ? }"),
+            ("rec { proc a() -> i64 { 1 } proc f(x: P) -> i64 { x", " } }"),
+        ];
+        for (text, end) in cases {
+            let whole = closed(&format!("{text}.b + ("), text.len());
+            assert_eq!(whole, format!("{text}{end}"));
+            assert!(vow_syntax::tree_text(&whole).is_ok(), "{whole}");
+        }
+    }
+
+    #[test]
+    fn the_rest_of_a_group_stays_with_its_signatures() {
+        let text = "rec {\n  proc a(n: i64) -> i64 { let o = c(n); o.x\n  }\n  proc b(\n  export proc c(n: i64) -> P { a(n) }\n}\nfn d() -> i64 { 1 }";
+        let whole = closed(text, text.find("o.x").unwrap_or_default() + 1);
+        assert_eq!(whole, "rec {\n  proc a(n: i64) -> i64 { let o = c(n); o } export proc c(n: i64) -> P { ? } }");
+        assert!(vow_syntax::tree_text(&whole).is_ok());
+    }
+
+    #[test]
+    fn the_parameters_of_a_signature() {
+        let label = "fn f(a: i64, ghost h: Eq(Bool, a < 1, true)) -> (x: i64, y: i64) -> i64";
+        let found: Vec<&str> = parameters(label).into_iter().map(|r| &label[r]).collect();
+        assert_eq!(found, ["a: i64", "ghost h: Eq(Bool, a < 1, true)"]);
+        assert!(parameters("fn f() -> i64").is_empty() && parameters("nil").is_empty());
+    }
+}

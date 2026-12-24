@@ -1,6 +1,6 @@
 //! The TextMate grammar in `editors/` has the keywords and the operators of the lexer: the
 //! lists are read from `crates/syntax/src/lexer.rs` itself, so that a new token fails here
-//! until the grammar has it.
+//! until the grammar has it. And the extension for VS Code starts `vow lsp`.
 
 mod common;
 use common::*;
@@ -107,4 +107,21 @@ fn the_grammar_has_every_operator_of_the_lexer() {
             assert!(!late.starts_with(early.as_str()), "`{early}` hides `{late}`, which comes later");
         }
     }
+}
+
+/// `editors/vscode` starts the server and shows what it says: a user's session, with a stand-in
+/// for VS Code.
+#[test]
+fn the_extension_for_vs_code_works() {
+    if !std::process::Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("vscode-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a directory");
+    let mut node = std::process::Command::new("node");
+    node.arg(root().join("crates/cli/tests/vscode/mock.js")).arg(env!("CARGO_BIN_EXE_vow")).arg(&dir);
+    let res = run_cmd(&mut node, std::time::Duration::from_secs(120));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(res.status == Some(0) && res.stdout == "done\n", "{}{}", res.stdout, res.stderr);
 }

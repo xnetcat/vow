@@ -1,0 +1,162 @@
+//! `vow lsp` and `vow query`: their arguments, and what `vow-lsp` needs of the driver.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use vow_core::{Decl, Diag};
+use vow_lsp::engine::{identity, Engine};
+use vow_lsp::host::{Host, NotFormatted, Open, Program, ProgramFile, Rules};
+use vow_lsp::json::Json;
+use vow_lsp::session::Session;
+use vow_lsp::{query, server};
+
+use super::Failure;
+use crate::fmt::FormatError;
+use crate::{complain, load, render, say, FIRST_USER_FILE, STD_FILES, STD_MODULES, STD_PREFIX};
+
+/// `vow lsp`: serves an editor on standard input and output.
+pub fn lsp(argv: &[String]) -> Result<u8, Failure> {
+    // Clients that know several ways to connect say which one they mean.
+    if let Some(a) = argv.iter().find(|a| *a != "--stdio") {
+        return Err(Failure::Usage(format!("unknown argument `{a}`: `vow lsp` takes none")));
+    }
+    let input = std::io::BufReader::new(std::io::stdin());
+    let output = std::io::BufWriter::new(std::io::stdout());
+    Ok(server::run(Box::new(Driver), input, output))
+}
+
+/// `vow query FILE --at LINE:COL [--json]` and `vow query FILE --symbols [--json]`.
+pub fn query(argv: &[String]) -> Result<u8, Failure> {
+    let usage = |what: String| Err(Failure::Usage(what));
+    let (mut file, mut at, mut symbols, mut json) = (None, None, false, false);
+    let mut args = argv.iter();
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--json" => json = true,
+            "--symbols" => symbols = true,
+            "--at" => {
+                let place = args.next().and_then(|p| p.split_once(':')).and_then(|(l, c)| Some((l.parse().ok()?, c.parse().ok()?)));
+                let Some((line @ 1.., column @ 1..)) = place else { return usage("--at expects LINE:COL, both from 1".into()) };
+                at = Some((line, column));
+            }
+            s if s.starts_with('-') => return usage(format!("unknown option `{s}`")),
+            _ if file.is_some() => return usage("expected one FILE".into()),
+            _ => file = Some(a),
+        }
+    }
+    let Some(file) = file else { return usage("missing FILE".into()) };
+    if at.is_some() == symbols {
+        return usage("expected either --at LINE:COL or --symbols".into());
+    }
+    // The library is part of the compiler, so there may be no such file.
+    let library = file.strip_prefix(load::LIBRARY).filter(|_| !Path::new(file).exists());
+    let module = library.and_then(|name| {
+        let all = STD_FILES.iter().map(|(path, text)| (path.strip_prefix("<std>/").unwrap_or(path), *text));
+        all.chain(STD_MODULES.iter().copied()).find(|m| m.0 == name)
+    });
+    let text = match module {
+        Some((_, text)) => text.to_string(),
+        None => {
+            let bytes = std::fs::read(file).map_err(|e| Failure::Io(format!("cannot read {file}: {e}")))?;
+            String::from_utf8(bytes).map_err(|_| Failure::Io(format!("{file} is not valid UTF-8")))?
+        }
+    };
+    let engine = Engine::new(Box::new(Driver), Driver.cache_dir(Some(Path::new(""))).as_deref().filter(|_| at.is_some()), true);
+    let mut session = Session::new(engine);
+    let answer = match at {
+        None => Ok(query::symbols(file, &text, &session.derived_in(file, &text))),
+        Some((line, column)) => {
+            let path = identity(Path::new(file));
+            session.engine.set_text(&path, file, text.as_str().into());
+            query::at(&mut session, &path, file, line, column)
+        }
+    };
+    match answer {
+        Ok(a) if json => say!("{}", a.json.encode()),
+        Ok(a) => say!("{}", a.text.trim_end_matches('\n')),
+        Err(e) if json => {
+            say!("{}", Json::Obj(vec![("file", Json::str(file.as_str())), ("error", Json::Str(e))]).encode());
+            return Ok(1);
+        }
+        Err(e) => {
+            complain!("vow: {e}");
+            return Ok(1);
+        }
+    }
+    Ok(0)
+}
+
+/// The driver, as `vow-lsp` uses it.
+pub struct Driver;
+
+struct Loaded(load::Loaded);
+
+impl Rules for Loaded {
+    fn explain(&self, d: Diag, file_of: &dyn Fn(&str) -> Option<u32>) -> Diag {
+        crate::explain(d, file_of, &self.0)
+    }
+
+    fn misplaced(&self, file: u32, decl: &Decl) -> Vec<Diag> {
+        let package = self.0.file(file).filter(|_| file != self.0.first_file).and_then(|f| f.package.as_ref());
+        package.into_iter().flat_map(|p| decl.named().filter_map(|(name, span)| crate::outside_package(p, name, span))).collect()
+    }
+}
+
+impl Host for Driver {
+    fn prelude(&self) -> &'static [(&'static str, &'static str)] {
+        STD_FILES
+    }
+
+    fn modules(&self) -> &'static [(&'static str, &'static str)] {
+        STD_MODULES
+    }
+
+    fn reserved(&self) -> &'static str {
+        STD_PREFIX
+    }
+
+    fn load(&self, root: &str, text: &str, open: Open) -> Program {
+        let loaded = load::load_open(root, Some(text.to_string()), FIRST_USER_FILE, open).unwrap_or_else(|_| {
+            // Unreachable: the root's text is given.
+            load::Loaded { first_file: FIRST_USER_FILE, files: Vec::new(), order: Vec::new(), diags: Vec::new() }
+        });
+        let numbers = FIRST_USER_FILE..;
+        let files = numbers.zip(&loaded.files).map(|(n, f)| ProgramFile {
+            path: f.path.clone(),
+            canon: f.canon.clone(),
+            text: f.text.clone(),
+            library: f.library,
+            fixed: f.library || f.verified,
+            imports: loaded.transitive_imports(n),
+        });
+        Program {
+            first: FIRST_USER_FILE,
+            files: files.collect(),
+            order: loaded.order.clone(),
+            diags: loaded.diags.clone(),
+            rules: Rc::new(Loaded(loaded)),
+        }
+    }
+
+    fn format(&self, path: &str, text: &str, open: Open) -> Result<String, NotFormatted> {
+        crate::fmt::format_open(path, text, open).map_err(|e| match e {
+            FormatError::Syntax(_) => NotFormatted::Syntax,
+            FormatError::Unfaithful(m) => NotFormatted::Refused(m),
+        })
+    }
+
+    fn shown(&self, d: &Diag, text: Option<&str>) -> (String, Vec<String>) {
+        (render::bounded(d.message.clone()), render::notes_in(d, text))
+    }
+
+    fn library_dir(&self) -> Option<PathBuf> {
+        Some(crate::pkg::tree::cache_dir().ok()?.with_file_name("library"))
+    }
+
+    fn cache_dir(&self, dir: Option<&Path>) -> Option<PathBuf> {
+        match std::env::var_os(crate::CACHE_DIR_VAR).filter(|v| !v.is_empty()) {
+            Some(d) => Some(PathBuf::from(d)),
+            None => dir.map(|d| d.join(crate::DEFAULT_CACHE_DIR)),
+        }
+    }
+}

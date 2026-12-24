@@ -14,7 +14,7 @@ use crate::laws::{extended, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
 use crate::place::{bind_lent, Lent};
 use crate::procs::proc_result;
 use crate::signature::is_no_value;
-use crate::pretty::{mult_prefix, render as pretty, render_in, unique_names};
+use crate::pretty::{mult_prefix, render as pretty, unique_names};
 use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, unshift, walk};
 use crate::value::{is_hole, vbad, vglobal, vvar, Budget, Clo, Ev, Head, Val, V, STEP_LIMIT};
 
@@ -371,18 +371,8 @@ impl<'g> Checker<'g> {
             None => "unknown (a hole in an inferred position)".to_string(),
         };
         let mut d = Diag::new(E_HOLE, span, "hole").note(format!("goal: {goal}"));
-        // Entry `l` is printed in the scope of the entries before it. The names are made
-        // distinct once and the scope grows as the loop goes, so a wide context costs
-        // time linear in its size.
-        let names = unique_names(&ctx.names);
-        let mut scope: Vec<String> = Vec::with_capacity(names.len());
-        for (l, name) in names.into_iter().enumerate() {
-            let ty = match self.ev.quote_max(l, &ctx.tys[l], SHOW_LIMIT) {
-                Some(t) => render_in(&t, &mut scope),
-                None => TOO_LARGE.to_string(),
-            };
-            d = d.note(format!("{}{name}: {ty}", mult_prefix(ctx.mults[l])));
-            scope.push(name);
+        for (name, mult, ty) in self.scope(ctx) {
+            d = d.note(format!("{}{name}: {ty}", mult_prefix(mult)));
         }
         self.diags.push(d);
     }
@@ -490,7 +480,8 @@ impl<'g> Checker<'g> {
         Ok(())
     }
 
-    pub fn infer(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+    /// The rules for `infer` (look.rs).
+    pub(crate) fn infer_term(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         self.tail_ok(t, pos)?;
         match t {
             Term::Var { idx, span } => {
@@ -611,7 +602,8 @@ impl<'g> Checker<'g> {
         }
     }
 
-    pub fn check(&mut self, ctx: &mut Ctx, t: &Term, goal: &V, mode: Mode, pos: Pos) -> R<TermRef> {
+    /// The rules for `check` (look.rs).
+    pub(crate) fn check_term(&mut self, ctx: &mut Ctx, t: &Term, goal: &V, mode: Mode, pos: Pos) -> R<TermRef> {
         self.tail_ok(t, pos)?;
         match t {
             Term::Lam { mult, name, dom, body, span } if matches!(&**goal, Val::Pi(..)) => {
@@ -810,7 +802,7 @@ impl<'g> Checker<'g> {
                                 }
                             }
                             self.note_parameter(head, i, arg.span());
-                            return Err(());
+                            self.or_hole(Err(()), arg.span())?
                         }
                     };
                     // A codomain that ignores the argument does not need its value; this
@@ -926,10 +918,15 @@ impl<'g> Checker<'g> {
         let proc_uses = self.proc_uses;
         let parts = (*mult, ty.as_ref(), val, *span);
         let bound = match beside {
-            0 => self.let_value(ctx, parts, mode, pos)?,
-            n => self.branch_value(ctx, n, parts, mode, pos)?,
+            0 => self.let_value(ctx, parts, mode, pos),
+            n => self.branch_value(ctx, n, parts, mode, pos),
         };
-        let Bound { ty: te, tyv: tv, val: ve, mult: m } = bound;
+        let bound = bound.or_else(|()| {
+            let (ty, tyv, m) = self.type_or_hole(ctx, ty.as_ref(), *span)?;
+            let val = self.or_hole(Err(()), val.span())?;
+            Ok(Bound { ty, tyv, val, mult: if *mult == Mult::Ghost { Mult::Ghost } else { m } })
+        });
+        let Bound { ty: te, tyv: tv, val: ve, mult: m } = bound?;
         // A let whose value calls a proc or runs a loop is opaque: its variable never
         // unfolds, so two calls are never definitionally equal.
         let opaque = self.mentions_proc(val) || has_loop(val) || self.proc_uses != proc_uses;
@@ -1293,7 +1290,7 @@ impl<'g> Checker<'g> {
             if ie.is_err() {
                 self.show_false_fact(ctx, &v.init, &goal, &init_env, &te);
             }
-            let ie = ie?;
+            let ie = self.or_hole(ie, v.span)?;
             init_env.push(self.eval(ctx, &ie));
             let tv = self.eval(&inner, &te);
             inner.push_var(v.name.clone(), m, tv);
@@ -1337,7 +1334,7 @@ impl<'g> Checker<'g> {
                     if ae.is_err() {
                         self.show_false_fact(ctx, a, &g, &env, te);
                     }
-                    let ae = ae?;
+                    let ae = self.or_hole(ae, a.span())?;
                     env.push(self.eval(ctx, &ae));
                     out.push(ae);
                 }

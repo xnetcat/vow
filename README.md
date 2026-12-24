@@ -54,7 +54,7 @@ vow run hello.vow      # prints 7
 
 The index is proved to be in bounds, not tested at run time: write `3` instead of `2` and the program does not
 compile. Next: [how to write Vow](docs/AGENT_GUIDE.md), [the reference](docs/LANGUAGE.md),
-[examples](examples/README.md), [editor support](editors/README.md), [contributing](CONTRIBUTING.md),
+[examples](examples/README.md), [editors](docs/EDITORS.md), [contributing](CONTRIBUTING.md),
 [security](SECURITY.md), [changelog](CHANGELOG.md).
 
 ## A proof that catches a mistake

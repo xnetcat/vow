@@ -32,6 +32,8 @@ The first version that is meant to be published.
   vector instructions (SSE2 and AVX2, NEON, `simd128`) and straight-line code computed two numbers at a time.
 - `vow check`, `build`, `run`, `test`, `fmt`, `expand`, and packages from paths or git commits, locked by
   SHA-256. Checked declarations are cached.
+- `vow lsp`, a language server, with an extension for VS Code and setups for other editors, and
+  `vow query`, which gives the same facts to agents: types, goals, what is in scope.
 
 ### The standard library
 

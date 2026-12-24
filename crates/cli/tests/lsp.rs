@@ -1,0 +1,1272 @@
+//! `vow lsp`, spoken to as an editor does.
+
+#[path = "lsp/client.rs"]
+mod client;
+#[path = "../../lsp/tests/support/mod.rs"]
+mod support;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use client::{string, Client, ALL};
+use support::{at_once, directory, edit, fresh, is_front, repository, Random, Said};
+use vow_lsp::json::Value;
+use vow_lsp::names::{derived, Names, SiteKind, UseKind};
+use vow_lsp::text::Encoding;
+
+const INTERNAL: i64 = -32603;
+
+/// The files with programs under `dirs` of the repository, those with errors left out.
+fn files(dirs: &[&str]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut dirs: Vec<PathBuf> = dirs.iter().map(|d| repository().join(d)).collect();
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(dir).expect("a directory") {
+            let path = e.expect("an entry").path();
+            if path.is_dir() && !path.ends_with("rejected") {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|x| x == "vow") {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Diagnostics of the server as `fresh` returns them.
+fn said(client: &Client, path: &Path, text: &str, all: &[Value]) -> Vec<Said> {
+    let one = |d: &Value| {
+        let range = client.bytes(text, d.get("range"));
+        Said {
+            path: path.to_path_buf(),
+            code: d.get("code").as_str().expect("a code").into(),
+            range: (range.start as u32, range.end as u32),
+            message: d.at(&["data", "message"]).as_str().expect("a message").into(),
+            notes: d.at(&["data", "notes"]).items().iter().map(|n| n.as_str().expect("a note").into()).collect(),
+        }
+    };
+    all.iter().map(one).collect()
+}
+
+/// What `vow check` shows of the diagnostics of `path`: long texts are cut, and positions in notes
+/// are lines and columns.
+fn shown(text: &str, path: &Path, all: Vec<Said>) -> Vec<Said> {
+    let own = all.into_iter().filter(|d| d.path == path);
+    let shown = own.map(|d| {
+        let diag = vow_core::Diag { code: "", span: vow_core::Span::NONE, message: d.message, notes: d.notes };
+        Said { message: vow_cli::render::bounded(diag.message.clone()), notes: vow_cli::render::notes_in(&diag, Some(text)), ..d }
+    });
+    let mut out: Vec<Said> = Vec::new();
+    // The client is told once what is said twice.
+    for d in shown {
+        if !out.contains(&d) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+/// Every request at many places of every file: each is answered, none with an internal error,
+/// and the answers fit the text.
+#[test]
+fn every_request_on_every_file() {
+    let all = files(&["std", "examples"]);
+    assert!(all.len() > 60);
+    let primitives = vow_kernel::Env::primitives();
+    let parts: Vec<Vec<PathBuf>> = (0..4).map(|i| all.iter().skip(i).step_by(4).cloned().collect()).collect();
+    at_once(&parts, |n, part| {
+        // The four servers share what is checked, as those of several windows do.
+        let cache = directory("everything");
+        let mut c = Client::start(&repository().join("examples"), ALL, &[("VOW_CACHE_DIR", cache.to_str().expect("a path"))]);
+        let mut r = Random::new(n as u64 + 1);
+        for path in part {
+            let text = std::fs::read_to_string(path).expect("a file");
+            let uri = c.open(path, &text);
+            let clean = c.diagnostics(&uri).is_empty();
+            let what = |method: &str, at: usize| format!("{method} at {at} of {}", path.display());
+
+            let symbols = c.request("textDocument/documentSymbol", &c.about(&uri, "")).expect("symbols");
+            let names = Names::of(text.as_str().into());
+            assert_eq!(symbols.items().len(), names.items.len());
+            for s in symbols.items() {
+                let (whole, own) = (c.bytes(&text, s.get("range")), c.bytes(&text, s.get("selectionRange")));
+                assert!(whole.start <= own.start && own.end <= whole.end);
+                assert_eq!(s.get("name").as_str(), Some(&text[own]));
+                for child in s.get("children").items() {
+                    let (name, there) = (child.get("name").as_str().expect("a name"), &text[c.bytes(&text, child.get("selectionRange"))]);
+                    // A function that `derive` writes is where its word is.
+                    let is_derived = child.get("detail").as_str() == Some("derive");
+                    assert!(if is_derived { derived(there).iter().any(|f| f.0 == name) } else { name == there }, "{name}: {there}");
+                }
+            }
+            let tokens = c.request("textDocument/semanticTokens/full", &c.about(&uri, "")).expect("tokens");
+            assert_eq!(tokens.get("data").items().len() % 5, 0);
+            assert!(tokens.get("data").items().len() >= names.uses.len() * 5 / 2);
+            let range = format!(r#","range":{}"#, c.range(&text, &(0..text.len() / 2)));
+            let half = c.request("textDocument/semanticTokens/range", &c.about(&uri, &range)).expect("tokens");
+            assert!(tokens.get("data").items().starts_with(half.get("data").items()));
+            let options = r#","options":{"tabSize":2,"insertSpaces":true}"#;
+            let edits = c.request("textDocument/formatting", &c.about(&uri, options)).expect("a formatted text");
+            let mut formatted = text.clone();
+            for e in edits.items() {
+                formatted.replace_range(c.bytes(&text, e.get("range")), e.get("newText").as_str().expect("a text"));
+            }
+            assert!(formatted == vow_cli::fmt::format_file(&path.to_string_lossy(), &text).expect("a formatted text"), "{}", path.display());
+
+            // Names, and any places.
+            let mut places: Vec<(usize, bool)> = (0..6).map(|_| (r.below(text.len() + 1), false)).collect();
+            if !names.uses.is_empty() {
+                places.extend((0..8).map(|_| (r.pick(&names.uses).at().start, true)));
+            }
+            for (at, is_name) in places {
+                if !text.is_char_boundary(at) {
+                    continue;
+                }
+                let hover = c.request("textDocument/hover", &c.at(&uri, at, "")).unwrap_or_else(|e| panic!("{e:?}: {}", what("hover", at)));
+                let definition = c.request("textDocument/definition", &c.at(&uri, at, "")).unwrap_or_else(|e| panic!("{e:?}: {}", what("definition", at)));
+                let u = names.use_at(at).map(|(u, _)| u);
+                // Nothing declares these in a file.
+                let special = u.is_some_and(|u| ["Eq", "refl", "Eq.elim"].contains(&&*u.path));
+                if is_name && clean && !special {
+                    assert!(!hover.is_null(), "{}: {:?}", what("hover", at), u);
+                    let own = u.is_some_and(|u| primitives.iter().any(|p| p.0 == u.path));
+                    assert_eq!(definition.items().len(), usize::from(!own), "{}: {:?}", what("definition", at), u);
+                    // The file is there, and has the name there.
+                    for place in definition.items() {
+                        let file = vow_lsp::server::path_of(place.get("uri").as_str().expect("a URI")).expect("a path");
+                        let there = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}: {}", file.display(), what("definition", at)));
+                        let found = &there[c.bytes(&there, place.get("range"))];
+                        let last = |n: &str| n.rsplit('.').next().map(str::to_string);
+                        let written = u.map(|u| u.path.trim_end_matches(".unfold").to_string()).unwrap_or_default();
+                        let part = written.split('.').any(|p| Some(p.to_string()) == last(found) || derived(found).iter().any(|f| f.0 == p));
+                        assert!(part, "`{found}` in {}: {}: {u:?}", file.display(), what("definition", at));
+                    }
+                }
+                for (method, more) in [
+                    ("textDocument/completion", ""),
+                    ("textDocument/signatureHelp", ""),
+                    ("textDocument/references", r#","context":{"includeDeclaration":true}"#),
+                    ("textDocument/prepareRename", ""),
+                    ("textDocument/codeAction", ""),
+                ] {
+                    if method.ends_with("references") && r.below(4) > 0 {
+                        continue;
+                    }
+                    let params = if method.ends_with("codeAction") {
+                        c.about(&uri, &format!(r#","range":{},"context":{{"diagnostics":[]}}"#, c.range(&text, &(at..at))))
+                    } else {
+                        c.at(&uri, at, more)
+                    };
+                    match c.request(method, &params) {
+                        Ok(_) => {}
+                        // Not everything can be renamed.
+                        Err((-32803, _)) if method.ends_with("prepareRename") => {}
+                        Err(e) => panic!("{e:?}: {}", what(method, at)),
+                    }
+                }
+            }
+            c.close(&uri);
+        }
+        c.shut_down();
+    });
+}
+
+/// Whatever is typed, in whatever encoding: the server has the text that the client has, and says
+/// what a fresh `vow check` says.
+#[test]
+fn edits_leave_what_vow_check_says() {
+    let jobs = [
+        ("examples/tree.vow", "utf-16", 3),
+        ("examples/strings.vow", "utf-8", 4),
+        ("examples/turnstile.vow", "utf-32", 5),
+        ("std/list.vow", "utf-16", 6),
+    ];
+    at_once(&jobs, |_, (name, encoding, seed)| {
+        let path = repository().join(name);
+        let mut start = std::fs::read_to_string(&path).expect("a file");
+        // Something that takes more than one byte, or unit, in every line.
+        start = start.replacen("// ", "// é𝕏ß ", 12);
+        let capabilities = format!(r#"{{"general":{{"positionEncodings":["{encoding}"]}}}}"#);
+        let mut c = Client::start(&repository(), &capabilities, &[]);
+        assert_eq!(c.encoding.name(), *encoding);
+        let uri = c.open(&path, &start);
+        let mut r = Random::new(*seed);
+        let mut open = HashMap::new();
+        let mut checked = 0;
+        // A new version of the same text has diagnostics too.
+        assert!(c.diagnostics(&uri).is_empty());
+        c.set(&uri, &start);
+        assert!(c.diagnostics(&uri).is_empty());
+        for step in 0..60 {
+            let text = c.texts[&uri].0.clone();
+            if r.below(4) == 0 {
+                c.set(&uri, &start);
+            } else {
+                // Several at once, each on the text that the ones before it made.
+                let mut now = text;
+                let mut edits = Vec::new();
+                for _ in 0..1 + r.below(3) {
+                    let e = edit(&now, &mut r);
+                    now = e.apply(&now);
+                    edits.push((e.range, e.text));
+                }
+                let edits: Vec<_> = edits.iter().map(|(r, t)| (r.clone(), t.as_str())).collect();
+                c.change(&uri, &edits);
+                assert_eq!(c.texts[&uri].0, now);
+            }
+            // What a request finds out on its way is told all the same.
+            let now = c.texts[&uri].0.clone();
+            let at = (0..=r.below(now.len() + 1)).rev().find(|a| now.is_char_boundary(*a)).unwrap_or(0);
+            match r.below(6) {
+                0 => c.request("textDocument/hover", &c.at(&uri, at, "")).ok(),
+                1 => c.request("textDocument/completion", &c.at(&uri, at, "")).ok(),
+                2 => c.request("textDocument/references", &c.at(&uri, at, "")).ok(),
+                3 => c.request("textDocument/codeAction", &c.about(&uri, &format!(r#","range":{}"#, c.range(&now, &(at..at))))).ok(),
+                _ => None,
+            };
+            if r.below(2) == 0 {
+                continue;
+            }
+            let ours = c.diagnostics(&uri);
+            let text = c.texts[&uri].0.clone();
+            open.insert(path.clone(), text.clone());
+            let ours = said(&c, &path, &text, &ours);
+            let all = fresh(&path, &path.to_string_lossy(), &open, false);
+            let theirs = shown(&text, &path, all);
+            if theirs.iter().any(|d| is_front(&d.code)) {
+                assert!(theirs.iter().all(|d| ours.contains(d)), "{name}, step {step}\n{ours:#?}\n{theirs:#?}\n{text}");
+                let more = ours.iter().filter(|d| !theirs.contains(d));
+                assert!(more.into_iter().all(|d| !is_front(&d.code) || d.code.starts_with("E0")), "{name}, step {step}\n{ours:#?}\n{text}");
+            } else {
+                assert_eq!(ours, theirs, "{name}, step {step}\n{text}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 5, "{name}: {checked}");
+        c.shut_down();
+    });
+}
+
+/// A file that ends at any byte, and the same without that byte.
+#[test]
+fn broken_input_at_every_byte() {
+    let start = std::fs::read_to_string(repository().join("examples/turnstile.vow")).expect("a file");
+    let path = repository().join("examples/turnstile.vow");
+    let parts: Vec<usize> = (0..4).collect();
+    at_once(&parts, |_, part| {
+        let mut c = Client::start(&directory(&format!("broken{part}")), ALL, &[]);
+        let uri = c.open(&path, &start);
+        let mut r = Random::new(*part as u64);
+        let mut last = Vec::new();
+        for at in (*part..start.len()).step_by(4).filter(|a| start.is_char_boundary(*a)) {
+            let next = at + start[at..].chars().next().map_or(0, char::len_utf8);
+            let text = if r.below(2) == 0 { start[..at].to_string() } else { format!("{}{}", &start[..at], &start[next..]) };
+            c.set(&uri, &text);
+            for method in ["hover", "completion", "signatureHelp", "definition"] {
+                let near = at.saturating_sub(r.below(3));
+                let near = (0..=near).rev().find(|n| text.is_char_boundary(*n)).unwrap_or(0);
+                last.push(c.ask(&format!("textDocument/{method}"), &c.at(&uri, near, "")));
+            }
+            for method in ["documentSymbol", "semanticTokens/full"] {
+                last.push(c.ask(&format!("textDocument/{method}"), &c.about(&uri, "")));
+            }
+            for id in last.drain(..) {
+                if let Err((code, message)) = c.answer(id) {
+                    assert_ne!(code, INTERNAL, "{message} at {at}\n{text}");
+                }
+            }
+        }
+        c.set(&uri, &start);
+        assert!(c.diagnostics(&uri).is_empty());
+        c.shut_down();
+    });
+}
+
+fn pick<'v>(all: &'v Value, name: &str) -> &'v Value {
+    all.items().iter().find(|i| i.get("label").as_str() == Some(name)).unwrap_or_else(|| panic!("no {name} in {all:?}"))
+}
+
+/// The text with `|` taken out, and where it was.
+fn cursor(text: &str) -> (String, usize) {
+    let at = text.find('|').expect("a cursor");
+    (format!("{}{}", &text[..at], &text[at + 1..]), at)
+}
+
+const SHAPES: &str = "import \"std/list.vow\";
+
+// A point.
+type geo.Point { at(x: i64, y: i64) }
+
+type Shape { dot(p: geo.Point), line(from: geo.Point, to: geo.Point), none }
+
+// How far to the right, for a dot.
+fn geo.right(p: geo.Point) -> i64 { p.x }
+
+fn len(n: i64) -> i64 decreases n { if 0 < n { 1 + len(n - 1) } else { 0 } }
+
+fn len_nonneg(n: i64) -> Eq(Bool, 0 <= len(n), true) decreases n { ? }
+
+fn first(s: Shape) -> i64 {
+  match s {
+    dot(p) => geo.right(p),
+    line(from, to) => from.x + to.y,
+    none => 0,
+  }
+}
+";
+
+/// A group, whose procs are declared together, and types with functions that no file has.
+const FORMS: &str = "// A place.
+type Point { point(x: i64, y: i64) } derive (eq, cmp, show)
+
+type Chain : Own { end, more(at: Point, next: Chain) } derive (free, clone)
+
+type Out { out(value: i64, done: Bool) }
+
+rec {
+  // The even ones.
+  proc even(n: i64) -> Out { if n == 0 { Out.out(0, true) } else { let o = odd(n - 1); Out.out(o.value, o.done) } }
+
+  proc odd(m: i64) -> Out { if m == 0 { Out.out(1, false) } else { even(m - 1) } }
+}
+
+fn same(p: Point) -> Bool { Point.eq(p, Point.point(1, 2)) }
+
+proc last(c: Chain) -> i64 { let o = even(3); Chain.free(c); o.value }
+";
+
+/// The members of a group have symbols, places and types of their own, and are checked together.
+#[test]
+fn groups() {
+    let dir = directory("groups");
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("a.vow"), FORMS);
+    assert_eq!(c.diagnostics(&uri), []);
+    let hover = |c: &mut Client, at: usize| {
+        let found = c.request("textDocument/hover", &c.at(&uri, at, "")).expect("an answer");
+        found.at(&["contents", "value"]).as_str().unwrap_or_default().to_string()
+    };
+    let at = |word: &str| FORMS.find(word).expect("the word");
+    // A later member from an earlier one, an earlier one from outside, and what is inside.
+    assert!(hover(&mut c, at("odd(n - 1)")).contains("proc odd(m: i64) -> Out"));
+    let even = hover(&mut c, at("even(3)"));
+    assert!(even.contains("proc even(n: i64) -> Out") && even.contains("The even ones."), "{even}");
+    assert!(hover(&mut c, at("o.value, o.done")).contains("o: Out"));
+    assert!(hover(&mut c, at("m - 1")).contains("m: i64"));
+    let places = |c: &mut Client, method: &str, at: usize, more: &str| -> Vec<usize> {
+        let found = c.request(method, &c.at(&uri, at, more)).expect("an answer");
+        found.items().iter().map(|p| c.bytes(FORMS, p.get("range")).start).collect()
+    };
+    assert_eq!(places(&mut c, "textDocument/definition", at("odd(n - 1)"), ""), [at("odd(m: i64)")]);
+    let all = r#","context":{"includeDeclaration":true}"#;
+    assert_eq!(places(&mut c, "textDocument/references", at("even(3)"), all), [at("even(n: i64)"), at("even(m - 1)"), at("even(3)")]);
+    let symbols = c.request("textDocument/documentSymbol", &c.about(&uri, "")).expect("an answer");
+    let names: Vec<&str> = symbols.items().iter().filter_map(|s| s.get("name").as_str()).collect();
+    assert_eq!(names, ["Point", "Chain", "Out", "even", "odd", "same", "last"]);
+    // A change in one member is seen by the others.
+    let text = FORMS.replace("odd(m: i64)", "odd(m: Bool)");
+    c.set(&uri, &text);
+    let said: Vec<usize> = c.diagnostics(&uri).iter().map(|d| c.bytes(&text, d.get("range")).start).collect();
+    assert!(said.contains(&text.find("n - 1").expect("the call")), "{said:?}");
+    // While one member is written, the others are there with their signatures.
+    let mut labels = |from: &str, to: &str| {
+        assert_eq!(FORMS.matches(from).count(), 1);
+        let (text, at) = cursor(&FORMS.replace(from, to));
+        c.set(&uri, &text);
+        let found = c.request("textDocument/completion", &c.at(&uri, at, "")).expect("an answer");
+        found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(labels("Out.out(o.value, o.done)", "o.|"), ["value", "done"]);
+    assert_eq!(labels("Out.out(o.value, o.done) } }", "o.|\n"), ["value", "done"]);
+    assert_eq!(labels("odd(n - 1);", "od| ;"), ["odd"]);
+    c.shut_down();
+}
+
+/// The functions of `derive` have no text of their own: what is known about them is at the word
+/// that writes them.
+#[test]
+fn derived_functions() {
+    let dir = directory("derived");
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("a.vow"), FORMS);
+    assert_eq!(c.diagnostics(&uri), []);
+    let at = |word: &str| FORMS.find(word).expect("the word");
+    let used = at("eq(p,");
+    let hover = c.request("textDocument/hover", &c.at(&uri, used, "")).expect("an answer");
+    let hover = hover.at(&["contents", "value"]).as_str().expect("a text");
+    assert!(hover.contains("fn Point.eq(a: Point, b: Point) -> Bool") && hover.contains("Written by `derive (eq)` of `Point`."), "{hover}");
+    let places = |c: &mut Client, method: &str, at: usize, more: &str| -> Vec<std::ops::Range<usize>> {
+        let found = c.request(method, &c.at(&uri, at, more)).expect("an answer");
+        found.items().iter().map(|p| c.bytes(FORMS, p.get("range"))).collect()
+    };
+    let word = at("eq, cmp");
+    assert_eq!(places(&mut c, "textDocument/definition", used, ""), std::slice::from_ref(&(word..word + 2)));
+    let all = r#","context":{"includeDeclaration":true}"#;
+    let free = at("free, clone");
+    assert_eq!(places(&mut c, "textDocument/references", at("free(c)"), all), [free..free + 4, at("free(c)")..at("free(c)") + 4]);
+    assert_eq!(places(&mut c, "textDocument/references", free, all), [free..free + 4, at("free(c)")..at("free(c)") + 4]);
+    // They are symbols below their type.
+    let symbols = c.request("textDocument/documentSymbol", &c.about(&uri, "")).expect("an answer");
+    let below: Vec<&str> = symbols.items()[1].get("children").items().iter().filter_map(|s| s.get("name").as_str()).collect();
+    assert_eq!(below, ["end", "more", "free", "clone"]);
+    // The words of the clause that are not there yet, and the functions of those that are.
+    let mut labels = |from: &str, to: &str| {
+        let (text, at) = cursor(&FORMS.replacen(from, to, 1));
+        c.set(&uri, &text);
+        let found = c.request("textDocument/completion", &c.at(&uri, at, "")).expect("an answer");
+        found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(labels("(eq, cmp, show)", "(|)"), vow_syntax::DERIVE_WORDS);
+    assert_eq!(labels("(eq, cmp, show)", "(eq, |, show)"), ["free", "clone", "cmp", "hash", "json"]);
+    assert_eq!(labels("(eq, cmp, show)", "(eq, s|"), ["show"]);
+    let functions = labels("Point.eq(p, Point.point(1, 2))", "Point.|");
+    assert_eq!(functions.iter().filter(|f| ["eq", "cmp", "show", "point"].contains(&f.as_str())).count(), 4, "{functions:?}");
+    assert!(!functions.iter().any(|f| f == "clone"), "{functions:?}");
+    let (text, open) = cursor(&FORMS.replace("Point.eq(p, Point.point(1, 2))", "Point.eq(p, |"));
+    c.set(&uri, &text);
+    let help = c.request("textDocument/signatureHelp", &c.at(&uri, open, "")).expect("an answer");
+    assert!(help.get("signatures").items()[0].get("label").as_str().is_some_and(|l| l.starts_with("fn Point.eq(a: Point, b: Point)")), "{help:?}");
+    assert_eq!(help.get("activeParameter").as_int(), Some(1));
+    c.shut_down();
+}
+
+#[test]
+fn completion() {
+    let dir = directory("completion");
+    let path = dir.join("a.vow");
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&path, SHAPES);
+    let mut labels = |more: &str| {
+        let (text, at) = cursor(&format!("{SHAPES}{more}"));
+        c.set(&uri, &text);
+        let found = c.request("textDocument/completion", &c.at(&uri, at, "")).expect("an answer");
+        let labels: Vec<String> = found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect();
+        (labels, found)
+    };
+    let has = |l: &[String], names: &[&str]| names.iter().all(|n| l.iter().any(|x| x == n));
+    // Fields of a parameter, a variable, a field, a call, in texts that do not parse.
+    assert_eq!(labels("fn f(p: geo.Point) -> i64 { p.| }").0, ["x", "y"]);
+    assert_eq!(labels("fn f(p: geo.Point) -> i64 { let q = p; let z = q.|\n q.x }").0, ["x", "y"]);
+    assert_eq!(labels("fn f(s: Shape) -> i64 { match s { line(from, to) => from.|, _ => 0 } }").0, ["x", "y"]);
+    assert_eq!(labels("fn f(s: Shape) -> i64 { match s { line(from, to) => later.max(1, to.x|").0, ["x"]);
+    assert_eq!(labels("type Two { two(a: geo.Point, b: i64) }\nfn f(t: Two) -> i64 { if t.a.| < 1 { 1 } else { 2 } }").0, ["x", "y"]);
+    assert_eq!(labels("fn g(n: i64) -> geo.Point { geo.Point.at(n, n) }\nfn f() -> i64 { g(1).|").0, ["x", "y"]);
+    // A type with several constructors has no fields.
+    assert_eq!(labels("fn f(s: Shape) -> i64 { s.| }").0, Vec::<String>::new());
+    // Members, by their next part only.
+    let (l, all) = labels("fn f() -> i64 { geo.| }");
+    assert!(has(&l, &["Point", "right"]) && !has(&l, &["geo"]), "{l:?}");
+    let right = pick(all.get("items"), "right");
+    assert_eq!(right.get("detail").as_str(), Some("fn geo.right(p: geo.Point) -> i64"));
+    assert_eq!(right.get("documentation").as_str(), Some("How far to the right, for a dot."));
+    assert_eq!(labels("fn f() -> i64 { geo.Point.| }").0, ["at"]);
+    let (l, _) = labels("fn f() -> i64 { list.| }");
+    assert!(has(&l, &["List", "push"]), "{l:?}");
+    assert!(has(&labels("fn f() -> i64 { len.| }").0, &["unfold"]));
+    assert!(labels("fn f() -> i64 { std.| }").0.iter().all(|n| !n.contains('.')));
+    let (l, _) = labels("proc f() -> Unit { io.| }");
+    assert!(has(&l, &["print_i64", "print_str"]), "{l:?}");
+    // Names in scope, the innermost first; what comes later is not in scope.
+    let (l, _) = labels("fn f(alpha: i64) -> i64 { let beta = { let gamma = 1; gamma }; | let delta = 1; delta }\nfn later() -> i64 { 1 }");
+    assert_eq!(l[..2], ["beta", "alpha"]);
+    assert!(has(&l, &["f", "geo", "Shape", "first", "len"]) && !has(&l, &["gamma"]) && !has(&l, &["delta"]) && !has(&l, &["later"]), "{l:?}");
+    assert_eq!(labels("fn f(alpha: i64) -> i64 { al| }").0, ["alpha"]);
+    // The constructors that have no arm yet.
+    assert_eq!(labels("fn f(s: Shape) -> i64 { match s { | } }").0, ["dot(p)", "line(from, to)", "none"]);
+    assert_eq!(labels("fn f(s: Shape) -> i64 { match s { dot(p) => 1, | } }").0, ["line(from, to)", "none"]);
+    assert_eq!(labels("fn f(s: Shape) -> i64 { match s { dot(p) => 1, li|").0, ["line(from, to)"]);
+    // Nothing where a new name is written, in a comment or a string.
+    for text in ["fn f(a|", "fn f(ghost a|", "fn f(n: i64, |", "type T { t(|", "type T { t(x: i64, |) }", "fn f(a: i64) -> i64 { let b| = 1; b }", "// ge|", "fn f() -> Str { \"ge|\" }", "fn |"] {
+        assert_eq!(labels(text).0, Vec::<String>::new(), "{text}");
+    }
+    c.shut_down();
+}
+
+#[test]
+fn hover_and_signatures() {
+    let dir = directory("hover");
+    let mut c = Client::start(&dir, r#"{"textDocument":{"hover":{"contentFormat":["plaintext"]}}}"#, &[]);
+    let uri = c.open(&dir.join("a.vow"), SHAPES);
+    let mut hover = |more: &str| {
+        let (text, at) = cursor(&format!("{SHAPES}{more}"));
+        c.set(&uri, &text);
+        let found = c.request("textDocument/hover", &c.at(&uri, at, "")).expect("an answer");
+        found.at(&["contents", "value"]).as_str().unwrap_or_default().to_string()
+    };
+    assert_eq!(hover("fn f(p: geo.Point) -> i64 { |p.x }"), "p: geo.Point");
+    assert_eq!(hover("fn f(p: geo.Point) -> i64 { p.|x }"), "x: i64");
+    assert_eq!(hover("fn f(|p: geo.Point) -> i64 { p.x }"), "p: geo.Point");
+    assert_eq!(hover("fn f(ref |p: list.List(i64)) -> i64 { 1 }"), "ref p: list.List(i64)");
+    assert_eq!(hover("fn f(p: geo.Point) -> i64 { let |q = p; let q = q.x; q }"), "q: geo.Point");
+    assert_eq!(hover("fn f(p: geo.Point) -> i64 { let q = p; let |q = q.x; q }"), "q: i64");
+    assert_eq!(hover("fn f(s: Shape) -> i64 { match s { dot(|a) => a.x, _ => 0 } }"), "a: geo.Point");
+    assert_eq!(hover("fn f(n: i64) -> i64 { if n < 1 with |h { n } else { 1 } }"), "ghost h: Eq(Bool, n < 1, true)");
+    assert_eq!(
+        hover("fn f(n: i64, h: i64) -> i64 { match n < h with |h { true => n, false => 1 } }"),
+        "ghost h: Eq(Bool, n < h, true)"
+    );
+    assert_eq!(hover("fn f(p: geo.Point) -> i64 { geo.rig|ht(p) }"), "fn geo.right(p: geo.Point) -> i64\n\nHow far to the right, for a dot.");
+    assert_eq!(hover("fn f(s: Shape) -> i64 { match s { do|t(a) => a.x, _ => 0 } }"), "type Shape { dot(p: geo.Point), line(from: geo.Point, to: geo.Point), none }");
+    assert_eq!(hover("fn f(p: i64) -> Unit { list.Li|st }").lines().next(), Some("type list.List(T: Own) : Own {"));
+    // Nor do names that nobody declares yet.
+    assert_eq!(hover("fn f(p: geo.Point) -> i64 { let a = missing(p.|x, other.gone); let b = p; gone.f(a) }"), "x: i64");
+    assert_eq!(hover("fn f(p: geo.Point) -> i64 { let a = missing(p.x, other.gone); let |b = p; gone.f(a) }"), "b: geo.Point");
+    // A hole, and an `auto` that proves nothing.
+    assert_eq!(hover("fn f(n: i64, ghost h: Eq(Bool, 0 < n, true)) -> i64 { let m = n + 1; |? }"), "goal: i64\nn: i64\nghost h: Eq(Bool, 0 < n, true)\nm: i64");
+    assert_eq!(hover("fn f(n: i64) -> Eq(Bool, n < 3, true) { a|uto }"), "goal: Eq(Bool, n < 3, true)\nn: i64");
+    // What the compiler has of itself.
+    assert_eq!(hover("proc f() -> Unit { io.pr|int_i64(1) }"), "io.print_i64: i64 -> Unit");
+    // The error in the call does not hide what is known around it.
+    assert_eq!(hover("fn f(n: i64) -> i64 { let a = first(n); let b = n; |b }"), "b: i64");
+    assert_eq!(hover("fn f() -> i64 { 1 } // |x"), "");
+
+    let mut help = |more: &str| {
+        let (text, at) = cursor(&format!("{SHAPES}{more}"));
+        c.set(&uri, &text);
+        let found = c.request("textDocument/signatureHelp", &c.at(&uri, at, "")).expect("an answer");
+        let one = found.get("signatures").items().first().cloned().unwrap_or(Value::Null);
+        let parameters: Vec<String> = one.get("parameters").items().iter().map(|p| p.get("label").as_str().expect("a label").to_string()).collect();
+        (one.get("label").as_str().unwrap_or_default().to_string(), parameters, found.get("activeParameter").as_int())
+    };
+    let (label, parameters, active) = help("fn f() -> i64 { geo.Point.at(1, |");
+    assert_eq!((&*label, active), ("at(x: i64, y: i64)", Some(1)));
+    assert_eq!(parameters, ["x: i64", "y: i64"]);
+    assert_eq!(help("fn f() -> i64 { len((1 + |").0, "fn len(n: i64) -> i64 decreases n");
+    assert_eq!(help("fn f() -> i64 { len(first(Shape.none), |) }").2, Some(1));
+    assert_eq!(help("fn f(g: (a: i64) -> i64) -> i64 { g(|").0, "g: i64 -> i64");
+    assert_eq!(help("fn f() -> i64 { len(1)| }").0, "");
+    assert_eq!(help("proc f() -> Unit { io.print_i64(| }").0, "io.print_i64: i64 -> Unit");
+    c.shut_down();
+}
+
+/// Everything in the examples that can be renamed: afterwards the compiler says the same.
+#[test]
+fn renaming_keeps_the_program() {
+    let names = ["examples/tree.vow", "examples/inventory.vow", "examples/webapp/view.vow", "examples/workspace/packages/shapes/shapes.vow", "examples/ledger/lib/account.vow"];
+    at_once(&names, |n, name| {
+        let path = repository().join(name);
+        let folder = path.parent().expect("a folder").to_path_buf();
+        let mut c = Client::start(&folder, ALL, &[]);
+        let text = std::fs::read_to_string(&path).expect("a file");
+        let uri = c.open(&path, &text);
+        assert!(c.diagnostics(&uri).is_empty());
+        let names = Names::of(text.as_str().into());
+        let mut r = Random::new(n as u64 + 7);
+        let mut done = 0;
+        // The names that `derive` makes are those of their types.
+        let sites: Vec<_> = names.sites.iter().filter(|s| !matches!(s.kind, SiteKind::Derived { .. })).collect();
+        for _ in 0..14 {
+            let (at, dotted) = match r.below(3) {
+                0 => (r.pick(&sites).at.clone(), true),
+                _ => (r.pick(&names.binders).at.clone(), false),
+            };
+            let old = &text[at.clone()];
+            let new = match old.rsplit_once('.') {
+                Some((module, _)) if dotted => format!("{module}.fresh_name"),
+                _ => "fresh_name".to_string(),
+            };
+            let edit = match c.request("textDocument/rename", &c.at(&uri, at.start, &format!(r#","newName":{}"#, string(&new)))) {
+                Ok(e) => e,
+                // The laws of a function go with it, and a law cannot go alone.
+                Err((-32803, why)) if why.contains("as a law of") => continue,
+                Err(e) => panic!("{old} in {name}: {e:?}"),
+            };
+            let changed = c.edited(&edit);
+            assert!(changed.contains_key(&uri), "{old}: {edit:?}");
+            // Back again gives the same text.
+            let open: HashMap<PathBuf, String> = changed.iter().map(|(u, t)| (vow_lsp::server::path_of(u).expect("a path"), t.clone())).collect();
+            for file in open.keys() {
+                assert_eq!(fresh(file, &file.to_string_lossy(), &open, true), [], "{old} in {name}\n{}", open[file]);
+            }
+            done += 1;
+        }
+        assert!(done >= 10, "{name}: {done}");
+        c.shut_down();
+    });
+}
+
+/// The text and the place at `|`, the new name, and what the result is: the text, or a refusal
+/// that says this.
+#[test]
+fn renaming_refuses_what_would_change_the_meaning() {
+    let dir = directory("rename");
+    let path = dir.join("a.vow");
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&path, "");
+    let cases: &[(&str, &str, Result<&str, &str>)] = &[
+        ("fn f(|a: i64, b: i64) -> i64 { a + b }", "c", Ok("fn f(c: i64, b: i64) -> i64 { c + b }")),
+        ("fn f(|a: i64, b: i64) -> i64 { a + b }", "b", Err("mix them up")),
+        ("fn f(a: i64) -> i64 { let b = 1; |a + b }", "b", Err("mix them up")),
+        ("fn f(a: i64) -> i64 { let |b = 1; a + b }", "a", Err("mix them up")),
+        // Hidden only where nothing is used.
+        ("fn f(|a: i64) -> i64 { let b = a; b }", "b", Ok("fn f(b: i64) -> i64 { let b = b; b }")),
+        ("fn g() -> i64 { 1 }\nfn f(|a: i64) -> i64 { a + g() }", "g", Err("an error")),
+        ("fn g() -> i64 { 1 }\nfn f(a: i64) -> i64 { a + |g() }", "a", Err("an error")),
+        ("fn |g() -> i64 { 1 }\nfn f(a: i64) -> i64 { a + g() }", "h.k", Ok("fn h.k() -> i64 { 1 }\nfn f(a: i64) -> i64 { a + h.k() }")),
+        ("fn |g() -> i64 { 1 }\nfn f(a: i64) -> i64 { a + g() }", "f", Err("declared already")),
+        ("fn |g() -> i64 { 1 }", "std.g", Err("error")),
+        ("fn |g() -> i64 { 1 }", "let", Err("no name")),
+        ("fn |g() -> i64 { 1 }", "a b", Err("no name")),
+        ("fn |g() -> i64 { 1 }", "g(", Err("no name")),
+        ("fn |g() -> i64 { 1 }", "", Err("no name")),
+        ("fn |g() -> i64 { 1 }", "g // x", Err("no name")),
+        ("fn f(|a: i64) -> i64 { a }", "_", Err("no name")),
+        ("fn f(|a: i64) -> i64 { a }", "x.y", Err("no name")),
+        // A type takes its constructors along, and a constructor its patterns.
+        (
+            "type |T { a(n: i64), b }\ntype U { a }\nfn T.z() -> T { T.b }\nfn f(t: T, u: U) -> T { match t { a(n) => match u { a => T.a(n) }, b => T.z() } }",
+            "V",
+            Ok("type V { a(n: i64), b }\ntype U { a }\nfn T.z() -> V { V.b }\nfn f(t: V, u: U) -> V { match t { a(n) => match u { a => V.a(n) }, b => T.z() } }"),
+        ),
+        (
+            "type T { |a(n: i64), b }\ntype U { a }\nfn f(t: T, u: U) -> T { match t { a(n) => match u { a => T.a(n) }, b => T.b } }",
+            "c",
+            Ok("type T { c(n: i64), b }\ntype U { a }\nfn f(t: T, u: U) -> T { match t { c(n) => match u { a => T.c(n) }, b => T.b } }"),
+        ),
+        ("type T { |a, b }", "b", Err("already")),
+        // Fields, by the type of the value.
+        (
+            "type T { t(|x: i64, ok: Eq(i64, x, x)) }\ntype U { u(x: T) }\nfn f(a: T, b: U) -> i64 { a.x + b.x.x }",
+            "y",
+            Ok("type T { t(y: i64, ok: Eq(i64, y, y)) }\ntype U { u(x: T) }\nfn f(a: T, b: U) -> i64 { a.y + b.x.y }"),
+        ),
+        ("type T { t(|x: i64, y: i64) }", "y", Err("beside")),
+        // `auto` finds laws by their names.
+        (
+            "fn |g(n: i64) -> i64 { n }\naxiom g_nonneg : (n: i64) -> Eq(Bool, 0 <= g(n), true);\nfn f(n: i64) -> Eq(Bool, 0 <= g(n), true) { g_nonneg(n) }",
+            "h",
+            Ok("fn h(n: i64) -> i64 { n }\naxiom h_nonneg : (n: i64) -> Eq(Bool, 0 <= h(n), true);\nfn f(n: i64) -> Eq(Bool, 0 <= h(n), true) { h_nonneg(n) }"),
+        ),
+        ("fn g(n: i64) -> i64 { n }\naxiom |g_nonneg : (n: i64) -> Eq(Bool, 0 <= g(n), true);", "k", Err("as a law of")),
+        ("fn g(n: i64) -> i64 { n }\nfn |k(n: i64) -> i64 { n }", "g_is", Err("as a law of")),
+        // The equation of a function with `decreases`.
+        (
+            "fn |g(n: i64) -> i64 decreases n { if 0 < n { g(n - 1) } else { 0 } }\nfn f(n: i64) -> Eq(i64, g(n), if 0 < n { g(n - 1) } else { 0 }) { g.unfold(n) }",
+            "h",
+            Ok("fn h(n: i64) -> i64 decreases n { if 0 < n { h(n - 1) } else { 0 } }\nfn f(n: i64) -> Eq(i64, h(n), if 0 < n { h(n - 1) } else { 0 }) { h.unfold(n) }"),
+        ),
+        // The initial value of a loop variable is outside the loop.
+        (
+            "proc f(|a: i64) -> i64 { loop (a: i64 = a, b: i64 = a) -> i64 { if a < b { continue(a + 1, b) } else { break(a) } } }",
+            "c",
+            Ok("proc f(c: i64) -> i64 { loop (a: i64 = c, b: i64 = c) -> i64 { if a < b { continue(a + 1, b) } else { break(a) } } }"),
+        ),
+        // `derive` names its functions after the type, and writes the names of constructors.
+        (
+            "type |T { t(x: i64) } derive (eq, show)\nfn f(a: T) -> Bool { T.eq(a, a) }\nfn g(a: T) -> Str { T.show(a) }",
+            "V",
+            Ok("type V { t(x: i64) } derive (eq, show)\nfn f(a: V) -> Bool { V.eq(a, a) }\nfn g(a: V) -> Str { V.show(a) }"),
+        ),
+        (
+            "type T { |t(x: i64) } derive (eq, show)\nfn f(n: i64) -> Bool { T.eq(T.t(n), T.t(1)) }",
+            "v",
+            Ok("type T { v(x: i64) } derive (eq, show)\nfn f(n: i64) -> Bool { T.eq(T.v(n), T.v(1)) }"),
+        ),
+        ("type T { t(|x: i64) } derive (eq)\nfn f(a: T) -> i64 { a.x }", "y", Ok("type T { t(y: i64) } derive (eq)\nfn f(a: T) -> i64 { a.y }")),
+        ("type T { t(x: i64) } derive (eq)\nfn f(a: T) -> Bool { T.|eq(a, a) }", "same", Err("its name comes from the type")),
+        ("type T { t(x: i64) } derive (|eq)", "same", Err("its name comes from the type")),
+        ("type |T { t(x: i64) } derive (eq)\nfn V.eq(n: i64) -> i64 { n }", "V", Err("already")),
+        // The members of a group.
+        (
+            "rec {\n  proc a(n: i64) -> i64 { b(n) }\n  proc |b(n: i64) -> i64 { a(n) }\n}\nproc c() -> i64 { b(1) }",
+            "d",
+            Ok("rec {\n  proc a(n: i64) -> i64 { d(n) }\n  proc d(n: i64) -> i64 { a(n) }\n}\nproc c() -> i64 { d(1) }"),
+        ),
+        ("rec {\n  proc a(n: i64) -> i64 { b(n) }\n  proc |b(n: i64) -> i64 { a(n) }\n}", "a", Err("declared already")),
+        ("rec {\n  proc a(n: i64) -> i64 { b(n) }\n  proc b(|n: i64) -> i64 { a(n) }\n}", "k", Ok("rec {\n  proc a(n: i64) -> i64 { b(n) }\n  proc b(k: i64) -> i64 { a(k) }\n}")),
+        // What does not parse is not changed, and what is broken elsewhere does not matter.
+        ("fn f(|a: i64) -> i64 { a + }", "b", Err("error")),
+        ("fn f(|a: i64) -> i64 { a }\nfn g( -> i64", "b", Ok("fn f(b: i64) -> i64 { b }\nfn g( -> i64")),
+        ("fn f() -> Str { \"|a\" }", "b", Err("no name here")),
+        ("fn f() -> |i64 { 1 }", "b", Err("")),
+    ];
+    for (text, new, expected) in cases {
+        let (text, at) = cursor(text);
+        c.set(&uri, &text);
+        let found = c.request("textDocument/rename", &c.at(&uri, at, &format!(r#","newName":{}"#, string(new))));
+        match (found, expected) {
+            (Ok(edit), Ok(expected)) => assert_eq!(c.edited(&edit).get(&uri).map(String::as_str), Some(*expected), "{text}"),
+            (Err((code, why)), Err(expected)) => {
+                assert_eq!(code, -32803, "{text}: {why}");
+                assert!(why.contains(expected), "{text}: {why}");
+            }
+            (found, _) => panic!("{text}, new name {new}: {found:?}"),
+        }
+    }
+    c.shut_down();
+}
+
+#[test]
+fn what_an_action_changes_checks() {
+    let dir = directory("actions");
+    let path = dir.join("a.vow");
+    std::fs::write(dir.join("other.vow"), "fn other.one() -> i64 { 1 }\n").expect("a file");
+    std::fs::write(dir.join("circle.vow"), "import \"a.vow\";\nfn circle.one() -> i64 { 1 }\n").expect("a file");
+    let mut c = Client::start(&dir, "{}", &[]);
+    let uri = c.open(&path, "");
+    let shape = "type S { dot(x: i64), line(a: i64, b: i64), none }\n";
+    let cases = [
+        ("fn f(s: S) -> i64 {\n  match s {\n    dot(x) => x,\n  }\n}\n", Some("fn f(s: S) -> i64 {\n  match s {\n    dot(x) => x,\n    line(a, b) => ?,\n    none => ?,\n  }\n}\n")),
+        ("fn f(s: S) -> i64 { match s { none => 1 } }\n", Some("fn f(s: S) -> i64 { match s { none => 1, dot(x) => ?, line(a, b) => ? } }\n")),
+        ("fn f(s: S) -> i64 {\n  match s {}\n}\n", Some("fn f(s: S) -> i64 {\n  match s {\n    dot(x) => ?,\n    line(a, b) => ?,\n    none => ?,\n  }\n}\n")),
+        ("fn f(s: S) -> i64 { let dot(x) = s; x }\n", Some("fn f(s: S) -> i64 { let dot(x) = s else { line(a, b) => ?, none => ? }; x }\n")),
+        // What is missing is in a field.
+        ("type O { some(s: S), nothing }\nfn f(o: O) -> i64 { match o { some(dot(x)) => x, nothing => 0 } }\n", None),
+        ("fn f(l: list.List(i64)) -> list.List(i64) { l }\n", Some("import \"std/list.vow\";\n\nHERE\nfn f(l: list.List(i64)) -> list.List(i64) { l }\n")),
+        ("fn f() -> i64 { other.one() }\n", Some("import \"other.vow\";\n\nHERE\nfn f() -> i64 { other.one() }\n")),
+        ("fn f() -> i64 { circle.one() }\n", None),
+        ("fn f() -> i64 { nowhere.one() }\n", None),
+        ("type K { k(n: i64) } derive (hash)\n", Some("import \"std/hash.vow\";\n\nHERE\ntype K { k(n: i64) } derive (hash)\n")),
+        ("fn g() -> i64 { 1 }\nfn f() -> i64 { g + g }\n", Some("fn g() -> i64 { 1 }\nfn f() -> i64 { g() + g }\n")),
+        ("fn f() -> S { S.none() }\n", Some("fn f() -> S { S.none }\n")),
+        ("fn f(s: S) -> i64 { match s { S.none => 1, _ => 2 } }\n", Some("fn f(s: S) -> i64 { match s { none => 1, _ => 2 } }\n")),
+    ];
+    for (text, expected) in cases {
+        let text = format!("{shape}{text}");
+        c.set(&uri, &text);
+        let said = c.diagnostics(&uri);
+        assert!(!said.is_empty(), "{text}");
+        let range = c.bytes(&text, said[0].get("range"));
+        let params = c.about(&uri, &format!(r#","range":{},"context":{{"diagnostics":[]}}"#, c.range(&text, &(range.start..range.start))));
+        let actions = c.request("textDocument/codeAction", &params).expect("actions");
+        let new = actions.items().first().map(|a| c.edited(a.get("edit"))[&uri].clone());
+        let expected = expected.map(|e| match e.split_once("HERE\n") {
+            Some((before, after)) => format!("{before}{shape}{after}"),
+            None => format!("{shape}{e}"),
+        });
+        assert_eq!(new, expected, "{text}\n{said:?}");
+        if let Some(new) = new {
+            c.set(&uri, &new);
+            let left = c.diagnostics(&uri);
+            // Holes, or the second mistake.
+            let code = said[0].get("code").as_str();
+            assert!(left.len() < said.len() || left.iter().all(|d| d.get("code").as_str() == Some("E2001")), "{code:?}\n{new}\n{left:?}");
+        }
+    }
+    c.shut_down();
+}
+
+/// Definitions and references go through all files, open or not, and into the library.
+#[test]
+fn places_in_other_files() {
+    let folder = repository().join("examples/workspace");
+    let mut c = Client::start(&folder, ALL, &[]);
+    let path = folder.join("report.vow");
+    let text = std::fs::read_to_string(&path).expect("a file");
+    let uri = c.open(&path, &text);
+    assert!(c.diagnostics(&uri).is_empty());
+    let names = Names::of(text.as_str().into());
+    let (import, _) = names.imports.iter().find(|i| i.0.starts_with("pkg:")).expect("a package").clone();
+    let at = text.find(&import).expect("the import");
+    let found = c.request("textDocument/definition", &c.at(&uri, at + 3, "")).expect("an answer");
+    let rest = import.split_once('/').expect("a path").1;
+    assert!(found.items()[0].get("uri").as_str().is_some_and(|u| u.ends_with(rest)), "{found:?}");
+    // A name of a package: its declaration is there, and it is used in several files.
+    let u = names.uses.iter().find(|u| matches!(u.kind, UseKind::Path { variable: None }) && (u.path.starts_with("shapes.") || u.path.starts_with("numbers."))).expect("a use");
+    let found = c.request("textDocument/definition", &c.at(&uri, u.at().end, "")).expect("an answer");
+    let place = &found.items()[0];
+    let file = vow_lsp::server::path_of(place.get("uri").as_str().expect("a URI")).expect("a path");
+    let there = std::fs::read_to_string(&file).expect("the file");
+    let last = u.path.rsplit('.').next().expect("a name");
+    assert!(there[c.bytes(&there, place.get("range"))].ends_with(last));
+    let all = c.request("textDocument/references", &c.at(&uri, u.at().start, r#","context":{"includeDeclaration":true}"#)).expect("an answer");
+    let mut files: Vec<&str> = all.items().iter().filter_map(|p| p.get("uri").as_str()).collect();
+    files.dedup();
+    assert!(files.len() > 1, "{files:?}");
+    for p in all.items() {
+        let file = vow_lsp::server::path_of(p.get("uri").as_str().expect("a URI")).expect("a path");
+        let there = std::fs::read_to_string(file).expect("the file");
+        assert!(there[c.bytes(&there, p.get("range"))].ends_with(last));
+    }
+    // The library is in the compiler; the server writes the file for the editor.
+    let library = c.open(&folder.join("new.vow"), "import \"std/list.vow\";\nfn f(l: list.List(i64)) -> i64 { 1 }\n");
+    let at = c.texts[&library].0.find("List(").expect("the type");
+    let found = c.request("textDocument/definition", &c.at(&library, at, "")).expect("an answer");
+    let place = found.items()[0].clone();
+    let path = vow_lsp::server::path_of(place.get("uri").as_str().expect("a URI")).expect("a path");
+    let there = std::fs::read_to_string(&path).expect("the file");
+    assert_eq!(there, std::fs::read_to_string(repository().join("std/list.vow")).expect("the module"));
+    assert_eq!(&there[c.bytes(&there, place.get("range"))], "list.List");
+    // Opened there, it has no diagnostics: it is no program of the user's.
+    let copy = c.open(&path, &format!("{there}\nfn broken"));
+    assert!(c.diagnostics(&copy).is_empty());
+    let symbols = c.request("workspace/symbol", r#"{"query":"area"}"#).expect("symbols");
+    assert!(!symbols.items().is_empty() && symbols.items().iter().all(|s| s.get("name").as_str().is_some_and(|n| n.contains("area"))), "{symbols:?}");
+    c.shut_down();
+}
+
+/// Which type a constructor belongs to is found in files that nobody has open, also when their
+/// names are those of modules that they do not import, and in the parts that are right of a file
+/// that is not.
+#[test]
+fn references_in_files_that_are_not_open() {
+    let dir = directory("references");
+    let shop = "type shop.Box : Type {\n  full(n: i64),\n  empty, // here\n}\n";
+    let uses = "fn NAME(b: shop.Box) -> i64 {\n  match b {\n    full(n) => n,\n    empty => 0, // here\n  }\n}\n";
+    let other = "type Bag : Type { full(n: i64), empty }\nfn bag(b: Bag) -> i64 {\n  match b {\n    full(n) => n,\n    empty => 0,\n  }\n}\n";
+    let of = |name: &str| uses.replace("NAME", name);
+    let texts = [
+        ("a.vow", format!("import \"std/heap.vow\";\nimport \"shop.vow\";\n{other}{}", of("take"))),
+        ("collides.vow", format!("import \"shop.vow\";\nfn heap.len(n: i64) -> i64 {{ n }}\n{other}{}", of("take"))),
+        ("only_other.vow", format!("import \"shop.vow\";\n{other}")),
+        ("wrong.vow", format!("import \"shop.vow\";\nfn wrong() -> i64 {{ true }}\n{other}{}", of("take"))),
+    ];
+    std::fs::write(dir.join("shop.vow"), shop).expect("a file");
+    for (name, text) in &texts {
+        std::fs::write(dir.join(name), text).expect("a file");
+    }
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("shop.vow"), shop);
+    let at = shop.find("empty").expect("the constructor");
+    let expected: Vec<(String, usize)> = [("shop.vow", shop)]
+        .into_iter()
+        .chain(texts.iter().map(|(n, t)| (*n, t.as_str())))
+        .flat_map(|(name, text)| text.lines().enumerate().filter(|(_, l)| l.ends_with("// here")).map(move |(i, _)| (name.to_string(), i)))
+        .collect();
+    assert_eq!(expected.len(), 4);
+    for (name, text) in &texts {
+        let path = dir.join(name);
+        let codes: Vec<String> = fresh(&path, &path.to_string_lossy(), &HashMap::new(), true).into_iter().map(|d| d.code).collect();
+        assert_eq!(codes.is_empty(), *name != "wrong.vow", "{codes:?}\n{text}");
+    }
+    // The second time from what the first left.
+    for _ in 0..2 {
+        let all = c.request("textDocument/references", &c.at(&uri, at + 1, r#","context":{"includeDeclaration":true}"#)).expect("an answer");
+        let mut found: Vec<(String, usize)> = Vec::new();
+        for p in all.items() {
+            let file = vow_lsp::server::path_of(p.get("uri").as_str().expect("a URI")).expect("a path");
+            let text = std::fs::read_to_string(&file).expect("the file");
+            let range = c.bytes(&text, p.get("range"));
+            assert_eq!(&text[range.clone()], "empty");
+            found.push((file.file_name().expect("a name").to_string_lossy().into_owned(), text[..range.start].matches('\n').count()));
+        }
+        found.sort();
+        let mut expected = expected.clone();
+        expected.sort();
+        assert_eq!(found, expected);
+    }
+    // And they are renamed together.
+    let edit = c.request("textDocument/rename", &c.at(&uri, at + 1, r#","newName":"vacant""#)).expect("an answer");
+    let changes = format!("{edit:?}").matches("vacant").count();
+    assert_eq!(changes, expected.len(), "{edit:?}");
+    c.shut_down();
+}
+
+/// What one file says about another, and how it ends.
+#[test]
+fn files_that_import_each_other() {
+    let dir = directory("imports");
+    std::fs::write(dir.join("a.vow"), "fn one() -> i64 { true }\n").expect("a file");
+    let mut c = Client::start(&dir, "{}", &[]);
+    let main = c.open(&dir.join("main.vow"), "import \"a.vow\";\nfn two() -> i64 { one() + 1 }\n");
+    assert!(c.diagnostics(&main).is_empty());
+    let a = vow_lsp::server::uri_of(&dir.join("a.vow"));
+    // The file is not open, and its error is shown there.
+    c.request("textDocument/documentSymbol", &c.about(&main, "")).expect("an answer");
+    assert_eq!(c.said[&a].1.len(), 1);
+    // Opening it does not say it twice, and the editor's text counts, saved or not.
+    assert_eq!(c.open(&dir.join("a.vow"), "fn one() -> i64 { true }\n"), a);
+    assert_eq!(c.diagnostics(&a).len(), 1);
+    c.change(&a, &[(18..22, "1")]);
+    assert!(c.diagnostics(&a).is_empty());
+    c.set(&a, "fn uno() -> i64 { 1 }\n");
+    assert!(c.diagnostics(&a).is_empty());
+    c.set(&main, "import \"a.vow\";\nfn two() -> i64 { one() + 2 }\n");
+    assert_eq!(c.diagnostics(&main)[0].get("code").as_str(), Some("E1001"));
+    // Closed without saving: the disk counts again.
+    c.close(&a);
+    c.set(&main, "import \"a.vow\";\nfn two() -> i64 { one() + 3 }\n");
+    assert!(c.diagnostics(&main).is_empty());
+    c.close(&main);
+    c.request("workspace/symbol", r#"{"query":""}"#).expect("an answer");
+    assert!(c.said[&a].1.is_empty() && c.said[&main].1.is_empty());
+    c.shut_down();
+}
+
+/// The language grows, and a file can be of a newer compiler: what the server does not know, or
+/// has no parser for, does not disturb the rest.
+#[test]
+fn unknown_forms_do_not_disturb_the_rest() {
+    let dir = directory("forms");
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("a.vow"), "");
+    for form in [
+        "derive Eq, Show for Shape;",
+        "store fn cached(n: i64) -> i64 { n }",
+        "module a.b { fn c() -> i64 { 1 } }",
+        "@inline\nfn d(n: i64) -> i64 { n }",
+        "type Alias = Shape;",
+        "fn e(n: i64) -> i64 { while n < 1 { n } }",
+        "fn while.x[T](n: i64) -> i64 { n |> f }",
+        "const LIMIT: i64 = 5;",
+        "\"text",
+        "}}}) fn",
+    ] {
+        let text = format!("{SHAPES}{form}\nfn after(s: Shape, p: geo.Point) -> i64 {{ let q = p; q.x + geo.right(p) + true }}\n");
+        c.set(&uri, &text);
+        let of = |c: &mut Client, method: &str, word: &str, step: usize| {
+            let at = text.rfind(word).expect("the word") + step;
+            c.request(method, &c.at(&uri, at, "")).unwrap_or_else(|e| panic!("{form}: {e:?}"))
+        };
+        let hover = of(&mut c, "textDocument/hover", "q.x", 0);
+        assert!(hover.at(&["contents", "value"]).as_str().is_some_and(|h| h.contains("q: geo.Point")), "{form}: {hover:?}");
+        assert_eq!(of(&mut c, "textDocument/definition", "geo.right", 5).items().len(), 1, "{form}");
+        assert_eq!(of(&mut c, "textDocument/completion", "q.x", 2).get("items").items().len(), 2, "{form}");
+        // The error behind the form is still said.
+        let all = c.diagnostics(&uri);
+        let last = all.iter().map(|d| c.bytes(&text, d.get("range")).start).max();
+        assert_eq!(last, text.rfind("true }"), "{form}: {all:?}");
+    }
+    c.shut_down();
+}
+
+#[test]
+fn formatting() {
+    let dir = directory("formatting");
+    let mut c = Client::start(&dir, "{}", &[]);
+    let uri = c.open(&dir.join("a.vow"), "// é\nfn  f( )->i64{1}\n\nfn g() -> i64 {\n  1\n}\n");
+    let edits = c.request("textDocument/formatting", &c.about(&uri, "")).expect("an answer");
+    assert_eq!(edits.items().len(), 1);
+    let text = &c.texts[&uri].0;
+    let mut new = text.clone();
+    new.replace_range(c.bytes(text, edits.items()[0].get("range")), edits.items()[0].get("newText").as_str().expect("a text"));
+    assert_eq!(new, "// é\nfn f() -> i64 { 1 }\n\nfn g() -> i64 { 1 }\n");
+    c.set(&uri, "fn f( -> i64");
+    assert_eq!(c.request("textDocument/formatting", &c.about(&uri, "")), Ok(Value::Null));
+    c.shut_down();
+}
+
+/// A panic in a request or a check: an answer comes, and the server goes on.
+#[test]
+fn a_panic_is_answered() {
+    let dir = directory("panic");
+    let text = "fn a() -> i64 { true }\nfn b() -> i64 { a() }\nfn c() -> i64 { false }\n";
+    if cfg!(debug_assertions) {
+        let mut c = Client::start(&dir, "{}", &[("VOW_TEST_LSP_PANIC", "textDocument/hover")]);
+        let uri = c.open(&dir.join("a.vow"), text);
+        assert_eq!(c.request("textDocument/hover", &c.at(&uri, 3, "")).expect_err("it panics").0, INTERNAL);
+        assert!(c.request("textDocument/definition", &c.at(&uri, 40, "")).is_ok());
+        assert_eq!(c.diagnostics(&uri).len(), 2);
+        c.shut_down();
+        let mut c = Client::start(&dir, "{}", &[("VOW_TEST_LSP_PANIC", "a")]);
+        let uri = c.open(&dir.join("a.vow"), text);
+        let codes = |all: &[Value]| all.iter().map(|d| d.get("code").as_str().expect("a code").to_string()).collect::<Vec<_>>();
+        let first = codes(&c.diagnostics(&uri));
+        assert_eq!((first.len(), &*first[0]), (2, "E2099"));
+        assert!(c.request("textDocument/hover", &c.at(&uri, 50, "")).is_ok());
+        c.set(&uri, &text.replace("fn a", "fn x").replace("a()", "x()"));
+        assert_eq!(codes(&c.diagnostics(&uri)), [&*first[1], &*first[1]]);
+        c.shut_down();
+        // In the front end, while nobody asks, and when somebody does.
+        let mut c = Client::start(&dir, "{}", &[("VOW_TEST_LSP_PANIC", "text poison")]);
+        let uri = c.open(&dir.join("a.vow"), text);
+        assert_eq!(c.diagnostics(&uri).len(), 2);
+        c.set(&uri, &format!("{text}// poison\n"));
+        assert_eq!(codes(&c.diagnostics(&uri)), ["E2099"]);
+        c.set(&uri, &format!("{text}// more poison\n"));
+        for method in ["hover", "completion", "references", "definition"] {
+            c.request(&format!("textDocument/{method}"), &c.at(&uri, 41, "")).ok();
+        }
+        assert_eq!(codes(&c.diagnostics(&uri)), ["E2099"]);
+        // Another file, and this one without it.
+        let other = c.open(&dir.join("b.vow"), text);
+        assert_eq!(c.diagnostics(&other).len(), 2);
+        c.set(&uri, text);
+        assert_eq!(c.diagnostics(&uri).len(), 2);
+        c.shut_down();
+    }
+}
+
+#[test]
+fn odd_clients() {
+    let dir = directory("odd");
+    let codes = |r: Result<Value, (i64, String)>| r.expect_err("an error").0;
+    // Requests before `initialize`, and no `initialized` after it.
+    let mut c = Client::spawn(&[]);
+    assert_eq!(codes(c.request("textDocument/hover", "{}")), -32002);
+    c.notify("textDocument/didOpen", r#"{"textDocument":{"uri":"file:///x.vow","version":1,"text":"fn"}}"#);
+    c.request("initialize", r#"{"capabilities":{}}"#).expect("it starts");
+    assert_eq!(codes(c.request("initialize", "{}")), -32600);
+    let uri = c.open(&dir.join("a.vow"), "fn f() -> i64 { true }");
+    assert_eq!(c.diagnostics(&uri).len(), 1);
+    // Requests that do not exist, that lack something, and about files that are not open.
+    assert_eq!(codes(c.request("textDocument/nothing", "{}")), -32601);
+    assert_eq!(codes(c.request("$/nothing", "null")), -32601);
+    c.notify("$/nothing", "null");
+    for method in ["hover", "completion", "rename", "codeAction", "definition"] {
+        let method = format!("textDocument/{method}");
+        for params in ["null", "[]", "{}", r#"{"textDocument":{"uri":7}}"#, r#"{"textDocument":{"uri":"file:///nowhere.vow"},"position":{"line":0,"character":0}}"#, &c.about(&uri, "")] {
+            assert_eq!(codes(c.request(&method, params)), -32602, "{method} {params}");
+        }
+        for place in [r#"{"line":-1,"character":0}"#, r#"{"line":0.5,"character":0}"#, r#"{"line":"0"}"#] {
+            assert_eq!(codes(c.request(&method, &c.about(&uri, &format!(r#","position":{place}"#)))), -32602, "{method} {place}");
+        }
+    }
+    // Places outside the text are moved to its end.
+    let far = c.about(&uri, r#","position":{"line":9000000000,"character":9000000000}"#);
+    c.request("textDocument/hover", &far).expect("an answer");
+    // Changes that make no sense.
+    c.notify("textDocument/didChange", r#"{"textDocument":{"uri":"file:///nowhere.vow","version":3},"contentChanges":[{"text":"x"}]}"#);
+    for change in ["null", "[]", "[{}]", r#"[{"range":{"start":{"line":9,"character":9},"end":{"line":0,"character":0}},"text":"fn f() -> i64 { 1 }"}]"#] {
+        c.notify("textDocument/didChange", &format!(r#"{{"textDocument":{{"uri":{},"version":2}},"contentChanges":{change}}}"#, string(&uri)));
+    }
+    c.texts.insert(uri.clone(), (String::new(), 2));
+    // No JSON, no messages, wrong lengths.
+    for bad in ["{", "tru", "\u{1}", "[1", r#"{"a":1}x"#, &"[".repeat(5000)] {
+        assert!(c.send(bad));
+        assert_eq!(c.error_without_id(), -32700, "{bad}");
+    }
+    for bad in ["[]", "1", "{}", r#"{"method":7}"#, r#"[{"jsonrpc":"2.0","id":1,"method":"shutdown"}]"#] {
+        assert!(c.send(bad));
+        assert_eq!(c.error_without_id(), -32600, "{bad}");
+    }
+    assert!(c.raw(b"garbage\r\nContent-Length: abc\r\n\r\n\r\n\r\nContent-Length: 0\r\n\r\n"));
+    assert_eq!(c.error_without_id(), -32700);
+    // An answer to nothing, and ids of all kinds.
+    assert!(c.send(r#"{"jsonrpc":"2.0","id":77,"result":null}"#));
+    assert!(c.send(r#"{"jsonrpc":"2.0","id":"a\"b","method":"shutdown"}"#));
+    assert_eq!(codes(c.request("textDocument/hover", "{}")), -32600);
+    c.notify("exit", "null");
+    assert_eq!(c.wait(), Some(0));
+
+    // `exit` without `shutdown`, and an input that ends.
+    let mut c = Client::spawn(&[]);
+    c.notify("exit", "null");
+    assert_eq!(c.wait(), Some(1));
+    assert_eq!(Client::spawn(&[]).end(), Some(1));
+    let mut c = Client::start(&dir, "{}", &[]);
+    c.open(&dir.join("a.vow"), "fn f() -> i64 { 1 }");
+    c.raw(b"Content-Length: 100\r\n\r\n{\"jsonrpc\"");
+    assert_eq!(c.end(), Some(1));
+}
+
+#[test]
+fn a_huge_message_is_left_out() {
+    let dir = directory("huge");
+    let mut c = Client::start(&dir, "{}", &[]);
+    let uri = c.open(&dir.join("a.vow"), "fn f() -> i64 { true }");
+    let size = vow_lsp::rpc::MAX_MESSAGE + 1;
+    assert!(c.raw(format!("Content-Length: {size}\r\n\r\n").as_bytes()));
+    let piece = vec![b' '; 1 << 20];
+    for _ in 0..size / piece.len() {
+        assert!(c.raw(&piece));
+    }
+    assert!(c.raw(b"x"));
+    assert_eq!(c.error_without_id(), -32600);
+    assert_eq!(c.diagnostics(&uri).len(), 1);
+    // One that is just large is read: comments of some megabytes.
+    let text = format!("{}fn f() -> i64 {{ true }}", "// é a comment\n".repeat(200_000));
+    c.set(&uri, &text);
+    assert_eq!(c.diagnostics(&uri).len(), 1);
+    c.shut_down();
+}
+
+/// The client closes the pipe while the server writes.
+#[test]
+fn a_client_that_is_gone() {
+    use std::io::{Read, Write};
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_vow"))
+        .arg("lsp")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("vow lsp starts");
+    drop(child.stdout.take());
+    let mut input = child.stdin.take().expect("its input");
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#;
+    // It may be gone before it has read this.
+    let _ = write!(input, "Content-Length: {}\r\n\r\n{body}", body.len());
+    let _ = input.flush();
+    let status = child.wait().expect("it ends");
+    let mut said = String::new();
+    child.stderr.take().expect("its errors").read_to_string(&mut said).expect("text");
+    assert_eq!((status.code(), &*said), (Some(1), ""));
+}
+
+/// A request that is cancelled stops, and one about an old text says so. Neither disturbs others.
+#[test]
+fn cancelled_requests_stop() {
+    let dir = directory("cancel");
+    let mut c = Client::start(&dir, "{}", &[]);
+    let path = repository().join("std/tls.vow");
+    let text = std::fs::read_to_string(&path).expect("a file");
+    let uri = c.open(&dir.join("tls.vow"), &text);
+    // The type of a variable in the last declaration.
+    let end = Names::of(text.as_str().into()).binders.last().expect("a variable").at.start;
+    let slow = c.at(&uri, end, "");
+    // An old text: everything has to be checked first, and that takes longer than a change waits.
+    let old = c.ask("textDocument/hover", &slow);
+    c.change(&uri, &[(0..0, "// a\n")]);
+    assert_eq!(c.answer(old).expect_err("an old text").0, -32801);
+    let slow = c.at(&uri, end + 5, "");
+    let first = c.ask("textDocument/hover", &slow);
+    let second = c.ask("textDocument/hover", &slow);
+    let start = std::time::Instant::now();
+    c.notify("$/cancelRequest", &format!(r#"{{"id":{second}}}"#));
+    c.notify("$/cancelRequest", &format!(r#"{{"id":{first}}}"#));
+    c.notify("$/cancelRequest", r#"{"id":"nothing"}"#);
+    assert_eq!(c.answer(first).expect_err("cancelled").0, -32800);
+    assert_eq!(c.answer(second).expect_err("cancelled").0, -32800);
+    let cancelled = start.elapsed();
+    let start = std::time::Instant::now();
+    assert!(c.request("textDocument/hover", &c.at(&uri, end + 5, "")).is_ok());
+    assert!(cancelled < start.elapsed().max(std::time::Duration::from_secs(3)), "{cancelled:?}");
+    c.shut_down();
+}
+
+/// Thousands of changes: what is kept has a limit.
+#[test]
+fn a_long_session_has_bounded_memory() {
+    let resident = |id: u32| -> Option<usize> {
+        let status = std::fs::read_to_string(format!("/proc/{id}/status")).ok()?;
+        status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?.trim().trim_end_matches("kB").trim().parse().ok()
+    };
+    let dir = directory("long");
+    let mut c = Client::start(&dir, "{}", &[]);
+    let start = std::fs::read_to_string(repository().join("std/list.vow")).expect("a file");
+    let uri = c.open(&dir.join("a.vow"), &start);
+    let mut early = None;
+    for i in 0..1500 {
+        // Always another text and another declaration.
+        let text = format!("{start}\nfn extra{i}(n: i64) -> i64 {{ n + {i} }}\nfn more{i}(l: list.List(i64)) -> list.List(i64) {{ l }}\n");
+        c.set(&uri, &text);
+        // An editor asks for the colours of every version.
+        c.request("textDocument/semanticTokens/full", &c.about(&uri, "")).expect("tokens");
+        if i % 10 == 0 {
+            c.request("textDocument/hover", &c.at(&uri, text.len() - 5, "")).ok();
+        }
+        assert!(c.diagnostics(&uri).is_empty());
+        if i == 50 {
+            early = resident(c.id());
+        }
+    }
+    if let (Some(early), Some(late)) = (early, resident(c.id())) {
+        assert!(late < early + 20_000, "{early} kB after 50 changes, {late} kB after 1500");
+    }
+    c.shut_down();
+}
+
+/// The words of the text and what they are.
+#[test]
+fn semantic_tokens() {
+    let dir = directory("tokens");
+    let mut c = Client::start(&dir, "{}", &[]);
+    let text = "// é\ntype T { t(x: i64) } derive (eq)\nproc f(a: T) -> i64 { let b = a.x; g.h(b) + 1 }\nrec { proc r() -> Unit { r() } }\n";
+    let uri = c.open(&dir.join("a.vow"), text);
+    let found = c.request("textDocument/semanticTokens/full", &c.about(&uri, "")).expect("an answer");
+    let lines: Vec<&str> = text.lines().collect();
+    let (mut line, mut unit) = (0, 0);
+    let mut words = Vec::new();
+    for t in found.get("data").items().chunks(5) {
+        let n: Vec<usize> = t.iter().map(|v| usize::try_from(v.as_int().expect("a number")).expect("a number")).collect();
+        (line, unit) = (line + n[0], if n[0] == 0 { unit + n[1] } else { n[1] });
+        let word: String = lines[line].chars().skip(unit).take(n[2]).collect();
+        words.push(format!("{word}:{}{}", vow_lsp::paint::KINDS[n[3]].1, if n[4] == 1 { "!" } else { "" }));
+    }
+    let expected = "// é:comment type:keyword T:type! t:enumMember! x:property! derive:keyword eq:function! proc:keyword f:function! a:parameter! T:type ->:operator \
+                    let:keyword b:variable! =:operator a:parameter x:property b:variable +:operator 1:number \
+                    rec:keyword proc:keyword r:function! ->:operator r:function";
+    assert_eq!(words.join(" "), expected);
+    assert_eq!(c.encoding, Encoding::Utf16);
+    c.shut_down();
+}
+
+/// How long the largest file of the library takes. A measurement, so it is run by hand:
+/// `cargo test --release -p vow-cli --test lsp -- --ignored --nocapture latency`.
+#[test]
+#[ignore = "a measurement"]
+fn latency() {
+    use std::time::{Duration, Instant};
+    fn row(what: &str, mut times: Vec<Duration>) {
+        times.sort();
+        let at = |part: usize| times[(times.len() - 1) * part / 100].as_secs_f64() * 1000.0;
+        println!("| {what} | {} | {:.0} | {:.0} | {:.0} |", times.len(), at(50), at(90), at(100));
+    }
+    let dir = directory("latency");
+    let cache = dir.join("cache");
+    let path = repository().join("std/tls.vow");
+    let text = std::fs::read_to_string(&path).expect("a file");
+    println!("| {} lines | n | median ms | 90 % | longest |\n|---|---|---|---|---|", text.lines().count());
+    // The first time and with what the first left on disk.
+    let variables = [("VOW_CACHE_DIR", cache.to_str().expect("a path"))];
+    let mut client = None;
+    for what in ["open, nothing checked before", "open, checked before"] {
+        let mut c = Client::start(&dir, ALL, &variables);
+        let start = Instant::now();
+        let uri = c.open(&path, &text);
+        assert!(c.diagnostics(&uri).is_empty());
+        row(what, vec![start.elapsed()]);
+        client = Some((c, uri));
+    }
+    let (mut c, uri) = client.expect("a client");
+    let names = Names::of(text.as_str().into());
+    let mut r = Random::new(5);
+    let within: Vec<usize> = names.uses.iter().map(|u| u.at().end).collect();
+    let timed = |c: &mut Client, method: &str, at: usize, more: &str| {
+        let start = Instant::now();
+        c.request(method, &c.at(&uri, at, more)).unwrap_or_else(|e| panic!("{method} at {at}: {e:?}"));
+        start.elapsed()
+    };
+    let mut keys = Vec::new();
+    let (mut broken, mut hover, mut complete) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..60 {
+        // A letter behind a name, which the program does not know then, and away again.
+        let at = *r.pick(&within);
+        c.change(&uri, &[(at..at, "x")]);
+        let start = Instant::now();
+        let mut first = c.request("textDocument/completion", &c.at(&uri, at + 1, ""));
+        while matches!(first, Err((-32801, _))) {
+            first = c.request("textDocument/completion", &c.at(&uri, at + 1, ""));
+        }
+        complete.push(start.elapsed());
+        c.diagnostics(&uri);
+        c.change(&uri, &[(at..at + 1, "")]);
+        let start = Instant::now();
+        assert!(c.diagnostics(&uri).is_empty());
+        keys.push(start.elapsed());
+        // The same without a request in between, and then a hover.
+        c.change(&uri, &[(at..at, "x")]);
+        let start = Instant::now();
+        c.diagnostics(&uri);
+        broken.push(start.elapsed());
+        c.change(&uri, &[(at..at + 1, "")]);
+        hover.push(timed(&mut c, "textDocument/hover", at, ""));
+        c.diagnostics(&uri);
+    }
+    row("keystroke that breaks a declaration, to the diagnostics", broken);
+    row("keystroke that repairs it, to the diagnostics", keys);
+    row("completion right after a keystroke", complete);
+    row("hover right after a keystroke", hover);
+    // Another number in a body: it parses, and the declaration and its users are checked again.
+    let numbers: Vec<usize> = names.tokens.iter().filter(|t| matches!(t.tok, vow_syntax::Tok::Int(_))).map(|t| t.span.end as usize).collect();
+    let (mut values, mut slow) = (Vec::new(), Vec::new());
+    for _ in 0..60 {
+        let at = *r.pick(&numbers);
+        c.change(&uri, &[(at..at, "7")]);
+        let start = Instant::now();
+        c.diagnostics(&uri);
+        values.push(start.elapsed());
+        let name = names.item_at(at).and_then(|i| names.items[i].name.as_ref()).map_or("", |n| &n.0);
+        slow.push((start.elapsed().as_millis(), name));
+        c.change(&uri, &[(at..at + 1, "")]);
+        c.diagnostics(&uri);
+    }
+    row("keystroke in a number, to the diagnostics", values);
+    slow.sort();
+    for (method, more) in [("hover", ""), ("completion", ""), ("signatureHelp", ""), ("definition", ""), ("references", r#","context":{"includeDeclaration":true}"#)] {
+        let times = (0..60).map(|_| timed(&mut c, &format!("textDocument/{method}"), *r.pick(&within), more)).collect();
+        row(method, times);
+    }
+    for method in ["semanticTokens/full", "documentSymbol", "formatting"] {
+        let times = (0..10).map(|_| {
+            let start = Instant::now();
+            c.request(&format!("textDocument/{method}"), &c.about(&uri, "")).expect("an answer");
+            start.elapsed()
+        });
+        row(method, times.collect());
+    }
+    println!("\nThe slowest numbers, in milliseconds: {:?}", slow.iter().rev().take(12).collect::<Vec<_>>());
+    c.shut_down();
+}

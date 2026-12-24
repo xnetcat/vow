@@ -1,9 +1,10 @@
-//! The commands around packages and source files: `vow new`, `add`, `fetch`, `test`, `fmt`
-//! and `expand`. Exit status as for the other commands: 0 success, 1 diagnostics, 2 usage or IO
+//! The commands around packages and source files: `vow new`, `add`, `fetch`, `test`, `fmt`,
+//! `expand`, `query` and `lsp`. Exit status as for the other commands: 0 success, 1 diagnostics, 2 usage or IO
 //! error.
 
 mod expand;
 mod fmt;
+pub mod lsp;
 mod project;
 mod test;
 
@@ -12,7 +13,7 @@ use std::process::ExitCode;
 use crate::complain;
 
 /// The commands handled here.
-pub const NAMES: &[&str] = &["new", "add", "fetch", "test", "fmt", "expand"];
+pub const NAMES: &[&str] = &["new", "add", "fetch", "test", "fmt", "expand", "query", "lsp"];
 
 /// The help text of these commands.
 pub const USAGE: &str = "  vow new NAME
@@ -21,7 +22,9 @@ pub const USAGE: &str = "  vow new NAME
   vow test [FILE...] [--filter TEXT] [--json] [--timeout SECONDS] [--memory MIB] [--jobs N]
            [--no-cache] [--no-recheck] [--no-opt]
   vow fmt FILE... [--check]
-  vow expand FILE";
+  vow expand FILE
+  vow query FILE --at LINE:COL | --symbols [--json]
+  vow lsp";
 
 /// Why a command did not succeed.
 pub enum Failure {
@@ -43,6 +46,8 @@ pub fn run(argv: &[String], usage: &str) -> ExitCode {
         Some("test") => test::test(rest),
         Some("fmt") => fmt::fmt(rest),
         Some("expand") => expand::expand(rest),
+        Some("query") => lsp::query(rest),
+        Some("lsp") => lsp::lsp(rest),
         _ => Err(Failure::Usage("unknown command".into())),
     };
     match done {

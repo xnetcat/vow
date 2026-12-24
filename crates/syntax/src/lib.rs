@@ -273,6 +273,25 @@ fn parse_with(
     implied: &mut Vec<Span>,
     derived: &mut Vec<Derived>,
 ) -> Result<Vec<Decl>, Vec<Diag>> {
+    let (decls, diags) = parse_file_partly(globals, file, src, options, implied, derived);
+    if diags.is_empty() {
+        Ok(decls)
+    } else {
+        Err(diags)
+    }
+}
+
+/// [`parse_file_noting`] and [`parse_file_expanding`] for a file that may be half written: next
+/// to the diagnostics it returns the declarations that have none. One of them can mention a
+/// declaration that is not returned.
+pub fn parse_file_partly(
+    globals: &mut Globals,
+    file: u32,
+    src: &str,
+    options: &ParseOptions,
+    implied: &mut Vec<Span>,
+    derived: &mut Vec<Derived>,
+) -> (Vec<Decl>, Vec<Diag>) {
     let mut diags = Vec::new();
     let tokens = lexer::lex(file, src, &mut diags);
     implied.extend(final_units(&tokens));
@@ -283,12 +302,8 @@ fn parse_with(
         visible: options.visible,
     };
     let decls = resolve::resolve_items(globals, items, resolve::File { src, vis, allow_builtin: options.allow_builtin }, implied, derived, &mut diags);
-    if diags.is_empty() {
-        Ok(decls)
-    } else {
-        diags.sort_by_key(|d| (d.span.start, d.span.end));
-        Err(diags)
-    }
+    diags.sort_by_key(|d| (d.span.start, d.span.end));
+    (decls, diags)
 }
 
 /// Where a block ends with `Unit.unit`, and where the `else` of an `if` is empty but for

@@ -18,6 +18,7 @@ vow-recheck = { path = "../recheck" }
 vow-lower = { path = "../lower" }
 vow-backend = { path = "../backend" }
 vow-ir = { path = "../ir" }
+vow-lsp = { path = "../lsp" }
 
 [dev-dependencies]
 vow-linear = { path = "../linear" }
