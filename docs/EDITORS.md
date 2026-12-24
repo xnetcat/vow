@@ -104,17 +104,17 @@ import are looked for.
 ## How long things take
 
 The server checks again only what changed and what is built on it. In `std/tls.vow`, the largest
-module of the library (2,609 lines, 30 files with what it imports), on a busy machine with twelve
+module of the library (2,740 lines, 30 files with what it imports), on a busy machine with twelve
 threads, in milliseconds:
 
 | | median | nine of ten below |
 |---|---|---|
-| Open, nothing checked before | 1,700 | |
-| Open, checked before | 300 | |
-| Keystroke, until the diagnostics are there | 50 | 100 to 200 |
-| Completion right after a keystroke | 20 | 60 |
+| Open, nothing checked before | 1,700 to 3,000 | |
+| Open, checked before | 300 to 500 | |
+| Keystroke, until the diagnostics are there | 50 to 70 | 100 to 200 |
+| Completion right after a keystroke | 25 | 60 to 125 |
 | Hover right after a keystroke | 25 | 100 |
-| Hover, completion, signature help, definition | below 15 | 50 |
+| Hover, completion, signature help, definition | below 15 | 60 |
 | References in the workspace | 25 | 110 |
 | Formatting | 300 | 500 |
 
