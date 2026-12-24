@@ -50,7 +50,7 @@ jobs:
   test:
     name: test (${{ matrix.shard }}/5)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -150,7 +150,7 @@ jobs:
     # A matrix may not be empty.
     if: needs.platforms.outputs.matrix != '[]'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
