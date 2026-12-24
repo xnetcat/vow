@@ -437,7 +437,42 @@ const waits = async () => {
 
 // ----- `std/http.vow` over TLS: the examples `https_server.vow` (`SERVER`) and `fetch.vow` (`FETCH`) -----
 
+// Whoever sends a record byte by byte, and so never pauses for long, still has only the time for one request, and
+// then the connection ends and the only thread goes on with others. `hurried` gives 300 milliseconds for a read and 900 for a request.
+const drips = async () => {
+  const p = spawn(PEER, ["hurried", ids.p256.chain, ids.p256.key]);
+  running.add(p);
+  const port = await new Promise((up) => p.stdout.once("data", (d) => up(Number(d))));
+  let slow = false;
+  const between = net.createServer((a) => {
+    const b = net.connect(port, "127.0.0.1");
+    b.on("data", (d) => a.write(d)).on("close", () => a.end()).on("error", () => {});
+    a.on("error", () => {}).on("close", () => b.destroy());
+    a.on("data", async (d) => { if (!slow) b.write(d); else for (const x of d) { if (b.destroyed) break; b.write(Buffer.from([x])); await sleep(20); } });
+  });
+  await new Promise((done) => between.listen(0, "127.0.0.1", done));
+  const talk = (port, prepare) => new Promise((done) => {
+    const c = tls.connect({ port, host: "127.0.0.1", servername: "localhost", ca: readFileSync(roots) }, () => {
+      prepare();
+      start = Date.now();
+      c.write(`GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\nx: ${"y".repeat(2000)}\r\n\r\n`);
+    });
+    let start = 0, text = "";
+    c.on("data", (d) => (text += d)).on("error", () => {}).on("close", () => done({ text, took: Date.now() - start }));
+  });
+  const first = talk(between.address().port, () => (slow = true));
+  await sleep(300);
+  const second = talk(port, () => {});
+  const [a, b] = [await first, await second];
+  check("https: a request byte by byte", a.text === "" && a.took >= 800 && a.took < 4000, `${a.took} ${a.text}`);
+  check("https: the next client after it", b.text.startsWith("HTTP/1.1 200 ") && b.text.endsWith("here\n"), b.text);
+  between.close();
+  p.kill();
+  running.delete(p);
+};
+
 const web = async () => {
+  await drips();
   const { SERVER: OURS, FETCH } = process.env;
   const site = async (id, use) => {
     const p = spawn(OURS, [id.chain, id.key]);

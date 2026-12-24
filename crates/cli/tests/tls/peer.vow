@@ -1,6 +1,7 @@
 // The other side in the tests of `std/tls.vow`: `client` and `server` talk to other programs, `memory` attacks
 // handshakes that take place in memory, `late` what comes after one, `known` compares with RFC 8448.
 import "std/tls.vow";
+import "std/http.vow";
 import "std/env.vow";
 import "std/net.vow";
 import "std/random.vow";
@@ -1110,6 +1111,38 @@ proc late() -> Unit {
   }
 }
 
+proc hurried_answer(w: http.Waiting, q: http.Request) -> http.Step {
+  http.drop_request(q);
+  http.Step.go(http.respond(w, http.text(200, "here\n")))
+}
+
+// hurried CERTS KEY: an HTTPS server with one thread, 300 milliseconds for a read and 900 for a request.
+proc hurried(ref a: text.List) -> Unit {
+  let chain = text.nth(a, 1, "");
+  let key = text.nth(a, 2, "");
+  let id = tls.identity(chain, key);
+  Str.drop(chain);
+  Str.drop(key);
+  match id {
+    error(code) => fail("identity", code),
+    ok(id) => match net.listen(net.local(0)) {
+      error(code) => {
+        tls.drop_identity(id);
+        fail("listen", code)
+      },
+      ok(l) => {
+        match net.listener_address(l) {
+          ok(x) => std.print_line(Str.from_i64(net.port(x))),
+          error(code) => fail("address", code),
+        };
+        let l1 = http.Limits.mk(8192, 65536, 100, 1048576, 300000000, 900000000);
+        http.serve_secure(l, id, 1, l1, hurried_answer);
+        Unit.unit
+      },
+    },
+  }
+}
+
 proc main() -> i64 {
   let ok(a) = env.args() else {
     error(code) => {
@@ -1127,6 +1160,8 @@ proc main() -> i64 {
     late()
   } else if c == 'k' {
     schedule()
+  } else if c == 'h' {
+    hurried(a)
   } else {
     client(a)
   }
