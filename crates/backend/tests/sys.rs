@@ -505,9 +505,10 @@ fn files_that_are_waited_for() {
     s.sys(SysOp::Nonblock, &[6, 0x5421, no]);
     poll(&mut s, 99, 3, 1, -1); // POLLNVAL
     let p = s.program(int(7));
-    let want = |port: &str| {
+    // On macOS what is over can be read as well: `POLLHUP | POLLIN`.
+    let want = |port: &str, over: i64| {
         let first = format!("0\n{}\n0\n0\n0\n0\n0\n0\n0\n5\n0\n0\nport {port}\n", 3 | 4i64 << 32);
-        first + "1\n1\n0\n6\n0\n-11\n1\n4\n0\n1\n1\n1\n0\n5\n-11\n0\n0\n0\n0\n1\n0\n16\n0\n2\n32\n16\n"
+        first + &format!("1\n1\n0\n6\n0\n-11\n1\n4\n0\n1\n1\n1\n0\n5\n-11\n0\n0\n0\n0\n1\n0\n{over}\n0\n2\n32\n{over}\n")
     };
     let port = |out: &str| out.lines().find_map(|l| l.strip_prefix("port ").map(String::from)).expect("a port");
 
@@ -515,7 +516,7 @@ fn files_that_are_waited_for() {
     it.world_mut().add_incoming(vec![Event::Pause(3_000_000), Event::Data(b"hello".to_vec()), Event::Silence, Event::Silence]);
     assert_eq!(it.run_main().expect("runs"), Exit::Return(7));
     let out = String::from_utf8(it.take_output()).expect("text");
-    assert_eq!(out, want(&port(&out)));
+    assert_eq!(out, want(&port(&out), 16));
 
     for mode in NATIVE_MODES {
         let program = install(&p, mode);
@@ -532,7 +533,7 @@ fn files_that_are_waited_for() {
         client.read_exact(&mut byte).expect("the question");
         client.write_all(b"hello").expect("send");
         out.read_to_string(&mut text).expect("the rest");
-        assert_eq!(text, want(&port(&text)), "{mode:?}");
+        assert_eq!(text, want(&port(&text), if cfg!(target_os = "macos") { 17 } else { 16 }), "{mode:?}");
         assert_eq!(child.wait().expect("wait").code(), Some(7));
     }
 }

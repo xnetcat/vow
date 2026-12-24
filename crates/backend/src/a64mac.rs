@@ -19,7 +19,10 @@
 //! | socket | datagrams may have 64 KiB, not 9 |
 //! | sendto | a datagram of IPv6 that is too long is an error, and not dropped |
 //! | connect, accept | the time limits of the socket count for these, too |
+//! | connect | after an attempt that failed the next one says why, not that there is a connection |
 //! | accept | the new socket does not wait or not wait because the listener does |
+//! | poll | a listener that has ended is over |
+//! | rt_sigprocmask | a signal that is held back comes, also when the program ignores it |
 //! | shutdown | ends listening, on every handle of the listener |
 //!
 //! Every operation finds its return address saved and `sp + 8` free. It takes the space it needs
@@ -65,6 +68,7 @@ const ECONNABORTED: u64 = 103;
 const ENOTCONN: u64 = 107;
 const EALREADY: u64 = 114;
 const EINPROGRESS: i64 = 115;
+const EISCONN: i64 = 106;
 
 // Of macOS, for `fcntl`:
 const F_SETFD: i64 = 2;
@@ -86,6 +90,9 @@ const TCP_CONNECTION_INFO: i64 = 0x106;
 const TCPS_LISTEN: u64 = 1;
 const POLLIN: i64 = 1;
 const POLLOUT: i64 = 4;
+const POLLHUP: i64 = 16;
+/// How long `poll` waits for a listener at a time, in milliseconds: the end of listening does not wake it.
+const SLICE: i64 = 20;
 
 /// The most bytes that Linux reads or writes at once.
 const MOST: i64 = 0x7FFF_F000;
@@ -106,7 +113,7 @@ pub(crate) struct Shared {
     /// Turns the address of a socket at `x1`, `x2` bytes long, into one for macOS at `x6`: `x1` and
     /// `x2` are for that one. `x7` is 0, or minus the number of an error. Destroys `x8`-`x10`.
     address: Label,
-    /// `x0` = whether the socket `x0` is a listener: 1, or 0, or an error.
+    /// `x0` = whether the socket `x0` is a listener: 1, or 0, or an error. If it is none, `x9` is the state of the connection.
     listens: Label,
     /// What Linux looks at first in the name of a file, `x0`: whether its directory is there. `x0` is 0
     /// or an error, `x1` says what the last part of the name is ([`DOT`] ...), and the [`NAME`] bytes
@@ -212,7 +219,7 @@ pub(crate) fn shared(rt: &mut Runtime, asm: &mut Asm) {
     if has(&[SysOp::Connect, SysOp::Bind, SysOp::Sendto]) {
         address(rt, asm);
     }
-    if has(&[SysOp::Accept, SysOp::Shutdown]) {
+    if has(&[SysOp::Accept, SysOp::Shutdown, SysOp::Poll]) {
         listens(rt, asm);
     }
     if has(&[SysOp::Open, SysOp::Rename, SysOp::Mkdir, SysOp::Rmdir]) {
@@ -743,12 +750,16 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
             linux_address(asm);
         }
         SysOp::Setsockopt => set_option(rt, asm),
-        SysOp::Poll => rt.checked(asm, "_poll"),
+        SysOp::Poll => poll(rt, asm),
         SysOp::Pipe => {
             // The one flag there is: both ends are closed when the program runs another. [16]: the ends
             let failed = asm.label();
             asm.add_imm(SP, SP, -32);
             asm.put(store(Mem::X, 0, SP, 16));
+            asm.put(a64::logic_imm(Logic::And, 9, 1, !(1 << SOCK_CLOEXEC)));
+            asm.mov_imm(0, -EINVAL);
+            asm.jump_not_zero(9, failed);
+            asm.put(load(Mem::X, 0, SP, 16));
             rt.checked(asm, "_pipe");
             asm.jump_not_zero(0, failed);
             for end in [0, 4] {
@@ -762,20 +773,41 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
             asm.add_imm(SP, SP, 32);
         }
         SysOp::Nonblock => {
-            let waits = asm.label();
+            let (waits, done, out) = (asm.label(), asm.label(), asm.label());
+            // [16]: the descriptor, [24]: whether not to wait
+            asm.add_imm(SP, SP, -32);
             asm.put(load(Mem::W, 9, 2, 0));
+            keep(asm, 0, 9, 16);
             asm.jump_zero(9, waits);
             asm.mov_imm(9, O_NONBLOCK as i64);
             asm.bind(waits);
-            asm.add_imm(SP, SP, -16);
             fcntl(rt, asm, F_SETFL);
-            asm.add_imm(SP, SP, 16);
+            asm.jump_not_zero(0, out);
+            back(asm, 0, 9, 16);
+            asm.mov_imm(10, 0);
+            asm.jump_zero(9, done);
+            // Now it is the program that wants it so, and not `accept`: its mark goes. What is no socket has none.
+            asm.put(store(Mem::X, 10, SP, 24));
+            asm.mov_imm(1, SOL_SOCKET);
+            asm.mov_imm(2, SO_NOSIGPIPE);
+            asm.add_imm(3, SP, 24);
+            asm.mov_imm(4, 4);
+            rt.function(asm, "_setsockopt");
+            asm.bind(done);
+            asm.mov_imm(0, 0);
+            asm.bind(out);
+            asm.add_imm(SP, SP, 32);
         }
         SysOp::Sigmask => {
             // The numbers of the ways are one higher, and those of the first signals the same.
+            asm.add_imm(SP, SP, -80);
+            keep(asm, 0, 1, 16);
+            swap_ignored(rt, asm);
+            back(asm, 0, 1, 16);
             asm.add_imm(0, 0, 1);
             asm.mov_imm(2, 0);
             rt.checked(asm, "_sigprocmask");
+            asm.add_imm(SP, SP, 80);
         }
         SysOp::Sigwait => {
             // It gives the number of an error, and the signal in memory.
@@ -1538,7 +1570,7 @@ fn wait(rt: &mut Runtime, asm: &mut Asm, events: i64, [handle, time, poll]: [i64
 }
 
 fn connect(rt: &mut Runtime, asm: &mut Asm) {
-    let [valid, at_once, waiting, over, restore, out] = std::array::from_fn(|_| asm.label());
+    let [valid, at_once, waiting, over, restore, connected, out] = std::array::from_fn(|_| asm.label());
     // [16]: the address, [144]: the socket, [152]: the length of the address, [160]: a time,
     // [176]: a length or `struct pollfd`, [184]: the flags of the socket, [192]: the result
     asm.add_imm(SP, SP, -208);
@@ -1590,8 +1622,135 @@ fn connect(rt: &mut Runtime, asm: &mut Asm) {
     asm.jump(out);
     asm.bind(at_once);
     call(rt, asm);
+    // After an attempt that failed while nobody waited, macOS says that the socket is connected.
+    asm.put(addsub_imm(false, true, ZR, 0, EISCONN as u64));
+    asm.jump_if(Cc::Ne, out);
+    asm.put(load(Mem::X, 0, SP, 144));
+    asm.mov_imm(1, SOL_SOCKET);
+    asm.mov_imm(2, SO_ERROR);
+    socket_option(rt, asm, 192, 4, 176);
+    asm.jump_not_zero(0, connected);
+    asm.put(load(Mem::W, 9, SP, 192));
+    asm.jump_zero(9, connected);
+    asm.call(rt.shared.named);
+    asm.jump(out);
+    asm.bind(connected);
+    asm.mov_imm(0, -EISCONN);
     asm.bind(out);
     asm.add_imm(SP, SP, 208);
+}
+
+/// `poll(x0, x1, x2)`
+///
+/// On Linux a listener that has ended is ready at once. Here `poll` says nothing about it, whether it ends before or
+/// meanwhile. So when there is nothing to read, this looks at the first descriptor: one without a connection is over, and at one that
+/// listens it looks again every [`SLICE`].
+fn poll(rt: &mut Runtime, asm: &mut Asm) {
+    let [look, listener, timed, slice, wait, over, out] = std::array::from_fn(|_| asm.label());
+    // [16]: the descriptors and their number, [32]: the time in milliseconds, less than 0 for no limit, [40]: when
+    // it is over for a listener, in nanoseconds, or 0
+    asm.add_imm(SP, SP, -48);
+    keep(asm, 0, 1, 16);
+    keep(asm, 2, ZR, 32);
+    asm.put(load(Mem::H, 9, 0, 4));
+    asm.put(a64::cmp_imm(9, POLLIN as u64));
+    asm.jump_if(Cc::Ne, wait);
+    asm.mov_imm(2, 0);
+    rt.checked(asm, "_poll");
+    asm.jump_not_zero(0, out);
+    asm.bind(look);
+    asm.put(load(Mem::X, 9, SP, 16));
+    asm.put(load(Mem::W, 0, 9, 0));
+    asm.call(rt.shared.listens);
+    asm.jump_bit(true, 0, 63, wait); // nothing of TCP
+    asm.put(a64::cmp_imm(9, TCPS_LISTEN));
+    asm.jump_if(Cc::Eq, listener);
+    asm.jump_if(Cc::Hi, wait);
+    asm.put(load(Mem::X, 9, SP, 16));
+    asm.mov_imm(10, POLLHUP);
+    asm.put(store(Mem::H, 10, 9, 6));
+    asm.mov_imm(0, 1);
+    asm.jump(out);
+
+    asm.bind(listener);
+    asm.mov_imm(2, SLICE);
+    asm.put(load(Mem::X, 9, SP, 32));
+    asm.jump_bit(true, 9, 63, slice);
+    asm.mov_imm(0, 8); // CLOCK_UPTIME_RAW
+    rt.function(asm, "_clock_gettime_nsec_np");
+    back(asm, 10, 9, 32);
+    asm.mov_imm(11, 1_000_000);
+    asm.jump_not_zero(9, timed);
+    asm.put(a64::madd(false, 9, 10, 11, 0));
+    asm.put(store(Mem::X, 9, SP, 40));
+    asm.bind(timed);
+    asm.put(a64::addsub(true, true, 9, 9, 0, Shift::Lsl, 0));
+    asm.jump_if(Cc::Le, over);
+    asm.add_imm(9, 9, 999_999);
+    asm.put(a64::udiv(9, 9, 11));
+    asm.mov_imm(2, SLICE);
+    asm.put(a64::cmp(9, 2));
+    asm.put(a64::select(a64::Else::Same, 2, 9, 2, Cc::Lo));
+    asm.bind(slice);
+    back(asm, 0, 1, 16);
+    rt.checked(asm, "_poll");
+    asm.jump_zero(0, look);
+    asm.jump(out);
+    asm.bind(over);
+    asm.mov_imm(0, 0);
+    asm.jump(out);
+
+    asm.bind(wait);
+    back(asm, 0, 1, 16);
+    asm.put(load(Mem::X, 2, SP, 32));
+    rt.checked(asm, "_poll");
+    asm.bind(out);
+    asm.add_imm(SP, SP, 48);
+}
+
+/// Before the signals of the set at `x1` are held back (`x0` is 0) or let through again: those that the program ignores, because whoever
+/// started it does (a shell for `program &`), are thrown away here even while they are held back, and `sigwait` never sees them. On
+/// Linux it does. So they have a function that does nothing for as long, which nobody calls. Uses 48 bytes from `sp + 32` on.
+fn swap_ignored(rt: &mut Runtime, asm: &mut Asm) {
+    const SIG_IGN: i64 = 1;
+    let [hold, chosen, each, nothing, done] = std::array::from_fn(|_| asm.label());
+    // [32]: the signals that are left, [40]: the number of this one, [48]: what is to be replaced by what, [64]: struct sigaction
+    asm.put(load(Mem::X, 11, 1, 0));
+    asm.put(store(Mem::X, 11, SP, 32));
+    asm.address(9, nothing);
+    asm.mov_imm(10, SIG_IGN);
+    asm.jump_zero(0, hold);
+    keep(asm, 9, 10, 48);
+    asm.jump(chosen);
+    asm.bind(hold);
+    keep(asm, 10, 9, 48);
+    asm.bind(chosen);
+    asm.bind(each);
+    asm.put(load(Mem::X, 9, SP, 32));
+    asm.jump_zero(9, done);
+    asm.add_imm(10, 9, -1);
+    asm.put(a64::logic(Logic::And, false, 10, 9, 10, Shift::Lsl, 0));
+    for one in a64::zeros_below(0, 9) {
+        asm.put(one);
+    }
+    asm.add_imm(0, 0, 1);
+    keep(asm, 10, 0, 32);
+    asm.mov_imm(1, 0);
+    asm.add_imm(2, SP, 64);
+    rt.function(asm, "_sigaction");
+    asm.put(load(Mem::X, 9, SP, 64));
+    back(asm, 10, 11, 48);
+    asm.put(a64::cmp(9, 10));
+    asm.jump_if(Cc::Ne, each);
+    keep(asm, 11, ZR, 64);
+    asm.put(load(Mem::X, 0, SP, 40));
+    asm.add_imm(1, SP, 64);
+    asm.mov_imm(2, 0);
+    rt.function(asm, "_sigaction");
+    asm.jump(each);
+    asm.bind(nothing);
+    asm.put(a64::RET);
+    asm.bind(done);
 }
 
 /// `accept4(x0, NULL, NULL, x3)`
@@ -1601,8 +1760,6 @@ fn connect(rt: &mut Runtime, asm: &mut Asm) {
 /// becomes one that does not wait, with a mark that says so: [`SO_NOSIGPIPE`], which means nothing where
 /// `SIGPIPE` is ignored.
 fn accept(rt: &mut Runtime, asm: &mut Asm) {
-    /// How long `poll` waits at a time, in milliseconds: the end of listening does not wake it.
-    const SLICE: i64 = 20;
     /// Seconds: a longer limit is this one.
     const LONGEST: i64 = 2_000_000_000;
     let [no_limit, marked, again, poll, over, now, failed, ended, taken, inherited, out] = std::array::from_fn(|_| asm.label());
@@ -1707,6 +1864,13 @@ fn accept(rt: &mut Runtime, asm: &mut Asm) {
     asm.jump(out);
     asm.bind(now);
     accept(rt, asm);
+    asm.put(addsub_imm(false, true, ZR, 0, EAGAIN as u64));
+    asm.jump_if(Cc::Ne, failed);
+    // The same when the program does not want to wait.
+    asm.put(load(Mem::X, 0, SP, 16));
+    asm.call(rt.shared.listens);
+    asm.jump_zero(0, ended);
+    asm.jump(over);
     asm.bind(failed);
     asm.put(addsub_imm(false, true, ZR, 0, ECONNABORTED));
     asm.jump_if(Cc::Ne, out);

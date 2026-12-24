@@ -178,6 +178,38 @@ proc t.serve(ref cert: Str, ref key: Str, grace: i64) -> i64 {
   0
 }
 
+// The end of listening wakes who waits with a token, and is told to who comes later. Before that, a listener that once had a limit
+// of time gives each connection to one of those who wait, and the others still hear their token.
+proc t.ends() -> i64 {
+  let l = t.listener();
+  let port = t.port(net.listener_address(l));
+  net.set_accept_timeout(l, 1000000);
+  io.print_i64(t.opened(net.accept(l)));
+  net.set_accept_timeout(l, 0);
+  let s = task.new();
+  let start = time.monotonic();
+  let taken = task.all(i64, 4, 4, proc(i: i64) => if i == 0 {
+    loop (k: i64 = 0) -> Unit { if k < 20 { io.close(t.dial(port)); time.sleep(1000000); continue(k + 1) } else { break(Unit.unit) } }
+    time.sleep(30000000);
+    task.stop(s);
+    0
+  } else {
+    loop (n: i64 = 0) -> i64 { match net.accept_until(l, s) { ok(h) => { io.close(h); continue(n + 1) } error(code) => break(n + 1000 * code) } }
+  });
+  io.print_i64(vec.fold(i64, i64, taken, 0, fn(a: i64, ref x: i64) => a + x));
+  vec.drop(i64, taken);
+  task.drop(s);
+  let s = task.new_for(20000000000);
+  let codes = task.all(i64, 4, 4, proc(i: i64) => if i == 0 { time.sleep(30000000); net.stop_listening(l); 0 } else { t.opened(net.accept_until(l, s)) });
+  io.print_i64(vec.fold(i64, i64, codes, 0, fn(a: i64, ref x: i64) => a + x));
+  vec.drop(i64, codes);
+  io.print_i64(t.opened(net.accept_until(l, s)));
+  task.drop(s);
+  net.close_listener(l);
+  std.print_line(if time.monotonic() - start < 10000000000 { "in time" } else { "too late" });
+  0
+}
+
 // Two signals: the first stops the token, and the second ends the program.
 proc t.signal() -> i64 {
   let s = task.new();
@@ -201,7 +233,7 @@ proc main() -> i64 {
       let cert = text.nth(args, 2, "");
       let key = text.nth(args, 3, "");
       text.drop_list(args);
-      let r = if Str.eq(what, "sockets") { t.sockets() } else if Str.eq(what, "connect") { t.connect() } else if Str.eq(what, "signal") { t.signal() }
+      let r = if Str.eq(what, "sockets") { t.sockets() } else if Str.eq(what, "connect") { t.connect() } else if Str.eq(what, "signal") { t.signal() } else if Str.eq(what, "ends") { t.ends() }
         else { t.serve(cert, key, option.or(i64, text.parse_i64(grace), 0) * 1000000) };
       Str.drop(what);
       Str.drop(grace);

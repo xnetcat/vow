@@ -28,6 +28,20 @@ fn everything_that_waits_for_a_socket() {
     }
 }
 
+/// On macOS nothing wakes who waits for a listener when it ends, and a listener with a limit of time does not wait by itself.
+#[test]
+fn the_end_of_listening() {
+    for target in NATIVE {
+        let ran = run(tasks().command(target).arg("ends"), b"");
+        assert_eq!(
+            (ran.text(), ran.status),
+            ("11\n375020\n66\n22\nin time\n", Some(0)),
+            "{target:?}: {}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+}
+
 /// Linux leaves a connection for which a listener has no room without an answer; others refuse it.
 #[test]
 #[cfg(target_os = "linux")]
@@ -50,7 +64,11 @@ struct Running {
 
 impl Running {
     fn start(target: Target, args: &[&str]) -> Running {
-        let mut child = tasks().command(target).args(args).stdout(Stdio::piped()).spawn().expect("start");
+        Running::of(tasks().command(target).args(args))
+    }
+
+    fn of(command: &mut Command) -> Running {
+        let mut child = command.stdout(Stdio::piped()).spawn().expect("start");
         let out = BufReader::new(child.stdout.take().expect("piped"));
         Running { child, out }
     }
@@ -99,6 +117,25 @@ fn the_second_signal_ends_the_program() {
             p.signal(second);
             assert_eq!(p.end(), (None, Some(number), String::new()), "{target:?} {first} {second}");
         }
+    }
+}
+
+/// A shell that starts a program with `&` has it ignore SIGINT. Who asks for signals hears it all the same, and it is ignored again afterwards.
+#[test]
+fn a_signal_that_was_ignored() {
+    for target in NATIVE {
+        let there = tasks().command(target);
+        let mut shell = Command::new("sh");
+        shell.args(["-c", "trap '' INT; exec \"$0\" \"$@\""]).arg(there.get_program()).args(there.get_args()).arg("signal");
+        let mut p = Running::of(&mut shell);
+        assert_eq!(p.line(), "ready");
+        p.signal("INT");
+        assert_eq!(p.line(), "stopped", "{target:?}");
+        std::thread::sleep(Duration::from_millis(100));
+        p.signal("INT");
+        std::thread::sleep(Duration::from_millis(100));
+        p.signal("TERM");
+        assert_eq!(p.end(), (None, Some(15), String::new()), "{target:?}");
     }
 }
 
