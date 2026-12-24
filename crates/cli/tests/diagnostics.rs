@@ -56,7 +56,7 @@ fn a_variable_never_consumed_says_where_its_scope_ends_and_how_to_consume_it() {
 
 #[test]
 fn a_buffer_never_consumed_says_how_to_free_it() {
-    let d = diags("proc f(n: i64, b: Bytes(n)) -> i64 {\n  let s = \"x\";\n  let c = Str.to_bytes(s);\n  n\n}\n");
+    let d = diags("proc f(n: i64, b: Bytes(n)) -> i64 {\n  let s = Str.concat(\"x\", \"y\");\n  let c = Str.to_bytes(s);\n  n\n}\n");
     assert_eq!(
         d,
         [
@@ -70,6 +70,9 @@ fn a_buffer_never_consumed_says_how_to_free_it() {
             "hint: free it with `Bytes.drop(n, ..)`, return it or pass it on",
         ]
     );
+    // The length of a literal is a number.
+    let d = diags("proc f() -> i64 {\n  let c = Str.to_bytes(\"xyz\");\n  0\n}\n");
+    assert_eq!(d[3], "hint: free it with `Bytes.drop(3, ..)`, return it or pass it on");
 }
 
 #[test]
