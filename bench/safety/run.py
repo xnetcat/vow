@@ -140,7 +140,7 @@ class Dotnet:
 
 def build_command(column, src, out, dotnet):
     if column == "Vow":
-        return [VOW, "build", src, "--target", "linux-x86_64", "-o", out]
+        return [VOW, "build", src, "-o", out]
     if column in ("C", "C+san"):
         san = ["-fsanitize=address,undefined"] if column == "C+san" else []
         return ["clang", "-O2", *san, "-pthread", src, "-o", out]

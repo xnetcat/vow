@@ -2,8 +2,8 @@
 
 Vow is a programming language written by AI agents. Every program is checked by a small
 dependent type theory before it is compiled, and proofs are ordinary terms of that theory.
-The compiler emits WebAssembly modules and x86-64 Linux executables directly, with no external
-toolchain. There is no garbage collector.
+The compiler emits WebAssembly modules and executables for x86-64 Linux, ARM64 Linux and ARM64 macOS
+directly, with no external toolchain. There is no garbage collector.
 
 This document is the contract between the parser, the checkers and the backends. To learn to
 write programs, read [`AGENT_GUIDE.md`](AGENT_GUIDE.md) first. Longer material on one area has its
@@ -11,7 +11,7 @@ own document:
 
 | Document | What it has |
 |---|---|
-| [`LIBRARY.md`](LIBRARY.md) | vectors, lists, maps, sorting |
+| [`LIBRARY.md`](LIBRARY.md) | containers and sorting, text and packed data, numbers and dates, programs |
 | [`IO.md`](IO.md) | files, streams, time, random numbers, the network, HTTP |
 | [`FLOATS.md`](FLOATS.md) | `f64`, its text and its functions |
 | [`THREADS.md`](THREADS.md) | `par let`, `spawn`, channels, `std/shared.vow`, `std/par.vow`, servers, and why they are sound |
@@ -292,9 +292,10 @@ your own is `./std/fs.vow`; an unknown module is `E4002`). Every name a module `
 declares is `NAME` or starts with `NAME.`, and the prefix `std` is reserved (`E1011`). A module
 may contain `builtin` declarations; its axioms count as library laws.
 
-The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`
+The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,
+`ordmap`, `encoding`, `url`, `regex`, `csv`, `gzip`, `bigint`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`
 ([`LIBRARY.md`](LIBRARY.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
-([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `par`
+([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `shared`, `par`
 ([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)).
 
 ### 4.3 Packages
@@ -711,7 +712,7 @@ both checkers like the rest of the program, so nothing about `derive` has to be 
 
 1. **By name.** Nothing is looked up: a field of a type `D` calls `D.eq`, whoever wrote it, and the error `E1041` names the
    field and the function when there is none. For the types of the library it is the function that the module
-   has, such as `vec.eq`, `map.clone` or `Str.drop`. A field of a function type cannot be compared, hashed or shown (`E1042`).
+   has, such as `vec.eq`, `map.clone`, `Str.drop` or `decimal.compare` (by value, so 1.50 is equal to 1.5). A field of a function type cannot be compared, hashed or shown (`E1042`).
 2. **Type parameters become arguments**, one function for each, after the values:
    `type Pair(A: Own, B: Own) : Own { .. } derive (eq)` gives
    `Pair.eq(A, B, ref a, ref b, eq_A: (ref a: A, ref b: A) -> Bool, eq_B: ..)`. `free` and `clone` have none for a parameter
@@ -1240,7 +1241,7 @@ Only code reachable from `proc main() -> i64` and from the exports is compiled. 
 every run-time value is an `i64`, `Bool`, `Unit`, `f64`, a builtin type such as `Str` or `Array`, or a
 data type, linear or not; functions appear only as arguments that are compiled away (5.5), and as
 values of the types of `std/fun.vow` (5.7).
-`main`'s result is the process exit status on Linux (low 8 bits) and the return value of the
+`main`'s result is the exit status of a native program (low 8 bits) and the return value of the
 exported `main` in WebAssembly. A file without a `main` is a library; a `main` of any other type is
 an error (`E3002`), which `vow check` reports, too. Evaluation is strict and left to right.
 
@@ -1333,21 +1334,29 @@ Lowering (`crates/lower`) does this:
 
 ### 9.5 Targets and optimisation
 
-| | `linux-x86_64` | `wasm` in Node | `wasm` in a browser |
-|---|---|---|---|
-| Streams, arguments, environment | yes | yes | those given to `loadVow` |
-| Files and directories | yes | yes | `io.unsupported()` |
-| Clocks, random bytes | yes | yes | yes |
-| Waiting | yes | yes | in a worker |
-| Sockets, so `net` and `http` | yes | `io.unsupported()` | `io.unsupported()` |
-| `extern proc` | `E3900` when reached | yes | yes |
-| `export` | no effect | yes | yes |
-| `spawn`, channels | yes | `E3050` | `E3050` |
-| `par let` | in threads | runs in order | runs in order |
+| | `linux-x86_64` | `linux-arm64`, `macos-arm64` | `wasm` in Node | `wasm` in a browser |
+|---|---|---|---|---|
+| Streams, arguments, environment | yes | yes | yes | those given to `loadVow` |
+| Files and directories | yes | yes | yes | `io.unsupported()` |
+| Clocks, random bytes | yes | yes | yes | yes |
+| Waiting | yes | yes | yes | in a worker |
+| Sockets, so `net` and `http` | yes | yes | `io.unsupported()` | `io.unsupported()` |
+| `extern proc` | `E3900` when reached | `E3900` when reached | yes | yes |
+| `export` | no effect | no effect | yes | yes |
+| `spawn`, channels | yes | `E3050` | in workers | in workers, on a page that may share memory |
+| `par let` | in threads | runs in order | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
+
+Every target can be built on every machine. Without `--target`, `vow build` makes a program for the
+machine it runs on, as `vow run` and `vow test` do. An executable for Linux is static. One for
+macOS needs macOS 11 or later, uses only `libSystem`, and has an ad-hoc signature, which the system
+demands of every program for ARM64; a changed byte in it makes the system refuse to start it.
+[`internals/arm64.md`](internals/arm64.md) lists the few things of macOS that show through.
 
 `vow build --target web` writes a page: the module, the JavaScript that runs it and `index.html`
 ([`WEB.md`](WEB.md)). A WebAssembly module needs an engine with multi-value functions, saturating
-conversions, bulk memory and, unless built with `--no-simd`, `simd128`.
+conversions, bulk memory and, unless built with `--no-simd`, `simd128`. Only a program that reaches a `spawn` or
+a channel, or a `par let` and is built with `--threads`, needs shared memory and atomic instructions, too
+([`THREADS.md`](THREADS.md), section 5).
 
 `vow build` optimises by default; `--no-opt` turns it off. As long as the stack and the memory are
 enough, optimisation never changes what a program prints, what `main` returns, or whether it ends:
@@ -1356,7 +1365,7 @@ a recursion needs, because it turns some recursion into loops. One that is too d
 may then give its result, and one without an end may run for ever, where without optimisation it
 ends with a stack overflow. Do not count on either.
 
-Loops become vector loops on their own ([`VECTORS.md`](VECTORS.md)). Optimised code has no bounds
+Loops become vector loops on their own ([`VECTORS.md`](VECTORS.md)), but not yet on ARM64. Optimised code has no bounds
 checks, since every index is proved; a program with axioms of its own gets them back.
 
 ### 9.6 Checking and trust
@@ -1372,8 +1381,8 @@ README lists all that is trusted.
 
 ```sh
 vow check FILE [--json] [--no-cache] [--no-recheck]
-vow build FILE --target wasm|linux-x86_64 [-o OUT] [--json] [--no-opt] [--no-simd] [--no-cache] [--no-recheck]
-vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH]
+vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--threads] [--no-cache] [--no-recheck]
+vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
 vow run FILE [--no-opt] [--no-simd] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--no-cache] [--no-recheck] [--no-opt]
 vow fmt FILE... [--check]
@@ -1392,8 +1401,8 @@ read or the executable cannot be started.
 Without files: every `.vow` file of the current package that declares `test.*`, excluding nested
 packages and hidden directories. The tests of a file are the `proc test.NAME() -> Bool` it declares
 itself, not those it imports; anything else it declares as a function under `test.` is `E4028`.
-Each file is checked on its own, each test is its own linux-x86_64 executable and process (`main`
-is not part of it), with standard input empty, 30 s, 2048 MiB of address space and at most four at
+Each file is checked on its own, each test is its own executable and process (`main` is not part of
+it), with standard input empty, 30 s, 2048 MiB of memory (on Linux of address space) and at most four at
 a time by default; 64 KiB of each output stream is kept. A test fails when it returns `false`, times
 out, overflows the stack, runs out of memory, trips a bounds check or ends in any other way. Exit
 status 1 when a test fails or a file does not check. `--json`: `{"ok", "passed", "failed",
@@ -1615,12 +1624,13 @@ code is missing here):
 | `E3014` | An `extern proc` whose signature the host interface does not allow (9.4) |
 | `E3015` | An `export` function whose signature or name the host interface does not allow (9.4) |
 | `E3016` | A parameter ranging over linear types (`Own`) at run time: no polymorphism over linear types |
-| `E3050` | `spawn` or a channel in a program built for WebAssembly, which has one thread |
+| `E3050` | `spawn` or a channel in a program for a target without threads, which ARM64 is for now |
 | `E3055` | An `export` function with a linear parameter or result whose type depends on another parameter |
 | `E3056` | An `export` function with more than one linear parameter besides strings |
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
 | `E3058` | A program without the exports `page.start`, `page.step` and `page.stop`, or with ones that do not fit together, built with `--target web` |
-| `E3900` | An `extern proc` in a program built for linux-x86_64 |
+| `E3060` | A page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait |
+| `E3900` | An `extern proc` in a program built for a native target |
 | `E3999` | Lowering produced an invalid program (a compiler bug) |
 | `E4001` | An import cycle |
 | `E4002` | An imported file that does not exist or cannot be read |
@@ -1656,12 +1666,13 @@ code is missing here):
   together (5.3 shows what to write instead).
 - Pure functions that are stored or returned (procs can be, 5.7); traits, type classes, overloading, methods; tuples;
   mutation, exceptions, early `return`.
-- Integer types other than `i64` (narrow arrays store them narrowly), no unsigned or big integers,
-  no characters (a byte is an `i64`), no Unicode type.
+- Integer types other than `i64` (narrow arrays store them narrowly, `std/bigint.vow` has whole
+  numbers of any size), no characters (a byte is an `i64`), no Unicode type.
 - In `auto`: induction, recursive functions, division by a number that may be negative, products
   of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, against endless loops in a `proc` and against stack overflow.
-- Native targets other than x86-64 Linux; threads and sockets in WebAssembly.
+- Native targets other than x86-64 Linux, ARM64 Linux and ARM64 macOS; threads on ARM64; sockets
+  in WebAssembly.
 
 ## Reference: every operator, builtin and form
 

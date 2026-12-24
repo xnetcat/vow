@@ -167,6 +167,16 @@ fn library(head: &str, op: Op) -> Option<(String, String)> {
         ("http.Response", Op::Free) => one("http.drop_response"),
         ("tls.Identity", Op::Free) => one("tls.drop_identity"),
         ("tls.Identity", Op::Clone) => one("tls.clone_identity"),
+        ("csv.Row", Op::Free) => one("csv.free_row"),
+        // They have no `drain` yet: elements that a proc frees are E1041.
+        ("deque.Deque" | "heap.Heap" | "ordmap.Map", Op::Free) => Some((format!("{}.free", module_of(head)?), format!("{}.drain", module_of(head)?))),
+        ("set.Set" | "intset.Set" | "url.Url", Op::Free)
+        | ("bigint.Int" | "decimal.Dec" | "semver.Version" | "regex.Regex", Op::Free)
+        | ("bigint.Int" | "decimal.Dec", Op::Clone | Op::Eq)
+        | ("uuid.Uuid", Op::Eq) => one(&format!("{}.{}", module_of(head)?, op.name())),
+        ("bigint.Int" | "decimal.Dec" | "semver.Version" | "uuid.Uuid" | "calendar.Moment", Op::Cmp) => {
+            one(&format!("{}.compare", module_of(head)?))
+        }
         ("vec.Vec", Op::Free) => Some(("vec.free_all".into(), "vec.drain".into())),
         ("list.List", Op::Free) => Some(("list.free_all".into(), "list.drain".into())),
         ("map.Map" | "intmap.Map" | "table.Table", Op::Free) => Some((format!("{module}.free"), format!("{module}.drain"))),
@@ -182,9 +192,9 @@ fn library(head: &str, op: Op) -> Option<(String, String)> {
 /// The module that a program imports for the name of the library `name`.
 fn module_of(name: &str) -> Option<&str> {
     let module = name.split('.').next()?;
-    const MODULES: [&str; 18] = [
-        "chan", "float", "fs", "fun", "hash", "html", "http", "intmap", "io", "json", "list", "map", "net", "option", "site", "table", "tls",
-        "vec",
+    const MODULES: [&str; 31] = [
+        "bigint", "calendar", "chan", "csv", "decimal", "deque", "float", "fs", "fun", "hash", "heap", "html", "http", "intmap", "intset", "io",
+        "json", "list", "map", "net", "option", "ordmap", "regex", "semver", "set", "site", "table", "tls", "url", "uuid", "vec",
     ];
     MODULES.contains(&module).then_some(module)
 }

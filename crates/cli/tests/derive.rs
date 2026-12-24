@@ -205,3 +205,61 @@ type C : Own { c(t: table.Table(Str, Str)) } derive (show)
     let o = vow(&["check", s(&file)]);
     assert!(o.status == Some(1) && o.stderr.contains("field `h` needs `io.Handle.free`, which does not exist"), "{}", o.stderr);
 }
+
+/// Containers, numbers and names of the library: `eq` and `cmp` of a number go by its value, so 1.50 is 1.5.
+#[test]
+fn containers_and_numbers_of_the_library() {
+    let dir = TempDir::new("derive-containers");
+    let file = dir.path("a.vow");
+    let text = r#"import "std/deque.vow";
+import "std/heap.vow";
+import "std/set.vow";
+import "std/intset.vow";
+import "std/ordmap.vow";
+import "std/url.vow";
+import "std/bigint.vow";
+import "std/decimal.vow";
+import "std/semver.vow";
+import "std/regex.vow";
+import "std/csv.vow";
+import "std/uuid.vow";
+import "std/calendar.vow";
+
+fn before(ref a: Str, ref b: Str) -> Bool { std.cmp_str(a, b) <= 0 }
+type Bag : Own {
+  bag(
+    d: deque.Deque(Str), n: deque.Deque(i64), h: heap.Heap(Str, before), s: set.Set, i: intset.Set, m: ordmap.Map(Str, vec.Vec(Str), before),
+    u: url.Url, r: regex.Regex, row: csv.Row,
+  ),
+} derive (free)
+type Price : Own { price(of: decimal.Dec, count: bigint.Int, id: uuid.Uuid) } derive (free, clone, eq, cmp)
+type Release : Own { release(v: semver.Version, at: calendar.Moment) } derive (free, cmp)
+
+fn price(s: Str, count: i64) -> Price {
+  let of = match decimal.parse(s) { some(d) => d, none => decimal.Dec.dec(bigint.of(0), 0) };
+  Str.drop(s);
+  Price.price(of, bigint.of(count), uuid.Uuid.mk(1, 2))
+}
+proc main() -> i64 {
+  let a = price("1.50", 3);
+  let b = Price.clone(a);
+  let c = price("1.5", 4);
+  io.print_i64(if Price.eq(a, b) { 1 } else { 0 });
+  io.print_i64(if Price.eq(a, c) { 1 } else { 0 });
+  io.print_i64(Price.cmp(a, c));
+  io.print_i64(Price.cmp(c, b));
+  Price.free(a);
+  Price.free(b);
+  Price.free(c);
+  0
+}
+"#;
+    std::fs::write(&file, text).expect("write");
+    let o = vow(&["run", s(&file)]);
+    assert_eq!((o.status, &*o.stdout), (Some(0), "1\n0\n-1\n1\n"), "{}", o.stderr);
+    // A deque frees its elements with a `fn`, and that of a tree is a proc.
+    let tree = "import \"std/deque.vow\";\ntype Tree : Own { tree(kids: vec.Vec(Tree)) } derive (free)\ntype Q : Own { q(d: deque.Deque(Tree)) } derive (free)\n";
+    std::fs::write(&file, tree).expect("write");
+    let o = vow(&["check", s(&file)]);
+    assert!(o.status == Some(1) && o.stderr.contains("E1041") && o.stderr.contains("field `d` needs `deque.drain`"), "{}", o.stderr);
+}

@@ -1,0 +1,94 @@
+// `std/uuid.vow`: the examples of RFC 9562, reading, order, and what the system makes.
+// `peer/uuid.mjs` compares the text and the order with Node.
+import "std/uuid.vow";
+
+fn reads_as(ref s: Str, high: i64, low: i64) -> Bool {
+  match uuid.parse(s) {
+    none => false,
+    some(id) => id.high == high && id.low == low,
+  }
+}
+
+fn writes(id: uuid.Uuid, ref want: Str) -> Bool {
+  let s = uuid.text(id);
+  let good = Str.eq(s, want);
+  let _ = Str.drop(s);
+  good
+}
+
+// Appendix A.3 and A.6.
+proc test.examples() -> Bool {
+  let four = uuid.Uuid.mk(-7957569208247565536, -7229130314331633496);
+  let seven = uuid.of_time(1645557742000 * 1000000, 1);
+  writes(four, "919108f7-52d1-4320-9bac-f847db4148a8") && uuid.version(four) == 4
+    && uuid.is_standard(four)
+    && reads_as("919108F7-52d1-4320-9BAC-f847db4148a8", four.high, four.low)
+    && writes(seven, "017f22e2-79b0-7000-8000-000000000001") && uuid.version(seven) == 7
+    && writes(uuid.nil(), "00000000-0000-0000-0000-000000000000") && match uuid.milliseconds(
+    seven
+  ) {
+    none => false,
+    some(ms) => ms == 1645557742000,
+  }
+}
+
+fn refused(ref s: Str) -> Bool {
+  match uuid.parse(s) {
+    none => true,
+    some(_) => false,
+  }
+}
+
+proc test.what_is_none() -> Bool {
+  refused("") && refused("919108f752d143209bacf847db4148a8")
+    && refused("919108f7-52d1-4320-9bac-f847db4148a")
+    && refused("919108f7-52d1-4320-9bac-f847db4148a8 ")
+    && refused("919108f7-52d1-4320-9bac-f847db4148ag")
+    && refused("919108f7-52d1-4320-9bacef847db4148a8")
+    && refused("{919108f7-52d1-4320-9bac-f847db4148}")
+    && refused("-19108f7-52d1-4320-9bac-f847db4148a8")
+}
+
+proc made(m: uuid.Made) -> uuid.Uuid {
+  match m {
+    ok(id) => id,
+    error(code) => uuid.nil(),
+  }
+}
+
+// A thousand of each kind: all different, those of version 7 of now.
+proc test.made_by_the_system() -> Bool {
+  let begin = i64.div(time.now(), 1000000);
+  loop (
+    i: i64 = 0, a: uuid.Uuid = made(uuid.v4()), b: uuid.Uuid = made(uuid.v7()), bits: i64 = 0
+  ) -> Bool {
+    if i < 1000 {
+      let c = made(uuid.v4());
+      let d = made(uuid.v7());
+      let ms = match uuid.milliseconds(d) {
+        none => -1,
+        some(ms) => ms,
+      };
+      let good = uuid.version(c) == 4 && uuid.is_standard(c) && begin <= ms && ms < begin + 100000;
+      if good && c.low != a.low && c.high != a.high && d.low != b.low {
+        continue(i + 1, c, d, i64.or(bits, i64.xor(a.low, c.low)))
+      } else {
+        break(false)
+      }
+    } else {
+      // Every random bit took both values.
+      break(i64.and(bits, 4611686018427387903) == 4611686018427387903)
+    }
+  }
+}
+
+proc test.order() -> Bool {
+  let a = uuid.of_time(1000000, -1);
+  let b = uuid.of_time(1000245, 0);
+  let c = uuid.of_time(1999999, 0);
+  let d = uuid.of_time(2000000, 0);
+  uuid.compare(a, b) == -1 && uuid.compare(b, c) == -1 && uuid.compare(c, d) == -1
+    && uuid.compare(d, a) == 1 && uuid.compare(a, a) == 0
+    && uuid.compare(uuid.nil(), uuid.Uuid.mk(-1, 0)) == -1
+    && uuid.compare(uuid.Uuid.mk(1, -1), uuid.Uuid.mk(1, 1)) == 1
+}

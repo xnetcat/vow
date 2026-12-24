@@ -18,7 +18,7 @@ if any outcome differs from the recorded one.
 
 | Column | Build |
 |---|---|
-| Vow | `vow build --target linux-x86_64` |
+| Vow | `vow build` |
 | C | `clang -O2` |
 | C+san | `clang -O2 -fsanitize=address,undefined`, default sanitizer options |
 | Rust | `rustc -C opt-level=3`; every Rust program is also built without options (debug) and the differences are listed |

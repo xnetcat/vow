@@ -22,8 +22,8 @@ The first version that is meant to be published.
 
 ### The compiler and the tools
 
-- Static x86-64 Linux executables, WebAssembly modules and browser pages, with no external
-  toolchain and no runtime library.
+- Executables for Linux (x86-64 and ARM64, static) and macOS (ARM64), WebAssembly modules and
+  browser pages, from every system, with no external toolchain and no runtime library.
 - An optimiser for both targets, tested against a reference interpreter, with loops turned into
   vector instructions.
 - `vow check`, `build`, `run`, `test`, `fmt`, `expand`, and packages from paths or git commits, locked by
@@ -32,9 +32,12 @@ The first version that is meant to be published.
 ### The standard library
 
 - Strings, arrays, narrow arrays, vectors, lists, hash maps with a secret per process, sorting.
+- Queues, heaps, sets and ordered maps; big whole numbers, decimal numbers, calendar dates.
+- Regular expressions in linear time, URLs, base64, CSV, gzip, UUIDs, versions, paths, logs, command lines with `--help`.
 - Files, arguments, time, random numbers, TCP and UDP, TLS 1.3, an HTTP/1.1 server and client with HTTPS, JSON,
   HTML.
-- `par let`, `spawn` and channels, without data races. `std/shared.vow`: a value that several threads use in turn, and
+- `par let`, `spawn` and channels, without data races, natively on x86-64 Linux and in WebAssembly, where threads are
+  workers of the browser, Node, Bun or Deno. `std/shared.vow`: a value that several threads use in turn, and
   `http.serve_with`, a server whose threads each have a state.
 - A page in the browser and its server from one program.
 
@@ -42,5 +45,5 @@ The first version that is meant to be published.
 
 - Licence: Apache-2.0 with the LLVM exception, so that built programs can be distributed without
   the notices of the compiler.
-- Release archives for x86-64 Linux and for macOS on Intel processors, with an install script, CI, and highlighting for
-  VS Code.
+- Release archives for Linux and macOS on x86-64 and ARM64, with an install script, CI, and
+  highlighting for VS Code.

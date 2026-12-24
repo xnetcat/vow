@@ -1,0 +1,115 @@
+// `std/encoding.vow` by the examples of RFC 4648 and RFC 3986, and there and back for texts of every
+// length. `peer/encoding.mjs` compares it with Node.
+import "std/encoding.vow";
+import "std/io.vow";
+import "std/random.vow";
+import "std/vec.vow";
+
+// Whether `d` is `want`; frees it.
+fn is(d: encoding.Decoded, ref want: Str) -> Bool {
+  match d {
+    ok(s) => {
+      let r = Str.eq(s, want);
+      let u = Str.drop(s);
+      r
+    },
+    bad(_) => false,
+  }
+}
+
+fn bad_at(d: encoding.Decoded, i: i64) -> Bool {
+  match d {
+    ok(s) => {
+      let u = Str.drop(s);
+      false
+    },
+    bad(at) => at == i,
+  }
+}
+
+fn reads(s: Str, ref want: Str) -> Bool {
+  let r = Str.eq(s, want);
+  let u = Str.drop(s);
+  r
+}
+
+proc test.examples_of_the_rfc() -> Bool {
+  reads(encoding.base64(""), "") && reads(encoding.base64("f"), "Zg==")
+    && reads(encoding.base64("fo"), "Zm8=") && reads(encoding.base64("foo"), "Zm9v")
+    && reads(encoding.base64("foob"), "Zm9vYg==") && reads(encoding.base64("fooba"), "Zm9vYmE=")
+    && reads(encoding.base64("foobar"), "Zm9vYmFy")
+    && reads(encoding.base64url("fooba", false), "Zm9vYmE")
+    && reads(encoding.base64url("\xfb\xff", true), "-_8=")
+    && reads(encoding.base64("\xfb\xff"), "+/8=")
+    && reads(encoding.hex("foobar\x00\xff"), "666f6f62617200ff")
+}
+
+proc test.strict_base64() -> Bool {
+  is(encoding.unbase64("Zm9vYg=="), "foob") && is(encoding.unbase64url("Zm9vYg", false), "foob")
+    && is(encoding.unbase64(""), "")
+  // Bits that stand for nothing, `=` missing, too many or elsewhere, and characters of the other alphabet.
+  && bad_at(encoding.unbase64("Zm9vYh=="), 5) && bad_at(encoding.unbase64("Zm9vYmF="), 6)
+    && bad_at(encoding.unbase64("Zm9vYg="), 6) && bad_at(encoding.unbase64("Zm9vYg"), 6)
+    && bad_at(encoding.unbase64("Zm9vY==="), 5) && bad_at(encoding.unbase64("===="), 0)
+    && bad_at(encoding.unbase64("Zg==Zg=="), 2) && bad_at(encoding.unbase64("Z"), 1)
+    && bad_at(encoding.unbase64url("Zm9vYg==", false), 6) && bad_at(encoding.unbase64("-_8="), 0)
+    && bad_at(encoding.unbase64url("+/8", false), 0) && bad_at(encoding.unbase64("Zm9v\nZm9v"), 4)
+}
+
+proc test.strict_hex() -> Bool {
+  is(encoding.unhex("00fFAb"), "\x00\xff\xab") && bad_at(encoding.unhex("00f"), 3)
+    && bad_at(encoding.unhex("0g"), 1)
+    && bad_at(encoding.unhex("0123456789abcdef0123456789abcde:"), 31)
+    && bad_at(encoding.unhex(" 0"), 0)
+}
+
+proc test.percent_encoding() -> Bool {
+  reads(encoding.percent("a b/ü~%"), "a%20b%2F%C3%BC~%25")
+    && reads(encoding.percent_but("a b/ü", "/"), "a%20b/%C3%BC")
+    && reads(encoding.form("a b+c~*"), "a+b%2Bc%7E*") && is(encoding.unform("a+b%2bc"), "a b+c")
+    && is(encoding.unpercent("a+b%2B"), "a+b+") && bad_at(encoding.unpercent("ab%2"), 2)
+    && bad_at(encoding.unpercent("%"), 0) && bad_at(encoding.unpercent("%4x"), 0)
+    && bad_at(encoding.unpercent("%%41"), 0)
+}
+
+proc test.characters() -> Bool {
+  let v = encoding.chars("aé€😀\xff");
+  let s = encoding.of_chars(v);
+  let r = vec.len(i64, v) == 5 && Str.eq(s, "aé€😀\xef\xbf\xbd");
+  vec.drop(i64, v);
+  Str.drop(s);
+  // A long form, a half of a pair, above the last character, and a beginning at the end.
+  r && encoding.is_utf8("12345678é1234567€") && !encoding.is_utf8("\xc0\x80")
+    && !encoding.is_utf8("\xed\xa0\x80") && !encoding.is_utf8("\xf4\x90\x80\x80")
+    && encoding.utf8_end("12345678é\xe2\x82") == 10
+    && reads(encoding.repaired("a\xe2\x82b\xf0\x9f\x98"), "a\xef\xbf\xbdb\xef\xbf\xbd")
+}
+
+// Every length up to 200, with random bytes, and with the length that the type promises.
+proc test.there_and_back() -> Bool {
+  loop (n: i64 = 0, g: random.Rng = random.from(7), s: Str = "", good: Bool = true) -> Bool {
+    if n < 200 {
+      let h = encoding.hex(s);
+      let good = good && is(encoding.unhex(h), s) && Str.len(h) == n * 2;
+      Str.drop(h);
+      let b = encoding.base64(s);
+      let good = good && is(encoding.unbase64(b), s) && Str.len(b) == encoding.base64_len(n, true);
+      Str.drop(b);
+      let b = encoding.base64url(s, false);
+      let good = good && is(encoding.unbase64url(b, false), s) && Str.len(b)
+        == encoding.base64_len(n, false);
+      Str.drop(b);
+      let p = encoding.percent(s);
+      let good = good && is(encoding.unpercent(p), s);
+      Str.drop(p);
+      let f = encoding.form(s);
+      let good = good && is(encoding.unform(f), s);
+      Str.drop(f);
+      let mk(x, g) = random.next(g);
+      continue(n + 1, g, text.push_byte(s, i64.shr_u(x, 40)), good)
+    } else {
+      Str.drop(s);
+      break(good)
+    }
+  }
+}

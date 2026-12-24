@@ -11,7 +11,7 @@ use vow_lower::{HostType, Interface};
 use crate::codes;
 use crate::files::write_file;
 use crate::json::Json;
-use crate::pkg::sha256::{hex, Sha256};
+use vow_core::sha256::{hex, Sha256};
 use crate::{Checked, Target};
 
 /// The custom section that describes the exports of a module to `web/vow.js`.
@@ -65,13 +65,17 @@ pub fn describe_exports(module: &mut Vec<u8>, interface: &Interface) {
 
 // ----- The directory for a browser -----
 
-/// The loader and the part that runs a page, as they are in `web/`.
+/// The loader and the part that runs a page, as they are in `web/`; and for a module with threads what
+/// starts them, and the script of their workers.
 const LOADER: &str = include_str!("../../../web/vow.js");
 const RUNTIME: &str = include_str!("../../../web/vow-ui.js");
+const TEAM: &str = include_str!("../../../web/vow-threads.js");
+const WORKER: &str = include_str!("../../../web/vow-worker.js");
 
-/// The part of the loader between these two lines is the outside world (`vow.sys`), which most pages
-/// do not use.
-const SYSTEM: (&str, &str) = ("// ----- The outside world -----\n", "export async function loadVow(");
+/// The part of the loader between these two lines loads `TEAM`.
+const THREADS: (&str, &str) = ("// ----- Threads -----\n", "export async function loadVow(");
+/// This one is the outside world (`vow.sys`), which most pages do not use.
+const SYSTEM: (&str, &str) = ("// ----- The outside world -----\n", THREADS.0);
 /// And this one draws the secret of the hash maps (`vow.secret0` ..), for pages with maps.
 const SECRET: (&str, &str) = ("// ----- The secret -----\n", SYSTEM.0);
 
@@ -106,7 +110,7 @@ pub fn bundle(checked: &Checked, options: &vow_backend::Options, site: &Site) ->
         return Err(checked.diags.clone());
     }
     let interface = vow_lower::interface(checked.checker.env());
-    let program = vow_lower::lower_page(checked.checker.env())?;
+    let program = vow_lower::lower_page(checked.checker.env(), options.threads)?;
     let mut problems: Vec<Diag> = page_problem(&interface).into_iter().collect();
     if site.script.is_none() {
         problems.extend(program.imports.iter().filter(|i| i.module != UI).map(|i| no_script(checked, &i.module, &i.name)));
@@ -180,13 +184,17 @@ fn files(module: Vec<u8>, site: &Site) -> Vec<(String, Vec<u8>)> {
     let uses_system = has(&module, "\x03vow\x03sys");
     // `vow.secret0` and so on, which are globals (3) and nothing else.
     let uses_secret = has(&module, "\x03vow\x07secret");
+    let worker = has(&module, "\x03vow\x06memory").then(|| {
+        let js = worker(uses_system).into_bytes();
+        (hashed("worker", "js", &js), js)
+    });
     let wasm = hashed("app", "wasm", &module);
     let own = site.script.as_ref().map(|s| (hashed("own", "js", s), s.clone()));
     let mut js = String::new();
     if let Some((name, _)) = &own {
         js.push_str(&format!("import * as own from \"./{name}\";\n"));
     }
-    js.push_str(&runtime(uses_system, uses_secret));
+    js.push_str(&runtime(uses_system, uses_secret, worker.as_ref().map(|w| &*w.0)));
     // A namespace has the value `undefined` for what the module does not export, which `mount` takes as nothing given.
     let given = if own.is_some() { ", { imports: own.imports, effects: own.effects }" } else { "" };
     js.push_str(&format!("mount(document.getElementById(\"app\"), fetch(new URL(\"{wasm}\", import.meta.url)){given});\n"));
@@ -196,29 +204,42 @@ fn files(module: Vec<u8>, site: &Site) -> Vec<(String, Vec<u8>)> {
     let mut out = vec![(wasm, module), js];
     out.extend(css);
     out.extend(own);
+    out.extend(worker);
     out.push(("index.html".into(), page.into_bytes()));
     out
 }
 
 /// `web/vow.js` and `web/vow-ui.js` as one piece without comments, and without the outside world and the
-/// secret when the program does not use them.
-fn runtime(uses_system: bool, uses_secret: bool) -> String {
+/// secret when the program does not use them. `worker`: the name of the script for the workers of a program with
+/// threads; `web/vow-threads.js` is then in the piece, too.
+fn runtime(uses_system: bool, uses_secret: bool, worker: Option<&str>) -> String {
     let mut loader = LOADER.to_string();
-    // The secret first: its part ends where that of the outside world starts.
+    // The secret first: its part ends where that of the outside world starts, and so on.
     for (used, (from, to), instead) in [
         (uses_secret, SECRET, "const secrets = () => ({});\n"),
         (uses_system, SYSTEM, "const systemCalls = () => undefined;\n"),
+        (false, THREADS, if worker.is_some() { "const threads = async () => ({ gather });\n" } else { "const threads = undefined;\n" }),
     ] {
         if !used {
             let (a, b) = (loader.find(from).unwrap_or(0), loader.find(to).unwrap_or(0));
             loader.replace_range(a..b, instead);
         }
     }
+    let team = worker.map(|name| TEAM.replace("./vow-worker.js", &format!("./{name}"))).unwrap_or_default();
     let ui = RUNTIME.replace("import { loadVow } from \"./vow.js\";\n", "");
-    smaller(&format!("{loader}\n{ui}"))
+    smaller(&format!("{loader}\n{team}\n{ui}"))
 }
 
-/// `js` without comments, indentation, empty lines and `export`. It is meant for the two files in `web/`, in which
+/// `web/vow-worker.js` with what it needs of `web/vow.js`: a file that loads no other.
+fn worker(uses_system: bool) -> String {
+    let system = match (LOADER.find(SYSTEM.0), LOADER.find(SYSTEM.1)) {
+        (Some(a), Some(b)) if uses_system => &LOADER[a..b],
+        _ => "const systemCalls = () => undefined;\n",
+    };
+    smaller(&format!("{system}\n{}", WORKER.replace("import { systemCalls } from \"./vow.js\";\n", "")))
+}
+
+/// `js` without comments, indentation, empty lines and `export`. It is meant for the files in `web/`, in which
 /// every string and pattern ends on the line that it starts on, and `/*` only starts a line.
 fn smaller(js: &str) -> String {
     let mut out = String::new();
@@ -263,7 +284,7 @@ fn index(site: &Site, wasm: &str, js: &str, css: Option<&str>) -> String {
 fn is_hashed_name(name: &str) -> bool {
     let parts: Vec<&str> = name.split('.').collect();
     let [stem, hash, kind] = parts[..] else { return false };
-    matches!((stem, kind), ("app", "wasm" | "js" | "css") | ("own", "js"))
+    matches!((stem, kind), ("app", "wasm" | "js" | "css") | ("own" | "worker", "js"))
         && hash.len() == 16
         && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -328,10 +349,10 @@ pub fn write_site(dir: &Path, files: &[(String, Vec<u8>)]) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    /// What `smaller` and `runtime` take for granted about the two files.
+    /// What `smaller`, `runtime` and `worker` take for granted about the files.
     #[test]
     fn the_scripts_have_the_form_that_the_bundle_needs() {
-        for js in [LOADER, RUNTIME] {
+        for js in [LOADER, RUNTIME, TEAM, WORKER] {
             let mut comment = false;
             for line in js.lines().map(str::trim) {
                 if comment || line.starts_with("/*") {
@@ -345,14 +366,19 @@ mod tests {
             }
             assert!(!comment);
         }
-        for (from, to) in [SYSTEM, SECRET] {
+        for (from, to) in [SYSTEM, SECRET, THREADS] {
             assert_eq!((LOADER.matches(from).count(), LOADER.matches(to).count()), (1, 1));
             assert!(LOADER.find(from) < LOADER.find(to));
         }
-        let all = [(true, true), (true, false), (false, true), (false, false)].map(|(s, k)| runtime(s, k));
-        for all in &all {
-            assert!(!all.contains("import {") && !all.lines().any(|l| l.starts_with("export ")), "the parts are one module");
+        let all = [(true, true), (true, false), (false, true), (false, false)].map(|(s, k)| runtime(s, k, None));
+        let threads = runtime(true, true, Some("worker.0123456789abcdef.js"));
+        for all in all.iter().chain([&threads, &worker(true), &worker(false)]) {
+            assert!(!all.contains("import {") && !all.contains("import(") && !all.lines().any(|l| l.starts_with("export ")), "the parts are one module");
+            assert!(!all.contains("vow-worker.js\""), "a file that is not there");
         }
+        assert_eq!(threads.matches("new URL(\"./worker.0123456789abcdef.js\", import.meta.url)").count(), 2);
+        assert!(threads.contains("function gather(") && !all[0].contains("function gather("));
+        assert!(worker(true).contains("function systemCalls(") && !worker(false).contains("function systemCalls("));
         let draws = |js: &str| js.matches("getRandomValues").count();
         assert_eq!(all.map(|js| draws(&js)), [2, 1, 1, 0], "random numbers for the system and for the secret, each when it is used");
     }

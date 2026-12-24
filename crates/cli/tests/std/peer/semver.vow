@@ -1,0 +1,34 @@
+import "cases.vow";
+import "std/semver.vow";
+
+fn read(s: Str) -> option.Owned(semver.Version) {
+  let r = semver.parse(s);
+  let _ = Str.drop(s);
+  r
+}
+
+fn answer(ref op: Str, a: Str, b: Str) -> Str {
+  match read(a) {
+    none => {
+      let _ = Str.drop(b);
+      "none"
+    },
+    some(x) => match read(b) {
+      none => {
+        let r = Str.push(semver.text(x), ' ');
+        let r = Str.push(Str.concat(r, x.pre), ' ');
+        let r = Str.concat(r, x.build);
+        let _ = semver.free(x);
+        r
+      },
+      some(y) => {
+        let r = Str.from_i64(semver.compare(x, y));
+        let _ = semver.free(x);
+        let _ = semver.free(y);
+        r
+      },
+    },
+  }
+}
+
+proc main() -> i64 { cases.run(answer) }

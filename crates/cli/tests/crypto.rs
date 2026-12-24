@@ -72,6 +72,22 @@ fn certificates() {
     }
 }
 
+/// What takes the most work of all that fits into the largest message: a tenth of a second on our machines, and
+/// here one second of processor time for each.
+#[test]
+fn certificates_that_take_much_work() {
+    let exe = program(TOOL).build(Target::Native);
+    let asked = asked_of("certs.mjs", &["costly"]);
+    assert!(asked.len() >= 12);
+    for (question, answer) in asked {
+        let (answer, what) = answer.split_once('\t').unwrap();
+        let mut cmd = Command::new("bash");
+        cmd.args(["-c", "ulimit -t 1; exec \"$0\""]).arg(&exe);
+        let ran = run(&mut cmd, format!("{question}\n").as_bytes());
+        assert_eq!((ran.status, ran.text()), (Some(0), &*format!("{answer}\n")), "{what}");
+    }
+}
+
 #[test]
 #[ignore = "takes minutes"]
 fn many_random_inputs() {
@@ -134,20 +150,22 @@ fn the_same_work_for_all_secrets() {
 
 /// Requires as many instructions and as many branches for all these secrets.
 fn same_work(what: &str, inputs: &[Vec<u8>]) {
-    let mut counts: Vec<(i64, i64)> = inputs.iter().map(|s| work(what, s).expect("counted before")).collect();
-    let low = |counts: &[(i64, i64)]| (counts.iter().map(|c| c.0).min().unwrap(), counts.iter().map(|c| c.1).min().unwrap());
-    let noise = 4 + low(&counts).0 / 1_000_000;
-    // On a busy machine all runs of one input may be interrupted often. Counting again only takes
-    // that away: a difference that comes from the secrets stays.
+    let count = |s: &Vec<u8>| work(what, s).expect("counted before");
+    let mut counts: Vec<(i64, i64)> = inputs.iter().map(count).collect();
+    let ends = |counts: &[(i64, i64)]| (counts.iter().min().unwrap().0, counts.iter().max().unwrap().0);
+    let (mut low, mut high) = ends(&counts);
+    let noise = 4 + low / 1_000_000;
+    // On a busy machine all runs may have been interrupted. More of them take that away, but no real difference.
     for _ in 0..10 {
-        let least = low(&counts);
-        for (count, secrets) in counts.iter_mut().zip(inputs) {
-            if count.0 - least.0 > noise || count.1 - least.1 > noise {
-                let again = work(what, secrets).expect("counted before");
-                *count = (count.0.min(again.0), count.1.min(again.1));
-            }
+        if high - low <= noise {
+            break;
         }
+        for (c, s) in counts.iter_mut().zip(inputs).filter(|(c, _)| c.0 > low) {
+            *c = count(s).min(*c);
+        }
+        (low, high) = ends(&counts);
     }
-    let least = low(&counts);
-    assert!(counts.iter().all(|c| c.0 - least.0 <= noise && c.1 - least.1 <= noise), "{what}: {counts:?}");
+    assert!(high - low <= noise, "{what}: {counts:?}");
+    let branches = |f: fn(i64, i64) -> i64| counts.iter().map(|c| c.1).reduce(f).unwrap();
+    assert!(branches(i64::max) - branches(i64::min) <= noise, "{what}: {counts:?}");
 }

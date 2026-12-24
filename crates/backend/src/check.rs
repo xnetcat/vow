@@ -32,8 +32,7 @@
 //! every result, and the results are assigned like that of a `Let`. A `Spawn` calls a function
 //! that returns `Unit`.
 //!
-//! `validate_for` adds the target's restrictions: Linux rejects any import, and Wasm whatever
-//! needs a second thread.
+//! `validate_for` adds the target's restriction: Linux rejects any import.
 
 use crate::float;
 use crate::layout::Layout;
@@ -42,7 +41,7 @@ use crate::limits::{
     MAX_WASM_FUNCTION_BYTES,
 };
 use crate::resources::{self, Resources};
-use crate::wasm::{ENTRY_BYTES, ENTRY_BYTES_PER_PARAM};
+use crate::wasm::{ENTRY_BYTES, ENTRY_BYTES_PER_PARAM, THREAD_EXPORT, THREAD_IMPORT};
 use crate::{BackendError, Target};
 use vow_ir::{Expr, Func, FuncId, LocalId, PrimOp, Program, SysArg, SysOp, Ty, TypeId, SECRET_WORDS};
 
@@ -145,6 +144,7 @@ impl Uses {
                 self.sync = true;
             }
             PrimOp::Own | PrimOp::SetOwn => self.sync = true,
+            PrimOp::LoadWord | PrimOp::StoreWord => self.memory = true,
             // A word that does not exist is refused elsewhere.
             PrimOp::Secret(k) => self.secret |= 1u8.checked_shl(k.into()).unwrap_or(0),
             PrimOp::Add
@@ -229,33 +229,50 @@ pub(crate) fn prim_signature(op: PrimOp) -> (&'static [Ty], Ty) {
         PrimOp::Lock | PrimOp::Unlock | PrimOp::SetOwn => (&[Ty::I64], Ty::Unit),
         PrimOp::Wait | PrimOp::Wake => (&[Ty::I64, Ty::I64], Ty::Unit),
         PrimOp::Own | PrimOp::Secret(_) => (&[], Ty::I64),
+        PrimOp::LoadWord => (&[Ty::I64], Ty::I64),
+        PrimOp::StoreWord => (&[Ty::I64, Ty::I64], Ty::Unit),
     }
 }
 
 pub(crate) fn validate_for(program: &Program, target: Target) -> Result<Validated, BackendError> {
     let validated = validate(program)?;
-    if target == Target::X86_64Linux {
+    if target != Target::Wasm {
         if let Some(import) = program.imports.first() {
             return Err(BackendError::unsupported(format!(
-                "the program imports host functions ({}.{} and {} more), which x86-64 Linux \
+                "the program imports host functions ({}.{} and {} more), which {} \
                  does not provide",
                 import.module,
                 import.name,
-                program.imports.len() - 1
+                program.imports.len() - 1,
+                target.name()
             )));
         }
     }
-    if target == Target::Wasm && (validated.uses.spawn || validated.uses.sync) {
-        return Err(BackendError::unsupported(
-            "the program starts a thread or shares memory between threads, which WebAssembly does not provide here",
-        ));
+    if !target.threads() && (validated.uses.spawn || validated.uses.sync) {
+        return Err(BackendError::unsupported(format!(
+            "the program starts a thread or shares memory between threads, which {} does not provide here",
+            target.name()
+        )));
     }
     Ok(validated)
 }
 
+/// A module with threads has an import and an export of its own with these names.
+pub(crate) fn names_for_threads(program: &Program) -> Result<(), BackendError> {
+    let (module, name) = THREAD_IMPORT;
+    let taken = if program.imports.iter().any(|i| i.module == module && i.name == name) {
+        format!("the import {module}.{name}")
+    } else if program.exports.iter().any(|e| e.name == THREAD_EXPORT) {
+        format!("the export {THREAD_EXPORT}")
+    } else {
+        return Ok(());
+    };
+    Err(BackendError::unsupported(format!("the program has {taken}, which a WebAssembly module with threads needs for them")))
+}
+
 /// The most bytes that the code of either target takes for one piece of data, besides the
-/// data: a segment's header, or the copy at the start.
-const DATA_PIECE_BYTES: u64 = 24;
+/// data: a segment's header and the instructions that copy and drop it, or the copy at the start.
+const DATA_PIECE_BYTES: u64 = 48;
 
 pub(crate) fn validate(program: &Program) -> Result<Validated, BackendError> {
     for (t, def) in program.types.iter().enumerate() {

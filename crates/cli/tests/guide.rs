@@ -1,8 +1,8 @@
 //! Every code sample in the documents under docs/ is checked: a `vow` block must pass
 //! `vow check`, and one with a `main` is built for both targets and run natively; its
 //! `// prints: LINE` comments, in order, are exactly what it prints. One with the comment
-//! `// native only` uses threads: building it for WebAssembly is `E3050`; one with `// not run`
-//! talks to a server elsewhere, which tests must not, and is only built. A `vow-error` block
+//! `// native only` needs what only a native program has; one with threads is run in Node, too. One with
+//! `// not run` talks to a server elsewhere, which tests must not, and is only built. A `vow-error` block
 //! must fail with the code named on its first line (`// expect: CODE`), so the guide
 //! cannot rot.
 
@@ -39,19 +39,18 @@ fn check_samples(name: &str, text: &str) -> (usize, usize) {
                 std::fs::write(&file, &body).expect("write");
                 let out = vow(&["check", s(&file)]);
                 assert_eq!(out.status, Some(0), "sample at line {line}:\n{body}\n{}", out.stderr);
+                good += 1;
                 if body.contains("proc main()") {
                     let exe = dir.path(&format!("sample{n}"));
-                    let b = vow(&["build", s(&file), "--target", "linux-x86_64", "-o", s(&exe)]);
+                    let b = vow(&["build", s(&file), "--target", native(), "-o", s(&exe)]);
+                    // Where there are no threads, a sample that needs them builds for where they are.
+                    let runs = !b.stderr.contains("E3050") || threads();
+                    let b = if runs { b } else { vow(&["build", s(&file), "--target", "linux-x86_64", "-o", s(&exe)]) };
                     assert_eq!(b.status, Some(0), "sample at line {line} does not build:\n{}", b.stderr);
                     let wasm = dir.path(&format!("sample{n}.wasm"));
                     let w = vow(&["build", s(&file), "--target", "wasm", "-o", s(&wasm)]);
-                    if body.contains("// native only") {
-                        assert!(w.status == Some(1) && w.stderr.contains("E3050"), "sample at line {line}:\n{}", w.stderr);
-                    } else {
-                        assert_eq!(w.status, Some(0), "sample at line {line} does not build for wasm:\n{}", w.stderr);
-                    }
-                    if body.contains("// not run") {
-                        good += 1;
+                    assert_eq!(w.status, Some(0), "sample at line {line} does not build for wasm:\n{}", w.stderr);
+                    if !runs || body.contains("// not run") {
                         continue;
                     }
                     let run = run_cmd(&mut std::process::Command::new(&exe), std::time::Duration::from_secs(60));
@@ -59,8 +58,12 @@ fn check_samples(name: &str, text: &str) -> (usize, usize) {
                     let prints: String =
                         body.lines().filter_map(|l| l.strip_prefix("// prints: ")).map(|l| format!("{l}\n")).collect();
                     assert_eq!(run.stdout, prints, "output of the sample at line {line}");
+                    let module = std::fs::read(&wasm).expect("the module");
+                    if module.windows(11).any(|w| w == b"vow.threads") && !body.contains("// native only") {
+                        let there = run_cmd(&mut in_engine("node", &wasm), std::time::Duration::from_secs(60));
+                        assert_eq!((there.status, &*there.stdout), (run.status, &*prints), "sample at line {line} in Node: {}", there.stderr);
+                    }
                 }
-                good += 1;
             }
             "vow-error" => {
                 let code = body

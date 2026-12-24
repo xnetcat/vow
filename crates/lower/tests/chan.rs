@@ -4,6 +4,7 @@
 //! `crates/cli/tests/parallel.rs`.)
 
 mod common;
+use common::race::{End, Host, Machine};
 use common::*;
 use vow_backend::{Exit, Interpreter};
 use vow_lower::runtime::{LIVE_BLOCKS, LIVE_BYTES};
@@ -44,6 +45,9 @@ fn in_all_orders(name: &str, n: u64, src: &str, want: &str) {
         let (blocks, bytes) = (word(it.memory(), LIVE_BLOCKS), word(it.memory(), LIVE_BYTES));
         let out = String::from_utf8_lossy(it.output()).into_owned();
         assert_eq!((&*out, exit, blocks, bytes), (want, Exit::Return(0), 0, 0), "{name}, order {seed}");
+    }
+    for (seed, run) in race_runs(&p, n / 2).into_iter().enumerate() {
+        assert_eq!(run, (End::Returned(0), want.to_string(), 0, 0), "{name}, order {seed} in WebAssembly");
     }
 }
 
@@ -172,6 +176,15 @@ proc main() -> i64 {
         assert_eq!((it.output(), exit), (&b""[..], Exit::Return(0)), "order {seed}");
         assert!((0..=3).contains(&blocks), "order {seed}: {blocks} blocks");
     }
+    // Then `rt.settle` reads the records of threads that run. (The plain emitter keeps the functions.)
+    let careless: Vec<usize> = (0..p.funcs.len()).filter(|i| p.funcs[*i].name == "rt.uncount_record").collect();
+    assert_eq!(careless.len(), 1);
+    let modules = [0, 2].map(|i| race_modules(&p).swap_remove(i));
+    for seed in 0..100 {
+        let mut m = Machine::new(&modules[seed as usize % 2], Host { seed, wakes: seed % 3 == 1, ..Host::default() });
+        m.careless = careless.clone();
+        assert_eq!((m.main(), &m.output[..]), (End::Returned(0), &b""[..]), "order {seed} in WebAssembly");
+    }
 }
 
 /// Values of every shape: more than one word, floats, nothing at all, and ends of channels.
@@ -268,4 +281,5 @@ proc main() -> i64 {
         let e = it.run_main().expect_err("a deadlock").to_string();
         assert!(e.contains("wait"), "{e}");
     }
+    assert!(race_runs(&p, 20).iter().all(|r| r.0 == End::Deadlock));
 }

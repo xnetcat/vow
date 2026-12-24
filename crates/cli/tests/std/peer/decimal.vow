@@ -1,0 +1,90 @@
+import "cases.vow";
+import "std/decimal.vow";
+
+fn shown(x: decimal.Dec) -> Str {
+  let s = decimal.text(x);
+  let _ = decimal.free(x);
+  s
+}
+
+fn number(ref s: Str) -> decimal.Dec {
+  match decimal.parse(s) {
+    none => decimal.of(0, 0),
+    some(x) => x,
+  }
+}
+
+fn rounding(c: i64) -> decimal.Rounding {
+  if c == 'e' {
+    decimal.Rounding.half_even
+  } else if c == 'u' {
+    decimal.Rounding.half_up
+  } else if c == 'd' {
+    decimal.Rounding.half_down
+  } else if c == 'D' {
+    decimal.Rounding.down
+  } else if c == 'U' {
+    decimal.Rounding.up
+  } else if c == 'F' {
+    decimal.Rounding.floor
+  } else {
+    decimal.Rounding.ceiling
+  }
+}
+
+// `b` is a number, or a rounding, the digits to keep and, for `div`, a number: `e 2 0.3`.
+fn calculated(ref op: Str, ref a: decimal.Dec, ref b: Str) -> Str {
+  if Str.eq(op, "round") || Str.eq(op, "div") {
+    let mid = option.or(i64, text.find_byte(b, ' ', 2), Str.len(b));
+    let t = text.slice(b, 2, mid);
+    let scale = option.or(i64, text.parse_i64(t), 0);
+    let _ = Str.drop(t);
+    let how = rounding(text.byte_at(b, 0));
+    if scale < 0 || 1000000000 < scale {
+      ""
+    } else if Str.eq(op, "round") {
+      shown(decimal.round(a, scale, how))
+    } else {
+      let t = text.slice(b, mid + 1, Str.len(b));
+      let x = number(t);
+      let _ = Str.drop(t);
+      let r = match decimal.div(a, x, scale, how) {
+        none => "none",
+        some(q) => shown(q),
+      };
+      let _ = decimal.free(x);
+      r
+    }
+  } else {
+    let x = number(b);
+    let r = if Str.eq(op, "add") {
+      shown(decimal.add(a, x))
+    } else if Str.eq(op, "sub") {
+      shown(decimal.sub(a, x))
+    } else if Str.eq(op, "mul") {
+      shown(decimal.mul(a, x))
+    } else if Str.eq(op, "trim") {
+      shown(decimal.trim(a))
+    } else {
+      std.push_i64("", decimal.compare(a, x))
+    };
+    let _ = decimal.free(x);
+    r
+  }
+}
+
+fn answer(ref op: Str, a: Str, b: Str) -> Str {
+  let r = match decimal.parse(a) {
+    none => "none",
+    some(x) => {
+      let r = if Str.eq(op, "parse") { decimal.text(x) } else { calculated(op, x, b) };
+      let _ = decimal.free(x);
+      r
+    },
+  };
+  let _ = Str.drop(a);
+  let _ = Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

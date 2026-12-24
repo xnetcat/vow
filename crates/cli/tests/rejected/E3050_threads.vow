@@ -1,5 +1,5 @@
 // expect: E3050
-// WebAssembly has no threads, so `spawn` has no meaning there that keeps the program's own.
+// Where a program has no threads, `spawn` has no meaning that keeps the program's own.
 proc work(n: i64) -> Unit {
   let _ = n;
   Unit.unit

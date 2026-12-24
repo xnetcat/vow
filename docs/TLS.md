@@ -50,7 +50,7 @@ proc ask(ref host: Str, port: i64, ref question: Str) -> io.Text {
   let ok(h) = net.dial(host, port, 5000000000) else {
     error(code) => { x509.drop(roots); io.Text.error(code) }
   };
-  let opened = tls.connect(h, host, "", roots, 10000000000);
+  let opened = tls.connect(h, host, "", roots, 10000000000, 60000000000);
   x509.drop(roots);
   let ok(c) = opened else { error(code) => io.Text.error(code) };
   tls.set_timeouts(c, 10000000000, 10000000000);
@@ -77,6 +77,10 @@ proc main() -> i64 {
 }
 ```
 
+The last two numbers limit the handshake: 10 seconds for each read or write, and 60 for all of it. After it
+only `tls.set_timeouts` limits anything, each read from the network by itself. `tls.read` may need several of
+them until it has data: many for a long record that comes slowly.
+
 There is no function and no argument that leaves the check of the certificate out. For a test, trust the
 one certificate that the server has: `tls.roots` takes that file as well.
 
@@ -88,7 +92,8 @@ in the older forms, without a password). It is an error when the key is not that
 `http.serve_secure(l, id, threads, limits, answer)` is then what `http.serve` is without TLS, and
 `http.serve_secure_with` what `http.serve_with` is, see
 `examples/https_server.vow`. In a loop of one's own, `http.open_secure(h, id, limits)` stands for
-`http.open`, and below that `tls.accept(h, id, protocol, wait)`.
+`http.open`, and below that `tls.accept(h, id, protocol, wait, total)`. For HTTPS both come from the limits of
+HTTP: `wait` for each read or write of the handshake, and `total` for all of it.
 
 The files are read once. A new certificate needs a new start of the server.
 
@@ -103,12 +108,14 @@ They are numbers like those of `std/io.vow`, from 2000 on, and `tls.message(code
 |---|---|
 | 2000 + alert | the other side did something wrong, and was told so with this alert of RFC 8446 |
 | 3000 + alert | the other side ended the connection with this alert |
-| 4000 to 4008 | why the certificate was refused: expired, for another name, from nobody who is trusted, .. |
+| 4000 to 4009 | why the certificate was refused: expired, for another name, from nobody who is trusted, too much work to check, .. |
 | `tls.cut_off()` | the connection ended without the goodbye that TLS has: something may be missing |
 | `tls.bad_identity()` | the files hold no certificate and its key |
 | `tls.no_roots()` | no trusted certificates were found |
 
-An answer of HTTP that ends where the connection ends is only accepted with that goodbye.
+An error stays: whoever reads or writes again gets the same one, and `end` comes only after a goodbye. After a
+time limit one can go on. An answer of HTTP that ends where the connection ends is only accepted with that
+goodbye.
 
 ## What is spoken
 
@@ -134,10 +141,56 @@ of those above. The name must be in the list of names of the certificate: the co
 star stands for exactly one part, the first, with two more behind it. An address needs an entry for
 addresses. RSA keys below 2048 bits, SHA-1 and MD5 are refused.
 
+Refused, too, is what other programs read in different ways: an extension that is there twice, whether it is
+known or not; a serial number that is empty, negative or has a zero in front that it does not need; and limits
+on names that are not clearly one, such as `example.com.` with a dot at its end, `*.example.com`, a network
+without its mask, or the name of a directory. The serial number 0 is accepted, although RFC 5280 forbids it,
+because six authorities that Linux distributions trust have it: Go Daddy Root G2, Starfield Root G2, Starfield
+Services Root G2, Security Communication RootCA2, and the RSA and the ECC root of the Hellenic Academic and
+Research Institutions from 2015.
+
 Trusted certificates come from the first of `/etc/ssl/certs/ca-certificates.crt`,
 `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`, `/etc/ssl/cert.pem` and
 `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem` that has any. `http.request` reads that file every time,
 which takes about 5 milliseconds; keep the result of `tls.system_roots()` for many connections.
+
+## What the other side can cost
+
+Everything that the other side can make long or repeat has a limit, before and after it is known who it is.
+
+| | Limit | Beyond it |
+|---|---:|---|
+| One read or write of a handshake | `wait` | `io.timed_out()` |
+| A handshake | `total` | the same |
+| A message of a handshake | 131,072 bytes | alert 50 |
+| Certificates in it | 32 | 4000, "cannot be read" |
+| Extensions of a certificate | 64 | the same |
+| Signatures that are checked to find a way to a trusted one | 20 | 4009, "take too much work to check" |
+| Names compared with limits on names, on the whole way | 8,388,608 bytes | the same |
+| Data sent before the handshake is over (0-RTT), which is skipped if it was announced | 65,536 bytes | alert 20, or 10 when a second hello is due |
+| Records in a row without data after the handshake: empty ones, new keys, tickets | 32 | alert 10 |
+
+Each comparison of a name with a limit counts as the length of that limit and 32 more. A signature is checked
+before the names are looked at, so that names cost nothing unless whoever limits them has signed.
+
+A program looks at its clock only when it reads or writes, so what it computes in between has to be short. The
+most work that we found for the largest message with certificates, in millions of cycles (the test
+`certificates_that_take_much_work`; `node crates/cli/tests/crypto/certs.mjs costly` makes them):
+
+| Sent | Million cycles |
+|---|---:|
+| 19,000 names under 11,000 limits, with 25 certificates between them | 37 |
+| 250 names of 241 letters under as many limits | 50 |
+| A certificate of 110 KB and 31 that could have signed it | 185 |
+| 31 that could have signed each other, with names of 1,700 letters | 126 |
+| The same with RSA keys of 4096 bits and the largest exponent | 116 |
+
+That is less than a tenth of a second at 2.5 GHz, once for each connection that a client opens. A server
+checks no certificates: it pays for its handshake (see "Speed") and for reading. Records of one byte are the
+dearest: a message of the largest size in them costs 0.2 seconds, nearly all of it in the system, and up to
+28,000 cycles for each when they are encrypted. But between any two records the clock is looked at. A thread
+of a server still has one connection at a time: whoever says nothing keeps it for `wait`, and whoever says
+little for `total`.
 
 ## What is proved and what is tested
 
@@ -159,7 +212,9 @@ these ciphers, that certificates are judged as RFC 5280 wants, and that TLS is T
 - a handshake with one byte changed, before and after encryption: it must end in an error, never in a crash, a
   connection or a wait without end. The usual tests change every 29th byte, a longer one
   (`cargo test --test tls -- --ignored`) every single one;
-- records cut, merged, repeated and out of order, others that say nothing or one byte at a time, and text that is no TLS.
+- records cut, merged, repeated and out of order, others that say nothing or one byte at a time, and text that
+  is no TLS;
+- certificates that take as much work as can be, silence at every point, and data before the handshake is over.
 
 **Secrets and time.** No branch, no index and no division depends on a secret: AES has no tables, choices
 are made with masks. The compiler could undo that, so `crates/cli/tests/crypto.rs` runs each primitive with

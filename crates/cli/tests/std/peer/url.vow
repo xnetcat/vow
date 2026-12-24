@@ -1,0 +1,94 @@
+import "cases.vow";
+import "std/encoding.vow";
+import "std/url.vow";
+
+fn text_of(u: url.Url) -> Str {
+  let r = url.text(u);
+  let u = url.free(u);
+  r
+}
+
+fn push(r: Str, ref name: Str, ref p: option.Owned(Str)) -> Str {
+  match p {
+    none => r,
+    some(s) => Str.concat(Str.concat(Str.concat(r, name), s), "|"),
+  }
+}
+
+fn parts(d: url.Parsed) -> Str {
+  match d {
+    bad(at) => std.push_i64("bad ", at),
+    ok(u) => {
+      let r = push(push(push("", "s", u.scheme), "u", u.user), "h", u.host);
+      let r = std.push_i64(Str.push(r, 'p'), option.or(i64, u.port, -1));
+      let r = Str.push(Str.concat(Str.concat(r, "|a"), u.path), '|');
+      let r = push(push(r, "q", u.query), "f", u.fragment);
+      let u = url.free(u);
+      r
+    },
+  }
+}
+
+fn fields(ref v: vec.Vec(url.Field), r: Str) -> Str {
+  vec.fold(
+    url.Field, Str, v, r, fn(r: Str, ref f: url.Field) => {
+      let a = encoding.hex(f.name);
+      let b = encoding.hex(f.value);
+      let r = Str.concat(Str.push(Str.concat(Str.push(r, ' '), a), '='), b);
+      let u = Str.drop(a);
+      let u = Str.drop(b);
+      r
+    },
+  )
+}
+
+fn answer(ref op: Str, a: Str, b: Str) -> Str {
+  let r = if Str.eq(op, "parse") {
+    parts(url.parse(a))
+  } else if Str.eq(op, "print") {
+    match url.parse(a) {
+      ok(u) => text_of(u),
+      bad(_) => "bad",
+    }
+  } else if Str.eq(op, "resolve") || Str.eq(op, "normal") {
+    match url.parse(a) {
+      bad(_) => "bad base",
+      ok(base) => {
+        let r = match url.parse(b) {
+          ok(u) => {
+            let u = url.resolve(base, u);
+            text_of(if Str.eq(op, "normal") { url.normal(u) } else { u })
+          },
+          bad(_) => "bad reference",
+        };
+        let u = url.free(base);
+        r
+      },
+    }
+  } else if Str.eq(op, "fields") {
+    match url.fields(a) {
+      bad(at) => std.push_i64("bad ", at),
+      ok(v) => {
+        let r = fields(v, "ok");
+        let u = url.free_fields(v);
+        r
+      },
+    }
+  } else if Str.eq(op, "query") {
+    match url.fields(a) {
+      bad(at) => std.push_i64("bad ", at),
+      ok(v) => {
+        let r = url.query_of(v);
+        let u = url.free_fields(v);
+        r
+      },
+    }
+  } else {
+    "?"
+  };
+  let u = Str.drop(a);
+  let u = Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+pub mod race;
 pub mod vectors;
 
 use std::io::Write;
@@ -12,7 +13,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[allow(unused_imports)]
-pub use vow_backend::{BackendError, ErrorKind, Exit, HostCall, Interpreter, Options, Run};
+pub use vow_backend::{BackendError, ErrorKind, Exit, HostCall, Interpreter, Options, Run, Target};
 pub use vow_ir::*;
 
 // ---------------------------------------------------------------------------------------
@@ -265,11 +266,11 @@ pub const MODES: [bool; 2] = [false, true];
 pub const NATIVE_MODES: [(bool, bool); 3] = [(false, true), (true, true), (true, false)];
 
 thread_local! {
-    /// The mode `emit_wasm` and `emit_elf_x86_64` use on this thread (see `in_both_modes`).
+    /// The mode `emit_wasm` and `emit_executable` use on this thread (see `in_both_modes`).
     static OPTIMIZE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
-/// Runs `test` once per mode; `emit_wasm` and `emit_elf_x86_64` inside it follow the mode.
+/// Runs `test` once per mode; `emit_wasm` and `emit_executable` inside it follow the mode.
 pub fn in_both_modes(test: impl Fn()) {
     for opt in MODES {
         eprintln!("-- optimize: {}", opt);
@@ -279,28 +280,53 @@ pub fn in_both_modes(test: impl Fn()) {
     OPTIMIZE.with(|o| o.set(true));
 }
 
-pub fn emit_wasm(p: &Program) -> Result<Vec<u8>, BackendError> {
-    emit_wasm_with(p, OPTIMIZE.with(|o| o.get()))
+/// Whether that is the mode now.
+pub fn optimize() -> bool {
+    OPTIMIZE.with(|o| o.get())
 }
 
-pub fn emit_elf_x86_64(p: &Program) -> Result<Vec<u8>, BackendError> {
-    emit_elf_with(p, OPTIMIZE.with(|o| o.get()))
+pub fn emit_wasm(p: &Program) -> Result<Vec<u8>, BackendError> {
+    emit_wasm_with(p, optimize())
+}
+
+/// The target whose programs run here. The tests make executables for it.
+pub fn host() -> Target {
+    Target::host().expect("the tests need a machine that a native target is for")
+}
+
+pub fn emit_executable(p: &Program) -> Result<Vec<u8>, BackendError> {
+    emit_executable_with(p, optimize())
 }
 
 pub fn emit_wasm_with(p: &Program, optimize: bool) -> Result<Vec<u8>, BackendError> {
     vow_backend::emit_wasm(p, &Options { optimize, bounds_checks: true, ..Options::default() })
 }
 
-pub fn emit_elf_with(p: &Program, optimize: bool) -> Result<Vec<u8>, BackendError> {
-    vow_backend::emit_elf_x86_64(p, &Options { optimize, bounds_checks: true, ..Options::default() })
+pub fn emit_executable_with(p: &Program, optimize: bool) -> Result<Vec<u8>, BackendError> {
+    emit_native(p, (optimize, true))
 }
 
 pub fn emit_wasm_in(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Result<Vec<u8>, BackendError> {
     vow_backend::emit_wasm(p, &Options { optimize, bounds_checks, ..Options::default() })
 }
 
+/// No program of the tests needs more memory. One that was compiled wrongly may ask for all there
+/// is, and macOS has no other limit.
+const MOST_MEMORY: Option<u64> = Some(4 << 30);
+/// A module in which a `Par` runs its calls on threads.
+pub fn emit_wasm_threads(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Vec<u8> {
+    vow_backend::emit_wasm(p, &Options { optimize, bounds_checks, threads: true, ..Options::default() }).expect("emit a module with threads")
+}
+
 pub fn emit_native(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Result<Vec<u8>, BackendError> {
-    vow_backend::emit_elf_x86_64(p, &Options { optimize, bounds_checks, ..Options::default() })
+    let options = Options { optimize, bounds_checks, most_memory: MOST_MEMORY, ..Options::default() };
+    vow_backend::emit_native(p, &options, host())
+}
+
+/// On ARM64: the same with the long form of almost every branch and address.
+fn emit_with_long_branches(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Option<Vec<u8>> {
+    let options = Options { optimize, bounds_checks, most_memory: MOST_MEMORY, ..Options::default() };
+    host().arm64().then(|| vow_backend::emit_arm64_with_long_branches(p, &options, host()).expect("emit"))
 }
 
 /// SplitMix64: small, deterministic, good enough for test generation.
@@ -355,6 +381,12 @@ pub struct Outcome {
 impl Outcome {
     pub fn returned(printed: &[i64], result: i64) -> Outcome {
         Outcome { output: lines(printed), exit: Exit::Return(result) }
+    }
+
+    /// What `main` returned.
+    pub fn value(&self) -> i64 {
+        let Exit::Return(x) = self.exit else { panic!("ended with {:?}", self.exit) };
+        x
     }
 }
 
@@ -490,92 +522,186 @@ fn node_runner() -> String {
     format!("const SECRET = [{}];\n{NODE_RUNNER}", words.join(", "))
 }
 
+/// The threads of a module that has some (`vow_backend`'s `wasmpar.rs`) are workers that the
+/// main thread of the engine starts when they ask for it. The first makes the calls. What they
+/// print goes to one shared buffer, where each takes its place with an atomic instruction, so
+/// that the output of threads that wait for each other is in the order that this gives.
 const NODE_RUNNER: &str = r#"
 const fs = require('fs');
 const { Buffer } = require('buffer');
+const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
 class VowAbort { constructor(code) { this.code = code; } }
-const jobs = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const stdin = Array.from({ length: 300 }, (_, i) => (i * 7 + (i >> 6)) & 255);
-for (const job of jobs) job.stdin = stdin;
-const lines = [];
-for (const job of jobs) {
-  const out = [];
-  let memory = null;
-  const bytesAt = (addr, len) => {
-    if (memory === null) throw new Error('the module has no memory');
-    // Throws a RangeError for a range outside the memory.
-    return new Uint8Array(memory.buffer, addr, len);
-  };
+
+// The imports of a module. `bytesAt(addr, len)` is a view of its memory, and `print` takes bytes.
+const imports = (stdin, print, bytesAt) => {
   const bigint = (x, what) => {
     if (typeof x !== 'bigint') throw new Error(what + ' received a ' + typeof x);
     return x;
   };
-  try {
-    const mod = new WebAssembly.Module(fs.readFileSync(job.path));
-    const imports = WebAssembly.Module.imports(mod).map(i => `${i.module}.${i.name}:${i.kind}`).join(',') || '-';
-    const exports = WebAssembly.Module.exports(mod).map(e => `${e.name}:${e.kind}`).join(',');
-    const vow = {
-      print_i64: (x) => { out.push(Buffer.from(`${bigint(x, 'print_i64')}\n`)); },
-      print_bytes: (addr, len) => {
-        if (typeof addr !== 'number' || typeof len !== 'number') throw new Error('print_bytes takes i32s');
-        out.push(Buffer.from(bytesAt(addr >>> 0, len >>> 0)));
-      },
-      abort: (code) => { throw new VowAbort(bigint(code, 'abort')); },
-      // The few operations random programs use; `sys.rs` tests the others.
-      sys: (n, a, b, c, d, e, f) => {
-        [n, a, b, c, d, e, f].forEach(x => bigint(x, 'sys'));
-        switch (n) {
-          case 0n: {
-            if (a !== 0n) return -9n;
-            const part = job.stdin.slice(at, at + Number(c));
-            bytesAt(Number(b), Number(c)).set(part);
-            at += part.length;
-            return BigInt(part.length);
-          }
-          case 1n:
-            if (a !== 1n) return -9n;
-            out.push(Buffer.from(bytesAt(Number(b), Number(c))));
-            return c;
-          case 3n: case 8n: return -9n;
-          case 228n: bytesAt(Number(b), 16); return -22n;
-          case 318n: bytesAt(Number(a), Number(b)); return 0n;
-          default: throw new Error('operation ' + n);
+  let at = 0;
+  const vow = {
+    print_i64: (x) => { print(Buffer.from(`${bigint(x, 'print_i64')}\n`)); },
+    print_bytes: (addr, len) => {
+      if (typeof addr !== 'number' || typeof len !== 'number') throw new Error('print_bytes takes i32s');
+      print(Buffer.from(bytesAt(addr >>> 0, len >>> 0)));
+    },
+    abort: (code) => { throw new VowAbort(bigint(code, 'abort')); },
+    // The few operations random programs use; `sys.rs` tests the others.
+    sys: (n, a, b, c, d, e, f) => {
+      [n, a, b, c, d, e, f].forEach(x => bigint(x, 'sys'));
+      switch (n) {
+        case 0n: {
+          if (a !== 0n) return -9n;
+          const part = stdin.slice(at, at + Number(c));
+          bytesAt(Number(b), Number(c)).set(part);
+          at += part.length;
+          return BigInt(part.length);
         }
-      },
-    };
-    let at = 0;
-    const env = {
-      add3: (a, b, c) => BigInt.asIntN(64, bigint(a, 'add3') + bigint(b, 'add3') + bigint(c, 'add3')),
-      truthy: (x) => bigint(x, 'truthy'),
-      const42: () => 42n,
-      log: (a, b) => { out.push(Buffer.from(`log ${bigint(a, 'log')} ${bigint(b, 'log')}\n`)); },
-      sum_bytes: (addr, len) => {
-        let s = 0n;
-        for (const b of bytesAt(Number(bigint(addr, 'sum_bytes')), Number(bigint(len, 'sum_bytes')))) s += BigInt(b);
-        return s;
-      },
-    };
-    // The words of the secret, fixed so that a program gives what the interpreter gives (`SECRET`).
-    SECRET.forEach((word, k) => { vow[`secret${k}`] = word; });
-    const instance = new WebAssembly.Instance(mod, { vow, env });
-    memory = instance.exports.memory || null;
-    const events = [];
-    for (const [name, ...args] of job.calls) {
-      try {
-        const r = instance.exports[name](...args.map(BigInt));
-        if (r !== undefined && typeof r !== 'bigint') throw new Error(name + ' returned a ' + typeof r);
-        events.push('R:' + (r === undefined ? 0n : r));
-      } catch (e) {
-        if (e instanceof VowAbort) { events.push('A:' + e.code); break; }
-        throw e;
+        case 1n:
+          if (a !== 1n) return -9n;
+          print(Buffer.from(bytesAt(Number(b), Number(c))));
+          return c;
+        case 3n: case 8n: return -9n;
+        case 228n: bytesAt(Number(b), 16); return -22n;
+        case 318n: bytesAt(Number(a), Number(b)); return 0n;
+        default: throw new Error('operation ' + n);
       }
+    },
+  };
+  const env = {
+    add3: (a, b, c) => BigInt.asIntN(64, bigint(a, 'add3') + bigint(b, 'add3') + bigint(c, 'add3')),
+    truthy: (x) => bigint(x, 'truthy'),
+    const42: () => 42n,
+    log: (a, b) => { print(Buffer.from(`log ${bigint(a, 'log')} ${bigint(b, 'log')}\n`)); },
+    sum_bytes: (addr, len) => {
+      let s = 0n;
+      for (const b of bytesAt(Number(bigint(addr, 'sum_bytes')), Number(bigint(len, 'sum_bytes')))) s += BigInt(b);
+      return s;
+    },
+  };
+  // The words of the secret, fixed so that a program gives what the interpreter gives (`SECRET`).
+  SECRET.forEach((word, k) => { vow[`secret${k}`] = word; });
+  return { vow, env };
+};
+
+// Makes the calls and says how each ended; the last with an abort.
+const calls = (instance, list) => {
+  const events = [];
+  for (const [name, ...args] of list) {
+    try {
+      const r = instance.exports[name](...args.map(BigInt));
+      if (r !== undefined && typeof r !== 'bigint') throw new Error(name + ' returned a ' + typeof r);
+      events.push('R:' + (r === undefined ? 0n : r));
+    } catch (e) {
+      if (e instanceof VowAbort) { events.push('A:' + e.code); break; }
+      throw e;
     }
-    lines.push(['OK', imports, exports, Buffer.concat(out).toString('hex') || '-', ...events].join(' '));
-  } catch (e) {
-    lines.push('ERR ' + String(e).replace(/\n/g, ' ') + ' after ' + (Buffer.concat(out).toString('hex') || '-'));
   }
-}
-process.stdout.write(lines.join('\n') + '\n');
+  return events;
+};
+
+const OUTPUT = 8 << 20;
+
+// One thread of a module: the first, which makes the calls, or one that the module started.
+const thread = ({ mod, memory, base, shared, job, block, id }) => {
+  const used = new Int32Array(shared, 0, 2);
+  const print = (bytes) => {
+    const at = Atomics.add(used, 0, bytes.length);
+    if (at + bytes.length > OUTPUT) throw new Error('too much output');
+    new Uint8Array(shared, 8 + at, bytes.length).set(bytes);
+  };
+  const { vow, env } = imports(job.stdin, print, (addr, len) => {
+    // After another thread grew the memory, the buffer here is still the old one until this one grows.
+    memory.grow(0);
+    return new Uint8Array(memory.buffer, base + addr, len);
+  });
+  Object.assign(vow, {
+    memory,
+    sleeps: job.sleeps === false ? 0 : 1,
+    processors: job.processors ?? 4,
+    sleeping: () => {},
+    cannot: (what) => { if (what !== 0) throw new Error(what === 1 ? 'would sleep' : 'no thread'); },
+  });
+  const spawn = (block) => {
+    if (job.threads !== undefined && Atomics.load(used, 1) >= job.threads) return -1;
+    const id = Atomics.add(used, 1, 1) + 1;
+    parentPort.postMessage({ spawn: { block, id } });
+    return id;
+  };
+  try {
+    const instance = new WebAssembly.Instance(mod, { vow, env, wasi: { 'thread-spawn': spawn } });
+    if (block !== undefined) {
+      instance.exports.wasi_thread_start(id, block);
+      throw new Error('a thread returned');
+    }
+    parentPort.postMessage({ events: calls(instance, job.calls) });
+  } catch (e) {
+    parentPort.postMessage(e instanceof VowAbort ? { events: ['A:' + e.code] } : { error: String(e) });
+  }
+};
+
+// The interface of a module.
+const face = (mod) => [
+  WebAssembly.Module.imports(mod).map(i => `${i.module}.${i.name}:${i.kind}`).join(',') || '-',
+  WebAssembly.Module.exports(mod).map(e => `${e.name}:${e.kind}`).join(','),
+];
+const hex = (bytes) => Buffer.from(bytes).toString('hex') || '-';
+const failed = (e, out) => 'ERR ' + String(e).replace(/\n/g, ' ') + ' after ' + hex(out);
+
+const threaded = async (job, mod, section) => {
+  const { base, initial, maximum } = JSON.parse(Buffer.from(section).toString());
+  const memory = new WebAssembly.Memory({ initial, maximum: Math.min(maximum, job.pages ? base / 65536 + job.pages : maximum), shared: true });
+  const shared = new SharedArrayBuffer(8 + OUTPUT);
+  const workers = [];
+  const end = await new Promise((resolve) => {
+    const start = (more) => {
+      const w = new Worker(__filename, { workerData: { mod, memory, base, shared, job, ...more } });
+      workers.push(w);
+      w.on('message', (m) => (m.spawn ? start(m.spawn) : resolve(m)));
+      w.on('error', (e) => resolve({ error: String(e) }));
+    };
+    start({});
+  });
+  const out = Buffer.from(new Uint8Array(shared, 8, Atomics.load(new Int32Array(shared), 0)));
+  // Bun cannot end a worker that is in a loop of WebAssembly before the process ends.
+  let time;
+  await Promise.race([Promise.all(workers.map(w => w.terminate())), new Promise(r => { time = setTimeout(r, 1000); })]);
+  clearTimeout(time);
+  return end.error ? failed(end.error, out) : ['OK', ...face(mod), hex(out), ...end.events].join(' ');
+};
+
+const plain = (job, mod) => {
+  const out = [];
+  let memory = null;
+  try {
+    const instance = new WebAssembly.Instance(mod, imports(job.stdin, (bytes) => out.push(bytes), (addr, len) => {
+      if (memory === null) throw new Error('the module has no memory');
+      // Throws a RangeError for a range outside the memory.
+      return new Uint8Array(memory.buffer, addr, len);
+    }));
+    memory = instance.exports.memory || null;
+    const events = calls(instance, job.calls);
+    return ['OK', ...face(mod), hex(Buffer.concat(out)), ...events].join(' ');
+  } catch (e) {
+    return failed(e, Buffer.concat(out));
+  }
+};
+
+const main = async () => {
+  const lines = [];
+  for (const job of JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))) {
+    job.stdin = Array.from({ length: 300 }, (_, i) => (i * 7 + (i >> 6)) & 255);
+    try {
+      const mod = new WebAssembly.Module(fs.readFileSync(job.path));
+      const [section] = WebAssembly.Module.customSections(mod, 'vow.threads');
+      lines.push(section ? await threaded(job, mod, section) : plain(job, mod));
+    } catch (e) {
+      lines.push(failed(e, []));
+    }
+  }
+  process.stdout.write(lines.join('\n') + '\n', () => process.exit(0));
+};
+if (isMainThread) main(); else thread(workerData);
 "#;
 
 pub fn unhex(s: &str) -> Vec<u8> {
@@ -629,8 +755,21 @@ pub fn run_wasm_sessions(jobs: &[(Vec<u8>, Vec<Call>)]) -> Vec<WasmRun> {
     run_wasm_sessions_in(default_engine(), jobs)
 }
 
+/// Runs each module's `main` in an engine, with a host that gives a module with threads less than
+/// usual: pairs of JSON for a job of `NODE_RUNNER`, as `"threads":3` (that many besides the first),
+/// `"pages"` of memory for the program, `"processors"`, or `"sleeps":false` for the first thread.
+pub fn run_wasm_limited(engine: &str, modules: &[Vec<u8>], limits: &str) -> Vec<Result<Outcome, String>> {
+    let jobs: Vec<(Vec<u8>, Vec<Call>)> = modules.iter().map(|m| (m.clone(), vec![("main", vec![])])).collect();
+    let runs = run_jobs(engine, &jobs, &format!(",{limits}")).into_iter();
+    runs.map(|r| r.map(|(_, s)| Outcome { output: s.output, exit: s.exits[0] })).collect()
+}
+
 /// `run_wasm_sessions` under another engine.
 pub fn run_wasm_sessions_in(engine: &str, jobs: &[(Vec<u8>, Vec<Call>)]) -> Vec<WasmRun> {
+    run_jobs(engine, jobs, "")
+}
+
+fn run_jobs(engine: &str, jobs: &[(Vec<u8>, Vec<Call>)], more: &str) -> Vec<WasmRun> {
     let runner = scratch_path("runner", "cjs");
     std::fs::write(&runner, node_runner()).expect("write node runner");
     let mut spec = String::from("[");
@@ -646,7 +785,7 @@ pub fn run_wasm_sessions_in(engine: &str, jobs: &[(Vec<u8>, Vec<Call>)]) -> Vec<
                 format!("[{}]", items.join(","))
             })
             .collect();
-        spec.push_str(&format!("{}{{\"path\":{:?},\"calls\":[{}]}}", if i > 0 { "," } else { "" }, p.display().to_string(), calls.join(",")));
+        spec.push_str(&format!("{}{{\"path\":{:?},\"calls\":[{}]{more}}}", if i > 0 { "," } else { "" }, p.display().to_string(), calls.join(",")));
         paths.push(p);
     }
     spec.push(']');
@@ -701,15 +840,20 @@ pub fn outside_the_memory(error: &str) -> bool {
 
 /// Runs each module's `main` under Node.
 pub fn run_wasm_batch(modules: &[Vec<u8>]) -> Vec<Result<Outcome, String>> {
+    run_wasm_batch_in(default_engine(), modules)
+}
+
+pub fn run_wasm_batch_in(engine: &str, modules: &[Vec<u8>]) -> Vec<Result<Outcome, String>> {
     let jobs: Vec<(Vec<u8>, Vec<Call>)> = modules.iter().map(|m| (m.clone(), vec![("main", vec![])])).collect();
-    run_wasm_sessions(&jobs)
+    run_wasm_sessions_in(engine, &jobs)
         .into_iter()
         .map(|r| r.map(|(_, s)| Outcome { output: s.output, exit: s.exits[0] }))
         .collect()
 }
 
-/// Runs an ELF executable, under `ulimit -v limit_kib` if given. Returns its standard
-/// output and exit status.
+/// Runs an executable for this machine (an ELF file, or a Mach-O file on macOS), under
+/// `ulimit -v limit_kib` if given, which macOS does not have. Returns its standard output and
+/// exit status.
 pub fn run_elf_limited(elf: &[u8], limit_kib: Option<u64>) -> Result<(Vec<u8>, i32), String> {
     let path = scratch_path("program", "elf");
     {
@@ -752,6 +896,15 @@ pub fn run_elf_limited(elf: &[u8], limit_kib: Option<u64>) -> Result<(Vec<u8>, i
     }
 }
 
+/// Runs `p`, whose memory can grow to `most` bytes. On x86-64 that is by a limit on the address space of
+/// four times as much, of which half is tried and half of that kept (from 16 GiB on without one).
+pub fn run_with_memory(p: &Program, most: i64) -> (Vec<u8>, i32) {
+    let options = Options { optimize: optimize(), bounds_checks: true, most_memory: Some(most as u64), ..Options::default() };
+    let executable = vow_backend::emit_native(p, &options, host()).expect("emit");
+    let limit = (!host().arm64() && most < 16 << 30).then_some(4 * most as u64 / 1024);
+    run_elf_limited(&executable, limit).unwrap()
+}
+
 pub fn run_elf(elf: &[u8]) -> Result<(Vec<u8>, i32), String> {
     run_elf_limited(elf, None)
 }
@@ -761,9 +914,12 @@ pub fn run_elf(elf: &[u8]) -> Result<(Vec<u8>, i32), String> {
 fn wait_with_timeout(mut child: std::process::Child, timeout: std::time::Duration) -> Option<(Vec<u8>, std::process::ExitStatus)> {
     use std::io::Read;
     let mut stdout = child.stdout.take().expect("piped stdout");
+    // A program that was compiled wrongly may print without end. Nobody reads more than this, so
+    // its next write fails.
+    const MOST_OUTPUT: u64 = 256 << 20;
     let reader = std::thread::spawn(move || {
         let mut out = Vec::new();
-        let _ = stdout.read_to_end(&mut out);
+        let _ = stdout.by_ref().take(MOST_OUTPUT).read_to_end(&mut out);
         out
     });
     let deadline = std::time::Instant::now() + timeout;
@@ -866,15 +1022,29 @@ pub fn parallel<T: Sync, R: Send>(jobs: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
     results.into_iter().map(|r| r.expect("every job ran")).collect()
 }
 
+/// Whether the executables of program `i` of `n` run here. macOS looks at each new executable
+/// before it starts, at twenty a second for the whole machine, so of many programs every fourth
+/// has to do there. `VOW_ALL=1` runs all.
+fn runs_natively(i: usize, n: usize) -> bool {
+    static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let all = *ALL.get_or_init(|| host() != Target::Arm64Macos || std::env::var_os("VOW_ALL").is_some());
+    all || n < 100 || i.is_multiple_of(4)
+}
+
 /// Runs every program on all three implementations and asserts that they agree: the
 /// interpreter on the original program, Wasm modules and native executables in all
-/// `NATIVE_MODES`. Returns the interpreter's outcomes.
+/// `NATIVE_MODES` (see [`runs_natively`]). Returns the interpreter's outcomes.
 pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
+    if !(0..programs.len()).all(|i| runs_natively(i, programs.len())) {
+        println!("skipped: the executables of three programs in four, which macOS starts slowly; VOW_ALL=1 runs them");
+    }
     let expected: Vec<Outcome> = parallel(programs, |(name, p)| {
         let run = interp_session(p, &[("main", vec![])], None).unwrap_or_else(|e| panic!("{}: interpret: {}", name, e));
         Outcome { output: run.output, exit: run.exits[0] }
     });
-    // Modules and executables, both in the order of `NATIVE_MODES`.
+    /// The modes of `emit_with_long_branches`, where that makes a program.
+    const LONG_BRANCHES: [(bool, bool); 2] = [(false, true), (true, false)];
+    // Modules and executables, both in the order of `NATIVE_MODES`; then those with long branches.
     type Emitted = (Vec<Vec<u8>>, Vec<Vec<u8>>);
     let emitted: Vec<Emitted> = parallel(programs, |(name, p)| {
         let wasm = |mode| {
@@ -887,14 +1057,17 @@ pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
             assert_eq!(elf, emit_native(p, mode).unwrap(), "{}: ELF output is deterministic", name);
             elf
         };
-        (NATIVE_MODES.map(wasm).to_vec(), NATIVE_MODES.map(native).to_vec())
+        let mut executables = NATIVE_MODES.map(native).to_vec();
+        executables.extend(LONG_BRANCHES.iter().filter_map(|mode| emit_with_long_branches(p, *mode)));
+        (NATIVE_MODES.map(wasm).to_vec(), executables)
     });
     let modules: Vec<(Vec<u8>, Vec<Call>)> =
         emitted.iter().flat_map(|e| &e.0).map(|w| (w.clone(), vec![("main", vec![])])).collect();
-    let elfs: Vec<&Vec<u8>> = emitted.iter().flat_map(|e| &e.1).collect();
+    let natively = emitted.iter().enumerate().filter(|(i, _)| runs_natively(*i, programs.len()));
+    let elfs: Vec<&Vec<u8>> = natively.flat_map(|(_, e)| &e.1).collect();
     let mut wasm_runs = run_wasm_sessions(&modules).into_iter();
     let mut elf_runs = parallel(&elfs, |elf| run_elf_bounded(elf)).into_iter();
-    for ((name, p), want) in programs.iter().zip(&expected) {
+    for (i, ((name, p), want)) in programs.iter().zip(&expected).enumerate() {
         for mode in NATIVE_MODES {
             let name = format!("{} (optimize, checks {:?})", name, mode);
             let wasm = wasm_runs.next().expect("one Wasm run per module");
@@ -903,8 +1076,12 @@ pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
             let got = Outcome { output: session.output, exit: session.exits[0] };
             assert!(got == *want, "{}: Wasm disagrees with the interpreter:\n{}", name, diff(&got, want));
         }
-        for mode in NATIVE_MODES {
-            let name = format!("{} (optimize, checks {:?})", name, mode);
+        if !runs_natively(i, programs.len()) {
+            continue;
+        }
+        let long = LONG_BRANCHES.iter().filter(|_| host().arm64()).map(|mode| (*mode, ", long branches"));
+        for (mode, how) in NATIVE_MODES.map(|mode| (mode, "")).into_iter().chain(long) {
+            let name = format!("{} (optimize, checks {:?}{})", name, mode, how);
             let elf = elf_runs.next().expect("one ELF run per executable");
             let (output, status) = elf.unwrap_or_else(|e| panic!("{}: ELF: {}", name, e));
             let got = Outcome { output, exit: want.exit };

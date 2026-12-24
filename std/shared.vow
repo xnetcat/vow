@@ -17,7 +17,7 @@
 // for its own cell. With several cells, always take them in the same order. What takes long, such
 // as reading from the network, belongs outside.
 //
-// A WebAssembly module has one thread and no channels, so it cannot use this module (E3050).
+// It works where channels do: natively on x86-64 Linux and in WebAssembly, but not on a page's own thread (E3060).
 
 import "std/chan.vow";
 

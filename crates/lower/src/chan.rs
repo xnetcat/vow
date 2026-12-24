@@ -31,6 +31,10 @@ impl Lowerer<'_> {
             return Err(unknown());
         }
         self.needs_threads("a channel", span);
+        self.concurrency.channel = true;
+        if let ("chan.send" | "chan.recv", Some(f)) = (name, self.lowering) {
+            self.waits.push((f, cx.span_or(span), name.to_string()));
+        }
         let nf = self.normalize_in(&cx.entries, args[0], span)?;
         let elem_rt = self.elem_rt(&nf, span)?;
         let elem = ir(elem_rt);

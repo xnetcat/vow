@@ -49,7 +49,7 @@ fn reject(p: Program, needle: &str) {
     let err = vow_backend::validate(&p).expect_err(needle).message;
     assert!(err.contains(needle), "expected an error mentioning {:?}, got {:?}", needle, err);
     assert_eq!(emit_wasm(&p).unwrap_err().message, err);
-    assert_eq!(emit_elf_x86_64(&p).unwrap_err().message, err);
+    assert_eq!(emit_executable(&p).unwrap_err().message, err);
     assert_eq!(vow_backend::interpret(&p, 1000).unwrap_err().message, err);
 }
 
@@ -253,7 +253,7 @@ fn implementation_limits() {
         let p = main_with(vec![Ty::I64; 5000], chain);
         accept(&p);
         assert_eq!(vow_backend::interpret(&p, 10).unwrap(), Run { output: vec![], exit: Exit::Return(4999) });
-        assert!(emit_wasm(&p).is_ok() && emit_elf_x86_64(&p).is_ok());
+        assert!(emit_wasm(&p).is_ok() && emit_executable(&p).is_ok());
 
         // A type that doubles in size each level flattens to more than 1000 slots.
         let mut p = base();
@@ -411,16 +411,16 @@ fn export_names_and_signatures() {
 }
 
 #[test]
-fn imports_are_rejected_only_for_linux() {
+fn imports_are_rejected_only_for_native_targets() {
     in_both_modes(|| {
         let p = with_imports(vec![import(vec![], Ty::I64)], Expr::CallImport { import: ImportId(0), args: vec![] });
         accept(&p);
         vow_backend::validate_for(&p, vow_backend::Target::Wasm).unwrap();
-        let err = vow_backend::validate_for(&p, vow_backend::Target::X86_64Linux).unwrap_err();
+        let err = vow_backend::validate_for(&p, host()).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Unsupported);
-        assert_eq!(emit_elf_x86_64(&p).unwrap_err(), err);
+        assert_eq!(emit_executable(&p).unwrap_err(), err);
         // An invalid program is reported as invalid on every target, not as unsupported.
         let bad = with_imports(vec![import(vec![Ty::Unit], Ty::I64)], int(0));
-        assert_eq!(vow_backend::validate_for(&bad, vow_backend::Target::X86_64Linux).unwrap_err().kind, ErrorKind::Invalid);
+        assert_eq!(vow_backend::validate_for(&bad, host()).unwrap_err().kind, ErrorKind::Invalid);
     });
 }

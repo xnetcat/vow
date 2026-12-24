@@ -21,6 +21,11 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef SOCK_CLOEXEC  // macOS
+#define SOCK_CLOEXEC 0
+#define accept4(l, address, length, flags) accept(l, address, length)
+#endif
+
 enum { BUFFER = 65536, MAX_LINE = 8192, MAX_HEADERS = 65536, MAX_FIELDS = 100, MAX_BODY = 1 << 20 };
 
 typedef struct {

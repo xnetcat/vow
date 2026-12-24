@@ -1,7 +1,8 @@
 //! Programs that run on threads: `par let`, `spawn`, `std/chan.vow` and `std/par.vow` as
-//! native executables, many times, on one processor and on several, with pauses of random
+//! native executables and as WebAssembly, many times, on one processor and on several, with pauses of random
 //! length, more branches than processors, faults and signals. The rules are in `threads.rs`,
-//! the order in which threads meet is explored in `crates/lower/tests/chan.rs`.
+//! the order in which threads meet is explored in `crates/lower/tests/chan.rs`, and what a host in JavaScript
+//! does with such a module is in `wasm_threads.rs`.
 
 mod common;
 use common::*;
@@ -14,34 +15,90 @@ const LIMIT: Duration = Duration::from_secs(120);
 struct Built {
     name: String,
     dir: TempDir,
+    /// It is for this machine. (If this one has no threads, a program that needs them is not.)
+    runs: bool,
 }
 
+/// The processors to run a program on: one, and several. Only Linux can choose.
+const PROCESSORS: &[&str] = if cfg!(target_os = "linux") { &["0", "0-3"] } else { &["any"] };
+const SEVERAL: &str = PROCESSORS[PROCESSORS.len() - 1];
+
 const MODES: [&str; 2] = ["fast", "plain"];
+/// The same as WebAssembly.
+const MODULES: [&str; 2] = ["fast.wasm", "plain.wasm"];
 
 fn built(name: &str, src: &str) -> Built {
     let dir = TempDir::new(name);
     let file = dir.path("p.vow");
     std::fs::write(&file, src).expect("write");
+    let build = |mode: &str, flag: &[&str], target: &str| vow(&[&["build", s(&file), "--target", target, "-o", s(&dir.path(mode))], flag].concat());
+    let mut runs = true;
     for (mode, flag) in MODES.iter().zip([&[][..], &["--no-opt"]]) {
-        let exe = dir.path(mode);
-        let out = vow(&[&["build", s(&file), "--target", "linux-x86_64", "-o", s(&exe)], flag].concat());
+        let mut out = build(mode, flag, native());
+        if out.stderr.contains("error[E3050]") && !threads() {
+            runs = false;
+            out = build(mode, flag, "linux-x86_64");
+        }
+        assert_eq!(out.status, Some(0), "{name}: {}{}", out.stdout, out.stderr);
+        let module = dir.path(&format!("{mode}.wasm"));
+        let out = vow(&[&["build", s(&file), "--target", "wasm", "--threads", "-o", s(&module)], flag].concat());
         assert_eq!(out.status, Some(0), "{name}: {}{}", out.stdout, out.stderr);
     }
-    Built { name: name.into(), dir }
+    Built { name: name.into(), dir, runs }
 }
 
 impl Built {
-    /// The command that runs the program on the processors `cpus`.
-    fn on(&self, mode: &str, cpus: &str) -> Command {
-        let mut c = Command::new("taskset");
-        c.args(["-c", cpus, s(&self.dir.path(mode))]);
-        c
+    /// Those of [`MODES`] that this machine runs.
+    fn executables(&self) -> impl Iterator<Item = &'static str> + use<> {
+        let runs = self.runs;
+        MODES.into_iter().filter(move |_| runs)
     }
 
-    /// Runs both executables `times` times on one processor and on four, and compares.
+    /// The command that runs the program on the processors `cpus`.
+    fn on(&self, mode: &str, cpus: &str) -> Command {
+        let file = self.dir.path(mode);
+        on_processors(cpus, if mode.ends_with(".wasm") { in_engine("node", &file) } else { Command::new(file) })
+    }
+
+    /// The shell command that runs the program on the processors `cpus`, with at most `kib` of memory.
+    fn within(&self, mode: &str, cpus: &str, kib: u64) -> String {
+        let exe = self.dir.path(mode);
+        let limit = limited(&self.dir.path("p.vow"), &exe, mode == MODES[0], kib);
+        let on = if cpus == "any" { String::new() } else { format!("taskset -c {cpus} ") };
+        format!("{limit}{on}'{}'", exe.display())
+    }
+
+    /// Runs both modules in Node on one processor and on four, and in the other engines, with at most
+    /// `pages` of memory: how each ended.
+    fn modules(&self, pages: usize, mut check: impl FnMut(Out, &str)) {
+        for mode in MODULES {
+            for (engine, cpus) in engines().iter().map(|e| (e, SEVERAL)).chain([(&"node", PROCESSORS[0])]) {
+                let mut c = on_processors(cpus, in_engine(engine, &self.dir.path(mode)));
+                let out = run_cmd(c.env("VOW_PAGES", pages.to_string()).env("VOW_LIVE", "1"), LIMIT);
+                let what = format!("{} ({mode} in {engine}, processors {cpus})", self.name);
+                assert!(!out.timed_out, "{what} hangs");
+                check(out, &what);
+            }
+        }
+    }
+
+    /// What `modules` finds is this, and nothing is left in memory.
+    fn modules_print(&self, pages: usize, status: i32, stdout: &str) {
+        self.modules(pages, |out, what| {
+            assert_eq!((out.status, &*out.stdout), (Some(status), stdout), "{what}: {}", out.stderr);
+            assert_eq!(out.stderr, "live: {\"blocks\":0,\"bytes\":0}\n", "{what}");
+        });
+    }
+
+    /// Runs both executables `times` times on one processor and on four, and both modules, and compares.
     fn prints(&self, times: usize, status: i32, stdout: &str) {
-        for mode in MODES {
-            for cpus in ["0", "0-3"] {
+        self.executables_print(times, status, stdout);
+        self.modules_print(MOST, status, stdout);
+    }
+
+    fn executables_print(&self, times: usize, status: i32, stdout: &str) {
+        for mode in self.executables() {
+            for cpus in PROCESSORS {
                 for i in 0..times {
                     let out = run_cmd(&mut self.on(mode, cpus), LIMIT);
                     let what = format!("{} ({mode}, processors {cpus}, run {i})", self.name);
@@ -51,6 +108,19 @@ impl Built {
             }
         }
     }
+}
+
+/// 1 GiB in pages of WebAssembly: enough for every program here.
+const MOST: usize = 16384;
+
+/// The command `c`, on the processors `cpus`.
+fn on_processors(cpus: &str, c: Command) -> Command {
+    if cpus == "any" {
+        return c;
+    }
+    let mut on = Command::new("taskset");
+    on.args(["-c", cpus]).arg(c.get_program()).args(c.get_args());
+    on
 }
 
 /// `pause(seed)` takes a time between nothing and some tens of microseconds, or now and then
@@ -121,7 +191,7 @@ proc rounds(n: i64, h: i64) -> i64 {{
 proc main() -> i64 {{ io.print_i64(rounds(5, 0)); 0 }}"
     );
     let b = built("random-tree", &src);
-    let alone = run_cmd(&mut b.on("plain", "0"), LIMIT);
+    let alone = run_cmd(&mut b.on("plain", PROCESSORS[0]), LIMIT);
     assert_eq!(alone.status, Some(0), "{}", alone.stderr);
     b.prints(8, 0, &alone.stdout);
 }
@@ -157,7 +227,9 @@ fn more_waiting_branches_than_there_is_room_for() {
 proc leaf(n: i64) -> i64 { if n < 0 { leaf(n + 1) } else { 1 } }
 proc chain(n: i64) -> i64 { if n < 1 { 0 } else { par let a = chain(n - 1), b = leaf(n); a + b } }
 proc main() -> i64 { io.print_i64(chain(20000)); io.print_i64(chain(20000)); 0 }";
-    built("chain", src).prints(5, 0, "20000\n20000\n");
+    built("chain", src).executables_print(5, 0, "20000\n20000\n");
+    // A thread of a module has a smaller stack in some engines, and room for 512.
+    built("short-chain", &src.replace("20000", "4000")).modules_print(MOST, 0, "4000\n4000\n");
 }
 
 /// `par` in a function that `par` calls, which was given as an argument.
@@ -229,9 +301,9 @@ proc main() -> i64 {
     let want: Vec<Vec<String>> = (0..6).map(lines).collect();
     let b = built("whole-prints", src);
     let mut mixed = 0;
-    for mode in MODES {
-        for i in 0..10 {
-            let out = run_cmd(&mut b.on(mode, "0-3"), LIMIT);
+    for mode in MODES.into_iter().chain(MODULES) {
+        for i in 0..if MODULES.contains(&mode) { 3 } else { 10 } {
+            let out = run_cmd(&mut b.on(mode, SEVERAL), LIMIT);
             assert_eq!(out.status, Some(7), "{mode} run {i}: {}", out.stderr);
             let mut got: Vec<Vec<String>> = vec![vec![]; 6];
             let lines: Vec<&str> = out.stdout.split_terminator('\n').collect();
@@ -242,7 +314,9 @@ proc main() -> i64 {
             mixed += lines.windows(2).any(|w| w[0].as_bytes()[0] > w[1].as_bytes()[0]) as usize;
         }
     }
-    assert!(mixed > 0, "the branches never ran at the same time, so this shows nothing");
+    if threads() {
+        assert!(mixed > 0, "the branches never ran at the same time, so this shows nothing");
+    }
 }
 
 // ----- The end of a program -----
@@ -282,13 +356,11 @@ proc main() -> i64 {
 /// saying `message` once.
 fn ends(name: &str, src: &str, status: i32, message: &str) {
     let b = built(name, src);
-    for mode in MODES {
-        for cpus in ["0", "0-3"] {
+    for mode in b.executables() {
+        for cpus in PROCESSORS {
+            let program = b.within(mode, cpus, 2_000_000);
             for i in 0..4 {
-                let out = run_cmd(Command::new("sh").arg("-c").arg(format!(
-                    "ulimit -v 2000000; taskset -c {cpus} '{}'; exit $?",
-                    b.dir.path(mode).display()
-                )), LIMIT);
+                let out = run_cmd(Command::new("sh").arg("-c").arg(format!("{program}; exit $?")), LIMIT);
                 let what = format!("{name} ({mode}, processors {cpus}, run {i})");
                 assert!(!out.timed_out, "{what} hangs");
                 assert_eq!((out.status, &*out.stdout), (Some(status), "7\n"), "{what}: {}", out.stderr);
@@ -296,6 +368,11 @@ fn ends(name: &str, src: &str, status: i32, message: &str) {
             }
         }
     }
+    b.modules(MOST / 4, |out, what| {
+        assert_eq!((out.status, &*out.stdout), (Some(status), "7\n"), "{what}: {}", out.stderr);
+        assert_eq!(out.stderr.lines().next().map(|l| l.contains(message)), Some(true), "{what}: {}", out.stderr);
+        assert_eq!(out.stderr.lines().count(), 2, "{what}: {}", out.stderr);
+    });
 }
 
 /// Memory runs out in several branches at once.
@@ -334,9 +411,9 @@ proc main() -> i64 {
   } }
 }";
     let b = built("end", src);
-    for mode in MODES {
-        for cpus in ["0", "0-3"] {
-            for i in 0..8 {
+    for mode in b.executables().chain(MODULES) {
+        for cpus in PROCESSORS {
+            for i in 0..if MODULES.contains(&mode) { 2 } else { 8 } {
                 let out = run_cmd(&mut b.on(mode, cpus), LIMIT);
                 let what = format!("{mode}, processors {cpus}, run {i}");
                 assert!(!out.timed_out, "{what} hangs");
@@ -373,11 +450,14 @@ proc main() -> i64 {
   } }
 }";
     let b = built("signals", src);
+    if !b.runs {
+        return;
+    }
     let signal = |pid: u32, name: &str| {
         let _ = Command::new("kill").args([&format!("-{name}"), &pid.to_string()]).stderr(Stdio::null()).status();
     };
     for mode in MODES {
-        let mut child = b.on(mode, "0-3").stdout(Stdio::piped()).spawn().expect("spawn");
+        let mut child = b.on(mode, PROCESSORS[PROCESSORS.len() - 1]).stdout(Stdio::piped()).spawn().expect("spawn");
         let start = Instant::now();
         // `STOP` interrupts every system call that waits; `CONT` lets it go on.
         while child.try_wait().expect("wait").is_none() {
@@ -389,7 +469,7 @@ proc main() -> i64 {
         let out = child.wait_with_output().expect("output");
         assert_eq!((out.status.code(), &*String::from_utf8_lossy(&out.stdout)), (Some(0), "5032040\n"), "{mode}");
         // One that ends a program ends all of its threads.
-        let mut child = b.on(mode, "0-3").stdout(Stdio::piped()).spawn().expect("spawn");
+        let mut child = b.on(mode, PROCESSORS[PROCESSORS.len() - 1]).stdout(Stdio::piped()).spawn().expect("spawn");
         std::thread::sleep(Duration::from_millis(20));
         signal(child.id(), "TERM");
         let start = Instant::now();
@@ -527,13 +607,13 @@ proc main() -> i64 {
   } }
 }";
     let b = built("small", src);
-    for mode in MODES {
-        for cpus in ["0", "0-3"] {
-            let program = b.dir.path(mode);
-            let out = run_cmd(Command::new("sh").arg("-c").arg(format!("ulimit -v 300000; exec taskset -c {cpus} '{}'", program.display())), LIMIT);
+    for mode in b.executables() {
+        for cpus in PROCESSORS {
+            let out = run_cmd(Command::new("sh").arg("-c").arg(b.within(mode, cpus, 300_000)), LIMIT);
             assert_eq!((out.status, &*out.stdout), (Some(0), "450000000\n"), "{mode}, processors {cpus}: {}", out.stderr);
         }
     }
+    b.modules_print(300_000_000 / 65536, 0, "450000000\n");
 }
 
 /// What a thread freed as blocks of one size is there again for blocks of another: each of
@@ -557,10 +637,10 @@ fn freed_memory_serves_other_sizes() {
     src += &main;
     let b = built("sizes", &src);
     for mode in MODES {
-        let program = b.dir.path(mode);
-        let out = run_cmd(Command::new("sh").arg("-c").arg(format!("ulimit -v 300000; exec taskset -c 0 '{}'", program.display())), LIMIT);
+        let out = run_cmd(Command::new("sh").arg("-c").arg(b.within(mode, PROCESSORS[0], 300_000)), LIMIT);
         assert_eq!((out.status, &*out.stdout), (Some(0), "3145728\n"), "{mode}: {}", out.stderr);
     }
+    b.modules_print(300_000_000 / 65536, 0, "3145728\n");
 }
 
 /// The example with a thread that owns what others share.
@@ -568,7 +648,71 @@ fn freed_memory_serves_other_sizes() {
 fn the_example_with_workers() {
     let src = std::fs::read_to_string(root().join("examples/workers.vow")).expect("the example");
     let digits: usize = (0..20000).map(|n: i32| n.to_string().len()).sum();
-    built("workers", &src).prints(10, 0, &format!("{digits}\n"));
+    let b = built("workers", &src);
+    b.executables_print(10, 0, &format!("{digits}\n"));
+    // One of its threads may still have its channel when `main` returns.
+    b.modules(MOST, |out, what| assert_eq!((out.status, out.stdout), (Some(0), format!("{digits}\n")), "{what}: {}", out.stderr));
+}
+
+/// A cell of `std/shared.vow` whose value has a stored function, which the threads call and replace, in procs that
+/// call each other. A half done change would show as a log of another length than the count.
+#[test]
+fn a_cell_that_several_threads_use() {
+    let src = r#"
+import "std/shared.vow";
+import "std/fun.vow";
+
+// A cell that holds a table of stored functions with an environment, used and replaced by threads; the threads
+// run procs that call each other.
+type Table : Own { table(f: fun.Proc(i64, i64), calls: i64, log: Str) }
+
+proc plus(k: i64) -> fun.Proc(i64, i64) {
+  fun.new(Str, i64, i64, Str.from_i64(k), proc(ref s: Str, x: i64) => x + k + Str.len(s) - Str.len(s), proc(s: Str) => Str.drop(s))
+}
+proc table.free(t: Table) -> Unit { let table(f, calls, log) = t; fun.drop(i64, i64, f); Str.drop(log) }
+
+rec {
+  proc even(c: shared.Cell(Table), k: i64, n: i64) -> i64 {
+    if n == 0 { shared.drop(Table, c, table.free); 0 } else {
+      let r = shared.use(Table, i64, i64, c, k, proc(t: Table, k: i64) => {
+        let table(f, calls, log) = t;
+        let r = fun.call(i64, i64, f, 1000);
+        fun.drop(i64, i64, f);
+        shared.Did.did(Table, i64, Table.table(plus(k), calls + 1, Str.push(log, 'x')), if 1000 <= r && r <= 1003 { 1 } else { 0 })
+      });
+      r + odd(c, k, n - 1)
+    }
+  }
+  proc odd(c: shared.Cell(Table), k: i64, n: i64) -> i64 {
+    if n == 0 { shared.drop(Table, c, table.free); 0 } else {
+      let r = shared.read(Table, i64, i64, c, k, proc(ref t: Table, k: i64) => if Str.len(t.log) == t.calls { 1 } else { 0 });
+      r + even(c, k, n - 1)
+    }
+  }
+}
+proc main() -> i64 {
+  let c = shared.new(Table, Table.table(plus(0), 0, ""));
+  par let x = even(shared.clone(Table, c), 1, 2000), y = odd(shared.clone(Table, c), 2, 2000), z = even(shared.clone(Table, c), 3, 2000);
+  io.print_i64(x + y + z);
+  io.print_i64(shared.read(Table, Unit, i64, c, Unit.unit, proc(ref t: Table, u: Unit) => t.calls));
+  shared.drop(Table, c, table.free);
+  0
+}
+"#;
+    built("cells", src).prints(5, 0, "6000\n3000\n");
+}
+
+/// A server has no sockets in WebAssembly, and says so.
+#[test]
+fn a_server_without_sockets() {
+    let src = std::fs::read_to_string(root().join("examples/http_server.vow")).expect("the example");
+    let dir = TempDir::new("no-sockets");
+    let (file, module) = (dir.path("p.vow"), dir.path("p.wasm"));
+    std::fs::write(&file, src).expect("write");
+    let out = vow(&["build", s(&file), "--target", "wasm", "-o", s(&module)]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    let out = run_cmd(&mut in_engine("node", &module), LIMIT);
+    assert_eq!((out.status, &*out.stdout, &*out.stderr), (Some(1), "", "listening: not supported here\n"));
 }
 
 /// A program that uses a channel and starts no thread.

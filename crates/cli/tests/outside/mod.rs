@@ -190,7 +190,7 @@ impl Program {
                 let options = vow_backend::Options { optimize: target != Target::Plain, ..Default::default() };
                 let bytes = match target {
                     Target::Wasm => vow_backend::emit_wasm(&self.ir, &options),
-                    _ => vow_backend::emit_elf_x86_64(&self.ir, &options),
+                    _ => vow_backend::emit_native(&self.ir, &options, vow_backend::Target::host().expect("a native target")),
                 };
                 write_executable(&out, &bytes.expect("emit"));
                 out

@@ -1,0 +1,174 @@
+//! What `vow run` and `vow test` ask of the system they run on: to put a program in the place of
+//! this process, and to keep a test within its limits. Linux and macOS differ in both.
+
+use std::ffi::OsString;
+use std::path::Path;
+use std::process::Command;
+
+/// Replaces this process with the executable at `exe`, which was made with `Options::deletes_itself`,
+/// so that every signal, its exit status and the terminal are the program's own, and its file is
+/// not left behind however the program ends. A child process would outlive a `vow run` that is
+/// killed. Returns only when the program cannot be started, and then the file is gone too.
+#[cfg(target_os = "linux")]
+pub fn become_program(exe: &Path, args: &[OsString]) -> std::io::Error {
+    use std::os::fd::AsRawFd;
+    let opened = std::fs::File::open(exe);
+    let _ = std::fs::remove_file(exe);
+    let f = match opened {
+        Ok(f) => f,
+        Err(e) => return e,
+    };
+    let path = format!("/proc/self/fd/{}", f.as_raw_fd());
+    let mut tries = 0;
+    loop {
+        let e = exec(Path::new(&path), args);
+        // ETXTBSY: a child of another thread may still have it open for writing.
+        if e.raw_os_error() != Some(26) || tries == 50 {
+            return e;
+        }
+        tries += 1;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// The same where only a file with a name can be started. The program deletes it itself, by the
+/// absolute path that it is started with: after `exec` the system still looks at the file and
+/// kills the program if it is gone, so nobody else knows when it is time.
+#[cfg(not(target_os = "linux"))]
+pub fn become_program(exe: &Path, args: &[OsString]) -> std::io::Error {
+    let e = match std::path::absolute(exe) {
+        Ok(path) => exec(&path, args),
+        Err(e) => e,
+    };
+    let _ = std::fs::remove_file(exe);
+    e
+}
+
+fn exec(path: &Path, args: &[OsString]) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    Command::new(path).arg0("vow-program").args(args).exec()
+}
+
+/// Whether `setrlimit` can limit the memory of a program. macOS has the call but does not count what a
+/// program reserves, so there the limit is built into the program (`Options::most_memory`).
+pub const LIMITS_MEMORY: bool = cfg!(target_os = "linux");
+
+/// The limits of a test process: bytes of memory, where [`LIMITS_MEMORY`] says so, and seconds of
+/// processor time. `std` links the C library, which has the calls.
+pub fn limit(command: &mut Command, memory: u64, seconds: u64) {
+    use std::os::unix::process::CommandExt;
+    #[repr(C)]
+    struct RLimit {
+        current: u64,
+        maximum: u64,
+    }
+    extern "C" {
+        fn setrlimit(resource: i32, limit: *const RLimit) -> i32;
+        #[cfg(target_os = "linux")]
+        fn prctl(option: i32, a: u64, b: u64, c: u64, d: u64) -> i32;
+    }
+    // The first two have the same numbers on macOS.
+    const RLIMIT_CPU: i32 = 0;
+    const RLIMIT_CORE: i32 = 4;
+    const RLIMIT_AS: i32 = 9;
+    let limits = [
+        (RLIMIT_CORE, 0),
+        // A backstop, should this process be unable to kill the test.
+        (RLIMIT_CPU, seconds.saturating_add(5)),
+    ];
+    // SAFETY: the closure runs between `fork` and `exec` and only makes system calls, on
+    // values it owns.
+    unsafe {
+        command.pre_exec(move || {
+            // The test dies with `vow test`, however that ends (on macOS, `Watch` sees to it).
+            #[cfg(target_os = "linux")]
+            prctl(1, 9, 0, 0, 0); // PR_SET_PDEATHSIG, SIGKILL
+            // A limit the user already set lower stays: raising it fails, harmlessly.
+            for (resource, value) in limits {
+                setrlimit(resource, &RLimit { current: value, maximum: value });
+            }
+            if LIMITS_MEMORY {
+                setrlimit(RLIMIT_AS, &RLimit { current: memory, maximum: memory });
+            }
+            Ok(())
+        });
+    }
+}
+
+/// Kills the tests that still run when this process ends, however it ends. Linux does that itself
+/// ([`limit`]). On macOS a shell waits at the end of a pipe that only this process holds, which the
+/// system closes with it, and knows which tests there are.
+pub struct Watch {
+    #[cfg(not(target_os = "linux"))]
+    shell: std::sync::Mutex<Option<std::process::Child>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Watch {
+    pub fn new() -> Watch {
+        Watch {}
+    }
+
+    /// The test with this process number runs now.
+    pub fn started(&self, _pid: u32) {}
+
+    /// It does not run any more.
+    pub fn ended(&self, _pid: u32) {}
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Watch {
+    pub fn new() -> Watch {
+        use std::process::Stdio;
+        // What ends this process from the terminal must not end the shell first.
+        const SCRIPT: &str = r#"trap '' HUP INT QUIT TERM
+live=' '
+while read -r what pid; do
+    case $what in
+        +) live="$live$pid " ;;
+        -) live="${live%% $pid *} ${live#* $pid }" ;;
+    esac
+done
+for pid in $live; do kill -9 "$pid"; done"#;
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", SCRIPT]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        Watch { shell: std::sync::Mutex::new(shell.spawn().ok()) }
+    }
+
+    /// The test with this process number runs now.
+    pub fn started(&self, pid: u32) {
+        self.say('+', pid);
+    }
+
+    /// It does not run any more.
+    pub fn ended(&self, pid: u32) {
+        self.say('-', pid);
+    }
+
+    fn say(&self, what: char, pid: u32) {
+        use std::io::Write;
+        if let Ok(mut shell) = self.shell.lock() {
+            if let Some(pipe) = shell.as_mut().and_then(|s| s.stdin.as_mut()) {
+                let _ = pipe.write_all(format!("{what} {pid}\n").as_bytes());
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if let Ok(shell) = self.shell.get_mut() {
+            if let Some(mut s) = shell.take() {
+                drop(s.stdin.take());
+                let _ = s.wait();
+            }
+        }
+    }
+}
+
+impl Default for Watch {
+    fn default() -> Watch {
+        Watch::new()
+    }
+}

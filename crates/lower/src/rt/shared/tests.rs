@@ -1,9 +1,14 @@
 //! Threads that allocate, exchange and free blocks at random, in the interpreter, which
-//! interrupts them anywhere, and as native code.
+//! interrupts them anywhere, as native code, and as WebAssembly on a machine that sees every
+//! data race.
+
+#[path = "../../../../backend/tests/common/race.rs"]
+mod race;
 
 use super::*;
+use race::{End, Host, Machine, Module};
 use std::process::Command;
-use vow_backend::{Exit, Interpreter, Options};
+use vow_backend::{Exit, Interpreter, Options, Vectors};
 use vow_ir::Program;
 
 /// Statuses with which the program under test ends when something is wrong.
@@ -71,7 +76,8 @@ fn program(s: &Shape) -> Program {
         let body = if_(lt(a, end), one, Expr::Unit, Ty::Unit);
         fb.finish("test.all_equal", Ty::Unit, body)
     });
-    let end_of = |p: Expr| add(p.clone(), sub(size_of(load(sub(p, int(8)))), int(8)));
+    let header = |p: Expr| prim(PrimOp::LoadWord, vec![sub(p, int(8))]);
+    let end_of = |p: Expr| add(p.clone(), sub(size_of(header(p)), int(8)));
     let new = t.memo("test.new", |t, _| {
         let mut fb = Fb::new(&[Ty::I64]);
         let n = fb.p(0);
@@ -138,7 +144,7 @@ fn program(s: &Shape) -> Program {
                 next,
                 call(leave, vec![]),
                 lock(PrimOp::Lock),
-                store(running.clone(), sub(load(running.clone()), int(1))),
+                prim(PrimOp::StoreWord, vec![running.clone(), sub(load(running.clone()), int(1))]),
                 lock(PrimOp::Unlock),
             ],
             prim(PrimOp::Wake, vec![running, int(i64::MAX)]),
@@ -266,6 +272,185 @@ fn check_heap(mem: &[u8], threads: i64) {
     assert!((0..SMALL_LIMIT / 2).step_by(8).all(|o| word(mem, STORE_BASE + o) == 0), "counters of batches");
 }
 
+/// `p` as WebAssembly, by both emitters, and each also with threads that sleep soon.
+fn modules(p: &Program) -> [Module; 4] {
+    [(false, false), (true, false), (false, true), (true, true)].map(|(optimize, quick)| {
+        let options = Options { optimize, bounds_checks: true, vectors: Vectors::Off, threads: true, ..Options::default() };
+        let mut m = Module::new(&vow_backend::emit_wasm(p, &options).expect("emit Wasm"));
+        if quick {
+            m.hurry();
+        }
+        m
+    })
+}
+
+/// Runs a program in some orders on a machine that ends at a data race, and checks the heap.
+fn race(p: &Program, threads: i64, seeds: std::ops::Range<u64>) {
+    let modules = modules(p);
+    for seed in seeds {
+        let host = Host { seed, pages: 1024, wakes: seed % 3 == 1, ..Host::default() };
+        let mut m = Machine::new(&modules[seed as usize % modules.len()], host);
+        let end = m.main();
+        assert_eq!(end, End::Returned(0), "seed {seed}");
+        check_heap(m.memory(), threads);
+    }
+}
+
+#[test]
+fn no_data_race() {
+    let shape = Shape { threads: 3, turns: 1, ops: 300, slots: 20, fill: 9, one_way: false, spread: 60 };
+    let small = Shape { spread: 16, ops: 1500, slots: 400, ..shape };
+    let large = Shape { spread: 1500, ops: 150, ..shape };
+    let one_way = Shape { one_way: true, ops: 1500, slots: 100, spread: 1, ..shape };
+    let turns = Shape { threads: 3, turns: 8, ops: 20, slots: 12, ..shape };
+    let regions = Shape { threads: 4, turns: 8, ops: 2, slots: 1, fill: 16, spread: 1, ..shape };
+    std::thread::scope(|scope| {
+        for (i, s) in [shape, small, large, one_way, turns, regions].into_iter().enumerate() {
+            scope.spawn(move || race(&program(&s), s.threads * s.turns, 100 * i as u64..100 * i as u64 + 16));
+        }
+        scope.spawn(|| race(&neighbours(100), 2, 0..16));
+        scope.spawn(|| {
+            let modules = modules(&batches(100));
+            for seed in 0..40 {
+                let end = Machine::new(&modules[seed as usize % 4], Host { seed, ..Host::default() }).main();
+                assert_eq!(end, End::Returned(0), "seed {seed}");
+            }
+        });
+    });
+}
+
+/// Each `LoadWord` and each `StoreWord` of the allocator is needed: with a `Load64` or `Store64` in its
+/// place there is a race.
+#[test]
+fn every_shared_word_is_needed() {
+    /// Makes the `n`th of them in `e` an ordinary access.
+    fn weaken(e: &mut Expr, n: &mut i64) {
+        match e {
+            Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => {}
+            Expr::Let { val, body, .. } => {
+                weaken(val, n);
+                weaken(body, n);
+            }
+            Expr::Prim { op, args } => {
+                if matches!(op, PrimOp::LoadWord | PrimOp::StoreWord) {
+                    if *n == 0 {
+                        *op = if *op == PrimOp::LoadWord { PrimOp::Load64 } else { PrimOp::Store64 };
+                    }
+                    *n -= 1;
+                }
+                args.iter_mut().for_each(|a| weaken(a, n));
+            }
+            Expr::Call { args, .. } | Expr::CallImport { args, .. } | Expr::Ctor { args, .. } | Expr::Spawn { args, .. } => {
+                args.iter_mut().for_each(|a| weaken(a, n));
+            }
+            Expr::If { cond, then, els, .. } => [cond, then, els].into_iter().for_each(|e| weaken(e, n)),
+            Expr::Match { scrut, arms, .. } => {
+                weaken(scrut, n);
+                arms.iter_mut().for_each(|a| weaken(&mut a.body, n));
+            }
+            Expr::Par { calls, body } => {
+                calls.iter_mut().flat_map(|c| &mut c.args).for_each(|a| weaken(a, n));
+                weaken(body, n);
+            }
+        }
+    }
+    let shape = Shape { threads: 3, turns: 1, ops: 300, slots: 20, fill: 9, one_way: false, spread: 60 };
+    let programs = [
+        batches(40),
+        neighbours(60),
+        program(&Shape { threads: 4, turns: 8, ops: 2, slots: 1, fill: 16, spread: 1, ..shape }),
+        program(&Shape { threads: 3, turns: 8, ops: 20, slots: 12, spread: 500, ..shape }),
+        program(&Shape { spread: 1, ops: 1500, slots: 400, ..shape }),
+    ];
+    // By the name of the function and the place in it, the programs without it.
+    let mut weak = std::collections::BTreeMap::<_, Vec<Program>>::new();
+    for p in &programs {
+        for (i, f) in p.funcs.iter().enumerate().filter(|(_, f)| f.name.starts_with("rt.")) {
+            for k in 0.. {
+                let (mut e, mut n) = (f.body.clone(), k);
+                weaken(&mut e, &mut n);
+                if n >= 0 {
+                    break;
+                }
+                let mut p = p.clone();
+                p.funcs[i].body = e;
+                weak.entry((f.name.clone(), k)).or_default().push(p);
+            }
+        }
+    }
+    let names: Vec<&str> = weak.keys().map(|(name, _)| &name[..]).collect();
+    for name in ["rt.free", "rt.release", "rt.carve", "rt.take_batch", "rt.give_batch"] {
+        assert!(names.contains(&name), "{names:?}");
+    }
+    let races = |programs: &[Program]| {
+        let modules: Vec<_> = programs.iter().map(modules).collect();
+        (0..40).any(|seed| {
+            modules.iter().any(|of_program| {
+                let host = Host { seed, pages: 1024, ..Host::default() };
+                matches!(Machine::new(&of_program[seed as usize % 4], host).main(), End::Race(_))
+            })
+        })
+    };
+    let (all, next) = (Vec::from_iter(&weak), std::sync::atomic::AtomicUsize::new(0));
+    let left = std::sync::Mutex::new(vec![]);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some((at, programs)) = all.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    if !races(programs) {
+                        left.lock().unwrap().push(at);
+                    }
+                }
+            });
+        }
+    });
+    let left = left.into_inner().unwrap();
+    assert!(left.is_empty(), "of {names:?}, nothing shows that these are needed: {left:?}");
+}
+
+/// Two threads that take a batch and give it back, each with a record of its own, until one
+/// empties the store: the other looks whether there is a batch all the time. Not for
+/// `check_heap`: the batch is made of one block.
+fn batches(turns: i64) -> Program {
+    const SIZE: i64 = 1008;
+    let mut t = FnTable { threaded: true, ..FnTable::default() };
+    let main = t.reserve();
+    let (area, large, take, give, empty) = (t.area(), t.large(), t.take_batch(), t.give_batch(), t.empty_store());
+    let turn = t.memo("test.turn", |_, me| {
+        let mut fb = Fb::new(&[Ty::I64]);
+        let n = fb.p(0);
+        let one = fb.let_(Ty::I64, call(area, vec![]), |fb, own| {
+            let r = record(own, int(SIZE));
+            let one = fb.let_(Ty::I64, call(take, vec![r.clone(), int(SIZE)]), |_, b| {
+                ne0(b.clone(), call(give, vec![b, r, int(SIZE)]), Expr::Unit, Ty::Unit)
+            });
+            fb.seq(one, call(me, vec![sub(n.clone(), int(1))]))
+        });
+        fb.finish("test.turn", Ty::Unit, if_(lt(int(0), n), one, Expr::Unit, Ty::Unit))
+    });
+    let other = t.memo("test.other", |_, _| {
+        let mut fb = Fb::new(&[Ty::I64]);
+        let steps = vec![call(turn, vec![fb.p(0)]), lock(), call(empty, vec![load(int(AREAS))])];
+        let body = fb.seqs(steps, unlock());
+        fb.finish("test.other", Ty::Unit, body)
+    });
+    let body = {
+        let mut fb = Fb::new(&[]);
+        let body = fb.let_(Ty::I64, call(large, vec![int(SIZE)]), |fb, p| {
+            let last = store(p.clone(), int(0));
+            let first = fb.let_(Ty::I64, call(area, vec![]), |_, own| call(give, vec![p, record(own, int(SIZE)), int(SIZE)]));
+            let steps = vec![last, Expr::Spawn { func: other, args: vec![int(turns)] }, first, call(turn, vec![int(3 * turns)])];
+            fb.seqs(steps, int(0))
+        });
+        fb.finish("main", Ty::I64, body)
+    };
+    t.define(main, body);
+    let funcs = t.funcs.into_iter().map(|f| f.expect("defined")).collect();
+    let p = Program { types: vec![], funcs, main, imports: vec![], exports: vec![], data: vec![] };
+    vow_backend::validate(&p).expect("a valid program");
+    p
+}
+
 fn interpret(s: &Shape, seed: u64) {
     let p = program(s);
     let mut it = Interpreter::new(&p).expect("valid program");
@@ -336,12 +521,11 @@ fn neighbours(turns: i64) -> Program {
         let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
         let (table, n) = (fb.p(0), fb.p(1));
         let one = fb.let_(Ty::I64, call(large, vec![int(2000)]), |fb, p| {
-            let gone = call(free_large, vec![p.clone(), size_of(load(sub(p, int(8))))]);
+            let gone = call(free_large, vec![p.clone(), size_of(prim(PrimOp::LoadWord, vec![sub(p, int(8))]))]);
             fb.seq(gone, call(me, vec![table.clone(), sub(n.clone(), int(1))]))
         });
-        let done = vec![call(leave, vec![]), prim(PrimOp::Lock, vec![table.clone()]), store(add(table.clone(), int(64)), int(1))];
-        let wake = fb.seq(prim(PrimOp::Unlock, vec![table.clone()]), prim(PrimOp::Wake, vec![add(table, int(64)), int(1)]));
-        let done = fb.seqs(done, wake);
+        let done = vec![call(leave, vec![]), prim(PrimOp::StoreWord, vec![table.clone(), int(1)])];
+        let done = fb.seqs(done, prim(PrimOp::Wake, vec![table, int(1)]));
         fb.finish("test.other", Ty::Unit, if_(lt(int(0), n), one, done, Ty::Unit))
     });
     let headers = t.memo("test.headers", |_, me| {
@@ -390,18 +574,17 @@ fn neighbours(turns: i64) -> Program {
         let mut fb = Fb::new(&[Ty::I64]);
         let done = fb.p(0);
         let again = fb.seq(prim(PrimOp::Wait, vec![done.clone(), int(0)]), call(me, vec![done.clone()]));
-        fb.finish("test.join", Ty::Unit, ne0(load(done), Expr::Unit, again, Ty::Unit))
+        fb.finish("test.join", Ty::Unit, ne0(prim(PrimOp::LoadWord, vec![done]), Expr::Unit, again, Ty::Unit))
     });
     let body = {
         let mut fb = Fb::new(&[]);
         let body = fb.let_(Ty::I64, call(large, vec![int(2000)]), |fb, table| {
             let steps = vec![
                 store(table.clone(), int(0)),
-                store(add(table.clone(), int(64)), int(0)),
                 Expr::Spawn { func: other, args: vec![table.clone(), int(turns)] },
                 call(turn, vec![int(turns)]),
-                call(join, vec![add(table.clone(), int(64))]),
-                call(free_large, vec![table.clone(), size_of(load(sub(table, int(8))))]),
+                call(join, vec![table.clone()]),
+                call(free_large, vec![table.clone(), size_of(prim(PrimOp::LoadWord, vec![sub(table, int(8))]))]),
                 call(leave, vec![]),
                 check(eq(load(int(LIVE_BLOCKS)), int(0)), LEAKED),
             ];
@@ -429,9 +612,13 @@ fn a_block_is_freed_while_the_next_one_is_cut() {
 }
 
 fn native(s: &Shape, runs: usize) {
+    let Some(host) = vow_backend::Target::host().filter(|t| t.threads()) else {
+        println!("skipped: programs for this machine have no threads yet");
+        return;
+    };
     let p = program(s);
     for optimize in [true, false] {
-        let elf = vow_backend::emit_elf_x86_64(&p, &Options { optimize, bounds_checks: false, ..Options::default() }).expect("emit ELF");
+        let elf = vow_backend::emit_native(&p, &Options { optimize, bounds_checks: false, ..Options::default() }, host).expect("emit an executable");
         // Next to the test itself, in the target directory.
         let path = std::env::current_exe().expect("the path of this test").with_file_name(format!("shared-{}-{optimize}-{}", std::process::id(), s.spread));
         std::fs::write(&path, elf).unwrap();

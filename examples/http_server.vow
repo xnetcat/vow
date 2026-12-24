@@ -4,7 +4,7 @@
 //     vow run examples/http_server.vow -- 8080 32
 //
 // The second number says how many clients are served at the same time, each on a thread of its
-// own: 8 without it. (A WebAssembly module has one thread, so this program cannot be built for it.)
+// own: 8 without it. (WebAssembly has no sockets, so there it ends with an error.)
 //
 // It listens on 127.0.0.1 only: this machine can reach it, others cannot. `/` greets,
 // `/hello?name=..` greets by name, `POST /echo` sends the body back, `/count?to=..` counts

@@ -82,8 +82,10 @@
 //!
 //! `Par` and `Spawn` make calls that run at the same time as others, on one memory. The
 //! producer guarantees that no two threads access the same byte at the same time unless both
-//! only read it, or one stores a word at a multiple of 8 and the others load that word: these
-//! then get the value from before or from after, and nothing else follows from which it is.
+//! only read it, or all of them do it with `LoadWord`, `StoreWord` and `Wait` at the same address,
+//! a multiple of 8. A `LoadWord` then gives a value that the word had before or after, whole, and
+//! nothing else follows from which it is. (With `Load64` it could be half of each: a processor
+//! or an engine may take two steps for it.)
 //! What orders two accesses is: the start of a `Par` before its calls, and its calls before
 //! what follows it; a `Spawn` before the thread it starts; and an `Unlock` before the next
 //! `Lock` at that address that returns. So a backend may treat loads and
@@ -95,8 +97,8 @@
 //! - `Wait(addr, seen)` returns when it finds that the word at `addr` is not `seen`, and when
 //!   a `Wake` at `addr` chose it, and it may return at any other time. No `Wake` is lost: when a thread changes
 //!   the word and then calls `Wake`, every thread that saw the old value is in one of the
-//!   first two cases. `seen` is compared in its low 32 bits, and the word may be changed under a
-//!   lock while others wait on it.
+//!   first two cases. `seen` is compared in its low 32 bits at least. The word is changed with `StoreWord`,
+//!   also under a lock, because a `Wait` looks at it without one.
 //! - Each thread has one word of its own, `Own`, which is 0 when it starts. The calls of a
 //!   `Par` run on threads that ran other calls before, so the word is what those left.
 //! - Growing the memory is safe from any thread. What one `PrintI64` or `PrintBytes` writes
@@ -104,8 +106,11 @@
 //! - The program ends when `main` returns or any thread executes `Abort`, whatever the others
 //!   do. When all wait for each other it does not end.
 //!
-//! WebAssembly has no threads here: `Par` makes its calls in order, and a program with `Spawn`
-//! or one of the six operations above is [unsupported](Expr::Spawn).
+//! In WebAssembly a program with a `Spawn` or one of the six operations above becomes a module that
+//! shares its memory between instances, one for each thread (`wasmpar.rs` of `vow-backend`); one
+//! that has only `Par`s makes their calls in order unless it is asked for threads. There
+//! `Lock` and `Unlock` need a multiple of 4 as the address and `Wait` and `Wake` one of 8, and the
+//! thread that a host does not let sleep must not reach a `Wait` that would.
 //!
 //! # The secret
 //!
@@ -343,6 +348,12 @@ pub enum PrimOp {
     /// `(I64, I64) -> I64`: the high 64 bits of the 128-bit product of the two numbers without
     /// sign
     MulHigh,
+    /// `(addr: I64) -> I64`: as `Load64`, of a word at a multiple of 8 that another thread may
+    /// be writing with `StoreWord`
+    LoadWord,
+    /// `(addr: I64, value: I64) -> Unit`: as `Store64`, of a word at a multiple of 8 that
+    /// other threads may be reading with `LoadWord`
+    StoreWord,
 }
 
 /// How many words the secret of a process has.

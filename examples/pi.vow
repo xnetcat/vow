@@ -1,0 +1,107 @@
+// Whole numbers of any size with `std/bigint.vow`: 100 digits of pi, 50!, and which Mersenne numbers are primes.
+import "std/bigint.vow";
+import "std/text.vow";
+
+// A step of a loop that frees what it replaces.
+fn step(
+  a: bigint.Int, n: i64, f: (ref a: bigint.Int, ref b: bigint.Int) -> bigint.Int
+) -> bigint.Int {
+  let b = bigint.of(n);
+  let r = f(a, b);
+  let _ = bigint.free(a);
+  let _ = bigint.free(b);
+  r
+}
+
+// `one` times the angle whose tangent is 1 / x: 1/x - 1/3x^3 + 1/5x^5 - ..
+proc angle(ref one: bigint.Int, x: i64) -> bigint.Int {
+  loop (
+    power: bigint.Int = step(bigint.clone(one), x, bigint.div), n: i64 = 1,
+    sum: bigint.Int = bigint.of(0)
+  ) -> bigint.Int {
+    if bigint.is_zero(power) {
+      bigint.free(power);
+      break(sum)
+    } else {
+      let term = step(bigint.clone(power), if i64.and(n, 3) == 1 { n } else { -n }, bigint.div);
+      let next = bigint.add(sum, term);
+      bigint.free(sum);
+      bigint.free(term);
+      continue(step(power, x * x, bigint.div), n + 2, next)
+    }
+  }
+}
+
+// 10^digits times pi, by Machin: pi / 4 = 4 angle(5) - angle(239). Ten more digits are calculated than are shown.
+proc pi(digits: i64, ghost ok: Eq(Bool, 0 <= digits && digits <= 1000000, true)) -> bigint.Int {
+  let ten = bigint.of(10);
+  let one = bigint.pow(ten, digits + 10);
+  let a = step(angle(one, 5), 16, bigint.mul);
+  let b = step(angle(one, 239), 4, bigint.mul);
+  let r = bigint.sub(a, b);
+  bigint.free(a);
+  bigint.free(b);
+  bigint.free(ten);
+  bigint.free(one);
+  step(r, 10000000000, bigint.div)
+}
+
+// Whether 2^p - 1 is a prime, for a prime p > 2 (Lucas and Lehmer).
+proc is_prime(p: i64, ghost ok: Eq(Bool, 0 <= p, true)) -> Bool {
+  let two = bigint.of(2);
+  let m = step(bigint.pow(two, p), 1, bigint.sub);
+  bigint.free(two);
+  let last = loop (i: i64 = 2, s: bigint.Int = bigint.of(4)) -> bigint.Int {
+    if i < p {
+      let square = step(bigint.mul(s, s), 2, bigint.sub);
+      let next = bigint.mod(square, m);
+      bigint.free(s);
+      bigint.free(square);
+      continue(i + 1, next)
+    } else {
+      break(s)
+    }
+  };
+  let r = bigint.is_zero(last);
+  bigint.free(m);
+  bigint.free(last);
+  r
+}
+
+proc main() -> i64 {
+  let digits = pi(100);
+  let s = bigint.text(digits);
+  bigint.free(digits);
+  let rest = text.slice(s, 1, Str.len(s));
+  std.print_line(Str.concat("pi = 3.", rest));
+  Str.drop(rest);
+  Str.drop(s);
+  let f = loop (i: i64 = 2, f: bigint.Int = bigint.of(1)) -> bigint.Int {
+    if i <= 50 { continue(i + 1, step(f, i, bigint.mul)) } else { break(f) }
+  };
+  let s = bigint.text(f);
+  bigint.free(f);
+  std.print_line(Str.concat("50! = ", s));
+  Str.drop(s);
+  let line = loop (
+    p: i64 = 3, line: Str = "2^p - 1 is a prime for p = 2", ghost ok: Eq(Bool, 3 <= p, true)
+  ) -> Str {
+    if p < 640 {
+      let small = loop (d: i64 = 3, ghost ok: Eq(Bool, 3 <= d, true)) -> Bool {
+        if 25 < d || p < d * d {
+          break(true)
+        } else if i64.rem(p, d) == 0 {
+          break(false)
+        } else {
+          continue(d + 2)
+        }
+      };
+      let prime = if small { is_prime(p) } else { false };
+      continue(p + 2, if prime { std.push_i64(Str.concat(line, ", "), p) } else { line })
+    } else {
+      break(line)
+    }
+  };
+  std.print_line(line);
+  0
+}

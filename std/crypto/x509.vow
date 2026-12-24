@@ -7,6 +7,9 @@
 // A certificate that says something critical that is not understood here is refused, and so is every
 // signature with SHA-1 or MD5 and every RSA key below 2048 bits. Whether a certificate was revoked is
 // not asked.
+//
+// Whoever sends certificates chooses how many names, limits and issuers there are to compare, so all of it has
+// a bound: see `x509.Budget`.
 
 import "std/crypto/der.vow";
 import "std/crypto/ecdsa.vow";
@@ -32,13 +35,11 @@ type x509.Extensions {
     usage: i64,
     // 1 for servers, 2 for clients, 4 for anything, together; or -1 when nothing is said.
     purpose: i64,
-    // The names, and the limits on the names in certificates below.
+    // The names, and the limits on the names in certificates below: the permitted and the excluded ones.
     names: x509.Range,
-    limits: x509.Range,
+    permitted: x509.Range, excluded: x509.Range,
     // Something critical was not understood.
     strange: Bool,
-    // Which ones were there already, a bit for each.
-    seen: i64,
   ),
 }
 
@@ -52,6 +53,8 @@ type x509.Cert {
     // and 1539 for ECDSA with them, 0 for something else), and the signature.
     scheme: i64,
     signature: x509.Range, issuer: x509.Range, subject: x509.Range,
+    // Whether these two are the same.
+    own: Bool,
     // Seconds since 1970 began.
     from: i64,
     to: i64,
@@ -118,28 +121,30 @@ fn x509.bits(ref s: Str, i: der.Item) -> x509.Range {
 type x509.Extended { ok(e: x509.Extensions), bad }
 
 fn x509.with_ca(e: x509.Extensions, ca: Bool, depth: i64) -> x509.Extensions {
-  let mk(version, a, b, usage, purpose, names, limits, strange, seen) = e;
-  x509.Extensions.mk(version, ca, depth, usage, purpose, names, limits, strange, seen)
+  let mk(version, a, b, usage, purpose, names, permitted, excluded, strange) = e;
+  x509.Extensions.mk(version, ca, depth, usage, purpose, names, permitted, excluded, strange)
 }
 fn x509.with_usage(e: x509.Extensions, usage: i64) -> x509.Extensions {
-  let mk(version, ca, depth, u, purpose, names, limits, strange, seen) = e;
-  x509.Extensions.mk(version, ca, depth, usage, purpose, names, limits, strange, seen)
+  let mk(version, ca, depth, u, purpose, names, permitted, excluded, strange) = e;
+  x509.Extensions.mk(version, ca, depth, usage, purpose, names, permitted, excluded, strange)
 }
 fn x509.with_purpose(e: x509.Extensions, purpose: i64) -> x509.Extensions {
-  let mk(version, ca, depth, usage, p, names, limits, strange, seen) = e;
-  x509.Extensions.mk(version, ca, depth, usage, purpose, names, limits, strange, seen)
+  let mk(version, ca, depth, usage, p, names, permitted, excluded, strange) = e;
+  x509.Extensions.mk(version, ca, depth, usage, purpose, names, permitted, excluded, strange)
 }
 fn x509.with_names(e: x509.Extensions, names: x509.Range) -> x509.Extensions {
-  let mk(version, ca, depth, usage, purpose, n, limits, strange, seen) = e;
-  x509.Extensions.mk(version, ca, depth, usage, purpose, names, limits, strange, seen)
+  let mk(version, ca, depth, usage, purpose, n, permitted, excluded, strange) = e;
+  x509.Extensions.mk(version, ca, depth, usage, purpose, names, permitted, excluded, strange)
 }
-fn x509.with_limits(e: x509.Extensions, limits: x509.Range) -> x509.Extensions {
-  let mk(version, ca, depth, usage, purpose, names, l, strange, seen) = e;
-  x509.Extensions.mk(version, ca, depth, usage, purpose, names, limits, strange, seen)
+fn x509.with_limits(
+  e: x509.Extensions, permitted: x509.Range, excluded: x509.Range
+) -> x509.Extensions {
+  let mk(version, ca, depth, usage, purpose, names, p, x, strange) = e;
+  x509.Extensions.mk(version, ca, depth, usage, purpose, names, permitted, excluded, strange)
 }
-fn x509.with_seen(e: x509.Extensions, seen: i64, strange: Bool) -> x509.Extensions {
-  let mk(version, ca, depth, usage, purpose, names, limits, st, se) = e;
-  x509.Extensions.mk(version, ca, depth, usage, purpose, names, limits, strange, seen)
+fn x509.with_strange(e: x509.Extensions) -> x509.Extensions {
+  let mk(version, ca, depth, usage, purpose, names, permitted, excluded, strange) = e;
+  x509.Extensions.mk(version, ca, depth, usage, purpose, names, permitted, excluded, true)
 }
 
 // BasicConstraints ::= SEQUENCE { cA BOOLEAN DEFAULT FALSE, pathLenConstraint INTEGER OPTIONAL }
@@ -221,12 +226,93 @@ proc x509.read_names(ref s: Str, from: i64, to: i64, e: x509.Extensions) -> x509
   }
 }
 
+// Whether a limit on names of machines is one that a name can be compared with: parts with a dot between them, and
+// perhaps one before the first. (The empty one is for all names.) With a star, or a dot at the end, it would
+// look as if it excluded something, and would not.
+proc x509.is_limit(ref s: Str, from: i64, to: i64) -> Bool {
+  loop (i: i64 = from, dot: Bool = false) -> Bool {
+    if i == to {
+      break(!dot)
+    } else {
+      let b = text.lower_byte(text.byte_at(s, i));
+      if b == '.' && !dot {
+        continue(i + 1, true)
+      } else if text.is_digit(b) || ('a' <= b && b <= 'z') || b == '-' || b == '_' {
+        continue(i + 1, false)
+      } else {
+        break(false)
+      }
+    }
+  }
+}
+
+type x509.Trees { fine, strange, bad }
+
+// GeneralSubtrees ::= SEQUENCE SIZE (1..MAX) OF SEQUENCE { GeneralName, [0] INTEGER DEFAULT 0, [1] INTEGER OPTIONAL }
+//
+// All that is asked about a limit alone is asked here, once. Limits on how deep a name is do not exist in
+// practice, and limits on the subject are not understood.
+proc x509.read_trees(ref s: Str, r: x509.Range) -> x509.Trees {
+  loop (at: i64 = r.from, strange: Bool = false) -> x509.Trees {
+    if at == r.to {
+      break(
+        if r.from == r.to {
+          x509.Trees.bad
+        } else if strange {
+          x509.Trees.strange
+        } else {
+          x509.Trees.fine
+        }
+      )
+    } else {
+      let ok(t, a, b) = der.expect(s, 48, at, r.to) else { bad => break(x509.Trees.bad) };
+      let ok(tag, x, y) = der.item(s, a, b) else { bad => break(x509.Trees.bad) };
+      let known = if tag == 130 {
+        x509.is_limit(s, x, y)
+      } else if tag == 135 {
+        y - x == 8 || y - x == 32
+      } else {
+        tag != 164
+      };
+      continue(b, strange || !known || y != b)
+    }
+  }
+}
+
+// The content of the value with this tag, or nothing if another one stands there. An empty group is refused by
+// `x509.read_trees`: 0 at its end says that there is none.
+fn x509.group(ref s: Str, tag: i64, at: i64, end: i64) -> x509.Range {
+  match der.expect(s, tag, at, end) {
+    ok(t, from, to) => x509.Range.mk(from, to),
+    bad => x509.nothing(),
+  }
+}
+
+// NameConstraints ::= SEQUENCE { permitted [0] GeneralSubtrees OPTIONAL, excluded [1] GeneralSubtrees OPTIONAL }
 proc x509.read_limits(ref s: Str, from: i64, to: i64, e: x509.Extensions) -> x509.Extended {
   let ok(t, a, b) = der.only(s, 48, from, to) else { bad => x509.Extended.bad };
-  if x509.is_row(s, a, b) {
-    x509.Extended.ok(x509.with_limits(e, x509.Range.mk(a, b)))
-  } else {
+  let permitted = x509.group(s, 160, a, b);
+  let next = if permitted.to == 0 { a } else { permitted.to };
+  let excluded = x509.group(s, 161, next, b);
+  let end = if excluded.to == 0 { next } else { excluded.to };
+  let first = if permitted.to == 0 { x509.Trees.fine } else { x509.read_trees(s, permitted) };
+  let second = if excluded.to == 0 { x509.Trees.fine } else { x509.read_trees(s, excluded) };
+  if a == b || end != b {
     x509.Extended.bad
+  } else {
+    let e = x509.with_limits(e, permitted, excluded);
+    match first {
+      bad => x509.Extended.bad,
+      strange => match second {
+        bad => x509.Extended.bad,
+        _ => x509.Extended.ok(x509.with_strange(e)),
+      },
+      fine => match second {
+        bad => x509.Extended.bad,
+        strange => x509.Extended.ok(x509.with_strange(e)),
+        fine => x509.Extended.ok(e),
+      },
+    }
   }
 }
 
@@ -239,39 +325,58 @@ proc x509.extension(
   } else {
     -1
   };
-  let bit = if 0 <= which && which < 60 { i64.shl(1, which) } else { 0 };
-  if i64.and(e.seen, bit) != 0 {
-    x509.Extended.bad
+  if which == 15 {
+    x509.read_usage(s, from, to, e)
+  } else if which == 17 {
+    x509.read_names(s, from, to, e)
+  } else if which == 19 {
+    x509.read_ca(s, from, to, e)
+  } else if which == 30 {
+    x509.read_limits(s, from, to, e)
+  } else if which == 37 {
+    x509.read_purpose(s, from, to, e)
+  }
+  // Policies may be critical: none is asked for, so every one will do.
+  else if critical && which != 32 {
+    x509.Extended.ok(x509.with_strange(e))
   } else {
-    // Policies may be critical: none is asked for, so every one will do.
-    let known = which == 15 || which == 17 || which == 19 || which == 30 || which == 32 || which
-      == 37;
-    let e = x509.with_seen(e, i64.or(e.seen, bit), e.strange || (critical && !known));
-    if which == 15 {
-      x509.read_usage(s, from, to, e)
-    } else if which == 17 {
-      x509.read_names(s, from, to, e)
-    } else if which == 19 {
-      x509.read_ca(s, from, to, e)
-    } else if which == 30 {
-      x509.read_limits(s, from, to, e)
-    } else if which == 37 {
-      x509.read_purpose(s, from, to, e)
+    x509.Extended.ok(e)
+  }
+}
+
+// Whether one of the extensions from `from` up to `at` has the name that stands from `a` to `b`.
+proc x509.is_repeated(ref s: Str, from: i64, at: i64, a: i64, b: i64) -> Bool {
+  loop (i: i64 = from) -> Bool {
+    if i == at {
+      break(false)
     } else {
-      x509.Extended.ok(e)
+      let ok(t1, a1, b1) = der.item(s, i, at) else { bad => break(false) };
+      let ok(t2, a2, b2) = der.item(s, a1, b1) else { bad => break(false) };
+      if der.same(s, a2, b2, s, a, b) { break(true) } else { continue(b1) }
     }
   }
 }
 
+// How many extensions a certificate may have: each is compared with all before it. Ten or so are usual.
+fn x509.most_extensions() -> i64 {
+  64
+}
+
 // Extensions ::= SEQUENCE SIZE (1..MAX) OF SEQUENCE { OBJECT IDENTIFIER, BOOLEAN DEFAULT FALSE, OCTET STRING }
+//
+// None may be there twice, known or not (RFC 5280, 4.2).
 proc x509.read_extensions(ref s: Str, from: i64, to: i64, e: x509.Extensions) -> x509.Extended {
   let ok(t, a, b) = der.only(s, 48, from, to) else { bad => x509.Extended.bad };
   if a == b {
     x509.Extended.bad
   } else {
-    loop (at: i64 = a, e: x509.Extensions = e) -> x509.Extended {
+    loop (
+      at: i64 = a, left: i64 = x509.most_extensions(), e: x509.Extensions = e
+    ) -> x509.Extended {
       if at == b {
         break(x509.Extended.ok(e))
+      } else if left == 0 {
+        break(x509.Extended.bad)
       } else {
         let ok(t1, a1, b1) = der.expect(s, 48, at, b) else { bad => break(x509.Extended.bad) };
         let ok(t2, a2, b2) = der.expect(s, 6, a1, b1) else { bad => break(x509.Extended.bad) };
@@ -279,12 +384,14 @@ proc x509.read_extensions(ref s: Str, from: i64, to: i64, e: x509.Extensions) ->
         let after = if critical { b2 + 3 } else { b2 };
         if critical && (text.byte_at(s, b2 + 1) != 1 || text.byte_at(s, b2 + 2) != 255) {
           break(x509.Extended.bad)
+        } else if a2 == b2 || x509.is_repeated(s, a, at, a2, b2) {
+          break(x509.Extended.bad)
         } else {
           let ok(t3, a3, b3) = der.only(s, 4, after, b1) else { bad => break(x509.Extended.bad) };
           let ok(e) = x509.extension(s, a2, b2, a3, b3, critical, e) else {
             bad => break(x509.Extended.bad),
           };
-          continue(b1, e)
+          continue(b1, left - 1, e)
         }
       }
     }
@@ -301,6 +408,12 @@ fn x509.past(ref s: Str, tag: i64, at: i64, end: i64) -> i64 {
   } else {
     at
   }
+}
+
+// Whether the content of an INTEGER is one that is not negative, in as few bytes as can be.
+fn x509.is_count(ref s: Str, from: i64, to: i64) -> Bool {
+  let a = text.byte_at(s, from);
+  from < to && a < 128 && (a != 0 || to == from + 1 || 128 <= text.byte_at(s, from + 1))
 }
 
 // The certificate that `s` holds from `from` up to and without `to`.
@@ -322,7 +435,11 @@ proc x509.read(ref s: Str, from: i64, to: i64) -> x509.Read {
     1
   };
   let at = if version == 1 { a1 } else { a1 + 5 };
+  // The serial number: at least one byte, without needless ones in front, and not below 0. It should not be 0
+  // either, but authorities that everybody trusts have it: the roots "G2" of Go Daddy and Starfield, Security
+  // Communication RootCA2, and those of Hellenic Academic and Research Institutions.
   let ok(t3, a3, b3) = der.expect(s, 2, at, b1) else { bad => x509.Read.bad };
+  let serial = x509.is_count(s, a3, b3);
   let ok(t4, a4, b4) = der.expect(s, 48, b3, b1) else { bad => x509.Read.bad };
   let ok(t5, a5, b5) = der.expect(s, 48, b4, b1) else { bad => x509.Read.bad };
   let ok(t6, a6, b6) = der.expect(s, 48, b5, b1) else { bad => x509.Read.bad };
@@ -337,7 +454,9 @@ proc x509.read(ref s: Str, from: i64, to: i64) -> x509.Read {
   let key = x509.bits(s, der.only(s, 3, b11, b10));
   // Two numbers that nobody uses, [1] and [2], then the extensions, [3].
   let next = if 1 < version { x509.past(s, 130, x509.past(s, 129, b10, b1), b1) } else { b10 };
-  let e = x509.Extensions.mk(version, false, -1, -1, -1, x509.nothing(), x509.nothing(), false, 0);
+  let e = x509.Extensions.mk(
+    version, false, -1, -1, -1, x509.nothing(), x509.nothing(), x509.nothing(), false
+  );
   let read = if next == b1 {
     x509.Extended.ok(e)
   } else if version == 3 {
@@ -350,15 +469,15 @@ proc x509.read(ref s: Str, from: i64, to: i64) -> x509.Read {
   };
   let ok(e) = read else { bad => x509.Read.bad };
   // The signed part must name the same way to sign as stands before the signature.
-  if version == 0 || b8 != b6 || signature.to == 0 || key.to == 0 || !der.same(
-    s, a4, b4, s, a2, b2
-  ) || a5 == b5 {
+  if version == 0 || !serial || b8 != b6 || signature.to == 0 || key.to == 0
+    || !der.same(s, a4, b4, s, a2, b2) || a5 == b5 {
     x509.Read.bad
   } else {
     x509.Read.ok(
       x509.Cert.mk(
         x509.Range.mk(from, to), x509.Range.mk(a, b1), x509.scheme(s, a2, b2), signature,
-        x509.Range.mk(a5, b5), x509.Range.mk(a9, b9), since, until, x509.kind(s, a11, b11), key, e
+        x509.Range.mk(a5, b5), x509.Range.mk(a9, b9), der.same(s, a5, b5, s, a9, b9), since, until,
+        x509.kind(s, a11, b11), key, e
       ),
     )
   }
@@ -482,15 +601,16 @@ proc x509.same_name(ref s: Str, from: i64, ref t: Str, at: i64, end: i64) -> Boo
 }
 
 // Whether the name in `s` from `from` to `to` is `host`, or begins with `*.` and stands for it: the star is
-// all of the first part, stands for exactly one part, and at least two are behind it.
-proc x509.is_name(ref s: Str, from: i64, to: i64, ref host: Str) -> Bool {
+// all of the first part, stands for exactly one part, and at least two are behind it. `dot`: where the first
+// one is in `host`, or -1.
+proc x509.is_name(ref s: Str, from: i64, to: i64, ref host: Str, dot: i64) -> Bool {
   let n = Str.len(host);
   if to - from < 1 {
     false
   } else if text.byte_at(s, from) == '*' && text.byte_at(s, from + 1) == '.' {
-    let dot = option.or(i64, text.find_byte(host, '.', 0), -1);
-    let second = option.or(i64, text.find_byte(s, '.', from + 2), to);
-    0 < dot && second < to - 1 && n - dot == to - (from + 1)
+    // What is behind the star is the host from its first dot on, and has another one that is not its end.
+    let second = option.or(i64, text.find_byte(host, '.', dot + 1), n);
+    0 < dot && second < n - 1 && n - dot == to - (from + 1)
       && x509.same_name(s, from + 1, host, dot, n)
   } else {
     n == to - from && x509.same_name(s, from, host, 0, n)
@@ -500,12 +620,16 @@ proc x509.is_name(ref s: Str, from: i64, to: i64, ref host: Str) -> Bool {
 // Whether a certificate is for `host`: only what stands in its list of names counts, never the common name.
 proc x509.is_for(ref s: Str, c: x509.Cert, ref host: x509.Host) -> Bool {
   let names = c.more.names;
+  let dot = match host {
+    name(n) => option.or(i64, text.find_byte(n, '.', 0), -1),
+    _ => -1,
+  };
   loop (at: i64 = names.from) -> Bool {
     if at < names.to {
       let ok(tag, a, b) = der.item(s, at, names.to) else { bad => break(false) };
       let here = match host {
         address(bytes) => tag == 135 && der.is(s, a, b, bytes),
-        name(n) => tag == 130 && x509.is_name(s, a, b, n),
+        name(n) => tag == 130 && x509.is_name(s, a, b, n, dot),
         bad => false,
       };
       if here { break(true) } else { continue(b) }
@@ -562,95 +686,108 @@ proc x509.address_in(ref s: Str, from: i64, to: i64, ref t: Str, a: i64, b: i64)
 }
 
 type x509.Limited {
-  // No limit is on names of this sort; there are some, and the name is in none, or in one; and
-  // something that is not understood.
+  // No limit is on names of this sort; there are some, and the name is in none, or in one; they are for a sort
+  // of names that is not understood; and the work is used up.
   free,
   outside,
   inside,
   strange,
+  too_much,
 }
 
-// What the subtrees in `s` from `from` to `to` say about a name with this tag.
+type x509.Looked { mk(r: x509.Limited, work: i64) }
+
+// What the subtrees in `limits` say about a name with this tag, and what is left of `work` then.
 proc x509.limited(
-  ref s: Str, from: i64, to: i64, tag: i64, ref t: Str, a: i64, b: i64, any: Bool
-) -> x509.Limited {
-  loop (at: i64 = from, r: x509.Limited = x509.Limited.free) -> x509.Limited {
-    if at == to {
-      break(r)
+  ref s: Str, limits: x509.Range, tag: i64, ref t: Str, a: i64, b: i64, any: Bool, work: i64
+) -> x509.Looked {
+  let strange = x509.Limited.strange;
+  loop (
+    at: i64 = limits.from, r: x509.Limited = x509.Limited.free, work: i64 = work
+  ) -> x509.Looked {
+    if at == limits.to {
+      break(x509.Looked.mk(r, work))
     } else {
-      let ok(t1, a1, b1) = der.expect(s, 48, at, to) else { bad => break(x509.Limited.strange) };
-      let ok(t2, a2, b2) = der.item(s, a1, b1) else { bad => break(x509.Limited.strange) };
-      // Limits on how deep a name is do not exist in practice, and limits on the subject are not
-      // understood here.
-      if b2 != b1 || t2 == 164 {
-        break(x509.Limited.strange)
+      let ok(t1, a1, b1) = der.expect(s, 48, at, limits.to) else {
+        bad => break(x509.Looked.mk(strange, work)),
+      };
+      let ok(t2, a2, b2) = der.item(s, a1, b1) else { bad => break(x509.Looked.mk(strange, work)) };
+      // A comparison looks at no more bytes than the limit has.
+      let work = work - 32 - (b1 - at);
+      if work < 0 {
+        break(x509.Looked.mk(x509.Limited.too_much, 0))
       } else if t2 != tag {
-        continue(b1, r)
-      } else if tag == 130 {
-        if x509.name_below(s, a2, b2, t, a, b, any) {
-          break(x509.Limited.inside)
+        continue(b1, r, work)
+      } else if tag == 130 || tag == 135 {
+        let within = if tag == 130 {
+          x509.name_below(s, a2, b2, t, a, b, any)
         } else {
-          continue(b1, x509.Limited.outside)
-        }
-      } else if tag == 135 && (b2 - a2 == 8 || b2 - a2 == 32) {
-        if x509.address_in(s, a2, b2, t, a, b) {
-          break(x509.Limited.inside)
+          x509.address_in(s, a2, b2, t, a, b)
+        };
+        if within {
+          break(x509.Looked.mk(x509.Limited.inside, work))
         } else {
-          continue(b1, x509.Limited.outside)
+          continue(b1, x509.Limited.outside, work)
         }
       } else {
-        break(x509.Limited.strange)
+        break(x509.Looked.mk(strange, work))
       }
     }
   }
 }
 
-// Whether a name is within the limits: [0] the permitted ones, [1] the excluded ones.
+type x509.Named {
+  // The names are within the limits, and this is left of the work.
+  yes(work: i64),
+  no,
+  too_much,
+}
+
+// Whether a name is within the limits that the certificate `by` in `s` sets.
 proc x509.name_allowed(
-  ref s: Str, limits: x509.Range, tag: i64, ref t: Str, a: i64, b: i64
-) -> Bool {
-  loop (at: i64 = limits.from) -> Bool {
-    if at == limits.to {
-      break(true)
-    } else {
-      let ok(which, from, to) = der.item(s, at, limits.to) else { bad => break(false) };
-      let good = if which == 160 {
-        match x509.limited(s, from, to, tag, t, a, b, false) {
-          free => true,
-          outside => false,
-          inside => true,
-          strange => false,
-        }
-      } else if which == 161 {
-        match x509.limited(s, from, to, tag, t, a, b, true) {
-          free => true,
-          outside => true,
-          inside => false,
-          strange => false,
-        }
-      } else {
-        false
-      };
-      if good { continue(to) } else { break(false) }
+  ref s: Str, by: x509.Cert, tag: i64, ref t: Str, a: i64, b: i64, work: i64
+) -> x509.Named {
+  let mk(r, work) = x509.limited(s, by.more.permitted, tag, t, a, b, false, work);
+  let good = match r {
+    free => true,
+    inside => true,
+    _ => false,
+  };
+  if !good {
+    match r {
+      too_much => x509.Named.too_much,
+      _ => x509.Named.no,
+    }
+  } else {
+    let mk(r, work) = x509.limited(s, by.more.excluded, tag, t, a, b, true, work);
+    match r {
+      free => x509.Named.yes(work),
+      outside => x509.Named.yes(work),
+      inside => x509.Named.no,
+      strange => x509.Named.no,
+      too_much => x509.Named.too_much,
     }
   }
 }
 
-// Whether all names of the certificate `c` in `t` are within the limits that one above it, in `s`, sets.
-proc x509.within_limits(ref s: Str, limits: x509.Range, ref t: Str, c: x509.Cert) -> Bool {
+// Whether all names of the certificate `c` in `t` are within the limits that one above it, `by` in `s`, sets.
+proc x509.within_limits(
+  ref s: Str, by: x509.Cert, ref t: Str, c: x509.Cert, work: i64
+) -> x509.Named {
   let names = c.more.names;
-  // The tag 0 is of no name: this finds limits that are not understood when there are no names.
-  if limits.to == 0 {
-    true
-  } else if !x509.name_allowed(s, limits, 0, t, 0, 0) {
-    false
+  if by.more.permitted.to == 0 && by.more.excluded.to == 0 {
+    x509.Named.yes(work)
   } else {
-    loop (at: i64 = names.from) -> Bool {
+    loop (at: i64 = names.from, work: i64 = work) -> x509.Named {
       if at < names.to {
-        let ok(tag, a, b) = der.item(t, at, names.to) else { bad => break(false) };
-        if x509.name_allowed(s, limits, tag, t, a, b) { continue(b) } else { break(false) }
+        let ok(tag, a, b) = der.item(t, at, names.to) else { bad => break(x509.Named.no) };
+        match x509.name_allowed(s, by, tag, t, a, b, work) {
+          yes(work) => continue(b, work),
+          no => break(x509.Named.no),
+          too_much => break(x509.Named.too_much),
+        }
       } else {
-        break(true)
+        break(x509.Named.yes(work))
       }
     }
   }
@@ -744,6 +881,8 @@ type x509.Why {
   strange,
   // Its name is one that a certificate above it may not give.
   forbidden_name,
+  // There is more to compare than a check may take.
+  too_much,
 }
 
 fn x509.say(w: x509.Why) -> Str {
@@ -757,6 +896,7 @@ fn x509.say(w: x509.Why) -> Str {
     wrong_use => "a certificate may not be used for this",
     strange => "a certificate has a critical part that is not understood",
     forbidden_name => "a certificate has a name that its issuer may not give",
+    too_much => "the certificates take too much work to check",
   }
 }
 
@@ -822,9 +962,19 @@ proc x509.is_on(p: x509.Path, i: i64) -> Bool {
   }
 }
 
-// Whether the certificate `by` in `t` may stand above the ones of the path.
+// What the search for a way up may still cost. The other side chooses everything that is compared, so this is for
+// the whole search and not for each step: so many signatures, and so many bytes of limits on names, of which
+// each limit counts 32 more than it has, every time that a name is compared with it. A certificate of a hundred
+// names under one with five hundred limits takes a third of it.
+type x509.Budget {
+  mk(signatures: i64, work: i64),
+}
+
+fn x509.budget() -> x509.Budget { x509.Budget.mk(20, 8388608) }
+
+// Whether the certificate `by` may stand above the ones of the path, as far as that costs nothing.
 proc x509.may_issue(
-  ref p: x509.Pool, path: x509.Path, ref t: Str, by: x509.Cert, root: Bool, now: i64, purpose: i64
+  ref p: x509.Pool, path: x509.Path, by: x509.Cert, root: Bool, now: i64, purpose: i64
 ) -> x509.Checked {
   match x509.usable(by, now, purpose, 4) {
     wrong(why) => x509.Checked.wrong(why),
@@ -832,17 +982,12 @@ proc x509.may_issue(
       x509.Checked.wrong(x509.Why.wrong_use)
     } else {
       // Those between it and the first, of which the ones that sign themselves do not count.
-      loop (i: i64 = 0, between: i64 = 0) -> x509.Checked {
+      loop (i: i64 = 1, between: i64 = 0) -> x509.Checked {
         if i < path.count {
           let some(c) = x509.cert(p, x509.step(path, i)) else {
             none => break(x509.Checked.wrong(x509.Why.unreadable)),
           };
-          let own = 0 < i && x509.same_range(p.s, c.issuer, p.s, c.subject);
-          if !own && !x509.within_limits(t, by.more.limits, p.s, c) {
-            break(x509.Checked.wrong(x509.Why.forbidden_name))
-          } else {
-            continue(i + 1, if i == 0 || own { between } else { between + 1 })
-          }
+          continue(i + 1, if c.own { between } else { between + 1 })
         } else if 0 <= by.more.depth && by.more.depth < between {
           break(x509.Checked.wrong(x509.Why.wrong_use))
         } else {
@@ -853,45 +998,96 @@ proc x509.may_issue(
   }
 }
 
+// Whether the names of all certificates of the path are within the limits of `by` in `t`. The ones that sign
+// themselves do not count here either, but for the first.
+proc x509.may_name(
+  ref p: x509.Pool, path: x509.Path, ref t: Str, by: x509.Cert, work: i64
+) -> x509.Named {
+  loop (i: i64 = 0, work: i64 = work) -> x509.Named {
+    if i < path.count {
+      let some(c) = x509.cert(p, x509.step(path, i)) else { none => break(x509.Named.no) };
+      if 0 < i && c.own {
+        continue(i + 1, work)
+      } else {
+        match x509.within_limits(t, by, p.s, c, work) {
+          yes(work) => continue(i + 1, work),
+          no => break(x509.Named.no),
+          too_much => break(x509.Named.too_much),
+        }
+      }
+    } else {
+      break(x509.Named.yes(work))
+    }
+  }
+}
+
+type x509.Tried { good(left: x509.Budget), wrong(why: x509.Why, left: x509.Budget) }
+
+// Whether the certificate `by` in `t` stands above the last one of the path, `c`. First what costs nothing, then
+// the signature, and what the certificates say about names only if that is right.
+proc x509.try(
+  ref p: x509.Pool, path: x509.Path, c: x509.Cert, ref t: Str, by: x509.Cert, root: Bool, now: i64,
+  purpose: i64, left: x509.Budget
+) -> x509.Tried {
+  let mk(signatures, work) = left;
+  let none = x509.Budget.mk(0, 0);
+  match x509.may_issue(p, path, by, root, now, purpose) {
+    wrong(why) => x509.Tried.wrong(why, left),
+    fine => if signatures <= 0 {
+      x509.Tried.wrong(x509.Why.too_much, none)
+    } else if !x509.issued(p.s, c, t, by) {
+      x509.Tried.wrong(x509.Why.bad_signature, x509.Budget.mk(signatures - 1, work))
+    } else {
+      match x509.may_name(p, path, t, by, work) {
+        yes(work) => x509.Tried.good(x509.Budget.mk(signatures - 1, work)),
+        no => x509.Tried.wrong(x509.Why.forbidden_name, x509.Budget.mk(signatures - 1, work)),
+        too_much => x509.Tried.wrong(x509.Why.too_much, none),
+      }
+    },
+  }
+}
+
 type x509.Climbed {
   found,
-  // Why not, and how many signatures may still be checked.
-  lost(why: x509.Why, left: i64),
+  // Why not, and what may still be done.
+  lost(why: x509.Why, left: x509.Budget),
 }
 
 // Of two reasons the one that says more.
 fn x509.worse(a: x509.Why, b: x509.Why) -> x509.Why {
-  match b {
-    unknown_issuer => a,
-    _ => b,
+  match a {
+    too_much => a,
+    _ => match b {
+      unknown_issuer => a,
+      _ => b,
+    },
   }
 }
 
 // Looks for a way from the last certificate of the path to one that is trusted. Certificates may
-// come in any order, and may lead round in circles; at most `left` signatures are checked.
+// come in any order, and may lead round in circles.
+//
+// Without names this costs little: there is a step for each signature that is right, 20 at most, and each looks once
+// at the names of the issuers of all certificates there are.
 proc x509.climb(
-  ref p: x509.Pool, ref roots: x509.Pool, path: x509.Path, now: i64, purpose: i64, left: i64
+  ref p: x509.Pool, ref roots: x509.Pool, path: x509.Path, now: i64, purpose: i64, left: x509.Budget
 ) -> x509.Climbed {
   let some(c) = x509.cert(p, x509.step(path, path.count - 1)) else {
     none => x509.Climbed.lost(x509.Why.unreadable, left),
   };
   // First the ones that are trusted.
   let up = loop (
-    i: i64 = 0, why: x509.Why = x509.Why.unknown_issuer, left: i64 = left
+    i: i64 = 0, why: x509.Why = x509.Why.unknown_issuer, left: x509.Budget = left
   ) -> x509.Climbed {
     let some(r) = x509.cert(roots, i) else { none => break(x509.Climbed.lost(why, left)) };
     if x509.same_range(p.s, c.all, roots.s, r.all) {
       break(x509.Climbed.found)
-    } else if left <= 0 || !x509.same_range(p.s, c.issuer, roots.s, r.subject) {
+    } else if !x509.same_range(p.s, c.issuer, roots.s, r.subject) {
       continue(i + 1, why, left)
     } else {
-      match x509.may_issue(p, path, roots.s, r, true, now, purpose) {
-        wrong(w) => continue(i + 1, x509.worse(why, w), left),
-        fine => if x509.issued(p.s, c, roots.s, r) {
-          break(x509.Climbed.found)
-        } else {
-          continue(i + 1, x509.Why.bad_signature, left - 1)
-        },
+      match x509.try(p, path, c, roots.s, r, true, now, purpose, left) {
+        good(left) => break(x509.Climbed.found),
+        wrong(w, left) => continue(i + 1, x509.worse(why, w), left),
       }
     }
   };
@@ -899,22 +1095,19 @@ proc x509.climb(
   if 7 < path.count {
     x509.Climbed.lost(why, left)
   } else {
-    loop (i: i64 = 1, why: x509.Why = why, left: i64 = left) -> x509.Climbed {
+    loop (i: i64 = 1, why: x509.Why = why, left: x509.Budget = left) -> x509.Climbed {
       let some(r) = x509.cert(p, i) else { none => break(x509.Climbed.lost(why, left)) };
-      if left <= 0 || 63 < i || x509.is_on(path, i)
-        || !x509.same_range(p.s, c.issuer, p.s, r.subject) {
+      if 63 < i || x509.is_on(path, i) || !x509.same_range(p.s, c.issuer, p.s, r.subject) {
         continue(i + 1, why, left)
       } else {
-        match x509.may_issue(p, path, p.s, r, false, now, purpose) {
-          wrong(w) => continue(i + 1, x509.worse(why, w), left),
-          fine => if x509.issued(p.s, c, p.s, r) {
+        match x509.try(p, path, c, p.s, r, false, now, purpose, left) {
+          wrong(w, left) => continue(i + 1, x509.worse(why, w), left),
+          good(left) => {
             let next = x509.Path.mk(i64.or(path.bits, i64.shl(i, 6 * path.count)), path.count + 1);
-            match x509.climb(p, roots, next, now, purpose, left - 1) {
+            match x509.climb(p, roots, next, now, purpose, left) {
               found => break(x509.Climbed.found),
               lost(w, left) => continue(i + 1, x509.worse(why, w), left),
             }
-          } else {
-            continue(i + 1, x509.Why.bad_signature, left - 1)
           },
         }
       }
@@ -932,7 +1125,7 @@ proc x509.check(
   match x509.usable(c, now, purpose, 128) {
     wrong(why) => x509.Checked.wrong(why),
     fine => if x509.is_for(sent.s, c, host) {
-      match x509.climb(sent, roots, x509.Path.mk(0, 1), now, purpose, 50) {
+      match x509.climb(sent, roots, x509.Path.mk(0, 1), now, purpose, x509.budget()) {
         found => x509.Checked.fine,
         lost(why, left) => x509.Checked.wrong(why),
       }

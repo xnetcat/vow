@@ -248,24 +248,26 @@ fn a_host_function_reads_bytes_from_the_exported_memory() {
 }
 
 #[test]
-fn linux_rejects_imports_with_the_unsupported_kind() {
+fn native_targets_reject_imports_with_the_unsupported_kind() {
     in_both_modes(|| {
         let p = importer();
         vow_backend::validate(&p).unwrap();
         vow_backend::validate_for(&p, vow_backend::Target::Wasm).unwrap();
-        let err = vow_backend::validate_for(&p, vow_backend::Target::X86_64Linux).unwrap_err();
-        assert_eq!(err.kind, ErrorKind::Unsupported, "{}", err);
-        assert!(err.message.contains("env.add3"), "{}", err);
-        assert_eq!(emit_elf_x86_64(&p).unwrap_err(), err);
+        for target in Target::NATIVE {
+            let err = vow_backend::validate_for(&p, target).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::Unsupported, "{}", err);
+            assert!(err.message.contains("env.add3"), "{}", err);
+            assert_eq!(vow_backend::emit_native(&p, &Options::default(), target).unwrap_err(), err);
+        }
         // Declaring an import is enough, even if nothing calls it.
         let mut p = main_only(|_| int(0));
         p.imports.push(Import { module: "env".into(), name: "unused".into(), params: vec![], ret: Ty::Unit });
-        assert_eq!(emit_elf_x86_64(&p).unwrap_err().kind, ErrorKind::Unsupported);
+        assert_eq!(emit_executable(&p).unwrap_err().kind, ErrorKind::Unsupported);
         emit_wasm(&p).unwrap();
 
-        // Exports have no effect on Linux.
+        // Exports have no effect there.
         let p = counter();
-        let (output, status) = run_elf(&emit_elf_x86_64(&p).unwrap()).unwrap();
+        let (output, status) = run_elf(&emit_executable(&p).unwrap()).unwrap();
         assert_eq!((output, status), (vec![], 0));
     });
 }

@@ -1,16 +1,15 @@
 # Writing Vow: a guide for agents
 
-All that is needed to write Vow programs. The full reference is [`LANGUAGE.md`](LANGUAGE.md).
-Every `vow` block here passes `vow check`; one with a `main` is also built for both targets and
-run, and its `// prints:` lines are its exact output. A `vow-error` block fails with the code on
-its first line. `crates/cli/tests/guide.rs` checks all of it.
+All that is needed to write Vow programs. The full reference is [`LANGUAGE.md`](LANGUAGE.md). Every `vow` block here
+passes `vow check`; one with a `main` is also built for both targets and run, and its `// prints:` lines are its exact
+output. A `vow-error` block fails with the code on its first line. `crates/cli/tests/guide.rs` checks all of it.
 
 ## The loop
 
 ```sh
 vow run prog.vow -- ARG...     # check, build natively, run; exit status is main's result mod 256
 vow check prog.vow [--json]    # check only; --json: diagnostics[i].code .line .col .message .notes
-vow build prog.vow --target linux-x86_64 -o prog   # or wasm, or web (a page, below)
+vow build prog.vow -o prog     # for this machine; or --target wasm, or web (a page, below), ...
 vow test                       # every `proc test.NAME() -> Bool` of the package
 vow fmt prog.vow               # the one layout
 ```
@@ -52,8 +51,7 @@ proc main() -> i64 {                        // always this signature
 
 - Declarations are checked **in order**: define before use. A `fn` or `proc` may call itself; procs that call each
   other go in one `rec { .. }` (below); two `fn`s cannot.
-- `fn` cannot call a `proc` or contain a `loop` (E1010, E2014). `proc` calls may be nested in
-  expressions.
+- `fn` cannot call a `proc` or contain a `loop` (E1010, E2014). `proc` calls may be nested in expressions.
 - No implicit arguments: type arguments are written (`vec.push(Item, v, x)`,
   `Array.get(i64, n, a, i)`). No overloading, no methods, no traits.
 - A block is `{ stmt* expr }`. Statements: `let x = e;`, `let x: T = e;`, `e;`. A block ending in a
@@ -79,9 +77,8 @@ containers. There are no tuples: declare a type.
   literal divisor or a surrounding `if b != 0` is enough.
 - No `==` on `Str` or `Bool`: `Str.eq(a, b)`, or `match` on the string. `'a'` is the byte 97.
 - Bits: `i64.and/or/xor(a, b)`, `i64.shl/shr_u/shr_s(a, b)`.
-- Floats: literals need digits on both sides (`1.0`, `2.5e-3`); convert with
-  `f64.from_i64(n)`, `f64.to_i64(x)`. `float.print(x)` needs `import "std/float.vow";`,
-  `math.sin` and the like `std/math.vow`; `f64.sqrt` is built in.
+- Floats: literals need digits on both sides (`1.0`, `2.5e-3`); convert with `f64.from_i64(n)`, `f64.to_i64(x)`.
+  `float.print(x)` needs `import "std/float.vow";`, `math.sin` and the like `std/math.vow`; `f64.sqrt` is built in.
 
 ## Data types, `match`, errors as values
 
@@ -133,9 +130,8 @@ proc main() -> i64 {
   A name alone in a pattern is a constructor, not a catch-all variable. `_` may not stand for a
   constructor with a linear field, which it would lose (E2081): write those arms out.
 - A recursive type must be `: Own`: `type Tree : Own { leaf, node(l: Tree, v: i64, r: Tree) }`.
-- Generic types and functions take the type as an argument: `type Box(T: Own) : Own { box(x: T) }`,
-  `fn unbox(ghost T: Own, b: Box(T)) -> T`, called `unbox(Str, b)`. `T: Type` is for copyable
-  types only, `T: Own` for any.
+- Generic types and functions take the type as an argument: `type Box(T: Own) : Own { box(x: T) }`, `fn unbox(ghost T:
+  Own, b: Box(T)) -> T`, called `unbox(Str, b)`. `T: Type` is for copyable types only, `T: Own` for any.
 - A `match` or `if` whose type is not known from context may need `let n: i64 = ..`.
 
 **Types that contain each other, procs that call each other.** The first type takes the later one as a parameter; the procs go in one group:
@@ -200,9 +196,8 @@ type's `derive`, or write the function under that name. `vow expand FILE` prints
 
 ## Ownership in one page
 
-`Str`, `Array`, `Bytes`, `vec.Vec`, maps, `io.Handle`, channel ends and every `: Own` type are
-**linear**: one owner, **used up exactly once on every path**. There is no garbage collector and
-no implicit drop.
+`Str`, `Array`, `Bytes`, `vec.Vec`, maps, `io.Handle`, channel ends and every `: Own` type are **linear**: one owner,
+**used up exactly once on every path**. There is no garbage collector and no implicit drop.
 
 | To | Do |
 |---|---|
@@ -241,12 +236,11 @@ A *fact* is a `Bool` test equated with `true` or `false`, or an equation: `Eq(Bo
 `b != 0`. **Do not write them**: facts that are the last parameters of a function may be left out
 of the call, and the compiler proves each with `auto`. So `Array.get(i64, n, a, i)`.
 
-`auto` knows: the conditions of the `if`s around it (every part of an `&&`; in an `else` the
-negations of an `||`), `ghost` fact parameters, loop invariants, lemmas bound by `ghost let`,
-ghost fields of values whose fields you read, `let` definitions, value equations of
-numeric `match` arms, and laws like `0 <= Str.len(s)` or `f_nonneg` lemmas of `f`. It decides
-all that follows about `+ - *` (modulo 2^64), division by literals and positive divisors, `min`
-and `max` written as `if`, bit masks and shifts.
+`auto` knows: the conditions of the `if`s around it (every part of an `&&`; in an `else` the negations of an `||`),
+`ghost` fact parameters, loop invariants, lemmas bound by `ghost let`, ghost fields of values whose fields you read,
+`let` definitions, value equations of numeric `match` arms, and laws like `0 <= Str.len(s)` or `f_nonneg` lemmas of
+`f`. It decides all that follows about `+ - *` (modulo 2^64), division by literals and positive divisors, `min` and
+`max` written as `if`, bit masks and shifts.
 
 It does **not**: use induction, open recursive functions, or know anything about the result of a
 `proc` or loop beyond its type.
@@ -270,9 +264,8 @@ prog.vow:3:50: error[E2035]: the arithmetic solver could not prove `hi`, argumen
 
 Read the goal, the facts and the counterexample. Then:
 
-1. **Arithmetic wraps.** `i + 1 < len` does not give `i < len` (above). Test the difference
-   (`i < Str.len(s) - 1`), or bound the variable first (`i <= 1000000 && ..`). The same for
-   `x < x + 1`, sums of sizes, `h * w`.
+1. **Arithmetic wraps.** `i + 1 < len` does not give `i < len` (above). Test the difference (`i < Str.len(s) - 1`), or
+   bound the variable first (`i <= 1000000 && ..`). The same for `x < x + 1`, sums of sizes, `h * w`.
 2. **A fact is missing: test it.** `if 0 <= i && i < n { a[i] } else { .. }`. The test stays in the
    program; this is the normal way to treat outside input.
 3. **Or demand it from the caller** as ghost parameters, **last**, so callers omit them:
@@ -306,8 +299,7 @@ proc main() -> i64 {
 // prints: 9
 ```
 
-A type parameter like `n` is passed to the constructor (`Clamped.c(n, 0)`). A lemma is a `fn` whose
-result is a fact.
+A type parameter like `n` is passed to the constructor (`Clamped.c(n, 0)`). A lemma is a `fn` whose result is a fact.
 
 ### Total recursion
 
@@ -342,11 +334,10 @@ fn pick(n: i64, ref a: Array(i64, n), x: i64) -> i64 {
 loop (x: A = init, .., ghost h: Eq(..), ..) -> R { body }
 ```
 
-Each way through the body ends in `continue(new values)` or `break(result)`. Loops are only in
-`proc`s and do not grow the stack. A loop keeps **no facts between rounds except the ghost
-variables you state**; write them last with no initial value (then `= auto`), and `continue` leaves
-them out. Each is proved at entry and at every `continue`. After the loop nothing is known but the
-type `R`: put a conclusion in a result type.
+Each way through the body ends in `continue(new values)` or `break(result)`. Loops are only in `proc`s and do not grow
+the stack. A loop keeps **no facts between rounds except the ghost variables you state**; write them last with no
+initial value (then `= auto`), and `continue` leaves them out. Each is proved at entry and at every `continue`. After
+the loop nothing is known but the type `R`: put a conclusion in a result type.
 
 The usual invariants: `0 <= i` for an index going up; `i <= n` to know the end; `0 <= lo`,
 `lo <= hi`, `hi <= n` for two ends; `Eq(i64, vec.len(T, v), n)` when a vector is rebuilt.
@@ -384,11 +375,10 @@ Ghost fields left out of a pattern (`at(i)` above) are fine when they are facts 
 
 ## Strings
 
-A literal `"..."` (`\n \t \r \0 \\ \" \xHH`) is a new owned `Str`; where the parameter is `ref`
-it costs nothing. Build by consuming: `let s = Str.concat(s, t)`, `std.push_i64(s, n)`,
-`std.push_newline(s)`, `Str.push(s, byte)`, `text.push_byte(s, b)`. There is no interpolation and
-no `+` for strings. `std.print_line(s)` prints and **frees** `s`; `io.print_str(ref s)` prints
-without a newline; `io.print_i64(n)` prints a number and a newline.
+A literal `"..."` (`\n \t \r \0 \\ \" \xHH`) is a new owned `Str`; where the parameter is `ref` it costs nothing.
+Build by consuming: `let s = Str.concat(s, t)`, `std.push_i64(s, n)`, `std.push_newline(s)`, `Str.push(s, byte)`,
+`text.push_byte(s, b)`. There is no interpolation and no `+` for strings. `std.print_line(s)` prints and **frees**
+`s`; `io.print_str(ref s)` prints without a newline; `io.print_i64(n)` prints a number and a newline.
 
 ```vow
 import "std/text.vow";
@@ -430,6 +420,8 @@ A byte is `Str.byte(s, i)` (0..255) for `0 <= i < Str.len(s)`; `'x'` literals co
 | `Bytes(n)` | byte buffers | like `Array`, one byte each; `I32s`, `I16s`, `F32s` are narrower number arrays |
 | `vec.Vec(T)` | growable, any `T` | `std/vec.vow`; `push`, `pop`, `at`, `swap`, `set` (copyable `T`) |
 | `map.Map(V)` | keys `Str` | `std/map.vow`; `intmap.Map(V)` (`std/intmap.vow`) for `i64` keys |
+| `ordmap.Map(K, V, le)` | any keys, in order | `std/ordmap.vow`; the comparison `le` is part of the type, as in `heap.Heap(T, le)` |
+| `set.Set`, `deque.Deque(T)` | words seen; queues | `std/set.vow`, `std/intset.vow`, `std/deque.vow` |
 | `list.List(T)` | induction, proofs | linked list; a vector is better otherwise |
 
 ```vow
@@ -562,9 +554,8 @@ before anything that waits, and by `io.flush()`.
 
 ## An HTTP server
 
-A connection is a loop of requests; each request comes with an `http.Waiting` that must be
-answered exactly once. State lives in the loop variables. This server answers one client at a
-time and counts requests.
+A connection is a loop of requests; each request comes with an `http.Waiting` that must be answered exactly once.
+State lives in the loop variables. This server answers one client at a time and counts requests.
 
 ```vow
 // `vow run server.vow -- 8080`
@@ -687,9 +678,8 @@ proc main() -> i64 {                     // `vow run` shows the first view
 // prints: <main><p>2</p><button>One more</button></main>
 ```
 
-Effects (requests, timers, storage, addresses) are added to the step: `ui.fetch`, `ui.after`,
-`ui.go`, `ui.store`; JSON is `std/json.vow`; a server for the page is `std/site.vow`. All of it:
-[`WEB.md`](WEB.md).
+Effects (requests, timers, storage, addresses) are added to the step: `ui.fetch`, `ui.after`, `ui.go`, `ui.store`;
+JSON is `std/json.vow`; a server for the page is `std/site.vow`. All of it: [`WEB.md`](WEB.md).
 
 ## Threads
 
@@ -697,11 +687,16 @@ Effects (requests, timers, storage, addresses) are added to the step: `ui.fetch`
 calls inside the arguments come first). A branch may not use an earlier result, not even a proof through `auto`,
 and what one borrows no other consumes. `spawn f(owned, args);` starts a `proc` that returns `Unit` and does not
 wait. Threads talk over channels (`std/chan.vow`) or use one value in turn (`std/shared.vow`); `std/par.vow` has
-parallel folds, maps and sorting. In WebAssembly `par let` runs in order; `spawn` and channels do not build (E3050).
-Deadlock is possible: never use a cell inside a `shared.use` of the same cell, and take several in one order.
+parallel folds, maps and sorting. Deadlock is possible: never use a cell inside a `shared.use` of the same cell, and
+take several in one order. On ARM64 `par let` runs in order, and `spawn` and channels do not build (E3050).
+
+All of it works in WebAssembly, too: threads are workers. There `par let` alone runs in order unless the program is built with
+`--threads`; `spawn` and channels need no flag. From JavaScript call `await app.main()` and `await app.call("name", ..)`: an
+export that waits for a thread must not run on the page's own. A page must be served with two headers (`std/site.vow` sends them).
+In a page, `spawn` the work and let `work.receive` (`std/work.vow`) bring its results to `update`;
+`chan.recv` or `chan.send` in `update` itself is E3060.
 
 ```vow
-// native only
 import "std/shared.vow";
 
 proc square(n: i64, sum: shared.Cell(i64), done: chan.Sender(i64)) -> Unit {
@@ -802,13 +797,16 @@ par        fold(C, T, ref c, lo, hi, grain, start, fn(ref c: C, i: i64) => .., f
 float,math float.print to_str to_fixed parse;  math.exp log pow sin cos atan2 pi
 ```
 
+These have a table of their functions and an example each in [`LIBRARY.md`](LIBRARY.md): `deque`, `heap`, `set`, `intset`,
+`ordmap` (containers); `encoding` (hex, base64), `url`, `regex`, `csv`, `gzip` (text and packed data); `bigint`,
+`decimal`, `calendar` (numbers and dates); `args` (command lines with `--help`), `log`, `path`, `uuid`, `semver` (programs).
+
 Every module has a comment on each declaration: its source is `std/NAME.vow`.
 
-**Axioms and laws.** The check report names `axioms used` (your own assumptions: aim for none,
-a false one proves anything) and `library laws used` (trusted facts about builtins such as
-`Array.get_set_same`, `Bytes.get_hi`, `vec.len_push`; fine to use, `auto` often takes them
-itself). Every declaration is re-checked by a second checker; an `E26xx` other than `E2690` and
-`E2691` is a compiler bug.
+**Axioms and laws.** The check report names `axioms used` (your own assumptions: aim for none, a false one proves
+anything) and `library laws used` (trusted facts about builtins such as `Array.get_set_same`, `Bytes.get_hi`,
+`vec.len_push`; fine to use, `auto` often takes them itself). Every declaration is re-checked by a second checker; an
+`E26xx` other than `E2690` and `E2691` is a compiler bug.
 
 ## Diagnostics and what to change
 
@@ -834,7 +832,8 @@ itself). Every declaration is re-checked by a second checker; an `E26xx` other t
 | E2509 | lambda holds a linear value | pass it as an argument of the function |
 | E3005 | recursive data not linear | `: Own` |
 | E3009 | type not known at run time | instantiate at a known type |
-| E3050 | threads in a Wasm build | build natively |
+| E3050 | threads in a build for ARM64 | build for x86-64 Linux or WebAssembly |
+| E3060 | a page's own thread would wait for a channel | `spawn` a proc that waits, and get its results with `work.receive` |
 
 ## What Vow cannot do
 
@@ -844,7 +843,8 @@ itself). Every declaration is re-checked by a second checker; an `E26xx` other t
 - No mutation, exceptions, early `return`, tuples, traits/interfaces, overloading, methods,
   stored pure functions (`fun.Proc` stores procs; `derive` stands in for some traits), `fn`s that call each other (procs can, in
   `rec { .. }`), universe polymorphism.
-- Only `i64` and `f64` numbers (no unsigned, no big integers); strings are bytes; map keys are
-  `Str` or `i64`.
-- Native code is for x86-64 Linux only; `extern` works only in WebAssembly; sockets and threads
-  only natively; TLS is 1.3 only, and its cryptography has had no outside audit.
+- Only `i64` and `f64` numbers (none unsigned; `std/bigint.vow` and `std/decimal.vow` are slower);
+  strings are bytes; keys of hash maps are `Str` or `i64`, those of `std/ordmap.vow` anything.
+- Native code is for Linux (x86-64, ARM64) and macOS (ARM64); `extern` works only in WebAssembly;
+  sockets only natively; threads only on x86-64 Linux and in WebAssembly; TLS is 1.3 only, and its cryptography has
+  had no outside audit.

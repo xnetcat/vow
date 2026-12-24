@@ -1,7 +1,10 @@
 //! Shared harness: checks `.vow` sources against the real standard library, lowers them,
 //! and runs them on the reference interpreter (with leak checks), under Node 22 as
-//! WebAssembly, and as a native x86-64 executable.
+//! WebAssembly, and as an executable for the machine the tests run on.
 #![allow(dead_code)]
+
+#[path = "../../../backend/tests/common/race.rs"]
+pub mod race;
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -108,7 +111,12 @@ fn scratch(ext: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("lower-{}-{n}.{ext}", std::process::id()))
 }
 
-const OPTS: Options = Options { optimize: false, bounds_checks: true, vectors: Vectors::Auto };
+const OPTS: Options = Options { optimize: false, bounds_checks: true, vectors: Vectors::Auto, most_memory: None, deletes_itself: false, threads: false };
+
+/// The target whose programs run here.
+pub fn host() -> Target {
+    Target::host().expect("the tests need a machine that a native target is for")
+}
 
 /// Builds and runs the native executable. The exit is `Return(status)` (low eight bits).
 pub fn native(p: &Program) -> Outcome {
@@ -116,7 +124,7 @@ pub fn native(p: &Program) -> Outcome {
 }
 
 pub fn native_with(p: &Program, opts: &Options) -> Outcome {
-    let elf = vow_backend::emit_elf_x86_64(p, opts).expect("emit ELF");
+    let elf = vow_backend::emit_native(p, opts, host()).expect("emit an executable");
     let path = scratch("elf");
     std::fs::write(&path, elf).unwrap();
     #[cfg(unix)]
@@ -289,19 +297,18 @@ pub fn wasm(p: &Program) -> Outcome {
 pub fn run_all_files(files: &[&str]) -> (String, i64) {
     let env = check_files(files).unwrap_or_else(|d| panic!("check failed: {d:#?}"));
     let p = vow_lower::lower(&env).unwrap_or_else(|d| panic!("lower failed: {d:#?}"));
-    let linux = vow_lower::lower_for(&env, Target::X86_64Linux).unwrap_or_else(|d| panic!("lower failed: {d:#?}"));
+    let here = vow_lower::lower_for(&env, host()).unwrap_or_else(|d| panic!("lower failed: {d:#?}"));
     let i = interp(&p);
     // Not `p`, which has the allocator for threads when the program has a `par let`.
     let w = wasm(&vow_lower::lower_for(&env, Target::Wasm).unwrap_or_else(|d| panic!("lower failed: {d:#?}")));
     assert_eq!(i, w, "interpreter and WebAssembly differ");
-    if vow_backend::validate_for(&linux, Target::X86_64Linux).is_ok() {
-        let li = interp(&linux);
-        assert_eq!(li, i, "the Linux lowering behaves differently");
-        let n = native(&linux);
+    if vow_backend::validate_for(&here, host()).is_ok() {
+        assert_eq!(interp(&here), i, "the native lowering behaves differently");
+        let n = native(&here);
         assert_eq!(n.output, i.output, "native output differs");
         assert_eq!(n.exit, Exit::Return(i.exit.code() & 0xFF), "native exit differs");
         // As `vow build` makes it: optimised, and without the checks of the interpreter.
-        let o = native_with(&linux, &Options::default());
+        let o = native_with(&here, &Options::default());
         assert_eq!(o, n, "the optimised executable behaves differently");
     }
     let Exit::Return(code) = i.exit else { panic!("aborted: {:?}", i.exit) };
@@ -332,12 +339,12 @@ pub fn run_interp_files(files: &[&str]) -> (String, i64) {
 pub fn outputs_all_files(files: &[&str]) -> Vec<(&'static str, String)> {
     let env = check_files(files).unwrap_or_else(|d| panic!("check failed: {d:#?}"));
     let lowered = |t| vow_lower::lower_for(&env, t).unwrap_or_else(|d| panic!("lower failed: {d:#?}"));
-    let linux = lowered(Target::X86_64Linux);
+    let here = lowered(host());
     let runs = vec![
         ("interpreter", interp(&vow_lower::lower(&env).unwrap_or_else(|d| panic!("lower failed: {d:#?}")))),
         ("wasm", wasm(&lowered(Target::Wasm))),
-        ("native", native(&linux)),
-        ("native optimised", native_with(&linux, &Options::default())),
+        ("native", native(&here)),
+        ("native optimised", native_with(&here, &Options::default())),
     ];
     runs.into_iter()
         .map(|(name, o)| {
@@ -421,3 +428,44 @@ pub fn expected_sorted(n: i64, seed: i64) -> String {
     v.iter().map(|x| format!("{x}\n")).collect()
 }
 
+
+/// Modules with threads for [`race::Machine`], by the plain and by the optimising emitter, and each
+/// also with threads that sleep soon.
+pub fn race_modules(p: &Program) -> Vec<race::Module> {
+    let module = |optimize| {
+        let options = Options { optimize, bounds_checks: true, vectors: Vectors::Off, threads: true, ..OPTS };
+        race::Module::new(&vow_backend::emit_wasm(p, &options).expect("emit Wasm"))
+    };
+    let quick = |mut m: race::Module| {
+        m.hurry();
+        m
+    };
+    vec![module(false), module(true), quick(module(false)), quick(module(true))]
+}
+
+/// Runs `main` in as many orders on a machine that sees every race: how each ended, what it printed,
+/// and the live blocks and bytes.
+pub fn race_runs(p: &Program, orders: u64) -> Vec<(race::End, String, i64, i64)> {
+    let modules = race_modules(p);
+    let next = AtomicU64::new(0);
+    let mut runs: Vec<(u64, _)> = std::thread::scope(|scope| {
+        let work = || {
+            let mut runs = Vec::new();
+            loop {
+                let seed = next.fetch_add(1, Ordering::Relaxed);
+                if seed >= orders {
+                    return runs;
+                }
+                let module = &modules[seed as usize % modules.len()];
+                let mut m = race::Machine::new(module, race::Host { seed, wakes: seed % 3 == 1, ..race::Host::default() });
+                let end = m.main();
+                let output = String::from_utf8_lossy(&m.output).into_owned();
+                runs.push((seed, (end, output, m.word(LIVE_BLOCKS), m.word(LIVE_BYTES))));
+            }
+        };
+        let threads: Vec<_> = (0..4).map(|_| scope.spawn(work)).collect();
+        threads.into_iter().flat_map(|t| t.join().expect("a run")).collect()
+    });
+    runs.sort_by_key(|r| r.0);
+    runs.into_iter().map(|r| r.1).collect()
+}

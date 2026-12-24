@@ -140,3 +140,50 @@ fn a_whole_package() {
         assert!(out.stdout.contains("a.vow: test.a") && out.stdout.contains("z.vow: test.z"), "{}", out.stdout);
     }
 }
+
+/// Killing `vow test` kills the tests that run, on every system: nobody waits for them any more.
+#[test]
+fn killing_vow_test_kills_its_tests() {
+    let dir = TempDir::new("runner-kill");
+    let source = "proc spin(n: i64) -> Unit { if n == 0 { spin(1) } else { spin(0) } }\n\
+                  proc test.first() -> Bool { spin(0); true }\nproc test.second() -> Bool { spin(1); true }\n";
+    std::fs::write(dir.path("t.vow"), source).expect("write");
+    // The processes there are, as (number, that of the parent, name).
+    let processes = || -> Vec<(u32, u32, String)> {
+        let out = Command::new("ps").args(["-A", "-o", "pid=,ppid=,comm="]).output().expect("ps");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let row = |l: &str| -> Option<(u32, u32, String)> {
+            let mut words = l.split_whitespace();
+            Some((words.next()?.parse().ok()?, words.next()?.parse().ok()?, words.collect::<Vec<_>>().join(" ")))
+        };
+        text.lines().filter_map(row).collect()
+    };
+    if Command::new("ps").output().is_err() {
+        println!("skipped: `ps` is not installed");
+        return;
+    }
+    let mut child = Command::new(vow_bin())
+        .args(["test", "t.vow", "--timeout", "60", "--jobs", "2"])
+        .current_dir(&dir.0)
+        .env(vow_cli::CACHE_DIR_VAR, cache_dir())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+    let within = |what: &str, done: &mut dyn FnMut() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(30), "{what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let mut tests: Vec<u32> = Vec::new();
+    within("the tests do not start", &mut || {
+        let children = processes().into_iter().filter(|p| p.1 == child.id() && !p.2.ends_with("sh") && !p.2.ends_with("vow"));
+        tests = children.map(|p| p.0).collect();
+        tests.len() == 2
+    });
+    child.kill().expect("kill");
+    child.wait().expect("wait");
+    within("the tests outlive `vow test`", &mut || processes().iter().all(|p| !tests.contains(&p.0)));
+}

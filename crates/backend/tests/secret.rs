@@ -240,7 +240,7 @@ fn a_word_that_does_not_exist_is_rejected() {
     let err = vow_backend::validate(&p).expect_err("rejected").message;
     assert!(err.contains("a secret has 5 words"), "{err}");
     assert_eq!(emit_wasm(&p).unwrap_err().message, err);
-    assert_eq!(emit_elf_x86_64(&p).unwrap_err().message, err);
+    assert_eq!(emit_executable(&p).unwrap_err().message, err);
     assert_eq!(vow_backend::interpret(&p, 1000).unwrap_err().message, err);
     let p = main_only(|_| secret(255));
     assert!(vow_backend::validate(&p).is_err());

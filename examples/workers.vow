@@ -2,7 +2,7 @@
 // thread of its own keeps what all of them share. It is the only one that can reach that,
 // so there is nothing to lock.
 //
-// This program needs threads: it cannot be built for WebAssembly.
+// As WebAssembly each thread is a worker: `loadVow` of web/vow.js starts them, and `await app.main()` runs the program.
 
 import "std/chan.vow";
 

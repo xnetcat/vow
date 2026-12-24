@@ -605,7 +605,7 @@ fn http.failure(ref s: http.Sent) -> i64 { match s { ok(i) => 0, error(i, code) 
 // Encrypts and writes all of `s`, in pieces of 64 KiB.
 proc http.write_secure(r: io.Reader, t: tls.State, until: i64, total: i64, ref s: Str) -> http.Sent {
   let n = Str.len(s);
-  if tls.is_over(t.out) { http.Sent.error(http.In.mk(r, until, total, http.Wire.secure(t)), io.broken_pipe()) } else {
+  if tls.is_over(t.out) { let code = tls.why_over(t.out); http.Sent.error(http.In.mk(r, until, total, http.Wire.secure(t)), code) } else {
     loop (r: io.Reader = r, t: tls.State = t, at: i64 = 0, ghost lo: Eq(Bool, 0 <= at, true), ghost hi: Eq(Bool, at <= n, true)) -> http.Sent {
       if at == n { break(http.Sent.ok(http.In.mk(r, until, total, http.Wire.secure(t)))) } else {
         let len = if n - at < 65536 { n - at } else { 65536 };
@@ -614,7 +614,7 @@ proc http.write_secure(r: io.Reader, t: tls.State, until: i64, total: i64, ref s
         Str.drop(x);
         match done {
           ok => continue(r, t, at + len),
-          error(code) => break(http.Sent.error(http.In.mk(r, until, total, http.Wire.secure(tls.no_more(t))), code)),
+          error(code) => break(http.Sent.error(http.In.mk(r, until, total, http.Wire.secure(tls.no_more(t, code))), code)),
         }
       }
     }
@@ -692,7 +692,8 @@ fn http.handshake(l: http.Limits) -> i64 { let mk(line, headers, count, body, wa
 
 type http.Opened : Own { ok(c: http.Conn), error(code: i64) }
 
-// The same after the handshake of TLS, which may take as long as `total` in the limits.
+// The same after the handshake of TLS, for which the limits are those of a message: `wait` for each read and write,
+// and `total` for all of it.
 proc http.open_tls(o: tls.Opened, l: http.Limits) -> http.Opened {
   let mk(line, headers, count, body, wait, total) = l;
   match o {
@@ -707,7 +708,7 @@ proc http.open_tls(o: tls.Opened, l: http.Limits) -> http.Opened {
 
 // Takes a connection from `net.accept` for HTTPS. `id` is what `tls.identity` gives.
 proc http.open_secure(h: io.Handle, ref id: tls.Identity, l: http.Limits) -> http.Opened {
-  http.open_tls(tls.accept(h, id, "http/1.1", http.handshake(l)), l)
+  http.open_tls(tls.accept(h, id, "http/1.1", l.wait, http.handshake(l)), l)
 }
 
 proc http.close(c: http.Conn) -> Unit { let mk(i, l, closes) = c; http.close_in(i) }
@@ -1132,7 +1133,7 @@ proc http.connect(ref host: Str, port: i64, l: http.Limits) -> http.Connected {
 proc http.connect_secure(ref host: Str, port: i64, ref roots: x509.Pool, l: http.Limits) -> http.Connected {
   let mk(line, headers, count, body, wait, total) = l;
   let ok(h) = net.dial(host, port, wait) else { error(code) => http.Connected.error(code) };
-  match http.open_tls(tls.connect(h, host, "http/1.1", roots, http.handshake(l)), l) {
+  match http.open_tls(tls.connect(h, host, "http/1.1", roots, wait, http.handshake(l)), l) {
     error(code) => http.Connected.error(code),
     ok(c) => match c { mk(i, l, closes) => http.Connected.ok(http.Client.mk(i, l, http.authority(host, port, 443), false)) },
   }

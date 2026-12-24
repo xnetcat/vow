@@ -281,8 +281,10 @@ fn unchanged_fields_are_not_stored() {
         pb.finish(m)
     };
     let options = vow_backend::Options::default();
-    let [whole, one] = [true, false].map(|w| vow_backend::emit_elf_x86_64(&program(w), &options).unwrap());
-    assert_eq!(whole, one);
+    for target in Target::NATIVE {
+        let [whole, one] = [true, false].map(|w| vow_backend::emit_native(&program(w), &options, target).unwrap());
+        assert_eq!(whole, one, "{target:?}");
+    }
 }
 
 /// Loads whose address is only valid if a condition holds, which conditional moves or code

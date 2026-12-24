@@ -10,13 +10,13 @@ use std::process::ExitCode;
 
 use vow_cli::files::write_file;
 use vow_cli::json::Json;
-use vow_cli::{build, commands, check_loaded, complain, load, new_checker, new_checker_with, render, say, web, Checked, DeclChecker, Target, FIRST_USER_FILE};
+use vow_cli::{build, commands, host, check_loaded, complain, load, new_checker, new_checker_with, render, say, web, Checked, DeclChecker, Target, FIRST_USER_FILE, NO_HOST};
 use vow_core::Diag;
 
 const USAGE: &str = "\
 usage:
   vow check FILE [--json] [--no-cache] [--no-recheck]
-  vow build FILE --target wasm|linux-x86_64 [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd]
+  vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--threads]
   vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]
   vow run FILE [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [-- ARG...]
 {COMMANDS}
@@ -30,6 +30,10 @@ only).
 --no-recheck  check with the kernel alone, without the second checker
 --no-opt      do not optimise the generated code
 --no-simd     use no vector instructions: for WebAssembly engines without simd128
+--target T    what to build for, on any machine; without it, and for `vow run` and `vow test`, this one
+--threads     for WebAssembly: `par let` uses threads also in a program without `spawn` and channels.
+              Such a module shares its memory, which a browser allows only on a page that is served
+              with two headers (docs/WEB.md)
 --target web  write a directory for a web server: a page written with std/ui.vow as a module, the
               scripts that run it, and index.html, whose title, language (en), style sheet and
               start of all addresses (such as / when it is shown at several) are options;
@@ -42,6 +46,8 @@ build, 126 if FILE cannot be read or the executable cannot be written or started
 fn usage() -> String {
     USAGE.replace("{COMMANDS}", commands::USAGE)
 }
+
+const TARGETS: &str = "wasm, linux-x86_64, linux-arm64, macos-arm64 or web";
 
 /// `vow run` statuses that are not the program's own.
 const RUN_NOT_BUILT: u8 = 125;
@@ -62,6 +68,7 @@ struct Args {
     no_recheck: bool,
     no_opt: bool,
     no_simd: bool,
+    threads: bool,
     target: Option<Target>,
     out: Option<String>,
     /// For `--target web`: the page's title, language, style sheet, script and base.
@@ -105,6 +112,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         no_recheck: false,
         no_opt: false,
         no_simd: false,
+        threads: false,
         target: None,
         out: None,
         site: None,
@@ -122,14 +130,14 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             "--no-recheck" => args.no_recheck = true,
             "--no-opt" if cmd != Cmd::Check => args.no_opt = true,
             "--no-simd" if cmd != Cmd::Check => args.no_simd = true,
+            "--threads" if cmd == Cmd::Build => args.threads = true,
             "--target" if cmd == Cmd::Build => {
                 let target = it.next().map(String::as_str);
                 web = target == Some("web");
+                let known = |t: &str| Target::ALL.iter().find(|(name, _)| *name == t).map(|(_, t)| *t);
                 args.target = Some(match target {
-                    Some("wasm") => Target::Wasm,
-                    Some("linux-x86_64") => Target::LinuxX86_64,
                     Some("web") => Target::Wasm,
-                    Some(t) => return Err(format!("unknown target `{t}`; expected wasm, linux-x86_64 or web")),
+                    Some(t) => known(t).ok_or_else(|| format!("unknown target `{t}`; expected {TARGETS}"))?,
                     None => return Err("--target needs a value".into()),
                 });
             }
@@ -160,7 +168,10 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     }
     args.file = file.ok_or("missing FILE")?;
     if cmd == Cmd::Build && args.target.is_none() {
-        return Err("missing --target wasm|linux-x86_64|web".into());
+        args.target = Some(Target::host().ok_or_else(|| format!("{NO_HOST}; --target is one of {TARGETS}"))?);
+    }
+    if args.threads && args.target != Some(Target::Wasm) {
+        return Err("--threads is an option of --target wasm and web; a program for linux-x86_64 uses threads without it, one for ARM64 has none".into());
     }
     if web {
         args.site = Some(site);
@@ -342,14 +353,14 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 fn options(args: &Args) -> vow_backend::Options {
     let vectors = if args.no_simd { vow_backend::Vectors::Off } else { vow_backend::Vectors::Auto };
-    vow_backend::Options { optimize: !args.no_opt, vectors, ..Default::default() }
+    vow_backend::Options { optimize: !args.no_opt, vectors, threads: args.threads, ..Default::default() }
 }
 
-fn compile(args: &Args, c: &Checked, target: Target) -> Result<Vec<u8>, Vec<Diag>> {
+fn compile(c: &Checked, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
     if !c.ok() {
         return Err(c.diags.clone());
     }
-    build(c, target, &options(args))
+    build(c, target, options)
 }
 
 fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
@@ -357,7 +368,7 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
     if let Some(site) = &args.site {
         return cmd_build_site(args, c, site, &output_path(args, target));
     }
-    let bytes = match compile(args, c, target) {
+    let bytes = match compile(c, target, &options(args)) {
         Ok(b) => b,
         Err(diags) => {
             report(args, c, &diags);
@@ -365,7 +376,7 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
         }
     };
     let out = output_path(args, target);
-    let mode = if target == Target::LinuxX86_64 { 0o755 } else { 0o644 };
+    let mode = if target == Target::Wasm { 0o644 } else { 0o755 };
     if let Err(e) = write_file(&out, &bytes, mode) {
         complain!("vow: cannot write {}: {e}", out.display());
         return ExitCode::from(2);
@@ -420,7 +431,12 @@ fn cmd_build_site(args: &Args, c: &Checked, site: &SiteArgs, dir: &Path) -> Exit
 }
 
 fn cmd_run(args: &Args, c: &Checked) -> ExitCode {
-    let bytes = match compile(args, c, Target::LinuxX86_64) {
+    let Some(target) = Target::host() else {
+        complain!("vow: {NO_HOST}");
+        return ExitCode::from(RUN_NOT_STARTED);
+    };
+    let options = vow_backend::Options { deletes_itself: true, ..options(args) };
+    let bytes = match compile(c, target, &options) {
         Ok(b) => b,
         Err(diags) => {
             report(args, c, &diags);
@@ -434,32 +450,7 @@ fn cmd_run(args: &Args, c: &Checked) -> ExitCode {
         complain!("vow: cannot write {}: {e}", exe.display());
         return ExitCode::from(RUN_NOT_STARTED);
     }
-    let opened = std::fs::File::open(&exe);
-    let _ = std::fs::remove_file(&exe);
-    let e = match opened {
-        Ok(f) => become_program(&f, &args.program_args),
-        Err(e) => e,
-    };
+    let e = host::become_program(&exe, &args.program_args);
     complain!("vow: cannot run {}: {e}", exe.display());
     ExitCode::from(RUN_NOT_STARTED)
-}
-
-/// Replaces this process with the executable `f`, whose file is already removed, so that
-/// nothing is left behind however the program ends, and every signal, its exit status
-/// and the terminal are the program's own. A child process would outlive a `vow run`
-/// that is killed. Returns only when the program cannot be started; retries briefly on
-/// `ETXTBSY`.
-fn become_program(f: &std::fs::File, args: &[OsString]) -> std::io::Error {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::process::CommandExt;
-    let path = format!("/proc/self/fd/{}", f.as_raw_fd());
-    let mut tries = 0;
-    loop {
-        let e = std::process::Command::new(&path).arg0("vow-program").args(args).exec();
-        if e.raw_os_error() != Some(26) || tries == 50 {
-            return e;
-        }
-        tries += 1;
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
 }

@@ -1,0 +1,100 @@
+// `std/path.vow`: the table of cases of each function, and long input. `peer/path.mjs` compares it with `path.posix` of Node.
+import "std/path.vow";
+
+fn gives(got: Str, ref want: Str) -> Bool {
+  let good = Str.eq(got, want);
+  let _ = Str.drop(got);
+  good
+}
+
+proc test.normal() -> Bool {
+  gives(path.normal(""), ".") && gives(path.normal("."), ".") && gives(path.normal("/"), "/")
+    && gives(path.normal("//a//b/"), "/a/b") && gives(path.normal("a/./b/../c"), "a/c")
+    && gives(path.normal("a/.."), ".") && gives(path.normal("a/../.."), "..")
+    && gives(path.normal("../a/../../b"), "../../b") && gives(path.normal("/../../a"), "/a")
+    && gives(path.normal("/a/.."), "/") && gives(path.normal(".../..a/.b"), ".../..a/.b")
+}
+
+proc test.join() -> Bool {
+  gives(path.join("a", "b"), "a/b") && gives(path.join("a/", "/b"), "a/b")
+    && gives(path.join("", "b"), "b") && gives(path.join("", ""), ".")
+    && gives(path.join("a", ""), "a") && gives(path.join("a", "../b"), "b")
+    && gives(path.join("/", "../b"), "/b") && gives(path.resolve("/a", "/b/."), "/b")
+    && gives(path.resolve("/a", "b"), "/a/b")
+}
+
+fn local(s: Str) -> Bool {
+  let r = path.is_local(s);
+  let _ = Str.drop(s);
+  r
+}
+
+proc test.is_local() -> Bool {
+  let inside = local("a") && local("a/../b") && local(".") && local("..a") && local("a/..")
+    && local(".../b");
+  let outside = local("") || local("/a") || local("..") || local("../a") || local("a/../../b")
+    || local("a//../..") || local(Str.push(Str.push("a", 0), 'b'));
+  if outside { false } else { inside }
+}
+
+proc test.parts() -> Bool {
+  gives(path.name("/a/b/c.txt"), "c.txt") && gives(path.name("a/b//"), "b")
+    && gives(path.name("/"), "") && gives(path.name(""), "")
+    && gives(path.parent("/a/b/c.txt"), "/a/b") && gives(path.parent("a//b/"), "a")
+    && gives(path.parent("a"), ".") && gives(path.parent("/a"), "/")
+    && gives(path.parent("//a"), "/") && gives(path.parent("/"), "/") && gives(path.parent(""), ".")
+}
+
+proc test.extension() -> Bool {
+  gives(path.extension("x.d/a.tar.gz"), ".gz") && gives(path.stem("x.d/a.tar.gz"), "a.tar")
+    && gives(path.extension("x.d/a"), "") && gives(path.stem("x.d/a/"), "a")
+    && gives(path.extension(".profile"), "") && gives(path.stem(".profile"), ".profile")
+    && gives(path.extension("a."), ".") && gives(path.extension(".."), "")
+    && gives(path.extension("..a"), ".a")
+    && gives(path.with_extension("x.d/a.tar.gz", ".xz"), "x.d/a.tar.xz")
+    && gives(path.with_extension("x.d/a", ".b"), "x.d/a.b")
+    && gives(path.with_extension("a.b/", ""), "a") && gives(path.with_extension("/", ".b"), "/")
+}
+
+fn way(ref from: Str, ref to: Str, ref want: Str) -> Bool {
+  match path.relative(from, to) {
+    none => Str.eq(want, "none"),
+    some(s) => gives(s, want),
+  }
+}
+
+proc test.relative() -> Bool {
+  way("/a/b", "/a/c", "../c") && way("/a/b", "/a/b/", ".") && way("/a/b", "/a/bc", "../bc")
+    && way("/", "/a/b", "a/b") && way("/a/b", "/", "../..") && way("a", "a/b/../c", "c")
+    && way("", "a", "a") && way("a", ".", "..") && way("a", "../b", "../../b")
+    && way("..", "../b", "b") && way("..", "b", "none") && way("../..", "..", "none")
+    && way("/a", "b", "none") && way("a", "/b", "none") && way("a/..b", "a", "..")
+    && way("a/.b", "a/.c", "../.c")
+}
+
+fn many(ref piece: Str, n: i64, out: Str) -> Str decreases n {
+  if 0 < n { many(piece, n - 1, Str.concat(out, piece)) } else { out }
+}
+
+// A million names down and up again, and as many `/`.
+proc test.long() -> Bool {
+  let down = many("a/", 1000000, "");
+  let up = many("../", 1000000, "");
+  let slashes = many("/", 1000000, "");
+  let far = gives(path.join(down, up), ".");
+  let root = gives(path.normal(slashes), "/") && gives(path.name(slashes), "")
+    && gives(path.parent(slashes), "/");
+  let same = way(down, down, ".");
+  let back = match path.relative(down, "") {
+    none => false,
+    some(s) => {
+      let long = Str.len(s) == 2999999;
+      Str.drop(s);
+      long
+    },
+  };
+  Str.drop(down);
+  Str.drop(up);
+  Str.drop(slashes);
+  far && root && same && back
+}
