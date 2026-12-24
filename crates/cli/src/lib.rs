@@ -96,6 +96,7 @@ pub const STD_MODULES: &[(&str, &str)] = &[
     ("semver.vow", include_str!("../../../std/semver.vow")),
     ("gzip.vow", include_str!("../../../std/gzip.vow")),
     ("calendar.vow", include_str!("../../../std/calendar.vow")),
+    ("work.vow", include_str!("../../../std/work.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {
@@ -510,12 +511,6 @@ impl Target {
         Target::ALL.iter().map(|(_, t)| *t).find(|t| t.backend() == host)
     }
 
-    /// Whether a program can have several threads there: `spawn`, channels, and `par let` on more than one
-    /// processor.
-    pub fn threads(self) -> bool {
-        self.backend().threads()
-    }
-
     fn backend(self) -> vow_backend::Target {
         match self {
             Target::Wasm => vow_backend::Target::Wasm,
@@ -541,10 +536,14 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let program = vow_lower::lower_for(checked.checker.env(), target.backend())?;
+    let env = checked.checker.env();
+    let program = match target {
+        Target::Wasm => vow_lower::lower_wasm(env, options.threads)?,
+        native => vow_lower::lower_for(env, native.backend())?,
+    };
     let mut bytes = emit(checked, &program, target, options)?;
     if target == Target::Wasm {
-        web::describe_exports(&mut bytes, &vow_lower::interface(checked.checker.env()));
+        web::describe_exports(&mut bytes, &vow_lower::interface(env));
     }
     Ok(bytes)
 }
@@ -562,7 +561,7 @@ pub fn build_test(
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let program = vow_lower::lower_test(checked.checker.env(), target.backend(), name, i64::from(pass), i64::from(fail))?;
+    let program = vow_lower::lower_test(checked.checker.env(), name, i64::from(pass), i64::from(fail))?;
     emit(checked, &program, target, options)
 }
 

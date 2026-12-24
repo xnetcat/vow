@@ -796,7 +796,11 @@ where
         }
         let [a, b, c, ..] = ints;
         let narrow = matches!(op, PrimOp::Load16 | PrimOp::Load32 | PrimOp::Store16 | PrimOp::Store32);
-        if narrow || matches!(op, PrimOp::Load64 | PrimOp::Load8 | PrimOp::Store64 | PrimOp::Store8) {
+        let word = matches!(op, PrimOp::LoadWord | PrimOp::StoreWord);
+        if word && a & 7 != 0 {
+            return Err(bug("a word that threads share at an address that is no multiple of 8").into());
+        }
+        if narrow || word || matches!(op, PrimOp::Load64 | PrimOp::Load8 | PrimOp::Store64 | PrimOp::Store8) {
             self.state.preempt()?;
         }
         Ok(match op {
@@ -845,7 +849,7 @@ where
                 self.state.output.extend_from_slice(format!("{}\n", a).as_bytes());
                 Value::Unit
             }
-            PrimOp::Load64 => {
+            PrimOp::Load64 | PrimOp::LoadWord => {
                 let r = self.range(op, a, 8)?;
                 let mut bytes = [0u8; 8];
                 bytes.copy_from_slice(&self.state.memory[r]);
@@ -855,7 +859,7 @@ where
                 let r = self.range(op, a, 1)?;
                 Value::Int(i64::from(self.state.memory[r.start]))
             }
-            PrimOp::Store64 => {
+            PrimOp::Store64 | PrimOp::StoreWord => {
                 let r = self.range(op, a, 8)?;
                 self.state.memory[r].copy_from_slice(&b.to_le_bytes());
                 Value::Unit

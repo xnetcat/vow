@@ -121,6 +121,15 @@ pub(crate) enum Routine {
     Wake,
     /// Sets the word of the thread.
     SetOwn,
+    // The others have no code on x86-64, where a load or a store does it. They are there for
+    // WebAssembly (`wasmpar.rs`), whose records are not in the memory of the program.
+    /// The word at offset `args[1]` of the record at `args[0]`.
+    Get,
+    /// Writes `args[2]` there.
+    Put,
+    /// `PrimOp::LoadWord` and `PrimOp::StoreWord`.
+    LoadWord,
+    StoreWord,
 }
 
 pub(crate) const ROUTINES: usize = 11;
@@ -129,7 +138,7 @@ impl Routine {
     /// Whether what this thread knows about memory may be outdated afterwards. (`Wake` and
     /// `Fresh` let no other thread write what this one reads.)
     pub(crate) fn synchronises(self) -> bool {
-        !matches!(self, Routine::Wake | Routine::Fresh | Routine::Open)
+        !matches!(self, Routine::Wake | Routine::Fresh | Routine::Open | Routine::Get | Routine::Put | Routine::LoadWord)
     }
 }
 
@@ -139,6 +148,9 @@ pub(crate) struct Records {
     pub(crate) targets: Vec<FuncId>,
     /// The bytes of one record.
     pub(crate) size: i32,
+    /// For WebAssembly: loads and stores do not reach the records ([`Routine::Get`]), and only
+    /// special ones may meet those of another thread ([`Routine::LoadWord`]).
+    pub(crate) wasm: bool,
 }
 
 /// The offsets in a record: which function, how far it is, which thread has it, and then the arguments and
@@ -178,7 +190,11 @@ impl Records {
         let most = targets.iter().map(words).max().unwrap_or(0) as i32;
         // Records of different threads' interest do not share a cache line.
         let size = (VALUES + 8 * most + 63) & -64;
-        Records { targets: targets.into_iter().collect(), size }
+        Records { targets: targets.into_iter().collect(), size, wasm: false }
+    }
+
+    pub(crate) fn for_wasm(program: &Program, layout: &Layout) -> Records {
+        Records { wasm: true, ..Records::new(program, layout) }
     }
 
     /// The number of `func` in a record. Its status, in the same word, is 0.

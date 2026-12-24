@@ -3,6 +3,9 @@
 //! WebAssembly, and as an executable for the machine the tests run on.
 #![allow(dead_code)]
 
+#[path = "../../../backend/tests/common/race.rs"]
+pub mod race;
+
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -108,7 +111,7 @@ fn scratch(ext: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("lower-{}-{n}.{ext}", std::process::id()))
 }
 
-const OPTS: Options = Options { optimize: false, bounds_checks: true, vectors: Vectors::Auto, most_memory: None, deletes_itself: false };
+const OPTS: Options = Options { optimize: false, bounds_checks: true, vectors: Vectors::Auto, most_memory: None, deletes_itself: false, threads: false };
 
 /// The target whose programs run here.
 pub fn host() -> Target {
@@ -425,3 +428,44 @@ pub fn expected_sorted(n: i64, seed: i64) -> String {
     v.iter().map(|x| format!("{x}\n")).collect()
 }
 
+
+/// Modules with threads for [`race::Machine`], by the plain and by the optimising emitter, and each
+/// also with threads that sleep soon.
+pub fn race_modules(p: &Program) -> Vec<race::Module> {
+    let module = |optimize| {
+        let options = Options { optimize, bounds_checks: true, vectors: Vectors::Off, threads: true, ..OPTS };
+        race::Module::new(&vow_backend::emit_wasm(p, &options).expect("emit Wasm"))
+    };
+    let quick = |mut m: race::Module| {
+        m.hurry();
+        m
+    };
+    vec![module(false), module(true), quick(module(false)), quick(module(true))]
+}
+
+/// Runs `main` in as many orders on a machine that sees every race: how each ended, what it printed,
+/// and the live blocks and bytes.
+pub fn race_runs(p: &Program, orders: u64) -> Vec<(race::End, String, i64, i64)> {
+    let modules = race_modules(p);
+    let next = AtomicU64::new(0);
+    let mut runs: Vec<(u64, _)> = std::thread::scope(|scope| {
+        let work = || {
+            let mut runs = Vec::new();
+            loop {
+                let seed = next.fetch_add(1, Ordering::Relaxed);
+                if seed >= orders {
+                    return runs;
+                }
+                let module = &modules[seed as usize % modules.len()];
+                let mut m = race::Machine::new(module, race::Host { seed, wakes: seed % 3 == 1, ..race::Host::default() });
+                let end = m.main();
+                let output = String::from_utf8_lossy(&m.output).into_owned();
+                runs.push((seed, (end, output, m.word(LIVE_BLOCKS), m.word(LIVE_BYTES))));
+            }
+        };
+        let threads: Vec<_> = (0..4).map(|_| scope.spawn(work)).collect();
+        threads.into_iter().flat_map(|t| t.join().expect("a run")).collect()
+    });
+    runs.sort_by_key(|r| r.0);
+    runs.into_iter().map(|r| r.1).collect()
+}

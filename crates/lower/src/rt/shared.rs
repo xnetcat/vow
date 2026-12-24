@@ -45,13 +45,18 @@
 //!
 //! - The header of a block in use belongs to its owner except for the flag [`PREV_FREE`],
 //!   which the heap sets and clears, with the lock held, when the block before it becomes
-//!   free or is taken. The owner reads the size from the header without the lock. Both are
-//!   aligned accesses of one word, and every value the word has while the block is in use
+//!   free or is taken. The owner reads the size from the header without the lock. Both do it
+//!   with `StoreWord` and `LoadWord`, and every value the word has while the block is in use
 //!   has the same size in it.
+//! - The numbers of batches from [`STORE_BASE`] on are written with the lock held, and read without
+//!   it by a thread that wants to know whether there is one: with `StoreWord` and `LoadWord`, too.
 //! - The first header of a region is the only one whose owner changes the size: with the lock
 //!   held.
 //! - [`EMPTY_STR`] and [`NOWHERE`] are never written.
-//! - Everything else is written by one thread, or with the lock held.
+//! - Everything else is written by one thread, or with the lock held, and read by that thread or
+//!   with the lock held. Only `rt.settle` reads the records of all threads, for the counters: when
+//!   threads still run at the end of the program, what it gets from them is any number, and so are
+//!   the counters, which nothing but tests looks at.
 //!
 //! That a block passes from one thread to another in the program is no race either: every
 //! way to pass one (a branch and its results, the arguments of `spawn`, a channel, the
@@ -166,6 +171,13 @@ fn stored(size: Expr) -> Expr {
     add(int(STORE_BASE), prim(PrimOp::ShrU, vec![size, int(1)]))
 }
 
+/// Adds `n` to the number of batches for `size` bytes, which `rt.take_batch` also reads without the
+/// lock.
+fn bump_stored(size: Expr, n: i64) -> Expr {
+    let at = stored(size);
+    prim(PrimOp::StoreWord, vec![at.clone(), add(load(at), int(n))])
+}
+
 /// Adds the expression `n`, without effects, to the word at `at`.
 fn bump_word(at: Expr, n: Expr) -> Expr {
     store(at.clone(), add(load(at), n))
@@ -209,7 +221,8 @@ pub(super) fn push(fb: &mut Fb, spill: FuncId, p: Expr, size: Expr) -> Expr {
 /// After an allocation: from which address on the new block `p` is untouched. A small block
 /// is taken to have been used.
 pub(super) fn untouched_after(fb: &mut Fb, p: Expr) -> Expr {
-    fb.let_(Ty::I64, size_of(load(sub(p, int(8)))), |_, size| {
+    let header = prim(PrimOp::LoadWord, vec![sub(p, int(8))]);
+    fb.let_(Ty::I64, size_of(header), |_, size| {
         if_(lt(size, int(SMALL_LIMIT)), int(i64::MAX), load(add(own(), int(NOWHERE + UNTOUCHED))), Ty::I64)
     })
 }
@@ -317,7 +330,7 @@ impl FnTable {
                     fb.let_(Ty::I64, mul(n.clone(), size.clone()), |fb, bytes| {
                         let gone = vec![
                             store(slot, load(add(b.clone(), int(8)))),
-                            bump_word(stored(size), int(-1)),
+                            bump_stored(size, -1),
                             count(STORE_BYTES, sub(int(0), bytes.clone())),
                             count(LIVE_BLOCKS, n),
                             count(LIVE_BYTES, bytes),
@@ -331,7 +344,7 @@ impl FnTable {
             // Most often there is none, and one word read without the lock says so. A batch
             // that another thread is just about to give is missed, as if it came later.
             let body = locked(&mut fb, found);
-            let body = ne0(load(stored(fb.p(1))), body, int(0), Ty::I64);
+            let body = ne0(t.load_word(stored(fb.p(1))), body, int(0), Ty::I64);
             fb.finish("rt.take_batch", Ty::I64, body)
         })
     }
@@ -439,7 +452,7 @@ impl FnTable {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64, Ty::I64]);
             let (b, total, r, at) = (fb.p(0), fb.p(1), fb.p(2), fb.p(3));
             // The size in the header of the region is this thread's alone.
-            let body = fb.let_(Ty::I64, size_of(load(b.clone())), |fb, size| {
+            let body = fb.let_(Ty::I64, size_of(t.load_word(b.clone())), |fb, size| {
                 let fit = prim(PrimOp::Div, vec![size.clone(), total.clone()]);
                 fb.let_(Ty::I64, fit, |fb, fit| {
                     let most = cut_count(total.clone());
@@ -615,7 +628,7 @@ impl FnTable {
                             lock(),
                             store(add(p.clone(), int(8)), load(slot.clone())),
                             store(slot, p),
-                            bump_word(stored(size), int(1)),
+                            bump_stored(size, 1),
                             count(STORE_BYTES, bytes.clone()),
                             count(LIVE_BLOCKS, sub(int(0), n)),
                             count(LIVE_BYTES, sub(int(0), bytes)),
@@ -711,7 +724,7 @@ impl FnTable {
                 let first = fb.seqs(
                     vec![
                         store(slot.clone(), load(add(b.clone(), int(8)))),
-                        bump_word(stored(size.clone()), int(-1)),
+                        bump_stored(size.clone(), -1),
                         call(list, vec![b.clone()]),
                     ],
                     call(me, vec![slot.clone(), size.clone()]),

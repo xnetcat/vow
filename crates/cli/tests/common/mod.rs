@@ -20,15 +20,6 @@ pub fn native() -> &'static str {
     vow_cli::Target::host().expect("the tests need a machine that a native target is for").name()
 }
 
-/// Whether programs with threads run here. A test that needs them says so if not.
-pub fn threads() -> bool {
-    let some = vow_cli::Target::host().is_some_and(|t| t.threads());
-    if !some {
-        println!("skipped: programs for {} have no threads yet", native());
-    }
-    some
-}
-
 /// Whether `ulimit -v` limits the memory of a process. Where it does not, a program with a limit
 /// is one that was built with it ([`build_limited`]), and `vow` itself has none.
 pub const ULIMIT: bool = cfg!(target_os = "linux");
@@ -118,6 +109,31 @@ pub fn run_cmd(cmd: &mut Command, limit: Duration) -> Out {
 
 pub fn vow(args: &[&str]) -> Out {
     run_cmd(Command::new(vow_bin()).args(args), Duration::from_secs(120))
+}
+
+/// The command that runs a WebAssembly module as a program (`tests/program.mjs`) in `engine`, one of [`engines`].
+pub fn in_engine(engine: &str, module: &Path) -> Command {
+    let mut c = Command::new(engine);
+    if engine == "deno" {
+        c.args(["run", "--quiet", "--no-lock", "-A"]);
+    }
+    c.arg(root().join("crates/cli/tests/program.mjs")).arg(module);
+    c
+}
+
+/// Node, and Bun and Deno where they are installed.
+pub fn engines() -> &'static [&'static str] {
+    static FOUND: std::sync::OnceLock<Vec<&str>> = std::sync::OnceLock::new();
+    FOUND.get_or_init(|| {
+        let there = |name: &&str| {
+            let there = Command::new(name).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+            if !there {
+                println!("skipped: {name} is not installed, so no program with threads runs there");
+            }
+            there
+        };
+        std::iter::once("node").chain(["bun", "deno"].into_iter().filter(there)).collect()
+    })
 }
 
 /// A fresh, empty directory under the target directory, removed on drop.

@@ -19,6 +19,7 @@ cannot do, such as `ulimit -v` on macOS, is skipped and says so. The tests use
 | Tool | For | Without it |
 |---|---|---|
 | Node 22 | running WebAssembly | those tests fail; the web tests skip |
+| Bun, Deno | programs with threads as WebAssembly, which run in Node, too | left out |
 | Git | tests of git packages | they fail |
 | `strace`, `taskset`, `readelf` | counting system calls, threads, executable headers | `strace` and `readelf` checks are left out; thread tests fail |
 | a Chromium | the browser half of the web tests; found in Playwright's cache, or set `VOW_BROWSER` | skipped |

@@ -605,11 +605,15 @@ Effects (requests, timers, storage, addresses) are added to the step: `ui.fetch`
 `let`s in order (proc calls inside the arguments come first). A branch may not use an earlier result, not even a proof through `auto`, and what one borrows no
 other consumes.
 `spawn f(owned, args);` starts a `proc` that returns `Unit` and does not wait; threads talk over
-channels. `std/par.vow` has parallel folds, maps and sorting over vectors. In WebAssembly
-`par let` runs in order; `spawn` and channels do not build (E3050). Deadlock with channels is possible.
+channels. `std/par.vow` has parallel folds, maps and sorting over vectors. Deadlock with channels is possible.
+
+All of it works in WebAssembly, too: threads are workers. There `par let` alone runs in order unless the program is built with
+`--threads`; `spawn` and channels need no flag. From JavaScript call `await app.main()` and `await app.call("name", ..)`: an
+export that waits for a thread must not run on the page's own. A page must be served with two headers (`std/site.vow` sends them).
+In a page, `spawn` the work and let `work.receive` (`std/work.vow`) bring its results to `update`;
+`chan.recv` or `chan.send` in `update` itself is E3060.
 
 ```vow
-// native only
 import "std/chan.vow";
 
 proc square(n: i64, s: chan.Sender(i64)) -> Unit {
@@ -743,7 +747,7 @@ itself). Every declaration is re-checked by a second checker; an `E26xx` other t
 | E2509 | lambda holds a linear value | pass it as an argument of the function |
 | E3005 | recursive data not linear | `: Own` |
 | E3009 | type not known at run time | instantiate at a known type |
-| E3050 | threads in a build for Wasm | build a native program |
+| E3060 | a page's own thread would wait for a channel | `spawn` a proc that waits, and get its results with `work.receive` |
 
 ## What Vow cannot do
 
@@ -755,5 +759,5 @@ itself). Every declaration is re-checked by a second checker; an `E26xx` other t
 - Only `i64` and `f64` numbers (none unsigned; `std/bigint.vow` and `std/decimal.vow` are slower);
   strings are bytes; keys of hash maps are `Str` or `i64`, those of `std/ordmap.vow` anything.
 - Native code is for Linux (x86-64, ARM64) and macOS (ARM64); `extern` works only in WebAssembly;
-  sockets only natively; threads only natively; TLS is 1.3 only, and its cryptography has
+  sockets only natively; TLS is 1.3 only, and its cryptography has
   had no outside audit.

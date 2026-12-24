@@ -1094,8 +1094,8 @@ Lowering (`crates/lower`) does this:
 | Sockets, so `net` and `http` | yes | yes | `io.unsupported()` | `io.unsupported()` |
 | `extern proc` | `E3900` when reached | `E3900` when reached | yes | yes |
 | `export` | no effect | no effect | yes | yes |
-| `spawn`, channels | yes | yes | `E3050` | `E3050` |
-| `par let` | in threads | in threads | runs in order | runs in order |
+| `spawn`, channels | yes | yes | in workers | in workers, on a page that may share memory |
+| `par let` | in threads | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
 
 Every target can be built on every machine. Without `--target`, `vow build` makes a program for the
 machine it runs on, as `vow run` and `vow test` do. An executable for Linux is static. One for
@@ -1105,7 +1105,9 @@ demands of every program for ARM64; a changed byte in it makes the system refuse
 
 `vow build --target web` writes a page: the module, the JavaScript that runs it and `index.html`
 ([`WEB.md`](WEB.md)). A WebAssembly module needs an engine with multi-value functions, saturating
-conversions, bulk memory and, unless built with `--no-simd`, `simd128`.
+conversions, bulk memory and, unless built with `--no-simd`, `simd128`. Only a program that reaches a `spawn` or
+a channel, or a `par let` and is built with `--threads`, needs shared memory and atomic instructions, too
+([`THREADS.md`](THREADS.md), section 5).
 
 `vow build` optimises by default; `--no-opt` turns it off. As long as the stack and the memory are
 enough, optimisation never changes what a program prints, what `main` returns, or whether it ends:
@@ -1130,8 +1132,8 @@ README lists all that is trusted.
 
 ```sh
 vow check FILE [--json] [--no-cache] [--no-recheck]
-vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--no-cache] [--no-recheck]
-vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH]
+vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--threads] [--no-cache] [--no-recheck]
+vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
 vow run FILE [--no-opt] [--no-simd] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--no-cache] [--no-recheck] [--no-opt]
 vow fmt FILE... [--check]
@@ -1360,11 +1362,11 @@ code is missing here):
 | `E3014` | An `extern proc` whose signature the host interface does not allow (9.4) |
 | `E3015` | An `export` function whose signature or name the host interface does not allow (9.4) |
 | `E3016` | A parameter ranging over linear types (`Own`) at run time: no polymorphism over linear types |
-| `E3050` | `spawn` or a channel in a program for WebAssembly, which has no threads here |
 | `E3055` | An `export` function with a linear parameter or result whose type depends on another parameter |
 | `E3056` | An `export` function with more than one linear parameter besides strings |
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
 | `E3058` | A program without the exports `page.start`, `page.step` and `page.stop`, or with ones that do not fit together, built with `--target web` |
+| `E3060` | A page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait |
 | `E3900` | An `extern proc` in a program built for a native target |
 | `E3999` | Lowering produced an invalid program (a compiler bug) |
 | `E4001` | An import cycle |
@@ -1406,8 +1408,7 @@ code is missing here):
 - In `auto`: induction, recursive functions, division by a number that may be negative, products
   of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, against endless loops in a `proc` and against stack overflow.
-- Native targets other than x86-64 Linux, ARM64 Linux and ARM64 macOS; threads and sockets in
-  WebAssembly.
+- Native targets other than x86-64 Linux, ARM64 Linux and ARM64 macOS; sockets in WebAssembly.
 
 ## Reference: every operator, builtin and form
 

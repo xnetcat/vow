@@ -61,7 +61,11 @@ links. The order within a part is not a schedule.
 - **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without resumption, client certificates or
   Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
   of the processor.
-- **No threads and no sockets in WebAssembly.** `par let` runs in order there and `spawn` is refused.
+- **No sockets in WebAssembly.**
+- **Threads in WebAssembly need a host that can stop them.** Bun and Deno do not end a worker that computes without ever
+  waiting, so such a thread runs on after `app.stop()` until the process ends. The stack of a worker is chosen by the
+  engine everywhere but in Node. Bun 1.4 can stand still for ever, inside of the engine, when a process starts and ends several such
+  programs at the same time (about once in 700); one after the other works.
 
 ## Speed
 

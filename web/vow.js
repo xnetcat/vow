@@ -1,6 +1,6 @@
 /**
  * vow.js: loads a WebAssembly module built by `vow build --target wasm`, in a browser
- * or in Node 22. No dependencies.
+ * or in Node 22, Bun and Deno. No dependencies.
  *
  *   import { loadVow } from "./vow.js";
  *   const app = await loadVow(fetch("prog.wasm"), {          // bytes, ArrayBuffer, Response or Promise of one
@@ -16,6 +16,9 @@
  *     },
  *   });
  *   app.exports.render(110, 64);   // every `export` of the program, by its name
+ *   await app.main();              // runs `main`, and gives the exit status of the native program
+ *   await app.call("render", 1, 2);   // an export too, where it may wait for other threads
+ *   app.stop();                    // ends the program, with all its threads; `app.threads` says whether it can have any
  *   app.live();                    // { blocks, bytes } still allocated; both 0 when nothing leaked
  *   app.memory;                    // the exported WebAssembly.Memory, or null if the program has none
  *
@@ -33,6 +36,8 @@
  *                                                joins to that key.
  *   "module": { "name": { params, result, fn } } nested: exact for any two strings. Needed when two imports
  *                                                join to the same key, such as ("a.b", "c") and ("a", "b.c").
+ *                                                Here a signature may have `optional: true`, for a module that
+ *                                                does not import it.
  *
  * Types (the strings in `params` and `result`):
  *   "i64"  a JS number. A value outside +-(2**53 - 1) throws RangeError instead of rounding. Numbers
@@ -63,6 +68,20 @@
  * handles made here; code that calls `app.instance.exports` with numbers of its own, or writes to
  * `app.memory`, is outside what they cover.
  *
+ * Threads. A module that starts threads (`spawn`, std/chan.vow, or built with `--threads`) is loaded in the same way:
+ * vow-threads.js and vow-worker.js, which lie next to this file, run each thread in a worker. The thread that calls
+ * `loadVow` starts them, runs the functions in `imports` whoever calls them, and writes the output, so it has to come
+ * back to its event loop, and the program may not wait on it. So:
+ *   app.exports.f(..)     runs on this thread. If it has to wait for another one (`chan.recv` while there is nothing),
+ *                         that is an error, which ends the program.
+ *   app.call("f", ..)     runs in a worker and may wait: a promise of the result.
+ *   app.main()            also runs in a worker. When `main` returns, the program ends, with all its threads.
+ * What ends one thread before its time ends the program: every call that has not returned fails with the error, and
+ * when there is none, the option `ended: (error) => {}` is told (without it, the console).
+ *   processors: n         an option: how many threads a `par let` may use. All that the machine has when it is not given.
+ * In a page the memory can be shared only when the server sends `Cross-Origin-Opener-Policy: same-origin` and
+ * `Cross-Origin-Embedder-Policy: require-corp` with it; loading fails with an error that says so.
+ *
  * Loading fails with a LinkError-style Error, before the program runs, when: the module imports
  * something you did not declare; you declare an import it does not have, or one twice; a dotted key
  * fits two imports; a declared export is missing or takes a different number of parameters; a type
@@ -82,10 +101,14 @@ const SECRETS = 5; // vow.secret0 to vow.secret4
 const SECRET = /^secret[0-4]$/;
 const TYPES = new Set(["i64", "big", "bool", "str", "unit", "f64", "bytes", "view", "handle"]);
 const TEXT = new Set(["str", "bytes", "view"]);
+// What only a module with threads imports from `vow`.
+const FOR_THREADS = new Set(["memory", "sleeps", "processors", "cannot", "sleeping"]);
+
+const OUT_OF_MEMORY = 134;
 
 export class VowAbort extends Error {
   constructor(code) {
-    super(`vow program aborted with code ${code}`);
+    super(`vow program aborted with code ${code}${code === OUT_OF_MEMORY ? " (out of memory)" : ""}`);
     this.name = "VowAbort";
     this.code = code;
   }
@@ -182,7 +205,9 @@ function link(wanted, declared) {
   };
   for (const [key, value] of Object.entries(declared)) {
     if (isGroup(value)) {
-      for (const [name, sig] of Object.entries(value)) bind({ module: key, name }, sig, `${key}.${name}`);
+      for (const [name, sig] of Object.entries(value)) {
+        if (!sig.optional || wanted.has(id(key, name))) bind({ module: key, name }, sig, `${key}.${name}`);
+      }
     } else {
       const hits = [...wanted.values()].filter((i) => `${i.module}.${i.name}` === key);
       if (hits.length > 1) {
@@ -224,14 +249,15 @@ function chosen(where, is, wants) {
 }
 
 /**
- * Wraps the exports: `ours` is what the module says, `wanted` what the caller declared. `app` stands for
- * this instance in its handles.
+ * Wraps the exports: `ours` is what the module says, `wanted` what the caller declared; `at(address, length)` gives
+ * bytes of the memory, and `text(bytes)` a string. `app` stands for this instance in its handles. `state.over` is
+ * what ended the program, or null, and `state.end(error)` ends it. The result has two functions for each export:
+ * `now` calls it here; `later` gives its name and arguments to `state.run`, for the promise of its result.
  */
-function wrapExports({ instance, view, ours, wanted, decoder }) {
+function wrapExports({ instance, at, text, ours, wanted, state }) {
   const app = {};
   const encoder = new TextEncoder();
-  const wrapped = {};
-  let stopped = null; // what ended a call before its time
+  const now = {}, later = new Map();
 
   const taken = (name, value, kind) => {
     const [mode, type] = kind.split(":");
@@ -247,13 +273,12 @@ function wrapExports({ instance, view, ours, wanted, decoder }) {
   // A string of the program holding `bytes`; the callee owns it.
   const given = (bytes) => {
     const s = instance.exports["vow.str_new"](BigInt(bytes.length));
-    new Uint8Array(view(), Number(s) + 16, bytes.length).set(bytes);
+    at(Number(s) + 16, bytes.length).set(bytes);
     return s;
   };
   const received = (s, kind) => {
-    const at = Number(s);
-    const bytes = new Uint8Array(view(), at + 16, Number(new DataView(view()).getBigInt64(at, true)));
-    const value = kind === "bytes" ? bytes.slice() : decoder.decode(bytes);
+    const bytes = at(Number(s) + 16, Number(wordAt(at, Number(s))));
+    const value = kind === "bytes" ? bytes.slice() : text(bytes);
     instance.exports["vow.str_drop"](s);
     return value;
   };
@@ -270,9 +295,10 @@ function wrapExports({ instance, view, ours, wanted, decoder }) {
     const result = chosen(`${where}: the result`, is.result, sig.result ?? (sig === is ? undefined : "unit"));
     const resultType = result.startsWith("own:") ? Number(result.slice(4)) : -1;
 
-    wrapped[name] = (...args) => {
+    // The arguments as the module takes them, and what to do with its result, or when there is none.
+    const begin = (args) => {
       if (args.length !== params.length) throw new TypeError(`${name} takes ${params.length} arguments, got ${args.length}`);
-      if (stopped) throw new Error(`${name}: the program has stopped and cannot be called again`, { cause: stopped.error });
+      if (state.over) throw new Error(`${name}: the program has stopped and cannot be called again`, { cause: state.over.error });
       // First everything that can be refused, so that a refused call changes nothing.
       let held = null;
       let own = false;
@@ -288,23 +314,54 @@ function wrapExports({ instance, view, ours, wanted, decoder }) {
         if (typeof a !== "string") throw new TypeError(`${name}: expected a string or a Uint8Array, got ${typeof a}`);
         return encoder.encode(a);
       });
-      let r;
       if (held) own ? (held.address = null) : held.borrowed++;
-      try {
-        r = f(...values.map((v) => (v instanceof Uint8Array ? given(v) : v)));
-        if (TEXT.has(result)) r = received(r, result);
-      } catch (error) {
-        stopped = { error };
-        throw error;
-      } finally {
-        if (held && !own) held.borrowed--;
-      }
-      if (TEXT.has(result)) return r;
-      if (resultType >= 0) return handle({ address: r, type: resultType, name: ours.types[resultType], app, borrowed: 0 });
-      return fromWasm[result](r);
+      return {
+        raw: () => values.map((v) => (v instanceof Uint8Array ? given(v) : v)),
+        value: (r) => {
+          if (TEXT.has(result)) return received(r, result);
+          if (resultType >= 0) return handle({ address: r, type: resultType, name: ours.types[resultType], app, borrowed: 0 });
+          return r;
+        },
+        done: () => { if (held && !own) held.borrowed--; },
+      };
     };
+    // Not part of the call: a number that the caller's type does not fit has ended nothing.
+    const converted = (r) => (TEXT.has(result) || resultType >= 0 ? r : fromWasm[result](r));
+
+    now[name] = (...args) => {
+      const call = begin(args);
+      let r;
+      try { r = call.value(f(...call.raw())); } catch (error) { throw state.end(error); } finally { call.done(); }
+      return converted(r);
+    };
+    later.set(name, async (...args) => {
+      const call = begin(args);
+      let r;
+      try {
+        let raw;
+        try { raw = call.raw(); } catch (error) { throw state.end(error); }
+        r = await state.run(name, raw);
+        try { r = call.value(r); } catch (error) { throw state.end(error); }
+      } finally { call.done(); }
+      return converted(r);
+    });
   }
-  return wrapped;
+  return { now, later };
+}
+
+const wordAt = (at, address) => { const b = at(address, 8); return new DataView(b.buffer, b.byteOffset, 8).getBigInt64(0, true); };
+
+// ----- The end -----
+
+// How the native program ends for the same reason: its status, and what it writes to its standard error. An error
+// that is none of the program is thrown.
+function nativeEnd(error) {
+  if (error instanceof VowAbort) return [Number(BigInt.asUintN(8, BigInt(error.code))), error.code === OUT_OF_MEMORY ? "out of memory\n" : ""];
+  // V8 and JavaScriptCore say the first, Firefox the second.
+  if (/call stack|too much recursion/i.test(error?.message)) return [139, "stack overflow: the recursion is too deep\n"];
+  if (error?.name === "VowNoThread") return [OUT_OF_MEMORY, "cannot start a thread\n"];
+  if (error instanceof WebAssembly.RuntimeError) return [132, `${error.message}\n`];
+  throw error;
 }
 
 // ----- The secret -----
@@ -330,11 +387,14 @@ const oserr = (name) => Object.assign(new Error(name), { code: name });
 /**
  * Implements the import `vow.sys` (the table is `crates/ir/src/sys.rs`): a function that takes the Linux
  * number of an operation and six operands, all BigInt, and returns its result or minus an error number.
- *   memory: () => ArrayBuffer      the program's memory; an operand that is an address is an index into it
+ *   memory: (end) => ArrayBuffer   the program's memory; an operand that is an address is an index into it, from
+ *   base                           this one on, and `end` is the first one that is not needed
  *   output: (stream, bytes) => {}  what is written to stream 1 or 2; it may throw an Error with a `code`
  *   stdin, args, env               as for `loadVow`
+ *   nap: (ms) => {}                sleeps; `false` when this thread is to do nothing more
+ *   origin                         where the monotonic clock starts in a browser, so that all threads have the same
  */
-export function systemCalls({ memory, output, stdin, args = [], env }) {
+export function systemCalls({ memory, base = 0, output, stdin, args = [], env, origin = performance.timeOrigin, nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) }) {
   const node = typeof process === "object" ? process.getBuiltinModule?.("node:fs") : undefined;
   const utf8 = new TextEncoder();
   const bytesOf = (v) => (typeof v === "string" ? utf8.encode(v) : v);
@@ -351,11 +411,11 @@ export function systemCalls({ memory, output, stdin, args = [], env }) {
   // `lseek`, so every read and write names it.
   const files = new Map([[0, input], [1, { kind: "stream", stream: 1, users: 1 }], [2, { kind: "stream", stream: 2, users: 1 }]]);
 
-  const at = (addr, len) => new Uint8Array(memory(), Number(addr), Number(len)); // RangeError outside it
-  const words = (addr, len) => new DataView(memory(), Number(addr), Number(len));
+  const at = (addr, len) => new Uint8Array(memory(Number(addr) + Number(len)), base + Number(addr), Number(len)); // RangeError outside it
+  const words = (addr, len) => new DataView(memory(Number(addr) + Number(len)), base + Number(addr), Number(len));
   const path = (addr) => {
     const from = at(addr, 1).byteOffset;
-    const all = new Uint8Array(memory(), from);
+    const all = new Uint8Array(memory(Infinity), from);
     const end = all.indexOf(0);
     if (end < 0) throw new RangeError("a path without an end");
     return all.slice(0, end);
@@ -376,11 +436,13 @@ export function systemCalls({ memory, output, stdin, args = [], env }) {
     return h;
   };
   const wait = (ms) => {
+    let on;
     try {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+      on = nap(ms);
     } catch {
       throw oserr("ENOSYS"); // the main thread of a page must not wait
     }
+    if (on === false) throw oserr("EINTR");
   };
 
   const read = (h, to) => {
@@ -491,7 +553,7 @@ export function systemCalls({ memory, output, stdin, args = [], env }) {
     w.setBigInt64(8, ns % 1000000000n, true);
     return 0;
   };
-  const monotonic = () => (node ? process.hrtime.bigint() : BigInt(Math.floor(performance.now() * 1000)) * 1000n);
+  const monotonic = () => (node ? process.hrtime.bigint() : BigInt(Math.floor((performance.timeOrigin - origin + performance.now()) * 1000)) * 1000n);
   const sleep = (which, flags, addr) => {
     const w = words(addr, 16);
     const [s, ns] = [w.getBigInt64(0, true), w.getBigInt64(8, true)];
@@ -546,11 +608,12 @@ export function systemCalls({ memory, output, stdin, args = [], env }) {
     230: sleep,
     318: (addr, len) => {
       const to = at(addr, len);
-      for (let i = 0; i < to.length; i += 65536) crypto.getRandomValues(to.subarray(i, i + 65536));
+      // Into an array of its own: there are none for memory that threads share.
+      for (let i = 0; i < to.length; i += 65536) to.set(crypto.getRandomValues(new Uint8Array(Math.min(65536, to.length - i))), i);
       return to.length;
     },
   };
-  return (number, ...operands) => {
+  const call = (number, ...operands) => {
     const run = operations[number];
     if (!run) return -38n;
     try {
@@ -562,16 +625,33 @@ export function systemCalls({ memory, output, stdin, args = [], env }) {
       return BigInt(-(ERRNO[e.code] ?? (e.code.startsWith("ERR_") ? 22 : 5))); // ERR_: refused by Node
     }
   };
+  // For threads. What reading from the handle `h` or writing to it may wait for: a terminal, a pipe. The thread that
+  // asks does that itself, with the function that the second one makes there.
+  call.waits = (h) => {
+    const f = files.get(Number(h));
+    return f?.kind === "stdin" || (f?.kind === "file" && !f.regular) ? { kind: f.kind, fd: f.fd } : null;
+  };
+  call.on = (f, number, addr, len) => {
+    const h = add({ ...f, users: 1 });
+    try { return call(number, BigInt(h), addr, len); } finally { files.delete(h); }
+  };
+  return call;
 }
 
+// ----- Threads -----
+
+// A module with threads is run by another file, which most programs do not need.
+const threads = () => import("./vow-threads.js");
+
 export async function loadVow(source, options = {}) {
-  const { imports = {}, exports: exportSigs = {}, stdout = () => {}, output, stdin, args, env: environment } = options;
+  const { imports = {}, exports: exportSigs = {}, stdout = () => {}, output, stdin, args, env: environment, processors, ended } = options;
   let bytes = await source;
   if (typeof Response !== "undefined" && bytes instanceof Response) {
     if (!bytes.ok) fail(`could not fetch the module: HTTP ${bytes.status}`);
     bytes = await bytes.arrayBuffer();
   }
   const module = await WebAssembly.compile(bytes);
+  const [shares] = WebAssembly.Module.customSections(module, "vow.threads");
 
   // Link check: the module's imports and the declared ones must be the same set.
   const wanted = new Map();
@@ -582,6 +662,7 @@ export async function loadVow(source, options = {}) {
       secret.push(imp.name);
       continue;
     }
+    if (shares && ((imp.module === "vow" && FOR_THREADS.has(imp.name)) || key === "wasi.thread-spawn")) continue;
     if (imp.kind !== "function") fail(`import ${key} is a ${imp.kind}, not a function`);
     if (imp.module === "vow") {
       if (!BUILTIN.has(imp.name)) fail(`the module imports vow.${imp.name}, which this loader does not provide`);
@@ -589,13 +670,19 @@ export async function loadVow(source, options = {}) {
   }
   const linked = link(wanted, imports);
 
-  let instance;
-  const view = () => {
+  // What ended the program, if anything did; and with threads, those who run it.
+  const state = { over: null, end: (error) => { state.over ??= { error }; return error; }, run: async (name, raw) => {
+    try { return instance.exports[name](...raw); } catch (error) { throw state.end(error); }
+  } };
+  let instance, team = null;
+  const at = (addr, len) => {
+    if (team) return team.at(addr, len);
     const mem = instance.exports.memory;
     if (!mem) fail("the program has no memory");
-    return mem.buffer;
+    return new Uint8Array(mem.buffer, addr, len);
   };
   const decoder = new TextDecoder("utf-8", { ignoreBOM: true }); // a text keeps all of its bytes
+  const text = (data) => decoder.decode(team ? data.slice() : data); // browsers refuse memory that is shared
   const streaming = new TextDecoder("utf-8");
 
   // What the program writes to stream 1 is text for `stdout`, unless `output` takes the bytes; to
@@ -607,46 +694,83 @@ export async function loadVow(source, options = {}) {
     else console.error(errors.decode(data, { stream: true }));
   });
 
+  if (shares) {
+    const { gather } = await threads();
+    team = gather({ module, layout: JSON.parse(new TextDecoder().decode(shares)), put, processors, state, ended, VowAbort });
+  }
+  const written = (f) => (team ? team.write(f) : f());
+  const secretWords = secret.length > 0 ? secrets(secret) : {};
+  const system = systemCalls({
+    memory: (end) => (team ? team.buffer(end) : at(0, 0).buffer), base: team?.base, args, env: environment, stdin,
+    output: (stream, data) => written(() => put(stream, data)),
+  });
+
   // No prototypes: a module or name such as "constructor" or "__proto__" is an ordinary key.
   const env = Object.assign(Object.create(null), {
     vow: {
-      print_i64: (v) => (output ? output(1, new TextEncoder().encode(`${v}\n`)) : stdout(`${v}\n`)),
-      print_bytes: (addr, len) => put(1, new Uint8Array(view(), addr >>> 0, len >>> 0).slice()),
+      print_i64: (v) => written(() => (output ? output(1, new TextEncoder().encode(`${v}\n`)) : stdout(`${v}\n`))),
+      print_bytes: (addr, len) => written(() => put(1, at(addr >>> 0, len >>> 0).slice())),
       abort: (code) => { throw new VowAbort(fromWasm.i64(code)); },
-      sys: systemCalls({ memory: view, output: put, stdin, args, env: environment }),
-      ...(secret.length > 0 ? secrets(secret) : {}),
+      sys: system,
+      ...secretWords,
+      ...team?.imports,
     },
   });
+  if (team) env.wasi = { "thread-spawn": team.spawn };
+  const functions = [];
   for (const { module: from, name, sig } of linked.values()) {
     const result = checkSig(`import "${from}.${name}"`, sig, false);
-    (env[from] ??= Object.create(null))[name] = (...raw) => {
+    const f = (...raw) => {
       const args = [];
-      let at = 0;
+      let i = 0;
       for (const t of sig.params) {
         if (TEXT.has(t)) {
-          const bytes = new Uint8Array(view(), Number(raw[at]), Number(raw[at + 1]));
-          args.push(t === "str" ? decoder.decode(bytes) : t === "bytes" ? bytes.slice() : bytes);
-          at += 2;
+          const bytes = at(Number(raw[i]), Number(raw[i + 1]));
+          args.push(t === "str" ? text(bytes) : t === "bytes" || team ? bytes.slice() : bytes);
+          i += 2;
         }
-        else args.push(fromWasm[t](raw[at++]));
+        else args.push(fromWasm[t](raw[i++]));
       }
       return toWasm[result](sig.fn(...args));
     };
+    (env[from] ??= Object.create(null))[name] = f;
+    functions.push({ module: from, name, f });
   }
 
   instance = await WebAssembly.instantiate(module, env);
   const memory = instance.exports.memory ?? null;
+  team?.ready({ functions, system, secrets: secretWords });
 
-  const wrapped = wrapExports({ instance, view, ours: described(module), wanted: exportSigs, decoder });
+  const { now, later } = wrapExports({ instance, at, text, ours: described(module), wanted: exportSigs, state });
 
   return {
     instance,
     memory,
-    exports: wrapped,
+    threads: team !== null,
+    exports: now,
+    async call(name, ...args) {
+      const f = later.get(name);
+      if (!f) fail(`the program has no export "${name}"`);
+      return f(...args);
+    },
+    async main() {
+      if (state.over) throw new Error("main: the program has stopped and cannot be called again", { cause: state.over.error });
+      try {
+        const result = await (team ? team.main() : state.run("main", []));
+        state.over ??= { error: new Error("`main` has returned") };
+        return Number(BigInt.asUintN(8, result));
+      } catch (error) {
+        const [status, says] = nativeEnd(error);
+        if (says) put(2, new TextEncoder().encode(says));
+        return status;
+      }
+    },
+    async stop() {
+      if (team) await team.stop(); else state.over ??= { error: new Error("the program was stopped") };
+    },
     live() {
       if (!memory) return { blocks: 0, bytes: 0 }; // no memory: nothing was ever allocated
-      const m = new DataView(memory.buffer);
-      return { blocks: fromWasm.i64(m.getBigInt64(16, true)), bytes: fromWasm.i64(m.getBigInt64(24, true)) };
+      return { blocks: fromWasm.i64(wordAt(at, 16)), bytes: fromWasm.i64(wordAt(at, 24)) };
     },
   };
 }

@@ -189,23 +189,31 @@ fn the_new_words_are_not_reserved() {
     assert_eq!(codes("proc par(n: i64) -> i64 { n } proc spawn() -> i64 { par(1) } proc t() -> i64 { spawn() }"), OK);
 }
 
-/// `spawn` has no meaning for a target without threads, unless nothing reaches it.
+/// Whether a WebAssembly module has threads, which its host must then run: when it reaches a `spawn` or a channel, and
+/// for a `par let` only when that is asked for.
 #[test]
-fn a_target_without_threads() {
-    let without: Vec<vow_cli::Target> = vow_cli::Target::ALL.into_iter().map(|(_, t)| t).filter(|t| !t.threads()).collect();
-    assert!(without.contains(&vow_cli::Target::Wasm));
-    for target in without {
-        let build = |src: &str| {
-            let c = check(src);
-            assert!(c.ok(), "{:?}", c.diags);
-            vow_cli::build(&c, target, &Default::default()).map(|_| ()).map_err(|d| d[0].code.to_string())
-        };
-        assert_eq!(build("proc main() -> i64 { spawn say(1); 0 }"), Err("E3050".into()), "{target:?}");
-        assert_eq!(build("proc f() -> Unit { spawn say(1); Unit.unit } proc main() -> i64 { 0 }"), Ok(()), "{target:?}");
-        // What an `export` reaches is only built where there are exports.
-        let exported = if target == vow_cli::Target::Wasm { Err("E3050".into()) } else { Ok(()) };
-        assert_eq!(build("export proc f() -> i64 { spawn say(1); 0 } proc main() -> i64 { 0 }"), exported, "{target:?}");
-        assert_eq!(build("proc main() -> i64 { par let a = one(), b = one(); a - b }"), Ok(()), "{target:?}");
+fn which_modules_have_threads() {
+    let threads = |src: &str, threads: bool| {
+        let c = vow_cli::check_program(vow_cli::new_checker(false, true), "t.vow", &format!("import \"std/chan.vow\";{PRELUDE}{src}"));
+        assert!(c.ok(), "{:?}", c.diags);
+        let options = vow_backend::Options { threads, ..Default::default() };
+        let module = vow_cli::build(&c, vow_cli::Target::Wasm, &options).expect("build");
+        let has = |part: &[u8]| module.windows(part.len()).any(|w| w == part);
+        assert_eq!(has(b"vow.threads"), has(b"\x03vow\x06memory"), "{src}");
+        has(b"vow.threads")
+    };
+    let par = "proc fib(n: i64) -> i64 { if n < 2 { n } else { par let a = fib(n - 1), b = fib(n - 2); a + b } } proc main() -> i64 { fib(9) }";
+    let make = "match chan.new(i64, 1, auto) { ends(s, r) => { chan.close(i64, s); chan.drop(i64, r); 0 } }";
+    for (src, by_itself, asked) in [
+        ("proc main() -> i64 { spawn say(1); 0 }".to_string(), true, true),
+        ("proc f() -> Unit { spawn say(1); Unit.unit } proc main() -> i64 { 0 }".into(), false, false),
+        ("export proc f() -> i64 { spawn say(1); 0 } proc main() -> i64 { 0 }".into(), true, true),
+        (par.into(), false, true),
+        (format!("proc main() -> i64 {{ {make} }}"), true, true),
+        (format!("proc f() -> i64 {{ {make} }} proc main() -> i64 {{ 0 }}"), false, false),
+        ("proc main() -> i64 { io.print_i64(one()); 0 }".into(), false, false),
+    ] {
+        assert_eq!((threads(&src, false), threads(&src, true)), (by_itself, asked), "{src}");
     }
 }
 
@@ -246,9 +254,6 @@ proc main() -> i64 {{
 /// Threads that start threads, with arguments that are functions.
 #[test]
 fn threads_that_start_threads() {
-    if !threads() {
-        return;
-    }
     let src = format!(
         "import \"std/chan.vow\";
 {PRELUDE}

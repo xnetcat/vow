@@ -1,8 +1,8 @@
 //! `Par` made ordinary: calls one after the other, which is a correct implementation of it
 //! (see "Threads" in `vow-ir`).
 //!
-//! [`in_order`] does it for a whole program, for a target without threads. [`worth_it`] says
-//! for which statements a target with threads should: where at most one call does enough work
+//! [`in_order`] does it for a whole program, for a WebAssembly module without threads. [`worth_it`] says
+//! for which statements a program with threads should: where at most one call does enough work
 //! that another thread could take, running them at the same time only costs.
 
 use vow_ir::{Expr, Func, LocalId, MatchArm, ParCall, PrimOp, Program};

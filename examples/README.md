@@ -40,7 +40,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `bank.vow` | accounts in an array whose balances stay in range, and transfers that keep the sum of two balances |
 | `parallel.vow` | primes counted with `par let`; a vector made, folded and sorted by several threads (`std/par.vow`) |
 | `ledger/` | three files with imports; an account type whose balance is proved to stay in `0..=limit` |
-| `workers.vow` | threads and channels (`spawn`, `std/chan.vow`): workers that take jobs, and a thread that keeps what they share and answers questions about it; native only |
+| `workers.vow` | threads and channels (`spawn`, `std/chan.vow`): workers that take jobs, and a thread that keeps what they share and answers questions about it |
 | `wc.vow` | counts lines, words and bytes of files or the standard input, as the system's `wc` does |
 | `grep.vow` | prints the lines with a word in them; the statuses 0, 1 and 2 of `grep` |
 | `copy.vow` | copies a file, reads both back and compares them byte by byte |
@@ -59,7 +59,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 The programs that read files or the network have no `.expected` file: `crates/cli/tests/io.rs`,
 `net.rs`, `http.rs`, `tls.rs` and `ui.rs` compare them with the tools of the system and talk to them. Nor has
 `times.vow`, which `stdlib.rs` runs with arguments, or
-`workers.vow`, which cannot be built for WebAssembly: `crates/cli/tests/parallel.rs` runs it.
+`workers.vow`, which needs workers in WebAssembly: `crates/cli/tests/parallel.rs` runs it, there and natively.
 
 ```sh
 vow check examples/bounded.vow          # prints the axioms the program uses (none)
@@ -72,7 +72,8 @@ vow run examples/webapp/main.vow -- out/crew out/jobs.json 8081    # then open h
 (cd examples/workspace && vow test)     # the tests of the application's package
 ```
 
-`web/index.html` runs a WebAssembly build in a browser:
+`web/queens.vow` is a page that computes in the background with several threads, and its server; `web/README.md` says how to
+build it. `web/index.html` runs a WebAssembly build in a browser:
 
 ```sh
 vow build examples/div.vow --target wasm -o examples/web/prog.wasm

@@ -1103,8 +1103,7 @@ pub(crate) fn build_run(program: &Program, layout: &Layout, records: &Records, m
         let args = b.read_record(Op::V(record), 0, &f.locals[..f.params as usize])?;
         let results = b.call(*func, args)?;
         for (i, val) in (0..).zip(results) {
-            let addr = Addr { disp: i64::from(x86par::VALUES + 8 * i), ..Addr::of(Op::V(record)) };
-            b.push(Inst::Store { wide: true, addr, val })?;
+            b.put(Op::V(record), x86par::VALUES + 8 * i, val)?;
         }
         b.finish(Term::Ret(vec![]), block);
     }
@@ -1304,13 +1303,47 @@ impl Builder<'_> {
 
     /// Writes the call to the record at `record + at`.
     fn fill_record(&mut self, record: Op, at: i32, func: FuncId, args: Vec<Op>) -> Result<(), BackendError> {
-        let word = |disp: i32| Addr { disp: i64::from(at + disp), ..Addr::of(record) };
-        self.push(Inst::Store { wide: true, addr: word(x86par::CODE), val: Op::I(self.records.code(func)) })?;
-        self.push(Inst::Store { wide: true, addr: word(x86par::THIEF), val: Op::I(0) })?;
-        for (addr, val) in (0..).map(|i| word(x86par::VALUES + 8 * i)).zip(args) {
-            self.push(Inst::Store { wide: true, addr, val })?;
+        self.put(record, at + x86par::CODE, Op::I(self.records.code(func)))?;
+        self.put(record, at + x86par::THIEF, Op::I(0))?;
+        for (i, val) in (0..).zip(args) {
+            self.put(record, at + x86par::VALUES + 8 * i, val)?;
         }
         Ok(())
+    }
+
+    /// Writes one word of a record.
+    fn put(&mut self, record: Op, disp: i32, mut val: Op) -> Result<(), BackendError> {
+        let disp = i64::from(disp);
+        if !self.records.wasm {
+            return self.push(Inst::Store { wide: true, addr: Addr { disp, ..Addr::of(record) }, val });
+        }
+        match val {
+            Op::F(bits) => val = Op::I(bits as i64),
+            Op::V(v) if self.f.class(v) == Class::Float => {
+                let dst = self.f.fresh();
+                self.push(Inst::Conv { op: ConvOp::ToBits, dst, a: val })?;
+                val = Op::V(dst);
+            }
+            _ => {}
+        }
+        self.routine(Routine::Put, vec![record, Op::I(disp), val], false)?;
+        Ok(())
+    }
+
+    /// Reads one word of a record into `dst`.
+    fn get(&mut self, record: Op, disp: i32, dst: V) -> Result<(), BackendError> {
+        let disp = i64::from(disp);
+        if !self.records.wasm {
+            return self.push(Inst::Load { wide: true, dst, addr: Addr { disp, ..Addr::of(record) } });
+        }
+        let args = vec![record, Op::I(disp)];
+        let f = RtFn::Thread(Routine::Get);
+        if self.f.class(dst) == Class::Int {
+            return self.push(Inst::Rt { f, args, ret: Some(dst) });
+        }
+        let bits = self.f.fresh();
+        self.push(Inst::Rt { f, args, ret: Some(bits) })?;
+        self.push(Inst::Conv { op: ConvOp::FromBits, dst, a: Op::V(bits) })
     }
 
     /// The values of `ty` in the record at `record + at`.
@@ -1318,8 +1351,7 @@ impl Builder<'_> {
         let mut out = Vec::new();
         for ty in types {
             for dst in self.fresh(*ty) {
-                let disp = i64::from(at + x86par::VALUES + 8 * out.len() as i32);
-                self.push(Inst::Load { wide: true, dst, addr: Addr { disp, ..Addr::of(record) } })?;
+                self.get(record, at + x86par::VALUES + 8 * out.len() as i32, dst)?;
                 out.push(Op::V(dst));
             }
         }
@@ -1568,6 +1600,7 @@ impl Builder<'_> {
             PrimOp::Wait => Some(Routine::Wait),
             PrimOp::Wake => Some(Routine::Wake),
             PrimOp::SetOwn => Some(Routine::SetOwn),
+            PrimOp::StoreWord if self.records.wasm => Some(Routine::StoreWord),
             _ => None,
         };
         if let Some(r) = routine {
@@ -1579,12 +1612,13 @@ impl Builder<'_> {
             PrimOp::Own => Inst::Own { dst },
             PrimOp::Secret(word) => Inst::Secret { dst, word },
             PrimOp::MulHigh => Inst::MulHigh { dst, a: a[0], b: a[1] },
-            PrimOp::Load64 | PrimOp::Load8 | PrimOp::FLoad => {
+            PrimOp::LoadWord if self.records.wasm => Inst::Rt { f: RtFn::Thread(Routine::LoadWord), args: a, ret: Some(dst) },
+            PrimOp::Load64 | PrimOp::Load8 | PrimOp::FLoad | PrimOp::LoadWord => {
                 let wide = op != PrimOp::Load8;
                 self.check(a[0], wide)?;
                 Inst::Load { wide, dst, addr: Addr::of(a[0]) }
             }
-            PrimOp::Store64 | PrimOp::Store8 | PrimOp::FStore => {
+            PrimOp::Store64 | PrimOp::Store8 | PrimOp::FStore | PrimOp::StoreWord => {
                 let wide = op != PrimOp::Store8;
                 self.check(a[0], wide)?;
                 self.push(Inst::Store { wide, addr: Addr::of(a[0]), val: a[1] })?;

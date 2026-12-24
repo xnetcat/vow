@@ -1,7 +1,7 @@
 # How threads share the runtime
 
 The trusted code that the rules of [`../THREADS.md`](../THREADS.md) rely on: the runtime
-(`crates/backend/src/x86par.rs`, and `a64par.rs`, which does the same on ARM64 Linux and macOS), the allocator (`crates/lower/src/rt/shared.rs`) and channels
+(`crates/backend/src/x86par.rs`; `a64par.rs`, which does the same on ARM64 Linux and macOS; and `wasmpar.rs` for WebAssembly), the allocator (`crates/lower/src/rt/shared.rs`) and channels
 (`crates/lower/src/rt/chan.rs`). Each of the files begins with the details; this is the whole. A program that
 reaches no `par let` with two calls worth it, no `spawn` and no channel has none of it:
 its machine code is the one it had before threads existed.
@@ -18,7 +18,7 @@ handed something over is visible to whoever gets it.* Things are handed over by 
 that comes back, by `spawn`, by a lock (channels, the shared part of the allocator, the
 output), and by nothing else.
 
-**Atomic operations.** On x86-64 loads are not reordered with loads, stores not with stores, and a load not with a store that
+**Atomic operations on x86-64.** There loads are not reordered with loads, stores not with stores, and a load not with a store that
 follows it in the program; an instruction with the `lock` prefix, and `xchg` with memory, is
 atomic and a full barrier; all processors see stores in one order. (Intel SDM volume 3, section 9.2; AMD's manual, volume 2, section
 7.2.) From that:
@@ -33,6 +33,30 @@ atomic and a full barrier; all processors see stores in one order. (Intel SDM vo
 | an event of a channel | the number changes under the lock, then `futex` wakes | `futex` compares the number with the one seen under the lock, and sleeps, in one step for the kernel | whoever saw the old state saw the old number, so it either does not fall asleep or is woken |
 
 On ARM64 none of that comes by itself: [`arm64.md`](arm64.md#threads) has the same table with the order of each access.
+
+**Atomic operations in WebAssembly.** The engine may run on any processor, such as one that shows the stores of a thread to the others
+in another order. So a module may rely only on what the threads proposal promises: all atomic instructions happen in one order,
+and when an atomic read sees what an atomic write of the same size wrote, everything that the writing thread did before is
+visible to what the reading thread does after. Plain loads and stores promise nothing between threads: neither an order, nor that a word is
+read whole. So every row is an atomic write that an atomic read sees, with the plain accesses on the right sides of the two:
+
+| What | Written with | Read with |
+|---|---|---|
+| a call that is offered | plain stores, then `i64.atomic.rmw.add` on the list's word | `i64.atomic.rmw.cmpxchg` on that word, then plain loads |
+| a call taken back or taken away | `rmw.add`, `rmw.cmpxchg` on the same word | |
+| a result | plain stores, then `i32.atomic.rmw.xchg` of the state | `i32.atomic.load` of the state, then plain loads |
+| a call for a thread of its own | plain stores, then `i32.atomic.store` of what the thread is to do | `i32.atomic.load` of it, then plain loads |
+| what a lock protects | plain stores, then `i32.atomic.rmw.xchg` of the lock | `rmw.cmpxchg` or `rmw.xchg` of the lock, then plain loads |
+| a thread falls asleep while another offers something | `i64.atomic.rmw.add` on both sides, each followed by an atomic look at what the other wrote | |
+| an event of a channel | `i64.atomic.store` of the number, under the lock, then `memory.atomic.notify` | `memory.atomic.wait64` with the number seen under the lock |
+| the header of a block, whose lowest bit another thread changes under the lock of the shared heap while the owner reads the size without it | `i64.atomic.store` | `i64.atomic.load` |
+| how many full lists the store has, which is looked at before the lock is taken | `i64.atomic.store` | `i64.atomic.load` |
+| the size of the memory | `i64.atomic.store`, under a lock | `i64.atomic.load` |
+| the data that a program starts with | copied by the first instance, then `i32.atomic.store` | `i32.atomic.load`, before an instance runs anything |
+
+The rows with the event, the header and the store are words that are read without the lock under which they are written. The runtime
+library accesses them with `LoadWord` and `StoreWord` of the IR. On x86-64 those are the `mov` that was there before, since a plain load and
+store of an aligned word are whole and ordered; in WebAssembly they are atomic.
 
 The optimiser treats every such operation, and a `Par` and a `Spawn`, as one that may read and
 write all memory: no load or store moves across it, and nothing that was read before is
@@ -60,10 +84,30 @@ and never gives the lock back, so that it is written once and nothing comes afte
 the size of the first one (on ARM64 at most 256 MiB), a page below it that cannot be touched (128 KiB on ARM64), and a second stack for the
 handler that reports the overflow.
 
+**In WebAssembly** the same runtime is written again in `wasmpar.rs`, which begins with the details. What is different:
+
+- *When.* A module has threads when its program reaches a `spawn` or a channel, or a `par let` and was built with
+  `--threads`. Every other module is, byte for byte, what it would be if there were no threads.
+- *Instances.* Every thread is an instance of the module in a worker of its own. What belongs to one thread is in globals and
+  locals; the memory is shared. The runtime's words lie below the program's memory, whose addresses the emitters move up by a constant,
+  so nothing that a program computes reaches them, and the program's memory grows at its end.
+- *Threads.* An instance cannot start another. It asks the host (`wasi.thread-spawn`, as in the proposal wasi-threads). A thread that
+  is done sleeps in the module until the next `spawn` needs one. The host may forbid a thread to sleep, as a browser forbids
+  a page's own. Such a thread makes all calls of a `par let` itself, and goes on looking while it waits for a lock.
+- *The host* is `web/vow-threads.js` and `web/vow-worker.js`. The thread that loaded the program calls its `extern proc`s and writes its output, which
+  the others put into a ring in shared memory under a lock that a print takes once.
+- *The end.* As above, the thread that ends the program takes the lock of the output for ever. Then the host ends the workers. Not every
+  engine is able to end one that sleeps: so a thread tells the host where it is about to sleep (`vow.sleeping`), and is woken and leaves.
+
 **What was tested.** `crates/backend/tests/par.rs` compares random programs with nested `Par`s with the interpreter, natively and
 in WebAssembly, and runs locks, events and growing memory from many threads.
 `crates/lower/src/rt/shared/tests.rs` and `crates/lower/tests/chan.rs` run the allocator and channels in the interpreter,
 which interrupts threads at any memory access in an order given by a seed. `crates/cli/tests/parallel.rs` has whole programs: 15 million
 forks, more branches than processors, random pauses, faults, signals, the end of the program while threads
-work, on one processor and on several. Mutations of the runtime (a lock left out, a wake-up left out, an instruction
-without its `lock` prefix, a result announced too early) were planted to see that these tests fail.
+work, on one processor and on several; and all of them as WebAssembly in Node, Bun and Deno. `crates/cli/tests/wasm_threads.rs` tests what a program in
+JavaScript may do with such a module, `crates/cli/tests/browser/queens.mjs` a page. The order of memory accesses cannot be tested by running modules on
+x86-64, which hides most mistakes. So `crates/backend/tests/common/race.rs` is a machine that runs a module, interrupts its threads in an order given by a
+seed, and stops when two threads access the same bytes, one of them writes, and no chain of atomic accesses
+is between the two. Without such a race a module does the same as if all its accesses were atomic. The runtime, the allocator and
+channels run on it in thousands of orders. Mutations of the runtime (a lock left out, a wake-up left out, an instruction
+without its `lock` prefix, a result announced too early, a plain store in place of an atomic one) and of the host were planted to see that these tests fail.

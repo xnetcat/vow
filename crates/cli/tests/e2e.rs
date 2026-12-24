@@ -170,15 +170,16 @@ fn every_lowering_code_has_a_rejected_program() {
             assert_eq!(c.status, Some(0), "{}: {}", p.display(), c.stderr);
         }
         let tmp = TempDir::new("rejected");
-        for (target, t) in vow_cli::Target::ALL {
+        for (target, _) in vow_cli::Target::ALL {
             let out_file = tmp.path("out");
-            // Where there are threads, the program builds.
-            if code == "E3050" && t.threads() {
-                let b = vow(&["build", s(p), "--target", target, "-o", s(&out_file)]);
+            // Only a page must not wait: everywhere else the program builds.
+            let target = if code == "E3060" {
+                let b = vow(&["build", s(p), "--target", target, "-o", s(&tmp.path("fine"))]);
                 assert_eq!(b.status, Some(0), "{}: {}", p.display(), b.stderr);
-                std::fs::remove_file(&out_file).expect("an output");
-                continue;
-            }
+                "web"
+            } else {
+                target
+            };
             let b = vow(&["build", s(p), "--target", target, "-o", s(&out_file), "--json"]);
             assert_eq!(b.status, Some(1), "{}: {}", p.display(), b.stdout);
             assert!(!out_file.exists(), "{}: an output was written", p.display());
@@ -190,7 +191,9 @@ fn every_lowering_code_has_a_rejected_program() {
             assert!(h.stderr.contains(&format!("error[{code}]")), "{}", h.stderr);
             assert!(!out_file.exists());
         }
-        if code == "E3050" {
+        // It is no page.
+        if code == "E3060" {
+            assert_eq!(vow(&["run", s(p)]).status, Some(0), "{}", p.display());
             covered.insert(code);
             continue;
         }

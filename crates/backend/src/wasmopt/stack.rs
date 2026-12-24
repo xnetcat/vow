@@ -35,6 +35,8 @@ pub(super) enum Ins {
     /// An instruction with this first byte and this number.
     Prefixed(u8, u32),
     Mem(u8, u32),
+    Atomic(u8, u32),
+    SharedSize,
     Call(u32),
     GlobalGet(u32),
     GlobalSet(u32),
@@ -201,6 +203,18 @@ impl Stack<'_> {
                 if o == op::F32_STORE {
                     self.out.push(Ins::Num(op::F32_DEMOTE_F64));
                 }
+            }
+            Code::Atomic { op, offset } => {
+                if low {
+                    self.out.push(Ins::Num(op::I32_WRAP_I64));
+                }
+                self.out.push(Ins::Atomic(op, offset));
+            }
+            Code::SharedSize => {
+                if low {
+                    self.out.push(Ins::Num(op::I32_WRAP_I64));
+                }
+                self.out.push(Ins::SharedSize);
             }
             Code::Call(f) => {
                 if low {

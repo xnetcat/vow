@@ -88,6 +88,7 @@ mod threads;
 mod vector;
 mod wasm;
 mod wasmopt;
+mod wasmpar;
 mod wide;
 mod world;
 mod x86;
@@ -208,11 +209,6 @@ impl Target {
         }
     }
 
-    /// Whether a program can have several threads there.
-    pub fn threads(self) -> bool {
-        self != Target::Wasm
-    }
-
     /// Whether it is ARM64.
     pub fn arm64(self) -> bool {
         matches!(self, Target::Arm64Linux | Target::Arm64Macos)
@@ -260,6 +256,11 @@ pub struct Options {
     /// A program for macOS deletes its own file when it starts: `vow run` wants to leave none, and
     /// a file that is gone cannot be started there. For the other targets this does nothing.
     pub deletes_itself: bool,
+    /// In WebAssembly, `Par` runs its calls at the same time also in a program that starts no other
+    /// threads. The module then shares its memory, and its host has to start threads for it
+    /// (`wasmpar.rs`), so nobody gets one who did not ask for it. (A program with `Spawn` or an
+    /// operation that synchronises needs such a host in any case.)
+    pub threads: bool,
 }
 
 /// Which vector instructions there are.
@@ -276,7 +277,7 @@ pub enum Vectors {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { optimize: true, bounds_checks: false, vectors: Vectors::Auto, most_memory: None, deletes_itself: false }
+        Options { optimize: true, bounds_checks: false, vectors: Vectors::Auto, most_memory: None, deletes_itself: false, threads: false }
     }
 }
 
@@ -314,19 +315,24 @@ pub fn validate_for(program: &Program, target: Target) -> Result<(), BackendErro
 /// A WebAssembly binary module. It imports the builtin host functions it uses from
 /// module `vow` (`print_i64: (i64) -> ()`, `print_bytes: (i32, i32) -> ()`, `abort:
 /// (i64) -> ()`) and the program's imports, and exports `main: () -> i64`, the program's
-/// exports, and `memory` when the program uses memory. See `wasm.rs`.
+/// exports, and `memory` when the program uses memory. See `wasm.rs`. A program that needs
+/// threads imports its memory and a few more things; see `wasmpar.rs`.
 pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, BackendError> {
     on_big_stack(|| {
         let mut validated = check::validate_for(program, Target::Wasm)?;
-        let in_order = par::in_order(program);
-        let program = in_order.as_ref().unwrap_or(program);
-        if in_order.is_some() {
+        let threads = options.threads || validated.uses.spawn || validated.uses.sync;
+        let changed = if threads { par::worth_it(program) } else { par::in_order(program) };
+        let program = changed.as_ref().unwrap_or(program);
+        if changed.is_some() {
             validated = check::validate_for(program, Target::Wasm)?;
         }
         let in_halves = wide::in_halves(program);
         let program = in_halves.as_ref().unwrap_or(program);
         if in_halves.is_some() {
             validated = check::validate_for(program, Target::Wasm)?;
+        }
+        if validated.uses.threads() || validated.uses.sync {
+            check::names_for_threads(program)?;
         }
         if options.optimize {
             match optimizing_wasm(program, &validated, options, wasm::emit) {

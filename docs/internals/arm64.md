@@ -150,6 +150,7 @@ use at the same time, with who writes it, who reads it, and the order that takes
 | the size of the memory | under the lock of growth: plain | every check of an address: plain | who has an address got it after the memory grew |
 | the word of an event (`Wait`) | the program, under a lock | `Wait`: plain | it only decides whether to sleep; what follows is read under the lock |
 | the number of files that are made up (macOS) | under their lock | plain | 0 says that this file is not one: who opened it sees at least 1 |
+| what the allocator and channels read without their lock (`LoadWord`, `StoreWord`): the header of a block, the number of full lists, the number of an event | under the lock: plain | plain | each value is whole, as an aligned `ldr` and `str` are; what follows from it is read under the lock, or is the same for all values |
 | `KEY` and `LINK` of a block that sleeps (macOS) | under the mutex of the list | the same | |
 
 A lock taken by `swp` and one taken by `cas` are the same for this. A thread that is made sees what its maker did before, by

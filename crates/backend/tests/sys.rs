@@ -984,9 +984,6 @@ fn a_program_that_prints_nothing_says_why_it_ends() {
 /// there are, which must not step over what lies below the stack.
 #[test]
 fn a_thread_that_fails_says_why_the_program_ends() {
-    if !host().threads() {
-        return println!("skipped: programs for {:?} have no threads", host());
-    }
     // Slots enough for a frame just under the limit of the back end.
     const WIDE: i64 = 3_700;
     let program = |make: &dyn Fn(&mut ProgramBuilder) -> FuncId| {
