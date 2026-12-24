@@ -67,8 +67,8 @@ const run = (command, args, { input = "", limit = 20000, hashed = false, until =
 });
 
 // Starts our server for `count` connections: its port, and what it says at its end.
-const serve = (id, { mode = "echo", count = 1, protocol = "", data = "", limit = 5000 } = {}) => new Promise((done) => {
-  const p = spawn(PEER, ["server", id.chain, id.key, protocol, mode, String(count), data, String(limit)]);
+const serve = (id, { mode = "echo", count = 1, protocol = "", data = "", limit = 5000, wait = limit } = {}) => new Promise((done) => {
+  const p = spawn(PEER, ["server", id.chain, id.key, protocol, mode, String(count), data, String(limit), String(wait)]);
   running.add(p);
   let out = "", err = "";
   p.stderr.on("data", (d) => (err += d));
@@ -76,8 +76,8 @@ const serve = (id, { mode = "echo", count = 1, protocol = "", data = "", limit =
   p.stdout.on("data", (d) => { out += d; if (out.endsWith("\n")) done({ port: Number(out), end, stop: () => p.kill("SIGKILL"), said: () => err }); });
 });
 
-const client = (port, { host = "localhost", trust = roots, protocol = "", data = "", limit = 5000, ...rest } = {}) =>
-  run(PEER, ["client", String(port), host, trust, protocol, data, String(limit)], rest);
+const client = (port, { host = "localhost", trust = roots, protocol = "", data = "", limit = 5000, wait = limit, ...rest } = {}) =>
+  run(PEER, ["client", String(port), host, trust, protocol, data, String(limit), String(wait)], rest);
 
 let last = 21000 + (process.pid * 7) % 9000;
 // OpenSSL's server, which must be listening before this ends.
@@ -413,9 +413,77 @@ const attacks = async () => {
   }
 };
 
+// ----- Data before the handshake is over -----
+
+// A hello by hand. `early`: it says that data follows at once; `shares`: whether it has a key.
+const hello = ({ early = false, shares = true } = {}) => {
+  const be = (n, x) => Buffer.from([...Array(n).keys()].map((i) => (x >> (8 * (n - 1 - i))) & 255));
+  const put = (n, ...parts) => { const b = Buffer.concat(parts.map((p) => Buffer.from(p))); return Buffer.concat([be(n, b.length), b]); };
+  const ext = (kind, ...parts) => Buffer.concat([be(2, kind), put(2, ...parts)]);
+  const share = shares ? [Buffer.from([0, 29]), put(2, crypto.randomBytes(32))] : [];
+  const exts = [ext(10, put(2, [0, 29])), ext(13, put(2, [4, 3])), ext(43, [2, 3, 4]), ext(51, put(2, ...share)), ...(early ? [ext(42)] : [])];
+  const body = Buffer.concat([Buffer.from([3, 3]), crypto.randomBytes(32), put(1, crypto.randomBytes(32)), put(2, [19, 3]), put(1, [0]), put(2, ...exts)]);
+  return Buffer.concat([Buffer.from([22, 3, 1]), put(2, [1], put(3, body))]);
+};
+const sealed = (n) => Buffer.concat([Buffer.from([23, 3, 3, n >> 8, n & 255]), crypto.randomBytes(n)]);
+
+// We take no such data, so it has to be passed over, and the handshake goes on as if it was not there.
+const early = async () => {
+  // OpenSSL's client first gets a ticket from OpenSSL's server, and then sends data at once to ours.
+  const ticket = `${DIR}/ticket`, talk = ["-CAfile", roots, "-verify_return_error", "-servername", "localhost"];
+  const data = put("early", "e".repeat(16000));
+  await openssl(ids.p256, ["-www", "-max_early_data", "16384"], async (port) => {
+    const r = await run("openssl", ["s_client", "-connect", `127.0.0.1:${port}`, ...talk, "-sess_out", ticket], { input: "GET / HTTP/1.0\n\n", until: "200 ok", limit: 8000 });
+    check("a ticket for early data", clean(r) && readFileSync(ticket).includes("SSL SESSION"), r.err);
+  });
+  for (const [what, args] of [["", []], [", with a second hello", ["-groups", "P-521:X25519"]]]) {
+    const s = await serve(ids.p256);
+    const r = await run("openssl", ["s_client", "-connect", `127.0.0.1:${s.port}`, ...talk, "-sess_in", ticket, "-early_data", data, ...args], { input: "hello\n", until: "\nhello\n", limit: 8000 });
+    const end = await s.end, out = r.out.toString();
+    check(`early data${what}`, clean(end) && end.err === "" && out.includes("Early data was rejected") && out.includes("\nhello\n"), end.err + out.slice(-300) + r.err);
+  }
+  // Noise in its place: up to a limit it is skipped, and the server waits for the client. Without the word that there
+  // is some, the first of it is an error; and a second hello must not have that word.
+  const noise = async (first, records, second) => {
+    const s = await serve(ids.p256, { limit: 700 });
+    const c = net.connect(s.port, "127.0.0.1", () => c.write(Buffer.concat([first, Buffer.from([20, 3, 3, 0, 1, 1]), ...records, ...(second ? [second] : [])])));
+    c.on("data", () => {}).on("error", () => {}).on("end", () => c.end());
+    const end = await s.end;
+    c.destroy();
+    return clean(end) ? end.err : `status ${end.code}`;
+  };
+  const LATE = "handshake: timed out\n", BAD = "handshake: TLS: a record was changed on the way\n", ORDER = "handshake: TLS: a message came at the wrong time\n", VALUE = "handshake: TLS: a value is not allowed\n";
+  const some = Array.from({ length: 4 }, () => sealed(16384)), over = [...some, sealed(17)];
+  const yes = { early: true }, again = { early: true, shares: false };
+  for (const [what, want, ...how] of [
+    ["none was announced", BAD, hello(), [sealed(100)]], ["none was announced, second hello", ORDER, hello({ shares: false }), [sealed(100)]],
+    ["as much as may be", LATE, hello(yes), some], ["too much", BAD, hello(yes), over], ["small ones", LATE, hello(yes), Array.from({ length: 500 }, () => sealed(17))],
+    ["as much as may be, second hello", LATE, hello(again), some, hello()], ["too much, second hello", ORDER, hello(again), over, hello()],
+    ["announced again", VALUE, hello(again), [sealed(100)], hello(yes)], ["after the second hello", BAD, hello(again), [sealed(100)], Buffer.concat([hello(), sealed(100)])],
+  ]) {
+    const got = await noise(...how);
+    check(`early data, ${what}`, got === want, got);
+  }
+};
+
 // ----- Time -----
 
 const waits = async () => {
+  // Silence ends a handshake after the time for one read, not only after that for all of it.
+  {
+    const quiet = net.createServer((c) => c.on("error", () => {}));
+    await new Promise((done) => quiet.listen(0, "127.0.0.1", done));
+    let start = Date.now();
+    const r = await client(quiet.address().port, { limit: 60000, wait: 400 });
+    check("client, one read", r.err === "handshake: timed out\n" && Date.now() - start < 15000, r.err);
+    quiet.close();
+    const s = await serve(ids.p256, { limit: 60000, wait: 400 });
+    start = Date.now();
+    const c = net.connect(s.port, "127.0.0.1").on("error", () => {});
+    const end = await s.end;
+    check("server, one read", clean(end) && end.err === "handshake: timed out\n" && Date.now() - start < 15000, end.err);
+    c.destroy();
+  }
   // Somebody who says nothing, and somebody who sends one byte after the other.
   for (const slow of [false, true]) {
     const drip = (c) => {
@@ -454,9 +522,9 @@ const waits = async () => {
 // ----- `std/http.vow` over TLS: the examples `https_server.vow` (`SERVER`) and `fetch.vow` (`FETCH`) -----
 
 // Whoever sends a record byte by byte, and so never pauses for long, still has only the time for one request, and
-// then the connection ends and the only thread goes on with others. `hurried` gives 300 milliseconds for a read and 900 for a request.
+// then the connection ends and the only thread goes on with others. Here it is 300 milliseconds for a read and 900 for a request.
 const drips = async () => {
-  const p = spawn(PEER, ["hurried", ids.p256.chain, ids.p256.key]);
+  const p = spawn(PEER, ["hurried", ids.p256.chain, ids.p256.key, "300", "900"]);
   running.add(p);
   const port = await new Promise((up) => p.stdout.once("data", (d) => up(Number(d))));
   let slow = false;
@@ -487,8 +555,21 @@ const drips = async () => {
   running.delete(p);
 };
 
+// Whoever connects and says nothing has the only thread as long as one read may take, and not as long as a request.
+const silence = async () => {
+  const p = spawn(PEER, ["hurried", ids.p256.chain, ids.p256.key, "300", "60000"]);
+  running.add(p);
+  const port = await new Promise((up) => p.stdout.once("data", (d) => up(Number(d))));
+  const start = Date.now();
+  await new Promise((done) => net.connect(port, "127.0.0.1").on("error", () => {}).on("data", () => {}).on("close", done));
+  check("https: silence instead of a handshake", Date.now() - start < 15000, Date.now() - start);
+  p.kill();
+  running.delete(p);
+};
+
 const web = async () => {
   await drips();
+  await silence();
   const { SERVER: OURS, FETCH } = process.env;
   const site = async (id, use) => {
     const p = spawn(OURS, [id.chain, id.key]);
@@ -653,7 +734,7 @@ const web = async () => {
   check("fetch, nobody is there", nobody.code === 1 && nobody.err === "fetching: connection refused\n", nobody.err);
 };
 
-const all = { withServers, refusals, withClients, big, memory, attacks, waits, web };
+const all = { withServers, refusals, withClients, big, memory, attacks, early, waits, web };
 for (const part of (process.env.PARTS ?? Object.keys(all).filter((p) => p !== "web" || process.env.SERVER).join(",")).split(",")) await all[part]();
 console.log(`${checks} checks, ${wrong} wrong`);
 process.exit(wrong ? 1 : 0);
