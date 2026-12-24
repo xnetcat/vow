@@ -32,6 +32,11 @@ fn after_the_handshake() {
 
 /// Runs parts of `talk.mjs`; of its attacks every `step`th is made, on data of `size` MiB.
 fn talk(parts: &str, seed: u64, step: usize, size: usize) {
+    // Version 1.1.1 has not all of the options, and its server ends without the goodbye of TLS. LibreSSL is no OpenSSL.
+    let version = Command::new("openssl").arg("version").output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let version = version.unwrap_or_else(|e| e.to_string());
+    let major = version.strip_prefix("OpenSSL ").and_then(|v| v.split('.').next()?.parse::<u32>().ok());
+    assert!(major.is_some_and(|m| m >= 3), "these tests need OpenSSL 3 or later as `openssl`: {}", version.trim());
     let dir = Dir::new("talk");
     let exe = program("crates/cli/tests/tls/peer.vow").build(Target::Native);
     let mut cmd = Command::new("node");
