@@ -295,8 +295,8 @@ fn md.clean_words(ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
   decreases Str.len(s) - i {
   if i <= Str.len(s) - 8 {
     let x = text.word(s, i);
-    if i64.and(x, -9187201950435737472) == 0 && !text.has_zero(x)
-      && !text.has_zero(i64.xor(x, 940422246894996749)) {
+    if i64.and(x, -9187201950435737472) == 0 && text.zeros(x) == 0
+      && text.zeros(i64.xor(x, 940422246894996749)) == 0 {
       md.clean_words(s, i + 8)
     } else {
       i
