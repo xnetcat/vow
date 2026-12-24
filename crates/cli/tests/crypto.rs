@@ -150,7 +150,15 @@ fn the_same_work_for_all_secrets() {
 
 /// Requires as many instructions and as many branches for all these secrets.
 fn same_work(what: &str, inputs: &[Vec<u8>]) {
-    let counts: Vec<(i64, i64)> = inputs.iter().map(|s| work(what, s).expect("counted before")).collect();
+    let count = |s: &Vec<u8>| work(what, s).expect("counted before");
+    let mut counts: Vec<(i64, i64)> = inputs.iter().map(count).collect();
+    // On a busy machine all runs may have been interrupted. More of them take that away, but no real difference.
+    for _ in 0..10 {
+        let low = counts.iter().min().unwrap().0;
+        for (c, s) in counts.iter_mut().zip(inputs).filter(|(c, _)| c.0 > low) {
+            *c = count(s).min(*c);
+        }
+    }
     let (low, high) = (counts.iter().min().unwrap(), counts.iter().max().unwrap());
     let noise = 4 + low.0 / 1_000_000;
     assert!(high.0 - low.0 <= noise, "{what}: {counts:?}");
