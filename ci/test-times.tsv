@@ -32,6 +32,7 @@ vow-cli:test:guide	51
 vow-lower:test:sorting	51
 vow-cli:test:tls	40
 vow-backend:test:pressure	39
+vow-cli:test:rename	37
 vow-cli:test:robust	37
 vow-lower:test:passing	37
 vow-cli:test:properties	65
@@ -44,8 +45,8 @@ vow-backend:test:sys	30
 vow-recheck:test:forms	30
 vow-cli:test:passing	27
 vow-arith:test:compare	26
-vow-cli:test:fmt	25
 vow-cli:test:fmt_comments	25
+vow-cli:test:fmt	25
 vow-cli:test:v1	25
 vow-lower:test:stress	25
 vow-syntax:test:laws	23

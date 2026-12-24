@@ -165,6 +165,8 @@ pub struct Names {
     pub services: Vec<Range<usize>>,
     /// The bytes between the braces of what a `provide` gives.
     pub given: Vec<Range<usize>>,
+    /// The service and the module of each `provide S = m`: its operations are `m.op`.
+    pub provided: Vec<(String, String)>,
     /// The paths of the imports and their bytes, with the quotes.
     pub imports: Vec<(String, Range<usize>)>,
     declared: HashMap<String, usize>,
@@ -186,6 +188,7 @@ impl Names {
             words: Vec::new(),
             services: Vec::new(),
             given: Vec::new(),
+            provided: Vec::new(),
             imports: Vec::new(),
             declared: HashMap::new(),
             tokens: Vec::new(),
@@ -276,6 +279,42 @@ impl Names {
             SiteKind::Operation => format!("{}{own}", site.name.strip_suffix(&self.text[site.at.clone()]).unwrap_or_default()),
             _ => self.signature(site.item).to_string(),
         }
+    }
+
+    /// The result of the function `item` where that is a name with or without arguments, such as
+    /// `i64` or `list.List(T)`: that name.
+    pub fn plain_result(&self, item: usize) -> Option<String> {
+        let item = &self.items[item];
+        let tok = |i: usize| self.tokens[..item.tokens.end].get(i).map(|t| &t.tok);
+        // The token after what is in the brackets at `i`.
+        let after = |mut i: usize| {
+            let mut depth = 0usize;
+            loop {
+                match tok(i)? {
+                    Tok::LParen => depth += 1,
+                    Tok::RParen => depth = depth.checked_sub(1)?,
+                    _ => {}
+                }
+                i += 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+        };
+        let mut i = item.rest;
+        while tok(i)? != &Tok::Arrow {
+            i = after(i)?;
+        }
+        let (name, _, mut i) = outline::path(&self.tokens, i + 1)?;
+        if tok(i) == Some(&Tok::LParen) {
+            i = after(i)?;
+        }
+        let ends = match tok(i)? {
+            Tok::LBrace | Tok::Semi | Tok::Decreases => true,
+            Tok::Ident(w) => w == WHERE,
+            _ => false,
+        };
+        ends.then_some(name)
     }
 
     /// The declaration `item` without its body, and a type or a service with what it has.
@@ -504,7 +543,8 @@ impl Scan<'_> {
             let service = self.service();
             if self.eat(&Tok::Assign) {
                 if matches!(self.tok(), Tok::Ident(_)) {
-                    self.unhidden();
+                    let module = self.unhidden();
+                    self.out.provided.push((service, module));
                 }
             } else if self.tok() == &Tok::LBrace {
                 self.given(&service);

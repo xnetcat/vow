@@ -97,6 +97,10 @@ impl Rules for Loaded {
         crate::explain(d, file_of, &self.0)
     }
 
+    fn package(&self, file: u32) -> Option<String> {
+        self.0.file(file)?.package.as_ref().map(|p| p.name.clone())
+    }
+
     fn misplaced(&self, file: u32, decl: &Decl) -> Vec<Diag> {
         let package = self.0.file(file).filter(|_| file != self.0.first_file).and_then(|f| f.package.as_ref());
         package.into_iter().flat_map(|p| decl.named().filter_map(|(name, span)| crate::outside_package(p, name, span))).collect()

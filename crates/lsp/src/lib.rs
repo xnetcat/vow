@@ -15,6 +15,8 @@ pub mod outline;
 pub mod paint;
 pub mod program;
 pub mod query;
+pub mod reach;
+pub mod rename;
 pub mod rpc;
 pub mod server;
 pub mod session;

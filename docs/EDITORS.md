@@ -11,10 +11,24 @@ and set the editor up as below.
 | Symbols | of the file and the workspace |
 | Completion | names in scope, members after `std.`, fields after `x.`, in a `match` the constructors that have no arm yet, and after `derive (` the words that are not there yet |
 | Signature help | for functions, constructors and variables that are functions |
-| Rename | variables, fields, constructors and declarations in all files. Refused, with the reason, when the new name would mean something else somewhere. The functions that `derive` writes for a type are renamed with it; those for `show` and `json` print the names of constructors and fields, so what they print changes with these |
+| Rename | variables, fields, constructors and declarations in all files; see below |
 | Formatting | as `vow fmt` |
 | Semantic tokens | types, constructors, functions, parameters, variables and fields told apart |
 | Code actions | add the missing arms of a `match`, import the module that has a name, write what the message of an error says |
+
+**Rename.** What belongs to a declaration by its name is renamed with it: the functions that `derive`
+writes for a type or that are written for it by hand (`T.free`), the laws of a function that `auto`
+finds by their names (`f_nonneg`), and the operations of the service with those of the module in
+`provide S = m`. Every file that has one of the names, edited or not, must mean the same afterwards. If one
+would not, nothing is renamed and the message says why:
+
+- the new name is taken, or means something else somewhere;
+- `?`, `auto`, `derive` or `provide` would find another function, or none, and so do something else;
+- somebody outside knows the name: `main`, a test, an `export`, the first part of the names of a package;
+- the program of a file that has the name does not load.
+
+The functions of `derive (show, json)` print the names of constructors and fields, so what they print
+changes with these.
 
 A file is checked as `vow check FILE` checks it, so a module that only makes sense in a program
 shows the same errors as there. Files on disk are read when no editor has them open. The files of a
@@ -117,11 +131,13 @@ threads, in milliseconds:
 | Hover right after a keystroke | 25 | 100 |
 | Hover, completion, signature help, definition | below 15 | 60 |
 | References in the workspace | 25 | 110 |
+| Rename in `examples/` | 2 to 65, in `webapp` 350 | 200, in `webapp` 1,200 |
 | Formatting | 300 | 500 |
 
 A keystroke takes longer than 100 ms when the declaration itself is slow to check (`tls.seal` alone
 takes 90 ms, the slowest in the library, `rsa.secret`, half a second), or when many others compute
 with it. A name that most programs of the workspace have, such as a constructor `error`, needs the
 types of all of them: the first search takes some seconds for sixty programs, the next ones half a
-second. To measure again:
+second. A rename that changes what `?`, `auto` or a `provide` finds by its name checks every program that
+has the name twice, which takes as long as `vow check` of them. To measure again, but for the rename:
 `cargo test --release -p vow-cli --test lsp -- --ignored --nocapture latency`.

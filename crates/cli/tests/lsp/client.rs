@@ -29,6 +29,8 @@ pub struct Client {
     pub texts: HashMap<String, (String, i64)>,
     /// The last diagnostics of each URI.
     pub said: HashMap<String, (Option<i64>, Vec<Value>)>,
+    /// What the server wants to be shown to the user.
+    pub shown: Vec<String>,
 }
 
 /// What clients can do that support everything.
@@ -70,6 +72,7 @@ impl Client {
             asked: String::new(),
             texts: HashMap::new(),
             said: HashMap::new(),
+            shown: Vec::new(),
         }
     }
 
@@ -108,6 +111,9 @@ impl Client {
                     let p = m.get("params");
                     let uri = p.get("uri").as_str().expect("a URI").to_string();
                     self.said.insert(uri, (p.get("version").as_int(), p.get("diagnostics").items().to_vec()));
+                }
+                if m.get("method").as_str() == Some("window/showMessage") {
+                    self.shown.extend(m.at(&["params", "message"]).as_str().map(str::to_string));
                 }
                 Some(m)
             }

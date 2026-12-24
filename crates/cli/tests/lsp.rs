@@ -472,9 +472,8 @@ fn services() {
     assert_eq!(rename(&mut c, "Clock { app", "Time"), Ok(changed(&[("Clock", "Time")])));
     assert_eq!(rename(&mut c, "ns; io", "n2"), Ok(changed(&[("sleep(ns) => { ns;", "sleep(n2) => { n2;")])));
     assert_eq!(rename(&mut c, "needs\n", "start"), Ok(changed(&[("let needs", "let start"), ("- needs\n", "- start\n")])));
-    // `still` would have nothing for it.
-    let refused = rename(&mut c, "sleep(n)", "wait");
-    assert!(matches!(&refused, Err((-32803, why)) if why.contains("expected a proc `still.wait`")), "{refused:?}");
+    // `still` has it under the same name.
+    assert_eq!(rename(&mut c, "sleep(n)", "wait"), Ok(changed(&[("sleep(", "wait(")])));
     // What can stand there.
     let mut labels = |from: &str, to: &str| {
         assert_eq!(SERVICES.matches(from).count(), 1, "{from}");
@@ -777,8 +776,7 @@ fn renaming_keeps_the_program() {
                 Ok(e) => e,
                 // The laws of a function go with it, and a law cannot go alone.
                 Err((-32803, why)) if why.contains("as a law of") => continue,
-                // Only `main` gets the real operations of what it needs.
-                Err((-32803, why)) if old == "main" && why.contains("means something else in `main`") => continue,
+                Err((-32803, why)) if old == "main" && why.contains("a program starts at `main`") => continue,
                 Err(e) => panic!("{old} in {name}: {e:?}"),
             };
             let changed = c.edited(&edit);
@@ -816,7 +814,7 @@ fn renaming_refuses_what_would_change_the_meaning() {
         ("fn |g() -> i64 { 1 }\nfn f(a: i64) -> i64 { a + g() }", "f", Err("declared already")),
         ("fn |g() -> i64 { 1 }", "std.g", Err("error")),
         ("fn |g() -> i64 { 1 }", "let", Err("no name")),
-        ("proc one() -> i64 { 1 }\nservice S { op() -> i64 = one }\nproc |main() -> i64 needs S { S.op() }", "start", Err("means something else")),
+        ("proc one() -> i64 { 1 }\nservice S { op() -> i64 = one }\nproc |main() -> i64 needs S { S.op() }", "start", Err("a program starts at `main`")),
         ("fn |g() -> i64 { 1 }", "a b", Err("no name")),
         ("fn |g() -> i64 { 1 }", "g(", Err("no name")),
         ("fn |g() -> i64 { 1 }", "", Err("no name")),
@@ -1101,37 +1099,6 @@ fn references_in_files_that_are_not_open() {
     c.shut_down();
 }
 
-/// What one file says about another, and how it ends.
-#[test]
-fn files_that_import_each_other() {
-    let dir = directory("imports");
-    std::fs::write(dir.join("a.vow"), "fn one() -> i64 { true }\n").expect("a file");
-    let mut c = Client::start(&dir, "{}", &[]);
-    let main = c.open(&dir.join("main.vow"), "import \"a.vow\";\nfn two() -> i64 { one() + 1 }\n");
-    assert!(c.diagnostics(&main).is_empty());
-    let a = vow_lsp::server::uri_of(&dir.join("a.vow"));
-    // The file is not open, and its error is shown there.
-    c.request("textDocument/documentSymbol", &c.about(&main, "")).expect("an answer");
-    assert_eq!(c.said[&a].1.len(), 1);
-    // Opening it does not say it twice, and the editor's text counts, saved or not.
-    assert_eq!(c.open(&dir.join("a.vow"), "fn one() -> i64 { true }\n"), a);
-    assert_eq!(c.diagnostics(&a).len(), 1);
-    c.change(&a, &[(18..22, "1")]);
-    assert!(c.diagnostics(&a).is_empty());
-    c.set(&a, "fn uno() -> i64 { 1 }\n");
-    assert!(c.diagnostics(&a).is_empty());
-    c.set(&main, "import \"a.vow\";\nfn two() -> i64 { one() + 2 }\n");
-    assert_eq!(c.diagnostics(&main)[0].get("code").as_str(), Some("E1001"));
-    // Closed without saving: the disk counts again.
-    c.close(&a);
-    c.set(&main, "import \"a.vow\";\nfn two() -> i64 { one() + 3 }\n");
-    assert!(c.diagnostics(&main).is_empty());
-    c.close(&main);
-    c.request("workspace/symbol", r#"{"query":""}"#).expect("an answer");
-    assert!(c.said[&a].1.is_empty() && c.said[&main].1.is_empty());
-    c.shut_down();
-}
-
 /// The files of the workspace are its regular files, also behind a link that stays in it. A link to
 /// something without an end, a pipe, or a file elsewhere is none of them.
 #[cfg(unix)]
@@ -1168,6 +1135,70 @@ fn what_is_no_file_of_the_workspace() {
     let mut found: Vec<&str> = all.items().iter().map(|s| s.get("name").as_str().expect("a name")).collect();
     found.sort();
     assert_eq!(found, ["kept.inside", "kept.one"]);
+    c.shut_down();
+}
+
+/// What a name means in a file whose program does not load is not known, and the client is told so.
+#[test]
+fn a_program_that_does_not_load_is_named() {
+    let dir = directory("uncovered");
+    let text = "fn one() -> i64 { 1 }\nfn two() -> i64 { one() }\n";
+    let write = |name: &str, text: &[u8]| std::fs::write(dir.join(name), text).expect("a file");
+    write("a.vow", text.as_bytes());
+    write("good.vow", b"import \"a.vow\";\nfn b() -> i64 { one() }\n");
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("a.vow"), text);
+    let mut references = |at: usize| {
+        let all = c.request("textDocument/references", &c.at(&uri, at, r#","context":{"includeDeclaration":true}"#)).expect("an answer");
+        (all.items().len(), std::mem::take(&mut c.shown))
+    };
+    let (one, two) = (text.find("one").expect("a name"), text.find("two").expect("a name"));
+    assert_eq!(references(one), (3, Vec::new()));
+    // Such a file matters where it has the word, and not only in a comment.
+    let cases: [(&str, &[u8], &str); 4] = [
+        ("unfinished.vow", b"import \"a.vow\"\nfn c() -> i64 { one() } // two", "unfinished.vow:2: expected `;`"),
+        ("gone.vow", b"import \"gone/a.vow\";\nfn c() -> i64 { one() } // two", "cannot read imported file"),
+        ("package.vow", b"import \"pkg:a/a.vow\";\nfn c() -> i64 { one() } // two", "this file belongs to no package"),
+        ("latin.vow", b"import \"a.vow\";\nfn c() -> i64 { one() } // two \xe9", "is not UTF-8 text"),
+    ];
+    for (name, broken, why) in cases {
+        write(name, broken);
+        let (places, shown) = references(one);
+        assert!(places >= 3 && shown.len() == 1 && shown[0].contains(name) && shown[0].contains(why), "{places} {shown:?}");
+        assert_eq!(references(two), (1, Vec::new()), "{name}");
+        std::fs::remove_file(dir.join(name)).expect("it is there");
+    }
+    c.shut_down();
+}
+
+/// What one file says about another, and how it ends.
+#[test]
+fn files_that_import_each_other() {
+    let dir = directory("imports");
+    std::fs::write(dir.join("a.vow"), "fn one() -> i64 { true }\n").expect("a file");
+    let mut c = Client::start(&dir, "{}", &[]);
+    let main = c.open(&dir.join("main.vow"), "import \"a.vow\";\nfn two() -> i64 { one() + 1 }\n");
+    assert!(c.diagnostics(&main).is_empty());
+    let a = vow_lsp::server::uri_of(&dir.join("a.vow"));
+    // The file is not open, and its error is shown there.
+    c.request("textDocument/documentSymbol", &c.about(&main, "")).expect("an answer");
+    assert_eq!(c.said[&a].1.len(), 1);
+    // Opening it does not say it twice, and the editor's text counts, saved or not.
+    assert_eq!(c.open(&dir.join("a.vow"), "fn one() -> i64 { true }\n"), a);
+    assert_eq!(c.diagnostics(&a).len(), 1);
+    c.change(&a, &[(18..22, "1")]);
+    assert!(c.diagnostics(&a).is_empty());
+    c.set(&a, "fn uno() -> i64 { 1 }\n");
+    assert!(c.diagnostics(&a).is_empty());
+    c.set(&main, "import \"a.vow\";\nfn two() -> i64 { one() + 2 }\n");
+    assert_eq!(c.diagnostics(&main)[0].get("code").as_str(), Some("E1001"));
+    // Closed without saving: the disk counts again.
+    c.close(&a);
+    c.set(&main, "import \"a.vow\";\nfn two() -> i64 { one() + 3 }\n");
+    assert!(c.diagnostics(&main).is_empty());
+    c.close(&main);
+    c.request("workspace/symbol", r#"{"query":""}"#).expect("an answer");
+    assert!(c.said[&a].1.is_empty() && c.said[&main].1.is_empty());
     c.shut_down();
 }
 

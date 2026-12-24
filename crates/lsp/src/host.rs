@@ -41,6 +41,9 @@ pub struct Program {
 pub trait Rules {
     /// `d`, with a note about the file that declares the name in question. `file_of` tells that.
     fn explain(&self, d: Diag, file_of: &dyn Fn(&str) -> Option<u32>) -> Diag;
+    /// The name of the package of `file`, if it is in one: the first part of the names that it may
+    /// declare for others.
+    fn package(&self, file: u32) -> Option<String>;
     /// The diagnostics about names that a declaration of `file` declares outside of its package.
     fn misplaced(&self, file: u32, decl: &Decl) -> Vec<Diag>;
     /// What the checked program `env` reaches of the system although a package does not allow it. `number` gives

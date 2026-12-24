@@ -49,7 +49,9 @@ The first version that is meant to be published.
 - `vow effects` says what a program and each of its dependencies reach of the system: files, network, clock and so on. With `allow` in
   `vow.pkg`, a program or a dependency that reaches more is refused.
 - `vow lsp`, a language server, with an extension for VS Code and setups for other editors, and
-  `vow query`, which gives the same facts to agents: types, goals, what is in scope.
+  `vow query`, which gives the same facts to agents: types, goals, what is in scope. A rename changes nothing but names:
+  what is found by its name, such as `T.free` by `?`, goes along, or the rename is refused with the reason.
+- `vow fmt` writes the same text again for what it wrote, wherever there are comments.
 - `vow guide`: the guide for agents out of the compiler, whole or in parts, and for the usual codes of errors a program that has it
   with its repair; diagnostics end with the command. `vow help CMD` has the options of one command and an example. `vow new`
   writes an `AGENTS.md`. A skill in `skills/vow`.

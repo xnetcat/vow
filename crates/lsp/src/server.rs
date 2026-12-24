@@ -16,12 +16,12 @@ use vow_core::shown::conditions;
 use vow_kernel::sha256;
 
 use crate::complete;
-use crate::edits::{FileEdits, Refused};
 use crate::engine::{identity, Engine, Step};
 use crate::host::{Host, NotFormatted};
 use crate::json::{Json, Value};
 use crate::names::SiteKind;
 use crate::paint::{self, KINDS};
+use crate::rename::{FileEdits, Refused};
 use crate::rpc::{self, Incoming};
 use crate::session::{Hover, Place, Session, Stop, Stopped, Symbol};
 use crate::text::{Encoding, Lines, Place as Position};
@@ -703,7 +703,13 @@ impl<W: Write> Server<'_, W> {
             }
             "textDocument/references" => {
                 let declaration = params.at(&["context", "includeDeclaration"]).as_bool() != Some(false);
-                let places = self.session.references(&path, at()?, declaration, stop)?;
+                let (places, uncovered) = self.session.references(&path, at()?, declaration, stop)?;
+                if let Some(first) = uncovered.first() {
+                    // The answer has no place for this.
+                    let others = if uncovered.len() == 1 { String::new() } else { format!(" (and {} other files)", uncovered.len() - 1) };
+                    let text = format!("The references in `{}`{others} are not known, because its program does not load: {}", first.file.display(), first.why);
+                    self.notify("window/showMessage", obj(vec![("type", Json::Num(2)), ("message", Json::Str(text))]));
+                }
                 Ok(Json::Arr(places.iter().filter_map(|p| self.location(p)).collect()))
             }
             "textDocument/documentSymbol" => {

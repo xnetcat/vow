@@ -94,6 +94,8 @@ pub struct LoadedFile {
     stamp: Option<(SystemTime, u64)>,
     /// Whether nobody edits it, see [`crate::host::ProgramFile`].
     pub fixed: bool,
+    /// Whether it is a text that somebody thinks of, and that neither the disk nor an editor has.
+    supposed: bool,
 }
 
 /// A program with the session's file numbers.
@@ -116,6 +118,21 @@ impl Loaded {
     /// The files in the order in which they are checked.
     fn order(&self) -> impl Iterator<Item = &LoadedFile> {
         self.program.order.iter().map(|n| &self.files[self.index(*n)])
+    }
+
+    /// Why the program is not whole: the first thing that went wrong while loading it, and where.
+    pub fn trouble(&self) -> Option<String> {
+        let d = self.program.diags.first()?;
+        let file = d.span.file.checked_sub(self.program.first).and_then(|i| self.files.get(i as usize));
+        Some(match file {
+            Some(f) => format!("{}:{}: {}", f.path, crate::text::line_and_column(&f.text, d.span.start as usize).0, d.message),
+            None => d.message.clone(),
+        })
+    }
+
+    /// The name of the package of `file`, if it is in one.
+    pub fn package(&self, file: u32) -> Option<String> {
+        self.program.rules.package(self.number(file)?)
     }
 
     /// The driver's number of the session's `file`.
@@ -264,6 +281,11 @@ pub struct Engine {
     finished: Vec<PathBuf>,
     /// The texts of library modules, by file: all programs share them.
     modules: HashMap<u32, (Rc<str>, Hash)>,
+    /// The texts of other files that some program has, by their hashes.
+    texts: HashMap<Hash, Weak<str>>,
+    /// The names that are known after the library modules of the last programs that
+    /// [`Engine::front`] looked at.
+    module_names: Vec<(Vec<u32>, Globals)>,
     /// The library modules that [`Engine::root_stage`] needed so far, each after what it
     /// imports, and what is known of them.
     library: (Vec<LoadedFile>, Vec<Rc<Stage>>),
@@ -387,6 +409,8 @@ impl Engine {
             proofs: HashMap::new(),
             finished: Vec::new(),
             modules: HashMap::new(),
+            texts: HashMap::new(),
+            module_names: Vec::new(),
             library: (Vec::new(), Vec::new()),
             panic_on: None,
         }
@@ -641,6 +665,25 @@ impl Engine {
     /// `stop` said so, or when that does not work, because of an error of the front end, such as
     /// a name of the program that a module has too that it does not import.
     pub fn root_stage(&mut self, loaded: &Loaded, stop: &dyn Fn() -> bool) -> Option<Rc<Stage>> {
+        self.behind_library(loaded, stop)?.pop()
+    }
+
+    /// What the checkers make of the files of `loaded` that are not the library's. `None` when `stop`
+    /// said so.
+    pub fn results(&mut self, loaded: &Rc<Loaded>, stop: &dyn Fn() -> bool) -> Option<Vec<Rc<Stage>>> {
+        let open = loaded.root().is_some_and(|f| self.path(f.file).is_some_and(|p| self.is_open(p)));
+        // An open file was looked at in the order of its own program.
+        if let Some(stages) = if open { None } else { self.behind_library(loaded, stop) } {
+            return Some(stages);
+        }
+        let mut stages = self.run(loaded.order().cloned().collect(), &loaded.program.rules, stop)?;
+        stages.retain(|s| loaded.files.iter().any(|f| f.file == s.report.file && !f.library));
+        Some(stages)
+    }
+
+    /// The files of `loaded` that are not the library's, checked behind the modules that all programs
+    /// share, as [`Engine::root_stage`] says.
+    fn behind_library(&mut self, loaded: &Loaded, stop: &dyn Fn() -> bool) -> Option<Vec<Rc<Stage>>> {
         let rules = &loaded.program.rules;
         let mut files = self.library.0.clone();
         let new = loaded.order().filter(|f| f.library && files.iter().all(|k| k.file != f.file)).cloned();
@@ -655,9 +698,8 @@ impl Engine {
         }
         let library = files.len();
         files.extend(loaded.order().filter(|f| !f.library).cloned());
-        let stages = self.run(files, rules, stop)?;
-        let good = stages[library..].iter().all(|s| s.report.front.is_empty());
-        stages.last().filter(|_| good).cloned()
+        let stages = self.run(files, rules, stop)?.split_off(library);
+        stages.iter().all(|s| s.report.front.is_empty()).then_some(stages)
     }
 
     /// The program of the open file `path`, loaded again only when that is necessary.
@@ -701,14 +743,23 @@ impl Engine {
         let mut program = self.host.load(shown, text, &open);
         let numbers: Vec<u32> = program.files.iter().map(|f| self.files.number(&f.canon)).collect();
         let prelude = 0..self.host.prelude().len() as u32;
-        let modules = &mut self.modules;
+        let (modules, texts) = (&mut self.modules, &mut self.texts);
+        texts.retain(|_, t| t.strong_count() > 0);
         let files = program.files.iter().zip(&numbers).map(|(f, n)| {
             let mut visible: Vec<u32> = f.imports.iter().map(|i| numbers[(i - program.first) as usize]).chain(prelude.clone()).collect();
             visible.sort_unstable();
             let open = self.open.get(&f.canon);
             let same = open.filter(|d| *d.text == *f.text);
-            let new = || (same.map_or_else(|| Rc::from(f.text.as_str()), |d| d.text.clone()), sha256(f.text.as_bytes()));
+            // What is known about a text goes by the text itself, so that there is to be one of it.
+            let mut new = || {
+                let hash = sha256(f.text.as_bytes());
+                let known = same.map(|d| d.text.clone()).or_else(|| texts.get(&hash)?.upgrade());
+                let text = known.unwrap_or_else(|| Rc::from(f.text.as_str()));
+                texts.insert(hash, Rc::downgrade(&text));
+                (text, hash)
+            };
             let (text, hash) = if f.library { modules.entry(*n).or_insert_with(new).clone() } else { new() };
+            let supposed = !f.fixed && others.contains_key(&f.canon);
             LoadedFile {
                 file: *n,
                 path: f.path.clone(),
@@ -716,8 +767,9 @@ impl Engine {
                 library: f.library,
                 hash,
                 visible,
-                stamp: if f.fixed || open.is_some() { None } else { stamp(&f.canon) },
+                stamp: if f.fixed || open.is_some() || supposed { None } else { stamp(&f.canon) },
                 fixed: f.fixed,
+                supposed,
             }
         });
         let files = files.collect();
@@ -731,10 +783,17 @@ impl Engine {
         self.is_open(path).then(|| self.load(path))
     }
 
-    /// What the front end makes of every file of `loaded`, in order.
-    pub fn front(&mut self, loaded: &Loaded) -> Vec<Front> {
-        let mut globals = self.prelude().globals.clone();
-        let files = loaded.order().map(|file| {
+    /// What the front end makes of the files of `loaded` that are not the library's, in order, and of
+    /// the root in any case. With `tests` it writes what `vow test` needs to run the tests in them.
+    pub fn front(&mut self, loaded: &Loaded, tests: bool) -> Vec<Front> {
+        let root = loaded.root().map(|f| f.file);
+        // A module never imports a file of the program, so the order of the two does not matter.
+        let (library, own): (Vec<&LoadedFile>, Vec<&LoadedFile>) = loaded.order().partition(|f| f.library && Some(f.file) != root);
+        let mut globals = self.after_modules(&library);
+        let files = own.into_iter().map(|file| {
+            if tests {
+                globals.run_tests_of(file.file);
+            }
             let visible: HashSet<u32> = file.visible.iter().copied().collect();
             let options = ParseOptions { allow_builtin: file.library, visible: Some(&visible) };
             let mut derived = Vec::new();
@@ -742,6 +801,28 @@ impl Engine {
             Front { file: file.file, decls, derived, diags }
         });
         files.collect()
+    }
+
+    /// The names that are known after the modules `library`.
+    fn after_modules(&mut self, library: &[&LoadedFile]) -> Globals {
+        const KEPT: usize = 4;
+        let key: Vec<u32> = library.iter().map(|f| f.file).collect();
+        if let Some(i) = self.module_names.iter().position(|(k, _)| *k == key) {
+            let known = self.module_names.remove(i);
+            self.module_names.push(known);
+        } else {
+            let mut globals = self.prelude().globals.clone();
+            for file in library {
+                let visible: HashSet<u32> = file.visible.iter().copied().collect();
+                let options = ParseOptions { allow_builtin: true, visible: Some(&visible) };
+                let _ = parse_file_partly(&mut globals, file.file, &file.text, &options, &mut Vec::new(), &mut Vec::new());
+            }
+            if self.module_names.len() == KEPT {
+                self.module_names.remove(0);
+            }
+            self.module_names.push((key, globals));
+        }
+        self.module_names.last().map(|(_, g)| g.clone()).unwrap_or_else(Globals::with_builtins)
     }
 
     /// `old` with other texts, which import the same.
@@ -874,7 +955,7 @@ impl Engine {
         }
         // A text that nobody saved is not worth a place on disk.
         let path = self.files.paths.get(file.file as usize);
-        state.checker.write_results(path.and_then(|p| self.open.get(p)).is_none_or(|d| d.saved));
+        state.checker.write_results(!file.supposed && path.and_then(|p| self.open.get(p)).is_none_or(|d| d.saved));
         let report = Report { file: file.file, text: file.text.clone(), decls: Vec::new(), derived: derived.into(), front, declared_in };
         Current { state, todo: decls.into_iter(), refused: HashSet::new(), report }
     }
