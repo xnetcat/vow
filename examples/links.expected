@@ -1,0 +1,10 @@
+Tea -> https://example.org/tea?hot=1
+Coffee -> http://example.com/coffee
+<h1>Tea &amp; coffee</h1>
+How to make <b>both</b>, with less than <code>100 ml</code> &lt; a cup.
+<h2>More</h2>
+<li><a href="https://example.org/tea?hot=1">Tea</a></li>
+<li><a href="http://example.com/coffee">Coffee</a>, <b>not</b> <a href="#coffee">here</a></li>
+
+at 0: this ( is not closed
+main: 0

@@ -1,6 +1,6 @@
 # The library
 
-Containers and sorting (sections 1 to 3), and text formats (section 4). `vow check` proves everything
+Containers and sorting (sections 1 to 3), text (section 4) and programs (section 5). `vow check` proves everything
 in these modules except the laws of vectors; none of them adds an `axiom`. The examples are checked by
 `crates/cli/tests/guide.rs`, and what each module leaves to tests stands in its first lines.
 How the functions on text are made fast is in [`internals/speed.md`](internals/speed.md).
@@ -300,7 +300,7 @@ proc main() -> i64 {
 }
 ```
 
-## 4. Text formats
+## 4. Text
 
 ### `std/encoding.vow`
 
@@ -385,6 +385,55 @@ proc main() -> i64 {
   0
 }
 ```
+
+### `std/regex.vow`
+
+Regular expressions, with the syntax of other languages, in time that is linear in the text whatever the expression
+is. So there is nothing that looks ahead or back, and no `\1`. The first lines of the module list the syntax.
+
+| Function | What it does |
+|---|---|
+| `regex.compile(p)` | `ok(r)`, or `bad(at, why)`. For few states the whole automaton is made here, so compile once and search often. |
+| `regex.is_match(r, s)` | Whether there is a match in `s`. |
+| `regex.find(r, s)`, `regex.find_after(r, s, from)` | The first match: `some(from, to)`, proved to be in the text, or `none`. |
+| `regex.find_all(r, s)` | All matches, a vector of `regex.Span`. |
+| `regex.captures(r, s, from)` | The groups of a match, two positions for each; -1 for a group without a part in it. |
+| `regex.group(s, g, k)`, `regex.group_number(r, name)` | The text of group `k`; the number of the group with a name. |
+| `regex.fold(A, r, s, start, f)` | Goes through all matches with their groups. |
+| `regex.replace(r, s, by)`, `regex.replace_by(r, s, f)` | Replaces all matches: `by` can have `$1`, `${name}`, `$0` and `$$`; `f` appends what it wants. |
+| `regex.split(r, s)`, `regex.escape(s)` | What stands between the matches; an expression for `s` itself. |
+
+```vow
+import "std/regex.vow";
+
+// prints: 24.12.2026 and 6.1.2027
+// prints: 2
+// prints: wrong at 1: this ( is not closed
+proc main() -> i64 {
+  match regex.compile("(?<year>\\d+)-0?(?<month>\\d+)-0?(?<day>\\d+)") {
+    bad(_, why) => Str.drop(why),
+    ok(r) => {
+      let s = "2026-12-24 and 2027-01-06";
+      std.print_line(regex.replace(r, s, "${day}.${month}.${year}"));
+      let all = regex.find_all(r, s);
+      io.print_i64(vec.len(regex.Span, all));
+      vec.drop(regex.Span, all);
+      Str.drop(s);
+      regex.free(r)
+    },
+  };
+  match regex.compile("a(b") {
+    ok(r) => regex.free(r),
+    bad(at, why) => {
+      std.print_line(Str.concat(Str.concat(std.push_i64("wrong at ", at), ": "), why));
+      Str.drop(why)
+    },
+  };
+  0
+}
+```
+
+`examples/links.vow` finds the links in a text and writes others.
 
 ## 5. Programs
 

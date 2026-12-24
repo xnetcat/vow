@@ -1,0 +1,86 @@
+import "cases.vow";
+import "std/regex.vow";
+
+fn push_spans(r: Str, ref v: vec.Vec(regex.Span)) -> Str {
+  vec.fold(
+    regex.Span, Str, v, r,
+    fn(r: Str, x: regex.Span) => std.push_i64(
+      Str.push(std.push_i64(Str.push(r, ' '), x.from), '-'), x.to
+    ),
+  )
+}
+
+fn push_numbers(r: Str, ref v: vec.Vec(i64)) -> Str {
+  vec.fold(i64, Str, v, r, fn(r: Str, x: i64) => std.push_i64(Str.push(r, ' '), x))
+}
+
+fn push_texts(r: Str, ref v: vec.Vec(Str)) -> Str {
+  vec.fold(
+    Str, Str, v, r, fn(r: Str, ref x: Str) => {
+      let h = encoding.hex(x);
+      let s = Str.concat(Str.push(r, ' '), h);
+      let u = Str.drop(h);
+      s
+    },
+  )
+}
+
+fn freed(r: Str, v: vec.Vec(Str)) -> Str {
+  let u = vec.free_all(Str, v, fn(s: Str) => Str.drop(s));
+  r
+}
+
+// `b` has a replacement, a byte 1 and the text.
+fn replaced(ref r: regex.Regex, ref b: Str) -> Str {
+  let mid = option.or(i64, text.find_byte(b, 1, 0), 0);
+  let by = text.slice(b, 0, mid);
+  let s = text.slice(b, mid + 1, Str.len(b));
+  let done = regex.replace(r, s, by);
+  let u = Str.drop(by);
+  let u = Str.drop(s);
+  let h = encoding.hex(done);
+  let u = Str.drop(done);
+  h
+}
+
+fn answer_to(ref op: Str, ref r: regex.Regex, ref s: Str) -> Str {
+  if Str.eq(op, "match") {
+    if regex.is_match(r, s) { "yes" } else { "no" }
+  } else if Str.eq(op, "replace") {
+    replaced(r, s)
+  } else if Str.eq(op, "split") {
+    let v = regex.split(r, s);
+    freed(push_texts("", v), v)
+  } else {
+    let v = regex.find_all(r, s);
+    let a = push_spans("ok", v);
+    let u = vec.drop(regex.Span, v);
+    if Str.eq(op, "groups") {
+      let v = regex.captures(r, s, 0);
+      let a = push_numbers(Str.concat(a, " |"), v);
+      let u = vec.drop(i64, v);
+      a
+    } else {
+      a
+    }
+  }
+}
+
+fn answer(ref op: Str, a: Str, b: Str) -> Str {
+  let r = match regex.compile(a) {
+    bad(_, why) => {
+      let u = Str.drop(why);
+      "bad"
+    },
+    ok(r) => {
+      let s = answer_to(op, r, b);
+      let u = regex.free(r);
+      s
+    },
+  };
+  let u = Str.drop(a);
+  let u = Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

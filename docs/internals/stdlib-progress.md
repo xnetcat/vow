@@ -3,10 +3,10 @@
 For whoever goes on with the branch. Deleted when everything is done.
 
 **Done** (code, tests in `crates/cli/tests/std/`, run by `crates/cli/tests/stdlib.rs`): deque, heap, set, intset, ordmap,
-encoding, url, args; each with its part of `docs/LIBRARY.md`.
+encoding, url, args, regex; each with its part of `docs/LIBRARY.md`.
 
-**Next**, in this order: regex; bigint, decimal; csv, log, path,
-uuid, semver; gzip; calendar; examples for args, regex, bigint; benchmarks (`bench/apps/NAME`, Vow and Rust).
+**Next**, in this order: bigint, decimal; csv, log, path,
+uuid, semver; gzip; calendar; an example for bigint; benchmarks (`bench/apps/NAME`, Vow and Rust).
 
 `crates/cli/tests/std/peer/NAME.{vow,mjs}` compares a module with Node on random and damaged input (`peers!` in the harness).
 
@@ -20,8 +20,13 @@ uuid, semver; gzip; calendar; examples for args, regex, bigint; benchmarks (`ben
 - base64 and hex are in `std/encoding.vow`. `feat/tls` has only a decoder of base64 for keys in `std/crypto/pem.vow`, whose
   time does not depend on the secret: that one stays there.
 
+- `regex` reads a text from its end with a DFA whose state says which instructions still lead to a match, and then walks
+  forward along each match without a wrong turn. So groups cost nothing extra, and all matches together are linear. The
+  DFA is made whole by `compile` if it has 128 states at most, else for each search. Tried without gain: blocks of 128 to
+  1024 bytes. Left out: looking for a literal first, which is what makes Rust 11 times faster on `mail`.
+
 **Speed** (cycles of Vow over cycles of Rust 1.100, one run on a busy machine): deque 1.9, heap 0.7, ordmap 1.07, base64 1.96
-(crate `base64` 0.22), hex 0.15 (crate `hex`, which goes digit by digit).
+(crate `base64` 0.22), hex 0.15 (crate `hex`, which goes digit by digit), regex 1.75 (crate `regex`; per expression 1.4 to 3.7, and 11 for `mail`).
 
 **Problems of the language and the compiler**
 

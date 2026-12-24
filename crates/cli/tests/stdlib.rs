@@ -54,7 +54,7 @@ macro_rules! modules {
     };
 }
 
-modules! { deque heap set intset ordmap encoding url args }
+modules! { deque heap set intset ordmap encoding url args regex }
 
 /// Compares `std/NAME.vow` with Node: `tests/std/peer/NAME.mjs` makes random and damaged inputs and knows
 /// the answers, `tests/std/peer/NAME.vow` answers them.
@@ -77,7 +77,7 @@ macro_rules! peers {
     )*};
 }
 
-peers! { encoding_like_node encoding url_like_node url args_like_node args }
+peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex }
 
 /// Every function of these modules that docs/LIBRARY.md names is declared.
 #[test]
