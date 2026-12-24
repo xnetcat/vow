@@ -49,7 +49,9 @@ pub type Word = (Range<usize>, Kind, bool);
 fn of_site(kind: SiteKind) -> Kind {
     match kind {
         SiteKind::Type => Kind::Type,
-        SiteKind::Fn | SiteKind::Proc | SiteKind::Axiom | SiteKind::Derived { .. } => Kind::Function,
+        SiteKind::Fn | SiteKind::Proc | SiteKind::Axiom | SiteKind::Derived { .. } | SiteKind::Operation => Kind::Function,
+        // What it is to its operations.
+        SiteKind::Service => Kind::Module,
         SiteKind::Constructor => Kind::Constructor,
     }
 }
@@ -73,6 +75,8 @@ pub fn words(view: &View) -> Vec<Word> {
             // Names come below; these are words of the language only at one place.
             Tok::Ident(w) if w == "derive" && names.clauses.iter().any(|c| c.keyword == at) => Kind::Keyword,
             Tok::Ident(w) if w == "rec" && names.items.iter().any(|i| i.group.as_ref().is_some_and(|g| g.start == at.start)) => Kind::Keyword,
+            Tok::Ident(w) if w == "service" && names.items.iter().any(|i| i.kind == crate::outline::Kind::Service && i.span.start == at.start) => Kind::Keyword,
+            Tok::Ident(w) if (w == "needs" || w == "provide") && names.words.contains(&at) => Kind::Keyword,
             Tok::Ident(w) if w == "par" && next(&Tok::Let) => Kind::Keyword,
             Tok::Ident(w) if w == "spawn" && matches!(names.tokens.get(i + 1).map(|n| &n.tok), Some(Tok::Ident(_))) => Kind::Keyword,
             Tok::Ident(_) | Tok::Error | Tok::Eof => continue,
@@ -103,6 +107,7 @@ pub fn words(view: &View) -> Vec<Word> {
         let before = |kind: Kind| u.parts[..last].iter().map(move |p| (p.clone(), kind, false));
         match u.kind {
             UseKind::Field => out.push((u.at(), Kind::Field, false)),
+            UseKind::Operation => out.push((u.at(), Kind::Function, false)),
             UseKind::Constructor => {
                 out.extend(before(Kind::Type));
                 out.push((u.parts[last].clone(), Kind::Constructor, false));

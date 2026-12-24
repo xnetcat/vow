@@ -8,7 +8,7 @@ use vow_kernel::{Look, Variable};
 use vow_syntax::{Derived, Tok};
 
 use crate::json::Json;
-use crate::names::{Names, SiteKind};
+use crate::names::{Names, SiteKind, UseKind};
 use crate::outline::range;
 use crate::session::{one_line, written, Session, Symbol};
 use crate::text::{line_and_column, offset_of};
@@ -59,7 +59,10 @@ pub fn at(session: &mut Session, path: &Path, shown: &str, line: usize, column: 
     if let Some((at, _)) = &of {
         word = at.clone();
     }
-    let look = session.look(path, word.clone(), &never).unwrap_or(None);
+    // What a service stands for is not what its names mean.
+    let given = matches!(names.use_at(offset), Some((u, _)) if u.kind == UseKind::Operation);
+    let service = given || names.services.contains(&word) || names.sites.iter().any(|s| matches!(s.kind, SiteKind::Service | SiteKind::Operation) && s.at == word);
+    let look = if service { None } else { session.look(path, word.clone(), &never).unwrap_or(None) };
     let hover = session.hover(path, offset, &never).unwrap_or(None);
     let declared = session.definition(path, offset, &never).unwrap_or_default();
     if look.is_none() && hover.is_none() {
@@ -138,6 +141,8 @@ fn kind(s: &Symbol) -> &'static str {
         SiteKind::Axiom => "axiom",
         SiteKind::Constructor => "constructor",
         SiteKind::Derived { .. } => "derived",
+        SiteKind::Service => "service",
+        SiteKind::Operation => "operation",
     }
 }
 

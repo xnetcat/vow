@@ -156,6 +156,25 @@ fn the_layout() {
             "rec {\n  // one\n\n  proc a() -> i64 { 1 } // two\n\n  // three\n  proc b() -> i64 {\n    let x = a();\n    x\n  }\n  // four\n} // five\n",
         ),
         ("proc f(rec:i64)->i64{match rec{0=>1,_=>rec}}", "proc f(rec: i64) -> i64 {\n  match rec {\n    0 => 1,\n    _ => rec,\n  }\n}\n"),
+        ("service A{now()->i64=time.now,}service B(T:Own){a()->T}", "service A { now() -> i64 = time.now }\nservice B(T: Own) { a() -> T }\n"),
+        (
+            "service a.Store(T:Own){get(ref s:Str)->T, // one\n// two\nput(own_:T)->i64}",
+            "service a.Store(T: Own) {\n  get(ref s: Str) -> T, // one\n  // two\n  put(own_: T) -> i64,\n}\n",
+        ),
+        // These words are names elsewhere.
+        (
+            "proc f(needs:i64)->i64 needs a.Store(Str) , B{let service=needs;provide(service)-needs}",
+            "proc f(needs: i64) -> i64 needs a.Store(Str), B {\n  let service = needs;\n  provide(service) - needs\n}\n",
+        ),
+        (
+            "proc f()->i64{provide A{now()=>1} {g()} provide A=m(1),B{a(x)=>{g(x);x},b()=>2} {g();} 1}",
+            "proc f() -> i64 {\n  provide A { now() => 1 } { g() }\n  provide A = m(1), B {\n    a(x) => {\n      g(x);\n      x\n    },\n    \
+             b() => 2,\n  } {\n    g();\n  }\n  1\n}\n",
+        ),
+        (
+            "proc f(o:O)->i64{match o{a=>provide A=m(1),B=n{4} b=>provide A=m,B=n{4}+1,c=>provide}}",
+            "proc f(o: O) -> i64 {\n  match o {\n    a => provide A = m(1), B = n { 4 },\n    b => provide A = m, B = n { 4 } + 1,\n    c => provide,\n  }\n}\n",
+        ),
         ("// only a comment", "// only a comment\n"),
         ("", ""),
         ("fn f()->Str{\"a // not a comment\"} // one", "fn f() -> Str { \"a // not a comment\" } // one\n"),

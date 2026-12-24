@@ -110,6 +110,23 @@ pub const DERIVE_PROOF: &str = "E1043";
 /// A group `rec { .. }` that is empty or holds something other than procs.
 pub const GROUP_MEMBER: &str = "E1044";
 
+/// A proc that needs a service, or an operation of one, where nothing gives it.
+pub const SERVICE_MISSING: &str = "E1050";
+/// A name after `needs` or `provide` that is no service, or a service elsewhere.
+pub const NOT_A_SERVICE: &str = "E1051";
+/// A service with the wrong number of arguments, or twice in one `needs` or `provide`.
+pub const SERVICE_ARGUMENTS: &str = "E1052";
+/// A `provide` that does not give each operation of its service once, with its parameters.
+pub const SERVICE_OPERATIONS: &str = "E1053";
+/// `needs` on what is started from outside, for a service with an operation that no proc
+/// carries out.
+pub const SERVICE_NOT_REAL: &str = "E1054";
+/// `needs` on a `fn`, or an operation of a service in one.
+pub const SERVICE_IN_FN: &str = "E1055";
+/// A proc with `needs` as a function value, or a call of one that is started from outside:
+/// what it needs would get lost.
+pub const SERVICE_LOST: &str = "E1056";
+
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
     (UNEXPECTED_CHAR, "a character that cannot start any token"),
@@ -226,4 +243,11 @@ pub const ALL: &[(&str, &str)] = &[
     (DERIVE_FIELD, "`derive` for a field whose type has no name, such as a function type"),
     (DERIVE_PROOF, "`derive (json)` for a ghost field that is not an equation"),
     (GROUP_MEMBER, "a group `rec { .. }` that is empty or holds something other than procs"),
+    (SERVICE_MISSING, "a proc that needs a service, or an operation of one, where nothing gives it"),
+    (NOT_A_SERVICE, "something that is no service after `needs` or `provide`, or a service anywhere else"),
+    (SERVICE_ARGUMENTS, "a service with the wrong number of arguments, or twice in one `needs` or `provide`"),
+    (SERVICE_OPERATIONS, "a `provide` that does not give every operation of its service once, with its parameters"),
+    (SERVICE_NOT_REAL, "`needs` on `main`, an export or a test for a service with an operation that no proc carries out"),
+    (SERVICE_IN_FN, "`needs` on a `fn`, or an operation of a service in one"),
+    (SERVICE_LOST, "a proc with `needs` as a function value, or a call of one that is started from outside"),
 ];

@@ -176,6 +176,28 @@ fn groups_and_derived_functions() {
     assert_eq!(out, "forms.vow:9:25: `P.eq(v, v)`\ntype: Bool\ngoal: Bool\nname: fn P.eq(a: P, b: P) -> Bool\ncomment: Written by `derive (eq)` of `P`.\ndeclared: forms.vow:1:30\nscope:\n  v: P\n");
 }
 
+/// A service is a declaration, and what is known of its names is how these are declared.
+#[test]
+fn services() {
+    let text = "// The time.\nservice C { now() -> i64, wait(ns: i64) -> i64 }\nproc a(n: i64) -> i64 needs C { C.wait(n) }\nproc b() -> i64 { provide C { now() => 1, wait(ns) => ns } { a(2) } }\n";
+    file("service.vow", text);
+    let (_, out, _) = query(&["service.vow", "--symbols"]);
+    assert_eq!(out, "// The time.\n2: service C { now() -> i64, wait(ns: i64) -> i64 }\n3: proc a(n: i64) -> i64 needs C\n4: proc b() -> i64\n");
+    let all = json(&["service.vow", "--symbols", "--json"]);
+    assert_eq!(all.get("symbols").items()[0].get("kind").as_str(), Some("service"));
+    let service = "`C`\nname: service C { now() -> i64, wait(ns: i64) -> i64 }\ncomment: The time.\ndeclared: service.vow:2:9\n";
+    for at in ["2:9", "3:29", "4:27"] {
+        assert_eq!(query(&["service.vow", "--at", at]).1, format!("service.vow:{at}: {service}"));
+    }
+    let wait = "`wait`\nname: C.wait(ns: i64) -> i64\ncomment: The time.\ndeclared: service.vow:2:27\n";
+    for at in ["2:27", "4:43"] {
+        assert_eq!(query(&["service.vow", "--at", at]).1, format!("service.vow:{at}: {wait}"));
+    }
+    let (_, out, _) = query(&["service.vow", "--at", "3:36"]);
+    let called = "`C.wait`\ntype: proc(ns: i64) -> i64\nname: C.wait(ns: i64) -> i64\ncomment: The time.\ndeclared: service.vow:2:27\n";
+    assert!(out.starts_with(&format!("service.vow:3:36: {called}")), "{out}");
+}
+
 /// The language reference shows what is really printed.
 #[test]
 fn the_reference_shows_real_answers() {

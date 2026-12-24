@@ -1,0 +1,94 @@
+// A fake of the service `http.Web` of std/http.vow, for tests: it answers from a list and keeps what it was
+// asked. `import "std/fake_http.vow";` The other fakes are in std/fake.vow, which does not need all of HTTP and TLS.
+//
+//     proc test.finds() -> Bool {
+//       let w = fake_http.new();
+//       fake_http.answer(w, 200, "found");
+//       let ok = provide http.Web = fake_http.web(w) { look("http://example.org/a") };
+//       let asked = fake_http.asked(w);
+//       fake_http.drop(w);
+//       let right = Str.eq(asked, "GET http://example.org/a\n");
+//       Str.drop(asked);
+//       ok && right
+//     }
+
+import "std/http.vow";
+import "std/list.vow";
+import "std/shared.vow";
+
+type fake_http.Asked : Own { asked(method: Str, url: Str, headers: http.Headers, body: Str) }
+
+// The answers that are still to be given, the next one first, and the requests so far, the last one first.
+type fake_http.Script : Own { script(answers: list.List(http.Reply), asked: list.List(fake_http.Asked)) }
+
+type fake_http.Web : Own { web(script: shared.Cell(fake_http.Script)) }
+
+proc fake_http.new() -> fake_http.Web {
+  fake_http.Web.web(shared.new(fake_http.Script, fake_http.Script.script(list.List.nil(http.Reply), list.List.nil(fake_http.Asked))))
+}
+
+proc fake_http.drop_reply(r: http.Reply) -> Unit { match r { ok(r) => http.drop_response(r), error(code) => Unit.unit } }
+
+proc fake_http.drop_asked(q: fake_http.Asked) -> Unit {
+  let asked(method, url, headers, body) = q;
+  Str.drop(method); Str.drop(url); http.drop_headers(headers); Str.drop(body)
+}
+
+proc fake_http.drop(w: fake_http.Web) -> Unit {
+  let web(script) = w;
+  shared.drop(fake_http.Script, script, proc(s: fake_http.Script) => {
+    let script(answers, asked) = s;
+    list.drain(http.Reply, answers, fake_http.drop_reply);
+    list.drain(fake_http.Asked, asked, fake_http.drop_asked)
+  })
+}
+
+// The next answer that was not given yet is `r`.
+proc fake_http.reply(ref w: fake_http.Web, r: http.Reply) -> Unit {
+  shared.use(fake_http.Script, http.Reply, Unit, w.script, r, proc(s: fake_http.Script, r: http.Reply) => {
+    let script(answers, asked) = s;
+    let answers = list.append(http.Reply, answers, list.List.cons(http.Reply, r, list.List.nil(http.Reply)));
+    shared.Did.did(fake_http.Script, Unit, fake_http.Script.script(answers, asked), Unit.unit)
+  })
+}
+
+// The next answer has this status and body, and no headers.
+proc fake_http.answer(ref w: fake_http.Web, status: i64, ref body: Str) -> Unit {
+  fake_http.reply(w, http.Reply.ok(http.Response.mk(status, http.Headers.nil, Str.clone(body))))
+}
+
+// `http.Web.request`: the next answer, and `io.refused()` when there is none left. The limits do not matter.
+proc fake_http.web.request(ref w: fake_http.Web, method: Str, ref url: Str, headers: http.Headers, body: Str, l: http.Limits) -> http.Reply {
+  let q = fake_http.Asked.asked(method, Str.clone(url), headers, body);
+  shared.use(fake_http.Script, fake_http.Asked, http.Reply, w.script, q, proc(s: fake_http.Script, q: fake_http.Asked) => {
+    let script(answers, asked) = s;
+    let asked = list.List.cons(fake_http.Asked, q, asked);
+    match answers {
+      nil => shared.Did.did(fake_http.Script, http.Reply, fake_http.Script.script(list.List.nil(http.Reply), asked), http.Reply.error(io.refused())),
+      cons(r, rest) => shared.Did.did(fake_http.Script, http.Reply, fake_http.Script.script(rest, asked), r),
+    }
+  })
+}
+
+// Takes out the requests so far, the first one first.
+proc fake_http.requests(ref w: fake_http.Web) -> list.List(fake_http.Asked) {
+  shared.use(fake_http.Script, Unit, list.List(fake_http.Asked), w.script, Unit.unit, proc(s: fake_http.Script, u: Unit) => {
+    let script(answers, asked) = s;
+    let none = list.List.nil(fake_http.Asked);
+    shared.Did.did(fake_http.Script, list.List(fake_http.Asked), fake_http.Script.script(answers, none), list.reverse(fake_http.Asked, asked))
+  })
+}
+
+// The same as text, `METHOD URL` on a line for each.
+proc fake_http.asked(ref w: fake_http.Web) -> Str {
+  loop (l: list.List(fake_http.Asked) = fake_http.requests(w), out: Str = "") -> Str {
+    match l {
+      nil => break(out),
+      cons(q, rest) => {
+        let out = std.push_newline(Str.concat(Str.push(Str.concat(out, q.method), ' '), q.url));
+        fake_http.drop_asked(q);
+        continue(rest, out)
+      },
+    }
+  }
+}

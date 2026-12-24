@@ -87,6 +87,7 @@ pub fn of_decl(d: &Decl) -> Vec<(String, Implied)> {
             vec![(name.name.clone(), Implied { params: n, facts: facts_at_end(&params) })]
         }
         Decl::TypeConst { .. } => Vec::new(),
+        Decl::Service { name, ops, .. } => ops.iter().map(|o| (format!("{}.{}", name.name, o.name.name), of_params(&o.params, 0))).collect(),
     }
 }
 
@@ -104,9 +105,10 @@ pub fn complete(d: &mut Decl, own: &[(String, Implied)], globals: &Globals, vis:
                 c.locals.truncate(mark);
             }
         }
-        Decl::Fn { params, ret, decreases, body, .. } => {
+        Decl::Fn { params, ret, decreases, body, needs, .. } => {
             c.params(params);
             c.expr(ret);
+            needs.iter_mut().flat_map(|n| &mut n.args).for_each(|a| c.expr(a));
             if let Some(m) = decreases {
                 c.expr(m);
             }
@@ -118,6 +120,15 @@ pub fn complete(d: &mut Decl, own: &[(String, Implied)], globals: &Globals, vis:
         }
         Decl::TypeConst { params, .. } => c.params(params),
         Decl::Axiom { ty, .. } => c.expr(ty),
+        Decl::Service { params, ops, .. } => {
+            c.params(params);
+            for op in ops {
+                let mark = c.locals.len();
+                c.params(&mut op.params);
+                c.expr(&mut op.ret);
+                c.locals.truncate(mark);
+            }
+        }
     }
 }
 
@@ -278,6 +289,16 @@ impl Completer<'_> {
                 }
             }
             ExprKind::Rename { names, body } => self.scoped(names.iter().map(|(id, _)| id.name.clone()), body),
+            ExprKind::Provide(p) => {
+                for g in &mut p.given {
+                    g.service.args.iter_mut().for_each(|a| self.expr(a));
+                    match &mut g.by {
+                        By::Ops(ops) => ops.iter_mut().for_each(|o| self.scoped(o.params.iter().map(|p| p.name.clone()), &mut o.body)),
+                        By::Named(_, args) => args.iter_mut().for_each(|a| self.expr(a)),
+                    }
+                }
+                self.expr(&mut p.body);
+            }
             ExprKind::If { cond, with_name, then_, else_ } => {
                 self.expr(cond);
                 for e in [then_, else_] {

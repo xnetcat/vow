@@ -1470,3 +1470,10 @@ proc http.serve_secure_with(
 ) -> io.Done {
   http.serve_as(C, S, l, http.Front.secure(id), threads, limits, c, make, answer, free)
 }
+
+// ----- As a service (LANGUAGE.md 5.10) -----
+
+// For what asks other servers. In a test `fake_http.web` of std/fake_http.vow answers from a list and keeps what it was asked.
+service http.Web {
+  request(method: Str, ref url: Str, headers: http.Headers, body: Str, l: http.Limits) -> http.Reply = http.request,
+}

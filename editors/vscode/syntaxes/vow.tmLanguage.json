@@ -81,7 +81,15 @@
     },
     "contextual": {
       "patterns": [
-        { "name": "keyword.control.concurrency.vow", "match": "\\bpar(?=\\s+let\\b)|\\bspawn(?=\\s+[A-Za-z_])" }
+        { "name": "keyword.control.concurrency.vow", "match": "\\bpar(?=\\s+let\\b)|\\bspawn(?=\\s+[A-Za-z_])" },
+        {
+          "match": "\\b(service)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+          "captures": {
+            "1": { "name": "storage.type.service.vow" },
+            "2": { "name": "entity.name.type.service.vow" }
+          }
+        },
+        { "name": "keyword.control.service.vow", "match": "\\b(?:needs|provide)(?=\\s+[A-Za-z_])" }
       ]
     },
     "names": {

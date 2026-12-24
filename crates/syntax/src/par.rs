@@ -118,6 +118,8 @@ impl Walk<'_, '_> {
             | ExprKind::Bool(_)
             | ExprKind::Type(_)
             | ExprKind::Hole
+            // `services` has replaced it.
+            | ExprKind::Provide(_)
             | ExprKind::Str(_)
             | ExprKind::Own
             | ExprKind::Auto

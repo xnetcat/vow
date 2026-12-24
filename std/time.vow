@@ -167,3 +167,12 @@ fn time.http_date(ns: i64) -> Str {
   Str.drop(zone);
   s
 }
+
+// ----- As a service (LANGUAGE.md 5.10) -----
+
+// For what asks for the time or waits: a test gives it another clock, such as `fake.clock` of std/fake.vow.
+service time.Clock {
+  now() -> i64 = time.now,
+  monotonic() -> i64 = time.monotonic,
+  sleep(ns: i64) -> io.Done = time.sleep,
+}

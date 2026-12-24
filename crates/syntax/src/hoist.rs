@@ -24,8 +24,7 @@
 //! Proc calls and loops in positions that must be pure are reported as `E1010` instead.
 
 use crate::ast::*;
-use crate::codes;
-use crate::{Globals, Vis};
+use crate::{codes, services, Globals, Vis};
 use vow_core::builtins::{GlobalKind, PROC, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL};
 use vow_core::{Diag, FnKind, Span};
 
@@ -190,11 +189,21 @@ impl<'a> Hoister<'a> {
         self.scope.push((name.name.clone(), ty.is_some_and(is_proc_type)));
     }
 
+    /// Whether the variable `name` was declared with a `proc` type.
+    fn is_proc_variable(&self, name: &str) -> bool {
+        self.scope.iter().rev().find(|(m, _)| m == name).is_some_and(|(_, p)| *p)
+    }
+
+    /// Binds other names for variables, each with the variable that it means.
+    fn bind_aliases(&mut self, names: &[(Ident, String)]) {
+        let new: Vec<_> = names.iter().map(|(id, of)| (id.name.clone(), self.is_proc_variable(of))).collect();
+        self.scope.extend(new);
+    }
+
     /// Binds the name of a `let`. Without a type it has a proc type when it is another name
     /// for a variable that does.
     fn bind_let(&mut self, name: &Ident, ty: Option<&Expr>, val: &Expr) {
-        let known = |n: &str| self.scope.iter().rev().find(|(m, _)| m == n).is_some_and(|(_, p)| *p);
-        let alias = matches!((ty, &val.kind), (None, ExprKind::Name(n)) if known(n));
+        let alias = matches!((ty, &val.kind), (None, ExprKind::Name(n)) if self.is_proc_variable(n));
         self.scope.push((name.name.clone(), alias || ty.is_some_and(is_proc_type)));
     }
 
@@ -220,7 +229,7 @@ impl<'a> Hoister<'a> {
         let ExprKind::Name(path) = &callee.kind else {
             return None;
         };
-        match path.as_str() {
+        match path.strip_prefix("%.").unwrap_or(path) {
             SPECIAL_EQ_ELIM => Some(Special::EqElim),
             SPECIAL_EQ if !self.is_local(path) => Some(Special::Eq),
             SPECIAL_REFL if !self.is_local(path) => Some(Special::Refl),
@@ -260,8 +269,9 @@ impl<'a> Hoister<'a> {
                         g.span,
                         format!(
                             "proc call not allowed in {}: expected a pure expression, found a call \
-                             to proc `{name}`",
-                            ctx.describe()
+                             to proc `{}`",
+                            ctx.describe(),
+                            services::shown(name)
                         ),
                     ));
                 }
@@ -285,10 +295,12 @@ impl<'a> Hoister<'a> {
             ExprKind::Neg { operand, .. } | ExprKind::Not { operand, .. } => self.forbid(operand, ctx),
             ExprKind::Rename { names, body } => {
                 let mark = self.scope.len();
-                self.scope.extend(names.iter().map(|(id, _)| (id.name.clone(), false)));
+                self.bind_aliases(names);
                 self.forbid(body, ctx);
                 self.scope.truncate(mark);
             }
+            // `services` has replaced it.
+            ExprKind::Provide(_) => {}
             ExprKind::Pi { binder, dom, cod } => {
                 self.forbid(dom, ctx);
                 let name = binder.as_ref().map_or("_", |(_, id)| id.name.as_str());
@@ -520,10 +532,10 @@ impl<'a> Hoister<'a> {
                 operand: Box::new(self.expr(*operand, out, Pos::Inner)),
             },
             ExprKind::Logic { and, ops, operands } => return self.logic(and, ops, operands, span, out),
-            // Only ever the body of an arm or a branch, so nothing is moved out of it.
+            // Only ever the body of an arm, a branch or a lambda, so nothing is moved out of it.
             ExprKind::Rename { names, body } => {
                 let mark = self.scope.len();
-                self.scope.extend(names.iter().map(|(id, _)| (id.name.clone(), false)));
+                self.bind_aliases(&names);
                 let body = Box::new(self.seq_point(*body, pos == Pos::Tail));
                 self.scope.truncate(mark);
                 ExprKind::Rename { names, body }

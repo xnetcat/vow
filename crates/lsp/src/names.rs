@@ -24,9 +24,19 @@ pub enum SiteKind {
     Proc,
     Axiom,
     Constructor,
+    Service,
+    /// Of a service.
+    Operation,
     /// What a word of a `derive` clause stands for, declared at that word: the text says no more
     /// than the name. If it is not `certain`, it depends on the type whether there is such a one.
     Derived { certain: bool },
+}
+
+impl SiteKind {
+    /// Whether it is written inside of the declaration of its owner, by the last part of its name.
+    pub fn is_member(self) -> bool {
+        matches!(self, SiteKind::Constructor | SiteKind::Operation)
+    }
 }
 
 /// The functions that `word` writes for a type `T`, after `T.`, and whether that is certain
@@ -57,14 +67,15 @@ pub struct Clause {
 /// Where a global name is declared.
 #[derive(Clone, Debug)]
 pub struct Site {
-    /// The full name, `TYPE.NAME` for a constructor.
+    /// The full name, `TYPE.NAME` for a constructor and `SERVICE.NAME` for an operation.
     pub name: String,
     pub kind: SiteKind,
     /// The bytes of the name as it is written there.
     pub at: Range<usize>,
     /// Its declaration, by index in [`Names::items`].
     pub item: usize,
-    /// The bytes of the declaration, or of the constructor with its fields.
+    /// The bytes of the declaration, or of the constructor with its fields or the operation with its
+    /// type.
     pub whole: Range<usize>,
 }
 
@@ -99,6 +110,8 @@ pub enum UseKind {
     Field,
     /// A constructor in a pattern.
     Constructor,
+    /// An operation that a `provide` gives. The path is the full name, the parts are only the last.
+    Operation,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,6 +153,12 @@ pub struct Names {
     pub uses: Vec<Use>,
     pub matches: Vec<Match>,
     pub clauses: Vec<Clause>,
+    /// The bytes of `needs` and `provide`, where these are no names.
+    pub words: Vec<Range<usize>>,
+    /// The bytes of the names of services after these.
+    pub services: Vec<Range<usize>>,
+    /// The bytes between the braces of what a `provide` gives.
+    pub given: Vec<Range<usize>>,
     /// The paths of the imports and their bytes, with the quotes.
     pub imports: Vec<(String, Range<usize>)>,
     declared: HashMap<String, usize>,
@@ -149,13 +168,14 @@ impl Names {
     pub fn of(text: Rc<str>) -> Names {
         let tokens = tokens(&text);
         let items = items(&tokens);
-        let mut out = Names { text, items: items.clone(), sites: Vec::new(), binders: Vec::new(), uses: Vec::new(), matches: Vec::new(), clauses: Vec::new(), imports: Vec::new(), declared: HashMap::new(), tokens: Vec::new() };
+        let mut out = Names { text, items: items.clone(), sites: Vec::new(), binders: Vec::new(), uses: Vec::new(), matches: Vec::new(), clauses: Vec::new(), words: Vec::new(), services: Vec::new(), given: Vec::new(), imports: Vec::new(), declared: HashMap::new(), tokens: Vec::new() };
         for (i, item) in items.iter().enumerate() {
             let kind = match item.kind {
                 outline::Kind::Type => SiteKind::Type,
                 outline::Kind::Fn => SiteKind::Fn,
                 outline::Kind::Proc => SiteKind::Proc,
                 outline::Kind::Axiom => SiteKind::Axiom,
+                outline::Kind::Service => SiteKind::Service,
             };
             if let Some((name, at)) = &item.name {
                 out.site(Site { name: name.clone(), kind, at: at.clone(), item: i, whole: item.span.clone() });
@@ -226,7 +246,17 @@ impl Names {
         lines.join("\n")
     }
 
-    /// The declaration `item` without its body, and a type with its constructors.
+    /// How `site` is declared, on its own: a member without the rest of its owner.
+    pub fn declaration(&self, site: &Site) -> String {
+        let own = &self.text[site.whole.clone()];
+        match site.kind {
+            SiteKind::Constructor => own.to_string(),
+            SiteKind::Operation => format!("{}{own}", site.name.strip_suffix(&self.text[site.at.clone()]).unwrap_or_default()),
+            _ => self.signature(site.item).to_string(),
+        }
+    }
+
+    /// The declaration `item` without its body, and a type or a service with what it has.
     pub fn signature(&self, item: usize) -> &str {
         let item = &self.items[item];
         let body = matches!(item.kind, outline::Kind::Fn | outline::Kind::Proc);
@@ -327,6 +357,9 @@ impl Scan<'_> {
         if self.tok() == &Tok::LParen {
             self.params(Role::Parameter);
         }
+        if item.kind == outline::Kind::Service && self.tok() == &Tok::LBrace {
+            self.operations();
+        }
         let mut constructors = item.kind == outline::Kind::Type;
         while self.i < self.end {
             let start = self.i;
@@ -339,11 +372,139 @@ impl Scan<'_> {
                     }
                 }
                 Tok::LBrace => self.block(),
+                Tok::Ident(_) if item.kind == outline::Kind::Proc && self.word(0, "needs") && matches!(self.ahead(1), Tok::Ident(_)) => self.needs(),
                 _ => self.expr(true),
             }
             self.i += usize::from(self.i == start);
         }
         self.leave(0);
+    }
+
+    /// `needs S, T(A)`.
+    fn needs(&mut self) {
+        self.contextual();
+        while matches!(self.tok(), Tok::Ident(_)) {
+            self.service();
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+    }
+
+    /// A word that is no name here.
+    fn contextual(&mut self) {
+        self.out.words.push(range(&self.tokens[self.i]));
+        self.i += 1;
+    }
+
+    /// The name of a service and its arguments. Returns the name.
+    fn service(&mut self) -> String {
+        let count = self.out.uses.len();
+        let name = self.unhidden();
+        self.out.services.extend(self.out.uses.get(count).map(Use::at));
+        name
+    }
+
+    /// A name that no variable hides, and arguments. Returns the name.
+    fn unhidden(&mut self) -> String {
+        let count = self.out.uses.len();
+        self.path(UseKind::Path { variable: None });
+        let mut name = String::new();
+        if let Some(u) = self.out.uses[count..].first_mut() {
+            u.kind = UseKind::Path { variable: None };
+            name.clone_from(&u.path);
+        }
+        if self.eat(&Tok::LParen) {
+            self.list();
+        }
+        name
+    }
+
+    /// The `{ op(x: A) -> R = p, .. }` of a service.
+    fn operations(&mut self) {
+        self.i += 1;
+        let owner = self.out.items[self.item].name.clone().map(|n| n.0).unwrap_or_default();
+        while !matches!(self.tok(), Tok::RBrace | Tok::Eof) {
+            let Tok::Ident(name) = self.tok() else {
+                self.i += 1;
+                continue;
+            };
+            let (name, at) = (format!("{owner}.{name}"), range(&self.tokens[self.i]));
+            self.i += 1;
+            let index = self.out.sites.len();
+            self.out.site(Site { name, kind: SiteKind::Operation, at: at.clone(), item: self.item, whole: at });
+            let mark = self.visible.len();
+            if self.tok() == &Tok::LParen {
+                self.params(Role::Parameter);
+            }
+            if self.eat(&Tok::Arrow) {
+                self.expr(false);
+            }
+            self.leave(mark);
+            if self.eat(&Tok::Assign) && matches!(self.tok(), Tok::Ident(_)) {
+                self.path(UseKind::Path { variable: None });
+            }
+            self.out.sites[index].whole.end = self.before();
+        }
+        self.eat(&Tok::RBrace);
+    }
+
+    /// `provide S { op(x) => e, .. }, T = m(a) { .. }`, as far as it is there.
+    fn provide(&mut self) {
+        self.contextual();
+        while matches!(self.tok(), Tok::Ident(_)) {
+            let service = self.service();
+            if self.eat(&Tok::Assign) {
+                if matches!(self.tok(), Tok::Ident(_)) {
+                    self.unhidden();
+                }
+            } else if self.tok() == &Tok::LBrace {
+                self.given(&service);
+            }
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        if self.tok() == &Tok::LBrace {
+            self.block();
+        }
+    }
+
+    /// `{ op(x) => e, .. }` for `service`.
+    fn given(&mut self, service: &str) {
+        self.depth += 1;
+        self.i += 1;
+        let from = self.before();
+        while !matches!(self.tok(), Tok::RBrace | Tok::Eof) && self.depth < MAX_DEPTH {
+            let start = self.i;
+            if let Tok::Ident(name) = self.tok() {
+                let (path, parts) = (format!("{service}.{name}"), vec![range(&self.tokens[start])]);
+                self.out.uses.push(Use { kind: UseKind::Operation, path, parts });
+                self.i += 1;
+                let mark = self.visible.len();
+                let mut names = Vec::new();
+                if self.eat(&Tok::LParen) {
+                    while matches!(self.tok(), Tok::Ident(_) | Tok::Comma) {
+                        if self.tok() != &Tok::Comma {
+                            names.push(self.i);
+                        }
+                        self.i += 1;
+                    }
+                    self.eat(&Tok::RParen);
+                }
+                if self.eat(&Tok::FatArrow) {
+                    for n in names {
+                        self.bind(n, Role::Parameter);
+                    }
+                    self.expr(false);
+                }
+                self.leave(mark);
+            }
+            self.i += usize::from(self.i == start);
+        }
+        self.out.given.push(from..self.here());
+        self.eat(&Tok::RBrace);
+        self.depth -= 1;
     }
 
     /// `(mult x: T, ..)`, whose variables stay in scope. Something else in the brackets is an
@@ -470,6 +631,10 @@ impl Scan<'_> {
                 }
                 Tok::Loop => {
                     self.loop_();
+                    expect = false;
+                }
+                Tok::Ident(_) if self.word(0, "provide") && matches!(self.ahead(1), Tok::Ident(_)) => {
+                    self.provide();
                     expect = false;
                 }
                 Tok::Ident(_) => {

@@ -13,6 +13,7 @@ pub enum Kind {
     Fn,
     Proc,
     Axiom,
+    Service,
 }
 
 impl Kind {
@@ -22,6 +23,7 @@ impl Kind {
             Kind::Fn => "fn",
             Kind::Proc => "proc",
             Kind::Axiom => "axiom",
+            Kind::Service => "service",
         }
     }
 }
@@ -75,6 +77,8 @@ fn start(tokens: &[Token], i: usize) -> Option<(Kind, usize)> {
         // A keyword without the rest is a declaration that is being written.
         Tok::Export | Tok::Extern | Tok::Builtin => Some(kind(i + 1).map_or((Kind::Fn, i), |k| (k, i + 1))),
         Tok::Type | Tok::Axiom => kind(i).map(|k| (k, i)),
+        // `service` can be a name elsewhere, but not before another one.
+        Tok::Ident(ref w) if w == "service" && matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => Some((Kind::Service, i)),
         Tok::Fn | Tok::Proc if matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => kind(i).map(|k| (k, i)),
         _ => None,
     }
@@ -182,6 +186,18 @@ mod tests {
         let open = "rec { proc a() -> i64 { b(";
         assert_eq!(shown(&format!("{open} fn c() -> i64 {{ 1 }}")), [("a", "proc a() -> i64 { b(", open), ("c", "fn c() -> i64 { 1 }", "")].map(own));
         assert_eq!(shown("rec {").len() + shown("rec").len() + shown("rec { proc").len(), 0);
+    }
+
+    #[test]
+    fn a_service_is_a_declaration_and_its_word_a_name() {
+        let text = "proc a(service: i64) -> i64 needs b.S { service } service b.S { now() -> i64 = a } proc c() -> i64 { 1 } service";
+        let found: Vec<_> = items(&vow_syntax::tokens(text)).into_iter().map(|i| (i.kind, text[i.span].to_string())).collect();
+        let want = [
+            (Kind::Proc, "proc a(service: i64) -> i64 needs b.S { service }"),
+            (Kind::Service, "service b.S { now() -> i64 = a }"),
+            (Kind::Proc, "proc c() -> i64 { 1 } service"),
+        ];
+        assert_eq!(found, want.map(|(k, t)| (k, t.to_string())));
     }
 
     #[test]

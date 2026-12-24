@@ -449,3 +449,16 @@ fn fs.join(ref dir: Str, ref name: Str) -> Str {
     Str.concat(s, name)
   }
 }
+
+// ----- As a service (LANGUAGE.md 5.10) -----
+
+// Whole files by their path. In a test `fake.files` of std/fake.vow keeps them in memory.
+service fs.Files {
+  read(ref path: Str) -> io.Text = fs.read,
+  write(ref path: Str, ref s: Str) -> io.Done = fs.write,
+  append(ref path: Str, ref s: Str) -> io.Done = fs.append_text,
+  exists(ref path: Str) -> Bool = fs.exists,
+  remove(ref path: Str) -> io.Done = fs.remove,
+  rename(ref from: Str, ref to: Str) -> io.Done = fs.rename,
+  list(ref path: Str) -> fs.Names = fs.list,
+}

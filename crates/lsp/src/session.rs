@@ -272,7 +272,7 @@ impl Session {
             }
             let item = &file.names.items[site.item];
             let comment = file.names.comment_above(item.span.start);
-            let code = file.names.signature(site.item).to_string();
+            let code = if site.kind == SiteKind::Operation { file.names.declaration(site) } else { file.names.signature(site.item).to_string() };
             return Ok(Some(Hover { range: found.at.clone(), code, declaration: true, comment }));
         }
         let Some(binder) = view.binder(target) else { return Ok(None) };
@@ -495,29 +495,25 @@ impl Session {
     pub fn symbols(names: &Names) -> Vec<Symbol> {
         let mut out: Vec<Symbol> = Vec::new();
         for site in &names.sites {
-            let constructor = site.kind == SiteKind::Constructor;
+            let member = site.kind.is_member();
             let derived = matches!(site.kind, SiteKind::Derived { .. });
             if site.kind == (SiteKind::Derived { certain: false }) {
                 continue;
             }
-            let signature = match site.kind {
-                SiteKind::Constructor => &names.text[site.whole.clone()],
-                SiteKind::Derived { .. } => "derive",
-                _ => names.signature(site.item),
-            };
+            let signature = if derived { "derive".to_string() } else { names.declaration(site) };
             let symbol = Symbol {
                 name: site.name.clone(),
                 kind: site.kind,
                 constructors: 0,
-                signature: one_line(signature),
-                comment: if constructor || derived { String::new() } else { names.comment_above(site.whole.start) },
+                signature: one_line(&signature),
+                comment: if member || derived { String::new() } else { names.comment_above(site.whole.start) },
                 at: site.at.clone(),
                 whole: site.whole.clone(),
                 children: Vec::new(),
             };
             match out.last_mut() {
-                Some(ty) if constructor || derived => {
-                    ty.constructors += usize::from(constructor);
+                Some(ty) if member || derived => {
+                    ty.constructors += usize::from(site.kind == SiteKind::Constructor);
                     ty.children.push(symbol);
                 }
                 _ => out.push(symbol),

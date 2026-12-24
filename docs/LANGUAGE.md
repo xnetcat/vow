@@ -71,12 +71,15 @@ Contents: 1 design rules, 2 lexical structure, 3 grammar, 4 modules and packages
 ```text
 file     := import* (decl | group)*
 import   := "import" STRING ";"
-decl     := type_decl | fn_decl | axiom_decl | extern_decl | builtin_decl
+decl     := type_decl | fn_decl | service_decl | axiom_decl | extern_decl | builtin_decl
 group    := "rec" "{" ("export"? "proc" ..)+ "}"          each member as in fn_decl
 type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" ("derive" "(" IDENT,+ ")")?
 ctor         := IDENT ("(" param,+ ")")?
 sort         := "Type" ("(" INT ")")? | "Own"
-fn_decl      := "export"? ("fn" | "proc") path "(" param,* ")" "->" expr ("decreases" expr)? block
+fn_decl      := "export"? ("fn" | "proc") path "(" param,* ")" "->" expr ("needs" need,+)? ("decreases" expr)? block
+service_decl := "service" path params? "{" op,* "}"
+op           := IDENT "(" param,* ")" "->" expr ("=" path)?
+need         := path ("(" expr,+ ")")?
 axiom_decl   := "axiom" path ":" expr ";"
 extern_decl  := "extern" "proc" path "(" param,* ")" "->" expr "=" STRING STRING ";"
 builtin_decl := "builtin" ("fn" | "proc") path "(" param,* ")" "->" expr ";"
@@ -88,8 +91,8 @@ path         := IDENT ("." IDENT)*
 
 `decreases` is allowed on a `fn` only. `ref` is allowed on a parameter of a `fn`, `proc`, `extern`
 or `builtin`, of a lambda and of a function type, not on a constructor field or a loop variable.
-`builtin` declarations are accepted only in the standard library (`E1012`). `rec` and `derive` are words with a
-meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9.
+`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `service` and `needs` are words with a
+meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10.
 
 ### 3.2 Expressions
 
@@ -100,7 +103,7 @@ expr     := "(" param,+ ")" "->" expr              // dependent function type
 unary    := ("-" | "!") unary | postfix
 postfix  := primary ( "(" expr,* ")" | "." IDENT )*
 primary  := INT | FLOAT | BYTE | STRING | "true" | "false" | path | "Type" ("(" INT ")")?
-          | "Own" | "?" | "auto" | "(" expr ")" | block | match | if | loop | lambda
+          | "Own" | "?" | "auto" | "(" expr ")" | block | match | if | loop | lambda | provide
           | "continue" "(" expr,* ")" | "break" "(" expr ")"
 lambda   := "fn" "(" param,+ ")" "=>" expr
 block    := "{" stmt* expr? "}"
@@ -112,13 +115,15 @@ stmt     := "ghost"? "let" IDENT (":" expr)? "=" expr ";"
 match    := "match" expr ("as" IDENT)? ("with" IDENT)? ("returns" expr)? "{" arm,* "}"
 arm      := pattern "=>" expr
 if       := "if" expr ("with" IDENT)? block ("else" (block | if))?
+provide  := "provide" (need "{" given,* "}" | need "=" path ("(" expr,* ")")?),+ block
+given    := IDENT "(" IDENT,* ")" "=>" expr
 loop     := "loop" "(" loop_var,* ")" "->" expr block
 loop_var := IDENT ":" expr "=" expr | "ghost" IDENT ":" expr ("=" expr)?
 ```
 
 A `(` starts a dependent function type exactly when it is followed by `ghost IDENT :`,
-`ref IDENT :` or `IDENT :`. An `if`, `match`, `loop` or block that is a statement needs no `;`, and
-an arm that ends with `}` no `,`.
+`ref IDENT :` or `IDENT :`. An `if`, `match`, `loop`, `provide` or block that is a statement needs no `;`, and
+an arm that ends with `}` no `,`. `provide` is a word with a meaning only before a name (5.10).
 
 ### 3.3 Operators
 
@@ -302,7 +307,7 @@ may contain `builtin` declarations; its axioms count as library laws.
 The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,
 `ordmap`, `encoding`, `url`, `regex`, `csv`, `gzip`, `bigint`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`
 ([`LIBRARY.md`](LIBRARY.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
-([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `shared`, `par`
+([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `shared`, `par`
 ([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)).
 
 ### 4.3 Packages
@@ -796,6 +801,62 @@ be *used only by what runs*: a proof that calls a member would take the result w
 `rec { proc a() -> std.Empty { b() } proc b() -> std.Empty { a() } }`, which is accepted, would prove anything. No proc call is a
 term (6.5), so there is none. And *no member may count as checked before all are*, for the kernel, for the second checker and in the
 cache, where the group is one entry and what calls a member depends on all of them.
+
+### 5.10 Services
+
+What a proc does to the world outside, reading a clock or a file, can stand in its signature and be given by its
+caller. A `service` lists operations; `needs` says that a proc uses it; `provide` says for a block what carries it out.
+
+```vow
+import "std/shared.vow";
+import "std/time.vow";
+
+// After `=` the proc that really does it. An operation need not have one.
+service Clock { now() -> i64 = time.now, sleep(ns: i64) -> io.Done = time.sleep }
+
+// How long `n` pauses take.
+proc pauses(n: i64) -> i64 needs Clock {
+  let start = Clock.now();
+  loop (i: i64 = 0) -> Unit { if i < n { Clock.sleep(1000000000); continue(i + 1) } else { break(Unit.unit) } };
+  Clock.now() - start
+}
+
+proc move(ref at: shared.Cell(i64), ns: i64) -> i64 {
+  shared.use(i64, i64, i64, at, ns, proc(t: i64, ns: i64) => shared.Did.did(i64, i64, t + ns, t + ns))
+}
+
+// Takes no time: this clock moves when somebody sleeps.
+proc test.pauses() -> Bool {
+  let at = shared.new(i64, 0);
+  let spent = provide Clock { now() => move(at, 0), sleep(ns) => { move(at, ns); io.Done.ok } } { pauses(3600) };
+  shared.drop(i64, at, proc(t: i64) => Unit.unit);
+  spent == 3600000000000
+}
+
+// `main` gets the real operations.
+proc main() -> i64 needs Clock { if pauses(0) < 0 { 1 } else { 0 } }
+```
+
+1. **`service S { op(x: A) -> R = p, .. }`** declares `S` and its operations. Parameters may be `ghost`, `ref` and mentioned by later
+   types, as in a proc. `S(T: Own)` has parameters, which each `needs` and `provide` gives: `needs Store(Str)`. A type
+   after `=` that does not fit is an error here.
+2. **`needs S, T(A)`** after the result type of a proc. In its body `S.op(..)` is a call like that of any proc, with all its
+   arguments but the facts (3.6), and `S.op` alone a function of proc type (5.5). Services in a `fn` are `E1055`.
+3. **A call of a proc that needs `S`** passes on what the caller has: what the nearest `provide S` around the call gives, or else what its own
+   `needs S` got. Without either it is `E1050`, which names the calls down to the operation. A proc with `needs` can only be called
+   (`E1056`): where a function is wanted, a lambda that calls it takes the service from around it. So a need cannot get lost.
+4. **`provide S { op(x) => e, .. } { body }`** is an expression with the value of `body`. It gives every operation once, with names for all of its
+   parameters (`E1053`); the types are those of the service. An operation `e` sees what is around the `provide`, and may use
+   the same service from there. It may borrow what is around it, for as long as `body` runs (7.2, rule 9), which is how a fake keeps state.
+5. **`provide S = m(a, b) { body }`** gives `m.op(a, b, x, ..)` for each `op(x, ..)`, for operations that somebody has written already. The
+   standard library has them for tests (`std/fake.vow`). Several services are given at once with commas between them; none of these sees another.
+6. **Where nobody calls.** `main`, an `export`ed proc and a test (`proc test.NAME() -> Bool`) may need only services whose every operation
+   has a real one (`E1054`), and get those. No other proc can call one of them that `needs` something (`E1056`).
+7. **Names.** The real operations are procs with the names `S.op`, and `S` is taken too. Outside of `needs` and `provide` `S` means nothing (`E1051`).
+
+A service is a way to write parameters. `needs S` adds one of proc type for each operation, and `provide` names lambdas; the
+parser's output has nothing else, so no rule of the checkers is about services, and `vow expand` shows what is left. At run time function
+arguments are compiled away (5.5): a program that uses real operations through services has the same machine code as one that calls the procs.
 
 ## 6. Terms and typing
 
@@ -1564,7 +1625,7 @@ vow query prog.vow --at 6:18
 prog.vow:6:18: `list.len(i64, l)`
 type: i64
 name: fn list.len(ghost T: Own, ref l: list.List(T)) -> i64
-declared: std/list.vow:44:4
+declared: std/list.vow:45:4
 scope:
   ref l: list.List(i64)
   least: i64
@@ -1645,6 +1706,13 @@ code is missing here):
 | `E1042` | A field whose type has no name to call a function by, such as a function type |
 | `E1043` | `derive (json)` for a type with a ghost field that reading could not prove |
 | `E1044` | A `rec` group with something in it that is no proc, or with nothing in it |
+| `E1050` | An operation of a service, or a proc that needs one, where nothing gives it; says who calls whom |
+| `E1051` | A name after `needs` or `provide` that is no service, or a service where a value or a type is expected |
+| `E1052` | A service with the wrong number of arguments, or twice in one `needs` or `provide` |
+| `E1053` | A `provide` that does not give every operation of its service exactly once, with its parameters |
+| `E1054` | `needs` on `main`, an `export` or a test for a service with an operation that no proc carries out |
+| `E1055` | `needs` on a `fn`, or an operation of a service in one |
+| `E1056` | A proc with `needs` as a function value, or a call of one that is started from outside |
 | `E2001` | A hole `?`; lists the goal and the variables in scope |
 | `E2002` | Type mismatch; notes give the expected and actual types in normal form |
 | `E2003` | A de Bruijn index outside the variables in scope |

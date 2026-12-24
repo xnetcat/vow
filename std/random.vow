@@ -74,3 +74,11 @@ fn random.below(n: i64, rng: random.Rng, ghost pos: Eq(Bool, 0 < n, true)) -> ra
     if r < n { random.Below.mk(n, r, rng) } else { random.Below.mk(n, 0, rng) }
   } else { random.Below.mk(n, 0, rng) }
 }
+
+// ----- As a service (LANGUAGE.md 5.10) -----
+
+// For what draws a seed, a key or an id. In a test `fake.random` of std/fake.vow gives the same ones each time.
+service random.Random {
+  seed() -> io.Value = random.seed,
+  fill(n: i64, b: Bytes(n)) -> io.Filled(n) = random.fill,
+}
