@@ -1,0 +1,807 @@
+// What must hold for the modules of the library that hold data and count (docs/LIBRARY.md, sections 3 and 4): the
+// tables against a plain list, the numbers against `i64` and against each other. `properties.rs` runs this with more
+// cases than usual.
+import "std/bigint.vow";
+import "std/calendar.vow";
+import "std/decimal.vow";
+import "std/deque.vow";
+import "std/gen.vow";
+import "std/heap.vow";
+import "std/intmap.vow";
+import "std/intset.vow";
+import "std/map.vow";
+import "std/option.vow";
+import "std/ordmap.vow";
+import "std/path.vow";
+import "std/semver.vow";
+import "std/sort.vow";
+import "std/table.vow";
+import "std/text.vow";
+import "std/uuid.vow";
+import "std/vec.vow";
+
+// ----- A list as the model of a map -----
+
+type Pair { pair(k: i64, v: i64) }
+
+// `fill` and `clear` make maps that are large enough for the nodes and slots of the real ones to be split and joined.
+type Do { set(k: i64, v: i64), remove(k: i64), fill(k: i64, n: i64), clear(k: i64, n: i64) } derive (show)
+
+proc Do.gen(ref t: gen.Tape) -> gen.Of(Do) {
+  let what = gen.below(t, 6);
+  let k = gen.below(t, 200);
+  gen.Of.made(Do, match what {
+    0 => Do.set(k, gen.below(t, 10)),
+    1 => Do.set(k, gen.below(t, 10)),
+    2 => Do.remove(k),
+    3 => Do.remove(k),
+    4 => Do.fill(k, gen.below(t, 200)),
+    _ => Do.clear(k, gen.below(t, 200)),
+  })
+}
+
+proc run_of(out: vec.Vec(Pair), k: i64, n: i64, v: i64) -> vec.Vec(Pair) {
+  loop (j: i64 = 0, out: vec.Vec(Pair) = out) -> vec.Vec(Pair) {
+    if j < n { continue(j + 1, vec.push(Pair, out, Pair.pair(k + j, v))) } else { break(out) }
+  }
+}
+
+// The steps one by one; `v < 0` takes the key away.
+proc steps(ref todo: vec.Vec(Do)) -> vec.Vec(Pair) {
+  loop (i: i64 = 0, out: vec.Vec(Pair) = vec.new(Pair), ghost lo: Eq(Bool, 0 <= i, true)) -> vec.Vec(Pair) {
+    if i < vec.len(Do, todo) {
+      continue(i + 1, match vec.at(Do, todo, i) {
+        set(k, v) => vec.push(Pair, out, Pair.pair(k, v)),
+        remove(k) => vec.push(Pair, out, Pair.pair(k, -1)),
+        fill(k, n) => run_of(out, k, n, 1),
+        clear(k, n) => run_of(out, k, n, -1),
+      })
+    } else {
+      break(out)
+    }
+  }
+}
+
+// Where the key is, or -1.
+proc place(ref m: vec.Vec(Pair), k: i64) -> i64 {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < vec.len(Pair, m) {
+      let x = vec.at(Pair, m, i);
+      if x.k == k { break(i) } else { continue(i + 1) }
+    } else {
+      break(-1)
+    }
+  }
+}
+
+proc look(ref m: vec.Vec(Pair), k: i64) -> i64 {
+  let i = place(m, k);
+  if 0 <= i && i < vec.len(Pair, m) { vec.at(Pair, m, i).v } else { -1 }
+}
+
+proc model(m: vec.Vec(Pair), x: Pair) -> vec.Vec(Pair) {
+  let i = place(m, x.k);
+  if 0 <= i && i < vec.len(Pair, m) {
+    if x.v < 0 { let removed(rest, old) = vec.remove(Pair, m, i); rest } else { vec.set(Pair, m, i, x) }
+  } else if x.v < 0 { m } else { vec.push(Pair, m, x) }
+}
+
+// The least key that is at least `k`, or -1.
+proc least_from(ref m: vec.Vec(Pair), k: i64) -> i64 {
+  loop (i: i64 = 0, best: i64 = -1, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < vec.len(Pair, m) {
+      let x = vec.at(Pair, m, i);
+      continue(i + 1, if k <= x.k && (best < 0 || x.k < best) { x.k } else { best })
+    } else {
+      break(best)
+    }
+  }
+}
+
+// The largest key that is at most `k`, or -1.
+proc most_to(ref m: vec.Vec(Pair), k: i64) -> i64 {
+  loop (i: i64 = 0, best: i64 = -1, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < vec.len(Pair, m) {
+      let x = vec.at(Pair, m, i);
+      continue(i + 1, if x.k <= k && best < x.k { x.k } else { best })
+    } else {
+      break(best)
+    }
+  }
+}
+
+proc drop_i64(x: i64) -> Unit { Unit.unit }
+
+// Follows the steps with the real map in `m` and the model side by side. `one` makes a step in the map and says what the map
+// then has at that key (-1 for nothing) and how many keys it has.
+type Side(M: Own) : Own { side(m: M, had: i64, len: i64) }
+
+proc follow(
+  ghost M: Own, ref todo: vec.Vec(Do), m: M, one: proc(m: M, x: Pair) -> Side(M), end: proc(m: M, ref model: vec.Vec(Pair)) -> Bool
+) -> Bool {
+  let all = steps(todo);
+  let ok = loop (i: i64 = 0, m: M = m, list: vec.Vec(Pair) = vec.new(Pair), ok: Bool = true, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+    if ok && i < vec.len(Pair, all) {
+      let x = vec.at(Pair, all, i);
+      let before = look(list, x.k);
+      let list = model(list, x);
+      let side(m, had, len) = one(m, x);
+      let good = had == before && len == vec.len(Pair, list);
+      continue(i + 1, m, list, good)
+    } else {
+      let good = end(m, list);
+      vec.drop(Pair, list);
+      break(ok && good)
+    }
+  };
+  vec.drop(Pair, all);
+  ok
+}
+
+fn sum_text(acc: i64, ref k: Str, v: i64) -> i64 { acc + v }
+
+proc map_step(m: map.Map(i64), x: Pair) -> Side(map.Map(i64)) {
+  let key = Str.from_i64(x.k);
+  let had = map.get(i64, m, key, -1);
+  let m = if x.v < 0 {
+    match map.remove(i64, m, key) { missing(m) => m, removed(m, k, v) => { Str.drop(k); m } }
+  } else {
+    map.set(i64, m, key, x.v)
+  };
+  Str.drop(key);
+  let len = map.len(i64, m);
+  Side.side(map.Map(i64), m, had, len)
+}
+
+proc map_end(m: map.Map(i64), ref list: vec.Vec(Pair)) -> Bool {
+  let ok = loop (i: i64 = 0, sum: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+    if i < vec.len(Pair, list) {
+      let x = vec.at(Pair, list, i);
+      let key = Str.from_i64(x.k);
+      let v = map.get(i64, m, key, -1);
+      Str.drop(key);
+      if v == x.v { continue(i + 1, sum + v) } else { break(false) }
+    } else {
+      break(map.fold(i64, i64, m, 0, sum_text) == sum)
+    }
+  };
+  map.free(i64, m, fn(x: i64) => Unit.unit);
+  ok
+}
+
+proc test.a_map_is_a_list(ref todo: vec.Vec(Do)) -> Bool { follow(map.Map(i64), todo, map.new(i64), map_step, map_end) }
+
+fn sum_ints(acc: i64, k: i64, v: i64) -> i64 { acc + k * v }
+
+proc intmap_step(m: intmap.Map(i64), x: Pair) -> Side(intmap.Map(i64)) {
+  let had = intmap.get(i64, m, x.k, -1);
+  let m = if x.v < 0 {
+    match intmap.remove(i64, m, x.k) { missing(m) => m, removed(m, k, v) => m }
+  } else {
+    intmap.set(i64, m, x.k, x.v)
+  };
+  let len = intmap.len(i64, m);
+  Side.side(intmap.Map(i64), m, had, len)
+}
+
+proc intmap_end(m: intmap.Map(i64), ref list: vec.Vec(Pair)) -> Bool {
+  let ok = loop (i: i64 = 0, sum: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+    if i < vec.len(Pair, list) {
+      let x = vec.at(Pair, list, i);
+      if intmap.get(i64, m, x.k, -1) == x.v { continue(i + 1, sum + x.k * x.v) } else { break(false) }
+    } else {
+      break(intmap.fold(i64, i64, m, 0, sum_ints) == sum)
+    }
+  };
+  intmap.free(i64, m, fn(x: i64) => Unit.unit);
+  ok
+}
+
+proc test.an_intmap_is_a_list(ref todo: vec.Vec(Do)) -> Bool { follow(intmap.Map(i64), todo, intmap.new(i64), intmap_step, intmap_end) }
+
+// ----- std/ordmap.vow -----
+
+fn le(a: i64, b: i64) -> Bool { a <= b }
+
+proc ord_step(m: ordmap.Map(i64, i64, le), x: Pair) -> Side(ordmap.Map(i64, i64, le)) {
+  let had = ordmap.get(i64, i64, le, m, x.k, -1);
+  let m = if x.v < 0 {
+    match ordmap.remove(i64, i64, le, m, x.k) { missing(m) => m, removed(m, k, v) => m }
+  } else {
+    ordmap.set(i64, i64, le, m, x.k, x.v)
+  };
+  let len = ordmap.len(i64, i64, le, m);
+  Side.side(ordmap.Map(i64, i64, le), m, had, len)
+}
+
+fn collect(acc: vec.Vec(i64), k: i64, v: i64) -> vec.Vec(i64) { vec.push(i64, vec.push(i64, acc, k), v) }
+
+proc key_at(ref m: ordmap.Map(i64, i64, le), p: ordmap.Place(i64, i64, le, m)) -> i64 {
+  match p { absent => -1, at(j, i) => vec.at(i64, vec.at(ordmap.Node(i64, i64), m.nodes, j).keys, i) }
+}
+
+// All keys come in order with their values, and the nearest key in each direction is that of the list.
+proc ord_end(m: ordmap.Map(i64, i64, le), ref list: vec.Vec(Pair)) -> Bool {
+  let all = ordmap.fold(i64, i64, vec.Vec(i64), le, m, vec.new(i64), collect);
+  let in_order = loop (i: i64 = 0, last: i64 = -1, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+    if i < vec.len(i64, all) - 1 {
+      let k = vec.at(i64, all, i);
+      if last < k && look(list, k) == vec.at(i64, all, i + 1) { continue(i + 2, k) } else { break(false) }
+    } else {
+      break(i == 2 * vec.len(Pair, list))
+    }
+  };
+  vec.drop(i64, all);
+  let near = loop (k: i64 = 0) -> Bool {
+    if 400 < k { break(true) } else {
+      let good = key_at(m, ordmap.floor(i64, i64, le, m, k)) == most_to(list, k)
+        && key_at(m, ordmap.ceiling(i64, i64, le, m, k)) == least_from(list, k)
+        && key_at(m, ordmap.below(i64, i64, le, m, k)) == most_to(list, k - 1)
+        && key_at(m, ordmap.above(i64, i64, le, m, k)) == least_from(list, k + 1);
+      if good { continue(k + 57) } else { break(false) }
+    }
+  };
+  ordmap.free(i64, i64, le, m, fn(k: i64) => Unit.unit, fn(v: i64) => Unit.unit);
+  in_order && near
+}
+
+proc test.an_ordmap_is_a_list(ref todo: vec.Vec(Do)) -> Bool {
+  follow(ordmap.Map(i64, i64, le), todo, ordmap.new(i64, i64, le), ord_step, ord_end)
+}
+
+// ----- std/intset.vow -----
+
+proc has(ref v: vec.Vec(i64), k: i64) -> Bool {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+    if i < vec.len(i64, v) { if vec.at(i64, v, i) == k { break(true) } else { continue(i + 1) } } else { break(false) }
+  }
+}
+
+type Few { few(n: i64) } derive (show)
+proc Few.gen(ref t: gen.Tape) -> gen.Of(Few) { gen.Of.made(Few, Few.few(gen.between(t, -10, 30))) }
+
+proc numbers(ref v: vec.Vec(Few)) -> vec.Vec(i64) {
+  loop (i: i64 = 0, out: vec.Vec(i64) = vec.new(i64), ghost lo: Eq(Bool, 0 <= i, true)) -> vec.Vec(i64) {
+    if i < vec.len(Few, v) { continue(i + 1, vec.push(i64, out, vec.at(Few, v, i).n)) } else { break(out) }
+  }
+}
+
+proc test.sets_are_sets(ref a: vec.Vec(Few), ref b: vec.Vec(Few)) -> Bool {
+  let v = numbers(a);
+  let w = numbers(b);
+  let s = intset.of_vec(vec.clone(i64, v, fn(ref x: i64) => x));
+  let t = intset.of_vec(vec.clone(i64, w, fn(ref x: i64) => x));
+  let both = intset.intersection(s, t);
+  let only = intset.difference(s, t);
+  let any = intset.union(intset.of_vec(vec.clone(i64, v, fn(ref x: i64) => x)), t);
+  let ok = loop (k: i64 = -11, n: i64 = 0) -> Bool {
+    if k <= 31 {
+      let x = has(v, k);
+      let y = has(w, k);
+      let good = std.eq_bool(intset.has(s, k), x) && std.eq_bool(intset.has(both, k), x && y)
+        && std.eq_bool(intset.has(only, k), x && !y) && std.eq_bool(intset.has(any, k), x || y);
+      if good { continue(k + 1, if x { n + 1 } else { n }) } else { break(false) }
+    } else {
+      break(n == intset.len(s) && intset.len(both) + intset.len(only) == n
+        && std.eq_bool(intset.subset(s, t), intset.len(only) == 0) && intset.subset(both, t) && intset.subset(t, any)
+        && std.eq_bool(intset.same(s, both), intset.len(only) == 0))
+    }
+  };
+  intset.free(s);
+  intset.free(t);
+  intset.free(both);
+  intset.free(only);
+  intset.free(any);
+  vec.drop(i64, v);
+  vec.drop(i64, w);
+  ok
+}
+
+// ----- std/deque.vow and std/heap.vow -----
+
+type End { back(x: i64), front(x: i64), take_back, take_front } derive (gen, show)
+
+proc first(v: vec.Vec(i64), x: i64) -> vec.Vec(i64) {
+  let out = loop (i: i64 = 0, out: vec.Vec(i64) = vec.push(i64, vec.new(i64), x), ghost lo: Eq(Bool, 0 <= i, true)) -> vec.Vec(i64) {
+    if i < vec.len(i64, v) { continue(i + 1, vec.push(i64, out, vec.at(i64, v, i))) } else { break(out) }
+  };
+  vec.drop(i64, v);
+  out
+}
+
+proc without_first(v: vec.Vec(i64)) -> vec.Vec(i64) {
+  let out = loop (i: i64 = 1, out: vec.Vec(i64) = vec.new(i64), ghost lo: Eq(Bool, 1 <= i, true)) -> vec.Vec(i64) {
+    if i < vec.len(i64, v) { continue(i + 1, vec.push(i64, out, vec.at(i64, v, i))) } else { break(out) }
+  };
+  vec.drop(i64, v);
+  out
+}
+
+// The deque against a vector whose first element is taken out by shifting all others.
+proc test.a_deque_is_a_list(ref todo: vec.Vec(End)) -> Bool {
+  loop (i: i64 = 0, d: deque.Deque(i64) = deque.new(i64), v: vec.Vec(i64) = vec.new(i64), ok: Bool = true, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+    if ok && i < vec.len(End, todo) {
+      match vec.at(End, todo, i) {
+        back(x) => continue(i + 1, deque.push_back(i64, d, x), vec.push(i64, v, x), ok),
+        front(x) => continue(i + 1, deque.push_front(i64, d, x), first(v, x), ok),
+        take_back => if 0 < deque.len(i64, d) && 0 < vec.len(i64, v) {
+          let popped(d, x) = deque.pop_back(i64, d);
+          let taken(v, y) = vec.pop(i64, v);
+          continue(i + 1, d, v, x == y)
+        } else {
+          let same = deque.len(i64, d) == vec.len(i64, v);
+          continue(i + 1, d, v, same)
+        },
+        take_front => if 0 < deque.len(i64, d) && 0 < vec.len(i64, v) {
+          let popped(d, x) = deque.pop_front(i64, d);
+          let y = vec.at(i64, v, 0);
+          continue(i + 1, d, without_first(v), x == y)
+        } else {
+          let same = deque.len(i64, d) == vec.len(i64, v);
+          continue(i + 1, d, v, same)
+        },
+      }
+    } else {
+      let n = deque.len(i64, d);
+      let places = loop (j: i64 = 0, ghost lo: Eq(Bool, 0 <= j, true)) -> Bool {
+        if j < deque.len(i64, d) && j < vec.len(i64, v) {
+          if deque.get(i64, d, j) == vec.at(i64, v, j) { continue(j + 1) } else { break(false) }
+        } else {
+          break(true)
+        }
+      };
+      let w = deque.to_vec(i64, d);
+      let same = n == vec.len(i64, v) && vec.eq(i64, v, w, fn(ref a: i64, ref b: i64) => a == b);
+      vec.drop(i64, w);
+      vec.drop(i64, v);
+      break(ok && places && same)
+    }
+  }
+}
+
+proc least_at(ref v: vec.Vec(i64)) -> i64 {
+  loop (i: i64 = 0, at: i64 = -1, best: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < vec.len(i64, v) {
+      let x = vec.at(i64, v, i);
+      if at < 0 || x < best { continue(i + 1, i, x) } else { continue(i + 1, at, best) }
+    } else {
+      break(at)
+    }
+  }
+}
+
+// Every value that a heap gives is the least of those that are in it.
+proc test.a_heap_gives_the_least(ref todo: vec.Vec(End)) -> Bool {
+  loop (i: i64 = 0, h: heap.Heap(i64, le) = heap.new(i64, le), v: vec.Vec(i64) = vec.new(i64), ok: Bool = true, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+    if ok && i < vec.len(End, todo) {
+      let take = match vec.at(End, todo, i) { back(x) => option.Option.some(i64, x), front(x) => option.Option.some(i64, x), take_back => option.Option.none(i64), take_front => option.Option.none(i64) };
+      match take {
+        some(x) => continue(i + 1, heap.push(i64, le, h, x), vec.push(i64, v, x), ok),
+        none => if 0 < heap.len(i64, le, h) {
+          let popped(h, x) = heap.pop(i64, le, h);
+          let at = least_at(v);
+          if 0 <= at && at < vec.len(i64, v) {
+            let removed(v, y) = vec.remove(i64, v, at);
+            continue(i + 1, h, v, x == y)
+          } else {
+            continue(i + 1, h, v, false)
+          }
+        } else {
+          let same = vec.len(i64, v) == 0;
+          continue(i + 1, h, v, same)
+        },
+      }
+    } else {
+      let same = heap.len(i64, le, h) == vec.len(i64, v);
+      heap.free(i64, le, h, fn(x: i64) => Unit.unit);
+      vec.drop(i64, v);
+      break(ok && same)
+    }
+  }
+}
+
+// ----- std/sort.vow -----
+
+fn by_key(a: Pair, b: Pair) -> Bool { a.k <= b.k }
+
+// The place of each value goes along as `v`. Sorted by key only, equal keys stay in the order of their places.
+proc test.sorting_is_stable(ref v: vec.Vec(Few)) -> Bool {
+  let list = loop (i: i64 = 0, out: vec.Vec(Pair) = vec.new(Pair), ghost lo: Eq(Bool, 0 <= i, true)) -> vec.Vec(Pair) {
+    if i < vec.len(Few, v) { continue(i + 1, vec.push(Pair, out, Pair.pair(vec.at(Few, v, i).n, i))) } else { break(out) }
+  };
+  let r = sort.stable(Pair, list, by_key);
+  let ok = loop (i: i64 = 1, ghost lo: Eq(Bool, 1 <= i, true)) -> Bool {
+    if i < vec.len(Pair, r) {
+      let a = vec.at(Pair, r, i - 1);
+      let b = vec.at(Pair, r, i);
+      let right = 0 <= b.v && b.v < vec.len(Few, v) && (a.k < b.k || (a.k == b.k && a.v < b.v));
+      if right { continue(i + 1) } else { break(false) }
+    } else {
+      break(vec.len(Pair, r) == vec.len(Few, v))
+    }
+  };
+  let whole = loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+    if i < vec.len(Pair, r) {
+      let a = vec.at(Pair, r, i);
+      if 0 <= a.v && a.v < vec.len(Few, v) && vec.at(Few, v, a.v).n == a.k { continue(i + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  };
+  vec.drop(Pair, r);
+  ok && whole
+}
+
+proc test.sorted_is_what_stable_gives(ref v: vec.Vec(i64)) -> Bool {
+  let a = sort.stable(i64, vec.clone(i64, v, fn(ref x: i64) => x), le);
+  let sorted(b, len, swaps, was, ordered) = sort.sorted(i64, vec.clone(i64, v, fn(ref x: i64) => x), le);
+  let same = vec.eq(i64, a, b, fn(ref x: i64, ref y: i64) => x == y);
+  vec.drop(i64, a);
+  vec.drop(i64, b);
+  same
+}
+
+// ----- std/bigint.vow -----
+
+type Big : Own { big(n: bigint.Int) }
+proc Big.free(b: Big) -> Unit { let big(n) = b; bigint.free(n) }
+proc Big.show(ref b: Big) -> Str { bigint.text(b.n) }
+
+// Up to 100 hexadecimal digits, with runs of `0` and `f`, where a carry goes far.
+proc Big.gen(ref t: gen.Tape) -> gen.Of(Big) {
+  let sign = gen.bool(t);
+  let runs = gen.below(t, 8);
+  let s = loop (i: i64 = 0, s: Str = if sign { "-" } else { "" }) -> Str {
+    if i < runs {
+      let kind = gen.below(t, 3);
+      let n = gen.below(t, 13);
+      continue(i + 1, loop (j: i64 = 0, s: Str = s) -> Str {
+        if j < n {
+          let d = match kind { 0 => 0, 1 => 15, _ => gen.below(t, 16) };
+          continue(j + 1, text.push_byte(s, if d < 10 { '0' + d } else { 'a' + d - 10 }))
+        } else {
+          break(s)
+        }
+      })
+    } else {
+      break(Str.push(s, '1'))
+    }
+  };
+  let n = bigint.parse_hex(s);
+  Str.drop(s);
+  match n { some(n) => gen.Of.made(Big, Big.big(n)), none => gen.Of.refused(Big) }
+}
+
+proc is(a: bigint.Int, b: bigint.Int) -> Bool {
+  let same = bigint.eq(a, b);
+  bigint.free(a);
+  bigint.free(b);
+  same
+}
+
+proc is_i64(a: bigint.Int, want: i64) -> Bool {
+  let same = match bigint.to_i64(a) { some(x) => x == want, none => false };
+  bigint.free(a);
+  same
+}
+
+proc test.big_numbers_are_i64s(a: i64, b: i64) -> Bool {
+  let x = bigint.of(a);
+  let y = bigint.of(b);
+  let text = bigint.text(x);
+  let plain = Str.from_i64(a);
+  let texts = Str.eq(text, plain);
+  Str.drop(text);
+  Str.drop(plain);
+  let order = bigint.compare(x, y) == (if a < b { -1 } else if a == b { 0 } else { 1 });
+  let c = i64.shr_s(a, 1);
+  let d = i64.shr_s(b, 1);
+  let e = i64.shr_s(a, 33);
+  let f = i64.shr_s(b, 33);
+  let p = bigint.of(c);
+  let q = bigint.of(d);
+  let u = bigint.of(e);
+  let w = bigint.of(f);
+  let sums = is_i64(bigint.add(p, q), c + d) && is_i64(bigint.sub(p, q), c - d) && is_i64(bigint.mul(u, w), e * f);
+  let least = a == -9223372036854775808;
+  let shares = if b == 0 || (least && b == -1) { true } else {
+    is_i64(bigint.div(x, y), i64.div(a, b)) && is_i64(bigint.rem(x, y), i64.rem(a, b))
+  };
+  bigint.free(x);
+  bigint.free(y);
+  bigint.free(p);
+  bigint.free(q);
+  bigint.free(u);
+  bigint.free(w);
+  texts && order && sums && shares
+}
+
+proc test.big_numbers_come_back(ref a: Big) -> Bool {
+  let s = bigint.text(a.n);
+  let h = bigint.hex(a.n);
+  let ok = (match bigint.parse(s) { some(n) => is(n, bigint.clone(a.n)), none => false })
+    && (match bigint.parse_hex(h) { some(n) => is(n, bigint.clone(a.n)), none => false });
+  Str.drop(s);
+  Str.drop(h);
+  ok
+}
+
+proc test.big_sums_and_products(ref a: Big, ref b: Big, ref c: Big) -> Bool {
+  let sum = bigint.add(a.n, b.n);
+  let back = is(bigint.sub(sum, b.n), bigint.clone(a.n));
+  let turned = is(bigint.add(b.n, a.n), bigint.clone(sum));
+  let ab = bigint.mul(a.n, b.n);
+  let ac = bigint.mul(a.n, c.n);
+  let bc = bigint.mul(b.n, c.n);
+  let spread = is(bigint.mul(sum, c.n), bigint.add(ac, bc));
+  let swapped = is(bigint.mul(b.n, a.n), bigint.clone(ab));
+  let grouped = is(bigint.mul(ab, c.n), bigint.mul(a.n, bc));
+  bigint.free(sum);
+  bigint.free(ab);
+  bigint.free(ac);
+  bigint.free(bc);
+  back && turned && spread && swapped && grouped
+}
+
+// `a = q * b + r` with an `r` that is closer to 0 than `b` and has the sign of `a`.
+proc test.big_quotients(ref a: Big, ref b: Big) -> Bool {
+  if bigint.is_zero(b.n) { true } else {
+    let divided(q, r) = bigint.div_rem(a.n, b.n);
+    let qb = bigint.mul(q, b.n);
+    let whole = is(bigint.add(qb, r), bigint.clone(a.n));
+    let size = bigint.abs(bigint.clone(r));
+    let most = bigint.abs(bigint.clone(b.n));
+    let small = bigint.compare(size, most) < 0;
+    let sign = bigint.is_zero(r) || bigint.sign(r) == bigint.sign(a.n);
+    bigint.free(q);
+    bigint.free(r);
+    bigint.free(qb);
+    bigint.free(size);
+    bigint.free(most);
+    whole && small && sign
+  }
+}
+
+proc test.big_powers(ref a: Big, ref m: Big) -> Bool {
+  let square = bigint.mul(a.n, a.n);
+  let cube = bigint.mul(square, a.n);
+  let ok = is(bigint.pow(a.n, 3), bigint.clone(cube));
+  let three = bigint.of(3);
+  let modular = match bigint.pow_mod(a.n, three, m.n) {
+    some(r) => is(r, bigint.mod(cube, m.n)),
+    none => bigint.sign(m.n) <= 0,
+  };
+  bigint.free(three);
+  bigint.free(square);
+  bigint.free(cube);
+  ok && modular
+}
+
+proc test.a_common_divisor_divides(ref a: Big, ref b: Big) -> Bool {
+  let g = bigint.gcd(a.n, b.n);
+  let ok = if bigint.is_zero(g) { bigint.is_zero(a.n) && bigint.is_zero(b.n) } else {
+    let x = bigint.div(a.n, g);
+    let y = bigint.div(b.n, g);
+    let left = is(bigint.mul(x, g), bigint.clone(a.n)) && is(bigint.mul(y, g), bigint.clone(b.n));
+    let one = is_i64(bigint.gcd(x, y), 1);
+    bigint.free(x);
+    bigint.free(y);
+    left && one && 0 < bigint.sign(g)
+  };
+  bigint.free(g);
+  ok
+}
+
+// ----- std/decimal.vow -----
+
+type Dec : Own { d(n: decimal.Dec) }
+proc Dec.free(b: Dec) -> Unit { let d(n) = b; decimal.free(n) }
+proc Dec.show(ref b: Dec) -> Str { decimal.text(b.n) }
+proc Dec.gen(ref t: gen.Tape) -> gen.Of(Dec) {
+  let units = gen.int(t);
+  let scale = gen.below(t, 25);
+  if 0 <= scale && scale <= 1000000000 { gen.Of.made(Dec, Dec.d(decimal.of(units, scale))) } else { gen.Of.refused(Dec) }
+}
+
+proc test.decimals_come_back(ref a: Dec) -> Bool {
+  let s = decimal.text(a.n);
+  let ok = match decimal.parse(s) {
+    some(n) => {
+      let t = decimal.text(n);
+      let same = decimal.eq(n, a.n) && Str.eq(s, t);
+      Str.drop(t);
+      decimal.free(n);
+      same
+    },
+    none => false,
+  };
+  Str.drop(s);
+  ok
+}
+
+proc test.decimal_sums_are_exact(ref a: Dec, ref b: Dec) -> Bool {
+  let sum = decimal.add(a.n, b.n);
+  let back = decimal.sub(sum, b.n);
+  let gap = decimal.sub(a.n, b.n);
+  let ok = decimal.eq(back, a.n) && decimal.compare(a.n, b.n) == decimal.sign(gap);
+  decimal.free(sum);
+  decimal.free(back);
+  decimal.free(gap);
+  ok
+}
+
+// Rounded down and up are the two neighbours, of which rounding to the nearest gives the nearer one.
+proc test.rounding(ref a: Dec, scale: Few) -> Bool {
+  let scale = scale.n;
+  if 0 <= scale && scale <= 1000000000 {
+    let low = decimal.round(a.n, scale, decimal.Rounding.floor);
+    let high = decimal.round(a.n, scale, decimal.Rounding.ceiling);
+    let near = decimal.round(a.n, scale, decimal.Rounding.half_even);
+    let under = decimal.sub(a.n, low);
+    let over = decimal.sub(high, a.n);
+    let gap = decimal.sub(high, low);
+    let unit = decimal.of(1, scale);
+    let nearer = decimal.compare(under, over);
+    let ok = 0 <= decimal.sign(under) && 0 <= decimal.sign(over)
+      && (decimal.is_zero(gap) || decimal.eq(gap, unit))
+      && (if nearer < 0 { decimal.eq(near, low) } else if 0 < nearer { decimal.eq(near, high) } else {
+        decimal.eq(near, low) || decimal.eq(near, high)
+      });
+    decimal.free(low);
+    decimal.free(high);
+    decimal.free(near);
+    decimal.free(under);
+    decimal.free(over);
+    decimal.free(gap);
+    decimal.free(unit);
+    ok
+  } else {
+    true
+  }
+}
+
+// ----- std/calendar.vow -----
+
+type Day { day(n: i64) } derive (show)
+proc Day.gen(ref t: gen.Tape) -> gen.Of(Day) { gen.Of.made(Day, Day.day(gen.between(t, -1000000, 3000000))) }
+
+proc same_date(a: calendar.Date, b: calendar.Date) -> Bool { a.year == b.year && a.month == b.month && a.day == b.day }
+
+proc test.days_and_dates(day: Day) -> Bool {
+  let d = calendar.date_of(day.n);
+  let next = calendar.date_of(day.n + 1);
+  let follows = if d.day < calendar.days_in(d.year, d.month) {
+    next.year == d.year && next.month == d.month && next.day == d.day + 1
+  } else if d.month < 12 {
+    next.year == d.year && next.month == d.month + 1 && next.day == 1
+  } else {
+    next.year == d.year + 1 && next.month == 1 && next.day == 1
+  };
+  calendar.is_date(d) && calendar.day(d) == day.n && follows
+}
+
+proc test.months_are_added(day: Day, n: Few) -> Bool {
+  let d = calendar.date_of(day.n);
+  let e = calendar.add_months(d, n.n);
+  let months = (e.year - d.year) * 12 + e.month - d.month;
+  calendar.is_date(e) && months == n.n && (e.day == d.day || e.day == calendar.days_in(e.year, e.month))
+}
+
+type When { when(day: i64, second: i64, nano: i64, offset: i64) } derive (show)
+proc When.gen(ref t: gen.Tape) -> gen.Of(When) {
+  let day = gen.between(t, -700000, 2900000);
+  let second = gen.below(t, 86400);
+  let nano = gen.below(t, 1000000000);
+  gen.Of.made(When, When.when(day, second, nano, gen.between(t, -1439, 1439)))
+}
+
+proc same_moment(got: option.Option(calendar.Moment), m: calendar.Moment) -> Bool {
+  match got { none => false, some(x) => x.seconds == m.seconds && x.nanosecond == m.nanosecond && x.offset == m.offset }
+}
+
+proc test.moments_come_back(w: When) -> Bool {
+  let m = calendar.Moment.moment(w.day * 86400 + w.second, w.nano, w.offset);
+  let s = calendar.text(m);
+  let ok = same_moment(calendar.parse(s), m);
+  Str.drop(s);
+  let plain = calendar.Moment.moment(w.day * 86400 + w.second, 0, 0);
+  let h = calendar.http(plain);
+  let same = same_moment(calendar.parse_http(h, 2026), plain);
+  Str.drop(h);
+  ok && same
+}
+
+// ----- std/semver.vow, std/uuid.vow, std/path.vow -----
+
+type Version : Own { version(v: semver.Version) }
+proc Version.free(x: Version) -> Unit { let version(v) = x; semver.free(v) }
+proc Version.show(ref x: Version) -> Str { semver.text(x.v) }
+
+// Few words, of which some are prefixes of others and some are numbers.
+proc word(out: Str, i: i64) -> Str {
+  Str.concat(out, match i { 0 => "1", 1 => "2", 2 => "10", 3 => "a", 4 => "ab", 5 => "a-1", 6 => "0", _ => "B" })
+}
+
+proc words(ref t: gen.Tape) -> Str {
+  let n = gen.below(t, 4);
+  loop (i: i64 = 0, s: Str = "") -> Str {
+    if i < n { continue(i + 1, word(if 0 < i { Str.push(s, '.') } else { s }, gen.below(t, 8))) } else { break(s) }
+  }
+}
+
+proc Version.gen(ref t: gen.Tape) -> gen.Of(Version) {
+  let major = gen.below(t, 3);
+  let minor = gen.below(t, 12);
+  let patch = gen.below(t, 3);
+  let pre = words(t);
+  gen.Of.made(Version, Version.version(semver.Version.version(major, minor, patch, pre, words(t))))
+}
+
+proc test.versions_come_back(ref x: Version) -> Bool {
+  let s = semver.text(x.v);
+  let ok = match semver.parse(s) {
+    none => false,
+    some(v) => { let t = semver.text(v); let same = Str.eq(s, t) && semver.compare(v, x.v) == 0; Str.drop(t); semver.free(v); same },
+  };
+  Str.drop(s);
+  ok
+}
+
+proc test.versions_have_an_order(ref x: Version, ref y: Version, ref z: Version) -> Bool {
+  let xy = semver.compare(x.v, y.v);
+  let yz = semver.compare(y.v, z.v);
+  let xz = semver.compare(x.v, z.v);
+  semver.compare(y.v, x.v) == -xy && semver.compare(x.v, x.v) == 0
+    && (!(xy <= 0 && yz <= 0) || xz <= 0) && (!(xy == 0 && yz == 0) || xz == 0)
+}
+
+proc test.uuids_come_back(a: i64, b: i64, c: i64, d: i64) -> Bool {
+  let x = uuid.Uuid.mk(a, b);
+  let y = uuid.Uuid.mk(c, d);
+  let s = uuid.text(x);
+  let t = uuid.text(y);
+  let back = match uuid.parse(s) { none => false, some(z) => uuid.eq(x, z) };
+  let texts = text.compare(s, t);
+  let order = uuid.compare(x, y) == (if texts < 0 { -1 } else if 0 < texts { 1 } else { 0 });
+  Str.drop(s);
+  Str.drop(t);
+  back && order
+}
+
+type Path : Own { path(s: Str) } derive (free, show)
+proc Path.gen(ref t: gen.Tape) -> gen.Of(Path) {
+  let n = gen.below(t, 7);
+  loop (i: i64 = 0, s: Str = "") -> gen.Of(Path) {
+    if i < n {
+      let part = match gen.below(t, 6) { 0 => "/", 1 => "a", 2 => "../", 3 => "b/", 4 => "./", _ => "." };
+      let next = Str.concat(s, part);
+      Str.drop(part);
+      continue(i + 1, next)
+    } else {
+      break(gen.Of.made(Path, Path.path(s)))
+    }
+  }
+}
+
+proc test.paths(ref a: Path, ref b: Path) -> Bool {
+  let n = path.normal(a.s);
+  let nn = path.normal(n);
+  let again = Str.eq(n, nn) && std.eq_bool(path.is_absolute(n), path.is_absolute(a.s));
+  let back = match path.relative(a.s, b.s) {
+    none => true,
+    some(way) => {
+      let there = path.join(a.s, way);
+      let p = path.normal(there);
+      let q = path.normal(b.s);
+      let same = Str.eq(p, q);
+      Str.drop(p);
+      Str.drop(q);
+      Str.drop(there);
+      Str.drop(way);
+      same
+    },
+  };
+  Str.drop(n);
+  Str.drop(nn);
+  again && back
+}

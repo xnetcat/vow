@@ -76,3 +76,13 @@ with.
 
 A recursion that is too deep takes a fifth of a second to fill its stack each time, and a loop that never ends takes its whole quarter of a second.
 The cache could show `put(1, 0)` before `put(-1, 0)`: to exchange two numbers wherever they are is no pass of the search.
+
+## The library
+
+`library_text.vow` and `library_data.vow` in the same directory have 45 properties for 20 modules of `std/`: what is written can be read back
+(`encoding`, `text`, `float`, `json`, `csv`, `gzip`, `url`, `bigint`, `decimal`, `calendar`, `semver`, `uuid`), a table does what a plain list
+does (`map`, `intmap`, `ordmap`, `intset`, `deque`, `heap`, `sort`), numbers follow the laws and agree with `i64`, `path` finds its way back, and `regex`
+finds what a slow matcher finds that follows the expression. They ran with 3000 to 10000 cases and several seeds; the tests of the repository run 500.
+
+One mistake came out: `url.normal` decoded a host after it had made its letters small, so `http://%4a/` became `http://J/`, which is not the normal form. And the comment
+in `std/regex.vow` did not say where it differs from Perl: a repetition of what can match nothing goes on as in Rust, `(b?|a)*` finds all of `ba`.

@@ -617,7 +617,8 @@ fn url.normal(u: url.Url) -> url.Url {
   let url(scheme, user, host, port, path, query, fragment) = u;
   let scheme = url.map_part(scheme, url.lower);
   let usual = url.default_port(scheme);
-  let host = url.map_part(url.map_part(host, url.lower), url.tidy);
+  // `%4a` is a `J`, which gets small only after it is decoded, and then the digits of `%c3` get large again.
+  let host = url.map_part(url.map_part(url.map_part(host, url.tidy), url.lower), url.tidy);
   let path = url.tidy(path);
   let path = if option.has(Str, scheme) || option.has(Str, host) {
     url.without_dots(path)

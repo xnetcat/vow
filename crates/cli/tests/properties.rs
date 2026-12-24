@@ -267,3 +267,14 @@ fn the_search_keeps_its_time() {
     assert!(out.stdout.contains("and stopped there for lack of time (--shrink SECONDS)"), "{}", out.stdout);
     assert!(start.elapsed() < Duration::from_secs(60));
 }
+
+/// Round trips, laws, and comparisons with a slow and simple way for the modules of the library.
+#[test]
+fn what_must_hold_for_the_library() {
+    let dir = root().join("crates/cli/tests/properties");
+    for (file, count) in [("library_text.vow", 21), ("library_data.vow", 24)] {
+        let out = run_in(&dir, &[file, "--cases", "500"]);
+        assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+        assert!(out.stdout.ends_with(&format!("{count} passed, 0 failed\n")), "{}", out.stdout);
+    }
+}

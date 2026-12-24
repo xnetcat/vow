@@ -117,6 +117,7 @@ proc test.one_form() -> Bool {
     resolved("HTTP://Example.ORG:80", "%7euser/%c3%a9/./x/../?q=%2f"),
     "http://example.org/~user/%C3%A9/?q=%2F"
   ) && is(resolved("https://a:80/%2e%2E/b", ""), "https://a:80/b")
+    && is(resolved("http://%4A%c3.b", ""), "http://j%C3.b/")
 }
 
 proc test.fields_of_a_query() -> Bool {
