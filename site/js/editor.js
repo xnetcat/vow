@@ -29,11 +29,11 @@ export function painted(text, tokens, marks = []) {
 }
 
 export class Editor {
-  // `host` holds a `pre` and a `textarea`. `paint` gives the colours of a text.
-  constructor(host, { change = () => {}, paint = guess } = {}) {
+  // `host` holds a `pre` and a `textarea`.
+  constructor(host, { change = () => {} } = {}) {
     this.pre = host.querySelector("pre");
     this.field = host.querySelector("textarea");
-    this.paint = paint;
+    this.known = {}; // the colours of the compiler, and of which text
     this.marks = [];
     this.field.addEventListener("input", () => { this.marks = []; this.draw(); change(this.text); });
     this.field.addEventListener("keydown", (e) => {
@@ -51,11 +51,13 @@ export class Editor {
   get text() { return this.field.value; }
   set text(t) { this.field.value = t; this.marks = []; this.draw(); }
 
+  tokens(text, tokens) { this.known = { text, tokens }; }
+
   mark(marks) {
     // A mark needs something to stand under: take the character before an empty one.
     this.marks = marks.map((m) => (m.to > m.from ? m : { ...m, from: Math.max(0, m.from - 1), to: Math.max(1, m.from) }));
     this.draw();
   }
 
-  draw() { this.pre.innerHTML = painted(this.text, this.paint(this.text), this.marks); }
+  draw() { this.pre.innerHTML = painted(this.text, this.known.text === this.text ? this.known.tokens : guess(this.text), this.marks); }
 }

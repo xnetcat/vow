@@ -1,6 +1,6 @@
 // The playground. SPDX-License-Identifier: 0BSD
 import { Seal } from "./guilloche.js";
-import { bytes, compiler, explain } from "./checker.js";
+import { compiler, explain, paint, place, print } from "./checker.js";
 import { Editor } from "./editor.js";
 import { lamp } from "./lamp.js";
 
@@ -23,17 +23,17 @@ async function check() {
   const text = editor.text;
   let vow;
   try { vow = await compiler(); } catch (e) {
-    el.verdict.innerHTML = "<h2>The compiler did not load.</h2><p>It is a WebAssembly module of about a megabyte. Look at the console for the reason, and load the page again.</p>";
+    el.verdict.innerHTML = "<h2>The compiler did not load.</h2><p>It is a WebAssembly module of about one and a half megabytes. Look at the console for the reason, and load the page again.</p>";
     console.warn(e);
     return;
   }
-  const r = await vow.check({ "main.vow": text });
+  const [r, colours] = await Promise.all([vow.check(text), paint(vow, text)]);
   if (mine !== latest || !r) return;
-  editor.paint = vow.paint ? (t) => vow.paint(t) : editor.paint;
+  editor.tokens(text, colours);
   const here = r.diagnostics.filter((d) => d.file === "main.vow");
-  editor.mark(here.map((d) => ({ from: d.from, to: d.to, kind: "bad" })));
+  editor.mark(here.map((d) => ({ ...place(text, d), kind: "bad" })));
   count(new Set(here.map((d) => lineOf(d.from))));
-  seal.set(bytes(r.hash), r.ok);
+  seal.set(print(r.hash, text), r.ok);
   el.word.innerHTML = r.ok ? "vow<br>kept" : "vow<br>broken";
   const { head, say } = explain(r);
   el.verdict.innerHTML = `<h2>${head}</h2><p>${say.replace('href="docs/', 'href="../docs/')}</p>`;
@@ -54,20 +54,33 @@ el.found.addEventListener("click", (e) => {
   if (b) { editor.field.focus(); editor.field.setSelectionRange(+b.dataset.from, +b.dataset.to); }
 });
 
+let page; // the page that runs
 async function run() {
+  const text = editor.text;
+  page?.stop();
+  page = undefined;
   el.out.textContent = "";
   el.view.replaceChildren();
   el.go.disabled = true;
+  const end = (s) => { el.out.textContent += `${el.out.textContent && !el.out.textContent.endsWith("\n") ? "\n" : ""}${s}`; };
   try {
     const vow = await compiler();
-    const r = await vow.run({ "main.vow": editor.text }, { seconds: 10, onOutput: (t) => { el.out.textContent += t; el.out.scrollTop = el.out.scrollHeight; } });
-    el.out.textContent += r.code === undefined ? "Not run: a proof is missing." : `${el.out.textContent && !el.out.textContent.endsWith("\n") ? "\n" : ""}(status ${r.code}, ${Math.round(r.ms)} ms)`;
-  } catch (e) { el.out.textContent += `Stopped: ${e.message}`; }
+    if (!/\bproc\s+main\s*\(/.test(text)) {
+      page = await vow.runPage(text, el.view, { failed: (e) => end(`Stopped: ${e.message}`) });
+      if (!page.ok) end("Not run: it does not check, or it has neither a main nor a view.");
+    } else {
+      const r = await vow.run(text, { onOutput: (t) => { el.out.textContent += t; el.out.scrollTop = el.out.scrollHeight; } });
+      if (r.code === 125) end("Not run: it does not check.");
+      else if (r.stopped === "time") end("Stopped after 10 seconds.");
+      else if (r.stopped) end("Stopped: that is a lot of output.");
+      else end(`(status ${r.code}, ${Math.round(r.ran)} ms)`);
+    }
+  } catch (e) { end(`Stopped: ${e.message}`); }
   el.go.disabled = false;
 }
 el.go.onclick = run;
 addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); run(); } });
-$(".format").onclick = async () => { const t = await (await compiler()).format(editor.text); if (t && t !== editor.text) { editor.text = t; count(); check(); keep(); } };
+$(".format").onclick = async () => { const { text } = await (await compiler()).format(editor.text); if (text && text !== editor.text) { editor.text = text; count(); check(); keep(); } };
 
 // The program is kept in the address, packed, so that a link is a program and no server has it.
 const pack = async (s) => {
