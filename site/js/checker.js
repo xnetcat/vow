@@ -21,7 +21,7 @@ export function explain(result) {
   const d = result.diagnostics[0];
   const more = result.diagnostics.length > 1 ? ` And ${result.diagnostics.length - 1} more.` : "";
   const wanted = /could not prove `([^`]+)`, argument \d+ of `([^`]+)`, which was left out/.exec(d.message);
-  const who = wanted ? `${code(wanted[2])} demands it from every caller` : "it has to hold here";
+  const who = wanted ? `${code(wanted[2])} demands it` : "it has to hold here";
   const message = d.message.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/`([^`]+)`/g, "<code>$1</code>");
   if (d.code === "E2035" && d.goal) {
     const goal = /^Eq\(Bool, (.*), true\)$/.exec(d.goal)?.[1] ?? d.goal;

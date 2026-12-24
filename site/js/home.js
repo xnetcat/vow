@@ -3,6 +3,7 @@ import { Seal, frame, underprint } from "./guilloche.js";
 import { compiler, explain, paint, place, print } from "./checker.js";
 import { Editor } from "./editor.js";
 import { lamp } from "./lamp.js";
+import { page } from "./page.js";
 import { box, mistakes, ring, speed } from "./sections.js";
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -123,5 +124,6 @@ $(".cmd button").onclick = async (e) => {
 
 mistakes($("#mistakes"));
 ring($("#overflow"));
+page($("#page"));
 speed($("#speed"));
 box($("#box"));
