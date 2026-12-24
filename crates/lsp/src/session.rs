@@ -15,10 +15,11 @@ use crate::engine::{Engine, Loaded, Stage};
 use crate::names::{Binder, Names, Role, SiteKind, Use, UseKind};
 use crate::outline::range;
 use crate::program::{FileView, Reference, Target, Types, View};
+use crate::reach::Uncovered;
 use crate::text::Lines;
 
 /// The files of a workspace that are looked at.
-const MAX_FILES: usize = 10_000;
+pub(crate) const MAX_FILES: usize = 10_000;
 
 /// The request was cancelled, or a text changed before there was an answer.
 #[derive(Debug, PartialEq, Eq)]
@@ -28,7 +29,7 @@ pub struct Stopped;
 pub struct Candidate {
     pub root: PathBuf,
     pub view: View,
-    loaded: Rc<Loaded>,
+    pub loaded: Rc<Loaded>,
 }
 
 pub type Stop<'a> = &'a dyn Fn() -> bool;
@@ -336,8 +337,11 @@ impl Session {
                 let Ok(kind) = entry.file_type() else { continue };
                 if kind.is_dir() && !name.starts_with('.') && name != "target" && name != "node_modules" {
                     dirs.push(entry.path());
-                } else if name.ends_with(".vow") && !kind.is_dir() && out.len() < MAX_FILES {
-                    out.push(crate::engine::identity(&entry.path()));
+                } else if name.ends_with(".vow") && out.len() < MAX_FILES {
+                    let file = crate::engine::identity(&entry.path());
+                    // A link can lead to anything, and out of the workspace.
+                    let ours = kind.is_file() || kind.is_symlink() && file.is_file() && self.folders.iter().any(|f| file.starts_with(f));
+                    out.extend(ours.then_some(file));
                 }
             }
         }
@@ -351,32 +355,8 @@ impl Session {
     pub fn text(&self, path: &Path) -> Option<Rc<str>> {
         match self.engine.text(path) {
             Some(t) => Some(t.clone()),
-            None => String::from_utf8(std::fs::read(path).ok()?).ok().map(Rc::from),
+            None => crate::disk::read_to_string(path).ok().map(Rc::from),
         }
-    }
-
-    /// The programs in which something may name one of `targets`, which are of the program `own`:
-    /// `own` itself, and that of every file of the workspace that has one of the words and a file
-    /// that declares one. Only their roots are to be looked at, but for `own`.
-    pub fn programs(&mut self, own: Candidate, targets: &[Target], words: &[&str], stop: Stop) -> Result<Vec<Candidate>, Stopped> {
-        let declaring: HashSet<PathBuf> = targets.iter().map(|t| own.view.place(*t).0.canon.clone()).collect();
-        let own_root = own.root.clone();
-        let mut out = vec![own];
-        for path in self.workspace() {
-            if stop() {
-                return Err(Stopped);
-            }
-            let Some(text) = self.text(&path).filter(|_| path != own_root) else { continue };
-            if words.iter().all(|w| !text.contains(w)) {
-                continue;
-            }
-            let loaded = self.engine.read(&path.to_string_lossy(), &text, &HashMap::new());
-            let known = loaded.files.iter().any(|f| self.engine.path(f.file).is_some_and(|p| declaring.contains(p)));
-            if known || declaring.contains(&path) {
-                out.push(Candidate { root: path, view: self.view_of(&loaded), loaded });
-            }
-        }
-        Ok(out)
     }
 
     /// The program of the open file `path`.
@@ -448,13 +428,15 @@ impl Session {
         done.unwrap_or_else(|panic| resume_unwind(panic))
     }
 
-    pub fn references(&mut self, path: &Path, at: usize, declaration: bool, stop: Stop) -> Result<Vec<Place>, Stopped> {
-        let Some((view, found)) = self.named(path, at, stop)? else { return Ok(Vec::new()) };
-        let mut out = Vec::new();
+    /// Where what is named at `at` is used in the workspace, and the files that may use it and
+    /// whose programs do not load.
+    pub fn references(&mut self, path: &Path, at: usize, declaration: bool, stop: Stop) -> Result<(Vec<Place>, Vec<Uncovered>), Stopped> {
+        let (mut out, mut uncovered) = (Vec::new(), Vec::new());
+        let Some((view, found)) = self.named(path, at, stop)? else { return Ok((out, uncovered)) };
         if declaration {
             out.extend(found.targets.iter().map(|t| self.place(&view, *t)));
         }
-        let Some(own) = self.candidate(path) else { return Ok(out) };
+        let Some(own) = self.candidate(path) else { return Ok((out, uncovered)) };
         let local = |t: &Target| view.binder(*t).is_some_and(|b| !matches!(b.role, Role::Field(_)));
         let (local, global): (Vec<Target>, Vec<Target>) = found.targets.iter().partition(|t| local(t));
         if !local.is_empty() {
@@ -464,10 +446,12 @@ impl Session {
         if !global.is_empty() {
             let name = |t: &Target| view.site(*t).map(|s| &s.name).or(view.binder(*t).map(|b| &b.name));
             let words: Vec<String> = global.iter().filter_map(name).filter_map(|n| Some(n.rsplit('.').next()?.to_string())).collect();
-            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            let declaring: HashSet<PathBuf> = global.iter().map(|t| view.place(*t).0.canon.clone()).collect();
             let mut done: HashSet<PathBuf> = HashSet::new();
             // One search for all: a name that the types do not decide can have many.
-            for (i, program) in self.programs(own, &global, &words, stop)?.into_iter().enumerate() {
+            let reached = self.reached(own, &declaring, &words, false, stop)?;
+            uncovered = reached.uncovered;
+            for (i, program) in reached.programs.into_iter().enumerate() {
                 let other = &program.view;
                 let there = |t: &Target| {
                     let declaring = &view.place(*t).0.canon;
@@ -491,7 +475,7 @@ impl Session {
         }
         out.sort_by(|a, b| (&a.canon, a.range.start).cmp(&(&b.canon, b.range.start)));
         out.dedup_by(|a, b| a.canon == b.canon && a.range == b.range);
-        Ok(out)
+        Ok((out, uncovered))
     }
 
     /// The declarations of a text.
@@ -529,7 +513,7 @@ impl Session {
     /// front end understands it.
     pub fn derived_in(&mut self, shown: &str, text: &str) -> Vec<Derived> {
         let loaded = self.engine.read(shown, text, &HashMap::new());
-        self.engine.front(&loaded).pop().map(|f| f.derived).unwrap_or_default()
+        self.engine.front(&loaded, false).pop().map(|f| f.derived).unwrap_or_default()
     }
 
     /// The declarations of the workspace whose names contain the letters of `query` in order.
@@ -562,5 +546,5 @@ impl Session {
 /// The goal and the variables in scope, as the diagnostic of a hole lists them.
 pub fn goal(look: &Look) -> Option<String> {
     let goal = format!("goal: {}", look.goal.as_ref()?.text);
-    Some([goal].into_iter().chain(look.scope.iter().map(Variable::to_string)).collect::<Vec<_>>().join("\n"))
+    Some([goal].into_iter().chain(look.scope.iter().filter(|v| v.listed).map(Variable::to_string)).collect::<Vec<_>>().join("\n"))
 }

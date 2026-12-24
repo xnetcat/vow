@@ -1,6 +1,6 @@
 //! What a name in one file means in the program: the file and the place that declare it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -283,8 +283,8 @@ fn roots(d: &Decl) -> Vec<TermRef> {
     }
 }
 
-/// The terms directly in `t`.
-fn children(t: &Term) -> Vec<TermRef> {
+/// The terms directly in `t`, but not the type that the kernel found for what is matched on.
+pub(crate) fn children(t: &Term) -> Vec<TermRef> {
     match t {
         Term::Var { .. }
         | Term::Global { .. }
@@ -359,12 +359,20 @@ impl Renaming {
         if a.len() != b.len() {
             return false;
         }
+        // The kernel uses a term in several places without copying it.
+        let mut seen: HashSet<(*const Term, *const Term)> = HashSet::new();
         while let Some((a, b)) = open.pop() {
+            if Rc::strong_count(&a) > 1 && !seen.insert((Rc::as_ptr(&a), Rc::as_ptr(&b))) {
+                continue;
+            }
             let (x, y) = (children(&a), children(&b));
             if x.len() != y.len() || !(self.same_head(&a, &b) || derived && self.same_words(&a, &b)) {
                 return false;
             }
             open.extend(x.into_iter().zip(y));
+            if let (Term::Match { scrut_ty: Some(a), .. }, Term::Match { scrut_ty: Some(b), .. }) = (&*a, &*b) {
+                open.push((a.clone(), b.clone()));
+            }
         }
         true
     }
@@ -391,9 +399,10 @@ impl Renaming {
             (Term::Float { bits: a, .. }, Term::Float { bits: b, .. }) => a == b,
             (Term::Pi { mult: a, .. }, Term::Pi { mult: b, .. }) | (Term::Lam { mult: a, .. }, Term::Lam { mult: b, .. }) => a == b,
             (Term::Let { mult: a, ty: t, run: r, .. }, Term::Let { mult: b, ty: u, run: s, .. }) => a == b && t.is_some() == u.is_some() && r == s,
-            (Term::Match { eq_name: p, motive: m, arms: x, .. }, Term::Match { eq_name: q, motive: n, arms: y, .. }) => {
-                let arms = x.len() == y.len() && x.iter().zip(y).all(|(a, b)| renamed(&self.constructor, &a.ctor, &b.ctor) && a.binders.len() == b.binders.len());
-                arms && p.is_some() == q.is_some() && m.is_some() == n.is_some()
+            (Term::Match { eq_name: p, motive: m, arms: x, scrut_ty: t, borrow: r, .. }, Term::Match { eq_name: q, motive: n, arms: y, scrut_ty: u, borrow: s, .. }) => {
+                let same = |(a, b): (&vow_core::Arm, &vow_core::Arm)| renamed(&self.constructor, &a.ctor, &b.ctor) && a.binders.len() == b.binders.len() && a.mults == b.mults;
+                let arms = x.len() == y.len() && x.iter().zip(y).all(same);
+                arms && p.is_some() == q.is_some() && m.is_some() == n.is_some() && t.is_some() == u.is_some() && r == s
             }
             (Term::Loop { vars: a, .. }, Term::Loop { vars: b, .. }) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.mult == b.mult),
             (Term::Field { field: a, .. }, Term::Field { field: b, .. }) => renamed(&self.field, a, b),

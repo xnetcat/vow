@@ -313,7 +313,7 @@ impl Compiler<'_> {
                                 },
                                 _ => None,
                             });
-                            Ident { name: self.fresh(named.as_deref().unwrap_or("part")), span: here[0].patterns[j].span() }
+                            Ident { name: self.fresh(named.as_deref().unwrap_or("%part")), span: here[0].patterns[j].span() }
                         }
                     }
                 })

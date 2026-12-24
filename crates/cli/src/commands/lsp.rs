@@ -58,7 +58,7 @@ pub fn query(argv: &[String]) -> Result<u8, Failure> {
     let text = match module {
         Some((_, text)) => text.to_string(),
         None => {
-            let bytes = std::fs::read(file).map_err(|e| Failure::Io(format!("cannot read {file}: {e}")))?;
+            let bytes = crate::disk::read_named(file).map_err(|e| Failure::Io(format!("cannot read {file}: {e}")))?;
             String::from_utf8(bytes).map_err(|_| Failure::Io(format!("{file} is not valid UTF-8")))?
         }
     };
@@ -95,6 +95,10 @@ struct Loaded(load::Loaded);
 impl Rules for Loaded {
     fn explain(&self, d: Diag, file_of: &dyn Fn(&str) -> Option<u32>) -> Diag {
         crate::explain(d, file_of, &self.0)
+    }
+
+    fn package(&self, file: u32) -> Option<String> {
+        self.0.file(file)?.package.as_ref().map(|p| p.name.clone())
     }
 
     fn misplaced(&self, file: u32, decl: &Decl) -> Vec<Diag> {

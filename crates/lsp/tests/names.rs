@@ -153,7 +153,7 @@ fn places_are_in_the_text_whatever_it_is() {
                 }
                 let at = (0..=r.below(text.len() + 1)).rev().find(|e| text.is_char_boundary(*e)).unwrap_or(0);
                 names.variables_at(at);
-                inside(&(0..vow_lsp::complete::closed(&text, at).len().min(at)));
+                inside(&(0..vow_lsp::complete::closed(&text, at, true).len().min(at)));
             }
         }
     });

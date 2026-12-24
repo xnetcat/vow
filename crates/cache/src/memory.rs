@@ -28,20 +28,18 @@ use vow_kernel::sha256;
 
 use crate::{on_stack_for, ser, stack, CachedEnv, Hash, Sem, INLINE_DEPTH};
 
-/// What the names end with that the kernel looks for without a declaration mentioning them: those
-/// of the laws of `auto` (LANGUAGE.md 8.1) and of the functions that `a[i]` and `$"..{x}.."` find
-/// by a type (3.7). All of them are called laws here.
-const LAW_SUFFIXES: [&str; 5] = ["_nonneg", "_lo", "_hi", "_is", ".len_nonneg"];
-const SHOW_SUFFIX: &str = ".show";
+/// What the kernel adds to a name to look for another one that no declaration mentions: the laws of
+/// `auto` (LANGUAGE.md 8.1), which are `f_nonneg`, or `f_g` for `f(g(..))`, and the functions that
+/// `$"..{x}.."` finds by a type (3.7). With those that `a[i]` finds, all of them are called laws here.
+const BEHIND_A_TYPE: [&str; 2] = [".len_nonneg", ".show"];
 const BY_TYPE: [&str; 5] = [STD_PUSH_I64, STD_APPEND, STD_SHOW_BOOL, FLOAT_PUSH, STR_CONCAT];
 
-/// What the law or the function `name`, which is found by its name, is about.
-pub(crate) fn about(name: &str) -> Option<&str> {
-    LAW_SUFFIXES.iter().chain([&SHOW_SUFFIX]).find_map(|s| name.strip_suffix(s))
-}
-
-fn is_law(name: &str) -> bool {
-    about(name).is_some() || BY_TYPE.contains(&name) || INDEXED.iter().any(|(_, f)| *f == name)
+/// What `name` is about if it is a law or a function that is found by its name: each of these that is
+/// declared.
+pub fn about(name: &str) -> impl Iterator<Item = &str> {
+    let last = name.rfind('.').map_or(0, |i| i + 1);
+    let functions = name[last..].match_indices('_').map(move |(i, _)| &name[..last + i]);
+    functions.chain(BEHIND_A_TYPE.iter().filter_map(move |s| name.strip_suffix(s)))
 }
 
 /// The results of earlier checks, shared by every [`CachedEnv`] they are given to.
@@ -269,6 +267,7 @@ impl CachedEnv {
             checked: self.checked,
             recall: self.recall.clone(),
             write: self.write,
+            frees: self.frees.clone(),
         })
     }
 
@@ -313,7 +312,7 @@ impl CachedEnv {
     /// Checks `decl`, or takes its result from the memory.
     pub(crate) fn check_remembered(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
         let mut names = ser::deps(decl);
-        names.extend(ser::implicit_deps(decl).into_iter().filter(|n| decl.names().all(|own| own != n)));
+        names.extend(self.unnamed_deps(decl));
         names.sort();
         names.dedup();
         let (deps, _) = self.revisions(&names);
@@ -376,7 +375,8 @@ impl CachedEnv {
     /// Makes the environment have everything that checking `decl` needs, as far as the program
     /// declares it. (Without a memory it always does.)
     pub fn settle_for(&mut self, decl: &Decl) {
-        let names = ser::deps(decl);
+        let mut names = ser::deps(decl);
+        names.extend(self.unnamed_deps(decl));
         self.settle(decl, &names);
     }
 
@@ -463,9 +463,10 @@ impl CachedEnv {
             self.owe(d);
         }
         let Some(r) = &mut self.recall else { return };
-        for name in decl.names().filter(|n| is_law(n)) {
-            r.laws.push((name.clone(), decl.span().file, text));
-        }
+        let declared_there = |n: &str| r.texts.contains_key(n) || self.env.global_type(n).is_some();
+        let is_law = |n: &str| about(n).any(declared_there) || BY_TYPE.contains(&n) || INDEXED.iter().any(|(_, f)| *f == n);
+        let laws: Vec<Name> = decl.names().filter(|n| is_law(n)).cloned().collect();
+        r.laws.extend(laws.into_iter().map(|n| (n, decl.span().file, text)));
         for n in declared(decl) {
             r.texts.insert(n, text);
         }

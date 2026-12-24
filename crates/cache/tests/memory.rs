@@ -250,6 +250,41 @@ fn a_text_follows_the_functions_that_there_are() {
     });
 }
 
+/// Nor are the functions that a `?` frees values with, and the law `size_grown` for `size(grown(n))`.
+#[test]
+fn what_is_found_by_its_name_can_come_later() {
+    vow_kernel::with_big_stack(|| {
+        const TYPES: &str = "type R : Own { ok(s: Str), error(code: i64) }
+type Plain : Own { plain(s: Str) }
+proc r(n: i64) -> R { if 0 < n { R.ok(\"x\") } else { R.error(n) } }
+fn size(n: i64) -> i64 decreases n { if 0 < n { size(n - 1) } else { 0 } }
+fn grown(n: i64) -> i64 decreases n { if 0 < n { grown(n - 1) } else { 1 } }
+";
+        const USES: &str = "proc parts(v: R) -> R { let s = r(1)?; R.free(v); R.ok(s) }
+proc held(v: Plain) -> R { let s = r(1)?; match v { plain(p) => Str.drop(p) }; R.ok(s) }
+proc both(v: R) -> R { let s = r(1)?; match v { ok(p) => Str.drop(p), error(c) => {} }; R.ok(s) }
+fn goal(n: i64) -> Eq(Bool, 0 - 1 < size(grown(n)), true) { auto }
+";
+        let free_r = |code: &str| format!("proc R.free(v: R) -> Unit {{ io.print_i64({code}); match v {{ ok(s) => Str.drop(s), error(c) => {{}} }} }}\n");
+        let free_plain = "fn Plain.free(v: Plain) -> Unit { match v { plain(s) => Str.drop(s) } }\n".to_string();
+        let law = "axiom size_grown: (n: i64) -> Eq(Bool, 0 <= size(grown(n)), true);\n".to_string();
+        let versions = [String::new(), free_plain.clone(), free_r("1"), law.clone(), free_r("true"), free_r("2") + &free_plain + &law];
+        let memory = Memory::new(1 << 24);
+        let mut accepted = Vec::new();
+        for more in versions.iter().chain(&versions).chain(versions.iter().rev()) {
+            let decls = common::parse_with_std(&[&format!("{TYPES}{more}{}", if more.contains("R.free") { USES } else { USES.split_once('\n').expect("lines").1 })]);
+            let (want, _) = run(fresh(true), &decls);
+            let (got, _) = run(fresh(true).with_memory(&memory), &decls);
+            for ((n, w), (_, g)) in want.iter().zip(&got) {
+                assert!(format!("{w:?}") == format!("{g:?}"), "{n}: {g:?} instead of {w:?} with\n{more}");
+            }
+            accepted.push(["held", "both", "goal"].map(|n| got.iter().find(|r| r.0 == n).is_some_and(|r| r.1.is_ok())));
+        }
+        let expected = [[false, true, false], [true, true, false], [false, true, false], [false, true, true], [false, true, false], [true, true, true]];
+        assert_eq!(accepted[..6], expected);
+    });
+}
+
 #[test]
 fn a_full_memory_forgets_and_goes_on() {
     vow_kernel::with_big_stack(|| {

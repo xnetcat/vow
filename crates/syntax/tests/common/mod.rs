@@ -253,7 +253,8 @@ pub fn decl(d: &Decl) -> String {
                 .as_ref()
                 .map(|m| format!(" decreases {}", term(m, &mut names)))
                 .unwrap_or_default();
-            let body = term(&f.body, &mut names);
+            // The names that only the front end gave have a mark, which says nothing about the tree.
+            let body = term(&f.body, &mut names).replace("%t", "t").replace("%part", "part");
             let export = if f.export { "export " } else { "" };
             format!("{export}{kw} {}{ps} -> {ret}{dec} = {body}", f.name)
         }

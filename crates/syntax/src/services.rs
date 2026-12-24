@@ -87,11 +87,17 @@ fn variable(service: &str, op: &str, n: usize) -> String {
     format!("%{service}.{op}%{n}")
 }
 
+/// The name that each `%name%N` in `name` was made of.
+pub(crate) fn unnumbered(mut name: &str) -> &str {
+    while let Some((of, _)) = name.strip_prefix('%').and_then(|n| n.rsplit_once('%')) {
+        name = of;
+    }
+    name
+}
+
 /// A name for messages: without the marks of the module comment.
 pub(crate) fn shown(name: &str) -> &str {
-    let name = name.strip_prefix("%.").unwrap_or(name);
-    let name = name.strip_prefix('%').unwrap_or(name);
-    name.split('%').next().unwrap_or(name)
+    vow_core::shown::name(unnumbered(name.strip_prefix("%.").unwrap_or(name)))
 }
 
 fn list(names: impl IntoIterator<Item = impl std::fmt::Display>) -> String {

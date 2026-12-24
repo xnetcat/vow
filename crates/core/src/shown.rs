@@ -1,4 +1,11 @@
-//! Types as they are shown to people.
+//! Names and types as they are shown to people.
+
+/// The name `name` of a variable in a term, without the `%` of one that the program does not write:
+/// the front end puts it before the names of its own (a value moved to its sequence point, a part of a
+/// pattern without a name), so that nothing takes them for the program's.
+pub fn name(name: &str) -> &str {
+    name.strip_prefix('%').unwrap_or(name)
+}
 
 /// `text`, in which each `Eq(Bool, e, true)` is written as the condition `e` that it is
 /// (docs/LANGUAGE.md 3.7), and `Eq(Bool, e, false)` as `not e`. Everything else stays as it is, so also

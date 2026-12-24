@@ -7,6 +7,7 @@
 mod common;
 use common::*;
 
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
@@ -223,6 +224,49 @@ fn a_small_program_builds_in_little_address_space() {
             assert_eq!(out.status, Some(0), "{kib} KiB: {}{}", out.stdout, out.stderr);
         }
     }
+}
+
+/// A source file is a regular file of at most 16 MiB. What an import names is never read without end
+/// and never waited for; the file on the command line can be a pipe, and is bounded too.
+#[cfg(unix)]
+#[test]
+fn only_regular_files_up_to_a_limit_are_read() {
+    if !ULIMIT {
+        println!("skipped: nothing limits the memory of `vow` here");
+        return;
+    }
+    let dir = TempDir::new("robust-files");
+    std::os::unix::fs::symlink("/dev/zero", dir.path("zero.vow")).expect("a link");
+    assert!(Command::new("mkfifo").arg(dir.path("pipe.vow")).status().expect("mkfifo runs").success());
+    let huge = std::fs::File::create(dir.path("huge.vow")).expect("a file");
+    huge.set_len(vow_lsp::disk::MAX_SOURCE as u64 + 1).expect("a length");
+    std::fs::write(dir.path("most.vow"), "fn most() -> i64 { 1 }\n//").expect("write");
+    let main = dir.path("main.vow");
+    let run = |script: &str, file: &Path| {
+        // Reading without end stops at the limit of the address space, not at that of the machine.
+        let script = format!("ulimit -v 4194304 && {script}");
+        run_cmd(Command::new("sh").args(["-c", &script, vow_bin(), s(file)]), Duration::from_secs(60))
+    };
+    let cases = [
+        ("zero.vow", "not a regular file"),
+        ("pipe.vow", "not a regular file"),
+        ("huge.vow", "a source file has at most 16 MiB"),
+    ];
+    for (file, why) in cases {
+        std::fs::write(&main, format!("import \"{file}\";\nproc main() -> i64 {{ 0 }}\n")).expect("write");
+        let out = run("exec \"$0\" check --no-cache \"$1\"", &main);
+        assert_eq!(out.status, Some(1), "{file}: {}{}", out.stdout, out.stderr);
+        assert!(out.stderr.contains("error[E4002]") && out.stderr.contains(why), "{file}: {}", out.stderr);
+    }
+    for command in ["check --no-cache", "fmt", "expand", "query --symbols"] {
+        for file in ["zero.vow", "huge.vow"] {
+            let out = run(&format!("exec \"$0\" {command} \"$1\""), &dir.path(file));
+            assert_eq!(out.status, Some(2), "{command} {file}: {}{}", out.stdout, out.stderr);
+            assert!(out.stderr.contains("a source file has at most 16 MiB"), "{command} {file}: {}", out.stderr);
+        }
+    }
+    let out = run("echo 'proc main() -> i64 { 0 }' | \"$0\" check --no-cache /dev/stdin", &main);
+    assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
 }
 
 /// `vow check f.vow | head -0`: nobody reads what the command prints. It ends with the

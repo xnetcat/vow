@@ -7,7 +7,7 @@ use common::*;
 use std::collections::HashSet;
 use vow_core::builtins::GlobalKind;
 use vow_core::{Decl, Span, Term};
-use vow_syntax::{imports, parse_file, Globals, Import, ParseOptions};
+use vow_syntax::{import_section, imports, parse_file, Globals, Import, ParseOptions};
 
 fn opts(visible: &HashSet<u32>) -> ParseOptions<'_> {
     ParseOptions {
@@ -620,6 +620,30 @@ fn imports_api() {
         ok("import \"a.vow\"; import \"b.vow\"; fn f() -> i64 { 0 }"),
         "fn f() -> i64 = 0"
     );
+}
+
+#[test]
+fn the_import_section_is_what_the_imports_are() {
+    let long = format!("// {}\nimport \"a.vow\"; // b\nfn f", "x\n// ".repeat(900));
+    let cases = [
+        ("// a\nimport \"a;.vow\"; // b\nimport \"b.vow\";\nfn f", "// a\nimport \"a;.vow\"; // b\nimport \"b.vow\";"),
+        // A `;` and quotes in a comment inside an import.
+        ("import // x; y\n\"a.vow\";\nfn f", "import // x; y\n\"a.vow\";"),
+        ("import // it's \"\n\"a.vow\" // ;\n;\nfn f", "import // it's \"\n\"a.vow\" // ;\n;"),
+        ("import \"a\\\";.vow\"; fn f", "import \"a\\\";.vow\";"),
+        ("fn f() -> i64 { 1 }\nimport \"a.vow\";", ""),
+        ("important \"a.vow\";", ""),
+        ("import \"a.vow\"\nfn f", "import \"a.vow\""),
+        ("import \"a.vow\"; $ fn f", "import \"a.vow\";"),
+        ("import \"a.vow\" $; fn f", "import \"a.vow\" $;"),
+        ("", ""),
+        ("// x", ""),
+        (" ", ""),
+        (&long, long.strip_suffix(" // b\nfn f").expect("its end")),
+    ];
+    for (src, section) in cases {
+        assert_eq!(import_section(src), section, "{src}");
+    }
 }
 
 const BASE: &str = "type Shape { dot, box(w: i64) } fn Shape.size(s: Shape) -> i64 { 0 } proc base.say(x: i64) -> i64 { x }";

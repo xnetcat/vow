@@ -146,7 +146,10 @@ enum Origin<'a> {
 
 struct Binder<'a> {
     mult: Mult,
+    /// For messages.
     name: Name,
+    /// Its name in the core, by which the kernel knows it ([`alive_at`]).
+    core: Name,
     /// Where it is declared.
     span: Span,
     origin: Origin<'a>,
@@ -413,12 +416,13 @@ impl<'a> Checker<'a> {
             self.reachable && b.mult == Mult::Linear && b.depth >= depth && matches!(self.status[l], Status::Unconsumed)
         };
         let levels = (self.frame..self.binders.len()).filter(alive).collect();
-        self.alive.push(Alive { span, names: self.binders.iter().map(|b| b.name.clone()).collect(), levels });
+        self.alive.push(Alive { span, names: self.binders.iter().map(|b| b.core.clone()).collect(), levels });
         Some(self.alive.len() - 1)
     }
 
-    fn push_binder(&mut self, mult: Mult, name: Name, span: Span, origin: Origin<'a>) {
-        self.binders.push(Binder { mult, name, span, origin, depth: self.depth, quiet: false, owner: None, held: None });
+    fn push_binder(&mut self, mult: Mult, core: Name, span: Span, origin: Origin<'a>) {
+        let name = if core.starts_with('%') { vow_core::shown::name(&core).into() } else { core.clone() };
+        self.binders.push(Binder { mult, name, core, span, origin, depth: self.depth, quiet: false, owner: None, held: None });
         self.status.push(Status::Unconsumed);
     }
 

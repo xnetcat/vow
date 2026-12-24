@@ -143,8 +143,11 @@ enum ReadError {
 }
 
 fn read_text(path: &Path) -> Result<String, ReadError> {
-    let bytes = disk::read(path).map_err(ReadError::Io)?;
-    String::from_utf8(bytes).map_err(|_| ReadError::NotUtf8)
+    text_of(disk::read(path))
+}
+
+fn text_of(bytes: std::io::Result<Vec<u8>>) -> Result<String, ReadError> {
+    String::from_utf8(bytes.map_err(ReadError::Io)?).map_err(|_| ReadError::NotUtf8)
 }
 
 /// `dir/rel` with `.` components dropped, as a display string.
@@ -159,7 +162,7 @@ fn join_display(dir: &Path, rel: &str) -> String {
     out.to_string_lossy().into_owned()
 }
 
-/// The canonical path of `path`, or failing that an absolute lexical form of it.
+/// The canonical path of `path`, which must exist.
 fn identity(path: &Path) -> std::io::Result<PathBuf> {
     disk::canonicalize(path)
 }
@@ -179,15 +182,13 @@ pub fn load(root: &str, root_text: Option<String>, first_file: u32) -> Result<Lo
 pub fn load_open(root: &str, root_text: Option<String>, first_file: u32, open: Open) -> Result<Loaded, RootError> {
     let text = match root_text {
         Some(t) => t,
-        None => match read_text(Path::new(root)) {
+        None => match text_of(disk::read_named(root)) {
             Ok(t) => t,
             Err(ReadError::Io(e)) => return Err(RootError::Io(e)),
             Err(ReadError::NotUtf8) => return Err(RootError::NotUtf8),
         },
     };
-    let canon = identity(Path::new(root)).unwrap_or_else(|_| {
-        std::env::current_dir().map(|d| d.join(root)).unwrap_or_else(|_| PathBuf::from(root))
-    });
+    let canon = vow_lsp::engine::identity(Path::new(root));
     let mut l = Loader {
         loaded: Loaded { first_file, files: Vec::new(), order: Vec::new(), diags: Vec::new(), limits: Vec::new() },
         by_canon: HashMap::new(),

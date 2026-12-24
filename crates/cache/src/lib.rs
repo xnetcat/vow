@@ -70,7 +70,9 @@
 //! they are in the file of the declaration or in that of what they are about (only there does
 //! `auto` find a lemma, and a text with values the function `D.show` of a type `D`); when it
 //! differs from what the program declares now, the entry is a miss. (A lemma that is new cannot
-//! make an accepted declaration wrong, and rejected ones are not stored.)
+//! make an accepted declaration wrong, and rejected ones are not stored.) A new function `T.free`
+//! can: a `?` that freed the parts of a `T` calls it from then on. So a declaration with a `?`
+//! depends on all of these functions that there are.
 //!
 //! # Robustness
 //!
@@ -94,7 +96,7 @@ use vow_core::builtins::{BUILTINS, UNFOLD_SUFFIX};
 use vow_core::{Decl, Diag, Name, Span};
 use vow_kernel::{decl_hash, sha256, Env, KERNEL_VERSION};
 
-pub use memory::Memory;
+pub use memory::{about, Memory};
 pub use store::Cache;
 
 /// Version of the key derivation and entry format. Bump with `store::FORMAT_DIR`.
@@ -243,6 +245,14 @@ pub struct CachedEnv {
     recall: Option<memory::Recall>,
     /// Whether results are written to the cache directory.
     write: bool,
+    /// The functions declared so far that a `?` finds by the type of what it frees.
+    frees: Vec<Name>,
+}
+
+/// Whether `name` is that of a function that a `?` may find by a type (`vow_core::passing::free`; those
+/// of the library with other names are declared together with their types).
+pub fn frees(name: &str) -> bool {
+    name.ends_with(".free") || name.ends_with(".free_with")
 }
 
 impl CachedEnv {
@@ -272,6 +282,7 @@ impl CachedEnv {
             checked: 0,
             recall: None,
             write: true,
+            frees: Vec::new(),
         }
     }
 
@@ -280,10 +291,23 @@ impl CachedEnv {
     /// in the kernel's environment, but nothing that depends on it is re-checked or
     /// stored).
     pub fn check_decl(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
-        match self.recall {
+        let result = match self.recall {
             Some(_) => self.check_remembered(decl),
             None => self.check_or_load(decl),
+        };
+        self.frees.extend(decl.names().filter(|n| frees(n)).cloned());
+        result
+    }
+
+    /// What the outcome of checking `decl` depends on beside the globals it names: what its literals
+    /// are, and what a `?` in it can find.
+    fn unnamed_deps(&self, decl: &Decl) -> Vec<Name> {
+        let mut names = ser::implicit_deps(decl);
+        if !self.frees.is_empty() && ser::passes_on(decl) {
+            names.extend(self.frees.iter().cloned());
         }
+        names.retain(|n| decl.names().all(|own| own != n));
+        names
     }
 
     /// Whether a second checker runs.
@@ -384,7 +408,7 @@ impl CachedEnv {
     /// semantic hashes, or `None` if one has none.
     fn dep_hashes(&mut self, decl: &Decl) -> Option<Vec<(Name, Hash)>> {
         let mut names = ser::deps(decl);
-        names.extend(ser::implicit_deps(decl).into_iter().filter(|n| n != decl.name()));
+        names.extend(self.unnamed_deps(decl));
         names.sort();
         names.dedup();
         names.into_iter().map(|d| self.dep_hash(&d).map(|h| (d, h))).collect()
@@ -397,12 +421,11 @@ impl CachedEnv {
         Some(on_stack_for(decl, || cache_key(decl, &deps, &self.mode)))
     }
 
-    /// Whether `name` is declared in `file`.
     /// Whether `name`, if it is one that the kernel finds by its name, is found in the file `file`:
     /// it is declared there or in the file of what it is about.
     fn is_found_in(&self, name: &str, file: u32) -> bool {
         let of = |n: &str| self.env.decl(n).map(|d| d.span().file);
-        of(name).is_some_and(|f| f == file || memory::about(name).and_then(of) == Some(f))
+        of(name).is_some_and(|f| f == file || about(name).any(|about| of(about) == Some(f)))
     }
 
     /// The hash of the globals that `elab` names and its source, which names `deps`, does not:

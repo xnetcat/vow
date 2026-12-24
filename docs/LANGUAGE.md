@@ -404,8 +404,8 @@ transitively (`E1015` otherwise, with a note naming the file to import). Each fi
 however often it is imported; it is identified by its canonical path (symbolic links and `..`
 resolved). An import cycle, an unreadable file and a path that is not a `.vow` file are `E4xxx`
 errors. An absolute path is `E4004`. A relative path may use `..` and may leave the root file's
-directory. A program has at most 10,000 files (`E4006`). The file given on the command line is
-the root and must contain `main`.
+directory. A program has at most 10,000 files (`E4006`), each a regular file of at most 16 MiB.
+The file given on the command line is the root and must contain `main`; it can also be a pipe.
 
 ### 4.2 The standard library
 
@@ -1216,7 +1216,8 @@ types that are equal by definition have the same values.
 ### 6.8 Holes
 
 `?` is always an error, `E2001`. The diagnostic lists the goal type and every variable in scope
-with its type and multiplicity. Checking continues past a hole so that one run reports them all.
+that the program can name, with its type and multiplicity; what is proved there without a name is
+a `fact: ..`. Checking continues past a hole so that one run reports them all.
 
 ### 6.9 Passing a failure on
 
@@ -1878,7 +1879,7 @@ the procs. Each step of a way has the place where the step before mentions it, t
 
 One layout: two spaces; a construct is on one line when it fits in 100 columns, except that a block
 with statements and a `match` with several arms are broken; a list that does not fit is indented and
-filled, with a trailing comma where the grammar allows one; comments stay; at most one empty line in
+filled, with a trailing comma where the grammar allows one; comments stay, one before a `,` or `;` behind it; at most one empty line in
 a row, kept only between declarations, statements, arms, constructors and around comments. It drops
 what need not be written: a final argument `auto`, `= auto` of a ghost loop variable, a final
 `Unit.unit`, an `else {}`, and the `;` after a statement that is a block. Nothing else changes, and
@@ -1962,9 +1963,9 @@ type the functions that its `derive` writes. It takes the path of an import too,
 The types in the text are written with conditions (3.7). `--json` prints one object on one line, with every type in full:
 `Eq(Bool, 0 <= least, true)`. `--at`: `file`, `line`, `column`, `term`, `type`, `goal`
 (null when there is none), `failure[i]` at a `?` that passes one on (6.9), `name` and `comment` of the declaration, `declared[i].file .line
-.column`, `scope[i].name .mult .type`, where `mult` is `many`, `linear`, `ref` or `ghost`. What `derive` writes is declared at
-its word in the clause. `--symbols`: `symbols[i].name .kind .line .column .type .comment .constructors .derived`. When nothing
-is known, for example because the declaration does not parse, the exit status is 1 and `error` says why.
+.column`, `scope[i].name .mult .type`, where `mult` is `many`, `linear`, `ref` or `ghost`, and `name` is null for what is proved
+without a name. What `derive` writes is declared at its word in the clause. `--symbols`: `symbols[i].name .kind .line .column .type
+.comment .constructors .derived`. When nothing is known, for example because the declaration does not parse, the exit status is 1 and `error` says why.
 
 ## 11. Diagnostics
 

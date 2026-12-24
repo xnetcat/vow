@@ -10,6 +10,7 @@
 //! `check.rs` and nothing else.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use vow_core::rewrite::{Found, Slot};
@@ -21,7 +22,7 @@ use crate::passing::Passed;
 use crate::pretty::{mult_prefix, render_in, unique_names};
 use crate::proofs::Proof;
 use crate::stack;
-use crate::term_util::{mk, spine};
+use crate::term_util::{mk, spine, walk};
 use crate::value::{Head, Val, V};
 use crate::Env;
 
@@ -36,15 +37,37 @@ pub struct Shown {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Variable {
     pub name: String,
-    /// The name as the program writes it.
+    /// The name as the program writes it: `_` without one, and with a `%` before it when only the
+    /// compiler gave it.
     pub written: String,
     pub mult: Mult,
     pub ty: Shown,
+    /// Whether it proves an equation.
+    pub proof: bool,
+    /// Whether it says something to who writes the program there. A name that only the compiler
+    /// gave cannot be used, and a value without one neither, so they are not listed, and nothing that
+    /// is proved of them, unless the goal or the type of a variable is about them.
+    pub listed: bool,
+}
+
+impl Variable {
+    /// Whether the program gave it its name.
+    fn is_named(&self) -> bool {
+        !matches!(&*self.written, "" | "_") && !self.written.starts_with('%')
+    }
+
+    /// Whether it is a proof that has no name.
+    pub fn is_fact(&self) -> bool {
+        self.proof && matches!(&*self.written, "" | "_")
+    }
 }
 
 impl std::fmt::Display for Variable {
     /// As the diagnostic of a hole lists it.
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        if self.is_fact() {
+            return write!(f, "fact: {}", self.ty.text);
+        }
         write!(f, "{}{}: {}", mult_prefix(self.mult), self.name, self.ty.text)
     }
 }
@@ -215,21 +238,41 @@ impl Checker<'_> {
         Ok((mk(Term::Hole { span }), Rc::new(Val::Neu(Head::Hole, Vec::new())), Mult::Many))
     }
 
-    /// The variables in scope: their names made distinct, and their types.
-    pub(crate) fn scope(&self, ctx: &Ctx) -> Vec<(String, Mult, String)> {
+    /// The variables in scope where the goal is `goal`: their names made distinct, and their types.
+    pub(crate) fn scope(&self, ctx: &Ctx, goal: Option<&V>) -> Vec<Variable> {
         // Entry `l` is printed in the scope of the entries before it. The names are made
         // distinct once and the scope grows as the loop goes, so a wide context costs
         // time linear in its size.
         let names = unique_names(&ctx.names);
         let mut scope: Vec<String> = Vec::with_capacity(names.len());
-        let mut out = Vec::with_capacity(names.len());
+        let mut out: Vec<Variable> = Vec::with_capacity(names.len());
+        // The variables that each type mentions, by level.
+        let mut about: Vec<Vec<usize>> = Vec::with_capacity(names.len());
         for (l, name) in names.into_iter().enumerate() {
-            let ty = match self.ev.quote_max(l, &ctx.tys[l], SHOW_LIMIT) {
-                Some(t) => render_in(&t, &mut scope),
-                None => TOO_LARGE.to_string(),
-            };
-            out.push((name.clone(), ctx.mults[l], ty));
-            scope.push(name);
+            let ty = self.ev.quote_max(l, &ctx.tys[l], SHOW_LIMIT);
+            about.push(ty.as_ref().map(|t| variables(t, l)).unwrap_or_default());
+            let ty = ty.map_or_else(|| TOO_LARGE.to_string(), |t| render_in(&t, &mut scope));
+            scope.push(name.clone());
+            out.push(Variable {
+                name,
+                written: ctx.names[l].to_string(),
+                mult: ctx.mults[l],
+                ty: Shown { text: ty, data: self.data_name(&ctx.tys[l]) },
+                proof: matches!(&*ctx.tys[l], Val::Eq(..)),
+                listed: false,
+            });
+        }
+        // What is about others comes after them.
+        let goal = goal.and_then(|g| self.ev.quote_max(out.len(), g, SHOW_LIMIT));
+        let mut wanted: HashSet<usize> = goal.map(|g| variables(&g, out.len())).unwrap_or_default().into_iter().collect();
+        for l in (0..out.len()).rev() {
+            out[l].listed = out[l].is_named() || wanted.contains(&l);
+            if out[l].listed {
+                wanted.extend(&about[l]);
+            }
+        }
+        for l in 0..out.len() {
+            out[l].listed |= out[l].is_fact() && about[l].iter().all(|v| out[*v].listed);
         }
         out
     }
@@ -251,6 +294,17 @@ impl Checker<'_> {
     fn shown(&self, ctx: &Ctx, ty: &V) -> Shown {
         Shown { text: self.show(ctx, ty), data: self.data_name(ty) }
     }
+}
+
+/// The levels of the variables in `t`, which is in scope of `size` of them.
+fn variables(t: &Term, size: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    walk(t, 0, &mut |t, depth| {
+        if let Term::Var { idx, .. } = t {
+            out.extend(idx.checked_sub(depth).and_then(|i| size.checked_sub(1 + i as usize)));
+        }
+    });
+    out
 }
 
 impl Env {
@@ -293,15 +347,12 @@ impl Env {
             let seen = seen.borrow_mut().take()?;
             let ck = Checker::new(&env.globals, false);
             let passed = watch.passed.take().into_iter().find(|p| p.span == at).map_or_else(Vec::new, |p| p.arms);
-            let types = seen.ctx.tys.iter().map(|t| ck.data_name(t));
-            let scope = ck.scope(&seen.ctx).into_iter().zip(types).zip(&seen.ctx.names);
-            let scope = scope.map(|(((name, mult, text), data), written)| Variable { name, written: written.to_string(), mult, ty: Shown { text, data } });
             Some(Look {
                 span: seen.span,
                 goal: seen.goal.as_ref().map(|g| ck.shown(&seen.ctx, g)),
                 // What frees something has its place at the `?` too, and says nothing about it.
                 types: if passed.is_empty() { seen.types.iter().map(|t| ck.shown(&seen.ctx, t)).collect() } else { Vec::new() },
-                scope: scope.collect(),
+                scope: ck.scope(&seen.ctx, seen.goal.as_ref()),
                 passed,
             })
         })

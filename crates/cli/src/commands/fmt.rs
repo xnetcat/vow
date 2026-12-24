@@ -29,7 +29,7 @@ pub fn fmt(argv: &[String]) -> Result<u8, Failure> {
     for file in files {
         let path = Path::new(file);
         let io = |e: std::io::Error| Failure::Io(format!("cannot read {file}: {e}"));
-        let bytes = std::fs::read(path).map_err(io)?;
+        let bytes = crate::disk::read_named(path).map_err(io)?;
         let text = String::from_utf8(bytes).map_err(|_| Failure::Io(format!("{file} is not valid UTF-8")))?;
         let out = match if light { format_light(file, &text) } else { format_file(file, &text) } {
             Ok(out) => out,

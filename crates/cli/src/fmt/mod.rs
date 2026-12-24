@@ -86,6 +86,7 @@ impl<'a> Source<'a> {
             trivia[i].blank = blank;
             end = t.span.end as usize;
         }
+        behind_separators(&tokens, &mut trivia);
         Source { src, tokens, trivia }
     }
 
@@ -127,6 +128,34 @@ impl<'a> Source<'a> {
         if let Some(c) = &self.trivia[i].trailing {
             out.push(Doc::Comment { text: c.clone(), own_line: false });
         }
+    }
+}
+
+/// Moves the comments before a `,` or `;` behind it, where the layout has them: what it writes is read as
+/// the same comments of the same tokens, and so has the same layout. The first one after the item stays on
+/// its line; the others are above what follows.
+fn behind_separators(tokens: &[Token], trivia: &mut [Trivia]) {
+    for i in 1..tokens.len().saturating_sub(1) {
+        if !matches!(tokens[i].tok, Tok::Comma | Tok::Semi) {
+            continue;
+        }
+        let Trivia { leading: mut below, trailing, mut blank } = std::mem::take(&mut trivia[i]);
+        let on_line = trivia[i - 1].trailing.take();
+        if on_line.is_none() && below.is_empty() {
+            trivia[i].trailing = trailing;
+            continue;
+        }
+        trivia[i].trailing = on_line;
+        if let Some(text) = trailing {
+            below.push(Comment { text, blank: std::mem::take(&mut blank) });
+        }
+        if below.is_empty() {
+            continue;
+        }
+        let next = &mut trivia[i + 1];
+        *next.leading.first_mut().map_or(&mut next.blank, |c| &mut c.blank) |= blank;
+        below.append(&mut next.leading);
+        next.leading = below;
     }
 }
 
@@ -353,16 +382,10 @@ impl Formatter<'_> {
         let parts = split(&self.s, nodes, &Tok::Comma);
         let mut items = Vec::new();
         for (n, (part, comma)) in parts.iter().enumerate() {
-            let mut item = vec![self.line(part, header)];
-            match comma {
-                // One after the last condition says nothing.
-                Some(c) if n + 1 == parts.len() => {
-                    self.s.before(*c, false, &mut item);
-                    self.s.after(*c, &mut item);
-                }
-                Some(c) => self.token(*c, &mut item),
-                None => {}
-            }
+            let mut item = Vec::new();
+            // One after the last condition says nothing.
+            let doc = (n + 1 < parts.len()).then(|| text(","));
+            self.item(part, *comma, doc, false, header, &mut item);
             items.push(Doc::Concat(item));
         }
         group(Doc::Fill { items, indent: true })
@@ -423,6 +446,14 @@ impl Formatter<'_> {
             return group(self.braces(node));
         }
         let mut out = Vec::new();
+        if inside.is_empty() && self.s.trivia[*close].leading.is_empty() && self.s.trivia[*open].trailing.is_none() {
+            if !self.placed.borrow()[*open].0 {
+                self.s.before(*open, false, &mut out);
+            }
+            out.push(text("()"));
+            self.close(*close, &mut out);
+            return Doc::Concat(out);
+        }
         self.token(*open, &mut out);
         let parts = split(&self.s, inside, &Tok::Comma);
         let mut items = Vec::new();
@@ -444,28 +475,24 @@ impl Formatter<'_> {
         out.push(Doc::Soft);
         out.push(text(self.s.spelled(*close)));
         self.close(*close, &mut out);
-        if inside.is_empty() && self.s.trivia[*close].leading.is_empty() && self.s.trivia[*open].trailing.is_none() {
-            let mut out = vec![text("()")];
-            self.close(*close, &mut out);
-            return Doc::Concat(out);
-        }
         group(Doc::Concat(out))
     }
 
     /// One item of a list with its separator. A comment after the item stays after the
-    /// separator, and one around the separator follows it.
+    /// separator ([`behind_separators`]).
     fn item(&self, part: &[Node], separator: Option<usize>, doc: Option<Doc>, blanks: bool, header: bool, out: &mut Vec<Doc>) {
         let (Some(first), Some(last)) = (part.first(), part.last()) else { return };
         self.s.before(first.first(), blanks, out);
-        // The comments at both ends are placed here, not by the item's own layout.
+        // The comments at both ends are placed here, not by the item's own layout: but by that of an item
+        // around it that has the same end.
         self.placed.borrow_mut()[first.first()].0 = true;
-        self.placed.borrow_mut()[last.last()].1 = true;
+        let outside = std::mem::replace(&mut self.placed.borrow_mut()[last.last()].1, true);
         out.push(self.par_let(part).unwrap_or_else(|| self.line(part, header)));
         out.extend(doc);
-        self.s.after(last.last(), out);
-        if let Some(sep) = separator {
-            self.s.before(sep, false, out);
-            self.s.after(sep, out);
+        match separator {
+            Some(sep) => self.s.after(sep, out),
+            None if !outside => self.s.after(last.last(), out),
+            None => {}
         }
     }
 
@@ -479,21 +506,16 @@ impl Formatter<'_> {
         // after the first branch stands above the second, so it must.
         let (mut first_line, mut rest) = (Vec::new(), Vec::new());
         for (n, (branch, comma)) in split(&self.s, nodes, &Tok::Comma).into_iter().enumerate() {
-            let (Some(first), Some(last)) = (branch.first(), branch.last()) else { return None };
+            let first = branch.first()?;
             if n > 0 {
                 rest.push(Doc::Line);
                 self.s.before(first.first(), false, &mut rest);
                 self.placed.borrow_mut()[first.first()].0 = true;
             }
-            if comma.is_some() {
-                self.placed.borrow_mut()[last.last()].1 = true;
-            }
             let out = if n == 0 { &mut first_line } else { &mut rest };
             out.push(self.line(branch, false));
             if let Some(comma) = comma {
                 out.push(text(","));
-                self.s.after(last.last(), &mut rest);
-                self.s.before(comma, false, &mut rest);
                 self.s.after(comma, &mut rest);
             }
         }

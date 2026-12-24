@@ -958,6 +958,18 @@ pub(crate) fn implicit_deps(d: &Decl) -> Vec<Name> {
     out
 }
 
+/// Whether `d` has a `?` that passes a failure on, as the parser writes it.
+pub(crate) fn passes_on(d: &Decl) -> bool {
+    let mut todo = decl_terms(d);
+    while let Some(t) = todo.pop() {
+        if matches!(t, Term::Match { arms, .. } if arms.iter().any(|a| &*a.ctor == vow_core::passing::SUCCESS)) {
+            return true;
+        }
+        todo.extend(children(t));
+    }
+    false
+}
+
 /// The deepest nesting of any term in `d`, computed without recursion.
 pub(crate) fn decl_nesting(d: &Decl) -> usize {
     let mut todo: Vec<(&Term, usize)> = decl_terms(d).into_iter().map(|t| (t, 1)).collect();

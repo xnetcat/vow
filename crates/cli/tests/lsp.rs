@@ -472,9 +472,8 @@ fn services() {
     assert_eq!(rename(&mut c, "Clock { app", "Time"), Ok(changed(&[("Clock", "Time")])));
     assert_eq!(rename(&mut c, "ns; io", "n2"), Ok(changed(&[("sleep(ns) => { ns;", "sleep(n2) => { n2;")])));
     assert_eq!(rename(&mut c, "needs\n", "start"), Ok(changed(&[("let needs", "let start"), ("- needs\n", "- start\n")])));
-    // `still` would have nothing for it.
-    let refused = rename(&mut c, "sleep(n)", "wait");
-    assert!(matches!(&refused, Err((-32803, why)) if why.contains("expected a proc `still.wait`")), "{refused:?}");
+    // `still` has it under the same name.
+    assert_eq!(rename(&mut c, "sleep(n)", "wait"), Ok(changed(&[("sleep(", "wait(")])));
     // What can stand there.
     let mut labels = |from: &str, to: &str| {
         assert_eq!(SERVICES.matches(from).count(), 1, "{from}");
@@ -592,6 +591,39 @@ fn completion() {
     assert_eq!(labels("fn f(s: Shape) -> i64 { match s { | } }").0, ["dot(p)", "line(from, to)", "none"]);
     assert_eq!(labels("fn f(s: Shape) -> i64 { match s { dot(p) => 1, | } }").0, ["line(from, to)", "none"]);
     assert_eq!(labels("fn f(s: Shape) -> i64 { match s { dot(p) => 1, li|").0, ["line(from, to)"]);
+    // In a form that needs all its arguments, behind the arms of a match on numbers or strings, and in
+    // a branch of a `par let`.
+    let more = "type Maybe { some(n: i64), other }\nproc same(n: i64) -> i64 { n }\nfn text(s: Str) -> i64 { Str.drop(s); 1 }\n";
+    for text in [
+        "fn f(p: geo.Point, ghost h: Eq(Bool, 0 <= p.|x, true)) -> i64 { 1 }",
+        "fn f(p: geo.Point, ghost h: Eq(i64, p.|",
+        "fn f(p: geo.Point) -> Eq(i64, p.|x, 1) { ? }",
+        "fn f(p: geo.Point) -> 0 <= p.| { ? }",
+        "fn f(p: geo.Point) -> Eq(i64, 1, 1) { refl(i64, p.|) }",
+        "fn f(p: geo.Point) -> Eq(i64, 1, 1) { Eq.elim(i64, p.|",
+        "fn f(p: geo.Point, n: i64) -> i64 { match n { 1 => p.| } }",
+        "fn f(p: geo.Point, s: Str) -> i64 { match s { \"a\" => 1, \"b\" => { let n = p.|x; n }, _ => 2 } }",
+        "fn f(p: geo.Point, m: Maybe) -> i64 { match m { some(1) => 1, other => p.|x, _ => 3 } }",
+        "fn f(p: geo.Point, m: Maybe) -> i64 { match m { some(1) => 1, some(n) => n, other => p.|x } }",
+        "fn f(p: geo.Point, m: Maybe) -> i64 { match m { some(n) => 1, other => p.|x } }",
+        "proc f(p: geo.Point) -> i64 { par let a = same(p.|x), b = same(1); a }",
+        "proc f(p: geo.Point) -> i64 { par let a = same(1), b = same(p.|",
+        "proc f(p: geo.Point) -> i64 { par let a = same(1), b = same(2); let c = p.|x; c }",
+    ] {
+        assert_eq!(labels(&format!("{more}{text}")).0, ["x", "y"], "{text}");
+    }
+    for text in [
+        "fn f(m: Maybe, s: Str) -> i64 { match s { \"a\" => match m { | }, _ => 2 } }",
+        "fn f(m: Maybe, n: i64) -> i64 { match n { 1 => 1, _ => match m { |",
+        "proc f(m: Maybe) -> i64 { par let a = match m { | }, b = same(1); a }",
+    ] {
+        assert_eq!(labels(&format!("{more}{text}")).0, ["some(n)", "other"], "{text}");
+    }
+    // The fields before it, in the constructor and not in the next one.
+    let (l, _) = labels("type T { a(earlier: i64, ghost h: Eq(Bool, 0 <= |, true), later: i64), b(ghost g: 0 < 1) }");
+    assert!(has(&l, &["earlier"]) && !has(&l, &["h"]) && !has(&l, &["later"]), "{l:?}");
+    let (l, _) = labels("type T { a(earlier: i64), b(ghost g: 0 < |) }");
+    assert!(!has(&l, &["earlier"]), "{l:?}");
     // Nothing where a new name is written, in a comment or a string.
     for text in ["fn f(a|", "fn f(ghost a|", "fn f(n: i64, |", "type T { t(|", "type T { t(x: i64, |) }", "fn f(a: i64) -> i64 { let b| = 1; b }", "// ge|", "fn f() -> Str { \"ge|\" }", "fn |"] {
         assert_eq!(labels(text).0, Vec::<String>::new(), "{text}");
@@ -744,8 +776,7 @@ fn renaming_keeps_the_program() {
                 Ok(e) => e,
                 // The laws of a function go with it, and a law cannot go alone.
                 Err((-32803, why)) if why.contains("as a law of") => continue,
-                // Only `main` gets the real operations of what it needs.
-                Err((-32803, why)) if old == "main" && why.contains("means something else in `main`") => continue,
+                Err((-32803, why)) if old == "main" && why.contains("a program starts at `main`") => continue,
                 Err(e) => panic!("{old} in {name}: {e:?}"),
             };
             let changed = c.edited(&edit);
@@ -783,7 +814,7 @@ fn renaming_refuses_what_would_change_the_meaning() {
         ("fn |g() -> i64 { 1 }\nfn f(a: i64) -> i64 { a + g() }", "f", Err("declared already")),
         ("fn |g() -> i64 { 1 }", "std.g", Err("error")),
         ("fn |g() -> i64 { 1 }", "let", Err("no name")),
-        ("proc one() -> i64 { 1 }\nservice S { op() -> i64 = one }\nproc |main() -> i64 needs S { S.op() }", "start", Err("means something else")),
+        ("proc one() -> i64 { 1 }\nservice S { op() -> i64 = one }\nproc |main() -> i64 needs S { S.op() }", "start", Err("a program starts at `main`")),
         ("fn |g() -> i64 { 1 }", "a b", Err("no name")),
         ("fn |g() -> i64 { 1 }", "g(", Err("no name")),
         ("fn |g() -> i64 { 1 }", "", Err("no name")),
@@ -1065,6 +1096,78 @@ fn references_in_files_that_are_not_open() {
     let edit = c.request("textDocument/rename", &c.at(&uri, at + 1, r#","newName":"vacant""#)).expect("an answer");
     let changes = format!("{edit:?}").matches("vacant").count();
     assert_eq!(changes, expected.len(), "{edit:?}");
+    c.shut_down();
+}
+
+/// The files of the workspace are its regular files, also behind a link that stays in it. A link to
+/// something without an end, a pipe, or a file elsewhere is none of them.
+#[cfg(unix)]
+#[test]
+fn what_is_no_file_of_the_workspace() {
+    use std::os::unix::fs::symlink;
+    let dir = directory("regular");
+    let outside = directory("regular-outside");
+    let text = "fn kept.one() -> i64 { 1 }\nfn two() -> i64 { kept.one() }\n";
+    let other = "import \"a.vow\";\nfn NAME() -> i64 { kept.one() }\n";
+    let write = |path: PathBuf, text: &str| std::fs::write(path, text).expect("a file");
+    write(dir.join("a.vow"), text);
+    std::fs::create_dir(dir.join(".kept")).expect("a directory");
+    write(dir.join(".kept/in.vow"), &other.replace("a.vow", "../a.vow").replace("NAME", "kept.inside"));
+    write(outside.join("out.vow"), &other.replace("a.vow", "../lsp-regular/a.vow").replace("NAME", "kept.outside"));
+    symlink(dir.join(".kept/in.vow"), dir.join("in.vow")).expect("a link");
+    symlink(outside.join("out.vow"), dir.join("out.vow")).expect("a link");
+    symlink(dir.join("nowhere.vow"), dir.join("dangling.vow")).expect("a link");
+    assert!(std::process::Command::new("mkfifo").arg(dir.join("pipe.vow")).status().expect("mkfifo runs").success());
+    symlink(dir.join("pipe.vow"), dir.join("to_pipe.vow")).expect("a link");
+    // Zeros are text, and would be read whole.
+    let huge = std::fs::File::create(dir.join("huge.vow")).expect("a file");
+    huge.set_len(vow_lsp::disk::MAX_SOURCE as u64 + 1).expect("a length");
+
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("a.vow"), text);
+    let at = text.find("one").expect("the name");
+    let name = |v: &Value| v.as_str().expect("a URI").rsplit('/').next().expect("a name").to_string();
+    let all = c.request("textDocument/references", &c.at(&uri, at, r#","context":{"includeDeclaration":true}"#)).expect("an answer");
+    let mut found: Vec<String> = all.items().iter().map(|p| name(p.get("uri"))).collect();
+    found.sort();
+    assert_eq!(found, ["a.vow", "a.vow", "in.vow"]);
+    let all = c.request("workspace/symbol", r#"{"query":"kept."}"#).expect("an answer");
+    let mut found: Vec<&str> = all.items().iter().map(|s| s.get("name").as_str().expect("a name")).collect();
+    found.sort();
+    assert_eq!(found, ["kept.inside", "kept.one"]);
+    c.shut_down();
+}
+
+/// What a name means in a file whose program does not load is not known, and the client is told so.
+#[test]
+fn a_program_that_does_not_load_is_named() {
+    let dir = directory("uncovered");
+    let text = "fn one() -> i64 { 1 }\nfn two() -> i64 { one() }\n";
+    let write = |name: &str, text: &[u8]| std::fs::write(dir.join(name), text).expect("a file");
+    write("a.vow", text.as_bytes());
+    write("good.vow", b"import \"a.vow\";\nfn b() -> i64 { one() }\n");
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("a.vow"), text);
+    let mut references = |at: usize| {
+        let all = c.request("textDocument/references", &c.at(&uri, at, r#","context":{"includeDeclaration":true}"#)).expect("an answer");
+        (all.items().len(), std::mem::take(&mut c.shown))
+    };
+    let (one, two) = (text.find("one").expect("a name"), text.find("two").expect("a name"));
+    assert_eq!(references(one), (3, Vec::new()));
+    // Such a file matters where it has the word, and not only in a comment.
+    let cases: [(&str, &[u8], &str); 4] = [
+        ("unfinished.vow", b"import \"a.vow\"\nfn c() -> i64 { one() } // two", "unfinished.vow:2: expected `;`"),
+        ("gone.vow", b"import \"gone/a.vow\";\nfn c() -> i64 { one() } // two", "cannot read imported file"),
+        ("package.vow", b"import \"pkg:a/a.vow\";\nfn c() -> i64 { one() } // two", "this file belongs to no package"),
+        ("latin.vow", b"import \"a.vow\";\nfn c() -> i64 { one() } // two \xe9", "is not UTF-8 text"),
+    ];
+    for (name, broken, why) in cases {
+        write(name, broken);
+        let (places, shown) = references(one);
+        assert!(places >= 3 && shown.len() == 1 && shown[0].contains(name) && shown[0].contains(why), "{places} {shown:?}");
+        assert_eq!(references(two), (1, Vec::new()), "{name}");
+        std::fs::remove_file(dir.join(name)).expect("it is there");
+    }
     c.shut_down();
 }
 
