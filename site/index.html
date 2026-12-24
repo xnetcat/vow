@@ -161,11 +161,11 @@
   <table>
     <thead><tr><th scope="col">Part</th><th scope="col">Size</th><th scope="col">What a mistake in it could do</th></tr></thead>
     <tbody>
-      <tr><th scope="row">The checker</th><td>5,513 lines</td><td>Accept a false proof, if the second checker does too</td></tr>
-      <tr><th scope="row">The second checker</th><td>3,201 lines</td><td>Nothing alone: both have to agree</td></tr>
+      <tr><th scope="row">The checker</th><td>6,176 lines</td><td>Accept a false proof, if the second checker does too</td></tr>
+      <tr><th scope="row">The second checker</th><td>3,223 lines</td><td>Nothing alone: both have to agree</td></tr>
       <tr><th scope="row">The arithmetic solver</th><td>3,301 lines</td><td>Accept a false fact. Both checkers take its word</td></tr>
-      <tr><th scope="row">The ownership checker</th><td>1,071 lines</td><td>Let memory be freed twice, or used after that</td></tr>
-      <tr><th scope="row">Laws of arrays, text and vectors</th><td>65 axioms</td><td>State something about memory that is not so</td></tr>
+      <tr><th scope="row">The ownership checker</th><td>1,094 lines</td><td>Let memory be freed twice, or used after that</td></tr>
+      <tr><th scope="row">Laws of arrays, text and vectors</th><td>69 axioms</td><td>State something about memory that is not so</td></tr>
     </tbody>
   </table>
   <p class="plain">The code generators are tested, not proved, and nobody from outside has audited any of it. An overflow that only makes a number wrong is not an error unless you state a bound, and a server may still deadlock. <a href="docs/roadmap.html">The list of what is open</a> is part of the docs.</p>
