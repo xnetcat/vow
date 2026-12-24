@@ -47,12 +47,14 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `echo_server.vow` | a TCP server that gives each line back, on 127.0.0.1 |
 | `http_server.vow` | an HTTP/1.1 server with a few routes, on 127.0.0.1, that serves several clients at a time |
 | `webapp/` | a task list for a crew: one program for the server and one for the browser, which share the jobs, their rules and the view; the first page is HTML, the browser goes on with it; adding, changing, ordering, filtering, dragging, work without a connection |
+| `times.vow` | arguments declared and read with `std/args.vow`: a flag, options with text and with a number, `--help`, and what is said when they are wrong |
 | `workspace/` | an application and two packages (`vow.pkg`, `vow.lock`, `pkg:` imports), with tests for `vow test` |
 | `rejected/hole.vow` | deliberately fails: a hole's goal and context, and a missing proof |
 | `rejected/*.vow` | one ownership mistake each (use after move, double free, forgotten drop, consumed in one branch, returned borrow, `ref` of a non-variable, borrowed and consumed in one call, loop consuming an outer value), with the exact diagnostic in its `// error:` line |
 
 The programs that read files or the network have no `.expected` file: `crates/cli/tests/io.rs`,
 `net.rs`, `http.rs` and `ui.rs` compare them with the tools of the system and talk to them. Nor has
+`times.vow`, which `stdlib.rs` runs with arguments, or
 `workers.vow`, which cannot be built for WebAssembly: `crates/cli/tests/parallel.rs` runs it.
 
 ```sh

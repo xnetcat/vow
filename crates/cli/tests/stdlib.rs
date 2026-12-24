@@ -54,7 +54,7 @@ macro_rules! modules {
     };
 }
 
-modules! { deque heap set intset ordmap encoding url }
+modules! { deque heap set intset ordmap encoding url args }
 
 /// Compares `std/NAME.vow` with Node: `tests/std/peer/NAME.mjs` makes random and damaged inputs and knows
 /// the answers, `tests/std/peer/NAME.vow` answers them.
@@ -77,7 +77,7 @@ macro_rules! peers {
     )*};
 }
 
-peers! { encoding_like_node encoding url_like_node url }
+peers! { encoding_like_node encoding url_like_node url args_like_node args }
 
 /// Every function of these modules that docs/LIBRARY.md names is declared.
 #[test]
@@ -100,4 +100,32 @@ fn the_library_text_names_what_is_there() {
         seen += 1;
     }
     assert!(seen > 20, "{seen} names");
+}
+
+/// `examples/times.vow` with arguments, on both targets: what it prints, the help text, and an error.
+#[test]
+fn the_example_with_arguments() {
+    let file = root().join("examples/times.vow");
+    let dir = TempDir::new("times");
+    let (exe, wasm) = (dir.path("times"), dir.path("times.wasm"));
+    for (target, to) in [("linux-x86_64", &exe), ("wasm", &wasm)] {
+        let built = vow(&["build", s(&file), "--target", target, "-o", s(to)]);
+        assert_eq!(built.status, Some(0), "{}", built.stderr);
+    }
+    let runner = root().join("crates/cli/tests/run_wasm.mjs");
+    let help = "Usage: times [OPTIONS] ROWS\n\nPrints a table of products.\n\nArguments:\n  ROWS                How many rows. From 1 to 1000.\n\nOptions:\n";
+    for (args, status, starts, error) in [
+        (&["2", "--columns=3", "-nt", "Six", "-b", ", "][..], 0, "Six\n1: 1, 2, 3\n2: 2, 4, 6\n", ""),
+        (&["2"], 0, "1\t2\n2\t4\n", ""),
+        (&["2", "--help"], 0, help, ""),
+        (&["2", "-c", "0"], 2, "", "times: -c: \"0\" is not a whole number from 1 to 1000\nTry 'times --help'.\n"),
+        (&[], 2, "", "times: ROWS is missing\nTry 'times --help'.\n"),
+    ] {
+        let native = run_cmd(Command::new(&exe).args(args), Duration::from_secs(60));
+        assert_eq!((native.status, native.stderr.as_str()), (Some(status), error), "{args:?}");
+        assert!(native.stdout.starts_with(starts) && native.stdout.is_empty() == starts.is_empty(), "{args:?}:\n{}", native.stdout);
+        let web = run_cmd(Command::new("node").arg(&runner).arg(&wasm).args(args), Duration::from_secs(60));
+        assert_eq!((web.status, web.stderr.as_str()), (Some(0), error), "{args:?} in WebAssembly");
+        assert_eq!(web.stdout, format!("{}main: {status}\n", native.stdout), "{args:?} in WebAssembly");
+    }
 }

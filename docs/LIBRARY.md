@@ -386,7 +386,56 @@ proc main() -> i64 {
 }
 ```
 
-## 5. Limits
+## 5. Programs
+
+### `std/args.vow`
+
+The arguments of a program, declared once. Each declaration gives a key, and the result is read by that key: a
+name that was not declared, or a flag read as a number, is an error of the compiler.
+
+| Function | What it does |
+|---|---|
+| `args.program(name, about)` | A program without arguments, to which the others add. |
+| `args.flag(p, name, short, help)` | `--name` and `-s`. Read by `args.has` and `args.count`. |
+| `args.option(p, name, short, what, help)`, `args.positional(p, what, help)` | A text. Read by `args.get`, `args.or` and, if there may be more, `args.texts`. |
+| `args.number(p, name, short, what, least, most, help)`, `args.positional_number(p, what, least, most, help)` | A whole number within bounds. Read by `args.int` and `args.ints`. |
+| `args.required(p)`, `args.optional(p)`, `args.many(p)`, `args.preset(p, value)` | Change what was declared last. An option may be missing, a positional argument may not, unless they say so. |
+| `args.read(p)` | Reads the arguments of the program: `ok(r)`, or `stop(status)` after it has shown the help text or the error. |
+| `args.parse(p, list)`, `args.help(p)` | The same for a given list, without printing. |
+
+`examples/times.vow` is a whole program.
+
+```vow
+import "std/args.vow";
+
+// prints: 640 a.png
+// prints: --width: "0" is not a whole number from 1 to 10000
+proc main() -> i64 {
+  let p = args.program("resize", "Makes pictures smaller.");
+  let added(p, width) = args.number(p, "width", "w", "PIXELS", 1, 10000, "The new width.");
+  let p = args.preset(p, "640");
+  let added(p, input) = args.positional(p, "INPUT", "The picture.");
+  match args.parse(p, text.List.cons("a.png", text.List.nil)) {
+    ok(r) => {
+      let name = args.or(r, input, "");
+      std.print_line(Str.concat(Str.push(std.push_i64("", args.int(r, width, 0)), ' '), name));
+      Str.drop(name);
+      args.free_result(r)
+    },
+    help(s) => std.print_line(s),
+    error(s) => std.print_line(s),
+  };
+  match args.parse(p, text.List.cons("--width=0", text.List.nil)) {
+    ok(r) => args.free_result(r),
+    help(s) => std.print_line(s),
+    error(s) => std.print_line(s),
+  };
+  args.free(p);
+  0
+}
+```
+
+## 6. Limits
 
 - A key in a map, and an element that `sort` compares, is compared by the function that is
   given; there is no equality or order for every type.

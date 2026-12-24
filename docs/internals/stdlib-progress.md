@@ -3,9 +3,9 @@
 For whoever goes on with the branch. Deleted when everything is done.
 
 **Done** (code, tests in `crates/cli/tests/std/`, run by `crates/cli/tests/stdlib.rs`): deque, heap, set, intset, ordmap,
-encoding, url; each with its part of `docs/LIBRARY.md`.
+encoding, url, args; each with its part of `docs/LIBRARY.md`.
 
-**Next**, in this order: args; regex; bigint, decimal; csv, log, path,
+**Next**, in this order: regex; bigint, decimal; csv, log, path,
 uuid, semver; gzip; calendar; examples for args, regex, bigint; benchmarks (`bench/apps/NAME`, Vow and Rust).
 
 `crates/cli/tests/std/peer/NAME.{vow,mjs}` compares a module with Node on random and damaged input (`peers!` in the harness).
