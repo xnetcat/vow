@@ -47,13 +47,13 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
-    name: test (${{ matrix.shard }}/4)
+    name: test (${{ matrix.shard }}/5)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,7 +71,7 @@ jobs:
           # Some tests crash programs on purpose, hundreds of times: without a crash reporter.
           sudo sysctl -w kernel.core_pattern=core
           echo "VOW_BROWSER=$(command -v google-chrome)" >> "$GITHUB_ENV"
-      - run: python3 ci/test.py --shard ${{ matrix.shard }}/4 --require node,git,strace,taskset,readelf,browser
+      - run: python3 ci/test.py --shard ${{ matrix.shard }}/5 --require node,git,strace,taskset,readelf,browser
 
   examples:
     runs-on: ubuntu-24.04

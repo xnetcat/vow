@@ -2,8 +2,8 @@
 """Runs the tests of the workspace one test target at a time, all of them or one share.
 
     python3 ci/test.py                      every test target
-    python3 ci/test.py --shard 2/4          the second of four shares of about equal time
-    python3 ci/test.py --plan 4             what each of four shares holds, without running
+    python3 ci/test.py --shard 2/5          the second of five shares of about equal time
+    python3 ci/test.py --plan 5             what each of five shares holds, without running
     python3 ci/test.py --require node,strace,browser
                                             fail at once if one of these tools is missing
 

@@ -10,7 +10,7 @@ cargo build --release -p vow-cli     # the compiler is target/release/vow
 cargo test -p vow-cli --test editors # one test target
 cargo test -p vow-cli --test e2e every_example        # one test, by a part of its name
 python3 ci/test.py                   # every test target, with a table of times and what was skipped
-python3 ci/test.py --shard 1/4       # the share of one CI job
+python3 ci/test.py --shard 1/5       # the share of one CI job
 ```
 
 Run them on x86-64 Linux: native executables are built for nothing else. The tests use
