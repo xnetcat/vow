@@ -12,7 +12,8 @@
 //!   is a *type parameter*: its argument must be closed and the data type is instantiated
 //!   per list of type arguments. Every other parameter is a *value parameter* and stays
 //!   abstract, so value arguments never affect layout. In a linear (`: Own`) data type, a
-//!   field whose type is the type itself is a pointer to a heap block holding one value.
+//!   field whose type is the type itself, or a data type with it as an argument, is a pointer
+//!   to a heap block holding one value. The value with the field owns the block.
 //! - **Functions** are instantiated the same way: a ghost parameter of a universe or
 //!   function type is substituted by the (closed, normalised) argument of the call; every
 //!   other parameter stays abstract. A `loop` becomes a function of its runtime variables
@@ -1319,7 +1320,9 @@ impl<'e> Lowerer<'e> {
                 .note(shown()));
         }
         // In a linear type, a field whose type is the type itself or another data type that has
-        // it as an argument is boxed: values of finite size are not possible otherwise.
+        // it as an argument is boxed: values of finite size are not possible otherwise. The block
+        // belongs to the value that has the field. That is never a value that may be copied: such
+        // a type with such a field is refused here, and one with a linear field by the kernel.
         let recursive = |l: &Lowerer, f: &vow_core::Param| f.mult != Mult::Ghost && l.contains_data(&f.ty, &d.name);
         for c in &d.ctors {
             for f in &c.fields {
@@ -2099,7 +2102,7 @@ impl<'e> Lowerer<'e> {
     }
 
     fn lower_match(&mut self, cx: &mut Cx, t: &TermRef, want: Rt, lent: bool) -> LResult<Expr> {
-        let Term::Match { scrut, scrut_ty, eq_name, arms, span, .. } = &**t else {
+        let Term::Match { scrut, scrut_ty, eq_name, arms, borrow, span, .. } = &**t else {
             return Err(internal(t.span(), "not a match"));
         };
         let span = cx.span_or(*span);
@@ -2151,7 +2154,7 @@ impl<'e> Lowerer<'e> {
                     }
                     let base = cx.entries.len();
                     let mut binders = Vec::new();
-                    // Boxed fields: (pointer local, value local, its type, whether the match owns it).
+                    // Boxed fields: (pointer local, value local, its type).
                     let mut unbox = Vec::new();
                     for (j, (f, x)) in c.fields.iter().zip(&arm.binders).enumerate() {
                         let fty = subst_params(&f.ty, &st_args, j as u32);
@@ -2167,7 +2170,7 @@ impl<'e> Lowerer<'e> {
                                     cx.entries.extend(fields);
                                     let held = held?;
                                     let v = cx.fresh(Ty::Data(held));
-                                    unbox.push((id, v, held, mult != Mult::Ref));
+                                    unbox.push((id, v, held));
                                     Slot::Local(v)
                                 } else {
                                     Slot::Local(id)
@@ -2187,10 +2190,12 @@ impl<'e> Lowerer<'e> {
                     let r = self.lower_as(cx, &arm.body, want, lent);
                     cx.entries.truncate(base);
                     let mut body = r?;
-                    // A consuming match takes the value out of its block and frees the
-                    // block; a borrowing one only reads it.
-                    for (ptr, v, held, owned) in unbox.into_iter().rev() {
-                        let f = if owned { self.fns.unbox_fn(&self.types, held) } else { self.fns.peek_fn(&self.types, held) };
+                    // The block belongs to the value that is matched on, so a match that takes
+                    // the value frees the block, and one that borrows it only reads. The binder
+                    // does not tell: what is in the block may be copied (`x: Phantom(D)`), and
+                    // then its binder is `Many` in both.
+                    for (ptr, v, held) in unbox.into_iter().rev() {
+                        let f = if *borrow { self.fns.peek_fn(&self.types, held) } else { self.fns.unbox_fn(&self.types, held) };
                         body = Expr::Let { local: v, val: Box::new(rt::call(f, vec![Expr::Local(ptr)])), body: Box::new(body) };
                     }
                     out.push(MatchArm { binders, body });

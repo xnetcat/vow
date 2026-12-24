@@ -400,7 +400,8 @@ arguments give equal results.
   - as the element type of a `vec.Vec`,
   - as an argument for a parameter that another data type *carries*, as in `kids: list.List(D)`,
 
-  and nested in any of these ways (`vec.Vec(list.List(D))`). Any other occurrence is `E2010`. A linear type may
+  and nested in any of these ways (`vec.Vec(list.List(D))`). Any other occurrence is `E2010`, also one that is not
+  written: with `x: D`, the field `n: { let y = x; i64 }` has the type `D` of `y` in it. A linear type may
   contain itself; such values exist at run time.
 - **Carried parameters.** A data type carries a parameter `T: Type` or `T: Own` that its fields use only to contain
   values: every field mentions `T` only in the ways of the rule above (as the whole type of the field, as an element, as
@@ -1306,9 +1307,13 @@ Lowering (`crates/lower`) does this:
   nothing, otherwise a pointer to `[k][env][captured variables]`. The places are numbered for each pair of
   run-time forms of `A` and `R`.
 - A non-recursive linear data type is laid out like any other data type. In a recursive linear
-  data type, each field whose type is the data type itself is a pointer to a heap block holding one
-  value of the type. Building a value with such a field allocates the block. A consuming `match`
-  frees it and a borrowing `match` reads it.
+  data type, each field whose type is the data type itself, or another data type with it as an argument
+  (`kids: list.List(D)`), is a pointer to a heap block holding one value of the field's type.
+  Building a value with such a field allocates the block, and the value owns it: a `match` that
+  consumes the value frees the block, a `match` or a field access that borrows the value reads it. This
+  does not depend on what is in the block. With `type Tag(T: Own) { tag(n: i64) }`, a field `t: Tag(D)` may be copied
+  out of a borrowed `D`; the copy is the number, and the block stays with the `D`. A value that may be
+  copied never has such a field (`E3005`), so no block has two owners or none.
 - A call that consumes a linear variable is never dropped, wherever it stands and even when its
   result is unused or erased.
 
