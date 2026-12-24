@@ -45,16 +45,20 @@ const running = new Set();
 process.on("exit", () => running.forEach((p) => p.kill("SIGKILL")));
 
 // Runs a program to its end. `out` is what it wrote, or with `hashed` the hash of that.
-const run = (command, args, { input = "", limit = 20000, hashed = false, pause = 0 } = {}) => new Promise((done) => {
+// Its input ends at once, or when `until` stands in its output.
+const run = (command, args, { input = "", limit = 20000, hashed = false, until = "" } = {}) => new Promise((done) => {
   const p = spawn(command, args);
   running.add(p);
   const hash = crypto.createHash("sha256"), parts = [], errors = [];
   const timer = setTimeout(() => p.kill("SIGKILL"), limit);
-  p.stdout.on("data", (d) => (hashed ? hash.update(d) : parts.push(d)));
+  p.stdout.on("data", (d) => {
+    if (hashed) hash.update(d); else parts.push(d);
+    if (until && Buffer.concat(parts).includes(until)) p.stdin.end();
+  });
   p.stderr.on("data", (d) => errors.push(d));
   p.stdin.on("error", () => {});
   if (input) p.stdin.write(input);
-  setTimeout(() => p.stdin.end(), pause);
+  if (!until) p.stdin.end();
   p.on("close", (code, signal) => {
     clearTimeout(timer);
     running.delete(p);
@@ -185,7 +189,7 @@ const refusals = async () => {
 const withClients = async () => {
   const ask = async (id, args, options = {}) => {
     const s = await serve(id, options);
-    const r = await run("openssl", ["s_client", "-connect", `127.0.0.1:${s.port}`, "-CAfile", roots, "-verify_return_error", ...args], { input: "hello\n", pause: 200, limit: 8000 });
+    const r = await run("openssl", ["s_client", "-connect", `127.0.0.1:${s.port}`, "-CAfile", roots, "-verify_return_error", ...args], { input: "hello\n", until: "\nhello\n", limit: 8000 });
     const end = await s.end;
     return { r, end, out: r.out.toString() + r.err };
   };
