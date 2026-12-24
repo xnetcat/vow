@@ -33,6 +33,7 @@ VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "releas
 BUILD = os.path.join("site", "build.vow")
 MESSAGES = os.path.join(ROOT, "site", "messages.json")
 REFERENCES = os.path.join(ROOT, "skills", "vow", "references")
+SAFETY = os.path.join(ROOT, "bench", "safety")
 BASE = "https://xnetcat.github.io/vow/"
 CODE = "https://github.com/xnetcat/vow/"
 # Files of the site that are there only when site/play/build.py has put them there.
@@ -91,6 +92,19 @@ def scratch():
     d = os.path.join(ROOT, "target", "tmp")
     os.makedirs(d, exist_ok=True)
     return d
+
+
+def safety():
+    """The README of the safety comparison, with the table that its last results make."""
+    results = json.loads(read(SAFETY, "results.json"))
+    cases = [c for c in results["cases"] if c["kind"] == "table"]
+    columns = list(dict.fromkeys(c["language"] for c in cases))
+    lines = [["Mistake", *columns], ["---"] * (len(columns) + 1)]
+    for name, mistake in results["mistakes"].items():
+        found = {c["language"]: c["outcome"] for c in cases if c["mistake"] == name}
+        lines.append([mistake["title"], *(found[c] for c in columns)])
+    table = "".join(f"| {' | '.join(line)} |\n" for line in lines)
+    return re.sub(r"(?m)(?:^\|.*\n)+", lambda _: table, read(SAFETY, "README.md"), count=1)
 
 
 def messages():
@@ -269,6 +283,11 @@ def check_files(top):
                 continue
             if why := links.follow(here, link):
                 fail(f"{f}: the link {link} {why}")
+    # What a script loads is next to it, or it finds it by its own address.
+    for f in sorted(f for f in links.files if f.endswith(".js") and not f.startswith(COMPILER)):
+        for link in re.findall(r"""(?:\bfrom |^import |\bimport\(|\bnew URL\()"(\.[^"]*)\"""", read(top, f), re.M):
+            if why := links.follow(f, link):
+                fail(f"{f}: loads {link}, which {why}")
     for entry in json.loads(read(top, "docs/index.json")):
         if why := links.follow("docs/index.html", entry["url"]):
             fail(f"docs/index.json: {entry['name']}: {entry['url']} {why}")
@@ -429,15 +448,18 @@ def check_pages(top, needed, shots):
 
 
 def update():
+    safety_text = safety()
     with open(MESSAGES, "w", encoding="utf-8") as f:
         f.write(messages())
+    with open(os.path.join(SAFETY, "README.md"), "w", encoding="utf-8") as f:
+        f.write(safety_text)
     with tempfile.TemporaryDirectory(dir=scratch()) as d:
         out = os.path.join(d, "site")
         if build(out, "--no-opt") is None:
             return 1
         shutil.rmtree(REFERENCES, ignore_errors=True)
         shutil.copytree(os.path.join(out, "skills", "vow", "references"), REFERENCES)
-    print("wrote site/messages.json and skills/vow/references/")
+    print("wrote site/messages.json, skills/vow/references/ and the table in bench/safety/README.md")
     return 0
 
 
@@ -473,6 +495,8 @@ def main():
             fail("site/tests.vow")
         if fresh.result() != read(MESSAGES):
             fail("site/messages.json is out of date: python3 ci/site.py --update")
+        if safety() != read(SAFETY, "README.md"):
+            fail("the table in bench/safety/README.md is out of date: python3 ci/site.py --update")
         compare(top, second, "two builds")
         compare(os.path.join(top, "skills", "vow", "references"), REFERENCES, "skills/vow/references/ is out of date (--update)")
         for check in [pool.submit(check_files, top), pool.submit(check_colours, top), pool.submit(check_pages, top, needed, a.shots)]:

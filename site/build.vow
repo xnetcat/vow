@@ -227,10 +227,11 @@ proc build.data(x: press.Site, ref plan: press.Plan) -> press.Site {
 }
 
 proc build.files(x: press.Site) -> press.Site {
-  let x = press.copy_dir(
-    press.copy_dir(press.copy_dir(press.copy_dir(x, "css"), "js"), "fonts"), "programs"
-  );
-  press.copy(press.copy(press.make_dir(x, "play"), "index.html"), "play/index.html")
+  let x = press.copy_dir(press.copy_dir(press.copy_dir(x, "css"), "js"), "fonts");
+  let x = press.make_dir(press.make_dir(x, "play"), "programs");
+  let x = press.copy(press.copy(x, "index.html"), "play/index.html");
+  // What the scripts of these two pages load.
+  press.copy(press.copy(x, "programs/seats.vow"), "shared-memory.js")
 }
 
 // ----- All of it -----

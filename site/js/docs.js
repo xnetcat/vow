@@ -16,6 +16,9 @@ if (current && tree.scrollHeight > tree.clientHeight) tree.scrollTop += current.
 const links = new Map([...document.querySelectorAll(".here a")].map((a) => [decodeURIComponent(a.hash.slice(1)), a]));
 const seen = new IntersectionObserver((all) => {
   for (const e of all) if (e.isIntersecting) for (const [id, a] of links) id === e.target.id ? a.setAttribute("aria-current", "true") : a.removeAttribute("aria-current");
+  // A list longer than the screen follows, by itself.
+  const at = $(".here [aria-current]"), here = $(".here");
+  if (at && here.scrollHeight > here.clientHeight) here.scrollTop += at.getBoundingClientRect().top - here.getBoundingClientRect().top - here.clientHeight / 2;
 }, { rootMargin: "0px 0px -72% 0px" });
 for (const id of links.keys()) { const h = document.getElementById(id); if (h) seen.observe(h); }
 

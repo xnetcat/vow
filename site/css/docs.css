@@ -1,5 +1,5 @@
 /* The pages of the documentation: quiet, for reading and copying. */
-.docs { scroll-padding-top: 24px; }
+article :is(h2, h3, h4), article tr[id] { scroll-margin-top: 24px; }
 .skip { position: absolute; left: -999px; } .skip:focus { left: 16px; top: 16px; z-index: 9; background: var(--sheet); padding: 10px 16px; }
 .docs .bar nav a[aria-current] { font-weight: 700; }
 .find { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex: 0 1 300px; margin-right: auto; margin-left: 12px; background: var(--sheet); border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px 8px 14px; color: var(--soft); cursor: text; }
@@ -9,6 +9,8 @@ kbd { font-size: 0.8125rem; border: 1px solid var(--line); border-radius: 4px; p
 .braid { display: block; width: 100%; height: 16px; }
 
 .page { display: grid; grid-template-columns: 236px minmax(0, 46rem) minmax(0, 1fr); gap: clamp(28px, 4.6vw, 76px); align-items: start; padding-top: clamp(28px, 4vw, 56px); }
+/* The page for addresses that do not exist has no list beside it. */
+.page:not(:has(.tree)) { grid-template-columns: minmax(0, 46rem); }
 .tree { position: sticky; top: 0; max-height: 100vh; overflow-y: auto; padding: 4px 8px 40px 0; font-size: 0.96875rem; scrollbar-width: thin; }
 .tree summary { display: none; }
 .tree h2 { font-size: 1.0625rem; letter-spacing: -0.01em; margin: 24px 0 7px; }
@@ -17,7 +19,7 @@ kbd { font-size: 0.8125rem; border: 1px solid var(--line); border-radius: 4px; p
 .tree a { display: block; padding: 3.5px 0 3.5px 13px; border-left: 3px solid transparent; text-decoration: none; color: var(--soft); line-height: 1.35; }
 .tree a:hover { color: var(--ink); text-decoration: underline; }
 .tree a[aria-current] { color: var(--ink); font-weight: 650; border-color: var(--kept); }
-.here { position: sticky; top: 24px; font-size: 0.9375rem; }
+.here { position: sticky; top: 24px; max-height: calc(100vh - 48px); overflow-y: auto; font-size: 0.9375rem; scrollbar-width: thin; }
 .here ul { list-style: none; margin: 0; padding: 0; } .here ul ul { padding-left: 15px; }
 .here > p { font-weight: 650; margin-bottom: 8px; }
 .here a { display: block; padding: 3.5px 0; text-decoration: none; color: var(--soft); line-height: 1.35; }
@@ -37,6 +39,7 @@ article .table { overflow-x: auto; }
 article table { border-collapse: collapse; width: 100%; font-size: 0.96875rem; line-height: 1.45; }
 article th, article td { text-align: left; vertical-align: baseline; padding: 9px 18px 10px 0; border-top: 1px solid var(--line); }
 article thead th { border: 0; color: var(--soft); font-weight: 550; }
+article thead:not(:has(th:not(:empty))) { display: none; }
 article blockquote { margin-inline: 0; padding: 2px 0 2px 20px; border-left: 3px solid var(--deep); }
 article strong { font-weight: 700; }
 
