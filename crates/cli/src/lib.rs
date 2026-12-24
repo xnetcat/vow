@@ -3,12 +3,14 @@
 
 pub mod codes;
 pub mod commands;
+pub mod effects;
 pub mod files;
 pub mod fmt;
 pub mod host;
 pub use vow_lsp::json;
 pub mod load;
 pub mod pkg;
+pub mod remember;
 pub mod render;
 pub mod say;
 pub mod shrink;
@@ -206,15 +208,18 @@ pub fn new_checker(no_cache: bool, recheck: bool) -> Box<dyn DeclChecker> {
     new_checker_with(no_cache, second)
 }
 
+/// The directory for what `vow` remembers: checked declarations and results of tests.
+pub fn cache_dir() -> std::path::PathBuf {
+    let set = std::env::var_os(CACHE_DIR_VAR).filter(|v| !v.is_empty());
+    set.map_or_else(|| DEFAULT_CACHE_DIR.into(), std::path::PathBuf::from)
+}
+
 /// [`new_checker`] with any second checker: the seam that lets tests substitute one.
 pub fn new_checker_with(no_cache: bool, second: Option<Box<dyn vow_cache::SecondChecker>>) -> Box<dyn DeclChecker> {
     if no_cache {
         return Box::new(vow_cache::CachedEnv::with_second_checker(None, second));
     }
-    let dir = std::env::var_os(CACHE_DIR_VAR)
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(DEFAULT_CACHE_DIR));
+    let dir = cache_dir();
     match vow_cache::Cache::open(&dir) {
         Ok(cache) => Box::new(vow_cache::CachedEnv::with_second_checker(Some(cache), second)),
         Err(e) => {
@@ -250,6 +255,8 @@ pub struct Checked {
     /// What the dependencies make the program assume: their axioms (also in
     /// [`Checked::axioms`]) and `extern proc`s, by package, sorted by name.
     pub packages: Vec<PackageAssumptions>,
+    /// What `derive` made in the user's files.
+    pub derived: HashSet<vow_core::Name>,
 }
 
 /// The unchecked statements and host functions one dependency brings.
@@ -285,6 +292,7 @@ pub fn check_program(checker: Box<dyn DeclChecker>, path: &str, text: &str) -> C
                 files: Vec::new(),
                 order: Vec::new(),
                 diags: Vec::new(),
+                limits: Vec::new(),
             });
             c.diags.push(Diag::new(vow_lower::codes::E_INTERNAL, Span::NONE, format!("cannot load {path}: {e}")));
             c
@@ -361,8 +369,18 @@ fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
 /// Parses the standard library and the loaded files, then checks every declaration in
 /// order. Nothing is checked when loading or parsing reported an error. When every
 /// declaration checks, the type of `main` (if there is one) and the signatures of `extern`s
-/// and `export`s are checked too (`E3002`, `E3014`, `E3015`).
+/// and `export`s are checked too (`E3002`, `E3014`, `E3015`), and what the packages of the program
+/// reach is compared with what their `vow.pkg`s allow (`E5050`).
 pub fn check_loaded(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
+    let mut checked = check_without_limits(checker, loaded);
+    if checked.ok() {
+        checked.diags = effects::check_limits(&effects::Effects::new(&checked, loaded));
+    }
+    checked
+}
+
+/// [`check_loaded`] without a look at what is allowed.
+pub fn check_without_limits(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
     check_parsed(checker, parse_loaded(loaded))
 }
 
@@ -377,6 +395,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     let derived: HashMap<Span, Derived> = derived.into_iter().map(|d| (d.span, d)).collect();
     let mut declarations = 0;
     let mut user_decls = Vec::new();
+    let mut made = HashSet::new();
     if diags.is_empty() {
         let mut refused = HashSet::new();
         for (user, decl) in &decls {
@@ -402,6 +421,9 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
                 }
             };
             if *user {
+                if from.is_some() {
+                    made.extend(elaborated.names().cloned());
+                }
                 user_decls.push(elaborated);
             }
         }
@@ -414,7 +436,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     }
     let (axioms, laws) = axioms_used(checker.env(), &user_decls);
     let packages = packages.into_values().collect();
-    Checked { checker, sources, diags, declarations, axioms, laws, user_decls, packages }
+    Checked { checker, sources, diags, declarations, axioms, laws, user_decls, packages, derived: made }
 }
 
 /// `E4027` if `name`, declared at `span` in an imported file of package `p`, is outside the

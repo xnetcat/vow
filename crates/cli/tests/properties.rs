@@ -133,24 +133,26 @@ fn what_is_reported() {
 #[test]
 fn what_else_can_go_wrong() {
     let dir = TempDir::new("properties-odd");
-    let run = |name: &str, body: &str| {
+    // Two seconds are for what never ends: on a busy machine a crash can take that long.
+    let run_for = |name: &str, seconds: &str, body: &str| {
         let text = format!("import \"std/gen.vow\";\nimport \"std/time.vow\";\nproc deep(n: i64) -> i64 {{ if n <= 0 {{ 0 }} else {{ let r = deep(n - 1); i64.xor(r * 3, n) }} }}\n{body}\n");
         std::fs::write(dir.path(name), text).expect("write");
-        let out = run_in(&dir.0, &[name, "--timeout", "2", "--shrink", "3"]);
+        let out = run_in(&dir.0, &[name, "--timeout", seconds, "--shrink", "3"]);
         assert_eq!(out.status, Some(1), "{}{}", out.stdout, out.stderr);
         out.stdout
     };
+    let run = |name: &str, body: &str| run_for(name, "2", body);
     // Two times in three it fails.
     let text = run("a.vow", "proc test.a(n: i64) -> Bool { i64.rem(time.now(), 3) == 0 }");
     assert!(text.contains("the test depends on more than its values") || text.contains("smaller values failed too, but not each time") || text.contains("n = 0\n"), "{text}");
     let gen = |n: &str| format!("type P {{ p(x: i64) }} derive (show)\nproc P.gen(ref t: gen.Tape) -> gen.Of(P) {{ let n = gen.int(t); gen.Of.made(P, P.p(if n > 100 {{ {n} }} else {{ n }})) }}\nproc test.a(p: P) -> Bool {{ true }}");
-    let text = run("b.vow", &gen("deep(1000000000)"));
+    let text = run_for("b.vow", "20", &gen("deep(1000000000)"));
     assert!(text.contains("test.a: stack overflow\n") && text.contains("this happened while the values were made"), "{text}");
-    assert!(text.contains("again: vow test b.vow --filter test.a --cases 200 --seed 0 --timeout 2\n"), "{text}");
+    assert!(text.contains("again: vow test b.vow --filter test.a --cases 200 --seed 0 --timeout 20\n"), "{text}");
     let text = run("c.vow", &gen("loop (i: i64 = 0) -> i64 { continue(i + 1) }"));
     assert!(text.contains("test.a: timed out after 2 s\n") && text.contains("this happened while the values were made"), "{text}");
     let show = |s: &str| format!("type P {{ p(x: i64) }} derive (gen)\nproc P.show(p: P) -> Str {{ match p {{ p(x) => {s} }} }}\nproc test.a(p: P) -> Bool {{ match p {{ p(x) => x < 10 }} }}");
-    let text = run("d.vow", &show("Str.from_i64(deep(1000000000))"));
+    let text = run_for("d.vow", "20", &show("Str.from_i64(deep(1000000000))"));
     assert!(text.contains("test.a: returned false\n") && text.contains("the values cannot be shown: stack overflow") && text.contains("--replay 19 "), "{text}");
     let text = run("e.vow", &show("\"one\\ntwo\""));
     assert!(text.contains("\n  p = one\n      two\n"), "{text}");

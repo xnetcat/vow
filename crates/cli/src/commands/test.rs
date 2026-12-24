@@ -1,6 +1,7 @@
 //! `vow test`: every `proc test.NAME(..) -> Bool` of the given files is built into an
 //! executable of its own and run in its own process, with limits on time and memory and
-//! its output captured. One with parameters is run for many values (`property.rs`).
+//! its output captured. One with parameters is run for many values (`property.rs`). One that
+//! passed before and can only pass again is not run (`remember.rs`).
 
 use std::io::{Read, Write};
 use std::os::unix::process::ExitStatusExt;
@@ -17,7 +18,8 @@ use super::{property, Failure};
 use crate::json::Json;
 use crate::load::{self, is_package, package_dir};
 use crate::host::{self, Watch};
-use crate::{build_test, check_tests, codes, new_checker, render, Checked, Target, FIRST_USER_FILE, NO_HOST};
+use crate::remember::{Contents, Key, Passed, Store};
+use crate::{build_test, cache_dir, check_tests, codes, new_checker, render, Checked, Target, FIRST_USER_FILE, NO_HOST};
 
 /// What a test program exits with when the test returns `true` and `false`. Not 0 and 1,
 /// so that a program that stops in some other way never counts as a verdict.
@@ -44,6 +46,14 @@ struct Args {
     seed: u64,
     shrink: u64,
     replay: Option<Vec<u64>>,
+    rerun: bool,
+}
+
+impl Args {
+    /// How many seconds a test, or a case of one with parameters, may take.
+    fn limit(&self, property: bool) -> u64 {
+        self.seconds.unwrap_or(if property { property::DEFAULT_SECONDS } else { DEFAULT_SECONDS })
+    }
 }
 
 /// The choices after `--replay`, as [`choices_text`] writes them.
@@ -75,6 +85,7 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
         seed: 0,
         shrink: property::DEFAULT_SHRINK,
         replay: None,
+        rerun: false,
     };
     let mut it = argv.iter();
     let value = |it: &mut std::slice::Iter<String>, opt: &str| {
@@ -94,6 +105,7 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
             "--no-cache" => a.no_cache = true,
             "--no-recheck" => a.no_recheck = true,
             "--no-opt" => a.no_opt = true,
+            "--rerun" => a.rerun = true,
             "--filter" => a.filter = Some(value(&mut it, arg)?),
             "--timeout" => a.seconds = Some(number(&mut it, arg, 86_400)?),
             "--memory" => a.memory = number(&mut it, arg, 1 << 20)?,
@@ -201,13 +213,32 @@ struct Outcome {
     millis: u64,
     /// For a test with parameters.
     property: Option<property::Report>,
+    /// Whether it did not run, because it passed before and nothing changed.
+    unchanged: bool,
 }
 
 struct Job {
     file: usize,
     name: String,
-    exe: PathBuf,
     property: bool,
+    /// What the result is remembered under, if it can be.
+    key: Option<Key>,
+    what: What,
+}
+
+/// What there is to do for a test.
+enum What {
+    Run(PathBuf),
+    /// It passed before.
+    Known(Passed),
+}
+
+/// Everything besides the program that the result of a test depends on.
+fn conditions(args: &Args, checked: &Checked, target: Target, options: &vow_backend::Options, property: bool) -> String {
+    let limits = (args.memory, options.most_memory, host::inherited_limits());
+    let cases = property.then_some((args.cases, args.seed));
+    // Every option by name and value, and the checks that `build_test` adds.
+    format!("{} {options:?} {} {limits:?} {:?} {cases:?} {PASS} {FAIL}", target.name(), checked.declares_axioms(), args.limit(property))
 }
 
 /// A directory for the executables, removed when dropped.
@@ -250,6 +281,7 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
     let scratch = Scratch::new()?;
     let most_memory = (!host::LIMITS_MEMORY).then_some(args.memory.saturating_mul(1 << 20));
     let options = vow_backend::Options { optimize: !args.no_opt, most_memory, ..Default::default() };
+    let store = (!args.no_cache && args.replay.is_none()).then(|| Store::open(&cache_dir())).flatten();
     let mut jobs = Vec::new();
     let mut broken: Vec<(String, Checked, Vec<Diag>)> = Vec::new();
     let mut filtered = 0;
@@ -264,6 +296,7 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
         let (tests, wrong) = tests_of(&checked);
         let mut diags = wrong;
         // A line to replay a case names one test, though the name may be a part of others.
+        let contents = Contents::new(&checked, &loaded);
         let exactly = args.replay.is_some() && tests.iter().any(|t| Some(&t.name) == args.filter.as_ref());
         for Test { name, property } in tests {
             if args.filter.as_ref().is_some_and(|f| if exactly { name != *f } else { !name.contains(f.as_str()) }) {
@@ -271,18 +304,25 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
                 continue;
             }
             let entry = if property { driver(&name) } else { name.clone() };
+            let key = store.as_ref().and_then(|_| contents.key(&entry, property, &conditions(&args, &checked, target, &options, property)));
+            let known = store.as_ref().zip(key.as_ref()).filter(|_| !args.rerun).and_then(|(s, k)| s.get(k));
+            if let Some(passed) = known.filter(|p| p.cases.is_some() == property) {
+                jobs.push(Job { file: index, name, property, key, what: What::Known(passed) });
+                continue;
+            }
             match build_test(&checked, target, &entry, (PASS, FAIL), &options) {
                 Ok(bytes) => {
                     let exe = scratch.0.join(format!("t{}", jobs.len()));
                     crate::files::write_file(&exe, &bytes, 0o700)
                         .map_err(|e| Failure::Io(format!("cannot write {}: {e}", exe.display())))?;
-                    jobs.push(Job { file: index, name, exe, property });
+                    jobs.push(Job { file: index, name, property, key, what: What::Run(exe) });
                 }
                 Err(ds) => {
                     diags.extend(ds.into_iter().map(|d| d.note(format!("while building the test `{name}`"))));
                 }
             }
         }
+        drop(contents);
         if !diags.is_empty() {
             broken.push((file.clone(), checked, diags));
         }
@@ -291,12 +331,12 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
         return Err(Failure::Usage("--replay runs one test with parameters: name it with --filter".into()));
     }
     let _numbers = property::Numbers::hold().map_err(|e| Failure::Io(format!("cannot open /dev/null: {e}")))?;
-    let outcomes = run_all(&jobs, &args);
+    let outcomes = run_all(&jobs, &args, store.as_ref());
     Ok(report(&args, &outcomes, &broken, filtered))
 }
 
 /// Runs the jobs, `args.jobs` at a time; the results are in the order of the jobs.
-fn run_all(jobs: &[Job], args: &Args) -> Vec<Outcome> {
+fn run_all(jobs: &[Job], args: &Args, store: Option<&Store>) -> Vec<Outcome> {
     let next = AtomicUsize::new(0);
     let done: Mutex<Vec<(usize, Outcome)>> = Mutex::new(Vec::new());
     let watch = Watch::new();
@@ -305,7 +345,13 @@ fn run_all(jobs: &[Job], args: &Args) -> Vec<Outcome> {
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::SeqCst);
                 let Some(job) = jobs.get(i) else { break };
-                let outcome = run_one(job, args, &watch);
+                let outcome = match &job.what {
+                    What::Known(passed) => known(job, passed),
+                    What::Run(exe) => run_one(job, exe, args, &watch),
+                };
+                if let (Some(store), Some(key), false) = (store, &job.key, outcome.unchanged) {
+                    keep(store, key, &outcome);
+                }
                 if let Ok(mut d) = done.lock() {
                     d.push((i, outcome));
                 }
@@ -315,6 +361,30 @@ fn run_all(jobs: &[Job], args: &Args) -> Vec<Outcome> {
     let mut done = done.into_inner().unwrap_or_default();
     done.sort_by_key(|(i, _)| *i);
     done.into_iter().map(|(_, o)| o).collect()
+}
+
+/// The outcome of a test that does not have to run.
+fn known(job: &Job, passed: &Passed) -> Outcome {
+    let report = |[cases, without, refused]: [u64; 3]| property::Report { cases, without, refused, failed: None };
+    Outcome {
+        file: job.file,
+        name: job.name.clone(),
+        failure: None,
+        stdout: passed.stdout.clone(),
+        stderr: passed.stderr.clone(),
+        millis: 0,
+        property: passed.cases.map(report),
+        unchanged: true,
+    }
+}
+
+/// Remembers a test that passed, and forgets one that did not.
+fn keep(store: &Store, key: &Key, o: &Outcome) {
+    if o.failure.is_some() {
+        return store.forget(key);
+    }
+    let cases = o.property.as_ref().map(|r| [r.cases, r.without, r.refused]);
+    store.put(key, &Passed { stdout: o.stdout.clone(), stderr: o.stderr.clone(), cases });
 }
 
 /// Reads a stream to its end, keeping the first [`MAX_OUTPUT`] bytes.
@@ -356,28 +426,28 @@ pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
     }
 }
 
-fn run_property(job: &Job, args: &Args, watch: &Watch) -> Outcome {
+fn run_property(job: &Job, exe: &Path, args: &Args, watch: &Watch) -> Outcome {
     let start = Instant::now();
     let settings = property::Settings {
         cases: args.cases,
         seed: args.seed,
         shrink: Duration::from_secs(args.shrink),
-        limit: Duration::from_secs(args.seconds.unwrap_or(property::DEFAULT_SECONDS)),
+        limit: Duration::from_secs(args.limit(true)),
         memory: args.memory.saturating_mul(1 << 20),
         replay: args.replay.clone(),
     };
-    let property::Outcome { failure, stdout, stderr, report } = property::run(&job.exe, &settings, watch);
+    let property::Outcome { failure, stdout, stderr, report } = property::run(exe, &settings, watch);
     let millis = start.elapsed().as_millis() as u64;
-    Outcome { file: job.file, name: job.name.clone(), failure, stdout, stderr, millis, property: Some(report) }
+    Outcome { file: job.file, name: job.name.clone(), failure, stdout, stderr, millis, property: Some(report), unchanged: false }
 }
 
-fn run_one(job: &Job, args: &Args, watch: &Watch) -> Outcome {
+fn run_one(job: &Job, exe: &Path, args: &Args, watch: &Watch) -> Outcome {
     if job.property {
-        return run_property(job, args, watch);
+        return run_property(job, exe, args, watch);
     }
     let start = Instant::now();
-    let seconds = args.seconds.unwrap_or(DEFAULT_SECONDS);
-    let mut command = Command::new(&job.exe);
+    let seconds = args.limit(false);
+    let mut command = Command::new(exe);
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     host::limit(&mut command, args.memory.saturating_mul(1 << 20), seconds);
     let outcome = |failure: Option<String>, stdout, stderr| Outcome {
@@ -388,6 +458,7 @@ fn run_one(job: &Job, args: &Args, watch: &Watch) -> Outcome {
         stderr,
         millis: start.elapsed().as_millis() as u64,
         property: None,
+        unchanged: false,
     };
     let mut child = match spawn(&mut command) {
         Ok(c) => c,
@@ -537,6 +608,7 @@ fn property_json(args: &Args, file: &str, name: &str, r: &property::Report) -> J
 fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Diag>)], filtered: usize) -> u8 {
     let failed = outcomes.iter().filter(|o| o.failure.is_some()).count();
     let passed = outcomes.len() - failed;
+    let unchanged = outcomes.iter().filter(|o| o.unchanged).count();
     let ok = failed == 0 && broken.is_empty();
     let file = |i: usize| args.files.get(i).map_or("", String::as_str);
     let mut out = std::io::stdout().lock();
@@ -552,6 +624,7 @@ fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Dia
                     ("stdout", Json::str(o.stdout.clone())),
                     ("stderr", Json::str(o.stderr.clone())),
                     ("millis", Json::Num(o.millis as i64)),
+                    ("unchanged", Json::Bool(o.unchanged)),
                     ("property", o.property.as_ref().map_or(Json::Null, |r| property_json(args, file(o.file), &o.name, r))),
                 ])
             })
@@ -569,6 +642,7 @@ fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Dia
             ("ok", Json::Bool(ok)),
             ("passed", Json::Num(passed as i64)),
             ("failed", Json::Num(failed as i64)),
+            ("unchanged", Json::Num(unchanged as i64)),
             ("filtered", Json::Num(filtered as i64)),
             ("tests", Json::Arr(tests)),
             ("errors", Json::Arr(errors)),
@@ -587,7 +661,8 @@ fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Dia
         match &o.failure {
             None => {
                 let cases = o.property.as_ref().map_or(String::new(), |r| format!(" ({})", cases_text(args, r)));
-                let _ = writeln!(out, "ok   {}: {}{cases}", file(o.file), o.name);
+                let same = if o.unchanged { " (unchanged)" } else { "" };
+                let _ = writeln!(out, "ok   {}: {}{cases}{same}", file(o.file), o.name);
             }
             Some(why) => {
                 let _ = writeln!(out, "FAIL {}: {}: {why}", file(o.file), o.name);
@@ -608,6 +683,9 @@ fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Dia
         }
     }
     let mut summary = format!("{passed} passed, {failed} failed");
+    if unchanged > 0 {
+        summary.push_str(&format!(", {unchanged} unchanged"));
+    }
     if filtered > 0 {
         summary.push_str(&format!(", {filtered} filtered out"));
     }

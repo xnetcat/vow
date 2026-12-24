@@ -315,9 +315,12 @@ comments. In this order, with the `dep` lines sorted by name:
 ```text
 package NAME
 version MAJOR.MINOR.PATCH
+allow KIND..
 dep NAME path "RELATIVE/DIRECTORY"
-dep NAME git "URL" rev COMMIT
+dep NAME git "URL" rev COMMIT allow KIND..
 ```
+
+The `allow` line, and the `allow` at the end of any `dep` line, may be missing (4.4).
 
 `NAME` is `[a-z][a-z0-9_]*`, at most 64 characters, and not a keyword, `std`, `test`, `main`, a
 standard library module or a first segment of a standard library name. `COMMIT` is the full 40
@@ -353,6 +356,43 @@ length, content (numbers are 8 bytes, little endian).
 out (no hooks, filters or line-ending conversion). A git package's repository root is the
 package; its dependencies must be git packages, and one fetched from a remote may not depend on
 a `file:` address. Git's own configuration (credential helpers, proxies, `insteadOf`) applies.
+
+### 4.4 What a program reaches
+
+A proc can reach the system it runs on only through procs of the library, an `extern proc`, `par let` and `spawn`, and
+`vow effects FILE` says which of these kinds a program reaches:
+
+| Kind | |
+|---|---|
+| `read-files` | reads files or directories, or what the system says about them |
+| `write-files` | makes, changes or removes files or directories |
+| `network` | opens or accepts connections |
+| `environment`, `arguments` | reads environment variables, the arguments of the program |
+| `clock`, `wait` | reads a clock; sleeps (`time.sleep` does both) |
+| `random` | asks the system for random numbers |
+| `threads` | `par let`, `spawn` |
+| `input`, `output` | opens the standard input; prints, or opens the standard output or error |
+| `host` | calls an `extern proc`, which can do anything |
+
+A program in Vow cannot start other processes. A proc reaches what every proc reaches that its text mentions: called, given to
+another proc or stored, also in a branch that is never taken. So the answer can say too much, but never too little. A proc that
+comes in as an argument counts where it is mentioned, not where it is called. A file or connection counts where it is opened, not
+where it is used; `fs.open_with` with flags that are not a number in the call counts as reading and writing. The secret of the maps (`std/table.vow`),
+which each process draws when it starts, does not count.
+
+**Limits.** With a line `allow KIND..` in `vow.pkg`, `vow check`, `build` and `run` refuse a program of this package that
+reaches any other kind (`E5050`, with the shortest way there). `allow none` allows nothing, and `files` stands for `read-files write-files`.
+What counts is `main` and every `export`, with all that they reach in the library and in dependencies; in a file with neither, every
+proc whose name belongs to the package. An `allow` at the end of a `dep` line limits what the declarations of that dependency reach
+in the same way, for this program; what the program gives to them, such as a proc that prints, is the program's own. The `allow` in the `vow.pkg` of a dependency holds, too, so
+each can only make it less. A file in no package has no limits, and `vow test` does not look at them: a test may reach more than the program.
+
+```text
+package shop
+version 0.1.0
+allow network clock output
+dep json path "../json" allow none
+```
 
 ## 5. Types
 
@@ -1433,8 +1473,9 @@ vow check FILE [--json] [--no-cache] [--no-recheck]
 vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--threads] [--no-cache] [--no-recheck]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
 vow run FILE [--no-opt] [--no-simd] [--no-cache] [--no-recheck] [-- ARG...]
-vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N]
+vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
          [--cases N] [--seed N] [--shrink S] [--replay CHOICES] [--no-cache] [--no-recheck] [--no-opt]
+vow effects FILE [--json]
 vow fmt FILE... [--check]
 vow expand FILE
 vow query FILE (--at LINE:COL | --symbols) [--json]
@@ -1458,7 +1499,7 @@ it), with standard input empty, 30 s, 2048 MiB of memory (on Linux of address sp
 a time by default; 64 KiB of each output stream is kept. A test fails when it returns `false`, times
 out, overflows the stack, runs out of memory, trips a bounds check or ends in any other way. Exit
 status 1 when a test fails or a file does not check. `--json`: `{"ok", "passed", "failed",
-"filtered", "tests": [{"file", "name", "ok", "reason", "stdout", "stderr", "millis", "property"}], "errors":
+"unchanged", "filtered", "tests": [{"file", "name", "ok", "reason", "stdout", "stderr", "millis", "unchanged", "property"}], "errors":
 [{"file", "diagnostics"}]}`. Put tests in files of their own, which import what they test:
 
 ```vow
@@ -1472,6 +1513,18 @@ proc main() -> i64 { 0 }
 ```
 
 The example `examples/workspace/` is an application with two packages.
+
+**A test that passed is not run again** as long as it could only pass again: it is `ok   FILE: NAME (unchanged)`, with the output it had.
+What it passed under is a SHA-256 over every declaration that the test reaches (types, proofs and those of the library, too), the compiler, the target, the
+options, the limits on time and memory with those of `ulimit`, and `--cases` and `--seed`. A comment, a declaration that the test does not reach or another place in the file
+changes nothing. These tests always run:
+
+- one that reaches the system (4.4) other than by printing, so also one with threads or a clock;
+- one with a hash in its hands (`T.hash`, `std/hash.vow`, `table.hash_str`, `html.key_text`, the slots of a table), which is another number in each process.
+  Using the maps and sets, whose results do not depend on it, is fine;
+- one that failed the last time, and all with `--rerun`, `--no-cache` or `--replay`.
+
+Results are kept in the cache directory, `$VOW_CACHE_DIR` or `.vow-cache`, which is trusted like the checked declarations there. An entry that is damaged counts as none.
 
 **A test with parameters** is a property: it has to hold for all values, and `vow test` makes 200 (`--cases N`) of them.
 
@@ -1527,6 +1580,21 @@ proc main() -> i64 { 0 }
    `failed` is `null` or `{"case", "values": [{"name", "value"}], "steps", "tried", "millis", "stopped", "notes", "replay", "again"}`.
 
 How small the values get is measured in [`internals/properties.md`](internals/properties.md).
+
+### `vow effects`
+
+Prints for `main`, every `export` and every test of the file what it reaches (4.4), with a shortest way to each kind, and then the same for
+the part of each dependency. In a file without any of these, for each of its procs.
+
+```text
+main: read-files output
+  read-files: main -> load -> fs.read -> fs.open -> fs.open_with
+  output: main -> io.print_i64
+package json: none
+```
+
+`--json`: `{"ok", "procs": [{"name", "reaches": [{"kind", "way": [{"name", "file", "line", "column"}]}]}], "packages": [..]}`, where the packages are like
+the procs. Each step of a way has the place where the step before mentions it, the first one that of its declaration.
 
 ### `vow fmt`
 
@@ -1829,6 +1897,7 @@ code is missing here):
 | `E4027` | A declaration in a package file outside the package's names |
 | `E4028` | A `test.` declaration that is not a `proc` returning `Bool` |
 | `E4029` | Fetching a git dependency failed |
+| `E5050` | A package reaches a part of the system that a `vow.pkg` does not allow (4.4) |
 
 ## 12. What the language does not have
 

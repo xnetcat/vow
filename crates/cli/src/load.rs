@@ -35,7 +35,7 @@ use vow_core::{Diag, Span};
 
 use crate::codes;
 use crate::pkg::graph::{self, Graph, Sources};
-use crate::pkg::manifest::{self, LOCK, MANIFEST};
+use crate::pkg::manifest::{self, Limit, LOCK, MANIFEST};
 
 /// The most files one program may have, the root included.
 pub const MAX_FILES: usize = 10_000;
@@ -82,6 +82,8 @@ pub struct Loaded {
     pub order: Vec<u32>,
     /// Loading errors (`E4xxx`, and parse errors in an import section).
     pub diags: Vec<Diag>,
+    /// What the packages of the program may reach of the system.
+    pub limits: Vec<Limit>,
 }
 
 impl Loaded {
@@ -186,7 +188,7 @@ pub fn load_open(root: &str, root_text: Option<String>, first_file: u32, open: O
         std::env::current_dir().map(|d| d.join(root)).unwrap_or_else(|_| PathBuf::from(root))
     });
     let mut l = Loader {
-        loaded: Loaded { first_file, files: Vec::new(), order: Vec::new(), diags: Vec::new() },
+        loaded: Loaded { first_file, files: Vec::new(), order: Vec::new(), diags: Vec::new(), limits: Vec::new() },
         by_canon: HashMap::new(),
         stack: Vec::new(),
         on_stack: Vec::new(),
@@ -213,9 +215,9 @@ enum From<'a> {
     Disk(Option<FilePackage>),
 }
 
-/// The name of the package at `dir` and, when it has dependencies, its packages,
-/// resolved offline and matching `vow.lock`.
-fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<(String, Option<Graph>), Vec<Diag>> {
+/// The name of the package at `dir`, what is allowed to it and to others and, when it has
+/// dependencies, its packages, resolved offline and matching `vow.lock`.
+fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<(String, Vec<Limit>, Option<Graph>), Vec<Diag>> {
     let fail = |code, msg: String| vec![Diag::new(code, Span::NONE, msg)];
     let path = dir.join(MANIFEST);
     let text = std::fs::read_to_string(&path)
@@ -223,7 +225,7 @@ fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<(String, Option<
     let file = sources.add(&path, text.clone());
     let root = manifest::parse_manifest(file, &text)?;
     if root.deps.is_empty() {
-        return Ok((root.name, None));
+        return Ok((root.name.clone(), root.limits().collect(), None));
     }
     let lock_path = dir.join(LOCK);
     let text = std::fs::read_to_string(&lock_path).map_err(|e| {
@@ -236,7 +238,7 @@ fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<(String, Option<
         let msg = format!("{} does not match the manifests: run `vow fetch`", lock_path.display());
         return Err(vec![Diag::new(codes::E_LOCK_STALE, Span::new(file, 0, 0), msg)]);
     }
-    Ok((root.name, Some(graph)))
+    Ok((root.name, graph.limits.clone(), Some(graph)))
 }
 
 /// A file being loaded: its number, its imports, and how many have been handled.
@@ -287,7 +289,8 @@ impl Loader<'_> {
             self.on_stack.push(false);
         }
         match found {
-            Ok((name, graph)) => {
+            Ok((name, limits, graph)) => {
+                self.loaded.limits = limits;
                 if let Some(own) = self.loaded.files[0].package.as_mut() {
                     own.name = name;
                 }

@@ -95,6 +95,29 @@ pub fn limit(command: &mut Command, memory: u64, seconds: u64) {
     }
 }
 
+/// What the system lets a new program use of the processor, its data, its stack and its addresses. The size of the
+/// stack decides how deep it can recurse.
+pub fn inherited_limits() -> [u64; 4] {
+    #[repr(C)]
+    struct RLimit {
+        current: u64,
+        maximum: u64,
+    }
+    extern "C" {
+        fn getrlimit(resource: i32, limit: *mut RLimit) -> i32;
+    }
+    const RLIMIT_CPU: i32 = 0;
+    const RLIMIT_DATA: i32 = 2;
+    const RLIMIT_STACK: i32 = 3;
+    const RLIMIT_AS: i32 = if cfg!(target_os = "macos") { 5 } else { 9 };
+    [RLIMIT_CPU, RLIMIT_DATA, RLIMIT_STACK, RLIMIT_AS].map(|resource| {
+        let mut limit = RLimit { current: 0, maximum: 0 };
+        // SAFETY: the call writes one value of this layout to the place it is given.
+        unsafe { getrlimit(resource, &mut limit) };
+        limit.current
+    })
+}
+
 /// The numbers of the files from which a test with parameters reads requests and to which it writes
 /// replies (`gen.requests_once` and `gen.replies_once` in `crates/lower/src/sys.rs`).
 pub const REQUESTS: i32 = 3;

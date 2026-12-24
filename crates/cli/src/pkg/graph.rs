@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use vow_core::{Diag, Span};
 
-use super::manifest::{self, Lock, Locked, Manifest, Source, MANIFEST};
+use super::manifest::{self, Limit, Lock, Locked, Manifest, Source, MANIFEST};
 use super::tree::{self, Tree};
 use crate::codes;
 use crate::load::relative_path;
@@ -56,6 +56,8 @@ pub struct Graph {
     pub root: String,
     /// Every package by name, the root included.
     pub packages: BTreeMap<String, Package>,
+    /// Every `allow` of their manifests.
+    pub limits: Vec<Limit>,
 }
 
 impl Graph {
@@ -116,7 +118,7 @@ pub fn resolve(
     mode: Mode,
     sources: &mut Sources,
 ) -> Result<Graph, Vec<Diag>> {
-    let mut graph = Graph { root: root.name.clone(), packages: BTreeMap::new() };
+    let mut graph = Graph { root: root.name.clone(), packages: BTreeMap::new(), limits: Vec::new() };
     graph.packages.insert(
         root.name.clone(),
         Package {
@@ -136,6 +138,7 @@ pub fn resolve(
             Some(p) => (p.dir.clone(), p.source.clone(), p.chain.clone()),
             None => continue,
         };
+        graph.limits.extend(manifest.limits());
         let from_git = graph.packages.get(&from).is_some_and(|p| p.files.is_some());
         for dep in &manifest.deps {
             let fail = |code, msg: String| vec![diag(code, dep.span, msg)];

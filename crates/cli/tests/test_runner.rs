@@ -8,9 +8,10 @@ use common::*;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+/// Every test runs: what is remembered is in `remembered.rs`.
 fn run_in(dir: &TempDir, args: &[&str]) -> Out {
     let mut c = Command::new(vow_bin());
-    c.arg("test").args(args).current_dir(&dir.0);
+    c.args(["test", "--rerun"]).args(args).current_dir(&dir.0);
     run_cmd(&mut c, Duration::from_secs(120))
 }
 

@@ -7,16 +7,19 @@
 //! ```text
 //! package NAME
 //! version MAJOR.MINOR.PATCH
+//! allow KIND..
 //! dep NAME path "RELATIVE/DIRECTORY"
-//! dep NAME git "URL" rev FULL_COMMIT_HASH
+//! dep NAME git "URL" rev FULL_COMMIT_HASH allow KIND..
 //! ```
 //!
-//! in that order, with the dependencies sorted by name. `vow.lock` is written by
+//! in that order, with the dependencies sorted by name. The `allow` line and the `allow` at the end of
+//! any `dep` line may be missing. `vow.lock` is written by
 //! `vow fetch` and records every dependency, direct or not.
 
 use vow_core::{Diag, Span};
 
 use crate::codes;
+use crate::effects::{Kind, Kinds};
 
 pub const MANIFEST: &str = "vow.pkg";
 pub const LOCK: &str = "vow.lock";
@@ -38,22 +41,47 @@ impl Source {
     }
 }
 
+/// What a package may reach of the system, and where that is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Allow {
+    pub kinds: Kinds,
+    pub span: Span,
+}
+
 #[derive(Clone, Debug)]
 pub struct Dep {
     pub name: String,
     pub source: Source,
     /// The dependency's name in the manifest.
     pub span: Span,
+    pub allow: Option<Allow>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Manifest {
     pub name: String,
     pub version: String,
+    /// What the package itself may reach, with all that it uses.
+    pub allow: Option<Allow>,
     pub deps: Vec<Dep>,
 }
 
+/// An `allow` of one of the manifests of a program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limit {
+    /// The package it is about.
+    pub package: String,
+    pub kinds: Kinds,
+    pub span: Span,
+}
+
 impl Manifest {
+    /// Every `allow` in it.
+    pub fn limits(&self) -> impl Iterator<Item = Limit> + '_ {
+        let all = std::iter::once((&self.name, self.allow)).chain(self.deps.iter().map(|d| (&d.name, d.allow)));
+        all.filter_map(|(name, allow)| allow.map(|a| Limit { package: name.clone(), kinds: a.kinds, span: a.span }))
+    }
+
     pub fn dep(&self, name: &str) -> Option<&Dep> {
         self.deps.iter().find(|d| d.name == name)
     }
@@ -254,12 +282,34 @@ pub fn url_error(url: &str) -> Option<&'static str> {
     None
 }
 
+/// The words after `allow`: one or more kinds, or `none`.
+fn allowed(words: &[Word], diags: &mut Vec<Diag>) -> Option<Allow> {
+    let (head, kinds) = words.split_first()?;
+    let span = head.span.to(kinds.last().map_or(head.span, |w| w.span));
+    let mut all = Kinds::NONE;
+    let none = matches!(kinds, [w] if !w.quoted && w.text == "none");
+    if kinds.is_empty() {
+        diags.push(Diag::new(codes::E_MANIFEST_SYNTAX, span, "expected `allow KIND..`, or `allow none`"));
+    }
+    for w in kinds.iter().filter(|_| !none) {
+        match Kinds::named(&w.text).filter(|_| !w.quoted) {
+            Some(k) => all = all.with(k),
+            None => diags.push(
+                Diag::new(codes::E_MANIFEST_SYNTAX, w.span, format!("`{}` is nothing that can be allowed", w.text))
+                    .note(format!("expected `none`, or some of: files, {}", Kind::ALL.map(|(_, w, _)| w).join(", "))),
+            ),
+        }
+    }
+    Some(Allow { kinds: all, span })
+}
+
 /// Parses a `vow.pkg`. The result is `None` when there is any error.
 pub fn parse_manifest(file: u32, text: &str) -> Result<Manifest, Vec<Diag>> {
     let mut diags = Vec::new();
     let lines = lines(file, text, codes::E_MANIFEST_SYNTAX, &mut diags);
     let mut name: Option<String> = None;
     let mut version: Option<String> = None;
+    let mut own: Option<Allow> = None;
     let mut deps: Vec<Dep> = Vec::new();
     for words in &lines {
         let head = &words[0];
@@ -300,7 +350,18 @@ pub fn parse_manifest(file: u32, text: &str) -> Result<Manifest, Vec<Diag>> {
                 )),
                 _ => diags.push(syntax("version MAJOR.MINOR.PATCH")),
             },
+            "allow" if !head.quoted => {
+                if version.is_none() || own.is_some() || !deps.is_empty() {
+                    let msg = "`allow` is the line after `version` and appears once";
+                    diags.push(Diag::new(codes::E_MANIFEST_SYNTAX, whole, msg));
+                }
+                own = allowed(words, &mut diags);
+            }
             "dep" if !head.quoted => {
+                // The package may be called `allow`.
+                let last = words.iter().enumerate().position(|(i, w)| i > 3 && !w.quoted && w.text == "allow");
+                let (words, allow) = words.split_at(last.unwrap_or(words.len()));
+                let allow = allowed(allow, &mut diags);
                 let parsed = match &words[1..] {
                     [n, kind, dir] if !n.quoted && !kind.quoted && kind.text == "path" && dir.quoted => {
                         Some((n, Source::Path(dir.text.clone()), dir.span))
@@ -354,15 +415,15 @@ pub fn parse_manifest(file: u32, text: &str) -> Result<Manifest, Vec<Diag>> {
                         format!("dependencies are sorted by name: put `{}` before `{}`", n.text, deps[deps.len() - 1].name),
                     ));
                 }
-                deps.push(Dep { name: n.text.clone(), source, span: n.span });
+                deps.push(Dep { name: n.text.clone(), source, span: n.span, allow });
             }
-            _ => diags.push(syntax("package`, `version` or `dep")),
+            _ => diags.push(syntax("package`, `version`, `allow` or `dep")),
         }
     }
     if diags.is_empty() {
         let at = span(file, text.len(), text.len());
         match (name, version) {
-            (Some(name), Some(version)) => return Ok(Manifest { name, version, deps }),
+            (Some(name), Some(version)) => return Ok(Manifest { name, version, allow: own, deps }),
             (None, _) => diags.push(Diag::new(codes::E_MANIFEST_SYNTAX, at, "missing `package NAME`")),
             (_, None) => diags.push(Diag::new(codes::E_MANIFEST_SYNTAX, at, "missing `version MAJOR.MINOR.PATCH`")),
         }
@@ -428,9 +489,12 @@ pub fn parse_lock(file: u32, text: &str) -> Result<Lock, Vec<Diag>> {
 }
 
 /// `text`, a valid manifest, with the dependency `name` set to `source`: replaced where it
-/// is, or inserted in name order. Every other line, comments included, stays.
+/// is, or inserted in name order. Every other line, comments included, stays, and so does what is
+/// allowed to a dependency that is replaced.
 pub fn set_dep(text: &str, name: &str, source: &Source) -> String {
-    let line = format!("dep {name} {}\n", source.describe());
+    let old = parse_manifest(0, text).ok().and_then(|m| m.dep(name).and_then(|d| d.allow));
+    let allow = old.map_or(String::new(), |a| format!(" allow {}", a.kinds.words()));
+    let line = format!("dep {name} {}{allow}\n", source.describe());
     let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
     if let Some(last) = lines.last_mut() {
         if !last.ends_with('\n') {
@@ -475,6 +539,24 @@ mod tests {
         assert_eq!((m.name.as_str(), m.version.as_str(), m.deps.len()), ("app", "1.2.0", 2));
         assert_eq!(m.deps[0].source, Source::Path("../a".into()));
         assert_eq!(m.deps[1].source, Source::Git { url: "https://x.example/b.git".into(), rev: REV.into() });
+        assert_eq!(m.limits().count(), 0);
+    }
+
+    #[test]
+    fn what_is_allowed() {
+        let text = format!(
+            "package app\nversion 1.2.0\nallow files clock\ndep a path \"allow\" allow none\ndep allow path \"x\" allow input\ndep b git \"https://x.example/b.git\" rev {REV} allow network // all\n"
+        );
+        let m = parse_manifest(0, &text).expect("parses");
+        let limits: Vec<_> = m.limits().map(|l| (l.package, l.kinds.words(), text[l.span.start as usize..l.span.end as usize].to_string())).collect();
+        let expected = [
+            ("app", "read-files write-files clock", "allow files clock"),
+            ("a", "none", "allow none"),
+            ("allow", "input", "allow input"),
+            ("b", "network", "allow network"),
+        ];
+        assert_eq!(limits, expected.map(|(p, k, s)| (p.to_string(), k.to_string(), s.to_string())));
+        assert_eq!(m.deps.len(), 3);
     }
 
     #[test]
@@ -498,6 +580,17 @@ mod tests {
             (format!("{head}depend a\n"), "E4010", "depend a"),
             ("version 0.1.0\npackage app\n".into(), "E4010", "version 0.1.0"),
             (format!("{head}dep a path \"x\n"), "E4010", "\"x"),
+            (format!("{head}allow\n"), "E4010", "allow"),
+            (format!("{head}allow file\n"), "E4010", "file"),
+            (format!("{head}allow none clock\n"), "E4010", "none"),
+            (format!("{head}allow \"clock\"\n"), "E4010", "\"clock\""),
+            (format!("{head}allow clock\nallow none\n"), "E4010", "allow none"),
+            (format!("{head}dep a path \"x\"\nallow clock\n"), "E4010", "allow clock"),
+            ("package app\nallow clock\nversion 0.1.0\n".into(), "E4010", "allow clock"),
+            (format!("{head}dep a path \"x\" allow\n"), "E4010", "allow"),
+            (format!("{head}dep a path \"x\" allow none x\n"), "E4010", "none"),
+            (format!("{head}dep a path \"x\" clock\n"), "E4010", "dep a path \"x\" clock"),
+            (format!("{head}dep a allow clock\n"), "E4010", "dep a allow clock"),
         ];
         for (text, code, at) in cases {
             let got = errors(text);
@@ -566,5 +659,9 @@ mod tests {
         let c = set_dep(&d, "c", &Source::Path("new".into()));
         assert!(c.contains("// about c\ndep c path \"new\"\n") && !c.contains("\"c\""), "{c}");
         parse_manifest(0, &c).expect("still valid");
+        let limited = c.replace("path \"new\"", "path \"new\" allow  output files // why");
+        let e = set_dep(&limited, "c", &Source::Path("newer".into()));
+        assert!(e.contains("dep c path \"newer\" allow read-files write-files output\n"), "{e}");
+        parse_manifest(0, &e).expect("still valid");
     }
 }

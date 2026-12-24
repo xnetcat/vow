@@ -223,11 +223,7 @@ type's `derive`, or write the function under that name. `vow expand FILE` prints
 
 ```vow-error
 // expect: E2503
-proc main() -> i64 {
-  let s = Str.from_i64(42);
-  io.print_str(s);
-  0
-}
+proc main() -> i64 { let s = Str.from_i64(42); io.print_str(s); 0 }
 ```
 
 ## Proofs: what `auto` does for you
@@ -729,8 +725,9 @@ proc main() -> i64 {
 ## Tests and packages
 
 A test is a `proc test.NAME(..) -> Bool` (`true` passes). `vow test FILE...` runs those of each file (without files: of the
-current package), each in its own process. With parameters it has to hold for all values: 200 are made, and the smallest that
-fails is shown, with a line to run it again. Prefer that where you can say what must hold: there and back, against a simple model.
+current package), each in its own process; one that passed and can only pass again is `(unchanged)` (`--rerun` runs it). With
+parameters it has to hold for all values: 200 are made, and the smallest that fails is shown, with a line to run it again.
+Prefer that where you can say what must hold: there and back, against a simple model.
 
 ```vow
 import "std/gen.vow";
@@ -744,8 +741,10 @@ proc test.half(e: Even, ghost h: Eq(Bool, 0 <= e.n, true)) -> Bool { double(i64.
 vow new app                        # vow.pkg, app.vow, main.vow, tests.vow
 vow add json --path ../json        # or --git https://host/json.git --rev <40 hex digits>
 vow fetch                          # after editing vow.pkg by hand
+vow effects main.vow               # what it and each package reach: files, network, clock, ..
 ```
 
+`allow output clock` after `version` in `vow.pkg` refuses a program that reaches more; after a `dep` it limits that package.
 `import "other.vow";` is relative to the importing file; `import "pkg:NAME/file.vow";` names a dependency. All names share
 one flat namespace (write `geom.area`); every name a package declares starts with the package's name.
 `extern proc p(a: i64, ref s: Str) -> Unit = "module" "name";` imports a host function (WebAssembly only); `export

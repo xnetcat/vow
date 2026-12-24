@@ -1,7 +1,8 @@
 //! The commands around packages and source files: `vow new`, `add`, `fetch`, `test`, `fmt`,
-//! `expand`, `query` and `lsp`. Exit status as for the other commands: 0 success, 1 diagnostics, 2 usage or IO
+//! `expand`, `effects`, `query` and `lsp`. Exit status as for the other commands: 0 success, 1 diagnostics, 2 usage or IO
 //! error.
 
+mod effects;
 mod expand;
 mod fmt;
 pub mod lsp;
@@ -14,7 +15,7 @@ use std::process::ExitCode;
 use crate::complain;
 
 /// The commands handled here.
-pub const NAMES: &[&str] = &["new", "add", "fetch", "test", "fmt", "expand", "query", "lsp"];
+pub const NAMES: &[&str] = &["new", "add", "fetch", "test", "fmt", "expand", "query", "lsp", "effects"];
 
 /// The help text of these commands.
 pub const USAGE: &str = "  vow new NAME
@@ -22,9 +23,10 @@ pub const USAGE: &str = "  vow new NAME
   vow fetch
   vow test [FILE...] [--filter TEXT] [--json] [--timeout SECONDS] [--memory MIB] [--jobs N]
            [--cases N] [--seed N] [--shrink SECONDS] [--replay CHOICES]
-           [--no-cache] [--no-recheck] [--no-opt]
+           [--rerun] [--no-cache] [--no-recheck] [--no-opt]
   vow fmt FILE... [--check]
   vow expand FILE
+  vow effects FILE [--json]
   vow query FILE --at LINE:COL | --symbols [--json]
   vow lsp";
 
@@ -50,6 +52,7 @@ pub fn run(argv: &[String], usage: &str) -> ExitCode {
         Some("expand") => expand::expand(rest),
         Some("query") => lsp::query(rest),
         Some("lsp") => lsp::lsp(rest),
+        Some("effects") => effects::effects(rest),
         _ => Err(Failure::Usage("unknown command".into())),
     };
     match done {

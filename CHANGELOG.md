@@ -34,6 +34,9 @@ The first version that is meant to be published.
   SHA-256. Checked declarations are cached.
 - Tests with parameters: `vow test` makes values for them, and shows the smallest for which the test fails, crashes or never
   ends, with a line to run them again (`std/gen.vow`, [how small](docs/internals/properties.md)).
+- `vow test` does not run a test again that can only pass again, because nothing it reaches has changed. `--rerun` runs all.
+- `vow effects` says what a program and each of its dependencies reach of the system: files, network, clock and so on. With `allow` in
+  `vow.pkg`, a program or a dependency that reaches more is refused.
 - `vow lsp`, a language server, with an extension for VS Code and setups for other editors, and
   `vow query`, which gives the same facts to agents: types, goals, what is in scope.
 

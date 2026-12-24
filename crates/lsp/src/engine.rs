@@ -921,6 +921,9 @@ impl Engine {
         if diags.is_empty() {
             if let Some(state) = stages.last().and_then(|s| s.state.borrow().as_ref().map(|s| s.checker.env().clone())) {
                 diags = vow_lower::check_interface(&state);
+                if diags.is_empty() {
+                    diags = program.rules.limits(&state, &|file| loaded.number(file));
+                }
             }
         }
         let root = self.files.number(path);
