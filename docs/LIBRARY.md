@@ -615,6 +615,40 @@ proc main() -> i64 {
 }
 ```
 
+### `std/log.vow`
+
+Events with a level and named values, one line each: `time=… level=info msg="request done" status=200`, or the same as an
+object of JSON.
+
+| Function | What it does |
+|---|---|
+| `log.start(h, form, least)` | A log that writes the events from level `least` on to `h`, which is mostly `io.stderr()`. `form` is `log.Form.text` or `log.Form.json`. `log.close(l)` closes it. |
+| `log.debug(l, message)`, `log.info`, `log.warn`, `log.error` | An event of now. |
+| `log.str(e, name, value)`, `log.int`, `log.num`, `log.bool` | Add a value to an event. |
+| `log.send(l, e)` | Writes the line, by one call. |
+| `log.always(l, name, value)` | A value that all events of this log have. |
+| `log.takes(l, level)`, `log.parse_level(s)` | Whether events of a level are written. The level with a name. |
+| `log.event_at(form, ns, level, message)`, `log.line(e)` | The same without a log and without a clock. |
+
+An event below the level costs a comparison. What is logged cannot begin a line of its own or steer a terminal: control
+characters come out as `\n` or `\u001b`.
+
+```vow
+import "std/log.vow";
+
+// prints: {"time":"1970-01-01T00:00:00.005Z","level":"warn","msg":"slow \"disk\"","ms":310}
+proc main() -> i64 {
+  let e = log.event_at(log.Form.json, 5000000, log.Level.warn, "slow \"disk\"");
+  std.print_line(log.line(log.int(e, "ms", 310)));
+  let ok(h) = io.stderr() else { error(code) => code };
+  let l = log.always(log.start(h, log.Form.text, log.Level.info), "task", "copy");
+  log.send(l, log.int(log.info(l, "copied"), "files", 3));
+  log.send(l, log.debug(l, "this one is not written"));
+  log.close(l);
+  0
+}
+```
+
 ## 7. Limits
 
 - A key in a map, and an element that `sort` compares, is compared by the function that is
