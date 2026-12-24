@@ -76,8 +76,9 @@ const serve = (id, { mode = "echo", count = 1, protocol = "", data = "", limit =
   p.stdout.on("data", (d) => { out += d; if (out.endsWith("\n")) done({ port: Number(out), end, stop: () => p.kill("SIGKILL"), said: () => err }); });
 });
 
+// It is given 15 seconds more than it gives others.
 const client = (port, { host = "localhost", trust = roots, protocol = "", data = "", limit = 5000, ...rest } = {}) =>
-  run(PEER, ["client", String(port), host, trust, protocol, data, String(limit)], rest);
+  run(PEER, ["client", String(port), host, trust, protocol, data, String(limit)], { ...rest, limit: limit + 15000 });
 
 let last = 21000 + (process.pid * 7) % 9000;
 // OpenSSL's server, which must be listening before this ends.

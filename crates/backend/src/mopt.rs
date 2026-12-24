@@ -3367,7 +3367,8 @@ pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<
     let bounds_checks = traits.bounds_checks;
     if !bounds_checks && unroll::run(f) {
         check(f, "unroll");
-        simplify_as(f, funcs, false, ROUNDS);
+        // Once is enough: more rounds changed next to nothing, and most of these functions are large.
+        simplify_as(f, funcs, false, 1);
         unroll::overwritten(f);
         check(f, "overwritten");
     }

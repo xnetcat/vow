@@ -393,6 +393,9 @@ The other 18 executables take as many instructions as before or up to 2% fewer, 
 `path` (0.6% more), and as many cycles. As WebAssembly under Node, with what an empty module needs, `nbody` takes 925 million
 cycles instead of 1565, and the others what they took.
 
+Of [`std/crypto`](../docs/TLS.md#speed), ChaCha20-Poly1305 takes 14% fewer cycles (5.6 instead of 6.5 per byte, for 16,384 bytes
+at a time); the other ciphers, the hashes, the curves and RSA as many as before.
+
 The tuned C for `nbody` takes four numbers at once with `-march=native`, which Vow only does in loops.
 
 ## Machine

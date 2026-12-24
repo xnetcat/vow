@@ -632,6 +632,35 @@ fn known_turns_are_written_out() {
     compare_all(&[known, unknown].map(|p| ("a loop".to_string(), p)));
 }
 
+/// Loops one after the other: where one starts depends on how the one before it ends, which may be in
+/// several ways; and a loop that a branch enters in two ways, with other numbers each, is not known.
+#[test]
+fn known_turns_after_known_turns() {
+    let program = |n: i64, wanted: i64, unknown: bool| {
+        let mut pb = ProgramBuilder::new();
+        // f(i, n, w, a): turns from i to n, but from w on it is left early; what comes out is where it was.
+        let f = pb.declare("f", &[Ty::I64; 4], Ty::I64);
+        pb.define(f, |fb, p| {
+            let place = add(p[3].clone(), mul(p[0].clone(), int(8)));
+            let x = fb.let_(Ty::I64, load64(place.clone()), |_, x| prim(PrimOp::Store64, vec![place.clone(), add(mul(x, int(3)), p[0].clone())]));
+            let next = call(f, vec![add(p[0].clone(), int(1)), p[1].clone(), p[2].clone(), p[3].clone()]);
+            let turn = fb.seq(x, next);
+            let early = if_(eq(p[0].clone(), p[2].clone()), sub(int(1), p[0].clone()), turn, Ty::I64);
+            if_(lt(p[0].clone(), p[1].clone()), early, p[0].clone(), Ty::I64)
+        });
+        on_arrays(pb, |fb, a, _| {
+            let from = if unknown { if_(lt(load64(int(ARGS)), int(3)), int(0), int(2), Ty::I64) } else { int(0) };
+            let mut turns = |from: Expr, n: i64| call(f, vec![from, int(n), int(wanted), a.clone()]);
+            let (first, other) = (turns(from, n), turns(int(1), 5));
+            let last = turns(turns(first, n + 3), n + 5);
+            fb.seq(print(last), fb.let_(Ty::I64, other, |fb, x| fb.seq(print(x.clone()), print(turns(x, 9)))))
+        })
+    };
+    let all = [(4, 9), (4, 2), (4, 1), (3, 0), (0, 5), (1, 1)];
+    let both = all.iter().flat_map(|(n, w)| [false, true].map(|u| (format!("{n} {w} {u}"), program(*n, *w, u))));
+    compare_all(&both.collect::<Vec<_>>());
+}
+
 /// Loops that never end are walked through for a while only, also if nothing is left of their turns:
 /// all of it is known, or nothing needs it.
 #[test]

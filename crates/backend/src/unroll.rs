@@ -21,19 +21,52 @@ const MAX_LOOPS: usize = 40;
 
 /// Writes out loops of `f`. Returns whether there were any.
 pub(crate) fn run(f: &mut Fun) -> bool {
-    let mut changed = false;
-    // The headers of the loops that stay.
-    let mut stay: Vec<B> = Vec::new();
-    for _ in 0..MAX_LOOPS {
-        let cfg = Cfg::new(f);
-        let turns = (0..).zip(&cfg.loops).filter(|(_, l)| !stay.contains(&l.header)).find_map(|(l, _)| Some((l, walk(f, &cfg, l)?)));
-        let last = turns.as_ref().map_or(cfg.loops.len(), |t| t.0 as usize);
-        stay.extend(cfg.loops[..last].iter().map(|l| l.header));
-        let Some((l, turns)) = turns else { break };
-        turns.apply(f, &cfg, l);
-        changed = true;
+    let cfg = Cfg::new(f);
+    let mut done = Done { new: vec![NONE; cfg.loops.len()], now: Map::default() };
+    // A loop comes behind those around it, and behind those that are done before it starts.
+    for l in 0..cfg.loops.len() as u32 {
+        if done.new.iter().filter(|b| **b != NONE).count() == MAX_LOOPS {
+            break;
+        }
+        if done.around(&cfg, cfg.loops[l as usize].header).is_none() {
+            if let Some(turns) = walk(f, &cfg, &done, l) {
+                turns.apply(f, &cfg, &mut done, l);
+            }
+        }
     }
-    changed
+    if done.now.is_empty() && done.new.iter().all(|b| *b == NONE) {
+        return false;
+    }
+    // What is outside the loops and uses a value of one comes after the way out.
+    for b in (0..).take(cfg.index.len()).filter(|b| cfg.index[*b as usize] != NONE && done.around(&cfg, *b).is_none()) {
+        let block = &mut f.blocks[b as usize];
+        let outside = |o: &mut Op| *o = get(&done.now, *o);
+        block.insts.iter_mut().for_each(|i| i.ops_mut(outside));
+        block.term.ops_mut(outside);
+    }
+    true
+}
+
+/// The loops written out so far.
+struct Done {
+    /// The block that took the place of each loop, if one did.
+    new: Vec<B>,
+    /// What their values are in the end.
+    now: Map<V, Op>,
+}
+
+impl Done {
+    /// The block that took the place of a loop around block `b`, if one did.
+    fn around(&self, cfg: &Cfg, b: B) -> Option<B> {
+        let mut l = cfg.loop_of[b as usize];
+        while l != NONE {
+            if self.new[l as usize] != NONE {
+                return Some(self.new[l as usize]);
+            }
+            l = cfg.loops[l as usize].parent;
+        }
+        None
+    }
 }
 
 /// What a loop does.
@@ -56,17 +89,25 @@ fn get(now: &Map<V, Op>, o: Op) -> Op {
     }
 }
 
-fn walk(f: &Fun, cfg: &Cfg, l: u32) -> Option<Turns> {
+fn walk(f: &Fun, cfg: &Cfg, done: &Done, l: u32) -> Option<Turns> {
     let header = cfg.loops[l as usize].header;
     let mut from = None;
     for &p in cfg.preds[header as usize].iter().filter(|p| !cfg.in_loop(**p, l)) {
-        let k = f.blocks[p as usize].term.edges().position(|e| e.to == header)?;
-        if from.replace((p, k)).is_some() {
+        let new = done.around(cfg, p);
+        let p = new.unwrap_or(p);
+        let Some(k) = f.blocks[p as usize].term.edges().position(|e| e.to == header) else {
+            // The loop that was there has another way out.
+            debug_assert!(new.is_some(), "an edge from a predecessor");
+            continue;
+        };
+        // Several ways out of a loop that is gone are now one; a branch may have two that come here.
+        if from.replace((p, k)).is_some_and(|other| new.is_none() || other != (p, k)) {
             return None;
         }
     }
     let from = from?;
     let mut to = f.blocks[from.0 as usize].term.edges().nth(from.1)?.clone();
+    to.args.iter_mut().for_each(|a| *a = get(&done.now, *a));
     let mut t = Turns { from, insts: Vec::new(), to: Edge { to: NONE, args: Vec::new() }, now: Map::default(), fresh: Vec::new() };
     let mut steps = 0;
     while cfg.in_loop(to.to, l) {
@@ -85,7 +126,7 @@ fn walk(f: &Fun, cfg: &Cfg, l: u32) -> Option<Turns> {
                 return None;
             }
             let mut i = i.clone();
-            i.ops_mut(|o| *o = get(&t.now, *o));
+            i.ops_mut(|o| *o = get(&done.now, get(&t.now, *o)));
             if let (Some(d), Some(k)) = (i.dst(), known(&i)) {
                 t.now.insert(d, k);
                 continue;
@@ -102,7 +143,7 @@ fn walk(f: &Fun, cfg: &Cfg, l: u32) -> Option<Turns> {
             }
         }
         let mut term = block.term.clone();
-        term.ops_mut(|o| *o = get(&t.now, *o));
+        term.ops_mut(|o| *o = get(&done.now, get(&t.now, *o)));
         to = match term {
             Term::Jmp(e) => e,
             Term::Br { cond, t, f } => {
@@ -134,18 +175,9 @@ fn known(i: &Inst) -> Option<Op> {
 }
 
 impl Turns {
-    fn apply(self, f: &mut Fun, cfg: &Cfg, l: u32) {
+    fn apply(self, f: &mut Fun, cfg: &Cfg, done: &mut Done, l: u32) {
         for v in self.fresh {
             f.fresh_like(v);
-        }
-        // What is outside the loop and uses a value of it comes after the way out.
-        for (b, block) in f.blocks.iter_mut().enumerate().filter(|(b, _)| !cfg.in_loop(*b as B, l)) {
-            let all = cfg.index[b] != NONE;
-            let outside = |o: &mut Op| *o = get(&self.now, *o);
-            if all {
-                block.insts.iter_mut().for_each(|i| i.ops_mut(outside));
-                block.term.ops_mut(outside);
-            }
         }
         let header = cfg.loops[l as usize].header;
         let rare = f.blocks[header as usize].rare;
@@ -153,6 +185,8 @@ impl Turns {
         f.blocks[new as usize].rare = rare;
         let edge = f.blocks[self.from.0 as usize].term.edges_mut().nth(self.from.1).expect("the edge into the loop");
         *edge = Edge { to: new, args: Vec::new() };
+        done.new[l as usize] = new;
+        done.now.extend(self.now);
     }
 }
 
@@ -188,4 +222,91 @@ fn in_block(block: &mut Block) {
     }
     let mut dead = dead.into_iter();
     block.insts.retain(|_| dead.next() != Some(true));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mir::{verify, Cc, Cond};
+
+    fn to(to: B, args: &[Op]) -> Edge {
+        Edge { to, args: args.to_vec() }
+    }
+
+    /// Goes to `t` if `v` is less than `than`, else to `f`.
+    fn less(v: V, than: i64, t: Edge, f: Edge) -> Term {
+        Term::Br { cond: Cond::cmp(Cc::L, Op::V(v), Op::I(than)), t, f }
+    }
+
+    fn next(dst: V, v: V) -> Vec<Inst> {
+        vec![Inst::Bin { op: BinOp::Add, dst, a: Op::V(v), b: Op::I(1) }]
+    }
+
+    /// A function with one parameter, `v0`, which nobody knows, and these blocks.
+    fn of(nv: V, blocks: Vec<(Vec<V>, Vec<Inst>, Term)>) -> Fun {
+        let mut f = Fun::default();
+        (f.nv, f.params) = (nv, vec![0]);
+        for (params, insts, term) in blocks {
+            f.add_block(params, insts, term);
+        }
+        verify(&f, "the test");
+        f
+    }
+
+    /// What `f` returns, if no branch is left on the way.
+    fn returned(f: &Fun) -> Vec<Op> {
+        let mut b = 0;
+        loop {
+            match &f.blocks[b as usize].term {
+                Term::Jmp(e) if e.args.is_empty() => b = e.to,
+                Term::Ret(ops) => return ops.clone(),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// The second loop starts where the first one ends, which has two ways out, to there or to a
+    /// block before it. It uses a value of the first one, and what comes behind both uses both.
+    #[test]
+    fn a_loop_behind_a_loop_that_is_gone() {
+        let sum = |dst, a, b| Inst::Bin { op: BinOp::Add, dst, a, b };
+        let loops = |start: Op, limit: i64, between: bool, end: i64| {
+            let on = |x: Op| if between { to(6, &[]) } else { to(3, &[x]) };
+            of(6, vec![
+                (vec![], vec![], Term::Jmp(to(1, &[start]))),
+                (vec![1], vec![], less(1, 3, to(2, &[]), on(Op::V(1)))),
+                (vec![], next(2, 1), less(2, limit, to(1, &[Op::V(2)]), on(Op::I(100)))),
+                (vec![3], vec![], less(3, end, to(4, &[]), to(5, &[]))),
+                (vec![], vec![sum(4, Op::V(3), Op::V(1))], Term::Jmp(to(3, &[Op::V(4)]))),
+                (vec![], vec![sum(5, Op::V(3), Op::V(1))], Term::Ret(vec![Op::V(3)])),
+                (vec![], vec![], Term::Jmp(to(3, &[Op::V(1)]))),
+            ])
+        };
+        // The numbers that the loops end with. The second one may have no turn at all.
+        let cases = [(9, false, 5, 3, 6), (2, false, 5, 1, 100), (9, true, 5, 3, 6), (2, true, 5, 1, 5), (9, true, 3, 3, 3)];
+        for (limit, between, end, first, second) in cases {
+            let mut f = loops(Op::I(0), limit, between, end);
+            assert!(run(&mut f));
+            verify(&f, "two loops");
+            assert_eq!(returned(&f), [Op::I(second)]);
+            assert_eq!(f.blocks[5].insts, [sum(5, Op::I(second), Op::I(first))]);
+        }
+        // Nobody knows where the first one starts, and so neither where the second one does.
+        assert!(!run(&mut loops(Op::V(0), 9, false, 5)));
+    }
+
+    /// One branch enters the loop in two ways, with another number each. Neither is what it does.
+    #[test]
+    fn a_branch_that_enters_a_loop_twice() {
+        let blocks = |other: B| {
+            vec![
+                (vec![], vec![], less(0, 7, to(1, &[Op::I(0)]), if other == 1 { to(1, &[Op::I(3)]) } else { to(3, &[]) })),
+                (vec![1], vec![], less(1, 5, to(2, &[]), to(3, &[]))),
+                (vec![], next(2, 1), Term::Jmp(to(1, &[Op::V(2)]))),
+                (vec![], vec![], Term::Ret(vec![Op::V(0)])),
+            ]
+        };
+        assert!(run(&mut of(3, blocks(3))));
+        assert!(!run(&mut of(3, blocks(1))));
+    }
 }
