@@ -1,0 +1,37 @@
+/* The playground: the program on one side, what the checker and the program say on the other. */
+.desk { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+.desk .bar { padding: 16px clamp(16px, 2.4vw, 32px); }
+.desk .bar nav a[aria-current] { font-weight: 700; }
+.desk main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr); gap: 14px; padding: 0 14px 14px; }
+.write, .read { background: var(--sheet); border-radius: 20px; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.tools { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.tools :is(select, button) { font: inherit; font-size: 0.9375rem; background: none; color: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px 6px; cursor: pointer; }
+.tools :is(select, button):hover { border-color: var(--ink); }
+.tools select { font-weight: 600; max-width: 15em; } .tools select option { background: var(--sheet); }
+.tools .go { margin-left: auto; background: var(--ink); border-color: var(--ink); color: var(--sheet); font-weight: 600; }
+.tools .go kbd { margin-left: 8px; border: 0; padding: 0; font-size: 0.8125rem; opacity: 0.75; }
+.scroller { flex: 1; min-height: 16em; overflow: auto; display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: start; padding: 16px 0; }
+.desk .editor { font-size: 0.90625rem; line-height: 1.65; overflow: visible; min-height: 100%; }
+.desk .editor:focus-within { outline: none; }
+.lines { list-style: none; margin: 0; padding: 0 16px 0 18px; font: 400 0.90625rem/1.65 var(--code); color: var(--line); text-align: right; }
+.lines li.bad-line { color: var(--broken); font-weight: 700; }
+
+.read { overflow-y: auto; }
+.stamp.small { flex-direction: row; align-items: center; gap: 20px; padding: 18px 22px; border-bottom: 1px solid var(--line); }
+.stamp.small .seal { flex: none; width: 148px; margin: 0; }
+.stamp.small .word { font-size: 1rem; }
+.stamp.small .verdict { text-align: left; min-height: 0; margin: 0; }
+.stamp.small .verdict h2 { font-size: 1.3125rem; }
+.found { list-style: none; margin: 0; padding: 6px 0; }
+.found button { width: 100%; text-align: left; background: none; border: 0; padding: 7px 22px; cursor: pointer; display: grid; grid-template-columns: 3.4em minmax(0, 1fr); gap: 4px; font-size: 0.9375rem; }
+.found button:hover { background: var(--paper); }
+.found small { font-size: inherit; color: var(--soft); }
+.found code { overflow-wrap: anywhere; }
+.found .wrong code, .found .wrong b { color: var(--broken); }
+.found pre { margin: 4px 0 8px; padding: 0 22px 0 calc(22px + 3.4em); font-size: 0.8125rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--soft); }
+.out { margin-top: auto; border-top: 1px solid var(--line); padding: 14px 22px 18px; }
+.out h2 { font-size: 1.0625rem; letter-spacing: -0.01em; }
+.out pre { margin: 8px 0 0; font-size: 0.875rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 4.7em; max-height: 40vh; overflow-y: auto; }
+
+@media (min-width: 901px) { .desk { height: 100vh; height: 100dvh; } }
+@media (max-width: 900px) { .desk main { grid-template-columns: minmax(0, 1fr); } .stamp { order: 0; } .tools .go kbd { display: none; } .stamp.small .seal { width: 116px; } .stamp.small .word { font-size: 0.8125rem; } }

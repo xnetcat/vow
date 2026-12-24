@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Playground | Vow</title>
+<meta name="description" content="Write Vow and have it checked, compiled and run in your browser. Nothing is sent anywhere.">
+<link rel="stylesheet" href="../css/vow.css">
+<link rel="stylesheet" href="../css/play.css">
+<script>
+  { const saved = (() => { try { return localStorage.lamp } catch { } })();
+    if (saved ? saved === "on" : matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.dataset.lamp = "on"; }
+</script>
+</head>
+<body class="desk">
+<header class="bar">
+  <a class="mark" href="../" aria-label="Vow, start page">Vow</a>
+  <nav aria-label="Pages">
+    <a href="../docs/">Docs</a>
+    <a href="./" aria-current="page">Playground</a>
+    <a href="../#agents">For agents</a>
+    <a href="https://github.com/xnetcat/vow">GitHub</a>
+  </nav>
+  <button class="lamp" type="button" aria-pressed="false"><i aria-hidden="true"></i><span>UV lamp</span></button>
+</header>
+<main>
+  <section class="write" aria-label="The program">
+    <div class="tools">
+      <label><span class="hide">Start from</span><select></select></label>
+      <button class="format" type="button">Format</button>
+      <button class="share" type="button">Copy link</button>
+      <button class="go" type="button">Run <kbd>Ctrl Enter</kbd></button>
+    </div>
+    <div class="scroller"><ol class="lines" aria-hidden="true"></ol><div class="editor"><pre aria-hidden="true"></pre><textarea spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="A Vow program you can edit"></textarea></div></div>
+  </section>
+  <section class="read" aria-label="What the checker says">
+    <div class="stamp small"><div class="seal"><canvas aria-hidden="true"></canvas><div class="word" aria-hidden="true"></div></div>
+      <div class="verdict" role="status" aria-live="polite"></div></div>
+    <ol class="found"></ol>
+    <div class="out"><h2>Output</h2><pre aria-live="polite"></pre><div class="view"></div></div>
+  </section>
+</main>
+<script type="module" src="../js/play.js"></script>
+</body>
+</html>

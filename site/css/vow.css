@@ -84,7 +84,7 @@ button { font: inherit; color: inherit; }
 .t-s { color: var(--kept); }
 .t-t { color: var(--kept); }
 .t-p { font-weight: 650; }
-.bad { text-decoration: underline wavy var(--broken) 2px; text-underline-offset: 5px; text-decoration-skip-ink: none; }
+.bad { text-decoration: underline wavy var(--broken) 1.6px; text-underline-offset: 5px; text-decoration-skip-ink: none; }
 
 .tries { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 10px; margin-top: auto; padding-top: 28px; }
 .tries span { margin-right: 4px; color: var(--soft); }
@@ -129,9 +129,9 @@ button { font: inherit; color: inherit; }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important; animation: none !important; } }
 
 /* ---- Below the first screen ---- */
-main > section { padding-block: clamp(64px, 9vw, 136px); }
-main h2 { font-size: clamp(2.1rem, 4.5vw, 4rem); letter-spacing: -0.035em; max-width: 15em; }
-main header p, .tell p { margin-top: 20px; max-width: 38em; font-size: 1.125rem; }
+.start > section { padding-block: clamp(64px, 9vw, 136px); }
+.start h2 { font-size: clamp(2.1rem, 4.5vw, 4rem); letter-spacing: -0.035em; max-width: 15em; }
+.start header p, .tell p { margin-top: 20px; max-width: 38em; font-size: 1.125rem; }
 .hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .scroll { overflow-x: auto; }
 
@@ -239,3 +239,4 @@ main header p, .tell p { margin-top: 20px; max-width: 38em; font-size: 1.125rem;
   .wrongs td button { min-width: 38px; } .wrongs svg { width: 27px; height: 27px; }
   .turns pre { font-size: 0.75rem; padding: 14px; }
 }
+.lit { background: color-mix(in srgb, var(--kept) 26%, transparent); border-radius: 3px; }

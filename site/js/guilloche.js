@@ -200,7 +200,9 @@ export class Seal {
     const inkB = mix(c.deep, mix(c.broken, c.ink, 0.55), t);
     this.now.forEach((p, j) => {
       const q = this.old[j];
-      const n = m < 1 ? Math.max(p.lines, q.lines) : p.lines;
+      // A small seal has room for fewer lines.
+      const share = Math.min(1, 0.36 + R / 300);
+      const n = Math.max(3, Math.round((m < 1 ? Math.max(p.lines, q.lines) : p.lines) * share));
       const grad = g.createLinearGradient(-dx, -dy, dx, dy);
       const [first, second] = j % 2 ? [inkB, inkA] : [inkA, inkB];
       grad.addColorStop(0.1, rgb(first));
