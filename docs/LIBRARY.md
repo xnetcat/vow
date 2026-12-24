@@ -343,6 +343,49 @@ proc main() -> i64 {
 }
 ```
 
+### `std/url.vow`
+
+Addresses by RFC 3986, and query strings. It is strict, and does not repair what a browser would.
+
+| Function | What it does |
+|---|---|
+| `url.parse(s)` | `ok(u)`, or `bad(at)`. The fields of a `url.Url` are `scheme`, `user`, `host`, `port`, `path`, `query` and `fragment`, still with their `%`. |
+| `url.text(u)`, `url.free(u)` | The address as text; frees it. |
+| `url.resolve(base, r)` | What the reference `r` means in a document at `base`. |
+| `url.normal(u)` | The form in which two addresses are compared: small letters, no `..`, no usual port. |
+| `url.segments(path)`, `url.decoded(s)` | The segments of a path, decoded; one part, decoded. |
+| `url.fields(query)`, `url.field(v, name)`, `url.free_fields(v)` | The fields `name=value`, decoded; the first with a name. |
+| `url.add_field(q, name, value)`, `url.query_of(v)` | Writes a query. |
+
+```vow
+import "std/url.vow";
+
+proc show(d: url.Parsed) -> Unit {
+  match d {
+    ok(u) => { std.print_line(url.text(u)); url.free(u) },
+    bad(at) => std.print_line(std.push_i64("wrong at ", at)),
+  }
+}
+
+// prints: https://example.org/docs/b?q=caf%C3%A9+au+lait
+// prints: wrong at 20
+proc main() -> i64 {
+  let q = url.add_field("", "q", "café au lait");
+  let link = Str.concat("../b?", q);
+  Str.drop(q);
+  match url.parse("https://example.org/docs/new/a#top") {
+    bad(_) => Unit.unit,
+    ok(base) => {
+      match url.parse(link) { ok(r) => show(url.Parsed.ok(url.resolve(base, r))), bad(_) => Unit.unit };
+      url.free(base)
+    },
+  };
+  Str.drop(link);
+  show(url.parse("https://example.org:x/"));
+  0
+}
+```
+
 ## 5. Limits
 
 - A key in a map, and an element that `sort` compares, is compared by the function that is

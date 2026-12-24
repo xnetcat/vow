@@ -3,9 +3,9 @@
 For whoever goes on with the branch. Deleted when everything is done.
 
 **Done** (code, tests in `crates/cli/tests/std/`, run by `crates/cli/tests/stdlib.rs`): deque, heap, set, intset, ordmap,
-encoding; each with its part of `docs/LIBRARY.md`.
+encoding, url; each with its part of `docs/LIBRARY.md`.
 
-**Next**, in this order: url; args; regex; bigint, decimal; csv, log, path,
+**Next**, in this order: args; regex; bigint, decimal; csv, log, path,
 uuid, semver; gzip; calendar; examples for args, regex, bigint; benchmarks (`bench/apps/NAME`, Vow and Rust).
 
 `crates/cli/tests/std/peer/NAME.{vow,mjs}` compares a module with Node on random and damaged input (`peers!` in the harness).
@@ -42,3 +42,6 @@ uuid, semver; gzip; calendar; examples for args, regex, bigint; benchmarks (`ben
   what an encoder writes is asked once at run time (`encoding.sized`), and `decode(encode(x)) = x` can be proved for a
   digit but not for a text.
 - A string literal has no escape for a character by its number (`\u{fffd}` is E0006), only for a byte.
+- A `fn` that takes a result apart and builds it again (`let at(j) = f(.., i + 1); At.at(from, end, j)`) is no tail call,
+  so that its stack grows with the input: 600 kB of hostile input ended a program for WebAssembly with "Maximum call
+  stack size exceeded", and nothing warns of it. The way out is a ghost parameter for the start (`url.up_to_from`).
