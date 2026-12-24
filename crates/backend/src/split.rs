@@ -191,7 +191,7 @@ impl Splitter<'_> {
     fn names(&mut self, a: &Alloc) -> bool {
         let (f, cfg, freq) = (&self.f, self.cfg, self.freq);
         let home = crate::mir::def_blocks(f);
-        let on_stack = |v: V| matches!(a.loc[v as usize], Loc::S(_)) && !f.class(v).vector();
+        let on_stack = |v: V| matches!(a.loc[v as usize], Loc::S(_));
         let mut users: Map<V, Vec<(B, u64)>> = Map::default();
         for &b in &cfg.rpo {
             let mut note = |o: Op, weight: u64| {

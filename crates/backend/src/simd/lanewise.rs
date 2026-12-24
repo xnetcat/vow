@@ -356,6 +356,17 @@ fn constant(def: Def, x: Op) -> Option<Half> {
     }
 }
 
+/// Whether no byte of `x` is from 16 to 127.
+fn low_index(def: Def, x: Op) -> bool {
+    let fits = |x: Op| constant(def, x).is_some_and(|c| c.iter().all(|b| b & 0x70 == 0));
+    let Some(Inst::Lanes { op, args, .. }) = def(x) else { return fits(x) };
+    match op.act {
+        Act::Ir(SimdOp::And) => fits(args[0]) || fits(args[1]),
+        Act::Ir(SimdOp::ShrU) => op.lanes == Lanes::U8 && matches!(args[1], Op::I(4..=7)),
+        _ => fits(x),
+    }
+}
+
 /// Whether all bits of each lane of `x` are the same.
 fn full(def: Def, x: Op, lanes: Lanes, fuel: u32) -> bool {
     if let Some(c) = constant(def, x) {
@@ -585,10 +596,14 @@ pub(crate) fn lower(f: &mut Fun, has: Has) {
     if has != Has::Avx2 {
         halve(f);
     }
+    // Constants, and what bounds the numbers in a shuffle.
     let mut known: HashMap<V, Inst> = HashMap::new();
     for i in f.blocks.iter().flat_map(|b| &b.insts) {
-        if let Inst::Wide { op: WideOp::Const(..), dst, .. } | Inst::Lanes { op: Lanewise { act: Act::Repeat, .. }, dst, .. } = i {
-            known.insert(*dst, i.clone());
+        match i {
+            Inst::Wide { op: WideOp::Const(..), dst, .. } | Inst::Lanes { op: Lanewise { act: Act::Repeat | Act::Ir(SimdOp::And | SimdOp::ShrU), .. }, dst, .. } => {
+                known.insert(*dst, i.clone());
+            }
+            _ => {}
         }
     }
     for b in 0..f.blocks.len() {
@@ -648,7 +663,8 @@ impl Code<'_> {
             }
             // From 16 on the highest bit is 1, which stays so by not going round.
             Act::Ir(SimdOp::Shuffle) if x86 => {
-                let small = of(y).is_some_and(|y| y.iter().all(|k| !(16..128).contains(k)));
+                let find = |x: Op| if let Op::V(v) = x { known.get(&v) } else { None };
+                let small = low_index(&find, y);
                 let at = if small {
                     y
                 } else {
