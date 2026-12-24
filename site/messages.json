@@ -1,7 +1,7 @@
 [
  {
-  "program": "proc main() {\n  let s = $\"{6 * 7}\";\n  print_line(s);\n}",
-  "message": "prog.vow:2:3: error[E2503]: `s` is never consumed\n  |\n2 |   let s = $\"{6 * 7}\";\n  |   ^^^^^^^^^^^^^^^^^^^\n  = variable: s\n  = its scope, the rest of the block, ends here: 4:1\n  = hint: free it with `Str.drop`, return it or pass it on"
+  "program": "proc main() { let s = $\"{6 * 7}\"; print_line(s); }",
+  "message": "prog.vow:1:15: error[E2503]: `s` is never consumed\n  |\n1 | proc main() { let s = $\"{6 * 7}\"; print_line(s); }\n  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  = variable: s\n  = its scope, the rest of the block, ends here: 1:50\n  = hint: free it with `Str.drop`, return it or pass it on"
  },
  {
   "program": "fn next(ref s: Str, i: i64) -> i64 {\n  if 0 <= i && i + 1 < Str.len(s) { s[i] } else { 0 }\n}",
@@ -66,6 +66,10 @@
  {
   "program": "fn twice(s: Str) -> Str { std.append(s, s) }",
   "message": "prog.vow:1:41: error[E2502]: `s` is consumed twice\n  |\n1 | fn twice(s: Str) -> Str { std.append(s, s) }\n  |                                         ^\n  = variable: s\n  = first consumed here: 1:38\n  = hint: pass it as a `ref` argument to read it without consuming it"
+ },
+ {
+  "program": "proc main() {\n  let s = $\"{6 * 7}\";\n  print_line(s);\n}",
+  "message": "prog.vow:2:3: error[E2503]: `s` is never consumed\n  |\n2 |   let s = $\"{6 * 7}\";\n  |   ^^^^^^^^^^^^^^^^^^^\n  = variable: s\n  = its scope, the rest of the block, ends here: 4:1\n  = hint: free it with `Str.drop`, return it or pass it on"
  },
  {
   "program": "fn keep(s: Str, long: Bool) -> i64 {\n  if long { let n = Str.len(s); Str.drop(s); n } else { 0 }\n}",

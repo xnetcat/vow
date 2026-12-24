@@ -4,7 +4,7 @@
 vow run prog.vow -- ARG...     # check, build natively, run; exit status is main's result mod 256
 vow check prog.vow [--json]    # check only; --json: diagnostics[i].code .line .col .message .notes
 vow build prog.vow -o prog     # for this machine; or --target wasm, or web (a page, below), ...
-vow test                       # every `proc test.NAME() -> Bool` of the package
+vow test                       # every `proc test.NAME(..) -> Bool` of the package
 vow fmt prog.vow               # the one layout; --light: also the short forms below, where the program stays the same
 vow expand prog.vow            # the short forms and `derive`s of the file in full
 vow query prog.vow --at 7:3    # type, goal and scope at a place; --symbols: what a file declares

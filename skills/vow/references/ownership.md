@@ -24,8 +24,5 @@
 
 ```vow-error
 // expect: E2503
-proc main() {
-  let s = $"{6 * 7}";
-  print_line(s);
-}
+proc main() { let s = $"{6 * 7}"; print_line(s); }
 ```
