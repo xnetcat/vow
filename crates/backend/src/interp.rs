@@ -19,7 +19,8 @@ use crate::{check, float, on_big_stack, BackendError, World, STACK_BYTES};
 use std::rc::Rc;
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread::Scope;
-use vow_ir::{Expr, Extent, Func, FuncId, ImportId, ParCall, PrimOp, Program, SysArg, SysOp, Ty, MAX_SYS_ARGS, SECRET_WORDS};
+use crate::simd::meaning::{self, Half, Num};
+use vow_ir::{Expr, Extent, Func, FuncId, ImportId, ParCall, PrimOp, Program, Simd, SimdOp, SysArg, SysOp, Ty, MAX_SYS_ARGS, SECRET_WORDS};
 
 /// Bounds the interpreter's own recursion (one level per nested expression or call).
 /// The caller runs it on a thread with `STACK_BYTES` of stack, enough for this many.
@@ -349,6 +350,8 @@ enum Sent {
     Unit,
     Float(u64),
     Data(u32, Vec<Sent>),
+    Vector(Half),
+    Wide([Half; 2]),
 }
 
 impl Sent {
@@ -359,6 +362,8 @@ impl Sent {
             Value::Unit => Sent::Unit,
             Value::Float(b) => Sent::Float(*b),
             Value::Data(c, fields) => Sent::Data(*c, fields.iter().map(Sent::new).collect()),
+            Value::Vector(x) => Sent::Vector(*x),
+            Value::Wide(x) => Sent::Wide(**x),
         }
     }
 
@@ -369,6 +374,8 @@ impl Sent {
             Sent::Unit => Value::Unit,
             Sent::Float(b) => Value::Float(b),
             Sent::Data(c, fields) => Value::Data(c, fields.into_iter().map(Sent::value).collect()),
+            Sent::Vector(x) => Value::Vector(x),
+            Sent::Wide(x) => Value::Wide(Rc::new(x)),
         }
     }
 }
@@ -380,7 +387,7 @@ fn host_value(v: &Value) -> Result<i64, BackendError> {
         Value::Bool(b) => Ok(i64::from(*b)),
         Value::Unit => Ok(0),
         Value::Float(bits) => Ok(*bits as i64),
-        Value::Data(..) => Err(bug("a data value crossing the host interface")),
+        Value::Data(..) | Value::Vector(_) | Value::Wide(_) => Err(bug("a data value or a vector crossing the host interface")),
     }
 }
 
@@ -393,6 +400,9 @@ enum Value {
     Data(u32, Rc<[Value]>),
     /// An `F64` by its bits, canonical for a NaN: equal exactly when the value is the same.
     Float(u64),
+    /// A `V128`, and the halves of a `V256`.
+    Vector(Half),
+    Wide(Rc<[Half; 2]>),
 }
 
 impl Value {
@@ -400,6 +410,65 @@ impl Value {
     fn float(bits: u64) -> Value {
         Value::Float(float::bits(f64::from_bits(bits)))
     }
+}
+
+/// The result of an operation on vectors that does not touch the memory. `None`: there is no such
+/// operation, or it has no such lane.
+fn computed(simd: Simd, args: &[Value]) -> Option<Value> {
+    let Simd { op, lanes, .. } = simd;
+    let number = |v: &Value| match v {
+        Value::Int(n) => Some(Num::Int(*n)),
+        Value::Float(x) => Some(Num::Float(*x)),
+        _ => None,
+    };
+    let value = |n: Num| match n {
+        Num::Int(n) => Value::Int(n),
+        Num::Float(x) => Value::Float(x),
+    };
+    let n = lanes.count() as usize;
+    // Which half lane `k` is in, and which one of that it is.
+    let place = |k: i64, halves: usize| usize::try_from(k).ok().filter(|k| *k < halves * n).map(|k| (k / n, k % n));
+    let wide = |x: Half, y: Half| Value::Wide(Rc::new([x, y]));
+    Some(match (op, args) {
+        (SimdOp::Splat, [x]) => {
+            let half = meaning::splat(lanes, number(x)?);
+            if simd.wide { wide(half, half) } else { Value::Vector(half) }
+        }
+        (SimdOp::Get, [Value::Vector(x), Value::Int(k)]) => value(meaning::get(lanes, x, place(*k, 1)?.1)),
+        (SimdOp::Get, [Value::Wide(x), Value::Int(k)]) => {
+            let (half, k) = place(*k, 2)?;
+            value(meaning::get(lanes, &x[half], k))
+        }
+        (SimdOp::Set, [Value::Vector(x), Value::Int(k), v]) => {
+            let mut x = *x;
+            meaning::set(lanes, &mut x, place(*k, 1)?.1, number(v)?);
+            Value::Vector(x)
+        }
+        (SimdOp::Set, [Value::Wide(x), Value::Int(k), v]) => {
+            let mut x = **x;
+            let (half, k) = place(*k, 2)?;
+            meaning::set(lanes, &mut x[half], k, number(v)?);
+            wide(x[0], x[1])
+        }
+        (SimdOp::Bits, [Value::Vector(x)]) => Value::Int(meaning::bits(lanes, x)),
+        (SimdOp::Bits, [Value::Wide(x)]) => Value::Int(meaning::bits(lanes, &x[0]) | meaning::bits(lanes, &x[1]) << n),
+        (SimdOp::Low, [Value::Wide(x)]) => Value::Vector(x[0]),
+        (SimdOp::High, [Value::Wide(x)]) => Value::Vector(x[1]),
+        (SimdOp::Join, [Value::Vector(x), Value::Vector(y)]) => wide(*x, *y),
+        (SimdOp::Shl | SimdOp::ShrU | SimdOp::ShrS, [Value::Vector(x), Value::Int(k)]) => Value::Vector(meaning::shift(op, lanes, x, *k)?),
+        (SimdOp::Shl | SimdOp::ShrU | SimdOp::ShrS, [Value::Wide(x), Value::Int(k)]) => {
+            wide(meaning::shift(op, lanes, &x[0], *k)?, meaning::shift(op, lanes, &x[1], *k)?)
+        }
+        (SimdOp::Select, [Value::Vector(m), Value::Vector(x), Value::Vector(y)]) => Value::Vector(meaning::select(lanes, m, x, y)),
+        (SimdOp::Select, [Value::Wide(m), Value::Wide(x), Value::Wide(y)]) => {
+            wide(meaning::select(lanes, &m[0], &x[0], &y[0]), meaning::select(lanes, &m[1], &x[1], &y[1]))
+        }
+        (_, [Value::Vector(x)]) => Value::Vector(meaning::unary(op, lanes, x)?),
+        (_, [Value::Wide(x)]) => wide(meaning::unary(op, lanes, &x[0])?, meaning::unary(op, lanes, &x[1])?),
+        (_, [Value::Vector(x), Value::Vector(y)]) => Value::Vector(meaning::binary(op, lanes, x, y)?),
+        (_, [Value::Wide(x), Value::Wide(y)]) => wide(meaning::binary(op, lanes, &x[0], &y[0])?, meaning::binary(op, lanes, &x[1], &y[1])?),
+        _ => return None,
+    })
 }
 
 /// What evaluating an expression produced: a value, or a self tail call's arguments.
@@ -783,7 +852,42 @@ where
         Ok(state.world.perform(op, args, &mut state.memory, &mut state.output))
     }
 
+    /// An operation on vectors (`simd/meaning.rs`).
+    fn simd(&mut self, fid: FuncId, simd: Simd, args: &[Expr], env: &mut Env) -> R<Value> {
+        let op = PrimOp::Simd(simd);
+        let args = args.iter().map(|a| self.value(fid, a, env)).collect::<R<Vec<Value>>>()?;
+        if let [Value::Int(addr), rest @ ..] = &args[..] {
+            let r = match simd.op {
+                SimdOp::Load | SimdOp::Store => {
+                    self.state.preempt()?;
+                    self.range(op, *addr, if simd.wide { 32 } else { 16 })?
+                }
+                _ => 0..0,
+            };
+            let half = |r: &[u8]| -> Half { std::array::from_fn(|k| r[k]) };
+            match (simd.op, rest) {
+                (SimdOp::Load, []) => {
+                    let m = &self.state.memory[r];
+                    return Ok(if simd.wide { Value::Wide(Rc::new([half(m), half(&m[16..])])) } else { Value::Vector(half(m)) });
+                }
+                (SimdOp::Store, [Value::Vector(x)]) => {
+                    self.state.memory[r].copy_from_slice(x);
+                    return Ok(Value::Unit);
+                }
+                (SimdOp::Store, [Value::Wide(x)]) => {
+                    self.state.memory[r].copy_from_slice(&x.concat());
+                    return Ok(Value::Unit);
+                }
+                _ => {}
+            }
+        }
+        computed(simd, &args).ok_or_else(|| bug("an operation on vectors").into())
+    }
+
     fn prim(&mut self, fid: FuncId, op: PrimOp, args: &[Expr], env: &mut Env) -> R<Value> {
+        if let PrimOp::Simd(simd) = op {
+            return self.simd(fid, simd, args, env);
+        }
         if let Some(v) = self.float_prim(fid, op, args, env)? {
             return Ok(v);
         }

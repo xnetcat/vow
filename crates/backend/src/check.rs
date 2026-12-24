@@ -43,7 +43,8 @@ use crate::limits::{
 use crate::resources::{self, Resources};
 use crate::wasm::{ENTRY_BYTES, ENTRY_BYTES_PER_PARAM, THREAD_EXPORT, THREAD_IMPORT};
 use crate::{BackendError, ErrorKind, Target};
-use vow_ir::{Expr, Func, FuncId, LocalId, PrimOp, Program, SysArg, SysOp, Ty, TypeId, SECRET_WORDS};
+use crate::simd::scalar::scalar;
+use vow_ir::{Expr, Func, FuncId, LocalId, PrimOp, Program, SimdOp, SysArg, SysOp, Ty, TypeId, SECRET_WORDS};
 
 /// What validation learned that the emitters need.
 pub(crate) struct Validated {
@@ -73,6 +74,8 @@ pub(crate) struct Uses {
     pub(crate) sync: bool,
     /// The words of the secret, one bit each.
     pub(crate) secret: u8,
+    /// Operations on vectors.
+    pub(crate) simd: bool,
 }
 
 impl Uses {
@@ -89,6 +92,7 @@ impl Uses {
             spawn: self.spawn || other.spawn,
             sync: self.sync || other.sync,
             secret: self.secret | other.secret,
+            simd: self.simd || other.simd,
         }
     }
 
@@ -147,6 +151,10 @@ impl Uses {
             PrimOp::LoadWord | PrimOp::StoreWord => self.memory = true,
             // A word that does not exist is refused elsewhere.
             PrimOp::Secret(k) => self.secret |= 1u8.checked_shl(k.into()).unwrap_or(0),
+            PrimOp::Simd(s) => {
+                self.simd = true;
+                self.memory |= matches!(s.op, SimdOp::Load | SimdOp::Store);
+            }
             PrimOp::Add
             | PrimOp::Sub
             | PrimOp::Mul
@@ -232,6 +240,7 @@ pub(crate) fn prim_signature(op: PrimOp) -> (&'static [Ty], Ty) {
         PrimOp::Own | PrimOp::Secret(_) => (&[], Ty::I64),
         PrimOp::LoadWord => (&[Ty::I64], Ty::I64),
         PrimOp::StoreWord => (&[Ty::I64, Ty::I64], Ty::Unit),
+        PrimOp::Simd(s) => s.signature(),
     }
 }
 
@@ -270,6 +279,17 @@ pub(crate) fn names_for_threads(program: &Program) -> Result<(), BackendError> {
 const DATA_PIECE_BYTES: u64 = 48;
 
 pub(crate) fn validate(program: &Program) -> Result<Validated, BackendError> {
+    let validated = as_it_is(program)?;
+    if validated.uses.simd {
+        // The emitters that do not optimise get this one, and it has to fit their limits, too.
+        if let Some(plain) = scalar(program) {
+            as_it_is(&plain)?;
+        }
+    }
+    Ok(validated)
+}
+
+fn as_it_is(program: &Program) -> Result<Validated, BackendError> {
     for (t, def) in program.types.iter().enumerate() {
         if def.ctors.is_empty() {
             return Err(BackendError::new(format!("type {} ({}) has no constructors", t, def.name)));
@@ -748,6 +768,9 @@ impl<'a> Checker<'a> {
                     if *k >= SECRET_WORDS {
                         return Err(BackendError::new(format!("{op:?} does not exist: a secret has {SECRET_WORDS} words")));
                     }
+                }
+                if matches!(op, PrimOp::Simd(s) if !s.exists()) {
+                    return Err(BackendError::new(format!("{op:?} does not exist")));
                 }
                 if let PrimOp::Sys(sys) = op {
                     for (i, (arg, kind)) in args.iter().zip(sys.row().args).enumerate() {

@@ -45,7 +45,7 @@
 use crate::float;
 use crate::layout::Layout;
 use crate::limits::MAX_NESTING;
-use vow_ir::{Expr, Func, FuncId, LocalId, MatchArm, ParCall, PrimOp, Program, Ty};
+use vow_ir::{Expr, Func, FuncId, LocalId, MatchArm, ParCall, PrimOp, Program, Simd, SimdOp, Ty};
 
 const MAX_FUNC_NODES: usize = 50_000;
 const MAX_TOTAL_NODES: usize = 2_000_000;
@@ -251,6 +251,7 @@ fn effectful(op: PrimOp) -> bool {
             | PrimOp::Store32
             | PrimOp::FStore32
             | PrimOp::StoreWord
+            | PrimOp::Simd(Simd { op: SimdOp::Store, .. })
     )
 }
 

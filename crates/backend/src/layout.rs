@@ -3,7 +3,7 @@
 //! A value of type `ty` occupies `slots(ty)` consecutive 64-bit slots:
 //!
 //! - `I64`: 1 slot. `Bool`: 1 slot holding 0 or 1. `Unit`: 0 slots. `F64`: 1 slot holding
-//!   its bits.
+//!   its bits. `V128`: 2 slots with its bytes, the lower ones first. `V256`: 4.
 //! - `Data(t)`: slot 0 is the constructor number; constructor `c`'s field `j` starts at
 //!   slot `field_offset(t, c, j)`, which is `1 +` the slots of fields `0..j`. The size is
 //!   `1 +` the largest constructor's field slots. Slots a constructor does not use are 0.
@@ -87,6 +87,8 @@ impl Layout {
         match ty {
             Ty::I64 | Ty::Bool | Ty::F64 => 1,
             Ty::Unit => 0,
+            Ty::V128 => 2,
+            Ty::V256 => 4,
             Ty::Data(t) => self.type_slots[t.0 as usize],
         }
     }
