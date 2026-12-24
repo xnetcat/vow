@@ -520,7 +520,7 @@ where
         }
         self.state.fuel -= 1;
         // The clock costs more than a call.
-        if self.state.fuel % 4096 == 0 && self.state.until.is_some_and(|u| Instant::now() >= u) {
+        if self.state.fuel.is_multiple_of(4096) && self.state.until.is_some_and(|u| Instant::now() >= u) {
             return Err(BackendError::runtime(schedule::OUT_OF_TIME));
         }
         Ok(())
