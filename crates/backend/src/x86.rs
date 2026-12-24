@@ -1252,6 +1252,7 @@ impl<'a> FuncGen<'a> {
             | PrimOp::FLoad32
             | PrimOp::LoadWord
             | PrimOp::Ctz => unreachable!("handled above"),
+            PrimOp::Simd(_) => unreachable!("replaced by `simd/scalar.rs`"),
         }
         self.asm.store(a, RAX);
         Ok(())

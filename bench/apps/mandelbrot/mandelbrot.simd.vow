@@ -1,0 +1,108 @@
+// The Mandelbrot set on 1600x1000 points, with at most 200 iterations (with vectors).
+// Prints how many points are in the set, the sum of all iteration counts, and a checksum
+// of them.
+//
+// Eight points at a time in two vectors for each number. A point that has left stays in the loop, no longer counted, until all
+// eight have; that is looked at after every fourth step.
+
+import "std/simd32.vow";
+
+// The numbers of four points: z = x + iy, the squares of x and y, all bits set while the point has not left, and how many steps it stayed.
+type Four {
+  mk(
+    x: simd32.f64x4, y: simd32.f64x4, xx: simd32.f64x4, yy: simd32.f64x4, inside: simd32.i64x4,
+    count: simd32.i64x4
+  ),
+}
+
+fn step(s: Four, cx: simd32.f64x4, cy: simd32.f64x4) -> Four {
+  let mk(x, y, xx, yy, inside, count) = s;
+  let y = simd32.f64x4.add(simd32.f64x4.mul(simd32.f64x4.add(x, x), y), cy);
+  let x = simd32.f64x4.add(simd32.f64x4.sub(xx, yy), cx);
+  let xx = simd32.f64x4.mul(x, x);
+  let yy = simd32.f64x4.mul(y, y);
+  let inside = simd32.i64x4.and(
+    inside, simd32.f64x4.le(simd32.f64x4.add(xx, yy), simd32.f64x4.splat(4.0))
+  );
+  // All bits of a lane are the number -1.
+  Four.mk(x, y, xx, yy, inside, simd32.i64x4.sub(count, inside))
+}
+
+fn steps(s: Four, cx: simd32.f64x4, cy: simd32.f64x4) -> Four {
+  step(step(step(step(s, cx, cy), cx, cy), cx, cy), cx, cy)
+}
+
+fn start() -> Four {
+  let zero = simd32.f64x4.splat(0.0);
+  Four.mk(zero, zero, zero, zero, simd32.i64x4.splat(-1), simd32.i64x4.splat(0))
+}
+
+// How many steps each of eight points stays, in `n`; their real parts are in `cx` from `col` on.
+proc iterations(
+  n: Array(i64, 8), ref cx: Array(f64, 1600), col: i64, cy: f64, ghost lo: Eq(Bool, 0 <= col, true),
+  ghost hi: Eq(Bool, col <= 1592, true)
+) -> Array(i64, 8) {
+  let c = simd32.f64x4.load(1600, cx, col);
+  let d = simd32.f64x4.load(1600, cx, col + 4);
+  let cy = simd32.f64x4.splat(cy);
+  loop (k: i64 = 0, n: Array(i64, 8) = n, a: Four = start(), b: Four = start()) -> Array(i64, 8) {
+    if k < 200 && simd32.i64x4.bits(simd32.i64x4.or(a.inside, b.inside)) != 0 {
+      continue(k + 4, n, steps(a, c, cy), steps(b, d, cy))
+    } else {
+      break(simd32.i64x4.store(8, simd32.i64x4.store(8, n, 0, a.count), 4, b.count))
+    }
+  }
+}
+
+proc columns() -> Array(f64, 1600) {
+  loop (
+    col: i64 = 0, cx: Array(f64, 1600) = Array.new(f64, 1600, 0.0),
+    ghost lo: Eq(Bool, 0 <= col, true)
+  ) -> Array(f64, 1600) {
+    if col < 1600 {
+      continue(col + 1, Array.set(f64, 1600, cx, col, f64.from_i64(col) /. 500.0 -. 2.2))
+    } else {
+      break(cx)
+    }
+  }
+}
+
+type Totals { mk(inside: i64, sum: i64, hash: i64) }
+
+proc main() -> i64 {
+  let cx = columns();
+  let s = Array.new(i64, 8, 0);
+  loop (
+    at: i64 = 0, s: Array(i64, 8) = s, inside: i64 = 0, sum: i64 = 0, hash: i64 = 7,
+    ghost lo: Eq(Bool, 0 <= at, true)
+  ) -> Unit {
+    // Eight points of row `at / 200`.
+    if at < 200000 {
+      let s = iterations(
+        s, cx, i64.rem(at, 200) * 8, f64.from_i64(i64.div(at, 200)) /. 400.0 -. 1.25
+      );
+      let mk(inside, sum, hash) = loop (
+        k: i64 = 0, inside: i64 = inside, sum: i64 = sum, hash: i64 = hash,
+        ghost lo: Eq(Bool, 0 <= k, true)
+      ) -> Totals {
+        if k < 8 {
+          let n = Array.get(i64, 8, s, k);
+          continue(
+            k + 1, if n == 200 { inside + 1 } else { inside }, sum + n,
+            i64.rem(hash * 31 + n, 1000003)
+          )
+        } else {
+          break(Totals.mk(inside, sum, hash))
+        }
+      };
+      continue(at + 1, s, inside, sum, hash)
+    } else {
+      io.print_i64(inside);
+      io.print_i64(sum);
+      io.print_i64(hash);
+      break(Array.drop(i64, 8, s))
+    }
+  }
+  Array.drop(f64, 1600, cx);
+  0
+}

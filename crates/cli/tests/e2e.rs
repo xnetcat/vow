@@ -17,12 +17,12 @@ fn fixtures() -> PathBuf {
 }
 
 /// The multi-file examples: `examples/DIR/main.vow` for every directory except `web`
-/// (owned by the browser demo) and `rejected`.
+/// (owned by the browser demo), `tools` (whose programs `tools.rs` runs) and `rejected`.
 fn example_projects() -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(examples())
         .expect("examples")
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|d| d.is_dir() && !d.ends_with("web") && !d.ends_with("rejected"))
+        .filter(|d| d.is_dir() && !d.ends_with("web") && !d.ends_with("tools") && !d.ends_with("rejected"))
         .filter(|d| !d.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
         .map(|d| d.join("main.vow"))
         .collect();

@@ -1,0 +1,556 @@
+# The cases for examples/tools/vgrep. The output is that of ripgrep: see cases.py.
+
+file	.gitignore	*.o\n/top\nbuild/\n!keep.o\nsub/x/*.c\n**/deep\nq?.t\n[ab]c.t\n\\#h\nsp\\ \n# a comment\n\ndocs/**/draft\n
+file	.git/HEAD	ref: refs/heads/main\n
+file	.git/info/exclude	excluded\n
+file	.hidden	fn hidden\n
+file	.ignore	by_ignore\n!by_git\n
+file	.rgignore	by_rgignore\n
+file	by_git	fn 1\n
+file	by_ignore	fn 2\n
+file	by_rgignore	fn 3\n
+file	excluded	fn 4\n
+file	a.o	fn 5\n
+file	keep.o	fn 6\n
+file	top	fn 7\n
+file	sub/top	fn 8\n
+file	build/x	fn 9\n
+file	sub/build	fn 10\n
+file	sub/x/m.c	fn 11\n
+file	sub/x/y/m.c	fn 12\n
+file	sub/deep/z	fn 13\n
+file	q1.t	fn 14\n
+file	qq1.t	fn 15\n
+file	ac.t	fn 16\n
+file	cc.t	fn 17\n
+file	#h	fn 18\n
+file	#c	fn 19\n
+file	sp 	fn 20\n
+file	docs/a/b/draft	fn 21\n
+file	docs/final	fn 22\n
+file	sub/.gitignore	local\n!a.o\n
+file	sub/local	fn 23\n
+file	sub/a.o	fn 24\n
+file	other/.git/HEAD	ref: refs/heads/main\n
+file	other/a.o	fn 25\n
+file	code/one.vow	import "std/io.vow";\n\nfn half(x: i64) -> i64 { x / 2 }\n\nproc main() -> i64 {\n  let a = half(8);\n  let b = half(a);\n  io.print_i64(a + b);\n\n  // half of half\n  0\n}\n
+file	code/two.vow	fn whole(x: i64) -> i64 {\n  x\n}\n\n\n\n\n\nfn last() -> i64 { whole(2) }
+file	code/crlf	first\x0d\nsecond half\x0d\n
+file	text/words	caf\xc3\xa9 au lait\nna\xc3\xafve half\n\xffhalf bytes\n"quoted" back\\slash \x08\x0c\x01\x7f\tend half\n
+file	text/empty	
+file	text/feeds	\n\n\n
+file	text/binary	half\n\x00\x01\x02 half\n
+
+run	fn
+out	#c:fn 19
+out	by_git:fn 1
+out	cc.t:fn 17
+out	code/one.vow:fn half(x: i64) -> i64 { x / 2 }
+out	code/two.vow:fn whole(x: i64) -> i64 {
+out	code/two.vow:fn last() -> i64 { whole(2) }
+out	docs/final:fn 22
+out	keep.o:fn 6
+out	other/a.o:fn 25
+out	qq1.t:fn 15
+out	sub/a.o:fn 24
+out	sub/build:fn 10
+out	sub/top:fn 8
+out	sub/x/y/m.c:fn 12
+status	0
+
+run	fn	.
+out	./#c:fn 19
+out	./by_git:fn 1
+out	./cc.t:fn 17
+out	./code/one.vow:fn half(x: i64) -> i64 { x / 2 }
+out	./code/two.vow:fn whole(x: i64) -> i64 {
+out	./code/two.vow:fn last() -> i64 { whole(2) }
+out	./docs/final:fn 22
+out	./keep.o:fn 6
+out	./other/a.o:fn 25
+out	./qq1.t:fn 15
+out	./sub/a.o:fn 24
+out	./sub/build:fn 10
+out	./sub/top:fn 8
+out	./sub/x/y/m.c:fn 12
+status	0
+
+run	fn	other
+out	other/a.o:fn 25
+status	0
+
+run	fn	sub/x/y
+out	sub/x/y/m.c:fn 12
+status	0
+
+run	fn	build
+out	build/x:fn 9
+status	0
+
+run	fn	.hidden
+out	fn hidden
+status	0
+
+run	fn	sub/build	a.o	docs
+out	sub/build:fn 10
+out	a.o:fn 5
+out	docs/final:fn 22
+status	0
+
+run	half	code
+out	code/crlf:second half\x0d
+out	code/one.vow:fn half(x: i64) -> i64 { x / 2 }
+out	code/one.vow:  let a = half(8);
+out	code/one.vow:  let b = half(a);
+out	code/one.vow:  // half of half
+status	0
+
+run	^fn \\w+\\(	code
+out	code/one.vow:fn half(x: i64) -> i64 { x / 2 }
+out	code/two.vow:fn whole(x: i64) -> i64 {
+out	code/two.vow:fn last() -> i64 { whole(2) }
+status	0
+
+run	HALF	code
+status	1
+
+run	-n	half	code
+out	code/crlf:2:second half\x0d
+out	code/one.vow:3:fn half(x: i64) -> i64 { x / 2 }
+out	code/one.vow:6:  let a = half(8);
+out	code/one.vow:7:  let b = half(a);
+out	code/one.vow:10:  // half of half
+status	0
+
+run	-n	^fn \\w+\\(	code
+out	code/one.vow:3:fn half(x: i64) -> i64 { x / 2 }
+out	code/two.vow:1:fn whole(x: i64) -> i64 {
+out	code/two.vow:9:fn last() -> i64 { whole(2) }
+status	0
+
+run	-n	HALF	code
+status	1
+
+run	-c	half	code
+out	code/crlf:1
+out	code/one.vow:4
+status	0
+
+run	-c	^fn \\w+\\(	code
+out	code/one.vow:1
+out	code/two.vow:2
+status	0
+
+run	-c	HALF	code
+status	1
+
+run	-l	half	code
+out	code/crlf
+out	code/one.vow
+status	0
+
+run	-l	^fn \\w+\\(	code
+out	code/one.vow
+out	code/two.vow
+status	0
+
+run	-l	HALF	code
+status	1
+
+run	-n	-A	1	half	code
+out	code/crlf:2:second half\x0d
+out	--
+out	code/one.vow:3:fn half(x: i64) -> i64 { x / 2 }
+out	code/one.vow-4-
+out	--
+out	code/one.vow:6:  let a = half(8);
+out	code/one.vow:7:  let b = half(a);
+out	code/one.vow-8-  io.print_i64(a + b);
+out	--
+out	code/one.vow:10:  // half of half
+out	code/one.vow-11-  0
+status	0
+
+run	-n	-A	1	^fn \\w+\\(	code
+out	code/one.vow:3:fn half(x: i64) -> i64 { x / 2 }
+out	code/one.vow-4-
+out	--
+out	code/two.vow:1:fn whole(x: i64) -> i64 {
+out	code/two.vow-2-  x
+out	--
+out	code/two.vow:9:fn last() -> i64 { whole(2) }
+status	0
+
+run	-n	-A	1	HALF	code
+status	1
+
+run	-n	-B	2	half	code
+out	code/crlf-1-first\x0d
+out	code/crlf:2:second half\x0d
+out	--
+out	code/one.vow-1-import "std/io.vow";
+out	code/one.vow-2-
+out	code/one.vow:3:fn half(x: i64) -> i64 { x / 2 }
+out	code/one.vow-4-
+out	code/one.vow-5-proc main() -> i64 {
+out	code/one.vow:6:  let a = half(8);
+out	code/one.vow:7:  let b = half(a);
+out	code/one.vow-8-  io.print_i64(a + b);
+out	code/one.vow-9-
+out	code/one.vow:10:  // half of half
+status	0
+
+run	-n	-B	2	^fn \\w+\\(	code
+out	code/one.vow-1-import "std/io.vow";
+out	code/one.vow-2-
+out	code/one.vow:3:fn half(x: i64) -> i64 { x / 2 }
+out	--
+out	code/two.vow:1:fn whole(x: i64) -> i64 {
+out	--
+out	code/two.vow-7-
+out	code/two.vow-8-
+out	code/two.vow:9:fn last() -> i64 { whole(2) }
+status	0
+
+run	-n	-B	2	HALF	code
+status	1
+
+run	-C	1	half	code
+out	code/crlf-first\x0d
+out	code/crlf:second half\x0d
+out	--
+out	code/one.vow-
+out	code/one.vow:fn half(x: i64) -> i64 { x / 2 }
+out	code/one.vow-
+out	code/one.vow-proc main() -> i64 {
+out	code/one.vow:  let a = half(8);
+out	code/one.vow:  let b = half(a);
+out	code/one.vow-  io.print_i64(a + b);
+out	code/one.vow-
+out	code/one.vow:  // half of half
+out	code/one.vow-  0
+status	0
+
+run	-C	1	^fn \\w+\\(	code
+out	code/one.vow-
+out	code/one.vow:fn half(x: i64) -> i64 { x / 2 }
+out	code/one.vow-
+out	--
+out	code/two.vow:fn whole(x: i64) -> i64 {
+out	code/two.vow-  x
+out	--
+out	code/two.vow-
+out	code/two.vow:fn last() -> i64 { whole(2) }
+status	0
+
+run	-C	1	HALF	code
+status	1
+
+run	--json	half	code
+out	{"type":"begin","data":{"path":{"text":"code/crlf"}}}
+out	{"type":"match","data":{"path":{"text":"code/crlf"},"lines":{"text":"second half\\r\\n"},"line_number":2,"absolute_offset":7,"submatches":[{"match":{"text":"half"},"start":7,"end":11}]}}
+out	{"type":"end","data":{"path":{"text":"code/crlf"},"binary_offset":null,"stats":{"elapsed":{},"searches":1,"searches_with_match":1,"bytes_searched":20,"bytes_printed":239,"matched_lines":1,"matches":1}}}
+out	{"type":"begin","data":{"path":{"text":"code/one.vow"}}}
+out	{"type":"match","data":{"path":{"text":"code/one.vow"},"lines":{"text":"fn half(x: i64) -> i64 { x / 2 }\\n"},"line_number":3,"absolute_offset":22,"submatches":[{"match":{"text":"half"},"start":3,"end":7}]}}
+out	{"type":"match","data":{"path":{"text":"code/one.vow"},"lines":{"text":"  let a = half(8);\\n"},"line_number":6,"absolute_offset":77,"submatches":[{"match":{"text":"half"},"start":10,"end":14}]}}
+out	{"type":"match","data":{"path":{"text":"code/one.vow"},"lines":{"text":"  let b = half(a);\\n"},"line_number":7,"absolute_offset":96,"submatches":[{"match":{"text":"half"},"start":10,"end":14}]}}
+out	{"type":"match","data":{"path":{"text":"code/one.vow"},"lines":{"text":"  // half of half\\n"},"line_number":10,"absolute_offset":139,"submatches":[{"match":{"text":"half"},"start":5,"end":9},{"match":{"text":"half"},"start":13,"end":17}]}}
+out	{"type":"end","data":{"path":{"text":"code/one.vow"},"binary_offset":null,"stats":{"elapsed":{},"searches":1,"searches_with_match":1,"bytes_searched":163,"bytes_printed":894,"matched_lines":4,"matches":5}}}
+out	{"data":{"elapsed_total":{},"stats":{"bytes_printed":1133,"bytes_searched":183,"elapsed":{},"matched_lines":5,"matches":6,"searches":2,"searches_with_match":2}},"type":"summary"}
+status	0
+
+run	--json	^fn \\w+\\(	code
+out	{"type":"begin","data":{"path":{"text":"code/one.vow"}}}
+out	{"type":"match","data":{"path":{"text":"code/one.vow"},"lines":{"text":"fn half(x: i64) -> i64 { x / 2 }\\n"},"line_number":3,"absolute_offset":22,"submatches":[{"match":{"text":"fn half("},"start":0,"end":8}]}}
+out	{"type":"end","data":{"path":{"text":"code/one.vow"},"binary_offset":null,"stats":{"elapsed":{},"searches":1,"searches_with_match":1,"bytes_searched":163,"bytes_printed":268,"matched_lines":1,"matches":1}}}
+out	{"type":"begin","data":{"path":{"text":"code/two.vow"}}}
+out	{"type":"match","data":{"path":{"text":"code/two.vow"},"lines":{"text":"fn whole(x: i64) -> i64 {\\n"},"line_number":1,"absolute_offset":0,"submatches":[{"match":{"text":"fn whole("},"start":0,"end":9}]}}
+out	{"type":"match","data":{"path":{"text":"code/two.vow"},"lines":{"text":"fn last() -> i64 { whole(2) }"},"line_number":9,"absolute_offset":37,"submatches":[{"match":{"text":"fn last("},"start":0,"end":8}]}}
+out	{"type":"end","data":{"path":{"text":"code/two.vow"},"binary_offset":null,"stats":{"elapsed":{},"searches":1,"searches_with_match":1,"bytes_searched":66,"bytes_printed":467,"matched_lines":2,"matches":2}}}
+out	{"data":{"elapsed_total":{},"stats":{"bytes_printed":735,"bytes_searched":229,"elapsed":{},"matched_lines":3,"matches":3,"searches":2,"searches_with_match":2}},"type":"summary"}
+status	0
+
+run	--json	HALF	code
+out	{"data":{"elapsed_total":{},"stats":{"bytes_printed":0,"bytes_searched":0,"elapsed":{},"matched_lines":0,"matches":0,"searches":0,"searches_with_match":0}},"type":"summary"}
+status	1
+
+run	--json	-C	1	half	code
+out	{"type":"begin","data":{"path":{"text":"code/crlf"}}}
+out	{"type":"context","data":{"path":{"text":"code/crlf"},"lines":{"text":"first\\r\\n"},"line_number":1,"absolute_offset":0,"submatches":[]}}
+out	{"type":"match","data":{"path":{"text":"code/crlf"},"lines":{"text":"second half\\r\\n"},"line_number":2,"absolute_offset":7,"submatches":[{"match":{"text":"half"},"start":7,"end":11}]}}
+out	{"type":"end","data":{"path":{"text":"code/crlf"},"binary_offset":null,"stats":{"elapsed":{},"searches":1,"searches_with_match":1,"bytes_searched":20,"bytes_printed":376,"matched_lines":1,"matches":1}}}
+out	{"type":"begin","data":{"path":{"text":"code/one.vow"}}}
+out	{"type":"context","data":{"path":{"text":"code/one.vow"},"lines":{"text":"\\n"},"line_number":2,"absolute_offset":21,"submatches":[]}}
+out	{"type":"match","data":{"path":{"text":"code/one.vow"},"lines":{"text":"fn half(x: i64) -> i64 { x / 2 }\\n"},"line_number":3,"absolute_offset":22,"submatches":[{"match":{"text":"half"},"start":3,"end":7}]}}
+out	{"type":"context","data":{"path":{"text":"code/one.vow"},"lines":{"text":"\\n"},"line_number":4,"absolute_offset":55,"submatches":[]}}
+out	{"type":"context","data":{"path":{"text":"code/one.vow"},"lines":{"text":"proc main() -> i64 {\\n"},"line_number":5,"absolute_offset":56,"submatches":[]}}
+out	{"type":"match","data":{"path":{"text":"code/one.vow"},"lines":{"text":"  let a = half(8);\\n"},"line_number":6,"absolute_offset":77,"submatches":[{"match":{"text":"half"},"start":10,"end":14}]}}
+out	{"type":"match","data":{"path":{"text":"code/one.vow"},"lines":{"text":"  let b = half(a);\\n"},"line_number":7,"absolute_offset":96,"submatches":[{"match":{"text":"half"},"start":10,"end":14}]}}
+out	{"type":"context","data":{"path":{"text":"code/one.vow"},"lines":{"text":"  io.print_i64(a + b);\\n"},"line_number":8,"absolute_offset":115,"submatches":[]}}
+out	{"type":"context","data":{"path":{"text":"code/one.vow"},"lines":{"text":"\\n"},"line_number":9,"absolute_offset":138,"submatches":[]}}
+out	{"type":"match","data":{"path":{"text":"code/one.vow"},"lines":{"text":"  // half of half\\n"},"line_number":10,"absolute_offset":139,"submatches":[{"match":{"text":"half"},"start":5,"end":9},{"match":{"text":"half"},"start":13,"end":17}]}}
+out	{"type":"context","data":{"path":{"text":"code/one.vow"},"lines":{"text":"  0\\n"},"line_number":11,"absolute_offset":157,"submatches":[]}}
+out	{"type":"end","data":{"path":{"text":"code/one.vow"},"binary_offset":null,"stats":{"elapsed":{},"searches":1,"searches_with_match":1,"bytes_searched":163,"bytes_printed":1747,"matched_lines":4,"matches":5}}}
+out	{"data":{"elapsed_total":{},"stats":{"bytes_printed":2123,"bytes_searched":183,"elapsed":{},"matched_lines":5,"matches":6,"searches":2,"searches_with_match":2}},"type":"summary"}
+status	0
+
+run	-A1	-c	half	code
+out	code/crlf:1
+out	code/one.vow:4
+status	0
+
+run	-A1	-c	^fn \\w+\\(	code
+out	code/one.vow:1
+out	code/two.vow:2
+status	0
+
+run	-A1	-c	HALF	code
+status	1
+
+run	-nB1	-A	2	half	code
+out	code/crlf-1-first\x0d
+out	code/crlf:2:second half\x0d
+out	--
+out	code/one.vow-2-
+out	code/one.vow:3:fn half(x: i64) -> i64 { x / 2 }
+out	code/one.vow-4-
+out	code/one.vow-5-proc main() -> i64 {
+out	code/one.vow:6:  let a = half(8);
+out	code/one.vow:7:  let b = half(a);
+out	code/one.vow-8-  io.print_i64(a + b);
+out	code/one.vow-9-
+out	code/one.vow:10:  // half of half
+out	code/one.vow-11-  0
+out	code/one.vow-12-}
+status	0
+
+run	-nB1	-A	2	^fn \\w+\\(	code
+out	code/one.vow-2-
+out	code/one.vow:3:fn half(x: i64) -> i64 { x / 2 }
+out	code/one.vow-4-
+out	code/one.vow-5-proc main() -> i64 {
+out	--
+out	code/two.vow:1:fn whole(x: i64) -> i64 {
+out	code/two.vow-2-  x
+out	code/two.vow-3-}
+out	--
+out	code/two.vow-8-
+out	code/two.vow:9:fn last() -> i64 { whole(2) }
+status	0
+
+run	-nB1	-A	2	HALF	code
+status	1
+
+run	-i	HALF	code/one.vow
+out	fn half(x: i64) -> i64 { x / 2 }
+out	  let a = half(8);
+out	  let b = half(a);
+out	  // half of half
+status	0
+
+run	-ni	Half|WHOLE	code
+out	code/crlf:2:second half\x0d
+out	code/one.vow:3:fn half(x: i64) -> i64 { x / 2 }
+out	code/one.vow:6:  let a = half(8);
+out	code/one.vow:7:  let b = half(a);
+out	code/one.vow:10:  // half of half
+out	code/two.vow:1:fn whole(x: i64) -> i64 {
+out	code/two.vow:9:fn last() -> i64 { whole(2) }
+status	0
+
+run	-n	^$	code/one.vow
+out	2:
+out	4:
+out	9:
+status	0
+
+run	-c		code/two.vow
+out	9
+status	0
+
+run	-n	$	code/crlf
+out	1:first\x0d
+out	2:second half\x0d
+status	0
+
+run	-n	^	text/feeds
+out	1:
+out	2:
+out	3:
+status	0
+
+run	.	text/empty
+status	1
+
+run	-n	half	text/words
+out	2:na\xc3\xafve half
+out	3:\xffhalf bytes
+out	4:"quoted" back\\slash \x08\x0c\x01\x7f\tend half
+status	0
+
+run	--json	half|end	text/words
+out	{"type":"begin","data":{"path":{"text":"text/words"}}}
+out	{"type":"match","data":{"path":{"text":"text/words"},"lines":{"text":"na\xc3\xafve half\\n"},"line_number":2,"absolute_offset":14,"submatches":[{"match":{"text":"half"},"start":7,"end":11}]}}
+out	{"type":"match","data":{"path":{"text":"text/words"},"lines":{"bytes":"/2hhbGYgYnl0ZXMK"},"line_number":3,"absolute_offset":26,"submatches":[{"match":{"text":"half"},"start":1,"end":5}]}}
+out	{"type":"match","data":{"path":{"text":"text/words"},"lines":{"text":"\\"quoted\\" back\\\\slash \\b\\f\\u0001\x7f\\tend half\\n"},"line_number":4,"absolute_offset":38,"submatches":[{"match":{"text":"end"},"start":25,"end":28},{"match":{"text":"half"},"start":29,"end":33}]}}
+out	{"type":"end","data":{"path":{"text":"text/words"},"binary_offset":null,"stats":{"elapsed":{},"searches":1,"searches_with_match":1,"bytes_searched":72,"bytes_printed":692,"matched_lines":3,"matches":4}}}
+out	{"data":{"elapsed_total":{},"stats":{"bytes_printed":692,"bytes_searched":72,"elapsed":{},"matched_lines":3,"matches":4,"searches":1,"searches_with_match":1}},"type":"summary"}
+status	0
+
+run	half	text
+out	text/words:na\xc3\xafve half
+out	text/words:\xffhalf bytes
+out	text/words:"quoted" back\\slash \x08\x0c\x01\x7f\tend half
+status	0
+
+run	half	text/binary
+out	binary file matches (found "\\0" byte around offset 5)
+status	0
+
+run	half	text/binary	text/words
+out	text/binary: binary file matches (found "\\0" byte around offset 5)
+out	text/words:na\xc3\xafve half
+out	text/words:\xffhalf bytes
+out	text/words:"quoted" back\\slash \x08\x0c\x01\x7f\tend half
+status	0
+
+run	-c	half	text/binary
+out	2
+status	0
+
+run	-l	half	text/binary
+out	text/binary
+status	0
+
+run	--json	half	text/binary
+out	{"type":"begin","data":{"path":{"text":"text/binary"}}}
+out	{"type":"match","data":{"path":{"text":"text/binary"},"lines":{"text":"half\\n"},"line_number":1,"absolute_offset":0,"submatches":[{"match":{"text":"half"},"start":0,"end":4}]}}
+out	{"type":"match","data":{"path":{"text":"text/binary"},"lines":{"text":"\\u0000\\u0001\\u0002 half\\n"},"line_number":2,"absolute_offset":5,"submatches":[{"match":{"text":"half"},"start":4,"end":8}]}}
+out	{"type":"end","data":{"path":{"text":"text/binary"},"binary_offset":5,"stats":{"elapsed":{},"searches":1,"searches_with_match":1,"bytes_searched":5,"bytes_printed":429,"matched_lines":2,"matches":2}}}
+out	{"data":{"elapsed_total":{},"stats":{"bytes_printed":429,"bytes_searched":5,"elapsed":{},"matched_lines":2,"matches":2,"searches":1,"searches_with_match":1}},"type":"summary"}
+status	0
+
+run	zzz	code
+status	1
+
+run	-c	zzz	code
+status	1
+
+run	--json	zzz	code
+out	{"data":{"elapsed_total":{},"stats":{"bytes_printed":0,"bytes_searched":0,"elapsed":{},"matched_lines":0,"matches":0,"searches":0,"searches_with_match":0}},"type":"summary"}
+status	1
+
+run	-l	zzz	code
+status	1
+
+run	half	code/one.vow	missing
+out	code/one.vow:fn half(x: i64) -> i64 { x / 2 }
+out	code/one.vow:  let a = half(8);
+out	code/one.vow:  let b = half(a);
+out	code/one.vow:  // half of half
+status	2
+
+run	zzz	missing
+status	2
+
+run	half(	code
+status	2
+
+run	\\bhalf\\b	code
+out	code/crlf:second half\x0d
+out	code/one.vow:fn half(x: i64) -> i64 { x / 2 }
+out	code/one.vow:  let a = half(8);
+out	code/one.vow:  let b = half(a);
+out	code/one.vow:  // half of half
+status	0
+
+run	half\\(.\\)	code
+out	code/one.vow:  let a = half(8);
+out	code/one.vow:  let b = half(a);
+status	0
+
+run	[0-9]+	code
+out	code/one.vow:fn half(x: i64) -> i64 { x / 2 }
+out	code/one.vow:proc main() -> i64 {
+out	code/one.vow:  let a = half(8);
+out	code/one.vow:  io.print_i64(a + b);
+out	code/one.vow:  0
+out	code/two.vow:fn whole(x: i64) -> i64 {
+out	code/two.vow:fn last() -> i64 { whole(2) }
+status	0
+
+run	io\\.print_i64|half\\(8	code
+out	code/one.vow:  let a = half(8);
+out	code/one.vow:  io.print_i64(a + b);
+status	0
+
+run	x*	code/crlf
+out	first\x0d
+out	second half\x0d
+status	0
+
+run	}$	code
+out	code/one.vow:fn half(x: i64) -> i64 { x / 2 }
+out	code/one.vow:}
+out	code/two.vow:}
+out	code/two.vow:fn last() -> i64 { whole(2) }
+status	0
+
+run	\\s+\\{	code
+out	code/one.vow:fn half(x: i64) -> i64 { x / 2 }
+out	code/one.vow:proc main() -> i64 {
+out	code/two.vow:fn whole(x: i64) -> i64 {
+out	code/two.vow:fn last() -> i64 { whole(2) }
+status	0
+
+run	a\\nb	code
+status	2
+
+run	-n	a
+in	b\na\nba\n
+out	2:a
+out	3:ba
+status	0
+
+run	-n	a
+in	a
+out	1:a
+status	0
+
+run	-c	
+in	\n\n
+out	2
+status	0
+
+run	x
+in	a\nb\n
+status	1
+
+run	-n	-C	1	a	-
+in	a\nb\nc\nd\na\n
+out	1:a
+out	2-b
+out	--
+out	4-d
+out	5:a
+status	0
+
+run	a	-	code/one.vow
+in	say half\n
+out	<stdin>:say half
+out	code/one.vow:fn half(x: i64) -> i64 { x / 2 }
+out	code/one.vow:proc main() -> i64 {
+out	code/one.vow:  let a = half(8);
+out	code/one.vow:  let b = half(a);
+out	code/one.vow:  io.print_i64(a + b);
+out	code/one.vow:  // half of half
+status	0
+
+run	--json	a|b
+in	xa b\nb\n
+out	{"type":"begin","data":{"path":{"text":"<stdin>"}}}
+out	{"type":"match","data":{"path":{"text":"<stdin>"},"lines":{"text":"xa b\\n"},"line_number":1,"absolute_offset":0,"submatches":[{"match":{"text":"a"},"start":1,"end":2},{"match":{"text":"b"},"start":3,"end":4}]}}
+out	{"type":"match","data":{"path":{"text":"<stdin>"},"lines":{"text":"b\\n"},"line_number":2,"absolute_offset":5,"submatches":[{"match":{"text":"b"},"start":0,"end":1}]}}
+out	{"type":"end","data":{"path":{"text":"<stdin>"},"binary_offset":null,"stats":{"elapsed":{},"searches":1,"searches_with_match":1,"bytes_searched":7,"bytes_printed":430,"matched_lines":2,"matches":3}}}
+out	{"data":{"elapsed_total":{},"stats":{"bytes_printed":430,"bytes_searched":7,"elapsed":{},"matched_lines":2,"matches":3,"searches":1,"searches_with_match":1}},"type":"summary"}
+status	0

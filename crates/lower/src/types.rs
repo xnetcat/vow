@@ -58,6 +58,8 @@ impl Types {
             Ty::I64 | Ty::Bool | Ty::F64 => 1,
             Ty::Unit => 0,
             Ty::Data(t) => size(self.sizes[t.0 as usize]),
+            Ty::V128 => 2,
+            Ty::V256 => 4,
         }
     }
 

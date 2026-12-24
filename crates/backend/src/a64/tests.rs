@@ -609,6 +609,13 @@ fn operations_of_vectors_are_encoded_as_clang_does() {
             (V3::MaxU, "umax", 3),
             (V3::MinS, "smin", 3),
             (V3::MinU, "umin", 3),
+            (V3::AddSatS, "sqadd", 4),
+            (V3::AddSatU, "uqadd", 4),
+            (V3::SubSatS, "sqsub", 4),
+            (V3::SubSatU, "uqsub", 4),
+            (V3::ShiftS, "sshl", 4),
+            (V3::ShiftU, "ushl", 4),
+            (V3::Pairs, "addp", 4),
         ];
         for (op, name, lanes) in ints {
             for l in 0..lanes {
@@ -628,6 +635,7 @@ fn operations_of_vectors_are_encoded_as_clang_does() {
             forms.push((bits(op, a, b, c), format!("{} {}, {}, {}", name, vt(a, 0, false), vt(b, 0, false), vt(c, 0, false))));
         }
         forms.push((neon::mov(a, b), format!("mov {}, {}", vt(a, 0, false), vt(b, 0, false))));
+        forms.push((table(a, b, c), format!("tbl {}, {{ {} }}, {}", vt(a, 0, false), vt(b, 0, false), vt(c, 0, false))));
         let floats = [
             (VF3::Add, "fadd"),
             (VF3::Sub, "fsub"),
@@ -682,6 +690,11 @@ fn operations_of_vectors_are_encoded_as_clang_does() {
             }
         }
         for l in 0..3 {
+            for high in [false, true] {
+                for (signed, name) in [(true, "sqxtn"), (false, "sqxtun")] {
+                    forms.push((neon::narrow(signed, high, l, a, b), format!("{}{} {}, {}", name, if high { "2" } else { "" }, vt(a, l, !high), vt(b, l + 1, false))));
+                }
+            }
             forms.push((two(V2::Rev64, l, a, b), format!("rev64 {}, {}", vt(a, l, false), vt(b, l, false))));
             for (op, name) in [(V2::PairsS, "saddlp"), (V2::PairsU, "uaddlp"), (V2::AccPairsS, "sadalp"), (V2::AccPairsU, "uadalp")] {
                 forms.push((two(op, l, a, b), format!("{} {}, {}", name, vt(a, l + 1, false), vt(b, l, false))));
@@ -722,6 +735,7 @@ fn shifts_and_lanes_of_vectors_are_encoded_as_clang_does() {
             forms.push((dup(l, a, g), format!("dup {}, {}", vt(a, l, false), general)));
             for k in 0..16 >> l {
                 forms.push((ins(l, a, k, g), format!("ins v{}.{}[{}], {}", a - V0, name, k, general)));
+                forms.push((dup_lane(l, a, b, k), format!("dup {}, v{}.{}[{}]", vt(a, l, false), g, name, k)));
                 forms.push((load_lane(l, a, k, g), format!("ld1 {{ v{}.{} }}[{}], [{}]", a - V0, name, k, rs(g))));
                 for j in 0..16 >> l {
                     forms.push((ins_lane(l, a, k, b, j), format!("mov v{}.{}[{}], v{}.{}[{}]", a - V0, name, k, g, name, j)));

@@ -44,6 +44,13 @@
 //! - `FFromI64` rounds to the nearest, ties to even. `FToI64` truncates toward zero, gives
 //!   the nearest `I64` when the value is outside its range, and 0 for NaN.
 //!
+//! # Vectors
+//!
+//! `Simd` works on 16 or 32 bytes at once. `simd.rs` says what each operation means in terms of the numbers in
+//! the lanes, which is the same on every target. A vector does not cross the host interface, and is no
+//! constant: `Splat` and `Load` make one. NaNs are as above: the bits of one in a lane are not
+//! specified, and no operation shows them.
+//!
 //! # Memory
 //!
 //! A program has one linear memory of bytes, addressed by `I64` offsets from zero. It
@@ -148,8 +155,10 @@
 //! - `vow_backend::validate` enforces these invariants and the size limits in
 //!   `vow_backend::limits`. A program it accepts compiles on both targets.
 
+mod simd;
 mod sys;
 
+pub use simd::{Lanes, Simd, SimdOp};
 pub use sys::{Extent, Row, SysArg, SysOp, FIRST_HANDLE, MAX_SYS_ARGS, STAT_BYTES, SYS_TABLE, TIMESPEC_BYTES};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -171,6 +180,9 @@ pub enum Ty {
     Data(TypeId),
     /// IEEE 754 binary64.
     F64,
+    /// A vector of 16 bytes, and one of 32 (`simd.rs`).
+    V128,
+    V256,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -359,6 +371,9 @@ pub enum PrimOp {
     StoreWord,
     /// `(I64) -> I64`: how many zeros are below the lowest bit that is set; 64 for 0
     Ctz,
+    /// An operation on vectors, with the types of [`Simd::signature`]. See the documentation of
+    /// `simd.rs`.
+    Simd(Simd),
 }
 
 /// How many words the secret of a process has.

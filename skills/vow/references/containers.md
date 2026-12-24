@@ -4,6 +4,7 @@
 |---|---|---|
 | `Array(T, n)` | size known | `n` is in the type; `T` copyable; `Array.new(T, n, fill)`, `get`, `set` (consumes, returns) |
 | `Bytes(n)` | byte buffers | like `Array`, one byte each; `I32s`, `I16s`, `F32s` are narrower number arrays |
+| `simd.u8x16`, `simd32.f64x4`, .. | many numbers at once | `std/simd.vow`: `simd.u8x16.load(n, a, i)` needs `i <= n - 16`; `eq`, `bits`, .. ([Vector instructions](https://xnetcat.github.io/vow/docs/simd.md)) |
 | `vec.Vec(T)` | growable, any `T` | `std/vec.vow`; `push`, `pop`, `at`, `swap`, `set` (copyable `T`) |
 | `map.Map(V)` | keys `Str` | `std/map.vow`; `intmap.Map(V)` (`std/intmap.vow`) for `i64` keys |
 | `ordmap.Map(K, V, le)` | any keys, in order | `std/ordmap.vow`; the comparison `le` is part of the type, as in `heap.Heap(T, le)` |

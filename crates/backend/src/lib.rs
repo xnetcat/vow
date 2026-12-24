@@ -85,6 +85,7 @@ mod par;
 mod ra;
 mod range;
 mod resources;
+mod simd;
 mod slp;
 mod split;
 mod strength;
@@ -340,6 +341,11 @@ pub fn validate_for(program: &Program, target: Target) -> Result<(), BackendErro
 pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, BackendError> {
     on_big_stack(|| {
         let mut validated = check::validate_for(program, Target::Wasm)?;
+        let plain = vectors_go_first(program, &validated, options);
+        let program = plain.as_ref().unwrap_or(program);
+        if plain.is_some() {
+            validated = check::validate_for(program, Target::Wasm)?;
+        }
         let threads = options.threads || validated.uses.spawn || validated.uses.sync;
         let changed = if threads { par::worth_it(program) } else { par::in_order(program) };
         let program = changed.as_ref().unwrap_or(program);
@@ -361,7 +367,7 @@ pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, Backen
                 other => return other,
             }
         }
-        wasm::emit(program, &validated)
+        without_vectors(program, &validated, Target::Wasm, wasm::emit)
     })
 }
 
@@ -380,7 +386,7 @@ fn optimizing_wasm(
     // memory export do not depend on what the optimiser removed.
     v.uses = v.uses.union(validated.uses);
     match wasmopt::emit(&optimized, &v, options) {
-        Err(e) if e.kind == ErrorKind::Limit => instead(&optimized, &v).map_err(|_| e),
+        Err(e) if e.kind == ErrorKind::Limit => without_vectors(&optimized, &v, Target::Wasm, instead).map_err(|_| e),
         other => other,
     }
 }
@@ -423,6 +429,11 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
     let way = a64opt::Way { os, reach, most_memory: options.most_memory, deletes_itself: options.deletes_itself };
     on_big_stack(|| {
         let mut validated = check::validate_for(program, target)?;
+        let plain = vectors_go_first(program, &validated, options);
+        let program = plain.as_ref().unwrap_or(program);
+        if plain.is_some() {
+            validated = check::validate_for(program, target)?;
+        }
         let worth_it = par::worth_it(program);
         let program = worth_it.as_ref().unwrap_or(program);
         if worth_it.is_some() {
@@ -439,7 +450,7 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
                 other => return other,
             }
         }
-        a64opt::emit_plain(program, &validated, way)
+        without_vectors(program, &validated, target, |p, v| a64opt::emit_plain(p, v, way))
     })
 }
 
@@ -457,6 +468,11 @@ pub fn emit_arm64_with_long_branches(program: &Program, options: &Options, targe
 pub fn emit_elf_x86_64(program: &Program, options: &Options) -> Result<Vec<u8>, BackendError> {
     on_big_stack(|| {
         let mut validated = check::validate_for(program, Target::X86_64Linux)?;
+        let plain = vectors_go_first(program, &validated, options);
+        let program = plain.as_ref().unwrap_or(program);
+        if plain.is_some() {
+            validated = check::validate_for(program, Target::X86_64Linux)?;
+        }
         let worth_it = par::worth_it(program);
         let program = worth_it.as_ref().unwrap_or(program);
         if worth_it.is_some() {
@@ -474,8 +490,28 @@ pub fn emit_elf_x86_64(program: &Program, options: &Options) -> Result<Vec<u8>, 
                 other => return other,
             }
         }
-        x86::emit(program, &validated)
+        without_vectors(program, &validated, Target::X86_64Linux, x86::emit)
     })
+}
+
+/// `program` without the operations on vectors that are written in it, where its code must not have any: when it is
+/// not optimised, without vectors, and with a check of every access. `None`: it stays as it is.
+fn vectors_go_first(program: &Program, validated: &check::Validated, options: &Options) -> Option<Program> {
+    let vectors = options.optimize && !options.bounds_checks && matches!(options.vectors, Vectors::Base | Vectors::Auto);
+    if validated.uses.simd && !vectors { simd::scalar::scalar(program) } else { None }
+}
+
+/// What `emit`, which knows no vectors, makes of `program`.
+fn without_vectors(
+    program: &Program,
+    validated: &check::Validated,
+    target: Target,
+    emit: impl FnOnce(&Program, &check::Validated) -> Result<Vec<u8>, BackendError>,
+) -> Result<Vec<u8>, BackendError> {
+    match if validated.uses.simd { simd::scalar::scalar(program) } else { None } {
+        Some(plain) => emit(&plain, &check::validate_for(&plain, target)?),
+        None => emit(program, validated),
+    }
 }
 
 /// The optimised program and its validation, or `None` when the optimiser leaves the

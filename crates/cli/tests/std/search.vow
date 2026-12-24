@@ -1,0 +1,257 @@
+// `std/search.vow` against a loop over all places, on random texts that are made of few letters, so that a word nearly
+// stands in many places. The lengths go over all remainders of a step of 32 bytes.
+import "std/search.vow";
+import "std/random.vow";
+
+// One of `aAbB` and two bytes that differ from `a` in one bit, the highest one or that of capital letters.
+fn letter(k: i64) -> i64 {
+  if k == 0 {
+    97
+  } else if k == 1 {
+    65
+  } else if k == 2 {
+    98
+  } else if k == 3 {
+    66
+  } else if k == 4 {
+    225
+  } else {
+    64
+  }
+}
+
+// A number from 0 to `n - 1`, or 0.
+fn pick(rng: random.Rng, n: i64) -> random.Next {
+  if 0 < n {
+    let mk(k, rng) = random.below(n, rng);
+    random.Next.mk(k, rng)
+  } else {
+    random.Next.mk(0, rng)
+  }
+}
+
+// `n` times `x`.
+proc repeated(x: i64, n: i64) -> Str {
+  loop (i: i64 = 0, s: Str = "") -> Str {
+    if i < n { continue(i + 1, text.push_byte(s, x)) } else { break(s) }
+  }
+}
+
+type Made : Own { made(s: Str, rng: random.Rng) }
+
+// `n` letters, of the first `k` kinds.
+proc random_text(rng: random.Rng, n: i64, k: i64) -> Made {
+  loop (i: i64 = 0, rng: random.Rng = rng, s: Str = text.with_capacity(n)) -> Made {
+    if i < n {
+      let mk(x, rng) = pick(rng, k);
+      continue(i + 1, rng, text.push_byte(s, letter(x)))
+    } else {
+      break(Made.made(s, rng))
+    }
+  }
+}
+
+// Whether `w` stands in `s` at `at`, from byte `i` on.
+fn slow_same(
+  ref s: Str, ref w: Str, fold: Bool, at: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true)
+) -> Bool
+  decreases Str.len(w) - i {
+  if i < Str.len(w) {
+    let x = text.byte_at(s, at + i);
+    let y = text.byte_at(w, i);
+    (x == y || fold && 0 <= x && text.lower_byte(x) == text.lower_byte(y))
+      && slow_same(s, w, fold, at, i + 1)
+  } else {
+    true
+  }
+}
+
+fn slow_any(
+  ref s: Str, ref words: vec.Vec(Str), fold: Bool, at: i64, j: i64, ghost lo: Eq(Bool, 0 <= j, true)
+) -> Bool
+  decreases vec.len(Str, words) - j {
+  if j < vec.len(Str, words) {
+    at + Str.len(vec.at(Str, words, j)) <= Str.len(s)
+      && slow_same(s, vec.at(Str, words, j), fold, at, 0) || slow_any(s, words, fold, at, j + 1)
+  } else {
+    false
+  }
+}
+
+// The first place from `at` on.
+proc slow(ref s: Str, ref words: vec.Vec(Str), fold: Bool, from: i64) -> i64 {
+  loop (at: i64 = from) -> i64 {
+    if Str.len(s) < at {
+      break(-1)
+    } else if slow_any(s, words, fold, at, 0) {
+      break(at)
+    } else {
+      continue(at + 1)
+    }
+  }
+}
+
+proc copy_all(ref words: vec.Vec(Str)) -> vec.Vec(Str) {
+  loop (j: i64 = 0, v: vec.Vec(Str) = vec.new(Str)) -> vec.Vec(Str) {
+    if 0 <= j && j < vec.len(Str, words) {
+      continue(j + 1, vec.push(Str, v, Str.clone(vec.at(Str, words, j))))
+    } else {
+      break(v)
+    }
+  }
+}
+
+// Whether both find the same from every place, also from one in front of the text and one behind it.
+proc same(ref s: Str, words: vec.Vec(Str), fold: Bool) -> Bool {
+  let x = search.words(copy_all(words), fold);
+  let ok = loop (at: i64 = -2) -> Bool {
+    if Str.len(s) + 2 < at {
+      break(true)
+    } else {
+      let start = if at < 0 { 0 } else { at };
+      let want = slow(s, words, fold, start);
+      if search.place(x, s, at) == want {
+        continue(if at < want { want } else { at + 1 })
+      } else {
+        break(false)
+      }
+    }
+  };
+  search.free(x);
+  vec.free_all(Str, words, fn(w: Str) => Str.drop(w));
+  ok
+}
+
+type Words : Own { words(v: vec.Vec(Str), rng: random.Rng) }
+
+// `n` words of `least` to `most` letters.
+proc random_words(rng: random.Rng, n: i64, least: i64, most: i64, k: i64) -> Words {
+  loop (i: i64 = 0, rng: random.Rng = rng, v: vec.Vec(Str) = vec.new(Str)) -> Words {
+    if i < n {
+      let mk(m, rng) = pick(rng, most - least + 1);
+      let made(w, rng) = random_text(rng, least + m, k);
+      continue(i + 1, rng, vec.push(Str, v, w))
+    } else {
+      break(Words.words(v, rng))
+    }
+  }
+}
+
+// `rounds` texts of up to `size` bytes with up to `many` words.
+proc agree(seed: i64, rounds: i64, size: i64, many: i64, least: i64, most: i64) -> Bool {
+  loop (r: i64 = 0, rng: random.Rng = random.from(seed)) -> Bool {
+    if r < rounds {
+      let mk(n, rng) = pick(rng, size + 1);
+      let mk(kinds, rng) = pick(rng, 5);
+      let mk(count, rng) = pick(rng, many);
+      let made(s, rng) = random_text(rng, n, kinds + 2);
+      let words(v, rng) = random_words(rng, count + 1, least, most, kinds + 2);
+      let ok = same(s, v, i64.and(r, 1) == 1);
+      Str.drop(s);
+      if ok { continue(r + 1, rng) } else { break(false) }
+    } else {
+      break(true)
+    }
+  }
+}
+
+proc test.one_word() -> Bool { agree(1, 400, 140, 1, 1, 9) }
+proc test.empty_words() -> Bool { agree(2, 60, 80, 3, 0, 2) }
+proc test.a_long_word() -> Bool { agree(3, 60, 200, 1, 30, 70) }
+proc test.several_words() -> Bool { agree(4, 400, 140, 12, 1, 9) }
+proc test.many_words() -> Bool { agree(5, 60, 140, 70, 3, 8) }
+
+// A word stands only at the place `at` of a text of `n` bytes: every `at`, and every end of the text.
+proc test.each_place() -> Bool {
+  loop (n: i64 = 5, ok: Bool = true) -> Bool {
+    if ok && n < 110 {
+      let ok = loop (at: i64 = 0) -> Bool {
+        if n < at + 5 {
+          break(true)
+        } else {
+          let s = Str.concat(repeated('x', at), "Quick");
+          let rest = repeated('x', n - at - 5);
+          let s = Str.concat(s, rest);
+          Str.drop(rest);
+          let one = search.word("Quick", false);
+          let fold = search.word("qUICK", true);
+          let several = search.words(
+            vec.push(Str, vec.push(Str, vec.new(Str), "nothing"), "quick"), true
+          );
+          let ok = search.place(one, s, 0) == at && search.place(fold, s, 0) == at
+            && search.place(several, s, 0) == at;
+          let ok = ok && search.place(one, s, at + 1) == -1 && search.place(several, s, at + 1)
+            == -1;
+          search.free(one);
+          search.free(fold);
+          search.free(several);
+          Str.drop(s);
+          if ok { continue(at + 1) } else { break(false) }
+        }
+      };
+      continue(n + 1, ok)
+    } else {
+      break(ok)
+    }
+  }
+}
+
+fn or_none(x: option.Option(i64)) -> i64 {
+  match x {
+    some(k) => k,
+    none => -1,
+  }
+}
+
+proc first_of(ref s: Str, a: i64, b: i64, c: i64, from: i64) -> i64 {
+  loop (i: i64 = from) -> i64 {
+    let x = text.byte_at(s, i);
+    if x < 0 { break(-1) } else if x == a || x == b || x == c { break(i) } else { continue(i + 1) }
+  }
+}
+
+proc test.bytes() -> Bool {
+  loop (r: i64 = 0, rng: random.Rng = random.from(6)) -> Bool {
+    if r < 300 {
+      let mk(n, rng) = pick(rng, 120);
+      let made(s, rng) = random_text(rng, n, 6);
+      let mk(from, rng) = pick(rng, n + 1);
+      let one = or_none(search.byte(s, 225, from)) == first_of(s, 225, 225, 225, from);
+      let three = or_none(search.any_byte(s, 64, 225, 66, from)) == first_of(s, 64, 225, 66, from);
+      let no = or_none(search.byte(s, 0, from)) == -1
+        && or_none(search.any_byte(s, 256 + 97, -1, 1000, from)) == -1;
+      Str.drop(s);
+      if one && three && no { continue(r + 1, rng) } else { break(false) }
+    } else {
+      break(true)
+    }
+  }
+}
+
+proc test.count() -> Bool {
+  loop (r: i64 = 0, rng: random.Rng = random.from(7)) -> Bool {
+    if r < 400 {
+      // Some long enough for a lane to count more than 255.
+      let mk(n, rng) = pick(rng, if r < 380 { 200 } else { 60000 });
+      let made(s, rng) = random_text(rng, n, if i64.and(r, 1) == 0 { 1 } else { 6 });
+      let mk(from, rng) = pick(rng, n + 1);
+      let mk(size, rng) = pick(rng, n + 10);
+      let one = loop (i: i64 = from, n: i64 = 0) -> i64 {
+        if i < from + size && i < Str.len(s) { continue(i + 1, if text.byte_at(s, i) == 'a' { n + 1 } else { n }) } else { break(n) }
+      };
+      let ok = search.count(s, 'a', from, from + size) == one && search.count(s, 'a', from, from) == 0
+        && search.count(s, 'a', -5, n + 5) == search.count(s, 'a', 0, from) + search.count(s, 'a', from, n);
+      Str.drop(s);
+      if ok { continue(r + 1, rng) } else { break(false) }
+    } else {
+      break(true)
+    }
+  }
+}
+
+proc test.nothing_to_look_for() -> Bool {
+  let x = search.words(vec.new(Str), false);
+  let ok = search.place(x, "abc", 0) == -1;
+  search.free(x);
+  ok
+}

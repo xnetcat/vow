@@ -138,7 +138,7 @@ impl Machine {
             let reg = match k {
                 Kind::Int => ints.next(),
                 Kind::Float => floats.next(),
-                Kind::Pair => unreachable!("no slot of a value is a pair"),
+                Kind::Pair | Kind::Quad => unreachable!("no slot of a value is a pair"),
             };
             reg.map_or_else(
                 || {
@@ -214,7 +214,7 @@ pub(crate) struct Brief {
 pub(crate) struct Save {
     pub(crate) number: u32,
     pub(crate) reg: u8,
-    pub(crate) pair: bool,
+    pub(crate) kind: Kind,
     /// Where the value is meanwhile. A constant is not stored.
     pub(crate) at: Loc,
 }
@@ -222,7 +222,7 @@ pub(crate) struct Save {
 pub(crate) struct Alloc {
     pub(crate) loc: Vec<Loc>,
     pub(crate) slots: u32,
-    /// The first of the slots for pairs, two for each: they are the last ones.
+    /// The first of the slots for pairs, two for each: they are the last ones but for those of quads, four for each.
     pub(crate) pair_slots: u32,
     /// Ordered by number.
     pub(crate) brief: Vec<Brief>,
@@ -270,7 +270,7 @@ impl Fixed {
 
     /// Of the registers `mask`, which something destroys, those in which a value of this kind is lost.
     fn lost(&self, mask: Set, kind: Kind) -> Set {
-        if kind == Kind::Pair { mask } else { mask & !self.halves }
+        if kind.vector() { mask } else { mask & !self.halves }
     }
 
     /// The registers in which a value of this kind is destroyed at some position in `segs`.
@@ -420,6 +420,7 @@ fn clobbers(i: &Inst, m: &Machine, calls: &dyn Fn(&Inst) -> Set) -> (Set, Until)
         Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } => (calls(i), Until::Clobber),
         Inst::StoreAs { elem: Elem::F32, .. } => (1 << FTEMP, Until::Clobber),
         Inst::Wide { op: WideOp::Float(FBinOp::Min | FBinOp::Max) | WideOp::Join(Kind::Int) | WideOp::Lane(Kind::Int, 1), .. } => (1 << FTEMP, Until::End),
+        Inst::Lanes { op, args, .. } => (crate::x86opt::lanes::clobbers(*op, args), Until::End),
         _ => (0, Until::Start),
     }
 }
@@ -547,6 +548,14 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
                     }
                 }
                 Inst::Wide { op, dst, a, b } => {
+                    for (o, tied) in [(a, true), (b, op.commutes())] {
+                        if let (Op::V(x), true) = (o, tied) {
+                            hint(*o, Hint::Same(*dst));
+                            hint(Op::V(*dst), Hint::Same(*x));
+                        }
+                    }
+                }
+                Inst::Lanes { op, dst, args: [a, b, _] } if op.one_instruction() => {
                     for (o, tied) in [(a, true), (b, op.commutes())] {
                         if let (Op::V(x), true) = (o, tied) {
                             hint(*o, Hint::Same(*dst));
@@ -763,6 +772,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
     // Slots, shared by classes that are never live together.
     let mut slots: Vec<Segs> = Vec::new();
     let mut pair_slots: Vec<Segs> = Vec::new();
+    let mut quad_slots: Vec<Segs> = Vec::new();
     let mut loc = vec![Loc::None; nv];
     let mut brief = Vec::new();
     let mut saves = Vec::new();
@@ -777,7 +787,11 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
         let mut memory = || match constant[c.first as usize] {
             Some(k) if c.constant => k,
             _ => {
-                let slots = if c.kind == Kind::Pair { &mut pair_slots } else { &mut slots };
+                let slots = match c.kind {
+                    Kind::Int | Kind::Float => &mut slots,
+                    Kind::Pair => &mut pair_slots,
+                    Kind::Quad => &mut quad_slots,
+                };
                 let s = slots.iter().position(|s| !overlap(s, &c.segs)).unwrap_or_else(|| {
                     slots.push(Vec::new());
                     slots.len() - 1
@@ -791,7 +805,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
             Some(r) => {
                 if c.held.is_some() {
                     let at = memory();
-                    let save = |k: usize| Save { number: a.fixed.list[k].0 / 4, reg: r, pair: c.kind == Kind::Pair, at };
+                    let save = |k: usize| Save { number: a.fixed.list[k].0 / 4, reg: r, kind: c.kind, at };
                     saves.extend(a.fixed.of(&c.segs, r, c.kind).map(save));
                 }
                 Loc::R(r)
@@ -805,19 +819,23 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
         }
     }
     placed.into_iter().for_each(|(v, r)| loc[v as usize] = Loc::R(r));
-    // Those of the pairs are behind the others.
-    let pairs = (0..nv).filter(|v| f.class(*v as V) == Kind::Pair);
-    let behind = |l: &mut Loc| {
+    // Those of the pairs are behind the others, and then come those of the quads.
+    let (first_pair, first_quad) = (slots.len(), slots.len() + 2 * pair_slots.len());
+    let behind = |l: &mut Loc, kind: Kind| {
         if let Loc::S(s) = l {
-            *s = slots.len() as u32 + 2 * *s;
+            *s = match kind {
+                Kind::Int | Kind::Float => *s,
+                Kind::Pair => first_pair as u32 + 2 * *s,
+                Kind::Quad => first_quad as u32 + 4 * *s,
+            };
         }
     };
-    pairs.for_each(|v| behind(&mut loc[v]));
-    saves.iter_mut().filter(|s| s.pair).for_each(|s| behind(&mut s.at));
+    loc.iter_mut().zip(0..).for_each(|(l, v)| behind(l, f.class(v)));
+    saves.iter_mut().for_each(|s| behind(&mut s.at, s.kind));
     saves.sort_by_key(|s| (s.number, s.reg));
     brief.sort_by_key(|b| (b.number, b.result, b.v));
     debug_assert!(a.nothing_lost(), "internal error: a register is destroyed while it holds a value");
-    Alloc { loc, slots: (slots.len() + 2 * pair_slots.len()) as u32, pair_slots: slots.len() as u32, brief, saves, start, used: a.used, machine: m, busy: a.busy, fixed: a.fixed }
+    Alloc { loc, slots: (first_quad + 4 * quad_slots.len()) as u32, pair_slots: first_pair as u32, brief, saves, start, used: a.used, machine: m, busy: a.busy, fixed: a.fixed }
 }
 
 struct Assigner<'a> {
@@ -985,7 +1003,7 @@ impl Assigner<'_> {
         let kind = class.kind;
         let mut order: Vec<u8> = match kind {
             Kind::Int => self.machine.ints.to_vec(),
-            Kind::Float | Kind::Pair => self.machine.floats.to_vec(),
+            Kind::Float | Kind::Pair | Kind::Quad => self.machine.floats.to_vec(),
         };
         let mut score = [0u64; REGS];
         let mut v = class.first;
@@ -1185,7 +1203,7 @@ mod tests {
         const M: &Machine = &a64low::ARM64;
         let rare = around_a_call(13, 512, M);
         assert!(rare.loc[..15].iter().all(|l| matches!(l, Loc::R(_))), "{:?}", rare.loc);
-        assert!(rare.saves.iter().all(|s| matches!(s.at, Loc::S(_)) && !s.pair && M.lost & 1 << s.reg != 0), "{:?}", rare.saves);
+        assert!(rare.saves.iter().all(|s| matches!(s.at, Loc::S(_)) && s.kind == Kind::Int && M.lost & 1 << s.reg != 0), "{:?}", rare.saves);
         assert_eq!(rare.saves.len(), 13 - 9);
         let often = around_a_call(13, 32768, M);
         assert_eq!(often.loc[..13].iter().filter(|l| matches!(l, Loc::S(_))).count(), 13 - 9, "{:?}", often.loc);
@@ -1228,7 +1246,7 @@ mod tests {
         // Around a rare call it is stored as a whole, wherever it is.
         let (rare, [x, y, p]) = a_pair_around_a_call(64, M, all);
         assert!(kept(x) && kept(y) && matches!(p, Loc::R(_)), "{x:?} {y:?} {p:?}");
-        assert!(matches!(rare.saves[..], [Save { pair: true, at: Loc::S(s), reg, .. }] if s == rare.pair_slots && Loc::R(reg) == p), "{:?}", rare.saves);
+        assert!(matches!(rare.saves[..], [Save { kind: Kind::Pair, at: Loc::S(s), reg, .. }] if s == rare.pair_slots && Loc::R(reg) == p), "{:?}", rare.saves);
         // What a function does not touch is as it was, both halves.
         let free = M.floats[M.floats.len() - 1];
         let (known, [.., p]) = a_pair_around_a_call(32768, M, all & !(1 << free));

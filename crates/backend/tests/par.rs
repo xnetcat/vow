@@ -130,6 +130,7 @@ impl Gen {
                 _ => prim(PrimOp::FSub, vec![self.value(b, Ty::F64, depth - 1), self.value(b, Ty::F64, depth - 1)]),
             },
             Ty::Bool => lt(self.value(b, Ty::I64, depth.saturating_sub(1)), self.value(b, Ty::I64, 0)),
+            Ty::V128 | Ty::V256 => unreachable!("they have tests of their own, in `simd.rs`"),
             Ty::Unit => Expr::Unit,
             Ty::Data(t) => {
                 let n = self.rng.below(2) as u32;
@@ -286,6 +287,7 @@ impl Gen {
                             Ty::I64 => int(round * 7 + 1),
                             Ty::F64 => float(round as f64 + 0.5),
                             Ty::Bool => boolean(round == 1),
+                            Ty::V128 | Ty::V256 => unreachable!("they have tests of their own, in `simd.rs`"),
                             Ty::Unit => Expr::Unit,
                             Ty::Data(d) => ctor(*d, 0, if *d == g.types[0] { vec![int(round), float(2.5), boolean(true)] } else { vec![boolean(false)] }),
                         });

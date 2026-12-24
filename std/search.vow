@@ -1,0 +1,522 @@
+// Searching in a text with vectors: one byte, two or three, a word, or several words at once.
+// `import "std/search.vow";`
+//
+//   let x = search.word("needle", false);        // `true`: the letters A to Z are the same as a to z
+//   match search.find(x, s, 0) { some(at) => .., none => .. }
+//   search.free(x);
+//
+// `search.words` makes one search for up to a few dozen words. It pays to make a search once and use it often.
+//
+// How: 32 places are looked at in one step. For a word its two rarest bytes are compared, so nearly every place where
+// both stand is the word; for several words three bytes in a row are looked up in tables that say which of the words can
+// have them there. A place that passes is compared byte by byte.
+//
+// Proved: that everything ends, and that every step stays in the text. Tested: that the first place is found, against
+// a loop over all places. The time is linear in the text when the words are short; a word of `m` bytes can take `m` steps
+// at each place of a text that is made for it.
+
+import "std/option.vow";
+import "std/simd.vow";
+import "std/simd32.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// ----- One to three bytes -----
+
+// Bit `k` is 1 where byte `i + k` is one of the three.
+fn search.bytes_at(
+  ref s: Str, i: i64, a: simd32.u8x32, b: simd32.u8x32, c: simd32.u8x32,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(s) - 32, true)
+) -> i64 {
+  let x = simd32.u8x32.load_str(s, i);
+  simd32.u8x32.bits(
+    simd32.u8x32.or(
+      simd32.u8x32.or(simd32.u8x32.eq(x, a), simd32.u8x32.eq(x, b)), simd32.u8x32.eq(x, c)
+    ),
+  )
+}
+
+// The first place from `i` on with one of the three bytes, or one after which fewer than 32 places are left.
+fn search.skip3(
+  ref s: Str, i: i64, a: simd32.u8x32, b: simd32.u8x32, c: simd32.u8x32,
+  ghost lo: Eq(Bool, 0 <= i, true)
+) -> i64
+  decreases Str.len(s) - i {
+  if i <= Str.len(s) - 32 {
+    let m = search.bytes_at(s, i, a, b, c);
+    if m == 0 { search.skip3(s, i + 32, a, b, c) } else { i + i64.ctz(m) }
+  } else {
+    i
+  }
+}
+
+fn search.skip1(ref s: Str, i: i64, a: simd32.u8x32, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
+  decreases Str.len(s) - i {
+  if i <= Str.len(s) - 32 {
+    let m = simd32.u8x32.bits(simd32.u8x32.eq(simd32.u8x32.load_str(s, i), a));
+    if m == 0 { search.skip1(s, i + 32, a) } else { i + i64.ctz(m) }
+  } else {
+    i
+  }
+}
+
+fn search.byte_from(
+  ref s: Str, i: i64, a: i64, b: i64, c: i64, ghost lo: Eq(Bool, 0 <= i, true)
+) -> option.Option(i64) decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let x = Str.byte(s, i);
+    if x == a || x == b || x == c {
+      option.Option.some(i64, i)
+    } else {
+      search.byte_from(s, i + 1, a, b, c)
+    }
+  } else {
+    option.Option.none(i64)
+  }
+}
+
+// The first place from `from` on with the byte `a`.
+fn search.byte(ref s: Str, a: i64, from: i64) -> option.Option(i64) {
+  let i = if 0 < from { from } else { 0 };
+  let i = if 0 <= i { search.skip1(s, i, simd32.u8x32.splat(a)) } else { i };
+  if 0 <= i { search.byte_from(s, i, a, a, a) } else { option.Option.none(i64) }
+}
+
+// The first place from `from` on with one of the bytes `a`, `b` and `c`, which may be the same.
+fn search.any_byte(ref s: Str, a: i64, b: i64, c: i64, from: i64) -> option.Option(i64) {
+  let i = if 0 < from { from } else { 0 };
+  let i = if 0 <= i {
+    search.skip3(s, i, simd32.u8x32.splat(a), simd32.u8x32.splat(b), simd32.u8x32.splat(c))
+  } else {
+    i
+  };
+  if 0 <= i { search.byte_from(s, i, a, b, c) } else { option.Option.none(i64) }
+}
+
+// `v`: a count for each lane; `i`: the place behind what was counted.
+type search.Tally {
+  tally(v: simd32.u8x32, i: i64),
+}
+
+// Counts the bytes that are `a` in each lane, for at most `left` steps, of which a lane can count 255.
+fn search.tally(
+  ref s: Str, i: i64, end: i64, a: simd32.u8x32, v: simd32.u8x32, left: i64,
+  ghost lo: Eq(Bool, 0 <= i, true)
+) -> search.Tally
+  decreases left {
+  if 0 < left && i <= end - 32 && i <= Str.len(s) - 32 {
+    // A lane that is equal has all bits 1, which is -1.
+    let same = simd32.u8x32.eq(simd32.u8x32.load_str(s, i), a);
+    search.tally(s, i + 32, end, a, simd32.u8x32.sub(v, same), left - 1)
+  } else {
+    search.Tally.tally(v, i)
+  }
+}
+
+fn search.sum(v: simd32.u8x32, k: i64, n: i64, ghost lo: Eq(Bool, 0 <= k, true)) -> i64 decreases 32
+  - k {
+  if k < 32 { search.sum(v, k + 1, n + simd32.u8x32.lane(v, k)) } else { n }
+}
+
+fn search.count_from(
+  ref s: Str, a: i64, i: i64, end: i64, n: i64, ghost lo: Eq(Bool, 0 <= i, true)
+) -> i64
+  decreases end - i {
+  if i < end && i < Str.len(s) {
+    let tally(v, next) = search.tally(s, i, end, simd32.u8x32.splat(a), simd32.u8x32.splat(0), 255);
+    if i < next && next <= end {
+      search.count_from(s, a, next, end, search.sum(v, 0, n))
+    } else {
+      search.count_from(s, a, i + 1, end, if Str.byte(s, i) == i64.and(a, 255) { n + 1 } else { n })
+    }
+  } else {
+    n
+  }
+}
+
+// How many bytes from `from` up to and without `to` are `a`.
+fn search.count(ref s: Str, a: i64, from: i64, to: i64) -> i64 {
+  let from = if 0 < from { from } else { 0 };
+  if 0 <= from { search.count_from(s, a, from, to, 0) } else { 0 }
+}
+
+// ----- Which bytes are rare -----
+
+// How common a byte is in programs and in English, as a letter: `A` never, `Y` one in six, and each letter about 1.7 times
+// the one before.
+fn search.common(b: i64) -> i64 {
+  let table = "AAAAAAAAATUAAAAAAAAAAAAAAAAAAAAAYNPRJHONSSSMSQRSSRRQQPQPPOTROQPLNRQSRSQQPSKQRRRRSNRSSQPOPPLOMOHVQUSUTVTSSUMQTSVUTOUUVTRQQROPOPGA";
+  let r = text.byte_at(table, b);
+  Str.drop(table);
+  if r < 0 { 'H' } else { r }
+}
+
+fn search.is_letter(b: i64) -> Bool {
+  let small = i64.or(b, 32);
+  97 <= small && small <= 122
+}
+
+// ----- A word -----
+
+// Two places in the word, the bytes there in every lane, and what is set to 1 in the text before it is compared.
+type search.Pair {
+  pair(
+    a: i64, b: i64, x: simd32.u8x32, xm: simd32.u8x32, y: simd32.u8x32, ym: simd32.u8x32,
+    ghost ok: Eq(Bool, 0 <= a && a <= b && b <= 255, true)
+  ),
+}
+
+// Bit `k` is 1 where the word can stand at `i + k`.
+fn search.pair_at(
+  ref s: Str, i: i64, p: search.Pair, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= Str.len(s) - 32 - p.b, true)
+) -> i64 {
+  let pair(a, b, x, xm, y, ym) = p;
+  simd32.u8x32.bits(
+    simd32.u8x32.and(
+      simd32.u8x32.eq(simd32.u8x32.or(simd32.u8x32.load_str(s, i + a), xm), x),
+      simd32.u8x32.eq(simd32.u8x32.or(simd32.u8x32.load_str(s, i + b), ym), y)
+    ),
+  )
+}
+
+// The first place from `i` on where the word can stand, or one behind all places that a step reaches.
+fn search.skip_pair(ref s: Str, i: i64, p: search.Pair, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
+  decreases Str.len(s) - i {
+  let last = Str.len(s) - 32 - p.b;
+  if i <= last {
+    let m = search.pair_at(s, i, p);
+    if m == 0 { search.skip_pair(s, i + 32, p) } else { i + i64.ctz(m) }
+  } else if 0 <= last && i - last < 32 {
+    // The last step looks at some places once more.
+    let m = i64.and(search.pair_at(s, last, p), i64.shl(-1, i - last));
+    if m == 0 { last + 32 } else { last + i64.ctz(m) }
+  } else {
+    i
+  }
+}
+
+// The place in `w` from `i` on, but not `other`, with the rarest byte. `best`: the rarest one before.
+fn search.rarest(
+  ref w: Str, i: i64, other: i64, best: i64, common: i64, ghost lo: Eq(Bool, 0 <= i, true)
+) -> i64
+  decreases Str.len(w) - i {
+  if i < Str.len(w) && i <= 255 {
+    let c = search.common(Str.byte(w, i));
+    if c < common && i != other {
+      search.rarest(w, i + 1, other, i, c)
+    } else {
+      search.rarest(w, i + 1, other, best, common)
+    }
+  } else {
+    best
+  }
+}
+
+// What makes a capital letter the small one with `or`, if `fold` and it is a letter.
+fn search.fold_bit(b: i64, fold: Bool) -> i64 {
+  if fold && search.is_letter(b) { 32 } else { 0 }
+}
+
+fn search.pair_of(ref w: Str, fold: Bool) -> search.Pair {
+  let i = search.rarest(w, 0, -1, 0, 1000);
+  let j = search.rarest(w, 0, i, i, 1000);
+  let a = if i < j { i } else { j };
+  let b = if i < j { j } else { i };
+  // They are in the word, which has at least one byte, and in its first 256.
+  let a = if 0 <= a && a <= 255 { a } else { 0 };
+  let b = if a <= b && b <= 255 { b } else { a };
+  let x = text.byte_at(w, a);
+  let y = text.byte_at(w, b);
+  let xm = search.fold_bit(x, fold);
+  let ym = search.fold_bit(y, fold);
+  search.Pair.pair(
+    a, b, simd32.u8x32.splat(i64.or(x, xm)), simd32.u8x32.splat(xm),
+    simd32.u8x32.splat(i64.or(y, ym)), simd32.u8x32.splat(ym)
+  )
+}
+
+// ----- Several words -----
+
+// Each word has one of eight bits. For three bytes in a row there are two tables each, for the lower and the upper half of the byte: which
+// of the words can have it there. `at`: where in the words the three bytes are.
+type search.Tables {
+  tables(
+    at: i64, low1: simd.u8x16, high1: simd.u8x16, low2: simd.u8x16, high2: simd.u8x16,
+    low3: simd.u8x16, high3: simd.u8x16, ghost ok: Eq(Bool, 0 <= at && at <= 255, true)
+  ),
+}
+
+// The same in both halves of 32 bytes.
+type search.Wide {
+  wide(
+    at: i64, low1: simd32.u8x32, high1: simd32.u8x32, low2: simd32.u8x32, high2: simd32.u8x32,
+    low3: simd32.u8x32, high3: simd32.u8x32, ghost ok: Eq(Bool, 0 <= at && at <= 255, true)
+  ),
+}
+
+fn search.twice(x: simd.u8x16) -> simd32.u8x32 { simd32.u8x32.join(x, x) }
+
+fn search.widened(t: search.Tables) -> search.Wide {
+  let tables(at, l1, h1, l2, h2, l3, h3) = t;
+  search.Wide.wide(
+    at, search.twice(l1), search.twice(h1), search.twice(l2), search.twice(h2), search.twice(l3),
+    search.twice(h3)
+  )
+}
+
+// The words that can have the bytes of `x`, from the tables for one place.
+fn search.having(x: simd32.u8x32, low: simd32.u8x32, high: simd32.u8x32) -> simd32.u8x32 {
+  simd32.u8x32.and(
+    simd32.u8x32.shuffle(low, simd32.u8x32.and(x, simd32.u8x32.splat(15))),
+    simd32.u8x32.shuffle(high, simd32.u8x32.shr_u(x, 4))
+  )
+}
+
+// Bit `k` is 1 where one of the words can stand at `i + k`.
+fn search.words_at(
+  ref s: Str, i: i64, t: search.Wide, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= Str.len(s) - 34 - t.at, true)
+) -> i64 {
+  let wide(at, l1, h1, l2, h2, l3, h3) = t;
+  let some = simd32.u8x32.and(
+    simd32.u8x32.and(
+      search.having(simd32.u8x32.load_str(s, i + at), l1, h1),
+      search.having(simd32.u8x32.load_str(s, i + at + 1), l2, h2)
+    ),
+    search.having(simd32.u8x32.load_str(s, i + at + 2), l3, h3)
+  );
+  i64.xor(simd32.u8x32.bits(simd32.u8x32.eq(some, simd32.u8x32.splat(0))), 4294967295)
+}
+
+// As `search.skip_pair`.
+fn search.skip_words(ref s: Str, i: i64, t: search.Wide, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
+  decreases Str.len(s) - i {
+  let last = Str.len(s) - 34 - t.at;
+  if i <= last {
+    let m = search.words_at(s, i, t);
+    if m == 0 { search.skip_words(s, i + 32, t) } else { i + i64.ctz(m) }
+  } else if 0 <= last && i - last < 32 {
+    let m = i64.and(search.words_at(s, last, t), i64.shl(-1, i - last));
+    if m == 0 { last + 32 } else { last + i64.ctz(m) }
+  } else {
+    i
+  }
+}
+
+// `t` with the bit `bit` in lane `k`.
+fn search.marked(t: simd.u8x16, k: i64, bit: i64) -> simd.u8x16 {
+  if 0 <= k && k < 16 { simd.u8x16.with_lane(t, k, i64.or(simd.u8x16.lane(t, k), bit)) } else { t }
+}
+
+type search.Halves { halves(low: simd.u8x16, high: simd.u8x16) }
+
+// The two tables for byte `k` of the words, from word `j` on.
+fn search.halves_of(
+  ref words: vec.Vec(Str), fold: Bool, k: i64, j: i64, low: simd.u8x16, high: simd.u8x16,
+  ghost lo: Eq(Bool, 0 <= j, true)
+) -> search.Halves
+  decreases vec.len(Str, words) - j {
+  if j < vec.len(Str, words) {
+    let b = text.byte_at(vec.at(Str, words, j), k);
+    let bit = i64.shl(1, i64.and(j, 7));
+    if b < 0 {
+      // The word is shorter, and what stands there does not matter.
+      let all = simd.u8x16.splat(bit);
+      search.halves_of(words, fold, k, j + 1, simd.u8x16.or(low, all), simd.u8x16.or(high, all))
+    } else {
+      let high = search.marked(high, i64.shr_u(b, 4), bit);
+      let high = search.marked(high, i64.shr_u(i64.xor(b, search.fold_bit(b, fold)), 4), bit);
+      search.halves_of(words, fold, k, j + 1, search.marked(low, i64.and(b, 15), bit), high)
+    }
+  } else {
+    search.Halves.halves(low, high)
+  }
+}
+
+fn search.shortest(
+  ref words: vec.Vec(Str), j: i64, n: i64, ghost lo: Eq(Bool, 0 <= j, true)
+) -> i64 decreases vec.len(Str, words) - j {
+  if j < vec.len(Str, words) {
+    let m = Str.len(vec.at(Str, words, j));
+    search.shortest(words, j + 1, if m < n { m } else { n })
+  } else {
+    n
+  }
+}
+
+// How common the three bytes from `k` on are, in the word where they are the most common.
+fn search.worst(
+  ref words: vec.Vec(Str), k: i64, j: i64, most: i64, ghost lo: Eq(Bool, 0 <= j, true)
+) -> i64
+  decreases vec.len(Str, words) - j {
+  if j < vec.len(Str, words) {
+    let c = search.common(text.byte_at(vec.at(Str, words, j), k))
+      + search.common(text.byte_at(vec.at(Str, words, j), k + 1))
+      + search.common(text.byte_at(vec.at(Str, words, j), k + 2));
+    search.worst(words, k, j + 1, if most < c { c } else { most })
+  } else {
+    most
+  }
+}
+
+// The place of the three bytes that say the most, from `k` on, for words that have at least `n` bytes.
+fn search.best_place(
+  ref words: vec.Vec(Str), n: i64, k: i64, best: i64, common: i64, ghost lo: Eq(Bool, 0 <= k, true)
+) -> i64
+  decreases 256 - k {
+  if k <= n - 3 && k < 256 {
+    let c = search.worst(words, k, 0, 0);
+    if c < common {
+      search.best_place(words, n, k + 1, k, c)
+    } else {
+      search.best_place(words, n, k + 1, best, common)
+    }
+  } else {
+    best
+  }
+}
+
+fn search.tables_of(ref words: vec.Vec(Str), fold: Bool) -> search.Tables {
+  let at = search.best_place(words, search.shortest(words, 0, 255), 0, 0, 1000000);
+  let at = if 0 <= at && at <= 255 { at } else { 0 };
+  let no = simd.u8x16.splat(0);
+  let halves(l1, h1) = search.halves_of(words, fold, at, 0, no, no);
+  let halves(l2, h2) = search.halves_of(words, fold, at + 1, 0, no, no);
+  let halves(l3, h3) = search.halves_of(words, fold, at + 2, 0, no, no);
+  search.Tables.tables(at, l1, h1, l2, h2, l3, h3)
+}
+
+// ----- Searches -----
+
+// What to look for. If `fold`, the letters A to Z are the same as a to z.
+type search.Search : Own {
+  // Nothing: there was no word.
+  never,
+  // One of the words is empty, which stands at every place.
+  always,
+  one(word: Str, fold: Bool, p: search.Pair),
+  many(words: vec.Vec(Str), fold: Bool, t: search.Tables),
+}
+
+fn search.free(x: search.Search) -> Unit {
+  match x {
+    never => Unit.unit,
+    always => Unit.unit,
+    one(word, _, _) => Str.drop(word),
+    many(words, _, _) => vec.free_all(Str, words, fn(w: Str) => Str.drop(w)),
+  }
+}
+
+// A search for `w`. The empty word stands at every place, also behind the last byte.
+fn search.word(w: Str, fold: Bool) -> search.Search {
+  if Str.len(w) == 0 {
+    Str.drop(w);
+    search.Search.always
+  } else {
+    let p = search.pair_of(w, fold);
+    search.Search.one(w, fold, p)
+  }
+}
+
+// A search for the first place where one of the words stands.
+fn search.words(words: vec.Vec(Str), fold: Bool) -> search.Search {
+  if vec.len(Str, words) == 0 {
+    let _ = vec.free_all(Str, words, fn(w: Str) => Str.drop(w));
+    search.Search.never
+  } else if vec.len(Str, words) == 1 {
+    let removed(rest, w) = vec.take_last(Str, words);
+    let _ = vec.free_all(Str, rest, fn(w: Str) => Str.drop(w));
+    search.word(w, fold)
+  } else if search.shortest(words, 0, 1) == 0 {
+    let _ = vec.free_all(Str, words, fn(w: Str) => Str.drop(w));
+    search.Search.always
+  } else {
+    let t = search.tables_of(words, fold);
+    search.Search.many(words, fold, t)
+  }
+}
+
+fn search.same_from(
+  ref s: Str, ref w: Str, at: i64, i: i64, ghost lo: Eq(Bool, 0 <= at, true),
+  ghost fits: Eq(Bool, Str.len(w) <= Str.len(s) - at, true), ghost ilo: Eq(Bool, 0 <= i, true)
+) -> Bool
+  decreases Str.len(w) - i {
+  if i < Str.len(w) {
+    text.lower_byte(Str.byte(s, at + i)) == text.lower_byte(Str.byte(w, i))
+      && search.same_from(s, w, at, i + 1)
+  } else {
+    true
+  }
+}
+
+// Whether `w` stands in `s` at `at`.
+fn search.stands(ref s: Str, ref w: Str, fold: Bool, at: i64) -> Bool {
+  if fold {
+    0 <= at && at <= Str.len(s) && Str.len(w) <= Str.len(s) - at && search.same_from(s, w, at, 0)
+  } else {
+    text.matches_at(s, w, at)
+  }
+}
+
+fn search.one_stands(
+  ref s: Str, ref words: vec.Vec(Str), fold: Bool, at: i64, j: i64, ghost lo: Eq(Bool, 0 <= j, true)
+) -> Bool
+  decreases vec.len(Str, words) - j {
+  if j < vec.len(Str, words) {
+    search.stands(s, vec.at(Str, words, j), fold, at)
+      || search.one_stands(s, words, fold, at, j + 1)
+  } else {
+    false
+  }
+}
+
+fn search.word_from(
+  ref s: Str, ref w: Str, fold: Bool, p: search.Pair, i: i64, ghost lo: Eq(Bool, 0 <= i, true)
+) -> i64
+  decreases Str.len(s) - i {
+  let at = search.skip_pair(s, i, p);
+  if search.stands(s, w, fold, at) {
+    at
+  } else if i <= at && at < Str.len(s) {
+    search.word_from(s, w, fold, p, at + 1)
+  } else {
+    -1
+  }
+}
+
+fn search.words_from(
+  ref s: Str, ref words: vec.Vec(Str), fold: Bool, t: search.Wide, i: i64,
+  ghost lo: Eq(Bool, 0 <= i, true)
+) -> i64
+  decreases Str.len(s) - i {
+  let at = search.skip_words(s, i, t);
+  if search.one_stands(s, words, fold, at, 0) {
+    at
+  } else if i <= at && at < Str.len(s) {
+    search.words_from(s, words, fold, t, at + 1)
+  } else {
+    -1
+  }
+}
+
+// The first place from `from` on with what `x` looks for, or -1.
+fn search.place(ref x: search.Search, ref s: Str, from: i64) -> i64 {
+  let i = if 0 < from { from } else { 0 };
+  if 0 <= i {
+    match x {
+      never => -1,
+      always => if i <= Str.len(s) { i } else { -1 },
+      one(word, fold, p) => search.word_from(s, word, fold, p, i),
+      many(words, fold, t) => search.words_from(s, words, fold, search.widened(t), i),
+    }
+  } else {
+    -1
+  }
+}
+
+// The first place from `from` on with what `x` looks for.
+fn search.find(ref x: search.Search, ref s: Str, from: i64) -> option.Option(i64) {
+  let at = search.place(x, s, from);
+  if at < 0 { option.Option.none(i64) } else { option.Option.some(i64, at) }
+}

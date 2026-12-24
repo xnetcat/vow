@@ -49,6 +49,7 @@
 //! `ErrorKind::Limit`; the caller then falls back to `wasm.rs`.
 
 mod address;
+mod lanes;
 mod locals;
 mod resume;
 mod shape;
@@ -91,6 +92,7 @@ impl Vt {
             Class::Int => Vt::I64,
             Class::Float => Vt::F64,
             Class::Pair => Vt::V128,
+            Class::Quad => unreachable!("`simd::lanewise::lower` makes halves"),
         }
     }
 
@@ -927,7 +929,7 @@ impl Select<'_> {
                     Elem::I16 => op::I64_LOAD16_S,
                     Elem::I32 => op::I64_LOAD32_S,
                     Elem::F32 => op::F32_LOAD,
-                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Shared => unreachable!("an `Inst::Load`, a pair or a `Routine`"),
+                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Shared | Elem::Quad => unreachable!("an `Inst::Load`, a pair or a `Routine`"),
                 };
                 self.access(op, offset, vec![at], Some(*dst));
             }
@@ -937,7 +939,7 @@ impl Select<'_> {
                     Elem::I16 => op::I64_STORE16,
                     Elem::I32 => op::I64_STORE32,
                     Elem::F32 => op::F32_STORE,
-                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Shared => unreachable!("an `Inst::Store`, a pair or a `Routine`"),
+                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Shared | Elem::Quad => unreachable!("an `Inst::Store`, a pair or a `Routine`"),
                 };
                 let val = self.wide(*val);
                 self.access(op, offset, vec![at, val], None);
@@ -1021,6 +1023,7 @@ impl Select<'_> {
             }
             Inst::FConst { dst, bits } => self.same[*dst as usize] = Some(Op::F(*bits)),
             Inst::Wide { op, dst, a, b } => self.pair(*op, *dst, *a, *b),
+            Inst::Lanes { op, dst, args } => self.lanes(*op, *dst, *args),
             Inst::MulHi { .. } | Inst::MulHigh { .. } | Inst::BinMem { .. } | Inst::Update { .. } | Inst::Check { .. } | Inst::FBinMem { .. } => {
                 unreachable!("not made for Wasm")
             }

@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(ROOT, "bench"))
 import run as bench  # noqa: E402
 
 OUT = os.path.join(ROOT, "target", "bench-smoke")
-LANGS = ["vow", "vow-wasm", "vow-tuned", "vow-tuned-wasm"]
+LANGS = ["vow", "vow-wasm", "vow-tuned", "vow-tuned-wasm", "vow-simd"]
 
 
 def output(app, lang, arguments):

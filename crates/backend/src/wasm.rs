@@ -1467,6 +1467,7 @@ impl<'a> FuncGen<'a> {
                 self.code.push(op::I64_REINTERPRET_F64);
                 self.prim(PrimOp::Store64, sd);
             }
+            PrimOp::Simd(_) => unreachable!("replaced by `simd/scalar.rs`"),
         }
     }
 }

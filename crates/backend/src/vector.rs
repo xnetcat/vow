@@ -402,14 +402,22 @@ pub(crate) fn run(m: &mut Module, isas: &[Isa]) -> bool {
 /// Whether a look at the loop shows that it cannot qualify.
 fn hopeless(f: &Fun, blocks: &[B]) -> bool {
     let mut memory = false;
+    let vector = |v: &V| f.class(*v).vector();
     for i in blocks.iter().flat_map(|b| &f.blocks[*b as usize].insts) {
         memory |= i.access().is_some();
+        // It is in vectors already.
+        let mut wide = false;
+        i.defs(|v| wide |= vector(&v));
+        i.uses(|v| wide |= vector(&v));
+        if wide {
+            return true;
+        }
         if !i.pure() && i.access().is_none_or(|(_, elem)| elem == Elem::Shared) {
             return true;
         }
     }
     // Without memory there is only a sum over a counter, which nobody waits for.
-    !memory
+    !memory || blocks.iter().any(|b| f.blocks[*b as usize].params.iter().any(vector))
 }
 
 /// The most searches in one function that become vector loops: after each the function is looked at

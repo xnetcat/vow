@@ -224,6 +224,7 @@ impl Gen {
         match ty {
             Ty::I64 => Expr::Int(self.int()),
             Ty::Bool => Expr::Bool(self.rng.chance(50)),
+            Ty::V128 | Ty::V256 => unreachable!("they have tests of their own, in `simd.rs`"),
             Ty::Unit => Expr::Unit,
             Ty::F64 => float(self.float()),
             Ty::Data(t) => {
@@ -407,6 +408,7 @@ impl Gen {
                 let op = [PrimOp::Eq, PrimOp::Lt, PrimOp::Le][self.rng.below(3)];
                 prim(op, vec![self.expr(Ty::I64, d, env), self.expr(Ty::I64, d, env)])
             }
+            Ty::V128 | Ty::V256 => unreachable!("they have tests of their own, in `simd.rs`"),
             Ty::Unit => match self.rng.below(100) {
                 0..=24 => store64(self.address(8, d, env), self.expr(Ty::I64, d, env)),
                 25..=29 | 61..=64 => {

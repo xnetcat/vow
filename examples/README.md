@@ -82,6 +82,8 @@ vow run examples/webapp/main.vow -- out/crew out/jobs.json 8081    # then open h
 (cd examples/workspace && vow test)     # the tests of the application's package
 ```
 
+[`tools/`](tools/README.md) has two larger programs that are compared with the ones they are like: `vgrep`, a `grep` like ripgrep, and `vjq`, a `jq`.
+
 `web/queens.vow` is a page that computes in the background with several threads, and its server; `web/README.md` says how to
 build it. `web/index.html` runs a WebAssembly build in a browser:
 

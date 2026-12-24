@@ -27,6 +27,7 @@ use crate::check::prim_signature;
 use crate::float;
 pub(crate) use crate::layout::Class;
 use crate::layout::Layout;
+use crate::simd::lanewise::{self, Lanewise};
 use crate::vector::Kernel;
 use crate::x86par::{self, Records, Routine};
 use crate::BackendError;
@@ -56,7 +57,7 @@ impl Op {
         match class {
             Class::Int => Op::I(0),
             Class::Float => Op::F(0),
-            Class::Pair => unreachable!("no slot of a value is a pair"),
+            Class::Pair | Class::Quad => unreachable!("no slot of a value is a pair"),
         }
     }
 }
@@ -453,6 +454,8 @@ pub(crate) enum Inst {
     Wide { op: WideOp, dst: V, a: Op, b: Op },
     /// An instruction only ARM64 has (`a64low.rs`), of up to four integers. Pure.
     Arm { op: ArmOp, dst: V, args: [Op; 4] },
+    /// An operation on vectors that the program asks for (`simd/lanewise.rs`). Pure.
+    Lanes { op: Lanewise, dst: V, args: [Op; 3] },
 }
 
 /// What an [`Inst::Wide`] does. The two numbers of a pair are called lanes, and lane 0 is the
@@ -525,6 +528,8 @@ pub(crate) enum Elem {
     /// (`PrimOp::LoadWord`). An instruction of its own moves it, and passes that join, reorder or drop
     /// stores (`slp.rs`, `vector.rs`, `unroll::overwritten`) do not touch it or move anything across it.
     Shared,
+    /// Two pairs, for a [`Class::Quad`].
+    Quad,
 }
 
 impl Elem {
@@ -535,14 +540,16 @@ impl Elem {
             Elem::I32 | Elem::F32 => 4,
             Elem::Word | Elem::Shared => 8,
             Elem::Pair => 16,
+            Elem::Quad => 32,
         }
     }
 
     /// What is loaded or stored by [`Inst::LoadAs`] and [`Inst::StoreAs`].
-    fn class(self) -> Class {
+    pub(crate) fn class(self) -> Class {
         match self {
             Elem::F32 => Class::Float,
             Elem::Pair => Class::Pair,
+            Elem::Quad => Class::Quad,
             _ => Class::Int,
         }
     }
@@ -563,7 +570,7 @@ impl Elem {
             Elem::U8 => (0, 255),
             Elem::I16 => (i16::MIN.into(), i16::MAX.into()),
             Elem::I32 => (i32::MIN.into(), i32::MAX.into()),
-            Elem::F32 | Elem::Word | Elem::Pair | Elem::Shared => (i64::MIN, i64::MAX),
+            Elem::F32 | Elem::Word | Elem::Pair | Elem::Shared | Elem::Quad => (i64::MIN, i64::MAX),
         }
     }
 }
@@ -667,6 +674,13 @@ impl Inst {
                 f(*a, if twice { Until::End } else { Until::Start }, memory);
                 f(*b, if !twice && (op.commutes() || a == b) { Until::Start } else { Until::End }, memory);
             }
+            // Several instructions, some of them, of which the first writes the result.
+            Inst::Lanes { op, args: [a, b, c], .. } => {
+                let one = op.one_instruction();
+                f(*a, if one { Until::Start } else { Until::End }, false);
+                f(*b, if one && (op.commutes() || a == b) { Until::Start } else { Until::End }, false);
+                f(*c, Until::End, false);
+            }
         }
     }
 
@@ -723,6 +737,7 @@ impl Inst {
             Inst::Check { addr: a, .. } => f(a),
             Inst::Call { args, .. } | Inst::Rt { args, .. } | Inst::Vector { args, .. } => args.iter_mut().for_each(f),
             Inst::Arm { args, .. } => args.iter_mut().for_each(f),
+            Inst::Lanes { args, .. } => args.iter_mut().for_each(f),
         }
     }
 
@@ -760,6 +775,7 @@ impl Inst {
             | Inst::LoadAs { dst, .. }
             | Inst::Wide { dst, .. }
             | Inst::Arm { dst, .. }
+            | Inst::Lanes { dst, .. }
             | Inst::MemSize { dst } => Some(*dst),
             Inst::Store { .. }
             | Inst::StoreAs { .. }
@@ -795,6 +811,7 @@ impl Inst {
             | Inst::LoadAs { dst, .. }
             | Inst::Wide { dst, .. }
             | Inst::Arm { dst, .. }
+            | Inst::Lanes { dst, .. }
             | Inst::MemSize { dst } => f(dst),
             Inst::Store { .. } | Inst::StoreAs { .. } | Inst::Update { .. } | Inst::Check { .. } => {}
             Inst::Call { rets, .. } | Inst::Vector { rets, .. } => rets.iter_mut().for_each(f),
@@ -821,6 +838,7 @@ impl Inst {
             | Inst::Secret { .. }
             | Inst::Wide { .. }
             | Inst::Arm { .. }
+            | Inst::Lanes { .. }
             | Inst::Copy { .. } => true,
             Inst::Div { b, .. } => matches!(b, Op::I(k) if *k != 0),
             _ => false,
@@ -1680,6 +1698,12 @@ impl Builder<'_> {
     }
 
     fn prim(&mut self, op: PrimOp, args: &[Expr]) -> Result<Vec<Op>, BackendError> {
+        if let PrimOp::Simd(s) = op {
+            let slots = args.iter().map(|a| self.eval(a, false)).collect::<Result<Vec<_>, _>>()?;
+            let (insts, result) = lanewise::build(&mut self.f, s, &slots);
+            insts.into_iter().try_for_each(|i| self.push(i))?;
+            return Ok(result);
+        }
         let mut a = Vec::with_capacity(2);
         for arg in args {
             a.push(self.one(arg)?);
@@ -2204,6 +2228,10 @@ fn well_classed(f: &Fun, i: &Inst) -> bool {
         Inst::Wide { op, a, b, .. } => {
             let (x, y, z) = op.classes();
             is(a, x.unwrap_or(Int)) && is(b, y.unwrap_or(Int)) && dst(z)
+        }
+        Inst::Lanes { op, args, .. } => {
+            let (of, to) = op.classes();
+            args.iter().zip(of).all(|(a, c)| is(a, c.unwrap_or(Int))) && dst(to)
         }
     }
 }

@@ -156,7 +156,8 @@ pub(crate) fn mem(elem: Elem, class: Class, load: bool) -> Mem {
         (Elem::Word, Class::Float) => Mem::D,
         // At any address: this needs no multiple of 16.
         (Elem::Pair, _) => Mem::Q,
-        (Elem::Word, Class::Pair) | (Elem::Shared, _) => unreachable!("one number, and a shared one is an integer"),
+        (Elem::Quad, _) => unreachable!("`simd::lanewise::lower` makes halves"),
+        (Elem::Word, Class::Pair | Class::Quad) | (Elem::Shared, _) => unreachable!("one number, and a shared one is an integer"),
     }
 }
 
@@ -497,6 +498,7 @@ pub(crate) fn legalize(f: &mut Fun) {
                 | Inst::MemSize { .. }
                 | Inst::Own { .. }
                 | Inst::Secret { .. }
+                | Inst::Lanes { .. }
                 | Inst::Call { .. }
                 | Inst::Rt { .. }
                 | Inst::Vector { .. } => {}

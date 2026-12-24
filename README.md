@@ -153,7 +153,7 @@ a program prints the same bytes on each of them.
 - Integers, `f64`, strings, arrays, growable vectors, lists, hash maps, sorting; data types, pattern matching,
   generics over values that are copied and over linear values.
 - Files, arguments, time, random numbers, TCP and UDP, TLS 1.3, an HTTP/1.1 server and client with HTTPS, JSON, HTML.
-- `par let`, `spawn` and channels, without data races; loops turned into vector instructions.
+- `par let`, `spawn` and channels, without data races; loops turned into vector instructions, and vectors that a program names, with every access proved to be in bounds.
 - A page in the browser and its server from one program.
 
 ## Status and limits
@@ -184,7 +184,7 @@ lines and test modules.
 | `crates/arith`, the solver behind `auto` | 3,301 lines | accept a false fact; both checkers take its word |
 | `crates/linear`, ownership | 1,308 lines | use after free, double free, leak; not re-checked |
 | `axiom`s in `std/` | 69 | 46 on arrays, byte buffers and strings, 21 on vectors (two of these name model functions), 2 on `i64.ctz` |
-| trusted `builtin`s in `std/` | 133 functions, 13 types | a signature that promises more than the code does |
+| trusted `builtin`s in `std/` | 428 functions, 25 types; 295 and 12 of them are vectors, with no law about them | a signature that promises more than the code does |
 
 Also trusted are the parser and desugaring (both checkers see their output), lowering with the runtime code
 of the builtins, the backends and the optimiser (tested against a reference interpreter), and whoever

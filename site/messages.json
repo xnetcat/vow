@@ -132,6 +132,10 @@
   "message": "prog.vow:1:66: error[E2035]: the arithmetic solver could not prove `vlo`, argument 7 of `I32s.set`, which was left out\n  |\n1 | fn store(a: I32s(8), x: i64) -> I32s(8) { I32s.set(8, a, 0, x * 3) }\n  |                                                                  ^\n  = goal: -2147483648 <= x * 3\n  = the goal is false when x = -715827883\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 7"
  },
  {
+  "program": "import \"std/simd.vow\";\n\nfn first(n: i64, ref a: Bytes(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> i64 {\n  simd.u8x16.lane(simd.u8x16.load(n, a, i), 0)\n}",
+  "message": "prog.vow:4:42: error[E2035]: the arithmetic solver could not prove `hi`, argument 5 of `simd.u8x16.load`, which was left out\n  |\n4 |   simd.u8x16.lane(simd.u8x16.load(n, a, i), 0)\n  |                                          ^\n  = goal: i <= n - 16\n  = fact: lo: 0 <= i\n  = fact: hi: i < n\n  = fact: Bytes.len_nonneg: 0 <= n\n  = the goal is false, and the facts hold, when i = 0, n = 1\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 5"
+ },
+ {
   "program": "type Tally : Own { tally(words: Str) }\n\nexport fn both(a: Tally, ref b: Tally) -> Tally { a }",
   "message": "prog.vow:3:26: error[E3056]: `export both`: `a` and `b` are both linear values; the host passes one\n  |\n3 | export fn both(a: Tally, ref b: Tally) -> Tally { a }\n  |                          ^^^^^^^^^^^^\n  = put them in one linear data type"
  }

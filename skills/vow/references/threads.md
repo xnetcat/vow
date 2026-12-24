@@ -3,8 +3,8 @@
 `par let a = f(x), b = g(y);` runs the calls at the same time and waits; it means the two `let`s in order (proc calls inside the
 arguments come first). A branch may not use an earlier result, not even a proof through `auto`, and what one borrows no other
 consumes. `spawn f(owned, args);` starts a `proc` that returns `Unit` and does not wait. Threads talk over channels (`std/chan.vow`)
-or use one value in turn (`std/shared.vow`); `std/par.vow` has parallel folds, maps and sorting. Deadlock is possible: never use
-a cell inside a `shared.use` of the same cell, and take several in one order.
+or use one value in turn (`std/shared.vow`); `std/par.vow` has parallel folds, maps and sorting. To avoid deadlock, use no
+cell inside a `shared.use` of itself, and take several in one order.
 
 All of it works in WebAssembly, too: threads are workers. There `par let` alone runs in order unless the program is built with
 `--threads`; `spawn` and channels need no flag. From JavaScript call `await app.main()` and `await app.call("name", ..)`: an

@@ -1,0 +1,158 @@
+// `std/json.vow`: what vectors go over in one step. A byte that matters stands at every place of strings and of white space
+// of every length, also at the end of the text, where no whole vector fits. (`browser/json.mjs` compares the rest with Node.)
+import "std/json.vow";
+
+proc times(b: i64, n: i64) -> Str {
+  loop (i: i64 = 0, s: Str = "") -> Str {
+    if i < n { continue(i + 1, text.push_byte(s, b)) } else { break(s) }
+  }
+}
+
+// `a`, `b` and `c` in one text; frees them.
+proc three(a: Str, b: Str, c: Str) -> Str {
+  let s = Str.concat(Str.concat(a, b), c);
+  Str.drop(b);
+  Str.drop(c);
+  s
+}
+
+proc is(s: Str, want: Str) -> Bool {
+  let r = Str.eq(s, want);
+  if !r {
+    io.print_str(s);
+    io.print_str("\n but not\n");
+    io.print_str(want);
+    io.print_str("\n")
+  }
+  Str.drop(s);
+  Str.drop(want);
+  r
+}
+
+// What reading `s` and writing it again gives, or the message.
+proc again(s: Str) -> Str {
+  let r = match json.parse(s) {
+    ok(v) => json.to_str(v),
+    error(e) => json.message(s, e),
+  };
+  Str.drop(s);
+  r
+}
+
+// `what` stands behind `k` letters and in front of `n - k` in a string of a list; `f` gets the whole text.
+proc everywhere(f: proc(k: i64, n: i64) -> Bool) -> Bool {
+  loop (n: i64 = 0) -> Bool {
+    if 36 < n {
+      break(true)
+    } else {
+      let ok = loop (k: i64 = 0) -> Bool {
+        if n < k { break(true) } else if f(k, n) { continue(k + 1) } else { break(false) }
+      };
+      if ok { continue(n + 1) } else { break(false) }
+    }
+  }
+}
+
+proc quoted(a: Str, what: Str, b: Str) -> Str { three("\"", three(a, what, b), "\"") }
+
+// What stands in a string, and how it is written.
+fn sample(k: i64) -> Str {
+  if k == 0 {
+    "\\\""
+  } else if k == 1 {
+    "\\\\"
+  } else if k == 2 {
+    "\\/"
+  } else if k == 3 {
+    "\\u0041"
+  } else if k == 4 {
+    "\\u001f"
+  } else if k == 5 {
+    "\\n"
+  } else if k == 6 {
+    "\u{e9}"
+  } else if k == 7 {
+    "\u{1f600}"
+  } else if k == 8 {
+    "\u{7f} !#[]"
+  } else {
+    ""
+  }
+}
+fn written(k: i64) -> Str { if k == 2 { "/" } else if k == 3 { "A" } else { sample(k) } }
+
+proc test.characters() -> Bool {
+  loop (c: i64 = 0) -> Bool {
+    if 9 < c {
+      break(true)
+    } else {
+      let ok = everywhere(
+        proc(k: i64, n: i64) => is(
+          again(quoted(times('a', k), sample(c), times('b', n - k))),
+          quoted(times('a', k), written(c), times('b', n - k))
+        ),
+      );
+      if ok { continue(c + 1) } else { break(false) }
+    }
+  }
+}
+
+// The message for the line `line` and the column `column`.
+proc error_at(line: i64, column: i64, why: Str) -> Str {
+  let s = Str.concat(
+    std.push_i64(Str.concat(std.push_i64("line ", line), ", column "), column), ": "
+  );
+  three(s, why, "")
+}
+
+// The message for a text that is wrong at `column` of its first line, without the place.
+proc why_of(s: Str) -> Str {
+  let m = again(s);
+  let r = match text.find_byte(m, ':', 0) {
+    some(k) => text.slice(m, k + 2, Str.len(m)),
+    none => "",
+  };
+  Str.drop(m);
+  r
+}
+
+// A control character, a byte that is no UTF-8 and the end of the text are found where they are.
+proc test.errors() -> Bool {
+  everywhere(
+    proc(k: i64, n: i64) => is(
+      again(quoted(times('a', k), times(31, 1), times('b', n - k))),
+      error_at(1, k + 2, why_of(quoted("", times(31, 1), "")))
+    )
+      && is(
+        again(quoted(times('a', k), times(255, 1), times('b', n - k))),
+        error_at(1, k + 2, why_of(quoted("", times(255, 1), "")))
+      ) && is(again(three("\"", times('a', k), "")), error_at(1, k + 2, why_of("\"")))
+      && is(
+        again(three("\n", times(' ', k), three(times(11, 1), times(' ', n - k), "1"))),
+        error_at(2, k + 1, why_of(times(11, 1)))
+      ),
+  )
+}
+
+// `k` bytes of one kind of white space and `n - k` of another one around every token.
+proc spaced(a: i64, b: i64) -> Bool {
+  everywhere(
+    proc(k: i64, n: i64) => {
+      let gap = three(times(10, 1), times(a, k), times(b, n - k));
+      let s = Str.concat("", gap);
+      let s = Str.concat(Str.concat(s, "["), gap);
+      let s = Str.concat(Str.concat(s, "1"), gap);
+      let s = Str.concat(Str.concat(s, ","), gap);
+      let s = Str.concat(Str.concat(s, "{"), gap);
+      let s = Str.concat(Str.concat(s, "\"x\""), gap);
+      let s = Str.concat(Str.concat(s, ":"), gap);
+      let s = Str.concat(Str.concat(s, "null"), gap);
+      let s = Str.concat(Str.concat(s, "}]"), gap);
+      Str.drop(gap);
+      is(again(s), "[1,{\"x\":null}]")
+    },
+  )
+}
+proc test.white_space() -> Bool {
+  spaced(' ', 9) && spaced(9, 13) && spaced(13, 10) && spaced(10, ' ')
+}

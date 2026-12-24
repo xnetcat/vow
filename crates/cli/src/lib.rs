@@ -39,6 +39,9 @@ pub const STD_FILES: &[(&str, &str)] = &[(STD_BUILTINS_PATH, STD_BUILTINS_SOURCE
 pub static STD_MODULES: &[(&str, &str)] = &[
     ("option.vow", include_str!("../../../std/option.vow")),
     ("float.vow", include_str!("../../../std/float.vow")),
+    ("simd.vow", include_str!("../../../std/simd.vow")),
+    ("simd32.vow", include_str!("../../../std/simd32.vow")),
+    ("search.vow", include_str!("../../../std/search.vow")),
     ("math.vow", include_str!("../../../std/math.vow")),
     ("text.vow", include_str!("../../../std/text.vow")),
     ("io.vow", include_str!("../../../std/io.vow")),

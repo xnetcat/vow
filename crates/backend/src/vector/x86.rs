@@ -33,11 +33,11 @@ use super::{Isa, Kernel, Lane, Mem, Reg, ReduceOp, Version, Vi, Vop, NO};
 use crate::mir::{Fun, Inst, Map};
 use crate::ra::*;
 use crate::x86::{Asm, Label};
-use crate::x86opt::{alu_imm, based, enc, modrm, mov_r_imm, mov_r_rm, mov_rm_r, Body, Code, Mark, Rm, CMP, HEAP, LEA, STATE};
+use crate::x86opt::{self, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Body, Code, Mark, Rm, CMP, HEAP, LEA, STATE};
 use std::rc::Rc;
 
 /// A byte that is not 0 if the processor has AVX2 and the system saves its registers.
-const AVX2: Rm = Rm::Abs(STATE + 32);
+pub(crate) const AVX2: Rm = Rm::Abs(STATE + 32);
 
 /// The registers a vector loop destroys besides those of its operands.
 pub(crate) const CLOBBERS: Set = 1 << RAX | 1 << RDX | 0xFFFF << XMM0;
@@ -101,20 +101,7 @@ fn insn(b: &mut Body, vex: bool, wide: bool, w: bool, f: Form, reg: u8, v: u8, r
         let code: &[u8] = if f.map == 1 { &[0x0F, f.op] } else { &code };
         return enc(b, w, false, code, reg, rm);
     }
-    let (x, r) = match rm {
-        Rm::R(r) => (0, (r >> 3) & 1),
-        Rm::M { base, index, .. } => (index.map_or(0, |i| i.0 >> 3), base.map_or(0, |b| b >> 3)),
-        Rm::Abs(_) | Rm::Pool(_) => (0, 0),
-    };
-    let not = |bit: u8| (bit & 1) ^ 1;
-    let last = (!v & 15) << 3 | u8::from(wide) << 2 | f.pp;
-    if x == 0 && r == 0 && !w && f.map == 1 {
-        b.put(&[0xC5, not(reg >> 3) << 7 | last]);
-    } else {
-        b.put(&[0xC4, not(reg >> 3) << 7 | not(x) << 6 | not(r) << 5 | f.map, u8::from(w) << 7 | last]);
-    }
-    b.put(&[f.op]);
-    modrm(b, reg, rm);
+    x86opt::vex(b, wide, w, x86opt::Form(f.pp, f.map, f.op), reg, v, rm);
 }
 
 /// The instruction for binary32 or binary64.
