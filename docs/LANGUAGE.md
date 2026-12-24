@@ -389,7 +389,8 @@ zeros (logical); `i64.shr_s` fills with copies of the sign bit (arithmetic), whi
 a power of two rounding down. Every shift is defined for every count: the count is taken modulo
 64. The bit operations have no operators. The kernel computes these `i64` functions on literals, all but
 `i64.mul_high`, of which it knows nothing: `auto` proves no more about it than that equal
-arguments give equal results.
+arguments give equal results. It computes `Str.len` of a string literal, the number of its bytes:
+`Str.len("é")` is 2.
 
 ### 5.3 Data types
 
@@ -549,7 +550,7 @@ proof.
 ### 5.6 Declarations without bodies, strings, arrays and floats
 
 - `builtin type N(params) : sort;` introduces an opaque type constructor. `builtin fn` and
-  `builtin proc` introduce opaque operations. They never reduce. Their signatures are trusted: the
+  `builtin proc` introduce opaque operations. They never reduce, but for `Str.len` of a literal (5.2). Their signatures are trusted: the
   compiler implements them (9.3). They are not listed as axioms.
 - `extern proc p(params) -> R = "module" "name";` introduces an opaque procedure implemented by the
   host (9.4). A program cannot declare an `extern fn`.
@@ -1223,6 +1224,10 @@ When the facts in scope do not prove a goal, `auto` looks at its unknowns and th
   that is a fact; for a variable of type `D(n, ..)`, `D.len_nonneg(n, .., x)`. A law must be
   declared before the goal, in the file of the goal or in that of `f` or `D`: what is accepted in a
   file depends on nothing else in a program.
+- For a function of a call, `f(.., g(b, ..))` with the call as the last argument, it uses `f_h(b, ..)`, where `h` is the last
+  part of the name of `g`: `Str.len_push` for `Str.len(Str.push(s, c))`, `vec.len_push` for
+  `vec.len(T, vec.push(T, v, x))`. Facts that such a law needs beyond the arguments of `g` have to follow from those
+  in scope. So one says about a function of one's own, `size_insert`, how large an `insert` makes a tree.
 - For a field `x.f`, or a function that returns one, it uses every field of `x` that is a fact.
 - For a term that mentions a variable `x`, when `Eq(D, x, b)` is in scope and `D` is not `i64` or
   `Bool`, it uses that the term is equal to the same one with `b` for `x`, by `Eq.elim`. So in the arm
@@ -1788,6 +1793,8 @@ fn Str.drop(s: Str) -> Unit  // frees the string
 fn Str.to_bytes(s: Str) -> Bytes(Str.len(s))  // the buffer with the bytes of `s`; no copy
 proc io.print_str(ref s: Str) -> Unit  // writes the bytes, no newline
 axiom Str.len_nonneg: (ghost s: Str) -> Eq(Bool, 0 <= Str.len(s), true)  // law: a length is never negative
+axiom Str.len_push: (ghost s: Str) -> (ghost b: i64) -> (ghost lo: Eq(Bool, 0 <= b, true)) -> (ghost hi: Eq(Bool, b < 256, true)) -> Eq(i64, Str.len(Str.push(s, b, lo, hi)), if Str.len(s) < 9223372036854775807 { Str.len(s) + 1 } else { Str.len(s) })  // law: a push adds one byte, if there is room
+axiom Str.len_concat: (ghost a: Str) -> (ghost b: Str) -> Eq(i64, Str.len(Str.concat(a, b)), if Str.len(b) <= 9223372036854775807 - Str.len(a) { Str.len(a) + Str.len(b) } else { 9223372036854775807 })  // law: joining adds the lengths, if there is room
 axiom Str.byte_lo: (ghost s: Str) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true)) -> Eq(Bool, 0 <= Str.byte(s, i, lo, hi), true)  // law: a byte is at least 0
 axiom Str.byte_hi: (ghost s: Str) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true)) -> Eq(Bool, Str.byte(s, i, lo, hi) < 256, true)  // law: a byte is below 256
 axiom Str.to_bytes_get: (ghost s: Str) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < Str.len(s), true)) -> Eq(i64, Bytes.get(Str.len(s), Str.to_bytes(s), i, lo2, hi2), Str.byte(s, i, lo, hi))  // law: the buffer has the bytes of `s`

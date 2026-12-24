@@ -584,8 +584,6 @@ proc text.keys_of(ref v: vec.Vec(Str)) -> text.Keys(vec.len(Str, v)) {
   ) -> text.Keys(vec.len(Str, v)) {
     if i < n {
       let x = text.Key.key(text.leading(vec.at(Str, v, i), 0), i);
-      ghost let one = vec.len_push(text.Key, a, x);
-      ghost let other = vec.len_push(text.Key, b, x);
       continue(i + 1, vec.push(text.Key, a, x), vec.push(text.Key, b, x), auto, auto, auto, auto)
     } else { break(text.Keys.keys(n, a, b)) }
   }

@@ -226,10 +226,9 @@ proc main() -> i64 {
 
 ## Proofs: what `auto` does for you
 
-A *fact* is a `Bool` test equated with `true` or `false`, or an equation: `Eq(Bool, i < n, true)`,
-`Eq(i64, a, b)`. Operations that could fail demand facts: an index `0 <= i` and `i < n`, a divisor
-`b != 0`. **Do not write them**: facts that are the last parameters of a function may be left out
-of the call, and the compiler proves each with `auto`. So `Array.get(i64, n, a, i)`.
+A *fact* is a `Bool` test equated with `true` or `false`, or an equation: `Eq(Bool, i < n, true)`, `Eq(i64, a, b)`.
+Operations that could fail demand facts: an index `0 <= i` and `i < n`, a divisor `b != 0`. **Do not write them**: facts that are
+the last parameters of a function may be left out of the call, and `auto` proves each. So `Array.get(i64, n, a, i)`.
 
 `auto` knows: the conditions of the `if`s around it (every part of an `&&`; in an `else` the negations of an `||`),
 `ghost` fact parameters, loop invariants, lemmas bound by `ghost let`, ghost fields of values whose fields you read,
@@ -301,7 +300,8 @@ A `fn` that calls itself on a smaller part of a data value needs nothing. Otherw
 `decreases <i64 measure>`: at each recursive call `auto` must prove the measure falls and stays
 `>= 0` (E2037). A `proc` needs none; only a proc can walk a tree with a `vec.Vec` of nodes. A `decreases` function does not unfold in proofs; the kernel
 gives the lemma `f.unfold(args) : Eq(R, f(args), body)`. A recursive proof is induction. A lemma
-named `f_nonneg`, `f_lo`, `f_hi` or `f_is` with `f`'s parameters is used by `auto` without being asked:
+named `f_nonneg`, `f_lo`, `f_hi` or `f_is` with `f`'s parameters is used by `auto` without being asked, and for `f(m.g(..))`
+one named `f_g` with `g`'s parameters: `vec.len_push`, `Str.len_push`. `Str.len("abc")` is the number 3.
 
 ```vow
 fn half(n: i64) -> i64 decreases n { if n <= 1 { 0 } else { half(n - 2) + 1 } }

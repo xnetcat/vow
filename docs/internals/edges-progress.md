@@ -23,9 +23,18 @@ Order: A1, B2-B6, C7-C9 of the task.
 - B6: not done. A size function for nested data has to recurse into the elements of a vector itself, which only a new kernel rule
   could accept, and an `i64` size wraps. `derive (free)` writes a proc. A sentence in LANGUAGE.md 6.5 and in the guide.
 
+- C7: `Str.len` of a literal computes, in both checkers (`measures_strings` in `crates/kernel/src/value.rs`, `Kind::Length` in
+  `crates/recheck`). `Str.len_push` and `Str.len_concat` are new laws: nothing that existed relates these functions to anything.
+  They are in the model tests with wrong variants. `auto` finds `f_h` for `f(g.h(..))` last of all (`of_calls` in `laws.rs`).
+  Laws that are only tried are no longer explained, and are tried once per goal: `vow check` of `std/` -23 % instructions.
+  Tests `crates/recheck/tests/lengths.rs`.
+- C8: does not reproduce. 28 forms with negative masks and `shr_u` of a negative number pass with the compiler of the base.
+- C9: does not reproduce either: 30 forms pass with the compiler of the base, because a function that does not recurse is what
+  it computes to in a normal form. Left: a predicate that is a `match` on a data variable needs that `match` around the goal.
+
 ## Next
 
-- C7.
+- The whole of the tests, then delete this file.
 
 ## Ruled out
 

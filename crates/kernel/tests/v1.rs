@@ -256,9 +256,13 @@ fn builtins_are_opaque_checked_and_not_axioms() {
     assert!(matches!(env.decl("Str.len"), Some(Decl::Extern(e)) if e.kind == FnKind::Total && e.params[0].mult == Mult::Ref));
     assert!(matches!(env.decl("io.print_str"), Some(Decl::Extern(e)) if e.kind == FnKind::Proc));
     assert!(env.is_checked("Array.get") && !env.is_derived("Array.get"));
-    // A builtin fn never reduces.
-    let d = func("t", vec![], eq(x("i64"), ap(x("Str.len"), vec![str_("ab")]), int(2)), refl(x("i64"), int(2)));
+    // A builtin fn never reduces, also on literals, but for the length of one.
+    let d = func("t", vec![], eq(x("Str"), ap(x("Str.clone"), vec![str_("ab")]), str_("ab")), refl(x("Str"), str_("ab")));
     rejects(&mut env, d, "E2002");
+    let len = |n: i64| func("l", vec![], eq(x("i64"), ap(x("Str.len"), vec![str_("ab")]), int(n)), refl(x("i64"), int(n)));
+    ok(&mut env, len(2));
+    let mut env = linear_prelude();
+    rejects(&mut env, len(3), "E2002");
     // It is usable in ghost code and in a fn body.
     ok(&mut env, func("g", vec![gp("s", x("Str"))], typ(), eq(x("i64"), ap(x("Str.len"), vec![x("s")]), int(0))));
     // A builtin proc follows every proc rule.
@@ -782,8 +786,10 @@ fn hash_covers_new_fields() {
 #[test]
 fn normalize_and_global_types_with_new_terms() {
     let env = linear_prelude();
-    let t = ap(x("Str.len"), vec![str_("ab")]).closed();
-    assert_eq!(pretty(&env.normalize(&t), &[]), "Str.len(\"ab\")");
+    let t = ap(x("Str.clone"), vec![str_("ab")]);
+    assert_eq!(pretty(&env.normalize(&t.clone().closed()), &[]), "Str.clone(\"ab\")");
+    assert_eq!(pretty(&env.normalize(&ap(x("Str.len"), vec![t]).closed()), &[]), "Str.len(Str.clone(\"ab\"))");
+    assert_eq!(pretty(&env.normalize(&ap(x("Str.len"), vec![str_("ab")]).closed()), &[]), "2");
     let o = own().closed();
     assert_eq!(pretty(&env.normalize(&o), &[]), "Own");
     let _ = Env::new();

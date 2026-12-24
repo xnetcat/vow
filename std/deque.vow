@@ -58,7 +58,6 @@ fn deque.len_push_back(
         true
       )
     ) => {
-      ghost let _ = vec.len_push(T, back, x);
       auto
     },
   };
@@ -81,7 +80,6 @@ fn deque.len_push_front(
         true
       )
     ) => {
-      ghost let _ = vec.len_push(T, front, x);
       auto
     },
   };
@@ -113,7 +111,6 @@ fn deque.move(
 ) -> deque.Moved(T, m, n) decreases left {
   if 0 < left {
     let removed(from, x) = vec.take_last(T, from);
-    ghost let _ = vec.len_push(T, to, x);
     deque.move(T, m, n, vec.push(T, to, x), from, left - 1)
   } else {
     deque.Moved.moved(T, m, n, to, from)
@@ -136,7 +133,6 @@ fn deque.share(
 ) -> deque.Halves(T, vec.len(T, from)) {
   let n = vec.len(T, from);
   let keep = if dry == 3 { i64.div(n, 4) } else { 0 };
-  ghost let _ = vec.len_new(T);
   let moved(kept, from, k, f) = deque.move(T, keep, n - keep, vec.new(T), from, keep);
   let moved(to, from, t, e) = deque.move(T, n - keep, 0, to, from, n - keep);
   let moved(from, kept, g, z) = deque.move(T, keep, 0, from, kept, keep);

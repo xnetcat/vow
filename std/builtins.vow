@@ -164,6 +164,19 @@ builtin proc io.print_str(ref s: Str) -> Unit;
 // A length is never negative.
 axiom Str.len_nonneg: (ghost s: Str) -> Eq(Bool, 0 <= Str.len(s), true);
 
+// The length of a literal computes: `Str.len("abc")` is 3. A push makes a string longer by
+// one, and joining adds the lengths. A string is at most 2^63 - 1 bytes long, and what does
+// not fit is left out; no program gets there, for want of memory.
+axiom Str.len_push:
+  (ghost s: Str) -> (ghost b: i64) -> (ghost lo: Eq(Bool, 0 <= b, true)) -> (ghost hi: Eq(Bool, b < 256, true))
+  -> Eq(i64, Str.len(Str.push(s, b, lo, hi)),
+    if Str.len(s) < 9223372036854775807 { Str.len(s) + 1 } else { Str.len(s) });
+
+axiom Str.len_concat:
+  (ghost a: Str) -> (ghost b: Str)
+  -> Eq(i64, Str.len(Str.concat(a, b)),
+    if Str.len(b) <= 9223372036854775807 - Str.len(a) { Str.len(a) + Str.len(b) } else { 9223372036854775807 });
+
 // Every byte of a string is in `0..255`: `Str.push` demands a proof of it, and literals,
 // `Str.from_i64` and buffers have only such bytes.
 axiom Str.byte_lo:

@@ -69,6 +69,7 @@ vow-lower:test:groups	7
 vow-recheck:test:groups	7
 vow-kernel:test:deep	7
 vow-cli:test:derive	7
+vow-recheck:test:lengths	7
 vow-backend:lib:vow_backend	6
 vow-cli:test:diagnostics	6
 vow-recheck:test:truth	6

@@ -352,14 +352,12 @@ fn vec.clone_onto(ghost T: Own, ref v: vec.Vec(T), out: vec.Vec(T), clone: (ref 
   ghost let lo = vec.len_nonneg(T, out);
   if vec.len(T, out) < vec.len(T, v) {
     let x = clone(vec.at(T, v, vec.len(T, out)));
-    ghost let more = vec.len_push(T, out, x);
     vec.clone_onto(T, v, vec.push(T, out, x), clone)
   } else { vec.Sized.sized(T, vec.len(T, v), out) }
 }
 
 // The same number of elements, each made by `clone`.
 fn vec.clone_sized(ghost T: Own, ref v: vec.Vec(T), clone: (ref x: T) -> T) -> vec.Sized(T, vec.len(T, v)) {
-  ghost let none = vec.len_new(T);
   ghost let nonneg = vec.len_nonneg(T, v);
   vec.clone_onto(T, v, vec.new(T), clone)
 }
@@ -370,13 +368,11 @@ fn vec.clone(ghost T: Own, ref v: vec.Vec(T), clone: (ref x: T) -> T) -> vec.Vec
 }
 
 proc vec.clone_sized_with(ghost T: Own, ref v: vec.Vec(T), clone: proc(ref x: T) -> T) -> vec.Sized(T, vec.len(T, v)) {
-  ghost let none = vec.len_new(T);
   ghost let nonneg = vec.len_nonneg(T, v);
   loop (out: vec.Vec(T) = vec.new(T), ghost le: Eq(Bool, vec.len(T, out) <= vec.len(T, v), true)) -> vec.Sized(T, vec.len(T, v)) {
     ghost let lo = vec.len_nonneg(T, out);
     if vec.len(T, out) < vec.len(T, v) {
       let x = clone(vec.at(T, v, vec.len(T, out)));
-      ghost let more = vec.len_push(T, out, x);
       continue(vec.push(T, out, x))
     } else { break(vec.Sized.sized(T, vec.len(T, v), out)) }
   }

@@ -10,7 +10,7 @@ use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, 
 use crate::auto::{self, Atoms};
 use crate::codes::*;
 use crate::globals::{Globals, Kind};
-use crate::laws::{extended, under_laws, Law, Of, Param, GOAL_FALSE};
+use crate::laws::{extended, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
 use crate::place::{bind_lent, Lent};
 use crate::procs::proc_result;
 use crate::signature::is_no_value;
@@ -183,6 +183,8 @@ pub(crate) struct Checker<'g> {
     pub(crate) argument: Option<Param>,
     /// How many laws are being checked, one in the other.
     pub(crate) in_laws: u8,
+    /// The laws tried for the goal at hand (`laws.rs`).
+    pub(crate) tried: Option<Tried>,
     /// Nodes that arms `_` have added to the declaration.
     pub(crate) copied: u64,
 }
@@ -222,6 +224,7 @@ impl<'g> Checker<'g> {
             rec: None,
             argument: None,
             in_laws: 0,
+            tried: None,
             copied: 0,
         }
     }
@@ -1417,13 +1420,12 @@ impl<'g> Checker<'g> {
         if self.proved_shortly(ctx, goal) {
             return Ok(e);
         }
-        let laws = self.laws(ctx, std::slice::from_ref(goal), span);
-        let known = extended(ctx, &laws);
+        let laws = self.laws(ctx, std::slice::from_ref(goal), false, span);
         if let Some(laws) = self.needed(ctx, &laws, goal, true) {
             return Ok(under_laws(&laws, e, span));
         }
         let Some(gt) = self.ev.quote(ctx.depth(), goal) else {
-            return self.unproved(&known, self.auto_failed(ctx, &argument, goal, span), goal, &argument);
+            return self.auto_unproved(ctx, &extended(ctx, &laws), goal, &argument, span);
         };
         let mut atoms = Atoms::new(self.ev.g);
         let Some(gf) = auto::fact(&gt, &mut atoms) else {
@@ -1444,7 +1446,21 @@ impl<'g> Checker<'g> {
         if let Some(laws) = self.needed(ctx, &laws, goal, false) {
             return Ok(under_laws(&laws, e, span));
         }
-        self.unproved(&known, self.auto_failed(ctx, &argument, goal, span), goal, &argument)
+        let laws = self.laws(ctx, std::slice::from_ref(goal), true, span);
+        if let Some(laws) = [true, false].into_iter().find_map(|shortly| self.needed(ctx, &laws, goal, shortly)) {
+            return Ok(under_laws(&laws, e, span));
+        }
+        self.auto_unproved(ctx, &extended(ctx, &laws), goal, &argument, span)
+    }
+
+    /// Reports that `auto` did not prove `goal`, for `argument`; `known` is `ctx` with the laws
+    /// that were found.
+    fn auto_unproved<T>(&mut self, ctx: &Ctx, known: &Ctx, goal: &V, argument: &Option<Param>, span: Span) -> R<T> {
+        // Nobody reads why a law that was only tried does not apply, and to find out takes long.
+        if self.in_laws > 0 {
+            return self.err(E_AUTO_UNPROVED, span, "a condition of a law");
+        }
+        self.unproved(known, self.auto_failed(ctx, argument, goal, span), goal, argument)
     }
 
     /// `refl` for `goal`, an equation, when its two sides are equal by definition.
@@ -1479,7 +1495,7 @@ impl<'g> Checker<'g> {
         if proved(self, ctx).is_none() {
             return Ok(Vec::new());
         }
-        let laws = self.laws(ctx, &goals, span);
+        let laws = self.laws(ctx, &goals, false, span);
         let known = extended(ctx, &laws);
         if !laws.is_empty() && proved(self, &known).is_none() {
             return Ok(laws);
@@ -1502,6 +1518,11 @@ impl<'g> Checker<'g> {
         };
         let Some(failed) = failed.and_then(|i| goals.get(i)) else { return Ok(Vec::new()) };
         if !laws.is_empty() && goals.iter().all(|g| self.proved_computed(&known, g)) {
+            return Ok(laws);
+        }
+        let laws = self.laws(ctx, &goals, true, span);
+        let known = extended(ctx, &laws);
+        if proved(self, &known).is_none() || goals.iter().all(|g| self.proved_computed(&known, g)) {
             return Ok(laws);
         }
         let d = Diag::new(

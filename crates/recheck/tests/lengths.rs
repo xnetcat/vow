@@ -1,0 +1,231 @@
+//! The lengths of strings (docs/LANGUAGE.md 5.6 and 8.2): `Str.len` computes on a literal, in both
+//! checkers and for the builtin alone; `Str.push` and `Str.concat` have laws, which agree with the
+//! longest string there is; and `auto` finds a law about a function of a call by its name.
+
+mod common;
+
+use common::std_sources;
+use common::terms::{int, map_terms, rewrite};
+use vow_core::{Decl, Term};
+use vow_kernel::Env;
+use vow_recheck::Rechecker;
+use vow_syntax::{parse_file, Globals, ParseOptions};
+
+/// `files`, each with whether it may declare builtins, checked one after the other: both checkers
+/// with all but the last, and the elaborated declarations of the last or its first diagnostic.
+fn elaborate(files: &[(String, bool)]) -> Result<(Vec<Decl>, Env, Rechecker), (&'static str, String)> {
+    let first = |d: Vec<vow_core::Diag>| (d[0].code, format!("{d:?}"));
+    let (mut g, mut env, mut rc) = (Globals::with_builtins(), Env::new(), Rechecker::new());
+    let mut last = Vec::new();
+    for (i, (s, b)) in files.iter().enumerate() {
+        let opts = ParseOptions { allow_builtin: *b, visible: None };
+        for d in &std::mem::take(&mut last) {
+            rc.add(d).unwrap_or_else(|e| panic!("the second checker rejects `{}`: {e:?}", d.name()));
+        }
+        for d in parse_file(&mut g, i as u32, s, &opts).map_err(first)? {
+            last.push(env.check_decl(&d).map_err(first)?);
+        }
+    }
+    Ok((last, env, rc))
+}
+
+fn with_std(src: &str) -> Result<(Vec<Decl>, Env, Rechecker), (&'static str, String)> {
+    let mut files = std_sources();
+    if let Some(rest) = src.strip_prefix("import \"std/vec.vow\";\n") {
+        files.extend(["std/eq.vow", "std/vec.vow"].map(|f| (std::fs::read_to_string(common::repo().join(f)).expect(f), true)));
+        files.push((rest.to_string(), false));
+    } else {
+        files.push((src.to_string(), false));
+    }
+    elaborate(&files)
+}
+
+/// Both checkers accept `src`.
+fn both(src: &str) -> Vec<Decl> {
+    let (decls, _, mut rc) = with_std(src).unwrap_or_else(|(_, d)| panic!("the kernel rejects:\n{src}\n{d}"));
+    for d in &decls {
+        rc.add(d).unwrap_or_else(|e| panic!("the second checker rejects `{}`: {e:?}\n{src}", d.name()));
+    }
+    decls
+}
+
+/// The kernel rejects `src` with `code`; returns what it says.
+fn rejected(src: &str, code: &str) -> String {
+    match with_std(src) {
+        Ok(_) => panic!("accepted:\n{src}"),
+        Err((c, d)) => {
+            assert_eq!(c, code, "{src}\n{d}");
+            d
+        }
+    }
+}
+
+/// Literals and the numbers of their bytes.
+const LITERALS: [(&str, i64); 6] =
+    [(r#""""#, 0), (r#""abc""#, 3), (r#""é""#, 2), (r#""\0""#, 1), (r#""\u{10ffff}""#, 4), (r#""\\\"\n""#, 3)];
+
+#[test]
+fn the_length_of_a_literal_is_a_number() {
+    for (s, n) in LITERALS {
+        both(&format!("fn f() -> Eq(i64, Str.len({s}), {n}) {{ refl(i64, {n}) }}"));
+        both(&format!("fn f() -> Eq(i64, Str.len({s}), {n}) {{ auto }}"));
+        both(&format!("fn f(ref s: Str, ghost h: Eq(i64, Str.len(s), Str.len({s}))) -> Eq(i64, Str.len(s), {n}) {{ auto }}"));
+        for m in [n - 1, n + 1] {
+            rejected(&format!("fn f() -> Eq(i64, Str.len({s}), {m}) {{ refl(i64, {m}) }}"), "E2002");
+            rejected(&format!("fn f() -> Eq(i64, Str.len({s}), {m}) {{ auto }}"), "E2035");
+        }
+    }
+    // Also behind a name, as an index of a type and as a bound.
+    both("fn f() -> i64 { let s = \"abc\"; let n = Str.byte(s, 2); Str.drop(s); n }");
+    both("fn f() -> Bytes(3) { Str.to_bytes(\"abc\") }");
+    rejected("fn f() -> i64 { Str.byte(\"abc\", 3) }", "E2035");
+    rejected("fn f() -> Bytes(4) { Str.to_bytes(\"abc\") }", "E2002");
+    // Any other string keeps its length to itself.
+    rejected("fn f(ref s: Str) -> Eq(i64, Str.len(s), 3) { auto }", "E2035");
+    rejected("fn f() -> Eq(i64, Str.len(Str.from_i64(100)), 3) { auto }", "E2035");
+}
+
+#[test]
+fn the_second_checker_counts_itself() {
+    for (s, n) in LITERALS {
+        let (decls, _, rc) = with_std(&format!("fn f() -> Eq(i64, Str.len({s}), {n}) {{ refl(i64, {n}) }}")).unwrap();
+        rc.clone().add(&decls[0]).unwrap();
+        for m in [n - 1, n + 1, -1, i64::MAX] {
+            let wrong = map_terms(&decls[0], &mut |t| {
+                rewrite(t, &mut |t| matches!(&**t, Term::Int { value, .. } if *value == n).then(|| int(m)))
+            });
+            let e = rc.clone().add(&wrong).expect_err("a wrong length");
+            assert_eq!(e[0].code, "E2602", "{s} {m}: {e:?}");
+        }
+    }
+}
+
+/// `Str.len` computes only when it is the builtin that measures strings.
+#[test]
+fn another_function_of_the_name_does_not_compute() {
+    const STR: &str = "builtin type Str : Own;\n";
+    let claim = "fn f() -> Eq(i64, Str.len(\"abc\"), 3) { refl(i64, 3) }".to_string();
+    let files = |len: &str, last: &str| [(format!("{STR}{len}"), true), (last.to_string(), false)];
+    let (right, _, rc) = elaborate(&files("builtin fn Str.len(ref s: Str) -> i64;", &claim)).unwrap();
+    rc.clone().add(&right[0]).unwrap();
+    for (len, says) in [
+        // What it says itself is another number, or nothing.
+        ("fn Str.len(ref s: Str) -> i64 { 0 }", Some("0")),
+        ("fn Str.len(ref s: Str) -> i64 { i64.add(1, 2) }", Some("3")),
+        ("axiom Str.len: (s: Str) -> i64;", None),
+        ("builtin fn Str.len(s: Str) -> Bool;", None),
+        ("builtin fn Str.len(ref s: Str, n: i64) -> i64;", None),
+        ("builtin type Text : Own; builtin fn Str.len(ref s: Text) -> i64;", None),
+        ("type Two { two(n: i64) } builtin fn Str.len(ref s: Str) -> Two;", None),
+    ] {
+        let (_, mut env, mut rc) = elaborate(&files(len, "")).unwrap_or_else(|e| panic!("{len}: {e:?}"));
+        let three = says == Some("3");
+        assert_eq!(env.check_decl(&right[0]).is_ok(), three, "the kernel, with {len}");
+        assert_eq!(rc.add(&right[0]).is_ok(), three, "the second checker, with {len}");
+        if let Some(n) = says {
+            let own = format!("fn g() -> Eq(i64, Str.len(\"abc\"), {n}) {{ refl(i64, {n}) }}");
+            let (own, _, mut rc) = elaborate(&files(len, &own)).unwrap();
+            rc.add(&own[0]).unwrap();
+        }
+    }
+    // While its own body is checked it computes nothing either.
+    let own = "fn Str.len(ref s: Str, n: i64) -> i64 decreases n { if n <= 0 { 0 } else { Str.len(s, n - 1) } }";
+    assert!(elaborate(&files(own, &claim.replace("\"abc\"", "\"abc\", 0"))).is_err());
+}
+
+const SHORT: &str = "ghost r: Eq(Bool, Str.len(a) < 1000 && Str.len(b) < 1000, true)";
+
+#[test]
+fn what_a_push_and_a_join_add() {
+    for (left, right) in [
+        ("Str.push(a, 65)", "Str.len(a) + 1"),
+        ("Str.push(Str.push(Str.push(a, 65), 66), 67)", "Str.len(a) + 3"),
+        ("Str.concat(a, b)", "Str.len(a) + Str.len(b)"),
+        ("Str.concat(a, \"abc\")", "Str.len(a) + 3"),
+        ("Str.push(Str.concat(Str.push(\"\", 65), \"abc\"), 66)", "5"),
+        ("Str.concat(Str.concat(a, b), Str.push(b, 0))", "Str.len(a) + 2 * Str.len(b) + 1"),
+    ] {
+        both(&format!("fn f(ghost a: Str, ghost b: Str, {SHORT}) -> Eq(i64, Str.len({left}), {right}) {{ auto }}"));
+        rejected(&format!("fn f(ghost a: Str, ghost b: Str, {SHORT}) -> Eq(i64, Str.len({left}), {right} + 1) {{ auto }}"), "E2035");
+    }
+    // What holds of every string, however long.
+    both("fn f(ghost a: Str) -> Eq(Bool, Str.len(a) <= Str.len(Str.push(a, 65)) && 0 < Str.len(Str.push(a, 65)), true) { auto }");
+    both("fn f(ghost a: Str, ghost b: Str) -> Eq(Bool, Str.len(b) <= Str.len(Str.concat(a, b)), true) { auto }");
+}
+
+/// A string may be 2^63 - 1 bytes long in a proof, so the laws may not say that it can grow.
+#[test]
+fn the_longest_string_does_not_grow() {
+    const LONGEST: &str = "ghost let n: i64 = 9223372036854775807; ghost let s: Str = Bytes.to_str(n, Bytes.new(n, 0)); \
+         ghost let l: Eq(i64, Str.len(s), n) = Bytes.to_str_len(n, Bytes.new(n, 0));";
+    let d = rejected("fn f(ghost a: Str) -> Eq(i64, Str.len(Str.push(a, 65)), Str.len(a) + 1) { auto }", "E2035");
+    assert!(d.contains("Str.len(a) = 9223372036854775807"), "{d}");
+    both(&format!("fn f() -> Eq(i64, 1, 1) {{ {LONGEST} ghost let m: Eq(i64, Str.len(Str.push(s, 65)), n) = auto; refl(i64, 1) }}"));
+    for says in [
+        "",
+        "ghost let a = Str.len_push(s, 65);",
+        "ghost let a = Str.len_push(s, 65); ghost let b = Str.len_push(Str.push(s, 65), 65); ghost let c = Str.len_nonneg(Str.push(s, 65));",
+        "ghost let a = Str.len_concat(s, s); ghost let b = Str.len_nonneg(Str.concat(s, s));",
+        "ghost let a = Str.len_concat(s, \"a\"); ghost let b = Str.len_concat(\"a\", s); ghost let c = Str.len_push(Str.concat(\"a\", s), 0);",
+        "ghost let a = Str.len_concat(Str.concat(s, s), Str.push(s, 65)); ghost let b = Str.len_concat(s, s);",
+    ] {
+        for absurd in ["Eq(Bool, true, false)", "Eq(i64, 0, 1)", "Eq(Bool, Str.len(Str.push(\"\", 65)) == 0, true)"] {
+            rejected(&format!("fn f() -> {absurd} {{ {LONGEST} {says} auto }}"), "E2035");
+        }
+    }
+}
+
+/// `f_h` says what `f` is of a call of a function whose name ends with `h`.
+#[test]
+fn a_law_about_a_function_of_a_call_is_used_by_its_name() {
+    const VEC: &str = "import \"std/vec.vow\";\nfn f(ghost T: Own, ghost v: vec.Vec(T), ghost x: T";
+    both(&format!("{VEC}, ghost r: Eq(Bool, vec.len(T, v) < 1000, true)) -> Eq(i64, vec.len(T, vec.push(T, v, x)), vec.len(T, v) + 1) {{ auto }}"));
+    both(&format!("{VEC}) -> Eq(i64, vec.len(T, vec.push(T, vec.new(T), x)), 1) {{ auto }}"));
+    both(&format!("{VEC}, ghost r: Eq(Bool, 0 < vec.len(T, v), true)) -> Eq(i64, vec.len(T, vec.put(T, v, 0, x)), vec.len(T, v)) {{ auto }}"));
+    // Its condition has to hold.
+    rejected(&format!("{VEC}) -> Eq(i64, vec.len(T, vec.push(T, v, x)), vec.len(T, v) + 1) {{ auto }}"), "E2035");
+    const SIZE: &str = "type L { nil, cons(n: i64, l: L) }
+        fn size(l: L) -> i64 { match l { nil => 0, cons(n, r) => size(r) } }
+        fn L.twice(l: L) -> L { match l { nil => L.nil, cons(n, r) => L.cons(n, L.cons(n, L.twice(r))) } }";
+    let law = "fn size_twice(l: L) -> Eq(i64, size(L.twice(l)), 0) { match l { nil => auto, cons(n, r) => size_twice(r) } }";
+    let goal = "fn f(ghost l: L) -> Eq(i64, size(L.twice(l)), 0) { auto }";
+    both(&format!("{SIZE} {law} {goal}"));
+    rejected(&format!("{SIZE} {goal}"), "E2035");
+    // Not one of another name, not one declared after the goal, and not one that needs more than facts.
+    rejected(&format!("{SIZE} {} {goal}", law.replace("size_twice", "size_double")), "E2035");
+    rejected(&format!("{SIZE} {goal} {law}"), "E2035");
+    let more = "fn size_twice(l: L, n: i64) -> Eq(i64, size(L.twice(l)) * n, 0) { ghost let _ = size_twice_(l); auto }";
+    rejected(&format!("{SIZE} {} {more} {goal}", law.replace("size_twice", "size_twice_")), "E2035");
+}
+
+/// The second checker sees the law as a proof in the term, and rejects the term without it.
+#[test]
+fn the_second_checker_needs_the_law() {
+    let decls = both(&format!("fn f(ghost a: Str, ghost b: Str, {SHORT}) -> Eq(i64, Str.len(Str.push(a, 65)), Str.len(a) + 1) {{ auto }}"));
+    let (_, _, rc) = with_std("").unwrap();
+    let mut dropped = 0;
+    let bad = map_terms(&decls[0], &mut |t| {
+        rewrite(t, &mut |t| match &**t {
+            Term::Let { val, .. } => {
+                let mut head = val.clone();
+                while let Term::App { fun, .. } = &*head.clone() {
+                    head = fun.clone();
+                }
+                let law = matches!(&*head, Term::Global { name, .. } if &**name == "Str.len_push");
+                dropped += usize::from(law);
+                // The same `let` of a proof that says nothing.
+                law.then(|| {
+                    let Term::Let { mult, name, body, run, span, .. } = &**t else { unreachable!() };
+                    let truth = || common::terms::gl("Bool.true");
+                    let ty = common::terms::mk(Term::Eq { ty: common::terms::gl("Bool"), lhs: truth(), rhs: truth(), span: *span });
+                    let val = common::terms::mk(Term::Refl { ty: common::terms::gl("Bool"), val: truth(), span: *span });
+                    common::terms::mk(Term::Let { mult: *mult, name: name.clone(), ty: Some(ty), val, body: body.clone(), run: *run, span: *span })
+                })
+            }
+            _ => None,
+        })
+    });
+    assert_eq!(dropped, 1);
+    let e = rc.clone().add(&bad).expect_err("no law");
+    assert_eq!(e[0].code, "E2631", "{e:?}");
+}

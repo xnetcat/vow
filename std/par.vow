@@ -147,7 +147,6 @@ proc par.pour(
     if 0 < vec.len(B, b) with some {
       match vec.take_last(B, b, some) {
         removed(rest, x, len) => {
-          ghost let more = vec.len_push(B, a, x, auto);
           continue(vec.push(B, a, x), rest, auto, auto)
         }
       }
@@ -174,7 +173,6 @@ proc par.fill(
         ghost len: Eq(i64, vec.len(B, v), hi - i) = auto) -> vec.Sized(B, hi - lo) {
         if lo < i with more {
           let x = f(c, i - 1, refl(C, c), auto, auto);
-          ghost let longer = vec.len_push(B, v, x, auto);
           continue(i - 1, vec.push(B, v, x), auto, auto, auto)
         } else { break(vec.Sized.sized(B, hi - lo, v, auto)) }
       }
@@ -183,7 +181,6 @@ proc par.fill(
         ghost len: Eq(i64, vec.len(B, v), i - lo) = auto) -> vec.Sized(B, hi - lo) {
         if i < hi with more {
           let x = f(c, i, refl(C, c), auto, auto);
-          ghost let longer = vec.len_push(B, v, x, auto);
           continue(i + 1, vec.push(B, v, x), auto, auto, auto)
         } else { break(vec.Sized.sized(B, hi - lo, v, auto)) }
       }
@@ -251,7 +248,6 @@ proc par.halve(
     if i < k with more {
       match vec.take_last(T, a, auto) {
         removed(rest, x, len) => {
-          ghost let longer = vec.len_push(T, b, x, auto);
           continue(i + 1, rest, vec.push(T, b, x), auto, auto, auto, auto)
         }
       }

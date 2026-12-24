@@ -5,7 +5,10 @@
 //! the goal and the facts. For an unknown `f(a, ..)` it uses the declarations `f_nonneg`,
 //! `f_lo`, `f_hi` and `f_is`, if they exist and `f_nonneg(a, ..)` is a proof; and for a
 //! variable `x` of a type `D(n, ..)` where `n` is one of the unknowns, `D.len_nonneg(n, .., x)`.
-//! So `Str.len(s)` is known not to be negative, because `Str.len_nonneg` says so. A law must
+//! So `Str.len(s)` is known not to be negative, because `Str.len_nonneg` says so. For an
+//! unknown `f(.., g(a, ..))` whose last argument is a call, it uses `f_h(a, ..)`, where `h` is
+//! the last part of the name of `g`, and `auto` for the facts that this needs beyond the
+//! arguments of `g`: `vec.len_push` says how long `vec.push(T, v, x)` is. A law must
 //! be declared before the goal, in the file of the goal or in the file of the function or type
 //! it is about: so what is proved in a file does not depend on what else a program contains.
 //!
@@ -22,7 +25,7 @@
 //! the elaborated term: `auto` becomes `{ ghost let _ = Str.len_nonneg(s); auto }`. So this is
 //! nothing that has to be trusted, and the second checker sees an ordinary term.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use vow_arith::{explain, Expr, Fact, Rel, Unknown, MAX_STEPS};
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64};
@@ -35,7 +38,7 @@ use crate::hash::term_bytes;
 use crate::pretty::{render as pretty, unique_names};
 use crate::rest::is_fact;
 use crate::term_util::{app, global, has_var, map_free, mk, shift, spine, var, walk};
-use crate::value::{Head, Val, V};
+use crate::value::{vvar, Head, Val, V};
 
 /// What the name of a law adds to that of the function it is about.
 const LAWS: [&str; 4] = ["nonneg", "lo", "hi", "is"];
@@ -59,6 +62,14 @@ pub(crate) struct Law {
     proof: TermRef,
     ty: TermRef,
     fact: V,
+}
+
+/// What came of the calls that were tried as laws for one goal, by how far inside the check of
+/// another law, all in one context, which has `depth` variables. The proofs in the arguments
+/// of a law need laws themselves, most of them the same ones again.
+pub(crate) struct Tried {
+    depth: usize,
+    laws: HashMap<(u8, Vec<u8>), Option<Law>>,
 }
 
 /// What a proof is given to.
@@ -134,21 +145,26 @@ impl Checker<'_> {
     }
 
     /// The laws about the unknowns of `goals`, facts or numbers, and of the facts in scope.
-    /// None while a law of a law is being checked.
-    pub(crate) fn laws(&mut self, ctx: &Ctx, goals: &[V], span: Span) -> Vec<Law> {
+    /// None while a law of a law is being checked. Those about a function of a call, such as
+    /// the length after a push, are among them only when asked for with `of_calls`: few goals
+    /// need one, and there may be many.
+    pub(crate) fn laws(&mut self, ctx: &Ctx, goals: &[V], of_calls: bool, span: Span) -> Vec<Law> {
         let mut laws: Vec<Law> = Vec::new();
         // A law about `Str.byte(s, i)` needs that `i` is in bounds, which may need a law itself.
         if self.in_laws > 1 {
             return laws;
         }
+        if self.in_laws == 0 && !of_calls {
+            self.tried = Some(Tried { depth: ctx.depth(), laws: HashMap::new() });
+        }
         self.in_laws += 1;
         let mut seen: HashSet<Vec<u8>> = HashSet::new();
         let (mut calls, mut rewrites) = (0, 0);
-        // The second round finds what the first says something about.
-        for _ in 0..2 {
+        // Each round finds what the laws of the one before say something about.
+        loop {
             let known: Vec<V> = goals.iter().cloned().chain(laws.iter().map(|l| l.fact.clone())).collect();
             let before = laws.len();
-            for call in self.law_calls(ctx, &known, span) {
+            for call in self.law_calls(ctx, &known, of_calls, span) {
                 let (used, max) = match &*call {
                     Term::EqElim { .. } => (&mut rewrites, MAX_REWRITES),
                     _ => (&mut calls, MAX_LAWS),
@@ -177,6 +193,20 @@ impl Checker<'_> {
 
     /// `call` as a law, if it proves a fact.
     fn law(&mut self, ctx: &Ctx, call: &TermRef, span: Span) -> Option<Law> {
+        let key = (self.in_laws, term_bytes(call));
+        // Below a binder in an argument the context is another one.
+        let here = self.tried.as_ref().is_some_and(|t| t.depth == ctx.depth());
+        if let Some(known) = self.tried.as_ref().filter(|_| here).and_then(|t| t.laws.get(&key)) {
+            return known.clone();
+        }
+        let found = self.try_law(ctx, call, span);
+        if let Some(tried) = self.tried.as_mut().filter(|_| here) {
+            tried.laws.insert(key, found.clone());
+        }
+        found
+    }
+
+    fn try_law(&mut self, ctx: &Ctx, call: &TermRef, span: Span) -> Option<Law> {
         let reported = self.diags.len();
         let r = self.infer(&mut ctx.clone(), call, Mode::Ghost, Pos::Other);
         let r = r.and_then(|(proof, fact)| {
@@ -195,7 +225,7 @@ impl Checker<'_> {
 
     /// The applications that may be laws about the unknowns of `goals` and of the facts in
     /// scope, those of the goals first and then those of the nearest facts.
-    fn law_calls(&self, ctx: &Ctx, goals: &[V], span: Span) -> Vec<TermRef> {
+    fn law_calls(&self, ctx: &Ctx, goals: &[V], of_calls: bool, span: Span) -> Vec<TermRef> {
         self.folding(ctx, || {
             let d = ctx.depth();
             let mut atoms = Atoms::new(self.ev.g);
@@ -218,6 +248,13 @@ impl Checker<'_> {
                         out.push(args.iter().fold(global(&law), |f, (a, _)| app(f, (*a).clone())));
                     }
                 }
+                let Some((Term::Global { name: made, .. }, given)) = args.last().map(|(a, _)| spine(a)) else { continue };
+                let law = format!("{name}_{}", made.rsplit('.').next().unwrap_or(made));
+                if of_calls && known(&law, name) {
+                    let call = given.iter().fold(global(&law), |f, (a, _)| app(f, (*a).clone()));
+                    let auto = || mk(Term::Auto { span });
+                    out.push((0..self.facts_beyond(&law, given.len())).fold(call, |f, _| app(f, auto())));
+                }
             }
             for (l, ty) in ctx.tys.iter().enumerate() {
                 let Val::Neu(Head::Global(name), args) = &**ty else { continue };
@@ -235,6 +272,21 @@ impl Checker<'_> {
             self.rewrites(ctx, &atoms, span, &mut out);
             out
         })
+    }
+
+    /// How many parameters of `law` after the first `given` are facts, up to one that is not.
+    fn facts_beyond(&self, law: &str, given: usize) -> usize {
+        let Some(mut ty) = self.ev.g.get(law).map(|g| g.ty.clone()) else { return 0 };
+        let mut n = 0;
+        while let Val::Pi(_, _, dom, rest) = &*ty {
+            if n >= given && !matches!(&**dom, Val::Eq(..)) {
+                break;
+            }
+            let next = self.ev.inst(rest, vvar(n));
+            ty = next;
+            n += 1;
+        }
+        n.saturating_sub(given)
     }
 
     /// For an equation `is: Eq(D, x, b)` in scope and an unknown `t: B` that mentions the

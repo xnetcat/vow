@@ -744,7 +744,8 @@ impl Env {
         }
         let ty = ck.ev.eval(&[], &pis(&params, false, ret.clone()));
         let arity = params.len();
-        // Neither kind ever unfolds: a total one is a `fn` without a body.
+        // Neither kind ever unfolds: a total one is a `fn` without a body. `Ev::unfold` computes the
+        // length of a string literal.
         let kind = match e.kind {
             FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None },
             FnKind::Proc => Kind::Proc { arity },

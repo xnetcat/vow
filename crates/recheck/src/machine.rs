@@ -610,6 +610,14 @@ impl<'g> Machine<'g> {
                 let b = self.rebind(body, &args[..*arity], 0)?;
                 Ok(Some(apps(b, &args[*arity..])))
             }
+            Kind::Length => {
+                let [s] = args else { return Ok(None) };
+                let n = match &*self.whnf(ctx, s)? {
+                    Term::Str { bytes, .. } => i64::try_from(bytes.len()).ok(),
+                    _ => None,
+                };
+                Ok(n.map(|value| mk(Term::Int { value, span: Span::NONE })))
+            }
             Kind::Prim(op) if args.len() >= op.arity() => {
                 let (Some(a), Some(b)) = (self.int_of(ctx, &args[0])?, self.int_of(ctx, &args[1])?) else {
                     return Ok(None);
