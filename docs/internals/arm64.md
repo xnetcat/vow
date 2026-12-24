@@ -112,7 +112,8 @@ Below 1 is faster than C.
 
 `bench/results/arm64.json` has the numbers. They include the kernel's share of each process, unlike those from Linux.
 Where the table gives no reason, nobody has looked for one. Runs differ by a few percent, those of `sieve` by half: it waits for memory, and
-its cycles change with what else the machine does. Its median was 1.08 of that of C.
+its cycles change with what else the machine does. Its median was 1.08 of that of C on a quiet machine
+and 1.12 on a busy one, where the least of 12 runs was 1.20.
 
 What changed most with pairs, saves and `chosen_sums` (a choice of what is added to a variable of a loop comes before the sum), in 40 runs of the
 compiler before and after, one after the other: `nbody` 1.00 to 0.88, `sieve` 1.17 to 1.08 (medians of 200), `wordcount` 1.08 to 1.06, `maps` 0.99 to
