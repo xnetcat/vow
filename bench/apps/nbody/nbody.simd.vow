@@ -1,0 +1,255 @@
+// The Sun and the four gas giants, moved 5,000,000 steps of 0.01 days each (with vectors).
+// Prints the total energy before and after, with 9 decimals.
+//
+// The three coordinates of a place, a speed or a distance are one vector (its last lane is zero), and four square roots and
+// four divisions are done at once. The results are the same bit for bit as in the other ports: every pull depends only on
+// the positions before the step, and is added in their order.
+
+import "std/float.vow";
+import "std/simd32.vow";
+
+// Five bodies of eight numbers: position, 0, velocity, 0.
+proc add(
+  a: Array(f64, 40), at: i64, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64,
+  ghost lo: Eq(Bool, 0 <= at, true), ghost hi: Eq(Bool, at <= 32, true)
+) -> Array(f64, 40) {
+  let a = Array.set(f64, 40, a, at, x);
+  let a = Array.set(f64, 40, a, at + 1, y);
+  let a = Array.set(f64, 40, a, at + 2, z);
+  let a = Array.set(f64, 40, a, at + 4, vx *. 365.24);
+  let a = Array.set(f64, 40, a, at + 5, vy *. 365.24);
+  Array.set(f64, 40, a, at + 6, vz *. 365.24)
+}
+
+proc bodies() -> Array(f64, 40) {
+  let a = Array.new(f64, 40, 0.0);
+  let a = add(
+    a, 8, 4.84143144246472090e+00, -1.16032004402742839e+00, -1.03622044471123109e-01,
+    1.66007664274403694e-03, 7.69901118419740425e-03, -6.90460016972063023e-05
+  );
+  let a = add(
+    a, 16, 8.34336671824457987e+00, 4.12479856412430479e+00, -4.03523417114321381e-01,
+    -2.76742510726862411e-03, 4.99852801234917238e-03, 2.30417297573763929e-05
+  );
+  let a = add(
+    a, 24, 1.28943695621391310e+01, -1.51111514016986312e+01, -2.23307578892655734e-01,
+    2.96460137564761618e-03, 2.37847173959480950e-03, -2.96589568540237556e-05
+  );
+  add(
+    a, 32, 1.53796971148509165e+01, -2.59193146099879641e+01, 1.79258772950371181e-01,
+    2.68067772490389322e-03, 1.62824170038242295e-03, -9.51592254519715870e-05
+  )
+}
+
+proc masses() -> Array(f64, 5) {
+  let m = Array.new(f64, 5, 39.47841760435743);
+  let m = Array.set(f64, 5, m, 1, 9.54791938424326609e-04 *. 39.47841760435743);
+  let m = Array.set(f64, 5, m, 2, 2.85885980666130812e-04 *. 39.47841760435743);
+  let m = Array.set(f64, 5, m, 3, 4.36624404335156298e-05 *. 39.47841760435743);
+  Array.set(f64, 5, m, 4, 5.15138902046611451e-05 *. 39.47841760435743)
+}
+
+// Gives the Sun the velocity that makes the momentum of all bodies zero.
+proc settle(b: Array(f64, 40), ref m: Array(f64, 5)) -> Array(f64, 40) {
+  loop (
+    i: i64 = 0, x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, a: Array(f64, 40) = b,
+    ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> Array(f64, 40) {
+    if i < 5 {
+      let mass = Array.get(f64, 5, m, i);
+      continue(
+        i + 1, x +. mass *. Array.get(f64, 40, a, i * 8 + 4),
+        y +. mass *. Array.get(f64, 40, a, i * 8 + 5),
+        z +. mass *. Array.get(f64, 40, a, i * 8 + 6), a
+      )
+    } else {
+      let a = Array.set(f64, 40, a, 4, f64.neg(x) /. 39.47841760435743);
+      let a = Array.set(f64, 40, a, 5, f64.neg(y) /. 39.47841760435743);
+      break(Array.set(f64, 40, a, 6, f64.neg(z) /. 39.47841760435743))
+    }
+  }
+}
+
+fn square(x: f64, y: f64, z: f64) -> f64 { x *. x +. y *. y +. z *. z }
+
+proc energy(ref a: Array(f64, 40), ref m: Array(f64, 5)) -> f64 {
+  loop (i: i64 = 0, e: f64 = 0.0, ghost i_lo: Eq(Bool, 0 <= i, true)) -> f64 {
+    if i < 5 {
+      let x = Array.get(f64, 40, a, i * 8);
+      let y = Array.get(f64, 40, a, i * 8 + 1);
+      let z = Array.get(f64, 40, a, i * 8 + 2);
+      let mass = Array.get(f64, 5, m, i);
+      let v = square(
+        Array.get(f64, 40, a, i * 8 + 4), Array.get(f64, 40, a, i * 8 + 5),
+        Array.get(f64, 40, a, i * 8 + 6)
+      );
+      let rest = loop (
+        j: i64 = i + 1, e: f64 = e +. (0.5 *. mass) *. v, ghost j_lo: Eq(Bool, 0 <= j, true)
+      ) -> f64 {
+        if j < 5 {
+          let d = square(
+            x -. Array.get(f64, 40, a, j * 8), y -. Array.get(f64, 40, a, j * 8 + 1),
+            z -. Array.get(f64, 40, a, j * 8 + 2)
+          );
+          continue(j + 1, e -. (mass *. Array.get(f64, 5, m, j)) /. f64.sqrt(d))
+        } else {
+          break(e)
+        }
+      };
+      continue(i + 1, rest)
+    } else {
+      break(e)
+    }
+  }
+}
+
+// The masses of the first and of the second body of each pair, which are 01 02 03 04 12 13 14 23 24 34.
+proc firsts(ref m: Array(f64, 5)) -> Array(f64, 12) {
+  let a = Array.new(f64, 12, 0.0);
+  let a = Array.set(f64, 12, a, 0, Array.get(f64, 5, m, 0));
+  let a = Array.set(f64, 12, a, 1, Array.get(f64, 5, m, 0));
+  let a = Array.set(f64, 12, a, 2, Array.get(f64, 5, m, 0));
+  let a = Array.set(f64, 12, a, 3, Array.get(f64, 5, m, 0));
+  let a = Array.set(f64, 12, a, 4, Array.get(f64, 5, m, 1));
+  let a = Array.set(f64, 12, a, 5, Array.get(f64, 5, m, 1));
+  let a = Array.set(f64, 12, a, 6, Array.get(f64, 5, m, 1));
+  let a = Array.set(f64, 12, a, 7, Array.get(f64, 5, m, 2));
+  let a = Array.set(f64, 12, a, 8, Array.get(f64, 5, m, 2));
+  Array.set(f64, 12, a, 9, Array.get(f64, 5, m, 3))
+}
+
+proc seconds(ref m: Array(f64, 5)) -> Array(f64, 12) {
+  let a = Array.new(f64, 12, 0.0);
+  let a = Array.set(f64, 12, a, 0, Array.get(f64, 5, m, 1));
+  let a = Array.set(f64, 12, a, 1, Array.get(f64, 5, m, 2));
+  let a = Array.set(f64, 12, a, 2, Array.get(f64, 5, m, 3));
+  let a = Array.set(f64, 12, a, 3, Array.get(f64, 5, m, 4));
+  let a = Array.set(f64, 12, a, 4, Array.get(f64, 5, m, 2));
+  let a = Array.set(f64, 12, a, 5, Array.get(f64, 5, m, 3));
+  let a = Array.set(f64, 12, a, 6, Array.get(f64, 5, m, 4));
+  let a = Array.set(f64, 12, a, 7, Array.get(f64, 5, m, 3));
+  let a = Array.set(f64, 12, a, 8, Array.get(f64, 5, m, 4));
+  Array.set(f64, 12, a, 9, Array.get(f64, 5, m, 4))
+}
+
+// The squares of the lengths of two distances.
+fn squares(a: simd32.f64x4, b: simd32.f64x4) -> simd.f64x2 {
+  let a = simd32.f64x4.mul(a, a);
+  let b = simd32.f64x4.mul(b, b);
+  let x = simd.f64x2.with_lane(simd32.f64x4.lo(a), 1, simd32.f64x4.lane(b, 0));
+  let y = simd.f64x2.with_lane(simd32.f64x4.lo(b), 0, simd32.f64x4.lane(a, 1));
+  let z = simd.f64x2.with_lane(simd32.f64x4.hi(a), 1, simd32.f64x4.lane(b, 2));
+  simd.f64x2.add(simd.f64x2.add(x, y), z)
+}
+
+fn pull(r: simd32.f64x4) -> simd32.f64x4 {
+  simd32.f64x4.div(simd32.f64x4.splat(0.01), simd32.f64x4.mul(r, simd32.f64x4.sqrt(r)))
+}
+
+// How fast `d` pulls the first body of the pair `k` to the second (`at` = k), or the second to the first (`at` = 12 + k).
+fn part(
+  d: simd32.f64x4, ref s: Array(f64, 24), at: i64, ghost lo: Eq(Bool, 0 <= at, true),
+  ghost hi: Eq(Bool, at < 24, true)
+) -> simd32.f64x4 {
+  simd32.f64x4.mul(d, simd32.f64x4.splat(Array.get(f64, 24, s, at)))
+}
+
+fn moved(p: simd32.f64x4, v: simd32.f64x4) -> simd32.f64x4 {
+  simd32.f64x4.add(p, simd32.f64x4.mul(simd32.f64x4.splat(0.01), v))
+}
+
+// Each pair of bodies pulls on both, then every body moves; `steps` times.
+proc run(a: Array(f64, 40), ref m: Array(f64, 5), steps: i64) -> Array(f64, 40) {
+  let first = firsts(m);
+  let second = seconds(m);
+  let p0 = simd32.f64x4.load(40, a, 0);
+  let v0 = simd32.f64x4.load(40, a, 4);
+  let p1 = simd32.f64x4.load(40, a, 8);
+  let v1 = simd32.f64x4.load(40, a, 12);
+  let p2 = simd32.f64x4.load(40, a, 16);
+  let v2 = simd32.f64x4.load(40, a, 20);
+  let p3 = simd32.f64x4.load(40, a, 24);
+  let v3 = simd32.f64x4.load(40, a, 28);
+  let p4 = simd32.f64x4.load(40, a, 32);
+  let v4 = simd32.f64x4.load(40, a, 36);
+  let a = loop (
+    n: i64 = 0, a: Array(f64, 40) = a, s: Array(f64, 24) = Array.new(f64, 24, 0.0),
+    p0: simd32.f64x4 = p0, p1: simd32.f64x4 = p1, p2: simd32.f64x4 = p2, p3: simd32.f64x4 = p3,
+    p4: simd32.f64x4 = p4, v0: simd32.f64x4 = v0, v1: simd32.f64x4 = v1, v2: simd32.f64x4 = v2,
+    v3: simd32.f64x4 = v3, v4: simd32.f64x4 = v4
+  ) -> Array(f64, 40) {
+    if n < steps {
+      let d01 = simd32.f64x4.sub(p0, p1);
+      let d02 = simd32.f64x4.sub(p0, p2);
+      let d03 = simd32.f64x4.sub(p0, p3);
+      let d04 = simd32.f64x4.sub(p0, p4);
+      let d12 = simd32.f64x4.sub(p1, p2);
+      let d13 = simd32.f64x4.sub(p1, p3);
+      let d14 = simd32.f64x4.sub(p1, p4);
+      let d23 = simd32.f64x4.sub(p2, p3);
+      let d24 = simd32.f64x4.sub(p2, p4);
+      let d34 = simd32.f64x4.sub(p3, p4);
+      let q0 = pull(simd32.f64x4.join(squares(d01, d02), squares(d03, d04)));
+      let q1 = pull(simd32.f64x4.join(squares(d12, d13), squares(d14, d23)));
+      let r = squares(d24, d34);
+      let q2 = simd.f64x2.div(simd.f64x2.splat(0.01), simd.f64x2.mul(r, simd.f64x2.sqrt(r)));
+      let s = simd32.f64x4.store(24, s, 0, simd32.f64x4.mul(simd32.f64x4.load(12, second, 0), q0));
+      let s = simd32.f64x4.store(24, s, 4, simd32.f64x4.mul(simd32.f64x4.load(12, second, 4), q1));
+      let s = simd.f64x2.store(24, s, 8, simd.f64x2.mul(simd.f64x2.load(12, second, 8), q2));
+      let s = simd32.f64x4.store(24, s, 12, simd32.f64x4.mul(simd32.f64x4.load(12, first, 0), q0));
+      let s = simd32.f64x4.store(24, s, 16, simd32.f64x4.mul(simd32.f64x4.load(12, first, 4), q1));
+      let s = simd.f64x2.store(24, s, 20, simd.f64x2.mul(simd.f64x2.load(12, first, 8), q2));
+      let v0 = simd32.f64x4.sub(v0, part(d01, s, 0));
+      let v1 = simd32.f64x4.add(v1, part(d01, s, 12));
+      let v0 = simd32.f64x4.sub(v0, part(d02, s, 1));
+      let v2 = simd32.f64x4.add(v2, part(d02, s, 13));
+      let v0 = simd32.f64x4.sub(v0, part(d03, s, 2));
+      let v3 = simd32.f64x4.add(v3, part(d03, s, 14));
+      let v0 = simd32.f64x4.sub(v0, part(d04, s, 3));
+      let v4 = simd32.f64x4.add(v4, part(d04, s, 15));
+      let v1 = simd32.f64x4.sub(v1, part(d12, s, 4));
+      let v2 = simd32.f64x4.add(v2, part(d12, s, 16));
+      let v1 = simd32.f64x4.sub(v1, part(d13, s, 5));
+      let v3 = simd32.f64x4.add(v3, part(d13, s, 17));
+      let v1 = simd32.f64x4.sub(v1, part(d14, s, 6));
+      let v4 = simd32.f64x4.add(v4, part(d14, s, 18));
+      let v2 = simd32.f64x4.sub(v2, part(d23, s, 7));
+      let v3 = simd32.f64x4.add(v3, part(d23, s, 19));
+      let v2 = simd32.f64x4.sub(v2, part(d24, s, 8));
+      let v4 = simd32.f64x4.add(v4, part(d24, s, 20));
+      let v3 = simd32.f64x4.sub(v3, part(d34, s, 9));
+      let v4 = simd32.f64x4.add(v4, part(d34, s, 21));
+      continue(
+        n + 1, a, s, moved(p0, v0), moved(p1, v1), moved(p2, v2), moved(p3, v3), moved(p4, v4), v0,
+        v1, v2, v3, v4
+      )
+    } else {
+      Array.drop(f64, 24, s);
+      let a = simd32.f64x4.store(40, a, 0, p0);
+      let a = simd32.f64x4.store(40, a, 4, v0);
+      let a = simd32.f64x4.store(40, a, 8, p1);
+      let a = simd32.f64x4.store(40, a, 12, v1);
+      let a = simd32.f64x4.store(40, a, 16, p2);
+      let a = simd32.f64x4.store(40, a, 20, v2);
+      let a = simd32.f64x4.store(40, a, 24, p3);
+      let a = simd32.f64x4.store(40, a, 28, v3);
+      let a = simd32.f64x4.store(40, a, 32, p4);
+      let a = simd32.f64x4.store(40, a, 36, v4);
+      break(a)
+    }
+  };
+  Array.drop(f64, 12, first);
+  Array.drop(f64, 12, second);
+  a
+}
+
+proc main() -> i64 {
+  let m = masses();
+  let a = settle(bodies(), m);
+  std.print_line(float.to_fixed(energy(a, m), 9));
+  let a = run(a, m, 5000000);
+  std.print_line(float.to_fixed(energy(a, m), 9));
+  Array.drop(f64, 40, a);
+  Array.drop(f64, 5, m);
+  0
+}

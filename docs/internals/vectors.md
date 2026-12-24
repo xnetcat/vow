@@ -114,6 +114,23 @@ Every processor has NEON, so there is one version and no test for it. For lanes 
 build --no-simd` a module does not contain any of its instructions. A vector loop is a
 function of its own in the module, which engines compile to fast code after a few calls.
 
+## Vectors of the program
+
+`std/simd.vow` and `std/simd32.vow` declare builtins that lower to `PrimOp::Simd` (`crates/ir/src/simd.rs`, which defines each operation lane by
+lane) on values of the types `Ty::V128` and `Ty::V256`. There are three ways to run it, and `crates/backend/tests/simd.rs` compares them for every
+operation on numbers at the edges, and on random programs:
+
+- the interpreter runs the definition (`simd/meaning.rs`);
+- `simd/scalar.rs` rewrites a program into one without vectors, in which each is two or four numbers of 64 bits. That is what
+  runs with `--no-opt`, with `--no-simd`, and where accesses are checked;
+- `simd/lanewise.rs` turns the operations into `Inst::Lanes` of `mir.rs`, whose meaning is `Lanewise`. What a target lacks is put
+  together from what it has there, once for all targets; `x86opt/lanes.rs`, `a64opt/lanes.rs` and `wasmopt/lanes.rs` write the instructions.
+
+On x86-64 a function with vectors has two bodies, for SSE2 and for AVX2, behind one entry that looks at a byte which the start of the
+program sets. Only the second has registers of 32 bytes; elsewhere a `V256` is two of 16. Registers are assigned as for pairs.
+
+A load gets its proof in the front end and loses it there: the back end sees an address, and knows only that all 16 or 32 bytes may be read.
+
 ## Straight-line code
 
 `crates/backend/src/slp.rs` puts two values of 64 bits into one register. A pair is a value of the

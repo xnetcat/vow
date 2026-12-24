@@ -3,7 +3,8 @@
 The compiler turns loops into vector loops on its own: there is nothing to write, and
 nothing a program can see but the time it takes. `--no-opt` leaves it out, as it does all
 of the optimiser. This file says which loops qualify and describes the arrays `I32s`, `I16s` and
-`F32s`, whose declarations are listed at the end of [`LANGUAGE.md`](LANGUAGE.md). Why the results
+`F32s`, whose declarations are listed at the end of [`LANGUAGE.md`](LANGUAGE.md). Where that is not enough,
+as in a search for a word, a program can [name the vectors itself](#vectors-that-a-program-names). Why the results
 are the same bit for bit, and how it is built, is in [`internals/vectors.md`](internals/vectors.md).
 
 ## Which loops
@@ -198,6 +199,128 @@ bytes widened on the way. Where the program knows that 32 bits are enough and sa
 twice as many are added at once: `i64.and(sum + x * y, 4294967295)`, as C does with a sum
 of the type `uint32_t`. What the mask cuts off is cut off, in both languages.
 
+## Vectors that a program names
+
+`std/simd.vow` has vectors of 16 bytes and `std/simd32.vow` the same ones of 32:
+
+| 16 bytes | 32 bytes | lanes | loaded from and stored to |
+|---|---|---|---|
+| `simd.u8x16` | `simd32.u8x32` | numbers from 0 to 255 | `Bytes(n)`; loaded from a `Str`, too (`load_str`) |
+| `simd.i16x8` | `simd32.i16x16` | whole numbers of 2 bytes with a sign | `I16s(n)` |
+| `simd.i32x4` | `simd32.i32x8` | of 4 bytes | `I32s(n)` |
+| `simd.i64x2` | `simd32.i64x4` | of 8 bytes | `Array(i64, n)` |
+| `simd.f32x4` | `simd32.f32x8` | floats of 4 bytes | `F32s(n)` |
+| `simd.f64x2` | `simd32.f64x4` | floats of 8 bytes | `Array(f64, n)` |
+
+A vector is a value like an `i64`: it is copied, and can be an argument, a result, a field, a loop variable, an element of an
+`Array` or a `vec.Vec`, and what a thread is given. There is no literal and no `==` for it.
+
+A load and a store ask for a proof that the vector lies in the array, from its first lane to its last, and `lane(v, k)` and
+`with_lane(v, k, x)` that there is a lane `k`. Mostly `auto` finds it, and there is no check when the program runs:
+
+```vow
+import "std/simd.vow";
+
+// How many bits of `x` are 1.
+proc ones(x: i64) -> i64 {
+  loop (x: i64 = x, k: i64 = 0) -> i64 {
+    if x == 0 { break(k) } else { continue(i64.and(x, x - 1), k + 1) }
+  }
+}
+
+// How many bytes of `a` are `b`.
+proc count(n: i64, ref a: Bytes(n), b: i64) -> i64 {
+  let wanted = simd.u8x16.splat(b);
+  loop (i: i64 = 0, found: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i <= n - 16 {
+      let same = simd.u8x16.eq(simd.u8x16.load(n, a, i), wanted);
+      continue(i + 16, found + ones(simd.u8x16.bits(same)))
+    } else if i < n {
+      continue(i + 1, if Bytes.get(n, a, i) == b { found + 1 } else { found })
+    } else {
+      break(found)
+    }
+  }
+}
+
+// prints: 48
+proc main() -> i64 {
+  let a = Bytes.new(50, 'a');
+  let a = Bytes.set(50, a, 0, 'b');
+  let a = Bytes.set(50, a, 49, 'b');
+  io.print_i64(count(50, a, 'a'));
+  Bytes.drop(50, a);
+  0
+}
+```
+
+A load that begins in the array and may end behind it is refused. The message has numbers for which that happens, here
+`i = 0, n = 1`:
+
+```vow-error
+// expect: E2035
+import "std/simd.vow";
+
+fn first(n: i64, ref a: Bytes(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> i64 {
+  simd.u8x16.lane(simd.u8x16.load(n, a, i), 0)
+}
+```
+
+### What the functions do
+
+Lane 0 is the one that comes from the lowest address, on every target. All names have the type in front, as in
+`simd.u8x16.eq`.
+
+| Function | For | Result |
+|---|---|---|
+| `load(n, ref a, i)`, `store(n, a, i, v)` | all | The lanes are the elements from `i` on. `store` consumes the array and gives it back. `i` can be any place, not only a multiple of the lanes. |
+| `splat(x)` | all | `x` in every lane: its low bits, or `x` rounded to the format of the lane |
+| `lane(v, k)`, `with_lane(v, k, x)` | all | the number in lane `k`; `v` with `x` in lane `k`, as `splat` has it |
+| `add`, `sub`, `mul` | all; no `mul` for `u8` and `i64` | lane by lane; whole numbers keep the low bits |
+| `add_sat`, `sub_sat` | `u8`, `i16` | the nearest number that fits the lane |
+| `div`, `sqrt`, `neg`, `abs` | floats | as the scalar operations, in the format of the lane |
+| `min`, `max` | all but `i64` | for floats as `f64.min` and `f64.max`, so NaN if one is NaN |
+| `eq`, `lt`, and `le` for floats | all | a mask: all bits of a lane are 1 where it holds, else 0. For floats the mask has whole numbers of the same size as lanes. With a NaN nothing holds. |
+| `select(mask, a, b)` | all | the lane of `a` where the highest bit of the lane of `mask` is 1, else that of `b` |
+| `and`, `or`, `xor`, `not` | whole numbers | bit by bit |
+| `shl`, `shr_u`, `shr_s` | whole numbers; `shr_s` for `i16` and `i32` | all lanes by the same count, taken modulo the bits of a lane. `shr_u` fills with zeros, `shr_s` with the sign. |
+| `bits(v)` | whole numbers | an `i64` whose bit `k` is the highest bit of lane `k` |
+| `shuffle(v, at)` | `u8` | `v[at[k]]` in lane `k`, or 0 where `at[k]` is above 15 |
+| `narrow(a, b)` | `u8`, `i16`, `f32` | the lanes of `a` and then those of `b`, which are twice as large: the nearest number that fits, or the float rounded |
+| `widen_lo(v)`, `widen_hi(v)` | `i16`, `i32`, `i64`, `f64` | the lower or the upper half of lanes that are half as large |
+| `bytes(v)`, `of_bytes(v)` | `i16`, `i32`, `i64` | the same bits as `u8` lanes, the lowest byte of a number first, and back |
+| `i64x2.make(a, b)`, `f32x4.of_ints(v)` | | two numbers; the floats nearest to those of an `i32x4` |
+| `lo(v)`, `hi(v)`, `join(lo, hi)` | 32 bytes | the halves |
+
+With 32 bytes, `shuffle`, `narrow`, `widen_lo` and `widen_hi` do in each half what they do with 16: nothing goes from one half
+to the other. `bits` has all lanes in a row.
+
+### What a program can rely on
+
+- **It stays in its arrays.** That is proved, like every index.
+- **The results are the same everywhere**, bit for bit, but for which NaN a NaN is. The interpreter, the scalar code of `--no-opt` and
+  `--no-simd`, and the instructions of each target are compared with one another by tests, on edge cases for every function and on
+  random programs.
+- **Nothing is known in proofs about what is in a vector.** There are no laws about these functions. So a place that comes out
+  of `bits` has to be tested once before it is an index (`if at < n`), which costs next to nothing beside the search, and that a
+  search finds the first place is tested and not proved. The 295 functions and 12 types are [trusted](../README.md#what-is-trusted) to do
+  what the table says.
+
+### What it becomes
+
+| Target | 16 bytes | 32 bytes |
+|---|---|---|
+| x86-64 with AVX2 | one instruction for nearly all | the same |
+| x86-64 without | SSE2: some take two to six instructions, and `shuffle` a loop over the lanes | two times 16 |
+| ARM64 | NEON | two times 16 |
+| WebAssembly | `simd128` | two times 16 |
+| WebAssembly with `--no-simd` | numbers in ordinary registers | the same |
+
+A function with vectors is compiled two times for x86-64, and its first instruction picks the one for the processor. So the
+program runs on every x86-64, and there is no option for it. Without AVX2, a search that needs `shuffle` can be slower than one
+byte at a time; in the library only that for several words (`std/search.vow`) does. `--no-opt`, and a program with `axiom`s of its
+own, whose accesses are checked when it runs, have no vector instructions.
+
 ## What it brings
 
 `bench/RESULTS.md` ("Vector instructions") has all programs against clang and Rust. The loops over
@@ -224,8 +347,41 @@ time without vectors.) The check for UTF-8 is not a loop that qualifies and stay
 `text.contains`, which starts a comparison at every byte, ends nearly all of them in the first turn
 and gains nothing.
 
+Programs with vectors of their own (cycles, least of eight runs on the busy machine of `bench/RESULTS.md`):
+
+| | without | with | clang `-O3` | with `-march=native` |
+|---|---:|---:|---:|---:|
+| `nbody`: a place is one vector, four square roots at once | 1,009 M | 718 M | 915 M | 737 M |
+| `json`: strings are scanned 16 bytes at a time instead of 8 | 525 M | 439 M | 477 M | 499 M |
+| `mandelbrot`: 8 points at a time instead of 16 in a loop | 164 M | 160 M | 266 M | 145 M |
+
+These are `bench/apps/*/*.simd.vow` against the tuned ports of Vow and C, which have no intrinsics. In `mandelbrot` the compiler finds
+the same vectors itself; naming them only makes the program a quarter shorter. `wordcount` got no faster (149 M and 155 M) and has no such port: its
+words are short, and its time goes into the table.
+
+In the library, `std/search.vow` looks for a word in 0.2 cycles for each byte and for several words in 0.5 to 0.8.
+`std/regex.vow` looks for the words that every match must have and reads only what is around them, and `std/json.vow` goes
+over strings and white space with vectors. Cycles for each byte of 4 MB of C headers:
+
+| Expression | before | now |
+|---|---:|---:|
+| `kmalloc` | 12.9 | 0.21 |
+| `(?i)spinlock` | 12.4 | 0.30 |
+| `[a-z]+_lock\(` | 12.4 | 0.30 |
+| `unlikely\|likely\|barrier` | 13.1 | 0.41 |
+| `\bint\b` | 13.1 | 2.2 |
+| `struct\s+device\s*\*` | 12.4 | 3.1 |
+| `^#define\s+\w+` | 13.0 | 13.8 |
+| `[A-Z][a-z]+ [A-Z][a-z]+` | 13.1 | 14.5 |
+| `[0-9]+` | 24.6 | 25.9 |
+
+The last three have no word to look for, or one that is everywhere, and pay a little for the attempt. Reading 8 MB of JSON takes 24% fewer cycles
+than before. [`examples/tools`](../examples/tools/README.md) has a `grep` and a `jq` that are made of this, measured against ripgrep and jq.
+
 ## Limits
 
+- **Vectors that a program names** are the subset above: no table of 32 bytes, no gather and scatter, no masks of AVX-512, no
+  product of `u8` or `i64` lanes, no fused multiply-add, whose result is another one than that of two operations.
 - **Sums of floats** stay scalar, as in C without `-ffast-math`. A program that may add up in
   another order can keep 16 sums in an array and add 16 elements to them in an inner loop,
   which is a vector loop. For an array of 4,096 numbers that took half the time of one sum.

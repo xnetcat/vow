@@ -49,7 +49,8 @@ quick mode: `c-tuned` (clang -O3), `c-native` (the same file with `-march=native
 measures a library, it is the plain port, and the output says so. `c-wasm` is the C port
 compiled by clang for Wasm with the small C library in `wasm/`, under Node like `vow-wasm`.
 Not in the quick mode either: `vow-tuned` and `vow-tuned-wasm` (`NAME.tuned.vow`, with the ideas of the tuned C
-port and every proof checked), and for vector instructions `c-O3-native` (the plain C port with clang `-O3 -march=native`), and
+port and every proof checked), `vow-simd` (`NAME.simd.vow` for `nbody`, `mandelbrot` and `json`, with the vectors of
+`std/simd.vow` and `std/simd32.vow`, which the other tuned ports do without), and for vector instructions `c-O3-native` (the plain C port with clang `-O3 -march=native`), and
 `c-wasm-simd` and `c-tuned-wasm` (the plain and the tuned C port for Wasm with clang
 `-O3 -msimd128`).
 

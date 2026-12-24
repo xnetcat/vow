@@ -30,6 +30,8 @@ The first version that is meant to be published.
 - Recursion under a constructor, `cons(x, f(rest))`, is a loop on every target, with or without the optimiser.
 - An optimiser for all targets, tested against a reference interpreter, with loops turned into
   vector instructions (SSE2 and AVX2, NEON, `simd128`) and straight-line code computed two numbers at a time.
+- Vectors that a program names: `std/simd.vow` (16 bytes) and `std/simd32.vow` (32), whose loads and stores are proved to be inside their
+  arrays. On x86-64 one program has the code for processors with and without AVX2. The results are the same on every target.
 - `vow check`, `build`, `run`, `test`, `fmt`, `expand`, and packages from paths or git commits, locked by
   SHA-256. Checked declarations are cached.
 - `vow lsp`, a language server, with an extension for VS Code and setups for other editors, and
@@ -39,6 +41,8 @@ The first version that is meant to be published.
 
 - Strings, arrays, narrow arrays, vectors, lists, hash maps with a secret per process, sorting.
 - Queues, heaps, sets and ordered maps; big whole numbers, decimal numbers, calendar dates.
+- `std/search.vow`: words and bytes in a text, 32 places at once. `std/regex.vow` looks with it for the words that every match must have,
+  which makes such expressions 20 to 60 times as fast, and `std/json.vow` goes over strings and white space with vectors.
 - Regular expressions in linear time, URLs, base64, CSV, gzip, UUIDs, versions, paths, logs, command lines with `--help`.
 - Markdown as on GitHub, to a tree, to HTML that is safe for texts from others, and to plain text (`std/md.vow`).
 - The shortest list of changes between two sequences or texts, with a proof that it leads from the one to the other, and patches in
@@ -50,6 +54,8 @@ The first version that is meant to be published.
   workers of the browser, Node, Bun or Deno. `std/shared.vow`: a value that several threads use in turn, and
   `http.serve_with`, a server whose threads each have a state.
 - A page in the browser and its server from one program.
+- `examples/tools`: `vgrep`, which prints what ripgrep prints, and `vjq`, which prints what jq prints, with measurements against both
+  (`bench/tools`).
 
 ### Around it
 

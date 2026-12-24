@@ -22,10 +22,10 @@ APPS_DIR = os.path.join(BENCH, "apps")
 APPS = ["sieve", "matmul", "json", "wordcount", "vm", "trees", "queens", "life", "editdist", "path",
         "nbody", "mandelbrot", "wc", "maps", "sorting", "blur", "saxpy"]
 LANGS = ["vow", "vow-wasm", "c-O2", "c-O3", "c-tuned", "c-native", "gcc-O2", "rust", "rust-tuned", "cs", "node", "bun", "deno",
-         "python", "c-wasm", "vow-tuned", "c-O3-native", "vow-tuned-wasm", "c-wasm-simd", "c-tuned-wasm"]
+         "python", "c-wasm", "vow-tuned", "c-O3-native", "vow-tuned-wasm", "c-wasm-simd", "c-tuned-wasm", "vow-simd"]
 # The tuned ports: NAME.EXT where there is one, else the plain port.
 TUNED = {"vow-tuned": "tuned.vow", "vow-tuned-wasm": "tuned.vow", "rust-tuned": "tuned.rs", "c-tuned": "tuned.c",
-         "c-native": "tuned.c", "c-tuned-wasm": "tuned.c"}
+         "c-native": "tuned.c", "c-tuned-wasm": "tuned.c", "vow-simd": "simd.vow"}
 QUICK_LANGS = ["vow", "vow-wasm", "c-O2", "rust", "node"]
 REFERENCE = "c-O2"
 MACOS = sys.platform == "darwin"
@@ -91,6 +91,7 @@ FLAGS = {
     "python": "python3 -I",
     "c-wasm": "clang -O2 --target=wasm32 -mbulk-memory, wasm/libc.c; node run_wasm.mjs",
     "vow-tuned": f"vow build --target {NATIVE} --no-cache, NAME.tuned.vow (NAME.vow where there is none)",
+    "vow-simd": f"vow build --target {NATIVE} --no-cache, NAME.simd.vow (NAME.vow where there is none)",
     "c-O3-native": "clang -O3 -march=native",
     "vow-tuned-wasm": "vow build --target wasm --no-cache, NAME.tuned.vow (NAME.vow where there is none); node run_wasm.mjs",
     "c-wasm-simd": "clang -O3 --target=wasm32 -mbulk-memory -msimd128, wasm/libc.c; node run_wasm.mjs",
@@ -177,7 +178,7 @@ def build(app, lang, out, arguments):
     binary = os.path.join(directory, app)
     command = None
     size = None
-    if lang in ("vow", "vow-tuned"):
+    if lang in ("vow", "vow-tuned", "vow-simd"):
         command = [VOW, "build", port(app, lang, "vow"), "--target", NATIVE, "--no-cache", "-o", binary]
         run = [binary]
     elif lang in ("vow-wasm", "vow-tuned-wasm"):

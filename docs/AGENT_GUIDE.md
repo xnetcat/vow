@@ -424,6 +424,7 @@ A byte is `Str.byte(s, i)` (0..255) for `0 <= i < Str.len(s)`; `'x'` literals co
 |---|---|---|
 | `Array(T, n)` | size known | `n` is in the type; `T` copyable; `Array.new(T, n, fill)`, `get`, `set` (consumes, returns) |
 | `Bytes(n)` | byte buffers | like `Array`, one byte each; `I32s`, `I16s`, `F32s` are narrower number arrays |
+| `simd.u8x16`, `simd32.f64x4`, .. | many numbers at once | `std/simd.vow`: `simd.u8x16.load(n, a, i)` needs `i <= n - 16`; `eq`, `bits`, .. ([`VECTORS.md`](VECTORS.md)) |
 | `vec.Vec(T)` | growable, any `T` | `std/vec.vow`; `push`, `pop`, `at`, `swap`, `set` (copyable `T`) |
 | `map.Map(V)` | keys `Str` | `std/map.vow`; `intmap.Map(V)` (`std/intmap.vow`) for `i64` keys |
 | `ordmap.Map(K, V, le)` | any keys, in order | `std/ordmap.vow`; the comparison `le` is part of the type, as in `heap.Heap(T, le)` |
@@ -693,8 +694,7 @@ JSON is `std/json.vow`; a server for the page is `std/site.vow`. All of it: [`WE
 calls inside the arguments come first). A branch may not use an earlier result, not even a proof through `auto`,
 and what one borrows no other consumes. `spawn f(owned, args);` starts a `proc` that returns `Unit` and does not
 wait. Threads talk over channels (`std/chan.vow`) or use one value in turn (`std/shared.vow`); `std/par.vow` has
-parallel folds, maps and sorting. Deadlock is possible: never use a cell inside a `shared.use` of the same cell, and
-take several in one order.
+parallel folds, maps and sorting. To avoid deadlock, use no cell inside a `shared.use` of itself, and take several in one order.
 
 All of it works in WebAssembly, too: threads are workers. There `par let` alone runs in order unless the program is built with
 `--threads`; `spawn` and channels need no flag. From JavaScript call `await app.main()` and `await app.call("name", ..)`: an
@@ -802,7 +802,7 @@ float,math float.print to_str to_fixed parse;  math.exp log pow sin cos atan2 pi
 ```
 
 These have a table of their functions and an example each in [`LIBRARY.md`](LIBRARY.md): `deque`, `heap`, `set`, `intset`,
-`ordmap` (containers); `encoding` (hex, base64), `url`, `regex`, `csv`, `toml`, `md` (Markdown), `diff`, `gzip`; `bigint`,
+`ordmap` (containers); `encoding` (hex, base64), `url`, `regex`, `search` (words), `csv`, `toml`, `md` (Markdown), `diff`, `gzip`; `bigint`,
 `decimal`, `calendar` (numbers and dates); `args` (command lines with `--help`), `log`, `path`, `uuid`, `semver` (programs).
 
 **Axioms and laws.** The check report names `axioms used` (your own assumptions: aim for none, a false one proves

@@ -422,6 +422,8 @@ is. So there is nothing that looks ahead or back, and no `\1`. The first lines o
 | `regex.captures(r, s, from)` | The groups of a match, two positions for each; -1 for a group without a part in it. |
 | `regex.group(s, g, k)`, `regex.group_number(r, name)` | The text of group `k`; the number of the group with a name. |
 | `regex.fold(A, r, s, start, f)` | Goes through all matches with their groups. |
+| `regex.each(A, r, s, start, f)` | Goes through the matches without their groups, which is faster: `f(acc, s, from, to)` gives `regex.On.on(A, acc, next)`, and `next` is where the search goes on; -1 ends it. |
+| `regex.compile_with(p, fold, lines)` | As `compile`; with `fold` small and capital letters are the same, with `lines` a match is within one line and `^` and `$` are its ends. |
 | `regex.replace(r, s, by)`, `regex.replace_by(r, s, f)` | Replaces all matches: `by` can have `$1`, `${name}`, `$0` and `$$`; `f` appends what it wants. |
 | `regex.split(r, s)`, `regex.escape(s)` | What stands between the matches; an expression for `s` itself. |
 
@@ -456,6 +458,47 @@ proc main() -> i64 {
 ```
 
 `examples/links.vow` finds the links in a text and writes others.
+
+If every match has one of a few words in it, as those of `[a-z]+_(get|put)` have, the words are found with vectors and only what is
+around them is read, which is 20 to 60 times as fast ([numbers](VECTORS.md#what-it-brings)). So a word in an expression makes it fast,
+also in the middle, and with `(?i)`.
+
+### `std/search.vow`
+
+Words and bytes in a text, 32 places at once, with [vectors](VECTORS.md). `text.find` needs no preparation and is
+right for a few searches in short texts.
+
+| Function | What it does |
+|---|---|
+| `search.word(w, fold)` | A search for one word. With `fold` the letters `A` to `Z` are the same as `a` to `z`. |
+| `search.words(v, fold)` | One search for all words of a `vec.Vec(Str)`, up to a few dozen. |
+| `search.find(x, s, from)` | The first place from `from` on where one of the words stands, or `none`. Which one it is, it does not say. |
+| `search.free(x)` | Frees the search. |
+| `search.byte(s, a, from)`, `search.any_byte(s, a, b, c, from)` | The first place with the byte `a`; with one of three. |
+| `search.count(s, a, from, to)` | How often the byte `a` is there. |
+
+```vow
+import "std/search.vow";
+
+// prints: 13
+// prints: 5
+proc main() -> i64 {
+  let s = "a plain hay, needles in hay";
+  let words = vec.push(Str, vec.push(Str, vec.new(Str), "needle"), "pin");
+  let x = search.words(words, true);
+  match search.find(x, s, 0) {
+    some(at) => io.print_i64(at),
+    none => std.print_line("nothing"),
+  }
+  io.print_i64(search.count(s, ' ', 0, Str.len(s)));
+  search.free(x);
+  Str.drop(s);
+  0
+}
+```
+
+A word of `m` bytes can take `m` steps at each place of a text that is made for it, so for words that come from outside use
+`regex.escape` and a regular expression, whose time is linear for every text.
 
 ### `std/csv.vow`
 
