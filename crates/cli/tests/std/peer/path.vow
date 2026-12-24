@@ -1,0 +1,48 @@
+import "cases.vow";
+import "std/path.vow";
+
+fn yes(b: Bool) -> Str { if b { "yes" } else { "no" } }
+
+fn answer(ref op: Str, a: Str, b: Str) -> Str {
+  let r = if Str.eq(op, "normal") {
+    path.normal(a)
+  } else {
+    if Str.eq(op, "join") {
+      path.join(a, b)
+    } else {
+      if Str.eq(op, "resolve") {
+        path.resolve(a, b)
+      } else {
+        if Str.eq(op, "name") {
+          path.name(a)
+        } else {
+          if Str.eq(op, "parent") {
+            path.parent(a)
+          } else {
+            if Str.eq(op, "extension") {
+              path.extension(a)
+            } else {
+              if Str.eq(op, "stem") {
+                path.stem(a)
+              } else {
+                if Str.eq(op, "local") {
+                  yes(path.is_local(a))
+                } else {
+                  match path.relative(a, b) {
+                    none => "none",
+                    some(s) => s,
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  };
+  let _ = Str.drop(a);
+  let _ = Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

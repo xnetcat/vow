@@ -69,6 +69,9 @@ pub const STD_MODULES: &[(&str, &str)] = &[
     ("decimal.vow", include_str!("../../../std/decimal.vow")),
     ("csv.vow", include_str!("../../../std/csv.vow")),
     ("log.vow", include_str!("../../../std/log.vow")),
+    ("path.vow", include_str!("../../../std/path.vow")),
+    ("uuid.vow", include_str!("../../../std/uuid.vow")),
+    ("semver.vow", include_str!("../../../std/semver.vow")),
 ];
 /// The first path segment reserved for the standard library.
 pub const STD_PREFIX: &str = "std";

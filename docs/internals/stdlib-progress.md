@@ -3,10 +3,10 @@
 For whoever goes on with the branch. Deleted when everything is done.
 
 **Done** (code, tests in `crates/cli/tests/std/`, run by `crates/cli/tests/stdlib.rs`): deque, heap, set, intset, ordmap,
-encoding, url, args, regex, bigint, decimal, csv, log; each with its part of `docs/LIBRARY.md`.
+encoding, url, args, regex, bigint, decimal, csv, log, path, uuid, semver; each with its part of `docs/LIBRARY.md`.
 
-**Next**, in this order: path,
-uuid, semver; gzip; calendar; benchmarks (`bench/apps/NAME`, Vow and Rust).
+**Next**, in this order:
+gzip; calendar; benchmarks (`bench/apps/NAME`, Vow and Rust).
 
 `crates/cli/tests/std/peer/NAME.{vow,mjs}` compares a module with Node on random and damaged input (`peers!` in the harness).
 
@@ -55,3 +55,7 @@ bigint against `num-bigint`: product 0.9, of 300000 bits 1.7, quotient 1.2, to t
 - A `fn` that takes a result apart and builds it again (`let at(j) = f(.., i + 1); At.at(from, end, j)`) is no tail call,
   so that its stack grows with the input: 600 kB of hostile input ended a program for WebAssembly with "Maximum call
   stack size exceeded", and nothing warns of it. The way out is a ghost parameter for the start (`url.up_to_from`).
+- `auto` does not open a small predicate that is not recursive (`fn within(i: i64, n: i64) -> Bool { 0 <= i && i <= n }`), so
+  the bounds of every function of a kernel are written out in full, again and again.
+- `i64.and(a, -61441)` (a mask with a hole) and `i64.shr_u(a, 52)` of an `a` that may be negative tell `auto` nothing about the
+  bits: `std/uuid.vow` puts the version between two masks without a hole instead, and that is proved.

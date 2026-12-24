@@ -649,6 +649,84 @@ proc main() -> i64 {
 }
 ```
 
+### `std/path.vow`
+
+Names of files as text; nothing here looks at the disk.
+
+| Function | What it does |
+|---|---|
+| `path.normal(p)` | The shortest path that means the same: `a/c` for `a/./b//../c/`. |
+| `path.join(dir, name)`, `path.resolve(dir, p)` | `name` under `dir`. `resolve` leaves an absolute `p` as it is, `join` does not. |
+| `path.is_local(p)` | Whether `p`, joined to a directory, stays in it. Ask this for a name that comes from elsewhere. |
+| `path.name(p)`, `path.parent(p)` | `c.txt` and `/a/b` of `/a/b/c.txt`. |
+| `path.stem(p)`, `path.extension(p)`, `path.with_extension(p, e)` | `a.tar` and `.gz` of `a.tar.gz`. |
+| `path.relative(from, to)` | The way from one directory to another, or none. |
+
+```vow
+import "std/path.vow";
+
+// prints: /srv/files/a.txt
+// prints: refused
+proc serve(ref name: Str) -> Unit {
+  if path.is_local(name) { std.print_line(path.join("/srv/files", name)) } else { std.print_line("refused") }
+}
+
+proc main() -> i64 {
+  serve("./x/../a.txt");
+  serve("x/../../secret");
+  0
+}
+```
+
+### `std/uuid.vow`
+
+| Function | What it does |
+|---|---|
+| `uuid.v4()`, `uuid.v7()` | A random identifier, and one that sorts by the time it was made at: `ok(id)` or `error(code)`. |
+| `uuid.of_random(a, b)`, `uuid.of_time(ns, b)` | The same from given bits, for tests. |
+| `uuid.text(id)`, `uuid.parse(s)` | The 36 characters. |
+| `uuid.eq(a, b)`, `uuid.compare(a, b)`, `uuid.version(id)`, `uuid.milliseconds(id)` | What two of them, and one of them, tell. |
+
+```vow
+import "std/uuid.vow";
+
+// prints: 017f22e2-79b0-7000-8000-00000000002a
+// prints: 36
+proc main() -> i64 {
+  std.print_line(uuid.text(uuid.of_time(1645557742000000000, 42)));
+  let ok(id) = uuid.v4() else { error(code) => code };
+  let s = uuid.text(id);
+  io.print_i64(Str.len(s));
+  Str.drop(s);
+  0
+}
+```
+
+### `std/semver.vow`
+
+`semver.parse(s)`, `semver.text(v)`, `semver.compare(a, b)` and `semver.free(v)`: versions such as `1.4.0-beta.2+linux` by the
+rules of Semantic Versioning 2.0.0, with the fields `major`, `minor`, `patch`, `pre` and `build`. There are no ranges such as
+`^1.2`.
+
+```vow
+import "std/semver.vow";
+
+// prints: -1
+proc main() -> i64 {
+  let some(a) = semver.parse("1.4.0-beta.2") else { none => 1 };
+  let some(b) = semver.parse("1.4.0-beta.11") else {
+    none => {
+      semver.free(a);
+      1
+    },
+  };
+  io.print_i64(semver.compare(a, b));
+  semver.free(a);
+  semver.free(b);
+  0
+}
+```
+
 ## 7. Limits
 
 - A key in a map, and an element that `sort` compares, is compared by the function that is
