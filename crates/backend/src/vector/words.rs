@@ -23,7 +23,8 @@ pub(super) fn known(v: &Version) -> bool {
     let has = |i: &Vi| match i.op {
         Vop::Copy | Vop::Const(_) | Vop::Mul64 | Vop::MulAdd | Vop::And | Vop::Or | Vop::Xor | Vop::AndNot => true,
         Vop::Swap | Vop::ShrBytes(8) | Vop::Blend | Vop::Load(8 | 16) | Vop::Store(16) => true,
-        Vop::Splat(l, _) | Vop::SoFar(l, _) | Vop::LoadLane(l, _) | Vop::LoadExtend { to: l, .. } | Vop::Best { lane: l, .. } => l == Lane::W8,
+        Vop::Splat(l, _) | Vop::SoFar(l, _) | Vop::LoadLane(l, _) | Vop::LoadExtend { to: l, .. } => l == Lane::W8,
+        Vop::Best { lane, signed, .. } => signed && lane == Lane::W8,
         Vop::Add(l) | Vop::Sub(l) | Vop::Shl(l, _) | Vop::ShrU(l, _) | Vop::ShrS(l, _) => l == Lane::W8,
         Vop::Eq(l) | Vop::Greater(l) | Vop::GreaterU(l) => l == Lane::W8,
         Vop::Out(o) => o.lane == Lane::W8,
@@ -98,13 +99,8 @@ impl Gen<'_> {
             Vop::Eq(_) => lanes(&|d, a, b, _| mask(Cc::Eq, d, a, b)),
             Vop::Greater(_) => lanes(&|d, a, b, _| mask(Cc::Gt, d, a, b)),
             Vop::GreaterU(_) => lanes(&|d, a, b, _| mask(Cc::Hi, d, a, b)),
-            Vop::Best { signed, max, .. } => {
-                let cc = match (signed, max) {
-                    (true, true) => Cc::Gt,
-                    (true, false) => Cc::Lt,
-                    (false, true) => Cc::Hi,
-                    (false, false) => Cc::Lo,
-                };
+            Vop::Best { max, .. } => {
+                let cc = if max { Cc::Gt } else { Cc::Lt };
                 lanes(&|d, a, b, _| vec![a64::cmp(a, b), a64::select(Else::Same, d, a, b, cc)]);
             }
             // `b` where `c` is all ones, else `a`.
@@ -165,5 +161,31 @@ impl Gen<'_> {
             }
             other => unreachable!("the planner asked `known` about {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Isa, NO};
+    use super::*;
+
+    /// `r2 = r0 * r1; r0 = r0 + r3 if it changes; r4 = r4 + r2`
+    fn joined(changes: bool) -> bool {
+        let vi = |op, dst, a, b| Vi { op, dst, a, b, c: NO, mem: None };
+        let mut body = vec![vi(Vop::Mul64, 2, 0, 1), vi(Vop::Add(Lane::W8), 4, 4, 2)];
+        let mut carried = vec![4];
+        if changes {
+            body.insert(1, vi(Vop::Add(Lane::W8), 0, 0, 3));
+            carried.push(0);
+        }
+        let mut v = Version { isa: Isa::Words, turns: 2, setup: vec![], body, finish: vec![], regs: 5, consts: vec![], carried };
+        join(&mut v);
+        v.body.iter().any(|i| i.op == Vop::MulAdd)
+    }
+
+    #[test]
+    fn a_product_is_not_computed_after_its_operands_changed() {
+        assert!(joined(false));
+        assert!(!joined(true));
     }
 }

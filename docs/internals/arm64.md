@@ -3,7 +3,7 @@
 `vow build --target macos-arm64` and `--target linux-arm64` make programs for ARM64, on every machine and
 without an assembler, a linker or `codesign`. A program does the same there as on x86-64 Linux, byte
 for byte: what it prints, its error numbers, its exit status, and how it ends when the stack or the
-memory runs out. Vector instructions are not there yet.
+memory runs out.
 
 ## Guide
 
@@ -35,20 +35,24 @@ memory runs out. Vector instructions are not there yet.
 
 ## How it works
 
-`crates/backend/src/middle.rs` runs the passes of the optimiser as for x86-64, with other `Traits`. Then:
+`crates/backend/src/middle.rs` runs the passes of the optimiser as for x86-64, with other `Traits`, and `vector.rs` puts vector
+loops in front of scalar ones ([below](#vector-loops)). Then:
 
-1. `a64low.rs` gives the graph the forms of the processor. An address of ARM64 is a register and
+1. `a64twins.rs` looks for branches whose two sides are the same but for the values they work on, as in a heap that moves up the
+   smaller of two entries. One side is enough, with `csel` in front for up to four values. That runs nothing that would not have run:
+   one of the sides always did.
+2. `a64low.rs` gives the graph the forms of the processor. An address of ARM64 is a register and
    either a constant or another register, not both, so `memory + base + constant` becomes a pointer that
    all accesses to an object share, and that moves out of the loops in which the base stays the same. Constants
    that no instruction holds go to registers. A shift, a product or a comparison that only one other
    instruction uses becomes a part of that one (`madd`, `add x, y, z, lsl 3`, `ubfx`, `csinc`).
-2. `ra.rs`, the allocator of x86-64, gives values registers. What it has to know of a machine is a `Machine`:
+3. `ra.rs`, the allocator of x86-64, gives values registers. What it has to know of a machine is a `Machine`:
    the registers, which a call destroys, and what each instruction wants where.
-3. `a64opt.rs` writes the instructions, with the assembler in `a64.rs`.
-4. `a64rt.rs` puts the runtime around them: the start, the memory, the output that is held back, the
+4. `a64opt.rs` writes the instructions, with the assembler in `a64.rs`.
+5. `a64rt.rs` puts the runtime around them: the start, the memory, the output that is held back, the
    operations of the system, the ends. For macOS `a64mac.rs` translates each of these into functions
    of `libSystem`.
-5. `elf.rs` or `macho.rs` makes the file.
+6. `elf.rs` or `macho.rs` makes the file.
 
 **Same results.** `fmadd` rounds once where the program rounds twice, so products and sums of floats are
 never joined. A division by zero gives 0 on ARM64 and does not trap, so code with checks (`--no-opt`, and
@@ -87,27 +91,30 @@ Below 1 is faster than C.
 
 | program | cycles | instructions | why |
 |---|---:|---:|---|
-| `saxpy` | 8.90 | 8.57 | NEON: four `float32` in one instruction. Vow computes in `f64` and rounds, three conversions for each operation |
-| `blur` | 6.77 | 8.09 | NEON: sixteen bytes in one instruction |
-| `matmul` | 2.03 | 2.30 | clang does four turns at once and loads pairs with `ldp`; both multiply with `madd` |
-| `wc` | 1.76 | 3.01 | NEON: clang looks at many bytes at once |
-| `path` | 1.52 | 1.01 | the same number of instructions. clang takes the smaller child in the heap with `csel`; the program in Vow branches on it, which the processor guesses wrong half of the time |
-| `sieve` | 1.30 | 1.37 | clang unrolls the loop that strikes numbers out four times |
-| `nbody` | 1.13 | 1.78 | NEON: clang computes two coordinates at once |
-| `wordcount` | 1.08 | 1.21 | |
+| `nbody` | 1.14 | 1.78 | clang computes two coordinates at once with NEON, without a loop; Vow has vectors only in loops |
+| `wordcount` | 1.11 | 1.26 | |
+| `sieve` | 1.11 | 1.37 | clang unrolls the loop that strikes numbers out four times |
+| `matmul` | 1.07 | 1.27 | both do several turns at once in general registers: NEON has no product of 64 bits |
 | `mandelbrot` | 1.07 | 1.09 | |
-| `queens` | 1.04 | 0.99 | |
-| `editdist` | 1.00 | 1.07 | |
-| `maps` | 0.99 | 1.79 | |
-| `json` | 0.95 | 0.93 | |
-| `sorting` | 0.81 | 1.05 | |
-| `vm` | 0.61 | 1.34 | Vow puts a copy of the dispatch behind each instruction of the machine; clang goes back to one |
-| `life` | 0.56 | 0.97 | |
+| `blur` | 1.07 | 1.10 | NEON in both |
+| `saxpy` | 1.01 | 1.05 | NEON in both |
+| `queens` | 1.00 | 0.99 | |
+| `editdist` | 0.99 | 1.07 | |
+| `maps` | 0.97 | 1.78 | |
+| `path` | 0.94 | 1.09 | both take the smaller child in the heap with `csel` |
+| `json` | 0.91 | 0.92 | |
+| `sorting` | 0.81 | 1.07 | |
+| `vm` | 0.60 | 1.33 | Vow puts a copy of the dispatch behind each instruction of the machine; clang goes back to one |
+| `wc` | 0.40 | 0.38 | NEON in Vow |
 | `trees` | 0.25 | 0.20 | the program takes blocks from lists of its own; C calls `malloc` and `free` for each node |
-| geometric mean | 1.24 | 1.48 | without the four where clang uses NEON: 0.92 and 1.06 |
+| `life` | 0.09 | 0.13 | NEON in Vow |
+| geometric mean | 0.74 | 0.89 | before there were vector loops: 1.24 and 1.48 |
 
 `bench/results/arm64.json` has the numbers. They include the kernel's share of each process, unlike those from Linux.
-Where the table gives no reason, nobody has looked for one. Runs differ by a few percent, those of `sieve` by up to a third.
+Where the table gives no reason, nobody has looked for one. Runs differ by a few percent, those of `sieve` by up to a third (1.11 to 1.30 here).
+
+Tried and left out: small counted loops written out two to four times. `matmul` gained a third, which pairs of registers bring as well,
+`bigint` 4%, and `ordmap` lost 5%, for 200 lines that would have to be trusted.
 
 ## Threads
 
@@ -167,16 +174,26 @@ A lock taken by `swp` and one taken by `cas` are the same for this. A thread tha
   the architecture allows, for 15 short programs, one for each line of reasoning above. With the orders of the table nothing bad can happen;
   without one, for each that is needed, it can.
 
-## Vector instructions, when they come
+## Vector loops
 
-- `a64opt::emit` does not call `vector::run`, so there are no vector loops. It needs an `Isa` in `vector.rs` with what
-  the instructions can do, a file next to `vector/x86.rs` that writes a kernel (`Inst::Vector`), and the registers of
-  one in `a64low::clobbers` and `hints`. Every ARM64 has NEON, so nothing has to be detected at the start.
-- A call keeps only the lower halves of `v8`-`v15`. Kernels take and return integers and addresses, so that does not matter until
-  a vector lives longer than one of them.
-- NEON has no product of 64-bit integers, as SSE2, and no `movmskpd`: a search reduces with `umaxv` or `shrn`.
-- `float32` arithmetic is done in `f64` and rounded, which costs three conversions for each operation. Four lanes of
-  `float32` need none: for `+`, `-`, `*`, `/` and the square root both ways round to the same.
+The pass is the one for all targets ([`vectors.md`](vectors.md)). It has two kinds of "vector" here:
+
+- **NEON** (`vector/arm.rs`, encodings in `a64/neon.rs`): 16 bytes, on every ARM64, so nothing is detected at the start. There is no
+  form of 32 bytes. Instead a round has up to four copies of the body where an M4 can work on them at the same time, which is
+  about what clang does. Widening and narrowing become a part of the instruction in front or behind where there is one
+  (`uaddw`, `smlal`, `shrn`), and neighbouring loads and stores `ldp` and `stp`.
+- **Pairs of general registers** (`vector/words.rs`), only for loops in which every lane has 64 bits and that NEON does not make
+  faster. It has no product of such numbers (`matmul`), and a mask of two lanes gains little. What is left of the gain is
+  that of the tests in front: the accesses do not get in each other's way, so `ldp` and `stp` move two numbers, and a
+  round does several turns with one jump.
+
+A kernel is a routine behind the functions. Its operands come in `x0` to `x12`; the turns done go back in `x13`. It
+destroys `v0`-`v7` and `v16`-`v31` and saves whatever else it uses, so a call keeps no vector: the lower halves of
+`v8`-`v15` belong to the caller and hold its floats. Nothing is spilled. A loop that needs more registers than there are gets
+fewer copies of its body, or stays scalar.
+
+NEON has no `movmskpd`: a search reduces its mask with `umaxv` or `shrn`. `fmla` is never used, as in scalar code.
+`float32` arithmetic that is rounded in each step has four lanes and no conversion.
 
 ## Tests
 
@@ -185,7 +202,9 @@ ARM64 Linux that is this backend. Besides:
 
 - `a64/tests.rs` compares every form the encoder has, with the numbers at the edges of each immediate, with what `clang` makes of
   its text, and labels at every distance around each limit with where they should go.
-- `a64low/tests.rs` runs random graphs before and after the passes.
+- `a64low/tests.rs` runs random graphs before and after the passes, and `a64twins/tests.rs` functions with two sides that are alike or
+  nearly so.
+- `tests/vector_shapes.rs` and `tests/vectors.rs` run each loop with NEON and once more with pairs of general registers, also where those would not pay.
 - `tests/par.rs` and `ci/arm_orders.py` check threads; see above.
 - `tests/arm64.rs` looks at the files (every page against the signature, no `svc` in a program for macOS), gives them to `codesign -v`,
   `otool`, `dyld_info` and `llvm-objdump`, changes a byte, and builds a function of more than 1 MiB.

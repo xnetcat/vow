@@ -473,6 +473,9 @@ fn products_of_64_bits() {
         turn(vec![], (4..9).map(|k| add(p[k].clone(), mul(x(p), int(k as i64)))).collect())
     });
     add_shape("products of a counter", &[1], &|_, p| turn(vec![], vec![add(p[4].clone(), mul(p[0].clone(), mul(p[0].clone(), x(p))))]));
+    add_shape("a product or nothing", &[0], &|_, p| {
+        turn(vec![], vec![add(p[4].clone(), if_(lt(x(p), y(p)), int(0), mul(x(p), y(p)), Ty::I64))])
+    });
     add_shape("equal ones among products", &[0], &|_, p| {
         turn(vec![], vec![add(p[4].clone(), if_(eq(mul(x(p), x(p)), y(p)), int(1), mul(y(p), int(3)), Ty::I64))])
     });

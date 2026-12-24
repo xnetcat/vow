@@ -20,8 +20,8 @@ The first version that is meant to be published.
 
 - Executables for Linux (x86-64 and ARM64, static) and macOS (ARM64), WebAssembly modules and
   browser pages, from every system, with no external toolchain and no runtime library.
-- An optimiser for both targets, tested against a reference interpreter, with loops turned into
-  vector instructions.
+- An optimiser for all targets, tested against a reference interpreter, with loops turned into
+  vector instructions (SSE2 and AVX2, NEON, `simd128`).
 - `vow check`, `build`, `run`, `test`, `fmt`, and packages from paths or git commits, locked by
   SHA-256. Checked declarations are cached.
 

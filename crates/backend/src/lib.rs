@@ -49,7 +49,7 @@
 //!    calls out of `If`, bounded inlining, removal of unreachable functions, run to a fixed
 //!    point with a round bound. The result is validated again, and a failure is an internal
 //!    error in every build. A program too large for the budgets of `opt.rs` skips this step.
-//! 2. The middle end (`middle.rs`), which is the same for both targets: each function becomes a
+//! 2. The middle end (`middle.rs`), which is the same for all targets: each function becomes a
 //!    graph of blocks in SSA form (`mir.rs`), which the passes of `mopt.rs` improve. What
 //!    differs between the targets are options of the passes (`mopt::Traits`).
 //! 3. An emitter for each target: `x86opt.rs` and `a64opt.rs`, which allocate registers (`ra.rs`),
@@ -248,7 +248,7 @@ pub struct Options {
     /// Has no effect with `optimize: false`: that code always checks.
     pub bounds_checks: bool,
     /// The vector instructions that optimised code may use. None with `bounds_checks`, as a
-    /// vector loop makes one access of many. (ARM64 has none yet.)
+    /// vector loop makes one access of many.
     pub vectors: Vectors,
     /// The most bytes the linear memory of an ARM64 program may grow to, for one that has to
     /// be kept from taking all there is: macOS cannot limit the memory of a process. `None`: as
@@ -269,7 +269,7 @@ pub struct Options {
 pub enum Vectors {
     /// None: for WebAssembly engines without `simd128`.
     Off,
-    /// Those of every machine: SSE2 on x86-64, `simd128` in WebAssembly.
+    /// Those of every machine: SSE2 on x86-64, NEON on ARM64, `simd128` in WebAssembly.
     Base,
     /// On x86-64 also AVX2 where the program finds that the processor has it.
     #[default]
