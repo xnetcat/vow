@@ -3403,7 +3403,7 @@ pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<
     number_values(f, funcs, true);
     check(f, "number_values after lowering");
     if traits.pairs {
-        crate::slp::run(f, funcs.len());
+        crate::slp::run(f, funcs.len(), traits.arm64_forms);
         check(f, "slp");
     }
     if traits.x86_forms {

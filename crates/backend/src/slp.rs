@@ -48,6 +48,9 @@ const MAX_WORK: usize = 1 << 22;
 /// Instructions that a processor looks at together: it finds the divisions and square roots that can
 /// begin among so many on its own. And how many of these are started before the others go on:
 /// each holds registers until its result is used.
+///
+/// Not on ARM64: an Apple M4 looks at several times as many instructions, and there the registers are
+/// all that this changes. Without it `nbody` executes a fifth less and takes 5% fewer cycles.
 const WINDOW: u32 = 150;
 const MAX_STARTED: usize = 12;
 
@@ -139,6 +142,8 @@ impl Order {
 struct Slp<'a> {
     f: &'a Fun,
     cfg: &'a Cfg,
+    /// Whose costs count.
+    arm64: bool,
     freq: Vec<u64>,
     /// The block and place of each definition.
     def: Vec<(B, u32)>,
@@ -163,13 +168,19 @@ struct Slp<'a> {
 
 /// Costs of one operation, in halves of what an addition takes. They stand for the use of
 /// the units and the length of the code on current processors, and not for how long a result takes.
-fn cost(kind: Kind) -> i64 {
+///
+/// Those of ARM64 were measured on an Apple M4, which starts a division in every cycle and has instructions for `Min` and `Max`.
+/// The others are the same there: `ldp` and `stp` move two words as well as one load or store of 16
+/// bytes, but a copy that never leaves the vector registers takes a tenth to a half less time.
+fn cost(kind: Kind, arm64: bool) -> i64 {
     match kind {
         Kind::Phi => 0,
         // An operand in memory costs a scalar instruction little.
         Kind::Load => 1,
         Kind::Store => 2,
         Kind::Op(op) => match op {
+            WideOp::Float(FBinOp::Div) if arm64 => 4,
+            WideOp::Float(FBinOp::Min | FBinOp::Max) if arm64 => 2,
             WideOp::Float(FBinOp::Div) => 10,
             WideOp::Unary(FUnOp::Sqrt) => 12,
             WideOp::Float(FBinOp::Min | FBinOp::Max) => 8,
@@ -199,7 +210,7 @@ fn lane_cost(c: Class, lane: u8) -> i64 {
 }
 
 /// Puts pairs into `f`. `funcs` is the number of functions. Returns whether anything changed.
-pub(crate) fn run(f: &mut Fun, funcs: usize) -> bool {
+pub(crate) fn run(f: &mut Fun, funcs: usize, arm64: bool) -> bool {
     let pairs = f.blocks.iter().any(|b| {
         let mut n = 0;
         b.insts.iter().any(|i| {
@@ -212,7 +223,7 @@ pub(crate) fn run(f: &mut Fun, funcs: usize) -> bool {
     }
     let cfg = Cfg::new(f);
     let groups = {
-        let mut s = Slp::new(f, &cfg, funcs);
+        let mut s = Slp::new(f, &cfg, funcs, arm64);
         s.seeds();
         if s.groups.iter().all(|g| !g.active) {
             return false;
@@ -224,7 +235,7 @@ pub(crate) fn run(f: &mut Fun, funcs: usize) -> bool {
 }
 
 impl Slp<'_> {
-    fn new<'a>(f: &'a Fun, cfg: &'a Cfg, funcs: usize) -> Slp<'a> {
+    fn new<'a>(f: &'a Fun, cfg: &'a Cfg, funcs: usize, arm64: bool) -> Slp<'a> {
         let nv = f.nv as usize;
         let mut def = vec![(NONE, 0); nv];
         for (b, block) in f.blocks.iter().enumerate() {
@@ -242,6 +253,7 @@ impl Slp<'_> {
         Slp {
             f,
             cfg,
+            arm64,
             freq: frequencies(f, cfg, &vec![Asks::Never; funcs]),
             def,
             uses,
@@ -628,7 +640,7 @@ impl Slp<'_> {
         // The pairs that are not groups, each made once in a place.
         let mut others: Map<Pair, i64> = Map::default();
         for g in self.groups.iter().filter(|g| g.active) {
-            sum -= cost(g.kind) * self.freq[g.block as usize] as i64;
+            sum -= cost(g.kind, self.arm64) * self.freq[g.block as usize] as i64;
             for (pair, b) in self.taken(g) {
                 let of = pair.map(|o| if let Op::V(v) = o { self.of[v as usize] } else { (NONE, 0) });
                 let grouped = of[0].0 != NONE && of[1].0 != NONE;
@@ -698,7 +710,7 @@ impl Slp<'_> {
 
     /// The instructions of a block in the order in which they should come, as far as they can: a
     /// group where its last member is, and in a long block the divisions and square roots before
-    /// what is around them.
+    /// what is around them, where that helps ([`WINDOW`]).
     fn start_first(&self, b: B, o: &Order) -> Vec<u32> {
         let n = o.partner.len() as u32;
         let last = |k: &u32| {
@@ -709,7 +721,7 @@ impl Slp<'_> {
         let long = |k: &u32| matches!(insts[*k as usize], Inst::FBin { op: FBinOp::Div, .. } | Inst::FUn { op: FUnOp::Sqrt, .. });
         let all: Vec<u32> = (0..n).filter(last).collect();
         let first: Vec<u32> = all.iter().copied().filter(long).collect();
-        if n < WINDOW || first.len() < 3 {
+        if self.arm64 || n < WINDOW || first.len() < 3 {
             return all;
         }
         let mut out = Vec::with_capacity(all.len() + first.len());

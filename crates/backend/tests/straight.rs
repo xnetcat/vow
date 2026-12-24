@@ -626,6 +626,26 @@ fn what_is_done_twice_is_done_at_once() {
     compare_all(&programs.map(|p| ("a pair".to_string(), p)));
 }
 
+/// Two divisions of numbers that are nowhere side by side: `Join` twice in front and `Lane` behind. That is worth it where
+/// divisions take long, and on ARM64 they do not. Roots do.
+#[test]
+fn what_is_worth_a_join_depends_on_the_machine() {
+    let program = |op: &dyn Fn(Expr, Expr) -> Expr| {
+        on_arrays(ProgramBuilder::new(), |fb, a, b| {
+            fb.let_(Ty::F64, op(fload(at(&a, 0)), fload(at(&a, 5))), |fb, x| {
+                fb.let_(Ty::F64, op(fload(at(&a, 3)), fload(at(&a, 9))), |fb, y| fb.seq(fstore(at(&b, 1), x), fstore(at(&b, 4), y)))
+            })
+        })
+    };
+    let quotients = program(&|x, y| prim(PrimOp::FDiv, vec![x, y]));
+    let roots = program(&|x, _| prim(PrimOp::FSqrt, vec![x]));
+    // `divpd`, `f64x2.div` and `fdiv v.2d, v.2d, v.2d`.
+    let quotient = Form { x86: &[0x66, 0x0F, 0x5E], wasm: &[0xFD, 0xF3, 0x01], arm64: (0x6E60_FC00, 21) };
+    assert_eq!(made(&quotients, &quotient), [1, 1, 0]);
+    assert_eq!(made(&roots, &ROOT), [1; 3]);
+    compare_all(&[quotients, roots].map(|p| ("a join".to_string(), p)));
+}
+
 /// A word that another thread may be reading or writing is moved by an instruction of its own, and what
 /// comes before it stays there. (Of 16 bytes at once no processor promises that each half is whole.)
 #[test]
