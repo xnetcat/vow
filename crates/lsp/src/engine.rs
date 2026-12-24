@@ -29,7 +29,7 @@ use vow_cache::{Cache, CachedEnv, Memory};
 use vow_core::builtins::UNFOLD_SUFFIX;
 use vow_core::{Decl, Diag, Name, Span};
 use vow_kernel::{sha256, Look, Proofs};
-use vow_syntax::{derived_note, parse_file_partly, Derived, Globals, ParseOptions};
+use vow_syntax::{derived_note, import_section, parse_file_partly, Derived, Globals, ParseOptions};
 
 use crate::disk;
 use crate::host::{Host, Program, Rules};
@@ -334,31 +334,6 @@ pub fn identity(path: &Path) -> PathBuf {
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
     let m = std::fs::metadata(path).ok()?;
     Some((m.modified().ok()?, m.len()))
-}
-
-/// The part of `text` with the imports: two texts with the same one import the same.
-fn header(text: &str) -> &str {
-    let mut end = 0;
-    let mut at = 0;
-    loop {
-        let rest = &text[at..];
-        let skipped = rest.len() - rest.trim_start_matches([' ', '\t', '\r', '\n']).len();
-        at += skipped;
-        let rest = &text[at..];
-        if rest.starts_with("//") {
-            at += rest.find('\n').unwrap_or(rest.len());
-        } else if rest.starts_with("import") {
-            let mut quoted = false;
-            let length = rest.find(|c| {
-                quoted ^= c == '"';
-                c == ';' && !quoted
-            });
-            at += length.map_or(rest.len(), |l| l + 1);
-            end = at;
-        } else {
-            return &text[..end];
-        }
-    }
 }
 
 /// The first name between backquotes in `message`.
@@ -693,7 +668,7 @@ impl Engine {
             match self.open.get(canon) {
                 _ if file.fixed => Some(None),
                 Some(d) if Rc::ptr_eq(&d.text, &file.text) || d.text == file.text => Some(None),
-                Some(d) => (header(&d.text) == header(&file.text)).then(|| Some(d.text.clone())),
+                Some(d) => (import_section(&d.text) == import_section(&file.text)).then(|| Some(d.text.clone())),
                 // It was open, or it changed on disk.
                 None if file.stamp.is_some() && file.stamp == stamp(canon) => Some(None),
                 None => None,
@@ -1179,19 +1154,5 @@ impl Engine {
             state = current.state;
         }
         Some(state)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::header;
-
-    #[test]
-    fn the_header_is_what_the_imports_are() {
-        let h = |t: &'static str| header(t);
-        assert_eq!(h("// a\nimport \"a;.vow\"; // b\nimport \"b.vow\";\nfn f"), "// a\nimport \"a;.vow\"; // b\nimport \"b.vow\";");
-        assert_eq!(h("fn f() -> i64 { 1 }\nimport \"a.vow\";"), "");
-        assert_eq!(h("import \"a.vow\"\nfn f"), "import \"a.vow\"\nfn f");
-        assert_eq!((h(""), h("// x"), h(" ")), ("", "", ""));
     }
 }

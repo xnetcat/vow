@@ -126,7 +126,12 @@ fn run(src: &str) {
         visible: None,
     };
     let _ = parse_file(&mut globals, 0, src, &lib);
-    let _ = vow_syntax::imports(0, src);
+    let imports = vow_syntax::imports(0, src);
+    // Whatever follows its import section, a text imports the same.
+    let section = vow_syntax::import_section(src);
+    let other = vow_syntax::imports(0, &format!("{section}\nfn f() -> i64 {{ 1 }} import \"other.vow\";"));
+    assert_eq!(imports.as_ref().ok(), other.as_ref().ok(), "{src}");
+    assert_eq!(section, vow_syntax::import_section(section), "{src}");
 }
 
 /// Like [`run`], with the standard library loaded and only it visible.

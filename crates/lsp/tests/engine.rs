@@ -252,6 +252,32 @@ fn edits_in_files_that_import_each_other() {
     assert!(front * 4 < all * 3, "{front} of {all} had front-end errors");
 }
 
+/// Which files are loaded follows the imports, however they are written.
+#[test]
+fn edits_in_the_imports() {
+    let dir = directory("import_headers");
+    for (name, value) in [("a", 1), ("b", 2)] {
+        std::fs::write(dir.join(format!("{name}.vow")), format!("fn {name}() -> i64 {{ {value} }}\n")).expect("a file");
+    }
+    let path = dir.join("main.vow");
+    let mut session = Session::new();
+    let headers = [
+        "import // x; y\n\"a.vow\";",
+        "import // x; y\n\"b.vow\";",
+        "import // it's \" a\n\"a.vow\" // ;\n;",
+        "import // it's \" a\n\"b.vow\" // ;\n;",
+        "import \"b.vow\"; $",
+        "import \"b.vow\"; // $",
+        "// import \"a.vow\";\nimport \"b.vow\"; import \"a.vow\";",
+        "// import \"b.vow\";\nimport \"a.vow\"",
+        "import \"\\x61.vow\";",
+    ];
+    for header in headers {
+        session.set(&path, &format!("{header}\nfn f() -> i64 {{ a() }}\n"));
+        session.compare(&path, header);
+    }
+}
+
 /// A mistake that keeps one declaration from being parsed leaves the others as they were.
 #[test]
 fn a_syntax_error_does_not_hide_the_rest_and_invents_nothing() {

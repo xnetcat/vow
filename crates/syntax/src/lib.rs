@@ -229,6 +229,24 @@ pub fn imports(file: u32, src: &str) -> Result<Vec<Import>, Vec<Diag>> {
     }
 }
 
+/// The part of `src` that says what [`imports`] returns: the text up to the end of the last import.
+/// Two texts with the same one import the same, unless the last import is unfinished.
+pub fn import_section(src: &str) -> &str {
+    let mut size = 1 << 10;
+    loop {
+        // No token goes on in the next line, so whole lines have the tokens that they have in `src`.
+        let cut = src.as_bytes().iter().skip(size).position(|b| *b == b'\n').map_or(src.len(), |n| size + n);
+        let tokens = lexer::lex(0, &src[..cut], &mut Vec::new());
+        let end = parser::imports(&tokens, &mut Vec::new()).1;
+        if cut < src.len() && end as usize == cut {
+            size *= 4;
+            continue;
+        }
+        let last = tokens.iter().take_while(|t| t.span.start < end).last();
+        return &src[..last.map_or(0, |t| t.span.end as usize)];
+    }
+}
+
 /// How to parse one file.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ParseOptions<'a> {
