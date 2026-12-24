@@ -118,7 +118,8 @@ fn what_is_under_test_dot_must_be_a_test() {
 }
 
 /// Without files, the tests of every file of the package, not those of packages inside it
-/// or of its dependencies.
+/// or of its dependencies. They are the same tests from every directory of the package, so
+/// the second time all of them are known.
 #[test]
 fn a_whole_package() {
     let dir = TempDir::new("runner-package");
@@ -134,12 +135,12 @@ fn a_whole_package() {
     put("p/.hidden/h.vow", "proc test.h() -> Bool { false }\n");
     put("p/other/vow.pkg", "package other\nversion 0.1.0\n");
     put("p/other/o.vow", "proc test.o() -> Bool { false }\n");
-    for from in ["p", "p/sub"] {
+    for (from, summary) in [("p", "2 passed, 0 failed\n"), ("p/sub", "2 passed, 0 failed, 2 unchanged\n")] {
         let mut c = Command::new(vow_bin());
         c.arg("test").current_dir(dir.path(from));
         let out = run_cmd(&mut c, Duration::from_secs(120));
         assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
-        assert!(out.stdout.ends_with("2 passed, 0 failed\n"), "{}", out.stdout);
+        assert!(out.stdout.ends_with(summary), "{}", out.stdout);
         assert!(out.stdout.contains("a.vow: test.a") && out.stdout.contains("z.vow: test.z"), "{}", out.stdout);
     }
 }
