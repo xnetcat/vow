@@ -42,4 +42,53 @@ type T36 { mk(a: T35, b: T35) }
 type T37 { mk(a: T36, b: T36) }
 type T38 { mk(a: T37, b: T37) }
 type T39 { mk(a: T38, b: T38) }
-proc main() -> i64 { let v = vec.with_capacity(T39, 4); let n = vec.len(T39, v); vec.drop(T39, v); n }
+// Only what a program builds takes room, so one is built.
+fn tree() -> T39 {
+  let t = T0.mk(1, 2);
+  let t = T1.mk(t, t);
+  let t = T2.mk(t, t);
+  let t = T3.mk(t, t);
+  let t = T4.mk(t, t);
+  let t = T5.mk(t, t);
+  let t = T6.mk(t, t);
+  let t = T7.mk(t, t);
+  let t = T8.mk(t, t);
+  let t = T9.mk(t, t);
+  let t = T10.mk(t, t);
+  let t = T11.mk(t, t);
+  let t = T12.mk(t, t);
+  let t = T13.mk(t, t);
+  let t = T14.mk(t, t);
+  let t = T15.mk(t, t);
+  let t = T16.mk(t, t);
+  let t = T17.mk(t, t);
+  let t = T18.mk(t, t);
+  let t = T19.mk(t, t);
+  let t = T20.mk(t, t);
+  let t = T21.mk(t, t);
+  let t = T22.mk(t, t);
+  let t = T23.mk(t, t);
+  let t = T24.mk(t, t);
+  let t = T25.mk(t, t);
+  let t = T26.mk(t, t);
+  let t = T27.mk(t, t);
+  let t = T28.mk(t, t);
+  let t = T29.mk(t, t);
+  let t = T30.mk(t, t);
+  let t = T31.mk(t, t);
+  let t = T32.mk(t, t);
+  let t = T33.mk(t, t);
+  let t = T34.mk(t, t);
+  let t = T35.mk(t, t);
+  let t = T36.mk(t, t);
+  let t = T37.mk(t, t);
+  let t = T38.mk(t, t);
+  T39.mk(t, t)
+}
+proc main() -> i64 {
+  let v = vec.with_capacity(T39, 4);
+  let v = vec.push(T39, v, tree());
+  let n = vec.len(T39, v);
+  vec.drop(T39, v);
+  n
+}

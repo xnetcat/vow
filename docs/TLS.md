@@ -192,7 +192,8 @@ A key of AES takes 61 KB in memory, one for each direction of a connection: the 
 kept for 256 blocks side by side.
 
 Checking a program that imports `std/tls.vow` for the first time takes about 3 seconds; after that it comes from
-the cache. A program that does not use TLS has none of it in it, a server with `http.serve` included.
+the cache. A program that does not use TLS has none of it in it, a server with `http.serve` included. Since
+`std/http.vow` can use TLS, such a server is 4 KB larger (of 182) and runs 1.4 % more instructions for a request.
 
 ## Speed
 
