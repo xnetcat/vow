@@ -25,7 +25,7 @@ fn step(s: State, e: Event) -> State {
 fn describe(s: State) -> Str {
   match s {
     locked => "locked",
-    open(left) => std.push_i64("open for ", left),
+    open(left) => $"open for {left}",
     broken => "broken",
   }
 }
@@ -44,9 +44,9 @@ fn stays_broken(e: Event) -> Eq(State, step(State.broken, e), State.broken) {
 }
 
 proc run(ref events: Str) -> State {
-  loop (i: i64 = 0, s: State = State.locked, ghost lo: Eq(Bool, 0 <= i, true)) -> State {
+  loop (i: i64 = 0, s: State = State.locked) -> State where 0 <= i {
     if i < Str.len(events) {
-      let s = step(s, event(Str.byte(events, i)));
+      let s = step(s, event(events[i]));
       std.print_line(describe(s));
       continue(i + 1, s)
     } else {

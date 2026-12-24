@@ -13,76 +13,115 @@ type Message : Own {
   total(reply: chan.Sender(i64)),
 }
 
-proc forget(m: Message) -> Unit {
-  match m { counted(name, amount) => Str.drop(name), total(reply) => chan.close(i64, reply) }
+proc forget(m: Message) {
+  match m {
+    counted(name, amount) => Str.drop(name),
+    total(reply) => chan.close(reply),
+  }
 }
 
-proc keep(r: chan.Receiver(Message)) -> Unit {
+proc keep(r: chan.Receiver(Message)) {
   loop (sum: i64 = 0) -> Unit {
-    match chan.recv(Message, r) {
+    match chan.recv(r) {
       closed => break(Unit.unit),
       got(m) => match m {
-        counted(name, amount) => { Str.drop(name); continue(sum + amount) },
-        total(reply) => { let sent = chan.put(i64, reply, sum); chan.close(i64, reply); continue(sum) },
+        counted(name, amount) => {
+          Str.drop(name);
+          continue(sum + amount)
+        },
+        total(reply) => {
+          let sent = chan.put(reply, sum);
+          chan.close(reply);
+          continue(sum)
+        },
       },
     }
-  };
-  chan.finish(Message, r, forget)
+  }
+  chan.finish(r, forget)
 }
 
 // The digits of `n`.
 proc digits(n: i64) -> i64 {
-  loop (n: i64 = n, k: i64 = 1) -> i64 { if n < 10 { break(k) } else { continue(i64.div(n, 10, auto), k + 1) } }
+  loop (n: i64 = n, k: i64 = 1) -> i64 {
+    if n < 10 { break(k) } else { continue(i64.div(n, 10), k + 1) }
+  }
 }
 
 // Until there are no more jobs: one message for each, and then one on `done`.
-proc work(jobs: chan.Receiver(i64), log: chan.Sender(Message), done: chan.Sender(Unit)) -> Unit {
+proc work(jobs: chan.Receiver(i64), log: chan.Sender(Message), done: chan.Sender(Unit)) {
   loop () -> Unit {
-    match chan.recv(i64, jobs) {
+    match chan.recv(jobs) {
       closed => break(Unit.unit),
       got(n) => {
         let k = digits(n);
-        match chan.send(Message, log, Message.counted(Str.from_i64(n), k)) { sent => Unit.unit, refused(m) => forget(m) };
+        match chan.send(log, Message.counted(Str.from_i64(n), k)) {
+          sent => Unit.unit,
+          refused(m) => forget(m),
+        }
         continue()
-      }
+      },
     }
-  };
-  chan.drop(i64, jobs);
-  chan.close(Message, log);
-  chan.close(Unit, done)
+  }
+  chan.drop(jobs);
+  chan.close(log);
+  chan.close(done)
 }
 
 // The sum so far.
 proc ask(ref log: chan.Sender(Message)) -> i64 {
-  match chan.new(i64, 1, auto) {
+  match chan.new(i64, 1) {
     ends(reply, answer) => {
-      match chan.send(Message, log, Message.total(reply)) { sent => Unit.unit, refused(m) => forget(m) };
-      let sum = match chan.recv(i64, answer) { closed => 0 - 1, got(sum) => sum };
-      chan.drop(i64, answer);
+      match chan.send(log, Message.total(reply)) {
+        sent => Unit.unit,
+        refused(m) => forget(m),
+      }
+      let sum = match chan.recv(answer) {
+        closed => 0 - 1,
+        got(sum) => sum,
+      };
+      chan.drop(answer);
       sum
-    }
+    },
   }
 }
 
 // Gives the workers their jobs, and waits until they are done.
 proc run(log: chan.Sender(Message)) -> i64 {
-  match chan.new(i64, 16, auto) { ends(jobs, take) => match chan.new(Unit, 1, auto) { ends(done, all) => {
-    spawn work(chan.clone_receiver(i64, take), chan.clone_sender(Message, log), chan.clone_sender(Unit, done));
-    spawn work(chan.clone_receiver(i64, take), chan.clone_sender(Message, log), chan.clone_sender(Unit, done));
-    spawn work(take, chan.clone_sender(Message, log), done);
-    loop (n: i64 = 0) -> Unit {
-      if n < 20000 { let sent = chan.put(i64, jobs, n); continue(n + 1) } else { break(Unit.unit) }
-    };
-    chan.close(i64, jobs);
-    // Nobody sends anything: it is closed when the last worker is gone.
-    match chan.recv(Unit, all) { closed => Unit.unit, got(u) => u };
-    chan.drop(Unit, all);
-    let sum = ask(log);
-    chan.close(Message, log);
-    sum
-  } } }
+  match chan.new(i64, 16) {
+    ends(jobs, take) => match chan.new(Unit, 1) {
+      ends(done, all) => {
+        spawn work(chan.clone_receiver(take), chan.clone_sender(log), chan.clone_sender(done));
+        spawn work(chan.clone_receiver(take), chan.clone_sender(log), chan.clone_sender(done));
+        spawn work(take, chan.clone_sender(log), done);
+        loop (n: i64 = 0) -> Unit {
+          if n < 20000 {
+            let sent = chan.put(jobs, n);
+            continue(n + 1)
+          } else {
+            break(Unit.unit)
+          }
+        }
+        chan.close(jobs);
+        // Nobody sends anything: it is closed when the last worker is gone.
+        match chan.recv(all) {
+          closed => Unit.unit,
+          got(u) => u,
+        }
+        chan.drop(all);
+        let sum = ask(log);
+        chan.close(log);
+        sum
+      },
+    },
+  }
 }
 
 proc main() -> i64 {
-  match chan.new(Message, 4, auto) { ends(log, r) => { spawn keep(r); io.print_i64(run(log)); 0 } }
+  match chan.new(Message, 4) {
+    ends(log, r) => {
+      spawn keep(r);
+      io.print_i64(run(log));
+      0
+    },
+  }
 }

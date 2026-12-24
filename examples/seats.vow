@@ -1,0 +1,43 @@
+// The short forms: each stands for a longer one, which `vow expand` prints.
+//
+// - `where 0 <= at, at < n` are two preconditions. A call does not mention them, because
+//   `auto` proves them; `book(seats, 40)` does not compile, because `40 < 40` is false.
+// - `book(seats, 12)` leaves out `n`, which the type of `seats` says.
+// - `seats[at]` is `Array.get` with the proofs that `at` is in bounds.
+// - `$"row {row}: "` is a text with a value in it. It is freed once it is printed.
+// - A `proc` without a result type gives nothing back; for `main` that is exit code 0.
+
+// Books the seat `at`.
+fn book(ghost n: i64, seats: Array(i64, n), at: i64) -> Array(i64, n)
+  where 0 <= at, at < n {
+  Array.set(seats, at, 1)
+}
+
+// Prints one of four rows of ten seats.
+proc show_row(ref seats: Array(i64, 40), row: i64)
+  where 0 <= row, row < 4 {
+  print($"row {row}: ");
+  loop (i: i64 = 0) -> Unit where 0 <= i {
+    if i < 10 {
+      print(if seats[row * 10 + i] == 1 { "#" } else { "." });
+      continue(i + 1)
+    } else {
+      break(Unit.unit)
+    }
+  }
+  print_line("");
+}
+
+proc main() {
+  let seats = book(book(Array.new(40, 0), 12), 0x1f);
+  loop (row: i64 = 0) -> Unit where 0 <= row {
+    if row < 4 {
+      show_row(seats, row);
+      continue(row + 1)
+    } else {
+      break(Unit.unit)
+    }
+  }
+  print_line($"seat 12: {seats[12]}, seat 13: {seats[13]}");
+  Array.drop(seats);
+}

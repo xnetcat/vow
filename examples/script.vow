@@ -61,20 +61,20 @@ fn level(b: i64) -> i64 {
 
 fn blanks(ref s: Str, i: i64) -> i64 { text.skip(s, i, false) }
 
-fn wrong(at: i64, what: Str) -> Read(Expr) { Read.wrong(Expr, at, what) }
+fn wrong(at: i64, what: Str) -> Read(Expr) { Read.wrong(at, what) }
 
 // `x` when the byte `b` is next, and the position after it.
 proc closed(ref s: Str, x: Expr, i: i64, b: i64) -> Read(Expr) {
   let i = blanks(s, i);
   if text.byte_at(s, i) == b {
-    Read.read(Expr, x, i + 1)
+    Read.read(x, i + 1)
   } else {
     Expr.free(x);
     wrong(i, if b < 0 { "expected the end" } else { text.push_byte("expected ", b) })
   }
 }
 
-proc drop_all(all: vec.Vec(Stmt(Expr))) -> Unit { Expr.free(Expr.block(all, Expr.num(0))) }
+proc drop_all(all: vec.Vec(Stmt(Expr))) { Expr.free(Expr.block(all, Expr.num(0))) }
 
 rec {
   // Operators that bind at least as tight as `least`, from left to right.
@@ -87,7 +87,7 @@ rec {
     let i = blanks(s, i);
     let b = text.byte_at(s, i);
     if level(b) < least || level(b) == 0 {
-      Read.read(Expr, a, i)
+      Read.read(a, i)
     } else {
       match expr(s, i + 1, level(b) + 1) {
         read(c, i) => more(s, Expr.op(b, a, c), i, least),
@@ -107,14 +107,14 @@ rec {
       let n = text.parse_i64(digits);
       Str.drop(digits);
       match n {
-        some(n) => Read.read(Expr, Expr.num(n), end),
+        some(n) => Read.read(Expr.num(n), end),
         none => wrong(i, "a number that is too large"),
       }
     } else if b == '(' {
       let read(e, i) = expr(s, i + 1, 0) else { wrong(at, what) => wrong(at, what) };
       closed(s, e, i, ')')
     } else if b == '{' {
-      block(s, i + 1, vec.new(Stmt(Expr)), '}')
+      block(s, i + 1, vec.new(), '}')
     } else if is_letter(b) {
       let end = word_end(s, i);
       let word = text.slice(s, i, end);
@@ -122,7 +122,7 @@ rec {
         Str.drop(word);
         choice(s, end)
       } else {
-        Read.read(Expr, Expr.var(word), end)
+        Read.read(Expr.var(word), end)
       }
     } else {
       wrong(i, "expected an expression")
@@ -146,7 +146,7 @@ rec {
             Expr.free(then);
             wrong(at, what)
           },
-          read(other, i) => Read.read(Expr, Expr.if_(test, then, other), i),
+          read(other, i) => Read.read(Expr.if_(test, then, other), i),
         }
       },
     }
@@ -156,7 +156,7 @@ rec {
   proc block(ref s: Str, i: i64, all: vec.Vec(Stmt(Expr)), close: i64) -> Read(Expr) {
     let i = blanks(s, i);
     if text.byte_at(s, i) == close {
-      Read.read(Expr, Expr.block(all, Expr.num(0)), i + 1)
+      Read.read(Expr.block(all, Expr.num(0)), i + 1)
     } else {
       match stmt(s, i) {
         wrong(at, what) => {
@@ -168,16 +168,14 @@ rec {
           let b = text.byte_at(s, i);
           match x {
             // The body of a `while` ends the statement.
-            while_(test, body) => block(
-              s, i, vec.push(Stmt(Expr), all, Stmt.while_(Expr, test, body)), close
-            ),
+            while_(test, body) => block(s, i, vec.push(all, Stmt.while_(test, body)), close),
             just(e) => if b == ';' {
-              block(s, i + 1, vec.push(Stmt(Expr), all, Stmt.just(Expr, e)), close)
+              block(s, i + 1, vec.push(all, Stmt.just(e)), close)
             } else {
               closed(s, Expr.block(all, e), i, close)
             },
             set(name, e) => match closed(s, e, i, ';') {
-              read(e, i) => block(s, i, vec.push(Stmt(Expr), all, Stmt.set(Expr, name, e)), close),
+              read(e, i) => block(s, i, vec.push(all, Stmt.set(name, e)), close),
               wrong(at, what) => {
                 Str.drop(name);
                 drop_all(all);
@@ -185,7 +183,7 @@ rec {
               },
             },
             print(e) => match closed(s, e, i, ';') {
-              read(e, i) => block(s, i, vec.push(Stmt(Expr), all, Stmt.print(Expr, e)), close),
+              read(e, i) => block(s, i, vec.push(all, Stmt.print(e)), close),
               wrong(at, what) => {
                 drop_all(all);
                 wrong(at, what)
@@ -203,32 +201,30 @@ rec {
     let after = blanks(s, end);
     if Str.eq(word, "print") {
       Str.drop(word);
-      let read(e, i) = expr(s, end, 0) else { wrong(at, what) => Read.wrong(Stmt(Expr), at, what) };
-      Read.read(Stmt(Expr), Stmt.print(Expr, e), i)
+      let read(e, i) = expr(s, end, 0) else { wrong(at, what) => Read.wrong(at, what) };
+      Read.read(Stmt.print(e), i)
     } else if Str.eq(word, "while") {
       Str.drop(word);
-      let read(test, i) = expr(s, end, 0) else {
-        wrong(at, what) => Read.wrong(Stmt(Expr), at, what),
-      };
+      let read(test, i) = expr(s, end, 0) else { wrong(at, what) => Read.wrong(at, what) };
       match atom(s, blanks(s, i)) {
-        read(body, i) => Read.read(Stmt(Expr), Stmt.while_(Expr, test, body), i),
+        read(body, i) => Read.read(Stmt.while_(test, body), i),
         wrong(at, what) => {
           Expr.free(test);
-          Read.wrong(Stmt(Expr), at, what)
+          Read.wrong(at, what)
         },
       }
     } else if end > i && text.byte_at(s, after) == '=' {
       match expr(s, after + 1, 0) {
-        read(e, i) => Read.read(Stmt(Expr), Stmt.set(Expr, word, e), i),
+        read(e, i) => Read.read(Stmt.set(word, e), i),
         wrong(at, what) => {
           Str.drop(word);
-          Read.wrong(Stmt(Expr), at, what)
+          Read.wrong(at, what)
         },
       }
     } else {
       Str.drop(word);
-      let read(e, i) = expr(s, i, 0) else { wrong(at, what) => Read.wrong(Stmt(Expr), at, what) };
-      Read.read(Stmt(Expr), Stmt.just(Expr, e), i)
+      let read(e, i) = expr(s, i, 0) else { wrong(at, what) => Read.wrong(at, what) };
+      Read.read(Stmt.just(e), i)
     }
   }
 }
@@ -261,10 +257,10 @@ rec {
     match e {
       num(n) => Result.value(n, vars),
       var(name) => if map.has(i64, vars, name) {
-        let n = map.get(i64, vars, name, 0);
+        let n = map.get(vars, name, 0);
         Result.value(n, vars)
       } else {
-        Result.failed(Str.concat("no variable ", name), vars)
+        Result.failed($"no variable {name}", vars)
       },
       op(byte, a, b) => {
         let value(x, vars) = eval(a, vars) else { failed(why, vars) => Result.failed(why, vars) };
@@ -286,11 +282,9 @@ rec {
     }
   }
 
-  proc steps(
-    ref all: vec.Vec(Stmt(Expr)), i: i64, vars: Vars(), ghost lo: Eq(Bool, 0 <= i, true)
-  ) -> Result {
-    if i < vec.len(Stmt(Expr), all) {
-      let value(_, vars) = step(vec.at(Stmt(Expr), all, i), vars) else {
+  proc steps(ref all: vec.Vec(Stmt(Expr)), i: i64, vars: Vars()) -> Result where 0 <= i {
+    if i < vec.len(all) {
+      let value(_, vars) = step(all[i], vars) else {
         failed(why, vars) => Result.failed(why, vars),
       };
       steps(all, i + 1, vars)
@@ -303,7 +297,7 @@ rec {
     match s {
       set(name, e) => {
         let value(x, vars) = eval(e, vars) else { failed(why, vars) => Result.failed(why, vars) };
-        Result.value(x, map.set(i64, vars, name, x))
+        Result.value(x, map.set(vars, name, x))
       },
       print(e) => {
         let value(x, vars) = eval(e, vars) else { failed(why, vars) => Result.failed(why, vars) };
@@ -328,20 +322,20 @@ rec {
   }
 }
 
-proc run(s: Str) -> Unit {
+proc run(s: Str) {
   // The end of the text closes the program; `text.byte_at` gives -1 there.
-  match block(s, 0, vec.new(Stmt(Expr)), -1) {
+  match block(s, 0, vec.new(), -1) {
     wrong(at, what) => std.print_line(
       std.append(Str.concat(std.push_i64("error at ", at), ": "), what)
     ),
     read(e, _) => {
       let why = match eval(e, map.new(i64)) {
         value(n, vars) => {
-          map.free(i64, vars, fn(n: i64) => Unit.unit);
+          map.free(vars, fn(n) => Unit.unit);
           ""
         },
         failed(why, vars) => {
-          map.free(i64, vars, fn(n: i64) => Unit.unit);
+          map.free(vars, fn(n) => Unit.unit);
           std.append("error: ", why)
         },
       };
@@ -352,7 +346,7 @@ proc run(s: Str) -> Unit {
   Str.drop(s)
 }
 
-proc main() -> i64 {
+proc main() {
   run("fact = 1; n = 5; while n { fact = fact * n; n = n - 1; } print fact;");
   // Statements in an expression in a statement.
   run("a = 7; print { b = a * 2; if b > 10 { b - 10 } else { 0 } } + 100;");
@@ -372,5 +366,4 @@ proc main() -> i64 {
   run("x = 1; print y;");
   run("print (1 + 2;");
   run("while 1 { print 7 * ; }");
-  0
 }

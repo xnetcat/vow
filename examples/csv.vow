@@ -19,7 +19,7 @@ proc add_line(t: Totals, ref line: Str) -> Totals {
     none => Totals.totals(by_name, bad + 1),
     some(n) => {
       let add = fn(t: Total) => Total.total(t.count + 1, t.sum + n);
-      Totals.totals(map.update(Total, by_name, category, Total.total(0, 0), add), bad)
+      Totals.totals(map.update(by_name, category, Total.total(0, 0), add), bad)
     },
   };
   Str.drop(category);
@@ -39,7 +39,7 @@ proc add_all(lines: text.List, t: Totals) -> Totals {
 
 fn average(t: Total) -> i64 { if t.count == 0 { 0 } else { i64.div(t.sum, t.count) } }
 
-proc main() -> i64 {
+proc main() {
   let csv = "date,category,amount\n2024-01-03,food,1250\n2024-01-04,rent,90000\n2024-01-09,food,830\n2024-01-11,travel,oops\n2024-01-20,food,2000\n";
   let lines = text.lines(csv);
   Str.drop(csv);
@@ -52,12 +52,11 @@ proc main() -> i64 {
   };
   let totals(by_name, bad) = add_all(rows, Totals.totals(map.new(Total), 0));
   map.each(
-    Total, by_name, proc(ref name: Str, t: Total) => {
+    by_name, proc(ref name, t) => {
       let line = std.push_i64(Str.concat(Str.clone(name), ": "), t.sum);
       std.print_line(std.push_i64(Str.concat(line, ", average "), average(t)));
     },
   );
-  map.free(Total, by_name, fn(t: Total) => {});
-  std.print_line(std.push_i64("bad lines: ", bad));
-  0
+  map.free(by_name, fn(t) => {});
+  std.print_line($"bad lines: {bad}");
 }

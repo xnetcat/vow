@@ -17,32 +17,48 @@ import "std/shared.vow";
 
 proc server.hello(w: http.Waiting, ref target: Str) -> http.Conn {
   let some(name) = http.query(target, "name") else {
-    none => http.respond(w, http.text(400, "Who are you? Try /hello?name=Ada\n"))
+    none => http.respond(w, http.text(400, "Who are you? Try /hello?name=Ada\n")),
   };
   http.respond(w, http.text(200, std.push_newline(http.put("Hello, ", name))))
 }
 
 // The numbers from 1 to the parameter `to`, at most a million, one line and one piece each.
 proc server.count(w: http.Waiting, ref target: Str) -> http.Conn {
-  let some(s) = http.query(target, "to") else { none => http.respond(w, http.text(400, "Count to what? Try /count?to=3\n")) };
-  let to = option.or(i64, text.parse_i64(s), -1);
+  let some(s) = http.query(target, "to") else {
+    none => http.respond(w, http.text(400, "Count to what? Try /count?to=3\n")),
+  };
+  let to = option.or(text.parse_i64(s), -1);
   Str.drop(s);
-  if to < 0 || 1000000 < to { http.respond(w, http.text(400, "Only up to 1000000.\n")) } else {
-    let start = http.start(w, 200, http.add(http.Headers.nil, "content-type", "text/plain; charset=utf-8"));
+  if to < 0 || 1000000 < to {
+    http.respond(w, http.text(400, "Only up to 1000000.\n"))
+  } else {
+    let start = http.start(
+      w, 200, http.add(http.Headers.nil, "content-type", "text/plain; charset=utf-8")
+    );
     loop (i: i64 = 1, t: http.Stream = start) -> http.Conn {
       if i <= to {
         let line = std.push_newline(Str.from_i64(i));
         let t = http.send(t, line);
         Str.drop(line);
         continue(i + 1, t)
-      } else { break(http.finish(t)) }
+      } else {
+        break(http.finish(t))
+      }
     }
   }
 }
 
 // The method for a path that is there, and otherwise nothing.
 fn server.method(ref path: Str) -> Str {
-  match path { "/echo" => "POST", "/stop" => "POST", "/" => "GET", "/hello" => "GET", "/count" => "GET", "/visits" => "GET", _ => "" }
+  match path {
+    "/echo" => "POST",
+    "/stop" => "POST",
+    "/" => "GET",
+    "/hello" => "GET",
+    "/count" => "GET",
+    "/visits" => "GET",
+    _ => "",
+  }
 }
 
 proc server.route(w: http.Waiting, ref q: http.Request, ref path: Str, visits: i64) -> http.Conn {
@@ -53,34 +69,55 @@ proc server.route(w: http.Waiting, ref q: http.Request, ref path: Str, visits: i
     "/visits" => http.respond(w, http.text(200, std.push_newline(Str.from_i64(visits)))),
     "/echo" => {
       let type_ = http.get(q.headers, "content-type", "application/octet-stream");
-      http.respond(w, http.Response.mk(200, http.add(http.Headers.nil, "content-type", type_), Str.clone(q.body)))
-    }
+      http.respond(
+        w,
+        http.Response.mk(200, http.add(http.Headers.nil, "content-type", type_), Str.clone(q.body))
+      )
+    },
     _ => http.respond(w, http.text(200, "Good bye.\n")),
   }
 }
 
 // What each thread has: a handle to the number of requests.
-fn server.Visits() -> Own { shared.Cell(i64) }
+fn server.Visits() -> Own {
+  shared.Cell(i64)
+}
 
-proc server.answer(visits: server.Visits(), w: http.Waiting, q: http.Request) -> http.Turn(server.Visits()) {
-  let n = shared.use(i64, i64, i64, visits, 1, proc(n: i64, one: i64) => shared.Did.did(i64, i64, n + one, n + one));
+proc server.answer(visits: server.Visits(), w: http.Waiting, q: http.Request) -> http.Turn(
+  server.Visits()
+) {
+  let n = shared.use(visits, 1, proc(n, one) => shared.Did.did(n + one, n + one));
   let path = http.path(q.target);
   let right = server.method(path);
   let same = Str.eq(q.method, right) || Str.eq(q.method, "HEAD") && Str.eq(right, "GET");
-  let c = if same { server.route(w, q, path, n) }
-    else if Str.len(right) == 0 { http.respond(w, http.text(404, "There is nothing here.\n")) }
-    else {
-      let hs = http.add(http.Headers.nil, "allow", if Str.eq(right, "GET") { "GET, HEAD" } else { "POST" });
-      http.respond(w, http.Response.mk(405, http.add(hs, "content-type", "text/plain; charset=utf-8"), "This needs another method.\n"))
-    };
+  let c = if same {
+    server.route(w, q, path, n)
+  } else if Str.len(right) == 0 {
+    http.respond(w, http.text(404, "There is nothing here.\n"))
+  } else {
+    let hs = http.add(
+      http.Headers.nil, "allow", if Str.eq(right, "GET") { "GET, HEAD" } else { "POST" }
+    );
+    http.respond(
+      w,
+      http.Response.mk(
+        405, http.add(hs, "content-type", "text/plain; charset=utf-8"),
+        "This needs another method.\n"
+      ),
+    )
+  };
   let stop = same && Str.eq(path, "/stop");
   Str.drop(right);
   Str.drop(path);
   http.drop_request(q);
-  if stop { http.Turn.stop(server.Visits(), visits, c) } else { http.Turn.go(server.Visits(), visits, c) }
+  if stop {
+    http.Turn.stop(server.Visits(), visits, c)
+  } else {
+    http.Turn.go(server.Visits(), visits, c)
+  }
 }
 
-proc server.leave(visits: server.Visits()) -> Unit { shared.drop(i64, visits, proc(n: i64) => Unit.unit) }
+proc server.leave(visits: server.Visits()) { shared.drop(visits, proc(n) => Unit.unit) }
 
 proc server.fail(what: Str, code: i64) -> i64 {
   io.eprint_line(http.put(what, io.message(code)));
@@ -93,7 +130,7 @@ proc server.number(i: i64, most: i64, other: i64) -> i64 {
   let ok(args) = env.args() else { error(code) => -1 };
   let s = text.nth(args, i, "");
   text.drop_list(args);
-  let n = if Str.len(s) == 0 { other } else { option.or(i64, text.parse_i64(s), -1) };
+  let n = if Str.len(s) == 0 { other } else { option.or(text.parse_i64(s), -1) };
   Str.drop(s);
   if n <= most { n } else { -1 }
 }
@@ -101,16 +138,27 @@ proc server.number(i: i64, most: i64, other: i64) -> i64 {
 proc main() -> i64 {
   let port = server.number(0, 65535, 0);
   let threads = server.number(1, 1000, 8);
-  if port < 0 || threads < 1 { server.fail("the port or the number of threads: ", io.invalid()) } else {
-    let ok(l) = net.listen(net.local(port)) else { error(code) => server.fail("listening: ", code) };
+  if port < 0 || threads < 1 {
+    server.fail("the port or the number of threads: ", io.invalid())
+  } else {
+    let ok(l) = net.listen(net.local(port)) else {
+      error(code) => server.fail("listening: ", code),
+    };
     match net.listener_address(l) {
-      error(code) => { server.fail("the address: ", code); }
+      error(code) => {
+        server.fail("the address: ", code);
+      },
       ok(a) => std.print_line(http.put("listening on http://", net.show(a))),
     }
-    let visits = shared.new(i64, 0);
-    let r = http.serve_with(server.Visits(), server.Visits(), l, threads, http.limits(), visits,
-      proc(ref v: server.Visits()) => shared.clone(i64, v), server.answer, server.leave);
+    let visits = shared.new(0);
+    let r = http.serve_with(
+      server.Visits(), server.Visits(), l, threads, http.limits(), visits,
+      proc(ref v: server.Visits()) => shared.clone(v), server.answer, server.leave
+    );
     server.leave(visits);
-    match r { ok => 0, error(code) => server.fail("accepting: ", code) }
+    match r {
+      ok => 0,
+      error(code) => server.fail("accepting: ", code),
+    }
   }
 }

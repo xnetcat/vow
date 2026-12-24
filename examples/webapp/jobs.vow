@@ -17,7 +17,7 @@ fn job.fits(ref title: Str, ref who: Str) -> Bool {
 // The last field is a proof that costs nothing at run time: there is no job with a blank title, or with one that is too
 // long, wherever it comes from, because no one can write such a value.
 type Job : Own {
-  job(id: i64, title: Str, who: Str, done: Bool, ghost fits: Eq(Bool, job.fits(title, who), true)),
+  job(id: i64, title: Str, who: Str, done: Bool) where fits: job.fits(title, who),
 } derive (free, json)
 
 type job.Checked : Own { ok(job: Job), failed(why: Str) }
@@ -70,7 +70,7 @@ type Change : Own {
   remove(id: i64),
 } derive (free)
 
-fn board.empty() -> Board { Board.board(0, vec.new(Job)) }
+fn board.empty() -> Board { Board.board(0, vec.new()) }
 
 fn change.id(ref c: Change) -> i64 {
   match c {
@@ -94,8 +94,8 @@ fn change.before(ref c: Change) -> i64 {
 
 // Where the job `id` is, or -1.
 proc board.find(ref b: Board, id: i64) -> i64 {
-  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
-    if i < vec.len(Job, b.jobs) with hi {
+  loop (i: i64 = 0) -> i64 where lo: 0 <= i {
+    if i < vec.len(b.jobs) with hi {
       if vec.at(Job, b.jobs, i, lo, hi).id == id { break(i) } else { continue(i + 1) }
     } else {
       break(0 - 1)
@@ -112,8 +112,8 @@ proc board.slide(jobs: vec.Vec(Job), from: i64, to: i64) -> vec.Vec(Job) {
     } else {
       if 0 <= i with ilo {
         if 0 <= j with jlo {
-          if i < vec.len(Job, jobs) with ihi {
-            if j < vec.len(Job, jobs) with jhi {
+          if i < vec.len(jobs) with ihi {
+            if j < vec.len(jobs) with jhi {
               continue(vec.exchange(Job, jobs, i, j, ilo, ihi, jlo, jhi), j)
             } else {
               break(jobs)
@@ -137,7 +137,7 @@ fn board.most() -> i64 { 1000 }
 // Whether there is no room for what `c` adds.
 proc board.is_full(ref b: Board, ref c: Change) -> Bool {
   match c {
-    add(job, before) => if board.most() <= vec.len(Job, b.jobs) {
+    add(job, before) => if board.most() <= vec.len(b.jobs) {
       board.find(b, job.id) < 0
     } else {
       false
@@ -152,8 +152,8 @@ proc board.is_full(ref b: Board, ref c: Change) -> Bool {
 fn board.no_room() -> Str { "There is no room for more jobs. Remove some that are done." }
 
 proc board.put(jobs: vec.Vec(Job), job: Job, to: i64) -> vec.Vec(Job) {
-  let last = vec.len(Job, jobs);
-  board.slide(vec.push(Job, jobs, job), last, if to < 0 { last } else { to })
+  let last = vec.len(jobs);
+  board.slide(vec.push(jobs, job), last, if to < 0 { last } else { to })
 }
 
 // The board after the change. A change to a job that is no longer there does nothing.
@@ -162,9 +162,9 @@ proc board.apply(b: Board, c: Change) -> Board {
   let before = board.find(b, change.before(c));
   match b {
     board(version, jobs) => {
-      let n = vec.len(Job, jobs);
+      let n = vec.len(jobs);
       if 0 <= at with lo {
-        if at < vec.len(Job, jobs) with hi {
+        if at < vec.len(jobs) with hi {
           let jobs = match c {
             add(job, before) => {
               Job.free(job);
@@ -185,7 +185,7 @@ proc board.apply(b: Board, c: Change) -> Board {
             },
             mark(id, done) => match vec.update(
               Job, jobs, at,
-              fn(j: Job) => match j {
+              fn(j) => match j {
                 job(id, title, who, was, fits) => Job.job(id, title, who, done, fits),
               },
               lo, hi
@@ -197,7 +197,7 @@ proc board.apply(b: Board, c: Change) -> Board {
             ),
             remove(id) => {
               let jobs = board.slide(jobs, at, n - 1);
-              if 0 < vec.len(Job, jobs) with some {
+              if 0 < vec.len(jobs) with some {
                 match vec.pop(Job, jobs, some) {
                   taken(jobs, was) => {
                     Job.free(was);
@@ -287,7 +287,7 @@ proc change.read(ref v: json.Value) -> change.Read {
       } else {
         let add = is(what, "add");
         if (if add { true } else { is(what, "edit") }) {
-          match json.member(job.Checked, v, "job", fn(ref x: json.Value) => job.read(x)) {
+          match json.member(v, "job", fn(ref x) => job.read(x)) {
             none => change.Read.failed("There is no job in this change."),
             some(j) => match j {
               failed(why) => change.Read.failed(why),

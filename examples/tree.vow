@@ -19,10 +19,13 @@ type Tree : Own {
 proc insert(t: Tree, k: i64) -> Tree {
   match t {
     leaf => Tree.node(Tree.leaf, k, Tree.leaf),
-    node(l, x, r) =>
-      if k < x { Tree.node(insert(l, k), x, r) }
-      else if x < k { Tree.node(l, x, insert(r, k)) }
-      else { Tree.node(l, x, r) },
+    node(l, x, r) => if k < x {
+      Tree.node(insert(l, k), x, r)
+    } else if x < k {
+      Tree.node(l, x, insert(r, k))
+    } else {
+      Tree.node(l, x, r)
+    },
   }
 }
 
@@ -47,17 +50,13 @@ proc walk(ref t: Tree, s: Str) -> Str {
     node(l, x, r) => {
       let s = std.push_i64(walk(l, s), x);
       walk(r, Str.push(s, ' '))
-    }
+    },
   }
 }
 
-proc main() -> i64 {
+proc main() {
   let t = loop (i: i64 = 0, acc: Tree = Tree.leaf) -> Tree {
-    if i < 20 {
-      continue(i + 1, insert(acc, i64.rem(i * 7, 20)))
-    } else {
-      break(acc)
-    }
+    if i < 20 { continue(i + 1, insert(acc, i64.rem(i * 7, 20))) } else { break(acc) }
   };
   let t2 = insert(insert(t, 5), 100);
   std.print_line(walk(t2, ""));
@@ -65,5 +64,4 @@ proc main() -> i64 {
   io.print_i64(if contains(t2, 13) { 1 } else { 0 });
   io.print_i64(if contains(t2, 42) { 1 } else { 0 });
   Tree.free(t2);
-  0
 }

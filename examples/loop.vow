@@ -5,11 +5,7 @@
 // write the same. The sum wraps around like all i64 arithmetic.
 
 proc sum_to(i: i64, n: i64, acc: i64) -> i64 {
-  if i == n {
-    acc
-  } else {
-    sum_to(i + 1, n, acc + i * i)
-  }
+  if i == n { acc } else { sum_to(i + 1, n, acc + i * i) }
 }
 
 // Counts the steps of the Collatz sequence from x down to 1, also as a loop.

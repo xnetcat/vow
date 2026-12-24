@@ -2,22 +2,16 @@
 
 // The length of a run: one digit, and not more than the `room` that is left.
 type Run(room: i64) {
-  run(n: i64, ghost ok: Eq(Bool, 1 <= n && n <= 9 && n <= room, true)),
+  run(n: i64) where ok: 1 <= n && n <= 9 && n <= room,
 }
 
 proc encode(ref s: Str) -> Str {
   let n = Str.len(s);
-  loop (i: i64 = 0, out: Str = "", ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+  loop (i: i64 = 0, out: Str = "") -> Str where 0 <= i {
     if i < n {
-      let b = Str.byte(s, i);
-      let run = loop (k: i64 = 1, ghost ok: Eq(Bool, 1 <= k && k <= 9 && k <= n - i, true)) -> Run(
-        n - i
-      ) {
-        if k < 9 && k < n - i && Str.byte(s, i + k) == b {
-          continue(k + 1)
-        } else {
-          break(Run.run(n - i, k))
-        }
+      let b = s[i];
+      let run = loop (k: i64 = 1) -> Run(n - i) where 1 <= k && k <= 9 && k <= n - i {
+        if k < 9 && k < n - i && s[i + k] == b { continue(k + 1) } else { break(Run.run(k)) }
       };
       continue(i + run.n, Str.push(Str.push(out, '0' + run.n), b))
     } else {
@@ -28,10 +22,10 @@ proc encode(ref s: Str) -> Str {
 
 proc decode(ref s: Str) -> Str {
   let n = Str.len(s);
-  loop (i: i64 = 0, out: Str = "", ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+  loop (i: i64 = 0, out: Str = "") -> Str where 0 <= i {
     if i < n - 1 {
-      let count = Str.byte(s, i) - '0';
-      let b = Str.byte(s, i + 1);
+      let count = s[i] - '0';
+      let b = s[i + 1];
       let out = loop (k: i64 = 0, out: Str = out) -> Str {
         if k < count { continue(k + 1, Str.push(out, b)) } else { break(out) }
       };

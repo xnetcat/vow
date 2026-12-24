@@ -14,15 +14,29 @@ proc echo.serve(h: io.Handle) -> Bool {
   net.set_no_delay(h);
   loop (r: io.Reader = io.reader(h)) -> Bool {
     let line(r, s) = io.read_line_max(r, 65536) else {
-      end(r) => { io.close_reader(r); break(true) }
-      error(r, code) => { io.close_reader(r); break(true) }
+      end(r) => {
+        io.close_reader(r);
+        break(true)
+      },
+      error(r, code) => {
+        io.close_reader(r);
+        break(true)
+      },
     };
     let stop = Str.eq(s, "stop");
     let line = std.push_newline(s);
     let sent = io.write_back(r, line);
     Str.drop(line);
-    let failed = match sent { ok => false, error(code) => true };
-    if stop || failed { io.close_reader(r); break(!stop) } else { continue(r) }
+    let failed = match sent {
+      ok => false,
+      error(code) => true,
+    };
+    if stop || failed {
+      io.close_reader(r);
+      break(!stop)
+    } else {
+      continue(r)
+    }
   }
 }
 
@@ -39,22 +53,37 @@ proc echo.port() -> io.Value {
   text.drop_list(args);
   let port = text.parse_i64(s);
   Str.drop(s);
-  match port { some(n) => io.Value.ok(n), none => io.Value.error(io.invalid()) }
+  match port {
+    some(n) => io.Value.ok(n),
+    none => io.Value.error(io.invalid()),
+  }
 }
 
 proc main() -> i64 {
   let ok(port) = echo.port() else { error(code) => echo.fail(code) };
   let ok(l) = net.listen(net.local(port)) else { error(code) => echo.fail(code) };
   match net.listener_address(l) {
-    error(code) => { echo.fail(code); }
+    error(code) => {
+      echo.fail(code);
+    },
     ok(a) => {
       let t = net.show(a);
-      std.print_line(Str.concat("listening on ", t));
+      std.print_line($"listening on {t}");
       Str.drop(t)
-    }
+    },
   }
   loop (l: net.Listener = l) -> i64 {
-    let ok(h) = net.accept(l) else { error(code) => { net.close_listener(l); break(echo.fail(code)) } };
-    if echo.serve(h) { continue(l) } else { net.close_listener(l); break(0) }
+    let ok(h) = net.accept(l) else {
+      error(code) => {
+        net.close_listener(l);
+        break(echo.fail(code))
+      },
+    };
+    if echo.serve(h) {
+      continue(l)
+    } else {
+      net.close_listener(l);
+      break(0)
+    }
   }
 }

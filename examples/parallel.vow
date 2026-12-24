@@ -4,14 +4,22 @@
 import "std/par.vow";
 import "std/text.vow";
 
-fn divides(d: i64, n: i64, ghost pos: Eq(Bool, 0 < d, true)) -> Bool { i64.rem(n, d, auto) == 0 }
+fn divides(d: i64, n: i64) -> Bool where 0 < d { i64.rem(n, d) == 0 }
 
 proc is_prime(n: i64) -> Bool {
-  if n < 2 { false } else {
+  if n < 2 {
+    false
+  } else {
     loop (d: i64 = 2) -> Bool {
       if 0 < d with pos {
-        if n < d * d { break(true) } else { if divides(d, n, pos) { break(false) } else { continue(d + 1) } }
-      } else { break(false) }
+        if n < d * d {
+          break(true)
+        } else {
+          if divides(d, n, pos) { break(false) } else { continue(d + 1) }
+        }
+      } else {
+        break(false)
+      }
     }
   }
 }
@@ -21,7 +29,12 @@ proc is_prime(n: i64) -> Bool {
 proc primes(lo: i64, hi: i64) -> i64 {
   if hi - lo <= 500 {
     loop (i: i64 = lo, n: i64 = 0) -> i64 {
-      if i < hi { let p = is_prime(i); continue(i + 1, if p { n + 1 } else { n }) } else { break(n) }
+      if i < hi {
+        let p = is_prime(i);
+        continue(i + 1, if p { n + 1 } else { n })
+      } else {
+        break(n)
+      }
     }
   } else {
     let mid = par.middle(lo, hi);
@@ -30,7 +43,7 @@ proc primes(lo: i64, hi: i64) -> i64 {
   }
 }
 
-fn word(i: i64) -> Str { Str.from_i64(i64.rem(i * 7919, 1009, auto)) }
+fn word(i: i64) -> Str { Str.from_i64(i64.rem(i * 7919, 1009)) }
 
 fn no_later(ref a: Str, ref b: Str) -> Bool { text.compare(a, b) <= 0 }
 
@@ -38,17 +51,20 @@ proc main() -> i64 {
   io.print_i64(primes(0, 30000));
 
   // A vector, each element computed on its own, and a fold over it.
-  match par.tabulate(Str, 2000, 50, fn(i: i64, ghost l: Eq(Bool, 0 <= i, true), ghost h: Eq(Bool, i < 2000, true)) => word(i), auto) {
+  match par.tabulate(2000, 50, fn(i, ghost l, ghost h) => word(i)) {
     sized(words, len) => {
-      let bytes = par.fold_vec(Str, i64, words, 50, 0, fn(i: i64, ref s: Str) => Str.len(s), fn(a: i64, b: i64) => a + b);
+      let bytes = par.fold_vec(words, 50, 0, fn(i, ref s) => Str.len(s), fn(a, b) => a + b);
       io.print_i64(bytes);
-      match par.sort(Str, words, 50, no_later) {
+      match par.sort(words, 50, no_later) {
         sized(sorted, same) => {
-          if 1000 < vec.len(Str, sorted) with there { std.print_line(Str.concat("", vec.at(Str, sorted, 1000, auto, there))) } else { Unit.unit };
-          vec.free_all(Str, sorted, fn(s: Str) => Str.drop(s));
+          if 1000
+            < vec.len(sorted) with there {
+              std.print_line($"{vec.at(Str, sorted, 1000, auto, there)}")
+            }
+          vec.free_all(sorted, fn(s) => Str.drop(s));
           0
-        }
+        },
       }
-    }
+    },
   }
 }

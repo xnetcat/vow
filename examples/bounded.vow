@@ -5,12 +5,10 @@
 // and from the ghost fields of the values that are read, so none is written.
 
 type Percent {
-  mk(value: i64, ghost lo: Eq(Bool, 0 <= value, true), ghost hi: Eq(Bool, value <= 100, true)),
+  mk(value: i64, ghost lo: 0 <= value, ghost hi: value <= 100),
 }
 
-fn Percent.value(p: Percent) -> i64 {
-  p.value
-}
+fn Percent.value(p: Percent) -> i64 { p.value }
 
 // Clamps x into [0, 100]. In the middle branch `x < 0` is false, so `0 <= x`.
 fn Percent.clamp(x: i64) -> Percent {
@@ -25,18 +23,16 @@ fn Percent.cap(p: Percent, x: i64) -> Percent {
 // A value below a bound that is a runtime value. Below(n) has the same layout for every
 // n: value arguments of a type never change its representation.
 type Below(bound: i64) {
-  mk(value: i64, ghost ok: Eq(Bool, value < bound, true)),
+  mk(value: i64) where ok: value < bound,
 }
 
 // When a == b, a Below(a) is a Below(b): std.subst rewrites the type along the
 // equation that std.eq_true derives from the runtime test `a == b`.
 fn Below.retag(a: i64, b: i64, x: Below(a), fallback: Below(b)) -> Below(b) {
-  if a == b { std.subst(i64, fn(n: i64) => Below(n), a, b, std.eq_true(a, b), x) } else { fallback }
+  if a == b { std.subst(fn(n: i64) => Below(n), a, b, std.eq_true(), x) } else { fallback }
 }
 
-fn Below.value(n: i64, x: Below(n)) -> i64 {
-  x.value
-}
+fn Below.value(n: i64, x: Below(n)) -> i64 { x.value }
 
 proc main() -> i64 {
   io.print_i64(Percent.value(Percent.clamp(150)));
@@ -46,7 +42,7 @@ proc main() -> i64 {
   io.print_i64(Percent.value(Percent.cap(Percent.clamp(20), 30)));
   let n = 10;
   let x = Below.mk(n, 3);
-  let y = Below.retag(n, 10, x, Below.mk(10, 9));
-  io.print_i64(Below.value(10, y));
+  let y = Below.retag(n, 10, x, Below.mk(9));
+  io.print_i64(Below.value(y));
   Percent.value(Percent.clamp(77))
 }

@@ -4,7 +4,7 @@
 import "std/args.vow";
 
 // One line: `y` times 1 to `columns`.
-proc line(y: i64, columns: i64, ref between: Str) -> Unit {
+proc line(y: i64, columns: i64, ref between: Str) {
   let s = loop (x: i64 = 1, s: Str = "") -> Str {
     if x <= columns {
       let s = if x == 1 { s } else { Str.concat(s, between) };
@@ -43,11 +43,9 @@ proc main() -> i64 {
       loop (y: i64 = 1) -> Unit {
         if y <= rows {
           if numbered {
-            let s = Str.concat(std.push_i64("", y), ": ");
+            let s = $"{y}: ";
             io.print_str(s);
             Str.drop(s)
-          } else {
-            Unit.unit
           }
           line(y, columns, between);
           continue(y + 1)

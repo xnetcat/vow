@@ -1,7 +1,7 @@
 // An inventory: a hash map from names to records.
 //
-// - `Item` has a field `ghost some: ..` that proves that the count is never negative. A sale
-//   has to show that there is enough, and `if` gives it the proof.
+// - `Item` has a condition, `where some: 0 <= count`: a count is never negative. A sale has
+//   to show that there is enough, and `if` gives it the proof.
 // - A record is an ordinary value here (numbers and a proof), so it may be copied: `map.get`
 //   returns one and `map.set` replaces one. `Shelf` owns a `Str`, so it may not: `map.change`
 //   passes the old one to a function that gives back the new one, and `map.look` lends it.
@@ -9,13 +9,11 @@
 
 import "std/map.vow";
 
-type Item { item(price: i64, count: i64, ghost some: Eq(Bool, 0 <= count, true)) }
+type Item { item(price: i64, count: i64) where some: 0 <= count }
 
 type Shelf : Own { shelf(labels: Str, items: i64) } derive (free)
 
-proc line(ref what: Str, n: i64) -> Unit {
-  std.print_line(std.push_i64(Str.push(Str.clone(what), ' '), n))
-}
+proc line(ref what: Str, n: i64) { std.print_line(std.push_i64(Str.push(Str.clone(what), ' '), n)) }
 
 // Adds `n` pieces. A sum that is too large for an `i64` would be negative: then nothing is added.
 fn delivered(old: Item, n: i64) -> Item {
@@ -25,10 +23,12 @@ fn delivered(old: Item, n: i64) -> Item {
 
 // Takes `n` pieces out, if there are that many.
 proc sell(stock: map.Map(Item), ref name: Str, n: i64) -> map.Map(Item) {
-  let old = map.get(Item, stock, name, Item.item(0, 0));
-  if n <= 0 { stock } else if n <= old.count {
+  let old = map.get(stock, name, Item.item(0, 0));
+  if n <= 0 {
+    stock
+  } else if n <= old.count {
     line(name, n * old.price);
-    map.set(Item, stock, name, Item.item(old.price, old.count - n))
+    map.set(stock, name, Item.item(old.price, old.count - n))
   } else {
     line(name, -1);
     stock
@@ -43,38 +43,41 @@ fn put_on(old: option.Owned(Shelf), ref label: Str) -> Shelf {
 }
 
 proc main() -> i64 {
-  let stock = map.set(Item, map.new(Item), "bolt", Item.item(5, 100));
-  let stock = map.set(Item, stock, "gear", Item.item(1200, 3));
-  let stock = map.update(Item, stock, "nut", Item.item(2, 0), fn(i: Item) => delivered(i, 250));
-  let stock = map.update(Item, stock, "bolt", Item.item(5, 0), fn(i: Item) => delivered(i, 20));
+  let stock = map.set(map.new(Item), "bolt", Item.item(5, 100));
+  let stock = map.set(stock, "gear", Item.item(1200, 3));
+  let stock = map.update(stock, "nut", Item.item(2, 0), fn(i) => delivered(i, 250));
+  let stock = map.update(stock, "bolt", Item.item(5, 0), fn(i) => delivered(i, 20));
   let stock = sell(stock, "bolt", 110);
   let stock = sell(stock, "gear", 4);
   let stock = sell(stock, "gear", 3);
-  map.each(Item, stock, proc(ref name: Str, item: Item) => line(name, item.count));
-  line("worth", map.fold(Item, i64, stock, 0, fn(sum: i64, ref name: Str, i: Item) => sum + i.price * i.count));
+  map.each(stock, proc(ref name, item) => line(name, item.count));
+  line("worth", map.fold(stock, 0, fn(sum, ref name, i) => sum + i.price * i.count));
 
   // Which names are on which shelf.
   let shelves = map.new(Shelf);
-  let shelves = map.change(Shelf, shelves, "small", fn(s: option.Owned(Shelf)) => put_on(s, "bolt"));
-  let shelves = map.change(Shelf, shelves, "large", fn(s: option.Owned(Shelf)) => put_on(s, "gear"));
-  let shelves = map.change(Shelf, shelves, "small", fn(s: option.Owned(Shelf)) => put_on(s, "nut"));
-  line("small", map.look(Shelf, i64, shelves, "small", 0, fn(ref s: Shelf) => s.items));
-  match map.find(Shelf, shelves, "small") {
+  let shelves = map.change(shelves, "small", fn(s) => put_on(s, "bolt"));
+  let shelves = map.change(shelves, "large", fn(s) => put_on(s, "gear"));
+  let shelves = map.change(shelves, "small", fn(s) => put_on(s, "nut"));
+  line("small", map.look(shelves, "small", 0, fn(ref s) => s.items));
+  match map.find(shelves, "small") {
     absent => Unit.unit,
     // The labels where they are, in the map: nothing is copied.
-    at(i) => line(vec.at(Shelf, shelves.values, i).labels, 0),
+    at(i) => line(shelves.values[i].labels, 0),
   }
 
   // Gears are sold out.
-  let left = match map.remove(Item, stock, "gear") {
-    missing(m) => { map.free(Item, m, fn(i: Item) => Unit.unit); -1 }
+  let left = match map.remove(stock, "gear") {
+    missing(m) => {
+      map.free(m, fn(i) => Unit.unit);
+      -1
+    },
     removed(m, name, item) => {
       let n = map.len(Item, m);
       Str.drop(name);
-      map.free(Item, m, fn(i: Item) => Unit.unit);
+      map.free(m, fn(i) => Unit.unit);
       n
-    }
+    },
   };
-  map.free(Shelf, shelves, Shelf.free);
+  map.free(shelves, Shelf.free);
   left
 }

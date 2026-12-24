@@ -33,7 +33,8 @@ proc angle(ref one: bigint.Int, x: i64) -> bigint.Int {
 }
 
 // 10^digits times pi, by Machin: pi / 4 = 4 angle(5) - angle(239). Ten more digits are calculated than are shown.
-proc pi(digits: i64, ghost ok: Eq(Bool, 0 <= digits && digits <= 1000000, true)) -> bigint.Int {
+proc pi(digits: i64) -> bigint.Int
+  where 0 <= digits && digits <= 1000000 {
   let ten = bigint.of(10);
   let one = bigint.pow(ten, digits + 10);
   let a = step(angle(one, 5), 16, bigint.mul);
@@ -47,7 +48,8 @@ proc pi(digits: i64, ghost ok: Eq(Bool, 0 <= digits && digits <= 1000000, true))
 }
 
 // Whether 2^p - 1 is a prime, for a prime p > 2 (Lucas and Lehmer).
-proc is_prime(p: i64, ghost ok: Eq(Bool, 0 <= p, true)) -> Bool {
+proc is_prime(p: i64) -> Bool
+  where 0 <= p {
   let two = bigint.of(2);
   let m = step(bigint.pow(two, p), 1, bigint.sub);
   bigint.free(two);
@@ -68,12 +70,12 @@ proc is_prime(p: i64, ghost ok: Eq(Bool, 0 <= p, true)) -> Bool {
   r
 }
 
-proc main() -> i64 {
+proc main() {
   let digits = pi(100);
   let s = bigint.text(digits);
   bigint.free(digits);
   let rest = text.slice(s, 1, Str.len(s));
-  std.print_line(Str.concat("pi = 3.", rest));
+  std.print_line($"pi = 3.{rest}");
   Str.drop(rest);
   Str.drop(s);
   let f = loop (i: i64 = 2, f: bigint.Int = bigint.of(1)) -> bigint.Int {
@@ -81,13 +83,11 @@ proc main() -> i64 {
   };
   let s = bigint.text(f);
   bigint.free(f);
-  std.print_line(Str.concat("50! = ", s));
+  std.print_line($"50! = {s}");
   Str.drop(s);
-  let line = loop (
-    p: i64 = 3, line: Str = "2^p - 1 is a prime for p = 2", ghost ok: Eq(Bool, 3 <= p, true)
-  ) -> Str {
+  let line = loop (p: i64 = 3, line: Str = "2^p - 1 is a prime for p = 2") -> Str where ok: 3 <= p {
     if p < 640 {
-      let small = loop (d: i64 = 3, ghost ok: Eq(Bool, 3 <= d, true)) -> Bool {
+      let small = loop (d: i64 = 3) -> Bool where 3 <= d {
         if 25 < d || p < d * d {
           break(true)
         } else if i64.rem(p, d) == 0 {
@@ -103,5 +103,4 @@ proc main() -> i64 {
     }
   };
   std.print_line(line);
-  0
 }

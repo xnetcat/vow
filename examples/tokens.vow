@@ -4,81 +4,105 @@
 //   `derive (free)` writes, frees one, and `vec.free_all` all of them.
 // - `word` and `number` return where they stopped with a proof that it is after where they
 //   started. `tokens` is a `fn`, and that proof is why it ends.
-// - `sum` borrows the vector. `match vec.at(..)` looks at a token where it is.
+// - `sum` borrows the vector. `match v[i]` looks at a token where it is.
 
 import "std/vec.vow";
 
-type Token : Own {
-  number(value: i64),
-  word(text: Str),
-  symbol(byte: i64),
-} derive (free)
+type Token : Own { number(value: i64), word(text: Str), symbol(byte: i64) } derive (free)
 
 fn is_digit(b: i64) -> Bool { '0' <= b && b <= '9' }
 
-fn is_letter(b: i64) -> Bool { let c = i64.or(b, 32); 'a' <= c && c <= 'z' }
+fn is_letter(b: i64) -> Bool {
+  let c = i64.or(b, 32);
+  'a' <= c && c <= 'z'
+}
 
 // A token that began at `i`, and where the next one can begin.
-type Read(i: i64, n: i64) : Own { read(t: Token, next: i64, ghost more: Eq(Bool, i < next, true), ghost end: Eq(Bool, next <= n, true)) }
+type Read(i: i64, n: i64) : Own {
+  read(t: Token, next: i64, ghost more: i < next, ghost end: next <= n),
+}
 
 // The digits from `i` on; `x` is the value of those before.
-fn number(ref s: Str, ghost from: i64, i: i64, x: i64, ghost lo: Eq(Bool, 0 <= from, true), ghost past: Eq(Bool, from < i, true), ghost hi: Eq(Bool, i <= Str.len(s), true))
-    -> Read(from, Str.len(s)) decreases Str.len(s) - i {
+fn number(ref s: Str, ghost from: i64, i: i64, x: i64) -> Read(from, Str.len(s))
+  where 0 <= from, from < i, i <= Str.len(s) decreases Str.len(s) - i {
   if i < Str.len(s) {
-    let b = Str.byte(s, i);
-    if is_digit(b) { number(s, from, i + 1, x * 10 + (b - '0')) } else { Read.read(from, Str.len(s), Token.number(x), i) }
-  } else { Read.read(from, Str.len(s), Token.number(x), i) }
-}
-
-fn word(ref s: Str, ghost from: i64, i: i64, text: Str, ghost lo: Eq(Bool, 0 <= from, true), ghost past: Eq(Bool, from < i, true), ghost hi: Eq(Bool, i <= Str.len(s), true))
-    -> Read(from, Str.len(s)) decreases Str.len(s) - i {
-  if i < Str.len(s) {
-    let b = Str.byte(s, i);
-    if is_letter(b) { word(s, from, i + 1, Str.push(text, b)) } else { Read.read(from, Str.len(s), Token.word(text), i) }
-  } else { Read.read(from, Str.len(s), Token.word(text), i) }
-}
-
-fn tokens(ref s: Str, i: i64, v: vec.Vec(Token), ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(s), true)) -> vec.Vec(Token)
-    decreases Str.len(s) - i {
-  if i < Str.len(s) {
-    let b = Str.byte(s, i);
-    if b == ' ' { tokens(s, i + 1, v) }
-    else {
-      let read(t, next) = if is_digit(b) { number(s, i, i + 1, b - '0') }
-        else if is_letter(b) { word(s, i, i + 1, Str.push("", b)) }
-        else { Read.read(i, Str.len(s), Token.symbol(b), i + 1) };
-      tokens(s, next, vec.push(Token, v, t))
+    let b = s[i];
+    if is_digit(b) {
+      number(s, from, i + 1, x * 10 + (b - '0'))
+    } else {
+      Read.read(Token.number(x), i)
     }
-  } else { v }
+  } else {
+    Read.read(Token.number(x), i)
+  }
 }
 
+fn word(ref s: Str, ghost from: i64, i: i64, text: Str) -> Read(from, Str.len(s))
+  where 0 <= from, from < i, i <= Str.len(s) decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = s[i];
+    if is_letter(b) {
+      word(s, from, i + 1, Str.push(text, b))
+    } else {
+      Read.read(Token.word(text), i)
+    }
+  } else {
+    Read.read(Token.word(text), i)
+  }
+}
 
-proc show(i: i64, ref t: Token) -> Unit {
+fn tokens(ref s: Str, i: i64, v: vec.Vec(Token)) -> vec.Vec(Token)
+  where 0 <= i, i <= Str.len(s) decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = s[i];
+    if b == ' ' {
+      tokens(s, i + 1, v)
+    } else {
+      let read(t, next) = if is_digit(b) {
+        number(s, i, i + 1, b - '0')
+      } else if is_letter(b) {
+        word(s, i, i + 1, Str.push("", b))
+      } else {
+        Read.read(Token.symbol(b), i + 1)
+      };
+      tokens(s, next, vec.push(v, t))
+    }
+  } else {
+    v
+  }
+}
+
+proc show(i: i64, ref t: Token) {
   let s = Str.push(Str.from_i64(i), ' ');
-  std.print_line(match t {
-    number(x) => std.push_i64(Str.push(s, '#'), x),
-    word(text) => Str.concat(s, text),
-    symbol(b) => std.push_i64(Str.push(s, '.'), b),
-  })
+  std.print_line(
+    match t {
+      number(x) => std.push_i64(Str.push(s, '#'), x),
+      word(text) => Str.concat(s, text),
+      symbol(b) => std.push_i64(Str.push(s, '.'), b),
+    },
+  )
 }
 
 // Adds the numbers; one after a minus sign is taken away.
-fn sum(ref v: vec.Vec(Token), i: i64, total: i64, sign: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases vec.len(Token, v) - i {
-  if i < vec.len(Token, v) {
-    match vec.at(Token, v, i) {
+fn sum(ref v: vec.Vec(Token), i: i64, total: i64, sign: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    match v[i] {
       number(x) => sum(v, i + 1, total + sign * x, 1),
       word(text) => sum(v, i + 1, total, sign),
       symbol(b) => sum(v, i + 1, total, if b == '-' { -1 } else { 1 }),
     }
-  } else { total }
+  } else {
+    total
+  }
 }
 
 proc main() -> i64 {
   let text = "let total = 120 + 45 - x3;  Return(7)";
-  let v = tokens(text, 0, vec.new(Token));
-  vec.each(Token, v, show);
+  let v = tokens(text, 0, vec.new());
+  vec.each(v, show);
   let r = sum(v, 0, 0, 1);
-  vec.free_all(Token, v, Token.free);
+  vec.free_all(v, Token.free);
   Str.drop(text);
   r
 }

@@ -13,28 +13,27 @@ type Item : Own {
 
 fn cheaper(ref a: Item, ref b: Item) -> Bool { a.price <=. b.price }
 
-proc show(ref x: Item) -> Unit {
+proc show(ref x: Item) {
   std.print_line(float.push_fixed(Str.push(Str.clone(x.name), ' '), x.price, 2))
 }
 
 fn value(ref x: Item) -> f64 { x.price *. f64.from_i64(x.count) }
 
-proc main() -> i64 {
-  let v = vec.push(Item, vec.new(Item), Item.mk("pear", 2.5, 4, true));
-  let v = vec.push(Item, v, Item.mk("fig", 0.75, 10, false));
-  let v = vec.push(Item, v, Item.mk("kiwi", 1.25, 3, true));
-  let sorted = sort.vec(Item, v, cheaper);
-  vec.each(Item, sorted, proc(i: i64, ref x: Item) => show(x));
+proc main() {
+  let v = vec.push(Item, vec.new(), Item.mk("pear", 2.5, 4, true));
+  let v = vec.push(v, Item.mk("fig", 0.75, 10, false));
+  let v = vec.push(v, Item.mk("kiwi", 1.25, 3, true));
+  let sorted = sort.vec(v, cheaper);
+  vec.each(sorted, proc(i, ref x) => show(x));
   let factor = 2.0;
-  let total = vec.fold(Item, f64, sorted, 0.0, fn(acc: f64, ref x: Item) => acc +. factor *. value(x));
+  let total = vec.fold(sorted, 0.0, fn(acc, ref x) => acc +. factor *. value(x));
   float.print(total);
-  vec.free_all(Item, sorted, Item.free);
-  let fs = vec.push(f64, vec.push(f64, vec.push(f64, vec.new(f64), 3.5), -1.25), 0.5);
-  let fs = sort.vec(f64, fs, fn(a: f64, b: f64) => a <=. b);
-  vec.each(f64, fs, proc(i: i64, x: f64) => float.print(x));
-  vec.drop(f64, fs);
-  let m = map.set(f64, map.set(f64, map.new(f64), "a", 1.5), "b", 2.5);
-  float.print(map.get(f64, m, "b", 0.0));
-  map.free(f64, m, fn(x: f64) => Unit.unit);
-  0
+  vec.free_all(sorted, Item.free);
+  let fs = vec.push(vec.push(vec.push(f64, vec.new(), 3.5), -1.25), 0.5);
+  let fs = sort.vec(fs, fn(a, b) => a <=. b);
+  vec.each(fs, proc(i, x) => float.print(x));
+  vec.drop(fs);
+  let m = map.set(map.set(map.new(f64), "a", 1.5), "b", 2.5);
+  float.print(map.get(m, "b", 0.0));
+  map.free(m, fn(x) => Unit.unit);
 }

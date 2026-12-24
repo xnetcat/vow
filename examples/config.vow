@@ -81,7 +81,7 @@ proc parse(ref s: Str) -> Parsed {
   }
 }
 
-proc show(ref s: Str) -> Unit {
+proc show(ref s: Str) {
   match parse(s) {
     ok(c) => {
       io.print_str(c.host);
@@ -90,7 +90,7 @@ proc show(ref s: Str) -> Unit {
       Config.free(c)
     },
     bad(line, why) => {
-      let m = Str.concat(std.push_i64("line ", line), ": ");
+      let m = $"line {line}: ";
       let m = Str.concat(m, why);
       Str.drop(why);
       std.print_line(m)
@@ -98,10 +98,9 @@ proc show(ref s: Str) -> Unit {
   }
 }
 
-proc main() -> i64 {
+proc main() {
   show("# server\nhost = example.org\n\nport = 8080\nverbose = yes\n");
   show("port = 80a\n");
   show("host = a\nport 80\n");
   show("host = a\n\ncolour = red\n");
-  0
 }

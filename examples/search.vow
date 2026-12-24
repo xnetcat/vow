@@ -1,10 +1,10 @@
 // Sorting and searching an array in place, with every index proved in bounds.
 //
-// - `sort` is an insertion sort. Each `Array.get` and `Array.set` needs two proofs,
-//   `0 <= i` and `i < n`. None is written: the compiler finds them from the ghost loop
-//   variables (`i_lo`, `j_lo`, `j_hi`) and the conditions of the `if`s.
-// - `search` is a binary search over `lo..hi`. Its ghost loop variables carry the
-//   invariant `0 <= lo <= hi <= n`. `auto` proves that the midpoint
+// - `sort` is an insertion sort. Each `a[i]` and `Array.set` needs two proofs, `0 <= i` and
+//   `i < n`. None is written: the compiler finds them from the invariants after the `where`
+//   of the loops and the conditions of the `if`s.
+// - `search` is a binary search over `lo..hi`. The `where` of its loop has the invariant
+//   `0 <= lo <= hi <= n`. `auto` proves that the midpoint
 //   `lo + i64.div(hi - lo, 2)` lies in `lo..hi`, so reading there needs no run-time check.
 // - What `search` returns is a theorem: `found(i, lo, hi, hit)` carries proofs that `i`
 //   is in bounds and that `a[i] == key`. `letter` uses them at the call site: it reads
@@ -15,92 +15,76 @@
 
 type Search(n: i64, a: Array(i64, n), key: i64) {
   found(
-    i: i64,
-    ghost lo: Eq(Bool, 0 <= i, true),
-    ghost hi: Eq(Bool, i < n, true),
-    ghost hit: Eq(Bool, Array.get(i64, n, a, i, lo, hi) == key, true),
+    i: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost hit: Array.get(i64, n, a, i, lo, hi) == key
   ),
   missing,
 }
 
 proc sort(n: i64, a: Array(i64, n)) -> Array(i64, n) {
-  loop (i: i64 = 1, a: Array(i64, n) = a, ghost i_lo: Eq(Bool, 1 <= i, true)) -> Array(i64, n) {
+  loop (i: i64 = 1, a: Array(i64, n) = a) -> Array(i64, n) where 1 <= i {
     if i < n {
-      let a = loop (
-        j: i64 = i, a: Array(i64, n) = a,
-        ghost j_lo: Eq(Bool, 0 <= j, true), ghost j_hi: Eq(Bool, j < n, true),
-      ) -> Array(i64, n) {
+      let a = loop (j: i64 = i, a: Array(i64, n) = a) -> Array(i64, n) where 0 <= j, j < n {
         if 0 < j {
-          let x = Array.get(i64, n, a, j - 1);
-          let y = Array.get(i64, n, a, j);
-          if y < x { continue(j - 1, Array.set(i64, n, Array.set(i64, n, a, j - 1, y), j, x)) } else { break(a) }
-        } else { break(a) }
+          let x = a[j - 1];
+          let y = a[j];
+          if y < x { continue(j - 1, Array.set(Array.set(a, j - 1, y), j, x)) } else { break(a) }
+        } else {
+          break(a)
+        }
       };
       continue(i + 1, a)
-    } else { break(a) }
+    } else {
+      break(a)
+    }
   }
 }
 
 proc search(n: i64, ref a: Array(i64, n), key: i64) -> Search(n, a, key) {
-  loop (
-    lo: i64 = 0,
-    hi: i64 = n,
-    ghost lo_ok: Eq(Bool, 0 <= lo, true),
-    ghost order: Eq(Bool, lo <= hi, true),
-    ghost hi_ok: Eq(Bool, hi <= n, true),
-  ) -> Search(n, a, key) {
+  loop (lo: i64 = 0, hi: i64 = n) -> Search(n, a, key) where 0 <= lo, lo <= hi, hi <= n {
     if lo < hi {
       // From 0 <= lo < hi <= n: lo <= mid < hi, so 0 <= mid < n.
       let mid = lo + i64.div(hi - lo, 2);
-      let x = Array.get(i64, n, a, mid);
+      let x = a[mid];
       if x == key {
-        break(Search.found(n, a, key, mid))
+        break(Search.found(mid))
       } else if x < key {
         continue(mid + 1, hi)
       } else {
         continue(lo, mid)
       }
     } else {
-      break(Search.missing(n, a, key))
+      break(Search.missing())
     }
   }
 }
 
-proc fill(n: i64, ghost nonneg: Eq(Bool, 0 <= n, true)) -> Array(i64, n) {
-  loop (i: i64 = 0, arr: Array(i64, n) = Array.new(i64, n, 0), ghost lo: Eq(Bool, 0 <= i, true)) -> Array(i64, n) {
-    if i < n {
-      continue(i + 1, Array.set(i64, n, arr, i, 60 + i64.rem(i * 37, 31)))
-    } else {
-      break(arr)
-    }
+proc fill(n: i64) -> Array(i64, n) where 0 <= n {
+  loop (i: i64 = 0, arr: Array(i64, n) = Array.new(n, 0)) -> Array(i64, n) where 0 <= i {
+    if i < n { continue(i + 1, Array.set(arr, i, 60 + i64.rem(i * 37, 31))) } else { break(arr) }
   }
 }
 
 // The result of `search` carries `a[i] == key`. With 0 <= key < 256, that proves the
 // element is a byte, which `Str.push` requires: no runtime check of the value is needed.
-proc letter(s: Str, n: i64, ref a: Array(i64, n), key: i64, ghost k_lo: Eq(Bool, 0 <= key, true), ghost k_hi: Eq(Bool, key < 256, true)) -> Str {
-  match search(n, a, key) {
-    found(i) => Str.push(s, Array.get(i64, n, a, i)),
+proc letter(s: Str, n: i64, ref a: Array(i64, n), key: i64) -> Str
+  where 0 <= key, key < 256 {
+  match search(a, key) {
+    found(i) => Str.push(s, a[i]),
     missing => Str.push(s, '?'),
   }
 }
 
-proc show(n: i64, ref a: Array(i64, n)) -> Unit {
-  let line = loop (i: i64 = 0, s: Str = "", ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
-    if i < n {
-      continue(i + 1, Str.push(std.push_i64(s, Array.get(i64, n, a, i)), ' '))
-    } else {
-      break(s)
-    }
+proc show(n: i64, ref a: Array(i64, n)) {
+  let line = loop (i: i64 = 0, s: Str = "") -> Str where 0 <= i {
+    if i < n { continue(i + 1, Str.push(std.push_i64(s, a[i]), ' ')) } else { break(s) }
   };
   std.print_line(line)
 }
 
-proc main() -> i64 {
-  let a = sort(20, fill(20));
-  show(20, a);
+proc main() {
+  let a = sort(fill(20));
+  show(a);
   let s = letter(letter(letter("", 20, a, 'H'), 20, a, 'E'), 20, a, 'A');
   std.print_line(letter(letter(s, 20, a, 'L'), 20, a, 'O'));
-  Array.drop(i64, 20, a);
-  0
+  Array.drop(a);
 }

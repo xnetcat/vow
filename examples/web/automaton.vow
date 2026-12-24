@@ -6,25 +6,22 @@
 // Assumes std/builtins.vow.
 
 // Called once per generation with its number and a row of '#' (alive) and '.' (dead).
-extern proc page.row(step: i64, ref cells: Str) -> Unit = "page" "row";
+extern proc page.row(step: i64, ref cells: Str) = "page" "row";
 
 // Bit `idx` of `rule`: shift right `idx` times, then take the low bit.
 proc rule_bit(rule: i64, idx: i64) -> i64 {
   loop (k: i64 = 0, v: i64 = rule) -> i64 {
-    if k < idx { continue(k + 1, i64.div(v, 2)) }
-    else { break(i64.rem(v, 2)) }
+    if k < idx { continue(k + 1, i64.div(v, 2)) } else { break(i64.rem(v, 2)) }
   }
 }
 
 // The first generation: one live cell in the middle when `seed` is 0, otherwise a
 // pseudo-random row drawn from `seed` with a linear congruential generator.
-proc first_row(w: i64, seed: i64, ghost nonneg: Eq(Bool, 0 <= w, true)) -> Array(i64, w) {
+proc first_row(w: i64, seed: i64) -> Array(i64, w)
+  where 0 <= w {
   loop (
-    i: i64 = 0,
-    x: i64 = i64.rem(seed, 2147483648),
-    arr: Array(i64, w) = Array.new(i64, w, 0),
-    ghost lo: Eq(Bool, 0 <= i, true),
-  ) -> Array(i64, w) {
+    i: i64 = 0, x: i64 = i64.rem(seed, 2147483648), arr: Array(i64, w) = Array.new(w, 0)
+  ) -> Array(i64, w) where 0 <= i {
     if i < w {
       let x2 = i64.rem(x * 1103515245 + 12345, 2147483648);
       let bit = if seed == 0 {
@@ -33,7 +30,7 @@ proc first_row(w: i64, seed: i64, ghost nonneg: Eq(Bool, 0 <= w, true)) -> Array
         i64.rem(i64.div(x2, 65536), 2)
       };
       let live = if bit == 1 { 1 } else { 0 };
-      continue(i + 1, x2, Array.set(i64, w, arr, i, live))
+      continue(i + 1, x2, Array.set(arr, i, live))
     } else {
       break(arr)
     }
@@ -42,17 +39,13 @@ proc first_row(w: i64, seed: i64, ghost nonneg: Eq(Bool, 0 <= w, true)) -> Array
 
 // Writes the next generation of `cur` into `nxt`. Cells beyond the edges are dead.
 proc advance(rule: i64, w: i64, ref cur: Array(i64, w), nxt: Array(i64, w)) -> Array(i64, w) {
-  loop (
-    i: i64 = 0,
-    arr: Array(i64, w) = nxt,
-    ghost lo: Eq(Bool, 0 <= i, true),
-  ) -> Array(i64, w) {
+  loop (i: i64 = 0, arr: Array(i64, w) = nxt) -> Array(i64, w) where 0 <= i {
     if i < w {
-      let left = if 0 < i { Array.get(i64, w, cur, i - 1) } else { 0 };
-      let mid = Array.get(i64, w, cur, i);
-      let right = if i + 1 < w { Array.get(i64, w, cur, i + 1) } else { 0 };
+      let left = if 0 < i { cur[i - 1] } else { 0 };
+      let mid = cur[i];
+      let right = if i + 1 < w { cur[i + 1] } else { 0 };
       let next = rule_bit(rule, left * 4 + mid * 2 + right);
-      continue(i + 1, Array.set(i64, w, arr, i, next))
+      continue(i + 1, Array.set(arr, i, next))
     } else {
       break(arr)
     }
@@ -61,30 +54,24 @@ proc advance(rule: i64, w: i64, ref cur: Array(i64, w), nxt: Array(i64, w)) -> A
 
 // Builds a row as a string of '#' and '.'.
 proc show(w: i64, ref cur: Array(i64, w)) -> Str {
-  loop (i: i64 = 0, s: Str = "", ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
-    if i < w {
-      continue(i + 1, Str.push(s, if Array.get(i64, w, cur, i) == 1 { '#' } else { '.' }))
-    } else {
-      break(s)
-    }
+  loop (i: i64 = 0, s: Str = "") -> Str where 0 <= i {
+    if i < w { continue(i + 1, Str.push(s, if cur[i] == 1 { '#' } else { '.' })) } else { break(s) }
   }
 }
 
-proc generations(rule: i64, w: i64, steps: i64, seed: i64, ghost nonneg: Eq(Bool, 0 <= w, true)) -> i64 {
+proc generations(rule: i64, w: i64, steps: i64, seed: i64) -> i64 where 0 <= w {
   loop (
-    g: i64 = 0,
-    cur: Array(i64, w) = first_row(w, seed),
-    nxt: Array(i64, w) = Array.new(i64, w, 0),
+    g: i64 = 0, cur: Array(i64, w) = first_row(w, seed), nxt: Array(i64, w) = Array.new(w, 0)
   ) -> i64 {
     if g < steps {
-      let line = show(w, cur);
+      let line = show(cur);
       page.row(g, line);
       Str.drop(line);
       let nxt2 = advance(rule, w, cur, nxt);
       continue(g + 1, nxt2, cur)
     } else {
-      Array.drop(i64, w, cur);
-      Array.drop(i64, w, nxt);
+      Array.drop(cur);
+      Array.drop(nxt);
       break(g)
     }
   }
@@ -95,7 +82,9 @@ proc generations(rule: i64, w: i64, steps: i64, seed: i64, ghost nonneg: Eq(Bool
 export proc render(rule: i64, width: i64, steps: i64, seed: i64) -> i64 {
   if 0 <= rule && rule < 256 && 1 <= width && width <= 4096 && 0 <= steps && 0 <= seed {
     generations(rule, width, steps, seed)
-  } else { -1 }
+  } else {
+    -1
+  }
 }
 
-proc main() -> i64 { 0 }
+proc main() {}
