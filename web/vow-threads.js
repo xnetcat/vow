@@ -20,8 +20,9 @@
  * The ring has pieces of output: a word with the length * 4 + the stream, and the bytes up to a multiple of 4.
  *
  * Who ends the program takes LOCK for ever, so that nothing is written after that, and what was being written is whole.
- * A thread that is thrown out of the middle of a text still has LOCK, and it knows that: the program is over then. An engine can also end
- * a worker without a word. So the keeper does not wait for a thread that does nothing for PATIENCE milliseconds.
+ * A thread that is thrown out of the middle of a text still has LOCK, and it knows that: the program is over then. An
+ * engine can also end a worker without a word. So the keeper does not wait for a thread that does nothing for
+ * PATIENCE milliseconds.
  * Deno cannot end a worker that sleeps, and a program may start and end many times. So the threads that sleep then are woken
  * and leave the program: `answer`, 32-bit words that only a worker and the keeper use, has at 1 the address in the memory
  * of what it sleeps for there. All else for which it sleeps is in `common`, and the first word of `answer`.
