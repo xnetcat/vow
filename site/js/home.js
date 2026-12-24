@@ -1,6 +1,6 @@
 // The start page. SPDX-License-Identifier: 0BSD
 import { Seal, frame, underprint } from "./guilloche.js";
-import { compiler, explain, paint, place, print } from "./checker.js";
+import { compiler, explain, held, paint, place, print } from "./checker.js";
 import { Editor } from "./editor.js";
 import { lamp } from "./lamp.js";
 import { page } from "./page.js";
@@ -51,7 +51,7 @@ function stamp(hash, kept, { head, say }) {
   }
 }
 
-const KEPT = { head: "Every proof holds.", say: "The seat exists, the array is freed once, and nothing is tested at run time. The seal is drawn from the program&rsquo;s own hash." };
+const KEPT = { head: "Every proof holds.", say: "Each dotted line marks one: the seat exists, the array is freed once. The seal is drawn from the program&rsquo;s own hash." };
 const editor = new Editor($(".editor"), { change: () => check() });
 let latest = 0;
 // The compiler is 1.5 MB: it is loaded when the page has nothing else to do, or with the first edit.
@@ -82,11 +82,11 @@ async function check() {
     console.warn(e);
     return;
   }
-  const [result, colours] = await Promise.all([vow.check(text), paint(vow, text)]);
+  const [result, colours] = await Promise.all([vow.check(text, { proved: true }), paint(vow, text)]);
   if (mine !== latest || !result) return;
   editor.tokens(text, colours);
   const same = known && result.diagnostics[0]?.code === known.code;
-  editor.mark(same ? [spot(known)] : result.diagnostics.filter((d) => d.file === "main.vow").map((d) => ({ ...place(text, d), kind: "bad" })));
+  editor.mark(same ? [spot(known)] : result.diagnostics.filter((d) => d.file === "main.vow").map((d) => ({ ...place(text, d), kind: "bad" })).concat(result.ok ? held(result) : []));
   stamp(print(result.hash, text), result.ok, text === START && result.ok ? KEPT : same ? known : explain(result));
 }
 

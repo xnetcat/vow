@@ -27,7 +27,7 @@ async function check() {
     console.warn(e);
     return;
   }
-  const [r, colours] = await Promise.all([vow.check(text), paint(vow, text)]);
+  const [r, colours] = await Promise.all([vow.check(text, { proved: true }), paint(vow, text)]);
   if (mine !== latest || !r) return;
   editor.tokens(text, colours);
   const here = r.diagnostics.filter((d) => d.file === "main.vow");
@@ -37,7 +37,7 @@ async function check() {
   el.word.innerHTML = r.ok ? "vow<br>kept" : "vow<br>broken";
   const { head, say } = explain(r);
   el.verdict.innerHTML = `<h2>${head}</h2><p>${say.replace('href="docs/', 'href="../docs/')}</p>`;
-  el.found.innerHTML = (r.ok ? r.proved ?? [] : []).map((p) => `<li><button type="button" data-from="${p.from}" data-to="${p.to}"><small>${lineOf(p.from)}</small><span><code>${plain(p.goal)}</code>${p.by ? ` <small>${plain(p.by)}</small>` : ""}</span></button></li>`).join("")
+  el.found.innerHTML = (r.ok ? r.proved ?? [] : []).map((p) => `<li><button type="button" data-from="${p.from}" data-to="${p.to}"><small>${lineOf(p.from)}</small><span><code>${plain(p.goal)}</code>${p.by ? `<br><small>for ${plain(p.by).replace(/`([^`]+)`/g, "<code>$1</code>")}</small>` : ""}</span></button></li>`).join("")
     + r.diagnostics.map((d) => `<li class="wrong"><button type="button" data-from="${d.from}" data-to="${d.to}"><small>${lineOf(d.from)}</small><span><b>${d.code}</b> ${plain(d.message)}</span></button><pre>${plain((d.notes ?? []).join("\n"))}</pre></li>`).join("");
 }
 // Pointing at a fact shows where it is needed; choosing it goes there.

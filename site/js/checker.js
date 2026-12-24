@@ -49,6 +49,9 @@ export function place(text, d) {
   return name ? { from: at - name.length, to: at } : d;
 }
 
+// The places where something was proved.
+export const held = (result) => (result.proved ?? []).filter((p) => p.file === "main.vow").map((p) => ({ from: p.from, to: p.to, kind: "held" }));
+
 // What the seal is drawn from: the hash of the program, or 32 bytes of the text where it does not parse.
 export function print(hash, text) {
   if (hash) return Uint8Array.from(hash.match(/../g), (h) => parseInt(h, 16));

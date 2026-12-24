@@ -86,6 +86,8 @@ button { font: inherit; color: inherit; }
 .t-p { font-weight: 650; }
 .bad { text-decoration: underline wavy var(--broken) 1.6px; text-underline-offset: 5px; text-decoration-skip-ink: none; }
 
+.held { text-decoration: underline dotted var(--kept) 1.6px; text-underline-offset: 5px; }
+
 .tries { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 10px; margin-top: auto; padding-top: 28px; }
 .tries span { margin-right: 4px; color: var(--soft); }
 .tries button { background: var(--paper); border: 1px solid var(--line); border-radius: 5px; padding: 5px 12px 6px; cursor: pointer; font-size: 0.9375rem; }
