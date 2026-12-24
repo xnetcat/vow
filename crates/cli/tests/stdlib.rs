@@ -54,7 +54,7 @@ macro_rules! modules {
     };
 }
 
-modules! { deque heap set intset ordmap encoding url args regex bigint decimal csv log path uuid semver }
+modules! { deque heap set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip }
 
 /// Compares `std/NAME.vow` with Node: `tests/std/peer/NAME.mjs` makes random and damaged inputs and knows
 /// the answers, `tests/std/peer/NAME.vow` answers them.
@@ -77,7 +77,7 @@ macro_rules! peers {
     )*};
 }
 
-peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex bigint_like_node bigint decimal_like_node decimal csv_like_node csv log_like_node log path_like_node path uuid_like_node uuid semver_like_node semver }
+peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex bigint_like_node bigint decimal_like_node decimal csv_like_node csv log_like_node log path_like_node path uuid_like_node uuid semver_like_node semver gzip_like_node gzip }
 
 /// Every function of these modules that docs/LIBRARY.md names is declared.
 #[test]

@@ -472,6 +472,42 @@ proc main() -> i64 {
 }
 ```
 
+### `std/gzip.vow`
+
+| Function | What it does |
+|---|---|
+| `gzip.compress(s, level)`, `gzip.decompress(s, most)` | A gzip file. `level` is `gzip.Level.fast`, `usual` or `best`. |
+| `gzip.zlib(s, level)`, `gzip.unzlib(s, most)` | The zlib format, as in PNG and in HTTP's `deflate`. |
+| `gzip.deflate(s, level)`, `gzip.inflate(s, most)` | The data without a header and a checksum, as in zip files. |
+| `gzip.crc32(s)`, `gzip.adler32(s)` | The checksums, from 0 to 4294967295. |
+
+A kilobyte can unpack to a megabyte, so `most` says how many bytes may come out. The answer is `ok(text)`, with a proof that
+`Str.len(text) <= most`, `too_long`, or `bad(why)`.
+
+```vow
+import "std/gzip.vow";
+
+proc show(ref packed: Str, most: i64) -> Unit {
+  match gzip.decompress(packed, most) {
+    ok(s) => std.print_line(s),
+    too_long => std.print_line("too long"),
+    bad(why) => std.print_line(why),
+  }
+}
+
+// prints: so it goes, so it goes, so it goes, so it goes
+// prints: too long
+// prints: no such format
+proc main() -> i64 {
+  let packed = gzip.compress("so it goes, so it goes, so it goes, so it goes", gzip.Level.usual);
+  show(packed, 1000);
+  show(packed, 10);
+  show("so it goes", 1000);
+  Str.drop(packed);
+  0
+}
+```
+
 ## 5. Numbers
 
 ### `std/bigint.vow`

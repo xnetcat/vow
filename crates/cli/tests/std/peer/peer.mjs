@@ -14,6 +14,7 @@ export const pieces = (n, list) => Buffer.concat(Array.from({ length: n }, () =>
 export const hex = (b) => Buffer.from(b).toString("hex");
 
 const cases = [];
+// `want`: the answer, or a function that says whether an answer is right.
 export function same(op, a, b, want) { cases.push({ op, a: Buffer.from(a), b: Buffer.from(b), want }); }
 
 // Runs the program (the first argument) on all cases at once.
@@ -25,7 +26,8 @@ export function finish() {
   let wrong = got.length === cases.length + 1 ? 0 : 1;
   if (wrong) console.log(`${got.length - 1} answers to ${cases.length} questions`);
   cases.forEach((c, i) => {
-    if (got[i] !== c.want && wrong++ < 20) {
+    const good = typeof c.want === "function" ? got[i] !== undefined && c.want(got[i]) : got[i] === c.want;
+    if (!good && wrong++ < 20) {
       console.log(`${c.op} ${JSON.stringify(c.a.toString("latin1"))} ${JSON.stringify(c.b.toString("latin1"))}\n  got  ${got[i]}\n  want ${c.want}`);
     }
   });
