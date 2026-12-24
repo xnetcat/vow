@@ -57,10 +57,9 @@ proc main() -> i64 {
       io.print_i64(bytes);
       match par.sort(words, 50, no_later) {
         sized(sorted, same) => {
-          if 1000
-            < vec.len(sorted) with there {
-              std.print_line($"{vec.at(Str, sorted, 1000, auto, there)}")
-            }
+          if 1000 < vec.len(sorted) with there {
+            std.print_line($"{vec.at(Str, sorted, 1000, auto, there)}")
+          }
           vec.free_all(sorted, fn(s) => Str.drop(s));
           0
         },

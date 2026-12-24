@@ -67,8 +67,8 @@ type url.At(from: i64, end: i64) { at(i: i64, ghost lo: from <= i, ghost hi: i <
 
 // Has `s` two hexadecimal digits from `i` on?
 fn url.pair(ref s: Str, i: i64) -> Bool {
-  0 <= encoding.nibble_value(text.byte_at(s, i)) && 0
-    <= encoding.nibble_value(text.byte_at(s, i + 1))
+  0 <= encoding.nibble_value(text.byte_at(s, i))
+    && 0 <= encoding.nibble_value(text.byte_at(s, i + 1))
 }
 
 fn url.scan_from(

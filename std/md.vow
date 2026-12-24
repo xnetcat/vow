@@ -2337,13 +2337,11 @@ proc md.inner(
   let mk(nodes, frames, t, _, _) = x;
   Str.drop(t);
   // Every token that opens a frame has one that closes it, so there is none left.
-  vec.drain(
-    frames, proc(f) => {
-      let frame(n, before) = f;
-      md.Shell.free(n);
-      vec.drain(before, md.Node.free)
-    },
-  );
+  vec.drain(frames, proc(f) => {
+    let frame(n, before) = f;
+    md.Shell.free(n);
+    vec.drain(before, md.Node.free)
+  });
   md.Inner.inner(scan, nodes)
 }
 
@@ -2715,8 +2713,8 @@ proc md.push_address(out: Str, ref s: Str) -> Str {
       continue(Str.concat(out, "&amp;"), i + 1)
     } else if b == '\'' {
       continue(Str.concat(out, "&#39;"), i + 1)
-    } else if b <= ' ' || 127 <= b || b == '"' || b == '<' || b == '>' || b == '\\' || b == '[' || b
-      == ']' || b == '`' || b == '{' || b == '|' || b == '}' || b == '^' {
+    } else if b <= ' ' || 127 <= b || b == '"' || b == '<' || b == '>' || b == '\\' || b == '['
+      || b == ']' || b == '`' || b == '{' || b == '|' || b == '}' || b == '^' {
       let hex = "0123456789ABCDEF";
       let out = text.push_byte(
         text.push_byte(Str.push(out, '%'), text.byte_at(hex, i64.shr_u(b, 4))),

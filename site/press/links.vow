@@ -50,8 +50,8 @@ proc press.name_of(ref x: press.Plan, doc: i64, section: i64) -> Str {
   Str.drop(anchor);
   if whole {
     press.page_title(x, page)
-  } else if 0 <= doc && doc < vec.len(x.docs) && 0 <= section && section
-    < vec.len(x.docs[doc].sections) {
+  } else if 0 <= doc && doc < vec.len(x.docs) && 0 <= section
+    && section < vec.len(x.docs[doc].sections) {
     Str.clone(x.docs[doc].sections[section].title)
   } else {
     ""

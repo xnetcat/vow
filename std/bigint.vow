@@ -226,7 +226,8 @@ fn bigint.rows(
   ghost bn: i64, ref b: I32s(bn), bo: i64, bl: i64, j: i64
 ) -> Array(i64, n)
   where 0 <= ao && 0 <= bo && 0 <= j && 0 <= al && n == al + bl && ao <= m - al && bo <= bn - bl
-    && m <= 1099511627776 && bn <= 1099511627776 decreases bl - j {
+    && m <= 1099511627776 && bn <= 1099511627776
+    decreases bl - j {
   if j < bl {
     let r = bigint.row(r, j, m, a, ao, al, bn, b, bo + j, 0);
     let r = if i64.and(j, 63) == 63 && j < bl - 1 {
@@ -258,8 +259,8 @@ fn bigint.product(
   bo: i64, bl: i64
 ) -> I32s(n)
   where 0 <= ao && 0 <= bo && 0 <= al && 0 <= bl && n == al + bl && ao <= m - al && bo <= bn - bl
-    && m <= 1099511627776 && bn <= 1099511627776 decreases 2 * (al + bl)
-    + (if al < bl { 1 } else { 0 }) {
+    && m <= 1099511627776 && bn <= 1099511627776
+    decreases 2 * (al + bl) + (if al < bl { 1 } else { 0 }) {
   if al < bl {
     bigint.product(dec, n, bn, b, bo, bl, m, a, ao, al)
   } else if bl <= 200 && al <= 1000 {
@@ -915,8 +916,7 @@ fn bigint.squared(r: bigint.Nat, ref m: bigint.Nat, unit: i64, left: i64) -> big
 fn bigint.pow_mod_from(
   ref table: vec.Vec(bigint.Nat), ref e: bigint.Nat, ref m: bigint.Nat, unit: i64, i: i64,
   r: bigint.Nat
-) -> bigint.Nat
-  decreases i {
+) -> bigint.Nat decreases i {
   if 0 < i {
     let r = bigint.squared(r, m, unit, 4);
     let j = i64.div(i - 1, 7);

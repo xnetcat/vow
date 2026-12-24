@@ -125,16 +125,14 @@ proc main() {
   ask(t, "/admin", 1);
   ask(t, "/admin", 11);
   ask(t, "/none", 1);
-  vec.drain(
-    t, proc(r) => {
-      match r {
-        route(path, run) => {
-          Str.drop(path);
-          drop_handler(run)
-        },
-      }
-    },
-  );
+  vec.drain(t, proc(r) => {
+    match r {
+      route(path, run) => {
+        Str.drop(path);
+        drop_handler(run)
+      },
+    }
+  });
   let e = on(on(Emitter.emitter(vec.new()), print_times(1)), print_times(10));
   emit(e, 5);
   match e { emitter(all) => vec.drain(all, proc(f) => fun.drop(f)) }

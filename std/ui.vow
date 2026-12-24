@@ -1210,9 +1210,9 @@ proc ui.stop(ghost S: Own, ghost M: Type, p: ui.Page(S, M), free: proc(s: S)) {
       Str.drop(shown);
       vec.drop(msgs);
       vec.each(pending, proc(i, ref e) => ui.host_cancel(e.id));
-      vec.free_all(
-        pending, fn(e) => match e { pending(id, repeats, name, answer) => Str.drop(name) }
-      );
+      vec.free_all(pending, fn(e) => match e {
+        pending(id, repeats, name, answer) => Str.drop(name),
+      });
       free(state)
     },
   }

@@ -16,8 +16,8 @@ import "std/text.vow";
 // ----- Checksums -----
 
 // The entries that have the bit `i`, from those without it: every multiple of `2 i`.
-fn gzip.crc_sums(t: Array(i64, 256), i: i64, j: i64, crc: i64) -> Array(i64, 256) decreases 512
-  - j {
+fn gzip.crc_sums(t: Array(i64, 256), i: i64, j: i64, crc: i64) -> Array(i64, 256)
+  decreases 512 - j {
   if 0 < i && i < 256 && 0 <= j && j < 256 - i {
     let x = t[j];
     gzip.crc_sums(Array.set(t, j + i, i64.xor(x, crc)), i, j + 2 * i, crc)
@@ -298,8 +298,8 @@ fn gzip.spread(n: i64, t: I32s(n), i: i64, step: i64, e: i64) -> I32s(n)
 fn gzip.fill(
   n: i64, t: I32s(n), ref w: I16s(352), distances: Bool, k: i64, left: i64, word: i64, at: i64
 ) -> I32s(n)
-  where 1 <= k && n <= 32768 && 16 <= at && 0 <= left && left < 65536 decreases (16 - k) * 65536
-    + left {
+  where 1 <= k && n <= 32768 && 16 <= at && 0 <= left && left < 65536
+    decreases (16 - k) * 65536 + left {
   if k < 16 && i64.shl(1, k) <= n {
     if 0 < left && at < 336 && 0 <= word {
       let symbol = w[at];
@@ -926,9 +926,8 @@ fn gzip.header(ref s: Str, from: i64, n: i64) -> i64 {
     -2
   } else {
     let flags = text.byte_at(s, from + 3);
-    if text.byte_at(s, from) != 31 || text.byte_at(s, from + 1) != 139 || text.byte_at(
-      s, from + 2
-    ) != 8 || 31 < flags {
+    if text.byte_at(s, from) != 31 || text.byte_at(s, from + 1) != 139
+      || text.byte_at(s, from + 2) != 8 || 31 < flags {
       -14
     } else {
       let i = from + 10;
@@ -1295,9 +1294,8 @@ fn gzip.give(
 }
 
 // How often the symbols in `a` occur.
-fn gzip.plain_counts(
-  ref a: Array(i64, 320), w: Array(i64, 320), i: i64, n: i64
-) -> Array(i64, 320) decreases n - i {
+fn gzip.plain_counts(ref a: Array(i64, 320), w: Array(i64, 320), i: i64, n: i64) -> Array(i64, 320)
+  decreases n - i {
   if 0 <= i && i < n && n <= 320 {
     gzip.plain_counts(a, gzip.put(w, i, i64.shr_u(gzip.at(a, i), 9)), i + 1, n)
   } else {
@@ -1553,8 +1551,7 @@ fn gzip.alike(ref l: Bytes(320), lits: i64, i: i64, x: i64, most: i64) -> i64 de
 fn gzip.items(
   ref l: Bytes(320), lits: i64, i: i64, all: i64, a: Array(i64, 320), n: i64, c: I32s(320),
   again: Bool
-) -> gzip.Items
-  decreases all - i {
+) -> gzip.Items decreases all - i {
   if i < all && 0 <= i {
     let x = gzip.length_at(l, lits, i);
     let left = all - i;
@@ -1594,8 +1591,7 @@ fn gzip.item_bits(symbol: i64) -> i64 {
 
 fn gzip.write_items(
   ref a: Array(i64, 320), ref words: I32s(320), i: i64, n: i64, w: gzip.Writer
-) -> gzip.Writer
-  decreases n - i {
+) -> gzip.Writer decreases n - i {
   if 0 <= i && i < n && n <= 320 {
     let item = gzip.at(a, i);
     let symbol = i64.and(item, 31);
@@ -1607,8 +1603,8 @@ fn gzip.write_items(
   }
 }
 
-fn gzip.items_cost(ref a: Array(i64, 320), ref l: Bytes(320), i: i64, n: i64) -> i64 decreases n
-  - i {
+fn gzip.items_cost(ref a: Array(i64, 320), ref l: Bytes(320), i: i64, n: i64) -> i64
+  decreases n - i {
   if 0 <= i && i < n && n <= 320 {
     let symbol = i64.and(gzip.at(a, i), 31);
     l[symbol] + gzip.item_bits(symbol) + gzip.items_cost(a, l, i + 1, n)
@@ -1636,8 +1632,8 @@ fn gzip.small_count(ref l: Bytes(320), i: i64) -> i64 decreases i {
   }
 }
 
-fn gzip.write_small(ref l: Bytes(320), i: i64, n: i64, w: gzip.Writer) -> gzip.Writer decreases n
-  - i {
+fn gzip.write_small(ref l: Bytes(320), i: i64, n: i64, w: gzip.Writer) -> gzip.Writer
+  decreases n - i {
   if 0 <= i && i < n && n < 20 {
     let symbol = gzip.small_symbol(i);
     let x = if 0 <= symbol && symbol < 19 { l[symbol] } else { 0 };
@@ -1658,8 +1654,8 @@ fn gzip.used(ref l: Bytes(320), from: i64, i: i64, least: i64) -> i64
 }
 
 // The input from `from` to `to` in blocks as it is. `last`: 1 if nothing comes after it.
-fn gzip.store(ref s: Str, from: i64, to: i64, last: i64, w: gzip.Writer) -> gzip.Writer decreases to
-  - from {
+fn gzip.store(ref s: Str, from: i64, to: i64, last: i64, w: gzip.Writer) -> gzip.Writer
+  decreases to - from {
   let n = if to - from < 65535 { to - from } else { 65535 };
   let writer(out, bits, have) = gzip.write(w, if n == to - from { last } else { 0 }, 3);
   let out = gzip.push_bytes(

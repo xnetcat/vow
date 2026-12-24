@@ -74,11 +74,11 @@ axiom vec.len_push: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost x: T)
   -> Eq(i64, vec.len(vec.push(v, x)), vec.len(v) + 1);
 
 // What holds of every push: the result is not empty, and not shorter.
-axiom vec.len_push_pos: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost x: T) -> 0
-  < vec.len(vec.push(v, x));
+axiom vec.len_push_pos: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost x: T)
+  -> 0 < vec.len(vec.push(v, x));
 
-axiom vec.len_push_le: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost x: T) -> vec.len(v)
-  <= vec.len(vec.push(v, x));
+axiom vec.len_push_le: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost x: T)
+  -> vec.len(v) <= vec.len(vec.push(v, x));
 
 axiom vec.len_put: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost i: i64) -> (ghost x: T)
   -> (ghost lo: 0 <= i) -> (ghost hi: i < vec.len(v))

@@ -129,8 +129,7 @@ proc par.pieces(
 fn par.within(
   ghost A: Own, ghost w: vec.Vec(A), ghost v: vec.Vec(A), ghost i: i64,
   ghost is: Eq(vec.Vec(A), w, v)
-) -> i
-  < vec.len(w)
+) -> i < vec.len(w)
   where i < vec.len(v) {
   auto
 }

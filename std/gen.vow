@@ -259,19 +259,17 @@ proc gen.such_that(
   ghost T: Own, ref t: gen.Tape, make: proc(ref t: gen.Tape) -> gen.Of(T),
   test: proc(ref x: T) -> Bool, free: proc(x: T)
 ) -> gen.Of(T) {
-  gen.again(
-    t, proc(ref t) => match make(t) {
-      made(x) => {
-        if test(x) {
-          gen.Of.made(x)
-        } else {
-          free(x);
-          gen.Of.refused()
-        }
-      },
-      refused => gen.Of.refused(),
+  gen.again(t, proc(ref t) => match make(t) {
+    made(x) => {
+      if test(x) {
+        gen.Of.made(x)
+      } else {
+        free(x);
+        gen.Of.refused()
+      }
     },
-  )
+    refused => gen.Of.refused(),
+  })
 }
 
 // ----- Numbers -----

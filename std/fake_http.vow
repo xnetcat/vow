@@ -46,24 +46,20 @@ proc fake_http.drop_asked(q: fake_http.Asked) {
 
 proc fake_http.drop(w: fake_http.Web) {
   let web(script) = w;
-  shared.drop(
-    script, proc(s) => {
-      let script(answers, asked) = s;
-      list.drain(answers, fake_http.drop_reply);
-      list.drain(asked, fake_http.drop_asked)
-    },
-  )
+  shared.drop(script, proc(s) => {
+    let script(answers, asked) = s;
+    list.drain(answers, fake_http.drop_reply);
+    list.drain(asked, fake_http.drop_asked)
+  })
 }
 
 // The next answer that was not given yet is `r`.
 proc fake_http.reply(ref w: fake_http.Web, r: http.Reply) {
-  shared.use(
-    w.script, r, proc(s, r) => {
-      let script(answers, asked) = s;
-      let answers = list.append(answers, list.List.cons(r, list.List.nil()));
-      shared.Did.did(fake_http.Script.script(answers, asked), Unit.unit)
-    },
-  )
+  shared.use(w.script, r, proc(s, r) => {
+    let script(answers, asked) = s;
+    let answers = list.append(answers, list.List.cons(r, list.List.nil()));
+    shared.Did.did(fake_http.Script.script(answers, asked), Unit.unit)
+  })
 }
 
 // The next answer has this status and body, and no headers.
@@ -76,29 +72,25 @@ proc fake_http.web.request(
   ref w: fake_http.Web, method: Str, ref url: Str, headers: http.Headers, body: Str, l: http.Limits
 ) -> http.Reply {
   let q = fake_http.Asked.asked(method, Str.clone(url), headers, body);
-  shared.use(
-    w.script, q, proc(s, q) => {
-      let script(answers, asked) = s;
-      let asked = list.List.cons(q, asked);
-      match answers {
-        nil => shared.Did.did(
-          fake_http.Script.script(list.List.nil(), asked), http.Reply.error(io.refused())
-        ),
-        cons(r, rest) => shared.Did.did(fake_http.Script.script(rest, asked), r),
-      }
-    },
-  )
+  shared.use(w.script, q, proc(s, q) => {
+    let script(answers, asked) = s;
+    let asked = list.List.cons(q, asked);
+    match answers {
+      nil => shared.Did.did(
+        fake_http.Script.script(list.List.nil(), asked), http.Reply.error(io.refused())
+      ),
+      cons(r, rest) => shared.Did.did(fake_http.Script.script(rest, asked), r),
+    }
+  })
 }
 
 // Takes out the requests so far, the first one first.
 proc fake_http.requests(ref w: fake_http.Web) -> list.List(fake_http.Asked) {
-  shared.use(
-    w.script, Unit.unit, proc(s, u) => {
-      let script(answers, asked) = s;
-      let none = list.List.nil(fake_http.Asked);
-      shared.Did.did(fake_http.Script.script(answers, none), list.reverse(asked))
-    },
-  )
+  shared.use(w.script, Unit.unit, proc(s, u) => {
+    let script(answers, asked) = s;
+    let none = list.List.nil(fake_http.Asked);
+    shared.Did.did(fake_http.Script.script(answers, none), list.reverse(asked))
+  })
 }
 
 // The same as text, `METHOD URL` on a line for each.

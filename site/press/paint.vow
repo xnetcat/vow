@@ -172,8 +172,8 @@ proc press.path_end(ref v: vec.Vec(press.Token), i: i64) -> i64 {
   loop (i: i64 = i) -> i64 {
     let dot = press.token_at(v, i + 1);
     let next = press.token_at(v, i + 2);
-    if dot.kind == '.' && next.kind == 'i' && dot.from == press.token_at(v, i).to && next.from
-      == dot.to {
+    if dot.kind == '.' && next.kind == 'i' && dot.from == press.token_at(v, i).to
+      && next.from == dot.to {
       continue(i + 2)
     } else {
       break(i)
@@ -345,8 +345,8 @@ proc press.is_small_word(ref s: Str, ref v: vec.Vec(press.Token), i: i64) -> Boo
     // Behind a type, a parameter or a constructor, and before a condition.
     (before == ')' || before == 'i' || before == 'k')
       && (
-        next.kind == 'i' || next.kind == 'n' || next.kind == 'k' || next.kind == '(' || next.kind
-          == '!' || next.kind == '-'
+        next.kind == 'i' || next.kind == 'n' || next.kind == 'k' || next.kind == '('
+          || next.kind == '!' || next.kind == '-'
       )
   } else {
     next.kind == 'i'

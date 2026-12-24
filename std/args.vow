@@ -704,8 +704,8 @@ fn args.fault(ref v: vec.Vec(args.Spec), ref s: args.Spec, i: i64) -> Str {
     } else {
       ""
     }
-  } else if Str.len(s.name) == 0 || text.contains(s.name, "=") || text.contains(s.name, " ") || 1
-    < Str.len(s.short) {
+  } else if Str.len(s.name) == 0 || text.contains(s.name, "=") || text.contains(s.name, " ")
+    || 1 < Str.len(s.short) {
     args.quoted("no such name can be written: ", s.name)
   } else if args.by_name(v, s.name, 0) != i
     || (0 < Str.len(s.short) && args.by_short(v, text.byte_at(s.short, 0), 0) != i) {

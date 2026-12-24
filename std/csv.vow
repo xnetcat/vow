@@ -126,8 +126,8 @@ fn csv.scan(
   s: Str, ends: vec.Vec(i64), mode: i64
 ) -> csv.Scan(from, end)
   where 0 <= i && from <= i && i <= end && end <= n,
-    n <= 1000000000000000000 decreases 3 * (end - i)
-      + (if mode < 0 { 2 } else if mode == 0 { 1 } else { 0 }) {
+    n <= 1000000000000000000
+      decreases 3 * (end - i) + (if mode < 0 { 2 } else if mode == 0 { 1 } else { 0 }) {
   let size = Str.len(s);
   let count = vec.len(ends);
   if end <= i || 6 <= mode {

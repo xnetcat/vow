@@ -69,8 +69,7 @@ fn glob.takes(ref p: Str, i: i64, x: i64) -> i64 {
 // two ever has to be tried again. `left`: steps until it gives up, which are more than there can be.
 fn glob.match_from(
   ref p: Str, ref s: Str, i: i64, j: i64, star: i64, from: i64, deep: i64, below: i64, left: i64
-) -> Bool
-  decreases left {
+) -> Bool decreases left {
   if left <= 0 {
     false
   } else if glob.is_deep(p, i) {

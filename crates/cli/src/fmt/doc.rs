@@ -39,6 +39,10 @@ pub enum Doc {
         items: Vec<Doc>,
         indent: bool,
     },
+    /// The arguments of a call, of which the last one is a lambda with a block: when they do not fit on one line but
+    /// all up to the `{` does, they stay on the line, and the block is indented like one of a statement. Otherwise
+    /// they are on lines of their own, indented one step more, with a comma at the end.
+    Call(Vec<Doc>),
 }
 
 pub fn text(s: impl Into<String>) -> Doc {
@@ -49,7 +53,7 @@ pub fn text(s: impl Into<String>) -> Doc {
 fn forced(d: &Doc) -> bool {
     match d {
         Doc::Hard | Doc::Blank | Doc::Comment { .. } => true,
-        Doc::Concat(v) | Doc::Fill { items: v, .. } => v.iter().any(forced),
+        Doc::Concat(v) | Doc::Fill { items: v, .. } | Doc::Call(v) => v.iter().any(forced),
         Doc::Nest(d) | Doc::Last(d) => forced(d),
         Doc::Group { forced, .. } => *forced,
         Doc::Text(_) | Doc::Line | Doc::Soft | Doc::IfBroken(_) => false,
@@ -104,7 +108,9 @@ fn fits(room: usize, first: Cmd, rest: &[Cmd]) -> bool {
                     room -= s.len() as isize;
                 }
             }
-            Doc::Fill { items, .. } => {
+            // The line may end in front of the first argument.
+            Doc::Call(_) if mode == Mode::Broken => return true,
+            Doc::Fill { items, .. } | Doc::Call(items) => {
                 for (i, item) in items.iter().enumerate().rev() {
                     todo.push((indent, mode, item));
                     if i > 0 {
@@ -117,6 +123,39 @@ fn fits(room: usize, first: Cmd, rest: &[Cmd]) -> bool {
             return false;
         }
     }
+}
+
+/// Whether the arguments of a [`Doc::Call`] fit into `room` columns up to the first `{` of the last one, with no line broken before it.
+fn fits_to_block(room: usize, items: &[Doc]) -> bool {
+    let mut room = room as isize;
+    for (i, item) in items.iter().enumerate() {
+        let last = i + 1 == items.len();
+        let mut todo = vec![item];
+        while let Some(d) = todo.pop() {
+            match d {
+                Doc::Text(s) => {
+                    room -= s.chars().count() as isize;
+                    if last && s.starts_with('{') {
+                        return room >= 0;
+                    }
+                }
+                Doc::Line => room -= 1,
+                Doc::Soft | Doc::IfBroken(_) => {}
+                Doc::Hard | Doc::Blank | Doc::Comment { .. } => return false,
+                Doc::Concat(v) => todo.extend(v.iter().rev()),
+                Doc::Fill { items: v, .. } | Doc::Call(v) => {
+                    room -= v.len().saturating_sub(1) as isize;
+                    todo.extend(v.iter().rev());
+                }
+                Doc::Nest(d) | Doc::Last(d) | Doc::Group { docs: d, .. } => todo.push(d),
+            }
+            if room < 0 {
+                return false;
+            }
+        }
+        room -= 1;
+    }
+    false
 }
 
 struct Out {
@@ -157,6 +196,11 @@ impl Out {
         }
         self.text.push_str(s);
         self.column += s.chars().count();
+    }
+
+    /// Whether the line so far is what follows a closing bracket, such as `) -> R`.
+    fn after_closing(&self) -> bool {
+        self.text.rsplit('\n').next().is_some_and(|l| l.trim_start().starts_with(')'))
     }
 
     /// The columns left on the line the next text goes on, which is a new one after a comment: that has
@@ -202,7 +246,7 @@ fn fill<'a>(out: &mut Out, todo: &mut Vec<Cmd<'a>>, indent: usize, mode: Mode, i
         // closing bracket, such as `-> R`, may stay on it.
         let same_line = !out.closed
             && out.pending.is_none()
-            && (!broke || out.text.ends_with(')'))
+            && (!broke || out.text.ends_with(')') || (step && out.after_closing()))
             && fits(out.room(inner).saturating_sub(1), (inner, mode, item), after);
         if same_line {
             out.write(" ", indent);
@@ -246,7 +290,7 @@ fn run<'a>(out: &mut Out, todo: &mut Vec<Cmd<'a>>, base: usize, cmd: Cmd<'a>) {
             Doc::Last(d) => todo.push((indent, mode, d)),
             Doc::Nest(d) => todo.push((indent + INDENT, mode, d)),
             Doc::Group { docs, forced } => {
-                let flat = !forced && fits(out.room(indent), (indent, Mode::Flat, docs), todo);
+                let flat = !forced && (mode == Mode::Flat || fits(out.room(indent), (indent, Mode::Flat, docs), todo));
                 todo.push((indent, if flat { Mode::Flat } else { Mode::Broken }, docs));
             }
             Doc::IfBroken(s) => {
@@ -255,6 +299,21 @@ fn run<'a>(out: &mut Out, todo: &mut Vec<Cmd<'a>>, base: usize, cmd: Cmd<'a>) {
                 }
             }
             Doc::Fill { items, indent: step } => fill(out, todo, indent, mode, items, *step),
+            Doc::Call(items) if mode == Mode::Flat => fill(out, todo, indent, mode, items, false),
+            Doc::Call(items) if fits_to_block(out.room(indent), items) => {
+                for (i, item) in items.iter().enumerate().rev() {
+                    todo.push((indent, if i + 1 == items.len() { Mode::Broken } else { Mode::Flat }, item));
+                    if i > 0 {
+                        todo.push((indent, Mode::Flat, &Doc::Line));
+                    }
+                }
+            }
+            Doc::Call(items) => {
+                out.newline(indent + INDENT);
+                fill(out, todo, indent + INDENT, mode, items, false);
+                out.write(",", indent + INDENT);
+                out.newline(indent);
+            }
         }
     }
 }

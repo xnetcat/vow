@@ -40,8 +40,7 @@ fn runs(i: Insn) -> Bool {
 fn goes_on(
   ghost code: Array(Insn, 25), pc: i64, ghost i: Insn, ghost lo: 0 <= pc, ghost hi: pc < 25,
   ghost is: Eq(Insn, code[pc], i), ghost last: Eq(Insn, code[24], Insn.halt)
-) -> pc
-  < 24
+) -> pc < 24
   where runs(i) {
   if pc < 24 {
     auto

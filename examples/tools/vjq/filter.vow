@@ -142,8 +142,8 @@ fn filter.strength(ref s: Str, w: filter.Word) -> i64 {
       1
     } else if c == filter.two('/', '/') {
       2
-    } else if c == '<' || c == '>' || c == filter.two('=', '=') || c == filter.two('!', '=') || c
-      == filter.two('<', '=') || c == filter.two('>', '=') {
+    } else if c == '<' || c == '>' || c == filter.two('=', '=') || c == filter.two('!', '=')
+      || c == filter.two('<', '=') || c == filter.two('>', '=') {
       5
     } else if c == '+' || c == '-' {
       6

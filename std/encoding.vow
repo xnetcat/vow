@@ -143,8 +143,8 @@ fn encoding.unhex_rest(ref s: Str, i: i64, r: Str) -> encoding.Decoded
 fn encoding.unhex_word(c: i64) -> i64 {
   let letters = i64.and(i64.shr_u(c, 6), 72340172838076673);
   let x = i64.and(c, 1085102592571150095) + letters * 9;
-  if i64.and(x, -1085102592571150096) != 0 || encoding.nibbles(x)
-    != i64.or(c, i64.shl(letters, 5)) {
+  if i64.and(x, -1085102592571150096) != 0
+    || encoding.nibbles(x) != i64.or(c, i64.shl(letters, 5)) {
     -1
   } else {
     let x = i64.or(

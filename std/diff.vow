@@ -167,22 +167,20 @@ fn diff.prefix_push(
   ghost let n = vec.len_prefix(i64, v, i, lo, le);
   ghost let m = vec.len_prefix(i64, v, i + 1, lo2, le2);
   ghost let l = vec.len_push(p, x);
-  vec.ext(
-    i64, q, r, auto, fn(ghost k, ghost klo, ghost khi, ghost khi2) => {
-      ghost let _ = vec.at_prefix(i64, v, i + 1, lo2, le2, k, klo, auto, khi2);
-      if k < i {
-        ghost let _ = vec.at_push_other(i64, p, x, k, klo, auto, klo, khi);
-        ghost let _ = vec.at_prefix(i64, v, i, lo, le, k, klo);
-        auto
-      } else {
-        ghost let _ = diff.same_at(i64, q, k, vec.len(p), klo, khi);
-        ghost let _ = vec.at_push_last(p, x);
-        ghost let _ = diff.same_at(i64, v, k, i, klo, auto, lo, hi);
-        ghost let _ = diff.item_is(v, i, lo, hi);
-        auto
-      }
-    },
-  )
+  vec.ext(i64, q, r, auto, fn(ghost k, ghost klo, ghost khi, ghost khi2) => {
+    ghost let _ = vec.at_prefix(i64, v, i + 1, lo2, le2, k, klo, auto, khi2);
+    if k < i {
+      ghost let _ = vec.at_push_other(i64, p, x, k, klo, auto, klo, khi);
+      ghost let _ = vec.at_prefix(i64, v, i, lo, le, k, klo);
+      auto
+    } else {
+      ghost let _ = diff.same_at(i64, q, k, vec.len(p), klo, khi);
+      ghost let _ = vec.at_push_last(p, x);
+      ghost let _ = diff.same_at(i64, v, k, i, klo, auto, lo, hi);
+      ghost let _ = diff.item_is(v, i, lo, hi);
+      auto
+    }
+  })
 }
 
 // All of `v` that is not in `out`, the first `i` elements, pushed onto it: this is `v`.
@@ -423,14 +421,12 @@ fn diff.same_from(
     }
   } else {
     diff.Same.yes(
-      vec.ext(
-        i64, v, w, len, fn(ghost k, ghost klo, ghost khi, ghost khi2) => {
-          ghost let _ = before(k, klo, auto);
-          ghost let _ = diff.item_is(v, k, klo, khi);
-          ghost let _ = diff.item_is(w, k, klo, khi2);
-          auto
-        },
-      ),
+      vec.ext(i64, v, w, len, fn(ghost k, ghost klo, ghost khi, ghost khi2) => {
+        ghost let _ = before(k, klo, auto);
+        ghost let _ = diff.item_is(v, k, klo, khi);
+        ghost let _ = diff.item_is(w, k, klo, khi2);
+        auto
+      }),
     )
   }
 }
@@ -502,8 +498,7 @@ fn diff.box_at(ref v: vec.Vec(diff.Box), i: i64) -> diff.Box {
 // The first place in `x` from `i` on that is not the same as the one in `y` from `j` on.
 fn diff.slide(
   ref x: vec.Vec(i64), ref y: vec.Vec(i64), i: i64, i_end: i64, j: i64, j_end: i64
-) -> i64
-  decreases vec.len(x) - i {
+) -> i64 decreases vec.len(x) - i {
   if 0 <= i && i < i_end && 0 <= j && j < j_end && i < vec.len(x) && j < vec.len(y) {
     if x[i] == y[j] { diff.slide(x, y, i + 1, i_end, j + 1, j_end) } else { i }
   } else {
@@ -514,8 +509,7 @@ fn diff.slide(
 // The same backwards: the elements before `i` and `j`, down to `i_lo` and `j_lo`.
 fn diff.slide_back(
   ref x: vec.Vec(i64), ref y: vec.Vec(i64), i: i64, i_lo: i64, j: i64, j_lo: i64
-) -> i64
-  decreases i {
+) -> i64 decreases i {
   if 0 < i && i_lo < i && 0 < j && j_lo < j && i <= vec.len(x) && j <= vec.len(y) {
     if x[i - 1] == y[j - 1] { diff.slide_back(x, y, i - 1, i_lo, j - 1, j_lo) } else { i }
   } else {
@@ -1189,8 +1183,8 @@ proc diff.hunk_lines(
         break(diff.fail(out, number, "the hunk has more lines than its header says"))
       } else if takes
         && !(
-          diff.same_bytes(a, at, patch, from, stop - from) && diff.line_end(a, at) == at + stop
-            - from
+          diff.same_bytes(a, at, patch, from, stop - from)
+            && diff.line_end(a, at) == at + stop - from
         ) {
         break(diff.fail(out, number, "the text has another line here"))
       } else if gives && closed {

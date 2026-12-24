@@ -104,6 +104,9 @@ enum V {
     Taken(Seq, i64),
     Proof,
     Type(Box<Ty>),
+    /// An argument that a short form leaves out. The model has no use for one: each is a type or a length that the
+    /// others say, and whatever wants to know it fails.
+    LeftOut,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -205,6 +208,7 @@ fn eval(t: &TermRef, env: &[V]) -> V {
     let name = match &**head {
         Term::Var { idx, .. } => return env[env.len() - 1 - *idx as usize].clone(),
         Term::Int { value, .. } => return V::Int(*value),
+        Term::LeftOut { .. } => return V::LeftOut,
         Term::Type { .. } | Term::Own { .. } => return ty(Ty::Universe),
         Term::Pi { .. } => return ty(Ty::All(all_hold(head, &mut env.to_vec()))),
         Term::Eq { lhs, rhs, .. } => return ty(Ty::Eq(eval(lhs, env), eval(rhs, env))),
@@ -512,26 +516,31 @@ fn wrong_laws_are_caught() {
 fn wrong_laws_of_vectors_are_caught() {
     let wrong = [
         // A push at the greatest length does not make the vector longer.
-        ("vec.len_push", "\n  -> (ghost room: Eq(Bool, vec.len(T, v) < 9223372036854775807, true))", ""),
+        ("vec.len_push", " -> (ghost room: vec.len(v) < 9223372036854775807)", ""),
         (
             "vec.at_push_last",
-            "\n  -> (ghost hi: Eq(Bool, vec.len(T, v) < vec.len(T, vec.push(T, v, x)), true))\n  -> Eq(T, vec.at(T, vec.push(T, v, x), vec.len(T, v), lo, hi), x)",
-            "\n  -> (ghost hi: Eq(Bool, 0 < vec.len(T, vec.push(T, v, x)), true))\n  -> Eq(T, vec.at(T, vec.push(T, v, x), 0, lo, hi), x)",
+            " -> (ghost hi: vec.len(v) < vec.len(vec.push(v, x))) -> Eq(T, vec.at(T, vec.push(v, x), vec.len(v), lo, hi), x)",
+            " -> (ghost hi: 0 < vec.len(vec.push(v, x))) -> Eq(T, vec.at(T, vec.push(v, x), 0, lo, hi), x)",
         ),
-        ("vec.at_put_other", "\n  -> (ghost ne: Eq(Bool, i == j, false))", ""),
-        ("vec.len_nonneg", "Eq(Bool, 0 <= vec.len(T, v), true)", "Eq(Bool, 0 < vec.len(T, v), true)"),
-        ("vec.len_push_le", "vec.len(T, v) <= vec.len(T, vec.push(T, v, x))", "vec.len(T, v) < vec.len(T, vec.push(T, v, x))"),
+        ("vec.at_put_other", " -> (ghost ne: Eq(Bool, i == j, false))", ""),
+        ("vec.len_nonneg", "0 <= vec.len(v)", "0 < vec.len(v)"),
+        ("vec.len_push_le", "vec.len(v) <= vec.len(vec.push(v, x))", "vec.len(v) < vec.len(vec.push(v, x))"),
         // Without the premise about the lengths, without the one about the elements.
-        ("vec.ext", "\n  -> (ghost len: Eq(i64, vec.len(T, v), vec.len(T, w)))", ""),
+        ("vec.ext", " -> (ghost len: Eq(i64, vec.len(v), vec.len(w)))", ""),
         ("vec.ext", "Eq(T, vec.at(T, v, i, lo, hi), vec.at(T, w, i, lo, hi2))", "Eq(Bool, 0 <= i, true)"),
-        ("vec.exchange_is", "vec.put(T, vec.put(T, v, i, vec.at(T, v, j, jlo, jhi), ilo, ihi), j, vec.at(T, v, i, ilo, ihi), jlo, jhi2)", "v"),
+        (
+            "vec.exchange_is",
+            "vec.put(T, vec.put(T, v, i, vec.at(T, v, j, jlo, jhi), ilo, ihi), j, vec.at(T, v, i, ilo, ihi), jlo, jhi2)",
+            "v",
+        ),
     ];
     for (name, right, bad) in wrong {
         let at = VEC.find(&format!("axiom {name}:")).expect("the law is there");
-        let rest = &VEC[at..];
-        let end = rest.find(";").expect("a `;`");
-        assert_eq!(rest[..end].matches(right).count(), 1, "`{right}` is not in `{name}` once");
-        let changed = format!("{}{}{}", &VEC[..at], rest[..end].replace(right, bad), &rest[end..]);
+        let (law, rest) = VEC[at..].split_once(';').expect("a `;`");
+        // On one line, however the file has it.
+        let law = law.split_whitespace().collect::<Vec<_>>().join(" ").replace("( ", "(").replace(", )", ")").replace(" )", ")");
+        assert_eq!(law.matches(right).count(), 1, "`{right}` is not in `{law}` once");
+        let changed = format!("{}{};{rest}", &VEC[..at], law.replace(right, bad));
         let failed: Vec<String> = laws(&[STD, BASE, LEMMAS, &changed]).into_iter().filter(|(_, r)| r.is_err()).map(|(n, _)| n).collect();
         assert_eq!(failed, [name], "{bad}");
     }

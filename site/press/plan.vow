@@ -171,8 +171,8 @@ proc press.sections(ref s: Str) -> vec.Vec(press.Section) {
         let after = if point { stop + 1 } else { stop };
         let numbered = from < stop && text.byte_at(s, after) == ' '
           && (
-            point || option.is_some(text.find_byte(s, '.', from)) && md.find(s, '.', from, stop)
-              >= 0
+            point
+              || option.is_some(text.find_byte(s, '.', from)) && md.find(s, '.', from, stop) >= 0
           );
         let whole = text.slice(s, from, end);
         let named = press.anchor(names, whole);
@@ -417,8 +417,9 @@ proc press.is_left_out(
 ) -> Bool {
   press.is_bare(d, i)
     && !(
-      press.level_of(d, i) < press.level_of(d, i + 1) && intmap.get(owners, press.key(doc, i), -1)
-        == intmap.get(owners, press.key(doc, i + 1), -1)
+      press.level_of(d, i) < press.level_of(d, i + 1)
+        && intmap.get(owners, press.key(doc, i), -1)
+          == intmap.get(owners, press.key(doc, i + 1), -1)
     )
 }
 
@@ -448,12 +449,10 @@ proc press.place_all(
         || press.is_left_out(docs[part.doc], owners, part.doc, i) {
         continue(anchors, names, p, i + 1)
       } else if i == part.section && press.is_title(pages, docs, parts, p) {
-        let anchors = intmap.change(
-          anchors, key, fn(old) => {
-            option.free(old, Str.drop);
-            ""
-          },
-        );
+        let anchors = intmap.change(anchors, key, fn(old) => {
+          option.free(old, Str.drop);
+          ""
+        });
         continue(anchors, names, p, i + 1)
       } else {
         let named(names, anchor) = press.anchor(names, docs[part.doc].sections[i].title);
@@ -479,8 +478,8 @@ proc press.check_pages(ref pages: vec.Vec(press.Page), wrong: vec.Vec(Str)) -> v
   loop (wrong: vec.Vec(Str) = wrong, urls: set.Set = set.new(), i: i64 = 0) -> vec.Vec(Str)
     where 0 <= i {
     if i < vec.len(pages) {
-      let full = 0 < Str.len(pages[i].group) && 0 < Str.len(pages[i].title) && 0
-        < Str.len(pages[i].url) && 0 < Str.len(pages[i].about);
+      let full = 0 < Str.len(pages[i].group) && 0 < Str.len(pages[i].title)
+        && 0 < Str.len(pages[i].url) && 0 < Str.len(pages[i].about);
       let twice = set.has(urls, pages[i].url);
       let wrong = if full && !twice {
         wrong

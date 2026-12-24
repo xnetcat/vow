@@ -556,8 +556,7 @@ fn sort.told(
 fn sort.within(
   ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
   ghost th: sort.Theory(C, size, test, swap), ghost c: C, ghost i: i64, ghost j: i64, ghost a: i64
-) -> a
-  < size(c)
+) -> a < size(c)
   where a < size(th.after(c, i, j)) {
   ghost let same = th.size_after(c, i, j);
   auto

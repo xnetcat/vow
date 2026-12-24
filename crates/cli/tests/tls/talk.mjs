@@ -157,7 +157,7 @@ const withServers = async () => {
     for (let i = 0; i < 200 && !said().includes("hello"); i++) await sleep(10);
     await type(p, typed, () => text, said, "SSL_do_handshake -> 1");
     const r = await answer;
-    check("client, the server's keys change", clean(r) && r.err === "connected\nread: the connection was cut off\n" && r.out.toString() === "one\ntwo\nthree\nfour\n", r.err + r.out);
+    check("client, the server's keys change", clean(r) && r.err === "connected\nread: the connection was cut off\n" && r.out.toString() === "one\ntwo\nthree\nfour\n", `${r.code} ${r.signal} ${r.err}${r.out} ${said().slice(-150)}`);
   });
 };
 

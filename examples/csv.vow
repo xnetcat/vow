@@ -51,12 +51,10 @@ proc main() {
     },
   };
   let totals(by_name, bad) = add_all(rows, Totals.totals(map.new(Total), 0));
-  map.each(
-    by_name, proc(ref name, t) => {
-      let line = std.push_i64(Str.concat(Str.clone(name), ": "), t.sum);
-      std.print_line(std.push_i64(Str.concat(line, ", average "), average(t)));
-    },
-  );
+  map.each(by_name, proc(ref name, t) => {
+    let line = std.push_i64(Str.concat(Str.clone(name), ": "), t.sum);
+    std.print_line(std.push_i64(Str.concat(line, ", average "), average(t)));
+  });
   map.free(by_name, fn(t) => {});
   std.print_line($"bad lines: {bad}");
 }

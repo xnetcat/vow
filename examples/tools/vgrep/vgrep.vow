@@ -169,8 +169,7 @@ fn vgrep.pay(o: vgrep.Options, x: vgrep.Out, ref s: Str, end: i64, left: i64) ->
 // Prints the lines from `from` up to `end` as lines before a match.
 fn vgrep.lead(
   o: vgrep.Options, x: vgrep.Out, ref s: Str, from: i64, end: i64, left: i64
-) -> vgrep.Out
-  decreases left {
+) -> vgrep.Out decreases left {
   if from < end && 0 < left {
     let to = vgrep.line_end(s, from);
     vgrep.lead(o, vgrep.print(o, x, s, from, to, '-'), s, to + 1, end, left - 1)
@@ -460,12 +459,10 @@ proc vgrep.entries_in(
 type vgrep.Listed : Own { ok(v: vec.Vec(vgrep.Entry)), error(code: i64) }
 
 fn vgrep.free_entries(v: vec.Vec(vgrep.Entry)) -> Unit {
-  vec.free_all(
-    v, fn(e) => {
-      let entry(name, _) = e;
-      Str.drop(name)
-    },
-  )
+  vec.free_all(v, fn(e) => {
+    let entry(name, _) = e;
+    Str.drop(name)
+  })
 }
 
 // What is in a directory, in the order of the names.

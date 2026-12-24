@@ -1051,8 +1051,8 @@ proc net.read_answer(ref reply: Str, ref question: Str, kind: i64, port: i64) ->
   Str.drop(asked);
   Str.drop(echoed);
   let flags = net.pair(reply, 2);
-  let mine = same && net.pair(reply, 0) == net.pair(question, 0) && net.pair(reply, 4) == 1 && 32767
-    < flags;
+  let mine = same && net.pair(reply, 0) == net.pair(question, 0) && net.pair(reply, 4) == 1
+    && 32767 < flags;
   if mine {
     let code = i64.and(flags, 15);
     if code == 3 {

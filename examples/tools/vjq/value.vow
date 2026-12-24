@@ -194,8 +194,8 @@ fn value.compare_ranges(ref a: Str, p: value.Span, ref b: Str, q: value.Span) ->
   let to = p.to;
   let start = q.from;
   let end = q.to;
-  if 0 <= from && from <= to && to <= Str.len(a) && 0 <= start && start <= end && end
-    <= Str.len(b) {
+  if 0 <= from && from <= to && to <= Str.len(a) && 0 <= start && start <= end
+    && end <= Str.len(b) {
     let n = to - from;
     let k = end - start;
     if n < k {

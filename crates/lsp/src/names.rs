@@ -361,6 +361,15 @@ struct Scan<'t> {
     out: &'t mut Names,
 }
 
+/// The place before the result type of a function, whose conditions come after it but are in scope in it: how many uses
+/// and binders there are, and its first byte.
+#[derive(Clone, Copy)]
+struct Before {
+    uses: usize,
+    binders: usize,
+    at: usize,
+}
+
 impl Scan<'_> {
     fn tok(&self) -> &Tok {
         self.ahead(0)
@@ -417,10 +426,15 @@ impl Scan<'_> {
         }
     }
 
+    fn result(&self) -> Before {
+        Before { uses: self.out.uses.len(), binders: self.out.binders.len(), at: self.here() }
+    }
+
     fn item(&mut self, item: &Item) {
         if self.tok() == &Tok::LParen {
             self.params(Role::Parameter, false);
         }
+        let result = self.result();
         if item.kind == outline::Kind::Service && self.tok() == &Tok::LBrace {
             self.operations();
         }
@@ -436,7 +450,7 @@ impl Scan<'_> {
                     }
                 }
                 Tok::LBrace => self.block(),
-                _ if self.word(0, WHERE) => self.conditions(Role::Parameter, true),
+                _ if self.word(0, WHERE) => self.conditions(Role::Parameter, true, Some(result)),
                 Tok::Ident(_) if item.kind == outline::Kind::Proc && self.at_needs() => self.needs(),
                 _ => self.expr(true),
             }
@@ -445,8 +459,10 @@ impl Scan<'_> {
         self.leave(0);
     }
 
-    /// `where c, name: c`, at the word. Without `list` there is one condition.
-    fn conditions(&mut self, role: Role, list: bool) {
+    /// `where c, name: c`, at the word. Without `list` there is one condition. They are in scope in `result`, too, if
+    /// it is that of a function.
+    fn conditions(&mut self, role: Role, list: bool, result: Option<Before>) {
+        let (uses, binders) = (self.out.uses.len(), self.out.binders.len());
         self.out.wheres.push(range(&self.tokens[self.i]));
         self.i += 1;
         loop {
@@ -455,7 +471,20 @@ impl Scan<'_> {
             self.i += if named { 2 } else { 0 };
             self.expr(true);
             if named {
+                let new = self.out.binders.len();
                 self.bind(name, role);
+                if let (Some(result), Some(binder)) = (result, self.out.binders.get_mut(new)) {
+                    binder.scope.start = result.at;
+                    // A variable of the result type itself is nearer.
+                    let outside = |v: usize| v < result.binders || v >= binders;
+                    for u in &mut self.out.uses[result.uses..uses] {
+                        if let UseKind::Path { variable } = &mut u.kind {
+                            if u.path.split('.').next() == Some(&*binder.name) && variable.is_none_or(outside) {
+                                *variable = Some(new);
+                            }
+                        }
+                    }
+                }
             }
             if !list || !self.eat(&Tok::Comma) || self.at_needs() {
                 return;
@@ -524,11 +553,12 @@ impl Scan<'_> {
             if self.tok() == &Tok::LParen {
                 self.params(Role::Parameter, false);
             }
+            let result = self.result();
             if self.eat(&Tok::Arrow) {
                 self.expr(false);
             }
             if self.word(0, WHERE) {
-                self.conditions(Role::Parameter, false);
+                self.conditions(Role::Parameter, false, Some(result));
             }
             self.leave(mark);
             if self.eat(&Tok::Assign) && matches!(self.tok(), Tok::Ident(_)) {
@@ -650,7 +680,7 @@ impl Scan<'_> {
                         self.params(Role::Field(index), false);
                     }
                     if self.word(0, WHERE) {
-                        self.conditions(Role::Field(index), false);
+                        self.conditions(Role::Field(index), false, None);
                     }
                     self.leave(mark);
                     self.out.sites[index].whole.end = self.before();
@@ -695,14 +725,14 @@ impl Scan<'_> {
         let mark = self.visible.len();
         // Whether an operand comes next, and whether it is a `proc(..) -> T`, which can have a
         // condition.
-        let (mut expect, mut proc_type) = (true, false);
+        let (mut expect, mut proc_type) = (true, None);
         while self.depth < MAX_DEPTH {
             match self.tok() {
                 Tok::RParen | Tok::RBrace | Tok::Comma | Tok::Semi | Tok::Eof | Tok::Assign | Tok::FatArrow | Tok::Decreases => break,
                 Tok::RBracket | Tok::TextNext(_) | Tok::TextClose(_) => break,
-                _ if proc_type && self.word(0, WHERE) => {
-                    self.conditions(Role::Parameter, false);
-                    (expect, proc_type) = (false, false);
+                _ if proc_type.is_some() && self.word(0, WHERE) => {
+                    self.conditions(Role::Parameter, false, proc_type);
+                    (expect, proc_type) = (false, None);
                 }
                 Tok::With | Tok::As | Tok::Returns | Tok::Else | Tok::Let | Tok::Colon => break,
                 Tok::LBrace if head && !expect => break,
@@ -730,7 +760,7 @@ impl Scan<'_> {
                     let proc = self.tok() == &Tok::Proc;
                     self.i += 1;
                     self.params(Role::Parameter, true);
-                    proc_type = proc && self.tok() != &Tok::FatArrow;
+                    proc_type = (proc && self.tok() != &Tok::FatArrow).then(|| self.result());
                     self.i += usize::from(matches!(self.tok(), Tok::FatArrow | Tok::Arrow));
                     expect = true;
                 }
@@ -1086,7 +1116,7 @@ impl Scan<'_> {
         }
         self.visible.extend(own);
         if self.word(0, WHERE) {
-            self.conditions(Role::Variable, true);
+            self.conditions(Role::Variable, true, None);
         }
         if self.tok() == &Tok::LBrace {
             self.block();

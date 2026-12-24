@@ -45,13 +45,11 @@ proc crawl.follow(
   ref link: Str
 ) {
   let to = crawl.address(on, link);
-  let new = text.starts_with(to, site) && shared.use(
-    c, Unit.unit, proc(s, u) => {
-      let seen(known, pages, broken) = s;
-      let new = !set.has(known, to);
-      shared.Did.did(crawl.Seen.seen(set.add(known, to), pages, broken), new)
-    },
-  );
+  let new = text.starts_with(to, site) && shared.use(c, Unit.unit, proc(s, u) => {
+    let seen(known, pages, broken) = s;
+    let new = !set.has(known, to);
+    shared.Did.did(crawl.Seen.seen(set.add(known, to), pages, broken), new)
+  });
   if new { task.add(q, crawl.Page.page(to, Str.clone(on))) } else { Str.drop(to) }
 }
 
@@ -73,18 +71,16 @@ proc crawl.links(ref body: Str, run: proc(ref link: Str)) {
 }
 
 proc crawl.count(ref c: shared.Cell(crawl.Seen), page: i64, why: Str) {
-  shared.use(
-    c, why, proc(s, why) => {
-      let seen(known, pages, broken) = s;
-      let broken = if Str.len(why) == 0 {
-        Str.drop(why);
-        broken
-      } else {
-        vec.push(broken, why)
-      };
-      shared.Did.did(crawl.Seen.seen(known, pages + page, broken), Unit.unit)
-    },
-  )
+  shared.use(c, why, proc(s, why) => {
+    let seen(known, pages, broken) = s;
+    let broken = if Str.len(why) == 0 {
+      Str.drop(why);
+      broken
+    } else {
+      vec.push(broken, why)
+    };
+    shared.Did.did(crawl.Seen.seen(known, pages + page, broken), Unit.unit)
+  })
 }
 
 // `404 http://here/lost, on http://here/`
@@ -131,18 +127,16 @@ proc crawl.all(start: Str, limit: i64, ref s: task.Stop) -> i64 {
   task.jobs(first, limit, s, proc(p, ref q) => crawl.read(site, s, c, q, p), crawl.Page.free);
   Str.drop(site);
   let whole = !task.stopped(s);
-  let good = shared.read(
-    c, whole, proc(ref s, whole) => {
-      let lines = sort.vec(vec.clone(s.broken, Str.clone), sort.str_le);
-      vec.each(lines, proc(i, ref line) => std.print_line(Str.clone(line)));
-      vec.free_all(lines, Str.drop);
-      let line = std.push_i64(
-        http.put(Str.from_i64(s.pages), " pages, broken links: "), vec.len(s.broken)
-      );
-      std.print_line(if whole { line } else { http.put(line, ", and not everything was read") });
-      whole && vec.len(s.broken) == 0
-    },
-  );
+  let good = shared.read(c, whole, proc(ref s, whole) => {
+    let lines = sort.vec(vec.clone(s.broken, Str.clone), sort.str_le);
+    vec.each(lines, proc(i, ref line) => std.print_line(Str.clone(line)));
+    vec.free_all(lines, Str.drop);
+    let line = std.push_i64(
+      http.put(Str.from_i64(s.pages), " pages, broken links: "), vec.len(s.broken)
+    );
+    std.print_line(if whole { line } else { http.put(line, ", and not everything was read") });
+    whole && vec.len(s.broken) == 0
+  });
   shared.drop(c, crawl.Seen.free);
   if good { 0 } else { 1 }
 }
@@ -201,11 +195,9 @@ proc crawl.show(limit: i64, ref s: task.Stop) -> i64 {
   );
   task.drop(served);
   chan.close(give);
-  chan.finish(
-    take, proc(l) => {
-      net.close_listener(l);
-    },
-  );
+  chan.finish(take, proc(l) => {
+    net.close_listener(l);
+  });
   let status = vec.fold(results, 0, fn(a, ref x) => i64.or(a, x));
   vec.drop(results);
   status

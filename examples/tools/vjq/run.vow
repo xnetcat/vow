@@ -390,9 +390,8 @@ proc run.slice(ref src: Str, m: value.Memory, v: i64, from: i64, to: i64) -> val
       ),
       0
     )
-  } else if value.kind(from) != 0 && value.kind(from) != 3 || value.kind(to) != 0 && value.kind(
-    to
-  ) != 3 {
+  } else if value.kind(from) != 0 && value.kind(from) != 3
+    || value.kind(to) != 0 && value.kind(to) != 3 {
     value.Made.made(run.fail(m, "Array/string slice indices must be integers"), 0)
   } else {
     let n = if t == 4 { run.characters_of(src, m, v) } else { run.size(m, v) };

@@ -225,12 +225,10 @@ proc task.read(
   ghost S: Own, ghost A: Own, ghost R: Own, ref c: shared.Cell(S), ref s: task.Stop, a: A,
   f: proc(ref s: S, a: A) -> R
 ) -> task.Used(A, R) {
-  task.use(
-    c, s, a, proc(value, a) => {
-      let r = f(value, a);
-      shared.Did.did(value, r)
-    },
-  )
+  task.use(c, s, a, proc(value, a) => {
+    let r = f(value, a);
+    shared.Did.did(value, r)
+  })
 }
 
 // ----- Signals -----
@@ -351,20 +349,18 @@ proc task.all(ghost T: Own, n: i64, limit: i64, run: proc(i: i64) -> T) -> vec.V
   if 0 < crew {
     let ends(send, come) = chan.new(vec.Vec(task.At(T)), crew);
     let next = task.new();
-    task.start(
-      crew, proc(k) => {
-        let mine = loop (v: vec.Vec(task.At(T)) = vec.new()) -> vec.Vec(task.At(T)) {
-          let i = task.ticket(next);
-          if i < n {
-            let x = run(i);
-            continue(vec.push(v, task.At.at(i, x)))
-          } else {
-            break(v)
-          }
-        };
-        task.give(send, mine)
-      },
-    );
+    task.start(crew, proc(k) => {
+      let mine = loop (v: vec.Vec(task.At(T)) = vec.new()) -> vec.Vec(task.At(T)) {
+        let i = task.ticket(next);
+        if i < n {
+          let x = run(i);
+          continue(vec.push(v, task.At.at(i, x)))
+        } else {
+          break(v)
+        }
+      };
+      task.give(send, mine)
+    });
     task.drop(next);
     chan.close(send);
     task.gather(come)
@@ -426,29 +422,27 @@ proc task.all_ok(
     let group = task.child(s);
     // Stopped by an error, and only by that.
     let next = task.new();
-    task.start(
-      crew, proc(k) => {
-        let mine = loop (v: vec.Vec(task.At(T)) = vec.new()) -> vec.Vec(task.At(T)) {
-          let i = task.ticket(next);
-          if task.flag(next) {
-            break(v)
-          } else if i < n {
-            match run(i, group) {
-              ok(x) => continue(vec.push(v, task.At.at(i, x))),
-              error(e) => {
-                task.give(fail, e);
-                task.stop(next);
-                task.stop(group);
-                break(v)
-              },
-            }
-          } else {
-            break(v)
+    task.start(crew, proc(k) => {
+      let mine = loop (v: vec.Vec(task.At(T)) = vec.new()) -> vec.Vec(task.At(T)) {
+        let i = task.ticket(next);
+        if task.flag(next) {
+          break(v)
+        } else if i < n {
+          match run(i, group) {
+            ok(x) => continue(vec.push(v, task.At.at(i, x))),
+            error(e) => {
+              task.give(fail, e);
+              task.stop(next);
+              task.stop(group);
+              break(v)
+            },
           }
-        };
-        task.give(send, mine)
-      },
-    );
+        } else {
+          break(v)
+        }
+      };
+      task.give(send, mine)
+    });
     task.drop(next);
     task.drop(group);
     chan.close(send);
@@ -457,12 +451,10 @@ proc task.all_ok(
       none => task.Result.ok(task.gather(come)),
       some(e) => {
         chan.finish(
-          come, proc(v) => vec.drain(
-            v, proc(x) => {
-              let at(i, value) = x;
-              drop(task.Result.ok(value))
-            },
-          ),
+          come, proc(v) => vec.drain(v, proc(x) => {
+            let at(i, value) = x;
+            drop(task.Result.ok(value))
+          }),
         );
         task.Result.error(e)
       },
@@ -543,12 +535,10 @@ proc task.race(
   where some: 0 < n {
   let ends(win, won) = chan.new(T, n);
   let group = task.child(s);
-  task.start(
-    n, proc(i) => {
-      task.give(win, run(i, group));
-      task.stop(group)
-    },
-  );
+  task.start(n, proc(i) => {
+    task.give(win, run(i, group));
+    task.stop(group)
+  });
   task.drop(group);
   chan.close(win);
   match task.first(won, drop) {
@@ -591,45 +581,39 @@ proc task.ring(ghost J: Own, ref q: task.Queue(J), n: i64) {
 
 // One more job for `task.jobs`. This does not wait for it.
 proc task.add(ghost J: Own, ref q: task.Queue(J), job: J) {
-  let wake = shared.use(
-    q.state, job, proc(s, job) => {
-      let jobs(queue, open, idle) = s;
-      let wake = if 0 < idle { 1 } else { 0 };
-      shared.Did.did(task.Jobs.jobs(deque.push_back(queue, job), open + 1, idle - wake), wake)
-    },
-  );
+  let wake = shared.use(q.state, job, proc(s, job) => {
+    let jobs(queue, open, idle) = s;
+    let wake = if 0 < idle { 1 } else { 0 };
+    shared.Did.did(task.Jobs.jobs(deque.push_back(queue, job), open + 1, idle - wake), wake)
+  });
   task.ring(q, wake)
 }
 
 proc task.next_job(ghost J: Own, ref q: task.Queue(J)) -> task.Next(J) {
-  shared.use(
-    q.state, Unit.unit, proc(s, u) => {
-      let jobs(queue, open, idle) = s;
-      if 0 < deque.len(queue) {
-        let popped(queue, job) = deque.pop_front(queue);
-        shared.Did.did(task.Jobs.jobs(queue, open, idle), task.Next.job(job))
-      } else if 0 < open {
-        shared.Did.did(
-          task.Jobs(J), task.Next(J), task.Jobs.jobs(queue, open, idle + 1), task.Next.wait()
-        )
-      } else {
-        shared.Did.did(
-          task.Jobs(J), task.Next(J), task.Jobs.jobs(queue, open, idle), task.Next.done()
-        )
-      }
-    },
-  )
+  shared.use(q.state, Unit.unit, proc(s, u) => {
+    let jobs(queue, open, idle) = s;
+    if 0 < deque.len(queue) {
+      let popped(queue, job) = deque.pop_front(queue);
+      shared.Did.did(task.Jobs.jobs(queue, open, idle), task.Next.job(job))
+    } else if 0 < open {
+      shared.Did.did(
+        task.Jobs(J), task.Next(J), task.Jobs.jobs(queue, open, idle + 1), task.Next.wait()
+      )
+    } else {
+      shared.Did.did(
+        task.Jobs(J), task.Next(J), task.Jobs.jobs(queue, open, idle), task.Next.done()
+      )
+    }
+  })
 }
 
 // One job is done. After the last one nobody waits any more.
 proc task.job_done(ghost J: Own, ref q: task.Queue(J)) {
-  let wake = shared.use(
-    q.state, Unit.unit, proc(s, u) => {
-      let jobs(queue, open, idle) = s;
-      let wake = if open == 1 { idle } else { 0 };
-      shared.Did.did(task.Jobs.jobs(queue, open - 1, idle - wake), wake)
-    },
-  );
+  let wake = shared.use(q.state, Unit.unit, proc(s, u) => {
+    let jobs(queue, open, idle) = s;
+    let wake = if open == 1 { idle } else { 0 };
+    shared.Did.did(task.Jobs.jobs(queue, open - 1, idle - wake), wake)
+  });
   task.ring(q, wake)
 }
 
@@ -668,12 +652,10 @@ proc task.jobs(
   chan.close(bell);
   chan.drop(heard);
   let whole = shared.read(state, Unit.unit, proc(ref s, u) => deque.len(s.queue) == 0);
-  shared.drop(
-    state, proc(s) => {
-      let jobs(queue, open, idle) = s;
-      vec.drain(deque.to_vec(queue), drop)
-    },
-  );
+  shared.drop(state, proc(s) => {
+    let jobs(queue, open, idle) = s;
+    vec.drain(deque.to_vec(queue), drop)
+  });
   whole
 }
 

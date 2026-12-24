@@ -169,9 +169,9 @@ fn der.time(ref s: Str, tag: i64, from: i64, to: i64) -> der.Time {
   let hour = der.two(s, at + 4);
   let minute = der.two(s, at + 6);
   let second = der.two(s, at + 8);
-  if (tag == 23 || tag == 24) && to == at + 11 && text.byte_at(s, at + 10) == 'Z' && 0 <= year && 1
-    <= month && month <= 12 && 1 <= day && day <= der.month_days(year, month) && 0 <= hour && hour
-    <= 23 && 0 <= minute && minute <= 59 && 0 <= second && second <= 59 {
+  if (tag == 23 || tag == 24) && to == at + 11 && text.byte_at(s, at + 10) == 'Z' && 0 <= year
+    && 1 <= month && month <= 12 && 1 <= day && day <= der.month_days(year, month) && 0 <= hour
+    && hour <= 23 && 0 <= minute && minute <= 59 && 0 <= second && second <= 59 {
     der.Time.ok(86400 * der.days(year, month, day) + 3600 * hour + 60 * minute + second)
   } else {
     der.Time.bad

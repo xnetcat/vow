@@ -283,6 +283,35 @@ fn is_operator(t: &Tok) -> bool {
     )
 }
 
+/// How much an operator binds; words that a line may be broken before bind least.
+fn level(t: &Tok) -> u8 {
+    use Tok::*;
+    match t {
+        OrOr => 1,
+        AndAnd => 2,
+        EqEq | NotEq | Lt | Le | Gt | Ge | EqEqDot | LtDot | LeDot | GtDot | GeDot | NotEqDot => 3,
+        Plus | Minus | PlusDot | MinusDot => 4,
+        Star | StarDot | SlashDot => 5,
+        _ => 0,
+    }
+}
+
+/// Puts what the operators that bind more join into one segment each. `levels[i]` is that of the operator which `items[i + 1]`
+/// begins with.
+fn by_level(items: Vec<Doc>, levels: &[u8]) -> Vec<Doc> {
+    let Some(least) = levels.iter().min() else { return items };
+    if levels.iter().all(|l| l == least) {
+        return items;
+    }
+    let mut out = Vec::new();
+    let mut items = items.into_iter();
+    // The operators of each segment but the one it begins with.
+    for inside in levels.split(|l| l == least) {
+        out.push(filled(by_level(items.by_ref().take(inside.len() + 1).collect(), inside)));
+    }
+    out
+}
+
 /// Whether an operand can end with this token, so that a `-` after it subtracts.
 fn ends_operand(t: &Tok) -> bool {
     use Tok::*;
@@ -330,10 +359,12 @@ impl Formatter<'_> {
         }
     }
 
-    /// The segments of `nodes`, broken before each operator: see [`Doc::Fill`]. In a head that has a
-    /// `where` after it the brackets of the result type are the last to be broken.
+    /// The segments of `nodes`, broken before each operator that binds least: see [`Doc::Fill`]. What binds more is inside of
+    /// a segment, so `a && 0 < n` is broken before the `&&`. In a head that has a `where` after it the brackets of the result
+    /// type are the last to be broken.
     fn sequence(&self, nodes: &[Node], header: bool, before_where: bool) -> Vec<Doc> {
         let mut segments: Vec<Vec<Doc>> = vec![Vec::new()];
+        let mut levels = Vec::new();
         let mut i = 0;
         let mut in_result = false;
         while i < nodes.len() {
@@ -361,6 +392,7 @@ impl Formatter<'_> {
                 };
             if break_before {
                 segments.push(Vec::new());
+                levels.push(level(self.s.tok(here)));
             }
             let Some(out) = segments.last_mut() else { break };
             if !break_before && prev.is_some_and(|p| self.space(p, here, header)) {
@@ -394,7 +426,7 @@ impl Formatter<'_> {
             }
             i += 1;
         }
-        segments.into_iter().map(Doc::Concat).collect()
+        by_level(segments.into_iter().map(Doc::Concat).collect(), &levels)
     }
 
     /// An expression or part of a declaration.
@@ -444,7 +476,13 @@ impl Formatter<'_> {
             out.push(text(" "));
             let cond = i + 1;
             let Some(then) = (cond..nodes.len()).find(|&k| brace(&nodes[k]) && is(nodes.get(k + 1), Tok::Else)) else {
-                out.push(self.line(&nodes[cond..], header));
+                // Without an `else`, the block is what comes last.
+                match nodes[cond..].split_last() {
+                    Some((then, c)) if !c.is_empty() && brace(then) => {
+                        out.extend([self.line(c, header), text(" "), self.braces(then)]);
+                    }
+                    _ => out.push(self.line(&nodes[cond..], header)),
+                }
                 return (group(Doc::Concat(out)), nodes.len());
             };
             out.push(self.line(&nodes[cond..then], header));
@@ -496,14 +534,21 @@ impl Formatter<'_> {
         }
         self.token(*open, &mut out);
         let parts = split(&self.s, inside, &Tok::Comma);
+        let call = list && self.ends_in_lambda(&parts, *close);
         let mut items = Vec::new();
         for (n, (part, comma)) in parts.iter().enumerate() {
             let last = n + 1 == parts.len();
             let mut item = Vec::new();
-            let comma_doc = if !last { Some(text(",")) } else { list.then_some(Doc::IfBroken(",")) };
+            let comma_doc = if !last { Some(text(",")) } else { (list && !call).then_some(Doc::IfBroken(",")) };
             // Also in the head of a `type`, the `:` of a parameter has no space before it.
             self.item(part, *comma, comma_doc, false, false, &mut item);
             items.push(Doc::Concat(item));
+        }
+        if call {
+            out.push(Doc::Call(items));
+            out.push(text(self.s.spelled(*close)));
+            self.close(*close, &mut out);
+            return group(Doc::Concat(out));
         }
         let mut body = vec![Doc::Soft, Doc::Fill { items, indent: false }];
         self.s.before(*close, false, &mut body);
@@ -512,6 +557,22 @@ impl Formatter<'_> {
         out.push(text(self.s.spelled(*close)));
         self.close(*close, &mut out);
         group(Doc::Concat(out))
+    }
+
+    /// Whether the last of these arguments is a lambda with a block or a `match`, and no comment stands between it and the `)`.
+    fn ends_in_lambda(&self, parts: &[(&[Node], Option<usize>)], close: usize) -> bool {
+        let Some((part, comma)) = parts.last() else { return false };
+        let is = |n: Option<&Node>, t: &[Tok]| matches!(n, Some(Node::Tok(i)) if t.contains(self.s.tok(*i)));
+        let block = |n: Option<&Node>| matches!(n, Some(Node::Group { open, .. }) if *self.s.tok(*open) == Tok::LBrace);
+        let (Some(first), Some(last)) = (part.first(), part.last()) else { return false };
+        let arrow = part.iter().position(|n| is(Some(n), &[Tok::FatArrow]));
+        let ends = [Some(last.last()), *comma].into_iter().flatten().all(|i| self.s.trivia[i].trailing.is_none());
+        is(Some(first), &[Tok::Fn, Tok::Proc])
+            && block(Some(last))
+            && arrow.is_some_and(|a| a + 2 == part.len() || is(part.get(a + 1), &[Tok::Match]))
+            && ends
+            && comma.is_none_or(|c| self.s.trivia[c].leading.is_empty())
+            && self.s.trivia[close].leading.is_empty()
     }
 
     /// One item of a list with its separator. A comment after the item stays after the

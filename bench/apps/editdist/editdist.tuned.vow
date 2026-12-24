@@ -68,8 +68,8 @@ proc diagonal(
   n: i64, m: i64, d: I16s(n), ref last: I16s(n), ref old: I16s(n), ref a: Str, ref r: Bytes(m),
   k: i64, from: i64, to: i64
 ) -> I16s(n)
-  where 1 <= from, k - m <= from, to < n, to < k, 0 <= k, k <= 1000000000, 0 <= m, m
-    <= 1000000000, n <= Str.len(a) + 1 {
+  where 1 <= from, k - m <= from, to < n, to < k, 0 <= k, k <= 1000000000, 0 <= m, m <= 1000000000,
+    n <= Str.len(a) + 1 {
   loop (i: i64 = from, d: I16s(n) = d) -> I16s(n) where 1 <= i, k - m <= i {
     if i <= to {
       let change = cell(old, i - 1) + (if a[i - 1] == r[m - k + i] { 0 } else { 1 });

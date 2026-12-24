@@ -235,6 +235,52 @@ fn the_layout() {
     assert_eq!(stable("par after a comment", commented).expect("parses"), commented);
 }
 
+/// Where a line that is too long is broken.
+#[test]
+fn long_lines() {
+    let a = "a_long_name";
+    let four = [a; 4].join(", ");
+    for (what, text) in [
+        // A lambda at the end of a call stays on the line, and its block is indented once.
+        ("a block", format!("  g({four}, proc(x, ref y) => {{\n    f(x);\n    y\n  }});\n")),
+        ("in a `let`", format!("  let v = g({four}, fn(x) => match x {{\n    1 => 2,\n    _ => {a},\n  }});\n")),
+        ("in another", format!("  g({a}, proc(x) => {{\n    f(x);\n    h({a}, proc(z) => {{\n      f({a});\n      1\n    }})\n  }});\n")),
+        // Unless what is before the block needs more than the line has,
+        ("long", format!("  {a}(\n    {four}, {a}, {a}, proc(x) => {{\n      f(x);\n      1\n    }},\n  );\n")),
+        // the lambda is not the last one, or a comment is between them.
+        ("first", format!("  g(\n    proc(x) => {{\n      f(x);\n      1\n    }},\n    {a}\n  );\n")),
+        ("a comment", format!("  g(\n    {a}, // c\n    proc(x) => {{\n      f(x);\n      1\n    }},\n  );\n")),
+        ("a comment behind it", format!("  g(\n    {a}, proc(x) => {{\n      f(x);\n      1\n    }}, // c\n  );\n")),
+        // The operators that bind least are the first to be broken at.
+        (
+            "conditions",
+            format!("  let b = {a} < {a} && {a} + 1 <= {a}\n    && {a} < {a} * 2 - {a} && 0 <= {a} && {a} < {a}\n    && 0 <= {a};\n"),
+        ),
+        (
+            "or",
+            format!("  if {a} < {a} && {a} + 1 <= {a} && {a} < {a} * 2\n    || {a} == {a} && {a} == 1 || {a} != {a} {{\n    f(1)\n  }}\n"),
+        ),
+        // One that does not fit on a line of its own is broken inside.
+        ("a long one", format!("  let b = {a} < {a}\n    && {a} + {a} + {a} * {a} + {a}\n      < {a} * {a} + {a} + {a};\n")),
+    ] {
+        let text = format!("proc main() {{\n{text}}}\n");
+        assert_eq!(stable(what, &text).unwrap_or_else(|| panic!("{what} does not parse:\n{text}")), text, "{what}");
+        let flat = if what.contains("comment") { text.clone() } else { text.split_whitespace().collect::<Vec<_>>().join(" ") };
+        assert_eq!(stable(what, &flat).unwrap_or_else(|| panic!("{what} does not parse:\n{text}")), text, "{what}");
+    }
+    // The type of a law, and what stands after the parameters.
+    let args = [format!("ghost {a}: i64").as_str(); 5].join(", ");
+    let what = "law";
+    for text in [
+        format!("fn f(\n  {}\n) -> {a} < g({a});\n", args.replacen(", ", ",\n  ", 0)),
+        format!("axiom f: (ghost {a}: i64) -> (ghost b: {a} < 3) -> (ghost c: {a} < 3)\n  -> {a} < g({a});\n"),
+    ] {
+        let text = if text.starts_with("fn") { text.replace(";\n", " { auto }\n") } else { text };
+        let got = stable("law", &text).unwrap_or_else(|| panic!("{what} does not parse:\n{text}"));
+        assert!(got.lines().all(|l| l.len() <= 100 && !l.trim_start().starts_with('<')), "{got}");
+    }
+}
+
 /// The short forms of LANGUAGE.md 3.7 stay what they are.
 #[test]
 fn the_layout_of_short_forms() {
@@ -360,7 +406,7 @@ fn statements_that_are_blocks() {
         ("if n < 1 { 1 } else { 2 } + if n < 1 { 1 } else { 2 }; f(n);", "if n < 1 { 1 } else { 2 } + if n < 1 { 1 } else { 2 };\n  f(n);"),
         ("{ f(n) }; { f(n) } { f(n) }", "{ f(n) }\n  { f(n) }\n  { f(n) }"),
         ("match n { 1 => f(1), _ => {} }; if match n < 1 { true => false, false => true } { f(n) } if { n < 1 } && { true } { f(n) }; let x = { n };",
-         "match n {\n    1 => f(1),\n    _ => {},\n  }\n  if match n < 1 {\n    true => false,\n    false => true,\n  } { f(n) }\n  if { n < 1 } && { true } { f(n) }\n  let x = { n };"),
+         "match n {\n    1 => f(1),\n    _ => {},\n  }\n  if match n < 1 {\n    true => false,\n    false => true,\n  } {\n    f(n)\n  }\n  if { n < 1 } && { true } { f(n) }\n  let x = { n };"),
         ("match n { 1 => { f(1); } 2 => match n { _ => {} } _ => { n } + n };",
          "match n {\n    1 => {\n      f(1);\n    },\n    2 => match n { _ => {} },\n    _ => { n } + n,\n  }"),
         ("loop (i: i64 = 0) -> Unit { if i < n { continue(i + 1) } else { break({}) } }; // why\n f(n);",

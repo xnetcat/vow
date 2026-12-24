@@ -51,14 +51,12 @@ type People : Own {
 
 fn sorted(v: vec.Vec(Person)) -> People {
   let sorted(all, len, swaps, same, ordered) = sort.sorted(v, by_age_and_name);
-  People.people(
-    all, fn(i, ghost lo, ghost hi) => {
-      ghost let a: Person = all[0];
-      ghost let b: Person = vec.at(Person, all, i, lo, hi);
-      ghost let h: by_age_and_name(a, b) = ordered(order(), 0, i, auto, auto, lo, hi, auto);
-      sort.by(b.age <= a.age)
-    },
-  )
+  People.people(all, fn(i, ghost lo, ghost hi) => {
+    ghost let a: Person = all[0];
+    ghost let b: Person = vec.at(Person, all, i, lo, hi);
+    ghost let h: by_age_and_name(a, b) = ordered(order(), 0, i, auto, auto, lo, hi, auto);
+    sort.by(b.age <= a.age)
+  })
 }
 
 fn add(v: vec.Vec(Person), name: Str, age: i64) -> vec.Vec(Person) {

@@ -38,12 +38,10 @@ proc fake.clock.drop(c: fake.Clock) {
 
 // Moves the clock on by `ns`, or not at all when that is negative. The new time.
 proc fake.clock.move(ref c: fake.Clock, ns: i64) -> i64 {
-  shared.use(
-    c.at, ns, proc(at, ns) => {
-      let at = if ns < 0 { at } else { time.after(at, ns) };
-      shared.Did.did(at, at)
-    },
-  )
+  shared.use(c.at, ns, proc(at, ns) => {
+    let at = if ns < 0 { at } else { time.after(at, ns) };
+    shared.Did.did(at, at)
+  })
 }
 
 proc fake.clock.now(ref c: fake.Clock) -> i64 { fake.clock.move(c, 0) }
@@ -69,12 +67,10 @@ proc fake.random.drop(r: fake.Random) {
 }
 
 proc fake.random.next(ref r: fake.Random) -> i64 {
-  shared.use(
-    r.rng, Unit.unit, proc(g, u) => {
-      let mk(x, g) = random.next(g);
-      shared.Did.did(g, x)
-    },
-  )
+  shared.use(r.rng, Unit.unit, proc(g, u) => {
+    let mk(x, g) = random.next(g);
+    shared.Did.did(g, x)
+  })
 }
 
 proc fake.random.seed(ref r: fake.Random) -> io.Value { io.Value.ok(fake.random.next(r)) }
@@ -105,24 +101,20 @@ proc fake.files.new() -> fake.Files {
 
 proc fake.files.drop(f: fake.Files) {
   let files(disk) = f;
-  shared.drop(
-    disk, proc(d) => {
-      let disk(files, broken) = d;
-      map.free(files, Str.drop);
-      map.free(broken, fn(code) => Unit.unit)
-    },
-  )
+  shared.drop(disk, proc(d) => {
+    let disk(files, broken) = d;
+    map.free(files, Str.drop);
+    map.free(broken, fn(code) => Unit.unit)
+  })
 }
 
 // From now on each operation on `path` is an error with this code, as if the disk were full or the file
 // somebody else's; with the code 0 no longer.
 proc fake.files.fail(ref f: fake.Files, ref path: Str, code: i64) {
-  shared.use(
-    f.disk, code, proc(d, code) => {
-      let disk(files, broken) = d;
-      shared.Did.did(fake.Disk.disk(files, map.set(broken, path, code)), Unit.unit)
-    },
-  )
+  shared.use(f.disk, code, proc(d, code) => {
+    let disk(files, broken) = d;
+    shared.Did.did(fake.Disk.disk(files, map.set(broken, path, code)), Unit.unit)
+  })
 }
 
 // Where the name of a file in the directory `dir` begins in its path `name`; -1 when it is not in it.
@@ -151,21 +143,19 @@ fn fake.is_directory(ref files: map.Map(Str), ref path: Str) -> Bool {
 }
 
 proc fake.files.read(ref f: fake.Files, ref path: Str) -> io.Text {
-  shared.read(
-    f.disk, Unit.unit, proc(ref d, u) => {
-      let code = map.get(d.broken, path, 0);
-      if code != 0 {
-        io.Text.error(code)
-      } else {
-        match map.find(d.files, path) {
-          absent => io.Text.error(
-            if fake.is_directory(d.files, path) { io.is_directory() } else { io.not_found() }
-          ),
-          at(i) => io.Text.ok(Str.clone(d.files.values[i])),
-        }
+  shared.read(f.disk, Unit.unit, proc(ref d, u) => {
+    let code = map.get(d.broken, path, 0);
+    if code != 0 {
+      io.Text.error(code)
+    } else {
+      match map.find(d.files, path) {
+        absent => io.Text.error(
+          if fake.is_directory(d.files, path) { io.is_directory() } else { io.not_found() }
+        ),
+        at(i) => io.Text.ok(Str.clone(d.files.values[i])),
       }
-    },
-  )
+    }
+  })
 }
 
 // Whether the file `path`, which need not be there, can be written.
@@ -175,28 +165,24 @@ fn fake.refusal(ref d: fake.Disk, ref path: Str) -> i64 {
 }
 
 proc fake.files.put(ref f: fake.Files, ref path: Str, ref s: Str, keep: Bool) -> io.Done {
-  shared.use(
-    f.disk, Unit.unit, proc(d, u) => {
-      let code = fake.refusal(d, path);
-      if code != 0 {
-        shared.Did.did(d, io.Done.error(code))
-      } else {
-        let disk(files, broken) = d;
-        let files = map.change(
-          files, path, fn(old) => match old {
-            none => Str.clone(s),
-            some(before) => if keep {
-              Str.concat(before, s)
-            } else {
-              let _ = Str.drop(before);
-              Str.clone(s)
-            },
-          },
-        );
-        shared.Did.did(fake.Disk.disk(files, broken), io.Done.ok)
-      }
-    },
-  )
+  shared.use(f.disk, Unit.unit, proc(d, u) => {
+    let code = fake.refusal(d, path);
+    if code != 0 {
+      shared.Did.did(d, io.Done.error(code))
+    } else {
+      let disk(files, broken) = d;
+      let files = map.change(files, path, fn(old) => match old {
+        none => Str.clone(s),
+        some(before) => if keep {
+          Str.concat(before, s)
+        } else {
+          let _ = Str.drop(before);
+          Str.clone(s)
+        },
+      });
+      shared.Did.did(fake.Disk.disk(files, broken), io.Done.ok)
+    }
+  })
 }
 
 proc fake.files.write(ref f: fake.Files, ref path: Str, ref s: Str) -> io.Done {
@@ -234,42 +220,38 @@ proc fake.take(d: fake.Disk, ref path: Str) -> fake.Out {
 }
 
 proc fake.files.remove(ref f: fake.Files, ref path: Str) -> io.Done {
-  shared.use(
-    f.disk, Unit.unit, proc(d, u) => match fake.take(d, path) {
-      out(d, s) => {
-        Str.drop(s);
-        shared.Did.did(d, io.Done.ok)
-      },
-      error(d, code) => shared.Did.did(d, io.Done.error(code)),
+  shared.use(f.disk, Unit.unit, proc(d, u) => match fake.take(d, path) {
+    out(d, s) => {
+      Str.drop(s);
+      shared.Did.did(d, io.Done.ok)
     },
-  )
+    error(d, code) => shared.Did.did(d, io.Done.error(code)),
+  })
 }
 
 // Only files, not whole directories.
 proc fake.files.rename(ref f: fake.Files, ref from: Str, ref to: Str) -> io.Done {
-  shared.use(
-    f.disk, Unit.unit, proc(d, u) => {
-      let code = fake.refusal(d, to);
-      if code != 0 {
-        shared.Did.did(d, io.Done.error(code))
-      } else {
-        match fake.take(d, from) {
-          error(d, code) => shared.Did.did(d, io.Done.error(code)),
-          out(d, s) => {
-            let disk(files, broken) = d;
-            let files = match map.insert(files, Str.clone(to), s) {
-              fresh(files) => files,
-              replaced(files, old) => {
-                Str.drop(old);
-                files
-              },
-            };
-            shared.Did.did(fake.Disk.disk(files, broken), io.Done.ok)
-          },
-        }
+  shared.use(f.disk, Unit.unit, proc(d, u) => {
+    let code = fake.refusal(d, to);
+    if code != 0 {
+      shared.Did.did(d, io.Done.error(code))
+    } else {
+      match fake.take(d, from) {
+        error(d, code) => shared.Did.did(d, io.Done.error(code)),
+        out(d, s) => {
+          let disk(files, broken) = d;
+          let files = match map.insert(files, Str.clone(to), s) {
+            fresh(files) => files,
+            replaced(files, old) => {
+              Str.drop(old);
+              files
+            },
+          };
+          shared.Did.did(fake.Disk.disk(files, broken), io.Done.ok)
+        },
       }
-    },
-  )
+    }
+  })
 }
 
 fn fake.starts(ref l: text.List, ref name: Str) -> Bool {
@@ -295,37 +277,33 @@ proc fake.unique(l: text.List) -> text.List {
 }
 
 proc fake.files.list(ref f: fake.Files, ref path: Str) -> fs.Names {
-  shared.read(
-    f.disk, Unit.unit, proc(ref d, u) => {
-      let code = map.get(d.broken, path, 0);
-      if code != 0 {
-        fs.Names.error(code)
-      } else if map.has(Str, d.files, path) {
-        fs.Names.error(io.not_directory())
-      } else {
-        let names = map.fold(
-          d.files, text.List.nil, fn(l, ref name, ref s) => {
-            let i = fake.inside(name, path);
-            if i < 0 {
-              l
-            } else {
-              text.List.cons(
-                text.slice(name, i, option.or(text.find_byte(name, '/', i), Str.len(name))), l
-              )
-            }
-          },
-        );
-        match names {
-          nil => if Str.eq(path, ".") {
-            fs.Names.ok(text.List.nil)
-          } else {
-            fs.Names.error(io.not_found())
-          },
-          cons(name, rest) => fs.Names.ok(fake.unique(text.sort(text.List.cons(name, rest)))),
+  shared.read(f.disk, Unit.unit, proc(ref d, u) => {
+    let code = map.get(d.broken, path, 0);
+    if code != 0 {
+      fs.Names.error(code)
+    } else if map.has(Str, d.files, path) {
+      fs.Names.error(io.not_directory())
+    } else {
+      let names = map.fold(d.files, text.List.nil, fn(l, ref name, ref s) => {
+        let i = fake.inside(name, path);
+        if i < 0 {
+          l
+        } else {
+          text.List.cons(
+            text.slice(name, i, option.or(text.find_byte(name, '/', i), Str.len(name))), l
+          )
         }
+      });
+      match names {
+        nil => if Str.eq(path, ".") {
+          fs.Names.ok(text.List.nil)
+        } else {
+          fs.Names.error(io.not_found())
+        },
+        cons(name, rest) => fs.Names.ok(fake.unique(text.sort(text.List.cons(name, rest)))),
       }
-    },
-  )
+    }
+  })
 }
 
 // ----- env.Env -----
@@ -390,13 +368,11 @@ proc fake.log.event(ref l: fake.Log, level: log.Level, ref message: Str) -> log.
 }
 
 proc fake.log.send(ref l: fake.Log, e: log.Event) -> io.Done {
-  shared.use(
-    l.lines, log.line(e), proc(all, line) => {
-      let all = std.push_newline(Str.concat(all, line));
-      Str.drop(line);
-      shared.Did.did(all, io.Done.ok)
-    },
-  )
+  shared.use(l.lines, log.line(e), proc(all, line) => {
+    let all = std.push_newline(Str.concat(all, line));
+    Str.drop(line);
+    shared.Did.did(all, io.Done.ok)
+  })
 }
 
 // All lines, each with its end.

@@ -411,8 +411,8 @@ proc toml.quoted(ref s: Str, i: i64) -> toml.String {
 }
 
 fn toml.is_bare(b: i64) -> Bool {
-  text.is_digit(b) || (97 <= i64.or(b, 32) && i64.or(b, 32) <= 122 && b < 128) || b == '_' || b
-    == '-'
+  text.is_digit(b) || (97 <= i64.or(b, 32) && i64.or(b, 32) <= 122 && b < 128) || b == '_'
+    || b == '-'
 }
 
 fn toml.bare_end(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
@@ -526,8 +526,8 @@ proc toml.number(ref s: Str, i: i64) -> toml.Scalar {
     } else {
       let point = text.byte_at(s, whole) == '.';
       let part = if point { toml.digits_end(s, whole + 1, 10) } else { whole };
-      let raised = 0 <= part && i64.or(text.byte_at(s, part), 32) == 'e' && 0
-        < text.byte_at(s, part);
+      let raised = 0 <= part && i64.or(text.byte_at(s, part), 32) == 'e'
+        && 0 < text.byte_at(s, part);
       let sign = text.byte_at(s, part + 1);
       let end = if raised {
         toml.digits_end(s, if sign == '+' || sign == '-' { part + 2 } else { part + 1 }, 10)

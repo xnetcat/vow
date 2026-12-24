@@ -489,8 +489,9 @@ proc ordmap.all_in(
   where 0 <= i {
   if 0 <= j && j < vec.len(m.nodes) {
     ghost let paired = m.nodes[j].paired;
-    if i < vec.len(m.nodes[j].kids) && 0
-      < left { ordmap.all_in(m, run, m.nodes[j].kids[i], 0, left - 1) }
+    if i < vec.len(m.nodes[j].kids) && 0 < left {
+      ordmap.all_in(m, run, m.nodes[j].kids[i], 0, left - 1)
+    }
     if i < vec.len(m.nodes[j].keys) {
       run(m.nodes[j].keys[i], m.nodes[j].values[i]);
       ordmap.all_in(m, run, j, i + 1, left)
@@ -1022,13 +1023,11 @@ fn ordmap.free(
 ) -> Unit {
   let map(nodes, spare, root, height, count) = m;
   let u = vec.drop(spare);
-  vec.free_all(
-    nodes, fn(n) => match n {
-      node(keys, values, kids) => {
-        let a = vec.free_all(keys, key);
-        let b = vec.free_all(values, value);
-        vec.drop(kids)
-      },
+  vec.free_all(nodes, fn(n) => match n {
+    node(keys, values, kids) => {
+      let a = vec.free_all(keys, key);
+      let b = vec.free_all(values, value);
+      vec.drop(kids)
     },
-  )
+  })
 }

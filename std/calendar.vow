@@ -221,8 +221,8 @@ fn calendar.clock_at(ref s: Str, i: i64) -> i64 {
   let hour = calendar.digits(s, i, 2, 0);
   let minute = calendar.digits(s, i + 3, 2, 0);
   let second = calendar.digits(s, i + 6, 2, 0);
-  if text.byte_at(s, i + 2) == ':' && text.byte_at(s, i + 5) == ':' && 0 <= hour && hour < 24 && 0
-    <= minute && minute < 60 && 0 <= second && second < 61 {
+  if text.byte_at(s, i + 2) == ':' && text.byte_at(s, i + 5) == ':' && 0 <= hour && hour < 24
+    && 0 <= minute && minute < 60 && 0 <= second && second < 61 {
     hour * 3600 + minute * 60 + second
   } else {
     -1
@@ -394,8 +394,9 @@ fn calendar.parse_http(ref s: Str, year: i64) -> option.Option(calendar.Moment) 
       calendar.http_parts(good, calendar.digits(s, 12, 4, 0), month, day, calendar.clock_at(s, 17))
     } else {
       let two = calendar.digits(s, i + 7, 2, 0);
-      let good = ends && n == i + 22 && calendar.is_long_day(s, comma) && text.byte_at(s, i + 2)
-        == '-' && text.byte_at(s, i + 6) == '-' && text.byte_at(s, i + 9) == ' ' && 0 <= two;
+      let good = ends && n == i + 22 && calendar.is_long_day(s, comma)
+        && text.byte_at(s, i + 2) == '-' && text.byte_at(s, i + 6) == '-'
+        && text.byte_at(s, i + 9) == ' ' && 0 <= two;
       calendar.http_parts(
         good, calendar.whole_year(two, year), month, day, calendar.clock_at(s, i + 10)
       )

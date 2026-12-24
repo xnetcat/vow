@@ -238,10 +238,10 @@ proc rsa.secret(ref key: rsa.Key, ref block: Str) -> rsa.Signed {
     i64.and(text.byte_at(key.p, Str.len(key.p) - 1), text.byte_at(key.q, Str.len(key.q) - 1)),
     text.byte_at(key.n, size - 1)
   );
-  let fit = 2048 <= bits && bits <= 4096 && Str.len(block) == size && i64.and(odd, 1) == 1 && 0
-    < other && other <= half && half + other - 1 <= bits && bits <= half + other;
-  if fit && 0 < k && k <= 80 && bits <= 52 * k && 0 < l && l <= 40 && half <= 52 * l && other <= 52
-    * l && size <= 1000 && 0 < half && 0 < other {
+  let fit = 2048 <= bits && bits <= 4096 && Str.len(block) == size && i64.and(odd, 1) == 1
+    && 0 < other && other <= half && half + other - 1 <= bits && bits <= half + other;
+  if fit && 0 < k && k <= 80 && bits <= 52 * k && 0 < l && l <= 40 && half <= 52 * l
+    && other <= 52 * l && size <= 1000 && 0 < half && 0 < other {
     let w = Array.new(2640, 0);
     let w = mont.load(w, k, 0, key.n, 0, Str.len(key.n));
     let w = mont.load(w, l, 240, key.p, 0, Str.len(key.p));
