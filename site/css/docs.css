@@ -45,11 +45,24 @@ article strong { font-weight: 700; }
 .program pre, article > pre { margin: 0; padding: 17px 20px 18px; overflow-x: auto; font-size: 0.84375rem; line-height: 1.65; tab-size: 2; }
 article > pre { background: var(--sheet); border-radius: 14px; }
 .program .acts { display: flex; align-items: center; gap: 8px; padding: 0 12px 12px 20px; min-height: 42px; }
+/* Without a compiler there is only one button, and nothing to be said beside it. */
+.docs:not([data-live]) .program .acts { margin-top: -12px; }
+.program[data-use="copy"] { display: flex; align-items: start; }
+.program[data-use="copy"] pre { flex: 1; min-width: 0; }
+.docs .program[data-use="copy"] .acts { margin-top: 0; padding: 11px 12px 11px 0; }
 .program .acts p { flex: 1; min-width: 0; font-size: 0.875rem; color: var(--soft); }
 .program .acts button { background: none; border: 1px solid var(--line); border-radius: 5px; padding: 3px 12px 4px; font-size: 0.875rem; cursor: pointer; }
 .program .acts button:hover { border-color: var(--ink); }
 .program .acts .go { background: var(--ink); border-color: var(--ink); color: var(--sheet); }
-.program .answer { border-top: 1px solid var(--line); font: 400 0.8125rem/1.6 var(--code); padding: 13px 20px 15px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.program .acts button:disabled { opacity: 0.55; cursor: default; }
+.program .editor { font-size: 0.84375rem; line-height: 1.65; }
+.program .editor pre, .program .editor textarea { padding: 17px 20px 18px; }
+.program .editor pre { min-width: max-content; overflow: visible; }
+.program .editor:focus-within { outline-offset: -3px; border-radius: 14px; }
+/* What it prints, or what the checker says about it. */
+.program .answer { border-top: 1px solid var(--line); padding: 11px 20px 14px; }
+.program .answer p { font-size: 0.875rem; color: var(--soft); margin-bottom: 3px; }
+.program .answer pre { padding: 0; font-size: 0.8125rem; line-height: 1.6; }
 .program[data-state="broken"] { box-shadow: inset 4px 0 0 var(--broken); }
 .program[data-state="kept"] { box-shadow: inset 4px 0 0 var(--kept); }
 

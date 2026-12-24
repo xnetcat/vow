@@ -1,0 +1,140 @@
+// What agents read: llms.txt (see llmstxt.org), llms-full.txt, and the references of the skill.
+
+import "shell.vow";
+
+// Whether the address at `i` goes to a page of the documentation: `types.md` or `#equality`, and not `https://..`.
+proc press.is_near(ref t: Str, i: i64) -> Bool {
+  let end = loop (i: i64 = i) -> i64 {
+    let b = text.byte_at(t, i);
+    if md.is_word(b) || b == '-' { continue(i + 1) } else { break(i) }
+  };
+  text.byte_at(t, i) == '#' || (i < end && text.matches_at(t, ".md", end))
+}
+
+// `t`, the text of the page `url`, with links that also work somewhere else.
+proc press.absolute(ref x: press.Plan, ref url: Str, ref t: Str) -> Str {
+  loop (out: Str = "", done: i64 = 0, i: i64 = 0) -> Str {
+    if i >= Str.len(t) {
+      break(text.append_range(out, t, done, Str.len(t)))
+    } else {
+      let fence = press.fence_at(t, i);
+      if 0 < fence {
+        continue(out, done, press.block_end(t, i, fence))
+      } else {
+        let end = press.line_end(t, i) + 1;
+        let from = option.or(i64, text.find(t, "](", i), Str.len(t)) + 2;
+        if end <= from {
+          continue(out, done, end)
+        } else if press.is_near(t, from) {
+          let out = Str.concat(Str.concat(text.append_range(out, t, done, from), x.base), "docs/");
+          let out = if text.byte_at(t, from) == '#' {
+            Str.concat(Str.concat(out, url), ".md")
+          } else {
+            out
+          };
+          // The rest of the line may have more links. It cannot begin with a fence.
+          continue(out, from, from)
+        } else {
+          continue(out, done, from)
+        }
+      }
+    }
+  }
+}
+
+// ----- llms.txt -----
+
+// The pages that an agent should know of, each with when to read it, the guide first.
+proc press.for_agents(ref x: press.Plan) -> Str {
+  loop (out: Str = "", i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+    if i < vec.len(press.Page, x.pages) {
+      if Str.len(vec.at(press.Page, x.pages, i).when) == 0 {
+        continue(out, i + 1)
+      } else {
+        let line = Str.concat(Str.concat("- [", vec.at(press.Page, x.pages, i).title), "](");
+        let line = Str.concat(
+          Str.concat(Str.concat(line, x.base), "docs/"), vec.at(press.Page, x.pages, i).url
+        );
+        let line = Str.push(
+          Str.concat(Str.concat(line, ".md): "), vec.at(press.Page, x.pages, i).when), '\n'
+        );
+        // What is to be read always comes first.
+        let first = text.starts_with(vec.at(press.Page, x.pages, i).when, "always");
+        continue(if first { std.append(line, out) } else { std.append(out, line) }, i + 1)
+      }
+    } else {
+      break(out)
+    }
+  }
+}
+
+proc press.llms(ref template: Str, ref x: press.Plan) -> Str {
+  press.fill(
+    template,
+    press.put(press.put(map.new(Str), "pages", press.for_agents(x)), "base", Str.clone(x.base))
+  )
+}
+
+// ----- llms-full.txt -----
+
+// The pages of one group, each under a line that says where it comes from. `texts` has the pages in Markdown.
+proc press.push_group(out: Str, ref x: press.Plan, ref texts: vec.Vec(Str), ref group: Str) -> Str {
+  loop (out: Str = out, i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+    if i < vec.len(press.Page, x.pages) && i < vec.len(Str, texts) {
+      if Str.eq(vec.at(press.Page, x.pages, i).group, group) {
+        let out = Str.concat(Str.concat(Str.concat(out, "\n---\nSource: "), x.base), "docs/");
+        let out = Str.concat(Str.concat(out, vec.at(press.Page, x.pages, i).url), ".md\n\n");
+        continue(Str.concat(out, vec.at(Str, texts, i)), i + 1)
+      } else {
+        continue(out, i + 1)
+      }
+    } else {
+      break(out)
+    }
+  }
+}
+
+proc press.llms_full(ref x: press.Plan, ref texts: vec.Vec(Str)) -> Str {
+  let head = "# Vow: guide, reference and library in one file\n\nLinks such as `types.md` are relative to ";
+  let head = Str.concat(Str.concat(head, x.base), "docs/.\n");
+  loop (out: Str = head, i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+    if i < vec.len(Str, x.full) {
+      continue(press.push_group(out, x, texts, vec.at(Str, x.full, i)), i + 1)
+    } else {
+      break(out)
+    }
+  }
+}
+
+// ----- The skill -----
+
+// The end of a section with those below it.
+proc press.whole_end(ref d: press.Document, i: i64) -> i64 {
+  loop (k: i64 = i) -> i64 {
+    if vec.len(press.Section, d.sections) <= k + 1 || press.level_of(d, k + 1)
+      <= press.level_of(d, i) {
+      break(press.section_end(d, k))
+    } else {
+      continue(k + 1)
+    }
+  }
+}
+
+// One part of the guide as a file of its own, or nothing when the guide has no such heading.
+proc press.reference(
+  ref x: press.Plan, ref guide: press.Document, ref url: Str, ref heading: Str
+) -> option.Owned(Str) {
+  let i = press.section_index(guide, heading);
+  if 0 <= i && i < vec.len(press.Section, guide.sections) {
+    // The heading becomes the title: one `#` less.
+    let from = vec.at(press.Section, guide.sections, i).at
+      + 1;
+    let part = text.slice(guide.text, from, press.whole_end(guide, i));
+    let out = press.absolute(x, url, part);
+    Str.drop(part);
+    let end = text.trimmed_end(out, Str.len(out));
+    option.Owned.some(Str, Str.push(text.truncate(out, end), '\n'))
+  } else {
+    option.Owned.none(Str)
+  }
+}

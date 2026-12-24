@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>No such page | Vow</title>
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="{{root}}css/vow.css">
+<link rel="stylesheet" href="{{root}}css/docs.css">
+<script>
+  { const saved = (() => { try { return localStorage.lamp } catch { } })();
+    if (saved ? saved === "on" : matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.dataset.lamp = "on"; }
+</script>
+</head>
+<body class="docs">
+<header class="wide bar">
+  <a class="mark" href="{{root}}" aria-label="Vow, start page">Vow</a>
+  <button class="find" type="button"><span>Search the docs</span><kbd>/</kbd></button>
+  <nav aria-label="Pages">
+    <a href="{{root}}docs/">Docs</a>
+    <a href="{{root}}play/">Playground</a>
+    <a href="{{root}}#agents">For agents</a>
+    <a href="https://github.com/xnetcat/vow">GitHub</a>
+  </nav>
+  <button class="lamp" type="button" aria-pressed="false"><i aria-hidden="true"></i><span>UV lamp</span></button>
+</header>
+<canvas class="braid" aria-hidden="true"></canvas>
+<div class="wide page">
+  <main id="text">
+    <article>
+      <h1>There is no page here</h1>
+      <p>It may have been renamed. Search the docs with <kbd>/</kbd>, or look through <a href="{{root}}docs/">all pages</a>.</p>
+      <p>If a link on this site led you here, <a href="https://github.com/xnetcat/vow/issues/new">tell us which</a>.</p>
+    </article>
+  </main>
+</div>
+<dialog class="search" aria-label="Search the docs">
+  <form method="dialog"><input type="search" placeholder="A word, a function or an error code" aria-label="Search for" autocomplete="off" spellcheck="false"><button>Close</button></form>
+  <ol></ol>
+</dialog>
+<script type="module" src="{{root}}js/docs.js"></script>
+</body>
+</html>

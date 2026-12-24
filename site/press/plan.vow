@@ -1,0 +1,590 @@
+// What goes where: the pages of site/pages.toml, the documents they are cut from, and the place of every heading.
+//
+// A document is cut at its headings. Each heading with the text under it, up to the next heading, goes to the page that
+// names it, or else to the page of the nearest heading above it that is named. So `docs/LANGUAGE.md#Types` takes the
+// whole section "5. Types", but not a part of it that another page names, and `docs/IO.md` what no other page takes.
+// A text that no page takes is an error: nothing can get lost.
+
+import "std/fs.vow";
+import "std/intmap.vow";
+import "std/md.vow";
+import "std/option.vow";
+import "std/set.vow";
+import "std/text.vow";
+import "std/toml.vow";
+import "std/vec.vow";
+
+type press.Page : Own {
+  page(
+    group: Str, title: Str,
+    // The name of the file, without `.html`.
+    url: Str,
+    // One line on what is in it, for the list of pages and for search engines.
+    about: Str,
+    // For llms.txt: when an agent should read it. Empty when it is not in there.
+    when: Str,
+    // `docs/IO.md`, or `docs/LANGUAGE.md#Types` for one section, its number and the backticks left out.
+    from: vec.Vec(Str),
+  ),
+} derive (free)
+
+// A program that the playground offers.
+type press.Example : Own {
+  example(name: Str, file: Str),
+} derive (free)
+
+// A part of the agent guide that is a file of the skill, and that `vow guide NAME` prints.
+type press.Topic : Own {
+  topic(name: Str, heading: Str, when: Str),
+} derive (free)
+
+// A heading and what is under it, up to the next one.
+type press.Section : Own {
+  section(
+    // Where its line begins, and where the text under it does.
+    at: i64,
+    body: i64, level: i64,
+    // `5.4`, or empty.
+    number: Str,
+    // As in the text, in Markdown, without the number.
+    title: Str,
+    // The anchor that GitHub gives it.
+    anchor: Str,
+  ),
+} derive (free)
+
+type press.Document : Own {
+  document(path: Str, text: Str, sections: vec.Vec(press.Section)),
+} derive (free)
+
+// What a page takes from a document: the section number `section`, with what is under it.
+type press.Part {
+  part(page: i64, doc: i64, section: i64),
+}
+
+type press.Plan : Own {
+  plan(
+    // Where the site will be, and the repository, both with a `/` at the end.
+    base: Str,
+    code: Str, pages: vec.Vec(press.Page), examples: vec.Vec(press.Example),
+    topics: vec.Vec(press.Topic),
+    // The groups whose pages are in llms-full.txt, in their order there.
+    full: vec.Vec(Str),
+    docs: vec.Vec(press.Document),
+    // In the order of the pages.
+    parts: vec.Vec(press.Part),
+    // By `press.key`: the part that a section goes to, and its anchor there. The anchor is empty where the section's
+    // heading is the title of the page.
+    owners: intmap.Map(i64),
+    anchors: intmap.Map(Str), wrong: vec.Vec(Str)
+  ),
+} derive (free)
+
+fn press.key(doc: i64, section: i64) -> i64 { doc * 65536 + section }
+
+// ----- Headings -----
+
+// The end of the line that has the byte `i`: the place of its `\n`, or the end of the text.
+fn press.line_end(ref s: Str, i: i64) -> i64 {
+  option.or(i64, text.find_byte(s, '\n', i), Str.len(s))
+}
+
+// How many backticks a fence that begins with the line at `i` has, or 0 when none does.
+proc press.fence_at(ref s: Str, i: i64) -> i64 {
+  let from = loop (j: i64 = i) -> i64 {
+    if text.byte_at(s, j) == ' ' { continue(j + 1) } else { break(j) }
+  };
+  let n = md.run(s, '`', from, press.line_end(s, i)) - from;
+  if n < 3 { 0 } else { n }
+}
+
+// The place after the last line of the block of code whose first line begins at `i` with a fence of `n` backticks.
+proc press.block_end(ref s: Str, i: i64, n: i64) -> i64 {
+  loop (at: i64 = press.line_end(s, i) + 1) -> i64 {
+    if at >= Str.len(s) {
+      break(Str.len(s))
+    } else {
+      let end = std.min(press.line_end(s, at) + 1, Str.len(s));
+      if press.fence_at(s, at) >= n { break(end) } else { continue(end) }
+    }
+  }
+}
+
+// The end of the number of a section at `i`, such as `5.4` or `12`; `i` when there is none.
+proc press.number_at(ref s: Str, i: i64) -> i64 {
+  loop (i: i64 = i) -> i64 {
+    let b = text.byte_at(s, i);
+    if text.is_digit(b)
+      || (
+        b == '.' && text.is_digit(text.byte_at(s, i - 1)) && text.is_digit(text.byte_at(s, i + 1))
+      ) {
+      continue(i + 1)
+    } else {
+      break(i)
+    }
+  }
+}
+
+proc press.without(ref s: Str, b: i64) -> Str {
+  loop (out: Str = "", i: i64 = 0) -> Str {
+    let c = text.byte_at(s, i);
+    if c < 0 {
+      break(out)
+    } else {
+      continue(if c == b { out } else { text.push_byte(out, c) }, i + 1)
+    }
+  }
+}
+
+// Whether there is the code of a diagnostic at `i`, such as `E2035`, and nothing that belongs to a longer word.
+fn press.is_code_at(ref s: Str, i: i64) -> Bool {
+  text.byte_at(s, i) == 'E' && text.is_digit(text.byte_at(s, i + 1))
+    && text.is_digit(text.byte_at(s, i + 2)) && text.is_digit(text.byte_at(s, i + 3))
+    && text.is_digit(text.byte_at(s, i + 4)) && !md.is_word(text.byte_at(s, i + 5))
+    && !md.is_word(text.byte_at(s, i - 1))
+}
+
+// The anchor of a heading, given its text in Markdown, when `names` has those before it: as GitHub makes it, but `E2035`
+// where the heading begins with that code.
+proc press.anchor(names: map.Map(i64), ref title: Str) -> md.Named {
+  if press.is_code_at(title, 0) {
+    md.Named.named(names, text.slice(title, 0, 5))
+  } else {
+    let plain = press.without(title, '`');
+    let slug = md.slug(plain);
+    Str.drop(plain);
+    md.fresh(names, slug)
+  }
+}
+
+// The headings of a text, in order.
+proc press.sections(ref s: Str) -> vec.Vec(press.Section) {
+  loop (
+    v: vec.Vec(press.Section) = vec.new(press.Section), names: map.Map(i64) = map.new(i64),
+    i: i64 = 0
+  ) -> vec.Vec(press.Section) {
+    if i >= Str.len(s) {
+      map.free(i64, names, fn(n: i64) => Unit.unit);
+      break(v)
+    } else {
+      let fence = press.fence_at(s, i);
+      let level = md.run(s, '#', i, Str.len(s)) - i;
+      let end = press.line_end(s, i);
+      if 0 < fence {
+        continue(v, names, press.block_end(s, i, fence))
+      } else if 0 < level && level <= 6 && text.byte_at(s, i + level) == ' ' {
+        let from = i + level + 1;
+        let stop = press.number_at(s, from);
+        // `5.4 Equality` or `5. Types`; a title that only begins with a figure has neither point.
+        let point = text.byte_at(s, stop) == '.';
+        let after = if point { stop + 1 } else { stop };
+        let numbered = from < stop && text.byte_at(s, after) == ' '
+          && (
+            point || option.is_some(i64, text.find_byte(s, '.', from))
+              && md.find(s, '.', from, stop) >= 0
+          );
+        let whole = text.slice(s, from, end);
+        let named = press.anchor(names, whole);
+        Str.drop(whole);
+        let named(names, anchor) = named;
+        let section = press.Section.section(
+          i, std.min(end + 1, Str.len(s)), level,
+          if numbered { text.slice(s, from, stop) } else { "" },
+          text.slice(s, if numbered { after + 1 } else { from }, end), anchor
+        );
+        continue(vec.push(press.Section, v, section), names, end + 1)
+      } else {
+        continue(v, names, end + 1)
+      }
+    }
+  }
+}
+
+// ----- Reading the list -----
+
+fn press.page_of(ref v: toml.Value) -> press.Page {
+  press.Page.page(
+    toml.str(v, "group", ""), toml.str(v, "title", ""), toml.str(v, "url", ""),
+    toml.str(v, "about", ""), toml.str(v, "when", ""),
+    toml.items(Str, v, "from", fn(ref x: toml.Value) => toml.as_str(x, ""))
+  )
+}
+
+// `a` and then `b`, which is freed.
+fn press.join(a: Str, b: Str) -> Str { std.append(a, b) }
+
+// The part of `docs/LANGUAGE.md#Types` before the `#`, or after it; empty when there is none.
+fn press.file_of(ref from: Str) -> Str {
+  text.slice(from, 0, option.or(i64, text.find_byte(from, '#', 0), Str.len(from)))
+}
+
+fn press.heading_of(ref from: Str) -> Str {
+  text.slice(from, option.or(i64, text.find_byte(from, '#', 0), Str.len(from)) + 1, Str.len(from))
+}
+
+proc press.doc_index(ref docs: vec.Vec(press.Document), ref path: Str) -> i64 {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < vec.len(press.Document, docs) {
+      if Str.eq(vec.at(press.Document, docs, i).path, path) { break(i) } else { continue(i + 1) }
+    } else {
+      break(-1)
+    }
+  }
+}
+
+// The section with the title `title`, the backticks of both left out; the first one when `title` is empty.
+proc press.section_index(ref d: press.Document, ref title: Str) -> i64 {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < vec.len(press.Section, d.sections) {
+      let plain = press.without(vec.at(press.Section, d.sections, i).title, '`');
+      let same = Str.len(title) == 0 || Str.eq(plain, title);
+      Str.drop(plain);
+      if same { break(i) } else { continue(i + 1) }
+    } else {
+      break(-1)
+    }
+  }
+}
+
+type press.Read : Own { read(docs: vec.Vec(press.Document), wrong: vec.Vec(Str)) }
+
+// Reads the document `path` unless it is there already.
+proc press.read_doc(docs: vec.Vec(press.Document), wrong: vec.Vec(Str), path: Str) -> press.Read {
+  if 0 <= press.doc_index(docs, path) {
+    Str.drop(path);
+    press.Read.read(docs, wrong)
+  } else {
+    match fs.read(path) {
+      ok(s) => {
+        let sections = press.sections(s);
+        press.Read.read(
+          vec.push(press.Document, docs, press.Document.document(path, s, sections)), wrong
+        )
+      },
+      error(code) => press.Read.read(
+        docs, vec.push(Str, wrong, press.join(press.join(path, ": "), io.message(code)))
+      ),
+    }
+  }
+}
+
+proc press.read_docs(ref pages: vec.Vec(press.Page), wrong: vec.Vec(Str)) -> press.Read {
+  loop (
+    r: press.Read = press.Read.read(vec.new(press.Document), wrong), p: i64 = 0, k: i64 = 0,
+    ghost lo: Eq(Bool, 0 <= p, true), ghost lk: Eq(Bool, 0 <= k, true)
+  ) -> press.Read {
+    if p < vec.len(press.Page, pages) {
+      if k < vec.len(Str, vec.at(press.Page, pages, p).from) {
+        let read(docs, wrong) = r;
+        let path = press.file_of(vec.at(Str, vec.at(press.Page, pages, p).from, k));
+        continue(press.read_doc(docs, wrong, path), p, k + 1)
+      } else {
+        continue(r, p + 1, 0)
+      }
+    } else {
+      break(r)
+    }
+  }
+}
+
+// ----- Which page has which section -----
+
+type press.Parts : Own {
+  parts(parts: vec.Vec(press.Part), owners: intmap.Map(i64), wrong: vec.Vec(Str)),
+}
+
+// One entry of a page's `from`.
+proc press.claim(
+  x: press.Parts, ref docs: vec.Vec(press.Document), page: i64, ref from: Str
+) -> press.Parts {
+  let parts(parts, owners, wrong) = x;
+  let path = press.file_of(from);
+  let title = press.heading_of(from);
+  let doc = press.doc_index(docs, path);
+  let section = if 0 <= doc && doc < vec.len(press.Document, docs) {
+    press.section_index(vec.at(press.Document, docs, doc), title)
+  } else {
+    -1
+  };
+  Str.drop(path);
+  Str.drop(title);
+  let key = press.key(doc, section);
+  if section < 0 {
+    press.Parts.parts(
+      parts, owners,
+      vec.push(Str, wrong, press.join("site/pages.toml: there is no ", Str.clone(from)))
+    )
+  } else if intmap.has(i64, owners, key) {
+    press.Parts.parts(
+      parts, owners,
+      vec.push(Str, wrong, press.join("site/pages.toml: two pages take ", Str.clone(from)))
+    )
+  } else {
+    let owners = intmap.set(i64, owners, key, vec.len(press.Part, parts));
+    press.Parts.parts(
+      vec.push(press.Part, parts, press.Part.part(page, doc, section)), owners, wrong
+    )
+  }
+}
+
+proc press.claims(
+  ref pages: vec.Vec(press.Page), ref docs: vec.Vec(press.Document), wrong: vec.Vec(Str)
+) -> press.Parts {
+  loop (
+    x: press.Parts = press.Parts.parts(vec.new(press.Part), intmap.new(i64), wrong), p: i64 = 0,
+    k: i64 = 0, ghost lo: Eq(Bool, 0 <= p, true), ghost lk: Eq(Bool, 0 <= k, true)
+  ) -> press.Parts {
+    if p < vec.len(press.Page, pages) {
+      if k < vec.len(Str, vec.at(press.Page, pages, p).from) {
+        continue(
+          press.claim(x, docs, p, vec.at(Str, vec.at(press.Page, pages, p).from, k)), p, k + 1
+        )
+      } else {
+        continue(x, p + 1, 0)
+      }
+    } else {
+      break(x)
+    }
+  }
+}
+
+fn press.level_of(ref d: press.Document, i: i64) -> i64 {
+  if 0 <= i && i < vec.len(press.Section, d.sections) {
+    vec.at(press.Section, d.sections, i).level
+  } else {
+    0
+  }
+}
+
+// The end of the text under heading `i`: where the next heading begins.
+fn press.section_end(ref d: press.Document, i: i64) -> i64 {
+  if 0 <= i + 1 && i + 1 < vec.len(press.Section, d.sections) {
+    vec.at(press.Section, d.sections, i + 1).at
+  } else {
+    Str.len(d.text)
+  }
+}
+
+// The nearest heading above `i` with a lower level, or -1.
+proc press.parent(ref d: press.Document, i: i64) -> i64 {
+  let level = press.level_of(d, i);
+  loop (j: i64 = i - 1) -> i64 {
+    if j < 0 || press.level_of(d, j) < level { break(j) } else { continue(j - 1) }
+  }
+}
+
+// Whether there is nothing but space under heading `i`.
+fn press.is_bare(ref d: press.Document, i: i64) -> Bool {
+  if 0 <= i && i < vec.len(press.Section, d.sections) {
+    let end = press.section_end(d, i);
+    end <= md.skip(d.text, vec.at(press.Section, d.sections, i).body, end)
+  } else {
+    true
+  }
+}
+
+// Gives each section that no page names to the owner of its parent. The parents come first, so one pass is enough.
+proc press.inherit(x: press.Parts, ref docs: vec.Vec(press.Document)) -> press.Parts {
+  loop (
+    x: press.Parts = x, d: i64 = 0, i: i64 = 0, ghost lo: Eq(Bool, 0 <= d, true),
+    ghost li: Eq(Bool, 0 <= i, true)
+  ) -> press.Parts {
+    if d < vec.len(press.Document, docs) {
+      if i < vec.len(press.Section, vec.at(press.Document, docs, d).sections) {
+        let parts(parts, owners, wrong) = x;
+        let key = press.key(d, i);
+        if intmap.has(i64, owners, key) {
+          continue(press.Parts.parts(parts, owners, wrong), d, i + 1)
+        } else {
+          let above = press.parent(vec.at(press.Document, docs, d), i);
+          let owner = if above < 0 { -1 } else { intmap.get(i64, owners, press.key(d, above), -1) };
+          // Only what is under docs/ has to be on the site as a whole.
+          let lost = owner < 0 && !press.is_bare(vec.at(press.Document, docs, d), i)
+            && text.starts_with(vec.at(press.Document, docs, d).path, "docs/");
+          let wrong = if lost {
+            let why = Str.push(Str.clone(vec.at(press.Document, docs, d).path), '#');
+            let why = Str.concat(
+              why, vec.at(press.Section, vec.at(press.Document, docs, d).sections, i).title
+            );
+            vec.push(Str, wrong, Str.concat(why, ": no page of site/pages.toml takes this"))
+          } else {
+            wrong
+          };
+          let owners = if owner < 0 { owners } else { intmap.set(i64, owners, key, owner) };
+          continue(press.Parts.parts(parts, owners, wrong), d, i + 1)
+        }
+      } else {
+        continue(x, d + 1, 0)
+      }
+    } else {
+      break(x)
+    }
+  }
+}
+
+fn press.part_at(ref v: vec.Vec(press.Part), i: i64) -> press.Part {
+  if 0 <= i && i < vec.len(press.Part, v) {
+    vec.at(press.Part, v, i)
+  } else {
+    press.Part.part(-1, -1, -1)
+  }
+}
+
+// Whether the heading of part `i` is replaced by the title of the page: where it is the page's only part, where it is a
+// whole document, and where it says the same.
+proc press.is_title(
+  ref pages: vec.Vec(press.Page), ref docs: vec.Vec(press.Document), ref parts: vec.Vec(press.Part),
+  i: i64
+) -> Bool {
+  let p = press.part_at(parts, i);
+  if p.section == 0
+    || (press.part_at(parts, i - 1).page != p.page && press.part_at(parts, i + 1).page != p.page) {
+    true
+  } else if 0 <= p.page && p.page < vec.len(press.Page, pages) && 0 <= p.doc && p.doc
+    < vec.len(press.Document, docs) {
+    press.section_index(
+      vec.at(press.Document, docs, p.doc), vec.at(press.Page, pages, p.page).title
+    ) == p.section
+  } else {
+    false
+  }
+}
+
+// Whether the heading `i` of a document is left out: there is nothing under it, not even a smaller heading of the same part.
+proc press.is_left_out(
+  ref d: press.Document, ref owners: intmap.Map(i64), doc: i64, i: i64
+) -> Bool {
+  press.is_bare(d, i)
+    && !(
+      press.level_of(d, i) < press.level_of(d, i + 1)
+        && intmap.get(i64, owners, press.key(doc, i), -1)
+        == intmap.get(i64, owners, press.key(doc, i + 1), -1)
+    )
+}
+
+// The anchors that the headings get on their pages, in the order in which they stand there.
+proc press.place_all(
+  ref pages: vec.Vec(press.Page), ref docs: vec.Vec(press.Document), ref parts: vec.Vec(press.Part),
+  ref owners: intmap.Map(i64)
+) -> intmap.Map(Str) {
+  loop (
+    anchors: intmap.Map(Str) = intmap.new(Str), names: map.Map(i64) = map.new(i64), p: i64 = 0,
+    i: i64 = 0, ghost lp: Eq(Bool, 0 <= p, true), ghost li: Eq(Bool, 0 <= i, true)
+  ) -> intmap.Map(Str) {
+    let part = press.part_at(parts, p);
+    let last = press.part_at(parts, p - 1);
+    if p >= vec.len(press.Part, parts) {
+      map.free(i64, names, fn(n: i64) => Unit.unit);
+      break(anchors)
+    } else if i == 0 && part.page != last.page && 0 <= part.page && part.page
+      < vec.len(press.Page, pages) && map.len(i64, names) == 0 {
+      // The title of the page has an anchor, too.
+      let named(names, anchor) = press.anchor(names, vec.at(press.Page, pages, part.page).title);
+      Str.drop(anchor);
+      continue(anchors, names, p, i)
+    } else if 0 <= part.doc && part.doc < vec.len(press.Document, docs) && i
+      < vec.len(press.Section, vec.at(press.Document, docs, part.doc).sections) {
+      let key = press.key(part.doc, i);
+      if intmap.get(i64, owners, key, -1) != p
+        || press.is_left_out(vec.at(press.Document, docs, part.doc), owners, part.doc, i) {
+        continue(anchors, names, p, i + 1)
+      } else if i == part.section && press.is_title(pages, docs, parts, p) {
+        let anchors = intmap.change(
+          Str, anchors, key, fn(old: option.Owned(Str)) => {
+            option.free(Str, old, Str.drop);
+            ""
+          },
+        );
+        continue(anchors, names, p, i + 1)
+      } else {
+        let named(names, anchor) = press.anchor(
+          names, vec.at(press.Section, vec.at(press.Document, docs, part.doc).sections, i).title
+        );
+        match intmap.insert(Str, anchors, key, anchor) {
+          fresh(anchors) => continue(anchors, names, p, i + 1),
+          replaced(anchors, old) => {
+            Str.drop(old);
+            continue(anchors, names, p, i + 1)
+          },
+        }
+      }
+    } else if press.part_at(parts, p + 1).page == part.page {
+      continue(anchors, names, p + 1, 0)
+    } else {
+      map.free(i64, names, fn(n: i64) => Unit.unit);
+      continue(anchors, map.new(i64), p + 1, 0)
+    }
+  }
+}
+
+// What is missing in the entries of the list, and addresses that two pages have.
+proc press.check_pages(ref pages: vec.Vec(press.Page), wrong: vec.Vec(Str)) -> vec.Vec(Str) {
+  loop (
+    wrong: vec.Vec(Str) = wrong, urls: set.Set = set.new(), i: i64 = 0,
+    ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> vec.Vec(Str) {
+    if i < vec.len(press.Page, pages) {
+      let full = 0 < Str.len(vec.at(press.Page, pages, i).group) && 0
+        < Str.len(vec.at(press.Page, pages, i).title) && 0
+        < Str.len(vec.at(press.Page, pages, i).url) && 0
+        < Str.len(vec.at(press.Page, pages, i).about);
+      let twice = set.has(urls, vec.at(press.Page, pages, i).url);
+      let wrong = if full && !twice {
+        wrong
+      } else {
+        let why = Str.concat("site/pages.toml: the page \"", vec.at(press.Page, pages, i).title);
+        vec.push(
+          Str, wrong,
+          Str.concat(
+            why,
+            if twice {
+              "\" has the url of another one"
+            } else {
+              "\" needs a group, a title, a url and about"
+            },
+          ),
+        )
+      };
+      continue(wrong, set.add(urls, vec.at(press.Page, pages, i).url), i + 1)
+    } else {
+      set.free(urls);
+      break(wrong)
+    }
+  }
+}
+
+// The plan for the list `list`, the text of site/pages.toml. The files are read from the directory the program runs in.
+proc press.plan(ref list: Str) -> press.Plan {
+  match toml.parse(list) {
+    error(e) => press.Plan.plan(
+      "", "", vec.new(press.Page), vec.new(press.Example), vec.new(press.Topic), vec.new(Str),
+      vec.new(press.Document), vec.new(press.Part), intmap.new(i64), intmap.new(Str),
+      vec.push(Str, vec.new(Str), press.join("site/pages.toml: ", toml.message(list, e)))
+    ),
+    ok(v) => {
+      let base = toml.str(v, "base", "");
+      let code = toml.str(v, "code", "");
+      let pages = toml.items(press.Page, v, "page", press.page_of);
+      let examples = toml.items(
+        press.Example, v, "example",
+        fn(ref x: toml.Value) => press.Example.example(
+          toml.str(x, "name", ""), toml.str(x, "file", "")
+        ),
+      );
+      let topics = toml.items(
+        press.Topic, v, "topic",
+        fn(ref x: toml.Value) => press.Topic.topic(
+          toml.str(x, "name", ""), toml.str(x, "heading", ""), toml.str(x, "when", "")
+        ),
+      );
+      let full = toml.items(Str, v, "full", fn(ref x: toml.Value) => toml.as_str(x, ""));
+      toml.free(v);
+      let read(docs, wrong) = press.read_docs(pages, press.check_pages(pages, vec.new(Str)));
+      let parts(parts, owners, wrong) = press.inherit(press.claims(pages, docs, wrong), docs);
+      let anchors = press.place_all(pages, docs, parts, owners);
+      press.Plan.plan(
+        base, code, pages, examples, topics, full, docs, parts, owners, anchors, wrong
+      )
+    },
+  }
+}

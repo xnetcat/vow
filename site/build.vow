@@ -1,0 +1,300 @@
+// Makes the site of the language: `vow run site/build.vow -- OUT`, in the root of the repository.
+//
+// It reads the documents in docs/, README.md and bench/, cut into pages by site/pages.toml, and writes the finished
+// directory: the pages, each also as Markdown, the index for the search, the texts for agents, the numbers for the charts
+// and the files of site/. The same input gives the same bytes. A link that leads nowhere, a document that no page shows
+// and a wrong program without its message are errors.
+//
+//   press/plan.vow     which part of which document goes to which page
+//   press/links.vow    the text of a page, with links between documents turned into links between pages
+//   press/body.vow     that text as HTML
+//   press/paint.vow    the colours of programs
+//   press/shell.vow    what is around the text
+//   press/find.vow     the index for the search
+//   press/agents.vow   llms.txt, llms-full.txt and the parts of the skill
+//   press/figures.vow  the numbers of the charts, from the recorded runs
+//   press/output.vow   writing files
+
+import "std/args.vow";
+import "press/agents.vow";
+import "press/figures.vow";
+import "press/find.vow";
+import "press/output.vow";
+
+// A file of site/ that has to be there.
+type build.Got : Own { got(site: press.Site, text: Str) }
+
+proc build.read(x: press.Site, ref file: Str) -> build.Got {
+  match fs.read(file) {
+    ok(s) => build.Got.got(x, s),
+    error(code) => build.Got.got(press.after(x, file, io.Done.error(code), 0), ""),
+  }
+}
+
+// Every document in docs/ has to be on a page.
+proc build.look_for_others(x: press.Site, ref plan: press.Plan) -> press.Site {
+  match fs.list("docs") {
+    error(code) => press.after(x, "docs", io.Done.error(code), 0),
+    ok(names) => loop (x: press.Site = x, names: text.List = names) -> press.Site {
+      let cons(name, rest) = names else { nil => break(x) };
+      let file = path.join("docs", name);
+      let x = if text.ends_with(name, ".md") && press.doc_index(plan.docs, file) < 0 {
+        press.fail(x, Str.concat(Str.clone(file), ": no page of site/pages.toml shows it"))
+      } else {
+        x
+      };
+      Str.drop(file);
+      Str.drop(name);
+      continue(x, rest)
+    },
+  }
+}
+
+// ----- Pages -----
+
+// The site, the pages in Markdown, and what the search finds.
+type build.Made : Own {
+  made(site: press.Site, texts: vec.Vec(Str), entries: vec.Vec(press.Entry)),
+}
+
+proc build.page_name(ref url: Str, ending: Str) -> Str {
+  std.append(Str.concat("docs/", url), ending)
+}
+
+proc build.page(
+  m: build.Made, ref w: press.World, ref template: Str, live: Bool, i: i64,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < vec.len(press.Page, w.plan.pages), true)
+) -> build.Made {
+  let made(x, texts, entries) = m;
+  let draft(markdown, wrong) = press.markdown(w.plan, i);
+  let x = press.fail_all(
+    x, press.check_text(w, vec.at(press.Page, w.plan.pages, i).url, markdown, wrong)
+  );
+  let html = press.page_html(
+    template, w.plan, i, vec.at(press.Page, w.plan.pages, i).title,
+    vec.at(press.Page, w.plan.pages, i).about, vec.at(press.Page, w.plan.pages, i).url, live,
+    press.body(w, markdown)
+  );
+  let name = build.page_name(vec.at(press.Page, w.plan.pages, i).url, ".html");
+  let x = press.write(x, name, html);
+  Str.drop(name);
+  let name = build.page_name(vec.at(press.Page, w.plan.pages, i).url, ".md");
+  let x = press.write(x, name, Str.clone(markdown));
+  Str.drop(name);
+  let entries = press.of_page(entries, vec.at(press.Page, w.plan.pages, i), markdown);
+  build.Made.made(x, vec.push(Str, texts, markdown), entries)
+}
+
+proc build.pages(x: press.Site, ref w: press.World, ref template: Str, live: Bool) -> build.Made {
+  loop (
+    m: build.Made = build.Made.made(x, vec.new(Str), vec.new(press.Entry)), i: i64 = 0,
+    ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> build.Made {
+    if i < vec.len(press.Page, w.plan.pages) {
+      continue(build.page(m, w, template, live, i), i + 1)
+    } else {
+      break(m)
+    }
+  }
+}
+
+// The list of all pages.
+proc build.contents(
+  x: press.Site, ref w: press.World, ref template: Str, live: Bool
+) -> press.Site {
+  let markdown = press.contents(w.plan);
+  let about = "All pages of the documentation of Vow, a language in which programs carry proofs.";
+  let html = press.page_html(
+    template, w.plan, -1, "Documentation", about, "index", live, press.body(w, markdown)
+  );
+  Str.drop(about);
+  press.write(press.write(x, "docs/index.html", html), "docs/index.md", markdown)
+}
+
+// ----- What stands around the pages -----
+
+proc build.push_place(out: Str, ref base: Str, ref place: Str) -> Str {
+  Str.concat(
+    md.push_escaped(md.push_escaped(Str.concat(out, "<url><loc>"), base), place), "</loc></url>\n"
+  )
+}
+
+proc build.sitemap(ref plan: press.Plan) -> Str {
+  let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n";
+  let out = build.push_place(out, plan.base, "");
+  let out = build.push_place(out, plan.base, "play/");
+  let out = build.push_place(out, plan.base, "docs/");
+  loop (out: Str = out, i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+    if i < vec.len(press.Page, plan.pages) {
+      let place = build.page_name(vec.at(press.Page, plan.pages, i).url, ".html");
+      let out = build.push_place(out, plan.base, place);
+      Str.drop(place);
+      continue(out, i + 1)
+    } else {
+      break(Str.concat(out, "</urlset>\n"))
+    }
+  }
+}
+
+proc build.robots(ref plan: press.Plan) -> Str {
+  Str.concat(Str.concat("User-agent: *\nAllow: /\nSitemap: ", plan.base), "sitemap.xml\n")
+}
+
+proc build.around(x: press.Site, ref plan: press.Plan) -> press.Site {
+  let x = press.write(x, "sitemap.xml", build.sitemap(plan));
+  let x = press.write(x, "robots.txt", build.robots(plan));
+  // The server shows this page for an address at any depth, so its links are whole addresses.
+  let got(x, template) = build.read(x, "site/templates/404.html");
+  let x = press.write(
+    x, "404.html", press.fill(template, press.put(map.new(Str), "root", Str.clone(plan.base)))
+  );
+  Str.drop(template);
+  // GitHub would otherwise leave out what begins with `_`, and look for a template language in the rest.
+  press.write(x, ".nojekyll", "")
+}
+
+// ----- For agents -----
+
+proc build.guide_of(ref plan: press.Plan, ref texts: vec.Vec(Str), ref url: Str) -> press.Document {
+  let s = loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+    if i < vec.len(press.Page, plan.pages) && i < vec.len(Str, texts) {
+      if Str.eq(vec.at(press.Page, plan.pages, i).url, url) {
+        break(Str.clone(vec.at(Str, texts, i)))
+      } else {
+        continue(i + 1)
+      }
+    } else {
+      break("")
+    }
+  };
+  let sections = press.sections(s);
+  press.Document.document(Str.clone(url), s, sections)
+}
+
+// The skill: its first page as it is in skills/, and one file for each part of the guide.
+proc build.skill(x: press.Site, ref plan: press.Plan, ref guide: press.Document) -> press.Site {
+  loop (x: press.Site = x, i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> press.Site {
+    if i < vec.len(press.Topic, plan.topics) {
+      let x = match press.reference(
+        plan, guide, "agent-guide", vec.at(press.Topic, plan.topics, i).heading
+      ) {
+        some(s) => {
+          let name = Str.concat(
+            Str.concat("skills/vow/references/", vec.at(press.Topic, plan.topics, i).name), ".md"
+          );
+          let x = press.write(x, name, s);
+          Str.drop(name);
+          x
+        },
+        none => press.fail(
+          x,
+          Str.concat(
+            "site/pages.toml: the guide has no part ", vec.at(press.Topic, plan.topics, i).heading
+          ),
+        ),
+      };
+      continue(x, i + 1)
+    } else {
+      break(x)
+    }
+  }
+}
+
+proc build.for_agents(x: press.Site, ref plan: press.Plan, ref texts: vec.Vec(Str)) -> press.Site {
+  let got(x, template) = build.read(x, "site/templates/llms.txt");
+  let x = press.write(x, "llms.txt", press.llms(template, plan));
+  Str.drop(template);
+  let x = press.write(x, "llms-full.txt", press.llms_full(plan, texts));
+  let guide = build.guide_of(plan, texts, "agent-guide");
+  let x = build.skill(x, plan, guide);
+  press.Document.free(guide);
+  let got(x, skill) = build.read(x, "skills/vow/SKILL.md");
+  press.write(x, "skills/vow/SKILL.md", skill)
+}
+
+// ----- Numbers and files -----
+
+proc build.write_made(x: press.Site, ref name: Str, m: press.Made) -> press.Site {
+  let made(s, wrong) = m;
+  press.write(press.fail_all(x, wrong), name, s)
+}
+
+proc build.data(x: press.Site, ref plan: press.Plan) -> press.Site {
+  let x = press.make_dir(x, "data");
+  let x = build.write_made(x, "data/speed.json", press.speed(vec.new(Str)));
+  let x = build.write_made(x, "data/mistakes.json", press.mistakes(vec.new(Str)));
+  build.write_made(x, "data/examples.json", press.examples(plan.examples, vec.new(Str)))
+}
+
+proc build.files(x: press.Site) -> press.Site {
+  let x = press.copy_dir(
+    press.copy_dir(press.copy_dir(press.copy_dir(x, "css"), "js"), "fonts"), "programs"
+  );
+  press.copy(press.copy(press.make_dir(x, "play"), "index.html"), "play/index.html")
+}
+
+// ----- All of it -----
+
+proc build.all(x: press.Site) -> press.Site {
+  let got(x, list) = build.read(x, "site/pages.toml");
+  let got(x, messages) = build.read(x, "site/messages.json");
+  let got(x, template) = build.read(x, "site/templates/doc.html");
+  let messages(all, wrong) = press.messages(messages);
+  Str.drop(messages);
+  let w = press.world(press.plan(list), all);
+  Str.drop(list);
+  let x = press.fail_all(x, wrong);
+  let x = press.fail_all(x, vec.clone(Str, w.plan.wrong, Str.clone));
+  let x = build.look_for_others(x, w.plan);
+  let x = press.make_dir(press.make_dir(x, "docs"), "skills/vow/references");
+  // The compiler for the browser is put there before, by site/play/build.py. Without it programs are only shown.
+  let compiler = path.join(x.out, "compiler/play.js");
+  let live = fs.exists(compiler);
+  Str.drop(compiler);
+  let made(x, texts, entries) = build.pages(x, w, template, live);
+  let x = build.contents(x, w, template, live);
+  Str.drop(template);
+  let index = json.to_str(json.list_of(press.Entry, entries, press.Entry.to_json));
+  vec.free_all(press.Entry, entries, press.Entry.free);
+  let x = press.write(x, "docs/index.json", index);
+  let x = build.around(x, w.plan);
+  let x = build.for_agents(x, w.plan, texts);
+  vec.free_all(Str, texts, Str.drop);
+  let x = build.data(x, w.plan);
+  press.World.free(w);
+  build.files(x)
+}
+
+// Says what was made, or what is wrong.
+proc build.report(x: press.Site) -> i64 {
+  let status = if vec.len(Str, x.wrong) == 0 {
+    let line = Str.concat(std.push_i64("", x.files), " files, ");
+    std.print_line(
+      Str.concat(Str.concat(std.push_i64(line, i64.div(x.bytes, 1024)), " KiB in "), x.out)
+    );
+    0
+  } else {
+    vec.each(
+      Str, x.wrong, proc(i: i64, ref why: Str) => io.eprint_line(Str.concat("error: ", why))
+    );
+    io.eprint_line(
+      Str.concat(std.push_i64("", vec.len(Str, x.wrong)), " things are wrong with the site")
+    );
+    1
+  };
+  press.Site.free(x);
+  status
+}
+
+proc main() -> i64 {
+  let p = args.program("build", "Makes the site of the language.");
+  let added(p, out) = args.positional(p, "OUT", "The directory to write to.");
+  match args.read(p) {
+    ok(r) => {
+      let x = build.all(press.Site.site(args.or(r, out, ""), 0, 0, vec.new(Str)));
+      args.free_result(r);
+      build.report(x)
+    },
+    stop(status) => status,
+  }
+}

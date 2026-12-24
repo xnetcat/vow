@@ -8,7 +8,9 @@ braid($(".braid"));
 
 // On a small screen the list of pages is closed until it is asked for.
 if (matchMedia("(max-width: 820px)").matches) $(".tree details")?.removeAttribute("open");
-$(".tree [aria-current]")?.scrollIntoView({ block: "center" });
+// Only the list moves to the page that is open, not the page itself.
+const tree = $(".tree"), current = $(".tree [aria-current]");
+if (current && tree.scrollHeight > tree.clientHeight) tree.scrollTop += current.getBoundingClientRect().top - tree.getBoundingClientRect().top - tree.clientHeight / 2;
 
 // Which part of the page is being read.
 const links = new Map([...document.querySelectorAll(".here a")].map((a) => [decodeURIComponent(a.hash.slice(1)), a]));
@@ -63,11 +65,18 @@ addEventListener("keydown", (e) => {
   if (e.key === "/" && !box.open && !e.target.closest("input, textarea, [contenteditable]")) { e.preventDefault(); open(); }
 });
 
+// Programs. All can be copied. Where the site has the compiler, they can be changed, checked and run where they stand.
+const live = "live" in document.body.dataset;
 for (const p of document.querySelectorAll(".program")) {
-  const copy = $(".copy", p);
-  if (copy) copy.onclick = async () => {
-    await navigator.clipboard.writeText($("pre", p).textContent);
+  const acts = document.createElement("div");
+  acts.className = "acts";
+  acts.innerHTML = '<p role="status"></p><button type="button" class="copy">Copy</button>';
+  const copy = $(".copy", acts);
+  copy.onclick = async () => {
+    await navigator.clipboard.writeText($("textarea", p)?.value ?? $("pre", p).textContent.trimEnd());
     copy.textContent = "Copied";
     setTimeout(() => (copy.textContent = "Copy"), 1400);
   };
+  $("pre", p).after(acts);
+  if (live && p.dataset.use !== "copy") import("./program.js").then((m) => m.wake(p));
 }

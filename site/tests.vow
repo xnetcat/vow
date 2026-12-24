@@ -1,0 +1,269 @@
+// Tests of the generator: `vow test site/tests.vow`, in the root of the repository. The documents in site/test/ stand for
+// those of the language.
+
+import "std/random.vow";
+import "press/agents.vow";
+import "press/find.vow";
+
+// Whether `got`, which is freed, is `want`. Shows both when it is not.
+proc press.is(got: Str, want: Str) -> Bool {
+  let same = Str.eq(got, want);
+  if !same {
+    io.eprint_line(Str.concat(Str.concat(Str.concat("got:\n", got), "\nwanted:\n"), want))
+  }
+  Str.drop(got);
+  Str.drop(want);
+  same
+}
+
+// ----- Colours -----
+
+// What stands on a page in place of a text, as the text again: without marks, and with `&` and `<` as themselves.
+proc press.unpainted(ref s: Str) -> Str {
+  loop (out: Str = "", i: i64 = 0) -> Str {
+    let b = text.byte_at(s, i);
+    if b < 0 {
+      break(out)
+    } else if b == '<' {
+      continue(out, option.or(i64, text.find_byte(s, '>', i), Str.len(s)) + 1)
+    } else if text.matches_at(s, "&amp;", i) {
+      continue(Str.push(out, '&'), i + 5)
+    } else if text.matches_at(s, "&lt;", i) {
+      continue(Str.push(out, '<'), i + 4)
+    } else {
+      continue(text.push_byte(out, b), i + 1)
+    }
+  }
+}
+
+// Something that a program may have in it, or half of it.
+fn press.piece(n: i64) -> Str {
+  match n {
+    0 => "fn ",
+    1 => "type T : Own { a(x: i64), b } derive (free, ",
+    2 => "\"",
+    3 => "// ",
+    4 => "\n",
+    5 => "'",
+    6 => "\\",
+    7 => "vec.push(",
+    8 => " <. 1.5e-3 && ",
+    9 => ")",
+    10 => "match x { some(y) => ",
+    11 => "}",
+    12 => "0x",
+    13 => "é",
+    14 => "{",
+    15 => ".",
+    _ => "abc",
+  }
+}
+
+type press.Drawn : Own { drawn(rng: random.Rng, s: Str) }
+
+proc press.any_program(rng: random.Rng, pieces: i64) -> press.Drawn {
+  loop (rng: random.Rng = rng, out: Str = "", i: i64 = 0) -> press.Drawn {
+    if i < pieces {
+      let mk(n, rng, _, _) = random.below(17, rng);
+      continue(rng, std.append(out, press.piece(n)), i + 1)
+    } else {
+      break(press.Drawn.drawn(rng, out))
+    }
+  }
+}
+
+// The painter only adds: for any text, also one that is no program, the page shows all of it.
+proc test.painting_loses_nothing() -> Bool {
+  loop (rng: random.Rng = random.from(7), i: i64 = 0) -> Bool {
+    if i < 400 {
+      let drawn(rng, s) = press.any_program(rng, 1 + i64.rem(i, 40));
+      let painted = press.push_painted("", s);
+      let same = press.is(press.unpainted(painted), s);
+      Str.drop(painted);
+      if same { continue(rng, i + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  }
+}
+
+// The random programs found this one: it was painted twice.
+proc test.an_open_bracket_after_derive() -> Bool {
+  press.is(
+    press.push_painted("", "type Tree { a } derive (free"),
+    "<span class=\"t-k\">type</span> <span class=\"t-t\">Tree</span> { <span class=\"t-t\">a</span> } <span class=\"t-k\">derive</span> (<span class=\"t-p\">free</span>",
+  )
+}
+
+proc test.painting_tells_words_apart() -> Bool {
+  press.is(
+    press.push_painted("", "fn a(b: Str) -> i64 { b } // c"),
+    "<span class=\"t-k\">fn</span> <span class=\"t-p\">a</span>(b: <span class=\"t-t\">Str</span>) -> <span class=\"t-t\">i64</span> { b } <span class=\"t-c\">// c</span>",
+  )
+}
+
+// ----- Headings -----
+
+proc press.show_sections(ref s: Str) -> Str {
+  let v = press.sections(s);
+  let out = vec.fold(
+    press.Section, Str, v, "",
+    fn(out: Str, ref x: press.Section) => Str.push(
+      Str.concat(
+        Str.concat(Str.concat(Str.concat(Str.concat(out, x.number), "|"), x.title), "|"), x.anchor
+      ),
+      '\n'
+    ),
+  );
+  vec.free_all(press.Section, v, press.Section.free);
+  out
+}
+
+proc test.headings_lose_their_numbers() -> Bool {
+  press.is(
+    press.show_sections("# A\n## 5. Types\n### 5.4 `Eq` and 2 more\n## 3 things\n"),
+    "|A|a\n5|Types|5-types\n5.4|`Eq` and 2 more|54-eq-and-2-more\n|3 things|3-things\n"
+  )
+}
+
+proc test.code_is_no_heading() -> Bool {
+  press.is(
+    press.show_sections("# A\n```sh\n# b\n```\n````text\n```\n# c\n````\n#d\n## A\n"),
+    "|A|a\n|A|a-1\n"
+  )
+}
+
+proc test.a_heading_with_a_code_has_the_code_as_anchor() -> Bool {
+  press.is(press.show_sections("## E2035: why\n## E20351\n"), "|E2035: why|E2035\n|E20351|e20351\n")
+}
+
+// ----- Links -----
+
+proc press.sample() -> press.Plan {
+  let list = match fs.read("site/test/pages.toml") {
+    ok(s) => s,
+    error(code) => io.message(code),
+  };
+  let x = press.plan(list);
+  Str.drop(list);
+  x
+}
+
+proc press.sample_page(page: i64) -> Str {
+  let x = press.sample();
+  let draft(out, wrong) = press.markdown(x, page);
+  let out = vec.fold(
+    Str, Str, wrong, out, fn(out: Str, ref why: Str) => Str.concat(Str.concat(out, "WRONG "), why)
+  );
+  vec.free_all(Str, wrong, Str.drop);
+  press.Plan.free(x);
+  out
+}
+
+proc test.links_between_documents_lead_to_pages() -> Bool {
+  press.is(
+    press.sample_page(0),
+    "# The rules\n\nRead [Uses](uses.md) next, then [`Types`](#types) and ([Long names](long.md)).\n\n## Names\n\nA name.\n\n## `Types`\n\nSee [First](uses.md#first), and [the code](https://d.e/f/blob/main/std/vec.vow).\n",
+  )
+}
+
+// The text of a section goes to its own page, its links with it; what is in a block of code stays as it is.
+proc test.a_section_can_be_a_page() -> Bool {
+  press.is(
+    press.sample_page(1),
+    "# Long names\n\nSee [the same](rules.md#names).\n\n```sh\n# not a heading, see section 2\n```\n",
+  )
+}
+
+proc press.try_link(link: Str) -> Str {
+  let x = press.sample();
+  let t = std.append(Str.concat("a [b](", link), ") c\n");
+  Str.drop(link);
+  let draft(out, wrong) = press.push_prose(
+    press.Draft.draft("", vec.new(Str)), x, press.Here.here(0, 0), t, 0, Str.len(t)
+  );
+  Str.drop(t);
+  press.Plan.free(x);
+  let out = Str.push(std.push_i64(out, vec.len(Str, wrong)), '\n');
+  vec.free_all(Str, wrong, Str.drop);
+  out
+}
+
+proc test.links_are_followed() -> Bool {
+  press.is(press.try_link("uses.md"), "a [b](uses.md) c\n0\n")
+    && press.is(press.try_link("rules.md#11-long-names"), "a [b](long.md) c\n0\n")
+    && press.is(press.try_link("#2-types"), "a [b](#types) c\n0\n")
+    && press.is(press.try_link("https://x.y/z"), "a [b](https://x.y/z) c\n0\n")
+    && press.is(press.try_link("../../std"), "a [b](https://d.e/f/tree/main/std) c\n0\n")
+}
+
+// One thing is wrong with each of these.
+proc press.is_wrong(link: Str) -> Bool {
+  let r = press.try_link(link);
+  let wrong = text.ends_with(r, "\n1\n");
+  Str.drop(r);
+  wrong
+}
+
+proc test.links_that_lead_nowhere_are_found() -> Bool {
+  press.is_wrong("gone.md") && press.is_wrong("rules.md#gone") && press.is_wrong("#gone")
+    && press.is_wrong("uses.md) `rules.md`, section 9, [c](uses.md")
+    && press.is_wrong("uses.md) section 9, [c](uses.md") && press.is_wrong("../../std/gone.vow")
+}
+
+proc test.links_for_another_place_are_whole() -> Bool {
+  let x = press.sample();
+  let r = press.absolute(
+    x, "rules", "[a](uses.md#first) [b](#types) [c](https://x.y/)\n```text\n[d](#e)\n```\n"
+  );
+  press.Plan.free(x);
+  press.is(
+    r,
+    "[a](https://a.b/c/docs/uses.md#first) [b](https://a.b/c/docs/rules.md#types) [c](https://x.y/)\n```text\n[d](#e)\n```\n",
+  )
+}
+
+// ----- Pages -----
+
+proc press.html_of(ref markdown: Str, ref program: Str, message: Str) -> Str {
+  let m = press.put(map.new(Str), Str.clone(program), message);
+  let w = press.world(press.sample(), m);
+  let body(html, heads) = press.body(w, markdown);
+  vec.free_all(md.Heading, heads, md.Heading.free);
+  press.World.free(w);
+  html
+}
+
+proc test.a_program_shows_what_it_prints() -> Bool {
+  press.is(
+    press.html_of("```vow\n// prints: 1\nproc main() -> i64 { 0 }\n```\n", "", ""),
+    "<div class=\"program\" data-use=\"run\"><pre><span class=\"t-k\">proc</span> <span class=\"t-p\">main</span>() -> <span class=\"t-t\">i64</span> { <span class=\"t-n\">0</span> }\n</pre><div class=\"answer\"><p>Prints</p><pre>1\n</pre></div></div>\n",
+  )
+}
+
+proc test.a_wrong_program_shows_its_message() -> Bool {
+  press.is(
+    press.html_of(
+      "```vow-error\n// expect: E0100\n)\n```\n\n```text\nx: error[E0100]: old\n```\n", ")", "a < b"
+    ),
+    "<div class=\"program\" data-use=\"check\" data-state=\"broken\"><pre>)\n</pre><div class=\"answer\"><pre>a &lt; b\n</pre></div></div>\n",
+  )
+}
+
+// A file of messages that cannot be read is an error, not a file without messages.
+proc test.a_broken_list_of_messages_is_an_error() -> Bool {
+  let messages(all, wrong) = press.messages("[{\"program\": 1}]");
+  let n = vec.len(Str, wrong);
+  map.free(Str, all, Str.drop);
+  vec.free_all(Str, wrong, Str.drop);
+  n == 1
+}
+
+proc test.a_place_without_a_value_stays() -> Bool {
+  press.is(press.fill("{{a}} {{b}} {{a}}", press.put(map.new(Str), "a", "1")), "1 {{b}} 1")
+}
+
+proc test.what_the_search_shows_is_short() -> Bool {
+  press.is(press.short("one two three", 8), "one two ..")
+    && press.is(press.short("one two", 8), "one two")
+}
