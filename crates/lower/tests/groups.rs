@@ -75,12 +75,16 @@ proc main() -> i64 {{ let x = ping(1); io.print_str(\"past\"); 0 }}"));
     };
     for body in ["pong(n)", "let r = pong(n); r + 1"] {
         for optimize in [true, false] {
-            let options = vow_backend::Options { optimize, bounds_checks: true, vectors: vow_backend::Vectors::Auto };
-            let elf = vow_backend::emit_elf_x86_64(&program(body), &options).expect("emit ELF");
-            let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("never-{}-{optimize}-{}.elf", std::process::id(), body.len()));
-            std::fs::write(&path, elf).unwrap();
+            let options = vow_backend::Options { optimize, ..Default::default() };
+            let exe = vow_backend::emit_native(&program(body), &options, host()).expect("emit an executable");
+            let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("never-{}-{optimize}-{}", std::process::id(), body.len()));
+            std::fs::write(&path, exe).unwrap();
             std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-            let out = std::process::Command::new("timeout").arg("1").arg(&path).output().expect("runs");
+            let mut child = std::process::Command::new(&path).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().expect("runs");
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            // It may have ended with a stack overflow.
+            let _ = child.kill();
+            let out = child.wait_with_output().expect("its end");
             let _ = std::fs::remove_file(&path);
             assert!(!out.status.success(), "`{body}` returned (optimised: {optimize})");
             assert!(!String::from_utf8_lossy(&out.stdout).contains("past"), "`{body}` (optimised: {optimize})");

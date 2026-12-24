@@ -52,6 +52,7 @@ vow-recheck:test:types	12
 vow-backend:test:graphs	11
 vow-backend:test:constants	10
 vow-cache:test:equivalence	10
+vow-lower:test:shared	11
 vow-lower:test:derive	10
 vow-backend:test:bench	9
 vow-backend:test:halves	9
@@ -62,9 +63,9 @@ vow-lower:test:vec	8
 vow-recheck:test:rejection	8
 vow-recheck:test:totality	8
 vow-arith:test:robust	7
+vow-lower:test:stored	8
 vow-lower:test:groups	7
 vow-recheck:test:groups	7
-vow-lower:test:shared	7
 vow-kernel:test:deep	7
 vow-cli:test:derive	7
 vow-backend:lib:vow_backend	6

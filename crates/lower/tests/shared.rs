@@ -3,6 +3,7 @@
 //! somebody else is working on, no change is lost and no block stays behind.
 
 mod common;
+use common::race::End;
 use common::*;
 use vow_backend::{Exit, Interpreter};
 use vow_lower::runtime::{LIVE_BLOCKS, LIVE_BYTES};
@@ -14,7 +15,8 @@ fn program(src: &str) -> vow_ir::Program {
     vow_lower::lower(&env).unwrap_or_else(|d| panic!("lower failed: {d:#?}"))
 }
 
-/// The program prints `want` and frees everything in each of `n` orders.
+/// The program prints `want` and frees everything in each of `n` orders, and as WebAssembly on a machine that
+/// sees every race.
 fn in_all_orders(n: u64, src: &str, want: &str) {
     let p = program(src);
     for seed in 0..n {
@@ -24,6 +26,9 @@ fn in_all_orders(n: u64, src: &str, want: &str) {
         let (blocks, bytes) = (word(it.memory(), LIVE_BLOCKS), word(it.memory(), LIVE_BYTES));
         let out = String::from_utf8_lossy(it.output()).into_owned();
         assert_eq!((&*out, exit, blocks, bytes), (want, Exit::Return(0), 0, 0), "order {seed}");
+    }
+    for (seed, run) in race_runs(&p, n / 8).into_iter().enumerate() {
+        assert_eq!(run, (End::Returned(0), want.to_string(), 0, 0), "order {seed} in WebAssembly");
     }
 }
 
@@ -36,7 +41,7 @@ fn refused(src: &str) -> String {
 /// saw, would show.
 #[test]
 fn what_happens_in_a_cell_happens_at_once() {
-    in_all_orders(300, "
+    in_all_orders(200, "
 type Two : Own { two(a: Str, b: Str) }
 proc free(t: Two) -> Unit { match t { two(a, b) => { Str.drop(a); Str.drop(b) } } }
 proc work(c: shared.Cell(Two), wrong: chan.Sender(i64), left: i64) -> Unit {
@@ -136,6 +141,7 @@ proc main() -> i64 {
     let mut it = Interpreter::new(&p).expect("valid program");
     let e = it.run_main().expect_err("goes on");
     assert!(e.to_string().contains("wait"), "{e}");
+    assert!(race_runs(&p, 20).iter().all(|r| r.0 == End::Deadlock));
 }
 
 /// What the types rule out: to keep the value, to lose it, to give two back, to reach the cell or another
