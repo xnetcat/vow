@@ -17,6 +17,7 @@
 //! | clock_gettime | the monotonic clock stands still while the machine sleeps, as on Linux |
 //! | clock_nanosleep | `nanosleep` until the clock says that it is time |
 //! | socket | datagrams may have 64 KiB, not 9 |
+//! | sendto | a datagram of IPv6 that is too long is an error, and not dropped |
 //! | connect, accept | the time limits of the socket count for these, too |
 //! | accept | the new socket does not wait or not wait because the listener does |
 //! | shutdown | ends listening, on every handle of the listener |
@@ -54,6 +55,7 @@ const EMFILE: i64 = 24;
 const ERANGE: u64 = 34;
 const ENAMETOOLONG: i64 = 36;
 const ENOTEMPTY: i64 = 39;
+const EMSGSIZE: i64 = 90;
 const EOPNOTSUPP: i64 = 95;
 const ENOPROTOOPT: i64 = 92;
 const EAFNOSUPPORT: i64 = 97;
@@ -127,6 +129,8 @@ const STAT: i64 = 144;
 const ST_DEV: i64 = 0;
 const ST_MODE: i64 = 4;
 const ST_INO: i64 = 8;
+/// Where [`rename`] keeps the error of a name in place of the rest.
+const ERROR: i64 = 16;
 
 impl Shared {
     pub(crate) fn new(asm: &mut Asm) -> Shared {
@@ -619,6 +623,7 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
             asm.add_imm(SP, SP, -144);
             message_flags(asm);
             let (no_address, out) = (asm.label(), asm.label());
+            asm.put(store(Mem::X, 5, SP, 128));
             // No address: as if there were none. (A connected socket needs none.)
             asm.jump_zero(5, no_address);
             keep(asm, 1, 2, 0);
@@ -638,6 +643,13 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
             asm.bind(fine);
             at_most(asm, 2);
             long(rt, asm, "_sendto");
+            // What is too long for a datagram of IPv6 is dropped here, without an error.
+            asm.put(load(Mem::X, 9, SP, 128));
+            asm.jump_zero(9, out);
+            asm.mov_imm(9, MOST_IN_DATAGRAM);
+            asm.put(a64::cmp(0, 9));
+            asm.jump_if(Cc::Le, out);
+            asm.mov_imm(0, -EMSGSIZE);
             asm.bind(out);
             asm.add_imm(SP, SP, 144);
         }
@@ -742,11 +754,12 @@ fn named(rt: &mut Runtime, asm: &mut Asm, name: &'static str, errors: &[i64], th
 }
 
 /// Of the errors that say something about the names, Linux reports the first in this order: a
-/// directory that is not there, `.`, `..` and `/`, no old file, a slash after a file, a
-/// directory that would get into itself, or replace one it is in, and a file in place of a
-/// directory or the other way round.
+/// directory that is not there, `.`, `..` and `/`, an old name that is too long, no old file, a
+/// new name that is too long, a slash after a file, a directory that would get into itself, or
+/// replace one it is in, and a file in place of a directory or the other way round.
 fn rename(rt: &mut Runtime, asm: &mut Asm) {
-    let [done, kept, busy, no_directory, inside, not_empty, directory, new_file, no_new, is_file] = std::array::from_fn(|_| asm.label());
+    let [done, kept, busy, no_directory, inside, not_empty, directory, new_file, no_new, is_file, short] =
+        std::array::from_fn(|_| asm.label());
     // [0]: the result, then the two names, what they end with, both `struct stat`, and a name
     let (names, ends, old, new) = (16, 32, 48, 48 + STAT);
     let text = new + STAT;
@@ -754,7 +767,7 @@ fn rename(rt: &mut Runtime, asm: &mut Asm) {
     asm.add_imm(SP, SP, -size);
     keep(asm, 0, 1, names);
     rt.checked(asm, "_rename");
-    unless_one_of(asm, &[ENOENT, EBUSY, EEXIST, ENOTDIR, EISDIR, EINVAL, ENOTEMPTY], done);
+    unless_one_of(asm, &[ENOENT, EBUSY, EEXIST, ENOTDIR, EISDIR, EINVAL, ENAMETOOLONG, ENOTEMPTY], done);
     asm.put(store(Mem::X, 0, SP, 0));
     for (k, stat) in [(0, old), (1, new)] {
         asm.put(load(Mem::X, 0, SP, names + 8 * k));
@@ -765,10 +778,11 @@ fn rename(rt: &mut Runtime, asm: &mut Asm) {
         asm.add_imm(0, SP, text);
         asm.add_imm(1, SP, stat);
         rt.checked(asm, "_lstat");
-        // No kind: there is nothing.
+        // No kind: there is nothing, and the error says why.
         let there = asm.label();
         asm.jump_zero(0, there);
         asm.put(store(Mem::H, ZR, SP, stat + ST_MODE));
+        asm.put(store(Mem::X, 0, SP, stat + ERROR));
         asm.bind(there);
     }
     let kind = |asm: &mut Asm, d: u8, stat: i64| {
@@ -781,8 +795,14 @@ fn rename(rt: &mut Runtime, asm: &mut Asm) {
         asm.jump_if(Cc::Ne, busy);
     }
     kind(asm, 11, old);
-    asm.mov_imm(0, -ENOENT);
+    asm.put(load(Mem::X, 0, SP, old + ERROR));
     asm.jump_zero(11, done);
+    kind(asm, 12, new);
+    asm.jump_not_zero(12, short);
+    asm.put(load(Mem::X, 0, SP, new + ERROR));
+    asm.put(addsub_imm(false, true, ZR, 0, ENAMETOOLONG as u64));
+    asm.jump_if(Cc::Eq, done);
+    asm.bind(short);
     asm.put(a64::cmp_imm(11, 0x4000)); // S_IFDIR
     asm.jump_if(Cc::Ne, is_file);
     asm.put(load(Mem::X, 0, SP, names + 8));
@@ -965,7 +985,7 @@ fn created(rt: &mut Runtime, asm: &mut Asm, out: Label) {
     asm.jump(out);
 
     asm.bind(failed);
-    unless_one_of(asm, &[ENOENT, EEXIST, ENOTDIR], out);
+    unless_one_of(asm, &[ENOENT, EEXIST, ENOTDIR, ENAMETOOLONG], out);
     asm.put(store(Mem::X, 0, SP, 24));
     asm.put(load(Mem::X, 0, SP, 16));
     asm.add_imm(SP, SP, -NAME);
@@ -1544,6 +1564,10 @@ fn accept(rt: &mut Runtime, asm: &mut Asm) {
     asm.bind(out);
     asm.add_imm(SP, SP, 64);
 }
+
+/// The longest datagram there is: that of IPv6. One of IPv4 has 20 bytes less, and there macOS
+/// reports the error.
+const MOST_IN_DATAGRAM: i64 = 65_527;
 
 /// Turns the flags of a message in `x3` into those of macOS. Those it does not know are wishes. There
 /// is no signal for a connection that is closed anyway.

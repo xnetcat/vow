@@ -32,6 +32,7 @@ const EPIPE: i64 = 32;
 const ENAMETOOLONG: i64 = 36;
 const ENOTEMPTY: i64 = 39;
 const ENOTSOCK: i64 = 88;
+const EMSGSIZE: i64 = 90;
 const EADDRINUSE: i64 = 98;
 const ENOTCONN: i64 = 107;
 const ECONNREFUSED: i64 = 111;
@@ -502,6 +503,9 @@ impl World {
                 if *v6 != to.is_ipv6() {
                     return Err(EAFNOSUPPORT);
                 }
+                if bytes.len() > if *v6 { 65_527 } else { 65_507 } {
+                    return Err(EMSGSIZE);
+                }
                 let answers = self.datagrams.as_mut().map(|f| f(to, bytes)).unwrap_or_default();
                 let near = self.unused_address(to.is_ipv6());
                 let Kind::Datagram { bound, arrived, .. } = self.kind(a[0])? else { return Err(ENOTSOCK) };
@@ -818,10 +822,11 @@ impl World {
             b"/dev/stdout" => return self.handles.get(&1).copied().ok_or(ENOENT).and_then(|o| self.handle(o)),
             _ => {}
         }
-        let place = self.place(path)?;
+        let place = self.resolve(path)?;
         if create && place.slash && place.last == Last::Name {
             return Err(EISDIR);
         }
+        let place = place.named()?;
         let file = match self.nodes.get(&place.path).cloned() {
             Some(_) if create && exclusive => return Err(EEXIST),
             Some(Node::Dir) if write || create || truncate => return Err(EISDIR),

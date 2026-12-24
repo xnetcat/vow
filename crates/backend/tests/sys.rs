@@ -5,6 +5,7 @@
 
 mod common;
 use common::*;
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::process::ExitStatusExt;
@@ -69,7 +70,7 @@ impl Steps {
     fn program(self, last: Expr) -> Program {
         main_only(|fb| {
             self.steps.into_iter().rev().fold(last, |rest, e| {
-                let ty = if matches!(e, Expr::Prim { op: PrimOp::Sys(_), .. }) { Ty::I64 } else { Ty::Unit };
+                let ty = if matches!(e, Expr::Prim { op: PrimOp::Sys(_) | PrimOp::MemGrow, .. }) { Ty::I64 } else { Ty::Unit };
                 let local = fb.fresh(ty);
                 Expr::Let { local, val: Box::new(e), body: Box::new(rest) }
             })
@@ -226,8 +227,10 @@ fn files_in_the_world_and_on_linux_agree() {
 fn every_kind_of_name_gives_the_same_answer() {
     let names = [
         "a", "a/", "a/.", "a/..", "a/x", "b", "b/", "b/.", "b/..", "b/x", "d", "d/", "d/.", "d/..", "d/a", "d/a/", "d/b", "d/b/", "d/e",
-        "d/e/", "d/e/.", "d/e/..", "d/e/x", "d/../a", "d/../b", "d//e", "", "/", "//", ".", "./", "..",
+        "d/e/", "d/e/.", "d/e/..", "d/e/x", "d/../a", "d/../b", "d//e", "", "/", "//", ".", "./", "..", "a/L", "b/L", "d/L", "d/L/", "d/L/x",
     ];
+    // Longer than the name of a file can be.
+    let long = "n".repeat(256);
     // Reading, writing and both; with O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_DIRECTORY.
     let flags = [0, 1, 2, 0o100, 0o101, 0o102, 0o300, 0o301, 0o1000, 0o1001, 0o1101, 0o2001, 0o2101, 0o200_000, 0o200_001];
     // What it is, the operation with a value, and its one or two names.
@@ -239,20 +242,24 @@ fn every_kind_of_name_gives_the_same_answer() {
     let elsewhere = device(&here) != device(Path::new("/"));
     std::fs::remove_dir(&here).expect("remove temp dir");
     let far = |name: &str| elsewhere && name.starts_with('/');
+    // Of a file with a slash that would replace the directory it is in, newer kernels say that
+    // the directory is not empty, and older ones that the file is no directory.
+    let two_answers = |from: &str, to: &str| from.starts_with("d/a") && matches!(to, "d" | "d/") && (from.ends_with('/') || to.ends_with('/'));
     for (kind, name) in names.iter().enumerate() {
         let one = |op, value| (format!("{op:?} {value:o} {name:?}"), op, value, vec![*name]);
         work.extend(flags.iter().map(|f| one(SysOp::Open, *f)));
         work.extend([SysOp::Mkdir, SysOp::Rmdir, SysOp::Unlink, SysOp::Stat, SysOp::Lstat].map(|op| one(op, kind as i64)));
-        work.extend(names.iter().filter(|to| far(name) == far(to)).map(|to| (format!("Rename {name:?} {to:?}"), SysOp::Rename, 0, vec![*name, *to])));
+        work.extend(names.iter().filter(|to| far(name) == far(to) && !two_answers(name, to)).map(|to| (format!("Rename {name:?} {to:?}"), SysOp::Rename, 0, vec![*name, *to])));
     }
-    let parts: Vec<&[_]> = work.chunks(64).collect();
+    let (long_names, others): (Vec<Work>, Vec<Work>) = work.into_iter().partition(|(.., names)| names.iter().any(|n| n.contains('L')));
+    let parts: Vec<&[_]> = others.chunks(64).chain(long_names.chunks(16)).collect();
     let different = parallel(&parts, |part| {
         let mut s = Steps::new();
         for (i, (_, op, value, names)) in part.iter().enumerate() {
             let (op, value) = (*op, *value);
             let root = format!("k{i}");
             // Some names are the same for all.
-            let own = |name: &str| if name.starts_with(['a', 'b', 'd']) { format!("{root}/{name}") } else { name.into() };
+            let own = |name: &str| if name.starts_with(['a', 'b', 'd']) { format!("{root}/{}", name.replace('L', &long)) } else { name.into() };
             let at = |s: &mut Steps, name: &str| s.text(&own(name));
             for dir in ["", "/d", "/d/e"] {
                 let dir = s.text(&format!("{root}{dir}"));
@@ -445,6 +452,60 @@ fn a_connection_works_in_the_world_and_on_linux() {
         out.read_to_string(&mut text).expect("the rest");
         assert_eq!(text, want(&port(&text)), "{:?}", mode);
         assert_eq!(child.wait().expect("wait").code(), Some(7));
+    }
+}
+
+/// A datagram arrives whole up to the longest that there is, and a longer one is `EMSGSIZE`. (macOS
+/// has a limit of 9216 bytes unless the socket asks for more, and drops one of IPv6 that is too long.)
+#[test]
+fn datagrams_of_every_length() {
+    const FAR: i64 = 100_000;
+    let v6 = std::net::UdpSocket::bind("[::1]:0").is_ok();
+    if !v6 {
+        println!("skipped: datagrams of IPv6, which this machine does not have");
+    }
+    let mut v4_address = [0; 28];
+    v4_address[..8].copy_from_slice(&[2, 0, 0, 0, 127, 0, 0, 1]);
+    let mut v6_address = [0; 28];
+    (v6_address[0], v6_address[23]) = (10, 1);
+    for (family, address, bytes, most) in [(2, v4_address, 16, 65_507), (10, v6_address, 28, 65_527)] {
+        if family == 10 && !v6 {
+            continue;
+        }
+        let mut s = Steps::new();
+        let to = s.bytes(&address);
+        let length = s.bytes(&28u32.to_le_bytes());
+        let time = s.bytes(&[5i64.to_le_bytes(), 0i64.to_le_bytes()].concat());
+        s.push(mem_grow(int(400_000)));
+        s.sys(SysOp::Socket, &[family, 2 | 0o2_000_000, 0]);
+        s.sys(SysOp::Bind, &[3, to, bytes]);
+        s.sys(SysOp::Getsockname, &[3, to, length]);
+        s.sys(SysOp::Setsockopt, &[3, 1, 20, time, 16]); // SO_RCVTIMEO
+        let mut want = String::from("3\n0\n0\n0\n");
+        for (i, n) in [0, 1, 9216, 9217, most, most + 1, 65_528, 131_072, 212_993, 1].into_iter().enumerate() {
+            // The last byte tells this datagram from those before.
+            if n > 0 {
+                s.push(store8(int(BUF + n - 1), int(i as i64 + 1)));
+            }
+            s.sys(SysOp::Sendto, &[3, BUF, n, 0, to, bytes]);
+            if n > most {
+                want += "-90\n";
+                continue;
+            }
+            s.sys(SysOp::Recvfrom, &[3, BUF + FAR, FAR, 0, BUF + 2 * FAR, length]);
+            if n > 0 {
+                s.push(print(load8(int(BUF + FAR + n - 1))));
+            }
+            let _ = if n > 0 { writeln!(want, "{n}\n{n}\n{}", i + 1) } else { writeln!(want, "0\n0") };
+        }
+        let p = s.program(int(0));
+        let (out, exit, _) = interp(&p, |w| w.set_datagrams(|at, bytes| vec![(at, bytes.to_vec())]));
+        assert_eq!((String::from_utf8_lossy(&out).as_ref(), exit), (&want[..], Exit::Return(0)));
+        for mode in NATIVE_MODES {
+            let program = install(&p, mode);
+            let out = output(&mut Command::new(&program.0));
+            assert_eq!((String::from_utf8_lossy(&out.stdout).as_ref(), out.status.code()), (&want[..], Some(0)), "{mode:?}, {family}");
+        }
     }
 }
 
