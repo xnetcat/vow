@@ -1707,8 +1707,8 @@ fn i64.div(a: i64, b: i64, ghost nz: Eq(Bool, i64.eq(b, 0), false)) -> i64  // q
 fn i64.rem(a: i64, b: i64, ghost nz: Eq(Bool, i64.eq(b, 0), false)) -> i64  // remainder, sign of `a`
 fn i64.mul_high(a: i64, b: i64) -> i64  // the high 64 bits of the product of 128, both without sign
 fn i64.ctz(a: i64) -> i64  // how many zeros are below the lowest bit that is set; 64 for 0
-i64.ctz_range: (a: i64) -> Eq(Bool, 0 <= i64.ctz(a) && i64.ctz(a) <= 64, true)
-i64.ctz_bit: (a: i64) -> (ghost nz: Eq(Bool, a == 0, false)) -> Eq(i64, i64.shl(1, i64.ctz(a)), i64.and(a, -a))
+axiom i64.ctz_range: (a: i64) -> Eq(Bool, 0 <= i64.ctz(a) && i64.ctz(a) <= 64, true)  // law: a count from 0 to 64
+axiom i64.ctz_bit: (a: i64) -> (ghost nz: Eq(Bool, a == 0, false)) -> Eq(i64, i64.shl(1, i64.ctz(a)), i64.and(a, -a))  // law: where the lowest bit of `a` is, which is `a & -a`
 proc io.print_i64(x: i64) -> Unit  // writes decimal and a newline
 Eq(A, a, b)  // the proposition that `a` equals `b`, both of type `A`
 refl(A, a)  // proof of `Eq(A, a, a)`

@@ -241,8 +241,8 @@ fn std_builtins_parse_in_full() {
     let count = |kind: fn(&Decl) -> bool| decls.iter().filter(|d| kind(d)).count();
     assert_eq!(count(|d| matches!(d, Decl::TypeConst(_))), 7);
     assert_eq!(count(|d| matches!(d, Decl::Extern(_))), 58);
-    assert_eq!(count(|d| matches!(d, Decl::Axiom(_))), 44);
-    assert_eq!(decls.len(), 109);
+    assert_eq!(count(|d| matches!(d, Decl::Axiom(_))), 46);
+    assert_eq!(decls.len(), 111);
     for name in vow_core::builtins::BUILTINS.iter().map(|(n, _)| *n) {
         assert_eq!(g.file_of(name), None, "{name} stays a builtin");
     }
