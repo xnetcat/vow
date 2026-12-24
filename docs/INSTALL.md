@@ -54,6 +54,9 @@ tar -xzf vow-x86_64-unknown-linux-musl.tar.gz vow
 
 An older macOS has no `sha256sum`; there it is `shasum -a 256 --check --ignore-missing SHA256SUMS`.
 
+Download the archive for a Mac with `curl`, as here or as the script does, and not with a browser. `vow` is not notarized by Apple, and macOS
+stops such a program when it comes from a browser. If you have it from there already, `xattr -d com.apple.quarantine vow` lets it start.
+
 ## From source
 
 With Rust 1.100. Nothing else is downloaded, because the compiler has no dependencies.
