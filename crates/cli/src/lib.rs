@@ -33,7 +33,7 @@ pub const STD_FILES: &[(&str, &str)] = &[(STD_BUILTINS_PATH, STD_BUILTINS_SOURCE
 /// `import "std/NAME.vow";`: the file's name in `std/` and its text. A module `NAME.vow`
 /// declares only names `NAME.*` (or `NAME`), may contain `builtin` declarations, and
 /// imports other modules the same way.
-pub const STD_MODULES: &[(&str, &str)] = &[
+pub static STD_MODULES: &[(&str, &str)] = &[
     ("option.vow", include_str!("../../../std/option.vow")),
     ("float.vow", include_str!("../../../std/float.vow")),
     ("math.vow", include_str!("../../../std/math.vow")),
