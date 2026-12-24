@@ -7,8 +7,8 @@
 //! every result that some order on a machine has, one of these orders has. Every thread stops *before* its next
 //! operation, so what it is going to do is known when one of them is chosen.
 //!
-//! The choices are a list of numbers: 0 goes on with the same thread, if it can, and the same numbers are the
-//! same run. Time is made up: it stands still while a thread can run, and jumps to the next limit when all
+//! The choices are a list of numbers: 0 goes on with the same thread, if it can and has not for long, and the same numbers
+//! are the same run. Time is made up: it stands still while a thread can run, and jumps to the next limit when all
 //! wait. When there is none either, the threads wait for ever, and [`End::Deadlock`] says for what.
 //!
 //! [`explore`] makes the choices in two ways, in turns:
@@ -50,6 +50,10 @@ const PATIENCE: u32 = 100;
 
 /// Calls that are not over yet, as far as the program announces them, the innermost first.
 pub type Places = [Option<u32>; 3];
+
+/// After so many operations in a row a thread is behind the others that can go on. No machine lets one wait for ever,
+/// and a program may count on that: a thread that works until it is told to stop.
+const TURN: u64 = 100;
 
 /// An operation that other threads can notice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +137,8 @@ pub struct Ran {
     pub tape: Vec<u32>,
     /// How often a thread that could go on had to let another one go first.
     pub changes: u32,
+    /// How many operations the threads did.
+    pub length: u64,
     pub steps: Vec<Step>,
 }
 
@@ -189,6 +195,8 @@ pub(crate) struct Plan {
     changes: u32,
     steps: u64,
     most_steps: u64,
+    /// How many operations the last thread did without another one in between.
+    turn: u64,
     /// `main` has returned: what is left runs as far as it can, for the mistakes that a thread makes by itself.
     closing: bool,
     /// No thread had to be put behind because it only asked.
@@ -253,6 +261,7 @@ impl Plan {
             changes: 0,
             steps: 0,
             most_steps,
+            turn: 0,
             closing: false,
             exact: true,
             found: None,
@@ -360,7 +369,8 @@ impl Plan {
             }
             let mut can: Vec<usize> =
                 (0..self.threads.len()).filter(|t| matches!(self.threads[*t].state, State::Before | State::Woken)).collect();
-            can.sort_by_key(|t| (*t != me, self.threads[*t].last, *t));
+            let long = self.turn >= TURN;
+            can.sort_by_key(|t| (*t != me || long, self.threads[*t].last, *t));
             if self.closing {
                 can.truncate(1);
                 match can.pop() {
@@ -398,12 +408,13 @@ impl Plan {
             if self.steps >= self.most_steps {
                 return Err(Found::End(End::Endless));
             }
-            let stays = can[0] == me;
+            let stays = can[0] == me && !long;
             let i = self.choose(&can, stays).ok_or(Found::Known)?;
             if can.len() > 1 {
                 self.tape.push(i as u32);
                 self.changes += u32::from(stays && i != 0);
             }
+            self.turn = if can[i] == me { self.turn + 1 } else { 0 };
             return Ok(self.go(can[i]));
         }
     }
@@ -451,6 +462,16 @@ enum Chooser {
     All(All),
 }
 
+impl Chooser {
+    /// The search, to go on with it.
+    fn all(&mut self) -> All {
+        match std::mem::replace(self, Chooser::Tape(Vec::new())) {
+            Chooser::All(all) => all,
+            _ => All::new(None, 0),
+        }
+    }
+}
+
 /// Ranks at random, which change at a few places.
 struct Random {
     state: u64,
@@ -459,6 +480,8 @@ struct Random {
     /// By thread, a higher one first.
     ranks: Vec<u64>,
     step: u64,
+    /// After so many steps all threads are the same: one with a low rank must not wait for ever.
+    most: u64,
 }
 
 impl Random {
@@ -468,7 +491,7 @@ impl Random {
         let mut z = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(0x9E37_79B9_7F4A_7C15);
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        let mut r = Random { state: (z ^ (z >> 31)) | 1, changes: Vec::new(), ranks: Vec::new(), step: 0 };
+        let mut r = Random { state: (z ^ (z >> 31)) | 1, changes: Vec::new(), ranks: Vec::new(), step: 0, most: 2 * steps + TURN };
         r.changes = (0..changes).map(|_| r.number() % steps.max(1)).collect();
         r
     }
@@ -490,6 +513,9 @@ impl Random {
         let highest = |ranks: &[u64]| (0..can.len()).max_by_key(|i| ranks[can[*i]]).unwrap_or(0);
         let now = self.step;
         self.step += 1;
+        if now > self.most {
+            return (self.number() % can.len() as u64) as usize;
+        }
         if self.changes.contains(&now) {
             let i = highest(&self.ranks);
             self.ranks[can[i]] = (1 << 32) - 1 - now.min((1 << 32) - 1);
@@ -499,7 +525,6 @@ impl Random {
 }
 
 /// All orders, one after the other: the way of choices to the next one.
-#[derive(Default)]
 struct All {
     way: Vec<Node>,
     /// How far the run is on that way.
@@ -508,6 +533,9 @@ struct All {
     /// the same effect as another, because that one may have more.
     most_changes: Option<u32>,
     changes: u32,
+    /// An order that is longer is left out, and then these are not all.
+    most: usize,
+    exact: bool,
     /// What need not be tried next: each of these was tried before something that has nothing to do with it.
     asleep: Vec<(usize, Op)>,
 }
@@ -534,8 +562,21 @@ impl Node {
 }
 
 impl All {
+    fn new(most_changes: Option<u32>, most: u64) -> All {
+        All { way: Vec::new(), depth: 0, most_changes, changes: 0, most: most as usize, exact: true, asleep: Vec::new() }
+    }
+
+    /// For orders that are like those of `steps` steps.
+    fn like(steps: u64) -> u64 {
+        4 * steps + 2 * TURN
+    }
+
     fn choose(&mut self, can: &[(usize, Op)], stays: bool) -> Option<usize> {
         if self.depth == self.way.len() {
+            if self.depth >= self.most {
+                self.exact = false;
+                return None;
+            }
             let mut node = Node { can: can.to_vec(), stays, asleep: std::mem::take(&mut self.asleep), changes: self.changes, now: 0 };
             node.now = node.next(0, self.most_changes)?;
             self.way.push(node);
@@ -629,7 +670,7 @@ impl Runner<'_> {
         };
         let mut tape = std::mem::take(&mut plan.tape);
         tape.truncate(tape.iter().rposition(|n| *n != 0).map_or(0, |i| i + 1));
-        let ran = Ran { end, output, tape, changes: plan.changes, steps: plan.trace.take().unwrap_or_default() };
+        let ran = Ran { end, output, tape, changes: plan.changes, length: plan.steps, steps: plan.trace.take().unwrap_or_default() };
         (Some(ran), plan)
     }
 
@@ -652,23 +693,24 @@ pub fn has_orders(program: &Program) -> bool {
     Acts::new(program).has(program.main)
 }
 
-/// Runs `program` in many orders, until one does not end as `passes` wants. That one is then made simpler. `between` is
+/// Runs `program` in many orders, until `passes` does not hold for one (whose steps are not told yet). That one is then made simpler. `between` is
 /// called before every run.
 pub fn explore(
-    program: &Program, s: &Settings, passes: &dyn Fn(&End) -> bool, between: &mut dyn FnMut(),
+    program: &Program, s: &Settings, passes: &dyn Fn(&Ran) -> bool, between: &mut dyn FnMut(),
 ) -> Result<Explored, BackendError> {
     crate::validate(program)?;
     let start = Instant::now();
     let runner = Runner { program, acts: Acts::new(program), limits: s.limits };
-    let (mut all, mut exact) = (All::default(), true);
+    // The first order has the first choice everywhere; it is the measure for how long the others may be.
+    let (mut all, mut exact) = (All::new(None, u64::MAX), true);
     // The search through all orders still has some.
     let mut more = true;
-    let mut length = 1;
+    // How long an order usually is. One that is much longer than the first is so because somebody had to wait for long.
+    let (mut length, mut longest) = (1, None);
     let mut report = Explored { orders: 0, all: false, stopped: false, elapsed: Duration::ZERO, failed: None };
-    // Orders that the search tried, and those that it had to begin to see that they are known.
-    let (mut searched, mut known) = (0, 0);
+    let (mut runs, mut searched) = (0, 0);
     let first = loop {
-        if report.orders >= s.orders || known > s.orders.saturating_mul(20) {
+        if report.orders >= s.orders {
             break None;
         }
         if start.elapsed() >= s.time {
@@ -676,30 +718,26 @@ pub fn explore(
             break None;
         }
         between();
-        let ran = if more && report.orders % 2 == 0 {
-            let (ran, plan) = runner.run(Chooser::All(std::mem::take(&mut all)), false);
-            if let Chooser::All(a) = plan.chooser {
-                all = a;
-            }
-            exact &= plan.exact;
-            length = length.max(plan.steps);
+        let (ran, plan) = if more && runs % 2 == 0 {
+            let (ran, mut plan) = runner.run(Chooser::All(all), false);
+            all = plan.chooser.all();
+            exact &= plan.exact && all.exact;
             more = all.advance();
             searched += u64::from(ran.is_some());
-            ran
+            (ran, plan)
         } else {
-            let changes = report.orders / 2 % 4;
-            let (ran, plan) = runner.run(Chooser::Random(Random::new(s.seed.wrapping_add(report.orders), changes, length)), false);
-            length = length.max(plan.steps);
-            ran
+            let changes = runs / 2 % 4;
+            runner.run(Chooser::Random(Random::new(s.seed.wrapping_add(runs), changes, length)), false)
         };
-        match ran {
-            Some(ran) => {
-                report.orders += 1;
-                if !passes(&ran.end) {
-                    break Some(ran);
-                }
+        runs += 1;
+        if let Some(ran) = ran {
+            let longest = *longest.get_or_insert(4 * plan.steps + TURN);
+            length = length.max(plan.steps.min(longest));
+            all.most = All::like(length) as usize;
+            report.orders += 1;
+            if !passes(&ran) {
+                break Some(ran);
             }
-            None => known += 1,
         }
         if !more && exact {
             (report.all, report.orders) = (true, searched);
@@ -711,13 +749,31 @@ pub fn explore(
     Ok(report)
 }
 
+/// Shows `each` every order of `program`, for a test of the search: with `reduced` those that it does not leave out. False when
+/// they are more than `most`.
+#[doc(hidden)]
+pub fn every_order(program: &Program, limits: Limits, most: u64, reduced: bool, each: &mut dyn FnMut(&Ran)) -> Result<bool, BackendError> {
+    crate::validate(program)?;
+    let runner = Runner { program, acts: Acts::new(program), limits };
+    let mut all = All::new((!reduced).then_some(u32::MAX), limits.steps);
+    for _ in 0..most {
+        let (ran, mut plan) = runner.run(Chooser::All(all), false);
+        all = plan.chooser.all();
+        ran.iter().for_each(&mut *each);
+        if !all.advance() {
+            return Ok(all.exact && plan.exact);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether the runs ended for the same reason.
 fn same_kind(a: &End, b: &End) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b)
 }
 
 /// Looks for an order that fails in the same way with fewer changes, and with fewer choices that are not 0.
-fn shrink(runner: &Runner, s: &Settings, passes: &dyn Fn(&End) -> bool, between: &mut dyn FnMut(), first: Ran) -> Failed {
+fn shrink(runner: &Runner, s: &Settings, passes: &dyn Fn(&Ran) -> bool, between: &mut dyn FnMut(), first: Ran) -> Failed {
     let weight = |r: &Ran| (r.changes, r.tape.iter().filter(|n| **n != 0).count(), r.tape.len());
     let start = Instant::now();
     let first_changes = first.changes;
@@ -736,7 +792,7 @@ fn shrink(runner: &Runner, s: &Settings, passes: &dyn Fn(&End) -> bool, between:
             tries += 1;
             between();
             let ran = runner.replay(&tape, false);
-            if !passes(&ran.end) && same_kind(&ran.end, &best.end) && weight(&ran) < weight(&best) {
+            if !passes(&ran) && same_kind(&ran.end, &best.end) && weight(&ran) < weight(&best) {
                 (best, better) = (ran, true);
             } else {
                 at += size;
@@ -747,7 +803,7 @@ fn shrink(runner: &Runner, s: &Settings, passes: &dyn Fn(&End) -> bool, between:
     // Then all orders with no change, with one, and so on.
     let mut fewest = true;
     'more: for most in 0..best.changes {
-        let mut all = All { most_changes: Some(most), ..All::default() };
+        let mut all = All::new(Some(most), All::like(best.length));
         loop {
             if start.elapsed() >= s.shrink {
                 fewest = false;
@@ -755,12 +811,10 @@ fn shrink(runner: &Runner, s: &Settings, passes: &dyn Fn(&End) -> bool, between:
             }
             tries += 1;
             between();
-            let (ran, plan) = runner.run(Chooser::All(std::mem::take(&mut all)), false);
-            fewest &= plan.exact;
-            if let Chooser::All(a) = plan.chooser {
-                all = a;
-            }
-            if let Some(ran) = ran.filter(|r| !passes(&r.end) && same_kind(&r.end, &best.end)) {
+            let (ran, mut plan) = runner.run(Chooser::All(all), false);
+            all = plan.chooser.all();
+            fewest &= plan.exact && all.exact;
+            if let Some(ran) = ran.filter(|r| !passes(r) && same_kind(&r.end, &best.end)) {
                 best = ran;
                 break 'more;
             }

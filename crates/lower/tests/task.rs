@@ -13,13 +13,18 @@ proc none(x: i64) -> Unit { Unit.unit }
 proc line(n: i64) -> Unit { io.print_i64(n) }
 ";
 
+const LIBRARY: [&str; 10] = [
+    "std/option.vow", "std/vec.vow", "std/chan.vow", "std/shared.vow", "std/deque.vow", "std/text.vow", "std/io.vow", "std/time.vow",
+    "std/random.vow", "std/task.vow",
+];
+
+fn files(body: &str) -> Vec<&str> {
+    LIBRARY.into_iter().chain([body]).collect()
+}
+
 fn program(src: &str) -> vow_ir::Program {
     let body = format!("{PRELUDE}{src}");
-    let files = [
-        "std/option.vow", "std/vec.vow", "std/chan.vow", "std/shared.vow", "std/deque.vow", "std/text.vow", "std/io.vow", "std/time.vow",
-        "std/random.vow", "std/task.vow", &body,
-    ];
-    let env = check_files(&files).unwrap_or_else(|d| panic!("check failed: {d:#?}"));
+    let env = check_files(&files(&body)).unwrap_or_else(|d| panic!("check failed: {d:#?}"));
     vow_lower::lower(&env).unwrap_or_else(|d| panic!("lower failed: {d:#?}"))
 }
 
@@ -37,6 +42,7 @@ fn in_all_orders(name: &str, n: u64, src: &str, want: &str) {
     for (seed, run) in race_runs(&p, n / 2).into_iter().enumerate() {
         assert_eq!(run, (End::Returned(0), want.to_string(), 0, 0), "{name}, order {seed} in WebAssembly");
     }
+    in_planned_orders(name, &files(&format!("{PRELUDE}{src}")), 20 * n, want);
 }
 
 /// A child is stopped with its parent, also one made later, and a parent not with its child.
@@ -411,4 +417,51 @@ proc main() -> i64 {
         let want = "3\n1\n40\n00\n0\n1\n2\n5\n6\n7\n8\n100\n00\n";
         assert_eq!((&*String::from_utf8_lossy(it.output()), exit, left), (want, Exit::Return(0), 0), "order {seed}");
     }
+}
+
+/// What a group borrows is not kept beyond it, and a token is not given back while somebody has it: the ways to try, each
+/// refused when the program is checked or built.
+#[test]
+fn nothing_borrowed_leaves_a_group() {
+    let refused = |body: &str, code: &str| {
+        let src = format!(
+            "{PRELUDE}
+proc call(run: proc(i: i64) -> Unit) -> Unit {{ run(1) }}
+proc later(run: proc(i: i64) -> Unit) -> Unit {{ spawn call(run); }}
+proc give(s: task.Stop) -> Unit {{ task.drop(s) }}
+proc main() -> i64 {{
+  let s = Str.concat(\"a\", \"b\");
+  let t = task.new();
+  {body}
+  0
+}}"
+        );
+        let with_fun: Vec<&str> = [&LIBRARY[..], &["std/fun.vow", &src]].concat();
+        let found = match check_files(&with_fun) {
+            Err(d) => d,
+            Ok(env) => vow_lower::lower(&env).err().unwrap_or_else(|| panic!("not refused: {body}")),
+        };
+        assert!(found.iter().any(|d| d.code == code), "{body}\n{found:#?}");
+    };
+    let end = "task.drop(t); Str.drop(s);";
+    // By a thread that goes on. (What has no body, as `task.threads`, takes no function that borrows; that is what `task.start` is for.)
+    refused(&format!("task.start(2, proc(i: i64) => later(proc(k: i64) => io.print_str(s))); {end}"), "E2521");
+    refused(&format!("task.start(2, proc(i: i64) => {{ spawn call(proc(k: i64) => io.print_str(s)); }}); {end}"), "E2533");
+    refused(&format!("task.threads(2, proc(i: i64) => later(proc(k: i64) => {{ task.stop(t) }})); {end}"), "E2509");
+    // In a result.
+    refused(
+        &format!(
+            "let v = task.all(fun.Proc(i64, Unit), 2, 2, proc(i: i64) => fun.new(Unit, i64, Unit, Unit.unit, proc(ref u: Unit, k: i64) => io.print_str(s), proc(u: Unit) => Unit.unit));
+  vec.drain(fun.Proc(i64, Unit), v, proc(f: fun.Proc(i64, Unit)) => fun.drop(i64, Unit, f)); {end}"
+        ),
+        "E2509",
+    );
+    refused(&format!("let c = task.within(task.Stop, 5, t, proc(ref u: task.Stop) => u); task.drop(c); {end}"), "E2505");
+    // Two calls would free the same thing.
+    refused(&format!("task.start(2, proc(i: i64) => free(s)); {}", "task.drop(t);"), "E2509");
+    refused("task.start(2, proc(i: i64) => task.drop(t)); Str.drop(s);", "E2509");
+    // The token goes while another branch, or the group, waits with it.
+    refused("par let a = task.wait(t), b = give(t); Str.drop(s);", "E2532");
+    refused("let f: proc(i: i64) -> Unit = proc(i: i64) => task.wait(t); give(t); task.start(2, f); Str.drop(s);", "E2520");
+    refused(&format!("give(t); task.start(2, proc(i: i64) => task.wait(t)); {end}"), "E2501");
 }

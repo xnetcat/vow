@@ -4,8 +4,9 @@
 
 mod common;
 use common::*;
+use std::collections::BTreeSet;
 use std::time::Duration;
-use vow_backend::schedule::{explore, replay, End, Explored, Limits, Settings, What};
+use vow_backend::schedule::{every_order, explore, replay, End, Explored, Limits, Ran, Settings, What};
 use vow_lower::Site;
 
 const LIBRARY: [&str; 10] = [
@@ -37,13 +38,13 @@ fn lowered(src: &str) -> Lowered {
     Lowered { program, sites, text: src.to_string() }
 }
 
-fn passes(e: &End) -> bool {
-    *e == End::Returned(1)
+fn passes(r: &Ran) -> bool {
+    r.end == End::Returned(1)
 }
 
 impl Lowered {
     fn explore(&self, orders: u64) -> Explored {
-        explore(&self.program, &settings(orders), &passes, &mut || {}).expect("valid program")
+        on_one_processor(|| explore(&self.program, &settings(orders), &passes, &mut || {}).expect("valid program"))
     }
 
     /// `chan.send 12`: what is called at a place of the program itself, and the line.
@@ -360,4 +361,86 @@ proc test.it() -> Bool {{
     let busy = "chan.put(i64, send, 1); match chan.recv(i64, come) { closed => Unit.unit, got(n) => Unit.unit }; if task.stopped(s) { break(Unit.unit) } else { continue() }";
     let r = lowered(&src(busy)).explore(10);
     assert_eq!(r.failed.map(|f| f.ran.end), Some(End::Endless));
+}
+
+/// Programs at random, of two or three threads with a few operations on a cell, a channel, and a token that one may stop: the
+/// orders that the search tries have every result that some order has. Leaving one out would make "all orders passed" a lie.
+#[test]
+fn no_result_is_left_out() {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut number = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) % n
+    };
+    // Of the programs with more orders than this nothing is known, and most have more when they have three threads.
+    const MOST: u64 = 200;
+    let (mut compared, mut several, mut deadlocks, mut runs) = (0, 0, 0, (0, 0));
+    for program in 0..25 {
+        let threads = if number(4) == 0 { 3 } else { 2 };
+        let mut bodies = String::new();
+        for t in 0..threads {
+            let steps: String = (0..if threads == 2 { 1 + number(3) } else { 1 })
+                .map(|k| {
+                    let x = 1 + t * 10 + k;
+                    match number(10) {
+                        0 | 7 => format!("mix(c, {x}); "),
+                        1 => format!("let n{k} = get(c); mix(c, n{k} + {x}); "),
+                        2 => format!("chan.put(i64, send, {x}); "),
+                        8 => format!("mix(d, {x}); "),
+                        3 => "mix(c, match task.recv(i64, come, s) { got(x) => x, stopped => 91, closed => 92 }); ".into(),
+                        4 => format!("mix(d, task.ticket(s) + {x}); "),
+                        5 => "task.stop(s); ".into(),
+                        6 => format!("if task.stopped(s) {{ mix(d, {x}) }}; "),
+                        _ => format!("mix(d, match task.send(i64, send, s, {x}) {{ sent => 1, stopped(x) => 93, refused(x) => 94 }}); "),
+                    }
+                })
+                .collect();
+            bodies.push_str(&format!("if i == {t} {{ {steps}Unit.unit }} else "));
+        }
+        let src = with_numbers(&format!(
+            "
+proc mix(ref c: shared.Cell(i64), n: i64) -> Unit {{
+  shared.use(i64, i64, Unit, c, n, proc(t: i64, n: i64) => shared.Did.did(i64, Unit, i64.and(t * 7 + n, 65535), Unit.unit))
+}}
+proc test.it() -> Bool {{
+  let c = shared.new(i64, 0);
+  let d = shared.new(i64, 0);
+  let s = task.new();
+  let ends(send, come) = chan.new(i64, 1);
+  task.start({threads}, proc(i: i64) => {bodies}{{ Unit.unit }});
+  chan.close(i64, send);
+  chan.drop(i64, come);
+  task.drop(s);
+  io.print_i64(last(c) * 100000 + last(d));
+  true
+}}"
+        ));
+        let p = lowered(&src);
+        let results = |reduced: bool| {
+            let (mut found, mut n) = (BTreeSet::new(), 0);
+            let mut each = |r: &Ran| {
+                n += 1;
+                let deadlock = matches!(r.end, End::Deadlock { .. });
+                assert!(deadlock || passes(r), "{:?}\n{src}", r.end);
+                found.insert((deadlock, String::from_utf8_lossy(&r.output).into_owned()));
+            };
+            let all = on_one_processor(|| every_order(&p.program, LIMITS, MOST, reduced, &mut each)).expect("a valid program");
+            (all, found, n)
+        };
+        let (all, want, slow) = results(false);
+        if !all {
+            continue; // Too many to try them all.
+        }
+        let (all, found, fast) = results(true);
+        assert!(all, "program {program}");
+        assert_eq!(found, want, "program {program}, {fast} of {slow} orders:\n{src}");
+        compared += 1;
+        several += usize::from(want.len() > 1);
+        deadlocks += usize::from(want.iter().any(|(d, _)| *d));
+        runs = (runs.0 + fast, runs.1 + slow);
+    }
+    println!("{compared} programs, {several} with several results, {deadlocks} with a deadlock; {} of {} orders", runs.0, runs.1);
+    assert!(compared >= 12 && several >= 4 && deadlocks >= 2, "{compared} {several} {deadlocks}");
 }

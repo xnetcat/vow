@@ -1,0 +1,111 @@
+// Six mistakes that people make with threads. Each of these tests passes in most orders, or hangs, and
+// `vow test --schedules 1000` finds all of them (crates/cli/tests/orders.rs, docs/THREADS.md section 8).
+
+import "std/task.vow";
+
+proc add(ref c: shared.Cell(i64), n: i64) -> Unit {
+  shared.use(i64, i64, Unit, c, n, proc(t: i64, n: i64) => shared.Did.did(i64, Unit, t + n, Unit.unit))
+}
+
+proc set(ref c: shared.Cell(i64), n: i64) -> Unit {
+  shared.use(i64, i64, Unit, c, n, proc(t: i64, n: i64) => shared.Did.did(i64, Unit, n, Unit.unit))
+}
+
+proc get(ref c: shared.Cell(i64)) -> i64 { shared.read(i64, Unit, i64, c, Unit.unit, proc(ref t: i64, u: Unit) => t) }
+
+proc last(c: shared.Cell(i64)) -> i64 {
+  let n = get(c);
+  shared.drop(i64, c, proc(n: i64) => Unit.unit);
+  n
+}
+
+// Two cells, taken in different order.
+proc move(ref from: shared.Cell(i64), ref to: shared.Cell(i64), n: i64) -> Unit {
+  shared.use(i64, i64, Unit, from, n, proc(a: i64, n: i64) => {
+    add(to, n);
+    shared.Did.did(i64, Unit, a - n, Unit.unit)
+  })
+}
+
+proc test.two_cells() -> Bool {
+  let a = shared.new(i64, 10);
+  let b = shared.new(i64, 20);
+  task.start(2, proc(i: i64) => if i == 0 { move(a, b, 3) } else { move(b, a, 5) });
+  last(a) + last(b) == 30
+}
+
+// A channel with room for two, which only its reader writes: every number stands for two smaller ones.
+proc work(ref send: chan.Sender(i64), ref come: chan.Receiver(i64), left: i64, sum: i64) -> i64 {
+  if left == 0 { sum } else {
+    match chan.recv(i64, come) {
+      closed => -1,
+      got(n) => if n < 1 { work(send, come, left - 1, sum + 1) } else {
+        chan.put(i64, send, n - 1);
+        chan.put(i64, send, n - 1);
+        work(send, come, left + 1, sum)
+      },
+    }
+  }
+}
+
+proc test.only_its_reader() -> Bool {
+  let ends(send, come) = chan.new(i64, 2);
+  chan.put(i64, send, 3);
+  let n = work(send, come, 1, 0);
+  chan.close(i64, send);
+  chan.drop(i64, come);
+  n == 8
+}
+
+// The sender is given back only after the wait for what comes when it is.
+proc sum(come: chan.Receiver(i64), out: chan.Sender(i64)) -> Unit {
+  let n = loop (n: i64 = 0) -> i64 { match chan.recv(i64, come) { closed => break(n), got(x) => continue(n + x) } };
+  chan.drop(i64, come);
+  chan.put(i64, out, n);
+  chan.close(i64, out)
+}
+
+proc test.not_closed() -> Bool {
+  let ends(send, come) = chan.new(i64, 4);
+  let ends(out, result) = chan.new(i64, 1);
+  spawn sum(come, out);
+  chan.put(i64, send, 1);
+  chan.put(i64, send, 2);
+  let ok = match chan.recv(i64, result) { closed => false, got(n) => n == 3 };
+  chan.close(i64, send);
+  chan.drop(i64, result);
+  ok
+}
+
+// Who waits says so after it has looked, and the other one only wakes who has said so.
+proc test.lost_wake_up() -> Bool {
+  let ready = shared.new(i64, 0);
+  let sleeps = shared.new(i64, 0);
+  let ends(ring, bell) = chan.new(i64, 1);
+  task.start(2, proc(i: i64) => if i == 0 {
+    set(ready, 1);
+    if get(sleeps) == 1 { chan.put(i64, ring, 1); Unit.unit }
+  } else if get(ready) == 0 {
+    set(sleeps, 1);
+    match chan.recv(i64, bell) { closed => Unit.unit, got(n) => Unit.unit }
+  });
+  chan.close(i64, ring);
+  chan.drop(i64, bell);
+  shared.drop(i64, sleeps, proc(n: i64) => Unit.unit);
+  last(ready) == 1
+}
+
+// There is room for one, and both see it.
+proc test.check_then_act() -> Bool {
+  let seats = shared.new(i64, 1);
+  let sold = shared.new(i64, 0);
+  task.start(2, proc(i: i64) => if 0 < get(seats) { set(seats, 0); add(sold, 1) });
+  last(seats) + last(sold) == 1
+}
+
+// A counter, read in one step and written in another.
+proc test.two_steps() -> Bool {
+  let c = shared.new(i64, 0);
+  task.start(3, proc(i: i64) => { let n = get(c); set(c, n + 1) });
+  last(c) == 3
+}

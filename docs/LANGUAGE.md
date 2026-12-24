@@ -14,7 +14,7 @@ own document:
 | [`LIBRARY.md`](LIBRARY.md) | containers and sorting, text and packed data, numbers and dates, programs |
 | [`IO.md`](IO.md) | files, streams, time, random numbers, the network, HTTP |
 | [`FLOATS.md`](FLOATS.md) | `f64`, its text and its functions |
-| [`THREADS.md`](THREADS.md) | `par let`, `spawn`, channels, `std/shared.vow`, `std/par.vow`, servers, and why they are sound |
+| [`THREADS.md`](THREADS.md) | `par let`, `spawn`, channels, `std/shared.vow`, `std/par.vow`, servers, stopping and groups (`std/task.vow`), and why they are sound; tests in every order of the threads |
 | [`VECTORS.md`](VECTORS.md) | which loops become vector loops, arrays of narrow numbers |
 | [`WEB.md`](WEB.md) | pages in the browser, JSON, the server's part |
 | [`internals/`](internals/) | how threads share the runtime, the vector pass, the Wasm emitter, speed of the library |
@@ -1628,7 +1628,8 @@ vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
 vow run FILE [--no-opt] [--no-simd] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
-         [--cases N] [--seed N] [--shrink S] [--replay CHOICES] [--no-cache] [--no-recheck] [--no-opt]
+         [--cases N] [--seed N] [--shrink S] [--replay CHOICES] [--schedules N] [--order ORDER]
+         [--no-cache] [--no-recheck] [--no-opt]
 vow effects FILE [--json]
 vow fmt FILE... [--check]
 vow expand FILE
@@ -1697,7 +1698,8 @@ changes nothing. These tests always run:
 - one that reaches the system (4.4) other than by printing, so also one with threads or a clock;
 - one with a hash in its hands (`T.hash`, `std/hash.vow`, `table.hash_str`, `html.key_text`, the slots of a table), which is another number in each process.
   Using the maps and sets, whose results do not depend on it, is fine;
-- one that failed the last time, and all with `--rerun`, `--no-cache` or `--replay`.
+- one that failed the last time, and all with `--rerun`, `--no-cache` or `--replay`;
+- one that runs in many orders of its threads.
 
 Results are kept in the cache directory, `$VOW_CACHE_DIR` or `.vow-cache`, which is trusted like the checked declarations there. An entry that is damaged counts as none.
 
@@ -1755,6 +1757,21 @@ proc main() -> i64 { 0 }
    `failed` is `null` or `{"case", "values": [{"name", "value"}], "steps", "tried", "millis", "stopped", "notes", "replay", "again"}`.
 
 How small the values get is measured in [`internals/properties.md`](internals/properties.md).
+
+**A test with threads** runs once, in the order that comes, unless `--schedules N` asks for up to `N` orders. Then the interpreter runs it with
+every choice between threads made by the search, in all orders if there are no more than `N`. It finds results that are wrong in some orders, and deadlocks exactly:
+
+```text
+ok   t.vow: test.one_way (all 4 orders)
+ok   t.vow: test.many (1000 orders, not all)
+FAIL t.vow: test.two_ways: a deadlock: both threads wait for ever
+```
+
+Below the last line are the steps that lead there, who waits for what and who has it, and a line that does it again: `vow test t.vow --filter test.two_ways --order 1:1`.
+`--order` runs one test in the one order that a failure printed. Tests without threads and channels, and those with parameters, run as always. One with threads that reaches the outside world is `E5070`: give it
+fakes (5.10). `--timeout` ends the search for a test, after which it has passed in the orders so far. With `--json`, `orders` is `null` for a test that ran as always, and else
+`{"orders", "all", "stopped", "seed", "failed"}`; `failed` is `null` or `{"names", "steps": [{"number", "text"}], "waiting", "changes", "fewest", "tried", "order", "again"}`.
+[`THREADS.md`](THREADS.md), section 8, has an example, how it works and what it does not show.
 
 ### `vow effects`
 
@@ -2094,6 +2111,7 @@ code is missing here):
 | `E4028` | A `test.` declaration that is not a `proc` returning `Bool` |
 | `E4029` | Fetching a git dependency failed |
 | `E5050` | A package reaches a part of the system that a `vow.pkg` does not allow (4.4) |
+| `E5070` | A test with threads reaches the outside world, so it cannot run in many orders (chapter 10, `vow test`) |
 
 ## 12. What the language does not have
 

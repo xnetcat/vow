@@ -1,6 +1,6 @@
 //! The diagnostic codes of the driver itself. `E4xxx` codes come from loading the files
 //! of a program (LANGUAGE.md 4.1) and from its packages (E4010 to E4049); the `E3xxx` codes here are about the chosen target;
-//! `E5050` is about what a program may reach.
+//! `E5050` is about what a program may reach, and `E5070` about what a test may in many orders of its threads.
 //! Codes are stable: never reuse or renumber one.
 
 /// An import that leads, through any chain of imports, back to the importing file.
@@ -65,6 +65,10 @@ pub const E_FETCH: &str = "E4029";
 /// A program or a dependency that reaches more of the system than a `vow.pkg` allows.
 pub const E_NOT_ALLOWED: &str = "E5050";
 
+/// A test that is to run in many orders of its threads (`vow test --schedules`), but reaches files, the network or
+/// something else outside, which are not the same each time.
+pub const E_ORDERS_OUTSIDE: &str = "E5070";
+
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
     (E_IMPORT_CYCLE, "an import cycle"),
@@ -96,4 +100,5 @@ pub const ALL: &[(&str, &str)] = &[
     (E_FETCH, "fetching a git dependency failed"),
     (E_NO_PAGE, "a program without the exports of a page, built for the web"),
     (E_NOT_ALLOWED, "a program or a dependency that reaches more of the system than an `allow` of `vow.pkg` lists"),
+    (E_ORDERS_OUTSIDE, "a test for `vow test --schedules` that reaches the outside world"),
 ];

@@ -30,6 +30,7 @@ fn in_all_orders(n: u64, src: &str, want: &str) {
     for (seed, run) in race_runs(&p, n / 8).into_iter().enumerate() {
         assert_eq!(run, (End::Returned(0), want.to_string(), 0, 0), "order {seed} in WebAssembly");
     }
+    in_planned_orders("a cell", &[FILES[0], FILES[1], src], n, want);
 }
 
 /// The first error of the program; nothing when it is accepted.

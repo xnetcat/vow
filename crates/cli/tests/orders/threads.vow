@@ -1,0 +1,89 @@
+// Tests with threads for `vow test --schedules` (crates/cli/tests/orders.rs): some are wrong in few orders.
+
+import "std/fake.vow";
+import "std/fs.vow";
+import "std/gen.vow";
+import "std/task.vow";
+
+proc add(ref c: shared.Cell(i64), n: i64) -> Unit {
+  shared.use(i64, i64, Unit, c, n, proc(t: i64, n: i64) => shared.Did.did(i64, Unit, t + n, Unit.unit))
+}
+
+proc get(ref c: shared.Cell(i64)) -> i64 { shared.read(i64, Unit, i64, c, Unit.unit, proc(ref t: i64, u: Unit) => t) }
+
+proc last(c: shared.Cell(i64)) -> i64 {
+  let n = get(c);
+  shared.drop(i64, c, proc(n: i64) => Unit.unit);
+  n
+}
+
+proc move(ref from: shared.Cell(i64), ref to: shared.Cell(i64), n: i64) -> Unit {
+  shared.use(i64, i64, Unit, from, n, proc(a: i64, n: i64) => {
+    add(to, n);
+    shared.Did.did(i64, Unit, a - n, Unit.unit)
+  })
+}
+
+proc test.two_ways() -> Bool {
+  let a = shared.new(i64, 10);
+  let b = shared.new(i64, 20);
+  task.start(2, proc(i: i64) => if i == 0 { move(a, b, 3) } else { move(b, a, 5) });
+  last(a) + last(b) == 30
+}
+
+proc test.one_way() -> Bool {
+  let a = shared.new(i64, 10);
+  let b = shared.new(i64, 20);
+  task.start(2, proc(i: i64) => move(a, b, 3));
+  last(a) + last(b) == 30
+}
+
+// The sender is closed after the wait for what comes when it is closed.
+proc sum(come: chan.Receiver(i64), out: chan.Sender(i64)) -> Unit {
+  let n = loop (n: i64 = 0) -> i64 { match chan.recv(i64, come) { closed => break(n), got(x) => continue(n + x) } };
+  chan.drop(i64, come);
+  chan.put(i64, out, n);
+  chan.close(i64, out)
+}
+
+proc test.not_closed() -> Bool {
+  let ends(send, come) = chan.new(i64, 4);
+  let ends(out, result) = chan.new(i64, 1);
+  spawn sum(come, out);
+  chan.put(i64, send, 1);
+  let ok = match chan.recv(i64, result) { closed => false, got(n) => n == 1 };
+  chan.close(i64, send);
+  chan.drop(i64, result);
+  ok
+}
+
+// What a file has is read, and written with one more line, by several threads.
+proc line(ref name: Str) -> io.Done needs fs.Files {
+  let ok(old) = fs.Files.read(name) else { error(code) => io.Done.error(code) };
+  let new = Str.push(old, '\n');
+  let done = fs.Files.write(name, new);
+  Str.drop(new);
+  done
+}
+
+proc lines(limit: i64) -> Bool {
+  let disk = fake.files.new();
+  let good = provide fs.Files = fake.files(disk) {
+    fs.Files.write("log", "");
+    vec.drop(io.Done, task.all(io.Done, 3, limit, proc(i: i64) => line("log")));
+    match fs.Files.read("log") {
+      ok(s) => { let n = Str.len(s); Str.drop(s); n == 3 },
+      error(code) => false,
+    }
+  };
+  fake.files.drop(disk);
+  good
+}
+
+proc test.a_file() -> Bool { lines(3) }
+
+proc test.a_file_of_one_thread() -> Bool { lines(1) }
+
+proc test.no_threads() -> Bool { 1 + 1 == 2 }
+
+proc test.with_a_parameter(n: i64) -> Bool { i64.and(n, 1) < 2 }
