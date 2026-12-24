@@ -1,7 +1,0 @@
-// expect: E2035
-// The first byte of a text.
-fn first(ref s: Str) -> i64 { s[0] }
-
-proc main() {
-  print_line(first("abc"));
-}

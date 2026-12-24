@@ -52,7 +52,8 @@ vow run hello.vow      # prints: the last one: 7
 ```
 
 The index is proved to be in bounds, not tested at run time: write `3` instead of `2` and the program does not
-compile. Next: [how to write Vow](docs/AGENT_GUIDE.md), [the reference](docs/LANGUAGE.md),
+compile. Next: [a first program](docs/FIRST.md) and [a tour](docs/TOUR.md) if this is new to you,
+[how to write Vow](docs/AGENT_GUIDE.md) for agents and people in a hurry, [the reference](docs/LANGUAGE.md),
 [examples](examples/README.md), [editors](docs/EDITORS.md), [contributing](CONTRIBUTING.md),
 [security](SECURITY.md), [changelog](CHANGELOG.md).
 
@@ -224,6 +225,9 @@ makes a number wrong, endless recursion that the optimiser turns into a loop, an
 
 | Document | Contents |
 |---|---|
+| [`docs/INSTALL.md`](docs/INSTALL.md), [`docs/FIRST.md`](docs/FIRST.md), [`docs/TOUR.md`](docs/TOUR.md) | installing; a first program; a tour in ten steps |
+| [`docs/PROOFS.md`](docs/PROOFS.md), [`docs/TESTING.md`](docs/TESTING.md) | how to prove things, for people who have never seen a proof; tests |
+| [`docs/FROM.md`](docs/FROM.md) | what is different for somebody who knows Python, TypeScript, Rust, Go or C |
 | [`docs/AGENT_GUIDE.md`](docs/AGENT_GUIDE.md) | how to write Vow, for an agent |
 | [`docs/LANGUAGE.md`](docs/LANGUAGE.md) | the reference: syntax, types, ownership, proofs, runtime, targets, diagnostics |
 | [`docs/LIBRARY.md`](docs/LIBRARY.md) | the library: containers, text, numbers and dates, programs |

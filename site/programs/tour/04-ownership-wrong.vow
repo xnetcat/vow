@@ -1,6 +1,0 @@
-// expect: E2502
-proc main() {
-  let s = $"{6 * 7}";
-  Str.drop(s);
-  Str.drop(s);
-}

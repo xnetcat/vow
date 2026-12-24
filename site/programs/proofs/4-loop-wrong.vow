@@ -1,6 +1,0 @@
-// expect: E2035
-proc sum(n: i64, ref a: Array(i64, n)) -> i64 {
-  loop (i: i64 = 0, total: i64 = 0) -> i64 {
-    if i < n { continue(i + 1, total + a[i]) } else { break(total) }
-  }
-}

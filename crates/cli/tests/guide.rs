@@ -4,7 +4,8 @@
 //! `// native only` needs what only a native program has; one with threads is run in Node, too. One with
 //! `// not run` talks to a server elsewhere, which tests must not, and is only built. A `vow-error` block
 //! must fail with the code named on its first line (`// expect: CODE`), so the guide
-//! cannot rot.
+//! cannot rot. The tests in a `vow` block are run by `vow test` and must pass, except those that a line
+//! `// fails: test.NAME` names.
 
 mod common;
 use common::*;
@@ -50,6 +51,15 @@ fn check_samples(name: &str, text: &str) -> (usize, usize) {
                 let out = vow(&["check", s(&file)]);
                 assert_eq!(out.status, Some(0), "sample at line {line}:\n{body}\n{}", out.stderr);
                 good += 1;
+                if body.contains("proc test.") {
+                    // All tests pass but those named in a line `// fails: test.NAME`.
+                    let out = vow(&["test", s(&file)]);
+                    let failed: Vec<_> = out.stdout.lines().chain(out.stderr.lines()).filter(|l| l.starts_with("FAIL ")).collect();
+                    let named: Vec<_> = body.lines().filter_map(|l| l.strip_prefix("// fails: ")).collect();
+                    let same = failed.len() == named.len() && named.iter().all(|n| failed.iter().any(|f| f.contains(&format!(": {n}: "))));
+                    let status = if named.is_empty() { 0 } else { 1 };
+                    assert!(same && out.status == Some(status), "tests of the sample at line {line}:\n{}{}", out.stdout, out.stderr);
+                }
                 if body.contains("proc main()") {
                     let exe = dir.path(&format!("sample{n}"));
                     let b = vow(&["build", s(&file), "--target", native(), "-o", s(&exe)]);
@@ -140,27 +150,41 @@ fn the_program_in_the_skill_checks() {
     assert!(good >= 1 && bad == 0, "{good} samples, {bad} failing samples");
 }
 
-/// The pages that are being written have their programs in files (`site/programs/README.md`).
+/// The pages for people who are new to Vow. A step of the tour is a program that can be read at once.
 #[test]
-fn the_programs_of_the_new_pages_check() {
-    let (mut text, mut wrong) = (String::new(), 0);
-    for part in ["first", "tour", "proofs"] {
-        let dir = root().join("site/programs").join(part);
-        let page = std::fs::read_to_string(dir.with_extension("md")).expect("the draft");
-        let names = std::fs::read_dir(&dir).expect("programs").map(|e| e.expect("entry").file_name().into_string().expect("a name"));
-        let mut names: Vec<_> = names.filter(|n| n.ends_with(".vow")).collect();
-        names.sort();
-        for name in &names {
-            assert!(page.contains(&format!("\n\n[{name}]({part}/{name})\n")), "{part}.md does not show {name}");
-            let program = std::fs::read_to_string(dir.join(name)).expect("program");
-            let lines = program.lines().filter(|l| !l.starts_with("// prints: ") && !l.starts_with("// expect: ")).count();
-            assert!(lines <= 25, "{part}/{name} has {lines} lines");
-            wrong += name.ends_with("-wrong.vow") as usize;
-            text += &format!("```{}\n{program}```\n", if name.ends_with("-wrong.vow") { "vow-error" } else { "vow" });
-        }
+fn every_sample_for_newcomers_checks() {
+    for (name, programs, rejected) in [("FIRST", 2, 1), ("TOUR", 10, 2), ("PROOFS", 8, 4), ("TESTING", 3, 0)] {
+        let (good, bad) = check_samples(name, &doc(&format!("{name}.md")));
+        assert!(good >= programs && bad >= rejected, "{name}: {good} samples, {bad} failing samples");
     }
-    let (good, bad) = check_samples("new-pages", &text);
-    assert!(good >= 18 && bad == wrong, "{good} samples, {bad} failing samples");
+    for (_, body, line) in blocks(&doc("TOUR.md")).iter().filter(|(info, _, _)| info.starts_with("vow")) {
+        let lines = body.lines().filter(|l| !l.starts_with("// prints: ") && !l.starts_with("// expect: ")).count();
+        assert!(lines <= 25, "the program at line {line} of docs/TOUR.md has {lines} lines");
+    }
+}
+
+/// The message that docs/FIRST.md explains, and the failed test of docs/TESTING.md, are what `vow` prints.
+#[test]
+fn what_newcomers_read_about_is_what_vow_prints() {
+    let dir = TempDir::new("newcomers");
+    let vow_there = |args: &[&str]| {
+        run_cmd(std::process::Command::new(vow_bin()).args(args).current_dir(dir.path("")), std::time::Duration::from_secs(120))
+    };
+    let first = blocks(&doc("FIRST.md"));
+    let shown = &first.iter().find(|(info, _, _)| info == "text").expect("a message").1;
+    let wrong = &first.iter().find(|(info, _, _)| info == "vow-error").expect("a wrong program").1;
+    std::fs::write(dir.path("hello.vow"), wrong.split_once('\n').expect("two lines").1).expect("write");
+    let out = vow_there(&["check", "hello.vow"]);
+    assert!(out.stderr.starts_with(shown.as_str()), "docs/FIRST.md shows\n{shown}but vow prints\n{}", out.stderr);
+
+    let tests = blocks(&doc("TESTING.md"));
+    let shown = &tests.iter().find(|(info, _, _)| info == "text").expect("a failed test").1;
+    let wrong = &tests.iter().find(|(_, body, _)| body.starts_with("// fails: ")).expect("a test that fails").1;
+    std::fs::write(dir.path("largest.vow"), wrong).expect("write");
+    let out = vow_there(&["test", "largest.vow"]);
+    let untimed = |t: &str| t.lines().map(|l| l.split(" tried in ").next().unwrap().to_string() + "\n").collect::<String>();
+    let printed = untimed(&(out.stdout + &out.stderr));
+    assert!(printed.contains(&untimed(shown)), "docs/TESTING.md shows\n{shown}but vow prints\n{printed}");
 }
 
 #[test]

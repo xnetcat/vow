@@ -1,4 +1,0 @@
-proc main() {
-  print_line("hello");
-}
-// prints: hello

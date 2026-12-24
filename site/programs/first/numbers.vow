@@ -1,7 +1,0 @@
-proc main() {
-  // Three numbers, each of them 7. Their places are 0, 1 and 2.
-  let a = Array.new(3, 7);
-  print_line(a[2]);
-  Array.drop(a);
-}
-// prints: 7
