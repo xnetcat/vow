@@ -15,7 +15,7 @@ fn same(m: Model) -> ui.Step(Model, Msg) { ui.done(Model, Msg, m) }
 fn set_board(m: Model, b: Board) -> Model {
   match m {
     model(board, entry, editing, edit, filter, net, note, drag) => {
-      board.free(board);
+      Board.free(board);
       Model.model(b, entry, editing, edit, filter, net, note, drag)
     },
   }
@@ -24,7 +24,7 @@ fn set_board(m: Model, b: Board) -> Model {
 fn set_entry(m: Model, e: Entry) -> Model {
   match m {
     model(board, entry, editing, edit, filter, net, note, drag) => {
-      entry.free(entry);
+      Entry.free(entry);
       Model.model(board, e, editing, edit, filter, net, note, drag)
     },
   }
@@ -33,7 +33,7 @@ fn set_entry(m: Model, e: Entry) -> Model {
 fn set_edit(m: Model, id: i64, e: Entry) -> Model {
   match m {
     model(board, entry, editing, edit, filter, net, note, drag) => {
-      entry.free(edit);
+      Entry.free(edit);
       Model.model(board, entry, id, e, filter, net, note, drag)
     },
   }
@@ -42,7 +42,7 @@ fn set_edit(m: Model, id: i64, e: Entry) -> Model {
 fn set_filter(m: Model, f: Filter) -> Model {
   match m {
     model(board, entry, editing, edit, filter, net, note, drag) => {
-      filter.free(filter);
+      Filter.free(filter);
       Model.model(board, entry, editing, edit, f, net, note, drag)
     },
   }
@@ -51,7 +51,7 @@ fn set_filter(m: Model, f: Filter) -> Model {
 fn set_note(m: Model, text: Str, undo: Str) -> Model {
   match m {
     model(board, entry, editing, edit, filter, net, note, drag) => {
-      note.free(note);
+      Note.free(note);
       Model.model(board, entry, editing, edit, filter, net, Note.note(text, undo), drag)
     },
   }
@@ -144,19 +144,19 @@ proc change(m: Model, c: Str) -> ui.Step(Model, Msg) { send(keep(same(make(m, c)
 
 proc change_with(m: Model, c: Change) -> ui.Step(Model, Msg) {
   let text = json.to_str(change.write(c));
-  change.free(c);
+  Change.free(c);
   change(m, text)
 }
 
 // The board as the server has it, with what it does not know yet on top.
 proc take_board(m: Model, b: Board) -> Model {
-  let b = loop (i: i64 = 0, b: Board = b, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> Board {
+  let b = loop (i: i64 = 0, b: Board = b, ghost lo: Eq(Bool, 0 <= i, true)) -> Board {
     if i < vec.len(Str, m.net.unsent) with hi {
       match change.parse(vec.at(Str, m.net.unsent, i, lo, hi)) {
-        ok(c) => continue(i + 1, board.apply(b, c), auto),
+        ok(c) => continue(i + 1, board.apply(b, c)),
         failed(why) => {
           Str.drop(why);
-          continue(i + 1, b, auto)
+          continue(i + 1, b)
         },
       }
     } else {
@@ -220,9 +220,9 @@ fn try_again(m: Model) -> ui.Step(Model, Msg) {
 }
 
 proc received(m: Model, ref input: ui.Input) -> ui.Step(Model, Msg) {
-  match board.parse(input.text) {
+  match json.read(Board, input.text, Board.from_json) {
     ok(b) => send(keep(same(take_board(m, b)))),
-    failed(why) => {
+    error(why) => {
       Str.drop(why);
       try_again(m)
     },
@@ -260,7 +260,7 @@ type Around {
 proc around(ref m: Model, id: i64, done: Bool) -> Around {
   loop (
     i: i64 = 0, before: i64 = 0, after: i64 = 0, seen: Bool = false,
-    ghost lo: Eq(Bool, 0 <= i, true) = auto
+    ghost lo: Eq(Bool, 0 <= i, true)
   ) -> Around {
     if i < vec.len(Job, m.board.jobs) with hi {
       let here = vec.at(Job, m.board.jobs, i, lo, hi).id;
@@ -268,7 +268,7 @@ proc around(ref m: Model, id: i64, done: Bool) -> Around {
         break(Around.around(before, after, here))
       } else {
         if here == id {
-          continue(i + 1, before, after, true, auto)
+          continue(i + 1, before, after, true)
         } else {
           let is_done = vec.at(Job, m.board.jobs, i, lo, hi).done;
           let same_list = if done { is_done } else { if is_done { false } else { true } };
@@ -279,12 +279,12 @@ proc around(ref m: Model, id: i64, done: Bool) -> Around {
           };
           if shown {
             if seen {
-              continue(i + 1, before, here, seen, auto)
+              continue(i + 1, before, here, seen)
             } else {
-              continue(i + 1, here, after, seen, auto)
+              continue(i + 1, here, after, seen)
             }
           } else {
-            continue(i + 1, before, after, seen, auto)
+            continue(i + 1, before, after, seen)
           }
         }
       }
@@ -344,7 +344,7 @@ proc add_job(m: Model) -> ui.Step(Model, Msg) {
       ui.focus(Model, Msg, same(set_entry(m, e)), "new-title")
     },
     ok(j) => if board.most() <= vec.len(Job, m.board.jobs) {
-      job.free(j);
+      Job.free(j);
       let e = Entry.entry(Str.clone(m.entry.title), Str.clone(m.entry.who), board.no_room());
       same(set_entry(m, e))
     } else {
@@ -431,7 +431,7 @@ proc remove_job(m: Model, id: i64) -> ui.Step(Model, Msg) {
         0
       };
       let back = json.put_int(
-        json.put(change.named("add"), "job", job.write(vec.at(Job, m.board.jobs, i, lo, hi))),
+        json.put(change.named("add"), "job", Job.to_json(vec.at(Job, m.board.jobs, i, lo, hi))),
         "before", next
       );
       let a = around(m, id, is_done(m, id));
@@ -494,9 +494,9 @@ proc take_kept(m: Model, ref text: Str) -> ui.Step(Model, Msg) {
     ok(v) => {
       let old = json.as_items(Str, v, fn(ref x: json.Value) => json.as_str(x, ""));
       json.free(v);
-      let m = loop (i: i64 = 0, m: Model = m, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> Model {
+      let m = loop (i: i64 = 0, m: Model = m, ghost lo: Eq(Bool, 0 <= i, true)) -> Model {
         if i < vec.len(Str, old) with hi {
-          continue(i + 1, make(m, Str.clone(vec.at(Str, old, i, lo, hi))), auto)
+          continue(i + 1, make(m, Str.clone(vec.at(Str, old, i, lo, hi))))
         } else {
           break(m)
         }
@@ -590,8 +590,6 @@ export proc page.step(p: ui.Page(Model, Msg), event: Str) -> ui.Page(Model, Msg)
   ui.step(Model, Msg, p, event, update, view)
 }
 
-export proc page.stop(p: ui.Page(Model, Msg)) -> Unit {
-  ui.stop(Model, Msg, p, fn(m: Model) => model.free(m))
-}
+export proc page.stop(p: ui.Page(Model, Msg)) -> Unit { ui.stop(Model, Msg, p, Model.free) }
 
 proc main() -> i64 { 0 }

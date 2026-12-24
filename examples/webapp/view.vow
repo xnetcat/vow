@@ -7,24 +7,24 @@ import "jobs.vow";
 // What is typed into a form, and what is wrong with it.
 type Entry : Own {
   entry(title: Str, who: Str, problem: Str),
-}
+} derive (free, json)
 
 // Which jobs are shown: those with `find` in them, and those of `who`: "" everyone's, " " those of nobody.
 type Filter : Own {
   filter(find: Str, who: Str),
-}
+} derive (free)
 
 // What the page has not told the server yet: changes as JSON, the oldest first. `sending`: the oldest is on its way.
 // `failing`: the server did not answer the last time. Its new jobs get the numbers `seat * 4096 + made`: the server
 // gives every page another seat, so no two pages make the same number.
 type Net : Own {
   net(unsent: vec.Vec(Str), sending: Bool, failing: Bool, seat: i64, made: i64),
-}
+} derive (free)
 
 // The last thing that happened, in words, and the change that takes it back, as JSON, or "".
 type Note : Own {
   note(text: Str, undo: Str),
-}
+} derive (free)
 
 // The job that is dragged, and the one that it is over; 0 for none.
 type Drag {
@@ -36,7 +36,7 @@ type Model : Own {
     board: Board, entry: Entry, editing: i64, edit: Entry, filter: Filter, net: Net, note: Note,
     drag: Drag
   ),
-}
+} derive (free)
 
 type Msg {
   none,
@@ -77,51 +77,6 @@ type Msg {
 
 fn entry.empty() -> Entry { Entry.entry("", "", "") }
 
-fn entry.free(e: Entry) -> Unit {
-  match e {
-    entry(title, who, problem) => {
-      Str.drop(title);
-      Str.drop(who);
-      Str.drop(problem)
-    },
-  }
-}
-
-fn filter.free(f: Filter) -> Unit {
-  match f {
-    filter(find, who) => {
-      Str.drop(find);
-      Str.drop(who)
-    },
-  }
-}
-
-fn note.free(n: Note) -> Unit {
-  match n {
-    note(text, undo) => {
-      Str.drop(text);
-      Str.drop(undo)
-    },
-  }
-}
-
-fn net.free(n: Net) -> Unit {
-  match n { net(unsent, sending, failing, seat, made) => json.free_names(unsent) }
-}
-
-fn model.free(m: Model) -> Unit {
-  match m {
-    model(board, entry, editing, edit, filter, net, note, drag) => {
-      board.free(board);
-      entry.free(entry);
-      entry.free(edit);
-      filter.free(filter);
-      net.free(net);
-      note.free(note)
-    },
-  }
-}
-
 // The first state of a page, the same on both sides.
 fn model.first(board: Board, seat: i64, filter: Filter, entry: Entry) -> Model {
   Model.model(
@@ -154,41 +109,26 @@ proc filter.url(ref f: Filter) -> Str {
 }
 
 // The data that goes with the page: what `model.of` makes the same state of again.
+type Start : Own {
+  start(seat: i64, board: Board, entry: Entry),
+} derive (free, json)
+
 proc model.data(ref m: Model) -> Str {
-  let v = json.put(json.put_int(json.object(), "seat", m.net.seat), "board", board.write(m.board));
-  let e = json.put_str(
-    json.put_str(json.object(), "title", Str.clone(m.entry.title)), "who", Str.clone(m.entry.who)
+  let v = json.put(
+    json.put_int(json.object(), "seat", m.net.seat), "board", Board.to_json(m.board)
   );
-  json.to_str(json.put(v, "entry", json.put_str(e, "problem", Str.clone(m.entry.problem))))
+  json.to_str(json.put(v, "entry", Entry.to_json(m.entry)))
 }
 
 proc model.of(ref data: Str, ref url: Str) -> Model {
-  let v = match json.parse(data) {
-    ok(v) => v,
-    error(e) => json.Value.null,
-  };
-  let board = match json.member(board.Read, v, "board", fn(ref x: json.Value) => board.read(x)) {
-    none => board.empty(),
-    some(r) => match r {
-      ok(b) => b,
-      failed(why) => {
-        Str.drop(why);
-        board.empty()
-      },
+  let start = match json.read(Start, data, Start.from_json) {
+    ok(start) => start,
+    error(why) => {
+      Str.drop(why);
+      Start.start(0, board.empty(), entry.empty())
     },
   };
-  let entry = match json.member(
-    Entry, v, "entry",
-    fn(ref x: json.Value) => Entry.entry(
-      json.str(x, "title", ""), json.str(x, "who", ""), json.str(x, "problem", "")
-    ),
-  ) {
-    none => entry.empty(),
-    some(e) => e,
-  };
-  let seat = json.int(v, "seat", 0);
-  json.free(v);
-  model.first(board, seat, filter.of(url), entry)
+  match start { start(seat, board, entry) => model.first(board, seat, filter.of(url), entry) }
 }
 
 // ----- Which jobs are shown -----
@@ -223,9 +163,9 @@ proc filter.shows(ref f: Filter, ref j: Job) -> Bool {
 }
 
 proc has_name(ref names: vec.Vec(Str), ref name: Str) -> Bool {
-  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> Bool {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
     if i < vec.len(Str, names) with hi {
-      if Str.eq(vec.at(Str, names, i, lo, hi), name) { break(true) } else { continue(i + 1, auto) }
+      if Str.eq(vec.at(Str, names, i, lo, hi), name) { break(true) } else { continue(i + 1) }
     } else {
       break(false)
     }
@@ -235,7 +175,7 @@ proc has_name(ref names: vec.Vec(Str), ref name: Str) -> Bool {
 // Everyone who has a job, in the order of the jobs.
 proc board.crew(ref b: Board) -> vec.Vec(Str) {
   loop (
-    i: i64 = 0, names: vec.Vec(Str) = vec.new(Str), ghost lo: Eq(Bool, 0 <= i, true) = auto
+    i: i64 = 0, names: vec.Vec(Str) = vec.new(Str), ghost lo: Eq(Bool, 0 <= i, true)
   ) -> vec.Vec(Str) {
     if i < vec.len(Job, b.jobs) with hi {
       let new = if Str.len(vec.at(Job, b.jobs, i, lo, hi).who) == 0 {
@@ -250,7 +190,6 @@ proc board.crew(ref b: Board) -> vec.Vec(Str) {
         } else {
           names
         },
-        auto
       )
     } else {
       break(names)
@@ -349,7 +288,7 @@ proc show_filter(ref f: Filter, ref b: Board) -> html.Node(Msg) {
   let select = add(add(select, choice("", "Everyone", f.who)), choice(" ", "Nobody yet", f.who));
   let crew = board.crew(b);
   let select = loop (
-    i: i64 = 0, select: html.Node(Msg) = select, ghost lo: Eq(Bool, 0 <= i, true) = auto
+    i: i64 = 0, select: html.Node(Msg) = select, ghost lo: Eq(Bool, 0 <= i, true)
   ) -> html.Node(Msg) {
     if i < vec.len(Str, crew) with hi {
       continue(
@@ -360,7 +299,6 @@ proc show_filter(ref f: Filter, ref b: Board) -> html.Node(Msg) {
             Str.clone(vec.at(Str, crew, i, lo, hi)), Str.clone(vec.at(Str, crew, i, lo, hi)), f.who
           ),
         ),
-        auto
       )
     } else {
       break(select)
@@ -476,7 +414,7 @@ proc show_jobs(ref m: Model, list: html.Node(Msg), done: Bool) -> Shown {
   let from = board.find(m.board, held);
   loop (
     i: i64 = 0, list: html.Node(Msg) = list, count: i64 = 0, all: i64 = 0,
-    ghost lo: Eq(Bool, 0 <= i, true) = auto
+    ghost lo: Eq(Bool, 0 <= i, true)
   ) -> Shown {
     if i < vec.len(Job, m.board.jobs) with hi {
       let is_done = vec.at(Job, m.board.jobs, i, lo, hi).done;
@@ -496,12 +434,12 @@ proc show_jobs(ref m: Model, list: html.Node(Msg), done: Bool) -> Shown {
               vec.at(Job, m.board.jobs, i, lo, hi), if done { 0 } else { all + 1 }, held == id, mark
             )
           };
-          continue(i + 1, add(list, row), count + 1, all + 1, auto)
+          continue(i + 1, add(list, row), count + 1, all + 1)
         } else {
-          continue(i + 1, list, count, all + 1, auto)
+          continue(i + 1, list, count, all + 1)
         }
       } else {
-        continue(i + 1, list, count, all, auto)
+        continue(i + 1, list, count, all)
       }
     } else {
       break(Shown.shown(list, count, all))

@@ -43,14 +43,11 @@ fn check_samples(name: &str, text: &str) -> (usize, usize) {
                 if body.contains("proc main()") {
                     let exe = dir.path(&format!("sample{n}"));
                     let b = vow(&["build", s(&file), "--target", native(), "-o", s(&exe)]);
-                    // Where there are no threads, a sample that needs them builds for where they are.
-                    let runs = !b.stderr.contains("E3050") || threads();
-                    let b = if runs { b } else { vow(&["build", s(&file), "--target", "linux-x86_64", "-o", s(&exe)]) };
                     assert_eq!(b.status, Some(0), "sample at line {line} does not build:\n{}", b.stderr);
                     let wasm = dir.path(&format!("sample{n}.wasm"));
                     let w = vow(&["build", s(&file), "--target", "wasm", "-o", s(&wasm)]);
                     assert_eq!(w.status, Some(0), "sample at line {line} does not build for wasm:\n{}", w.stderr);
-                    if !runs || body.contains("// not run") {
+                    if body.contains("// not run") {
                         continue;
                     }
                     let run = run_cmd(&mut std::process::Command::new(&exe), std::time::Duration::from_secs(60));
@@ -251,7 +248,7 @@ fn uncommented(line: &str) -> &str {
 /// Every declaration of a standard library file as `(name, header)`: the text up to the
 /// body or `;`, without `builtin`, on one line.
 fn declarations(source: &str) -> Vec<(String, String)> {
-    let code: String = source.lines().map(|l| uncommented(l).to_string() + " ").collect();
+    let code: String = source.lines().map(|l| without_literals(uncommented(l)) + " ").collect();
     let words: Vec<&str> = code.split_whitespace().collect();
     let code = words.join(" ");
     let (mut out, mut depth, mut start, mut body) = (Vec::new(), 0i32, 0, false);
@@ -281,6 +278,26 @@ fn declarations(source: &str) -> Vec<(String, String)> {
             '}' if body && depth == 1000 => (depth, body, start) = (0, false, i + 1),
             '}' => depth -= 1,
             _ => {}
+        }
+    }
+    out
+}
+
+/// `line` with every string and byte literal empty, for the brackets in them.
+fn without_literals(line: &str) -> String {
+    let (mut out, mut quote, mut chars) = (String::new(), None, line.chars());
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(_) if c == '\\' => drop(chars.next()),
+            Some(q) if c != q => {}
+            Some(_) => {
+                quote = None;
+                out.push(c);
+            }
+            None => {
+                quote = matches!(c, '"' | '\'').then_some(c);
+                out.push(c);
+            }
         }
     }
     out

@@ -147,6 +147,15 @@ fn the_layout() {
         ),
         ("proc f()->i64{par  let a=f(),b:i64=f();a+b}", "proc f() -> i64 {\n  par let a = f(), b: i64 = f();\n  a + b\n}\n"),
         ("proc f()->i64{spawn   g(1 , 2);0}", "proc f() -> i64 {\n  spawn g(1, 2);\n  0\n}\n"),
+        (
+            "rec{proc a()->i64{b()} export proc b()->i64{a()}}proc c()->i64{0}",
+            "rec {\n  proc a() -> i64 { b() }\n  export proc b() -> i64 { a() }\n}\nproc c() -> i64 { 0 }\n",
+        ),
+        (
+            "rec {\n// one\n\nproc a() -> i64 { 1 } // two\n\n\n\n// three\nproc b() -> i64 { let x = a(); x }\n// four\n} // five",
+            "rec {\n  // one\n\n  proc a() -> i64 { 1 } // two\n\n  // three\n  proc b() -> i64 {\n    let x = a();\n    x\n  }\n  // four\n} // five\n",
+        ),
+        ("proc f(rec:i64)->i64{match rec{0=>1,_=>rec}}", "proc f(rec: i64) -> i64 {\n  match rec {\n    0 => 1,\n    _ => rec,\n  }\n}\n"),
         ("// only a comment", "// only a comment\n"),
         ("", ""),
         ("fn f()->Str{\"a // not a comment\"} // one", "fn f() -> Str { \"a // not a comment\" } // one\n"),

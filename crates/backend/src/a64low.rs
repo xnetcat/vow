@@ -26,6 +26,7 @@ use crate::float;
 use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, Elem, Fun, Inst, Map, Op, Term, Until, B, NONE, V};
 use crate::mopt::count_uses;
 use crate::ra::{Hint, Machine, Place, Set};
+use crate::vector::arm;
 
 /// What an [`Inst::Arm`] does with its operands `a`, `b`, `c`, `d` (those not named are the
 /// constant 0). All are integers.
@@ -84,7 +85,7 @@ pub(crate) const CALLER_SAVED: Set = 0xFFFF | 0xFF << a64::V0 | 0x7FFF << (a64::
 
 /// Registers as in the procedure call standard, where the first eight integers and the first
 /// eight floats have registers, except that results travel like arguments.
-pub(crate) static ARM64: Machine = Machine { ints: &INTS, floats: &FLOATS, int_args: &INT_ARGS, float_args: &FLOAT_ARGS, arm64: true };
+pub(crate) static ARM64: Machine = Machine { ints: &INTS, floats: &FLOATS, int_args: &INT_ARGS, float_args: &FLOAT_ARGS, arm64: true, saves: false };
 
 // ---------------------------------------------------------------------------------------
 // For the allocator
@@ -92,7 +93,7 @@ pub(crate) static ARM64: Machine = Machine { ints: &INTS, floats: &FLOATS, int_a
 /// The registers that `i` destroys besides that of its result.
 pub(crate) fn clobbers(i: &Inst, calls: &dyn Fn(&Inst) -> Set) -> (Set, Until) {
     match i {
-        Inst::Call { .. } | Inst::Rt { .. } => (calls(i), Until::Clobber),
+        Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } => (calls(i), Until::Clobber),
         _ => (0, Until::Start),
     }
 }
@@ -100,7 +101,7 @@ pub(crate) fn clobbers(i: &Inst, calls: &dyn Fn(&Inst) -> Set) -> (Set, Until) {
 /// The operands of `i`. All are read before the result is written, and only moves take one
 /// from the stack.
 pub(crate) fn operands(i: &Inst, mut f: impl FnMut(Op, Until, bool)) {
-    let moves = matches!(i, Inst::Copy { .. } | Inst::Call { .. } | Inst::Rt { .. });
+    let moves = matches!(i, Inst::Copy { .. } | Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. });
     i.operands(|o, _, _| f(o, Until::Start, moves));
 }
 
@@ -126,6 +127,10 @@ pub(crate) fn hints(f: &Fun, i: &Inst, m: &Machine, mut hint: impl FnMut(Op, Hin
             args.iter().zip(0..).for_each(|(a, r)| at(*a, Place::Reg(r)));
             ret.iter().for_each(|v| at(Op::V(*v), Place::Reg(0)));
         }
+        Inst::Vector { args, rets, .. } => {
+            args.iter().zip(0..).for_each(|(a, r)| at(*a, Place::Reg(r)));
+            rets.iter().zip(arm::results(args.len(), rets.len())).for_each(|(v, r)| at(Op::V(*v), Place::Reg(r)));
+        }
         _ => {}
     }
 }
@@ -140,8 +145,11 @@ pub(crate) fn mem(elem: Elem, class: Class, load: bool) -> Mem {
         (Elem::I16, _) => if load { Mem::Sh } else { Mem::H },
         (Elem::I32, _) => if load { Mem::Sw } else { Mem::W },
         (Elem::F32, _) => Mem::S,
-        (Elem::Word, Class::Int) => Mem::X,
+        // Every `ldr` and `str` of 64 bits at a multiple of 8 is whole, and more is not needed.
+        (Elem::Word | Elem::Shared, Class::Int) => Mem::X,
         (Elem::Word, Class::Float) => Mem::D,
+        (Elem::Word, Class::Pair) | (Elem::Pair, _) => unreachable!("no pairs for this target"),
+        (Elem::Shared, _) => unreachable!("an integer"),
     }
 }
 
@@ -470,7 +478,7 @@ pub(crate) fn legalize(f: &mut Fun) {
                     _ => args.iter_mut().for_each(|a| x.register(a)),
                 },
                 Inst::BinMem { .. } | Inst::FBinMem { .. } | Inst::Update { .. } => unreachable!("only made for x86-64"),
-                Inst::Vector { .. } => unreachable!("no vector instructions for this target"),
+                Inst::Wide { .. } => unreachable!("no pairs for this target"),
                 Inst::Const { .. }
                 | Inst::FConst { .. }
                 | Inst::Copy { .. }
@@ -478,7 +486,8 @@ pub(crate) fn legalize(f: &mut Fun) {
                 | Inst::Own { .. }
                 | Inst::Secret { .. }
                 | Inst::Call { .. }
-                | Inst::Rt { .. } => {}
+                | Inst::Rt { .. }
+                | Inst::Vector { .. } => {}
             }
             x.out.push(i);
         }

@@ -980,6 +980,64 @@ fn a_program_that_prints_nothing_says_why_it_ends() {
     }
 }
 
+/// The same in a thread, which has a stack of its own: with frames that are small, and with the largest
+/// there are, which must not step over what lies below the stack.
+#[test]
+fn a_thread_that_fails_says_why_the_program_ends() {
+    // Slots enough for a frame just under the limit of the back end.
+    const WIDE: i64 = 3_700;
+    let program = |make: &dyn Fn(&mut ProgramBuilder) -> FuncId| {
+        let mut b = ProgramBuilder::new();
+        let fails = make(&mut b);
+        let thread = b.func("thread", &[Ty::I64], Ty::Unit, |fb, a| fb.let_(Ty::I64, call(fails, vec![a[0].clone()]), |_, _| Expr::Unit));
+        let main = b.func("main", &[], Ty::I64, |fb, _| {
+            let wait = prim(PrimOp::Wait, vec![int(64), int(0)]);
+            let two = fb.seq(Expr::Spawn { func: thread, args: vec![int(1)] }, Expr::Spawn { func: thread, args: vec![int(2)] });
+            let both = fb.seq(two, wait);
+            fb.seq(both, int(0))
+        });
+        b.finish(main)
+    };
+    let deeper = |f: FuncId, a: &[Expr]| prim(PrimOp::Xor, vec![call(f, vec![add(a[0].clone(), int(1))]), a[0].clone()]);
+    let small = program(&|b| {
+        let deep = b.declare("deep", &[Ty::I64], Ty::I64);
+        b.define(deep, |_, a| deeper(deep, a));
+        deep
+    });
+    let wide = program(&|b| {
+        let deep = b.declare("deep", &[Ty::I64], Ty::I64);
+        b.define(deep, |fb, a| {
+            let words: Vec<LocalId> = (0..WIDE).map(|_| fb.fresh(Ty::I64)).collect();
+            let sums: Vec<LocalId> = (0..WIDE).map(|_| fb.fresh(Ty::I64)).collect();
+            let mut body = Expr::Local(sums[WIDE as usize - 1]);
+            for i in (0..WIDE as usize).rev() {
+                let before = if i == 0 { int(0) } else { Expr::Local(sums[i - 1]) };
+                body = Expr::Let { local: sums[i], val: Box::new(add(before, Expr::Local(words[i]))), body: Box::new(body) };
+            }
+            for i in (0..WIDE as usize).rev() {
+                body = Expr::Let { local: words[i], val: Box::new(load64(int(8 * i as i64))), body: Box::new(body) };
+            }
+            if_(lt(a[0].clone(), int(0)), body, deeper(deep, a), Ty::I64)
+        });
+        deep
+    });
+    let memory = program(&|b| b.func("grow", &[Ty::I64], Ty::I64, |_, _| mem_grow(int(i64::MAX))));
+    for (name, p, status, message) in [
+        ("small frames", small, None, "stack overflow: the recursion is too deep\n"),
+        ("large frames", wide, None, "stack overflow: the recursion is too deep\n"),
+        ("no memory", memory, Some(134), "out of memory\n"),
+    ] {
+        for mode in NATIVE_MODES {
+            let program = install(&p, mode);
+            for i in 0..10 {
+                let got = output(&mut Command::new(&program.0));
+                assert_eq!(String::from_utf8_lossy(&got.stderr), message, "{name} {mode:?} run {i}");
+                assert_eq!((got.status.code(), got.stdout.len()), (status, 0), "{name} {mode:?} run {i}");
+            }
+        }
+    }
+}
+
 /// A reader that went away ends a program that prints with status 1 and nothing said, whatever
 /// else the program can do: not with `SIGPIPE`, which a shell shows as 141.
 #[test]

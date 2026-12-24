@@ -24,6 +24,8 @@ import "std/text.vow";
 import "std/vec.vow";
 import "std/option.vow";
 import "std/float.vow";
+import "std/list.vow";
+import "std/map.vow";
 
 // A JSON value. The members of an object are in the order in which they were written: `names[i]` belongs to
 // `values[i]`. A name that comes twice is there twice, and looking for it finds the last one.
@@ -539,4 +541,164 @@ proc json.to_str(v: json.Value) -> Str {
   let out = json.push("", v);
   json.free(v);
   out
+}
+
+// ----- Values of a program: what `derive (json)` calls (LANGUAGE.md 5.8) -----
+//
+// `T.to_json(x)` makes a value and `T.from_json(v)` reads one. A type with one constructor is an object with its
+// fields. With several, a constructor without fields is its name as a string, and any other one is an object with
+// one member, `{"circle": {"r": 1.5}}`. `option` is the value or `null`, a vector or list a list, a `map.Map` an object.
+
+// What was read from a value, or why it does not fit, with the way to the place: `.users[3].age: a whole number is expected`.
+type json.As(T: Own) : Own { ok(value: T), error(why: Str) }
+
+// A step on the way to what is wrong: a member, or an element.
+fn json.within(step: Str, why: Str) -> Str {
+  // Further steps follow at once, and the reason after a colon.
+  let sep = if 0 < Str.len(why) {
+    if Str.byte(why, 0) == '.' || Str.byte(why, 0) == '[' { "" } else { ": " }
+  } else { "" };
+  let r = std.append(step, sep);
+  std.append(r, why)
+}
+
+fn json.expected(ghost T: Own, what: Str) -> json.As(T) { json.As.error(T, Str.concat(what, " is expected")) }
+
+// What `read` makes of the member `name` of `v`. One that is missing is read as `null`, so that an `option` may be left out.
+proc json.field(ghost T: Own, ref v: json.Value, ref name: Str, read: proc(ref v: json.Value) -> json.As(T)) -> json.As(T) {
+  match v {
+    object(names, values) => {
+      let i = json.find_from(names, name, vec.len(Str, names));
+      if 0 <= i && i < vec.len(json.Value, values) {
+        match read(vec.at(json.Value, values, i)) {
+          ok(x) => json.As.ok(T, x),
+          error(why) => json.As.error(T, json.within(Str.concat(".", name), why)),
+        }
+      } else {
+        let none = json.Value.null;
+        let r = read(none);
+        json.free(none);
+        match r {
+          ok(x) => json.As.ok(T, x),
+          error(why) => { Str.drop(why); json.As.error(T, json.within(Str.concat(".", name), "is missing")) },
+        }
+      }
+    },
+    _ => json.expected(T, "an object"),
+  }
+}
+
+fn json.is_text(ref v: json.Value, ref s: Str) -> Bool { match v { text(t) => Str.eq(t, s), _ => false } }
+
+fn json.of_str(ref s: Str) -> json.Value { json.Value.text(Str.clone(s)) }
+
+fn json.read_str(ref v: json.Value) -> json.As(Str) {
+  match v { text(s) => json.As.ok(Str, Str.clone(s)), _ => json.expected(Str, "a string") }
+}
+
+fn json.read_int(ref v: json.Value) -> json.As(i64) { match v { int(n) => json.As.ok(i64, n), _ => json.expected(i64, "a whole number") } }
+
+fn json.read_num(ref v: json.Value) -> json.As(f64) {
+  match v { num(x) => json.As.ok(f64, x), int(n) => json.As.ok(f64, f64.from_i64(n)), _ => json.expected(f64, "a number") }
+}
+
+fn json.read_bool(ref v: json.Value) -> json.As(Bool) { match v { bool(b) => json.As.ok(Bool, b), _ => json.expected(Bool, "`true` or `false`") } }
+
+fn json.read_unit(ref v: json.Value) -> json.As(Unit) { match v { null => json.As.ok(Unit, Unit.unit), _ => json.expected(Unit, "`null`") } }
+
+proc json.of_vec(ghost T: Own, ref v: vec.Vec(T), to: proc(ref x: T) -> json.Value) -> json.Value { json.list_of(T, v, to) }
+
+proc json.read_vec(ghost T: Own, ref v: json.Value, from: proc(ref v: json.Value) -> json.As(T), free: proc(x: T) -> Unit) -> json.As(vec.Vec(T)) {
+  match v {
+    list(items) => {
+      loop (i: i64 = 0, out: vec.Vec(T) = vec.new(T), ghost lo: Eq(Bool, 0 <= i, true)) -> json.As(vec.Vec(T)) {
+        if i < vec.len(json.Value, items) {
+          match from(vec.at(json.Value, items, i)) {
+            ok(x) => continue(i + 1, vec.push(T, out, x)),
+            error(why) => {
+              vec.drain(T, out, free);
+              break(json.As.error(vec.Vec(T), json.within(Str.concat(std.push_i64("[", i), "]"), why)))
+            },
+          }
+        } else { break(json.As.ok(vec.Vec(T), out)) }
+      }
+    },
+    _ => json.expected(vec.Vec(T), "a list"),
+  }
+}
+
+proc json.of_list_onto(ghost T: Own, ref l: list.List(T), to: proc(ref x: T) -> json.Value, out: vec.Vec(json.Value)) -> json.Value {
+  match l { nil => json.Value.list(out), cons(x, l) => json.of_list_onto(T, l, to, vec.push(json.Value, out, to(x))) }
+}
+
+proc json.of_list(ghost T: Own, ref l: list.List(T), to: proc(ref x: T) -> json.Value) -> json.Value { json.of_list_onto(T, l, to, vec.new(json.Value)) }
+
+proc json.read_list(ghost T: Own, ref v: json.Value, from: proc(ref v: json.Value) -> json.As(T), free: proc(x: T) -> Unit) -> json.As(list.List(T)) {
+  match json.read_vec(T, v, from, free) {
+    ok(items) => json.As.ok(list.List(T), list.of_vec(T, items)),
+    error(why) => json.As.error(list.List(T), why),
+  }
+}
+
+proc json.of_option(ghost T: Type, o: option.Option(T), to: proc(x: T) -> json.Value) -> json.Value { match o { none => json.Value.null, some(x) => to(x) } }
+
+proc json.read_option(ghost T: Type, ref v: json.Value, from: proc(ref v: json.Value) -> json.As(T)) -> json.As(option.Option(T)) {
+  if json.is_null(v) { json.As.ok(option.Option(T), option.Option.none(T)) }
+  else { match from(v) { ok(x) => json.As.ok(option.Option(T), option.Option.some(T, x)), error(why) => json.As.error(option.Option(T), why) } }
+}
+
+proc json.of_owned(ghost T: Own, ref o: option.Owned(T), to: proc(ref x: T) -> json.Value) -> json.Value { match o { none => json.Value.null, some(x) => to(x) } }
+
+proc json.read_owned(ghost T: Own, ref v: json.Value, from: proc(ref v: json.Value) -> json.As(T), free: proc(x: T) -> Unit) -> json.As(option.Owned(T)) {
+  if json.is_null(v) { json.As.ok(option.Owned(T), option.Owned.none(T)) }
+  else { match from(v) { ok(x) => json.As.ok(option.Owned(T), option.Owned.some(T, x)), error(why) => json.As.error(option.Owned(T), why) } }
+}
+
+proc json.of_map(ghost V: Own, ref m: map.Map(V), to: proc(ref x: V) -> json.Value) -> json.Value {
+  loop (i: i64 = 0, out: json.Value = json.object(), ghost lo: Eq(Bool, 0 <= i, true)) -> json.Value {
+    if i < vec.len(Str, m.keys) && i < vec.len(V, m.values) {
+      let x = to(vec.at(V, m.values, i));
+      continue(i + 1, json.put(out, Str.clone(vec.at(Str, m.keys, i)), x))
+    } else { break(out) }
+  }
+}
+
+// Of a name that comes twice, the last one counts.
+proc json.read_map(ghost V: Own, ref v: json.Value, from: proc(ref v: json.Value) -> json.As(V), free: proc(x: V) -> Unit) -> json.As(map.Map(V)) {
+  match v {
+    object(names, values) => {
+      loop (i: i64 = 0, out: map.Map(V) = map.new(V), ghost lo: Eq(Bool, 0 <= i, true)) -> json.As(map.Map(V)) {
+        if i < vec.len(Str, names) && i < vec.len(json.Value, values) {
+          match from(vec.at(json.Value, values, i)) {
+            ok(x) => match map.insert(V, out, Str.clone(vec.at(Str, names, i)), x) {
+              fresh(m) => continue(i + 1, m),
+              replaced(m, old) => { free(old); continue(i + 1, m) },
+            },
+            error(why) => {
+              map.drain(V, out, free);
+              break(json.As.error(map.Map(V), json.within(Str.concat(".", vec.at(Str, names, i)), why)))
+            },
+          }
+        } else { break(json.As.ok(map.Map(V), out)) }
+      }
+    },
+    _ => json.expected(map.Map(V), "an object"),
+  }
+}
+
+// The text of `x`, and `x` from a text: `json.write(User, u, User.to_json)`, `json.read(User, s, User.from_json)`.
+proc json.write(ghost T: Own, ref x: T, to: proc(ref x: T) -> json.Value) -> Str { json.to_str(to(x)) }
+
+proc json.read(ghost T: Own, ref s: Str, from: proc(ref v: json.Value) -> json.As(T)) -> json.As(T) {
+  match json.parse(s) {
+    ok(v) => {
+      let r = from(v);
+      json.free(v);
+      match r {
+        ok(x) => json.As.ok(T, x),
+        error(why) => json.As.error(T, why),
+      }
+    },
+    error(e) => json.As.error(T, json.message(s, e)),
+  }
 }

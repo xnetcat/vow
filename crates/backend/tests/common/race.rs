@@ -58,7 +58,7 @@ pub struct Module {
     imports: Vec<(String, usize, usize)>,
     /// Imported globals, then the others with their values.
     imported_globals: Vec<String>,
-    globals: Vec<u64>,
+    globals: Vec<u128>,
     functions: Vec<Function>,
     exports: HashMap<String, u32>,
     start: Option<u32>,
@@ -183,10 +183,13 @@ impl Module {
                         s.byte();
                         s.byte();
                         let value = match s.byte() {
-                            0x41 => s.sleb() as u32 as u64,
-                            0x42 => s.sleb() as u64,
-                            0x43 => (0..4).fold(0, |x, i| x | u64::from(s.byte()) << (8 * i)),
-                            0x44 => (0..8).fold(0, |x, i| x | u64::from(s.byte()) << (8 * i)),
+                            0x41 => s.sleb() as u32 as u128,
+                            0x42 => s.sleb() as u64 as u128,
+                            op @ (0x43 | 0x44) => (0..if op == 0x43 { 4 } else { 8 }).fold(0, |x, i| x | u128::from(s.byte()) << (8 * i)),
+                            0xFD => {
+                                assert_eq!(s.byte(), 0x0C);
+                                (0..16).fold(0, |x, i| x | u128::from(s.byte()) << (8 * i))
+                            }
                             op => panic!("a global with {op:#x}"),
                         };
                         assert_eq!(s.byte(), 0x0B);
@@ -461,7 +464,7 @@ struct Thread {
     /// A number of 64 bits or less is in the low bits, with zeros above.
     stack: Vec<u128>,
     labels: Vec<Label>,
-    globals: Vec<u64>,
+    globals: Vec<u128>,
     /// How much of each thread happened before what this one does next.
     clock: Vec<u32>,
     /// What to call after the start function.
@@ -644,10 +647,10 @@ impl<'m> Machine<'m> {
 
     fn instance(&mut self, entry: (u32, Vec<u64>), sleeps: bool, returns: bool) {
         let imported = self.module.imported_globals.iter().map(|name| match name.as_str() {
-            "vow.sleeps" => sleeps as u64,
+            "vow.sleeps" => sleeps as u128,
             "vow.processors" => self.host.processors.into(),
-            "vow.secret0" => vow_backend::DEFAULT_SECRET[0] as u64,
-            "vow.secret1" => vow_backend::DEFAULT_SECRET[1] as u64,
+            "vow.secret0" => u128::from(vow_backend::DEFAULT_SECRET[0] as u64),
+            "vow.secret1" => u128::from(vow_backend::DEFAULT_SECRET[1] as u64),
             name => panic!("no global {name} here"),
         });
         let globals = imported.chain(self.module.globals.iter().copied()).collect();
@@ -971,8 +974,8 @@ impl<'m> Machine<'m> {
             0x20 => x.stack.push(x.stack[locals + i.a as usize]),
             0x21 => x.stack[locals + i.a as usize] = x.stack.pop().unwrap(),
             0x22 => x.stack[locals + i.a as usize] = *x.stack.last().unwrap(),
-            0x23 => push!(x.globals[i.a as usize]),
-            0x24 => x.globals[i.a as usize] = pop!(),
+            0x23 => x.stack.push(x.globals[i.a as usize]),
+            0x24 => x.globals[i.a as usize] = x.stack.pop().unwrap(),
             0x28..=0x35 => {
                 let n = match i.op {
                     0x28 | 0x2A | 0x34 | 0x35 => 4,
@@ -1238,7 +1241,7 @@ impl<'m> Machine<'m> {
         Ok(true)
     }
 
-    /// An instruction of `simd128`: those that `vector/wasm.rs` writes.
+    /// An instruction of `simd128`: those that `vector/wasm.rs` and `wasmopt.rs` write.
     fn vector_step(&mut self, t: usize, i: Ins) -> Step<()> {
         let op = i.op & 0xFF;
         // How many bytes it reads or writes.
@@ -1288,8 +1291,16 @@ impl<'m> Machine<'m> {
                 let x = pop() as u64;
                 lanes(8 << (op - 0x0F), |_| x)
             }
-            0x15 | 0x16 | 0x18 | 0x19 | 0x1B | 0x1D => {
-                let w = [8, 8, 0, 16, 16, 0, 32, 0, 64][op as usize - 0x15];
+            0x14 => {
+                let x = pop() as u64;
+                lanes(64, |_| x)
+            }
+            0x1E | 0x22 => {
+                let (x, v) = (pop(), pop());
+                v & !(low(64) << (64 * i.a)) | (x & low(64)) << (64 * i.a)
+            }
+            0x15 | 0x16 | 0x18 | 0x19 | 0x1B | 0x1D | 0x21 => {
+                let w = [8, 8, 0, 16, 16, 0, 32, 0, 64, 0, 0, 0, 64][op as usize - 0x15];
                 let x = lane(pop(), w, i.a);
                 u128::from(if matches!(op, 0x15 | 0x18) { signed(x, w) as u32 as u64 } else { x })
             }
@@ -1337,6 +1348,8 @@ impl<'m> Machine<'m> {
                     bits(y, w)
                 })
             }
+            0xEC => each(64, pop(), 0, |x, _, _| x & !(1 << 63)),
+            0xED => each(64, pop(), 0, |x, _, _| x ^ 1 << 63),
             0xE3 | 0xEF => {
                 let w = if op == 0xE3 { 32 } else { 64 };
                 each(w, pop(), 0, |x, _, _| if w == 32 { f32::from_bits(x as u32).sqrt().to_bits().into() } else { f64::from_bits(x).sqrt().to_bits() })

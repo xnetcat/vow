@@ -1,13 +1,13 @@
 # How threads share the runtime
 
 The trusted code that the rules of [`../THREADS.md`](../THREADS.md) rely on: the runtime
-(`crates/backend/src/x86par.rs`, and `wasmpar.rs` for WebAssembly), the allocator (`crates/lower/src/rt/shared.rs`) and channels
+(`crates/backend/src/x86par.rs`; `a64par.rs`, which does the same on ARM64 Linux and macOS; and `wasmpar.rs` for WebAssembly), the allocator (`crates/lower/src/rt/shared.rs`) and channels
 (`crates/lower/src/rt/chan.rs`). Each of the files begins with the details; this is the whole. A program that
 reaches no `par let` with two calls worth it, no `spawn` and no channel has none of it:
 its machine code is the one it had before threads existed.
 
 **The pool.** The first `par let` that offers a call to other threads starts one thread for each processor the process may use
-(`sched_getaffinity`) less one. The thread that reaches a `par let` puts all calls but the first on a list of its own, makes the first call,
+(`sched_getaffinity`; on macOS, that are on) less one. The thread that reaches a `par let` puts all calls but the first on a list of its own, makes the first call,
 and takes the others back from the end of its list, one by one; a thread that has nothing to do takes them from the
 beginning of anybody's list. When a call was taken, the owner waits for its result, and meanwhile helps the
 thread that took it: it runs a call that is part of the one it waits for, and never another one. So a stack is
@@ -32,6 +32,8 @@ atomic and a full barrier; all processors see stores in one order. (Intel SDM vo
 | a thread falls asleep while another offers something | `lock add` on both sides, each followed by a look at what the other wrote | | store then load is the one order that x86-64 does not keep by itself, and the barrier between them does: one of the two sees the other |
 | an event of a channel | the number changes under the lock, then `futex` wakes | `futex` compares the number with the one seen under the lock, and sleeps, in one step for the kernel | whoever saw the old state saw the old number, so it either does not fall asleep or is woken |
 
+On ARM64 none of that comes by itself: [`arm64.md`](arm64.md#threads) has the same table with the order of each access.
+
 **Atomic operations in WebAssembly.** The engine may run on any processor, such as one that shows the stores of a thread to the others
 in another order. So a module may rely only on what the threads proposal promises: all atomic instructions happen in one order,
 and when an atomic read sees what an atomic write of the same size wrote, everything that the writing thread did before is
@@ -54,7 +56,10 @@ read whole. So every row is an atomic write that an atomic read sees, with the p
 
 The rows with the event, the header and the store are words that are read without the lock under which they are written. The runtime
 library accesses them with `LoadWord` and `StoreWord` of the IR. On x86-64 those are the `mov` that was there before, since a plain load and
-store of an aligned word are whole and ordered; in WebAssembly they are atomic.
+store of an aligned word are whole and ordered; in WebAssembly they are atomic. An access of 16 bytes has no such promise on any
+processor, so the optimiser has a kind of access of its own for these words (`Elem::Shared` in `mir.rs`): it is
+never half of a pair (`slp.rs`) or part of a vector loop, no store before it is left out because of one behind it, and no pair
+is made of accesses on both sides of it.
 
 The optimiser treats every such operation, and a `Par` and a `Spawn`, as one that may read and
 write all memory: no load or store moves across it, and nothing that was read before is
@@ -79,7 +84,7 @@ then print it. The buffer is written before anything that may wait, as without t
 **The end.** `main` returning, memory running out, a stack that overflows and an abort end the process with all its threads
 (`exit_group`), from whichever thread. The one that does it takes the lock of the output, writes what is held back,
 and never gives the lock back, so that it is written once and nothing comes after it. Every stack has
-the size of the first one, a page below it that cannot be touched, and a second stack for the
+the size of the first one (on ARM64 at most 256 MiB), a page below it that cannot be touched (128 KiB on ARM64), and a second stack for the
 handler that reports the overflow.
 
 **In WebAssembly** the same runtime is written again in `wasmpar.rs`, which begins with the details. What is different:

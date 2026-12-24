@@ -32,6 +32,7 @@ pub const V1_FIXTURES: &[(&str, &[&str])] = &[
     ("array_max.vow", &[include_str!("../../../syntax/tests/fixtures/v1/array_max.vow")]),
     ("array_sum.vow", &[include_str!("../../../syntax/tests/fixtures/v1/array_sum.vow")]),
     ("countdown.vow", &[include_str!("../../../syntax/tests/fixtures/v1/countdown.vow")]),
+    ("group.vow", &[include_str!("../../../syntax/tests/fixtures/v1/group.vow")]),
     ("host.vow", &[include_str!("../../../syntax/tests/fixtures/v1/host.vow")]),
     ("invariant.vow", &[include_str!("../../../syntax/tests/fixtures/v1/invariant.vow")]),
     ("list.vow", &[include_str!("../../../syntax/tests/fixtures/v1/list.vow")]),
@@ -120,7 +121,7 @@ pub fn run(env: &mut CachedEnv, decls: &[Decl]) -> Vec<Out> {
 
 /// Every global name a declaration introduces.
 pub fn names_of(d: &Decl) -> Vec<Name> {
-    let mut v = vec![d.name().clone()];
+    let mut v: Vec<Name> = d.names().cloned().collect();
     match d {
         Decl::Data(dd) => v.extend(dd.ctors.iter().map(|c| Name::from(format!("{}.{}", dd.name, c.name)))),
         Decl::Fn(f) if f.decreases.is_some() => v.push(format!("{}.unfold", f.name).into()),
@@ -162,6 +163,7 @@ pub fn pretty_decl(d: &Decl) -> String {
             }
             line(&f.body, &names);
         }
+        Decl::Rec(r) => return r.members().map(|f| pretty_decl(&Decl::Fn(f.clone()))).collect(),
         Decl::Axiom(a) => line(&a.ty, &names),
         Decl::Extern(e) => {
             for p in &e.params {

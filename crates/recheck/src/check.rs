@@ -548,7 +548,7 @@ impl<'g> Checker<'g> {
         let (h, dargs) = spine(&w);
         let decl = match &*h {
             Term::Global { name, .. } => match self.kind(name) {
-                Some(Kind::Data(d)) if d.params.len() == dargs.len() => d.clone(),
+                Some(Kind::Data { decl, .. }) if decl.params.len() == dargs.len() => decl.clone(),
                 _ => return err(E_NOT_DATA, scrut.span(), "the scrutinee's type is not a data type"),
             },
             _ => return err(E_NOT_DATA, scrut.span(), "the scrutinee's type is not a data type"),
@@ -897,12 +897,12 @@ pub(crate) fn has_hole(d: &Decl) -> bool {
     let params = |ps: &[vow_core::Param], f: &mut dyn FnMut(&Term) -> bool| ps.iter().any(|p| any_node(&p.ty, f));
     match d {
         Decl::Data(d) => params(&d.params, is_hole) || d.ctors.iter().any(|c| params(&c.fields, is_hole)),
-        Decl::Fn(f) => {
+        Decl::Fn(_) | Decl::Rec(_) => d.fns().any(|f| {
             params(&f.params, is_hole)
                 || any_node(&f.ret, is_hole)
                 || any_node(&f.body, is_hole)
                 || f.decreases.as_ref().is_some_and(|m| any_node(m, is_hole))
-        }
+        }),
         Decl::Axiom(a) => any_node(&a.ty, is_hole),
         Decl::Extern(e) => params(&e.params, is_hole) || any_node(&e.ret, is_hole),
         Decl::TypeConst(c) => params(&c.params, is_hole),

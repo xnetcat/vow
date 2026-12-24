@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use vow_core::{
     Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Param,
-    Sort, Span, Term, TermRef, TypeConstDecl,
+    RecDecl, Sort, Span, Term, TermRef, TypeConstDecl,
 };
 use vow_kernel::Env;
 
@@ -443,6 +443,15 @@ pub fn func(name: &str, ps: Vec<P>, ret: N, body: N) -> Decl {
 }
 pub fn proc_(name: &str, ps: Vec<P>, ret: N, body: N) -> Decl {
     fn_decl(FnKind::Proc, name, ps, ret, body)
+}
+/// A group `rec { .. }` of functions, which need not be procs.
+pub fn rec_(members: Vec<Decl>) -> Decl {
+    let mut fns = members.into_iter().map(|d| match d {
+        Decl::Fn(f) => f,
+        other => panic!("not a function: {other:?}"),
+    });
+    let first = fns.next().expect("a member");
+    Decl::Rec(RecDecl { first, rest: fns.collect(), span: Span::NONE })
 }
 pub fn axiom(name: &str, t: N) -> Decl {
     Decl::Axiom(AxiomDecl { name: name.into(), ty: t.closed(), span: Span::NONE })

@@ -1,0 +1,159 @@
+// Functions that are stored: a table of handlers, a chain of middleware and an event emitter.
+// See docs/LANGUAGE.md 5.7.
+import "std/vec.vow";
+import "std/fun.vow";
+
+type Request : Own { request(path: Str, user: i64) } derive (free)
+type Reply : Own { reply(status: i64, body: Str) }
+
+fn Handler() -> Own { fun.Proc(Request, Reply) }
+
+fn nothing(e: Unit) -> Unit { e }
+proc drop_handler(h: Handler()) -> Unit { fun.drop(Request, Reply, h) }
+
+// ----- Middleware: a handler that holds the next one -----
+
+// Asks `next` only when the user may be here.
+proc only(least: i64, next: Handler()) -> Handler() {
+  fun.new(
+    Handler(), Request, Reply, next, proc(ref next: Handler(), r: Request) => if least <= r.user {
+      fun.call(Request, Reply, next, r)
+    } else {
+      Request.free(r);
+      Reply.reply(403, "not for you")
+    },
+    drop_handler
+  )
+}
+
+// Prints what was asked and what came back.
+proc logged(next: Handler()) -> Handler() {
+  fun.new(
+    Handler(), Request, Reply, next, proc(ref next: Handler(), r: Request) => {
+      io.print_str(r.path);
+      let a = fun.call(Request, Reply, next, r);
+      io.print_str(" -> ");
+      io.print_str(a.body);
+      io.print_str("\n");
+      a
+    },
+    drop_handler
+  )
+}
+
+// ----- A table of handlers -----
+
+type Route : Own { route(path: Str, run: Handler()) }
+
+// Any proc from a request to a reply, as a handler.
+proc handler(run: proc(r: Request) -> Reply) -> Handler() {
+  fun.new(Unit, Request, Reply, Unit.unit, proc(ref e: Unit, r: Request) => run(r), nothing)
+}
+
+proc hello(r: Request) -> Reply {
+  Request.free(r);
+  Reply.reply(200, "hello")
+}
+
+// A handler that owns a string.
+proc text(s: Str) -> Handler() {
+  fun.new(
+    Str, Request, Reply, s, proc(ref s: Str, r: Request) => {
+      Request.free(r);
+      Reply.reply(200, Str.clone(s))
+    },
+    Str.drop
+  )
+}
+
+proc routes() -> vec.Vec(Route) {
+  let v = vec.push(Route, vec.new(Route), Route.route("/", handler(hello)));
+  let v = vec.push(Route, v, Route.route("/about", logged(text("made of functions"))));
+  vec.push(Route, v, Route.route("/admin", logged(only(10, text("secrets")))))
+}
+
+proc answer(ref t: vec.Vec(Route), r: Request) -> Reply {
+  let n = vec.len(Route, t);
+  loop (i: i64 = 0, r: Request = r, ghost lo: Eq(Bool, 0 <= i, true)) -> Reply {
+    if i < n {
+      if Str.eq(vec.at(Route, t, i).path, r.path) {
+        break(fun.call(Request, Reply, vec.at(Route, t, i).run, r))
+      } else {
+        continue(i + 1, r)
+      }
+    } else {
+      Request.free(r);
+      break(Reply.reply(404, "no such page"))
+    }
+  }
+}
+
+proc ask(ref t: vec.Vec(Route), path: Str, user: i64) -> Unit {
+  match answer(t, Request.request(path, user)) {
+    reply(status, body) => {
+      io.print_i64(status);
+      Str.drop(body)
+    },
+  }
+}
+
+// ----- An event emitter -----
+
+// Everybody who wants to hear of a number.
+type Emitter : Own {
+  emitter(all: vec.Vec(fun.Proc(i64, Unit))),
+}
+
+proc on(e: Emitter, f: fun.Proc(i64, Unit)) -> Emitter {
+  match e { emitter(all) => Emitter.emitter(vec.push(fun.Proc(i64, Unit), all, f)) }
+}
+
+proc emit(ref e: Emitter, n: i64) -> Unit {
+  vec.each(
+    fun.Proc(i64, Unit), e.all,
+    proc(i: i64, ref f: fun.Proc(i64, Unit)) => fun.call(i64, Unit, f, n)
+  )
+}
+
+proc print_times(k: i64) -> fun.Proc(i64, Unit) {
+  fun.new(
+    i64, i64, Unit, k, proc(ref k: i64, n: i64) => io.print_i64(n * k), proc(k: i64) => Unit.unit
+  )
+}
+
+// prints: 200
+// prints: /about -> made of functions
+// prints: 200
+// prints: /admin -> not for you
+// prints: 403
+// prints: /admin -> secrets
+// prints: 200
+// prints: 404
+// prints: 5
+// prints: 50
+proc main() -> i64 {
+  let t = routes();
+  ask(t, "/", 1);
+  ask(t, "/about", 1);
+  ask(t, "/admin", 1);
+  ask(t, "/admin", 11);
+  ask(t, "/none", 1);
+  vec.drain(
+    Route, t, proc(r: Route) => {
+      match r {
+        route(path, run) => {
+          Str.drop(path);
+          drop_handler(run)
+        },
+      }
+    },
+  );
+  let e = on(on(Emitter.emitter(vec.new(fun.Proc(i64, Unit))), print_times(1)), print_times(10));
+  emit(e, 5);
+  match e {
+    emitter(all) => vec.drain(
+      fun.Proc(i64, Unit), all, proc(f: fun.Proc(i64, Unit)) => fun.drop(i64, Unit, f)
+    ),
+  }
+  0
+}

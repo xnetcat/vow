@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use vow_core::{Arm, AxiomDecl, CtorDecl, Decl, FnKind, Motive, Mult, Param, Run, Span, Term, TermRef};
+use vow_core::{Arm, AxiomDecl, CtorDecl, Decl, FnDecl, FnKind, Motive, Mult, Param, RecDecl, Run, Span, Term, TermRef};
 use vow_kernel::Env;
 
 // ---------------------------------------------------------------------------------
@@ -227,6 +227,11 @@ fn fuzz_prelude() -> (Env, Vec<Decl>) {
     for n in ["add", "cong", "Nat"] {
         seeds.push(env.decl(n).unwrap().clone());
     }
+    // Not in the environment: the changed group keeps its names.
+    seeds.push(rec_(vec![
+        proc_("ping", vec![p("n", x("i64"))], x("i64"), let_("u", ap(x("pong"), vec![x("n"), refl(x("i64"), x("n"))]), x("u"))),
+        proc_("pong", vec![p("n", x("i64")), gp("h", eq(x("i64"), x("n"), x("n")))], x("i64"), ap(x("ping"), vec![x("n")])),
+    ]));
     (env, seeds)
 }
 
@@ -274,6 +279,22 @@ fn mutate_decl(r: &mut Rng, d: &Decl, name: &str) -> Decl {
                 dd.ctors.push(CtorDecl { name: "extra".into(), fields: vec![Param { mult: rand_mult(r), name: "q".into(), ty: rand_term(r, 3), span: sp() }], span: sp() });
             }
             Decl::Data(dd)
+        }
+        // One member is changed. Now and then the group is left with it alone, or has it twice.
+        Decl::Rec(g) => {
+            let mut members: Vec<FnDecl> = g.members().cloned().collect();
+            let i = r.below(members.len() as u64) as usize;
+            let own = members[i].name.clone();
+            if let Decl::Fn(f) = mutate_decl(r, &Decl::Fn(members[i].clone()), &own) {
+                members[i] = f;
+            }
+            match r.below(12) {
+                0 => members = vec![members.swap_remove(i)],
+                1 => members.push(members[i].clone()),
+                _ => {}
+            }
+            let first = members.remove(0);
+            Decl::Rec(RecDecl { first, rest: members, span: g.span })
         }
         Decl::Axiom(a) => Decl::Axiom(AxiomDecl { name: name.into(), ..a.clone() }),
         other => other.clone(),

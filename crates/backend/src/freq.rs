@@ -15,23 +15,50 @@ const MAX_DEPTH: u32 = 7;
 const RARE: f64 = 1.0 / 8.0;
 /// The same for making room in a container: the loops there run many times.
 const ROOM: f64 = 1.0 / 64.0;
+/// How often the turns of a loop, or some of them, are not for its kernel (`vector.rs`).
+const REST: f64 = 1.0 / 32.0;
 /// How often a branch goes to a block marked `rare` (`vector.rs`) from one that is not.
 const SELDOM: f64 = 1.0 / 64.0;
 
-/// Whether `b` may ask the system for memory. `asks` says it for the functions that come
-/// before this one, which are those it calls, but for some that call each other.
-pub(crate) fn asks(b: &Block, asks: &[bool]) -> bool {
+/// What a function does about memory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Asks {
+    #[default]
+    Never,
+    /// It may ask the system for some.
+    Maybe,
+    /// It makes room, most of the times that it is called: it asks for memory, or may do so,
+    /// and then there is a loop.
+    Room,
+}
+
+/// What `b` does about memory. `asks` says it for the functions that come before this one,
+/// which are those it calls, but for some that call each other.
+fn asks(b: &Block, asks: &[Asks]) -> Asks {
     let calls = |i: &Inst| match i {
         Inst::Call { func, .. } => asks[*func as usize],
-        i => matches!(i, Inst::Rt { f: RtFn::Grow, .. }),
+        Inst::Rt { f: RtFn::Grow, .. } => Asks::Maybe,
+        _ => Asks::Never,
     };
-    b.insts.iter().any(calls) || matches!(b.term, Term::Tail { func, .. } if asks[func as usize])
+    let last = if let Term::Tail { func, .. } = b.term { asks[func as usize] } else { Asks::Never };
+    b.insts.iter().map(calls).fold(last, Asks::max)
+}
+
+/// What `f`, whose blocks run as often as `freq` says, does about memory.
+pub(crate) fn of_function(f: &Fun, cfg: &Cfg, freq: &[u64], asks: &[Asks]) -> Asks {
+    let all = &below(f, cfg, asks)[0];
+    if all.first < all.last && freq[cfg.rpo[all.first as usize] as usize] >= ENTRY as u64 / 4 {
+        return Asks::Room;
+    }
+    if cfg.rpo.iter().any(|b| self::asks(&f.blocks[*b as usize], asks) != Asks::Never) { Asks::Maybe } else { Asks::Never }
 }
 
 /// How often each block runs for `ENTRY` runs of the function, 1 at least: what flows into a
 /// block is divided among the ways out of it, and what flows into a loop leaves it.
-pub(crate) fn frequencies(f: &Fun, cfg: &Cfg, asks: &[bool]) -> Vec<u64> {
-    let mut flow = Flow { f, cfg, below: below(f, cfg, asks), freq: vec![0.0; f.blocks.len()], leave: vec![1.0; cfg.loops.len()] };
+pub(crate) fn frequencies(f: &Fun, cfg: &Cfg, asks: &[Asks]) -> Vec<u64> {
+    let kernel = |b: &Block| b.insts.iter().any(|i| matches!(i, Inst::Vector { .. }));
+    let kernels = f.blocks.iter().map(kernel).collect();
+    let mut flow = Flow { f, cfg, below: below(f, cfg, asks), kernels, freq: vec![0.0; f.blocks.len()], leave: vec![1.0; cfg.loops.len()] };
     // Inner loops first: what they pass on counts for the loops around them.
     for l in (0..cfg.loops.len()).rev() {
         let left = flow.pass(&cfg.loops[l].blocks, l as u32);
@@ -57,6 +84,8 @@ struct Flow<'a> {
     cfg: &'a Cfg,
     /// What comes after each block.
     below: Vec<Below>,
+    /// Which blocks run the kernel of a loop.
+    kernels: Vec<bool>,
     freq: Vec<f64>,
     /// For each loop, what has to be multiplied to the flow over the edges that leave it, so
     /// that it leaves as often as it is entered.
@@ -120,16 +149,21 @@ impl Flow<'_> {
             };
             self.cfg.depth[first as usize] > depth && is_header(self.cfg, first)
         };
-        let work = next.iter().any(|t| enters(*t) && !(plain && copies(*t)));
+        // A test in front of a kernel mostly finds that it can be used, and behind it the loop is what is
+        // left of the turns: a few, or none.
+        let kernel = |b: B| self.kernels[b as usize];
+        let (rest, vectors) = (kernel(b), next.iter().any(|t| kernel(*t)));
+        let work = !rest && !vectors && next.iter().any(|t| enters(*t) && !(plain && copies(*t)));
         let weight = |(i, &to): (usize, &B)| {
             let ends = if ends(&self.f.blocks[to as usize].term) { 0.0 } else { 1.0 };
             let leaves = if stay && leaves(to) { 1.0 / TURNS } else { 1.0 };
-            let rare = if rare == Some(i) { RARE } else { 1.0 };
+            let rare = if rare == Some(i) && !vectors { RARE } else { 1.0 };
             let room = if plain && copies(to) { ROOM } else { 1.0 };
             let skips = if work && !enters(to) { 1.0 / TURNS } else { 1.0 };
+            let single = if vectors && !kernel(to) || rest && enters(to) { REST } else { 1.0 };
             let marked = |b: B| self.f.blocks[b as usize].rare;
             let seldom = if marked(to) && !marked(b) { SELDOM } else { 1.0 };
-            (to, ends * leaves * rare * room * skips * seldom)
+            (to, ends * leaves * rare * room * skips * seldom * single)
         };
         next.iter().enumerate().map(weight).collect()
     }
@@ -151,18 +185,26 @@ struct Below {
 }
 
 /// [`Below`] for each block.
-fn below(f: &Fun, cfg: &Cfg, asks: &[bool]) -> Vec<Below> {
+fn below(f: &Fun, cfg: &Cfg, asks: &[Asks]) -> Vec<Below> {
     let mut below: Vec<Below> = cfg.depth.iter().map(|d| Below { loops: *d, last: 0, grows: NONE, first: NONE }).collect();
     // Each block comes after those that it dominates.
-    for (at, &b) in cfg.rpo.iter().enumerate().skip(1).rev() {
+    for (at, &b) in cfg.rpo.iter().enumerate().rev() {
         let d = &mut below[b as usize];
-        if self::asks(&f.blocks[b as usize], asks) {
-            *d = Below { grows: d.grows.min(cfg.depth[b as usize]), first: at as u32, ..*d };
+        let (depth, asks) = (cfg.depth[b as usize], self::asks(&f.blocks[b as usize], asks));
+        if asks != Asks::Never {
+            *d = Below { grows: d.grows.min(depth), first: at as u32, ..*d };
+        }
+        if asks == Asks::Room {
+            // The loop is in the function that is called.
+            *d = Below { loops: d.loops.max(depth + 1), last: d.last.max(at as u32 + 1), ..*d };
         }
         if is_header(cfg, b) {
             *d = Below { last: d.last.max(at as u32), grows: NONE, first: NONE, ..*d };
         }
         let d = *d;
+        if at == 0 {
+            break;
+        }
         let up = &mut below[cfg.idom[b as usize] as usize];
         *up = Below { loops: up.loops.max(d.loops), last: up.last.max(d.last), grows: up.grows.min(d.grows), first: up.first.min(d.first) };
     }
@@ -173,6 +215,7 @@ fn below(f: &Fun, cfg: &Cfg, asks: &[bool]) -> Vec<Below> {
 mod tests {
     use super::*;
     use crate::mir::{Cc, Cond, Edge, Op};
+    use crate::vector::Kernel;
 
     fn to(b: B) -> Edge {
         Edge { to: b, args: Vec::new() }
@@ -191,9 +234,9 @@ mod tests {
         Term::Ret(Vec::new())
     }
 
-    /// The frequencies of a function with one parameter and blocks that end like this.
-    /// `call`: the block that calls function 0, which asks for memory.
-    fn of(terms: Vec<Term>, call: Option<usize>) -> Vec<u64> {
+    /// The frequencies of a function with one parameter and blocks that end like this, and what it
+    /// does about memory. `call`: the block that calls function 0, which does that.
+    fn with(terms: Vec<Term>, call: Option<usize>, what: Asks) -> (Vec<u64>, Asks) {
         let mut f = Fun::default();
         f.nv = 1;
         f.params = vec![0];
@@ -201,10 +244,16 @@ mod tests {
             let calls = if call == Some(b) { vec![Inst::Call { func: 0, args: Vec::new(), rets: Vec::new() }] } else { Vec::new() };
             f.add_block(Vec::new(), calls, term);
         }
-        let freq = frequencies(&f, &Cfg::new(&f), &[true]);
+        let cfg = Cfg::new(&f);
+        let freq = frequencies(&f, &cfg, &[what]);
         assert_eq!(freq[0], ENTRY as u64);
         assert!(freq.iter().all(|w| *w > 0));
-        freq
+        let asks = of_function(&f, &cfg, &freq, &[what]);
+        (freq, asks)
+    }
+
+    fn of(terms: Vec<Term>, call: Option<usize>) -> Vec<u64> {
+        with(terms, call, Asks::Maybe).0
     }
 
     #[test]
@@ -236,6 +285,26 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_with_a_kernel_is_done_by_it() {
+        // The test for the kernel, the kernel, the loop for the rest and for when it cannot be used, and
+        // what comes after. The test is whether a number is negative, which is rare elsewhere.
+        let terms = [branch(Cc::L, 0, 1, 2), branch(Cc::Ge, 16, 3, 2), branch(Cc::L, 16, 2, 3), ret()];
+        let mut f = Fun::default();
+        f.nv = 1;
+        f.params = vec![0];
+        for (b, term) in terms.into_iter().enumerate() {
+            let kernel = Inst::Vector { kernel: Kernel::nothing().into(), args: Vec::new(), rets: Vec::new() };
+            f.add_block(Vec::new(), if b == 1 { vec![kernel] } else { Vec::new() }, term);
+        }
+        let freq = frequencies(&f, &Cfg::new(&f), &[]);
+        assert!(freq[1] * 32 > freq[0] * 30 && freq[2] < freq[1] && freq[3].abs_diff(freq[0]) <= 1, "{freq:?}");
+        // Without one it is a loop as any other.
+        f.blocks[1].insts.clear();
+        let freq = frequencies(&f, &Cfg::new(&f), &[]);
+        assert!(freq[2] > 4 * freq[0], "{freq:?}");
+    }
+
+    #[test]
     fn making_room_is_rare() {
         // As in `push`: `if len < cap { .. } else { grow; copy in a loop }`, then the rest.
         let push = || vec![branch(Cc::L, 7, 4, 1), jump(2), branch(Cc::L, 7, 3, 4), jump(2), ret()];
@@ -255,5 +324,27 @@ mod tests {
         // The same without asking for memory is any loop behind a test.
         let freq = of(push(), None);
         assert!(freq[1] * 4 > freq[0], "{freq:?}");
+    }
+
+    #[test]
+    fn so_is_calling_what_makes_room() {
+        // `grow; copy in a loop`, on its own or if there is anything to do.
+        let grow = || vec![jump(1), branch(Cc::L, 7, 2, 3), jump(1), ret()];
+        assert_eq!(with(grow(), Some(0), Asks::Maybe).1, Asks::Room);
+        let whole = vec![branch(Cc::L, 7, 4, 1), jump(2), branch(Cc::L, 7, 3, 4), jump(2), ret()];
+        assert_eq!(with(grow(), None, Asks::Maybe).1, Asks::Never);
+        // `push` only does so when there is no room: it may, but calling it is not rare.
+        assert_eq!(with(whole, Some(1), Asks::Maybe).1, Asks::Maybe);
+        // Nor is it room that a function makes after a loop.
+        assert_eq!(with(grow(), Some(3), Asks::Maybe).1, Asks::Maybe);
+        // `if len < cap { .. } else { call }`, then the rest.
+        let push = || vec![branch(Cc::L, 7, 2, 1), jump(3), jump(3), ret()];
+        let (freq, what) = with(push(), Some(1), Asks::Room);
+        assert!(freq[1] * 32 < freq[0] && freq[3].abs_diff(4096) <= 1 && what == Asks::Maybe, "{freq:?} {what:?}");
+        let (freq, _) = with(push(), Some(1), Asks::Maybe);
+        assert_eq!(freq[1] * 2, freq[0]);
+        // Whoever always calls it makes room, too.
+        assert_eq!(with(vec![jump(1), ret()], Some(1), Asks::Room).1, Asks::Room);
+        assert_eq!(with(vec![jump(1), ret()], Some(1), Asks::Maybe).1, Asks::Maybe);
     }
 }

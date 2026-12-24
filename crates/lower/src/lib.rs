@@ -12,7 +12,8 @@
 //!   is a *type parameter*: its argument must be closed and the data type is instantiated
 //!   per list of type arguments. Every other parameter is a *value parameter* and stays
 //!   abstract, so value arguments never affect layout. In a linear (`: Own`) data type, a
-//!   field whose type is the type itself is a pointer to a heap block holding one value.
+//!   field whose type is the type itself, or a data type with it as an argument, is a pointer
+//!   to a heap block holding one value. The value with the field owns the block.
 //! - **Functions** are instantiated the same way: a ghost parameter of a universe or
 //!   function type is substituted by the (closed, normalised) argument of the call; every
 //!   other parameter stays abstract. A `loop` becomes a function of its runtime variables
@@ -34,6 +35,7 @@
 //! - **Memory** is managed by the runtime library in [`rt`] (layouts documented there).
 //! - **Threads**: a `par let` becomes a `Par` and a `spawn` a `Spawn` (see [`par`]).
 //! - **Channels** are blocks that threads share, with a lock (see `rt/chan.rs`).
+//! - **Stored functions** are data, and a call of one looks at what it is (see [`stored`]).
 //! - **The outside world**: an `io.Handle` is a number, and the builtins of `std/io.vow` and
 //!   the modules on top of it are operations of the IR (see [`sys`]).
 //!
@@ -48,6 +50,7 @@ mod host;
 mod narrow;
 mod par;
 mod rt;
+mod stored;
 mod sys;
 mod term;
 mod types;
@@ -105,8 +108,9 @@ pub mod codes {
     pub const E_EXPORT_HANDLES: &str = "E3056";
     pub const E_EXPORT_NAME: &str = "E3057";
     pub const E_INTERNAL: &str = "E3999";
-    pub const E_NO_THREADS: &str = "E3050";
     pub const E_PAGE_WAITS: &str = "E3060";
+
+    // E3050 was for `spawn` and channels on a target without threads, and there is none any more.
 
     /// Every lowering code with a one-line description.
     pub const ALL: &[(&str, &str)] = &[
@@ -129,7 +133,6 @@ pub mod codes {
         (E_EXPORT_HANDLES, "an `export` function with more than one linear parameter besides strings"),
         (E_EXPORT_NAME, "an `export` function with a name that belongs to the runtime (`vow.*`)"),
         (E_INTERNAL, "lowering produced an invalid program (a compiler bug)"),
-        (E_NO_THREADS, "`spawn` or a channel in a program for a target without threads, which ARM64 is for now"),
         (E_PAGE_WAITS, "a page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait"),
     ];
 }
@@ -145,13 +148,12 @@ pub fn lower(env: &Env) -> Result<Program, Vec<Diag>> {
 
 /// Lowers for one target. On a native one `export` has no effect (9.4), so only what `main`
 /// reaches is compiled; an `extern proc` that `main` reaches is still lowered to an import,
-/// which `vow_backend::validate_for` then rejects. On a target without threads
-/// ([`Target::threads`]) a `spawn` and the operations of channels are errors where they stand.
+/// which `vow_backend::validate_for` then rejects.
 pub fn lower_for(env: &Env, target: Target) -> Result<Program, Vec<Diag>> {
     if target == Target::Wasm {
         return lower_wasm(env, false);
     }
-    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::of_process(target) }, Start::Main))
+    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process }, Start::Main))
 }
 
 /// Lowers for [`Target::Wasm`]. `parallel`: a `par let` may use threads
@@ -169,12 +171,12 @@ pub fn lower_page(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
     on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Module { parallel } }, Start::Page))
 }
 
-/// Lowers the program that runs one test (`vow test`) on `target`, a native one: its `main`
+/// Lowers the program that runs one test (`vow test`) on a native target: its `main`
 /// calls `name`, a `proc` without parameters returning `Bool` in `env`, and returns `pass` or
 /// `fail`. The program's own `main`, if it has one, is not part of it.
-pub fn lower_test(env: &Env, target: Target, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
+pub fn lower_test(env: &Env, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
     let start = Start::Test(TestEntry { name, pass, fail });
-    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::of_process(target) }, start))
+    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process }, start))
 }
 
 /// Where a program starts.
@@ -202,9 +204,6 @@ enum Threads {
     /// In WebAssembly a `spawn`, or a channel: the host may call one export while another waits.
     /// A `par let` only with `parallel`.
     Module { parallel: bool },
-    /// The target has none ([`Target::threads`]): `spawn` and channels are errors where they stand, and a
-    /// `par let` makes its calls in order.
-    Never,
 }
 
 /// What a lowered program has of the things that threads are for.
@@ -217,16 +216,10 @@ struct Concurrency {
 }
 
 impl Threads {
-    /// For a native target.
-    fn of_process(target: Target) -> Threads {
-        if target.threads() { Threads::Process } else { Threads::Never }
-    }
-
     fn needed(self, has: Concurrency) -> bool {
         match self {
             Threads::Process => has.par || has.spawn,
             Threads::Module { parallel } => has.spawn || has.channel || (parallel && has.par),
-            Threads::Never => false,
         }
     }
 }
@@ -283,7 +276,6 @@ fn lower_here(env: &Env, view: View, start: Start) -> Result<Program, Vec<Diag>>
 /// memory threads share.
 fn lower_with(env: &Env, view: View, start: Start, built: &Rc<Built>, threaded: bool) -> Result<(Program, Concurrency), Vec<Diag>> {
     let mut l = Lowerer::new(env);
-    l.one_thread = matches!(view.threads, Threads::Never);
     l.fns.threaded = threaded;
     l.built = Some(built.clone());
     let entry = match start {
@@ -305,6 +297,7 @@ fn lower_with(env: &Env, view: View, start: Start, built: &Rc<Built>, threaded: 
             l.push_diag(e);
         }
     }
+    l.finish_stored();
     if !l.diags.is_empty() {
         return Err(l.diags);
     }
@@ -437,8 +430,9 @@ struct Sig {
 struct DataInst {
     /// Per constructor, per declared field: its IR type, or `None` when erased.
     fields: Vec<Vec<Rt>>,
-    /// Per constructor, per declared field: whether it is a recursive field of a linear
-    /// type, represented as a pointer (`I64`) to a block holding a value of this type.
+    /// Per constructor, per declared field: whether it is a field of a linear type that holds
+    /// values of that type, represented as a pointer (`I64`) to a block with the field's value
+    /// ([`Lowerer::in_block`]).
     boxed: Vec<Vec<bool>>,
     ctor_names: Vec<Name>,
     data: Name,
@@ -525,8 +519,6 @@ struct Lowerer<'e> {
     handle_types: host::HandleTypes,
     diags: Vec<Diag>,
     seen_diags: HashSet<(String, Span, String)>,
-    /// There are no threads: what cannot do without is an error ([`E_NO_THREADS`]).
-    one_thread: bool,
     concurrency: Concurrency,
     /// The function that is being lowered, and the calls that may wait for another thread: the
     /// function, the place and the name of what is called.
@@ -535,6 +527,7 @@ struct Lowerer<'e> {
     main_span: Span,
     /// The constructors that the program can build; `None` when nothing is lowered.
     built: Option<Rc<Built>>,
+    stored: stored::Stored,
 }
 
 /// What a parameter of a data type means for the layout.
@@ -824,12 +817,12 @@ impl<'e> Lowerer<'e> {
             handle_types: HashMap::new(),
             diags: Vec::new(),
             seen_diags: HashSet::new(),
-            one_thread: false,
             concurrency: Concurrency::default(),
             lowering: None,
             waits: Vec::new(),
             main_span: Span::NONE,
             built: None,
+            stored: stored::Stored::default(),
         }
     }
 
@@ -1178,7 +1171,8 @@ impl<'e> Lowerer<'e> {
             }
             Term::Pi { .. } => {
                 return Err(err(E_FUNCTION_VALUE, span, format!("{what} is a function; at run time a function can only be passed as an argument and called"))
-                    .note(format!("type: {}", nf.show())))
+                    .note(format!("type: {}", nf.show()))
+                    .note("to store or return one, make a `fun.Proc` of it (std/fun.vow)"))
             }
             _ => {}
         }
@@ -1205,6 +1199,10 @@ impl<'e> Lowerer<'e> {
                 }
                 (_, 1) if self.is_chan(name) => {
                     self.known_type(nf, span, "the type of a channel's values")?;
+                    return Ok(Some(Ty::I64));
+                }
+                (_, 2) if self.is_stored(name) => {
+                    self.known_type(nf, span, "the type of a stored function")?;
                     return Ok(Some(Ty::I64));
                 }
                 _ => {}
@@ -1255,6 +1253,38 @@ impl<'e> Lowerer<'e> {
         Ok(out)
     }
 
+    /// Whether a value of the type `ty` may have one of the data type `data` in it, not behind a
+    /// pointer: whether it is mentioned outside the arguments of vectors and of the types in
+    /// `HANDLES`, whose values look the same whatever these are.
+    fn contains_data(&self, ty: &TermRef, data: &str) -> bool {
+        let pointer = |n: &str| n != data && (n == VEC || HANDLES.contains(&n)) && matches!(self.env.decl(n), Some(Decl::TypeConst(_)));
+        let mut found = false;
+        walk_globals_but(ty, &pointer, &mut |n| found |= n == data);
+        found
+    }
+
+    /// What is in the block of the boxed field `field` of the constructor `ctor` of `d`, whose
+    /// instance `ty` with the type arguments `args` is known. The type is worked out here, not
+    /// with the instance: it contains the instance. (Nor is it part of the instance's layout,
+    /// which types with different blocks may share.)
+    fn in_block(&mut self, cx: &mut Cx, d: &DataDecl, (ctor, field): (usize, usize), args: &[TermRef], ty: TypeId, span: Span) -> LResult<TypeId> {
+        let fields = &d.ctors[ctor].fields;
+        if matches!(&**spine(&fields[field].ty).0, Term::Global { name, .. } if *name == d.name) {
+            return Ok(ty);
+        }
+        let base = cx.entries.len();
+        for (j, f) in fields[..field].iter().enumerate() {
+            cx.entries.push(Entry::new(&f.name, &subst_params(&f.ty, args, j as u32), Def::Abstract, Slot::Erased));
+        }
+        let what = format!("field `{}` of `{}.{}`", fields[field].name, d.name, d.ctors[ctor].name);
+        let rt = self.rt_of(&cx.entries, &subst_params(&fields[field].ty, args, field as u32), span, &what);
+        cx.entries.truncate(base);
+        match rt? {
+            Some(Ty::Data(t)) => Ok(t),
+            other => Err(internal(span, format!("{what} is in a block, but is {other:?}"))),
+        }
+    }
+
     /// Whether the program can build a value with this constructor ([`Built`]).
     fn can_build(&self, data: &str, ctor: &str) -> bool {
         self.built.as_ref().is_none_or(|b| b.has(data, ctor))
@@ -1275,17 +1305,14 @@ impl<'e> Lowerer<'e> {
             return Err(err(E_EMPTY_TYPE, span, format!("`{}` has no constructors, so no value of it can exist at run time", d.name))
                 .note(shown()));
         }
-        // In a linear type, a field whose type is the type itself (applied to its own
-        // parameters, as positivity requires) is boxed. A field that is a vector of such
-        // values is a pointer already.
-        let is_boxed = |f: &vow_core::Param| {
-            d.sort == Sort::Own
-                && f.mult != Mult::Ghost
-                && matches!(&**spine(&f.ty).0, Term::Global { name, .. } if *name == d.name)
-        };
+        // In a linear type, a field whose type is the type itself or another data type that has
+        // it as an argument is boxed: values of finite size are not possible otherwise. The block
+        // belongs to the value that has the field. That is never a value that may be copied: such
+        // a type with such a field is refused here, and one with a linear field by the kernel.
+        let recursive = |l: &Lowerer, f: &vow_core::Param| f.mult != Mult::Ghost && l.contains_data(&f.ty, &d.name);
         for c in &d.ctors {
             for f in &c.fields {
-                if f.mult != Mult::Ghost && mentions_global(&f.ty, &d.name) && !is_boxed(f) && !self.is_vec_of(&f.ty, &d.name) {
+                if d.sort != Sort::Own && recursive(self, f) {
                     return Err(err(
                         E_RECURSIVE_DATA,
                         span,
@@ -1342,7 +1369,7 @@ impl<'e> Lowerer<'e> {
             let mut bx = Vec::new();
             let built = self.can_build(&d.name, &c.name);
             for f in &c.fields {
-                let b = is_boxed(f);
+                let b = recursive(self, f);
                 let rt = if f.mult == Mult::Ghost {
                     None
                 } else if b {
@@ -1727,6 +1754,7 @@ impl<'e> Lowerer<'e> {
                 match &e.link {
                     Link::Builtin if name.starts_with("vec.") => self.lower_vec(cx, &e, &args, want, span),
                     Link::Builtin if name.starts_with("chan.") => self.lower_chan(cx, &e, &args, want, span),
+                    Link::Builtin if name.starts_with("fun.") => self.lower_stored(cx, &e, &args, want, span),
                     Link::Builtin if narrow::operation(&name).is_some() => self.lower_narrow(cx, &e, &args, span),
                     Link::Builtin => match sys::find(&e.name) {
                         Some(b) => self.lower_sys(cx, &e, b, &args, want, span),
@@ -1749,21 +1777,24 @@ impl<'e> Lowerer<'e> {
                 let Some(Ty::Data(tid)) = want else {
                     return Err(internal(span, format!("constructor `{name}` where {want:?} is expected")));
                 };
+                let d = d.clone();
                 let inst = self.insts[tid.0 as usize].clone();
                 if inst.data != d.name || inst.ctor_names.get(ci).map(|c| &**c) != Some(bare) {
                     return Err(internal(span, format!("constructor `{name}` built at type {}", self.types[tid.0 as usize].name)));
                 }
                 self.check_built(tid, ci, span)?;
-                let args: Vec<_> = args[np..]
-                    .iter()
-                    .enumerate()
-                    .map(|(j, a)| {
-                        let boxed = inst.boxed[ci][j];
-                        (*a, if boxed { ArgPos::Boxed(tid) } else { ArgPos::of(mults[j], inst.fields[ci][j]) })
-                    })
-                    .collect();
+                let type_args: Vec<TermRef> = args[..np].iter().map(|a| (*a).clone()).collect();
+                let mut fields = Vec::new();
+                for (j, a) in args[np..].iter().enumerate() {
+                    let pos = if inst.boxed[ci][j] {
+                        ArgPos::Boxed(self.in_block(cx, &d, (ci, j), &type_args, tid, span)?)
+                    } else {
+                        ArgPos::of(mults[j], inst.fields[ci][j])
+                    };
+                    fields.push((*a, pos));
+                }
                 let ctor = u32::try_from(ci).unwrap_or(u32::MAX);
-                self.with_args(cx, &args, false, |_, _, args| Ok(Expr::Ctor { ty: tid, ctor, args }))
+                self.with_args(cx, &fields, false, |_, _, args| Ok(Expr::Ctor { ty: tid, ctor, args }))
             }
             Some(Decl::Axiom(_)) => Err(err(
                 E_AXIOM_AT_RUNTIME,
@@ -1774,6 +1805,8 @@ impl<'e> Lowerer<'e> {
             Some(Decl::Data(_)) | Some(Decl::TypeConst(_)) => {
                 Err(err(E_TYPE_VALUE, span, format!("the type `{name}` cannot be a runtime value")))
             }
+            // The environment holds each member of a group as a function of its own.
+            Some(Decl::Rec(_)) => Err(internal(span, format!("`{name}` is a group"))),
             None => Err(internal(span, format!("`{name}` has no checked declaration"))),
         }
     }
@@ -2055,7 +2088,7 @@ impl<'e> Lowerer<'e> {
     }
 
     fn lower_match(&mut self, cx: &mut Cx, t: &TermRef, want: Rt, lent: bool) -> LResult<Expr> {
-        let Term::Match { scrut, scrut_ty, eq_name, arms, span, .. } = &**t else {
+        let Term::Match { scrut, scrut_ty, eq_name, arms, borrow, span, .. } = &**t else {
             return Err(internal(t.span(), "not a match"));
         };
         let span = cx.span_or(*span);
@@ -2107,7 +2140,7 @@ impl<'e> Lowerer<'e> {
                     }
                     let base = cx.entries.len();
                     let mut binders = Vec::new();
-                    // Boxed fields: (pointer local, value local, whether the match owns it).
+                    // Boxed fields: (pointer local, value local, its type).
                     let mut unbox = Vec::new();
                     for (j, (f, x)) in c.fields.iter().zip(&arm.binders).enumerate() {
                         let fty = subst_params(&f.ty, &st_args, j as u32);
@@ -2117,8 +2150,13 @@ impl<'e> Lowerer<'e> {
                                 let id = cx.fresh(ty);
                                 binders.push(id);
                                 if inst.boxed[ci][j] {
-                                    let v = cx.fresh(Ty::Data(tid));
-                                    unbox.push((id, v, mult != Mult::Ref));
+                                    // Its type is in scope of what is around the match.
+                                    let fields = cx.entries.split_off(base);
+                                    let held = self.in_block(cx, &d, (ci, j), &st_args, tid, span);
+                                    cx.entries.extend(fields);
+                                    let held = held?;
+                                    let v = cx.fresh(Ty::Data(held));
+                                    unbox.push((id, v, held));
                                     Slot::Local(v)
                                 } else {
                                     Slot::Local(id)
@@ -2138,10 +2176,12 @@ impl<'e> Lowerer<'e> {
                     let r = self.lower_as(cx, &arm.body, want, lent);
                     cx.entries.truncate(base);
                     let mut body = r?;
-                    // A consuming match takes the value out of its block and frees the
-                    // block; a borrowing one only reads it.
-                    for (ptr, v, owned) in unbox.into_iter().rev() {
-                        let f = if owned { self.fns.unbox_fn(&self.types, tid) } else { self.fns.peek_fn(&self.types, tid) };
+                    // The block belongs to the value that is matched on, so a match that takes
+                    // the value frees the block, and one that borrows it only reads. The binder
+                    // does not tell: what is in the block may be copied (`x: Phantom(D)`), and
+                    // then its binder is `Many` in both.
+                    for (ptr, v, held) in unbox.into_iter().rev() {
+                        let f = if *borrow { self.fns.peek_fn(&self.types, held) } else { self.fns.unbox_fn(&self.types, held) };
                         body = Expr::Let { local: v, val: Box::new(rt::call(f, vec![Expr::Local(ptr)])), body: Box::new(body) };
                     }
                     out.push(MatchArm { binders, body });
@@ -2176,13 +2216,13 @@ fn loop_pos((runtime, rt): (bool, Rt)) -> ArgPos {
     }
 }
 
-fn mentions_global(t: &Term, name: &str) -> bool {
-    let mut found = false;
-    walk_globals(t, &mut |n| found |= n == name);
-    found
+fn walk_globals(t: &Term, f: &mut dyn FnMut(&str)) {
+    walk_globals_but(t, &|_| false, f);
 }
 
-fn walk_globals(t: &Term, f: &mut dyn FnMut(&str)) {
+/// Calls `f` for every global in `t` that is not in the arguments of one for which `skip` holds.
+fn walk_globals_but(t: &Term, skip: &dyn Fn(&str) -> bool, f: &mut dyn FnMut(&str)) {
+    let walk_globals = |t: &Term, f: &mut dyn FnMut(&str)| walk_globals_but(t, skip, f);
     match t {
         Term::Global { name, .. } => f(name),
         Term::Var { .. }
@@ -2219,7 +2259,13 @@ fn walk_globals(t: &Term, f: &mut dyn FnMut(&str)) {
         Term::Field { scrut, .. } => walk_globals(scrut, f),
         Term::App { fun, arg, .. } => {
             walk_globals(fun, f);
-            walk_globals(arg, f);
+            let mut head = fun;
+            while let Term::App { fun, .. } = &**head {
+                head = fun;
+            }
+            if !matches!(&**head, Term::Global { name, .. } if skip(name)) {
+                walk_globals(arg, f);
+            }
         }
         Term::Let { ty, val, body, .. } => {
             if let Some(ty) = ty {

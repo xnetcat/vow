@@ -96,6 +96,9 @@ pub(super) enum Update {
     /// By this much in every turn.
     Step(i64),
     Reduce(Reduce),
+    /// It becomes this: in the next turn it is what the node was in the one before. The node uses no
+    /// variable but those that step.
+    Last(N),
 }
 
 /// `x = x op of`, or `x = wrap(x + of)`.
@@ -123,6 +126,8 @@ pub(crate) enum ReduceOp {
     Max,
     FMin,
     FMax,
+    /// No reduction: what the last turn made ([`Update::Last`]).
+    Last,
 }
 
 /// The loop goes on while `x cc limit`, where `x` starts as `start` and changes by `step`.
@@ -220,6 +225,7 @@ pub(super) fn read(f: &Fun, cfg: &Cfg, l: u32, at: &[Range], tested: &Map<V, Ran
     }
     let mut r = Reader {
         f,
+        header: lp.header,
         at,
         defs,
         nodes: vec![Node::Mask(true), Node::Mask(false)],
@@ -327,6 +333,19 @@ pub(super) fn read(f: &Fun, cfg: &Cfg, l: u32, at: &[Range], tested: &Map<V, Ran
     let test = test?;
     let updates = r.updates(&next)?;
     let count = r.count(test, &updates)?;
+    // What the last turn made is known to all lanes but the first if nothing else of a turn before
+    // is in it, and if it is read before anything is written.
+    let stepping = |k: u32| matches!(updates[k as usize], Update::Step(_));
+    let old = r.depends(|k| !stepping(k));
+    let first = r.accesses.iter().position(|a| a.store).unwrap_or(r.accesses.len()) as u32;
+    let late = r.reads(|a| a >= first);
+    if updates.iter().any(|u| matches!(u, Update::Last(n) if old[*n as usize] || late[*n as usize])) {
+        return None;
+    }
+    let last = |k: u32| matches!(updates[k as usize], Update::Last(_));
+    if r.accesses.iter().any(|a| a.at.params().any(|(k, _)| last(k))) {
+        return None;
+    }
     // Reductions are seen nowhere else.
     let reduced: Vec<bool> = updates.iter().map(|u| matches!(u, Update::Reduce(_))).collect();
     let depends = r.depends(|k| reduced[k as usize]);
@@ -364,6 +383,7 @@ pub(super) fn read(f: &Fun, cfg: &Cfg, l: u32, at: &[Range], tested: &Map<V, Ran
 
 struct Reader<'a> {
     f: &'a Fun,
+    header: B,
     at: &'a [Range],
     defs: &'a dyn Fn(V) -> Option<Inst>,
     nodes: Vec<Node>,
@@ -821,10 +841,20 @@ impl Reader<'_> {
 
     /// Which nodes depend on a parameter that `f` picks.
     fn depends(&self, f: impl Fn(u32) -> bool) -> Vec<bool> {
+        self.made_of(|n| matches!(n, Node::Param(p) if f(*p)))
+    }
+
+    /// Which depend on what one of the accesses reads that `f` picks.
+    fn reads(&self, f: impl Fn(u32) -> bool) -> Vec<bool> {
+        self.made_of(|n| matches!(n, Node::Load(a) if f(*a)))
+    }
+
+    /// Which are nodes that `f` picks, or depend on one.
+    fn made_of(&self, f: impl Fn(&Node) -> bool) -> Vec<bool> {
         let mut out = vec![false; self.nodes.len()];
         for (k, n) in self.nodes.iter().enumerate() {
-            out[k] = match *n {
-                Node::Param(p) => f(p),
+            out[k] = match n {
+                _ if f(n) => true,
                 _ => {
                     let mut any = false;
                     children(n, |c| any |= out[c as usize]);
@@ -844,7 +874,12 @@ impl Reader<'_> {
                 if self.linear(n, 1, &mut l, 12).is_some() && l.terms == [(Sym::Param(k), 1)] {
                     return Some(Update::Step(l.c));
                 }
-                self.reduction(k, n).map(Update::Reduce)
+                let last = |r: &Self| {
+                    let p = r.numbers[&Node::Param(k)];
+                    let int = r.f.class(r.f.blocks[r.header as usize].params[k as usize]) == Class::Int;
+                    (int && !r.depends(|p| p == k)[n as usize] && !matches!(r.get(n), Node::Mask(_)) && p != n).then_some(Update::Last(n))
+                };
+                self.reduction(k, n).map(Update::Reduce).or_else(|| last(self))
             })
             .collect()
     }
@@ -894,6 +929,7 @@ impl Reader<'_> {
                 }
                 ReduceOp::FMin => self.node(Node::FBin(FBinOp::Min, of, *p), ALL),
                 ReduceOp::FMax => self.node(Node::FBin(FBinOp::Max, of, *p), ALL),
+                ReduceOp::Last => return None,
             };
         }
         Some(Reduce { op, of, wrap })
@@ -958,7 +994,7 @@ impl Reader<'_> {
                 ReduceOp::Add | ReduceOp::Or | ReduceOp::Xor => Op::I(0),
                 ReduceOp::And => Op::I(-1),
                 // No number that fits the lanes is above, or below, every start.
-                ReduceOp::Min | ReduceOp::Max => return None,
+                ReduceOp::Min | ReduceOp::Max | ReduceOp::Last => return None,
                 ReduceOp::FMin => Op::F(f64::INFINITY.to_bits()),
                 ReduceOp::FMax => Op::F(f64::NEG_INFINITY.to_bits()),
             };

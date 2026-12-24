@@ -217,23 +217,78 @@ fn which_modules_have_threads() {
     }
 }
 
-/// `spawn` has no meaning for a target without threads, unless nothing reaches it.
+/// Cells, and a server whose threads share one, are there on every native target.
 #[test]
-fn a_target_without_threads() {
-    let without: Vec<vow_cli::Target> = vow_cli::Target::ALL.into_iter().map(|(_, t)| t).filter(|t| !t.threads()).collect();
-    assert!(without.contains(&vow_cli::Target::LinuxArm64) && !without.contains(&vow_cli::Target::Wasm));
-    for target in without {
-        let build = |src: &str| {
-            let c = check(src);
-            assert!(c.ok(), "{:?}", c.diags);
-            vow_cli::build(&c, target, &Default::default()).map(|_| ()).map_err(|d| d[0].code.to_string())
-        };
-        assert_eq!(build("proc main() -> i64 { spawn say(1); 0 }"), Err("E3050".into()), "{target:?}");
-        assert_eq!(build("proc f() -> Unit { spawn say(1); Unit.unit } proc main() -> i64 { 0 }"), Ok(()), "{target:?}");
-        // What an `export` reaches is only built where there are exports.
-        assert_eq!(build("export proc f() -> i64 { spawn say(1); 0 } proc main() -> i64 { 0 }"), Ok(()), "{target:?}");
-        assert_eq!(build("proc main() -> i64 { par let a = one(), b = one(); a - b }"), Ok(()), "{target:?}");
+fn cells_on_every_native_target() {
+    let build = |src: &str| {
+        let src = format!("import \"std/shared.vow\"; import \"std/http.vow\"; proc none(n: i64) -> Unit {{ Unit.unit }} {src}");
+        let c = vow_cli::check_program(vow_cli::new_checker(false, true), "t.vow", &src);
+        assert!(c.ok(), "{:?}", c.diags);
+        for target in [vow_cli::Target::LinuxX86_64, vow_cli::Target::LinuxArm64, vow_cli::Target::MacosArm64] {
+            let built = vow_cli::build(&c, target, &Default::default());
+            assert!(built.is_ok(), "{target:?}: {:?}", built.err());
+        }
+    };
+    build("proc main() -> i64 { shared.drop(i64, shared.new(i64, 1), none); 0 }");
+    build("
+proc answer(n: i64, w: http.Waiting, q: http.Request) -> http.Turn(i64) { http.drop_request(q); http.Turn.stop(i64, n, http.respond(w, http.text(200, \"\"))) }
+proc main() -> i64 {
+  let ok(l) = net.listen(net.local(0)) else { error(code) => code };
+  let n = 1;
+  match http.serve_with(i64, i64, l, 2, http.limits(), n, proc(ref n: i64) => n, answer, none) { ok => 0, error(code) => code }
+}");
+}
+
+/// A page may not wait, whichever way it gets there: in a cell, in a function that is stored, in a proc of a group. In a
+/// `spawn` all of them may.
+#[test]
+fn what_a_page_may_not_reach() {
+    let parts = "
+import \"std/shared.vow\";
+import \"std/fun.vow\";
+proc get(ref c: shared.Cell(i64)) -> i64 { shared.read(i64, Unit, i64, c, Unit.unit, proc(ref n: i64, u: Unit) => n) }
+proc none(n: i64) -> Unit { Unit.unit }
+proc cell() -> i64 { let c = shared.new(i64, 3); let n = get(c); shared.drop(i64, c, none); n }
+proc waits(r: chan.Receiver(i64)) -> fun.Once(Unit, i64) {
+  fun.once(chan.Receiver(i64), Unit, i64, r, proc(r: chan.Receiver(i64), u: Unit) => {
+    let n = match chan.recv(i64, r) { closed => 0, got(n) => n };
+    chan.drop(i64, r);
+    n
+  }, proc(r: chan.Receiver(i64)) => chan.drop(i64, r))
+}
+proc give(s: chan.Sender(i64)) -> Unit { let sent = chan.put(i64, s, 3); chan.close(i64, s) }
+proc stored() -> i64 {
+  let ends(s, r) = chan.new(i64, 1);
+  spawn give(s);
+  fun.run(Unit, i64, waits(r), Unit.unit)
+}
+rec {
+  proc down(ref r: chan.Receiver(i64), n: i64) -> i64 { if n == 0 { 0 } else { 1 + last(r, n - 1) } }
+  proc last(ref r: chan.Receiver(i64), n: i64) -> i64 {
+    if n == 0 { match chan.recv(i64, r) { closed => 0, got(n) => n } } else { 1 + down(r, n - 1) }
+  }
+}
+proc grouped() -> i64 {
+  let ends(s, r) = chan.new(i64, 1);
+  spawn give(s);
+  let n = down(r, 1);
+  chan.drop(i64, r);
+  n
+}
+proc there(s: chan.Sender(i64)) -> Unit { let sent = chan.put(i64, s, cell() + stored() + grouped()); chan.close(i64, s) }
+proc apart() -> i64 { let ends(s, r) = chan.new(i64, 1); spawn there(s); chan.drop(i64, r); 0 }
+";
+    let page = |body: &str| {
+        let c = vow_cli::check_program(vow_cli::new_checker(false, true), "t.vow", &format!("{parts}export proc step() -> i64 {{ {body} }}"));
+        assert!(c.ok(), "{:?}", c.diags);
+        vow_lower::lower_page(c.checker.env(), false).map(|_| ()).map_err(|d| d[0].code.to_string())
+    };
+    for body in ["cell()", "stored()", "grouped()"] {
+        assert_eq!(page(body), Err("E3060".into()), "{body}");
     }
+    assert_eq!(page("apart()"), Ok(()));
+    // `shared.drop` may give back the last handle, but does not wait.
+    assert_eq!(page("let ends(s, r) = chan.new(i64, 1); spawn give(s); chan.drop(i64, r); 0"), Ok(()));
 }
 
 /// Builds and runs `src` in both modes, and compares with what is expected.
@@ -273,9 +328,6 @@ proc main() -> i64 {{
 /// Threads that start threads, with arguments that are functions.
 #[test]
 fn threads_that_start_threads() {
-    if !threads() {
-        return;
-    }
     let src = format!(
         "import \"std/chan.vow\";
 {PRELUDE}

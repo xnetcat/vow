@@ -14,7 +14,7 @@ own document:
 | [`LIBRARY.md`](LIBRARY.md) | containers and sorting, text and packed data, numbers and dates, programs |
 | [`IO.md`](IO.md) | files, streams, time, random numbers, the network, HTTP |
 | [`FLOATS.md`](FLOATS.md) | `f64`, its text and its functions |
-| [`THREADS.md`](THREADS.md) | `par let`, `spawn`, channels, `std/par.vow`, and why they are sound |
+| [`THREADS.md`](THREADS.md) | `par let`, `spawn`, channels, `std/shared.vow`, `std/par.vow`, servers, and why they are sound |
 | [`VECTORS.md`](VECTORS.md) | which loops become vector loops, arrays of narrow numbers |
 | [`WEB.md`](WEB.md) | pages in the browser, JSON, the server's part |
 | [`internals/`](internals/) | how threads share the runtime, the vector pass, the Wasm emitter, speed of the library |
@@ -55,7 +55,7 @@ Contents: 1 design rules, 2 lexical structure, 3 grammar, 4 modules and packages
   digits, one byte). Every other character stands for its UTF-8 bytes.
 - Keywords: `type fn proc axiom builtin extern export import ghost ref let match with as returns
   if else loop continue break auto decreases true false Type Own`. `par` and `spawn` are words
-  with a meaning only where 3.2 puts them.
+  with a meaning only where 3.2 puts them, and `derive` is one only after a type (3.1).
 - Punctuation: `( ) { } , ; : . -> => = == != < <= > >= + - * ! && || ? ` and the float operators
   `+. -. *. /. ==. !=. <. <=. >. >=.`.
 
@@ -66,10 +66,11 @@ Contents: 1 design rules, 2 lexical structure, 3 grammar, 4 modules and packages
 ### 3.1 Files and declarations
 
 ```text
-file     := import* decl*
+file     := import* (decl | group)*
 import   := "import" STRING ";"
 decl     := type_decl | fn_decl | axiom_decl | extern_decl | builtin_decl
-type_decl    := "type" path params? (":" sort)? "{" ctor,* "}"
+group    := "rec" "{" ("export"? "proc" ..)+ "}"          each member as in fn_decl
+type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" ("derive" "(" IDENT,+ ")")?
 ctor         := IDENT ("(" param,+ ")")?
 sort         := "Type" ("(" INT ")")? | "Own"
 fn_decl      := "export"? ("fn" | "proc") path "(" param,* ")" "->" expr ("decreases" expr)? block
@@ -84,7 +85,8 @@ path         := IDENT ("." IDENT)*
 
 `decreases` is allowed on a `fn` only. `ref` is allowed on a parameter of a `fn`, `proc`, `extern`
 or `builtin`, of a lambda and of a function type, not on a constructor field or a loop variable.
-`builtin` declarations are accepted only in the standard library (`E1012`).
+`builtin` declarations are accepted only in the standard library (`E1012`). `rec` and `derive` are words with a
+meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9.
 
 ### 3.2 Expressions
 
@@ -205,7 +207,8 @@ proc main() -> i64 {
   patterns. `true` and `false` are the constructors of `Bool`; they are written bare.
 - A `fn` or `proc` with no parameters is called as `f()`; a bare `f` is an error. A constructor
   with no fields is written without parentheses.
-- Declarations are checked in order. Only a `fn` or `proc` may refer to itself.
+- Declarations are checked in order. A `fn` or `proc` may refer to itself, and the procs of a group (5.9) to
+  each other; everything else refers to what is declared before it.
 
 ### 3.6 Special forms and sugar
 
@@ -292,7 +295,7 @@ may contain `builtin` declarations; its axioms count as library laws.
 The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,
 `ordmap`, `encoding`, `url`, `regex`, `csv`, `gzip`, `bigint`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`
 ([`LIBRARY.md`](LIBRARY.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
-([`IO.md`](IO.md)), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `par`
+([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `shared`, `par`
 ([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)).
 
 ### 4.3 Packages
@@ -392,11 +395,42 @@ arguments give equal results.
 - A field's type may depend on the parameters and on earlier fields. A field may be `ghost`.
 - Every field of a type in `Type(n)` lives in `Type(k)` with `k <= n` and is not linear
   (`E2028`). The fields of a type in `Own` are in `Type(0)` or `Own`.
-- **Positivity.** Inside its own declaration, `D` may appear only as the whole type of a field,
-  applied to exactly its own parameters in order, or as the element type of a `vec.Vec`, again
-  applied so (`vec.Vec(vec.Vec(D))` too). Any other occurrence is `E2010`. A linear type may
-  mention itself as a field; such recursive values exist at run time.
+- **Positivity.** In its own declaration, `D` may appear only applied to exactly its own parameters in order, and only
+  - as the whole type of a field,
+  - as the element type of a `vec.Vec`,
+  - as an argument for a parameter that another data type *carries*, as in `kids: list.List(D)`,
+
+  and nested in any of these ways (`vec.Vec(list.List(D))`). Any other occurrence is `E2010`, also one that is not
+  written: with `x: D`, the field `n: { let y = x; i64 }` has the type `D` of `y` in it. A linear type may
+  contain itself; such values exist at run time.
+- **Carried parameters.** A data type carries a parameter `T: Type` or `T: Own` that its fields use only to contain
+  values: every field mentions `T` only in the ways of the rule above (as the whole type of the field, as an element, as
+  an argument of a type that carries it, or in the type itself with its own parameters), and no later parameter has `T` in
+  its type. So `type List(T: Own) : Own { nil, cons(head: T, tail: List(T)) }` carries `T`. A type does not when it has a
+  function over `T`, a proof about a value of `T` (`ghost h: Eq(T, x, x)`) or about a container of them
+  (`Eq(i64, vec.len(T, v), n)`), or a `fn` applied to `T`. This is worked out from the declaration; there is nothing to
+  write. In the library `list.List`, `option.Option` and `option.Owned` carry their parameters;
+  `table.Table` and the maps, which have proofs about what is in them, do not.
+- **Handles.** What stands in the arguments of `chan.Sender`, `chan.Receiver`, `fun.Proc` and
+  `fun.Once` does not count as an occurrence, so `type Msg : Own { ask(reply: chan.Sender(Msg)) }` and
+  `type State : Own { state(next: fun.Once(i64, State)) }` are types. This holds for these four builtins
+  alone; 5.7 says why. A `fn` that computes one is an occurrence like any other.
+- **Types that contain each other** are written with a parameter for the one that comes later:
+
+  ```vow
+  type Stmt(E: Own) : Own { set(name: Str, e: E), print(e: E), while_(test: E, body: E) }
+  type Expr : Own { num(n: i64), add(a: Expr, b: Expr), block(all: vec.Vec(Stmt(Expr)), last: Expr) }
+  ```
+
 - A type with no constructors is the empty type.
+
+**Why these occurrences are sound.** Read a type as the set of its values. For `D` to be the least set that is closed under its
+constructors, the set of each field must grow with `D`; for recursion on a value to end, all that the value contains of `D` must have
+been there before it. The set of a field that follows the rule is made of `D`, of sets that do not depend on it, of tuples, choices,
+finite sequences (`vec.Vec`), and of least sets of the same kind (a data type in a parameter it carries). Each of these grows with
+its parts, and a value of it has finitely many of them. So `D` is the union of its finite stages, and what a `match` takes
+out of a value, through however many types, is of an earlier stage than the value. An occurrence to the left of an arrow does
+not grow, one to its right may have endlessly many parts, and in an equation or below a `fn` nothing is known; those are refused.
 
 ### 5.4 Equality
 
@@ -413,7 +447,7 @@ Two terms are definitionally equal when their normal forms agree, with eta for f
 ### 5.5 Function types and functions as arguments
 
 A parameter that is not `ghost` may have a function type. What is passed may be a `fn`, a `proc`
-or a lambda; there are no function pointers and no closures in memory.
+or a lambda; there are no function pointers. Functions that are kept are in 5.7.
 
 ```vow
 import "std/vec.vow";
@@ -477,7 +511,7 @@ parameters among them, and ghost ones in its ghost parts. A linear or borrowed o
 the function can be called any number of times.
 
 **At run time.** A function is only ever passed on and called. `let f = fn(..) => ..;` is allowed.
-Returning one, storing it in a constructor, an array or a vector, changing one from round to
+What is to be stored or returned is a `fun.Proc` (5.7). With a function itself, returning one, storing it in a constructor, an array or a vector, changing one from round to
 round of a loop, choosing one with `match` or `if`, and giving only some of the arguments of a
 call are `E3003` or `E3004`: write a lambda that does the choosing or gives the rest. A function
 argument is compiled away: lowering makes one instance of the called function for each function
@@ -531,6 +565,216 @@ proof.
   `Bytes.to_str(n, b)` consume their argument and copy nothing.
 - **Floats.** `f64` is a builtin type of sort `Type`. A float is opaque to proofs: the kernel never
   computes an operation on floats and `auto` knows nothing about them ([`FLOATS.md`](FLOATS.md)).
+
+### 5.7 Functions that are stored
+
+`import "std/fun.vow";` brings two linear types for functions that are values: fields, elements of a
+vector, results, messages.
+
+| Name | |
+|---|---|
+| `fun.Proc(A, R)` | a function with effects from an `A` to an `R`, for any `A: Own` and `R: Own` |
+| `fun.new(Env, A, R, env, call, free) -> fun.Proc(A, R)` | one that owns `env` and runs `call: proc(ref e: Env, a: A) -> R` |
+| `fun.call(A, R, ref f, a) -> R` | calls it, any number of times |
+| `fun.drop(A, R, f)` | gives it back: `env` goes to `free: proc(e: Env) -> Unit` |
+| `fun.Once(A, R)` | the same for one call at most |
+| `fun.once(Env, A, R, env, run, free) -> fun.Once(A, R)` | `run: proc(e: Env, a: A) -> R` owns `env` |
+| `fun.run(A, R, f, a) -> R` | calls it, which uses it up |
+| `fun.drop_once(A, R, f)` | gives back one that was not called |
+
+```vow
+import "std/fun.vow";
+
+fn nothing(e: Unit) -> Unit { e }
+
+// Two functions of one type that hold different things.
+proc adder(k: i64) -> fun.Proc(i64, i64) {
+  fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, a: i64) => a + k, nothing)
+}
+proc finder(s: Str) -> fun.Proc(i64, i64) {
+  fun.new(Str, i64, i64, s, proc(ref s: Str, a: i64) => a + Str.len(s), Str.drop)
+}
+
+proc use(f: fun.Proc(i64, i64)) -> Unit {
+  io.print_i64(fun.call(i64, i64, f, 1) + fun.call(i64, i64, f, 2));
+  fun.drop(i64, i64, f)
+}
+
+// prints: 23
+// prints: 11
+proc main() -> i64 {
+  use(if 1 < 2 { adder(10) } else { finder("") });
+  use(finder("four"));
+  0
+}
+```
+
+`examples/handlers.vow` has a table of handlers, middleware and an event emitter, `examples/machine.vow` a
+state machine whose states are functions.
+
+1. **What it holds.** `env` is any value; a stored function owns it, and its type is not part of the type
+   of the function. `call`, `run` and `free` are functions as in 5.5: they may also use variables around
+   them that may be copied, and a linear one is `E2509`. Give what is linear as `env`.
+2. **Ownership.** A stored function is linear: it is called through a borrow, and given back once. So `env` is
+   freed once, by `free`, or used up once by `run`. A call of a `fun.Proc` borrows `env`, so two threads may
+   call one at the same time.
+3. **One argument.** Several are one value of a data type; `Unit` stands for none.
+4. **At run time** a stored function is one word: a number when it holds nothing, else a block with the
+   number of the place that made it, `env` and the variables. A call chooses by that number among the
+   places in the program that make a function of these types, in as many comparisons as the logarithm of
+   their count. There is no jump to an address from memory. If there is one place, nothing is compared, and the
+   call costs what a direct one does. Two calls find the same places when `A` and `R` have the same run-time
+   form, so `fun.Proc(Below(3), i64)` and `fun.Proc(Below(n), i64)` meet; that a place is among them which
+   the types rule out costs a comparison and nothing else.
+5. A program that would need endless many such functions is `E3013`, as for functions that are passed.
+6. Pure functions, `(x: A) -> R`, cannot be stored: a call of a stored function is always a proc call.
+
+**Why it is sound.** *For the logic* there is nothing to know about a stored function. The two types are
+constants, the six operations are procs, and no law speaks of them. A proc call is no term (6.5): in a type, a
+proof, a ghost argument or the body of a `fn` a stored function can be mentioned but not called, taken apart
+(`E2016`) or compared. What a call returns is known by its type and nothing else.
+
+*For memory* the block is made and freed by rule 2, `call` gets borrows of what is in it, which it can neither
+keep nor give away (7.2), and the variables around the lambda may be copied, so they own nothing.
+
+*That a type may contain itself through one* is the rule under 5.3. An inductive type is the least set that is
+closed under its constructors, and that set exists when the types of the fields grow with the set. Positivity makes
+sure of it. A handle need not grow: read `chan.Sender(A)` and `fun.Proc(A, R)` as one fixed, countable set, of the
+numbers of channels and of places in memory, *whatever `A` and `R` are*. Every rule of the logic is true under
+this reading, because none looks at a value of these types, so a `D` in the arguments leaves the set of the field as it
+is, and the least set exists. What would break it, and why nothing does:
+
+- *A function that gives a `D` for a handle*, such as `fun.call` in the logic. With `type Bad : Own { mk(f: fun.Proc(Bad, Empty)) }`
+  it would prove `Empty` as in Russell's paradox. `fun.call` is a proc, and a proc cannot be mentioned there. At run
+  time it gives a program that does not end, which a recursive proc does as well.
+- *A handle seen as a set of its arguments*: from `Eq(Own, chan.Sender(A), chan.Sender(B))` no rule gets
+  `Eq(Own, A, B)`; under the reading above the first is always true. The reverse, a difference between two
+  of them, cannot be proved either: no `match` goes over types.
+- *Recursion*: a `fn` may recurse on what a `match` takes out of its argument. Nothing takes a `D` out of a handle.
+- *Laws*: a `builtin fn` or an axiom about these types could say one of these things. The library has none, and a
+  test keeps it so (`crates/syntax/tests/laws.rs`). An axiom of the program is an assumption of the program.
+- *Universes*: the types go from `Own` to `Own`, and a countable set is in the lowest universe.
+
+A type of the program that has the name of one of these builtins is not one: both checkers ask how the name was
+declared.
+
+The price is that ownership no longer runs downward only. A stored function or a channel can now own itself: a
+message with the receiver of a channel can be sent into this channel, and when no other end is left, nobody can
+receive it. What is in there is never freed. That is a leak, which is safe, and it takes a type that contains
+itself through a handle.
+
+### 5.8 Functions that are written for you
+
+`derive (words)` after a type writes functions for it, each a declaration that could have been written by hand:
+
+```vow
+import "std/vec.vow";
+import "std/hash.vow";
+import "std/json.vow";
+
+type Point { point(x: i64, y: i64) } derive (eq, cmp, hash, show, json)
+
+type Shape : Own {
+  dot(at: Point),
+  path(name: Str, points: vec.Vec(Point), closed: Bool),
+} derive (free, clone, eq, show, json)
+
+// prints: path("a", [point(1, 2)], true)
+// prints: {"path":{"name":"a","points":[{"x":1,"y":2}],"closed":true}}
+// prints: .path.points[0].y: a whole number is expected
+proc main() -> i64 {
+  let a = Shape.path("a", vec.push(Point, vec.new(Point), Point.point(1, 2)), true);
+  let b = Shape.clone(a);
+  std.print_line(Shape.show(b));
+  std.print_line(json.write(Shape, b, Shape.to_json));
+  match json.read(Shape, "{\"path\": {\"name\": \"\", \"points\": [{\"x\": 1, \"y\": \"2\"}]}}", Shape.from_json) {
+    ok(c) => Shape.free(c),
+    error(why) => std.print_line(why),
+  };
+  let same = Shape.eq(a, b);
+  Shape.free(a);
+  Shape.free(b);
+  if same { 0 } else { 1 }
+}
+```
+
+| Word | Functions of a type `T` |
+|---|---|
+| `free` | `T.free(x) -> Unit` frees all that a value owns |
+| `clone` | `T.clone(ref x) -> T`, a copy that shares nothing |
+| `eq` | `T.eq(ref a, ref b) -> Bool`; for some types also the lemma `T.eq_true` (4 below) |
+| `cmp` | `T.cmp(ref a, ref b) -> i64`: -1, 0 or 1, by the constructors in their order and then by the fields in theirs |
+| `hash` | `T.hash(ref x) -> i64`, the same for values that are equal; it needs `std/hash.vow` and is another one in every process |
+| `show` | `T.show(ref x) -> Str`, the value as the language writes it, without type arguments |
+| `json` | `T.to_json(ref x) -> json.Value` and `T.from_json(ref v: json.Value) -> json.As(T)`; it needs `std/json.vow` |
+
+`ref` is there when `T` is linear. `vow expand FILE` prints what is written for the types of a file. It is checked by
+both checkers like the rest of the program, so nothing about `derive` has to be trusted.
+
+1. **By name.** Nothing is looked up: a field of a type `D` calls `D.eq`, whoever wrote it, and the error `E1041` names the
+   field and the function when there is none. For the types of the library it is the function that the module
+   has, such as `vec.eq`, `map.clone`, `Str.drop` or `decimal.compare` (by value, so 1.50 is equal to 1.5). A field of a function type cannot be compared, hashed or shown (`E1042`).
+2. **Type parameters become arguments**, one function for each, after the values:
+   `type Pair(A: Own, B: Own) : Own { .. } derive (eq)` gives
+   `Pair.eq(A, B, ref a, ref b, eq_A: (ref a: A, ref b: A) -> Bool, eq_B: ..)`. `free` and `clone` have none for a parameter
+   of sort `Type`, and `from_json` has `from_A` and, for one of sort `Own`, `free_A`.
+3. **`fn` or `proc`.** The functions are `fn`s. `T.to_json` and `T.from_json` are procs, and so is a function that calls one,
+   or one for a type that contains itself inside another type (`kids: vec.Vec(Tree)`). For a type with parameters there is
+   also `T.eq_with` and so on, a proc that takes procs.
+4. **`eq` and `Eq`.** `T.eq_true(a, b, ghost h: Eq(Bool, T.eq(a, b), true)) -> Eq(T, a, b)` is derived where it is
+   provable: for a type without parameters whose fields are `i64`, `Bool`, `Unit`, `T` itself and types that have such a lemma,
+   up to twelve constructors. It cannot hold for `f64`, where `-0.0` is equal to `0.0` (and a NaN to a NaN, so that every value is
+   equal to itself), and strings and other linear types have no equation to prove.
+5. **Ghost fields** are kept by `clone` and are not part of what the others see. A proof about a field that is copied, such as a
+   string, says nothing about the copy (there is no law that `Str.clone(s)` is equal to `s`), so `clone` of such a type is
+   a type error: write that one by hand, with a test. `from_json` has to make the proof: a field
+   `ghost h: Eq(Bool, e, true)` is tested, and a value for which `e` is false is an error of the text; any other equation is left
+   to `auto`, and a ghost field that is none is `E1043`.
+6. **The stack.** When the last field of a constructor is of the type itself, `free`, `clone`, `eq`, `cmp`, `hash` and `show` are
+   loops along it, so a list of millions is no problem; `clone` uses a second list for that, `T.Spine`. A tree uses the stack for its
+   depth. So does JSON, whose text may be 256 levels deep.
+7. **JSON.** A type with one constructor is an object with its fields. With several, a constructor without fields is its name, a string, and
+   another one an object with one member, `{"circle": {"r": 1.0}}`. `option.Option` and `option.Owned` are the value or `null`, so
+   an option of an option does not come back as it was. Members that the type does not have are ignored; one that is missing is
+   an error, unless it is an option. The error says where, as in the program above.
+
+### 5.9 Procs that call each other
+
+`rec { .. }` holds procs of which each may call all of them, whatever their order:
+
+```vow
+rec {
+  proc even(n: i64) -> Bool { if n == 0 { true } else { odd(n - 1) } }
+  proc odd(n: i64) -> Bool { if n == 0 { false } else { even(n - 1) } }
+}
+proc main() -> i64 { let b = even(10); if b { 0 } else { 1 } }
+```
+
+1. The members are procs, exported or not (`E1044`). After the group they are procs like others; there is no name for the group.
+2. The signatures are checked first, one after another, with only what is declared before the group. A signature cannot mention a member.
+   Then each body is checked with all signatures. If one member has an error, none is declared.
+3. The rules for calls of a proc hold inside of the group as they do outside: no call in a type, a proof, a `fn` or a ghost
+   argument (`E1010`), and nothing is known about a result besides its type.
+4. Members may have type parameters. At run time each gets the instances that it is called at; members that call each other at ever larger
+   types are `E3013`.
+5. Of the calls in a group none is guaranteed not to grow the stack, except one of a proc to itself in tail position (9.1). A state
+   machine that has to run for ever is one proc with the state as a parameter, not one proc for each state.
+
+It is written as a group, and not found out from the calls, so that the order of the declarations keeps its meaning: what is not
+in a group depends on what stands before it, in the file, in the cache and for the reader. An error in a signature is
+an error of this group and not of whichever proc happened to be looked at first.
+
+`fn`s have no groups. Two that call each other are written as one with a parameter that says which one is meant, and a
+measure or a structural argument for both.
+
+**Why it is sound.** A proc claims: *if* the call returns, the result has this type. Assume that of every member, and check the
+bodies: each is shown to return a value of its type in as many steps as it takes, from the same claim for calls that take fewer
+steps. By induction on the number of steps the claim holds for all. This is the argument for a proc that calls itself, with the signatures of several, and
+it needs three things. The *claims must not depend on the members*, which is why signatures are checked without them. The claim must
+be *used only by what runs*: a proof that calls a member would take the result without waiting for it, and
+`rec { proc a() -> std.Empty { b() } proc b() -> std.Empty { a() } }`, which is accepted, would prove anything. No proc call is a
+term (6.5), so there is none. And *no member may count as checked before all are*, for the kernel, for the second checker and in the
+cache, where the group is one entry and what calls a member depends on all of them.
 
 ## 6. Terms and typing
 
@@ -652,8 +896,8 @@ proc main() -> i64 {
   arguments; otherwise the declaration is rejected (`E2037`, with both goals and the facts). Such a
   function never unfolds. The kernel declares beside it the lemma
   `f.unfold : (params) -> Eq(R, f(params), body)`, with every parameter ghost.
-- `proc p(params) -> R { body }` may recurse freely and is never unfolded. There is no mutual
-  recursion.
+- `proc p(params) -> R { body }` may recurse freely and is never unfolded. Procs of one group may call each
+  other (5.9); there is no mutual recursion of `fn`s.
 - **Proc call placement** (core terms, after 3.6): a saturated proc call may appear only as the
   value of a non-ghost `let` or in tail position, where tail position is the body of a proc, and
   from there the body of a `let` and the arms of a `match`. Its arguments must not contain proc
@@ -996,13 +1240,15 @@ fn pick(n: i64, ref a: Array(i64, n), x: i64) -> i64 {
 
 Only code reachable from `proc main() -> i64` and from the exports is compiled. After ghost erasure
 every run-time value is an `i64`, `Bool`, `Unit`, `f64`, a builtin type such as `Str` or `Array`, or a
-data type, linear or not; functions appear only as arguments that are compiled away (5.5).
+data type, linear or not; functions appear only as arguments that are compiled away (5.5), and as
+values of the types of `std/fun.vow` (5.7).
 `main`'s result is the exit status of a native program (low 8 bits) and the return value of the
 exported `main` in WebAssembly. A file without a `main` is a library; a `main` of any other type is
 an error (`E3002`), which `vow check` reports, too. Evaluation is strict and left to right.
 
 Only a call in tail position to the enclosing function itself is guaranteed not to grow the
-stack, so such loops may run for any number of iterations. Any other recursion may use stack space,
+stack, so such loops may run for any number of iterations. Any other recursion, a tail call to another proc of the
+same group (5.9) included, may use stack space,
 as much as the optimiser leaves it (9.5), and its depth is then bounded by the platform stack: a
 native executable that overflows it prints `stack overflow: the recursion is too deep` on the
 standard error and is killed by `SIGSEGV`, and a WebAssembly engine raises its own error. Neither
@@ -1020,8 +1266,8 @@ Lowering (`crates/lower`) does this:
   type is an `Eq` returns `Unit`.
 - **Runtime types.** The type of every runtime parameter, field, `let` and result is put in normal
   form and must be `i64`, `f64`, `Bool`, `Unit`, `Str`, an array, an `Eq` (erased), or `D(args)` for a
-  data type with at least one constructor (`E3010`) that does not mention itself in a field, unless
-  it is linear (`E3005`). A universe is `E3006`, a function type `E3003`, anything else `E3007`.
+  data type with at least one constructor (`E3010`) that does not contain itself, directly or through other types, unless
+  it is linear or it does so only in a vector or a handle of 5.3 (`E3005`). A universe is `E3006`, a function type `E3003`, anything else `E3007`.
 - **Type and value parameters.** A parameter of a data type, or a ghost parameter of a function,
   whose type normalises to a universe (`Type` or `Own`) or a function type is a *type parameter*.
   The data type or function is instantiated once per list of type arguments. Every other
@@ -1032,7 +1278,8 @@ Lowering (`crates/lower`) does this:
   whose type needs a value argument to normalise (`x: pick(b)`), is an error (`E3009`, `E3007`).
 - In a recursive linear type with parameters, `type List(T: Own) : Own { nil, cons(head: T, tail: List(T)) }`,
   each `tail` is a pointer to a block that holds one `List(T)`, and `head` is stored in the block in
-  its words, whatever `T` is.
+  its words, whatever `T` is. A field that contains the type through other types, such as `p: Pair(Tree, Tree)` in
+  `Tree`, is a pointer to a block that holds the whole field.
 - **Calls** at run time pass exactly as many arguments as the callee has parameters (`E3004`), to a
   global `fn`, `proc`, constructor or builtin, or to a function argument; an axiom has no
   implementation (`E3008`).
@@ -1056,10 +1303,17 @@ Lowering (`crates/lower`) does this:
   the type. The empty string `""` takes no block.
 - A `vec.Vec(T)` is one word, a pointer to `[length][capacity][elements]`; the empty vector is a
   pointer to a constant.
+- A `fun.Proc(A, R)` or `fun.Once(A, R)` is one word: `2 k + 1` for a function that place `k` made and that holds
+  nothing, otherwise a pointer to `[k][env][captured variables]`. The places are numbered for each pair of
+  run-time forms of `A` and `R`.
 - A non-recursive linear data type is laid out like any other data type. In a recursive linear
-  data type, each field whose type is the data type itself is a pointer to a heap block holding one
-  value of the type. Building a value with such a field allocates the block. A consuming `match`
-  frees it and a borrowing `match` reads it.
+  data type, each field whose type is the data type itself, or another data type with it as an argument
+  (`kids: list.List(D)`), is a pointer to a heap block holding one value of the field's type.
+  Building a value with such a field allocates the block, and the value owns it: a `match` that
+  consumes the value frees the block, a `match` or a field access that borrows the value reads it. This
+  does not depend on what is in the block. With `type Tag(T: Own) { tag(n: i64) }`, a field `t: Tag(D)` may be copied
+  out of a borrowed `D`; the copy is the number, and the block stays with the `D`. A value that may be
+  copied never has such a field (`E3005`), so no block has two owners or none.
 - A call that consumes a linear variable is never dropped, wherever it stands and even when its
   result is unused or erased.
 
@@ -1094,8 +1348,8 @@ Lowering (`crates/lower`) does this:
 | Sockets, so `net` and `http` | yes | yes | `io.unsupported()` | `io.unsupported()` |
 | `extern proc` | `E3900` when reached | `E3900` when reached | yes | yes |
 | `export` | no effect | no effect | yes | yes |
-| `spawn`, channels | yes | `E3050` | in workers | in workers, on a page that may share memory |
-| `par let` | in threads | runs in order | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
+| `spawn`, channels | yes | yes | in workers | in workers, on a page that may share memory |
+| `par let` | in threads | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
 
 Every target can be built on every machine. Without `--target`, `vow build` makes a program for the
 machine it runs on, as `vow run` and `vow test` do. An executable for Linux is static. One for
@@ -1116,7 +1370,7 @@ a recursion needs, because it turns some recursion into loops. One that is too d
 may then give its result, and one without an end may run for ever, where without optimisation it
 ends with a stack overflow. Do not count on either.
 
-Loops become vector loops on their own ([`VECTORS.md`](VECTORS.md)), but not yet on ARM64. Optimised code has no bounds
+Loops become vector loops on their own ([`VECTORS.md`](VECTORS.md)). Optimised code has no bounds
 checks, since every index is proved; a program with axioms of its own gets them back.
 
 ### 9.6 Checking and trust
@@ -1137,6 +1391,7 @@ vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] 
 vow run FILE [--no-opt] [--no-simd] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--no-cache] [--no-recheck] [--no-opt]
 vow fmt FILE... [--check]
+vow expand FILE
 vow new NAME | vow add NAME (--path DIR | --git URL --rev HASH) | vow fetch
 vow --version
 ```
@@ -1180,6 +1435,11 @@ a row, kept only between declarations, statements, arms, constructors and around
 what need not be written: a final argument `auto`, `= auto` of a ghost loop variable, a final
 `Unit.unit`, an `else {}`, and the `;` after a statement that is a block. Nothing else changes, and
 the result must parse to the same program with the same comments, or nothing is written.
+
+### `vow expand`
+
+Prints the declarations that each `derive` of the file stands for (5.8), in the layout of `vow fmt`, for reading what a derived
+function does or as a start for one written by hand.
 
 ## 11. Diagnostics
 
@@ -1241,6 +1501,11 @@ code is missing here):
 | `E1014` | Continue with the wrong number of arguments |
 | `E1015` | A global declared in a file that is not imported |
 | `E1016` | A `proc(..) => ..` as the value of a `let` without a type |
+| `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show` and `json`, or one that comes twice |
+| `E1041` | A function that a derived one would call and that is not there, or has other parameters |
+| `E1042` | A field whose type has no name to call a function by, such as a function type |
+| `E1043` | `derive (json)` for a type with a ghost field that reading could not prove |
+| `E1044` | A `rec` group with something in it that is no proc, or with nothing in it |
 | `E2001` | A hole `?`; lists the goal and the variables in scope |
 | `E2002` | Type mismatch; notes give the expected and actual types in normal form |
 | `E2003` | A de Bruijn index outside the variables in scope |
@@ -1250,7 +1515,7 @@ code is missing here):
 | `E2007` | An application whose function does not have a function type |
 | `E2008` | A constructor field lives in a higher universe than its data type |
 | `E2009` | A universe level too large to represent |
-| `E2010` | A data type occurs in its own constructor other than as a whole field type applied to its parameters |
+| `E2010` | A data type occurs in its own constructor other than on its own parameters as a field, an element of a vector or an argument that another type carries (5.3) |
 | `E2011` | A recursive fn whose recursive calls are not all structurally decreasing on one parameter |
 | `E2012` | A ghost variable used in runtime mode |
 | `E2013` | A proc mentioned in ghost mode (a type, a ghost argument, a ghost let, a motive or a proof) |
@@ -1305,6 +1570,7 @@ code is missing here):
 | `E2533` | A `ref` parameter of what `spawn` starts |
 | `E2538` | A `let` marked as a branch of a `par let` or as spawned that breaks a rule for these |
 | `E2539` | A branch of a `par let` in a core term that mentions the result of an earlier one, or a last branch that is missing |
+| `E2540` | A member of a `rec` group that is not a proc |
 | `E2549` | Malformed input: the declaration was not elaborated by the kernel as expected |
 | `E2600` | Internal failure of the rechecker (a bug in it); the declaration is not verified |
 | `E2601` | A hole `?` in an elaborated declaration |
@@ -1316,7 +1582,7 @@ code is missing here):
 | `E2607` | An application of a term whose type is not a function type |
 | `E2608` | A constructor field in a higher universe than its data type |
 | `E2609` | A universe level whose successor is not representable |
-| `E2610` | A data type occurring in its constructors other than as a whole field type on its own parameters |
+| `E2610` | A data type occurring in its constructors other than as 5.3 allows |
 | `E2611` | A recursive fn with no parameter decreasing structurally at every recursive occurrence |
 | `E2612` | A ghost variable used in runtime mode |
 | `E2613` | A proc mentioned in ghost mode |
@@ -1344,6 +1610,7 @@ code is missing here):
 | `E2640` | A float literal while `f64` is not a declared builtin type with no parameters of sort Type |
 | `E2650` | A projection at run time that is partial, or whose linear result is not in a place position |
 | `E2651` | A match whose `borrow` mark disagrees with what it matches on |
+| `E2660` | A member of a `rec` group that is not a proc, or that has a measure |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
 | `E2691` | The reduction budget ran out; not verified |
 | `E3001` | The program has no `main` |
@@ -1362,7 +1629,6 @@ code is missing here):
 | `E3014` | An `extern proc` whose signature the host interface does not allow (9.4) |
 | `E3015` | An `export` function whose signature or name the host interface does not allow (9.4) |
 | `E3016` | A parameter ranging over linear types (`Own`) at run time: no polymorphism over linear types |
-| `E3050` | `spawn` or a channel in a program for a target without threads, which ARM64 is for now |
 | `E3055` | An `export` function with a linear parameter or result whose type depends on another parameter |
 | `E3056` | An `export` function with more than one linear parameter besides strings |
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
@@ -1400,17 +1666,16 @@ code is missing here):
 ## 12. What the language does not have
 
 - Universe polymorphism and cumulativity; indexed families other than `Eq`, the arrays and the
-  channel and vector types; mutual recursion (a `fn` or `proc` may refer only to itself and earlier
-  declarations).
-- Closures that are stored or returned; traits, type classes, overloading, methods; tuples;
+  channel, vector and stored function types; `fn`s that call each other (procs may, 5.9); data types that are declared
+  together (5.3 shows what to write instead).
+- Pure functions that are stored or returned (procs can be, 5.7); traits, type classes, overloading, methods; tuples;
   mutation, exceptions, early `return`.
 - Integer types other than `i64` (narrow arrays store them narrowly, `std/bigint.vow` has whole
   numbers of any size), no characters (a byte is an `i64`), no Unicode type.
 - In `auto`: induction, recursive functions, division by a number that may be negative, products
   of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, against endless loops in a `proc` and against stack overflow.
-- Native targets other than x86-64 Linux, ARM64 Linux and ARM64 macOS; threads on ARM64; sockets
-  in WebAssembly.
+- Native targets other than x86-64 Linux, ARM64 Linux and ARM64 macOS; sockets in WebAssembly.
 
 ## Reference: every operator, builtin and form
 
@@ -1529,6 +1794,23 @@ fn std.abs_nonneg(a: i64, ghost h: Eq(Bool, a == -9223372036854775808, false)) -
 fn std.push_i64(s: Str, n: i64) -> Str  // appends the decimal text of `n`
 fn std.push_newline(s: Str) -> Str  // appends a newline
 proc std.print_line(s: Str) -> Unit  // prints `s` and a newline, frees `s`
+fn std.eq_bool(a: Bool, b: Bool) -> Bool  // whether both are the same truth value
+fn std.eq_bool_at(a: Bool, b: Bool) -> (ghost h: Eq(Bool, std.eq_bool(a, b), true)) -> Eq(Bool, a, b)  // the next one, as a function of the proof
+fn std.eq_bool_true(a: Bool, b: Bool, ghost h: Eq(Bool, std.eq_bool(a, b), true)) -> Eq(Bool, a, b)  // a true `std.eq_bool` gives the equation
+fn std.unit_same(a: Unit, b: Unit) -> Eq(Unit, a, b)  // there is one value of type `Unit`
+fn std.impossible(ghost A: Type, ghost h: Eq(Bool, false, true)) -> A  // from `false == true`, anything
+fn std.eq_float(a: f64, b: f64) -> Bool  // equal as keys: a NaN is equal to a NaN, `-0.0` to `0.0`
+fn std.cmp_int(a: i64, b: i64) -> i64  // -1 when `a` comes first, 1 when `b` does, 0 when they are equal
+fn std.cmp_bool(a: Bool, b: Bool) -> i64  // the same; `false` comes first
+fn std.cmp_float(a: f64, b: f64) -> i64  // the same; a NaN comes last
+fn std.cmp_str_from(ref a: Str, ref b: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(a) - i  // the next one, from byte `i` on
+fn std.cmp_str(ref a: Str, ref b: Str) -> i64  // the same, by the values of the bytes
+fn std.append(out: Str, s: Str) -> Str  // `out` and then `s`, which is freed
+fn std.close(out: Str, n: i64) -> Str decreases n  // appends `n` closing brackets
+fn std.show_bool(b: Bool) -> Str  // `true` or `false`
+fn std.show_digit(out: Str, d: i64) -> Str  // appends the last hexadecimal digit of `d`
+fn std.show_from(out: Str, ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Str decreases Str.len(s) - i  // the next one, from byte `i` on
+fn std.show_str(ref s: Str) -> Str  // `s` as a literal of the language, with its quotes
 ```
 
 ### Floats (`std/builtins.vow`)

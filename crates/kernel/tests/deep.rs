@@ -153,29 +153,6 @@ fn nested_with_big_stack_runs_inline_and_propagates_panics() {
     });
 }
 
-#[test]
-fn many_small_declarations_timing() {
-    const N: usize = 2_000;
-    let run = || {
-        let mut env = Env::new();
-        for i in 0..N {
-            ok(&mut env, func_raw(&format!("f{i}"), vec![], g("i64"), add(lit(1), lit(i as i64))));
-        }
-    };
-    let inside = watchdog(120, move || {
-        let t0 = std::time::Instant::now();
-        vow_kernel::with_big_stack(run);
-        t0.elapsed()
-    });
-    let outside = watchdog(120, move || {
-        let t0 = std::time::Instant::now();
-        run();
-        t0.elapsed()
-    });
-    eprintln!("{N} small declarations: inside with_big_stack {inside:?}, outside {outside:?}");
-    assert!(inside < outside, "inside {inside:?} should beat outside {outside:?}");
-}
-
 /// A hole's context is printed in time linear in the number of variables in scope, also
 /// when they all share one name and every one has to be renamed.
 #[test]

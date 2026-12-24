@@ -26,7 +26,7 @@
 //! | `x16`, `x17`, `v31` | the emitter's, between two instructions of the graph |
 //! | `x18` | never touched: it belongs to the system on macOS |
 //! | `x28` | the address of the linear memory, in the whole program |
-//! | `x29` | 0: there are no frame records |
+//! | `x29` | what belongs to the thread (`a64par.rs`); 0 in a program without threads. There are no frame records |
 //! | `x30` | the return address; a function that calls saves it |
 //!
 //! `sp` is always a multiple of 16, which the processor insists on.
@@ -45,22 +45,25 @@
 //!
 //! # Order in memory
 //!
-//! Programs have one thread. Nothing here says anything about what another one would see:
-//! ARM64 may reorder loads and stores that x86-64 keeps in order, so threads need `ldar`, `stlr`
-//! or barriers at every place where `x86par.rs` relies on plain moves.
+//! ARM64 may reorder loads and stores that x86-64 keeps in order. What is generated from a program needs no order
+//! besides that of its own thread: no other one touches what it touches, until one of the operations that
+//! synchronise, which are calls into `a64par.rs`. Those have the order in their instructions.
 
 use crate::a64::{self, Asm, Cc as Flag, Else, Label, Logic, Mem, Reach, Shift, Step, F1, F2, LR, SP, X16, X17, ZR};
 use crate::a64low::{self, mem, ArmOp, ARM64, CALLEE_SAVED, CALLER_SAVED, FTEMP, MEMORY};
 use crate::a64rt::{self, Labels, Os};
+use crate::a64twins;
 use crate::check::Validated;
+use crate::freq::{self, Asks};
 use crate::limits::MAX_PROGRAM_BYTES;
 use crate::middle::{in_func, middle};
 use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, B, NONE, V};
 use crate::mopt::{self, Traits};
 use crate::ra::{allocate, on_stack, registers, Alloc, Brief, Loc, Place, Set};
 use crate::x86opt::layout;
+use crate::vector::arm::{self, Kernels};
 use crate::x86par::Records;
-use crate::{BackendError, Options};
+use crate::{a64par, vector, BackendError, Options, Vectors};
 use vow_ir::{FuncId, Program};
 
 /// What is in front of the memory, relative to its address: its size, the size minus 7 (what
@@ -98,6 +101,7 @@ struct Gen<'a> {
     alloc: Alloc,
     func_labels: &'a [Label],
     rt: &'a Labels,
+    kernels: &'a Kernels,
     /// The labels of the blocks.
     blocks: Label,
     /// Whether accesses and divisors are checked.
@@ -211,6 +215,7 @@ impl Gen<'_> {
                 Loc::K(k) => Src::I(k),
                 Loc::F(x) => Src::F(x),
                 Loc::Secret(k) => Src::Secret(k),
+                Loc::P(..) => unreachable!("no pairs for this target"),
                 // Only for a vreg nothing reads; its value does not matter.
                 Loc::None => Src::I(0),
             },
@@ -340,10 +345,22 @@ impl Gen<'_> {
         }
     }
 
+    /// Makes room for the slots. The stack ends with [`a64par::GUARD`] bytes that cannot be touched, so
+    /// that nothing steps over them: a frame that could, which only the plain code has, touches what it takes.
+    fn make_room(&mut self) {
+        let mut left = self.frame.slots;
+        while left > MAX_FRAME as i64 {
+            self.a.add_imm(SP, SP, -(MAX_FRAME as i64));
+            self.a.put(a64::store(Mem::X, ZR, SP, 0));
+            left -= MAX_FRAME as i64;
+        }
+        self.a.add_imm(SP, SP, -left);
+    }
+
     fn prologue(&mut self) {
         let n = self.frame.saved.len();
         if n == 0 {
-            return self.a.add_imm(SP, SP, -self.frame.slots);
+            return self.make_room();
         }
         let first = if self.frame.at_once() { self.frame.size() } else { self.frame.save_area() };
         self.save(false, 0, -first, Step::Before);
@@ -351,7 +368,7 @@ impl Gen<'_> {
             self.save(false, k, 16 * k as i64, Step::None);
         }
         if !self.frame.at_once() {
-            self.a.add_imm(SP, SP, -self.frame.slots);
+            self.make_room();
         }
     }
 
@@ -638,7 +655,8 @@ impl Gen<'_> {
                     RtFn::PrintBytes => self.rt.print_bytes,
                     RtFn::Fill => self.rt.fill,
                     RtFn::Sys(op) => self.rt.sys(*op),
-                    RtFn::Host(_) | RtFn::Thread(_) => unreachable!("`validate_for` rejects imports and threads"),
+                    RtFn::Thread(r) => self.rt.threads.expect("the program has threads").label(*r),
+                    RtFn::Host(_) => unreachable!("`validate_for` rejects imports"),
                 });
                 if let Some(r) = ret.filter(|r| self.alloc.loc[*r as usize] != Loc::None) {
                     self.mov(self.home(Op::V(r)), Src::R(0));
@@ -684,7 +702,21 @@ impl Gen<'_> {
             }
             Inst::MulHi { .. } | Inst::Lea { .. } => unreachable!("`legalize` takes them apart"),
             Inst::BinMem { .. } | Inst::FBinMem { .. } | Inst::Update { .. } => unreachable!("only made for x86-64"),
-            Inst::Vector { .. } | Inst::Own { .. } => unreachable!("no vector instructions and no threads for this target"),
+            Inst::Own { .. } => self.a.put(a64::load(Mem::X, d, a64par::BLOCK, a64par::OWN)),
+            Inst::Vector { kernel, args, rets } => {
+                let moves: Vec<Move> = args.iter().zip(0..).map(|(a, r)| (Src::R(r), self.home(*a))).collect();
+                self.moves(moves);
+                self.a.call(self.kernels.label(kernel));
+                let moves: Vec<Move> = rets
+                    .iter()
+                    .zip(arm::results(args.len(), rets.len()))
+                    .filter(|(v, _)| self.alloc.loc[**v as usize] != Loc::None)
+                    .map(|(v, r)| (self.home(Op::V(*v)), Src::R(r)))
+                    .collect();
+                self.moves(moves);
+                self.flags = None;
+            }
+            Inst::Wide { .. } => unreachable!("no pairs for this target"),
         }
     }
 
@@ -913,24 +945,26 @@ fn logic_of(op: BinOp) -> Logic {
 fn function(
     f: &Fun,
     split: Option<B>,
-    asks: &mut [bool],
+    asks: &mut [Asks],
     destroys: &mut [Set],
     index: usize,
     func_labels: &[Label],
     rt: &Labels,
+    kernels: &Kernels,
     asm: &mut Asm,
     checks: bool,
     limit: bool,
 ) -> Result<(), BackendError> {
     let cfg = Cfg::new(f);
     let order = layout(f, &cfg);
-    asks[index] = f.blocks.iter().any(|b| crate::freq::asks(b, asks));
-    let freq = crate::freq::frequencies(f, &cfg, asks);
+    let freq = freq::frequencies(f, &cfg, asks);
+    asks[index] = freq::of_function(f, &cfg, &freq, asks);
     let destroyed = |i: &Inst| match i {
         // Passing arguments and results writes their registers, too.
         Inst::Call { func, args, rets } => {
             destroys[*func as usize] | registers(&ARM64.op_places(f, args)) | registers(&ARM64.v_places(f, rets))
         }
+        Inst::Vector { args, .. } => arm::CLOBBERS | ((1 << args.len()) - 1),
         _ => CALLER_SAVED,
     };
     let alloc = allocate(f, &cfg, &order, &freq, &ARM64, &destroyed);
@@ -938,7 +972,7 @@ fn function(
     let mut out = 0usize;
     // Registers the code writes besides the allocated ones.
     let mut writes = alloc.used;
-    let calls = |i: &Inst| matches!(i, Inst::Call { .. } | Inst::Rt { .. });
+    let calls = |i: &Inst| matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. });
     for i in f.blocks.iter().flat_map(|b| &b.insts).filter(|i| calls(i)) {
         writes |= destroyed(i);
         if let Inst::Call { args, rets, .. } = i {
@@ -968,7 +1002,7 @@ fn function(
         let plain = |v: V| match alloc.loc[v as usize] {
             Loc::R(r) => saved & (1 << r) == 0,
             Loc::S(_) => false,
-            Loc::None | Loc::K(_) | Loc::F(_) | Loc::Secret(_) => true,
+            Loc::None | Loc::K(_) | Loc::F(_) | Loc::Secret(_) | Loc::P(..) => true,
         };
         let outside: Vec<B> = cfg.rpo.iter().copied().filter(|b| !cfg.dominates(at, *b)).collect();
         // The parameters of the block itself are passed before the prologue runs.
@@ -999,6 +1033,7 @@ fn function(
         alloc,
         func_labels,
         rt,
+        kernels,
         blocks,
         checks,
         frame,
@@ -1070,22 +1105,31 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
     let traits = Traits::arm64(options.bounds_checks);
     let records = Records::new(program, &validated.layout);
     let mut module = middle(program, validated, &records, &traits, &[program.main.0])?;
+    // With bounds checks a loop has more than one exit in each turn, and stays as it is.
+    vector::run(&mut module, vector::arm64_isas(if options.bounds_checks { Vectors::Off } else { options.vectors }));
     let effects = std::mem::take(&mut module.effects);
     let order = std::mem::take(&mut module.order);
     let functions = order.into_iter().map(|i| {
         let mut f = module.funs[i].take().expect("reached functions are kept");
+        if a64twins::run(&mut f) {
+            mopt::check(&f, "twins");
+        }
         let split = mopt::finish(&mut f, &effects, &traits);
         Ok((i, f, split))
     });
-    executable(program, validated, way, options.bounds_checks, true, functions)
+    executable(program, validated, way, options.bounds_checks, true, &records, functions)
 }
 
 /// The same without optimisation, for every program that `validate` accepts.
 pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way) -> Result<Vec<u8>, BackendError> {
     mopt::start_checks();
     let records = Records::new(program, &validated.layout);
-    let functions = program.funcs.iter().enumerate().map(|(i, func)| {
-        let mut f = mir::build_plain(program, &validated.layout, &records, FuncId(i as u32), func).map_err(|e| in_func(program, i, e))?;
+    let layout = &validated.layout;
+    let funcs = program.funcs.iter().enumerate();
+    let built = funcs.map(|(i, func)| (i, mir::build_plain(program, layout, &records, FuncId(i as u32), func).map_err(|e| in_func(program, i, e))));
+    let run = (!records.targets.is_empty()).then(|| (program.funcs.len(), mir::build_run(program, layout, &records, usize::MAX)));
+    let functions = built.chain(run).map(|(i, f)| {
+        let mut f = f?;
         mopt::compact(&mut f);
         a64low::pointers(&mut f);
         a64low::legalize(&mut f);
@@ -1094,7 +1138,7 @@ pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way) -> 
         mopt::check(&f, "plain");
         Ok((i, f, None))
     });
-    executable(program, validated, way, true, false, functions)
+    executable(program, validated, way, true, false, &records, functions)
 }
 
 type Made = Result<(usize, Fun, Option<B>), BackendError>;
@@ -1105,29 +1149,36 @@ fn executable(
     way: Way,
     checks: bool,
     optimized: bool,
+    records: &Records,
     functions: impl Iterator<Item = Made>,
 ) -> Result<Vec<u8>, BackendError> {
     let limit = if optimized { MAX_PROGRAM_BYTES } else { MOST_PLAIN };
     let mut asm = Asm::new(way.reach);
-    let func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
-    let mut runtime = a64rt::Runtime::new(&mut asm, way, &validated.uses, checks);
+    let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
+    let mut runtime = a64rt::Runtime::new(&mut asm, way, &validated.uses, checks, records);
+    // `run` comes behind the program's functions.
+    func_labels.extend(runtime.labels.threads.filter(|_| !records.targets.is_empty()).map(|t| t.run));
     runtime.start(&mut asm, program, func_labels[program.main.0 as usize]);
     let labels = runtime.labels;
     // The registers a call to each function destroys: everything it may, until its code
     // is there.
     let mut destroys = vec![CALLER_SAVED; func_labels.len()];
     // Those that ask the system for memory (`freq::asks`).
-    let mut asks = vec![false; func_labels.len()];
+    let mut asks = vec![Asks::Never; func_labels.len()];
+    // The routines for loops in vector instructions.
+    let mut kernels = Kernels::default();
     for made in functions {
         let (i, f, split) = made?;
         asm.align(if optimized { 16 } else { 4 });
         asm.bind(func_labels[i]);
-        function(&f, split, &mut asks, &mut destroys, i, &func_labels, &labels, &mut asm, checks, optimized)
+        kernels.add(&f, &mut asm);
+        function(&f, split, &mut asks, &mut destroys, i, &func_labels, &labels, &kernels, &mut asm, checks, optimized)
             .map_err(|e| in_func(program, i, e))?;
         if asm.len() > limit {
             return Err(BackendError::limit("the program exceeds the code size limit"));
         }
     }
+    kernels.emit(&mut asm);
     // Functions no longer called have no code; nothing refers to them either.
     runtime.finish(asm, limit)
 }

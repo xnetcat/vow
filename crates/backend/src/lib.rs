@@ -49,7 +49,7 @@
 //!    calls out of `If`, bounded inlining, removal of unreachable functions, run to a fixed
 //!    point with a round bound. The result is validated again, and a failure is an internal
 //!    error in every build. A program too large for the budgets of `opt.rs` skips this step.
-//! 2. The middle end (`middle.rs`), which is the same for both targets: each function becomes a
+//! 2. The middle end (`middle.rs`), which is the same for all targets: each function becomes a
 //!    graph of blocks in SSA form (`mir.rs`), which the passes of `mopt.rs` improve. What
 //!    differs between the targets are options of the passes (`mopt::Traits`).
 //! 3. An emitter for each target: `x86opt.rs` and `a64opt.rs`, which allocate registers (`ra.rs`),
@@ -66,7 +66,9 @@ mod a64;
 mod a64low;
 mod a64mac;
 mod a64opt;
+mod a64par;
 mod a64rt;
+mod a64twins;
 mod check;
 mod elf;
 mod float;
@@ -82,8 +84,10 @@ mod par;
 mod ra;
 mod range;
 mod resources;
+mod slp;
 mod thin;
 mod threads;
+mod unroll;
 mod vector;
 mod wasm;
 mod wasmopt;
@@ -208,11 +212,6 @@ impl Target {
         }
     }
 
-    /// Whether a program can have several threads there.
-    pub fn threads(self) -> bool {
-        !self.arm64()
-    }
-
     /// Whether it is ARM64.
     pub fn arm64(self) -> bool {
         matches!(self, Target::Arm64Linux | Target::Arm64Macos)
@@ -251,7 +250,7 @@ pub struct Options {
     /// Has no effect with `optimize: false`: that code always checks.
     pub bounds_checks: bool,
     /// The vector instructions that optimised code may use. None with `bounds_checks`, as a
-    /// vector loop makes one access of many. (ARM64 has none yet.)
+    /// vector loop makes one access of many.
     pub vectors: Vectors,
     /// The most bytes the linear memory of an ARM64 program may grow to, for one that has to
     /// be kept from taking all there is: macOS cannot limit the memory of a process. `None`: as
@@ -272,11 +271,14 @@ pub struct Options {
 pub enum Vectors {
     /// None: for WebAssembly engines without `simd128`.
     Off,
-    /// Those of every machine: SSE2 on x86-64, `simd128` in WebAssembly.
+    /// Those of every machine: SSE2 on x86-64, NEON on ARM64, `simd128` in WebAssembly.
     Base,
     /// On x86-64 also AVX2 where the program finds that the processor has it.
     #[default]
     Auto,
+    /// Only the loops that ARM64 has for general registers (`vector/words.rs`), also where vectors
+    /// are better or none of it pays. For tests.
+    Words,
 }
 
 impl Default for Options {
@@ -407,9 +409,9 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
     let way = a64opt::Way { os, reach, most_memory: options.most_memory, deletes_itself: options.deletes_itself };
     on_big_stack(|| {
         let mut validated = check::validate_for(program, target)?;
-        let in_order = par::in_order(program);
-        let program = in_order.as_ref().unwrap_or(program);
-        if in_order.is_some() {
+        let worth_it = par::worth_it(program);
+        let program = worth_it.as_ref().unwrap_or(program);
+        if worth_it.is_some() {
             validated = check::validate_for(program, target)?;
         }
         if options.optimize {

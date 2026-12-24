@@ -612,9 +612,8 @@ fn a_block_is_freed_while_the_next_one_is_cut() {
 }
 
 fn native(s: &Shape, runs: usize) {
-    let Some(host) = vow_backend::Target::host().filter(|t| t.threads()) else {
-        println!("skipped: programs for this machine have no threads yet");
-        return;
+    let Some(host) = vow_backend::Target::host() else {
+        return println!("skipped: there is no native target for this machine");
     };
     let p = program(s);
     for optimize in [true, false] {

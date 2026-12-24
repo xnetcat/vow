@@ -114,3 +114,75 @@ fn list.of_vec_onto(ghost T: Own, v: vec.Vec(T), onto: list.List(T)) -> list.Lis
 }
 
 fn list.of_vec(ghost T: Own, v: vec.Vec(T)) -> list.List(T) { list.of_vec_onto(T, v, list.List.nil(T)) }
+
+// ----- What `derive` calls (LANGUAGE.md 5.8) -----
+//
+// Each function comes with one for elements, and again as `.._with` for a proc.
+
+// Gives every element to `run`, first one first, and frees the list.
+proc list.drain(ghost T: Own, l: list.List(T), run: proc(x: T) -> Unit) -> Unit {
+  match l {
+    nil => Unit.unit,
+    cons(head, tail) => { run(head); list.drain(T, tail, run) },
+  }
+}
+
+fn list.clone(ghost T: Own, ref l: list.List(T), clone: (ref x: T) -> T) -> list.List(T) {
+  list.reverse(T, list.fold(T, list.List(T), l, list.List.nil(T), fn(out: list.List(T), ref x: T) => list.List.cons(T, clone(x), out)))
+}
+
+proc list.clone_onto(ghost T: Own, ref l: list.List(T), clone: proc(ref x: T) -> T, out: list.List(T)) -> list.List(T) {
+  match l {
+    nil => list.reverse(T, out),
+    cons(head, tail) => list.clone_onto(T, tail, clone, list.List.cons(T, clone(head), out)),
+  }
+}
+
+proc list.clone_with(ghost T: Own, ref l: list.List(T), clone: proc(ref x: T) -> T) -> list.List(T) {
+  list.clone_onto(T, l, clone, list.List.nil(T))
+}
+
+fn list.eq(ghost T: Own, ref a: list.List(T), ref b: list.List(T), eq: (ref a: T, ref b: T) -> Bool) -> Bool {
+  match a {
+    nil => list.is_empty(T, b),
+    cons(x, a) => match b { nil => false, cons(y, b) => if eq(x, y) { list.eq(T, a, b, eq) } else { false } },
+  }
+}
+
+proc list.eq_with(ghost T: Own, ref a: list.List(T), ref b: list.List(T), eq: proc(ref a: T, ref b: T) -> Bool) -> Bool {
+  match a {
+    nil => list.is_empty(T, b),
+    cons(x, a) => match b { nil => false, cons(y, b) => if eq(x, y) { list.eq_with(T, a, b, eq) } else { false } },
+  }
+}
+
+// By the first elements that differ: -1, 0 or 1 as in `std.cmp_int`. A list comes after its beginnings.
+fn list.cmp(ghost T: Own, ref a: list.List(T), ref b: list.List(T), cmp: (ref a: T, ref b: T) -> i64) -> i64 {
+  match a {
+    nil => if list.is_empty(T, b) { 0 } else { -1 },
+    cons(x, a) => match b { nil => 1, cons(y, b) => { let r = cmp(x, y); if r == 0 { list.cmp(T, a, b, cmp) } else { r } } },
+  }
+}
+
+proc list.cmp_with(ghost T: Own, ref a: list.List(T), ref b: list.List(T), cmp: proc(ref a: T, ref b: T) -> i64) -> i64 {
+  match a {
+    nil => if list.is_empty(T, b) { 0 } else { -1 },
+    cons(x, a) => match b { nil => 1, cons(y, b) => { let r = cmp(x, y); if r == 0 { list.cmp_with(T, a, b, cmp) } else { r } } },
+  }
+}
+
+fn list.show_sep(out: Str) -> Str { if 1 < Str.len(out) { Str.concat(out, ", ") } else { out } }
+
+// `[1, 2, 3]`, with what `show` makes of each element.
+fn list.show(ghost T: Own, ref l: list.List(T), show: (ref x: T) -> Str) -> Str {
+  Str.push(list.fold(T, Str, l, "[", fn(out: Str, ref x: T) => std.append(list.show_sep(out), show(x))), ']')
+}
+
+proc list.show_onto(ghost T: Own, out: Str, ref l: list.List(T), show: proc(ref x: T) -> Str) -> Str {
+  match l {
+    nil => Str.push(out, ']'),
+    cons(head, tail) => list.show_onto(T, std.append(list.show_sep(out), show(head)), tail, show),
+  }
+}
+
+proc list.show_with(ghost T: Own, ref l: list.List(T), show: proc(ref x: T) -> Str) -> Str { list.show_onto(T, "[", l, show) }

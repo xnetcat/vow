@@ -3,7 +3,8 @@
 // of them.
 //
 // Tuned: sixteen points at a time in an array, so that the compiler makes vectors of them. A
-// point that has left stays in the loop, no longer counted, until all sixteen have.
+// point that has left stays in the loop, no longer counted, until all sixteen have. Four steps
+// are done in registers before the next points follow.
 
 // Six numbers for each of the 16 points, those of one kind next to each other: x, y, their
 // squares, 1.0 while the point has not left, and how many steps it stayed.
@@ -17,20 +18,44 @@ proc start(s: Array(f64, 96)) -> Array(f64, 96) {
   }
 }
 
-// One step of z = z^2 + c for the points whose real parts are at `col` in `cx`.
-proc step(
+// Four steps of z = z^2 + c for the points whose real parts are at `col` in `cx`.
+proc steps(
   s: Array(f64, 96), ref cx: Array(f64, 1600), col: i64, cy: f64,
   ghost lo: Eq(Bool, 0 <= col, true), ghost hi: Eq(Bool, col <= 1584, true)
 ) -> Array(f64, 96) {
   loop (k: i64 = 0, s: Array(f64, 96) = s, ghost lo: Eq(Bool, 0 <= k, true)) -> Array(f64, 96) {
     if k < 16 {
-      let y = (2.0 *. Array.get(f64, 96, s, k)) *. Array.get(f64, 96, s, k + 16) +. cy;
-      let x = Array.get(f64, 96, s, k + 32) -. Array.get(f64, 96, s, k + 48)
-        +. Array.get(f64, 1600, cx, col + k);
+      let c = Array.get(f64, 1600, cx, col + k);
+      let x = Array.get(f64, 96, s, k);
+      let y = Array.get(f64, 96, s, k + 16);
+      let xx = Array.get(f64, 96, s, k + 32);
+      let yy = Array.get(f64, 96, s, k + 48);
+      let alive = Array.get(f64, 96, s, k + 64);
+      let count = Array.get(f64, 96, s, k + 80);
+      let y = (2.0 *. x) *. y +. cy;
+      let x = xx -. yy +. c;
       let xx = x *. x;
       let yy = y *. y;
-      let alive = if xx +. yy <=. 4.0 { Array.get(f64, 96, s, k + 64) } else { 0.0 };
-      let count = Array.get(f64, 96, s, k + 80) +. alive;
+      let alive = if xx +. yy <=. 4.0 { alive } else { 0.0 };
+      let count = count +. alive;
+      let y = (2.0 *. x) *. y +. cy;
+      let x = xx -. yy +. c;
+      let xx = x *. x;
+      let yy = y *. y;
+      let alive = if xx +. yy <=. 4.0 { alive } else { 0.0 };
+      let count = count +. alive;
+      let y = (2.0 *. x) *. y +. cy;
+      let x = xx -. yy +. c;
+      let xx = x *. x;
+      let yy = y *. y;
+      let alive = if xx +. yy <=. 4.0 { alive } else { 0.0 };
+      let count = count +. alive;
+      let y = (2.0 *. x) *. y +. cy;
+      let x = xx -. yy +. c;
+      let xx = x *. x;
+      let yy = y *. y;
+      let alive = if xx +. yy <=. 4.0 { alive } else { 0.0 };
+      let count = count +. alive;
       let s = Array.set(f64, 96, s, k, x);
       let s = Array.set(f64, 96, s, k + 16, y);
       let s = Array.set(f64, 96, s, k + 32, xx);
@@ -60,10 +85,7 @@ proc iterations(
 ) -> Array(f64, 96) {
   loop (n: i64 = 0, s: Array(f64, 96) = start(s)) -> Array(f64, 96) {
     if n < 200 {
-      let s = step(s, cx, col, cy);
-      let s = step(s, cx, col, cy);
-      let s = step(s, cx, col, cy);
-      let s = step(s, cx, col, cy);
+      let s = steps(s, cx, col, cy);
       if left(s) == 0 { break(s) } else { continue(n + 4, s) }
     } else {
       break(s)

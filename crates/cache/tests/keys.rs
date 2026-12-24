@@ -245,3 +245,58 @@ fn a_float_literal_depends_on_the_declaration_of_f64() {
     assert!(checked && !still);
     assert_ne!(before, after, "the meaning of `f64` is part of the key");
 }
+
+const GROUP: &str = "\
+rec {
+  proc even(n: i64) -> Bool { if n == 0 { true } else { odd(n - 1) } }
+  proc odd(n: i64) -> Bool { if n == 0 { false } else { even(n - 1) } }
+}
+
+proc uses_even() -> Bool { even(4) }
+
+proc uses_odd() -> Bool { odd(4) }
+
+proc apart() -> Bool { true }
+";
+
+/// A group has one key, and what calls any member depends on all of them.
+#[test]
+fn a_change_to_any_member_changes_the_key_of_all_that_use_the_group() {
+    let a = keys_std(GROUP);
+    for (from, to) in [
+        ("{ true } else { odd(n - 1) }", "{ false } else { odd(n - 1) }"),
+        ("{ false } else { even(n - 1) }", "{ true } else { even(n - 1) }"),
+        // One member more, before the others and after them.
+        ("rec {\n", "rec {\n  proc more(n: i64) -> Bool { even(n) }\n"),
+        ("}\n\nproc uses_even", "  proc more(n: i64) -> Bool { odd(n) }\n}\n\nproc uses_even"),
+    ] {
+        let edited = GROUP.replace(from, to);
+        assert_ne!(edited, GROUP, "{from}");
+        let b = keys_std(&edited);
+        let first = b.iter().map(|(n, _)| n.as_str()).find(|n| ["even", "more"].contains(n)).expect("the group");
+        assert_ne!(key_std(&a, "even"), key_std(&b, first), "{to}");
+        for user in ["uses_even", "uses_odd"] {
+            assert_ne!(key_std(&a, user), key_std(&b, user), "{user}: {to}");
+        }
+        assert_eq!(key_std(&a, "apart"), key_std(&b, "apart"), "{to}");
+    }
+}
+
+/// A member that fails takes the group along: nothing of it is stored, and what calls a member
+/// that is fine by itself is checked again in every run.
+#[test]
+fn a_failed_group_is_not_stored() {
+    let bad = GROUP.replace("{ false } else { even(n - 1) }", "{ 5 } else { even(n - 1) }");
+    let decls = parse_with_std(&[bad.as_str()]);
+    let dir = TempDir::new("group-fail");
+    let cold = describe_all(&run(&mut cached(dir.path()), &decls));
+    let mut env = cached(dir.path());
+    let warm = describe_all(&run(&mut env, &decls));
+    assert_eq!(cold, warm);
+    assert!(env.env().has_errors());
+    // The group and its two users; `apart` and the library come from the cache.
+    assert_eq!(env.checked(), 3);
+    for n in ["even", "odd"] {
+        assert!(!env.env().is_checked(n), "{n}");
+    }
+}

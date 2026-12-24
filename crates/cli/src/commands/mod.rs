@@ -1,7 +1,8 @@
-//! The commands around packages and source files: `vow new`, `add`, `fetch`, `test` and
-//! `fmt`. Exit status as for the other commands: 0 success, 1 diagnostics, 2 usage or IO
+//! The commands around packages and source files: `vow new`, `add`, `fetch`, `test`, `fmt`
+//! and `expand`. Exit status as for the other commands: 0 success, 1 diagnostics, 2 usage or IO
 //! error.
 
+mod expand;
 mod fmt;
 mod project;
 mod test;
@@ -11,7 +12,7 @@ use std::process::ExitCode;
 use crate::complain;
 
 /// The commands handled here.
-pub const NAMES: &[&str] = &["new", "add", "fetch", "test", "fmt"];
+pub const NAMES: &[&str] = &["new", "add", "fetch", "test", "fmt", "expand"];
 
 /// The help text of these commands.
 pub const USAGE: &str = "  vow new NAME
@@ -19,7 +20,8 @@ pub const USAGE: &str = "  vow new NAME
   vow fetch
   vow test [FILE...] [--filter TEXT] [--json] [--timeout SECONDS] [--memory MIB] [--jobs N]
            [--no-cache] [--no-recheck] [--no-opt]
-  vow fmt FILE... [--check]";
+  vow fmt FILE... [--check]
+  vow expand FILE";
 
 /// Why a command did not succeed.
 pub enum Failure {
@@ -40,6 +42,7 @@ pub fn run(argv: &[String], usage: &str) -> ExitCode {
         Some("fetch") => project::fetch(rest),
         Some("test") => test::test(rest),
         Some("fmt") => fmt::fmt(rest),
+        Some("expand") => expand::expand(rest),
         _ => Err(Failure::Usage("unknown command".into())),
     };
     match done {

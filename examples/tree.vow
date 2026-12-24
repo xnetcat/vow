@@ -8,13 +8,13 @@
 //   they are put back into a new node.
 // - `contains`, `size` and `walk` take `ref t`: matching on a borrowed tree binds the
 //   subtrees as borrowed too, so they can be read and recursed into but not kept.
-// - `free` consumes the tree. Forgetting to free it, or freeing it twice, is an
-//   ownership error at compile time (see examples/rejected/).
+// - `Tree.free`, which `derive (free)` writes, consumes the tree. Forgetting to free it, or
+//   freeing it twice, is an ownership error at compile time (see examples/rejected/).
 
 type Tree : Own {
   leaf,
   node(left: Tree, key: i64, right: Tree),
-}
+} derive (free)
 
 proc insert(t: Tree, k: i64) -> Tree {
   match t {
@@ -51,13 +51,6 @@ proc walk(ref t: Tree, s: Str) -> Str {
   }
 }
 
-proc free(t: Tree) -> Unit {
-  match t {
-    leaf => Unit.unit,
-    node(l, x, r) => { free(l); free(r) }
-  }
-}
-
 proc main() -> i64 {
   let t = loop (i: i64 = 0, acc: Tree = Tree.leaf) -> Tree {
     if i < 20 {
@@ -71,6 +64,6 @@ proc main() -> i64 {
   io.print_i64(size(t2));
   io.print_i64(if contains(t2, 13) { 1 } else { 0 });
   io.print_i64(if contains(t2, 42) { 1 } else { 0 });
-  free(t2);
+  Tree.free(t2);
   0
 }

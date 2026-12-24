@@ -403,6 +403,51 @@ With the plain ports Vow is ahead of clang's module with `-msimd128` in 12 of th
 in `sieve`; clang is ahead in `json`, `queens`, `maps` and `sorting`. With the tuned ports Vow is
 ahead in all that have one in Vow but `wc`, where it is 9% behind.
 
+## Straight-line code and registers, 24 December 2026
+
+What is done twice next to each other is now done at once
+([`docs/VECTORS.md`](../docs/VECTORS.md#which-straight-line-code)), loops with a few known turns are written out, and a value may
+stay in a register that rare calls destroy
+([`docs/internals/speed.md`](../docs/internals/speed.md#6-the-optimiser)). The tuned ports of `life` and
+`mandelbrot` were changed to use the registers as clang's code for the C ports does. Millions of cycles, the lower
+quartile of 25 interleaved runs at a load of about 35; the same executable differs by 3% from one series to the next.
+
+| App | before | now | | clang -O2 | tuned C, native |
+|---|---:|---:|---:|---:|---:|
+| nbody | 1291 | 1003 | -22% | 1152 | 744 |
+| mandelbrot, tuned | 264 | 170 | -36% | - | 148 |
+| life, tuned | 29.2 | 21.7 | -26% | - | 22.7 |
+| deque | 2171 | 1853 | -15% | - | - |
+| wordcount | 302 | 272 | -10% | 273 | - |
+| sorting | 442 | 427 | -3% | - | - |
+
+Of the other 24 executables `gzip` and the tuned `nbody` take 5% fewer instructions, `base64` 3% and `bigint` 2%, and the first three
+of these 1 to 4% fewer cycles. The rest take as many instructions as before or up to 2% fewer, except `queens` (1.4% more), `path` (0.6%),
+`ordmap` (0.5%) and `regex` (0.4%), and as many cycles. As WebAssembly under Node, with what an empty module needs, `nbody` takes 925 million
+cycles instead of 1565, and the others what they took.
+
+Of [`std/crypto`](../docs/TLS.md#speed), ChaCha20-Poly1305 takes 14% fewer cycles (5.6 instead of 6.5 per byte, for 16,384 bytes
+at a time); the other ciphers, the hashes, the curves and RSA as many as before.
+
+The tuned C for `nbody` takes four numbers at once with `-march=native`, which Vow only does in loops.
+
+## Stored functions, 24 December 2026
+
+`python3 bench/stored/run.py`: per call of a stored function, in a loop that picks one of eight, the least of five
+runs. C has a struct with a function pointer and a pointer to what it holds, Rust a `Box<dyn Fn>`.
+
+| | Vow | C (clang -O2) | Rust |
+|---|---:|---:|---:|
+| made in one place | 5.0 cycles, 17 instructions | 7.3, 17 | 7.5, 18 |
+| the same with a call that is known, for comparison | 4.8, 16 | | |
+| eight places, called in turn | 8.5, 22 | 13.0, 15 | 8.6, 16 |
+| eight places, in random order | 44.9, 26 | 29.2, 17 | 33.9, 18 |
+
+`std/fun.vow` compares the number of the place instead of jumping to an address. With one place nothing is left to compare,
+and the body is compiled into the caller. With several, a processor guesses the comparisons well when
+the order repeats. When it does not, up to three guesses for eight places can go wrong where a jump
+has one: 1.5 times the cycles of C.
+
 ## Machine
 
 AMD EPYC (virtual, 12 logical CPUs, 8 MiB L3), Linux 6.8. clang 18.1.3, gcc 13.3.0, rustc

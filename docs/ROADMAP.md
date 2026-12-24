@@ -23,17 +23,17 @@ links. The order within a part is not a schedule.
   written by hand, which is where an agent loses the most turns.
 - **A `match` does not rewrite facts already in scope.** It takes `match .. with h` and a lemma,
   which is more text than the fact is worth.
-- **No equality or order for every type.** Containers and sorting take comparison functions.
+- **No equality or order for every type.** `derive` writes them for a type, and containers and sorting take them as arguments; no
+  code can ask for "the" equality of a type parameter.
 
 ## The language
 
-- **Stored and returned closures.** A function can only be passed down, so a table of handlers or a
-  callback kept for later has to be written as a data type with a `match`.
-- **`http.serve` gives its handler no state.** A server whose requests share data writes its own
-  accept loop.
-- **A message type cannot contain a channel for its own type**, which rules out some designs of
-  servers that pass their reply address along.
-- **Universe polymorphism, mutual recursion, indexed families, traits, other integer types.** Each
+- **Stored pure functions.** `std/fun.vow` stores functions with effects. One that proofs may call would need a
+  type for its environment in the logic, and has not been needed.
+- **`fn`s that call each other.** Procs do so in a group, `rec { .. }`. For `fn`s it needs one measure for all of them; one
+  function with a parameter that says which one is meant does the same today.
+- **Tail calls between procs** may grow the stack; only a proc's tail calls to itself are loops for certain.
+- **Universe polymorphism, indexed families, traits, other integer types.** Each
   makes some programs longer or not expressible; none was needed by the programs so far.
 - **`std/box.vow`** (an explicit heap cell) was planned and has not been written; recursive data types
   cover most of its uses.
@@ -55,11 +55,6 @@ links. The order within a part is not a schedule.
 
 ## Targets
 
-- **No threads on ARM64.** `par let` runs in order there and `spawn` and channels are refused, so `examples/webapp`
-  and a server with several threads build only for x86-64 Linux. [`internals/arm64.md`](internals/arm64.md) says
-  what it takes.
-- **No vector instructions on ARM64.** Loops over arrays stay scalar, which costs up to a factor of 9 against clang
-  where NEON fits.
 - **No macOS on Intel, no Windows, no BSD.** They need WebAssembly and a host.
 - **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without resumption, client certificates or
   Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
@@ -74,12 +69,15 @@ links. The order within a part is not a schedule.
 
 - **Measure the merged compiler.** The last run of the vector work did not contain the last work on the
   library, so `bench/RESULTS.md` has no run with both.
+- **Branches with two sides that are alike** become one side with conditional moves only on ARM64 (`a64twins.rs`). It made the
+  heap of `path` 1.6 times as fast there; nobody has measured it on x86-64.
 - **Maps lose to C**, because keys and values are kept apart from the index: a lookup is two dependent
   memory accesses.
-- **Straight-line code is not vectorised**, and neither are float sums, searches that write, or divisions
-  by unknown numbers; `nbody` is the benchmark that pays for the first.
-- **The register allocator keeps a value in one place for a whole function**, which costs a few loads in
-  map operations and string appends.
+- **Straight-line code is vectorised two numbers at a time**: with AVX2 four would fit. Float sums,
+  searches that write, and divisions by unknown numbers are not vectorised.
+- **The register allocator parts a value's life only at calls.** Between them a value is in one place, and
+  what memory holds is read again where two ways meet, if only one of them knows it: the length of a
+  string after an append that may have made room.
 - **Threads allocate large blocks under one lock**, and `trees` gains less from four processors than C
   and Rust do.
 - **`view` builds the whole page again.** A small change on a large page costs five to ten times what

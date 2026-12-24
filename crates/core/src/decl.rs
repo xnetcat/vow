@@ -15,6 +15,8 @@ use std::rc::Rc;
 pub enum Decl {
     Data(DataDecl),
     Fn(FnDecl),
+    /// `rec { proc a(..) .. proc b(..) .. }`: procs that call each other.
+    Rec(RecDecl),
     Axiom(AxiomDecl),
     /// A `builtin fn`, `builtin proc` or `extern proc`: a signature without a body.
     Extern(ExternDecl),
@@ -23,20 +25,46 @@ pub enum Decl {
 }
 
 impl Decl {
+    /// Its name; of a group, that of the first member (see [`Decl::names`]).
     pub fn name(&self) -> &Name {
         match self {
             Decl::Data(d) => &d.name,
             Decl::Fn(d) => &d.name,
+            Decl::Rec(d) => &d.first.name,
             Decl::Axiom(d) => &d.name,
             Decl::Extern(d) => &d.name,
             Decl::TypeConst(d) => &d.name,
         }
     }
 
+    /// Its name and place, or those of every member of a group. (Constructors and lemmas are
+    /// left out.)
+    pub fn named(&self) -> impl Iterator<Item = (&Name, Span)> {
+        let whole = (!matches!(self, Decl::Rec(_))).then(|| (self.name(), self.span()));
+        let members = if let Decl::Rec(d) = self { Some(d.members()) } else { None };
+        whole.into_iter().chain(members.into_iter().flatten().map(|f| (&f.name, f.span)))
+    }
+
+    /// The names of [`Decl::named`].
+    pub fn names(&self) -> impl Iterator<Item = &Name> {
+        self.named().map(|(name, _)| name)
+    }
+
+    /// The functions with a body that it declares.
+    pub fn fns(&self) -> impl Iterator<Item = &FnDecl> {
+        let (first, rest) = match self {
+            Decl::Fn(d) => (Some(d), &[][..]),
+            Decl::Rec(d) => (Some(&d.first), &d.rest[..]),
+            _ => (None, &[][..]),
+        };
+        first.into_iter().chain(rest)
+    }
+
     pub fn span(&self) -> Span {
         match self {
             Decl::Data(d) => d.span,
             Decl::Fn(d) => d.span,
+            Decl::Rec(d) => d.span,
             Decl::Axiom(d) => d.span,
             Decl::Extern(d) => d.span,
             Decl::TypeConst(d) => d.span,
@@ -101,6 +129,21 @@ pub struct FnDecl {
     /// (LANGUAGE.md 8.1).
     pub decreases: Option<TermRef>,
     pub span: Span,
+}
+
+/// `rec { .. }`: procs whose bodies may call every member of the group. Their signatures may
+/// mention none (LANGUAGE.md 5.9). A group has a member, so there is no empty one.
+#[derive(Clone, Debug)]
+pub struct RecDecl {
+    pub first: FnDecl,
+    pub rest: Vec<FnDecl>,
+    pub span: Span,
+}
+
+impl RecDecl {
+    pub fn members(&self) -> impl Iterator<Item = &FnDecl> {
+        std::iter::once(&self.first).chain(&self.rest)
+    }
 }
 
 /// How a body-less function is implemented.

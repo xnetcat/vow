@@ -23,9 +23,30 @@ number of arrays, fills, copies, sums, counts of a condition, minima and maxima,
 under a condition, searches, comparisons of two ranges, and the inner loops of matrix
 products and stencils.
 
+## Which straight-line code
+
+Outside of such loops, two numbers of 8 bytes that go through the same operations are computed
+together, in one register of 16 bytes: two components of a vector in space, two sums that a loop
+carries along, two fields that are read, changed and written. It qualifies if
+
+- the numbers are next to each other in memory, or are used for the same thing: as the two operands of
+  one sum or product, as two variables of a loop, or as two square roots or quotients;
+- each of the two is computed the same way (`+. -. *. /.`, `f64.sqrt`, `f64.min`, `f64.max`, `f64.abs`,
+  `f64.neg`; `+ - & | ^` and shifts by a constant on integers), in one block, and none needs the
+  other;
+- no write that may touch what they read or write lies between them. Two places are known to be
+  different if they are in one array at different constant distances from the same index.
+
+It is done where it is estimated to pay: two floats that come from different places first have to be put
+into one register.
+
+A loop that is entered with constants and ends after a few turns is written out, one turn after the
+other, if that gives at most about 500 instructions; loops inside it too. The turns can then be pairs of
+each other, and what one turn wrote and the next one reads stays in a register.
+
 ## Arrays of narrow numbers
 
-An `Array(i64, n)` takes 8 bytes for each number, and so half of a vector register of SSE2.
+An `Array(i64, n)` takes 8 bytes for each number, and so half of a vector register of SSE2 or NEON.
 `I32s(n)` and `I16s(n)` hold whole numbers of 4 and 2 bytes, and `F32s(n)` floats of 4
 bytes. They are used like `Bytes(n)`: owned, freed with `drop`, read through `ref`, changed in place by
 `set`, which consumes the array and gives it back.
@@ -134,7 +155,7 @@ each other. A length whose size in bytes does not fit in memory stops the progra
 ### Arithmetic in binary32
 
 An element of `F32s` is an `f64` in the program, and `+.` and `*.` round to 53 bits. A vector
-loop computes with 4 or 8 floats at once instead of 2 or 4 only where every single operation is
+loop computes with 4 or 8 floats at once instead of 2 or 4 (on ARM64 with 4 instead of 2) only where every single operation is
 rounded to binary32, by `F32s.set` or by `F32s.round`. For one `+.`, `-.`, `*.`, `/.` or
 `f64.sqrt` of binary32 numbers, rounding first to 53 bits and then to 24 gives the same number as
 rounding once to 24, because 53 >= 2 * 24 + 2; so the narrow instruction is right. For two
@@ -181,7 +202,9 @@ of the type `uint32_t`. What the mask cuts off is cut off, in both languages.
 
 `bench/RESULTS.md` ("Vector instructions") has all programs against clang and Rust. The loops over
 arrays and bytes reach the C ports that are tuned for clang's vectoriser with `-O3`: from half of
-their cycles (`editdist`) to as many (`mandelbrot`). `nbody`, which has no long loops, does not.
+their cycles (`editdist`) to as many (`mandelbrot`). `nbody` has no long loops: there the pairs count,
+and that its loops over five bodies are written out. It takes 0.87 times the cycles of clang `-O2`,
+which was 1.12 without (as Wasm: 0.6 times what it was).
 
 The routines of the library that work on bytes are loops like all others, in Vow or in the
 compiler's own runtime, and the pass finds them there. So nothing in the runtime is written with
@@ -206,17 +229,18 @@ and gains nothing.
 - **Sums of floats** stay scalar, as in C without `-ffast-math`. A program that may add up in
   another order can keep 16 sums in an array and add 16 elements to them in an inner loop,
   which is a vector loop. For an array of 4,096 numbers that took half the time of one sum.
-- **Loops only.** Four assignments in a row that do the same are not joined (clang's SLP
-  vectoriser does that).
+- **Two at a time outside of loops**, and only numbers of 8 bytes. Four in a register of AVX2, or
+  floats of 4 bytes, are only computed in vector loops.
 - **Innermost loops only.** `mandelbrot` as it is usually written iterates one point at a time and
   stays scalar; `mandelbrot.tuned.vow` keeps 16 points in an array and has a loop over them inside.
 - **Steps through memory** other than one element ahead or back are read one element after another,
   which pays only where the loop does much else. A write with such a step keeps the loop
   scalar, and so does an address that comes out of memory (a table, a permutation).
 - **Integers of 64 bits.** SSE2 has no product and no comparison of them; they are put together from
-  narrower ones, or the loop waits for AVX2. Intervals decide what is narrow: a value read from a
+  narrower ones, or the loop waits for AVX2. NEON has no product either, and such a loop does two turns at once in
+  general registers. Intervals decide what is narrow: a value read from a
   narrow array, or masked, is.
 - **Division and remainder** need a constant above 1 and a value known to be in 0..2^32. **Shifts**
   need a constant. **`f64.to_i64`** has no instruction and keeps a loop scalar, and so does every
-  call that is not inlined. `f64.floor` and its like need AVX2 (or Wasm).
+  call that is not inlined. `f64.floor` and its like need AVX2, NEON or Wasm.
 - **Two ways out.** A search must not write before it knows that it goes on.
