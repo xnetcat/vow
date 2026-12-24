@@ -1,11 +1,10 @@
 # Threads
 
-`par let a = f(x), b = g(y);` runs the calls at the same time and waits; it means the two `let`s in order (proc
-calls inside the arguments come first). A branch may not use an earlier result, not even a proof through `auto`,
-and what one borrows no other consumes. `spawn f(owned, args);` starts a `proc` that returns `Unit` and does not
-wait. Threads talk over channels (`std/chan.vow`) or use one value in turn (`std/shared.vow`); `std/par.vow` has
-parallel folds, maps and sorting. Deadlock is possible: never use a cell inside a `shared.use` of the same cell, and
-take several in one order.
+`par let a = f(x), b = g(y);` runs the calls at the same time and waits; it means the two `let`s in order (proc calls inside the
+arguments come first). A branch may not use an earlier result, not even a proof through `auto`, and what one borrows no other
+consumes. `spawn f(owned, args);` starts a `proc` that returns `Unit` and does not wait. Threads talk over channels (`std/chan.vow`)
+or use one value in turn (`std/shared.vow`); `std/par.vow` has parallel folds, maps and sorting. Deadlock is possible: never use
+a cell inside a `shared.use` of the same cell, and take several in one order.
 
 All of it works in WebAssembly, too: threads are workers. There `par let` alone runs in order unless the program is built with
 `--threads`; `spawn` and channels need no flag. From JavaScript call `await app.main()` and `await app.call("name", ..)`: an
@@ -17,7 +16,7 @@ In a page, `spawn` the work and let `work.receive` (`std/work.vow`) bring its re
 import "std/shared.vow";
 
 proc square(n: i64, sum: shared.Cell(i64), done: chan.Sender(i64)) -> Unit {
-  // The function gets the value and `n * n`, and returns the new value and a result. It captures nothing linear.
+  // The function gets the value and `n * n`, and returns the new value and a result. It could borrow, but consume nothing from outside.
   let before = shared.use(i64, i64, i64, sum, n * n, proc(s: i64, x: i64) => shared.Did.did(i64, i64, s + x, s));
   shared.drop(i64, sum, proc(s: i64) => Unit.unit);
   chan.put(i64, done, n);                  // `chan.put`: copyable values; else `chan.send`

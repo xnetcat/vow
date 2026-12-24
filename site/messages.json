@@ -1,7 +1,7 @@
 [
  {
-  "program": "proc main() -> i64 {\n  let s = Str.from_i64(42);\n  io.print_str(s);\n  0\n}",
-  "message": "prog.vow:2:3: error[E2503]: `s` is never consumed\n  |\n2 |   let s = Str.from_i64(42);\n  |   ^^^^^^^^^^^^^^^^^^^^^^^^^\n  = variable: s\n  = its scope, the rest of the block, ends here: 5:1\n  = hint: free it with `Str.drop`, return it or pass it on"
+  "program": "proc main() -> i64 { let s = Str.from_i64(42); io.print_str(s); 0 }",
+  "message": "prog.vow:1:22: error[E2503]: `s` is never consumed\n  |\n1 | proc main() -> i64 { let s = Str.from_i64(42); io.print_str(s); 0 }\n  |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  = variable: s\n  = its scope, the rest of the block, ends here: 1:67\n  = hint: free it with `Str.drop`, return it or pass it on"
  },
  {
   "program": "fn next(ref s: Str, i: i64) -> i64 {\n  if 0 <= i && i + 1 < Str.len(s) { Str.byte(s, i) } else { 0 }\n}",
@@ -64,6 +64,10 @@
   "message": "prog.vow:1:41: error[E2502]: `s` is consumed twice\n  |\n1 | fn twice(s: Str) -> Str { std.append(s, s) }\n  |                                         ^\n  = variable: s\n  = first consumed here: 1:38\n  = hint: pass it as a `ref` argument to read it without consuming it"
  },
  {
+  "program": "proc main() -> i64 {\n  let s = Str.from_i64(42);\n  io.print_str(s);\n  0\n}",
+  "message": "prog.vow:2:3: error[E2503]: `s` is never consumed\n  |\n2 |   let s = Str.from_i64(42);\n  |   ^^^^^^^^^^^^^^^^^^^^^^^^^\n  = variable: s\n  = its scope, the rest of the block, ends here: 5:1\n  = hint: free it with `Str.drop`, return it or pass it on"
+ },
+ {
   "program": "fn keep(s: Str, long: Bool) -> i64 {\n  if long { let n = Str.len(s); Str.drop(s); n } else { 0 }\n}",
   "message": "prog.vow:2:42: error[E2504]: `s` is consumed in arm `true` but not in arm `false`\n  |\n2 |   if long { let n = Str.len(s); Str.drop(s); n } else { 0 }\n  |                                          ^\n  = variable: s\n  = arm `true` (2:11) consumes it here: 2:42\n  = arm `false` (2:55) does not consume it\n  = hint: consume it in every arm, or in none and after the match"
  },
@@ -80,8 +84,8 @@
   "message": "prog.vow:3:81: error[E2508]: `out` is declared outside the loop and consumed inside it\n  |\n3 |   loop (i: i64 = 0) -> Str { if i < n { continue(i + 1) } else { break(Str.push(out, '.')) } }\n  |                                                                                 ^^^\n  = variable: out\n  = the loop is here: 3:3\n  = hint: pass it in as a loop variable and give it back with `break`, or borrow it with `ref`"
  },
  {
-  "program": "import \"std/vec.vow\";\n\nfn count(ref v: vec.Vec(i64), ref s: Str) -> i64 {\n  vec.fold(i64, i64, v, 0, fn(n: i64, ref x: i64) => if x < Str.len(s) { n + 1 } else { n })\n}",
-  "message": "prog.vow:4:69: error[E2509]: borrowed variable `s` is used inside a function value\n  |\n4 |   vec.fold(i64, i64, v, 0, fn(n: i64, ref x: i64) => if x < Str.len(s) { n + 1 } else { n })\n  |                                                                     ^\n  = variable: s\n  = declared here: 3:31\n  = hint: a function value can be called any number of times; pass the value as an argument of the call instead"
+  "program": "import \"std/vec.vow\";\n\nfn listed(ref v: vec.Vec(i64), title: Str) -> Str {\n  vec.fold(i64, Str, v, \"\", fn(text: Str, x: i64) => std.push_i64(Str.concat(title, text), x))\n}",
+  "message": "prog.vow:4:78: error[E2509]: linear variable `title` is used inside a function value\n  |\n4 |   vec.fold(i64, Str, v, \"\", fn(text: Str, x: i64) => std.push_i64(Str.concat(title, text), x))\n  |                                                                              ^^^^^\n  = variable: title\n  = declared here: 3:32\n  = hint: a function value can be called any number of times; pass the value as an argument of the call instead\nprog.vow:4:29: error[E2503]: `text` is never consumed\n  |\n4 |   vec.fold(i64, Str, v, \"\", fn(text: Str, x: i64) => std.push_i64(Str.concat(title, text), x))\n  |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  = variable: text\n  = its scope, the function body, ends here: 4:93\n  = hint: free it with `Str.drop`, return it or pass it on"
  },
  {
   "program": "fn half() -> f64 { .5 }",

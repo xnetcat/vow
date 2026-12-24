@@ -120,6 +120,23 @@ fn a_named_function_that_borrows_is_used_while_its_variables_are_there() {
     ok(&[], let_fn(&[M], "g", lam(M, "i", v("i")), call("add", vec![v("g"), N::Int])));
 }
 
+/// Each function calls the one before twice. What the last one holds is `s`, once: with what each call
+/// adds it would be 2 to the 60th.
+#[test]
+fn a_function_holds_a_variable_once() {
+    let name = |i: usize| -> &'static str { Box::leak(format!("g{i}").into_boxed_str()) };
+    let chain = |last: N| {
+        (0..60).rev().fold(last, |body, i| {
+            let twice = || ap(name(i), vec![N::Int]);
+            let_fn(&[M], name(i + 1), lam(M, "i", let_(M, "x", twice(), twice())), body)
+        })
+    };
+    let then = |a, b| let_(M, "x", a, b);
+    let run = || ap(name(60), vec![N::Int]);
+    ok(&[("s", L)], let_fn(&[M], name(0), looks_at("s"), chain(then(run(), drop_(v("s"))))));
+    errs(&[("s", L)], let_fn(&[M], name(0), looks_at("s"), chain(then(drop_(v("s")), run()))), &[(E_HOLDS_CONSUMED, "g60")]);
+}
+
 #[test]
 fn a_branch_of_a_par_let_may_get_a_function_that_borrows() {
     let look = || call("twice", vec![looks_at("s")]);

@@ -11,26 +11,18 @@ import "std/env.vow";
 type Step : Own { step(c: http.Conn, hits: i64) }
 
 proc answer(w: http.Waiting, q: http.Request, hits: i64) -> Step {
-  let mk(method, target, minor, headers, body) = q;          // take the request apart, free it all
-  let path = http.path(target);
+  let path = http.path(q.target);                            // and `q.method`, `q.headers`, `q.body`
   let n = if Str.eq(path, "/hit") { hits + 1 } else { hits };
   let r = match path {
     "/hit" => http.text(200, std.push_newline(Str.from_i64(n))),
-    "/hello" => match http.query(target, "name") {
-      some(name) => {
-        let greeting = Str.concat("hello ", name);
-        Str.drop(name);
-        http.text(200, greeting)
-      }
+    "/hello" => match http.query(q.target, "name") {
+      some(name) => http.text(200, http.put("hello ", name)),   // `Str.concat` that frees `name`
       none => http.text(400, "no name\n"),
     }
     _ => http.text(404, "not found\n"),
   };
   Str.drop(path);
-  Str.drop(method);
-  Str.drop(target);
-  http.drop_headers(headers);
-  Str.drop(body);
+  http.drop_request(q);
   Step.step(http.respond(w, r), n)
 }
 

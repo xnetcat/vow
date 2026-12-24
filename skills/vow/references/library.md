@@ -4,21 +4,18 @@
 `ghost` proofs left out below as `..`; `T`/`V` are type arguments.
 
 ```text
-always     Str.len(ref s) -> i64          Str.byte(ref s, i, ..) -> i64     Str.eq(ref a, ref b) -> Bool
-           Str.concat(a, ref b) -> Str    Str.clone(ref s) -> Str           Str.from_i64(n) -> Str
-           Str.push(s, byte, ..) -> Str   Array.new(T, n, fill, ..)         Array.get(T, n, ref a, i, ..) -> T
-           Array.set(T, n, a, i, v, ..)   std.print_line(s)                 std.push_i64(s, n) -> Str
-           std.push_newline(s) -> Str     std.min(a, b)  std.max(a, b)      std.abs(a)
-
+always     Str.len(ref s) -> i64  Str.byte(ref s, i, ..) -> i64  Str.eq(ref a, ref b) -> Bool  Str.concat(a, ref b) -> Str
+           Str.clone(ref s) -> Str  Str.from_i64(n) -> Str  Str.push(s, byte, ..) -> Str  Array.new(T, n, fill, ..)
+           Array.get(T, n, ref a, i, ..) -> T  Array.set(T, n, a, i, v, ..)  std.print_line(s)  std.push_i64(s, n) -> Str
+           std.push_newline(s) -> Str  std.min(a, b)  std.max(a, b)  std.abs(a)
 text       split(ref s, ref sep) -> text.List  words(ref s) / lines(ref s) -> text.List  nth(ref l, i, other) -> Str
  (strings) length(ref l) -> i64  drop_list(l)  to_vec(l) -> vec.Vec(Str)  join(ref l, ref sep) -> Str
            find(ref s, ref what, from) -> option.Option(i64)  contains(ref s, ref what) -> Bool
            find_byte(ref s, b, from) -> option.Option(i64)  slice(ref s, from, to) -> Str  trim(ref s) -> Str
            parse_i64(ref s) -> option.Option(i64)  starts_with, ends_with, compare
-vec        new(T)  len(T, v)  at(T, v, i, ..)  push(T, v, x)  pop(T, v, ..)  set(T, v, i, x, ..)
-           swap(T, v, i, x, ..)  exchange(T, v, i, j, ..)  remove(T, v, i, ..)  each(T, v, run)
-           fold(T, A, v, start, fn(acc: A, ref x: T) => ..)  drop(T, v)  truncate(T, v, n, drop)
-           each(T, v, proc(i: i64, ref x: T) => ..)  free_all(T, v, fn(x: T) => ..)
+vec        new(T)  len(T, v)  at(T, v, i, ..)  push(T, v, x)  pop(T, v, ..)  set(T, v, i, x, ..)  swap(T, v, i, x, ..)
+           exchange(T, v, i, j, ..)  remove(T, v, i, ..)  fold(T, A, v, start, fn(acc: A, ref x: T) => ..)  drop(T, v)
+           truncate(T, v, n, drop)  each(T, v, proc(i: i64, ref x: T) => ..)  free_all(T, v, fn(x: T) => ..)
            pop gives taken(v, x); remove gives removed(v, x); update gives sized(v, len)
 map        new(V) len(V, m) has(V, m, k) get(V, m, k, other) set(V, m, k, v) update(V, m, k, start, f)
            insert(V, m, k, v) remove(V, m, k) free(V, m, fn(v: V) => ..)
@@ -49,7 +46,9 @@ float,math float.print to_str to_fixed parse;  math.exp log pow sin cos atan2 pi
 
 These have a table of their functions and an example each in [The library](https://xnetcat.github.io/vow/docs/library.md): `deque`, `heap`, `set`, `intset`,
 `ordmap` (containers); `encoding` (hex, base64), `url`, `regex`, `csv`, `toml`, `md` (Markdown), `diff`, `gzip`; `bigint`,
-`decimal`, `calendar` (numbers and dates); `args` (command lines with `--help`), `log`, `path`, `uuid`, `semver` (programs).
+`decimal`, `calendar` (numbers and dates); `args` (command lines with `--help`), `log`, `path`, `uuid`, `semver` (programs);
+`gen` (values for tests, when `derive (gen)` does not make the right ones), `model` (goes through every state of a protocol:
+`model.check` says whether something holds in all, `model.reaches` whether one is reached, with a shortest way there).
 
 **Axioms and laws.** The check report names `axioms used` (your own assumptions: aim for none, a false one proves
 anything) and `library laws used` (trusted facts about builtins such as `Array.get_set_same`, `Bytes.get_hi`,

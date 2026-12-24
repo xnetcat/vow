@@ -280,7 +280,8 @@ proc main() -> i64 {
 ### 3.7 Limits
 
 Expressions may nest at most 256 deep in the source and a declaration's core term at most 4000
-deep; beyond that is error `E0103`. Universe levels are at most `u32::MAX - 1`. The kernel
+deep; beyond that is error `E0103`. What follows a `?` in its block is nested in it, so a function
+has at most about 250 of them one after another. Universe levels are at most `u32::MAX - 1`. The kernel
 spends at most a fixed number of evaluation and conversion steps on one declaration
 (20,000,000, and a nesting depth of 100,000); a declaration that needs more is rejected with
 `E2038`, never accepted.
@@ -899,7 +900,7 @@ proc main() -> i64 needs Clock { if pauses(0) < 0 { 1 } else { 0 } }
    parameters (`E1053`); the types are those of the service. An operation `e` sees what is around the `provide`, and may use
    the same service from there. It may borrow what is around it, for as long as `body` runs (7.2, rule 9), which is how a fake keeps state.
 5. **`provide S = m(a, b) { body }`** gives `m.op(a, b, x, ..)` for each `op(x, ..)`, for operations that somebody has written already. The
-   standard library has them for tests (`std/fake.vow`). Several services are given at once with commas between them; none of these sees another.
+   standard library has them for tests (`std/fake.vow`). An `a` that calls something runs once, before `body`. Several services are given at once with commas between them; none of these sees another.
 6. **Where nobody calls.** `main`, an `export`ed proc and a test (`proc test.NAME() -> Bool`) may need only services whose every operation
    has a real one (`E1054`), and get those. No other proc can call one of them that `needs` something (`E1056`).
 7. **Names.** The real operations are procs with the names `S.op`, and `S` is taken too. Outside of `needs` and `provide` `S` means nothing (`E1051`).

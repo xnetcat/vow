@@ -447,7 +447,7 @@ impl<'a> Effects<'a> {
     }
 
     /// What the declarations of each dependency reach that a program reaches, by the name of the package.
-    /// The ways start where the program does.
+    /// The ways start where the program does. An `extern proc` is a declaration of its package, whoever calls it.
     pub fn by_package(&self, program: &Reached) -> BTreeMap<String, Ways> {
         let mut own: BTreeMap<String, Vec<Name>> = BTreeMap::new();
         for n in &program.procs {
@@ -460,9 +460,25 @@ impl<'a> Effects<'a> {
             way.splice(..1, start.drain(..));
             way
         };
-        own.into_iter()
+        let mut found: BTreeMap<String, Ways> = own
+            .into_iter()
             .map(|(p, procs)| (p, self.reach(&procs, &|_| false).ways().into_iter().map(|(k, w)| (k, whole(w))).collect()))
-            .collect()
+            .collect();
+        for n in &program.procs {
+            for u in self.uses_of(n).iter() {
+                let Some(Decl::Extern(e)) = self.env.decl(&u.name) else { continue };
+                let Some(p) = self.dependency(e.span.file) else { continue };
+                let ways = found.entry(p.to_string()).or_default();
+                for k in u.kinds.iter() {
+                    ways.entry(k).or_insert_with(|| {
+                        let mut way = program.way(n);
+                        way.push(Step { name: u.name.to_string(), span: u.span });
+                        way
+                    });
+                }
+            }
+        }
+        found
     }
 
     /// Where a program starts: `main` and every `export`. A file with neither is a library or has
@@ -506,9 +522,9 @@ pub fn check_limits(effects: &Effects) -> Vec<Diag> {
             }
         };
         for (kind, way) in ways.iter().filter(|(k, _)| !limit.kinds.has(**k)) {
-            // The last place in the text of the package itself.
+            // The last place in the text of the package itself; none when the program calls its `extern proc`.
             let its = |s: &&Step| effects.file(s.span.file).and_then(|f| f.package.as_ref()).is_some_and(|p| p.name == limit.package);
-            let at = way.iter().rev().find(its).map_or(Span::NONE, |s| s.span);
+            let at = way.iter().rev().find(its).or(way.last()).map_or(Span::NONE, |s| s.span);
             let (file, line) = loaded.file(limit.span.file).map_or((MANIFEST, 0), |f| {
                 (f.path.as_str(), f.text.as_bytes().iter().take(limit.span.start as usize).filter(|b| **b == b'\n').count() + 1)
             });

@@ -157,6 +157,20 @@ fn packages(app: &str, lib: &str, deep: &str) -> TempDir {
 const LIB: &str = "dep lib path \"../lib\"";
 const DEEP: &str = "dep deep path \"../deep\"";
 
+/// An `extern proc` counts for the package that declares it, also when only the program calls it.
+#[test]
+fn a_dependency_answers_for_its_extern_procs() {
+    let dir = packages(&format!("{LIB} allow none"), "", "");
+    put(&dir, "lib/lib.vow", "extern proc lib.send(x: i64) -> i64 = \"host\" \"send\";\n");
+    put(&dir, "app/main.vow", "import \"pkg:lib/lib.vow\";\nproc main() -> i64 {\n  lib.send(3)\n}\n");
+    let out = vow_in(&dir, "app", &["check", "main.vow"]);
+    assert_eq!(out.status, Some(1), "{}", out.stdout);
+    assert!(out.stderr.contains("main.vow:3:3: error[E5050]: package `lib` reaches `host`, which is not allowed"), "{}", out.stderr);
+    assert!(out.stderr.contains("  = main -> lib.send\n"), "{}", out.stderr);
+    let out = vow_in(&dir, "app", &["effects", "main.vow"]);
+    assert!(out.stdout.contains("\npackage lib: host\n  host: main -> lib.send\n"), "{}", out.stdout);
+}
+
 #[test]
 fn each_dependency_answers_for_its_own() {
     let dir = packages(LIB, DEEP, "");

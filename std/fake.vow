@@ -11,8 +11,9 @@
 //       spent == 20 && now == 120
 //     }
 //
-// What changes is in a `shared.Cell`, so several threads may use a fake at the same time, and it works
-// where cells do (std/shared.vow). The fake for the service of std/http.vow is in std/fake_http.vow.
+// What changes is in a `shared.Cell`, so the branches of a `par let` may use a fake at the same time, and it
+// works where cells do (std/shared.vow). A thread that `spawn` starts may outlive the fake and cannot get
+// its operations (E2521). The fake for the service of std/http.vow is in std/fake_http.vow.
 
 import "std/env.vow";
 import "std/fs.vow";

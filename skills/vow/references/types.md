@@ -1,8 +1,7 @@
 # Types and operators
 
-`i64` (the only integer; arithmetic **wraps silently**), `f64`, `Bool`, `Unit` (value `Unit.unit`),
-`Str` (owned byte string), `Array(T, n)`, `Bytes(n)`, your data types, `vec.Vec(T)` and the other
-containers. There are no tuples: declare a type.
+`i64` (the only integer; arithmetic **wraps silently**), `f64`, `Bool`, `Unit` (value `Unit.unit`), `Str` (owned byte string),
+`Array(T, n)`, `Bytes(n)`, your data types, `vec.Vec(T)` and the other containers. There are no tuples: declare a type.
 
 | Loosest to tightest | |
 |---|---|

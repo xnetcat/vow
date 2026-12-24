@@ -44,7 +44,7 @@ proves that the result is ordered; `sort.str_le(a, b)` compares strings. A map w
 
 **Functions as arguments** (`fn`, `proc` or lambda `fn(x: i64) => e`, `proc(ref x: Str) => e`).
 A parameter is written `f: (x: i64) -> i64`, or `run: proc(x: i64) -> Unit` for one with effects.
-They cannot be stored, returned or chosen at run time, and a lambda captures only copyable values.
+They cannot be stored, returned or chosen at run time, and a lambda only borrows linear values.
 
 **Functions that are kept** (`std/fun.vow`): `fun.Proc(A, R)` is a linear value, for tables of handlers, callbacks, middleware.
 It owns one value, its environment, and takes one argument (use a data type for several).

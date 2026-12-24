@@ -361,6 +361,7 @@ fn what_cannot_be_freed() {
     assert!(d[0].message.contains("closing an `io.Handle` can fail, and `io.close` says so"), "{d:?}");
     for (free, t) in [
         ("fn V.free(ref v: V) -> Unit { Unit.unit }", "V"),
+        ("fn V.free(ghost v: V) -> Unit { Unit.unit }", "V"),
         ("fn V.free(v: V) -> Str { let v(s) = v; s }", "vec.Vec(V)"),
         // A result that says that something went wrong.
         ("fn V.free(v: V) -> Done { let v(s) = v; Str.drop(s); Done.ok }", "V"),

@@ -43,6 +43,28 @@ proc main() -> i64 needs Talk {{
     assert_eq!(out, "hello\nme\nhello\nyou\n15\n500\n3\n");
 }
 
+/// What stands before the arguments of the operations runs once, in the order in which it is written, however
+/// many operations there are and however often they are called. What runs nothing stays where it is.
+#[test]
+fn arguments_of_a_provide_run_once() {
+    let out = run(&format!(
+        "{TALK}
+proc loud(n: i64) -> i64 {{ io.print_i64(n); n }}
+proc m.say(f: proc(n: i64) -> i64, ref by: Str, k: i64, ref s: Str) -> i64 {{ f(k) + Str.len(by) + Str.len(s) }}
+proc m.count(f: proc(n: i64) -> i64, ref by: Str, k: i64) -> i64 {{ f(k) }}
+proc go() -> i64 needs Talk {{ Talk.count() + Talk.count() + Talk.say(\"four\") }}
+proc main() -> i64 needs Talk {{
+  let by = Str.clone(\"by\");
+  let times = loud(2);
+  let sum = provide Talk = m(proc(n: i64) => n * times, by, loud(10) + loud(Talk.count())) {{ go() }};
+  Str.drop(by);
+  io.print_i64(sum);
+  0
+}}"
+    ));
+    assert_eq!(out, "2\n10\n3\n84\n");
+}
+
 /// The nearest `provide` counts, and an operation that it gives may use the service from around.
 #[test]
 fn one_provide_inside_of_another() {

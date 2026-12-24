@@ -686,7 +686,8 @@ fn service_errors() {
     // `main`, a test and an export get the real operations, and there must be one.
     let m = e("E1054", "proc main() -> i64 needs Clock, Fake { 1 }");
     assert!(m.contains("`get`"), "{m}");
-    e("E1054", "proc test.t() -> Bool needs Fake { true }");
+    // Once, however often it is used.
+    e("E1054", "proc go() -> i64 needs Fake { 1 } proc test.t() -> Bool needs Fake { go() == go() }");
     e("E1054", "export proc t() -> i64 needs Fake { 1 }");
     // A `fn` calls no proc.
     e("E1055", "fn t() -> i64 needs Clock { 1 }");

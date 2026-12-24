@@ -17,7 +17,7 @@ fn size(s: Shape) -> i64 {
 }
 
 fn parse_age(ref s: Str) -> Age {
-  // `let C(..) = e else { arm per other constructor };` is the early return.
+  // `let C(..) = e else { arm per other constructor };` is the early return; `e?` (below) the short one.
   let some(n) = text.parse_i64(s) else { none => Age.not_a_number };
   if 0 <= n && n <= 150 { Age.ok(n) } else { Age.out_of_range(150) }
 }
@@ -51,6 +51,9 @@ proc main() -> i64 {
 - Generic types and functions take the type as an argument: `type Box(T: Own) : Own { box(x: T) }`, `fn unbox(ghost T:
   Own, b: Box(T)) -> T`, called `unbox(Str, b)`. `T: Type` is for copyable types only, `T: Own` for any.
 - A `match` or `if` whose type is not known from context may need `let n: i64 = ..`.
+- **`let s = fs.read(path)?;`** is what `ok` or `some` holds. Any other constructor leaves the function, whose result type must have the same
+  one with the same fields (E2061), and everything owned is freed first, as `derive (free)` would. What has no such function, an open
+  `io.Handle` say, is E2062: write that `let .. else`. A `?` in a branch whose value is used after it is E1058; in a loop it is a `break`.
 
 **Types that contain each other, procs that call each other.** The first type takes the later one as a parameter; the procs go in one group:
 

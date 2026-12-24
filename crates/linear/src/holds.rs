@@ -35,6 +35,17 @@ pub(crate) struct Lambda {
 /// when it borrows nothing at all.
 pub(crate) type Held = Option<Vec<(usize, Span)>>;
 
+/// Adds `more` to `held`, each variable once: a function that calls another twice, and is itself called
+/// twice, would else hold four of each.
+fn add(held: &mut Held, more: impl IntoIterator<Item = (usize, Span)>) {
+    let held = held.get_or_insert_default();
+    for (level, span) in more {
+        if !held.iter().any(|(l, _)| *l == level) {
+            held.push((level, span));
+        }
+    }
+}
+
 /// What a function value is evaluated for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum For {
@@ -72,7 +83,7 @@ impl<'a> Checker<'a> {
             For::Let => Some(&mut self.named),
         };
         if let (Some(to), Some(held)) = (to, held) {
-            to.get_or_insert_default().extend(held);
+            add(to, held);
         }
     }
 
@@ -88,8 +99,7 @@ impl<'a> Checker<'a> {
         };
         for l in &mut self.lambdas {
             if level < l.frame {
-                let held = l.held.get_or_insert_default();
-                held.extend(owners.iter().filter(|o| **o < l.frame).map(|o| (*o, span)));
+                add(&mut l.held, owners.iter().filter(|o| **o < l.frame).map(|o| (*o, span)));
             }
         }
         true

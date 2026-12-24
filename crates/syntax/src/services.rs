@@ -22,7 +22,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use vow_core::builtins::{PROC, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL, UNIT, UNIT_UNIT};
+use vow_core::builtins::{GlobalKind, PROC, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL, UNIT, UNIT_UNIT};
 use vow_core::{Diag, FnKind, Mult, Span};
 
 use crate::ast::*;
@@ -379,7 +379,11 @@ pub(crate) fn expand(d: &mut Decl, env: &Env, diags: &mut Vec<Diag>) -> Vec<(Str
                     continue;
                 }
                 let how = if is_outside {
-                    x.check_real(&need, &service);
+                    if !x.check_real(&need, &service) {
+                        // Reported once, and not for every use.
+                        x.given.push((need.name.name, Rc::new(Service::failed()), How::Real(args)));
+                        continue;
+                    }
                     How::Real(args)
                 } else {
                     params.extend(parameters(&need.name.name, &service, &args, need.span, Some(need.span)));
@@ -521,11 +525,11 @@ impl Expander<'_> {
         Some((service, args))
     }
 
-    /// Reports the operations of `service` that nothing outside carries out.
-    fn check_real(&mut self, need: &Need, service: &Service) {
+    /// Reports the operations of `service` that nothing outside carries out. False when there are any.
+    fn check_real(&mut self, need: &Need, service: &Service) -> bool {
         let missing: Vec<&str> = service.ops.iter().filter(|o| !o.real).map(|o| o.name.as_str()).collect();
         if missing.is_empty() {
-            return;
+            return true;
         }
         let name = &need.name.name;
         let message = format!(
@@ -538,6 +542,7 @@ impl Expander<'_> {
             format!("hint: or leave out `needs {name}` and write `provide {name} {{ {} }} {{ .. }}` in the body", service.sketch()),
         ];
         self.error(codes::SERVICE_NOT_REAL, need.span, message, notes);
+        false
     }
 
     /// The service and the operation that `path` names.
@@ -566,8 +571,8 @@ impl Expander<'_> {
         if service.broken {
             return None;
         }
-        if let Some((_, _, how)) = self.given.iter().rev().find(|(n, ..)| n == name) {
-            return Some(how.clone());
+        if let Some((_, given, how)) = self.given.iter().rev().find(|(n, ..)| n == name) {
+            return (!given.broken).then(|| how.clone());
         }
         let is_op = what.strip_prefix(name).is_some_and(|w| w.strip_prefix('.').is_some_and(|o| service.op(o).is_some()));
         let uses = if is_op { format!("`{what}` is an operation of the service `{name}`") } else { format!("`{what}` needs the service `{name}`") };
@@ -726,7 +731,11 @@ impl Expander<'_> {
             let n = self.next;
             let lambdas = match g.by {
                 By::Ops(ops) => self.by_ops(&g.service, &service, ops, &args),
-                By::Named(module, of_module) => self.by_name(&service, &module, of_module, &args),
+                By::Named(module, mut of_module) => {
+                    of_module.iter_mut().for_each(|a| self.expr(a));
+                    stmts.extend(self.once(&module, &mut of_module, n));
+                    self.by_name(&service, &module, of_module, &args)
+                }
             };
             for (op, val) in service.ops.iter().zip(lambdas) {
                 let at = val.span;
@@ -742,6 +751,23 @@ impl Expander<'_> {
         self.expr(&mut tail);
         self.given.truncate(mark);
         at(ExprKind::Block(Block { stmts, tail }), span)
+    }
+
+    /// `let`s for those of the arguments `of_module` that call something, which are then the variables: every
+    /// operation uses them, and they run once. The others stay as they are: types, and places that are borrowed.
+    fn once(&self, module: &Ident, of_module: &mut [Expr], n: usize) -> Vec<Stmt> {
+        let mut stmts = Vec::new();
+        for (i, a) in of_module.iter_mut().enumerate() {
+            let mut calls = Calls { of: self, found: false };
+            calls.expr(a);
+            if calls.found {
+                let span = a.span;
+                let name = variable(&module.name, &format!("argument_{}", i + 1), n);
+                let val = std::mem::replace(a, named(name.clone(), span));
+                stmts.push(Stmt::Let { ghost: false, name: Ident { name, span }, ty: None, val, span });
+            }
+        }
+        stmts
     }
 
     /// Reports only what is wrong in `by` itself.
@@ -802,8 +828,7 @@ impl Expander<'_> {
     }
 
     /// The same from `= module(of_module)`.
-    fn by_name(&mut self, service: &Service, module: &Ident, mut of_module: Vec<Expr>, args: &[Expr]) -> Vec<Expr> {
-        of_module.iter_mut().for_each(|a| self.expr(a));
+    fn by_name(&mut self, service: &Service, module: &Ident, of_module: Vec<Expr>, args: &[Expr]) -> Vec<Expr> {
         let mut out = Vec::new();
         for op in &service.ops {
             let path = format!("{}.{}", module.name, op.name);
@@ -833,6 +858,43 @@ impl Expander<'_> {
         }
         out
     }
+}
+
+/// Looks for something that runs when an expression is evaluated: a loop, or a call of a function.
+struct Calls<'a, 'b> {
+    of: &'a Expander<'b>,
+    found: bool,
+}
+
+impl Pass for Calls<'_, '_> {
+    fn expr(&mut self, e: &mut Expr) {
+        match &e.kind {
+            // Its body runs when it is called.
+            ExprKind::Lam { .. } => return,
+            ExprKind::Loop { .. } => self.found = true,
+            ExprKind::Call { callee, .. } => {
+                self.found |= match &callee.kind {
+                    // The variable for an operation is no local of the program.
+                    ExprKind::Name(path) if !self.of.is_local(path) && (!path.starts_with('%') || path.starts_with("%.")) => {
+                        matches!(self.of.env.globals.visible_kind(path, self.of.env.vis), Some(GlobalKind::Fn { .. } | GlobalKind::Proc { .. }))
+                    }
+                    _ => true,
+                }
+            }
+            _ => {}
+        }
+        if !self.found {
+            walk::parts(self, e);
+        }
+    }
+
+    fn bind(&mut self, _: &mut Ident) {}
+
+    fn mark(&self) -> usize {
+        0
+    }
+
+    fn leave(&mut self, _: usize) {}
 }
 
 /// `proc(params) => body` with the types of `op`.
