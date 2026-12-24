@@ -54,7 +54,7 @@ fn said(client: &Client, path: &Path, text: &str, all: &[Value]) -> Vec<Said> {
 fn shown(text: &str, path: &Path, all: Vec<Said>) -> Vec<Said> {
     let own = all.into_iter().filter(|d| d.path == path);
     let shown = own.map(|d| {
-        let diag = vow_core::Diag { code: "", span: vow_core::Span::NONE, message: d.message, notes: d.notes };
+        let diag = vow_core::Diag { notes: d.notes, ..vow_core::Diag::new("", vow_core::Span::NONE, d.message) };
         Said { message: vow_cli::render::bounded(diag.message.clone()), notes: vow_cli::render::notes_in(&diag, Some(text)), ..d }
     });
     let mut out: Vec<Said> = Vec::new();

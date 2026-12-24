@@ -4,3 +4,4 @@ target/
 /out/
 __pycache__/
 /dist/
+/site/play/dist/

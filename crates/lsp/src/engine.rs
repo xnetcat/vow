@@ -31,6 +31,7 @@ use vow_core::{Decl, Diag, Name, Span};
 use vow_kernel::{sha256, Look};
 use vow_syntax::{derived_note, parse_file_partly, Derived, Globals, ParseOptions};
 
+use crate::disk;
 use crate::host::{Host, Program, Rules};
 use crate::outline;
 
@@ -196,6 +197,11 @@ pub struct Analysis {
     /// Everything there is to report, with the session's file numbers. The root's own number
     /// stands for a diagnostic without a place.
     pub diags: Vec<Diag>,
+    /// How many of `diags`, from the first one on, `vow check` gives, too.
+    pub as_check: usize,
+    /// Whether every file could be read and the front end has nothing against any of them: what
+    /// is reported is about declarations. Otherwise `vow check` checks nothing.
+    pub accepted: bool,
 }
 
 /// What the front end makes of a file.
@@ -240,11 +246,13 @@ pub struct Engine {
     memory: Memory,
     cache: Option<Cache>,
     recheck: bool,
-    /// What every program starts with.
+    /// What every program starts with, and how many declarations that is.
     prelude: Option<Rc<State>>,
+    prelude_size: usize,
     stages: HashMap<Hash, Weak<Stage>>,
-    /// The texts of declarations whose check panicked.
-    panicked: HashSet<String>,
+    /// The texts of declarations that cannot be checked, because that panicked or for a reason
+    /// that [`Engine::refuse`] was given: the code and the message of the diagnostic.
+    refused: HashMap<String, (&'static str, String)>,
     /// The state before a declaration that was looked at: the next look is often at the same.
     looked: Option<Looked>,
     /// The open files with a new analysis that nobody took yet.
@@ -311,11 +319,11 @@ fn copy(checker: &CachedEnv) -> CachedEnv {
 /// The identity of a file: its canonical path, or that of its directory and its name when there
 /// is no such file.
 pub fn identity(path: &Path) -> PathBuf {
-    if let Ok(p) = std::fs::canonicalize(path) {
+    if let Ok(p) = disk::canonicalize(path) {
         return p;
     }
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    match (std::fs::canonicalize(dir), path.file_name()) {
+    match (disk::canonicalize(dir), path.file_name()) {
         (Ok(d), Some(name)) => d.join(name),
         _ => path.to_path_buf(),
     }
@@ -366,6 +374,15 @@ pub fn declared(d: &Decl) -> Vec<Name> {
     out
 }
 
+/// What identifies `decl`, of the file of `report`, however the file around it changes: its text.
+fn key(decl: &Decl, report: &Report) -> String {
+    let span = decl.span();
+    match report.derived.iter().find(|d| d.span == span) {
+        Some(d) => format!("{} in {}", decl.name(), d.text),
+        None => report.text.get(span.start as usize..span.end as usize).unwrap_or_default().to_string(),
+    }
+}
+
 fn is_law(name: &str) -> bool {
     ["_nonneg", "_lo", "_hi", "_is", ".len_nonneg"].iter().any(|s| name.ends_with(s))
 }
@@ -387,8 +404,9 @@ impl Engine {
             cache: cache.and_then(|d| Cache::open(d).ok()),
             recheck,
             prelude: None,
+            prelude_size: 0,
             stages: HashMap::new(),
-            panicked: HashSet::new(),
+            refused: HashMap::new(),
             looked: None,
             finished: Vec::new(),
             modules: HashMap::new(),
@@ -399,7 +417,12 @@ impl Engine {
 
     /// Uses the proof cache in `cache` from now on, or none.
     pub fn set_cache(&mut self, cache: Option<&Path>) {
-        self.cache = cache.and_then(|d| Cache::open(d).ok());
+        self.set_results(cache.and_then(|d| Cache::open(d).ok()));
+    }
+
+    /// [`Engine::set_cache`] with a cache that is open.
+    pub fn set_results(&mut self, cache: Option<Cache>) {
+        self.cache = cache;
         self.prelude = None;
         self.stages.clear();
         self.library = (Vec::new(), Vec::new());
@@ -409,6 +432,29 @@ impl Engine {
 
     pub fn host(&self) -> &dyn Host {
         &*self.host
+    }
+
+    /// The declaration that the next step of the open file `path` checks, if it checks one: what
+    /// identifies it for [`Engine::refuse`], and the declaration.
+    pub fn next(&self, path: &Path) -> Option<(String, &Decl)> {
+        let root = &self.open.get(path)?.root;
+        let current = root.pass.as_ref().filter(|_| !root.stale)?.current.as_ref()?;
+        let decl = current.todo.as_slice().first()?;
+        Some((key(decl, &current.report), decl))
+    }
+
+    /// Does not check the declaration that [`Engine::next`] calls `key`, now or later: it has this
+    /// diagnostic. It is for one whose check ended the process, or what stands for one.
+    pub fn refuse(&mut self, key: String, code: &'static str, message: String) {
+        self.refused.insert(key, (code, message));
+    }
+
+    /// The checkers as the last finished analysis of the open file `path` left them. `None` when
+    /// something is pending.
+    pub fn checkers(&self, path: &Path) -> Option<CachedEnv> {
+        let last = self.analysis(path).filter(|_| !self.is_pending(path))?.stages.last()?;
+        let state = last.state.borrow();
+        state.as_ref().map(|s| copy(&s.checker))
     }
 
     /// The canonical path of `file`.
@@ -440,7 +486,7 @@ impl Engine {
     /// Gives the file `path` the text `text`: opens it, or changes it. `shown` is how diagnostics
     /// name it, a path to the same file.
     pub fn set_text(&mut self, path: &Path, shown: &str, text: Rc<str>) {
-        let saved = !self.open.contains_key(path) && std::fs::read(path).is_ok_and(|b| b == text.as_bytes());
+        let saved = !self.open.contains_key(path) && disk::read(path).is_ok_and(|b| b == text.as_bytes());
         match self.open.get_mut(path) {
             Some(d) if d.text == text => return,
             Some(d) => (d.text, d.saved) = (text, false),
@@ -523,7 +569,7 @@ impl Engine {
         let diags = vec![Diag::new(vow_kernel::codes::E_INTERNAL, span, "internal error: looking at this file failed")];
         if let Some(d) = self.open.get_mut(path) {
             (d.root.stale, d.root.pass) = (false, None);
-            d.root.analysis = Some(Rc::new(Analysis { loaded, stages: Vec::new(), diags }));
+            d.root.analysis = Some(Rc::new(Analysis { loaded, stages: Vec::new(), as_check: diags.len(), accepted: false, diags }));
         }
         self.finished.push(path.to_path_buf());
         Step::Worked
@@ -741,6 +787,11 @@ impl Engine {
         loaded
     }
 
+    /// How many declarations come before every program. 0 before the first program was checked.
+    pub fn prelude_size(&self) -> usize {
+        self.prelude_size
+    }
+
     /// The state that every program starts with.
     fn prelude(&mut self) -> Rc<State> {
         if let Some(s) = &self.prelude {
@@ -748,10 +799,12 @@ impl Engine {
         }
         let second = self.recheck.then(|| Box::new(vow_recheck::Rechecker::new()) as Box<dyn vow_cache::SecondChecker>);
         let checker = CachedEnv::with_second_checker(self.cache.clone(), second).with_memory(&self.memory);
+        self.prelude_size = 0;
         let mut state = State { globals: Globals::with_builtins(), checker, given: HashSet::new(), broken: false, broken_law: false };
         for (i, (_, text)) in self.host.prelude().iter().enumerate() {
             let options = ParseOptions { allow_builtin: true, visible: None };
             let (decls, _) = parse_file_partly(&mut state.globals, i as u32, text, &options, &mut Vec::new(), &mut Vec::new());
+            self.prelude_size += decls.len();
             for d in &decls {
                 let _ = state.checker.check_decl(d);
                 state.given.extend(declared(d));
@@ -853,14 +906,10 @@ impl Engine {
             return Ok(Checked { decl, elab: None, diags: Vec::new(), skipped: true });
         }
         let span = decl.span();
-        let text = match from {
-            Some(d) => format!("{} in {}", decl.name(), d.text),
-            None => current.report.text.get(span.start as usize..span.end as usize).unwrap_or_default().to_string(),
-        };
-        if self.panicked.contains(&text) {
+        let text = key(&decl, &current.report);
+        if let Some((code, message)) = self.refused.get(&text) {
             *broken = true;
-            let message = format!("internal error: checking `{}` failed", decl.name());
-            let d = Diag::new(vow_kernel::codes::E_INTERNAL, span, message);
+            let d = Diag::new(code, span, message.clone());
             return Ok(Checked { decl, elab: None, diags: vec![d], skipped: true });
         }
         let asked = decl.names().any(|n| self.panic_on.as_deref() == Some(&**n));
@@ -869,7 +918,8 @@ impl Engine {
             checker.check_decl(&decl)
         }));
         let Ok(result) = result else {
-            self.panicked.insert(text);
+            let message = format!("internal error: checking `{}` failed", decl.name());
+            self.refuse(text, vow_kernel::codes::E_INTERNAL, message);
             return Err(());
         };
         given.extend(declared(&decl));
@@ -897,6 +947,7 @@ impl Engine {
         let program = &loaded.program;
         let mut diags: Vec<Diag> = program.diags.iter().map(|d| loaded.ours(d)).collect();
         let partly = !diags.is_empty();
+        let loading = diags.len();
         for (n, stage) in program.order.iter().zip(&stages) {
             let r = &stage.report;
             let file_of = |name: &str| {
@@ -917,19 +968,21 @@ impl Engine {
                 diags.extend(misplaced);
             }
         }
+        let front = diags.len();
         diags.extend(stages.iter().flat_map(|s| &s.report.decls).flat_map(|c| c.diags.iter().cloned()));
         if diags.is_empty() {
             if let Some(state) = stages.last().and_then(|s| s.state.borrow().as_ref().map(|s| s.checker.env().clone())) {
                 diags = vow_lower::check_interface(&state);
             }
         }
+        let as_check = if partly { loading } else if front > 0 { front } else { diags.len() };
         let root = self.files.number(path);
         for d in diags.iter_mut().filter(|d| d.span == Span::NONE) {
             d.span = Span { file: root, start: 0, end: 0 };
         }
         self.stages.retain(|_, s| s.strong_count() > 0);
         if let Some(d) = self.open.get_mut(path) {
-            d.root.analysis = Some(Rc::new(Analysis { loaded, stages, diags }));
+            d.root.analysis = Some(Rc::new(Analysis { loaded, stages, diags, as_check, accepted: front == 0 }));
         }
         self.finished.push(path.to_path_buf());
         Step::Worked

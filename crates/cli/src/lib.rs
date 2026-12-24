@@ -5,8 +5,9 @@ pub mod codes;
 pub mod commands;
 pub mod files;
 pub mod fmt;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod host;
-pub use vow_lsp::json;
+pub use vow_lsp::{disk, json};
 pub mod load;
 pub mod pkg;
 pub mod render;
@@ -499,7 +500,7 @@ fn explain(d: Diag, file_of: &dyn Fn(&str) -> Option<u32>, loaded: &load::Loaded
 
 /// The axioms among the user's declarations `roots`, and those reachable from `roots`
 /// through the globals each declaration mentions, which are the library's.
-fn axioms_used(env: &Env, roots: &[Decl]) -> (Vec<String>, Vec<String>) {
+pub fn axioms_used(env: &Env, roots: &[Decl]) -> (Vec<String>, Vec<String>) {
     let own: HashSet<&str> = roots.iter().filter(|d| matches!(d, Decl::Axiom(_))).map(|d| &**d.name()).collect();
     let mut seen: HashSet<String> = HashSet::new();
     let mut work: Vec<Decl> = Vec::new();
@@ -573,15 +574,22 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let env = checked.checker.env();
-    let program = match target {
-        Target::Wasm => vow_lower::lower_wasm(env, options.threads)?,
-        native => vow_lower::lower_for(env, native.backend())?,
-    };
-    let mut bytes = emit(checked, &program, target, options)?;
     if target == Target::Wasm {
-        web::describe_exports(&mut bytes, &vow_lower::interface(env));
+        return build_wasm(checked, options);
     }
+    let program = vow_lower::lower_for(checked.checker.env(), target.backend())?;
+    emit(checked, &program, target, options)
+}
+
+/// [`build`] for [`Target::Wasm`], which uses nothing of the other targets.
+pub fn build_wasm(checked: &Checked, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
+    if !checked.ok() {
+        return Err(checked.diags.clone());
+    }
+    let env = checked.checker.env();
+    let program = vow_lower::lower_wasm(env, options.threads)?;
+    let mut bytes = emit(checked, &program, Target::Wasm, options)?;
+    web::describe_exports(&mut bytes, &vow_lower::interface(env));
     Ok(bytes)
 }
 

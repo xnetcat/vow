@@ -82,6 +82,7 @@
 //! than its input justifies and bounds nesting depth.
 
 mod memory;
+mod pack;
 mod ser;
 mod stack;
 mod store;
@@ -154,6 +155,14 @@ fn mode(second: Option<&dyn SecondChecker>) -> String {
 }
 
 pub(crate) type Hash = [u8; 32];
+
+/// The hash of `decls` as written, in order: the names in them count, their layout and comments do not.
+/// It is the same whether they check or not, and says nothing about that. Another version of the compiler may
+/// give another one.
+pub fn content_hash<'a>(decls: impl IntoIterator<Item = &'a Decl>) -> [u8; 32] {
+    let hashes: Vec<Hash> = decls.into_iter().map(|d| memory::text_hash(d).0).collect();
+    sha256(hashes.as_flattened())
+}
 
 /// The fixed semantic hash of a builtin global.
 fn builtin_hash(name: &str) -> Hash {
@@ -479,8 +488,8 @@ impl CachedEnv {
     fn lookup(&mut self, key: &Hash, decl: &Decl, deps: &[(Name, Hash)]) -> Option<Result<Decl, Vec<Diag>>> {
         let cache = self.cache.as_ref()?;
         // A redeclaration may hit too; `assume_decl` refuses it and the kernel reports it.
-        let file = cache.read(key)?;
-        let (added, bytes) = store::decode_entry(&file, key)?;
+        let entry = cache.entry(key)?;
+        let (&added, bytes) = entry.parts()?;
         let env = &self.env;
         let resolve = |name: &str| env.decl(name).map(|d| d.span());
         let (base, resolve) = (decl.span(), Some(&resolve as ser::Resolver));
@@ -489,7 +498,7 @@ impl CachedEnv {
             Err(ser::Bad::TooDeep) => (stack::on_big_stack(|| ser::decode_decl(bytes, base, resolve, ser::MAX_DEPTH)).ok()?, true),
             Err(ser::Bad::Malformed) => return None,
         };
-        let fits = elab.names().eq(decl.names()) && elab.span() == decl.span() && self.added_hash(&elab, deps).as_ref() == Some(added);
+        let fits = elab.names().eq(decl.names()) && elab.span() == decl.span() && self.added_hash(&elab, deps) == Some(added);
         if fits && self.env.assume_decl(&elab).is_ok() {
             if let Some(second) = self.second.as_mut() {
                 if let Err(ds) = second.assume(&elab) {

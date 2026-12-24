@@ -1,0 +1,19 @@
+[package]
+name = "vow-play"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+# The module for a browser, and the same for tests and for `make-proofs`.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+vow-core = { path = "../core" }
+vow-kernel = { path = "../kernel" }
+vow-cache = { path = "../cache" }
+vow-backend = { path = "../backend" }
+vow-lower = { path = "../lower" }
+vow-lsp = { path = "../lsp" }
+vow-cli = { path = "../cli" }

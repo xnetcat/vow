@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Tests of play.js</title>
+<link rel="icon" href="data:,">
+<div id="here"></div>
+<script type="module">
+import { startPlay } from "/play/play.js";
+import { runCases, assert, equal } from "./suite.js";
+
+const at = (name) => new URL(`/${name}/`, location.href).href;
+const example = async (name) => {
+  const response = await fetch(`/examples/${name}.vow`);
+  if (!response.ok) throw new Error(`no example ${name}`);
+  return response.text();
+};
+const startWorker = (url, message) => {
+  const w = new Worker(url, { type: "module" });
+  w.onmessage = ({ data }) => message(data);
+  return { post: (m) => w.postMessage(m), stop: () => w.terminate() };
+};
+const frame = () => new Promise((go) => requestAnimationFrame(() => requestAnimationFrame(go)));
+
+/** What only a page can do. */
+const more = {
+  async "a program with a page"({ play }) {
+    const element = document.getElementById("here");
+    // The first program of docs/WEB.md.
+    const text = /```vow\n(import "std\/ui.vow";[^]*?)```/.exec(await (await fetch("/docs/WEB.md")).text())[1];
+    const page = await play.runPage(text, element);
+    equal([page.diagnostics.map((d) => d.text), page.ok], [[], true]);
+    await frame();
+    equal([element.querySelector("h1").textContent, element.querySelector("p").textContent], ["Cups of tea", "0"]);
+    for (let n = 1; n <= 3; n++) {
+      element.querySelector("button").click();
+      await frame();
+      equal(element.querySelector("p").textContent, String(n));
+    }
+    page.stop();
+    // Another one takes its place, and one that is wrong is not started.
+    const next = await play.runPage(text, element);
+    equal(next.ok, true);
+    next.stop();
+    const wrong = await play.runPage(`${text}fn wrong() -> i64 { true }\n`, element);
+    equal([wrong.ok, wrong.diagnostics.length > 0], [false, true]);
+    wrong.stop();
+  },
+};
+
+globalThis.lines = [];
+globalThis.start = (slow, wanted) =>
+  runCases({ startPlay, startWorker, example, base: at("play"), bases: [at("none"), at("wrong")], slow, more }, (line) => lines.push(line), wanted);
+</script>

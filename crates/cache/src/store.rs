@@ -12,8 +12,11 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use vow_kernel::sha256;
+
+use crate::pack::{self, Pack};
 
 /// Subdirectory for this entry format. Bump together with `FORMAT_VERSION`.
 pub(crate) const FORMAT_DIR: &str = "v8";
@@ -28,6 +31,24 @@ const SUM: usize = 32;
 #[derive(Clone, Debug)]
 pub struct Cache {
     root: PathBuf,
+    /// Instead of the directory: entries that are only read.
+    pack: Option<Arc<Pack>>,
+}
+
+/// What a cache has for a key: the hash of the added globals and the serialised declaration.
+pub(crate) enum Entry<'a> {
+    /// An entry file that is intact and for this key.
+    File(Vec<u8>),
+    Packed(&'a [u8; 32], &'a [u8]),
+}
+
+impl Entry<'_> {
+    pub(crate) fn parts(&self) -> Option<(&[u8; 32], &[u8])> {
+        match self {
+            Entry::File(file) => file.get(MAGIC.len() + KEY..file.len().checked_sub(SUM)?)?.split_first_chunk(),
+            Entry::Packed(added, decl) => Some((added, decl)),
+        }
+    }
 }
 
 pub(crate) fn hex(key: &[u8; 32]) -> String {
@@ -69,7 +90,43 @@ impl Cache {
     pub fn open(dir: &Path) -> io::Result<Cache> {
         let root = dir.join(FORMAT_DIR);
         fs::create_dir_all(&root)?;
-        Ok(Cache { root })
+        Ok(Cache { root, pack: None })
+    }
+
+    /// All entries of the directory as one text, for [`Cache::packed`]. An entry that is not intact is
+    /// an error.
+    pub fn pack(&self) -> io::Result<Vec<u8>> {
+        let mut names = Vec::new();
+        for entry in fs::read_dir(&self.root)? {
+            names.push(entry?.path());
+        }
+        names.sort();
+        let files = names.iter().map(fs::read).collect::<io::Result<Vec<_>>>()?;
+        let mut entries = Vec::new();
+        for (name, file) in names.iter().zip(&files) {
+            let key: Option<&[u8; 32]> = file.get(MAGIC.len()..).and_then(|f| f.first_chunk());
+            let key = key.filter(|k| name.file_name().is_some_and(|n| *n == *hex(k)));
+            let intact = key.and_then(|k| decode_entry(file, k).map(|(added, decl)| (k, added, decl)));
+            entries.push(intact.ok_or_else(|| io::Error::other(format!("{} is not an intact entry", name.display())))?);
+        }
+        pack::pack(entries.into_iter()).ok_or_else(|| io::Error::other("an entry is too long"))
+    }
+
+    /// The cache whose entries are those of `bytes`, which [`Cache::pack`] made. Nothing is ever written
+    /// to it. It is trusted as a cache directory is, and only what is damaged by accident or made by
+    /// other versions of the checkers is refused here.
+    pub fn packed(bytes: Vec<u8>) -> Result<Cache, &'static str> {
+        Ok(Cache { root: PathBuf::new(), pack: Some(Arc::new(Pack::read(bytes)?)) })
+    }
+
+    /// The entry for `key`, if there is an intact one.
+    pub(crate) fn entry(&self, key: &[u8; 32]) -> Option<Entry<'_>> {
+        if let Some(pack) = &self.pack {
+            return pack.get(key).map(|(added, decl)| Entry::Packed(added, decl));
+        }
+        let file = self.read(key)?;
+        decode_entry(&file, key)?;
+        Some(Entry::File(file))
     }
 
     /// The directory holding the entry files.
@@ -82,7 +139,7 @@ impl Cache {
     }
 
     /// The raw bytes of the entry file for `key`, if it can be read.
-    pub(crate) fn read(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
+    fn read(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
         let f = File::open(self.entry_path(key)).ok()?;
         let mut bytes = Vec::new();
         f.take(MAX_FILE + 1).read_to_end(&mut bytes).ok()?;
@@ -95,6 +152,9 @@ impl Cache {
     /// Atomically replaces the entry file for `key` with `bytes`. On error nothing is left
     /// behind but possibly the old entry.
     pub(crate) fn write(&self, key: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
+        if self.pack.is_some() {
+            return Ok(());
+        }
         let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp = self.root.join(format!(".tmp-{}-{}-{n}", hex(key), std::process::id()));
         let r = (|| {

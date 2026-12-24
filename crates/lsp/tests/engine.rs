@@ -43,6 +43,10 @@ impl Session {
     fn compare(&mut self, path: &Path, what: &str) -> bool {
         let (ours, theirs) = (self.said(path), fresh(path, &self.shown[path], &self.open, false));
         let front = theirs.iter().any(|d| is_front(&d.code));
+        let analysis = self.engine.analysis(path).expect("it is finished");
+        assert_eq!(ours[..analysis.as_check], theirs, "{what}: what `vow check` gives\n{}", self.open[path]);
+        // A name that the front end lets through can be wrong for a checker, with a code of the front end.
+        assert!(front || analysis.accepted, "{what}\n{}", self.open[path]);
         if !front {
             assert_eq!(ours, theirs, "{what}\n{}", self.open[path]);
             return false;
@@ -390,4 +394,36 @@ fn what_is_known_stays_when_a_file_is_closed() {
         session.set(&user, &format!("{text}// {name}\n"));
         assert_eq!(session.said(&user), [], "{name} was checked again");
     }
+}
+
+/// Whoever runs the engine where a check can end everything, as in a browser, is told what is checked next, and
+/// can have it left out. The rest is checked as before, also after an edit somewhere else.
+#[test]
+fn a_declaration_can_be_refused() {
+    let path = directory("refused").join("main.vow");
+    let text = "fn one() -> i64 { 1 }\nfn two() -> i64 { one() }\nfn three() -> i64 { true }\n";
+    let mut session = Session::new();
+    session.set(&path, text);
+    let mut names = Vec::new();
+    loop {
+        if let Some((key, name)) = session.engine.next(&path).map(|(k, d)| (k, d.name().to_string())) {
+            if name == "two" {
+                session.engine.refuse(key, "E2026", "too deep here".into());
+            }
+            names.push(name);
+        }
+        if session.engine.step_root(&path) != Step::Worked || !session.engine.is_pending(&path) {
+            break;
+        }
+    }
+    assert_eq!(names, ["one", "two", "three"]);
+    let codes = |s: &mut Session| s.said(&path).into_iter().map(|d| (d.code, d.message)).collect::<Vec<_>>();
+    let first = codes(&mut session);
+    assert_eq!(first.len(), 2, "{first:?}");
+    assert_eq!(first[0], ("E2026".into(), "too deep here".into()));
+    session.set(&path, &format!("// moved\n{text}"));
+    assert_eq!(codes(&mut session), first);
+    // It is about the text of the declaration, so another text is checked.
+    session.set(&path, &text.replace("{ one() }", "{ one() + 1 }"));
+    assert_eq!(codes(&mut session), first[1..]);
 }

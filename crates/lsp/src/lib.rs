@@ -5,6 +5,7 @@
 //! driver has: the library's files, the loader and the formatter.
 
 pub mod complete;
+pub mod disk;
 pub mod edits;
 pub mod engine;
 pub mod host;

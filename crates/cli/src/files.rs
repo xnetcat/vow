@@ -1,11 +1,19 @@
 //! Writing output files.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
 use std::path::Path;
+
+/// There is nowhere to write to in a browser.
+#[cfg(target_arch = "wasm32")]
+pub fn write_file(_path: &Path, _bytes: &[u8], _mode: u32) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
 
 /// Writes `bytes` to a temporary file next to `path` and renames it into place, so that
 /// a failed write never leaves a partial output. When `path` exists and is not a
 /// regular file (a device such as `/dev/null`, or a pipe), writes to it directly.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn write_file(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     if std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir()) {

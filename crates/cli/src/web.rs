@@ -106,13 +106,18 @@ const UI: &str = "vow-ui";
 /// The files of the directory that `vow build --target web` writes, by name; `index.html` is the last. Every other
 /// name has a hash of the file's content in it, so a browser may keep such a file for ever.
 pub fn bundle(checked: &Checked, options: &vow_backend::Options, site: &Site) -> Result<Vec<(String, Vec<u8>)>, Vec<Diag>> {
+    Ok(files(page(checked, options, site.script.is_some())?, site))
+}
+
+/// The module of a page (std/ui.vow). `script` says whether something gives the program's own `extern proc`s.
+pub fn page(checked: &Checked, options: &vow_backend::Options, script: bool) -> Result<Vec<u8>, Vec<Diag>> {
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
     let interface = vow_lower::interface(checked.checker.env());
     let program = vow_lower::lower_page(checked.checker.env(), options.threads)?;
     let mut problems: Vec<Diag> = page_problem(&interface).into_iter().collect();
-    if site.script.is_none() {
+    if !script {
         problems.extend(program.imports.iter().filter(|i| i.module != UI).map(|i| no_script(checked, &i.module, &i.name)));
     }
     if !problems.is_empty() {
@@ -120,7 +125,7 @@ pub fn bundle(checked: &Checked, options: &vow_backend::Options, site: &Site) ->
     }
     let mut module = crate::emit(checked, &program, Target::Wasm, options)?;
     describe_exports(&mut module, &interface);
-    Ok(files(module, site))
+    Ok(module)
 }
 
 /// A page needs its three exports (std/ui.vow), with these parameters and results.
