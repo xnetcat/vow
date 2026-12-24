@@ -5,6 +5,7 @@
 <div id="here"></div>
 <script type="module">
 import { startPlay } from "/play/play.js";
+import { speed } from "./speed.js";
 import { runCases, assert, equal } from "./suite.js";
 
 const at = (name) => new URL(`/${name}/`, location.href).href;
@@ -47,6 +48,6 @@ const more = {
 };
 
 globalThis.lines = [];
-globalThis.start = (slow, wanted) =>
-  runCases({ startPlay, startWorker, example, base: at("play"), bases: [at("none"), at("wrong")], slow, more }, (line) => lines.push(line), wanted);
+globalThis.start = async (slow, wanted) =>
+  slow === null ? await speed({ startPlay, base: at("play") }, (line) => lines.push(line)) ?? 0 : runCases({ startPlay, startWorker, example, base: at("play"), bases: [at("none"), at("wrong")], slow, more }, (line) => lines.push(line), wanted);
 </script>

@@ -76,7 +76,7 @@ export function startPlay({ base = new URL("./", import.meta.url), patience = 20
       error: (e) => { if (worker === mine) ended(e); },
     });
     [worker, up, next] = [mine, false, null];
-    mine.post({ op: "start", wasm: at("vow.wasm"), pack: at("vow.proofs"), refused });
+    mine.post({ op: "start", wasm: at("vow.wasm"), proofs: at("proofs/"), refused });
     watch();
   }
 
@@ -143,9 +143,10 @@ export function startPlay({ base = new URL("./", import.meta.url), patience = 20
   }
 
   let newest = 0; // the last `check`
-  async function check(files) {
+  /** `proved`: whether the answer tells what was proved, for which the program's own declarations are looked at once more. */
+  async function check(files, { proved = true } = {}) {
     const mine = ++newest, start = performance.now();
-    const said = await ask({ op: "check", ...program(files) });
+    const said = await ask({ op: "check", ...program(files), proved });
     return said && mine === newest ? { ...said, ms: performance.now() - start } : null;
   }
 

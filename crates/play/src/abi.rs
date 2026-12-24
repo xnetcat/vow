@@ -75,8 +75,8 @@ extern "C" fn start() {
     play(|_| ());
 }
 
-/// Takes the pack of the library's proofs that was put where `reserve` said. The answer is `null`, or why
-/// it is not used.
+/// Takes the pack of proofs of the library that was put where `reserve` said. The answer is `null`, or why it is
+/// not used.
 #[no_mangle]
 extern "C" fn proofs() {
     let pack = INPUT.with(|i| std::mem::take(&mut *i.borrow_mut()));
@@ -122,7 +122,9 @@ fn answer(v: &Value) -> Json {
             p.refuse(v.get("key").as_str().unwrap_or_default().into(), v.get("name").as_str().unwrap_or_default(), reason);
         }),
         "panics" => play(|p| p.panic_at(v.get("name").as_str().unwrap_or_default())),
+        "wants" => return Json::Arr(play(|p| p.wants()).into_iter().map(Json::str).collect()),
         "check" => return play(Play::check),
+        "proved" => return play(Play::proved),
         "build" => {
             let flag = |name: &str| v.get(name).as_bool() == Some(true);
             let pages = v.get("pages").as_int().and_then(|n| u32::try_from(n).ok());

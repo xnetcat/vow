@@ -390,6 +390,13 @@ impl CachedEnv {
         names.into_iter().map(|d| self.dep_hash(&d).map(|h| (d, h))).collect()
     }
 
+    /// What identifies the outcome of checking `decl` here, up to the places in it: the declaration and what it depends
+    /// on. `None` when that has not all been checked.
+    pub fn key(&mut self, decl: &Decl) -> Option<[u8; 32]> {
+        let deps = self.dep_hashes(decl)?;
+        Some(on_stack_for(decl, || cache_key(decl, &deps, &self.mode)))
+    }
+
     /// Whether `name` is declared in `file`.
     fn is_in_file(&self, name: &str, file: u32) -> bool {
         self.env.decl(name).is_some_and(|d| d.span().file == file)

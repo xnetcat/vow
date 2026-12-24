@@ -1,12 +1,15 @@
 //! `make-proofs OUT`: checks the whole standard library with both checkers, from nothing, and writes the
-//! results as the pack that the module of `crates/play` takes. Prints the SHA-256 of the pack, with
-//! which the module has to be built (`VOW_PLAY_PROOFS`), so that it takes no other.
+//! results into the new directory OUT, a pack for each module that the module of `crates/play` takes. Prints
+//! the name and the SHA-256 of each, with which the module has to be built (`VOW_PLAY_PROOFS`), so that it
+//! takes no others.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use vow_cache::{Cache, CachedEnv};
 use vow_cli::{check_loaded, load, FIRST_USER_FILE, STD_MODULES};
+use vow_play::PRELUDE;
 
 /// A directory that is new, and goes at the end.
 struct Fresh(PathBuf);
@@ -25,25 +28,42 @@ impl Drop for Fresh {
     }
 }
 
+/// The names of the library's modules, each after those that it imports.
+fn modules() -> Result<Vec<String>, String> {
+    let all: String = STD_MODULES.iter().map(|(name, _)| format!("import \"std/{name}\";\n")).collect();
+    let loaded = load::load("all.vow", Some(all), FIRST_USER_FILE).map_err(|e| e.to_string())?;
+    let library = loaded.order.iter().filter_map(|n| loaded.file(*n)).filter(|f| f.library);
+    library.map(|f| vow_play::library_name(&f.path).map(String::from).ok_or_else(|| format!("{} is no module", f.path))).collect()
+}
+
 fn make(out: &Path) -> Result<String, String> {
     let dir = Fresh::beside(out).map_err(|e| format!("cannot make a directory beside {}: {e}", out.display()))?;
     let cache = Cache::open(&dir.0).map_err(|e| e.to_string())?;
-    // One program that imports everything. Each declaration is checked once.
-    let text: String = STD_MODULES.iter().map(|(name, _)| format!("import \"std/{name}\";\n")).collect();
-    let loaded = load::load("all.vow", Some(text), FIRST_USER_FILE).map_err(|e| e.to_string())?;
-    let checked = check_loaded(Box::new(CachedEnv::with_recheck(Some(cache.clone()))), &loaded);
-    if let Some(d) = checked.diags.first() {
-        return Err(vow_cli::render::human(d, &checked.sources, "all.vow"));
+    let (mut packed, mut hashes, mut checked, mut size) = (BTreeSet::new(), String::new(), 0, 0);
+    let programs = std::iter::once((PRELUDE.to_string(), String::new()));
+    let programs = programs.chain(modules()?.into_iter().map(|m| (m.clone(), format!("import \"std/{m}.vow\";\n"))));
+    for (name, text) in programs {
+        // A program with the module. What it imports is in the cache, because this process put it there.
+        let loaded = load::load("one.vow", Some(text), FIRST_USER_FILE).map_err(|e| e.to_string())?;
+        let program = check_loaded(Box::new(CachedEnv::with_recheck(Some(cache.clone()))), &loaded);
+        if let Some(d) = program.diags.first() {
+            return Err(vow_cli::render::human(d, &program.sources, "one.vow"));
+        }
+        checked += program.checker.rechecked().unwrap_or(0);
+        let pack = cache.pack(&mut packed).map_err(|e| e.to_string())?;
+        // It reads back, as the module will read it.
+        Cache::packed().add(pack.clone())?;
+        size += pack.len();
+        let file = out.join(format!("{name}.proofs"));
+        let write = || std::fs::create_dir_all(file.parent().unwrap_or(out)).and_then(|()| std::fs::write(&file, &pack));
+        write().map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+        hashes += &format!("{name} {}\n", vow_core::sha256::hex(&vow_kernel::sha256(&pack)));
     }
-    if checked.checker.reused() > 0 {
-        return Err("something was reused, and not checked".into());
+    if checked != packed.len() {
+        return Err(format!("{checked} declarations were checked by both checkers, and {} are packed", packed.len()));
     }
-    let pack = cache.pack().map_err(|e| e.to_string())?;
-    // It reads back, as the module will read it.
-    Cache::packed(pack.clone())?;
-    std::fs::write(out, &pack).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
-    eprintln!("{} declarations checked by both checkers, {} bytes", checked.declarations, pack.len());
-    Ok(vow_core::sha256::hex(&vow_kernel::sha256(&pack)))
+    eprintln!("{checked} declarations checked by both checkers, {size} bytes");
+    Ok(hashes)
 }
 
 fn main() -> ExitCode {
@@ -52,8 +72,8 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     match vow_core::stack::with_big_stack(|| make(Path::new(&out))) {
-        Ok(hash) => {
-            println!("{hash}");
+        Ok(hashes) => {
+            print!("{hashes}");
             ExitCode::SUCCESS
         }
         Err(e) => {

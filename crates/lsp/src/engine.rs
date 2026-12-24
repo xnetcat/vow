@@ -28,7 +28,7 @@ use std::time::SystemTime;
 use vow_cache::{Cache, CachedEnv, Memory};
 use vow_core::builtins::UNFOLD_SUFFIX;
 use vow_core::{Decl, Diag, Name, Span};
-use vow_kernel::{sha256, Look};
+use vow_kernel::{sha256, Look, Proofs};
 use vow_syntax::{derived_note, parse_file_partly, Derived, Globals, ParseOptions};
 
 use crate::disk;
@@ -255,6 +255,8 @@ pub struct Engine {
     refused: HashMap<String, (&'static str, String)>,
     /// The state before a declaration that was looked at: the next look is often at the same.
     looked: Option<Looked>,
+    /// What [`Engine::proofs`] found the last time, by what it depends on, and where the declaration started then.
+    proofs: HashMap<Hash, (u32, Rc<Proofs>)>,
     /// The open files with a new analysis that nobody took yet.
     finished: Vec<PathBuf>,
     /// The texts of library modules, by file: all programs share them.
@@ -408,6 +410,7 @@ impl Engine {
             stages: HashMap::new(),
             refused: HashMap::new(),
             looked: None,
+            proofs: HashMap::new(),
             finished: Vec::new(),
             modules: HashMap::new(),
             library: (Vec::new(), Vec::new()),
@@ -432,6 +435,12 @@ impl Engine {
 
     pub fn host(&self) -> &dyn Host {
         &*self.host
+    }
+
+    /// The program that the pass under way for the open file `path` is about, or that of its last analysis.
+    pub fn loaded(&self, path: &Path) -> Option<&Rc<Loaded>> {
+        let root = &self.open.get(path)?.root;
+        root.pass.as_ref().map(|p| &p.loaded).or_else(|| root.analysis.as_ref().map(|a| &a.loaded))
     }
 
     /// The declaration that the next step of the open file `path` checks, if it checks one: what
@@ -1075,6 +1084,44 @@ impl Engine {
         }
         self.looked = Some(looked);
         seen
+    }
+
+    /// What was proved in the declarations that check, in the files of the open program that are not the library's. For
+    /// what a `derive` stands for nothing is told. Empty while something is pending, see [`Engine::complete`].
+    pub fn proofs(&mut self, path: &Path) -> Vec<Proofs> {
+        let Some(analysis) = self.analysis(path).filter(|_| !self.is_pending(path)).cloned() else { return Vec::new() };
+        let (mut found, mut kept) = (Vec::new(), HashMap::new());
+        for (i, stage) in analysis.stages.iter().enumerate() {
+            let report = &stage.report;
+            if analysis.loaded.files.iter().any(|f| f.file == report.file && f.library) {
+                continue;
+            }
+            let Some(state) = self.state_after(&analysis.loaded, &analysis.stages, i) else { continue };
+            let mut checker = state.checker;
+            checker.write_results(false);
+            for c in &report.decls {
+                let span = c.decl.span();
+                let written = report.derived.iter().all(|d| d.span != span);
+                if written && c.elab.is_some() && c.diags.is_empty() {
+                    // The places in it are part of the outcome here, so its text counts.
+                    let text = report.text.get(span.start as usize..span.end as usize).unwrap_or_default();
+                    let key = checker.key(&c.decl).map(|k| sha256(&[&k, text.as_bytes()].concat()));
+                    let known = key.and_then(|k| self.proofs.get(&k)).cloned();
+                    let (start, proofs) = known.unwrap_or_else(|| {
+                        checker.settle_for(&c.decl);
+                        (span.start, Rc::new(checker.env().proofs(&c.decl)))
+                    });
+                    found.push(proofs.moved(span.file, i64::from(span.start) - i64::from(start)));
+                    kept.extend(key.map(|k| (k, (start, proofs))));
+                }
+                // Those that the checkers did not get may be there because they end everything.
+                if !c.skipped {
+                    let _ = checker.check_decl(&c.decl);
+                }
+            }
+        }
+        self.proofs = kept;
+        found
     }
 
     /// What every `derive` stands for in `file`, with this text, of the program of the open file

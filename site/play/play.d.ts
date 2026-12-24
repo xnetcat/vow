@@ -32,6 +32,22 @@ export interface Diagnostic {
   text: string;
 }
 
+export interface Proved {
+  /**
+   * "fact": the solver found the proof for an argument that was left out or written as `auto`; both checkers accepted it.
+   * "value": a linear value is used up exactly once, however the program goes.
+   */
+  kind: "fact" | "value";
+  file: string;
+  /** For a fact the `auto`, or the call, loop or `continue` where it was left out; for a value its last use in the text. */
+  from: number;
+  to: number;
+  /** Such as `at < n`, `Eq(Bool, k == 0, false)`, `Eq(Nat, a, b)` or `seats is freed once` ("used up" when it is not a `drop` that takes it). */
+  goal: string;
+  /** What it is for, such as "`hi` of `Array.set`". Null for what is no argument. */
+  by: string | null;
+}
+
 export interface Checked {
   ok: boolean;
   diagnostics: Diagnostic[];
@@ -47,6 +63,14 @@ export interface Checked {
   hash: string | null;
   /** Milliseconds from the call to the answer. */
   ms: number;
+}
+
+export interface Said extends Checked {
+  /**
+   * What was proved in the program's own declarations that check, in the order of the text, also when others are wrong.
+   * Nothing for what a `derive` stands for. Null when it was not asked for, or is nested too deeply to be told.
+   */
+  proved: Proved[] | null;
 }
 
 export interface Built extends Checked {
@@ -130,7 +154,7 @@ export interface Play {
   /** Resolves when the compiler is there; rejects when it cannot be loaded. Nobody has to wait for it. */
   ready: Promise<void>;
   /** Null when a newer `check` took the place of this one. */
-  check(files: Files): Promise<Checked | null>;
+  check(files: Files, options?: { proved?: boolean }): Promise<Said | null>;
   build(files: Files, options?: BuildOptions): Promise<Built>;
   run(files: Files, options?: RunOptions): Promise<Ran>;
   /** Runs a program with a web view (std/ui.vow) inside of `element`. `ok` is false when it was not started. */

@@ -4,10 +4,11 @@
 //! session of the language server, whose engine checks a changed program from the first declaration
 //! that changed, and reports what `vow check` does.
 //!
-//! **What is trusted.** The library's proofs can come with the module, in a pack that the build made
-//! (`src/bin/make-proofs.rs`). The module takes only the pack whose SHA-256 it was built with, and in
-//! it an entry counts only for the declaration, the meaning of all that it uses, and the versions of
-//! both checkers that are in its key. Without a pack the library is checked here, which takes longer.
+//! **What is trusted.** The library's proofs can come with the module, in a pack for each of its modules
+//! that the build made (`src/bin/make-proofs.rs`). Only packs whose SHA-256 this module was built with are
+//! taken, and in them an entry counts only for the declaration, the meaning of all that it uses, and the
+//! versions of both checkers that are in its key. Without its pack a module of the library is checked
+//! here, which takes longer.
 //! The user's own declarations are always checked here, by both checkers.
 
 #[cfg(target_arch = "wasm32")]
@@ -15,7 +16,7 @@ mod abi;
 mod answer;
 mod units;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -27,11 +28,25 @@ use vow_core::{Decl, Diag, Span};
 use vow_lsp::engine::{identity, Analysis, Engine, Step};
 use vow_lsp::session::Session;
 
-/// The SHA-256, in hex, of the pack of proofs that belongs to this module. Empty: none does.
-pub const PROOFS: &str = match option_env!("VOW_PLAY_PROOFS") {
-    Some(hash) => hash,
+/// The SHA-256, in hex, of the packs of proofs that belong to this module: `NAME=HASH,..`. Empty: none do.
+const PROOFS: &str = match option_env!("VOW_PLAY_PROOFS") {
+    Some(packs) => packs,
     None => "",
 };
+
+/// The name of the pack for what every program starts with.
+pub const PRELUDE: &str = "prelude";
+
+/// The names of the packs of proofs that belong to this module, with their hashes.
+fn packs() -> impl Iterator<Item = (&'static str, &'static str)> {
+    PROOFS.split(',').filter_map(|p| p.split_once('='))
+}
+
+/// The name of the library's module that diagnostics call `path`, as an import has it but without `.vow`. It is
+/// that of its pack.
+pub fn library_name(path: &str) -> Option<&str> {
+    path.strip_prefix("<std>/")?.strip_suffix(".vow")
+}
 
 /// The files of a program by name, and which of them is the root.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -77,6 +92,9 @@ pub struct Play {
     files: Files,
     /// The canonical path of the root.
     root: PathBuf,
+    /// The library's proofs, and the names of the packs that they come from.
+    proofs: Cache,
+    known: BTreeSet<&'static str>,
 }
 
 impl Default for Play {
@@ -87,23 +105,28 @@ impl Default for Play {
 
 impl Play {
     pub fn new() -> Play {
-        Play { session: Session::new(Engine::new(Box::new(Driver), None, true)), files: Files::default(), root: PathBuf::new() }
+        let (mut engine, proofs) = (Engine::new(Box::new(Driver), None, true), Cache::packed());
+        engine.set_results(Some(proofs.clone()));
+        Play { session: Session::new(engine), files: Files::default(), root: PathBuf::new(), proofs, known: BTreeSet::new() }
     }
 
-    /// Takes the library's proofs from `pack`. An error when it is not the one that belongs to this
-    /// module; then the library is checked as it is needed.
+    /// Takes proofs of the library from `pack`. An error when it is none of those that belong to this
+    /// module; then that part of the library is checked as it is needed.
     pub fn use_proofs(&mut self, pack: Vec<u8>) -> Result<(), String> {
         let hash = vow_core::sha256::hex(&vow_kernel::sha256(&pack));
-        if hash != PROOFS {
-            return Err(format!("the proofs of the library do not belong to this module: it wants {PROOFS}, not {hash}"));
-        }
-        self.use_any_proofs(pack)
+        let (name, _) = packs().find(|p| p.1 == hash).ok_or("these proofs do not belong to this build of the compiler")?;
+        self.proofs.add(pack)?;
+        self.known.insert(name);
+        Ok(())
     }
 
-    /// [`Play::use_proofs`], whichever pack the module was built with: whoever calls it trusts `pack`.
-    pub fn use_any_proofs(&mut self, pack: Vec<u8>) -> Result<(), String> {
-        self.session.engine.set_results(Some(Cache::packed(pack)?));
-        Ok(())
+    /// The names of the packs that would save work for the open program, after its first [`Play::step`],
+    /// which loads it.
+    pub fn wants(&self) -> Vec<&'static str> {
+        let loaded = self.session.engine.loaded(&self.root).filter(|_| !PROOFS.is_empty());
+        let library = loaded.iter().flat_map(|l| &l.files).filter(|f| f.library).filter_map(|f| library_name(&f.path));
+        let used: BTreeSet<&str> = library.chain([PRELUDE]).collect();
+        packs().map(|p| p.0).filter(|name| used.contains(name) && !self.known.contains(name)).collect()
     }
 
     /// Makes `files` the program that everything after this is about.
@@ -160,6 +183,13 @@ impl Play {
         let Some(analysis) = self.analysis() else { return Json::Null };
         let checked = self.checked(&analysis);
         answer::check(&checked, &analysis, &self.files)
+    }
+
+    /// What was proved in the program's own declarations that check: an array for the page.
+    pub fn proved(&mut self) -> Json {
+        let Some(analysis) = self.analysis() else { return Json::Null };
+        let proofs = self.session.engine.proofs(&self.root);
+        answer::proved(&proofs, &analysis)
     }
 
     /// `analysis` in the form that the driver has it. The library's declarations are counted, but not

@@ -95,6 +95,64 @@ fn a_goal_that_is_not_proved_comes_as_data() {
     assert_eq!((at("from"), units[at("to")]), (at("to"), u16::from(b')')), "{d:?}");
 }
 
+/// Place, goal and purpose of what was proved.
+fn proved(play: &mut Play, program: &str) -> Vec<(String, String, String)> {
+    open(play, program);
+    let units: Vec<u16> = program.encode_utf16().collect();
+    let said = value(&play.proved());
+    let entry = |p: &Value| {
+        let at = |name: &str| p.get(name).as_int().and_then(|n| usize::try_from(n).ok()).expect("an offset");
+        let place = String::from_utf16(&units[at("from")..at("to")]).expect("text");
+        assert_eq!(text(p.get("file")), "main.vow");
+        (place, text(p.get("goal")).to_string(), p.get("by").as_str().unwrap_or_default().to_string())
+    };
+    list(&said).iter().map(entry).collect()
+}
+
+#[test]
+fn what_was_proved_follows_the_text() {
+    let own = |all: &[(&str, &str, &str)]| all.iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())).collect::<Vec<_>>();
+    let mut play = Play::new();
+    let half = "fn half(n: i64, ghost low: Eq(Bool, 0 <= n, true)) -> i64 { n }\n";
+    let rest = "// \u{1f600}\nfn f(x: i64) -> i64 { if 0 <= x { half(x) } else { 0 } }\n\
+        proc main() -> i64 { let s = Str.from_i64(f(3)); let n = Str.len(s); Str.drop(s); n }\n";
+    let first = own(&[("half(x)", "0 <= x", "`low` of `half`"), ("s", "s is freed once", "`s` of `Str.drop`")]);
+    assert_eq!(proved(&mut play, &format!("{half}{rest}")), first);
+    // Text in front of it, inside of it, and a wrong declaration beside it.
+    assert_eq!(proved(&mut play, &format!("// more\n{half}{rest}")), first);
+    let spread = rest.replace("half(x)", "half( x )");
+    assert_eq!(proved(&mut play, &format!("{half}{spread}"))[0].0, "half( x )");
+    assert_eq!(proved(&mut play, &format!("{half}fn wrong() -> i64 {{ true }}\n{rest}")), first);
+    // The same call of another function, and one that cannot be made.
+    let other = half.replace("0 <= n", "-1 < n");
+    assert_eq!(proved(&mut play, &format!("{other}{rest}"))[0].1, "-1 < x");
+    let not = half.replace("0 <= n", "5 <= n");
+    assert_eq!(proved(&mut play, &format!("{not}{rest}")), first[1..], "`f` is wrong, and `main` has its type");
+    // What is derived is not in the text.
+    assert_eq!(proved(&mut play, "type Color { red, green } derive(eq, show)\n"), []);
+}
+
+/// Everything that is told about the examples is a place in them, and says something.
+#[test]
+fn what_was_proved_in_the_examples() {
+    let mut play = Play::new();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut facts = 0;
+    for name in ["bounded", "queue", "records", "sha256", "tokens"] {
+        let program = std::fs::read_to_string(dir.join(format!("{name}.vow"))).expect("an example");
+        for (place, goal, by) in proved(&mut play, &program) {
+            assert!((!goal.starts_with("Eq(Bool") || goal.ends_with(", false)")) && goal != "true" && !place.is_empty(), "{name}: {place}: {goal} {by}");
+            if goal.ends_with(" once") {
+                assert!(goal.starts_with(&place), "{name}: {place}: {goal}");
+            } else {
+                facts += 1;
+                assert!(place == "auto" || place.ends_with([')', '}']), "{name}: {place}: {goal} {by}");
+            }
+        }
+    }
+    assert!(facts > 20, "{facts}");
+}
+
 /// What stopped the module is said about the declaration, and the others are checked.
 #[test]
 fn a_declaration_that_ended_the_module_is_left_out() {
@@ -142,7 +200,6 @@ impl Ok_ for Json {
 fn proofs_of_another_build_are_refused() {
     let mut play = Play::new();
     assert!(play.use_proofs(b"VOWPACK1".to_vec()).is_err());
-    assert!(play.use_any_proofs(b"VOWPACK1".to_vec()).is_err());
     // And the library is checked here.
     assert_eq!(check(&mut play, GOOD).get("ok").as_bool(), Some(true));
 }

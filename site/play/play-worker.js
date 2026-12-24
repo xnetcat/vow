@@ -23,7 +23,8 @@ const ANSWER = 0, MODULE = 1, BLAMED = 2, NAME = 3, SAID = 4;
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 
 let module; // the compiled WebAssembly.Module
-let proofs = null; // the pack of the library's proofs, once it is there
+let directory; // where the packs of the library's proofs are, a URL that ends with "/"
+const packs = new Map(); // the packs that were wanted, by name: a promise of the bytes, null when there are none
 let instance;
 let opened = null; // the program that the instance has, as text
 let panics = null; // for the tests: the name of a declaration at which the compiler fails
@@ -55,20 +56,33 @@ function fresh() {
   opened = null;
   instance = new WebAssembly.Instance(module, {});
   instance.exports.start();
-  if (proofs) useProofs();
+  for (const bytes of had) useProofs(bytes);
   for (const [key, { name, reason }] of refused) ask({ op: "refuse", key, name, reason });
   if (panics) ask({ op: "panics", name: panics });
 }
 
-function useProofs() {
-  give(proofs);
+const had = new Set(); // the packs that every instance gets
+function useProofs(bytes) {
+  give(bytes);
   instance.exports.proofs();
-  const problem = JSON.parse(text(ANSWER));
-  opened = null;
-  if (problem) {
-    proofs = null;
-    console.error(`play-worker.js: ${problem}; the library is checked here instead`);
-  }
+  return JSON.parse(text(ANSWER));
+}
+
+/** Gets the packs `names`. They only make it faster: without them the library is checked here. */
+async function bring(names) {
+  await Promise.all(names.map(async (name) => {
+    if (!packs.has(name)) packs.set(name, unpacked(`${directory}${name}.proofs`).catch((error) => {
+      console.error(`play-worker.js: no proofs of ${name}: ${error.message}`);
+      return null;
+    }));
+    const bytes = await packs.get(name);
+    if (!bytes || had.has(bytes)) return;
+    const problem = useProofs(bytes);
+    if (problem) {
+      packs.set(name, null);
+      console.error(`play-worker.js: ${name}.proofs: ${problem}; what it is for is checked here instead`);
+    } else had.add(bytes);
+  }));
 }
 
 /** Why the instance ended with `error`, what it was checking, and what a panic said. Starts another one. */
@@ -116,16 +130,23 @@ const breath = (() => {
   return () => new Promise((go) => { waiting.push(go); port2.postMessage(0); });
 })();
 
-/** Gives the instance the program of `request`, and has it checked. False when a newer request made this one void. */
-async function checked(request) {
-  const { files, root, careful } = request;
+/** Gives the instance the program of `request`, and what is known about the library's modules in it. */
+async function open({ files, root }) {
   const program = JSON.stringify([root, files]);
+  if (opened === program) return;
+  ask({ op: "open", files, root });
+  opened = program;
+  instance.exports.step(); // loads it
+  await bring(ask({ op: "wants" }));
+}
+
+/** Has the program of `request` checked. False when a newer request made this one void. */
+async function checked(request) {
+  const { careful } = request;
   let since = performance.now(), signed = since;
   for (;;) {
-    if (opened !== program) {
-      ask({ op: "open", files, root });
-      opened = program;
-    }
+    await open(request);
+    if (request.void) return false;
     if (careful) {
       // Something took too long, and this says before each declaration which one it is.
       instance.exports.next();
@@ -171,7 +192,13 @@ const AT_ONCE = {
 };
 
 const IN_TURN = {
-  check: (r) => guarded(async () => ((await checked(r)) ? ask({ op: "check" }) : null), (found) => failed(found, r.files, r.root)),
+  check: (r) => guarded(async () => {
+    if (!(await checked(r))) return null;
+    const said = ask({ op: "check" });
+    // It is only shown, so if it cannot be told the answer is as good as before.
+    said.proved = r.proved ? await guarded(() => ask({ op: "proved" }), () => null) : null;
+    return said;
+  }, (found) => ({ ...failed(found, r.files, r.root), proved: null })),
   build: (r) => guarded(async () => {
     await checked(r);
     const said = ask({ op: "build", page: r.page, vectors: r.vectors, pages: r.pages });
@@ -179,11 +206,9 @@ const IN_TURN = {
     return { ...said, wasm };
   }, (found) => ({ ...failed(found, r.files, r.root), wasm: null })),
   hover: (r) => guarded(async () => ((await checked(r)) ? ask({ op: "hover", at: r.at }) : null), () => null),
-  complete: (r) => guarded(() => {
+  complete: (r) => guarded(async () => {
     // The text is being typed, so it need not be checked to the end.
-    const program = JSON.stringify([r.root, r.files]);
-    if (opened !== program) ask({ op: "open", files: r.files, root: r.root });
-    opened = program;
+    await open(r);
     return ask({ op: "complete", at: r.at });
   }, () => null),
 };
@@ -244,18 +269,18 @@ async function unpacked(url) {
   return new Uint8Array(await new Response(body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
 }
 
-async function start({ wasm, pack, refused: known = [], panics: name = null }) {
+async function start({ wasm, proofs, refused: known = [], panics: name = null }) {
   try {
-    panics = name;
+    [directory, panics] = [proofs, name];
     for (const [key, why] of known) refused.set(key, why);
-    // The proofs only make it faster: without them everything still is checked.
-    const coming = unpacked(pack).catch((error) => { console.error(`play-worker.js: no proofs of the library: ${error.message}`); return null; });
     const response = load(wasm);
     const typed = (await response).headers.get("content-type")?.startsWith("application/wasm");
     module = typed && WebAssembly.compileStreaming ? await WebAssembly.compileStreaming(response) : await WebAssembly.compile(await (await response).arrayBuffer());
-    proofs = await coming;
     fresh();
     post({ ready: true });
+    // Nobody asked for this, but with it the first answer comes sooner.
+    queue.push({ id: 0, op: "check", files: { "main.vow": "" }, root: "main.vow" });
+    work();
   } catch (error) {
     post({ ready: false, error: String(error?.message ?? error) });
     throw error;

@@ -57,6 +57,24 @@ export const cases = {
     equal((await play.check("")).ok, true, "nothing at all");
   },
 
+  async "what was proved"({ play, example }) {
+    const said = await play.check(GOOD);
+    const at = GOOD.indexOf("half(x + 1)"), call = { kind: "fact", file: "main.vow", from: at, to: at + 11 };
+    equal(said.proved, [
+      { ...call, goal: "0 <= x + 1", by: "`low` of `half`" }, { ...call, goal: "x + 1 < 1000", by: "`high` of `half`" },
+      { ...call, from: GOOD.indexOf("f(3)"), to: GOOD.indexOf("f(3)") + 4 },
+    ].slice(0, 2));
+    const text = `// ${"\u{1f600}"}\nproc main() -> i64 { let s = Str.from_i64(4); let n = Str.len(s); Str.drop(s); n }\n`;
+    const last = text.indexOf("drop(s)") + 5;
+    equal((await play.check(text)).proved, [{ kind: "value", file: "main.vow", from: last, to: last + 1, goal: "s is freed once", by: "`s` of `Str.drop`" }]);
+    // The places follow the text, and what is right counts when something else is wrong.
+    const moved = await play.check(`// a line\n${GOOD}fn wrong() -> i64 { true }\n`);
+    equal([moved.ok, moved.proved.map((p) => p.from)], [false, [at + 10, at + 10]]);
+    equal((await play.check(GOOD, { proved: false })).proved, null);
+    const many = await example("word_index"), all = (await play.check(many)).proved;
+    assert(all.length > 5 && all.every((p) => many.slice(p.from, p.to).length > 0 && p.goal.length > 2 && !p.goal.endsWith(", true)")), all);
+  },
+
   async "several files"({ play }) {
     const files = { "main.vow": 'import "lib/a.vow";\nfn two() -> i64 { a.one() + true }\n', "lib/a.vow": "fn a.one() -> i64 { 1 }\n" };
     const said = await play.check(files);
@@ -129,18 +147,46 @@ proc main() -> i64 {
   },
 
   async "threads and waiting"({ play, example }) {
-    for (const name of ["workers"]) {
-      const ran = await play.run(await example(name), { seconds: 30 });
-      equal([ran.diagnostics, ran.code, ran.errors], [[], 0, ""], name);
-      assert(ran.output.length > 0, name);
+    const workers = await play.run(await example("workers"), { seconds: 30 });
+    equal(workers.diagnostics, []);
+    if (globalThis.crossOriginIsolated === false) {
+      // The page did not come with the headers that threads need, and that is what it says.
+      assert(workers.code === 126 && workers.errors.includes("Cross-Origin-Opener-Policy"), workers.errors);
+    } else {
+      equal([workers.code, workers.errors], [0, ""]);
+      assert(workers.output.length > 0, "workers");
     }
-    const sleeps = `import "std/time.vow";\nproc main() -> i64 { std.print_line("a"); time.sleep(300); std.print_line("b"); 0 }\n`;
+    const sleeps = `import "std/time.vow";\nproc main() -> i64 { std.print_line("a"); time.sleep(300000000); std.print_line("b"); 0 }\n`;
     const ran = await play.run(sleeps);
     equal([ran.diagnostics.map((d) => d.text), ran.output], [[], "a\nb\n"]);
     assert(ran.ran >= 300, ran.ran);
   },
 
-  async "too deep for this stack"({ play }) {
+  async "a value too deep for this stack"({ play }) {
+    // No text is nested as deeply as a number that is built by recursion. `vow` has the stack for 2^14, a browser has not:
+    // the instance ends, that declaration is named, and a new instance checks the others.
+    const number = (n) => `${"Nat.succ(".repeat(n)}Nat.zero${")".repeat(n)}`;
+    const power = (n) => `type Nat {
+  zero,
+  succ(n: Nat),
+}
+fn twice(n: Nat) -> Nat { match n { zero => Nat.zero, succ(m) => Nat.succ(Nat.succ(twice(m))) } }
+fn pow(n: Nat) -> Nat { match n { zero => Nat.succ(Nat.zero), succ(m) => twice(pow(m)) } }
+fn same() -> Eq(Nat, pow(${number(n)}), twice(pow(${number(n - 1)}))) { refl(Nat, pow(${number(n)})) }
+fn wrong() -> i64 { true }
+proc main() -> i64 { 0 }
+`;
+    equal((await play.check(power(6))).diagnostics.map((d) => d.code), ["E2002"]);
+    for (const again of [false, true]) {
+      const text = power(14), said = await play.check(text);
+      equal([said.ok, said.diagnostics.map((d) => d.code)], [false, ["E2026", "E2002"]], `again: ${again}`);
+      assert(/`same` is nested too deeply for the stack of this browser/.test(said.diagnostics[0].message), said.diagnostics[0].message);
+      assert(text.slice(said.diagnostics[0].from).startsWith("fn same") || text.slice(said.diagnostics[0].from).startsWith("same"), said.diagnostics[0].from);
+    }
+    assert((await play.check(GOOD)).ok, "the next program");
+  },
+
+  async "too deep for this compiler"({ play }) {
     // Every depth has an answer: the program is right, or a diagnostic says why not. After it the compiler goes on.
     for (const n of [100, 1000, 3000, 20_000, 200_000]) {
       const said = await play.check(`${GOOD}fn deep(x: i64) -> i64 { ${"(1 + ".repeat(n)}x${")".repeat(n)} }\n`);
@@ -191,7 +237,7 @@ proc main() -> i64 {
     let ready;
     const isReady = new Promise((go) => { ready = go; });
     const worker = startWorker(new URL("play-worker.js", base).href, (m) => (m.ready !== undefined ? ready(m) : waiting.get(m.id)?.(m)));
-    worker.post({ op: "start", wasm: new URL("vow.wasm", base).href, pack: new URL("vow.proofs", base).href, refused: [], panics: "f" });
+    worker.post({ op: "start", wasm: new URL("vow.wasm", base).href, proofs: new URL("proofs/", base).href, refused: [], panics: "f" });
     equal((await isReady).ready, true);
     const ask = (id, text) => new Promise((go) => { waiting.set(id, go); worker.post({ id, op: "check", files: { "main.vow": text }, root: "main.vow" }); });
     const { value: said } = await ask(1, GOOD);

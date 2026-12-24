@@ -3,6 +3,7 @@
 use vow_cli::json::Json;
 use vow_cli::{render, Checked, Source};
 use vow_core::{Diag, Span};
+use vow_kernel::Proofs;
 use vow_lsp::complete::{Completions, Kind};
 use vow_lsp::engine::Analysis;
 use vow_lsp::paint::{Word, KINDS};
@@ -83,6 +84,44 @@ pub fn check(checked: &Checked, analysis: &Analysis, files: &Files) -> Json {
         ("axioms", strings(&checked.axioms)),
         ("hash", hash),
     ])
+}
+
+/// What was proved, in the order of the files and of the places in each: facts that `auto` found, and values that are used up.
+pub fn proved(proofs: &[Proofs], analysis: &Analysis) -> Json {
+    let mut all = Vec::new();
+    for f in analysis.loaded.files.iter().filter(|f| !f.library) {
+        let units = Units::new(&f.text);
+        let of = |s: Span| (s.file == f.file).then_some(s);
+        let mut add = |kind: &str, s: Span, goal: String, by: &Option<String>| {
+            let (from, to) = (units.unit(s.start as usize), units.unit(s.end as usize));
+            let entry = Json::Obj(vec![
+                ("kind", Json::str(kind)),
+                ("file", Json::str(f.path.as_str())),
+                ("from", num(from)),
+                ("to", num(to)),
+                ("goal", Json::Str(goal)),
+                ("by", by.as_deref().map_or(Json::Null, Json::str)),
+            ]);
+            all.push(((f.file, from, to), entry));
+        };
+        for p in proofs {
+            for fact in p.facts.iter().filter(|p| of(p.span).is_some()) {
+                add("fact", fact.span, plain(&fact.goal).to_string(), &fact.by);
+            }
+            for c in &p.consumed {
+                // The last one in the text; the others are on other paths.
+                let Some((at, by)) = c.places.last().filter(|(at, _)| of(*at).is_some()) else { continue };
+                // What stands for something else in the program, such as `x.f`, is not at its end where that is written.
+                if f.text.get(at.start as usize..at.end as usize) != Some(&c.name) {
+                    continue;
+                }
+                let freed = by.as_deref().is_some_and(|by| by.ends_with(".drop`"));
+                add("value", *at, format!("{} is {} once", c.name, if freed { "freed" } else { "used up" }), by);
+            }
+        }
+    }
+    all.sort_by_key(|(at, _)| *at);
+    Json::Arr(all.into_iter().map(|(_, entry)| entry).collect())
 }
 
 /// A text, or why there is none. The diagnostics are about `source`.
