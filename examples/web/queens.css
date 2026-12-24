@@ -1,0 +1,71 @@
+/* A tournament board: green and pale green, with the type of old chess books. */
+:root {
+  --page: #f3f6f1;
+  --ink: #14261d;
+  --quiet: #4a5f54;
+  --light: #dfe8da;
+  --dark: #cddac8;
+  --deep: #0d4a33;
+  --stop: #9a2a1f;
+  --focus: #1d5fc4;
+}
+
+* { box-sizing: border-box; margin: 0; }
+
+body {
+  background: var(--page);
+  color: var(--ink);
+  font: 1.0625rem/1.5 "C059", "Century Schoolbook", "New Century Schoolbook", "Century Schoolbook L", Georgia, serif;
+}
+
+main {
+  display: grid;
+  grid-template-columns: minmax(18rem, 26rem) minmax(0, 36rem);
+  justify-content: center;
+  align-items: start;
+  gap: 2.5rem clamp(2rem, 6vw, 5rem);
+  padding: clamp(1.25rem, 6vh, 4.5rem) 1.25rem;
+}
+
+h1 { font-size: clamp(1.6rem, 1.2rem + 1.6vw, 2.25rem); font-weight: 400; line-height: 1.2; text-wrap: balance; }
+
+.form { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem 1rem; margin-top: 2rem; }
+.field { display: grid; gap: 0.25rem; }
+.field label { color: var(--quiet); font-size: 0.9375rem; }
+
+select, button { height: 2.75rem; border-radius: 3px; font: inherit; }
+select { min-width: 5rem; padding: 0 0.6rem; border: 1px solid #8fa295; background: #fff; color: inherit; }
+button { min-width: 10.5rem; padding: 0 1.1rem; border: 1px solid transparent; color: #fff; cursor: pointer; }
+.go { background: var(--deep); }
+.go:hover { background: #0a3a28; }
+.stop { background: #fff; border-color: var(--stop); color: var(--stop); }
+.stop:hover { background: var(--stop); color: #fff; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+.result { min-height: 6rem; margin-top: 2.5rem; color: var(--quiet); }
+.number { color: var(--ink); font-size: 2rem; line-height: 1.25; font-variant-numeric: tabular-nums; }
+
+.board { border: 6px solid var(--deep); background: var(--deep); }
+.row { display: flex; }
+.row i { flex: 1; aspect-ratio: 1; background: var(--light); }
+.row:nth-child(odd) :where(i:nth-child(even)), .row:nth-child(even) :where(i:nth-child(odd)) { background: var(--dark); }
+/* The first queen attacks these: nothing to count. */
+.row i.none { background: var(--page); }
+.row i.done { transition: background-color 200ms; }
+.row i.d0 { background: #a9c6b2; }
+.row i.d1 { background: #8fb59d; }
+.row i.d2 { background: #75a489; }
+.row i.d3 { background: #5b9275; }
+.row i.d4 { background: #448061; }
+.row i.d5 { background: #306e50; }
+.row i.d6 { background: #1e5c41; }
+.row i.d7 { background: #0d4a33; }
+
+figcaption { margin-top: 0.9rem; max-width: 34rem; color: var(--quiet); font-size: 0.9375rem; }
+
+@media (max-width: 52rem) {
+  main { grid-template-columns: minmax(0, 36rem); }
+  .result { min-height: 5rem; margin-top: 1.5rem; }
+}
+
+@media (prefers-reduced-motion: reduce) { .row i.done { transition: none; } }

@@ -48,7 +48,11 @@ links. The order within a part is not a schedule.
 
 - **Only x86-64 Linux natively.** Arm servers and other systems need WebAssembly and a host.
 - **No TLS.** A server needs a proxy in front of it, and a client cannot speak HTTPS.
-- **No threads and no sockets in WebAssembly.** `par let` runs in order there and `spawn` is refused.
+- **No sockets in WebAssembly.**
+- **Threads in WebAssembly need a host that can stop them.** Bun and Deno do not end a worker that computes without ever
+  waiting, so such a thread runs on after `app.stop()` until the process ends. The stack of a worker is chosen by the
+  engine everywhere but in Node. Bun 1.4 can stand still for ever, inside of the engine, when a process starts and ends several such
+  programs at the same time (about once in 700); one after the other works.
 
 ## Speed
 

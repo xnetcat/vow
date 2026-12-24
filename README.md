@@ -106,7 +106,7 @@ found what its tests did not. Expect to meet errors in the compiler. Besides:
 - `auto` does no induction and does not look into recursive functions; such facts need lemmas.
 - Functions are passed down but not stored or returned; there are no traits, mutual recursion, universe
   polymorphism or integer types besides `i64`.
-- Native code is x86-64 Linux only. There is no TLS. WebAssembly has no threads and no sockets.
+- Native code is x86-64 Linux only. There is no TLS. WebAssembly has no sockets.
 
 The full list of what is open is [`docs/ROADMAP.md`](docs/ROADMAP.md).
 

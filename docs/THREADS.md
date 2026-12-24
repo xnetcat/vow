@@ -42,7 +42,7 @@ proc main() -> i64 {
 1. **Meaning.** `par let x = f(a), y = g(b); e` means what `let x = f(a); let y = g(b); e` means
    when `a` and `b` call no proc; if they do, those calls come first, all of them (rule 3).
    A compiler may produce the code of the second for the first, and for WebAssembly this one
-   does.
+   does unless the program has threads anyway or is built with `--threads` (section 5).
 2. **A branch is a call that can run on its own** (`E2530`): of a `fn` or `proc` declared with a body, or
    of a variable of function type, with all arguments. It is not a constructor, a `builtin` or an
    `extern proc`: write a `fn` that calls it.
@@ -159,8 +159,7 @@ on without waiting. `spawn` has this meaning only in front of a name at the star
 3. The thread runs until its call returns or until the program ends, whichever comes first. The program
    ends when `main` returns, whatever its threads are doing; nothing waits for them. There is no
    handle for a thread and no way to stop one: use a channel to wait for it or to tell it something.
-4. `vow build --target wasm` rejects a program that can reach a `spawn` (`E3050`): a WebAssembly module
-   has one thread, and running the call to its end first would be another program.
+4. In WebAssembly a thread is a worker, and the module needs a host that starts it (section 5).
 
 ```vow-error
 // expect: E2533
@@ -202,7 +201,6 @@ thread that was spawned to reach the rest of the program.
 | `chan.put(T, ref s, value) -> Bool`, `chan.drop(T, r)` | the same as `chan.send` and `chan.finish` for values that may be dropped |
 
 ```vow
-// native only
 import "std/chan.vow";
 
 proc free(s: Str) -> Unit { Str.drop(s) }
@@ -248,8 +246,9 @@ proc main() -> i64 {
    the channel is empty. From the first `stop` of the last receiver on, sends are refused, so the
    number of values left only falls. The type of `chan.stop` makes the caller say what happens to each. When the
    program ends while threads still run, what they and their channels hold goes with it.
-5. `vow build --target wasm` rejects a program that can reach a channel (`E3050`), because an end of it is
-   of no use without a second thread that could be waited for.
+5. The thread that draws a page must not wait. So `vow build --target web` rejects a program whose page functions can reach
+   `chan.send` or `chan.recv` otherwise than through a `spawn` (`E3060`); `std/work.vow` brings what a
+   channel gives to the page as messages ([`WEB.md`](WEB.md), "Work in the background").
 
 **Why it is sound.** A channel is state that several threads change, through ends that are borrowed. That makes it the
 one exception to "a borrowed value is only read", so it needs a reason of its own.
@@ -353,7 +352,35 @@ proc run(l: net.Listener) -> i64 {
 - **After `stop`** no connection is accepted; those that are open are served until their client is done
   or a limit is reached, and then `http.serve` returns.
 
-## 5. Limits
+## 5. WebAssembly
+
+A program with `spawn` or channels builds with `--target wasm` and `--target web` as it is, and does the same as natively. Each
+thread is an instance of the module in a worker, and all share one memory. `web/vow.js` starts the workers, in browsers, Node, Bun and Deno:
+
+```js
+import { loadVow } from "./vow.js";
+const app = await loadVow(fetch("workers.wasm"), { output: (stream, bytes) => {} });
+const status = await app.main();
+```
+
+[`WEB.md`](WEB.md), "Threads", has the rest: calling exports that wait, what a page needs, and how to end a program.
+
+- **`par let` alone makes no threads.** A module with threads costs something outside of it: a memory that is shared, workers that take
+  some milliseconds to start, and two headers from the web server, without which a browser refuses to load it. A program
+  that only has `par let` gives the same results in order, so it gets the module that needs none of this, unless
+  it is built with `--threads`. A program that reaches a `spawn` or a channel has paid for that already: then its `par let`s run in threads,
+  too, and `--threads` changes nothing.
+- **What `main` returns, what is printed and how a program ends** are the same as natively: the output of one print stays whole, a thread that
+  runs out of stack or memory ends the program, and so does the end of `main`.
+- **An `extern proc` runs where the program was loaded**, not in the worker that calls it, so it may use the page.
+  The caller waits for it.
+- **Fewer threads.** There is room for 1024 at a time, or 512 in a program with `par let`; one more ends the program with
+  `cannot start a thread`. A browser allows fewer workers than that.
+- **Smaller stacks.** Node gives a thread as much stack as natively. The other engines give what they give to every worker, so
+  a recursion that is thousands of calls deep may be too deep there.
+- **Memory** never shrinks, and 4 GiB is the most for all threads together.
+
+## 6. Limits
 
 - Deadlock is possible with channels (section 3). It is not with `par let` alone.
 - A `par let` helps only when its branches do enough work. The compiler makes plain calls of one in which at most one call can take
@@ -362,7 +389,8 @@ proc run(l: net.Listener) -> i64 {
   threads do little else does not get faster with more of them.
 - Measure what threads bring with 1, 2 and 4 processors (`taskset -c 0-3`); `bench/RESULTS.md` has two programs.
 - Up to 1024 calls can be on offer in one thread; a `par let` that finds no room makes its calls in order.
-- The number of threads of the pool is that of the processors at the first `par let`. A process that
+- The number of threads of the pool is that of the processors at the first `par let` (`processors` in the options of
+  `loadVow` for WebAssembly). A process that
   is limited to a share of the time of the processors (a container with a quota) still gets one for each it may run on.
 - Threads that were spawned have no priority over the pool, nor the reverse; the system shares the processors.
 - Nothing is freed for a thread that still runs when `main` returns.
