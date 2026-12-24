@@ -3,13 +3,13 @@ import { Seal } from "./guilloche.js";
 import { compiler, explain, paint, place, print } from "./checker.js";
 import { Editor } from "./editor.js";
 import { lamp } from "./lamp.js";
+import { plain, ticked } from "./text.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 lamp($(".lamp"));
 const seal = new Seal($(".seal canvas"));
 const el = { word: $(".word"), verdict: $(".verdict"), found: $(".found"), out: $(".out pre"), view: $(".out .view"), lines: $(".lines"), pick: $("select"), go: $(".go") };
 const editor = new Editor($(".editor"), { change: () => { count(); check(); keep(); } });
-const plain = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
 
 function count(bad = new Set()) {
   const n = editor.text.split("\n").length;
@@ -37,8 +37,8 @@ async function check() {
   el.word.innerHTML = r.ok ? "vow<br>kept" : "vow<br>broken";
   const { head, say } = explain(r);
   el.verdict.innerHTML = `<h2>${head}</h2><p>${say.replace('href="docs/', 'href="../docs/')}</p>`;
-  el.found.innerHTML = (r.ok ? r.proved ?? [] : []).map((p) => `<li><button type="button" data-from="${p.from}" data-to="${p.to}"><small>${lineOf(p.from)}</small><span><code>${plain(p.goal)}</code>${p.by ? `<br><small>for ${plain(p.by).replace(/`([^`]+)`/g, "<code>$1</code>")}</small>` : ""}</span></button></li>`).join("")
-    + r.diagnostics.map((d) => `<li class="wrong"><button type="button" data-from="${d.from}" data-to="${d.to}"><small>${lineOf(d.from)}</small><span><b>${d.code}</b> ${plain(d.message)}</span></button><pre>${plain((d.notes ?? []).join("\n"))}</pre></li>`).join("");
+  el.found.innerHTML = (r.ok ? r.proved ?? [] : []).map((p) => `<li><button type="button" data-from="${p.from}" data-to="${p.to}"><small>${lineOf(p.from)}</small><span><code>${plain(p.goal)}</code>${p.by ? `<br><small>for ${ticked(p.by)}</small>` : ""}</span></button></li>`).join("")
+    + r.diagnostics.map((d) => `<li class="wrong"><button type="button" data-from="${d.from}" data-to="${d.to}"><small>${lineOf(d.from)}</small><span><b>${plain(d.code)}</b> ${plain(d.message)}</span></button><pre>${plain((d.notes ?? []).join("\n"))}</pre></li>`).join("");
 }
 // Pointing at a fact shows where it is needed; choosing it goes there.
 const light = (e, on) => {
@@ -109,7 +109,10 @@ const pack = async (s) => {
 };
 const unpack = async (s) => {
   const b = Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-  return await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
+  // A short link can unpack to very much: no program has more than this.
+  let room = 1 << 20;
+  const most = new TransformStream({ transform(part, to) { if ((room -= part.length) < 0) throw new Error("the program in the link is too long"); to.enqueue(part); } });
+  return await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream("deflate-raw")).pipeThrough(most)).text();
 };
 let later;
 function keep() { clearTimeout(later); later = setTimeout(async () => history.replaceState(null, "", `#p=${await pack(editor.text)}`), 400); }

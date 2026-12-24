@@ -1,4 +1,4 @@
-// Opens the pages of the site in a browser, for ci/site.py: `node ci/site.mjs ADDRESS [--shots DIR] [--part views|programs] < PAGES`,
+// Opens the pages of the site in a browser, for ci/site.py: `node ci/site.mjs ADDRESS [--shots DIR] [--part views|programs|hostile] < PAGES`,
 // where PAGES is a JSON list of addresses under ADDRESS. Each page is shown at the width of a phone and of a desk, by day and
 // under the lamp. A line `FAIL ..` for everything that is wrong; exit status 1 when there is one.
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -6,6 +6,7 @@ import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { deflateRawSync } from "node:zlib";
 import { Browser } from "../crates/cli/tests/browser/cdp.mjs";
 
 const { values: { shots, part }, positionals: [address] } = parseArgs({ allowPositionals: true, options: { shots: { type: "string" }, part: { type: "string" } } });
@@ -139,6 +140,35 @@ async function programs(tab, place) {
   return count;
 }
 
+/** Programs with markup in their names, literals and errors, which a link can bring along: none of it may become a part of
+ * the page. And if it did, the policy of the page would not let it run. */
+async function hostile(tab) {
+  const img = (n) => `<img src=x onerror=window.broken=${n}>`;
+  const texts = [
+    `fn g(ref s: Str) -> i64 decreases 0 { 3 }\nfn f(ref a: Array(i64, 8)) -> i64 { Array.get(i64, 8, a, g("${img(1)}")) }\n`,
+    `fn f() -> i64 { "${img(2)}" }\n`,
+    `proc main() -> i64 { foo${img(3)} }\n`,
+    `type ${img(4)} { a }\n`,
+    `import "${img(5)}";\n`,
+  ];
+  for (const text of texts) {
+    await tab.goto("about:blank");
+    await tab.goto(`${address}play/#p=${deflateRawSync(text).toString("base64url")}`);
+    await tab.until("document.querySelector('.word').textContent.includes('broken')");
+    const r = await tab.eval("({ tags: document.querySelectorAll('img, .verdict script, .found script').length, broken: window.broken ?? 0, text: document.querySelector('.field, .editor textarea').value })");
+    if (r.tags || r.broken || r.text !== text) wrong.add(`/play/: a program becomes a part of the page: ${JSON.stringify(r)}`);
+  }
+  for (const place of ["", "play/", "docs/types.html", "no/such/page"]) {
+    await tab.goto(address + place);
+    const ran = await tab.eval("new Promise((done) => { window.ran = false; const e = document.createElement('div'); document.body.append(e); e.innerHTML = '<img src=\"data:,\" onerror=\"window.ran = true\">'; const s = document.createElement('script'); s.textContent = 'window.ran = true'; e.append(s); setTimeout(() => done(window.ran), 200); })");
+    if (ran) wrong.add(`/${place}: a script that is written into the page runs`);
+  }
+  // A link of a kilobyte that unpacks to a megabyte and more.
+  await tab.goto("about:blank");
+  await tab.goto(`${address}play/#p=${deflateRawSync("a".repeat(3 << 20)).toString("base64url")}`);
+  await tab.until("document.querySelector('.word').textContent.includes('kept')");
+}
+
 if (shots) mkdirSync(shots, { recursive: true });
 const todo = pages.flatMap((p) => WIDTHS.map((w) => [p, w]));
 const count = todo.length;
@@ -148,10 +178,11 @@ try {
   await Promise.all(Array.from({ length: TABS }, async () => {
     const tab = await browser.page();
     await tab.media({ "prefers-reduced-motion": "reduce", "prefers-color-scheme": "light" });
-    for (let next; (next = todo.shift()); ) if (part !== "programs") await look(tab, ...next);
-    for (let next; part !== "views" && (next = lively.shift()); ) { const n = await programs(tab, next); ran += n; }
+    for (let next; (next = todo.shift()); ) if (!part || part === "views") await look(tab, ...next);
+    for (let next; (!part || part === "programs") && (next = lively.shift()); ) { const n = await programs(tab, next); ran += n; }
   }));
   await search(await browser.page());
+  if (compiler && (!part || part === "hostile")) await hostile(await browser.page());
 } finally {
   await browser.close();
 }

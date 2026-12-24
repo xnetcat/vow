@@ -1,8 +1,8 @@
 // What is below the first screen of the start page. SPDX-License-Identifier: 0BSD
+import { plain } from "./text.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const TAU = Math.PI * 2;
-const plain = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
 
 function choose(group, run) {
   const all = [...group.querySelectorAll("button")];
