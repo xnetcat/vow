@@ -332,7 +332,6 @@ fn compare(seeds: impl Iterator<Item = u64>, times: usize) {
     assert!(n > programs.len(), "only {n} statements in {} programs", programs.len());
     let want = check_all(&programs);
     // Without threads every run is the same.
-    let times = if threads() { times } else { 0 };
     for ((name, p), want) in programs.iter().zip(&want) {
         for mode in NATIVE_MODES {
             let elf = emit_native(p, mode).expect("emit");
@@ -485,7 +484,7 @@ fn nothing_is_hoisted_out_of_a_loop_with_a_par() {
 /// threads, which takes some 2000 bytes.
 #[test]
 fn a_par_that_is_not_worth_it_is_plain_calls() {
-    // The code for x86-64 is looked at, whatever machine this is: ARM64 calls in order.
+    // The code for x86-64 is looked at, whatever machine this is.
     let make = |with_par: bool, large: usize| {
         let mut pb = ProgramBuilder::new();
         let (sum, _) = sum_and_put(&mut pb);
@@ -518,15 +517,6 @@ fn a_par_that_is_not_worth_it_is_plain_calls() {
 
 // ----- Locks, events and threads -----
 
-/// Whether programs with threads run here. If not, only the interpreter runs them.
-fn threads() -> bool {
-    let some = host().threads();
-    if !some {
-        println!("skipped: programs for {:?} have no threads", host());
-    }
-    some
-}
-
 /// `make(n)` is a program with `Spawn` that prints `printed(n)` whatever its threads do, with work in
 /// proportion to `n`. It runs with little work in the interpreter, in `15 * times` orders, and with
 /// much natively and in WebAssembly, in all modes, some times each.
@@ -541,7 +531,7 @@ fn everywhere(name: &str, (few, many): (i64, i64), times: usize, make: impl Fn(i
         assert_eq!((String::from_utf8(it.take_output()).unwrap(), exit), (text(few), Exit::Return(0)), "{name}, order {seed}");
     }
     let p = make(many);
-    for mode in NATIVE_MODES.into_iter().filter(|_| threads()) {
+    for mode in NATIVE_MODES {
         let elf = emit_native(&p, mode).expect("emit");
         for i in 0..times {
             let (output, status) = run_elf_bounded(&elf).unwrap_or_else(|e| panic!("{name} {mode:?} run {i}: {e}"));
@@ -651,6 +641,17 @@ fn main_of(mut pb: ProgramBuilder, steps: impl FnOnce(&mut Fb) -> Vec<Expr>) -> 
         seqs(fb, steps, int(0))
     });
     pb.finish(main)
+}
+
+/// ARM64 has no atomic instructions for other addresses, so the interpreter refuses them.
+#[test]
+fn a_lock_is_at_a_multiple_of_eight() {
+    for (at, fine) in [(LOCK, true), (LOCK + 1, false), (LOCK + 4, false)] {
+        let mut pb = ProgramBuilder::new();
+        let main = pb.func("main", &[], Ty::I64, |fb, _| fb.seq(prim(PrimOp::Lock, vec![int(at)]), int(0)));
+        let p = pb.finish(main);
+        assert_eq!(Interpreter::new(&p).expect("valid").run_main().is_ok(), fine, "{at}");
+    }
 }
 
 /// Counting under a lock loses nothing.
@@ -1145,7 +1146,7 @@ fn any_thread_ends_the_program() {
             print(int(6)),
         ]
     });
-    for mode in NATIVE_MODES.into_iter().filter(|_| threads()) {
+    for mode in NATIVE_MODES {
         let elf = emit_native(&p, mode).expect("emit");
         for i in 0..20 {
             let (output, status) = run_elf_bounded(&elf).unwrap_or_else(|e| panic!("{mode:?} run {i}: {e}"));
@@ -1176,7 +1177,7 @@ fn the_last_output_is_written_once() {
         ]
     });
     let want: Vec<String> = (1..=3000).rev().map(|n: i64| n.to_string()).collect();
-    for mode in NATIVE_MODES.into_iter().filter(|_| threads()) {
+    for mode in NATIVE_MODES {
         let elf = emit_native(&p, mode).expect("emit");
         for i in 0..40 {
             let (output, status) = run_elf_bounded(&elf).unwrap_or_else(|e| panic!("{mode:?} run {i}: {e}"));
@@ -1186,4 +1187,171 @@ fn the_last_output_is_written_once() {
             assert!(got == want, "{mode:?} run {i}: {} lines of the first thread, or one that is torn", got.len());
         }
     }
+}
+
+// ----- The order of memory -----
+//
+// Every word that the threads of a program share is written by the runtime with an order that a processor may
+// otherwise change, and ARM64 does (`docs/internals/arm64.md` has the table). These programs count what
+// arrives too late. With an order taken away on purpose they fail within a second or two on an Apple M4.
+
+/// Runs a program that prints how often something went wrong: never.
+fn never_wrong(name: &str, times: usize, p: &Program) {
+    for mode in NATIVE_MODES {
+        let elf = emit_native(p, mode).expect("emit");
+        for i in 0..times {
+            let (output, status) = run_elf_bounded(&elf).unwrap_or_else(|e| panic!("{name} {mode:?} run {i}: {e}"));
+            assert_eq!((String::from_utf8_lossy(&output).as_ref(), status), ("0\n", 0), "{name} {mode:?} run {i}");
+        }
+    }
+}
+
+fn or(a: Expr, b: Expr) -> Expr {
+    prim(PrimOp::Or, vec![a, b])
+}
+
+/// The arguments of a call that another thread makes are those of this `Par`, and so are the results: a
+/// record is used again at once, so what comes too late is from the round before.
+#[test]
+fn what_a_record_carries() {
+    // Several cache lines, which arrive one by one.
+    const WORDS: i64 = 44;
+    let mut pb = ProgramBuilder::new();
+    let c = common(&mut pb);
+    let many = pb.data("Many", &[("Many", &[Ty::I64; WORDS as usize])]);
+    // Each word is `k` times its own number: what is not is in the first result.
+    let word = |k: &Expr, i: i64| mul(k.clone(), int(2 * i + 3));
+    let wrong = |k: &Expr, words: &[Expr]| {
+        (0..).zip(words).fold(int(0), |sum, (i, w)| or(sum, prim(PrimOp::Xor, vec![w.clone(), word(k, i)])))
+    };
+    let mut params = vec![Ty::I64, Ty::I64];
+    params.extend([Ty::I64; WORDS as usize]);
+    let carry = pb.func("carry", &params, Ty::Data(many), |fb, p| {
+        let bad = wrong(&p[0], &p[2..]);
+        let results = |bad: Expr| ctor(many, 0, std::iter::once(bad).chain((1..WORDS).map(|i| word(&p[0], i))).collect());
+        fb.let_(Ty::I64, bad, |fb, bad| fb.seq(call(c.spin, vec![p[1].clone()]), results(bad)))
+    });
+    let rounds = pb.declare("rounds", &[Ty::I64, Ty::I64], Ty::I64);
+    pb.define(rounds, |fb, p| {
+        let n = &p[0];
+        // The first call takes longer, so that there is time to take the second.
+        let args = |k: Expr, turns: i64| {
+            let turns = add(int(turns), prim(PrimOp::And, vec![n.clone(), int(63)]));
+            [k.clone(), turns].into_iter().chain((0..WORDS).map(|i| word(&k, i))).collect::<Vec<_>>()
+        };
+        let other = add(n.clone(), int(1 << 40));
+        let calls = vec![(Ty::Data(many), carry, args(n.clone(), 150)), (Ty::Data(many), carry, args(other.clone(), 0))];
+        let more = par(fb, calls, |fb, r| {
+            fb.match_(r[0].clone(), many, Ty::I64, |fb, _, a| {
+                fb.match_(r[1].clone(), many, Ty::I64, |_, _, b| {
+                    let bad = [(n, &a), (&other, &b)].into_iter().fold(p[1].clone(), |sum, (k, r)| {
+                        let rest = (1..).zip(&r[1..]).fold(r[0].clone(), |sum, (i, w)| or(sum, prim(PrimOp::Xor, vec![w.clone(), word(k, i)])));
+                        or(sum, rest)
+                    });
+                    call(rounds, vec![sub(n.clone(), int(1)), bad])
+                })
+            })
+        });
+        if_(eq(n.clone(), int(0)), p[1].clone(), more, Ty::I64)
+    });
+    let p = main_of(pb, |_| vec![print(call(rounds, vec![int(500_000), int(0)]))]);
+    never_wrong("record", 2, &p);
+}
+
+/// What one thread wrote under a lock is there for the next that has it, however many words it is and
+/// wherever they are.
+#[test]
+fn what_a_lock_guards() {
+    const WORDS: i64 = 8;
+    let at = |i: i64| int(4096 + 256 * i);
+    let mut pb = ProgramBuilder::new();
+    let c = common(&mut pb);
+    let turns = pb.declare("turns", &[Ty::I64], Ty::Unit);
+    pb.define(turns, |fb, p| {
+        let first = load64(at(0));
+        let step = fb.let_(Ty::I64, first, |fb, n| {
+            let bad = (1..WORDS).fold(int(0), |sum, i| or(sum, prim(PrimOp::Xor, vec![load64(at(i)), n.clone()])));
+            let mut steps = vec![if_(eq(bad, int(0)), Expr::Unit, change(COUNT, 1), Ty::Unit)];
+            steps.extend((0..WORDS).rev().map(|i| store64(at(i), add(n.clone(), int(1)))));
+            steps.push(unlock());
+            seqs(fb, steps, call(turns, vec![sub(p[0].clone(), int(1))]))
+        });
+        let more = fb.seq(lock(), step);
+        if_(eq(p[0].clone(), int(0)), call(c.finish, vec![]), more, Ty::Unit)
+    });
+    let n = 1_000_000;
+    let p = main_of(pb, |fb| {
+        vec![spawns(fb, turns, 3, |_| vec![int(n)]), call(c.join, vec![int(3)]), print(add(load64(int(COUNT)), sub(load64(at(0)), int(3 * n))))]
+    });
+    never_wrong("lock", 2, &p);
+}
+
+/// A push wakes a thread that is about to sleep, or that one finds the record. Here the first call
+/// waits for what the second does, and gives up after a second or so.
+#[test]
+fn a_push_is_never_overlooked() {
+    const FLAG: i64 = 2048;
+    let processors = std::thread::available_parallelism().map_or(1, usize::from);
+    if processors < 2 {
+        return println!("skipped: one processor, so there is no pool");
+    }
+    let mut pb = ProgramBuilder::new();
+    let c = common(&mut pb);
+    // 1 if the flag did not become `k`. (Without the lock the word could be read once for all turns.)
+    let look = pb.declare("look", &[Ty::I64, Ty::I64], Ty::I64);
+    pb.define(look, |fb, p| {
+        let now = fb.let_(Ty::I64, load64(int(FLAG)), |fb, flag| {
+            let again = call(look, vec![p[0].clone(), sub(p[1].clone(), int(1))]);
+            let more = if_(eq(p[1].clone(), int(0)), int(1), again, Ty::I64);
+            fb.seq(unlock(), if_(eq(flag, p[0].clone()), int(0), more, Ty::I64))
+        });
+        fb.seq(lock(), now)
+    });
+    let raise = pb.func("raise", &[Ty::I64], Ty::Unit, |fb, p| seqs(fb, vec![lock(), store64(int(FLAG), p[0].clone())], unlock()));
+    let rounds = pb.declare("rounds", &[Ty::I64, Ty::I64], Ty::I64);
+    pb.define(rounds, |fb, p| {
+        let n = &p[0];
+        let calls = vec![(Ty::I64, look, vec![n.clone(), int(100_000_000)]), (Ty::Unit, raise, vec![n.clone()])];
+        // Threads of the pool search for some microseconds before they sleep: every time in that range
+        // comes up.
+        let pause = call(c.spin, vec![prim(PrimOp::And, vec![mul(n.clone(), int(1_237)), int((1 << 16) - 1)])]);
+        let more = par(fb, calls, |_, r| if_(eq(r[0].clone(), int(0)), call(rounds, vec![sub(n.clone(), int(1)), int(0)]), int(1), Ty::I64));
+        let more = fb.seq(pause, more);
+        if_(eq(n.clone(), int(0)), p[1].clone(), more, Ty::I64)
+    });
+    let p = main_of(pb, |_| vec![print(call(rounds, vec![int(20_000), int(0)]))]);
+    never_wrong("push", 2, &p);
+}
+
+/// Threads that come and go: each finds its own word 0, which the thread before it on the same stack
+/// set with the last thing it did, and gets its own arguments.
+#[test]
+fn what_a_thread_leaves_behind() {
+    let mut pb = ProgramBuilder::new();
+    let c = common(&mut pb);
+    let thread = pb.func("thread", &[Ty::I64, Ty::I64, Ty::I64], Ty::Unit, |fb, p| {
+        let own = prim(PrimOp::Own, vec![]);
+        let wrong = or(own, prim(PrimOp::Xor, vec![mul(p[0].clone(), int(3)), or(p[1].clone(), p[2].clone())]));
+        let steps = vec![
+            if_(eq(wrong, int(0)), Expr::Unit, seqs(&mut *fb, vec![lock(), change(COUNT, 1)], unlock()), Ty::Unit),
+            call(c.finish, vec![]),
+            prim(PrimOp::SetOwn, vec![p[0].clone()]),
+        ];
+        seqs(fb, steps, Expr::Unit)
+    });
+    let rounds = pb.declare("rounds", &[Ty::I64, Ty::I64], Ty::Unit);
+    pb.define(rounds, |fb, p| {
+        let more = |fb: &mut Fb| {
+            let start = |i: i64| {
+                let k = add(p[0].clone(), int(i));
+                Expr::Spawn { func: thread, args: vec![k.clone(), mul(k, int(3)), int(0)] }
+            };
+            let last = call(rounds, vec![sub(p[0].clone(), int(1)), add(p[1].clone(), int(2))]);
+            seqs(fb, vec![start(7), start(9), call(c.join, vec![p[1].clone()])], last)
+        };
+        let more = more(fb);
+        if_(eq(p[0].clone(), int(0)), Expr::Unit, more, Ty::Unit)
+    });
+    let p = main_of(pb, |_| vec![call(rounds, vec![int(10_000), int(2)]), print(load64(int(COUNT)))]);
+    never_wrong("own", 1, &p);
 }

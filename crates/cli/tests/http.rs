@@ -4,7 +4,6 @@
 mod common;
 mod outside;
 
-use common::threads;
 use outside::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -1128,9 +1127,6 @@ fn slow_and_broken_clients() {
 /// The program in `examples/`, asked by a client of this test and by the one in the library.
 #[test]
 fn the_example_server_works() {
-    if !threads() {
-        return;
-    }
     for target in NATIVE {
         let mut s = Running::start(program("examples/http_server.vow"), target, &[]);
         let c = s.connect();
@@ -1183,10 +1179,9 @@ fn echo(c: &TcpStream, from: &mut impl BufRead, body: &str) {
 /// the others are served; many clients at the same time get their own answers; and the end.
 #[test]
 fn a_server_on_several_threads() {
-    if !threads() {
-        return;
-    }
-    for (target, cpus) in [(Target::Native, 4), (Target::Plain, 4), (Target::Native, 1)] {
+    // Only Linux has `taskset`.
+    let one = cfg!(target_os = "linux").then_some((Target::Native, 1));
+    for (target, cpus) in [(Target::Native, 4), (Target::Plain, 4)].into_iter().chain(one) {
         let mut s = Running::start(program("examples/http_server.vow"), target, &["0", "6"]);
         if cpus == 1 {
             let done = std::process::Command::new("taskset").args(["-a", "-c", "-p", "0", &s.child.id().to_string()]).output();
@@ -1227,8 +1222,15 @@ fn a_server_on_several_threads() {
         });
         // Every connection was closed: what is open is as much as at the start, the standard
         // streams and one listener for each thread.
-        let fds = format!("/proc/{}/fd", s.child.id());
-        let open = || std::fs::read_dir(&fds).expect("fds").count();
+        let id = s.child.id();
+        let open = || match std::fs::read_dir(format!("/proc/{id}/fd")) {
+            Ok(files) => files.count(),
+            // One line `fN` for each handle N, on macOS.
+            Err(_) => {
+                let out = std::process::Command::new("lsof").args(["-p", &id.to_string(), "-Ff"]).output().expect("lsof").stdout;
+                out.split(|b| *b == b'\n').filter(|l| matches!(l, [b'f', b'0'..=b'9', ..])).count()
+            }
+        };
         let start = Instant::now();
         while open() > 3 + 6 {
             assert!(start.elapsed() < Duration::from_secs(20), "{target:?}: {} handles are open", open());

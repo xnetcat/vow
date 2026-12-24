@@ -70,7 +70,7 @@ before anything is tested at all, and only then the tests and the vector loop fo
 ## How it works
 
 The pass runs on the control-flow graph of a function after inlining, on the same graph for
-both targets, and only looks at loops. A program in which none qualifies has the same machine
+all targets, and only looks at loops. A program in which none qualifies has the same machine
 code as without the pass.
 
 1. The loop's body becomes one expression graph without branches: a condition becomes a
@@ -78,8 +78,8 @@ code as without the pass.
    addresses are recognised in it.
 2. Each value gets a width of lanes, from its interval and from which of its bits are used.
 3. The graph is written as instructions on whole registers for each kind of vector the target
-   has: 16 bytes with SSE2, 32 with AVX2, 16 with Wasm's `simd128`. Loops that reduce something
-   are unrolled, so that one addition does not wait for the one before.
+   has: 16 bytes with SSE2, 32 with AVX2, 16 with NEON and with Wasm's `simd128`. Loops that reduce something
+   are unrolled, so that one addition does not wait for the one before, and with NEON all short ones.
 4. If the estimated cost is lower than that of the scalar turns, the block with the vector
    loop goes in front of the scalar one.
 
@@ -89,7 +89,7 @@ new reductions as results. No other pass has to know about vectors, no vector re
 live outside of it, and calls and spills around it are those of integers. Inside, the
 registers are given out in one pass over straight-line code; constants and invariant values
 that do not fit are read from memory, and others are spilled to an aligned area of the
-stack. Loops that are the same up to their operands share one kernel, a routine of its own on both
+stack (on ARM64, with 32 registers, the body is copied less often instead). Loops that are the same up to their operands share one kernel, a routine of its own on all
 targets: after inlining a program has many copies of the loop that copies a string.
 
 ### x86-64
@@ -100,6 +100,11 @@ by `cpuid` and `xgetbv` (the processor has AVX2 and the system saves the registe
 programs that have a vector loop. The test of it comes behind the test of the number of
 turns. The AVX2 code uses VEX encodings only and ends with `vzeroupper`, so that no state
 transition is paid. FMA is not used: it rounds once where the program rounds twice.
+
+### ARM64
+
+Every processor has NEON, so there is one version and no test for it. For lanes of 64 bits, where NEON often does not pay, a
+"vector" can also be two general registers. [`arm64.md`](arm64.md#vector-loops) has both.
 
 ### WebAssembly
 
@@ -112,6 +117,6 @@ function of its own in the module, which engines compile to fast code after a fe
 `crates/backend/tests/vector_shapes.rs` has every kind of loop named here with 0 to 70 turns, arrays
 that overlap by any number of bytes, elements at both ends of the memory, counters at the ends of
 the numbers, and loops that must stay as they are. `vectors.rs` makes random loops and near misses
-of them. Each program gives in the interpreter, natively (with AVX2, without it, and compiled for SSE2
-only) and in Wasm the same output. `VOW_SEEDS=from..to cargo test -p vow-backend --test vectors --
+of them. Each program gives in the interpreter, natively (on x86-64 with AVX2, without it, and compiled for SSE2
+only; on ARM64 with NEON and with general registers only) and in Wasm the same output. `VOW_SEEDS=from..to cargo test -p vow-backend --test vectors --
 --ignored chosen_seeds` runs more of them.

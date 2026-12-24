@@ -1094,8 +1094,8 @@ Lowering (`crates/lower`) does this:
 | Sockets, so `net` and `http` | yes | yes | `io.unsupported()` | `io.unsupported()` |
 | `extern proc` | `E3900` when reached | `E3900` when reached | yes | yes |
 | `export` | no effect | no effect | yes | yes |
-| `spawn`, channels | yes | `E3050` | in workers | in workers, on a page that may share memory |
-| `par let` | in threads | runs in order | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
+| `spawn`, channels | yes | yes | in workers | in workers, on a page that may share memory |
+| `par let` | in threads | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
 
 Every target can be built on every machine. Without `--target`, `vow build` makes a program for the
 machine it runs on, as `vow run` and `vow test` do. An executable for Linux is static. One for
@@ -1116,7 +1116,7 @@ a recursion needs, because it turns some recursion into loops. One that is too d
 may then give its result, and one without an end may run for ever, where without optimisation it
 ends with a stack overflow. Do not count on either.
 
-Loops become vector loops on their own ([`VECTORS.md`](VECTORS.md)), but not yet on ARM64. Optimised code has no bounds
+Loops become vector loops on their own ([`VECTORS.md`](VECTORS.md)). Optimised code has no bounds
 checks, since every index is proved; a program with axioms of its own gets them back.
 
 ### 9.6 Checking and trust
@@ -1376,7 +1376,6 @@ code is missing here):
 | `E3014` | An `extern proc` whose signature the host interface does not allow (9.4) |
 | `E3015` | An `export` function whose signature or name the host interface does not allow (9.4) |
 | `E3016` | A parameter ranging over linear types (`Own`) at run time: no polymorphism over linear types |
-| `E3050` | `spawn` or a channel in a program for a target without threads, which ARM64 is for now |
 | `E3055` | An `export` function with a linear parameter or result whose type depends on another parameter |
 | `E3056` | An `export` function with more than one linear parameter besides strings |
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
@@ -1423,8 +1422,7 @@ code is missing here):
 - In `auto`: induction, recursive functions, division by a number that may be negative, products
   of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, against endless loops in a `proc` and against stack overflow.
-- Native targets other than x86-64 Linux, ARM64 Linux and ARM64 macOS; threads on ARM64; sockets
-  in WebAssembly.
+- Native targets other than x86-64 Linux, ARM64 Linux and ARM64 macOS; sockets in WebAssembly.
 
 ## Reference: every operator, builtin and form
 

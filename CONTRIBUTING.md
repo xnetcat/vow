@@ -14,7 +14,7 @@ python3 ci/test.py --shard 1/5       # the share of one CI job
 ```
 
 Run them on Linux (x86-64 or ARM64) or on a Mac with an Apple processor: they start native programs. What a system
-cannot do, such as threads on ARM64, is skipped and says so. The tests use
+cannot do, such as `ulimit -v` on macOS, is skipped and says so. The tests use
 
 | Tool | For | Without it |
 |---|---|---|
@@ -34,6 +34,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release -p vow-cli && python3 ci/examples.py   # all examples, native and Wasm
 python3 ci/bench_smoke.py                                    # benchmark programs print what C prints
 python3 ci/check_links.py                                    # links in the Markdown files
+python3 ci/arm_orders.py                                     # the order of memory of threads on ARM64
 ci/package.sh x86_64-unknown-linux-musl dist                 # a release archive, tried in an empty directory
 ```
 

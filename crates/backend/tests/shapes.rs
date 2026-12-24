@@ -404,6 +404,68 @@ fn the_same_values_compared_again() {
     });
 }
 
+/// Both sides of a branch are the same code, with the values they work on in another order, as
+/// where a heap moves up the smaller of two entries: one side is enough for both.
+#[test]
+fn sides_that_do_the_same_with_other_values() {
+    const WORDS: i64 = 256;
+    fn word(at: Expr) -> Expr {
+        add(int(WORDS), mul(prim(PrimOp::And, vec![at, int(7)]), int(8)))
+    }
+    fn side(rng: &mut Rng, fb: &mut Fb, vals: &[Expr], steps: usize, f: FuncId) -> Expr {
+        let (a, b) = (pick(rng, vals), pick(rng, vals));
+        if steps == 0 {
+            let on = call(f, vec![sub(vals[0].clone(), int(1)), a, b.clone()]);
+            return if rng.chance(20) { b } else { on };
+        }
+        match rng.below(5) {
+            0 | 1 => {
+                let rest = side(rng, fb, vals, steps - 1, f);
+                fb.seq(store64(word(a), b), rest)
+            }
+            2 => {
+                let (t, e) = (side(rng, fb, vals, steps - 1, f), side(rng, fb, vals, 0, f));
+                if_(lt(a, b), t, e, Ty::I64)
+            }
+            k => fb.let_(Ty::I64, if k == 3 { load64(word(a)) } else { arith(a, b, rng) }, |fb, v| {
+                let mut more = vals.to_vec();
+                more.push(v);
+                side(rng, fb, &more, steps - 1, f)
+            }),
+        }
+    }
+    check_shape("alike", |rng| {
+        let mut pb = ProgramBuilder::new();
+        let f = pb.declare("f", &[Ty::I64, Ty::I64, Ty::I64], Ty::I64);
+        pb.define(f, |fb, p| {
+            let step = fb.let_(Ty::I64, load64(word(p[0].clone())), |fb, x| {
+                fb.let_(Ty::I64, load64(word(add(p[0].clone(), int(1)))), |fb, y| {
+                    let first = [p[0].clone(), x.clone(), y.clone(), p[1].clone(), p[2].clone()];
+                    let mut second = first.clone();
+                    second.swap(1, 2);
+                    if rng.chance(30) {
+                        second.swap(3, 1 + rng.below(4));
+                    }
+                    let (seed, steps) = (rng.next(), 1 + rng.below(5));
+                    let t = side(&mut Rng(seed), fb, &first, steps, f);
+                    // Seldom not quite the same.
+                    let e = side(&mut Rng(seed), fb, &second, if rng.chance(10) { steps + 1 } else { steps }, f);
+                    if_(lt(x, y), t, e, Ty::I64)
+                })
+            });
+            if_(lt(int(0), p[0].clone()), step, add(p[1].clone(), p[2].clone()), Ty::I64)
+        });
+        let words: Vec<i64> = (0..8).map(|_| if rng.chance(20) { EXTREMES[rng.below(EXTREMES.len())] } else { rng.below(50) as i64 }).collect();
+        let m = pb.func("main", &[], Ty::I64, |fb, _| {
+            let sum = (0..8).fold(int(0), |sum, k| add(mul(sum, int(31)), load64(int(WORDS + 8 * k))));
+            let runs = [print(call(f, vec![int(40), int(1), int(2)])), print(sum), print(call(f, vec![int(9), int(-5), int(5)]))];
+            let body = runs.into_iter().rev().fold(int(0), |rest, r| fb.seq(r, rest));
+            words.iter().enumerate().fold(body, |body, (k, v)| fb.seq(store64(int(WORDS + 8 * k as i64), int(*v)), body))
+        });
+        pb.finish(m)
+    });
+}
+
 /// `f` calls itself and does arithmetic with the results before it returns: sums and
 /// products that a loop can accumulate, next to ones that it cannot because of another
 /// operation, a second use of the result, or an effect after the call.

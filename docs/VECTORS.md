@@ -25,7 +25,7 @@ products and stencils.
 
 ## Arrays of narrow numbers
 
-An `Array(i64, n)` takes 8 bytes for each number, and so half of a vector register of SSE2.
+An `Array(i64, n)` takes 8 bytes for each number, and so half of a vector register of SSE2 or NEON.
 `I32s(n)` and `I16s(n)` hold whole numbers of 4 and 2 bytes, and `F32s(n)` floats of 4
 bytes. They are used like `Bytes(n)`: owned, freed with `drop`, read through `ref`, changed in place by
 `set`, which consumes the array and gives it back.
@@ -134,7 +134,7 @@ each other. A length whose size in bytes does not fit in memory stops the progra
 ### Arithmetic in binary32
 
 An element of `F32s` is an `f64` in the program, and `+.` and `*.` round to 53 bits. A vector
-loop computes with 4 or 8 floats at once instead of 2 or 4 only where every single operation is
+loop computes with 4 or 8 floats at once instead of 2 or 4 (on ARM64 with 4 instead of 2) only where every single operation is
 rounded to binary32, by `F32s.set` or by `F32s.round`. For one `+.`, `-.`, `*.`, `/.` or
 `f64.sqrt` of binary32 numbers, rounding first to 53 bits and then to 24 gives the same number as
 rounding once to 24, because 53 >= 2 * 24 + 2; so the narrow instruction is right. For two
@@ -214,9 +214,10 @@ and gains nothing.
   which pays only where the loop does much else. A write with such a step keeps the loop
   scalar, and so does an address that comes out of memory (a table, a permutation).
 - **Integers of 64 bits.** SSE2 has no product and no comparison of them; they are put together from
-  narrower ones, or the loop waits for AVX2. Intervals decide what is narrow: a value read from a
+  narrower ones, or the loop waits for AVX2. NEON has no product either, and such a loop does two turns at once in
+  general registers. Intervals decide what is narrow: a value read from a
   narrow array, or masked, is.
 - **Division and remainder** need a constant above 1 and a value known to be in 0..2^32. **Shifts**
   need a constant. **`f64.to_i64`** has no instruction and keeps a loop scalar, and so does every
-  call that is not inlined. `f64.floor` and its like need AVX2 (or Wasm).
+  call that is not inlined. `f64.floor` and its like need AVX2, NEON or Wasm.
 - **Two ways out.** A search must not write before it knows that it goes on.

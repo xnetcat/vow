@@ -171,7 +171,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         args.target = Some(Target::host().ok_or_else(|| format!("{NO_HOST}; --target is one of {TARGETS}"))?);
     }
     if args.threads && args.target != Some(Target::Wasm) {
-        return Err("--threads is an option of --target wasm and web; a program for linux-x86_64 uses threads without it, one for ARM64 has none".into());
+        return Err("--threads is an option of --target wasm and web; a native program uses threads without it".into());
     }
     if web {
         args.site = Some(site);

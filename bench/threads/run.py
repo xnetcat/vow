@@ -32,7 +32,7 @@ def build(app, lang, out):
         path += ".wasm"
         command = [VOW, "build", source + ".vow", "--target", "wasm", "--threads", "--no-cache", "-o", path]
     elif lang == "vow":
-        command = [VOW, "build", source + ".vow", "--target", "linux-x86_64", "--no-cache", "-o", path]
+        command = [VOW, "build", source + ".vow", "--no-cache", "-o", path]
     elif lang == "c":
         command = ["clang", "-O2", "-pthread", source + ".c", "-o", path]
     elif lang == "rust":
