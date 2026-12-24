@@ -52,6 +52,7 @@
 use crate::a64::{self, Asm, Cc as Flag, Else, Label, Logic, Mem, Reach, Shift, Step, F1, F2, LR, SP, X16, X17, ZR};
 use crate::a64low::{self, mem, ArmOp, ARM64, CALLEE_SAVED, CALLER_SAVED, FTEMP, MEMORY};
 use crate::a64rt::{self, Labels, Os};
+use crate::a64twins;
 use crate::check::Validated;
 use crate::limits::MAX_PROGRAM_BYTES;
 use crate::middle::{in_func, middle};
@@ -1107,6 +1108,9 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
     let order = std::mem::take(&mut module.order);
     let functions = order.into_iter().map(|i| {
         let mut f = module.funs[i].take().expect("reached functions are kept");
+        if a64twins::run(&mut f) {
+            mopt::check(&f, "twins");
+        }
         let split = mopt::finish(&mut f, &effects, &traits);
         Ok((i, f, split))
     });

@@ -68,6 +68,7 @@ mod a64mac;
 mod a64opt;
 mod a64par;
 mod a64rt;
+mod a64twins;
 mod check;
 mod elf;
 mod float;
