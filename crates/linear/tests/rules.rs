@@ -422,8 +422,10 @@ fn linear_value_in_eq_elim_base() {
 #[test]
 fn lambda_capturing_a_linear_variable() {
     errs(&[("a", L)], let_(M, "k", lam(M, "x", drop_(v("a"))), N::Int), &[(E_CAPTURED, "a")]);
-    errs(&[("a", L)], call("hof", vec![lam(M, "x", get(v("a"))), v("a")]), &[(E_CAPTURED, "a")]);
-    errs(&[("r", R)], let_(M, "k", lam(M, "x", get(v("r"))), N::Int), &[(E_CAPTURED, "r")]);
+    errs(&[("a", L)], call("hof", vec![lam(M, "x", drop_(v("a"))), v("a")]), &[(E_CAPTURED, "a")]);
+    // Borrowing it is another matter: see functions.rs.
+    errs(&[("a", L)], call("hof", vec![lam(M, "x", get(v("a"))), v("a")]), &[(E_BORROW_AND_CONSUME, "a")]);
+    ok(&[("r", R)], let_(M, "k", lam(M, "x", get(v("r"))), N::Int));
 }
 
 #[test]
@@ -488,7 +490,7 @@ fn codes_are_unique_and_in_range() {
         assert!((2501..=2549).contains(&n), "{code}");
         assert!(!desc.is_empty() && !desc.contains('\n'));
     }
-    assert_eq!(ALL.len(), 14);
+    assert_eq!(ALL.len(), 16);
 }
 
 // ---------------------------------------------------------------- malformed input

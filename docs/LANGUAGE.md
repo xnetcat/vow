@@ -514,9 +514,21 @@ checked like the body of a proc.
    `fn` it is an error to mention it (`E2013`, `E2014`), as for the name of a proc.
 2. A `let` whose value uses one is opaque, as with every other proc call.
 
-**What a lambda may hold.** It may use the variables around it that may be copied, function
-parameters among them, and ghost ones in its ghost parts. A linear or borrowed one is `E2509`:
-the function can be called any number of times.
+**What a lambda may use.** The variables around it that may be copied, function parameters among
+them, and ghost ones in its ghost parts. A linear or borrowed one it may *borrow* where it is an
+argument of a call or the value of a `let`, and never consume (`E2509`), for the function can be
+called any number of times. 7.2, rule 9, has the details.
+
+```vow
+proc twice(f: proc(n: i64) -> i64) -> i64 { let a = f(1); a + f(2) }
+
+proc main() -> i64 {
+  let s = Str.clone("abc");
+  let n = twice(proc(n: i64) => n * Str.len(s));  // `s` is lent until `twice` returns
+  Str.drop(s);
+  n
+}
+```
 
 **At run time.** A function is only ever passed on and called. `let f = fn(..) => ..;` is allowed.
 What is to be stored or returned is a `fun.Proc` (5.7). With a function itself, returning one, storing it in a constructor, an array or a vector, changing one from round to
@@ -622,7 +634,8 @@ state machine whose states are functions.
 
 1. **What it holds.** `env` is any value; a stored function owns it, and its type is not part of the type
    of the function. `call`, `run` and `free` are functions as in 5.5: they may also use variables around
-   them that may be copied, and a linear one is `E2509`. Give what is linear as `env`.
+   them that may be copied, and a linear or borrowed one is `E2509`, or `E2521` when the function came
+   through others: it would outlive what it uses. Give what is linear as `env`.
 2. **Ownership.** A stored function is linear: it is called through a borrow, and given back once. So `env` is
    freed once, by `free`, or used up once by `run`. A call of a `fun.Proc` borrows `env`, so two threads may
    call one at the same time.
@@ -1078,10 +1091,29 @@ positions are ignored. Evaluation order is left to right.
 7. All arms of a `match` must consume the same set of linear variables from outside the match.
 8. A loop body may borrow, but not consume, a linear variable declared outside the loop.
    Ownership enters a loop through a loop variable's initial value and leaves through `break`.
-9. A function value cannot hold a linear or borrowed variable: a lambda or a partial
-   application that mentions one outside ghost positions is an error. A call with more arguments
-   than the declaration has parameters (possible when the result is itself a function) evaluates
-   every extra argument as consumed.
+9. A function value never consumes a variable from outside, and a partial application holds no
+   linear or borrowed argument (`E2509`). A lambda may *borrow* linear and borrowed variables from
+   outside in two positions, which show how long it is there:
+   - As an argument, for a parameter that may be copied, of a call with all its arguments of a `fn`
+     or `proc` with a body or of a function variable. What it borrows counts as borrowed by that
+     call, like a `ref` argument (rule 4).
+   - As the value of a `let`. Its name then *holds* what the lambda borrows, and may only be
+     called with all its arguments, be an argument as above, be named again by a `let`, or be used
+     in another lambda in one of these positions; the new name or lambda holds the same.
+     Anything else is `E2509`. Each use is a borrow of all that it holds, so none of that may have
+     been consumed before (`E2520`).
+
+   A lambda inside another borrows from outside of both only if both stand in such a position.
+   As with `ref` arguments, a branch of a `par let` may borrow in this way what no other branch
+   consumes (`E2532`), and what `spawn` starts may not borrow at all (`E2533`).
+
+   These rules see one declaration. The function that is called might itself keep the one it is
+   given, in a `fun.Proc` or for a thread that it starts. When a program is built or run every
+   function argument is known by its lambda (5.5), and there one that borrows and is kept is
+   `E2521`. A function cannot be kept in any other way (`E3003`, `E3004`).
+
+   A call with more arguments than the declaration has parameters (possible when the result is
+   itself a function) evaluates every extra argument as consumed.
 10. A linear variable that is not consumed on some path is an error. There is no implicit drop:
     free a builtin value with its `drop` function and take a data value apart with `match`.
 
@@ -1669,8 +1701,10 @@ code is missing here):
 | `E2506` | An argument of linear type for a `ref` parameter is not a variable, a field, a projection of one or a string literal |
 | `E2507` | A variable is passed as a `ref` argument and consumed in the same call |
 | `E2508` | A loop body consumes a linear variable declared outside the loop |
-| `E2509` | A function value (lambda or partial application) holds a linear or borrowed value |
+| `E2509` | A function value consumes a linear variable from outside, or borrows one where it may not (7.2, rule 9) |
 | `E2510` | A borrowed part of a linear variable is used after that variable was consumed |
+| `E2520` | A function that borrows a variable is used after that variable was consumed |
+| `E2521` | A function that borrows a variable is kept, in a `fun.Proc` or by a thread, beyond the call that it was given to; found when the program is built |
 | `E2530` | A branch of a `par let`, or what `spawn` starts, is not a call that can run on its own |
 | `E2531` | A branch of a `par let` mentions the result of an earlier branch |
 | `E2532` | A variable is borrowed by one branch of a `par let` and consumed by another |

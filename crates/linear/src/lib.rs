@@ -30,9 +30,11 @@
 //! counts, misplaced `continue`) produces [`codes::E_INTERNAL`], never a panic.
 
 pub mod codes;
+mod holds;
 mod par;
 
 use codes::*;
+use holds::{For, Held, Lambda};
 use vow_core::builtins::{ARRAY, ARRAY_DROP, BYTES, BYTES_DROP, F32S, I16S, I32S, IO_CLOSE, IO_HANDLE, STR, STR_DROP};
 use vow_core::{Arm, Decl, Diag, FnDecl, FnKind, LoopVar, Mult, Name, Param, Run, Span, Term};
 
@@ -115,6 +117,8 @@ struct Binder<'a> {
     quiet: bool,
     /// For a `ref` binder that is a part of an owned variable: the level of that variable.
     owner: Option<usize>,
+    /// For the name of a function value that borrows: what it borrows.
+    held: Held,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -165,13 +169,17 @@ enum Task<'a> {
     /// Evaluate a term in a consuming runtime position. The flag says whether it is in
     /// tail position of the innermost loop body of the current frame.
     Eval(&'a Term, bool),
+    /// Evaluate a function value where it may borrow variables from outside.
+    Function(&'a Term, For),
     /// Evaluate a place that is borrowed: an argument for a `ref` parameter of a call, or
     /// the scrutinee of a borrowing match, started at `seq`.
     RefArg(&'a Term, u64),
-    /// Rule 4: the levels at the root of the places borrowed must be unconsumed now.
+    /// Rule 4: the levels at the root of the places borrowed must be unconsumed now, and
+    /// with `functions` those that the function values among the arguments hold.
     CallEnd {
         refs: Vec<(usize, Span)>,
         seq0: u64,
+        functions: bool,
     },
     LetBind {
         mult: Mult,
@@ -188,6 +196,8 @@ enum Task<'a> {
         frame: usize,
         reachable: bool,
         span: Span,
+        /// Who gets what it holds, when it may hold anything.
+        of: Option<For>,
     },
     MatchStart {
         arms: &'a [Arm],
@@ -234,6 +244,15 @@ struct Checker<'a> {
     depth: u32,
     /// Binders below this level are outside the innermost enclosing lambda.
     frame: usize,
+    /// The enclosing lambdas, innermost last.
+    lambdas: Vec<Lambda>,
+    /// For each call around the current term that has function values as arguments: what they
+    /// hold so far.
+    calls: Vec<Held>,
+    /// What the function values of the call that ended last hold.
+    ended: Held,
+    /// What the value of the `let` that is bound next holds.
+    named: Held,
     seq: u64,
     loops: Vec<LoopCtx>,
     matches: Vec<MatchRec<'a>>,
@@ -313,6 +332,10 @@ impl<'a> Checker<'a> {
             reachable: true,
             depth: 0,
             frame: 0,
+            lambdas: Vec::new(),
+            calls: Vec::new(),
+            ended: None,
+            named: None,
             seq: 0,
             loops: Vec::new(),
             matches: Vec::new(),
@@ -323,7 +346,7 @@ impl<'a> Checker<'a> {
     }
 
     fn push_binder(&mut self, mult: Mult, name: Name, span: Span, origin: Origin<'a>) {
-        self.binders.push(Binder { mult, name, span, origin, depth: self.depth, quiet: false, owner: None });
+        self.binders.push(Binder { mult, name, span, origin, depth: self.depth, quiet: false, owner: None, held: None });
         self.status.push(Status::Unconsumed);
     }
 
@@ -430,6 +453,14 @@ impl<'a> Checker<'a> {
     fn step(&mut self, task: Task<'a>) {
         match task {
             Task::Eval(t, tail) => self.eval(t, tail),
+            Task::Function(t, of) => match t {
+                Term::Lam { .. } => self.lambda(t, Some(of)),
+                Term::Var { idx, span } if self.is_function(t) => {
+                    let held = self.level(*idx).and_then(|l| self.use_function(l, *span));
+                    self.hold(of, held);
+                }
+                _ => self.eval(t, false),
+            },
             Task::RefArg(t, seq0) => match (t, self.place_step(t)) {
                 (Term::Var { idx, span }, _) => self.use_var(*idx, *span, Use::Borrow(seq0)),
                 (_, Some(Step::Field(inner))) => self.tasks.push(Task::RefArg(inner, seq0)),
@@ -450,7 +481,13 @@ impl<'a> Checker<'a> {
                     self.tasks.push(Task::Eval(t, false));
                 }
             },
-            Task::CallEnd { refs, seq0 } => self.call_end(&refs, seq0),
+            Task::CallEnd { mut refs, seq0, functions } => {
+                if functions {
+                    self.ended = self.calls.pop().flatten();
+                    refs.extend(self.ended.iter().flatten());
+                }
+                self.call_end(&refs, seq0);
+            }
             Task::LetBind { mult, name, span, ty, val } => {
                 let mult = if mult == Mult::Ref {
                     self.internal(span, format!("`let {name}` has multiplicity `ref`"));
@@ -459,12 +496,19 @@ impl<'a> Checker<'a> {
                     mult
                 };
                 self.push_binder(mult, name.clone(), span, Origin::Let(ty, val));
+                if let (Some(held), Some(b)) = (self.named.take(), self.binders.last_mut()) {
+                    b.held = Some(held);
+                }
             }
             Task::LetEnd { span } => self.close_scope(1, span, "the rest of the block"),
-            Task::LamEnd { n, frame, reachable, span } => {
+            Task::LamEnd { n, frame, reachable, span, of } => {
                 self.close_scope(n, span, "the function body");
                 self.frame = frame;
                 self.reachable = reachable;
+                let held = self.lambdas.pop().and_then(|l| l.held);
+                if let Some(of) = of {
+                    self.hold(of, held);
+                }
             }
             Task::MatchStart { arms, scrut_ty, eq_name, borrowed, owner, tail } => {
                 self.matches.push(MatchRec {
@@ -566,21 +610,7 @@ impl<'a> Checker<'a> {
             | Term::Str { .. }
             | Term::Auto { .. }
             | Term::Float { .. } => {}
-            Term::Lam { span, .. } => {
-                // A lambda with several parameters is one function: whatever holds a value
-                // for the first of them is a partial application, and that is an error
-                // where it is made.
-                let (frame, base) = (self.frame, self.binders.len());
-                self.frame = base;
-                let mut body = t;
-                while let Term::Lam { mult, name, dom, body: inner, span } = body {
-                    self.push_binder(*mult, name.clone(), *span, Origin::Named(Some(dom)));
-                    body = inner;
-                }
-                let n = self.binders.len() - base;
-                self.tasks.push(Task::LamEnd { n, frame, reachable: self.reachable, span: *span });
-                self.tasks.push(Task::Eval(body, false));
-            }
+            Term::Lam { .. } => self.lambda(t, None),
             Term::App { .. } => self.app(t),
             Term::Let { run: Run::WithNext, .. } => self.par(t, tail),
             Term::Let { mult, name, ty, val, body, span, run } => {
@@ -599,8 +629,10 @@ impl<'a> Checker<'a> {
                     }
                     self.tasks.push(Task::Spawned(val));
                 }
-                if *mult != Mult::Ghost {
-                    self.tasks.push(Task::Eval(val, false));
+                match mult {
+                    Mult::Ghost => {}
+                    Mult::Many if *run == Run::Here && self.is_function(val) => self.tasks.push(Task::Function(val, For::Let)),
+                    _ => self.tasks.push(Task::Eval(val, false)),
                 }
             }
             Term::EqElim { base, .. } => self.tasks.push(Task::Eval(base, false)),
@@ -625,7 +657,7 @@ impl<'a> Checker<'a> {
                 if borrowed {
                     // The parts stay in use after the scrutinee was evaluated, so an index
                     // of the place must not consume the root.
-                    self.tasks.push(Task::CallEnd { refs: root.into_iter().collect(), seq0: self.seq });
+                    self.tasks.push(Task::CallEnd { refs: root.into_iter().collect(), seq0: self.seq, functions: false });
                     self.tasks.push(Task::RefArg(scrut, self.seq));
                 } else {
                     self.tasks.push(Task::Eval(scrut, false));
@@ -678,6 +710,24 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Walks a lambda. With `of` it may borrow variables from outside.
+    fn lambda(&mut self, t: &'a Term, of: Option<For>) {
+        // A lambda with several parameters is one function: whatever holds a value
+        // for the first of them is a partial application, and that is an error
+        // where it is made.
+        let (frame, base) = (self.frame, self.binders.len());
+        self.frame = base;
+        self.lambdas.push(Lambda { frame: base, may: of.is_some(), held: None });
+        let mut body = t;
+        while let Term::Lam { mult, name, dom, body: inner, span } = body {
+            self.push_binder(*mult, name.clone(), *span, Origin::Named(Some(dom)));
+            body = inner;
+        }
+        let n = self.binders.len() - base;
+        self.tasks.push(Task::LamEnd { n, frame, reachable: self.reachable, span: t.span(), of });
+        self.tasks.push(Task::Eval(body, false));
+    }
+
     fn app(&mut self, t: &'a Term) {
         let mut args: Vec<&'a Term> = Vec::new();
         let mut head = t;
@@ -697,6 +747,7 @@ impl<'a> Checker<'a> {
         }
         let mut plan: Vec<Task<'a>> = Vec::new();
         let mut refs = Vec::new();
+        let mut functions = false;
         match sig {
             Some((name, ps)) => {
                 // More arguments than parameters is an ordinary call whose result is a function
@@ -717,8 +768,15 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
+                functions = self.with_functions(head, &ps, &args);
+                if self.is_function(head) {
+                    // What is called is used like an argument. A call that gives it a part of
+                    // its arguments is a new function value, which would hold the same.
+                    plan.push(if functions { Task::Function(head, For::Call) } else { Task::Eval(head, false) });
+                }
                 for (i, a) in args.iter().enumerate() {
                     match ps.get(i).copied().unwrap_or(Mult::Linear) {
+                        Mult::Many if functions && self.is_function(a) => plan.push(Task::Function(a, For::Call)),
                         Mult::Ghost => {}
                         // Static data: nobody owns it, so there is nothing to consume or keep.
                         Mult::Ref if a.is_text() => plan.push(Task::Eval(a, false)),
@@ -737,8 +795,11 @@ impl<'a> Checker<'a> {
                 plan.extend(args.iter().map(|a| Task::Eval(a, false)));
             }
         }
-        if !refs.is_empty() {
-            self.tasks.push(Task::CallEnd { refs, seq0 });
+        if functions {
+            self.calls.push(None);
+        }
+        if functions || !refs.is_empty() {
+            self.tasks.push(Task::CallEnd { refs, seq0, functions });
         }
         self.tasks.extend(plan.into_iter().rev());
     }
@@ -866,6 +927,12 @@ impl<'a> Checker<'a> {
         if !self.reachable || self.binders[level].quiet {
             return;
         }
+        if self.binders[level].held.is_some() {
+            return self.function_escapes(level, span);
+        }
+        // Rule 9.
+        let linear = matches!(self.binders[level].mult, Mult::Linear | Mult::Ref);
+        let captured = linear && level < self.frame && (u == Use::Consume || !self.borrow_from_outside(level, span));
         let b = &self.binders[level];
         let name = b.name.clone();
         match b.mult {
@@ -881,13 +948,17 @@ impl<'a> Checker<'a> {
             }
             Mult::Linear | Mult::Ref => {}
         }
-        if level < self.frame {
+        if captured {
             let what = if b.mult == Mult::Ref { "borrowed" } else { "linear" };
             let msg = format!("{what} variable `{name}` is used inside a function value");
             let notes = vec![
                 format!("variable: {name}"),
                 format!("declared here: {}", show(b.span)),
-                "hint: a function value can be called any number of times; pass the value as an argument of the call instead".into(),
+                match u {
+                    Use::Consume => "hint: a function value can be called any number of times; pass the value as an argument of the call instead",
+                    Use::Borrow(_) => "hint: a function value may borrow a variable only as an argument of a call of a `fn` or `proc`, or as the value of a `let`",
+                }
+                .into(),
             ];
             self.report(level, E_CAPTURED, span, msg, notes);
             return;

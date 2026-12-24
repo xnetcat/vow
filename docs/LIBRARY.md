@@ -825,8 +825,6 @@ proc main() -> i64 {
 
 - A key in a map, and an element that `sort` compares, is compared by the function that is
   given; there is no equality or order for every type.
-- A lambda cannot hold a borrowed variable (E2509), so a function passed to `map.fold` cannot
-  look into another container. A loop over the positions can.
 - `match` on a variable does not rewrite the facts already in scope about it: use
   `match x as y with h` and a lemma such as `eq.cong`.
 - A `ref` argument is a variable, a part of one or a string literal. The result of a call is bound

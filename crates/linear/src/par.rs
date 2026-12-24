@@ -11,6 +11,7 @@ use vow_core::builtins::PROC;
 use vow_core::{FnKind, Mult, Run, Span, Term};
 
 use crate::codes::*;
+use crate::holds::Held;
 use crate::{show, spine, Checker, Origin, Status, Task};
 
 /// A `par let` whose branches are being walked.
@@ -60,10 +61,17 @@ impl<'a> Checker<'a> {
         self.pars.push(Group { base: self.binders.len(), bound: 0, refs: Vec::new() });
     }
 
+    /// What the function values in the call `val`, which was walked last, hold.
+    fn held(&self, val: &'a Term) -> Held {
+        let (head, args) = spine(val);
+        let functions = self.runs(val).is_some_and(|r| self.with_functions(head, &r.params, &args));
+        self.ended.clone().filter(|_| functions)
+    }
+
     /// After the arguments of the branch `val` were walked.
     pub(crate) fn par_branch(&mut self, val: &'a Term) {
         let refs = match self.runs(val) {
-            Some(r) => self.borrows(val, &r),
+            Some(r) => self.borrows(val, &r).into_iter().chain(self.held(val).into_iter().flatten()).collect(),
             None => {
                 self.not_a_call(val, "a branch of `par let`", "a `fn` or `proc`");
                 Vec::new()
@@ -115,6 +123,13 @@ impl<'a> Checker<'a> {
                 vow_core::Diag::new(E_SPAWN_BORROWS, a.span(), "a `ref` parameter of what `spawn` starts")
                     .note("nothing says how long the thread needs what it borrows")
                     .note("hint: give the thread the value, and let it send it back through a channel"),
+            );
+        }
+        if self.held(val).is_some() {
+            self.diags.push(
+                vow_core::Diag::new(E_SPAWN_BORROWS, val.span(), "what `spawn` starts gets a function that borrows a variable")
+                    .note("nothing says how long the thread needs what the function borrows")
+                    .note("hint: give the thread a value of its own, such as another handle of a `shared.Cell`"),
             );
         }
     }

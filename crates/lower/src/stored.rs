@@ -161,6 +161,9 @@ impl Lowerer<'_> {
         let (Some(run), Some(free)) = (params.funcs[4].clone(), params.funcs[5].clone()) else {
             return Err(internal(span, "a stored function without its functions"));
         };
+        for f in [&run, &free] {
+            self.may_be_kept(cx, f, span, &format!("`{}`", e.name))?;
+        }
         let taken: Vec<Ty> = run.captured.iter().chain(&free.captured).map(|l| cx.locals[l.0 as usize]).collect();
         let key = format!("{env:?}{}{}", Self::func_key(&run), Self::func_key(&free));
         let maker = match self.stored.sets[set].by_key.get(&key) {

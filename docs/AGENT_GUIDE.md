@@ -218,7 +218,7 @@ type's `derive`, or write the function under that name. `vow expand FILE` prints
 - `vec.at(T, v, i)` of a linear `T` is lent or matched in place, not `let`-bound (E2050); `vec.remove` takes it out.
 - All arms of an `if`/`match` consume the same outer variables (E2504).
 - A loop body may read an outer linear variable, not consume it (E2508): carry it as a loop variable, `break` with it.
-- A lambda cannot use a linear or borrowed variable from around it (E2509): pass it as an argument.
+- A lambda may borrow a linear variable as an argument of a call or in `let f = ..`, never consume it (E2509, E2520).
 - One call cannot borrow and consume the same variable: `Str.concat(s, s)` is E2507.
 
 ```vow-error
@@ -464,7 +464,7 @@ proves that the result is ordered; `sort.str_le(a, b)` compares strings. A map w
 
 **Functions as arguments** (`fn`, `proc` or lambda `fn(x: i64) => e`, `proc(ref x: Str) => e`).
 A parameter is written `f: (x: i64) -> i64`, or `run: proc(x: i64) -> Unit` for one with effects.
-They cannot be stored, returned or chosen at run time, and a lambda captures only copyable values.
+They cannot be stored, returned or chosen at run time, and a lambda only borrows linear values.
 
 **Functions that are kept** (`std/fun.vow`): `fun.Proc(A, R)` is a linear value, for tables of handlers, callbacks, middleware.
 It owns one value, its environment, and takes one argument (use a data type for several).
@@ -706,7 +706,7 @@ In a page, `spawn` the work and let `work.receive` (`std/work.vow`) bring its re
 import "std/shared.vow";
 
 proc square(n: i64, sum: shared.Cell(i64), done: chan.Sender(i64)) -> Unit {
-  // The function gets the value and `n * n`, and returns the new value and a result. It captures nothing linear.
+  // The function gets the value and `n * n`, and returns the new value and a result. It could borrow, but consume nothing from outside.
   let before = shared.use(i64, i64, i64, sum, n * n, proc(s: i64, x: i64) => shared.Did.did(i64, i64, s + x, s));
   shared.drop(i64, sum, proc(s: i64) => Unit.unit);
   chan.put(i64, done, n);                  // `chan.put`: copyable values; else `chan.send`
@@ -831,7 +831,7 @@ anything) and `library laws used` (trusted facts about builtins such as `Array.g
 | E2504 | consumed on one branch only | consume on every branch |
 | E2505 | consumed a `ref` | `Str.clone`, or take by value |
 | E2508 | loop consumed an outer value | make it a loop variable |
-| E2509 | lambda holds a linear value | pass it as an argument of the function |
+| E2509 | lambda consumes or keeps a linear value | pass it as an argument of the function |
 | E3005 | recursive data not linear | `: Own` |
 | E3009 | type not known at run time | instantiate at a known type |
 | E3060 | a page's own thread would wait for a channel | `spawn` a proc that waits, and get its results with `work.receive` |
