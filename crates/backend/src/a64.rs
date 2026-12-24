@@ -544,11 +544,10 @@ pub(crate) fn float2(op: F2, d: u8, n: u8, m: u8) -> u32 {
     0x1E60_0800 | (op as u32) << 12 | v(m) << 16 | v(n) << 5 | v(d)
 }
 
-/// An operation of one float, by its number in the instruction.
+/// An operation of one float, by its number in the instruction. (0 would be a move, for which there is `neon::mov`.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum F1 {
-    Mov = 0,
     Abs = 1,
     Neg = 2,
     Sqrt = 3,
@@ -688,10 +687,15 @@ fn adrp(d: u8, pages: i64) -> u32 {
     0x9000_0000 | (k & 3) << 29 | (k >> 2 & 0x7_FFFF) << 5 | x(d)
 }
 
-/// `ldr d, <label>`, of 64 bits, with a distance in words.
-fn ldr_near(d: u8, words: i64) -> u32 {
+/// `ldr d, <label>`, of 64 bits or of 16 bytes, with a distance in words.
+fn ldr_near(m: Mem, d: u8, words: i64) -> u32 {
     let k = distance(words, 19).expect("a constant in reach") << 5;
-    if is_float(d) { 0x5C00_0000 | k | v(d) } else { 0x5800_0000 | k | x(d) }
+    match m {
+        Mem::X => 0x5800_0000 | k | x(d),
+        Mem::D => 0x5C00_0000 | k | v(d),
+        Mem::Q => 0x9C00_0000 | k | v(d),
+        _ => unreachable!("not in the pool"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -720,8 +724,8 @@ enum Item {
     Address(u8, Label),
     /// The address of the byte of the data segment.
     Data(u8, u64),
-    /// A constant of 64 bits at the label.
-    Load(u8, Label),
+    /// A constant of 64 bits or of 16 bytes at the label.
+    Load(Mem, u8, Label),
     /// `nop` until the address is a multiple of so many words.
     Align(u32),
     /// The distance in bytes from the second label to the first, as a number of 32 bits.
@@ -756,12 +760,15 @@ pub(crate) struct Asm {
     /// The constants of [`Asm::constant`], with their labels.
     pool: Vec<(u64, Label)>,
     pooled: std::collections::BTreeMap<u64, Label>,
+    /// The same of [`Asm::constants`].
+    pairs: Vec<([u64; 2], Label)>,
+    paired: std::collections::BTreeMap<[u64; 2], Label>,
     reach: Reach,
 }
 
 impl Asm {
     pub(crate) fn new(reach: Reach) -> Asm {
-        Asm { words: Vec::new(), items: Vec::new(), labels: Vec::new(), pool: Vec::new(), pooled: Default::default(), reach }
+        Asm { words: Vec::new(), items: Vec::new(), labels: Vec::new(), pool: Vec::new(), pooled: Default::default(), pairs: Vec::new(), paired: Default::default(), reach }
     }
 
     pub(crate) fn label(&mut self) -> Label {
@@ -852,7 +859,22 @@ impl Asm {
                 at
             }
         };
-        self.item(Item::Load(d, at));
+        self.item(Item::Load(if is_float(d) { Mem::D } else { Mem::X }, d, at));
+    }
+
+    /// The register `d`, all 16 bytes, = the two numbers, the first one in the lower half. They are kept behind
+    /// the code, too.
+    pub(crate) fn constants(&mut self, d: u8, both: [u64; 2]) {
+        let at = match self.paired.get(&both) {
+            Some(at) => *at,
+            None => {
+                let at = self.label();
+                self.paired.insert(both, at);
+                self.pairs.push((both, at));
+                at
+            }
+        };
+        self.item(Item::Load(Mem::Q, d, at));
     }
 
     /// `nop` until the address is a multiple of `bytes`, a power of two.
@@ -891,10 +913,16 @@ impl Asm {
 
     /// Where the constants go, for a distance that is checked.
     fn put_pool(&mut self) {
-        if self.pool.is_empty() {
-            return;
+        if !self.pairs.is_empty() {
+            self.align(16);
         }
-        self.align(8);
+        for (both, at) in std::mem::take(&mut self.pairs) {
+            self.bind(at);
+            self.puts(both.iter().flat_map(|bits| [*bits as u32, (bits >> 32) as u32]));
+        }
+        if !self.pool.is_empty() {
+            self.align(8);
+        }
         for (bits, at) in std::mem::take(&mut self.pool) {
             self.bind(at);
             self.puts([bits as u32, (bits >> 32) as u32]);
@@ -985,7 +1013,7 @@ impl Asm {
                     4
                 }
             }
-            Item::Address(_, to) | Item::Load(_, to) => if now == 1 && within(far(to, here), r.address) { 1 } else { 2 },
+            Item::Address(_, to) | Item::Load(_, _, to) => if now == 1 && within(far(to, here), r.address) { 1 } else { 2 },
             Item::Data(..) | Item::Distance(..) | Item::Align(_) => now,
         }
     }
@@ -1035,11 +1063,11 @@ impl Asm {
                 put(first);
                 put(addsub_imm(false, false, d, d, low));
             }
-            (Item::Load(d, to), 1) => put(ldr_near(d, words(to, here))),
-            (Item::Load(d, to), _) => {
+            (Item::Load(m, d, to), 1) => put(ldr_near(m, d, words(to, here))),
+            (Item::Load(m, d, to), _) => {
                 let (first, low) = page(X16, address(to), here);
                 put(first);
-                put(load(if is_float(d) { Mem::D } else { Mem::X }, d, X16, low as i64));
+                put(load(m, d, X16, low as i64));
             }
             (Item::Align(_), n) => (0..n).for_each(|_| put(NOP)),
             (Item::Distance(to, from), _) => {

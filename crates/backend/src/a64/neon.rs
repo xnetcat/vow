@@ -281,6 +281,21 @@ pub(crate) fn ins(l: Lane, d: u8, k: u8, n: u8) -> u32 {
     0x0E00_1C00 | Q | lane(l, k) | x(n) << 5 | v(d)
 }
 
+/// Lane `k` of `d` = lane `j` of `n`. The other lanes stay.
+pub(crate) fn ins_lane(l: Lane, d: u8, k: u8, n: u8, j: u8) -> u32 {
+    0x2E00_0400 | Q | lane(l, k) | u32::from(j << l) << 11 | v(n) << 5 | v(d)
+}
+
+/// The float `d` = the upper one of the two in `n`; the rest of `d` is 0.
+pub(crate) fn upper_float(d: u8, n: u8) -> u32 {
+    0x5E00_0400 | lane(3, 1) | v(n) << 5 | v(d)
+}
+
+/// The integer register `d` = the upper 64 bits of `n`.
+pub(crate) fn upper(d: u8, n: u8) -> u32 {
+    0x0E00_3C00 | Q | lane(3, 1) | v(n) << 5 | x(d)
+}
+
 /// The integer register `d`, all of it, = the lowest lane of `n`.
 pub(crate) fn first(signed: bool, l: Lane, d: u8, n: u8) -> u32 {
     // Four bytes or less without a sign go to the lower half, which clears the upper one.

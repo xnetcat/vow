@@ -75,6 +75,9 @@ links. The order within a part is not a schedule.
   memory accesses.
 - **Straight-line code is vectorised two numbers at a time**: with AVX2 four would fit. Float sums,
   searches that write, and divisions by unknown numbers are not vectorised.
+- **On ARM64 a pair may still be put together from words that the last round stored one by one.** An Apple M4 takes some seven cycles for that.
+  `Slp::carries` looks for a word that comes back to its own place after at most two operations; two that change places in each
+  round, for example, are not found. No program in `bench/` does it.
 - **The register allocator parts a value's life only at calls.** Between them a value is in one place, and
   what memory holds is read again where two ways meet, if only one of them knows it: the length of a
   string after an append that may have made room.

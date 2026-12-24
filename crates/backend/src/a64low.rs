@@ -23,7 +23,7 @@
 
 use crate::a64::{self, Else, Mem, Shift};
 use crate::float;
-use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, Elem, Fun, Inst, Map, Op, Term, Until, B, NONE, V};
+use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, Elem, Fun, Inst, Map, Op, Term, Until, WideOp, B, NONE, V};
 use crate::mopt::count_uses;
 use crate::ra::{Hint, Machine, Place, Set};
 use crate::vector::arm;
@@ -78,14 +78,15 @@ static INTS: [u8; 25] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 1
 static FLOATS: [u8; 31] = floats([(0, 7), (16, 30), (8, 15)]);
 static FLOAT_ARGS: [u8; 8] = floats([(0, 7), (1, 0), (1, 0)]);
 
-/// The registers a function gives back as it got them.
-pub(crate) const CALLEE_SAVED: Set = 0x1FF << 19 | 0xFF << (a64::V0 + 8);
-/// Every register a call may destroy that holds values.
-pub(crate) const CALLER_SAVED: Set = 0xFFFF | 0xFF << a64::V0 | 0x7FFF << (a64::V0 + 16);
+/// The registers that a function gives back as it got them, but of these the upper halves.
+pub(crate) const CALLEE_SAVED: Set = 0x1FF << 19 | HALVES;
+const HALVES: Set = 0xFF << (a64::V0 + 8);
+/// What a call may destroy of the registers that hold values: these, and the upper halves of [`HALVES`].
+pub(crate) const LOST: Set = 0xFFFF | 0xFF << a64::V0 | 0x7FFF << (a64::V0 + 16) | HALVES;
 
 /// Registers as in the procedure call standard, where the first eight integers and the first
 /// eight floats have registers, except that results travel like arguments.
-pub(crate) static ARM64: Machine = Machine { ints: &INTS, floats: &FLOATS, int_args: &INT_ARGS, float_args: &FLOAT_ARGS, arm64: true, saves: false };
+pub(crate) static ARM64: Machine = Machine { ints: &INTS, floats: &FLOATS, int_args: &INT_ARGS, float_args: &FLOAT_ARGS, arm64: true, lost: LOST & !HALVES, halves: HALVES };
 
 // ---------------------------------------------------------------------------------------
 // For the allocator
@@ -99,9 +100,9 @@ pub(crate) fn clobbers(i: &Inst, calls: &dyn Fn(&Inst) -> Set) -> (Set, Until) {
 }
 
 /// The operands of `i`. All are read before the result is written, and only moves take one
-/// from the stack.
+/// from the stack; to take one number out of a pair there is a move, too.
 pub(crate) fn operands(i: &Inst, mut f: impl FnMut(Op, Until, bool)) {
-    let moves = matches!(i, Inst::Copy { .. } | Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. });
+    let moves = matches!(i, Inst::Copy { .. } | Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } | Inst::Wide { op: WideOp::Lane(..), .. });
     i.operands(|o, _, _| f(o, Until::Start, moves));
 }
 
@@ -119,6 +120,11 @@ pub(crate) fn hints(f: &Fun, i: &Inst, m: &Machine, mut hint: impl FnMut(Op, Hin
     };
     match i {
         Inst::Copy { dst, src: Op::V(x) } => hint(Op::V(*dst), Hint::Same(*x)),
+        // The lower number is where a float is.
+        Inst::Wide { op: WideOp::Lane(Class::Float, 0), dst, a: a @ Op::V(x), .. } => {
+            hint(*a, Hint::Same(*dst));
+            hint(Op::V(*dst), Hint::Same(*x));
+        }
         Inst::Call { args, rets, .. } => {
             args.iter().zip(m.op_places(f, args)).for_each(|(a, p)| at(*a, p));
             rets.iter().zip(m.v_places(f, rets)).for_each(|(v, p)| at(Op::V(*v), p));
@@ -148,8 +154,9 @@ pub(crate) fn mem(elem: Elem, class: Class, load: bool) -> Mem {
         // Every `ldr` and `str` of 64 bits at a multiple of 8 is whole, and more is not needed.
         (Elem::Word | Elem::Shared, Class::Int) => Mem::X,
         (Elem::Word, Class::Float) => Mem::D,
-        (Elem::Word, Class::Pair) | (Elem::Pair, _) => unreachable!("no pairs for this target"),
-        (Elem::Shared, _) => unreachable!("an integer"),
+        // At any address: this needs no multiple of 16.
+        (Elem::Pair, _) => Mem::Q,
+        (Elem::Word, Class::Pair) | (Elem::Shared, _) => unreachable!("one number, and a shared one is an integer"),
     }
 }
 
@@ -478,7 +485,11 @@ pub(crate) fn legalize(f: &mut Fun) {
                     _ => args.iter_mut().for_each(|a| x.register(a)),
                 },
                 Inst::BinMem { .. } | Inst::FBinMem { .. } | Inst::Update { .. } => unreachable!("only made for x86-64"),
-                Inst::Wide { .. } => unreachable!("no pairs for this target"),
+                // Numbers that are put together; pairs are never constants here, and what is not there is 0.
+                Inst::Wide { a, b, .. } => {
+                    x.register(a);
+                    x.register(b);
+                }
                 Inst::Const { .. }
                 | Inst::FConst { .. }
                 | Inst::Copy { .. }
@@ -506,6 +517,7 @@ pub(crate) fn legalize(f: &mut Fun) {
 /// Joins operations with the only one that uses their result, in the same loop.
 pub(crate) fn combine(f: &mut Fun) {
     let cfg = Cfg::new(f);
+    chosen_sums(f, &cfg);
     let uses = count_uses(f);
     // The operations that may become a part of another one, and the loop each is in.
     let mut parts: Map<V, (Inst, u32)> = Map::default();
@@ -530,6 +542,49 @@ pub(crate) fn combine(f: &mut Fun) {
                 }
                 *i = new;
             }
+        }
+    }
+}
+
+/// `if c { x + y } else { x }` for a variable `x` of a loop becomes `x + if c { y } else { 0 }`. That is as many instructions, but
+/// one instead of two from each round to the next.
+fn chosen_sums(f: &mut Fun, cfg: &Cfg) {
+    let uses = count_uses(f);
+    for (b, &l) in cfg.loop_of.iter().enumerate() {
+        if l == NONE {
+            continue;
+        }
+        let header = cfg.loops[l as usize].header;
+        // What the next round gets for the variable `x`.
+        let next = |x: V, new: V| {
+            let k = f.blocks[header as usize].params.iter().position(|p| *p == x);
+            k.is_some_and(|k| f.blocks[b].term.edges().any(|e| e.to == header && e.args[k] == Op::V(new)))
+        };
+        let mut found = Vec::new();
+        for (at, i) in f.blocks[b].insts.iter().enumerate() {
+            let Inst::Select { dst, cond, t, f: e } = *i else { continue };
+            if cond.cc.float() || known(cond).is_some() {
+                continue;
+            }
+            for (sum, keep, holds) in [(t, e, true), (e, t, false)] {
+                let (Op::V(s), Op::V(x)) = (sum, keep) else { continue };
+                let made = f.blocks[b].insts[..at].iter().find(|i| i.dst() == Some(s));
+                let Some(&Inst::Bin { op: op @ (BinOp::Add | BinOp::Sub), a, b: c, .. }) = made else { continue };
+                let y = if a == keep { c } else { a };
+                if uses[s as usize] == 1 && matches!(y, Op::V(_)) && (a == keep || op == BinOp::Add && c == keep) && next(x, dst) {
+                    let (t, f) = if holds { (y, Op::I(0)) } else { (Op::I(0), y) };
+                    found.push((at, Inst::Select { dst: NONE, cond, t, f }, Inst::Bin { op, dst, a: keep, b: Op::I(0) }));
+                    break;
+                }
+            }
+        }
+        for (at, mut select, mut sum) in found.into_iter().rev() {
+            let new = f.nv;
+            f.nv += 1;
+            if let (Inst::Select { dst, .. }, Inst::Bin { b, .. }) = (&mut select, &mut sum) {
+                (*dst, *b) = (new, Op::V(new));
+            }
+            f.blocks[b].insts.splice(at..=at, [select, sum]);
         }
     }
 }

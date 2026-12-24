@@ -161,16 +161,29 @@ const cases = {
   async the_end_cuts_no_text() {
     const text = "x".repeat(150000) + "\n";
     for (const [end, loops] of [[(app) => app.stop(), 0], [(app) => app.exports.trip(1), 0], [(app) => app.main(), 1], [(app) => app.stop(), 0]]) {
-      const { app, seen } = await load();
-      const call = app.call("repeat", text, 100000).then(() => assert.fail("it cannot be done"), () => seen.out.length);
-      await until(() => seen.out.length > 3 * text.length, "output");
+      // How long each line is, the last one so far. Not the text: until a machine with much to do comes to the end there may be
+      // more than fits a string.
+      const lines = [0];
+      const output = (_, b) => {
+        for (let from = 0; ;) {
+          const to = b.indexOf(10, from);
+          lines[lines.length - 1] += (to < 0 ? b.length : to) - from;
+          if (to < 0) return;
+          lines.push(0);
+          from = to + 1;
+        }
+      };
+      const { app } = await load({ output });
+      const call = app.call("repeat", text, 100000).then(() => assert.fail("it cannot be done"), () => [...lines]);
+      await until(() => lines.length > 3, "output");
       end(app);
-      const length = await call;
-      const whole = seen.out.split("\n").filter((l) => l !== `${total(10)}`).map((l) => l.length);
+      const then = await call;
+      // `main` prints a number, too.
+      const whole = then.filter((n) => n !== `${total(10)}`.length);
       assert.equal(whole.pop(), 0);
       assert(whole.length >= 3 && whole.every((n) => n === text.length - 1), `${whole}`);
       await gone(loops);
-      assert.equal(seen.out.length, length);
+      assert.deepEqual(lines, then);
     }
   },
 

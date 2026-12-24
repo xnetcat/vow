@@ -118,8 +118,8 @@ function of its own in the module, which engines compile to fast code after a fe
 
 `crates/backend/src/slp.rs` puts two values of 64 bits into one register. A pair is a value of the
 graph with a class of its own (`Class::Pair`), and `Inst::Wide` computes one: two operations at once,
-or two numbers put together or taken apart. The passes after it, the register allocator and the emitters of
-x86-64 and WebAssembly treat it as any other value; it is spilled to two slots of the stack.
+or two numbers put together or taken apart. The passes after it, the register allocator and the emitters
+treat it as any other value; it is spilled to two slots of the stack.
 
 The rules that keep the results the same are at the top of the file. In short: both members of a
 group are in one block, so nothing is computed that was not before; each lane does what the scalar
@@ -132,7 +132,8 @@ the operands of one sum, from two variables of a loop, from two square roots. Ea
 tried as groups. Then those are given up again that cost more than they save, counted in halves of an
 addition and weighted with how often their blocks run. Two integers cost more to put together than
 two operations save, so for them mostly copies and updates in memory qualify, and an update of two words by
-one instruction each stays as it is.
+one instruction each stays as it is. On ARM64 two words also stay apart that each round of a short loop changes in memory at
+one address: there a pair takes longer than a word from a store to the next load.
 
 In a block of more than 150 instructions the order is not only kept but used: the pass puts
 square roots and divisions first, at most twelve at a time, with what they need. They take 13
@@ -142,27 +143,26 @@ the end. In `nbody` this is worth 12%.
 `unroll.rs` writes out loops with a known number of turns before that. It walks through the
 loop as it will run, with the numbers that are known: if every branch on the way is decided and
 at most 512 instructions remain, their list takes the place of the loop. Stores that a later turn
-writes again go away. This makes no new kind of instruction, so ARM64 has it as well.
+writes again go away.
 
-### What another machine has to provide
+### What a machine has to provide
 
-ARM64 has no pairs yet: `Traits::arm64` leaves `pairs` off, and `slp.rs` does not run. An emitter that turns it on needs
+x86-64, WebAssembly and ARM64 have pairs. An emitter that turns `Traits::pairs` on needs
 
 - **every `WideOp`** of `mir.rs`, with the bits that `Inst::FBin` and `Inst::FUn` give in each lane: `Min` and `Max` treat a NaN
   and the two zeros as the scalar ones do, and a product and a sum are never joined into one that rounds once;
 - `Inst::Copy` of a pair, and `LoadAs` and `StoreAs` of 16 bytes (`Elem::Pair`) at any address, a multiple of 16 or not;
 - **moves between blocks** of pairs in registers and on the stack, also in a circle. A pair on the stack has the places
   `Loc::S(n)` and `n + 1`; `Loc::P` is a pair of constants, which is made again at each use;
-- registers: pairs share those of floats (`Machine::floats`). `ra.rs` thinks that a register that a call keeps is kept
-  as a whole. On ARM64 only the lower half of `v8`-`v15` is, so there every one of them has to count as destroyed for a
-  pair: neither `Assigner::assign` nor `Fixed` tells the two kinds apart yet;
-- costs: `cost`, `join_cost`, `splat_cost` and `lane_cost` in `slp.rs` are those of x86-64 and are used for WebAssembly,
-  too. They decide whether an integer in a general register is worth moving. The order in which square roots and
-  divisions go first counts on a processor that starts one while others are under way.
+- registers: pairs share those of floats (`Machine::floats`). Where a call keeps only the lower half of some, as on ARM64,
+  `Machine::halves` names them: they then count as kept for a float and as destroyed for a pair;
+- costs: `cost`, `join_cost`, `splat_cost` and `lane_cost` in `slp.rs` are those of x86-64, which WebAssembly shares, with those of
+  ARM64 where they were measured to differ ([`arm64.md`](arm64.md#pairs-in-straight-line-code)). They decide whether an integer in a
+  general register is worth moving. The order in which square roots and divisions go first counts on a processor that
+  starts one while others are under way and does not find them by itself; an Apple M4 does, so it is off for ARM64.
 
-The tests run programs with pairs on the machine they are on (`compare_all` in `tests/common/vectors.rs`), and
-`pairs_and_saves_are_not_made_for_arm64` in `tests/straight.rs` checks that the emitter of ARM64 meets none. The saves around calls are another
-matter: `Machine::saves` in `ra.rs` turns them on, for an emitter that writes `Alloc::saves` out around the instruction they belong to.
+The saves around calls are another matter: `Machine::saves` in `ra.rs` turns them on, for an emitter that writes `Alloc::saves` out
+around the instruction they belong to. x86-64 and ARM64 have them.
 
 ### Tests
 
