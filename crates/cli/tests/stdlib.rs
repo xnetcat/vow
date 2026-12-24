@@ -54,7 +54,7 @@ macro_rules! modules {
     };
 }
 
-modules! { deque heap set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip calendar }
+modules! { deque heap set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip calendar md }
 
 /// Compares `std/NAME.vow` with Node: `tests/std/peer/NAME.mjs` makes random and damaged inputs and knows
 /// the answers, `tests/std/peer/NAME.vow` answers them.
@@ -128,4 +128,28 @@ fn the_example_with_arguments() {
         assert_eq!((web.status, web.stderr.as_str()), (Some(0), error), "{args:?} in WebAssembly");
         assert_eq!(web.stdout, format!("{}main: {status}\n", native.stdout), "{args:?} in WebAssembly");
     }
+}
+
+/// `examples/pages.vow` makes the pages of two files that link to each other, and says which file it could not read.
+#[test]
+fn the_example_that_makes_pages() {
+    let dir = TempDir::new("pages");
+    let (exe, a, b, out) = (dir.path("pages"), dir.path("a.md"), dir.path("b.md"), dir.path("site"));
+    let built = vow(&["build", s(&root().join("examples/pages.vow")), "--target", native(), "-o", s(&exe)]);
+    assert_eq!(built.status, Some(0), "{}", built.stderr);
+    std::fs::write(&a, "# One & \\<two>\n\n## Next\n\n[to b](b.md#there) [out](https://c.d/e.md) <b>\n").expect("write");
+    std::fs::write(&b, "no heading").expect("write");
+    let missing = dir.path("c.md");
+    let run = run_cmd(Command::new(&exe).args([&out, &a, &b, &missing]), Duration::from_secs(60));
+    assert_eq!((run.status, run.stdout.as_str()), (Some(1), ""));
+    assert!(run.stderr.ends_with("c.md: no such file or directory\n"), "{}", run.stderr);
+    let page = |name: &str| std::fs::read_to_string(out.join(name)).expect("read");
+    let start = "<!DOCTYPE html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<title>";
+    let want = concat!(
+        "One &amp; &lt;two&gt;</title>\n<nav>\n<ul>\n<li><a href=\"#next\">Next</a></li>\n</ul>\n</nav>\n<main>\n",
+        "<h1 id=\"one--two\"><a href=\"#one--two\">One &amp; &lt;two&gt;</a></h1>\n<h2 id=\"next\"><a href=\"#next\">Next</a></h2>\n",
+        "<p><a href=\"b.html#there\">to b</a> <a href=\"https://c.d/e.md\">out</a> &lt;b&gt;</p>\n</main>\n</html>\n",
+    );
+    assert_eq!(page("a.html"), format!("{start}{want}"));
+    assert_eq!(page("b.html"), format!("{start}b.html</title>\n<nav>\n<ul>\n</ul>\n</nav>\n<main>\n<p>no heading</p>\n</main>\n</html>\n"));
 }

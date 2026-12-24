@@ -494,6 +494,74 @@ proc main() -> i64 {
 }
 ```
 
+### `std/md.vow`
+
+Markdown to a tree, and the tree to HTML or plain text: CommonMark 0.31 with what GitHub adds (tables, `~~strikethrough~~`, task
+lists, addresses without brackets, headings with an `id`). Every text is a document, so there are no errors.
+
+| Function | What it does |
+|---|---|
+| `md.parse(s)`, `md.free(d)` | The tree, a `md.Doc` with its `md.Node`s in `d.nodes`. |
+| `md.parse_as(s, dialect)` | The same with `md.plain()`, which is CommonMark alone, `md.github()`, or a `md.Dialect.dialect(tables, strike, tasks, addresses, ids)`. |
+| `md.to_html(d)`, `md.to_text(d)` | The HTML; the text without marks, for a search or a summary. |
+| `md.render(d, allow, take)`, `md.render_with(C, d, allow, c, take)` | The HTML, with nodes that the caller writes. `c` is what `take` needs to know, such as a map of addresses. |
+| `md.headings(d)` | A vector of `md.Heading.heading(level, id, text)`, for a table of contents. |
+| `md.push_escaped(out, s)`, `md.push_address(out, s)` | Append a text, or an address for an attribute, as HTML. |
+
+`md.to_html` is safe for a text from anybody: HTML in it comes out as text, and an address stays empty when its scheme is not `http`,
+`https`, `mailto` or `tel` (or, for a picture, `blob` or `data:image/`). `md.Allow.allow(html, addresses)` lets either through. The
+`id` of a heading is what the heading says; a page that finds its elements by `id` turns `ids` off for the texts of others.
+
+`take` gets the HTML so far and a node, and answers with a `md.Took`: `usual(out)` leaves the node to the library; `mine(out)` has
+it in `out`; `around(out, after)` has the beginning in `out`, the library writes the nodes inside, and then `after`. A page is made
+like that: code with colours, links that go elsewhere.
+
+The time is linear in the text, also for one made to be slow. For that there are limits, and what is beyond them stays text: 100 quotes, lists and items
+inside each other, 100 levels of emphasis and links, 100000 bytes (or as many as the text has) that come from definitions `[a]: address`, and 500000 cells
+that rows leave out. Footnotes are not read. `ci/md_spec.py` compares it with the examples of the specifications.
+
+```vow
+import "std/md.vow";
+
+// Links to `.md` files go to `.html` files; code in Vow gets a class of its own.
+proc node(out: Str, ref n: md.Node) -> md.Took {
+  match n {
+    link(to, _, _) => if text.ends_with(to, ".md") {
+      let name = text.slice(to, 0, Str.len(to) - 3);
+      let out = md.push_address(Str.concat(out, "<a href=\""), name);
+      Str.drop(name);
+      md.Took.around(Str.concat(out, ".html\">"), "</a>")
+    } else { md.Took.usual(out) },
+    code_block(info, code) => if Str.eq(info, "vow") {
+      md.Took.mine(Str.concat(md.push_escaped(Str.concat(out, "<pre class=\"vow\">"), code), "</pre>\n"))
+    } else { md.Took.usual(out) },
+    _ => md.Took.usual(out),
+  }
+}
+
+// prints: <h1 id="tea">Tea</h1>
+// prints: <p>Hot <em>and</em> <a href="cold.html">cold</a> &lt;b&gt;</p>
+// prints: <pre class="vow">1 &lt; 2
+// prints: </pre>
+// prints: 1 Tea #tea
+proc main() -> i64 {
+  let d = md.parse("# Tea\n\nHot *and* [cold](cold.md) <b>\n\n```vow\n1 < 2\n```\n");
+  let html = md.render(d, md.safe(), node);
+  io.print_str(html);
+  Str.drop(html);
+  let v = md.headings(d);
+  vec.each(md.Heading, v, proc(i: i64, ref h: md.Heading) => {
+    let line = Str.concat(Str.push(std.push_i64("", h.level), ' '), h.text);
+    std.print_line(Str.concat(Str.concat(line, " #"), h.id))
+  });
+  vec.free_all(md.Heading, v, md.Heading.free);
+  md.free(d);
+  0
+}
+```
+
+`examples/pages.vow` makes a small site.
+
 ### `std/gzip.vow`
 
 | Function | What it does |
