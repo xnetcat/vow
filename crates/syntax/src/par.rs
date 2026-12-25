@@ -11,16 +11,27 @@ use vow_core::Span;
 /// The first place in `e` that mentions one of `names`, and which. `global` says whether a
 /// path with a dot names a global, which it then means whatever its first word is.
 pub fn mention<'n>(e: &Expr, names: &[&'n str], global: &dyn Fn(&str) -> bool) -> Option<(&'n str, Span)> {
-    let mut w = Walk { names: names.to_vec(), global, found: None };
+    let mut w = Walk { names: names.to_vec(), global, first: true, found: Vec::new(), bound: Vec::new() };
     w.expr(e);
-    w.found
+    w.found.first().copied()
+}
+
+/// Every place in `e` that mentions the variable `name`, and all names that `e` binds.
+pub fn uses(e: &Expr, name: &str, global: &dyn Fn(&str) -> bool) -> (Vec<Span>, Vec<String>) {
+    // Nothing hides the second one, so the walk goes everywhere.
+    let mut w = Walk { names: vec![name, "%"], global, first: false, found: Vec::new(), bound: Vec::new() };
+    w.expr(e);
+    (w.found.into_iter().map(|f| f.1).collect(), w.bound)
 }
 
 struct Walk<'n, 'g> {
     /// The names that still mean the results: a binder of the same name takes one out.
     names: Vec<&'n str>,
     global: &'g dyn Fn(&str) -> bool,
-    found: Option<(&'n str, Span)>,
+    /// Whether to stop at the first place.
+    first: bool,
+    found: Vec<(&'n str, Span)>,
+    bound: Vec<String>,
 }
 
 impl Walk<'_, '_> {
@@ -29,6 +40,9 @@ impl Walk<'_, '_> {
         let all = self.names.clone();
         for b in bound {
             self.names.retain(|n| *n != b.name);
+            if !self.first {
+                self.bound.push(b.name.clone());
+            }
         }
         f(self);
         self.names = all;
@@ -71,7 +85,7 @@ impl Walk<'_, '_> {
     }
 
     fn expr(&mut self, e: &Expr) {
-        if self.found.is_some() || self.names.is_empty() {
+        if (self.first && !self.found.is_empty()) || self.names.is_empty() {
             return;
         }
         match &e.kind {
@@ -79,7 +93,7 @@ impl Walk<'_, '_> {
                 let first = path.split('.').next().unwrap_or(path);
                 if let Some(n) = self.names.iter().find(|n| **n == first) {
                     if first.len() == path.len() || !(self.global)(path) {
-                        self.found = Some((n, e.span));
+                        self.found.push((n, e.span));
                     }
                 }
             }
@@ -121,7 +135,7 @@ impl Walk<'_, '_> {
                 self.all(vars.iter().map(|v| &v.init).chain([&**ret]));
                 self.loop_vars(vars, body);
             }
-            ExprKind::Continue { args } => self.all(args),
+            ExprKind::Continue { args, .. } => self.all(args),
             ExprKind::Short(s) => match &**s {
                 Short::Rest { m, cases } => {
                     self.expr(&m.scrut);

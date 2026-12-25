@@ -16,6 +16,7 @@ use crate::check::{Checker, Ctx};
 use crate::laws::{Of, Param};
 use crate::look::{Notes, Watch};
 use crate::pretty::pretty;
+use crate::signature::is_of_a_list;
 use crate::term_util::{for_children, spine};
 use crate::value::{is_hole, Head, Val, V};
 use crate::{auto, stack, Env, Sigs};
@@ -78,7 +79,8 @@ impl Checker<'_> {
     pub(crate) fn proof(&self, ctx: &Ctx, goal: &V, argument: &Option<Param>, span: Span) -> Option<Proof> {
         // One that is neither written nor an argument is from the term that an earlier check filled in.
         let left_out = span.start == span.end;
-        if !self.noting() || is_hole(goal) || (left_out && argument.is_none()) {
+        let of_a_list = matches!(argument, Some(Param { of: Of::Call(f), .. }) if is_of_a_list(f));
+        if !self.noting() || is_hole(goal) || of_a_list || (left_out && argument.is_none()) {
             return None;
         }
         let by = argument.as_ref().map(|p| match &p.of {

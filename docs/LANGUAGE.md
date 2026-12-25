@@ -83,7 +83,7 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
 ```text
 file     := import* (decl | group)*
 import   := "import" STRING ";"
-decl     := type_decl | fn_decl | service_decl | axiom_decl | extern_decl | builtin_decl
+decl     := type_decl | fn_decl | const_decl | service_decl | axiom_decl | extern_decl | builtin_decl
 group    := "rec" "{" ("export"? "proc" ..)+ "}"          each member as in fn_decl
 type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" derive?
               | "type" path params? (":" sort)? "=" expr "where" condition ";"? derive?      a refinement, 5.11
@@ -92,6 +92,7 @@ ctor         := IDENT ("(" param,+ ")")? ("where" condition)?
 sort         := "Type" ("(" INT ")")? | "Own"
 fn_decl      := "export"? "fn" path "(" param,* ")" "->" expr where? ("decreases" expr)? block
               | "export"? "proc" path "(" param,* ")" ("->" expr)? where? ("needs" need,+)? block
+const_decl   := "const" path ":" expr "=" (expr | "[" expr,* "]") ";"      the value of a constant, 3.7
 service_decl := "service" path params? "{" op,* "}"
 op           := IDENT "(" param,* ")" ("->" expr)? ("where" condition)? ("=" path)?
 need         := path ("(" expr,+ ")")?
@@ -108,7 +109,7 @@ path         := IDENT ("." IDENT)*
 
 Only a `proc` may leave out its result type, and `decreases` is allowed on a `fn` only. `ref` is allowed on a parameter of a `fn`, `proc`, `extern`
 or `builtin`, of a lambda and of a function type, not on a constructor field or a loop variable.
-`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service` and `needs` are words
+`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `const` and `needs` are words
 with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7.
 
 ### 3.2 Expressions
@@ -119,11 +120,12 @@ expr     := "(" param,+ ")" "->" expr              // dependent function type
           | "proc" "(" binder,+ ")" "=>" expr
           | binary ("->" expr)?                    // operators (3.3); plain function type
 unary    := ("-" | "!") unary | postfix
-postfix  := primary ( "(" expr,* ")" | "." IDENT | "[" expr "]" | "with" "{" (IDENT "=" expr),+ "}"
+postfix  := primary ( "(" arg,* ")" | "." IDENT | "[" expr "]" | "with" "{" (IDENT "=" expr),+ "}"
           | "?" )*                                 // this "?" without a space before it
+arg      := (IDENT "=")? expr                      // with the name of its parameter (3.7)
 primary  := INT | FLOAT | BYTE | STRING | TEXT | "true" | "false" | path | "Type" ("(" INT ")")?
           | "Own" | "?" | "auto" | "(" expr ")" | block | match | if | loop | for | lambda | provide
-          | "continue" "(" expr,* ")" | "break" "(" expr? ")"
+          | "continue" "(" arg,* ")" | "break" "(" expr? ")"
 lambda   := "fn" "(" binder,+ ")" "=>" expr
 binder   := ("ghost" | "ref")? IDENT (":" expr)?
 block    := "{" stmt* expr? "}"
@@ -194,6 +196,8 @@ pattern := "_" | IDENT | IDENT "(" pattern,* ")" | "true" | "false" | "-"? INT |
   An arm `_` or `other` is checked once for each constructor that it stands for. Matches inside such arms multiply: eight in each
   other, each with three constructors left, are 6,561 copies of the innermost body and too many (`E2082`). A function for the body
   of an arm ends that.
+- A constant is not a pattern: its name there would be a new variable, which every value matches, so it is `E0128`. Write the value, or
+  `if x == NOT_FOUND`. A constructor with the name of a constant can be an arm.
 - A match on numbers or strings ends with `_` (`E0113`). An arm for a number binds nothing, but
   `auto` knows in it that the value is that number, and in the later arms that it is not; for
   strings the test is `Str.eq`. `as`, `with` and `returns` are only for a match without nested
@@ -241,8 +245,10 @@ proc main() {
 ### 3.5 Names
 
 - A single identifier refers to the innermost local binder of that name, otherwise to a global.
-- A dotted path refers to a global, unless its first part is a local whose type has a field of
-  that name (6.4).
+- A dotted path `a.b` can be a global with that name, or the field `b` of `a` (6.4). A function, a type, a constructor or a law with the
+  name `a.b` comes first, so `vec.len(v)` is a call beside a variable `vec`, too. A constant `a.b` comes last: a variable or a
+  constant `a` hides it, and `a.b` is its field. So a new constant never changes what a function that has such a variable means. Two constants `a.b`
+  and `a.b.c` exclude each other (`E1003`).
 - Constructors are referred to as `TypeName.ctor` in expressions and by their bare name in
   patterns. `true` and `false` are the constructors of `Bool`; they are written bare.
 - A `fn` or `proc` with no parameters is called as `f()`; a bare `f` is an error. A constructor
@@ -365,7 +371,8 @@ function with arguments that follow, one that waits for the rest is written `fn(
 variable, and one with a second argument list, leave nothing out.
 
 The kernel then reads each argument off *one* type: that of the first given argument whose parameter
-mentions it, or, when there is none, the type that the call is expected to have. This is plain
+mentions it, or, when there is none, the type that the call is expected to have. An expected type with a refinement in it (5.11)
+comes before the arguments: `Array.new(3, 100)` is an `Array(Month, 3)` where one is expected. This is plain
 matching, with nothing tried and taken back, and the call is checked with what was found like any
 other. `E2070` says what does not follow, and how the call is written in full. It also refuses two
 arguments that would be right but hide something: one that is owned, which the call would take
@@ -375,6 +382,50 @@ without a word, and one that exists at run time and whose value calls a function
 
 A lambda that is passed to a function may leave out the types of its parameters when the arguments
 before it say them, `vec.fold(v, 0, fn(sum, ref x) => sum + x)`; `ghost` and `ref` stay (`E2071`).
+
+**Names of arguments.** `draw(x = 3, y = 4)` is `draw(3, 4)`. A name says which parameter an argument is for, and is compared with the
+declaration: any other name than that of the parameter at this place is `E0126`, which says the right one. It moves no argument and
+leaves none out, so a call reads the same for who does not know the declaration, and the arguments are computed as they
+are written. Each argument of the first list may have one, those with a name and those without in any order: types, facts and fields of a constructor, too, and in a
+`continue` the variables of the loop. A parameter without a name, `_`, has none, nor has one of a function that is a value (5.5).
+
+There are no default values. A default would be a value of the call that is not written there, a change of it would change calls without a word, and a
+call with fewer arguments already means that these follow from the others or are proved. A record of them does it: `Options.new() with { width = 80 }`.
+
+**Constants.** `const LIMIT: i64 = 4 * 1024;` declares a value with a name, which is used without `()`. The value is made of
+literals, operators, the numeric functions of `i64`, constructors and other constants (`E0127`), so it is known when the program is compiled, and `auto`
+knows it, too: `i < LIMIT` is `i < 4096`. `==` compares numbers, truth values and texts there, and no other type (`E1105`). A list is the value of a table:
+
+```vow
+import "std/vec.vow";
+
+type Planet : Own { planet(name: Str, moons: i64) }
+
+const PRIMES: vec.Table(i64, _) = [2, 3, 5, 7, 11];
+const PLANETS: vec.Table(Planet, 3) = [
+  Planet.planet("Earth", 1), Planet.planet("Mars", 2), Planet.planet("Venus", 0)
+];
+
+fn nth(i: i64) -> i64 where i in 0..5 { PRIMES[i] }
+
+proc main() {
+  for p in PLANETS { print_line($"{p.name} has {p.moons}"); }
+  print_line(nth(4) + vec.len(PRIMES));
+}
+// prints: Earth has 1
+// prints: Mars has 2
+// prints: Venus has 0
+// prints: 16
+```
+
+`vec.Table(T, n)` is a refinement (5.11) of `vec.Vec(T)`: every function that borrows a vector takes one, and its type says the length,
+so `auto` proves the bounds of an index. For `_` the compiler counts the elements; a number that is not theirs is `E0127`. Elements are
+values of any type that a constructor or a literal can make, not lists.
+
+*Constants belong to the program.* A constant whose type is linear, such as a table, a `Str` or a `Planet`, has no owner, so it can only be
+lent: it is a place (7.3), and where a value is needed it is `E2050`. `vec.clone` and `Str.clone` make a copy that a function owns. Such a constant is a part of the program file
+(9.3). The equations of a table do not unfold by themselves, because a long one would slow every proof about it down; `ghost let _ = PRIMES.unfold();`
+gives the one that says what is in it (8.1).
 
 **Elements.** `a[i]` is `Array.get(T, n, a, i)`, `vec.at(T, v, i)`, `Str.byte(s, i)`, `Bytes.get`,
 `I32s.get`, `I16s.get` or `F32s.get`, by the type of `a` (`E2072` for others). The facts are left out, so `auto`
@@ -1123,6 +1174,8 @@ proc main() {
   call a `Month.eq` or `Month.show`: these are called by their names. The condition of a `Month` is a fact for `auto` wherever its value is read. This
   looks at the types of the two values and goes no further: a `vec.Vec(Month)` is no `vec.Vec(i64)`, and a `(m: Month) -> i64` no
   `(n: i64) -> i64`.
+- A call that leaves out a type takes it from the type that is expected: `Array.new(3, 1)` for an `Array(Month, 3)` makes `Month`s, also as an
+  argument of another call. Without an expected type it makes numbers.
 - `m + 1` is an `i64`. A `let x = m + 1` is one, too; `let x: Month = ..` is not.
 - `Month.check(x)` tests the condition when the program runs and gives an `option.Option(Month)`, or for an owned type an
   `option.Owned(Full)`, which frees a value that does not pass. The type has it when `std/option.vow` is imported before it, the condition can be
@@ -1204,7 +1257,7 @@ this form, which has exactly one arm per constructor, in any order, each binding
 
 `x.f` names the field `f` of `x`. The type of `x` must be a data type with exactly one
 constructor (`E2052`), and `f` one of its fields (`E2053`, which lists the fields). It is written
-like a path; a path that names a global still means the global. The same can follow another field
+like a path; 3.5 says when a path is a field. The same can follow another field
 or a call: `x.f.g`, `vec.at(T, v, i).name`.
 
 ```vow
@@ -1557,6 +1610,7 @@ A *place* names a part of a value that something else owns:
 P ::= x                      a variable
     | vec.at(T, P, i, lo, hi) a projection
     | P.f                    a field (6.4)
+    | K                      a constant (3.7), which has no owner
 ```
 
 - A `ref` argument may be any place, or a literal (5.6). The callee borrows the part it names.
@@ -1574,7 +1628,7 @@ The functions that make places are fixed (`PROJECTIONS` in `crates/core/src/buil
 of the library whose result is stored inside their one `ref` argument. At run time such a function
 is always called with all its arguments (`E2051`).
 
-The **root** of a place is its variable.
+The **root** of a place is its variable. A place in a constant has none, so nothing can consume it.
 
 1. The root is borrowed for the whole call the place is an argument of, or for the evaluation of
    what is matched on. Another argument of the same call may borrow the same root again, but may
@@ -1872,6 +1926,10 @@ Lowering (`crates/lower`) does this:
   the type. The empty string `""` takes no block.
 - A `vec.Vec(T)` is one word, a pointer to `[length][capacity][elements]`; the empty vector is a
   pointer to a constant.
+- A `const` of linear type (3.7) is in the memory when the program starts, in the same form as other values of its type but never freed or
+  written: in WebAssembly the engine puts it there from the data of the module. On x86-64 Linux the pages of the file with it become pages of the memory
+  when there are at least 32 KiB of such data; less, and on ARM64, is copied when the program starts. One whose type may be copied
+  is computed when the program is compiled and written where it is used.
 - A `fun.Proc(A, R)` or `fun.Once(A, R)` is one word: `2 k + 1` for a function that place `k` made and that holds
   nothing, otherwise a pointer to `[k][env][captured variables]`. The places are numbered for each pair of
   run-time forms of `A` and `R`.
@@ -2131,17 +2189,21 @@ the result must parse to the same program with the same comments, or nothing is 
 long forms (3.7) stay as they are written.
 
 `--light` also writes a short form wherever the program stays the same: conditions, `where`, `a[i]`,
-`a == b`, arguments that follow, texts with values, `print`, procs without a result. It does not turn a
-`loop` into a `for` or a call of a constructor into a `with`. The file has to check. Each
+`a == b`, arguments that follow, texts with values, `print`, procs without a result. A `loop` that counts from `lo` by one while `i < hi`,
+with `where lo <= i` and at most one other value, becomes `for i in lo..hi`, and a call of a constructor that takes a field over from another value, as
+`P.p(p.x, 3)` does, becomes `p with { y = 3 }`. The file has to check. Each
 change is kept only if the core term of its declaration has the same hash as before, so what a program
-means and what is cached of it do not change. A long form with a comment inside stays.
+means and what is cached of it do not change: a loop stays that computes its end in every round (`i < vec.len(v)`), as a `for` does it once. A long
+form with a comment inside stays, and so do a loop that is a `for` over elements or with `..=`, and a `match` that is a `with` of an owned value.
 
 ### `vow expand`
 
 Prints what the file does not say itself, in its order. In the layout of `vow fmt`: the declarations that each `derive` stands
 for (5.8), and each declaration that uses short forms (3.7), without its comments and with every argument that the checkers and
 the backends see. A name in a text that is hidden there by a later variable gets a number after it, which the comment above the
-declaration says. A `for`, a `with` and the name of a last arm (`other =>`) stay as they are written, and so does a value that goes into a refinement type (5.11). And as comments the parameters that each `needs` adds (5.10) and what each `?` does with a failure (6.9), such as
+declaration says. A `for` is its `loop`, a `with` the call of the constructor, a last arm `other => ..` the arms that it stands for, and a value that goes into
+a refinement type (5.11) has its `Month.of(.., auto)`. Such a form stays where its long form would not be the same program: where a variable hides a
+name that it needs, as in `for i in 0..=n { let n = i; .. }`, in a `with` with a `?` in a new value, and beside patterns in patterns. And as comments the parameters that each `needs` adds (5.10) and what each `?` does with a failure (6.9), such as
 
 ```text
 // `?` at prog.vow:10:27
@@ -2262,6 +2324,9 @@ code is missing here):
 | `E0123` | `type T = ..` without a `where` |
 | `E0124` | `continue` in a `for` with more values than the loop has |
 | `E0125` | `for x in v` over a value that nothing owns |
+| `E0126` | An argument with a name that is not that of the parameter at its place |
+| `E0127` | A `const` with a value that is not made of literals, operators, constructors and other constants, or a list that does not fit its type |
+| `E0128` | The name of a constant in a pattern, which does not compare with it |
 | `E1001` | A name that is not a local or an earlier global |
 | `E1002` | `_` referenced or used where a real name is required |
 | `E1003` | A declaration name that is already declared |
@@ -2301,6 +2366,7 @@ code is missing here):
 | `E1102` | The name of a constructor used as `other => ..` for the rest |
 | `E1103` | `with { .. }` on a value whose type does not have exactly one constructor |
 | `E1104` | A value for which the condition of a refinement type is not known, or false |
+| `E1105` | A `const` with a value that is not known when the program is compiled |
 | `E2001` | A hole `?`; lists the goal and the variables in scope |
 | `E2002` | Type mismatch; notes give the expected and actual types in normal form |
 | `E2003` | A de Bruijn index outside the variables in scope |
@@ -2340,7 +2406,7 @@ code is missing here):
 | `E2037` | A recursive call whose measure the solver could not show to decrease; lists the goals and facts |
 | `E2038` | The kernel gave up after its step budget for evaluation and conversion (or their depth limit): the declaration is not verified |
 | `E2040` | A float literal while `f64` is not a declared builtin type with no parameters of sort Type |
-| `E2050` | A part of a value (a projection or a field) of linear type where a value is needed: only a `ref` argument or what is matched on may be one |
+| `E2050` | A part of a value (a projection or a field) or a constant of linear type where a value is needed: only a `ref` argument or what is matched on may be one |
 | `E2051` | A projection such as `vec.at` at run time with fewer arguments than parameters |
 | `E2052` | Field access on a value whose type is not a data type with exactly one constructor |
 | `E2053` | Access to a field that the type does not have; lists its fields |
@@ -2476,7 +2542,7 @@ code is missing here):
 - Universe polymorphism and cumulativity; indexed families other than `Eq`, the arrays and the
   channel, vector and stored function types; `fn`s that call each other (procs may, 5.9); data types that are declared
   together (5.3 shows what to write instead).
-- Pure functions that are stored or returned (procs can be, 5.7); traits, type classes, overloading, methods; tuples;
+- Pure functions that are stored or returned (procs can be, 5.7); traits, type classes, overloading, methods; default values of parameters (3.7); tuples;
   mutation, exceptions, `return` (but 6.9 and `let .. else`, 3.4).
 - Integer types other than `i64` (narrow arrays store them narrowly, `std/bigint.vow` has whole
   numbers of any size), no characters (a byte is an `i64`), no Unicode type.
