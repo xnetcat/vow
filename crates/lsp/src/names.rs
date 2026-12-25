@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use vow_core::builtins::UNIT;
-use vow_syntax::{tokens, Tok, Token, RETURNED};
+use vow_syntax::{tokens, Tok, Token, DERIVE_WORDS, RETURNED};
 
 use crate::outline::{self, items, range, Item};
 
@@ -70,6 +70,12 @@ pub struct Clause {
     /// The bytes between the brackets.
     pub inside: Range<usize>,
     pub words: Vec<(String, Range<usize>)>,
+}
+
+impl Clause {
+    fn has_made(&self) -> bool {
+        self.words.iter().any(|(w, _)| !DERIVE_WORDS.contains(&w.as_str()))
+    }
 }
 
 /// Where a global name is declared.
@@ -337,6 +343,26 @@ impl Names {
         self.declared.get(name).copied()
     }
 
+    /// Whether a word of a `derive` here is a function of the program, so that this text does not say what it writes.
+    pub fn has_made(&self) -> bool {
+        self.clauses.iter().any(Clause::has_made)
+    }
+
+    /// The type `data` with `word` in its `derive`: its declaration, by index in [`Names::items`], and the bytes of the word.
+    pub fn word_of(&self, data: &str, word: &str) -> Option<(usize, Range<usize>)> {
+        let site = &self.sites[self.declared_index(data).filter(|s| self.sites[*s].kind == SiteKind::Type)?];
+        let own = &self.items[site.item].span;
+        let clause = self.clauses.iter().find(|c| own.start <= c.keyword.start && c.keyword.end <= own.end)?;
+        Some((site.item, clause.words.iter().find(|w| w.0 == word)?.1.clone()))
+    }
+
+    /// Whether functions of the program may write something for the type at the site with this index.
+    pub fn is_made_for(&self, site: usize) -> bool {
+        let s = &self.sites[site];
+        let own = &self.items[s.item].span;
+        s.kind == SiteKind::Type && self.clauses.iter().any(|c| own.start <= c.keyword.start && c.keyword.end <= own.end && c.has_made())
+    }
+
     /// The use at byte `at`, and the index of the part. One past its end counts.
     pub fn use_at(&self, at: usize) -> Option<(&Use, usize)> {
         let end = self.uses.partition_point(|u| u.at().start <= at);
@@ -372,7 +398,7 @@ impl Names {
     }
 
     /// The type that follows the `:` or `->` at or behind byte `at`, on one line.
-    fn typed(&self, at: usize) -> String {
+    pub(crate) fn typed(&self, at: usize) -> String {
         let first = self.tokens.partition_point(|t| range(t).start < at);
         let first = first + usize::from(self.tokens[first].tok == Tok::Colon);
         let mut depth = 0usize;
@@ -989,6 +1015,11 @@ impl Scan<'_> {
                         item: self.item,
                         whole: at.clone(),
                     });
+                }
+                // `w` is the function `w.derive` of the program.
+                if !DERIVE_WORDS.contains(&word.as_str()) {
+                    let kind = UseKind::Path { variable: None };
+                    self.out.uses.push(Use { kind, path: format!("{word}.derive"), parts: vec![at.clone()] });
                 }
                 words.push((word, at));
             }

@@ -274,6 +274,22 @@ fn the_example_application_works_on_both_sides() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `examples/books`: one type is the API of the server, of the client for a terminal and of the page.
+#[test]
+fn one_description_of_an_api_works_on_three_sides() {
+    let dir = work_dir("books-build");
+    let app = root().join("examples/books");
+    let (site, server, client) = (dir.join("site"), dir.join("server"), dir.join("client"));
+    let res = build_site(&app.join("page.vow"), &site, &["--base", "/", "--title", "Books"]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    for (name, out) in [("server.vow", &server), ("client.vow", &client)] {
+        let res = vow(&["build", app.join(name).to_str().unwrap(), "--target", native(), "-o", out.to_str().unwrap()]);
+        assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    }
+    script("books", &[&server, &client, &site], 300);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The complete application in docs/WEB.md: one file, built for the server and as a page.
 #[test]
 fn the_application_in_the_guide_works() {

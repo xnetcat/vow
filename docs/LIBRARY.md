@@ -361,6 +361,45 @@ proc main() {
 }
 ```
 
+### `std/soa.vow`
+
+`derive (soa)` makes a second container for the records of a type, with one array for each field. A loop that reads one field of many records then reads only that, and the compiler
+does several at a time.
+
+```vow
+import "std/soa.vow";
+
+type Star { star(x: f64, y: f64, seen: i64) } derive (soa)
+
+proc total(ref v: Star.Soa) -> i64 { for n in v.seen with s: i64 = 0 { s + n } }
+
+// prints: 7 2 4
+proc main() {
+  let v = Star.Soa.push(Star.Soa.push(Star.Soa.new(), Star.star(0.5, 1.0, 3)), Star.star(1.5, 2.0, 4));
+  if 1 < Star.Soa.len(v) {
+    let last = Star.Soa.get(v, 1);
+    std.print_line($"{total(v)} {Star.Soa.len(v)} {last.seen}");
+  }
+  Star.Soa.free(v)
+}
+```
+
+`Star.Soa` has a `vec.Vec` for each field, `v.x`, `v.y` and `v.seen`. That all have the same length is a part of the type. The functions are `new`, `with_capacity(n)`, `len`, `get(v, i)`,
+`set(v, i, x)`, `push(v, x)`, `clone`, `free`, `of_vec(records)` and `to_vec(v)`; an index that is not proved to be inside does not compile. The laws `len_new`, `len_push`, `len_set`,
+`get_push_last`, `get_push_other`, `get_set_same` and `get_set_other` say that it behaves like a `vec.Vec(Star)`, and are proved for each type.
+
+Measured with 2 million records of 8 fields of 8 bytes, the best of 15, on one machine:
+
+| | `vec.Vec(T)` | `T.Soa` |
+|---|---:|---:|
+| the sum of one field | 3.1 ms | 0.14 ms |
+| comparing two fields | 4.6 ms | 0.7 ms |
+| four fields of each record, with `get` | 3.8 ms | 1.7 ms |
+
+A program that reads whole records in no order is better off with `vec.Vec(T)`: there a record is in one place.
+
+The type has one constructor with 1 to 16 fields that are copied, no parameters and no condition. The proofs take time once, when the type changes: about 0.4 s for 3 fields, 1.3 s for 8 and 5.4 s for 16. After that they are in the cache.
+
 ## 4. Text
 
 ### `std/encoding.vow`
@@ -1098,6 +1137,118 @@ A type whose constructors have no fields is one of choices, and a type `T = i64 
 | `@command` | a field | its type is one of commands, where that cannot be seen from the type |
 | `@alias("rm", "del")` | a constructor | other names of a command or a choice |
 | `@hidden` | a field, a constructor | is not in the help text and the completions |
+
+### `std/api.vow`, `std/api/wire.vow` and `std/api/page.vow`
+
+A type is an HTTP API: `derive (api)` writes the router of the server, the client and the OpenAPI description ([how a `derive` works](DERIVE.md)). A constructor is a call.
+
+```vow
+import "std/api.vow";
+import "std/map.vow";
+
+type Book : Own { book(id: i64, title: Str) } derive (free, json, api.schema)
+
+// The books of a shop.
+type Shop : Own {
+  // Lists the books.
+  list(genre: option.Owned(Str), most: i64 @default(20)) @get("/books", vec.Vec(Book)),
+  // Shows one.
+  one(id: i64) @get("/books/{id}", Book),
+  // Adds one.
+  add(title: Str) @post("/books", Book) @status(201) where 0 < Str.len(title),
+  // Forgets one.
+  remove(id: i64) @delete("/books/{id}"),
+} derive (free, api)
+
+proc list(ref shop: Str, genre: option.Owned(Str), most: i64) -> api.Answer(vec.Vec(Book)) {
+  option.Owned.free(genre, Str.drop);
+  api.Answer.ok(vec.push(vec.new(Book), Book.book(most, Str.clone(shop))))
+}
+
+proc one(ref shop: Str, id: i64) -> api.Answer(Book) { api.Answer.failed(404, $"no book {id}") }
+
+proc add(ref shop: Str, title: Str) -> api.Answer(Book) { api.Answer.ok(Book.book(7, title)) }
+
+proc remove(ref shop: Str, id: i64) -> api.Answer(Unit) { api.Answer.ok(Unit.unit) }
+
+proc asked(ref method: Str, ref target: Str, ref body: Str) {
+  let name = "Emma";
+  match Shop.route(name, method, target, body, list = list, one = one, add = add, remove = remove) {
+    none => std.print_line("no such path"),
+    some(r) => {
+      std.print_line(if r.status == 204 { "204" } else { $"{r.status} {r.allow}{r.body}" });
+      api.Reply.free(r)
+    },
+  };
+  Str.drop(name)
+}
+
+// prints: 200 [{"id":5,"title":"Emma"}]
+// prints: 400 {"error":"most: a whole number is expected"}
+// prints: 404 {"error":"no book 3"}
+// prints: 201 {"id":7,"title":"Ulysses"}
+// prints: 400 {"error":"this does not hold: 0 < Str.len(title)"}
+// prints: 204
+// prints: 405 GET, DELETE{"error":"this is there for GET, DELETE"}
+// prints: no such path
+// prints: GET /books?most=3
+proc main() {
+  asked("GET", "/books?most=5", "");
+  asked("GET", "/books?most=x", "");
+  asked("GET", "/books/3", "");
+  asked("POST", "/books", "{\"title\":\"Ulysses\"}");
+  asked("POST", "/books", "{\"title\":\"\"}");
+  asked("DELETE", "/books/3", "");
+  asked("PUT", "/books/3", "");
+  asked("GET", "/bikes", "");
+  let x = Shop.list(option.Owned.none(), 3);
+  let q = Shop.request(x);
+  Shop.free(x);
+  std.print_line($"{q.method} {q.url}");
+  api.Request.free(q)
+}
+```
+
+`@get`, `@post`, `@put`, `@patch` and `@delete` say the path and the type of the answer; without a type a call answers nothing (204). A field that the path has in braces is there.
+Any other is in the query of a `get` or `delete`, and a member of a JSON object in the body of the rest. `@query` puts one into the query, and with `@body` it is the whole body.
+A field may be missing when it is an `option.Option`, an `option.Owned`, a `vec.Vec` in a query, where it is an empty list, or has a `@default(value)`. `@rename("other")` is its name outside, and `@status(201)`
+the status of a call that went well. A condition after `where` is tested before the call.
+
+| Made for `Shop` | What it is |
+|---|---|
+| `Shop.route(s, method, target, body, list = .., one = .., ..)` | the reply to a request, `none` when no call has the path. It takes one function for each call, so a call without one does not compile. A wrong value is 400, a wrong method 405 |
+| `Shop.call.one(c, send, 7)` | the client: sends the request with `send` and gives an `api.Answer(Book)` |
+| `Shop.request(x)`, `Shop.answer.one(status, body)` | the two halves of the client |
+| `Shop.of_request(method, target, body)` | a request as a value of `Shop` |
+| `Shop.openapi(title, version)` | the description as OpenAPI 3.1, a `json.Value` |
+
+The path that says a word goes before the one with a field: `/books/new` is not the book `new`. `derive (api.schema)` at a type that an API uses describes it in `Shop.openapi`; without it
+only its name is there.
+
+`std/api.vow` knows no network. `std/api/wire.vow` has the rest:
+
+| Function | What it does |
+|---|---|
+| `wire.answer(q, route)` | the `http.Response` to an `http.Request`, or none when no call has the path |
+| `wire.answer_to(sites, q, route)` | the same, and pages of `sites` may call everything, too: `"https://app.example.com https://shop.example.com"` |
+| `wire.server(base)`, `wire.with_header(s, name, value)`, `wire.with_limits(s, l)`, `wire.Server.free(s)` | where a client sends to |
+| `wire.send` | sends a request over HTTP or HTTPS: `Shop.call.one(s, wire.send, 7)`. When there is no answer the status is 0 |
+
+`std/api/page.vow` has `page.fetch(step, name, Shop.request(x), ok, failed)`, which sends a request from a page ([`WEB.md`](WEB.md)). `examples/books/` has a server, a client for the
+terminal and a page for one such type.
+
+**Pages of other sites.** Any page can make a browser send a request here, with the cookies for this server. `wire.answer` calls nothing for these:
+
+- 415: a body that does not say that it is `application/json`, which a form cannot say.
+- 403: anything but a `GET` or `HEAD` whose `origin` is not that of the server (`host`), or that a browser marks as `sec-fetch-site: cross-site` or `same-site`. A program such as `curl` sends neither header and is
+  answered. For pages of `sites` to read the answers, the program has to add the headers for that and to answer `OPTIONS`.
+
+A `GET` comes through from everywhere, so a call that changes something is a `@post`, `@put`, `@patch` or `@delete`, never a `@get`. `Shop.route` itself sees no headers and tests none of this.
+
+**What JSON cannot say.** With an infinity or a `NaN` in a call nothing is sent: `Shop.call.one` gives `failed(0, ..)`, and `Shop.request` gives a request without a method, which `wire.send` does not send. In the
+answer of a server it is 500. An object with the same member twice is 400, like a field that is twice in a query.
+
+Who may call what is for the server to decide: before `wire.answer`, or in the functions with what is in `s`.
 
 ### `std/log.vow`
 

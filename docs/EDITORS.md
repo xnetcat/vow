@@ -88,7 +88,7 @@ client offers.
 |---|---|
 | Diagnostics | those of `vow check` while you type, also when another declaration is unfinished |
 | Hover | type, declaration and comment of a name; for `?` and a failed `auto` the goal and what is in scope |
-| Definition, references | in the program, the workspace, packages and the library, which opens as a copy in `~/.cache/vow/library` |
+| Definition, references | in the program, the workspace, packages and the library, which opens as a copy in `~/.cache/vow/library`. What a `derive` made is at its word behind the type |
 | Symbols | of the file and the workspace |
 | Completion | names, members after `std.`, fields after `x.`, the constructors that a `match` lacks, the words of `derive (`, also those of imported files |
 | Signature help | for functions, constructors and variables that are functions |

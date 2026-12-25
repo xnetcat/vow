@@ -1,0 +1,406 @@
+// A vector of records that keeps one array for each field: `derive (soa)`. `import "std/soa.vow";`
+//
+//   type Star { star(x: f64, y: f64, seen: i64) } derive (soa)
+//
+//   let v = Star.Soa.push(Star.Soa.new(), Star.star(0.5, 1.0, 3));
+//   let one = Star.Soa.get(v, 0);
+//   let all = for n in v.seen with s: i64 = 0 { s + n };       // reads one array, several numbers at a time
+//
+// `Star.Soa` has a `vec.Vec` for each field, with the name of the field, and all have the same length, which is a part of the type.
+// This is what is made for `T`:
+//
+//   T.Soa.new(), T.Soa.with_capacity(n), T.Soa.len(v), T.Soa.free(v), T.Soa.clone(v)
+//   T.Soa.get(v, i), T.Soa.set(v, i, x)         where 0 <= i, i < T.Soa.len(v)
+//   T.Soa.push(v, x), T.Soa.of_vec(records), T.Soa.to_vec(v)
+//
+// and what holds of them, for proofs: `T.Soa.len_new`, `len_push`, `len_set`, `get_push_last`, `get_push_other`, `get_set_same` and
+// `get_set_other`, as in std/vec.vow.
+//
+// The type has one constructor with 1 to 16 fields that are copied, no parameters and no condition.
+//
+// It is for loops that read a few of many fields. To read whole records in no order, a `vec.Vec(T)` is better: there a record is in one place.
+
+import "std/derive.vow";
+import "std/vec.vow";
+
+// ----- What holds of one array -----
+
+// Whoever puts records together has `n` for the length of the first array, and that this one is as long. No other proof is looked for.
+
+fn soa.fits(
+  ghost T: Own, ghost v: vec.Vec(T), ghost n: i64, ghost i: i64, ghost q: vec.len(v) == n,
+  ghost hi: i < n
+) -> i < vec.len(v) {
+  auto
+}
+
+fn soa.fits_set(
+  ghost T: Type, ghost v: vec.Vec(T), ghost i: i64, ghost x: T, ghost j: i64, ghost lo: 0 <= i,
+  ghost hi: i < vec.len(v), ghost jhi: j < vec.len(v)
+) -> j < vec.len(vec.set(T, v, i, x, lo, hi)) {
+  auto
+}
+
+fn soa.fits_push(
+  ghost T: Own, ghost v: vec.Vec(T), ghost x: T, ghost U: Own, ghost w: vec.Vec(U), ghost y: U,
+  ghost i: i64, ghost q: vec.len(v) == vec.len(w), ghost hi: i < vec.len(vec.push(w, y))
+) -> i < vec.len(vec.push(v, x)) {
+  auto
+}
+
+fn soa.last(
+  ghost T: Own, ghost v: vec.Vec(T), ghost x: T, ghost i: i64, ghost at: vec.len(v) == i,
+  ghost lo: 0 <= i, ghost hi: i < vec.len(vec.push(v, x))
+) -> Eq(T, vec.at(T, vec.push(v, x), i, lo, hi), x) {
+  Eq.elim(
+    i64, vec.len(v), i,
+    fn(y: i64, h: Eq(i64, vec.len(v), y)) => (ghost lo: 0 <= y) -> (
+      ghost hi: y < vec.len(vec.push(v, x))
+    ) -> Eq(T, vec.at(T, vec.push(v, x), y, lo, hi), x),
+    auto, fn(ghost lo, ghost hi) => vec.at_push_last(T, v, x, lo, hi)
+  )(lo, hi)
+}
+
+fn soa.other(
+  ghost T: Own, ghost v: vec.Vec(T), ghost x: T, ghost i: i64, ghost lo: 0 <= i,
+  ghost hi: i < vec.len(v), ghost hi2: i < vec.len(vec.push(v, x))
+) -> Eq(T, vec.at(T, vec.push(v, x), i, lo, hi2), vec.at(T, v, i, lo, hi)) {
+  auto
+}
+
+fn soa.set_same(
+  ghost T: Type, ghost v: vec.Vec(T), ghost i: i64, ghost x: T, ghost lo: 0 <= i,
+  ghost hi: i < vec.len(v), ghost hi2: i < vec.len(vec.set(T, v, i, x, lo, hi))
+) -> Eq(T, vec.at(T, vec.set(T, v, i, x, lo, hi), i, lo, hi2), x) {
+  auto
+}
+
+fn soa.set_other(
+  ghost T: Type, ghost v: vec.Vec(T), ghost i: i64, ghost x: T, ghost j: i64, ghost lo: 0 <= i,
+  ghost hi: i < vec.len(v), ghost jlo: 0 <= j, ghost jhi: j < vec.len(v), ghost ne: i != j,
+  ghost hi2: j < vec.len(vec.set(T, v, i, x, lo, hi))
+) -> Eq(T, vec.at(T, vec.set(T, v, i, x, lo, hi), j, jlo, hi2), vec.at(T, v, j, jlo, jhi)) {
+  auto
+}
+
+fn soa.trans(ghost a: i64, ghost b: i64, ghost c: i64, ghost ab: a == b, ghost bc: b == c) -> a
+  == c {
+  auto
+}
+
+// ----- Making it -----
+
+// `one` for each field, with `sep` between them. In it `#` is the number of the field, `@` its name and `$` its type.
+proc soa.each(ref c: derive.Ctor, ref one: Str, ref sep: Str) -> Str {
+  for j in 0..vec.len(c.fields) with out: Str = "" {
+    let out = if j == 0 { out } else { Str.concat(out, sep) };
+    for k in 0..Str.len(one) with out: Str = out {
+      if one[k] == '#' {
+        std.append(out, $"{j}")
+      } else if one[k] == '@' {
+        Str.concat(out, c.fields[j].name)
+      } else if one[k] == '$' {
+        Str.concat(out, c.fields[j].ty.text)
+      } else {
+        text.push_byte(out, one[k])
+      }
+    }
+  }
+}
+
+// `out` with `~` after each name of a variable that stands for something of its own.
+proc soa.with_tail(ref code: Str, ref tail: Str) -> Str {
+  for k in 0..Str.len(code) with out: Str = "" {
+    if code[k] == '~' { Str.concat(out, tail) } else { text.push_byte(out, code[k]) }
+  }
+}
+
+// That two records are the same because their fields are: field by field, the last one outside.
+proc soa.same(ref d: derive.Data, ref c: derive.Ctor) -> Str {
+  let start = $"refl({d.name}, {d.name}.{c.name}({soa.each(c, "a#~", ", ")}))";
+  for j in 0..vec.len(c.fields) with s: Str = start {
+    let right = for k in 0..vec.len(c.fields) with out: Str = "" {
+      let out = if k == 0 { out } else { Str.concat(out, ", ") };
+      std.append(out, if k < j { $"b{k}~" } else if k == j { "y~" } else { $"a{k}~" })
+    };
+    let ty = Str.clone(c.fields[j].ty.text);
+    let r = $"Eq.elim({ty}, a{j}~, b{j}~, fn(y~: {ty}, h~: Eq({ty}, a{j}~, y~)) => Eq({d.name}, {d.name}.{c.name}({soa.each(c, "a#~", ", ")}), {d.name}.{c.name}({right})), e{j}~,\n    {s})";
+    Str.drop(ty);
+    Str.drop(right);
+    Str.drop(s);
+    r
+  }
+}
+
+// `(what is given) -> Eq(T, T.c(left of each field), T.c(right of each field)) { its proof }`, where the arrays are as long as the first.
+proc soa.fact(
+  ref d: derive.Data, ref c: derive.Ctor, ref each: Str, ref more: Str, left: Str, right: Str,
+  proof: Str
+) -> Str {
+  let both = $"{left}, {right}";
+  let r = $"({soa.each(c, "ghost x#~: vec.Vec($), ghost b#~: $", ", ")}, {more}, {soa.each(c, each, ", ")})\n  -> Eq({d.name}, {d.name}.{c.name}({soa.each(c, left, ", ")}), {d.name}.{c.name}({soa.each(c, right, ", ")})) {{\n  {d.name}.Soa.same({soa.each(c, both, ", ")}, {soa.each(c, proof, ", ")})\n}}";
+  Str.drop(both);
+  Str.drop(left);
+  Str.drop(right);
+  Str.drop(proof);
+  r
+}
+
+proc soa.make(ref d: derive.Data, ref c: derive.Ctor) -> Str {
+  let n = Str.clone(d.name);
+  let xs = soa.each(c, "x#~", ", ");
+  let bs = soa.each(c, "b#~", ", ");
+  let one = $"{n}.{c.name}";
+  let first = if 0 < vec.len(c.fields) { Str.clone(c.fields[0].name) } else { "" };
+  let fact = for j in 1..vec.len(c.fields) with s: Str = "" {
+    let s = if j == 1 { std.append(s, " where ") } else { std.append(s, " && ") };
+    std.append(s, $"vec.len({c.fields[j].name}) == vec.len({first})")
+  };
+  let last = soa.fact(
+    d, c, "ghost k#~: n~ < vec.len(vec.push(x#~, b#~)), ghost q#~: vec.len(x#~) == n~",
+    "ghost n~: i64, ghost lo~: 0 <= n~", "vec.at($, vec.push($, x#~, b#~), n~, auto, auto)", "b#~",
+    "soa.last($, x#~, b#~, n~, q#~, auto, auto)"
+  );
+  let other = soa.fact(
+    d, c, "ghost h#~: i~ < vec.len(x#~), ghost k#~: i~ < vec.len(vec.push(x#~, b#~))",
+    "ghost i~: i64, ghost lo~: 0 <= i~", "vec.at($, vec.push($, x#~, b#~), i~, auto, auto)",
+    "vec.at($, x#~, i~, auto, auto)", "soa.other($, x#~, b#~, i~, auto, auto, auto)"
+  );
+  let set_same = soa.fact(
+    d, c, "ghost h#~: i~ < vec.len(x#~)", "ghost i~: i64, ghost lo~: 0 <= i~",
+    "vec.at($, vec.set($, x#~, i~, b#~, auto, auto), i~, auto, auto)", "b#~",
+    "soa.set_same($, x#~, i~, b#~, auto, auto, auto)"
+  );
+  let set_other = soa.fact(
+    d, c, "ghost h#~: i~ < vec.len(x#~), ghost k#~: j~ < vec.len(x#~)",
+    "ghost i~: i64, ghost j~: i64, ghost lo~: 0 <= i~, ghost jlo~: 0 <= j~, ghost ne~: i~ != j~",
+    "vec.at($, vec.set($, x#~, i~, b#~, auto, auto), j~, auto, auto)",
+    "vec.at($, x#~, j~, auto, auto)",
+    "soa.set_other($, x#~, i~, b#~, j~, auto, auto, auto, auto, auto, auto)"
+  );
+  let r = $"""
+  // One array for each field.
+  type {n}.Soa : Own {{ soa({soa.each(c, "@: vec.Vec($)", ", ")}){fact} }}
+
+  fn {n}.Soa.new() -> {n}.Soa {{ {n}.Soa.soa({soa.each(c, "vec.new($)", ", ")}) }}
+
+  fn {n}.Soa.with_capacity(n~: i64) -> {n}.Soa {{ {n}.Soa.soa({soa.each(c, "vec.with_capacity($, n~)", ", ")}) }}
+
+  fn {n}.Soa.len(ref v~: {n}.Soa) -> i64 {{ vec.len(v~.{first}) }}
+
+  fn {n}.Soa.get(ref v~: {n}.Soa, i~: i64) -> {n} where 0 <= i~, i~ < {n}.Soa.len(v~) {{
+    {one}({soa.each(c, "v~.@[i~]", ", ")})
+  }}
+
+  fn {n}.Soa.set(v~: {n}.Soa, i~: i64, a~: {n}) -> {n}.Soa where 0 <= i~, i~ < {n}.Soa.len(v~) {{
+    let soa({xs}) = v~;
+    {n}.Soa.soa({soa.each(c, "vec.set($, x#~, i~, a~.@)", ", ")})
+  }}
+
+  fn {n}.Soa.push(v~: {n}.Soa, a~: {n}) -> {n}.Soa {{
+    let soa({xs}) = v~;
+    {n}.Soa.soa({soa.each(c, "vec.push($, x#~, a~.@)", ", ")})
+  }}
+
+  fn {n}.Soa.free(v~: {n}.Soa) -> Unit {{
+    let soa({xs}) = v~;
+  {soa.each(c, "  let _ = vec.drop($, x#~);", "\n")}
+    Unit.unit
+  }}
+
+  fn {n}.Soa.clone(ref v~: {n}.Soa) -> {n}.Soa {{
+  {soa.each(c, "  let sized(x#~) = vec.clone_sized($, v~.@, fn(ref y~: $) => y~);", "\n")}
+    {n}.Soa.soa({xs})
+  }}
+
+  proc {n}.Soa.of_vec(ref r~: vec.Vec({n})) -> {n}.Soa {{
+    for a~ in r~ with v~: {n}.Soa = {n}.Soa.with_capacity(vec.len(r~)) {{ {n}.Soa.push(v~, a~) }}
+  }}
+
+  proc {n}.Soa.to_vec(ref v~: {n}.Soa) -> vec.Vec({n}) {{
+    for i~ in 0..{n}.Soa.len(v~) with r~: vec.Vec({n}) = vec.with_capacity({n}, {n}.Soa.len(v~)) {{
+      vec.push(r~, {n}.Soa.get(v~, i~))
+    }}
+  }}
+
+  fn {n}.Soa.len_new() -> Eq(i64, {n}.Soa.len({n}.Soa.new()), 0) {{ auto }}
+
+  fn {n}.Soa.len_push(ref v~: {n}.Soa, a~: {n}, ghost room~: {n}.Soa.len(v~) < 9223372036854775807)
+    -> Eq(i64, {n}.Soa.len({n}.Soa.push(v~, a~)), {n}.Soa.len(v~) + 1) {{
+    (match v~ as w~ returns (ghost room~: {n}.Soa.len(w~) < 9223372036854775807)
+      -> Eq(i64, {n}.Soa.len({n}.Soa.push(w~, a~)), {n}.Soa.len(w~) + 1) {{
+      soa({xs}) => fn(ghost room~) => auto,
+    }})(room~)
+  }}
+
+  fn {n}.Soa.len_set(ref v~: {n}.Soa, i~: i64, a~: {n}, ghost lo~: 0 <= i~,
+  ghost hi~: i~ < {n}.Soa.len(v~))
+    -> Eq(i64, {n}.Soa.len({n}.Soa.set(v~, i~, a~, lo~, hi~)), {n}.Soa.len(v~)) {{
+    (match v~ as w~ returns (ghost hi~: i~ < {n}.Soa.len(w~))
+      -> Eq(i64, {n}.Soa.len({n}.Soa.set(w~, i~, a~, lo~, hi~)), {n}.Soa.len(w~)) {{
+      soa({xs}) => fn(ghost hi~) => auto,
+    }})(hi~)
+  }}
+
+  fn {n}.Soa.same({soa.each(c, "ghost a#~: $, ghost b#~: $", ", ")}, {soa.each(c, "ghost e#~: Eq($, a#~, b#~)", ", ")})
+    -> Eq({n}, {one}({soa.each(c, "a#~", ", ")}), {one}({bs})) {{
+    {soa.same(d, c)}
+  }}
+
+  // The laws below, for the arrays by themselves.
+  fn {n}.Soa.arrays_push_last{last}
+
+  fn {n}.Soa.arrays_push_other{other}
+
+  fn {n}.Soa.arrays_set_same{set_same}
+
+  fn {n}.Soa.arrays_set_other{set_other}
+
+  fn {n}.Soa.get_push_last(
+    ref v~: {n}.Soa, a~: {n}, ghost lo~: 0 <= {n}.Soa.len(v~),
+    ghost hi~: {n}.Soa.len(v~) < {n}.Soa.len({n}.Soa.push(v~, a~))
+  ) -> Eq({n}, {n}.Soa.get({n}.Soa.push(v~, a~), {n}.Soa.len(v~), lo~, hi~), a~) {{
+    (match v~ as w~ returns (ghost lo~: 0 <= {n}.Soa.len(w~))
+      -> (ghost hi~: {n}.Soa.len(w~) < {n}.Soa.len({n}.Soa.push(w~, a~)))
+      -> Eq({n}, {n}.Soa.get({n}.Soa.push(w~, a~), {n}.Soa.len(w~), lo~, hi~), a~) {{
+      soa({xs}) => fn(ghost lo~,
+      ghost hi~) => (match a~ as r~ returns (ghost hi~: vec.len(x0~) < vec.len(vec.push(x0~, r~.{first})))
+        -> Eq({n}, {n}.Soa.get({n}.Soa.push({n}.Soa.soa({xs}), r~), vec.len(x0~), lo~, hi~), r~) {{
+        {c.name}({bs}) => fn(ghost hi~) => {n}.Soa.arrays_push_last({soa.each(c, "x#~, b#~", ", ")}, vec.len(x0~), lo~, {soa.each(c, "auto, auto", ", ")}),
+      }})(hi~),
+    }})(lo~, hi~)
+  }}
+
+  fn {n}.Soa.get_push_other(
+    ref v~: {n}.Soa, a~: {n}, i~: i64, ghost lo~: 0 <= i~, ghost hi~: i~ < {n}.Soa.len(v~),
+    ghost hi2~: i~ < {n}.Soa.len({n}.Soa.push(v~, a~))
+  ) -> Eq({n}, {n}.Soa.get({n}.Soa.push(v~, a~), i~, lo~, hi2~), {n}.Soa.get(v~, i~, lo~, hi~)) {{
+    (match v~ as w~ returns (ghost hi~: i~ < {n}.Soa.len(w~))
+      -> (ghost hi2~: i~ < {n}.Soa.len({n}.Soa.push(w~, a~)))
+      -> Eq({n}, {n}.Soa.get({n}.Soa.push(w~, a~), i~, lo~, hi2~), {n}.Soa.get(w~, i~, lo~, hi~)) {{
+      soa({xs}) => fn(ghost hi~, ghost hi2~) => {n}.Soa.arrays_push_other({soa.each(c, "x#~, a~.@", ", ")}, i~, lo~, {soa.each(c, "soa.fits($, x#~, vec.len(x0~), i~, auto, hi~), auto", ", ")}),
+    }})(hi~, hi2~)
+  }}
+
+  fn {n}.Soa.get_set_same(
+    ref v~: {n}.Soa, i~: i64, a~: {n}, ghost lo~: 0 <= i~, ghost hi~: i~ < {n}.Soa.len(v~),
+    ghost hi2~: i~ < {n}.Soa.len({n}.Soa.set(v~, i~, a~, lo~, hi~))
+  ) -> Eq({n}, {n}.Soa.get({n}.Soa.set(v~, i~, a~, lo~, hi~), i~, lo~, hi2~), a~) {{
+    (match v~ as w~ returns (ghost hi~: i~ < {n}.Soa.len(w~))
+      -> (ghost hi2~: i~ < {n}.Soa.len({n}.Soa.set(w~, i~, a~, lo~, hi~)))
+      -> Eq({n}, {n}.Soa.get({n}.Soa.set(w~, i~, a~, lo~, hi~), i~, lo~, hi2~), a~) {{
+      soa({xs}) => fn(ghost hi~, ghost hi2~) => match a~ {{ {c.name}({bs}) => {n}.Soa.arrays_set_same({soa.each(c, "x#~, b#~", ", ")}, i~, lo~, {soa.each(c, "soa.fits($, x#~, vec.len(x0~), i~, auto, hi~)", ", ")}) }},
+    }})(hi~, hi2~)
+  }}
+
+  fn {n}.Soa.get_set_other(
+    ref v~: {n}.Soa, i~: i64, a~: {n}, j~: i64, ghost lo~: 0 <= i~,
+    ghost hi~: i~ < {n}.Soa.len(v~), ghost jlo~: 0 <= j~,
+    ghost jhi~: j~ < {n}.Soa.len(v~), ghost ne~: i~ != j~,
+    ghost hi2~: j~ < {n}.Soa.len({n}.Soa.set(v~, i~, a~, lo~, hi~))
+  ) -> Eq({n}, {n}.Soa.get({n}.Soa.set(v~, i~, a~, lo~, hi~), j~, jlo~, hi2~),
+        {n}.Soa.get(v~, j~, jlo~, jhi~)) {{
+    (match v~ as w~ returns (ghost hi~: i~ < {n}.Soa.len(w~)) -> (ghost jhi~: j~ < {n}.Soa.len(w~))
+      -> (ghost hi2~: j~ < {n}.Soa.len({n}.Soa.set(w~, i~, a~, lo~, hi~)))
+      -> Eq({n}, {n}.Soa.get({n}.Soa.set(w~, i~, a~, lo~, hi~), j~, jlo~, hi2~),
+        {n}.Soa.get(w~, j~, jlo~, jhi~)) {{
+      soa({xs}) => fn(ghost hi~, ghost jhi~, ghost hi2~) => {n}.Soa.arrays_set_other({soa.each(c, "x#~, a~.@", ", ")}, i~, j~, lo~, jlo~, ne~, {soa.each(c, "soa.fits($, x#~, vec.len(x0~), i~, auto, hi~), soa.fits($, x#~, vec.len(x0~), j~, auto, jhi~)", ", ")}),
+    }})(hi~, jhi~, hi2~)
+  }}
+
+  """;
+  Str.drop(n);
+  Str.drop(xs);
+  Str.drop(bs);
+  Str.drop(one);
+  Str.drop(first);
+  Str.drop(fact);
+  Str.drop(last);
+  Str.drop(other);
+  Str.drop(set_same);
+  Str.drop(set_other);
+  r
+}
+
+// What stands behind each name of a variable, so that none is one of the type.
+proc soa.tail(ref d: derive.Data, most: i64) -> Str {
+  let words = "v i a n y r w j h lo hi hi2 jlo jhi ne at room";
+  let names = text.to_vec(text.words(words));
+  Str.drop(words);
+  let names = for j in 0..most with v: vec.Vec(Str) = names {
+    vec.push(vec.push(vec.push(vec.push(vec.push(v, $"x{j}"), $"a{j}"), $"b{j}"), $"e{j}"), $"q{j}")
+  };
+  let r = loop (t: Str = "") -> Str {
+    let used = for n in names with r: Bool = false {
+      let name = $"{n}{t}";
+      let u = derive.is_used(d, name);
+      Str.drop(name);
+      r || u
+    };
+    if used { continue(Str.push(t, '_')) } else { break(t) }
+  };
+  vec.free_all(names, Str.drop);
+  r
+}
+
+// The first field that cannot be stored by itself, or no reason.
+proc soa.fault(ref fields: vec.Vec(derive.Field), at: i64) -> derive.Fault {
+  let start: derive.Fault = derive.Fault.fault(at, "");
+  for f in fields with r: derive.Fault = start {
+    let fault(at, why) = r;
+    if 0 < Str.len(why) {
+      derive.Fault.fault(at, why)
+    } else if f.erased {
+      Str.drop(why);
+      derive.Fault.fault(f.at, "a `ghost` field cannot be stored by fields")
+    } else if f.ty.owned {
+      Str.drop(why);
+      derive.Fault.fault(
+        f.at,
+        $"a `{f.ty.text}` has one owner, and `get` copies a record: keep these in a `vec.Vec` of their own, and the index here",
+      )
+    } else {
+      derive.Fault.fault(at, why)
+    }
+  }
+}
+
+proc soa.derive(ref d: derive.Data) -> derive.Made {
+  if 0 < vec.len(d.params) {
+    derive.Made.wrong(d.at, "a type with parameters cannot be stored by fields yet")
+  } else if vec.len(d.ctors) != 1 || d.refines {
+    derive.Made.wrong(d.at, "it is for a type with one constructor that has fields")
+  } else {
+    let fault(at, why) = soa.fault(d.ctors[0].fields, d.at);
+    if 0 < Str.len(why) {
+      derive.Made.wrong(at, why)
+    } else {
+      Str.drop(why);
+      if vec.len(d.ctors[0].fields) == 0 {
+        derive.Made.wrong(d.ctors[0].at, "it has no field")
+      } else if 16 < vec.len(d.ctors[0].fields) {
+        derive.Made.wrong(
+          d.ctors[0].at,
+          $"it has {vec.len(d.ctors[0].fields)} fields, and the laws of `T.Soa` are proved for at most 16: put some of them in a type of their own",
+        )
+      } else if 0 < Str.len(d.ctors[0].fact) {
+        derive.Made.wrong(
+          d.ctors[0].at,
+          "it has a condition, and nothing would say that it holds of the fields that `get` puts together",
+        )
+      } else if d.owned {
+        derive.Made.wrong(
+          d.at,
+          "a value of it has one owner, and `get` copies a record: leave out `: Own`, which none of its fields needs",
+        )
+      } else {
+        let tail = soa.tail(d, vec.len(d.ctors[0].fields));
+        let code = soa.make(d, d.ctors[0]);
+        let r = soa.with_tail(code, tail);
+        Str.drop(code);
+        Str.drop(tail);
+        derive.Made.made("", r)
+      }
+    }
+  }
+}

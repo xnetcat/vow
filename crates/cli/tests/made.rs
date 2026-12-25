@@ -437,6 +437,90 @@ proc main() {
     assert_eq!((out.status, out.stdout.as_str()), (Some(0), want), "{}", out.stderr);
 }
 
+/// What `derive (WORD)` of `import` says of each type: a part of the message, or nothing when it takes it.
+fn refusals(word: &str, import: &str, before: &str, cases: &[(&str, &str, &str)]) {
+    let mut wrong = String::new();
+    for (i, (body, words, want)) in cases.iter().enumerate() {
+        let dir = TempDir::new(&format!("made-{word}-{i}"));
+        let text = format!("import \"{import}\";\n{before}\ntype A {body} derive ({words})\nproc main() {{}}\n");
+        let out = checked(&dir, &[("use.vow", &text)]);
+        let good = if want.is_empty() {
+            out.status == Some(0)
+        } else {
+            out.status == Some(1) && out.stdout.contains("error[E1088]") && out.stdout.contains(want)
+        };
+        if !good {
+            wrong += &format!("{body}: {:?}, no `{want}` in\n{}\n", out.status, out.stdout);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// Each mistake in the description of an API is said at its place, when the program is compiled.
+#[test]
+fn what_api_refuses() {
+    let before = "type Book : Own { book(id: i64, title: Str) } derive (free, clone, json)\ntype Shade { red, blue }";
+    let all = [
+        ("x(id: i64) @get(\"/b/{id}/{id}\", Book)", "the path has `{id}` twice"),
+        ("x(id: i64) @get(\"/b/x/x/{id}\", Book)", ""),
+        ("x(id: i64) @get(\"/b/{ix}\", Book)", "there is no field `ix`"),
+        ("x(id: i64) @get(\"b\", Book)", "a path starts with `/`"),
+        ("x(id: i64) @get(\"/b c\", Book)", "`b c` in the path"),
+        ("x(id: i64) @get(\"/b/../c\", Book)", "`..` in the path"),
+        ("x(id: i64)", "a call has one of `@get"),
+        ("x(id: i64) @get(\"/b\") @post(\"/b\")", "a call has one of `@get"),
+        ("x(id: i64) @get()", "`@get` takes the path and the type of the answer"),
+        ("x(id: i64) @get(\"/b\", Shade)", "the answer: a value of `Shade` is no JSON"),
+        ("x(id: Shade) @get(\"/b\", Book)", "a value of `Shade` is no JSON"),
+        ("x(f: proc(a: i64) -> i64) @post(\"/b\", Book)", "a value of `proc(a: i64) -> i64` is no JSON"),
+        ("x(id: i64) @get(\"/b/{id}\", Book) @status(404)", "200 to 299"),
+        ("x(id: i64) @get(\"/b/{id}\", Book), y(no: i64) @get(\"/b/{no}\")", "`x` has the same method and the same path"),
+        ("x(id: i64) @get(\"/b/{id}\", Book), y(no: i64) @delete(\"/b/{no}\")", ""),
+        ("x(id: vec.Vec(i64)) @get(\"/b/{id}\", Book)", "is no part of a path"),
+        ("x(b: Book @body) @get(\"/b\", Book)", "have no body"),
+        ("x(b: Book @body, c: i64) @post(\"/b\", Book)", "it is the whole body"),
+        ("x(b: Book @body, c: i64 @query) @post(\"/b\", Book)", ""),
+        ("x(b: i64, c: i64 @rename(\"b\")) @post(\"/b\", Book)", "another field is called `b`"),
+        ("x(b: option.Option(i64) @default(3)) @get(\"/b\", Book)", "a `@default` is never used"),
+        ("x(id: i64 @default(5)) @get(\"/b/{id}\", Book)", "a `@default` is never used"),
+        ("x(id: i64 @query) @get(\"/b/{id}\", Book)", "it is in the path"),
+        ("x(id: i64, ghost h: 0 <= id) @get(\"/b\", Book)", "a `ghost` field is in no request"),
+        ("x(id: i64) @get(\"/b\", Book) where 0 <= id", ""),
+        // A client sends an empty list as no field at all, so the default would come instead of it.
+        ("x(l: vec.Vec(i64) @default(vec.new(i64))) @get(\"/b\", Book)", "in a query an empty list and one that is missing are the same"),
+        ("x(l: vec.Vec(i64) @default(vec.new(i64))) @post(\"/b\", Book)", ""),
+        ("x(l: vec.Vec(i64)) @get(\"/b\", Book)", ""),
+        ("route(id: i64) @get(\"/b\", Book)", "a function of its own with this name"),
+    ];
+    let bodies: Vec<String> = all.iter().map(|c| format!(": Own {{ {} }}", c.0)).collect();
+    let mut cases: Vec<(&str, &str, &str)> = bodies.iter().zip(&all).map(|(b, c)| (b.as_str(), "free, api", c.1)).collect();
+    cases.push((": Own { x(id: i64) @get(\"/b\") }", "api", "it has no `free`"));
+    cases.push(("(T: Own) : Own { x(v: T) @get(\"/b\") }", "api", "a type with parameters is no API"));
+    refusals("api", "std/api.vow", before, &cases);
+}
+
+#[test]
+fn what_soa_refuses() {
+    let many = |n: usize| format!("{{ t({}) }}", (0..n).map(|i| format!("f{i}: i64")).collect::<Vec<_>>().join(", "));
+    let (most, more) = (many(16), many(17));
+    let cases = [
+        (most.as_str(), "soa", ""),
+        (&more, "soa", "it has 17 fields"),
+        ("{ a(x: i64), b }", "soa", "one constructor"),
+        ("{ a }", "soa", "it has no field"),
+        ("= i64 where 0 <= self", "soa", "one constructor"),
+        ("{ a(x: i64) where 0 <= x }", "soa", "it has a condition"),
+        ("{ a(x: i64, ghost h: 0 <= x) }", "soa", "a `ghost` field"),
+        (": Own { a(x: i64, name: Str) }", "soa", "a `Str` has one owner"),
+        (": Own { a(x: i64) }", "soa", "a value of it has one owner"),
+        (": Own { a(v: vec.Vec(i64)) }", "soa", "a `vec.Vec(i64)` has one owner"),
+        ("(T: Type) { a(x: T) }", "soa", "a type with parameters"),
+        // Fields with the names of variables of the made code.
+        ("{ v(v: i64, i: i64, a: i64, x0: i64, q0: i64, len: i64, hi: i64, soa: i64) }", "soa", ""),
+    ];
+    refusals("soa", "std/soa.vow", "", &cases);
+}
+
 /// A name in an expression of the type means what it means outside, also when a field has it: in what the library makes, and an
 /// error in what another `derive` makes without care.
 #[test]
@@ -680,5 +764,102 @@ fn a_derive_does_not_reach_c() {
         let out = checked(&dir, &[("vow.pkg", package), ("w.vow", &w), ("use.vow", user)]);
         let good = if wants.is_empty() { out.status == Some(0) } else { out.stdout.contains("error[E1087]") && out.stdout.contains(wants) };
         assert!(good, "{value}: no {wants:?} in\n{}", out.stdout);
+    }
+}
+
+/// `wire.answer`: a page of another site can make a browser send a form here, or anything by `GET`. Nothing that changes something is called.
+#[test]
+fn pages_of_other_sites_call_nothing() {
+    let program = r#"import "std/api/wire.vow";
+type Shop : Own {
+  pay(id: i64, cents: i64 @query) @post("/pay/{id}", Str),
+  add(name: Str) @post("/add", Str),
+  show(id: i64) @get("/pay/{id}", Str),
+} derive (free, api)
+
+proc said(word: Str) -> api.Answer(Str) { std.print($"[{word}] "); api.Answer.ok(word) }
+
+proc ask(sites: Str, method: Str, target: Str, headers: Str, body: Str) {
+  let lines = text.to_vec(text.lines(headers));
+  let hs = for l in lines with hs: http.Headers = http.Headers.nil {
+    let at = option.or(text.find(l, ": ", 0), 0);
+    http.add(hs, text.slice(l, 0, at), text.slice(l, at + 2, Str.len(l)))
+  };
+  vec.free_all(lines, Str.drop);
+  Str.drop(headers);
+  let q = http.Request.mk(method, target, 1, hs, body);
+  let s = "";
+  let r = wire.answer_to(
+    sites, q,
+    proc(ref method, ref target, ref body) => Shop.route(
+      s, method, target, body,
+      pay = proc(ref s: Str, id: i64, cents: i64) => said($"paid {id} {cents}"),
+      add = proc(ref s: Str, name: Str) => said(name),
+      show = proc(ref s: Str, id: i64) => said($"shown {id}")
+    )
+  );
+  Str.drop(s);
+  Str.drop(sites);
+  http.drop_request(q);
+  match r {
+    none => std.print_line("none"),
+    some(r) => { let mk(status, headers, body) = r; http.drop_headers(headers); Str.drop(body); std.print_line($"{status}") },
+  }
+}
+
+proc main() {
+CALLS}
+"#;
+    let (pay, form) = ("/pay/7?cents=100000", "content-type: application/x-www-form-urlencoded");
+    // The sites that may ask, the method, the target, the headers, the body, and what comes of it.
+    type Ask<'a> = (&'a str, &'a str, &'a str, &'a [&'a str], &'a str, &'a str);
+    let cases: &[Ask] = &[
+        // The attack: the body says nothing, and the call needs none.
+        ("", "POST", pay, &["host: shop.example", "origin: http://evil.example", form], "a=b", "403"),
+        ("", "POST", pay, &["host: shop.example", "origin: http://evil.example"], "", "403"),
+        ("", "POST", pay, &["host: shop.example", "origin: null"], "", "403"),
+        ("", "POST", pay, &["host: shop.example", "sec-fetch-site: cross-site"], "", "403"),
+        ("", "POST", pay, &["host: shop.example", "sec-fetch-site: same-site", "origin: https://a.shop.example"], "", "403"),
+        ("", "POST", pay, &["host: shop.example", "origin: http://shop.example:81"], "", "403"),
+        ("", "POST", pay, &["host: shop.example", "origin: http://shop.example.evil.example"], "", "403"),
+        ("", "POST", pay, &["origin: http://"], "", "403"),
+        ("", "POST", pay, &["host: shop.example", "origin: http://shop.example", "origin: http://evil.example"], "", "403"),
+        ("", "PUT", pay, &["host: shop.example", "origin: http://evil.example"], "", "403"),
+        ("", "OPTIONS", pay, &["host: shop.example", "origin: http://evil.example"], "", "403"),
+        // Without an `origin`, as an old browser sends it.
+        ("", "POST", pay, &["host: shop.example", form], "a=b", "415"),
+        ("", "POST", pay, &["host: shop.example"], "a=b", "415"),
+        ("", "POST", pay, &["host: shop.example", "content-type: text/plain; x=application/json"], "{}", "415"),
+        ("", "GET", "/pay/7", &["host: shop.example", form], "a=b", "415"),
+        // Elsewhere the program goes on.
+        ("", "POST", "/other", &["host: shop.example", "origin: http://evil.example", form], "a=b", "none"),
+        // The pages of this server, programs, and pages that the program names.
+        ("", "POST", pay, &["host: shop.example", "origin: https://Shop.example"], "", "[paid 7 100000] 200"),
+        ("", "POST", pay, &["host: 127.0.0.1:9", "origin: https://shop.example", "sec-fetch-site: same-origin"], "", "[paid 7 100000] 200"),
+        ("", "POST", pay, &["host: shop.example"], "", "[paid 7 100000] 200"),
+        ("", "POST", "/add", &["Content-Type: Application/JSON; charset=utf-8"], "{\\\"name\\\":\\\"x\\\"}", "[x] 200"),
+        ("", "GET", "/pay/7", &["host: shop.example", "origin: http://evil.example", "sec-fetch-site: cross-site"], "", "[shown 7] 200"),
+        (
+            "https://b.example https://app.example",
+            "POST",
+            pay,
+            &["host: h", "origin: https://app.example", "sec-fetch-site: cross-site"],
+            "",
+            "[paid 7 100000] 200",
+        ),
+        ("https://b.example https://app.example", "POST", pay, &["host: h", "origin: http://app.example"], "", "403"),
+        ("https://b.example", "POST", pay, &["host: h", "origin: https://b.example", form], "a=b", "415"),
+    ];
+    let mut calls = String::new();
+    for (sites, method, target, headers, body, _) in cases {
+        calls += &format!("  ask(\"{sites}\", \"{method}\", \"{target}\", \"{}\", \"{body}\");\n", headers.join("\\n"));
+    }
+    let dir = TempDir::new("made-wire");
+    let out = vow_in(&dir, &[("use.vow", &program.replace("CALLS", &calls))], &["run", "use.vow"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    let found: Vec<&str> = out.stdout.lines().collect();
+    assert_eq!(found.len(), cases.len(), "{}", out.stdout);
+    for (found, case) in found.iter().zip(cases) {
+        assert_eq!(*found, case.5, "{case:?}");
     }
 }
