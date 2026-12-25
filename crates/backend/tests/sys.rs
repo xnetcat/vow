@@ -1009,8 +1009,8 @@ fn only_the_pages_that_are_discarded_change() {
         s.push(print(load64(int(at))));
     }
     // What was stored before is not known any more.
-    for i in 1..4 {
-        s.push(print(if_(eq(load64(int(words[i])), int(i as i64 + 10)), int(1), int(0), Ty::I64)));
+    for (i, word) in words.iter().enumerate().take(4).skip(1) {
+        s.push(print(if_(eq(load64(int(*word)), int(i as i64 + 10)), int(1), int(0), Ty::I64)));
     }
     for at in &words[1..4] {
         s.push(store64(int(*at), int(*at)));
