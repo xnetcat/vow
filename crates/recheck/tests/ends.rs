@@ -16,6 +16,7 @@ proc other() -> i64 { loop (i: i64 = 9) -> i64 { if i < 9 { break(i) } else { co
 proc server() -> i64 forever { loop () -> i64 forever { continue() } }
 proc call(f: proc(x: i64) -> i64) -> i64 ends { f(1) }
 type Tree : Own { leaf, node(left: Tree, x: i64) }
+extern \"C\" proc t.fire(n: c.long) = \"t\" \"fire\";
 ";
 
 #[derive(Clone)]
@@ -126,6 +127,7 @@ fn a_false_claim_is_refused() {
         "proc f(t: Tree) -> i64 { match t { leaf => 0, node(l, x) => f(Tree.node(l, x)) } }",
         "proc f(k: fun.Once(Unit, i64)) -> i64 { fun.run(Unit, i64, k, Unit.unit) }",
         "proc f(k: fun.Proc(Unit, i64)) -> i64 { fun.drop(Unit, i64, k); 0 }",
+        "proc f(n: i64) -> i64 { t.fire(n); n }",
         "rec { proc f(n: i64) -> i64 { g(n) } proc g(n: i64) -> i64 { f(n) } }",
     ];
     let only_forever = [

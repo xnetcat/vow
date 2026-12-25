@@ -18,6 +18,14 @@
 //! for (`x86par.rs`), so it is no deeper than that one would be here; what comes on top is the routine that runs a
 //! record, which is counted with each function that waits.
 //!
+//! # Functions of C
+//!
+//! Nobody knows how much stack a function of C takes, or how often it calls back. So a function that calls one has no bound,
+//! nor has one that calls it, and what C calls back is on top of that. A program that calls C leaves
+//! `main` on the stack that the system gave it, which is the one that C counts on.
+//!
+//! A library for C has no `main`: what its functions take comes on top of whatever the caller has used of its own stack.
+//!
 //! # What it is used for
 //!
 //! If the need of all threads is known, each gets as much, and `main` gets a stack of its own if the
@@ -28,13 +36,13 @@ use crate::mir::{Fun, Inst, RtFn};
 use crate::opt;
 use crate::x86par::Routine;
 use crate::BackendError;
-use vow_ir::{Expr, FuncId, Program};
+use vow_ir::{Expr, FuncId, ImportId, Program};
 
 /// What the runtime takes below a function that calls it: on Linux its routines use no more than they touch before they take a lock.
 pub(crate) const ROUTINES_X86: u64 = 4 << 10;
 pub(crate) const ROUTINES_ARM64: u64 = 16 << 10;
-/// On macOS they call functions of the system.
-pub(crate) const ROUTINES_MACOS: u64 = 64 << 10;
+/// On macOS, and in a library for C, they call functions of the system.
+pub(crate) const ROUTINES_SYSTEM: u64 = 64 << 10;
 
 /// The most that a stack is made for. A program that may need more gets the usual one.
 pub(crate) const MOST_MAIN: u64 = 64 << 30;
@@ -65,8 +73,12 @@ impl Nested<'_> {
         }
     }
 
-    pub(crate) fn need(&self, frames: &Frames, main: FuncId, routines: u64) -> StackUse {
-        StackUse::of(frames, main, &self.origin, self.by, routines)
+    pub(crate) fn need(&self, frames: &Frames, program: &Program, routines: u64) -> StackUse {
+        let mut need = StackUse::of(frames, program.main, &self.origin, self.by, routines);
+        if program.calls_c() {
+            need.leave_main(self.origin.get(program.main.0 as usize).map(|f| FuncId(*f)));
+        }
+        need
     }
 }
 
@@ -78,6 +90,8 @@ pub(crate) struct Made {
     calls: Vec<u32>,
     /// It may run the call of another thread while it waits.
     waits: bool,
+    /// It calls a function of C.
+    calls_c: bool,
 }
 
 /// What an emitter knows about all functions. The one behind those of the program runs the calls of
@@ -86,18 +100,24 @@ pub(crate) struct Frames {
     made: Vec<Option<Made>>,
     /// The bytes that the routines for vector loops take at most.
     pub(crate) kernels: u64,
+    /// In the graph, calls of the functions from this one on are calls of C (`foreign.rs`).
+    first_stub: usize,
 }
 
 impl Frames {
-    pub(crate) fn new(functions: usize) -> Frames {
-        Frames { made: vec![None; functions], kernels: 0 }
+    /// For a program with so many functions.
+    pub(crate) fn new(functions: usize, first_stub: usize) -> Frames {
+        Frames { made: vec![None; functions + 1], kernels: 0, first_stub }
     }
 
     /// Function `index` has this frame and the calls of `f`. One with two versions is added twice.
     pub(crate) fn add(&mut self, index: usize, frame: u64, f: &Fun) {
         let made = self.made[index].get_or_insert_with(Made::default);
         made.frame = made.frame.max(frame);
-        crate::middle::call_sites(f, |g| made.calls.push(g));
+        crate::middle::call_sites(f, |g| match (g as usize) < self.first_stub {
+            true => made.calls.push(g),
+            false => made.calls_c = true,
+        });
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
         made.waits |= insts().any(|i| matches!(i, Inst::Rt { f: RtFn::Thread(Routine::Await), .. }));
     }
@@ -113,6 +133,7 @@ impl Frames {
                     made.waits = true;
                 }
                 Called::Thread(_) => {}
+                Called::Import(k) => made.calls_c |= program.imports[k.0 as usize].c.is_some(),
             });
         }
         self.made[index] = Some(made);
@@ -122,7 +143,7 @@ impl Frames {
     pub(crate) fn add_run(&mut self, frame: u64, targets: &[FuncId]) {
         let calls = targets.iter().map(|f| f.0).collect();
         let last = self.made.len() - 1;
-        self.made[last] = Some(Made { frame, calls, waits: false });
+        self.made[last] = Some(Made { frame, calls, ..Made::default() });
     }
 }
 
@@ -135,6 +156,8 @@ pub enum Called {
     Beside(FuncId),
     /// By a thread of its own.
     Thread(FuncId),
+    /// A function of the host or of C.
+    Import(ImportId),
 }
 
 /// Every call in the body `e` of `me`, but those that are loops: of `me` in tail position.
@@ -158,7 +181,11 @@ pub fn calls(e: &Expr, me: FuncId, found: &mut dyn FnMut(Called)) {
                 args.iter().for_each(|a| walk(a, false, me, found));
                 found(Called::Thread(*func));
             }
-            Expr::CallImport { args, .. } | Expr::Prim { args, .. } | Expr::Ctor { args, .. } => {
+            Expr::CallImport { import, args } => {
+                args.iter().for_each(|a| walk(a, false, me, found));
+                found(Called::Import(*import));
+            }
+            Expr::Prim { args, .. } | Expr::Ctor { args, .. } => {
                 args.iter().for_each(|a| walk(a, false, me, found));
             }
             Expr::If { cond, then, els, .. } => {
@@ -199,6 +226,8 @@ pub struct Frame {
     pub next: Option<FuncId>,
     /// The functions that call each other with this one, if they do, by their numbers in the program that was given.
     pub circle: Vec<FuncId>,
+    /// It calls a function of C, which may take any amount.
+    pub calls_c: bool,
 }
 
 /// How much stack a finished program needs.
@@ -208,6 +237,8 @@ pub struct StackUse {
     pub main: Option<u64>,
     /// For any thread that the program starts, if it starts one.
     pub threads: Option<Option<u64>>,
+    /// What the runtime may take on top of the need of a frame.
+    pub runtime: u64,
     /// The functions that are left, in no particular order.
     pub frames: Vec<Frame>,
 }
@@ -229,6 +260,7 @@ impl StackUse {
         for group in opt::sccs(&succ) {
             let circle = group.len() > 1 || succ[group[0]].contains(&(group[0] as u32));
             let own = match circle {
+                _ if group.iter().any(|&i| made(i).calls_c) => None,
                 false => Some(cost(group[0])),
                 true => group.iter().try_fold(0u64, |sum, &i| sum.checked_add(cost(i).checked_mul(nested(i)?)?)),
             };
@@ -239,16 +271,39 @@ impl StackUse {
             let below = most.map_or(Some(0), need);
             let total = own.and_then(|o| o.checked_add(below?));
             let numbers: Vec<FuncId> = if circle { group.iter().filter_map(|&i| origins(i)).collect() } else { Vec::new() };
+            // The way ends at a call of C, unless something below has no bound for another reason.
+            let next = most.filter(|&g| own.is_some() || circle || need(g).is_none()).and_then(origins);
             for &i in &group {
-                let next = most.and_then(origins);
-                out[i] = Some(Frame { func: origins(i), bytes: made(i).frame, need: total, next, circle: numbers.clone() });
+                out[i] = Some(Frame {
+                    func: origins(i),
+                    bytes: made(i).frame,
+                    need: total,
+                    next,
+                    circle: numbers.clone(),
+                    calls_c: made(i).calls_c,
+                });
             }
         }
-        let with = |i: usize| out[i].as_ref().and_then(|f| f.need).and_then(|b| b.checked_add(routines + frames.kernels));
+        let runtime = routines + frames.kernels;
+        let with = |i: usize| out[i].as_ref().and_then(|f| f.need).and_then(|b| b.checked_add(runtime));
         let threads = frames.made[n - 1].is_some().then(|| with(n - 1));
         let main = with(main.0 as usize);
         let frames = out.into_iter().enumerate().filter(|(i, _)| frames.made[*i].is_some()).filter_map(|(_, f)| f).collect();
-        StackUse { main, threads, frames }
+        StackUse { main, threads, runtime, frames }
+    }
+
+    /// The stack of `main` stays the one that the system gave it: the program calls C, also if none of its code that is left does.
+    fn leave_main(&mut self, main: Option<FuncId>) {
+        if self.main.take().is_some() {
+            for f in self.frames.iter_mut().filter(|f| f.func == main) {
+                (f.need, f.next, f.calls_c) = (None, None, true);
+            }
+        }
+    }
+
+    /// The bytes that a function needs which C calls, `func` in the program that was given; `None`: no bound is known.
+    pub fn of_entry(&self, func: FuncId) -> Option<u64> {
+        self.frames.iter().find(|f| f.func == Some(func))?.need?.checked_add(self.runtime)
     }
 
     /// The bytes that the stack of `main` has to have, a number of whole pages; 0: as many as there are, because nobody knows or
@@ -272,11 +327,11 @@ mod tests {
     use super::*;
 
     fn frames(of: &[(u64, &[u32])]) -> Frames {
-        let made = |(frame, calls): &(u64, &[u32])| Some(Made { frame: *frame, calls: calls.to_vec(), waits: false });
+        let made = |(frame, calls): &(u64, &[u32])| Some(Made { frame: *frame, calls: calls.to_vec(), ..Made::default() });
         let mut made: Vec<Option<Made>> = of.iter().map(made).collect();
         // Nothing runs the calls of other threads.
         made.push(None);
-        Frames { made, kernels: 0 }
+        Frames { made, kernels: 0, first_stub: usize::MAX }
     }
 
     fn need(of: &[(u64, &[u32])], nested: &[u64]) -> Option<u64> {
@@ -305,6 +360,19 @@ mod tests {
     #[test]
     fn a_circle_that_is_not_reached_does_not_count() {
         assert_eq!(need(&[(16, &[]), (100, &[1])], &[]), Some(1016));
+    }
+
+    #[test]
+    fn what_calls_c_has_no_bound() {
+        // main calls 1 and 3; 1 calls C.
+        let mut f = frames(&[(16, &[1, 3]), (100, &[2]), (5000, &[]), (7, &[])]);
+        f.made[1].as_mut().unwrap().calls_c = true;
+        let s = StackUse::of(&f, FuncId(0), &[0, 1, 2, 3], &[], 1000);
+        assert_eq!((s.main, s.for_main()), (None, 0));
+        assert_eq!((s.of_entry(FuncId(1)), s.of_entry(FuncId(3))), (None, Some(1007)));
+        let frame = |i: u32| s.frames.iter().find(|f| f.func == Some(FuncId(i))).unwrap();
+        assert_eq!((frame(0).next, frame(0).calls_c), (Some(FuncId(1)), false));
+        assert_eq!((frame(1).next, frame(1).calls_c), (None, true));
     }
 
     #[test]

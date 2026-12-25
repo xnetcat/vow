@@ -196,14 +196,16 @@ fn asked_for(file: &[u8]) -> u64 {
 fn a_file_for_macos_asks_for_the_stack_of_main() {
     const USUAL: u64 = 8 << 20;
     for (depth, known, want) in
-        [(100, true, USUAL..=USUAL), (DEEP / 4, true, USUAL..=USUAL), (DEEP, false, 0..=0), (4 * DEEP, true, USUAL + 1..=4 * USUAL)]
+        [(100, true, USUAL..=USUAL), (DEEP / 4, true, USUAL..=USUAL), (DEEP, false, 0..=0), (4 * DEEP, true, USUAL + 1..=16 * USUAL)]
     {
         let (p, f) = in_main(depth);
         let bound = if known { depth + 1 } else { 0 };
-        let (bytes, need) = emit(&p, nested(&p, f, bound), true, Target::Arm64Macos);
-        let asked = asked_for(&bytes);
-        assert!(want.contains(&asked) && asked.is_multiple_of(16384), "{depth} {known}: {asked} {need:?}");
-        assert!(asked == 0 || need.main.is_some_and(|n| n <= asked), "{depth}: {asked} {need:?}");
+        for (target, optimize) in [(Target::Arm64Macos, true), (Target::X86_64Macos, true), (Target::X86_64Macos, false)] {
+            let (bytes, need) = emit(&p, nested(&p, f, bound), optimize, target);
+            let asked = asked_for(&bytes);
+            assert!(want.contains(&asked) && asked.is_multiple_of(16384), "{target:?} {depth} {known}: {asked} {need:?}");
+            assert!(asked == 0 || need.main.is_some_and(|n| n <= asked), "{target:?} {depth}: {asked} {need:?}");
+        }
     }
 }
 

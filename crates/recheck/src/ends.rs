@@ -12,10 +12,11 @@ use crate::err;
 use crate::machine::{Machine, R};
 use crate::termination;
 
-/// What a proc without a body says. The builtins that call or free a function that was stored run what nobody knows here.
+/// What a proc without a body says. The builtins that call or free a function that was stored run what nobody knows here,
+/// and so does a function of C, which may have kept a proc from an earlier call.
 pub(crate) fn of_extern(e: &ExternDecl) -> Ends {
     let stored = matches!(&*e.name, "fun.call" | "fun.run" | "fun.drop" | "fun.drop_once");
-    if e.link == Link::Builtin && stored {
+    if e.link == Link::Builtin && stored || matches!(e.link, Link::C(_)) {
         Ends::Unsaid
     } else {
         Ends::Always

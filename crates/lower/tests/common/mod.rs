@@ -119,6 +119,7 @@ const OPTS: Options = Options {
     deletes_itself: false,
     threads: false,
     nested: Vec::new(),
+    library: None,
 };
 
 /// The target whose programs run here.

@@ -1,5 +1,5 @@
 //! The diagnostic codes of the driver itself. `E4xxx` codes come from loading the files
-//! of a program (LANGUAGE.md 4.1) and from its packages (E4010 to E4049); the `E3xxx` codes here are about the chosen target;
+//! of a program (LANGUAGE.md 4.1) and from its packages (E4010 to E4069); the `E3xxx` codes here are about the chosen target;
 //! `E5050` is about what a program may reach, and `E5070` about what a test may in many orders of its threads.
 //! `E2700` and `E2701` are about the stack a program needs (`vow check --stack`).
 //! Codes are stable: never reuse or renumber one.
@@ -58,6 +58,16 @@ pub const E_PACKAGE_IMPORT_PATH: &str = "E4025";
 pub const E_LEAVES_PACKAGE: &str = "E4026";
 /// A declaration in a package file outside the package's names.
 pub const E_PACKAGE_DECL_NAME: &str = "E4027";
+/// An `extern "C"` in a file whose package does not say `ffi`.
+pub const E_FFI_NOT_ALLOWED: &str = "E4040";
+/// A dependency that calls C without `ffi` on its line.
+pub const E_FFI_DEPENDENCY: &str = "E4041";
+/// A library of C of which nothing says which file it is on the target.
+pub const E_NO_LIBRARY: &str = "E4046";
+/// `vow build --emit` of a program without an `export`.
+pub const E_NO_EXPORTS: &str = "E4050";
+/// `vow build --emit` of an `export` whose name cannot be one in C, or is that of another one there.
+pub const E_NAME_IN_C: &str = "E4051";
 /// A `test.` declaration that is not a `proc` returning `Bool`.
 pub const E_NOT_A_TEST: &str = "E4028";
 /// Fetching a git dependency failed.
@@ -112,4 +122,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_ORDERS_OUTSIDE, "a test for `vow test --schedules` that reaches the outside world"),
     (E_STACK_UNBOUNDED, "a thread whose stack has no bound, with `vow check --stack --most`"),
     (E_STACK_TOO_LARGE, "a thread that may need more stack than `vow check --stack --most` allows"),
+    (E_FFI_NOT_ALLOWED, "an `extern \"C\" proc` in a file without a package or in a package without the line `ffi`"),
+    (E_FFI_DEPENDENCY, "a dependency that calls C, without `ffi` in its `dep` line"),
+    (E_NO_LIBRARY, "a library of C without a file for the target, or with two"),
 ];

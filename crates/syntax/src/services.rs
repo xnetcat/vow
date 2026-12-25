@@ -468,7 +468,7 @@ pub(crate) fn expand(d: &mut Decl, env: &Env, diags: &mut Vec<Diag>) -> Vec<(Str
             Vec::new()
         }
         // `declare` takes these.
-        Decl::Service { .. } => Vec::new(),
+        Decl::Service { .. } | Decl::Foreign { .. } => Vec::new(),
     }
 }
 

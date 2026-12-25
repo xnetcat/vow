@@ -86,7 +86,7 @@ impl View {
     }
 
     /// The declaration of the global `name` for a use in the file `from`. `f.unfold` is declared
-    /// with `f`.
+    /// with `f`, and `p.Result` with the function `p` of C.
     pub fn global(&self, from: usize, name: &str) -> Option<Target> {
         let find = |name: &str| {
             let mut unsure = None;
@@ -100,9 +100,53 @@ impl View {
             }
             unsure
         };
-        find(name).or_else(|| {
-            let f = find(name.strip_suffix(vow_core::builtins::UNFOLD_SUFFIX)?)?;
-            matches!(self.site(f)?.kind, SiteKind::Fn | SiteKind::Derived { .. }).then_some(f)
+        find(name)
+            .or_else(|| {
+                let f = find(name.strip_suffix(vow_core::builtins::UNFOLD_SUFFIX)?)?;
+                matches!(self.site(f)?.kind, SiteKind::Fn | SiteKind::Derived { .. }).then_some(f)
+            })
+            .or_else(|| {
+                let ty = name.strip_suffix(vow_syntax::GOT).and_then(|n| n.strip_suffix('.')).unwrap_or(name);
+                self.of_c(find(ty.strip_suffix(vow_syntax::RESULT)?.strip_suffix('.')?)?)
+            })
+    }
+
+    /// `target` if it is a function of C.
+    fn of_c(&self, target: Target) -> Option<Target> {
+        let Target::Site(f, s) = target else { return None };
+        let names = &self.files[f].names;
+        (names.sites[s].kind == SiteKind::Proc && names.is_c(names.sites[s].item)).then_some(target)
+    }
+
+    /// The function of C that gives what `part` of `u` in file `from` names and no text declares: the constructor `got`
+    /// of its results, and their field `result`.
+    pub fn results_of(&self, from: usize, u: &Use, part: usize, types: &Types) -> Option<Target> {
+        let last = u.parts.len() - 1;
+        let name = &self.files[from].names.text[u.parts[part].clone()];
+        let of = match u.kind {
+            UseKind::Constructor if name == vow_syntax::GOT => types.of_arm(&u.at(), name),
+            _ if name != vow_syntax::RETURNED => return None,
+            UseKind::Path { .. } if part > 0 => types.of_field(&u.at(), last - part),
+            UseKind::Field => types.of_field_after(&u.at()),
+            UseKind::Changed { whole, .. } => types.of_changed(whole),
+            _ => return None,
+        };
+        of.iter().find_map(|t| self.of_c(self.global(from, t.strip_suffix(vow_syntax::RESULT)?.strip_suffix('.')?)?))
+    }
+
+    /// Whether only the types tell what `found` in file `from` refers to: it can mean several things, or it is a field
+    /// `result`, which the results of C have without a declaration.
+    pub fn is_open(&self, from: usize, found: &Reference) -> bool {
+        let field = || found.targets.iter().any(|t| self.binder(*t).is_some_and(|b| b.role.is_field()));
+        found.targets.len() > 1 || self.files[from].names.text[found.at.clone()] == *vow_syntax::RETURNED && field()
+    }
+
+    /// The function of C whose results are the type `data`: its file and its site.
+    pub fn giver(&self, data: &str) -> Option<(usize, usize)> {
+        let name = data.strip_suffix(vow_syntax::RESULT)?.strip_suffix('.')?;
+        (0..self.files.len()).find_map(|f| match self.of_c(Target::Site(f, self.files[f].names.declared_index(name)?))? {
+            Target::Site(f, s) => Some((f, s)),
+            Target::Binder(..) => None,
         })
     }
 
@@ -119,6 +163,15 @@ impl View {
         let mut out = Vec::new();
         for f in self.visible(from) {
             let names = &self.files[f].names;
+            // The results of a function of C, whose type no text declares.
+            for (b, of) in names.binders.iter().enumerate().filter(|(_, b)| kind != &UseKind::Constructor && b.name == name) {
+                let Role::Result(item) = of.role else { continue };
+                let Some((proc, _)) = &names.items[item].name else { continue };
+                let meant = |t: &Name| t.strip_suffix(vow_syntax::RESULT).and_then(|t| t.strip_suffix('.')) == Some(proc);
+                if types.is_empty() || types.iter().any(meant) {
+                    out.push(Target::Binder(f, b));
+                }
+            }
             for (i, s) in names.sites.iter().enumerate().filter(|(_, s)| s.kind == SiteKind::Constructor) {
                 let Some((ty, ctor)) = s.name.rsplit_once('.') else { continue };
                 if !types.is_empty() && types.iter().all(|t| **t != *ty) {
@@ -178,7 +231,7 @@ impl View {
                 let whole = self.whole(from, &u.path, variable.is_some());
                 if let Some(g) = whole {
                     let site = self.site(g);
-                    let own = last + 1 - usize::from(site.is_some_and(|s| s.name != u.path));
+                    let own = site.map_or(last + 1, |s| s.name.split('.').count().min(last + 1));
                     if last > 0 && site.is_some_and(|s| s.kind.is_member()) {
                         owner(&mut out);
                         out.push(one(u.parts[last].clone(), g));
