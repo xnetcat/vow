@@ -1603,7 +1603,7 @@ fn simd.u8x16.no_byte_before(
 }
 
 // Lane `j` of the mask that says where the 32 bytes from `i` on are `b`.
-fn simd32.u8x32.eq_byte(
+fn simd.u8x32.eq_byte(
   ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i <= Str.len(s) - 32, ghost b: i64,
   ghost byte: 0 <= b && b < 256, ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < 32
 ) -> Eq(
@@ -1628,7 +1628,7 @@ fn simd32.u8x32.eq_byte(
 }
 
 // If no bit is 1, `b` is none of the 32 bytes.
-fn simd32.u8x32.no_byte(
+fn simd.u8x32.no_byte(
   ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i <= Str.len(s) - 32, ghost b: i64,
   ghost byte: 0 <= b && b < 256,
   ghost no: simd32.u8x32.bits(
@@ -1636,7 +1636,7 @@ fn simd32.u8x32.no_byte(
   ) == 0,
   ghost j: i64, ghost lo2: i <= j, ghost hi2: j < i + 32
 ) -> Eq(Bool, Str.at(s, j) == b, false) {
-  ghost let is = simd32.u8x32.eq_byte(s, i, lo, hi, b, byte, j - i);
+  ghost let is = simd.u8x32.eq_byte(s, i, lo, hi, b, byte, j - i);
   ghost let no = simd.none(
     simd.Ints.u8x32, simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b)),
     no, j - i
@@ -1645,7 +1645,7 @@ fn simd32.u8x32.no_byte(
 }
 
 // Else the lowest one is at the first `b`.
-fn simd32.u8x32.first_byte(
+fn simd.u8x32.first_byte(
   ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i <= Str.len(s) - 32, ghost b: i64,
   ghost byte: 0 <= b && b < 256,
   ghost some: simd32.u8x32.bits(
@@ -1678,7 +1678,7 @@ fn simd32.u8x32.first_byte(
     simd.Ints.u8x32, simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b)),
     some
   );
-  ghost let same = simd32.u8x32.eq_byte(
+  ghost let same = simd.u8x32.eq_byte(
     s, i, lo, hi, b, byte,
     i64.ctz(
       simd32.u8x32.bits(simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b)))
@@ -1688,7 +1688,7 @@ fn simd32.u8x32.first_byte(
   auto
 }
 
-fn simd32.u8x32.no_byte_before(
+fn simd.u8x32.no_byte_before(
   ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i <= Str.len(s) - 32, ghost b: i64,
   ghost byte: 0 <= b && b < 256,
   ghost some: simd32.u8x32.bits(
@@ -1710,7 +1710,7 @@ fn simd32.u8x32.no_byte_before(
     simd.Ints.u8x32, simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b)),
     some
   );
-  ghost let is = simd32.u8x32.eq_byte(s, i, lo, hi, b, byte, j - i);
+  ghost let is = simd.u8x32.eq_byte(s, i, lo, hi, b, byte, j - i);
   ghost let no = simd.before_first(
     simd.Ints.u8x32, simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b)),
     j - i
