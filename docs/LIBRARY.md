@@ -182,10 +182,39 @@ insertion) does not depend on the hash; only a program that prints a hash, the i
 of the secret gives output that differs from run to run, and that gives the secret away.
 
 *What is proved* is that no access is out of bounds, that everything is freed exactly once, that every
-function ends, and that a key that is found is the one that was looked for. That a key
-that is in the map is found is tested (against a model, with keys that collide and that wrap
-around the end of the index), not proved. A map holds at most 3221225472 keys; one more ends the
-program like running out of memory.
+function ends, and that a key that is found is the one that was looked for. A map holds at most 3221225472
+keys; one more ends the program like running out of memory.
+
+`std/laws/map.vow` and `std/laws/intmap.vow` prove that a key that is put in is found with its value until it is
+taken out, and that no change of one key changes another, for programs that prove something about their own maps:
+
+| Law | What it says |
+|---|---|
+| `intmap.new_right(V)`, `intmap.set_right(right, k, v)` | `intmap.Right(V, m)`: `m` was made by the library. A loop that builds a map takes it along as a ghost. |
+| `intmap.get_set(right, k, v, other)` | `get(set(m, k, v), k, other)` is `v`. |
+| `intmap.get_set_other(right, k, v, k2, other)` | For another key `k2`, `get` gives what it gave before. |
+| `intmap.set_put`, `update_put`, `insert_fresh`, `insert_replaced` | `intmap.Put(V, m, k, v, u)`: `u` is `m` with `v` at `k`. |
+| `intmap.remove_missing`, `remove_removed` | `intmap.Cut(V, m, k, u)`: `u` is `m` without `k`. |
+| `intmap.get_put(put, other)`, `get_put_other(put, k2, other)`, and with `cut` | What `get` finds in `u`. `look_..` and `has_..` say it of `look` and `has`, `len_..` how many keys there are, and `put_right` and `cut_right` that `u` is right again. |
+
+They are proofs only and cost nothing at run time.
+
+```vow
+import "std/intmap.vow";
+import "std/laws/intmap.vow";
+
+fn both(ghost m: intmap.Map(i64), ghost a: i64, ghost b: i64, ghost right: intmap.Right(i64, m))
+  -> intmap.get(intmap.set(intmap.set(m, a, 1), b, 2), a, 0) == 1
+  where intmap.len(m) < 1000, a != b {
+  ghost let len = intmap.len_put(intmap.set_put(right, a, 1));
+  ghost let old = intmap.get_set(right, a, 1, 0);
+  ghost let same = intmap.get_set_other(intmap.set_right(right, a, 1), b, 2, a, 0);
+  auto
+}
+```
+
+`crates/cli/tests/std/map.vow` proves with them that a loop counts how often each number is in a vector. Not proved: `change`,
+and that `fold` goes through every key once.
 
 ### What `derive` uses
 
