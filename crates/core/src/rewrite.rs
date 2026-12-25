@@ -77,7 +77,7 @@ pub struct New {
     pub new: Vec<Span>,
 }
 
-/// The arm `name => body` for the rest of the values, whose name is at `at`.
+/// The arm `name => body` at `at`, which stands for the rest of the constructors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Other {
     pub at: Span,
@@ -362,6 +362,25 @@ mod tests {
         let mut around = Change::default();
         around.after(7, 0, vec!["]".into()]).before(0, 0, vec!["[".into()]);
         assert_eq!(run(src, &[&both, &around]).as_deref(), Some("[(a[i][j])]"));
+    }
+
+    #[test]
+    fn a_new_value_is_what_the_kernel_says() {
+        let src = "l with { n = f(items, l.n) }";
+        let (value, new) = (span(src, "l"), span(src, "f(items, l.n)"));
+        let of = Rc::new(New { at: whole(src), value, name: "old".into(), always: false, new: vec![new] });
+        let mut change = Change::default();
+        change.replace(0, src.len() as u32, 0, vec![Piece::New(of.clone())]);
+        change.replace(new.end - 4, new.end - 1, 0, vec![Piece::Field(of.clone(), "n".into())]);
+        let found = |said: &'static str| apply(src, whole(src), &[&change], &|_, _| Some(said.to_string()));
+        // The field `items` of the pattern would hide the variable that the new value uses.
+        let parts = found("parts\nl\tL.l(\titems\tn 0\t_ auto").expect("a text");
+        assert_eq!(parts, "match l { l(items1, n, _) => L.l(items1, f(items, n), auto) }");
+        assert_eq!(found("place\nl\tL.l(\titems\tn 0").as_deref(), Some("L.l(l.items, f(items, l.n))"));
+        assert_eq!(found("value\nl\tL.l(\titems\tn 0").as_deref(), Some("{ let old = l; L.l(old.items, f(items, old.n)) }"));
+        // What it does not say is no text, and neither is a new value that is not there.
+        assert_eq!(found("place"), None);
+        assert_eq!(found("place\nl\tL.l(\tn 7"), None);
     }
 
     #[test]

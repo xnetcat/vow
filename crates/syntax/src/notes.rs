@@ -8,6 +8,7 @@
 use crate::ast::*;
 use crate::long;
 use crate::short;
+use crate::shorter;
 use vow_core::builtins::{
     BOOL, FLOAT_PUSH, INDEXED, IO_PRINT_STR, REFINED, REFINED_VALUE, SPECIAL_EQ, STD_APPEND, STD_EQ_BOOL, STD_PRINT, STD_PUSH_I64,
     STD_SHOW_BOOL, STR_CONCAT,
@@ -20,8 +21,8 @@ use vow_core::Span;
 pub enum Wanted {
     #[default]
     Nothing,
-    /// Long forms that have a short one: conditions, `where`, `a[i]`, texts, `print` and procs
-    /// without a result.
+    /// Long forms that have a short one: conditions, `where`, `a[i]`, `for`, `with`, texts, `print` and
+    /// procs without a result.
     Forms,
     /// First arguments that follow from the others.
     Arguments,
@@ -157,7 +158,7 @@ impl Notes<'_> {
     }
 
     /// Whether the declaration uses `name` within `span` more often than where it is declared.
-    fn is_used(&self, name: &str, span: Span) -> bool {
+    pub fn is_used(&self, name: &str, span: Span) -> bool {
         let text = self.of(span);
         let whole = |at: &usize| {
             let (before, after) = (text[..*at].chars().next_back(), text[at + name.len()..].chars().next());
@@ -240,7 +241,7 @@ impl Notes<'_> {
     }
 
     /// ` where c, name: c` for `facts`. A name that is `used` nowhere is left out.
-    fn wheres(&self, facts: &[Fact], used: impl Fn(&str) -> bool) -> Vec<Piece> {
+    pub fn wheres(&self, facts: &[Fact], used: impl Fn(&str) -> bool) -> Vec<Piece> {
         let mut out = Vec::new();
         for (i, (name, ty, _)) in facts.iter().enumerate() {
             out.push(if i == 0 { " where ".into() } else { ", ".into() });
@@ -875,7 +876,19 @@ impl Notes<'_> {
         }
     }
 
-    /// Adds what [`Notes::short_form`] gave.
+    /// The `for` that the `loop` at `span` is, to be added when the changes of its parts are.
+    pub fn counted(&mut self, vars: &[LoopVar], ret: &Expr, body: &Expr, span: Span) -> Option<Change> {
+        let looked = self.short() && self.starts_with(span, "loop");
+        looked.then(|| shorter::rounds(self, vars, ret, body, span)).flatten()
+    }
+
+    /// The call `e` with `args` of a constructor with the fields `names`, of which the first `skipped` follow from the others.
+    pub fn copied(&mut self, args: &[Expr], names: &[String], skipped: usize, span: Span, local: &dyn Fn(&str) -> bool) {
+        let change = if self.short() { shorter::with(self, args, names, skipped, span, local) } else { None };
+        self.written_out(change);
+    }
+
+    /// Adds what [`Notes::short_form`], [`Notes::rest`] or [`Notes::counted`] gave.
     pub fn written_out(&mut self, change: Option<Change>) {
         change.into_iter().for_each(|c| self.add(c));
     }

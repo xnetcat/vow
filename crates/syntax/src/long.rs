@@ -13,7 +13,7 @@ use vow_core::Span;
 
 /// Where the value of a round stands.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum End {
+pub enum End {
     /// At the end of a block.
     Block,
     /// Alone, after a `=>`.
@@ -27,7 +27,7 @@ fn is_empty(s: Span) -> bool {
 }
 
 /// The ends of the body `e` of a `for`, each once: a pattern can put an arm in several places.
-fn ends<'e>(e: &'e Expr, at: End, out: &mut Vec<(&'e Expr, End)>) {
+pub fn ends<'e>(e: &'e Expr, at: End, out: &mut Vec<(&'e Expr, End)>) {
     match &e.kind {
         ExprKind::Block(b) => ends(&b.tail, End::Block, out),
         ExprKind::If { then_, else_, .. } => {

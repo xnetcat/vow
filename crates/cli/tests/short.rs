@@ -1016,8 +1016,8 @@ fn constants() {
         r#"import "std/vec.vow";
 import "std/float.vow";
 type Planet : Own { planet(name: Str, moons: i64) }
-type Shape { dot, box(w: f64, h: f64), named(p: Point) }
 type Point { point(x: i64, y: i64) }
+type Shape { dot, box(w: f64, h: f64), named(p: Point) }
 type Small = i64 where self < 10
 type L : Own { nil, cons(h: Str, t: L) }
 const LIMIT: i64 = 4 * 1024;
@@ -1036,7 +1036,7 @@ const CHAINS: vec.Table(L, _) = [L.nil, L.cons("xyz", L.nil)];
 const NOTHING: vec.Table(Str, _) = [];
 fn total(ref v: vec.Vec(i64)) -> i64 { vec.fold(v, 0, fn(s, ref x) => s + x) }
 fn size(ref l: L) -> i64 { match l { nil => 0, cons(h, t) => Str.len(h) + 10 * size(t) } }
-fn area(s: Shape) -> f64 { match s { dot => 0.0, box(w, h) => w *. h, named(p) => i64.to_f64(p.x * p.y) } }
+fn area(s: Shape) -> f64 { match s { dot => 0.0, box(w, h) => w *. h, named(p) => f64.from_i64(p.x * p.y) } }
 fn low(i: i64) -> i64 where i in 0..LIMIT { i }
 fn nth(i: i64) -> i64 where i in 0..5 { PRIMES[i] }
 proc add(i: i64) -> i64 { PRIMES[0] + i }
@@ -1079,8 +1079,8 @@ fn a_table_is_what_its_functions_make() {
         );
     }
     prints(
-        "import \"std/vec.vow\";\nproc main() {\n  let t = vec.table_join(1, 2, vec.table_one(4), vec.table_join(1, 1, vec.table_one(5), vec.table_one(6)));\n  \
-         for x in t { print_line(x); }\n  vec.drop(t);\n  let sized(v) = vec.append(vec.push(vec.new(), \"a\"), vec.push(vec.new(), \"b\"));\n  \
+        "import \"std/vec.vow\";\nproc main() {\n  let t = vec.table_join(vec.table_one(4), vec.table_join(vec.table_one(5), vec.table_one(6)));\n  \
+         for x in t { print_line(x); }\n  vec.drop(t);\n  let sized(v) = vec.append(vec.push(vec.new(Str), \"a\"), vec.push(vec.new(Str), \"b\"));\n  \
          for x in v { print_line(x); }\n  vec.free_all(v, fn(s) => Str.drop(s));\n}\n",
         "4\n5\n6\na\nb\n",
     );
@@ -1105,7 +1105,7 @@ fn wrong_constants() {
             ("fn f() -> i64 { T[2] }", "E2035", "2 < vec.len(i64, T)"),
             ("fn f(i: i64) -> i64 where 0 <= i { T[i] }", "E2035", "vec.len(i64, T) == 2"),
             ("fn f() -> i64 { T() }", "E1007", "`T` is not a function: expected `T`, found `T()`"),
-            ("fn f() -> i64 { H.size }", "E2055", "`P` has no field `size`"),
+            ("fn f() -> i64 { H.size }", "E2053", "`P` has no field `size`"),
             ("fn f() -> i64 { T.len() }", "E1007", "there are no methods"),
             ("const U: vec.Table(i64, 3) = [1, 2];", "E0127", "expected 3 elements in the list, as its type says, found 2"),
             ("const U: vec.Vec(i64) = [1, 2];", "E0127", "expected the type `vec.Table(T, 2)` for a list of 2 elements"),

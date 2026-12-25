@@ -58,11 +58,16 @@ pub(crate) fn is_named_first(ctx: &Ctx, t: &Term) -> bool {
     ctx.names.iter().rev().nth(*idx as usize).is_some_and(|n| &**n == FIRST)
 }
 
-/// The match `t` on `scrut` as `let name = scrut; match name { .. }`.
+/// The match `t` on `scrut` as `let name = scrut; match name { .. }`, whose arms have the equation that each has in a match on a
+/// variable.
 pub(crate) fn named_first(t: &Term, scrut: &TermRef, name: &Name, span: Span) -> TermRef {
     let mut body = map_free(&mk(t.clone()), 0, &|v| v.saturating_add(1));
-    if let Term::Match { scrut, .. } = Rc::make_mut(&mut body) {
+    if let Term::Match { scrut, eq_name, arms, .. } = Rc::make_mut(&mut body) {
         *scrut = mk(Term::Var { idx: 0, span: scrut.span() });
+        if eq_name.is_none() {
+            *eq_name = Some("_".into());
+            arms.iter_mut().for_each(|a| a.body = map_free(&a.body, 0, &|v| v.saturating_add(1)));
+        }
     }
     mk(Term::Let { mult: Mult::Many, name: name.clone(), ty: None, val: scrut.clone(), body, run: Run::Here, span })
 }

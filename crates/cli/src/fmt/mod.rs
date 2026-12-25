@@ -1055,7 +1055,9 @@ pub fn format_file(path: &str, src: &str) -> Result<String, FormatError> {
 /// [`format_file`] with a short form wherever it leaves the program the same ([`light`]). The file
 /// has to check.
 pub fn format_light(path: &str, src: &str) -> Result<String, FormatError> {
-    format(&light::lighten(path, &implied::shorten(path, src, &|_| None)?, &|_| None)?)
+    let light = light::lighten(path, &implied::shorten(path, src, &|_| None)?, &|_| None)?;
+    // The end of a round that a `for` leaves out can be all that an `else` had.
+    format(&implied::shorten(path, &light, &|_| None)?)
 }
 
 /// [`format_file`], with the texts of the files that are `open`.

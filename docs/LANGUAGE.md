@@ -2180,17 +2180,21 @@ the result must parse to the same program with the same comments, or nothing is 
 long forms (3.7) stay as they are written.
 
 `--light` also writes a short form wherever the program stays the same: conditions, `where`, `a[i]`,
-`a == b`, arguments that follow, texts with values, `print`, procs without a result. It does not turn a
-`loop` into a `for` or a call of a constructor into a `with`. The file has to check. Each
+`a == b`, arguments that follow, texts with values, `print`, procs without a result. A `loop` that counts from `lo` by one while `i < hi`,
+with `where lo <= i` and at most one other value, becomes `for i in lo..hi`, and a call of a constructor that takes a field over from another value, as
+`P.p(p.x, 3)` does, becomes `p with { y = 3 }`. The file has to check. Each
 change is kept only if the core term of its declaration has the same hash as before, so what a program
-means and what is cached of it do not change. A long form with a comment inside stays.
+means and what is cached of it do not change: a loop stays that computes its end in every round (`i < vec.len(v)`), as a `for` does it once. A long
+form with a comment inside stays, and so do a loop that is a `for` over elements or with `..=`, and a `match` that is a `with` of an owned value.
 
 ### `vow expand`
 
 Prints what the file does not say itself, in its order. In the layout of `vow fmt`: the declarations that each `derive` stands
 for (5.8), and each declaration that uses short forms (3.7), without its comments and with every argument that the checkers and
 the backends see. A name in a text that is hidden there by a later variable gets a number after it, which the comment above the
-declaration says. A `for`, a `with` and the name of a last arm (`other =>`) stay as they are written, and so does a value that goes into a refinement type (5.11). And as comments the parameters that each `needs` adds (5.10) and what each `?` does with a failure (6.9), such as
+declaration says. A `for` is its `loop`, a `with` the call of the constructor, a last arm `other => ..` the arms that it stands for, and a value that goes into
+a refinement type (5.11) has its `Month.of(.., auto)`. Such a form stays where its long form would not be the same program: where a variable hides a
+name that it needs, as in `for i in 0..=n { let n = i; .. }`, in a `with` with a `?` in a new value, and beside patterns in patterns. And as comments the parameters that each `needs` adds (5.10) and what each `?` does with a failure (6.9), such as
 
 ```text
 // `?` at prog.vow:10:27

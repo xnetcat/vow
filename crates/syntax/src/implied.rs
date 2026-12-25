@@ -39,7 +39,7 @@
 
 use crate::ast::*;
 use crate::codes;
-use crate::notes::Notes;
+use crate::notes::{Notes, Wanted};
 use crate::par;
 use crate::parser::{self, MAX_NESTING};
 use crate::patterns;
@@ -704,6 +704,18 @@ impl Completer<'_> {
         first
     }
 
+    /// The call at `span` of `path` with `args`, for `vow fmt --light`: a constructor that takes fields of another value.
+    fn copied(&mut self, path: &str, args: &[Expr], i: Implied, span: Span) {
+        if self.notes.wanted != Wanted::Forms || self.local(path).is_some() {
+            return;
+        }
+        if let Some(GlobalKind::Ctor { .. }) = self.globals.visible_kind(path, self.vis) {
+            let names = self.globals.names(path, self.vis).unwrap_or_default();
+            let local = |n: &str| self.locals.iter().any(|l| l.name == n);
+            self.notes.copied(args, &names, i.first as usize, span, &local);
+        }
+    }
+
     /// Compares the names in the first argument list of a call of `callee`, whose arguments start
     /// at the place `first`, with the declaration, and takes them away.
     fn argument_names(&mut self, callee: &Expr, groups: &mut [ArgGroup], first: usize) {
@@ -878,6 +890,7 @@ impl Completer<'_> {
             ExprKind::Str(bytes) => self.notes.string(span, bytes),
             ExprKind::Condition(e) | ExprKind::Holds(e) => self.expr(e),
             ExprKind::Loop { vars, ret, body } => {
+                let short = self.notes.counted(vars, ret, body, span);
                 for v in vars.iter_mut() {
                     self.expr(&mut v.init);
                 }
@@ -914,6 +927,7 @@ impl Completer<'_> {
                 self.loops.pop();
                 self.written.pop();
                 self.locals.truncate(mark);
+                self.notes.written_out(short);
             }
             ExprKind::Continue { args, names } => {
                 for a in args.iter_mut() {
@@ -971,6 +985,9 @@ impl Completer<'_> {
                 }
                 let named = groups.iter().any(|g| !g.names.is_empty());
                 self.argument_names(callee, groups, first);
+                if let (ExprKind::Name(path), [g]) = (&callee.kind, groups.as_slice()) {
+                    self.copied(path, &g.args, i, span);
+                }
                 if !named {
                     self.notes.call(e, &|n| self.locals.iter().all(|l| l.name != n));
                 }
