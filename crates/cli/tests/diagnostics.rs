@@ -64,6 +64,9 @@ fn a_field_of_a_new_value_says_to_name_the_value() {
             "hint: bind the value before the `.` with `let` first, and free it when the part is not needed any more",
         ]
     );
+    // In a pattern that is written it is a variable like others.
+    let d = diags("type P : Own { p(name: Str) }\nfn f(x: P) -> i64 { match x { p(name) => 0 } }\n");
+    assert_eq!(d[0], "2:31: error[E2503]: `name` is never consumed");
 }
 
 #[test]
