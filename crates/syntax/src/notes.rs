@@ -6,6 +6,7 @@
 //! here never decides what a program means.
 
 use crate::ast::*;
+use crate::long;
 use crate::short;
 use vow_core::builtins::{
     BOOL, FLOAT_PUSH, INDEXED, IO_PRINT_STR, REFINED, REFINED_VALUE, SPECIAL_EQ, STD_APPEND, STD_EQ_BOOL, STD_PRINT, STD_PUSH_I64,
@@ -41,7 +42,15 @@ pub(crate) struct Noted {
 impl Noted {
     /// To note things in the text `src`.
     pub fn at<'a>(&'a mut self, src: &'a str) -> Notes<'a> {
-        Notes { src, wanted: self.wanted, written: &mut self.written, changes: &mut self.changes, item: Span::NONE, lines: Vec::new() }
+        Notes {
+            src,
+            wanted: self.wanted,
+            written: &mut self.written,
+            changes: &mut self.changes,
+            item: Span::NONE,
+            lines: Vec::new(),
+            invented: Vec::new(),
+        }
     }
 }
 
@@ -56,6 +65,8 @@ pub(crate) struct Notes<'a> {
     pub item: Span,
     /// The texts with values that `print_line` added a line feed to.
     lines: Vec<Span>,
+    /// The variables that long forms have got.
+    invented: Vec<String>,
 }
 
 /// A condition as a ghost parameter: its name, its type and all of it.
@@ -131,7 +142,7 @@ impl Notes<'_> {
         self.src.get(start as usize..end as usize).unwrap_or("")
     }
 
-    fn of(&self, span: Span) -> &str {
+    pub fn of(&self, span: Span) -> &str {
         self.text(span.start, span.end)
     }
 
@@ -790,23 +801,29 @@ impl Notes<'_> {
     }
 
     /// `like`, with a number if something in the declaration has that name.
-    fn unused(&self, like: &str) -> String {
+    pub fn unused(&mut self, like: &str) -> String {
         let text = self.src;
         let used = |n: &str| {
             text.match_indices(n).any(|(at, _)| !text[at + n.len()..].starts_with(Self::is_word) && !text[..at].ends_with(Self::is_word))
         };
         let numbered = (1..).map(|i| format!("{like}{i}"));
-        std::iter::once(like.to_string()).chain(numbered).find(|n| !used(n)).unwrap_or_default()
+        let free = |n: &String| !used(n) && !self.invented.contains(n);
+        let name = std::iter::once(like.to_string()).chain(numbered).find(free).unwrap_or_default();
+        self.invented.push(name.clone());
+        name
     }
 
-    /// What the short form `s` is in full. It is added when the changes of its parts are.
-    pub fn short_form(&self, s: &Short) -> Option<Change> {
+    /// What the short form `s` at `span` is in full. It is added when the changes of its parts are. `local` and `global`
+    /// say what a name is around it.
+    pub fn short_form(&mut self, s: &Short, span: Span, local: &dyn Fn(&str) -> bool, global: &dyn Fn(&str) -> bool) -> Option<Change> {
         if !self.full() {
             return None;
         }
         let mut change = Change::default();
         match s {
-            Short::Rest { .. } | Short::With { .. } | Short::For(_) => return None,
+            Short::For(f) => return long::rounds(self, f, span, local, global),
+            Short::With { value, fields } => return long::with(self, value, fields, span, local, global),
+            Short::Rest { .. } => return None,
             Short::In { value, within, .. } => {
                 let (file, from) = (value.span.file, value.span.start);
                 let to = match within {
@@ -847,6 +864,15 @@ impl Notes<'_> {
             }
         }
         Some(change)
+    }
+
+    /// The same for a match whose last arm has a name for the value.
+    pub fn rest(&mut self, m: &Match, span: Span, global: &dyn Fn(&str) -> bool) -> Option<Change> {
+        if self.full() {
+            long::rest(self, m, span, global)
+        } else {
+            None
+        }
     }
 
     /// Adds what [`Notes::short_form`] gave.

@@ -18,6 +18,7 @@ mod hoist;
 mod implied;
 mod lexer;
 mod lines;
+mod long;
 mod notes;
 mod par;
 mod parser;

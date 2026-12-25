@@ -17,7 +17,8 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use vow_core::builtins::{BOOL, I64};
-use vow_core::{Arm, DataDecl, Diag, Mult, Name, Param, Run, Span, Term, TermRef};
+use vow_core::rewrite::Slot;
+use vow_core::{Arm, CtorDecl, DataDecl, Diag, Mult, Name, Param, Run, Span, Term, TermRef};
 
 use crate::auto::is_global;
 use crate::check::{Checker, Ctx, Mode, R};
@@ -46,6 +47,15 @@ pub(crate) enum Named<'a> {
     Arms(Cow<'a, [Arm]>),
     /// What to check in the place of the match.
     Instead(TermRef),
+}
+
+/// The name of a value that a `with` or a last arm looks at more than once.
+pub(crate) const FIRST: &str = "%with";
+
+/// Whether [`named_first`] gave the value `t` its name.
+pub(crate) fn is_named_first(ctx: &Ctx, t: &Term) -> bool {
+    let Term::Var { idx, .. } = t else { return false };
+    ctx.names.iter().rev().nth(*idx as usize).is_some_and(|n| &**n == FIRST)
 }
 
 /// The match `t` on `scrut` as `let name = scrut; match name { .. }`.
@@ -93,12 +103,14 @@ impl Checker<'_> {
         };
         let owned = !borrow && self.is_linear(ctx, sty);
         if mode == Mode::Runtime && used > 0 && !owned && !borrow && !matches!(se, Term::Var { .. }) {
+            self.find(last.span, Slot::Rest, |_| "value".into());
             return Ok(Named::Instead(named_first(t, scrut, name, *span)));
         }
         let mut arms = before.to_vec();
         if owned && used > 0 && mode == Mode::Runtime {
             arms.push(last.clone());
         } else {
+            self.find(last.span, Slot::Rest, |_| "place".into());
             let body = self.in_place_of_name(&last.body, proof, scrut, last.span)?;
             arms.push(Arm { binders: Vec::new(), body, ..last.clone() });
         }
@@ -130,7 +142,9 @@ impl Checker<'_> {
         let Term::Match { scrut, arms, span, .. } = t else { return Err(()) };
         let [Arm { binders, body, .. }] = arms.as_slice() else { return Err(()) };
         let [name] = binders.as_slice() else { return Err(()) };
-        if mode == Mode::Ghost || self.is_linear(ctx, ty) {
+        let copied = mode != Mode::Ghost && !self.is_linear(ctx, ty);
+        self.find(scrut.span(), Slot::Copied, |_| copied.to_string());
+        if !copied {
             return self.in_place_of_name(body, 0, scrut, *span);
         }
         let (name, body) = (name.clone(), body.clone());
@@ -189,6 +203,15 @@ impl Checker<'_> {
         self.not_too_large(rest.span)?;
         let mut lost = Vec::new();
         let mut out: Vec<Arm> = arms.iter().filter(|a| !is_rest(a)).cloned().collect();
+        if !rest.binders.is_empty() {
+            self.find(rest.span, Slot::Rest, |me| {
+                let line = |c: &CtorDecl| {
+                    let fields: String = c.fields.iter().map(|f| format!("\t{}", f.name)).collect();
+                    format!("\n{}\t{}{fields}", c.name, me.starts(ctx, &format!("{name}.{}", c.name), args))
+                };
+                format!("parts{}", missing.iter().map(|i| line(&data.ctors[*i])).collect::<String>())
+            });
+        }
         for i in missing {
             let c = &data.ctors[i];
             let named = rest.binders.first();

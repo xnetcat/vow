@@ -546,7 +546,9 @@ impl Checker<'_> {
         let (ae, aty, f, of) = self.with_elements(ctx, a, COUNTED, "`for x in a`", mode)?;
         let mut args: Vec<TermRef> = (0..of).map(|_| mk(Term::LeftOut { span: a.span() })).collect();
         args.push(a.clone());
-        self.call_of(ctx, f, args, vec![(ae, aty)], span, mode, pos)
+        let r = self.call_of(ctx, f, args, vec![(ae, aty)], span, mode, pos)?;
+        self.find(span, Slot::Length, |me| me.started(ctx, f, &r.0, of));
+        Ok(r)
     }
 
     /// `a[i]`: the call of the function that reads an element of the type of `a`, with `auto` for
@@ -694,6 +696,12 @@ impl Checker<'_> {
         let args = spine(t).1;
         let first: String = args.into_iter().take(n).map(|(a, _)| format!("{}, ", render(a, &ctx.names))).collect();
         format!("{f}({first}")
+    }
+
+    /// The start of a call of the constructor `ctor`, up to its first field, where `args` are those of the type.
+    pub(crate) fn starts(&self, ctx: &Ctx, ctor: &str, args: &[V]) -> String {
+        let args: String = args.iter().map(|a| self.show(ctx, a) + ", ").collect();
+        format!("{ctor}({args}")
     }
 
     /// The function `of.show` and the number of its parameters when a text may use it for a value of

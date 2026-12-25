@@ -814,6 +814,11 @@ impl Completer<'_> {
     fn short(&mut self, e: &mut Expr) {
         let span = e.span;
         let ExprKind::Short(s) = std::mem::replace(&mut e.kind, ExprKind::Hole) else { return };
+        let full = {
+            let local = |n: &str| self.locals.iter().any(|l| l.name == n);
+            let global = |n: &str| self.globals.visible_kind(n, self.vis).is_some();
+            self.notes.short_form(&s, span, &local, &global)
+        };
         let s = match *s {
             Short::With { mut value, mut fields } => {
                 self.expr(&mut value);
@@ -823,11 +828,11 @@ impl Completer<'_> {
                 let global = |n: &str| self.globals.visible_kind(n, self.vis).is_some();
                 *e = short::with(value, fields, span, &mut spent, &local, &global);
                 self.spent = spent;
+                self.notes.written_out(full);
                 return;
             }
             s => Box::new(s),
         };
-        let full = self.notes.short_form(&s);
         let levels = self.levels;
         *e = match *s {
             Short::In { value, at, within } => short::is_in(value, at, within, span, &mut self.spent, self.diags),
@@ -1060,6 +1065,8 @@ impl Completer<'_> {
                 self.expr(&mut m.scrut);
                 self.name_rest(m);
                 let before = patterns::looked_at_once(m, &mut self.spent);
+                let globals = |n: &str| self.globals.visible_kind(n, self.vis).is_some();
+                let full = self.notes.rest(m, span, &globals);
                 if let Some(r) = &mut m.returns {
                     let mark = self.locals.len();
                     if let Some(name) = &m.as_name {
@@ -1071,6 +1078,7 @@ impl Completer<'_> {
                 for arm in &mut m.arms {
                     self.scoped(arm.binders.iter().chain(&m.with_name), &mut arm.body);
                 }
+                self.notes.written_out(full);
                 if let Some(first) = before {
                     let tail = Box::new(std::mem::replace(e, Expr { kind: ExprKind::Hole, span }));
                     e.kind = ExprKind::Block(Block { stmts: vec![first], tail });

@@ -671,6 +671,17 @@ impl<'a> Hoister<'a> {
                 self.pass_on(result, None, value, at, span, out);
                 return of;
             }
+            // The `loop` of a `for` is a statement or the value of a `let` like one that is written. What moves out of its
+            // first values does not mention the invented names.
+            ExprKind::Rename { names, body }
+                if pos.keeps_proc_call() && short::are_outside(&names) && matches!(body.kind, ExprKind::Loop { .. }) =>
+            {
+                let mark = self.scope.len();
+                self.bind_aliases(&names);
+                let body = Box::new(self.expr(*body, out, pos));
+                self.scope.truncate(mark);
+                ExprKind::Rename { names, body }
+            }
             // Nothing is moved out of it: the names mean something else there.
             ExprKind::Rename { names, body } => {
                 let before = self.effects;

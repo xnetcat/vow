@@ -14,6 +14,8 @@ use vow_core::{Diag, Span};
 pub const TESTED: &str = "tested";
 /// New values of a `with` that are computed before it, and the value itself.
 const NEW: &str = "new_";
+/// A variable from around a form, where another one in it may have its name.
+const OUTSIDE: &str = "of_";
 
 fn name(n: &str, span: Span) -> Expr {
     Expr { kind: ExprKind::Name(n.to_string()), span }
@@ -175,6 +177,18 @@ impl Pass for Leaves {
     fn leave(&mut self, _: usize) {}
 }
 
+/// Whether [`outside`] made all of these names.
+pub fn are_outside(names: &[(Ident, String)]) -> bool {
+    names.iter().all(|(n, _)| n.name.strip_prefix("%%").is_some_and(|n| n.starts_with(OUTSIDE)))
+}
+
+/// Whether a `?` in `e` leaves the function around it.
+pub fn leaves(e: &Expr) -> bool {
+    let mut leaves = Leaves(false);
+    leaves.expr(&mut e.clone());
+    leaves.0
+}
+
 /// Gives the variables in an expression names that nothing in a program can hide.
 struct Outside<'a> {
     hidden: Vec<String>,
@@ -195,7 +209,7 @@ impl Pass for Outside<'_> {
         let new = match self.names.iter().find(|(_, of)| *of == first) {
             Some((n, _)) => n.name.clone(),
             None => {
-                let name = self.spent.invented(&format!("of_{first}"));
+                let name = self.spent.invented(&format!("{OUTSIDE}{first}"));
                 self.names.push((Ident { name: name.clone(), span: e.span }, first.clone()));
                 name
             }
@@ -234,7 +248,7 @@ pub fn outside(
 /// knows the type, writes the arm out.
 pub fn with(
     mut value: Expr,
-    mut fields: Vec<(Ident, Expr)>,
+    fields: Vec<(Ident, Expr)>,
     span: Span,
     spent: &mut Spent,
     local: &dyn Fn(&str) -> bool,
@@ -252,11 +266,7 @@ pub fn with(
     let mut named: Vec<Ident> = Vec::new();
     let mut args = Vec::new();
     // A `?` cannot leave the function out of the match, so all up to the last one comes before it.
-    let last = fields.iter_mut().rposition(|(_, e)| {
-        let mut leaves = Leaves(false);
-        leaves.expr(e);
-        leaves.0
-    });
+    let last = fields.iter().rposition(|(_, e)| leaves(e));
     // Tells the names of the fields from those of a `with` inside of this one. A place in the file would make
     // another declaration of each one that moves.
     let number = spent.number();

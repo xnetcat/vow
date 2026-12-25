@@ -127,6 +127,18 @@ impl Rounds<'_> {
     }
 }
 
+/// Whether the bound `e` gets a name before the loop.
+pub fn is_computed(e: &Expr, carried: Option<&LoopVar>, local: &dyn Fn(&str) -> bool, global: &dyn Fn(&str) -> bool) -> bool {
+    // A part of what the first value of the variable after `with` takes is gone when the loop starts.
+    let taken = match (&e.kind, carried) {
+        (ExprKind::Name(path), Some(c)) => {
+            path.split_once('.').is_some_and(|(x, _)| local(x) && !global(path) && par::mention(&c.init, &[x], global).is_some())
+        }
+        _ => false,
+    };
+    taken || !is_simple(e)
+}
+
 /// The loop that `f` at `span` stands for. `local` and `global` say what a name is around it, and what `f`
 /// goes over has no short forms left.
 pub fn written_out(
@@ -142,15 +154,8 @@ pub fn written_out(
     // What is written before the `{` means what it does there, whatever the loop and its body call their variables.
     let mut names = Vec::new();
     let mut before = Vec::new();
-    // A part of what the first value of the variable after `with` takes is gone when the loop starts.
-    let taken = |e: &Expr| match (&e.kind, &carried) {
-        (ExprKind::Name(path), Some(c)) => {
-            path.split_once('.').is_some_and(|(x, _)| local(x) && !global(path) && par::mention(&c.init, &[x], global).is_some())
-        }
-        _ => false,
-    };
     let mut once = |mut e: Expr, like: &str, spent: &mut Spent| {
-        if is_simple(&e) && !taken(&e) {
+        if !is_computed(&e, carried.as_ref(), local, global) {
             outside(&mut e, &mut names, spent, local, global);
             return e;
         }
