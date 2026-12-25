@@ -1,0 +1,150 @@
+// Small functions with every way to own, lend and pass on that the rules of ownership know. The test
+// `mutants` changes them at random; unchanged, the program frees all that it makes.
+import "std/vec.vow";
+import "std/fun.vow";
+
+type Pair : Own { pair(a: Str, b: Str, n: i64) }
+type Tree : Own { leaf, node(l: Tree, name: Str, r: Tree) }
+type Maybe(T: Own) : Own { none, some(x: T) }
+type Nest : Own { nest(p: Pair, all: vec.Vec(Pair), last: Maybe(Str)) }
+
+fn free_pair(p: Pair) -> Unit { let pair(a, b, n) = p; Str.drop(a); Str.drop(b) }
+
+fn free_maybe(m: Maybe(Str)) -> Unit { match m { none => Unit.unit, some(s) => Str.drop(s) } }
+
+fn free_nest(x: Nest) -> Unit {
+  let nest(p, all, last) = x;
+  free_pair(p);
+  vec.free_all(all, free_pair);
+  free_maybe(last)
+}
+
+fn free_tree(t: Tree) -> Unit {
+  match t { leaf => Unit.unit, node(l, name, r) => { free_tree(l); Str.drop(name); free_tree(r) } }
+}
+
+fn swap(p: Pair) -> Pair { let pair(a, b, n) = p; Pair.pair(b, a, n) }
+
+fn longer(ref a: Str, ref b: Str) -> Bool { Str.len(b) < Str.len(a) }
+
+fn choose(a: Str, b: Str) -> Str { if longer(a, b) { Str.drop(b); a } else { Str.drop(a); b } }
+
+fn first(ref p: Pair, ref q: Pair) -> i64 { if longer(p.a, q.a) { Str.len(p.a) } else { Str.len(q.b) + q.n } }
+
+fn parts(ref x: Nest) -> i64 {
+  let k = match x.p { pair(a, b, n) => Str.len(a) + first(x.p, x.p) + n };
+  match x.last { none => k, some(s) => k + Str.len(s) }
+}
+
+fn after(x: Nest) -> i64 {
+  match x.p {
+    pair(a, b, n) => {
+      let k = Str.len(a) + Str.len(b);
+      free_nest(x);
+      k + n
+    }
+  }
+}
+
+fn weight(ref t: Tree) -> i64 {
+  match t { leaf => 0, node(l, name, r) => weight(l) + Str.len(name) + weight(r) }
+}
+
+fn twice(f: (n: i64) -> i64) -> i64 { f(1) + f(2) }
+
+fn with_text(ref s: Str, f: (ref s: Str, n: i64) -> i64) -> i64 { f(s, 1) + f(s, 2) }
+
+fn feed(s: Str, f: (s: Str) -> i64) -> i64 { f(s) }
+
+fn lends(s: Str, t: Str) -> i64 {
+  let add = fn(n: i64) => n + Str.len(s);
+  let more = add;
+  let a = twice(fn(n) => more(n) + Str.len(t));
+  let b = with_text(t, fn(ref u, n) => Str.len(u) + Str.len(s) + n);
+  let c = feed(s, fn(u) => { let n = Str.len(u) + Str.len(t); Str.drop(u); n });
+  Str.drop(t);
+  a + b + c
+}
+
+fn keep(ghost T: Own, x: T, ref y: T, size: (ref y: T) -> i64) -> Maybe(T) { if size(y) < size(x) { Maybe.some(x) } else { Maybe.some(x) } }
+
+proc run(f: proc(n: i64) -> i64) -> i64 { let a = f(1); a + f(2) }
+
+proc size(ref s: Str) -> i64 { Str.len(s) }
+
+proc eat(s: Str) -> i64 { let n = Str.len(s); Str.drop(s); n }
+
+proc look(ref s: Str) { print_line(Str.len(s)); }
+
+proc shout(s: Str, n: i64) { print_line(Str.len(s) + n); Str.drop(s) }
+
+proc join(s: Str, ref t: Str) -> Str { Str.concat(s, t) }
+
+proc branches(s: Str, t: Str, u: Str) -> i64 {
+  par let a = size(s), b = size(s), c = eat(t);
+  par let d = run(proc(n) => n + Str.len(s)), e = eat(u), f = size(s);
+  let v = Str.clone(s);
+  par let g = eat(s), h = size(v);
+  let w = Str.clone(v);
+  look(v);
+  shout(w, 3);
+  Str.drop(v);
+  a + b + c + d + e + f + g + h
+}
+
+proc rounds(ref name: Str, start: Str, n: i64) -> Str {
+  let extra = Str.clone(name);
+  let done = loop (i: i64 = 0, all: Str = start) -> Str {
+    if i < n {
+      let next = Str.concat(all, name);
+      if Str.len(next) < 100 { continue(i + 1, next) } else { Str.drop(next); break(Str.clone(extra)) }
+    } else { break(Str.concat(all, extra)) }
+  };
+  Str.drop(extra);
+  done
+}
+
+proc elements(v: vec.Vec(Pair)) -> i64 {
+  let n = loop (i: i64 = 0, n: i64 = 0) -> i64 where lo: 0 <= i {
+    if i < vec.len(v) { continue(i + 1, n + Str.len(v[i].a) + first(v[i], v[i])) } else { break(n) }
+  };
+  let w = vec.push(v, Pair.pair("x", "yy", n));
+  let k = vec.len(w);
+  vec.free_all(w, free_pair);
+  n + k
+}
+
+proc stored(s: Str, k: i64) -> fun.Proc(i64, i64) { fun.new(s, proc(ref s: Str, a: i64) => a * k + Str.len(s), Str.drop) }
+
+service Out { show(ref s: Str), take(s: Str) }
+
+proc report(ref s: Str, t: Str) needs Out { Out.show(s); Out.take(t); Out.show(s) }
+
+rec {
+  proc ping(s: Str, n: i64) -> Str { if n <= 0 { s } else { pong(Str.concat(s, "a"), n - 1) } }
+  proc pong(s: Str, n: i64) -> Str { let t = Str.clone(s); Str.drop(s); ping(t, n - 1) }
+}
+
+fn sample(n: i64) -> Pair { Pair.pair(Str.from_i64(n), Str.concat(Str.from_i64(n * n), "n"), n) }
+
+proc main() -> i64 {
+  let nest = Nest.nest(sample(12), vec.push(vec.push(vec.new(Pair), sample(1)), swap(sample(200))), Maybe.some("last"));
+  let a = parts(nest) + after(nest);
+  let tree = Tree.node(Tree.node(Tree.leaf, "left", Tree.leaf), "top", Tree.leaf);
+  let b = weight(tree);
+  free_tree(tree);
+  let c = lends(Str.from_i64(77), choose(Str.from_i64(3), Str.from_i64(4444)));
+  let d = branches(Str.from_i64(1), Str.from_i64(22), Str.from_i64(333));
+  let name = Str.from_i64(987);
+  let r = rounds(name, "start", 40);
+  let e = eat(join(r, name));
+  let f = elements(vec.push(vec.push(vec.new(Pair), sample(5)), sample(66)));
+  let g = stored(Str.clone(name), 3);
+  let h = fun.call(g, 1) + fun.call(g, 2);
+  fun.drop(g);
+  provide Out { show(s) => { print_line(Str.len(s) + Str.len(name)); }, take(s) => Str.drop(s) } { report(name, "gone") };
+  let i = eat(ping("", 5));
+  free_maybe(keep(name, "y", fn(ref s) => Str.len(s)));
+  print_line(a + b + c + d + e + f + h + i);
+  0
+}
