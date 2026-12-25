@@ -1,0 +1,8 @@
+type Shape { circle(r: i64), square(a: i64), triangle(a: i64, h: i64) }
+
+fn area(s: Shape) -> i64 {
+  match s {
+    circle(r) => i64.div(355 * r * r, 113),
+    square(a) => a * a,
+  }
+}
