@@ -1,7 +1,7 @@
 ### The compiler and the tools
 
-- `vow run --window FILE` and `vow build --window FILE` give a page of `std/ui/` a window of its own on macOS (ARM64 and Intel), without a change to
-  the program and without a browser. [`docs/UI.md`](../docs/UI.md#windows) says what works there. A script (`VOW_WINDOW=FILE`) works such a program in tests.
+- `vow run --window FILE` and `vow build --window FILE` give a page of `std/ui/` a window of its own on macOS and Linux (ARM64 and
+  x86-64), without a change to the program, without a browser and without a package that has to be installed. [`docs/UI.md`](../docs/UI.md#windows) says what works there. A script (`VOW_WINDOW=FILE`) works such a program in tests.
 
 ### The standard library
 

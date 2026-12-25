@@ -1,0 +1,818 @@
+// A window by the protocol of X11, spoken over the socket of the server. No program can import it: `std/ui/linux.vow` uses it.
+//
+// What happens comes as the events of `std/ui/shell.vow`, and three more: the window is to close, a part of it has to be drawn again, and a key was pressed.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/option.vow";
+import "std/io.vow";
+import "std/fs.vow";
+import "std/env.vow";
+import "std/time.vow";
+import "std/float.vow";
+import "std/ui/paint.vow";
+import "std/ui/shell.vow";
+import "std/ui/wire.vow";
+import "std/ui/keys.vow";
+
+fn x11.CLOSE() -> i64 { 200 } // the user closes the window
+fn x11.EXPOSED() -> i64 { 201 } // x | y << 32, width | height << 32, in pixels of the screen
+fn x11.PRESSED() -> i64 { 202 } // the length of the name, 1 when it is held down; the text is the name and then what the key types
+
+// `seq`: how many requests were sent. `at`: how far `got` is read. `raw`: messages that are not looked at yet, `out`: events for the program.
+// `keys`: `per` numbers for each key from `least` on. `most`: the bytes of the largest request. `scale`: pixels of the screen for one of the layout.
+// `own`: the text that other programs get from here. `part`, `parts`: a text that comes from another one in parts. `last*`: the press before. `dead`: a mark that waits for its letter.
+type x11.Link : Own {
+  link(
+    fd: i64, seq: i64, got: Str, at: i64, raw: vec.Vec(Str), out: vec.Vec(Str), gone: Bool, id: i64,
+    root: i64, win: i64, gc: i64, font: i64, keys: vec.Vec(i64), least: i64, per: i64, most: i64,
+    big: Bool, buf: i64, scale: f64, wide: i64, high: i64, closes: i64, clip: i64, targets: i64,
+    utf8: i64, prop: i64, incr: i64, own: Str, owns: Bool, part: Str, parts: Bool, lasttime: i64,
+    lastx: i64, lasty: i64, lastkey: i64, times: i64, up: i64, dead: i64
+  ),
+}
+
+proc x11.free(l: x11.Link) {
+  match l {
+    link(
+      fd, seq, got, at, raw, out, gone, id, root, win, gc, font, keys, least, per, most, big, buf,
+      scale, wide, high, closes, clip, targets, utf8, prop, incr, own, owns, part, parts, lasttime,
+      lastx, lasty, lastkey, times, up, dead
+    ) => {
+      let done = wire.close(wire.int(fd));
+      wire.give(buf);
+      Str.drop(got);
+      vec.free_all(raw, fn(s) => Str.drop(s));
+      vec.free_all(out, fn(s) => Str.drop(s));
+      vec.drop(keys);
+      Str.drop(own);
+      Str.drop(part)
+    },
+  }
+}
+
+// ----- Messages -----
+
+type x11.Taken : Own { none(l: x11.Link), some(l: x11.Link, s: Str) }
+
+// The next message that is here.
+proc x11.take(l: x11.Link) -> x11.Taken {
+  let left = Str.len(l.got) - l.at;
+  let kind = i64.and(text.byte_at(l.got, l.at), 127);
+  let n = if kind == 1 || kind == 35 { 32 + 4 * wire.get(l.got, l.at + 4, 4) } else { 32 };
+  if left < 32 || left < n {
+    x11.Taken.none(l)
+  } else {
+    let s = text.slice(l.got, l.at, l.at + n);
+    x11.Taken.some(l with { at = l.at + n }, s)
+  }
+}
+proc x11.read(l: x11.Link) -> x11.Link {
+  match wire.read(l.fd) {
+    read(s, ended) => {
+      let rest = text.slice(l.got, l.at, Str.len(l.got));
+      l with { got = wire.instead(l.got, wire.join(rest, s)), at = 0, gone = l.gone || ended }
+    },
+  }
+}
+proc x11.send(l: x11.Link, s: Str) -> x11.Link {
+  let ok = wire.send(l.fd, s);
+  Str.drop(s);
+  l with { seq = l.seq + 1, gone = l.gone || !ok }
+}
+
+type x11.Reply : Own { reply(l: x11.Link, s: Str) }
+// Sends a request and waits for its answer: "" when the server refuses. What else comes waits in `raw`.
+proc x11.ask(l: x11.Link, s: Str) -> x11.Reply {
+  let l = x11.send(l, s);
+  let seq = i64.and(l.seq, 65535);
+  loop (l: x11.Link = l) -> x11.Reply {
+    match x11.take(l) {
+      none(l) => if l.gone { break(x11.Reply.reply(l, "")) } else { continue(x11.read(l)) },
+      some(l, s) => {
+        let kind = text.byte_at(s, 0);
+        if kind <= 1 && wire.get(s, 2, 2) == seq {
+          if kind == 1 {
+            break(x11.Reply.reply(l, s))
+          } else {
+            Str.drop(s);
+            break(x11.Reply.reply(l, ""))
+          }
+        } else {
+          continue(l with { raw = vec.push(l.raw, s) })
+        }
+      },
+    }
+  }
+}
+
+// A request: its number, the byte after it, and all the rest in units of four bytes.
+fn x11.request(op: i64, more: i64, rest: Str) -> Str {
+  let rest = wire.pad(rest);
+  let n = 1 + i64.shr_u(Str.len(rest), 2);
+  wire.join(wire.put(wire.put(wire.put("", op, 1), more, 1), n, 2), rest)
+}
+fn x11.words(s: Str, a: i64, b: i64, c: i64) -> Str {
+  wire.put(wire.put(wire.put(s, a, 4), b, 4), c, 4)
+}
+
+type x11.Number : Own { number(l: x11.Link, n: i64) }
+proc x11.atom(l: x11.Link, name: Str) -> x11.Number {
+  match x11.ask(l, x11.request(16, 0, wire.join(wire.put("", Str.len(name), 4), name))) {
+    reply(l, s) => {
+      let n = if Str.len(s) == 0 { 0 } else { wire.get(s, 8, 4) };
+      Str.drop(s);
+      x11.Number.number(l, n)
+    },
+  }
+}
+// Sets a property. `bits`: 8, 16 or 32 for each thing in `s`.
+proc x11.set(l: x11.Link, win: i64, prop: i64, kind: i64, bits: i64, s: Str) -> x11.Link {
+  let n = i64.div(Str.len(s) * 8, std.max(bits, 1));
+  let head = wire.put(x11.words("", win, prop, kind), bits, 4);
+  x11.send(l, x11.request(18, 0, wire.join(wire.put(head, n, 4), s)))
+}
+type x11.Property : Own { property(l: x11.Link, kind: i64, s: Str) }
+proc x11.get(l: x11.Link, win: i64, prop: i64, delete: Bool) -> x11.Property {
+  let rest = wire.put(wire.put(x11.words("", win, prop, 0), 0, 4), 16777216, 4);
+  match x11.ask(l, x11.request(20, if delete { 1 } else { 0 }, rest)) {
+    reply(l, r) => {
+      let n = i64.div(wire.get(r, 16, 4) * std.max(wire.get(r, 1, 1), 8), 8);
+      let s = text.slice(r, 32, 32 + n);
+      let kind = wire.get(r, 8, 4);
+      Str.drop(r);
+      x11.Property.property(l, kind, s)
+    },
+  }
+}
+
+// ----- The beginning -----
+
+type x11.Where { nowhere, screen(n: i64) }
+// The number in `:0` or `unix:0.0`. A server on another machine is not reached.
+proc x11.where_(ref display: Str) -> x11.Where {
+  match text.find_byte(display, 58, 0) {
+    none => x11.Where.nowhere,
+    some(i) => {
+      let host = text.slice(display, 0, i);
+      let unix = "unix";
+      let end = option.or(text.find_byte(display, 46, i), Str.len(display));
+      let s = text.slice(display, i + 1, end);
+      let r = if Str.len(host) == 0 || Str.eq(host, unix) {
+        match text.parse_i64(s) {
+          some(n) => x11.Where.screen(n),
+          none => x11.Where.nowhere,
+        }
+      } else {
+        x11.Where.nowhere
+      };
+      Str.drop(host);
+      Str.drop(unix);
+      Str.drop(s);
+      r
+    },
+  }
+}
+
+// The cookie for the screen in the file of the user, or "".
+proc x11.cookie(n: i64) -> Str {
+  let path = match env.var("XAUTHORITY") {
+    value(s) => s,
+    missing => match env.var("HOME") {
+      value(home) => {
+        let p = $"{home}/.Xauthority";
+        Str.drop(home);
+        p
+      },
+      missing => "",
+      error(code) => "",
+    },
+    error(code) => "",
+  };
+  let all = match fs.read(path) {
+    ok(s) => s,
+    error(code) => "",
+  };
+  Str.drop(path);
+  let number = $"{n}";
+  let magic = "MIT-MAGIC-COOKIE-1";
+  let two = fn(at: i64) => i64.or(
+    i64.shl(i64.and(text.byte_at(all, at), 255), 8), i64.and(text.byte_at(all, at + 1), 255)
+  );
+  let r = loop (at: i64 = 0) -> Str {
+    if Str.len(all) <= at + 8 {
+      break("")
+    } else {
+      let num = at + 4 + two(at + 2);
+      let name = num + 2 + two(num);
+      let data = name + 2 + two(name);
+      let end = data + 2 + two(data);
+      let a = text.slice(all, num + 2, name);
+      let b = text.slice(all, name + 2, data);
+      let good = (Str.len(a) == 0 || Str.eq(a, number)) && Str.eq(b, magic);
+      Str.drop(a);
+      Str.drop(b);
+      if good { break(text.slice(all, data + 2, end)) } else { continue(end) }
+    }
+  };
+  Str.drop(all);
+  Str.drop(number);
+  Str.drop(magic);
+  r
+}
+
+type x11.Opened : Own { ok(l: x11.Link), error(why: Str) }
+
+fn x11.new_keys(old: vec.Vec(i64), new: vec.Vec(i64)) -> vec.Vec(i64) {
+  vec.drop(old);
+  new
+}
+proc x11.keymap(l: x11.Link, most: i64) -> x11.Link {
+  let least = l.least;
+  match x11.ask(l, x11.request(101, 0, wire.put(wire.put("", least, 1), most - least + 1, 1))) {
+    reply(l, s) => {
+      let per = std.max(wire.get(s, 1, 1), 1);
+      let n = if Str.len(s) == 0 { 0 } else { (most - least + 1) * per };
+      let keys = loop (v: vec.Vec(i64) = vec.new(i64), i: i64 = 0) -> vec.Vec(i64) {
+        if i < n { continue(vec.push(v, wire.get(s, 32 + 4 * i, 4)), i + 1) } else { break(v) }
+      };
+      Str.drop(s);
+      l with { keys = x11.new_keys(l.keys, keys), per = per }
+    },
+  }
+}
+
+// How many pixels the user wants for one of the layout: what the desktop has written into the property RESOURCE_MANAGER.
+proc x11.scale_of(ref s: Str) -> f64 {
+  let what = "Xft.dpi:";
+  let r = match text.find(s, what, 0) {
+    none => 1.0,
+    some(i) => {
+      let end = option.or(text.find_byte(s, 10, i), Str.len(s));
+      let part = text.slice(s, i + Str.len(what), end);
+      let word = text.trim(part);
+      let dpi = f64.from_i64(option.or(text.parse_i64(word), 96));
+      Str.drop(part);
+      Str.drop(word);
+      if dpi <. 96.0 { 1.0 } else if 480.0 <. dpi { 5.0 } else { dpi /. 96.0 }
+    },
+  };
+  Str.drop(what);
+  r
+}
+
+fn x11.size_hints(scale: f64) -> Str {
+  let px = fn(n: f64) => f64.to_i64(n *. scale);
+  wire.fill(wire.put(wire.put(wire.fill(wire.put("", 16, 4), 16), px(280.0), 4), px(200.0), 4), 44)
+}
+
+// The rest of `x11.open`, once the server has said what it has.
+proc x11.begin(l: x11.Link, ref name: Str, wide: i64, high: i64, quiet: Bool) -> x11.Opened {
+  let get = fn(at: i64, n: i64) => wire.get(l.got, at, n);
+  let ids = get(12, 4);
+  let vendor = i64.and(get(24, 2) + 3, 0 - 4);
+  let most = get(26, 2) * 4;
+  let least = get(34, 1);
+  let last = get(35, 1);
+  let screen = 40 + vendor + 8 * get(29, 1);
+  let root = get(screen, 4);
+  let deep = get(screen + 38, 1);
+  let low = get(30, 1) == 0;
+  let total = 8 + 4 * get(6, 2);
+  if !(deep == 24 || deep == 32) || !low {
+    x11.free(l);
+    x11.Opened.error($"the screen has {deep} bits for a pixel, and only 24 are supported")
+  } else {
+    let l = l with {
+      at = total,
+      id = ids,
+      root = root,
+      win = ids + 1,
+      gc = ids + 2,
+      font = ids + 3,
+      least = least,
+      most = most,
+    };
+    let l = x11.keymap(l, last);
+    // Larger requests.
+    let l = match x11.ask(l, x11.request(98, 0, wire.join(wire.put("", 12, 4), "BIG-REQUESTS"))) {
+      reply(l, s) => {
+        let op = if Str.len(s) == 0 || wire.get(s, 8, 1) == 0 { 0 } else { wire.get(s, 9, 1) };
+        Str.drop(s);
+        if op == 0 {
+          l
+        } else {
+          match x11.ask(l, x11.request(op, 0, "")) {
+            reply(l, s) => {
+              let n = wire.get(s, 8, 4);
+              let ok = 65536 <= n && Str.len(s) != 0;
+              Str.drop(s);
+              if ok { l with { most = n * 4, big = true } } else { l }
+            },
+          }
+        }
+      },
+    };
+    let l = match x11.get(l, root, 23, false) {
+      property(l, kind, s) => {
+        let scale = x11.scale_of(s);
+        Str.drop(s);
+        l with { scale = scale }
+      },
+    };
+    let need: proc(l: x11.Link, name: Str) -> x11.Number = proc(l, name) => x11.atom(l, name);
+    let number(l, closes) = need(l, "WM_DELETE_WINDOW");
+    let number(l, protocols) = need(l, "WM_PROTOCOLS");
+    let number(l, clip) = need(l, "CLIPBOARD");
+    let number(l, targets) = need(l, "TARGETS");
+    let number(l, utf8) = need(l, "UTF8_STRING");
+    let number(l, prop) = need(l, "VOW_TEXT");
+    let number(l, incr) = need(l, "INCR");
+    let number(l, since) = need(l, "_NET_WM_USER_TIME");
+    let l = l with {
+      closes = closes,
+      clip = clip,
+      targets = targets,
+      utf8 = utf8,
+      prop = prop,
+      incr = incr,
+    };
+    let w = f64.to_i64(f64.from_i64(wide) *. l.scale);
+    let h = f64.to_i64(f64.from_i64(high) *. l.scale);
+    // Keys, buttons, the pointer, what has to be drawn, the size, the focus and properties; what is there stays at the top left corner.
+    let events = 1 + 2 + 4 + 8 + 16 + 32 + 64 + 32768 + 131072 + 2097152 + 4194304;
+    let s = wire.put(
+      wire.put(wire.put(wire.put(x11.words("", l.win, root, 0), w, 2), h, 2), 0, 2), 1, 2
+    );
+    let l = x11.send(l, x11.request(1, 0, wire.put(x11.words(s, 0, 2064, 1), events, 4)));
+    let l = x11.send(l, x11.request(55, 0, x11.words("", l.gc, l.win, 0)));
+    let l = x11.send(
+      l, x11.request(45, 0, wire.join(wire.put(wire.put("", l.font, 4), 6, 4), "cursor"))
+    );
+    let win = l.win;
+    let l = x11.set(l, win, protocols, 4, 32, wire.put("", closes, 4));
+    let l = x11.set(l, win, 67, 31, 8, $"{name}\0{name}\0");
+    let l = x11.set(l, win, 40, 41, 32, x11.size_hints(l.scale));
+    let l = if quiet { x11.set(l, win, since, 6, 32, wire.put("", 0, 4)) } else { l };
+    let l = x11.send(l, x11.request(8, 0, wire.put("", win, 4)));
+    x11.Opened.ok(l with { wide = w, high = h })
+  }
+}
+
+// A window of `wide` by `high` pixels of the layout. `quiet`: it does not ask for the keyboard.
+proc x11.open(ref display: Str, ref name: Str, wide: i64, high: i64, quiet: Bool) -> x11.Opened {
+  match x11.where_(display) {
+    nowhere => x11.Opened.error($"the display {display} is not one of this computer"),
+    screen(n) => {
+      let path = $"/tmp/.X11-unix/X{n}";
+      let fd = wire.open(path, false);
+      let fd = if fd < 0 { wire.open(path, true) } else { fd };
+      Str.drop(path);
+      if fd < 0 {
+        x11.Opened.error($"nothing answers at the display {display}")
+      } else {
+        let cookie = x11.cookie(n);
+        let magic = if Str.len(cookie) == 0 { "" } else { "MIT-MAGIC-COOKIE-1" };
+        let s = wire.put(wire.put(wire.put(wire.put("l", 0, 1), 11, 2), 0, 2), Str.len(magic), 2);
+        let s = wire.join(wire.put(s, Str.len(cookie), 4), magic);
+        let s = wire.pad(wire.join(wire.pad(s), cookie));
+        let l = x11.Link.link(
+          fd, 0, "", 0, vec.new(Str), vec.new(Str), false, 0, 0, 0, 0, 0, vec.new(i64), 8, 1,
+          262140, false, wire.room(4194304), 1.0, 0, 0, 0, 0, 0, 0, 0, 0, "", false, "", false,
+          -9999, 0, 0, 0, 0, 0, 0
+        );
+        // The first message has no number.
+        let l = x11.send(l, s) with { seq = 0 };
+        let l = loop (l: x11.Link = l) -> x11.Link {
+          let have = Str.len(l.got);
+          if l.gone || (8 <= have && 8 + 4 * wire.get(l.got, 6, 2) <= have) {
+            break(l)
+          } else {
+            continue(x11.read(l))
+          }
+        };
+        if text.byte_at(l.got, 0) != 1 {
+          let why = text.slice(l.got, 8, 8 + wire.get(l.got, 1, 1));
+          x11.free(l);
+          let r = x11.Opened.error($"the display {display} refuses: {why}");
+          Str.drop(why);
+          r
+        } else {
+          x11.begin(l, name, wide, high, quiet)
+        }
+      }
+    },
+  }
+}
+
+// ----- What happens -----
+
+proc x11.tell(l: x11.Link, kind: i64, a: i64, b: i64, c: i64, d: i64, said: Str) -> x11.Link {
+  l with { out = vec.push(l.out, shell.event(kind, wire.now(), a, b, c, d, said)) }
+}
+// Pixels of the screen in 64ths of one of the layout.
+fn x11.place(scale: f64, n: i64) -> i64 { f64.to_i64(f64.from_i64(n) *. 64.0 /. scale) }
+
+fn x11.sym(ref l: x11.Link, code: i64, i: i64) -> i64 {
+  let at = (code - l.least) * l.per + i;
+  if 0 <= at && at < vec.len(l.keys) && 0 <= i && i < l.per { l.keys[at] } else { 0 }
+}
+fn x11.is_letter(c: i64) -> Bool { (97 <= c && c <= 122) || (223 <= c && c != 247) }
+// What the key types with this state: Shift 1, Caps Lock 2, Num Lock 16, the third level 128, and the group in the bits 13 and 14.
+fn x11.level(ref l: x11.Link, code: i64, state: i64) -> i64 {
+  let has = fn(bit: i64) => i64.and(state, bit) != 0;
+  let col = if has(128) && 4 < l.per { 4 } else if has(24576) && 2 < l.per { 2 } else { 0 };
+  let small = keys.sign(x11.sym(l, code, col));
+  let letter = keys.sign(x11.sym(l, code, col + 1)) != small && small != 0 && x11.is_letter(small);
+  let pad = x11.sym(l, code, 1);
+  let up = if has(16) && 65408 <= pad && pad <= 65469 {
+    !has(1)
+  } else if has(2) && letter {
+    !has(1)
+  } else {
+    has(1)
+  };
+  let s = x11.sym(l, code, col + if up { 1 } else { 0 });
+  let t = if s != 0 { s } else { x11.sym(l, code, col) };
+  if t != 0 || col == 0 { t } else { x11.sym(l, code, if up { 1 } else { 0 }) }
+}
+
+proc x11.key(l: x11.Link, code: i64, state: i64, time: i64) -> x11.Link {
+  let sym = x11.level(l, code, state);
+  let bit = fn(b: i64, to: i64) => if i64.and(state, b) != 0 { to } else { 0 };
+  let held = bit(1, 1) + bit(4, 2) + bit(8, 4) + bit(64, 8);
+  let again = l.lastkey == code && l.up == time;
+  let l = l with { lastkey = code };
+  // Shift, Ctrl and the others alone.
+  if 65505 <= sym && sym <= 65518 || sym == 65027 || sym == 65406 || sym == 65407 || sym == 0 {
+    l
+  } else if keys.is_dead(sym) && l.dead == 0 {
+    l with { dead = sym }
+  } else {
+    let name = keys.pressed(sym, x11.sym(l, code, 0), held);
+    let sign = if keys.is_dead(sym) { 32 } else { keys.sign(sym) };
+    let types = i64.and(held, 14) == 0 && 32 <= sign;
+    let made = if l.dead != 0 && types { keys.compose(l.dead, sign) } else { 0 };
+    // A letter that the mark cannot stand on comes after it.
+    let typed = if !types {
+      ""
+    } else if l.dead != 0 && made == 0 {
+      text.push_char(text.push_char("", keys.mark(l.dead)), sign)
+    } else {
+      text.push_char("", if made != 0 { made } else { sign })
+    };
+    let name = if l.dead != 0 && types {
+      Str.drop(name);
+      Str.clone(typed)
+    } else {
+      name
+    };
+    let n = Str.len(name);
+    x11.tell(
+      l with { dead = 0 }, x11.PRESSED(), n, if again { 1 } else { 0 }, 0, 0, wire.join(name, typed)
+    )
+  }
+}
+
+proc x11.button(
+  l: x11.Link, n: i64, down: Bool, x: i64, y: i64, state: i64, time: i64
+) -> x11.Link {
+  let px = x11.place(l.scale, x);
+  let py = x11.place(l.scale, y);
+  if 4 <= n && n <= 7 {
+    let far = 64 * 60;
+    let right = if n == 6 { 0 - far } else if n == 7 { far } else { 0 };
+    let below = if n == 4 { 0 - far } else if n == 5 { far } else { 0 };
+    if down { x11.tell(l, shell.WHEEL(), px, py, right, below, "") } else { l }
+  } else if n == 1 || n == 3 {
+    let near = fn(a: i64, b: i64) => a - b < 6 && b - a < 6;
+    let more = time - l.lasttime < 400 && near(x, l.lastx) && near(y, l.lasty);
+    let times = if !down { l.times } else if more { l.times + 1 } else { 1 };
+    let l = if down { l with { lasttime = time, lastx = x, lasty = y, times = times } } else { l };
+    let other = n == 3 || i64.and(state, 4) != 0;
+    let count = i64.or(std.min(times, 255), if down && i64.and(state, 1) != 0 { 256 } else { 0 });
+    x11.tell(
+      l, if down { shell.DOWN() } else { shell.UP() }, px, py, if n == 3 { 2 } else { 0 }, count, ""
+    )
+  } else {
+    l
+  }
+}
+
+// Tells another program what became of its wish for a text.
+proc x11.answer(l: x11.Link, ref s: Str) -> x11.Link {
+  let time = wire.get(s, 4, 4);
+  let to = wire.get(s, 12, 4);
+  let selection = wire.get(s, 16, 4);
+  let target = wire.get(s, 20, 4);
+  let prop = {
+    let p = wire.get(s, 24, 4);
+    if p == 0 { target } else { p }
+  };
+  let good = l.owns && (target == l.targets || target == l.utf8 || target == 31)
+    && Str.len(l.own) + 64 < l.most;
+  let l = if !good {
+    l
+  } else if target == l.targets {
+    let list = x11.words("", l.targets, l.utf8, 31);
+    x11.set(l, to, prop, 4, 32, list)
+  } else {
+    let s = Str.clone(l.own);
+    x11.set(l, to, prop, target, 8, s)
+  };
+  let e = wire.put(wire.put("", 31, 4), time, 4);
+  let e = wire.fill(
+    wire.put(x11.words(e, to, selection, target), if good { prop } else { 0 }, 4), 8
+  );
+  x11.send(l, x11.request(25, 0, wire.join(wire.put(wire.put("", to, 4), 0, 4), e)))
+}
+
+// A part of the text of another program has come.
+proc x11.received(l: x11.Link, time: i64) -> x11.Link {
+  match x11.get(l, l.win, l.prop, true) {
+    property(l, kind, s) => if kind == l.incr {
+      Str.drop(s);
+      l with { parts = true }
+    } else if l.parts && Str.len(s) != 0 {
+      l with { part = wire.join(l.part, s) }
+    } else {
+      let all = wire.join(Str.clone(l.part), s);
+      let l = l with { part = text.clear(l.part), parts = false };
+      if Str.len(all) == 0 {
+        Str.drop(all);
+        l
+      } else {
+        x11.tell(l, shell.PASTED(), 0, 0, 0, 0, all)
+      }
+    },
+  }
+}
+
+proc x11.message(l: x11.Link, ref s: Str) -> x11.Link {
+  let kind = i64.and(text.byte_at(s, 0), 127);
+  let time = wire.get(s, 4, 4);
+  let x = wire.signed(s, 24, 2);
+  let y = wire.signed(s, 26, 2);
+  let state = wire.get(s, 28, 2);
+  let code = wire.get(s, 1, 1);
+  if kind == 2 {
+    x11.key(l, code, state, time)
+  } else if kind == 3 {
+    l with { up = time }
+  } else if kind == 4 || kind == 5 {
+    x11.button(l, code, kind == 4, x, y, state, time)
+  } else if kind == 6 || kind == 7 {
+    let px = x11.place(l.scale, x);
+    let py = x11.place(l.scale, y);
+    x11.tell(l, shell.MOVE(), px, py, 0, 0, "")
+  } else if kind == 8 {
+    // While a button is down the pointer is still the window's.
+    if i64.and(state, 1280) != 0 { l } else { x11.tell(l, shell.LEAVE(), 0, 0, 0, 0, "") }
+  } else if kind == 9 || kind == 10 {
+    x11.tell(l with { dead = 0 }, shell.AWAKE(), if kind == 9 { 1 } else { 0 }, 0, 0, 0, "")
+  } else if kind == 12 {
+    let two = fn(at: i64) => wire.get(s, at, 2);
+    x11.tell(
+      l, x11.EXPOSED(), i64.or(two(8), i64.shl(two(10), 32)), i64.or(two(12), i64.shl(two(14), 32)),
+      0, 0, ""
+    )
+  } else if kind == 22 {
+    l with { wide = wire.get(s, 20, 2), high = wire.get(s, 22, 2) }
+  } else if kind == 28 {
+    if l.parts && wire.get(s, 8, 4) == l.prop && wire.get(s, 16, 1) == 0 {
+      x11.received(l, 0)
+    } else {
+      l
+    }
+  } else if kind == 29 {
+    l with { owns = false }
+  } else if kind == 30 {
+    x11.answer(l, s)
+  } else if kind == 31 {
+    if wire.get(s, 20, 4) == 0 { l } else { x11.received(l, time) }
+  } else if kind == 33 {
+    if wire.get(s, 12, 4) == l.closes { x11.tell(l, x11.CLOSE(), 0, 0, 0, 0, "") } else { l }
+  } else if kind == 34 {
+    if wire.get(s, 4, 1) == 1 { x11.keymap(l, 255) } else { l }
+  } else {
+    l
+  }
+}
+
+// Everything that has come: messages that waited, then those in the buffer.
+proc x11.sort(l: x11.Link) -> x11.Link {
+  let l = loop (l: x11.Link = l) -> x11.Link {
+    match x11.take(l) {
+      none(l) => break(l),
+      some(l, s) => continue(l with { raw = vec.push(l.raw, s) }),
+    }
+  };
+  loop (l: x11.Link = l, rounds: i64 = 0) -> x11.Link {
+    if vec.len(l.raw) == 0 || 100 <= rounds {
+      break(l)
+    } else {
+      match l {
+        link(
+          fd, seq, got, at, raw, out, gone, id, root, win, gc, font, keys, least, per, most, big,
+          buf, scale, wide, high, closes, clip, targets, utf8, prop, incr, own, owns, part, parts,
+          lasttime, lastx, lasty, lastkey, times, up, dead
+        ) => {
+          let l = x11.Link.link(
+            fd, seq, got, at, vec.new(Str), out, gone, id, root, win, gc, font, keys, least, per,
+            most, big, buf, scale, wide, high, closes, clip, targets, utf8, prop, incr, own, owns,
+            part, parts, lasttime, lastx, lasty, lastkey, times, up, dead
+          );
+          let l = loop (l: x11.Link = l, i: i64 = 0) -> x11.Link where 0 <= i {
+            if i < vec.len(raw) { continue(x11.message(l, raw[i]), i + 1) } else { break(l) }
+          };
+          vec.free_all(raw, fn(s) => Str.drop(s));
+          continue(l, rounds + 1)
+        },
+      }
+    }
+  }
+}
+
+// Waits at most `ms` milliseconds for something to happen, or until the bell rings; below 0 for ever.
+proc x11.poll(l: x11.Link, bell: i64, ms: i64) -> x11.Link {
+  let l = x11.sort(l);
+  if vec.len(l.out) != 0 || l.gone || !wire.wait(l.fd, bell, ms) {
+    l
+  } else {
+    let l = x11.sort(x11.read(l));
+    if l.gone { x11.tell(l, x11.CLOSE(), 0, 0, 0, 0, "") } else { l }
+  }
+}
+type x11.Events : Own { events(l: x11.Link, out: vec.Vec(Str)) }
+// Takes what has happened.
+proc x11.events(l: x11.Link) -> x11.Events {
+  match l {
+    link(
+      fd, seq, got, at, raw, out, gone, id, root, win, gc, font, keys, least, per, most, big, buf,
+      scale, wide, high, closes, clip, targets, utf8, prop, incr, own, owns, part, parts, lasttime,
+      lastx, lasty, lastkey, times, up, dead
+    ) => x11.Events.events(
+      x11.Link.link(
+        fd, seq, got, at, raw, vec.new(Str), gone, id, root, win, gc, font, keys, least, per, most,
+        big, buf, scale, wide, high, closes, clip, targets, utf8, prop, incr, own, owns, part,
+        parts, lasttime, lastx, lasty, lastkey, times, up, dead
+      ),
+      out
+    ),
+  }
+}
+// Until the server has done all that it was asked for.
+proc x11.sync(l: x11.Link) -> x11.Link {
+  match x11.ask(l, x11.request(43, 0, "")) {
+    reply(l, s) => {
+      Str.drop(s);
+      x11.sort(l)
+    },
+  }
+}
+
+// ----- What the window shows -----
+
+// Gives the server a part of the canvas, as many rows at a time as fit into the buffer.
+proc x11.show(l: x11.Link, ref c: paint.Canvas, a: paint.Area) -> x11.Link {
+  let a = paint.meet(a, paint.all(c));
+  let wide = a.x1 - a.x0;
+  let room = std.min(l.most, 4194304) - 64;
+  let rows = if wide <= 0 { 0 } else { i64.div(i64.shr_u(room, 2), wide) };
+  let from = wire.address(c.n, c.px);
+  loop (l: x11.Link = l, y: i64 = a.y0) -> x11.Link {
+    let n = std.min(rows, a.y1 - y);
+    if n <= 0 || wide <= 0 || l.gone {
+      break(l)
+    } else {
+      let units = 6 + wide * n + if l.big { 1 } else { 0 };
+      let s = wire.put(wire.put("", 72, 1), 2, 1);
+      let s = if l.big { wire.put(wire.put(s, 0, 2), units, 4) } else { wire.put(s, units, 2) };
+      let s = wire.put(wire.put(wire.put(wire.put(s, l.win, 4), l.gc, 4), wide, 2), n, 2);
+      let s = wire.put(wire.put(wire.put(wire.put(s, a.x0, 2), y, 2), 0, 1), 24, 3);
+      let head = Str.len(s);
+      wire.copy_text(l.buf, s, head);
+      Str.drop(s);
+      loop (i: i64 = 0) -> Unit {
+        if n <= i {
+          break(Unit.unit)
+        } else {
+          wire.copy(
+            l.buf + head + i * wide * 4, from + ((y + i) * c.w + a.x0) * 4, std.max(wide * 4, 0)
+          );
+          continue(i + 1)
+        }
+      }
+      let ok = wire.send_all(l.fd, l.buf, head + wide * n * 4);
+      continue(l with { seq = l.seq + 1, gone = l.gone || !ok }, y + n)
+    }
+  }
+}
+
+proc x11.title(l: x11.Link, ref s: Str) -> x11.Link {
+  let number(l, name) = x11.atom(l, "_NET_WM_NAME");
+  let win = l.win;
+  let l = x11.set(l, win, name, l.utf8, 8, Str.clone(s));
+  x11.set(l, win, 39, l.utf8, 8, Str.clone(s))
+}
+
+// `kind` as `shell.pointer` has it.
+proc x11.cursor(l: x11.Link, kind: i64) -> x11.Link {
+  let glyph = match kind {
+    1 => 60,
+    2 => 152,
+    3 => 58,
+    4 => 52,
+    5 => 108,
+    6 => 116,
+    7 => 24,
+    _ => 68,
+  };
+  let id = l.id + 16;
+  let s = wire.put(wire.put(x11.words("", id, l.font, l.font), glyph, 2), glyph + 1, 2);
+  let l = x11.send(l, x11.request(94, 0, wire.put(wire.put(s, 0, 6), 281474976710655, 6)));
+  let win = l.win;
+  let l = x11.send(l, x11.request(2, 0, x11.words("", win, 16384, id)));
+  x11.send(l, x11.request(95, 0, wire.put("", id, 4)))
+}
+
+proc x11.copy(l: x11.Link, ref s: Str) -> x11.Link {
+  let l = l with { own = Str.concat(text.clear(l.own), s), owns = true };
+  let win = l.win;
+  let clip = l.clip;
+  x11.send(l, x11.request(22, 0, x11.words("", win, clip, 0)))
+}
+proc x11.paste(l: x11.Link) -> x11.Link {
+  if l.owns {
+    let s = Str.clone(l.own);
+    x11.tell(l, shell.PASTED(), 0, 0, 0, 0, s)
+  } else {
+    let s = wire.put(wire.put(x11.words("", l.win, l.clip, l.utf8), l.prop, 4), 0, 4);
+    x11.send(l, x11.request(24, 0, s))
+  }
+}
+
+// ----- For tests -----
+
+// Sends the window an event as the server would, by the server: 4 and 5 a button, 6 the pointer, 2 and 3 a key.
+proc x11.fake(
+  l: x11.Link, kind: i64, detail: i64, x: i64, y: i64, state: i64, time: i64
+) -> x11.Link {
+  let px = fn(n: i64) => f64.to_i64(f64.from_i64(n) *. l.scale);
+  let s = wire.put(wire.put(wire.put("", kind, 1), detail, 3), time, 4);
+  let s = wire.put(x11.words(s, l.root, l.win, 0), 0, 4);
+  let s = wire.put(wire.put(wire.put(wire.put(s, px(x), 2), px(y), 2), state, 2), 1, 2);
+  let win = l.win;
+  x11.sync(x11.send(l, x11.request(25, 0, wire.join(wire.put(wire.put("", win, 4), 0, 4), s))))
+}
+proc x11.resize(l: x11.Link, wide: i64, high: i64) -> x11.Link {
+  let px = fn(n: i64) => f64.to_i64(f64.from_i64(n) *. l.scale);
+  let s = wire.put(wire.put(wire.put(wire.put("", l.win, 4), 12, 4), px(wide), 4), px(high), 4);
+  x11.sync(x11.send(l, x11.request(12, 0, s)))
+}
+// The key that types `name`, a sign or the name of a key or `#` and the number of a dead key, and whether Shift (1) or the third level (128) has to be held for it; the code is 0 when none does.
+type x11.Key { key(code: i64, state: i64) }
+proc x11.find_key(ref l: x11.Link, ref name: Str) -> x11.Key {
+  loop (i: i64 = 0) -> x11.Key where 0 <= i {
+    if vec.len(l.keys) <= i {
+      break(x11.Key.key(0, 0))
+    } else {
+      let col = i64.rem(i, std.max(l.per, 1));
+      let sym = l.keys[i];
+      let special = keys.name(sym);
+      let c = keys.sign(sym);
+      let s = if Str.len(special) != 0 {
+        special
+      } else {
+        Str.drop(special);
+        if keys.is_dead(sym) { $"#{sym}" } else if c == 0 { "" } else { text.push_char("", c) }
+      };
+      let same = Str.eq(s, name) && (col < 2 || col == 4 || col == 5);
+      Str.drop(s);
+      if same {
+        let state = (if i64.and(col, 1) == 1 { 1 } else { 0 }) + if 4 <= col { 128 } else { 0 };
+        break(x11.Key.key(l.least + i64.div(i, std.max(l.per, 1)), state))
+      } else {
+        continue(i + 1)
+      }
+    }
+  }
+}
+
+type x11.Shot : Own { shot(l: x11.Link, c: paint.Canvas) }
+// What the server has for the window.
+proc x11.shot(l: x11.Link) -> x11.Shot {
+  let s = wire.put(wire.put(wire.put(wire.put("", l.win, 4), 0, 4), l.wide, 2), l.high, 2);
+  let wide = l.wide;
+  let high = l.high;
+  match x11.ask(l, x11.request(73, 2, wire.put(s, 4294967295, 4))) {
+    reply(l, r) => {
+      let c = paint.canvas(wide, high, 0);
+      let s = text.slice(r, 32, 32 + c.n);
+      Str.drop(r);
+      if Str.len(s) == c.n { wire.copy_text(wire.address(c.n, c.px), s, c.n) }
+      Str.drop(s);
+      x11.Shot.shot(l, c)
+    },
+  }
+}

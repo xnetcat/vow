@@ -10,6 +10,7 @@ import "std/ui/layout.vow";
 import "std/ui/paint.vow";
 import "std/ui/truetype.vow";
 import "std/ui/face.vow";
+import "std/ui/fonts.vow";
 import "std/ui/edit.vow";
 import "std/ui/view.vow";
 import "std/ui/picture.vow";
@@ -508,6 +509,27 @@ proc test.what_an_input_method_works_on() -> Bool {
   let b = e.mark == -1;
   let c = said(e, "a\u{4f60}", 4, 4);
   a && b && c
+}
+
+// ----- No typefaces -----
+
+// On a machine without any typeface the letters of the library are drawn.
+proc test.without_typefaces_there_is_text() -> Bool {
+  let show: (d: draw.Draw(i64), ref n: i64) -> draw.Draw(i64) = fn(d, ref n) => draw.show(d, "Harbour desk");
+  let none = fonts.system(text.List.cons("/nowhere/at/all", text.List.nil), "Inter", "monospace");
+  let a = picture.of(0, show, 120, 30, 1.0, false, none);
+  let b = picture.of(0, show, 120, 30, 1.0, false, face.built());
+  let some = loop (i: i64 = 0) -> Bool where 0 <= i {
+    if b.n <= i { break(false) } else if b.px[i] < 100 { break(true) } else { continue(i + 1) }
+  };
+  let ra = picture.rows(a);
+  let rb = picture.rows(b);
+  let same = Str.eq(ra, rb);
+  Str.drop(ra);
+  Str.drop(rb);
+  paint.drop(a);
+  paint.drop(b);
+  some && same
 }
 
 // ----- What lies on what -----

@@ -487,7 +487,7 @@ proc face.shape_files(ref f: face.Files, s: Str, style: i64) -> face.Answer {
   let size = layout.size_of(style);
   let first = face.pick(f, style);
   let n = Str.len(s);
-  if n == 0 || vec.len(f.fonts) <= first || first < 0 {
+  if n == 0 {
     Str.drop(s);
     let level = if 0 <= first && first < vec.len(f.fonts) {
       i64.div(

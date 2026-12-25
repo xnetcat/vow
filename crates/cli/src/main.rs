@@ -241,7 +241,7 @@ fn run() -> ExitCode {
     let loaded = if args.window {
         let target = args.target.or(Target::host());
         let Some(host) = target.and_then(vow_cli::window_host) else {
-            complain!("vow: --window is for macos-arm64 and macos-x86_64, not for {}", target.map_or("this machine", |t| t.name()));
+            complain!("vow: --window is for macOS and Linux, not for {}", target.map_or("this machine", |t| t.name()));
             return ExitCode::from(2);
         };
         let name = Path::new(&args.file).file_stem().unwrap_or_default().to_string_lossy().into_owned();

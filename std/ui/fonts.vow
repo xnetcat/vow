@@ -1,6 +1,6 @@
 // The typefaces that are installed on this machine, read from their files. `import "std/ui/fonts.vow";`
 //
-//   let letters = fonts.system(["/usr/share/fonts"], "Inter, sans-serif", "monospace");
+//   let letters = fonts.system(text.words("/usr/share/fonts"), "Inter, sans-serif", "monospace");
 //   let c = picture.of(state, show, 640, 400, 1.0, false, letters);
 //
 // It looks for files whose outlines are those of TrueType (`.ttf`, `.ttc`) by their names; files with outlines of the other kind (`.otf`) are passed over. When there are

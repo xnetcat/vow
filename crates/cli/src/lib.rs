@@ -39,6 +39,10 @@ pub static WINDOW_MODULES: &[(&str, &str)] = &[
     ("ui/window.vow", include_str!("../../../std/ui/window.vow")),
     ("ui/macfonts.vow", include_str!("../../../std/ui/macfonts.vow")),
     ("ui/mac.vow", include_str!("../../../std/ui/mac.vow")),
+    ("ui/wire.vow", include_str!("../../../std/ui/wire.vow")),
+    ("ui/keys.vow", include_str!("../../../std/ui/keys.vow")),
+    ("ui/x11.vow", include_str!("../../../std/ui/x11.vow")),
+    ("ui/linux.vow", include_str!("../../../std/ui/linux.vow")),
 ];
 /// The modules of the standard library that a program gets only when it imports them, as
 /// `import "std/NAME.vow";`: the file's name in `std/` and its text. A module `NAME.vow`
@@ -674,6 +678,7 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
 pub fn window_host(target: Target) -> Option<&'static str> {
     match target {
         Target::MacosArm64 | Target::MacosX86_64 => Some("ui/mac.vow"),
+        Target::LinuxX86_64 | Target::LinuxArm64 => Some("ui/linux.vow"),
         _ => None,
     }
 }

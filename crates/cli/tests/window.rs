@@ -1,5 +1,6 @@
-//! Real windows: `--window`. The windows of these tests are worked by a script (`VOW_WINDOW`), which nobody sees.
-#![cfg(target_os = "macos")]
+//! Real windows: `--window`. The windows of these tests are worked by a script (`VOW_WINDOW`), which nobody sees: on Linux
+//! they open on a screen of their own, Xvfb.
+#![cfg(unix)]
 
 mod common;
 
@@ -7,13 +8,47 @@ use common::*;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-struct Work(PathBuf);
+/// The key that shortcuts are held with.
+const HOLD: &str = if cfg!(target_os = "macos") { "Meta" } else { "Ctrl" };
+
+/// An X server without a screen, which ends with the test.
+struct Screen(std::process::Child, String);
+
+impl Screen {
+    fn open() -> Option<Screen> {
+        use std::process::{Command, Stdio};
+        let mut cmd = Command::new("Xvfb");
+        // Xvfb takes the first number that is free and writes it to its standard output.
+        cmd.args(["-displayfd", "1", "-screen", "0", "1280x1024x24", "-nolisten", "tcp", "-noreset"]);
+        let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        let mut line = String::new();
+        let out = child.stdout.take().expect("standard output");
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut line).expect("the number of the screen");
+        assert!(!line.trim().is_empty(), "Xvfb does not start");
+        Some(Screen(child, format!(":{}", line.trim())))
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Work(PathBuf, Option<Screen>);
 
 impl Work {
-    fn new(name: &str) -> Work {
+    /// `None` on a Linux without Xvfb.
+    fn new(name: &str) -> Option<Work> {
+        let screen = if cfg!(target_os = "macos") { None } else { Screen::open() };
+        if screen.is_none() && !cfg!(target_os = "macos") {
+            println!("skipping {name}: Xvfb is not installed");
+            return None;
+        }
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("window-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create work dir");
-        Work(dir)
+        Some(Work(dir, screen))
     }
 
     fn build(&self, file: &str, target: &str) -> PathBuf {
@@ -31,6 +66,9 @@ impl Work {
         std::fs::write(&file, script).expect("write");
         let mut cmd = std::process::Command::new(exe);
         cmd.env("VOW_WINDOW", &file).env("TMPDIR", &home);
+        if let Some(screen) = &self.1 {
+            cmd.env("DISPLAY", &screen.1).env_remove("XAUTHORITY").env_remove("WAYLAND_DISPLAY");
+        }
         let res = run_cmd(&mut cmd, std::time::Duration::from_secs(60));
         assert!(!res.timed_out, "the script did not end: {}{}", res.stdout, res.stderr);
         assert_eq!((res.status, &*res.stdout, &*res.stderr), (Some(0), "", ""));
@@ -52,14 +90,17 @@ const PROGRAM: &str = "crates/cli/tests/ui/window.vow";
 
 #[test]
 fn keys_the_clipboard_and_an_input_method() {
-    let work = Work::new("keys");
+    let Some(work) = Work::new("keys") else { return };
     let exe = work.build(PROGRAM, native());
-    let script = "size 420 400\npress 200 65\ntext Åse\nkey Meta+a\nkey Meta+c\nkey ArrowRight\nkey Meta+v\nkey Shift+ArrowLeft\n\
-                  key Backspace\nkey Tab\nwork か\nwork かん\ntext 漢字\nwork x\npress 200 65\ntext !\nquit\n";
-    let dir = work.run(&exe, "a", script);
+    // What an input method had begun stays when the focus goes away. X11 has none: dead keys end with their letter.
+    let (begun, noted) = if cfg!(target_os = "macos") { ("work x\n", "漢字x") } else { ("", "漢字") };
+    let script = format!(
+        "size 420 400\npress 200 65\ntext Åse\nkey {HOLD}+a\nkey {HOLD}+c\nkey ArrowRight\nkey {HOLD}+v\nkey Shift+ArrowLeft\n\
+         key Backspace\nkey Tab\nwork か\nwork かん\ntext 漢字\n{begun}press 200 65\ntext !\nquit\n"
+    );
+    let dir = work.run(&exe, "a", &script);
     assert_eq!(read(&dir, "typed"), "ÅseÅs!");
-    // What an input method had begun stays when the focus goes away.
-    assert_eq!(read(&dir, "noted"), "漢字x");
+    assert_eq!(read(&dir, "noted"), noted);
     // The next start finds what was stored.
     let dir = work.run(&exe, "a", "stored before\n");
     assert_eq!(read(&dir, "before"), "ÅseÅs!");
@@ -98,7 +139,7 @@ fn requests() {
             let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
         }
     });
-    let work = Work::new("requests");
+    let Some(work) = Work::new("requests") else { return };
     let exe = work.build(PROGRAM, native());
     let ask = |home: &str, url: &str, body: &str| {
         let notes = if body.is_empty() { String::new() } else { format!("press 200 140\ntext {body}\n") };
@@ -116,7 +157,7 @@ fn requests() {
 /// The screen gets what the same program draws without one.
 #[test]
 fn a_window_shows_the_picture_of_its_program() {
-    let work = Work::new("picture");
+    let Some(work) = Work::new("picture") else { return };
     let png = work.0.join("window.png");
     let script = format!("built\nsize 420 400\nwait 20\npicture {}\n", png.display());
     work.run(&work.build(PROGRAM, native()), "a", &script);
@@ -147,21 +188,36 @@ fn a_window_shows_the_picture_of_its_program() {
     assert!(shown == std::fs::read(&drawn).expect("a picture"), "the window shows something else: see {}", png.display());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn an_intel_mac_does_the_same() {
     if !rosetta() {
         return;
     }
-    let work = Work::new("intel");
+    let Some(work) = Work::new("intel") else { return };
     let exe = work.build(PROGRAM, "macos-x86_64");
     let dir =
         work.run(&exe, "a", "size 420 400\npress 200 65\nwork かん\ntext 漢字\nkey Meta+a\nkey Meta+c\nkey ArrowRight\nkey Meta+v\nquit\n");
     assert_eq!(read(&dir, "typed"), "漢字漢字");
 }
 
+/// The German keyboard has dead keys and a third level.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_keyboard_with_dead_keys() {
+    let Some(work) = Work::new("dead") else { return };
+    let screen = &work.1.as_ref().expect("a screen").1;
+    let set = std::process::Command::new("setxkbmap").args(["-display", screen, "de"]).status().expect("setxkbmap comes with Xvfb");
+    assert!(set.success());
+    let exe = work.build(PROGRAM, native());
+    let script = "size 420 400\npress 200 65\nkey #65105\nkey e\nkey #65104\nkey q\nkey ü\nkey €\nkey Shift+z\nkey @\nquit\n";
+    let dir = work.run(&exe, "a", script);
+    assert_eq!(read(&dir, "typed"), "é`qü€Z@");
+}
+
 #[test]
 fn what_has_no_window() {
-    let work = Work::new("wrong");
+    let Some(work) = Work::new("wrong") else { return };
     let file = work.0.join("plain.vow");
     std::fs::write(&file, "proc main() { print_line(1) }\n").expect("write");
     let res = vow(&["check", "--window", file.to_str().unwrap()]);

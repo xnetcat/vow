@@ -1,0 +1,165 @@
+// Sockets of Linux and numbers in messages, for the windows of `std/ui/x11.vow` and `std/ui/wayland.vow`. No program can import it.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/option.vow";
+import "std/time.vow";
+
+// Two of the C type `struct pollfd` after each other.
+extern "C" type wire.Poll {
+  poll(fd: c.int, events: c.short, got: c.short, fd2: c.int, events2: c.short, got2: c.short),
+}
+extern "C" proc wire.socket(
+  domain: c.is(1), kind: c.int, protocol: c.is(0)
+) -> c.int = "c" "socket";
+extern "C" proc wire.connect(fd: c.int, ref address: Str, n: c.uint) -> c.int
+  where n <= Str.len(address) = "c" "connect";
+extern "C" proc wire.close(fd: c.int) -> c.int = "c" "close";
+extern "C" proc wire.poll(p: c.inout(wire.Poll), n: c.is(2), ms: c.int) -> c.int = "c" "poll";
+extern "C" proc wire.recv(
+  ghost n: i64, fd: c.int, b: c.inout(Bytes(n)), many: c.size, how: c.is(0)
+) -> c.long
+  where 0 <= many && many <= n = "c" "recv";
+// 16384: no signal when the other side has gone.
+extern "C" proc wire.send_some(fd: c.int, ref s: Str, n: c.size, how: c.is(16384)) -> c.long
+  where 0 <= n && n <= Str.len(s) = "c" "send";
+extern "C" proc wire.send_from(
+  fd: c.int, at: c.address, n: c.size, how: c.is(16384)
+) -> c.long = "c" "send";
+extern "C" proc wire.room(n: c.size, one: c.is(1)) -> c.address where 0 <= n = "c" "calloc";
+extern "C" proc wire.give(p: c.address) = "c" "free";
+extern "C" proc wire.copy(to: c.address, from: c.address, n: c.size) where 0 <= n = "c" "memcpy";
+extern "C" proc wire.copy_text(to: c.address, ref s: Str, n: c.size)
+  where 0 <= n && n <= Str.len(s) = "c" "memcpy";
+// Where the bytes are: nothing is copied.
+extern "C" proc wire.address(
+  ghost n: i64, ref b: Bytes(n), from: c.null, many: c.is(0)
+) -> c.address = "c" "memmove";
+
+// A number as C has it: those of sockets and of `poll` always fit.
+fn wire.int(x: i64) -> i64 { std.max(std.min(x, 2147483647), -2147483648) }
+
+// The lowest `n` bytes of `x`, the lowest first.
+fn wire.put(s: Str, x: i64, n: i64) -> Str decreases n {
+  if n <= 0 { s } else { wire.put(text.push_byte(s, x), i64.shr_u(x, 8), n - 1) }
+}
+fn wire.get(ref s: Str, at: i64, n: i64) -> i64 decreases n {
+  if n <= 0 {
+    0
+  } else {
+    i64.or(i64.and(text.byte_at(s, at), 255), i64.shl(wire.get(s, at + 1, n - 1), 8))
+  }
+}
+fn wire.signed(ref s: Str, at: i64, n: i64) -> i64 {
+  let x = wire.get(s, at, n);
+  let half = i64.shl(1, 8 * n - 1);
+  if half <= x { x - 2 * half } else { x }
+}
+fn wire.fill(s: Str, n: i64) -> Str decreases n {
+  if n <= 0 { s } else { wire.fill(text.push_byte(s, 0), n - 1) }
+}
+// Zeros up to a length that four divides.
+fn wire.pad(s: Str) -> Str {
+  let n = i64.and(0 - Str.len(s), 3);
+  wire.fill(s, n)
+}
+fn wire.join(a: Str, b: Str) -> Str {
+  let s = Str.concat(a, b);
+  Str.drop(b);
+  s
+}
+
+fn wire.instead(old: Str, new: Str) -> Str {
+  Str.drop(old);
+  new
+}
+
+// A connection to the socket with this path, or -1. `hidden`: its name is not one of a file.
+proc wire.open(ref path: Str, hidden: Bool) -> i64 {
+  let fd = wire.socket(524289);
+  if fd < 0 || 105 < Str.len(path) {
+    -1
+  } else {
+    let s = wire.put("", 1, 2);
+    let s = Str.concat(if hidden { text.push_byte(s, 0) } else { s }, path);
+    let s = if hidden { s } else { text.push_byte(s, 0) };
+    let r = wire.connect(wire.int(fd), s, std.min(Str.len(s), 110));
+    Str.drop(s);
+    if r == 0 {
+      fd
+    } else {
+      let gone = wire.close(wire.int(fd));
+      -1
+    }
+  }
+}
+// Whether there is something to read from `fd` within `ms` milliseconds; below 0 it waits for ever. Something from `bell` ends the waiting, too.
+proc wire.wait(fd: i64, bell: i64, ms: i64) -> Bool {
+  let got(result, p) = wire.poll(
+    wire.Poll.poll(wire.int(fd), 1, 0, wire.int(bell), 1, 0), std.max(std.min(ms, 1000000), -1)
+  );
+  0 < result && p.got != 0
+}
+// A bell that any thread can ring. 526336: closed when another program is started, and nobody waits for it to ring.
+extern "C" proc wire.new_bell(n: c.is(0), how: c.is(526336)) -> c.int = "c" "eventfd";
+extern "C" proc wire.add_to(fd: c.int, n: c.in(i64), size: c.is(8)) -> c.long = "c" "write";
+extern "C" proc wire.take_from(fd: c.int, n: c.out(i64), size: c.is(8)) -> c.long = "c" "read";
+proc wire.ring(bell: i64) {
+  let done = wire.add_to(wire.int(bell), 1);
+}
+// How often it was rung since the last time.
+proc wire.rung(bell: i64) -> i64 {
+  let got(result, n) = wire.take_from(wire.int(bell));
+  if result == 8 { n } else { 0 }
+}
+type wire.Read : Own { read(s: Str, ended: Bool) }
+// What is there: at least one byte, unless the connection has ended.
+proc wire.read(fd: i64) -> wire.Read {
+  let got(result, b) = wire.recv(65536, wire.int(fd), Bytes.new(65536, 0), 65536);
+  let all = Bytes.to_str(b);
+  let s = text.slice(all, 0, std.max(result, 0));
+  Str.drop(all);
+  wire.Read.read(s, result <= 0)
+}
+proc wire.send(fd: i64, ref s: Str) -> Bool {
+  loop (s: Str = Str.clone(s)) -> Bool {
+    if Str.len(s) == 0 {
+      Str.drop(s);
+      break(true)
+    } else {
+      let n = wire.send_some(wire.int(fd), s, Str.len(s));
+      if n <= 0 {
+        Str.drop(s);
+        break(false)
+      } else {
+        let rest = text.slice(s, n, Str.len(s));
+        Str.drop(s);
+        continue(rest)
+      }
+    }
+  }
+}
+proc wire.send_all(fd: i64, at: i64, n: i64) -> Bool {
+  loop (at: i64 = at, n: i64 = n) -> Bool {
+    if n <= 0 {
+      break(true)
+    } else {
+      let k = wire.send_from(wire.int(fd), at, n);
+      if k <= 0 { break(false) } else { continue(at + k, n - k) }
+    }
+  }
+}
+
+proc wire.now() -> i64 { i64.div(time.monotonic(), 1000000) }
+
+// The same with the last one first.
+proc wire.back_first(ghost T: Own, v: vec.Vec(T)) -> vec.Vec(T) {
+  loop (v: vec.Vec(T) = v, out: vec.Vec(T) = vec.new(T)) -> vec.Vec(T) {
+    if 0 < vec.len(v) {
+      match vec.take_last(v) { removed(v, x) => continue(v, vec.push(out, x)) }
+    } else {
+      vec.free(v);
+      break(out)
+    }
+  }
+}

@@ -68,11 +68,11 @@ jobs:
           package-manager-cache: false
       - name: Tools for the tests
         run: |
-          command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
+          command -v strace && command -v Xvfb || { sudo apt-get update && sudo apt-get install -y strace xvfb; }
           # Some tests crash programs on purpose, hundreds of times: without a crash reporter.
           sudo sysctl -w kernel.core_pattern=core
           echo "VOW_BROWSER=$(command -v google-chrome)" >> "$GITHUB_ENV"
-      - run: python3 ci/test.py --shard ${{ matrix.shard }}/5 --require node,git,strace,taskset,readelf,browser
+      - run: python3 ci/test.py --shard ${{ matrix.shard }}/5 --require node,git,strace,taskset,readelf,Xvfb,browser
 
   examples:
     runs-on: ubuntu-24.04
@@ -169,10 +169,10 @@ jobs:
           node-version: 22
           package-manager-cache: false
       # The encoder of ARM64 is compared with clang, the files are read by llvm-objdump and
-      # readelf, and strace counts system calls.
+      # readelf, strace counts system calls, and windows open in Xvfb.
       - name: Tools for the tests
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang llvm strace
+        run: sudo apt-get update && sudo apt-get install -y clang llvm strace xvfb
       # The `openssl` that is there is 1.1.1.
       - name: OpenSSL 3 for the tests of TLS
         if: runner.os == 'macOS'

@@ -34,9 +34,10 @@ TOOLS = {
     "strace": "the tests that count system calls do not count them",
     "taskset": "the tests of threads fail",
     "readelf": "the headers of executables are not checked with readelf",
+    "Xvfb": "the tests that open windows skip",
     "browser": "the parts of the web tests that need a browser are skipped",
 }
-LINUX_ONLY_TOOLS = ("strace", "taskset", "readelf")
+LINUX_ONLY_TOOLS = ("strace", "taskset", "readelf", "Xvfb")
 
 
 def targets():
