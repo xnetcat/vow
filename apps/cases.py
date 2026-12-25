@@ -8,6 +8,7 @@ The lines of `cases.txt` have fields with tabs between them, in which \\n, \\t, 
     like    PROGRAM ARG...   the program, with the options that it always gets
     errors                   what it prints about errors is written down and compared, too
     sorted                   its lines come in any order, and are sorted here; the tool prints them in this order
+    steady                   it sometimes prints the same in another order: it is asked until it said the same three times
     file    PATH  CONTENT    a file that is there for all cases
     dir     PATH             an empty directory
     link    PATH  TARGET     a symbolic link
@@ -18,7 +19,7 @@ The lines of `cases.txt` have fields with tabs between them, in which \\n, \\t, 
     err     LINE             the same for errors
     status  N
 
-Lines that begin with # are comments. A case after `# ours` is about something in which the tool is different on purpose, or that the
+Lines that begin with # are comments. A case after a comment that begins with `# ours` is about something in which the tool is different on purpose, or that the
 other program lacks: what it expects was written by hand and stays. `crates/cli/tests/apps` runs the cases with our tools.
 """
 
@@ -66,7 +67,7 @@ def main():
     source = open(path, "rb").read().split(b"\n")
     head = [line.split(b"\t") for line in source]
     program = [plain(f) for f in next(f for f in head if f[0] == b"like")[1:]]
-    errors, ordered = [b"errors"] in head, [b"sorted"] in head
+    errors, ordered, steady = [b"errors"] in head, [b"sorted"] in head, [b"steady"] in head
     out = []
     with tempfile.TemporaryDirectory() as top:
         root = os.path.join(top, "files")
@@ -85,10 +86,10 @@ def main():
         i = 0
         while i < len(source):
             fields = source[i].split(b"\t")
-            if fields[0] == b"# ours":
+            if fields[0].startswith(b"# ours"):
                 # Kept as it is, up to the next empty line, comment or case after its own.
                 end = i + 2
-                while end < len(source) and source[end] and source[end].split(b"\t")[0] not in (b"run", b"# ours"):
+                while end < len(source) and source[end] and not source[end].startswith((b"run\t", b"# ours")):
                     end += 1
                 out += source[i:end]
                 i = end
@@ -113,7 +114,10 @@ def main():
                 i += 1
             # Without a text to read, there is none, and not an empty one.
             source_of = {"input": given} if given else {"stdin": subprocess.DEVNULL}
-            ran = subprocess.run(program + [plain(f) for f in fields[1:]], cwd=root, env=env, capture_output=True, **source_of)
+            seen = {}
+            while max(seen.values(), default=0) < (3 if steady else 1):
+                ran = subprocess.run(program + [plain(f) for f in fields[1:]], cwd=root, env=env, capture_output=True, **source_of)
+                seen[ran.stdout] = seen.get(ran.stdout, 0) + 1
             text = re.sub(rb'("elapsed(?:_total)?":)\{[^}]*\}', rb"\1{}", ran.stdout)
             if ordered:
                 text = b"".join(sorted(text.splitlines(keepends=True)))
@@ -125,4 +129,5 @@ def main():
         f.write(b"\n".join(out))
 
 
-main()
+if __name__ == "__main__":
+    main()

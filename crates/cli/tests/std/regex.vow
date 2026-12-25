@@ -52,6 +52,63 @@ fn spans(ref p: Str, ref s: Str) -> Str {
 
 fn found(ref p: Str, ref s: Str, ref want: Str) -> Bool { is(spans(p, s), want) }
 
+proc test.half_boundaries() -> Bool {
+  found("\\b{start}\\w", "ab -c", "0-1 4-5") && found("\\w\\b{end}", "ab -c", "1-2 4-5")
+    && found("\\b{start-half}(?:-c)\\b{end-half}", "a-c -c -cd (-c)", "4-6 12-14")
+    && found("\\b{start-half}b|c\\b{end-half}", "ab b ac cd", "3-4 6-7")
+    && found("\\b{2}", "a", "bad 2 nothing here can be repeated") == false
+    && found("\\b{x}", "a", "") == false
+}
+
+proc test.named_classes() -> Bool {
+  found("[[:upper:][:digit:]_]+", "aB1_é", "1-4") && found("[[:^space:]]+", " ab c", "1-3 4-5")
+    && found("(?i)[[:lower:]]+", "aB1", "0-2") && found("[^[:alpha:]]", "a1b", "1-2")
+    && found("[[:punct:]x]+", "a-x!b", "1-4") && found("[[:word:]]+", "é a_1", "3-6")
+    && found(
+      "[[:nope:]]", "a", "bad 1 there is no such class of characters; write \\[ for the character ["
+    )
+}
+
+// The matches from byte `from` on, the next one from the beginning of the next line.
+fn first_of_lines(ref p: Str, ref s: Str, from: i64) -> Str {
+  let r = made(p);
+  let out = regex.each_after(r, s, from, "", fn(out: Str, ref s: Str, from: i64, to: i64) => {
+    let n = match text.find_from(s, "\n", if 0 <= to { to } else { 0 }) {
+      some(at) => at + 1,
+      none => Str.len(s) + 1,
+    };
+    regex.On.on(Str.push(std.push_i64(out, from), ' '), n)
+  });
+  let _ = regex.free(r);
+  out
+}
+
+fn groups_of(ref p: Str, ref s: Str, from: i64) -> Str {
+  let r = made(p);
+  let out = regex.each_groups(
+    r, s, from, "",
+    fn(out: Str, ref s: Str, ref g: vec.Vec(i64)) => if 3 < vec.len(g) {
+      regex.On.on(
+        Str.push(std.push_i64(Str.push(std.push_i64(out, g[2]), '-'), g[3]), ' '),
+        if g[1] == g[0] { g[1] + 1 } else { g[1] }
+      )
+    } else {
+      regex.On.on(out, Str.len(s) + 1)
+    },
+  );
+  let _ = regex.free(r);
+  out
+}
+
+proc test.each() -> Bool {
+  is(first_of_lines("a+", "aa a\nba a\nc\na", 0), "0 6 12 ")
+    && is(first_of_lines("a+", "aa a\nba a\nc\na", 1), "1 6 12 ")
+    && is(first_of_lines("\\ba", "aa a\nba a\nc\na", 1), "3 8 12 ")
+    && is(first_of_lines("a", "aa", 9), "") && is(first_of_lines("^", "a\nb", 0), "0 ")
+    && is(groups_of("(a)|(b)", "aba", 0), "0-1 -1--1 2-3 ")
+    && is(groups_of("x(a*)", "xaxxaa", 1), "3-3 4-6 ") && is(groups_of("(b)", "aaa", 0), "")
+}
+
 proc test.simple() -> Bool {
   found("abc", "xabcabc", "1-4 4-7") && found("a|ab|b", "abb", "0-1 1-2 2-3")
     && found("ab|a", "abba", "0-2 3-4") && found("", "ab", "0-0 1-1 2-2")

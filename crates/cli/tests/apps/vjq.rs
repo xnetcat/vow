@@ -2,31 +2,14 @@ use super::*;
 
 /// What vjq says to a program that it does not run: the byte, and what is wrong there.
 const REFUSED: [(&str, u32, &str); 47] = [
-    ("1 as", 2, "`as` is not in vjq"),
-    (". as $x|$x", 2, "`as` is not in vjq"),
-    ("$x", 0, "`$x` is not in vjq"),
-    ("$__loc__", 0, "`$__loc__` is not in vjq"),
-    ("@base64", 0, "`@base64` is not in vjq"),
-    ("..", 0, "`..` is not in vjq"),
-    ("if . then 1 else 2 end", 0, "`if` is not in vjq"),
-    ("def f: 1; f", 0, "`def` is not in vjq"),
-    ("try 1", 0, "`try` is not in vjq"),
-    ("reduce .[] as $x (0;.)", 0, "`reduce` is not in vjq"),
-    ("foreach .[] as $x (0;.)", 0, "`foreach` is not in vjq"),
-    ("label $x|1", 0, "`label` is not in vjq"),
+    ("1 as", 4, "the program ends too early"),
+    ("$x", 0, "`$x` has no value here"),
     ("import \"a\" as a;1", 0, "`import` is not in vjq"),
-    ("1?//2", 1, "`?//` is not in vjq"),
-    (".a=1", 2, "`=` is not in vjq"),
-    (".a|=1", 2, "`|=` is not in vjq"),
-    (".a+=1", 2, "`+=` is not in vjq"),
-    (".a//=1", 2, "`//=` is not in vjq"),
-    ("[.[]|input]", 5, "`input` is not in vjq"),
-    ("foo", 0, "`foo` is not in vjq"),
-    ("floor", 0, "`floor` is not in vjq"),
-    ("error(\"a\")", 0, "`error` with an argument is not in vjq"),
-    ("limit(1;1)", 0, "`limit` with more than one argument is not in vjq"),
-    ("length(1)", 0, "`length` with an argument is not in vjq"),
-    ("map", 0, "`map` needs an argument"),
+    ("1?//2", 1, "`?//` is not expected here"),
+    ("[.[]|foo]", 5, "`foo/0` is not in vjq"),
+    ("foo(1;2)", 0, "`foo/2` is not in vjq"),
+    ("length(1)", 0, "`length/1` is not in vjq"),
+    ("map", 0, "`map/0` is not in vjq"),
     ("select()", 7, "`)` is not expected here"),
     ("(1", 2, "the program ends too early"),
     ("[1", 2, "the program ends too early"),
@@ -37,7 +20,7 @@ const REFUSED: [(&str, u32, &str); 47] = [
     ("\"\\u12\"", 1, "no such escape in a string"),
     ("\"\\(1\"", 4, "`\"` is not expected here"),
     ("1)", 1, "`)` is not expected here"),
-    ("1 == 1 == 1", 6, "`==` is not expected here"),
+    ("1 == 1 == 1", 7, "`==` is not expected here"),
     ("1,2;3", 3, "`;` is not expected here"),
     (".a.", 2, "`.` is not expected here"),
     (".a . b", 3, "`.` is not expected here"),
@@ -48,7 +31,24 @@ const REFUSED: [(&str, u32, &str); 47] = [
     ("&", 0, "`&` is not expected here"),
     ("1 é", 2, "`é` is not expected here"),
     ("'a'", 0, "`'` is not expected here"),
-    (".5", 0, "not a number"),
+    ("reduce . as $x (1)", 17, "`)` is not expected here"),
+    ("if 1 then 2", 11, "the program ends too early"),
+    ("def f: 1", 8, "the program ends too early"),
+    ("def f 1; f", 6, "`1` is not expected here"),
+    (". as x|1", 5, "`x` is not expected here"),
+    (". as [$a, 1]|1", 10, "`1` is not expected here"),
+    (". as {a}|1", 7, "`}` is not expected here"),
+    ("break $x", 6, "there is no `label $x`"),
+    ("try", 3, "the program ends too early"),
+    ("1 +", 3, "the program ends too early"),
+    ("@foo", 0, "`@foo` is not in vjq"),
+    ("def f($a; g): 1; f(1)", 17, "`f/1` is not in vjq"),
+    (". as [$a] ?// $b | $c", 19, "`$c` has no value here"),
+    (".a = 1 = 2", 7, "`=` is not expected here"),
+    ("1e", 1, "`e` is not expected here"),
+    (".[1", 3, "the program ends too early"),
+    ("{(1)}", 4, "`}` is not expected here"),
+    ("reduce . as [$a] ?// $a (0;1)", 11, "`?//` in `reduce` or `foreach` is not in vjq"),
 ];
 
 /// What vjq says about a text that is not JSON.
@@ -100,6 +100,22 @@ fn vjq_does_more(command: &(impl Fn() -> Command + Sync), files: &Path, step: us
     assert_eq!((out.as_str(), status), ("1\n[2]\n{\"a\":3}\n", Some(2)));
     assert_eq!(err, "vjq: error: could not open missing: no such file or directory\n");
 
+    // An option that is wrong stops before anything is read.
+    for (args, why) in [
+        (&["--foo", "."][..], "there is no option --foo"),
+        (&["-nZ", "."], "there is no option -nZ"),
+        (&["-n", "--arg", "x"], "--arg needs a name and a value"),
+        (&["--argjson", "x", "{a}", "."], "invalid JSON text passed to --argjson: {a}"),
+        (&["--indent", "8", "."], "--indent needs a number from 0 to 7"),
+        (&["--slurpfile", "x", "missing", "."], "the file missing for $x cannot be read, or is not JSON"),
+    ] {
+        assert_eq!(say(args, b"1"), (String::new(), format!("vjq: error: {why}\n"), Some(2)), "{args:?}");
+    }
+
+    // The state of a `reduce` is changed in place, so its names and elements can be many.
+    let many = "reduce range(200000) as $i ({}; .[\"k\\($i)\"] += $i) | length, .k199999";
+    assert_eq!(say(&["-n", many], b""), ("200000\n199999\n".into(), String::new(), Some(0)));
+
     // A long text of lines is read in pieces by several processors. That cannot be seen: not with an error in the middle, with a
     // value over many lines, with lines without a value, nor when the text is damaged from some place on.
     let mut text = String::new();
@@ -150,6 +166,11 @@ fn vjq_prints_what_jq_prints() {
     // Most of the time goes into starting the engine.
     compare("vjq", &files, true, 4, || in_engine("node", &module));
     vjq_does_more(&|| in_engine("node", &module), &files, 4);
+
+    // A program that would need more stack than there is ends with an error, which no `try` catches. An engine has less stack.
+    let deep = "def f: if . == 0 then 0 else (. - 1 | try f catch 1) + 1 end; 200000 | f";
+    let expected = "vjq: error (at <unknown>): too many calls in each other\n".to_string();
+    assert_eq!(say(&mut Command::new(&exe), &["-n", deep], b"", &files), (String::new(), expected, Some(5)));
 
     // A disk that is full is an error; that nobody reads any more is not.
     if cfg!(target_os = "linux") {

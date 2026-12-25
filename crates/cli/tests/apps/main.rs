@@ -5,6 +5,7 @@
 mod common;
 use common::*;
 
+mod vfd;
 mod vgrep;
 mod vjq;
 mod vawk;
@@ -100,7 +101,7 @@ fn cases(tool: &str, dir: &Path) -> Vec<Case> {
             if path.symlink_metadata().is_err() {
                 std::os::unix::fs::symlink(name(to), path).expect("a link");
             }
-        } else if kind == "like" || kind == "errors" || kind == "sorted" {
+        } else if kind == "like" || kind == "errors" || kind == "sorted" || kind == "steady" {
             // For apps/cases.py.
         } else if kind == "run" {
             let args = line.split('\t').skip(1).map(|a| String::from_utf8(plain(a)).expect("an argument")).collect();
@@ -186,7 +187,9 @@ fn compare(tool: &str, dir: &Path, errors: bool, step: usize, command: impl Fn()
                     assert_eq!(ran.status, Some(case.status), "{place}: {}", String::from_utf8_lossy(&ran.err));
                     if errors {
                         // The same but for the name in front.
-                        let expected: String = String::from_utf8_lossy(&case.err).lines().map(|l| format!("v{l}\n")).collect();
+                        let (name, ours) = (format!("{}: ", &tool[1..]), format!("{tool}: "));
+                        let renamed = |l: &str| l.strip_prefix(&name).map(|l| [&ours, l].concat()).unwrap_or_else(|| l.to_string());
+                        let expected: String = String::from_utf8_lossy(&case.err).split_inclusive('\n').map(renamed).collect();
                         assert_eq!(String::from_utf8_lossy(&ran.err), expected, "{place}");
                     }
                 }
