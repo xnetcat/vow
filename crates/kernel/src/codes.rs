@@ -95,7 +95,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_LOOP_PLACEMENT, "a loop outside a proc body, in ghost code, inside a lambda, or not where a proc call may appear"),
     (E_LOOP_TAIL, "a continue or break that is not in tail position of a loop body, or a loop-body tail that is neither"),
     (E_CONTINUE_ARITY, "a continue whose number of arguments differs from the number of loop variables"),
-    (E_AUTO_GOAL, "an auto whose goal is unknown or is not an arithmetic fact"),
+    (E_AUTO_GOAL, "an auto whose goal is unknown, or is no arithmetic fact and was not proved"),
     (E_AUTO_UNPROVED, "an auto goal the arithmetic solver could not prove; lists the goal and the facts available"),
     (E_DECREASES, "a decreases clause on a proc, or a recursive occurrence that is not a fully applied call"),
     (E_DECREASES_UNPROVED, "a recursive call whose measure the solver could not show to decrease; lists the goals and facts"),

@@ -621,7 +621,9 @@ fn truth_translation() {
 #[test]
 fn auto_goal_shape() {
     let mut env = linear_prelude();
-    rejects(&mut env, func("a", vec![], eq(x("Nat"), zero(), zero()), auto()), "E2034");
+    // An equation of another type is proved by computing, or not at all.
+    ok(&mut env, func("same", vec![], eq(x("Nat"), zero(), zero()), auto()));
+    rejects(&mut env, func("a", vec![], eq(x("Nat"), zero(), ap(x("Nat.succ"), vec![zero()])), auto()), "E2034");
     rejects(&mut env, func("b", vec![p("c", x("Bool"))], eq(x("Bool"), x("c"), x("Bool.true")), auto()), "E2035");
     rejects(&mut env, func("c", vec![], x("Unit"), glet("h", auto(), unit())), "E2034");
     rejects(&mut env, func("d", vec![], x("i64"), auto()), "E2034");

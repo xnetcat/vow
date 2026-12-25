@@ -155,13 +155,7 @@ fn table.push_paired(
   ghost value: V
 ) -> Eq(i64, vec.len(vec.push(keys, key)), vec.len(vec.push(values, value)))
   where Eq(i64, vec.len(keys), vec.len(values)) {
-  if vec.len(keys) < 9223372036854775807 {
-    auto
-  } else {
-    ghost let k = vec.len_push_le(keys, key);
-    ghost let v = vec.len_push_le(values, value);
-    auto
-  }
+  auto
 }
 
 // Adds a key that is not there, whose hash is `h`. `pos` is the empty slot where the search
@@ -215,7 +209,6 @@ fn table.set_at(
 ) -> table.Table(K, V)
   where lo: 0 <= i, i < vec.len(t.values) {
   let table(keys, values, index) = t;
-  ghost let len = vec.len_set(V, values, i, value, lo);
   table.Table.table(keys, vec.set(V, values, i, value, lo), index)
 }
 

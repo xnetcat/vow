@@ -1,9 +1,9 @@
 // Natural numbers with a proof by induction, next to ordinary runtime code.
 //
 // `Nat` is recursive, so in v0 it exists only in ghost code: types, proofs and `fn`s
-// used in them. `add_zero` is a proof by induction: a recursive fn whose result is an
-// equation, with the induction hypothesis as the recursive call. The runtime part of
-// the program works on i64; the proof is checked once and erased.
+// used in them. A proof by induction is a recursive fn whose result is an equation, with the
+// induction hypothesis as the recursive call. The runtime part of the program works on i64;
+// the proof is checked once and erased.
 
 type Nat { zero, succ(n: Nat) }
 
@@ -14,27 +14,18 @@ fn add(n: Nat, m: Nat) -> Nat {
   }
 }
 
-// Equal numbers have equal successors: std.cong with the function Nat.succ.
-fn cong_succ(a: Nat, b: Nat, ghost h: Eq(Nat, a, b)) -> Eq(Nat, Nat.succ(a), Nat.succ(b)) {
-  std.cong(fn(x: Nat) => Nat.succ(x), a, b, h)
-}
+// n + 0 = n, by induction on n: `auto` proves it for `zero`, where both sides compute to `zero`,
+// and for `succ(k)`, where the goal is succ(add(k, zero)) = succ(k), from add_zero(k).
+fn add_zero(n: Nat) -> Eq(Nat, add(n, Nat.zero), n) { auto }
 
-// n + 0 = n, by induction on n. The match generalises the goal over n: the zero arm
-// must prove add(zero, zero) = zero, which holds by computation, and the succ(k) arm
-// must prove succ(add(k, zero)) = succ(k), which follows from the induction hypothesis
-// add_zero(k).
-fn add_zero(n: Nat) -> Eq(Nat, add(n, Nat.zero), n) {
-  match n {
-    zero => refl(Nat, Nat.zero),
-    succ(k) => cong_succ(add(k, Nat.zero), k, add_zero(k)),
-  }
-}
-
-// n + succ(m) = succ(n + m), again by induction.
+// n + succ(m) = succ(n + m), with the induction written out. `auto` as the body does the same.
 fn add_succ(n: Nat, m: Nat) -> Eq(Nat, add(n, Nat.succ(m)), Nat.succ(add(n, m))) {
   match n {
-    zero => refl(Nat, Nat.succ(m)),
-    succ(k) => cong_succ(add(k, Nat.succ(m)), Nat.succ(add(k, m)), add_succ(k, m)),
+    zero => auto,
+    succ(k) => {
+      ghost let _ = add_succ(k, m);
+      auto
+    },
   }
 }
 

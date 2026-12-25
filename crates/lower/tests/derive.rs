@@ -313,22 +313,23 @@ proc main() -> i64 { io.print_i64(pick(Point.point(1, 2), Point.point(1, 2))); i
 }
 
 /// Types whose `eq` does not decide equality have no such lemma: for them it would be false (`0.0` and
-/// `-0.0` are equal for `eq`), or say that two proofs are the same.
+/// `-0.0` are equal for `eq`), or say that two proofs are the same. `auto` proves the latter.
 #[test]
 fn eq_does_not_give_an_equation_it_cannot_prove() {
-    for ty in [
-        "type A { a(x: f64) } derive (eq)",
-        "type B { b(x: f64) } derive (eq) type A { a(b: B) } derive (eq)",
-        "type A { a(x: i64, ghost h: Eq(Bool, 0 <= x, true)) } derive (eq)",
-        "type A { a(x: i64, h: Eq(Bool, 0 <= x, true)) } derive (eq)",
-        "type A { a(x: i64, ghost h: i64) } derive (eq)",
-        "type A : Own { a(x: Str) } derive (eq)",
-        "type B { b } fn B.eq(a: B, b: B) -> Bool { true } type A { a(b: B) } derive (eq)",
+    for (ty, equal) in [
+        ("type A { a(x: f64) } derive (eq)", false),
+        ("type B { b(x: f64) } derive (eq) type A { a(b: B) } derive (eq)", false),
+        ("type A { a(x: i64, ghost h: Eq(Bool, 0 <= x, true)) } derive (eq)", true),
+        ("type A { a(x: i64, h: Eq(Bool, 0 <= x, true)) } derive (eq)", true),
+        ("type A { a(x: i64, ghost h: i64) } derive (eq)", false),
+        ("type A : Own { a(x: Str) } derive (eq)", false),
+        ("type B { b } fn B.eq(a: B, b: B) -> Bool { true } type A { a(b: B) } derive (eq)", false),
     ] {
         let d = refused(&format!("{ty} fn use(a: A, b: A, ghost h: Eq(Bool, A.eq(a, b), true)) -> Eq(A, a, b) {{ A.eq_true(a, b, h) }}"));
         assert!(d.iter().any(|d| d.1.contains("A.eq_true")), "{ty}: {d:?}");
-        let d = refused(&format!("{ty} fn use(a: A, b: A, ghost h: Eq(Bool, A.eq(a, b), true)) -> Eq(A, a, b) {{ auto }}"));
-        assert!(!d.is_empty(), "{ty}");
+        let by_auto = format!("{ty} fn use(a: A, b: A, ghost h: Eq(Bool, A.eq(a, b), true)) -> Eq(A, a, b) {{ auto }}");
+        let files = files(&by_auto);
+        assert_eq!(check_files(&files.iter().map(String::as_str).collect::<Vec<_>>()).is_ok(), equal, "{ty}");
     }
 }
 

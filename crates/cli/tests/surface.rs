@@ -249,6 +249,14 @@ fn half_nonneg(n: i64) -> Eq(Bool, 0 <= half(n) && half(n) <= if n < 0 { 0 } els
   }
 }
 ";
+/// What a law says that `auto` does not find out: `LOW_USED` is a case of it that no induction proves.
+const LOW: &str = "\
+fn low(n: i64, m: i64) -> i64 decreases n {
+  if n <= 0 { m } else { low(n - 1, if m < n { m } else { n }) }
+}
+fn low_most(n: i64, m: i64) -> Eq(Bool, low(n, m) <= m, true) { auto }
+";
+const LOW_USED: &str = "fn used(n: i64) -> Eq(Bool, low(n, 50) <= 50, true) { auto }\n";
 const HALF_USED: &str = "fn used(n: i64, ghost p: Eq(Bool, 0 <= n, true)) -> Eq(Bool, half(n) <= n, true) { auto }\n";
 
 #[test]
@@ -302,7 +310,12 @@ fn what_is_not_a_law() {
     let f = "fn f(n: i64) -> i64 decreases n { if n <= 0 { -1 } else { f(n - 1) } }\n";
     let used = "fn used(n: i64) -> Eq(Bool, 0 <= f(n), true) { auto }\n";
     let e = rejected(&format!("{f}{used}"), "E2035");
-    assert!(e.contains("`f_nonneg`, `f_lo`, `f_hi` or `f_is`"), "{e}");
+    assert!(e.contains("the goal is false when n = 0\n"), "{e}");
+    let e = rejected(
+        &format!("axiom h: (n: i64) -> i64;\nfn f(n: i64) -> i64 decreases n {{ if n <= 0 {{ h(n) }} else {{ f(n - 1) }} }}\n{used}"),
+        "E2035",
+    );
+    assert!(e.contains("a lemma about it, declared before and named `f_..`"), "{e}");
     for law in [
         // False, so rejected itself; it must not prove itself or anything else.
         "fn f_nonneg(n: i64) -> Eq(Bool, 0 <= f(n), true) { auto }",
@@ -318,7 +331,7 @@ fn what_is_not_a_law() {
     }
     // Declared too late.
     rejected(
-        &format!("{}{HALF_USED}{}", &HALF[..HALF.find("fn half_nonneg").expect("law")], &HALF[HALF.find("fn half_nonneg").expect("law")..]),
+        &format!("{}{LOW_USED}{}", &LOW[..LOW.find("fn low_most").expect("law")], &LOW[LOW.find("fn low_most").expect("law")..]),
         "E2035",
     );
 }
@@ -328,18 +341,18 @@ fn what_is_not_a_law() {
 #[test]
 fn laws_of_other_files_are_not_used() {
     let dir = TempDir::new("surface-laws");
-    let at = HALF.find("fn half_nonneg").expect("law");
-    std::fs::write(dir.path("f.vow"), &HALF[..at]).expect("write");
-    std::fs::write(dir.path("laws.vow"), format!("import \"f.vow\";\n{}", &HALF[at..])).expect("write");
+    let at = LOW.find("fn low_most").expect("law");
+    std::fs::write(dir.path("f.vow"), &LOW[..at]).expect("write");
+    std::fs::write(dir.path("laws.vow"), format!("import \"f.vow\";\n{}", &LOW[at..])).expect("write");
     let main = dir.path("main.vow");
     let check = |text: String| {
         std::fs::write(&main, text).expect("write");
         vow(&["check", s(&main), "--no-cache"])
     };
-    let out = check(format!("import \"f.vow\";\nimport \"laws.vow\";\n{HALF_USED}"));
+    let out = check(format!("import \"f.vow\";\nimport \"laws.vow\";\n{LOW_USED}"));
     assert_eq!(out.status, Some(1), "{}", out.stdout);
     assert!(out.stderr.contains("error[E2035]"), "{}", out.stderr);
-    let out = check(format!("import \"f.vow\";\n{}{HALF_USED}", &HALF[at..]));
+    let out = check(format!("import \"f.vow\";\n{}{LOW_USED}", &LOW[at..]));
     assert_eq!(out.status, Some(0), "{}", out.stderr);
 }
 
@@ -356,22 +369,22 @@ fn cached_proofs_know_their_laws() {
         c.args(["check", s(&file)]).env("VOW_CACHE_DIR", &cache);
         run_cmd(&mut c, std::time::Duration::from_secs(120))
     };
-    let at = HALF.find("fn half_nonneg").expect("law");
-    let whole = format!("{HALF}{HALF_USED}");
+    let at = LOW.find("fn low_most").expect("law");
+    let whole = format!("{LOW}{LOW_USED}");
     let first = check(&whole);
     assert_eq!(first.status, Some(0), "{}", first.stderr);
     let again = check(&whole);
     assert_eq!(again.status, Some(0), "{}", again.stderr);
     // The law is gone.
-    let gone = check(&format!("{}{HALF_USED}", &HALF[..at]));
+    let gone = check(&format!("{}{LOW_USED}", &LOW[..at]));
     assert_eq!(gone.status, Some(1), "{}", gone.stdout);
     // The law is an axiom now, and the program says so.
-    let assumed = "axiom half_nonneg: (n: i64) -> Eq(Bool, half(n) <= n, true);\n";
-    let axiom = check(&format!("{}{assumed}{HALF_USED}", &HALF[..at]));
+    let assumed = "axiom low_most: (n: i64, m: i64) -> Eq(Bool, low(n, m) <= m, true);\n";
+    let axiom = check(&format!("{}{assumed}{LOW_USED}", &LOW[..at]));
     assert_eq!(axiom.status, Some(0), "{}", axiom.stderr);
     // A law that says less.
-    let less = "fn half_nonneg(n: i64) -> Eq(Bool, half(n) == half(n), true) { auto }\n";
-    let less = check(&format!("{}{less}{HALF_USED}", &HALF[..at]));
+    let less = "fn low_most(n: i64, m: i64) -> Eq(Bool, low(n, m) == low(n, m), true) { auto }\n";
+    let less = check(&format!("{}{less}{LOW_USED}", &LOW[..at]));
     assert_eq!(less.status, Some(1), "{}", less.stdout);
     assert_eq!(check(&whole).status, Some(0));
 }
@@ -865,7 +878,7 @@ fn a_value_does_not_depend_on_the_proofs_given() {
 type P { p(x: i64, y: i64) }
 fn Pos(n: i64) -> Type { Eq(Bool, 0 < n, true) }
 fn half(n: i64, ghost h: Pos(n)) -> i64 { n }
-fn down(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> i64 decreases n { if n == 0 { 0 } else { down(n - 1) } }
+fn down(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> i64 decreases n { if n == 0 { 0 } else { i64.xor(down(n - 1), n) } }
 fn small(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> i64 { if n < 9 with k { half(n + 1, auto) } else { n } }
 ";
     let read = |test: &str, use_: &str| {
@@ -898,7 +911,7 @@ fn small(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> i64 { if n < 9 with k { hal
     accepted(&below(", ghost e: Eq(i64, n, m)", "n"));
     rejected(&below("", "m"), "E2035");
     let last = |y: &str| {
-        format!("{elements}fn g(n: i64, ghost h: Eq(Bool, 0 <= n, true), x: i64) -> i64 decreases n {{ if n == 0 {{ x }} else {{ g(n - 1, auto, x) }} }}\nfn f(n: i64, ghost p: Eq(Bool, 0 <= n, true), ghost q: Eq(Bool, 0 <= n, true), ghost k: Eq(Bool, g(n, p, 1) < 7, true)) -> Eq(Bool, g(n, q, {y}) < 7, true) {{ auto }}\n")
+        format!("{elements}fn g(n: i64, ghost h: Eq(Bool, 0 <= n, true), x: i64) -> i64 decreases n {{ if n == 0 {{ x }} else {{ i64.xor(g(n - 1, auto, x), n * x) }} }}\nfn f(n: i64, ghost p: Eq(Bool, 0 <= n, true), ghost q: Eq(Bool, 0 <= n, true), ghost k: Eq(Bool, g(n, p, 1) < 7, true)) -> Eq(Bool, g(n, q, {y}) < 7, true) {{ auto }}\n")
     };
     accepted(&last("1"));
     rejected(&last("2"), "E2035");

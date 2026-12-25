@@ -4,7 +4,8 @@
     python3 ci/trusted.py            fails if a number in the two tables is not right
     python3 ci/trusted.py --update   writes the right numbers
 
-Lines are those of Rust without blank lines, comment lines and test modules.
+Lines are those of Rust without blank lines, comment lines and test modules. Files of the kernel that only search for
+proofs or write messages are counted apart (`SEARCH`).
 """
 import re
 import sys
@@ -12,9 +13,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# Files of `crates/kernel/src` that decide nothing about what is accepted, each with the reason. What they find is a term,
+# and `Checker::search_within` in `check.rs` checks it against the goal like one that is written in the program, with a
+# checker of its own. A guessed measure is checked in `Env::check_proof`. A file with such a check in it does not belong here.
+SEARCH = {
+    "search.rs": "looks for a proof and gives a term, or nothing",
+    "closure.rs": "which terms are equal and why, for `search.rs` alone",
+    "build.rs": "puts the terms of proofs together, for `search.rs` and `closure.rs`",
+    "suggest.rs": "values and lemmas for the message when a proof fails; what it finds can only end a search sooner",
+}
 
-def lines(crate):
-    """The lines of a crate that do something."""
+
+def lines(crate, only=None, without=()):
+    """The lines of a crate that do something: of the files `only` in its `src`, or of all but those in `without`."""
     tests, count = set(), 0
     files = sorted((ROOT / "crates" / crate / "src").rglob("*.rs"))
     for path in files:
@@ -23,7 +34,8 @@ def lines(crate):
             near = path.parent if path.name in ("lib.rs", "main.rs", "mod.rs") else path.with_suffix("")
             tests.update((near / f"{name}.rs", near / name))
     for path in files:
-        if any(t == path or t in path.parents for t in tests):
+        name = path.relative_to(ROOT / "crates" / crate / "src").as_posix()
+        if any(t == path or t in path.parents for t in tests) or name in without or (only is not None and name not in only):
             continue
         inside = None
         test = False
@@ -56,15 +68,20 @@ def main():
     axioms = declared("axiom")
     types = [line for _, line in declared("builtin type")]
     builtins = declared("builtin")
-    sizes = {crate: f"{lines(crate):,}" for crate in ("kernel", "recheck", "arith", "linear")}
+    for name in SEARCH:
+        if not (ROOT / "crates/kernel/src" / name).is_file():
+            sys.exit(f"SEARCH: there is no crates/kernel/src/{name}")
+    sizes = {crate: f"{lines(crate, without=SEARCH if crate == 'kernel' else ()):,}" for crate in ("kernel", "recheck", "arith", "linear")}
+    search = f"{lines('kernel', only=SEARCH):,}"
     by_file = {}
     for name, _ in axioms:
         by_file[name] = by_file.get(name, 0) + 1
-    print(f"lines: {sizes}")
+    print(f"lines: {sizes}, and {search} in the kernel that search for proofs")
     print(f"axioms: {len(axioms)} {by_file}")
     print(f"builtins: {len(builtins) - len(types)} functions, {len(types)} types")
     wanted = {
         "docs/TRUST.md": [(rf"(\| `crates/{crate}`[^|]*\| )[\d,]+( lines)", size) for crate, size in sizes.items()]
+        + [(r"(\| the search for proofs[^|]*\| )[\d,]+( lines)", search)]
         + [(r"(\| `axiom`s in `std/` \| )\d+( \|)", str(len(axioms)))]
         + [(r"(\| trusted `builtin`s in `std/` \| )\d+( functions)", str(len(builtins) - len(types)))]
         + [(r"(\| trusted `builtin`s in `std/` \| \d+ functions, )\d+( types)", str(len(types)))],
@@ -72,6 +89,7 @@ def main():
             (rf"(<tr><th scope=\"row\">{part}</th><td>)[\d,]+( lines)", sizes[crate])
             for part, crate in (("The checker", "kernel"), ("The second checker", "recheck"), ("The arithmetic solver", "arith"), ("The ownership checker", "linear"))
         ]
+        + [(r"(<tr><th scope=\"row\">The search for proofs</th><td>)[\d,]+( lines)", search)]
         + [(r"(<tr><th scope=\"row\">Laws of [^<]*</th><td>)\d+( axioms)", str(len(axioms)))],
     }
     wrong = 0

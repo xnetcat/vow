@@ -19,10 +19,10 @@ links. The order within a part is not a schedule.
 
 ## Proving
 
-- **`auto` does no induction and does not look into recursive functions.** Such facts need a lemma
-  written by hand, which is where an agent loses the most turns.
-- **A `match` does not rewrite facts already in scope.** It takes `match .. with h` and a lemma,
-  which is more text than the fact is worth.
+- **`auto` proves by induction only what it is asked.** `len(rev(a)) == len(a)` needs a lemma about `rev_onto(a, b)` for every `b`
+  first. It names a lemma that would do, but does not generalise one.
+- **`auto` is not told which lemma to use, or to leave one out.** It takes those that are named after the functions in the goal. A lemma of
+  another name takes a `ghost let`.
 - **No equality or order for every type.** `derive` writes them for a type, and containers and sorting take them as arguments; no
   code can ask for "the" equality of a type parameter.
 

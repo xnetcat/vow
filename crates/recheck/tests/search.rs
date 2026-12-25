@@ -1,0 +1,425 @@
+//! What `auto` finds by unfolding, equations, lemmas, cases and induction (LANGUAGE.md 8.3): the programs of `search.txt`, and
+//! random equations about recursive functions, each compared with its values.
+
+mod common;
+
+use common::std_sources;
+use vow_core::Decl;
+use vow_kernel::Env;
+use vow_recheck::Rechecker;
+use vow_syntax::{parse_file, Globals, ParseOptions};
+
+/// The declarations of `src` that the kernel accepts, all of which the second checker has to accept, and for the others the code
+/// and the notes.
+fn check(src: &str) -> Vec<(String, Result<(), Vec<String>>)> {
+    let mut files = std_sources();
+    if let Some(rest) = src.strip_prefix("import \"std/vec.vow\";\n") {
+        files.extend(["std/eq.vow", "std/vec.vow"].map(|f| (std::fs::read_to_string(common::repo().join(f)).expect(f), true)));
+        files.push((rest.to_string(), false));
+    } else {
+        files.push((src.to_string(), false));
+    }
+    let (mut g, mut env, mut rc) = (Globals::with_builtins(), Env::new(), Rechecker::new());
+    let mut out = Vec::new();
+    for (i, (s, builtin)) in files.iter().enumerate() {
+        let opts = ParseOptions { allow_builtin: *builtin, visible: None };
+        out.clear();
+        for d in parse_file(&mut g, i as u32, s, &opts).unwrap_or_else(|e| panic!("{e:?}\n{s}")) {
+            let checked = env.check_decl(&d).map_err(|e| [vec![e[0].code.to_string()], e[0].notes.clone()].concat());
+            if let Ok(d) = &checked {
+                rc.add(d).unwrap_or_else(|e| panic!("only the second checker rejects `{}`: {e:?}\n{}", d.name(), text(s, d)));
+            }
+            out.push((d.name().to_string(), checked.map(|_| ())));
+        }
+    }
+    out
+}
+
+fn text<'s>(src: &'s str, d: &Decl) -> &'s str {
+    src.get(d.span().start as usize..d.span().end as usize).unwrap_or("")
+}
+
+/// The programs of `search.txt` whose number is `part` modulo 4.
+fn programs(part: usize) {
+    vow_kernel::with_big_stack(move || {
+        let src = std::fs::read_to_string(common::repo().join("crates/recheck/tests/search.txt")).expect("search.txt");
+        let programs: Vec<&str> = src.split("=== ").filter(|p| !p.is_empty()).collect();
+        assert!(programs.len() > 45);
+        for p in programs.iter().skip(part).step_by(4) {
+            let (head, body) = p.split_once('\n').expect("a name");
+            let results = check(body);
+            let (last, before) = results.split_last().expect("a declaration");
+            assert!(before.iter().all(|r| r.1.is_ok()), "{head}: {results:?}");
+            match (&last.1, head.ends_with(" no")) {
+                (Ok(()), false) => {}
+                (Err(e), true) => assert!(["E2034", "E2035"].contains(&&*e[0]), "{head}: {e:?}"),
+                (Ok(()), true) => panic!("{head} is false and was accepted"),
+                (Err(e), false) => panic!("{head} is not proved: {e:?}"),
+            }
+        }
+    });
+}
+
+#[test]
+fn programs_1() {
+    programs(0);
+}
+
+#[test]
+fn programs_2() {
+    programs(1);
+}
+
+#[test]
+fn programs_3() {
+    programs(2);
+}
+
+#[test]
+fn programs_4() {
+    programs(3);
+}
+
+// ----- Messages -----
+
+/// What the last declaration of `src` fails with.
+fn notes(src: &str) -> Vec<String> {
+    check(src).pop().and_then(|r| r.1.err()).unwrap_or_else(|| panic!("accepted:\n{src}"))
+}
+
+const LISTS: &str = "type L { nil, cons(n: i64, l: L) }
+fn len(l: L) -> i64 { match l { nil => 0, cons(n, r) => len(r) + 1 } }
+fn app(a: L, b: L) -> L { match a { nil => b, cons(n, r) => L.cons(n, app(r, b)) } }
+fn onto(l: L, on: L) -> L { match l { nil => on, cons(n, r) => onto(r, L.cons(n, on)) } }
+";
+
+/// A lemma that a message says `auto` proves and then uses does both.
+#[test]
+fn the_lemma_of_a_message_can_be_pasted() {
+    vow_kernel::with_big_stack(|| {
+        let need = "fn need(a: L, b: L, ghost h: Eq(i64, len(app(a, b)), len(a) + len(b))) -> i64 { 0 }\n";
+        let goals = [
+            "fn use(a: L, b: L, n: i64) -> i64 where 0 <= n { need(a, b, auto) }\n",
+            "fn use(a: L, b: L) -> i64 { ghost let _: Eq(Bool, len(app(a, b)) == len(a) + len(b) + 1, false) = auto; 0 }\n",
+            "fn use(a: L, b: L, c: L) -> i64 { ghost let _: Eq(L, app(app(a, b), c), app(a, app(b, c))) = auto; 0 }\n",
+        ];
+        for goal in goals {
+            let notes = notes(&format!("{LISTS}{need}{goal}"));
+            let hint =
+                notes.iter().find_map(|n| n.strip_prefix("hint: declare this lemma before, which `auto` proves and then uses here: `"));
+            let lemma = hint.and_then(|h| h.strip_suffix('`')).unwrap_or_else(|| panic!("{notes:?}"));
+            assert!(!notes.iter().any(|n| n.starts_with("the goal is false")), "it is true: {notes:?}");
+            let all = check(&format!("{LISTS}{need}{lemma}\n{goal}"));
+            assert!(all.iter().all(|r| r.1.is_ok()), "{lemma}: {all:?}");
+        }
+    });
+}
+
+#[test]
+fn a_message_has_the_case_that_is_left_or_values() {
+    vow_kernel::with_big_stack(|| {
+        // It takes a statement about every list to put `l` onto. The message says so by the one that is left.
+        let said = notes(&format!("{LISTS}fn len_back(l: L) -> Eq(i64, len(onto(l, L.nil)), len(l)) {{ auto }}")).join("\n");
+        assert!(
+            said.contains("left to prove when `l` is `L.cons(n, l1)`: Eq(i64, len(onto(l1, L.cons(n, L.nil))), len(l1) + 1)"),
+            "{said}"
+        );
+        assert!(said.contains("its proof has to be written: `fn len_onto(ghost n: i64, ghost l1: L) ->"), "{said}");
+        // Values are computed, so the goal is false for them.
+        let said = notes(&format!("{LISTS}fn f(a: L, b: L) -> Eq(L, app(a, b), app(b, a)) {{ auto }}")).join("\n");
+        assert!(said.contains("the goal is false when a = L.cons(") && !said.contains("hint"), "{said}");
+        let said = notes(&format!("{LISTS}fn f(a: L, i: i64) -> Eq(i64, len(L.cons(i, a)), 1) where 0 <= i {{ auto }}")).join("\n");
+        assert!(said.contains("the goal is false, and the facts hold, when a = L.cons("), "{said}");
+    });
+}
+
+/// Values are given for a false goal only when every fact in scope was computed for them and holds, also one about a variable that is
+/// not in the goal, one in a value, and one that is a function.
+#[test]
+fn values_agree_with_every_fact() {
+    vow_kernel::with_big_stack(|| {
+        const HEAD: &str = "type O { none, some(v: i64) }
+type R { r(x: i64, ghost lo: Eq(Bool, 5 < x, true)) }
+type Never { }
+axiom any: (n: i64) -> O;
+fn pick(n: i64) -> O { if 1 < n && n < 9 { O.some(n) } else { O.none } }
+fn s(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { i64.xor(s(n - 1), 0) + n } }
+fn has(l: L, x: i64) -> Bool { match l { nil => false, cons(h, t) => h == x || has(t, x) } }
+";
+        let said = |goal: &str| notes(&format!("{LISTS}{HEAD}{goal}")).join("\n");
+        for goal in [
+            "fn f(n: i64) -> i64 { match pick(n) { none => 0, some(v) => { ghost let _: 0 < s(n) = auto; 0 } } }",
+            "fn f(a: L, n: i64) -> 0 < len(a) where has(a, n) { auto }",
+            "fn f(n: i64, ghost k: (i: i64) -> Eq(Bool, i < n, true)) -> 0 < s(n) { auto }",
+            "fn f(n: i64, no: Never) -> 0 < s(n) { auto }",
+            "fn f(n: i64, r: R, ghost h: Eq(i64, r.x, n)) -> 0 < s(n) { auto }",
+        ] {
+            let said = said(goal);
+            assert!(!said.contains("the goal is false") || said.contains("the solver cannot exclude"), "{goal}\n{said}");
+            assert!(!said.contains("the facts hold"), "{goal}\n{said}");
+        }
+        let unread = said("fn f(n: i64) -> i64 { match pick(n) { none => 0, some(v) => { ghost let _: 0 < s(n) = auto; 0 } } }");
+        assert!(unread.contains("it did not look at `Eq(O, pick(n), O.some(v))`"), "{unread}");
+        // The solver reads no equation of an `O`. One that holds, or that computes to one that does for the values, is no reason for doubt.
+        for (fact, holds) in [("Eq(O, O.none, O.none)", true), ("Eq(O, pick(n), O.none)", true), ("Eq(O, any(n), O.none)", false)] {
+            let said = said(&format!("fn f(n: i64, ghost h: {fact}) -> n < 1 where 0 < n, n < 2 {{ auto }}"));
+            let sure = said.contains("the goal is false, and the facts hold, when n = 1");
+            assert!(sure == holds && said.contains("it did not look at") != holds, "{fact}\n{said}");
+        }
+        // With the facts that hold there are values, and the numbers next to those in the goal and the facts are among them.
+        for (goal, values) in [
+            ("fn f(a: L, n: i64) -> len(a) < 1 where has(a, n) { auto }", ", and the facts hold, when a = L.cons(0, L.nil), n = 0"),
+            ("fn f(n: i64) -> s(n) < 700 where n < 40 { auto }", ", and the facts hold, when n = 39"),
+            ("fn f(a: L, x: i64) -> has(a, x) where 3 < x { auto }", ", and the facts hold, when a = L.nil, x = 4"),
+            ("fn f(n: i64) -> i64 { match pick(n) { none => 0, some(v) => { ghost let _: s(n) < 36 = auto; 0 } } }", " when n = 8, v = 8"),
+        ] {
+            let said = said(goal);
+            assert!(said.contains(&format!("the goal is false{values}")), "{goal}\n{said}");
+        }
+    });
+}
+
+/// A lemma that is false for some values is not offered.
+#[test]
+fn no_false_lemma_is_offered() {
+    vow_kernel::with_big_stack(|| {
+        const HAS: &str = "fn has(l: L, x: i64) -> Bool { match l { nil => false, cons(h, t) => h == x || has(t, x) } }\n";
+        for goal in [
+            "fn use(a: L, x: i64, s: Str) -> i64 { if 3 < x && Str.len(s) == 2 { ghost let _: has(a, x) = auto; Str.drop(s); 0 } else { Str.drop(s); 1 } }",
+            "fn use(a: L, x: i64, s: Str) -> i64 { if 100 < x && Str.len(s) == 2 { ghost let _: has(a, x) = auto; Str.drop(s); 0 } else { Str.drop(s); 1 } }",
+        ] {
+            let said = notes(&format!("{LISTS}{HAS}{goal}")).join("\n");
+            assert!(!said.contains("fn has"), "{said}");
+        }
+    });
+}
+
+// ----- Random equations -----
+
+const FUNCTIONS: &str = "type N { z, s(n: N) }
+type L { nil, cons(h: i64, t: L) }
+fn plus(a: N, b: N) -> N { match a { z => b, s(k) => N.s(plus(k, b)) } }
+fn twice(a: N) -> N { match a { z => N.z, s(k) => N.s(N.s(twice(k))) } }
+fn app(a: L, b: L) -> L { match a { nil => b, cons(h, t) => L.cons(h, app(t, b)) } }
+fn onto(a: L, b: L) -> L { match a { nil => b, cons(h, t) => onto(t, L.cons(h, b)) } }
+fn grow(a: L, by: i64) -> L { match a { nil => L.nil, cons(h, t) => L.cons(h + by, grow(t, by)) } }
+fn len(a: L) -> i64 { match a { nil => 0, cons(h, t) => len(t) + 1 } }
+fn sum(a: L) -> i64 { match a { nil => 0, cons(h, t) => h + sum(t) } }
+fn number(a: N) -> i64 { match a { z => 0, s(k) => number(k) + 1 } }
+fn half(n: i64) -> i64 decreases n { if n <= 1 { 0 } else { half(n - 2) + 1 } }
+fn to(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { to(n - 1) + n } }
+";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ty {
+    N,
+    L,
+    I,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Value {
+    N(u32),
+    /// The first element is the last one here.
+    L(Vec<i64>),
+    I(i64),
+}
+
+#[derive(Clone)]
+enum E {
+    Var(usize),
+    Int(i64),
+    Call(&'static str, Vec<E>),
+}
+
+/// The parameters of every goal.
+const PARAMS: [(&str, Ty); 6] = [("a", Ty::N), ("b", Ty::N), ("l", Ty::L), ("m", Ty::L), ("i", Ty::I), ("j", Ty::I)];
+
+const CALLS: &[(&str, &[Ty], Ty)] = &[
+    ("N.z", &[], Ty::N),
+    ("N.s", &[Ty::N], Ty::N),
+    ("plus", &[Ty::N, Ty::N], Ty::N),
+    ("twice", &[Ty::N], Ty::N),
+    ("L.nil", &[], Ty::L),
+    ("L.cons", &[Ty::I, Ty::L], Ty::L),
+    ("app", &[Ty::L, Ty::L], Ty::L),
+    ("onto", &[Ty::L, Ty::L], Ty::L),
+    ("grow", &[Ty::L, Ty::I], Ty::L),
+    ("len", &[Ty::L], Ty::I),
+    ("sum", &[Ty::L], Ty::I),
+    ("number", &[Ty::N], Ty::I),
+    ("half", &[Ty::I], Ty::I),
+    ("to", &[Ty::I], Ty::I),
+    ("+", &[Ty::I, Ty::I], Ty::I),
+    ("*", &[Ty::I, Ty::I], Ty::I),
+];
+
+fn eval(e: &E, env: &[Value]) -> Value {
+    use Value::{I, L, N};
+    let (f, args) = match e {
+        E::Var(i) => return env[*i].clone(),
+        E::Int(n) => return I(*n),
+        E::Call(f, args) => (*f, args.iter().map(|a| eval(a, env)).collect::<Vec<_>>()),
+    };
+    match (f, &args[..]) {
+        ("N.z", []) => N(0),
+        ("N.s", [N(a)]) => N(a + 1),
+        ("plus", [N(a), N(b)]) => N(a + b),
+        ("twice", [N(a)]) => N(2 * a),
+        ("L.nil", []) => L(Vec::new()),
+        ("L.cons", [I(h), L(t)]) => L([&t[..], &[*h]].concat()),
+        ("app", [L(a), L(b)]) => L([&b[..], &a[..]].concat()),
+        ("onto", [L(a), L(b)]) => L(b.iter().chain(a.iter().rev()).copied().collect()),
+        ("grow", [L(a), I(by)]) => L(a.iter().map(|x| x.wrapping_add(*by)).collect()),
+        ("len", [L(a)]) => I(a.len() as i64),
+        ("sum", [L(a)]) => I(a.iter().fold(0, |s, x| s.wrapping_add(*x))),
+        ("number", [N(a)]) => I(i64::from(*a)),
+        ("half", [I(n)]) => I(if *n <= 1 { 0 } else { n / 2 }),
+        ("to", [I(n)]) => I(if *n <= 0 { 0 } else { (i128::from(*n) * (i128::from(*n) + 1) / 2) as i64 }),
+        ("+", [I(a), I(b)]) => I(a.wrapping_add(*b)),
+        ("*", [I(a), I(b)]) => I(a.wrapping_mul(*b)),
+        _ => unreachable!("{f} {args:?}"),
+    }
+}
+
+fn show(e: &E) -> String {
+    match e {
+        E::Var(i) => PARAMS[*i].0.to_string(),
+        E::Int(n) => n.to_string(),
+        E::Call(op @ ("+" | "*"), args) => format!("({} {op} {})", show(&args[0]), show(&args[1])),
+        E::Call(f, args) if args.is_empty() => (*f).to_string(),
+        E::Call(f, args) => format!("{f}({})", args.iter().map(show).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 11) % n as u64) as usize
+    }
+
+    fn term(&mut self, ty: Ty, depth: usize) -> E {
+        if depth == 0 || self.below(5) == 0 {
+            if ty == Ty::I && self.below(3) == 0 {
+                return E::Int(self.below(3) as i64);
+            }
+            // Mostly the first of the two variables, so that the sides have something in common.
+            let first = PARAMS.iter().position(|p| p.1 == ty).expect("a variable");
+            return E::Var(first + usize::from(self.below(3) == 0));
+        }
+        let calls: Vec<_> = CALLS.iter().filter(|c| c.2 == ty).collect();
+        let (f, args, _) = calls[self.below(calls.len())];
+        E::Call(f, args.iter().map(|a| self.term(*a, depth - 1)).collect())
+    }
+
+    /// A term that is equal to `e` for every value: one law of these functions is used somewhere in it.
+    fn rewritten(&mut self, e: &E) -> E {
+        let call = |f, args: &[&E]| E::Call(f, args.iter().map(|a| (*a).clone()).collect());
+        let E::Call(f, args) = e else { return e.clone() };
+        let new = match (*f, &args[..]) {
+            ("plus" | "+" | "*", [a, b]) => Some(call(*f, &[b, a])),
+            ("twice", [a]) => Some(call("plus", &[a, a])),
+            ("app", [E::Call("app", x), c]) => Some(call("app", &[&x[0], &call("app", &[&x[1], c])])),
+            ("len" | "sum", [E::Call("app" | "onto", x)]) => Some(call("+", &[&call(*f, &[&x[0]]), &call(*f, &[&x[1]])])),
+            ("len", [E::Call("grow", x)]) => Some(call("len", &[&x[0]])),
+            ("number", [E::Call("plus", x)]) => Some(call("+", &[&call("number", &[&x[0]]), &call("number", &[&x[1]])])),
+            _ => None,
+        };
+        match new.filter(|_| self.below(4) > 0) {
+            Some(e) => e,
+            None if args.is_empty() => e.clone(),
+            None => {
+                let mut args = args.clone();
+                let k = self.below(args.len());
+                args[k] = self.rewritten(&args[k]);
+                E::Call(f, args)
+            }
+        }
+    }
+}
+
+/// Values for the parameters: every small one, and numbers at the ends.
+fn values() -> Vec<Vec<Value>> {
+    let of = |ty: Ty| match ty {
+        Ty::N => (0..3).map(Value::N).collect::<Vec<_>>(),
+        Ty::L => [vec![], vec![1], vec![2, 1], vec![0, 0, 3]].map(Value::L).to_vec(),
+        Ty::I => [-1, 0, 1, 2, 5, i64::MIN, i64::MAX].map(Value::I).to_vec(),
+    };
+    let mut all = vec![Vec::new()];
+    for (_, ty) in PARAMS {
+        all = all.iter().flat_map(|env| of(ty).into_iter().map(move |v| [&env[..], &[v]].concat())).collect();
+    }
+    all
+}
+
+/// `count` random goals, a third of them with an equation as a fact: none that is false for some values is accepted.
+fn random(seed: u64, count: usize) {
+    vow_kernel::with_big_stack(move || {
+        let (mut r, envs) = (Random(seed), values());
+        let mut src = FUNCTIONS.to_string();
+        let mut truth = Vec::new();
+        for k in 0..count {
+            let ty = [Ty::N, Ty::L, Ty::I, Ty::I][r.below(4)];
+            let left = r.term(ty, 3);
+            // Half of them are true: what is not found of these shows that the test has something to find.
+            let right = if r.below(2) == 0 { r.rewritten(&left) } else { r.term(ty, 2) };
+            let fact = (r.below(3) == 0).then(|| {
+                let ty = [Ty::N, Ty::L, Ty::I][r.below(3)];
+                (ty, r.term(ty, 1), r.term(ty, 2))
+            });
+            let eq = |ty: Ty, a: &E, b: &E| {
+                let ty = match ty {
+                    Ty::N => "N",
+                    Ty::L => "L",
+                    Ty::I => "i64",
+                };
+                format!("Eq({ty}, {}, {})", show(a), show(b))
+            };
+            let given = fact.as_ref().map_or(String::new(), |(ty, a, b)| format!(", ghost h: {}", eq(*ty, a, b)));
+            src += &format!("fn goal{k}(a: N, b: N, l: L, m: L, i: i64, j: i64{given}) -> {} {{ auto }}\n", eq(ty, &left, &right));
+            let holds = |env: &Vec<Value>| fact.as_ref().is_none_or(|(_, a, b)| eval(a, env) == eval(b, env));
+            truth.push(envs.iter().filter(|e| holds(e)).all(|env| eval(&left, env) == eval(&right, env)));
+        }
+        let results = check(&src);
+        let goals = &results[results.len() - count..];
+        let (mut found, mut missed) = (0, 0);
+        for (k, (goal, _)) in goals.iter().zip(&truth).enumerate().filter(|(_, (g, _))| g.1.is_ok()) {
+            assert!(truth[k], "{} is false: {}", goal.0, src.lines().find(|l| l.contains(&format!("fn goal{k}("))).unwrap_or(""));
+            found += 1;
+        }
+        for (goal, _) in goals.iter().zip(&truth).filter(|(g, t)| **t && g.1.is_err()) {
+            missed += 1;
+            if std::env::var_os("SHOW").is_some() {
+                eprintln!("not found: {}", src.lines().find(|l| l.contains(&format!("fn {}(", goal.0))).unwrap_or(""));
+            }
+        }
+        eprintln!("{found} of {} true ones proved, {} false ones refused", found + missed, count - found - missed);
+        assert!(found * 2 > missed && found > count / 8);
+    });
+}
+
+#[test]
+fn random_equations_1() {
+    random(0x5EED_0001, 60);
+}
+
+#[test]
+fn random_equations_2() {
+    random(0x5EED_0002, 60);
+}
+
+/// Many more: `SEED=n cargo test -p vow-recheck --test search -- --ignored --nocapture`, with `SHOW=1` for the true ones that are
+/// not found.
+#[test]
+#[ignore = "takes about a minute"]
+fn random_equations_at_length() {
+    let first: u64 = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let run = |k: u64| std::thread::spawn(move || (0..8).for_each(|n| random((first + k * 8 + n).wrapping_mul(0x9E37_79B9_7F4A_7C15), 60)));
+    for t in (0..4).map(run).collect::<Vec<_>>() {
+        t.join().expect("a goal that is false, or one that only one checker accepts");
+    }
+}

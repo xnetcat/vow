@@ -41,7 +41,7 @@
 //! numbers, a flag is 0 or 1, and a `match` on a `Bool` is one of its two arms, chosen by
 //! whether the number of the scrutinee is 1.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -309,6 +309,18 @@ pub(crate) fn fact(t: &Term, atoms: &mut Atoms<'_>) -> Option<Fact> {
 /// Asks the solver. A panic in the solver is a failure to prove, never a proof.
 pub(crate) fn prove(hyps: &[Fact], goal: &Fact) -> bool {
     std::panic::catch_unwind(|| prove_in_stages(hyps, goal, &mut vow_arith::prove)).unwrap_or(false)
+}
+
+/// [`prove`] with at most `work` steps for each question to the solver, and how many it took in all.
+pub(crate) fn prove_counted(hyps: &[Fact], goal: &Fact, work: u64) -> (bool, u64) {
+    let steps = Cell::new(0);
+    let mut solve = |hyps: &[Fact], goal: &Fact| {
+        let (proved, n) = vow_arith::prove_within(hyps, goal, work);
+        steps.set(steps.get() + n);
+        proved
+    };
+    let proved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prove_in_stages(hyps, goal, &mut solve)));
+    (proved.unwrap_or(false), steps.get())
 }
 
 /// The number of hypotheses the first stage of [`prove_in_stages`] aims at, and how many

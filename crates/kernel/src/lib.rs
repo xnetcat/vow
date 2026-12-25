@@ -6,6 +6,8 @@
 //! - `check`: the bidirectional checker with modes, proc placement, loops, `auto` and
 //!   `decreases` obligations;
 //! - `auto`: translation of normal forms into the facts of the arithmetic solver;
+//! - `search`, `closure`, `build`: `auto` by unfolding, equations, lemmas, cases and induction, as terms that are checked;
+//! - `suggest`: what a failed `auto` says besides its goal;
 //! - `place`: borrowing a part of a value, and field access;
 //! - `rest`, `passing`: what an arm `_` and an `e?` stand for, written out before it is checked;
 //! - `procs`: functions with effects as arguments;
@@ -17,7 +19,9 @@
 
 mod assume;
 mod auto;
+mod build;
 mod check;
+mod closure;
 pub mod codes;
 mod globals;
 mod hash;
@@ -29,10 +33,12 @@ mod pretty;
 mod procs;
 mod proofs;
 mod rest;
+mod search;
 mod short;
 mod signature;
 mod stack;
 mod structural;
+mod suggest;
 mod term_util;
 mod value;
 
@@ -49,6 +55,7 @@ use check::{level, Checker, Ctx, Mode, Pos, RecInfo};
 use codes::*;
 use globals::{Global, Globals, Kind, Op};
 use passing::Alive;
+use search::{By, Induction};
 use term_util::{app, global, mk, pi, pis, var};
 use value::{vglobal, vvar, Budget, Ev, Val, STEP_LIMIT, V};
 
@@ -231,10 +238,28 @@ struct Signed {
 }
 
 /// A registered function whose body is to be checked: as in [`Signed`].
+#[derive(Clone)]
 struct Open {
     sig: FnDecl,
     ctx: Ctx,
     ret: V,
+}
+
+/// One try to check a body.
+struct Attempt {
+    /// What gets smaller when `auto` uses the function itself.
+    by: Option<By>,
+    /// Whether nobody reads why it fails.
+    quiet: bool,
+    /// Whether there was one before.
+    again: bool,
+    budget: Rc<Budget>,
+}
+
+impl Attempt {
+    fn new(budget: Rc<Budget>) -> Attempt {
+        Attempt { by: None, quiet: false, again: false, budget }
+    }
 }
 
 /// A variable of the context given to [`Env::normalize_in`], its type and definition in
@@ -599,10 +624,10 @@ impl Env {
     }
 
     /// The body of a function that is registered. Not whether it terminates.
-    fn check_body(&self, open: Open) -> Result<FnDecl, Vec<Diag>> {
+    fn check_body(&self, open: Open, how: Attempt) -> Result<FnDecl, Vec<Diag>> {
         let Open { sig: f, ctx, ret } = open;
         let shown = self.watch.as_ref().map(|w| w.passed.borrow().len());
-        let (body, taken) = self.check_body_with(&f, ctx.clone(), &ret, None, self.budget.clone())?;
+        let (body, taken) = self.check_body_with(&f, ctx.clone(), &ret, None, how)?;
         if taken.is_empty() {
             return Ok(FnDecl { body, ..f });
         }
@@ -617,7 +642,7 @@ impl Env {
         }
         // What was left out is the same as before and noted already.
         let budget = Budget::watching(STEP_LIMIT, None, None);
-        let checked = self.check_body_with(&f, ctx, &ret, Some(alive), budget.clone());
+        let checked = self.check_body_with(&f, ctx, &ret, Some(alive), Attempt::new(budget.clone()));
         if budget.spent() {
             return Err(gave_up(&budget, f.span));
         }
@@ -641,13 +666,18 @@ impl Env {
         mut ctx: Ctx,
         ret: &V,
         alive: Option<Alive>,
-        budget: Rc<Budget>,
+        how: Attempt,
     ) -> Result<(TermRef, Alive), Vec<Diag>> {
         let is_proc = f.kind == FnKind::Proc;
-        let mut ck = Checker::with_budget(&self.globals, is_proc, budget);
+        let mut ck = Checker::with_budget(&self.globals, is_proc, how.budget);
+        ck.quiet = how.quiet;
+        ck.again = how.again;
         ck.passing.known = alive;
         ck.passing.shown = self.watch.as_ref().map(|_| Vec::new());
         ck.rec = f.decreases.clone().map(|measure| Rc::new(RecInfo { name: f.name.clone(), arity: f.params.len(), measure }));
+        // A lemma with a measure may use itself where that decreases.
+        let by = how.by.or_else(|| f.decreases.clone().filter(|_| matches!(**ret, Val::Eq(..))).map(By::Measure));
+        ck.induction = by.map(|by| Rc::new(Induction { name: f.name.clone(), arity: f.params.len(), by }));
         let pos = if is_proc { Pos::Stmt } else { Pos::Other };
         let body = ck.check(&mut ctx, &f.body, ret, Mode::Runtime, pos);
         if let (Some(w), Some(shown)) = (&self.watch, ck.passing.shown.take()) {
@@ -673,6 +703,78 @@ impl Env {
         }
     }
 
+    /// `check_body`, and the parameter that a recursive function without a measure decreases.
+    fn terminating(&self, open: Open, how: Attempt) -> Result<(FnDecl, Option<usize>), Vec<Diag>> {
+        let elab = self.check_body(open, how)?;
+        // A `decreases` function terminates by its measure instead of structurally.
+        if elab.kind == FnKind::Proc || elab.decreases.is_some() {
+            return Ok((elab, None));
+        }
+        let rec_arg = structural::find_rec_arg(&elab.name, elab.params.len(), &elab.body).map_err(|()| {
+            vec![Diag::new(
+                E_TERMINATION,
+                elab.span,
+                format!(
+                    "cannot show that `{}` terminates: no parameter decreases structurally in every recursive call, or a recursive call is not fully applied",
+                    elab.name
+                ),
+            )]
+        })?;
+        Ok((elab, rec_arg))
+    }
+
+    /// What the lemma `f` may be proved by induction on; nothing if it is no lemma, or says itself what decreases.
+    fn inductions(&self, open: &Open) -> Vec<By> {
+        let f = &open.sig;
+        if f.kind != FnKind::Total || f.decreases.is_some() || !matches!(*open.ret, Val::Eq(..)) {
+            return Vec::new();
+        }
+        Checker::new(&self.globals, false).inductions(&open.ctx, &open.ret, f.span)
+    }
+
+    /// The body of `open`. A lemma that does not check as it is is tried with proofs that use the lemma itself where one of
+    /// `tries` gets smaller. It is then a recursive function like one that is written as such, with the same checks.
+    fn check_proof(&self, open: &Open) -> Result<(FnDecl, Option<usize>), Vec<Diag>> {
+        let mut tries = self.inductions(open);
+        let first = Attempt { quiet: !tries.is_empty(), ..Attempt::new(self.budget.clone()) };
+        let diags = match self.terminating(open.clone(), first) {
+            Ok(checked) => return Ok(checked),
+            Err(diags) if tries.is_empty() || self.budget.spent() => return Err(diags),
+            Err(diags) => diags,
+        };
+        // Only an `auto` can do more with it.
+        let failed = diags.iter().any(|d| d.code == E_AUTO_GOAL || d.code == E_AUTO_UNPROVED);
+        // What is false for some values has no proof.
+        let failed = failed && Checker::with_budget(&self.globals, false, self.budget.again()).false_for(&open.ctx, &open.ret).is_none();
+        for by in tries.iter().filter(|_| failed) {
+            let measure = match by {
+                // It is checked as one that is written.
+                By::Measure(m) => {
+                    let mut ck = Checker::with_budget(&self.globals, false, self.budget.again());
+                    let m = ck.check(&mut open.ctx.clone(), m, &vglobal(I64), Mode::Ghost, Pos::Other);
+                    match m {
+                        Ok(m) if ck.diags.is_empty() => Some(m),
+                        _ => continue,
+                    }
+                }
+                By::Argument(_) => None,
+            };
+            if measure.is_some() && self.globals.contains_key(&unfold_name(&open.sig.name)) {
+                continue;
+            }
+            let open = Open { sig: FnDecl { decreases: measure, ..open.sig.clone() }, ..open.clone() };
+            // Each has the steps of a declaration, but the searches in all of them share what a failure may cost.
+            let budget = self.budget.again();
+            let how = Attempt { by: Some(by.clone()), quiet: true, again: true, budget: budget.clone() };
+            if let (Ok(checked), false) = (self.terminating(open, how), budget.spent()) {
+                return Ok(checked);
+            }
+        }
+        // Once more for the message, with the cases of the first induction.
+        let by = if failed { Some(tries.swap_remove(0)) } else { None };
+        self.terminating(open.clone(), Attempt { by, quiet: false, again: true, budget: self.budget.again() })
+    }
+
     fn check_fn(&mut self, f: &FnDecl) -> Result<Decl, Vec<Diag>> {
         let arity = f.params.len();
         let is_proc = f.kind == FnKind::Proc;
@@ -685,25 +787,8 @@ impl Env {
         }
         let signed = self.check_signature(f)?;
         let open = self.register(signed);
-        let elab = self.check_body(open)?;
-        // A `decreases` function terminates by its measure instead of structurally.
-        let rec_arg = if is_proc || lemma.is_some() {
-            None
-        } else {
-            match structural::find_rec_arg(&f.name, arity, &elab.body) {
-                Ok(r) => r,
-                Err(()) => {
-                    return Err(vec![Diag::new(
-                        E_TERMINATION,
-                        f.span,
-                        format!(
-                            "cannot show that `{}` terminates: no parameter decreases structurally in every recursive call, or a recursive call is not fully applied",
-                            f.name
-                        ),
-                    )])
-                }
-            }
-        };
+        let (elab, rec_arg) = self.check_proof(&open)?;
+        let lemma = elab.decreases.as_ref().map(|_| unfold_name(&f.name));
         self.check_ownership(&elab)?;
         let rc = Rc::new(Decl::Fn(elab.clone()));
         self.within_budget(f.span)?;
@@ -725,7 +810,7 @@ impl Env {
         if let Some(g) = self.globals.get_mut(&f.name) {
             if !is_proc {
                 // A `decreases` function never unfolds.
-                let body = if f.decreases.is_some() { None } else { Some(elab.body.clone()) };
+                let body = if elab.decreases.is_some() { None } else { Some(elab.body.clone()) };
                 g.kind = Kind::Fn { arity, body, rec_arg };
             }
             g.decl = Some(rc);
@@ -777,7 +862,7 @@ impl Env {
         let mut members = Vec::new();
         for o in open {
             let checked = self.on_own_budget(o.sig.span, |env| {
-                let elab = env.check_body(o)?;
+                let elab = env.check_body(o, Attempt::new(env.budget.clone()))?;
                 env.check_ownership(&elab)?;
                 Ok(elab)
             });
