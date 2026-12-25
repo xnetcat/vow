@@ -10,7 +10,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | `crates/arith`, the solver behind `auto` | 3,372 lines | accept a false fact; both checkers use it |
 | `crates/linear`, ownership | 1,322 lines | use after free, double free, a leak; there is no second check |
 | `axiom`s in `std/` | 69 | 46 on arrays, byte buffers and strings, 21 on vectors, 2 on `i64.ctz` |
-| trusted `builtin`s in `std/` | 444 functions, 26 types; 295 and 12 of them are vectors, about which nothing is stated | a signature that promises more than the code does |
+| trusted `builtin`s in `std/` | 451 functions, 26 types; 295 and 12 of them are vectors, about which nothing is stated | a signature that promises more than the code does |
 
 Also trusted:
 
