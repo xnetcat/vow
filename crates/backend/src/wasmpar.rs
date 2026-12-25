@@ -691,6 +691,9 @@ impl Threads {
             a.tee(left);
             a.branch_if(0);
         });
+        a.get(LIMIT);
+        a.op(op::I64_EQZ);
+        a.when(|a| a.op(op::RETURN));
         a.global(self.sleeps);
         a.op(op::I32_EQZ);
         a.when(|a| self.cannot(a, WOULD_SLEEP));

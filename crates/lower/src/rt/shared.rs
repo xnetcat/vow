@@ -24,8 +24,16 @@
 //!    blocks of any size when the store has none for it. Only the thread writes to it.
 //! 4. **The heap**, as described in `rt`: free blocks that merge with their neighbours.
 //!
+//! Blocks of [`SMALL_LIMIT`] bytes and more come from level 4. Below [`KEPT_LIMIT`] bytes they stay with the
+//! thread that frees them, in a list for each class of sizes, eight for each doubling. A request is
+//! rounded up to where a class begins, so that every block in its list fits, and the first one of the next
+//! [`KEPT_NEXT`] classes does, too. The classes begin at `32 + (8 + j) 2^k`: with the words in front of them,
+//! `2^k` bytes of a string or a vector are the first size of a class. When a thread keeps more bytes than its area
+//! allows, it gives half of them to the heap at once, the largest blocks first. It may keep [`KEPT_LEAST`] bytes,
+//! or its part of a quarter of the heap if that is more.
+//!
 //! Levels 2 and 4 are used only with the lock at [`HEAP_LOCK`] held. All blocks of the first
-//! three levels are marked in use, as those of the quick lists are.
+//! three levels, and those that threads keep, are marked in use, as those of the quick lists are.
 //!
 //! A block may be freed by another thread than the one that allocated it: it goes to the
 //! records of the thread that frees it. When one thread allocates and another frees for
@@ -35,6 +43,8 @@
 //! heap top would rise although the store holds more than half of the heap (or anything, for
 //! a request above [`REGION`] bytes). So while the heap grows, the store holds at most as
 //! much as everything else: threads that keep what they free cost at most twice the memory.
+//! And `rt.more` first gives back the large blocks that the thread keeps which needs memory, if
+//! they have more than [`KEPT_LEAST`] bytes or the request is not for a size that is kept.
 //!
 //! Cutting from fresh memory when many small free blocks lie about would let the heap grow
 //! without need. A new region is therefore only taken when some free block has room for it,
@@ -71,6 +81,7 @@
 //! | [`STORE_BYTES`] (4544) | the bytes of the batches in the store |
 //! | [`AREAS`] (4552) | the first area, or 0 |
 //! | [`IDLE_AREAS`] (4560) | the first area that no thread has, or 0 |
+//! | [`AREA_COUNT`] (4568) | how many areas there are |
 //! | [`STORE_BASE`] (4608) + s / 2 | the number of batches of blocks of `s` bytes in the store |
 //! | [`SHARED_HEAP_START`] (5120) .. | blocks |
 //!
@@ -89,8 +100,12 @@
 //! | `a + 16` | where untouched memory began when the last large block was allocated |
 //! | `a + 24` | the start of the region, or 0 |
 //! | `a + s`, `a + s + 8` | the first block of the list for `s` bytes, or 0; how many it takes |
+//! | `a + 1024` | the bytes of the large blocks that the thread keeps |
+//! | `a + 1032` | the number of these blocks |
+//! | `a + 1040` | how many bytes they may have |
 //! | `a + 1024 + s` | the spare for `s` bytes, or 0 |
 //! | `a + 2048 + s` | the first batch of the area's list in the store for `s` bytes, or 0 (used with the lock held) |
+//! | `a + 3072 + 8 k` | the first kept block of class `k`, or 0, for k from 0 to 64, and 0 for the three behind them. No request takes one of class 0, which is below 1056 bytes: small blocks with a rest of 16 bytes |
 //!
 //! The first word of a block in a list is the next one, or 0; the second word of the first
 //! block of a batch in the store is the first block of the next batch.
@@ -102,6 +117,7 @@ pub const HEAP_LOCK: i64 = NOWHERE + SMALL_LIMIT;
 pub const STORE_BYTES: i64 = HEAP_LOCK + 64;
 pub const AREAS: i64 = STORE_BYTES + 8;
 pub const IDLE_AREAS: i64 = STORE_BYTES + 16;
+pub const AREA_COUNT: i64 = STORE_BYTES + 24;
 pub const STORE_BASE: i64 = STORE_BYTES + 64;
 pub const SHARED_HEAP_START: i64 = STORE_BASE + SMALL_LIMIT / 2;
 /// The bytes from which a thread cuts small blocks: 2^16, where a size class begins that is
@@ -119,7 +135,18 @@ const CUT: i64 = 4096;
 pub const SPARES: i64 = SMALL_LIMIT;
 /// The offset of the area's lists in the store.
 pub const STORED: i64 = 2 * SMALL_LIMIT;
-const AREA_BYTES: i64 = 3 * SMALL_LIMIT;
+/// The offset of the lists of large blocks that the thread keeps.
+pub const KEPT: i64 = 3 * SMALL_LIMIT;
+/// The bytes by which the classes of their sizes are moved up.
+const KEPT_FIRST: i64 = 32;
+/// Blocks below this size are kept: eight doublings above `SMALL_LIMIT`.
+pub const KEPT_LIMIT: i64 = KEPT_FIRST + (SMALL_LIMIT << 8);
+pub const KEPT_CLASSES: i64 = 65;
+/// So many classes above that of a request are looked at.
+const KEPT_NEXT: i64 = 2;
+/// What each thread may keep in large blocks, however small the heap is: 4 MiB, about as much as in small ones.
+const KEPT_LEAST: i64 = if cfg!(test) { 1 << 14 } else { 1 << 22 };
+const AREA_BYTES: i64 = KEPT + 8 * (KEPT_CLASSES + 1 + KEPT_NEXT);
 /// The block of an area, with what it takes to place it on a cache line. It is a multiple of
 /// 32 bytes, as [`SHARED_HEAP_START`] and [`REGION`] are, so that blocks of 32 bytes, the
 /// most frequent size, lie in one cache line each, as in a program without threads.
@@ -130,6 +157,9 @@ const NEXT: i64 = 0;
 const NEXT_IDLE: i64 = 8;
 const UNTOUCHED: i64 = 16;
 pub const REGION_AT: i64 = 24;
+pub const KEPT_BYTES: i64 = SPARES;
+pub const KEPT_BLOCKS: i64 = SPARES + 8;
+const KEPT_MOST: i64 = SPARES + 16;
 
 const _: () = assert!(HEAP_LOCK % 64 == 0 && STORE_BYTES % 64 == 0 && SHARED_HEAP_START % 32 == 0 && AREA_BLOCK % 32 == 0);
 
@@ -148,6 +178,33 @@ fn unlock() -> Expr {
 /// The record for `size` bytes in the area that the thread's word `own` stands for.
 fn record(own: Expr, size: Expr) -> Expr {
     add(own, add(size, int(NOWHERE)))
+}
+
+/// The class of kept blocks to which `size >= SMALL_LIMIT` belongs: 0 below 1056 bytes. A binary64 number has the
+/// doubling in its exponent and the eighth in the bits after it, and all sizes are such numbers.
+fn kept_class(size: Expr) -> Expr {
+    const ZERO: i64 = 8 * (1023 + SMALL_LIMIT.ilog2() as i64) - 1;
+    let bits = prim(PrimOp::FToBits, vec![prim(PrimOp::FFromI64, vec![sub(size, int(KEPT_FIRST))])]);
+    sub(prim(PrimOp::ShrU, vec![bits, int(52 - 3)]), int(ZERO))
+}
+
+/// The size with which class `k >= 1` begins.
+fn kept_size(k: Expr) -> Expr {
+    let k = sub(k, int(1));
+    let eighths = add(and(k.clone(), 7), int(8));
+    add(prim(PrimOp::Shl, vec![eighths, add(prim(PrimOp::ShrU, vec![k, int(3)]), int((SMALL_LIMIT / 8).ilog2().into()))]), int(KEPT_FIRST))
+}
+
+/// The list of class `k` in the area that the thread's word `own` stands for.
+fn kept_list(own: Expr, k: Expr) -> Expr {
+    add(own, add(mul(k, int(8)), int(NOWHERE + KEPT)))
+}
+
+/// Takes the first block `p` of `size` bytes out of the list of kept ones at `at`, in the area at `a`.
+fn unlist(fb: &mut Fb, a: Expr, at: Expr, p: Expr, size: Expr) -> Expr {
+    let word = |k: i64| add(a.clone(), int(k));
+    let steps = vec![store(at, load(p)), bump_word(word(KEPT_BYTES), sub(int(0), size))];
+    fb.seqs(steps, bump_word(word(KEPT_BLOCKS), int(-1)))
 }
 
 /// The number of blocks in a batch.
@@ -247,8 +304,10 @@ impl FnTable {
                     let link = vec![
                         clear,
                         call(reset, vec![add(a.clone(), int(MIN_BLOCK)), int(MIN_BLOCK)]),
+                        store(add(a.clone(), int(KEPT_MOST)), int(KEPT_LEAST)),
                         store(a.clone(), load(int(AREAS))),
                         store(int(AREAS), a.clone()),
+                        bump_word(int(AREA_COUNT), int(1)),
                     ];
                     fb.seqs(link, a)
                 })
@@ -627,28 +686,93 @@ impl FnTable {
     /// `rt.large(total) -> p`: an allocation of `SMALL_LIMIT <= total <= MAX_REQUEST` bytes.
     pub(super) fn large(&mut self) -> FuncId {
         self.memo("rt.large", |t, _| {
-            let (area, take) = (t.area(), t.take());
+            let (area, taken, fresh) = (t.area(), t.take_kept(), t.fresh_large());
             let mut fb = Fb::new(&[Ty::I64]);
             let total = fb.p(0);
             let body = fb.let_(Ty::I64, call(area, vec![]), |fb, own| {
-                let from = untouched(fb);
-                let taken = fb.let_(Ty::I64, from, |fb, from| {
-                    fb.let_(Ty::I64, call(take, vec![total]), |fb, b| {
-                        let size = size_of(load(b.clone()));
-                        let done =
-                            vec![store(add(own, int(NOWHERE + UNTOUCHED)), from), count(LIVE_BLOCKS, int(1)), count(LIVE_BYTES, size)];
-                        fb.seqs(done, add(b, int(8)))
+                // The class that begins at `total` or above it.
+                let class = add(kept_class(sub(total.clone(), int(1))), int(1));
+                let kept = fb.let_(Ty::I64, class, |fb, k| {
+                    fb.let_(Ty::I64, kept_list(own.clone(), k.clone()), |fb, at| {
+                        let mut from = call(fresh, vec![own.clone(), kept_size(k)]);
+                        for next in (0..=KEPT_NEXT).rev() {
+                            let at = add(at.clone(), int(8 * next));
+                            from = fb.let_(Ty::I64, load(at.clone()), |_, p| {
+                                ne0(p.clone(), call(taken, vec![own.clone(), at, p]), from, Ty::I64)
+                            });
+                        }
+                        from
                     })
                 });
-                locked(fb, taken)
+                if_(lt(total.clone(), int(KEPT_LIMIT)), kept, call(fresh, vec![own, total]), Ty::I64)
             });
             fb.finish("rt.large", Ty::I64, body)
+        })
+    }
+
+    /// `rt.take_kept(own, at, p) -> p`: takes the first block `p` of the list of kept ones at `at`.
+    fn take_kept(&mut self) -> FuncId {
+        self.memo("rt.take_kept", |_, _| {
+            let mut fb = Fb::new(&[Ty::I64; 3]);
+            let (own, at, p) = (fb.p(0), fb.p(1), fb.p(2));
+            // Somebody had it, so nothing in it is untouched.
+            let used = store(add(own.clone(), int(NOWHERE + UNTOUCHED)), int(i64::MAX));
+            // The heap may be setting a flag in the header.
+            let size = size_of(prim(PrimOp::LoadWord, vec![sub(p.clone(), int(8))]));
+            let steps = vec![unlist(&mut fb, add(own, int(NOWHERE)), at, p.clone(), size), used];
+            let body = fb.seqs(steps, p);
+            fb.finish("rt.take_kept", Ty::I64, body)
+        })
+    }
+
+    /// `rt.fresh_large(own, total) -> p`: `rt.large` from the heap.
+    fn fresh_large(&mut self) -> FuncId {
+        self.memo("rt.fresh_large", |t, _| {
+            let take = t.take();
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (own, total) = (fb.p(0), fb.p(1));
+            let from = untouched(&mut fb);
+            let taken = fb.let_(Ty::I64, from, |fb, from| {
+                fb.let_(Ty::I64, call(take, vec![total]), |fb, b| {
+                    let size = size_of(load(b.clone()));
+                    let done = vec![store(add(own, int(NOWHERE + UNTOUCHED)), from), count(LIVE_BLOCKS, int(1)), count(LIVE_BYTES, size)];
+                    fb.seqs(done, add(b, int(8)))
+                })
+            });
+            let body = locked(&mut fb, taken);
+            fb.finish("rt.fresh_large", Ty::I64, body)
         })
     }
 
     /// `rt.free_large(p, size) -> Unit`: frees a block of `size >= SMALL_LIMIT` bytes.
     pub(super) fn free_large(&mut self) -> FuncId {
         self.memo("rt.free_large", |t, _| {
+            let (area, give, give_half) = (t.area(), t.give_large(), t.give_half());
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (p, size) = (fb.p(0), fb.p(1));
+            let keep = fb.let_(Ty::I64, call(area, vec![]), |fb, own| {
+                let word = |k: i64| add(own.clone(), int(NOWHERE + k));
+                let put = fb.let_(Ty::I64, kept_list(own.clone(), kept_class(size.clone())), |fb, at| {
+                    let first = vec![store(p.clone(), load(at.clone())), store(at, p.clone())];
+                    fb.seqs(first, bump_word(word(KEPT_BLOCKS), int(1)))
+                });
+                let counted = fb.let_(Ty::I64, add(load(word(KEPT_BYTES)), size.clone()), |fb, bytes| {
+                    let full = if_(le(bytes.clone(), load(word(KEPT_MOST))), Expr::Unit, call(give_half, vec![]), Ty::Unit);
+                    fb.seq(store(word(KEPT_BYTES), bytes), full)
+                });
+                fb.seq(put, counted)
+            });
+            // A thread that has no area makes none for this: that needs memory, and there may be none left.
+            let gives = call(give, vec![p, size.clone()]);
+            let kept = if_(lt(size, int(KEPT_LIMIT)), keep, gives.clone(), Ty::Unit);
+            let body = ne0(own(), kept, gives, Ty::Unit);
+            fb.finish("rt.free_large", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.give_large(p, size) -> Unit`: gives a block to the heap.
+    fn give_large(&mut self) -> FuncId {
+        self.memo("rt.give_large", |t, _| {
             let release = t.release();
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
             let (p, size) = (fb.p(0), fb.p(1));
@@ -656,22 +780,84 @@ impl FnTable {
             steps.extend(uncount(size));
             steps.push(call(release, vec![sub(p, int(8))]));
             let body = fb.seqs(steps, unlock());
-            fb.finish("rt.free_large", Ty::Unit, body)
+            fb.finish("rt.give_large", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.give_half() -> Unit`: gives half of the large blocks that the thread keeps to the heap. From then on it
+    /// may keep its part of a quarter of the heap.
+    fn give_half(&mut self) -> FuncId {
+        self.memo("rt.give_half", |t, _| {
+            let empty = t.empty_kept();
+            let mut fb = Fb::new(&[]);
+            let body = fb.let_(Ty::I64, add(own(), int(NOWHERE)), |fb, a| {
+                let heap = sub(load(int(HEAP_TOP)), int(SHARED_HEAP_START));
+                let part = prim(PrimOp::Div, vec![heap, mul(load(int(AREA_COUNT)), int(4))]);
+                let most = max(fb, part, int(KEPT_LEAST));
+                let half = prim(PrimOp::ShrU, vec![load(add(a.clone(), int(KEPT_BYTES))), int(1)]);
+                let last = add(a.clone(), int(KEPT + 8 * (KEPT_CLASSES - 1)));
+                let steps = vec![lock(), store(add(a.clone(), int(KEPT_MOST)), most), call(empty, vec![a, last, half])];
+                fb.seqs(steps, unlock())
+            });
+            fb.finish("rt.give_half", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.empty_kept(a, at, most) -> Unit`: gives large blocks that the area at `a` keeps to the heap until
+    /// they have at most `most >= 0` bytes, those in the list at `at` first and then those in the ones before it.
+    fn empty_kept(&mut self) -> FuncId {
+        self.memo("rt.empty_kept", |t, me| {
+            let release = t.release();
+            let mut fb = Fb::new(&[Ty::I64; 3]);
+            let (a, at, most) = (fb.p(0), fb.p(1), fb.p(2));
+            let bytes = || load(add(fb.p(0), int(KEPT_BYTES)));
+            let more = lt(most.clone(), bytes());
+            let one = fb.let_(Ty::I64, load(at.clone()), |fb, p| {
+                let size = size_of(load(sub(p.clone(), int(8))));
+                let gone = fb.let_(Ty::I64, size, |fb, size| {
+                    let mut steps = uncount(size.clone());
+                    steps.push(unlist(fb, a.clone(), at.clone(), p.clone(), size));
+                    steps.push(call(release, vec![sub(p.clone(), int(8))]));
+                    fb.seqs(steps, call(me, vec![a.clone(), at.clone(), most.clone()]))
+                });
+                ne0(p, gone, call(me, vec![a, sub(at, int(8)), most]), Ty::Unit)
+            });
+            fb.finish("rt.empty_kept", Ty::Unit, if_(more, one, Expr::Unit, Ty::Unit))
+        })
+    }
+
+    /// `rt.uncount_kept(a) -> Unit`: the large blocks that the area at `a` keeps are not live.
+    fn uncount_kept(&mut self) -> FuncId {
+        self.memo("rt.uncount_kept", |_, _| {
+            let mut fb = Fb::new(&[Ty::I64]);
+            let less = |fb: &Fb, k: i64| sub(int(0), load(add(fb.p(0), int(k))));
+            let body = [(LIVE_BLOCKS, KEPT_BLOCKS), (LIVE_BYTES, KEPT_BYTES)].map(|(to, k)| count(to, less(&fb, k)));
+            let body = fb.seqs(body.to_vec(), Expr::Unit);
+            fb.finish("rt.uncount_kept", Ty::Unit, body)
         })
     }
 
     /// `rt.more(total) -> block` with a store: it is given back first when it holds more than
-    /// it may while the heap top rises.
+    /// it may while the heap top rises. Before that, the large blocks that this thread keeps are.
     pub(super) fn more_shared(&mut self) -> FuncId {
         self.memo("rt.more", |t, _| {
-            let (bump, empty, take) = (t.bump(), t.empty_store(), t.take());
+            let (bump, empty, kept, take) = (t.bump(), t.empty_store(), t.empty_kept(), t.take());
             let mut fb = Fb::new(&[Ty::I64]);
             let total = fb.p(0);
             let limit = max(&mut fb, store_limit(), int(QUICK_LIMIT));
             let limit = if_(le(total.clone(), int(REGION)), limit, int(0), Ty::I64);
             let first = call(empty, vec![load(int(AREAS))]);
             let again = fb.seqs(vec![first, store(int(STORE_BYTES), int(0))], call(take, vec![total.clone()]));
-            let body = if_(lt(limit, load(int(STORE_BYTES))), again, call(bump, vec![total]), Ty::I64);
+            let store = if_(lt(limit, load(int(STORE_BYTES))), again, call(bump, vec![total.clone()]), Ty::I64);
+            let body = fb.let_(Ty::I64, own(), |fb, own| {
+                let a = add(own.clone(), int(NOWHERE));
+                let last = add(a.clone(), int(KEPT + 8 * (KEPT_CLASSES - 1)));
+                let given_back = fb.seq(call(kept, vec![a.clone(), last, int(0)]), call(take, vec![total.clone()]));
+                // Without an area the word that would be read is the lock.
+                let keeps = ne0(own, load(add(a, int(KEPT_BYTES))), int(0), Ty::I64);
+                let limit = if_(lt(total.clone(), int(KEPT_LIMIT)), int(KEPT_LEAST), int(0), Ty::I64);
+                if_(lt(limit, keeps), given_back, store, Ty::I64)
+            });
             fb.finish("rt.more", Ty::I64, body)
         })
     }
@@ -726,7 +912,7 @@ impl FnTable {
     /// needs one. It is the last thing a thread does: its word still names the area.
     pub(crate) fn leave(&mut self) -> FuncId {
         self.memo("rt.leave", |t, _| {
-            let (empty, release) = (t.empty_records(), t.release());
+            let (empty, kept, release) = (t.empty_records(), t.empty_kept(), t.release());
             let mut fb = Fb::new(&[]);
             let body = fb.let_(Ty::I64, own(), |fb, own| {
                 let gone = fb.let_(Ty::I64, add(own.clone(), int(NOWHERE)), |fb, a| {
@@ -739,6 +925,7 @@ impl FnTable {
                             region,
                             store(add(a.clone(), int(REGION_AT)), int(0)),
                             call(empty, vec![add(a.clone(), int(MIN_BLOCK)), int(MIN_BLOCK)]),
+                            call(kept, vec![a.clone(), add(a.clone(), int(KEPT + 8 * (KEPT_CLASSES - 1))), int(0)]),
                             store(add(a.clone(), int(NEXT_IDLE)), load(int(IDLE_AREAS))),
                             store(int(IDLE_AREAS), a),
                         ],
@@ -792,12 +979,12 @@ impl FnTable {
         })
     }
 
-    /// `rt.settle() -> Unit`: takes the blocks in the records of all threads off the counters
+    /// `rt.settle() -> Unit`: takes the blocks that all threads keep off the counters
     /// of live blocks. `main` calls it last. It keeps the lock: a thread that ends later would
     /// take its blocks off again.
     pub(crate) fn settle(&mut self) -> FuncId {
         self.memo("rt.settle", |t, _| {
-            let uncount = t.uncount_record();
+            let (uncount, kept) = (t.uncount_record(), t.uncount_kept());
             let records = t.memo("rt.settle_records", |_, me| {
                 let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
                 let (r, size) = (fb.p(0), fb.p(1));
@@ -809,8 +996,8 @@ impl FnTable {
             let areas = t.memo("rt.settle_areas", |_, me| {
                 let mut fb = Fb::new(&[Ty::I64]);
                 let a = fb.p(0);
-                let one = fb.seq(
-                    call(records, vec![add(a.clone(), int(MIN_BLOCK)), int(MIN_BLOCK)]),
+                let one = fb.seqs(
+                    vec![call(records, vec![add(a.clone(), int(MIN_BLOCK)), int(MIN_BLOCK)]), call(kept, vec![a.clone()])],
                     call(me, vec![load(add(a.clone(), int(NEXT)))]),
                 );
                 let body = ne0(a, one, Expr::Unit, Ty::Unit);

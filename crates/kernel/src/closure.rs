@@ -43,8 +43,9 @@ const MAX_WORK: u64 = 8_000;
 /// second number is for a declaration that is tried again.
 const MAX_OPEN: u32 = 6;
 const MAX_OPEN_AGAIN: u32 = 2;
-/// How deep a term is put together from what its parts are equal to.
+/// How deep a term is put together from what its parts are equal to, and of how many calls.
 const MAX_SHORTEST: usize = 12;
+const MAX_SHORTEST_CALLS: usize = 500;
 /// Variables from here on stand for the steps of the proof.
 const STEP: u32 = 1 << 30;
 
@@ -262,19 +263,28 @@ impl<'c, 'g> Closure<'c, 'g> {
 
     /// The value of the node `i` in the shortest way that is known: what a constructor made, or a call that does not compute.
     pub fn shortest(&self, i: usize) -> TermRef {
-        self.shortest_within(i, MAX_SHORTEST)
+        self.shortest_within(i, &mut Vec::new(), &mut { MAX_SHORTEST_CALLS })
     }
 
-    fn shortest_within(&self, i: usize, depth: usize) -> TermRef {
+    /// `above`: the classes that this is a part of. A part of itself, as in `n = node(n, n)`, has no shortest way and stays as it is.
+    fn shortest_within(&self, i: usize, above: &mut Vec<usize>, left: &mut usize) -> TermRef {
+        let class = self.rep[i];
+        if above.contains(&class) || *left == 0 {
+            return self.nodes[i].t.clone();
+        }
         let size = |j: &usize| tree_size(&self.nodes[*j].t, u64::from(u32::MAX));
         let open = self.class(i).filter(|j| !self.nodes[*j].reduced).min_by_key(size);
         let n = &self.nodes[self.made(i).or(open).unwrap_or(i)];
-        let Some(call) = n.call.as_ref().filter(|_| depth > 0) else { return n.t.clone() };
+        let Some(call) = n.call.as_ref().filter(|_| above.len() < MAX_SHORTEST) else { return n.t.clone() };
+        *left -= 1;
+        above.push(class);
         let args = call.args.iter().zip(&call.kids).zip(&call.f.roles).map(|((a, kid), role)| match (kid, role) {
-            (Some(k), Role::Value) => self.shortest_within(*k, depth - 1),
+            (Some(k), Role::Value) => self.shortest_within(*k, above, left),
             _ => a.clone(),
         });
-        args.fold(call.f.head.clone(), app)
+        let whole = args.fold(call.f.head.clone(), app);
+        above.pop();
+        whole
     }
 
     /// The node of `v`, which has the type `ty`.

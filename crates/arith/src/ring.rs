@@ -10,19 +10,24 @@
 
 use std::collections::HashMap;
 
+use crate::form::shallow;
 use crate::num::Poly;
-use crate::{Budget, Expr, Fact, Rel};
+use crate::{Budget, Expr, Fact, Rel, MAX_NODES};
 
 /// Whether `goal` follows from the equations in `hyps` in this way. `None` when something is too large.
 pub(crate) fn follows(bits: u32, hyps: &[Fact], goal: &Fact, budget: &mut Budget) -> Option<bool> {
     let mut r = Ring { mask: u64::MAX.checked_shr(64u32.checked_sub(bits)?)?, parts: HashMap::new() };
-    if !(goal.holds && goal.rel == Rel::Eq && (multiplies(&goal.lhs) || multiplies(&goal.rhs))) {
+    let small = |f: &Fact| {
+        let mut left = MAX_NODES;
+        shallow(&f.lhs, &mut left, 0) && shallow(&f.rhs, &mut left, 0)
+    };
+    if !(goal.holds && goal.rel == Rel::Eq && small(goal) && (multiplies(&goal.lhs) || multiplies(&goal.rhs))) {
         return Some(false);
     }
     let mut goal = r.difference(goal, budget)?;
     // Each with the place of its odd coefficient, which is 1. No other one has a term with the same product.
     let mut known: Vec<(Vec<usize>, Poly)> = Vec::new();
-    for h in hyps.iter().filter(|h| h.holds && h.rel == Rel::Eq) {
+    for h in hyps.iter().filter(|h| h.holds && h.rel == Rel::Eq && small(h)) {
         let Some(mut p) = r.difference(h, budget) else { continue };
         for (m, q) in &known {
             p = r.without(&p, m, q, budget)?;

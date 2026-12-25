@@ -93,6 +93,39 @@ fn app(a: L, b: L) -> L { match a { nil => b, cons(n, r) => L.cons(n, app(r, b))
 fn onto(l: L, on: L) -> L { match l { nil => on, cons(n, r) => onto(r, L.cons(n, on)) } }
 ";
 
+/// A failure is said soon, also where a small term stands for a large value or is a part of itself.
+#[test]
+fn small_failures_with_large_values() {
+    vow_kernel::with_big_stack(|| {
+        let tree = "type T { tip, fork(a: T, b: T) }
+            fn tree(n: i64) -> T decreases n { if n <= 0 { T.tip } else { let t = tree(n - 1); T.fork(t, t) } }\n";
+        let said = notes(&format!("{tree}fn bad() -> Eq(T, tree(60), T.tip) {{ auto }}")).join("\n");
+        assert!(said.contains("compute to different values"), "{said}");
+        // Two values that are the same, which are found to be so in less than the work there is, or not at all.
+        notes(&format!("{tree}fn bad(n: i64) -> Eq(T, tree(60), if n < 5 {{ tree(60) }} else {{ T.tip }}) {{ auto }}"));
+        let node = "type N { leaf, node(a: N, b: N, c: N, d: N, e: N) }\n";
+        for (more, what) in [("", "N.node(n, n, n, n, n)"), (", k: N, ghost g: Eq(N, k, N.node(n, m, n, m, n))", "N.node(k, k, k, k, k)")] {
+            let said = notes(&format!("{node}fn bad(n: N, m: N{more}, ghost h: Eq(N, n, {what})) -> Eq(N, n, m) {{ auto }}"));
+            assert!(said.iter().all(|n| n.len() < 4000), "{said:?}");
+        }
+    });
+}
+
+/// A type is looked at for each of its arguments: one that cannot have a value is no reason to show values.
+#[test]
+fn a_field_that_cannot_be_is_no_case() {
+    vow_kernel::with_big_stack(|| {
+        let keep = "type Box(A: Type) { box(x: A) }
+            fn keep(n: i64) -> i64 decreases n { if n <= 0 { n } else { let _ = keep(n - 1); n } }\n";
+        for (fields, is_false) in
+            [("a: Box(i64), b: Box(Eq(i64, 0, 1))", false), ("a: Box(Box(Eq(i64, 0, 1)))", false), ("a: Box(i64), b: Box(Box(i64))", true)]
+        {
+            let said = notes(&format!("{keep}type R {{ r({fields}) }}\nfn bad(n: i64, r: R) -> Eq(i64, keep(n), n + 1) {{ auto }}"));
+            assert_eq!(said.iter().any(|n| n.starts_with("the goal is false when")), is_false, "{fields}: {said:?}");
+        }
+    });
+}
+
 /// A lemma that a message says `auto` proves and then uses does both.
 #[test]
 fn the_lemma_of_a_message_can_be_pasted() {
@@ -418,7 +451,9 @@ fn random_equations_2() {
 #[ignore = "takes about a minute"]
 fn random_equations_at_length() {
     let first: u64 = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
-    let run = |k: u64| std::thread::spawn(move || (0..8).for_each(|n| random((first + k * 8 + n).wrapping_mul(0x9E37_79B9_7F4A_7C15), 60)));
+    let run = |k: u64| {
+        std::thread::spawn(move || (0..8).for_each(|n| random(first.wrapping_add(k * 8 + n).wrapping_mul(0x9E37_79B9_7F4A_7C15), 60)))
+    };
     for t in (0..4).map(run).collect::<Vec<_>>() {
         t.join().expect("a goal that is false, or one that only one checker accepts");
     }

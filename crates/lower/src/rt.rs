@@ -20,6 +20,7 @@
 //! | [`GROUP_BASE`] (80) + 8 g | how many size classes of group g have a free block, for g in 0..39; group g is the classes 8 g to 8 g + 7 |
 //! | [`CLASS_BASE`] (392) + 8 c | the first free block of size class c, or 0, for c in 0..312 |
 //! | [`QUICK_BASE`] (2888) + s / 2 | the contents of the first block in the quick list for blocks of s bytes, or 0, for s below 1024 |
+//! | [`back::FREED`] (3400) .. | seven words for giving memory back to the system |
 //! | [`HEAP_START`] (3456) .. | blocks, one after another up to the heap top |
 //!
 //! # Blocks
@@ -103,7 +104,8 @@
 //! `r` bytes like one that was just allocated there, every free block is smaller than `r`,
 //! and the quick lists are empty.
 //!
-//! The memory itself grows by at least [`GROW_MIN`] bytes at a time and never shrinks. A
+//! The memory itself grows by at least [`GROW_MIN`] bytes at a time and never shrinks, but the system gets back the pages inside of
+//! large free blocks ([`back`]). A
 //! block over [`MAX_REQUEST`] bytes, or a failed growth, ends the program with status 134
 //! (`MemGrow`'s own failure, or an explicit `Abort(134)`).
 //!
@@ -145,6 +147,7 @@
 //! All this is for a program with one thread. In a program with `par let` or `spawn` the
 //! module [`shared`] stands between it and the program.
 
+pub(crate) mod back;
 mod chan;
 pub(crate) mod shared;
 mod task;
@@ -466,6 +469,8 @@ pub(crate) struct FnTable {
     static_strs: HashMap<Vec<u8>, i64>,
     /// The program has threads: allocate as [`shared`] says.
     pub threaded: bool,
+    /// It gives memory back to the system in pieces of this size, a power of two, or 0: it does not ([`back`]).
+    pub gives_back: i64,
     /// The functions of [`FnTable::box_fn`].
     boxes: HashMap<FuncId, TypeId>,
 }
@@ -986,7 +991,7 @@ impl FnTable {
                 let before = fb.let_(Ty::I64, before, |fb, b| fb.seq(call(unlink, vec![b.clone()]), b));
                 let start = if_flag(header.clone(), PREV_FREE, before, block.clone());
                 fb.let_(Ty::I64, start, |fb, start| {
-                    fb.let_(Ty::I64, add(block, size_of(header)), |fb, end| {
+                    fb.let_(Ty::I64, add(block.clone(), size_of(header)), |fb, end| {
                         let next = fb.let_(Ty::I64, load(end.clone()), |fb, next| {
                             let stop = add(end.clone(), size_of(next.clone()));
                             let take = fb.seq(call(unlink, vec![end.clone()]), stop);
@@ -1001,6 +1006,15 @@ impl FnTable {
                     })
                 })
             });
+            let freed = size_of(load(block.clone()));
+            let body = if t.gives_back != 0 {
+                fb.let_(Ty::I64, freed, |fb, freed| {
+                    let count = t.count_free(freed);
+                    fb.seq(body, count)
+                })
+            } else {
+                body
+            };
             fb.finish("rt.release", Ty::Unit, body)
         })
     }
@@ -1669,7 +1683,7 @@ mod tests {
     /// makes the block at `p` one for `n` bytes with `rt.extend`, fills it with `w` and
     /// answers 1, or 0 when it stays as it is.
     fn program() -> Program {
-        let mut t = FnTable::default();
+        let mut t = FnTable { gives_back: 256, ..FnTable::default() };
         let main = t.reserve();
         let (alloc, free, fill, flush, extend) = (t.alloc(), t.free(), t.fill(), t.flush(), t.extend());
         let import = |k: u32, args: Vec<Expr>| Expr::CallImport { import: ImportId(k), args };
@@ -2347,7 +2361,7 @@ mod tests {
     #[test]
     fn classes_of_every_size() {
         // `rt.class_slot` against its definition, around every boundary and beyond the last.
-        let mut t = FnTable::default();
+        let mut t = FnTable { gives_back: 256, ..FnTable::default() };
         let main = t.reserve();
         t.define(main, Fb::new(&[]).finish("main", Ty::I64, int(0)));
         let func = t.class_slot();

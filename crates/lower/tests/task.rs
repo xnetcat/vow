@@ -473,3 +473,18 @@ proc main() -> i64 {{
     refused("let f: proc(i: i64) -> Unit = proc(i: i64) => task.wait(t); give(t); task.start(2, f); Str.drop(s);", "E2520");
     refused(&format!("give(t); task.start(2, proc(i: i64) => task.wait(t)); {end}"), "E2501");
 }
+
+/// A thread that waits for a time goes on after it, also when all the others are calls that nobody has begun.
+#[test]
+fn time_passes_while_calls_wait_to_begin() {
+    let src = "
+proc nap(ref s: task.Stop, n: i64) -> i64 { if task.sleep(s, n) { n } else { 0 } }
+proc main() -> i64 {
+  let s = task.new();
+  par let a = nap(s, 5), b = nap(s, 7), c = nap(s, 9);
+  task.drop(s);
+  line(a + b + c);
+  0
+}";
+    in_planned_orders("naps", &files(&format!("{PRELUDE}{src}")), 200, "21\n");
+}

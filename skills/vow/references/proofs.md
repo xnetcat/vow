@@ -75,7 +75,7 @@ fn pick(n: i64, ref a: Array(i64, n), x: i64) -> i64 where 0 <= x {
 - `auto` finds a lemma about `f` that is named `f_..` and declared before its use. Any other needs `ghost let _ = lemma(x);`.
 - State both bounds, as here. With `0 <= half(n)` alone the sum `half(n - 2) + 1` could wrap.
 - With an accumulator, state the lemma for every value of it and not for the first one.
-- When it fails, read the end of the message. Values mean that the goal is false. A lemma in it can be pasted as it is.
+- When it fails, read the end of the message. "Is false when" is a counterexample; "cannot exclude" may be a missing fact. Paste a lemma that "`auto` proves".
 - In a proof write `match f(x) { .. }`: each arm knows what `f(x)` is.
 
 Never write an `axiom` to get through: a false one proves everything. The report of `vow check` names those that are used.
