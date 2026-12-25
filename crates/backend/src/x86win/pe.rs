@@ -4,8 +4,8 @@
 //! .text    the code
 //! .rdata   the pointers to the functions of Windows, their names, and what Windows reads about the code: where functions
 //!          have their return addresses, and which may be called through a pointer
-//! .data    the state of `system.rt`, all 0 at the start
-//! .reloc   the three addresses in the file, which change with the place where Windows loads it
+//! .data    a random number that Windows writes, then the state of `system.rt`, all 0 at the start
+//! .reloc   the four addresses in the file, which change with the place where Windows loads it
 //! ```
 //!
 //! Nothing can be written and executed, the place is random in the whole address space, and libraries are looked for only
@@ -24,6 +24,12 @@ pub(super) const TEXT: u32 = 0x1000;
 /// What `Asm::data_refs` has for the state, and for the pointer to what checks pointers.
 pub(super) const STATE: u64 = 1 << 32;
 pub(super) const CHECK: u64 = u64::MAX;
+
+/// What Windows replaces by a random number before the program starts. A C compiler guards return addresses with it; nothing
+/// here reads it, but Windows does not start a program that has a load configuration and no such number (`0xC000007B`).
+const COOKIE: u64 = 0x2B99_2DDF_A232;
+/// Where the state starts in `.data`, behind that number.
+const BEHIND: u32 = 16;
 
 const PAGE: u32 = 0x1000;
 const FILE: u32 = 0x200;
@@ -67,9 +73,12 @@ struct Data {
     directories: Vec<(usize, u32, u32)>,
     /// Where it has a real address.
     addresses: Vec<u32>,
+    /// The byte where the address of [`COOKIE`] belongs.
+    cookie: usize,
 }
 
-/// `at` is where it will be, and `text(x)` where byte `x` of the code is.
+/// `at` is where it will be, and `text(x)` where byte `x` of the code is. The cookie is at the start of `.data`, whose place
+/// follows from the size of this: [`executable`] writes the address at `Data::cookie`.
 fn read_only(p: &Program, at: u32, text: impl Fn(u64) -> u32) -> Data {
     let mut out = Vec::new();
     let here = |out: &Vec<u8>| at + out.len() as u32;
@@ -150,7 +159,13 @@ fn read_only(p: &Program, at: u32, text: impl Fn(u64) -> u32) -> Data {
 
     let (functions, size) = unwinding(&mut out, p, at, text);
     directories.push((3, functions, size));
-    Data { bytes: out, pointers, directories, addresses: vec![at, config + 112, config + 128] }
+    Data {
+        bytes: out,
+        pointers,
+        directories,
+        addresses: vec![at, config + 88, config + 112, config + 128],
+        cookie: (config - at) as usize + 88,
+    }
 }
 
 /// What the unwinder reads: for each piece of code what its prologue did, and a sorted table of the pieces.
@@ -230,13 +245,14 @@ pub(super) fn executable(p: &Program) -> Result<Vec<u8>, BackendError> {
     let size = |bytes: &[u8]| u32::try_from(bytes.len()).ok().filter(|n| *n < 1 << 30).ok_or_else(limit);
     let mut code = p.code.clone();
     let rdata_at = (TEXT + size(&code)?).next_multiple_of(PAGE);
-    let rdata = read_only(p, rdata_at, |x| TEXT + x as u32);
+    let mut rdata = read_only(p, rdata_at, |x| TEXT + x as u32);
     let data_at = (rdata_at + size(&rdata.bytes)?).next_multiple_of(PAGE);
-    let state = u32::try_from(p.state.max(8)).map_err(|_| limit())?;
+    let state = BEHIND + u32::try_from(p.state).map_err(|_| limit())?;
+    rdata.bytes[rdata.cookie..rdata.cookie + 8].copy_from_slice(&(BASE + u64::from(data_at)).to_le_bytes());
     for (at, to) in &p.refs {
         let to = match *to {
             CHECK => rdata_at,
-            to if to >= STATE => data_at + (to - STATE) as u32,
+            to if to >= STATE => data_at + BEHIND + (to - STATE) as u32,
             to => rdata.pointers[to as usize / 8],
         };
         code[*at..*at + 4].copy_from_slice(&(to.wrapping_sub(TEXT + *at as u32 + 4)).to_le_bytes());
@@ -250,8 +266,8 @@ pub(super) fn executable(p: &Program) -> Result<Vec<u8>, BackendError> {
     let sections = [
         whole(b".text\0\0\0", TEXT, code, 0x6000_0020),           // code: read, execute
         whole(b".rdata\0\0", rdata_at, rdata.bytes, 0x4000_0040), // data: read
-        Section { name: b".data\0\0\0", at: data_at, size: state, bytes: Vec::new(), flags: 0xC000_0080 }, // zeros: read, write
-        whole(b".reloc\0\0", reloc_at, relocs, 0x4200_0040),      // data: read, and not needed later
+        Section { name: b".data\0\0\0", at: data_at, size: state, bytes: COOKIE.to_le_bytes().to_vec(), flags: 0xC000_0040 }, // data: read, write
+        whole(b".reloc\0\0", reloc_at, relocs, 0x4200_0040), // data: read, and not needed later
     ];
     Ok(file(&sections, &directories))
 }
@@ -272,7 +288,7 @@ fn file(sections: &[Section], directories: &[(u32, u32); 16]) -> Vec<u8> {
     half(&mut out, 0x20B);
     half(&mut out, 0);
     let initialised = sections[1..].iter().map(on_disk).sum();
-    for v in [on_disk(&sections[0]), initialised, sections[2].size, TEXT, TEXT] {
+    for v in [on_disk(&sections[0]), initialised, 0, TEXT, TEXT] {
         word(&mut out, v); // the last but one: where the program starts
     }
     long(&mut out, BASE);

@@ -144,7 +144,7 @@ fn a_program_says_what_the_system_should_know() {
         let imports = i.imports();
         let libraries: Vec<&str> = imports.keys().map(|k| &k[..]).collect();
         let sockets = path.contains("server");
-        let threads = path.contains("parallel") || sockets;
+        let threads = path.contains("parallel");
         assert!(libraries.iter().all(|l| ["kernel32.dll", "ntdll.dll", "ws2_32.dll"].contains(l)), "{what}: {libraries:?}");
         assert_eq!(libraries.contains(&"ws2_32.dll"), sockets, "{what}: {libraries:?}");
         assert_eq!(imports["kernel32.dll"].iter().any(|f| f == "CreateThread"), threads, "{what}");
@@ -192,6 +192,11 @@ fn a_program_says_what_the_system_should_know() {
         let config = i.at(i.directories[10][0]);
         assert_eq!(i.u32(config) as usize, 148, "{what}");
         assert_eq!(i.u16(config + 78), 0x800, "{what}: libraries come from the directory of the system");
+        // Windows writes a random number there before the start, over the one that it knows. Without that it refuses the file.
+        let cookie = (i.u64(config + 88) - base) as u32;
+        let [data, _, ..] = i.section(".data");
+        assert_eq!((cookie, i.u64(i.at(cookie))), (data, 0x2B99_2DDF_A232), "{what}");
+        assert!(i.moved().contains(&(i.directories[10][0] + 88)), "{what}");
         let (table, count) = (i.u64(config + 128) - base, i.u64(config + 136) as usize);
         let table = i.at(table as u32);
         let targets: Vec<u32> = (0..count).map(|k| i.u32(table + 4 * k)).collect();

@@ -152,8 +152,7 @@ fn natively_the_words_are_drawn_once_per_process() {
 
 fn install(elf: &[u8]) -> std::path::PathBuf {
     let path = scratch_path("secret", "elf");
-    std::fs::write(&path, elf).expect("write elf");
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+    write_executable(&path, elf);
     path
 }
 

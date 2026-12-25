@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+#[cfg_attr(windows, path = "no_library.rs")]
 pub mod library;
 pub mod race;
 pub mod vectors;
