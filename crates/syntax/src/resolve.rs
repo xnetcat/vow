@@ -237,7 +237,15 @@ pub(crate) fn resolve_items(
                         };
                         out.extend(written_for(globals, &text, word.span, &word.name, file, diags));
                         if let ast::Decl::Data { name, .. } = &*d {
-                            derived.push(Derived { data: name.name.clone(), word: word.name.clone(), span: word.span, text, made: None, inner: Vec::new(), by: None });
+                            derived.push(Derived {
+                                data: name.name.clone(),
+                                word: word.name.clone(),
+                                span: word.span,
+                                text,
+                                made: None,
+                                inner: Vec::new(),
+                                by: None,
+                            });
                         }
                     }
                 }
@@ -816,14 +824,15 @@ impl<'a> Resolver<'a> {
         let its = &making.its;
         let vis = Vis { file: self.vis.file, visible: Some(its) };
         let sees = |g: &Globals| g.file_of(path).is_some_and(|f| its.contains(&f)) && g.visible_kind(path, vis).is_some();
-        let (seen, meant) = (sees(self.globals), making.meant.contains(path));
+        let (seen, meant) = (sees(self.globals), making.meant.contains(path) && !making.is_field(path, span));
         if !(seen || meant) || !matches!(self.classify(path), Head::Local(_) | Head::Field(_)) {
             return;
         }
         if meant {
             let data = &making.data;
             let message = format!("`{path}` is a variable here, and `{data}` means something else by that name: it could be either");
-            let note = "a `derive` reads fields into variables of its own, which `derive.fresh` names; else give what the type means another name";
+            let note =
+                "a `derive` reads fields into variables of its own, which `derive.fresh` names; else give what the type means another name";
             self.diags.push(Diag::new(codes::DERIVE_CAPTURE, span, message).note(note));
         } else {
             let message = format!("`{path}` is a variable here, and also a name that the `derive` sees: it could mean either");

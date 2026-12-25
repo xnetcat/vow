@@ -20,7 +20,8 @@ fn ways_json(checked: &Checked, name: &str, ways: &Ways) -> Json {
     let step = |s: &Step| {
         let (file, line, column) = place(checked, s).unwrap_or_default();
         let number = |n: usize| Json::Num(n as i64);
-        let mut all = vec![("name", Json::str(s.name.clone())), ("file", Json::str(file)), ("line", number(line)), ("column", number(column))];
+        let mut all =
+            vec![("name", Json::str(s.name.clone())), ("file", Json::str(file)), ("line", number(line)), ("column", number(column))];
         all.extend(s.by.as_ref().map(|by| ("made_by", Json::str(by.as_str()))));
         Json::Obj(all)
     };

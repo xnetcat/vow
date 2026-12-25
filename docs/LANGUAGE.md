@@ -1052,11 +1052,11 @@ itself. It runs while the file is read, gets the type as data and gives the text
    something. `json` reads `@rename("userId")` for the name of a field or a constructor in the text, `@omit_empty` for a field that is left out
    when it is an empty text, `vec.Vec` or option, and is empty when it is missing, and `@default(e)` for the value of a field that is missing. `@json.rename("x")` is for
    `json` alone. An option that no word reads there is `E1089`.
-9. **A word of the program** is a `fn` or `proc` with the type `(ref d: derive.Data) -> derive.Made`, from another file (`E1085`). It runs in the interpreter, for at most 20 million calls and with
+9. **A word of the program** is a `fn` or `proc` with the type `(ref d: derive.Data) -> derive.Made`, from another file (`E1085`). It runs in the interpreter, where all of a program have 100 million steps together, with
    64 MiB (`E1086`), and cannot reach the system (`E1087`). So the answer for a type is always the same. When it refuses a type, that is `E1088` at the part
    that does not fit.
 10. **What such a word makes** has names that start with `T.`, and is no `axiom`, `extern`, `export`, `builtin` or `import` (`E1090`). It sees what its own file sees and what the file of the type sees.
-   Where a field or a constructor has the name of a function of its file, that is `E1091`. An error in the text is reported at the word, with the line of the text.
+   Where a field or a constructor has the name of a function of its file, or of something that an option of the type means, that is `E1091`. An error in the text is reported at the word, with the line of the text.
 
 ### 5.9 Procs that call each other
 
@@ -2470,7 +2470,7 @@ code is missing here):
 | `E1088` | A type for which a `derive` says that it cannot be used, or an option with other arguments than it wants |
 | `E1089` | An option `@name` that no word of the `derive` reads there, that is there twice, or that does not fit its field |
 | `E1090` | A `derive` that makes something it may not: a name that is not below that of the type, an `axiom`, an `extern`, an `import` |
-| `E1091` | A name in what a `derive` made that means a field or a constructor, but also a function that the `derive` sees |
+| `E1091` | A name in what a `derive` made that means a field, a constructor or a variable, but also something that the `derive` sees or that the type means by it |
 | `E1100` | `==` or `!=` between values of a type that has no function for it |
 | `E1101` | `match ref` on a new value, which nothing would free |
 | `E1102` | The name of a constructor used as `other => ..` for the rest |

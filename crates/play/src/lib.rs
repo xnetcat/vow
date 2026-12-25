@@ -232,6 +232,7 @@ impl Play {
             user_decls,
             packages: Vec::new(),
             derived: Default::default(),
+            made_by: vow_cli::effects::made_by(decls().flat_map(|r| r.derived.iter())),
             said: Default::default(),
         }
     }

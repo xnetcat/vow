@@ -600,6 +600,46 @@ fn functions_that_a_derive_of_the_program_makes() {
     c.shut_down();
 }
 
+/// Types whose `derive` never ends, or ends late, leave the editor usable: an answer comes in seconds, also while they are tried.
+#[test]
+fn derives_that_do_not_end() {
+    let dir = directory("endless");
+    let w = "import \"std/derive.vow\";\nproc w.derive(ref d: derive.Data) -> derive.Made { loop (i: i64 = 0) -> derive.Made { continue(i + 1) } }\n";
+    std::fs::write(dir.join("w.vow"), w).expect("a file");
+    let types: String = (0..40).map(|i| format!("type T{i} {{ a }} derive (w)\n")).collect();
+    let text = format!("import \"w.vow\";\n{types}fn f(number: i64) -> i64 {{ number }}\n");
+    let mut c = Client::start(&dir, ALL, &[]);
+    let start = std::time::Instant::now();
+    let uri = c.open(&dir.join("a.vow"), &text);
+    let all = c.diagnostics(&uri);
+    let first = start.elapsed();
+    let endless = all.iter().filter(|d| d.get("code").as_str() == Some("E1086")).count();
+    assert_eq!(endless, 40, "{all:?}");
+    // A second on a machine that does nothing else.
+    assert!(first < std::time::Duration::from_secs(30), "{first:?}");
+    // The next changes run them no more.
+    let start = std::time::Instant::now();
+    for i in 0..10 {
+        c.set(&uri, &format!("{text}// {i}\n"));
+        assert_eq!(c.diagnostics(&uri).len(), all.len());
+    }
+    assert!(start.elapsed() < first.max(std::time::Duration::from_secs(5)) * 2, "{first:?}, then {:?}", start.elapsed());
+    // While new ones run there are answers, also to a request that is not wanted any more.
+    let start = std::time::Instant::now();
+    for i in 0..10 {
+        let text = text.replace("{ a }", &format!("{{ a{i} }}"));
+        c.set(&uri, &text);
+        let id = c.ask("textDocument/hover", &c.at(&uri, text.rfind("number").expect("a name"), ""));
+        c.notify("$/cancelRequest", &format!(r#"{{"id":{id}}}"#));
+        let _ = c.answer(id);
+    }
+    assert!(start.elapsed() < std::time::Duration::from_secs(30), "{:?}", start.elapsed());
+    let at = text.rfind("number").expect("a name");
+    c.set(&uri, &text);
+    assert!(c.request("textDocument/hover", &c.at(&uri, at, "")).is_ok());
+    c.shut_down();
+}
+
 #[test]
 fn completion() {
     let dir = directory("completion");

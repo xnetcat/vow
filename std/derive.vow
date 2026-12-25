@@ -201,8 +201,7 @@ proc derive.is_used(ref d: derive.Data, ref name: Str) -> Bool {
     let u = u || c.name == name || derive.mentions(c.fact, name)
       || derive.attrs_mention(c.attrs, name);
     for f in c.fields with u: Bool = u {
-      u || f.name == name || derive.mentions(f.ty.text, name)
-        || derive.attrs_mention(f.attrs, name)
+      u || f.name == name || derive.mentions(f.ty.text, name) || derive.attrs_mention(f.attrs, name)
     }
   }
 }
@@ -233,7 +232,11 @@ proc derive.binders(ref d: derive.Data) -> Str {
 // The end of the byte literal that starts at byte `i` of `s`.
 proc derive.after_byte(ref s: Str, i: i64) -> i64 {
   loop (i: i64 = if text.byte_at(s, i + 1) == '\\' { i + 3 } else { i + 2 }) -> i64 {
-    if Str.len(s) <= i || i < 0 || text.byte_at(s, i) == '\'' { break(i + 1) } else { continue(i + 1) }
+    if Str.len(s) <= i || i < 0 || text.byte_at(s, i) == '\'' {
+      break(i + 1)
+    } else {
+      continue(i + 1)
+    }
   }
 }
 

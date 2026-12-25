@@ -333,29 +333,31 @@ proc cli.help(ref n: cli.Node, ref path: Str) -> Str {
 
 // ----- Completions -----
 
-// `s` for the inside of single quotes of a shell, in one line. A backslash means something there in fish alone: it is left out.
-fn cli.shell_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
+// `s` for the inside of single quotes of a shell, in one line. A backslash means something there in fish and in the texts for
+// `_describe` of zsh: only with `exact` it stays.
+fn cli.shell_from(out: Str, ref s: Str, exact: Bool, i: i64) -> Str
+  where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
     let c = s[i];
     let out = if c == '\'' {
       Str.concat(out, "'\\''")
     } else {
-      text.push_byte(out, if c < 32 || c == 127 || c == '\\' { ' ' } else { c })
+      text.push_byte(out, if c < 32 || c == 127 || c == '\\' && !exact { ' ' } else { c })
     };
-    cli.shell_from(out, s, i + 1)
+    cli.shell_from(out, s, exact, i + 1)
   } else {
     out
   }
 }
 
-fn cli.shell(ref s: Str) -> Str { cli.shell_from("", s, 0) }
+fn cli.shell(ref s: Str) -> Str { cli.shell_from("", s, false, 0) }
 
 // The words of `s`, each in single quotes for bash and zsh, which look at nothing in there.
 proc cli.quoted(ref s: Str) -> Str {
   let words = text.to_vec(text.words(s));
   let r = for w in words with out: Str = "" {
     let out = if Str.len(out) == 0 { out } else { Str.push(out, ' ') };
-    std.append(out, $"'{cli.shell(w)}'")
+    std.append(out, $"'{cli.shell_from("", w, true, 0)}'")
   };
   vec.free_all(words, Str.drop);
   r
@@ -1043,9 +1045,7 @@ type cli.Names : Own { names(node: Str, path: Str, got: Str, list: Str) } derive
 // What is made for the fields so far. `late` is 1 after an argument that may be missing, and 2 after one that takes all that are
 // left. `why` is what is wrong, at `at`.
 type cli.Making : Own {
-  making(
-    items: Str, reads: Str, named: Str, drops: Str, call: Str, late: i64, at: i64, why: Str
-  ),
+  making(items: Str, reads: Str, named: Str, drops: Str, call: Str, late: i64, at: i64, why: Str),
 }
 
 proc cli.option_name(ref f: derive.Field) -> Str {
@@ -1236,7 +1236,6 @@ proc cli.field(
       };
       let reads = std.append(reads, $"  let {x0} = {from};\n");
       let named = if x == x0 { named } else { std.append(named, $"  let {x} = {x0};\n") };
-      Str.drop(x0);
       let drops = match form {
         one => if Str.len(drop) == 0 { drops } else { std.append(drops, $"    {drop}({x});\n") },
         maybe_owned => std.append(
@@ -1250,10 +1249,18 @@ proc cli.field(
         command => if f.ty.owned { std.append(drops, $"    {ty}.free({x});\n") } else { drops },
         _ => drops,
       };
-      let call = if Str.len(call) == 0 {
-        std.append(call, x)
+      // Only a value that is owned has moved.
+      let arg = if f.ty.owned {
+        Str.drop(x0);
+        x
       } else {
-        std.append(Str.concat(call, ", "), x)
+        Str.drop(x);
+        x0
+      };
+      let call = if Str.len(call) == 0 {
+        std.append(call, arg)
+      } else {
+        std.append(Str.concat(call, ", "), arg)
       };
       Str.drop(from);
       Str.drop(free);
