@@ -25,6 +25,7 @@ use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::globals::Kind;
 use crate::instances::{about, mark};
+use crate::operators::{EQUAL, SHOW};
 use crate::pretty::render;
 use crate::procs::proc_result;
 use crate::term_util::{global, has_hole, has_var, mk, spine, walk};
@@ -646,9 +647,9 @@ impl Checker<'_> {
             }
             Some(of) => match self.function_of(of, "eq", 2, span) {
                 (f, Some(n)) => (f, n - 2),
-                _ => return self.no_equality(ctx, &aty, span),
+                _ => return self.equal_by_instance(ctx, [(a.clone(), Some(ae)), (b.clone(), None)], &aty, span, (mode, pos)),
             },
-            None => return self.no_equality(ctx, &aty, span),
+            None => return self.equal_by_instance(ctx, [(a.clone(), Some(ae)), (b.clone(), None)], &aty, span, (mode, pos)),
         };
         // The parameters of the type are left out.
         let mut args: Vec<TermRef> = (0..first).map(|_| mk(Term::LeftOut { span: a.span() })).collect();
@@ -674,6 +675,27 @@ impl Checker<'_> {
         Ok(r)
     }
 
+    /// `a == b` for a type that has the function from an instance.
+    fn equal_by_instance(
+        &mut self,
+        ctx: &mut Ctx,
+        args: [(TermRef, Option<TermRef>); 2],
+        ty: &V,
+        span: Span,
+        (mode, pos): (Mode, Pos),
+    ) -> R<(TermRef, V)> {
+        if !self.has_member(ctx, ty, EQUAL) {
+            return self.no_equality(ctx, ty, span);
+        }
+        let (e, bool_, start) = self.call_member(ctx, (ty, EQUAL), args.into(), span, (mode, pos))?;
+        for not in [false, true] {
+            self.find(span, Slot::Compares(not), |_| format!("{}{start}", if not { "!" } else { "" }));
+            self.find(span, Slot::Between(not), |_| ", ".to_string());
+        }
+        self.find(span, Slot::Closes, |_| ")".to_string());
+        Ok((e, bool_))
+    }
+
     fn no_equality<T>(&mut self, ctx: &Ctx, ty: &V, span: Span) -> R<T> {
         let hint = match &**ty {
             Val::Neu(Head::Global(n), _) if &**n == F64 => {
@@ -689,6 +711,7 @@ impl Checker<'_> {
                 let lent = if self.is_linear(ctx, ty) { "ref " } else { "" };
                 format!("hint: `i64`, `Bool` and `Str` have one, and so has a type with a function `fn {n}.eq({lent}a: .., {lent}b: ..) -> Bool` in its file or in this one; `derive (eq)` writes it")
             }
+            Val::Neu(Head::Var(_), _) => format!("hint: `{0}` is any type here; ask for one that has it: `where {0}: std.Equal`", self.show(ctx, ty)),
             _ => "hint: `i64`, `Bool` and `Str` have one, and a type `D` with a function `D.eq`".to_string(),
         };
         let d = Diag::new(E_NO_EQUALITY, span, "`==` and `!=` do not compare values of this type")
@@ -730,9 +753,23 @@ impl Checker<'_> {
             // A text that nothing owns is freed after it was added.
             Some(STR) => STD_APPEND,
             _ => {
-                let Some(name) = head else { return self.no_text(ctx, &xty, x.span()) };
-                let (show, n) = if &*name == BOOL { (STD_SHOW_BOOL.into(), Some(1)) } else { self.show_function(&name, x.span()) };
-                let Some(n) = n else { return self.no_text(ctx, &xty, x.span()) };
+                let (show, n) = match head {
+                    Some(name) if &*name == BOOL => (STD_SHOW_BOOL.into(), Some(1)),
+                    Some(name) => self.show_function(&name, x.span()),
+                    None => (String::new(), None),
+                };
+                let Some(n) = n else {
+                    if !self.has_member(ctx, &xty, SHOW) {
+                        return self.no_text(ctx, &xty, x.span());
+                    }
+                    let (text, ty, start) =
+                        self.call_member(ctx, (&xty, SHOW), vec![(x.clone(), Some(xe))], x.span(), (mode, Pos::Other))?;
+                    self.find(span, Slot::Adds, |_| STD_APPEND.to_string());
+                    self.find(span, Slot::Shows, |_| start);
+                    self.find(span, Slot::Closes, |_| ")".to_string());
+                    let given = vec![(be, vglobal(STR)), (text, ty)];
+                    return self.call_of(ctx, STD_APPEND, vec![buf.clone(), x.clone()], given, span, mode, pos);
+                };
                 // The parameters of the type are left out.
                 let mut args: Vec<TermRef> = (1..n).map(|_| mk(Term::LeftOut { span: x.span() })).collect();
                 args.push(x.clone());
@@ -799,6 +836,7 @@ impl Checker<'_> {
             Val::Neu(Head::Global(n), _) => {
                 format!("hint: `Str`, `i64`, `f64` and `Bool` have one, and so has a type with a function `fn {n}.show(ref x: ..) -> Str` in its file or in this one; `derive (show)` writes it")
             }
+            Val::Neu(Head::Var(_), _) => format!("hint: `{0}` is any type here; ask for one that has it: `where {0}: std.Show`", self.show(ctx, ty)),
             _ => "hint: `Str`, `i64`, `f64` and `Bool` have one, and a type `D` with a function `D.show`".to_string(),
         };
         let d = Diag::new(E_NO_TEXT, span, "a value of this type has no text").note(format!("actual: {}", self.show(ctx, ty))).note(hint);

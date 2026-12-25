@@ -833,6 +833,9 @@ impl<'g> Checker<'g> {
     /// with their types (short.rs).
     pub(crate) fn infer_call(&mut self, ctx: &mut Ctx, t: &Term, mut given: Vec<(TermRef, V)>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         let goal = self.expected.take();
+        if let Some(done) = self.operator(ctx, t, &mut given, mode, pos)? {
+            return Ok(done);
+        }
         match self.of_member(ctx, t, goal.as_ref(), &mut given, mode)? {
             Some((t, ready)) => self.infer_ready(ctx, &t, None, (Vec::new(), ready), mode, pos),
             None => self.infer_ready(ctx, t, goal, (given, Vec::new()), mode, pos),
@@ -840,7 +843,7 @@ impl<'g> Checker<'g> {
     }
 
     /// `infer_call`, where `ready` has the arguments that are elaborated already.
-    fn infer_ready(
+    pub(crate) fn infer_ready(
         &mut self,
         ctx: &mut Ctx,
         t: &Term,

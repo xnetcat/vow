@@ -28,6 +28,7 @@ mod hash;
 mod instances;
 mod laws;
 mod look;
+mod operators;
 mod passing;
 mod place;
 mod pretty;

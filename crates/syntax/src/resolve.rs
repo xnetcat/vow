@@ -278,7 +278,7 @@ fn interface(globals: &mut Globals, d: ast::Decl, file: File, later: &HashMap<St
     let ast::Decl::Interface { name, params, bounds, members, .. } = d else { return Vec::new() };
     let known = |n: &str| later.contains_key(n);
     let mut out = Vec::new();
-    if globals.interfaces.contains_key(&name.name) || globals.reserved_prefix(&name.name).is_some() || has_underscore_segment(&name.name) {
+    if globals.interfaces.contains_key(&name.name) || (!file.allow_builtin && globals.reserved_prefix(&name.name).is_some()) || has_underscore_segment(&name.name) {
         let message = format!("invalid name for an interface: expected a new one outside those of the library, found `{}`", name.name);
         diags.push(Diag::new(codes::DUPLICATE_DECL, name.span, message));
         return out;
@@ -575,6 +575,10 @@ impl<'a> Resolver<'a> {
                 "`{}` is the name of a member of an instance of `{i}`: expected another name, found that of what an `instance` declares",
                 id.name
             );
+            self.error(codes::INSTANCE_NAME, id.span, message);
+            false
+        } else if let Some(i) = interfaces::operated(self.globals, &id.name) {
+            let message = format!("`{}` would hide what `{i}` gives the operators: expected another name, or `by derive` in that instance after this function, found a second one", id.name);
             self.error(codes::INSTANCE_NAME, id.span, message);
             false
         } else if let Some(prefix) = self.globals.reserved_prefix(&id.name).filter(|_| !self.globals.is_member(&id.name)) {

@@ -7,6 +7,7 @@ use vow_core::{Decl, Diag, Name, Param, Span, Term};
 
 use crate::check::Checker;
 use crate::codes::*;
+use crate::operators::operator;
 use crate::pretty::{mult_prefix, render_in};
 use crate::term_util::spine;
 use crate::value::{vbad, Val};
@@ -41,10 +42,10 @@ pub(crate) fn is_no_value(t: &Term) -> bool {
 }
 
 /// What to write instead of an operator on `i64` when an operand has the type `actual`.
-fn operand_hint(head: &Term, actual: &str) -> Option<&'static str> {
+fn operand_hint(head: &Term, actual: &str) -> Option<String> {
     let Term::Global { name, .. } = head else { return None };
-    match actual {
-        _ if !name.starts_with("i64.") => None,
+    let hint = match actual {
+        _ if !name.starts_with("i64.") => return None,
         "Bool" if &**name == "i64.eq" => Some("hint: `==` compares two values of one type; a truth value is its own test, `a` or `!a`"),
         "Str" => Some("hint: operators are for numbers; `Str.concat(a, b)` joins two strings, `==` compares them, and `std.push_i64(s, n)` appends a number"),
         "f64" => Some("hint: the operators on `f64` end with a dot, such as `+.` and `<.`; `f64.from_i64(n)` converts a number"),
@@ -53,7 +54,13 @@ fn operand_hint(head: &Term, actual: &str) -> Option<&'static str> {
             Some("hint: `==` compares two values of one type; `match` looks at one")
         }
         _ => None,
+    };
+    if let (None, Some(i)) = (hint, operator(name)) {
+        return Some(format!(
+            "hint: this operator is for numbers and for types with an instance of `{i}`: `instance {i}({actual}) {{ .. }}` beside the type, or `where {actual}: {i}` if it is a type parameter"
+        ));
     }
+    hint.map(str::to_string)
 }
 
 /// Whether `head` is one of the functions that a list `[a, b]` is made of, whose calls nobody has written.
