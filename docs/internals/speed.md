@@ -330,6 +330,25 @@ time in every language.
 
 ## 8. What was tried and left out
 
+The library, 25 December 2026:
+
+- **A loop that is inlined next to many values** has its own in memory. The loop of `regex.run` in `std/regex.vow` (load a byte, load from the table,
+  note whether a match ends, compare) took 22 instructions for each byte when it was part of `regex.end_from`: the place, the end, the row's table and
+  the text were loaded from the stack in every turn, though the loop has ten values and the machine 15 registers. As a function of its own,
+  `regex.run_ahead`, it is allocated alone. That it is too long to be inlined (it reads two bytes in a turn) is what keeps it so.
+- **Appending digits** loads and stores the length of the text for each one, 5 cycles that the next digit waits for. It is a third of the time of
+  writing a float.
+- Room for a record of `csv` like the one before: 14% fewer instructions than growing, and 10 to 18% more cycles.
+- **`shuffle`** made base64 fastest with AVX2 and 2.5 times slower than plain words without it. Range checks as sums and shifts of `i64x4`, with eight
+  bytes in a word, cost one instruction for each word in every mode. The same for hexadecimal digits and UTF-8.
+- **Vectors with `--no-simd`** were taken apart byte by byte. `crates/backend/src/simd/scalar.rs` now computes sums, comparisons, bits and choices of `u8`
+  lanes eight at once, and calls a function whose words do not depend on each other once for each word, so its values stay in registers.
+- **All states of an expression** are worked out when it is compiled. That was done for each run of bytes, though most runs do the same as another one,
+  and began each time by following the steps that take no byte, which do not depend on the byte either. With classes of bytes, and those steps once for
+  each state, compiling takes 0.2 to 0.6 of the instructions of the version with one automaton.
+- A credit for searches in `regex` that is never given back when it is used up: `(?m)^#define\s+\w+` took 2.4 times as long, because lines with matches come
+  in blocks. Now searching stops for 4096 bytes.
+
 Sorting:
 
 - Sorting networks for short pieces, partitions that move a gap or a cycle, and other lengths below which insertion

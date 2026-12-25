@@ -1,0 +1,74 @@
+// Answers for `ci/data_test.py zone`: what holds in the zone `a` at each of the numbers in `b`.
+import "cases.vow";
+import "std/zone.vow";
+
+fn push_local(out: Str, l: zone.Local) -> Str {
+  let put = fn(out: Str, m: calendar.Moment) => Str.push(
+    std.push_i64(Str.push(std.push_i64(out, m.seconds), '/'), m.offset), ' '
+  );
+  match l {
+    one(m) => put(out, m),
+    twice(first, second) => put(put(out, first), second),
+    skipped(before, after) => put(put(Str.push(out, '-'), before), after),
+  }
+}
+
+fn push_kind(out: Str, ref z: zone.Zone, t: i64) -> Str {
+  let k = zone.kind_at(z, t);
+  let name = zone.label(z, k);
+  let r = $"{out}{k.offset} {name} {k.summer} ";
+  let _ = Str.drop(name);
+  let _ = Str.drop(out);
+  r
+}
+
+proc one(out: Str, ref z: zone.Zone, ref op: Str, t: i64) -> Str {
+  match op {
+    "kind" => push_kind(out, z, t),
+    "rule" => push_kind(out, z, t),
+    // What holds, by the rules in the compiler, from the time on when they are right.
+    "today" => std.push_i64(
+      Str.push(out, ' '), if t < z.since { 1 } else { zone.kind_at(z, t).offset }
+    ),
+    "next" => Str.push(std.push_i64(out, option.or(zone.next_change(z, t), -1)), ' '),
+    // `t`: the seconds that a clock shows, counted as if in UTC.
+    _ => push_local(
+      out,
+      zone.at(
+        z, calendar.date_of(time.floor_div(t, 86400)), 0, 0,
+        i64.rem(i64.rem(t, 86400) + 86400, 86400)
+      ),
+    ),
+  }
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let opened = match op {
+    "rule" => zone.posix(a),
+    "today" => zone.of_today(a),
+    _ => zone.open(a),
+  };
+  Str.drop(a);
+  let times = text.to_vec(text.words(b));
+  Str.drop(b);
+  let r = match opened {
+    ok(z) => {
+      let r = loop (i: i64 = 0, out: Str = "") -> Str where 0 <= i {
+        if i < vec.len(times) {
+          let t = option.or(text.parse_i64(times[i]), 0);
+          continue(i + 1, one(out, z, op, t))
+        } else {
+          break(out)
+        }
+      };
+      zone.free(z);
+      r
+    },
+    missing => "missing",
+    broken => "broken",
+  };
+  vec.free_all(times, Str.drop);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

@@ -1,0 +1,90 @@
+// Answers for `ci/data_test.py jsonrpc`: a server with a few methods that counts its calls, answers as they are read, and messages one after the other.
+import "cases.vow";
+import "std/jsonrpc.vow";
+
+fn item(ref v: json.Value, i: i64) -> i64 {
+  match v {
+    list(items) => if i in 0..vec.len(items) { json.as_int(items[i], 0) } else { 0 },
+    _ => 0,
+  }
+}
+
+proc serve(n: i64, ref method: Str, ref params: json.Value) -> jsonrpc.Served(i64) {
+  let n = n + 1;
+  let r = if method == "subtract" {
+    let named = json.has(params, "minuend");
+    let a = if named { json.int(params, "minuend", 0) } else { item(params, 0) };
+    let b = if named { json.int(params, "subtrahend", 0) } else { item(params, 1) };
+    jsonrpc.Reply.result(json.Value.int(a - b))
+  } else if method == "count" {
+    jsonrpc.Reply.result(json.Value.int(n))
+  } else if method == "null" {
+    jsonrpc.Reply.result(json.Value.null)
+  } else if method == "refuse" {
+    jsonrpc.bad_params("no")
+  } else if method == "fail" {
+    jsonrpc.Reply.error_with(7, "seven", json.Value.int(n))
+  } else {
+    jsonrpc.no_method(method)
+  };
+  jsonrpc.Served.served(n, r)
+}
+
+proc shown(r: jsonrpc.Response) -> json.Value {
+  match r {
+    result(id, x) => json.put(json.put(json.object(), "id", id), "result", x),
+    error(id, code, why, data) => {
+      let v = json.put_int(json.put(json.object(), "id", id), "code", code);
+      json.put(json.put_str(v, "why", why), "data", data)
+    },
+    bad(why) => {
+      Str.drop(why);
+      json.Value.text("bad")
+    },
+  }
+}
+
+proc frames(ref s: Str) -> Str {
+  loop (at: i64 = 0, out: Str = "") -> Str {
+    match jsonrpc.unframe(s, at, 50) {
+      more => break(std.append(out, "more")),
+      bad => break(std.append(out, "bad")),
+      message(from, to) => {
+        let m = $"{from}-{to} ";
+        if at < to { continue(to, std.append(out, m)) } else { break(std.append(m, out)) }
+      },
+    }
+  }
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let r = if op == "serve" {
+    let answer(n, out) = jsonrpc.answer(a, 0, serve);
+    let r = $"{n} {out}";
+    Str.drop(out);
+    r
+  } else if op == "read" {
+    json.to_str(shown(jsonrpc.read(a)))
+  } else if op == "all" {
+    // The last one first.
+    let v = loop (
+      left: vec.Vec(jsonrpc.Response) = jsonrpc.read_all(a), out: vec.Vec(json.Value) = vec.new()
+    ) -> vec.Vec(json.Value) {
+      if 0 < vec.len(left) {
+        let taken(left, r) = vec.pop(left);
+        continue(left, vec.push(out, shown(r)))
+      } else {
+        vec.free(left);
+        break(out)
+      }
+    };
+    json.to_str(json.Value.list(v))
+  } else {
+    frames(a)
+  };
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

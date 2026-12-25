@@ -1,0 +1,74 @@
+// `std/trie.vow`: prefixes. `ci/data_test.py trie` compares it with a sorted list over thousands of operations.
+import "std/trie.vow";
+
+fn paths() -> trie.Trie(i64) {
+  let free = fn(_: i64) => Unit.unit;
+  let t = trie.set(trie.set(trie.new(i64), "/", 0, free), "/users", 1, free);
+  trie.set(trie.set(t, "/users/me", 2, free), "/useful", 3, free)
+}
+
+proc test.longest() -> Bool {
+  let t = paths();
+  let me = match trie.longest(t, "/users/me/edit", 0) {
+    none => false,
+    key(end, i) => end == 9 && t.values[i] == 2,
+  };
+  let other = match trie.longest(t, "/users/7", 0) {
+    none => false,
+    key(end, i) => end == 6 && t.values[i] == 1,
+  };
+  let root = match trie.longest(t, "/x", 0) {
+    none => false,
+    key(end, i) => end == 1 && t.values[i] == 0,
+  };
+  let nowhere = match trie.longest(t, "x", 0) {
+    none => true,
+    key(_, _) => false,
+  };
+  let inside = match trie.longest(t, "GET /users", 4) {
+    none => false,
+    key(end, _) => end == 10,
+  };
+  trie.free(t, fn(_) => Unit.unit);
+  me && other && root && nowhere && inside
+}
+
+proc test.under() -> Bool {
+  let t = paths();
+  let v = trie.under(t, "/use", 10);
+  let two = trie.under(t, "", 2);
+  let good = vec.len(v) == 3 && vec.len(two) == 2
+    && (
+      if vec.len(v) == 3 {
+        v[0] == "/useful" && v[1] == "/users" && v[2] == "/users/me"
+      } else {
+        false
+      }
+    );
+  vec.free_all(v, Str.drop);
+  vec.free_all(two, Str.drop);
+  trie.free(t, fn(_) => Unit.unit);
+  good
+}
+
+proc test.taken_out() -> Bool {
+  let t = match trie.remove(paths(), "/") {
+    missing(t) => t,
+    removed(t, _) => t,
+  };
+  let good = trie.len(t) == 3 && !trie.has(t, "/") && trie.get(t, "/useful", -1) == 3
+    && trie.get(t, "/users", -1) == 1 && trie.get(t, "/user", -1) == -1;
+  trie.free(t, fn(_) => Unit.unit);
+  good
+}
+
+// The empty text is a key like others.
+proc test.the_empty_key() -> Bool {
+  let t = trie.set(trie.new(i64), "", 5, fn(_) => Unit.unit);
+  let good = match trie.longest(t, "abc", 1) {
+    none => false,
+    key(end, _) => end == 1,
+  };
+  trie.free(t, fn(_) => Unit.unit);
+  good
+}

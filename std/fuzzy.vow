@@ -1,0 +1,408 @@
+// Texts that are nearly the same, and search with a few letters. `import "std/fuzzy.vow";`
+//
+//   fuzzy.distance("kitten", "sitting")        // 3: how many characters to put in, take out or change
+//   fuzzy.typos("recieve", "receive")          // 1: two neighbours in the wrong order count once
+//   fuzzy.closest("instal", names)             // the place of the name that was probably meant, for "did you mean"
+//   fuzzy.find("gtf", "src/get_file.vow")      // whether the letters are there in this order, how well they fit and where they are
+//   fuzzy.rank("gtf", names, 10)               // the ten names that fit best
+//
+// All count characters, not bytes. `find` and `rank` take a lower-case letter of the query for the upper-case one too, but not the other way round.
+//
+// Proved: that all places are in bounds and that everything ends. Tested: the distances against the plain definitions in Python, and that no other
+// places of the letters have a better score than those `find` gives.
+
+import "std/option.vow";
+import "std/sort.vow";
+import "std/unicode.vow";
+import "std/vec.vow";
+
+fn fuzzy.chars_from(ref s: Str, i: i64, v: vec.Vec(i64)) -> vec.Vec(i64)
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let x = unicode.at(s, i);
+    fuzzy.chars_from(s, x.next, vec.push(v, x.c))
+  } else {
+    v
+  }
+}
+
+// The characters of a text as numbers.
+fn fuzzy.chars(ref s: Str) -> vec.Vec(i64) {
+  fuzzy.chars_from(s, 0, vec.with_capacity(i64, Str.len(s)))
+}
+
+// Element `i`, or -1 beyond the ends.
+fn fuzzy.at(ref v: vec.Vec(i64), i: i64) -> i64 { if i in 0..vec.len(v) { v[i] } else { -1 } }
+
+// ----- Distances -----
+
+// Row by row: `row[j]` is the distance between the first `i` characters of `a` and the first `j` of `b`. `above` is the row before this one, `higher`
+// the one before that.
+fn fuzzy.row(
+  ref a: vec.Vec(i64), ref b: vec.Vec(i64), swaps: Bool, i: i64, ref above: vec.Vec(i64),
+  ref higher: vec.Vec(i64), j: i64, left: i64, row: vec.Vec(i64)
+) -> vec.Vec(i64)
+  where 0 <= j decreases vec.len(b) - j {
+  if j < vec.len(b) {
+    let x = fuzzy.at(a, i - 1);
+    let y = b[j];
+    let d = std.min(
+      std.min(fuzzy.at(above, j + 1), left) + 1, fuzzy.at(above, j) + (if x == y { 0 } else { 1 })
+    );
+    let d = if swaps && 1 < i && 0 < j && x == fuzzy.at(b, j - 1) && y == fuzzy.at(a, i - 2) {
+      std.min(d, fuzzy.at(higher, j - 1) + 1)
+    } else {
+      d
+    };
+    fuzzy.row(a, b, swaps, i, above, higher, j + 1, d, vec.push(row, d))
+  } else {
+    row
+  }
+}
+
+fn fuzzy.rows(
+  ref a: vec.Vec(i64), ref b: vec.Vec(i64), swaps: Bool, i: i64, above: vec.Vec(i64),
+  higher: vec.Vec(i64)
+) -> i64
+  where 0 < i decreases vec.len(a) - i {
+  if i <= vec.len(a) {
+    let row = fuzzy.row(
+      a, b, swaps, i, above, higher, 0, i, vec.push(vec.with_capacity(i64, vec.len(b) + 1), i)
+    );
+    let _ = vec.drop(higher);
+    if i < vec.len(a) {
+      fuzzy.rows(a, b, swaps, i + 1, row, above)
+    } else {
+      let d = fuzzy.at(row, vec.len(b));
+      let _ = vec.drop(row);
+      let _ = vec.drop(above);
+      d
+    }
+  } else {
+    let _ = vec.drop(above);
+    let _ = vec.drop(higher);
+    vec.len(b)
+  }
+}
+
+fn fuzzy.count_up(v: vec.Vec(i64), i: i64, n: i64) -> vec.Vec(i64) decreases n - i {
+  if 0 <= i && i < n { fuzzy.count_up(vec.push(v, i), i + 1, n) } else { v }
+}
+
+// Which of the first 64 characters of `a` are `c`, one bit for each.
+fn fuzzy.same_as(ref a: vec.Vec(i64), c: i64, i: i64, bits: i64) -> i64
+  where 0 <= i decreases vec.len(a) - i {
+  if i < vec.len(a) {
+    fuzzy.same_as(
+      a, c, i + 1, if a[i] == c { i64.or(bits, i64.shl(1, i64.and(i, 63))) } else { bits }
+    )
+  } else {
+    bits
+  }
+}
+
+// A column at once, for an `a` of up to 64 characters: `plus` and `minus` say where the distance goes up or down by one from one character of `a` to the
+// next (Myers, in the form of Hyyro).
+fn fuzzy.columns(
+  ref a: vec.Vec(i64), ref b: vec.Vec(i64), j: i64, plus: i64, minus: i64, d: i64
+) -> i64
+  where 0 <= j decreases vec.len(b) - j {
+  if j < vec.len(b) {
+    let same = fuzzy.same_as(a, b[j], 0, 0);
+    let x = i64.or(same, minus);
+    let y = i64.or(i64.xor(i64.and(same, plus) + plus, plus), same);
+    let up = i64.or(minus, i64.xor(i64.or(y, plus), -1));
+    let down = i64.and(plus, y);
+    let last = i64.shl(1, i64.and(vec.len(a) - 1, 63));
+    let d = if i64.and(up, last) != 0 {
+      d + 1
+    } else if i64.and(down, last) != 0 {
+      d - 1
+    } else {
+      d
+    };
+    let up = i64.or(i64.shl(up, 1), 1);
+    let down = i64.shl(down, 1);
+    fuzzy.columns(a, b, j + 1, i64.or(down, i64.xor(i64.or(x, up), -1)), i64.and(up, x), d)
+  } else {
+    d
+  }
+}
+
+fn fuzzy.distance_of(ref a: vec.Vec(i64), ref b: vec.Vec(i64), swaps: Bool) -> i64 {
+  if vec.len(a) == 0 {
+    vec.len(b)
+  } else if !swaps && vec.len(a) <= 64 {
+    fuzzy.columns(a, b, 0, -1, 0, vec.len(a))
+  } else {
+    fuzzy.rows(a, b, swaps, 1, fuzzy.count_up(vec.new(), 0, vec.len(b) + 1), vec.new())
+  }
+}
+
+type fuzzy.Apart { apart(distance: i64, longer: i64) }
+
+fn fuzzy.between(ref a: Str, ref b: Str, swaps: Bool) -> fuzzy.Apart {
+  let x = fuzzy.chars(a);
+  let y = fuzzy.chars(b);
+  let d = if vec.len(x) <= vec.len(y) {
+    fuzzy.distance_of(x, y, swaps)
+  } else {
+    fuzzy.distance_of(y, x, swaps)
+  };
+  let longer = std.max(vec.len(x), vec.len(y));
+  let _ = vec.drop(x);
+  let _ = vec.drop(y);
+  fuzzy.Apart.apart(d, longer)
+}
+
+// The least number of characters to put in, take out or change to make `b` of `a` (Levenshtein).
+fn fuzzy.distance(ref a: Str, ref b: Str) -> i64 { fuzzy.between(a, b, false).distance }
+
+// The same, but two neighbours that change places count once, if nothing else is changed between them.
+fn fuzzy.typos(ref a: Str, ref b: Str) -> i64 { fuzzy.between(a, b, true).distance }
+
+// 1 for the same texts, 0 for texts without anything in common: 1 less the distance over the length of the longer one.
+fn fuzzy.likeness(ref a: Str, ref b: Str) -> f64 {
+  let x = fuzzy.between(a, b, false);
+  if x.longer == 0 { 1.0 } else { 1.0 -. f64.from_i64(x.distance) /. f64.from_i64(x.longer) }
+}
+
+// ----- What was probably meant -----
+
+type fuzzy.Best { best(place: i64, typos: i64) }
+
+fn fuzzy.closest_from(
+  ref word: vec.Vec(i64), ref words: vec.Vec(Str), i: i64, b: fuzzy.Best
+) -> fuzzy.Best
+  where 0 <= i decreases vec.len(words) - i {
+  if i < vec.len(words) {
+    let other = fuzzy.chars(words[i]);
+    let apart = vec.len(other) - vec.len(word);
+    // The distance is at least the difference of the lengths.
+    let d = if apart < b.typos && -apart < b.typos {
+      fuzzy.distance_of(word, other, true)
+    } else {
+      b.typos
+    };
+    let _ = vec.drop(other);
+    fuzzy.closest_from(word, words, i + 1, if d < b.typos { fuzzy.Best.best(i, d) } else { b })
+  } else {
+    b
+  }
+}
+
+// The place of the word with the fewest typos, if they are no more than one for each three characters of `word` (but one is always allowed). The first
+// one of several that are as close.
+fn fuzzy.closest(ref word: Str, ref words: vec.Vec(Str)) -> option.Option(i64) {
+  let a = fuzzy.chars(word);
+  let most = std.max(i64.div(vec.len(a), 3), 1);
+  let b = fuzzy.closest_from(a, words, 0, fuzzy.Best.best(-1, most + 1));
+  let _ = vec.drop(a);
+  if 0 <= b.place { option.Option.some(b.place) } else { option.Option.none() }
+}
+
+// ----- A few letters -----
+
+// What a letter of the query adds where it stands, more at the start of a word or of a part of a name such as `readFile`.
+fn fuzzy.worth(before: i64, c: i64) -> i64 {
+  if !unicode.is_word(before) || before == '_' {
+    if unicode.is_word(c) { 24 } else { 16 }
+  } else if unicode.is_upper(c) && !unicode.is_upper(before)
+    || unicode.is_digit(c) && !unicode.is_digit(before) {
+    22
+  } else {
+    16
+  }
+}
+
+fn fuzzy.fits(q: i64, c: i64) -> Bool { q == c || q == unicode.lower_char(c) }
+
+// No places at all are this bad.
+fn fuzzy.never() -> i64 { -1000000000000 }
+
+// `here[j]` is the best score with the letter of the row at place `j`, and `near[j]` that with the letter somewhere before `j`, less 3 for a gap and 1
+// for each further character in it. `cells` has all of `here`, row by row.
+type fuzzy.Row : Own { row(cells: vec.Vec(i64), near: vec.Vec(i64)) }
+
+fn fuzzy.score_row(
+  ref q: vec.Vec(i64), ref s: vec.Vec(i64), i: i64, j: i64, cells: vec.Vec(i64),
+  ref above: vec.Vec(i64), near: vec.Vec(i64), gap: i64
+) -> fuzzy.Row
+  where 0 <= j decreases vec.len(s) - j {
+  if j < vec.len(s) {
+    let n = vec.len(s);
+    let c = s[j];
+    let here = if fuzzy.fits(fuzzy.at(q, i), c) {
+      let start = if i == 0 {
+        0
+      } else if j == 0 {
+        fuzzy.never()
+      } else {
+        // Behind the letter before it, or after a gap.
+        std.max(fuzzy.at(cells, vec.len(cells) - n - 1) + 8, fuzzy.at(above, j - 1))
+      };
+      start + fuzzy.worth(fuzzy.at(s, j - 1), c)
+    } else {
+      fuzzy.never()
+    };
+    fuzzy.score_row(
+      q, s, i, j + 1, vec.push(cells, here), above, vec.push(near, gap), std.max(here - 3, gap - 1)
+    )
+  } else {
+    fuzzy.Row.row(cells, near)
+  }
+}
+
+fn fuzzy.score_rows(
+  ref q: vec.Vec(i64), ref s: vec.Vec(i64), i: i64, cells: vec.Vec(i64), above: vec.Vec(i64)
+) -> vec.Vec(i64)
+  where 0 <= i decreases vec.len(q) - i {
+  if i < vec.len(q) {
+    let row(cells, near) = fuzzy.score_row(
+      q, s, i, 0, cells, above, vec.with_capacity(i64, vec.len(s)), fuzzy.never()
+    );
+    let _ = vec.drop(above);
+    fuzzy.score_rows(q, s, i + 1, cells, near)
+  } else {
+    let _ = vec.drop(above);
+    cells
+  }
+}
+
+// The place of the greatest of the elements from `i` to `end`, the first one if there are several.
+fn fuzzy.greatest(ref v: vec.Vec(i64), i: i64, end: i64, best: i64) -> i64
+  where 0 <= i decreases end - i {
+  if i < end {
+    fuzzy.greatest(v, i + 1, end, if fuzzy.at(v, best) < fuzzy.at(v, i) { i } else { best })
+  } else {
+    best
+  }
+}
+
+// The place before a gap: the nearest one whose score is `want`, which grows by 1 with each character of the gap.
+fn fuzzy.behind(ref cells: vec.Vec(i64), row: i64, j: i64, want: i64) -> i64 decreases j {
+  if 0 < j && fuzzy.at(cells, row + j) != want {
+    fuzzy.behind(cells, row, j - 1, want + 1)
+  } else {
+    j
+  }
+}
+
+// Back from letter `i` at place `j`, the last letter first.
+fn fuzzy.trace(
+  ref cells: vec.Vec(i64), ref s: vec.Vec(i64), i: i64, j: i64, at: vec.Vec(i64)
+) -> vec.Vec(i64) decreases i {
+  let at = vec.push(at, j);
+  if 0 < i {
+    let n = vec.len(s);
+    let start = fuzzy.at(cells, i * n + j) - fuzzy.worth(fuzzy.at(s, j - 1), fuzzy.at(s, j));
+    let above = (i - 1) * n;
+    let j = if fuzzy.at(cells, above + j - 1) + 8 == start {
+      j - 1
+    } else {
+      fuzzy.behind(cells, above, j - 2, start + 3)
+    };
+    fuzzy.trace(cells, s, i - 1, j, at)
+  } else {
+    at
+  }
+}
+
+// The letters of a query in a text: how well they fit, and the places of their characters from the first to the last.
+type fuzzy.Match : Own { none, found(score: i64, at: vec.Vec(i64)) }
+
+fn fuzzy.free(m: fuzzy.Match) -> Unit {
+  match m {
+    none => Unit.unit,
+    found(_, at) => vec.drop(at),
+  }
+}
+
+// Whether the letters are there in this order at all, which is quickly seen.
+fn fuzzy.is_there(ref q: vec.Vec(i64), ref s: vec.Vec(i64), i: i64, j: i64) -> Bool
+  where 0 <= i, 0 <= j decreases vec.len(s) - j {
+  if i < vec.len(q) {
+    if j < vec.len(s) {
+      fuzzy.is_there(q, s, if fuzzy.fits(q[i], s[j]) { i + 1 } else { i }, j + 1)
+    } else {
+      false
+    }
+  } else {
+    true
+  }
+}
+
+fn fuzzy.flip(v: vec.Vec(i64), i: i64) -> vec.Vec(i64) where 0 <= i decreases vec.len(v) - i {
+  let j = vec.len(v) - 1 - i;
+  if i < j { fuzzy.flip(vec.exchange(v, i, j), i + 1) } else { v }
+}
+
+fn fuzzy.find_in(ref q: vec.Vec(i64), ref s: vec.Vec(i64)) -> fuzzy.Match {
+  if vec.len(q) == 0 {
+    fuzzy.Match.found(0, vec.new())
+  } else if !fuzzy.is_there(q, s, 0, 0) {
+    fuzzy.Match.none
+  } else {
+    let cells = fuzzy.score_rows(q, s, 0, vec.new(), vec.new());
+    let last = vec.len(cells) - vec.len(s);
+    let end = if 0 <= last { fuzzy.greatest(cells, last, vec.len(cells), last) } else { 0 };
+    let score = fuzzy.at(cells, end);
+    let at = fuzzy.flip(fuzzy.trace(cells, s, vec.len(q) - 1, end - last, vec.new()), 0);
+    let _ = vec.drop(cells);
+    fuzzy.Match.found(score, at)
+  }
+}
+
+// Looks for the characters of `query` in `s`, in their order but not always next to each other. Each adds 16 to the score, 24 at the start of a word and
+// 22 at one inside of a name (`readFile`), and 8 more right behind the one before it; a gap costs 3 and 1 for each character after its first. The places are those with the
+// best score.
+fn fuzzy.find(ref query: Str, ref s: Str) -> fuzzy.Match {
+  let q = fuzzy.chars(query);
+  let v = fuzzy.chars(s);
+  let m = fuzzy.find_in(q, v);
+  let _ = vec.drop(q);
+  let _ = vec.drop(v);
+  m
+}
+
+// Text number `place` has this score.
+type fuzzy.Hit { hit(place: i64, score: i64, length: i64) }
+
+fn fuzzy.hits(
+  ref q: vec.Vec(i64), ref texts: vec.Vec(Str), i: i64, v: vec.Vec(fuzzy.Hit)
+) -> vec.Vec(fuzzy.Hit)
+  where 0 <= i decreases vec.len(texts) - i {
+  if i < vec.len(texts) {
+    let s = fuzzy.chars(texts[i]);
+    let n = vec.len(s);
+    let m = fuzzy.find_in(q, s);
+    let _ = vec.drop(s);
+    match m {
+      none => fuzzy.hits(q, texts, i + 1, v),
+      found(score, at) => {
+        let _ = vec.drop(at);
+        fuzzy.hits(q, texts, i + 1, vec.push(v, fuzzy.Hit.hit(i, score, n)))
+      },
+    }
+  } else {
+    v
+  }
+}
+
+fn fuzzy.better(a: fuzzy.Hit, b: fuzzy.Hit) -> Bool {
+  if a.score != b.score {
+    b.score < a.score
+  } else if a.length != b.length {
+    a.length < b.length
+  } else {
+    a.place <= b.place
+  }
+}
+
+// The texts in which `query` is found, the best first, at most `most` of them: by score, then the shorter one, then the one that stands first.
+fn fuzzy.rank(ref query: Str, ref texts: vec.Vec(Str), most: i64) -> vec.Vec(fuzzy.Hit) {
+  let q = fuzzy.chars(query);
+  let v = sort.vec(fuzzy.hits(q, texts, 0, vec.new()), fuzzy.better);
+  let _ = vec.drop(q);
+  vec.truncate(v, std.max(most, 0), fn(_) => Unit.unit)
+}

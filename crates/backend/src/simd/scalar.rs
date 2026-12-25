@@ -1,6 +1,9 @@
 //! A program without vectors that does the same: for `--no-simd`, for the emitters that do not
 //! optimise, and for programs whose accesses are checked. A vector becomes a value of two words, or of two such
-//! values, and each operation the call of a function that computes it word by word and lane by lane.
+//! values, and each operation the call of a function that computes it word by word and lane by lane. What the
+//! library does most with bytes is computed for the eight lanes of a word at once (`at_once`). A function
+//! in which no word needs another one goes through all its steps with the first word, then with the second (`Words`):
+//! four words at a time would not fit in the registers.
 //!
 //! It is written apart from `meaning.rs`, in the language of the IR, so that the tests, which run both,
 //! compare two ways to say what an operation is.
@@ -14,9 +17,9 @@ const WIDE: TypeId = TypeId(1);
 
 /// `program` without vectors, or `None` if it has none.
 pub(crate) fn scalar(program: &Program) -> Option<Program> {
-    let vector = |t: &Ty| matches!(t, Ty::V128 | Ty::V256);
-    let mut found = program.types.iter().flat_map(|t| &t.ctors).any(|c| c.fields.iter().any(vector));
-    found |= program.funcs.iter().any(|f| vector(&f.ret) || f.locals.iter().any(vector));
+    let any = |t: &Ty| vector(*t);
+    let mut found = program.types.iter().flat_map(|t| &t.ctors).any(|c| c.fields.iter().any(any));
+    found |= program.funcs.iter().any(|f| vector(f.ret) || f.locals.iter().any(any));
     let mut p = program.clone();
     // An operation can stand in a function that has no vector in a variable.
     for f in &mut p.funcs {
@@ -28,8 +31,13 @@ pub(crate) fn scalar(program: &Program) -> Option<Program> {
     let record = |name: &str, field: Ty| TypeDef { name: name.into(), ctors: vec![CtorDef { name: "of".into(), fields: vec![field; 2] }] };
     p.types.iter_mut().flat_map(|t| &mut t.ctors).flat_map(|c| &mut c.fields).for_each(|t| *t = retype(*t));
     p.types.splice(0..0, [record("V128", Ty::I64), record("V256", Ty::Data(NARROW))]);
-    let mut made = Made { ids: HashMap::new(), funcs: Vec::new(), first: p.funcs.len() as u32 };
-    for f in &mut p.funcs {
+    let words = Words::of(program);
+    let mut made = Made { ids: HashMap::new(), funcs: Vec::new(), first: p.funcs.len() as u32, words: &words };
+    for (id, f) in p.funcs.iter_mut().enumerate() {
+        if let Some(old) = words.0[id].filter(|f| vector(f.ret)) {
+            *f = made.word_by_word(old, id as u32);
+            continue;
+        }
         f.locals.iter_mut().for_each(|t| *t = retype(*t));
         f.ret = retype(f.ret);
         every(&mut f.body, &mut |e| match e {
@@ -47,6 +55,10 @@ pub(crate) fn scalar(program: &Program) -> Option<Program> {
     Some(p)
 }
 
+fn vector(t: Ty) -> bool {
+    matches!(t, Ty::V128 | Ty::V256)
+}
+
 fn retype(t: Ty) -> Ty {
     match t {
         Ty::V128 => Ty::Data(NARROW),
@@ -54,6 +66,58 @@ fn retype(t: Ty) -> Ty {
         Ty::Data(t) => Ty::Data(TypeId(t.0 + 2)),
         t => t,
     }
+}
+
+/// The functions, by number, whose result is a vector of which each word comes from the same word of their vectors and from
+/// their numbers, without anything from memory; and those they call that compute a number from numbers.
+struct Words<'a>(Vec<Option<&'a Func>>);
+
+impl Words<'_> {
+    fn of(program: &Program) -> Words<'_> {
+        let mut words = Words(vec![None; program.funcs.len()]);
+        let mut left: Vec<usize> = (0..program.funcs.len()).filter(|&i| !matches!(program.funcs[i].ret, Ty::Data(_) | Ty::Unit)).collect();
+        // Those that call others come after these; what calls itself never does.
+        loop {
+            let before = left.len();
+            left.retain(|&i| {
+                let f = &program.funcs[i];
+                let ok = words.fits(f);
+                if ok {
+                    words.0[i] = Some(f);
+                }
+                !ok
+            });
+            if left.len() == before {
+                return words;
+            }
+        }
+    }
+
+    fn fits(&self, f: &Func) -> bool {
+        use PrimOp::{Add, And, Eq, Le, Lt, Mul, MulHigh, Or, Shl, ShrS, ShrU, Sub, Xor};
+        if !f.locals.iter().all(|t| *t == f.ret || matches!(t, Ty::I64 | Ty::Bool | Ty::F64)) {
+            return false;
+        }
+        let mut todo = vec![&f.body];
+        while let Some(e) = todo.pop() {
+            match e {
+                Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::F64(_) => {}
+                Expr::Let { val, body, .. } => todo.extend([&**val, &**body]),
+                Expr::If { cond, then, els, .. } => todo.extend([&**cond, &**then, &**els]),
+                Expr::Prim { op: PrimOp::Simd(s), args } if (s.wide == (f.ret == Ty::V256)) && by_word(s.op) => todo.extend(args),
+                Expr::Prim { op: Add | Sub | Mul | MulHigh | And | Or | Xor | Shl | ShrU | ShrS | Eq | Lt | Le, args } => todo.extend(args),
+                Expr::Call { func, args } if self.0[func.0 as usize].is_some_and(|g| g.ret == f.ret || !vector(g.ret)) => todo.extend(args),
+                _ => return false,
+            }
+        }
+        true
+    }
+}
+
+/// Whether each word of the result needs only the same word of the operands.
+fn by_word(op: SimdOp) -> bool {
+    use SimdOp::{Bits, Get, High, Join, Load, Low, Narrow, Set, Shuffle, Store, WidenHigh, WidenLow};
+    !matches!(op, Load | Store | Get | Set | Bits | Shuffle | Narrow | WidenLow | WidenHigh | Low | High | Join)
 }
 
 /// Calls `f` with `e` and everything in it.
@@ -89,19 +153,22 @@ enum Helper {
     Op(Simd),
     /// One word of its result.
     Word(SimdOp, Lanes),
+    /// One word of the result of this function of [`Words`].
+    Of(u32),
     /// The binary64 number that is equal to the binary32 number with these bits, and back for one that a
     /// binary32 number is equal to.
     FromSingle,
     ToSingle,
 }
 
-struct Made {
+struct Made<'a> {
     ids: HashMap<Helper, u32>,
     funcs: Vec<Option<Func>>,
     first: u32,
+    words: &'a Words<'a>,
 }
 
-impl Made {
+impl Made<'_> {
     fn function(&mut self, h: Helper) -> FuncId {
         if let Some(id) = self.ids.get(&h) {
             return FuncId(*id);
@@ -114,6 +181,7 @@ impl Made {
             Helper::Op(s) if s.wide => self.on_halves(s),
             Helper::Op(s) => self.on_words(s),
             Helper::Word(op, lanes) => self.word(op, lanes),
+            Helper::Of(f) => self.word_of(f),
             Helper::FromSingle => from_single(),
             Helper::ToSingle => to_single(),
         };
@@ -123,6 +191,55 @@ impl Made {
 
     fn call(&mut self, h: Helper, args: Vec<Expr>) -> Expr {
         Expr::Call { func: self.function(h), args }
+    }
+
+    /// `f`, number `id`, as calls of the function for one of its words.
+    fn word_by_word(&mut self, f: &Func, id: u32) -> Func {
+        let params = &f.locals[..f.params as usize];
+        let mut b = Body::new(params);
+        // The two or four words of each vector.
+        let words: Vec<Vec<Expr>> = (0..params.len())
+            .map(|i| match params[i] {
+                Ty::V128 => b.halves(i).to_vec(),
+                Ty::V256 => {
+                    b.halves(i).iter().flat_map(|h| if let Expr::Local(l) = h { b.halves(l.0 as usize) } else { unreachable!() }).collect()
+                }
+                _ => Vec::new(),
+            })
+            .collect();
+        let mut on = |k: usize| {
+            let args = words.iter().enumerate().map(|(i, w)| w.get(k).cloned().unwrap_or(local(i as u32))).collect();
+            let e = self.call(Helper::Of(id), args);
+            b.keep(Ty::I64, e)
+        };
+        let mut pair = |k: usize| Expr::Ctor { ty: NARROW, ctor: 0, args: vec![on(k), on(k + 1)] };
+        let body = if f.ret == Ty::V256 { Expr::Ctor { ty: WIDE, ctor: 0, args: vec![pair(0), pair(2)] } } else { pair(0) };
+        Func { name: f.name.clone(), ..b.done(String::new(), body, f.ret) }
+    }
+
+    /// One word of the result of `f`.
+    fn word_of(&mut self, f: u32) -> Func {
+        let mut f = self.words.0[f as usize].expect("a function of words").clone();
+        let one = |t: &mut Ty| {
+            if vector(*t) {
+                *t = Ty::I64;
+            }
+        };
+        f.name = format!("a word of {}", f.name);
+        f.locals.iter_mut().for_each(one);
+        one(&mut f.ret);
+        every(&mut f.body, &mut |e| match e {
+            Expr::Prim { op: PrimOp::Simd(s), args } => {
+                *e = Expr::Call { func: self.function(Helper::Word(s.op, s.lanes)), args: std::mem::take(args) }
+            }
+            // Not the calls of the line above: `every` goes on with their arguments.
+            Expr::Call { func, .. } if self.words.0[func.0 as usize].is_some_and(|g| vector(g.ret)) => {
+                *func = self.function(Helper::Of(func.0))
+            }
+            Expr::If { result, .. } => one(result),
+            _ => {}
+        });
+        f
     }
 
     /// An operation on a `V256`.
@@ -262,6 +379,9 @@ impl Made {
         let mut b = Body::new(params);
         let at = |k: i64| int(k * bits);
         let count = 64 / bits;
+        if let Some(body) = at_once(&mut b, op, lanes) {
+            return b.done(format!("{op:?} of a word of {lanes:?}"), body, Ty::I64);
+        }
         let body = match op {
             SimdOp::And => and(local(0), local(1)),
             SimdOp::Or => or(local(0), local(1)),
@@ -397,6 +517,69 @@ impl Made {
         };
         self.raw(lanes, n)
     }
+}
+
+/// The eight bytes of a word at once, for the operations where that takes fewer steps than one by one: the lowest seven bits
+/// of each are computed apart from the highest one, so nothing is carried into the next byte.
+fn at_once(b: &mut Body, op: SimdOp, lanes: Lanes) -> Option<Expr> {
+    const ONES: i64 = 0x0101_0101_0101_0101;
+    const LOW: i64 = 0x7f7f_7f7f_7f7f_7f7f;
+    const HIGH: i64 = !LOW;
+    let (x, y) = (local(0), local(1));
+    if (op, lanes) == (SimdOp::WidenLow, Lanes::I16) {
+        // The four low bytes, first two and two apart, then one by one.
+        let x = b.keep(Ty::I64, and(x, int(0xffff_ffff)));
+        let x = b.keep(Ty::I64, and(or(x.clone(), shl(x, int(16))), int(0x0000_ffff_0000_ffff)));
+        return Some(and(or(x.clone(), shl(x, int(8))), int(0x00ff_00ff_00ff_00ff)));
+    }
+    if lanes != Lanes::U8 {
+        return None;
+    }
+    let not = |x: Expr| xor(x, int(-1));
+    // 255 in each byte of which the highest bit is 1 in `x`.
+    let mask = |b: &mut Body, x: Expr| {
+        let m = b.keep(Ty::I64, and(x, int(HIGH)));
+        b.keep(Ty::I64, or(m.clone(), sub(m.clone(), shr(m, int(7)))))
+    };
+    // The highest bit says whether the other seven of `x` are at least those of `y`.
+    let above = |b: &mut Body| b.keep(Ty::I64, sub(or(local(0), int(HIGH)), and(local(1), int(LOW))));
+    let less = |b: &mut Body| {
+        let above = above(b);
+        let same = or(xor(local(0), local(1)), above);
+        mask(b, or(and(not(local(0)), local(1)), not(same)))
+    };
+    let pick = |m: Expr, x: Expr, y: Expr| or(and(x, m.clone()), and(y, not(m)));
+    let sum = || xor(add(and(local(0), int(LOW)), and(local(1), int(LOW))), and(xor(local(0), local(1)), int(HIGH)));
+    let difference = |b: &mut Body| xor(above(b), and(not(xor(local(0), local(1))), int(HIGH)));
+    let by = || and(local(1), int(7));
+    Some(match op {
+        SimdOp::Splat => prim(PrimOp::Mul, vec![and(x, int(255)), int(ONES)]),
+        // The factor moves bit `8 k` to bit `56 + k`.
+        SimdOp::Bits => shr(prim(PrimOp::Mul, vec![shr(and(x, int(HIGH)), int(7)), int(0x0102_0408_1020_4080)]), int(56)),
+        SimdOp::Add => sum(),
+        SimdOp::Sub => difference(b),
+        SimdOp::Eq => {
+            let d = b.keep(Ty::I64, xor(x, y));
+            let some = or(add(and(d.clone(), int(LOW)), int(LOW)), d);
+            mask(b, not(some))
+        }
+        SimdOp::Lt => less(b),
+        SimdOp::Min => pick(less(b), x, y),
+        SimdOp::Max => pick(less(b), y, x),
+        SimdOp::AddSat => {
+            let sum = b.keep(Ty::I64, sum());
+            let over = or(and(x.clone(), y.clone()), and(or(x, y), not(sum.clone())));
+            or(sum, mask(b, over))
+        }
+        SimdOp::SubSat => {
+            let under = less(b);
+            and(difference(b), not(under))
+        }
+        SimdOp::Select => pick(mask(b, x), y, local(2)),
+        SimdOp::Shl => and(shl(x, by()), prim(PrimOp::Mul, vec![and(shl(int(255), by()), int(255)), int(ONES)])),
+        SimdOp::ShrU => and(shr(x, by()), prim(PrimOp::Mul, vec![shr(int(255), by()), int(ONES)])),
+        _ => return None,
+    })
 }
 
 /// The bits of one lane.

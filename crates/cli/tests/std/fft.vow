@@ -1,0 +1,77 @@
+// `std/fft.vow`: transforms known by hand. `ci/data_test.py fft` compares it with the sums themselves.
+import "std/fft.vow";
+
+fn near(x: f64, y: f64) -> Bool { f64.abs(x -. y) <. 1.0e-12 }
+
+// Whether element `i` is `(x, y)`.
+fn has(n: i64, ref s: fft.Signal(n), i: i64, x: f64, y: f64) -> Bool {
+  let mk(a, b) = fft.at(s, i);
+  near(a, x) && near(b, y)
+}
+
+// One wave in `n` numbers is all in elements 1 and n - 1.
+proc wave(n: i64) -> Bool where 2 < n {
+  let s = fft.forward(
+    fft.of(
+      n, fn(i) => math.Two.mk(math.cos(2.0 *. math.pi() *. f64.from_i64(i) /. f64.from_i64(n)), 0.0)
+    ),
+  );
+  let half = f64.from_i64(n) /. 2.0;
+  let good = for i in 0..n with good: Bool = true {
+    good && has(s, i, if i == 1 || i == n - 1 { half } else { 0.0 }, 0.0)
+  };
+  fft.free(s);
+  good
+}
+
+proc test.a_wave() -> Bool {
+  let a = wave(3);
+  let b = wave(8);
+  let c = wave(15);
+  let d = wave(1024);
+  let e = wave(1000);
+  a && b && c && d && e
+}
+
+proc test.short_ones() -> Bool {
+  let none_there = fft.forward(fft.of(0, fn(i) => math.Two.mk(1.0, 0.0)));
+  let one = fft.inverse(fft.forward(fft.of(1, fn(i) => math.Two.mk(5.0, 6.0))));
+  let two = fft.forward(fft.of(2, fn(i) => math.Two.mk(f64.from_i64(i + 1), 0.0)));
+  let good = has(one, 0, 5.0, 6.0) && has(two, 0, 3.0, 0.0) && has(two, 1, -1.0, 0.0);
+  fft.free(none_there);
+  fft.free(one);
+  fft.free(two);
+  good
+}
+
+// 1 at place 1 of 4 turns by a quarter with each element.
+proc test.which_way_round() -> Bool {
+  let s = fft.forward(fft.of(4, fn(i) => math.Two.mk(if i == 1 { 1.0 } else { 0.0 }, 0.0)));
+  let good = has(s, 0, 1.0, 0.0) && has(s, 1, 0.0, -1.0) && has(s, 2, -1.0, 0.0)
+    && has(s, 3, 0.0, 1.0);
+  fft.free(s);
+  good
+}
+
+// (1 + 2 x)(3 + 4 x + 5 x^2) = 3 + 10 x + 13 x^2 + 10 x^3.
+proc test.product_of_polynomials() -> Bool {
+  let a = vec.push(vec.push(vec.new(f64), 1.0), 2.0);
+  let b = vec.push(vec.push(vec.push(vec.new(f64), 3.0), 4.0), 5.0);
+  let empty = vec.new(f64);
+  let p = fft.convolve(a, b);
+  let q = fft.convolve(a, empty);
+  let good = vec.len(q) == 0 && vec.len(p) == 4
+    && (
+      if vec.len(p) == 4 {
+        near(p[0], 3.0) && near(p[1], 10.0) && near(p[2], 13.0) && near(p[3], 10.0)
+      } else {
+        false
+      }
+    );
+  vec.drop(a);
+  vec.drop(b);
+  vec.drop(empty);
+  vec.drop(p);
+  vec.drop(q);
+  good
+}
