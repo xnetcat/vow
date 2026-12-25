@@ -59,6 +59,7 @@ pub enum HeaderKind {
         params: u32,
     },
     Service,
+    Interface,
 }
 
 /// The word before conditions. Not a keyword: it stands only where no name can.
@@ -71,6 +72,12 @@ const ONE_CONDITION_OF_OPERATION: &str =
     "hint: an operation has one condition after `where`; join several with `&&`, or write them as parameters `ghost h: c`";
 /// Starts the services of a proc. Not a keyword.
 const NEEDS: &str = "needs";
+/// These start a declaration where a name follows. None is a keyword.
+const SERVICE: &str = "service";
+const INTERFACE: &str = "interface";
+const INSTANCE: &str = "instance";
+/// A member of an interface that is proved. Not a keyword.
+const LAW: &str = "law";
 
 /// `let pattern = value else { others };`.
 struct LetPattern {
@@ -158,6 +165,9 @@ fn header_of(d: &Decl) -> Header {
         Decl::TypeConst { name, params, .. } => (name, HeaderKind::TypeConst { params: count(params.len()) }),
         Decl::Axiom { name, .. } => (name, HeaderKind::Axiom),
         Decl::Service { name, .. } => (name, HeaderKind::Service),
+        Decl::Interface { name, .. } => (name, HeaderKind::Interface),
+        // Never in a group, which is the only place that asks.
+        Decl::Instance(i) => (&i.of, HeaderKind::Interface),
     };
     Header { name: name.name.clone(), kind }
 }
@@ -190,7 +200,7 @@ pub fn parse(toks: &[Token], diags: &mut Vec<Diag>) -> Vec<Item> {
                 p.pos = start + 1;
                 p.recover_import();
             }
-        } else if is_decl_start(p.cur()) || p.at_service() {
+        } else if is_decl_start(p.cur()) || p.at_named() {
             match p.whole_decl() {
                 Ok(d) => items.push(Item::Decl(Box::new(d))),
                 Err(header) => items.push(Item::Failed(header)),
@@ -198,7 +208,9 @@ pub fn parse(toks: &[Token], diags: &mut Vec<Diag>) -> Vec<Item> {
         } else if p.at_word("rec") {
             p.group(&mut items);
         } else {
-            p.error_expected("a declaration (`type`, `fn`, `proc`, `rec`, `service`, `axiom`, `extern`, `export` or `builtin`)");
+            p.error_expected(
+                "a declaration (`type`, `fn`, `proc`, `rec`, `service`, `interface`, `instance`, `axiom`, `extern`, `export` or `builtin`)",
+            );
             p.pos = start + 1;
             p.recover();
         }
@@ -250,7 +262,7 @@ impl<'a> Parser<'a> {
 
     /// Skips to just after the next `;`, or to the next `import` or declaration.
     fn recover_import(&mut self) {
-        while !self.at(&Tok::Eof) && !self.at(&Tok::Import) && !is_decl_start(self.cur()) && !self.at_group() && !self.at_service() {
+        while !self.at(&Tok::Eof) && !self.at(&Tok::Import) && !is_decl_start(self.cur()) && !self.at_group() && !self.at_named() {
             let semi = self.at(&Tok::Semi);
             self.bump();
             if semi {
@@ -368,7 +380,7 @@ impl<'a> Parser<'a> {
     fn recover(&mut self) {
         while !self.at(&Tok::Eof) {
             match self.cur() {
-                Tok::Ident(_) if self.at_group() || self.at_service() => return,
+                Tok::Ident(_) if self.at_group() || self.at_named() => return,
                 Tok::Type | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin => return,
                 Tok::Fn | Tok::Proc if matches!(self.peek(1), Tok::Ident(_)) => return,
                 Tok::Import if matches!(self.peek(1), Tok::Str(_)) => return,
@@ -384,10 +396,10 @@ impl<'a> Parser<'a> {
         self.at_word("rec") && *self.peek(1) == Tok::LBrace && member
     }
 
-    /// Whether `service NAME` starts here. Elsewhere `service` is a name, which no other name
-    /// follows.
-    fn at_service(&self) -> bool {
-        self.at_word("service") && matches!(self.peek(1), Tok::Ident(_))
+    /// Whether `service NAME`, `interface NAME` or `instance NAME` starts here. Elsewhere these
+    /// words are names, which no other name follows.
+    fn at_named(&self) -> bool {
+        [SERVICE, INTERFACE, INSTANCE].iter().any(|w| self.at_word(w)) && matches!(self.peek(1), Tok::Ident(_))
     }
 
     // ---- depth limits ----
@@ -419,7 +431,13 @@ impl<'a> Parser<'a> {
         self.passed = 0;
         self.header = None;
         self.spent = Spent::default();
+        let members = self.at_word(INTERFACE) || self.at_word(INSTANCE);
         self.decl().map_err(|()| {
+            if members {
+                self.pos = start + 1;
+                self.over_members();
+                return self.header.take();
+            }
             // Step over the declaration's keywords so that recovery does not stop at the `fn`
             // of the same `export fn NAME`.
             let prefixed = matches!(self.tok_at(start).tok, Tok::Export | Tok::Extern | Tok::Builtin)
@@ -428,6 +446,18 @@ impl<'a> Parser<'a> {
             self.recover();
             self.header.take()
         })
+    }
+
+    /// Steps over the rest of an interface or an instance: its members start like declarations.
+    fn over_members(&mut self) {
+        while !matches!(self.cur(), Tok::Eof | Tok::LBrace) && !is_decl_start(self.cur()) && !self.at_named() {
+            self.bump();
+        }
+        if self.eat(Tok::LBrace) {
+            self.pos = self.closing_brace();
+            self.eat(Tok::RBrace);
+        }
+        self.recover();
     }
 
     /// `"rec" "{" (export? proc)+ "}"`, at `rec`. If something in it is wrong, each member is a
@@ -524,7 +554,9 @@ impl<'a> Parser<'a> {
             Tok::Axiom => self.axiom_decl(),
             Tok::Extern => self.extern_decl(),
             Tok::Builtin => self.builtin_decl(),
-            _ if self.at_service() => self.service_decl(),
+            _ if self.at_named() && self.at_word(SERVICE) => self.service_decl(),
+            _ if self.at_named() && self.at_word(INTERFACE) => self.interface_decl(),
+            _ if self.at_named() => self.instance_decl(),
             _ => self.fail("a declaration"),
         }
     }
@@ -720,6 +752,101 @@ impl<'a> Parser<'a> {
 
     fn unit(&self) -> Expr {
         Expr { kind: ExprKind::Global(UNIT), span: Span::new(self.span().file, self.prev_end, self.prev_end) }
+    }
+
+    /// `"interface" path params where? "{" member* "}"`,
+    /// `member ::= ("fn" | "law") IDENT params "->" expr where? (";" | block)`.
+    fn interface_decl(&mut self) -> P<Decl> {
+        let start = self.bump();
+        let name = self.path("the name of the interface")?;
+        self.header = Some(Header { name: name.name.clone(), kind: HeaderKind::Interface });
+        let params = self.param_list(true, true, Some("a parameter of an interface"))?;
+        let bounds = self.conditions()?;
+        self.expect(Tok::LBrace, if bounds.is_empty() { "`where` or `{`" } else { "`{`" })?;
+        let mut members = Vec::new();
+        while !self.at(&Tok::RBrace) {
+            let from = self.span();
+            let law = self.member_word()?;
+            let name = self.ident("the name of the member")?;
+            let mut params = self.param_list(true, true, None)?;
+            self.expect(Tok::Arrow, "`->`")?;
+            let ret = self.expr()?;
+            params.extend(self.conditions()?);
+            let body = match self.cur() {
+                Tok::LBrace => Some(self.block()?),
+                Tok::Semi => {
+                    self.bump();
+                    None
+                }
+                _ => return self.fail("`where`, `;`, or `{` to start what an instance without it gets"),
+            };
+            members.push(Member { law, name, params, ret, body, span: self.since(from) });
+        }
+        self.bump();
+        Ok(Decl::Interface { name, params, bounds, members, span: self.since(start) })
+    }
+
+    /// `"fn"` or `"law"` before a member. Whether it is a law.
+    fn member_word(&mut self) -> P<bool> {
+        let law = self.at_word(LAW);
+        if !law && !self.at(&Tok::Fn) {
+            return self.fail("a member (`fn` or `law`) or `}`");
+        }
+        self.bump();
+        Ok(law)
+    }
+
+    /// `"instance" path "(" path params? ")" where? ("by" "derive" ";"? | "{" written* "}")`,
+    /// `written ::= ("fn" | "law") IDENT "(" (IDENT ("," IDENT)* ","?)? ")" ("decreases" expr)? block`.
+    fn instance_decl(&mut self) -> P<Decl> {
+        let start = self.bump();
+        let interface = self.path("the name of an interface")?;
+        self.expect(Tok::LParen, "`(` and the type")?;
+        let of = self.path("a type")?;
+        let params = if self.at(&Tok::LParen) { self.param_list(false, true, Some("a parameter of an instance"))? } else { Vec::new() };
+        self.expect(Tok::RParen, if params.is_empty() { "`(` or `)`" } else { "`)`" })?;
+        let bounds = self.conditions()?;
+        let mut out = Instance { interface, of, params, bounds, derive: None, members: Vec::new(), span: start };
+        if self.at_word("by") {
+            self.bump();
+            if !self.at_word("derive") {
+                return self.fail("`derive`");
+            }
+            out.derive = Some(self.ident("`derive`")?);
+            out.span = self.since(start);
+            self.eat(Tok::Semi);
+            return Ok(Decl::Instance(Box::new(out)));
+        }
+        self.expect(Tok::LBrace, if out.bounds.is_empty() { "`where`, `by derive` or `{`" } else { "`by derive` or `{`" })?;
+        while !self.at(&Tok::RBrace) {
+            let from = self.span();
+            let law = self.member_word()?;
+            let name = self.ident("the name of the member")?;
+            self.expect(Tok::LParen, "`(`")?;
+            let mut params = Vec::new();
+            while !self.at(&Tok::RParen) {
+                params.push(self.ident("the name of a parameter")?);
+                if self.at(&Tok::Colon) {
+                    return self.fail("`,` or `)` (the interface says the types)");
+                }
+                if !self.eat(Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen, "`,` or `)`")?;
+            let mut decreases = None;
+            if self.eat(Tok::Decreases) {
+                decreases = Some(self.expr()?);
+            }
+            if !self.at(&Tok::LBrace) {
+                return self.fail("`decreases` or `{` to start the body (the interface says the result)");
+            }
+            let body = self.block()?;
+            out.members.push(Written { law, name, params, decreases, body, span: self.since(from) });
+        }
+        self.bump();
+        out.span = self.since(start);
+        Ok(Decl::Instance(Box::new(out)))
     }
 
     /// `"service" path params? "{" op ("," op)* ","? "}"`,

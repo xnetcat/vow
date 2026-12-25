@@ -147,6 +147,22 @@ pub const FIELD_TWICE: &str = "E0122";
 pub const NO_BOUND: &str = "E0123";
 pub const FOR_CONTINUE: &str = "E0124";
 pub const FOR_OVER: &str = "E0125";
+/// An interface that is not about one type, asks for nothing, or has a member twice, without a name or without parameters.
+pub const INTERFACE: &str = "E1120";
+/// Something that is no interface after `instance` or after `T:` in a `where`.
+pub const NOT_AN_INTERFACE: &str = "E1121";
+/// `where T: Name` for something that is no type parameter, or in a declaration that cannot ask for it.
+pub const BOUND: &str = "E1122";
+/// An instance for something that is no type, or for some of the types that a type with parameters makes.
+pub const INSTANCE_TYPE: &str = "E1123";
+/// An instance that is neither in the file of its interface nor in that of its type.
+pub const INSTANCE_PLACE: &str = "E1124";
+/// A second instance of an interface for a type.
+pub const INSTANCE_TWICE: &str = "E1125";
+/// An instance that lacks a function, or that has a member which does not fit its interface.
+pub const INSTANCE_MEMBER: &str = "E1126";
+/// A declaration with the name of a member of an instance.
+pub const INSTANCE_NAME: &str = "E1127";
 
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -214,4 +230,12 @@ pub const ALL: &[(&str, &str)] = &[
     (NO_BOUND, "`type T = ..` without a `where`"),
     (FOR_CONTINUE, "`continue` in a `for` with more values than the loop has"),
     (FOR_OVER, "`for x in v` over a value that nothing owns"),
+    (INTERFACE, "an interface that is not about one type, asks for nothing, or has a member twice, without a name or without parameters"),
+    (NOT_AN_INTERFACE, "something that is no interface after `instance`, or after `T:` in a `where`"),
+    (BOUND, "`where T: Name` for something that is no type parameter, or in a declaration that cannot ask for it"),
+    (INSTANCE_TYPE, "an instance for something that is no type, or for only some of the types that a type with parameters makes"),
+    (INSTANCE_PLACE, "an instance that is neither in the file of its interface nor in that of its type"),
+    (INSTANCE_TWICE, "a second instance of an interface for a type"),
+    (INSTANCE_MEMBER, "an instance that lacks a function or an instance that its interface asks for, or has a member that does not fit"),
+    (INSTANCE_NAME, "a declaration with the name of a member of an instance"),
 ];

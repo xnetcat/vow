@@ -24,6 +24,7 @@ use vow_core::{Decl, Diag, FnKind, Form, Link, Mult, Name, Span, Term, TermRef};
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::globals::Kind;
+use crate::instances::{about, mark};
 use crate::pretty::render;
 use crate::procs::proc_result;
 use crate::term_util::{global, has_hole, has_var, mk, spine, walk};
@@ -36,7 +37,10 @@ const PLACE: usize = 1 << (usize::BITS - 2);
 
 /// How many arguments are left out at the start of `args`.
 pub(crate) fn left_out(args: &[(&TermRef, Span)]) -> usize {
-    args.iter().take_while(|(a, _)| matches!(&***a, Term::LeftOut { .. })).count()
+    if !args.first().is_some_and(|(a, _)| matches!(&***a, Term::LeftOut { .. })) {
+        return 0;
+    }
+    args.iter().take_while(|(a, _)| matches!(&***a, Term::LeftOut { .. }) || mark(a).is_some()).count()
 }
 
 /// Whether `t` is a call that leaves arguments out.
@@ -51,6 +55,8 @@ struct Call<'a> {
     args: &'a [(&'a TermRef, Span)],
     /// What the arguments left out are, as far as that is known.
     found: Vec<Option<V>>,
+    /// The terms for those that are members of an instance ([`crate::instances`]).
+    members: Vec<Option<TermRef>>,
     /// The values of the arguments after them, as far as they were checked.
     rest: Vec<V>,
     mode: Mode,
@@ -156,9 +162,10 @@ impl Checker<'_> {
         mode: Mode,
     ) -> R<Vec<TermRef>> {
         let m = left_out(args);
-        let mut call = Call { head, ty: ty.clone(), args, found: vec![None; m], rest: Vec::new(), mode };
+        let mut call = Call { head, ty: ty.clone(), args, found: vec![None; m], members: vec![None; m], rest: Vec::new(), mode };
         // Which are shown by the type of an argument, and what the whole call has as its type.
-        let mut shown = vec![false; m];
+        // A member of an instance follows from the type before it, and from nothing else.
+        let mut shown: Vec<bool> = args.iter().take(m).map(|(a, _)| mark(a).is_some()).collect();
         let mut t = ty.clone();
         for (i, (arg, _)) in args.iter().enumerate() {
             let next = match &*t {
@@ -192,6 +199,7 @@ impl Checker<'_> {
                 }
             }
         }
+        self.members_of(ctx, &mut call)?;
         let mut out = Vec::new();
         let mut given = given.into_iter();
         for i in m..args.len() {
@@ -211,6 +219,14 @@ impl Checker<'_> {
         for k in 0..m {
             let Some((Some(v), dom)) = call.found.get(k).cloned().zip(self.parameter(ty, call.before(k))) else { return Err(()) };
             let (span, am) = (args[k].0.span(), if dom.mult == Mult::Ghost { Mode::Ghost } else { mode });
+            if let Some(member) = call.members.get(k).cloned().flatten() {
+                // A call of the member itself is replaced by one of what it is.
+                let own = matches!(head, Term::Global { name, .. } if mark(args[m - 1].0) == Some(name));
+                let e = if own { member } else { self.check_member(ctx, &member, &dom.ty, am)? };
+                self.find(span, Slot::Argument(k), |_| render(&e, &ctx.names));
+                first.push(e);
+                continue;
+            }
             // What a program gives away stands in its text.
             if am == Mode::Runtime && dom.mult != Mult::Ref && self.is_linear(ctx, &dom.ty) {
                 let (name, shown) = (&dom.name, self.show(ctx, &v));
@@ -255,6 +271,34 @@ impl Checker<'_> {
         Ok(first)
     }
 
+    /// Finds the members of instances among the arguments left out of `call` whose types are known.
+    fn members_of(&mut self, ctx: &Ctx, call: &mut Call) -> R<()> {
+        for k in 0..call.found.len() {
+            let Some(name) = mark(call.args[k].0) else { continue };
+            if call.members[k].is_some() {
+                continue;
+            }
+            // What a type said of it does not count.
+            call.found[k] = None;
+            if let Some(ty) = about(call.args, k).and_then(|of| call.found[of].clone()) {
+                let t = self.member(ctx, &ty, name, call.args[k].0.span())?;
+                call.found[k] = Some(self.eval(ctx, &t));
+                call.members[k] = Some(t);
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks `t`, a member of an instance, as an argument. One of a type with parameters is written as
+    /// the lambda that calls it, because no function is made at run time.
+    pub(crate) fn check_member(&mut self, ctx: &mut Ctx, t: &TermRef, dom: &V, mode: Mode) -> R<TermRef> {
+        if mode == Mode::Runtime && matches!(**t, Term::App { .. }) {
+            let lambda = self.expanded(ctx, t, dom)?;
+            return self.check_arg(ctx, &lambda, dom, mode, Pos::Other);
+        }
+        self.check_arg(ctx, t, dom, mode, Pos::Other)
+    }
+
     /// Whether running `t` calls a function that a program or the library declares, or takes a value
     /// apart: what builtin functions, constructors and fields do takes no time to speak of.
     fn computes(&self, t: &Term) -> bool {
@@ -280,6 +324,13 @@ impl Checker<'_> {
         };
         let am = if dom.mult == Mult::Ghost { Mode::Ghost } else { call.mode };
         let pos = if dom.mult == Mult::Ref { Pos::Place } else { Pos::Other };
+        if let Some(name) = mark(arg) {
+            let Some(ty) = about(call.args, i).and_then(|of| call.before(i).get(of).cloned()) else { return Err(()) };
+            let t = self.member(ctx, &ty, name, arg.span())?;
+            let ae = self.check_member(ctx, &t, &dom.ty, am)?;
+            let av = self.eval(ctx, &ae);
+            return Ok((ae, av));
+        }
         let ae = if given.is_none() && self.known(ctx, &dom.ty).is_some() {
             let r = self.check_arg(ctx, arg, &dom.ty, am, pos);
             if r.is_err() {
@@ -306,6 +357,7 @@ impl Checker<'_> {
                 return Err(());
             }
             // Now with what it showed.
+            self.members_of(ctx, call)?;
             let Some(now) = self.parameter(&call.ty, call.before(i)) else { return Err(()) };
             let fits = match (&*now.ty, &*ty) {
                 (Val::Own, Val::Own | Val::Type(0)) => true,

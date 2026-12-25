@@ -924,8 +924,10 @@ impl Formatter<'_> {
             Some(Tok::Import | Tok::Type | Tok::Proc | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin) => true,
             // Not the `fn` of a lambda.
             Some(Tok::Fn) => matches!(rest.get(1).and_then(kind), Some(Tok::Ident(_))),
-            // `service` can be a name elsewhere, but not before another one.
-            Some(Tok::Ident(w)) if &**w == "service" => matches!(rest.get(1).and_then(kind), Some(Tok::Ident(_))),
+            // These can be names elsewhere, but not before another one.
+            Some(Tok::Ident(w)) if ["service", "interface", "instance", "law"].contains(&&**w) => {
+                matches!(rest.get(1).and_then(kind), Some(Tok::Ident(_)))
+            }
             _ => self.rec_group(rest).is_some(),
         };
         let mut i = 0;
@@ -951,11 +953,10 @@ impl Formatter<'_> {
         }
     }
 
-    /// `rec { .. }`: the procs of the group below each other, further in.
-    fn members(&self, word: usize, open: usize, inside: &[Node], close: usize) -> Doc {
-        let mut out = Vec::new();
-        self.token(word, &mut out);
-        out.push(text(" "));
+    /// `rec { .. }`, an interface or an instance: the procs of the group or the members below each
+    /// other, further in, after `head`.
+    fn members(&self, head: Doc, open: usize, inside: &[Node], close: usize) -> Doc {
+        let mut out = vec![head, text(" ")];
         self.token(open, &mut out);
         let mut body = Vec::new();
         self.declarations(inside, false, &mut body);
@@ -969,7 +970,15 @@ impl Formatter<'_> {
 
     fn declaration(&self, nodes: &[Node]) -> Doc {
         if let (Some(Node::Group { open, close, inside }), Node::Tok(word)) = (self.rec_group(nodes), &nodes[0]) {
-            return self.members(*word, *open, inside, *close);
+            let mut head = Vec::new();
+            self.token(*word, &mut head);
+            return self.members(Doc::Concat(head), *open, inside, *close);
+        }
+        if let [Node::Tok(word), .., Node::Group { open, close, inside }] = nodes {
+            let named = self.is_word(*word, "interface") || self.is_word(*word, "instance");
+            if named && *self.s.tok(*open) == Tok::LBrace && !inside.is_empty() {
+                return self.members(group(self.line(&nodes[..nodes.len() - 1], true)), *open, inside, *close);
+            }
         }
         let is_type = nodes.iter().take(2).any(|n| matches!(n, Node::Tok(i) if *self.s.tok(*i) == Tok::Type));
         // The body, when the declaration ends in one, is laid out after its head, so that

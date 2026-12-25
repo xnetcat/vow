@@ -483,6 +483,53 @@ pub enum Decl {
         ops: Vec<Op>,
         span: Span,
     },
+    /// `interface name(params) where .. { members }`.
+    Interface {
+        name: Ident,
+        params: Vec<Param>,
+        /// `where T: I`, as the parser gives conditions.
+        bounds: Vec<Param>,
+        members: Vec<Member>,
+        span: Span,
+    },
+    /// `instance interface(of(params)) where .. { members }`.
+    Instance(Box<Instance>),
+}
+
+/// `fn name(params) -> ret;` or `law name(params) -> ret;` in an interface, or with a body, which
+/// an instance without this member gets. The conditions are the last parameters.
+#[derive(Clone, Debug)]
+pub struct Member {
+    pub law: bool,
+    pub name: Ident,
+    pub params: Vec<Param>,
+    pub ret: Expr,
+    pub body: Option<Expr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Instance {
+    pub interface: Ident,
+    /// The type, and the parameters that it is applied to.
+    pub of: Ident,
+    pub params: Vec<Param>,
+    pub bounds: Vec<Param>,
+    /// The word of `by derive`, instead of members.
+    pub derive: Option<Ident>,
+    pub members: Vec<Written>,
+    pub span: Span,
+}
+
+/// `fn name(params) { body }` or `law name(params) { body }` in an instance.
+#[derive(Clone, Debug)]
+pub struct Written {
+    pub law: bool,
+    pub name: Ident,
+    pub params: Vec<Ident>,
+    pub decreases: Option<Expr>,
+    pub body: Expr,
+    pub span: Span,
 }
 
 impl Decl {
@@ -493,7 +540,9 @@ impl Decl {
             | Decl::Extern { span, .. }
             | Decl::TypeConst { span, .. }
             | Decl::Axiom { span, .. }
+            | Decl::Interface { span, .. }
             | Decl::Service { span, .. } => *span,
+            Decl::Instance(i) => i.span,
         }
     }
 }

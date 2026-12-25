@@ -13,6 +13,7 @@ use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, 
 use crate::auto::{self, Atoms};
 use crate::codes::*;
 use crate::globals::{Globals, Kind};
+use crate::instances::{about, mark};
 use crate::laws::{extended, told, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
 use crate::passing::{is_try, Passing};
 use crate::place::{bind_before, bind_lent, Lent};
@@ -827,8 +828,24 @@ impl<'g> Checker<'g> {
 
     /// `infer_spine` where `given` are the first arguments that are not left out, elaborated,
     /// with their types (short.rs).
-    pub(crate) fn infer_call(&mut self, ctx: &mut Ctx, t: &Term, given: Vec<(TermRef, V)>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+    pub(crate) fn infer_call(&mut self, ctx: &mut Ctx, t: &Term, mut given: Vec<(TermRef, V)>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         let goal = self.expected.take();
+        match self.of_member(ctx, t, goal.as_ref(), &mut given, mode)? {
+            Some((t, ready)) => self.infer_ready(ctx, &t, None, (Vec::new(), ready), mode, pos),
+            None => self.infer_ready(ctx, t, goal, (given, Vec::new()), mode, pos),
+        }
+    }
+
+    /// `infer_call`, where `ready` has the arguments that are elaborated already.
+    fn infer_ready(
+        &mut self,
+        ctx: &mut Ctx,
+        t: &Term,
+        goal: Option<V>,
+        (given, mut ready): (Vec<(TermRef, V)>, Vec<Option<TermRef>>),
+        mode: Mode,
+        pos: Pos,
+    ) -> R<(TermRef, V)> {
         let (head, args) = spine(t);
         let nargs = args.len();
         let rec = match head {
@@ -882,11 +899,14 @@ impl<'g> Checker<'g> {
             }
             _ => self.infer(ctx, head, mode, Pos::Other)?,
         };
-        let ready = if left_out(&args) > 0 || !given.is_empty() {
-            self.follow(ctx, (head, &fty), &args, goal.as_ref(), given, mode)?
-        } else {
-            Vec::new()
-        };
+        if left_out(&args) > 0 || !given.is_empty() {
+            ready = self.follow(ctx, (head, &fty), &args, goal.as_ref(), given, mode)?.into_iter().map(Some).collect();
+        }
+        // The type that the members of an instance after it are about.
+        let mut of: Option<V> = None;
+        let marks = args.iter().any(|(a, _)| mark(a).is_some());
+        let about: Vec<Option<usize>> =
+            if marks { (0..args.len()).map(|i| mark(args[i].0).and_then(|_| about(&args, i))).collect() } else { Vec::new() };
         // The function type before the last argument, and that argument's value.
         let mut before: Option<(V, V)> = None;
         let mut lent: Vec<Lent> = Vec::new();
@@ -902,9 +922,14 @@ impl<'g> Checker<'g> {
                     }
                     let am = if *m == Mult::Ghost { Mode::Ghost } else { mode };
                     let apos = if *m == Mult::Ref { Pos::Place } else { Pos::Other };
-                    let checked = match ready.get(i) {
-                        Some(e) => Ok(e.clone()),
-                        None => self.check_arg(ctx, arg, dom, am, apos),
+                    let checked = match (ready.get(i), mark(arg), &of) {
+                        (Some(Some(e)), ..) => Ok(e.clone()),
+                        (_, Some(name), Some(of)) => {
+                            let of = of.clone();
+                            let t = self.member(ctx, &of, name, arg.span())?;
+                            self.check_member(ctx, &t, dom, am)
+                        }
+                        _ => self.check_arg(ctx, arg, dom, am, apos),
                     };
                     let ae = match checked {
                         Ok(ae) => {
@@ -926,7 +951,11 @@ impl<'g> Checker<'g> {
                     // A codomain that ignores the argument does not need its value; this
                     // keeps long operator chains linear instead of quadratic.
                     let needed = rec.as_ref().is_some_and(|r| rec_args.len() < r.arity);
-                    let av = if needed || has_var(&c.body, 0) { self.eval(ctx, &ae) } else { vbad() };
+                    let asked = about.get(i + 1).copied().flatten() == Some(i);
+                    let av = if needed || asked || has_var(&c.body, 0) { self.eval(ctx, &ae) } else { vbad() };
+                    if asked {
+                        of = Some(av.clone());
+                    }
                     if needed {
                         rec_args.push(av.clone());
                     }

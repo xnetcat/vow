@@ -12,6 +12,7 @@ use crate::derive;
 use crate::habits::instead_of_name;
 use crate::hoist;
 use crate::implied;
+use crate::interfaces;
 use crate::lexer;
 use crate::notes::Noted;
 use crate::parser::{self, Header, HeaderKind, Item};
@@ -106,6 +107,8 @@ pub(crate) struct File<'a> {
     pub src: &'a str,
     pub vis: Vis<'a>,
     pub allow_builtin: bool,
+    /// Set for a function that an interface or an instance stands for.
+    pub own: Option<&'a interfaces::Own>,
 }
 
 pub(crate) fn resolve_items(
@@ -116,7 +119,7 @@ pub(crate) fn resolve_items(
     derived: &mut Vec<Derived>,
     diags: &mut Vec<Diag>,
 ) -> Vec<Decl> {
-    let File { src, vis, allow_builtin } = file;
+    let File { src, vis, allow_builtin, own: members } = file;
     let mut out = Vec::new();
     let mut later: HashMap<String, bool> = items.iter().flat_map(|i| declared(i).into_iter().map(move |n| (n, is_proc(i)))).collect();
     for item in items {
@@ -128,7 +131,10 @@ pub(crate) fn resolve_items(
             Item::Failed(None) => {}
             Item::Group(mut members, span) => {
                 let before = diags.len();
-                let own = implied::complete(&mut members.iter_mut().collect::<Vec<_>>(), globals, vis, &later, notes.at(src), diags);
+                for d in &mut members {
+                    open(globals, d, vis, &later, true, diags);
+                }
+                let own = implied::complete(&mut members.iter_mut().collect::<Vec<_>>(), globals, vis, &later, notes.at(src), None, diags);
                 let tests: Vec<_> = members.iter().filter_map(|d| tested(globals, d, vis)).collect();
                 with_services(globals, &mut members, src, vis, &later, diags);
                 let mut r = Resolver {
@@ -158,8 +164,14 @@ pub(crate) fn resolve_items(
                     out.extend(property(globals, d, file, derived, diags));
                 }
             }
+            Item::Decl(d) if matches!(*d, ast::Decl::Interface { .. }) => out.extend(interface(globals, *d, file, &later, diags)),
+            Item::Decl(d) if matches!(*d, ast::Decl::Instance(_)) => {
+                let ast::Decl::Instance(i) = *d else { continue };
+                out.extend(instance(globals, &i, file, &later, diags));
+            }
             Item::Decl(mut d) if matches!(*d, ast::Decl::Service { .. }) => {
-                let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), diags);
+                open(globals, &mut d, vis, &later, true, diags);
+                let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), None, diags);
                 for (n, i) in own {
                     globals.insert_implied(n, i);
                 }
@@ -179,7 +191,10 @@ pub(crate) fn resolve_items(
             Item::Decl(mut d) => {
                 let before = diags.len();
                 let ty = derive::type_info(&d).map(|(n, i)| (n.to_string(), i));
-                let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), diags);
+                if members.is_none() {
+                    open(globals, &mut d, vis, &later, true, diags);
+                }
+                let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), members, diags);
                 // Its conditions are known as such now.
                 let read_with = derive::read_with(&d, &|n| globals.type_info(n));
                 let words = match &*d {
@@ -240,6 +255,87 @@ pub(crate) fn resolve_items(
                 }
             }
         }
+    }
+    out
+}
+
+/// Writes out what `d` asks of its types, and remembers it for calls of `d`.
+fn open(globals: &mut Globals, d: &mut ast::Decl, vis: Vis, later: &HashMap<String, bool>, laws: bool, diags: &mut Vec<Diag>) {
+    let env = interfaces::Env { globals, vis, later: &|n| later.contains_key(n) };
+    let Some((name, bounds)) = interfaces::open(d, &env, laws, diags) else { return };
+    let bounds = Rc::new(bounds);
+    if let ast::Decl::Fn { decreases: Some(_), .. } = d {
+        globals.bounds.entry(unfold_name(&name)).or_insert(bounds.clone());
+    }
+    globals.bounds.entry(name).or_insert(bounds);
+}
+
+/// The declarations of a function that an interface or an instance stands for.
+fn made(globals: &mut Globals, made: interfaces::Made, bounds: interfaces::Bounds, file: File, diags: &mut Vec<Diag>) -> Vec<Decl> {
+    if let ast::Decl::Fn { name, .. } = &made.decl {
+        globals.bounds.entry(name.name.clone()).or_insert(Rc::new(bounds));
+    }
+    let file = File { own: Some(&made.own), ..file };
+    resolve_items(globals, vec![Item::Decl(Box::new(made.decl))], file, &mut Noted::default(), &mut Vec::new(), diags)
+}
+
+fn interface(globals: &mut Globals, d: ast::Decl, file: File, later: &HashMap<String, bool>, diags: &mut Vec<Diag>) -> Vec<Decl> {
+    let ast::Decl::Interface { name, params, bounds, members, .. } = d else { return Vec::new() };
+    let known = |n: &str| later.contains_key(n);
+    let mut out = Vec::new();
+    if globals.interfaces.contains_key(&name.name) || globals.reserved_prefix(&name.name).is_some() || has_underscore_segment(&name.name) {
+        let message = format!("invalid name for an interface: expected a new one outside those of the library, found `{}`", name.name);
+        diags.push(Diag::new(codes::DUPLICATE_DECL, name.span, message));
+        return out;
+    }
+    let before = diags.len();
+    let env = interfaces::Env { globals, vis: file.vis, later: &known };
+    let Some(mut opened) = interfaces::declare(&name, &params, &bounds, &members, &env, diags) else {
+        globals.interfaces.insert(name.name, Rc::new(interfaces::Interface::failed(file.vis.file)));
+        return out;
+    };
+    for m in &members {
+        let env = interfaces::Env { globals, vis: file.vis, later: &known };
+        let Some((function, asks)) = opened.member(m, &env, later, diags) else { break };
+        if let Some((function, asks)) = opened.default(m) {
+            out.extend(made(globals, function, asks, file, diags));
+        }
+        let member = function.member();
+        out.extend(made(globals, function, asks, file, diags));
+        opened.add(member);
+        // Each would report the same names, and the type of the parameter that stands for the member
+        // those of its own once more.
+        if diags.len() > before {
+            let new = diags.split_off(before);
+            let again = |d: &Diag| d.span == name.span && new.iter().any(|o| o.span != d.span && o.message == d.message);
+            diags.extend(new.iter().filter(|d| !again(d)).cloned());
+            break;
+        }
+    }
+    let (name, interface) = opened.done(diags.len() == before);
+    globals.interfaces.insert(name, Rc::new(interface));
+    out
+}
+
+fn instance(globals: &mut Globals, i: &ast::Instance, file: File, later: &HashMap<String, bool>, diags: &mut Vec<Diag>) -> Vec<Decl> {
+    let known = |n: &str| later.contains_key(n);
+    let mut out = Vec::new();
+    let env = interfaces::Env { globals, vis: file.vis, later: &known };
+    let before = diags.len();
+    let members = interfaces::members(i, &env, diags);
+    *globals.instances.entry((i.interface.name.clone(), i.of.name.clone())).or_insert(false) |= diags.len() == before;
+    let before = diags.len();
+    for mut m in members {
+        let laws = m.member().is_some_and(|m| m.is_law());
+        open(globals, &mut m.decl, file.vis, later, laws, diags);
+        // Once, and not for every member.
+        if diags.len() > before {
+            break;
+        }
+        let ast::Decl::Fn { name, .. } = &m.decl else { continue };
+        globals.members.insert(name.name.clone(), m.note.clone());
+        let bounds = globals.bounds.get(&name.name).map(|b| (**b).clone()).unwrap_or_default();
+        out.extend(made(globals, m, bounds, file, diags));
     }
     out
 }
@@ -333,7 +429,12 @@ fn declared_by(d: &ast::Decl) -> Vec<String> {
         ast::Decl::Service { name, ops, .. } => {
             with_ctors(&name.name, ops.iter().filter(|o| o.real.is_some()).map(|o| o.name.name.as_str()).collect())
         }
-        ast::Decl::Fn { name, .. } | ast::Decl::Extern { name, .. } | ast::Decl::TypeConst { name, .. } | ast::Decl::Axiom { name, .. } => {
+        ast::Decl::Instance(_) => Vec::new(),
+        ast::Decl::Fn { name, .. }
+        | ast::Decl::Extern { name, .. }
+        | ast::Decl::TypeConst { name, .. }
+        | ast::Decl::Axiom { name, .. }
+        | ast::Decl::Interface { name, .. } => {
             vec![name.name.clone()]
         }
     }
@@ -379,6 +480,9 @@ fn register_header(globals: &mut Globals, h: Header, file: u32) {
         }
         HeaderKind::Axiom => globals.insert(h.name, GlobalKind::Const, file),
         HeaderKind::TypeConst { params } => globals.insert(h.name, GlobalKind::TypeConst { params }, file),
+        HeaderKind::Interface => {
+            globals.interfaces.entry(h.name).or_insert(Rc::new(interfaces::Interface::failed(file)));
+        }
         HeaderKind::Service => {
             globals.services.insert(h.name.clone(), Rc::new(services::Service::failed()));
             globals.insert(h.name, GlobalKind::Proc { params: 0 }, file)
@@ -459,7 +563,11 @@ impl<'a> Resolver<'a> {
                 format!("invalid declaration name: expected a name without a `_` segment, found `{}`", id.name),
             );
             false
-        } else if let Some(prefix) = self.globals.reserved_prefix(&id.name) {
+        } else if let Some(i) = self.globals.interface_of(&id.name).filter(|_| !self.globals.is_member(&id.name)) {
+            let message = format!("`{}` is the name of a member of an instance of `{i}`: expected another name, or an `instance`", id.name);
+            self.error(codes::INSTANCE_NAME, id.span, message);
+            false
+        } else if let Some(prefix) = self.globals.reserved_prefix(&id.name).filter(|_| !self.globals.is_member(&id.name)) {
             let prefix = prefix.to_string();
             self.error(
                 codes::RESERVED_PREFIX,
@@ -616,7 +724,7 @@ impl<'a> Resolver<'a> {
                 Some(Decl::Data(DataDecl { name: name(&id.name), params: core_params, sort, ctors: core_ctors, span }))
             }
             // `resolve_items` has replaced it.
-            ast::Decl::Service { .. } => None,
+            ast::Decl::Service { .. } | ast::Decl::Interface { .. } | ast::Decl::Instance(_) => None,
             ast::Decl::Fn { .. } => {
                 let ok = self.declare_function(&d);
                 self.function(d, ok).map(Decl::Fn)
@@ -723,10 +831,9 @@ impl<'a> Resolver<'a> {
         if path == "_" {
             return Head::Underscore;
         }
-        if !path.contains('.') || path.starts_with('%') {
-            if let Some(i) = self.lookup(path) {
-                return Head::Local(i);
-            }
+        // The only name with a dot that a local has is that of a member for a type parameter.
+        if let Some(i) = self.lookup(path) {
+            return Head::Local(i);
         }
         match path.strip_prefix("%.").unwrap_or(path) {
             SPECIAL_EQ => return Head::Special(SPECIAL_EQ, 3),
@@ -956,13 +1063,17 @@ impl<'a> Resolver<'a> {
             Head::Global(GlobalKind::Proc { params }) => {
                 let a = self.args(&g0.args);
                 let head = if a.len() != params as usize {
+                    // Neither says anything of the parameters that are not written.
+                    let marks = g0.args.iter().filter(|a| interfaces::is_mark(a)).count();
+                    let hidden = self.globals.bounds(path, self.vis).map_or(0, |b| b.len());
                     self.error(
                         codes::PROC_ARITY,
                         g0.span,
                         format!(
-                            "proc `{path}` must be called with all its arguments: expected exactly {params}, \
+                            "proc `{path}` must be called with all its arguments: expected exactly {}, \
                              found {}",
-                            a.len()
+                            params as usize - hidden,
+                            a.len() - marks
                         ),
                     );
                     hole(g0.span)

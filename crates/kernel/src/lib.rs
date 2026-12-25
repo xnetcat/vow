@@ -25,6 +25,7 @@ mod closure;
 pub mod codes;
 mod globals;
 mod hash;
+mod instances;
 mod laws;
 mod look;
 mod passing;
