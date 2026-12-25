@@ -1027,7 +1027,9 @@ impl<'g> Checker<'g> {
                     _ if self.is_linear(ctx, &tv) => Mult::Linear,
                     _ => Mult::Many,
                 };
-                Ok(Bound { ty: self.quote(ctx, &tv, span)?, tyv: tv, val: ve, mult: m })
+                let te = self.quote(ctx, &tv, span)?;
+                let te = self.proofs_again(ctx, te, &tv, |me, ctx, t| me.check_type(ctx, t).map(|(e, _)| e));
+                Ok(Bound { ty: te, tyv: tv, val: ve, mult: m })
             }
         }
     }
@@ -1793,22 +1795,26 @@ impl<'g> Checker<'g> {
         }
         let quoted = (self.quote(ctx, a, span), self.quote(ctx, x, span));
         Some(match quoted {
-            (Ok(ty), Ok(val)) => Ok(mk(Term::Refl { ty, val: self.with_proofs(ctx, val, a), span })),
+            (Ok(ty), Ok(val)) => {
+                let val = self.proofs_again(ctx, val, x, |me, ctx, t| me.check(ctx, t, a, Mode::Ghost, Pos::Other));
+                Ok(mk(Term::Refl { ty, val, span }))
+            }
             _ => Err(()),
         })
     }
 
-    /// `t`, written from a value of the type `ty`, with the proofs in it made again: a value has none of the laws that the solver
-    /// needed for them. When that fails, `t` stays as it is, and the second checker says whether its proofs hold.
-    fn with_proofs(&mut self, ctx: &Ctx, t: TermRef, ty: &V) -> TermRef {
+    /// `t`, written from the value `v`, with the proofs in it made again by `check`: a value has none of the laws that the
+    /// solver needed for them. When that fails or gives another value, `t` stays as it is, and the second checker says whether
+    /// its proofs hold.
+    fn proofs_again(&mut self, ctx: &Ctx, t: TermRef, v: &V, check: impl FnOnce(&mut Self, &mut Ctx, &TermRef) -> R<TermRef>) -> TermRef {
         if !has_auto(&t) {
             return t;
         }
         let before = self.diags.len();
-        let made = self.check(&mut ctx.clone(), &t, ty, Mode::Ghost, Pos::Other);
+        let made = check(self, &mut ctx.clone(), &t);
         let clean = self.diags.len() == before;
         self.diags.truncate(before);
-        made.ok().filter(|_| clean).unwrap_or(t)
+        made.ok().filter(|e| clean && self.conv(ctx, v, &self.eval(ctx, e))).unwrap_or(t)
     }
 
     /// At a recursive call of a function with a `decreases` measure `m`, proves
