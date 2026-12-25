@@ -18,20 +18,27 @@ use vow_core::builtins::*;
 use vow_core::{Arm, DataDecl, Decl, Diag, FnDecl, FnKind, Link, Mult, Name, Param, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
+use crate::computed::*;
 use crate::env::spine;
 use crate::read::{self, Binder, Expr, Function, Operation, Origin, Says, Statement};
 
 pub use crate::read::{words, Unread};
 
 /// The declarations of a program as their files say them.
-#[derive(Default)]
 pub struct Statements<'s> {
     all: HashMap<String, Statement<'s>>,
     unread: Vec<Unread>,
+    pub(crate) known: Known,
 }
 
 /// Finds a checked declaration by its name, or by that of one of its constructors.
 pub type Declared<'d> = &'d dyn Fn(&str) -> Option<&'d Decl>;
+
+impl Default for Statements<'_> {
+    fn default() -> Self {
+        Statements { all: HashMap::new(), unread: Vec::new(), known: no_declarations() }
+    }
+}
 
 impl<'s> Statements<'s> {
     /// Adds the declarations of the file number `file`.
@@ -76,15 +83,17 @@ impl<'s> Statements<'s> {
         self.all.values().filter(|s| matches!(&s.says, Says::Function(f) if f.export)).map(|s| &*s.name)
     }
 
-    /// Compares `decl`, as it was checked, with its text.
-    pub fn compare<'p>(&'p self, decl: &Decl, declared: Declared<'p>) -> Result<(), Vec<Diag>> {
-        // SAFETY: neither the closure nor its result depends on the thread; only the terms are not `Send`.
+    /// Compares `decl`, as it was checked, with its text. What it could not compare is in the result.
+    pub fn compare<'p>(&'p self, decl: &Decl, declared: Declared<'p>) -> Result<Vec<Unread>, Vec<Diag>> {
+        // SAFETY: neither the closure nor its result depends on the thread, and this one waits; only the terms and
+        // `known` are not `Send`.
         unsafe { vow_core::stack::on_big_stack(|| self.compare_here(decl, declared)) }
     }
 
-    fn compare_here<'p>(&'p self, decl: &Decl, declared: Declared<'p>) -> Result<(), Vec<Diag>> {
+    fn compare_here<'p>(&'p self, decl: &Decl, declared: Declared<'p>) -> Result<Vec<Unread>, Vec<Diag>> {
         type What<'w, 'p, 's> = &'w dyn Fn(&mut Look<'p, 's, 'p>, &'p Statement<'s>) -> Said;
         let mut wrong = Vec::new();
+        let mut unsure = Vec::new();
         let mut look = |name: &str, span: Span, what: What<'_, 'p, 's>| {
             let Some(s) = self.all.get(name) else {
                 if !self.unread.iter().any(|u| u.name == name) {
@@ -93,11 +102,13 @@ impl<'s> Statements<'s> {
                 }
                 return;
             };
-            let mut l = Look { all: self, declared, names: Vec::new(), depth: 0, types: Vec::new() };
+            let mut l =
+                Look { all: self, declared, names: Vec::new(), depth: 0, types: Vec::new(), values: Vec::new(), unsure: Vec::new() };
             if let Err(part) = what(&mut l, s) {
                 let msg = format!("the checked statement of `{name}` does not say what the file says: {part}");
                 wrong.push(Diag::new(E_STATEMENT, s.span, msg));
             }
+            unsure.extend(l.unsure.into_iter().map(|what| Unread { span: s.span, name: name.to_string(), what }));
         };
         match decl {
             Decl::Data(d) => look(&d.name, d.span, &|l, s| l.data(d, s)),
@@ -131,7 +142,7 @@ impl<'s> Statements<'s> {
             }),
         }
         if wrong.is_empty() {
-            Ok(())
+            Ok(unsure)
         } else {
             Err(wrong)
         }
@@ -167,39 +178,33 @@ fn same_sort(a: read::Sort, b: Sort) -> bool {
 
 /// What a name in the text means.
 #[derive(Clone)]
-enum Means<'p, 's> {
+pub(crate) enum Means<'p, 's> {
     /// The core variable of this level.
     Variable(usize),
     /// The parameter of a service: this expression, in which the first so many names are in scope.
     Given(&'p Expr<'s>, usize),
 }
 
-/// What a variable of the body of a type function stands for where the function is called.
-#[derive(Clone)]
-enum Stands<'p, 's> {
-    /// The core variable of this level.
-    Variable(usize),
-    Text(&'p Expr<'s>),
-    /// This term, whose variables stand for these.
-    Term(TermRef, std::rc::Rc<Vec<Stands<'p, 's>>>),
-}
-
-struct Look<'p, 's, 'd> {
-    all: &'p Statements<'s>,
-    declared: Declared<'d>,
+pub(crate) struct Look<'p, 's, 'd> {
+    pub(crate) all: &'p Statements<'s>,
+    pub(crate) declared: Declared<'d>,
     /// The names in scope, the innermost last. `_` is one that nothing finds.
-    names: Vec<(&'p str, Means<'p, 's>)>,
+    pub(crate) names: Vec<(&'p str, Means<'p, 's>)>,
     /// The number of core variables in scope.
-    depth: usize,
+    pub(crate) depth: usize,
     /// Their types, each in the scope before it; none for the equation of a match.
-    types: Vec<Option<TermRef>>,
+    pub(crate) types: Vec<Option<TermRef>>,
+    /// Their values, of those that a `let` binds.
+    pub(crate) values: Vec<Option<TermRef>>,
+    /// The types that could not be compared.
+    unsure: Vec<String>,
 }
 
 type Said = Result<(), String>;
 
 /// Whether `t` is what the kernel puts where nobody wrote a proof: `auto`, or `refl` for a fact about literals, after
 /// the laws that it takes into account (8.1). The second checker has verified that it proves the condition.
-fn found(t: &Term) -> bool {
+pub(crate) fn found(t: &Term) -> bool {
     match t {
         Term::Auto { .. } | Term::Refl { .. } => true,
         Term::Let { mult: Mult::Ghost, body, .. } => found(body),
@@ -222,7 +227,7 @@ fn bool_name(b: bool) -> &'static str {
 
 /// Whether `written`, the word before a parameter, is what the core term has. A word is left out for what is
 /// linear or may be copied, and a borrow of what may be copied is a copy.
-fn same_mult(written: Mult, core: Mult) -> bool {
+pub(crate) fn same_mult(written: Mult, core: Mult) -> bool {
     match written {
         Mult::Ghost => core == Mult::Ghost,
         Mult::Ref => matches!(core, Mult::Ref | Mult::Many),
@@ -239,15 +244,17 @@ impl<'p, 's, 'd> Look<'p, 's, 'd>
 where
     's: 'p,
 {
-    fn bind(&mut self, name: &'p str, ty: Option<&TermRef>) {
+    pub(crate) fn bind(&mut self, name: &'p str, ty: Option<&TermRef>) {
         self.names.push((name, Means::Variable(self.depth)));
         self.types.push(ty.cloned());
+        self.values.push(None);
         self.depth += 1;
     }
 
-    fn unbind(&mut self, n: usize) {
+    pub(crate) fn unbind(&mut self, n: usize) {
         self.names.truncate(self.names.len() - n);
         self.types.truncate(self.types.len() - n);
+        self.values.truncate(self.values.len() - n);
         self.depth -= n;
     }
 
@@ -264,11 +271,37 @@ where
     }
 
     fn param(&mut self, w: &'p Written<'s>, c: &Param) -> Said {
-        if !same_mult(w.mult, c.mult) || (w.name != &*c.name && !made_up(&c.name)) || !self.same(&w.ty, &c.ty) {
+        if !same_mult(w.mult, c.mult) || (w.name != &*c.name && !made_up(&c.name)) || !self.same_binder(&w.ty, &c.ty, c.mult, w.name) {
             return Err(format!("the parameter `{}`", w.name));
         }
         self.bind(w.name, Some(&c.ty));
         Ok(())
+    }
+
+    /// Whether `t` is the type `e` of a parameter that is called `name`. One that exists at run time and whose type is
+    /// computed has the function type that comes out (5.5).
+    fn same_binder(&mut self, e: &'p Expr<'s>, t: &TermRef, mult: Mult, name: &str) -> bool {
+        if self.same(e, t) {
+            return true;
+        }
+        let declared = self.declared;
+        let given = |x: &str| match self.names.iter().rev().find(|(n, _)| *n == x) {
+            Some((_, Means::Variable(level))) => self.values[*level].is_some(),
+            Some((_, Means::Given(..))) => true,
+            None => false,
+        };
+        let computed = || is_computed(e, &|f| is_type_function(declared(f)), &given);
+        if mult == Mult::Ghost || !matches!(**t, Term::Pi { .. }) || !computed() {
+            return false;
+        }
+        match self.computes_to(e, t) {
+            Answer::Same => true,
+            Answer::Different => false,
+            Answer::Unknown => {
+                self.unsure.push(format!("the type of the parameter `{name}`, which is computed"));
+                true
+            }
+        }
     }
 
     /// `first` says that nobody calls the function, so that it gets the real operations of what it needs and has no
@@ -477,6 +510,7 @@ where
                     return false;
                 }
                 self.bind(name, ty2.as_ref());
+                *self.values.last_mut().expect("just bound") = Some(val2.clone());
                 let same = self.same(body, body2);
                 self.unbind(1);
                 same
@@ -519,7 +553,7 @@ where
     }
 
     /// Whether the type of the variable at `level` has a field `name` (3.5).
-    fn has_field(&self, level: usize, name: &str) -> bool {
+    pub(crate) fn has_field(&self, level: usize, name: &str) -> bool {
         let Some(Some(ty)) = self.types.get(level) else { return false };
         let (head, _) = spine(ty);
         let Term::Global { name: of, .. } = &*head else { return false };
@@ -562,7 +596,7 @@ where
     fn lambda(&mut self, binders: &'p [Binder<'s>], body: &'p Expr<'s>, t: &TermRef) -> bool {
         let Some((b, rest)) = binders.split_first() else { return self.same(body, t) };
         let Term::Lam { mult, dom, body: inner, .. } = &**t else { return false };
-        if !same_mult(b.mult, *mult) || !b.ty.as_ref().is_none_or(|ty| self.same(ty, dom)) {
+        if !same_mult(b.mult, *mult) || !b.ty.as_ref().is_none_or(|ty| self.same_binder(ty, dom, *mult, b.name)) {
             return false;
         }
         self.bind(b.name, Some(dom));
@@ -604,7 +638,7 @@ where
             return self.same(head, f) && self.all(&given, &args[n..]);
         };
         if !is_global(&core, &name) {
-            return self.written_out(&name, &given, t);
+            return false;
         }
         // As it is written, or without what a call may leave out.
         if args.len() == given.len() {
@@ -616,82 +650,6 @@ where
         }
         let (rest, last) = args[first..].split_at(given.len());
         last.iter().all(|a| found(a)) && self.all(&given, rest)
-    }
-
-    /// Whether `t` is what the type function `name` says at `given`: a parameter whose type is a call that stands
-    /// for a function type has that type in the core term (5.5).
-    fn written_out(&mut self, name: &str, given: &[&'p Expr<'s>], t: &TermRef) -> bool {
-        let Some(Decl::Fn(f)) = (self.declared)(name) else { return false };
-        let is_type = matches!(&*f.ret, Term::Type { .. } | Term::Own { .. });
-        let (first, facts) = self.left_out(name, 1, given.len());
-        if !is_type || facts > 0 || f.decreases.is_some() || f.params.len() != first + given.len() {
-            return false;
-        }
-        // The first arguments that are left out are in the types of the others (3.7).
-        let mut args = Vec::new();
-        for i in 0..first {
-            let from = given.iter().zip(first..).find_map(|(e, j)| {
-                let Expr::Name(path) = e else { return None };
-                let ([name], n) = (path.as_slice(), u32::try_from(j - i - 1).ok()?) else { return None };
-                let Means::Variable(level) = self.names.iter().rev().find(|(x, _)| x == name)?.1 else { return None };
-                let ty = self.types[level].as_ref()?;
-                let (found, inside) = at_variable(&f.params[j].ty, n, ty, 0)?;
-                let scope = (0..level).map(Stands::Variable).chain((0..inside).map(|_| Stands::Variable(usize::MAX)));
-                Some(Stands::Term(found.clone(), std::rc::Rc::new(scope.collect())))
-            });
-            let Some(from) = from else { return false };
-            args.push(from);
-        }
-        args.extend(given.iter().map(|e| Stands::Text(e)));
-        self.stands_for(&f.body, &args, t)
-    }
-
-    /// Whether `t` is `body` with what its variables stand for, the last one for the variable 0.
-    fn stands_for(&mut self, body: &TermRef, vars: &Vec<Stands<'p, 's>>, t: &TermRef) -> bool {
-        let under = |l: &mut Self, body: &TermRef, t: &TermRef| {
-            let mut vars = vars.clone();
-            vars.push(Stands::Variable(l.depth));
-            l.bind("_", None);
-            let same = l.stands_for(body, &vars, t);
-            l.unbind(1);
-            same
-        };
-        match (&**body, &**t) {
-            (Term::Var { idx, .. }, _) => match vars.len().checked_sub(*idx as usize + 1).map(|i| vars[i].clone()) {
-                Some(Stands::Variable(level)) => {
-                    matches!(&**t, Term::Var { idx, .. } if level.checked_add(*idx as usize + 1) == Some(self.depth))
-                }
-                Some(Stands::Text(e)) => self.same(e, t),
-                Some(Stands::Term(b, vars)) => self.stands_for(&b, &vars, t),
-                None => false,
-            },
-            (Term::Pi { mult: m, dom: a, cod: b, .. }, Term::Pi { mult: n, dom: x, cod: y, .. }) => {
-                same_mult(*m, *n) && self.stands_for(a, vars, x) && under(self, b, y)
-            }
-            (Term::Eq { ty: a, lhs: b, rhs: c, .. }, Term::Eq { ty: x, lhs: y, rhs: z, .. }) => {
-                self.stands_for(a, vars, x) && self.stands_for(b, vars, y) && self.stands_for(c, vars, z)
-            }
-            (Term::Global { name: a, .. }, Term::Global { name: b, .. }) => a == b,
-            (Term::Int { value: a, .. }, Term::Int { value: b, .. }) => a == b,
-            (Term::Type { level: a, .. }, Term::Type { level: b, .. }) => a == b,
-            (Term::Own { .. }, Term::Own { .. }) => true,
-            (Term::App { .. }, _) => {
-                let ((head, args), (of, more)) = (spine(body), spine(t));
-                if let Term::Global { name, .. } = &*head {
-                    if !is_global(&of, name) {
-                        // Another type function.
-                        let Some(Decl::Fn(f)) = (self.declared)(name) else { return false };
-                        let is_type = matches!(&*f.ret, Term::Type { .. } | Term::Own { .. });
-                        let args: Vec<_> = args.iter().map(|a| Stands::Term(a.clone(), vars.clone().into())).collect();
-                        return is_type && f.decreases.is_none() && f.params.len() == args.len() && self.stands_for(&f.body, &args, t);
-                    }
-                }
-                args.len() == more.len()
-                    && self.stands_for(&head, vars, &of)
-                    && args.iter().zip(&more).all(|(a, x)| (found(a) && found(x)) || self.stands_for(a, vars, x))
-            }
-            _ => false,
-        }
     }
 
     fn all(&mut self, written: &[&'p Expr<'s>], core: &[TermRef]) -> bool {
@@ -714,7 +672,7 @@ where
 
     /// How many first arguments and how many facts a call of `name` leaves out that has `lists` lists of
     /// arguments, `given` arguments in all (3.6, 3.7).
-    fn left_out(&self, name: &str, lists: usize, given: usize) -> (usize, usize) {
+    pub(crate) fn left_out(&self, name: &str, lists: usize, given: usize) -> (usize, usize) {
         // The two functions of the kernel that have a condition are not in a file (5.2).
         if matches!(name, I64_DIV | I64_REM) && given == 2 {
             return (0, 1);
@@ -846,25 +804,7 @@ where
     // ----- operators ----------------------------------------------------------------
 
     fn operator(&mut self, op: &str, a: &'p Expr<'s>, b: &'p Expr<'s>, t: &TermRef) -> bool {
-        // The function, and whether it takes the operands the other way round.
         let (name, swapped) = match op {
-            "+" => (I64_ADD, false),
-            "-" => (I64_SUB, false),
-            "*" => (I64_MUL, false),
-            "==" => (I64_EQ, false),
-            "<" => (I64_LT, false),
-            "<=" => (I64_LE, false),
-            ">" => (I64_LT, true),
-            ">=" => (I64_LE, true),
-            "+." => ("f64.add", false),
-            "-." => ("f64.sub", false),
-            "*." => ("f64.mul", false),
-            "/." => ("f64.div", false),
-            "==." => ("f64.eq", false),
-            "<." => ("f64.lt", false),
-            "<=." => ("f64.le", false),
-            ">." => ("f64.lt", true),
-            ">=." => ("f64.le", true),
             "!=" | "!=." => {
                 let eq = if op == "!=" { I64_EQ } else { "f64.eq" };
                 return self.not(t, |l, s| operands(s, eq).is_some_and(|(x, y)| l.same(a, x) && l.same(b, y)));
@@ -876,7 +816,10 @@ where
                     && is_global(constant, bool_name(op == "||"))
                     && self.under_equation(equation, None, |l| l.same(b, second));
             }
-            _ => return false,
+            _ => match operator(op) {
+                Some(function) => function,
+                None => return false,
+            },
         };
         let Some((x, y)) = operands(t, name) else { return false };
         let (x, y) = if swapped { (y, x) } else { (x, y) };
@@ -951,7 +894,7 @@ where
 }
 
 /// A parameter as it is written.
-type Written<'s> = read::Param<'s>;
+pub(crate) type Written<'s> = read::Param<'s>;
 
 /// `f(a, b)` for the function `name`.
 fn operands<'t>(t: &'t TermRef, name: &str) -> Option<(&'t TermRef, &'t TermRef)> {
@@ -974,7 +917,7 @@ fn is_fact(ty: &Term) -> bool {
 }
 
 /// The part of `ty` that is where `pattern` has the variable `idx`, and the number of binders of `ty` around it.
-fn at_variable<'t>(pattern: &Term, idx: u32, ty: &'t TermRef, inside: usize) -> Option<(&'t TermRef, usize)> {
+pub(crate) fn at_variable<'t>(pattern: &Term, idx: u32, ty: &'t TermRef, inside: usize) -> Option<(&'t TermRef, usize)> {
     match (pattern, &**ty) {
         (Term::Var { idx: i, .. }, _) if *i == idx => Some((ty, inside)),
         (Term::App { fun: f, arg: a, .. }, Term::App { fun: g, arg: b, .. }) => {
@@ -988,4 +931,28 @@ fn at_variable<'t>(pattern: &Term, idx: u32, ty: &'t TermRef, inside: usize) -> 
         }
         _ => None,
     }
+}
+
+/// The function of an operator (3.3), and whether it takes the operands the other way round.
+pub(crate) fn operator(op: &str) -> Option<(&'static str, bool)> {
+    Some(match op {
+        "+" => (I64_ADD, false),
+        "-" => (I64_SUB, false),
+        "*" => (I64_MUL, false),
+        "==" => (I64_EQ, false),
+        "<" => (I64_LT, false),
+        "<=" => (I64_LE, false),
+        ">" => (I64_LT, true),
+        ">=" => (I64_LE, true),
+        "+." => ("f64.add", false),
+        "-." => ("f64.sub", false),
+        "*." => ("f64.mul", false),
+        "/." => ("f64.div", false),
+        "==." => ("f64.eq", false),
+        "<." => ("f64.lt", false),
+        "<=." => ("f64.le", false),
+        ">." => ("f64.lt", true),
+        ">=." => ("f64.le", true),
+        _ => return None,
+    })
 }

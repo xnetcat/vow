@@ -1043,3 +1043,44 @@ impl<'s> Reader<'s> {
         Ok(Expr::Match { on, with, returns, arms })
     }
 }
+
+/// Gives `f` each name with its fields that is in `e`.
+pub(crate) fn names(e: &Expr, f: &mut dyn FnMut(&[&str])) {
+    let params = |ps: &[Param], f: &mut dyn FnMut(&[&str])| ps.iter().for_each(|p| names(&p.ty, f));
+    match e {
+        Expr::Name(path) => f(path),
+        Expr::Int(_) | Expr::Float(_) | Expr::Text(_) | Expr::Type(_) | Expr::Own | Expr::Auto | Expr::Unit => {}
+        Expr::Call(g, args) => {
+            names(g, f);
+            args.iter().for_each(|a| names(a, f));
+        }
+        Expr::Field(a, _) | Expr::Not(a) | Expr::Minus(a) => names(a, f),
+        Expr::At(a, b) | Expr::Two(_, a, b) => {
+            names(a, f);
+            names(b, f);
+        }
+        Expr::Arrow(ps, to) => {
+            params(ps, f);
+            names(to, f);
+        }
+        Expr::Proc(ps, to) => {
+            params(ps, f);
+            to.iter().for_each(|to| names(to, f));
+        }
+        Expr::Lambda(binders, body) => {
+            binders.iter().filter_map(|b| b.ty.as_ref()).for_each(|ty| names(ty, f));
+            names(body, f);
+        }
+        Expr::Let { ty, val, body, .. } => {
+            ty.iter().for_each(|ty| names(ty, f));
+            names(val, f);
+            names(body, f);
+        }
+        Expr::If { cond, yes, no, .. } => [cond, yes, no].into_iter().for_each(|e| names(e, f)),
+        Expr::Match { on, returns, arms, .. } => {
+            names(on, f);
+            returns.iter().for_each(|(_, ty)| names(ty, f));
+            arms.iter().for_each(|a| names(&a.body, f));
+        }
+    }
+}

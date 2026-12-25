@@ -21,6 +21,7 @@ mod check;
 pub mod codes;
 mod globals;
 mod hash;
+mod hidden;
 mod laws;
 mod look;
 mod passing;

@@ -206,8 +206,8 @@ pub const DEFAULT_CACHE_DIR: &str = ".vow-cache";
 
 /// The checker to use. Every declaration the kernel accepts is re-verified by the
 /// independent second checker (`vow-recheck`) unless `recheck` is false; a declaration
-/// counts as verified only when both accept it (linear ownership is checked by the
-/// kernel's ownership checker alone). With `no_cache` nothing is read from or written to
+/// counts as verified only when both accept it, and each checks ownership on its own.
+/// With `no_cache` nothing is read from or written to
 /// disk. Otherwise successful checks are reused from the cache directory, which is
 /// trusted (see `vow-cache`); entries are keyed by whether the second checker ran, and
 /// by its version. A cache directory that cannot be opened is reported on standard error
@@ -438,7 +438,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     // of the parsed declaration.
     let mut said = statements::Said::default();
     if diags.is_empty() && checker.rechecked().is_some() {
-        let texts = statements::Texts::new(&sources, derived.values());
+        let mut texts = statements::Texts::new(&sources, derived.values());
         let env = checker.env();
         diags.extend(texts.compare(decls.iter().filter_map(|(_, d)| env.decl(d.name())), &|n| env.decl(n)));
         let own: HashSet<u32> = decls.iter().filter(|(user, _)| *user).map(|(_, d)| d.span().file).collect();

@@ -1380,13 +1380,32 @@ positions are ignored. Evaluation order is left to right.
    consumes (`E2532`), and what `spawn` starts may not borrow at all (`E2533`).
 
    These rules see one declaration. The function that is called might itself keep the one it is
-   given, in a `fun.Proc` or for a thread that it starts. When a program is built or run every
+   given, in a `fun.Proc` or for a thread that it starts, or give it back: `fn same(ghost T: Type, x: T) -> T { x }`
+   with a lambda that borrows. `vow check` accepts such a call. When a program is built or run every
    function argument is known by its lambda (5.5), and there one that borrows and is kept is
-   `E2521`. A function cannot be kept in any other way (`E3003`, `E3004`).
+   `E2521`, and one that is given back is `E3003`. A function cannot be kept in any other way (`E3003`, `E3004`).
 
    A call whose result is a function takes no linear or borrowed argument either: the result might
-   keep it (`E2509`). In a generic call the result is what the type given for `T` says. A function
-   without a name (a block, the result of another call, a field of a data value) takes no borrowed
+   keep it (`E2509`). In a generic call the result is what the type given for `T` says. A result counts as a function
+   if its type may still become a function type, as `if b { (a: i64) -> i64 } else { i64 }` with an unknown `b`, or if
+   it is that of a proc that returns one.
+
+   Generic code can make such a call where its own type for the result is only `T`. So no function type may be given
+   for a type variable of a function argument that takes something linear or borrowed and returns the variable, or a
+   type that it may decide (`E2509`). This holds for the arguments of calls and constructors, the fields of a matched
+   value, the motive of an `Eq.elim` and the variables of a loop. `map`, `fold` and `fun.new` with functions
+   as values are not affected: what they pass on may be copied.
+
+   ```vow-error
+   // expect: E2509
+   fn twice(ghost U: Type, a: Str, f: (a: Str) -> U, k: (u: U) -> i64) -> i64 { k(f(a)) }
+   fn bad(s: Str) -> i64 {
+     twice((ref b: Str) -> Str, s, Str.concat, fn(g) => 0)
+   }
+   proc main() -> i64 { 0 }
+   ```
+
+   A function without a name (a block, the result of another call, a field of a data value) takes no borrowed
    argument, since nothing would say who frees it (`E2509`); a linear one it consumes. Such calls are
    checked because proofs use them. No program is built from them (`E3003`, `E3004`).
 
@@ -1407,7 +1426,8 @@ verdict on each, and runs what both accept in the reference interpreter, which w
 
 Three things follow from the rules and are easy to overlook:
 
-- A path that reaches a `match` without arms does not exist. Nothing has to be consumed on it.
+- A path that reaches a `match` without arms does not exist. Nothing has to be consumed on it, and what stands after
+  it is not looked at.
 - What runs inside an argument runs once, when the call is made: `i64.add({ let n = Str.len(s); Str.drop(s); n })`
   is a function that holds a number.
 - A copyable projection as a `ref` argument (a generic `ref x: T` with `T` = `i64`) borrows its root for the
@@ -1752,7 +1772,18 @@ and compares it with the terms that were checked: parameters, conditions, result
 operations of a service, and the law of an `axiom`. `E4109` is a difference, `E4110` a declaration that is only in
 the file or only among the checked ones. The text that `derive` writes is compared, too. The bodies of functions are not. A
 statement with a form that this parser does not know is no error; `vow check` lists it as `not compared with its
-file`. The language server and the playground do not make this comparison.
+file`.
+
+A parameter whose type is computed, as `f: Op(true)` with a type function `Op`, was checked with the function type
+that comes out (5.5). For it the second checker computes the type from the text, and the two have to be equal by definition
+(5.4). In such a type it does not compute a `match`, an `a[i]`, or a first argument that is left out and does not follow
+from the types of the others. If the result depends on one of these, `vow check` lists the parameter as not compared; the rest of the
+statement is compared.
+
+Where a first argument is left out (3.7), the text does not say its value. The comparison does not look at the value that the
+elaborator found. It appears in the types of the other arguments, and both checkers check those.
+
+The language server and the playground do not make this comparison.
 
 Accepted declarations are
 cached in `.vow-cache` (or `$VOW_CACHE_DIR`), keyed by the sources of both checkers; whoever can

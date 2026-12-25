@@ -73,8 +73,10 @@
 
 mod check;
 pub mod codes;
+mod computed;
 mod env;
 mod facts;
+mod hidden;
 mod machine;
 mod own;
 mod par;

@@ -1,6 +1,7 @@
 //! Rule 9 of LANGUAGE.md 7.2 where only the types show that it is broken: the result of a call is
 //! a function, which might keep an argument, or what is called has no name (a block, the result of
-//! another call, a field), so that `vow-linear` does not see how it passes its arguments.
+//! another call, a field), so that `vow-linear` does not see how it passes its arguments. A result whose type
+//! may still become a function type counts as one (hidden.rs).
 
 use vow_core::{Diag, Mult, Span, Term};
 use vow_linear::codes::E_CAPTURED;
@@ -8,6 +9,9 @@ use vow_linear::codes::E_CAPTURED;
 use crate::check::{Checker, Ctx};
 use crate::globals::Kind;
 use crate::value::{Val, V};
+
+const KEEPS: &str = "the result of this call is a function, which might keep this argument";
+const MAY_KEEP: &str = "the result of this call may be a function, which might keep this argument";
 
 /// An argument at run time for a parameter that owns or borrows.
 pub(crate) struct Given {
@@ -33,15 +37,15 @@ impl Checker<'_> {
             },
             _ => 0,
         };
-        let function = matches!(**result, Val::Pi(..));
+        let function = self.may_be_function(result, ctx.depth());
         // The partial application of a name, which `vow-linear` refuses.
-        if n < named && function {
+        if n < named && matches!(**result, Val::Pi(..)) {
             return;
         }
         for g in given {
             let (msg, hint) = match (g.mult, function) {
                 (_, true) => (
-                    "the result of this call is a function, which might keep this argument",
+                    if matches!(**result, Val::Pi(..)) { KEEPS } else { MAY_KEEP },
                     "a function value can be called any number of times; give it all its arguments",
                 ),
                 (Mult::Ref, _) if g.index >= named => {

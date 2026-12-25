@@ -7,6 +7,7 @@
   (`E4109`, `E4110`).
 - A function made by a call could keep a value or a borrow that was passed to it, or lose it: `joiner(1)(s)` where `joiner`
   returns a function of two parameters. The checkers accepted such programs, and `vow build` refused them (`E3003`). It is `E2509` now.
+  The same through a type variable is `E2509`, too: a function type given for the `U` of `f: (a: Str) -> U`.
 
 ### The compiler and the tools
 

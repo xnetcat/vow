@@ -864,6 +864,8 @@ impl<'g> Checker<'g> {
         let mut before: Option<(V, V)> = None;
         let mut lent: Vec<Lent> = Vec::new();
         let mut owned: Vec<Given> = Vec::new();
+        let whole = fty.clone();
+        let mut vals: Vec<(V, Span)> = Vec::new();
         let n = args.len();
         for (i, (arg, span)) in args.into_iter().enumerate() {
             let ty = fty.clone();
@@ -904,6 +906,9 @@ impl<'g> Checker<'g> {
                         rec_args.push(av.clone());
                     }
                     fty = self.ev.inst(c, av.clone());
+                    if mode == Mode::Runtime {
+                        vals.push((av.clone(), arg.span()));
+                    }
                     before = Some((ty.clone(), av));
                     if am == Mode::Runtime && matches!(m, Mult::Linear | Mult::Ref) {
                         owned.push(Given { index: i, mult: *m, ty: dom.clone(), span: arg.span() });
@@ -936,6 +941,7 @@ impl<'g> Checker<'g> {
         if mode == Mode::Runtime {
             self.projection_ok(ctx, head, nargs, &fty, t.span(), pos)?;
             self.no_function_keeps(ctx, head, nargs, &owned, &fty);
+            self.call_hides(ctx, &whole, &vals, t.span());
         }
         let fty = self.proc_call(ctx, t, head, nargs, fty, (mode, pos))?;
         Ok((fe, fty))
@@ -1077,9 +1083,12 @@ impl<'g> Checker<'g> {
         let he = self.check(ctx, proof, &hty, Mode::Ghost, Pos::Other)?;
         let hv = self.eval(ctx, &he);
         let refl = Rc::new(Val::Refl(tv, lv.clone()));
-        let dgoal = self.ev.apply(&self.ev.apply(&pv, lv), refl);
+        let dgoal = self.ev.apply(&self.ev.apply(&pv, lv.clone()), refl);
         let de = self.check(ctx, base, &dgoal, mode, Pos::Other)?;
-        let rty = self.ev.apply(&self.ev.apply(&pv, rv), hv);
+        let rty = self.ev.apply(&self.ev.apply(&pv, rv.clone()), hv);
+        if mode == Mode::Runtime {
+            self.elim_hides(ctx, &pv, [&lv, &rv], [&dgoal, &rty], span);
+        }
         let e = mk(Term::EqElim { ty: te, lhs: le, rhs: re, motive: pe, proof: he, base: de, span });
         Ok((e, rty))
     }
@@ -1339,10 +1348,19 @@ impl<'g> Checker<'g> {
         Ok((cval, mults))
     }
 
+    /// Rule 9 for the fields that an arm binds (hidden.rs).
+    fn arm_hides(&mut self, ctx: &Ctx, m: &MatchInfo, ci: usize, arm: &Arm, mode: Mode) {
+        if mode == Mode::Runtime && !m.args.is_empty() {
+            let tys: Vec<TermRef> = m.decl.ctors[ci].fields.iter().map(|f| f.ty.clone()).collect();
+            self.fields_hide(ctx, m.args, &tys, arm.span);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn arm(&mut self, ctx: &mut Ctx, m: &MatchInfo, motive: &Clo, ci: usize, arm: &Arm, mode: Mode, pos: Pos) -> R<Arm> {
         let base = ctx.depth();
         let (cval, mults) = self.open_arm(ctx, m, ci, arm)?;
+        self.arm_hides(ctx, m, ci, arm, mode);
         let cgoal = self.ev.inst(motive, cval);
         let r = self.check(ctx, &arm.body, &cgoal, mode, pos);
         ctx.pop(ctx.depth() - base);
@@ -1354,6 +1372,7 @@ impl<'g> Checker<'g> {
     fn infer_arm(&mut self, ctx: &mut Ctx, m: &MatchInfo, ci: usize, arm: &Arm, mode: Mode, pos: Pos) -> R<(Arm, TermRef)> {
         let base = ctx.depth();
         let (_, mults) = self.open_arm(ctx, m, ci, arm)?;
+        self.arm_hides(ctx, m, ci, arm, mode);
         let k = ctx.depth() - base;
         let r = self.infer(ctx, &arm.body, mode, pos);
         let r = r.and_then(|(e, ty)| Ok((e, self.quote_outside(ctx, &ty, k, arm.body.span())?)));
@@ -1417,6 +1436,7 @@ impl<'g> Checker<'g> {
             out.push(LoopVar { mult: m, name: v.name.clone(), ty: te, init: ie, span: v.span });
         }
         let frame = LoopFrame { outer_env: self.ev.capture(&ctx.env), tys, mults, names, ret: rv.clone() };
+        self.round_hides(ctx, &frame.outer_env, &frame.tys, &init_env[ctx.depth()..], *span);
         self.loops.push(Rc::new(frame));
         let r = self.check(&mut inner, body, &rv, mode, Pos::LoopTail);
         self.loops.pop();
@@ -1457,6 +1477,7 @@ impl<'g> Checker<'g> {
                     env.push(self.eval(ctx, &ae));
                     out.push(ae);
                 }
+                self.round_hides(ctx, &frame.outer_env, &frame.tys, &env[frame.outer_env.len()..], *span);
                 Ok((mk(Term::Continue { args: out, span: *span }), ty))
             }
             Term::Break { value, span } => {

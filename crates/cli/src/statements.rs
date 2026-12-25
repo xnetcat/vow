@@ -2,7 +2,7 @@
 //! [`vow_recheck::statement`].
 
 use vow_core::{Decl, Diag, Span};
-use vow_recheck::statement::{words, Declared, Statements};
+use vow_recheck::statement::{words, Declared, Statements, Unread};
 use vow_syntax::Derived;
 
 use crate::Source;
@@ -12,7 +12,8 @@ use crate::Source;
 pub struct Said {
     /// Each `export`, with its statement in the words of its file.
     pub exports: Vec<(String, String)>,
-    /// The declarations whose statements the second reader does not understand, with the reason.
+    /// What was not compared: declarations whose statements the second reader does not understand, with the reason, and
+    /// parts of statements.
     pub unread: Vec<(String, String)>,
 }
 
@@ -20,6 +21,8 @@ pub struct Said {
 pub(crate) struct Texts<'s> {
     sources: &'s [Source],
     statements: Statements<'s>,
+    /// The parts of statements that could not be compared.
+    unsure: Vec<Unread>,
 }
 
 impl<'s> Texts<'s> {
@@ -31,12 +34,18 @@ impl<'s> Texts<'s> {
         for d in derived {
             statements.read_derived(d.span, &d.text);
         }
-        Texts { sources, statements }
+        Texts { sources, statements, unsure: Vec::new() }
     }
 
     /// The differences between `decls`, all of them as they were checked, and the texts.
-    pub fn compare<'d>(&'d self, decls: impl Iterator<Item = &'d Decl>, declared: Declared<'d>) -> Vec<Diag> {
-        let mut out: Vec<Diag> = decls.filter_map(|d| self.statements.compare(d, declared).err()).flatten().collect();
+    pub fn compare<'d>(&'d mut self, decls: impl Iterator<Item = &'d Decl>, declared: Declared<'d>) -> Vec<Diag> {
+        let mut out = Vec::new();
+        for d in decls {
+            match self.statements.compare(d, declared) {
+                Ok(unsure) => self.unsure.extend(unsure),
+                Err(wrong) => out.extend(wrong),
+            }
+        }
         out.extend(self.statements.missing(declared));
         out
     }
@@ -52,7 +61,14 @@ impl<'s> Texts<'s> {
         exports.sort_by_key(|(_, s)| (s.file, s.start));
         Said {
             exports: exports.into_iter().map(|(n, s)| (n.to_string(), words(self.text(s)))).collect(),
-            unread: self.statements.unread().iter().filter(|u| own(u.span.file)).map(|u| (u.name.clone(), u.what.clone())).collect(),
+            unread: self
+                .statements
+                .unread()
+                .iter()
+                .chain(&self.unsure)
+                .filter(|u| own(u.span.file))
+                .map(|u| (u.name.clone(), u.what.clone()))
+                .collect(),
         }
     }
 }
