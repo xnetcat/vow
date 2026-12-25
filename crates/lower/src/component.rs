@@ -123,6 +123,9 @@ impl Lowerer<'_> {
         self.canonical_imports(&mut world)?;
         self.no_outside_world(&mut world)?;
 
+        if world.interface.is_none() && world.functions.iter().any(|f| f.name == "memory") {
+            return Err("an export is `memory` in a component, which is the name that its memory has".into());
+        }
         let names = world.functions.iter().map(|f| &f.name).chain(&world.resources);
         let names = names.chain(world.imports.iter().map(|(n, _)| n).filter(|_| world.interface.is_none()));
         let mut seen = HashSet::new();
@@ -316,7 +319,7 @@ impl Lowerer<'_> {
                 world.imports.len() - 1
             });
             let there = &mut world.imports[at].1;
-            // Two externs may stand for one function, and then they have the same types.
+            // Two externs may stand for one function, and then they have the same types (`E3014`).
             if there.iter().all(|g| g.name != f.name) {
                 there.push(f);
             }

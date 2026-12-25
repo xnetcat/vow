@@ -59,8 +59,7 @@ fn connecting() {
 /// Node takes every connection at once. Those that nobody accepts do not become more and more: beyond 1024 they are reset.
 #[test]
 fn connections_that_nobody_takes() {
-    let ran = run(tasks().command(Target::Loaded).arg("flood"), b"");
-    assert_eq!((ran.text(), ran.status), ("1024\n0\n", Some(0)), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(apps("flood").end(), (Some(0), None, "1024\n0\n0 bounded\n".into()));
 }
 
 /// Datagrams that nobody receives do not become more and more either, also when there is nothing in them.

@@ -284,7 +284,7 @@ fn files(module: Vec<u8>, site: &Site) -> Vec<(String, Vec<u8>)> {
     }
     js.push_str(&runtime(uses_system, uses_secret, uses_kit, worker.as_ref().map(|w| &*w.0)));
     // A namespace has the value `undefined` for what the module does not export, which `mount` takes as nothing given.
-    let given = if own.is_some() { ", { imports: own.imports, effects: own.effects }" } else { "" };
+    let given = if own.is_some() { ", { imports: own.imports, effects: own.effects, patience: own.patience }" } else { "" };
     js.push_str(&format!("mount(document.getElementById(\"app\"), fetch(new URL(\"{wasm}\", import.meta.url)){given});\n"));
     let js = (hashed("app", "js", js.as_bytes()), js.into_bytes());
     let css = site.style.as_ref().map(|s| (hashed("app", "css", s), s.clone()));

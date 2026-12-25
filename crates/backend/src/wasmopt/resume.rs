@@ -433,7 +433,7 @@ mod tests {
     use super::super::shape::Shape;
     use super::super::{select, shape};
     use super::*;
-    use crate::mir::Block;
+    use crate::mir::{Block, Cc, Term};
     use crate::wasm::Indices;
     use crate::Options;
 

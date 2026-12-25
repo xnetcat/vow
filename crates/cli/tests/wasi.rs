@@ -105,6 +105,28 @@ fn a_clock_that_fails() {
     assert_eq!(run(p.command(Target::Wasi).env("WASI_FAKE", "{\"clock\": 28}").current_dir(&dir.0), b"").status, Some(22));
 }
 
+/// A handle that was opened for the other direction is a bad one, on every target and with every host.
+#[test]
+fn the_wrong_direction() {
+    let text = "import \"std/fs.vow\";\nproc shut(r: io.Open, use: proc(ref h: io.Handle) -> i64) -> Unit {\n  match r {\n    error(code) => io.print_i64(1000 + code),\n    \
+                ok(h) => {\n      io.print_i64(use(h));\n      io.close(h);\n    },\n  }\n}\n\
+                proc main() -> i64 {\n  shut(fs.create(\"f\"), proc(ref h: io.Handle) => match io.read_all(h) {\n    ok(s) => { Str.drop(s); 0 },\n    error(code) => code,\n  });\n  \
+                shut(fs.open(\"f\"), proc(ref h: io.Handle) => match io.write_all(h, \"x\") { ok => 0, error(code) => code });\n  0\n}\n";
+    let p = source("direction.vow", text);
+    let dir = Dir::new("direction");
+    for target in [Target::Native, Target::Wasm, Target::Wasi] {
+        let ran = run(p.command(target).current_dir(&dir.0), b"");
+        assert!(ran.text().starts_with("9\n9\n"), "{target:?}: {}", ran.text());
+    }
+    if Command::new("bun").arg("--version").output().is_err() {
+        println!("skipped: Bun is not installed");
+        return;
+    }
+    let ran =
+        run(Command::new("bun").arg(root().join("crates/cli/tests/run_wasi.mjs")).arg(p.build(Target::Wasi)).current_dir(&dir.0), b"");
+    assert_eq!(ran.text(), "9\n9\n", "Bun: {}", String::from_utf8_lossy(&ran.stderr));
+}
+
 /// The names of the streams, where a host shows no `/dev` or cannot open them.
 #[test]
 fn streams_by_name() {
@@ -201,7 +223,8 @@ fn what_a_module_imports() {
     let (mut imports, _) =
         interface(&build("proc main() -> i64 { print(1); let s = Str.push(\"\", 'a'); Str.drop(s); 0 }\n").expect("built"));
     imports.sort();
-    assert_eq!(imports, of(&["fd_write", "proc_exit"]));
+    // The second is for a pipe that does not block.
+    assert_eq!(imports, of(&["fd_write", "poll_oneoff", "proc_exit"]));
     // A program without `main` is there for its exports. A function that it has from its host is imported as it says.
     let text = "extern proc next(n: i64) -> i64 = \"host\" \"next\";\nexport proc twice(n: i64) -> i64 { next(next(n)) }\n";
     let (imports, exports) = interface(&build(text).expect("built"));

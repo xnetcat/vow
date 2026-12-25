@@ -55,12 +55,11 @@ import { systemCalls } from "./vow.js";
   const stay = () => { if (Atomics.load(common, CLOSED) !== 0) throw OVER_NOW; };
 
   let limit; // how many milliseconds this thread may compute without waiting, if there is a limit
-  let since = null; // since when it does, as far as `tick` knows
+  let since = null; // since when it does; null after it has waited, until this file is asked for anything again
   const tick = () => {
     stay();
-    if (limit === undefined) return;
     since ??= performance.now();
-    if (performance.now() - since > limit) throw new End({ patience: limit });
+    if (limit !== undefined && performance.now() - since > limit) throw new End({ patience: limit });
   };
 
   // ----- Output -----
@@ -155,15 +154,17 @@ import { systemCalls } from "./vow.js";
    */
   function ask(what, args) {
     const from = performance.now();
+    since ??= from;
     Atomics.store(answer, 0, 0);
     post({ ask: what, args });
     while (Atomics.load(answer, 0) === 0) {
       stay();
       Atomics.wait(answer, 0, 0);
     }
-    // What the other thread does is not this one's computing. An operation that waits is a new beginning.
+    // What the other thread does counts for at most 10 ms, as in vow.js. An operation that waits is a new beginning.
     const done = answer[0];
-    if (done === 2 || done === 3 || done === 5) since = null; else if (since !== null) since += performance.now() - from;
+    if (done === 2 || done === 3 || done === 5) since = null; else since += Math.max(0, performance.now() - from - 10);
+    tick();
     return done;
   }
   const word = () => new BigInt64Array(answer.buffer, 8)[0], float = () => new Float64Array(answer.buffer, 8)[0];
@@ -174,8 +175,9 @@ import { systemCalls } from "./vow.js";
     const here = systemCalls({
       memory: buffer, base, origin: m.origin,
       nap: (ms) => {
+        const slept = Atomics.wait(common, CLOSED, 0, ms) === "timed-out";
         since = null;
-        return Atomics.wait(common, CLOSED, 0, ms) === "timed-out";
+        return slept;
       },
     });
     const HERE = new Set([228n, 230n, 318n]); // clocks, waiting and random bytes need nobody else

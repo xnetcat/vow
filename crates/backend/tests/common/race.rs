@@ -323,6 +323,14 @@ impl Module {
         self.start.expect("a start function") as usize - self.imports.len() - 6
     }
 
+    /// The function that makes the memory larger, if the program can: the only one outside of the runtime with `memory.grow`.
+    pub fn grower(&self) -> Option<usize> {
+        let mut all = (0..self.runtime()).filter(|f| self.functions[*f].code.iter().any(|i| i.op == 0x40));
+        let first = all.next();
+        assert!(all.next().is_none(), "two functions make the memory larger");
+        first
+    }
+
     /// How many there are: more in a module that starts threads, and more again with a pool. One is not counted,
     /// which `refreshes` is about.
     fn parts(&self) -> usize {

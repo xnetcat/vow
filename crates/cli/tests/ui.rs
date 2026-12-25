@@ -79,9 +79,13 @@ fn a_page_that_never_ends_does_not_stop_its_tab() {
         let res = build_site(&source, out, more);
         assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
     }
+    let (own, given) = (dir.join("own.js"), dir.join("given"));
+    std::fs::write(&own, "export const patience = 400;\n").unwrap();
+    let res = build_site(&source, &given, &["--script", own.to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
     let wasm = names(&small).into_iter().find(|n| n.ends_with(".wasm")).expect("a module");
     std::fs::copy(small.join(wasm), &module).unwrap();
-    script("endless", &[&site, &module], 120);
+    script("endless", &[&site, &module, &given], 120);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

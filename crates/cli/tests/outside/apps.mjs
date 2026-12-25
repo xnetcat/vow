@@ -1,5 +1,5 @@
 // `node apps.mjs MODULE CASE`: several programs of `tasks.vow` in one process, and what is left when one has ended. See `tasks.rs`.
-import { readFileSync, writeSync } from "node:fs";
+import { readFileSync, readdirSync, writeSync } from "node:fs";
 import net from "node:net";
 import dgram from "node:dgram";
 import { loadVow } from "../../../../web/vow.js";
@@ -25,6 +25,14 @@ async function stopped(from, name, args) {
 }
 
 const cases = {
+  // How many files and sockets the process has open at most.
+  async flood() {
+    let most = 0;
+    const open = () => readdirSync("/dev/fd").length, before = open(), look = setInterval(() => { most = Math.max(most, open() - before); }, 5);
+    const status = await (await load(["flood"])).main();
+    clearInterval(look);
+    say(`${status} ${most > 1000 && most < 1200 ? "bounded" : most}`);
+  },
   server: () => stopped(net, "createServer", ["serve", "0"]),
   datagrams: () => stopped(dgram, "createSocket", ["binds"]),
   async signals() {

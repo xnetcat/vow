@@ -11,7 +11,18 @@ use vow_cli::component::{build, Component};
 fn made(name: &str, text: &str) -> Component {
     let checked = vow_cli::check_program(vow_cli::new_checker(true, false), "p.vow", text);
     assert!(checked.ok(), "{:?}", checked.diags);
-    build(&checked, name, &Options::default()).unwrap_or_else(|d| panic!("{name}: {d:?}"))
+    let c = build(&checked, name, &Options::default()).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+    if let Some(tool) = tool() {
+        same_as_theirs(&tool, name, &c);
+    }
+    c
+}
+
+/// Another tool makes the same component of the module and the `.wit` file, and finds it valid.
+fn same_as_theirs(tool: &Path, name: &str, c: &Component) {
+    let (ours, theirs) = (bare(&c.bytes), bare(&theirs(tool, c, &Dir::new(name))));
+    let differs = ours.iter().zip(&theirs).position(|(a, b)| a != b);
+    assert!(ours == theirs, "{name}: {} and {} bytes, the first that differs is {differs:?}", ours.len(), theirs.len());
 }
 
 /// The tool of Rust that makes components of modules, which the toolchain has beside its own linker.
@@ -109,14 +120,15 @@ fn bare(bytes: &[u8]) -> Vec<u8> {
 /// The same programs as components of `vow` and of the tool of the Bytecode Alliance that Rust has.
 #[test]
 fn components_are_those_of_another_tool() {
-    let Some(tool) = tool() else { return };
     for (name, text) in PROGRAMS {
-        let c = made(name, text);
-        let dir = Dir::new(name);
-        let theirs = theirs(&tool, &c, &dir);
-        let (ours, theirs) = (bare(&c.bytes), bare(&theirs));
-        let differs = ours.iter().zip(&theirs).position(|(a, b)| a != b);
-        assert!(ours == theirs, "{name}: {} and {} bytes, the first that differs is {differs:?}", ours.len(), theirs.len());
+        made(name, text);
+    }
+    // Names that are taken elsewhere: the interface, the world, the memory of the module in an interface, and those of the runtime.
+    let state = "type T : Own { mk(n: i64) }\nextern proc next() -> i64 = \"HOST\" \"next\";\nexport proc begin() -> T { T.mk(next()) }\n\
+                 export fn Memory(ref t: T) -> i64 { match t { mk(n) => n } }\nexport fn cabi_realloc(t: T) -> i64 { match t { mk(n) => n } }\n";
+    for host in ["api", "names", "functions", "begin", "t", "wasi:random/random@0.2.0"] {
+        made("names", &state.replace("HOST", host));
+        made("api", &state.replace("HOST", host));
     }
 }
 
@@ -221,7 +233,6 @@ fn one_function_with_two_names() {
 /// Every word of WIT can be a name in a program.
 #[test]
 fn words_of_wit() {
-    let Some(tool) = tool() else { return };
     // `f64` is a function of Vow already.
     let words =
         "use func u8 u16 u32 u64 s8 s16 s32 s64 f32 char record resource own borrow flags variant enum bool string option result future \
@@ -229,7 +240,6 @@ fn words_of_wit() {
     let text: String =
         words.split_whitespace().map(|w| format!("export fn {w}({}_: i64) -> i64 {{ {0}_ }}\n", w.replace('.', "_"))).collect();
     let c = made("words", &text);
-    theirs(&tool, &c, &Dir::new("words"));
     assert!(c.wit.contains("export %error-context: func("), "{}", c.wit);
 }
 
@@ -254,6 +264,11 @@ fn refusals() {
             "extern proc a() -> i64 = \"some.host\" \"a\";\nextern proc b() -> i64 = \"some_host\" \"b\";\nexport proc f() -> i64 { a() + b() }\n".into(),
             "the hosts \"some.host\" and \"some_host\" are both `some-host`",
         ),
+        (
+            "extern proc a() -> i64 = \"x/y\" \"a\";\nextern proc b() -> i64 = \"x:y\" \"a\";\nexport proc f() -> i64 { a() + b() }\n".into(),
+            "the hosts \"x/y\" and \"x:y\" are both `x-y`",
+        ),
+        ("export fn Memory(n: i64) -> i64 { n }\n".into(), "which is the name that its memory has"),
     ];
     for (text, want) in cases {
         let checked = vow_cli::check_program(vow_cli::new_checker(true, false), "p.vow", &text);

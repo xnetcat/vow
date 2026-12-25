@@ -792,7 +792,7 @@ vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--base PATH] [
   needs `--base /`.
 - The server must give `.wasm` the type `application/wasm`, and may compress all files. For a small page they are about 30 KB together with gzip.
 - A program without the three exports is `E3058`. An `extern proc` that nothing implements is `E3900`; `--script` names a JavaScript module that exports
-  `imports` for them and `effects` for `ui.custom`:
+  `imports` for them, `effects` for `ui.custom` and `patience` ("Programs that never end"):
 
 ```text
 export const effects = { copy: (text) => navigator.clipboard.writeText(text) };
@@ -847,8 +847,10 @@ host has to give it. `--small` works as above.
 - The program sees the directories that the host gives it. A path belongs to the longest name that it begins with. An absolute path is looked for only
   under names that begin with `/`: with `--dir .`, `/etc/hosts` is not `./etc/hosts` as it is for programs in C and Rust. Outside of the directories, the
   error is 13, "permission denied".
-- Which of two errors an operation reports is up to the host: to make a file whose name ends in `/`, where there is a file of that name, is 21 on Linux
-  and 20 in `node:wasi`, which looks for links first.
+- `node:wasi` is no protection against a program that you do not trust, as the documents of Node say. It follows a link in the middle of a path, so
+  `up/secret` is outside of the directory when `up` is a link to `..`: for reading, for writing and for new directories. Bun and wasmtime refuse that.
+- `node:wasi` of Node 22 (seen with 22.24) sometimes ends the process with a segmentation fault, with modules of other compilers, too. Node 24 does not, nor does
+  Node 22 with `--no-turbo-fast-api-calls`.
 - `/dev/stdin`, `/dev/stdout` and `/dev/stderr` are the streams of the program, whatever the directories are.
 - WASI has times of files from 1970 on. A time that seems to be before December 1901 is taken for one after the year 2262, and is the last that an `i64` can say.
 - WASI has no permissions of files: `mode` in `fs.Metadata` is 0, and a file that is created has those that the host chooses.
@@ -989,7 +991,15 @@ export fn both(a: Tally, ref b: Tally) -> Tally { a }
 ## Programs that never end
 
 A page whose program computes for more than ten seconds without coming back is ended: it stays as it is, the tab goes on, and the error, whose name is
-`VowPatience`, is given to `failed` or written to the console. `patience` in the options of `mount` is another limit, in milliseconds.
+`VowPatience`, is given to `failed` or written to the console. `patience` in the options of `mount` is another limit, in milliseconds. For a page of
+`--target web` it stands in the file that `--script` names:
+
+```text
+export const patience = 60000;    // or Infinity
+```
+
+What counts is one call into the program, such as one event, and how long it computes. A function of the page that it calls counts for at most ten
+milliseconds each time, so `confirm()` may wait for the user.
 
 A module that is loaded with `loadVow` is asked to go on for ever, unless it is given a limit. It has to be built for that:
 

@@ -347,6 +347,18 @@ const cases = {
       assert.deepEqual(seen.ended, []);
       await gone();
     }
+    // A loop that spends its time in the host ends too, and one long call of the host is no such loop.
+    const block = (ms) => { for (const from = performance.now(); performance.now() - from < ms;); };
+    const slow = (ms) => load({ patience: 200, imports: { host: {
+      half: { params: ["i64"], result: "f64", fn: () => 0 }, name: { params: ["str", "i64", "bool"], result: "i64", fn: () => 0 },
+      note: { params: ["i64"], result: "unit", fn: () => { block(ms); } },
+    } } });
+    const { app: nagged } = await slow(30);
+    await assert.rejects(nagged.call("nags"), late);
+    const { app: asked } = await slow(500);
+    assert.equal(await asked.call("tell", 1, 1), 0);
+    await asked.stop();
+    await gone();
     const { app, seen } = await load({ patience: 200 });
     // On this thread as before, and what threads of the program do has no limit.
     app.exports.busy();
@@ -356,6 +368,8 @@ const cases = {
     await sleep(500);
     assert.equal(await app.call("plain", 1, 2), 3);
     // A worker that is used again begins anew.
+    await app.call("tells", 1);
+    await sleep(300);
     for (let i = 0; i < 20; i++) await app.call("works", 1);
     assert.deepEqual(seen.ended, []);
     await app.stop();

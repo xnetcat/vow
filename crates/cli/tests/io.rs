@@ -543,15 +543,6 @@ fn compare_files(targets: &[Target], change: impl Fn(Vec<u8>) -> Vec<u8>) {
             let alike = operations[i].0 == "mkdirs" && [g, &&w[..]].iter().all(|r| ["17", "20"].contains(r));
             let error = |r: &str| r.parse::<u32>().is_ok();
             let alike = alike || any_error && error(g) && error(w);
-            // A file that is to be made with a `/` after its name: the system says that this is a directory, and `node:wasi`, which first
-            // looks whether the name is a link, that something is none (`a_host_that_looks_for_links_first`).
-            let (op, a, b) = &operations[i];
-            let made = match *op {
-                "write" | "append" | "new" => a.ends_with(b"/"),
-                "copy" => b.ends_with(b"/"),
-                _ => false,
-            };
-            let alike = alike || made && what == "Wasi" && (*g, &w[..]) == ("20", "21");
             if !alike && g != w {
                 let _ = writeln!(wrong, "operation {i}, `{}`: {g} and not {w}", input.lines().nth(i).unwrap_or("?"));
             }
@@ -571,28 +562,6 @@ fn compare_files(targets: &[Target], change: impl Fn(Vec<u8>) -> Vec<u8>) {
         }
         compare(&got, &format!("{target:?}"), own_errors);
     }
-}
-
-/// `node:wasi` alone, without a program of Vow: to make the file `f/`, where `f` is a file, is "not a directory" (54 in WASI), and Linux says
-/// "is a directory".
-#[test]
-fn a_host_that_looks_for_links_first() {
-    let dir = Dir::new("links-first");
-    std::fs::write(dir.path("f"), "").expect("write");
-    let script = r#"
-        import { WASI } from "node:wasi";
-        import { openSync } from "node:fs";
-        const wasi = new WASI({ version: "preview1", preopens: { ".": "." } }), memory = new WebAssembly.Memory({ initial: 1 });
-        wasi.start({ exports: { memory, _start() {} } });
-        new Uint8Array(memory.buffer).set([102, 47]);
-        const create = 1, rights = 1n << 6n;
-        let error;
-        try { openSync("f/", "w"); } catch (e) { error = e.code; }
-        console.log(wasi.wasiImport.path_open(3, 1, 0, 2, create, rights, 0n, 0, 8), error);"#;
-    let mut node = std::process::Command::new("node");
-    let ran = run(node.args(["--no-warnings", "--input-type=module", "-e", script]).current_dir(&dir.0), b"");
-    let system = if cfg!(target_os = "linux") { "EISDIR" } else { "ENOTDIR" };
-    assert_eq!(ran.text(), format!("54 {system}\n"), "{}", String::from_utf8_lossy(&ran.stderr));
 }
 
 // ----- Lines -----
@@ -766,6 +735,47 @@ fn times_of_files() {
     for target in WITH_WASI {
         let ran = program("crates/cli/tests/outside/files.vow").run::<&str>(target, &[], input.as_bytes(), &dir.0);
         assert_eq!(ran.text(), want, "{target:?}");
+    }
+}
+
+/// Who starts a program can give it streams that do not block: what is written there arrives whole though nobody reads it for a while, and to
+/// wait for input is no error. (A native program gets the system's error 11 where there is no input yet, as one in C does.)
+#[test]
+fn streams_that_do_not_block() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    let text = "import \"std/io.vow\";\nproc main() -> i64 {\n  match io.read_stdin() {\n    error(code) => code,\n    ok(s) => {\n      io.print_str(s);\n      \
+                Str.drop(s);\n      for i in 0..30000 { io.print_i64(i); }\n      0\n    },\n  }\n}\n";
+    let p = source("nonblocking.vow", text);
+    let want = "late\n".to_string() + &(0..30_000).map(|i| format!("{i}\n")).collect::<String>();
+    // As `vow.js` writes by itself, when nobody gives it an `output`.
+    let script = "const { loadVow } = await import(process.argv[1]); const app = await loadVow((await import('node:fs')).readFileSync(process.argv[2])); \
+                  process.exitCode = await app.main();";
+    let mut alone = std::process::Command::new("node");
+    alone.args(["--input-type=module", "-e", script]).arg(root().join("web/vow.js")).arg(p.build(Target::Loaded));
+    let commands =
+        [("native", p.command(Target::Native)), ("plain", p.command(Target::Plain)), ("WASI", p.command(Target::Wasi)), ("vow.js", alone)];
+    for (what, mut command) in commands {
+        let ends = || {
+            let (ours, theirs) = UnixStream::pair().expect("a pair");
+            theirs.set_nonblocking(true).expect("not to block");
+            (ours, std::process::Stdio::from(OwnedFd::from(theirs)))
+        };
+        let ((to, stdin), (mut from, stdout)) = (ends(), ends());
+        let mut to = Some(to);
+        let mut give = || to.take().map(|mut to| to.write_all(b"late\n").unwrap_or_else(|e| panic!("{what}: {e}")));
+        if matches!(what, "native" | "plain") {
+            give();
+        }
+        let mut child = command.stdin(stdin).stdout(stdout).spawn().expect("start");
+        drop(command); // which has their ends, too
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        give();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let mut got = String::new();
+        from.read_to_string(&mut got).expect("read");
+        assert_eq!(wait(&mut child, std::time::Duration::from_secs(60)), Some(0), "{what}: {} bytes", got.len());
+        assert!(got == want, "{what}: {} bytes and not {}", got.len(), want.len());
     }
 }
 

@@ -236,6 +236,8 @@ export proc busy() -> Unit { spawn spin(1); Unit.unit }
 export proc search(n: i64) -> Unit { spin(n) }
 export proc nags() -> Unit { loop (i: i64 = 0) -> Unit { host.note(i); if i < 0 { break(Unit.unit) } else { continue(i64.and(i + 1, 1023)) } } }
 
+export proc tells(n: i64) -> Unit { host.note(n) }
+
 // Computes for a moment and waits for a moment, `n` times.
 export proc works(n: i64) -> i64 {
   loop (k: i64 = 0) -> i64 {

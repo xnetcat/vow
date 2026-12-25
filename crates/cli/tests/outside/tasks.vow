@@ -252,11 +252,14 @@ proc t.connect(port: i64) -> i64 {
 proc t.flood() -> i64 {
   let l = t.listener();
   let port = t.port(net.listener_address(l));
-  let some = loop (some: vec.Vec(io.Handle) = vec.new(io.Handle), k: i64 = 0) -> vec.Vec(
-    io.Handle
-  ) {
-    if k < 1100 { continue(vec.push(io.Handle, some, t.dial(port)), k + 1) } else { break(some) }
-  };
+  loop (k: i64 = 0) -> Unit {
+    if k < 2000 {
+      io.close(t.dial(port));
+      continue(k + 1)
+    } else {
+      break(Unit.unit)
+    }
+  }
   net.set_accept_timeout(l, 200000000);
   io.print_i64(
     loop (n: i64 = 0) -> i64 {
@@ -273,9 +276,6 @@ proc t.flood() -> i64 {
   let h = t.dial(port);
   io.print_i64(t.opened(net.accept(l)));
   io.close(h);
-  vec.drain(io.Handle, some, proc(h: io.Handle) => {
-    io.close(h);
-  });
   net.close_listener(l);
   0
 }
@@ -449,6 +449,15 @@ proc t.ends() -> i64 {
           break(Unit.unit)
         }
       }
+      // Until all of them are taken.
+      loop () -> Unit {
+        if shared.use(i64, i64, i64, here, 0, t.count) < 23 {
+          time.sleep(1000000);
+          continue()
+        } else {
+          break(Unit.unit)
+        }
+      }
       time.sleep(30000000);
       task.stop(s);
       0
@@ -458,6 +467,7 @@ proc t.ends() -> i64 {
         match net.accept_until(l, s) {
           ok(h) => {
             io.close(h);
+            shared.use(i64, i64, i64, here, 1, t.count);
             continue(n + 1)
           },
           error(code) => break(n + 1000 * code),

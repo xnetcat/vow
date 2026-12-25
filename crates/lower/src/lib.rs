@@ -1164,8 +1164,13 @@ impl<'e> Lowerer<'e> {
                 HostParam::RefStr => tys.extend([Ty::I64, Ty::I64]),
             }
         }
-        let id = ImportId(u32::try_from(self.imports.len()).unwrap_or(u32::MAX));
-        self.imports.push(Import { module: module.to_string(), name: name.to_string(), params: tys, ret });
+        // Two externs may stand for one function.
+        let import = Import { module: module.to_string(), name: name.to_string(), params: tys, ret };
+        let at = self.imports.iter().position(|i| *i == import).unwrap_or_else(|| {
+            self.imports.push(import);
+            self.imports.len() - 1
+        });
+        let id = ImportId(u32::try_from(at).unwrap_or(u32::MAX));
         self.import_by_name.insert(e.name.clone(), (id, params.clone()));
         Ok((id, params))
     }

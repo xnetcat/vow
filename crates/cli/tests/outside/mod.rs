@@ -221,7 +221,8 @@ impl Program {
         } else if target == Target::Wasi {
             // The first argument of a host is the name of the program. Without the warning that this part of Node may change.
             let mut c = Command::new("node");
-            c.arg("--no-warnings").arg(root().join("crates/cli/tests/run_wasi.mjs")).arg(built);
+            // And without what makes `node:wasi` of Node 22 end with a segmentation fault now and then: docs/WEB.md, "A module for WASI".
+            c.args(["--no-warnings", "--no-turbo-fast-api-calls"]).arg(root().join("crates/cli/tests/run_wasi.mjs")).arg(built);
             c
         } else if target == Target::Loaded {
             // `VOW_ENGINE`: `bun`, or `deno run -A`.

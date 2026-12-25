@@ -972,8 +972,9 @@ fn a_program_that_never_ends_is_stopped() {
                   assert(took >= 195 && took < 4000, `${{name}} was stopped after ${{took}} ms`);
                   assert.throws(() => app.exports.fine(1), /has stopped/);
                 }}
-                // Only time without a pause counts.
+                // Each call counts for itself, also without a pause between them.
                 const app = await loadVow(bytes, {{ patience: 200 }});
+                for (const from = performance.now(); performance.now() - from < 500;) assert.equal(app.exports.fine(7), 0);
                 for (const from = performance.now(); performance.now() - from < 400; await new Promise((r) => setTimeout(r))) {{
                   for (let i = 0; i < 100; i++) assert.equal(app.exports.fine(i), 0);
                 }}
@@ -981,6 +982,46 @@ fn a_program_that_never_ends_is_stopped() {
             ),
         );
     }
+    let calls = "extern proc ask(n: i64) -> i64 = \"page\" \"ask\";\nproc spin(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == 0 { break(0) } else { continue(i64.or(i * 3, 1)) } } }\n\
+                 proc turns(n: i64, k: i64) -> i64 { loop (i: i64 = k, s: i64 = n) -> i64 { if i < 1 { break(i64.and(s, 1023)) } else { continue(i - 1, i64.xor(s * 31, i)) } } }\n\
+                 export proc asks(n: i64) -> i64 { loop (k: i64 = 0) -> i64 { if k == n { break(turns(k, 1000000)) } else { let a = ask(k); continue(k + 1) } } }\n\
+                 export proc spins() -> i64 { spin(1) }\nexport proc small(n: i64) -> i64 { turns(n, 1000000) }\n";
+    let source_of_calls = dir.join("asks.vow");
+    std::fs::write(&source_of_calls, calls).unwrap();
+    let out = dir.join("asks.wasm");
+    let res = vow(&["build", source_of_calls.to_str().unwrap(), "--target", "wasm", "--stoppable", "-o", out.to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    node(
+        &dir,
+        "asks",
+        &format!(
+            r#"const bytes = readFileSync({out:?});
+            const block = (ms) => {{ for (const from = performance.now(); performance.now() - from < ms;); return 0; }};
+            const load = async (fn) => {{ const app = await loadVow(bytes, {{ patience: 200, imports: {{ page: {{ ask: {{ params: ["i64"], result: "i64", fn: (n) => fn(app, n) }} }} }} }}); return app; }};
+            const late = {{ name: "VowPatience" }};
+            // The user takes a while to answer, and then the program goes on.
+            let app = await load(() => block(500));
+            app.exports.asks(2);
+            await app.call("asks", 1);
+            // What the page calls meanwhile does not count that time either, and adds to the call around it.
+            app = await load((app) => {{ block(300); app.exports.small(1); return 0; }});
+            app.exports.asks(2);
+            // A loop that calls the page ends, whether that takes no time, a moment or a while.
+            for (const ms of [0, 1, 30]) {{
+              app = await load(() => block(ms));
+              const from = performance.now();
+              assert.throws(() => app.exports.asks(-1), late);
+              const took = performance.now() - from;
+              assert(took >= 200 && took < 8000, `${{ms}}: ${{took}}`);
+            }}
+            // So does a loop inside of such a call.
+            app = await load((app) => app.exports.spins());
+            assert.throws(() => app.exports.asks(1), late);
+            // Without `app`, what one turn of the event loop does is one call.
+            app = await load(() => 0);
+            assert.throws(() => app.instance.exports.spins(), late);"#
+        ),
+    );
     let without = build_wasm(&source, &dir, "without");
     node(&dir, "without", &format!("assert(!readFileSync({without:?}).includes('tick'));"));
     for args in ["wasm --small --no-opt", "macos-arm64 --small", "linux-x86_64 --stoppable", "web --stoppable"] {

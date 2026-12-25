@@ -1,12 +1,12 @@
 // A page whose program never comes back from an event is ended: its tab goes on, with what it showed last.
-//   node endless.mjs SITE MODULE DIR
+//   node endless.mjs SITE MODULE GIVEN DIR
 import { Browser, findBrowser } from "./cdp.mjs";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 
-const [, , SITE, MODULE, DIR] = process.argv;
+const [, , SITE, MODULE, GIVEN, DIR] = process.argv;
 if (!findBrowser()) {
   console.error("skipping: no Chromium in the cache of Playwright, and VOW_BROWSER is not set");
   process.exit(0);
@@ -19,7 +19,8 @@ const FILES = new Map([
     mount(document.getElementById("app"), fetch("app.wasm"), { patience: 300, failed });</script>`]],
   ["/own/app.wasm", ["wasm", readFileSync(MODULE)]],
   ...["vow.js", "vow-ui.js"].map((f) => [`/own/${f}`, ["js", web(f)]]),
-  ...readdirSync(SITE).map((f) => [`/built/${f === "index.html" ? "" : f}`, [f.split(".").pop(), readFileSync(join(SITE, f))]]),
+  ...[[SITE, "built"], [GIVEN, "given"]].flatMap(([dir, name]) => readdirSync(dir)
+    .map((f) => [`/${name}/${f === "index.html" ? "" : f}`, [f.split(".").pop(), readFileSync(join(dir, f))]])),
 ]);
 const KINDS = { html: "text/html", js: "text/javascript", css: "text/css", wasm: "application/wasm" };
 const server = createServer((q, r) => {
@@ -50,12 +51,16 @@ async function hang(path) {
   assert.equal(await page.eval("document.querySelector('#count').textContent"), "1");
   return { took, page };
 }
-const [own, built] = await Promise.all([hang("/own/"), hang("/built/")]);
+const [own, built, given] = await Promise.all([hang("/own/"), hang("/built/"), hang("/given/")]);
 assert(own.took >= 290 && own.took < 5000, `${own.took} ms`);
-assert.deepEqual(await own.page.eval("window.error"), ["VowPatience", "the program did not end within 300 milliseconds, and was stopped"]);
+const [name, message] = await own.page.eval("window.error");
+assert.equal(name, "VowPatience");
+assert.match(message, /^the program did not end within 300 milliseconds, and was stopped\. This limit is the option `patience` of `mount`/);
 assert.deepEqual(own.page.errors, []);
 // What a page does by itself: ten seconds, and the error in the console.
 assert(built.took >= 9900 && built.took < 20000, `${built.took} ms`);
-assert.match(`${await built.page.eval("said")}`, /^the program did not end within 10000 milliseconds/);
+assert.match(`${await built.page.eval("said")}`, /^the program did not end within 10000 milliseconds.*`export const patience = \.\.;` in the file of `--script`/);
+// The limit that the file of `--script` sets.
+assert(given.took >= 390 && given.took < 5000, `${given.took} ms`);
 await browser.close();
 server.close();

@@ -37,6 +37,7 @@ const TEXT: i64 = STR_BYTES + 24;
 const NO_ENTRY: i64 = 2;
 const BAD_HANDLE: i64 = 9;
 const DENIED: i64 = 13;
+const NOT_ALLOWED: i64 = 1;
 const NOT_A_DIRECTORY: i64 = 20;
 const IS_A_DIRECTORY: i64 = 21;
 const INVALID: i64 = 22;
@@ -110,13 +111,18 @@ impl Room {
         int(self.0 + 64 + at)
     }
 
+    /// 48 bytes for [`Wasi::wait`], while what is written may be in the rest of the room.
+    fn question(&self, at: i64) -> Expr {
+        int(self.0 + 128 + at)
+    }
+
     /// What [`Wasi::find`] found: the directory, and the address and the length of the rest of the path.
     fn found(&self, i: i64) -> Expr {
         int(self.0 + 32 + 8 * i)
     }
 }
 
-const ROOM: usize = 128;
+const ROOM: usize = 176;
 
 pub(crate) struct Wasi<'a> {
     fns: &'a mut FnTable,
@@ -350,23 +356,65 @@ impl Wasi<'_> {
         call(f, vec![h])
     }
 
-    /// Calls `fd_read` or `fd_write` for one range of bytes.
-    fn transfer(&mut self, b: &mut Steps, name: &str) -> Expr {
+    /// `wasi.wait(file, what) -> 0`, or minus an error: waits until the file can be read (`what` is 1) or written (2). That it does not
+    /// block is a matter of the one who started the program.
+    fn wait(&mut self) -> FuncId {
+        self.func("wasi.wait", 2, Ty::I64, |w, b, _| {
+            const PAUSE: i64 = 5_000_000;
+            let at = |i: i64| w.room.question(i);
+            let out = b.set(call(w.fns.str_with_cap(), vec![int(32)]));
+            let event = add(out.clone(), int(STR_BYTES));
+            b.run(prim(PrimOp::Fill64, vec![at(0), int(6), int(0)]));
+            b.run(store(at(8), b.p(1)));
+            b.run(store(at(16), b.p(0)));
+            let e = w.host("poll_oneoff", vec![at(0), event.clone(), int(1), w.room.out(2)]);
+            let e = b.set(e);
+            let e = b.set(ne0(e.clone(), e, load8(add(event.clone(), int(8))), Ty::I64));
+            // Some hosts wait only for clocks: then a while, instead of asking again and again.
+            let pause = b.branch(|b| {
+                b.run(store(at(8), int(0)));
+                b.run(store(at(16), int(1)));
+                b.run(store(at(24), int(PAUSE)));
+                w.host("poll_oneoff", vec![at(0), event, int(1), w.room.out(2)])
+            });
+            let e = b.set(ne0(e, pause, int(0), Ty::I64));
+            b.run(call(w.fns.str_drop(), vec![out]));
+            w.then(e, int(0))
+        })
+    }
+
+    /// Calls `fd_read` or `fd_write` for one range of bytes, in the function `me` that does it again when it had to wait.
+    fn transfer(&mut self, b: &mut Steps, name: &str, me: FuncId) -> Expr {
+        const AGAIN: i64 = 6;
         let file = self.file(b.p(0));
         let (range, done) = (self.room.out(0), self.room.out(1));
         b.run(store32(range.clone(), b.p(1)));
         b.run(store32(add(range.clone(), int(4)), b.p(2)));
         let e = self.host(name, vec![file, range, int(1), done.clone()]);
         let e = b.set(e);
-        self.then(e, load32(done))
+        let again = b.branch(|b| {
+            let file = self.file(b.p(0));
+            let waited = b.set(call(self.wait(), vec![file, int(if name == "fd_read" { 1 } else { 2 })]));
+            ne0(waited.clone(), waited, call(me, (0..3).map(|i| b.p(i)).collect()), Ty::I64)
+        });
+        let r = self.then(e.clone(), load32(done));
+        word(is(&e, AGAIN), again, r)
+    }
+
+    /// The result `r` of reading or writing. A file that was not opened for that is a bad handle, as on Linux; hosts say that it is not
+    /// allowed, in one way or another.
+    fn by_mode(&mut self, b: &mut Steps, r: Expr) -> Expr {
+        let r = b.set(r);
+        word(either(is(&r, -DENIED), is(&r, -NOT_ALLOWED)), int(-BAD_HANDLE), r)
     }
 
     fn read(&mut self) -> FuncId {
-        self.func("wasi.read", 3, Ty::I64, |w, b, _| {
+        self.func("wasi.read", 3, Ty::I64, |w, b, me| {
             let h = b.p(0);
             let is_text = both(le(int(BLOCKS), h.clone()), lt(load(add(h.clone(), int(FILE - BLOCKS))), int(0)));
             if !w.opens {
-                return w.transfer(b, "fd_read");
+                let r = w.transfer(b, "fd_read", me);
+                return w.by_mode(b, r);
             }
             let from_text = b.branch(|b| {
                 let next = add(h, int(NEXT - BLOCKS));
@@ -379,21 +427,27 @@ impl Wasi<'_> {
                 n
             });
             let from_file = b.branch(|b| {
-                let r = w.transfer(b, "fd_read");
+                let r = w.transfer(b, "fd_read", me);
                 let r = b.set(r);
                 // What a host says of a directory differs: that it is no file, or that it may not be read.
-                let odd = either(is(&r, -BAD_HANDLE), is(&r, -DENIED));
+                let odd = either(is(&r, -BAD_HANDLE), either(is(&r, -DENIED), is(&r, -NOT_ALLOWED)));
                 let file = w.file(b.p(0));
                 let e = w.host("fd_fdstat_get", vec![file, w.room.large(0)]);
                 let directory = both(both(odd, eq(e, int(0))), eq(load8(w.room.large(0)), int(3)));
-                word(directory, int(-IS_A_DIRECTORY), r)
+                {
+                    let other = b.branch(|b| w.by_mode(b, r));
+                    word(directory, int(-IS_A_DIRECTORY), other)
+                }
             });
             word(is_text, from_text, from_file)
         })
     }
 
     fn write(&mut self) -> FuncId {
-        self.func("wasi.write", 3, Ty::I64, |w, b, _| w.transfer(b, "fd_write"))
+        self.func("wasi.write", 3, Ty::I64, |w, b, me| {
+            let r = w.transfer(b, "fd_write", me);
+            w.by_mode(b, r)
+        })
     }
 
     /// `wasi.print(at, n)`: writes to standard output, or ends the program with status 1 as on other systems.
@@ -645,6 +699,16 @@ impl Wasi<'_> {
     }
 
     fn open_file(&mut self) -> FuncId {
+        // Errors of WASI.
+        const NOT_A_DIRECTORY: i64 = 54;
+        const IS_ONE: i64 = 31;
+        // `wasi.bare(p, n)`: the length of the path without the `/` at its end.
+        let bare = self.func("wasi.bare", 2, Ty::I64, |_, b, me| {
+            let (p, n) = (b.p(0), b.p(1));
+            let less = b.set(sub(n.clone(), int(1)));
+            let slash = eq(load8(add(p.clone(), less.clone())), int(i64::from(b'/')));
+            word(lt(int(0), less.clone()), word(slash, call(me, vec![p, less]), n.clone()), n)
+        });
         self.func("wasi.open_file", 2, Ty::I64, |w, b, _| {
             // Flags of Linux.
             const HOW: i64 = 3;
@@ -672,8 +736,19 @@ impl Wasi<'_> {
                 let kind = add(add(flag(CREATE, 1), flag(DIRECTORY, 2)), add(flag(NEW, 4), flag(EMPTY, 8)));
                 let follow = ne0(and(flags.clone(), NO_LINK), int(0), int(1), Ty::I64);
                 let args = vec![dir, follow, at, n, kind, rights.clone(), rights, flag(APPEND, 1), w.room.out(0)];
+                let (dir, at, n) = (args[0].clone(), args[2].clone(), args[3].clone());
                 let e = w.host("path_open", args);
                 let e = b.set(e);
+                // `f/`, where there is a file `f`, cannot be made: Linux says that this is a directory. A host that looks first whether the name
+                // is a link says that something is none, which is right only for what comes before.
+                let last = b.set(word(lt(int(0), n.clone()), load8(sub(add(at.clone(), n.clone()), int(1))), int(0)));
+                let odd = both(is(&e, NOT_A_DIRECTORY), both(is(&last, i64::from(b'/')), eq(flag(CREATE, 1), int(1))));
+                let there = b.branch(|b| {
+                    let n = b.set(call(bare, vec![at.clone(), n]));
+                    let found = w.host("path_filestat_get", vec![dir, int(1), at, n, w.room.large(0)]);
+                    ne0(found, e.clone(), int(IS_ONE), Ty::I64)
+                });
+                let e = b.set(word(odd, there, e.clone()));
                 let file = b.set(load32(w.room.out(0)));
                 let directory = b.branch(|b| {
                     let block = b.set(call(w.fns.str_with_cap(), vec![int(END - FILE)]));

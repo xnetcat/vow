@@ -154,7 +154,7 @@ fn what_the_host_does_is_needed() {
         ("worker", "          stay();\n        },\n        print_i64", "        },\n        print_i64", "a_hundred_programs_leave_no_worker"),
         ("worker", "        tick,\n", "        tick: () => {},\n", "a_busy_thread_is_ended"),
         ("worker", "        tick,\n", "        tick: stay,\n", "patience_in_workers"),
-        ("worker", "        since = null;\n        return Atomics", "        return Atomics", "patience_in_workers"),
+        ("worker", "        since = null;\n        return slept", "        return slept", "patience_in_workers"),
         ("worker", "        limit = m.limit;\n        since = null;\n", "        limit = m.limit;\n", "patience_in_workers"),
         ("vow", "    if (team?.runs()) ", "    if (false) ", "one_main"),
         ("threads", "    take();\n    if (pieces", "    drain();\n    if (pieces", "no_code_of_the_page_inside_the_runtime"),

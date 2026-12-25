@@ -85,8 +85,9 @@
  *
  * Programs that never end. A module of a page, one with threads and one built with `--stoppable` asks now and then whether
  * to go on, while it computes:
- *   patience: ms          an option: how long the program may keep this thread without giving it back, before it is ended
- *                         with an error whose name is "VowPatience". For ever when it is not given; `mount` gives 10000.
+ *   patience: ms          an option: how long one call may compute before the program is ended with an error whose name is "VowPatience".
+ *                         For ever when it is not given; `mount` gives 10000. What the program calls of the host counts for at most 10
+ *                         milliseconds each time, so that it may wait for the user.
  *                         With threads also: how long `app.main()` and each `app.call()` may compute in their workers without waiting for
  *                         another thread, the clock or the outside world. Threads that the program itself starts have no limit.
  * `app.stop()` ends all threads of a program within some milliseconds, also those that compute, in every engine.
@@ -261,7 +262,7 @@ function chosen(where, is, wants) {
 /**
  * Wraps the exports: `ours` is what the module says, `wanted` what the caller declared; `at(address, length)` gives
  * bytes of the memory, and `text(bytes)` a string. `app` stands for this instance in its handles. `state.over` is
- * what ended the program, or null, and `state.end(error)` ends it. The result has two functions for each export:
+ * what ended the program, or null, `state.end(error)` ends it, and `state.within(f)` is `f`, which goes into the program. The result has two functions for each export:
  * `now` calls it here; `later` gives its name and arguments to `state.run`, for the promise of its result.
  */
 function wrapExports({ instance, at, text, ours, wanted, state }) {
@@ -338,10 +339,11 @@ function wrapExports({ instance, at, text, ours, wanted, state }) {
     // Not part of the call: a number that the caller's type does not fit has ended nothing.
     const converted = (r) => (TEXT.has(result) || resultType >= 0 ? r : fromWasm[result](r));
 
+    const whole = state.within((call) => call.value(f(...call.raw())));
     now[name] = (...args) => {
       const call = begin(args);
       let r;
-      try { r = call.value(f(...call.raw())); } catch (error) { throw state.end(error); } finally { call.done(); }
+      try { r = whole(call); } catch (error) { throw state.end(error); } finally { call.done(); }
       return converted(r);
     };
     later.set(name, async (...args) => {
@@ -374,29 +376,63 @@ function nativeEnd(error) {
   throw error;
 }
 
-const impatient = (patience) => Object.assign(new Error(`the program did not end within ${patience} milliseconds, and was stopped`), { name: "VowPatience" });
+const impatient = (patience) => Object.assign(new Error(`the program did not end within ${patience} milliseconds, and was stopped. This limit is the option `
+  + "`patience` of `mount` and `loadVow`; for a page of `vow build --target web`, `export const patience = ..;` in the file of `--script`"), { name: "VowPatience" });
 
 /**
- * The import `vow.tick`, which a module calls every few milliseconds while it computes: throws when this thread has not
- * been back in its event loop for `patience` milliseconds.
+ * Counts how long the program computes, from the outermost call into it on. `within(f)` is `f`, which goes into the program, and `outside(f)` one of
+ * the host's functions that the program calls. Of each call of those, `SHORT` milliseconds count at most: one may wait for the user, and a loop
+ * that calls them has to end as well. `tick` is the import `vow.tick`, which a module calls every few milliseconds while it computes: it throws when
+ * the program has computed for more than `patience` milliseconds.
  */
-function ticking(patience, state) {
-  let since = null;
-  return () => {
+const SHORT = 10;
+function counting(patience, state) {
+  let depth = 0, used = 0, mark = 0, alone = false;
+  const leave = () => { const now = performance.now(); used += now - mark; mark = now; };
+  const enter = () => { const now = performance.now(); used += Math.min(SHORT, now - mark); mark = now; };
+  const begin = () => { used = 0; mark = performance.now(); };
+  const tick = () => {
     if (state.over) throw state.over.error;
     if (patience === undefined) return;
-    if (since === null) {
-      since = performance.now();
-      setTimeout(() => { since = null; });
-    } else if (performance.now() - since > patience) {
-      throw impatient(patience);
+    // Who calls `app.instance.exports` does not say when that begins: then until the event loop runs.
+    if (depth === 0 && !alone) {
+      alone = true;
+      begin();
+      setTimeout(() => { alone = false; });
     }
+    if (used + performance.now() - mark > patience) throw impatient(patience);
+  };
+  if (patience === undefined) return { tick, within: (f) => f, outside: (f) => f };
+  return {
+    tick,
+    within: (f) => (...args) => {
+      if (depth++ === 0) begin(); else enter();
+      try { return f(...args); } finally { leave(); depth--; }
+    },
+    outside: (f) => (...args) => {
+      leave();
+      let result;
+      try { result = f(...args); } finally { enter(); }
+      // A loop that spends its time in here comes to `tick` seldom.
+      if (used > patience && !state.over) throw impatient(patience);
+      return result;
+    },
   };
 }
 
+// Writes all of `bytes` to a stream of the process. A pipe that does not block may take only a part, or nothing for now.
+function writeAll(stream, bytes) {
+  const { writeSync } = process.getBuiltinModule("node:fs");
+  for (let at = 0; at < bytes.length;) {
+    try { at += writeSync(stream, bytes, at); } catch (error) {
+      if (error.code !== "EAGAIN") throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+  }
+}
 // What a program prints, when nobody asked for it.
 const print = (text) => {
-  if (typeof process === "object" && process.getBuiltinModule) process.getBuiltinModule("node:fs").writeSync(1, text);
+  if (typeof process === "object" && process.getBuiltinModule) writeAll(1, new TextEncoder().encode(text));
   else console.log(text.replace(/\n$/, ""));
 };
 
@@ -747,8 +783,10 @@ export async function loadVow(source, options = {}) {
 
   // What ended the program, if anything did; and with threads, those who run it.
   const state = { over: null, end: (error) => { state.over ??= { error }; return error; }, run: async (name, raw) => {
-    try { return instance.exports[name](...raw); } catch (error) { throw state.end(error); }
+    try { return state.within(instance.exports[name])(...raw); } catch (error) { throw state.end(error); }
   } };
+  const { tick, within, outside } = counting(patience, state);
+  state.within = within;
   let instance, team = null, sockets;
   const at = (addr, len) => {
     if (team) return team.at(addr, len);
@@ -765,7 +803,7 @@ export async function loadVow(source, options = {}) {
   const errors = new TextDecoder("utf-8");
   const put = output ?? ((stream, data) => {
     if (stream === 1) stdout(streaming.decode(data, { stream: true }));
-    else if (typeof process === "object" && process.getBuiltinModule) process.getBuiltinModule("node:fs").writeSync(2, data);
+    else if (typeof process === "object" && process.getBuiltinModule) writeAll(2, data);
     else console.error(errors.decode(data, { stream: true }));
   });
 
@@ -784,11 +822,11 @@ export async function loadVow(source, options = {}) {
   // No prototypes: a module or name such as "constructor" or "__proto__" is an ordinary key.
   const env = Object.assign(Object.create(null), {
     vow: {
-      print_i64: (v) => written(() => (output ? output(1, new TextEncoder().encode(`${v}\n`)) : stdout(`${v}\n`))),
-      print_bytes: (addr, len) => written(() => put(1, at(addr >>> 0, len >>> 0).slice())),
+      print_i64: outside((v) => written(() => (output ? output(1, new TextEncoder().encode(`${v}\n`)) : stdout(`${v}\n`)))),
+      print_bytes: outside((addr, len) => written(() => put(1, at(addr >>> 0, len >>> 0).slice()))),
       abort: (code) => { throw new VowAbort(fromWasm.i64(code)); },
-      sys: system,
-      tick: ticking(patience, state),
+      sys: outside(system),
+      tick,
       ...secretWords,
       ...team?.imports,
     },
@@ -810,7 +848,7 @@ export async function loadVow(source, options = {}) {
       }
       return toWasm[result](sig.fn(...args));
     };
-    (env[from] ??= Object.create(null))[name] = f;
+    (env[from] ??= Object.create(null))[name] = outside(f);
     functions.push({ module: from, name, f });
   }
 
