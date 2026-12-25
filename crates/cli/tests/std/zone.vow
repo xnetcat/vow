@@ -1,0 +1,121 @@
+// `std/zone.vow`: rules, the table in the compiler, files that are no zones, and hours that come twice or never.
+// `ci/data_test.py zone` compares all zones of the system with Python.
+import "std/zone.vow";
+import "std/encoding.vow";
+
+fn local_is(l: zone.Local, kind: i64, a: i64, b: i64) -> Bool {
+  match l {
+    one(m) => kind == 1 && m.seconds == a,
+    twice(first, second) => kind == 2 && first.seconds == a && second.seconds == b,
+    skipped(before, after) => kind == 3 && before.seconds == a && after.seconds == b,
+  }
+}
+
+proc test.a_day_with_23_hours() -> Bool {
+  match zone.of_today("Europe/Berlin") {
+    ok(z) => {
+      let spring = calendar.Date.date(2026, 3, 29);
+      let autumn = calendar.Date.date(2026, 10, 25);
+      let good = local_is(zone.at(z, spring, 1, 59, 59), 1, 1774745999, 0)
+        && local_is(zone.at(z, spring, 2, 30, 0), 3, 1774747800, 1774744200)
+        && local_is(zone.at(z, spring, 3, 0, 0), 1, 1774746000, 0)
+        && local_is(zone.at(z, autumn, 2, 30, 0), 2, 1792888200, 1792891800)
+        && local_is(zone.at(z, autumn, 3, 0, 0), 1, 1792893600, 0)
+        && zone.pick(zone.at(z, spring, 2, 30, 0)).offset == 120
+        && option.or(zone.next_change(z, 1774746000), 0) == 1792890000;
+      let name = zone.label(z, zone.kind_at(z, 1774746000));
+      let good = good && Str.eq(name, "CEST") && 0 < z.since && z.since < 1000000000;
+      Str.drop(name);
+      zone.free(z);
+      good
+    },
+    _ => false,
+  }
+}
+
+proc offset(ref rule: Str, t: i64) -> i64 {
+  match zone.posix(rule) {
+    ok(z) => {
+      let r = zone.kind_at(z, t).offset;
+      zone.free(z);
+      r
+    },
+    _ => -1,
+  }
+}
+
+proc test.rules() -> Bool {
+  // Summer in the south, a whole year of summer time, winter as the time that is changed to, and half hours.
+  offset("AEST-10AEDT,M10.1.0,M4.1.0/3", 1767225600) == 39600
+    && offset("AEST-10AEDT,M10.1.0,M4.1.0/3", 1782864000) == 36000
+    && offset("XXX3EDT4,0/0,J365/23", 1767225599) == -14400
+    && offset("XXX3EDT4,0/0,J365/23", 1767236400) == -14400
+    && offset("IST-1GMT0,M10.5.0,M3.5.0/1", 1767225600) == 0
+    && offset("<+1030>-10:30<+11>-11,M10.1.0,M4.1.0", 1782864000) == 37800
+    && offset("EST5EDT", 1782864000) == -14400 && offset("UTC0", 0) == 0 && offset("ABC", 0) == -1
+    && offset("", 0) == -1 && offset("CET-1CEST,M3.5.0", 0) == -1
+}
+
+proc refuses(ref hex: Str) -> Bool {
+  match encoding.unhex(hex) {
+    ok(s) => {
+      let r = match zone.of_file(s, "x") {
+        broken => true,
+        ok(z) => {
+          zone.free(z);
+          false
+        },
+        missing => false,
+      };
+      Str.drop(s);
+      r
+    },
+    bad(_) => false,
+  }
+}
+
+proc test.what_is_no_zone() -> Bool {
+  // A version 1 file with one kind is one; without the kind, with a change to a kind that is not there, or cut off it is not.
+  let head = "545a6966000000000000000000000000000000000000000000000000000000";
+  let good = $"{head}00000000000000000100000004000000000000555443";
+  let one = $"{good}00";
+  let none = $"{head}00000000000000000000000004555443000000000000";
+  let to = $"{head}00000001000000010000000400000001050000000000555443";
+  let far = $"{to}00";
+  let huge = $"{head}7fffffff7fffffff7fffffff000000000000555443";
+  let r = !refuses(one) && refuses(good) && refuses(none) && refuses(far) && refuses(huge)
+    && refuses("") && refuses("545a6966") && refuses(head);
+  Str.drop(head);
+  Str.drop(good);
+  Str.drop(one);
+  Str.drop(none);
+  Str.drop(to);
+  Str.drop(far);
+  Str.drop(huge);
+  r
+}
+
+proc is_missing(ref name: Str) -> Bool {
+  match zone.open(name) {
+    missing => true,
+    broken => false,
+    ok(z) => {
+      zone.free(z);
+      false
+    },
+  }
+}
+
+proc test.names_do_not_leave_the_directory() -> Bool {
+  is_missing("../../../etc/localtime") && is_missing("/etc/localtime") && is_missing("")
+    && is_missing("Europe/") && is_missing("Europe//Berlin") && is_missing("Europe/../UTC")
+    && is_missing("Europe/Berlin\0x") && is_missing("Nowhere/Land") && !is_missing("UTC")
+    && !is_missing("Etc/GMT+5") && !is_missing("America/Argentina/Buenos_Aires")
+}
+
+proc test.this_machine_has_one() -> Bool {
+  let z = zone.local();
+  let m = zone.moment(z, 0, 0);
+  zone.free(z);
+  -1440 < m.offset && m.offset < 1440
+}

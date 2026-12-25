@@ -1,0 +1,835 @@
+// Dates and times in the forms that people and programs write: patterns such as `%d.%m.%Y %H:%M`, weeks, and spans of time.
+// `import "std/dates.vow";`
+//
+//   dates.format(m, "%A, %-d %B %Y, %H:%M")                  // Saturday, 31 January 2026, 23:59
+//   dates.format_in(z, m, "%H:%M %Z")                        // 23:59 CET, in the zone `z` of `std/zone.vow`
+//   dates.parse("31.01.2026 23:59", "%d.%m.%Y %H:%M", 0)     // `ok(m)`, or `wrong(at)`
+//   dates.add(m, dates.Span.span(1, 0, 0, 0))                // a month later
+//
+// A pattern is a text in which `%` and a letter stand for a part, as in C, Python and `date`:
+//
+//   %Y 2026   %y 26   %m 01   %B January   %b Jan   %d 31   %e " 1"   %j 031 (day of the year)
+//   %H 23   %I 11   %p PM   %M 59   %S 58   %f 250000 (six digits; %3f and %9f: so many)   %s seconds since 1970
+//   %A Saturday   %a Sat   %u 6 (1 is Monday)   %w 6 (0 is Sunday)   %G %V year and number of the week by ISO 8601
+//   %U %W number of the week, which begins on Sunday or Monday (only written)
+//   %z +0100   %:z +01:00   %Z CET   %F %Y-%m-%d   %T %H:%M:%S   %R %H:%M   %D %m/%d/%y   %n %t %%
+//
+// `%-d` leaves out zeros in front, and `%_d` has spaces for them. What is no part, such as `%Q`, stays as it is.
+// Names are English.
+//
+// Tested against `strftime`, `strptime` and `isocalendar` of Python.
+
+import "std/calendar.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/time.vow";
+import "std/zone.vow";
+
+// ----- Names -----
+
+// `January` for 1.
+fn dates.month_name(month: i64) -> Str {
+  match month {
+    1 => "January",
+    2 => "February",
+    3 => "March",
+    4 => "April",
+    5 => "May",
+    6 => "June",
+    7 => "July",
+    8 => "August",
+    9 => "September",
+    10 => "October",
+    11 => "November",
+    12 => "December",
+    _ => "",
+  }
+}
+
+// `Sunday` for 0.
+fn dates.day_name(weekday: i64) -> Str {
+  match weekday {
+    0 => "Sunday",
+    1 => "Monday",
+    2 => "Tuesday",
+    3 => "Wednesday",
+    4 => "Thursday",
+    5 => "Friday",
+    6 => "Saturday",
+    _ => "",
+  }
+}
+
+// ----- Weeks -----
+
+// The day of the year, from 1 on.
+fn dates.day_of_year(d: calendar.Date) -> i64 {
+  calendar.day(d) - calendar.day(calendar.Date.date(d.year, 1, 1)) + 1
+}
+
+// A week by ISO 8601: it begins on Monday, and the first one of a year is that with its first Thursday, so that `year` can
+// be the one before or after that of the date. `weekday`: 1 is Monday, 7 is Sunday.
+type dates.Week { week(year: i64, week: i64, weekday: i64) }
+
+// The week of a day, which is counted from 1970.
+fn dates.week(day: i64) -> dates.Week {
+  let weekday = calendar.weekday(day + 6) + 1;
+  let year = calendar.date_of(day - weekday + 4).year;
+  let first = calendar.day(calendar.Date.date(year, 1, 1));
+  dates.Week.week(year, time.floor_div(day - weekday + 4 - first, 7) + 1, weekday)
+}
+
+// The day of a week. A week or a weekday outside of its bounds counts on.
+fn dates.day_of_week(w: dates.Week) -> i64 {
+  let fourth = calendar.day(calendar.Date.date(w.year, 1, 4));
+  fourth - calendar.weekday(fourth + 6) + (w.week - 1) * 7 + w.weekday - 1
+}
+
+// How many weeks a year has by ISO 8601: 52 or 53.
+fn dates.weeks_in(year: i64) -> i64 {
+  dates.week(calendar.day(calendar.Date.date(year, 12, 28))).week
+}
+
+// ----- Writing -----
+
+fn dates.fill(out: Str, b: i64, n: i64) -> Str decreases n {
+  if 0 < n { dates.fill(text.push_byte(out, b), b, n - 1) } else { out }
+}
+
+// `n` with at least `width` digits. `flag`: `-` for no more than it has, `_` for spaces instead of zeros.
+fn dates.put(out: Str, n: i64, width: i64, flag: i64) -> Str {
+  if flag == '-' {
+    std.push_i64(out, n)
+  } else {
+    let s = Str.from_i64(if n < 0 { -n } else { n });
+    let out = if n < 0 { Str.push(out, '-') } else { out };
+    let out = dates.fill(out, if flag == '_' { ' ' } else { '0' }, width - Str.len(s));
+    std.append(out, s)
+  }
+}
+
+fn dates.put_offset(out: Str, minutes: i64, colon: Bool) -> Str {
+  let away = if minutes < 0 { -minutes } else { minutes };
+  let out = Str.push(out, if minutes < 0 { '-' } else { '+' });
+  let out = dates.put(out, i64.div(away, 60), 2, 0);
+  dates.put(if colon { Str.push(out, ':') } else { out }, i64.rem(away, 60), 2, 0)
+}
+
+fn dates.put_start(out: Str, s: Str, n: i64) -> Str { std.append(out, text.truncate(s, n)) }
+
+fn dates.power(n: i64) -> i64 decreases n { if 0 < n { 10 * dates.power(n - 1) } else { 1 } }
+
+fn dates.put_clock(out: Str, c: time.Civil, seconds: Bool) -> Str {
+  let out = dates.put(Str.push(dates.put(out, c.hour, 2, 0), ':'), c.minute, 2, 0);
+  if seconds { dates.put(Str.push(out, ':'), c.second, 2, 0) } else { out }
+}
+
+// One part of a pattern. `places`: the digits of `%3f`. `label`: the name of the zone, if it has one.
+fn dates.put_part(
+  out: Str, m: calendar.Moment, c: time.Civil, code: i64, flag: i64, places: i64, ref label: Str
+) -> Str {
+  let d = calendar.Date.date(c.year, c.month, c.day);
+  let day = calendar.day(d);
+  match code {
+    'Y' => dates.put(out, c.year, 4, flag),
+    'y' => dates.put(out, c.year - 100 * time.floor_div(c.year, 100), 2, flag),
+    'm' => dates.put(out, c.month, 2, flag),
+    'B' => std.append(out, dates.month_name(c.month)),
+    'b' => dates.put_start(out, dates.month_name(c.month), 3),
+    'h' => dates.put_start(out, dates.month_name(c.month), 3),
+    'd' => dates.put(out, c.day, 2, flag),
+    'e' => dates.put(out, c.day, 2, if flag == 0 { '_' } else { flag }),
+    'j' => dates.put(out, dates.day_of_year(d), 3, flag),
+    'H' => dates.put(out, c.hour, 2, flag),
+    'I' => dates.put(out, i64.rem(c.hour + 11, 12) + 1, 2, flag),
+    'p' => Str.concat(out, if c.hour < 12 { "AM" } else { "PM" }),
+    'M' => dates.put(out, c.minute, 2, flag),
+    'S' => dates.put(out, c.second, 2, flag),
+    'f' => {
+      let n = if places < 1 { 6 } else if 9 < places { 9 } else { places };
+      let unit = dates.power(9 - n);
+      dates.put(out, if 0 < unit { i64.div(c.nanosecond, unit) } else { 0 }, n, 0)
+    },
+    's' => std.push_i64(out, m.seconds),
+    'A' => std.append(out, dates.day_name(c.weekday)),
+    'a' => dates.put_start(out, dates.day_name(c.weekday), 3),
+    'u' => std.push_i64(out, if c.weekday == 0 { 7 } else { c.weekday }),
+    'w' => std.push_i64(out, c.weekday),
+    'G' => dates.put(out, dates.week(day).year, 4, flag),
+    'V' => dates.put(out, dates.week(day).week, 2, flag),
+    'U' => dates.put(out, time.floor_div(dates.day_of_year(d) + 6 - c.weekday, 7), 2, flag),
+    'W' => dates.put(
+      out, time.floor_div(dates.day_of_year(d) + 6 - calendar.weekday(day + 6), 7), 2, flag
+    ),
+    'z' => dates.put_offset(out, m.offset, flag == ':'),
+    'Z' => if 0 < Str.len(label) {
+      Str.concat(out, label)
+    } else {
+      if m.offset == 0 { Str.concat(out, "UTC") } else { dates.put_offset(out, m.offset, true) }
+    },
+    'F' => calendar.push_date(out, d),
+    'T' => dates.put_clock(out, c, true),
+    'R' => dates.put_clock(out, c, false),
+    'D' => {
+      let out = Str.push(dates.put(out, c.month, 2, 0), '/');
+      let out = Str.push(dates.put(out, c.day, 2, 0), '/');
+      dates.put(out, c.year - 100 * time.floor_div(c.year, 100), 2, 0)
+    },
+    'n' => Str.push(out, '\n'),
+    't' => Str.push(out, '\t'),
+    '%' => Str.push(out, '%'),
+    _ => out,
+  }
+}
+
+fn dates.is_part(code: i64) -> Bool {
+  0 < code && option.is_some(text.find_byte("YymBbhdejHIpMSfsAauwGVUWzZFTRDnt%", code, 0))
+}
+
+// The part of a pattern at a `%`: its letter, the flag `-`, `_`, `0` or `:`, the digits and where the next one begins. The letter is 0 if it is none.
+type dates.Part { part(code: i64, flag: i64, places: i64, end: i64) }
+
+fn dates.part_at(ref pattern: Str, i: i64) -> dates.Part {
+  let b = text.byte_at(pattern, i + 1);
+  let flag = if b == '-' || b == '_' || b == '0' || b == ':' { b } else { 0 };
+  let j = if flag == 0 { i + 1 } else { i + 2 };
+  let n = text.byte_at(pattern, j);
+  let places = if '1' <= n && n <= '9' && flag == 0 { n - 48 } else { 0 };
+  let j = if places == 0 { j } else { j + 1 };
+  let code = text.byte_at(pattern, j);
+  let good = dates.is_part(code) && (places == 0 || code == 'f') && (flag != ':' || code == 'z');
+  dates.Part.part(if good { code } else { 0 }, flag, places, j + 1)
+}
+
+fn dates.write(
+  out: Str, m: calendar.Moment, c: time.Civil, ref pattern: Str, ref label: Str, i: i64
+) -> Str
+  where 0 <= i decreases Str.len(pattern) - i {
+  if i < Str.len(pattern) {
+    let b = pattern[i];
+    let part(code, flag, places, end) = dates.part_at(pattern, i);
+    if b == '%' && code != 0 && i < end && end <= Str.len(pattern) {
+      let out = dates.put_part(out, m, c, code, flag, places, label);
+      dates.write(out, m, c, pattern, label, end)
+    } else {
+      dates.write(Str.push(out, b), m, c, pattern, label, i + 1)
+    }
+  } else {
+    out
+  }
+}
+
+// `out` and the moment as `pattern` says, with the date and the time at its own offset.
+fn dates.push(out: Str, m: calendar.Moment, ref pattern: Str) -> Str {
+  dates.write(out, m, calendar.shown(m), pattern, "", 0)
+}
+
+fn dates.format(m: calendar.Moment, ref pattern: Str) -> Str { dates.push("", m, pattern) }
+
+// The moment as the clocks of a zone show it; `%Z` is the name of what holds there, such as `CEST`.
+fn dates.format_in(ref z: zone.Zone, m: calendar.Moment, ref pattern: Str) -> Str {
+  let label = zone.label(z, zone.kind_at(z, m.seconds));
+  let m = zone.told(z, m);
+  let r = dates.write("", m, calendar.shown(m), pattern, label, 0);
+  let _ = Str.drop(label);
+  r
+}
+
+// A date alone, with 00:00 UTC.
+fn dates.format_date(d: calendar.Date, ref pattern: Str) -> Str {
+  dates.format(calendar.at(d, 0, 0, 0, 0), pattern)
+}
+
+// ----- Reading -----
+
+type dates.Parsed {
+  ok(moment: calendar.Moment),
+  // The text does not fit the pattern at the byte `at`, or, at its end, there is no such day or time.
+  wrong(at: i64),
+}
+
+// What was read so far, or -1 for each: 0 year, 1 month, 2 day, 3 hour, 4 minute, 5 second, 6 nanosecond, 7 offset in minutes and a day, 8 whether it
+// is after noon, 9 day of the year, 10 weekday from Sunday on, 11 whether 12 has seconds since 1970, 13 year and 14 number of the week, 15 hour from 1 to
+// 12.
+// `next`: where to go on; below 0 if the text does not fit.
+type dates.Step : Own { step(a: Array(i64, 16), next: i64) }
+
+fn dates.store(a: Array(i64, 16), i: i64, x: i64, next: i64) -> dates.Step where 0 <= i, i < 16 {
+  dates.Step.step(Array.set(a, i, x), next)
+}
+
+fn dates.stop(a: Array(i64, 16)) -> dates.Step { dates.Step.step(a, -1) }
+
+// A number of up to `most` digits from `lo` to `hi`, stored at `slot`.
+fn dates.take(
+  a: Array(i64, 16), ref s: Str, i: i64, most: i64, lo: i64, hi: i64, slot: i64
+) -> dates.Step
+  where 0 <= slot, slot < 16 {
+  let number(x, end) = zone.number(s, i, most, -1);
+  if lo <= x && x <= hi { dates.store(a, slot, x, end) } else { dates.stop(a) }
+}
+
+// Four digits, for a year.
+fn dates.take_year(a: Array(i64, 16), ref s: Str, i: i64, slot: i64) -> dates.Step
+  where 0 <= slot, slot < 16 {
+  let x = calendar.digits(s, i, 4, 0);
+  if x < 0 { dates.stop(a) } else { dates.store(a, slot, x, i + 4) }
+}
+
+// Whether `name` stands in `s` at `i`, in letters of any case, for the bytes from `k` to `n`.
+fn dates.says(ref s: Str, i: i64, ref name: Str, k: i64, n: i64) -> Bool
+  where 0 <= k decreases n - k {
+  if k < n {
+    text.lower_byte(text.byte_at(s, i + k)) == text.lower_byte(text.byte_at(name, k))
+      && dates.says(s, i, name, k + 1, n)
+  } else {
+    true
+  }
+}
+
+// The month from `k` on, or the weekday, whose whole name or its first three letters stand at `i`: `end` is below 0 if none does.
+fn dates.name_at(ref s: Str, i: i64, months: Bool, k: i64) -> zone.Number
+  where 0 <= k decreases 13 - k {
+  if k < 13 {
+    let name = if months { dates.month_name(k) } else { dates.day_name(k) };
+    let n = Str.len(name);
+    let whole = 0 < n && dates.says(s, i, name, 0, n);
+    let short = 0 < n && dates.says(s, i, name, 0, 3);
+    let _ = Str.drop(name);
+    if whole {
+      zone.Number.number(k, i + n)
+    } else if short {
+      zone.Number.number(k, i + 3)
+    } else {
+      dates.name_at(s, i, months, k + 1)
+    }
+  } else {
+    zone.Number.number(-1, -1)
+  }
+}
+
+fn dates.take_name(a: Array(i64, 16), ref s: Str, i: i64, months: Bool) -> dates.Step {
+  let number(k, end) = dates.name_at(s, i, months, 0);
+  if k < 0 { dates.stop(a) } else { dates.store(a, if months { 1 } else { 10 }, k, end) }
+}
+
+// `Z`, `+01`, `+0100` or `+01:00`.
+fn dates.take_offset(a: Array(i64, 16), ref s: Str, i: i64) -> dates.Step {
+  let b = text.byte_at(s, i);
+  if b == 'Z' || b == 'z' {
+    dates.store(a, 7, 1440, i + 1)
+  } else {
+    let hours = calendar.digits(s, i + 1, 2, 0);
+    let j = if text.byte_at(s, i + 3) == ':' { i + 4 } else { i + 3 };
+    let minutes = calendar.digits(s, j, 2, 0);
+    let away = hours * 60 + (if minutes < 0 { 0 } else { minutes });
+    let end = if minutes < 0 { i + 3 } else { j + 2 };
+    if (b != '+' && b != '-') || hours < 0 || 23 < hours || 59 < minutes {
+      dates.stop(a)
+    } else {
+      dates.store(a, 7, 1440 + (if b == '-' { -away } else { away }), end)
+    }
+  }
+}
+
+fn dates.take_zone(a: Array(i64, 16), ref s: Str, i: i64) -> dates.Step {
+  if dates.says(s, i, "UTC", 0, 3) || dates.says(s, i, "GMT", 0, 3) {
+    dates.store(a, 7, 1440, i + 3)
+  } else {
+    dates.take_offset(a, s, i)
+  }
+}
+
+fn dates.take_fraction(a: Array(i64, 16), ref s: Str, i: i64) -> dates.Step {
+  let number(x, end) = zone.number(s, i, 9, -1);
+  if x < 0 { dates.stop(a) } else { dates.store(a, 6, x * dates.power(9 - (end - i)), end) }
+}
+
+fn dates.take_seconds(a: Array(i64, 16), ref s: Str, i: i64) -> dates.Step {
+  let minus = text.byte_at(s, i) == '-';
+  let number(x, end) = zone.number(s, if minus { i + 1 } else { i }, 18, -1);
+  if x < 0 {
+    dates.stop(a)
+  } else {
+    dates.store(Array.set(a, 11, 1), 12, if minus { -x } else { x }, end)
+  }
+}
+
+fn dates.take_half(a: Array(i64, 16), ref s: Str, i: i64) -> dates.Step {
+  if dates.says(s, i, "AM", 0, 2) {
+    dates.store(a, 8, 0, i + 2)
+  } else if dates.says(s, i, "PM", 0, 2) {
+    dates.store(a, 8, 1, i + 2)
+  } else {
+    dates.stop(a)
+  }
+}
+
+fn dates.take_part(a: Array(i64, 16), ref s: Str, i: i64, code: i64) -> dates.Step {
+  match code {
+    'Y' => dates.take_year(a, s, i, 0),
+    'y' => {
+      let x = calendar.digits(s, i, 2, 0);
+      if x < 0 {
+        dates.stop(a)
+      } else {
+        dates.store(a, 0, x + (if x < 69 { 2000 } else { 1900 }), i + 2)
+      }
+    },
+    'm' => dates.take(a, s, i, 2, 1, 12, 1),
+    'B' => dates.take_name(a, s, i, true),
+    'b' => dates.take_name(a, s, i, true),
+    'h' => dates.take_name(a, s, i, true),
+    'd' => dates.take(a, s, i, 2, 1, 31, 2),
+    'e' => dates.take(a, s, text.skip(s, i, false), 2, 1, 31, 2),
+    'j' => dates.take(a, s, i, 3, 1, 366, 9),
+    'H' => dates.take(a, s, i, 2, 0, 23, 3),
+    'I' => dates.take(a, s, i, 2, 1, 12, 15),
+    'p' => dates.take_half(a, s, i),
+    'M' => dates.take(a, s, i, 2, 0, 59, 4),
+    'S' => dates.take(a, s, i, 2, 0, 59, 5),
+    'f' => dates.take_fraction(a, s, i),
+    's' => dates.take_seconds(a, s, i),
+    'A' => dates.take_name(a, s, i, false),
+    'a' => dates.take_name(a, s, i, false),
+    'u' => {
+      let x = calendar.digits(s, i, 1, 0);
+      if 1 <= x && x <= 7 {
+        dates.store(a, 10, if x == 7 { 0 } else { x }, i + 1)
+      } else {
+        dates.stop(a)
+      }
+    },
+    'w' => dates.take(a, s, i, 1, 0, 6, 10),
+    'G' => dates.take_year(a, s, i, 13),
+    'V' => dates.take(a, s, i, 2, 1, 53, 14),
+    'z' => dates.take_offset(a, s, i),
+    'Z' => dates.take_zone(a, s, i),
+    'n' => dates.Step.step(a, text.skip(s, i, false)),
+    't' => dates.Step.step(a, text.skip(s, i, false)),
+    '%' => if text.byte_at(s, i) == '%' { dates.Step.step(a, i + 1) } else { dates.stop(a) },
+    _ => dates.stop(a),
+  }
+}
+
+// What `%F`, `%T`, `%R` and `%D` are short for; "" for the others.
+fn dates.long(code: i64) -> Str {
+  match code {
+    'F' => "%Y-%m-%d",
+    'T' => "%H:%M:%S",
+    'R' => "%H:%M",
+    'D' => "%m/%d/%y",
+    _ => "",
+  }
+}
+
+// The pattern from `k` on without short forms.
+fn dates.spelled(out: Str, ref pattern: Str, k: i64) -> Str
+  where 0 <= k decreases Str.len(pattern) - k {
+  if k < Str.len(pattern) {
+    let part(code, _, _, end) = dates.part_at(pattern, k);
+    if pattern[k] == '%' && code != 0 && k < end && end <= Str.len(pattern) {
+      let long = dates.long(code);
+      let out = if Str.len(long) == 0 {
+        text.append_range(out, pattern, k, end)
+      } else {
+        Str.concat(out, long)
+      };
+      let _ = Str.drop(long);
+      dates.spelled(out, pattern, end)
+    } else {
+      dates.spelled(Str.push(out, pattern[k]), pattern, k + 1)
+    }
+  } else {
+    out
+  }
+}
+
+// Reads `s` from `i` on by the pattern from `k` on. A step that failed is told as -1 less the place in the text.
+fn dates.scan(a: Array(i64, 16), ref s: Str, i: i64, ref pattern: Str, k: i64) -> dates.Step
+  where 0 <= k decreases Str.len(pattern) - k {
+  if k < Str.len(pattern) {
+    let b = pattern[k];
+    let part(code, _, _, end) = dates.part_at(pattern, k);
+    if b == '%' && code != 0 && k < end && end <= Str.len(pattern) {
+      let step(a, next) = dates.take_part(a, s, i, code);
+      if next < 0 { dates.Step.step(a, -1 - i) } else { dates.scan(a, s, next, pattern, end) }
+    } else if text.is_space(b) {
+      // Of several spaces in the pattern the first one takes all.
+      if text.is_space(text.byte_at(s, i))
+        || (0 < k && text.is_space(text.byte_at(pattern, k - 1))) {
+        dates.scan(a, s, text.skip(s, i, false), pattern, k + 1)
+      } else {
+        dates.Step.step(a, -1 - i)
+      }
+    } else {
+      if text.byte_at(s, i) == b {
+        dates.scan(a, s, i + 1, pattern, k + 1)
+      } else {
+        dates.Step.step(a, -1 - i)
+      }
+    }
+  } else {
+    dates.Step.step(a, i)
+  }
+}
+
+fn dates.or(x: i64, other: i64) -> i64 { if x < 0 { other } else { x } }
+
+// What the clock shows by the parts that were read: the day, the second of it, and the rest as in `calendar.Moment`. `offset` is 10000 if there was
+// none. `none` if parts contradict each other.
+type dates.Shown { shown(day: i64, second: i64, nanosecond: i64, offset: i64) }
+
+fn dates.gathered(ref a: Array(i64, 16)) -> option.Option(dates.Shown) {
+  let nanosecond = dates.or(a[6], 0);
+  let offset = if a[7] < 0 { 10000 } else { a[7] - 1440 };
+  if a[11] == 1 {
+    let day = time.floor_div(a[12], 86400);
+    let x = dates.Shown.shown(day, a[12] - day * 86400, nanosecond, 0);
+    option.Option.some(x)
+  } else {
+    // A year without a month is told by the day of the year, a year of weeks by a week.
+    let year = dates.or(a[0], 1970);
+    let d = calendar.Date.date(year, dates.or(a[1], 1), dates.or(a[2], 1));
+    let by_week = 0 <= a[14] && a[1] < 0 && a[2] < 0;
+    let week = dates.Week.week(
+      dates.or(a[13], year), dates.or(a[14], 1), if a[10] < 1 { a[10] + 7 } else { a[10] }
+    );
+    let week = if a[10] < 0 { dates.Week.week(week.year, week.week, 1) } else { week };
+    let day = if by_week {
+      dates.day_of_week(week)
+    } else if 0 <= a[9] {
+      calendar.day(calendar.Date.date(year, 1, a[9]))
+    } else {
+      calendar.day(d)
+    };
+    let shown = calendar.date_of(day);
+    let real = if by_week {
+      week.week <= dates.weeks_in(week.year)
+    } else if 0 <= a[9] {
+      shown.year == year && (a[1] < 0 || a[1] == shown.month) && (a[2] < 0 || a[2] == shown.day)
+    } else {
+      calendar.is_date(d)
+    };
+    let same_day = a[10] < 0 || a[10] == calendar.weekday(day);
+    let half = if a[8] == 1 { 12 } else { 0 };
+    let hour = if 0 <= a[15] { i64.rem(a[15], 12) + half } else { dates.or(a[3], 0) };
+    let second = hour * 3600 + dates.or(a[4], 0) * 60 + dates.or(a[5], 0);
+    if real && same_day {
+      option.Option.some(dates.Shown.shown(day, second, nanosecond, offset))
+    } else {
+      option.Option.none()
+    }
+  }
+}
+
+type dates.Scanned { ok(shown: dates.Shown), wrong(at: i64) }
+
+fn dates.scanned(ref s: Str, ref pattern: Str) -> dates.Scanned {
+  let p = dates.spelled("", pattern, 0);
+  let step(a, end) = dates.scan(Array.new(16, -1), s, 0, p, 0);
+  let r = dates.gathered(a);
+  let _ = Array.drop(a);
+  let _ = Str.drop(p);
+  if end < 0 {
+    dates.Scanned.wrong(-1 - end)
+  } else if end < Str.len(s) {
+    dates.Scanned.wrong(end)
+  } else {
+    match r {
+      some(x) => dates.Scanned.ok(x),
+      none => dates.Scanned.wrong(Str.len(s)),
+    }
+  }
+}
+
+// The moment that all of `s` tells by the pattern. `offset`: how many minutes east of UTC the text is meant if it does not say it. White
+// space in the pattern stands for one or more of any kind; names may be short or whole, and in letters of any case. Parts
+// that are missing are those of 1 January 1970, 00:00. A date that does not exist, such as 30 February, and a weekday that is not that of the date are
+// wrong.
+fn dates.parse(ref s: Str, ref pattern: Str, offset: i64) -> dates.Parsed {
+  let x = dates.scanned(s, pattern)?;
+  let offset = if x.offset == 10000 { offset } else { x.offset };
+  dates.Parsed.ok(
+    calendar.Moment.moment(x.day * 86400 + x.second - offset * 60, x.nanosecond, offset)
+  )
+}
+
+// The same for a text that tells what clocks show in a zone, unless it has an offset. Of an hour that comes twice or not at all it takes
+// what `zone.pick` says.
+fn dates.parse_in(ref z: zone.Zone, ref s: Str, ref pattern: Str) -> dates.Parsed {
+  let x = dates.scanned(s, pattern)?;
+  let m = if x.offset == 10000 {
+    zone.pick(zone.at(z, calendar.date_of(x.day), 0, 0, x.second))
+  } else {
+    zone.moment(z, x.day * 86400 + x.second - x.offset * 60, 0)
+  };
+  dates.Parsed.ok(calendar.Moment.moment(m.seconds, x.nanosecond, m.offset))
+}
+
+// A date alone.
+fn dates.parse_date(ref s: Str, ref pattern: Str) -> option.Option(calendar.Date) {
+  match dates.scanned(s, pattern) {
+    ok(x) => option.Option.some(calendar.date_of(x.day)),
+    wrong(_) => option.Option.none(),
+  }
+}
+
+// ----- Spans -----
+
+// A time from one moment to another, as people count it: a month is not a number of days, and a day in which clocks change not one of
+// hours. A year is 12 months, a week 7 days. The parts may have different signs; `nanosecond` has that of `second` or is 0.
+type dates.Span { span(months: i64, days: i64, seconds: i64, nanosecond: i64) } derive (eq, show)
+
+fn dates.neg(x: dates.Span) -> dates.Span {
+  dates.Span.span(-x.months, -x.days, -x.seconds, -x.nanosecond)
+}
+
+fn dates.moved(m: calendar.Moment, x: dates.Span) -> calendar.Moment {
+  let n = m.nanosecond + x.nanosecond;
+  let more = time.floor_div(n, 1000000000);
+  calendar.Moment.moment(m.seconds + x.seconds + more, n - more * 1000000000, m.offset)
+}
+
+// The moment a span later: first the months, where a month after 31 January is the last day of February, then the days, and then the
+// seconds. The offset stays.
+fn dates.add(m: calendar.Moment, x: dates.Span) -> calendar.Moment {
+  let day = time.floor_div(m.seconds + m.offset * 60, 86400);
+  let later = calendar.day(calendar.add_months(calendar.date_of(day), x.months)) + x.days;
+  dates.moved(calendar.add_seconds(m, (later - day) * 86400), x)
+}
+
+// The same in a zone, where a day later is the same time by the clock, also when it is 23 or 25 hours later.
+fn dates.add_in(ref z: zone.Zone, m: calendar.Moment, x: dates.Span) -> calendar.Moment {
+  let m = zone.told(z, m);
+  let mk(year, month, day, hour, minute, second, _, _) = calendar.shown(m);
+  let to = calendar.add_months(calendar.Date.date(year, month, day), x.months);
+  let to = calendar.date_of(calendar.day(to) + x.days);
+  let there = if x.months == 0 && x.days == 0 {
+    m
+  } else {
+    zone.pick(zone.at(z, to, hour, minute, second))
+  };
+  zone.told(z, dates.moved(calendar.Moment.moment(there.seconds, m.nanosecond, there.offset), x))
+}
+
+// The months and days from one date to another: an age is `dates.between(born, today).months` divided by 12. Both are 0 or
+// more if `b` is not before `a`, else 0 or less.
+fn dates.between(a: calendar.Date, b: calendar.Date) -> dates.Span {
+  let whole = (b.year - a.year) * 12 + b.month - a.month;
+  let to = calendar.day(b);
+  let from = calendar.day(a);
+  let past = calendar.day(calendar.add_months(a, whole));
+  let months = if from <= to {
+    if to < past { whole - 1 } else { whole }
+  } else {
+    if past < to { whole + 1 } else { whole }
+  };
+  dates.Span.span(months, to - calendar.day(calendar.add_months(a, months)), 0, 0)
+}
+
+fn dates.put_unit(out: Str, n: i64, letter: i64) -> Str {
+  if n == 0 { out } else { text.push_byte(std.push_i64(out, n), letter) }
+}
+
+// By ISO 8601: `P1Y2M3DT4H5M6.5S`, `PT0S`. Signs stand at each number: `P-1D`, `PT-0.5S`.
+fn dates.span_text(x: dates.Span) -> Str {
+  let out = dates.put_unit("P", i64.div(x.months, 12), 'Y');
+  let out = dates.put_unit(out, i64.rem(x.months, 12), 'M');
+  let out = dates.put_unit(out, x.days, 'D');
+  if x.seconds == 0 && x.nanosecond == 0 {
+    if x.months == 0 && x.days == 0 { Str.concat(out, "T0S") } else { out }
+  } else {
+    let out = dates.put_unit(Str.push(out, 'T'), i64.div(x.seconds, 3600), 'H');
+    let out = dates.put_unit(out, i64.div(i64.rem(x.seconds, 3600), 60), 'M');
+    let second = i64.rem(x.seconds, 60);
+    if x.nanosecond == 0 {
+      dates.put_unit(out, second, 'S')
+    } else {
+      let out = if second == 0 && x.nanosecond < 0 {
+        Str.concat(out, "-0")
+      } else {
+        std.push_i64(out, second)
+      };
+      let part = if x.nanosecond < 0 { -x.nanosecond } else { x.nanosecond };
+      Str.push(calendar.push_fraction(Str.push(out, '.'), part, 100000000), 'S')
+    }
+  }
+}
+
+fn dates.or_none(good: Bool, x: dates.Span) -> option.Option(dates.Span) {
+  if good { option.Option.some(x) } else { option.Option.none() }
+}
+
+// The parts from `i` on. `rank`: how small the last unit was, from `Y` 1 to `S` 7; each comes once and in order.
+fn dates.units(
+  ref s: Str, i: i64, time: Bool, rank: i64, x: dates.Span, some: Bool
+) -> option.Option(dates.Span)
+  where 0 <= i decreases Str.len(s) - i {
+  let b = text.byte_at(s, i);
+  if i < Str.len(s) {
+    if b == 'T' && !time {
+      dates.units(s, i + 1, true, 4, x, false)
+    } else {
+      let from = if b == '-' || b == '+' { i + 1 } else { i };
+      let number(n, end) = zone.number(s, from, 11, -1);
+      let point = text.byte_at(s, end) == '.' || text.byte_at(s, end) == ',';
+      let fraction(part, end) = if point {
+        calendar.fraction_at(s, if 0 <= end { end + 1 } else { 0 }, 0, 100000000)
+      } else {
+        calendar.Fraction.fraction(0, end)
+      };
+      let digits = !point || text.is_digit(text.byte_at(s, end - 1));
+      let unit = text.byte_at(s, end);
+      let k = match unit {
+        'Y' => 1,
+        'M' => if time { 6 } else { 2 },
+        'W' => 3,
+        'D' => 4,
+        'H' => 5,
+        'S' => 7,
+        _ => 0,
+      };
+      let n = if b == '-' { -n } else { n };
+      let part = if b == '-' { -part } else { part };
+      let y = match k {
+        1 => dates.Span.span(x.months + 12 * n, x.days, x.seconds, 0),
+        2 => dates.Span.span(x.months + n, x.days, x.seconds, 0),
+        3 => dates.Span.span(x.months, x.days + 7 * n, x.seconds, 0),
+        4 => dates.Span.span(x.months, x.days + n, x.seconds, 0),
+        5 => dates.Span.span(x.months, x.days, x.seconds + 3600 * n, 0),
+        6 => dates.Span.span(x.months, x.days, x.seconds + 60 * n, 0),
+        _ => dates.Span.span(x.months, x.days, x.seconds + n, part),
+      };
+      // The signs of seconds and their part can differ after `PT1M-0.5S`.
+      let y = if 0 < y.seconds && y.nanosecond < 0 {
+        dates.Span.span(y.months, y.days, y.seconds - 1, y.nanosecond + 1000000000)
+      } else if y.seconds < 0 && 0 < y.nanosecond {
+        dates.Span.span(y.months, y.days, y.seconds + 1, y.nanosecond - 1000000000)
+      } else {
+        y
+      };
+      let good = from < end && text.is_digit(text.byte_at(s, from)) && digits && rank < k
+        && (if time { 4 < k } else { k < 5 }) && (!point || k == 7);
+      if good && i < end && end < Str.len(s) {
+        dates.units(s, end + 1, time, k, y, true)
+      } else {
+        option.Option.none()
+      }
+    }
+  } else {
+    dates.or_none(some, x)
+  }
+}
+
+// A span by ISO 8601: `P1Y2M10DT2H30M`, `P2W`, `-P1D`, `PT0.25S`. Only seconds may have a part.
+fn dates.parse_span(ref s: Str) -> option.Option(dates.Span) {
+  let b = text.byte_at(s, 0);
+  let i = if b == '-' || b == '+' { 1 } else { 0 };
+  if text.byte_at(s, i) == 'P' {
+    match dates.units(s, i + 1, false, 0, dates.Span.span(0, 0, 0, 0), false) {
+      none => option.Option.none(),
+      some(x) => option.Option.some(if b == '-' { dates.neg(x) } else { x }),
+    }
+  } else {
+    option.Option.none()
+  }
+}
+
+// ----- Durations -----
+
+// Nanoseconds as people write them in settings: `1h30m`, `250ms`, `1.5s`, `2d`, with the units `d`, `h`, `m`, `s`, `ms`, `us` and `ns`.
+fn dates.duration_text(ns: i64) -> Str {
+  if ns == 0 {
+    "0s"
+  } else if ns == -9223372036854775808 {
+    "-106751d23h47m16.854775808s"
+  } else {
+    let x = if ns < 0 { -ns } else { ns };
+    let out = if ns < 0 { "-" } else { "" };
+    if x < 1000000000 {
+      let unit = if x < 1000 { 1 } else if x < 1000000 { 1000 } else { 1000000 };
+      let out = std.push_i64(out, i64.div(x, unit));
+      let rest = i64.rem(x, unit);
+      let out = if rest == 0 {
+        out
+      } else {
+        calendar.push_fraction(Str.push(out, '.'), rest, i64.div(unit, 10))
+      };
+      Str.concat(out, if x < 1000 { "ns" } else { if x < 1000000 { "us" } else { "ms" } })
+    } else {
+      let seconds = i64.div(x, 1000000000);
+      let rest = i64.rem(x, 1000000000);
+      let out = dates.put_unit(out, i64.div(seconds, 86400), 'd');
+      let out = dates.put_unit(out, i64.div(i64.rem(seconds, 86400), 3600), 'h');
+      let out = dates.put_unit(out, i64.div(i64.rem(seconds, 3600), 60), 'm');
+      let second = i64.rem(seconds, 60);
+      if rest == 0 {
+        dates.put_unit(out, second, 's')
+      } else {
+        let out = Str.push(std.push_i64(out, second), '.');
+        Str.push(calendar.push_fraction(out, rest, 100000000), 's')
+      }
+    }
+  }
+}
+
+// The nanoseconds of a unit at `i`, and where it ends; 0 if there is none.
+fn dates.unit_at(ref s: Str, i: i64) -> zone.Number {
+  let b = text.byte_at(s, i);
+  let two = text.byte_at(s, i + 1) == 's';
+  match b {
+    'd' => zone.Number.number(86400000000000, i + 1),
+    'h' => zone.Number.number(3600000000000, i + 1),
+    'm' => if two {
+      zone.Number.number(1000000, i + 2)
+    } else {
+      zone.Number.number(60000000000, i + 1)
+    },
+    's' => zone.Number.number(1000000000, i + 1),
+    'u' => zone.Number.number(if two { 1000 } else { 0 }, i + 2),
+    'n' => zone.Number.number(if two { 1 } else { 0 }, i + 2),
+    _ => zone.Number.number(0, i),
+  }
+}
+
+// The nanoseconds of the parts from `i` on, and `sum`; -1 if they are none or too many. `last`: the unit before, which has to be larger.
+fn dates.durations(ref s: Str, i: i64, last: i64, sum: i64) -> i64
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let number(n, end) = zone.number(s, i, 18, -1);
+    let point = text.byte_at(s, end) == '.' && 0 <= end;
+    let fraction(part, stop) = if point {
+      calendar.fraction_at(s, if 0 <= end { end + 1 } else { 0 }, 0, 100000000)
+    } else {
+      calendar.Fraction.fraction(0, end)
+    };
+    let number(unit, next) = dates.unit_at(s, stop);
+    if n < 0 || unit <= 0 || last <= unit || next <= i || Str.len(s) < next
+      || (point && stop == end + 1) {
+      -1
+    } else {
+      // `part` is in billionths of the unit, of which there are too many for a product with one of a day.
+      let more = if unit < 1000000000 {
+        i64.div(part * unit, 1000000000)
+      } else {
+        part * i64.div(unit, 1000000000)
+      };
+      let most = 9223372036854775807;
+      if i64.div(most, unit) < n || most - n * unit < more || most - n * unit - more < sum {
+        -1
+      } else {
+        dates.durations(s, next, unit, sum + n * unit + more)
+      }
+    }
+  } else {
+    if last == 9223372036854775807 { -1 } else { sum }
+  }
+}
+
+// The nanoseconds in such a text; `none` if it is none or they do not fit. Units go from large to small, and a number always has one.
+fn dates.parse_duration(ref s: Str) -> option.Option(i64) {
+  let minus = text.byte_at(s, 0) == '-';
+  let x = dates.durations(s, if minus { 1 } else { 0 }, 9223372036854775807, 0);
+  if x < 0 { option.Option.none() } else { option.Option.some(if minus { -x } else { x }) }
+}

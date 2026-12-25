@@ -48,3 +48,7 @@ ui: Input Step Page done fetch after every listen shortcut cancel store stored f
 url: Url parse resolve text decoded query_of fields field add_field free_fields free
 uuid: Uuid v4 v7 nil parse text compare eq version milliseconds
 vec: Vec new with_capacity len push pop at set swap exchange remove update truncate fold each clone free_all drain drop Taken Removed Sized
+zone: Zone Local open of_today posix local utc told moment of_ns at pick kind_at label next_change free clone
+dates: Span Week Parsed format format_in format_date parse parse_in parse_date add add_in between span_text parse_span duration_text parse_duration week day_of_week weeks_in day_of_year month_name day_name
+cron: Schedule Parsed parse is_due next
+unicode: Category category is_letter is_upper is_lower is_mark is_digit digit is_space is_word is_punctuation is_symbol upper lower title fold same_ignoring_case next_same nfc nfd nfkc nfkd is_nfc without_marks count clusters cluster_end start words word_end width cut pad

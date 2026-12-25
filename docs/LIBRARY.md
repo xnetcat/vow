@@ -873,7 +873,7 @@ the distance from UTC, in minutes, at which it is told.
 | `calendar.parse(s)`, `calendar.text(m)`, `calendar.parse_date(s)`, `calendar.date_text(d)` | RFC 3339: `2026-01-31T23:59:59.25+01:00`. |
 | `calendar.parse_http(s, year)`, `calendar.http(m)` | `Sat, 31 Jan 2026 22:59:59 GMT`; the two old forms are read, too. |
 
-There are no time zones by name.
+[`DATA.md`](DATA.md) has time zones by name and other formats of dates.
 
 ```vow
 import "std/calendar.vow";

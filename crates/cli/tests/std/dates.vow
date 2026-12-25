@@ -1,0 +1,102 @@
+// `std/dates.vow`: patterns both ways, weeks, spans and durations. `ci/data_test.py dates` compares it with Python.
+import "std/dates.vow";
+
+fn is(s: Str, ref want: Str) -> Bool {
+  let r = Str.eq(s, want);
+  let _ = Str.drop(s);
+  r
+}
+
+fn day(year: i64, month: i64, d: i64) -> calendar.Moment {
+  calendar.at(calendar.Date.date(year, month, d), 0, 0, 0, 0)
+}
+
+proc test.writes() -> Bool {
+  let m = calendar.Moment.moment(1769900399, 250000000, 60);
+  is(dates.format(m, "%A, %-d %B %Y, %H:%M"), "Saturday, 31 January 2026, 23:59")
+    && is(
+      dates.format(m, "%a %e %b %y %I:%M %p %z %:z %Z"),
+      "Sat 31 Jan 26 11:59 PM +0100 +01:00 +01:00"
+    )
+    && is(
+      dates.format(m, "%F %T.%3f %f %9f %s"), "2026-01-31 23:59:59.250 250000 250000000 1769900399"
+    ) && is(dates.format(m, "%G-W%V-%u %j %U %W"), "2026-W05-6 031 04 04")
+    && is(dates.format(m, "100%% %Q % %"), "100% %Q % %") && is(dates.format(m, ""), "")
+    && is(dates.format(day(-5, 3, 1), "%Y %y"), "-0005 95")
+}
+
+fn reads(ref s: Str, ref pattern: Str) -> i64 {
+  match dates.parse(s, pattern, 0) {
+    ok(m) => m.seconds,
+    wrong(at) => -1 - at,
+  }
+}
+
+proc test.reads() -> Bool {
+  reads("31.01.2026 23:59", "%d.%m.%Y %H:%M") == 1769903940
+    && reads("31 january 2026 11:59 pm +0100", "%d %B %Y %I:%M %p %z") == 1769900340
+    && reads("Sat 31 Jan 2026", "%a %d %b %Y") == 1769817600
+    && reads("2026-W05-6", "%G-W%V-%u") == 1769817600 && reads("2026 031", "%Y %j") == 1769817600
+    && reads("12:30 AM", "%I:%M %p") == 1800 && reads("-5", "%s") == -5
+  // The place where the text does not fit, and its end for a day that does not exist.
+  && reads("31.13.2026", "%d.%m.%Y") == -4
+    && reads("30.02.2026", "%d.%m.%Y") == -11 && reads("2026-01-31x", "%F") == -11
+    && reads("Sun 31 Jan 2026", "%a %d %b %Y") == -16 && reads("2026-W54-1", "%G-W%V-%u") == -7
+    && reads("", "%Y") == -1 && reads("2026 366", "%Y %j") == -9
+}
+
+proc test.weeks() -> Bool {
+  let w = dates.week(calendar.day(calendar.Date.date(2027, 1, 1)));
+  w.year == 2026 && w.week == 53 && w.weekday == 5 && dates.weeks_in(2026) == 53
+    && dates.weeks_in(2027) == 52 && dates.day_of_week(w) == 20819
+}
+
+proc test.a_day_later_is_the_same_time() -> Bool {
+  match zone.of_today("Europe/Berlin") {
+    ok(z) => {
+      let m = zone.moment(z, 1774695600, 5);
+      let day = dates.add_in(z, m, dates.Span.span(0, 1, 0, 0));
+      let hours = dates.add_in(z, m, dates.Span.span(0, 0, 86400, 0));
+      let r = is(dates.format_in(z, m, "%F %T %Z"), "2026-03-28 12:00:00 CET")
+        && is(dates.format_in(z, day, "%F %T %Z"), "2026-03-29 12:00:00 CEST")
+        && is(dates.format_in(z, hours, "%F %T %Z"), "2026-03-29 13:00:00 CEST")
+        && day.nanosecond == 5;
+      zone.free(z);
+      r
+    },
+    _ => false,
+  }
+}
+
+fn span(ref s: Str) -> Str {
+  match dates.parse_span(s) {
+    none => "none",
+    some(x) => dates.span_text(x),
+  }
+}
+
+fn duration(ref s: Str) -> Str {
+  match dates.parse_duration(s) {
+    none => "none",
+    some(x) => dates.duration_text(x),
+  }
+}
+
+proc test.spans() -> Bool {
+  let x = dates.between(calendar.Date.date(1990, 5, 31), calendar.Date.date(2026, 2, 28));
+  x.months == 429 && x.days == 0
+    && is(
+      calendar.text(dates.add(day(2026, 1, 31), dates.Span.span(1, 0, 0, 0))),
+      "2026-02-28T00:00:00Z"
+    )
+    && is(
+      calendar.text(dates.add(day(2026, 1, 1), dates.Span.span(0, 0, 0, -1))),
+      "2025-12-31T23:59:59.999999999Z"
+    ) && is(span("P1Y2M10DT2H30M"), "P1Y2M10DT2H30M") && is(span("P2W"), "P14D")
+    && is(span("-PT0.5S"), "PT-0.5S") && is(span("PT90M"), "PT1H30M") && is(span("P"), "none")
+    && is(span("P1D1Y"), "none") && is(span("PT"), "none") && is(duration("90m"), "1h30m")
+    && is(duration("1.5s"), "1.5s") && is(duration("0s"), "0s") && is(duration("1500us"), "1.5ms")
+    && is(duration("5"), "none") && is(duration("1m1h"), "none") && is(duration("106752d"), "none")
+    && is(duration("-2d"), "-2d")
+    && is(dates.duration_text(-9223372036854775808), "-106751d23h47m16.854775808s")
+}

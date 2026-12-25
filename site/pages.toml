@@ -253,7 +253,7 @@ group = "Library"
 title = "The library"
 url = "library"
 about = "What the modules on these pages have in common, and their limits."
-from = ["docs/LIBRARY.md"]
+from = ["docs/LIBRARY.md", "docs/DATA.md"]
 
 [[page]]
 group = "Library"
@@ -315,8 +315,15 @@ from = ["docs/LIBRARY.md#Numbers", "docs/LIBRARY.md#std/sums.vow"]
 group = "Library"
 title = "Dates, clocks, random numbers"
 url = "dates"
-about = "std/calendar.vow, std/time.vow and std/random.vow."
-from = ["docs/LIBRARY.md#std/calendar.vow", "docs/IO.md#Time and random numbers"]
+about = "std/calendar.vow, time zones by name, patterns for dates, cron, std/time.vow and std/random.vow."
+from = ["docs/LIBRARY.md#std/calendar.vow", "docs/DATA.md#Dates", "docs/IO.md#Time and random numbers"]
+
+[[page]]
+group = "Library"
+title = "Unicode"
+url = "unicode"
+about = "Letters of all scripts, upper and lower case, normal forms, what a reader sees as one character, words and columns."
+from = ["docs/DATA.md#Languages"]
 
 [[page]]
 group = "Library"
