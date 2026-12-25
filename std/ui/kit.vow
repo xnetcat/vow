@@ -344,9 +344,10 @@ fn kit.segment_from(
 fn kit.segments(
   ghost M: Type, d: draw.Draw(M), f: kit.Field, n: i64, name: (i: i64) -> Str, chosen: i64, pick: (x: kit.One(n)) -> M
 ) -> draw.Draw(M) {
-  let d = kit.framed(d, f, "", fn(d) =>
+  // The row around it keeps the segments as wide as their words where a column would stretch them.
+  let d = kit.framed(d, f, "", fn(d) => draw.box(d, look.row(0), fn(d) =>
     draw.within(draw.roam(kit.says(draw.open(d, draw.Role.radios, look.trailing(look.corners(look.fill(look.row(0), look.surface()), 2, 2, 0, 0))), f, false), 2), fn(d) =>
-      kit.segment_from(d, n, name, chosen, pick, 0)));
+      kit.segment_from(d, n, name, chosen, pick, 0))));
   kit.free_field(f);
   d
 }

@@ -796,11 +796,12 @@ fn draw.leave(ghost M: Type, b: draw.Back(M), s: i64, n: i64, k: i64, next: i64)
   } else { b }
 }
 
-// The one box that a part has to be: what was drawn from `from` on, in a box when it is something else.
-fn draw.one_box(ref body: Str, from: i64) -> Str {
+// The one box that a part has to be: what was drawn from `from` on, in a box when it is something else. The whole picture always gets one: with a dialog
+// next to what was alone before, everything would otherwise be another box, and the focus and what was typed would be gone.
+fn draw.one_box(ref body: Str, from: i64, whole: Bool) -> Str {
   let w = draw.word(body, from);
   let n = Str.len(body) - from;
-  if draw.kind(w) == 2 && draw.size(w) == n { text.slice(body, from, Str.len(body)) } else {
+  if !whole && draw.kind(w) == 2 && draw.size(w) == n { text.slice(body, from, Str.len(body)) } else {
     let s = text.push_word(text.with_capacity(n + 16), i64.or(i64.or(i64.shl(2, 56), i64.shl(2, 40)), n + 16));
     text.append_range(text.push_word(s, 16), body, from, Str.len(body))
   }
@@ -809,14 +810,14 @@ fn draw.one_box(ref body: Str, from: i64) -> Str {
 type draw.Ended(M: Type) : Own { ended(d: draw.Draw(M), scope: i64) }
 
 // Ends the scope that began at the byte `from`: what was drawn since then becomes a scope of the store.
-fn draw.end_scope(ghost M: Type, d: draw.Draw(M), from: i64) -> draw.Ended(M) {
+fn draw.end_scope(ghost M: Type, d: draw.Draw(M), from: i64, whole: Bool) -> draw.Ended(M) {
   match d {
     draw(body, msgs, back) => {
       let s = draw.num(back.nums, draw.OLD());
       let n = draw.kids_of(back.store, s);
       let first = draw.num(back.nums, draw.KIDS());
       let back = if draw.num(back.nums, draw.KEPT()) == n { back } else { draw.leave(back, s, n, 0, first) };
-      let one = draw.one_box(body, from);
+      let one = draw.one_box(body, from, whole);
       let body = text.truncate(body, from);
       match draw.cut(msgs, draw.num(back.nums, draw.MSGS())) {
         cut(msgs, own) => match back {
@@ -901,7 +902,7 @@ fn draw.kid(ghost M: Type, d: draw.Draw(M), key: i64, stamp: i64, inside: (d: dr
         } else {
           let from = Str.len(body);
           match draw.begin(draw.Draw.draw(body, msgs, back), o.scope) {
-            begun(d, kept) => match draw.end_scope(inside(d), from) {
+            begun(d, kept) => match draw.end_scope(inside(d), from, false) {
               ended(d, id) => {
                 let uses = draw.get(d, draw.USES());
                 match draw.restore(d, kept) {
@@ -970,7 +971,7 @@ fn draw.frame(ghost M: Type, d: draw.Draw(M), inside: (d: draw.Draw(M)) -> draw.
   let root = draw.get(d, draw.ROOT());
   let from = Str.len(d.body);
   match draw.begin(draw.put(draw.put(d, draw.MOVING(), 0), draw.LIVE(), 0), root) {
-    begun(d, kept) => match draw.end_scope(inside(d), from) {
+    begun(d, kept) => match draw.end_scope(inside(d), from, true) {
       ended(d, id) => draw.put(draw.put(draw.put(draw.restore(d, kept), draw.WAS(), root), draw.ROOT(), id), draw.CHANGED(), 1)
     }
   }

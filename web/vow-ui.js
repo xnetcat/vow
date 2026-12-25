@@ -126,12 +126,12 @@ function kitOf(root, host) {
     return (models[kind] = e);
   }
 
-  /** A new element of this kind inside of `parent`, which is inside of those in `outer`. */
-  function make(kind, look, parent, outer) {
+  /** A new element of this kind inside of `parent`, which is inside of those that `above` gives. */
+  function make(kind, look, parent, above) {
     const e = cloneNode.call(models[kind] ?? model(kind), false);
     if (look) setAttribute.call(e, "class", `k${look}`);
     if (kind === DIALOG) hooks.push([2, e]);
-    else if (kind === CELL && (grids.has(parent) || outer.some((n) => n && grids.has(n)))) setAttribute.call(e, "role", "gridcell");
+    else if (kind === CELL && (grids.has(parent) || above().some((n) => grids.has(n)))) setAttribute.call(e, "role", "gridcell");
     return e;
   }
 
@@ -154,10 +154,10 @@ function kitOf(root, host) {
     else style.rotate = none ? "" : `${y / 10000}turn`;
   }
 
-  function hook(kind, e, y, outer) {
+  function hook(kind, e, y, above) {
     if (kind === 7) {
       groups.add(e);
-      const table = [...outer, e].findLast((n) => n && getAttribute.call(n, "role") === "table");
+      const table = [...above(), e].findLast((n) => getAttribute.call(n, "role") === "table");
       if (table) { grids.add(table); setAttribute.call(table, "role", "grid"); }
     } else hooks.push([kind & 255, e, y, kind >>> 8]);
   }
@@ -560,6 +560,8 @@ export async function mount(root, module, { name = "page", effects = {}, imports
     let p = root, c = firstOf.call(root);
     const outer = [], lists = [];
     let list = null;
+    // The elements that the open one is inside of. New ones are not in the page before they are complete, so that they cannot be asked for it.
+    const above = () => outer.filter((_, k) => (adopting ? k % 3 === 1 : k % 2 === 0));
     // While adopting: the attributes that the open element should have, or null when it is new.
     let has = null;
     for (let i = 0; i < words.length; i += 2) {
@@ -671,7 +673,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
         case 23: if (x) removeAttribute.call(p, "class"); else setAttribute.call(p, "class", `k${y}`); break;
         case 24: kit.place(p, x, y); break;
         case 25: {
-          const e = kit.make(y, x, p, outer);
+          const e = kit.make(y, x, p, above);
           if (adopting) {
             while (c && kindOf.call(c) === 8) { const n = c; c = nextOf.call(c); n.remove(); }
             outer.push(has);
@@ -688,7 +690,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
         case 26: kit.theme.replaceSync(text(y)); break;
         case 27: { const key = ATTRIBUTES[x]; if (has) has.add(key.toLowerCase()); setAttribute.call(p, key, text(y)); kit.also(x, p); break; }
         case 28: removeAttribute.call(p, ATTRIBUTES[x]); break;
-        case 29: kit.hook(x, p, y, outer); break;
+        case 29: kit.hook(x, p, y, above); break;
         case 30: kit.heard.add(y); break;
         case 31: firstOf.call(c).data = text(y); c = nextOf.call(c); break;
       }

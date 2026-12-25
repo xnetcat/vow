@@ -1,0 +1,245 @@
+// A form for the settings of an account, which can only be saved when every field is right: `save` takes a `Settings`, and only `checked` makes one.
+//
+//   vow build examples/ui/settings.vow --target web -o out/settings --title "Settings"
+//   vow test examples/ui/settings.vow
+//
+// The accent and the room between things change the page at once, since the theme is a value.
+import "std/ui/dom.vow";
+import "std/ui/kit.vow";
+import "std/ui/stage.vow";
+
+// What the fields hold, whatever it is.
+type Fields : Own { fields(name: Str, mail: Str, web: Str, code: Str) }
+
+type Choices { choices(language: i64, news: Bool, tides: Bool, bills: Bool, digest: i64, accent: i64, room: valid.Within(75, 150)) }
+
+// `now`: the choices that are shown, `kept`: those that were saved. `changed`: something is not saved yet. `asks`: whether the account is about to be deleted.
+type Model : Own { model(fields: Fields, now: Choices, changed: Bool, tried: Bool, saved: Bool, asks: Bool, sure: Str) }
+
+type OnField { name, mail, web, code }
+type OnChoice { language(i: i64), news, tides, bills, digest(i: i64), accent(i: i64), room }
+type Msg { field(m: OnField), choice(m: OnChoice), save, later, ask, sure, close, delete }
+
+fn free_fields(f: Fields) -> Unit { match f { fields(name, mail, web, code) => { Str.drop(name); Str.drop(mail); Str.drop(web); Str.drop(code) } } }
+fn free_model(s: Model) -> Unit { match s { model(fields, now, changed, tried, saved, asks, sure) => { free_fields(fields); Str.drop(sure) } } }
+
+// ----- What is right -----
+
+fn is_code(ref s: Str) -> Bool { valid.is_count(s) && Str.len(s) == 4 }
+fn is_page(ref s: Str) -> Bool {
+  let safe = "https://";
+  let yes = Str.len(s) == 0 || (text.starts_with(s, safe) && 11 < Str.len(s) && valid.no_space(s, 0));
+  Str.drop(safe);
+  yes
+}
+
+// The settings as they may be saved: the type of each field says what was looked at.
+type Settings : Own { settings(name: valid.Text(valid.is_filled), mail: valid.Text(valid.is_mail), web: valid.Text(is_page), code: valid.Text(is_code), choices: Choices) }
+
+fn checked(ref f: Fields, now: Choices) -> option.Owned(Settings) {
+  match valid.check(valid.is_filled, Str.clone(f.name)) {
+    bad(t) => { Str.drop(t); option.Owned.none() },
+    good(name) => match valid.check(valid.is_mail, Str.clone(f.mail)) {
+      bad(t) => { Str.drop(t); Str.drop(valid.out(name)); option.Owned.none() },
+      good(mail) => match valid.check(is_page, Str.clone(f.web)) {
+        bad(t) => { Str.drop(t); Str.drop(valid.out(name)); Str.drop(valid.out(mail)); option.Owned.none() },
+        good(web) => match valid.check(is_code, Str.clone(f.code)) {
+          bad(t) => { Str.drop(t); Str.drop(valid.out(name)); Str.drop(valid.out(mail)); Str.drop(valid.out(web)); option.Owned.none() },
+          good(code) => option.Owned.some(Settings.settings(name, mail, web, code, now)),
+        },
+      },
+    },
+  }
+}
+
+fn first_wrong(ref f: Fields) -> Str {
+  if !valid.is_filled(f.name) { "name" } else if !valid.is_mail(f.mail) { "mail" } else if !is_page(f.web) { "web" } else { "code" }
+}
+
+// Keeps them in this browser.
+proc save(s: ui.Step(Model, Msg), x: Settings) -> ui.Step(Model, Msg) {
+  match x {
+    settings(name, mail, web, code, now) => {
+      Str.drop(valid.out(code));
+      let name = valid.out(name);
+      let mail = valid.out(mail);
+      let web = valid.out(web);
+      let all = $"{name}\n{mail}\n{web}\n{now.language} {now.digest} {now.accent} {valid.number(now.room)}";
+      Str.drop(name);
+      Str.drop(mail);
+      Str.drop(web);
+      ui.after(ui.store(s, "settings", all), "later", 4000, Msg.later)
+    },
+  }
+}
+
+// ----- What happens -----
+
+proc start(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  ui.done(Model.model(Fields.fields("Ane Holm", "ane@havn.dk", "", "2514"), Choices.choices(1, true, true, false, 0, 0, valid.Within.within(100)), false, false, false, false, ""))
+}
+
+fn on_field(f: Fields, m: OnField, ref input: draw.Input) -> Fields {
+  match f {
+    fields(name, mail, web, code) => match m {
+      name => { Str.drop(name); Fields.fields(Str.clone(input.text), mail, web, code) },
+      mail => { Str.drop(mail); Fields.fields(name, Str.clone(input.text), web, code) },
+      web => { Str.drop(web); Fields.fields(name, mail, Str.clone(input.text), code) },
+      code => { Str.drop(code); Fields.fields(name, mail, web, Str.clone(input.text)) },
+    },
+  }
+}
+
+fn on_choice(x: Choices, m: OnChoice, ref input: draw.Input) -> Choices {
+  match m {
+    language(i) => Choices.choices(i, x.news, x.tides, x.bills, x.digest, x.accent, x.room),
+    news => Choices.choices(x.language, !x.news, x.tides, x.bills, x.digest, x.accent, x.room),
+    tides => Choices.choices(x.language, x.news, !x.tides, x.bills, x.digest, x.accent, x.room),
+    bills => Choices.choices(x.language, x.news, x.tides, !x.bills, x.digest, x.accent, x.room),
+    digest(i) => Choices.choices(x.language, x.news, x.tides, x.bills, i, x.accent, x.room),
+    accent(i) => Choices.choices(x.language, x.news, x.tides, x.bills, x.digest, i, x.room),
+    room => Choices.choices(x.language, x.news, x.tides, x.bills, x.digest, x.accent, kit.slid(75, 150, input, x.room, 5)),
+  }
+}
+
+proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  match s {
+    model(fields, now, changed, tried, saved, asks, sure) => match m {
+      field(m) => ui.done(Model.model(on_field(fields, m, input), now, true, tried, false, asks, sure)),
+      choice(m) => ui.done(Model.model(fields, on_choice(now, m, input), true, tried, false, asks, sure)),
+      save => match checked(fields, now) {
+        none => { let field = first_wrong(fields); ui.focus(ui.done(Model, Msg, Model.model(fields, now, changed, true, false, asks, sure)), field) },
+        some(x) => save(ui.done(Model, Msg, Model.model(fields, now, false, false, true, asks, sure)), x),
+      },
+      later => ui.done(Model.model(fields, now, changed, tried, false, asks, sure)),
+      ask => ui.done(Model.model(fields, now, changed, tried, saved, true, sure)),
+      sure => { Str.drop(sure); ui.done(Model.model(fields, now, changed, tried, saved, asks, Str.clone(input.text))) },
+      close => { Str.drop(sure); ui.done(Model.model(fields, now, changed, tried, saved, false, "")) },
+      delete => {
+        free_fields(fields);
+        Str.drop(sure);
+        ui.forget(ui.done(Model, Msg, Model.model(Fields.fields("", "", "", ""), now, false, false, false, false, "")), "settings")
+      },
+    },
+  }
+}
+
+// ----- What it looks like -----
+
+fn language_name(i: i64) -> Str { match i { 0 => "Dansk", 1 => "English", 2 => "Deutsch", 3 => "Svenska", _ => "Polski" } }
+fn digest_name(i: i64) -> Str { match i { 0 => "At once", 1 => "Every morning", _ => "On Mondays" } }
+fn accent_name(i: i64) -> Str { match i { 0 => "Sea", 1 => "Beacon", _ => "Dusk" } }
+
+// The theme that was chosen: each accent has its colour for the day and for the night, with the text on it and the tint behind text.
+fn wearing(accent: i64, room: i64) -> look.Theme {
+  let t = look.paper();
+  let t = match accent {
+    0 => t,
+    1 => look.accented(t, look.hex(10040064), look.hex(16777215), look.hex(16244177), look.hex(16757575), look.hex(2624263), look.hex(5254683)),
+    _ => look.accented(t, look.hex(5915584), look.hex(16777215), look.hex(14869240), look.hex(12099839), look.hex(1772604), look.hex(3617398)),
+  };
+  look.spaced(t, room)
+}
+
+fn wrong(yes: Bool, s: Str) -> Str { if yes { s } else { Str.drop(s); "" } }
+
+// A part of the form: what it is about on the left, the fields on the right, below each other on a narrow screen.
+fn part(d: draw.Draw(Msg), narrow: Bool, title: Str, words: Str, inside: (d: draw.Draw(Msg)) -> draw.Draw(Msg)) -> draw.Draw(Msg) {
+  let l = if narrow { look.col(16) } else { look.leading(look.row(40)) };
+  let d = draw.within(draw.open(d, draw.Role.region, look.edges(look.pad_xy(l, 0, 24), look.line(), 1, 0, 0, 0)), fn(d) => {
+    let d = draw.box(d, if narrow { look.col(4) } else { look.rigid(look.width(look.col(4), 260)) }, fn(d) => kit.small(kit.title(d, 3, Str.clone(title)), Str.clone(words)));
+    draw.box(d, look.at_most_wide(look.full(look.col(16)), look.px(460)), inside)
+  });
+  Str.drop(title);
+  Str.drop(words);
+  d
+}
+
+fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  let x = s.now;
+  let d = draw.theme(d, x.accent * 1000 + valid.number(x.room), fn(n) => wearing(x.accent, valid.number(x.room)));
+  let d = draw.window(d, fn(d, width, height) => draw.within(draw.open(d, draw.Role.main, look.centred(look.row(0))), fn(d) => {
+    let narrow = width < 760;
+    let l = look.at_most_wide(look.full(look.pad_xy(look.col(0), if narrow { 16 } else { 24 }, 28)), look.px(860));
+    draw.within(draw.on(draw.open(d, draw.Role.form, l), draw.On.submit, Msg.save), fn(d) => {
+      let d = draw.box(d, look.pad_each(look.col(4), 0, 0, 24, 0), fn(d) => kit.small(kit.title(d, 1, "Settings"), "What the harbour knows about you, and how it writes to you."));
+      let d = part(d, narrow, "You", "Your name stands on the papers of your boat.", fn(d) => {
+        let d = kit.field(d, kit.wrong(kit.fills(kit.needed(kit.asks("name", "Name")), "name"), wrong(s.tried && !valid.is_filled(s.fields.name), "Write your name.")), s.fields.name, Msg.field(OnField.name));
+        let mail = kit.fills(kit.typed(kit.needed(kit.asks("mail", "E-mail")), draw.Typed.mail), "email");
+        let d = kit.field(d, kit.wrong(mail, wrong(s.tried && !valid.is_mail(s.fields.mail), "Write an address such as ane@havn.dk.")), s.fields.mail, Msg.field(OnField.mail));
+        let web = kit.typed(kit.hint(kit.asks("web", "Page of your boat"), "https://"), draw.Typed.address);
+        let d = kit.field(d, kit.wrong(web, wrong(s.tried && !is_page(s.fields.web), "The address begins with https://.")), s.fields.web, Msg.field(OnField.web));
+        let code = kit.typed(kit.help(kit.needed(kit.asks("code", "Code for the gate")), "Four digits, for the door at the pier."), draw.Typed.secret);
+        kit.field(d, kit.wrong(code, wrong(s.tried && !is_code(s.fields.code), "The code has four digits.")), s.fields.code, Msg.field(OnField.code))
+      });
+      let d = part(d, narrow, "Messages", "We write only about what is switched on.", fn(d) => {
+        let d = kit.select(d, kit.asks("language", "Language"), 5, fn(i) => language_name(i), x.language, fn(x) => Msg.choice(OnChoice.language(x.i)));
+        let d = draw.box(d, look.col(8), fn(d) => {
+          let d = kit.switch(d, "News from the harbour", x.news, Msg.choice(OnChoice.news));
+          let d = kit.switch(d, "Storms and high water", x.tides, Msg.choice(OnChoice.tides));
+          kit.switch(d, "Bills", x.bills, Msg.choice(OnChoice.bills))
+        });
+        kit.radios(d, kit.asks("digest", "When"), 3, fn(i) => digest_name(i), x.digest, fn(x) => Msg.choice(OnChoice.digest(x.i)))
+      });
+      let d = part(d, narrow, "This page", "It changes while you choose.", fn(d) => {
+        let d = kit.segments(d, kit.asks("accent", "Accent"), 3, fn(i) => accent_name(i), x.accent, fn(x) => Msg.choice(OnChoice.accent(x.i)));
+        kit.slider(d, kit.asks("room", "Room between things"), 75, 150, x.room, $"{valid.number(x.room)} %", Msg.choice(OnChoice.room))
+      });
+      let d = part(d, narrow, "Leave the harbour", "Your bookings and papers are deleted with the account.", fn(d) =>
+        draw.box(d, look.row(0), fn(d) => kit.button(d, kit.Kind.plain, "Delete the account", Msg.ask)));
+      let bar = look.edges(look.pad_xy(look.row(12), 0, 14), look.line(), 1, 0, 0, 0);
+      draw.box(d, bar, fn(d) => {
+        let d = kit.button(d, kit.Kind.main, "Save the settings", Msg.save);
+        draw.within(draw.open(d, draw.Role.status, look.colour(look.sized(look.plain(), 2), look.soft())), fn(d) =>
+          if s.saved { draw.show(d, "Saved.") } else if s.changed { draw.show(d, "Not saved yet.") } else { d })
+      })
+    })
+  }));
+  if s.asks {
+    kit.dialog(d, "delete", "Delete the account?", Msg.close, fn(d) => {
+      let word = "Delete";
+      let d = kit.prose(d, "This cannot be undone. Write the word Delete to go on.");
+      let d = kit.field(d, kit.asks("sure", "The word"), s.sure, Msg.sure);
+      let d = kit.answers(d, fn(d) => {
+        let d = kit.button(d, kit.Kind.plain, "Keep the account", Msg.close);
+        if Str.eq(s.sure, word) { kit.button(d, kit.Kind.danger, "Delete the account", Msg.delete) } else { kit.button_off(d, kit.Kind.danger, "Delete the account") }
+      });
+      Str.drop(word);
+      d
+    })
+  } else { d }
+}
+
+export proc page.start(data: Str, url: Str) -> dom.Page(Model, Msg) { dom.start(data, url, start) }
+export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) { dom.step(p, event, update, show) }
+export proc page.stop(p: dom.Page(Model, Msg)) { dom.stop(p, fn(s) => free_model(s)) }
+
+proc main() {}
+
+// ----- Tests -----
+
+proc act(s: stage.Stage(Model, Msg), a: stage.Act) -> stage.Stage(Model, Msg) { stage.act(s, a, update, show) }
+
+proc begun() -> stage.Stage(Model, Msg) { let none = ""; let s = stage.begin(start(none, none), show); Str.drop(none); s }
+
+proc test.nothing_is_saved_while_a_field_is_wrong() -> Bool {
+  let s = act(begun(), stage.write("Code for the gate", "25a4"));
+  let s = act(s, stage.press(draw.Role.button, "Save the settings"));
+  let s = act(s, stage.reads("The code has four digits."));
+  let s = act(s, stage.reads("Not saved yet."));
+  // The focus is in the field that is wrong, and Enter tries again.
+  let s = act(s, stage.write("Code for the gate", "2514"));
+  let s = act(s, stage.key("Enter"));
+  let s = act(s, stage.reads("Saved."));
+  let s = act(s, stage.wait(4000));
+  stage.end(s, fn(s) => free_model(s))
+}
+
+proc test.an_account_is_deleted_only_after_the_word() -> Bool {
+  let s = act(begun(), stage.press(draw.Role.button, "Delete the account"));
+  let s = act(s, stage.write("The word", "Delete"));
+  let s = act(s, stage.key("Escape"));
+  let s = act(s, stage.misses(draw.Role.dialog, "Delete the account?"));
+  let s = act(s, stage.press(draw.Role.button, "Delete the account"));
+  stage.end(act(s, stage.sees(draw.Role.field, "The word")), fn(s) => free_model(s))
+}

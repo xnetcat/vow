@@ -207,7 +207,7 @@ fn column(d: draw.Draw(Msg), ref s: Model, place: i64) -> draw.Draw(Msg) {
       let where_to = place_name(place);
       let t = draw.name(draw.on(kit.button_tag(d, kit.Kind.quiet), draw.On.press, Msg.add(place)), $"Add a card to {where_to}");
       Str.drop(where_to);
-      draw.box(draw.within(t, fn(d) => draw.text(kit.icon(d, kit.Icon.plus), "Add a card")), look.plain(), fn(d) => d)
+      draw.within(t, fn(d) => draw.text(kit.icon(d, kit.Icon.plus), "Add a card"))
     }
   })
 }
