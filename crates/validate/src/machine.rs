@@ -4,6 +4,7 @@
 //! What a register or a place on the stack holds is a [`Token`]. Two places with the same token hold the same
 //! word. A computation makes a new token, a move copies one.
 
+use crate::Is;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -119,13 +120,20 @@ pub(crate) struct Step {
     pub(crate) load: Option<(Address, u16)>,
     pub(crate) sp: SpChange,
     pub(crate) flow: Flow,
-    /// The register that is added to the address in memory, if it is as it is.
-    pub(crate) added: Option<Reg>,
+    /// The register that is added to the address in memory, and by how many bits it is shifted. None although
+    /// [`Address::index`] says that there is something: nobody knows what.
+    pub(crate) scaled: Option<(Reg, u8)>,
     /// A [`Flow::Branch`] that is taken if what the instruction before computed is not 0.
     pub(crate) not_zero: bool,
     pub(crate) flags: Flags,
     /// It depends on what the flags were before.
     pub(crate) tests: bool,
+    /// The two words that it compares, or with `true` the bits that both have with 0. The flags are about that
+    /// afterwards. If it keeps them, it goes by the comparison itself.
+    pub(crate) compared: Option<(bool, Item, Item)>,
+    /// The outcome of a comparison that makes it jump, take the first one of `picks`, or write 1 and not 0.
+    pub(crate) when: Option<Is>,
+    pub(crate) picks: Option<(Item, Item)>,
 }
 
 impl Default for Step {
@@ -137,10 +145,13 @@ impl Default for Step {
             load: None,
             sp: SpChange::Add(0),
             flow: Flow::Next,
-            added: None,
+            scaled: None,
             not_zero: false,
             flags: Flags::Keep,
             tests: false,
+            compared: None,
+            when: None,
+            picks: None,
         }
     }
 }
@@ -160,7 +171,12 @@ impl Step {
         };
         let item = |i| if let Item::Of(s) = i { Item::Of(exact(s)) } else { i };
         let writes = self.writes.iter().map(|w| Write { to: exact(w.to), from: item(w.from), ..*w }).collect();
-        Step { writes, added: None, ..*self }
+        Step { writes, scaled: None, ..*self }
+    }
+
+    /// The register that is added to the address in memory as it is.
+    pub(crate) fn added(&self) -> Option<Reg> {
+        self.scaled.filter(|x| x.1 == 0).map(|x| x.0)
     }
 
     pub(crate) fn write(&mut self, to: Slot, from: Item) {
@@ -317,7 +333,7 @@ impl Around<'_> {
         Some(u64::from_le_bytes(self.bytes(at).get(..8)?.try_into().ok()?))
     }
 
-    fn secret(&self, base: Option<Reg>, at: i64) -> Option<u8> {
+    pub(crate) fn secret(&self, base: Option<Reg>, at: i64) -> Option<u8> {
         let k = at.wrapping_sub(self.secret.1);
         let word = base == self.secret.0 && k & 7 == 0 && (0..8 * i64::from(self.secret_words)).contains(&k);
         word.then_some((k / 8) as u8)
@@ -367,6 +383,8 @@ pub(crate) struct State {
     pub(crate) sp: i64,
     /// The words that the flags are about.
     pub(crate) flags: Vec<Token>,
+    /// What they say, if it is how two words compare, or the bits that both have with 0.
+    pub(crate) test: Option<(bool, Token, Token)>,
 }
 
 /// Where an address is.
@@ -384,7 +402,7 @@ pub(crate) enum Where {
 
 impl State {
     pub(crate) fn new() -> State {
-        State { regs: vec![0; REGS * LANES], stack: Stack::default(), sp: 0, flags: Vec::new() }
+        State { regs: vec![0; REGS * LANES], stack: Stack::default(), sp: 0, flags: Vec::new(), test: None }
     }
 
     pub(crate) fn reg(&self, r: Reg, lane: u8) -> Token {
@@ -437,7 +455,7 @@ impl State {
         }
     }
 
-    fn item(&self, i: Item, tokens: &mut Tokens, around: &Around) -> Option<Token> {
+    pub(crate) fn item(&self, i: Item, tokens: &mut Tokens, around: &Around) -> Option<Token> {
         let constant = |t: Token, tokens: &Tokens| match tokens.kind(t) {
             Kind::Const(k) => Some(k),
             _ => None,
@@ -521,16 +539,25 @@ impl State {
         Ok(())
     }
 
+    /// What the instruction compares.
+    pub(crate) fn compares(&self, s: &Step, tokens: &mut Tokens, around: &Around) -> Option<(bool, Token, Token)> {
+        let (and, a, b) = s.compared?;
+        Some((and, self.item(a, tokens, around)?, self.item(b, tokens, around)?))
+    }
+
     /// Does what `s` says, but for where it goes on.
     pub(crate) fn run(&mut self, s: &Step, tokens: &mut Tokens, around: &Around) -> Result<(), String> {
         // Few instructions write more than two words.
         let mut found = [0; 8];
         assert!(s.writes.len() <= found.len());
-        if let Some(Kind::Const(k)) = s.added.map(|r| tokens.kind(self.reg(r, 0))) {
+        if let Some(Kind::Const(k)) = s.added().map(|r| tokens.kind(self.reg(r, 0))) {
             return self.run(&s.with_added(k as i64), tokens, around);
         }
         for (t, w) in found.iter_mut().zip(&s.writes) {
             *t = self.item(w.from, tokens, around).unwrap_or_else(|| tokens.fresh());
+        }
+        if s.flags != Flags::Keep {
+            self.test = self.compares(s, tokens, around);
         }
         match s.flags {
             Flags::Keep => {}

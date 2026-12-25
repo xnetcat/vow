@@ -2367,6 +2367,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
             leaves,
             secret: (None, x86rt::SECRET.into()),
             secret_words: vow_ir::SECRET_WORDS,
+            memory: HEAP.into(),
         })?;
     }
     Ok(x86::elf_with_bss(&code, segment))
@@ -3052,6 +3053,7 @@ mod tests {
             leaves: Vec::new(),
             secret: (None, x86rt::SECRET.into()),
             secret_words: vow_ir::SECRET_WORDS,
+            memory: HEAP.into(),
         })
     }
 

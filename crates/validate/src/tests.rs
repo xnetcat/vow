@@ -18,7 +18,7 @@ fn block(insts: Vec<Inst>, end: End) -> Block {
 }
 
 fn inst(does: Does, args: &[Value], results: &[Value]) -> Inst {
-    Inst { does, args: args.iter().map(|v| Arg::Value(*v)).collect(), results: results.to_vec(), compares: false }
+    Inst { does, args: args.iter().map(|v| Arg::Value(*v)).collect(), results: results.to_vec(), compares: false, test: None, memory: Memory::Nothing }
 }
 
 fn reg(rs: &[u8]) -> Vec<Place> {
@@ -60,7 +60,7 @@ fn simple(number: u32, start: u64, c: &Code, source: Function, at: [Vec<Place>; 
 }
 
 fn image<'a>(arch: Arch, code: &'a [u8], functions: Vec<Compiled>) -> Image<'a> {
-    Image { arch, origin: ORIGIN, code, functions, ends: vec![], leaves: vec![], secret: (None, 0), secret_words: 0 }
+    Image { arch, origin: ORIGIN, code, functions, ends: vec![], leaves: vec![], secret: (None, 0), secret_words: 0, memory: 0 }
 }
 
 /// `g(x) = x + 1`, then `f(x, y) = g(x) + y`, as `g` and `f` are written here.
@@ -216,7 +216,7 @@ fn turns(body: &str, places: [u8; 2]) -> Result<Report, Fault> {
             Block {
                 params: vec![2, 3],
                 insts: vec![],
-                end: End::Branch { args: vec![v(2), Arg::Const(0)], edges: [edge(3, vec![]), edge(2, vec![])], known: false },
+                end: End::Branch { args: vec![v(2), Arg::Const(0)], edges: [edge(3, vec![]), edge(2, vec![])], known: false, test: None },
             },
             block(vec![inst(Does::Compute, &[3], &[4]), inst(Does::Compute, &[2], &[5])], End::Jump(edge(1, vec![v(5), v(4)]))),
             block(vec![], End::Ret(vec![v(3)])),
@@ -262,7 +262,7 @@ fn apart(last: &str) -> Result<Report, Fault> {
             Block {
                 params: vec![1, 2],
                 insts: vec![],
-                end: End::Branch { args: vec![v(1), Arg::Const(0)], edges: [edge(3, vec![]), edge(2, vec![])], known: false },
+                end: End::Branch { args: vec![v(1), Arg::Const(0)], edges: [edge(3, vec![]), edge(2, vec![])], known: false, test: None },
             },
             block(vec![inst(Does::Compute, &[2, 1], &[3])], End::Jump(edge(1, vec![v(1), v(3)]))),
             block(vec![], End::Ret(vec![v(2)])),
@@ -306,6 +306,44 @@ fn a_scalar_with_one_operand_reads_one_register() {
     }
     // vaddsd xmm15, xmm15, xmm0
     fails(alone("c5 03 58 f8", 16, 31), "it reads xmm15, where no operand is");
+}
+
+/// `f(p, i, x)` with one store of `x` at `p + 8 i + 16`, or a load from there into rax.
+fn access(text: &str, bytes: u16, load: bool) -> Result<Report, Fault> {
+    let c = code(ORIGIN, &[(text, true), ("c3", true)]);
+    let (does, results, places) = if load { (Does::Compute, vec![3], reg(&[RAX])) } else { (Does::Effect, vec![], vec![]) };
+    let v = Arg::Value;
+    let value = Some(v(2)).filter(|_| !load && bytes == 8);
+    let at = Access { base: v(0), index: v(1), shift: 3, disp: 16, bytes, load, store: !load, value };
+    let mut args = vec![v(0), v(1)];
+    args.extend(Some(v(2)).filter(|_| !load));
+    let one = Inst { does, args, results: results.clone(), compares: false, test: None, memory: Memory::Access(Box::new(at)) };
+    let end = End::Ret(results.iter().map(|r| v(*r)).collect());
+    let source = Function { name: "access".into(), words: vec![1; 4], params: vec![0, 1, 2], blocks: vec![block(vec![one], end)] };
+    let from = reg(if load { &[RDI, RSI] } else { &[RDI, RSI, RCX] });
+    let f = simple(0, ORIGIN, &c, source, [reg(&[RDI, RSI, RCX]), places.clone()], vec![[from, places], [vec![], vec![]]]);
+    let mut image = image(Arch::X86_64, &c.bytes, vec![f]);
+    image.memory = 0x100;
+    check(&image)
+}
+
+#[test]
+fn memory_is_touched_where_the_graph_does() {
+    // mov [rdi + 8 * rsi + 0x110], rcx, and mov rax from there
+    let (store, load) = ("48 89 8c f7 10 01 00 00", "48 8b 84 f7 10 01 00 00");
+    access(store, 8, false).unwrap();
+    access(load, 8, true).unwrap();
+    // Eight bytes further, without the scale, and with the registers in the other order.
+    for wrong in ["48 89 8c f7 18 01 00 00", "48 89 8c 37 10 01 00 00", "48 89 8c fe 10 01 00 00"] {
+        fails(access(wrong, 8, false), "writes 8 bytes in memory where the graph does not");
+    }
+    fails(access("48 8b 84 f7 18 01 00 00", 8, true), "reads 8 bytes in memory where the graph does not");
+    // One of eight bytes where the graph has one of four, and the other way round.
+    fails(access(store, 4, false), "writes 8 bytes in memory where the graph does not");
+    fails(access("89 8c f7 10 01 00 00", 8, false), "does not read or write all");
+    // The pointer instead of the value, and nothing.
+    fails(access("48 89 bc f7 10 01 00 00", 8, false), "does not write v2 to memory");
+    fails(access("90", 8, false), "does not read or write all");
 }
 
 #[test]

@@ -1498,6 +1498,7 @@ fn executable(
                 leaves: leaves.into_iter().filter_map(at).collect(),
                 secret: (Some(MEMORY), SECRET),
                 secret_words: vow_ir::SECRET_WORDS,
+                memory: 0,
             })
         }));
     }
