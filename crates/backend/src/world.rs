@@ -27,10 +27,12 @@ const ENOTDIR: i64 = 20;
 const EISDIR: i64 = 21;
 const EINVAL: i64 = 22;
 const EMFILE: i64 = 24;
+const EFBIG: i64 = 27;
 const ESPIPE: i64 = 29;
 const EPIPE: i64 = 32;
 const ENAMETOOLONG: i64 = 36;
 const ENOTEMPTY: i64 = 39;
+const EOVERFLOW: i64 = 75;
 const ENOTSOCK: i64 = 88;
 const EMSGSIZE: i64 = 90;
 const EADDRINUSE: i64 = 98;
@@ -39,6 +41,9 @@ const ECONNREFUSED: i64 = 111;
 const EAFNOSUPPORT: i64 = 97;
 
 const NS: i64 = 1_000_000_000;
+
+/// How large a file can be.
+const FILE_LIMIT: usize = 1 << 30;
 
 /// What the other side of a connection does, in order. After the last event it has
 /// finished sending: a read yields 0.
@@ -112,6 +117,16 @@ enum Kind {
     Pipe(usize, bool),
 }
 
+/// A lock on the bytes `from..to` of a file, which `open` has.
+#[derive(Clone, Copy, Debug)]
+struct Lock {
+    file: usize,
+    open: usize,
+    from: i64,
+    to: i64,
+    write: bool,
+}
+
 /// Where a path leads, whether or not something is there.
 struct Place {
     /// From the root, without `.` and `..`.
@@ -173,6 +188,7 @@ pub struct World {
     operations: u64,
     failures: BTreeMap<u64, i64>,
     transfer: usize,
+    locks: Vec<Lock>,
 }
 
 impl Default for World {
@@ -208,6 +224,7 @@ impl World {
             operations: 0,
             failures: BTreeMap::new(),
             transfer: usize::MAX,
+            locks: Vec::new(),
         };
         world.set_args(&["program"]);
         world.set_env(&[]);
@@ -406,6 +423,20 @@ impl World {
             SysOp::Dup => {
                 let open = *self.handles.get(&a[0]).ok_or(EBADF)?;
                 self.handle(open)
+            }
+            SysOp::Truncate => {
+                let Kind::File { file, write: true, .. } = *self.kind(a[0])? else { return Err(EINVAL) };
+                let size = usize::try_from(a[1]).map_err(|_| EINVAL)?;
+                if size > FILE_LIMIT {
+                    return Err(EFBIG);
+                }
+                self.files[file].resize(size, 0);
+                Ok(0)
+            }
+            SysOp::Lock => {
+                let open = *self.handles.get(&a[0]).ok_or(EBADF)?;
+                let word = |i: usize| i64::from_le_bytes(memory[at(2) + i..][..8].try_into().unwrap());
+                self.lock(open, word(0) as u16, (word(0) >> 16) as u16, word(8), word(16), word(24))
             }
             SysOp::Fsync => match self.kind(a[0])? {
                 Kind::File { .. } | Kind::Dir { .. } => Ok(0),
@@ -822,6 +853,7 @@ impl World {
     fn close(&mut self, handle: i64) -> Result<(), i64> {
         let open = self.handles.remove(&handle).ok_or(EBADF)?;
         if self.handles.values().all(|o| *o != open) {
+            self.locks.retain(|l| l.open != open);
             if let Kind::Stream { connection, .. } = self.open[open] {
                 self.connections[connection].closed = true;
             }
@@ -830,6 +862,46 @@ impl World {
             }
         }
         Ok(())
+    }
+
+    /// `F_OFD_SETLK`: `open` owns the lock on `len` bytes from `start` on, all if `len` is 0.
+    fn lock(&mut self, open: usize, kind: u16, whence: u16, start: i64, len: i64, pid: i64) -> Result<i64, i64> {
+        let Kind::File { file, at, read, write, .. } = self.open[open] else { return Err(EBADF) };
+        let base = match whence {
+            0 => 0,
+            1 => at as i64,
+            2 => self.files[file].len() as i64,
+            _ => return Err(EINVAL),
+        };
+        let from = base.checked_add(start).filter(|f| *f >= 0).ok_or(EINVAL)?;
+        let (from, to) = match len {
+            0 => (from, i64::MAX),
+            1.. => (from, from.checked_add(len).ok_or(EOVERFLOW)?),
+            _ => (from.checked_add(len).filter(|f| *f >= 0).ok_or(EINVAL)?, from),
+        };
+        if pid as i32 != 0 || kind > 2 {
+            return Err(EINVAL);
+        }
+        if kind == 0 && !read || kind == 1 && !write {
+            return Err(EBADF);
+        }
+        let meets = |l: &Lock| l.file == file && l.from < to && from < l.to;
+        if kind < 2 && self.locks.iter().any(|l| l.open != open && meets(l) && (kind == 1 || l.write)) {
+            return Err(EAGAIN);
+        }
+        let mut kept = Vec::new();
+        for l in std::mem::take(&mut self.locks) {
+            if l.open != open || !meets(&l) {
+                kept.push(l);
+                continue;
+            }
+            kept.extend([Lock { to: from.min(l.to), ..l }, Lock { from: to.max(l.from), ..l }].into_iter().filter(|l| l.from < l.to));
+        }
+        if kind < 2 {
+            kept.push(Lock { file, open, from, to, write: kind == 1 });
+        }
+        self.locks = kept;
+        Ok(0)
     }
 
     fn connect(&mut self, events: Vec<Event>) -> usize {
@@ -904,7 +976,7 @@ impl World {
                 if *append {
                     *at = file.len();
                 }
-                let end = at.checked_add(bytes.len()).filter(|end| *end <= 1 << 30).ok_or(27i64)?; // EFBIG
+                let end = at.checked_add(bytes.len()).filter(|end| *end <= FILE_LIMIT).ok_or(EFBIG)?;
                 if !bytes.is_empty() {
                     if file.len() < end {
                         file.resize(end, 0);
