@@ -763,6 +763,11 @@ impl<'a> Follower<'a> {
                 (Flow::Call(to), Some(does)) if !called => {
                     called = true;
                     self.call(does, to, p)?;
+                    for o in self.operands.iter().filter(|o| self.state.reg(o.reg, o.lane) != o.token) {
+                        if !p.results.contains(&Place::Reg(o.reg)) {
+                            self.gone |= 1 << o.reg;
+                        }
+                    }
                     // Whatever the results are in, the call has written it.
                     written = u64::MAX;
                 }
@@ -816,16 +821,18 @@ impl<'a> Follower<'a> {
     }
 
     /// Code that needs a register for itself may have written over an operand. Then the register is not read again, as
-    /// the code would take something else for the operand. But where the result goes to the register of an operand
-    /// that has been read, it may be made there in steps.
+    /// the code would take something else for the operand. But an instruction may leave in the register what it made of
+    /// the operand, as a division does, and where the result goes to the register of an operand that has been read, it
+    /// may be made there in steps.
     fn overwritten(&mut self, read: u64, p: &Point) {
+        let written = self.written();
         for o in &mut self.operands {
             // It moved to a register, from which the code takes it now.
             o.moved |= self.step.writes.iter().any(|w| match w.to {
                 Slot::Reg(r, lane) => r != o.reg && self.state.reg(r, lane) == o.token,
                 Slot::At(_) => false,
             });
-            if o.moved || self.gone >> o.reg & 1 == 1 || self.state.reg(o.reg, o.lane) == o.token {
+            if written & !self.gone & !self.step.reads & 1 << o.reg == 0 || o.moved || self.state.reg(o.reg, o.lane) == o.token {
                 continue;
             }
             // Nothing has read it, and the flags are not about it either: the code does not need it, or it is lost.

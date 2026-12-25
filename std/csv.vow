@@ -11,6 +11,8 @@
 // Tested, against a small parser of its own in Node: which fields come out, and that what is written is read again.
 
 import "std/io.vow";
+import "std/search.vow";
+import "std/simd.vow";
 import "std/text.vow";
 import "std/vec.vow";
 
@@ -81,12 +83,33 @@ type csv.Scan(from: i64, end: i64) : Own {
 
 type csv.Place(from: i64, end: i64) { place(i: i64) where ok: from <= i && i <= end }
 
+// The separator in every lane; what is no byte separates nothing, as the line feed, which is looked for anyway.
+fn csv.lanes(separator: i64) -> simd.u8x16 {
+  simd.u8x16.splat(if 0 <= separator && separator < 256 { separator } else { '\n' })
+}
+
+// The place of the first byte in `x` that ends a field without quotes or is wrong in it, or 64.
+fn csv.first_mark(x: simd.u8x16, separator: simd.u8x16) -> i64 {
+  let ends = simd.u8x16.or(simd.u8x16.eq(x, separator), simd.u8x16.eq(x, simd.u8x16.splat('\n')));
+  let others = simd.u8x16.or(
+    simd.u8x16.eq(x, simd.u8x16.splat('"')), simd.u8x16.eq(x, simd.u8x16.splat('\r'))
+  );
+  i64.ctz(simd.u8x16.bits(simd.u8x16.or(ends, others)))
+}
+
 // The first byte from `i` on that ends a field without quotes or is wrong in it, or `end`.
 fn csv.plain_end(
   ghost n: i64, ref b: Bytes(n), ghost from: i64, i: i64, end: i64, separator: i64
 ) -> csv.Place(from, end)
   where 0 <= i && from <= i && i <= end && end <= n decreases end - i {
-  if i < end {
+  if i <= end - 16 {
+    let k = csv.first_mark(simd.u8x16.load(b, i), csv.lanes(separator));
+    if 0 <= k && k < 16 {
+      csv.Place.place(i + k)
+    } else {
+      csv.plain_end(b, from, i + 16, end, separator)
+    }
+  } else if i < end {
     let c = b[i];
     if c == separator || c == '\n' || c == '"' || c == '\r' {
       csv.Place.place(i)
@@ -102,7 +125,10 @@ fn csv.quote(
   ghost n: i64, ref b: Bytes(n), ghost from: i64, i: i64, end: i64
 ) -> csv.Place(from, end)
   where 0 <= i && from <= i && i <= end && end <= n decreases end - i {
-  if i < end {
+  if i <= end - 16 {
+    let k = i64.ctz(simd.u8x16.bits(simd.u8x16.eq(simd.u8x16.load(b, i), simd.u8x16.splat('"'))));
+    if 0 <= k && k < 16 { csv.Place.place(i + k) } else { csv.quote(b, from, i + 16, end) }
+  } else if i < end {
     if b[i] == '"' { csv.Place.place(i) } else { csv.quote(b, from, i + 1, end) }
   } else {
     csv.Place.place(i)
@@ -239,9 +265,8 @@ fn csv.why(mode: i64) -> Str {
   }
 }
 
-fn csv.newlines(ref s: Str, i: i64, n: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
-  if i < Str.len(s) { csv.newlines(s, i + 1, if s[i] == '\n' { n + 1 } else { n }) } else { n }
-}
+// `n` and how many line feeds there are from byte `i` on.
+fn csv.newlines(ref s: Str, i: i64, n: i64) -> i64 { n + search.count(s, '\n', i, Str.len(s)) }
 
 // Records from an input.
 type csv.Reader : Own {
@@ -384,7 +409,10 @@ fn csv.parse(ref s: Str, separator: i64) -> csv.Parsed {
 
 // Whether `s` has a byte that needs quotes around it.
 fn csv.is_plain(ref s: Str, i: i64, separator: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
-  if i < Str.len(s) {
+  if i <= Str.len(s) - 16 {
+    16 <= csv.first_mark(simd.u8x16.load_str(s, i), csv.lanes(separator))
+      && csv.is_plain(s, i + 16, separator)
+  } else if i < Str.len(s) {
     let c = s[i];
     if c == separator || c == '"' || c == '\n' || c == '\r' {
       false

@@ -76,6 +76,7 @@ mod elf;
 pub mod faults;
 mod float;
 mod freq;
+mod heapwatch;
 mod interp;
 mod layout;
 mod macho;

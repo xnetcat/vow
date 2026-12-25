@@ -289,12 +289,12 @@ fn values_that_are_the_same_at_first_only_are_told_apart() {
     fails(apart("48 89 f8"), "is v2, which is not in rax");
 }
 
-/// `f(x)`, one instruction from xmm0 to xmm15.
-fn alone(text: &str) -> Result<Report, Fault> {
+/// `f(x)`, one instruction of the graph from one register to another.
+fn alone(text: &str, from: u8, to: u8) -> Result<Report, Fault> {
     let c = code(ORIGIN, &[(text, true), ("c3", true)]);
     let blocks = vec![block(vec![inst(Does::Compute, &[0], &[1])], End::Ret(vec![Arg::Value(1)]))];
     let source = Function { name: "alone".into(), words: vec![1; 2], params: vec![0], blocks };
-    let f = simple(0, ORIGIN, &c, source, [reg(&[16]), reg(&[31])], vec![[reg(&[16]), reg(&[31])], [vec![], vec![]]]);
+    let f = simple(0, ORIGIN, &c, source, [reg(&[from]), reg(&[to])], vec![[reg(&[from]), reg(&[to])], [vec![], vec![]]]);
     check(&image(Arch::X86_64, &c.bytes, vec![f]))
 }
 
@@ -302,10 +302,10 @@ fn alone(text: &str) -> Result<Report, Fault> {
 fn a_scalar_with_one_operand_reads_one_register() {
     // cvtsd2ss xmm15, xmm0, and with VEX, where a third register gives the bits above the result; the same for sqrtsd.
     for text in ["f2 44 0f 5a f8", "c5 03 5a f8", "f2 44 0f 51 f8", "c5 03 51 f8"] {
-        alone(text).unwrap();
+        alone(text, 16, 31).unwrap();
     }
     // vaddsd xmm15, xmm15, xmm0
-    fails(alone("c5 03 58 f8"), "it reads xmm15, where no operand is");
+    fails(alone("c5 03 58 f8", 16, 31), "it reads xmm15, where no operand is");
 }
 
 #[test]
@@ -355,4 +355,8 @@ fn an_operand_is_not_read_after_something_else_is_there() {
     // The divisor is where the upper half of what is divided goes: cqo; idiv rdx,
     // and before the call: mov rdx, rsi.
     fails(x86(&G, "48 89 f2", (2, "48 99 48 f7 fa"), "c3"), "divides by a register");
+    // What an instruction makes of an operand may be left there: inc rdi; mov r8, rdi. But not by one that does not read it:
+    // xor edi, edi; mov r8, rdi.
+    alone("48 ff c7 49 89 f8", RDI, 8).unwrap();
+    fails(alone("31 ff 49 89 f8", RDI, 8), "it reads rdi as an operand");
 }

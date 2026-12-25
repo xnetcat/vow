@@ -1,0 +1,61 @@
+// `std/unicode.vow`: an example of each function. `peer/unicode.mjs` compares every character with Node, and `ci/data_test.py unicode` runs the
+// test files of Unicode.
+import "std/unicode.vow";
+
+fn is(s: Str, ref want: Str) -> Bool {
+  let r = Str.eq(s, want);
+  let _ = Str.drop(s);
+  r
+}
+
+proc test.kinds() -> Bool {
+  unicode.Category.eq(unicode.category('A'), unicode.Category.lu)
+    && unicode.Category.eq(unicode.category(0xe9), unicode.Category.ll)
+    && unicode.Category.eq(unicode.category(0x378), unicode.Category.cn)
+    && unicode.Category.eq(unicode.category(-1), unicode.Category.cn)
+    && unicode.Category.eq(unicode.category(0x10fffd), unicode.Category.co)
+    && unicode.Category.eq(unicode.category(0x7fffffffffffffff), unicode.Category.cn)
+    && unicode.is_letter(0x5d0) && !unicode.is_letter(0x301) && unicode.is_mark(0x301)
+    && unicode.is_upper(0x410) && unicode.is_lower(0x430) && !unicode.is_lower('A')
+    && unicode.digit(0x669) == 9 && unicode.digit(0x1d7ff) == 9 && unicode.digit(0xb2) == -1
+    && unicode.is_space(0x3000) && !unicode.is_space(0x200b) && unicode.is_word(0x4e00)
+    && unicode.is_word('_') && !unicode.is_word('-') && !unicode.is_word(-1)
+    && unicode.is_punctuation(0x2014) && unicode.is_symbol(0x20ac)
+}
+
+proc test.case() -> Bool {
+  is(unicode.upper("straße, ŉ ǆ"), "STRASSE, ʼN Ǆ") && is(unicode.lower("ΣΊΣΥΦΟΣ İ"), "σίσυφος i̇")
+    && is(unicode.title("ǆ and don't"), "ǅ And Don't") && is(unicode.fold("ẞ"), "ss")
+    && unicode.same_ignoring_case("ΜΆΪΟΣ", "μάϊος") && !unicode.same_ignoring_case("a", "b")
+    && unicode.next_same('k') == 0x212a && unicode.next_same(0x212a) == 'K'
+    && unicode.next_same('K') == 'k' && unicode.next_same('1') == '1'
+    && unicode.fold_char(0x212a) == 'k'
+}
+
+proc test.normal_forms() -> Bool {
+  is(unicode.nfc("e\u{301}\u{323}"), "ẹ\u{301}") && is(unicode.nfd("ệ"), "e\u{323}\u{302}")
+    && is(unicode.nfc("\u{1112}\u{1161}\u{11ab}"), "한")
+    && is(unicode.nfd("한"), "\u{1112}\u{1161}\u{11ab}") && is(unicode.nfkc("ﬁ²"), "fi2")
+    && is(unicode.nfkd("①"), "1") && unicode.is_nfc("é") && !unicode.is_nfc("e\u{301}")
+    && is(unicode.without_marks("Crème brûlée"), "Creme brulee")
+    && is(unicode.nfc("\xff\u{301}\xc3"), "\xff\u{301}\xc3") && is(unicode.nfc(""), "")
+}
+
+proc test.pieces() -> Bool {
+  let words = unicode.words("Don't stop, 3.14!");
+  let good = if vec.len(words) == 3 {
+    Str.eq(words[0], "Don't") && Str.eq(words[1], "stop") && Str.eq(words[2], "3.14")
+  } else {
+    false
+  };
+  vec.free_all(words, Str.drop);
+  good && unicode.count("👩‍👩‍👧 é🇩🇪") == 4 && unicode.cluster_end("e\u{301}x", 0) == 3
+    && unicode.cluster_end("ab", 7) == 2 && is(unicode.start("e\u{301}xy", 2), "e\u{301}x")
+    && unicode.word_end("ab cd", 2) == 3
+}
+
+proc test.columns() -> Bool {
+  unicode.width("日本") == 4 && unicode.width("👩‍👩‍👧") == 2 && unicode.width("e\u{301}") == 1
+    && is(unicode.pad("日本語", 5), "日本 ") && is(unicode.pad("ab", 4), "ab  ")
+    && is(unicode.cut("日本語", 3), "日") && is(unicode.pad("a", -1), "")
+}

@@ -1,0 +1,94 @@
+// Answers for `ci/data_test.py jwt`. The first line of `b` is what is asked for, the rest is a key: `ALG`, or `ALG now leeway issuer audience`,
+// where `-` is nothing, and `endless` after it. `sign`: the token of the claims `a`; `verify`: the claims of the token `a`; `set`: the same with a JWK set.
+import "cases.vow";
+import "std/jwt.vow";
+
+fn alg_of(ref s: Str) -> jwt.Alg { option.or(jwt.Alg, jwt.alg_of(s, "", ""), jwt.Alg.hs256) }
+
+proc key_of(ref alg: Str, ref s: Str) -> jwt.Made {
+  if text.starts_with(alg, "HS") {
+    jwt.secret(alg_of(alg), Str.clone(s))
+  } else {
+    jwt.pem(alg_of(alg), s)
+  }
+}
+
+fn word(s: Str) -> Str {
+  if Str.eq(s, "-") {
+    let _ = Str.drop(s);
+    ""
+  } else {
+    s
+  }
+}
+
+proc number(ref l: text.List, i: i64) -> i64 {
+  let s = text.nth(l, i, "0");
+  let n = option.or(text.parse_i64(s), 0);
+  Str.drop(s);
+  n
+}
+
+proc shown(c: jwt.Checked) -> Str {
+  match c {
+    ok(v) => json.to_str(v),
+    error(why) => {
+      let r = $"no: {why}";
+      Str.drop(why);
+      r
+    },
+  }
+}
+
+proc signed(ref k: jwt.Key, ref a: Str) -> Str {
+  match json.parse(a) {
+    error(_) => "no JSON",
+    ok(v) => match jwt.sign(k, v) {
+      ok(s) => s,
+      error(why) => why,
+    },
+  }
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let end = option.or(text.find_byte(b, '\n', 0), Str.len(b));
+  let first = text.slice(b, 0, end);
+  let rest = text.slice(b, end + 1, Str.len(b));
+  let l = text.split(first, " ");
+  let alg = text.nth(l, 0, "");
+  let more = text.nth(l, 5, "");
+  let rules = jwt.Rules.rules(
+    number(l, 1), number(l, 2), word(text.nth(l, 3, "-")), word(text.nth(l, 4, "-")),
+    Str.eq(more, "endless")
+  );
+  Str.drop(more);
+  let r = if Str.eq(op, "set") {
+    let v = jwt.keys(rest);
+    let r = shown(jwt.verify_any(v, a, rules));
+    jwt.free_keys(v);
+    r
+  } else {
+    match key_of(alg, rest) {
+      error(why) => {
+        let r = $"no: key: {why}";
+        Str.drop(why);
+        r
+      },
+      ok(k) => {
+        let r = if Str.eq(op, "sign") { signed(k, a) } else { shown(jwt.verify(k, a, rules)) };
+        jwt.free(k);
+        r
+      },
+    }
+  };
+  jwt.free_rules(rules);
+  Str.drop(alg);
+  text.drop_list(l);
+  Str.drop(first);
+  Str.drop(rest);
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

@@ -96,8 +96,8 @@ proc test.there_and_back() -> Bool {
       let good = good && is(encoding.unbase64(b), s) && Str.len(b) == encoding.base64_len(n, true);
       Str.drop(b);
       let b = encoding.base64url(s, false);
-      let good = good && is(encoding.unbase64url(b, false), s) && Str.len(b)
-        == encoding.base64_len(n, false);
+      let good = good && is(encoding.unbase64url(b, false), s)
+        && Str.len(b) == encoding.base64_len(n, false);
       Str.drop(b);
       let p = encoding.percent(s);
       let good = good && is(encoding.unpercent(p), s);
@@ -112,4 +112,79 @@ proc test.there_and_back() -> Bool {
       break(good)
     }
   }
+}
+
+fn times(s: Str, b: i64, n: i64) -> Str decreases n {
+  if 0 < n { times(text.push_byte(s, b), b, n - 1) } else { s }
+}
+
+// `k` times `b`, then `x`, then `n` times `b`.
+fn around(b: i64, k: i64, ref x: Str, n: i64) -> Str { times(Str.concat(times("", b, k), x), b, n) }
+
+// 32 bytes are read together: in 192 letters one that is none stands at every place, and is found there.
+proc test.a_wrong_byte_at_every_place() -> Bool {
+  loop (k: i64 = 0) -> Bool {
+    if k < 192 {
+      let star = around('A', k, "*", 191 - k);
+      let slash = around('A', k, "/", 191 - k);
+      let minus = around('A', k, "-", 191 - k);
+      let high = around('A', k, "\xc1", 191 - k);
+      let digit = around('a', k, "g", 191 - k);
+      let ok = bad_at(encoding.unbase64(star), k) && bad_at(encoding.unbase64url(star, true), k)
+        && bad_at(encoding.unbase64url(slash, true), k) && bad_at(encoding.unbase64(minus), k)
+        && bad_at(encoding.unbase64(high), k) && bad_at(encoding.unhex(digit), k)
+        && bad_at(encoding.unhex(high), k);
+      Str.drop(star);
+      Str.drop(slash);
+      Str.drop(minus);
+      Str.drop(high);
+      Str.drop(digit);
+      if ok { continue(k + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  }
+}
+
+// `x` behind `k` letters and in front of `n`: whether it is text up to the end, or up to `x`, and how many characters it has.
+proc placed(ref x: Str, k: i64, n: i64, valid: Bool) -> Bool {
+  let s = around('a', k, x, n);
+  let end = encoding.utf8_end(s);
+  let ok = if valid {
+    end == Str.len(s) && encoding.is_utf8(s) && encoding.count(s) == k + 1 + n
+  } else {
+    end == k && !encoding.is_utf8(s)
+  };
+  Str.drop(s);
+  ok
+}
+
+proc everywhere(x: Str, valid: Bool) -> Bool {
+  let ok = loop (k: i64 = 0) -> Bool {
+    if k < 170 {
+      if placed(x, k, 0, valid) && placed(x, k, 1, valid) && placed(x, k, 31, valid)
+        && placed(x, k, 32, valid) && placed(x, k, 150, valid) {
+        continue(k + 1)
+      } else {
+        break(false)
+      }
+    } else {
+      break(true)
+    }
+  };
+  Str.drop(x);
+  ok
+}
+
+// The check goes over 128 bytes of ASCII or 32 of other text at a time: characters of every length, the first and the last of each, and what is
+// none stand across every border, and at the end of the text.
+proc test.utf8_at_every_place() -> Bool {
+  everywhere("\xc2\x80", true) && everywhere("\xdf\xbf", true) && everywhere("\xe0\xa0\x80", true)
+    && everywhere("\xed\x9f\xbf", true) && everywhere("\xef\xbf\xbf", true)
+    && everywhere("\xf0\x90\x80\x80", true) && everywhere("\xf4\x8f\xbf\xbf", true)
+    && everywhere("\x80", false) && everywhere("\xc1\xbf", false) && everywhere("\xc3", false)
+    && everywhere("\xe0\x9f\xbf", false) && everywhere("\xed\xa0\x80", false)
+    && everywhere("\xe2\x82", false) && everywhere("\xf0\x8f\xbf\xbf", false)
+    && everywhere("\xf0\x9f\x98", false) && everywhere("\xf4\x90\x80\x80", false)
+    && everywhere("\xf5\x80\x80\x80", false) && everywhere("\xff", false)
 }

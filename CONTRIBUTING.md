@@ -84,7 +84,8 @@ Read [`docs/LANGUAGE.md`](docs/LANGUAGE.md) for what the language means,
    tests and tools.
 4. **Both checkers must agree.** A change to what the kernel accepts is made in
    `crates/recheck` too, written from the reference and not copied from the kernel. A
-   disagreement (`E26xx`) is a bug.
+   disagreement (`E26xx`, `E41xx`) is a bug. A new form that a statement can have goes into the second reader, too
+   (`crates/recheck/src/read.rs` and `statement.rs`); a test fails while a statement of the repository is not read.
 5. **Every target means the same.** The reference interpreter in `crates/backend` defines
    what a program does; native code, WebAssembly and `--no-opt` must agree with it.
 6. **Documents follow behaviour.** Change the one document that describes what you changed.
@@ -92,7 +93,7 @@ Read [`docs/LANGUAGE.md`](docs/LANGUAGE.md) for what the language means,
 ## Adding a diagnostic code
 
 1. Add the constant and its row in `ALL` in the `codes.rs` of the crate that reports it:
-   `syntax` (`E0xxx`, `E1xxx`), `kernel` (`E2xxx`), `linear` (`E25xx`), `recheck` (`E26xx`),
+   `syntax` (`E0xxx`, `E1xxx`), `kernel` (`E2xxx`), `linear` (`E25xx`), `recheck` (`E26xx`, `E41xx`),
    `lower` (`E3xxx`), `cli` (`E3xxx` about targets, `E4xxx`). Never reuse or renumber a code.
 2. Add its row to the table in section 11 of [`docs/LANGUAGE.md`](docs/LANGUAGE.md). The test
    `every_diagnostic_code_is_documented` fails without it.

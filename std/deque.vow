@@ -7,8 +7,8 @@
 // can stand in for none, so each place would need a word that says whether it is empty. The first
 // value is the last one of `front`, and the values of `back` follow those of `front`. When a value is
 // taken from an end that has none left, the other vector moves over: all of it as long as only one end
-// has run out, as in a queue, so that each value moves once; three quarters of it after both have, so
-// that at most four values move for each one taken, in whatever order the ends are used.
+// has run out, as in a queue, so that each value moves once, inside its vector; three quarters of it after
+// both have, so that at most four values move for each one taken, in whatever order the ends are used.
 //
 // What is proved: no access is out of bounds, everything is freed once, every function ends, and the
 // lengths. That the values come out in their order is tested against a model.
@@ -94,6 +94,18 @@ fn deque.move(
   }
 }
 
+// `v` in the opposite order from place `i` to as many places from its end.
+fn deque.turn(ghost T: Own, ghost n: i64, v: vec.Vec(T), i: i64) -> vec.Sized(T, n)
+  where 0 <= i, Eq(i64, vec.len(v), n) decreases vec.len(v) - i {
+  let j = vec.len(v) - 1 - i;
+  if i < j {
+    ghost let same = vec.len_exchange(T, v, i, j);
+    deque.turn(T, n, vec.exchange(v, i, j), i + 1)
+  } else {
+    vec.Sized.sized(v)
+  }
+}
+
 // Two vectors with `n` values in all, of which the first has some.
 type deque.Halves(T: Own, n: i64) : Own {
   halves(
@@ -103,18 +115,24 @@ type deque.Halves(T: Own, n: i64) : Own {
 }
 
 // Moves the values of `from`, or the first three quarters of them once both ends have run out, to the
-// empty vector `to`, the first value last.
+// empty vector `to`, the first value last. If all of them move, they are turned around where they are, and the vectors
+// change places.
 fn deque.share(
   ghost T: Own, to: vec.Vec(T), from: vec.Vec(T), dry: i64
 ) -> deque.Halves(T, vec.len(from))
   where Eq(Bool, 0 < vec.len(to), false), 0 < vec.len(from) {
   let n = vec.len(from);
-  let keep = if dry == 3 { i64.div(n, 4) } else { 0 };
-  let moved(kept, from, k, f) = deque.move(T, keep, n - keep, vec.new(), from, keep);
-  let moved(to, from, t, e) = deque.move(T, n - keep, 0, to, from, n - keep);
-  let moved(from, kept, g, z) = deque.move(T, keep, 0, from, kept, keep);
-  let u = vec.free(kept);
-  deque.Halves.halves(T, n, to, from)
+  if dry == 3 {
+    let keep = i64.div(n, 4);
+    let moved(kept, from, k, f) = deque.move(T, keep, n - keep, vec.new(), from, keep);
+    let moved(to, from, t, e) = deque.move(T, n - keep, 0, to, from, n - keep);
+    let moved(from, kept, g, z) = deque.move(T, keep, 0, from, kept, keep);
+    let u = vec.free(kept);
+    deque.Halves.halves(T, n, to, from)
+  } else {
+    let sized(turned, len) = deque.turn(T, n, from, 0);
+    deque.Halves.halves(T, n, turned, to)
+  }
 }
 
 // Takes the first value out.

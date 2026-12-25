@@ -47,7 +47,7 @@ pub fn parts(p: &mut impl Pass, e: &mut Expr) {
             }
             p.expr(body);
         }
-        ExprKind::Continue { args } => args.iter_mut().for_each(|a| p.expr(a)),
+        ExprKind::Continue { args, .. } => args.iter_mut().for_each(|a| p.expr(a)),
         ExprKind::Break { value: e }
         | ExprKind::Neg { operand: e, .. }
         | ExprKind::Not { operand: e, .. }

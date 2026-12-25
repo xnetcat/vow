@@ -1,0 +1,48 @@
+// `std/fuzzy.vow`: words known by hand. `ci/data_test.py fuzzy` compares it with the plain definitions.
+import "std/fuzzy.vow";
+
+proc test.distances() -> Bool {
+  fuzzy.distance("kitten", "sitting") == 3 && fuzzy.distance("", "abc") == 3
+    && fuzzy.distance("abc", "abc") == 0 && fuzzy.distance("ab", "ba") == 2
+    && fuzzy.typos("ab", "ba") == 1 && fuzzy.typos("recieve", "receive") == 1
+    && fuzzy.typos("ca", "abc") == 3 && fuzzy.distance("größe", "grosse") == 3
+    && fuzzy.likeness("abcd", "abcx") ==. 0.75 && fuzzy.likeness("", "") ==. 1.0
+}
+
+proc test.meant() -> Bool {
+  let v = vec.push(vec.push(vec.push(vec.new(Str), "build"), "install"), "test");
+  let good = option.or(i64, fuzzy.closest("instal", v), -1) == 1
+    && option.or(i64, fuzzy.closest("biuld", v), -1) == 0
+    && !option.is_some(fuzzy.closest("deploy", v));
+  vec.free_all(v, Str.drop);
+  good
+}
+
+// The `f` of `file` is worth more than the first one in the text.
+proc test.places() -> Bool {
+  match fuzzy.find("gf", "src/fig/get_file.vow") {
+    none => false,
+    found(_, at) => {
+      let good = vec.len(at) == 2
+        && (if vec.len(at) == 2 { at[0] == 8 && at[1] == 12 } else { false });
+      vec.drop(at);
+      good
+    },
+  }
+}
+
+proc found(ref q: Str, ref s: Str) -> Bool {
+  let m = fuzzy.find(q, s);
+  match m {
+    none => false,
+    found(_, at) => {
+      vec.drop(at);
+      true
+    },
+  }
+}
+
+proc test.capitals() -> Bool {
+  found("rf", "ReadFile") && found("RF", "ReadFile") && !found("RF", "readfile")
+    && !found("fr", "ReadFile") && found("", "x")
+}

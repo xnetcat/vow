@@ -197,9 +197,8 @@ usage:
   vow help COMMAND, or vow COMMAND --help
   vow --version
 FILE is the root file; the files it imports are loaded with it. Every declaration is
-checked by the kernel and re-checked by an independent second checker; it is accepted
-only when both accept it (linear ownership is checked by the kernel's ownership checker
-only).
+checked by the kernel and re-checked by an independent second checker, ownership
+included; it is accepted only when both accept it.
 {}
 exit status: 0 ok, 1 diagnostics, 2 usage or IO error. `vow run` exits with the
 program's status (main's result, low 8 bits), or 125 if the program does not check or
