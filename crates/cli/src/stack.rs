@@ -47,6 +47,8 @@ pub enum Why {
     Measure,
     /// Procs that call each other, which need not end.
     Proc,
+    /// What the compiler adds: groups of tasks end as deep as they are nested.
+    Runtime,
     /// Its frames together are more than a number holds, or a function gets one that calls it.
     Other,
 }
@@ -57,6 +59,7 @@ impl Why {
             Why::Data => "data",
             Why::Measure => "measure",
             Why::Proc => "proc",
+            Why::Runtime => "runtime",
             Why::Other => "other",
         }
     }
@@ -66,6 +69,7 @@ impl Why {
             Why::Data => "as deep as the data it takes apart",
             Why::Measure => "no `where` says how large what it `decreases` can be",
             Why::Proc => "a proc may call itself for ever",
+            Why::Runtime => "as deep as groups of tasks are nested",
             Why::Other => "how deep it goes is not known",
         }
     }
@@ -209,9 +213,11 @@ fn why(checked: &Checked, nesting: &Nesting, circle: &[FuncId]) -> Why {
             _ => None,
         })
         .collect();
-    if fns.iter().any(|f| f.kind == FnKind::Proc) {
+    if fns.is_empty() {
+        Why::Runtime
+    } else if fns.iter().any(|f| f.kind == FnKind::Proc) {
         Why::Proc
-    } else if fns.iter().any(|f| f.decreases.is_none()) || fns.is_empty() {
+    } else if fns.iter().any(|f| f.decreases.is_none()) {
         Why::Data
     } else if fns.iter().any(|f| env.depth(&f.name).all.is_none()) {
         Why::Measure

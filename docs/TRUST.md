@@ -4,8 +4,8 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 8,572 lines | accept a false proof, if the second checker does too |
-| the search for proofs, in `crates/kernel` too (not trusted) | 2,323 lines | miss a proof; the kernel and the second checker check each proof that it finds |
+| `crates/kernel`, the type checker | 8,581 lines | accept a false proof, if the second checker does too |
+| the search for proofs, in `crates/kernel` too (not trusted) | 2,457 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | `crates/recheck`, the second checker | 3,221 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 3,380 lines | accept a false fact; both checkers use it |
 | `crates/linear`, ownership | 1,322 lines | use after free, double free, a leak; there is no second check |
@@ -24,7 +24,7 @@ Also trusted:
 ## What a check does not say
 
 - **Numbers wrap around.** An overflow that only makes a number wrong is accepted, unless the program states a bound for it.
-- **A `proc` may not end.** It can loop for ever, wait for a channel for ever, or run out of stack. A `fn` always ends. `vow test --schedules` runs a test in many
+- **A `proc` may not end.** It can loop for ever, wait for a channel for ever, or run out of stack; `vow check --stack` says which recursion has no bound. A `fn` always ends. `vow test --schedules` runs a test in many
   orders of its threads and finds deadlocks.
 - **Only what is stated is proved.** If a type says that the result is not less than either argument, a function that returns one more than both is accepted.
 - **The outside world.** What a file holds or a server answers is never a fact. Test it.

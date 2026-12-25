@@ -447,6 +447,34 @@ assert.throws(() => last.exports.size("a"), (e) => /has stopped/.test(e.message)
     );
 }
 
+/// A recursion that is too deep ends an `export` with the words and the number that a native program ends with, also one
+/// with threads, and the program has stopped then.
+#[test]
+fn an_overflow_of_the_stack_has_its_name() {
+    let dir = work_dir("web-deep");
+    let deep = "export fn deep(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { 1 + deep(n - 1) } }\n";
+    let threads = "export proc other(n: i64) -> i64 { let ends(s, r) = chan.new(i64, 1); chan.close(s); chan.finish(i64, r, fn(v: i64) => Unit.unit); n }\n";
+    for (name, src) in [("deep", deep.to_string()), ("deep-threads", format!("import \"std/chan.vow\";\n{deep}{threads}"))] {
+        let source = dir.join(format!("{name}.vow"));
+        std::fs::write(&source, &src).unwrap();
+        let wasm = build_wasm(&source, &dir, name);
+        node(
+            &dir,
+            name,
+            &format!(
+                r##"
+const app = await loadVow(readFileSync({wasm:?}), {{}});
+assert.equal(app.exports.deep(10), 10);
+const is = (e) => e instanceof VowAbort && e.code === 139 && e.message === "stack overflow: the recursion is too deep" && e.cause instanceof Error;
+assert.throws(() => app.exports.deep(1e9), is);
+assert.throws(() => app.exports.deep(1), (e) => /has stopped/.test(e.message) && is(e.cause));
+process.exit(0);
+"##
+            ),
+        );
+    }
+}
+
 /// Externs whose module and name contain dots, two of which join to the same dotted key,
 /// and names that collide with object prototype properties.
 const DOTTED: &str = r#"

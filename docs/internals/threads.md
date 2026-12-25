@@ -124,7 +124,7 @@ then print it. The buffer is written before anything that may wait, as without t
 **The end.** `main` returning, memory running out, a stack that overflows and an abort end the process with all its threads
 (`exit_group`), from whichever thread. The one that does it takes the lock of the output, writes what is held back,
 and never gives the lock back, so that it is written once and nothing comes after it. Every stack has
-the size of the first one (on ARM64 at most 256 MiB), a page below it that cannot be touched (128 KiB on ARM64), and a second stack for the
+the size that the calls of the program need, if that has a bound (`crates/backend/src/stack.rs`), else that of the first one (on ARM64 at most 256 MiB), a page below it that cannot be touched (128 KiB on ARM64), and a second stack for the
 handler that reports the overflow.
 
 **In WebAssembly** the same runtime is written again in `wasmpar.rs`, which begins with the details. What is different:

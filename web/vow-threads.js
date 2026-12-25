@@ -37,7 +37,7 @@
  * SPDX-License-Identifier: 0BSD
  */
 
-export function gather({ module, layout, put, processors, state, ended, VowAbort }) {
+export function gather({ module, layout, put, processors, state, ended, VowAbort, named }) {
   const { base, initial, maximum } = layout;
   const [OVER, THREADS, LOCK, HEAD, TAIL, TOLD, CLOSED, LENGTH] = [0, 1, 2, 3, 4, 5, 6, 7], GROW_LOCK = 16, WHY = 64, RING = 1 << 16, FIRST = WHY + (1 << 14);
   const fail = (msg) => { throw new Error(`vow.js: ${msg}`); };
@@ -223,7 +223,7 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
     if (none) return [noThread("there is no room for another thread")];
     const error = new (name === "RuntimeError" ? WebAssembly.RuntimeError : name === "RangeError" ? RangeError : Error)(message);
     if (stack) error.stack = stack;
-    return [error];
+    return [named(error)];
   }
 
   // ----- Workers -----
@@ -325,7 +325,7 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
   }
 
   processors = Math.max(1, Math.trunc(processors ?? globalThis.navigator?.hardwareConcurrency ?? 1) || 1);
-  state.end = (error) => end(error);
+  state.end = (error) => end(named(error));
   state.run = (name, args) => run(name, args, false);
   return {
     base, buffer, write,
