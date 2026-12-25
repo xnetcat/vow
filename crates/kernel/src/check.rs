@@ -316,12 +316,14 @@ impl<'g> Checker<'g> {
 
     /// Prints a value for a diagnostic, giving up on very large ones.
     pub(crate) fn show(&self, ctx: &Ctx, v: &V) -> String {
+        self.readable(ctx, v).map_or_else(|| TOO_LARGE.to_string(), |t| pretty(&t, &ctx.names))
+    }
+
+    /// `v` as a term, unless it is too large to read.
+    pub(crate) fn readable(&self, ctx: &Ctx, v: &V) -> Option<TermRef> {
         let full = self.ev.quote_max(ctx.depth(), v, SHOW_LIMIT);
         // A normal form that is too large to read may be short with its parts named.
-        match full.or_else(|| self.folding(ctx, || self.ev.quote_max(ctx.depth(), v, SHOW_LIMIT))) {
-            Some(t) => pretty(&t, &ctx.names),
-            None => TOO_LARGE.to_string(),
-        }
+        full.or_else(|| self.folding(ctx, || self.ev.quote_max(ctx.depth(), v, SHOW_LIMIT)))
     }
 
     fn mismatch<T>(&mut self, ctx: &Ctx, span: Span, expected: &V, actual: &V) -> R<T> {
@@ -680,7 +682,7 @@ impl<'g> Checker<'g> {
                 let (de, sort) = self.check_type(ctx, &given)?;
                 let mult = &self.function_binder(*mult, sort, *span)?;
                 if let Term::LeftOut { span } = &**dom {
-                    self.find(*span, Slot::Parameter, |_| crate::pretty::render(&de, &ctx.names));
+                    self.find(*span, Slot::Parameter, |_| crate::pretty::written(&de, &ctx.names));
                 }
                 // Ghost-ness must agree, and so must borrowing where it means something:
                 // for a linear type at run time. The rest of a multiplicity follows from
@@ -976,6 +978,7 @@ impl<'g> Checker<'g> {
             }
             None => {
                 let (ve, tv) = self.infer(ctx, val, vmode, vpos)?;
+                self.find(val.span(), Slot::Variable, |me| me.write(ctx, &tv));
                 let m = match mult {
                     Mult::Ghost => Mult::Ghost,
                     _ if self.is_linear(ctx, &tv) => Mult::Linear,
@@ -1332,6 +1335,7 @@ impl<'g> Checker<'g> {
                 return Err(());
             }
             let v = vvar(ctx.depth());
+            self.find(arm.span, Slot::Pattern(mults.len()), |me| me.write(ctx, &fty));
             ctx.push_var(x.clone(), mult, fty);
             fenv.push(v);
             mults.push(mult);

@@ -11,6 +11,10 @@ pub enum Slot {
     Argument(usize),
     /// The type of the parameter of a lambda whose name is at the place.
     Parameter,
+    /// The type of the variable of a `let` whose value is at the place.
+    Variable,
+    /// The type of this variable, from 0, of the pattern of the arm at the place.
+    Pattern(usize),
     /// The call that the `a[i]` at the place stands for, up to `a`.
     Element,
     /// The function that adds a value to a text; the place is the text up to that value.
@@ -27,6 +31,9 @@ pub struct Found {
     pub at: Span,
     pub slot: Slot,
     pub text: String,
+    /// Whether it has a variable that cannot be named there: one that a later variable of the same name hides, which
+    /// has a number after its name in `text`, or one without a name.
+    pub hidden: bool,
 }
 
 /// A piece of what is written in place of something.

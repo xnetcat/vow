@@ -76,11 +76,16 @@ impl Client {
         }
     }
 
+    /// Without what `vow lint` says, which comes when there is nothing else to do.
     pub fn start(folder: &Path, capabilities: &str, variables: &[(&str, &str)]) -> Client {
+        Client::start_with(folder, capabilities, r#"{"lint":false}"#, variables)
+    }
+
+    pub fn start_with(folder: &Path, capabilities: &str, options: &str, variables: &[(&str, &str)]) -> Client {
         let mut c = Client::spawn(variables);
         let folder = string(&uri_of(folder));
         let params = format!(
-            r#"{{"processId":null,"rootUri":{folder},"workspaceFolders":[{{"uri":{folder},"name":"a"}}],"capabilities":{capabilities}}}"#
+            r#"{{"processId":null,"rootUri":{folder},"workspaceFolders":[{{"uri":{folder},"name":"a"}}],"capabilities":{capabilities},"initializationOptions":{options}}}"#
         );
         let answer = c.request("initialize", &params).expect("it starts");
         c.encoding = match answer.at(&["capabilities", "positionEncoding"]).as_str() {
