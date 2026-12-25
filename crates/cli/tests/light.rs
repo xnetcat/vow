@@ -1132,3 +1132,308 @@ type Full : Own = Bytes(4) where Bytes.get(4, self, 0) == 1
     both_ways("ranges", &before, src, &mut hidden);
     assert!(hidden.is_empty(), "{hidden:?}");
 }
+
+/// With and without the names of the arguments it is the same declaration.
+#[test]
+fn names_of_arguments_mean_nothing_more() {
+    let program = |named: bool| {
+        let n = |name: &str| if named { format!("{name} = ") } else { String::new() };
+        let (x, y, a, i, s) = (n("x"), n("y"), n("a"), n("i"), n("s"));
+        format!(
+            "import \"std/vec.vow\";\ntype P {{ p(x: i64, y: i64) }}\nfn sub(x: i64, y: i64) -> i64 where 0 <= y {{ x - y }}\n\
+             fn f(p: P) -> P where p.y in 0..9 {{ P.p({x}sub({x}p.x, {y}p.y), {y}i64.div({a}p.y, 2)) }}\n\
+             proc g() -> i64 {{ loop (i: i64 = 0, s: i64 = 1) -> i64 where 0 <= i {{ if i < 3 {{ continue({i}i + 1, {s}s) }} else {{ break(s) }} }} }}\n\
+             proc h() -> i64 {{ for k in 0..3 with s: i64 = 0 {{ continue({s}s + k) }} }}\nproc main() {{}}\n"
+        )
+    };
+    same(&program(true), &program(false));
+}
+
+// ----- `for`, `with`, a last arm with a name, values of refinement types ----------------------------
+
+const SHAPES: &str = "import \"std/vec.vow\";
+type P { p(x: i64, y: i64) }
+type Q { q(a: P, n: i64) }
+type G(T: Type) { g(a: T, b: i64) }
+type R { r(lo: i64, hi: i64) where lo <= hi }
+type L : Own { l(items: vec.Vec(i64), n: i64) }
+type Row : Own { row(name: Str, n: i64) }
+type K { a(n: i64), b(n: i64), c }
+type W { w(k: K, n: i64) }
+type T : Own { s(t: Str), u(n: i64) }
+type Month = i64 where self in 1..=12
+type N { ok(n: i64), error(n: i64) }
+type M { ok(p: P), error(n: i64) }
+fn mk(n: i64) -> P { P.p(n, n) }
+fn kk(n: i64) -> K { K.a(n) }
+fn see(k: K) -> i64 { match k { a(n) => n, b(n) => n, c => 7 } }
+";
+
+/// The text in full of the last declaration of `src`, which comes after [`SHAPES`], and whether it means the same.
+#[track_caller]
+fn full(src: &str) -> (String, bool) {
+    let src = format!("{SHAPES}{src}");
+    let before = Before::new("p.vow", &src, &|_| None).unwrap_or_else(|d| panic!("{src}\n{d:?}"));
+    let from = SHAPES.len() as u32;
+    let mut all = in_full(before, &src).unwrap_or_else(|d| panic!("{src}\n{d:?}"));
+    match all.pop().filter(|l| l.span.start >= from) {
+        Some(l) => l.text.unwrap_or_else(|| panic!("{src}\ndoes not check")),
+        None => (src[from as usize..].to_string(), true),
+    }
+}
+
+#[track_caller]
+fn laid_out(src: &str) -> String {
+    vow_cli::fmt::format(src).unwrap_or_else(|_| panic!("{src}\ndoes not parse"))
+}
+
+/// `short` in full is `long`, and both are the same declarations.
+#[track_caller]
+fn in_full_is(short: &str, long: &str) {
+    let (text, exact) = full(short);
+    assert!(exact, "{short}\nis not exact:\n{text}");
+    assert_eq!(laid_out(&text), laid_out(long), "{short}");
+    same(&format!("{SHAPES}{short}"), &format!("{SHAPES}{long}"));
+}
+
+#[test]
+fn rounds_in_full() {
+    for (short, long) in [
+        (
+            "proc t(n: i64) { for i in 0..n { print(i); } }",
+            "proc t(n: i64) -> Unit { loop (i: i64 = 0, ghost _: Eq(Bool, 0 <= i, true) = auto) -> Unit {
+               if i < n { std.print(std.push_i64(\"\", i)); continue(i + 1, auto) } else { break(Unit.unit) } } }",
+        ),
+        // A value, a condition, `break`, `continue` and an arm alone.
+        (
+            "proc t(n: i64) -> i64 where 0 <= n { for i in 0..n with s: i64 = 1 where small: i <= n {
+               if i == 3 { continue(s) } else if i == 7 { break(s) } else { match i { 1 => s, _ => { let k = i * s; k } } } } }",
+            "proc t(n: i64, ghost _: Eq(Bool, 0 <= n, true)) -> i64 {
+               loop (i: i64 = 0, s: i64 = 1, ghost _: Eq(Bool, 0 <= i, true) = auto, ghost small: Eq(Bool, i <= n, true) = auto) -> i64 {
+                 if i < n {
+                   if i == 3 { continue(i + 1, s, auto, auto) } else if i == 7 { break(s) }
+                   else { match i { 1 => continue(i + 1, s, auto, auto), _ => { let k = i * s; continue(i + 1, k, auto, auto) } } }
+                 } else { break(s) } } }",
+        ),
+        // The last number has no next one, and a bound that is computed is computed once.
+        (
+            "proc t(n: i64) -> i64 { for i in n..=n * 2 with s: i64 = 0 { s + i } }",
+            "proc t(n: i64) -> i64 { { let to: i64 = n * 2; loop (i: i64 = n, s: i64 = 0, ghost _: Eq(Bool, n <= i, true) = auto) -> i64 {
+               if i <= to { let next = s + i; if i < to { continue(i + 1, next, auto) } else { break(next) } } else { break(s) } } } }",
+        ),
+        // Elements: copied, and still owned by the value.
+        (
+            "proc t(ref v: vec.Vec(i64)) -> i64 { for x in v with s: i64 = 0 { s + x } }",
+            "proc t(ref v: vec.Vec(i64)) -> i64 { { let to: i64 = vec.len(i64, v);
+               loop (i: i64 = 0, s: i64 = 0, ghost _: Eq(Bool, 0 <= i, true) = auto) -> i64 {
+                 if i < to { let x = vec.at(i64, v, i, auto, auto); continue(i + 1, s + x, auto) } else { break(s) } } } }",
+        ),
+        (
+            "proc t(ref v: vec.Vec(Row)) -> i64 { for x in v with s: i64 = 0 { s + x.n } }",
+            "proc t(ref v: vec.Vec(Row)) -> i64 { { let to: i64 = vec.len(Row, v);
+               loop (i: i64 = 0, s: i64 = 0, ghost _: Eq(Bool, 0 <= i, true) = auto) -> i64 {
+                 if i < to { continue(i + 1, s + vec.at(Row, v, i, auto, auto).n, auto) } else { break(s) } } } }",
+        ),
+        // The variable of the round is called as its own bound is.
+        (
+            "proc t(n: i64) { for n in 0..n { print(n); } }",
+            "proc t(n: i64) -> Unit { loop (n1: i64 = 0, ghost _: Eq(Bool, 0 <= n1, true) = auto) -> Unit {
+               if n1 < n { std.print(std.push_i64(\"\", n1)); continue(n1 + 1, auto) } else { break(Unit.unit) } } }",
+        ),
+        // The program has variables with the names that a long form would take.
+        (
+            "proc t(to: i64, i: i64, ref v: vec.Vec(i64)) -> i64 { for x in v with s: i64 = to { s + x * i } }",
+            "proc t(to: i64, i: i64, ref v: vec.Vec(i64)) -> i64 { { let to1: i64 = vec.len(i64, v);
+               loop (i1: i64 = 0, s: i64 = to, ghost _: Eq(Bool, 0 <= i1, true) = auto) -> i64 {
+                 if i1 < to1 { let x = vec.at(i64, v, i1, auto, auto); continue(i1 + 1, s + x * i, auto) } else { break(s) } } } }",
+        ),
+    ] {
+        in_full_is(short, long);
+    }
+}
+
+/// A variable that hides a constant gets a number where the text in full needs the constant.
+#[test]
+fn hidden_constants_in_full() {
+    for name in ["hidden_constants", "hidden_constants_in_procs", "hidden_constants_in_rounds"] {
+        let read = |end: &str| std::fs::read_to_string(root().join(format!("crates/cli/tests/programs/{name}.{end}"))).expect("read");
+        let (src, expected) = (read("vow"), read("expected"));
+        let expected = expected.strip_suffix("main: 0\n").expect("the last line");
+        let before = Before::new("p.vow", &src, &|_| None).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+        let mut long = src.clone();
+        for l in in_full(before, &src).unwrap_or_else(|d| panic!("{name}: {d:?}")).into_iter().rev() {
+            let (text, _) = l.text.unwrap_or_else(|| panic!("{name}: `{}` has no text in full", l.name));
+            long.replace_range(l.span.start as usize..l.span.end as usize, &text);
+        }
+        assert_ne!(long, src);
+        assert_eq!(prints(&long), expected, "{long}");
+        assert_eq!(prints(&vow_cli::fmt::format_light("p.vow", &src).unwrap_or_else(|_| panic!("{name}"))), expected);
+    }
+}
+
+#[test]
+fn new_fields_in_full() {
+    for (short, long) in [
+        ("fn t(p: P) -> P { p with { x = p.y, y = p.x } }", "fn t(p: P) -> P { P.p(p.y, p.x) }"),
+        ("fn t(n: i64) -> P { mk(n) with { x = n } }", "fn t(n: i64) -> P { { let old = mk(n); P.p(n, old.y) } }"),
+        ("fn t(old: i64) -> P { mk(old) with { x = old } }", "fn t(old: i64) -> P { { let old1 = mk(old); P.p(old, old1.y) } }"),
+        (
+            "fn t(q: Q) -> Q { q with { a = q.a with { x = q.n, y = q.a.x } } }",
+            "fn t(q: Q) -> Q { Q.q({ let old1 = q.a; P.p(q.n, old1.x) }, q.n) }",
+        ),
+        (
+            "fn t(r: R) -> R where r.hi < 9 { r with { hi = 9 } }",
+            "fn t(r: R, ghost _: Eq(Bool, r.hi < 9, true)) -> R { R.r(r.lo, 9, auto) }",
+        ),
+        // An owned value is taken apart, and a field that has the name of a variable has a number.
+        (
+            "fn t(l: L, n: i64) -> L { l with { items = vec.push(l.items, n), n = 1 } }",
+            "fn t(l: L, n: i64) -> L { match l { l(items, n1) => L.l(vec.push(i64, items, n), 1) } }",
+        ),
+    ] {
+        in_full_is(short, long);
+    }
+}
+
+#[test]
+fn last_arms_in_full() {
+    for (short, long) in [
+        ("fn t(k: K) -> K { match k { a(_) => K.c, other => other } }", "fn t(k: K) -> K { match k { a(_) => K.c, _ => k } }"),
+        (
+            "fn t(n: i64) -> i64 { match kk(n) { a(n) => n, other => see(other) } }",
+            "fn t(n: i64) -> i64 { { let other = kk(n); match other { a(n) => n, _ => see(other) } } }",
+        ),
+        (
+            "fn t(w: W) -> i64 { match w.k { a(n) => n * w.n, other => see(other) } }",
+            "fn t(w: W) -> i64 { { let other = w.k; match other { a(n) => n * w.n, _ => see(other) } } }",
+        ),
+        // An owned value was taken apart: what is left is put together again.
+        (
+            "fn t(x: T) -> T { match x { s(t) => T.s(t), other => other } }",
+            "fn t(x: T) -> T { match x { s(t) => T.s(t), u(n) => { let other = T.u(n); other } } }",
+        ),
+    ] {
+        in_full_is(short, long);
+    }
+}
+
+/// `auto` knows of the value that `other` names what it knows of a variable, also when it is a field.
+#[test]
+fn what_is_known_of_the_rest() {
+    let f = "fn is_a(k: K) -> Bool { match k { a(_) => true, _ => false } }\nfn not_a(k: K) -> i64 where !is_a(k) { see(k) }\n";
+    meaning(&format!("{SHAPES}{f}fn t(w: W) -> i64 {{ match w.k {{ a(n) => n, other => not_a(other) }} }}"));
+    let wrong = format!("{SHAPES}{f}fn t(w: W) -> i64 {{ match w.k {{ b(n) => n, other => not_a(other) }} }}");
+    assert!(one("E2035", &wrong).contains("is_a"));
+}
+
+#[test]
+fn values_of_refinements_in_full() {
+    in_full_is(
+        "fn t(m: Month) -> Month { if m == 12 { 1 } else { m + 1 } }",
+        "fn t(m: Month) -> Month { if m == 12 { Month.of(1, auto) } else { Month.of(m + 1, auto) } }",
+    );
+    in_full_is(
+        "proc t(m: Month) -> Month { for i in 0..3 with s: Month = m { if s == 1 { 2 } else { s } } }",
+        "proc t(m: Month) -> Month { loop (i: i64 = 0, s: Month = m, ghost _: Eq(Bool, 0 <= i, true) = auto) -> Month {
+           if i < 3 { if s == 1 { continue(i + 1, Month.of(2, auto), auto) } else { continue(i + 1, s, auto) } } else { break(s) } } }",
+    );
+}
+
+/// Where a name that the long form needs is hidden, or it is another program, the short form stays. The text is
+/// still the same program, and nothing in it is another variable than before.
+#[test]
+fn what_stays_in_full() {
+    for (src, stays) in [
+        // The body hides the end, which the last number is compared with.
+        ("proc t(n: i64) { for i in 0..=n { let n = i; print(n); } }", "for i in 0..=n"),
+        ("proc t(ref v: vec.Vec(i64)) -> i64 { for x in v with s: i64 = 0 { let v = x; s + v } }", "for x in v"),
+        // The value after `with` hides it.
+        ("proc t(n: i64) -> i64 { for i in 0..n with n: i64 = n { n + i } }", "for i in 0..n"),
+        // A `?` leaves before anything of the new value is made.
+        ("fn t(p: P, x: N) -> M { M.ok(p with { x = x? }) }", "p with {"),
+        // An arm beside patterns in patterns, and one that hides the value.
+        ("fn t(k: K, n: i64) -> i64 { match k { a(1) => 1, other => see(other) + n } }", "other =>"),
+        ("fn t(k: K) -> i64 { match k { a(n) => n, other => { let k = 3; see(other) + k } } }", "other =>"),
+    ] {
+        let (text, exact) = full(src);
+        assert!(exact && text.contains(stays), "{src}\n{text}");
+        same(&format!("{SHAPES}{src}"), &format!("{SHAPES}{text}"));
+    }
+}
+
+/// `src`, which comes after [`SHAPES`], with short forms, and in full again: always the same declarations.
+#[track_caller]
+fn short_of(src: &str) -> String {
+    let src = format!("{}{src}", laid_out(SHAPES));
+    let before = Before::new("p.vow", &src, &|_| None).unwrap_or_else(|d| panic!("{src}\n{d:?}"));
+    let short = both_ways("shapes", &before, &src, &mut Vec::new());
+    assert_eq!(lighten_from(before, &short).ok().as_ref(), Some(&short), "not done at once");
+    let new = ["\nfn t(", "\nproc t("].iter().find_map(|t| short.find(t)).expect("the declaration");
+    laid_out(&short[new..])
+}
+
+#[test]
+fn rounds_and_new_fields_in_short() {
+    for (long, short) in [
+        (
+            "proc t(n: i64) { loop (i: i64 = 0) -> Unit where 0 <= i { if i < n { print(i); continue(i + 1) } else { break(Unit.unit) } } }",
+            "proc t(n: i64) { for i in 0..n { print(i); } }",
+        ),
+        (
+            "proc t(n: i64) -> i64 where 0 <= n { loop (i: i64 = 0, s: i64 = 1, ghost _: Eq(Bool, 0 <= i, true) = auto, ghost small: Eq(Bool, i <= n, true) = auto) -> i64 {
+               if i < n { if s == 7 { break(s) } else { match i { 3 => continue(i + 1, s), _ => { let k = i * s; continue(i + 1, k) } } } } else { break(s) } } }",
+            "proc t(n: i64) -> i64 where 0 <= n { for i in 0..n with s: i64 = 1 where i <= n {
+               if s == 7 { break(s) } else { match i { 3 => s, _ => { let k = i * s; k } } } } }",
+        ),
+        (
+            "proc t(n: i64) { loop (i: i64 = 0) -> Unit where 0 <= i { if i < n {
+               loop (j: i64 = i) -> Unit where i <= j { if j < 3 { if j == 2 { break(Unit.unit) } else { print(j); continue(j = j + 1) } } else { break(Unit.unit) } }
+               continue(i + 1) } else { break(Unit.unit) } } }",
+            "proc t(n: i64) { for i in 0..n { for j in i..3 { if j == 2 { break() } else { print(j); } } } }",
+        ),
+        ("fn t(p: P) -> P { P.p(p.x, 3) }", "fn t(p: P) -> P { p with { y = 3 } }"),
+        ("fn t(p: P, q: P) -> P { P.p(q.x + p.y, p.y) }", "fn t(p: P, q: P) -> P { p with { x = q.x + p.y } }"),
+        ("fn t(q: Q) -> Q { Q.q(q.a, n = q.n + 1) }", "fn t(q: Q) -> Q { q with { n = q.n + 1 } }"),
+        ("fn t(g: G(i64)) -> G(i64) { G.g(i64, g.a, 1) }", "fn t(g: G(i64)) -> G(i64) { g with { b = 1 } }"),
+        ("fn t(r: R) -> R where r.hi < 9 { R.r(r.lo, 9, auto) }", "fn t(r: R) -> R where r.hi < 9 { r with { hi = 9 } }"),
+    ] {
+        assert_eq!(short_of(long), laid_out(short), "{long}");
+    }
+}
+
+/// What looks like a `for` or a `with` and is another program stays.
+#[test]
+fn what_is_no_round_stays() {
+    for src in [
+        // Another step, end, value at the end or start of the condition.
+        "proc t() { loop (i: i64 = 0) -> Unit where 0 <= i { if i < 9 { continue(i + 2) } else { break(Unit.unit) } } }",
+        "proc t(n: i64) { loop (i: i64 = 0) -> Unit where 0 <= i { if i <= n && i < 9 { continue(i + 1) } else { break(Unit.unit) } } }",
+        "proc t(n: i64) -> i64 { loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i { if i < n { continue(i + 1, s + i) } else { break(s + 1) } } }",
+        "proc t(n: i64) -> i64 { loop (i: i64 = 0) -> i64 where 0 <= i { if i < n { continue(i + 1) } else { break(i) } } }",
+        "proc t(n: i64) { loop (i: i64 = 1) -> Unit where 0 <= i { if i < n { continue(i + 1) } else { break(Unit.unit) } } }",
+        // The end is computed in each round, or changes.
+        "proc t(ref v: vec.Vec(i64)) -> i64 { loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i { if i < vec.len(v) { continue(i + 1, s + i) } else { break(s) } } }",
+        "proc t(n: i64) -> i64 { loop (i: i64 = 0, n: i64 = n) -> i64 where 0 <= i { if i < n { continue(i + 1, n - 1) } else { break(n) } } }",
+        // Another variable of that name goes on, and two values.
+        "proc t(n: i64) { loop (i: i64 = 0) -> Unit where 0 <= i { if i < n { let i = 7; continue(i + 1) } else { break(Unit.unit) } } }",
+        "proc t(n: i64) -> i64 { loop (i: i64 = 0, a: i64 = 0, b: i64 = 1) -> i64 where 0 <= i { if i < n { continue(i + 1, b, a) } else { break(a) } } }",
+        // Something else has the fields.
+        "fn t(p: P) -> P { P.p(p.y, p.x) }",
+        "fn t(q: Q) -> Q { Q.q(P.p(q.n, q.a.x), q.a.y) }",
+    ] {
+        let laid = laid_out(src);
+        assert_eq!(short_of(src), laid);
+    }
+    // A comment that has no place in the short form keeps the long one.
+    let src = "proc t(n: i64) -> i64 { loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i { // why\n if i < n { continue(i + 1, s + i) } else { break(s) } } }";
+    assert!(short_of(src).contains("// why") && short_of(src).contains("loop ("));
+}
+
+/// One run of `vow fmt --light` is enough.
+#[test]
+fn light_is_done_at_once() {
+    let src = "proc main() { loop (i: i64 = 0) -> Unit where 0 <= i { if i < 5 { if i == 2 { break(Unit.unit) } else { continue(i + 1) } } else { break(Unit.unit) } } }\n";
+    let once = vow_cli::fmt::format_light("p.vow", src).unwrap_or_else(|_| panic!("{src}"));
+    assert_eq!(once, "proc main() { for i in 0..5 { if i == 2 { break() } } }\n");
+    assert_eq!(vow_cli::fmt::format_light("p.vow", &once).ok(), Some(once.clone()));
+}

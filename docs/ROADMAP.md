@@ -23,6 +23,8 @@ links. The order within a part is not a schedule.
   first. It names a lemma that would do, but does not generalise one.
 - **`auto` is not told which lemma to use, or to leave one out.** It takes those that are named after the functions in the goal. A lemma of
   another name takes a `ghost let`.
+- **`f.unfold(1, 0)` may not have the type that one writes for it** where `f` calls itself and proves a condition: the proof in its type is not the
+  one of a call in the program, and the two are not taken as equal (`E2002`). `auto` proves the same equation.
 - **No equality or order for every type.** `derive` writes them for a type, and containers and sorting take them as arguments; no
   code can ask for "the" equality of a type parameter.
 
@@ -30,6 +32,8 @@ links. The order within a part is not a schedule.
 
 - **Stored pure functions.** `std/fun.vow` stores functions with effects. One that proofs may call would need a
   type for its environment in the logic, and has not been needed.
+- **Constants are numbers, texts, data and tables.** There is no list in a list and no `Array`. On ARM64, and below 32 KiB on every processor, a
+  table is copied when the program starts. The compiler takes about 22 KB of memory for each element of one.
 - **`fn`s that call each other.** Procs do so in a group, `rec { .. }`. For `fn`s it needs one measure for all of them; one
   function with a parameter that says which one is meant does the same today.
 - **Tail calls between procs** may grow the stack; only a proc's tail calls to itself are loops for certain.

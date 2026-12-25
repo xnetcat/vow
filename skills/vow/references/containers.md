@@ -52,10 +52,6 @@ fn copy_of(ref m: map.Map(Str), ref key: Str) -> option.Owned(Str) {
 fn put(m: map.Map(Str), ref key: Str, value: Str) -> map.Map(Str) {
   match map.insert(m, Str.clone(key), value) { fresh(m) => m, replaced(m, old) => { Str.drop(old); m } }
 }
-
-fn take(m: map.Map(Str), ref key: Str) -> map.Map(Str) {
-  match map.remove(m, key) { missing(m) => m, removed(m, key, value) => { Str.drop(key); Str.drop(value); m } }
-}
 ```
 
 **Functions as arguments** are a `fn`, a `proc` or a lambda. The parameter is written `f: (x: i64) -> i64`, or `run: proc(x: i64) -> Unit`. To store, return or choose them there is

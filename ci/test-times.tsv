@@ -30,6 +30,7 @@ vow-cli:test:io	80
 vow-cli:test:tls	76
 vow-backend:test:vector_shapes	74
 vow-cli:test:guide	71
+vow-cli:test:short	67
 vow-backend:test:simd	61
 vow-cli:test:fmt	61
 vow-cli:test:tools	60
@@ -111,7 +112,6 @@ vow-recheck:test:secret	6
 vow-cache:test:memory	5
 vow-cache:test:timing	5
 vow-cli:test:services	5
-vow-cli:test:short	5
 vow-cli:test:surface	5
 vow-cli:test:threads	5
 vow-kernel:test:deep	5
