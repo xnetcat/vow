@@ -365,20 +365,48 @@ fn table.removed(
   }
 }
 
+// `v` without the element at `i`, when the last one has taken its place, is one shorter.
+fn table.shorter(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost last: i64, ghost ilo: 0 <= i,
+  ghost ihi: i < vec.len(v), ghost llo: 0 <= last, ghost lhi: last < vec.len(v),
+  ghost some: 0 < vec.len(vec.exchange(T, v, i, last, ilo, ihi, llo, lhi))
+) -> Eq(
+  i64, vec.len(vec.pop(T, vec.exchange(T, v, i, last, ilo, ihi, llo, lhi), some).rest),
+  vec.len(v) - 1
+) {
+  ghost let _ = vec.len_exchange(T, v, i, last, ilo, ihi, llo, lhi);
+  ghost let _ = vec.len_rest(T, vec.exchange(T, v, i, last, ilo, ihi, llo, lhi), some);
+  auto
+}
+
+fn table.some_left(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost last: i64, ghost ilo: 0 <= i,
+  ghost ihi: i < vec.len(v), ghost llo: 0 <= last, ghost lhi: last < vec.len(v)
+) -> 0 < vec.len(vec.exchange(T, v, i, last, ilo, ihi, llo, lhi)) {
+  ghost let _ = vec.len_exchange(T, v, i, last, ilo, ihi, llo, lhi);
+  auto
+}
+
 // Takes out key `i`, which the slot at `pos` is for. The last key takes its place.
 fn table.take(
   ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64, t: table.Table(K, V), pos: i64, i: i64
 ) -> table.Removed(K, V)
-  where 0 <= pos, pos < vec.len(t.index), 0 <= i, i < vec.len(t.keys) {
+  where 0 <= pos, pos < vec.len(t.index), ilo: 0 <= i, i < vec.len(t.keys) {
   let table(keys, values, index) = t;
   let last = vec.len(keys) - 1;
+  ghost let khi: i < vec.len(keys) = auto;
+  ghost let vhi: i < vec.len(values) = auto;
+  ghost let llo: 0 <= last = auto;
+  ghost let lk: last < vec.len(keys) = auto;
+  ghost let lv: last < vec.len(values) = auto;
+  ghost let ks = table.some_left(K, keys, i, last, ilo, khi, llo, lk);
+  ghost let vs = table.some_left(V, values, i, last, ilo, vhi, llo, lv);
+  ghost let kl = table.shorter(K, keys, i, last, ilo, khi, llo, lk, ks);
+  ghost let vl = table.shorter(V, values, i, last, ilo, vhi, llo, lv, vs);
   let index = table.forget(hash, keys, index, pos, i);
-  ghost let _ = vec.len_exchange(K, keys, i, last);
-  ghost let _ = vec.len_exchange(V, values, i, last);
-  ghost let _ = vec.len_rest(K, vec.exchange(K, keys, i, last), auto);
-  ghost let _ = vec.len_rest(V, vec.exchange(V, values, i, last), auto);
   table.removed(
-    index, vec.pop(K, vec.exchange(K, keys, i, last)), vec.pop(V, vec.exchange(V, values, i, last))
+    index, vec.pop(K, vec.exchange(K, keys, i, last, ilo, khi, llo, lk), ks),
+    vec.pop(V, vec.exchange(V, values, i, last, ilo, vhi, llo, lv), vs)
   )
 }
 
