@@ -4,12 +4,16 @@
 #[path = "../common/mod.rs"]
 mod common;
 mod vawk;
+mod vbat;
 mod vdiff;
 mod vdu;
 mod vfd;
 mod vgrep;
 mod vhash;
 mod vjq;
+mod vloc;
+mod vmd;
+mod vreplace;
 mod vsed;
 mod vwc;
 use common::*;

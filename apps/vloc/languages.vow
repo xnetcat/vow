@@ -1,0 +1,371 @@
+// What vloc knows about languages.
+import "std/map.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// A language in each line, with tabs between: its name; the ends of its files, and with `=` whole names; what begins a comment up to the end of a line;
+// beginning and end of longer comments; texts in quotes; and the programs of `#!` lines. The names are those of cloc.
+//
+// `&` before a comment: there can be one in another. `^`: only at the beginning of a line. After a quote, `+` is for a text over several lines, `=` for one without
+// `\`, `:` for one that is a comment if a line begins with it, `#` for one that is raw after `r`, with as many `#` as there are; what stands behind that is the end if
+// it is another one. `3"` are three of them. `c`: a character in `'`, and a lonely `'` is none.
+fn vloc.table() -> Str { r"""
+  Ada	ada adb ads pad	--			
+  Assembly	asm s S	// ; # @ | ! --	/* */		
+  awk	awk auk gawk mawk nawk	#			awk gawk mawk nawk
+  Bazel	=BUILD =WORKSPACE	#			
+  Bourne Again Shell	bash =.bashrc =.bash_profile =.bash_aliases =.bash_logout	#			bash
+  Bourne Shell	sh =.profile	#			sh dash ash
+  C	c cats ec idc pgc	//	/* */	" c	
+  C#	cs	//	/* */	" c @"+ 3"+	
+  C++	C c++ c++m cc CC ccm cpp cppm cxx cxxm h++ inl ipp ixx pcc tcc tpp	//	/* */	" c	
+  C/C++ Header	H h hh hpp hxx	//	/* */	" c	
+  Clojure	clj	;			
+  ClojureScript	cljs	;			
+  CMake	cmake cmake.in =CMakeLists.txt	#	#[[ ]]		
+  CoffeeScript	coffee cakefile	#	### ###	" ' 3"+ '''+	coffee
+  Crystal	cr	#			crystal
+  CSS	css		/* */	" '	
+  CSV	csv				
+  CUDA	cu cuh	//	/* */	" c	
+  Cython	pxd pxi pyx	#		3": ''':	
+  D	d dd	//	/* */ &/+ +/	"+ c `+=	
+  Dart	dart	//	&/* */	" ' 3"+ '''+	
+  diff	diff patch				
+  Dockerfile	dockerfile =Dockerfile	#			
+  DOS Batch	BAT bat BTM btm CMD cmd	rem REM Rem :: @rem @REM			
+  Elixir	ex exs	#		" 3"+	elixir
+  Elm	elm	--	&{- -}	" 3"+ c	
+  Erlang	erl hrl	%			escript
+  F#	fs fsi	//	&(* *)	"+ 3"+ c	
+  Fish Shell	fish	#			fish
+  Fortran 77	F f f77 F77 for ftn FTN pfo	!			
+  Fortran 90	F90 f90	!			
+  Fortran 95	F95 f95	!			
+  GLSL	comp fp frag frg fsh geo geom glsl glslf glslv gshader tesc tese vert vrx vsh vshader	//	/* */	"	
+  Go	go	//	/* */	" c `+=	
+  Gradle	gradle gradle.kts	//	/* */	" ' 3"+ '''+	
+  GraphQL	gql graphql graphqls	#		3"+	
+  Groovy	gant groovy	//	/* */	" ' 3"+ '''+	groovy
+  Haskell	hs hsc	--	&{- -}	" c	runhaskell
+  HCL	hcl nomad tf tfvars	# //	/* */	"	
+  HTML	htm html html.hl xht		<!-- -->		
+  INI	buildozer.spec editorconfig ini lektorproject	; #			
+  Java	java	//	/* */	" c 3"+	
+  JavaScript	_js bones cjs es6 jake jakefile js jsb jscad jsfl jsm jss mjs njs pac sjs ssjs xsjs xsjslib	//	/* */	" ' `+	node nodejs deno bun
+  JSON	arcconfig avsc composer.lock geojson gltf har htmlhintrc json json-tmlanguage jsonl mcmeta mcmod.info tern-config tern-project tfstate tfstate.backup topojson watchmanconfig webapp webmanifest yyp				
+  JSX	jsx	//	/* */	" ' `+	
+  Julia	jl	#	&#= =#	" 3"+	julia
+  Kotlin	kt ktm kts	//	&/* */	" c 3"+=	
+  LESS	less	//	/* */	" '	
+  Lisp	asd el lisp lsp cl jl.lisp	;	&#| |#		sbcl clisp
+  LLVM IR	ll	;			
+  Lua	lua nse p8 pd_lua rbxs wlua	--	--[[ ]] --[=[ ]=] --[==[ ]==]	" ' [[+=]]	lua luajit
+  make	am Gnumakefile gnumakefile Makefile makefile mk =GNUmakefile =Makefile =makefile	#			make
+  Markdown	contents.lr livemd markdown md mdown mdwn mdx mkd mkdn mkdown ronn workbook		<!-- -->		
+  Meson	meson.build =meson.build	#		'''+	
+  Nim	nim nim.cfg nimble nimrod nims	#	&#[ ]#	" 3"+ c	
+  Nix	nix	#	/* */	"+ ''+=	
+  Objective-C++	mm	//	/* */	" c	
+  OCaml	eliom eliomi ml ml4 mli mll mly		&(* *)	"+ c	
+  Odin	odin	//	&/* */	" c `+=	
+  OpenCL	cl.h	//	/* */	" c	
+  Pascal	dpr lpr pas pascal	//	{ } (* *)	'=	
+  Perl	ack al cpanfile makefile.pl perl ph plh plx pm psgi rexfile pl p6	#	^=pod ^=cut ^=head ^=cut ^=over ^=cut ^=item ^=cut ^=begin ^=cut ^=for ^=cut ^=encoding ^=cut		perl
+  PHP	aw ctp phakefile php php3 php4 php5 php_cs php_cs.dist phps phpt phtml	// #	/* */	" '	php
+  PowerShell	ps1 psd1 psm1	#	<# #>		pwsh
+  Properties	properties	# !			
+  Protocol Buffers	proto	//	/* */	" '	
+  Python	buck build.bazel gclient gyp gypi lmi py py3 pyde pyi pyp pyt pyw sconscript sconstruct snakefile tac workspace wscript wsgi xpy =SConstruct	#		3": ''':	python python2 python3 pypy pypy3 uv
+  R	expr-dist R r rd rprofile rsx	#			Rscript
+  Racket	rkt rktd rktl scrbl	;	&#| |#	"+	racket
+  reStructuredText	rest rest.txt rst rst.txt	..			
+  Ruby	appraisals berksfile brewfile builder buildfile capfile dangerfile deliverfile eye fastfile gemfile gemfile.lock gemspec god guardfile irbrc jarfile jbuilder mavenfile mspec podfile podspec pryrc puppetfile rabl rb rbuild rbw rbx ru snapfile thor thorfile vagrantfile watchr =Gemfile =Vagrantfile =Podfile =Brewfile	#	^=begin ^=end		ruby
+  Rust	rs rs.in	//	&/* */	"# c	rust-script
+  Sass	sass	//	/* */		
+  Scala	kojo sbt scala	//	&/* */	" c 3"+=	scala
+  Scheme	sc sch scm sld sps ss sls	;	&#| |#	"+	guile
+  SCSS	scss	//	/* */	" '	
+  sed	sed	#			sed
+  Solidity	sol	//	/* */	" '	
+  SQL	cql mysql psql SQL sql tab udf viw	--	/* */	'+=	
+  Starlark	bazel bzl	#		3": ''':	
+  Svelte	svelte	//	<!-- --> /* */	" `+	
+  SVG	SVG svg		<!-- -->		
+  Swift	swift	//	&/* */	" 3"+	swift
+  Tcl/Tk	itk tcl tk	#			tclsh wish
+  TeX	aux bbx bib bst cbx dtx ins lbx ltx mkii mkiv mkvi sty tex cls	%			
+  Text	text txt				
+  Thrift	thrift	// #	/* */	" '	
+  TOML	toml	#		3"+ '''+=	
+  TypeScript	tsx ts mts cts	//	/* */	" ' `+	ts-node tsx
+  Vala	vala	//	/* */	" c 3"+=	
+  Verilog-SystemVerilog	sv svh v	//	/* */	"	
+  VHDL	VHD vhd VHDL vhdl vhf vhi vho vhs vht vhw	--	/* */	"	
+  vim script	vim =.vimrc =_vimrc	"			
+  Visual Basic .NET	VB vb vbproj	' rem Rem REM			
+  Vow	vow	//		" 3"+ c	
+  Vuejs Component	vue	//	<!-- --> /* */	" `+	
+  WebAssembly	wast wat	;;	&(; ;)	"	
+  XML	adml admx ant app.config axml classpath csl iml ivy jelly kml launch natvis nuspec osm plist proj props rdf resx rss storyboard targets tmlanguage vcxproj web.config wsf xib xlf xliff XML xml xml.dist xul		<!-- -->		
+  XSD	XSD xsd		<!-- -->		
+  YAML	clang-format clang-tidy gemrc glide.lock mir reek rviz sublime-syntax syntax yaml yaml-tmlanguage yml yml.mysql	#			
+  Zig	zig	//		" c	
+  zsh	zsh =.zshrc =.zshenv =.zprofile =.zlogin	#			zsh
+  """ }
+
+// ----- The table as values -----
+
+type vloc.Block : Own { block(open: Str, close: Str, first: Bool, nested: Bool) } derive (free)
+
+// `over`: more than one line. `escapes`: `\` before the end is not the end. `doc`: a comment if a line begins with it. `raw`: with `#`. `one`: a character.
+type vloc.Quote : Own {
+  quote(open: Str, close: Str, over: Bool, escapes: Bool, doc: Bool, raw: Bool, one: Bool),
+} derive (free)
+
+// `kinds` has a byte for each byte: 0 for one that says nothing, 1 for a blank, 2 for one with which something begins, 3 for a line end.
+type vloc.Language : Own {
+  language(
+    name: Str, kinds: Str, lines: vec.Vec(Str), blocks: vec.Vec(vloc.Block),
+    quotes: vec.Vec(vloc.Quote)
+  ),
+}
+
+fn vloc.free_language(l: vloc.Language) -> Unit {
+  let language(name, kinds, lines, blocks, quotes) = l;
+  Str.drop(name);
+  Str.drop(kinds);
+  vec.free_all(lines, Str.drop);
+  vec.free_all(blocks, vloc.Block.free);
+  vec.free_all(quotes, vloc.Quote.free)
+}
+
+// `names`: ends of names, whole names after `=`, and programs after `!`, each with the place of its language in `all`.
+type vloc.Known : Own { known(all: vec.Vec(vloc.Language), names: map.Map(i64)) }
+
+proc vloc.free_known(k: vloc.Known) {
+  let known(all, names) = k;
+  vec.free_all(all, vloc.free_language);
+  map.free(names, fn(n) => Unit.unit);
+}
+
+proc vloc.words(ref s: Str) -> vec.Vec(Str) {
+  loop (i: i64 = 0, v: vec.Vec(Str) = vec.new()) -> vec.Vec(Str) {
+    if Str.len(s) <= i {
+      break(v)
+    } else {
+      let end = option.or(text.find_byte(s, ' ', i), Str.len(s));
+      continue(end + 1, if i < end { vec.push(v, text.slice(s, i, end)) } else { v })
+    }
+  }
+}
+
+fn vloc.word(ref v: vec.Vec(Str), i: i64) -> Str {
+  if i in 0..vec.len(v) { Str.clone(v[i]) } else { "" }
+}
+
+proc vloc.blocks(ref field: Str) -> vec.Vec(vloc.Block) {
+  let v = vloc.words(field);
+  let r = loop (i: i64 = 0, r: vec.Vec(vloc.Block) = vec.new()) -> vec.Vec(vloc.Block) {
+    if vec.len(v) <= i {
+      break(r)
+    } else {
+      let open = vloc.word(v, i);
+      let close = vloc.word(v, i + 1);
+      let mark = text.byte_at(open, 0);
+      let from = if (mark == '&' || mark == '^') && 1 < Str.len(open) { 1 } else { 0 };
+      let block = vloc.Block.block(
+        text.slice(open, from, Str.len(open)),
+        text.slice(close, if mark == '^' { 1 } else { 0 }, Str.len(close)), mark == '^', mark == '&'
+      );
+      Str.drop(open);
+      Str.drop(close);
+      continue(i + 2, vec.push(r, block))
+    }
+  };
+  vec.free_all(v, Str.drop);
+  r
+}
+
+proc vloc.quotes(ref field: Str) -> vec.Vec(vloc.Quote) {
+  let v = vloc.words(field);
+  // Longer ones first: `"` begins `"""`.
+  let r = for less in 0..3 with r: vec.Vec(vloc.Quote) = vec.new() {
+    for w in v with r: vec.Vec(vloc.Quote) = r {
+      let size = loop (i: i64 = 0) -> i64 {
+        let b = text.byte_at(w, i);
+        if i < Str.len(w) && b != '+' && b != '=' && b != ':' && b != '#' {
+          continue(i + 1)
+        } else {
+          break(i)
+        }
+      };
+      if (if text.byte_at(w, 0) == '3' { 3 } else { size }) != 3 - less {
+        r
+      } else if w == "c" {
+        vec.push(r, vloc.Quote.quote("'", "'", false, true, false, false, true))
+      } else {
+        let marks = loop (i: i64 = size) -> i64 {
+          let b = text.byte_at(w, i);
+          if b == '+' || b == '=' || b == ':' || b == '#' { continue(i + 1) } else { break(i) }
+        };
+        let has: proc(b: i64) -> Bool = proc(b: i64) => match text.find_byte(w, b, size) {
+          some(k) => k < marks,
+          none => false,
+        };
+        let open = if text.byte_at(w, 0) == '3' { "\"\"\"" } else { text.slice(w, 0, size) };
+        let close = if open == "@\"" {
+          "\""
+        } else if marks < Str.len(w) {
+          text.slice(w, marks, Str.len(w))
+        } else {
+          Str.clone(open)
+        };
+        let doc = has(':');
+        vec.push(
+          r,
+          vloc.Quote.quote(
+            open, close, has('+') || has('#') || doc, !has('=') && open != "@\"", doc, has('#'),
+            false
+          ),
+        )
+      }
+    }
+  };
+  vec.free_all(v, Str.drop);
+  r
+}
+
+proc vloc.with_name(m: map.Map(i64), ref front: Str, ref field: Str, n: i64) -> map.Map(i64) {
+  let v = vloc.words(field);
+  let m = for w in v with m: map.Map(i64) = m {
+    let key = Str.concat(Str.clone(front), w);
+    let m = map.set(m, key, n);
+    Str.drop(key);
+    m
+  };
+  vec.free_all(v, Str.drop);
+  m
+}
+
+proc vloc.language(ref fields: vec.Vec(Str)) -> vloc.Language {
+  let marks = vloc.word(fields, 2);
+  let lines = vloc.words(marks);
+  Str.drop(marks);
+  let pairs = vloc.word(fields, 3);
+  let blocks = vloc.blocks(pairs);
+  Str.drop(pairs);
+  let texts = vloc.word(fields, 4);
+  let quotes = vloc.quotes(texts);
+  Str.drop(texts);
+  let kinds = for b in 0..256 with s: Str = text.with_capacity(256) {
+    let begins = for w in lines with some: Bool = false { some || text.byte_at(w, 0) == b };
+    let begins = for w in blocks with some: Bool = begins { some || text.byte_at(w.open, 0) == b };
+    let begins = for w in quotes with some: Bool = begins { some || text.byte_at(w.open, 0) == b };
+    text.push_byte(
+      s, if b == '\n' { 3 } else if begins { 2 } else if b == ' ' || b in 9..14 { 1 } else { 0 }
+    )
+  };
+  vloc.Language.language(vloc.word(fields, 0), kinds, lines, blocks, quotes)
+}
+
+proc vloc.known() -> vloc.Known {
+  let t = vloc.table();
+  let r = loop (
+    i: i64 = 0, k: vloc.Known = vloc.Known.known(vec.new(), map.new(i64))
+  ) -> vloc.Known {
+    if Str.len(t) <= i {
+      break(k)
+    } else {
+      let end = option.or(text.find_byte(t, '\n', i), Str.len(t));
+      let line = text.slice(t, i, end);
+      let list = text.split(line, "\t");
+      Str.drop(line);
+      let fields = text.to_vec(list);
+      let known(all, names) = k;
+      let n = vec.len(all);
+      let ends = vloc.word(fields, 1);
+      let names = vloc.with_name(names, "", ends, n);
+      Str.drop(ends);
+      let programs = vloc.word(fields, 5);
+      let names = vloc.with_name(names, "!", programs, n);
+      Str.drop(programs);
+      let language = vloc.language(fields);
+      vec.free_all(fields, Str.drop);
+      continue(end + 1, vloc.Known.known(vec.push(all, language), names))
+    }
+  };
+  Str.drop(t);
+  r
+}
+
+// The language of a file by its name, or by its `#!` line: its place, or -1.
+proc vloc.by_name(ref k: vloc.Known, ref path: Str) -> i64 {
+  let slash = loop (i: i64 = Str.len(path) - 1) -> i64 {
+    if i < 0 || text.byte_at(path, i) == '/' { break(i) } else { continue(i - 1) }
+  };
+  let name = text.slice(path, slash + 1, Str.len(path));
+  let whole = Str.concat("=", name);
+  let n = map.get(k.names, whole, -1);
+  Str.drop(whole);
+  // The end behind each dot, the longest first.
+  let n = loop (i: i64 = 0, n: i64 = n) -> i64 {
+    if 0 <= n {
+      break(n)
+    } else {
+      match text.find_byte(name, '.', i) {
+        none => break(-1),
+        some(dot) => {
+          let end = text.slice(name, dot + 1, Str.len(name));
+          let n = map.get(k.names, end, -1);
+          Str.drop(end);
+          continue(dot + 1, n)
+        },
+      }
+    }
+  };
+  Str.drop(name);
+  n
+}
+
+proc vloc.by_program(ref k: vloc.Known, ref s: Str) -> i64 {
+  if !text.starts_with(s, "#!") {
+    -1
+  } else {
+    let end = option.or(text.find_byte(s, '\n', 0), Str.len(s));
+    let line = text.slice(s, 2, end);
+    let words = vloc.words(line);
+    Str.drop(line);
+    // `/usr/bin/env -S python3.12 -u`: the first word that is a program and not `env`.
+    let n = loop (i: i64 = 0) -> i64 {
+      if i in 0..vec.len(words) {
+        let word = Str.clone(words[i]);
+        let slash = loop (i: i64 = Str.len(word) - 1) -> i64 {
+          if i < 0 || text.byte_at(word, i) == '/' { break(i) } else { continue(i - 1) }
+        };
+        let stop = loop (i: i64 = Str.len(word)) -> i64 {
+          let b = text.byte_at(word, i - 1);
+          if slash + 1 < i && (text.is_digit(b) || b == '.' || b == '\r') {
+            continue(i - 1)
+          } else {
+            break(i)
+          }
+        };
+        let name = text.slice(word, slash + 1, stop);
+        Str.drop(word);
+        let again = name == "env" || text.byte_at(name, 0) == '-'
+          || 0 <= option.or(text.find_byte(name, '=', 0), -1);
+        let key = Str.concat("!", name);
+        Str.drop(name);
+        let n = map.get(k.names, key, -1);
+        Str.drop(key);
+        if again { continue(i + 1) } else { break(n) }
+      } else {
+        break(-1)
+      }
+    };
+    vec.free_all(words, Str.drop);
+    n
+  }
+}

@@ -1,0 +1,686 @@
+// vreplace: replaces what an expression finds, in the standard input or in files, of which none is ever half written.
+import "pkg:posix/files.vow";
+import "pkg:posix/options.vow";
+import "pkg:posix/posix.vow";
+import "pkg:posix/replace.vow";
+import "pkg:vdiff/compare.vow";
+import "pkg:walk/walk.vow";
+import "std/diff.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/map.vow";
+import "std/option.vow";
+import "std/regex.vow";
+import "std/task.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+fn vreplace.usage() -> Str { """
+  Usage: vreplace [OPTION].. FIND REPLACEMENT [FILE | DIRECTORY]..
+  Replaces each match of the expression FIND, in files or from the input to the output.
+
+  In REPLACEMENT, $1 and ${name} are what a group has, $0 is the match, $$ a dollar;
+  \\n, \\t, \\r, \\0 and \\xNN are bytes, and \\\\ is a backslash.
+
+    -F, --fixed-strings       FIND and REPLACEMENT are texts
+    -i, --ignore-case         large and small letters are the same
+    -w, --word-regexp         only between words
+    -n, --max-replacements N  only the first N in each file
+    -p, --preview             changes nothing, and prints a unified diff of what would change
+    -c, --count               prints how many matches were replaced in each file
+    -l, --files-with-matches  prints the names of the files that were changed
+    -0, --null                a zero byte ends each name
+        --color WHEN          auto, always or never
+
+  In a directory, files with zero bytes and links are left out, and what .gitignore names:
+    -g, --glob GLOB           only files that fit, or with ! in front all others
+    -H, --hidden              also names with a dot in front
+    -I, --no-ignore           also what .gitignore, .ignore and .rgignore name
+
+  The status is 0, or 1 after an error.
+  """ }
+
+proc vreplace.complain(s: Str) { io.eprint_line(std.append("vreplace: ", s)) }
+
+// ----- Replacing in a text -----
+
+type vreplace.Job : Own {
+  job(
+    r: regex.Regex, by: Str, parts: vec.Vec(regex.Part), most: i64, preview: Bool, stop: task.Stop
+  ),
+}
+
+// `s` with the replacements, up to `last`, and how many there were.
+type vreplace.Edit : Own { edit(out: Str, last: i64, count: i64) }
+
+// Whether the replacement has a group that is not the whole match.
+fn vreplace.has_groups(ref parts: vec.Vec(regex.Part), i: i64) -> Bool
+  where 0 <= i decreases vec.len(parts) - i {
+  i < vec.len(parts) && (
+    match parts[i] {
+      bytes(_, _) => false,
+      group(n) => 0 < n,
+    }
+      || vreplace.has_groups(parts, i + 1)
+  )
+}
+
+// The replacement of the match from `from` to `to`, when only that is needed for it.
+fn vreplace.put(
+  out: Str, ref s: Str, from: i64, to: i64, ref by: Str, ref parts: vec.Vec(regex.Part), i: i64
+) -> Str
+  where 0 <= i decreases vec.len(parts) - i {
+  if i < vec.len(parts) {
+    let out = match parts[i] {
+      bytes(a, b) => text.append_range(out, by, a, b),
+      group(_) => text.append_range(out, s, from, to),
+    };
+    vreplace.put(out, s, from, to, by, parts, i + 1)
+  } else {
+    out
+  }
+}
+
+fn vreplace.in_text(ref c: vreplace.Job, ref s: Str) -> vreplace.Edit {
+  let none = vreplace.Edit.edit("", 0, 0);
+  if c.most == 0 {
+    none
+  } else {
+    let edit(out, last, count) = if vreplace.has_groups(c.parts, 0) {
+      regex.each_groups(c.r, s, 0, none, fn(e, ref s, ref groups) => {
+        let edit(out, last, count) = e;
+        let from = regex.number_at(groups, 0, 0);
+        let to = regex.number_at(groups, 1, 0);
+        let out = regex.put_parts(
+          text.append_range(out, s, last, from), s, groups, c.by, c.parts, 0
+        );
+        regex.On.on(
+          vreplace.Edit.edit(out, to, count + 1), if count + 1 == c.most { -1 } else { to }
+        )
+      })
+    } else {
+      regex.each(c.r, s, none, fn(e, ref s, from, to) => {
+        let edit(out, last, count) = e;
+        let out = if count == 0 {
+          Str.drop(out);
+          text.with_capacity(Str.len(s) + 64)
+        } else {
+          out
+        };
+        let out = vreplace.put(
+          text.append_range(out, s, last, from), s, from, to, c.by, c.parts, 0
+        );
+        regex.On.on(
+          vreplace.Edit.edit(out, to, count + 1), if count + 1 == c.most { -1 } else { to }
+        )
+      })
+    };
+    if count == 0 {
+      vreplace.Edit.edit(out, 0, 0)
+    } else {
+      vreplace.Edit.edit(text.append_range(out, s, last, Str.len(s)), Str.len(s), count)
+    }
+  }
+}
+
+// ----- Files -----
+
+// What the system says about a file, without the time of the last use: it is the same as long as nobody writes to it. "" on an error.
+proc vreplace.state(ref path: Str) -> Str {
+  match fs.path(path) {
+    bad => "",
+    ok(p, last, _, _) => {
+      let r = match fs.stat_once(p, fs.stat_buffer(), last) {
+        ok(b) => {
+          let s = for i in 0..72 with s: Str = "" { text.push_byte(s, b[i]) };
+          let s = for i in 88..120 with s: Str = s { text.push_byte(s, b[i]) };
+          Bytes.drop(b);
+          s
+        },
+        error(b, _) => {
+          Bytes.drop(b);
+          ""
+        },
+      };
+      Str.drop(p);
+      r
+    },
+  }
+}
+
+// How many names the file with this state has.
+fn vreplace.names(ref state: Str) -> i64 { text.byte_at(state, 16) + 256 * text.byte_at(state, 17) }
+
+// A file that has matches. `state`: what it was when it was read. `temp`: where its new content is. For a preview, `old` and `new` are both contents.
+type vreplace.Change : Own {
+  change(path: Str, state: Str, temp: Str, count: i64, old: Str, new: Str),
+} derive (free)
+
+type vreplace.Found : Own { found(all: vec.Vec(vreplace.Change), errors: Str) }
+
+proc vreplace.fresh(ref _c: vreplace.Job) -> vreplace.Found { vreplace.Found.found(vec.new(), "") }
+
+proc vreplace.failed(r: vreplace.Found, ref path: Str, code: i64) -> vreplace.Found {
+  let why = if code == walk.in_circles() { "a link in a circle" } else { posix.error(code) };
+  let line = $"vreplace: {path}: {why}\n";
+  Str.drop(why);
+  let r = r with { errors = Str.concat(r.errors, line) };
+  Str.drop(line);
+  r
+}
+
+proc vreplace.turned(v: vec.Vec(vreplace.Change)) -> vec.Vec(vreplace.Change) {
+  loop (v: vec.Vec(vreplace.Change) = v, out: vec.Vec(vreplace.Change) = vec.new()) -> vec.Vec(
+    vreplace.Change
+  ) {
+    if vec.len(v) == 0 {
+      vec.free_all(v, vreplace.Change.free);
+      break(out)
+    } else {
+      let taken(v, x) = vec.pop(v);
+      continue(v, vec.push(out, x))
+    }
+  }
+}
+
+proc vreplace.join(a: vreplace.Found, b: vreplace.Found) -> vreplace.Found {
+  let found(all, errors) = a;
+  let found(more, others) = b;
+  let all = loop (
+    v: vec.Vec(vreplace.Change) = vreplace.turned(more), all: vec.Vec(vreplace.Change) = all
+  ) -> vec.Vec(vreplace.Change) {
+    if vec.len(v) == 0 {
+      vec.free_all(v, vreplace.Change.free);
+      break(all)
+    } else {
+      let taken(v, x) = vec.pop(v);
+      continue(v, vec.push(all, x))
+    }
+  };
+  let errors = Str.concat(errors, others);
+  Str.drop(others);
+  vreplace.Found.found(all, errors)
+}
+
+// Writes `s` beside the file, down to the disk.
+type vreplace.Written : Own { ok(temp: Str), error(code: i64) }
+
+proc vreplace.write(ref path: Str, ref s: Str) -> vreplace.Written {
+  let mode = match fs.metadata(path) {
+    ok(_, _, mode, _) => mode,
+    error(_) => 438,
+  };
+  match posix.fresh(path, ".vreplace", mode) {
+    error(code) => vreplace.Written.error(code),
+    ok(h, temp) => {
+      let code = match io.write_all(h, s) {
+        ok => match fs.sync(h) {
+          ok => 0,
+          error(code) => code,
+        },
+        error(code) => code,
+      };
+      let code = match io.close(h) {
+        ok => code,
+        error(other) => if code == 0 { other } else { code },
+      };
+      if code == 0 {
+        vreplace.Written.ok(temp)
+      } else {
+        fs.remove(temp);
+        Str.drop(temp);
+        vreplace.Written.error(code)
+      }
+    },
+  }
+}
+
+// Reads a file and writes its new content beside it. `named`: it stands on the command line, so that a zero byte does not matter.
+proc vreplace.in_file(
+  ref c: vreplace.Job, r: vreplace.Found, ref path: Str, named: Bool
+) -> vreplace.Found {
+  let state = vreplace.state(path);
+  match fs.read(path) {
+    error(code) => {
+      Str.drop(state);
+      vreplace.failed(r, path, code)
+    },
+    ok(s) => {
+      if !named && 0 <= option.or(text.find_byte(s, 0, 0), -1) {
+        Str.drop(state);
+        Str.drop(s);
+        r
+      } else {
+        let edit(new, _, count) = vreplace.in_text(c, s);
+        if count == 0 || new == s {
+          Str.drop(state);
+          Str.drop(new);
+          Str.drop(s);
+          r
+        } else if c.preview {
+          let found(all, errors) = r;
+          vreplace.Found.found(
+            vec.push(all, vreplace.Change.change(Str.clone(path), state, "", count, s, new)), errors
+          )
+        } else {
+          Str.drop(s);
+          let written = vreplace.write(path, new);
+          Str.drop(new);
+          match written {
+            error(code) => {
+              Str.drop(state);
+              vreplace.failed(r, path, code)
+            },
+            ok(temp) => {
+              let found(all, errors) = r;
+              vreplace.Found.found(
+                vec.push(all, vreplace.Change.change(Str.clone(path), state, temp, count, "", "")),
+                errors
+              )
+            },
+          }
+        }
+      }
+    },
+  }
+}
+
+// ----- What is given -----
+
+// The bytes that `\n`, `\xNN` and others stand for.
+proc vreplace.plain(ref s: Str) -> Str {
+  loop (i: i64 = 0, out: Str = "") -> Str {
+    let b = text.byte_at(s, i);
+    let next = text.byte_at(s, i + 1);
+    if Str.len(s) <= i {
+      break(out)
+    } else if b != '\\' || Str.len(s) <= i + 1 {
+      continue(i + 1, text.push_byte(out, b))
+    } else if next == 'n' {
+      continue(i + 2, Str.push(out, '\n'))
+    } else if next == 't' {
+      continue(i + 2, Str.push(out, '\t'))
+    } else if next == 'r' {
+      continue(i + 2, Str.push(out, '\r'))
+    } else if next == '0' {
+      continue(i + 2, text.push_byte(out, 0))
+    } else if next == '\\' {
+      continue(i + 2, Str.push(out, '\\'))
+    } else if next == 'x' && 0 <= text.hex_value(text.byte_at(s, i + 2))
+      && 0 <= text.hex_value(text.byte_at(s, i + 3)) {
+      continue(
+        i + 4,
+        text.push_byte(
+          out, 16 * text.hex_value(text.byte_at(s, i + 2)) + text.hex_value(text.byte_at(s, i + 3))
+        ),
+      )
+    } else {
+      continue(i + 1, text.push_byte(out, b))
+    }
+  }
+}
+
+// A `$` in a replacement that names no group is a mistake: what is wrong, or "".
+proc vreplace.wrong_group(ref r: regex.Regex, ref by: Str) -> Str {
+  loop (i: i64 = 0) -> Str {
+    match text.find_byte(by, '$', i) {
+      none => break(""),
+      some(k) => if text.byte_at(by, k + 1) == '$' {
+        continue(k + 2)
+      } else {
+        let number(n, end) = regex.reference(r, by, k);
+        if n < 0 || r.groups <= n {
+          let what = text.slice(by, k, std.min(k + 12, Str.len(by)));
+          break(std.append(what, ": there is no such group; $$ is a dollar"))
+        } else if text.byte_at(by, k + 1) != '{'
+          && (text.byte_at(by, end) == '_' || posix.is_letter(text.byte_at(by, end))) {
+          let what = text.slice(by, k, end);
+          let digits = text.slice(by, k + 1, end);
+          let why = std.append(what, ": where does the number end? Write ${");
+          let why = Str.concat(why, digits);
+          Str.drop(digits);
+          break(Str.push(why, '}'))
+        } else {
+          continue(end)
+        }
+      },
+    }
+  }
+}
+
+proc vreplace.wrong_use(why: Str) -> i64 {
+  vreplace.complain(why);
+  io.eprint_line("Try 'vreplace --help' for more information.");
+  1
+}
+
+proc vreplace.free_job(c: vreplace.Job) {
+  let job(r, by, parts, _, _, stop) = c;
+  regex.free(r);
+  Str.drop(by);
+  vec.drop(parts);
+  task.drop(stop);
+}
+
+// ----- The end -----
+
+type vreplace.Show { show(count: Bool, names: Bool, zero: Bool, color: Bool) }
+
+proc vreplace.fault(ref path: Str, code: i64) {
+  let why = posix.error(code);
+  vreplace.complain($"{path}: {why}");
+  Str.drop(why);
+}
+
+// Puts one file in place. The new status.
+proc vreplace.settle(ref x: vreplace.Change, status: i64) -> i64 {
+  let state = vreplace.state(x.path);
+  let same = state == x.state;
+  Str.drop(state);
+  if !same {
+    vreplace.complain($"{x.path}: changed since it was read; it stays as it is");
+    fs.remove(x.temp);
+    1
+  } else {
+    let link = match fs.link_metadata(x.path) {
+      ok(kind, _, _, _) => kind == fs.link(),
+      error(_) => false,
+    };
+    // A file with two names keeps both: it is written over then, and `temp` is there until that is done.
+    match posix.replace(x.temp, x.path, link || 1 < vreplace.names(x.state)) {
+      ok => status,
+      error(code) => {
+        vreplace.fault(x.path, code);
+        vreplace.complain($"its new content is in {x.temp}");
+        1
+      },
+    }
+  }
+}
+
+proc vreplace.title(ref front: Str, ref path: Str) -> Str {
+  let name = Str.concat(Str.clone(front), path);
+  let title = vdiff.push_name("", name);
+  Str.drop(name);
+  title
+}
+
+proc vreplace.file(title: Str, s: Str) -> vdiff.File {
+  vdiff.File.file(Str.clone(title), title, s, vec.new())
+}
+
+type vreplace.Ended : Own { ended(out: posix.Sink, status: i64) }
+
+// Prints what is asked for, and puts the files in place. The status.
+proc vreplace.finish(r: vreplace.Found, preview: Bool, show: vreplace.Show) -> i64 {
+  let found(all, errors) = r;
+  io.eprint_str(errors);
+  let start = if 0 < Str.len(errors) { 1 } else { 0 };
+  Str.drop(errors);
+  let how = vdiff.How.how(
+    vdiff.Style.style(
+      vdiff.Form.unified, 3, show.color, false, false, 8, false, false, 130, false, false
+    ),
+    0, false, false, false, false, false, true, false, false, option.Owned.none(),
+    option.Owned.none(), ""
+  );
+  let v = loop (
+    v: vec.Vec(vreplace.Change) = vreplace.turned(all), seen: map.Map(i64) = map.new(i64),
+    out: posix.Sink = posix.standard(), status: i64 = start
+  ) -> vreplace.Ended {
+    if vec.len(v) == 0 {
+      vec.free_all(v, vreplace.Change.free);
+      map.free(seen, fn(n) => Unit.unit);
+      break(vreplace.Ended.ended(out, status))
+    } else {
+      let taken(v, x) = vec.pop(v);
+      // The same file by another name or a second argument.
+      let key = text.slice(x.state, 0, 16);
+      let again = 0 <= map.get(seen, key, -1);
+      let seen = if again { seen } else { map.set(seen, key, 1) };
+      Str.drop(key);
+      if again {
+        if 0 < Str.len(x.temp) {
+          fs.remove(x.temp);
+        }
+        vreplace.Change.free(x);
+        continue(v, seen, out, status)
+      } else {
+        let status = if preview { status } else { vreplace.settle(x, status) };
+        let change(path, state, temp, count, old, new) = x;
+        Str.drop(state);
+        Str.drop(temp);
+        let out = if show.count || show.names {
+          let line = text.push_byte(
+            Str.clone(path), if show.zero { 0 } else if show.count { ':' } else { '\n' }
+          );
+          let line = if show.count { Str.push(std.push_i64(line, count), '\n') } else { line };
+          let out = posix.ease(out with { held = Str.concat(out.held, line) });
+          Str.drop(line);
+          out
+        } else {
+          out
+        };
+        let out = if preview && !show.count && !show.names {
+          let a = vreplace.file(vreplace.title("a/", path), old);
+          let b = vreplace.file(vreplace.title("b/", path), new);
+          let told(out, _, _, _) = vdiff.files(
+            vdiff.Told.told(out, false, false, false), a, b, how
+          );
+          out
+        } else {
+          Str.drop(old);
+          Str.drop(new);
+          out
+        };
+        Str.drop(path);
+        continue(v, seen, out, status)
+      }
+    }
+  };
+  let ended(out, status) = v;
+  let how(_, _, _, _, _, _, _, _, _, _, functions, skip, command) = how;
+  option.free(functions, posix.free);
+  option.free(skip, posix.free);
+  Str.drop(command);
+  let code = posix.close_sink(out);
+  if code != 0 && code != io.broken_pipe() {
+    vreplace.fault("standard output", code);
+  }
+  if code != 0 { 1 } else { status }
+}
+
+// From the input to the output.
+proc vreplace.filter(ref c: vreplace.Job, show: vreplace.Show) -> i64 {
+  match io.read_stdin() {
+    error(code) => {
+      vreplace.fault("standard input", code);
+      1
+    },
+    ok(s) => {
+      let edit(new, _, count) = vreplace.in_text(c, s);
+      if c.preview {
+        let all = vec.push(
+          vec.new(vreplace.Change),
+          vreplace.Change.change(
+            "-", "", "", count, if count == 0 { Str.clone(new) } else { Str.clone(s) },
+            Str.clone(new)
+          ),
+        );
+        Str.drop(s);
+        Str.drop(new);
+        vreplace.finish(vreplace.Found.found(all, ""), true, show)
+      } else {
+        let out = posix.standard();
+        let held = if show.count {
+          Str.push(std.push_i64("", count), '\n')
+        } else if count == 0 {
+          Str.clone(s)
+        } else {
+          Str.clone(new)
+        };
+        Str.drop(s);
+        Str.drop(new);
+        let sink(h, old, open, code) = out;
+        Str.drop(old);
+        let code = posix.close_sink(posix.Sink.sink(h, held, open, code));
+        if code != 0 && code != io.broken_pipe() {
+          vreplace.fault("standard output", code);
+        }
+        if code != 0 { 1 } else { 0 }
+      }
+    },
+  }
+}
+
+proc vreplace.start(options: vec.Vec(posix.Option), rest: vec.Vec(Str)) -> i64 {
+  let has: proc(ref name: Str) -> Bool = proc(ref name: Str) => 0 < posix.given(options, name);
+  let when = posix.option(options, "color");
+  let limit = posix.option(options, "n");
+  let most = if has("n") { option.or(text.parse_i64(limit), -1) } else { 9223372036854775807 };
+  let plain = has("F");
+  let given: proc(k: i64) -> Str = proc(k: i64) => if k in 0..vec.len(rest) {
+    Str.clone(rest[k])
+  } else {
+    ""
+  };
+  let find = given(0);
+  let find = if plain {
+    let r = regex.escape(find);
+    Str.drop(find);
+    r
+  } else {
+    find
+  };
+  // `^` and `$` are those of each line, and a match can go over several.
+  let front = if has("w") { "(?m)\\b{start-half}(?:" } else { "(?m)" };
+  let expression = Str.concat(Str.clone(front), find);
+  let expression = if has("w") { Str.concat(expression, ")\\b{end-half}") } else { expression };
+  let skip = Str.len(front);
+  Str.drop(front);
+  Str.drop(find);
+  let by = given(1);
+  let by = if plain {
+    by
+  } else {
+    let r = vreplace.plain(by);
+    Str.drop(by);
+    r
+  };
+  let compiled = regex.compile_with(expression, has("i"), false);
+  Str.drop(expression);
+  let bad = when != "" && when != "auto" && when != "always" && when != "never";
+  let show = vreplace.Show.show(
+    has("c"), has("l"), has("0"), when == "always" || when != "never" && posix.shows_colors()
+  );
+  Str.drop(limit);
+  Str.drop(when);
+  match compiled {
+    bad(at, why) => {
+      Str.drop(by);
+      posix.free_given(options, rest);
+      let place = std.max(at - skip, 0);
+      let line = $"FIND, at byte {place}: {why}";
+      Str.drop(why);
+      vreplace.wrong_use(line)
+    },
+    ok(r) => {
+      let why = if most < 0 {
+        "--max-replacements takes a number"
+      } else if bad {
+        "--color is auto, always or never"
+      } else if plain {
+        ""
+      } else {
+        vreplace.wrong_group(r, by)
+      };
+      if 0 < Str.len(why) {
+        Str.drop(by);
+        regex.free(r);
+        posix.free_given(options, rest);
+        vreplace.wrong_use(why)
+      } else {
+        Str.drop(why);
+        let parts = if plain {
+          vec.push(vec.new(regex.Part), regex.Part.bytes(0, Str.len(by)))
+        } else {
+          regex.parts(r, by, 0, 0, vec.new(), Str.len(by))
+        };
+        let preview = has("p");
+        let c = vreplace.Job.job(r, by, parts, most, preview, task.new());
+        let globs = for x in options with v: vec.Vec(walk.ignore.Rule) = vec.new() {
+          match ref x.value {
+            some(s) => if x.name == "g" { walk.ignore.add(v, s, 0, 0, "") } else { v },
+            none => v,
+          }
+        };
+        let some = for x in globs with some: Bool = false { some || !x.keeps };
+        let rules = !has("I");
+        let w = walk.Options.options(
+          has("H"), rules, rules, rules, rules, false, 1000000000, false, globs, vec.new(), some,
+          vec.new(), vec.new(), vec.new(), "", false, task.share(c.stop)
+        );
+        vec.free_all(options, posix.Option.free);
+        let status = if vec.len(rest) == 2 {
+          vreplace.filter(c, show)
+        } else {
+          let found = loop (
+            i: i64 = 2, r: vreplace.Found = vreplace.Found.found(vec.new(), "")
+          ) -> vreplace.Found {
+            if i in 0..vec.len(rest) {
+              match fs.metadata(rest[i]) {
+                error(code) => continue(i + 1, vreplace.failed(r, rest[i], code)),
+                ok(kind, _, _, _) => if kind == fs.directory() {
+                  let r = walk.below(
+                    c, w, r, rest[i], vreplace.fresh,
+                    proc(ref c, r, ref path, at) => if at.kind == fs.file() && !at.link {
+                      vreplace.in_file(c, r, path, false)
+                    } else {
+                      r
+                    },
+                    proc(ref _c, ref _path, _at) => true, vreplace.failed, vreplace.join
+                  );
+                  continue(i + 1, r)
+                } else {
+                  continue(i + 1, vreplace.in_file(c, r, rest[i], true))
+                },
+              }
+            } else {
+              break(r)
+            }
+          };
+          vreplace.finish(found, preview, show)
+        };
+        walk.free_options(w);
+        vreplace.free_job(c);
+        vec.free_all(rest, Str.drop);
+        status
+      }
+    },
+  }
+}
+
+proc main() -> i64 {
+  let ok(list) = env.args() else { error(_) => 1 };
+  let given = posix.options(
+    text.to_vec(list), "Fiwn:pclg:HI0",
+    "fixed-strings=F ignore-case=i word-regexp=w max-replacements:=n preview=p count=c files-with-matches=l null=0 color:=color glob:=g hidden=H no-ignore=I help=help version=version",
+    true
+  );
+  match given {
+    wrong(why) => vreplace.wrong_use(why),
+    ok(options, rest) => if 0 < posix.given(options, "help")
+      || 0 < posix.given(options, "version") {
+      let s = if 0 < posix.given(options, "help") { vreplace.usage() } else { "vreplace 0.1.0\n" };
+      io.print_str(s);
+      Str.drop(s);
+      posix.free_given(options, rest);
+      0
+    } else if vec.len(rest) < 2 {
+      posix.free_given(options, rest);
+      vreplace.wrong_use("what to find and what to put there are missing")
+    } else {
+      vreplace.start(options, rest)
+    },
+  }
+}

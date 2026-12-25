@@ -1,0 +1,145 @@
+use super::*;
+
+#[test]
+fn vreplace_prints_what_is_expected() {
+    let (top, files) = place("vreplace");
+    let exe = top.path("vreplace");
+    build("vreplace", &exe, &[]);
+    compare("vreplace", &files, false, 1, || Command::new(&exe));
+    let module = top.path("vreplace.wasm");
+    build("vreplace", &module, &["--target", "wasm"]);
+    compare("vreplace", &files, false, 6, || in_engine("node", &module));
+}
+
+/// The names of what vreplace left beside the files.
+#[cfg(unix)]
+fn left_over(dir: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(dir).expect("a directory").map(|e| e.expect("an entry").path());
+    entries.filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".vreplace"))).collect()
+}
+
+#[test]
+#[cfg(unix)]
+fn vreplace_changes_files() {
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    let (top, files) = place("vreplace_files");
+    let exe = top.path("vreplace");
+    build("vreplace", &exe, &[]);
+    let say = |args: &[&str]| say(&mut Command::new(&exe), args, b"", &files);
+    let read = |name: &str| std::fs::read_to_string(files.join(name)).expect("a file");
+    let write = |name: &str, s: &str| {
+        let path = files.join(name);
+        std::fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
+        std::fs::write(path, s).expect("a file");
+    };
+    write("d/a", "one two\n");
+    write("d/sub/b", "two\0");
+    write("d/sub/n\nl", "two two");
+    write("d/run", "two");
+    write("d/other", "three");
+    std::fs::set_permissions(files.join("d/run"), PermissionsExt::from_mode(0o750)).expect("rights");
+    std::fs::hard_link(files.join("d/a"), files.join("second")).expect("a second name");
+    symlink("d/a", files.join("link")).expect("a link");
+    symlink("..", files.join("d/up")).expect("a link");
+    let before = std::fs::metadata(files.join("d/other")).expect("a file").ino();
+    assert_eq!(say(&["-c", "two", "2", "d"]), ("d/a:1\nd/run:1\nd/sub/n\nl:2\n".into(), String::new(), Some(0)));
+    assert_eq!((read("d/a").as_str(), read("d/sub/n\nl").as_str(), read("d/sub/b").as_str()), ("one 2\n", "2 2", "two\0"));
+    // Rights and other names stay, and a file without a match is not touched.
+    assert_eq!(std::fs::metadata(files.join("d/run")).expect("a file").mode() & 0o777, 0o750);
+    assert_eq!(read("second"), "one 2\n");
+    assert_eq!(std::fs::metadata(files.join("d/other")).expect("a file").ino(), before);
+    // What a link leads to is changed, and the link stays one. The same file by several names is changed once.
+    assert_eq!(say(&["2", "22", "link", "second", "d/a"]), (String::new(), String::new(), Some(0)));
+    assert_eq!(read("d/a"), "one 22\n");
+    assert!(files.join("link").symlink_metadata().expect("a link").is_symlink());
+    // One that cannot be read does not keep the others from it.
+    let (out, err, status) = say(&["-l", "22", "3", "gone", "d/a"]);
+    assert_eq!((out.as_str(), err.as_str(), status), ("d/a\n", "vreplace: gone: No such file or directory\n", Some(1)));
+    // Nothing is written with --preview, and nothing by a wrong command.
+    say(&["-p", "3", "4", "d"]);
+    say(&["3", "$4", "d"]);
+    assert_eq!(read("d/a"), "one 3\n");
+    // In a directory where nothing can be made, a file stays as it is.
+    std::fs::set_permissions(files.join("d/sub"), PermissionsExt::from_mode(0o555)).expect("rights");
+    if std::fs::write(files.join("d/sub/new"), "").is_err() {
+        let (_, err, status) = say(&["-I", "2 2", "x", "d"]);
+        assert_eq!((err.as_str(), status), ("vreplace: d/sub/n\nl: Permission denied\n", Some(1)));
+        assert_eq!(read("d/sub/n\nl"), "2 2");
+    }
+    std::fs::set_permissions(files.join("d/sub"), PermissionsExt::from_mode(0o755)).expect("rights");
+    assert_eq!(left_over(&files.join("d")), Vec::<PathBuf>::new());
+}
+
+/// A pipe in the list holds vreplace between reading the files and putting them in place.
+#[test]
+#[cfg(unix)]
+fn vreplace_loses_nothing() {
+    let (top, files) = place("vreplace_loses");
+    let exe = top.path("vreplace");
+    build("vreplace", &exe, &[]);
+    let made = Command::new("mkfifo").arg(files.join("pipe")).status().expect("mkfifo");
+    assert!(made.success());
+    let start = |names: &[&str]| {
+        let mut command = Command::new(&exe);
+        command.args(["old", "new"]).args(names).arg("pipe").current_dir(&files);
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start")
+    };
+    let wait_for = |count: usize| {
+        for _ in 0..600 {
+            if left_over(&files).len() == count {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{} files beside the others", left_over(&files).len());
+    };
+    let write = |name: &str, s: &str| std::fs::write(files.join(name), s).expect("a file");
+    let read = |name: &str| std::fs::read_to_string(files.join(name)).expect("a file");
+
+    // Somebody writes to a file in the meantime: that stays, and the other file is changed.
+    write("a", "old a");
+    write("b", "old b");
+    let child = start(&["a", "b"]);
+    wait_for(2);
+    assert_eq!((read("a").as_str(), read("b").as_str()), ("old a", "old b"));
+    write("a", "old a, and more");
+    write("pipe", "nothing");
+    let out = child.wait_with_output().expect("the end");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "vreplace: a: changed since it was read; it stays as it is\n");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!((read("a").as_str(), read("b").as_str()), ("old a, and more", "new b"));
+    assert_eq!(left_over(&files), Vec::<PathBuf>::new());
+
+    // Killed before the first is in place: all are as they were.
+    let mut child = start(&["a"]);
+    wait_for(1);
+    child.kill().expect("the end");
+    child.wait().expect("the end");
+    assert_eq!(read("a"), "old a, and more");
+    for path in left_over(&files) {
+        assert_eq!(std::fs::read_to_string(&path).expect("a file"), "new a, and more");
+        std::fs::remove_file(path).expect("to remove it");
+    }
+
+    // Killed at any time, each file has all of its old content or all of its new one.
+    let old = "old text\n".repeat(20_000);
+    let new = old.replace("old", "new");
+    let names: Vec<String> = (0..40).map(|i| format!("big{i}")).collect();
+    for wait in [5, 20, 40, 60, 80, 120, 200, 400] {
+        for name in &names {
+            write(name, &old);
+        }
+        let mut command = Command::new(&exe);
+        let mut child = command.args(["old", "new"]).args(&names).current_dir(&files).spawn().expect("start");
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        let _ = child.kill();
+        child.wait().expect("the end");
+        for name in &names {
+            let s = read(name);
+            assert!(s == old || s == new, "{name}: {} bytes after {wait} ms", s.len());
+        }
+        for path in left_over(&files) {
+            std::fs::remove_file(path).expect("to remove it");
+        }
+    }
+}

@@ -1,0 +1,494 @@
+// What git knows about a file: the text that is in the index, read from the files in `.git`. Nothing here writes, and no program is started.
+//
+// Whatever is not as expected ends with `none`: a file without marks is better than one with wrong ones.
+import "std/fs.vow";
+import "std/gzip.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// No object is unpacked that is larger.
+fn vbat.most() -> i64 { 67108864 }
+
+// The number in `n` bytes from `i` on, the highest first.
+fn vbat.be(ref s: Str, i: i64, n: i64) -> i64 decreases n {
+  if 0 < n { vbat.be(s, i, n - 1) * 256 + text.byte_at(s, i + n - 1) } else { 0 }
+}
+
+// `size` bytes from `from` on, or fewer if the file ends before.
+proc vbat.read_at(ref h: io.Handle, from: i64, size: i64) -> Str {
+  let s = match fs.seek(h, from) {
+    error(_) => "",
+    ok(_) => loop (s: Str = "") -> Str {
+      let room = std.min(size - Str.len(s), 1048576);
+      if 0 < room && room <= 1048576 {
+        match io.read_text_once(h, s, room) {
+          ok(s, count) => if count == 0 { break(s) } else { continue(s) },
+          error(s, code) => if code == io.interrupted() { continue(s) } else { break(s) },
+        }
+      } else {
+        break(s)
+      }
+    },
+  };
+  // A read yields as much as there is room for, which can be more.
+  text.truncate(s, size)
+}
+
+// A small file without the line end behind it; "" if there is none.
+proc vbat.line_in(ref path: Str) -> Str {
+  match fs.read(path) {
+    error(_) => "",
+    ok(s) => {
+      let end = option.or(text.find_byte(s, '\n', 0), Str.len(s));
+      let r = text.slice(s, 0, end);
+      Str.drop(s);
+      r
+    },
+  }
+}
+
+// `path` as it is meant in the directory `dir`.
+fn vbat.from(ref dir: Str, ref path: Str) -> Str {
+  if text.byte_at(path, 0) == '/' { Str.clone(path) } else { fs.join(dir, path) }
+}
+
+proc vbat.is_kind(ref path: Str, want: i64) -> Bool {
+  match fs.metadata(path) {
+    ok(kind, _, _, _) => kind == want,
+    error(_) => false,
+  }
+}
+
+// `root`: the directory with `.git` in it. `own`: where the index is, and `common`: where the objects are, which are not the same for a worktree.
+type vbat.Repository : Own { repository(root: Str, own: Str, common: Str) } derive (free)
+
+proc vbat.repository(ref path: Str) -> option.Owned(vbat.Repository) {
+  loop (end: i64 = Str.len(path)) -> option.Owned(vbat.Repository) {
+    let slash = loop (i: i64 = end - 1) -> i64 {
+      if i < 0 || text.byte_at(path, i) == '/' { break(i) } else { continue(i - 1) }
+    };
+    if slash < 0 {
+      break(option.Owned.none())
+    } else {
+      let root = text.slice(path, 0, slash);
+      let place = Str.concat(Str.clone(root), "/.git");
+      if vbat.is_kind(place, fs.directory()) {
+        let common = Str.clone(place);
+        break(option.Owned.some(vbat.Repository.repository(root, place, common)))
+      } else if vbat.is_kind(place, fs.file()) {
+        let line = vbat.line_in(place);
+        Str.drop(place);
+        let to = if text.starts_with(line, "gitdir: ") {
+          text.slice(line, 8, Str.len(line))
+        } else {
+          ""
+        };
+        Str.drop(line);
+        let own = vbat.from(root, to);
+        let far = Str.concat(Str.clone(own), "/commondir");
+        let line = vbat.line_in(far);
+        let common = if line == "" { Str.clone(own) } else { vbat.from(own, line) };
+        Str.drop(far);
+        Str.drop(line);
+        Str.drop(to);
+        break(option.Owned.some(vbat.Repository.repository(root, own, common)))
+      } else {
+        Str.drop(place);
+        Str.drop(root);
+        continue(slash)
+      }
+    }
+  }
+}
+
+// The number with which an object in a pack says how far before it another one begins, seven bits in a byte; also in an index of version 4.
+proc vbat.offset(ref s: Str, i: i64) -> i64 {
+  loop (
+    i: i64 = i + 1, n: i64 = i64.and(text.byte_at(s, i), 127), more: Bool = 127 < text.byte_at(s, i)
+  ) -> i64 {
+    if more && n < 72057594037927936 {
+      let b = text.byte_at(s, i);
+      continue(i + 1, (n + 1) * 128 + i64.and(b, 127), 127 < b)
+    } else {
+      break(n)
+    }
+  }
+}
+
+proc vbat.after_offset(ref s: Str, i: i64) -> i64 {
+  loop (i: i64 = i) -> i64 { if 127 < text.byte_at(s, i) { continue(i + 1) } else { break(i + 1) } }
+}
+
+// ----- The index -----
+
+// The 20 bytes that name the object of the file `name`, or "".
+proc vbat.in_index(ref index: Str, ref name: Str) -> Str {
+  let version = vbat.be(index, 4, 4);
+  let count = vbat.be(index, 8, 4);
+  if !text.starts_with(index, "DIRC") || version < 2 || 4 < version {
+    ""
+  } else {
+    loop (i: i64 = 12, left: i64 = count, last: Str = "") -> Str {
+      if left <= 0 || Str.len(index) - 20 < i + 62 {
+        Str.drop(last);
+        break("")
+      } else {
+        let flags = vbat.be(index, i + 60, 2);
+        let start = i + (if i64.and(flags, 16384) != 0 && 2 < version { 64 } else { 62 });
+        // In version 4 a number says how much of the end of the last name goes away.
+        let from = if version == 4 { vbat.after_offset(index, start) } else { start };
+        let end = option.or(text.find_byte(index, 0, from), Str.len(index));
+        let this = if version == 4 {
+          let cut = std.max(Str.len(last) - vbat.offset(index, start), 0);
+          text.append_range(text.truncate(last, cut), index, from, end)
+        } else {
+          Str.drop(last);
+          text.slice(index, from, end)
+        };
+        // Bits 12 and 13 are for the sides of a conflict.
+        if this == name && i64.and(flags, 12288) == 0 {
+          Str.drop(this);
+          break(text.slice(index, i + 40, i + 60))
+        } else {
+          let next = if version == 4 { end + 1 } else { i + i64.and(end - i + 8, -8) };
+          continue(std.max(next, i + 62), left - 1, this)
+        }
+      }
+    }
+  }
+}
+
+// ----- Objects -----
+
+// An object: `kind` is 3 for a file, as in packs, and 0 if it is not there.
+type vbat.Object : Own { object(kind: i64, s: Str) }
+
+fn vbat.no_object() -> vbat.Object { vbat.Object.object(0, "") }
+
+fn vbat.push_hex(out: Str, ref s: Str, i: i64, end: i64) -> Str decreases end - i {
+  if 0 <= i && i < end {
+    let b = text.byte_at(s, i);
+    let out = text.push_byte(
+      text.push_byte(out, text.hex_byte(i64.shr_u(b, 4))), text.hex_byte(i64.and(b, 15))
+    );
+    vbat.push_hex(out, s, i + 1, end)
+  } else {
+    out
+  }
+}
+
+proc vbat.loose(ref objects: Str, ref id: Str) -> vbat.Object {
+  let path = Str.push(vbat.push_hex(Str.push(Str.clone(objects), '/'), id, 0, 1), '/');
+  let path = vbat.push_hex(path, id, 1, 20);
+  let r = match fs.read(path) {
+    error(_) => vbat.no_object(),
+    ok(packed) => {
+      let r = match gzip.unzlib(packed, vbat.most()) {
+        ok(s) => {
+          let zero = option.or(text.find_byte(s, 0, 0), -1);
+          let r = if text.starts_with(s, "blob ") && 0 < zero {
+            vbat.Object.object(3, text.slice(s, zero + 1, Str.len(s)))
+          } else {
+            vbat.no_object()
+          };
+          Str.drop(s);
+          r
+        },
+        too_long => vbat.no_object(),
+        bad(why) => {
+          Str.drop(why);
+          vbat.no_object()
+        },
+      };
+      Str.drop(packed);
+      r
+    },
+  };
+  Str.drop(path);
+  r
+}
+
+// Unpacks what begins at `from` in `s`, which goes on behind it: `size` bytes, or "" if there is something else.
+proc vbat.inflated(ref s: Str, from: i64, size: i64) -> Str {
+  let head = text.byte_at(s, from) * 256 + text.byte_at(s, from + 1);
+  if i64.rem(head, 31) != 0 || i64.and(head, 3872) != 2048 || size < 0 || vbat.most() < size {
+    ""
+  } else {
+    let z = gzip.padded(s);
+    let both(t, st) = gzip.start(
+      z, gzip.new_tools(), gzip.limit(size), size, from + 2, 8 * Str.len(s)
+    );
+    gzip.free_tools(t);
+    Str.drop(z);
+    let state(_, b, at, _, why) = st;
+    let r = text.truncate(Bytes.to_str(b), at);
+    if why == 0 && Str.len(r) == size {
+      r
+    } else {
+      Str.drop(r);
+      ""
+    }
+  }
+}
+
+// A number of a delta, seven bits in a byte, the lowest first.
+proc vbat.size_at(ref s: Str, i: i64) -> i64 {
+  loop (i: i64 = i, shift: i64 = 0, n: i64 = 0) -> i64 {
+    let b = text.byte_at(s, i);
+    let n = i64.or(n, i64.shl(i64.and(b, 127), shift));
+    if 127 < b && shift < 49 { continue(i + 1, shift + 7, n) } else { break(n) }
+  }
+}
+
+// What the delta `d` makes of `base`; "" if it does not fit.
+proc vbat.patched(ref base: Str, ref d: Str) -> Str {
+  let start = vbat.after_offset(d, 0);
+  let size = vbat.size_at(d, start);
+  if vbat.size_at(d, 0) != Str.len(base) || vbat.most() < size {
+    ""
+  } else {
+    let r = loop (i: i64 = vbat.after_offset(d, start), out: Str = "") -> Str {
+      if i < 0 || Str.len(d) <= i || size < Str.len(out) {
+        break(out)
+      } else {
+        let b = text.byte_at(d, i);
+        if b == 0 {
+          break(out)
+        } else if b < 128 {
+          continue(i + 1 + b, text.append_range(out, d, i + 1, i + 1 + b))
+        } else {
+          // Each of the seven low bits says whether a byte of the place and of the length is there.
+          let part: proc(i: i64, bit: i64) -> i64 = proc(i: i64, bit: i64) => if i64.and(b, bit)
+            == 0 {
+            0
+          } else {
+            text.byte_at(d, i)
+          };
+          let has: proc(bit: i64) -> i64 = proc(bit: i64) => if i64.and(b, bit) == 0 {
+            0
+          } else {
+            1
+          };
+          let p1 = i + 1 + has(1);
+          let p2 = p1 + has(2);
+          let p3 = p2 + has(4);
+          let p4 = p3 + has(8);
+          let p5 = p4 + has(16);
+          let p6 = p5 + has(32);
+          let from = part(i + 1, 1) + 256 * part(p1, 2) + 65536 * part(p2, 4)
+            + 16777216 * part(p3, 8);
+          let many = part(p4, 16) + 256 * part(p5, 32) + 65536 * part(p6, 64);
+          let many = if many == 0 { 65536 } else { many };
+          continue(p6 + has(64), text.append_range(out, base, from, from + many))
+        }
+      }
+    };
+    if Str.len(r) == size {
+      r
+    } else {
+      Str.drop(r);
+      ""
+    }
+  }
+}
+
+// Where the object `id` begins in the pack of an `.idx` file of version 2, or -1.
+proc vbat.place(ref h: io.Handle, ref id: Str) -> i64 {
+  let head = vbat.read_at(h, 0, 1032);
+  let first = text.byte_at(id, 0);
+  let count = vbat.be(head, 1028, 4);
+  let lo = if first == 0 { 0 } else { vbat.be(head, 4 + 4 * first, 4) };
+  let hi = vbat.be(head, 8 + 4 * first, 4);
+  let good = vbat.be(head, 0, 4) == 4285812579 && vbat.be(head, 4, 4) == 2;
+  Str.drop(head);
+  if !good {
+    -1
+  } else {
+    let found = loop (lo: i64 = lo, hi: i64 = hi) -> i64 {
+      if hi <= lo {
+        break(-1)
+      } else {
+        let mid = lo + i64.div(hi - lo, 2);
+        let this = vbat.read_at(h, 1032 + 20 * mid, 20);
+        let same = this == id;
+        let less = text.compare(this, id) < 0;
+        Str.drop(this);
+        if same { break(mid) } else if less { continue(mid + 1, hi) } else { continue(lo, mid) }
+      }
+    };
+    if found < 0 {
+      -1
+    } else {
+      let s = vbat.read_at(h, 1032 + 24 * count + 4 * found, 4);
+      let n = vbat.be(s, 0, 4);
+      Str.drop(s);
+      if n < 2147483648 {
+        n
+      } else {
+        let s = vbat.read_at(h, 1032 + 28 * count + 8 * (n - 2147483648), 8);
+        let n = vbat.be(s, 0, 8);
+        Str.drop(s);
+        n
+      }
+    }
+  }
+}
+
+rec {
+  // The object that begins at `from` in a pack. `left`: how many others it can be made from.
+  proc vbat.in_pack(ref objects: Str, ref h: io.Handle, from: i64, left: i64) -> vbat.Object {
+    let head = vbat.read_at(h, from, 64);
+    let b = text.byte_at(head, 0);
+    let kind = i64.and(i64.shr_u(b, 4), 7);
+    let after = vbat.after_offset(head, 0);
+    let size = if b < 128 {
+      i64.and(b, 15)
+    } else {
+      i64.or(i64.and(b, 15), i64.shl(vbat.size_at(head, 1), 4))
+    };
+    let start = if kind == 6 {
+      vbat.after_offset(head, after)
+    } else if kind == 7 {
+      after + 20
+    } else {
+      after
+    };
+    let r = if left <= 0 || Str.len(head) == 0 || vbat.most() < size || size < 0
+      || kind != 3 && kind != 6 && kind != 7 {
+      vbat.no_object()
+    } else {
+      // Deflate makes nothing much longer than it is.
+      let packed = vbat.read_at(h, from + start, size + i64.div(size, 1000) + 128);
+      let s = vbat.inflated(packed, 0, size);
+      Str.drop(packed);
+      if kind == 3 {
+        vbat.Object.object(if Str.len(s) == size { 3 } else { 0 }, s)
+      } else {
+        let object(sort, base) = if kind == 6 {
+          vbat.in_pack(objects, h, from - vbat.offset(head, after), left - 1)
+        } else {
+          let id = text.slice(head, after, after + 20);
+          let r = vbat.object(objects, id, left - 1);
+          Str.drop(id);
+          r
+        };
+        let made = if sort == 3 { vbat.patched(base, s) } else { "" };
+        let good = sort == 3 && Str.len(made) == vbat.size_at(s, vbat.after_offset(s, 0));
+        Str.drop(base);
+        Str.drop(s);
+        vbat.Object.object(if good { 3 } else { 0 }, made)
+      }
+    };
+    Str.drop(head);
+    r
+  }
+
+  // The object `id` in the directory `objects`.
+  proc vbat.object(ref objects: Str, ref id: Str, left: i64) -> vbat.Object {
+    let object(kind, s) = vbat.loose(objects, id);
+    if kind != 0 {
+      vbat.Object.object(kind, s)
+    } else {
+      Str.drop(s);
+      let packs = Str.concat(Str.clone(objects), "/pack");
+      let r = match fs.list(packs) {
+        error(_) => vbat.no_object(),
+        ok(names) => {
+          let names = text.to_vec(names);
+          let r = loop (i: i64 = 0) -> vbat.Object {
+            if i in 0..vec.len(names) {
+              if text.ends_with(names[i], ".idx") {
+                let path = Str.concat(Str.push(Str.clone(packs), '/'), names[i]);
+                let at = match fs.open(path) {
+                  error(_) => -1,
+                  ok(h) => {
+                    let at = vbat.place(h, id);
+                    io.close(h);
+                    at
+                  },
+                };
+                let path = Str.concat(text.truncate(path, Str.len(path) - 4), ".pack");
+                if at < 0 {
+                  Str.drop(path);
+                  continue(i + 1)
+                } else {
+                  let r = match fs.open(path) {
+                    error(_) => vbat.no_object(),
+                    ok(h) => {
+                      let r = vbat.in_pack(objects, h, at, left);
+                      io.close(h);
+                      r
+                    },
+                  };
+                  Str.drop(path);
+                  break(r)
+                }
+              } else {
+                continue(i + 1)
+              }
+            } else {
+              break(vbat.no_object())
+            }
+          };
+          vec.free_all(names, Str.drop);
+          r
+        },
+      };
+      Str.drop(packs);
+      r
+    }
+  }
+}
+
+// The text of the file `path`, which begins at the root, in the index of its repository.
+proc vbat.indexed(ref path: Str) -> option.Owned(Str) {
+  let some(r) = vbat.repository(path) else { none => option.Owned.none() };
+  let place = Str.concat(Str.clone(r.own), "/index");
+  let id = match fs.read(place) {
+    error(_) => "",
+    ok(index) => {
+      let name = text.slice(path, Str.len(r.root) + 1, Str.len(path));
+      let id = vbat.in_index(index, name);
+      Str.drop(index);
+      Str.drop(name);
+      id
+    },
+  };
+  Str.drop(place);
+  let objects = Str.concat(Str.clone(r.common), "/objects");
+  vbat.Repository.free(r);
+  let found = if id == "" {
+    vbat.no_object()
+  } else {
+    let object(kind, s) = vbat.object(objects, id, 4000);
+    if kind != 0 {
+      vbat.Object.object(kind, s)
+    } else {
+      // Another repository that has the objects of this one.
+      Str.drop(s);
+      let far = Str.concat(Str.clone(objects), "/info/alternates");
+      let line = vbat.line_in(far);
+      Str.drop(far);
+      let r = if line == "" {
+        vbat.no_object()
+      } else {
+        let other = vbat.from(objects, line);
+        let r = vbat.object(other, id, 4000);
+        Str.drop(other);
+        r
+      };
+      Str.drop(line);
+      r
+    }
+  };
+  Str.drop(id);
+  Str.drop(objects);
+  let object(kind, s) = found;
+  if kind == 3 {
+    option.Owned.some(s)
+  } else {
+    Str.drop(s);
+    option.Owned.none()
+  }
+}

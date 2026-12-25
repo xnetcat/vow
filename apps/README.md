@@ -6,12 +6,16 @@ stands in its README.
 | Tool | Like | For |
 |---|---|---|
 | [`vawk`](vawk/README.md) | gawk | working on lines and their fields by a program |
+| [`vbat`](vbat/README.md) | bat, cat | Files with line numbers, colours and marks for what git does not have yet |
 | [`vdiff`](vdiff/README.md) | GNU diff, patch | what two files or directories have different, and applying it |
 | [`vdu`](vdu/README.md) | GNU du | how much room files and directories take |
 | [`vfd`](vfd/README.md) | fd | finding files and directories by their names |
 | [`vgrep`](vgrep/README.md) | ripgrep | finding lines in directories full of files |
 | [`vhash`](vhash/README.md) | b3sum, sha256sum, cksum | checksums of files, and checking lists of them |
 | [`vjq`](vjq/README.md) | jq | picking, changing and printing values of JSON |
+| [`vloc`](vloc/README.md) | cloc | counting lines of code, comments and nothing by language |
+| [`vmd`](vmd/README.md) | glow, markdown-it | showing Markdown in a terminal, and as HTML |
+| [`vreplace`](vreplace/README.md) | sd | finding and replacing in files |
 | [`vsed`](vsed/README.md) | GNU sed | editing lines by a script |
 | [`vwc`](vwc/README.md) | GNU wc | counting lines, words, characters and bytes |
 
