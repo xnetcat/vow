@@ -168,13 +168,13 @@ type sqlite.Index : Own {
 } derive (free)
 
 // A table. `alias`: the column that is the number of the row, or -1. `others`: what a column is when nobody says. `names`: the
-// type of each column in words.
+// type of each column in words. `why`: why the table cannot be used, and `frozen`: why it cannot be changed, or "".
 type sqlite.Rel : Own {
   rel(
     name: Str, root: i64, columns: vec.Vec(sqlite.Info), kinds: vec.Vec(Str), alias: i64,
     not_null: vec.Vec(Bool), others: vec.Vec(sqlite.Code), indexes: vec.Vec(sqlite.Index),
     checks: vec.Vec(sqlite.Code), foreign: vec.Vec(sqlite.Foreign), counted: Bool, strict: Bool,
-    why: Str, text: Str
+    why: Str, frozen: Str, text: Str
   ),
 } derive (free)
 
@@ -221,7 +221,8 @@ fn sqlite.column_from(ref v: vec.Vec(sqlite.Info), ref name: Str, i: i64) -> i64
 }
 
 fn sqlite.is_row_name(ref name: Str) -> Bool {
-  text.same_ignoring_case(name, "rowid") || text.same_ignoring_case(name, "_rowid_")
+  // "" is the number of the row for the plans of `update` and `delete`, whatever the columns are called.
+  Str.len(name) == 0 || text.same_ignoring_case(name, "rowid") || text.same_ignoring_case(name, "_rowid_")
     || text.same_ignoring_case(name, "oid")
 }
 

@@ -5,9 +5,10 @@ import "std/sqlite/code.vow";
 
 // ----- Scopes -----
 
-// A table that a query sees. `hidden`: columns that `using` made one with those of a table before it.
+// A table that a query sees. `number`: the column that is the number of the row; -1 when the row has a number that is no column, -2
+// when it has none. `hidden`: columns that `using` made one with those of a table before it.
 type sqlite.Shown : Own {
-  shown(alias: Str, columns: vec.Vec(sqlite.Info), slot: i64, numbered: Bool, hidden: vec.Vec(i64)),
+  shown(alias: Str, columns: vec.Vec(sqlite.Info), slot: i64, number: i64, hidden: vec.Vec(i64)),
 } derive (free, clone)
 
 // One query while its names are looked up. `select` is its number. `grouped` and `after`: names stand for a row of a group.
@@ -192,9 +193,10 @@ fn sqlite.look_in(ref t: sqlite.Shown, ref column: Str, any: Bool) -> sqlite.Loo
     if any && sqlite.is_hidden(t.hidden, k) {
       sqlite.Look.missing
     } else {
-      sqlite.Look.at(t.slot, k, t.columns[k].affinity, t.columns[k].collation)
+      let k2 = if k == t.number { -1 } else { k };
+      sqlite.Look.at(t.slot, k2, t.columns[k].affinity, t.columns[k].collation)
     }
-  } else if t.numbered && sqlite.is_row_name(column) {
+  } else if -2 < t.number && sqlite.is_row_name(column) {
     sqlite.Look.at(t.slot, -1, sqlite.Affinity.integer, sqlite.Collation.binary)
   } else {
     sqlite.Look.missing
@@ -1326,11 +1328,11 @@ fn sqlite.no_raw() -> sqlite.Raw {
 // A list of one scan and one of what is seen of it.
 proc sqlite.one_table(
   b: sqlite.Binder, ref name: Str, called: Str, from: sqlite.From, rel: i64,
-  columns: vec.Vec(sqlite.Info), slot: i64
+  columns: vec.Vec(sqlite.Info), slot: i64, number: i64
 ) -> sqlite.Tables {
   let width = vec.len(columns);
   let raw = sqlite.Raw.raw(Str.clone(name), from, rel, width, false, vec.new());
-  let shown = sqlite.Shown.shown(called, columns, slot, 0 <= rel, vec.new());
+  let shown = sqlite.Shown.shown(called, columns, slot, number, vec.new());
   sqlite.Tables.tables(
     b, vec.push(vec.new(sqlite.Raw), raw), vec.push(vec.new(sqlite.Shown), shown), vec.new()
   )
@@ -1343,7 +1345,7 @@ proc sqlite.last_shown(v: vec.Vec(sqlite.Shown), slot: i64) -> sqlite.Shown {
     x
   } else {
     vec.free(v);
-    sqlite.Shown.shown("", vec.new(), slot, false, vec.new())
+    sqlite.Shown.shown("", vec.new(), slot, -2, vec.new())
   }
 }
 
@@ -1387,13 +1389,14 @@ proc sqlite.join_names(
       match left {
         at(slot, k, affinity, collation) => match right {
           at(slot2, k2, affinity2, collation2) => {
-            Str.drop(name);
             let a = sqlite.Code.field(slot, k, affinity, collation);
             let b = sqlite.Code.field(slot2, k2, affinity2, collation2);
             let mask = i64.or(sqlite.bit(slot), sqlite.bit(slot2));
             let c = sqlite.Conj.conj(sqlite.comparison(sqlite.Op.equal, a, b), mask);
-            let shown(alias, columns, slot, numbered, hidden) = t;
-            let t = sqlite.Shown.shown(alias, columns, slot, numbered, vec.push(hidden, k2));
+            let own = sqlite.column_from(t.columns, name, 0);
+            Str.drop(name);
+            let shown(alias, columns, slot, number, hidden) = t;
+            let t = sqlite.Shown.shown(alias, columns, slot, number, vec.push(hidden, own));
             continue(i + 1, t, vec.push(on, c), why)
           },
           _ => {
@@ -1424,9 +1427,10 @@ fn sqlite.name_of(ref b: sqlite.Binder, ref table: Str, ref column: Str) -> Str 
   let i = vec.len(b.scopes) - 1;
   if 0 <= i {
     match sqlite.look_up(b.scopes[i].tables, table, column) {
-      at(slot, k, affinity, collation) => if 0 <= k && slot in 0..vec.len(b.scopes[i].tables) {
-        if k < vec.len(b.scopes[i].tables[slot].columns) {
-          Str.clone(b.scopes[i].tables[slot].columns[k].name)
+      at(slot, k, affinity, collation) => if slot in 0..vec.len(b.scopes[i].tables) {
+        let own = sqlite.column_from(b.scopes[i].tables[slot].columns, column, 0);
+        if own in 0..vec.len(b.scopes[i].tables[slot].columns) {
+          Str.clone(b.scopes[i].tables[slot].columns[own].name)
         } else {
           Str.clone(column)
         }
@@ -1457,7 +1461,7 @@ proc sqlite.all_columns(
           continue(i, k + 1, b, codes, names)
         } else {
           let c = sqlite.Code.field(
-            tables[i].slot, k, tables[i].columns[k].affinity, tables[i].columns[k].collation
+            tables[i].slot, if k == tables[i].number { -1 } else { k }, tables[i].columns[k].affinity, tables[i].columns[k].collation
           );
           let coded(b, c) = sqlite.in_group(b, top, c);
           continue(
@@ -2072,16 +2076,16 @@ rec {
     if recursive in 0..vec.len(b.loops) {
       let columns = sqlite.clone_infos(b.loops[recursive].columns);
       let n = b.loops[recursive].plan;
-      sqlite.one_table(b, name, called, sqlite.From.last(n), -1, columns, slot)
+      sqlite.one_table(b, name, called, sqlite.From.last(n), -1, columns, slot, -2)
     } else if 0 <= select {
       let planned(b, n) = sqlite.bind_query(s, q, b, select);
       let columns = sqlite.plan_columns(b, n);
       if select in 0..vec.len(q) {
         let renamed(columns, good) = sqlite.renamed(columns, q[select].names);
         let b = if good { b } else { sqlite.refuse(b, sql.Kind.wrong, $"`{name}` has another number of columns") };
-        sqlite.one_table(b, name, called, sqlite.From.plan(n), -1, columns, slot)
+        sqlite.one_table(b, name, called, sqlite.From.plan(n), -1, columns, slot, -2)
       } else {
-        sqlite.one_table(b, name, called, sqlite.From.plan(n), -1, columns, slot)
+        sqlite.one_table(b, name, called, sqlite.From.plan(n), -1, columns, slot, -2)
       }
     } else if k in 0..vec.len(s.rels) {
       let b = if s.rels[k].why == "" { b } else {
@@ -2089,14 +2093,14 @@ rec {
         sqlite.refuse(b, sql.Kind.unsupported, why)
       };
       let columns = sqlite.clone_infos(s.rels[k].columns);
-      sqlite.one_table(b, name, called, sqlite.From.tree(s.rels[k].root), k, columns, slot)
+      sqlite.one_table(b, name, called, sqlite.From.tree(s.rels[k].root), k, columns, slot, s.rels[k].alias)
     } else if view in 0..vec.len(s.views) {
       let planned(b, n) = sqlite.bind_view(s, b, s.views[view]);
       let columns = sqlite.plan_columns(b, n);
-      sqlite.one_table(b, name, called, sqlite.From.plan(n), -1, columns, slot)
+      sqlite.one_table(b, name, called, sqlite.From.plan(n), -1, columns, slot, -2)
     } else {
       let b = sqlite.refuse(b, sql.Kind.wrong, $"there is no table `{name}`");
-      sqlite.one_table(b, name, called, sqlite.From.plan(-1), -1, vec.new(), slot)
+      sqlite.one_table(b, name, called, sqlite.From.plan(-1), -1, vec.new(), slot, -2)
     }
   }
 

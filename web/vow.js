@@ -598,7 +598,7 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     },
     72: (h, command) => {
       // Node has no locks on files.
-      if (command === 37n) throw oserr("ENOSYS");
+      if (command === 36n || command === 37n) throw oserr("ENOSYS");
       if (command !== 1030n) throw oserr("EINVAL");
       const f = file(h);
       f.users++;

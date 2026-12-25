@@ -71,11 +71,11 @@ type sqlite.Select : Own {
 
 // ----- Tables -----
 
-// `primary`: 0 no, 1 yes, 2 downwards. `generated`: 0 no, 1 when it is read, 2 kept.
+// `primary`: 0 no, 1 yes, 2 downwards. `generated`: 0 no, 1 when it is read, 2 kept. `from` and `to`: where it stands in the text.
 type sqlite.Column : Own {
   column(
     name: Str, kind: Str, affinity: sqlite.Affinity, collation: sqlite.Collation, not_null: Bool,
-    fallback: vec.Vec(sqlite.Expr), primary: i64, generated: i64
+    fallback: vec.Vec(sqlite.Expr), primary: i64, generated: i64, from: i64, to: i64
   ),
 } derive (free)
 
@@ -1619,6 +1619,7 @@ fn sqlite.add_column(t: sqlite.Table, c: sqlite.Column) -> sqlite.Table {
 }
 
 proc sqlite.column(ref s: Str, p: sqlite.Parser, t: sqlite.Table) -> sqlite.Tabled {
+  let from = sqlite.peek_token(p, 0).from;
   let named(p, name) = sqlite.name(s, p);
   let named(p, kind) = if sqlite.at2(s, p, "generated", "always") {
     sqlite.Named.named(p, "")
@@ -1677,7 +1678,8 @@ proc sqlite.column(ref s: Str, p: sqlite.Parser, t: sqlite.Table) -> sqlite.Tabl
       continue(p, t, name, kind, collation, not_null, fallback, primary, 1)
     } else {
       let c = sqlite.Column.column(
-        name, kind, affinity, collation, not_null, fallback, primary, generated
+        name, kind, affinity, collation, not_null, fallback, primary, generated, from,
+        sqlite.peek_token(p, -1).to
       );
       break(sqlite.Tabled.tabled(p, sqlite.add_column(t, c)))
     }

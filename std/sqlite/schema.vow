@@ -1,0 +1,771 @@
+// The tables, indexes and views of a file: read from its first tree, and made, changed and dropped. Part of std/sqlite.vow.
+
+import "std/sqlite/run.vow";
+
+// ----- Reading the schema -----
+
+fn sqlite.held_at(ref x: sqlite.Held, row: i64, k: i64) -> sql.Value {
+  let at = row * x.width + k;
+  if at in 0..vec.len(x.cells) && k in 0..x.width { sql.Value.clone(x.cells[at]) } else { sql.Value.null }
+}
+
+fn sqlite.cell_text(ref x: sqlite.Held, row: i64, k: i64) -> Str {
+  let v = sqlite.held_at(x, row, k);
+  let s = sqlite.text_of(v);
+  let _ = sql.Value.free(v);
+  s
+}
+
+fn sqlite.cell_int(ref x: sqlite.Held, row: i64, k: i64) -> i64 {
+  let v = sqlite.held_at(x, row, k);
+  let n = sqlite.int_of(v);
+  let _ = sql.Value.free(v);
+  n
+}
+
+fn sqlite.text_info(name: Str) -> sqlite.Info {
+  sqlite.Info.info(name, sqlite.Affinity.text, sqlite.Collation.binary)
+}
+
+fn sqlite.plain_info(name: Str, affinity: sqlite.Affinity) -> sqlite.Info {
+  sqlite.Info.info(name, affinity, sqlite.Collation.binary)
+}
+
+fn sqlite.names5(a: Str, b: Str, c: Str, d: Str, e: Str) -> vec.Vec(Str) {
+  vec.push(vec.push(vec.push(vec.push(vec.push(vec.new(Str), a), b), c), d), e)
+}
+
+// The table of the tables, which is there without being in itself.
+fn sqlite.schema_rel() -> sqlite.Rel {
+  let columns = vec.push(vec.new(sqlite.Info), sqlite.text_info("type"));
+  let columns = vec.push(vec.push(columns, sqlite.text_info("name")), sqlite.text_info("tbl_name"));
+  let columns = vec.push(columns, sqlite.plain_info("rootpage", sqlite.Affinity.integer));
+  let columns = vec.push(columns, sqlite.text_info("sql"));
+  let none = fn(n: i64) => vec.push(
+    vec.push(vec.push(vec.push(vec.push(vec.new(sqlite.Code), sqlite.no_code()), sqlite.no_code()), sqlite.no_code()), sqlite.no_code()),
+    sqlite.no_code()
+  );
+  let no = vec.push(vec.push(vec.push(vec.push(vec.push(vec.new(Bool), false), false), false), false), false);
+  sqlite.Rel.rel(
+    "sqlite_schema", 1, columns, sqlite.names5("TEXT", "TEXT", "TEXT", "INT", "TEXT"), -1, no,
+    none(0), vec.new(), vec.new(), vec.new(), false, false, "",
+    "the table of the tables is changed by `create`, `alter` and `drop`",
+    "CREATE TABLE sqlite_schema(type text,name text,tbl_name text,rootpage int,sql text)"
+  )
+}
+
+// A scope with one table in slot 0: for what is written in its own `create table`.
+fn sqlite.table_scope(ref name: Str, ref columns: vec.Vec(sqlite.Info), number: i64) -> sqlite.Binder {
+  let b = sqlite.push_scope(sqlite.new_binder(), -1, false, true);
+  let shown = sqlite.Shown.shown(
+    Str.clone(name), sqlite.clone_infos(columns), 0, number, vec.new()
+  );
+  sqlite.set_tables(b, vec.push(vec.new(sqlite.Shown), shown))
+}
+
+type sqlite.Compiled : Own { compiled(v: vec.Vec(sqlite.Code), why: Str) }
+
+// Expressions about one table.
+proc sqlite.compiled(
+  ref s: sqlite.Schema, ref name: Str, ref columns: vec.Vec(sqlite.Info), number: i64,
+  ref v: vec.Vec(sqlite.Expr)
+) -> sqlite.Compiled {
+  let none = vec.new(sqlite.Select);
+  let codes(b, codes) = sqlite.bind_exprs(s, none, sqlite.table_scope(name, columns, number), v);
+  vec.free(none);
+  let b = if vec.len(b.plans) == 0 { b } else {
+    sqlite.refuse(b, sql.Kind.wrong, "a rule of a table cannot have a query in it")
+  };
+  let why = Str.clone(b.why);
+  sqlite.free_binder(b);
+  sqlite.Compiled.compiled(codes, why)
+}
+
+// The number of a column that a term of a key names, -1 for the number of the row, -2 when it is an expression.
+fn sqlite.term_column(ref e: sqlite.Expr, ref columns: vec.Vec(sqlite.Info)) -> i64 {
+  match e {
+    name(table, column) => {
+      let k = sqlite.column_from(columns, column, 0);
+      if k < 0 { -2 } else { k }
+    },
+    collate(a, by) => match a {
+      name(table, column) => {
+        let k = sqlite.column_from(columns, column, 0);
+        if k < 0 { -2 } else { k }
+      },
+      _ => -2,
+    },
+    _ => -2,
+  }
+}
+
+type sqlite.IndexTerms : Own {
+  terms(codes: vec.Vec(sqlite.Code), orders: vec.Vec(sqlite.Order), why: Str),
+}
+
+// The terms of an index: codes about slot 0 and their orders.
+proc sqlite.index_terms(
+  ref s: sqlite.Schema, ref name: Str, ref columns: vec.Vec(sqlite.Info), number: i64,
+  ref v: vec.Vec(sqlite.Term)
+) -> sqlite.IndexTerms {
+  let none = vec.new(sqlite.Select);
+  let r = loop (
+    i: i64 = 0, b: sqlite.Binder = sqlite.table_scope(name, columns, number),
+    codes: vec.Vec(sqlite.Code) = vec.new(), orders: vec.Vec(sqlite.Order) = vec.new()
+  ) -> sqlite.IndexTerms where 0 <= i {
+    if i < vec.len(v) {
+      let coded(b, c) = sqlite.bind_expr(s, none, b, v[i].e);
+      let by = sqlite.wish(c).by;
+      continue(
+        i + 1, b, vec.push(codes, sqlite.bare_code(c)),
+        vec.push(orders, sqlite.Order.order(by, v[i].down))
+      )
+    } else {
+      let b = if vec.len(b.plans) == 0 { b } else {
+        sqlite.refuse(b, sql.Kind.wrong, "an index cannot have a query in it")
+      };
+      let why = Str.clone(b.why);
+      sqlite.free_binder(b);
+      break(sqlite.IndexTerms.terms(codes, orders, why))
+    }
+  };
+  vec.free(none);
+  r
+}
+
+fn sqlite.is_same_columns(ref a: sqlite.Index, ref b: sqlite.Index, i: i64) -> Bool
+  where 0 <= i decreases vec.len(a.terms) - i {
+  if i < vec.len(a.terms) {
+    if i < vec.len(b.terms) {
+      let same = match a.terms[i] {
+        field(slot, k, affinity, collation) => sqlite.is_plain(b.terms[i], slot, k),
+        _ => false,
+      };
+      same && sqlite.order_at(a.orders, i).collation == sqlite.order_at(b.orders, i).collation
+        && sqlite.is_same_columns(a, b, i + 1)
+    } else {
+      false
+    }
+  } else {
+    vec.len(a.terms) == vec.len(b.terms)
+  }
+}
+
+fn sqlite.has_same(ref v: vec.Vec(sqlite.Index), ref x: sqlite.Index) -> Bool {
+  vec.fold(v, false, fn(b, ref y) => b || sqlite.is_same_columns(x, y, 0))
+}
+
+// The column that is the number of the row: a primary key of one column whose type is `integer`.
+proc sqlite.number_column(ref t: sqlite.Table, ref columns: vec.Vec(sqlite.Info)) -> i64 {
+  loop (i: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(t.keys) {
+      if t.keys[i].primary && vec.len(t.keys[i].terms) == 1 {
+        let k = if 0 < vec.len(t.keys[i].terms) { sqlite.term_column(t.keys[i].terms[0].e, columns) } else { -1 };
+        if k in 0..vec.len(t.columns) {
+          // With `desc` behind the column itself SQLite makes an index, and so do we.
+          break(if text.same_ignoring_case(t.columns[k].kind, "integer") && t.columns[k].primary != 2 { k } else { -1 })
+        } else {
+          break(-1)
+        }
+      } else {
+        continue(i + 1)
+      }
+    } else {
+      break(-1)
+    }
+  }
+}
+
+fn sqlite.pick_why(a: Str, b: Str) -> Str {
+  if Str.len(a) == 0 { let _ = Str.drop(a); b } else { let _ = Str.drop(b); a }
+}
+
+type sqlite.Defaulted : Own { defaulted(v: vec.Vec(sqlite.Code), why: Str) }
+
+type sqlite.Indexed : Own { indexed(v: vec.Vec(sqlite.Index), why: Str) }
+
+proc sqlite.first_code(v: vec.Vec(sqlite.Code)) -> sqlite.Code {
+  if 0 < vec.len(v) {
+    let removed(rest, c) = vec.take_last(v);
+    vec.drain(rest, sqlite.Code.free);
+    c
+  } else {
+    vec.free(v);
+    sqlite.no_code()
+  }
+}
+
+type sqlite.Rel2 : Own { rel(x: sqlite.Rel, why: Str) }
+
+// A table as its text says. Its indexes have no pages yet: `root` is 0.
+proc sqlite.rel_of(ref s: sqlite.Schema, name: Str, t: sqlite.Table, words: Str) -> sqlite.Rel2 {
+  let columns = vec.fold(t.columns, vec.new(sqlite.Info), fn(v, ref c) => vec.push(
+    v, sqlite.Info.info(Str.clone(c.name), c.affinity, c.collation)
+  ));
+  let kinds = vec.fold(t.columns, vec.new(Str), fn(v, ref c) => vec.push(v, Str.clone(c.kind)));
+  let number = sqlite.number_column(t, columns);
+  let not_null = vec.fold(t.columns, vec.new(Bool), fn(v, ref c) => vec.push(v, c.not_null));
+  let defaulted(others, why1) = loop (
+    i: i64 = 0, out: vec.Vec(sqlite.Code) = vec.new(), why: Str = ""
+  ) -> sqlite.Defaulted where 0 <= i {
+    if i < vec.len(t.columns) {
+      let none = vec.new(sqlite.Info);
+      let compiled(v, w) = sqlite.compiled(s, "", none, -2, t.columns[i].fallback);
+      vec.free(none);
+      let c = sqlite.first_code(v);
+      continue(i + 1, vec.push(out, c), sqlite.pick_why(why, w))
+    } else {
+      break(sqlite.Defaulted.defaulted(out, why))
+    }
+  };
+  let compiled(checks, why2) = sqlite.compiled(s, name, columns, number, t.checks);
+  let indexed(indexes, why3) = loop (
+    i: i64 = 0, out: vec.Vec(sqlite.Index) = vec.new(), why: Str = ""
+  ) -> sqlite.Indexed where 0 <= i {
+    if i < vec.len(t.keys) {
+      let terms(codes, orders, w) = sqlite.index_terms(s, name, columns, number, t.keys[i].terms);
+      let n = vec.len(out) + 1;
+      let x = sqlite.Index.index(
+        $"sqlite_autoindex_{name}_{n}", 0, codes, orders, vec.new(), true, ""
+      );
+      let why = sqlite.pick_why(why, w);
+      if t.keys[i].primary && 0 <= number || sqlite.has_same(out, x) {
+        sqlite.Index.free(x);
+        continue(i + 1, out, why)
+      } else {
+        continue(i + 1, vec.push(out, x), why)
+      }
+    } else {
+      break(sqlite.Indexed.indexed(out, why))
+    }
+  };
+  let table(old, keys, exprs, foreign, counted, no_number, strict) = t;
+  vec.drain(old, sqlite.Column.free);
+  vec.drain(keys, sqlite.Key.free);
+  vec.drain(exprs, sqlite.Expr.free);
+  let refused = if no_number { "a table `without rowid` is not supported" } else { "" };
+  let why = sqlite.pick_why(sqlite.pick_why(why1, why2), why3);
+  let x = sqlite.Rel.rel(
+    name, 0, columns, kinds, number, not_null, others, indexes, checks, foreign, counted, strict,
+    refused, "", words
+  );
+  sqlite.Rel2.rel(x, why)
+}
+
+fn sqlite.index_named(ref v: vec.Vec(sqlite.Index), ref name: Str, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if text.same_ignoring_case(v[i].name, name) { i } else { sqlite.index_named(v, name, i + 1) }
+  } else {
+    -1
+  }
+}
+
+fn sqlite.named_rel(x: sqlite.Rel, name: Str) -> sqlite.Rel {
+  let rel(old, root, columns, kinds, alias, not_null, others, indexes, checks, foreign, counted, strict, why, frozen, words) = x;
+  let _ = Str.drop(old);
+  sqlite.Rel.rel(
+    name, root, columns, kinds, alias, not_null, others, indexes, checks, foreign, counted, strict,
+    why, frozen, words
+  )
+}
+
+// Conditions split at `and`.
+proc sqlite.whole_conds(v: vec.Vec(sqlite.Code), ref plans: vec.Vec(sqlite.Plan)) -> vec.Vec(sqlite.Code) {
+  let conjs = loop (v: vec.Vec(sqlite.Code) = v, out: vec.Vec(sqlite.Conj) = vec.new()) -> vec.Vec(sqlite.Conj) {
+    if 0 < vec.len(v) {
+      let removed(v, c) = vec.take_last(v);
+      continue(v, sqlite.split_and(out, plans, c))
+    } else {
+      vec.free(v);
+      break(out)
+    }
+  };
+  loop (v: vec.Vec(sqlite.Conj) = conjs, out: vec.Vec(sqlite.Code) = vec.new()) -> vec.Vec(sqlite.Code) {
+    if 0 < vec.len(v) {
+      let removed(v, x) = vec.take_last(v);
+      let conj(c, mask) = x;
+      continue(v, vec.push(out, c))
+    } else {
+      vec.free(v);
+      break(out)
+    }
+  }
+}
+
+fn sqlite.no_rel() -> sqlite.Rel {
+  sqlite.Rel.rel(
+    "", 0, vec.new(), vec.new(), -1, vec.new(), vec.new(), vec.new(), vec.new(), vec.new(), false,
+    false, "", "", ""
+  )
+}
+
+type sqlite.TakenRel : Own { taken(s: sqlite.Schema, x: sqlite.Rel) }
+
+fn sqlite.take_rel(s: sqlite.Schema, i: i64) -> sqlite.TakenRel {
+  let schema(cookie, rels, views) = s;
+  if i in 0..vec.len(rels) {
+    let taken(rels, x) = vec.swap(rels, i, sqlite.no_rel());
+    sqlite.TakenRel.taken(sqlite.Schema.schema(cookie, rels, views), x)
+  } else {
+    sqlite.TakenRel.taken(sqlite.Schema.schema(cookie, rels, views), sqlite.no_rel())
+  }
+}
+
+proc sqlite.put_rel(s: sqlite.Schema, i: i64, x: sqlite.Rel) -> sqlite.Schema {
+  let schema(cookie, rels, views) = s;
+  let rels = if i in 0..vec.len(rels) {
+    let taken(rels, old) = vec.swap(rels, i, x);
+    sqlite.Rel.free(old);
+    rels
+  } else {
+    vec.push(rels, x)
+  };
+  sqlite.Schema.schema(cookie, rels, views)
+}
+
+fn sqlite.add_view(s: sqlite.Schema, x: sqlite.View) -> sqlite.Schema {
+  let schema(cookie, rels, views) = s;
+  sqlite.Schema.schema(cookie, rels, vec.push(views, x))
+}
+
+// The table `x` begins at page `root`. `why` is what is wrong with it.
+fn sqlite.placed_rel(x: sqlite.Rel, root: i64, unusable: Str) -> sqlite.Rel {
+  let rel(name, old, columns, kinds, alias, not_null, others, indexes, checks, foreign, counted, strict, why, frozen, words) = x;
+  sqlite.Rel.rel(
+    name, root, columns, kinds, alias, not_null, others, indexes, checks, foreign, counted, strict,
+    sqlite.pick_why(why, unusable), frozen, words
+  )
+}
+
+fn sqlite.freeze(x: sqlite.Rel, no: Str) -> sqlite.Rel {
+  let rel(name, root, columns, kinds, alias, not_null, others, indexes, checks, foreign, counted, strict, why, frozen, words) = x;
+  sqlite.Rel.rel(
+    name, root, columns, kinds, alias, not_null, others, indexes, checks, foreign, counted, strict,
+    why, sqlite.pick_why(frozen, no), words
+  )
+}
+
+fn sqlite.add_index(x: sqlite.Rel, i: sqlite.Index) -> sqlite.Rel {
+  let rel(name, root, columns, kinds, alias, not_null, others, indexes, checks, foreign, counted, strict, why, frozen, words) = x;
+  sqlite.Rel.rel(
+    name, root, columns, kinds, alias, not_null, others, vec.push(indexes, i), checks, foreign,
+    counted, strict, why, frozen, words
+  )
+}
+
+// Gives the index `name`, which a rule of the table made, its page.
+fn sqlite.root_index(x: sqlite.Rel, ref wanted: Str, page: i64) -> sqlite.Rel {
+  let rel(name, root, columns, kinds, alias, not_null, others, indexes, checks, foreign, counted, strict, why, frozen, words) = x;
+  let i = sqlite.index_named(indexes, wanted, 0);
+  let indexes = if i in 0..vec.len(indexes) {
+    let sized(v) = vec.update(indexes, i, fn(y) => y with { root = page });
+    v
+  } else {
+    indexes
+  };
+  sqlite.Rel.rel(
+    name, root, columns, kinds, alias, not_null, others, indexes, checks, foreign, counted, strict,
+    why, frozen, words
+  )
+}
+
+type sqlite.IndexRead : Own { read(x: sqlite.Index, table: Str, why: Str) }
+
+// The index that a `create index` makes for the tables that are there, without a page.
+proc sqlite.read_index(ref s: sqlite.Schema, ref words: Str) -> sqlite.IndexRead {
+  let parsed(p, x) = sqlite.parse(words);
+  let why = Str.clone(p.why);
+  sqlite.free_parser(p);
+  match x {
+    create_index(name, table, key, where_, maybe, kept) => {
+      let key(terms, primary, unique) = key;
+      let k = sqlite.rel_named(s, table);
+      let r = if k in 0..vec.len(s.rels) {
+        let terms(codes, orders, why1) = sqlite.index_terms(
+          s, s.rels[k].name, s.rels[k].columns, s.rels[k].alias, terms
+        );
+        let compiled(conds, why2) = sqlite.compiled(
+          s, s.rels[k].name, s.rels[k].columns, s.rels[k].alias, where_
+        );
+        // One code for each condition that `and` joins, as those of queries.
+        let none = vec.new(sqlite.Plan);
+        let conds = sqlite.whole_conds(conds, none);
+        vec.free(none);
+        sqlite.IndexRead.read(
+          sqlite.Index.index(name, 0, codes, orders, conds, unique, kept), table,
+          sqlite.pick_why(why, sqlite.pick_why(why1, why2))
+        )
+      } else {
+        let why = sqlite.pick_why(why, $"there is no table `{table}`");
+        sqlite.IndexRead.read(
+          sqlite.Index.index(name, 0, vec.new(), vec.new(), vec.new(), unique, kept), table, why
+        )
+      };
+      vec.drain(terms, sqlite.Term.free);
+      vec.drain(where_, sqlite.Expr.free);
+      r
+    },
+    other => {
+      sqlite.Statement.free(other);
+      sqlite.IndexRead.read(
+        sqlite.Index.index("", 0, vec.new(), vec.new(), vec.new(), false, ""), "",
+        sqlite.pick_why(why, "this is no `create index`")
+      )
+    },
+  }
+}
+
+// The table that a `create table` says.
+proc sqlite.table_of(ref s: sqlite.Schema, ref words: Str) -> sqlite.Rel2 {
+  let parsed(p, x) = sqlite.parse(words);
+  let why = Str.clone(p.why);
+  sqlite.free_parser(p);
+  match x {
+    create_table(name, table, maybe, kept, select) => {
+      let rel(x, why2) = sqlite.rel_of(s, name, table, kept);
+      sqlite.Rel2.rel(x, sqlite.pick_why(why, why2))
+    },
+    other => {
+      sqlite.Statement.free(other);
+      sqlite.Rel2.rel(sqlite.no_rel(), sqlite.pick_why(why, "this is no `create table`"))
+    },
+  }
+}
+
+// Everything the first tree says about tables, indexes and views. What cannot be read is there with the reason.
+proc sqlite.load_schema(ref db: sqlite.Db(), cookie: i64) -> sqlite.Schema {
+  let none = vec.new(sql.Value);
+  let rows = sqlite.read_table(db, 1, 5, none);
+  vec.free(none);
+  let start = sqlite.Schema.schema(cookie, vec.push(vec.new(sqlite.Rel), sqlite.schema_rel()), vec.new());
+  let s = loop (i: i64 = 0, s: sqlite.Schema = start) -> sqlite.Schema {
+    if i < rows.count {
+      let kind = sqlite.cell_text(rows, i, 0);
+      let name = sqlite.cell_text(rows, i, 1);
+      let words = sqlite.cell_text(rows, i, 4);
+      let root = sqlite.cell_int(rows, i, 3);
+      if kind == "table" {
+        Str.drop(kind);
+        let rel(x, why) = sqlite.table_of(s, words);
+        Str.drop(words);
+        let why = if why == "" { why } else {
+          let long = $"the table `{name}` cannot be read: {why}";
+          Str.drop(why);
+          long
+        };
+        let x = sqlite.named_rel(x, name);
+        continue(i + 1, sqlite.put_rel(s, -1, sqlite.placed_rel(x, root, why)))
+      } else if kind == "view" {
+        Str.drop(kind);
+        continue(i + 1, sqlite.add_view(s, sqlite.View.view(name, words)))
+      } else {
+        Str.drop(kind);
+        Str.drop(name);
+        Str.drop(words);
+        continue(i + 1, s)
+      }
+    } else {
+      break(s)
+    }
+  };
+  let s = loop (i: i64 = 0, s: sqlite.Schema = s) -> sqlite.Schema {
+    if i < rows.count {
+      let kind = sqlite.cell_text(rows, i, 0);
+      let name = sqlite.cell_text(rows, i, 1);
+      let table = sqlite.cell_text(rows, i, 2);
+      let words = sqlite.cell_text(rows, i, 4);
+      let root = sqlite.cell_int(rows, i, 3);
+      let k = sqlite.rel_named(s, table);
+      let s = if kind == "index" && 0 <= k {
+        if words == "" {
+          let taken(s, x) = sqlite.take_rel(s, k);
+          sqlite.put_rel(s, k, sqlite.root_index(x, name, root))
+        } else {
+          let read(x, of, why) = sqlite.read_index(s, words);
+          Str.drop(of);
+          let taken(s, rel) = sqlite.take_rel(s, k);
+          if why == "" {
+            Str.drop(why);
+            sqlite.put_rel(s, k, sqlite.add_index(rel, x with { root = root }))
+          } else {
+            sqlite.Index.free(x);
+            let long = $"its index `{name}` cannot be read: {why}";
+            Str.drop(why);
+            sqlite.put_rel(s, k, sqlite.freeze(rel, long))
+          }
+        }
+      } else if kind == "trigger" && 0 <= k {
+        let taken(s, rel) = sqlite.take_rel(s, k);
+        sqlite.put_rel(s, k, sqlite.freeze(rel, $"it has the trigger `{name}`, and triggers are not supported"))
+      } else {
+        s
+      };
+      Str.drop(kind);
+      Str.drop(name);
+      Str.drop(table);
+      Str.drop(words);
+      continue(i + 1, s)
+    } else {
+      break(s)
+    }
+  };
+  sqlite.Held.free(rows);
+  s
+}
+
+// ----- Changing the schema -----
+
+proc sqlite.last_row(ref db: sqlite.Db(), root: i64) -> i64 {
+  let c = sqlite.last(db, root);
+  let n = if sqlite.is_past(c) { 0 } else { sqlite.row_here(c) };
+  sqlite.drop_cursor(c);
+  n
+}
+
+// A row of the first tree. `words` is "" for an index that a rule of its table made: then it is null.
+proc sqlite.put_schema_row(
+  ref db: sqlite.Db(), row: i64, kind: Str, name: Str, table: Str, root: i64, words: Str
+) {
+  let none = words == "";
+  let v = vec.push(vec.new(sql.Value), sql.Value.text(kind));
+  let v = vec.push(vec.push(v, sql.Value.text(name)), sql.Value.text(table));
+  let v = vec.push(v, sql.Value.int(root));
+  let v = vec.push(v, if none { Str.drop(words); sql.Value.null } else { sql.Value.text(words) });
+  let s = sqlite.record(v);
+  sql.free_values(v);
+  sqlite.put_row(db, 1, row, s);
+  Str.drop(s)
+}
+
+proc sqlite.add_schema_row(
+  ref db: sqlite.Db(), kind: Str, name: Str, table: Str, root: i64, words: Str
+) {
+  sqlite.put_schema_row(db, sqlite.last_row(db, 1) + 1, kind, name, table, root, words)
+}
+
+proc sqlite.cookie(ref db: sqlite.Db()) -> i64 {
+  shared.read(db, Unit.unit, proc(ref p, u) => sqlite.peek(p, 1, 40))
+}
+
+// Everybody who has the file open reads the schema again when this number is another one.
+proc sqlite.new_cookie(ref db: sqlite.Db()) {
+  let n = sqlite.cookie(db) + 1;
+  shared.use(db, n, proc(p, n) => shared.Did.did(sqlite.poke(p, 1, 40, i64.and(n, 4294967295)), Unit.unit))
+}
+
+// What is called `name`: "table", "index", "view" or "".
+proc sqlite.kind_named(ref s: sqlite.Schema, ref name: Str) -> Str {
+  if 0 <= sqlite.rel_named(s, name) {
+    "table"
+  } else if 0 <= sqlite.view_from(s.views, name, 0) {
+    "view"
+  } else if vec.fold(s.rels, false, fn(b, ref x) => b || 0 <= sqlite.index_named(x.indexes, name, 0)) {
+    "index"
+  } else {
+    ""
+  }
+}
+
+proc sqlite.refused_name(ref s: sqlite.Schema, ref name: Str) -> Str {
+  let kind = sqlite.kind_named(s, name);
+  let low = sqlite.lower(name);
+  let own = text.starts_with(low, "sqlite_");
+  Str.drop(low);
+  if own {
+    Str.drop(kind);
+    "names that begin with `sqlite_` belong to the database"
+  } else if kind == "" {
+    kind
+  } else {
+    let why = $"there is already {if kind == "index" { "an" } else { "a" }} {kind} `{name}`";
+    Str.drop(kind);
+    why
+  }
+}
+
+// What is wrong with a new table, or "".
+proc sqlite.wrong_table(ref x: sqlite.Rel, ref t: sqlite.Table) -> Str {
+  let twice = loop (i: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(x.columns) {
+      let k = sqlite.column_from(x.columns, x.columns[i].name, 0);
+      if k < i { break(i) } else { continue(i + 1) }
+    } else {
+      break(-1)
+    }
+  };
+  let primary = vec.fold(t.keys, 0, fn(n, ref k) => if k.primary { n + 1 } else { n });
+  let odd = loop (i: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(x.kinds) {
+      let low = sqlite.lower(x.kinds[i]);
+      let good = low == "int" || low == "integer" || low == "real" || low == "text" || low == "blob" || low == "any";
+      Str.drop(low);
+      if good { continue(i + 1) } else { break(i) }
+    } else {
+      break(-1)
+    }
+  };
+  let lost = vec.fold(t.foreign, false, fn(b, ref f) => b || vec.fold(
+    f.columns, false, fn(b, ref c) => b || sqlite.column_from(x.columns, c, 0) < 0
+  ) || vec.len(f.to) != 0 && vec.len(f.to) != vec.len(f.columns));
+  if twice in 0..vec.len(x.columns) {
+    $"there are two columns `{x.columns[twice].name}`"
+  } else if 1 < primary {
+    "a table has one primary key"
+  } else if t.counted && x.alias < 0 {
+    "`autoincrement` is for a column `integer primary key`"
+  } else if t.strict && 0 <= odd {
+    "a column of a strict table is an `int`, `integer`, `real`, `text`, `blob` or `any`"
+  } else if lost {
+    "a foreign key is about columns that are not there"
+  } else {
+    ""
+  }
+}
+
+// Makes the pages and the rows of the schema for a table and its indexes.
+proc sqlite.make_table(ref db: sqlite.Db(), ref s: sqlite.Schema, ref x: sqlite.Rel) {
+  let root = sqlite.new_tree(db, true);
+  sqlite.add_schema_row(db, "table", Str.clone(x.name), Str.clone(x.name), root, Str.clone(x.text));
+  for i in 0..vec.len(x.indexes) {
+    let root = sqlite.new_tree(db, false);
+    sqlite.add_schema_row(db, "index", Str.clone(x.indexes[i].name), Str.clone(x.name), root, "")
+  };
+  if x.counted && sqlite.rel_named(s, "sqlite_sequence") < 0 {
+    let root = sqlite.new_tree(db, true);
+    sqlite.add_schema_row(
+      db, "table", "sqlite_sequence", "sqlite_sequence", root, "CREATE TABLE sqlite_sequence(name,seq)"
+    )
+  };
+  sqlite.new_cookie(db)
+}
+
+// Deletes the rows of the schema for which `gone` is true.
+proc sqlite.drop_schema_rows(ref db: sqlite.Db(), ref kind: Str, ref name: Str) {
+  let none = vec.new(sql.Value);
+  let rows = sqlite.read_table(db, 1, 5, none);
+  vec.free(none);
+  for i in 0..rows.count {
+    let a = sqlite.cell_text(rows, i, 0);
+    let b = sqlite.cell_text(rows, i, 1);
+    let c = sqlite.cell_text(rows, i, 2);
+    let gone = if kind == "table" {
+      text.same_ignoring_case(c, name)
+    } else {
+      a == kind && text.same_ignoring_case(b, name)
+    };
+    if gone { sqlite.delete_row(db, 1, sqlite.cell_int(rows, i, 5)) };
+    Str.drop(a);
+    Str.drop(b);
+    Str.drop(c)
+  };
+  sqlite.Held.free(rows);
+  sqlite.new_cookie(db)
+}
+
+// ----- Other names in the texts of the schema -----
+
+fn sqlite.is_name_token(ref s: Str, t: sqlite.Token, ref name: Str) -> Bool {
+  if t.kind == 1 {
+    let w = text.slice(s, t.from, t.to);
+    let r = text.same_ignoring_case(w, name);
+    let _ = Str.drop(w);
+    r
+  } else {
+    false
+  }
+}
+
+proc sqlite.is_name_here(ref s: Str, t: sqlite.Token, ref name: Str) -> Bool {
+  if t.kind == 2 {
+    let w = sqlite.name_text(s, t);
+    let r = text.same_ignoring_case(w, name);
+    Str.drop(w);
+    r
+  } else {
+    sqlite.is_name_token(s, t, name)
+  }
+}
+
+// Whether `name` stands somewhere in a text.
+proc sqlite.mentions(ref s: Str, ref name: Str) -> Bool {
+  let v = sqlite.tokens(s);
+  let r = loop (i: i64 = 0) -> Bool where 0 <= i {
+    if i < vec.len(v) {
+      if sqlite.is_name_here(s, v[i], name) { break(true) } else { continue(i + 1) }
+    } else {
+      break(false)
+    }
+  };
+  vec.drop(v);
+  r
+}
+
+fn sqlite.token_of(ref v: vec.Vec(sqlite.Token), i: i64) -> sqlite.Token {
+  if i in 0..vec.len(v) { v[i] } else { sqlite.Token.token(0, 0, 0) }
+}
+
+// `s`, the text of a table or an index, where the table `old` is called `new`. It is behind `table`, `on` and `references`, and
+// before a point.
+proc sqlite.table_renamed(ref s: Str, ref old: Str, ref new: Str, first: Bool) -> Str {
+  let v = sqlite.tokens(s);
+  let index = sqlite.is_token(s, sqlite.token_of(v, 1), "index") || sqlite.is_token(s, sqlite.token_of(v, 2), "index");
+  let out = loop (i: i64 = 0, at: i64 = 0, out: Str = "", on: Bool = false) -> Str where 0 <= i {
+    if i < vec.len(v) {
+      let before = sqlite.token_of(v, i - 1);
+      let is_on = index && !on && sqlite.is_token(s, before, "on");
+      let place = i == 2 && first || is_on || sqlite.is_token(s, before, "references")
+        || sqlite.is_token(s, sqlite.token_of(v, i + 1), ".") && !sqlite.is_token(s, before, ".");
+      if place && sqlite.is_name_here(s, v[i], old) {
+        let q = sql.quoted(new);
+        let out = std.append(text.append_range(out, s, at, v[i].from), q);
+        continue(i + 1, v[i].to, out, on || is_on)
+      } else {
+        continue(i + 1, at, out, on || is_on)
+      }
+    } else {
+      break(text.append_range(out, s, at, Str.len(s)))
+    }
+  };
+  vec.drop(v);
+  out
+}
+
+// `s`, the text of a table or an index, where the column `old` of `table` is called `new`. `own`: the text is about that table
+// itself; else only what stands behind `references table` is.
+proc sqlite.column_renamed(ref s: Str, ref table: Str, ref old: Str, ref new: Str, own: Bool) -> Str {
+  let v = sqlite.tokens(s);
+  // `of`: 0 outside of `references`, 1 behind it and about `table`, 2 about another one. `depth` counts brackets.
+  let out = loop (
+    i: i64 = 0, at: i64 = 0, out: Str = "", of: i64 = 0, depth: i64 = 0, base: i64 = 0
+  ) -> Str where 0 <= i {
+    if i < vec.len(v) {
+      let before = sqlite.token_of(v, i - 1);
+      let open = sqlite.is_token(s, v[i], "(");
+      let close = sqlite.is_token(s, v[i], ")");
+      let depth = if open { depth + 1 } else if close { depth - 1 } else { depth };
+      let named = sqlite.is_token(s, before, "references");
+      let of = if named {
+        if sqlite.is_name_here(s, v[i], table) { 1 } else { 2 }
+      } else if of != 0 && (close && depth == base || !open && depth == base) {
+        0
+      } else {
+        of
+      };
+      let base = if named { depth } else { base };
+      let inside = 0 < depth && !named && !sqlite.is_token(s, before, "constraint")
+        && !sqlite.is_token(s, before, "collate");
+      let wanted = inside && (if of == 0 { own } else { of == 1 });
+      if wanted && sqlite.is_name_here(s, v[i], old) {
+        let q = sql.quoted(new);
+        continue(i + 1, v[i].to, std.append(text.append_range(out, s, at, v[i].from), q), of, depth, base)
+      } else {
+        continue(i + 1, at, out, of, depth, base)
+      }
+    } else {
+      break(text.append_range(out, s, at, Str.len(s)))
+    }
+  };
+  vec.drop(v);
+  out
+}
