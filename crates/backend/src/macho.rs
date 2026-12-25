@@ -95,7 +95,7 @@ const READ: u32 = 1;
 const WRITE: u32 = 2;
 const EXECUTE: u32 = 4;
 
-/// What the system gives the first thread if the file does not ask for more.
+/// What the system gives the first thread if the file does not ask for any size and nobody lowered the limit (`ulimit -s`).
 const USUAL_STACK: u64 = 8 << 20;
 
 /// An executable of this code, which starts at its first byte, with a pointer to each of
@@ -215,8 +215,9 @@ pub(crate) fn executable(code: &[u8], functions: &[&str], state: u64, stack: u64
     id[8] = id[8] & 0x3F | 0x80;
     command(0x1B, &|c| c.0.extend(&id[..16]));
     command(0x32, &|c| c.u32s(&[1, OLDEST, OLDEST, 0])); // LC_BUILD_VERSION, for macOS
-                                                         // LC_MAIN. A stack that is larger than the usual one has to be asked for.
-    let stack = if stack > USUAL_STACK { stack } else { 0 };
+                                                         // LC_MAIN. Without a size the system goes by the limit, which may be lower than what is needed. Nobody gets less than usual: functions
+                                                         // of the system want room, too.
+    let stack = if stack > 0 { round_up(stack.max(USUAL_STACK), PAGE) } else { 0 };
     command(0x8000_0028, &|c| c.u64s(&[CODE, stack]));
     // LC_LOAD_DYLIB: no particular version
     command(0xC, &|c| {

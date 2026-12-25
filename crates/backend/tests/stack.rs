@@ -119,7 +119,7 @@ fn a_recursion_with_a_bound_has_the_stack_it_needs() {
             let (bytes, need) = emit(&p, nested(&p, f, DEEP + 1), optimize, host());
             let deepest = need.main.max(need.threads.flatten()).expect("a bound");
             assert!(deepest > 16 * DEEP as u64, "{name} {optimize}: {deepest}");
-            // On macOS a limit below the usual one does not matter: the file says how much it needs.
+            // On macOS the limit does not matter: the file says how much it needs.
             let out = run(&bytes, 1024);
             let text = format!("{:?} {need:?} {}", out.status, String::from_utf8_lossy(&out.stderr));
             assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{}\n", times * result(DEEP)), "{name} {optimize}: {text}");
@@ -175,6 +175,35 @@ fn frames_of_all_sizes_fit() {
             let want = format!("{}\n", 1 + depth * (depth - 1) / 2);
             assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{words} {optimize} {need:?}: {:?}", out.status);
         }
+    }
+}
+
+/// The size of the first stack that a file for macOS asks for: the second number of its LC_MAIN.
+fn asked_for(file: &[u8]) -> u64 {
+    let word = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().expect("four bytes"));
+    let mut at = 32;
+    for _ in 0..word(16) {
+        if word(at) == 0x8000_0028 {
+            return u64::from(word(at + 16)) | u64::from(word(at + 20)) << 32;
+        }
+        at += word(at + 4) as usize;
+    }
+    panic!("no LC_MAIN");
+}
+
+/// Whoever has a lower limit than the usual 8 MB gets what the program needs, too, and nobody gets less than usual.
+#[test]
+fn a_file_for_macos_asks_for_the_stack_of_main() {
+    const USUAL: u64 = 8 << 20;
+    for (depth, known, want) in
+        [(100, true, USUAL..=USUAL), (DEEP / 4, true, USUAL..=USUAL), (DEEP, false, 0..=0), (4 * DEEP, true, USUAL + 1..=4 * USUAL)]
+    {
+        let (p, f) = in_main(depth);
+        let bound = if known { depth + 1 } else { 0 };
+        let (bytes, need) = emit(&p, nested(&p, f, bound), true, Target::Arm64Macos);
+        let asked = asked_for(&bytes);
+        assert!(want.contains(&asked) && asked.is_multiple_of(16384), "{depth} {known}: {asked} {need:?}");
+        assert!(asked == 0 || need.main.is_some_and(|n| n <= asked), "{depth}: {asked} {need:?}");
     }
 }
 
