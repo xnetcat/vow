@@ -25,6 +25,15 @@ fn write(dir: &Path, files: &Texts) {
     }
 }
 
+/// Names of files as the tests write them.
+fn slashes(text: String) -> String {
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text
+    }
+}
+
 /// The files of `dir` with byte `at` of `active` renamed to `new`, or why not.
 fn rename(dir: &Path, files: &Texts, active: &str, at: usize, new: &str) -> Result<Texts, String> {
     let mut session = Session::new(Engine::new(Box::new(Driver), None, true));
@@ -32,12 +41,13 @@ fn rename(dir: &Path, files: &Texts, active: &str, at: usize, new: &str) -> Resu
     let path = dir.join(active);
     session.engine.set_text(&path, &path.to_string_lossy(), files[active].as_str().into());
     let edits = session.rename(&path, at, new, &|| false).map_err(|e| match e {
-        Refused::Because(why) => why,
+        Refused::Because(why) => slashes(why),
         Refused::Stopped => panic!("nobody stopped it"),
     })?;
     let mut out = files.clone();
     for f in edits {
         let name = f.canon.strip_prefix(dir).expect("a file of the workspace").to_string_lossy().into_owned();
+        let name = slashes(name);
         assert_eq!(*f.names.text, *files[&name]);
         out.insert(name, f.apply());
     }

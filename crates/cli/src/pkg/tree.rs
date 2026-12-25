@@ -326,7 +326,8 @@ mod tests {
         let cache = base.join("nested/cache");
         let at = store(&cache, &t).expect("stores");
         assert_eq!(Tree::read(&at).expect("reads"), t);
-        for p in ["", "sub", "sub/a.vow"] {
+        // Windows does not know it of a directory.
+        for p in if cfg!(windows) { &["sub/a.vow"][..] } else { &["", "sub", "sub/a.vow"] } {
             assert!(std::fs::metadata(at.join(p)).expect("meta").permissions().readonly(), "{p}");
         }
         // A damaged entry is replaced.

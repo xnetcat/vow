@@ -576,11 +576,12 @@ pub fn verdict(code: Option<i32>, signal: Option<i32>, stderr: &str) -> Option<S
     })
 }
 
-/// The beginning of the shell command that runs one test again.
+/// The beginning of the shell command that runs one test again: on Windows one for PowerShell.
 fn one_test(file: &str, name: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+,=".contains(c);
+    let (more, quote) = if cfg!(windows) { ("\\:", "''") } else { ("", "'\\''") };
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=".contains(c) || more.contains(c) || c == ',' && !cfg!(windows);
     let quoted =
-        if file.chars().all(plain) && !file.starts_with('-') { file.to_string() } else { format!("'{}'", file.replace('\'', "'\\''")) };
+        if file.chars().all(plain) && !file.starts_with('-') { file.to_string() } else { format!("'{}'", file.replace('\'', quote)) };
     format!("vow test {quoted} --filter {name}")
 }
 

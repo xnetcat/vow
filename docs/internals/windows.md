@@ -50,6 +50,7 @@ A routine of `x86win.rs` leads from the registers of Vow to those of the Microso
 - *Waiting* for sockets is `select`. For what is no socket (a pipe, the console) `task.ready` looks every 10 ms.
 - *A listener* has a second socket, which is connected to itself. Windows refuses `shutdown` for a listener, and a thread that waits for a connection
   would wait for ever. So `shutdown` sends a byte to the second socket, and all that wait in `select` for the listener also wait for that one.
+- *Sending* on a stream is in pieces of 64 KiB. Windows takes any `send` whole, however slowly the other side reads, and keeps it in memory.
 - *Threads* sleep with `RtlWaitOnAddress`. The address of a thread's block is in a slot of `TlsAlloc`.
 - *A pipe* between threads of a program is a pair of sockets on this machine, because Windows can wait for those with a time limit.
 

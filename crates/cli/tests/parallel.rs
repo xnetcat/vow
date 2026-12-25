@@ -4,6 +4,9 @@
 //! the order in which threads meet is explored in `crates/lower/tests/chan.rs`, and what a host in JavaScript
 //! does with such a module is in `wasm_threads.rs`.
 
+// Windows has no signals.
+#![cfg_attr(windows, allow(unused_imports))]
+
 mod common;
 use common::*;
 use std::io::{BufRead, BufReader};
@@ -1212,7 +1215,11 @@ proc main() -> i64 {
                 Command::new(built.dir.path(mode)).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("the program starts");
             let mut lines = BufReader::new(child.stdout.take().expect("a pipe")).lines();
             assert_eq!(lines.next().expect("a line").expect("text"), sum, "{name}, {mode}");
+            #[cfg(windows)]
+            let kib = pages(&child).1 >> 10;
+            #[cfg(unix)]
             let ps = Command::new("ps").args(["-o", "rss=", "-p", &child.id().to_string()]).output().expect("ps");
+            #[cfg(unix)]
             let kib: u64 = String::from_utf8_lossy(&ps.stdout).trim().parse().expect("a number");
             drop(child.stdin.take());
             assert_eq!(lines.next().expect("a line").expect("text"), sum, "{name}, {mode}");
@@ -1220,6 +1227,31 @@ proc main() -> i64 {
             assert!((1..64 << 10).contains(&kib), "{name}, {mode}: {kib} KiB are still there");
         }
     }
+}
+
+/// How often `child` got a page of memory from the system, and how many bytes it has.
+#[cfg(windows)]
+fn pages(child: &std::process::Child) -> (u64, u64) {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    /// `PROCESS_MEMORY_COUNTERS`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        size: u32,
+        faults: u32,
+        most: usize,
+        now: usize,
+        others: [usize; 6],
+    }
+    extern "system" {
+        fn K32GetProcessMemoryInfo(process: RawHandle, to: *mut Counters, size: u32) -> i32;
+    }
+    let size = std::mem::size_of::<Counters>() as u32;
+    let mut c = Counters { size, ..Default::default() };
+    // SAFETY: the handle is open as long as `child` is there, and `c` has the size that is said.
+    let ok = unsafe { K32GetProcessMemoryInfo(child.as_raw_handle(), &mut c, size) };
+    assert!(ok != 0, "{}", std::io::Error::last_os_error());
+    (c.faults.into(), c.now as u64)
 }
 
 /// A loop that takes and drops the same large block gets its pages from the system again only now and then.
@@ -1252,12 +1284,16 @@ proc main() -> i64 {
         let mut child = Command::new(program).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("the program starts");
         let mut lines = BufReader::new(child.stdout.take().expect("a pipe")).lines();
         assert_eq!(lines.next().expect("a line").expect("text"), "210");
+        #[cfg(windows)]
+        let faults = pages(&child).0;
+        #[cfg(unix)]
         let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).expect("its numbers");
         drop(child.stdin.take());
         assert!(child.wait().expect("the end").success());
         // The name, in brackets, is the second of the words, and `minflt` the tenth.
-        let after = stat.rsplit(')').next().expect("the rest");
-        (after.split_whitespace().nth(7).expect("a word").parse().expect("a number"), 4096)
+        #[cfg(unix)]
+        let faults = stat.rsplit(')').next().expect("the rest").split_whitespace().nth(7).expect("a word").parse().expect("a number");
+        (faults, 4096)
     };
     let ms = start.elapsed().as_millis() as u64;
     // The first time, once more, and then once for each four nanoseconds that a byte costs. How often that is depends on

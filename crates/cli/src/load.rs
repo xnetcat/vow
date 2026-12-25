@@ -402,7 +402,7 @@ impl Loader<'_> {
                 self.loaded.diags.push(d);
                 return None;
             };
-            let canon = Path::new(LIBRARY_DIR).join(name);
+            let canon = PathBuf::from(format!("{LIBRARY_DIR}/{name}"));
             return self.target(import, format!("{LIBRARY_DIR}/{name}"), canon, From::Library(text));
         }
         if let Some(rest) = import.path.strip_prefix(PACKAGE) {

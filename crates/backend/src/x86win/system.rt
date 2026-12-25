@@ -1994,8 +1994,12 @@ fn transmit(d, from, count, flags, address, size) {
     if n == 0 || n < 0 && WSAGetLastError() != WOULD_BLOCK { return -EPIPE; }
   }
   let done = 0;
+  // Windows takes a whole `send`, however long, as soon as there is room for one byte, and keeps it in memory of the system. So a
+  // stream gets pieces, and who writes more than the other side reads has to wait.
+  let most = 0x7FFFF000;
+  if stream { most = 0x10000; }
   while 1 {
-    let part = least(count - done, 0x7FFFF000);
+    let part = least(count - done, most);
     let n = 0;
     if address && !stream { n = sendto(s, from + done, part, flags & 5, a, size); } else { n = send(s, from + done, part, flags & 5); }
     if n >= 0 {

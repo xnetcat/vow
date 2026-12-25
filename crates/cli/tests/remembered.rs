@@ -355,8 +355,14 @@ fn only_what_changed_runs() {
     expect("seed", &["--seed", "4", "t.vow"], [same, same, ran]);
     let out = test_in(&dir, &["--cases", "30", "t.vow"]);
     assert_eq!(said(&out)[2], "t.vow: test.sums (30 cases) ran", "{}", out.stdout);
-    // macOS refuses every limit for the data.
-    let limits: &[&str] = if cfg!(target_os = "macos") { &["-s 4096", "-t 100"] } else { &["-s 4096", "-t 100", "-d 4000000"] };
+    // macOS refuses every limit for the data, and Windows has none of these.
+    let limits: &[&str] = if cfg!(windows) {
+        &[]
+    } else if cfg!(target_os = "macos") {
+        &["-s 4096", "-t 100"]
+    } else {
+        &["-s 4096", "-t 100", "-d 4000000"]
+    };
     for limit in limits {
         let mut c = Command::new("sh");
         c.args(["-c", &format!("ulimit {limit}; exec \"$0\" test t.vow"), vow_bin()]);
@@ -496,8 +502,8 @@ fn the_fingerprint_covers_what_is_compiled_in() {
         let text = std::fs::read_to_string(&file).expect("read");
         for (at, _) in text.match_indices("include_str!(\"").chain(text.match_indices("include_bytes!(\"")) {
             let path = text[at..].split('"').nth(1).expect("a path");
-            let full =
-                file.parent().expect("a directory").join(path).canonicalize().unwrap_or_else(|e| panic!("{}: {path}: {e}", file.display()));
+            let full = vow_cli::disk::canonicalize(file.parent().expect("a directory").join(path))
+                .unwrap_or_else(|e| panic!("{}: {path}: {e}", file.display()));
             let rel = full.strip_prefix(root()).expect("in the repository").to_path_buf();
             let first = rel.components().next().expect("a part").as_os_str().to_string_lossy().into_owned();
             assert!(

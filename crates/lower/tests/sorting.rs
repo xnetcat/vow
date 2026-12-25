@@ -305,6 +305,11 @@ impl Killer {
 /// stops, and what is left is a heapsort. The interpreter counts the calls.
 #[test]
 fn no_input_takes_much_longer_than_others() {
+    // As `vow` runs the interpreter: Windows gives a test less stack than this takes.
+    vow_core::stack::with_big_stack(steps_of_the_worst_input);
+}
+
+fn steps_of_the_worst_input() {
     let n = 12000usize;
     let killer = Killer::against(n);
     // `sort.budget`: with 14 halvings of `n`.

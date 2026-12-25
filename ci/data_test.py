@@ -274,6 +274,9 @@ def dates(rnd):
                 out += p
             elif p == "%s":
                 out += str(t)
+            elif sys.platform == "win32" and p[:2] in ("%-", "%_"):
+                # The C library of Windows does not know these.
+                out += d.strftime("%" + p[2:]).lstrip("0").rjust(2 if p[1] == "_" else 1, " " if p[1] == "_" else "0")
             else:
                 out += d.strftime(p)
         return out

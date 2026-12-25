@@ -633,7 +633,9 @@ const web = async () => {
   for (const id of Object.values(ids)) {
     const end = await site(id, async (port) => {
       const url = `https://localhost:${port}`;
-      const curl = (...args) => run("curl", ["-sS", "--cacert", roots, ...args]);
+      // The curl of Windows also asks who made the certificate whether it still holds, and nobody answers here.
+      const windows = process.platform === "win32" ? ["--ssl-no-revoke"] : [];
+      const curl = (...args) => run("curl", ["-sS", ...windows, "--cacert", roots, ...args]);
       const hello = await curl("-w", "%{ssl_verify_result} %{http_version} %{num_connects}\n", `${url}/`, `${url}/`);
       check(`https, ${id.name}: curl`, clean(hello) && hello.out.toString() === "Hello from Vow, over TLS.\n0 1.1 1\nHello from Vow, over TLS.\n0 1.1 0\n", hello.out + hello.err);
       if (id !== ids.p256) return;
