@@ -107,6 +107,11 @@ impl Uses {
         self.sys >> op as u8 & 1 != 0
     }
 
+    /// Whether the program may hold a terminal (`SysOp::Hold`).
+    pub(crate) fn holds(&self) -> bool {
+        self.has_sys(SysOp::Hold) || self.has_sys(SysOp::Release)
+    }
+
     fn note(&mut self, op: PrimOp) {
         match op {
             PrimOp::Load64

@@ -2127,7 +2127,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     }
     let rt = Runtime {
         io: Labels::new(&mut asm, threads.is_some()),
-        prints: uses.prints(),
+        prints: uses.prints() || uses.holds(),
         grow: asm.label(),
         fill: asm.label(),
         fault: asm.label(),
@@ -2549,7 +2549,10 @@ pub(crate) fn emit_fault_handler(
     mov_r_rm(asm, RBP, Rm::R(RDX));
     match threads {
         // Also when there is nothing to write: a second thread waits here.
-        Some(t) if !uses.prints() => x86par::emit_last_output(asm, t),
+        Some(t) if !uses.prints() => {
+            x86par::emit_last_output(asm, t);
+            x86rt::emit_call_flush(asm, uses, io, threads);
+        }
         _ => x86rt::emit_call_flush(asm, uses, io, threads),
     }
     mov_r_rm(asm, RAX, based(RBX, 16)); // si_addr

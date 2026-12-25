@@ -80,8 +80,6 @@ pub enum SysOp {
     Wait,
     Kill,
     Getpid,
-    /// `exit_group`, after what was printed is written.
-    Exit,
     /// The size of a terminal, a `struct winsize`: read when the last operand is 0, and set when it is 1.
     Screen,
     /// A new terminal: the numbers of the end that a program behind it holds, and of the terminal itself, 32 bits each.
@@ -251,7 +249,6 @@ pub const SYS_TABLE: &[Row] = &[
     row(SysOp::Wait, "wait4", 61, &[Int, Writes(Bytes(4)), Int, Is(0)]),
     row(SysOp::Kill, "kill", 62, &[Int, Int]),
     quiet(SysOp::Getpid, "getpid", 39, &[]),
-    row(SysOp::Exit, "exit_group", 231, &[Int]),
     quiet(SysOp::Screen, "winsize", 1000, &[Int, Updates(Bytes(8)), Int]),
     quiet(SysOp::Pty, "openpty", 1001, &[Writes(Bytes(8))]),
     row(SysOp::Hold, "hold", 1002, &[Int, Int, Reads(Operand(3)), Int, Int]),

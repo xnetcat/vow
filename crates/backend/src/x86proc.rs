@@ -285,7 +285,7 @@ pub(crate) fn emit_hold(asm: &mut Asm, place: Place, release: Label) {
     const TEXT: i32 = 144;
     const FRAME: i32 = TEXT + HOLD_TEXT as i32 + 8;
     // Offsets in `struct termios`: what comes in, what goes out, the line, and the rest.
-    const (IN, OUT, LINE, LOCAL): (i32, i32, i32, i32) = (0, 4, 8, 12);
+    let [input, output, line, local]: [i32; 4] = [0, 4, 8, 12];
     let [out, bad, free, child, failed] = std::array::from_fn(|_| asm.label());
     KEPT.iter().for_each(|r| push(asm, *r));
     alu_imm(asm, 5, Rm::R(RSP), FRAME);
@@ -339,15 +339,15 @@ pub(crate) fn emit_hold(asm: &mut Asm, place: Place, release: Label) {
     };
     alu_imm(asm, 7, Rm::R(R12), hold::RAW as i32);
     asm.jcc(CC_E, raw);
-    clear(asm, LOCAL, 0o10); // ECHO
+    clear(asm, local, 0o10); // ECHO
     asm.jmp(set);
     asm.bind(raw);
-    clear(asm, IN, 0o1 | 0o2 | 0o10 | 0o40 | 0o100 | 0o200 | 0o400 | 0o2000); // IGNBRK .. ICRNL, IXON
-    clear(asm, OUT, 1); // OPOST
-    clear(asm, LINE, 0o60 | 0o400); // CSIZE, PARENB
-    enc(asm, false, false, &[0x81], 1, stack(NEW + LINE)); // or: CS8
+    clear(asm, input, 0o1 | 0o2 | 0o10 | 0o40 | 0o100 | 0o200 | 0o400 | 0o2000); // IGNBRK .. ICRNL, IXON
+    clear(asm, output, 1); // OPOST
+    clear(asm, line, 0o60 | 0o400); // CSIZE, PARENB
+    enc(asm, false, false, &[0x81], 1, stack(NEW + line)); // or: CS8
     asm.bytes(&0o60i32.to_le_bytes());
-    clear(asm, LOCAL, 0o1 | 0o2 | 0o10 | 0o100 | 0o100_000); // ISIG, ICANON, ECHO, ECHONL, IEXTEN
+    clear(asm, local, 0o1 | 0o2 | 0o10 | 0o100 | 0o100_000); // ISIG, ICANON, ECHO, ECHONL, IEXTEN
     enc(asm, false, false, &[0x66, 0xC7], 0, stack(NEW + 22)); // mov word: VTIME = 0, VMIN = 1
     asm.bytes(&0x100u16.to_le_bytes());
     asm.bind(set);

@@ -24,6 +24,7 @@
 //! | poll | a listener that has ended is over |
 //! | rt_sigprocmask | a signal that is held back comes, also when the program ignores it |
 //! | shutdown | ends listening, on every handle of the listener |
+//! | wait4, kill | signals have the numbers of Linux |
 //!
 //! Every operation finds its return address saved and `sp + 8` free. It takes the space it needs
 //! below that; the 16 bytes at `sp` are for the arguments of `open` and `fcntl` that C calls
@@ -45,6 +46,13 @@ const ERRORS: [u8; 107] = [
     13, 13, 5, 5, 75, 8, 8, 8, 8, 125, 43, 42, 84, 61, 74, 72, // EAUTH .. EMULTIHOP
     61, 67, 63, 60, 71, 62, 95, 5, 131, 130, 105, // ENODATA .. EQFULL
 ];
+
+/// The numbers that Linux has for the signals of macOS, by their numbers there, and the other way round. `SIGEMT` and `SIGINFO` are
+/// not on Linux, `SIGSTKFLT` and `SIGPWR` not on macOS: they become `SIGSYS`, `SIGUSR1` and `SIGTERM`.
+const LINUX_SIGNALS: [u8; 32] =
+    [0, 1, 2, 3, 4, 5, 6, 31, 8, 9, 7, 11, 31, 13, 14, 15, 23, 19, 20, 18, 17, 21, 22, 29, 24, 25, 26, 27, 28, 10, 10, 12];
+const MAC_SIGNALS: [u8; 32] =
+    [0, 1, 2, 3, 4, 5, 6, 10, 8, 9, 30, 11, 31, 13, 14, 15, 15, 20, 19, 17, 18, 21, 22, 16, 24, 25, 26, 27, 28, 23, 15, 12];
 
 // The numbers of Linux that are given here.
 const EPERM: u64 = 1;
@@ -461,6 +469,19 @@ fn fcntl(rt: &mut Runtime, asm: &mut Asm, command: i64) {
     rt.checked(asm, "_fcntl");
 }
 
+/// `r` = what the table has for the signal `r`, if it is one of its numbers. Destroys `x11`.
+fn signal(asm: &mut Asm, r: u8, table: [u8; 32]) {
+    let (numbers, after) = (asm.label(), asm.label());
+    asm.put(a64::cmp_imm(r, 32));
+    asm.jump_if(Cc::Hs, after);
+    asm.address(11, numbers);
+    asm.put(access_at(true, Mem::B, r, 11, r, false));
+    asm.jump(after);
+    asm.bind(numbers);
+    asm.bytes(&table);
+    asm.bind(after);
+}
+
 /// `r` = min(`r`, [`MOST`])
 fn at_most(asm: &mut Asm, r: u8) {
     asm.mov_imm(9, MOST);
@@ -826,6 +847,28 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
         // `madvise` only marks the pages there, and they count until the system is short of memory. New ones in their
         // place are what the call gives on Linux.
         SysOp::Discard => rt.map_again(asm),
+        SysOp::Wait => {
+            // [0]: where the status goes. Its lowest 7 bits are the number of a signal, or 0.
+            let same = asm.label();
+            asm.put(pair(false, 1, ZR, SP, -16, Step::Before));
+            rt.checked(asm, "_wait4");
+            asm.put(pair(true, 1, ZR, SP, 16, Step::After));
+            asm.put(a64::cmp_imm(0, 0));
+            asm.jump_if(Cc::Le, same);
+            asm.put(load(Mem::B, 9, 1, 0));
+            asm.put(a64::logic_imm(Logic::And, 10, 9, 0x7F));
+            asm.put(a64::sub(9, 9, 10));
+            signal(asm, 10, LINUX_SIGNALS);
+            asm.put(a64::add(9, 9, 10));
+            asm.put(store(Mem::B, 9, 1, 0));
+            asm.bind(same);
+        }
+        SysOp::Kill => {
+            signal(asm, 1, MAC_SIGNALS);
+            rt.checked(asm, "_kill");
+        }
+        SysOp::Getpid => rt.checked(asm, "_getpid"),
+        SysOp::Spawn | SysOp::Screen | SysOp::Pty | SysOp::Hold | SysOp::Release => rt.several(asm, op),
     }
     asm.bind(done);
 }

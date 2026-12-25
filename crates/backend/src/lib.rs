@@ -67,6 +67,7 @@ mod a64low;
 mod a64mac;
 mod a64opt;
 mod a64par;
+mod a64proc;
 mod a64rt;
 mod a64twins;
 mod check;
@@ -103,6 +104,7 @@ mod world;
 mod x86;
 mod x86opt;
 mod x86par;
+mod x86proc;
 mod x86rt;
 
 use std::fmt;

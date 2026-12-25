@@ -124,7 +124,7 @@ pub(crate) fn segment(uses: &Uses, state: bool) -> Option<(u64, u64)> {
 pub(crate) struct Labels {
     pub(crate) print_i64: Label,
     pub(crate) print_bytes: Label,
-    /// Ends the program with the status in `rdi`; only in a program that prints.
+    /// Ends the program with the status in `rdi`; only in a program that prints or may hold a terminal.
     pub(crate) quit: Label,
     pub(crate) flush: Label,
     /// Appends `rdx > 0` bytes at `rsi` to the output.
@@ -195,20 +195,24 @@ pub(crate) fn emit_exit(asm: &mut Asm) {
 
 /// Ends the program with the status in `rdi`.
 pub(crate) fn emit_quit(asm: &mut Asm, uses: &Uses, rt: &Labels) {
-    if uses.prints() {
+    if uses.prints() || uses.holds() {
         asm.jmp(rt.quit);
     } else {
         emit_exit(asm);
     }
 }
 
-/// Writes out what is held back, in a program that prints: for places that end it.
+/// Writes out what is held back, in a program that prints, and lets go of the terminal, in one that may hold it: for places that
+/// end it. What they say then is on the screen that was there before.
 pub(crate) fn emit_call_flush(asm: &mut Asm, uses: &Uses, rt: &Labels, threads: Option<&Threads>) {
     if uses.prints() {
         if let Some(t) = threads {
             x86par::emit_last_output(asm, t);
         }
         asm.call(rt.raw_flush);
+    }
+    if uses.holds() {
+        asm.call(rt.release);
     }
 }
 
@@ -231,12 +235,14 @@ pub(crate) fn emit_ignore_sigpipe(asm: &mut Asm, uses: &Uses) {
 
 /// The routines the program uses.
 pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place, fault: Label, threads: Option<&Threads>) {
-    if uses.prints() {
+    if uses.prints() || uses.holds() {
         asm.bind(rt.quit);
         mov_r_rm(asm, RBX, Rm::R(RDI)); // nothing runs after this
         emit_call_flush(asm, uses, rt, threads);
         mov_r_rm(asm, RDI, Rm::R(RBX));
         emit_exit(asm);
+    }
+    if uses.prints() {
         if let Some(t) = threads {
             x86par::emit_output(asm, t, rt);
         }
@@ -475,13 +481,6 @@ fn emit_stub(asm: &mut Asm, row: &Row, uses: &Uses, rt: &Labels, place: Place, f
             asm.bytes(&SYSCALL);
             asm.bytes(&[0xC3]);
         }
-    }
-}
-
-/// Before a program that may hold a terminal says why it ends: what it says is to be on the screen that was there before.
-pub(crate) fn emit_let_go(asm: &mut Asm, uses: &Uses, rt: &Labels) {
-    if uses.has_sys(SysOp::Hold) {
-        asm.call(rt.release);
     }
 }
 

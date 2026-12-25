@@ -696,6 +696,13 @@ impl World {
                 };
                 Ok(0)
             }
+            // There are no other programs, and no terminals.
+            SysOp::Spawn | SysOp::Pty => Err(38),
+            SysOp::Wait => Err(10), // ECHILD
+            SysOp::Kill => Err(3), // ESRCH
+            SysOp::Getpid => Ok(1),
+            SysOp::Screen | SysOp::Hold => self.kind(a[0]).and(Err(25)), // ENOTTY
+            SysOp::Release => Ok(0),
             // There are no signals.
             SysOp::Sigmask | SysOp::Sigwait => Err(38),
             // Whoever reads that finds something else than was there, and no zeros either.

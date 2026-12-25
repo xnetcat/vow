@@ -31,7 +31,7 @@ use crate::a64low::MEMORY;
 use crate::a64opt::{Way, COMMITTED, RESERVED, SECRET, SIZE, SIZE_7};
 use crate::check::Uses;
 use crate::x86par::Records;
-use crate::{a64mac, a64par, elf, macho, BackendError};
+use crate::{a64mac, a64par, a64proc, elf, macho, BackendError};
 use vow_ir::{Extent, Program, Row, SysArg, SysOp, SECRET_WORDS, SYS_TABLE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +121,8 @@ pub(crate) struct Labels {
     pub(crate) threads: Option<a64par::Threads>,
     /// On macOS: minus the number that Linux has for the error the last function reported.
     pub(crate) error: Label,
+    /// Lets go of the terminal, in a program that may hold it.
+    release: Label,
     /// The first of the operations, one label per row of the table.
     sys: Label,
 }
@@ -158,7 +160,7 @@ pub(crate) fn back(asm: &mut Asm, r: u8, s: u8, at: i64) {
 
 impl Runtime {
     pub(crate) fn new(asm: &mut Asm, way: Way, uses: &Uses, checks: bool, records: &Records) -> Runtime {
-        let [print_i64, print_bytes, grow, fill, abort, no_memory, fault, no_divisor, flush, out, error] =
+        let [print_i64, print_bytes, grow, fill, abort, no_memory, fault, no_divisor, flush, out, error, release] =
             std::array::from_fn(|_| asm.label());
         let sys = asm.labels(SYS_TABLE.len());
         let ends_134 = uses.memory.then_some(no_memory);
@@ -181,6 +183,7 @@ impl Runtime {
             raw_grow,
             threads,
             error,
+            release,
             sys,
         };
         Runtime { way, uses: *uses, checks, labels, shared: a64mac::Shared::new(asm), functions: Vec::new() }
@@ -288,7 +291,7 @@ impl Runtime {
         asm.bind(after);
     }
 
-    /// Writes out what is held back, where the program ends. With threads no other one can add to it or end
+    /// Writes out what is held back and lets go of the terminal, where the program ends. With threads no other one can add to it or end
     /// the program from here on, the latter `always` or only if there is output.
     pub(crate) fn flush_last(&self, asm: &mut Asm, always: bool) {
         if self.has_threads() && (always || self.uses.prints()) {
@@ -296,6 +299,9 @@ impl Runtime {
         }
         if self.uses.prints() {
             asm.call(self.labels.raw_flush);
+        }
+        if self.uses.holds() {
+            asm.call(self.labels.release);
         }
     }
 
@@ -381,6 +387,10 @@ impl Runtime {
         for row in SYS_TABLE.iter().filter(|r| uses.has_sys(r.op)) {
             asm.bind(self.labels.sys(row.op));
             self.operation(asm, row);
+        }
+        if uses.holds() {
+            asm.bind(self.labels.release);
+            a64proc::emit_release(self, asm);
         }
         if self.has_threads() {
             a64par::routines(self, asm);
@@ -651,7 +661,7 @@ impl Runtime {
 
     fn end(&mut self, asm: &mut Asm) {
         asm.bind(self.labels.abort);
-        if self.uses.prints() {
+        if self.uses.prints() || self.uses.holds() {
             asm.put(mov(19, 0)); // nothing runs after this
             self.flush_last(asm, false);
             asm.put(mov(0, 19));
@@ -1112,6 +1122,22 @@ impl Runtime {
             SysOp::Sigmask => self.svc(asm, 135),
             SysOp::Sigwait => self.svc(asm, 137),
             SysOp::Discard => self.svc(asm, 233),
+            SysOp::Wait => self.svc(asm, 260),
+            SysOp::Kill => self.svc(asm, 129),
+            SysOp::Getpid => self.svc(asm, 172),
+            SysOp::Spawn | SysOp::Screen | SysOp::Pty | SysOp::Hold | SysOp::Release => self.several(asm, op),
+        }
+    }
+
+    /// The operations that are more than one call of the system (`a64proc.rs`).
+    pub(crate) fn several(&mut self, asm: &mut Asm, op: SysOp) {
+        let release = self.labels.release;
+        match op {
+            SysOp::Spawn => a64proc::emit_spawn(self, asm),
+            SysOp::Screen => a64proc::emit_screen(self, asm),
+            SysOp::Pty => a64proc::emit_pty(self, asm),
+            SysOp::Hold => a64proc::emit_hold(self, asm, release),
+            _ => asm.call(release),
         }
     }
 
