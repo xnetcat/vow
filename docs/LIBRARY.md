@@ -829,6 +829,21 @@ proc main() {
 
 `examples/pi.vow` calculates digits of pi.
 
+`std/laws/bigint.vow` has proofs that `of`, `add`, `sub`, `neg` and `compare` are right, for programs that prove something about
+their own numbers. There a number is worth `bigint.above(a)` less `bigint.below(a)`, two natural numbers of `std/laws/natural.vow`:
+
+| Law | What it says |
+|---|---|
+| `bigint.of_above(x)`, `bigint.of_below(x, less)` | `bigint.of(x)` is worth `x`. |
+| `bigint.add_right(a, b, n, wa, wb, fits)` | `bigint.add(a, b)` is the sum of `a` and `b`. |
+| `bigint.sub_right(a, b, n, wa, wb, fits)` | `a` is the sum of `b` and `bigint.sub(a, b)`. |
+| `bigint.neg_above(a)`, `bigint.neg_below(a)` | `bigint.neg(a)` is worth as much below 0 as `a` above, and as much above as `a` below. |
+| `bigint.compare_right(a, b, n, wa, wb)` | `bigint.compare` gives -1, 0 or 1 as `a` is less than `b`, equal or more. |
+
+`wa: bigint.Within(a, n)` says that `a` comes from these functions and has at most `n` digits of 28 bits; `of_within`, `sum_within` and
+`neg_within` give it. The end of `crates/cli/tests/std/bigint.vow` proves with them that `a + b - b` is `a`. Products, division and
+text have no proof yet.
+
 ### `std/decimal.vow`
 
 Decimal numbers that are exact, for money: 0.1 + 0.2 is 0.3. A number keeps the digits after the point that it was

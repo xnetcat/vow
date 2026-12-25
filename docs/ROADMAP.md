@@ -17,8 +17,9 @@ links. The order within a part is not a schedule.
   with random programs; optimised code has no bounds checks, so a mistake can corrupt memory.
 - **What a load, a store and a vector instruction do is taken as true**: 38 axioms. Tests evaluate them in a model or run both sides.
 - **Some properties of the library are only tested.** That a key in a map is found, and that
-  `sort.stable` keeps the order of equal elements, are not proved, nor that `heap` and `ordmap` keep
-  their order, that a regex finds the leftmost match, and that unpacking gives back what was packed.
+  `sort.stable` keeps the order of equal elements, are not proved, nor that `ordmap` keeps its order
+  when a key is put in or taken out, that a regex finds the leftmost match, that unpacking gives back
+  what was packed, and that products and quotients of `bigint` are right.
 
 ## Proving
 
