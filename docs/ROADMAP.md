@@ -15,8 +15,7 @@ links. The order within a part is not a schedule.
   declaration at a time and accepts the call (LANGUAGE.md 7.2, rule 9).
 - **Lowering and the backends are tested, not proved.** They are tested against a reference interpreter
   with random programs; optimised code has no bounds checks, so a mistake can corrupt memory.
-- **The laws of arrays, strings and vectors are axioms.** Tests evaluate them in a model; proving them
-  from a definition of memory would take them out of the trusted base.
+- **What a load, a store and a vector instruction do is taken as true**: 38 axioms. Tests evaluate them in a model or run both sides.
 - **Some properties of the library are only tested.** That a key in a map is found, and that
   `sort.stable` keeps the order of equal elements, are not proved, nor that `heap` and `ordmap` keep
   their order, that a regex finds the leftmost match, and that unpacking gives back what was packed.

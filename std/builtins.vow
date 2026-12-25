@@ -80,12 +80,22 @@ builtin fn Str.to_bytes(s: Str) -> Bytes(Str.len(s));
 builtin fn i64.mul_high(a: i64, b: i64) -> i64;
 
 // `i64.ctz(a)` is how many zeros are below the lowest bit of `a` that is set, and 64 for 0. The
-// kernel computes it on literals; these two laws say what it is for any other number.
-axiom i64.ctz_range: (a: i64) -> Eq(Bool, 0 <= i64.ctz(a) && i64.ctz(a) <= 64, true);
+// kernel computes it on literals; these laws say what it is for any other number.
+axiom i64.ctz_range: (a: i64)
+  -> Eq(Bool, 0 <= i64.ctz(a) && i64.ctz(a) <= 64 && (a == 0 || i64.ctz(a) < 64), true);
 
 // `a & -a` is `a` with its lowest bit only.
 axiom i64.ctz_bit:
   (a: i64) -> (ghost nz: Eq(Bool, a == 0, false)) -> Eq(i64, i64.shl(1, i64.ctz(a)), i64.and(a, -a));
+
+// Every bit of `a` below that one is 0, and that one is 1.
+axiom i64.ctz_is: (ghost a: i64) -> (ghost j: i64) -> (ghost lo: 0 <= j) -> (ghost hi: j < 64) -> Eq(
+  Bool, if j < i64.ctz(a) {
+    i64.and(a, i64.shl(1, j)) == 0
+  } else {
+    j != i64.ctz(a) || i64.and(a, i64.shl(1, j)) != 0
+  }, true
+);
 
 // Floating point: IEEE 754 binary64, rounding to nearest, ties to even. A literal has a
 // decimal point (`1.0`, `2.5e-3`) and is the nearest `f64`. The operators `+.` `-.` `*.`

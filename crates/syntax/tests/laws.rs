@@ -491,7 +491,7 @@ fn laws(sources: &[&str], only: Option<&str>) -> Vec<(String, Result<u64, String
 #[test]
 fn every_law_of_the_standard_library_holds_in_the_model() {
     let (all, vec) = (laws(&[STD], None), laws(&[STD, BASE, LEMMAS, VEC], None));
-    assert_eq!((all.len(), vec.len()), (15, 9));
+    assert_eq!((all.len(), vec.len()), (16, 9));
     for (name, r) in all.into_iter().chain(vec) {
         let n = r.unwrap_or_else(|e| panic!("`{name}` is {e}"));
         println!("{name}: {n} instances");
@@ -584,7 +584,12 @@ fn wrong_laws_are_caught() {
         ("Str.clone_is", "Eq(Str, Str.clone(s), s)", "Eq(Str, Str.clone(s), Str.concat(s, s))"),
         ("Str.eq_is", "Str.Answer(a, b, Str.eq(a, b))", "Str.Answer(a, b, true)"),
         ("Str.eq_is", "Str.Answer(a, b, Str.eq(a, b))", "Str.Answer(a, b, false)"),
-        ("i64.ctz_range", "i64.ctz(a) <= 64, true)", "i64.ctz(a) <= 63, true)"),
+        ("i64.ctz_range", "i64.ctz(a) <= 64 &&", "i64.ctz(a) <= 63 &&"),
+        ("i64.ctz_range", "(a == 0 || i64.ctz(a) < 64)", "i64.ctz(a) < 64"),
+        ("i64.ctz_range", "i64.ctz(a) < 64)", "i64.ctz(a) < 63)"),
+        ("i64.ctz_is", "if j < i64.ctz(a) {", "if j <= i64.ctz(a) {"),
+        ("i64.ctz_is", "j != i64.ctz(a) || ", ""),
+        ("i64.ctz_is", "i64.shl(1, j)) != 0", "i64.shl(1, j)) == 1"),
         ("i64.ctz_range", "0 <= i64.ctz(a) &&", "0 < i64.ctz(a) &&"),
         // 1 shifted by 64 is 1, and 0 has no lowest bit.
         ("i64.ctz_bit", "(a: i64) -> (ghost nz: Eq(Bool, a == 0, false)) -> Eq(i64, i64.shl(1", "(a: i64) -> Eq(i64, i64.shl(1"),
