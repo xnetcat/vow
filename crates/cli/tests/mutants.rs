@@ -241,7 +241,10 @@ fn study(shard: usize, shards: usize, w: &Wanted, until: Instant) -> Found {
     found
 }
 
-fn compare(found: &mut Found, path: &str, m: Mutant, env: &Env, second: &Rechecker, rest: Option<(&[(bool, Decl)], &[Decl])>) {
+/// The declarations after the changed one: as they were parsed, each with whether it is the user's, and as they were checked.
+type Rest<'a> = (&'a [(bool, Decl)], &'a [Decl]);
+
+fn compare(found: &mut Found, path: &str, m: Mutant, env: &Env, second: &Rechecker, rest: Option<Rest>) {
     let counts = found.counts.entry(m.operator).or_default();
     counts[0] += 1;
     let mut env = env.clone();
@@ -330,7 +333,7 @@ fn a_function_that_borrows_does_not_come_back_from_a_call() {
     for (_, d) in parse_loaded(&loaded).decls {
         env.check_decl(&d).unwrap_or_else(|e| panic!("{e:?}"));
     }
-    let e = vow_lower::lower(&env).err().expect("it is not built");
+    let e = vow_lower::lower(&env).expect_err("it is not built");
     assert_eq!(e[0].code, "E3003", "{e:?}");
 }
 

@@ -1,0 +1,1045 @@
+//! A reader of statements: what the declarations of a file say, without the bodies of its functions. Written
+//! from docs/LANGUAGE.md 2 to 5; it shares nothing with `vow-syntax`. [`crate::statement`] compares what it
+//! reads with the core terms that were checked.
+//!
+//! It reads the expressions of 3.2 as far as a statement can have them. A loop, a `provide`, a nested pattern
+//! or a text with values in a statement is [`Unread`], which is reported and never taken for equal.
+
+use vow_core::{Mult, Span};
+
+/// An expression as it is written.
+#[derive(Clone, Debug)]
+pub(crate) enum Expr<'s> {
+    /// `a.b.c`: a variable with fields, or a global.
+    Name(Vec<&'s str>),
+    Int(i64),
+    Float(f64),
+    Text(Vec<u8>),
+    Type(u32),
+    Own,
+    Auto,
+    Call(Box<Expr<'s>>, Vec<Expr<'s>>),
+    /// A field of what is no name.
+    Field(Box<Expr<'s>>, &'s str),
+    At(Box<Expr<'s>>, Box<Expr<'s>>),
+    /// An operator of 3.3 between two operands.
+    Two(&'s str, Box<Expr<'s>>, Box<Expr<'s>>),
+    Not(Box<Expr<'s>>),
+    Minus(Box<Expr<'s>>),
+    Arrow(Vec<Param<'s>>, Box<Expr<'s>>),
+    /// A proc type; without a result it is `Unit`.
+    Proc(Vec<Param<'s>>, Option<Box<Expr<'s>>>),
+    Lambda(Vec<Binder<'s>>, Box<Expr<'s>>),
+    Let {
+        ghost: bool,
+        name: &'s str,
+        ty: Option<Box<Expr<'s>>>,
+        val: Box<Expr<'s>>,
+        body: Box<Expr<'s>>,
+    },
+    If {
+        cond: Box<Expr<'s>>,
+        with: Option<&'s str>,
+        yes: Box<Expr<'s>>,
+        no: Box<Expr<'s>>,
+    },
+    Match {
+        on: Box<Expr<'s>>,
+        with: Option<&'s str>,
+        returns: Option<(Option<&'s str>, Box<Expr<'s>>)>,
+        arms: Vec<Arm<'s>>,
+    },
+    /// The value of a block that ends with a statement, and of an `else` that is left out.
+    Unit,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Param<'s> {
+    /// As it is written: `Many` for one without a word.
+    pub mult: Mult,
+    pub name: &'s str,
+    pub ty: Expr<'s>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Binder<'s> {
+    pub mult: Mult,
+    pub name: &'s str,
+    pub ty: Option<Expr<'s>>,
+}
+
+/// `c(x, y) => body`; without a constructor it is `_`.
+#[derive(Clone, Debug)]
+pub(crate) struct Arm<'s> {
+    pub ctor: Option<&'s str>,
+    pub fields: Vec<&'s str>,
+    pub body: Expr<'s>,
+}
+
+/// What stands where the body of a function would be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Link {
+    Body,
+    Builtin,
+    Host(Vec<u8>, Vec<u8>),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Function<'s> {
+    pub is_proc: bool,
+    pub export: bool,
+    /// The conditions of `where` are the last.
+    pub params: Vec<Param<'s>>,
+    pub ret: Option<Expr<'s>>,
+    pub needs: Vec<(String, Vec<Expr<'s>>)>,
+    pub decreases: Option<Expr<'s>>,
+    pub link: Link,
+}
+
+/// An operation of a service.
+#[derive(Clone, Debug)]
+pub(crate) struct Operation<'s> {
+    pub name: &'s str,
+    pub params: Vec<Param<'s>>,
+    pub ret: Option<Expr<'s>>,
+    /// The proc after `=`.
+    pub real: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sort {
+    Type(u32),
+    Own,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Says<'s> {
+    Function(Function<'s>),
+    Data { params: Vec<Param<'s>>, sort: Sort, ctors: Vec<(&'s str, Vec<Param<'s>>)> },
+    BuiltinType { params: Vec<Param<'s>>, sort: Sort },
+    Axiom(Expr<'s>),
+    Service { params: Vec<Param<'s>>, ops: Vec<Operation<'s>> },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Statement<'s> {
+    pub name: String,
+    pub says: Says<'s>,
+    /// From its first word to the end of what it says.
+    pub span: Span,
+}
+
+/// A declaration that this reader does not understand.
+#[derive(Clone, Debug)]
+pub struct Unread {
+    /// Where the reader stopped.
+    pub span: Span,
+    /// The name of the declaration, as far as it was read.
+    pub name: String,
+    /// The form that it does not know.
+    pub what: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Tok<'s> {
+    Word(&'s str),
+    /// Up to 2^63, the absolute value of the smallest number.
+    Int(u64),
+    Float(f64),
+    Text(Vec<u8>),
+    /// A text with values.
+    Values,
+    Sign(&'s str),
+    /// What is no token of the language.
+    Other,
+    End,
+}
+
+struct Token<'s> {
+    tok: Tok<'s>,
+    start: usize,
+    end: usize,
+}
+
+/// Longer ones first.
+const SIGNS: [&str; 36] = [
+    "==.", "!=.", "<=.", ">=.", "->", "=>", "==", "!=", "<=", ">=", "<.", ">.", "+.", "-.", "*.", "/.", "&&", "||", "(", ")", "[", "]",
+    "{", "}", ",", ";", ":", ".", "=", "<", ">", "+", "-", "*", "!", "?",
+];
+
+/// The bytes of the literal whose first `"` or `'` is at `at`, and where it ends.
+fn literal(text: &str, at: usize) -> Option<(Vec<u8>, usize)> {
+    let src = text.as_bytes();
+    let quote = src[at];
+    let mut out = Vec::new();
+    let mut i = at + 1;
+    loop {
+        let c = *src.get(i)?;
+        i += 1;
+        match c {
+            b'\n' => return None,
+            c if c == quote => return Some((out, i)),
+            b'\\' => {
+                let e = *src.get(i)?;
+                i += 1;
+                match e {
+                    b'n' => out.push(b'\n'),
+                    b't' => out.push(b'\t'),
+                    b'r' => out.push(b'\r'),
+                    b'0' => out.push(0),
+                    b'\\' | b'"' | b'\'' => out.push(e),
+                    b'x' => {
+                        out.push(u8::from_str_radix(text.get(i..i + 2)?, 16).ok()?);
+                        i += 2;
+                    }
+                    b'u' => {
+                        let rest = text.get(i..)?.strip_prefix('{')?;
+                        let digits = &rest[..rest.find('}')?];
+                        let c = char::from_u32(u32::from_str_radix(digits, 16).ok()?)?;
+                        out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                        i += digits.len() + 2;
+                    }
+                    _ => return None,
+                }
+            }
+            c => out.push(c),
+        }
+    }
+}
+
+/// The end of the text with values whose first `"` is at `at`: a brace in it opens an expression, in which there
+/// can be texts again.
+fn end_of_values(src: &[u8], at: usize) -> Option<usize> {
+    // `true` for a text, `false` for an expression in braces.
+    let mut inside = vec![true];
+    let mut i = at + 1;
+    while let Some(text) = inside.last().copied() {
+        let c = *src.get(i)?;
+        i += 1;
+        match (text, c) {
+            (_, b'\n') => return None,
+            (true, b'\\') => i += 1,
+            (true, b'"') => {
+                inside.pop();
+            }
+            (true, b'{') if src.get(i) == Some(&b'{') => i += 1,
+            (_, b'{') => inside.push(false),
+            (false, b'}') => {
+                inside.pop();
+            }
+            (false, b'$') if src.get(i) == Some(&b'"') => {
+                i += 1;
+                inside.push(true);
+            }
+            (false, b'"') => {
+                while *src.get(i)? != b'"' {
+                    i += if src[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            (false, b'\'') => {
+                i += if *src.get(i)? == b'\\' { 2 } else { 1 };
+                while *src.get(i)? != b'\'' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            _ => {}
+        }
+    }
+    Some(i)
+}
+
+/// The number that starts at `at`, and where it ends.
+fn number(text: &str, at: usize) -> (Tok<'_>, usize) {
+    let src = text.as_bytes();
+    let run = |mut i: usize, f: &dyn Fn(u8) -> bool| {
+        while src.get(i).is_some_and(|c| f(*c) || *c == b'_') {
+            i += 1;
+        }
+        i
+    };
+    let digits = |a: usize, b: usize| text[a..b].replace('_', "");
+    let int = |s: &str, radix: u32| u64::from_str_radix(s, radix).ok().filter(|n| *n <= 1 << 63).map_or(Tok::Other, Tok::Int);
+    if text[at..].starts_with("0x") {
+        let end = run(at + 2, &|c| c.is_ascii_hexdigit());
+        return (int(&digits(at + 2, end), 16), end);
+    }
+    let decimal = |c: u8| c.is_ascii_digit();
+    let mut end = run(at, &decimal);
+    if src.get(end) != Some(&b'.') || !src.get(end + 1).is_some_and(u8::is_ascii_digit) {
+        return (int(&digits(at, end), 10), end);
+    }
+    end = run(end + 1, &decimal);
+    if matches!(src.get(end), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(src.get(end + 1), Some(b'+' | b'-')));
+        if src.get(end + 1 + sign).is_some_and(u8::is_ascii_digit) {
+            end = run(end + 1 + sign, &decimal);
+        }
+    }
+    (digits(at, end).parse().map_or(Tok::Other, Tok::Float), end)
+}
+
+fn tokens(text: &str) -> Vec<Token<'_>> {
+    let src = text.as_bytes();
+    let mut out = Vec::with_capacity(src.len() / 4);
+    let mut i = 0;
+    while let Some(&c) = src.get(i) {
+        let start = i;
+        let word = |c: u8| c == b'_' || c.is_ascii_alphanumeric();
+        let tok = match c {
+            b' ' | b'\n' | b'\t' | b'\r' => {
+                i += 1;
+                continue;
+            }
+            b'/' if src.get(i + 1) == Some(&b'/') => {
+                while src.get(i).is_some_and(|c| *c != b'\n') {
+                    i += 1;
+                }
+                continue;
+            }
+            b'"' => match literal(text, i) {
+                Some((bytes, end)) => {
+                    i = end;
+                    Tok::Text(bytes)
+                }
+                None => Tok::Other,
+            },
+            b'\'' => match literal(text, i) {
+                Some((bytes, end)) if bytes.len() == 1 => {
+                    i = end;
+                    Tok::Int(bytes[0].into())
+                }
+                _ => Tok::Other,
+            },
+            b'$' if src.get(i + 1) == Some(&b'"') => match end_of_values(src, i + 1) {
+                Some(end) => {
+                    i = end;
+                    Tok::Values
+                }
+                None => Tok::Other,
+            },
+            c if c.is_ascii_digit() => {
+                let (tok, end) = number(text, i);
+                i = end;
+                tok
+            }
+            c if word(c) => {
+                while src.get(i).is_some_and(|c| word(*c)) {
+                    i += 1;
+                }
+                Tok::Word(&text[start..i])
+            }
+            _ => match SIGNS.iter().find(|s| src[i..].starts_with(s.as_bytes())) {
+                Some(s) => {
+                    i += s.len();
+                    Tok::Sign(s)
+                }
+                None => Tok::Other,
+            },
+        };
+        if tok == Tok::Other && i == start {
+            i += 1;
+        }
+        out.push(Token { tok, start, end: i });
+    }
+    out.push(Token { tok: Tok::End, start: src.len(), end: src.len() });
+    out
+}
+
+/// Deeper expressions in a statement are not read (LANGUAGE.md 3.8 has the same limit).
+const DEEPEST: u32 = 256;
+
+/// The most operators, calls and other parts of one declaration that nest without brackets. What the parser accepts
+/// has fewer on every path; this keeps the recursion over an expression within a large stack.
+const LONGEST: u32 = 20_000;
+
+struct Reader<'s> {
+    of: Origin,
+    toks: Vec<Token<'s>>,
+    at: usize,
+    depth: u32,
+    links: u32,
+    /// The name of the declaration that is being read.
+    name: String,
+}
+
+type R<T> = Result<T, Unread>;
+
+/// Where a text is from.
+#[derive(Clone, Copy)]
+pub(crate) enum Origin {
+    /// The file with this number.
+    File(u32),
+    /// What `derive` writes for the word at this place, which is the place of all of it.
+    Derive(Span),
+}
+
+/// The words of `text` with one space where there is any, and without its comments.
+pub fn words(text: &str) -> String {
+    let (mut out, mut end) = (String::new(), 0);
+    for t in tokens(text).iter().filter(|t| t.tok != Tok::End) {
+        if t.start > end && !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(text.get(t.start..t.end).unwrap_or_default());
+        end = t.end;
+    }
+    out
+}
+
+/// What the declarations of `text` say, in their order.
+pub(crate) fn statements(of: Origin, text: &str) -> (Vec<Statement<'_>>, Vec<Unread>) {
+    let mut r = Reader { of, toks: tokens(text), at: 0, depth: 0, links: 0, name: String::new() };
+    let (mut out, mut unread) = (Vec::new(), Vec::new());
+    let mut group = false;
+    while *r.peek() != Tok::End {
+        if group && r.sign("}") {
+            group = false;
+            continue;
+        }
+        if !group && r.is_word("rec") && r.sign_after("{") {
+            r.at += 2;
+            group = true;
+            continue;
+        }
+        let from = r.at;
+        match r.declaration() {
+            Ok(Some(s)) => out.push(s),
+            Ok(None) => {}
+            Err(e) => {
+                unread.push(e);
+                r.depth = 0;
+                r.next_declaration(from);
+            }
+        }
+    }
+    (out, unread)
+}
+
+impl<'s> Reader<'s> {
+    fn peek(&self) -> &Tok<'s> {
+        &self.toks[self.at].tok
+    }
+
+    fn span(&self, from: usize) -> Span {
+        let file = match self.of {
+            Origin::File(n) => n,
+            Origin::Derive(span) => return span,
+        };
+        let to = self.at.max(from + 1) - 1;
+        let n = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
+        Span { file, start: n(self.toks[from].start), end: n(self.toks[to].end) }
+    }
+
+    fn unread<T>(&self, what: &str) -> R<T> {
+        Err(Unread { span: self.span(self.at), name: self.name.clone(), what: what.to_string() })
+    }
+
+    fn is_sign(&self, s: &str) -> bool {
+        matches!(self.peek(), Tok::Sign(x) if *x == s)
+    }
+
+    fn sign_after(&self, s: &str) -> bool {
+        matches!(self.toks.get(self.at + 1), Some(Token { tok: Tok::Sign(x), .. }) if *x == s)
+    }
+
+    fn is_word(&self, w: &str) -> bool {
+        matches!(self.peek(), Tok::Word(x) if *x == w)
+    }
+
+    fn sign(&mut self, s: &str) -> bool {
+        let is = self.is_sign(s);
+        self.at += usize::from(is);
+        is
+    }
+
+    fn word(&mut self, w: &str) -> bool {
+        let is = self.is_word(w);
+        self.at += usize::from(is);
+        is
+    }
+
+    fn need(&mut self, s: &str) -> R<()> {
+        if self.sign(s) {
+            Ok(())
+        } else {
+            self.unread(&format!("something else than `{s}`"))
+        }
+    }
+
+    fn identifier(&mut self) -> R<&'s str> {
+        match self.peek() {
+            Tok::Word(w) => {
+                let w = *w;
+                self.at += 1;
+                Ok(w)
+            }
+            _ => self.unread("something else than a name"),
+        }
+    }
+
+    fn path(&mut self) -> R<Vec<&'s str>> {
+        let mut path = vec![self.identifier()?];
+        while self.is_sign(".") && matches!(self.toks.get(self.at + 1), Some(Token { tok: Tok::Word(_), .. })) {
+            self.at += 1;
+            path.push(self.identifier()?);
+        }
+        Ok(path)
+    }
+
+    fn text(&mut self) -> R<Vec<u8>> {
+        match self.peek() {
+            Tok::Text(b) => {
+                let b = b.clone();
+                self.at += 1;
+                Ok(b)
+            }
+            _ => self.unread("something else than a string"),
+        }
+    }
+
+    /// Items up to `close`, with commas between them.
+    fn list<T>(&mut self, close: &str, mut item: impl FnMut(&mut Self) -> R<T>) -> R<Vec<T>> {
+        let mut out = Vec::new();
+        while !self.sign(close) {
+            out.push(item(self)?);
+            if !self.sign(",") {
+                self.need(close)?;
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Past the bracket that is opened here and everything in it.
+    fn skip(&mut self) -> R<()> {
+        let mut depth = 0u32;
+        loop {
+            match self.peek() {
+                Tok::Sign("(" | "[" | "{") => depth += 1,
+                Tok::Sign(")" | "]" | "}") => depth -= 1,
+                Tok::End => return self.unread("a bracket that is not closed"),
+                _ => {}
+            }
+            self.at += 1;
+            if depth == 0 {
+                return Ok(());
+            }
+        }
+    }
+
+    /// After a declaration that starts at `from` and is not understood, to the next that follows an end.
+    fn next_declaration(&mut self, from: usize) {
+        const FIRST: [&str; 10] = ["fn", "proc", "type", "axiom", "builtin", "extern", "export", "import", "service", "rec"];
+        self.at = from;
+        let mut depth = 0i32;
+        while *self.peek() != Tok::End {
+            let end = self.at > from && matches!(self.toks[self.at - 1].tok, Tok::Sign("}" | ";" | ")"));
+            if depth == 0 && end && matches!(self.peek(), Tok::Word(w) if FIRST.contains(w)) {
+                return;
+            }
+            match self.peek() {
+                Tok::Sign("(" | "[" | "{") => depth += 1,
+                Tok::Sign(")" | "]" | "}") => depth -= 1,
+                _ => {}
+            }
+            self.at += 1;
+        }
+    }
+
+    // ----- declarations -------------------------------------------------------------
+
+    fn declaration(&mut self) -> R<Option<Statement<'s>>> {
+        let from = self.at;
+        self.name.clear();
+        self.links = 0;
+        if self.word("import") {
+            self.text()?;
+            self.need(";")?;
+            return Ok(None);
+        }
+        let export = self.word("export");
+        let word = self.identifier()?;
+        let (name, says) = match word {
+            "fn" | "proc" => {
+                let name = self.named()?;
+                let f = self.function(word == "proc", export)?;
+                let span = self.span(from);
+                self.skip_body()?;
+                return Ok(Some(Statement { name, says: Says::Function(f), span }));
+            }
+            "type" => {
+                let name = self.named()?;
+                (name, self.data()?)
+            }
+            "service" => {
+                let name = self.named()?;
+                let params = self.params_if_any()?;
+                self.need("{")?;
+                (name, Says::Service { params, ops: self.list("}", Self::operation)? })
+            }
+            "axiom" => {
+                let name = self.named()?;
+                self.need(":")?;
+                let ty = self.expr()?;
+                self.need(";")?;
+                (name, Says::Axiom(ty))
+            }
+            "extern" => {
+                if !self.word("proc") {
+                    return self.unread("an `extern` that is no proc");
+                }
+                let name = self.named()?;
+                let mut f = self.function(true, false)?;
+                self.need("=")?;
+                f.link = Link::Host(self.text()?, self.text()?);
+                self.need(";")?;
+                (name, Says::Function(f))
+            }
+            "builtin" => {
+                let word = self.identifier()?;
+                let name = self.named()?;
+                let says = if word == "type" {
+                    let params = self.params_if_any()?;
+                    self.need(":")?;
+                    Says::BuiltinType { params, sort: self.sort()? }
+                } else {
+                    let mut f = self.function(word == "proc", false)?;
+                    f.link = Link::Builtin;
+                    Says::Function(f)
+                };
+                self.need(";")?;
+                (name, says)
+            }
+            _ => {
+                self.at = from;
+                return self.unread("no declaration");
+            }
+        };
+        Ok(Some(Statement { name, says, span: self.span(from) }))
+    }
+
+    fn named(&mut self) -> R<String> {
+        self.name = self.path()?.join(".");
+        Ok(self.name.clone())
+    }
+
+    fn skip_body(&mut self) -> R<()> {
+        if !self.is_sign("{") {
+            return self.unread("a function without a body");
+        }
+        self.skip()
+    }
+
+    fn function(&mut self, is_proc: bool, export: bool) -> R<Function<'s>> {
+        self.need("(")?;
+        let mut params = self.list(")", Self::param)?;
+        let ret = if self.sign("->") { Some(self.expr()?) } else { None };
+        self.conditions(&mut params)?;
+        let decreases = if self.word("decreases") { Some(self.expr()?) } else { None };
+        let mut needs = Vec::new();
+        if self.word("needs") {
+            loop {
+                let name = self.path()?.join(".");
+                let args = if self.sign("(") { self.list(")", Self::expr)? } else { Vec::new() };
+                needs.push((name, args));
+                if !self.sign(",") {
+                    break;
+                }
+            }
+        }
+        Ok(Function { is_proc, export, params, ret, needs, decreases, link: Link::Body })
+    }
+
+    /// `where lo: a, b`: ghost parameters.
+    fn conditions(&mut self, params: &mut Vec<Param<'s>>) -> R<()> {
+        if self.word("where") {
+            params.push(self.condition()?);
+            while self.sign(",") {
+                params.push(self.condition()?);
+            }
+        }
+        Ok(())
+    }
+
+    fn condition(&mut self) -> R<Param<'s>> {
+        let name = if self.sign_after(":") {
+            let name = self.identifier()?;
+            self.at += 1;
+            name
+        } else {
+            "_"
+        };
+        Ok(Param { mult: Mult::Ghost, name, ty: self.expr()? })
+    }
+
+    fn mult(&mut self) -> Mult {
+        if self.word("ghost") {
+            Mult::Ghost
+        } else if self.word("ref") {
+            Mult::Ref
+        } else {
+            Mult::Many
+        }
+    }
+
+    fn param(&mut self) -> R<Param<'s>> {
+        let mult = self.mult();
+        let name = self.identifier()?;
+        self.need(":")?;
+        Ok(Param { mult, name, ty: self.expr()? })
+    }
+
+    fn params_if_any(&mut self) -> R<Vec<Param<'s>>> {
+        if self.sign("(") {
+            self.list(")", Self::param)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    fn sort(&mut self) -> R<Sort> {
+        match self.primary()? {
+            Expr::Type(n) => Ok(Sort::Type(n)),
+            Expr::Own => Ok(Sort::Own),
+            _ => self.unread("something else than a sort"),
+        }
+    }
+
+    fn data(&mut self) -> R<Says<'s>> {
+        let params = self.params_if_any()?;
+        let sort = if self.sign(":") { self.sort()? } else { Sort::Type(0) };
+        self.need("{")?;
+        let ctors = self.list("}", |r| {
+            let name = r.identifier()?;
+            let mut fields = r.params_if_any()?;
+            if r.word("where") {
+                fields.push(r.condition()?);
+            }
+            Ok((name, fields))
+        })?;
+        if self.is_word("derive") && self.sign_after("(") {
+            self.at += 1;
+            self.skip()?;
+        }
+        Ok(Says::Data { params, sort, ctors })
+    }
+
+    fn operation(&mut self) -> R<Operation<'s>> {
+        let name = self.identifier()?;
+        self.need("(")?;
+        let mut params = self.list(")", Self::param)?;
+        let ret = if self.sign("->") { Some(self.expr()?) } else { None };
+        if self.word("where") {
+            params.push(self.condition()?);
+        }
+        let real = if self.sign("=") { Some(self.path()?.join(".")) } else { None };
+        Ok(Operation { name, params, ret, real })
+    }
+
+    // ----- expressions --------------------------------------------------------------
+
+    fn expr(&mut self) -> R<Expr<'s>> {
+        self.depth += 1;
+        if self.depth > DEEPEST {
+            return self.unread("an expression that is nested too deep");
+        }
+        let e = self.expr_at_depth();
+        self.depth -= 1;
+        e
+    }
+
+    /// Whether the `(` here starts the parameters of a function type.
+    fn dependent(&self) -> bool {
+        let tok = |i: usize| self.toks.get(self.at + i).map(|t| &t.tok);
+        let named = |i: usize| matches!((tok(i), tok(i + 1)), (Some(Tok::Word(_)), Some(Tok::Sign(":"))));
+        named(1) || (matches!(tok(1), Some(Tok::Word("ghost" | "ref"))) && named(2))
+    }
+
+    fn expr_at_depth(&mut self) -> R<Expr<'s>> {
+        if self.is_sign("(") && self.dependent() {
+            self.at += 1;
+            let params = self.list(")", Self::param)?;
+            self.need("->")?;
+            return Ok(Expr::Arrow(params, Box::new(self.expr()?)));
+        }
+        if self.is_word("proc") && self.sign_after("(") {
+            self.at += 2;
+            let binders = self.list(")", Self::binder)?;
+            if self.sign("=>") {
+                return Ok(Expr::Lambda(binders, Box::new(self.expr()?)));
+            }
+            let mut params = Vec::new();
+            for b in binders {
+                let Some(ty) = b.ty else { return self.unread("a parameter without a type") };
+                params.push(Param { mult: b.mult, name: b.name, ty });
+            }
+            let ret = if self.sign("->") { Some(Box::new(self.expr()?)) } else { None };
+            if self.word("where") {
+                params.push(self.condition()?);
+            }
+            return Ok(Expr::Proc(params, ret));
+        }
+        let e = self.or()?;
+        if self.sign("->") {
+            let to = self.expr()?;
+            return Ok(Expr::Arrow(vec![Param { mult: Mult::Many, name: "_", ty: e }], Box::new(to)));
+        }
+        Ok(e)
+    }
+
+    fn binder(&mut self) -> R<Binder<'s>> {
+        let mult = self.mult();
+        let name = self.identifier()?;
+        let ty = if self.sign(":") { Some(self.expr()?) } else { None };
+        Ok(Binder { mult, name, ty })
+    }
+
+    /// Counts a part that nests without a bracket around it.
+    fn link(&mut self) -> R<()> {
+        self.links += 1;
+        if self.links > LONGEST {
+            return self.unread("a statement that is too long");
+        }
+        Ok(())
+    }
+
+    /// The operator here, if it is one of `ops`.
+    fn operator(&mut self, ops: &[&str]) -> Option<&'s str> {
+        match self.peek() {
+            Tok::Sign(s) if ops.contains(s) => {
+                let s = *s;
+                self.at += 1;
+                Some(s)
+            }
+            _ => None,
+        }
+    }
+
+    fn or(&mut self) -> R<Expr<'s>> {
+        let a = self.and()?;
+        match self.operator(&["||"]) {
+            Some(op) => {
+                self.link()?;
+                Ok(Expr::Two(op, Box::new(a), Box::new(self.or()?)))
+            }
+            None => Ok(a),
+        }
+    }
+
+    fn and(&mut self) -> R<Expr<'s>> {
+        let a = self.comparison()?;
+        match self.operator(&["&&"]) {
+            Some(op) => {
+                self.link()?;
+                Ok(Expr::Two(op, Box::new(a), Box::new(self.and()?)))
+            }
+            None => Ok(a),
+        }
+    }
+
+    fn comparison(&mut self) -> R<Expr<'s>> {
+        let a = self.sum()?;
+        match self.operator(&["==", "!=", "<", "<=", ">", ">=", "==.", "!=.", "<.", "<=.", ">.", ">=."]) {
+            Some(op) => Ok(Expr::Two(op, Box::new(a), Box::new(self.sum()?))),
+            None => Ok(a),
+        }
+    }
+
+    fn sum(&mut self) -> R<Expr<'s>> {
+        let mut a = self.product()?;
+        while let Some(op) = self.operator(&["+", "-", "+.", "-."]) {
+            self.link()?;
+            a = Expr::Two(op, Box::new(a), Box::new(self.product()?));
+        }
+        Ok(a)
+    }
+
+    fn product(&mut self) -> R<Expr<'s>> {
+        let mut a = self.unary()?;
+        while let Some(op) = self.operator(&["*", "*.", "/."]) {
+            self.link()?;
+            a = Expr::Two(op, Box::new(a), Box::new(self.unary()?));
+        }
+        Ok(a)
+    }
+
+    fn unary(&mut self) -> R<Expr<'s>> {
+        let mut signs = Vec::new();
+        while let Some(op) = self.operator(&["!", "-"]) {
+            self.link()?;
+            signs.push(op);
+        }
+        // The smallest number is the only one whose digits need their sign.
+        let mut e = if signs.last() == Some(&"-") && *self.peek() == Tok::Int(1 << 63) {
+            self.at += 1;
+            Expr::Int(i64::MIN)
+        } else {
+            self.postfix()?
+        };
+        for op in signs.into_iter().rev() {
+            e = if op == "!" { Expr::Not(Box::new(e)) } else { Expr::Minus(Box::new(e)) };
+        }
+        Ok(e)
+    }
+
+    fn postfix(&mut self) -> R<Expr<'s>> {
+        let mut e = self.primary()?;
+        loop {
+            self.link()?;
+            if self.sign("(") {
+                let args = self.list(")", Self::expr)?;
+                e = Expr::Call(Box::new(e), args);
+            } else if self.sign("[") {
+                let i = self.expr()?;
+                self.need("]")?;
+                e = Expr::At(Box::new(e), Box::new(i));
+            } else if self.sign(".") {
+                e = Expr::Field(Box::new(e), self.identifier()?);
+            } else if self.is_sign("?") {
+                return self.unread("a `?`");
+            } else {
+                return Ok(e);
+            }
+        }
+    }
+
+    fn primary(&mut self) -> R<Expr<'s>> {
+        let e = match self.peek() {
+            Tok::Int(n) => match i64::try_from(*n) {
+                Ok(n) => Expr::Int(n),
+                Err(_) => return self.unread("a number over 9223372036854775807"),
+            },
+            Tok::Float(x) => Expr::Float(*x),
+            Tok::Text(b) => Expr::Text(b.clone()),
+            Tok::Values => return self.unread("a text with values"),
+            Tok::Sign("(") => {
+                self.at += 1;
+                let e = self.expr()?;
+                self.need(")")?;
+                return Ok(e);
+            }
+            Tok::Sign("{") => return self.block(),
+            Tok::Word(w) => match *w {
+                "Type" => {
+                    self.at += 1;
+                    if !self.sign("(") {
+                        return Ok(Expr::Type(0));
+                    }
+                    let Tok::Int(n) = *self.peek() else { return self.unread("a universe that is no number") };
+                    self.at += 1;
+                    self.need(")")?;
+                    return Ok(Expr::Type(u32::try_from(n).unwrap_or(u32::MAX)));
+                }
+                "Own" => Expr::Own,
+                "auto" => Expr::Auto,
+                "if" => return self.choice(),
+                "match" => return self.cases(),
+                "fn" => {
+                    self.at += 1;
+                    self.need("(")?;
+                    let binders = self.list(")", Self::binder)?;
+                    self.need("=>")?;
+                    return Ok(Expr::Lambda(binders, Box::new(self.expr()?)));
+                }
+                "loop" | "continue" | "break" | "provide" => return self.unread("a loop or a `provide`"),
+                _ => return Ok(Expr::Name(self.path()?)),
+            },
+            _ => return self.unread("something else than an expression"),
+        };
+        self.at += 1;
+        Ok(e)
+    }
+
+    /// `{ let x = a; b }`
+    fn block(&mut self) -> R<Expr<'s>> {
+        self.need("{")?;
+        let mut lets = Vec::new();
+        let last = loop {
+            if self.sign("}") {
+                break Expr::Unit;
+            }
+            if self.is_word("par") || self.is_word("spawn") {
+                return self.unread("a thread");
+            }
+            let ghost = self.is_word("ghost");
+            if ghost {
+                self.at += 1;
+            }
+            if self.word("let") {
+                let name = self.identifier()?;
+                if self.is_sign("(") {
+                    return self.unread("a `let` with a pattern");
+                }
+                let ty = if self.sign(":") { Some(Box::new(self.expr()?)) } else { None };
+                self.need("=")?;
+                let val = Box::new(self.expr()?);
+                self.need(";")?;
+                lets.push((ghost, name, ty, val));
+                continue;
+            }
+            let e = self.expr()?;
+            if self.sign("}") {
+                break e;
+            }
+            let block = matches!(self.toks[self.at - 1].tok, Tok::Sign("}"));
+            if !self.sign(";") && !block {
+                return self.unread("something else than the end of a statement");
+            }
+            lets.push((false, "_", None, Box::new(e)));
+        };
+        self.links = self.links.saturating_add(u32::try_from(lets.len()).unwrap_or(u32::MAX));
+        let wrap = |body: Expr<'s>, (ghost, name, ty, val)| Expr::Let { ghost, name, ty, val, body: Box::new(body) };
+        Ok(lets.into_iter().rev().fold(last, wrap))
+    }
+
+    fn choice(&mut self) -> R<Expr<'s>> {
+        self.link()?;
+        self.at += 1;
+        let cond = Box::new(self.expr()?);
+        let with = if self.word("with") { Some(self.identifier()?) } else { None };
+        let yes = Box::new(self.block()?);
+        let no = Box::new(match (self.word("else"), self.is_word("if")) {
+            (false, _) => Expr::Unit,
+            (true, true) => self.choice()?,
+            (true, false) => self.block()?,
+        });
+        Ok(Expr::If { cond, with, yes, no })
+    }
+
+    fn cases(&mut self) -> R<Expr<'s>> {
+        self.at += 1;
+        let on = Box::new(self.expr()?);
+        let named = if self.word("as") { Some(self.identifier()?) } else { None };
+        let with = if self.word("with") { Some(self.identifier()?) } else { None };
+        let returns = if self.word("returns") { Some((named, Box::new(self.expr()?))) } else { None };
+        self.need("{")?;
+        let mut arms = Vec::new();
+        while !self.sign("}") {
+            let ctor = match self.peek() {
+                Tok::Word("_") => None,
+                Tok::Word(w) => Some(*w),
+                _ => return self.unread("a pattern for a number or a string"),
+            };
+            self.at += 1;
+            let mut fields = Vec::new();
+            if self.sign("(") {
+                fields = self.list(")", |r| {
+                    let name = r.identifier()?;
+                    if r.is_sign("(") || matches!(name, "true" | "false") {
+                        return r.unread("a pattern in a pattern");
+                    }
+                    Ok(name)
+                })?;
+            }
+            self.need("=>")?;
+            arms.push(Arm { ctor, fields, body: self.expr()? });
+            let block = matches!(self.toks[self.at - 1].tok, Tok::Sign("}"));
+            if !self.sign(",") && !block && !self.is_sign("}") {
+                return self.unread("something else than the end of an arm");
+            }
+        }
+        Ok(Expr::Match { on, with, returns, arms })
+    }
+}

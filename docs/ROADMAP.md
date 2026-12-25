@@ -5,10 +5,10 @@ links. The order within a part is not a schedule.
 
 ## Trust
 
-- **The second checker does not check ownership.** Memory safety rests on `crates/linear` and on
-  lowering alone, so a mistake there is not caught by a second implementation.
-- **The path from source to core terms is the kernel's alone.** Parsing, desugaring and elaboration are
-  done once, so an error there makes both checkers check something else than what was written.
+- **The path from the body of a function to core terms is the kernel's alone.** Statements are read by a second
+  parser and compared with what was checked (LANGUAGE.md 9.6). The parsing, desugaring and elaboration of bodies happen
+  once: a mistake there can make a program do something else than its text, within what its statements promise. The language
+  server and the playground do not compare statements.
 - **Lowering and the backends are tested, not proved.** They are tested against a reference interpreter
   with random programs; optimised code has no bounds checks, so a mistake can corrupt memory.
 - **The laws of arrays, strings and vectors are axioms.** Tests evaluate them in a model; proving them

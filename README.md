@@ -181,14 +181,15 @@ lines and test modules.
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 7,475 lines | accept a false proof, if the second checker does too |
-| `crates/recheck`, the second checker | 3,221 lines | written separately; re-checks every declaration the kernel accepts |
+| `crates/kernel`, the type checker | 7,576 lines | accept a false proof, if the second checker does too |
+| `crates/recheck`, the second checker | 5,753 lines | written separately; re-checks every declaration the kernel accepts |
 | `crates/arith`, the solver behind `auto` | 3,295 lines | accept a false fact; both checkers take its word |
-| `crates/linear`, ownership | 1,285 lines | use after free, double free, leak, if the second checker does too |
+| `crates/linear`, ownership | 1,330 lines | use after free, double free, leak, if the second checker does too |
 | `axiom`s in `std/` | 69 | 46 on arrays, byte buffers and strings, 21 on vectors (two of these name model functions), 2 on `i64.ctz` |
 | trusted `builtin`s in `std/` | 444 functions, 26 types; 295 and 12 of them are vectors, with no law about them | a signature that promises more than the code does |
 
-Also trusted are the parser and desugaring (both checkers see their output), lowering with the runtime code
+Also trusted are the parser, desugaring and elaboration of the bodies of functions (statements are read twice, by
+separate parsers, and compared with what was checked), lowering with the runtime code
 of the builtins, the backends and the optimiser (tested against a reference interpreter), and whoever
 can write to the proof cache (`--no-cache` checks everything again). `--no-recheck` leaves the kernel alone.
 `vow check` lists the library laws a program uses and every axiom its own files declare.

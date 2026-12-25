@@ -38,7 +38,9 @@ vow-recheck:test:types	51
 vow-backend:test:shapes	48
 vow-backend:test:limits	46
 vow-recheck:test:timing	46
+vow-cli:test:mutants	45
 vow-backend:test:pressure	39
+vow-cli:test:statements	38
 vow-cli:test:tasks	37
 vow-cli:test:math	34
 vow-backend:test:wasm_threads	33

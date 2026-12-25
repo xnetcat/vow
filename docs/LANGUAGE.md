@@ -334,9 +334,12 @@ and `needs` come after `where`. An `extern proc` has none: the host does not kno
 
 **First arguments.** A call may leave out all of the first arguments that follow from the others, or
 none of them. Of a declaration with `n` parameters, let `k` be the number of its facts (3.6). Its
-first `m` parameters *follow* when each stands in the type of a later parameter, where a value of
-that type shows it (`n` in `Array(T, n)`, but not in `Array(T, 2 * n)`), or, if it is ghost, in the
-result type. This is read from the text of the declaration; what `needs`
+first `m` parameters *follow* when each is shown by the type of a parameter after the `m`-th that is no fact, or, if it is
+ghost, by the result type. A type shows the variable that it is, what is shown by an argument of a data type or a builtin
+type, by the type or a side of an `Eq`, and by a parameter or the result of a function type: `n` in `Array(T, n)`, but not in
+`Array(T, 2 * n)`, `i < n` or `f(n)` with a `fn f`. `m` is the largest such number, and every parameter that is a type is
+among the first `m`; if there is none, `m` is 0. The parameters of a type count as ghost ones of its constructors, and the
+type itself leaves nothing out. This is read from the text of the declaration; what `needs`
 adds (5.10) does not count. A call with one argument list of `g` arguments
 
 - is the call in full, or without some facts (3.6), when `n - k <= g`,
@@ -1005,7 +1008,7 @@ proc main() -> i64 needs Clock { if pauses(0) < 0 { 1 } else { 0 } }
    the same service from there. It may borrow what is around it, for as long as `body` runs (7.2, rule 9), which is how a fake keeps state.
 5. **`provide S = m(a, b) { body }`** gives `m.op(a, b, x, ..)` for each `op(x, ..)`, for operations that somebody has written already. The
    standard library has them for tests (`std/fake.vow`). An `a` that calls something runs once, before `body`. Several services are given at once with commas between them; none of these sees another.
-6. **Where nobody calls.** `main`, an `export`ed proc and a test (`proc test.NAME() -> Bool`) may need only services whose every operation
+6. **Where nobody calls.** `main`, an `export`ed proc and a test without parameters (`proc test.NAME() -> Bool`) may need only services whose every operation
    has a real one (`E1054`), and get those. No other proc can call one of them that `needs` something (`E1056`).
 7. **Names.** The real operations are procs with the names `S.op`, and `S` is taken too. Outside of `needs` and `provide` `S` means nothing (`E1051`).
 
@@ -1741,7 +1744,17 @@ checks, since every index is proved; a program with axioms of its own gets them 
 
 A declaration is *verified* only when the kernel and the second checker (`crates/recheck`, written
 separately from this document) both accept it. The second checker re-checks the kernel's elaborated
-form and does not check linear ownership. `--no-recheck` turns it off. Accepted declarations are
+form, ownership included. `--no-recheck` turns it off.
+
+The parser and the elaborator run only once, and what they get wrong both checkers would check. So the second checker
+reads the *statement* of each declaration again from its file, with a parser of its own (`crates/recheck/src/read.rs`),
+and compares it with the terms that were checked: parameters, conditions, result, `decreases`, `needs`, the fields of a type, the
+operations of a service, and the law of an `axiom`. `E4109` is a difference, `E4110` a declaration that is only in
+the file or only among the checked ones. The text that `derive` writes is compared, too. The bodies of functions are not. A
+statement with a form that this parser does not know is no error; `vow check` lists it as `not compared with its
+file`. The language server and the playground do not make this comparison.
+
+Accepted declarations are
 cached in `.vow-cache` (or `$VOW_CACHE_DIR`), keyed by the sources of both checkers; whoever can
 write there can make a program "check", and `--no-cache` checks everything from scratch. The
 README lists all that is trusted.
@@ -1771,6 +1784,21 @@ vow --version
 text. Exit status: 0 success, 1 diagnostics, 2 usage or IO error. `vow run` exits with `main`'s
 result modulo 256, 125 when the program does not check or build, and 126 when the file cannot be
 read or the executable cannot be started. `vow help COMMAND` prints the usage of a command, its options and an example.
+
+### `vow check`
+
+Checks a program and prints how much was checked and what it assumes. Under this stands the statement of each function
+that it exports, in the words of its file, comments left out. These are the statements that were compared with
+the checked terms (9.6); `--no-recheck` prints none.
+
+```text
+$ vow check area.vow
+ok: 161 declarations, 0 reused from cache, 161 re-checked by the second checker; axioms used: none
+export fn area(w: i64, h: i64) -> i64
+```
+
+With `--json` they are in `exports`, each as `{"name": .., "says": ..}`, and what was not compared is in `unread` as
+`{"name": .., "why": ..}`.
 
 ### `vow guide`
 
@@ -2250,6 +2278,17 @@ code is missing here):
 | `E4027` | A declaration in a package file outside the package's names |
 | `E4028` | A `test.` declaration that is not a `proc` returning `Bool` |
 | `E4029` | Fetching a git dependency failed |
+| `E4100` | Second ownership checker: a variable, or a part of it, is used after it was consumed |
+| `E4101` | Second ownership checker: a linear variable is not consumed on some path through its scope |
+| `E4102` | Second ownership checker: the arms of a match consume different variables |
+| `E4103` | Second ownership checker: a borrowed variable is consumed |
+| `E4104` | Second ownership checker: a linear value is lent and is not a place |
+| `E4105` | Second ownership checker: a variable is borrowed and consumed by one call or by one `par let` |
+| `E4106` | Second ownership checker: a loop consumes a variable from outside of it |
+| `E4107` | Second ownership checker: a function consumes what is outside of it, or it borrows something or holds an argument where it might be kept |
+| `E4108` | Second ownership checker: a thread is given a borrow |
+| `E4109` | The statement of a declaration that was checked is not the one in the file |
+| `E4110` | A declaration that was checked is not in the file, or one in the file was not checked |
 | `E5050` | A package reaches a part of the system that a `vow.pkg` does not allow (4.4) |
 | `E5070` | A test with threads reaches the outside world, so it cannot run in many orders (chapter 10, `vow test`) |
 

@@ -1,0 +1,13 @@
+### The language and its checkers
+
+- The second checker checks ownership, too, written separately from the first. A program is accepted when both agree
+  that every owned value is used once on each path and no borrow outlives what it borrows; `E4100` to `E4108` is
+  what the second one refuses.
+- The statement of each declaration is read again from its file by a second parser and compared with what was checked
+  (`E4109`, `E4110`).
+- A function made by a call could keep a value or a borrow that was passed to it, or lose it: `joiner(1)(s)` where `joiner`
+  returns a function of two parameters. The checkers accepted such programs, and `vow build` refused them (`E3003`). It is `E2509` now.
+
+### The compiler and the tools
+
+- `vow check` prints the statement of each `export`ed function; with `--json` they are in `exports`.

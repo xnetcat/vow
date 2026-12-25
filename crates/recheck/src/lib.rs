@@ -80,6 +80,8 @@ mod own;
 mod par;
 mod place;
 mod procs;
+mod read;
+pub mod statement;
 mod termination;
 
 use std::rc::Rc;
