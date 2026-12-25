@@ -1,0 +1,278 @@
+// The programs' half of the comparison of tar and zip: what is in an archive as lines, and a tar file written anew in either format.
+import "streams.vow";
+import "std/checksum.vow";
+import "std/tar.vow";
+import "std/zip.vow";
+
+fn kind(k: archive.Kind) -> Str {
+  match k {
+    file => "file",
+    directory => "directory",
+    link => "link",
+    hard_link => "hard",
+    other => "other",
+  }
+}
+
+fn line(ref e: archive.Entry, size: i64, crc: i64) -> Str {
+  let k = kind(e.kind);
+  let name = encoding.hex(e.name);
+  let target = encoding.hex(e.target);
+  let r = $"{k} {name} {size} {e.mode} {e.modified} {target} {crc}\n";
+  let _ = Str.drop(k);
+  let _ = Str.drop(name);
+  let _ = Str.drop(target);
+  r
+}
+
+type Listed : Own { listed(out: Str, e: option.Owned(archive.Entry), size: i64, crc: i64) }
+
+// Behind the data of an entry.
+fn told(l: Listed) -> Listed {
+  let listed(out, e, size, crc) = l;
+  match e {
+    none => Listed.listed(out, option.Owned.none(archive.Entry), 0, 0),
+    some(e) => {
+      let s = line(e, size, crc);
+      let _ = archive.free(e);
+      let all = text.append_range(out, s, 0, Str.len(s));
+      let _ = Str.drop(s);
+      Listed.listed(all, option.Owned.none(archive.Entry), 0, 0)
+    },
+  }
+}
+
+fn ends(l: Listed, how: Str) -> Str {
+  let listed(out, e, _, _) = l;
+  let _ = option.free(e, archive.free);
+  let r = text.append_range(out, how, 0, Str.len(how));
+  let _ = Str.drop(how);
+  streams.hex(r)
+}
+
+proc list_tar(ref s: Str, step: i64) -> Str {
+  loop (
+    r: tar.Reader = tar.reader(), i: i64 = 0,
+    l: Listed = Listed.listed("", option.Owned.none(archive.Entry), 0, 0)
+  ) -> Str {
+    match tar.next(r) {
+      entry(r, e) => {
+        let listed(out, none_, _, _) = l;
+        option.free(none_, archive.free);
+        continue(r, i, Listed.listed(out, option.Owned.some(e), 0, 0))
+      },
+      data(r, piece) => {
+        let listed(out, e, size, crc) = l;
+        let n = Str.len(piece);
+        let crc = checksum.crc32_more(crc, piece, 0, n);
+        Str.drop(piece);
+        continue(r, i, Listed.listed(out, e, size + n, crc))
+      },
+      finished(r) => continue(r, i, told(l)),
+      wants(r) => if i < Str.len(s) {
+        continue(tar.feed(r, text.slice(s, i, i + step)), i + step, l)
+      } else {
+        continue(tar.end(r), i, l)
+      },
+      done => break(ends(l, "done")),
+      bad(why) => break(ends(l, why)),
+    }
+  }
+}
+
+type Sum : Own { sum(size: i64, crc: i64, held: Str) }
+
+proc list_zip(s: Str) -> Str {
+  match zip.open_text(s) {
+    error(_) => "error",
+    bad(why) => streams.hex(why),
+    ok(a) => {
+      let r = loop (
+        i: i64 = 0, l: Listed = Listed.listed("", option.Owned.none(archive.Entry), 0, 0)
+      ) -> Str where 0 <= i {
+        if i < vec.len(a.entries) {
+          let ended = zip.each(a, i, Sum.sum(0, 0, ""), proc(s: Sum, piece: Str) => {
+            let sum(size, crc, held) = s;
+            let n = Str.len(piece);
+            let crc = checksum.crc32_more(crc, piece, 0, n);
+            Str.drop(piece);
+            stream.Turn.on(Sum.sum(size + n, crc, held))
+          });
+          match ended {
+            ok(x) => {
+              let sum(size, crc, held) = x;
+              Str.drop(held);
+              let listed(out, e, _, _) = l;
+              let one = line(a.entries[i].e, size, crc);
+              let out = Str.concat(out, one);
+              Str.drop(one);
+              continue(i + 1, Listed.listed(out, e, 0, 0))
+            },
+            stopped(x) => {
+              let sum(_, _, held) = x;
+              Str.drop(held);
+              break(ends(l, "stopped"))
+            },
+            bad(x, why) => {
+              let sum(_, _, held) = x;
+              Str.drop(held);
+              break(ends(l, why))
+            },
+            error(x, _) => {
+              let sum(_, _, held) = x;
+              Str.drop(held);
+              break(ends(l, "error"))
+            },
+          }
+        } else {
+          break(ends(l, "done"))
+        }
+      };
+      zip.close(a);
+      r
+    },
+  }
+}
+
+// ----- Written anew -----
+
+type Whole : Own { whole(e: archive.Entry, data: Str) }
+
+fn free_whole(x: Whole) -> Unit {
+  let whole(e, data) = x;
+  let _ = Str.drop(data);
+  archive.free(e)
+}
+
+proc all_of(ref s: Str) -> vec.Vec(Whole) {
+  loop (
+    r: tar.Reader = tar.feed(tar.reader(), text.slice(s, 0, Str.len(s))),
+    v: vec.Vec(Whole) = vec.new(Whole)
+  ) -> vec.Vec(Whole) {
+    match tar.next(r) {
+      entry(r, e) => continue(r, vec.push(v, Whole.whole(e, ""))),
+      data(r, piece) => {
+        let n = vec.len(v);
+        if 0 < n {
+          let taken(v, x) = vec.pop(v);
+          let whole(e, data) = x;
+          continue(r, vec.push(v, Whole.whole(e, stream.joined(data, piece))))
+        } else {
+          Str.drop(piece);
+          continue(r, v)
+        }
+      },
+      finished(r) => continue(r, v),
+      wants(r) => continue(tar.end(r), v),
+      done => break(v),
+      bad(why) => {
+        Str.drop(why);
+        break(v)
+      },
+    }
+  }
+}
+
+fn write_tar(ref v: vec.Vec(Whole), i: i64, w: tar.Writer(0)) -> tar.Writer(0)
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    let w = match archive.name(v[i].e.name) {
+      none => w,
+      some(name) => {
+        let n = Str.len(v[i].data);
+        let half = i64.shr_u(n, 1);
+        let mode = v[i].e.mode;
+        let modified = v[i].e.modified;
+        let w = match v[i].e.kind {
+          directory => tar.directory(w, name, mode, modified),
+          link => tar.link(w, name, v[i].e.target, modified),
+          _ => {
+            let w = tar.file(w, name, n, mode, modified);
+            // In two parts.
+            let rest = text.slice(v[i].data, half, n);
+            if 0 <= half && half <= n && Str.len(rest) == n - half {
+              let w = tar.data(tar.data(w, v[i].data, half), rest, n - half);
+              let _ = Str.drop(rest);
+              tar.end_file(w)
+            } else {
+              let _ = Str.drop(rest);
+              tar.end_file(tar.data(w, v[i].data, n))
+            }
+          },
+        };
+        let _ = archive.free_name(name);
+        w
+      },
+    };
+    write_tar(v, i + 1, w)
+  } else {
+    w
+  }
+}
+
+proc write_zip(ref v: vec.Vec(Whole), step: i64) -> Str {
+  loop (i: i64 = 0, w: zip.Writer = zip.writer(), out: Str = "") -> Str where 0 <= i {
+    if i < vec.len(v) {
+      match archive.name(v[i].e.name) {
+        none => continue(i + 1, w, out),
+        some(name) => {
+          let mode = v[i].e.mode;
+          let modified = v[i].e.modified;
+          let level = if i64.and(i, 1) == 0 { gzip.Level.usual } else { gzip.Level.fast };
+          let w = if 65534 < Str.len(name.s) {
+            w
+          } else {
+            match v[i].e.kind {
+              directory => zip.directory(w, name, mode, modified),
+              link => zip.link(w, name, v[i].e.target, modified),
+              _ => if i64.and(step, 1) == 0 {
+                zip.add(w, name, v[i].data, level, mode, modified)
+              } else {
+                loop (
+                  at: i64 = 0, f: zip.File = zip.begin_file(w, name, level, mode, modified)
+                ) -> zip.Writer {
+                  if at < Str.len(v[i].data) {
+                    continue(at + step, zip.data(f, text.slice(v[i].data, at, at + step)))
+                  } else {
+                    break(zip.end_file(f))
+                  }
+                }
+              },
+            }
+          };
+          archive.free_name(name);
+          let taken(w, piece) = zip.take(w);
+          continue(i + 1, w, stream.joined(out, piece))
+        },
+      }
+    } else {
+      break(stream.joined(out, zip.finish(w)))
+    }
+  }
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let n = streams.number(b);
+  Str.drop(b);
+  let how = text.byte_at(op, 0);
+  if how == 'z' {
+    list_zip(a)
+  } else {
+    let r = if how == 't' {
+      list_tar(a, if n < 1 { 1 } else { n })
+    } else {
+      let v = all_of(a);
+      let r = if how == 'T' {
+        tar.finish(write_tar(v, 0, tar.writer()))
+      } else {
+        write_zip(v, if n < 1 { 1 } else { n })
+      };
+      vec.free_all(v, free_whole);
+      streams.hex(r)
+    };
+    Str.drop(a);
+    r
+  }
+}
+
+proc main() -> i64 { cases.run(answer) }

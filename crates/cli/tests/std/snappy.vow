@@ -1,0 +1,121 @@
+// `std/snappy.vow`: what libsnappy wrote, each thing that can be wrong, and the limit. `peer/lz4.mjs` compares it with a reader and a
+// writer of its own, on random and damaged data.
+import "std/deflate.vow";
+import "std/snappy.vow";
+
+fn saying() -> Str { "she sells sea shells by the sea shore; the shells she sells are sea shells" }
+
+// The text, `long`, or the reason.
+fn shown(most: i64, r: stream.Unpacked(most)) -> Str {
+  match r {
+    ok(s) => s,
+    too_long => "long",
+    bad(why) => why,
+  }
+}
+
+fn is(got: Str, ref want: Str) -> Bool {
+  let good = Str.eq(got, want);
+  let _ = Str.drop(got);
+  good
+}
+
+proc unpacks(b: Str, ref want: Str) -> Bool {
+  let r = is(shown(100, snappy.unpack_block(b, 100)), want);
+  Str.drop(b);
+  r
+}
+
+proc reads(b: Str, most: i64, ref want: Str) -> Bool {
+  let r = is(shown(most, snappy.decompress(b, most)), want);
+  Str.drop(b);
+  r
+}
+
+proc test.blocks() -> Bool {
+  unpacks(
+    "\x4a\x3cshe sells sea sh\x05\x0b\x0cby t\x05\x18\x01\x12\x0core;\x09\x0f\x09\x1d\x00s\x05\x1a\x01\x32\x34are sea shells",
+    "she sells sea shells by the sea shore; the shells she sells are sea shells"
+  ) && unpacks("\x00", "") && unpacks("\x05\x10hello", "hello")
+    && unpacks("\x06\x00a\x12\x01\x00", "aaaaaa") && unpacks("\x05\xf0\x04hello", "hello")
+    && unpacks("\x05\x00a\x0f\x01\x00\x00\x00", "aaaaa")
+}
+
+proc test.damaged_blocks() -> Bool {
+  unpacks("", "the data ends too early") && unpacks("\x05\x10hell", "the data ends too early")
+    && unpacks("\x04\x10hello", "the length is wrong")
+    && unpacks("\x06\x10hello", "the data ends too early")
+    && unpacks("\x05\x00a\x0e\x02\x00", "a copy from before the beginning")
+    && unpacks("\x05\x00a\x0e\x00\x00", "a copy from before the beginning")
+    && unpacks("\xff\xff\xff\xff\x0f\x00a", "long")
+}
+
+// The checksum is of the text, turned by 15 bits and with a number added.
+proc test.frames() -> Bool {
+  let s = saying();
+  let packed = snappy.compress(s);
+  Str.drop(s);
+  let begins = text.starts_with(packed, "\xff\x06\x00\x00sNaPpY\x00");
+  let more = text.push_byte(
+    Str.concat(text.slice(packed, 0, Str.len(packed)), "\x80\x02\x00\x00ab\xfe\x00\x00\x00"), 5
+  );
+  let cut = reads(more, 100, "the data ends too early");
+  let whole = reads(
+    packed, 74, "she sells sea shells by the sea shore; the shells she sells are sea shells"
+  );
+  begins && cut && whole
+    && reads(
+      "\xff\x06\x00\x00sNaPpY\x01\x05\x00\x00\x00\x00\x00\x00a", 100, "the checksum is wrong"
+    ) && reads("\xff\x06\x00\x00sNaPpY\x02\x00\x00\x00", 100, "no such format")
+    && reads("\x01\x05\x00\x00\x00\x00\x00\x00a", 100, "no such format")
+    && reads("\xff\x06\x00\x00sNaPpY\x01\x05\x00\x00\x78\x6e\xe4\x28a", 0, "long")
+    && reads("\xff\x06\x00\x00sNaPpY\x01\x05\x00\x00\x78\x6e\xe4\x28a", 1, "a")
+    && reads("", 100, "the data ends too early")
+}
+
+// The text 2 to the power of `k` times.
+fn often(s: Str, k: i64) -> Str decreases k {
+  if 0 < k {
+    let t = Str.concat(text.slice(s, 0, Str.len(s)), s);
+    let _ = Str.drop(s);
+    often(t, k - 1)
+  } else {
+    s
+  }
+}
+
+proc unpacks_to(b: Str, ref want: Str) -> Bool {
+  let r = is(shown(1000000, snappy.unpack_block(b, 1000000)), want);
+  Str.drop(b);
+  r
+}
+
+proc test.there_and_back() -> Bool {
+  let long = often(saying(), 13);
+  let packed = snappy.compress(long);
+  let small = Str.len(packed) < 50000;
+  let good = reads(packed, 1000000, long);
+  let block = snappy.pack_block(long);
+  let same = unpacks_to(block, long);
+  Str.drop(long);
+  small && good && same
+}
+
+// Each byte as a piece of its own, which takes two: 80003 bytes for 40000. Only what comes out is limited, to 65536 bytes.
+proc singly(n: i64, good: Bool) -> Bool {
+  let s = text.truncate(often("aaaaaaaaaaaaaaaa", 13), n);
+  let block = loop (b: Str = snappy.push_size("", n), i: i64 = 0) -> Str {
+    if i < n { continue(Str.push(Str.push(b, 0), 'a'), i + 1) } else { break(b) }
+  };
+  let out = deflate.push_bytes("\xff\x06\x00\x00sNaPpY\x00", Str.len(block) + 4, 3);
+  let out = stream.joined(deflate.push_bytes(out, snappy.sum(s, 0, n), 4), block);
+  let r = if good { reads(out, 1000000, s) } else { reads(out, 1000000, "the length is wrong") };
+  Str.drop(s);
+  r
+}
+
+proc test.chunks_that_became_longer() -> Bool {
+  singly(40000, true) && singly(65536, true) && singly(65537, false)
+  // One that is stored has no reason to be longer, and is refused before all of it is there.
+  && reads("\xff\x06\x00\x00sNaPpY\x01\x05\x00\x01\x00", 100, "the length is wrong")
+}

@@ -1,0 +1,621 @@
+// LZ4, a format that is unpacked very fast and packs little. `import "std/lz4.vow";`
+//
+// `lz4.compress(text)` and `lz4.decompress(text, most)` for the frames that the program `lz4` writes, streams with the functions of
+// `std/stream.vow` for data that comes in pieces, and `lz4.pack_block` and `lz4.unpack_block` for the bare blocks that other formats
+// contain. Not read: the frames of `lz4 -l` and frames that need a dictionary.
+//
+// Proved: that all places are in bounds and that every call ends. Tested: what comes out, against liblz4.
+
+import "std/io.vow";
+import "std/text.vow";
+import "std/simd.vow";
+import "std/lz.vow";
+import "std/checksum.vow";
+import "std/stream.vow";
+
+fn lz4.reason(why: i64) -> Str {
+  if why == 1 {
+    "the data ends too early"
+  } else if why == 2 {
+    "a block is longer than it may be"
+  } else if why == 3 {
+    "a copy from before the beginning"
+  } else if why == 5 {
+    "the checksum is wrong"
+  } else if why == 6 {
+    "the length is wrong"
+  } else {
+    if why == 7 { "it needs a dictionary" } else { "no such format" }
+  }
+}
+
+// ----- Unpacking a block -----
+
+// `at` bytes are in `b`. `why`: 0, or a reason.
+type lz4.Run(cap: i64) : Own { run(b: Bytes(cap), at: i64, why: i64) }
+
+type lz4.Length { length(i: i64, n: i64) }
+
+// A length that goes on in the bytes from `i` on, until one is not 255. The place after it, -1 if there is none.
+fn lz4.length(ref s: Str, i: i64, end: i64, n: i64) -> lz4.Length
+  where 0 <= i, end <= Str.len(s) decreases end - i {
+  if i < end {
+    let x = s[i];
+    if x == 255 { lz4.length(s, i + 1, end, n + 255) } else { lz4.Length.length(i + 1, n + x) }
+  } else {
+    lz4.Length.length(-1, n)
+  }
+}
+
+// The rest of a block, from a token on: how many bytes as they are, these, the distance and the length of a copy. The last ones
+// have no copy.
+fn lz4.turn(
+  ref s: Str, end: i64, cap: i64, b: Bytes(cap), base: i64, at: i64, i: i64
+) -> lz4.Run(cap)
+  where 0 <= i, end <= Str.len(s), 0 <= base, base <= at decreases end - i {
+  if i < end {
+    let token = s[i];
+    let n = i64.shr_u(token, 4);
+    let short = i64.and(token, 15);
+    if n < 15 && i <= end - 32 && at <= cap - 1000 {
+      let b = simd.u8x16.store(b, at, simd.u8x16.load_str(s, i + 1));
+      let n = i64.and(n, 15);
+      let to = at + n;
+      let j = i + 1 + n;
+      let d = i64.and(text.word(s, j), 65535);
+      if 0 < d && d <= to - base {
+        if short < 15 {
+          let b = lz.copy(b, d, to, short + 4);
+          lz4.turn(s, end, cap, b, base, to + short + 4, j + 2)
+        } else {
+          let length(k, m) = lz4.length(s, j + 2, end, 19);
+          if k <= i {
+            lz4.Run.run(b, to, 1)
+          } else if cap - 100 - to < m || m < 0 || 0x1000000000 < m || end < k {
+            lz4.Run.run(b, to, 2)
+          } else {
+            if 0 < m {
+              lz4.turn(s, end, cap, lz.copy(b, d, to, m), base, to + m, k)
+            } else {
+              lz4.Run.run(b, to, 1)
+            }
+          }
+        }
+      } else {
+        lz4.Run.run(b, to, 3)
+      }
+    } else {
+      let length(j, n) = if n < 15 {
+        lz4.Length.length(i + 1, n)
+      } else {
+        lz4.length(s, i + 1, end, 15)
+      };
+      if j <= i || end < j || n < 0 || end - j < n {
+        lz4.Run.run(b, at, 1)
+      } else if cap < at || cap - 100 - at < n || 0x1000000000 < n {
+        lz4.Run.run(b, at, 2)
+      } else {
+        let b = lz.bring(b, s, j, at, n);
+        let to = at + n;
+        let j = j + n;
+        if j == end {
+          lz4.Run.run(b, to, 0)
+        } else if j + 1 < end {
+          let d = s[j] + 256 * s[j + 1];
+          let length(k, m) = if short < 15 {
+            lz4.Length.length(j + 2, short + 4)
+          } else {
+            lz4.length(s, j + 2, end, 19)
+          };
+          if k <= i || end < k {
+            lz4.Run.run(b, to, 1)
+          } else if d <= 0 || to - base < d {
+            lz4.Run.run(b, to, 3)
+          } else {
+            if 0 < m && m <= cap - 100 - to && m <= 0x1000000000 {
+              lz4.turn(s, end, cap, lz.copy(b, d, to, m), base, to + m, k)
+            } else {
+              lz4.Run.run(b, to, 2)
+            }
+          }
+        } else {
+          lz4.Run.run(b, to, 1)
+        }
+      }
+    }
+  } else {
+    lz4.Run.run(b, at, 1)
+  }
+}
+
+// ----- Packing a block -----
+
+// `at` bytes are in `b`, or -1 if they did not fit.
+type lz4.Put(cap: i64) : Own { put(b: Bytes(cap), at: i64) }
+
+// What is left of a length after the 15 in the token.
+fn lz4.put_length(cap: i64, b: Bytes(cap), at: i64, n: i64) -> lz4.Put(cap)
+  where 0 <= at, 0 <= n decreases n {
+  if at < cap {
+    if n < 255 {
+      lz4.Put.put(Bytes.set(b, at, n), at + 1)
+    } else {
+      lz4.put_length(cap, Bytes.set(b, at, 255), at + 1, n - 255)
+    }
+  } else {
+    lz4.Put.put(b, -1)
+  }
+}
+
+// `n` bytes of `s` from `lit` on, and a copy of `m` + 4 bytes from `d` before; `d` 0: no copy.
+fn lz4.put(
+  cap: i64, b: Bytes(cap), at: i64, ref s: Str, lit: i64, n: i64, d: i64, m: i64
+) -> lz4.Put(cap)
+  where 0 <= lit, 0 <= n, n <= Str.len(s) - lit {
+  if n < 15 && m < 15 && 0 < d && 0 <= at && at <= cap - 40 && lit <= Str.len(s) - 16 && 0 <= m {
+    let b = Bytes.set(b, at, 16 * n + m);
+    let b = simd.u8x16.store(b, at + 1, simd.u8x16.load_str(s, lit));
+    let at = at + 1 + n;
+    let b = Bytes.set(Bytes.set(b, at, i64.and(d, 255)), at + 1, i64.and(i64.shr_u(d, 8), 255));
+    lz4.Put.put(b, at + 2)
+  } else if 0 <= at && at < cap && n <= 0x10000000 {
+    let token = (if n < 15 { n } else { 15 }) * 16 + (if m < 15 { m } else { 15 });
+    let b = Bytes.set(b, at, i64.and(token, 255));
+    let put(b, at) = if n < 15 {
+      lz4.Put.put(b, at + 1)
+    } else {
+      lz4.put_length(cap, b, at + 1, n - 15)
+    };
+    if 0 <= at && at <= cap - 60 - n {
+      let b = lz.bring(b, s, lit, at, n);
+      let at = at + n;
+      if d == 0 {
+        lz4.Put.put(b, at)
+      } else {
+        let b = Bytes.set(Bytes.set(b, at, i64.and(d, 255)), at + 1, i64.and(i64.shr_u(d, 8), 255));
+        if m < 15 { lz4.Put.put(b, at + 2) } else { lz4.put_length(cap, b, at + 2, m - 15) }
+      }
+    } else {
+      lz4.Put.put(b, -1)
+    }
+  } else {
+    lz4.Put.put(b, -1)
+  }
+}
+
+fn lz4.hash(x: i64) -> i64 { i64.and(i64.shr_u(i64.shl(x, 24) * -7046029254386353131, 51), 8191) }
+
+// How many bytes before `i` and `j` are the same, down to `lit`.
+fn lz4.back(ref s: Str, i: i64, j: i64, lit: i64) -> i64
+  where 0 <= lit, 0 <= j, j <= i, i <= Str.len(s) decreases j {
+  if lit < i && 0 < j {
+    if s[i - 1] == s[j - 1] { 1 + lz4.back(s, i - 1, j - 1, lit) } else { 0 }
+  } else {
+    0
+  }
+}
+
+type lz4.Scan(cap: i64) : Own { scan(t: I16s(8192), b: Bytes(cap), at: i64) }
+
+// Packs `s[lit .. end]`; `i`: the next place to look for a match. `t` has the last place with each hash of four bytes, modulo
+// 2^16; what it leads to is compared. `miss`: how many places had none, after 64 of them every second place is tried, and so on.
+// The last copy begins 12 bytes before the end or earlier, and the last 5 bytes are in none, as other programs expect.
+fn lz4.scan(
+  ref s: Str, end: i64, t: I16s(8192), cap: i64, b: Bytes(cap), at: i64, lit: i64, i: i64, miss: i64
+) -> lz4.Scan(cap)
+  where 0 <= lit, lit <= i, lit <= end, 0 <= miss, end <= Str.len(s),
+    end <= 0x1000000000000000 decreases end - i + 0x1000000 {
+  if i <= end - 12 && 0 <= at && miss < 0x10000000 {
+    let x = text.word(s, i);
+    let h = lz4.hash(x);
+    let d = i64.and(i - t[h] - 32768, 65535);
+    let t = I16s.set(t, h, i64.and(i, 65535) - 32768);
+    let y = if 0 < d && d <= i { i64.xor(x, text.word(s, i - d)) } else { 1 };
+    if i64.shl(y, 32) == 0 && 0 < d && d <= i {
+      // Most copies are short: the first word that differs says how short.
+      let n = if y == 0 || end - 13 < i {
+        text.common(s, i - d, s, i, end - 5 - i)
+      } else {
+        i64.shr_u(i64.ctz(y), 3)
+      };
+      let back = lz4.back(s, i, i - d, lit);
+      let to = i + n;
+      if 4 <= n && n <= end - 5 - i && 0 <= back && back <= i - lit {
+        let put(b, at) = lz4.put(cap, b, at, s, lit, i - back - lit, d, n + back - 4);
+        let t = if to <= end - 8 {
+          I16s.set(t, lz4.hash(text.word(s, to - 2)), i64.and(to - 2, 65535) - 32768)
+        } else {
+          t
+        };
+        lz4.scan(s, end, t, cap, b, at, to, to, 0)
+      } else {
+        lz4.scan(s, end, t, cap, b, at, lit, i + 1, miss + 1)
+      }
+    } else {
+      lz4.scan(s, end, t, cap, b, at, lit, i + 1 + i64.and(i64.shr_u(miss, 6), 65535), miss + 1)
+    }
+  } else {
+    let put(b, at) = lz4.put(cap, b, at, s, lit, end - lit, 0, 0);
+    lz4.Scan.scan(t, b, at)
+  }
+}
+
+// `s` as a block, which does not say how long it is.
+fn lz4.pack_block(ref s: Str) -> Str {
+  let n = Str.len(s);
+  let cap = if n <= 0x10000000 { n + i64.shr_u(n, 7) + 200 } else { 0 };
+  let scan(t, b, at) = lz4.scan(
+    s, if n <= 0x10000000 { n } else { 0 }, I16s.new(8192, 0), cap, Bytes.new(cap, 0), 0, 0, 0, 0
+  );
+  let _ = I16s.drop(t);
+  text.truncate(Bytes.to_str(b), at)
+}
+
+// What the block `s` stands for, if that has at most `most` bytes.
+fn lz4.unpack_block(ref s: Str, most: i64) -> stream.Unpacked(most) {
+  let n = Str.len(s);
+  // A byte stands for 255 at most.
+  let cap = if most <= 0 {
+    1000
+  } else if n <= 0x1000000000 && most <= 0x1000000000 {
+    if most < 256 * n { most + 1000 } else { 256 * n + 1000 }
+  } else {
+    1000
+  };
+  let run(b, at, why) = lz4.turn(s, n, cap, Bytes.new(cap, 0), 0, 0, 0);
+  let r = text.truncate(Bytes.to_str(b), at);
+  if why == 0 && Str.len(r) <= most with fits {
+    stream.Unpacked.ok(r)
+  } else {
+    let _ = Str.drop(r);
+    if why == 0 || why == 2 {
+      stream.Unpacked.too_long()
+    } else {
+      stream.Unpacked.bad(lz4.reason(why))
+    }
+  }
+}
+
+// ----- Frames -----
+//
+// A frame has a header, blocks with their lengths, a length of 0, and a sum. What comes out stays in a buffer as long as the next
+// block can copy from it, 64 kB.
+
+// What the header says: `max`, how long a block is at most; `total`: how much there is, or -1.
+type lz4.Head { head(linked: Bool, block_sum: Bool, sum: Bool, max: i64, total: i64) }
+
+// `phase`: 0 in front of a frame, 1 in front of a block, 2 behind the last one, 3 in something to skip, of which `left` bytes are to
+// come. `size`: what came out of this frame; `any`: whether there was a frame.
+type lz4.In : Own {
+  in(
+    input: Str, i: i64, ended: Bool, phase: i64, left: i64, any: Bool, h: lz4.Head, x: checksum.Xx,
+    size: i64, cap: i64, b: Bytes(cap), at: i64
+  ),
+}
+
+// `input` from `start` on is to be packed; `phase`: 0 before the header, 1 after it, 2 behind the end.
+type lz4.Out : Own {
+  out(input: Str, start: i64, ended: Bool, phase: i64, t: I16s(8192), x: checksum.Xx),
+}
+
+type lz4.Stream : Own { unpacks(x: lz4.In), packs(x: lz4.Out) }
+
+fn lz4.unpacking() -> lz4.Stream {
+  lz4.Stream.unpacks(
+    lz4.In.in(
+      "", 0, false, 0, 0, false, lz4.Head.head(false, false, false, 0, -1), checksum.xxh32_start(0),
+      0, 0, Bytes.new(0, 0), 0
+    ),
+  )
+}
+
+fn lz4.packing() -> lz4.Stream {
+  lz4.Stream.packs(lz4.Out.out("", 0, false, 0, I16s.new(8192, 0), checksum.xxh32_start(0)))
+}
+
+fn lz4.free_in(x: lz4.In) -> Unit {
+  let in(input, _, _, _, _, _, _, x, _, cap, b, _) = x;
+  let _ = Str.drop(input);
+  let _ = checksum.drop(x);
+  Bytes.drop(b)
+}
+
+fn lz4.free_out(x: lz4.Out) -> Unit {
+  let out(input, _, _, _, t, x) = x;
+  let _ = Str.drop(input);
+  let _ = I16s.drop(t);
+  checksum.drop(x)
+}
+
+fn lz4.free(u: lz4.Stream) -> Unit {
+  match u {
+    unpacks(x) => lz4.free_in(x),
+    packs(x) => lz4.free_out(x),
+  }
+}
+
+fn lz4.feed(u: lz4.Stream, s: Str) -> lz4.Stream {
+  match u {
+    unpacks(x) => {
+      let in(input, i, ended, phase, left, any, h, x, size, cap, b, at) = x;
+      let input = stream.behind(input, i, s);
+      lz4.Stream.unpacks(lz4.In.in(input, 0, ended, phase, left, any, h, x, size, cap, b, at))
+    },
+    packs(x) => {
+      let out(input, start, ended, phase, t, x) = x;
+      lz4.Stream.packs(lz4.Out.out(stream.behind(input, 0, s), start, ended, phase, t, x))
+    },
+  }
+}
+
+fn lz4.end(u: lz4.Stream) -> lz4.Stream {
+  match u {
+    unpacks(x) => {
+      let in(input, i, _, phase, left, any, h, x, size, cap, b, at) = x;
+      lz4.Stream.unpacks(lz4.In.in(input, i, true, phase, left, any, h, x, size, cap, b, at))
+    },
+    packs(x) => {
+      let out(input, start, _, phase, t, x) = x;
+      lz4.Stream.packs(lz4.Out.out(input, start, true, phase, t, x))
+    },
+  }
+}
+
+type lz4.Turned : Own { again(x: lz4.In), gives(r: stream.Step(lz4.Stream)) }
+
+fn lz4.wrong(x: lz4.In, why: i64) -> lz4.Turned {
+  let _ = lz4.free_in(x);
+  lz4.Turned.gives(stream.Step.bad(lz4.reason(why)))
+}
+
+fn lz4.lacks(x: lz4.In) -> lz4.Turned {
+  if x.ended { lz4.wrong(x, 1) } else { lz4.Turned.gives(stream.Step.wants(lz4.Stream.unpacks(x))) }
+}
+
+// The number in the four bytes from `i` on, the lowest first; zeros behind the end.
+fn lz4.four(ref s: Str, i: i64) -> i64 {
+  text.byte_at(s, i) + 256 * text.byte_at(s, i + 1) + 65536 * text.byte_at(s, i + 2)
+    + 16777216 * text.byte_at(s, i + 3)
+}
+
+fn lz4.at_frame(x: lz4.In) -> lz4.Turned {
+  let in(input, i, ended, phase, left, any, h, x, size, cap, b, at) = x;
+  let have = Str.len(input) - i;
+  let magic = lz4.four(input, i);
+  let flags = text.byte_at(input, i + 4);
+  let sizes = text.byte_at(input, i + 5);
+  let n = 7 + (if i64.and(flags, 8) != 0 { 8 } else { 0 });
+  if have <= 0 && ended && any {
+    let _ = lz4.free_in(lz4.In.in(input, i, ended, phase, left, any, h, x, size, cap, b, at));
+    lz4.Turned.gives(stream.Step.done())
+  } else if have < 4 || (have < n && magic == 0x184d2204) || have < 8 {
+    lz4.lacks(lz4.In.in(input, i, ended, phase, left, any, h, x, size, cap, b, at))
+  } else if i64.shr_u(magic, 4) == 0x184d2a5 {
+    let left = lz4.four(input, i + 4);
+    lz4.Turned.again(lz4.In.in(input, i + 8, ended, 3, left, true, h, x, size, cap, b, at))
+  } else if magic != 0x184d2204 || i64.shr_u(flags, 6) != 1 || i64.and(flags, 2) != 0
+    || i64.and(sizes, 143) != 0 || sizes < 64 {
+    lz4.wrong(lz4.In.in(input, i, ended, phase, left, any, h, x, size, cap, b, at), 4)
+  } else if i64.and(flags, 1) != 0 {
+    lz4.wrong(lz4.In.in(input, i, ended, phase, left, any, h, x, size, cap, b, at), 7)
+  } else {
+    let sum = checksum.xxh32_end(
+      checksum.xxh32_add(checksum.xxh32_start(0), input, i + 4, i + n - 1)
+    );
+    if i64.and(i64.shr_u(sum, 8), 255) != text.byte_at(input, i + n - 1) {
+      lz4.wrong(lz4.In.in(input, i, ended, phase, left, any, h, x, size, cap, b, at), 5)
+    } else {
+      // 64 kB, 256 kB, 1 MB or 4 MB.
+      let max = i64.shl(1, 8 + 2 * i64.shr_u(sizes, 4));
+      let total = if n == 7 {
+        -1
+      } else {
+        lz4.four(input, i + 6) + i64.shl(lz4.four(input, i + 10), 32)
+      };
+      let head = lz4.Head.head(
+        i64.and(flags, 32) == 0, i64.and(flags, 16) != 0, i64.and(flags, 4) != 0, max, total
+      );
+      let _ = checksum.drop(x);
+      let x = checksum.xxh32_start(0);
+      // Room for a block behind 64 kB, and as much again as blocks of 64 kB, so that not every one has to be moved.
+      let want = i64.and(max, 0x7fffff) + 262144;
+      if n != 7 && total < 0 {
+        // More than anything has, and -1 would say that there is no length.
+        lz4.wrong(lz4.In.in(input, i, ended, phase, left, any, head, x, size, cap, b, at), 6)
+      } else if cap < want {
+        let _ = Bytes.drop(b);
+        lz4.Turned.again(
+          lz4.In.in(input, i + n, ended, 1, 0, true, head, x, 0, want, Bytes.new(want, 0), 0)
+        )
+      } else {
+        lz4.Turned.again(lz4.In.in(input, i + n, ended, 1, 0, true, head, x, 0, cap, b, 0))
+      }
+    }
+  }
+}
+
+fn lz4.at_block(x: lz4.In) -> lz4.Turned {
+  let in(input, i, ended, phase, left, any, h, x, size, cap, b, at) = x;
+  let head(linked, block_sum, _, max, _) = h;
+  let have = Str.len(input) - i;
+  let word = lz4.four(input, i);
+  let n = i64.and(word, 0x7fffffff);
+  let whole = n + 4 + (if block_sum { 4 } else { 0 });
+  if have < 4 {
+    lz4.lacks(lz4.In.in(input, i, ended, phase, left, any, h, x, size, cap, b, at))
+  } else if word == 0 {
+    lz4.Turned.again(lz4.In.in(input, i + 4, ended, 2, 0, any, h, x, size, cap, b, at))
+  } else if max < n || n == 0 {
+    lz4.wrong(lz4.In.in(input, i, ended, phase, left, any, h, x, size, cap, b, at), 2)
+  } else if have < whole {
+    lz4.lacks(lz4.In.in(input, i, ended, phase, left, any, h, x, size, cap, b, at))
+  } else if block_sum
+    && checksum.xxh32_end(checksum.xxh32_add(checksum.xxh32_start(0), input, i + 4, i + 4 + n))
+      != lz4.four(input, i + 4 + n) {
+    lz4.wrong(lz4.In.in(input, i, ended, phase, left, any, h, x, size, cap, b, at), 5)
+  } else {
+    // The last 64 kB go to the front if there might not be room.
+    let far = 65536 < at && at <= cap - 16 && cap - 1000 - max < at;
+    let b = if far { lz.to_front(b, at - 65536, 0, 65536) } else { b };
+    let at = if far { 65536 } else { at };
+    let base = if linked { 0 } else { at };
+    if 0 <= i && 0 <= at && i + 4 + n <= Str.len(input) && at <= cap - 60 - n && n <= 0x7fffff {
+      let run(b, to, why) = if word == n {
+        lz4.turn(input, i + 4 + n, cap, b, base, at, i + 4)
+      } else {
+        lz4.Run.run(lz.bring(b, input, i + 4, at, n), at + n, 0)
+      };
+      if why != 0 || max < to - at {
+        lz4.wrong(
+          lz4.In.in(input, i, ended, phase, left, any, h, x, size, cap, b, at),
+          if why == 0 { 2 } else { why }
+        )
+      } else if at < to && to <= cap {
+        let piece = text.append_bytes("", cap, b, at, to - at);
+        let x = if h.sum { checksum.xxh32_add(x, piece, 0, to - at) } else { x };
+        let size = size + to - at;
+        let x = lz4.In.in(input, i + whole, ended, phase, left, any, h, x, size, cap, b, to);
+        lz4.Turned.gives(stream.Step.some(lz4.Stream.unpacks(x), piece))
+      } else {
+        lz4.Turned.again(
+          lz4.In.in(input, i + whole, ended, phase, left, any, h, x, size, cap, b, at)
+        )
+      }
+    } else {
+      lz4.wrong(lz4.In.in(input, i, ended, phase, left, any, h, x, size, cap, b, at), 2)
+    }
+  }
+}
+
+// Behind the last block of a frame.
+fn lz4.at_end(x: lz4.In) -> lz4.Turned {
+  let in(input, i, ended, phase, left, any, h, x, size, cap, b, at) = x;
+  let head(_, _, sum, _, total) = h;
+  if sum && Str.len(input) - i < 4 {
+    lz4.lacks(lz4.In.in(input, i, ended, phase, left, any, h, x, size, cap, b, at))
+  } else {
+    let is = checksum.xxh32_end(x);
+    let good = !sum || is == lz4.four(input, i);
+    let i = if sum { i + 4 } else { i };
+    let x = lz4.In.in(input, i, ended, 0, 0, any, h, checksum.xxh32_start(0), 0, cap, b, 0);
+    if good && (total == -1 || total == size) {
+      lz4.Turned.again(x)
+    } else {
+      lz4.wrong(x, if good { 6 } else { 5 })
+    }
+  }
+}
+
+fn lz4.skipping(x: lz4.In) -> lz4.Turned {
+  let in(input, i, ended, phase, left, any, h, x, size, cap, b, at) = x;
+  let have = Str.len(input) - i;
+  if left <= have {
+    lz4.Turned.again(lz4.In.in(input, i + left, ended, 0, 0, any, h, x, size, cap, b, at))
+  } else {
+    lz4.lacks(lz4.In.in(input, i + have, ended, phase, left - have, any, h, x, size, cap, b, at))
+  }
+}
+
+// Every turn uses up a byte or changes the phase, so `turns` does not run out.
+fn lz4.next_in(x: lz4.In, turns: i64) -> stream.Step(lz4.Stream) decreases turns {
+  let phase = x.phase;
+  let turned = if phase == 0 {
+    lz4.at_frame(x)
+  } else if phase == 1 {
+    lz4.at_block(x)
+  } else {
+    if phase == 2 { lz4.at_end(x) } else { lz4.skipping(x) }
+  };
+  match turned {
+    gives(r) => r,
+    again(x) => if 0 < turns {
+      lz4.next_in(x, turns - 1)
+    } else {
+      let _ = lz4.free_in(x);
+      stream.Step.bad(lz4.reason(4))
+    },
+  }
+}
+
+fn lz4.push_four(out: Str, x: i64) -> Str {
+  text.push_byte(
+    text.push_byte(text.push_byte(text.push_byte(out, x), i64.shr_u(x, 8)), i64.shr_u(x, 16)),
+    i64.shr_u(x, 24)
+  )
+}
+
+// Packs a block of 256 kB, or the last ones. Blocks copy from those before, up to 64 kB back.
+fn lz4.next_out(x: lz4.Out) -> stream.Step(lz4.Stream) {
+  let out(input, start, ended, phase, t, x) = x;
+  let left = Str.len(input) - start;
+  let n = if left < 262144 { left } else { 262144 };
+  if phase == 2 {
+    let _ = lz4.free_out(lz4.Out.out(input, start, ended, phase, t, x));
+    stream.Step.done()
+  } else if (ended || 262144 <= left) && 0 <= start && 0 <= n
+    && Str.len(input) <= 0x1000000000000000 {
+    let head = if phase == 0 { "\x04\x22\x4d\x18\x44\x50" } else { "" };
+    let head = if phase == 0 {
+      text.push_byte(head, i64.shr_u(checksum.xxh32("\x44\x50", 0), 8))
+    } else {
+      head
+    };
+    if n == 0 {
+      let sum = checksum.xxh32_end(x);
+      let piece = lz4.push_four(lz4.push_four(head, 0), sum);
+      stream.Step.some(
+        lz4.Stream.packs(lz4.Out.out(input, start, ended, 2, t, checksum.xxh32_start(0))), piece
+      )
+    } else {
+      let end = start + n;
+      let scan(t, b, at) = lz4.scan(
+        input, end, t, n + 100, Bytes.new(n + 100, 0), 0, start, start, 0
+      );
+      let good = 0 < at && at < n;
+      let head = lz4.push_four(head, if good { at } else { n + 0x80000000 });
+      let piece = if good && at <= n + 100 {
+        text.append_bytes(head, n + 100, b, 0, at)
+      } else {
+        text.append_range(head, input, start, end)
+      };
+      let _ = Bytes.drop(b);
+      let x = checksum.xxh32_add(x, input, start, end);
+      // Places are kept modulo 2^16, so a multiple of that goes away; 64 kB stay.
+      let away = if end < 65536 { 0 } else { i64.and(end - 65536, -65536) };
+      stream.Step.some(
+        lz4.Stream.packs(lz4.Out.out(stream.behind(input, away, ""), end - away, ended, 1, t, x)),
+        piece
+      )
+    }
+  } else {
+    stream.Step.wants(lz4.Stream.packs(lz4.Out.out(input, start, ended, phase, t, x)))
+  }
+}
+
+fn lz4.next(u: lz4.Stream) -> stream.Step(lz4.Stream) {
+  match u {
+    unpacks(x) => {
+      let turns = Str.len(x.input) + 8;
+      lz4.next_in(x, turns)
+    },
+    packs(x) => lz4.next_out(x),
+  }
+}
+
+// `s` as a file that `lz4` reads.
+fn lz4.compress(ref s: Str) -> Str {
+  stream.all(lz4.packing(), s, lz4.feed, lz4.end, lz4.next, lz4.free)
+}
+
+// What the frames in `s` have, if that is at most `most` bytes.
+fn lz4.decompress(ref s: Str, most: i64) -> stream.Unpacked(most) {
+  stream.whole(lz4.unpacking(), s, most, lz4.feed, lz4.end, lz4.next, lz4.free)
+}
+
+proc lz4.pack_file(ref from: io.Handle, ref to: io.Handle) -> stream.Moved {
+  stream.through(lz4.packing(), from, to, lz4.feed, lz4.end, lz4.next, lz4.free)
+}
+
+proc lz4.unpack_file(ref from: io.Handle, ref to: io.Handle) -> stream.Moved {
+  stream.through(lz4.unpacking(), from, to, lz4.feed, lz4.end, lz4.next, lz4.free)
+}

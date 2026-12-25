@@ -1,0 +1,42 @@
+import "streams.vow";
+import "std/lz4.vow";
+import "std/snappy.vow";
+
+// `lu`, `lp`, `lU`, `lP`: LZ4, a block unpacked and packed, frames unpacked and packed; `ls` and `lS` the streams of frames, fed in
+// pieces of `b` bytes. The same with `s` for Snappy.
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let n = streams.number(b);
+  let how = text.byte_at(op, 1);
+  let r = if text.byte_at(op, 0) == 'l' {
+    if how == 'u' {
+      streams.shown(n, lz4.unpack_block(a, n))
+    } else if how == 'p' {
+      streams.hex(lz4.pack_block(a))
+    } else if how == 'U' {
+      streams.shown(n, lz4.decompress(a, n))
+    } else if how == 'P' {
+      streams.hex(lz4.compress(a))
+    } else if how == 's' {
+      streams.through(lz4.unpacking(), a, n, lz4.feed, lz4.end, lz4.next, lz4.free)
+    } else {
+      streams.through(lz4.packing(), a, n, lz4.feed, lz4.end, lz4.next, lz4.free)
+    }
+  } else if how == 'u' {
+    streams.shown(n, snappy.unpack_block(a, n))
+  } else if how == 'p' {
+    streams.hex(snappy.pack_block(a))
+  } else if how == 'U' {
+    streams.shown(n, snappy.decompress(a, n))
+  } else if how == 'P' {
+    streams.hex(snappy.compress(a))
+  } else if how == 's' {
+    streams.through(snappy.unpacking(), a, n, snappy.feed, snappy.end, snappy.next, snappy.free)
+  } else {
+    streams.through(snappy.packing(), a, n, snappy.feed, snappy.end, snappy.next, snappy.free)
+  };
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

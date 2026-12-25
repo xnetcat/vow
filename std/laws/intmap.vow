@@ -1,0 +1,533 @@
+// A key that is put into a map of `std/intmap.vow` is found with its value until it is taken out, and no
+// change of one key changes another. `import "std/laws/intmap.vow";`. `std/laws/map.vow` has the same laws
+// for the other map.
+//
+// `intmap.Right(m)` says that `m` was made by the library: `intmap.new_right` gives it for a new map and
+// `intmap.set_right` for one after a `set`. With it, `intmap.get_set` and `intmap.get_set_other` say what
+// `get` finds after a `set`. For any change there are two types:
+//
+// - `intmap.Put(m, key, value, u)`, "`u` is `m` with `value` at `key`", which `intmap.set_put`,
+//   `intmap.update_put`, `intmap.insert_fresh` and `intmap.insert_replaced` give;
+// - `intmap.Cut(m, key, u)`, "`u` is `m` without `key`", from `intmap.remove_missing` and
+//   `intmap.remove_removed`.
+//
+// `intmap.put_right`, `get_put`, `look_put`, `has_put` and `len_put` say what follows from the first, and
+// the same names with `cut` what follows from the second; `.._other` is about the other keys. All
+// arguments are ghosts: a proof costs nothing at run time.
+//
+// A map has room for 3221225472 keys, so what adds one asks for fewer than that before it. Not proved
+// is `intmap.change`.
+
+import "std/intmap.vow";
+import "std/laws/table.vow";
+import "std/option.vow";
+import "std/table.vow";
+import "std/vec.vow";
+
+// What is true of every map that these functions make: the search for a key that is there finds it,
+// no key is there twice, and the table has room.
+type intmap.Right(V: Own, m: intmap.Map(V)) {
+  right(ghost is: table.Right(i64, table.mix, table.same, m.keys, m.index)),
+}
+
+// `u` is what a change of the value at `key` to `value` makes of `m`.
+type intmap.Put(V: Own, m: intmap.Map(V), key: i64, value: V, u: intmap.Map(V)) {
+  put(
+    ghost had: table.Right(i64, table.mix, table.same, m.keys, m.index),
+    ghost is: table.Set(i64, V, table.mix, table.same, m, key, value, u)
+  ),
+}
+
+fn intmap.keys() -> table.Keys(i64, table.mix, table.same) {
+  table.Keys.keys(
+    i64, table.mix, table.same,
+    fn(ghost a, ghost b, ghost is) => eq.cong(i64, i64, table.mix, a, b, auto),
+    fn(ghost a, ghost b, ghost is) => auto,
+    fn(ghost a, ghost b, ghost c, ghost ab, ghost bc) => auto
+  )
+}
+
+fn intmap.same_key(ghost k: i64) -> table.same(table.id(k), k) { auto }
+
+// ----- A new map -----
+
+fn intmap.new_right(ghost V: Own) -> intmap.Right(V, intmap.new(V)) {
+  intmap.Right.right(V, intmap.new(V), table.new_right(i64, table.mix, table.same))
+}
+
+fn intmap.look_new(
+  ghost V: Own, ghost A: Type, ghost key: i64, ghost other: A, ghost f: (ref value: V) -> A
+) -> Eq(A, intmap.look(V, A, intmap.new(V), key, other, f), other) {
+  ghost let is: Eq(A, intmap.look(V, A, intmap.new(V), key, other, f), other) = table.look_lacking(
+    i64, V, A, table.mix, table.same, intmap.new(V), key,
+    table.Lacks.lacks(
+      i64, V, table.same, intmap.new(V), key, fn(ghost i, ghost lo, ghost hi) => auto
+    ),
+    other, f
+  );
+  eq.trans(A, intmap.look(V, A, intmap.new(V), key, other, f), other, other, is, refl(A, other))
+}
+
+fn intmap.get_new(ghost V: Type, ghost key: i64, ghost other: V) -> Eq(
+  V, intmap.get(V, intmap.new(V), key, other), other
+) {
+  ghost let is: Eq(V, intmap.get(V, intmap.new(V), key, other), other) = intmap.look_new(
+    V, V, key, other, fn(x: V) => x
+  );
+  eq.trans(V, intmap.get(V, intmap.new(V), key, other), other, other, is, refl(V, other))
+}
+
+fn intmap.has_new(ghost V: Own, ghost key: i64) -> Eq(
+  Bool, intmap.has(V, intmap.new(V), key), false
+) {
+  ghost let is: Eq(Bool, intmap.has(V, intmap.new(V), key), false) = table.has_none(
+    i64, V, table.same, intmap.new(V), key,
+    table.Lacks.lacks(
+      i64, V, table.same, intmap.new(V), key, fn(ghost i, ghost lo, ghost hi) => auto
+    ),
+    table.slot_of(i64, table.same, intmap.new(V).keys, intmap.new(V).index, key, table.mix(key))
+  );
+  eq.trans(Bool, intmap.has(V, intmap.new(V), key), false, false, is, refl(Bool, false))
+}
+
+// ----- What changes a map -----
+
+fn intmap.set_put(
+  ghost V: Type, ghost m: intmap.Map(V), ghost right: intmap.Right(V, m), ghost key: i64,
+  ghost value: V
+) -> intmap.Put(V, m, key, value, intmap.set(V, m, key, value))
+  where room: intmap.len(V, m) < 3221225472 {
+  intmap.Put.put(
+    V, m, key, value, intmap.set(V, m, key, value), right.is,
+    table.set_is(
+      i64, V, table.mix, table.same, table.id, m, key, value, intmap.keys(), intmap.same_key,
+      right.is, room
+    ),
+  )
+}
+
+// `update` puts what `f` makes of the value that `get` finds.
+fn intmap.update_set(
+  ghost V: Type, ghost m: intmap.Map(V), ghost key: i64, ghost start: V, ghost f: (value: V) -> V
+) -> Eq(
+  intmap.Map(V), intmap.update(V, m, key, start, f),
+  intmap.set(V, m, key, f(intmap.get(V, m, key, start)))
+) {
+  ghost let is: Eq(
+    intmap.Map(V), intmap.update(V, m, key, start, f),
+    intmap.set(V, m, key, f(intmap.get(V, m, key, start)))
+  ) = table.update_is(i64, V, table.mix, table.same, table.id, m, key, start, f);
+  eq.trans(
+    intmap.Map(V), intmap.update(V, m, key, start, f),
+    intmap.set(V, m, key, f(intmap.get(V, m, key, start))),
+    intmap.set(V, m, key, f(intmap.get(V, m, key, start))), is,
+    refl(intmap.Map(V), intmap.set(V, m, key, f(intmap.get(V, m, key, start))))
+  )
+}
+
+fn intmap.update_put(
+  ghost V: Type, ghost m: intmap.Map(V), ghost right: intmap.Right(V, m), ghost key: i64,
+  ghost start: V, ghost f: (value: V) -> V
+) -> intmap.Put(V, m, key, f(intmap.get(V, m, key, start)), intmap.update(V, m, key, start, f))
+  where room: intmap.len(V, m) < 3221225472 {
+  intmap.Put.put(
+    V, m, key, f(intmap.get(V, m, key, start)), intmap.update(V, m, key, start, f), right.is,
+    Eq.elim(
+      intmap.Map(V), intmap.set(V, m, key, f(intmap.get(V, m, key, start))),
+      intmap.update(V, m, key, start, f),
+      fn(
+        ghost u: intmap.Map(V),
+        ghost _: Eq(intmap.Map(V), intmap.set(V, m, key, f(intmap.get(V, m, key, start))), u)
+      ) => table.Set(i64, V, table.mix, table.same, m, key, f(intmap.get(V, m, key, start)), u),
+      eq.sym(
+        intmap.Map(V), intmap.update(V, m, key, start, f),
+        intmap.set(V, m, key, f(intmap.get(V, m, key, start))),
+        intmap.update_set(V, m, key, start, f)
+      ),
+      intmap.set_put(V, m, right, key, f(intmap.get(V, m, key, start)), room).is
+    ),
+  )
+}
+
+// `insert` gives the map in one of two ways: `match intmap.insert(m, key, value) with is { .. }` has the
+// equation that these two ask for.
+fn intmap.insert_as(
+  ghost V: Own, ghost m: intmap.Map(V), ghost key: i64, ghost value: V,
+  ghost r: table.Inserted(i64, V), ghost right: intmap.Right(V, m),
+  ghost is: Eq(table.Inserted(i64, V), intmap.insert(V, m, key, value), r)
+) -> intmap.Put(
+  V, m, key, value, match r {
+    fresh(t) => t,
+    replaced(t, old) => t,
+  },
+)
+  where room: intmap.len(V, m) < 3221225472 {
+  intmap.Put.put(
+    V, m, key, value, match r {
+      fresh(t) => t,
+      replaced(t, old) => t,
+    },
+    right.is, Eq.elim(
+      table.Inserted(i64, V), intmap.insert(V, m, key, value), r, fn(
+        ghost r: table.Inserted(i64, V),
+        ghost _: Eq(table.Inserted(i64, V), intmap.insert(V, m, key, value), r)
+      ) => table.Set(
+        i64, V, table.mix, table.same, m, key, value, match r {
+          fresh(t) => t,
+          replaced(t, old) => t,
+        },
+      ),
+      is,
+      (
+        match table.insert_is(
+          i64, V, table.mix, table.same, table.done, m, key, value, intmap.keys(),
+          intmap.same_key(key), right.is, room
+        ) { proof(is) => is }
+      ),
+    ),
+  )
+}
+
+fn intmap.insert_fresh(
+  ghost V: Own, ghost m: intmap.Map(V), ghost right: intmap.Right(V, m), ghost key: i64,
+  ghost value: V, ghost t: intmap.Map(V),
+  ghost is: Eq(
+    table.Inserted(i64, V), intmap.insert(V, m, key, value), table.Inserted.fresh(i64, V, t)
+  ),
+) -> intmap.Put(V, m, key, value, t)
+  where room: intmap.len(V, m) < 3221225472 {
+  intmap.insert_as(V, m, key, value, table.Inserted.fresh(i64, V, t), right, is, room)
+}
+
+fn intmap.insert_replaced(
+  ghost V: Own, ghost m: intmap.Map(V), ghost right: intmap.Right(V, m), ghost key: i64,
+  ghost value: V, ghost t: intmap.Map(V), ghost old: V,
+  ghost is: Eq(
+    table.Inserted(i64, V), intmap.insert(V, m, key, value), table.Inserted.replaced(i64, V, t, old)
+  ),
+) -> intmap.Put(V, m, key, value, t)
+  where room: intmap.len(V, m) < 3221225472 {
+  intmap.insert_as(V, m, key, value, table.Inserted.replaced(i64, V, t, old), right, is, room)
+}
+
+// ----- What a changed map has -----
+
+fn intmap.put_right(
+  ghost V: Own, ghost m: intmap.Map(V), ghost key: i64, ghost value: V, ghost u: intmap.Map(V),
+  ghost put: intmap.Put(V, m, key, value, u)
+) -> intmap.Right(V, u) {
+  intmap.Right.right(V, u, (match put.is { set(changed, right) => right }))
+}
+
+// The key has the new value, and every other key what it had.
+fn intmap.look_put(
+  ghost V: Own, ghost A: Type, ghost m: intmap.Map(V), ghost key: i64, ghost value: V,
+  ghost u: intmap.Map(V), ghost put: intmap.Put(V, m, key, value, u), ghost other: A,
+  ghost f: (ref value: V) -> A
+) -> Eq(A, intmap.look(V, A, u, key, other, f), f(value)) {
+  ghost let is: Eq(A, intmap.look(V, A, u, key, other, f), f(value)) = table.look_same(
+    i64, V, A, table.mix, table.same, m, key, value, u, intmap.keys(), put.is, other, f
+  );
+  eq.trans(A, intmap.look(V, A, u, key, other, f), f(value), f(value), is, refl(A, f(value)))
+}
+
+fn intmap.look_put_other(
+  ghost V: Own, ghost A: Type, ghost m: intmap.Map(V), ghost key: i64, ghost value: V,
+  ghost u: intmap.Map(V), ghost put: intmap.Put(V, m, key, value, u), ghost key2: i64,
+  ghost other: A, ghost f: (ref value: V) -> A
+) -> Eq(A, intmap.look(V, A, u, key2, other, f), intmap.look(V, A, m, key2, other, f))
+  where ne: key != key2 {
+  ghost let is: Eq(
+    A, intmap.look(V, A, u, key2, other, f), intmap.look(V, A, m, key2, other, f)
+  ) = table.look_other(
+    i64, V, A, table.mix, table.same, m, key, value, u, intmap.keys(), put.had, put.is, key2, auto,
+    other, f
+  );
+  eq.trans(
+    A, intmap.look(V, A, u, key2, other, f), intmap.look(V, A, m, key2, other, f),
+    intmap.look(V, A, m, key2, other, f), is, refl(A, intmap.look(V, A, m, key2, other, f))
+  )
+}
+
+fn intmap.get_put(
+  ghost V: Type, ghost m: intmap.Map(V), ghost key: i64, ghost value: V, ghost u: intmap.Map(V),
+  ghost put: intmap.Put(V, m, key, value, u), ghost other: V
+) -> Eq(V, intmap.get(V, u, key, other), value) {
+  ghost let is: Eq(V, intmap.get(V, u, key, other), value) = intmap.look_put(
+    V, V, m, key, value, u, put, other, fn(x: V) => x
+  );
+  eq.trans(V, intmap.get(V, u, key, other), value, value, is, refl(V, value))
+}
+
+fn intmap.get_put_other(
+  ghost V: Type, ghost m: intmap.Map(V), ghost key: i64, ghost value: V, ghost u: intmap.Map(V),
+  ghost put: intmap.Put(V, m, key, value, u), ghost key2: i64, ghost other: V
+) -> Eq(V, intmap.get(V, u, key2, other), intmap.get(V, m, key2, other))
+  where ne: key != key2 {
+  ghost let is: Eq(
+    V, intmap.get(V, u, key2, other), intmap.get(V, m, key2, other)
+  ) = intmap.look_put_other(V, V, m, key, value, u, put, key2, other, fn(x: V) => x, ne);
+  eq.trans(
+    V, intmap.get(V, u, key2, other), intmap.get(V, m, key2, other), intmap.get(V, m, key2, other),
+    is, refl(V, intmap.get(V, m, key2, other))
+  )
+}
+
+fn intmap.has_put(
+  ghost V: Own, ghost m: intmap.Map(V), ghost key: i64, ghost value: V, ghost u: intmap.Map(V),
+  ghost put: intmap.Put(V, m, key, value, u)
+) -> intmap.has(V, u, key) {
+  ghost let is: intmap.has(V, u, key) = table.has_same(
+    i64, V, table.mix, table.same, m, key, value, u, intmap.keys(), put.is
+  );
+  eq.trans(Bool, intmap.has(V, u, key), true, true, is, refl(Bool, true))
+}
+
+fn intmap.has_put_other(
+  ghost V: Own, ghost m: intmap.Map(V), ghost key: i64, ghost value: V, ghost u: intmap.Map(V),
+  ghost put: intmap.Put(V, m, key, value, u), ghost key2: i64
+) -> Eq(Bool, intmap.has(V, u, key2), intmap.has(V, m, key2))
+  where ne: key != key2 {
+  ghost let is: Eq(Bool, intmap.has(V, u, key2), intmap.has(V, m, key2)) = table.has_other(
+    i64, V, table.mix, table.same, m, key, value, u, intmap.keys(), put.had, put.is, key2
+  );
+  eq.trans(
+    Bool, intmap.has(V, u, key2), intmap.has(V, m, key2), intmap.has(V, m, key2), is,
+    refl(Bool, intmap.has(V, m, key2))
+  )
+}
+
+// How many keys there are.
+fn intmap.len_put(
+  ghost V: Own, ghost m: intmap.Map(V), ghost key: i64, ghost value: V, ghost u: intmap.Map(V),
+  ghost put: intmap.Put(V, m, key, value, u)
+) -> intmap.len(V, u)
+  == (if intmap.has(V, m, key) { intmap.len(V, m) } else { intmap.len(V, m) + 1 }) {
+  ghost let is: intmap.len(V, u)
+    == (
+      if intmap.has(V, m, key) { intmap.len(V, m) } else { intmap.len(V, m) + 1 }
+    ) = table.changed_len(
+      i64, V, table.mix, table.same, m, key, value, u, intmap.keys(), put.had,
+      (match put.is { set(changed, right) => changed })
+    );
+  eq.trans(
+    Bool,
+    intmap.len(V, u)
+      == (if intmap.has(V, m, key) { intmap.len(V, m) } else { intmap.len(V, m) + 1 }),
+    true, true, is, refl(Bool, true)
+  )
+}
+
+// The same for `set`, in one step.
+fn intmap.set_right(
+  ghost V: Type, ghost m: intmap.Map(V), ghost right: intmap.Right(V, m), ghost key: i64,
+  ghost value: V
+) -> intmap.Right(V, intmap.set(V, m, key, value))
+  where room: intmap.len(V, m) < 3221225472 {
+  intmap.put_right(
+    V, m, key, value, intmap.set(V, m, key, value), intmap.set_put(V, m, right, key, value, room)
+  )
+}
+
+fn intmap.get_set(
+  ghost V: Type, ghost m: intmap.Map(V), ghost right: intmap.Right(V, m), ghost key: i64,
+  ghost value: V, ghost other: V
+) -> Eq(V, intmap.get(V, intmap.set(V, m, key, value), key, other), value)
+  where room: intmap.len(V, m) < 3221225472 {
+  ghost let is: Eq(
+    V, intmap.get(V, intmap.set(V, m, key, value), key, other), value
+  ) = intmap.get_put(
+    V, m, key, value, intmap.set(V, m, key, value), intmap.set_put(V, m, right, key, value, room),
+    other
+  );
+  eq.trans(
+    V, intmap.get(V, intmap.set(V, m, key, value), key, other), value, value, is, refl(V, value)
+  )
+}
+
+fn intmap.get_set_other(
+  ghost V: Type, ghost m: intmap.Map(V), ghost right: intmap.Right(V, m), ghost key: i64,
+  ghost value: V, ghost key2: i64, ghost other: V
+) -> Eq(V, intmap.get(V, intmap.set(V, m, key, value), key2, other), intmap.get(V, m, key2, other))
+  where room: intmap.len(V, m) < 3221225472, ne: key != key2 {
+  ghost let is: Eq(
+    V, intmap.get(V, intmap.set(V, m, key, value), key2, other), intmap.get(V, m, key2, other)
+  ) = intmap.get_put_other(
+    V, m, key, value, intmap.set(V, m, key, value), intmap.set_put(V, m, right, key, value, room),
+    key2, other, ne
+  );
+  eq.trans(
+    V, intmap.get(V, intmap.set(V, m, key, value), key2, other), intmap.get(V, m, key2, other),
+    intmap.get(V, m, key2, other), is, refl(V, intmap.get(V, m, key2, other))
+  )
+}
+
+// ----- Taking a key out -----
+
+// `u` is `m` without `key`.
+type intmap.Cut(V: Own, m: intmap.Map(V), key: i64, u: intmap.Map(V)) {
+  cut(
+    ghost had: table.Right(i64, table.mix, table.same, m.keys, m.index),
+    ghost is: table.Gone(i64, V, table.mix, table.same, m, key, u),
+    ghost len: intmap.len(V, u)
+      == (if intmap.has(V, m, key) { intmap.len(V, m) - 1 } else { intmap.len(V, m) }),
+  ),
+}
+
+// `match intmap.remove(m, key) with is { .. }` has the equation that these ask for.
+fn intmap.remove_as(
+  ghost V: Own, ghost m: intmap.Map(V), ghost key: i64, ghost r: table.Removed(i64, V),
+  ghost right: intmap.Right(V, m), ghost is: Eq(table.Removed(i64, V), intmap.remove(V, m, key), r)
+) -> table.Proof(table.Took(i64, V, table.mix, table.same, m, key, r)) {
+  table.Proof.proof(
+    Eq.elim(
+      table.Removed(i64, V), intmap.remove(V, m, key), r,
+      fn(
+        ghost r: table.Removed(i64, V),
+        ghost _: Eq(table.Removed(i64, V), intmap.remove(V, m, key), r)
+      ) => table.Took(i64, V, table.mix, table.same, m, key, r),
+      is, table.remove_is(i64, V, table.mix, table.same, m, key, intmap.keys(), right.is).is
+    ),
+  )
+}
+
+fn intmap.remove_missing(
+  ghost V: Own, ghost m: intmap.Map(V), ghost right: intmap.Right(V, m), ghost key: i64,
+  ghost u: intmap.Map(V),
+  ghost is: Eq(table.Removed(i64, V), intmap.remove(V, m, key), table.Removed.missing(i64, V, u))
+) -> intmap.Cut(V, m, key, u) {
+  intmap.Cut.cut(
+    V, m, key, u, right.is,
+    intmap.remove_as(V, m, key, table.Removed.missing(i64, V, u), right, is).is.gone,
+    intmap.remove_as(V, m, key, table.Removed.missing(i64, V, u), right, is).is.len
+  )
+}
+
+fn intmap.remove_removed(
+  ghost V: Own, ghost m: intmap.Map(V), ghost right: intmap.Right(V, m), ghost key: i64,
+  ghost u: intmap.Map(V), ghost k: i64, ghost old: V,
+  ghost is: Eq(
+    table.Removed(i64, V), intmap.remove(V, m, key), table.Removed.removed(i64, V, u, k, old)
+  ),
+) -> intmap.Cut(V, m, key, u) {
+  intmap.Cut.cut(
+    V, m, key, u, right.is,
+    intmap.remove_as(V, m, key, table.Removed.removed(i64, V, u, k, old), right, is).is.gone,
+    intmap.remove_as(V, m, key, table.Removed.removed(i64, V, u, k, old), right, is).is.len
+  )
+}
+
+// The value that `remove` gives is the one that was at the key.
+fn intmap.look_removed(
+  ghost V: Own, ghost A: Type, ghost m: intmap.Map(V), ghost right: intmap.Right(V, m),
+  ghost key: i64, ghost u: intmap.Map(V), ghost k: i64, ghost old: V,
+  ghost is: Eq(
+    table.Removed(i64, V), intmap.remove(V, m, key), table.Removed.removed(i64, V, u, k, old)
+  ),
+  ghost other: A, ghost f: (ref value: V) -> A
+) -> Eq(A, intmap.look(V, A, m, key, other, f), f(old)) {
+  ghost let is: Eq(A, intmap.look(V, A, m, key, other, f), f(old)) = table.look_held(
+    i64, V, A, table.mix, table.same, m, key, old, intmap.keys(), right.is,
+    intmap.remove_as(V, m, key, table.Removed.removed(i64, V, u, k, old), right, is).is.value,
+    other, f
+  );
+  eq.trans(A, intmap.look(V, A, m, key, other, f), f(old), f(old), is, refl(A, f(old)))
+}
+
+fn intmap.cut_right(
+  ghost V: Own, ghost m: intmap.Map(V), ghost key: i64, ghost u: intmap.Map(V),
+  ghost cut: intmap.Cut(V, m, key, u)
+) -> intmap.Right(V, u) {
+  intmap.Right.right(V, u, (match cut.is { gone(right, lacks, holds, none) => right }))
+}
+
+// The key is not there, and every other key has what it had.
+fn intmap.look_cut(
+  ghost V: Own, ghost A: Type, ghost m: intmap.Map(V), ghost key: i64, ghost u: intmap.Map(V),
+  ghost cut: intmap.Cut(V, m, key, u), ghost other: A, ghost f: (ref value: V) -> A
+) -> Eq(A, intmap.look(V, A, u, key, other, f), other) {
+  ghost let is: Eq(A, intmap.look(V, A, u, key, other, f), other) = table.look_gone(
+    i64, V, A, table.mix, table.same, m, key, u, cut.is, other, f
+  );
+  eq.trans(A, intmap.look(V, A, u, key, other, f), other, other, is, refl(A, other))
+}
+
+fn intmap.look_cut_other(
+  ghost V: Own, ghost A: Type, ghost m: intmap.Map(V), ghost key: i64, ghost u: intmap.Map(V),
+  ghost cut: intmap.Cut(V, m, key, u), ghost key2: i64, ghost other: A, ghost f: (ref value: V) -> A
+) -> Eq(A, intmap.look(V, A, u, key2, other, f), intmap.look(V, A, m, key2, other, f))
+  where ne: key != key2 {
+  ghost let is: Eq(
+    A, intmap.look(V, A, u, key2, other, f), intmap.look(V, A, m, key2, other, f)
+  ) = table.look_kept(
+    i64, V, A, table.mix, table.same, m, key, u, intmap.keys(), cut.had, cut.is, key2, auto, other,
+    f
+  );
+  eq.trans(
+    A, intmap.look(V, A, u, key2, other, f), intmap.look(V, A, m, key2, other, f),
+    intmap.look(V, A, m, key2, other, f), is, refl(A, intmap.look(V, A, m, key2, other, f))
+  )
+}
+
+fn intmap.get_cut(
+  ghost V: Type, ghost m: intmap.Map(V), ghost key: i64, ghost u: intmap.Map(V),
+  ghost cut: intmap.Cut(V, m, key, u), ghost other: V
+) -> Eq(V, intmap.get(V, u, key, other), other) {
+  ghost let is: Eq(V, intmap.get(V, u, key, other), other) = intmap.look_cut(
+    V, V, m, key, u, cut, other, fn(x: V) => x
+  );
+  eq.trans(V, intmap.get(V, u, key, other), other, other, is, refl(V, other))
+}
+
+fn intmap.get_cut_other(
+  ghost V: Type, ghost m: intmap.Map(V), ghost key: i64, ghost u: intmap.Map(V),
+  ghost cut: intmap.Cut(V, m, key, u), ghost key2: i64, ghost other: V
+) -> Eq(V, intmap.get(V, u, key2, other), intmap.get(V, m, key2, other))
+  where ne: key != key2 {
+  ghost let is: Eq(
+    V, intmap.get(V, u, key2, other), intmap.get(V, m, key2, other)
+  ) = intmap.look_cut_other(V, V, m, key, u, cut, key2, other, fn(x: V) => x, ne);
+  eq.trans(
+    V, intmap.get(V, u, key2, other), intmap.get(V, m, key2, other), intmap.get(V, m, key2, other),
+    is, refl(V, intmap.get(V, m, key2, other))
+  )
+}
+
+fn intmap.has_cut(
+  ghost V: Own, ghost m: intmap.Map(V), ghost key: i64, ghost u: intmap.Map(V),
+  ghost cut: intmap.Cut(V, m, key, u)
+) -> Eq(Bool, intmap.has(V, u, key), false) {
+  ghost let is: Eq(Bool, intmap.has(V, u, key), false) = table.has_gone(
+    i64, V, table.mix, table.same, m, key, u, cut.is
+  );
+  eq.trans(Bool, intmap.has(V, u, key), false, false, is, refl(Bool, false))
+}
+
+fn intmap.has_cut_other(
+  ghost V: Own, ghost m: intmap.Map(V), ghost key: i64, ghost u: intmap.Map(V),
+  ghost cut: intmap.Cut(V, m, key, u), ghost key2: i64
+) -> Eq(Bool, intmap.has(V, u, key2), intmap.has(V, m, key2))
+  where ne: key != key2 {
+  ghost let is: Eq(Bool, intmap.has(V, u, key2), intmap.has(V, m, key2)) = table.has_kept(
+    i64, V, table.mix, table.same, m, key, u, intmap.keys(), cut.had, cut.is, key2
+  );
+  eq.trans(
+    Bool, intmap.has(V, u, key2), intmap.has(V, m, key2), intmap.has(V, m, key2), is,
+    refl(Bool, intmap.has(V, m, key2))
+  )
+}
+
+fn intmap.len_cut(
+  ghost V: Own, ghost m: intmap.Map(V), ghost key: i64, ghost u: intmap.Map(V),
+  ghost cut: intmap.Cut(V, m, key, u)
+) -> intmap.len(V, u)
+  == (if intmap.has(V, m, key) { intmap.len(V, m) - 1 } else { intmap.len(V, m) }) {
+  ghost let is: intmap.len(V, u)
+    == (if intmap.has(V, m, key) { intmap.len(V, m) - 1 } else { intmap.len(V, m) }) = cut.len;
+  eq.trans(
+    Bool,
+    intmap.len(V, u)
+      == (if intmap.has(V, m, key) { intmap.len(V, m) - 1 } else { intmap.len(V, m) }),
+    true, true, is, refl(Bool, true)
+  )
+}

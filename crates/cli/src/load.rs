@@ -256,6 +256,7 @@ fn load_all(
         full: false,
         graph: None,
         open,
+        far: false,
         window: window.is_some(),
         window_source: to_read && package.is_none() && is_window_source(&canon),
     };
@@ -269,6 +270,25 @@ fn load_all(
         l.add_window(host, name);
     }
     Ok(l.loaded)
+}
+
+/// Loads the program `text` from the address `root`. It belongs to no package, and imports only the library.
+pub fn load_far(root: &str, text: String, first_file: u32) -> Loaded {
+    let mut l = Loader {
+        loaded: Loaded { first_file, files: Vec::new(), order: Vec::new(), diags: Vec::new(), limits: Vec::new(), ffi: BTreeMap::new() },
+        by_canon: HashMap::new(),
+        stack: Vec::new(),
+        on_stack: Vec::new(),
+        full: false,
+        graph: None,
+        open: &|_| None,
+        far: true,
+        window: false,
+        window_source: false,
+    };
+    l.enter(root.to_string(), text, PathBuf::from(root), false, None);
+    l.run();
+    l.loaded
 }
 
 /// Whether `file` is where the library keeps one of [`crate::WINDOW_MODULES`]: somebody reads or edits the library itself.
@@ -339,6 +359,8 @@ struct Loader<'a> {
     /// The packages of the program, when the root package has dependencies.
     graph: Option<Graph>,
     open: Open<'a>,
+    /// Whether the root comes from the network, and may import nothing but the library.
+    far: bool,
     /// Whether the program is to be a window.
     window: bool,
     /// Whether the root file is the source of one of [`crate::WINDOW_MODULES`], which imports the others, and is only read.
@@ -472,6 +494,13 @@ impl Loader<'_> {
             };
             let canon = Path::new(LIBRARY_DIR).join(name);
             return self.target(import, canon.to_string_lossy().into_owned(), canon, From::Library(text));
+        }
+        if self.far {
+            let msg = format!("a program from an address imports only the library (`{LIBRARY}..`), not `{}`", import.path);
+            self.loaded
+                .diags
+                .push(err(codes::E_FAR_IMPORT, msg).note("download the program and what it imports, and run the file".to_string()));
+            return None;
         }
         if let Some(rest) = import.path.strip_prefix(PACKAGE) {
             return self.resolve_package(from, import, rest);

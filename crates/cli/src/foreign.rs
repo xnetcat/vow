@@ -81,7 +81,7 @@ pub fn listed(all: &[Assumed], each: bool) -> String {
 /// The system of a target, as a `link` line has it.
 fn system(target: Target) -> Option<&'static str> {
     match target {
-        Target::Wasm => None,
+        Target::Wasm | Target::Wasi | Target::Component => None,
         Target::LinuxX86_64 | Target::LinuxArm64 => Some("linux"),
         Target::MacosArm64 | Target::MacosX86_64 => Some("macos"),
     }

@@ -143,6 +143,9 @@ impl Lowerer<'_> {
         if &*f.name == "memory" {
             return Err(bad(f.span, "the name `memory` is taken by the module's exported memory".into()));
         }
+        if self.wasi && &*f.name == crate::wasi::START {
+            return Err(err(E_EXPORT_NAME, f.span, "`export _start`: for WASI this name is that of the function that runs `main`"));
+        }
         if f.name.split('.').next() == Some(RESERVED) {
             return Err(err(E_EXPORT_NAME, f.span, format!("`export {}`: names that start with `{RESERVED}.` are the runtime's", f.name)));
         }
@@ -233,7 +236,7 @@ impl Lowerer<'_> {
                         f.span,
                         format!("`export {}`: nothing can test `{}` while the program runs", f.name, c.text),
                     )
-                    .note("JavaScript proves nothing, so a condition of an `export` is tested when it is called")
+                    .note("The host proves nothing, so a condition of an `export` is tested when it is called")
                     .note("only a library for C (`vow build --emit`) may have such an `export`: there it is a promise of the caller"));
                 }
                 let entry = self.export_entry(&f, &sig, true)?;
