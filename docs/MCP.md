@@ -39,7 +39,8 @@ goes to `io.eprint_line`.
 model, and `derive (json)` reads what the model sends. The tool runs only with a value of the type: for a `b` of 5000
 the model reads that `0 <= b && b <= 1000` does not hold, and the tool is not called. The schema has the comment above
 or behind a field as its description, and of a `where` the bounds of a number, the length of a text and the number of
-elements. Any other condition is in the description as text.
+elements. Any other condition is in the description as text. A field whose type is a refinement has the bounds and the
+description of that type as well.
 
 `mcp.tool` takes, behind the schema and the reader, a value `e` that the tool owns, the proc that does the work, and
 the one that frees `e`. Four threads serve the calls here, each with a server of its own, so what the calls share is

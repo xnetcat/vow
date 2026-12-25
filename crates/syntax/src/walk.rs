@@ -35,6 +35,8 @@ pub fn parts(p: &mut impl Pass, e: &mut Expr) {
         | ExprKind::Auto
         | ExprKind::LeftOut
         | ExprKind::Global(_)
+        // Written in full before any of these passes.
+        | ExprKind::Short(_)
         | ExprKind::Float(_) => {}
         ExprKind::Loop { vars, ret, body } => {
             vars.iter_mut().for_each(|v| p.expr(&mut v.init));

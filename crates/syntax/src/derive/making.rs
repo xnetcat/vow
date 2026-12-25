@@ -108,7 +108,7 @@ impl Gen<'_> {
             return Some((self.ty(cond, names), value));
         }
         match args.as_slice() {
-            [ty, a, b] if self.op == Op::Gen && head(ty).is_some_and(|(h, _)| h == "i64") => {
+            [ty, a, b] if (self.op == Op::Gen || self.refines) && head(ty).is_some_and(|(h, _)| h == "i64") => {
                 Some((format!("({}) == ({})", self.ty(a, names), self.ty(b, names)), true))
             }
             _ => None,

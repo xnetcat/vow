@@ -43,7 +43,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `dates.vow` | days between two dates and days of the week; bounds of a `match` on numbers |
 | `run_length.vow` | a run-length codec; what an inner loop finds out is a fact of its result type |
 | `config.vow` | reads `key = value` lines: a `match` on strings, `let .. else` for errors, everything freed on every path |
-| `bank.vow` | accounts in an array whose balances stay in range, and transfers that keep the sum of two balances |
+| `bank.vow` | accounts in an array whose balances stay in range (a refinement type), and transfers that keep the sum of two balances |
 | `parallel.vow` | primes counted with `par let`; a vector made, folded and sorted by several threads (`std/par.vow`) |
 | `ledger/` | three files with imports; an account type whose balance is proved to stay in `0..=limit` |
 | `workers.vow` | threads and channels (`spawn`, `std/chan.vow`): workers that take jobs, and a thread that keeps what they share and answers questions about it |

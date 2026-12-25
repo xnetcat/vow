@@ -48,7 +48,9 @@ proc main() {
 | Free | `Drop`, at the end of the scope | `Str.drop(s)`, `vec.free_all(v, Item.free)`; the compiler finds what you forget |
 | Index | `v[i]`, which panics | `v[i]`, which needs a proof of `0 <= i && i < vec.len(v)`; there is no test at run time |
 | Loop | `while i < n { i += 1; }` | `loop (i: i64 = 0) -> Unit where 0 <= i { if i < n { continue(i + 1) } else { break(Unit.unit) } }` |
-| For each | `for x in &v { .. }` | `vec.each(v, proc(i, ref x) => ..)`, `vec.fold(v, 0, fn(sum, ref x) => ..)` |
+| For each | `for x in &v { .. }`, `for i in 0..n { .. }` | `for x in v { .. }`, `for i in 0..n { .. }`; in a `fn` `vec.fold(v, 0, fn(sum, ref x) => ..)` |
+| Update | `P { x: 1, ..p }` | `p with { x = 1 }` |
+| Number in a range | `struct Month(u8)` with a private field and `new` | `type Month = i64 where 1 <= self && self <= 12` |
 | Enum | `enum Shape { Dot, Circle(i64) }` | `type Shape { dot, circle(r: i64) }`; in an expression `Shape.circle(3)`, in a pattern `circle(r)` |
 | Errors | `Result<T, E>`, `?`, `From` | a type with `ok` or `some`, and `?`; the result type needs forms with the same names, and nothing is converted |
 | Early return | `let Some(n) = x else { return 0 };` | `let some(n) = x else { none => 0 };` |
@@ -68,9 +70,9 @@ dependency is a directory or a git commit). Overflow wraps around in every build
 |---|---|---|
 | Function | `def add(a, b): return a + b` | `fn add(a: i64, b: i64) -> i64 { a + b }`; the last expression is the result |
 | Variable | `n += 1` | `let n = n + 1;`, or a variable of a `loop` |
-| Loop | `for x in xs:` | `vec.each(xs, proc(i, ref x) => ..)`, `vec.fold`, or a `loop` |
+| Loop | `for x in xs:`, `for i in range(n):` | `for x in xs { .. }`, `for i in 0..n { .. }`; with a value from round to round `for x in xs with sum: i64 = 0 { sum + x }` |
 | Number | `7 // 2`, `7 % 2`, `0.5 * x` | `i64.div(7, 2)`, `i64.rem(7, 2)`, `0.5 *. x`; an `i64` has 64 bits, `std/bigint.vow` has more |
-| Text | `f"{name}: {n}"`, `a == b`, `s[0]` | `$"{name}: {n}"`, `Str.eq(a, b)`, `s[0]`, which is a byte as a number |
+| Text | `f"{name}: {n}"`, `a == b`, `s[0]` | `$"{name}: {n}"`, `a == b`, `s[0]`, which is a byte as a number |
 | List | `[1, 2]`, `xs.append(3)`, `xs[-1]` | `vec.push(vec.push(vec.new(i64), 1), 2)`, `vec.push(xs, 3)`, `xs[vec.len(xs) - 1]` inside of an `if` that says there is one |
 | Dictionary | `d[k] = v`, `d.get(k, 0)` | `let d = map.set(d, k, v);`, `map.get(d, k, 0)`; keys are texts, or numbers with `std/intmap.vow` |
 | Nothing | `None` | a form of the type, such as `option.Option.none()` |
@@ -120,7 +122,7 @@ compiler finds what you forget.
 | Struct | `type P struct { X int }` | `type P { p(x: i64) }` |
 | Interface | `type Clock interface { Now() time.Time }` | `service Clock { now() -> i64 = real_now }`, `needs Clock`, `provide` |
 | Slice, map | `append(s, x)`, `m[k]` | `vec.push(s, x)`, `map.get(m, k, 0)` |
-| Loop | `for i := 0; i < n; i++` | a `loop` with `i` as its variable |
+| Loop | `for i := 0; i < n; i++` | `for i in 0..n { .. }`, or a `loop` with `i` as its variable |
 | Server | `http.ListenAndServe` | `http.serve(listener, threads, http.limits(), answer)` |
 | Parts of HTTP | `http.ServeContent`, `http.Cookie`, `mime/multipart` | `std/content.vow`, `std/cookie.vow`, `std/multipart.vow` |
 | Tests | `go test -race`, `-fuzz` | a data race does not compile; tests with parameters |

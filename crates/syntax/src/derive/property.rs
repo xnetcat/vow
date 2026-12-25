@@ -70,6 +70,7 @@ pub(crate) fn property(d: &ast::Decl, src: &str, globals: &Globals, vis: Vis) ->
     }
     let mut g = Gen {
         data: &data,
+        refines: false,
         linear: true,
         params: Vec::new(),
         taken,

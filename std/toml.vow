@@ -147,15 +147,11 @@ type toml.Work : Own {
 }
 
 fn toml.node_at(ref x: toml.Work, i: i64) -> toml.Node {
-  if 0 <= i && i < vec.len(x.nodes) {
-    x.nodes[i]
-  } else {
-    toml.Node.node(toml.Kind.list, -1, -1, -1)
-  }
+  if i in 0..vec.len(x.nodes) { x.nodes[i] } else { toml.Node.node(toml.Kind.list, -1, -1, -1) }
 }
 
 fn toml.node_put(v: vec.Vec(toml.Node), i: i64, n: toml.Node) -> vec.Vec(toml.Node) {
-  if 0 <= i && i < vec.len(v) { vec.set(v, i, n) } else { v }
+  if i in 0..vec.len(v) { vec.set(v, i, n) } else { v }
 }
 
 fn toml.set_kind(x: toml.Work, i: i64, kind: toml.Kind) -> toml.Work {
@@ -188,7 +184,7 @@ fn toml.add(x: toml.Work, outer: i64, name: Str, kind: toml.Kind) -> toml.Added 
   let nodes = toml.node_put(
     nodes, outer, toml.Node.node(outer_kind, if first < 0 { i } else { first }, i, next)
   );
-  let node(k, f, l, _) = if 0 <= last && last < vec.len(nodes) {
+  let node(k, f, l, _) = if last in 0..vec.len(nodes) {
     nodes[last]
   } else {
     toml.Node.node(toml.Kind.list, -1, -1, -1)
@@ -266,7 +262,7 @@ proc toml.lines(ref s: Str, i: i64) -> toml.Place {
   loop (i: i64 = i) -> toml.Place {
     let i = toml.skip(s, i);
     let b = text.byte_at(s, i);
-    if b == '#' || b == '\n' || b == '\r' {
+    if b in "#\n\r" {
       let place(what, at) = toml.line_end(s, i);
       if what == 0 { continue(at) } else { break(toml.Place.place(what, at)) }
     } else {
@@ -358,10 +354,10 @@ proc toml.string(ref s: Str, i: i64, quote: i64, long: Bool) -> toml.String {
       let c = toml.escape(e);
       if 0 <= c {
         continue(text.push_byte(out, c), i + 2, i + 2)
-      } else if e == 'u' || e == 'U' {
+      } else if e in "uU" {
         let n = if e == 'u' { 4 } else { 8 };
         let c = toml.hex(s, i + 2, n, 0);
-        if c < 0 || (55296 <= c && c < 57344) || 1114111 < c {
+        if c < 0 || (c in 55296..57344) || 1114111 < c {
           break(toml.no_string(out, 6, i))
         } else {
           continue(text.push_char(out, c), i + 2 + n, i + 2 + n)
@@ -411,8 +407,7 @@ proc toml.quoted(ref s: Str, i: i64) -> toml.String {
 }
 
 fn toml.is_bare(b: i64) -> Bool {
-  text.is_digit(b) || (97 <= i64.or(b, 32) && i64.or(b, 32) <= 122 && b < 128) || b == '_'
-    || b == '-'
+  text.is_digit(b) || (97 <= i64.or(b, 32) && i64.or(b, 32) <= 122 && b < 128) || b in "_-"
 }
 
 fn toml.bare_end(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
@@ -427,7 +422,7 @@ proc toml.path(ref s: Str, i: i64) -> toml.Path {
     let i = toml.skip(s, i);
     let b = text.byte_at(s, i);
     let long = text.byte_at(s, i + 1) == b && text.byte_at(s, i + 2) == b;
-    let part = if (b == '"' || b == '\'') && !long {
+    let part = if (b in "\"'") && !long {
       toml.string(s, i + 1, b, false)
     } else {
       let j = if 0 <= i { toml.bare_end(s, i) } else { i };
@@ -460,7 +455,7 @@ proc toml.digits_end(ref s: Str, i: i64, base: i64) -> i64 {
   loop (j: i64 = i, before: Bool = false) -> i64 {
     let b = text.byte_at(s, j);
     let d = text.hex_value(b);
-    if 0 <= d && d < base {
+    if d in 0..base {
       continue(j + 1, true)
     } else if b == '_' {
       if before { continue(j + 1, false) } else { break(-1) }
@@ -508,7 +503,7 @@ proc toml.based(ref s: Str, i: i64, base: i64) -> toml.Scalar {
 
 proc toml.number(ref s: Str, i: i64) -> toml.Scalar {
   let b = text.byte_at(s, i);
-  let first = if b == '+' || b == '-' { i + 1 } else { i };
+  let first = if b in "+-" { i + 1 } else { i };
   let c = text.byte_at(s, first);
   let d = text.byte_at(s, first + 1);
   if text.matches_at(s, "inf", first) {
@@ -517,7 +512,7 @@ proc toml.number(ref s: Str, i: i64) -> toml.Scalar {
     )
   } else if text.matches_at(s, "nan", first) {
     toml.Scalar.ok(toml.Value.num(float.nan()), first + 3)
-  } else if first == i && c == '0' && (d == 'x' || d == 'o' || d == 'b') {
+  } else if first == i && c == '0' && (d in "xob") {
     toml.based(s, i, if d == 'x' { 16 } else if d == 'o' { 8 } else { 2 })
   } else {
     let whole = toml.digits_end(s, first, 10);
@@ -530,7 +525,7 @@ proc toml.number(ref s: Str, i: i64) -> toml.Scalar {
         && 0 < text.byte_at(s, part);
       let sign = text.byte_at(s, part + 1);
       let end = if raised {
-        toml.digits_end(s, if sign == '+' || sign == '-' { part + 2 } else { part + 1 }, 10)
+        toml.digits_end(s, if sign in "+-" { part + 2 } else { part + 1 }, 10)
       } else {
         part
       };
@@ -565,7 +560,7 @@ fn toml.time_at(ref s: Str, i: i64, end: i64) -> option.Option(toml.Time) {
   let clock = calendar.clock_at(s, i);
   let second = calendar.digits(s, i + 6, 2, 0);
   let part = text.byte_at(s, i + 8) == '.';
-  let fraction(ns, stop) = if part && 0 <= i && i < end {
+  let fraction(ns, stop) = if part && i in 0..end {
     calendar.fraction_at(s, i + 9, 0, 100000000)
   } else {
     calendar.Fraction.fraction(0, i + 8)
@@ -589,11 +584,7 @@ proc toml.when(ref s: Str, i: i64) -> toml.Scalar {
   let from = if both { i + 11 } else { i };
   let end = loop (j: i64 = from) -> i64 {
     let b = text.byte_at(s, j);
-    if text.is_digit(b) || b == ':' || b == '.' || b == '-' || b == '+' || b == 'Z' || b == 'z' {
-      continue(j + 1)
-    } else {
-      break(j)
-    }
+    if text.is_digit(b) || b in ":.-+Zz" { continue(j + 1) } else { break(j) }
   };
   let r = if !dated {
     match toml.time_at(s, i, end) {
@@ -631,7 +622,7 @@ proc toml.when(ref s: Str, i: i64) -> toml.Scalar {
 // A value that is no list and no table.
 proc toml.scalar(ref s: Str, i: i64) -> toml.Scalar {
   let b = text.byte_at(s, i);
-  if b == '"' || b == '\'' {
+  if b in "\"'" {
     match toml.quoted(s, i) {
       string(t, next) => toml.Scalar.ok(toml.Value.text(t), next),
       failed(what, at) => toml.Scalar.failed(what, at),
@@ -646,7 +637,7 @@ proc toml.scalar(ref s: Str, i: i64) -> toml.Scalar {
         || (0 <= calendar.digits(s, i, 2, 0) && text.byte_at(s, i + 2) == ':')
     ) {
     toml.when(s, i)
-  } else if text.is_digit(b) || b == '+' || b == '-' || b == 'i' || b == 'n' {
+  } else if text.is_digit(b) || b in "+-in" {
     toml.number(s, i)
   } else {
     toml.Scalar.failed(3, i)
@@ -790,7 +781,7 @@ fn toml.add_whole(x: toml.Work, outer: i64, name: Str, value: toml.Value) -> tom
 // Reads the value at `i` and adds it to `outer` as `name`; `depth` more lists and tables may be inside each other.
 proc toml.value(x: toml.Work, ref s: Str, i: i64, outer: i64, name: Str, depth: i64) -> toml.Step {
   let b = text.byte_at(s, i);
-  if (b == '[' || b == '{') && depth <= 0 {
+  if (b in "[{") && depth <= 0 {
     Str.drop(name);
     toml.Step.failed(x, 21, i)
   } else if b == '[' {
@@ -831,9 +822,7 @@ proc toml.value(x: toml.Work, ref s: Str, i: i64, outer: i64, name: Str, depth: 
           failed(x, what, at) => {
             let b = text.byte_at(s, at);
             break(
-              toml.Step.failed(
-                x, if what == 1 && (b < 0 || b == '\n' || b == '\r') { 18 } else { what }, at
-              )
+              toml.Step.failed(x, if what == 1 && (b < 0 || b in "\n\r") { 18 } else { what }, at)
             )
           },
           target(x, outer, name, next, left) => match toml.value(x, s, next, outer, name, left) {
@@ -846,9 +835,7 @@ proc toml.value(x: toml.Work, ref s: Str, i: i64, outer: i64, name: Str, depth: 
               } else if b == '}' {
                 break(toml.Step.step(x, next + 1))
               } else {
-                break(
-                  toml.Step.failed(x, if b < 0 || b == '\n' || b == '\r' { 18 } else { 13 }, next)
-                )
+                break(toml.Step.failed(x, if b < 0 || b in "\n\r" { 18 } else { 13 }, next))
               }
             },
           },
@@ -984,7 +971,7 @@ type toml.Built : Own { built(x: toml.Work, value: toml.Value) }
 
 fn toml.take_value(x: toml.Work, i: i64) -> toml.Built {
   let mk(nodes, names, values, index) = x;
-  if 0 <= i && i < vec.len(values) {
+  if i in 0..vec.len(values) {
     let taken(values, value) = vec.swap(values, i, toml.Value.bool(false));
     toml.Built.built(toml.Work.mk(nodes, names, values, index), value)
   } else {
@@ -996,7 +983,7 @@ type toml.Named : Own { named(x: toml.Work, name: Str) }
 
 fn toml.take_name(x: toml.Work, i: i64) -> toml.Named {
   let mk(nodes, names, values, index) = x;
-  if 0 <= i && i < vec.len(names) {
+  if i in 0..vec.len(names) {
     let taken(names, name) = vec.swap(names, i, "");
     toml.Named.named(toml.Work.mk(nodes, names, values, index), name)
   } else {
@@ -1075,7 +1062,7 @@ proc toml.parse(ref s: Str) -> toml.Parsed {
 fn toml.find_from(ref names: vec.Vec(Str), ref name: Str, i: i64) -> i64
   where i <= vec.len(names) decreases i {
   if 0 < i {
-    if Str.eq(names[i - 1], name) { i - 1 } else { toml.find_from(names, name, i - 1) }
+    if names[i - 1] == name { i - 1 } else { toml.find_from(names, name, i - 1) }
   } else {
     -1
   }
@@ -1088,11 +1075,7 @@ fn toml.member(
   let r: option.Owned(R) = match v {
     table(names, values) => {
       let i = toml.find_from(names, name, vec.len(names));
-      if 0 <= i && i < vec.len(values) {
-        option.Owned.some(read(values[i]))
-      } else {
-        option.Owned.none()
-      }
+      if i in 0..vec.len(values) { option.Owned.some(read(values[i])) } else { option.Owned.none() }
     },
     _ => option.Owned.none(),
   };
@@ -1244,7 +1227,7 @@ proc toml.put(v: toml.Value, name: Str, value: toml.Value) -> toml.Value {
   match v {
     table(names, values) => {
       let i = toml.find_from(names, name, vec.len(names));
-      if 0 <= i && i < vec.len(values) {
+      if i in 0..vec.len(values) {
         Str.drop(name);
         let taken(values, old) = vec.swap(values, i, value);
         toml.free(old);
@@ -1285,14 +1268,9 @@ proc toml.put_str(v: toml.Value, name: Str, s: Str) -> toml.Value {
 proc toml.list_of(
   ghost T: Own, ref v: vec.Vec(T), write: proc(ref x: T) -> toml.Value
 ) -> toml.Value {
-  loop (i: i64 = 0, items: vec.Vec(toml.Value) = vec.new()) -> toml.Value where 0 <= i {
-    if i < vec.len(v) {
-      let item = write(v[i]);
-      continue(i + 1, vec.push(items, item))
-    } else {
-      break(toml.Value.list(items))
-    }
-  }
+  toml.Value.list(
+    for x in v with items: vec.Vec(toml.Value) = vec.new() { vec.push(items, write(x)) }
+  )
 }
 
 // ----- Writing -----
@@ -1380,13 +1358,8 @@ proc toml.push_value(out: Str, ref v: toml.Value) -> Str {
     date(d) => calendar.push_date(out, d),
     time(t) => toml.push_time(out, t),
     list(items) => {
-      let out = loop (i: i64 = 0, out: Str = Str.push(out, '[')) -> Str where 0 <= i {
-        if i < vec.len(items) {
-          let out = if i == 0 { out } else { Str.concat(out, ", ") };
-          continue(i + 1, toml.push_value(out, items[i]))
-        } else {
-          break(out)
-        }
+      let out = for i in 0..vec.len(items) with out: Str = Str.push(out, '[') {
+        toml.push_value(if i == 0 { out } else { Str.concat(out, ", ") }, items[i])
       };
       Str.push(out, ']')
     },
@@ -1470,12 +1443,8 @@ proc toml.push_table(out: Str, ref path: Str, ref v: toml.Value, many: Bool) -> 
             let inner = if 0 < Str.len(path) { Str.push(Str.clone(path), '.') } else { "" };
             let inner = toml.push_name(inner, names[i]);
             let out = match values[i] {
-              list(items) => loop (k: i64 = 0, out: Str = out) -> Str where 0 <= k {
-                if k < vec.len(items) {
-                  continue(k + 1, toml.push_table(out, inner, items[k], true))
-                } else {
-                  break(out)
-                }
+              list(items) => for t in items with out: Str = out {
+                toml.push_table(out, inner, t, true)
               },
               _ => toml.push_table(out, inner, values[i], false),
             };

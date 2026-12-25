@@ -361,6 +361,50 @@ proc main() {
     assert!(text.contains("error[E1041]") && text.contains("needs `U.schema`"), "{text}");
 }
 
+/// The JSON of a refinement type is that of its value, and so is its schema.
+#[test]
+fn schemas_of_refinements() {
+    let dir = TempDir::new("derive-schema-refined");
+    let file = dir.path("a.vow");
+    let source = "import \"std/json.vow\";
+import \"std/option.vow\";
+
+// A month,
+// from January on.
+type Month = i64 where 1 <= self && self <= 12 derive (json, schema)
+type Name : Own = Str where 0 < Str.len(self) && Str.len(self) <= 20 derive (free, json, schema)
+type Even = i64 where i64.and(self, 1) == 0 derive (json, schema)
+type Digit = i64 where self in 0..10 derive (json, schema)
+type Day : Own { day(
+  // When.
+  m: Month, who: Name, d: Digit) where m <= 6 } derive (free, json, schema)
+proc main() {
+  let m: Month = 3;
+  print_line(json.to_str(Month.to_json(m)));
+  print_line(json.to_str(Month.schema()));
+  print_line(json.to_str(Name.schema()));
+  print_line(json.to_str(Even.schema()));
+  print_line(json.to_str(Digit.schema()));
+  print_line(json.to_str(Day.schema()));
+}
+";
+    std::fs::write(&file, source).expect("write");
+    let o = vow(&["run", s(&file)]);
+    assert_eq!(o.status, Some(0), "{}", o.stderr);
+    let lines: Vec<&str> = o.stdout.lines().collect();
+    assert_eq!(lines, REFINED, "{}", o.stdout);
+}
+
+const REFINED: &[&str] = &[
+    "3",
+    r#"{"type":"integer","minimum":1,"maximum":12,"description":"A month, from January on."}"#,
+    r#"{"type":"string","minLength":1,"maxLength":20}"#,
+    r#"{"type":"integer","description":"It holds: i64.and(self, 1) == 0."}"#,
+    r#"{"type":"integer","minimum":0,"maximum":9}"#,
+    // Two bounds and two descriptions: the narrower bound, and both texts in one member.
+    r#"{"type":"object","properties":{"m":{"type":"integer","minimum":1,"maximum":6,"description":"When. A month, from January on."},"who":{"type":"string","minLength":1,"maxLength":20},"d":{"type":"integer","minimum":0,"maximum":9}},"required":["m","who","d"]}"#,
+];
+
 const SCHEMAS: &[&str] = &[
     r#"{"anyOf":[{"type":"string","enum":["low","top"]},{"type":"string","enum":["high"],"description":"The most \"of\" all."}]}"#,
     r#"{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":99,"description":"The name, as it is written."},"times":{"type":"integer","minimum":1,"maximum":10,"description":"how often"},"mood":{"anyOf":[{"type":"boolean"},{"type":"null"}]},"tags":{"type":"array","items":{"type":"string"}},"more":{"type":"object","additionalProperties":{"type":"number"}},"from":{"type":"integer"},"to":{"type":"integer"},"two":{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"array","items":{"type":"string"}}},"required":["a","b"]}},"required":["name","times","tags","more","from","to","two"],"description":"Whom to greet. It holds: from <= to."}"#,

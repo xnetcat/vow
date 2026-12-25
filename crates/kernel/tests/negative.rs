@@ -363,7 +363,8 @@ fn other_errors() {
 fn every_code_is_documented_once() {
     let mut seen = std::collections::HashSet::new();
     for (code, desc) in codes::ALL {
-        assert!(code.starts_with("E2") && code.len() == 5, "{code}");
+        // Codes of 1100 and more are of forms that the parser hands on to the kernel.
+        assert!((code.starts_with("E2") || code.starts_with("E11")) && code.len() == 5, "{code}");
         assert!(!desc.is_empty());
         assert!(seen.insert(*code), "duplicate {code}");
     }

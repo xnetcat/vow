@@ -12,7 +12,7 @@ vow-cli:test:parallel	150
 vow-cli:test:crypto	136
 vow-lower:test:strangers	127
 vow-cli:test:wasm_threads	125
-vow-cli:test:stdlib	124
+vow-cli:test:stdlib	170
 vow-lower:test:task	122
 vow-cli:test:ui	119
 vow-backend:test:sys	114
@@ -111,6 +111,7 @@ vow-recheck:test:secret	6
 vow-cache:test:memory	5
 vow-cache:test:timing	5
 vow-cli:test:services	5
+vow-cli:test:short	5
 vow-cli:test:surface	5
 vow-cli:test:threads	5
 vow-kernel:test:deep	5

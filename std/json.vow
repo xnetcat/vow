@@ -72,7 +72,7 @@ proc json.free(v: json.Value) {
         },
       }
     } else {
-      vec.free(json.Value, rest);
+      vec.free(rest);
       break(Unit.unit)
     }
   }
@@ -147,7 +147,7 @@ proc json.skip(ref s: Str, i: i64) -> i64 {
     };
     // After a line feed there is often more.
     if space {
-      continue(if b == 10 && 0 <= i && i < Str.len(s) { json.blank(s, i + 1) } else { i + 1 })
+      continue(if b == 10 && i in 0..Str.len(s) { json.blank(s, i + 1) } else { i + 1 })
     } else {
       break(i)
     }
@@ -174,7 +174,7 @@ fn json.plain(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
 
 // The next place after the plain byte at `i` that has to be looked at.
 fn json.after_plain(ref s: Str, i: i64) -> i64 {
-  if 0 <= i && i < Str.len(s) { json.plain(s, i + 1) } else { i + 1 }
+  if i in 0..Str.len(s) { json.plain(s, i + 1) } else { i + 1 }
 }
 
 // The four hexadecimal digits at `i`, or -1.
@@ -497,7 +497,7 @@ proc json.message(ref s: Str, e: json.Error) -> Str {
 fn json.find_from(ref names: vec.Vec(Str), ref name: Str, i: i64) -> i64
   where i <= vec.len(names) decreases i {
   if 0 < i with some {
-    if Str.eq(names[i - 1], name) { i - 1 } else { json.find_from(names, name, i - 1) }
+    if names[i - 1] == name { i - 1 } else { json.find_from(names, name, i - 1) }
   } else {
     0 - 1
   }
@@ -622,7 +622,7 @@ fn json.items_from(
 ) -> vec.Vec(T)
   where lo: 0 <= i decreases vec.len(v) - i {
   if i < vec.len(v) with hi {
-    json.items_from(T, v, i + 1, vec.push(out, read(vec.at(json.Value, v, i, lo, hi))), read)
+    json.items_from(v, i + 1, vec.push(out, read(vec.at(json.Value, v, i, lo, hi))), read)
   } else {
     out
   }
@@ -816,13 +816,9 @@ proc json.put_str(v: json.Value, name: Str, s: Str) -> json.Value {
 proc json.list_of(
   ghost T: Own, ref v: vec.Vec(T), write: proc(ref x: T) -> json.Value
 ) -> json.Value {
-  loop (i: i64 = 0, items: vec.Vec(json.Value) = vec.new()) -> json.Value where lo: 0 <= i {
-    if i < vec.len(v) with hi {
-      continue(i + 1, vec.push(items, write(vec.at(T, v, i, lo, hi))))
-    } else {
-      break(json.Value.list(items))
-    }
-  }
+  json.Value.list(
+    for x in v with items: vec.Vec(json.Value) = vec.new() { vec.push(items, write(x)) }
+  )
 }
 
 // ----- Writing -----
@@ -897,26 +893,16 @@ proc json.push(out: Str, ref v: json.Value) -> Str {
     num(x) => json.push_num(out, x),
     text(s) => json.push_str(out, s),
     list(items) => {
-      let out = loop (i: i64 = 0, out: Str = text.push_byte(out, 91)) -> Str where lo: 0 <= i {
-        if i < vec.len(items) with hi {
-          let out = if i == 0 { out } else { text.push_byte(out, 44) };
-          continue(i + 1, json.push(out, vec.at(json.Value, items, i, lo, hi)))
-        } else {
-          break(out)
-        }
+      let out = for i in 0..vec.len(items) with out: Str = Str.push(out, '[') {
+        json.push(if i == 0 { out } else { Str.push(out, ',') }, items[i])
       };
       text.push_byte(out, 93)
     },
     object(names, values) => {
-      let out = loop (i: i64 = 0, out: Str = text.push_byte(out, 123)) -> Str where lo: 0 <= i {
-        if i < vec.len(values) with hi {
-          if i < vec.len(names) with named {
-            let out = if i == 0 { out } else { text.push_byte(out, 44) };
-            let out = text.push_byte(json.push_str(out, vec.at(Str, names, i, lo, named)), 58);
-            continue(i + 1, json.push(out, vec.at(json.Value, values, i, lo, hi)))
-          } else {
-            break(out)
-          }
+      let out = for i in 0..vec.len(values) with out: Str = Str.push(out, '{') {
+        if i < vec.len(names) {
+          let out = json.push_str(if i == 0 { out } else { Str.push(out, ',') }, names[i]);
+          json.push(Str.push(out, ':'), values[i])
         } else {
           break(out)
         }
@@ -965,7 +951,7 @@ proc json.field(
   match v {
     object(names, values) => {
       let i = json.find_from(names, name, vec.len(names));
-      if 0 <= i && i < vec.len(values) {
+      if i in 0..vec.len(values) {
         match read(values[i]) {
           ok(x) => json.As.ok(x),
           error(why) => json.As.error(json.within($".{name}", why)),
@@ -989,7 +975,7 @@ proc json.field(
 
 fn json.is_text(ref v: json.Value, ref s: Str) -> Bool {
   match v {
-    text(t) => Str.eq(t, s),
+    text(t) => t == s,
     _ => false,
   }
 }
@@ -1128,10 +1114,10 @@ proc json.read_owned(
 }
 
 proc json.of_map(ghost V: Own, ref m: map.Map(V), to: proc(ref x: V) -> json.Value) -> json.Value {
-  loop (i: i64 = 0, out: json.Value = json.object()) -> json.Value where 0 <= i {
-    if i < vec.len(m.keys) && i < vec.len(m.values) {
+  for i in 0..vec.len(m.keys) with out: json.Value = json.object() {
+    if i < vec.len(m.values) {
       let x = to(m.values[i]);
-      continue(i + 1, json.put(out, Str.clone(m.keys[i]), x))
+      json.put(out, Str.clone(m.keys[i]), x)
     } else {
       break(out)
     }
@@ -1205,6 +1191,44 @@ proc json.schema_bool() -> json.Value { json.schema_kind("boolean") }
 proc json.schema_str() -> json.Value { json.schema_kind("string") }
 
 proc json.schema_unit() -> json.Value { json.schema_kind("null") }
+
+// The schema `v` with this member, which replaces one of the same name.
+proc json.schema_put(v: json.Value, name: Str, value: json.Value) -> json.Value {
+  match v {
+    object(names, values) => {
+      let i = json.find_from(names, name, vec.len(names));
+      if 0 <= i && i < vec.len(values) {
+        Str.drop(name);
+        let taken(values, old) = vec.swap(values, i, value);
+        json.free(old);
+        json.Value.object(names, values)
+      } else {
+        json.put(json.Value.object(names, values), name, value)
+      }
+    },
+    null => json.put(json.Value.null, name, value),
+    bool(b) => json.put(json.Value.bool(b), name, value),
+    int(n) => json.put(json.Value.int(n), name, value),
+    num(x) => json.put(json.Value.num(x), name, value),
+    text(s) => json.put(json.Value.text(s), name, value),
+    list(items) => json.put(json.Value.list(items), name, value),
+  }
+}
+
+// With the bound `n`, such as `maximum`. The type of a field may have one already: the narrower holds.
+proc json.schema_bound(v: json.Value, name: Str, n: i64) -> json.Value {
+  let old = json.int(v, Str.clone(name), n);
+  let first = if text.starts_with(name, "max") { old < n } else { n < old };
+  json.schema_put(v, name, json.Value.int(if first { old } else { n }))
+}
+
+// With the description `s`, in front of what the type says of itself.
+proc json.schema_about(v: json.Value, s: Str) -> json.Value {
+  let old = json.str(v, "description", "");
+  let s = if Str.len(old) == 0 { s } else { json.push_all(json.push_all(s, " "), Str.clone(old)) };
+  Str.drop(old);
+  json.schema_put(v, "description", json.Value.text(s))
+}
 
 proc json.schema_vec(ghost T: Own, of: proc(u: Unit) -> json.Value) -> json.Value {
   json.put(json.schema_kind("array"), "items", of(Unit.unit))

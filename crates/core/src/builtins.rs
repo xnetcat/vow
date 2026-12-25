@@ -135,11 +135,17 @@ pub const PROJECTIONS: &[&str] = &[VEC_AT];
 pub const INDEXED: &[(&str, &str)] =
     &[(ARRAY, ARRAY_GET), (VEC, VEC_AT), (STR, STR_BYTE), (BYTES, BYTES_GET), (I32S, "I32s.get"), (I16S, "I16s.get"), (F32S, "F32s.get")];
 
+/// The function that counts the elements of each of [`INDEXED`].
+pub const COUNTED: &[(&str, &str)] =
+    &[(ARRAY, ARRAY_LEN), (VEC, VEC_LEN), (STR, STR_LEN), (BYTES, BYTES_LEN), (I32S, "I32s.len"), (I16S, "I16s.len"), (F32S, "F32s.len")];
+
 /// The functions of the standard library that the parts of `$"..{x}.."` are, together with
 /// `Str.concat`: each adds something to a text, and `std.append` frees what it added.
 pub const STD_PUSH_I64: &str = "std.push_i64";
 pub const STD_APPEND: &str = "std.append";
 pub const STD_SHOW_BOOL: &str = "std.show_bool";
+/// What `a == b` is for two `Bool`s.
+pub const STD_EQ_BOOL: &str = "std.eq_bool";
 /// Declared by `std/float.vow`, which a program imports.
 pub const FLOAT_PUSH: &str = "float.push";
 /// What `print(x)` calls: it prints a text and frees it.
@@ -173,6 +179,25 @@ pub const F32S: &str = "F32s";
 pub const F32S_ROUND: &str = "F32s.round";
 /// The high half of the product of two numbers without sign. The kernel never computes it.
 pub const I64_MUL_HIGH: &str = "i64.mul_high";
+
+/// `x with { a = e }` between the parser and the kernel: a match on `x` with the arm `%with`, which
+/// binds `%with_N_a` for the field `a`, where `N` is a number of this form, and a call of `%with` with the new values in it.
+pub const WITH: &str = "%with";
+/// Before the number and the name of a field in such an arm.
+pub const WITH_FIELD: &str = "%with_";
+/// The number of elements of a value that `a[i]` reads, between the parser and the kernel, and the arm
+/// that gives an element a name.
+pub const LENGTH: &str = "%length";
+pub const EACH: &str = "%each";
+/// The name of the proof that a branch of `a && b` and `a || b` has of `a`, between the parser and the kernel. In
+/// an `if` that a program writes it is `_`: there only the side that is taken is computed.
+pub const OPERAND: &str = "%operand";
+/// The names of forms that a declaration mentions like a global before the kernel has seen it, although nothing
+/// declares them. What each stands for is in the elaborated declaration.
+pub const FORMS: &[&str] = &[WITH, LENGTH];
+/// The constructor of a refinement type, and its field for the value.
+pub const REFINED: &str = "of";
+pub const REFINED_VALUE: &str = "self";
 
 /// The lemma the kernel derives for a `decreases` function `f` is named `f` followed by
 /// this suffix (LANGUAGE.md 8.1).
