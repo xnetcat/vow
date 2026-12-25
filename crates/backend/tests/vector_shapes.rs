@@ -361,8 +361,192 @@ fn shapes() -> Vec<(String, Program)> {
     all
 }
 
+/// Loops that have to be right; whether they have vectors is another matter on each target.
+fn more_shapes() -> Vec<(String, Program)> {
+    let mut all = Vec::new();
+    let i64s = |k: i64| (Ty::I64, int(k));
+    // A product that is added or subtracted, in lanes as wide as the numbers and twice as wide.
+    for (e, to) in [
+        (Elem::U8, Elem::U8),
+        (Elem::U8, Elem::I16),
+        (Elem::I16, Elem::I16),
+        (Elem::I16, Elem::I32),
+        (Elem::I32, Elem::I32),
+        (Elem::I32, Elem::I64),
+    ] {
+        for (name, op) in [("+", PrimOp::Add), ("-", PrimOp::Sub)] {
+            let z = e.bytes();
+            all.push(shape(&format!("c {name} a b, {e:?} to {to:?}"), z, (A, B), &[], |_, p| {
+                let (x, y) = (load(e, &p[2], p[0].clone()), load(e, &p[3], p[0].clone()));
+                let c = load(to, &int(C), p[0].clone());
+                turn(vec![store(to, &int(C), p[0].clone(), prim(op, vec![c, mul(x, y)]))], vec![])
+            }));
+            all.push(shape(&format!("a {name} a b, a {name} a a, a b {name} b b, {e:?} to {to:?}"), z, (A, B), &[], |_, p| {
+                let (x, y) = (load(e, &p[2], p[0].clone()), load(e, &p[3], p[0].clone()));
+                let one = prim(op, vec![x.clone(), mul(x.clone(), y.clone())]);
+                let two = prim(op, vec![x.clone(), mul(x.clone(), x.clone())]);
+                let three = prim(op, vec![mul(x, y.clone()), mul(y.clone(), y)]);
+                let at = |k: i64| int(C + 1024 * k);
+                let writes = [one, two, three].into_iter().zip(0..).map(|(v, k)| store(to, &at(k), p[0].clone(), v));
+                turn(writes.collect(), vec![])
+            }));
+            // An operand of the product is what the turn before read.
+            all.push(shape(&format!("c {name} b (a of the turn before), {e:?} to {to:?}"), z, (A, B), &[i64s(3)], |fb, p| {
+                let first = (fb.fresh(Ty::I64), load(e, &p[2], p[0].clone()));
+                let x = Expr::Local(first.0);
+                let c = load(to, &int(C), p[0].clone());
+                let product = mul(p[4].clone(), load(e, &p[3], p[0].clone()));
+                let write = store(to, &int(C), p[0].clone(), prim(op, vec![c, product]));
+                Turn { first: Some(first), ..turn(vec![write], vec![x]) }
+            }));
+        }
+    }
+    // Shifts that round, and some that nearly do, on sums that may be greater than the wide lanes.
+    for e in INTS.into_iter().filter(|e| e.bytes() < 8) {
+        for k in [1, 3, 4, 8 * e.bytes() - 1, 8 * e.bytes()] {
+            for more in [-1, 0, 1] {
+                for op in [PrimOp::ShrS, PrimOp::ShrU] {
+                    let half = (1 << (k - 1)) + more;
+                    all.push(shape(&format!("(a b + b + half + {more}) {op:?} {k} {e:?}"), e.bytes(), (A, B), &[], |_, p| {
+                        let (x, y) = (load(e, &p[2], p[0].clone()), load(e, &p[3], p[0].clone()));
+                        let sum = add(add(mul(x, y.clone()), y), int(half));
+                        turn(vec![store(e, &int(C), p[0].clone(), prim(op, vec![sum, int(k)]))], vec![])
+                    }));
+                }
+            }
+        }
+    }
+    // Conditions that the program keeps as the numbers 0 and 1.
+    let number = |c: Expr| if_(c, int(1), int(0), Ty::I64);
+    for e in INTS {
+        let z = e.bytes();
+        for (k, op) in [PrimOp::And, PrimOp::Or, PrimOp::Xor].into_iter().enumerate() {
+            for ends in 0..4 {
+                let name = format!("conditions as numbers {op:?} {ends} {e:?}");
+                all.push(shape(&name, z, (A, B), &[i64s(0), i64s(1)], |_, p| {
+                    let (x, y) = (load(e, &p[2], p[0].clone()), load(e, &p[3], p[0].clone()));
+                    let below = number(lt(x.clone(), y.clone()));
+                    let other = if ends & 1 == 0 { number(lt(y, int(50))) } else { if_(lt(int(20), x.clone()), int(0), int(1), Ty::I64) };
+                    let both = prim(op, vec![below.clone(), other.clone()]);
+                    let m = eq(both.clone(), int((ends >> 1) & 1));
+                    // 2 is neither, and a choice between a condition and 0 or 1 is a condition again.
+                    let never = number(eq(both.clone(), int(2)));
+                    let chosen = if_(lt(x, int(70)), below, int(k as i64 & 1), Ty::I64);
+                    let sum = add(add(p[4].clone(), both), never);
+                    turn(vec![store(e, &int(C), p[0].clone(), number(m))], vec![sum, add(p[5].clone(), chosen)])
+                }));
+            }
+        }
+    }
+    all
+}
+
 /// A variable that holds what the turn before made is known to all lanes but the first. Only ARM64 has
 /// vector loops for it so far.
+/// Sums and differences with a product, and conditions that are numbers.
+#[test]
+fn products_that_are_added_and_conditions_as_numbers() {
+    let all = more_shapes();
+    let found = parallel(&all, |(_, p)| vectors(p)[3]);
+    let scalar: Vec<_> = all.iter().zip(found).filter(|(s, v)| !v && !s.0.ends_with("I64")).map(|(s, _)| &s.0).collect();
+    assert!(scalar.is_empty(), "no vectors on ARM64: {scalar:?}");
+    compare(&all);
+}
+
+/// Sums whose narrow lanes are full before the loop ends, on numbers that fill them fastest. One of the counts is just as many
+/// turns as they hold, for bytes (8192), for what is counted (16320), and for 24 bits in lanes of 32 (2048).
+#[test]
+fn sums_over_many_turns() {
+    let mut all = Vec::new();
+    let i64s = |k: i64| (Ty::I64, int(k));
+    let signed =
+        |e, x| if e == Elem::U8 { wrapped(Elem::I32, prim(PrimOp::ShrS, vec![prim(PrimOp::Shl, vec![x, int(56)]), int(56)])) } else { x };
+    let data: [(&str, &[u8]); 6] = [
+        ("255", &[255]),
+        ("128", &[128]),
+        ("127", &[127]),
+        ("1, 0", &[1, 0]),
+        ("greatest", &[255, 255, 255, 127]),
+        ("least", &[0, 0, 0, 128]),
+    ];
+    for e in INTS {
+        let z = e.bytes();
+        let mut add_all = |name: &str, accs: &[(Ty, Expr)], body: &dyn Fn(&mut Fb, &[Expr]) -> Turn| {
+            for (values, bytes) in data {
+                let mut pb = ProgramBuilder::new();
+                let types: Vec<Ty> = accs.iter().map(|a| a.0).collect();
+                let f = counted(&mut pb, 1, &types, body);
+                let counts = [2047, 2048, 2049, 2064, 4096, 8191, 8192, 8193, 8256, 8257, 16319, 16320, 16321, 16384, 17000];
+                let calls = counts.iter().filter(|n| **n * z <= 17000).map(|n| {
+                    let from = [int(0), int(*n), int(A + z * (n % 5)), int(A + 1024 + z * (n % 3))];
+                    from.into_iter().chain(accs.iter().map(|a| a.1.clone())).collect()
+                });
+                let mut array: Vec<u8> = bytes.iter().copied().cycle().take((ARGS - A) as usize).collect();
+                // Not all the same: a lane that is lost or done twice has to be seen.
+                array.iter_mut().step_by(1009).for_each(|x| *x ^= 0x11);
+                all.push((format!("{name} {e:?}, {values}"), runs_with(pb, f, &calls.collect::<Vec<_>>(), vec![(A, array)])));
+            }
+        };
+        let get = |p: &[Expr], k: usize| load(e, &p[2 + k], p[0].clone());
+        add_all("sum", &[i64s(5)], &|_, p| turn(vec![], vec![add(p[4].clone(), get(p, 0))]));
+        add_all("sum with signs", &[i64s(5)], &|_, p| turn(vec![], vec![add(p[4].clone(), signed(e, get(p, 0)))]));
+        add_all("sum of 32 bits", &[i64s(i32::MAX.into())], &|_, p| turn(vec![], vec![wrapped(Elem::I32, add(p[4].clone(), get(p, 0)))]));
+        add_all("sum of 24 bits", &[i64s(5)], &|_, p| {
+            turn(vec![], vec![add(p[4].clone(), prim(PrimOp::And, vec![get(p, 0), int(0xFF_FFFF)]))])
+        });
+        add_all("negative sum", &[i64s(5)], &|_, p| turn(vec![], vec![sub(p[4].clone(), get(p, 0))]));
+        add_all("sum of differences", &[i64s(5)], &|_, p| turn(vec![], vec![add(p[4].clone(), sub(get(p, 0), get(p, 1)))]));
+        add_all("sum of products", &[i64s(5)], &|_, p| turn(vec![], vec![add(p[4].clone(), mul(get(p, 0), get(p, 1)))]));
+        // Three that are full after different numbers of turns.
+        add_all("count, sum and products", &[i64s(0), i64s(1), i64s(2)], &|_, p| {
+            let (x, y) = (get(p, 0), get(p, 1));
+            let more = if_(lt(int(0), x.clone()), add(p[4].clone(), int(1)), p[4].clone(), Ty::I64);
+            turn(vec![], vec![more, add(p[5].clone(), x.clone()), add(p[6].clone(), mul(x, y))])
+        });
+        add_all("count and a store", &[i64s(0)], &|_, p| {
+            let (x, i) = (get(p, 0), p[0].clone());
+            let more = if_(le(x.clone(), int(200)), add(p[4].clone(), int(1)), p[4].clone(), Ty::I64);
+            turn(vec![store(e, &p[2], i, x)], vec![more])
+        });
+        add_all("sum with a second exit", &[i64s(0)], &|_, p| Turn {
+            leave: Some(eq(get(p, 0), int(0x55))),
+            ..turn(vec![], vec![add(p[4].clone(), get(p, 0))])
+        });
+    }
+    let found = compare(&all);
+    assert!(found > all.len() / 2, "only {found} of {} have vector loops", all.len());
+}
+
+/// Lanes of 32 bits hold the sum of 1048544 numbers that are -32768. The interpreter would take too long here,
+/// but the sum is known.
+#[test]
+fn a_sum_of_a_million_numbers() {
+    for (word, each) in [(0x8000_8000_8000_8000_u64 as i64, -32768), (0x7FFF_7FFF_7FFF_7FFF, 32767), (-1, -1)] {
+        let counts = [1_048_543, 1_048_544, 1_048_545, 1_048_576, 2_097_088, 2_097_152, 2_200_001];
+        let mut pb = ProgramBuilder::new();
+        let f = counted(&mut pb, 1, &[Ty::I64], |_, p| turn(vec![], vec![add(p[4].clone(), load(Elem::I16, &p[2], p[0].clone()))]));
+        let main = pb.func("main", &[], Ty::I64, |fb, _| {
+            let mut e = int(0);
+            for k in (0..counts.len() as i64).rev() {
+                let one = print(call(f, vec![int(0), load64(int(ARGS + 8 * k)), int(INITIAL_MEMORY), int(0), int(0)]));
+                e = fb.seq(one, e);
+            }
+            let e = fb.seq(fill64(int(INITIAL_MEMORY), int(600_000), int(word)), e);
+            fb.seq(print(mem_grow(int(4_800_000))), e)
+        });
+        let mut p = pb.finish(main);
+        p.data = vec![(ARGS, counts.iter().flat_map(|n: &i64| n.to_le_bytes()).collect())];
+        vow_backend::validate(&p).expect("valid");
+        let want: String =
+            std::iter::once(format!("{INITIAL_MEMORY}\n")).chain(counts.iter().map(|n| format!("{}\n{n}\n", n * each))).collect();
+        for vectors in [Vectors::Auto, Vectors::Base, Vectors::Off] {
+            let exe = vow_backend::emit_native(&p, &Options { vectors, ..Options::default() }, host()).expect("emit");
+            let (output, status) = run_elf_bounded(&exe).expect("runs");
+            assert_eq!((String::from_utf8_lossy(&output).as_ref(), status), (want.as_str(), 0), "{vectors:?}, {each}");
+        }
+    }
+}
+
 #[test]
 fn what_the_turn_before_made() {
     let mut all = Vec::new();
@@ -543,7 +727,7 @@ fn products_of_64_bits() {
 fn numbers_at_the_ends_of_their_ranges() {
     let mut rng = Rng(7);
     let mut all = Vec::new();
-    for (k, (name, mut p)) in shapes().into_iter().flat_map(|s| [s.clone(), s]).enumerate() {
+    for (k, (name, mut p)) in shapes().into_iter().chain(more_shapes()).flat_map(|s| [s.clone(), s]).enumerate() {
         for (at, bytes) in &mut p.data {
             if ![A, B, C].contains(at) {
                 continue;

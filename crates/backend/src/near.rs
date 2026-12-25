@@ -23,10 +23,15 @@ const LONGER: i64 = 1;
 const BASE: i64 = HEAP as i64;
 
 /// The values that become each other at jumps, by one of them.
-struct Groups(Vec<V>);
+pub(crate) struct Groups(Vec<V>);
 
 impl Groups {
-    fn of(&mut self, v: V) -> V {
+    /// `n` values, each on its own.
+    pub(crate) fn new(n: u32) -> Groups {
+        Groups((0..n).collect())
+    }
+
+    pub(crate) fn of(&mut self, v: V) -> V {
         let mut v = v;
         while self.0[v as usize] != v {
             let up = self.0[v as usize];
@@ -36,7 +41,7 @@ impl Groups {
         v
     }
 
-    fn join(&mut self, a: V, b: V) {
+    pub(crate) fn join(&mut self, a: V, b: V) {
         let (a, b) = (self.of(a), self.of(b));
         self.0[a.max(b) as usize] = a.min(b);
     }
@@ -93,7 +98,7 @@ fn room(disp: i64) -> bool {
 
 /// Whether anything changed.
 fn round(f: &mut Fun, cfg: &Cfg, freq: &[u64]) -> bool {
-    let mut groups = Groups((0..f.nv).collect());
+    let mut groups = Groups::new(f.nv);
     for &b in &cfg.rpo {
         let term = &f.blocks[b as usize].term;
         if !matches!(term, Term::Jmp(_)) && term.edges().any(|e| !e.args.is_empty()) {

@@ -396,7 +396,9 @@ impl Plan {
             let able = can.len();
             let impatient: Vec<usize> = can.iter().copied().filter(|t| self.threads[*t].asked < PATIENCE).collect();
             self.exact &= impatient.len() == able;
-            if impatient.is_empty() {
+            // A call that nobody has begun is nobody's hope: there may be no thread for it.
+            let hopeless = can.iter().all(|t| self.threads[*t].free.is_some());
+            if impatient.is_empty() || hopeless {
                 // Computing takes time, so also those that only ask see it go by.
                 if let Some(until) = sleeping.iter().filter_map(|s| s.until).min() {
                     world.pass_until(until);
@@ -411,10 +413,10 @@ impl Plan {
                     });
                     continue;
                 }
-            } else {
+            }
+            if !impatient.is_empty() {
                 can = impatient;
             }
-            // A call that nobody has begun is nobody's hope: there may be no thread for it.
             if can.iter().all(|t| self.threads[*t].free.is_some()) {
                 let waiting = |(i, t): (usize, &Thread)| (t.state == State::Waits).then_some(Waiting { thread: i, op: t.op });
                 let waiting = self.threads.iter().enumerate().filter_map(waiting).collect();

@@ -48,6 +48,9 @@ fn wanted() -> Wanted {
 /// The calls that the interpreter makes for one program at most.
 const FUEL: u64 = 200_000;
 
+/// The fewest changes with the right types that a run without other wishes looks at.
+const ENOUGH: usize = 300;
+
 #[derive(Default)]
 struct Found {
     /// By the operator: changes that were made, that have the right types, that both accept, that ran.
@@ -174,6 +177,9 @@ fn run(env: &Env) -> Result<bool, String> {
 /// The part `shard` of `shards` of the work.
 fn study(shard: usize, shards: usize, w: &Wanted, until: Instant) -> Found {
     let mut found = Found::default();
+    // On a busy machine it goes on until there are enough changes with the right types to say something.
+    let least = if w.each == 0 && w.of.is_empty() { ENOUGH / shards + 1 } else { 0 };
+    let over = |found: &Found| Instant::now() >= until && found.counts.values().map(|c| c[1]).sum::<usize>() >= least;
     let mut rng = Rng(w.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (shard as u64 + 1));
     // The library as the kernel gave it back, so that it is checked once for all programs.
     let mut library: HashMap<Name, Decl> = HashMap::new();
@@ -182,7 +188,7 @@ fn study(shard: usize, shards: usize, w: &Wanted, until: Instant) -> Found {
         if (!whole && number % shards != shard) || !path.contains(&w.of) {
             continue;
         }
-        if Instant::now() >= until {
+        if over(&found) {
             found.cut = true;
             break;
         }
@@ -228,7 +234,7 @@ fn study(shard: usize, shards: usize, w: &Wanted, until: Instant) -> Found {
         for (i, ((user, d), e)) in parsed.decls.iter().zip(&made).enumerate() {
             if (whole && i % shards == shard) || (!whole && *user) {
                 for _ in 0..each {
-                    if Instant::now() >= until {
+                    if over(&found) {
                         found.cut = true;
                         return found;
                     }
@@ -322,7 +328,7 @@ fn both_checkers_and_the_heap_agree_on_changed_programs() {
         found.wrong.len(),
         found.wrong.iter().take(12).cloned().collect::<Vec<_>>().join("\n\n")
     );
-    assert!(w.each != 0 || !w.of.is_empty() || sum(1) > 300, "too few changes have the right types: {}", sum(1));
+    assert!(w.each != 0 || !w.of.is_empty() || sum(1) >= ENOUGH, "too few changes have the right types: {}", sum(1));
 }
 
 /// Rule 9 sees one declaration, so `check` accepts a call that gives back the function it was given, with

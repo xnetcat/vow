@@ -67,6 +67,11 @@ assumed to hold after it. Between two of them a thread's loads and stores are
 optimised as if it were alone, which is right because no other thread may touch what it
 touches.
 
+**Waiting for a channel.** A thread that finds a channel empty or full gives the lock back and looks at the number of the event for a
+microsecond or two. Only if that has not changed it counts itself among those who wait, and sleeps. So a value for a thread that
+is only looking costs its sender no call of the system: 3 million numbers through a channel with room for 256 took 1.3 s on Linux
+(ARM64, in a virtual machine on an Apple M4) when each thread counted itself at once, and take 0.1 to 0.2 s.
+
 **Memory.** Each thread takes blocks from and gives them back to lists of its own, without atomic
 instructions. A block may be freed by another thread than the one that allocated it: it goes into the lists of the one
 that frees it. Full lists go to a store that all threads share, under a lock, about once in 32 KiB of
@@ -74,8 +79,35 @@ blocks. A thread first gets back from it what it put there itself, and what othe
 store holds more than half of the memory in use; so what one thread only allocates and
 another only frees goes round, and the memory of such a pair does not grow. The price of lists that are not shared:
 a program with threads may use up to twice the memory of its largest live data, and 64 KiB for each thread
-and size of block. Requests above 1008 bytes go to the shared heap under the lock. The memory grows from any thread;
+and size of block.
+
+Blocks from 1 to 256 KiB stay with the thread that frees them, too, in a list for each of 64 classes of sizes, and
+the thread looks there before it goes to the shared heap. A request is rounded up to the size with which a class begins, at most an
+eighth more, so any block of the class will do. A thread keeps at most 4 MiB in this way, or its part of a quarter of the heap if that is more.
+When it has more it gives half of it back in one go, the largest blocks first, and when the heap would have to grow
+for a thread that keeps more than 4 MiB, it gives back all of them before. Larger requests go to the shared heap under the lock. `bench/threads/blocks.vow` replaces buffers of 1 to
+32 KB: on an Apple M4, eight threads take 1.5 times the cycles of one for it, and took 12 times as many when
+each of these requests needed the lock. The memory grows from any thread;
 the size is stored before an address behind the old end is given out.
+
+**Memory goes back to the system** in programs for Linux and macOS, with threads or without (`crates/lower/src/rt/back.rs`). Each time 16 MiB
+became free, the pages inside of all free blocks from 1 MiB on are given back, with `madvise` (`MADV_DONTNEED`) or, on macOS, with a new mapping in
+their place: `MADV_FREE` leaves them in what the system says the program uses. A program that fills 16 vectors of 32 MB and drops them has
+1 MB afterwards on macOS and 2 MB on Linux, where it kept 490 and 520 MB. Getting pages back costs time: filling and dropping one array of
+96 MB again and again takes four times as long if that happens in every turn. So there is a budget: for each byte that was given back and is needed
+again, 4 ns have to pass before more is given back, and it may be overdrawn by three quarters of the heap. What is allocated counts as needed again, up to what
+was given back, but for what the heap grew by, which is new memory. So vectors that grow by copying, as `std/vec.vow` does it, can go back all at once when they
+are dropped. Arrays that grow by half or less each time need so much again on the way that the budget may refuse them at the end. So a loop that fills and drops its whole heap in each turn gets it again once at the start, and then once in 16 s for 4 GB. A program that drops
+all it has at the end pays nothing. What the budget refuses stays with the program until another 16 MiB become free after that time: a loop that fills
+and drops 64 MB quickly and then waits keeps them. On an Apple M4, against a compiler that never gives memory back:
+
+| Program | Time | Pages from the system |
+|---|---:|---:|
+| one array of 4 GB, filled and dropped 40 times | the same | 250,000 and 250,000 |
+| 128 vectors of 8 to 16 MB, one replaced by another 1500 times | 3% more | 223,000 and 107,000 |
+| 16 vectors of 16 MB, which grow and are dropped together, 60 times | the same | 88,000 and 18,000 |
+
+"The same" is within the 3% by which runs differ. The first program fills its array with 0 in the first turn, which touches no page. The memory is given back with the lock of the heap held.
 
 **Tokens and groups** (`crates/lower/src/rt/task.rs`, which begins with the details; [`../THREADS.md`](../THREADS.md), section 7). A token is a block with a lock, a word that says whether it was stopped, and
 two lists: its children, and those who wait. They need nothing from the machine that channels do not need. A thread that waits for a channel or a token sleeps at the event of

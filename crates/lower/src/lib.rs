@@ -328,6 +328,8 @@ fn lower_with(
     let mut l = Lowerer::new(env);
     l.sites = sites;
     l.fns.threaded = threaded;
+    // A program with exports is a WebAssembly module, which has no way to do it.
+    l.fns.gives_back = if view.exports { 0 } else { rt::back::PAGE };
     l.built = Some(built.clone());
     let entry = match start {
         Start::Main => l.main(),

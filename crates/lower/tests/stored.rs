@@ -295,13 +295,14 @@ proc send(s: chan.Sender(Job), j: Job) -> Unit {{
   match chan.send(Job, s, j) {{ sent => Unit.unit, refused(j) => drop_job(j) }};
   chan.close(Job, s)
 }}
-proc work(r: chan.Receiver(Job)) -> Unit {{
+proc work(r: chan.Receiver(Job), over: chan.Sender(Job)) -> Unit {{
   loop (r: chan.Receiver(Job) = r) -> Unit {{
     match chan.recv(Job, r) {{
       closed => {{ chan.finish(Job, r, drop_job); break(Unit.unit) }},
       got(j) => {{ match j {{ done(n) => Unit.unit, job(f, reply) => {{ send(reply, Job.done(fun.run(i64, i64, f, 1))) }} }}; continue(r) }}
     }}
-  }}
+  }};
+  chan.close(Job, over)
 }}
 proc ask(ref f: fun.Proc(i64, i64), a: i64) -> i64 {{ fun.call(i64, i64, f, a) }}
 proc add(k: i64) -> fun.Once(i64, i64) {{
@@ -312,22 +313,25 @@ proc main() -> i64 {{
   par let a = ask(f, 1), b = ask(f, 2), c = ask(f, 3);
   io.print_i64(a + b + c);
   fun.drop(i64, i64, f);
-  match chan.new(Job, 1, auto) {{ ends(s, r) => match chan.new(Job, 4, auto) {{ ends(out, answers) => {{
-    spawn work(r);
+  match chan.new(Job, 1, auto) {{ ends(s, r) => match chan.new(Job, 4, auto) {{ ends(out, answers) => match chan.new(Job, 1, auto) {{ ends(over, ended) => {{
+    spawn work(r, over);
     send(chan.clone_sender(Job, s), Job.job(add(10), chan.clone_sender(Job, out)));
     send(s, Job.job(add(20), out));
     let n = loop (n: i64 = 0) -> i64 {{
       match chan.recv(Job, answers) {{ closed => break(n), got(j) => {{ match j {{ done(k) => continue(n + k), job(f, reply) => {{ drop_job(Job.job(f, reply)); continue(n) }} }} }} }}
     }};
     chan.finish(Job, answers, drop_job);
+    // Nothing is freed for a thread that still runs when `main` returns.
+    match chan.recv(Job, ended) {{ closed => Unit.unit, got(j) => drop_job(j) }};
+    chan.finish(Job, ended, drop_job);
     io.print_i64(n);
     0
-  }} }} }}
+  }} }} }} }}
 }}"
     );
     let env = check_files(&["std/chan.vow", "std/fun.vow", &src]).unwrap_or_else(|d| panic!("{d:#?}"));
     let p = vow_lower::lower(&env).unwrap_or_else(|d| panic!("{d:#?}"));
-    for seed in 0..60 {
+    for seed in 0..200 {
         let mut it = vow_backend::Interpreter::new(&p).expect("valid");
         it.set_schedule(seed);
         assert_eq!(it.run_main().unwrap_or_else(|e| panic!("order {seed}: {e}")), vow_backend::Exit::Return(0));

@@ -46,6 +46,12 @@ pub(crate) enum V3 {
     ShiftU,
     /// The sums of each two neighbours: of `n`, then of `m`.
     Pairs,
+    /// The product added to what is in `d`, or taken from it. Not for lanes of 8 bytes.
+    MulAdd,
+    MulSub,
+    /// Not less, with signs and without.
+    NotLess,
+    NotLessU,
 }
 
 /// `d.T = n.T op m.T`
@@ -68,8 +74,12 @@ pub(crate) fn three(op: V3, l: Lane, d: u8, n: u8, m: u8) -> u32 {
         V3::ShiftS => (0, 0b01000),
         V3::ShiftU => (U, 0b01000),
         V3::Pairs => (0, 0b10111),
+        V3::MulAdd => (0, 0b10010),
+        V3::MulSub => (U, 0b10010),
+        V3::NotLess => (0, 0b00111),
+        V3::NotLessU => (U, 0b00111),
     };
-    assert!(l < 3 || !matches!(op, V3::Mul | V3::MaxS | V3::MaxU | V3::MinS | V3::MinU), "no such lanes");
+    assert!(l < 3 || !matches!(op, V3::Mul | V3::MulAdd | V3::MulSub | V3::MaxS | V3::MaxU | V3::MinS | V3::MinU), "no such lanes");
     0x0E20_0400 | Q | u | size(l) | code << 11 | v(m) << 16 | v(n) << 5 | v(d)
 }
 
@@ -143,6 +153,13 @@ pub(crate) fn float3(op: VF3, wide: bool, d: u8, n: u8, m: u8) -> u32 {
 pub(crate) fn mul_long(signed: bool, high: bool, from: Lane, d: u8, n: u8, m: u8) -> u32 {
     assert!(from < 3, "no such lanes");
     0x0E20_C000 | if high { Q } else { 0 } | if signed { 0 } else { U } | size(from) | v(m) << 16 | v(n) << 5 | v(d)
+}
+
+/// The same added to `d`, or with `sub` taken from it.
+pub(crate) fn mul_add_long(sub: bool, signed: bool, high: bool, from: Lane, d: u8, n: u8, m: u8) -> u32 {
+    assert!(from < 3, "no such lanes");
+    let code = 0x0E20_8000 | u32::from(sub) << 13;
+    code | if high { Q } else { 0 } | if signed { 0 } else { U } | size(from) | v(m) << 16 | v(n) << 5 | v(d)
 }
 
 /// An addition or subtraction of one half of the lanes of `m`, made twice as wide.
@@ -248,10 +265,11 @@ pub(crate) fn shr(signed: bool, l: Lane, d: u8, n: u8, k: u8) -> u32 {
 }
 
 /// `shrn d.T, n.2T, #k`: the lower halves of the lanes of `n >> k`, in the lower half of `d`, or
-/// with `high` in the upper one, and then the lower stays. `l` is the narrow lane.
-pub(crate) fn shr_narrow(high: bool, l: Lane, d: u8, n: u8, k: u8) -> u32 {
+/// with `high` in the upper one, and then the lower stays. `l` is the narrow lane. With `round`, `rshrn`: half of `1 << k` is
+/// added first.
+pub(crate) fn shr_narrow(round: bool, high: bool, l: Lane, d: u8, n: u8, k: u8) -> u32 {
     assert!(l < 3 && (1..=8 << l).contains(&k), "a shift that does not fit");
-    0x0F00_8400 | if high { Q } else { 0 } | shift(l, (8 << l) - u32::from(k)) | v(n) << 5 | v(d)
+    0x0F00_8400 | u32::from(round) << 11 | if high { Q } else { 0 } | shift(l, (8 << l) - u32::from(k)) | v(n) << 5 | v(d)
 }
 
 /// `sshll` and `ushll`: the lanes of the lower half, or with `high` of the upper one, twice as wide

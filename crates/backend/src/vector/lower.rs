@@ -9,7 +9,7 @@
 //! load not behind the next store of the program, and a store not before the test for a second
 //! exit.
 
-use super::graph::{children, Access, Body, Node, ReduceOp, Update, N, TRUE};
+use super::graph::{children, Access, Body, Node, Reduce, ReduceOp, Update, N, TRUE};
 use super::{Isa, Lane, Mem, Out, Reg, Value, Version, Vi, Vop, NO};
 use crate::mir::{BinOp, Cc, ConvOp, Elem, FBinOp, FUnOp, Map, Op};
 use crate::range::Range;
@@ -23,6 +23,7 @@ pub(super) struct Place {
 }
 
 /// The widths of the lanes of each node, in bytes.
+#[derive(Clone)]
 pub(super) struct Plan {
     /// In which width it is computed; 0 if nothing needs it.
     w: Vec<u8>,
@@ -323,7 +324,21 @@ struct Acc {
     high: Vec<Option<Reg>>,
     /// Added at the end of each turn, because each lane holds this much too little.
     fix: i64,
+    near: Option<Near>,
 }
+
+/// Sums in lanes that are narrower than those of the reduction, one for each copy of the body, for some rounds of the loop:
+/// adding to them takes one instruction, and making the numbers wide in every round up to four.
+#[derive(Clone, Debug)]
+pub(super) struct Near {
+    /// The width of the lanes.
+    w: u8,
+    signed: bool,
+    regs: Vec<Reg>,
+}
+
+/// After fewer rounds than this it does not pay to put sums into wide lanes.
+const LEAST_ROUNDS: u64 = 32;
 
 pub(super) struct Lower<'a> {
     b: &'a Body,
@@ -360,12 +375,32 @@ pub(super) struct Lower<'a> {
     /// The last store of this copy of the body that is written.
     stored: Option<usize>,
     same: Map<(N, u8), Reg>,
+    /// As in [`Version`].
+    flush: Vec<Vi>,
+    clear: Vec<Vi>,
+    rounds: u32,
 }
 
-/// Writes the vector loop for `isa` with the body copied up to `unroll` times, or `None` if
+/// Where NEON reads numbers that become wider: a plan by which one copy of the body does the turns of several. It loads whole registers
+/// and makes both halves wider, where each of the others would load eight bytes. Also how many copies that leaves.
+/// (Sums stay, because they need the copies: one addition would wait for the one before.)
+fn whole_loads(b: &Body, plan: &Plan, places: &[Place], isa: Isa, copies: u32) -> Option<(Plan, u32)> {
+    if isa != Isa::Neon || b.updates.iter().any(|u| !matches!(u, Update::Step(_))) {
+        return None;
+    }
+    let loads = || b.accesses.iter().zip(places).filter(|(a, _)| !a.store);
+    let least = loads().map(|(a, _)| a.elem.bytes()).min()?;
+    let times = (i64::from(plan.least) / least).min(copies.into());
+    let next = loads().all(|(a, p)| p.stride == a.elem.bytes());
+    (times > 1 && next).then(|| (Plan { least: plan.least / times as u8, ..plan.clone() }, copies / times as u32))
+}
+
+/// Writes the vector loop for `isa` with the body copied up to `copies` times, or `None` if
 /// something in it has no instructions there that pay.
-pub(super) fn lower(b: &Body, plan: &Plan, places: &[Place], isa: Isa, unroll: u32, values: &mut Vec<Value>) -> Option<Version> {
+pub(super) fn lower(b: &Body, plan: &Plan, places: &[Place], isa: Isa, copies: u32, values: &mut Vec<Value>) -> Option<Version> {
     let before = values.len();
+    let (whole, unroll) = whole_loads(b, plan, places, isa, copies).unzip();
+    let (plan, unroll) = (whole.as_ref().unwrap_or(plan), unroll.unwrap_or(copies));
     let n = isa.bytes() / u32::from(plan.least);
     let mut l = Lower {
         b,
@@ -391,18 +426,25 @@ pub(super) fn lower(b: &Body, plan: &Plan, places: &[Place], isa: Isa, unroll: u
         parts: Map::default(),
         stored: None,
         same: Map::default(),
+        flush: Vec::new(),
+        clear: Vec::new(),
+        rounds: 0,
     };
     let done = l.write();
     let (setup, body, regs, consts, carried) = (l.setup, l.body, l.regs, l.consts, l.carried);
+    let (flush, clear, rounds) = (l.flush, l.clear, l.rounds);
     match done {
         Some(finish) => {
-            let mut v = Version { isa, turns: n * unroll, setup, body, finish, regs, consts, carried };
+            let mut v = Version { isa, turns: n * unroll, setup, body, finish, flush, clear, rounds, regs, consts, carried };
             match isa {
                 Isa::Neon => super::arm::join(&mut v),
                 Isa::Words => super::words::join(&mut v),
                 _ => {}
             }
             unused(&mut v);
+            if isa == Isa::Neon && unroll > 1 {
+                super::arm::apart(&mut v);
+            }
             Some(v)
         }
         None => {
@@ -417,7 +459,7 @@ fn unused(v: &mut Version) {
     let mut read = vec![false; v.regs as usize];
     v.carried.iter().for_each(|r| read[*r as usize] = true);
     // From the last to the first: a register that is not carried is set before it is read.
-    for code in [&mut v.finish, &mut v.body, &mut v.setup] {
+    for code in [&mut v.finish, &mut v.flush, &mut v.body, &mut v.setup] {
         let mut kept: Vec<Vi> = Vec::with_capacity(code.len());
         for i in code.drain(..).rev() {
             if i.dst == NO || read[i.dst as usize] {
@@ -481,13 +523,17 @@ impl Lower<'_> {
                     ReduceOp::FMin | ReduceOp::FMax => self.op(Vop::SoFar(Lane::W8, accs.len() as u16), NO, NO),
                     ReduceOp::Last => return None,
                 };
-                let regs = (0..self.unroll).map(|_| self.copy(start)).collect();
+                let near = self.near(r, w).map(|(w, signed, rounds)| {
+                    self.rounds = if self.rounds == 0 { rounds } else { self.rounds.min(rounds) };
+                    Near { w, signed, regs: (0..self.unroll).map(|_| self.copy(start)).collect() }
+                });
+                let regs = (0..if near.is_some() { 1 } else { self.unroll }).map(|_| self.copy(start)).collect();
                 self.front = false;
                 let high = vec![None; self.unroll as usize];
-                accs.push(Acc { op: r.op, w, signed, regs, high, fix: 0 });
+                accs.push(Acc { op: r.op, w, signed, regs, high, fix: 0, near });
             }
         }
-        accs.iter().for_each(|a| self.carried.extend(&a.regs));
+        accs.iter().for_each(|a| self.carried.extend(a.regs.iter().chain(a.near.iter().flat_map(|n| &n.regs))));
         self.carried.iter().for_each(|r| self.still[*r as usize] = false);
         let writes = self.b.accesses.iter().any(|a| a.store);
         for u in 0..self.unroll {
@@ -535,6 +581,10 @@ impl Lower<'_> {
             let step = self.splat(s.wrapping_mul(i64::from(self.n * self.unroll)), w);
             self.into(Vop::Add(Lane::of(w)), r, r, step);
         }
+        let mut body = std::mem::take(&mut self.body);
+        accs.iter().for_each(|a| self.empty(a));
+        std::mem::swap(&mut self.body, &mut self.flush);
+        std::mem::swap(&mut self.body, &mut body);
         // Behind the loop: the lanes of each reduction together.
         let body = std::mem::take(&mut self.body);
         for (k, a) in accs.iter().enumerate() {
@@ -952,7 +1002,7 @@ impl Lower<'_> {
         let start = self.copy(start);
         self.front = false;
         self.lasts.insert(k, (w, start));
-        Some(Acc { op: ReduceOp::Last, w, signed, regs: vec![start], high: Vec::new(), fix: 0 })
+        Some(Acc { op: ReduceOp::Last, w, signed, regs: vec![start], high: Vec::new(), fix: 0, near: None })
     }
 
     /// Parameter `k`, which is what node `of` was in the turn before, and the width of its lanes.
@@ -1217,6 +1267,13 @@ impl Lower<'_> {
                 let signed = cc.float() || fit(both, w)?;
                 xs.into_iter().zip(ys).map(|(x, y)| self.compare(cc, x, y, l, signed)).collect::<Option<_>>()?
             }
+            Node::Not(x) if self.neon() && matches!(self.b.nodes[x as usize], Node::Cmp(Cc::G, ..)) => {
+                let Node::Cmp(_, x, y) = self.b.nodes[x as usize] else { return None };
+                let both = Range { lo: r(self, x).lo.min(r(self, y).lo), hi: r(self, x).hi.max(r(self, y).hi) };
+                let signed = fit(both, w)?;
+                let (xs, ys) = (self.rep(x, w)?, self.rep(y, w)?);
+                xs.into_iter().zip(ys).map(|(x, y)| self.op(Vop::NotLess { lane: l, signed }, y, x)).collect()
+            }
             Node::Not(x) => {
                 let all = self.splat(-1, 8);
                 self.rep(x, w)?.into_iter().map(|x| self.op(Vop::Xor, x, all)).collect()
@@ -1224,7 +1281,8 @@ impl Lower<'_> {
             Node::And(x, y) | Node::Or(x, y) => {
                 let and = matches!(node, Node::And(..));
                 let not = |s: &Self, n: N| if let Node::Not(x) = s.b.nodes[n as usize] { Some(x) } else { None };
-                if let (true, Some(z)) = (and, not(self, y)) {
+                let inverted = not(self, y).map(|z| (z, x)).or_else(|| not(self, x).map(|z| (z, y)));
+                if let (true, Some((z, x))) = (and, inverted) {
                     let (zs, xs) = (self.rep(z, w)?, self.rep(x, w)?);
                     return Some(zs.into_iter().zip(xs).map(|(z, x)| self.op(Vop::AndNot, z, x)).collect());
                 }
@@ -1516,13 +1574,58 @@ impl Lower<'_> {
 
     // ----- Reductions -----
 
+    /// The width of the lanes in which `n` comes to a reduction with lanes of `w` bytes.
+    fn reduced(&self, n: N, w: u8) -> u8 {
+        self.plan.w[n as usize].max(self.plan.least).min(w)
+    }
+
+    /// Whether the sum `r`, whose lanes have `w` bytes, collects in narrower ones ([`Near`]): their width, whether they have
+    /// signs, and for how many rounds nothing can be lost.
+    fn near(&self, r: &Reduce, w: u8) -> Option<(u8, bool, u32)> {
+        if !self.neon() || r.op != ReduceOp::Add || self.plan.uniform[r.of as usize] {
+            return None;
+        }
+        let range = self.b.range[r.of as usize];
+        let from = if self.plan.pairs[r.of as usize] { 4 } else { self.reduced(r.of, w) };
+        let signed = fit(range, from)?;
+        let most = range.lo.unsigned_abs().max(range.hi.unsigned_abs()).max(1);
+        // What a round adds to a lane as wide as the numbers, and twice as wide: each two of them.
+        [(from, 1), (2 * from, 2)].into_iter().filter(|(near, _)| *near < w).find_map(|(near, lanes)| {
+            let holds = (1u64 << (8 * near - u8::from(signed))) - 1;
+            let rounds = holds / most.checked_mul(lanes * self.count(from) as u64)?;
+            // Without a sign these may be more than fit the narrow lanes with one.
+            (rounds >= LEAST_ROUNDS).then_some((near, signed, rounds.min(1 << 16) as u32))
+        })
+    }
+
+    /// Writes `flush` and `clear` for a reduction.
+    fn empty(&mut self, acc: &Acc) {
+        let Some(near) = &acc.near else { return };
+        let (mut parts, mut w) = (near.regs.clone(), near.w);
+        let zero = self.zero();
+        let zero = self.setup.iter().find(|i| i.dst == zero).expect("a constant is set there").op;
+        self.clear.extend(near.regs.iter().map(|r| Vi { op: zero, dst: *r, a: NO, b: NO, c: NO, mem: None }));
+        while 2 * w < acc.w {
+            // The sum of each two lanes, over all copies of the body: sixteen bits more than enough for eight numbers.
+            let from = Lane::of(w);
+            let mut sum = self.op(Vop::Pairs { from, signed: near.signed }, parts[0], NO);
+            for x in &parts[1..] {
+                sum = self.op(Vop::AddPairs { from, signed: near.signed }, sum, *x);
+            }
+            (parts, w) = (vec![sum], 2 * w);
+        }
+        for x in parts {
+            self.into(Vop::AddPairs { from: Lane::of(w), signed: near.signed }, acc.regs[0], acc.regs[0], x);
+        }
+    }
+
     fn reduce(&mut self, n: N, acc: &mut Acc) -> Option<()> {
-        let to = acc.regs[self.u as usize];
         let float = matches!(acc.op, ReduceOp::FMin | ReduceOp::FMax);
-        let own = if float { 8 } else { self.plan.w[n as usize].max(self.plan.least).min(acc.w) };
+        let own = if float { 8 } else { self.reduced(n, acc.w) };
         if acc.op == ReduceOp::Add {
             return self.add_up(n, own, acc);
         }
+        let to = acc.regs[self.u as usize];
         let l = Lane::of(acc.w);
         for x in self.rep(n, own)? {
             match acc.op {
@@ -1613,7 +1716,16 @@ impl Lower<'_> {
 
     /// The same for ARM64, which has an instruction that adds each two lanes to one twice as wide.
     fn add_pairs(&mut self, n: N, w: u8, acc: &mut Acc) -> Option<()> {
-        let to = acc.regs[self.u as usize];
+        let (to, end) = acc.near.as_ref().map_or_else(|| (acc.regs[self.u as usize], acc.w), |a| (a.regs[self.u as usize], a.w));
+        if let Node::Select(m, t, f) = self.b.nodes[n as usize] {
+            // The lanes of a condition that holds are -1.
+            if w == end && self.is_int(t, 1) && self.is_int(f, 0) {
+                for x in self.rep(m, w)? {
+                    self.into(Vop::Sub(Lane::of(w)), to, to, x);
+                }
+                return Some(());
+            }
+        }
         let range = self.b.range[n as usize];
         let (mut parts, mut w, mut signed) = (Vec::new(), w, fit(range, w) != Some(false));
         if self.plan.pairs[n as usize] {
@@ -1629,11 +1741,11 @@ impl Lower<'_> {
         }
         for mut x in parts {
             let mut w = w;
-            while 2 * w < acc.w {
+            while 2 * w < end {
                 x = self.op(Vop::Pairs { from: Lane::of(w), signed }, x, NO);
                 w *= 2;
             }
-            let op = if w == acc.w { Vop::Add(Lane::of(w)) } else { Vop::AddPairs { from: Lane::of(w), signed } };
+            let op = if w == end { Vop::Add(Lane::of(w)) } else { Vop::AddPairs { from: Lane::of(w), signed } };
             self.into(op, to, to, x);
         }
         Some(())
@@ -1739,7 +1851,7 @@ fn is_mask(n: &Node) -> bool {
 }
 
 /// The low `w` bytes of `k` as often as they fit 64 bits.
-fn repeat(k: i64, w: u8) -> u64 {
+pub(super) fn repeat(k: i64, w: u8) -> u64 {
     match w {
         1 => u64::from(k as u8) * 0x0101_0101_0101_0101,
         2 => u64::from(k as u16) * 0x0001_0001_0001_0001,

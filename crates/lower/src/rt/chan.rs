@@ -10,12 +10,12 @@
 //! | [`READY`], [`ROOM`] | two events: something was put into an empty ring or the last sender was closed; something was taken from a full one or the last receiver stops |
 //! | [`VALUES`] .. | the values, as in a vector |
 //!
-//! An event is two words: a number that changes each time the event happens while somebody
-//! waits for it (by a `StoreWord`, since `Wait` looks at it without the lock), and how many threads
-//! wait. A thread waits like this: with the lock held it
-//! counts itself and reads the number; it gives the lock back, waits until the number is
+//! An event is two words: a number that changes each time the event happens (by a `StoreWord`, since `Wait` looks at
+//! it without the lock), and how many threads wait. A thread waits like this: with the lock held it
+//! reads the number; it gives the lock back, looks for a moment whether the number changes, and takes the lock.
+//! If the number is another one, it looks at everything again. If not, it counts itself, gives the lock back, sleeps until the number is
 //! another one, takes the lock, and looks at everything again. A thread that makes something
-//! happen changes the number with the lock held, and wakes afterwards. So a waiting thread
+//! happen changes the number with the lock held, and wakes afterwards if somebody is counted. So a waiting thread
 //! that has seen the state from before the change has also seen the number from before it,
 //! and `Wait` returns: no wake-up is lost. (The number would have to change 2^32 times
 //! between the two steps of the waiting thread to be mistaken for the old one.)
@@ -120,8 +120,9 @@ impl FnTable {
             let (c, event, n) = (fb.p(0), fb.p(1), fb.p(2));
             let body = fb.let_(Ty::I64, add(c.clone(), event), |fb, e| {
                 let changed = prim(PrimOp::StoreWord, vec![e.clone(), add(load(e.clone()), int(1))]);
-                let wake = fb.seqs(vec![changed, unlock(&c)], prim(PrimOp::Wake, vec![e.clone(), n]));
-                ne0(load(at(&e, WAITING)), wake, unlock(&c), Ty::Unit)
+                let wake = fb.seq(unlock(&c), prim(PrimOp::Wake, vec![e.clone(), n]));
+                let wake = ne0(load(at(&e, WAITING)), wake, unlock(&c), Ty::Unit);
+                fb.seq(changed, wake)
             });
             fb.finish("Chan.happens", Ty::Unit, body)
         })
@@ -135,10 +136,10 @@ impl FnTable {
             let (c, event) = (fb.p(0), fb.p(1));
             let body = fb.let_(Ty::I64, add(c.clone(), event), |fb, e| {
                 fb.let_(Ty::I64, load(e.clone()), |fb, seen| {
-                    fb.seqs(
-                        vec![change(&e, WAITING, 1), unlock(&c), prim(PrimOp::Wait, vec![e.clone(), seen, int(-1)]), lock(&c)],
-                        change(&e, WAITING, -1),
-                    )
+                    let wait = |ns: i64| prim(PrimOp::Wait, vec![e.clone(), seen.clone(), int(ns)]);
+                    let sleep = fb.seqs(vec![change(&e, WAITING, 1), unlock(&c), wait(-1), lock(&c)], change(&e, WAITING, -1));
+                    let still = if_(eq(load(e.clone()), seen.clone()), sleep, Expr::Unit, Ty::Unit);
+                    fb.seqs(vec![unlock(&c), wait(0), lock(&c)], still)
                 })
             });
             fb.finish("Chan.await", Ty::Unit, body)
