@@ -369,12 +369,13 @@ fn a_library_for_c() {
 #[test]
 fn every_target_is_built() {
     let dir = files("overflow-targets", &[("main.vow", GROWS)]);
+    let (main, to) = (dir.path("main.vow"), dir.path("out"));
     for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "wasm"] {
         for options in [&[][..], &["--no-opt"]] {
-            let args = ["build", s(&dir.path("main.vow")), "--target", target, "-o", s(&dir.path("out")), "--no-cache"];
+            let args = ["build", s(&main), "--target", target, "-o", s(&to), "--no-cache"];
             let built = vow(&[&args[..], options].concat());
             assert_eq!(built.status, Some(0), "{target} {options:?}: {}", built.stderr);
-            let bytes = std::fs::read(dir.path("out")).expect("read");
+            let bytes = std::fs::read(&to).expect("read");
             let says = b"does not fit into an `i64`";
             assert!(bytes.windows(says.len()).any(|w| w == says), "{target} {options:?}: the message is not in the file");
         }
