@@ -133,6 +133,8 @@ pub enum Frame {
     Function(usize),
     /// Code of the runtime that belongs to no function.
     Runtime,
+    /// Code that is not in the executable: a library, its loader or the kernel's page of calls.
+    C,
     /// The stack goes on, further than it was followed.
     Deeper,
 }
@@ -140,18 +142,18 @@ pub enum Frame {
 /// The functions and the code of a program.
 pub struct Code<'a> {
     pub symbols: &'a [Symbol],
-    /// The executable, loaded at [`Code::base`].
     pub file: &'a [u8],
+    /// Its address and its size ([`vow_backend::symbols::loaded`]).
+    loaded: (u64, u64),
 }
 
-impl Code<'_> {
-    fn base(&self) -> u64 {
-        // The address of the first segment, which has the whole file.
-        self.file.get(64 + 16..).and_then(|b| b.first_chunk()).map_or(0, |b| u64::from_le_bytes(*b))
+impl<'a> Code<'a> {
+    pub fn new(symbols: &'a [Symbol], file: &'a [u8]) -> Code<'a> {
+        Code { symbols, file, loaded: vow_backend::symbols::loaded(file) }
     }
 
     pub fn bytes(&self, from: u64, len: usize) -> Option<&[u8]> {
-        let at = usize::try_from(from.checked_sub(self.base())?).ok()?;
+        let at = usize::try_from(from.checked_sub(self.loaded.0)?).ok()?;
         self.file.get(at..at.checked_add(len)?)
     }
 
@@ -180,7 +182,9 @@ impl Code<'_> {
         for depth in 0..MAX_DEPTH {
             let own = self.function(pc);
             if depth == 0 || own.is_some() {
-                out.push(own.map_or(Frame::Runtime, Frame::Function));
+                let (from, size) = self.loaded;
+                let other = if (from..from + size).contains(&pc) { Frame::Runtime } else { Frame::C };
+                out.push(own.map_or(other, Frame::Function));
             }
             let good = |m: &mut Memory, at: u64| m.word(at).filter(|r| self.returns(*r)).map(|r| (r, at + 8));
             let found = match own {
@@ -201,7 +205,14 @@ impl Code<'_> {
                     // At its edges less than that is on the stack.
                     whole.or_else(|| if depth == 0 { (0..frame / 8).find_map(|n| good(&mut memory, sp + 8 * n)) } else { None })
                 }
-                None => (0..MAX_SCAN).find_map(|n| good(&mut memory, sp + 8 * n).filter(|(r, _)| self.function(r - 1).is_some())),
+                None => {
+                    let up = (0..MAX_SCAN).find_map(|n| good(&mut memory, sp + 8 * n).filter(|(r, _)| self.function(r - 1).is_some()));
+                    // What calls C puts the `rbp` of the program below the return address, and uses the register for itself.
+                    if let Some(kept) = up.map(|(_, above)| above - 16).filter(|k| out.last() == Some(&Frame::C) || rbp == *k) {
+                        rbp = memory.word(kept).unwrap_or(0);
+                    }
+                    up
+                }
             };
             let Some((back, above)) = found else { break };
             // What calls `main` or the first function of a thread belongs to no function.

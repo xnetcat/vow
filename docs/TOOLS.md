@@ -238,6 +238,7 @@ has a flame graph: each function lies under the one that called it, as wide as i
 where the output of the program is not. The exit status is 0 whatever that of the program is, 1 when it does not check.
 
 It needs no other tool and no rights, and runs on Linux on x86-64. A program that waits is not sampled: the shares are of the time in which it runs. Of a stack, the innermost 400 calls are followed; above them stands `(deeper)`.
+Time in a library of C is `(C)`, under the function that called it, and time in the runtime of Vow outside of any function is `(runtime)`.
 
 The program is optimised as by `vow build`, with one difference: a function of yours that calls others of yours, or has a loop, stays a function. Small ones, and most of the library,
 become a part of those that call them, and so does their time. A function that ends with a call of another one is not above it on the stack, since it is done by then. `--no-opt` shows every function,

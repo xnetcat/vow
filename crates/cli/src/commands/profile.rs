@@ -135,6 +135,7 @@ mod here {
                 let (name, place) = match frame {
                     Frame::Function(i) => (built.symbols[*i].name.as_str(), built.places[*i].clone()),
                     Frame::Runtime => ("(runtime)", None),
+                    Frame::C => ("(C)", None),
                     Frame::Deeper => ("(deeper)", None),
                 };
                 let n = *numbers.entry(name).or_insert_with(|| {
@@ -358,7 +359,7 @@ mod here {
             // What this command prints is the document alone.
             command.stdout(Stdio::from(std::io::stderr()));
         }
-        let code = Code { symbols: &built.symbols, file: &built.bytes };
+        let code = Code::new(&built.symbols, &built.bytes);
         let seen =
             trace::run(&mut command, &code, args.heap, args.most).map_err(|e| Failure::Io(format!("cannot look at {}: {e}", args.file)))?;
         drop(exe);

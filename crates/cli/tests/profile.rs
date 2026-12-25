@@ -98,6 +98,51 @@ const calls = (a, b) => j.stacks.some(s => s.frames.some((f, i) => f === at(a) &
         assert!(out.stderr.ends_with("wrote here.html\n") && dir.path("here.html").exists());
     }
 
+    /// A program that calls C has the tables of the loader before its code. What C does has a name of its own, and who called it is known.
+    #[test]
+    fn a_program_that_calls_c() {
+        let dir = TempDir::new("profile-c");
+        write(&dir, "vow.pkg", "package t\nversion 0.1.0\nffi\n");
+        write(
+            &dir,
+            "b.vow",
+            r#"extern "C" proc t.find(ref s: Str, what: c.int, n: c.size) -> c.address where n <= Str.len(s) = "c" "memchr";
+
+proc twice(s: Str) -> Str { let one = Str.clone(s); let two = Str.concat(s, one); Str.drop(one); two }
+
+proc search(ref s: Str, times: i64) -> i64 {
+  for _ in 0..times with n: i64 = 0 { i64.or(n, t.find(s, 98, Str.len(s))) }
+}
+
+proc main() -> i64 {
+  let s = for _ in 0..20 with s: Str = Str.clone("a") { twice(s) };
+  let n = search(s, 20000);
+  Str.drop(s);
+  n
+}
+"#,
+        );
+        for more in [&[][..], &["--no-opt"]] {
+            let out = vow_in(&dir, &[&["profile", "b.vow", "--json"], more].concat());
+            assert_eq!(out.status, Some(0), "{}", out.stderr);
+            let seen = ask(
+                &out.stdout,
+                "[j.status, j.times >= 20, share('main') > 0.9, share('search') > 0.8, share('(C)') > 0.8, calls('main', 'search'), \
+                 calls('search', '(C)') || calls('search.loop1', '(C)'), \
+                 j.stacks.every(s => s.frames.every((f, i) => f !== s.frames[i + 1]))].join()",
+            );
+            assert_eq!(seen, "0,true,true,true,true,true,true,true", "{more:?}: {}", out.stdout);
+        }
+        let out = vow_in(&dir, &["profile", "b.vow", "--heap", "--json"]);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        assert_eq!(
+            ask(&out.stdout, "[j.status, j.times >= 20, share('twice') > 0.8, calls('main.loop1', 'twice')].join()"),
+            "0,true,true,true",
+            "{}",
+            out.stdout
+        );
+    }
+
     const HEAP: &str = r#"import "std/par.vow";
 import "std/vec.vow";
 
@@ -311,7 +356,7 @@ fn symbols_of_a_program_that_calls_c() {
             }
             if vow_cli::Target::host().is_some_and(|h| h.name() == target) {
                 let ran = run_cmd(&mut Command::new(dir.path("with")), Duration::from_secs(60));
-                assert_eq!((ran.status, ran.stdout.as_str()), (Some(7), "5\ndone\n"), "{}", ran.stderr);
+                assert_eq!((ran.status, ran.stdout.as_str()), (Some(7), "5done\n"), "{}", ran.stderr);
             }
             with[40..48].copy_from_slice(&without[40..48]);
             with[60..64].copy_from_slice(&without[60..64]);

@@ -111,6 +111,14 @@ fn word(bytes: &[u8], at: usize) -> u64 {
     bytes[at..].first_chunk().map_or(0, |b| u64::from_le_bytes(*b))
 }
 
+/// The address of the first byte of an executable from here, and how many of its bytes are there, up to the end of the code: the segment
+/// with the entry point. In a program that calls C others stand before it, and the tables of the loader are in it, too.
+pub fn loaded(elf: &[u8]) -> (u64, u64) {
+    let segments = (0..usize::from(elf[56])).map(|k| word(elf, 32) as usize + 56 * k);
+    let mut all = segments.filter(|s| elf[*s] == 1).map(|s| (word(elf, s + 16), word(elf, s + 32)));
+    all.find(|(from, size)| (*from..from + size).contains(&word(elf, 24))).expect("the entry point is in the file")
+}
+
 /// Numbers in the encoding of DWARF: seven bits in each byte.
 fn uleb(out: &mut Vec<u8>, mut n: u64) {
     while n >= 128 {
@@ -217,11 +225,7 @@ pub fn with_sections(elf: &[u8], symbols: &[Symbol], places: &[Option<Place>]) -
         }
     }
     let code = word(elf, 24);
-    // The segment with the code is the whole file up to the end of the code, and up to the tables of the loader in a program that calls C.
-    let segments = (0..usize::from(elf[56])).map(|k| word(elf, 32) as usize + 56 * k);
-    let loaded = segments.filter(|s| elf[*s] == 1).map(|s| (word(elf, s + 16), word(elf, s + 32)));
-    let (base, size) =
-        loaded.into_iter().find(|(from, size)| (*from..from + size).contains(&code)).expect("the entry point is in the file");
+    let (base, size) = loaded(elf);
     let (mut names, mut table) = (vec![0u8], vec![0u8; 24]);
     for s in symbols {
         table.extend((names.len() as u32).to_le_bytes());

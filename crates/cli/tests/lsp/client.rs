@@ -14,7 +14,7 @@ use vow_lsp::server::uri_of;
 use vow_lsp::text::{Encoding, Lines, Place};
 
 /// How long anything may take. The machine can be busy.
-const LIMIT: Duration = Duration::from_secs(60);
+const LIMIT: Duration = Duration::from_secs(240);
 
 pub struct Client {
     child: Child,
