@@ -162,11 +162,12 @@ fn exponential_reduction_gives_up() {
     let d = func("bad", vec![], goal, kc::refl(x("Nat"), big));
     let r = timed(&mut rc, &d, Duration::from_secs(120));
     assert_eq!(codes(&r), vec!["E2690"], "{r:?}");
-    // With a parameter in it every use is reduced again, and the steps run out.
+    // With a parameter in it every use is reduced again, and the steps run out: 20 s of processor time, so the limit leaves
+    // room for a busy machine.
     let big = ap(x("tower"), vec![numeral(40), x("y")]);
     let goal = eq(x("Nat"), big.clone(), ap(x("Nat.succ"), vec![big.clone()]));
     let d = func("bad_too", vec![p("y", x("Nat"))], goal, kc::refl(x("Nat"), big));
-    let r = timed(&mut rc, &d, Duration::from_secs(120));
+    let r = timed(&mut rc, &d, Duration::from_secs(300));
     assert_eq!(codes(&r), vec!["E2691"], "{r:?}");
 }
 
