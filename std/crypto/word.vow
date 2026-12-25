@@ -52,12 +52,7 @@ fn word.store_high(ghost n: i64, b: Bytes(n), i: i64, x: i64) -> Bytes(n) where 
 proc word.put_text(ghost n: i64, b: Bytes(n), at: i64, ref s: Str, from: i64, len: i64) -> Bytes(n)
   where 0 <= at, 0 <= from, 0 <= len, len <= n - at, len <= Str.len(s) - from {
   loop (i: i64 = 0, b: Bytes(n) = b) -> Bytes(n) where 0 <= i {
-    if i < len {
-      ghost let _ = Bytes.len_nonneg(b);
-      continue(i + 1, Bytes.set(b, at + i, s[from + i]))
-    } else {
-      break(b)
-    }
+    if i < len { continue(i + 1, Bytes.set(b, at + i, s[from + i])) } else { break(b) }
   }
 }
 
@@ -81,12 +76,7 @@ proc word.put_bytes(
 proc word.fill(ghost n: i64, b: Bytes(n), at: i64, len: i64, x: i64) -> Bytes(n)
   where 0 <= at, 0 <= len, len <= n - at, 0 <= x, x < 256 {
   loop (i: i64 = 0, b: Bytes(n) = b) -> Bytes(n) where 0 <= i {
-    if i < len {
-      ghost let _ = Bytes.len_nonneg(b);
-      continue(i + 1, Bytes.set(b, at + i, x))
-    } else {
-      break(b)
-    }
+    if i < len { continue(i + 1, Bytes.set(b, at + i, x)) } else { break(b) }
   }
 }
 
@@ -97,16 +87,5 @@ proc word.fill(ghost n: i64, b: Bytes(n), at: i64, len: i64, x: i64) -> Bytes(n)
 // a next one.
 fn word.before_zero(ghost n: i64, ghost b: Bytes(n), i: i64, end: i64) -> i < end
   where 0 <= i, i <= end, end < n, Eq(i64, b[end], 0), Eq(Bool, b[i] == 0, false) {
-  if i < end {
-    auto
-  } else {
-    ghost let at: Eq(i64, end, i) = auto;
-    ghost let same = std.subst(
-      fn(j: i64) => (ghost l: 0 <= j) -> (ghost h: j < n)
-        -> Eq(i64, Bytes.get(n, b, j, l, h), b[end]),
-      end, i, at, fn(ghost l, ghost h) => Bytes.get_irrel(n, b, end, l, h, auto, auto)
-    );
-    ghost let _ = same(auto, auto);
-    auto
-  }
+  auto
 }

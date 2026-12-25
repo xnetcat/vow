@@ -19,7 +19,7 @@ A loop qualifies if it
   or a minimum or maximum, also under a condition. The sum of floats is not one.
 
 Branches inside are fine if the two sides meet again. A second way out of the loop, as in a
-search, is fine if no write comes before it. What this covers: element-wise maps over any
+search, is fine if what it tests was not read behind a write in the same turn. What this covers: element-wise maps over any
 number of arrays, fills, copies, sums, counts of a condition, minima and maxima, updates
 under a condition, searches, comparisons of two ranges, and the inner loops of matrix
 products and stencils.
@@ -28,18 +28,20 @@ products and stencils.
 
 Outside of such loops, two numbers of 8 bytes that go through the same operations are computed
 together, in one register of 16 bytes: two components of a vector in space, two sums that a loop
-carries along, two fields that are read, changed and written. It qualifies if
+carries along, two fields that are read, changed and written. Where an x86-64 processor has AVX2, four of
+them are computed together in one register of 32 bytes. It qualifies if
 
 - the numbers are next to each other in memory, or are used for the same thing: as the two operands of
   one sum or product, as two variables of a loop, or as two square roots or quotients;
-- each of the two is computed the same way (`+. -. *. /.`, `f64.sqrt`, `f64.min`, `f64.max`, `f64.abs`,
+- each of them is computed the same way (`+. -. *. /.`, `f64.sqrt`, `f64.min`, `f64.max`, `f64.abs`,
   `f64.neg`; `+ - & | ^` and shifts by a constant on integers), in one block, and none needs the
   other;
 - no write that may touch what they read or write lies between them. Two places are known to be
   different if they are in one array at different constant distances from the same index.
 
 It is done where it is estimated to pay: two floats that come from different places first have to be put
-into one register.
+into one register. Four at a time also needs a second copy of the function, for processors with AVX2, and has to save more
+than choosing between the copies costs. ARM64 and WebAssembly have registers of 16 bytes, so there it stays at two.
 
 A loop that is entered with constants and ends after a few turns is written out, one turn after the
 other, if that gives at most about 500 instructions; loops inside it too. The turns can then be pairs of
@@ -312,7 +314,9 @@ to the other. `bits` has all lanes in a row.
 | WebAssembly with `--no-simd` | numbers in ordinary registers | the same |
 
 A function with vectors is compiled two times for x86-64, and its first instruction picks the one for the processor. So the
-program runs on every x86-64, and there is no option for it. Without AVX2, a search that needs `shuffle` can be slower than one
+program runs on every x86-64. `vow build --cpu avx2` leaves the first one out, and `--cpu native` does when this machine has AVX2: the
+file is smaller, all code of numbers may use the instructions of AVX, and on a processor without AVX2 the program says so and
+ends with status 134. Without AVX2, a search that needs `shuffle` can be slower than one
 byte at a time; in the library only that for several words (`std/search.vow`) does. `--no-opt`, and a program with `axiom`s of its
 own, whose accesses are checked when it runs, have no vector instructions.
 
@@ -377,11 +381,10 @@ than before. [`examples/tools`](../examples/tools/README.md) has a `grep` and a 
 
 - **Vectors that a program names** are the subset above: no table of 32 bytes, no gather and scatter, no masks of AVX-512, no
   product of `u8` or `i64` lanes, no fused multiply-add, whose result is another one than that of two operations.
-- **Sums of floats** stay scalar, as in C without `-ffast-math`. A program that may add up in
-  another order can keep 16 sums in an array and add 16 elements to them in an inner loop,
-  which is a vector loop. For an array of 4,096 numbers that took half the time of one sum.
-- **Two at a time outside of loops**, and only numbers of 8 bytes. Four in a register of AVX2, or
-  floats of 4 bytes, are only computed in vector loops.
+- **Sums of floats** stay scalar, as in C without `-ffast-math`, because another order gives another result.
+  [`std/sums.vow`](LIBRARY.md#stdsumsvow) adds in an order of its own, in vectors.
+- **Two or four at a time outside of loops** (four with AVX2), and only numbers of 8 bytes. Floats of 4 bytes
+  are only computed in vector loops.
 - **Innermost loops only.** `mandelbrot` as it is usually written iterates one point at a time and
   stays scalar; `mandelbrot.tuned.vow` keeps 16 points in an array and has a loop over them inside.
 - **Steps through memory** other than one element ahead or back are read one element after another,
@@ -394,4 +397,4 @@ than before. [`examples/tools`](../examples/tools/README.md) has a `grep` and a 
 - **Division and remainder** need a constant above 1 and a value known to be in 0..2^32. **Shifts**
   need a constant. **`f64.to_i64`** has no instruction and keeps a loop scalar, and so does every
   call that is not inlined. `f64.floor` and its like need AVX2, NEON or Wasm.
-- **Two ways out.** A search must not write before it knows that it goes on.
+- **Two ways out.** What a second way out tests must be read before the turn writes anything.

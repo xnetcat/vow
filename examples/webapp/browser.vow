@@ -172,7 +172,6 @@ proc confirmed(m: Model) -> Model {
         let rest = loop (unsent: vec.Vec(Str) = unsent, back: vec.Vec(Str) = vec.new()) -> vec.Vec(
           Str
         ) {
-          ghost let some = vec.len_nonneg(unsent);
           if 0 < vec.len(unsent) with some {
             match vec.pop(Str, unsent, some) {
               taken(unsent, c) => continue(unsent, vec.push(back, c)),

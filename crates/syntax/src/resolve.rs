@@ -748,12 +748,23 @@ impl<'a> Resolver<'a> {
         } else if size && !path.contains('.') {
             format!("hint: a size or a type that the parameters mention is a parameter itself, before them: `ghost {path}: i64`; a call leaves it out")
         } else {
-            let known = self.locals.iter().map(String::as_str).chain(self.globals.visible_names(self.vis));
-            let names: Vec<String> = similar(path, known.filter(|n| !n.contains('%'))).iter().map(|n| format!("`{n}`")).collect();
-            if names.is_empty() {
-                return;
+            let known = || self.locals.iter().map(String::as_str).chain(self.globals.visible_names(self.vis)).filter(|n| !n.contains('%'));
+            let quoted = |names: &[&str]| names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(" or ");
+            let mut constructors: Vec<&str> = known().filter(|n| is_constructor(n, path)).collect();
+            constructors.sort_unstable();
+            constructors.dedup();
+            let last = path.rsplit('.').next().unwrap_or(path);
+            if !constructors.is_empty() && constructors.len() <= 3 {
+                format!("hint: in an expression a constructor has its type in front: {}", quoted(&constructors))
+            } else if last != path && known().any(|n| n == last) {
+                format!("hint: `{last}` is there without a name in front: an `import` adds none")
+            } else {
+                let names = similar(path, known());
+                if names.is_empty() {
+                    return;
+                }
+                format!("hint: did you mean {}?", quoted(&names))
             }
-            format!("hint: did you mean {}?", names.join(" or "))
         };
         if let Some(d) = self.diags.last_mut() {
             d.notes.push(note);
@@ -1187,12 +1198,14 @@ impl<'a> Resolver<'a> {
                     Motive { name: name(n), body }
                 });
                 // Arms for `true` and `false` have the proof as the branches of `if` do. So has a
-                // match on a variable, for `auto`, unless it is `match x { c(a, b) => a }`: that is
+                // match on a variable, a call or `v[i]`, for `auto`, unless it is `match x { c(a, b) => a }`: that is
                 // the field `a` of `x`, a place, and proves nothing.
                 let on_bool = m.arms.iter().any(|a| matches!(a.ctor.name.as_str(), "true" | "false"));
                 let place = matches!(m.arms.as_slice(), [a] if is_name(&a.body));
-                let on_variable = matches!(&*scrut, Term::Var { .. }) && !place && !m.arms.is_empty();
-                let proof = m.with_name.as_ref().map(|h| h.name.as_str()).or((on_bool || on_variable).then_some(UNNAMED));
+                let on_value = matches!(&*scrut, Term::Var { .. } | Term::App { .. } | Term::ByType { form: Form::At, .. })
+                    && !place
+                    && !m.arms.is_empty();
+                let proof = m.with_name.as_ref().map(|h| h.name.as_str()).or((on_bool || on_value).then_some(UNNAMED));
                 let arms = m.arms.iter().map(|arm| self.arm(arm, m.with_name.as_ref(), proof)).collect();
                 Rc::new(Term::Match { scrut, scrut_ty: None, eq_name: proof.map(name), motive, arms, borrow: false, span })
             }
@@ -1257,4 +1270,10 @@ impl<'a> Resolver<'a> {
             span: arm.span,
         }
     }
+}
+
+/// Whether `name` is the constructor `word` of a type: `Shape.dot` for `dot`. Types begin with a capital letter.
+fn is_constructor(name: &str, word: &str) -> bool {
+    let owner = name.rsplit_once('.').filter(|(_, last)| *last == word).map(|(owner, _)| owner.rsplit('.').next().unwrap_or(owner));
+    owner.is_some_and(|o| o.starts_with(|c: char| c.is_ascii_uppercase()))
 }

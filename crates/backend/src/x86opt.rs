@@ -13,7 +13,8 @@
 //! # Block order
 //!
 //! Reverse postorder in which a block that leaves a loop comes after the whole loop, so
-//! that loops are contiguous and (after `mopt::rotate`) end with their only taken branch.
+//! that loops are contiguous and (after `mopt::rotate`) end with their only taken branch, or
+//! begin with their end where most turns stop early ([`place::turn_loops`]).
 //! Of two paths in one loop the likelier one follows ([`unlikely`]). Innermost loops and the
 //! targets of jump tables in loops start at a multiple of 16 bytes,
 //! small loops where they touch few cache lines ([`padding`]). Jumps are two bytes
@@ -79,6 +80,7 @@
 //! `MAX_PROGRAM_BYTES` are reported as `ErrorKind::Limit`, and the caller then falls back
 //! to `x86.rs` on the unoptimised program, which `validate` measured.
 
+use crate::a64twins;
 use crate::check::Validated;
 use crate::freq::{self, Asks};
 use crate::limits::{MAX_FRAME_SLOTS, MAX_PROGRAM_BYTES};
@@ -91,10 +93,13 @@ use crate::simd::lanewise::{self, Has};
 use crate::x86::{self, Asm, Label};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
-use crate::{split, vector, BackendError, Options, Vectors};
+use crate::{slp, split, vector, BackendError, Options, Vectors};
 use vow_ir::Program;
 
 pub(crate) mod lanes;
+mod place;
+pub(crate) mod tails;
+mod upper;
 
 const CC_AE: u8 = 0x3;
 const CC_B: u8 = 0x2;
@@ -395,7 +400,7 @@ pub(crate) struct Body {
     /// The constants the code reads, of 8, 16 or 32 bytes: the first ones of each.
     pool: Vec<([u64; 4], usize)>,
     /// All instructions on the registers for floats have a VEX prefix, for a processor with AVX2.
-    /// `Some(true)`: some of these registers hold 32 bytes (`x86opt/lanes.rs`).
+    /// `Some(true)`: some of these registers may hold 32 bytes here (`x86opt/lanes.rs`), so copies are of all of them.
     vex: Option<bool>,
 }
 
@@ -724,6 +729,8 @@ struct Runtime {
     threads: Option<Threads>,
 }
 
+const VZEROUPPER: &[u8] = &[0xC5, 0xF8, 0x77];
+
 struct Gen<'a> {
     a: Body,
     f: &'a Fun,
@@ -747,6 +754,10 @@ struct Gen<'a> {
     prologue_at: B,
     /// Blocks before the prologue: they return without an epilogue.
     bare: Vec<bool>,
+    /// Where the upper halves of the registers for floats are cleared, in a function that uses them.
+    upper: upper::Upper,
+    /// The block whose code is being made.
+    at: B,
     /// Registers moves may borrow when they hold nothing.
     scratch: Set,
     /// The comparison (`test` and the operands of a [`Cond`]) the flags come from.
@@ -1146,7 +1157,8 @@ impl Gen<'_> {
 
     /// `d = d op rm`, one instruction, for one number (`SD`) or two (`PD`). Its `Min` and `Max`
     /// give the second operand if the two are not ordered.
-    fn fop(&mut self, op: FBinOp, d: u8, rm: Rm, prefix: u8) {
+    /// `d = a op rm`. `rm` is not `d`, unless `a` is as well or the operands can be exchanged and `a` is `d`.
+    fn fop(&mut self, op: FBinOp, d: u8, a: Src, rm: Rm, prefix: u8) {
         let opcode = match op {
             FBinOp::Add => 0x58,
             FBinOp::Mul => 0x59,
@@ -1155,7 +1167,22 @@ impl Gen<'_> {
             FBinOp::Div => 0x5E,
             FBinOp::Max => 0x5F,
         };
-        sse(&mut self.a, prefix, false, opcode, d, rm);
+        self.three(prefix, opcode, d, a, rm);
+    }
+
+    /// `d = a op rm` for an instruction on registers for floats. With VEX prefix it is one instruction that leaves
+    /// `a` where it is; without one, `a` is copied first.
+    fn three(&mut self, prefix: u8, opcode: u8, d: u8, a: Src, rm: Rm) {
+        match a {
+            Src::R(r) if is_float(r) && self.a.vex.is_some() => {
+                let pp = [0, 0x66, 0xF3, 0xF2].iter().position(|p| *p == prefix).expect("a prefix") as u8;
+                vex(&mut self.a, false, false, Form(pp, 1, opcode), d, r, rm);
+            }
+            _ => {
+                self.load(d, a, true);
+                sse(&mut self.a, prefix, false, opcode, d, rm);
+            }
+        }
     }
 
     fn fbin(&mut self, op: FBinOp, d: u8, mut a: Src, mut b: Src) {
@@ -1165,9 +1192,8 @@ impl Gen<'_> {
         if op.commutes() && b == Src::R(d) && a != b {
             std::mem::swap(&mut a, &mut b);
         }
-        self.load(d, a, true);
         let b = self.frm(b);
-        self.fop(op, d, b, SD);
+        self.fop(op, d, a, b, SD);
     }
 
     /// `FMin` and `FMax`: the instruction in both orders, which gives two different results
@@ -1179,10 +1205,8 @@ impl Gen<'_> {
     /// NaN `x | (x ^ y) = x | y` is one.
     fn min_max(&mut self, op: FBinOp, d: u8, a: Src, b: Src, prefix: u8) {
         let (ra, rb) = (self.frm(a), self.frm(b));
-        self.load(d, a, true);
-        self.fop(op, d, rb, prefix);
-        self.load(FTEMP, b, true);
-        self.fop(op, FTEMP, ra, prefix);
+        self.fop(op, d, a, rb, prefix);
+        self.fop(op, FTEMP, b, ra, prefix);
         let (d, t) = (Rm::R(d), FTEMP);
         let Rm::R(r) = d else { unreachable!() };
         if op == FBinOp::Min {
@@ -1190,7 +1214,7 @@ impl Gen<'_> {
         } else {
             sse(&mut self.a, 0, false, XORPS, t, d);
             sse(&mut self.a, 0, false, ORPS, r, Rm::R(t));
-            self.fop(FBinOp::Sub, r, Rm::R(t), prefix);
+            self.fop(FBinOp::Sub, r, Src::R(r), Rm::R(t), prefix);
         }
     }
 
@@ -1201,14 +1225,12 @@ impl Gen<'_> {
                 sse(&mut self.a, SD, false, 0x51, d, Rm::R(d));
             }
             FUnOp::Abs => {
-                self.load(d, a, true);
                 let m = self.a.mask(!SIGN);
-                sse(&mut self.a, 0, false, ANDPS, d, m);
+                self.three(0, ANDPS, d, a, m);
             }
             FUnOp::Neg => {
-                self.load(d, a, true);
                 let m = self.a.mask(SIGN);
-                sse(&mut self.a, 0, false, XORPS, d, m);
+                self.three(0, XORPS, d, a, m);
             }
             FUnOp::Narrow => {
                 self.load(d, a, true);
@@ -1223,7 +1245,19 @@ impl Gen<'_> {
     /// `x`. A value that has no fraction, being too large, or is a NaN stays as it is; the
     /// others go through an integer or, for `Nearest`, through a sum with 2^52, whose last
     /// place is 1. The sign of the operand is put on the result for the sake of `-0.0`.
+    ///
+    /// A processor with AVX2 has that instruction, which gives the same.
     fn round(&mut self, op: FUnOp, d: u8, x: u8) {
+        if self.a.vex.is_some() {
+            vex(&mut self.a, false, false, Form(1, 3, 0x0B), d, x, Rm::R(x)); // vroundsd
+                                                                              // Without the exception for a number that was not whole; that is not looked at anyway.
+            return self.a.imm(match op {
+                FUnOp::Nearest => 8,
+                FUnOp::Floor => 9,
+                FUnOp::Ceil => 10,
+                _ => 11,
+            });
+        }
         let (from, back) = (self.a.label(), self.a.label());
         if op == FUnOp::Nearest {
             let all = self.a.mask(!SIGN);
@@ -1232,8 +1266,8 @@ impl Gen<'_> {
             let limit = self.a.constant(f64::to_bits(4_503_599_627_370_496.0));
             sse(&mut self.a, UCOMISD.0, false, UCOMISD.1, d, limit);
             self.a.jcc(CC_AE, from);
-            self.fop(FBinOp::Add, d, limit, SD);
-            self.fop(FBinOp::Sub, d, limit, SD);
+            self.fop(FBinOp::Add, d, Src::R(d), limit, SD);
+            self.fop(FBinOp::Sub, d, Src::R(d), limit, SD);
         } else {
             sse(&mut self.a, SD, true, 0x2C, RAX, Rm::R(x)); // cvttsd2si rax, x
             alu_imm(&mut self.a, 7, Rm::R(RAX), 1); // overflows for `i64::MIN` only
@@ -1247,7 +1281,7 @@ impl Gen<'_> {
                 self.a.put(&[1]);
                 let one = self.a.mask(f64::to_bits(1.0));
                 sse(&mut self.a, 0, false, ANDPS, FTEMP, one);
-                self.fop(fix, d, Rm::R(FTEMP), SD);
+                self.fop(fix, d, Src::R(d), Rm::R(FTEMP), SD);
             }
         }
         let sign = self.a.mask(SIGN);
@@ -1304,12 +1338,18 @@ impl Gen<'_> {
         }
     }
 
-    /// Clears the upper halves of the registers, if something may be in them: before other code runs, which has
-    /// instructions without VEX prefix that would wait for them.
+    /// Clears the upper halves of the registers, if something may be in them (`upper.rs`): before other code runs.
     fn clear_upper(&mut self) {
-        if self.a.vex == Some(true) {
-            self.a.put(&[0xC5, 0xF8, 0x77]); // vzeroupper
+        if self.upper.used.get(self.at as usize) == Some(&true) {
+            self.a.put(VZEROUPPER);
+            self.whole(false);
         }
+    }
+
+    /// Whether registers hold 32 bytes from here on. If not, a copy of 32 bytes would undo the clearing: a processor may
+    /// take the upper half as written although it is zero.
+    fn whole(&mut self, yes: bool) {
+        self.a.vex = self.a.vex.map(|_| yes);
     }
 
     fn inst(&mut self, i: &Inst, number: u32) {
@@ -1330,7 +1370,8 @@ impl Gen<'_> {
             }
             Inst::Div { rem, dst, a, b } => {
                 let Some(d) = self.dst(*dst) else { return };
-                self.div(*rem, d, self.src(*a), self.src(*b).rm());
+                let narrow = self.f.narrow.contains(dst);
+                self.div(*rem, narrow, d, self.src(*a), self.src(*b).rm());
             }
             Inst::MulHi { dst, a, k } => {
                 let Some(d) = self.dst(*dst) else { return };
@@ -1383,7 +1424,7 @@ impl Gen<'_> {
                     let (a, b) = (self.src(a), self.src(b));
                     self.load(d, a, true);
                     let b = self.frm(b);
-                    return self.fop(op, d, b, SD);
+                    return self.fop(op, d, Src::R(d), b, SD);
                 }
                 let (t, f) = (self.src(*t), self.src(*f));
                 match self.compare(*cond) {
@@ -1570,8 +1611,7 @@ impl Gen<'_> {
             Inst::FBinMem { op, dst, a, addr } => {
                 let Some(d) = self.dst(*dst) else { return };
                 let m = self.heap(*addr);
-                self.load(d, self.src(*a), true);
-                self.fop(*op, d, m, SD);
+                self.fop(*op, d, self.src(*a), m, SD);
             }
             Inst::FUn { op, dst, a } => {
                 let Some(d) = self.dst(*dst) else { return };
@@ -1606,18 +1646,16 @@ impl Gen<'_> {
         match op {
             WideOp::Float(op @ (FBinOp::Min | FBinOp::Max)) => self.min_max(op, d, a, b, PD),
             WideOp::Float(op) => {
-                self.load(d, a, true);
                 let m = self.frm(b);
-                self.fop(op, d, m, PD);
+                self.fop(op, d, a, m, PD);
             }
             WideOp::Unary(FUnOp::Sqrt) => {
                 let m = self.frm(a);
                 sse(&mut self.a, PD, false, 0x51, d, m);
             }
             WideOp::Unary(op) => {
-                self.load(d, a, true);
                 let (opcode, m) = if op == FUnOp::Abs { (ANDPS, self.a.mask(!SIGN)) } else { (XORPS, self.a.mask(SIGN)) };
-                sse(&mut self.a, 0, false, opcode, d, m);
+                self.three(0, opcode, d, a, m);
             }
             WideOp::Int(op) => {
                 let opcode = match op {
@@ -1628,9 +1666,8 @@ impl Gen<'_> {
                     BinOp::Xor => 0xEF,
                     _ => unreachable!("not made for pairs"),
                 };
-                self.load(d, a, true);
                 let m = self.frm(b);
-                sse(&mut self.a, 0x66, false, opcode, d, m);
+                self.three(0x66, opcode, d, a, m);
             }
             WideOp::Shift(op, by) => {
                 self.load(d, a, true);
@@ -1762,8 +1799,14 @@ impl Gen<'_> {
     }
 
     /// Division by a variable. The 64-bit instruction takes several times as long as the
-    /// 32-bit one, which gives the same answer when both operands are below 2^32.
-    fn div(&mut self, rem: bool, d: u8, a: Src, b: Rm) {
+    /// 32-bit one, which gives the same answer when both operands are below 2^32. `short`: they are.
+    fn div(&mut self, rem: bool, short: bool, d: u8, a: Src, b: Rm) {
+        if short {
+            self.load(RAX, a, false);
+            mov_r_imm(&mut self.a, RDX, 0, false);
+            enc(&mut self.a, false, false, &[0xF7], 6, b); // div b32
+            return mov_r_rm(&mut self.a, d, Rm::R(if rem { RDX } else { RAX }));
+        }
         let (wide, narrow, done) = (self.a.label(), self.a.label(), self.a.label());
         self.load(RAX, a, false);
         mov_r_rm(&mut self.a, RDX, b);
@@ -1849,6 +1892,8 @@ impl Gen<'_> {
             .filter(|(p, _)| self.alloc.loc[**p as usize] != Loc::None)
             .map(|(p, at)| (self.home(Op::V(*p)), self.incoming(at, 0)))
             .collect();
+        // No parameter has 32 bytes.
+        self.whole(false);
         self.moves(moves, self.alloc.free_at(0));
         for (k, &b) in order.iter().enumerate() {
             if let Some(last) = aligned[b as usize] {
@@ -1870,6 +1915,12 @@ impl Gen<'_> {
                 self.prologue();
                 self.flags = None;
             }
+            self.at = b;
+            let used = self.upper.used.get(b as usize) == Some(&true);
+            self.whole(used);
+            if self.upper.clears.get(b as usize) == Some(&true) {
+                self.a.put(VZEROUPPER);
+            }
             let block = &self.f.blocks[b as usize];
             let start = self.alloc.start[b as usize];
             for (i, inst) in block.insts.iter().enumerate() {
@@ -1884,6 +1935,7 @@ impl Gen<'_> {
                     self.saves += 1;
                 }
                 self.inst(inst, number);
+                self.whole(used);
                 for s in first..self.saves {
                     let Save { reg, kind, at, .. } = self.alloc.saves[s];
                     self.load(reg, self.place(at, kind), false);
@@ -1924,6 +1976,7 @@ impl Gen<'_> {
                 self.a.bind(ends[b as usize]);
             }
         }
+        self.whole(false);
         self.emit_far();
     }
 
@@ -2022,6 +2075,13 @@ fn exit(a: &mut impl Code) {
 // ---------------------------------------------------------------------------------------
 // Program
 
+/// A function on its way to code, and what it is for a processor with AVX2 if that is another one.
+struct Versions {
+    number: usize,
+    f: Fun,
+    wide: Option<Fun>,
+}
+
 pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) -> Result<Vec<u8>, BackendError> {
     mopt::start_checks();
     let uses = validated.uses;
@@ -2030,9 +2090,34 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let traits = Traits { pairs: vectors != Vectors::Off, ..Traits::x86(options.bounds_checks, ARG_REGS.len()) };
     let mut module = middle(program, validated, &records, &traits, &[program.main.0])?;
     let detect = vector::run(&mut module, vector::x86_isas(vectors));
-    // A function with operations on vectors has a second body, for processors with AVX2.
-    let twice = |f: &Fun| vectors == Vectors::Auto && lanewise::any(f);
-    let detect = detect || module.funs.iter().flatten().any(twice);
+    // A function with operations on vectors, or with four numbers that go the same way, has a second
+    // body, for processors with AVX2; or its only one is for them.
+    let only = vectors == Vectors::Avx2;
+    let first = if only { Has::Avx2 } else { Has::Sse2 };
+    let mut ready: Vec<Versions> = Vec::with_capacity(module.order.len());
+    for &i in &module.order {
+        let mut f = module.funs[i].take().expect("reached functions are kept");
+        let mut wide = (vectors == Vectors::Auto && lanewise::any(&f)).then(|| f.clone());
+        let begin = |f: &mut Fun, has: Has| {
+            if a64twins::run(f) {
+                mopt::check(f, "twins");
+            }
+            mopt::begin(f, &module.effects, &Traits { has, ..traits });
+        };
+        begin(&mut f, first);
+        if let Some(wide) = &mut wide {
+            begin(wide, Has::Avx2);
+        }
+        if matches!(vectors, Vectors::Auto | Vectors::Avx2) {
+            if let Some(plan) = slp::four::plan(wide.as_ref().unwrap_or(&f), module.effects.len()) {
+                let wide = if only { &mut f } else { wide.get_or_insert_with(|| f.clone()) };
+                slp::apply(wide, plan);
+                mopt::check(wide, "four at a time");
+            }
+        }
+        ready.push(Versions { number: i, f, wide });
+    }
+    let detect = detect || only || ready.iter().any(|v| v.wide.is_some());
     let mut asm = Asm::default();
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     let abort_134 = asm.label();
@@ -2064,6 +2149,16 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     x86rt::emit_draw_secret(&mut asm, &uses);
     if detect {
         vector::x86::emit_detect(&mut asm);
+    }
+    if only {
+        let found = asm.label();
+        enc(&mut asm, false, false, &[0x80], 7, vector::x86::AVX2); // cmp byte [AVX2], 0
+        asm.bytes(&[0]);
+        asm.jcc(CC_NE, found);
+        emit_complain(&mut asm, b"this program was built for a processor with AVX2, and this one has none\n");
+        asm.bytes(&[0xBF, 0x86, 0x00, 0x00, 0x00]); // mov edi, 134
+        exit(&mut asm);
+        asm.bind(found);
     }
     if let Some(t) = threads {
         x86par::emit_start(&mut asm, t, &around);
@@ -2105,17 +2200,14 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     // What each does about memory, once its code is there.
     let mut asks = vec![Asks::Never; func_labels.len()];
     let mut kernels = vector::x86::Kernels::default();
-    for &i in &module.order {
-        let f = module.funs[i].take().expect("reached functions are kept");
+    for Versions { number: i, f, wide } in ready {
         let mut versions = vec![(None, f)];
-        if twice(&versions[0].1) {
-            versions.push((Some(asm.label()), versions[0].1.clone()));
-        }
+        versions.extend(wide.map(|f| (Some(asm.label()), f)));
         let second = versions.last().and_then(|v| v.0);
         let mut destroyed = 0;
         for (label, mut f) in versions {
-            let has = if label.is_some() { Has::Avx2 } else { Has::Sse2 };
-            let frame = mopt::finish(&mut f, &module.effects, &Traits { has, ..traits });
+            let has = if label.is_some() { Has::Avx2 } else { first };
+            let frame = mopt::complete(&mut f, &module.effects, &Traits { has, ..traits });
             kernels.add(&f, &mut asm);
             let here = origin + asm.code.len() as u64;
             pad(&mut asm, padding(here, 0) as usize);
@@ -2127,7 +2219,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
             }
             // What a call of itself destroys is not known before both are there.
             destroys[i] = CALLER_SAVED;
-            let vex = label.is_some().then(|| (0..f.nv).any(|v| f.class(v) == Class::Quad));
+            let vex = (has == Has::Avx2).then(|| (0..f.nv).any(|v| f.class(v) == Class::Quad));
             function(f, frame, vex, options.bounds_checks, &mut asks, &mut destroys, i, &func_labels, &kernels, rt, &mut asm, origin)
                 .map_err(|e| in_func(program, i, e))?;
             destroyed |= destroys[i];
@@ -2212,8 +2304,9 @@ fn function(
     origin: u64,
 ) -> Result<(), BackendError> {
     let cfg = Cfg::new(&f);
-    let order = layout(&f, &cfg);
+    let mut order = layout(&f, &cfg);
     let freq = freq::frequencies(&f, &cfg, asks);
+    place::turn_loops(&f, &cfg, &freq, &mut order);
     asks[index] = freq::of_function(&f, &cfg, &freq, asks);
     if !bounds_checks {
         near::run(&mut f, &cfg, &freq);
@@ -2320,6 +2413,8 @@ fn function(
         label: (0..f.blocks.len() as B).collect(),
         prologue_at: frame.unwrap_or(NONE),
         bare,
+        upper: upper::Upper::default(),
+        at: 0,
         scratch: CALLER_SAVED,
         flags: None,
         far: Vec::new(),
@@ -2363,9 +2458,15 @@ fn function(
     for (k, b) in order.iter().enumerate() {
         place[*b as usize] = k;
     }
+    if vex == Some(true) {
+        gen.upper = upper::find(f, &cfg, &gen.label);
+    }
     let real = |gen: &Gen, b: B| gen.label[b as usize] == b;
     for (lp, _) in cfg.loops.iter().zip(&innermost).filter(|(lp, inner)| **inner && real(&gen, lp.header)) {
-        aligned[lp.header as usize] = lp.blocks.iter().copied().filter(|b| real(&gen, *b)).max_by_key(|b| place[*b as usize]);
+        let blocks = || lp.blocks.iter().copied().filter(|b| real(&gen, *b));
+        if let Some(first) = blocks().min_by_key(|b| place[*b as usize]) {
+            aligned[first as usize] = blocks().max_by_key(|b| place[*b as usize]);
+        }
     }
     // So are the targets of a jump table in a loop.
     for &b in cfg.rpo.iter().filter(|b| cfg.depth[**b as usize] > 0) {

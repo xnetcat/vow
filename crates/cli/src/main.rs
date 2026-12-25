@@ -30,6 +30,14 @@ enum Cmd {
     Run,
 }
 
+/// The processor that a program may expect.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cpu {
+    /// This machine's.
+    Native,
+    Avx2,
+}
+
 struct Args {
     cmd: Cmd,
     file: String,
@@ -38,6 +46,7 @@ struct Args {
     no_recheck: bool,
     no_opt: bool,
     no_simd: bool,
+    cpu: Option<Cpu>,
     threads: bool,
     /// For `--target wasm`: also write the scripts that load the module.
     loader: bool,
@@ -84,6 +93,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         no_recheck: false,
         no_opt: false,
         no_simd: false,
+        cpu: None,
         threads: false,
         loader: false,
         target: None,
@@ -103,6 +113,14 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             "--no-recheck" => args.no_recheck = true,
             "--no-opt" if cmd != Cmd::Check => args.no_opt = true,
             "--no-simd" if cmd != Cmd::Check => args.no_simd = true,
+            "--cpu" if cmd != Cmd::Check => {
+                args.cpu = Some(match it.next().map(String::as_str) {
+                    Some("native") => Cpu::Native,
+                    Some("avx2") => Cpu::Avx2,
+                    Some(c) => return Err(format!("unknown processor `{c}`; expected native or avx2")),
+                    None => return Err("--cpu needs a value: native or avx2".into()),
+                });
+            }
             "--threads" if cmd == Cmd::Build => args.threads = true,
             "--loader" if cmd == Cmd::Build => args.loader = true,
             "--target" if cmd == Cmd::Build => {
@@ -143,6 +161,16 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     args.file = file.ok_or("missing FILE")?;
     if cmd == Cmd::Build && args.target.is_none() {
         args.target = Some(Target::host().ok_or_else(|| format!("{NO_HOST}; --target is one of {TARGETS}"))?);
+    }
+    if (args.no_simd || args.no_opt) && args.cpu.is_some() {
+        return Err("--cpu chooses vector instructions, and --no-simd and --no-opt use none".into());
+    }
+    let target = args.target.or(Target::host());
+    if args.cpu == Some(Cpu::Avx2) && target != Some(Target::LinuxX86_64) {
+        return Err("--cpu avx2 is an option of --target linux-x86_64".into());
+    }
+    if args.cpu == Some(Cpu::Native) && target != Target::host() {
+        return Err("--cpu native is for a program that runs on this machine, and --target names another one".into());
     }
     if args.threads && args.target != Some(Target::Wasm) {
         return Err("--threads is an option of --target wasm and web; a native program uses threads without it".into());
@@ -351,8 +379,23 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+fn this_has_avx2() -> bool {
+    std::arch::is_x86_feature_detected!("avx2")
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn this_has_avx2() -> bool {
+    false
+}
+
 fn options(args: &Args) -> vow_backend::Options {
-    let vectors = if args.no_simd { vow_backend::Vectors::Off } else { vow_backend::Vectors::Auto };
+    let vectors = match args.cpu {
+        _ if args.no_simd => vow_backend::Vectors::Off,
+        Some(Cpu::Avx2) => vow_backend::Vectors::Avx2,
+        Some(Cpu::Native) if this_has_avx2() => vow_backend::Vectors::Avx2,
+        _ => vow_backend::Vectors::Auto,
+    };
     vow_backend::Options { optimize: !args.no_opt, vectors, threads: args.threads, ..Default::default() }
 }
 

@@ -282,6 +282,9 @@ pub enum Vectors {
     /// On x86-64 also AVX2 where the program finds that the processor has it.
     #[default]
     Auto,
+    /// On x86-64 AVX2 wherever it pays, without a second body for other processors: on one that has
+    /// no AVX2 the program says so and ends. Elsewhere like `Auto`.
+    Avx2,
     /// Only the loops that ARM64 has for general registers (`vector/words.rs`), also where vectors
     /// are better or none of it pays. For tests.
     Words,
@@ -499,7 +502,7 @@ pub fn emit_elf_x86_64(program: &Program, options: &Options) -> Result<Vec<u8>, 
 /// `program` without the operations on vectors that are written in it, where its code must not have any: when it is
 /// not optimised, without vectors, and with a check of every access. `None`: it stays as it is.
 fn vectors_go_first(program: &Program, validated: &check::Validated, options: &Options) -> Option<Program> {
-    let vectors = options.optimize && !options.bounds_checks && matches!(options.vectors, Vectors::Base | Vectors::Auto);
+    let vectors = options.optimize && !options.bounds_checks && matches!(options.vectors, Vectors::Base | Vectors::Auto | Vectors::Avx2);
     if validated.uses.simd && !vectors {
         simd::scalar::scalar(program)
     } else {

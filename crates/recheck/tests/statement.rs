@@ -564,3 +564,38 @@ fn what_is_not_compared_hides_nothing_else() {
         }
     });
 }
+
+/// `auto` can leave a proof that it searched for (8.3), and a call may leave out what another name of a type shows (3.7).
+#[test]
+fn proofs_that_were_found_and_types_with_two_names() {
+    let flag = "fn flag(b: Bool) -> i64 { if b { 1 } else { 1 } } fn one(n: i64, ghost h: Eq(i64, n, 1)) -> i64 { n } ";
+    let names = "type P(V: Type) { p(x: V) } fn M(V: Type) -> Type { P(V) } fn N(V: Type) -> Type { M(V) } fn get(ghost V: Type, ref m: N(V)) -> i64 { 1 } \
+                 fn S(n: i64) -> Type { P(i64) } fn size(ghost n: i64, ref m: S(n)) -> i64 { n } ";
+    let cases: Vec<(String, Vec<String>)> = [
+        (
+            flag,
+            "(b: Bool) -> Eq(i64, one(flag(b)), one(1))",
+            &["(b: Bool) -> Eq(i64, one(flag(true)), one(1))", "(b: Bool) -> Eq(i64, flag(b), one(1))"][..],
+        ),
+        // An `auto` that is written stands for a proof and for nothing else.
+        (
+            flag,
+            "(b: Bool) -> Eq(i64, one(flag(b), auto), one(1))",
+            &["(b: Bool) -> Eq(i64, one(auto, auto), one(1))", "(b: Bool) -> Eq(i64, one(flag(b), auto), auto)"],
+        ),
+        (
+            names,
+            "(m: P(i64)) -> Eq(i64, get(m), 1)",
+            &["(m: P(i64)) -> Eq(i64, get(P.p(3)), 1)", "(m: P(i64)) -> Eq(i64, get(i64, i64, m), 1)"],
+        ),
+        (names, "(m: S(3)) -> Eq(i64, size(3, m), 3)", &["(m: S(3)) -> Eq(i64, size(m), 3)", "(m: S(3)) -> Eq(i64, size(4, m), 3)"]),
+    ]
+    .iter()
+    .map(|(before, says, others)| {
+        let whole = |p: &str| format!("{before}fn use{p} {{ auto }}");
+        (whole(says), others.iter().map(|o| whole(o)).collect())
+    })
+    .collect();
+    let others: Vec<Vec<&str>> = cases.iter().map(|c| c.1.iter().map(String::as_str).collect()).collect();
+    pairs(&cases.iter().zip(&others).map(|(c, o)| (c.0.as_str(), o.as_slice())).collect::<Vec<_>>());
+}

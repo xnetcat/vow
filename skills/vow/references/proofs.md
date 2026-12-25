@@ -1,18 +1,15 @@
 # Proofs: what `auto` does for you
 
-A *fact* is a condition, `i < n` (in full `Eq(Bool, i < n, true)`; messages print one with `false` as `not (i < n)`), or an equation `Eq(i64, a, b)`.
-Operations that could fail demand facts: an index `0 <= i` and `i < n`, a divisor `b != 0`. **Do not write them**: facts that are
-the last parameters of a function may be left out of the call, and `auto` proves each.
+An index demands `0 <= i` and `i < n`, a divisor `b != 0`. `auto` proves such facts from
 
-`auto` knows: the conditions of the `if`s around it (every part of an `&&`; in an `else` the negations of an `||`), `ghost`
-fact parameters, loop invariants, lemmas bound by `ghost let`, ghost fields of values whose fields you read, `let`
-definitions, what `x` is in the arms of `match x`, and laws like `0 <= Str.len(s)` or `f_nonneg` lemmas of `f`. It decides
-all that follows about `+ - *` (modulo 2^64), division by literals and positive divisors, `min` and `max` written as `if`,
-bit masks and shifts.
+- the conditions of the `if`s around: every part of an `&&`, and in an `else` the negations of an `||`,
+- `where` of the function and of the loop, and conditions in the types of values whose fields you read,
+- `let` definitions, the arm of a `match`, and laws like `0 <= Str.len(s)`.
 
-It does **not** use induction, open recursive functions, or know of the result of a `proc` or loop more than its type.
+It decides what follows about `+ - *` (modulo 2^64), division by literals and positive numbers, `min`, `max`, masks and shifts. It also
+proves equations of any type, opens recursive functions, looks at the cases of `if` and `match`, and does induction. Of the result of a `proc` or a loop it knows only its type.
 
-### When it fails, four patterns
+### When it fails
 
 ```vow-error
 // expect: E2035
@@ -29,67 +26,51 @@ prog.vow:3:39: error[E2035]: the arithmetic solver could not prove `hi`, argumen
   = the goal is false, and the facts hold, when i = 9223372036854775807, Str.len(s) = 0
 ```
 
-Read the goal, the facts and the counterexample. Then:
+The last line is the case that was forgotten. Then, in this order:
 
-1. **Arithmetic wraps.** `i + 1 < len` does not give `i < len` (above). Test the difference (`i < Str.len(s) - 1`), or
-   bound the variable first (`i <= 1000000 && ..`). The same for `x < x + 1`, sums of sizes, `h * w`.
-2. **A fact is missing: test it.** `if 0 <= i && i < n { a[i] } else { .. }`. The test stays in the
-   program; this is the normal way to treat outside input.
-3. **Or demand it from the caller**, who does not have to write a proof:
-   `fn get(n: i64, ref a: Array(i64, n), i: i64) -> i64 where 0 <= i, i < n { a[i] }`.
-   For a value: a condition in its type (below).
-4. **A fact about a function's result: bind the lemma.** `ghost let _ = lemma(..);` puts it in
-   scope. E.g. `vec.set` in a loop: `ghost let kept = vec.len_set(v, i, x);`.
+1. **A huge number in it: a sum wraps.** Compare a difference, `i < Str.len(s) - 1`, or bound the number first, `i <= 1000000 && ..`. For two indexes `i + j < n` write
+   `0 <= j && j < n - i`.
+2. **Test the missing fact**: `if 0 <= i && i < n { a[i] } else { .. }`. This is right for everything that comes from outside, and for the result of a loop.
+3. **Demand it from the caller**, who writes nothing for it: `fn get(n: i64, ref a: Array(i64, n), i: i64) -> i64 where 0 <= i, i < n { a[i] }`.
+4. **In a loop, state it** after `where`.
+5. **Bind a lemma** about a function: `ghost let _ = vec.len_set(v, i, x);`.
 
-A counterexample that looks impossible means `auto` lacks a fact, not that the code is wrong.
+An impossible case means that `auto` lacks a fact, not that the code is wrong.
 
-### Specifications in types
+### Facts in types
 
-What a function guarantees goes into its result type as conditions (ghost fields). The caller learns it by
-reading the value's fields; no test is repeated.
+What a function promises goes into its result type, and whoever has the value has the fact:
 
 ```vow
 type Clamped(n: i64) { c(i: i64) where ok: 0 <= i && i < n }
 
-// The result type is the theorem: 0 <= i < n.
-fn clamp(n: i64, x: i64) -> Clamped(n) where 0 < n {
-  if x < 0 { Clamped.c(0) } else { Clamped.c(if x < n { x } else { n - 1 }) }
-}
+fn clamp(n: i64, x: i64) -> Clamped(n) where 0 < n { if x < 0 { Clamped.c(0) } else { Clamped.c(if x < n { x } else { n - 1 }) } }
 
-proc main() {
-  let a = Array.new(4, 9);
-  let k = clamp(4, 100);
-  print_line(a[k.i]);                        // proved by the field, no test
-  Array.drop(a);
-}
-// prints: 9
+fn nearest(n: i64, ref a: Array(i64, n), x: i64) -> i64 where 0 < n { let k = clamp(n, x); a[k.i] }
 ```
 
-The result type says the type parameter `n` of `Clamped.c(0)`. A lemma is a `fn` whose result is a fact.
+### Recursion
 
-### Total recursion
+A `fn` that calls itself on a part of a data value needs nothing. Otherwise it needs a measure that falls and stays at least 0, `decreases n` (E2011, E2037). A `proc` needs
+none.
 
-A `fn` that calls itself on a smaller part of a data value needs nothing. Otherwise it needs `decreases <i64 measure>`: at
-each recursive call `auto` must prove the measure falls and stays `>= 0` (E2037). A `proc` needs none; only a proc can walk a
-tree with a `vec.Vec` of nodes. A `decreases` function does not unfold in proofs; the kernel gives the lemma `f.unfold(args)
-: Eq(R, f(args), body)`. A recursive proof is induction. A lemma named `f_nonneg`, `f_lo`, `f_hi` or `f_is` with `f`'s
-parameters is used by `auto` without being asked, and for `f(m.g(..))` one named `f_g` with `g`'s parameters: `Str.len_push`.
+A lemma is a `fn` whose result is a fact. **Write it with `{ auto }` first**: that opens the function and proves by induction.
 
 ```vow
 fn half(n: i64) -> i64 decreases n { if n <= 1 { 0 } else { half(n - 2) + 1 } }
 
-// `0 <= half(n)` alone is not inductive (`half(n - 2) + 1` could wrap): state both bounds.
-fn half_lo(n: i64) -> 0 <= half(n) && (n < 0 || half(n) <= n) decreases n {
-  ghost let _ = half.unfold(n);              // `half(n)` is its body
-  if n <= 1 { auto } else {
-    ghost let _ = half_lo(n - 2);            // the induction hypothesis
-    auto
-  }
-}
+fn half_lo(n: i64) -> 0 <= half(n) && half(n) <= n where 0 <= n { auto }
 
-// `auto` finds `half_lo` by its name; the caller says nothing.
-fn pick(n: i64, ref a: Array(i64, n), x: i64) -> i64 {
+fn pick(n: i64, ref a: Array(i64, n), x: i64) -> i64 where 0 <= x {
   let k = half(x);
-  if k < n { a[k] } else { -1 }
+  if k < n { a[k] } else { -1 }              // `0 <= k` from `half_lo`
 }
 ```
+
+- `auto` finds a lemma about `f` that is named `f_..` and declared before its use. Any other needs `ghost let _ = lemma(x);`.
+- State both bounds, as here. With `0 <= half(n)` alone the sum `half(n - 2) + 1` could wrap.
+- With an accumulator, state the lemma for every value of it and not for the first one.
+- When it fails, read the end of the message. Values mean that the goal is false. A lemma in it can be pasted as it is.
+- In a proof write `match f(x) { .. }`: each arm knows what `f(x)` is.
+
+Never write an `axiom` to get through: a false one proves everything. The report of `vow check` names those that are used.

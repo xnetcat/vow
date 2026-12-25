@@ -1,5 +1,5 @@
-// The numbers and programs that the start page and the playground draw from: data/speed.json, data/mistakes.json and
-// data/examples.json. The first two come from the recorded runs in bench/, so they say what bench/RESULTS.md says.
+// The numbers that the start page draws from: data/speed.json and data/mistakes.json. They come from the recorded runs in
+// bench/, so they say what bench/RESULTS.md says.
 
 import "std/fs.vow";
 import "std/json.vow";
@@ -237,31 +237,4 @@ proc press.mistakes(wrong: vec.Vec(Str)) -> press.Made {
   let out = press.table(v);
   json.free(v);
   press.Made.made(json.to_str(out), wrong)
-}
-
-// ----- Programs to start from in the playground -----
-
-proc press.examples(ref all: vec.Vec(press.Example), wrong: vec.Vec(Str)) -> press.Made {
-  let x = loop (x: press.Items = press.Items.items(vec.new(), wrong), i: i64 = 0) -> press.Items
-    where 0 <= i {
-    if i < vec.len(all) {
-      let items(out, wrong) = x;
-      match fs.read(all[i].file) {
-        ok(s) => {
-          let o = json.put_str(json.object(), "name", Str.clone(all[i].name));
-          continue(press.Items.items(vec.push(out, json.put_str(o, "text", s)), wrong), i + 1)
-        },
-        error(code) => {
-          let why = Str.concat(Str.clone(all[i].file), ": ");
-          continue(
-            press.Items.items(out, vec.push(wrong, press.join(why, io.message(code)))), i + 1
-          )
-        },
-      }
-    } else {
-      break(x)
-    }
-  };
-  let items(out, wrong) = x;
-  press.Made.made(json.to_str(json.Value.list(out)), wrong)
 }

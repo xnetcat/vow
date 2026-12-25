@@ -1,0 +1,95 @@
+// The start page: site/index.html, with programs of site/programs/ at the places that name them.
+//
+//   {{program sum.vow}}               all of it
+//   {{program ferry.vow // Nobody}}   the declaration whose first line begins like this, with the comment above it if that is what is named
+
+import "std/fs.vow";
+import "output.vow";
+import "paint.vow";
+import "shell.vow";
+
+// Whether a declaration ends with this line: it is not indented, and its last byte is a bracket.
+fn press.is_last_line(ref line: Str) -> Bool {
+  text.ends_with(line, "}") && text.byte_at(line, 0) != ' ' && !text.starts_with(line, "//")
+}
+
+// The lines of `painted`, which is `s` as HTML, that belong to the declaration whose first line begins with `start`. Empty when there is none.
+proc press.excerpt(ref s: Str, ref painted: Str, ref start: Str) -> Str {
+  loop (out: Str = "", i: i64 = 0, j: i64 = 0, on: Bool = false) -> Str {
+    if Str.len(s) <= i {
+      break(out)
+    } else {
+      let line = text.slice(s, i, press.line_end(s, i));
+      let end = press.line_end(painted, j);
+      let on = on || text.starts_with(line, start);
+      let last = on && press.is_last_line(line);
+      let next = i + Str.len(line) + 1;
+      Str.drop(line);
+      let out = if on { text.append_range(out, painted, j, end) } else { out };
+      if last {
+        break(out)
+      } else {
+        continue(if on { Str.concat(out, "\n") } else { out }, next, end + 1, on)
+      }
+    }
+  }
+}
+
+type press.Shown : Own { shown(site: press.Site, html: Str) }
+
+// What stands for a place such as `ferry.vow // Nobody`.
+proc press.program(x: press.Site, ref place: Str) -> press.Shown {
+  let cut = option.or(text.find(place, " ", 0), Str.len(place));
+  let name = text.slice(place, 0, cut);
+  let start = text.slice(place, cut + 1, Str.len(place));
+  let file = path.join("site/programs", name);
+  Str.drop(name);
+  let r = match fs.read(file) {
+    error(code) => press.Shown.shown(press.after(x, file, io.Done.error(code), 0), ""),
+    ok(s) => {
+      let painted = press.push_painted("", s);
+      let html = press.excerpt(s, painted, start);
+      let html = if Str.len(start) == 0 {
+        Str.drop(html);
+        Str.clone(painted)
+      } else {
+        html
+      };
+      let x = if Str.len(html) == 0 {
+        press.fail(x, $"site/index.html: {file} has no declaration that begins with {start}")
+      } else {
+        x
+      };
+      Str.drop(painted);
+      Str.drop(s);
+      let whole = press.trimmed(html);
+      press.Shown.shown(x, whole)
+    },
+  };
+  Str.drop(file);
+  Str.drop(start);
+  r
+}
+
+// The page with its programs. Other places stay for `press.fill`.
+proc press.with_programs(x: press.Site, ref template: Str) -> press.Shown {
+  let mark = "{{program ";
+  let r = loop (x: press.Site = x, out: Str = "", i: i64 = 0) -> press.Shown {
+    match text.find(template, mark, i) {
+      none => break(press.Shown.shown(x, text.append_range(out, template, i, Str.len(template)))),
+      some(at) => {
+        let from = at + Str.len(mark);
+        let end = option.or(text.find(template, "}}", from), from);
+        let out = text.append_range(out, template, i, at);
+        let place = text.slice(template, from, end);
+        let shown(x, html) = press.program(x, place);
+        Str.drop(place);
+        let out = Str.concat(out, html);
+        Str.drop(html);
+        continue(x, out, end + 2)
+      },
+    }
+  };
+  Str.drop(mark);
+  r
+}

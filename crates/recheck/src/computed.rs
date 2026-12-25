@@ -120,16 +120,18 @@ impl<'p, 's, 'd> Look<'p, 's, 'd>
 where
     's: 'p,
 {
-    /// Whether `t` is the function type that the computed type `e` stands for.
-    pub(crate) fn computes_to(&mut self, e: &'p Expr<'s>, t: &TermRef) -> Answer {
+    /// Runs `f` with a machine for the scope as it is, which knows what `t` and `e` mention.
+    fn computing<T>(&mut self, t: &TermRef, e: Option<&'p Expr<'s>>, f: impl FnOnce(&mut Self, &Machine, &mut Ctx) -> T) -> Option<T> {
         let known = &self.all.known;
-        let Ok(mut core) = known.try_borrow_mut() else { return Answer::Unknown };
+        let Ok(mut core) = known.try_borrow_mut() else { return None };
         let mut seen = HashSet::new();
         for ty in self.types.iter().chain(&self.values).flatten() {
             learn(&mut core, &mut seen, self.declared, ty);
         }
         learn(&mut core, &mut seen, self.declared, t);
-        crate::read::names(e, &mut |path| learn(&mut core, &mut seen, self.declared, &global(&path.join("."))));
+        if let Some(e) = e {
+            crate::read::names(e, &mut |path| learn(&mut core, &mut seen, self.declared, &global(&path.join("."))));
+        }
         drop(core);
         let core = known.borrow();
         let m = Machine::new(&core.globals, FUEL, Span::NONE);
@@ -138,9 +140,22 @@ where
             let ty = ty.clone().unwrap_or_else(hole);
             ctx.e.push(Entry { name: "_".into(), ty, mult: Mult::Many, def: def.clone() });
         }
-        // A name that nothing has was not checked.
-        let Some(written) = self.type_term(&m, &mut ctx, e) else { return Answer::Different };
-        alike(&m, &mut ctx, &written, t).unwrap_or(Answer::Unknown)
+        Some(f(self, &m, &mut ctx))
+    }
+
+    /// Whether `t` is the function type that the computed type `e` stands for.
+    pub(crate) fn computes_to(&mut self, e: &'p Expr<'s>, t: &TermRef) -> Answer {
+        let answer = self.computing(t, Some(e), |l, m, ctx| match l.type_term(m, ctx, e) {
+            Some(written) => alike(m, ctx, &written, t).unwrap_or(Answer::Unknown),
+            // A name that nothing has was not checked.
+            None => Answer::Different,
+        });
+        answer.unwrap_or(Answer::Unknown)
+    }
+
+    /// Whether the type of `t` is that of a fact, so that `t`, which the second checker has verified, is a proof.
+    pub(crate) fn is_proof(&mut self, t: &TermRef) -> Answer {
+        self.computing(t, None, |_, m, ctx| of_fact(m, ctx, t).unwrap_or(Answer::Unknown)).unwrap_or(Answer::Unknown)
     }
 
     /// `e` where a type is expected: a condition stands for the equation that it is true (3.7). The result is `None` if
@@ -406,12 +421,40 @@ fn is_rigid(m: &Machine, f: &Term) -> bool {
     }
 }
 
+/// Whether the type of `t` is an equation, or says one for all values of its parameters.
+fn of_fact(m: &Machine, ctx: &mut Ctx, t: &TermRef) -> R<Answer> {
+    let mut ty = type_of(m, ctx, t)?;
+    let mut inside = 0;
+    let answer = loop {
+        ty = match m.whnf(ctx, &ty) {
+            Ok(ty) => ty,
+            Err(e) => {
+                ctx.pop(inside);
+                return Err(e);
+            }
+        };
+        let next = match &*ty {
+            Term::Eq { .. } => break Answer::Same,
+            Term::Pi { name, dom, cod, .. } => {
+                ctx.push(name.clone(), dom.clone(), Mult::Ghost);
+                inside += 1;
+                cod.clone()
+            }
+            _ if waits(&ty) => break Answer::Unknown,
+            _ => break Answer::Different,
+        };
+        ty = next;
+    };
+    ctx.pop(inside);
+    Ok(answer)
+}
+
 /// Whether `a`, made from the text, and `b`, which was checked, are equal by definition and have the same marks.
 fn alike(m: &Machine, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<Answer> {
     use Answer::*;
     let _deep = m.enter()?;
     // Which proof it is does not matter; the second checker has verified that it is one.
-    if found(a) && found(b) {
+    if found(a) && (found(b) || of_fact(m, ctx, b).is_ok_and(|x| x == Same)) {
         return Ok(Same);
     }
     let (a, b) = (m.whnf(ctx, a)?, m.whnf(ctx, b)?);

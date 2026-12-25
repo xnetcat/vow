@@ -202,8 +202,8 @@ pub(crate) struct Look<'p, 's, 'd> {
 
 type Said = Result<(), String>;
 
-/// Whether `t` is what the kernel puts where nobody wrote a proof: `auto`, or `refl` for a fact about literals, after
-/// the laws that it takes into account (8.1). The second checker has verified that it proves the condition.
+/// Whether `t` is what the kernel puts where nobody wrote a proof and the solver was enough: `auto`, or `refl` for a fact about
+/// literals, after the laws that it takes into account (8.1). The second checker has verified that it proves the condition.
 pub(crate) fn found(t: &Term) -> bool {
     match t {
         Term::Auto { .. } | Term::Refl { .. } => true,
@@ -483,7 +483,7 @@ where
             Expr::Text(b) => matches!(&**t, Term::Str { bytes, .. } if bytes[..] == b[..]),
             Expr::Type(n) => matches!(&**t, Term::Type { level, .. } if level == n),
             Expr::Own => matches!(&**t, Term::Own { .. }),
-            Expr::Auto => found(t),
+            Expr::Auto => self.proved(t),
             Expr::Unit => is_global(t, UNIT_UNIT),
             Expr::Call(..) => self.call(e, t),
             Expr::Field(of, name) => self.field(t, name, |l, s| l.same(of, s)),
@@ -649,7 +649,7 @@ where
             return false;
         }
         let (rest, last) = args[first..].split_at(given.len());
-        last.iter().all(|a| found(a)) && self.all(&given, rest)
+        last.iter().all(|a| self.proved(a)) && self.all(&given, rest)
     }
 
     fn all(&mut self, written: &[&'p Expr<'s>], core: &[TermRef]) -> bool {
@@ -776,12 +776,54 @@ where
             Expr::Call(f, args) => {
                 let Expr::Name(path) = &**f else { return false };
                 let head = path.join(".");
-                let says = self.all.all.get(&head).map(|s| &s.says);
-                (head == SPECIAL_EQ || matches!(says, Some(Says::Data { .. } | Says::BuiltinType { .. })))
-                    && args.iter().any(|a| self.shows(a, name))
+                (head == SPECIAL_EQ || self.shows_arguments(&head)) && args.iter().any(|a| self.shows(a, name))
             }
             Expr::Arrow(params, to) => arrows(params, Some(to)),
             Expr::Proc(params, to) => arrows(params, to.as_deref()),
+            _ => false,
+        }
+    }
+
+    /// Whether `t` is a proof, where the text has `auto` or nothing. `auto` can leave a term here that it found (8.3).
+    fn proved(&mut self, t: &TermRef) -> bool {
+        found(t)
+            || match self.is_proof(t) {
+                Answer::Same => true,
+                Answer::Different => false,
+                Answer::Unknown => {
+                    self.unsure.push("whether a term that `auto` found is a proof".into());
+                    true
+                }
+            }
+    }
+
+    /// Whether a value of the type `name(..)` shows the arguments: of a data type or a builtin type, and of a `fn` that is
+    /// another name for a type which shows all its parameters.
+    fn shows_arguments(&self, name: &str) -> bool {
+        if matches!(self.all.all.get(name).map(|s| &s.says), Some(Says::Data { .. } | Says::BuiltinType { .. })) {
+            return true;
+        }
+        // The body is not read a second time. It says here only what a call may leave out, and the arguments that were
+        // found for that are checked by their types.
+        let Some(Decl::Fn(f)) = (self.declared)(name) else { return false };
+        *f.name == *name
+            && f.decreases.is_none()
+            && matches!(*f.ret, Term::Type { .. } | Term::Own { .. })
+            && matches!(*f.body, Term::App { .. })
+            && (0..).zip(&f.params).all(|(i, _)| self.core_shows(&f.body, i))
+    }
+
+    /// Whether a value of the type `ty` shows the variable `idx`.
+    fn core_shows(&self, ty: &TermRef, idx: u32) -> bool {
+        match &**ty {
+            Term::Var { idx: i, .. } => *i == idx,
+            Term::Eq { ty, lhs, rhs, .. } => [ty, lhs, rhs].iter().any(|t| self.core_shows(t, idx)),
+            Term::Pi { dom, cod, .. } => self.core_shows(dom, idx) || self.core_shows(cod, idx + 1),
+            Term::App { .. } => {
+                let (head, args) = spine(ty);
+                let Term::Global { name, .. } = &*head else { return false };
+                (&**name == PROC || self.shows_arguments(name)) && args.iter().any(|a| self.core_shows(a, idx))
+            }
             _ => false,
         }
     }
@@ -798,7 +840,7 @@ where
             _ => return false,
         };
         let [of, at, facts @ ..] = args.get(before..).unwrap_or_default() else { return false };
-        self.same(a, of) && self.same(i, at) && facts.iter().all(|f| found(f))
+        self.same(a, of) && self.same(i, at) && facts.iter().all(|f| self.proved(f))
     }
 
     // ----- operators ----------------------------------------------------------------

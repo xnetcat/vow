@@ -912,7 +912,9 @@ fn auto_false_equation() {
 
 #[test]
 fn auto_goal_not_a_fact() {
-    direct("", func("f", vec![], eq(x("Unit"), x("Unit.unit"), x("Unit.unit")), kc::auto()), "E2630", Kernel::Rejects);
+    // The kernel writes `refl` for it; the rechecker takes no `auto` for a goal of another type.
+    direct("", func("f", vec![], eq(x("Unit"), x("Unit.unit"), x("Unit.unit")), kc::auto()), "E2630", Kernel::Recomputes);
+    direct("", func("f", vec![], x("Unit"), kc::auto()), "E2630", Kernel::Rejects);
 }
 
 #[test]
@@ -935,7 +937,7 @@ fn auto_needs_a_known_goal() {
 fn proof_replaced_by_auto_on_non_arithmetic_goal() {
     let tgt = "fn r(u: Unit) -> Eq(Unit, u, u) { refl(Unit, u) }";
     let f = |d: &Decl| with_body(d, mk(Term::Auto { span: Span::NONE }));
-    mutant("", tgt, f, "E2630", Kernel::Rejects);
+    mutant("", tgt, f, "E2630", Kernel::Recomputes);
 }
 
 #[test]

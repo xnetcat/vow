@@ -19,10 +19,10 @@ links. The order within a part is not a schedule.
 
 ## Proving
 
-- **`auto` does no induction and does not look into recursive functions.** Such facts need a lemma
-  written by hand, which is where an agent loses the most turns.
-- **A `match` does not rewrite facts already in scope.** It takes `match .. with h` and a lemma,
-  which is more text than the fact is worth.
+- **`auto` proves by induction only what it is asked.** `len(rev(a)) == len(a)` needs a lemma about `rev_onto(a, b)` for every `b`
+  first. It names a lemma that would do, but does not generalise one.
+- **`auto` is not told which lemma to use, or to leave one out.** It takes those that are named after the functions in the goal. A lemma of
+  another name takes a `ghost let`.
 - **No equality or order for every type.** `derive` writes them for a type, and containers and sorting take them as arguments; no
   code can ask for "the" equality of a type parameter.
 
@@ -71,12 +71,10 @@ links. The order within a part is not a schedule.
 
 ## Speed
 
-- **Branches with two sides that are alike** become one side with conditional moves only on ARM64 (`a64twins.rs`). It made the
-  heap of `path` 1.6 times as fast there; nobody has measured it on x86-64.
 - **Maps lose to C**, because keys and values are kept apart from the index: a lookup is two dependent
   memory accesses.
-- **Straight-line code is vectorised two numbers at a time**: with AVX2 four would fit. Float sums,
-  searches that write, and divisions by unknown numbers are not vectorised.
+- **Straight-line code is vectorised four numbers at a time only with AVX2.** AVX-512 is not used. Divisions by unknown numbers are
+  not vectorised, and floats are only added in another order by `std/sums.vow`.
 - **On ARM64 a pair may still be put together from words that the last round stored one by one.** An Apple M4 takes some seven cycles for that.
   `Slp::carries` looks for a word that comes back to its own place after at most two operations; two that change places in each
   round, for example, are not found. No program in `bench/` does it.
@@ -85,5 +83,7 @@ links. The order within a part is not a schedule.
   string after an append that may have made room.
 - **Threads allocate large blocks under one lock**, and `trees` gains less from four processors than C
   and Rust do.
-- **`view` builds the whole page again.** A small change on a large page costs five to ten times what
-  hand-written DOM code costs; a way to skip unchanged parts does not exist.
+- **`view` of `std/ui.vow` builds the whole page again.** A small change on a large page costs five to ten times what
+  hand-written DOM code costs. `std/ui/draw.vow` skips parts that did not change; `std/html.vow` has no way to say so.
+- **The controls of `std/ui/` are only on pages.** There is no window of an operating system for them, no first picture from the server, and
+  no field for formatted text or for files ([`UI.md`](UI.md#limits)).

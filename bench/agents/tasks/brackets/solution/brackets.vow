@@ -1,0 +1,46 @@
+import "std/io.vow";
+import "std/vec.vow";
+
+// The bracket that closes `b`, or 0.
+fn closer(b: i64) -> i64 {
+  match b { '(' => ')', '[' => ']', '{' => '}', _ => 0 }
+}
+
+fn is_closer(b: i64) -> Bool { match b { ')' => true, ']' => true, '}' => true, _ => false } }
+
+type Result { ok, wrong(at: i64), open(n: i64) }
+
+// `wanted` has the brackets that have to come, the next one last.
+proc look(ref s: Str) -> Result {
+  loop (i: i64 = 0, wanted: vec.Vec(i64) = vec.new()) -> Result where 0 <= i {
+    let n = vec.len(wanted);
+    if i < Str.len(s) {
+      let b = s[i];
+      if closer(b) != 0 {
+        continue(i + 1, vec.push(wanted, closer(b)))
+      } else if !is_closer(b) {
+        continue(i + 1, wanted)
+      } else if 0 < n {
+        let taken(wanted, w) = vec.pop(wanted);
+        if w == b { continue(i + 1, wanted) } else { vec.drop(wanted); break(Result.wrong(i)) }
+      } else {
+        vec.drop(wanted);
+        break(Result.wrong(i))
+      }
+    } else {
+      vec.drop(wanted);
+      break(if n == 0 { Result.ok } else { Result.open(n) })
+    }
+  }
+}
+
+proc main() -> i64 {
+  let ok(s) = io.read_stdin() else { error(code) => { io.eprint_line(io.message(code)); 2 } };
+  let r = look(s);
+  Str.drop(s);
+  match r {
+    ok => { print_line("ok"); 0 }
+    wrong(at) => { print_line($"wrong at {at}"); 1 }
+    open(n) => { print_line($"open {n}"); 1 }
+  }
+}

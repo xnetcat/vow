@@ -4,188 +4,204 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src * data: blob:; connect-src 'self' https:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Vow: programs that keep their word</title>
-<meta name="description" content="Vow is a programming language for coding agents. The compiler proves every index, every free and every promise you write down, then makes native code and WebAssembly by itself.">
+<title>Vow, a programming language for AI agents</title>
+<meta name="description" content="Vow is a programming language for AI agents. Its compiler proves that every index is in range and all memory is freed once, and makes native programs and WebAssembly.">
+<meta property="og:title" content="Vow, a programming language for AI agents">
+<meta property="og:description" content="Its compiler proves that every index is in range and all memory is freed once, and makes native programs and WebAssembly.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="{{base}}">
+<meta property="og:image" content="{{base}}card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The word Vow, written with one orange rope">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#b9c8f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e1230" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="{{base}}">
 <link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="preload" href="fonts/overpass.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/overpass-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="modulepreload" href="js/rope.js">
 <link rel="stylesheet" href="css/vow.css">
+<link rel="stylesheet" href="css/home.css">
 <script src="js/first.js"></script>
 </head>
-<body>
-<header class="first">
-  <canvas class="under" aria-hidden="true"></canvas>
-  <div class="wide bar">
-    <a class="mark" href="./" aria-label="Vow, start page">Vow</a>
-    <nav aria-label="Pages">
-      <a href="docs/">Docs</a>
-      <a href="play/">Playground</a>
-      <a href="#agents">For agents</a>
-      <a href="https://github.com/xnetcat/vow">GitHub</a>
-    </nav>
-    <button class="lamp" type="button" aria-pressed="false"><i aria-hidden="true"></i><span>UV lamp</span></button>
+<body class="home">
+<a class="skip" href="#index">Skip to the features</a>
+<header class="hero">
+  <div class="wide head">
+    <nav aria-label="Pages"><a href="docs/">Docs</a><a href="play/">Playground</a><a href="https://github.com/xnetcat/vow">GitHub</a></nav>
+    <button class="theme" type="button"><span>Dark</span><span>Light</span></button>
   </div>
-  <div class="wide">
-    <div class="lead">
-      <div>
-        <h1>Programs that keep their word.</h1>
-        <p>Vow is a programming language for coding agents. The compiler proves every index, every free and every promise you write down. Then it makes native code and WebAssembly by itself.</p>
-      </div>
+  <h1><span class="hide">Vow</span><canvas id="word" aria-hidden="true"></canvas></h1>
+  <div class="wide lead">
+    <div>
+      <p class="what">Vow is a programming language for AI agents. Its compiler proves that every index is in range and all memory is freed once, and makes native programs and WebAssembly.</p>
+      <p class="state">Version {{version}}. Young, and not audited by anyone outside. <a href="#trust">What you have to trust</a></p>
     </div>
-    <section class="note" aria-label="Try the checker">
-      <canvas class="edge" aria-hidden="true"></canvas>
-      <div class="sheet">
-        <div class="editor">
-          <pre aria-hidden="true"></pre>
-          <textarea spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="A Vow program you can edit"></textarea>
-        </div>
-        <div class="tries" role="group" aria-label="Change the program"><span>Break it:</span></div>
-      </div>
-      <div class="stamp">
-        <div class="seal">
-          <canvas aria-hidden="true"></canvas>
-          <svg viewBox="0 0 540 540" aria-hidden="true"><defs><path id="ring" d="M270 10a260 260 0 1 1-.01 0"/></defs><text class="micro"><textPath href="#ring" textLength="1622" lengthAdjust="spacing"></textPath></text></svg>
-          <div class="word" aria-hidden="true"></div>
-        </div>
-        <div class="verdict" role="status" aria-live="polite"></div>
-      </div>
-    </section>
-    <div class="take">
+    <div class="install">
       <div class="who" role="tablist" aria-label="Who installs it">
-        <button role="tab" aria-selected="true" data-cmd="agent">For your agent</button>
-        <button role="tab" aria-selected="false" data-cmd="shell">For your terminal</button>
+        <button role="tab" id="for-agent" aria-controls="command" aria-selected="true">Agent</button><button role="tab" id="for-shell" aria-controls="command" aria-selected="false" tabindex="-1">Terminal</button>
       </div>
-      <div class="cmd"><code></code><button type="button">Copy</button></div>
-      <p class="new">Never seen a proof? Begin with <a href="docs/first.html">a first program</a>, take <a href="docs/tour.html">a tour in ten steps</a>, or start from <a href="docs/from.html">a language you know</a>.</p>
+      <div class="cmd" id="command" role="tabpanel" aria-labelledby="for-agent"><code>Read {{base}}llms.txt and set up Vow in this project.</code><button type="button" class="do">Copy</button></div>
     </div>
   </div>
 </header>
 
-<main class="start">
-<section class="wide wrongs" id="mistakes">
-  <header>
-    <h2>Fourteen ways a program goes wrong</h2>
-    <p>One small program for each, built and run in six ways. A whole seal means the mistake never got to run. <a href="https://github.com/xnetcat/vow/tree/main/bench/safety">The programs are in the repository</a>, with a script that repeats all of it.</p>
-  </header>
-  <div class="scroll"><table>
-    <caption class="hide">What happens to each mistake in each language</caption>
-    <thead></thead><tbody></tbody><tfoot></tfoot>
-  </table></div>
-  <aside class="case" aria-live="polite"></aside>
-</section>
-
-<section class="ring" id="overflow">
-  <div class="wide">
-    <div class="tell">
-      <h2>The check is there. It reads past the end anyway.</h2>
-      <p>There are 100 seats, and somebody asks for <code>len</code> of them starting at <code>from</code>. The program tests both before it reads. Drag the two handles and look for a request that gets past it.</p>
-      <div class="pick" role="radiogroup" aria-label="The check">
-        <button role="radio" aria-checked="true" data-check="sum"><code>from + len &lt;= 100</code></button>
-        <button role="radio" aria-checked="false" data-check="room"><code>len &lt;= 100 - from</code></button>
-      </div>
-      <div class="says" aria-live="polite"></div>
-    </div>
-    <div class="dial">
-      <svg viewBox="-330 -330 660 660" role="group" aria-label="The ring of numbers"></svg>
-    </div>
+<main>
+<section id="index" class="wide">
+  <div class="title"><h2>Index proofs</h2><p>An index compiles only with a proof that it is in range. The compiler finds most proofs itself, so there is nothing left to test when the program runs.</p></div>
+  <div class="bar">
+    <div class="tabs" role="group" aria-label="The condition of the loop"><button type="button" class="code-like" data-op="&lt;=" aria-pressed="true">i &lt;= n</button><button type="button" class="code-like" data-op="&lt;" aria-pressed="false">i &lt; n</button></div>
+    <div class="count"><label for="hoops">n</label><button type="button" aria-label="One less">−</button><output id="hoops">8</output><button type="button" aria-label="One more">+</button></div>
+    <button type="button" class="do">Pull the rope</button>
+    <a class="open" href="play/#x=sum">Open in the playground</a>
   </div>
+  <div class="stage full"><canvas aria-hidden="true"></canvas></div>
+  <div class="panel"><div class="editor" data-label="Adds up an array"><pre>{{program sum.vow}}</pre></div><div class="side" role="status"><h3 class="wrong">The index has no proof</h3><p>With <code>n = 8</code> the loop asks for <code>a[8]</code>, and the last one is <code>a[7]</code>.</p><ul class="known"><li><code>0 &lt;= i</code> is known</li><li><code>i &lt;= n</code> is known</li><li><code>0 &lt;= n</code> is known</li><li class="wrong"><code>i &lt; n</code> does not follow</li></ul></div></div>
 </section>
 
-<section class="wide live" id="page">
-  <div class="tell">
-    <h2>A page that cannot overbook</h2>
-    <p>The same language draws web pages. This one sells twelve seats, and its state carries the proof that there are never more. Your browser compiles it again whenever you change it.</p>
-    <div class="hall"><div class="shown"></div></div>
-    <div class="pick"><button type="button" aria-pressed="false">Take out the check</button></div>
-    <div class="says" role="status" aria-live="polite"></div>
+<section id="errors" class="wide">
+  <div class="title"><h2>Errors with numbers</h2><p>When a proof fails, the compiler looks for numbers that break the program and shows them where it breaks. You can change this code.</p></div>
+  <div class="bar"><div class="tabs" role="group" aria-label="The mistake">
+    <button type="button" data-file="window" data-id="overflow_index" aria-pressed="true">Sum wraps around</button>
+    <button type="button" data-file="divide" data-id="div_zero" aria-pressed="false">Division by zero</button>
+    <button type="button" data-file="freed" data-id="use_after_free" aria-pressed="false">Used after free</button>
+    <button type="button" data-file="leak" data-id="leak" aria-pressed="false">Never freed</button>
+    <button type="button" data-file="shared" data-id="data_race" aria-pressed="false">Data race</button>
+    <button type="button" data-file="shape" data-id="missing_case" aria-pressed="false">Missing case</button>
+  </div><button type="button" class="do">Repair it</button><a class="open" href="play/#x=window">Open in the playground</a></div>
+  <div class="panel"><div class="editor" data-label="A program with a mistake"><pre>{{program window.vow}}</pre></div>
+  <div class="side"><h3 class="verdict wrong" role="status">Not compiled</h3><p class="same">The same kind of mistake in other languages, as <a href="https://github.com/xnetcat/vow/tree/main/bench/safety">bench/safety</a> saw it:</p><dl class="others"><div><dt>C</dt><dd>Runs, and prints 81</dd></div><div><dt>Rust</dt><dd>Stops while it runs</dd></div><div><dt>C#</dt><dd>Stops while it runs</dd></div><div><dt>JavaScript</dt><dd>Runs, and prints undefined</dd></div></dl></div></div>
+</section>
+
+<div class="wide pair">
+<section id="types">
+  <h2>Refinement types</h2><p>A type can carry a condition. No month outside of 1 to 12 compiles, so <code>quarter</code> has nothing to test.</p>
+  <div class="stage"><canvas aria-hidden="true"></canvas><input type="range" min="0" max="14" value="7" aria-label="The month"></div>
+  <div class="editor small" data-label="A month and its quarter"><pre>{{program month.vow}}</pre></div>
+  <div class="out"><div role="status"><p>Prints <b>3</b></p></div><a class="open" href="play/#x=month">Open in the playground</a></div>
+</section>
+<section id="effects">
+  <h2>Effects with fakes</h2><p>A function names what it needs from outside. A test can hand it a clock that stands where you set it.</p>
+  <div class="stage"><canvas aria-hidden="true"></canvas>
+    <div class="sockets"><button type="button" aria-pressed="false" data-clock="own">Clock of the system</button><button type="button" aria-pressed="true" data-clock="fake">Fake clock</button></div>
+    <input type="range" min="0" max="23" value="9" aria-label="The hour of the fake clock"></div>
+  <div class="code small"><pre>{{program greeting.vow proc greeting()}}
+
+{{program greeting.vow proc greeting_at}}</pre></div>
+  <div class="out"><div role="status"><p>Prints <b>good morning</b></p></div><a class="open" href="play/#x=greeting">Open in the playground</a></div>
+</section>
+</div>
+
+<section id="shrink" class="wide">
+  <div class="title"><h2>Tests that shrink</h2><p>A test with a parameter runs with 200 values that <code>vow test</code> makes up. When one fails, it looks for the smallest that still does.</p></div>
+  <div class="bar">
+    <div class="tabs" role="group" aria-label="The program"><button type="button" data-kind="bad" aria-pressed="true">Mistake</button><button type="button" data-kind="good" aria-pressed="false">Repaired</button></div>
+    <button type="button" class="do">Try other lists</button>
+    <a class="open" href="play/#x=unique">Open in the playground</a>
   </div>
-  <div class="source"><div class="editor"><pre aria-hidden="true"></pre><textarea spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="The program of the page, which you can edit"></textarea></div></div>
+  <div class="stage full"><canvas aria-hidden="true"></canvas><ol class="lists"></ol></div>
+  <div class="panel"><div class="code"><pre>{{program unique.vow // The numbers}}
+
+{{program unique.vow proc test.}}</pre></div><div class="side" role="status"><h3 class="wrong">test.each_only_once fails</h3><p class="big">[0, 1, 0]</p><p><b>0</b> is there twice, and the program keeps both. It is case 30 of 200 with seed 5, made smaller in 4 steps; 21 lists were tried.</p><p class="small">The search here is a small one <a href="programs/search.vow">written in Vow</a>. <code>vow test</code> knows more ways to make a value smaller.</p></div></div>
 </section>
 
-<section class="speed" id="speed">
-  <div class="wide">
-    <header>
-      <h2>Proofs cost nothing when it runs</h2>
-      <p>They are gone from the program that comes out, and so are the bounds checks they replace. Each line is one program. The white line is plain C from <span class="base">clang -O3</span>; further left is faster.</p>
-      <div class="pick" role="radiogroup" aria-label="Where it runs">
-        <button role="radio" aria-checked="true" data-on="x86">x86-64</button>
-        <button role="radio" aria-checked="false" data-on="arm">ARM64</button>
-        <button role="radio" aria-checked="false" data-on="wasm">WebAssembly</button>
-      </div>
-      <p class="mean"></p>
-    </header>
-    <figure><svg role="img"></svg><figcaption></figcaption></figure>
+<section id="model" class="wide">
+  <div class="title"><h2>Model checking</h2><p><code>std/model.vow</code> goes through every state that a system can reach. When a rule breaks, or a goal is reached, it gives a shortest way there.</p></div>
+  <div class="bar">
+    <div class="tabs" role="group" aria-label="The question"><button type="button" data-ask="over" aria-pressed="true">Can all get over?</button><button type="button" data-ask="safe" aria-pressed="false">Is nobody ever eaten?</button></div>
+    <button type="button" class="do">Replay</button>
+    <a class="open" href="play/#x=ferry">Open in the playground</a>
   </div>
+  <div class="stage full"><canvas aria-hidden="true"></canvas></div>
+  <div class="panel"><div class="code"><pre>{{program ferry.vow // The man crosses}}
+
+{{program ferry.vow // Nobody}}</pre></div><div class="side"><h3 role="status">Reached after 7 steps</h3><ol class="steps"><li><button type="button">All on one side</button></li><li><button type="button">The man takes the goat</button></li><li><button type="button">The man crosses alone</button></li><li><button type="button">The man takes the cabbage</button></li><li><button type="button">The man takes the goat</button></li><li><button type="button">The man takes the wolf</button></li><li><button type="button">The man crosses alone</button></li><li aria-current="step"><button type="button">The man takes the goat</button></li></ol></div></div>
 </section>
 
-<section class="wide agents" id="agents">
-  <header>
-    <h2>Made for the one who writes it</h2>
-    <p>An agent does not need a friendly language. It needs one way to write each thing, an answer in milliseconds, and an error that says which numbers break the program.</p>
-  </header>
-  <ol class="turns">
-    <li><h3>The agent writes a loop over a part of an array.</h3><pre class="code">if 0 &lt;= from &amp;&amp; from &lt; n &amp;&amp; 0 &lt;= len &amp;&amp; from + len &lt;= n {
-  loop (i: i64 = 0, sum: i64 = 0) -&gt; i64 where 0 &lt;= i {
-    if i &lt; len {
-      continue(i + 1, sum + a[from + i])
-    } else { break(sum) }
-  }
-}</pre></li>
-    <li><h3><code>vow check --json</code> answers with the goal, what it knew, and numbers.</h3><pre class="json">{ "code": "E2035", "line": 5, "col": 33,
-  "message": "the arithmetic solver could not prove `lo`,
-              argument 5 of `Array.get`",
-  "notes": [
-    "goal: Eq(Bool, 0 &lt;= from + i, true)",
-    "fact: Eq(Bool, 0 &lt;= from &amp;&amp; from &lt; n &amp;&amp; 0 &lt;= len &amp;&amp; from + len &lt;= n, true)",
-    "the goal is false, and the facts hold, when from = 3,
-     <b>i = 9223372036854775805, len = 9223372036854775807</b>, n = 4",
-    "`from + i` does not fit into an `i64` then: it wraps around" ] }</pre></li>
-    <li><h3>The agent changes one condition, and every proof holds.</h3><pre class="code">if 0 &lt;= from &amp;&amp; from &lt; n &amp;&amp; 0 &lt;= len &amp;&amp; <mark>len &lt;= n - from</mark> {</pre></li>
-  </ol>
-  <div class="reads">
-    <h3>What to give your agent</h3>
-    <dl>
-      <dt><a href="llms.txt">llms.txt</a></dt><dd>What there is to read, and when. Start here.</dd>
-      <dt><a href="docs/agent-guide.md">agent-guide.md</a></dt><dd>All of Vow on one page, with programs that are compiled in every test run.</dd>
-      <dt><a href="llms-full.txt">llms-full.txt</a></dt><dd>Every document in one file.</dd>
-      <dt><a href="skills/vow/SKILL.md">skills/vow</a></dt><dd>A skill for Claude Code, Codex and others that load them.</dd>
-      <dt><code>vow query</code></dt><dd>Asks the compiler about a name: its type, its laws, where it is used.</dd>
-    </dl>
-    <p>Every page of the docs is also there as Markdown: write <code>.md</code> instead of <code>.html</code>.</p>
-  </div>
+<div class="wide pair">
+<section id="race">
+  <h2>Tasks that race</h2><p><code>task.race</code> gives the first result and stops the rest. Here four servers have the same file.</p>
+  <div class="bar"><button type="button" class="do">Race</button><p class="hint" role="status"></p><a class="open" href="play/#x=race">Open in the playground</a></div>
+  <div class="stage"><canvas aria-hidden="true"></canvas></div>
+  <div class="code small"><pre>{{program race.vow proc fetch}}</pre></div>
+</section>
+<section id="threads">
+  <h2>Threads</h2><p><code>spawn</code> starts one. What two threads could change at the same time does not compile. These count primes.</p>
+  <div class="bar"><button type="button" class="do">Count with 1, 2, 4 and 8</button><p class="hint" role="status"></p><a class="open" href="play/#x=primes">Open in the playground</a></div>
+  <div class="stage"><canvas aria-hidden="true"></canvas></div>
+  <div class="code small"><pre>{{program strands.vow proc count}}</pre></div>
+</section>
+</div>
+
+<section id="speed" class="wide">
+  <div class="title"><h2>Speed</h2><p>Proofs are gone from the finished program, and so are the checks they replace. The ropes are processor cycles; C from <code>clang -O3</code> is 1.</p></div>
+  <div class="bar"><div class="tabs" role="group" aria-label="Where it runs"><button type="button" data-on="x86" aria-pressed="true">x86-64</button><button type="button" data-on="arm" aria-pressed="false">ARM64</button><button type="button" data-on="wasm" aria-pressed="false">WebAssembly</button></div>
+    <label class="choose">Program <select aria-label="Program"><option>Mean of all 17</option></select></label></div>
+  <figure><div class="stage full"><canvas aria-hidden="true"></canvas></div><figcaption>The geometric mean of 17 programs. Shorter is faster. On an AMD EPYC, against clang -O3. Tuned by hand means another algorithm or vector instructions; in Vow every proof is still checked.</figcaption></figure>
+  <details><summary>All programs as a table</summary><div class="scroll"></div></details>
 </section>
 
-<section class="wide trust" id="trust">
-  <header>
-    <h2>What you still have to trust</h2>
-    <p>A proof is as good as the program that checks it. So the checker is small, and a second one, written separately, checks its work.</p>
-  </header>
+<section id="page" class="wide">
+  <div class="title"><h2>Web pages</h2><p>This hall is a page written in Vow. Its state holds a proof that at most 12 seats are taken. Without the check it does not compile.</p></div>
+  <div class="bar"><div class="tabs" role="group" aria-label="The check"><button type="button" data-kind="with" aria-pressed="true">With the check</button><button type="button" data-kind="without" aria-pressed="false">Without</button></div><p class="hint says" role="status"></p><a class="open" href="play/#x=seats">Open in the playground</a></div>
+  <div class="panel hall"><div class="shown made" aria-label="The page"></div><div class="editor" data-label="The program of the page"><pre>{{program seats.vow}}</pre></div></div>
+</section>
+
+<div class="wide pair">
+<section id="size">
+  <h2>WebAssembly size</h2><p>The programs of this page, as your browser has just built them. Without compression, and without anything beside them.</p>
+  <div class="stage"><table><caption class="hide">Size of each program</caption><tbody>
+    <tr><th scope="row">Index proofs</th><td><span><i></i><b></b></span></td></tr>
+    <tr><th scope="row">Refinement types</th><td><span><i></i><b></b></span></td></tr>
+    <tr><th scope="row">Tasks that race</th><td><span><i></i><b></b></span></td></tr>
+    <tr><th scope="row">Effects with fakes</th><td><span><i></i><b></b></span></td></tr>
+    <tr><th scope="row">Threads</th><td><span><i></i><b></b></span></td></tr>
+    <tr><th scope="row">Model checking</th><td><span><i></i><b></b></span></td></tr>
+    <tr><th scope="row">Tests that shrink</th><td><span><i></i><b></b></span></td></tr>
+    <tr><th scope="row">Web pages</th><td><span><i></i><b></b></span></td></tr>
+  </tbody></table></div>
+</section>
+<section id="derive">
+  <h2>Derived functions</h2><p><code>derive</code> writes them for a type. The compiler checks what it wrote like any other code.</p>
+  <div class="bar"><div class="tabs" role="group" aria-label="What to derive"><button type="button" class="code-like" aria-pressed="true">show</button><button type="button" class="code-like" aria-pressed="false">eq</button><button type="button" class="code-like" aria-pressed="false">json</button><button type="button" class="code-like" aria-pressed="true">free</button><button type="button" class="code-like" aria-pressed="false">clone</button></div></div>
+  <div class="code small"><pre></pre></div>
+  <p class="hint" role="status"></p>
+</section>
+</div>
+
+<section id="trust" class="wide">
+  <div class="title"><h2>What you have to trust</h2><p>The code generators are tested, not proved. Nobody outside has audited any of it. A number that overflows is no error unless you state a bound.</p></div>
+  <div class="half">
   <table>
     <thead><tr><th scope="col">Part</th><th scope="col">Size</th><th scope="col">What a mistake in it could do</th></tr></thead>
     <tbody>
-      <tr><th scope="row">The checker</th><td>7,810 lines</td><td>Accept a false proof, if the second checker does too</td></tr>
-      <tr><th scope="row">The second checker</th><td>6,563 lines</td><td>Nothing alone: both have to agree</td></tr>
-      <tr><th scope="row">The arithmetic solver</th><td>3,295 lines</td><td>Accept a false fact. Both checkers take its word</td></tr>
-      <tr><th scope="row">The ownership checker</th><td>1,330 lines</td><td>Let memory be freed twice, or used after that, if the second checker does too</td></tr>
+      <tr><th scope="row">The checker</th><td>7,718 lines</td><td>Accept a false proof, if the second checker does too</td></tr>
+      <tr><th scope="row">The search for proofs</th><td>2,287 lines</td><td>Miss a proof. It is not trusted: both checkers check what it finds</td></tr>
+      <tr><th scope="row">The second checker</th><td>3,221 lines</td><td>Nothing alone: both have to agree</td></tr>
+      <tr><th scope="row">The arithmetic solver</th><td>3,372 lines</td><td>Accept a false fact. Both checkers take its word</td></tr>
+      <tr><th scope="row">The ownership checker</th><td>1,322 lines</td><td>Let memory be freed twice, or used after that, if the second ownership checker does too</td></tr>
+      <tr><th scope="row">The second ownership checker</th><td>0 lines</td><td>Nothing alone: both have to agree</td></tr>
       <tr><th scope="row">Laws of arrays, text and vectors</th><td>69 axioms</td><td>State something about memory that is not so</td></tr>
     </tbody>
   </table>
-  <p class="plain">The code generators are tested, not proved, and nobody from outside has audited any of it. An overflow that only makes a number wrong is not an error unless you state a bound, and a server may still deadlock. <a href="docs/roadmap.html">The list of what is open</a> is part of the docs.</p>
-</section>
-
-<section class="wide box" id="box">
-  <h2>One file, no toolchain</h2>
-  <div class="cols"></div>
+  <div class="reads" id="agents">
+    <h3>For your agent</h3>
+    <dl>
+      <dt><a href="llms.txt">llms.txt</a></dt><dd>What there is to read, and when</dd>
+      <dt><a href="llms-full.txt">llms-full.txt</a></dt><dd>Every document in one file</dd>
+      <dt><a href="skills/vow/SKILL.md">skills/vow</a></dt><dd>A skill for Claude Code, Codex and others</dd>
+      <dt><code>.md</code></dt><dd>Instead of <code>.html</code>: any page of the docs as Markdown</dd>
+    </dl>
+  </div>
+  </div>
 </section>
 </main>
 
 <footer class="end">
-  <canvas class="under" aria-hidden="true"></canvas>
-  <div class="wide">
-    <p class="big" aria-hidden="true">Vow</p>
-    <nav aria-label="Everything">
-      <a href="docs/">Docs</a><a href="play/">Playground</a><a href="llms.txt">llms.txt</a><a href="https://github.com/xnetcat/vow">GitHub</a><a href="https://github.com/xnetcat/vow/blob/main/SECURITY.md">Report a hole</a><a href="https://github.com/xnetcat/vow/blob/main/LICENSE">Licence</a>
-    </nav>
-    <p>This site is made by a Vow program. The line work is computed; there is no picture on it.</p>
-  </div>
+  <canvas aria-hidden="true"></canvas>
+  <div class="wide"><nav aria-label="Everything"><a href="docs/">Docs</a><a href="play/">Playground</a><a href="https://github.com/xnetcat/vow">GitHub</a><a href="https://github.com/xnetcat/vow/blob/main/SECURITY.md">Report a hole</a><a href="https://github.com/xnetcat/vow/blob/main/LICENSE">Licence</a></nav><p>This site is made by <a href="https://github.com/xnetcat/vow/blob/main/site/build.vow">a Vow program</a>.</p></div>
 </footer>
 <script type="module" src="js/home.js"></script>
 </body>
