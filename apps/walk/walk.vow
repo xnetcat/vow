@@ -15,19 +15,21 @@ import "std/task.vow";
 // directories deep. `down`: in the opposite order of the names. `globs`: those of the command line, of which one that fits lets a file in, or leaves it out if it began with
 // `!`; `folded`: the same in small letters, for names in any. `only`: whether a file has to fit one of them. `types`: names of files
 // to take, `not`: names to leave out. `extra`: the rules of `--ignore-file`. `own`: the name of the files with rules for this tool alone.
-// `dead`: a link that leads nowhere is an entry like others, also when links are followed.
+// `dead`: a link that leads nowhere is an entry like others, also when links are followed. `front`: how many bytes of
+// the paths the globs of the command line and `extra` do not see. `root`: those globs see what is below it from there on; empty if all.
 type walk.Options : Own {
   options(
     hidden: Bool, rules: Bool, around: Bool, git: Bool, dot: Bool, follow: Bool, depth: i64,
     down: Bool, globs: vec.Vec(walk.ignore.Rule), folded: vec.Vec(walk.ignore.Rule), only: Bool,
     types: vec.Vec(walk.ignore.Rule), not: vec.Vec(walk.ignore.Rule),
-    extra: vec.Vec(walk.ignore.Rule), own: Str, dead: Bool, stop: task.Stop
+    extra: vec.Vec(walk.ignore.Rule), own: Str, dead: Bool, stop: task.Stop, front: i64, root: Str
   ),
 }
 
 proc walk.free_options(o: walk.Options) {
-  let options(_, _, _, _, _, _, _, _, a, b, _, c, d, e, own, _, stop) = o;
+  let options(_, _, _, _, _, _, _, _, a, b, _, c, d, e, own, _, stop, _, root) = o;
   Str.drop(own);
+  Str.drop(root);
   vec.free_all(a, walk.ignore.free_rule);
   vec.free_all(b, walk.ignore.free_rule);
   vec.free_all(c, walk.ignore.free_rule);
@@ -149,6 +151,52 @@ proc walk.user_rules(base: i64) -> vec.Vec(walk.ignore.Rule) {
   }
 }
 
+// The first line of the file `name` in `dir` after `front`, as a path from `dir` on; an empty text if there is none.
+proc walk.leads_to(ref dir: Str, ref name: Str, ref front: Str) -> Str {
+  let path = fs.join(dir, name);
+  let read = fs.read(path);
+  Str.drop(path);
+  match read {
+    error(_) => "",
+    ok(s) => {
+      let end = option.or(text.find_byte(s, 10, 0), Str.len(s));
+      let end = if text.byte_at(s, end - 1) == 13 { end - 1 } else { end };
+      let n = Str.len(front);
+      let to = if n < end && text.starts_with(s, front) { text.slice(s, n, end) } else { "" };
+      Str.drop(s);
+      if Str.len(to) == 0 || text.byte_at(to, 0) == '/' {
+        to
+      } else {
+        let r = fs.join(dir, to);
+        Str.drop(to);
+        r
+      }
+    },
+  }
+}
+
+// The rules in `info/exclude` of the repository that begins in `dir`. In a worktree of git, `.git` is a file that names a directory, and
+// a file in that one names the directory of the repository.
+proc walk.excluded(
+  v: vec.Vec(walk.ignore.Rule), ref dir: Str, base: i64, ref above: Str
+) -> vec.Vec(walk.ignore.Rule) {
+  let own = walk.leads_to(dir, ".git", "gitdir: ");
+  if Str.len(own) == 0 {
+    Str.drop(own);
+    walk.more_rules(v, dir, ".git/info/exclude", base, above)
+  } else {
+    let common = walk.leads_to(own, "commondir", "");
+    let v = if Str.len(common) == 0 {
+      v
+    } else {
+      walk.more_rules(v, common, "info/exclude", base, above)
+    };
+    Str.drop(common);
+    Str.drop(own);
+    v
+  }
+}
+
 // The rules for what is in `dir`, whose names stand in paths from byte `base` on, after `above`. `git`: a repository begins here, and
 // what git is told around it does not count.
 proc walk.rules_in(
@@ -158,7 +206,7 @@ proc walk.rules_in(
   let old = if git {
     vec.free_all(old, walk.ignore.free_rule);
     let v = walk.user_rules(base);
-    if o.git { walk.more_rules(v, dir, ".git/info/exclude", base, above) } else { v }
+    if o.git { walk.excluded(v, dir, base, above) } else { v }
   } else {
     old
   };
@@ -183,68 +231,45 @@ fn walk.last_slash(ref s: Str, n: i64) -> i64 decreases n {
   }
 }
 
-// `path` from the root of the file system on, without `.` and `..`; an empty text if nobody says where the program runs.
-proc walk.absolute(ref path: Str) -> Str {
-  let full = if text.byte_at(path, 0) == '/' {
-    Str.clone(path)
-  } else {
-    match env.var("PWD") {
-      value(dir) => {
-        let s = fs.join(dir, path);
-        Str.drop(dir);
-        s
-      },
-      missing => "",
-      error(_) => "",
-    }
-  };
-  let n = Str.len(full);
-  let r = loop (i: i64 = 0, r: Str = "") -> Str {
-    if i < n {
-      let end = option.or(text.find_byte(full, '/', i), n);
-      let part = text.slice(full, i, end);
-      let r = if Str.len(part) == 0 || part == "." {
-        r
-      } else if fs.is_dots(part) {
-        let k = walk.last_slash(r, Str.len(r));
-        text.truncate(r, k)
-      } else {
-        Str.concat(Str.push(r, '/'), part)
-      };
-      Str.drop(part);
-      continue(end + 1, r)
-    } else {
-      break(r)
-    }
-  };
-  Str.drop(full);
-  r
+// `path` from the root of the file system on, without `.`, `..` and links, as the system says it; the current directory for an empty one.
+proc walk.absolute(ref path: Str) -> io.Text {
+  if Str.len(path) == 0 { fs.real_path(".") } else { fs.real_path(path) }
 }
 
+type walk.Around : Own { ok(r: walk.ignore.Rules), error(code: i64) }
+
 // The rules of the directories around `path`, from the outermost one on.
-proc walk.rules_around(ref o: walk.Options, ref path: Str) -> walk.ignore.Rules {
+proc walk.rules_around(ref o: walk.Options, ref path: Str) -> walk.Around {
   if !o.rules || !o.around {
-    walk.ignore.nothing()
+    walk.Around.ok(walk.ignore.nothing())
   } else {
-    let full = walk.absolute(path);
-    let base = walk.base_of(path);
-    let r = loop (i: i64 = 0, r: walk.ignore.Rules = walk.ignore.nothing()) -> walk.ignore.Rules {
-      if i < Str.len(full) {
-        let dir = if i == 0 { "/" } else { text.slice(full, 0, i) };
-        let above = Str.push(text.slice(full, i + 1, Str.len(full)), '/');
-        let mark = fs.join(dir, ".git");
-        let git = fs.exists(mark);
-        Str.drop(mark);
-        let r = walk.rules_in(o, r, dir, base, above, git);
-        Str.drop(dir);
-        Str.drop(above);
-        continue(option.or(text.find_byte(full, '/', i + 1), Str.len(full)), r)
-      } else {
-        break(r)
-      }
-    };
-    Str.drop(full);
-    r
+    match walk.absolute(path) {
+      error(code) => walk.Around.error(code),
+      ok(full) => {
+        let base = walk.base_of(path);
+        // Nothing is around the root.
+        let n = if Str.len(full) == 1 { 0 } else { Str.len(full) };
+        let r = loop (
+          i: i64 = 0, r: walk.ignore.Rules = walk.ignore.nothing()
+        ) -> walk.ignore.Rules {
+          if i < n {
+            let dir = if i == 0 { "/" } else { text.slice(full, 0, i) };
+            let above = Str.push(text.slice(full, i + 1, n), '/');
+            let mark = fs.join(dir, ".git");
+            let git = fs.exists(mark);
+            Str.drop(mark);
+            let r = walk.rules_in(o, r, dir, base, above, git);
+            Str.drop(dir);
+            Str.drop(above);
+            continue(option.or(text.find_byte(full, '/', i + 1), n), r)
+          } else {
+            break(r)
+          }
+        };
+        Str.drop(full);
+        walk.Around.ok(r)
+      },
+    }
   }
 }
 
@@ -260,9 +285,23 @@ fn walk.lower_from(ref s: Str, i: i64, r: Str) -> Str where 0 <= i decreases Str
 
 fn walk.lower(ref s: Str) -> Str { walk.lower_from(s, 0, "") }
 
+// Where the part of `path` begins that the globs of the command line and `extra` see.
+fn walk.seen_from(ref o: walk.Options, ref path: Str) -> i64 {
+  o.front + (if text.matches_at(path, "./", o.front) { 2 } else { 0 })
+}
+
 // What the globs of the command line say: 1 the path is left out, 2 it is taken, 0 nothing.
 fn walk.by_globs(ref o: walk.Options, ref path: Str, name: i64, dir: Bool) -> i64 {
-  let base = if text.starts_with(path, "./") { 2 } else { 0 };
+  let base = walk.seen_from(o, path);
+  let end = base + Str.len(o.root);
+  // As in fd, a path of one name is not cut.
+  let base = if base < end && base < name && text.matches_at(path, o.root, base) {
+    if text.byte_at(path, end) == '/' { end + 1 } else { end }
+  } else {
+    base
+  };
+  // The name is cut, too, where the walk begins above `root` and comes to it.
+  let name = std.max(name, base);
   let a = walk.ignore.last_at(o.globs, vec.len(o.globs), path, name, base, dir);
   let a = if a == 0 && 0 < vec.len(o.folded) {
     let small = walk.lower(path);
@@ -289,7 +328,7 @@ fn walk.leaves_out(
     a == 1
   } else {
     let b = if o.rules { walk.ignore.asked(r, path, name, dir) } else { 0 };
-    let base = if text.starts_with(path, "./") { 2 } else { 0 };
+    let base = walk.seen_from(o, path);
     let b = if b == 0 && 0 < vec.len(o.extra) {
       walk.ignore.last_at(o.extra, vec.len(o.extra), path, name, base, dir)
     } else {
@@ -500,15 +539,23 @@ proc walk.below(
   into: proc(ref c: C, ref path: Str, at: walk.Place) -> Bool,
   fail: proc(r: R, ref path: Str, code: i64) -> R, join: proc(a: R, b: R) -> R
 ) -> R {
-  let rules = walk.rules_around(o, path);
   let place = if Str.len(path) == 0 { "." } else { Str.clone(path) };
-  let ids = match if o.follow { walk.identity(place) } else { fs.Identity.error(0) } {
-    some(device, number) => vec.push(vec.new(walk.Id), walk.Id.id(device, number)),
-    error(_) => vec.new(walk.Id),
-  };
-  Str.drop(place);
-  let r = walk.directory(c, o, r, rules, ids, path, 0, fresh, visit, into, fail, join);
-  vec.drop(ids);
-  walk.ignore.free(rules);
-  r
+  match walk.rules_around(o, path) {
+    error(code) => {
+      let r = fail(r, place, code);
+      Str.drop(place);
+      r
+    },
+    ok(rules) => {
+      let ids = match if o.follow { walk.identity(place) } else { fs.Identity.error(0) } {
+        some(device, number) => vec.push(vec.new(walk.Id), walk.Id.id(device, number)),
+        error(_) => vec.new(walk.Id),
+      };
+      Str.drop(place);
+      let r = walk.directory(c, o, r, rules, ids, path, 0, fresh, visit, into, fail, join);
+      vec.drop(ids);
+      walk.ignore.free(rules);
+      r
+    },
+  }
 }

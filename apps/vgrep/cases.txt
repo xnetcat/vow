@@ -54,6 +54,23 @@ file	code/web/style.css	.half { }\n
 file	code/web/deep/er/a.json	{"half": 2}\n
 file	code/web/.secret.py	half = 1\n
 file	code/x{y	half\n
+file	.marks/bom	\xef\xbb\xbffoo = 1\nbar foo\n
+file	.marks/only	\xef\xbb\xbf
+file	.marks/two	\xef\xbb\xbf\xef\xbb\xbffoo\n
+file	.marks/late	bar\n\xef\xbb\xbffoo\n
+file	.marks/broken/.ignore	[z-a]\n{one\ntw\\\nthree\n
+file	.marks/broken/one	foo\n
+file	.marks/broken/three	foo\n
+file	.marks/choices/.ignore	{!a,b}\n{x/c,d}\n{,e}\nf}\n
+file	.marks/choices/a	foo\n
+file	.marks/choices/b	foo\n
+file	.marks/choices/c	foo\n
+file	.marks/choices/d	foo\n
+file	.marks/choices/e	foo\n
+file	.marks/choices/f	foo\n
+file	.marks/choices/x/c	foo\n
+file	.marks/choices/x/d	foo\n
+file	.marks/cap	foo\nFoo\nFOO\n
 dir	code/none
 link	code/link	one.vow
 link	code/linkdir	web/deep
@@ -2640,6 +2657,17 @@ out	.git/info/exclude
 out	.gitignore
 out	.hidden
 out	.ignore
+out	.marks/bom
+out	.marks/broken/.ignore
+out	.marks/broken/one
+out	.marks/cap
+out	.marks/choices/.ignore
+out	.marks/choices/a
+out	.marks/choices/c
+out	.marks/choices/x/d
+out	.marks/late
+out	.marks/only
+out	.marks/two
 out	.rgignore
 out	by_git
 out	cc.t
@@ -2727,6 +2755,23 @@ out	.git/info/exclude
 out	.gitignore
 out	.hidden
 out	.ignore
+out	.marks/bom
+out	.marks/broken/.ignore
+out	.marks/broken/one
+out	.marks/broken/three
+out	.marks/cap
+out	.marks/choices/.ignore
+out	.marks/choices/a
+out	.marks/choices/b
+out	.marks/choices/c
+out	.marks/choices/d
+out	.marks/choices/e
+out	.marks/choices/f
+out	.marks/choices/x/c
+out	.marks/choices/x/d
+out	.marks/late
+out	.marks/only
+out	.marks/two
 out	.rgignore
 out	a.o
 out	ac.t
@@ -3025,3 +3070,336 @@ out	code/pat:half
 out	code/script:echo half
 out	code/x{y:half
 status	0
+
+# A mark at the beginning that says that a text is UTF-8, numbers that mean no limit, broken globs, classes in classes.
+
+run	^foo	.marks/bom
+out	foo = 1
+status	0
+
+run	-x	foo = 1	.marks/bom
+out	foo = 1
+status	0
+
+run	-c	^foo	.marks/bom
+out	1
+status	0
+
+run	--column	foo	.marks/bom
+out	1:1:foo = 1
+out	2:5:bar foo
+status	0
+
+run	-b	foo	.marks/bom
+out	0:foo = 1
+out	8:bar foo
+status	0
+
+run	-bo	foo	.marks/bom
+out	0:foo
+out	12:foo
+status	0
+
+run	-o	^.	.marks/bom
+out	f
+out	b
+status	0
+
+run	--json	foo	.marks/bom
+out	{"type":"begin","data":{"path":{"text":".marks/bom"}}}
+out	{"type":"match","data":{"path":{"text":".marks/bom"},"lines":{"text":"foo = 1\\n"},"line_number":1,"absolute_offset":0,"submatches":[{"match":{"text":"foo"},"start":0,"end":3}]}}
+out	{"type":"match","data":{"path":{"text":".marks/bom"},"lines":{"text":"bar foo\\n"},"line_number":2,"absolute_offset":8,"submatches":[{"match":{"text":"foo"},"start":4,"end":7}]}}
+out	{"type":"end","data":{"path":{"text":".marks/bom"},"binary_offset":null,"stats":{"elapsed":{},"searches":1,"searches_with_match":1,"bytes_searched":16,"bytes_printed":411,"matched_lines":2,"matches":2}}}
+out	{"data":{"elapsed_total":{},"stats":{"bytes_printed":411,"bytes_searched":16,"elapsed":{},"matched_lines":2,"matches":2,"searches":1,"searches_with_match":1}},"type":"summary"}
+status	0
+
+run	--vimgrep	foo	.marks/bom
+out	.marks/bom:1:1:foo = 1
+out	.marks/bom:2:5:bar foo
+status	0
+
+run	-v	foo	.marks/bom
+status	1
+
+run	-v	zzz	.marks/bom
+out	foo = 1
+out	bar foo
+status	0
+
+run	-r	X	^foo	.marks/bom
+out	X = 1
+status	0
+
+run	-A1	^foo	.marks/bom
+out	foo = 1
+out	bar foo
+status	0
+
+run	--passthru	zzz	.marks/bom
+out	foo = 1
+out	bar foo
+status	1
+
+run		.marks/only
+status	1
+
+run	-c		.marks/only
+status	1
+
+run	-c		.marks/only	.marks/bom
+out	.marks/bom:2
+status	0
+
+run	^foo	.marks/two
+status	1
+
+run	\\x{feff}	.marks/two
+out	\xef\xbb\xbffoo
+status	0
+
+run	^foo	.marks/late
+status	1
+
+run	^.foo	.marks/late
+out	\xef\xbb\xbffoo
+status	0
+
+run	^foo	.marks
+out	.marks/bom:foo = 1
+out	.marks/broken/one:foo
+out	.marks/cap:foo
+out	.marks/choices/a:foo
+out	.marks/choices/c:foo
+out	.marks/choices/x/d:foo
+status	0
+
+run	-M0	foo	.marks/bom
+out	foo = 1
+out	bar foo
+status	0
+
+run	-M1	foo	.marks/bom
+out	[Omitted long matching line]
+out	[Omitted long matching line]
+status	0
+
+run	--max-filesize	1	foo	.marks/bom
+out	foo = 1
+out	bar foo
+status	0
+
+run	--max-filesize	1	foo	.marks
+status	1
+
+run	--max-filesize	1	--files	.marks/bom
+out	.marks/bom
+status	0
+
+run	--max-filesize	1	--files	.marks
+status	1
+
+run	-m1	--passthru	foo	.marks/bom
+out	foo = 1
+status	0
+
+run	-m5	--passthru	1	.marks/bom
+out	foo = 1
+out	bar foo
+status	0
+
+run	-m1	--passthru	bar	.marks/bom
+out	foo = 1
+out	bar foo
+status	0
+
+run	-m1	-A1	foo	.marks/bom
+out	foo = 1
+out	bar foo
+status	0
+
+run	-N	--json	foo	.marks/bom
+out	{"type":"begin","data":{"path":{"text":".marks/bom"}}}
+out	{"type":"match","data":{"path":{"text":".marks/bom"},"lines":{"text":"foo = 1\\n"},"line_number":null,"absolute_offset":0,"submatches":[{"match":{"text":"foo"},"start":0,"end":3}]}}
+out	{"type":"match","data":{"path":{"text":".marks/bom"},"lines":{"text":"bar foo\\n"},"line_number":null,"absolute_offset":8,"submatches":[{"match":{"text":"foo"},"start":4,"end":7}]}}
+out	{"type":"end","data":{"path":{"text":".marks/bom"},"binary_offset":null,"stats":{"elapsed":{},"searches":1,"searches_with_match":1,"bytes_searched":16,"bytes_printed":417,"matched_lines":2,"matches":2}}}
+out	{"data":{"elapsed_total":{},"stats":{"bytes_printed":417,"bytes_searched":16,"elapsed":{},"matched_lines":2,"matches":2,"searches":1,"searches_with_match":1}},"type":"summary"}
+status	0
+
+run	--files-without-match	foo	.marks/bom
+status	1
+
+run	--files-without-match	1	.marks/late
+out	.marks/late
+status	0
+
+run	--files-without-match	-q	foo	.marks/late
+status	0
+
+run	--files-without-match	-q	foo	.marks/only
+status	1
+
+run	--files	-g	*.zz
+status	1
+
+run	--files	-q	.marks
+status	0
+
+run	--files	-q	-g	*.zz
+status	1
+
+run	foo	.marks/broken
+out	.marks/broken/one:foo
+status	0
+
+run	foo	.marks/choices
+out	.marks/choices/a:foo
+out	.marks/choices/c:foo
+out	.marks/choices/x/d:foo
+status	0
+
+run	-S	\\x46oo	.marks/cap
+out	Foo
+status	0
+
+run	-S	\\w+oo	.marks/cap
+out	foo
+out	Foo
+out	FOO
+status	0
+
+run	-S	(?P<X>f)oo	.marks/cap
+out	foo
+out	Foo
+out	FOO
+status	0
+
+run	-S	[\\x{46}]oo	.marks/cap
+out	Foo
+status	0
+
+run	-S	[[:upper:]]oo	.marks/cap
+out	foo
+out	Foo
+out	FOO
+status	0
+
+run	-S	-F	\\Bo	.marks/cap
+status	1
+
+run	[a-z&&[^aeiou]]+	-o	.marks/cap
+out	f
+status	0
+
+run	[\\w--[a-z]]+	-o	.marks/cap
+out	F
+out	FOO
+status	0
+
+run	[F-O~~M-Z]+	-o	.marks/cap
+out	F
+out	F
+status	0
+
+run	[[f][o]]+	-o	.marks/cap
+out	foo
+out	oo
+status	0
+
+run	[^[f]]+	-o	.marks/cap
+out	oo
+out	Foo
+out	FOO
+status	0
+
+run	[--x]	.marks/bom
+status	1
+
+run	[[]	.marks/cap
+status	2
+
+run	--files	-g	[z-a]	.marks
+status	2
+
+run	--files	-g	[ab	.marks
+status	2
+
+run	--files	-g	{a	.marks
+status	2
+
+run	--files	-g	a\\	.marks
+status	2
+
+run	--files	-g	!{a	.marks
+status	2
+
+run	--files	-g	[]	.marks
+status	2
+
+run	--files	-g	[!]	.marks
+status	2
+
+run	--files	-g	a}	.marks
+out	.marks/choices/a
+status	0
+
+run	--files	-g	{,a}	.marks
+out	.marks/choices/a
+status	0
+
+run	--files	-g	{}	.marks
+status	1
+
+run	--files	-g	/	.marks
+status	1
+
+run	--files	-g	!	.marks
+status	1
+
+run	--files	-g	#a	.marks
+out	.marks/bom
+out	.marks/broken/one
+out	.marks/cap
+out	.marks/choices/a
+out	.marks/choices/c
+out	.marks/choices/x/d
+out	.marks/late
+out	.marks/only
+out	.marks/two
+status	0
+
+run	--files	-g	[a-]	.marks
+out	.marks/choices/a
+status	0
+
+run	--files	-g	[a-b-c]	.marks
+out	.marks/choices/a
+out	.marks/choices/b
+out	.marks/choices/c
+out	.marks/choices/x/c
+status	0
+
+run	--files	-g	[]a]	.marks
+out	.marks/choices/a
+status	0
+
+run	--files	-g	{[a}	.marks
+status	2
+
+run	--files	-g	{a,[}],b}	.marks
+out	.marks/choices/a
+out	.marks/choices/b
+status	0
+
+run	--files	-g	{[}],bom}	.marks
+out	.marks/bom
+status	0
+
+run	--files	-g	[\\]	.marks
+status	1
+
+run	--files	-g	**a	.marks
+out	.marks/choices/a
+status	0
+
+run	--iglob	[z-a]	foo	.marks/cap
+status	2

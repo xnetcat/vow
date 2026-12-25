@@ -8,7 +8,8 @@ The lines of `cases.txt` have fields with tabs between them, in which \\n, \\t, 
     like    PROGRAM ARG...   the program, with the options that it always gets
     errors                   what it prints about errors is written down and compared, too
     sorted                   its lines come in any order, and are sorted here; the tool prints them in this order
-    steady                   it sometimes prints the same in another order: it is asked until it said the same three times
+    steady                   it sometimes prints the same in another order: it is asked until it said the same three times,
+                             and what is written down stays if only the order is another
     file    PATH  CONTENT    a file that is there for all cases
     dir     PATH             an empty directory
     link    PATH  TARGET     a symbolic link
@@ -101,8 +102,15 @@ def main():
             i += 1
             if fields[0] != b"run":
                 continue
-            given = b""
-            env = dict(os.environ, PWD=root, HOME=top)
+            given, before = b"", []
+            for line in source[i:]:
+                if line.startswith((b"out\t", b"out-\t")):
+                    before.append(line)
+                elif line.startswith((b"run\t", b"#")):
+                    break
+            env = dict(os.environ, HOME=top)
+            # It is that of whoever runs this, and not `root`.
+            env.pop("PWD", None)
             env.pop("XDG_CONFIG_HOME", None)
             while i < len(source) and source[i].startswith((b"in\t", b"env\t")):
                 more = source[i].split(b"\t")
@@ -121,7 +129,8 @@ def main():
             text = re.sub(rb'("elapsed(?:_total)?":)\{[^}]*\}', rb"\1{}", ran.stdout)
             if ordered:
                 text = b"".join(sorted(text.splitlines(keepends=True)))
-            out += lines(b"out", text)
+            printed = lines(b"out", text)
+            out += before if steady and sorted(before) == sorted(printed) else printed
             if errors:
                 out += lines(b"err", ran.stderr)
             out.append(b"status\t%d" % ran.returncode)

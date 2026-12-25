@@ -22,15 +22,48 @@ fn vfd_prints_what_fd_prints() {
     assert_eq!((err.contains("+1x is no size"), status), (true, Some(1)), "{err}");
     let (_, err, status) = say(&["a/b"]);
     assert_eq!((err.as_str(), status), ("vfd: no name has a / in it; to see what is in a/b: vfd . a/b\n", Some(1)));
+    // 2^40 globs.
+    let glob = "{a,b}".repeat(40);
+    for args in [&["-E", &glob][..], &["--glob", &glob]] {
+        let (out, err, status) = say(args);
+        assert_eq!((out.as_str(), status, err.contains("the braces stand for too many globs")), ("", Some(1), true), "{err}");
+    }
 
-    #[cfg(unix)]
+    // Where it runs is what the system says, whether `PWD` is another directory, a link to this one, or missing.
+    let link = top.path("link");
+    std::os::unix::fs::symlink(&files, &link).expect("a link");
+    std::os::unix::fs::symlink(files.join("a/b"), files.join("src/far")).expect("a link");
+    let here = s(&files);
+    for (dir, pwd) in [(&files, Some("/")), (&link, Some(s(&link))), (&files, Some("")), (&link, None)] {
+        let run = |args: &[&str]| {
+            let mut command = Command::new(&exe);
+            match pwd {
+                Some(pwd) => command.env("PWD", pwd),
+                None => command.env_remove("PWD"),
+            };
+            let ran = command.args(args).current_dir(dir).output().expect("it runs");
+            assert_eq!(ran.status.code(), Some(0), "{pwd:?} {args:?}: {}", String::from_utf8_lossy(&ran.stderr));
+            String::from_utf8_lossy(&ran.stdout).replace(here, "HERE")
+        };
+        assert_eq!(run(&["-a", "main"]), "HERE/src/main.c\nHERE/src/main.h\n", "{pwd:?}");
+        assert_eq!(run(&["-a", "main", "a/../src"]), "HERE/src/main.c\nHERE/src/main.h\n", "{pwd:?}");
+        // What a link leads to has another directory above it.
+        assert_eq!(run(&["-a", "Y", "src/far"]), "HERE/a/b/c/Y.TXT\n", "{pwd:?}");
+        assert_eq!(run(&["-a", "-d1", "-tf", "size", "src/far/.."]), "HERE/a/size\n", "{pwd:?}");
+        assert_eq!(run(&["-p", &format!("^{here}/src/main")]), "src/main.c\nsrc/main.h\n", "{pwd:?}");
+        assert_eq!(run(&["-a", "-E", "/src", "main"]), "", "{pwd:?}");
+    }
+
     {
-        use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::PermissionsExt;
         let run = |args: &[&str]| Command::new(&exe).args(args).current_dir(&files).output().expect("it runs").stdout;
-        // A name that is no text stays as it is.
-        std::fs::write(files.join(std::ffi::OsStr::from_bytes(b"b\xffd.txt")), "").expect("a file");
-        assert_eq!(run(&["d\\.txt"]), b"b\xffd.txt\n");
+        // A name that is no text stays as it is. The file systems of macOS have no such names.
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            std::fs::write(files.join(std::ffi::OsStr::from_bytes(b"b\xffd.txt")), "").expect("a file");
+            assert_eq!(run(&["d\\.txt"]), b"b\xffd.txt\n");
+        }
         // Programs.
         std::fs::write(files.join("src/run"), "").expect("a file");
         std::fs::set_permissions(files.join("src/run"), PermissionsExt::from_mode(0o755)).expect("its mode");

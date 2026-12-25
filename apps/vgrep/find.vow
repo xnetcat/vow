@@ -432,7 +432,8 @@ fn vgrep.hushed(x: vgrep.Out, hush: Bool) -> vgrep.Out {
   vgrep.Out.out(p with { at = at }, spans, made)
 }
 
-// Searches what comes from `h`, a piece of whole lines after the other.
+// Searches what comes from `h`, a piece of whole lines after the other. The U+FEFF that may stand at the beginning of a file belongs to no line,
+// and no offset counts it.
 proc vgrep.stream(
   ref c: vgrep.Job, k: vgrep.Sink, ref h: io.Handle, ref name: Str, how: vgrep.How, base: i64,
   marking: Bool
@@ -442,18 +443,22 @@ proc vgrep.stream(
   // `from`: where the lines begin that were not searched; `old`: there is no line feed between it and there.
   loop (
     s: Str = text.clear(buffer), x: vgrep.Out = vgrep.no_out(vgrep.start(c.o, base, marking)),
-    k: vgrep.Sink = k, from: i64 = 0, old: i64 = 0, skip: Bool = how.skip, zero: i64 = -1
+    k: vgrep.Sink = k, from: i64 = 0, old: i64 = 0, skip: Bool = how.skip, zero: i64 = -1,
+    first: Bool = base == 0 && !how.skip
   ) -> vgrep.Read {
     match io.read_text_once(h, s, vgrep.room()) {
       error(s, code) => {
         if code == io.interrupted() {
-          continue(s, x, k, from, old, skip, zero)
+          continue(s, x, k, from, old, skip, zero, first)
         } else {
           let bytes = x.p.at.base;
           break(vgrep.read_all(c.o, k, s, x, zero, false, bytes, code))
         }
       },
-      ok(s, count) => {
+      ok(s, count) => if first && count != 0 && Str.len(s) < 3 && text.starts_with("\u{feff}", s) {
+        continue(s, x, k, from, old, skip, zero, true)
+      } else {
+        let s = if first && text.starts_with(s, "\u{feff}") { vgrep.drop_front(s, 3) } else { s };
         let n = Str.len(s);
         let base = x.p.at.base;
         let all = count == 0 || 0 < how.size && how.size <= base + n;
@@ -461,12 +466,12 @@ proc vgrep.stream(
         if from < 0 && !all {
           // The first line, which belongs to somebody else, is longer than this.
           let x = vgrep.moved(c.o, x, s, n);
-          continue(text.clear(s), x, k, 0, 0, true, zero)
+          continue(text.clear(s), x, k, 0, 0, true, zero, false)
         } else if from < 0 || how.hi <= base + from {
           break(vgrep.read_all(c.o, k, s, x, zero, false, base + n, 0))
         } else if !all && !how.live && how.hi == vgrep.far() && n < vgrep.room() {
           // Most files end here, and then the search needs to be begun only once.
-          continue(s, x, k, from, from, false, zero)
+          continue(s, x, k, from, from, false, zero, false)
         } else {
           let last = all || how.hi <= base + n;
           let old = std.max(old, from);
@@ -479,7 +484,7 @@ proc vgrep.stream(
           };
           if end < 0 {
             // The line is longer.
-            continue(s, x, k, from, n, false, zero)
+            continue(s, x, k, from, n, false, zero, false)
           } else {
             // A text of one piece is only looked through for a zero byte if there is something in it.
             let single = all && base == 0 && !x.p.at.printed && c.o.show != 4;
@@ -544,7 +549,7 @@ proc vgrep.stream(
                   if task.stopped(c.stop) {
                     break(vgrep.read_all(c.o, k, s, x, now, false, base + end, 0))
                   } else {
-                    continue(s, x, k, end - keep, end - keep, false, now)
+                    continue(s, x, k, end - keep, end - keep, false, now, false)
                   }
                 }
               }
@@ -580,7 +585,10 @@ proc vgrep.no_piece(ref c: vgrep.Job, k: vgrep.Sink, code: i64) -> vgrep.Read {
   vgrep.Read.read(k, vgrep.nothing(vgrep.start(c.o, 0, true)), -1, false, 0, code)
 }
 
-proc vgrep.piece(ref c: vgrep.Job, ref path: Str, named: Bool, lo: i64, hi: i64) -> vgrep.Read {
+// The bytes from `lo` to `hi` of what is behind the first `front` bytes of a file.
+proc vgrep.piece(
+  ref c: vgrep.Job, ref path: Str, named: Bool, lo: i64, hi: i64, front: i64
+) -> vgrep.Read {
   let k = vgrep.fresh(c);
   if task.stopped(c.stop) {
     vgrep.no_piece(c, k, 0)
@@ -590,7 +598,7 @@ proc vgrep.piece(ref c: vgrep.Job, ref path: Str, named: Bool, lo: i64, hi: i64)
       ok(h) => {
         // One byte more in front: if that is a line feed, a line begins at `lo`.
         let base = std.max(0, lo - 1);
-        let r = match fs.seek(h, base) {
+        let r = match fs.seek(h, if lo == 0 { 0 } else { base + front }) {
           error(code) => vgrep.no_piece(c, k, code),
           ok(_) => vgrep.stream(
             c, k, h, path, vgrep.How.how(named, false, -1, 0 < lo, hi), base, true
@@ -696,9 +704,9 @@ proc vgrep.add_piece(ref c: vgrep.Job, a: vgrep.Sum, x: vgrep.Read, ref name: St
   r
 }
 
-// A file of `size` bytes, whose pieces are searched at the same time.
+// A file of `size` bytes, whose pieces are searched at the same time. `front`: how many bytes at its beginning do not count.
 proc vgrep.in_pieces(
-  ref c: vgrep.Job, k: vgrep.Sink, ref path: Str, size: i64, named: Bool
+  ref c: vgrep.Job, k: vgrep.Sink, ref path: Str, size: i64, named: Bool, front: i64
 ) -> vgrep.Read {
   let count = i64.div(size, vgrep.grain());
   let r = loop (
@@ -716,7 +724,7 @@ proc vgrep.in_pieces(
             vec.new(vgrep.Read),
             vgrep.piece(
               c, path, named, lo * vgrep.grain(),
-              if hi == count { vgrep.far() } else { hi * vgrep.grain() }
+              if hi == count { vgrep.far() } else { hi * vgrep.grain() }, front
             ),
           )
         },
@@ -753,13 +761,24 @@ proc vgrep.in_handle(
     ok(kind, size, _, _) => vgrep.Known.known(kind == fs.file(), size),
     error(_) => vgrep.Known.known(false, 0),
   };
-  if 0 <= c.o.most && c.o.most < size && plain {
+  if 0 <= c.o.most && c.o.most < size && plain && !named {
     k
   } else {
     let whole = name != "<stdin>" && plain && 2 * vgrep.grain() <= size && !vgrep.has_context(c.o)
       && c.o.limit < 0;
     let x = if whole {
-      vgrep.in_pieces(c, k, name, size, named)
+      let front = match io.read_text_once(h, "", 3) {
+        ok(s, _) => {
+          let r = if text.starts_with(s, "\u{feff}") { 3 } else { 0 };
+          Str.drop(s);
+          r
+        },
+        error(s, _) => {
+          Str.drop(s);
+          0
+        },
+      };
+      vgrep.in_pieces(c, k, name, size, named, front)
     } else {
       vgrep.stream(
         c, k, h, name,
@@ -801,7 +820,7 @@ proc vgrep.visit(ref c: vgrep.Job, k: vgrep.Sink, ref path: Str, at: walk.Place)
 // The name of a file, for `--files`.
 proc vgrep.name(ref c: vgrep.Job, k: vgrep.Sink, ref path: Str, at: walk.Place) -> vgrep.Sink {
   let fits = at.kind == fs.file() && (
-    c.o.most < 0 || match fs.metadata(path) {
+    c.o.most < 0 || at.depth == 0 || match fs.metadata(path) {
       ok(_, size, _, _) => size <= c.o.most,
       error(_) => true,
     }

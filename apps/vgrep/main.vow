@@ -57,17 +57,28 @@ proc vgrep.on_screen() -> Bool {
 
 // ----- Expressions -----
 
-// Whether a letter in `p` is a capital one, but for those behind a `\`.
-fn vgrep.has_capital(ref p: Str, i: i64) -> Bool where 0 <= i decreases Str.len(p) - i {
-  if i < Str.len(p) {
-    let c = p[i];
-    if c == '\\' && i < Str.len(p) - 1 {
-      vgrep.has_capital(p, i + 2)
-    } else {
-      'A' <= c && c <= 'Z' || vgrep.has_capital(p, i + 1)
-    }
-  } else {
+// Whether a letter in the expression `p` from `i` on is a capital one, but for `\W` and the like and the names of groups. `plain`: `p` is a text.
+fn vgrep.has_capital(ref p: Str, plain: Bool, i: i64, left: i64) -> Bool decreases left {
+  let c = text.byte_at(p, i);
+  if left <= 0 || c < 0 {
     false
+  } else if 'A' <= c && c <= 'Z' {
+    true
+  } else if plain {
+    vgrep.has_capital(p, plain, i + 1, left - 1)
+  } else if c == '\\' {
+    match regex.escape_at(p, i + 1) {
+      char(c, j) => 'A' <= c && c <= 'Z' || vgrep.has_capital(p, plain, j, left - 1),
+      kind(_, j) => vgrep.has_capital(p, plain, j, left - 1),
+      look(_, j) => vgrep.has_capital(p, plain, j, left - 1),
+      back => vgrep.has_capital(p, plain, i + 2, left - 1),
+      bad => vgrep.has_capital(p, plain, i + 2, left - 1),
+    }
+  } else if text.matches_at(p, "(?P<", i) || text.matches_at(p, "(?<", i) {
+    let end = option.or(text.find_byte(p, '>', std.max(i, 0)), Str.len(p));
+    vgrep.has_capital(p, plain, end, left - 1)
+  } else {
+    vgrep.has_capital(p, plain, i + 1, left - 1)
   }
 }
 
@@ -133,6 +144,29 @@ proc vgrep.complain(s: Str) -> i64 {
   2
 }
 
+// Whether each of the expressions is one by itself: between brackets of ours, `a)|(b` would be, too.
+proc vgrep.all_whole(ref v: vec.Vec(Str)) -> Bool {
+  loop (i: i64 = 0) -> Bool where 0 <= i {
+    if vec.len(v) <= i {
+      break(true)
+    } else if !text.contains(v[i], "(") && !text.contains(v[i], ")") && !text.contains(v[i], "[")
+      && !text.contains(v[i], "\\") {
+      continue(i + 1)
+    } else {
+      match regex.compile_with(v[i], false, true) {
+        ok(r) => {
+          regex.free(r);
+          continue(i + 1)
+        },
+        bad(_, why) => {
+          Str.drop(why);
+          break(false)
+        },
+      }
+    }
+  }
+}
+
 // Says which of the expressions is wrong, and where.
 proc vgrep.wrong(ref v: vec.Vec(Str), at: i64, why: Str) -> i64 {
   loop (i: i64 = 0) -> i64 where 0 <= i {
@@ -175,22 +209,30 @@ fn vgrep.size(ref s: Str) -> i64 {
   if 0 <= r && r < 4294967296 { r * times } else { -1 }
 }
 
-proc vgrep.rules_of(globs: vec.Vec(Str), folded: Bool, v: vec.Vec(walk.ignore.Rule)) -> vec.Vec(
-  walk.ignore.Rule
-) {
-  let r = loop (i: i64 = 0, v: vec.Vec(walk.ignore.Rule) = v) -> vec.Vec(walk.ignore.Rule)
-    where 0 <= i {
+// The rules that come of names or globs, and what is wrong with those, or nothing.
+type vgrep.Types : Own { types(v: vec.Vec(walk.ignore.Rule), fault: Str) }
+
+// The rules of the globs of the command line.
+proc vgrep.rules_of(globs: vec.Vec(Str), folded: Bool, fault: Str) -> vgrep.Types {
+  let r = loop (
+    i: i64 = 0, v: vec.Vec(walk.ignore.Rule) = vec.new(), fault: Str = fault
+  ) -> vgrep.Types where 0 <= i {
     if i < vec.len(globs) {
-      // `#` begins no comment here.
-      let s = if text.byte_at(globs[i], 0) == '#' { "\\" } else { "" };
-      let s = Str.concat(s, globs[i]);
-      let t = if folded { walk.lower(s) } else { Str.clone(s) };
-      let v = walk.ignore.add(v, t, 0, 0, "");
+      let s = if folded { walk.lower(globs[i]) } else { Str.clone(globs[i]) };
+      let v = walk.ignore.add(v, s, 0, 0, "");
+      let why = walk.ignore.fault(globs[i]);
       Str.drop(s);
-      Str.drop(t);
-      continue(i + 1, v)
+      continue(
+        i + 1, v, if Str.len(fault) == 0 {
+          Str.drop(fault);
+          why
+        } else {
+          Str.drop(why);
+          fault
+        },
+      )
     } else {
-      break(v)
+      break(vgrep.Types.types(v, fault))
     }
   };
   vgrep.free_texts(globs);
@@ -202,8 +244,6 @@ fn vgrep.takes_some(ref v: vec.Vec(walk.ignore.Rule), i: i64) -> Bool
   where 0 <= i decreases vec.len(v) - i {
   i < vec.len(v) && (!v[i].keeps || vgrep.takes_some(v, i + 1))
 }
-
-type vgrep.Types : Own { types(v: vec.Vec(walk.ignore.Rule), fault: Str) }
 
 proc vgrep.types_of(names: vec.Vec(Str), fault: Str) -> vgrep.Types {
   let t = vgrep.types();
@@ -353,7 +393,7 @@ proc vgrep.run(
       );
       let k = if c.o.limit == 0 { k } else { vgrep.in_paths(c, w, k, paths, files) };
       let took = time.monotonic() - start;
-      let last = if c.o.show == 3 {
+      let last = if c.o.show == 3 && !files {
         vgrep.summary(k.stats, took)
       } else if c.o.stats && !files {
         vgrep.told(k.stats, took)
@@ -403,8 +443,10 @@ proc vgrep.turned(v: vec.Vec(Str)) -> vec.Vec(Str) {
   }
 }
 
-fn vgrep.some_capital(ref v: vec.Vec(Str), i: i64) -> Bool where 0 <= i decreases vec.len(v) - i {
-  i < vec.len(v) && (vgrep.has_capital(v[i], 0) || vgrep.some_capital(v, i + 1))
+fn vgrep.some_capital(ref v: vec.Vec(Str), plain: Bool, i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  i < vec.len(v)
+    && (vgrep.has_capital(v[i], plain, 0, Str.len(v[i]) + 1) || vgrep.some_capital(v, plain, i + 1))
 }
 
 proc vgrep.first_is_directory(ref paths: vec.Vec(Str)) -> Bool {
@@ -639,6 +681,7 @@ proc main() -> i64 {
       let replaces = vgrep.is_there(a, by) && !json_too;
       let count_all = args.has(a, each) || args.has(a, count) && args.has(a, only);
       let stat = args.has(a, stats);
+      let widest = args.int(a, widest, -1);
       let most_text = args.or(a, most, "");
       let largest = if Str.len(most_text) == 0 { -1 } else { vgrep.size(most_text) };
       let bad_size = 0 < Str.len(most_text) && largest < 0;
@@ -650,20 +693,21 @@ proc main() -> i64 {
         colors && show == 0 || json_too || stat || replaces
           || count_all && 0 <= args.int(a, limit, -1)
           || show == 0 && (args.has(a, only) || columns),
-        json_too || !args.has(a, unnumbered) && (args.has(a, numbers) || columns || screen),
+        !args.has(a, unnumbered) && (json_too || args.has(a, numbers) || columns || screen),
         args.has(a, named) || dirs && !args.has(a, unnamed) || vimgrep && !args.has(a, unnamed),
         !vimgrep && !args.has(a, no_heading) && (args.has(a, heading) || screen), colors, columns,
         args.has(a, offset), args.has(a, null), args.has(a, trim), args.has(a, invert),
         args.has(a, only), vimgrep, everything,
         if everything { 2305843009213693952 } else { args.int(a, before, context) },
         if everything { 2305843009213693952 } else { args.int(a, after, context) },
-        args.int(a, limit, -1), args.int(a, widest, -1), args.has(a, preview), args.has(a, zero),
+        args.int(a, limit, -1), if widest == 0 { -1 } else { widest }, args.has(a, preview),
+        args.has(a, zero),
         if args.has(a, as_text) { 2 } else if args.has(a, binary) || 2 < less { 1 } else { 0 },
         stat, replaces, args.or(a, by, ""), !args.has(a, joined) && !everything,
         args.or(a, separator, "--"), largest
       );
-      let globs = vgrep.rules_of(args.texts(a, globs), false, vec.new());
-      let folded = vgrep.rules_of(args.texts(a, iglobs), true, vec.new());
+      let types(globs, fault) = vgrep.rules_of(args.texts(a, globs), false, fault);
+      let types(folded, fault) = vgrep.rules_of(args.texts(a, iglobs), true, fault);
       let some = vgrep.takes_some(globs, 0) || vgrep.takes_some(folded, 0);
       let types(extra, fault) = vgrep.rules_in_files(args.texts(a, extra), fault);
       let types(yes, fault) = vgrep.types_of(args.texts(a, types), fault);
@@ -689,12 +733,12 @@ proc main() -> i64 {
         args.has(a, hidden) || 1 < less, !args.has(a, no_rules) && less == 0,
         !args.has(a, no_parent), !args.has(a, no_git), !args.has(a, no_dot), args.has(a, follow),
         args.int(a, depth, 1000000000), vgrep.is_there(a, back), globs, folded, some, yes, no,
-        extra, ".rgignore", false, task.share(stop)
+        extra, ".rgignore", false, task.share(stop), 0, ""
       );
       let how = if args.has(a, whole) { 2 } else if args.has(a, word) { 1 } else { 0 };
       let plain = args.has(a, plain);
       let fold = !args.has(a, exact)
-        && (args.has(a, fold) || args.has(a, smart) && !vgrep.some_capital(patterns, 0));
+        && (args.has(a, fold) || args.has(a, smart) && !vgrep.some_capital(patterns, plain, 0));
       let silent = args.has(a, silent);
       args.free_result(a);
       let status = if 0 < Str.len(fault) {
@@ -708,9 +752,14 @@ proc main() -> i64 {
         std.print_line(t);
         0
       } else {
-        let p = vgrep.joined(patterns, plain, how);
-        let r = regex.compile_with(p, fold, true);
-        Str.drop(p);
+        let r = if plain || vec.len(patterns) == 1 && how == 0 || vgrep.all_whole(patterns) {
+          let p = vgrep.joined(patterns, plain, how);
+          let r = regex.compile_with(p, fold, true);
+          Str.drop(p);
+          r
+        } else {
+          regex.Compiled.bad(0, "")
+        };
         match r {
           bad(at, why) => {
             vgrep.free_options(o);
