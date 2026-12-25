@@ -10,6 +10,7 @@
 
 mod ast;
 pub mod codes;
+mod constant;
 mod depth;
 mod derive;
 mod habits;

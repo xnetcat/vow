@@ -371,7 +371,8 @@ impl Session {
                 let prefix = &names.text[u.parts[0].start..u.parts[part].start];
                 let prefix: String = prefix.chars().filter(|c| word(*c) || *c == '.').collect();
                 let mut items = Vec::new();
-                if variable.is_some() {
+                let constant = || view.constant(view.root, &prefix).is_some_and(|(n, _)| n == part);
+                if variable.is_some() || constant() {
                     let base = u.parts[0].start..u.parts[part - 1].end;
                     let data = self.data_at(path, &text, base, Some(part - 1), stop)?;
                     items = data.map(|d| fields(&view, &d)).unwrap_or_default();

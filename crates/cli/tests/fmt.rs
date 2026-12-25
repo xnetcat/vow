@@ -286,6 +286,11 @@ fn long_lines() {
 fn the_layout_of_short_forms() {
     let conditions = "0 <= argument_number , argument_number < another_argument , 0 <= another_argument";
     for (input, want) in [
+        ("const A:i64=1;const b.C:vec.Table(i64,_)=[ 1,2 , ];", "const A: i64 = 1;\nconst b.C: vec.Table(i64, _) = [1, 2];\n".to_string()),
+        (
+            "const A:vec.Table(i64,_)=[1000000000,1000000000,1000000000,1000000000,1000000000,1000000000,1000000000];",
+            format!("const A: vec.Table(i64, _) = [\n  {}1000000000\n];\n", "1000000000, ".repeat(6)),
+        ),
         ("fn f(n:i64,ghost h:0<=n)->n<9{h}", "fn f(n: i64, ghost h: 0 <= n) -> n < 9 { h }\n".to_string()),
         ("fn f(n:i64)->i64 where 0<=n,hi:n<9,{n}", "fn f(n: i64) -> i64 where 0 <= n, hi: n < 9 { n }\n".to_string()),
         ("fn f(n:i64)->i64 where 0<=n, // c\n{n}", "fn f(n: i64) -> i64\n  where 0 <= n // c\n{\n  n\n}\n".to_string()),

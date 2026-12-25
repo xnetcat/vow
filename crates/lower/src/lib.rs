@@ -46,6 +46,7 @@
 
 mod built;
 mod chan;
+mod constant;
 mod funcs;
 mod holes;
 mod host;
@@ -114,6 +115,7 @@ pub mod codes {
     pub const E_EXPORT_NAME: &str = "E3057";
     /// Of the ownership rules: only lowering sees every function that is kept.
     pub use vow_linear::codes::E_HOLDER_KEPT;
+    pub const E_CONSTANT: &str = "E1105";
     pub const E_INTERNAL: &str = "E3999";
     pub const E_PAGE_WAITS: &str = "E3060";
 
@@ -142,6 +144,7 @@ pub mod codes {
         (E_EXPORT_OPEN_TYPE, "an `export` function with a linear parameter or result whose type depends on another parameter"),
         (E_EXPORT_HANDLES, "an `export` function with more than one linear parameter besides strings"),
         (E_EXPORT_NAME, "an `export` function with a name that belongs to the runtime (`vow.*`)"),
+        (E_CONSTANT, "the value of a `const` that is not known when the program is compiled"),
         (E_INTERNAL, "lowering produced an invalid program (a compiler bug)"),
         (
             E_PAGE_WAITS,
@@ -571,6 +574,10 @@ struct Lowerer<'e> {
     type_by_layout: HashMap<(String, Vec<Vec<Rt>>), TypeId>,
     /// Normal forms, by the structural key of the term and what its context says.
     nf_memo: HashMap<String, TermRef>,
+    /// The values of the constants that were used (`constant.rs`).
+    constants: HashMap<Name, Expr>,
+    /// Whether such a value is being lowered: its texts and blocks are static data.
+    constant: bool,
     type_by_args: HashMap<String, TypeId>,
     layout_params: HashMap<Name, Vec<LayoutParam>>,
     fns: FnTable,
@@ -872,6 +879,8 @@ impl<'e> Lowerer<'e> {
             insts: Vec::new(),
             type_by_layout: HashMap::new(),
             nf_memo: HashMap::new(),
+            constants: HashMap::new(),
+            constant: false,
             type_by_args: HashMap::new(),
             layout_params: HashMap::new(),
             fns: FnTable::default(),
@@ -1668,7 +1677,7 @@ impl<'e> Lowerer<'e> {
                 }
             }
             Term::Int { value, .. } => Ok(Expr::Int(*value)),
-            Term::Str { bytes, .. } if lent => Ok(self.fns.static_str(bytes)),
+            Term::Str { bytes, .. } if lent || self.constant => Ok(self.fns.static_str(bytes)),
             Term::Str { bytes, .. } => Ok(self.lower_str(cx, bytes)),
             Term::Float { bits, .. } => Ok(Expr::F64(vow_core::canonical_f64(*bits))),
             Term::Let { .. } => self.lower_let(cx, t, want, lent),
@@ -1843,6 +1852,11 @@ impl<'e> Lowerer<'e> {
                 if args.len() != f.params.len() {
                     return Err(partial(f.params.len()));
                 }
+                if f.constant {
+                    if let Some(known) = self.lower_constant(cx, &f, want)? {
+                        return Ok(known);
+                    }
+                }
                 let (id, pos) = self.func_instance(&f, cx, &args, span)?;
                 let args: Vec<_> = args.iter().copied().zip(pos).collect();
                 let call = self.with_args(cx, &args, false, |_, _, args| Ok(Expr::Call { func: id, args }))?;
@@ -1925,7 +1939,7 @@ impl<'e> Lowerer<'e> {
         reuse: bool,
         build: impl FnOnce(&mut Lowerer, &mut Cx, Vec<Expr>) -> LResult<Expr>,
     ) -> LResult<Expr> {
-        let mut bind = std::mem::take(&mut cx.bind_args) || reuse;
+        let mut bind = (std::mem::take(&mut cx.bind_args) || reuse) && !self.constant;
         // Each value with its type and whether it is passed on.
         let mut vals = Vec::new();
         for (a, pos) in args {
@@ -1942,6 +1956,11 @@ impl<'e> Lowerer<'e> {
                 ArgPos::Borrowed(rt) => vals.push((self.lower_as(cx, a, *rt, true)?, ir(*rt), true)),
                 ArgPos::Boxed(tid) => {
                     let v = self.lower(cx, a, Some(Ty::Data(*tid)))?;
+                    if self.constant {
+                        let b = self.static_box(*tid, v, cx.span_or(a.span()))?;
+                        vals.push((b, Ty::I64, true));
+                        continue;
+                    }
                     let b = self.fns.box_fn(&self.types, *tid);
                     vals.push((rt::call(b, vec![v]), Ty::I64, true));
                 }

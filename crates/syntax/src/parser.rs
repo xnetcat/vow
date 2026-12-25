@@ -55,6 +55,10 @@ pub enum HeaderKind {
         decreases: bool,
     },
     Axiom,
+    /// A `const`; whether it is a table.
+    Const {
+        table: bool,
+    },
     TypeConst {
         params: u32,
     },
@@ -144,9 +148,37 @@ fn is_decl_start(t: &Tok) -> bool {
     matches!(t, Tok::Type | Tok::Fn | Tok::Proc | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin)
 }
 
+/// The type of a list in a `const`, and the functions of `std/vec.vow` that make a value of it.
+const TABLE: &str = "vec.Table";
+
+/// The table of `elements`, all of the type `ty`: halves put together, so that its term is not deep.
+fn list(ty: &Expr, mut elements: Vec<Expr>, span: Span) -> Expr {
+    let call = |f: &str, args: Vec<Expr>, span: Span| {
+        let callee = Box::new(Expr { kind: ExprKind::Name(format!("vec.table_{f}")), span });
+        Expr { kind: ExprKind::Call { callee, groups: vec![ArgGroup::new(args, span)] }, span }
+    };
+    let count = |n: usize| Expr { kind: ExprKind::Int(i64::try_from(n).unwrap_or(i64::MAX)), span };
+    let n = elements.len();
+    match elements.pop() {
+        None => call("none", vec![ty.clone()], span),
+        Some(only) if n == 1 => {
+            let at = only.span;
+            call("one", vec![ty.clone(), only], at)
+        }
+        Some(last) => {
+            elements.push(last);
+            let right = elements.split_off(n / 2);
+            let sizes = [count(n / 2), count(n - n / 2)];
+            let halves = [list(ty, elements, span), list(ty, right, span)];
+            call("join", [ty.clone()].into_iter().chain(sizes).chain(halves).collect(), span)
+        }
+    }
+}
+
 /// What stays known of a declaration that is given up after it was parsed.
 fn header_of(d: &Decl) -> Header {
     let (name, kind) = match d {
+        Decl::Fn { name, constant: true, decreases, .. } => (name, HeaderKind::Const { table: decreases.is_some() }),
         Decl::Fn { name, kind, params, decreases, .. } => {
             (name, HeaderKind::Fn { kind: *kind, params: count(params.len()), decreases: decreases.is_some() })
         }
@@ -190,7 +222,7 @@ pub fn parse(toks: &[Token], diags: &mut Vec<Diag>) -> Vec<Item> {
                 p.pos = start + 1;
                 p.recover_import();
             }
-        } else if is_decl_start(p.cur()) || p.at_service() {
+        } else if is_decl_start(p.cur()) || p.at_service() || p.at_const() {
             match p.whole_decl() {
                 Ok(d) => items.push(Item::Decl(Box::new(d))),
                 Err(header) => items.push(Item::Failed(header)),
@@ -198,7 +230,7 @@ pub fn parse(toks: &[Token], diags: &mut Vec<Diag>) -> Vec<Item> {
         } else if p.at_word("rec") {
             p.group(&mut items);
         } else {
-            p.error_expected("a declaration (`type`, `fn`, `proc`, `rec`, `service`, `axiom`, `extern`, `export` or `builtin`)");
+            p.error_expected("a declaration (`type`, `fn`, `proc`, `rec`, `service`, `const`, `axiom`, `extern`, `export` or `builtin`)");
             p.pos = start + 1;
             p.recover();
         }
@@ -366,9 +398,19 @@ impl<'a> Parser<'a> {
     }
 
     fn recover(&mut self) {
+        // `const x: T` in a body is a mistake there, not the next declaration.
+        let mut open = 0usize;
         while !self.at(&Tok::Eof) {
             match self.cur() {
-                Tok::Ident(_) if self.at_group() || self.at_service() => return,
+                Tok::Ident(_) if self.at_group() || self.at_service() || (open == 0 && self.at_const()) => return,
+                Tok::LBrace => {
+                    open += 1;
+                    self.pos += 1;
+                }
+                Tok::RBrace => {
+                    open = open.saturating_sub(1);
+                    self.pos += 1;
+                }
                 Tok::Type | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin => return,
                 Tok::Fn | Tok::Proc if matches!(self.peek(1), Tok::Ident(_)) => return,
                 Tok::Import if matches!(self.peek(1), Tok::Str(_)) => return,
@@ -388,6 +430,15 @@ impl<'a> Parser<'a> {
     /// follows.
     fn at_service(&self) -> bool {
         self.at_word("service") && matches!(self.peek(1), Tok::Ident(_))
+    }
+
+    /// Whether `const NAME :` starts here. Elsewhere `const` is a name.
+    fn at_const(&self) -> bool {
+        let mut i = 1;
+        while matches!(self.peek(i), Tok::Ident(_)) && *self.peek(i + 1) == Tok::Dot {
+            i += 2;
+        }
+        self.at_word("const") && matches!(self.peek(i), Tok::Ident(_)) && *self.peek(i + 1) == Tok::Colon
     }
 
     // ---- depth limits ----
@@ -525,6 +576,7 @@ impl<'a> Parser<'a> {
             Tok::Extern => self.extern_decl(),
             Tok::Builtin => self.builtin_decl(),
             _ if self.at_service() => self.service_decl(),
+            _ if self.at_const() => self.const_decl(),
             _ => self.fail("a declaration"),
         }
     }
@@ -926,7 +978,66 @@ impl<'a> Parser<'a> {
         }
         self.exit = main;
         let body = self.block()?;
-        Ok(Decl::Fn { kind, name, params, ret, decreases, body, export, needs, span: self.since(start) })
+        Ok(Decl::Fn { kind, name, params, ret, decreases, body, export, needs, constant: false, span: self.since(start) })
+    }
+
+    /// `"const" path ":" expr "=" (expr | list) ";"`, `list = "[" (expr ",")* "]"`, at `const`.
+    fn const_decl(&mut self) -> P<Decl> {
+        let start = self.bump();
+        let name = self.path("a name for the constant")?;
+        self.header = Some(Header { name: name.name.clone(), kind: HeaderKind::Const { table: false } });
+        self.expect(Tok::Colon, "`:` and the type of the constant")?;
+        let mut ret = self.expr()?;
+        self.expect(Tok::Assign, "`=`")?;
+        let (body, decreases) = if self.at(&Tok::LBracket) {
+            self.header = Some(Header { name: name.name.clone(), kind: HeaderKind::Const { table: true } });
+            // A table does not unfold: its type says how many elements it has.
+            (self.table(&mut ret)?, Some(Expr { kind: ExprKind::Int(0), span: start }))
+        } else {
+            (self.expr()?, None)
+        };
+        self.expect(Tok::Semi, "`;`")?;
+        let (kind, params, span) = (FnKind::Total, Vec::new(), self.since(start));
+        Ok(Decl::Fn { kind, name, params, ret, decreases, body, export: false, needs: Vec::new(), constant: true, span })
+    }
+
+    /// `[a, b, c]`, the value of a constant of the type `ty`, `vec.Table(T, n)`. An `n` that is `_`
+    /// is replaced by the number of elements.
+    fn table(&mut self, ty: &mut Expr) -> P<Expr> {
+        let start = self.bump();
+        let mut elements = Vec::new();
+        while !self.at(&Tok::RBracket) {
+            elements.push(self.expr()?);
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RBracket, "`,` or `]`")?;
+        let (n, at, of) = (elements.len(), self.since(start), ty.span);
+        let counted = |text: String| Diag::new(codes::CONST_VALUE, at, text).note("hint: `const PRIMES: vec.Table(i64, _) = [2, 3, 5];`");
+        let args = match &mut ty.kind {
+            ExprKind::Call { callee, groups } if matches!(&callee.kind, ExprKind::Name(n) if n == TABLE) => match groups.as_mut_slice() {
+                [g] if g.args.len() == 2 => Some(&mut g.args),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some([element, count]) = args.map(Vec::as_mut_slice) else {
+            let found = format!("expected the type `{TABLE}(T, {n})` for a list of {n} elements, found another type");
+            self.diags.push(Diag { span: of, ..counted(found) });
+            return Err(());
+        };
+        let size = i64::try_from(n).unwrap_or(i64::MAX);
+        match count.kind {
+            ExprKind::Name(ref w) if w == "_" => count.kind = ExprKind::Int(size),
+            ExprKind::Int(want) if want != size => {
+                let s = if want == 1 { "" } else { "s" };
+                self.diags.push(counted(format!("expected {want} element{s} in the list, as its type says, found {n}")));
+                return Err(());
+            }
+            _ => {}
+        }
+        Ok(list(element, elements, at))
     }
 
     /// `"extern" "proc" path params ("->" expr)? "=" STRING STRING ";"`.

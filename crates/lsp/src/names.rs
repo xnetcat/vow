@@ -26,6 +26,7 @@ pub enum SiteKind {
     Fn,
     Proc,
     Axiom,
+    Const,
     Constructor,
     Service,
     /// Of a service.
@@ -215,6 +216,7 @@ impl Names {
                 outline::Kind::Proc => SiteKind::Proc,
                 outline::Kind::Axiom => SiteKind::Axiom,
                 outline::Kind::Service => SiteKind::Service,
+                outline::Kind::Const => SiteKind::Const,
             };
             if let Some((name, at)) = &item.name {
                 out.site(Site { name: name.clone(), kind, at: at.clone(), item: i, whole: item.span.clone() });
@@ -373,6 +375,10 @@ impl Names {
                     break;
                 }
                 Tok::Semi if depth == 0 => {
+                    end = range(t).start;
+                    break;
+                }
+                Tok::Assign if depth == 0 && item.kind == outline::Kind::Const => {
                     end = range(t).start;
                     break;
                 }

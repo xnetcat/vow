@@ -1,6 +1,7 @@
 // SHA-256 (FIPS 180-4) of a string. The message is padded in a byte buffer; every word is
 // an `i64` in 0..2^32-1, kept there with `i64.and`. Every index is proved in bounds at
 // compile time, most of them by `auto`, so no read or write has a check at run time.
+import "std/vec.vow";
 
 // The low 32 bits.
 fn low32(x: i64) -> i64 { i64.and(x, 4294967295) }
@@ -10,58 +11,18 @@ fn rotr(x: i64, n: i64) -> i64 { i64.or(i64.shr_u(x, n), low32(i64.shl(x, 32 - n
 
 fn xor3(a: i64, b: i64, c: i64) -> i64 { i64.xor(i64.xor(a, b), c) }
 
-// Sets the eight elements from `at`.
-fn row(
-  t: Array(i64, 64), at: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64
-) -> Array(i64, 64)
-  where 0 <= at, at <= 56 {
-  let t = Array.set(t, at, a);
-  let t = Array.set(t, at + 1, b);
-  let t = Array.set(t, at + 2, c);
-  let t = Array.set(t, at + 3, d);
-  let t = Array.set(t, at + 4, e);
-  let t = Array.set(t, at + 5, f);
-  let t = Array.set(t, at + 6, g);
-  Array.set(t, at + 7, h)
-}
-
 // The round constants: the first 32 bits of the fractional parts of the cube roots of the
-// first 64 primes.
-fn constants() -> Array(i64, 64) {
-  let k = Array.new(64, 0);
-  let k = row(
-    k, 0, 1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748,
-    2870763221
-  );
-  let k = row(
-    k, 8, 3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103,
-    3248222580
-  );
-  let k = row(
-    k, 16, 3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692,
-    1996064986
-  );
-  let k = row(
-    k, 24, 2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993,
-    338241895
-  );
-  let k = row(
-    k, 32, 666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350,
-    2456956037
-  );
-  let k = row(
-    k, 40, 2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909,
-    275423344
-  );
-  let k = row(
-    k, 48, 430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779
-  );
-  let k = row(
-    k, 56, 1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479,
-    3329325298
-  );
-  k
-}
+// first 64 primes. They are a part of the program: nothing makes them when it starts.
+const ROUND: vec.Table(i64, _) = [
+  1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+  3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+  3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+  2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+  666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+  2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+  430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+  1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298
+];
 
 // The hash so far: eight words.
 type Hash { mk(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64) }
@@ -100,7 +61,7 @@ proc schedule(n: i64, ref m: Bytes(n), at: i64) -> Array(i64, 64) where 0 <= at,
 }
 
 // The hash after one more block, given its schedule.
-proc rounds(ref k: Array(i64, 64), ref w: Array(i64, 64), s: Hash) -> Hash {
+proc rounds(ref w: Array(i64, 64), s: Hash) -> Hash {
   let mk(a0, b0, c0, d0, e0, f0, g0, h0) = s;
   loop (
     t: i64 = 0, a: i64 = a0, b: i64 = b0, c: i64 = c0, d: i64 = d0, e: i64 = e0, f: i64 = f0,
@@ -110,7 +71,7 @@ proc rounds(ref k: Array(i64, 64), ref w: Array(i64, 64), s: Hash) -> Hash {
       let s1 = xor3(rotr(e, 6), rotr(e, 11), rotr(e, 25));
       // Bit by bit, `f` where `e` is 1 and `g` where it is 0.
       let pick = i64.xor(g, i64.and(e, i64.xor(f, g)));
-      let t1 = h + s1 + pick + k[t] + w[t];
+      let t1 = h + s1 + pick + ROUND[t] + w[t];
       let s0 = xor3(rotr(a, 2), rotr(a, 13), rotr(a, 22));
       // The value that at least two of the three bits have.
       let most = i64.or(i64.and(a, b), i64.and(c, i64.or(a, b)));
@@ -161,18 +122,16 @@ proc push_hex(s: Str, w: i64) -> Str {
 
 proc sha256(ref s: Str) -> Str where Str.len(s) < 1152921504606846976 {
   let mk(n, m) = pad(s);
-  let k = constants();
   let hash = loop (at: i64 = 0, hash: Hash = Hash.start()) -> Hash where 0 <= at {
     if at <= n - 64 {
       let w = schedule(m, at);
-      let next = rounds(k, w, hash);
+      let next = rounds(w, hash);
       Array.drop(w);
       continue(at + 64, next)
     } else {
       break(hash)
     }
   };
-  Array.drop(k);
   Bytes.drop(m);
   let mk(a, b, c, d, e, f, g, h) = hash;
   let left = push_hex(push_hex(push_hex(push_hex("", a), b), c), d);

@@ -50,6 +50,7 @@ proc main() {
 | Loop | `while i < n { i += 1; }` | `loop (i: i64 = 0) -> Unit where 0 <= i { if i < n { continue(i + 1) } else { break(Unit.unit) } }` |
 | For each | `for x in &v { .. }`, `for i in 0..n { .. }` | `for x in v { .. }`, `for i in 0..n { .. }`; in a `fn` `vec.fold(v, 0, fn(sum, ref x) => ..)` |
 | Update | `P { x: 1, ..p }` | `p with { x = 1 }` |
+| Constant | `const N: i64 = 5;`, `static PRIMES: [i64; 3] = [2, 3, 5];` | `const N: i64 = 5;`, `const PRIMES: vec.Table(i64, _) = [2, 3, 5];`, whose length is counted |
 | Number in a range | `struct Month(u8)` with a private field and `new` | `type Month = i64 where 1 <= self && self <= 12` |
 | Enum | `enum Shape { Dot, Circle(i64) }` | `type Shape { dot, circle(r: i64) }`; in an expression `Shape.circle(3)`, in a pattern `circle(r)` |
 | Errors | `Result<T, E>`, `?`, `From` | a type with `ok` or `some`, and `?`; the result type needs forms with the same names, and nothing is converted |
@@ -95,6 +96,7 @@ Missing: classes, exceptions, comprehensions, generators, default values of argu
 | Number | `number` | `i64` for whole numbers, `f64` with operators of its own: `1.5 +. 2.0` |
 | Text | `` `${name}: ${n}` ``, `s.length` | `$"{name}: {n}"`, `Str.len(s)` in bytes; the text is usually UTF-8 |
 | Variable | `count += 1` | `let count = count + 1;`, or a variable of a `loop` |
+| Constant | `const LIMIT = 10`, `const DAYS = ["Mon", "Tue"]` | `const LIMIT: i64 = 10;`, `const DAYS: vec.Table(Str, _) = ["Mon", "Tue"];` outside of functions |
 | Object | `{ x: 1, y: 2 }`, `p.x` | `type Point { point(x: i64, y: i64) }`, `Point.point(1, 2)`, `p.x` |
 | Union | `{ kind: "circle", r } \| { kind: "dot" }` | `type Shape { circle(r: i64), dot }`; `match` needs an arm for each |
 | Missing | `undefined`, `xs[10]` | a form of the type; `xs[10]` is not accepted until 10 is known to be in range |
@@ -136,6 +138,7 @@ hundred thousand.
 |---|---|---|
 | Memory | `malloc`, `free` | `Array.new(n, 0)`, `Array.drop(a)`; freeing twice, too late or never does not compile |
 | Index | `a[i]` | `a[i]`, which needs a proof that `i` is in range; there is no test at run time |
+| Table | `static const int t[] = {2, 3, 5};` | `const T: vec.Table(i64, _) = [2, 3, 5];` |
 | Pointer to read | `const T *p` | a `ref` parameter, which cannot be kept |
 | Pointer to write | `T *p` | the function takes the value and gives it back; an array is changed in place |
 | Struct, tagged union | `struct`, `enum` with `union` | `type Shape { dot, circle(r: i64) }` |

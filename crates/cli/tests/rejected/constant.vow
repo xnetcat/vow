@@ -1,0 +1,10 @@
+// expect: E1105
+// Whether two texts are equal is computed by a function of the library, and a table has to be known
+// when the program is compiled.
+import "std/vec.vow";
+
+const SAME: vec.Table(Bool, _) = [true, "a" == "b"];
+
+proc main() {
+  print(SAME[1]);
+}

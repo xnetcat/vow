@@ -12,7 +12,8 @@ const CHANGE: &str =
     "hint: a variable never changes: `let x = ..;` makes a new one with the same name, and a loop gets new values with `continue(..)`";
 const BLOCK_VALUE: &str = "hint: the last expression of a block is its value, without `;` after it; there is no `return`";
 const TYPE_DECL: &str = "hint: a type lists its constructors: `type Point { at(x: i64, y: i64) }`, `type Colour { red, green }`";
-const FUNCTION: &str = "hint: `fn name(a: T) -> R { .. }`, or `proc` when it has effects or a loop; a constant is a `fn` without parameters, a lemma a `fn` that returns a proof";
+const FUNCTION: &str = "hint: `fn name(a: T) -> R { .. }`, or `proc` when it has effects or a loop; a constant is `const LIMIT: i64 = 100;`, a lemma a `fn` that returns a proof";
+const CONSTANT: &str = "hint: `const LIMIT: i64 = 100;`, with its type; a table is `const PRIMES: vec.Table(i64, _) = [2, 3, 5];`";
 const MODIFIER: &str = "hint: `ref` and `ghost` stand before the name: `ref a: T`, `ghost h: T`";
 
 /// What to write instead at the token `at`, where the parser expected `expected`.
@@ -31,9 +32,10 @@ pub(crate) fn instead(toks: &[Token], at: usize, expected: &str) -> Option<&'sta
                 Some("hint: `import \"std/vec.vow\";`, at the top of the file")
             }
             (Tok::Let | Tok::Ghost, _) => Some(FUNCTION),
-            (_, "def" | "func" | "function" | "fun" | "const" | "var" | "pub" | "public" | "static" | "lemma" | "theorem" | "async") => {
+            (_, "def" | "func" | "function" | "fun" | "var" | "pub" | "public" | "static" | "lemma" | "theorem" | "async") => {
                 Some(FUNCTION)
             }
+            (_, "const" | "let") => Some(CONSTANT),
             _ => None,
         };
     }
@@ -79,6 +81,9 @@ pub(crate) fn instead(toks: &[Token], at: usize, expected: &str) -> Option<&'sta
         return Some("hint: before `else` stands a constructor, not a variable: `let ok(x) = e else { .. };`, and `let ok() = e else { .. };` when it has no fields");
     }
     match (word(first), here) {
+        ("const", _) if expected == "`;`" => return Some("hint: a `;` ends the value of a constant"),
+        // In a declaration, and not in a statement that is meant to be one.
+        ("const", _) if at > first + 1 => {}
         ("while" | "for", _) => return Some(LOOP),
         ("return", _) => return Some(BLOCK_VALUE),
         ("var" | "const" | "mut" | "assert", _) if first < at => {

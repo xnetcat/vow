@@ -140,6 +140,16 @@ impl View {
         out
     }
 
+    /// The constant that `path` in file `from` starts with, before the names of fields, and how many
+    /// parts its name has.
+    pub fn constant(&self, from: usize, path: &str) -> Option<(usize, Target)> {
+        path.rmatch_indices('.').find_map(|(end, _)| {
+            let target = self.global(from, &path[..end])?;
+            let is = self.site(target).is_some_and(|s| s.kind == SiteKind::Const && s.name == path[..end]);
+            is.then(|| (path[..end].matches('.').count() + 1, target))
+        })
+    }
+
     /// What the use `u` in file `from` refers to, part by part. `types` are those of the
     /// declaration around it, if that checked.
     pub fn refers(&self, from: usize, u: &Use, types: Option<&Types>) -> Vec<Reference> {
@@ -172,6 +182,12 @@ impl View {
                 } else if let Some(v) = variable {
                     out.push(one(u.parts[0].clone(), Target::Binder(from, *v)));
                     for part in 1..=last {
+                        let types = types.map(|t| t.of_field(&u.at(), last - part)).unwrap_or_default();
+                        out.push(Reference { at: u.parts[part].clone(), targets: self.members(from, text(part), &types, &UseKind::Field) });
+                    }
+                } else if let Some((n, constant)) = self.constant(from, &u.path) {
+                    out.push(one(u.parts[0].start..u.parts[n - 1].end, constant));
+                    for part in n..=last {
                         let types = types.map(|t| t.of_field(&u.at(), last - part)).unwrap_or_default();
                         out.push(Reference { at: u.parts[part].clone(), targets: self.members(from, text(part), &types, &UseKind::Field) });
                     }
@@ -376,7 +392,9 @@ impl Renaming {
     pub fn same(&self, old: &Decl, new: &Decl, derived: bool) -> bool {
         let head = |d: &Decl| match d {
             Decl::Data(d) => format!("{:?} {:?}", d.sort, mults(&d.params)),
-            Decl::Fn(_) | Decl::Rec(_) => d.fns().map(|f| format!("{:?} {:?} {};", f.kind, mults(&f.params), f.export)).collect(),
+            Decl::Fn(_) | Decl::Rec(_) => {
+                d.fns().map(|f| format!("{:?} {:?} {} {};", f.kind, mults(&f.params), f.export, f.constant)).collect()
+            }
             Decl::Extern(e) => format!("{:?} {:?} {:?}", e.kind, mults(&e.params), e.link),
             Decl::TypeConst(t) => format!("{:?} {:?}", t.sort, mults(&t.params)),
             Decl::Axiom(_) => String::new(),

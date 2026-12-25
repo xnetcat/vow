@@ -133,6 +133,21 @@ fn what_is_found_by_its_name() {
             expected: Ok(&[("take", "less")]),
         },
         Case {
+            what: "a constant, also before the names of fields",
+            files: &[
+                ("a.vow", "type P : Own { p(name: Str, n: i64) }\nconst |home.EARTH: P = P.p(\"e\", 1);\nconst N: i64 = 2;\n"),
+                ("b.vow", "import \"a.vow\";\nfn f() -> i64 { home.EARTH.n + Str.len(home.EARTH.name) + N }\n"),
+            ],
+            new: "home.EARTHS",
+            expected: Ok(&[("home.EARTH", "home.EARTHS")]),
+        },
+        Case {
+            what: "a field that is read from a constant",
+            files: &[("a.vow", "type P : Own { p(name: Str, |n: i64) }\nconst E: P = P.p(\"e\", 1);\nfn f() -> i64 { E.n }\n")],
+            new: "size",
+            expected: Ok(&[("n: i64", "size: i64"), ("E.n", "E.size")]),
+        },
+        Case {
             what: "a type takes along what is written for it by hand",
             files: &[("a.vow", "type |T : Own { ok(s: Str), none }\nproc T.free(x: T) -> Unit { io.print_i64(1); match x { ok(s) => Str.drop(s), none => {} } }\nfn T.other(n: i64) -> i64 { n }\ntype R { ok(n: i64), error(code: i64) }\nproc g(x: T, r: R) -> R { let k = r?; T.free(x); R.ok(k) }\n")],
             new: "V",

@@ -327,6 +327,8 @@ impl Formatter<'_> {
         use Tok::*;
         let (x, y) = (self.s.tok(a), self.s.tok(b));
         match (x, y) {
+            // The list of a `const`.
+            (Assign, LBracket) => true,
             (LParen | LBracket | Dot | Bang | DotDot | DotDotEq, _)
             | (_, RParen | LBracket | RBracket | Comma | Semi | Dot | DotDot | DotDotEq) => false,
             (_, Question) if self.s.passes_on(b) => false,
@@ -433,7 +435,8 @@ impl Formatter<'_> {
                     let binders = matches!(nodes.get(i + 1), Some(Node::Tok(t)) if *self.s.tok(*t) == Tok::FatArrow);
                     let lambda = prev.is_some_and(|p| matches!(self.s.tok(p), Tok::Fn));
                     let index = *self.s.tok(here) == Tok::LBracket;
-                    let doc = self.bracket(node, call && !binders && !lambda && !index);
+                    let list = index && !call;
+                    let doc = self.bracket(node, list || call && !binders && !lambda && !index);
                     out.push(if in_result && *self.s.tok(here) != Tok::LBrace { Doc::Last(Box::new(doc)) } else { doc });
                 }
             }
@@ -568,7 +571,8 @@ impl Formatter<'_> {
             if !self.placed.borrow()[*open].0 {
                 self.s.before(*open, false, &mut out);
             }
-            out.push(text("()"));
+            out.push(text(self.s.spelled(*open)));
+            out.push(text(self.s.spelled(*close)));
             self.close(*close, &mut out);
             return Doc::Concat(out);
         }
@@ -926,6 +930,10 @@ impl Formatter<'_> {
             Some(Tok::Fn) => matches!(rest.get(1).and_then(kind), Some(Tok::Ident(_))),
             // `service` can be a name elsewhere, but not before another one.
             Some(Tok::Ident(w)) if &**w == "service" => matches!(rest.get(1).and_then(kind), Some(Tok::Ident(_))),
+            Some(Tok::Ident(w)) if &**w == "const" => {
+                let name = rest.iter().skip(1).map(kind).take_while(|t| matches!(t, Some(Tok::Ident(_) | Tok::Dot))).count();
+                name > 0 && rest.get(1 + name).and_then(kind) == Some(&Tok::Colon)
+            }
             _ => self.rec_group(rest).is_some(),
         };
         let mut i = 0;

@@ -470,6 +470,8 @@ pub enum Decl {
         export: bool,
         /// The services after `needs`; the parser accepts them only on a `proc`.
         needs: Vec<Need>,
+        /// `const NAME: ret = body;`: a `fn` without parameters that is used without `()`.
+        constant: bool,
         span: Span,
     },
     /// `builtin fn`, `builtin proc` or `extern proc`. A builtin's span starts at the

@@ -83,7 +83,7 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
 ```text
 file     := import* (decl | group)*
 import   := "import" STRING ";"
-decl     := type_decl | fn_decl | service_decl | axiom_decl | extern_decl | builtin_decl
+decl     := type_decl | fn_decl | const_decl | service_decl | axiom_decl | extern_decl | builtin_decl
 group    := "rec" "{" ("export"? "proc" ..)+ "}"          each member as in fn_decl
 type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" derive?
               | "type" path params? (":" sort)? "=" expr "where" condition ";"? derive?      a refinement, 5.11
@@ -92,6 +92,7 @@ ctor         := IDENT ("(" param,+ ")")? ("where" condition)?
 sort         := "Type" ("(" INT ")")? | "Own"
 fn_decl      := "export"? "fn" path "(" param,* ")" "->" expr where? ("decreases" expr)? block
               | "export"? "proc" path "(" param,* ")" ("->" expr)? where? ("needs" need,+)? block
+const_decl   := "const" path ":" expr "=" (expr | "[" expr,* "]") ";"      the value of a constant, 3.7
 service_decl := "service" path params? "{" op,* "}"
 op           := IDENT "(" param,* ")" ("->" expr)? ("where" condition)? ("=" path)?
 need         := path ("(" expr,+ ")")?
@@ -108,7 +109,7 @@ path         := IDENT ("." IDENT)*
 
 Only a `proc` may leave out its result type, and `decreases` is allowed on a `fn` only. `ref` is allowed on a parameter of a `fn`, `proc`, `extern`
 or `builtin`, of a lambda and of a function type, not on a constructor field or a loop variable.
-`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service` and `needs` are words
+`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `const` and `needs` are words
 with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7.
 
 ### 3.2 Expressions
@@ -383,6 +384,37 @@ are written. Each argument of the first list may have one, those with a name and
 
 There are no default values. A default would be a value of the call that is not written there, a change of it would change calls without a word, and a
 call with fewer arguments already means that these follow from the others or are proved. A record of them does it: `Options.new() with { width = 80 }`.
+
+**Constants.** `const LIMIT: i64 = 4 * 1024;` declares a value with a name, which is used without `()`. The value is made of
+literals, operators, the numeric functions of `i64`, constructors and other constants (`E0127`), so it is known when the program is compiled, and `auto`
+knows it, too: `i < LIMIT` is `i < 4096`. A list is the value of a table:
+
+```vow
+import "std/vec.vow";
+
+type Planet : Own { planet(name: Str, moons: i64) }
+
+const PRIMES: vec.Table(i64, _) = [2, 3, 5, 7, 11];
+const PLANETS: vec.Table(Planet, 3) = [
+  Planet.planet("Earth", 1), Planet.planet("Mars", 2), Planet.planet("Venus", 0)
+];
+
+fn nth(i: i64) -> i64 where i in 0..5 { PRIMES[i] }
+
+proc main() {
+  for p in PLANETS { print_line($"{p.name} has {p.moons}"); }
+  print_line(nth(4) + vec.len(PRIMES));
+}
+```
+
+`vec.Table(T, n)` is a refinement (5.11) of `vec.Vec(T)`: every function that borrows a vector takes one, and its type says the length,
+so `auto` proves the bounds of an index. For `_` the compiler counts the elements; a number that is not theirs is `E0127`. Elements are
+values of any type that a constructor or a literal can make, not lists.
+
+*Constants belong to the program.* A constant whose type is linear, such as a table, a `Str` or a `Planet`, has no owner, so it can only be
+lent: it is a place (7.3), and where a value is needed it is `E2050`. `vec.clone` and `Str.clone` make a copy that a function owns. Such a constant is a part of the program file
+(9.3). The equations of a table do not unfold by themselves, because a long one would slow every proof about it down; `ghost let _ = PRIMES.unfold();`
+gives the one that says what is in it (8.1).
 
 **Elements.** `a[i]` is `Array.get(T, n, a, i)`, `vec.at(T, v, i)`, `Str.byte(s, i)`, `Bytes.get`,
 `I32s.get`, `I16s.get` or `F32s.get`, by the type of `a` (`E2072` for others). The facts are left out, so `auto`
@@ -1567,6 +1599,7 @@ A *place* names a part of a value that something else owns:
 P ::= x                      a variable
     | vec.at(T, P, i, lo, hi) a projection
     | P.f                    a field (6.4)
+    | K                      a constant (3.7), which has no owner
 ```
 
 - A `ref` argument may be any place, or a literal (5.6). The callee borrows the part it names.
@@ -1584,7 +1617,7 @@ The functions that make places are fixed (`PROJECTIONS` in `crates/core/src/buil
 of the library whose result is stored inside their one `ref` argument. At run time such a function
 is always called with all its arguments (`E2051`).
 
-The **root** of a place is its variable.
+The **root** of a place is its variable. A place in a constant has none, so nothing can consume it.
 
 1. The root is borrowed for the whole call the place is an argument of, or for the evaluation of
    what is matched on. Another argument of the same call may borrow the same root again, but may
@@ -1881,6 +1914,10 @@ Lowering (`crates/lower`) does this:
   the type. The empty string `""` takes no block.
 - A `vec.Vec(T)` is one word, a pointer to `[length][capacity][elements]`; the empty vector is a
   pointer to a constant.
+- A `const` of linear type (3.7) is in the memory when the program starts, in the same form as other values of its type but never freed or
+  written: in WebAssembly the engine puts it there from the data of the module. On x86-64 Linux the pages of the file with it become pages of the memory
+  when there are at least 32 KiB of such data; less, and on ARM64, is copied when the program starts. One whose type may be copied
+  is computed when the program is compiled and written where it is used.
 - A `fun.Proc(A, R)` or `fun.Once(A, R)` is one word: `2 k + 1` for a function that place `k` made and that holds
   nothing, otherwise a pointer to `[k][env][captured variables]`. The places are numbered for each pair of
   run-time forms of `A` and `R`.
@@ -2272,6 +2309,7 @@ code is missing here):
 | `E0124` | `continue` in a `for` with more values than the loop has |
 | `E0125` | `for x in v` over a value that nothing owns |
 | `E0126` | An argument with a name that is not that of the parameter at its place |
+| `E0127` | A `const` with a value that is not made of literals, operators, constructors and other constants, or a list that does not fit its type |
 | `E1001` | A name that is not a local or an earlier global |
 | `E1002` | `_` referenced or used where a real name is required |
 | `E1003` | A declaration name that is already declared |
@@ -2311,6 +2349,7 @@ code is missing here):
 | `E1102` | The name of a constructor used as `other => ..` for the rest |
 | `E1103` | `with { .. }` on a value whose type does not have exactly one constructor |
 | `E1104` | A value for which the condition of a refinement type is not known, or false |
+| `E1105` | A `const` with a value that is not known when the program is compiled |
 | `E2001` | A hole `?`; lists the goal and the variables in scope |
 | `E2002` | Type mismatch; notes give the expected and actual types in normal form |
 | `E2003` | A de Bruijn index outside the variables in scope |
@@ -2350,7 +2389,7 @@ code is missing here):
 | `E2037` | A recursive call whose measure the solver could not show to decrease; lists the goals and facts |
 | `E2038` | The kernel gave up after its step budget for evaluation and conversion (or their depth limit): the declaration is not verified |
 | `E2040` | A float literal while `f64` is not a declared builtin type with no parameters of sort Type |
-| `E2050` | A part of a value (a projection or a field) of linear type where a value is needed: only a `ref` argument or what is matched on may be one |
+| `E2050` | A part of a value (a projection or a field) or a constant of linear type where a value is needed: only a `ref` argument or what is matched on may be one |
 | `E2051` | A projection such as `vec.at` at run time with fewer arguments than parameters |
 | `E2052` | Field access on a value whose type is not a data type with exactly one constructor |
 | `E2053` | Access to a field that the type does not have; lists its fields |

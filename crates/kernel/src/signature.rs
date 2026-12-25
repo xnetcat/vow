@@ -109,6 +109,10 @@ impl Checker<'_> {
         if !self.diags.last().is_some_and(|d| d.code == E_MISMATCH && d.span == at) {
             return;
         }
+        // What a list `[a, b]` is made of, which nobody has written.
+        if matches!(head, Term::Global { name, .. } if name.starts_with("vec.table_")) {
+            return;
+        }
         let note = match self.signature(head) {
             Some(s) => {
                 let Some(p) = s.params.get(i) else { return };

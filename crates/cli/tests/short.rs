@@ -1005,3 +1005,118 @@ fn a_parameter_with_another_name_is_noticed() {
         );
     }
 }
+
+/// `const`: values that are part of the program. The runner of the module fails when something is
+/// still allocated, so nothing here is made where it is used.
+#[test]
+fn constants() {
+    prints(
+        r#"import "std/vec.vow";
+import "std/float.vow";
+type Planet : Own { planet(name: Str, moons: i64) }
+type Shape { dot, box(w: f64, h: f64), named(p: Point) }
+type Point { point(x: i64, y: i64) }
+type Small = i64 where self < 10
+type L : Own { nil, cons(h: Str, t: L) }
+const LIMIT: i64 = 4 * 1024;
+const MASK: i64 = i64.shl(1, 20) - 1;
+const HALF: f64 = 1.0 /. 2.0;
+const NAME: Str = "vow";
+const HOME: Planet = Planet.planet("Earth", 1);
+const PRIMES: vec.Table(i64, _) = [2, 3, 5, 7, LIMIT];
+const WORDS: vec.Table(Str, 3) = ["a", "", "def"];
+const PLANETS: vec.Table(Planet, _) = [HOME_COPY(), Planet.planet("Mars", 2)];
+const SHAPES: vec.Table(Shape, _) = [Shape.dot, Shape.box(0.5, -1.5 *. 2.0), Shape.named(Point.point(3, -4))];
+const FLAGS: vec.Table(Bool, _) = [true, 2 < 1, !false && true];
+const SMALL: vec.Table(Small, _) = [1, 9];
+const CHAIN: L = L.cons("p", L.cons("qr", L.nil));
+const CHAINS: vec.Table(L, _) = [L.nil, L.cons("xyz", L.nil)];
+const NOTHING: vec.Table(Str, _) = [];
+fn total(ref v: vec.Vec(i64)) -> i64 { vec.fold(v, 0, fn(s, ref x) => s + x) }
+fn size(ref l: L) -> i64 { match l { nil => 0, cons(h, t) => Str.len(h) + 10 * size(t) } }
+fn area(s: Shape) -> f64 { match s { dot => 0.0, box(w, h) => w *. h, named(p) => i64.to_f64(p.x * p.y) } }
+fn low(i: i64) -> i64 where i in 0..LIMIT { i }
+fn nth(i: i64) -> i64 where i in 0..5 { PRIMES[i] }
+proc add(i: i64) -> i64 { PRIMES[0] + i }
+proc main() {
+  par let a = add(1), b = add(2);
+  print_line($"{nth(4)} {total(PRIMES)} {low(4095)} {MASK} {a + b} {HALF} {NAME} {HOME.name}{HOME.moons}");
+  for w in WORDS { print($"[{w}]"); }
+  for p in PLANETS { print($" {p.name}{p.moons}"); }
+  for s in SHAPES { print($" {area(s)}"); }
+  for f in FLAGS { print($" {f}"); }
+  print_line($" {SMALL[1] + 1} {size(CHAIN)} {size(CHAINS[0])} {size(CHAINS[1])} {vec.len(NOTHING)}");
+  match CHAIN { cons(h, t) => print_line(h), nil => {} }
+  let mine = vec.push(vec.clone(PRIMES, fn(ref x) => x), 6);
+  print_line(total(mine) - total(PRIMES));
+  vec.drop(mine);
+}
+"#
+        .replace("HOME_COPY()", "Planet.planet(\"Earth\", 1)")
+        .as_str(),
+        "4096 4113 4095 1048575 7 0.5 vow Earth1\n[a][][def] Earth1 Mars2 0.0 -1.5 -12.0 true false true 10 21 0 3 0\np\n6\n",
+    );
+}
+
+/// The elements of a table are the ones that its functions make, however many they are. Above
+/// 32 KiB its pages are mapped, not copied.
+#[test]
+fn a_table_is_what_its_functions_make() {
+    let list = |n: i64| (0..n).map(|i| (i * 7919 % 100_003 - 50_000).to_string()).collect::<Vec<_>>().join(", ");
+    for n in [1, 2, 7, 5000] {
+        let sum: i64 = (0..n).map(|i| (i + 1) * (i * 7919 % 100_003 - 50_000)).sum();
+        prints(
+            &format!(
+                "import \"std/vec.vow\";\nconst T: vec.Table(i64, _) = [{}];\nconst U: vec.Table(Str, _) = [\"behind\"];\n\
+                 proc main() {{\n  let sum = for i in 0..vec.len(T) with sum: i64 = 0 {{ sum + (i + 1) * T[i] }};\n  \
+                 let own = vec.clone(T, fn(ref x) => x);\n  print_line(sum);\n  print_line(vec.eq(T, own, fn(ref a, ref b) => a == b));\n  \
+                 print_line(U[0]);\n  vec.drop(own);\n}}\n",
+                list(n)
+            ),
+            &format!("{sum}\ntrue\nbehind\n"),
+        );
+    }
+    prints(
+        "import \"std/vec.vow\";\nproc main() {\n  let t = vec.table_join(1, 2, vec.table_one(4), vec.table_join(1, 1, vec.table_one(5), vec.table_one(6)));\n  \
+         for x in t { print_line(x); }\n  vec.drop(t);\n  let sized(v) = vec.append(vec.push(vec.new(), \"a\"), vec.push(vec.new(), \"b\"));\n  \
+         for x in v { print_line(x); }\n  vec.free_all(v, fn(s) => Str.drop(s));\n}\n",
+        "4\n5\n6\na\nb\n",
+    );
+}
+
+#[test]
+fn wrong_constants() {
+    wrong(
+        "import \"std/vec.vow\";\ntype P : Own { p(name: Str, n: i64) }\nconst T: vec.Table(i64, _) = [2, 3];\n\
+         const W: vec.Table(Str, _) = [\"a\"];\nconst S: Str = \"s\";\nconst H: P = P.p(\"h\", 1);\nfn g() -> i64 { 3 }\n",
+        &[
+            ("proc f() { let t = T; vec.drop(t); }", "E2050", "the constant `T` belongs to the program: it can only be lent"),
+            ("proc f() { vec.drop(vec.push(T, 4)); }", "E2050", "to own such a value, make a copy"),
+            ("proc f() { Str.drop(S); }", "E2050", "the constant `S` belongs"),
+            ("fn f() -> Str { S }", "E2050", "the constant `S` belongs"),
+            ("proc f() { Str.drop(H.name); }", "E2050", ""),
+            ("proc f() { let s = W[0]; Str.drop(s); }", "E2050", ""),
+            ("proc f() { match H { p(name, n) => Str.drop(name) } }", "E2505", "borrowed variable `name`"),
+            ("proc f(b: Bool) { let s = if b { S } else { \"\" }; Str.drop(s); }", "E2050", "the constant `S` belongs"),
+            ("fn f() -> P { P.p(S, 1) }", "E2050", "the constant `S` belongs"),
+            ("const U: vec.Table(Str, _) = [S];", "E2050", "the constant `S` belongs"),
+            ("fn f() -> i64 { T[2] }", "E2035", "2 < vec.len(i64, T)"),
+            ("fn f(i: i64) -> i64 where 0 <= i { T[i] }", "E2035", "vec.len(i64, T) == 2"),
+            ("fn f() -> i64 { T() }", "E1007", "`T` is not a function: expected `T`, found `T()`"),
+            ("fn f() -> i64 { H.size }", "E2055", "`P` has no field `size`"),
+            ("fn f() -> i64 { T.len() }", "E1007", "there are no methods"),
+            ("const U: vec.Table(i64, 3) = [1, 2];", "E0127", "expected 3 elements in the list, as its type says, found 2"),
+            ("const U: vec.Vec(i64) = [1, 2];", "E0127", "expected the type `vec.Table(T, 2)` for a list of 2 elements"),
+            ("const U: vec.Table(i64, _) = [1, g()];", "E0127", "found a call of `g`"),
+            ("const U: i64 = if 1 < 2 { 3 } else { 4 };", "E0127", "found a choice"),
+            ("const U: i64 = T[0];", "E0127", "found a part of another value"),
+            ("const U: i64 = U + 1;", "E0127", "found the constant itself"),
+            ("const U: i64 = \"a\";", "E2002", ""),
+            ("const U: vec.Table(i64, _) = [1, \"a\"];", "E2002", "actual: Str"),
+            ("const T: i64 = 3;", "E1003", "`T` which is already declared"),
+            ("const U = 3;", "E0100", "hint: `const LIMIT: i64 = 100;`, with its type"),
+            ("const U: i64 = 3", "E0100", "hint: a `;` ends the value of a constant"),
+            ("proc f() { const x: i64 = 3; print(x); }", "E0100", "a variable never changes"),
+        ],
+    );
+}
