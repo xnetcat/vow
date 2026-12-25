@@ -1,6 +1,6 @@
 // Growable arrays of values of any type, linear or not. `import "std/vec.vow";`
 //
-// The axioms state laws in the model of `vec.Vec(T)` as the finite sequences of values of
+// The axioms hold in the model of `vec.Vec(T)` as the finite sequences of values of
 // `T` whose length is at most 9223372036854775807. There, `vec.push` onto a sequence of that
 // length gives the same sequence back; a program runs out of memory long before, because an
 // element takes at least 8 bytes.
@@ -48,122 +48,380 @@ builtin fn vec.free(ghost T: Own, v: vec.Vec(T)) -> Unit where Eq(i64, vec.len(v
 // Frees a vector whose elements need no freeing.
 builtin fn vec.drop(ghost T: Type, v: vec.Vec(T)) -> Unit;
 
-// ----- Laws -----
+// ----- What is assumed -----
 
-// Two sequences that only laws and proofs mention: they have no implementation, so using
-// one at run time is an error (E3008). `vec.put` is `v` with element `i` replaced by `x`,
-// and `vec.prefix` the first `n` elements of `v`.
-axiom vec.put: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost i: i64) -> (ghost x: T)
-  -> (ghost lo: 0 <= i) -> (ghost hi: i < vec.len(v)) -> vec.Vec(T);
+// What a vector has at an index, which may be any number.
+type vec.Slot(T: Own) : Own { none, some(value: T) }
 
-axiom vec.prefix: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost n: i64) -> (ghost lo: 0 <= n)
-  -> (ghost hi: n <= vec.len(v)) -> vec.Vec(T);
+// Whether `P` holds of what `v` has at `i`.
+fn vec.slot(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, P: (ghost x: vec.Slot(T)) -> Type
+) -> Type {
+  P(if 0 <= i && i < vec.len(v) { vec.Slot.some(vec.at(v, i)) } else { vec.Slot.none() })
+}
 
 // A length is never negative.
 axiom vec.len_nonneg: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> 0 <= vec.len(v);
 
-axiom vec.len_new: (ghost T: Own) -> Eq(i64, vec.len(T, vec.new()), 0);
+// A vector is the sequence of its elements.
+axiom vec.same: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost w: vec.Vec(T))
+  -> (
+    ghost all: (ghost i: i64)
+      -> vec.slot(v, i, fn(ghost x) => vec.slot(w, i, fn(ghost y) => Eq(vec.Slot(T), x, y)))
+  ) -> Eq(vec.Vec(T), v, w);
+
+axiom vec.new_is: (ghost T: Own) -> (ghost i: i64)
+  -> vec.slot(vec.new(T), i, fn(ghost x) => Eq(vec.Slot(T), x, vec.Slot.none()));
 
 // The capacity is only a hint.
 axiom vec.with_capacity_new: (ghost T: Own) -> (ghost n: i64)
   -> Eq(vec.Vec(T), vec.with_capacity(n), vec.new());
 
-// A push makes a vector longer by one, unless it has the greatest length already.
-axiom vec.len_push: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost x: T)
-  -> (ghost room: vec.len(v) < 9223372036854775807)
-  -> Eq(i64, vec.len(vec.push(v, x)), vec.len(v) + 1);
+// A push puts `x` behind the last element. A vector of the greatest length stays as it is.
+axiom vec.push_is: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost x: T) -> (ghost i: i64)
+  -> vec.slot(
+    v, i,
+    fn(ghost old) => vec.slot(
+      vec.push(v, x), i,
+      fn(ghost new) => Eq(
+        vec.Slot(T), new,
+        if i == vec.len(v) && i < 9223372036854775807 { vec.Slot.some(x) } else { old }
+      ),
+    ),
+  );
 
-// What holds of every push: the result is not empty, and not shorter.
-axiom vec.len_push_pos: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost x: T)
-  -> 0 < vec.len(vec.push(v, x));
+// What a vector has at an index, together with an element that was taken out.
+type vec.Seen(T: Own) : Own { seen(at: vec.Slot(T), taken: T) }
 
-axiom vec.len_push_le: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost x: T)
-  -> vec.len(v) <= vec.len(vec.push(v, x));
-
-axiom vec.len_put: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost i: i64) -> (ghost x: T)
-  -> (ghost lo: 0 <= i) -> (ghost hi: i < vec.len(v))
-  -> Eq(i64, vec.len(vec.put(T, v, i, x, lo, hi)), vec.len(v));
-
-axiom vec.len_prefix: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost n: i64)
-  -> (ghost lo: 0 <= n) -> (ghost hi: n <= vec.len(v))
-  -> Eq(i64, vec.len(vec.prefix(T, v, n, lo, hi)), n);
-
-// The element does not depend on which proofs of the bounds are given.
-axiom vec.at_irrel: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost i: i64) -> (ghost lo1: 0 <= i)
-  -> (ghost hi1: i < vec.len(v)) -> (ghost lo2: 0 <= i) -> (ghost hi2: i < vec.len(v))
-  -> Eq(T, vec.at(T, v, i, lo1, hi1), vec.at(T, v, i, lo2, hi2));
-
-// The element pushed is the last one. (At the greatest length there is no index
-// `vec.len(T, v)`, so `hi` has no proof.)
-axiom vec.at_push_last: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost x: T)
-  -> (ghost lo: 0 <= vec.len(v)) -> (ghost hi: vec.len(v) < vec.len(vec.push(v, x)))
-  -> Eq(T, vec.at(T, vec.push(v, x), vec.len(v), lo, hi), x);
-
-// A push leaves the other elements as they were.
-axiom vec.at_push_other: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost x: T) -> (ghost i: i64)
-  -> (ghost lo: 0 <= i) -> (ghost hi: i < vec.len(v)) -> (ghost lo2: 0 <= i)
-  -> (ghost hi2: i < vec.len(vec.push(v, x)))
-  -> Eq(T, vec.at(T, vec.push(v, x), i, lo2, hi2), vec.at(T, v, i, lo, hi));
-
-// Reading the index just written gives the value written.
-axiom vec.at_put_same: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost i: i64) -> (ghost x: T)
-  -> (ghost lo: 0 <= i) -> (ghost hi: i < vec.len(v)) -> (ghost lo2: 0 <= i)
-  -> (ghost hi2: i < vec.len(vec.put(T, v, i, x, lo, hi)))
-  -> Eq(T, vec.at(T, vec.put(T, v, i, x, lo, hi), i, lo2, hi2), x);
-
-// Writing one index leaves every other index unchanged.
-axiom vec.at_put_other: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost i: i64) -> (ghost x: T)
-  -> (ghost lo: 0 <= i) -> (ghost hi: i < vec.len(v)) -> (ghost j: i64) -> (ghost lo2: 0 <= j)
-  -> (ghost hi2: j < vec.len(v)) -> (ghost hi3: j < vec.len(vec.put(T, v, i, x, lo, hi)))
-  -> (ghost ne: Eq(Bool, i == j, false))
-  -> Eq(T, vec.at(T, vec.put(T, v, i, x, lo, hi), j, lo2, hi3), vec.at(T, v, j, lo2, hi2));
-
-axiom vec.at_prefix: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost n: i64) -> (ghost lo: 0 <= n)
-  -> (ghost hi: n <= vec.len(v)) -> (ghost i: i64) -> (ghost lo2: 0 <= i)
-  -> (ghost hi2: i < vec.len(v)) -> (ghost hi3: i < vec.len(vec.prefix(T, v, n, lo, hi)))
-  -> Eq(T, vec.at(T, vec.prefix(T, v, n, lo, hi), i, lo2, hi3), vec.at(T, v, i, lo2, hi2));
-
-// What the operations that take an element out, or change one, do.
+// `vec.pop` gives the last element, and a vector of the others.
 axiom vec.pop_is: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost some: 0 < vec.len(v))
-  -> (ghost lo: 0 <= vec.len(v) - 1) -> (ghost le: vec.len(v) - 1 <= vec.len(v))
-  -> (ghost lt: vec.len(v) - 1 < vec.len(v))
-  -> Eq(
-    vec.Taken(T), vec.pop(T, v, some),
-    vec.Taken.taken(vec.prefix(T, v, vec.len(v) - 1, lo, le), vec.at(T, v, vec.len(v) - 1, lo, lt))
+  -> (ghost i: i64)
+  -> vec.slot(
+    v, i,
+    fn(ghost old) => vec.slot(
+      vec.pop(T, v, some).rest, i,
+      fn(ghost new) => Eq(
+        vec.Seen(T), vec.Seen.seen(new, vec.pop(T, v, some).value),
+        vec.Seen.seen(
+          if i < vec.len(v) - 1 { old } else { vec.Slot.none() }, vec.at(v, vec.len(v) - 1)
+        ),
+      ),
+    ),
   );
 
+// `vec.swap` gives what was at `i`, and a vector with `x` there.
 axiom vec.swap_is: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost i: i64) -> (ghost x: T)
-  -> (ghost lo: 0 <= i) -> (ghost hi: i < vec.len(v))
-  -> Eq(
-    vec.Taken(T), vec.swap(T, v, i, x, lo, hi),
-    vec.Taken.taken(vec.put(T, v, i, x, lo, hi), vec.at(T, v, i, lo, hi))
+  -> (ghost lo: 0 <= i) -> (ghost hi: i < vec.len(v)) -> (ghost j: i64)
+  -> vec.slot(
+    v, j,
+    fn(ghost old) => vec.slot(
+      vec.swap(T, v, i, x, lo, hi).rest, j,
+      fn(ghost new) => Eq(
+        vec.Seen(T), vec.Seen.seen(new, vec.swap(T, v, i, x, lo, hi).value),
+        vec.Seen.seen(if i == j { vec.Slot.some(x) } else { old }, vec.at(T, v, i, lo, hi))
+      ),
+    ),
   );
+
+// `vec.set` is `vec.swap` without the old element, and `vec.exchange` is two of them.
+axiom vec.set_is: (ghost T: Type) -> (ghost v: vec.Vec(T)) -> (ghost i: i64) -> (ghost x: T)
+  -> (ghost lo: 0 <= i) -> (ghost hi: i < vec.len(v))
+  -> Eq(vec.Vec(T), vec.set(T, v, i, x, lo, hi), vec.swap(T, v, i, x, lo, hi).rest);
 
 axiom vec.exchange_is: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost i: i64) -> (ghost j: i64)
   -> (ghost ilo: 0 <= i) -> (ghost ihi: i < vec.len(v)) -> (ghost jlo: 0 <= j)
   -> (ghost jhi: j < vec.len(v))
-  -> (ghost jhi2: j < vec.len(vec.put(T, v, i, vec.at(T, v, j, jlo, jhi), ilo, ihi)))
+  -> (ghost jhi2: j < vec.len(vec.swap(T, v, i, vec.at(T, v, j, jlo, jhi), ilo, ihi).rest))
   -> Eq(
     vec.Vec(T), vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi),
-    vec.put(
-      T, vec.put(T, v, i, vec.at(T, v, j, jlo, jhi), ilo, ihi), j, vec.at(T, v, i, ilo, ihi), jlo,
-      jhi2
-    ),
+    vec.swap(
+      T, vec.swap(T, v, i, vec.at(T, v, j, jlo, jhi), ilo, ihi).rest, j, vec.at(T, v, i, ilo, ihi),
+      jlo, jhi2
+    ).rest,
   );
 
-axiom vec.set_is: (ghost T: Type) -> (ghost v: vec.Vec(T)) -> (ghost i: i64) -> (ghost x: T)
-  -> (ghost lo: 0 <= i) -> (ghost hi: i < vec.len(v))
-  -> Eq(vec.Vec(T), vec.set(T, v, i, x, lo, hi), vec.put(T, v, i, x, lo, hi));
+// ----- Laws, proved from those -----
 
-// Two vectors of the same length with the same element at every index are the same.
-axiom vec.ext: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost w: vec.Vec(T))
-  -> (ghost len: Eq(i64, vec.len(v), vec.len(w)))
-  -> (
-    ghost same: (ghost i: i64) -> (ghost lo: 0 <= i) -> (ghost hi: i < vec.len(v))
-      -> (ghost hi2: i < vec.len(w)) -> Eq(T, vec.at(T, v, i, lo, hi), vec.at(T, w, i, lo, hi2))
-  ) -> Eq(vec.Vec(T), v, w);
+// The element does not depend on which proofs of the bounds are given.
+fn vec.at_irrel(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost lo1: 0 <= i, ghost hi1: i < vec.len(v),
+  ghost lo2: 0 <= i, ghost hi2: i < vec.len(v)
+) -> Eq(T, vec.at(T, v, i, lo1, hi1), vec.at(T, v, i, lo2, hi2)) {
+  std.mem.any_proof(
+    i < vec.len(v),
+    fn(ghost p: i < vec.len(v)) => Eq(T, vec.at(T, v, i, lo1, hi1), vec.at(T, v, i, lo2, p)), hi1,
+    hi2,
+    std.mem.any_proof(
+      0 <= i, fn(ghost p: 0 <= i) => Eq(T, vec.at(T, v, i, lo1, hi1), vec.at(T, v, i, p, hi1)), lo1,
+      lo2, refl(T, vec.at(T, v, i, lo1, hi1))
+    ),
+  )
+}
 
-// ----- Functions written in Vow -----
+fn vec.slot_is(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < vec.len(v)
+) -> vec.slot(v, i, fn(ghost s) => Eq(vec.Slot(T), s, vec.Slot.some(vec.at(T, v, i, lo, hi)))) {
+  eq.trans(
+    std.mem.then(
+      vec.Slot(T), 0 <= i && i < vec.len(v), vec.Slot.some(vec.at(T, v, i, auto, auto)),
+      vec.Slot.none(), auto
+    ),
+    eq.cong(
+      T, vec.Slot(T), fn(x: T) => vec.Slot.some(x), vec.at(T, v, i, auto, auto),
+      vec.at(T, v, i, lo, hi), vec.at_irrel(T, v, i, auto, auto, lo, hi)
+    ),
+  )
+}
+
+fn vec.slot_none(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64,
+  ghost out: Eq(Bool, 0 <= i && i < vec.len(v), false)
+) -> vec.slot(v, i, fn(ghost s) => Eq(vec.Slot(T), s, vec.Slot.none())) {
+  auto
+}
+
+fn vec.some_is(
+  ghost T: Own, ghost x: T, ghost y: T,
+  ghost is: Eq(vec.Slot(T), vec.Slot.some(x), vec.Slot.some(y))
+) -> Eq(T, x, y) {
+  auto
+}
+
+// The element at an index, from what the slot there is; and of a vector `v` that has at `i` what `w` has or, where `c`
+// holds, `x`.
+fn vec.slot_at(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < vec.len(v),
+  ghost y: T, ghost is: vec.slot(v, i, fn(ghost s) => Eq(vec.Slot(T), s, vec.Slot.some(y)))
+) -> Eq(T, vec.at(T, v, i, lo, hi), y) {
+  eq.trans(
+    vec.at_irrel(T, v, i, lo, hi, auto, auto),
+    vec.some_is(
+      T, vec.at(T, v, i, auto, auto), y,
+      eq.trans(
+        eq.sym(
+          std.mem.then(
+            vec.Slot(T), 0 <= i && i < vec.len(v), vec.Slot.some(vec.at(T, v, i, auto, auto)),
+            vec.Slot.none(), auto
+          ),
+        ),
+        is
+      ),
+    ),
+  )
+}
+
+fn vec.slot_new(
+  ghost T: Own, ghost v: vec.Vec(T), ghost w: vec.Vec(T), ghost i: i64, ghost c: Bool, ghost x: T,
+  ghost lo: 0 <= i, ghost hi: i < vec.len(v), ghost h: c,
+  ghost is: vec.slot(
+    w, i,
+    fn(ghost old) => vec.slot(
+      v, i, fn(ghost s) => Eq(vec.Slot(T), s, if c { vec.Slot.some(x) } else { old })
+    ),
+  ),
+) -> Eq(T, vec.at(T, v, i, lo, hi), x) {
+  vec.slot_at(
+    T, v, i, lo, hi, x,
+    eq.trans(
+      is,
+      std.mem.then(
+        vec.Slot(T), c, vec.Slot.some(x),
+        if 0 <= i && i < vec.len(w) { vec.Slot.some(vec.at(w, i)) } else { vec.Slot.none() }, h
+      ),
+    ),
+  )
+}
+
+fn vec.slot_old(
+  ghost T: Own, ghost v: vec.Vec(T), ghost w: vec.Vec(T), ghost i: i64, ghost c: Bool, ghost x: T,
+  ghost lo: 0 <= i, ghost hi: i < vec.len(v), ghost lo2: 0 <= i, ghost hi2: i < vec.len(w),
+  ghost h: Eq(Bool, c, false),
+  ghost is: vec.slot(
+    w, i,
+    fn(ghost old) => vec.slot(
+      v, i, fn(ghost s) => Eq(vec.Slot(T), s, if c { vec.Slot.some(x) } else { old })
+    ),
+  ),
+) -> Eq(T, vec.at(T, v, i, lo, hi), vec.at(T, w, i, lo2, hi2)) {
+  vec.slot_at(
+    T, v, i, lo, hi, vec.at(T, w, i, lo2, hi2),
+    eq.trans(
+      is,
+      eq.trans(
+        std.mem.other(
+          vec.Slot(T), c, vec.Slot.some(x),
+          if 0 <= i && i < vec.len(w) { vec.Slot.some(vec.at(w, i)) } else { vec.Slot.none() }, h
+        ),
+        vec.slot_is(T, w, i, lo2, hi2)
+      ),
+    ),
+  )
+}
+
+// The two halves of an equation about `vec.Seen`, and what `vec.Slot.some` does.
+fn vec.seen_slot(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost b: vec.Slot(T), ghost x: T, ghost y: T,
+  ghost is: vec.slot(v, i, fn(ghost a) => Eq(vec.Seen(T), vec.Seen.seen(a, x), vec.Seen.seen(b, y)))
+) -> vec.slot(v, i, fn(ghost a) => Eq(vec.Slot(T), a, b)) {
+  eq.cong(
+    vec.Seen(T), vec.Slot(T), fn(s: vec.Seen(T)) => s.at,
+    vec.Seen.seen(
+      if 0 <= i && i < vec.len(v) { vec.Slot.some(vec.at(v, i)) } else { vec.Slot.none() }, x
+    ),
+    vec.Seen.seen(b, y), is
+  )
+}
+
+fn vec.seen_value(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost b: vec.Slot(T), ghost x: T, ghost y: T,
+  ghost is: vec.slot(v, i, fn(ghost a) => Eq(vec.Seen(T), vec.Seen.seen(a, x), vec.Seen.seen(b, y)))
+) -> Eq(T, x, y) {
+  eq.cong(
+    vec.Seen(T), T, fn(s: vec.Seen(T)) => s.taken,
+    vec.Seen.seen(
+      if 0 <= i && i < vec.len(v) { vec.Slot.some(vec.at(v, i)) } else { vec.Slot.none() }, x
+    ),
+    vec.Seen.seen(b, y), is
+  )
+}
+
+// Whether a slot has an element; where the slot of `v` at `i` is `s`, that is whether `i` is an index of `v`.
+fn vec.filled(ghost T: Own, ref s: vec.Slot(T)) -> Bool {
+  match s {
+    none => false,
+    some(x) => true,
+  }
+}
+
+fn vec.filled_if(ghost T: Own, c: Bool, ghost a: vec.Slot(T), ghost b: vec.Slot(T)) -> Eq(
+  Bool, vec.filled(if c { a } else { b }), if c { vec.filled(a) } else { vec.filled(b) }
+) {
+  match c {
+    true => refl(Bool, vec.filled(a)),
+    false => refl(Bool, vec.filled(b)),
+  }
+}
+
+fn vec.filled_at(ghost T: Own, ghost v: vec.Vec(T), ghost i: i64) -> Eq(
+  Bool,
+  vec.filled(if 0 <= i && i < vec.len(v) { vec.Slot.some(vec.at(v, i)) } else { vec.Slot.none() }),
+  0 <= i && i < vec.len(v)
+) {
+  ghost let is: Eq(
+    Bool,
+    vec.filled(
+      if 0 <= i && i < vec.len(v) { vec.Slot.some(vec.at(v, i)) } else { vec.Slot.none() }
+    ),
+    0 <= i && i < vec.len(v)
+  ) = if 0 <= i && i < vec.len(v) with inside {
+    eq.trans(
+      eq.cong(
+        vec.Slot(T), Bool, fn(ref s: vec.Slot(T)) => vec.filled(s),
+        if 0 <= i && i < vec.len(v) { vec.Slot.some(vec.at(v, i)) } else { vec.Slot.none() },
+        vec.Slot.some(vec.at(v, i)), vec.slot_is(T, v, i, auto, auto)
+      ),
+      eq.sym(inside)
+    )
+  } else {
+    eq.trans(
+      eq.cong(
+        vec.Slot(T), Bool, fn(ref s: vec.Slot(T)) => vec.filled(s),
+        if 0 <= i && i < vec.len(v) { vec.Slot.some(vec.at(v, i)) } else { vec.Slot.none() },
+        vec.Slot.none(), vec.slot_none(T, v, i, inside)
+      ),
+      eq.sym(inside)
+    )
+  };
+  auto
+}
+
+// Of the slots in the axioms: that of `v` at `i` where `c` does not hold, or where it does.
+fn vec.filled_or(ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost c: Bool, ghost x: T) -> Eq(
+  Bool,
+  vec.filled(
+    if c {
+      vec.Slot.some(x)
+    } else {
+      if 0 <= i && i < vec.len(v) { vec.Slot.some(vec.at(v, i)) } else { vec.Slot.none() }
+    },
+  ),
+  c || 0 <= i && i < vec.len(v)
+) {
+  ghost let s: vec.Slot(T) = if 0 <= i && i < vec.len(v) {
+    vec.Slot.some(vec.at(v, i))
+  } else {
+    vec.Slot.none()
+  };
+  eq.trans(
+    vec.filled_if(T, c, vec.Slot.some(x), s),
+    eq.cong(
+      Bool, Bool, fn(b: Bool) => if c { true } else { b }, vec.filled(s), 0 <= i && i < vec.len(v),
+      vec.filled_at(T, v, i)
+    ),
+  )
+}
+
+fn vec.filled_and(ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost c: Bool) -> Eq(
+  Bool,
+  vec.filled(
+    if c {
+      if 0 <= i && i < vec.len(v) { vec.Slot.some(vec.at(v, i)) } else { vec.Slot.none() }
+    } else {
+      vec.Slot.none()
+    },
+  ),
+  c && 0 <= i && i < vec.len(v)
+) {
+  ghost let s: vec.Slot(T) = if 0 <= i && i < vec.len(v) {
+    vec.Slot.some(vec.at(v, i))
+  } else {
+    vec.Slot.none()
+  };
+  eq.trans(
+    vec.filled_if(T, c, s, vec.Slot.none()),
+    eq.cong(
+      Bool, Bool, fn(b: Bool) => if c { b } else { false }, vec.filled(s), 0 <= i && i < vec.len(v),
+      vec.filled_at(T, v, i)
+    ),
+  )
+}
+
+fn vec.filled_is(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost s: vec.Slot(T),
+  ghost is: vec.slot(v, i, fn(ghost x) => Eq(vec.Slot(T), x, s))
+) -> Eq(Bool, 0 <= i && i < vec.len(v), vec.filled(s)) {
+  eq.trans(
+    eq.sym(vec.filled_at(T, v, i)),
+    eq.cong(
+      vec.Slot(T), Bool, fn(ref s: vec.Slot(T)) => vec.filled(s),
+      if 0 <= i && i < vec.len(v) { vec.Slot.some(vec.at(v, i)) } else { vec.Slot.none() }, s, is
+    ),
+  )
+}
+
+fn vec.seen_at(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost s: vec.Slot(T), ghost x: T, ghost y: T,
+  ghost is: vec.slot(v, i, fn(ghost a) => Eq(vec.Seen(T), vec.Seen.seen(a, x), vec.Seen.seen(s, y)))
+) -> Eq(Bool, 0 <= i && i < vec.len(v), vec.filled(s)) {
+  vec.filled_is(T, v, i, s, vec.seen_slot(T, v, i, s, x, y, is))
+}
+
+// The length of a vector that has elements at `0..n-1` and nowhere else.
+fn vec.counted(
+  ghost T: Own, ghost v: vec.Vec(T), ghost n: i64, ghost nonneg: 0 <= n,
+  ghost has: (ghost i: i64) -> Eq(Bool, 0 <= i && i < vec.len(v), 0 <= i && i < n)
+) -> Eq(i64, vec.len(v), n) {
+  ghost let _ = has(n - 1);
+  ghost let _ = has(vec.len(v) - 1);
+  auto
+}
+
+fn vec.len_new(ghost T: Own) -> Eq(i64, vec.len(T, vec.new()), 0) {
+  vec.counted(T, vec.new(T), 0, auto, fn(ghost i) => {
+    ghost let _ = vec.new_is(T, i);
+    auto
+  })
+}
 
 // The length after a push in every case. `auto` uses this for `vec.len(vec.push(..))`, and it has no
 // condition, so a vector made by many pushes has a length that `auto` knows.
@@ -171,18 +429,364 @@ fn vec.len_push_is(ghost T: Own, ghost v: vec.Vec(T), ghost x: T) -> Eq(
   i64, vec.len(vec.push(v, x)),
   if vec.len(v) < 9223372036854775807 { vec.len(v) + 1 } else { 9223372036854775807 }
 ) {
-  ghost let is: Eq(
-    i64, vec.len(vec.push(v, x)),
-    if vec.len(v) < 9223372036854775807 { vec.len(v) + 1 } else { 9223372036854775807 }
-  ) = if vec.len(v) < 9223372036854775807 {
-    ghost let _ = vec.len_push(v, x);
+  vec.counted(
+    vec.push(v, x),
+    if vec.len(v) < 9223372036854775807 { vec.len(v) + 1 } else { 9223372036854775807 }, auto, fn(
+      ghost i
+    ) => {
+      ghost let _ = vec.filled_is(
+        vec.push(v, x), i,
+        if i == vec.len(v) && i < 9223372036854775807 {
+          vec.Slot.some(x)
+        } else {
+          if 0 <= i && i < vec.len(v) { vec.Slot.some(vec.at(v, i)) } else { vec.Slot.none() }
+        },
+        vec.push_is(v, x, i)
+      );
+      ghost let _ = vec.filled_or(v, i, i == vec.len(v) && i < 9223372036854775807, x);
+      auto
+    },
+  )
+}
+
+// A push makes a vector longer by one, unless it has the greatest length already.
+fn vec.len_push(
+  ghost T: Own, ghost v: vec.Vec(T), ghost x: T
+) -> Eq(i64, vec.len(vec.push(v, x)), vec.len(v) + 1)
+  where room: vec.len(v) < 9223372036854775807 {
+  ghost let _ = vec.len_push_is(v, x);
+  auto
+}
+
+// What holds of every push: the result is not empty, and not shorter.
+fn vec.len_push_pos(ghost T: Own, ghost v: vec.Vec(T), ghost x: T) -> 0 < vec.len(vec.push(v, x)) {
+  ghost let _ = vec.len_push_is(v, x);
+  auto
+}
+
+fn vec.len_push_le(ghost T: Own, ghost v: vec.Vec(T), ghost x: T) -> vec.len(v)
+  <= vec.len(vec.push(v, x)) {
+  ghost let _ = vec.len_push_is(v, x);
+  auto
+}
+
+// The element pushed is the last one. (At the greatest length there is no index
+// `vec.len(T, v)`, so `hi` has no proof.)
+fn vec.at_push_last(
+  ghost T: Own, ghost v: vec.Vec(T), ghost x: T, ghost lo: 0 <= vec.len(v),
+  ghost hi: vec.len(v) < vec.len(vec.push(v, x))
+) -> Eq(T, vec.at(T, vec.push(v, x), vec.len(v), lo, hi), x) {
+  vec.slot_new(
+    T, vec.push(v, x), v, vec.len(v), vec.len(v) == vec.len(v) && vec.len(v) < 9223372036854775807,
+    x, lo, hi, auto, vec.push_is(v, x, vec.len(v))
+  )
+}
+
+// A push leaves the other elements as they were.
+fn vec.at_push_other(
+  ghost T: Own, ghost v: vec.Vec(T), ghost x: T, ghost i: i64, ghost lo: 0 <= i,
+  ghost hi: i < vec.len(v), ghost lo2: 0 <= i, ghost hi2: i < vec.len(vec.push(v, x))
+) -> Eq(T, vec.at(T, vec.push(v, x), i, lo2, hi2), vec.at(T, v, i, lo, hi)) {
+  vec.slot_old(
+    T, vec.push(v, x), v, i, i == vec.len(v) && i < 9223372036854775807, x, lo2, hi2, lo, hi, auto,
+    vec.push_is(v, x, i)
+  )
+}
+
+// The first half of `vec.swap_is`.
+fn vec.swap_slot(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost x: T, ghost lo: 0 <= i,
+  ghost hi: i < vec.len(v), ghost j: i64
+) -> vec.slot(
+  v, j,
+  fn(ghost old) => vec.slot(
+    vec.swap(T, v, i, x, lo, hi).rest, j,
+    fn(ghost new) => Eq(vec.Slot(T), new, if i == j { vec.Slot.some(x) } else { old })
+  ),
+) {
+  vec.seen_slot(
+    T, vec.swap(T, v, i, x, lo, hi).rest, j,
+    if i == j {
+      vec.Slot.some(x)
+    } else {
+      if 0 <= j && j < vec.len(v) { vec.Slot.some(vec.at(v, j)) } else { vec.Slot.none() }
+    },
+    vec.swap(T, v, i, x, lo, hi).value, vec.at(T, v, i, lo, hi), vec.swap_is(T, v, i, x, lo, hi, j)
+  )
+}
+
+// A write, here as `vec.swap(..).rest`, keeps the length and every other element.
+fn vec.len_put(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost x: T, ghost lo: 0 <= i,
+  ghost hi: i < vec.len(v)
+) -> Eq(i64, vec.len(vec.swap(T, v, i, x, lo, hi).rest), vec.len(v)) {
+  vec.counted(vec.swap(T, v, i, x, lo, hi).rest, vec.len(v), auto, fn(ghost j) => {
+    ghost let _ = vec.seen_at(
+      vec.swap(T, v, i, x, lo, hi).rest, j,
+      if i == j {
+        vec.Slot.some(x)
+      } else {
+        if 0 <= j && j < vec.len(v) { vec.Slot.some(vec.at(v, j)) } else { vec.Slot.none() }
+      },
+      vec.swap(T, v, i, x, lo, hi).value, vec.at(T, v, i, lo, hi),
+      vec.swap_is(T, v, i, x, lo, hi, j)
+    );
+    ghost let _ = vec.filled_or(v, j, i == j, x);
     auto
+  })
+}
+
+fn vec.at_put_same(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost x: T, ghost lo: 0 <= i,
+  ghost hi: i < vec.len(v), ghost lo2: 0 <= i,
+  ghost hi2: i < vec.len(vec.swap(T, v, i, x, lo, hi).rest)
+) -> Eq(T, vec.at(T, vec.swap(T, v, i, x, lo, hi).rest, i, lo2, hi2), x) {
+  vec.slot_new(
+    T, vec.swap(T, v, i, x, lo, hi).rest, v, i, i == i, x, lo2, hi2, auto,
+    vec.swap_slot(T, v, i, x, lo, hi, i)
+  )
+}
+
+fn vec.at_put_other(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost x: T, ghost lo: 0 <= i,
+  ghost hi: i < vec.len(v), ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < vec.len(v),
+  ghost hi3: j < vec.len(vec.swap(T, v, i, x, lo, hi).rest), ghost ne: Eq(Bool, i == j, false)
+) -> Eq(T, vec.at(T, vec.swap(T, v, i, x, lo, hi).rest, j, lo2, hi3), vec.at(T, v, j, lo2, hi2)) {
+  vec.slot_old(
+    T, vec.swap(T, v, i, x, lo, hi).rest, v, j, i == j, x, lo2, hi3, lo2, hi2, ne,
+    vec.swap_slot(T, v, i, x, lo, hi, j)
+  )
+}
+
+// What `vec.swap` takes out, and `vec.pop`.
+fn vec.swap_value(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost x: T, ghost lo: 0 <= i,
+  ghost hi: i < vec.len(v)
+) -> Eq(T, vec.swap(T, v, i, x, lo, hi).value, vec.at(T, v, i, lo, hi)) {
+  ghost let _ = vec.swap_is(T, v, i, x, lo, hi, i);
+  auto
+}
+
+fn vec.pop_value(ghost T: Own, ghost v: vec.Vec(T), ghost some: 0 < vec.len(v)) -> Eq(
+  T, vec.pop(T, v, some).value, vec.at(v, vec.len(v) - 1)
+) {
+  ghost let _ = vec.pop_is(T, v, some, 0);
+  auto
+}
+
+fn vec.len_rest(ghost T: Own, ghost v: vec.Vec(T), ghost some: 0 < vec.len(v)) -> Eq(
+  i64, vec.len(vec.pop(T, v, some).rest), vec.len(v) - 1
+) {
+  vec.counted(vec.pop(T, v, some).rest, vec.len(v) - 1, auto, fn(ghost i) => {
+    ghost let _ = vec.seen_at(
+      vec.pop(T, v, some).rest, i,
+      if i < vec.len(v) - 1 {
+        if 0 <= i && i < vec.len(v) { vec.Slot.some(vec.at(v, i)) } else { vec.Slot.none() }
+      } else {
+        vec.Slot.none()
+      },
+      vec.pop(T, v, some).value, vec.at(v, vec.len(v) - 1), vec.pop_is(T, v, some, i)
+    );
+    ghost let _ = vec.filled_and(v, i, i < vec.len(v) - 1);
+    auto
+  })
+}
+
+fn vec.at_rest(
+  ghost T: Own, ghost v: vec.Vec(T), ghost some: 0 < vec.len(v), ghost i: i64, ghost lo: 0 <= i,
+  ghost hi: i < vec.len(v), ghost hi2: i < vec.len(vec.pop(T, v, some).rest)
+) -> Eq(T, vec.at(T, vec.pop(T, v, some).rest, i, lo, hi2), vec.at(T, v, i, lo, hi)) {
+  ghost let _ = vec.len_rest(T, v, some);
+  ghost let before: i < vec.len(v) - 1 = auto;
+  vec.slot_at(
+    T, vec.pop(T, v, some).rest, i, lo, hi2, vec.at(T, v, i, lo, hi),
+    eq.trans(
+      vec.seen_slot(
+        T, vec.pop(T, v, some).rest, i,
+        if i < vec.len(v) - 1 {
+          if 0 <= i && i < vec.len(v) { vec.Slot.some(vec.at(v, i)) } else { vec.Slot.none() }
+        } else {
+          vec.Slot.none()
+        },
+        vec.pop(T, v, some).value, vec.at(v, vec.len(v) - 1), vec.pop_is(T, v, some, i)
+      ),
+      eq.trans(
+        std.mem.then(
+          vec.Slot(T), i < vec.len(v) - 1,
+          if 0 <= i && i < vec.len(v) { vec.Slot.some(vec.at(v, i)) } else { vec.Slot.none() },
+          vec.Slot.none(), before
+        ),
+        vec.slot_is(T, v, i, lo, hi)
+      ),
+    ),
+  )
+}
+
+// Equal vectors have equal elements.
+fn vec.equal_at(
+  ghost T: Own, ghost v: vec.Vec(T), ghost w: vec.Vec(T), ghost is: Eq(vec.Vec(T), v, w),
+  ghost i: i64, ghost lo: 0 <= i, ghost hi: i < vec.len(v), ghost hi2: i < vec.len(w)
+) -> Eq(T, vec.at(T, v, i, lo, hi), vec.at(T, w, i, lo, hi2)) {
+  Eq.elim(
+    vec.Vec(T), v, w,
+    fn(ghost w: vec.Vec(T), ghost _: Eq(vec.Vec(T), v, w)) => (ghost hi2: i < vec.len(w)) -> Eq(
+      T, vec.at(T, v, i, lo, hi), vec.at(T, w, i, lo, hi2)
+    ),
+    is, fn(ghost hi2: i < vec.len(v)) => vec.at_irrel(T, v, i, lo, hi, lo, hi2)
+  )(hi2)
+}
+
+fn vec.same_len(
+  ghost T: Own, ghost v: vec.Vec(T), ghost w: vec.Vec(T), ghost n: i64,
+  ghost is: Eq(vec.Vec(T), v, w), ghost len: Eq(i64, vec.len(w), n)
+) -> Eq(i64, vec.len(v), n) {
+  eq.trans(eq.cong(vec.Vec(T), i64, fn(ref v: vec.Vec(T)) => vec.len(v), v, w, is), len)
+}
+
+fn vec.push_long(
+  ghost T: Own, ghost v: vec.Vec(T), ghost x: T, ghost n: i64,
+  ghost len: Eq(i64, vec.len(v), n - 1), ghost some: 0 < n
+) -> Eq(i64, vec.len(vec.push(v, x)), n) {
+  ghost let _ = vec.len_push_is(v, x);
+  auto
+}
+
+// The first `n` elements of `v`, as a vector of its own.
+fn vec.prefix(ghost T: Type, ref v: vec.Vec(T), n: i64) -> vec.Vec(T)
+  where lo: 0 <= n, hi: n <= vec.len(v) decreases n {
+  if n == 0 with none { vec.new() } else { vec.push(vec.prefix(v, n - 1), v[n - 1]) }
+}
+
+fn vec.prefix_step(
+  ghost T: Type, ghost v: vec.Vec(T), ghost n: i64, ghost lo: 0 <= n, ghost hi: n <= vec.len(v),
+  ghost some: Eq(Bool, n == 0, false)
+) -> Eq(
+  vec.Vec(T), vec.prefix(T, v, n, lo, hi),
+  vec.push(vec.prefix(T, v, n - 1, auto, auto), vec.at(T, v, n - 1, auto, auto))
+) {
+  eq.trans(
+    vec.prefix.unfold(T, v, n, lo, hi),
+    std.mem.other(
+      vec.Vec(T), n == 0, vec.new(T),
+      vec.push(vec.prefix(T, v, n - 1, auto, auto), vec.at(T, v, n - 1, auto, auto)), some
+    ),
+  )
+}
+
+fn vec.len_prefix(
+  ghost T: Type, ghost v: vec.Vec(T), ghost n: i64
+) -> Eq(i64, vec.len(vec.prefix(T, v, n, lo, hi)), n)
+  where lo: 0 <= n, hi: n <= vec.len(v) decreases n {
+  ghost let is: Eq(i64, vec.len(vec.prefix(T, v, n, lo, hi)), n) = if n == 0 with none {
+    vec.same_len(T, vec.prefix(T, v, n, lo, hi), vec.new(T), n, auto, auto)
   } else {
-    ghost let _ = vec.len_push_le(v, x);
-    auto
+    ghost let u: vec.Vec(T) = vec.prefix(T, v, n - 1, auto, auto);
+    ghost let x: T = vec.at(T, v, n - 1, auto, auto);
+    vec.same_len(
+      T, vec.prefix(T, v, n, lo, hi), vec.push(u, x), n, vec.prefix_step(T, v, n, lo, hi, none),
+      vec.push_long(T, u, x, n, vec.len_prefix(T, v, n - 1), auto)
+    )
   };
   auto
 }
+
+// The element at the end of `vec.push(u, w[n])`, by any name `i` of that index.
+fn vec.slot_last(
+  ghost T: Own, ghost u: vec.Vec(T), ghost w: vec.Vec(T), ghost n: i64, ghost i: i64,
+  ghost end: Eq(i64, vec.len(u), i), ghost same: Eq(i64, n, i), ghost lo: 0 <= n,
+  ghost hi: n < vec.len(w), ghost lo2: 0 <= i,
+  ghost hi2: i < vec.len(vec.push(u, vec.at(T, w, n, lo, hi))), ghost hi3: i < vec.len(w)
+) -> Eq(
+  T, vec.at(T, vec.push(u, vec.at(T, w, n, lo, hi)), i, lo2, hi2), vec.at(T, w, i, lo2, hi3)
+) {
+  Eq.elim(
+    i64, vec.len(u), i,
+    fn(ghost i: i64, ghost _: Eq(i64, vec.len(u), i)) => (ghost lo2: 0 <= i) -> (
+      ghost hi2: i < vec.len(vec.push(u, vec.at(T, w, n, lo, hi)))
+    ) -> (ghost hi3: i < vec.len(w)) -> (ghost same: Eq(i64, n, i))
+      -> Eq(
+        T, vec.at(T, vec.push(u, vec.at(T, w, n, lo, hi)), i, lo2, hi2), vec.at(T, w, i, lo2, hi3)
+      ),
+    end,
+    fn(ghost lo2, ghost hi2, ghost hi3, ghost same) => eq.trans(
+      vec.at_push_last(T, u, vec.at(T, w, n, lo, hi), lo2, hi2),
+      Eq.elim(
+        i64, n, vec.len(u),
+        fn(ghost i: i64, ghost _: Eq(i64, n, i)) => (ghost lo2: 0 <= i) -> (
+          ghost hi3: i < vec.len(w)
+        ) -> Eq(T, vec.at(T, w, n, lo, hi), vec.at(T, w, i, lo2, hi3)),
+        same, fn(ghost lo2, ghost hi3) => vec.at_irrel(T, w, n, lo, hi, lo2, hi3)
+      )(lo2, hi3),
+    ),
+  )(lo2, hi2, hi3, same)
+}
+
+fn vec.at_prefix(
+  ghost T: Type, ghost v: vec.Vec(T), ghost n: i64, ghost lo: 0 <= n, ghost hi: n <= vec.len(v),
+  ghost i: i64, ghost lo2: 0 <= i, ghost hi2: i < vec.len(v),
+  ghost hi3: i < vec.len(vec.prefix(T, v, n, lo, hi))
+) -> Eq(T, vec.at(T, vec.prefix(T, v, n, lo, hi), i, lo2, hi3), vec.at(T, v, i, lo2, hi2))
+  decreases n {
+  ghost let some: Eq(Bool, n == 0, false) = {
+    ghost let _ = vec.len_prefix(T, v, n, lo, hi);
+    auto
+  };
+  ghost let u: vec.Vec(T) = vec.prefix(T, v, n - 1, auto, auto);
+  ghost let x: T = vec.at(T, v, n - 1, auto, auto);
+  ghost let is: Eq(vec.Vec(T), vec.prefix(T, v, n, lo, hi), vec.push(u, x)) = vec.prefix_step(
+    T, v, n, lo, hi, some
+  );
+  ghost let len: Eq(i64, vec.len(u), n - 1) = vec.len_prefix(v, n - 1);
+  ghost let hi4: i
+    < vec.len(vec.push(u, x)) = Eq.elim(
+      vec.Vec(T), vec.prefix(T, v, n, lo, hi), vec.push(u, x),
+      fn(ghost w: vec.Vec(T), ghost _: Eq(vec.Vec(T), vec.prefix(T, v, n, lo, hi), w)) => Eq(
+        Bool, i < vec.len(w), true
+      ),
+      is, hi3
+    );
+  eq.trans(
+    vec.equal_at(T, vec.prefix(T, v, n, lo, hi), vec.push(u, x), is, i, lo2, hi3, hi4),
+    if i < n - 1 with inside {
+      eq.trans(
+        vec.at_push_other(T, u, x, i, lo2, auto, lo2, hi4),
+        vec.at_prefix(T, v, n - 1, auto, auto, i, lo2, hi2, auto)
+      )
+    } else {
+      vec.slot_last(T, u, v, n - 1, i, auto, auto, auto, auto, lo2, hi4, hi2)
+    },
+  )
+}
+
+// Two vectors of the same length with the same element at every index are the same.
+fn vec.ext(
+  ghost T: Own, ghost v: vec.Vec(T), ghost w: vec.Vec(T),
+  ghost len: Eq(i64, vec.len(v), vec.len(w)),
+  ghost same: (ghost i: i64) -> (ghost lo: 0 <= i) -> (ghost hi: i < vec.len(v))
+    -> (ghost hi2: i < vec.len(w)) -> Eq(T, vec.at(T, v, i, lo, hi), vec.at(T, w, i, lo, hi2)),
+) -> Eq(vec.Vec(T), v, w) {
+  vec.same(T, v, w, fn(ghost i) => {
+    ghost let here: vec.slot(
+      v, i, fn(ghost x) => vec.slot(w, i, fn(ghost y) => Eq(vec.Slot(T), x, y))
+    ) = if 0 <= i && i < vec.len(v) with inside {
+      eq.trans(
+        vec.slot_is(T, v, i, auto, auto),
+        eq.trans(
+          eq.cong(
+            T, vec.Slot(T), fn(x: T) => vec.Slot.some(x), vec.at(T, v, i, auto, auto),
+            vec.at(T, w, i, auto, auto), same(i, auto, auto, auto)
+          ),
+          eq.sym(vec.slot_is(T, w, i, auto, auto))
+        ),
+      )
+    } else {
+      eq.trans(vec.slot_none(T, v, i, inside), eq.sym(vec.slot_none(T, w, i, auto)))
+    };
+    here
+  })
+}
+
+// ----- Functions written in Vow -----
 
 fn vec.len_with_capacity(ghost T: Own, ghost n: i64) -> Eq(
   i64, vec.len(T, vec.with_capacity(n)), 0
@@ -200,18 +804,8 @@ fn vec.len_pop(
   ghost T: Own, ghost v: vec.Vec(T), ghost some: 0 < vec.len(v), ghost rest: vec.Vec(T), ghost x: T,
   ghost is: Eq(vec.Taken(T), vec.pop(T, v, some), vec.Taken.taken(rest, x))
 ) -> Eq(i64, vec.len(rest), vec.len(v) - 1) {
-  ghost let n: i64 = vec.len(v) - 1;
-  eq.trans(
-    eq.cong(
-      fn(t: vec.Taken(T)) => vec.len(t.rest), vec.Taken.taken(rest, x),
-      vec.Taken.taken(vec.prefix(v, n), v[n]),
-      eq.trans(
-        vec.Taken(T), vec.Taken.taken(rest, x), vec.pop(T, v, some),
-        vec.Taken.taken(vec.prefix(v, n), v[n]), eq.sym(is), vec.pop_is(T, v, some)
-      ),
-    ),
-    vec.len_prefix(v, n)
-  )
+  ghost let _ = vec.len_rest(T, v, some);
+  auto
 }
 
 fn vec.len_swap(
@@ -219,27 +813,17 @@ fn vec.len_swap(
   ghost hi: i < vec.len(v), ghost rest: vec.Vec(T), ghost x: T,
   ghost is: Eq(vec.Taken(T), vec.swap(T, v, i, y, lo, hi), vec.Taken.taken(rest, x))
 ) -> Eq(i64, vec.len(rest), vec.len(v)) {
-  eq.trans(
-    eq.cong(
-      fn(t: vec.Taken(T)) => vec.len(t.rest), vec.Taken.taken(rest, x),
-      vec.Taken.taken(vec.put(T, v, i, y, lo, hi), vec.at(T, v, i, lo, hi)),
-      eq.trans(eq.sym(is), vec.swap_is(T, v, i, y, lo, hi))
-    ),
-    vec.len_put(T, v, i, y, lo, hi)
-  )
+  ghost let _ = vec.len_put(T, v, i, y, lo, hi);
+  auto
 }
 
 fn vec.len_set(
   ghost T: Type, ghost v: vec.Vec(T), ghost i: i64, ghost x: T
 ) -> Eq(i64, vec.len(vec.set(T, v, i, x, lo, hi)), vec.len(v))
   where lo: 0 <= i, hi: i < vec.len(v) {
-  eq.trans(
-    eq.cong(
-      fn(w: vec.Vec(T)) => vec.len(w), vec.set(T, v, i, x, lo, hi), vec.put(T, v, i, x, lo, hi),
-      vec.set_is(T, v, i, x, lo, hi)
-    ),
-    vec.len_put(T, v, i, x, lo, hi)
-  )
+  ghost let _ = vec.set_is(T, v, i, x, lo, hi);
+  ghost let _ = vec.len_put(T, v, i, x, lo, hi);
+  auto
 }
 
 fn vec.len_exchange(
@@ -248,17 +832,10 @@ fn vec.len_exchange(
   where ilo: 0 <= i, ihi: i < vec.len(v), jlo: 0 <= j, jhi: j < vec.len(v) {
   ghost let x: T = vec.at(T, v, i, ilo, ihi);
   ghost let y: T = vec.at(T, v, j, jlo, jhi);
-  ghost let w: vec.Vec(T) = vec.put(T, v, i, y, ilo, ihi);
-  ghost let same: Eq(i64, vec.len(w), vec.len(v)) = vec.len_put(T, v, i, y, ilo, ihi);
-  eq.trans(
-    i64, vec.len(vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi)), vec.len(vec.put(T, w, j, x, jlo)),
-    vec.len(v),
-    eq.cong(
-      fn(u: vec.Vec(T)) => vec.len(u), vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi),
-      vec.put(T, w, j, x, jlo), vec.exchange_is(T, v, i, j, ilo, ihi, jlo, jhi)
-    ),
-    eq.trans(vec.len_put(T, w, j, x, jlo), auto)
-  )
+  ghost let l1 = vec.len_put(T, v, i, y, ilo, ihi);
+  ghost let l2 = vec.len_put(T, vec.swap(T, v, i, y, ilo, ihi).rest, j, x, jlo, auto);
+  ghost let _ = vec.exchange_is(T, v, i, j, ilo, ihi, jlo, jhi, auto);
+  auto
 }
 
 // `vec.pop` with what is known about the length.
