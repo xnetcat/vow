@@ -32,7 +32,7 @@ What is missing:
 - `del` takes out no names that are only the beginning of others in braces (`a` in `{ a.b = 1 }`), and `set` puts no value over a table. Both are said.
 - The remarks of what is taken out stay.
 - There are no options for the layout, no sorting, and no patterns in paths. TOML 1.1 is not read.
-- `get` is compared with Python's `tomllib` in 92 cases. There is no other tool for changes on this machine: they were compared with the same change to what `tomllib` reads, on 3,000 random files.
+- `get` is compared with Python's `tomllib` in 92 cases. Changes are not compared with another tool, but with the same change to what `tomllib` reads, on 3,000 random files.
 
 ## Speed
 
