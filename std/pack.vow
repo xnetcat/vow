@@ -1,0 +1,293 @@
+// The values of the binary formats `std/msgpack.vow` and `std/cbor.vow`, and what both need. `import "std/pack.vow";` comes with either.
+//
+//   pack.to_json(v)          // the `json.Value` that says the same, for `derive (json)` and the functions of std/json.vow
+//   pack.of_json(v)
+//   pack.get(v, "name")      // looks into a map: the last value with this name, or -1
+//
+// Reading does not trust what it reads: a length counts only as far as there are bytes, nothing is made room for in advance, and more than
+// 256 levels are an error.
+
+import "std/float.vow";
+import "std/json.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+type pack.Value : Own {
+  null,
+  bool(value: Bool),
+  int(value: i64),
+  // A whole number beyond `i64`: `bits` without a sign, or -1 minus that if `negative` (only CBOR has these).
+  big(negative: Bool, bits: i64),
+  num(value: f64),
+  text(value: Str),
+  bytes(value: Str),
+  list(items: vec.Vec(pack.Value)),
+  // `keys[i]` belongs to `values[i]`. A key may be any value, and may come twice.
+  map(keys: vec.Vec(pack.Value), values: vec.Vec(pack.Value)),
+  // CBOR: a number that says what the value means, 1 for seconds since 1970, and the simple values besides those above, 23 for `undefined`.
+  tagged(tag: i64, value: pack.Value),
+  simple(number: i64),
+  // MessagePack: bytes of a kind from -128 to 127.
+  ext(kind: i64, data: Str),
+}
+
+// What is wrong at the byte `at`; `pack.message` puts it in words.
+type pack.Error { error(what: i64, at: i64) }
+
+type pack.Parsed : Own { ok(value: pack.Value), error(error: pack.Error) }
+
+type pack.Read : Own { read(value: pack.Value, next: i64), failed(what: i64, at: i64) }
+
+fn pack.message(e: pack.Error) -> Str {
+  let out = $"byte {e.at}: ";
+  std.append(
+    out, match e.what {
+      1 => "the bytes end before the value does",
+      2 => "no value begins with this byte",
+      3 => "something follows after the value",
+      4 => "this text is not UTF-8",
+      5 => "too many levels inside each other",
+      6 => "a length that does not fit",
+      _ => "a part of a string without a length is no string of this kind",
+    },
+  )
+}
+
+proc pack.free(v: pack.Value) {
+  match v {
+    null => Unit.unit,
+    bool(_) => Unit.unit,
+    int(_) => Unit.unit,
+    big(_, _) => Unit.unit,
+    num(_) => Unit.unit,
+    simple(_) => Unit.unit,
+    text(s) => Str.drop(s),
+    bytes(s) => Str.drop(s),
+    ext(_, s) => Str.drop(s),
+    tagged(_, v) => pack.free(v),
+    list(items) => vec.drain(items, pack.free),
+    map(keys, values) => {
+      vec.drain(keys, pack.free);
+      vec.drain(values, pack.free)
+    },
+  }
+}
+
+// ----- Bytes -----
+
+fn pack.uint_from(ref s: Str, i: i64, end: i64, x: i64) -> i64
+  where 0 <= i, end <= Str.len(s) decreases end - i {
+  if i < end { pack.uint_from(s, i + 1, end, i64.or(i64.shl(x, 8), s[i])) } else { x }
+}
+
+// The number of the `n` bytes at `i`, the highest first; 0 where there are not so many. Of eight, the first one makes the sign.
+fn pack.uint(ref s: Str, i: i64, n: i64) -> i64 {
+  if 0 <= i && 0 <= n && n <= 8 && i <= Str.len(s) - n { pack.uint_from(s, i, i + n, 0) } else { 0 }
+}
+
+// Appends the lowest `n` bytes of `x`, the highest of them first.
+fn pack.push_uint(out: Str, x: i64, n: i64) -> Str decreases n {
+  if n <= 0 {
+    out
+  } else {
+    pack.push_uint(text.push_byte(out, i64.shr_u(x, 8 * (n - 1))), x, n - 1)
+  }
+}
+
+// Appends one byte and the lowest `n` bytes of `x`.
+fn pack.push_head(out: Str, first: i64, x: i64, n: i64) -> Str {
+  pack.push_uint(text.push_byte(out, first), x, n)
+}
+
+// ----- Smaller floats -----
+//
+// The bits of a float of `m` binary places whose exponent counts from `bias`: 10 and 15 for one of 16 bits, 23 and 127 for one of 32.
+
+// The `f64` with these bits.
+fn pack.widen(bits: i64, m: i64, bias: i64) -> f64 {
+  let e = i64.and(i64.shr_u(bits, m), 2 * bias + 1);
+  let low = i64.and(bits, i64.shl(1, m) - 1);
+  let sign = i64.shl(i64.and(i64.shr_u(bits, if m == 10 { 15 } else { 31 }), 1), 63);
+  if e == 2 * bias + 1 {
+    f64.from_bits(i64.or(sign, i64.or(9218868437227405312, i64.shl(low, 52 - m))))
+  } else if e == 0 {
+    // Below the smallest normal one: `low` times a power of two.
+    let x = f64.from_i64(low) *. f64.from_bits(i64.shl(1024 - bias - m, 52));
+    f64.from_bits(i64.or(sign, f64.to_bits(x)))
+  } else {
+    f64.from_bits(i64.or(sign, i64.or(i64.shl(e - bias + 1023, 52), i64.shl(low, 52 - m))))
+  }
+}
+
+// The bits of the smaller float that is exactly `x`, or -1.
+fn pack.narrow(x: f64, m: i64, bias: i64) -> i64 {
+  let bits = f64.to_bits(x);
+  let sign = if bits < 0 { i64.shl(1, if m == 10 { 15 } else { 31 }) } else { 0 };
+  let e = i64.and(i64.shr_u(bits, 52), 2047) - 1023;
+  let low = i64.and(bits, 4503599627370495);
+  let size = 52 - m;
+  if e == 1024 {
+    // `NaN` is one number here.
+    let all = i64.shl(2 * bias + 1, m);
+    if low == 0 { i64.or(sign, all) } else { i64.or(all, i64.shl(1, m - 1)) }
+  } else if e == -1023 && low == 0 {
+    sign
+  } else if bias < e || e < 1 - bias - m {
+    -1
+  } else if 1 - bias <= e {
+    if i64.and(low, i64.shl(1, size) - 1) == 0 {
+      i64.or(sign, i64.or(i64.shl(e + bias, m), i64.shr_u(low, size)))
+    } else {
+      -1
+    }
+  } else {
+    let all = i64.or(low, 4503599627370496);
+    let size = size + 1 - bias - e;
+    if i64.and(all, i64.shl(1, size) - 1) == 0 { i64.or(sign, i64.shr_u(all, size)) } else { -1 }
+  }
+}
+
+// The bits of the float of 32 bits that is nearest to `x`; the even one of two.
+fn pack.single(x: f64) -> i64 {
+  let bits = f64.to_bits(x);
+  let sign = i64.and(i64.shr_u(bits, 32), 2147483648);
+  let e = i64.and(i64.shr_u(bits, 52), 2047) - 1023;
+  let low = i64.and(bits, 4503599627370495);
+  if e == 1024 || 127 < e {
+    i64.or(sign, if e == 1024 && low != 0 { 2143289344 } else { 2139095040 })
+  } else {
+    let all = if e == -1023 { 0 } else { i64.or(low, 4503599627370496) };
+    let size = if -126 <= e { 29 } else { -97 - e };
+    if 54 < size {
+      sign
+    } else {
+      let q = i64.shr_u(all, size);
+      let rest = i64.and(all, i64.shl(1, size) - 1);
+      let half = i64.shl(1, size - 1);
+      let q = if half < rest || (rest == half && i64.and(q, 1) == 1) { q + 1 } else { q };
+      // The highest bit of `q` adds one to the exponent, and so does rounding up to the next power of two.
+      i64.or(sign, q + if -126 <= e { i64.shl(e + 126, 23) } else { 0 })
+    }
+  }
+}
+
+// ----- JSON -----
+
+// The number of `v` as a float.
+fn pack.big_num(negative: Bool, bits: i64) -> f64 {
+  // Half of it, with the lost bit kept for rounding.
+  let half = f64.from_i64(i64.or(i64.shr_u(bits, 1), i64.and(bits, 1)));
+  let x = if bits < 0 { half *. 2.0 } else { f64.from_i64(bits) };
+  if negative { 0.0 -. x -. 1.0 } else { x }
+}
+
+// What a key becomes as a name in an object.
+proc pack.name(ref v: pack.Value) -> Str {
+  match v {
+    text(s) => Str.clone(s),
+    bytes(s) => Str.clone(s),
+    ext(_, s) => Str.clone(s),
+    int(n) => Str.from_i64(n),
+    big(negative, bits) => {
+      let x = pack.big_num(negative, bits);
+      $"{x}"
+    },
+    num(x) => $"{x}",
+    bool(b) => if b { "true" } else { "false" },
+    tagged(_, v) => pack.name(v),
+    null => "null",
+    simple(n) => $"simple({n})",
+    list(_) => "[]",
+    map(_, _) => "{}",
+  }
+}
+
+// The `json.Value` that says the same. What JSON does not have is lost: a tag, the kind of an `ext`, and that bytes are no text; they stay the same bytes. A
+// number beyond `i64` is the nearest `f64`, a key that is no string is written as one, and a simple value is `null`.
+proc pack.to_json(ref v: pack.Value) -> json.Value {
+  match v {
+    null => json.Value.null,
+    simple(_) => json.Value.null,
+    bool(b) => json.Value.bool(b),
+    int(n) => json.Value.int(n),
+    big(negative, bits) => json.Value.num(pack.big_num(negative, bits)),
+    num(x) => json.Value.num(x),
+    text(s) => json.Value.text(Str.clone(s)),
+    bytes(s) => json.Value.text(Str.clone(s)),
+    ext(_, s) => json.Value.text(Str.clone(s)),
+    tagged(_, v) => pack.to_json(v),
+    list(items) => json.list_of(items, pack.to_json),
+    map(keys, values) => loop (
+      names: vec.Vec(Str) = vec.new(), out: vec.Vec(json.Value) = vec.new(), i: i64 = 0
+    ) -> json.Value where 0 <= i {
+      if i < vec.len(keys) && i < vec.len(values) {
+        continue(vec.push(names, pack.name(keys[i])), vec.push(out, pack.to_json(values[i])), i + 1)
+      } else {
+        break(json.Value.object(names, out))
+      }
+    },
+  }
+}
+
+// `s` as a text, or as bytes if it is not UTF-8.
+fn pack.of_str(ref s: Str) -> pack.Value {
+  if text.utf8_end(s) == Str.len(s) {
+    pack.Value.text(Str.clone(s))
+  } else {
+    pack.Value.bytes(Str.clone(s))
+  }
+}
+
+// A string whose bytes are not UTF-8 becomes `bytes`.
+proc pack.of_json(ref v: json.Value) -> pack.Value {
+  match v {
+    null => pack.Value.null,
+    bool(b) => pack.Value.bool(b),
+    int(n) => pack.Value.int(n),
+    num(x) => pack.Value.num(x),
+    text(s) => pack.of_str(s),
+    list(items) => loop (out: vec.Vec(pack.Value) = vec.new(), i: i64 = 0) -> pack.Value
+      where 0 <= i {
+      if i < vec.len(items) {
+        continue(vec.push(out, pack.of_json(items[i])), i + 1)
+      } else {
+        break(pack.Value.list(out))
+      }
+    },
+    object(names, values) => loop (
+      keys: vec.Vec(pack.Value) = vec.new(), out: vec.Vec(pack.Value) = vec.new(), i: i64 = 0
+    ) -> pack.Value where 0 <= i {
+      if i < vec.len(names) && i < vec.len(values) {
+        continue(
+          vec.push(keys, pack.of_str(names[i])), vec.push(out, pack.of_json(values[i])), i + 1
+        )
+      } else {
+        break(pack.Value.map(keys, out))
+      }
+    },
+  }
+}
+
+fn pack.get_from(ref keys: vec.Vec(pack.Value), ref name: Str, i: i64) -> i64
+  where i <= vec.len(keys) decreases i {
+  if 0 < i {
+    let found = match keys[i - 1] {
+      text(s) => Str.eq(s, name),
+      _ => false,
+    };
+    if found { i - 1 } else { pack.get_from(keys, name, i - 1) }
+  } else {
+    -1
+  }
+}
+
+// Which value of the map `v` has the text `name` as its key: the last one, or -1.
+fn pack.get(ref v: pack.Value, name: Str) -> i64 {
+  let r = match v {
+    map(keys, _) => pack.get_from(keys, name, vec.len(keys)),
+    _ => -1,
+  };
+  Str.drop(name);
+  r
+}
