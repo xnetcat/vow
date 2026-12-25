@@ -104,6 +104,9 @@ fn agrees_with_python(name: &str) {
     assert_eq!(built.status, Some(0), "{name}:\n{}", built.stderr);
     let out = run_cmd(Command::new("python3").arg(root().join("ci/data_test.py")).arg(name).arg(&program), Duration::from_secs(300));
     assert_eq!(out.status, Some(0), "{name}:\n{}{}", out.stdout, out.stderr);
+    for why in out.stdout.lines().filter_map(|l| l.strip_prefix("left out: ")) {
+        println!("skipped: {why}");
+    }
 }
 
 macro_rules! pythons {

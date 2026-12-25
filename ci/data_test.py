@@ -2,9 +2,12 @@
 """Compares modules of the library with Python, which has the same thing in its own library, or with a program that has it.
 
     python3 ci/data_test.py MODULE PROGRAM [--seed N]
+    python3 ci/data_test.py --peers      whether all of PEERS work here; it ends with 1 if one does not
 
-PROGRAM is crates/cli/tests/std/peer/MODULE.vow, built. For each MODULE there is a function below. A module of Python that is not installed is
-named, and what needs it is left out."""
+PROGRAM is crates/cli/tests/std/peer/MODULE.vow, built. For each MODULE there is a function below. What is not in Python itself is in PEERS and is
+asked first for something it has to know. If it does not, a line that begins with `left out:` says so, and nothing is compared with it."""
+import datetime
+import os
 import random
 import re
 import struct
@@ -18,6 +21,56 @@ def same(op, a, b, want):
     """`want`: the answer, or a function that says whether an answer is right."""
     code = [x.encode() if isinstance(x, str) else bytes(x) for x in (a, b)]
     cases.append((op, *code, want))
+
+
+# ----- What the comparisons need beside Python -----
+
+def ask_zones():
+    import zoneinfo
+    open("/usr/share/zoneinfo/Europe/Berlin").close()
+    summer = datetime.datetime(2026, 7, 1, tzinfo=zoneinfo.ZoneInfo("Europe/Berlin"))
+    assert summer.utcoffset() == datetime.timedelta(hours=2)
+
+
+def ask_protoc():
+    import tempfile
+    with tempfile.TemporaryDirectory() as dir:
+        with open(os.path.join(dir, "in.proto"), "w") as f:
+            f.write('syntax = "proto3"; message M { optional int32 n = 1; }')
+        run = subprocess.run(["protoc", "--encode=M", "in.proto"], input=b"n: 0", capture_output=True, cwd=dir, timeout=60)
+    assert run.stdout == b"\x08\x00", run.stderr.decode(errors="replace")
+
+
+def ask_jwt():
+    import jwt as py
+    from cryptography.hazmat.primitives.asymmetric import ec
+    key = ec.generate_private_key(ec.SECP256R1())
+    assert py.decode(py.encode({"n": 1}, key, "ES256"), key.public_key(), ["ES256"]) == {"n": 1}
+
+
+def ask_dateutil():
+    # Its parser is loaded only when a rule has an UNTIL.
+    from dateutil import rrule as dr
+    assert len(list(dr.rrulestr("FREQ=DAILY;UNTIL=20300103T000000", dtstart=datetime.datetime(2030, 1, 1)))) == 3
+
+
+PEERS = {"the files of time zones": ask_zones, "protoc": ask_protoc, "PyJWT with cryptography": ask_jwt, "dateutil": ask_dateutil}
+
+
+def fault(peer):
+    """Why a peer does not work, or None. A package that is there in part can raise anything."""
+    try:
+        PEERS[peer]()
+    except KeyboardInterrupt:
+        raise
+    except BaseException as e:
+        return f"{peer}: {type(e).__name__}: {e}".strip().replace("\n", " ")
+
+
+def need(peer):
+    if why := fault(peer):
+        print(f"left out: {why}")
+        sys.exit(0)
 
 
 def finish(program):
@@ -42,7 +95,6 @@ def finish(program):
 
 def zone_changes(name):
     """The times at which the offset or the name of a zone changes: a search in steps of a week."""
-    import datetime
     import zoneinfo
     z, epoch = zoneinfo.ZoneInfo(name), datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 
@@ -64,14 +116,22 @@ def zone_changes(name):
     return out
 
 
+def zones_version(root):
+    """`2026f`, or None. Linux has it in the first line of a file, macOS as a file."""
+    for name in "tzdata.zi", "+VERSION":
+        try:
+            with open(os.path.join(root, name)) as f:
+                return f.readline().split()[-1]
+        except (OSError, IndexError):
+            pass
+    return None
+
+
 def zone(rnd):
-    import datetime
     import multiprocessing
-    import os
     import zoneinfo
     root = "/usr/share/zoneinfo"
-    if not os.path.isdir(root):
-        sys.exit(print("left out: this system has no files of time zones"))
+    need("the files of time zones")
     utc = datetime.timezone.utc
     epoch = datetime.datetime(1970, 1, 1, tzinfo=utc)
     low, high = -4_000_000_000, 5_000_000_000
@@ -117,9 +177,14 @@ def zone(rnd):
         if after:
             # Each change of the file is found from the one before. A file can have changes of which none of both sees something.
             same("next", name, " ".join(str(t - 1) for t in after), " ".join(map(str, after)) + " ")
-    # The table in the compiler is right from some day in the past on.
+    # The table in the compiler is right from some day in the past on. Countries change their rules, so it is compared with files of its own version only.
     now = 1_850_000_000
-    for name in names:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "std", "zones.vow")) as f:
+        table = f.read()
+    ours, theirs = re.search(r"version (\w+) of the", table)[1], zones_version(root)
+    if ours != theirs:
+        print(f"left out: the table of time zones, which is version {ours}; the files here are {theirs or 'of an unknown version'}")
+    for name in names if ours == theirs else []:
         # Their files say on which days Ramadan begins until 2086, which is no rule.
         if name in ("Asia/Gaza", "Asia/Hebron"):
             continue
@@ -128,7 +193,6 @@ def zone(rnd):
         want = [str(kind(z, t)[0]) for t in days]
         same("today", name, " ".join(map(str, days)), lambda got, want=want, days=days: len(got.split()) == len(want) and all(g == w or g == "1" and t < now for g, w, t in zip(got.split(), want, days)))
     # Old names, for which not every system has files (Ubuntu has them in a package of its own): they are known all the same.
-    table = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "std", "zones.vow")).read()
     links = [line.split() for line in re.search(r'fn zones\.links\(\).*?"\\n(.*?)\\n"', table, re.S)[1].split("\\n")]
     assert ["America/New_York", "US/Eastern"] in links and len(links) > 90
     for real, *others in links:
@@ -138,7 +202,7 @@ def zone(rnd):
             answers = [kind(z, t) for t in times]
             words = " ".join(map(str, times))
             same("kind", name, words, lambda got, answers=answers: [(int(a), b) for a, b in zip(got.split()[::3], got.split()[1::3])] == answers)
-            days = [t for t in times if t > now]
+            days = [t for t in times if t > now and ours == theirs]
             want = [str(kind(z, t)[0]) for t in days]
             same("today", name, " ".join(map(str, days)), lambda got, want=want: got.split() == want)
     for bad in ["", "A", "AB3", "ABC", "ABC3DEF,", "ABC3DEF,M3.2.0", "ABC3DEF,M13.2.0,M1.1.1", "ABC3DEF,M3.2.0,M11.1.0x", "ABC168", "ABC3:60",
@@ -150,9 +214,7 @@ def zone(rnd):
 
 def dates(rnd):
     import calendar
-    import datetime
     import zoneinfo
-    import os
     epoch = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
     parts = ["%Y", "%y", "%m", "%B", "%b", "%d", "%j", "%H", "%I", "%p", "%M", "%S", "%f", "%A", "%a", "%u", "%w", "%G", "%V", "%U", "%W", "%z",
              "%:z", "%%", "%-d", "%-m", "%-H", "%-I", "%-j", "%e", "%F", "%T", "%R", "%D", " ", "-", "/", "x%", "%Q", "%-", "\u00e9", "%_d", "%s", "%n%t"]
@@ -238,7 +300,9 @@ def dates(rnd):
         if 1 < d.year < 9990:
             same("between", f"{d.year} {d.month} {d.day} {e.year} {e.month} {e.day}", "", f"{n} {(e - later(n)).days}")
 
-    if os.path.isdir("/usr/share/zoneinfo"):
+    if why := fault("the files of time zones"):
+        print(f"left out: {why}")
+    else:
         utc = datetime.timezone.utc
         for _ in range(4000):
             name = rnd.choice(["Europe/Berlin", "America/New_York", "Australia/Lord_Howe", "Asia/Kolkata", "America/Sao_Paulo", "Pacific/Apia"])
@@ -288,11 +352,8 @@ def dates(rnd):
 
 def cron(rnd):
     """A search over all minutes after a moment. What each one is due for is said as in the first lines of std/cron.vow."""
-    import datetime
-    import os
     import zoneinfo
-    if not os.path.isdir("/usr/share/zoneinfo"):
-        sys.exit(print("left out: this system has no files of time zones"))
+    need("the files of time zones")
     utc = datetime.timezone.utc
     epoch = datetime.datetime(1970, 1, 1, tzinfo=utc)
     limits = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)]
@@ -363,7 +424,9 @@ def cron(rnd):
 def unicode(rnd):
     """The test files of Unicode, from the directory in the variable UCD: NormalizationTest.txt, GraphemeBreakTest.txt and WordBreakTest.txt of
     https://www.unicode.org/Public/17.0.0/ucd/. `peer/unicode.mjs` compares with Node."""
-    import os
+    if "UCD" not in os.environ:
+        print("left out: the variable UCD is not set")
+        sys.exit(0)
     root = os.environ["UCD"]
 
     def text(codes):
@@ -779,11 +842,8 @@ def proto_text(v, name):
 
 def protobuf(rnd):
     import json
-    import os
-    import shutil
     import tempfile
-    if not shutil.which("protoc"):
-        sys.exit(print("left out: there is no protoc"))
+    need("protoc")
 
     def quoted(s):
         return '"' + "".join(f"\\{b:03o}" for b in s.encode()) + '"'
@@ -1043,12 +1103,10 @@ def jwt(rnd):
     import hashlib
     import hmac
     import json
-    try:
-        import jwt as py
-        from cryptography.hazmat.primitives import serialization as ser
-        from cryptography.hazmat.primitives.asymmetric import ec, rsa
-    except ImportError:
-        sys.exit(print("left out: PyJWT or cryptography is not installed"))
+    need("PyJWT with cryptography")
+    import jwt as py
+    from cryptography.hazmat.primitives import serialization as ser
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
     part = lambda x: base64.urlsafe_b64encode(x if isinstance(x, bytes) else json.dumps(x).encode()).rstrip(b"=").decode()
     now = 1_800_000_000
 
@@ -1087,7 +1145,6 @@ def jwt(rnd):
 
     def judged(token, key, alg, leeway, issuer, audience):
         """What PyJWT says at the time `now`."""
-        import datetime
         real = py.api_jwt.datetime
 
         class fixed(datetime.datetime):
@@ -2211,14 +2268,30 @@ def jsonrpc(rnd):
 # ----- std/rrule.vow -----
 
 def rrule(rnd):
-    import datetime
     import signal
     import zoneinfo
+    need("the files of time zones")
+    need("dateutil")
     from dateutil import rrule as dr
 
+    class TooLong(Exception):
+        """Not a TimeoutError: that is an OSError, which `import` takes for a file that is not there."""
+
     def give_up(*_):
-        raise TimeoutError
+        raise TooLong
     signal.signal(signal.SIGALRM, give_up)
+
+    def in_time(work):
+        """What `work` gives, or None if it takes more than 10 ms. The alarm can also come while it is being switched off, so that is inside."""
+        try:
+            # Again after a second, should the first one come where Python drops exceptions.
+            signal.setitimer(signal.ITIMER_REAL, .01, 1)
+            try:
+                return work()
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+        except TooLong:
+            return None
     days = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
 
     def some(values, most=3):
@@ -2271,9 +2344,9 @@ def rrule(rnd):
             rule = "RRULE:" + rule.lower()
         # For a rule that never fits dateutil can search for hours, so it does not look far ahead, and what takes it 10 ms is left out.
         end = first + datetime.timedelta(days=30 * 366 if long else 5 * 366 if unit in ("WEEKLY", "DAILY") else 60)
-        want = []
-        signal.setitimer(signal.ITIMER_REAL, .01)
-        try:
+
+        def theirs():
+            want = []
             r = dr.rrulestr(rule.upper().removeprefix("RRULE:"), dtstart=first)
             for t in r.replace(until=min(end, r._until or end), count=None):
                 if len(want) == min(25, r._count or 25):
@@ -2281,10 +2354,13 @@ def rrule(rnd):
                 want.append(int(t.replace(tzinfo=datetime.timezone.utc).timestamp()))
                 if short and len(want) == 8:
                     break
-        except (ValueError, TimeoutError, IndexError):
+            return want
+        try:
+            want = in_time(theirs)
+        except (ValueError, IndexError):
             continue
-        finally:
-            signal.setitimer(signal.ITIMER_REAL, 0)
+        if want is None:
+            continue
         begin = int(first.replace(tzinfo=datetime.timezone.utc).timestamp())
 
         def new_year(t):
@@ -2339,6 +2415,10 @@ def rrule(rnd):
 
 
 def main():
+    if sys.argv[1:] == ["--peers"]:
+        faults = [why for peer in PEERS if (why := fault(peer))]
+        print("\n".join(faults) or "all are there")
+        sys.exit(1 if faults else 0)
     rnd = random.Random(int(sys.argv[4]) if len(sys.argv) > 4 else 1)
     globals()[sys.argv[1]](rnd)
     finish(sys.argv[2])
