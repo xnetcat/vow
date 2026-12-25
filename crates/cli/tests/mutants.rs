@@ -166,7 +166,8 @@ fn run(env: &Env) -> Result<bool, String> {
         Ok(Exit::Abort(_)) => Ok(false),
         Err(e) => {
             let e = format!("{e:?}");
-            match ["out of fuel", "too deep"].iter().any(|w| e.contains(w)) {
+            // Threads that wait for each other are no mistake with the heap, and no checker says that there are none.
+            match ["out of fuel", "too deep", "every thread waits for another one"].iter().any(|w| e.contains(w)) {
                 true => Ok(false),
                 false => Err(e),
             }
@@ -351,7 +352,7 @@ fn a_function_that_borrows_does_not_come_back_from_a_call() {
 #[test]
 fn the_watch_on_the_heap_sees_each_mistake() {
     let verdict = |body: &str| {
-        let src = format!("proc main() -> i64 {{ let s = Str.concat(\"ab\", \"cd\"); {body} }}");
+        let src = format!("import \"std/chan.vow\";\nproc main() -> i64 {{ let s = Str.concat(\"ab\", \"cd\"); {body} }}");
         vow_kernel::with_big_stack(|| {
             let loaded = load("watched.vow", Some(src), FIRST_USER_FILE).expect("loads");
             let mut env = Env::new().with_ownership_aside();
@@ -369,6 +370,10 @@ fn the_watch_on_the_heap_sees_each_mistake() {
     refused("Str.drop(s); Str.drop(s); 0", "frees");
     refused("Str.drop(s); Str.len(s)", "touches");
     refused("Str.len(s)", "blocks are left");
+    // It waits for ever: what it did before that counts, and nothing else.
+    let waits = "match chan.new(i64, 1) { ends(out, back) => { let got = chan.recv(back); chan.close(out); chan.drop(back); match got { got(n) => n, closed => 0 } } }";
+    assert_eq!(verdict(&format!("Str.drop(s); {waits}")), Ok(false));
+    refused(&format!("Str.drop(s); Str.drop(s); {waits}"), "frees");
 }
 
 fn study_on_big_stack(shard: usize, shards: usize, w: &Wanted, until: Instant) -> Found {
