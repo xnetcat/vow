@@ -63,6 +63,8 @@ pub(crate) struct Uses {
     pub(crate) print_bytes: bool,
     /// `Abort` itself; `MemGrow` can also abort.
     pub(crate) abort: bool,
+    /// Sums that end the program when they do not fit.
+    pub(crate) stops: bool,
     /// The operations of the outside world, one bit each: bit `op as u8`.
     pub(crate) sys: u64,
     pub(crate) par: bool,
@@ -84,6 +86,7 @@ impl Uses {
             print_i64: self.print_i64 || other.print_i64,
             print_bytes: self.print_bytes || other.print_bytes,
             abort: self.abort || other.abort,
+            stops: self.stops || other.stops,
             sys: self.sys | other.sys,
             par: self.par || other.par,
             spawn: self.spawn || other.spawn,
@@ -136,6 +139,10 @@ impl Uses {
             }
             PrimOp::PrintI64 => self.print_i64 = true,
             PrimOp::Abort => self.abort = true,
+            PrimOp::AddOrStop | PrimOp::SubOrStop | PrimOp::MulOrStop => {
+                self.memory = true;
+                self.stops = true;
+            }
             PrimOp::Sys(op) => {
                 self.memory = true;
                 self.sys |= 1 << op as u8;
@@ -208,6 +215,7 @@ pub(crate) fn prim_signature(op: PrimOp) -> (&'static [Ty], Ty) {
         | PrimOp::ShrU
         | PrimOp::ShrS
         | PrimOp::MulHigh => (&[Ty::I64, Ty::I64], Ty::I64),
+        PrimOp::AddOrStop | PrimOp::SubOrStop | PrimOp::MulOrStop => (&[Ty::I64, Ty::I64, Ty::I64], Ty::I64),
         PrimOp::Eq | PrimOp::Lt | PrimOp::Le => (&[Ty::I64, Ty::I64], Ty::Bool),
         PrimOp::PrintI64 | PrimOp::Abort => (&[Ty::I64], Ty::Unit),
         PrimOp::Load64 | PrimOp::Load8 | PrimOp::Load16 | PrimOp::Load32 | PrimOp::MemGrow | PrimOp::Ctz => (&[Ty::I64], Ty::I64),
@@ -370,6 +378,14 @@ fn check_data(program: &Program) -> Result<u64, BackendError> {
         total += bytes.len() as u64 + DATA_PIECE_BYTES;
     }
     Ok(total)
+}
+
+/// Whether the data, which is in order, has a text at `at`, below 2^31: its length, and its bytes from 16 further on.
+fn is_text(program: &Program, at: i64) -> bool {
+    let piece = program.data.partition_point(|(from, _)| *from <= at).checked_sub(1).map(|i| &program.data[i]);
+    let Some((from, bytes)) = piece.filter(|_| (1..=i64::from(i32::MAX)).contains(&at)) else { return false };
+    let Some(length) = bytes.get((at - from) as usize..).and_then(|b| b.first_chunk::<8>()) else { return false };
+    (0..=bytes.len() as i64 - 16 - (at - from)).contains(&i64::from_le_bytes(*length))
 }
 
 /// `I64`, `F64` or `Bool`: what crosses the host interface as a parameter.
@@ -712,6 +728,11 @@ impl<'a> Checker<'a> {
             Expr::Prim { op, args } => {
                 let (params, ret) = prim_signature(*op);
                 self.args(|| format!("{:?}", op), args, params)?;
+                if let (PrimOp::AddOrStop | PrimOp::SubOrStop | PrimOp::MulOrStop, [_, _, text]) = (op, &args[..]) {
+                    if !matches!(text, Expr::Int(at) if is_text(self.program, *at)) {
+                        return Err(BackendError::new(format!("the message of {op:?} must be the literal address of a text in the data")));
+                    }
+                }
                 if let PrimOp::Secret(k) = op {
                     if *k >= SECRET_WORDS {
                         return Err(BackendError::new(format!("{op:?} does not exist: a secret has {SECRET_WORDS} words")));

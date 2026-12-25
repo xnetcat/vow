@@ -292,8 +292,8 @@ fn level(t: &Tok) -> u8 {
         OrOr => 1,
         AndAnd => 2,
         EqEq | NotEq | Lt | Le | Gt | Ge | EqEqDot | LtDot | LeDot | GtDot | GeDot | NotEqDot => 3,
-        Plus | Minus | PlusDot | MinusDot => 4,
-        Star | StarDot | SlashDot => 5,
+        Plus | Minus | PlusWraps | MinusWraps | PlusDot | MinusDot => 4,
+        Star | StarWraps | StarDot | SlashDot => 5,
         _ => 0,
     }
 }

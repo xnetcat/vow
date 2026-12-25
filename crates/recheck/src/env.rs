@@ -26,13 +26,22 @@ pub(crate) enum Prim {
     Le,
     /// The number of zeros below the lowest bit that is set.
     TrailingZeros,
+    /// Whether the result over the integers is between the smallest and the largest `i64`.
+    SumFits,
+    DifferenceFits,
+    ProductFits,
+    /// Another name for the operation `of`, with a proof as a third argument or without one.
+    Same {
+        of: &'static str,
+        proof: bool,
+    },
 }
 
 impl Prim {
     /// Number of arguments, including the ghost proof of `div` and `rem`.
     pub(crate) fn arity(self) -> usize {
         match self {
-            Prim::Div | Prim::Rem => 3,
+            Prim::Div | Prim::Rem | Prim::Same { proof: true, .. } => 3,
             Prim::TrailingZeros => 1,
             _ => 2,
         }

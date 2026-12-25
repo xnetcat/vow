@@ -1838,7 +1838,7 @@ fn regex.takers(
 fn regex.hash(ref sets: vec.Vec(i64), i: i64, h: i64) -> i64
   where 0 <= i decreases vec.len(sets) - i {
   if i < vec.len(sets) {
-    let h = i64.xor(h, sets[i]) * -7046029254386353131;
+    let h = i64.xor(h, sets[i]) *% -7046029254386353131;
     regex.hash(sets, i + 1, i64.xor(h, i64.shr_u(h, 32)))
   } else {
     h

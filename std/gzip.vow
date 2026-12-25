@@ -1016,7 +1016,7 @@ type gzip.Places : Own { places(head: I32s(32768), before: I32s(32768), last: i6
 
 // The hash of the lowest bytes of `x`: three of them if `skip` is 40, four if it is 32.
 fn gzip.hash(x: i64, skip: i64) -> i64 {
-  i64.and(i64.shr_u(i64.shl(x, skip) * (0 - 7046029254386353131), 49), 32767)
+  i64.and(i64.shr_u(i64.shl(x, skip) *% (0 - 7046029254386353131), 49), 32767)
 }
 
 // Enters the place `i`. `last`: the place with the same hash before it.

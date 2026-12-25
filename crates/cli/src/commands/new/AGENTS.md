@@ -39,6 +39,7 @@ Do not get rid of an error by weakening what is proved: no `axiom`, no test remo
    `Str.drop(s)`, `vec.free_all(v, drop)`.
 6. A `ref` argument is a variable, a field or an element, not a call. Lend first, use up last.
 7. There is no `/` and no `%`: `i64.div(a, b)` and `i64.rem(a, b)`. `==` compares numbers, strings and types with `derive (eq)`, floats have `<.` and `==.`.
+   A sum that is no `i64` ends the program; `a +% b` wraps around, for hashes, and `option.try_add(a, b)` gives an `Option`.
 8. Do not write proofs of bounds. When `auto` fails, test the condition with an `if`, or demand it from the
    caller: `fn at(..) -> i64 where 0 <= i, i < n { .. }`.
 9. A loop forgets every fact but those after its `where`: `loop (i: i64 = 0) -> R where 0 <= i { .. }` for an index.

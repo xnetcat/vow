@@ -131,6 +131,8 @@ struct Gen<'a> {
     flags: Option<(bool, Op, Op)>,
     /// The tables of jumps, which go behind the last block.
     tables: Vec<(Label, Vec<B>)>,
+    /// Where sums that do not fit go, and their messages.
+    stopping: Vec<(Label, i64)>,
 }
 
 /// The frame of a function: `sp` is a multiple of 16.
@@ -553,6 +555,33 @@ impl Gen<'_> {
         self.a.put(word);
     }
 
+    /// `bin`, or only its test, and the end of the program with the message at `text` if the result is not the exact one.
+    fn exact(&mut self, op: BinOp, d: Option<u8>, a: Src, b: Src, text: i64) {
+        let from = self.a.label();
+        self.flags = None;
+        self.stopping.push((from, text));
+        if op == BinOp::Mul {
+            let (a, b, low) = (in_reg(a), in_reg(b), d.unwrap_or(X17));
+            self.a.put(a64::smulh(X16, a, b));
+            self.a.put(a64::madd(false, low, a, b, ZR));
+            // The high half is nothing but the sign of the low one.
+            self.a.put(a64::addsub(true, true, ZR, X16, low, Shift::Asr, 63));
+            return self.a.jump_if(Flag::Ne, from);
+        }
+        let (sub, d) = (op == BinOp::Sub, d.unwrap_or(ZR));
+        let word = match (a, b) {
+            // The number of the zero register is the stack pointer's in the form with a constant.
+            (Src::R(a), Src::I(k)) => a64::addsub_imm(sub != (k < 0), true, d, a, k.unsigned_abs()),
+            (a, Src::I(k)) => {
+                self.a.mov_imm(X16, k);
+                a64::addsub(sub, true, d, in_reg(a), X16, Shift::Lsl, 0)
+            }
+            (a, b) => a64::addsub(sub, true, d, in_reg(a), in_reg(b), Shift::Lsl, 0),
+        };
+        self.a.put(word);
+        self.a.jump_if(Flag::Vs, from);
+    }
+
     /// A load or store of `t`. The address is absolute and in a form that `a64low.rs` made.
     fn access(&mut self, load: bool, m: Mem, t: u8, at: &Addr) {
         let base = self.reg(at.base);
@@ -600,12 +629,16 @@ impl Gen<'_> {
 
     fn inst(&mut self, i: &Inst) {
         // Where the result goes; an instruction whose result nothing reads does nothing, except
-        // that a division by zero ends the program.
+        // that a division by zero ends the program, and a sum that does not fit.
         let d = match i.dst().map(|v| self.dst(v)) {
             Some(None) => {
-                if let (Inst::Div { b, .. }, true) = (i, self.checks) {
-                    let b = self.reg(*b);
-                    self.a.jump_zero(b, self.rt.no_divisor);
+                match i {
+                    Inst::Div { b, .. } if self.checks => {
+                        let b = self.reg(*b);
+                        self.a.jump_zero(b, self.rt.no_divisor);
+                    }
+                    Inst::Exact { op, a, b, text, .. } => self.exact(*op, None, self.src(*a), self.src(*b), *text),
+                    _ => {}
                 }
                 return;
             }
@@ -672,6 +705,8 @@ impl Gen<'_> {
                 self.flags = None;
                 self.a.jump_if(Flag::Hs, self.rt.fault);
             }
+            Inst::Fits { op, a, b, text } => self.exact(*op, None, self.src(*a), self.src(*b), *text),
+            Inst::Exact { op, a, b, text, .. } => self.exact(*op, Some(d), self.src(*a), self.src(*b), *text),
             Inst::MemSize { .. } => self.a.put(a64::load(Mem::X, d, MEMORY, SIZE)),
             Inst::Secret { word, .. } => self.load(d, Src::Secret(*word)),
             Inst::Call { func, args, rets } => {
@@ -936,6 +971,11 @@ impl Gen<'_> {
                 self.a.distance(self.to(b), table);
             }
         }
+        for (from, text) in std::mem::take(&mut self.stopping) {
+            self.a.bind(from);
+            self.a.mov_imm(0, text);
+            self.a.jump(self.rt.overflow);
+        }
     }
 
     fn term(&mut self, t: &Term, next: B, bare: bool) {
@@ -1195,6 +1235,7 @@ fn function(
         bare,
         flags: None,
         tables: Vec::new(),
+        stopping: Vec::new(),
     };
     let skipped: Vec<Option<B>> = f
         .blocks

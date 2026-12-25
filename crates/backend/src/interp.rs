@@ -1103,6 +1103,14 @@ where
             PrimOp::Add => Value::Int(a.wrapping_add(b)),
             PrimOp::Sub => Value::Int(a.wrapping_sub(b)),
             PrimOp::Mul => Value::Int(a.wrapping_mul(b)),
+            PrimOp::AddOrStop | PrimOp::SubOrStop | PrimOp::MulOrStop => {
+                let exact = match op {
+                    PrimOp::AddOrStop => a.checked_add(b),
+                    PrimOp::SubOrStop => a.checked_sub(b),
+                    _ => a.checked_mul(b),
+                };
+                Value::Int(exact.ok_or(Halt::Abort(134 + 256 * c))?)
+            }
             PrimOp::MulHigh => Value::Int(crate::wide::mul_high(a, b)),
             PrimOp::Ctz => Value::Int(i64::from(a.trailing_zeros())),
             // Truncating division; `wrapping_*` gives MIN / -1 = MIN and MIN % -1 = 0.

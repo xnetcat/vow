@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use vow_core::builtins::FORMS;
-use vow_core::{Decl, FnDecl, FnKind, Form, Link, Mult, Name, Param, Sort, Term};
+use vow_core::{Arith, Decl, FnDecl, FnKind, Form, Link, Mult, Name, Param, Sort, Term};
 
 use crate::term_util::{collect_globals, spine};
 
@@ -425,6 +425,14 @@ fn ser_term(t: &Term, b: &mut Out) {
                 Form::Show { floats: true } => 26,
                 Form::Take { floats: true } => 27,
                 Form::Equal => 28,
+                Form::Arith { op, prove } => {
+                    let op = match op {
+                        Arith::Add => 0,
+                        Arith::Sub => 1,
+                        Arith::Mul => 2,
+                    };
+                    29 + op + if *prove { 3 } else { 0 }
+                }
             });
             args.iter().for_each(|a| ser_term(a, b));
         }
@@ -486,7 +494,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 mod tests {
     use super::{sha256, term_bytes, term_bytes_without};
     use crate::term_util::mk;
-    use vow_core::{Form, LoopVar, Mult, Name, Run, Span, Term};
+    use vow_core::{Arith, Form, LoopVar, Mult, Name, Run, Span, Term};
 
     /// One of each kind of term: no two of them start with the same byte.
     #[test]
@@ -520,7 +528,8 @@ mod tests {
             Term::LeftOut { span },
         ];
         let shown = [false, true].into_iter().flat_map(|floats| [Form::Show { floats }, Form::Take { floats }]);
-        all.extend([Form::At, Form::Equal].into_iter().chain(shown).map(|form| Term::ByType { form, args: [x(), x()], span }));
+        let arith = [Arith::Add, Arith::Sub, Arith::Mul].into_iter().flat_map(|op| [false, true].map(|prove| Form::Arith { op, prove }));
+        all.extend([Form::At, Form::Equal].into_iter().chain(shown).chain(arith).map(|form| Term::ByType { form, args: [x(), x()], span }));
         let mut tags: Vec<u8> = all.iter().map(|t| term_bytes(t)[0]).collect();
         tags.push(term_bytes_without(&Term::App { fun: global(), arg: x(), span }, &|_| [true].into())[0]);
         let count = tags.len();

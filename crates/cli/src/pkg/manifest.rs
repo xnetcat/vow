@@ -16,7 +16,7 @@
 //! any `dep` line may be missing. `vow.lock` is written by
 //! `vow fetch` and records every dependency, direct or not.
 
-use vow_core::{Diag, Span};
+use vow_core::{Diag, Overflow, Span};
 
 use crate::codes;
 use crate::effects::{Kind, Kinds};
@@ -66,6 +66,8 @@ pub struct Manifest {
     pub version: String,
     /// What the package itself may reach, with all that it uses.
     pub allow: Option<Allow>,
+    /// What `+`, `-` and `*` do in the package's files when a result may not be an `i64`.
+    pub overflow: Overflow,
     pub deps: Vec<Dep>,
 }
 
@@ -340,6 +342,7 @@ pub fn parse_manifest(file: u32, text: &str) -> Result<Manifest, Vec<Diag>> {
     let mut name: Option<String> = None;
     let mut version: Option<String> = None;
     let mut own: Option<Allow> = None;
+    let mut overflow: Option<Overflow> = None;
     let mut deps: Vec<Dep> = Vec::new();
     for words in &lines {
         let head = &words[0];
@@ -375,11 +378,25 @@ pub fn parse_manifest(file: u32, text: &str) -> Result<Manifest, Vec<Diag>> {
                 _ => diags.push(syntax("version MAJOR.MINOR.PATCH")),
             },
             "allow" if !head.quoted => {
-                if version.is_none() || own.is_some() || !deps.is_empty() {
+                if version.is_none() || own.is_some() || overflow.is_some() || !deps.is_empty() {
                     let msg = "`allow` is the line after `version` and appears once";
                     diags.push(Diag::new(codes::E_MANIFEST_SYNTAX, whole, msg));
                 }
                 own = allowed(words, &mut diags);
+            }
+            "overflow" if !head.quoted => {
+                if version.is_none() || overflow.is_some() || !deps.is_empty() {
+                    let msg = "`overflow` comes after `version` and `allow`, before the first `dep`, and appears once";
+                    diags.push(Diag::new(codes::E_MANIFEST_SYNTAX, whole, msg));
+                }
+                let said = match &words[1..] {
+                    [w] if !w.quoted => Overflow::named(&w.text),
+                    _ => None,
+                };
+                if said.is_none() {
+                    diags.push(syntax("overflow prove`, `overflow trap` or `overflow wrap"));
+                }
+                overflow = Some(said.unwrap_or_default());
             }
             "dep" if !head.quoted => {
                 // The package may be called `allow`.
@@ -440,13 +457,13 @@ pub fn parse_manifest(file: u32, text: &str) -> Result<Manifest, Vec<Diag>> {
                 }
                 deps.push(Dep { name: n.text.clone(), source, span: n.span, allow });
             }
-            _ => diags.push(syntax("package`, `version`, `allow` or `dep")),
+            _ => diags.push(syntax("package`, `version`, `allow`, `overflow` or `dep")),
         }
     }
     if diags.is_empty() {
         let at = span(file, text.len(), text.len());
         match (name, version) {
-            (Some(name), Some(version)) => return Ok(Manifest { name, version, allow: own, deps }),
+            (Some(name), Some(version)) => return Ok(Manifest { name, version, allow: own, overflow: overflow.unwrap_or_default(), deps }),
             (None, _) => diags.push(Diag::new(codes::E_MANIFEST_SYNTAX, at, "missing `package NAME`")),
             (_, None) => diags.push(Diag::new(codes::E_MANIFEST_SYNTAX, at, "missing `version MAJOR.MINOR.PATCH`")),
         }

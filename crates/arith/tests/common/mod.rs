@@ -4,7 +4,7 @@
 pub mod shapes;
 pub mod text;
 
-pub use vow_arith::{Expr, Fact, Rel};
+pub use vow_arith::{Exact, Expr, Fact, Rel};
 
 pub fn a(k: u32) -> Expr {
     Expr::Atom(k)
@@ -176,6 +176,15 @@ pub fn holds(f: &Fact, w: u32, env: &[i64]) -> bool {
         Rel::Eq => l == r,
         Rel::Lt => l < r,
         Rel::Le => l <= r,
+        Rel::Fits(op) => {
+            let (l, r) = (i128::from(l), i128::from(r));
+            let exact = match op {
+                Exact::Add => l + r,
+                Exact::Sub => l - r,
+                Exact::Mul => l * r,
+            };
+            i128::from(min_of(w)) <= exact && exact <= i128::from(max_of(w))
+        }
     };
     v == f.holds
 }
@@ -518,7 +527,7 @@ impl Gen {
                 g.rel = match g.rel {
                     Rel::Lt => Rel::Le,
                     Rel::Le => Rel::Lt,
-                    Rel::Eq => Rel::Eq,
+                    r => r,
                 };
             }
             5 => {
@@ -608,6 +617,9 @@ pub fn show(f: &Fact) -> String {
         Rel::Eq => "==",
         Rel::Lt => "<",
         Rel::Le => "<=",
+        Rel::Fits(Exact::Add) => "+ fits",
+        Rel::Fits(Exact::Sub) => "- fits",
+        Rel::Fits(Exact::Mul) => "* fits",
     };
     let s = format!("{} {r} {}", show_expr(&f.lhs), show_expr(&f.rhs));
     if f.holds {

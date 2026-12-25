@@ -87,7 +87,7 @@
  * something you did not declare; you declare an import it does not have, or one twice; a dotted key
  * fits two imports; a declared export is missing or takes a different number of parameters; a type
  * name is unknown. The program's
- * `abort(code)` throws a VowAbort (an Error with `.code`, a number). After an abort or any exception
+ * `abort(code)` throws a VowAbort (an Error with `.code`, a number; its message says where a sum did not fit). After an abort or any exception
  * thrown from inside an import, the instance has stopped midway, with memory in any state: every later call
  * of an export throws, and there is nothing to do but to load the program again.
  *
@@ -108,11 +108,22 @@ const FOR_THREADS = new Set(["memory", "sleeps", "processors", "cannot", "sleepi
 const OUT_OF_MEMORY = 134;
 
 export class VowAbort extends Error {
-  constructor(code) {
-    super(`vow program aborted with code ${code}${code === OUT_OF_MEMORY ? " (out of memory)" : ""}`);
+  constructor(code, message) {
+    super(`vow program aborted with code ${code}${message ? `: ${message}` : code === OUT_OF_MEMORY ? " (out of memory)" : ""}`);
     this.name = "VowAbort";
     this.code = code;
   }
+}
+
+/**
+ * What a program gave to `abort`: the code, and above its lowest eight bits the address of a message or 0. The
+ * message has its length there and its bytes from 16 further on. `at(addr, len)` are bytes of the memory.
+ */
+export function aborted(given, at) {
+  const code = Number(BigInt.asUintN(8, given)), text = Number(given >> 8n);
+  if (text === 0) return { code };
+  const length = new DataView(at(text, 8).slice().buffer).getUint32(0, true);
+  return { code, message: new TextDecoder().decode(at(text + 16, length).slice()).trimEnd() };
 }
 
 // The insides of a handle, for this file only: { address, type, app, borrowed }.
@@ -719,7 +730,10 @@ export async function loadVow(source, options = {}) {
     vow: {
       print_i64: (v) => written(() => (output ? output(1, new TextEncoder().encode(`${v}\n`)) : stdout(`${v}\n`))),
       print_bytes: (addr, len) => written(() => put(1, at(addr >>> 0, len >>> 0).slice())),
-      abort: (code) => { throw new VowAbort(fromWasm.i64(code)); },
+      abort: (given) => {
+        const { code, message } = aborted(given, at);
+        throw new VowAbort(code, message);
+      },
       sys: system,
       ...secretWords,
       ...team?.imports,

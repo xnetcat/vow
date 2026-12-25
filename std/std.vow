@@ -12,9 +12,7 @@
 type std.Empty {}
 
 // From an impossible value, anything follows.
-fn std.absurd(ghost A: Type, e: std.Empty) -> A {
-  match e {}
-}
+fn std.absurd(ghost A: Type, e: std.Empty) -> A { match e {} }
 
 // ----- Equality, derived from Eq.elim -----
 
@@ -22,33 +20,35 @@ fn std.sym(ghost A: Type, ghost a: A, ghost b: A, ghost h: Eq(A, a, b)) -> Eq(A,
   Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(A, y, a), h, refl(A, a))
 }
 
-fn std.trans(ghost A: Type, ghost a: A, ghost b: A, ghost c: A, ghost h1: Eq(A, a, b), ghost h2: Eq(A, b, c)) -> Eq(A, a, c) {
-  Eq.elim(A, b, c, fn(y: A, e: Eq(A, b, y)) => Eq(A, a, y), h2,
-    Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(A, a, y), h1, refl(A, a)))
+fn std.trans(
+  ghost A: Type, ghost a: A, ghost b: A, ghost c: A, ghost h1: Eq(A, a, b), ghost h2: Eq(A, b, c)
+) -> Eq(A, a, c) {
+  Eq.elim(
+    A, b, c, fn(y: A, e: Eq(A, b, y)) => Eq(A, a, y), h2,
+    Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(A, a, y), h1, refl(A, a))
+  )
 }
 
-fn std.cong(ghost A: Type, ghost B: Type, ghost f: A -> B, ghost a: A, ghost b: A, ghost h: Eq(A, a, b)) -> Eq(B, f(a), f(b)) {
+fn std.cong(
+  ghost A: Type, ghost B: Type, ghost f: A -> B, ghost a: A, ghost b: A, ghost h: Eq(A, a, b)
+) -> Eq(B, f(a), f(b)) {
   Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(B, f(a), f(y)), h, refl(B, f(a)))
 }
 
 // Rewrites the type of `x` along `h`. `x` is a runtime value; only its type changes.
-fn std.subst(ghost A: Type, ghost P: A -> Type, ghost a: A, ghost b: A, ghost h: Eq(A, a, b), x: P(a)) -> P(b) {
+fn std.subst(
+  ghost A: Type, ghost P: A -> Type, ghost a: A, ghost b: A, ghost h: Eq(A, a, b), x: P(a)
+) -> P(b) {
   Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => P(y), h, x)
 }
 
 // ----- Bool -----
 
-fn std.not(b: Bool) -> Bool {
-  if b { false } else { true }
-}
+fn std.not(b: Bool) -> Bool { if b { false } else { true } }
 
-fn std.and(a: Bool, b: Bool) -> Bool {
-  a && b
-}
+fn std.and(a: Bool, b: Bool) -> Bool { a && b }
 
-fn std.or(a: Bool, b: Bool) -> Bool {
-  a || b
-}
+fn std.or(a: Bool, b: Bool) -> Bool { a || b }
 
 // ----- The order of i64 -----
 // `<` and `<=` are the signed order of 64-bit integers, a total order on a finite set.
@@ -60,22 +60,44 @@ fn std.or(a: Bool, b: Bool) -> Bool {
 fn std.le_refl(ghost a: i64) -> Eq(Bool, a <= a, true) { auto }
 
 // a < b and b < c give a < c (transitivity of the strict order).
-fn std.lt_trans(ghost a: i64, ghost b: i64, ghost c: i64, ghost h1: Eq(Bool, a < b, true), ghost h2: Eq(Bool, b < c, true)) -> Eq(Bool, a < c, true) { auto }
+fn std.lt_trans(
+  ghost a: i64, ghost b: i64, ghost c: i64, ghost h1: Eq(Bool, a < b, true),
+  ghost h2: Eq(Bool, b < c, true)
+) -> Eq(Bool, a < c, true) {
+  auto
+}
 
 // a <= b and b <= c give a <= c (transitivity of the order).
-fn std.le_trans(ghost a: i64, ghost b: i64, ghost c: i64, ghost h1: Eq(Bool, a <= b, true), ghost h2: Eq(Bool, b <= c, true)) -> Eq(Bool, a <= c, true) { auto }
+fn std.le_trans(
+  ghost a: i64, ghost b: i64, ghost c: i64, ghost h1: Eq(Bool, a <= b, true),
+  ghost h2: Eq(Bool, b <= c, true)
+) -> Eq(Bool, a <= c, true) {
+  auto
+}
 
 // a < b gives a <= b (the strict order is contained in the order).
-fn std.lt_le(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a < b, true)) -> Eq(Bool, a <= b, true) { auto }
+fn std.lt_le(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a < b, true)) -> Eq(Bool, a <= b, true) {
+  auto
+}
 
 // not a < b gives b <= a (totality: either a < b or b <= a).
-fn std.not_lt(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a < b, false)) -> Eq(Bool, b <= a, true) { auto }
+fn std.not_lt(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a < b, false)) -> Eq(
+  Bool, b <= a, true
+) {
+  auto
+}
 
 // not a <= b gives b < a (totality: either a <= b or b < a).
-fn std.not_le(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a <= b, false)) -> Eq(Bool, b < a, true) { auto }
+fn std.not_le(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a <= b, false)) -> Eq(
+  Bool, b < a, true
+) {
+  auto
+}
 
 // a == b gives a = b (i64.eq compares the 64 bits, which are the whole value).
-fn std.eq_true(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a == b, true)) -> Eq(i64, a, b) { auto }
+fn std.eq_true(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a == b, true)) -> Eq(i64, a, b) {
+  auto
+}
 
 // ----- Smallest, largest, magnitude -----
 // Each unfolds to an `if`, which `auto` treats as an unknown; the laws say what it is about.
@@ -85,30 +107,83 @@ fn std.min(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
 fn std.max(a: i64, b: i64) -> i64 { if a < b { b } else { a } }
 
 // The magnitude. `std.abs(MIN)` is `MIN`, since 2^63 is not an `i64`.
-fn std.abs(a: i64) -> i64 { if a < 0 { -a } else { a } }
+fn std.abs(a: i64) -> i64 { if a < 0 { 0 -% a } else { a } }
+
+// `a + b`, `a - b` and `a * b`, or the nearest number that is an `i64`.
+fn std.sat_add(a: i64, b: i64) -> i64 {
+  if i64.add_fits(a, b) {
+    a + b
+  } else if a < 0 {
+    -9223372036854775808
+  } else {
+    9223372036854775807
+  }
+}
+
+fn std.sat_sub(a: i64, b: i64) -> i64 {
+  if i64.sub_fits(a, b) {
+    a - b
+  } else if a < 0 {
+    -9223372036854775808
+  } else {
+    9223372036854775807
+  }
+}
+
+fn std.sat_mul(a: i64, b: i64) -> i64 {
+  if i64.mul_fits(a, b) {
+    a * b
+  } else if i64.xor(a, b) < 0 {
+    -9223372036854775808
+  } else {
+    9223372036854775807
+  }
+}
 
 fn std.min_le_left(a: i64, b: i64) -> Eq(Bool, std.min(a, b) <= a, true) {
-  match a < b as z returns Eq(Bool, if z { a } else { b } <= a, true) { true => auto, false => auto }
+  match a < b as z returns Eq(Bool, if z { a } else { b } <= a, true) {
+    true => auto,
+    false => auto,
+  }
 }
 
 fn std.min_le_right(a: i64, b: i64) -> Eq(Bool, std.min(a, b) <= b, true) {
-  match a < b as z returns Eq(Bool, if z { a } else { b } <= b, true) { true => auto, false => auto }
+  match a < b as z returns Eq(Bool, if z { a } else { b } <= b, true) {
+    true => auto,
+    false => auto,
+  }
 }
 
-fn std.le_min(c: i64, a: i64, b: i64, ghost ha: Eq(Bool, c <= a, true), ghost hb: Eq(Bool, c <= b, true)) -> Eq(Bool, c <= std.min(a, b), true) {
-  match a < b as z returns Eq(Bool, c <= if z { a } else { b }, true) { true => auto, false => auto }
+fn std.le_min(
+  c: i64, a: i64, b: i64, ghost ha: Eq(Bool, c <= a, true), ghost hb: Eq(Bool, c <= b, true)
+) -> Eq(Bool, c <= std.min(a, b), true) {
+  match a < b as z returns Eq(Bool, c <= if z { a } else { b }, true) {
+    true => auto,
+    false => auto,
+  }
 }
 
 fn std.le_max_left(a: i64, b: i64) -> Eq(Bool, a <= std.max(a, b), true) {
-  match a < b as z returns Eq(Bool, a <= if z { b } else { a }, true) { true => auto, false => auto }
+  match a < b as z returns Eq(Bool, a <= if z { b } else { a }, true) {
+    true => auto,
+    false => auto,
+  }
 }
 
 fn std.le_max_right(a: i64, b: i64) -> Eq(Bool, b <= std.max(a, b), true) {
-  match a < b as z returns Eq(Bool, b <= if z { b } else { a }, true) { true => auto, false => auto }
+  match a < b as z returns Eq(Bool, b <= if z { b } else { a }, true) {
+    true => auto,
+    false => auto,
+  }
 }
 
-fn std.abs_nonneg(a: i64, ghost h: Eq(Bool, a == -9223372036854775808, false)) -> Eq(Bool, 0 <= std.abs(a), true) {
-  match a < 0 as z returns Eq(Bool, 0 <= if z { -a } else { a }, true) { true => auto, false => auto }
+fn std.abs_nonneg(a: i64, ghost h: Eq(Bool, a == -9223372036854775808, false)) -> Eq(
+  Bool, 0 <= std.abs(a), true
+) {
+  match a < 0 as z returns Eq(Bool, 0 <= if z { -a } else { a }, true) {
+    true => auto,
+    false => auto,
+  }
 }
 
 // ----- Strings -----
@@ -123,9 +198,7 @@ fn std.push_i64(s: Str, n: i64) -> Str {
 }
 
 // Appends a newline.
-fn std.push_newline(s: Str) -> Str {
-  Str.push(s, '\n')
-}
+fn std.push_newline(s: Str) -> Str { Str.push(s, '\n') }
 
 // Prints `s` and frees it.
 proc std.print(s: Str) -> Unit {
@@ -145,21 +218,42 @@ proc std.print_line(s: Str) -> Unit {
 // Equal truth values.
 fn std.eq_bool(a: Bool, b: Bool) -> Bool { if a { b } else { !b } }
 
-fn std.eq_bool_at(a: Bool, b: Bool) -> (ghost h: Eq(Bool, std.eq_bool(a, b), true)) -> Eq(Bool, a, b) {
+fn std.eq_bool_at(a: Bool, b: Bool) -> (ghost h: Eq(Bool, std.eq_bool(a, b), true))
+  -> Eq(Bool, a, b) {
   if a {
-    if b { fn(ghost h: Eq(Bool, true, true)) => refl(Bool, true) } else { fn(ghost h: Eq(Bool, false, true)) => auto }
+    if b {
+      fn(ghost h: Eq(Bool, true, true)) => refl(Bool, true)
+    } else {
+      fn(ghost h: Eq(Bool, false, true)) => auto
+    }
   } else {
-    if b { fn(ghost h: Eq(Bool, false, true)) => auto } else { fn(ghost h: Eq(Bool, true, true)) => refl(Bool, false) }
+    if b {
+      fn(ghost h: Eq(Bool, false, true)) => auto
+    } else {
+      fn(ghost h: Eq(Bool, true, true)) => refl(Bool, false)
+    }
   }
 }
 
-fn std.eq_bool_true(a: Bool, b: Bool, ghost h: Eq(Bool, std.eq_bool(a, b), true)) -> Eq(Bool, a, b) { std.eq_bool_at(a, b)(h) }
+fn std.eq_bool_true(a: Bool, b: Bool, ghost h: Eq(Bool, std.eq_bool(a, b), true)) -> Eq(
+  Bool, a, b
+) {
+  std.eq_bool_at(a, b)(h)
+}
 
-fn std.unit_same(a: Unit, b: Unit) -> Eq(Unit, a, b) { match a { unit => match b { unit => refl(Unit, Unit.unit) } } }
+fn std.unit_same(a: Unit, b: Unit) -> Eq(Unit, a, b) {
+  match a { unit => match b { unit => refl(Unit, Unit.unit) } }
+}
 
 // `false` is not `true`, so anything follows.
 fn std.impossible(ghost A: Type, ghost h: Eq(Bool, false, true)) -> A {
-  std.absurd(A, Eq.elim(Bool, false, true, fn(y: Bool, e: Eq(Bool, false, y)) => if y { std.Empty } else { Unit }, h, Unit.unit))
+  std.absurd(
+    A,
+    Eq.elim(
+      Bool, false, true, fn(y: Bool, e: Eq(Bool, false, y)) => if y { std.Empty } else { Unit }, h,
+      Unit.unit
+    ),
+  )
 }
 
 // Numbers as keys: a NaN is equal to a NaN, and `-0.0` to `0.0`. So everything is equal to itself.
@@ -168,21 +262,36 @@ fn std.eq_float(a: f64, b: f64) -> Bool { a ==. b || (a !=. a && b !=. b) }
 // Which comes first: -1 for `a`, 1 for `b`, 0 when they are equal.
 fn std.cmp_int(a: i64, b: i64) -> i64 { if a < b { -1 } else if b < a { 1 } else { 0 } }
 
-fn std.cmp_bool(a: Bool, b: Bool) -> i64 { if a { if b { 0 } else { 1 } } else { if b { -1 } else { 0 } } }
+fn std.cmp_bool(a: Bool, b: Bool) -> i64 {
+  if a { if b { 0 } else { 1 } } else { if b { -1 } else { 0 } }
+}
 
 // A NaN comes after every number.
 fn std.cmp_float(a: f64, b: f64) -> i64 {
-  if a <. b { -1 } else if b <. a { 1 } else if a ==. b { 0 } else { std.cmp_bool(a !=. a, b !=. b) }
+  if a <. b {
+    -1
+  } else if b <. a {
+    1
+  } else if a ==. b {
+    0
+  } else {
+    std.cmp_bool(a !=. a, b !=. b)
+  }
 }
 
-fn std.cmp_str_from(ref a: Str, ref b: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(a) - i {
+fn std.cmp_str_from(ref a: Str, ref b: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
+  decreases Str.len(a) - i {
   if i < Str.len(a) {
     if i < Str.len(b) {
       let x = Str.byte(a, i);
       let y = Str.byte(b, i);
       if x == y { std.cmp_str_from(a, b, i + 1) } else { std.cmp_int(x, y) }
-    } else { 1 }
-  } else { if i < Str.len(b) { -1 } else { 0 } }
+    } else {
+      1
+    }
+  } else {
+    if i < Str.len(b) { -1 } else { 0 }
+  }
 }
 
 // By the values of the bytes: a string comes after its beginnings.
@@ -196,16 +305,25 @@ fn std.append(out: Str, s: Str) -> Str {
 }
 
 // `n` times `)`.
-fn std.close(out: Str, n: i64) -> Str decreases n { if 0 < n { std.close(Str.push(out, ')'), n - 1) } else { out } }
+fn std.close(out: Str, n: i64) -> Str decreases n {
+  if 0 < n { std.close(Str.push(out, ')'), n - 1) } else { out }
+}
 
 fn std.show_bool(b: Bool) -> Str { if b { "true" } else { "false" } }
 
 fn std.show_digit(out: Str, d: i64) -> Str {
   let d = i64.and(d, 15);
-  if 0 <= d && d < 10 { Str.push(out, d + '0') } else if 10 <= d && d < 16 { Str.push(out, d + 87) } else { out }
+  if 0 <= d && d < 10 {
+    Str.push(out, d + '0')
+  } else if 10 <= d && d < 16 {
+    Str.push(out, d + 87)
+  } else {
+    out
+  }
 }
 
-fn std.show_from(out: Str, ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Str decreases Str.len(s) - i {
+fn std.show_from(out: Str, ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Str
+  decreases Str.len(s) - i {
   if i < Str.len(s) {
     let b = Str.byte(s, i);
     let out = match b {
@@ -215,11 +333,16 @@ fn std.show_from(out: Str, ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true))
       '\t' => Str.concat(out, "\\t"),
       '\r' => Str.concat(out, "\\r"),
       '\0' => Str.concat(out, "\\0"),
-      _ => if b < 32 || b == 127 { std.show_digit(std.show_digit(Str.concat(out, "\\x"), i64.shr_u(b, 4)), b) }
-           else { Str.push(out, b, Str.byte_lo(s, i, auto, auto), Str.byte_hi(s, i, auto, auto)) },
+      _ => if b < 32 || b == 127 {
+        std.show_digit(std.show_digit(Str.concat(out, "\\x"), i64.shr_u(b, 4)), b)
+      } else {
+        Str.push(out, b, Str.byte_lo(s, i, auto, auto), Str.byte_hi(s, i, auto, auto))
+      },
     };
     std.show_from(out, s, i + 1)
-  } else { Str.push(out, '"') }
+  } else {
+    Str.push(out, '"')
+  }
 }
 
 // `s` as a literal of the language, with its quotes.

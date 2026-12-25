@@ -31,7 +31,7 @@
 //! same or do not touch.
 
 use crate::a64low;
-use crate::mir::{Cfg, Class as Kind, Elem, FBinOp, FUnOp, Fun, Inst, Lists, Map, Op, Term, Until, WideOp, B, NONE, V};
+use crate::mir::{BinOp, Cfg, Class as Kind, Elem, FBinOp, FUnOp, Fun, Inst, Lists, Map, Op, Term, Until, WideOp, B, NONE, V};
 use std::collections::{BTreeMap, BinaryHeap};
 
 pub(crate) const RAX: u8 = 0;
@@ -421,6 +421,7 @@ fn clobbers(i: &Inst, m: &Machine, calls: &dyn Fn(&Inst) -> Set) -> (Set, Until)
         Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } | Inst::FUn { op: FUnOp::Nearest, .. } => (1 << FTEMP, Until::End),
         Inst::FUn { op: FUnOp::Floor | FUnOp::Ceil | FUnOp::Trunc, .. } => (1 << FTEMP | 1 << RAX, Until::End),
         Inst::Bin { op, b: Op::V(_), .. } if op.is_shift() => (1 << RCX, Until::End),
+        Inst::Fits { op, .. } if *op != BinOp::Sub => (1 << RAX, Until::Clobber),
         Inst::Div { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => (1 << RAX | 1 << RDX, Until::Clobber),
         Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } => (calls(i), Until::Clobber),
         Inst::StoreAs { elem: Elem::F32, .. } => (1 << FTEMP, Until::Clobber),
@@ -527,7 +528,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
             };
             match i {
                 _ if m.arm64 => a64low::hints(f, i, m, hint),
-                Inst::Bin { op, dst, a, b } => {
+                Inst::Bin { op, dst, a, b } | Inst::Exact { op, dst, a, b, .. } => {
                     if let Op::V(x) = a {
                         hint(*a, Hint::Same(*dst));
                         hint(Op::V(*dst), Hint::Same(*x));

@@ -20,8 +20,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64, STR, STR_LEN};
-use vow_core::{canonical_f64, Arm, Decl, Link, Motive, Mult, Name, Span, Term, TermRef};
+use vow_core::builtins::{Overflowing, BOOL_FALSE, BOOL_TRUE, I64, OVERFLOWING, STR, STR_LEN};
+use vow_core::{canonical_f64, Arith, Arm, Decl, Link, Motive, Mult, Name, Span, Term, TermRef};
 
 use crate::globals::{Global, Globals, Kind, Op};
 use crate::look::{Finds, Watch};
@@ -429,6 +429,13 @@ impl<'g> Ev<'g> {
                     return v;
                 }
             }
+            // Both are the operation itself: the one has a proof beside it, which no value depends on, and when
+            // the other stops the program there is no value to speak of.
+            Some(Kind::Builtin(op @ (Op::Exact(of) | Op::OrStop(of)))) if sp.len() == op.arity() => {
+                let mut operands = sp;
+                operands.truncate(2);
+                return self.unfold(overflowing(*of).wraps.into(), operands);
+            }
             Some(Kind::Builtin(op)) if sp.len() == op.arity() => {
                 if let Some(v) = compute(*op, &sp) {
                     return v;
@@ -777,6 +784,24 @@ fn compute(op: Op, sp: &[V]) -> Option<V> {
         Op::Eq => Some(vbool(a == b)),
         Op::Lt => Some(vbool(a < b)),
         Op::Le => Some(vbool(a <= b)),
-        Op::Ctz => None,
+        Op::Fits(op) => Some(vbool(
+            match op {
+                Arith::Add => a.checked_add(b),
+                Arith::Sub => a.checked_sub(b),
+                Arith::Mul => a.checked_mul(b),
+            }
+            .is_some(),
+        )),
+        // `unfold` does not come here with these.
+        Op::Ctz | Op::Exact(_) | Op::OrStop(_) => None,
     }
+}
+
+/// The functions of `op`.
+pub(crate) fn overflowing(op: Arith) -> &'static Overflowing {
+    &OVERFLOWING[match op {
+        Arith::Add => 0,
+        Arith::Sub => 1,
+        Arith::Mul => 2,
+    }]
 }

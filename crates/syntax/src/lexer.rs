@@ -66,6 +66,10 @@ pub enum Tok {
     Question,
     // The operators on `f64`.
     PlusDot,
+    /// `+%`, `-%` and `*%`, which wrap around.
+    PlusWraps,
+    MinusWraps,
+    StarWraps,
     MinusDot,
     StarDot,
     SlashDot,
@@ -152,6 +156,9 @@ impl Tok {
             Tok::Minus => p("-"),
             Tok::Star => p("*"),
             Tok::Question => p("?"),
+            Tok::PlusWraps => p("+%"),
+            Tok::MinusWraps => p("-%"),
+            Tok::StarWraps => p("*%"),
             Tok::PlusDot => p("+."),
             Tok::MinusDot => p("-."),
             Tok::StarDot => p("*."),
@@ -372,7 +379,7 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                 }
             }
             _ => {
-                if let Some((tok, len)) = float_operator(&bytes[i..]) {
+                if let Some((tok, len)) = long_operator(&bytes[i..]) {
                     out.push(Token { tok, span: Span::new(file, pos(i), pos(i + len)) });
                     i += len;
                     continue;
@@ -504,10 +511,13 @@ fn hexadecimal(file: u32, src: &str, start: usize, end: usize, diags: &mut Vec<D
     Tok::Int(u64::from_str_radix(&digits, 16).ok())
 }
 
-/// The operator on `f64` that `rest` starts with, and its length. No valid program has a
-/// `.` right after an integer operator, so none changes its meaning.
-fn float_operator(rest: &[u8]) -> Option<(Tok, usize)> {
-    const OPERATORS: [(&[u8], Tok); 10] = [
+/// The operator on `f64`, or the one on `i64` that wraps, that `rest` starts with, and its length. No valid program has a
+/// `.` or a `%` right after an integer operator, so none changes its meaning.
+fn long_operator(rest: &[u8]) -> Option<(Tok, usize)> {
+    const OPERATORS: [(&[u8], Tok); 13] = [
+        (b"+%", Tok::PlusWraps),
+        (b"-%", Tok::MinusWraps),
+        (b"*%", Tok::StarWraps),
         (b"==.", Tok::EqEqDot),
         (b"!=.", Tok::NotEqDot),
         (b"<=.", Tok::LeDot),

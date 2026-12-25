@@ -25,8 +25,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use vow_core::builtins::*;
 use vow_core::{
-    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Form, Link, LoopVar, Motive, Mult, Name, Param, RecDecl,
-    Run, Span, Term, TermRef, TypeConstDecl,
+    Arith, Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Form, Link, LoopVar, Motive, Mult, Name, Overflow,
+    Param, RecDecl, Run, Span, Term, TermRef, TypeConstDecl,
 };
 
 fn name(s: &str) -> Name {
@@ -426,6 +426,22 @@ const MAX_NOTED: usize = 50;
 impl<'a> Resolver<'a> {
     fn error(&mut self, code: &'static str, span: Span, message: String) {
         self.diags.push(Diag::new(code, span, message));
+    }
+
+    /// What `op` stands for when it is `+`, `-` or `*` in a file where these do not wrap.
+    fn arithmetic(&self, op: BinOp) -> Option<Form> {
+        let prove = match self.globals.overflow(self.vis.file) {
+            Overflow::Prove => true,
+            Overflow::Trap => false,
+            Overflow::Wrap => return None,
+        };
+        let op = match op {
+            BinOp::Add => Arith::Add,
+            BinOp::Sub => Arith::Sub,
+            BinOp::Mul => Arith::Mul,
+            _ => return None,
+        };
+        Some(Form::Arith { op, prove })
     }
 
     fn insert(&mut self, n: String, kind: GlobalKind) {
@@ -1080,10 +1096,14 @@ impl<'a> Resolver<'a> {
                         }
                         continue;
                     }
+                    if let Some(form) = self.arithmetic(*op) {
+                        acc = Rc::new(Term::ByType { form, args: [acc, rhs], span: s });
+                        continue;
+                    }
                     let (f, a, b) = match op {
-                        BinOp::Add => (I64_ADD, acc, rhs),
-                        BinOp::Sub => (I64_SUB, acc, rhs),
-                        BinOp::Mul => (I64_MUL, acc, rhs),
+                        BinOp::Add | BinOp::AddWraps => (I64_ADD, acc, rhs),
+                        BinOp::Sub | BinOp::SubWraps => (I64_SUB, acc, rhs),
+                        BinOp::Mul | BinOp::MulWraps => (I64_MUL, acc, rhs),
                         BinOp::Eq => (I64_EQ, acc, rhs),
                         BinOp::Lt => (I64_LT, acc, rhs),
                         BinOp::Le => (I64_LE, acc, rhs),
@@ -1111,6 +1131,9 @@ impl<'a> Resolver<'a> {
             ExprKind::Neg { op_span, operand } => {
                 let x = self.expr(operand);
                 let zero = Rc::new(Term::Int { value: 0, span: *op_span });
+                if let Some(form) = self.arithmetic(BinOp::Sub) {
+                    return Rc::new(Term::ByType { form, args: [zero, x], span });
+                }
                 app(app(global(I64_SUB, *op_span), zero, span), x, span)
             }
             ExprKind::Not { operand, .. } => {

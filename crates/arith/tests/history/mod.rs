@@ -31,6 +31,7 @@ fn old_fact(f: &Fact) -> Option<solver::Fact> {
         Rel::Eq => solver::Rel::Eq,
         Rel::Lt => solver::Rel::Lt,
         Rel::Le => solver::Rel::Le,
+        Rel::Fits(_) => return None,
     };
     Some(solver::Fact { rel, lhs: old_expr(&f.lhs)?, rhs: old_expr(&f.rhs)?, holds: f.holds })
 }

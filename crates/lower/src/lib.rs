@@ -51,6 +51,7 @@ mod holes;
 mod host;
 mod kept;
 mod narrow;
+mod overflow;
 mod par;
 mod rt;
 mod schedule;
@@ -152,34 +153,61 @@ pub mod codes {
 
 use codes::*;
 
+/// A checked program to be lowered: its environment, which has no errors, and where the texts are.
+#[derive(Clone, Copy)]
+pub struct Input<'a> {
+    env: &'a Env,
+    at: Option<At<'a>>,
+}
+
+/// How a program that ends itself names a place in its text: `main.vow:12:9`.
+pub type At<'a> = &'a dyn Fn(Span) -> String;
+
+impl<'a> Input<'a> {
+    pub fn new(env: &'a Env, at: At<'a>) -> Input<'a> {
+        Input { env, at: Some(at) }
+    }
+}
+
+/// A program that names no places.
+impl<'a> From<&'a Env> for Input<'a> {
+    fn from(env: &'a Env) -> Input<'a> {
+        Input { env, at: None }
+    }
+}
+
 /// Lowers the program rooted at `main` and at every `export` function in `env` (the
 /// WebAssembly view: exports are compiled even when `main` does not reach them). `env`
 /// must have no errors.
-pub fn lower(env: &Env) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Process, holes: true }, Start::Main))
+pub fn lower<'a>(program: impl Into<Input<'a>>) -> Result<Program, Vec<Diag>> {
+    let program = program.into();
+    on_big_stack(|| lower_here(program, View { exports: true, threads: Threads::Process, holes: true }, Start::Main))
 }
 
 /// [`lower`] without the pass that makes loops of recursion under a constructor, for the tests that
 /// compare the two.
 #[doc(hidden)]
-pub fn lower_with_recursion(env: &Env) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Process, holes: false }, Start::Main))
+pub fn lower_with_recursion<'a>(program: impl Into<Input<'a>>) -> Result<Program, Vec<Diag>> {
+    let program = program.into();
+    on_big_stack(|| lower_here(program, View { exports: true, threads: Threads::Process, holes: false }, Start::Main))
 }
 
 /// Lowers for one target. On a native one `export` has no effect (9.4), so only what `main`
 /// reaches is compiled; an `extern proc` that `main` reaches is still lowered to an import,
 /// which `vow_backend::validate_for` then rejects.
-pub fn lower_for(env: &Env, target: Target) -> Result<Program, Vec<Diag>> {
+pub fn lower_for<'a>(program: impl Into<Input<'a>>, target: Target) -> Result<Program, Vec<Diag>> {
+    let program = program.into();
     if target == Target::Wasm {
-        return lower_wasm(env, false);
+        return lower_wasm(program, false);
     }
-    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process, holes: true }, Start::Main))
+    on_big_stack(|| lower_here(program, View { exports: false, threads: Threads::Process, holes: true }, Start::Main))
 }
 
 /// Lowers for [`Target::Wasm`]. `parallel`: a `par let` may use threads
 /// (`vow_backend::Options::threads`), also when nothing else in the program does.
-pub fn lower_wasm(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Module { parallel }, holes: true }, Start::Main))
+pub fn lower_wasm<'a>(program: impl Into<Input<'a>>, parallel: bool) -> Result<Program, Vec<Diag>> {
+    let program = program.into();
+    on_big_stack(|| lower_here(program, View { exports: true, threads: Threads::Module { parallel }, holes: true }, Start::Main))
 }
 
 /// Lowers a page for a browser (`vow build --target web`): a WebAssembly module with every
@@ -187,24 +215,33 @@ pub fn lower_wasm(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
 /// it, and in a program for both sides it is the server. `parallel` as in [`lower_wasm`]. An
 /// export that may wait for another thread is an error ([`E_PAGE_WAITS`]): the exports of a page
 /// run on the browser's own thread.
-pub fn lower_page(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Module { parallel }, holes: true }, Start::Page))
+pub fn lower_page<'a>(program: impl Into<Input<'a>>, parallel: bool) -> Result<Program, Vec<Diag>> {
+    let program = program.into();
+    on_big_stack(|| lower_here(program, View { exports: true, threads: Threads::Module { parallel }, holes: true }, Start::Page))
 }
 
 /// Lowers the program that runs one test (`vow test`) on a native target: its `main`
 /// calls `name`, a `proc` without parameters returning `Bool` in `env`, and returns `pass` or
 /// `fail`. The program's own `main`, if it has one, is not part of it.
-pub fn lower_test(env: &Env, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
+pub fn lower_test<'a>(program: impl Into<Input<'a>>, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
+    let program = program.into();
     let start = Start::Test(TestEntry { name, pass, fail });
-    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process, holes: true }, start))
+    on_big_stack(|| lower_here(program, View { exports: false, threads: Threads::Process, holes: true }, start))
 }
 
 /// [`lower_test`] for a run whose threads do what a plan says (`vow_backend::schedule`): the program names the
 /// places in the list, and only the interpreter runs it. `library`: the files that are not the user's.
-pub fn lower_schedules(env: &Env, name: &str, pass: i64, fail: i64, library: &[u32]) -> Result<(Program, Vec<Site>), Vec<Diag>> {
+pub fn lower_schedules<'a>(
+    program: impl Into<Input<'a>>,
+    name: &str,
+    pass: i64,
+    fail: i64,
+    library: &[u32],
+) -> Result<(Program, Vec<Site>), Vec<Diag>> {
+    let program = program.into();
     let start = Start::Test(TestEntry { name, pass, fail });
     let view = View { exports: false, threads: Threads::Process, holes: true };
-    on_big_stack(|| lower_places(env, view, start, Some(library)))
+    on_big_stack(|| lower_places(program, view, start, Some(library)))
 }
 
 /// Where a program starts.
@@ -285,12 +322,13 @@ pub fn check_interface(env: &Env) -> Vec<Diag> {
     })
 }
 
-fn lower_here(env: &Env, view: View, start: Start) -> Result<Program, Vec<Diag>> {
-    lower_places(env, view, start, None).map(|(program, _)| program)
+fn lower_here(program: Input, view: View, start: Start) -> Result<Program, Vec<Diag>> {
+    lower_places(program, view, start, None).map(|(program, _)| program)
 }
 
 /// The program, which names the places in the list if `library` is there.
-fn lower_places(env: &Env, view: View, start: Start, library: Option<&[u32]>) -> Result<(Program, Vec<Site>), Vec<Diag>> {
+fn lower_places(input: Input, view: View, start: Start, library: Option<&[u32]>) -> Result<(Program, Vec<Site>), Vec<Diag>> {
+    let env = input.env;
     let exports: Vec<&str> = match view.exports {
         true => env.decls().into_iter().filter(|d| matches!(d, Decl::Fn(f) if f.export)).map(|d| &**d.name()).collect(),
         false => Vec::new(),
@@ -307,10 +345,10 @@ fn lower_places(env: &Env, view: View, start: Start, library: Option<&[u32]>) ->
     };
     let built = Rc::new(Built::of(env, first, &exports));
     let sites = || library.map(Sites::new);
-    let (program, places, has) = lower_with(env, view, start, &built, false, sites())?;
+    let (program, places, has) = lower_with(input, view, start, &built, false, sites())?;
     if view.threads.needed(has) {
         // Only now is it known that the program needs the allocator for threads.
-        return lower_with(env, view, start, &built, true, sites()).map(|(program, places, _)| (program, places));
+        return lower_with(input, view, start, &built, true, sites()).map(|(program, places, _)| (program, places));
     }
     Ok((program, places))
 }
@@ -318,14 +356,15 @@ fn lower_places(env: &Env, view: View, start: Start, library: Option<&[u32]>) ->
 /// The program, the places it names, and what it has of threads. `threaded`: it allocates as a program must whose
 /// memory threads share.
 fn lower_with(
-    env: &Env,
+    input: Input,
     view: View,
     start: Start,
     built: &Rc<Built>,
     threaded: bool,
     sites: Option<Sites>,
 ) -> Result<(Program, Vec<Site>, Concurrency), Vec<Diag>> {
-    let mut l = Lowerer::new(env);
+    let mut l = Lowerer::new(input.env);
+    l.at = input.at;
     l.sites = sites;
     l.fns.threaded = threaded;
     // A program with exports is a WebAssembly module, which has no way to do it.
@@ -600,6 +639,8 @@ struct Lowerer<'e> {
     stored: stored::Stored,
     /// For [`lower_schedules`].
     sites: Option<Sites>,
+    /// Names a place, for the messages of a program that ends itself.
+    at: Option<At<'e>>,
 }
 
 /// What a parameter of a data type means for the layout.
@@ -683,6 +724,10 @@ fn prim(name: &str) -> Option<(PrimOp, usize)> {
         I64_ADD => (PrimOp::Add, 2),
         I64_SUB => (PrimOp::Sub, 2),
         I64_MUL => (PrimOp::Mul, 2),
+        // The third is the proof that the result fits.
+        I64_ADD_EXACT => (PrimOp::Add, 3),
+        I64_SUB_EXACT => (PrimOp::Sub, 3),
+        I64_MUL_EXACT => (PrimOp::Mul, 3),
         I64_DIV => (PrimOp::Div, 3),
         I64_REM => (PrimOp::Rem, 3),
         I64_AND => (PrimOp::And, 2),
@@ -749,11 +794,11 @@ fn prim_param(op: PrimOp) -> Ty {
     }
 }
 
-/// The multiplicities of a primitive's parameters: the proof that a divisor is not zero is
+/// The multiplicities of a primitive's parameters: the proof that a divisor is not zero, or that a sum fits, is
 /// ghost.
 fn prim_mults(op: PrimOp, arity: usize) -> Vec<Mult> {
     let mut out = vec![Mult::Many; arity];
-    if matches!(op, PrimOp::Div | PrimOp::Rem) {
+    if matches!(op, PrimOp::Add | PrimOp::Sub | PrimOp::Mul | PrimOp::Div | PrimOp::Rem) && arity == 3 {
         out[2] = Mult::Ghost;
     }
     out
@@ -897,6 +942,7 @@ impl<'e> Lowerer<'e> {
             built: None,
             stored: stored::Stored::default(),
             sites: None,
+            at: None,
         }
     }
 
@@ -1121,6 +1167,9 @@ impl<'e> Lowerer<'e> {
                 Decl::Fn(f) => Some(vec![Mult::Ghost; f.params.len()]),
                 _ => None,
             };
+        }
+        if overflow::overflowing(name).is_some() {
+            return Some(vec![Mult::Many; 2]);
         }
         if let Some((op, n)) = prim(name) {
             return Some(prim_mults(op, n));
@@ -1834,6 +1883,12 @@ impl<'e> Lowerer<'e> {
             let mults = prim_mults(op, arity);
             let args: Vec<_> = args.iter().zip(mults).map(|(a, m)| (*a, ArgPos::of(m, Some(prim_param(op))))).collect();
             return self.with_args(cx, &args, false, |_, _, args| Ok(Expr::Prim { op, args }));
+        }
+        if let Some(form) = overflow::overflowing(&name) {
+            if args.len() != 2 {
+                return Err(partial(2));
+            }
+            return self.lower_overflowing(cx, form, &args, span);
         }
         if self.env.is_derived(&name) {
             // `f.unfold`: a proof, erased.

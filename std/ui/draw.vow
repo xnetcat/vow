@@ -287,7 +287,7 @@ fn draw.plain_from(ref s: Str, i: i64) -> Bool where 0 <= i decreases Str.len(s)
   if i < Str.len(s) {
     if i <= Str.len(s) - 8 {
       let w = text.word(s, i);
-      if i64.and(i64.or(w, w - 72340172838076673), -9187201950435737472) == 0 {
+      if i64.and(i64.or(w, w -% 72340172838076673), -9187201950435737472) == 0 {
         draw.plain_from(s, i + 8)
       } else {
         false

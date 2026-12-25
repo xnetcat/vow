@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
-use vow_core::{Diag, Span};
+use vow_core::{Diag, Overflow, Span};
 
 use crate::codes;
 use crate::disk;
@@ -52,6 +52,8 @@ pub struct FilePackage {
     pub dir: PathBuf,
     /// Whether it is a dependency, not the package of the root file.
     pub dependency: bool,
+    /// What `+`, `-` and `*` do in its files when a result may not be an `i64`.
+    pub overflow: Overflow,
 }
 
 /// One user file of a program.
@@ -85,6 +87,17 @@ pub struct Loaded {
     pub diags: Vec<Diag>,
     /// What the packages of the program may reach of the system.
     pub limits: Vec<Limit>,
+}
+
+impl LoadedFile {
+    /// What `+`, `-` and `*` do in it when a result may not be an `i64`.
+    pub fn overflow(&self) -> Overflow {
+        match &self.package {
+            _ if self.library => crate::library_overflow(&self.path),
+            Some(p) => p.overflow,
+            None => Overflow::default(),
+        }
+    }
 }
 
 impl Loaded {
@@ -221,7 +234,7 @@ pub fn load_open(root: &str, root_text: Option<String>, first_file: u32, open: O
         open,
     };
     let package = package_dir(&canon);
-    let own = package.map(|dir| FilePackage { name: String::new(), dir, dependency: false });
+    let own = package.map(|dir| FilePackage { name: String::new(), dir, dependency: false, overflow: Overflow::default() });
     l.enter(root.to_string(), text, canon, false, own.clone());
     if let Some(own) = own {
         l.load_packages(&own.dir);
@@ -239,9 +252,9 @@ enum From<'a> {
     Disk(Option<FilePackage>),
 }
 
-/// The name of the package at `dir`, what is allowed to it and to others and, when it has
+/// The name of the package at `dir`, what it says about overflow, what is allowed to it and to others and, when it has
 /// dependencies, its packages, resolved offline and matching `vow.lock`.
-fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<(String, Vec<Limit>, Option<Graph>), Vec<Diag>> {
+fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<(String, Overflow, Vec<Limit>, Option<Graph>), Vec<Diag>> {
     let fail = |code, msg: String| vec![Diag::new(code, Span::NONE, msg)];
     let path = dir.join(MANIFEST);
     let text =
@@ -249,7 +262,7 @@ fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<(String, Vec<Lim
     let file = sources.add(&path, text.clone());
     let root = manifest::parse_manifest(file, &text)?;
     if root.deps.is_empty() {
-        return Ok((root.name.clone(), root.limits().collect(), None));
+        return Ok((root.name.clone(), root.overflow, root.limits().collect(), None));
     }
     let lock_path = dir.join(LOCK);
     let text = disk::read_to_string(&lock_path)
@@ -261,7 +274,7 @@ fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<(String, Vec<Lim
         let msg = format!("{} does not match the manifests: run `vow fetch`", lock_path.display());
         return Err(vec![Diag::new(codes::E_LOCK_STALE, Span::new(file, 0, 0), msg)]);
     }
-    Ok((root.name, graph.limits.clone(), Some(graph)))
+    Ok((root.name, root.overflow, graph.limits.clone(), Some(graph)))
 }
 
 /// A file being loaded: its number, its imports, and how many have been handled.
@@ -312,10 +325,11 @@ impl Loader<'_> {
             self.on_stack.push(false);
         }
         match found {
-            Ok((name, limits, graph)) => {
+            Ok((name, overflow, limits, graph)) => {
                 self.loaded.limits = limits;
                 if let Some(own) = self.loaded.files[0].package.as_mut() {
                     own.name = name;
+                    own.overflow = overflow;
                 }
                 self.graph = graph;
             }
@@ -489,7 +503,7 @@ impl Loader<'_> {
             );
             return None;
         };
-        let package = FilePackage { name: dep.name.clone(), dir: dep.dir.clone(), dependency: true };
+        let package = FilePackage { name: dep.name.clone(), dir: dep.dir.clone(), dependency: true, overflow: dep.overflow };
         let display = dep.dir.join(rel).display().to_string();
         if let Some(files) = &dep.files {
             return self.git_target(import, display, rel, files, package);

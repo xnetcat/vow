@@ -4,9 +4,9 @@ use std::collections::{HashMap, HashSet};
 
 use vow_core::builtins::{
     BOOL_FALSE, BOOL_TRUE, F64_ADD, F64_DIV, F64_EQ, F64_LE, F64_LT, F64_MUL, F64_SUB, I64_ADD, I64_EQ, I64_LE, I64_LT, I64_MUL, I64_SUB,
-    PROC, REFINED, REFINED_VALUE,
+    OVERFLOWING, PROC, REFINED, REFINED_VALUE,
 };
-use vow_core::{canonical_f64, Form, Mult, Name, Run, Term};
+use vow_core::{canonical_f64, Arith, Form, Mult, Name, Run, Term};
 
 use crate::term_util::{has_var, spine};
 
@@ -124,14 +124,28 @@ fn operator(name: &str) -> Option<(&'static str, u8)> {
     })
 }
 
+fn signs(op: Arith) -> (&'static str, u8) {
+    match op {
+        Arith::Add => ("+", SUM),
+        Arith::Sub => ("-", SUM),
+        Arith::Mul => ("*", PROD),
+    }
+}
+
 /// `f(a, b)` for a global `f` written as an operator.
 fn infix(t: &Term) -> Option<(&'static str, u8, &Term, &Term)> {
     let (Term::Global { name, .. }, args) = spine(t) else { return None };
-    let (op, level) = operator(name)?;
+    let (op, level) = operator(wrapping(name))?;
     match args.as_slice() {
+        [(a, _), (b, _), _] if wrapping(name) != &**name => Some((op, level, a, b)),
         [(a, _), (b, _)] => Some((op, level, a, b)),
         _ => None,
     }
+}
+
+/// What `name` is without its proof or its test: `i64.add` for `i64.add_exact` and `i64.add_or_stop`.
+fn wrapping(name: &str) -> &str {
+    OVERFLOWING.iter().find(|o| name == o.exact || name == o.or_stop).map_or(name, |o| o.wraps)
 }
 
 /// A match on a `Bool` in the short form it is written in.
@@ -272,6 +286,7 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
             _ => UN,
         },
         Term::ByType { form: Form::Equal, .. } => CMP,
+        Term::ByType { form: Form::Arith { op, .. }, .. } => signs(*op).1,
         _ => POST,
     };
     let paren = level < prec;
@@ -328,6 +343,10 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
         }
         Term::ByType { form: Form::Equal, args: [a, b], .. } => {
             pp_infix("==", CMP, a, b, s, o);
+        }
+        Term::ByType { form: Form::Arith { op, .. }, args: [a, b], .. } => {
+            let (sign, level) = signs(*op);
+            pp_infix(sign, level, a, b, s, o);
         }
         Term::ByType { form: Form::Show { .. } | Form::Take { .. }, args: [buf, x], .. } => {
             o.push_str("$\"{");

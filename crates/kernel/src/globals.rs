@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use vow_core::builtins::{HANDLES, VEC};
-use vow_core::{DataDecl, Decl, Name, TermRef};
+use vow_core::{Arith, DataDecl, Decl, Name, TermRef};
 
 use crate::structural::Former;
 use crate::value::V;
@@ -27,12 +27,17 @@ pub(crate) enum Op {
     Lt,
     Le,
     Ctz,
+    /// Whether the exact result fits.
+    Fits(Arith),
+    /// The operation with a proof that it does, or that stops the program when it does not.
+    Exact(Arith),
+    OrStop(Arith),
 }
 
 impl Op {
     pub fn arity(self) -> usize {
         match self {
-            Op::Div | Op::Rem => 3,
+            Op::Div | Op::Rem | Op::Exact(_) => 3,
             Op::Ctz => 1,
             _ => 2,
         }

@@ -53,7 +53,7 @@ proc gcm.sums(t: I32s(144)) -> I32s(144) {
 // that counts.
 proc gcm.column(ref x: I32s(144), ref h: I32s(144), at: i64, count: i64) -> i64
   where 0 <= at, at <= 128, count <= 16 {
-  let other = at + 16 - count;
+  let other = at + 16 -% count;
   loop (j: i64 = 0, sum: i64 = 0) -> i64 where 0 <= j {
     if j < count {
       let u = x[at + j];
@@ -195,7 +195,7 @@ proc gcm.hash(
   let mk(x, v) = gcm.absorb(a, 0, m, I32s.new(144, 0), gcm.Wide.mk(0, 0), h);
   Bytes.drop(a);
   let mk(x, v) = gcm.absorb(b, from, len, x, v, h);
-  let y = gcm.Wide.mk(i64.xor(v.lo, 8 * len), i64.xor(v.hi, 8 * m));
+  let y = gcm.Wide.mk(i64.xor(v.lo, 8 *% len), i64.xor(v.hi, 8 *% m));
   let mk(x, v) = gcm.multiply(gcm.put(x, 0, y), h, 1);
   aes.wipe(x);
   v
@@ -258,7 +258,7 @@ proc gcm.apply(
         let y0 = i64.xor(word.load(b, at), k0);
         let y1 = i64.xor(word.load(b, at + 8), k1);
         let b = word.store(word.store(b, at, y0), at + 8, y1);
-        continue(b, s, at + 16, left - 16, i + 1, count + 1)
+        continue(b, s, at + 16, left - 16, i + 1, count +% 1)
       } else {
         break(gcm.Mixed.mk(gcm.mix_rest(b, at, left, k0, k1), s))
       }

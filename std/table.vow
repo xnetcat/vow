@@ -415,9 +415,9 @@ builtin fn table.tail(ref s: Str) -> i64;
 // numbers that differ only in their high bits spread as well as others (the tests in
 // crates/lower/tests/hashes.rs compare it with a random function).
 fn table.mix(x: i64) -> i64 {
-  let a = x + table.secret0();
-  let b = i64.xor(a, i64.shr_u(a, 32)) * i64.or(table.secret1(), 1);
-  i64.xor(b, i64.shr_u(b, 32)) * i64.or(table.secret2(), 1)
+  let a = x +% table.secret0();
+  let b = i64.xor(a, i64.shr_u(a, 32)) *% i64.or(table.secret1(), 1);
+  i64.xor(b, i64.shr_u(b, 32)) *% i64.or(table.secret2(), 1)
 }
 
 type table.Sip { sip(a: i64, b: i64, c: i64, d: i64) }
@@ -426,12 +426,12 @@ fn table.rotate(x: i64, n: i64) -> i64 { i64.or(i64.shl(x, n), i64.shr_u(x, 64 -
 
 fn table.sip_round(s: table.Sip) -> table.Sip {
   let sip(a, b, c, d) = s;
-  let a = a + b;
-  let c = c + d;
+  let a = a +% b;
+  let c = c +% d;
   let b = i64.xor(table.rotate(b, 13), a);
   let d = i64.xor(table.rotate(d, 16), c);
-  let a = table.rotate(a, 32) + d;
-  let c = c + b;
+  let a = table.rotate(a, 32) +% d;
+  let c = c +% b;
   table.Sip.sip(
     a, i64.xor(table.rotate(b, 17), c), table.rotate(c, 32), i64.xor(table.rotate(d, 21), a)
   )

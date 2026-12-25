@@ -34,10 +34,12 @@ use implied::{Gives, Implied};
 use notes::Noted;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use vow_core::builtins::{GlobalKind, BUILTINS, I64_DIV, I64_EQ, I64_LE, I64_LT, I64_REM, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL};
+use vow_core::builtins::{
+    GlobalKind, BUILTINS, I64_DIV, I64_EQ, I64_LE, I64_LT, I64_REM, OVERFLOWING, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL,
+};
 use vow_core::rewrite::Change;
-use vow_core::Span;
 use vow_core::{Decl, Diag};
+use vow_core::{Overflow, Span};
 
 pub use depth::MAX_CORE_DEPTH;
 pub use derive::{CASE as PROPERTY, WORDS as DERIVE_WORDS};
@@ -68,6 +70,8 @@ pub struct Globals {
     tested: Option<u32>,
     /// The files of the standard library.
     library: HashSet<u32>,
+    /// What `+`, `-` and `*` do in each file ([`Globals::set_overflow`]).
+    overflow: HashMap<u32, Overflow>,
 }
 
 impl Globals {
@@ -77,16 +81,29 @@ impl Globals {
         let division = Implied { params: 3, facts: 1, ..Implied::default() };
         let comparison = Implied { params: 2, gives: Gives::Bool, ..Implied::default() };
         let known = [(I64_DIV, division), (I64_REM, division), (I64_EQ, comparison), (I64_LT, comparison), (I64_LE, comparison)];
+        // The proof of `i64.add_exact(a, b, fits)` may be left out, too, and `i64.add_fits(a, b)` is a condition.
+        let known = known.into_iter().chain(OVERFLOWING.iter().flat_map(|o| [(o.exact, division), (o.fits, comparison)]));
         Globals {
             map,
-            implied: known.into_iter().map(|(n, i)| (n.to_string(), i)).collect(),
+            implied: known.map(|(n, i)| (n.to_string(), i)).collect(),
             types: HashMap::new(),
             reserved: Vec::new(),
             services: HashMap::new(),
             needs: HashMap::new(),
             tested: None,
             library: HashSet::new(),
+            overflow: HashMap::new(),
         }
+    }
+
+    /// What `+`, `-` and `*` in `file` do when a result does not fit. A driver says it for each file before it is parsed; in one
+    /// that nothing was said about they are the core operations, which wrap.
+    pub fn set_overflow(&mut self, file: u32, what: Overflow) {
+        self.overflow.insert(file, what);
+    }
+
+    pub(crate) fn overflow(&self, file: u32) -> Overflow {
+        self.overflow.get(&file).copied().unwrap_or(Overflow::Wrap)
     }
 
     /// From now on, each `proc test.NAME(..) -> Bool` with parameters in `file` is followed by

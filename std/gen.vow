@@ -62,7 +62,7 @@ proc gen.start(now: gen.Now, given: vec.Vec(i64)) -> gen.Tape {
 // The tape for the case `case` of `cases`, all made from the one number `seed`. Later cases are larger; the first
 // is the simplest there is, if no condition refuses it.
 proc gen.tape(seed: i64, case: i64, cases: i64) -> gen.Tape {
-  let first = random.next(random.from(seed + case * 7809847782465536323));
+  let first = random.next(random.from(seed +% case *% 7809847782465536323));
   let size = if case <= 0 {
     0
   } else if cases <= case {

@@ -1106,11 +1106,11 @@ impl<'a> Gen<'a> {
                 (false, _) if c.is_bare() => format!("    {pattern} => \"{name}\",\n"),
                 (false, _) => format!("    {pattern} => {{ let {out_var} = \"{name}\"; {text}Str.push({out_var}, ')') }},\n"),
                 (true, Some(l)) => {
-                    let rest = self.own_call("show_onto", &[&out_var, &self.field_var("x", c.fields[l].name), &format!("{open} + 1")]);
+                    let rest = self.own_call("show_onto", &[&out_var, &self.field_var("x", c.fields[l].name), &format!("{open} +% 1")]);
                     format!("    {pattern} => {{ let {out_var} = Str.concat({out_var}, \"{name}\"); {text}{rest} }},\n")
                 }
                 (true, None) => {
-                    let more = if c.is_bare() { "" } else { " + 1" };
+                    let more = if c.is_bare() { "" } else { " +% 1" };
                     format!("    {pattern} => {{ let {out_var} = Str.concat({out_var}, \"{name}\"); {text}std.close({out_var}, {open}{more}) }},\n")
                 }
             };

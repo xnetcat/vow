@@ -9,7 +9,7 @@ proc hkdf.extract(kind: i64, ref salt: Str, ref secret: Str) -> Str { hmac.of(ki
 // `len` bytes from the key that `hkdf.extract` gave, different ones for every `info`. At most 255
 // times the size of the hash can be had: for a greater `len` the result is shorter.
 proc hkdf.expand(kind: i64, ref key: Str, ref info: Str, len: i64) -> Str {
-  let most = 255 * sha2.size(kind);
+  let most = 255 *% sha2.size(kind);
   let len = if len < 0 { 0 } else if most < len { most } else { len };
   if 0 <= len {
     let b = loop (
@@ -24,7 +24,7 @@ proc hkdf.expand(kind: i64, ref key: Str, ref info: Str, len: i64) -> Str {
         let n = if len - at < Str.len(t) { len - at } else { Str.len(t) };
         if 0 < n {
           let b = word.put_text(b, at, t, 0, n);
-          continue(i + 1, t, at + n, b)
+          continue(i +% 1, t, at + n, b)
         } else {
           Str.drop(t);
           break(b)
@@ -42,7 +42,7 @@ proc hkdf.expand(kind: i64, ref key: Str, ref info: Str, len: i64) -> Str {
 
 // A string with its length in one byte before it, for strings of less than 256 bytes.
 fn hkdf.push_short(r: Str, ref prefix: Str, ref s: Str) -> Str {
-  Str.concat(Str.concat(text.push_byte(r, Str.len(prefix) + Str.len(s)), prefix), s)
+  Str.concat(Str.concat(text.push_byte(r, Str.len(prefix) +% Str.len(s)), prefix), s)
 }
 
 // HKDF-Expand-Label: `label` without its "tls13 ", and `context` as it is.

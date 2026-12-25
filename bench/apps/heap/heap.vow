@@ -13,7 +13,7 @@ proc drain(n: i64) -> i64 {
   loop (h: heap.Heap(i64, larger) = heap.of_vec(larger, v), sum: i64 = 0) -> i64 {
     if 0 < heap.len(i64, larger, h) {
       let popped(h, x) = heap.pop(i64, larger, h);
-      continue(h, i64.xor(sum * 3, x))
+      continue(h, i64.xor(sum *% 3, x))
     } else {
       heap.free(i64, larger, h, fn(x) => Unit.unit);
       break(sum)
@@ -31,7 +31,7 @@ proc events(n: i64, size: i64) -> i64 {
     if i < n && 0 < heap.len(i64, larger, h) {
       let popped(h, t) = heap.pop(i64, larger, h);
       let x = next(x);
-      continue(i + 1, x, i64.xor(sum * 3, t), heap.push(i64, larger, h, t - i64.shr_u(x, 14)))
+      continue(i + 1, x, i64.xor(sum *% 3, t), heap.push(i64, larger, h, t - i64.shr_u(x, 14)))
     } else {
       heap.free(i64, larger, h, fn(x) => Unit.unit);
       break(sum)

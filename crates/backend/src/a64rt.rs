@@ -103,6 +103,8 @@ pub(crate) struct Labels {
     pub(crate) abort: Label,
     /// Ends it for lack of memory.
     no_memory: Label,
+    /// Ends the program with the message at `x0`: a sum did not fit.
+    pub(crate) overflow: Label,
     /// The same, for the program's own end with status 134, if it has the linear memory.
     pub(crate) ends_134: Option<Label>,
     /// Ends it after an access outside of the memory, and after a division by zero.
@@ -158,7 +160,7 @@ pub(crate) fn back(asm: &mut Asm, r: u8, s: u8, at: i64) {
 
 impl Runtime {
     pub(crate) fn new(asm: &mut Asm, way: Way, uses: &Uses, checks: bool, records: &Records) -> Runtime {
-        let [print_i64, print_bytes, grow, fill, abort, no_memory, fault, no_divisor, flush, out, error] =
+        let [print_i64, print_bytes, grow, fill, abort, no_memory, overflow, fault, no_divisor, flush, out, error] =
             std::array::from_fn(|_| asm.label());
         let sys = asm.labels(SYS_TABLE.len());
         let ends_134 = uses.memory.then_some(no_memory);
@@ -171,6 +173,7 @@ impl Runtime {
             fill,
             abort,
             no_memory,
+            overflow,
             ends_134,
             fault,
             no_divisor,
@@ -663,6 +666,18 @@ impl Runtime {
             self.complain(asm, b"out of memory\n");
             asm.mov_imm(0, 134);
             self.exit(asm);
+            if self.uses.stops {
+                asm.bind(self.labels.overflow);
+                asm.put(mov(19, 0)); // nothing runs after this
+                self.flush_last(asm, false);
+                asm.put(a64::add(1, MEMORY, 19));
+                asm.put(load(Mem::X, 2, 1, 0));
+                asm.put(a64::addsub_imm(false, false, 1, 1, 16));
+                asm.mov_imm(0, 2);
+                self.sys(asm, WRITE);
+                asm.mov_imm(0, 134);
+                self.exit(asm);
+            }
             asm.bind(self.labels.fault);
             self.flush_last(asm, false);
             asm.put(a64::UDF);

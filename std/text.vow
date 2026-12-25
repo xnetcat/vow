@@ -85,7 +85,7 @@ fn text.eight_times(b: i64) -> i64 { i64.and(b, 255) * 72340172838076673 }
 // from every byte borrows from a 0 first, which sets its high bit; bytes that had theirs set before do not
 // count. A byte behind a 0 may be marked as well, as a borrow goes up, but the first mark is always right.
 fn text.zeros(x: i64) -> i64 {
-  i64.and(i64.and(x - 72340172838076673, i64.xor(x, -1)), -9187201950435737472)
+  i64.and(i64.and(x -% 72340172838076673, i64.xor(x, -1)), -9187201950435737472)
 }
 
 // The number of the byte with the first mark.

@@ -121,7 +121,13 @@ pub fn prepare(checked: &Checked, effects: &Effects, name: &str) -> Result<Optio
         return Err(outside.into_iter().map(refuse).collect());
     }
     let library: Vec<u32> = (0..checked.sources.len() as u32).filter(|f| effects.is_library(*f)).collect();
-    let (program, sites) = vow_lower::lower_schedules(checked.checker.env(), name, i64::from(PASS), i64::from(FAIL), &library)?;
+    let (program, sites) = vow_lower::lower_schedules(
+        vow_lower::Input::new(checked.checker.env(), &|at| checked.place(at)),
+        name,
+        i64::from(PASS),
+        i64::from(FAIL),
+        &library,
+    )?;
     if !schedule::has_orders(&program) {
         return Ok(None);
     }
@@ -158,7 +164,7 @@ pub fn run(p: &Program, s: &Settings) -> (Option<String>, String, Report) {
         };
         let failed = (!passes(&ran)).then(|| p.failed(&ran, None));
         let report = Report { orders: 1, all: false, stopped: false, elapsed: start.elapsed(), failed };
-        return (report.failed.is_some().then(|| why(&ran.end, s.time)), text(&ran.output), report);
+        return (report.failed.is_some().then(|| why(&p.program, &ran.end, s.time)), text(&ran.output), report);
     }
     let settings = schedule::Settings { orders: s.orders, seed: s.seed, time: s.time, shrink: s.shrink, limits };
     let found = {
@@ -173,18 +179,29 @@ pub fn run(p: &Program, s: &Settings) -> (Option<String>, String, Report) {
     let Some(f) = found.failed else { return (None, String::new(), report) };
     let search = Search { first_changes: f.first_changes, tries: f.tries, fewest: f.fewest };
     report.failed = Some(p.failed(&f.ran, Some(search)));
-    (Some(why(&f.ran.end, s.time)), text(&f.ran.output), report)
+    (Some(why(&p.program, &f.ran.end, s.time)), text(&f.ran.output), report)
 }
 
 fn text(output: &[u8]) -> String {
     super::test::capture(output)
 }
 
-fn why(end: &End, time: Duration) -> String {
+/// The message that a program that ended itself has at this address (`vow_ir::PrimOp::AddOrStop`).
+fn message(program: &vow_ir::Program, at: i64) -> String {
+    let word = |b: &[u8]| Some(i64::from_le_bytes(b.get(..8)?.try_into().ok()?));
+    let found = program.data.iter().find_map(|(start, bytes)| {
+        let rest = bytes.get(usize::try_from(at.checked_sub(*start)?).ok()?..)?;
+        rest.get(16..)?.get(..usize::try_from(word(rest)?).ok()?)
+    });
+    String::from_utf8_lossy(found.unwrap_or(b"a number does not fit")).trim_end().to_string()
+}
+
+fn why(program: &vow_ir::Program, end: &End, time: Duration) -> String {
     match end {
         End::Returned(n) if *n == i64::from(PASS) => "passed".into(),
         End::Returned(_) => "returned false".into(),
         End::Aborted(134) => "out of memory (status 134)".into(),
+        End::Aborted(n) if n & 255 == 134 => format!("{} (status 134)", message(program, n >> 8)),
         End::Aborted(n) => format!("stopped with status {n} before the test returned"),
         End::Deadlock { waiting, .. } if waiting.len() == 1 => "a deadlock: the only thread that is left waits for ever".into(),
         End::Deadlock { waiting, .. } if waiting.len() == 1 => "a deadlock: the only thread that is left waits for ever".into(),

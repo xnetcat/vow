@@ -18,8 +18,8 @@
 use std::rc::Rc;
 
 use vow_core::{
-    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Form, Link, LoopVar, Motive, Mult, Name, Param, RecDecl, Run,
-    Sort, Span, Term, TermRef, TypeConstDecl,
+    Arith, Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Form, Link, LoopVar, Motive, Mult, Name, Param, RecDecl,
+    Run, Sort, Span, Term, TermRef, TypeConstDecl,
 };
 
 /// The deepest term nesting the reader accepts. Equal to the kernel's own limit, so
@@ -401,6 +401,9 @@ impl<'b> W<'b> {
                     Form::Show { floats: true } => 25,
                     Form::Take { floats: true } => 26,
                     Form::Equal => 27,
+                    Form::Arith { op: Arith::Add, prove } => 28 + u8::from(*prove),
+                    Form::Arith { op: Arith::Sub, prove } => 30 + u8::from(*prove),
+                    Form::Arith { op: Arith::Mul, prove } => 32 + u8::from(*prove),
                 });
                 args.iter().for_each(|a| self.term(a));
                 self.span(*span);
@@ -825,12 +828,16 @@ impl<'a> Reader<'a> {
                 Term::Field { scrut, field, span: self.span()? }
             }
             21 => Term::LeftOut { span: self.span()? },
-            tag @ (22..=27) => {
+            tag @ (22..=33) => {
                 let floats = 25 <= tag;
+                let prove = tag % 2 == 1;
                 let form = match tag {
                     22 => Form::At,
                     23 | 25 => Form::Show { floats },
                     27 => Form::Equal,
+                    28 | 29 => Form::Arith { op: Arith::Add, prove },
+                    30 | 31 => Form::Arith { op: Arith::Sub, prove },
+                    32 | 33 => Form::Arith { op: Arith::Mul, prove },
                     _ => Form::Take { floats },
                 };
                 Term::ByType { form, args: [self.term()?, self.term()?], span: self.span()? }

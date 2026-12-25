@@ -630,6 +630,9 @@ impl<'g> Machine<'g> {
                 let zeros = (0..64).find(|k| a >> k & 1 == 1).unwrap_or(64);
                 Ok(Some(apps(mk(Term::Int { value: zeros, span: Span::NONE }), &args[op.arity()..])))
             }
+            Kind::Prim(op @ Prim::Same { of, .. }) if args.len() >= op.arity() => {
+                Ok(Some(apps(apps(global(of), &args[..2]), &args[op.arity()..])))
+            }
             Kind::Prim(op) if args.len() >= op.arity() => {
                 let (Some(a), Some(b)) = (self.int_of(ctx, &args[0])?, self.int_of(ctx, &args[1])?) else {
                     return Ok(None);
@@ -653,7 +656,10 @@ impl<'g> Machine<'g> {
                     Prim::Eq => boolean(a == b),
                     Prim::Lt => boolean(a < b),
                     Prim::Le => boolean(a <= b),
-                    Prim::TrailingZeros => None,
+                    Prim::SumFits => boolean(in_range(i128::from(a) + i128::from(b))),
+                    Prim::DifferenceFits => boolean(in_range(i128::from(a) - i128::from(b))),
+                    Prim::ProductFits => boolean(in_range(i128::from(a) * i128::from(b))),
+                    Prim::TrailingZeros | Prim::Same { .. } => None,
                 };
                 Ok(r.map(|r| apps(r, &args[op.arity()..])))
             }
@@ -992,4 +998,9 @@ pub(crate) fn arm_binders(a: &Arm, has_eq: bool) -> u32 {
 /// decide, so `0.0` and `-0.0` differ.
 fn same_float(x: u64, y: u64) -> bool {
     x == y || (f64::from_bits(x).is_nan() && f64::from_bits(y).is_nan())
+}
+
+/// Whether the integer `n` is an `i64`.
+fn in_range(n: i128) -> bool {
+    i128::from(i64::MIN) <= n && n <= i128::from(i64::MAX)
 }

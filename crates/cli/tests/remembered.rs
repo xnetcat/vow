@@ -11,6 +11,8 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use vow_core::Overflow;
+
 use vow_cli::remember::{Contents, Key, Passed, Store, HASHES};
 use vow_cli::{build_test, check_tests, load, new_checker, Target, CACHE_DIR_VAR, FIRST_USER_FILE};
 
@@ -41,9 +43,16 @@ fn said(out: &Out) -> Vec<String> {
 /// A test, the key of its result and its program.
 type Test = (String, Option<Key>, Vec<u8>);
 
-/// The tests in `text`; `None` if it has errors.
+/// The tests in `text`; `None` if it has errors. Sums wrap around, so that no line of the text is in the program.
 fn keys_and_programs(path: &str, text: &str) -> Option<Vec<Test>> {
-    let loaded = load::load(path, Some(text.to_string()), FIRST_USER_FILE).expect("a program");
+    under(Overflow::Wrap, path, text)
+}
+
+fn under(overflow: Overflow, path: &str, text: &str) -> Option<Vec<Test>> {
+    let mut loaded = load::load(path, Some(text.to_string()), FIRST_USER_FILE).expect("a program");
+    for f in loaded.files.iter_mut().filter(|f| !f.library) {
+        f.package = Some(load::FilePackage { name: String::new(), dir: ".".into(), dependency: false, overflow });
+    }
     let checked = check_tests(new_checker(false, false), &loaded);
     if !checked.ok() {
         return None;
@@ -176,6 +185,19 @@ fn equal_keys_mean_equal_programs() {
     }
     println!("{} variants, {right} right; keys: {same} the same, {other} others", variants.len());
     assert!(right > 60 && same > 300 && other > 60, "{right} {same} {other}");
+}
+
+/// What a sum does that does not fit is part of the key, for each test that has one it could happen to.
+#[test]
+fn what_a_sum_does_is_part_of_the_key() {
+    std::env::set_var(CACHE_DIR_VAR, cache_dir());
+    let [wraps, stops] = [Overflow::Wrap, Overflow::Trap].map(|o| under(o, "t.vow", RICH).expect("the program is right"));
+    let other: Vec<&str> = wraps.iter().zip(&stops).filter(|(a, b)| a.1 != b.1).map(|(a, _)| &*a.0).collect();
+    for ((name, _, a), (_, _, b)) in wraps.iter().zip(&stops) {
+        assert!(a == b || other.contains(&&**name), "{name} has another program and the same key");
+    }
+    assert!(other.contains(&"test.loops") && other.contains(&"test.shapes"), "{other:?}");
+    assert!(!other.contains(&"test.floats"), "{other:?}");
 }
 
 /// Tests whose result depends on something outside of the program run each time, however deep that is.

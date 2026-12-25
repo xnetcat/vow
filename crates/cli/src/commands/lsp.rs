@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use vow_core::{Decl, Diag};
+use vow_core::{Decl, Diag, Overflow};
 use vow_kernel::Env;
 use vow_lsp::engine::{identity, Engine};
 use vow_lsp::host::{Host, NotFormatted, Open, Program, ProgramFile, Rules};
@@ -116,6 +116,10 @@ impl Host for Driver {
         STD_FILES
     }
 
+    fn prelude_overflow(&self, path: &str) -> Overflow {
+        crate::library_overflow(path)
+    }
+
     fn modules(&self) -> &'static [(&'static str, &'static str)] {
         STD_MODULES
     }
@@ -136,6 +140,7 @@ impl Host for Driver {
             text: f.text.clone(),
             library: f.library,
             fixed: f.library || f.verified,
+            overflow: f.overflow(),
             imports: loaded.transitive_imports(n),
         });
         Program {

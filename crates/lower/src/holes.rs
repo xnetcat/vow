@@ -29,7 +29,8 @@
 //! What stands before the hole is evaluated before it, as ever. What stands after it would run
 //! after the call, and now runs before it. So it must be [`movable`]: it neither does anything
 //! nor depends on what the call does. That excludes loads and divisions, too: that an index is in
-//! bounds or a divisor is not 0 may be known only *because* the call has returned.
+//! bounds or a divisor is not 0 may be known only *because* the call has returned. A sum that ends the
+//! program if it does not fit may move: it then does so before the call and not after it (LANGUAGE.md 9.1).
 //!
 //! `let r = f(rest); cons(x, r)`, the form of every proc, is made `cons(x, f(rest))` first
 //! ([`Pass::sink`]), under the same condition for all that stands between.
@@ -452,12 +453,12 @@ impl Pass<'_> {
     }
 }
 
-/// Operations that only compute, for all operands.
+/// Operations that only compute, for all operands, or end the program.
 fn pure(op: PrimOp, args: &[Expr]) -> bool {
     use PrimOp::*;
     match op {
         Div | Rem => matches!(args.get(1), Some(Expr::Int(d)) if *d != 0),
-        Add | Sub | Mul | MulHigh | And | Or | Xor | Shl | ShrU | ShrS | Eq | Lt | Le => true,
+        Add | Sub | Mul | AddOrStop | SubOrStop | MulOrStop | MulHigh | And | Or | Xor | Shl | ShrU | ShrS | Eq | Lt | Le => true,
         FAdd | FSub | FMul | FDiv | FMin | FMax | FSqrt | FAbs | FNeg | FFloor | FCeil | FTrunc | FNearest | FRound32 => true,
         FEq | FLt | FLe | FFromI64 | FToI64 | FFromBits | FToBits => true,
         _ => false,

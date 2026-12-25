@@ -81,6 +81,7 @@ mod mir;
 mod mopt;
 mod near;
 mod opt;
+mod overflow;
 mod par;
 mod ra;
 mod range;
@@ -357,9 +358,11 @@ pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, Backen
         if changed.is_some() {
             validated = check::validate_for(program, Target::Wasm)?;
         }
+        let by_tests = overflow::by_tests(program);
+        let program = by_tests.as_ref().unwrap_or(program);
         let in_halves = wide::in_halves(program);
         let program = in_halves.as_ref().unwrap_or(program);
-        if in_halves.is_some() {
+        if by_tests.is_some() || in_halves.is_some() {
             validated = check::validate_for(program, Target::Wasm)?;
         }
         if validated.uses.threads() || validated.uses.sync {
@@ -401,6 +404,8 @@ fn optimizing_wasm(
 #[doc(hidden)]
 pub fn optimized_wasm(program: &Program, bounds_checks: bool) -> Result<Vec<u8>, BackendError> {
     on_big_stack(|| {
+        let by_tests = overflow::by_tests(program);
+        let program = by_tests.as_ref().unwrap_or(program);
         let in_halves = wide::in_halves(program);
         let program = in_halves.as_ref().unwrap_or(program);
         let validated = check::validate_for(program, Target::Wasm)?;

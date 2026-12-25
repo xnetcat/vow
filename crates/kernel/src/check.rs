@@ -65,7 +65,7 @@ pub(crate) enum Pos {
     Other,
 }
 
-/// The largest universe level (LANGUAGE.md 3.8).
+/// The largest universe level (LANGUAGE.md 5.12).
 pub(crate) const MAX_LEVEL: u32 = u32::MAX - 1;
 
 /// The level above `l`, when it is a level: `Type(l)` has a type only then. Every level
@@ -208,6 +208,8 @@ pub(crate) struct Checker<'g> {
     pub(crate) searching: bool,
     /// Whether this only finds out if the declaration checks: an `auto` that fails then needs no notes.
     pub(crate) quiet: bool,
+    /// Whether what is being checked is a proof: it does not run, so no number in it can be too large.
+    pub(crate) states: bool,
     /// Whether the declaration was tried before (`Env::check_proof`).
     pub(crate) again: bool,
     /// The questions of a search that the solver did not answer with the work it may do.
@@ -265,6 +267,7 @@ impl<'g> Checker<'g> {
             in_laws: 0,
             searching: false,
             quiet: false,
+            states: false,
             again: false,
             open_questions: Cell::new(0),
             tried: None,

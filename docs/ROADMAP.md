@@ -50,8 +50,8 @@ links. The order within a part is not a schedule.
 
 ## Safety
 
-- **Arithmetic wraps.** An overflow that only makes a number wrong is accepted unless the program states
-  a bound, so a program is exactly as safe from it as its specification.
+- **A test is no fact.** `a + b` that may not fit ends the program, but `auto` does not know after it that the sum did fit: say so with
+  `if i64.add_fits(a, b)`. A loop that counts something without a bound keeps its test in each round.
 - **A `proc` may loop for ever, deadlock or overflow the stack.** A `fn` cannot loop for ever; nothing
   says the same of a server's loop or of channels. `vow test --schedules` looks for deadlocks in tests, in many orders of the threads or all.
 

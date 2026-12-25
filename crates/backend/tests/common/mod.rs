@@ -491,7 +491,8 @@ pub fn expected_interface(p: &Program) -> (String, String) {
     if used.contains(&PrimOp::PrintBytes) {
         imports.push("vow.print_bytes:function".to_string());
     }
-    if used.contains(&PrimOp::Abort) || used.contains(&PrimOp::MemGrow) {
+    let stops = [PrimOp::AddOrStop, PrimOp::SubOrStop, PrimOp::MulOrStop];
+    if used.contains(&PrimOp::Abort) || used.contains(&PrimOp::MemGrow) || stops.iter().any(|op| used.contains(op)) {
         imports.push("vow.abort:function".to_string());
     }
     if sys {
@@ -981,6 +982,7 @@ pub fn run_elf_timeout(elf: &[u8], timeout: std::time::Duration) -> Option<(Vec<
     run_elf_status(elf, timeout).map(|(out, status)| (out, status.code().unwrap_or(-1)))
 }
 
+/// The message of [`with_stops`], if there is one, comes behind the output.
 fn run_elf_status(elf: &[u8], timeout: std::time::Duration) -> Option<(Vec<u8>, std::process::ExitStatus)> {
     let path = scratch_path("program", "elf");
     {
@@ -988,16 +990,25 @@ fn run_elf_status(elf: &[u8], timeout: std::time::Duration) -> Option<(Vec<u8>, 
         f.write_all(elf).expect("write elf");
     }
     let mut attempt = 0;
+    let errors = path.with_extension("err");
     let child = loop {
-        match Command::new(&path).stdin(stdin_file()).stdout(std::process::Stdio::piped()).spawn() {
+        let to = std::fs::File::create(&errors).expect("create a file for the errors");
+        match Command::new(&path).stdin(stdin_file()).stdout(std::process::Stdio::piped()).stderr(to).spawn() {
             Err(e) if e.raw_os_error() == Some(26) && attempt < 100 => {}
             other => break other.expect("spawn elf"),
         }
         attempt += 1;
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
-    let result = wait_with_timeout(child, timeout);
+    let mut result = wait_with_timeout(child, timeout);
     let _ = std::fs::remove_file(&path);
+    let said = std::fs::read(&errors).unwrap_or_default();
+    let _ = std::fs::remove_file(&errors);
+    if said.starts_with(STOPPED.as_bytes()) {
+        result.iter_mut().for_each(|(out, _)| out.extend(&said));
+    } else {
+        eprint!("{}", String::from_utf8_lossy(&said));
+    }
     result
 }
 
@@ -1056,7 +1067,88 @@ pub fn runs_natively(i: usize, n: usize) -> bool {
 /// Runs every program on all three implementations and asserts that they agree: the
 /// interpreter on the original program, Wasm modules and native executables in all
 /// `NATIVE_MODES` (see [`runs_natively`]). Returns the interpreter's outcomes.
+///
+/// Of many programs every fourth runs a second time with sums that stop it ([`with_stops`]).
 pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
+    if programs.len() >= 100 {
+        let some = programs.iter().enumerate().step_by(4);
+        let stopping = some.map(|(i, (name, p))| (format!("{name}, with stops"), with_stops(p, &mut Rng(i as u64))));
+        let all: Vec<_> = programs.iter().cloned().chain(stopping).collect();
+        let mut outcomes = check_these(&all);
+        outcomes.truncate(programs.len());
+        return outcomes;
+    }
+    check_these(programs)
+}
+
+/// `p` where some of the sums, differences and products end the program if they do not fit, each with one of a few messages.
+pub fn with_stops(p: &Program, rng: &mut Rng) -> Program {
+    let mut p = p.clone();
+    let from = p.data.last().map_or(0, |(at, bytes)| at + bytes.len() as i64).max(1 << 21);
+    let texts: Vec<i64> = (0..5).map(|k| from + 64 * k).collect();
+    p.data.extend(texts.iter().enumerate().map(|(k, at)| message(*at, &format!("{STOPPED}{k}\n"))));
+    let share = [3, 15, 50, 100][rng.below(4)];
+    p.funcs.iter_mut().for_each(|f| {
+        each_prim(&mut f.body, &mut |op, args| {
+            let new = match op {
+                PrimOp::Add => PrimOp::AddOrStop,
+                PrimOp::Sub => PrimOp::SubOrStop,
+                PrimOp::Mul => PrimOp::MulOrStop,
+                _ => return,
+            };
+            if rng.chance(share) {
+                *op = new;
+                args.push(int(texts[rng.below(texts.len())]));
+            }
+        });
+    });
+    p
+}
+
+/// What the messages of [`with_stops`] begin with.
+pub const STOPPED: &str = "stopped at ";
+
+/// The text of a sum that does not fit, as data at `at`.
+pub fn message(at: i64, text: &str) -> (i64, Vec<u8>) {
+    let mut bytes = (text.len() as i64).to_le_bytes().to_vec();
+    bytes.extend([0; 8]);
+    bytes.extend(text.as_bytes());
+    (at, bytes)
+}
+
+fn each_prim(e: &mut Expr, f: &mut impl FnMut(&mut PrimOp, &mut Vec<Expr>)) {
+    match e {
+        Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => {}
+        Expr::Let { val, body, .. } => [val, body].into_iter().for_each(|x| each_prim(x, f)),
+        Expr::Prim { op, args } => {
+            args.iter_mut().for_each(|a| each_prim(a, f));
+            f(op, args);
+        }
+        Expr::Call { args, .. } | Expr::CallImport { args, .. } | Expr::Ctor { args, .. } | Expr::Spawn { args, .. } => {
+            args.iter_mut().for_each(|a| each_prim(a, f));
+        }
+        Expr::Par { calls, body } => {
+            calls.iter_mut().flat_map(|c| &mut c.args).for_each(|a| each_prim(a, f));
+            each_prim(body, f);
+        }
+        Expr::If { cond, then, els, .. } => [cond, then, els].into_iter().for_each(|x| each_prim(x, f)),
+        Expr::Match { scrut, arms, .. } => {
+            each_prim(scrut, f);
+            arms.iter_mut().for_each(|a| each_prim(&mut a.body, f));
+        }
+    }
+}
+
+/// What a native program writes for `want`: its output, and the message of a sum that did not fit ([`run_elf_status`]).
+fn written(p: &Program, want: &Outcome) -> Vec<u8> {
+    let mut out = want.output.clone();
+    if let Exit::Abort(code) = want.exit {
+        out.extend(p.data.iter().filter(|(at, _)| code >> 8 == *at && *at != 0).flat_map(|(_, bytes)| &bytes[16..]));
+    }
+    out
+}
+
+fn check_these(programs: &[(String, Program)]) -> Vec<Outcome> {
     if !(0..programs.len()).all(|i| runs_natively(i, programs.len())) {
         println!("skipped: the executables of three programs in four, which macOS starts slowly; VOW_ALL=1 runs them");
     }
@@ -1106,6 +1198,7 @@ pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
             let elf = elf_runs.next().expect("one ELF run per executable");
             let (output, status) = elf.unwrap_or_else(|e| panic!("{}: ELF: {}", name, e));
             let got = Outcome { output, exit: want.exit };
+            let want = &Outcome { output: written(p, want), exit: want.exit };
             assert!(got == *want, "{}: ELF output disagrees with the interpreter:\n{}", name, diff(&got, want));
             assert_eq!(status, want.exit.status(), "{}: ELF exit status disagrees with the interpreter", name);
         }

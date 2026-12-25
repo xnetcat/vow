@@ -1,0 +1,72 @@
+//! `i64.add_fits(a, b)` and `i64.add_or_stop(a, b)`, and the same of `sub` and `mul` (docs/LANGUAGE.md 5.12).
+
+use vow_core::builtins::OVERFLOWING;
+use vow_core::{Arith, Mult, Span, TermRef};
+use vow_ir::{Expr, PrimOp, Ty};
+
+use crate::rt::{self, int, prim};
+use crate::{ArgPos, Cx, LResult, Lowerer};
+
+/// What is computed besides the sum itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Form {
+    /// Whether it fits.
+    Fits(Arith),
+    /// The end of the program if it does not.
+    OrStop(Arith),
+}
+
+pub(crate) fn overflowing(name: &str) -> Option<Form> {
+    OVERFLOWING.iter().find_map(|o| match name {
+        n if n == o.fits => Some(Form::Fits(o.op)),
+        n if n == o.or_stop => Some(Form::OrStop(o.op)),
+        _ => None,
+    })
+}
+
+impl Lowerer<'_> {
+    pub(crate) fn lower_overflowing(&mut self, cx: &mut Cx, form: Form, args: &[&TermRef], span: Span) -> LResult<Expr> {
+        let args: Vec<_> = args.iter().map(|a| (*a, ArgPos::of(Mult::Many, Some(Ty::I64)))).collect();
+        match form {
+            Form::OrStop(op) => {
+                let (op, what) = match op {
+                    Arith::Add => (PrimOp::AddOrStop, "sum"),
+                    Arith::Sub => (PrimOp::SubOrStop, "difference"),
+                    Arith::Mul => (PrimOp::MulOrStop, "product"),
+                };
+                let at = self.at.map_or(String::new(), |at| format!("{}: ", at(span)));
+                let text = self.fns.static_str(format!("{at}the {what} does not fit into an `i64`\n").as_bytes());
+                self.with_args(cx, &args, false, |_, _, mut args| {
+                    args.push(text);
+                    Ok(Expr::Prim { op, args })
+                })
+            }
+            // Each operand is used more than once.
+            Form::Fits(op) => self.with_args(cx, &args, true, |_, _, args| Ok(fits(op, args[0].clone(), args[1].clone()))),
+        }
+    }
+}
+
+/// Whether the exact result is an `I64`, of numbers that are locals.
+fn fits(op: Arith, a: Expr, b: Expr) -> Expr {
+    let xor = |a: &Expr, b: &Expr| prim(PrimOp::Xor, vec![a.clone(), b.clone()]);
+    let both = |x, y| prim(PrimOp::Le, vec![int(0), prim(PrimOp::And, vec![x, y])]);
+    match op {
+        // An operand has the sign of the sum.
+        Arith::Add => {
+            let sum = rt::add(a.clone(), b.clone());
+            both(xor(&a, &sum), xor(&b, &sum))
+        }
+        // The first has the sign of the second, or of the difference.
+        Arith::Sub => both(xor(&a, &b), xor(&a, &rt::sub(a.clone(), b.clone()))),
+        // The high half of the product is nothing but the sign of the low one. `MulHigh` takes numbers without sign: each
+        // that is negative counts as 2^64 more, which is the other one too much in the high half.
+        Arith::Mul => {
+            let sign = |x: &Expr| prim(PrimOp::ShrS, vec![x.clone(), int(63)]);
+            let more = |x: &Expr, y: &Expr| prim(PrimOp::And, vec![sign(x), y.clone()]);
+            let high = prim(PrimOp::MulHigh, vec![a.clone(), b.clone()]);
+            let high = rt::sub(rt::sub(high, more(&a, &b)), more(&b, &a));
+            prim(PrimOp::Eq, vec![high, sign(&rt::mul(a, b))])
+        }
+    }
+}

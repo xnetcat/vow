@@ -21,7 +21,7 @@ proc word(ref words: Str, n: i64) -> Str {
   }
 }
 
-fn random(seed: i64) -> i64 { (seed * 6364136223846793005) + 1442695040888963407 }
+fn random(seed: i64) -> i64 { (seed *% 6364136223846793005) +% 1442695040888963407 }
 
 fn below(seed: i64, n: i64) -> i64 { i64.shr_u(i64.shr_u(seed, 33) * n, 31) }
 

@@ -7,7 +7,7 @@
  * SPDX-License-Identifier: 0BSD
  */
 
-import { systemCalls } from "./vow.js";
+import { aborted, systemCalls } from "./vow.js";
 
 {
   const [OVER, THREADS, LOCK, HEAD, TAIL, TOLD, CLOSED, LENGTH] = [0, 1, 2, 3, 4, 5, 6, 7], GROW_LOCK = 16, WHY = 64, RING = 1 << 16, FIRST = WHY + (1 << 14);
@@ -174,7 +174,7 @@ import { systemCalls } from "./vow.js";
         },
         print_i64: (v) => print(1, new TextEncoder().encode(`${v}\n`)),
         print_bytes: (addr, len) => print(1, bytesAt(addr >>> 0, len >>> 0)),
-        abort: (code) => { throw new End({ abort: String(code) }); },
+        abort: (given) => { throw new End({ abort: aborted(given, bytesAt) }); },
         sys: (number, ...operands) => {
           const own = HERE.has(number), done = own ? 0 : ask("sys", [number, ...operands]);
           const result = own ? here(number, ...operands) : done === 1 ? word()

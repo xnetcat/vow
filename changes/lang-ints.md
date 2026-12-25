@@ -1,0 +1,18 @@
+### The language and its checkers
+
+- `a + b`, `a - b`, `a * b` and `-a` no longer wrap around. Where the compiler proves that the result is an `i64`, nothing changes. Where it does not,
+  the program tests the result and ends with status 134 and the place: ``main.vow:3:11: the sum does not fit into an `i64` ``. One that never fits is the error
+  `E1150`.
+- `overflow prove` in `vow.pkg` accepts only results that are proved to fit, `overflow trap` is what holds without the line, and `overflow wrap` is what was
+  before. The line holds for the files of its own package. **A program that wants its sums to wrap around needs `+%`, `-%`, `*%` or this line.**
+- `a +% b`, `a -% b` and `a *% b` wrap around in every package.
+- `i64.add_fits(a, b)`, `i64.sub_fits` and `i64.mul_fits` tell whether the exact result is an `i64`, and `auto` knows what they mean.
+  `i64.add_or_stop(a, b)` and so on end the program under every setting.
+
+### The compiler and the tools
+
+- `vow.js`: the message of a `VowAbort` says which sum of which line did not fit.
+
+### The standard library
+
+- `option.try_add`, `option.try_sub` and `option.try_mul` give an `Option`, `std.sat_add`, `std.sat_sub` and `std.sat_mul` the nearest number that fits.

@@ -44,6 +44,14 @@
 //! - `FFromI64` rounds to the nearest, ties to even. `FToI64` truncates toward zero, gives
 //!   the nearest `I64` when the value is outside its range, and 0 for NaN.
 //!
+//! # Sums that do not fit
+//!
+//! `AddOrStop(a, b, text)` is `Add(a, b)` if the exact sum is an `I64`; `SubOrStop` and `MulOrStop` are alike. If it is
+//! not, the program ends as `Abort(134)` does, after what `text` says went to standard error. `text` is an `Int`, not negative and
+//! below 2^31, the address of a message: the eight bytes there are its length, and it starts 16 bytes after them. It is
+//! there when the program starts (`Program::data`), and nothing changes it. In WebAssembly the host gets
+//! `abort(134 + 256 * text)` and reads the message from the memory; the interpreter ends with the same number.
+//!
 //! # Vectors
 //!
 //! `Simd` works on 16 or 32 bytes at once. `simd.rs` says what each operation means in terms of the numbers in
@@ -149,7 +157,7 @@
 //! it as `memory`, so no export may have that name. The builtin host
 //! functions are imported from module `vow` only when the program uses them:
 //! `print_i64 (i64)`, `print_bytes (i32 addr, i32 len)`, whose arguments the host reads as
-//! unsigned, `abort (i64)`, and `sys (number, a0, .., a5) -> result`, all `i64`, for every
+//! unsigned, `abort (i64)`, whose low eight bits are the status and whose others the address of a message or 0, and `sys (number, a0, .., a5) -> result`, all `i64`, for every
 //! `Sys` operation; addresses are offsets into the exported memory. A `Secret(k)` is the immutable global
 //! `vow.secret0`, .., of type `i64`: the host gives each a random value of 64 bits for each instance.
 //! - `vow_backend::validate` enforces these invariants and the size limits in
@@ -374,6 +382,11 @@ pub enum PrimOp {
     StoreWord,
     /// `(I64) -> I64`: how many zeros are below the lowest bit that is set; 64 for 0
     Ctz,
+    /// `(I64, I64, text: I64) -> I64`: as `Add`, `Sub` and `Mul` if the exact result is an `I64`. If it is not, the
+    /// program ends and says why; see "Sums that do not fit" above.
+    AddOrStop,
+    SubOrStop,
+    MulOrStop,
     /// An operation on vectors, with the types of [`Simd::signature`]. See the documentation of
     /// `simd.rs`.
     Simd(Simd),

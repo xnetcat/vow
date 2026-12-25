@@ -110,6 +110,14 @@ pub(crate) fn middle(
     }
     thin::thin(&mut funs, &roots, &effects);
     range::calls::find(&mut funs, &roots, &order);
+    for (f, i) in funs.iter_mut().zip(0..) {
+        let Some(f) = f else { continue };
+        if range::drop_checks(f) {
+            mopt::check(f, "drop_checks");
+            mopt::simplify(f, &effects);
+            effects[i] = mopt::summarize(f, &effects);
+        }
+    }
     Ok(Module { funs, order: order.into_iter().filter(|i| reached[*i]).collect(), effects })
 }
 

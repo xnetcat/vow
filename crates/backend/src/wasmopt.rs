@@ -1058,6 +1058,8 @@ impl Select<'_> {
             | Inst::BinMem { .. }
             | Inst::Update { .. }
             | Inst::Check { .. }
+            | Inst::Fits { .. }
+            | Inst::Exact { .. }
             | Inst::FBinMem { .. } => {
                 unreachable!("not made for Wasm")
             }

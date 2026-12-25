@@ -19,7 +19,7 @@ pub mod web;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use vow_core::{Decl, Diag, Link, Span};
+use vow_core::{Decl, Diag, Link, Overflow, Span};
 use vow_kernel::Env;
 use vow_syntax::{derived_note, parse_file, parse_file_expanding, Derived, Globals, ParseOptions};
 
@@ -32,6 +32,73 @@ pub const STD_PATH: &str = "<std>/std.vow";
 /// The standard library in load order, as `(path, text)`. It is parsed with `builtin`
 /// declarations allowed and checked before every program.
 pub const STD_FILES: &[(&str, &str)] = &[(STD_BUILTINS_PATH, STD_BUILTINS_SOURCE), (STD_PATH, STD_SOURCE)];
+/// The library's files with sums that are tested when the program runs, since the checker has not shown that they fit
+/// (docs/LANGUAGE.md 5.12). In all others `+`, `-` and `*` are proved, and one that is not is an error.
+const TESTED: &[&str] = &[
+    "args.vow",
+    "bigint.vow",
+    "calendar.vow",
+    "crypto/der.vow",
+    "crypto/pem.vow",
+    "crypto/x509.vow",
+    "csv.vow",
+    "decimal.vow",
+    "deque.vow",
+    "diff.vow",
+    "encoding.vow",
+    "env.vow",
+    "fake.vow",
+    "float.vow",
+    "fs.vow",
+    "gen.vow",
+    "gzip.vow",
+    "html.vow",
+    "http.vow",
+    "io.vow",
+    "json.vow",
+    "list.vow",
+    "log.vow",
+    "math.vow",
+    "md.vow",
+    "mdtables.vow",
+    "model.vow",
+    "net.vow",
+    "ordmap.vow",
+    "path.vow",
+    "regex.vow",
+    "search.vow",
+    "semver.vow",
+    "site.vow",
+    "sort.vow",
+    "table.vow",
+    "task.vow",
+    "text.vow",
+    "time.vow",
+    "tls.vow",
+    "toml.vow",
+    "ui.vow",
+    "ui/chart.vow",
+    "ui/dom.vow",
+    "ui/draw.vow",
+    "ui/kit.vow",
+    "ui/look.vow",
+    "ui/motion.vow",
+    "ui/stage.vow",
+    "ui/valid.vow",
+    "url.vow",
+    "uuid.vow",
+];
+
+/// What `+`, `-` and `*` do in the library's file `path` when a result may not be an `i64`.
+pub fn library_overflow(path: &str) -> Overflow {
+    let name = path.strip_prefix("<std>/").unwrap_or(path);
+    if TESTED.contains(&name) {
+        Overflow::Trap
+    } else {
+        Overflow::Prove
+    }
+}
+
 /// The modules of the standard library that a program gets only when it imports them, as
 /// `import "std/NAME.vow";`: the file's name in `std/` and its text. A module `NAME.vow`
 /// declares only names `NAME.*` (or `NAME`), may contain `builtin` declarations, and
@@ -285,6 +352,18 @@ pub struct PackageAssumptions {
 }
 
 impl Checked {
+    /// `main.vow:12:9`, for a program to say where it ended itself. Without the way to the file, so that the
+    /// executable does not depend on where it was built.
+    pub(crate) fn place(&self, at: Span) -> String {
+        let Some(source) = self.sources.get(at.file as usize) else { return String::from("vow") };
+        let pos = render::position(&source.text, at.start as usize);
+        let name = match source.path.strip_prefix("<std>/") {
+            Some(module) => format!("std/{module}"),
+            None => source.path.rsplit(['/', '\\']).next().unwrap_or_default().to_string(),
+        };
+        format!("{name}:{}:{}", pos.line, pos.col)
+    }
+
     pub fn ok(&self) -> bool {
         self.diags.is_empty()
     }
@@ -343,8 +422,9 @@ fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
     let mut decls: Vec<(bool, Decl)> = Vec::new();
     let mut packages: BTreeMap<String, PackageAssumptions> = BTreeMap::new();
     if diags.is_empty() {
-        for (i, (_, text)) in STD_FILES.iter().enumerate() {
+        for (i, (path, text)) in STD_FILES.iter().enumerate() {
             let options = ParseOptions { allow_builtin: true, visible: None };
+            globals.set_overflow(i as u32, library_overflow(path));
             match parse_file(&mut globals, i as u32, text, &options) {
                 Ok(ds) => decls.extend(ds.into_iter().map(|d| (false, d))),
                 Err(ds) => diags.extend(ds),
@@ -359,6 +439,7 @@ fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
             let Some(f) = loaded.file(file) else { continue };
             let visible: HashSet<u32> = (0..STD_FILES.len() as u32).chain(loaded.transitive_imports(file)).collect();
             let options = ParseOptions { allow_builtin: f.library, visible: Some(&visible) };
+            globals.set_overflow(file, f.overflow());
             match parse_file_expanding(&mut globals, file, &f.text, &options) {
                 Ok((ds, texts)) => {
                     derived.extend(texts);
@@ -627,7 +708,7 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
     if target == Target::Wasm {
         return build_wasm(checked, options);
     }
-    let program = vow_lower::lower_for(checked.checker.env(), target.backend())?;
+    let program = vow_lower::lower_for(vow_lower::Input::new(checked.checker.env(), &|at| checked.place(at)), target.backend())?;
     emit(checked, &program, target, options)
 }
 
@@ -637,7 +718,7 @@ pub fn build_wasm(checked: &Checked, options: &vow_backend::Options) -> Result<V
         return Err(checked.diags.clone());
     }
     let env = checked.checker.env();
-    let program = vow_lower::lower_wasm(env, options.threads)?;
+    let program = vow_lower::lower_wasm(vow_lower::Input::new(checked.checker.env(), &|at| checked.place(at)), options.threads)?;
     let mut bytes = emit(checked, &program, Target::Wasm, options)?;
     web::describe_exports(&mut bytes, &vow_lower::interface(env));
     Ok(bytes)
@@ -656,7 +737,12 @@ pub fn build_test(
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let program = vow_lower::lower_test(checked.checker.env(), name, i64::from(pass), i64::from(fail))?;
+    let program = vow_lower::lower_test(
+        vow_lower::Input::new(checked.checker.env(), &|at| checked.place(at)),
+        name,
+        i64::from(pass),
+        i64::from(fail),
+    )?;
     emit(checked, &program, target, options)
 }
 

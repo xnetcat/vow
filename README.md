@@ -55,7 +55,8 @@ window.vow:4:44: error[E2035]: the arithmetic solver could not prove `lo`, argum
   = `from + i` does not fit into an `i64` then: it wraps around to -9223372036854775808
 ```
 
-For a huge `len` the sum `from + len` wraps around to a negative number and passes the test, and the loop would read outside of the array. With
+For a huge `len` the sum `from + len` does not fit into an `i64`. As a number that wraps around it is negative and passes the test, and a proof does not
+rely on the test that ends such a program. With
 `len <= n - from` instead, the program checks, and `vow run window.vow` prints `30` and `-1`. The loop in the executable has no bounds checks.
 
 ## What it can do
@@ -77,7 +78,7 @@ The [cookbook](docs/COOKBOOK.md) has 30 short programs to copy.
 
 ## Limits
 
-- Arithmetic on `i64` wraps around. An overflow that only makes a number wrong is accepted, unless you state a bound for it.
+- A sum that does not fit into an `i64` ends the program where nothing proves that it fits. With `overflow prove` in `vow.pkg` it does not compile.
 - A loop may run for ever, and threads may wait for each other for ever.
 - There is one integer type, `i64`, and there are no traits, methods or exceptions.
 - Native programs cannot call C libraries. WebAssembly has no sockets. There is no Windows and no package registry.
@@ -101,7 +102,7 @@ CPU cycles of seventeen programs that print the same bytes in each language, as 
 | ARM64 (Apple M4) | 0.71 | 1.06 | 1 | 0.40 | 0.44 | 0.42 |
 
 Vow is slower than C where a program is mostly hash maps (1.6 times the cycles), and a small change of a page made with `std/ui.vow` takes five to ten times
-as long as hand-written DOM code. [Results](bench/RESULTS.md) has each program and what it loses. Of [14 common mistakes](bench/safety/README.md), 11 do not compile.
+as long as hand-written DOM code. [Results](bench/RESULTS.md) has each program and what it loses. Of [14 common mistakes](bench/safety/README.md), 11 do not compile and 2 end the program.
 
 ## Where to read on
 

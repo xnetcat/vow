@@ -207,3 +207,79 @@ fn zeros_below_the_lowest_bit_are_what_both_compute() {
         }
     });
 }
+
+/// Whether a sum, a difference and a product fit is computed on literals, in each checker in its own way; `*_exact` wants that
+/// as a proof and `*_or_stop` does not, and both are the operation that wraps around.
+#[test]
+fn what_fits_is_what_both_compute() {
+    use kc::{ap, auto, bin, eq, func, gp, int, p, refl, x};
+    const ENDS: [i64; 11] = [i64::MIN, i64::MIN + 1, -(1 << 32), -3037000500, -1, 0, 1, 3037000499, 1 << 31, i64::MAX - 1, i64::MAX];
+    let ops: [(&str, fn(i64, i64) -> Option<i64>, fn(i64, i64) -> i64); 3] = [
+        ("add", i64::checked_add, i64::wrapping_add),
+        ("sub", i64::checked_sub, i64::wrapping_sub),
+        ("mul", i64::checked_mul, i64::wrapping_mul),
+    ];
+    vow_kernel::with_big_stack(move || {
+        let mut env = vow_kernel::Env::new();
+        let mut rc = Rechecker::new();
+        let truth = |b: bool| x(if b { "Bool.true" } else { "Bool.false" });
+        let mut number = 0;
+        // The kernel's own result goes to the second checker, and so does what the kernel refuses.
+        let mut both = |d: &dyn Fn(&str) -> vow_core::Decl, right: bool, what: &str| {
+            number += 1;
+            let d = d(&format!("f{number}"));
+            match env.check_decl(&d) {
+                Ok(e) => {
+                    assert!(right, "the kernel accepts {what}");
+                    rc.add(&e).unwrap_or_else(|e| panic!("rechecker: {what}: {e:?}"));
+                }
+                Err(e) => {
+                    assert!(!right, "kernel: {what}: {e:?}");
+                    assert!(rc.add(&d).is_err(), "the second checker accepts {what}");
+                }
+            }
+        };
+        let yes = || refl(x("Bool"), truth(true));
+        for (op, checked, wrapping) in ops {
+            let name = |k: &str| format!("i64.{op}{k}");
+            for a in ENDS {
+                for b in ENDS {
+                    let fits = checked(a, b).is_some();
+                    let what = |k: &str| format!("{op}{k}({a}, {b})");
+                    for r in [true, false] {
+                        let is = bin(&name("_fits"), int(a), int(b));
+                        both(
+                            &|n| func(n, vec![], eq(x("Bool"), is.clone(), truth(r)), refl(x("Bool"), truth(r))),
+                            r == fits,
+                            &what("_fits"),
+                        );
+                    }
+                    let v = wrapping(a, b);
+                    let is = |l: &kc::N, v: i64, n: &str| func(n, vec![], eq(x("i64"), l.clone(), int(v)), refl(x("i64"), int(v)));
+                    let exact = ap(x(&name("_exact")), vec![int(a), int(b), yes()]);
+                    both(&|n| is(&exact, v, n), fits, &what("_exact"));
+                    let stops = bin(&name("_or_stop"), int(a), int(b));
+                    both(&|n| is(&stops, v, n), true, &what("_or_stop"));
+                    both(&|n| is(&stops, v ^ 1, n), false, "another number");
+                }
+            }
+            // Of unknown numbers: only with a proof, and only with one of the same operation on the same numbers in this order.
+            let ps = || vec![p("a", x("i64")), p("b", x("i64"))];
+            let sum = |proof| ap(x(&name("_exact")), vec![x("a"), x("b"), proof]);
+            let fits = |k: &str, a: &str, b: &str| eq(x("Bool"), bin(k, x(a), x(b)), truth(true));
+            let given = |h| [ps(), vec![gp("h", h)]].concat();
+            both(&|n| func(n, ps(), x("i64"), sum(yes())), false, "a proof by computing");
+            both(&|n| func(n, ps(), x("i64"), sum(auto())), false, "`auto` without a bound");
+            both(&|n| func(n, given(fits(&name("_fits"), "a", "b")), x("i64"), sum(x("h"))), true, "the proof given");
+            both(&|n| func(n, given(fits(&name("_fits"), "a", "a")), x("i64"), sum(x("h"))), false, "the proof of another");
+            let next = if op == "add" { "i64.mul_fits" } else { "i64.add_fits" };
+            both(&|n| func(n, given(fits(next, "a", "b")), x("i64"), sum(x("h"))), false, "the proof of another operation");
+            let refused = eq(x("Bool"), bin(&name("_fits"), x("a"), x("b")), truth(false));
+            both(&|n| func(n, given(refused.clone()), x("i64"), sum(auto())), false, "a proof of the opposite");
+            // `a - b` does not fit where `b - a` does for one pair of numbers.
+            both(&|n| func(n, given(fits(&name("_fits"), "b", "a")), x("i64"), sum(auto())), op != "sub", "the other order");
+            // Without its proof it is a function that still wants one.
+            both(&|n| func(n, ps(), x("i64"), bin(&name("_exact"), x("a"), x("b"))), false, "no proof");
+        }
+    });
+}

@@ -360,7 +360,24 @@ impl Core {
             (I64_LE, Prim::Le, bin(BOOL)),
             (I64_CTZ, Prim::TrailingZeros, pi(Mult::Many, i64t(), i64t())),
         ];
-        for (name, op, ty) in prims {
+        // `i64.add_exact(a, b, fits)` has the proof `fits : i64.add_fits(a, b) = true`.
+        let with_proof = |fits: &str| {
+            let fits = apps(global(fits), &[var(1), var(0)]);
+            let fits = mk(Term::Eq { ty: global(BOOL), lhs: fits, rhs: global(BOOL_TRUE), span: Span::NONE });
+            pi(Mult::Many, i64t(), pi(Mult::Many, i64t(), pi(Mult::Ghost, fits, i64t())))
+        };
+        let overflowing = [
+            (I64_ADD_FITS, Prim::SumFits, bin(BOOL)),
+            (I64_SUB_FITS, Prim::DifferenceFits, bin(BOOL)),
+            (I64_MUL_FITS, Prim::ProductFits, bin(BOOL)),
+            (I64_ADD_EXACT, Prim::Same { of: I64_ADD, proof: true }, with_proof(I64_ADD_FITS)),
+            (I64_SUB_EXACT, Prim::Same { of: I64_SUB, proof: true }, with_proof(I64_SUB_FITS)),
+            (I64_MUL_EXACT, Prim::Same { of: I64_MUL, proof: true }, with_proof(I64_MUL_FITS)),
+            (I64_ADD_OR_STOP, Prim::Same { of: I64_ADD, proof: false }, bin(I64)),
+            (I64_SUB_OR_STOP, Prim::Same { of: I64_SUB, proof: false }, bin(I64)),
+            (I64_MUL_OR_STOP, Prim::Same { of: I64_MUL, proof: false }, bin(I64)),
+        ];
+        for (name, op, ty) in prims.into_iter().chain(overflowing) {
             rc.globals.insert(name.into(), Global { ty, kind: Kind::Prim(op) });
         }
         let print = pi(Mult::Many, i64t(), global(UNIT));
