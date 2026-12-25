@@ -1,0 +1,119 @@
+// `std/matrix.vow`: small cases worked out by hand. `ci/data_test.py matrix` compares it with fractions in Python.
+import "std/matrix.vow";
+
+proc is(s: Str, ref want: Str) -> Bool {
+  let same = Str.eq(s, want);
+  if !same { print_line(s) }
+  Str.drop(s);
+  same
+}
+
+proc shown(h: i64, w: i64, a: matrix.Matrix(h, w)) -> Str {
+  let s = matrix.text(a);
+  matrix.free(a);
+  s
+}
+
+proc perhaps(h: i64, w: i64, a: option.Owned(matrix.Matrix(h, w))) -> Str {
+  match a {
+    none => "none",
+    some(a) => shown(a),
+  }
+}
+
+fn counted(h: i64, w: i64) -> matrix.Matrix(h, w) where 0 <= h && h <= 1000 && 0 <= w && w <= 1000 {
+  matrix.of(h, w, fn(r, c) => f64.from_i64(r * w + c + 1))
+}
+
+proc test.products_and_sums() -> Bool {
+  let a = counted(2, 3);
+  let t = matrix.transpose(a);
+  let p = matrix.mul(a, t);
+  let twice = matrix.add(a, a);
+  let none_left = matrix.sub(a, a);
+  let good = is(matrix.text(a), "1.0 2.0 3.0\n4.0 5.0 6.0\n")
+    && is(matrix.text(t), "1.0 4.0\n2.0 5.0\n3.0 6.0\n")
+    && is(matrix.text(p), "14.0 32.0\n32.0 77.0\n")
+    && is(matrix.text(twice), "2.0 4.0 6.0\n8.0 10.0 12.0\n") && matrix.norm(none_left) ==. 0.0
+    && matrix.dot(a, a) ==. 91.0 && matrix.at(a, 1, 2) ==. 6.0;
+  matrix.free(a);
+  matrix.free(t);
+  matrix.free(p);
+  matrix.free(twice);
+  matrix.free(none_left);
+  good
+}
+
+proc test.changed_in_place() -> Bool {
+  let a = matrix.scale(matrix.set(matrix.identity(2), 0, 1, 3.0), 2.0);
+  let b = matrix.clone(a);
+  let doubled = is(shown(a), "2.0 6.0\n0.0 2.0\n");
+  let more = is(shown(matrix.map(b, fn(x) => x +. 1.0)), "3.0 7.0\n1.0 3.0\n");
+  doubled && more
+}
+
+proc test.without_rows_or_columns() -> Bool {
+  let a = matrix.new(0, 3, 1.0);
+  let b = matrix.transpose(a);
+  let p = matrix.mul(b, a);
+  let e = matrix.new(0, 0, 1.0);
+  let good = is(matrix.text(p), "0.0 0.0 0.0\n0.0 0.0 0.0\n0.0 0.0 0.0\n") && matrix.det(e) ==. 1.0;
+  matrix.free(a);
+  matrix.free(b);
+  matrix.free(p);
+  matrix.free(e);
+  good
+}
+
+// The first pivot is 0, so rows have to change places.
+proc test.equations() -> Bool {
+  let a = matrix.of(
+    2, 2,
+    fn(r, c) => if r == 0 { if c == 0 { 0.0 } else { 2.0 } } else if c == 0 { 4.0 } else { 1.0 }
+  );
+  let b = matrix.of(2, 1, fn(r, c) => if r == 0 { 6.0 } else { 7.0 });
+  let good = is(perhaps(matrix.solve(a, b)), "1.0\n3.0\n")
+    && is(perhaps(matrix.inverse(a)), "-0.125 0.25\n0.5 0.0\n") && matrix.det(a) ==. -8.0;
+  matrix.free(a);
+  matrix.free(b);
+  good
+}
+
+proc test.no_single_answer() -> Bool {
+  let a = matrix.new(2, 2, 1.0);
+  let b = matrix.new(2, 1, 1.0);
+  let good = is(perhaps(matrix.inverse(a)), "none") && is(perhaps(matrix.solve(a, b)), "none")
+    && is(perhaps(matrix.fit(a, b)), "none") && matrix.det(a) ==. 0.0;
+  matrix.free(a);
+  matrix.free(b);
+  good
+}
+
+fn near(x: f64, y: f64) -> Bool { f64.abs(x -. y) <. 1.0e-12 }
+
+// The line through (0, 1), (1, 3), (2, 4), (3, 4): 1.5 + x.
+proc test.nearest() -> Bool {
+  let a = matrix.of(4, 2, fn(r, c) => if c == 0 { 1.0 } else { f64.from_i64(r) });
+  let b = matrix.of(4, 1, fn(r, c) => if r == 0 { 1.0 } else if r == 1 { 3.0 } else { 4.0 });
+  let good = match matrix.fit(a, b) {
+    none => false,
+    some(x) => {
+      let good = near(matrix.at(x, 0, 0), 1.5) && near(matrix.at(x, 1, 0), 1.0);
+      matrix.free(x);
+      good
+    },
+  };
+  matrix.free(a);
+  matrix.free(b);
+  good
+}
+
+proc test.eigenvalues() -> Bool {
+  let a = matrix.of(2, 2, fn(r, c) => if r == c { 2.0 } else { 1.0 });
+  let e = matrix.eigen(a);
+  let good = near(matrix.at(e.values, 0, 0), 3.0) || near(matrix.at(e.values, 0, 0), 1.0);
+  let good = good && near(matrix.at(e.values, 0, 0) +. matrix.at(e.values, 1, 0), 4.0);
+  matrix.free_eigen(e);
+  matrix.free(a);
+  good
+}

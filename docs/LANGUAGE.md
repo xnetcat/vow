@@ -538,7 +538,8 @@ may contain `builtin` declarations; its axioms count as library laws.
 
 The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,
 `ordmap`, `encoding`, `url`, `regex`, `search`, `csv`, `gzip`, `bigint`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
-([`LIBRARY.md`](LIBRARY.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
+([`LIBRARY.md`](LIBRARY.md)), `zone`, `dates`, `cron`, `unicode`, `yaml`, `pack`, `msgpack`, `cbor`, `protobuf`, `xml`, `jwt`, `rational`, `matrix`, `stats`, `fft`, `graph`, `lru`, `trie`, `bloom`, `fuzzy`, `rrule`, `grammar`, `jsonrpc`
+([`DATA.md`](DATA.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
 ([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
 ([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), and those in the directory `ui` ([`UI.md`](UI.md)).
 
@@ -2671,6 +2672,9 @@ fn std.le_min(c: i64, a: i64, b: i64, ghost ha: Eq(Bool, c <= a, true), ghost hb
 fn std.le_max_left(a: i64, b: i64) -> Eq(Bool, a <= std.max(a, b), true)  // `a <= max(a, b)`
 fn std.le_max_right(a: i64, b: i64) -> Eq(Bool, b <= std.max(a, b), true)  // `b <= max(a, b)`
 fn std.abs_nonneg(a: i64, ghost h: Eq(Bool, a == -9223372036854775808, false)) -> Eq(Bool, 0 <= std.abs(a), true)  // not negative, but for `MIN`
+fn std.push_first(s: Str, t: i64, left: i64) -> Str decreases left  // a part of `std.push_i64`: the first `left` of nine digits, `t` being the number divided by 10^8 with 57 bits after the point
+fn std.push_short(s: Str, v: i64) -> Str  // a part of `std.push_i64`: appends `v`, above 0 and below 10^9
+fn std.push_above(s: Str, v: i64) -> Str  // a part of `std.push_i64`: appends `v`, above 0
 fn std.push_i64(s: Str, n: i64) -> Str  // appends the decimal text of `n`
 fn std.push_newline(s: Str) -> Str  // appends a newline
 proc std.print(s: Str) -> Unit  // prints `s` and frees it
