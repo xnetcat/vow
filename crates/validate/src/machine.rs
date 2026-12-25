@@ -152,6 +152,17 @@ impl Step {
         *self = Step { writes, ..Step::default() };
     }
 
+    /// The register that has a constant now if this makes one, alone or by adding to `last`, the one before. Jumps that go
+    /// far on ARM64 make their address so.
+    pub(crate) fn constant(&self, last: Option<(Reg, u64)>) -> Option<(Reg, u64)> {
+        let [Write { to: Slot::Reg(r, 0), from, .. }] = &self.writes[..] else { return None };
+        match (from, last) {
+            (Item::Const(k), _) => Some((*r, *k)),
+            (Item::Sum(x, more), Some((y, k))) if r == x && *x == y => Some((y, k.wrapping_add_signed(*more))),
+            _ => None,
+        }
+    }
+
     /// The same if what is added to the address in memory is `k`.
     fn with_added(&self, k: i64) -> Step {
         let exact = |s| match s {
@@ -326,7 +337,7 @@ impl Around<'_> {
 
 /// The words of the stack of which something is known, in the order of their addresses, which are relative to the
 /// stack pointer at the start of the function.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Stack(Vec<(i64, Token)>);
 
 impl Stack {
@@ -360,7 +371,7 @@ impl Stack {
 }
 
 /// What the registers and the stack hold.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct State {
     pub(crate) regs: Vec<Token>,
     pub(crate) stack: Stack,
@@ -385,6 +396,20 @@ pub(crate) enum Where {
 impl State {
     pub(crate) fn new() -> State {
         State { regs: vec![0; REGS * LANES], stack: Stack::default(), sp: 0, flags: Vec::new() }
+    }
+
+    /// Two ways meet here: only what both have is known. False if their stack pointers differ.
+    pub(crate) fn meet(&mut self, other: &State) -> bool {
+        for (a, b) in self.regs.iter_mut().zip(&other.regs) {
+            if a != b {
+                *a = 0;
+            }
+        }
+        self.stack.0.retain(|(at, t)| other.stack.get(*at) == Some(*t));
+        if self.flags != other.flags {
+            self.flags.clear();
+        }
+        self.sp == other.sp
     }
 
     pub(crate) fn reg(&self, r: Reg, lane: u8) -> Token {

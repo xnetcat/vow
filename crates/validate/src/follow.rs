@@ -7,7 +7,7 @@
 
 use crate::machine::{Address, Around, Flags, Flow, Item, Kept, Kind, Slot, SpChange, State, Step, Token, Tokens, Write, LANES, REGS, SP};
 use crate::{arm64, x86, Arch, Arg, Compiled, Does, Edge, End, Fault, Image, Place, Point, Reg, Report, Value};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A word of a register, from [`FIRST`] on by its number, or of the stack, by its address.
 type Cell = i64;
@@ -884,13 +884,7 @@ impl<'a> Follower<'a> {
             }
             let next = self.decode(at)?;
             all |= self.written();
-            let now = match (&self.step.writes[..], last) {
-                ([Write { to: Slot::Reg(r, 0), from: Item::Const(k), .. }], _) => Some((*r, *k)),
-                ([Write { to: Slot::Reg(r, 0), from: Item::Sum(x, more), .. }], Some((y, k))) if r == x && *x == y => {
-                    Some((y, k.wrapping_add_signed(*more)))
-                }
-                _ => None,
-            };
+            let now = self.step.constant(last);
             match self.step.flow {
                 Flow::Next => work.push((next, now)),
                 Flow::Jump(to) => work.push((to, None)),
@@ -1093,9 +1087,9 @@ impl<'a> Follower<'a> {
         }
         let edges: Vec<&Edge> = end.edges().collect();
         let mut taken = vec![false; edges.len()];
-        // The code of the end only goes forward. What has jumped ahead has not seen the instructions in between, so
-        // it must be the end of the code.
-        let mut ahead: BTreeSet<u64> = BTreeSet::new();
+        // The code of the end only goes forward. What has jumped ahead has not seen the instructions in between: this is
+        // what it knew when it jumped.
+        let mut ahead: BTreeMap<u64, State> = BTreeMap::new();
         let mut table = None;
         let mut at = p.from;
         let mut falls = true;
@@ -1108,9 +1102,7 @@ impl<'a> Follower<'a> {
             if let End::Branch { args, .. } = end { args.first().copied().zip(args.get(1).copied()).map(|(a, b)| [a, b]) } else { None };
         self.ranges = p.args.iter().filter_map(|a| if let Place::Stack(at) = a { Some((*at, at + 8)) } else { None }).collect();
         while at < p.to {
-            if ahead.remove(&at) {
-                falls = true;
-            }
+            self.land(ahead.remove(&at), &mut falls)?;
             let next = self.decode(at)?;
             if tests {
                 self.reads(may)?;
@@ -1126,9 +1118,15 @@ impl<'a> Follower<'a> {
                 let flow = self.known(self.step.flow);
                 match flow {
                     Flow::Next => self.run(at)?,
-                    Flow::Branch(to) if at < to && to < p.to => {
-                        ahead.insert(to);
-                    }
+                    // Up to the end of the code, behind which there may be something that fills the room in front of a loop.
+                    Flow::Branch(to) if at < to && to <= p.to => match ahead.get_mut(&to) {
+                        Some(other) => {
+                            if !other.meet(&self.state) {
+                                return Err("two ways meet with different stacks".into());
+                            }
+                        }
+                        None => _ = ahead.insert(to, self.state.clone()),
+                    },
                     Flow::Branch(to) => self.goes(to, &edges, &mut taken)?,
                     Flow::Jump(to) => {
                         falls = false;
@@ -1154,6 +1152,7 @@ impl<'a> Follower<'a> {
             }
             at = next;
         }
+        self.land(ahead.remove(&at), &mut falls)?;
         if at != p.to || !ahead.is_empty() {
             return Err("an instruction begins within another one".into());
         }
@@ -1183,6 +1182,19 @@ impl<'a> Follower<'a> {
         if !finished || !known && taken.contains(&false) {
             return Err("the code does not go to every block that follows".into());
         }
+        Ok(())
+    }
+
+    /// At a place in the code of an end to which `ahead` has jumped, if anything has. `falls`: the instruction before it
+    /// goes on here too.
+    fn land(&mut self, ahead: Option<State>, falls: &mut bool) -> Result<(), String> {
+        let Some(ahead) = ahead else { return Ok(()) };
+        if !*falls {
+            self.state = ahead;
+        } else if !self.state.meet(&ahead) {
+            return Err("two ways meet with different stacks".into());
+        }
+        *falls = true;
         Ok(())
     }
 

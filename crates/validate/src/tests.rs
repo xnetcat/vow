@@ -360,3 +360,50 @@ fn an_operand_is_not_read_after_something_else_is_there() {
     alone("48 ff c7 49 89 f8", RDI, 8).unwrap();
     fails(alone("31 ff 49 89 f8", RDI, 8), "it reads rdi as an operand");
 }
+
+/// `f(x) = if x == 0 { x } else { x }` on ARM64, with the branch that reaches far: `cbnz` over a jump by x16 to the
+/// second block, `more` in between, and then what fills the room in front of the first block.
+fn far(more: &str, target: u8, fill: &str) -> Result<Report, Fault> {
+    // cbnz x0, .+20; <more>; adrp x16, .; add x16, x16, #target; br x16; <fill>; first: ret; second: ret
+    let bytes = hex(&format!("a0 00 00 b5 {more} 10 00 00 90 10 {:02x} 00 91 00 02 1f d6 {fill} c0 03 5f d6 c0 03 5f d6", 2 | target << 2));
+    let [first, second] = [24, 28].map(|k| ORIGIN + k);
+    let edge = |to| Edge { to, args: vec![] };
+    let end = End::Branch { args: vec![Arg::Value(0), Arg::Const(0)], edges: [edge(2), edge(1)], known: false };
+    let back = || block(vec![], End::Ret(vec![Arg::Value(0)]));
+    let source = Function { name: "far".into(), words: vec![1], params: vec![0], blocks: vec![block(vec![], end), back(), back()] };
+    let point = |block, from, to, args| Point { block, first: 0, count: 1, from, to, args, results: vec![] };
+    let points = vec![
+        point(0, ORIGIN, ORIGIN + 20, vec![Place::Reg(0), Place::Const([0, 0])]),
+        point(1, first, first + 4, vec![]),
+        point(2, second, second + 4, vec![]),
+    ];
+    let blocks = vec![Some(ORIGIN), Some(first), Some(second)];
+    let f = Compiled { number: 0, start: ORIGIN, params: reg(&[0]), results: Some(reg(&[0])), blocks, points, source };
+    check(&image(Arch::Arm64, &bytes, vec![f]))
+}
+
+#[test]
+fn a_branch_over_a_far_jump_ends_in_front_of_what_fills_the_room() {
+    const NOP: &str = "1f 20 03 d5";
+    far(NOP, 28, NOP).unwrap();
+    // The far jump goes to the first block too.
+    fails(far(NOP, 24, NOP), "does not go to every block");
+    // mov x0, xzr on the way of the jump, and in front of the first block.
+    fails(far("e0 03 1f aa", 28, NOP), "x0");
+    fails(far(NOP, 28, "e0 03 1f aa"), "goes on behind the end");
+    // The far jump goes behind both.
+    fails(far(NOP, 32, NOP), "where no block begins");
+}
+
+#[test]
+fn a_routine_may_jump_far_to_an_address_that_it_makes() {
+    // adrp x16, .; <add>; br x16; mov x9, x1; ret
+    let keeps_x9 = |add: &str| {
+        let bytes = hex(&format!("10 00 00 90 {add} 00 02 1f d6 e9 03 01 aa c0 03 5f d6"));
+        crate::routine::follow(&image(Arch::Arm64, &bytes, vec![]), ORIGIN).map(|kept| kept.has(9 * crate::machine::LANES))
+    };
+    // add x16, x16, #12, and #16, which is behind the `mov`; and mov x16, x1.
+    assert_eq!(keeps_x9("10 32 00 91"), Ok(false));
+    assert_eq!(keeps_x9("10 42 00 91"), Ok(true));
+    assert!(keeps_x9("f0 03 01 aa").is_err_and(|(at, why)| at == ORIGIN + 8 && why.contains("should call nothing")));
+}
