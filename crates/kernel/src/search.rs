@@ -18,6 +18,7 @@
 //! What is found is a term, made of `Eq.elim`, `match`, calls of lemmas and `auto` for facts. It is checked by the rules for
 //! terms, here and in the second checker, so nothing in this file has to be trusted. All limits count work, not time.
 
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
@@ -35,8 +36,14 @@ use crate::term_util::{global, mk, shift, spine, tree_size, unshift, var, walk};
 use crate::unfold_name;
 use crate::value::{Budget, Head, Val, V};
 
-/// The steps that all searches of one declaration may take (`value::Budget`).
-const SEARCH_LIMIT: u64 = 6_000_000;
+/// The steps that one search may take (`value::Budget`): about twice what the longest proof in `std/` needs.
+const SEARCH_LIMIT: u64 = 1_000_000;
+/// The same when a declaration is tried again, with an induction or for the message.
+const AGAIN_LIMIT: u64 = 150_000;
+/// The steps that the searches of one declaration may take that find nothing. What finds a proof does not count.
+const FAILED_LIMIT: u64 = 1_500_000;
+/// What a search may take in any case, so that a wrong proof does not take away the right ones after it.
+const LEAST: u64 = 50_000;
 const ROUNDS: usize = 8;
 /// Uses of lemmas in one case.
 const MAX_USES: usize = 64;
@@ -62,6 +69,17 @@ pub(crate) enum By {
     Argument(usize),
     /// A number, in scope of the parameters.
     Measure(TermRef),
+}
+
+/// What the searches of one declaration did so far.
+#[derive(Default)]
+pub(crate) struct Searches {
+    /// The steps of those that found nothing.
+    failed: Cell<u64>,
+    /// The places where one found a proof.
+    found: RefCell<HashSet<Span>>,
+    /// The work for the notes on what does not check, once there was some.
+    pub notes: OnceCell<Rc<Budget>>,
 }
 
 /// The lemma that is being checked, when it may use itself.
@@ -116,49 +134,32 @@ struct Search<'s, 'g> {
     left: Option<Left>,
 }
 
-impl<'g> Checker<'g> {
-    /// A checker for terms that a search makes. The proofs of facts in them need no laws and no search of their own.
-    pub(crate) fn for_search(&self) -> Checker<'g> {
-        let mut ck = Checker::with_budget(self.ev.g, false, self.ev.budget.clone());
-        ck.in_laws = 2;
-        ck.searching = true;
-        ck
+impl Checker<'_> {
+    /// The most steps for a search at `span`.
+    pub(crate) fn work_for(&self, span: Span) -> Rc<Budget> {
+        let all = &self.ev.budget.searches;
+        let most = if self.again && !all.found.borrow().contains(&span) { AGAIN_LIMIT } else { SEARCH_LIMIT };
+        Budget::new(most.min(FAILED_LIMIT.saturating_sub(all.failed.get())).max(LEAST))
     }
 
-    /// A proof of `goal`, elaborated, that is not found by the solver and `laws` alone; or the case that is left.
-    pub(crate) fn search(&mut self, ctx: &Ctx, goal: &V, laws: &[Law], span: Span) -> Result<TermRef, Option<Box<Left>>> {
-        if self.in_laws > 0 || !matches!(**goal, Val::Eq(..) | Val::Pi(..)) {
-            return Err(None);
+    /// Counts a search at `span` that took what `work` says.
+    pub(crate) fn searched(&self, span: Span, work: &Budget, found: bool) {
+        let all = &self.ev.budget.searches;
+        if found {
+            all.found.borrow_mut().insert(span);
+        } else {
+            all.failed.set(all.failed.get() + work.used());
         }
-        let budget = self.ev.budget.searches.get_or_init(|| Budget::new(SEARCH_LIMIT)).clone();
-        self.search_within(ctx, goal, laws, span, budget)
     }
 
-    pub(crate) fn search_within(
-        &mut self,
-        ctx: &Ctx,
-        goal: &V,
-        laws: &[Law],
-        span: Span,
-        budget: Rc<Budget>,
-    ) -> Result<TermRef, Option<Box<Left>>> {
-        if budget.spent() {
-            return Err(None);
-        }
-        let mut own = Checker::with_budget(self.ev.g, false, budget.clone()).for_search();
-        own.rec = self.rec.clone();
-        own.induction = self.induction.clone();
-        let mut s = Search { ck: &own, laws, depth: ctx.depth(), span, cases: MAX_CASES, left: None };
+    /// A term that may prove `goal`, or the case that is left. `self` is for this alone. Whoever asks has to check the term.
+    pub(crate) fn propose(&self, ctx: &Ctx, goal: &V, laws: &[Law], span: Span) -> (Option<TermRef>, Option<Box<Left>>) {
+        let mut s = Search { ck: self, laws, depth: ctx.depth(), span, cases: MAX_CASES, left: None };
         let found = s.under_parameters(ctx, goal, &mut |s, ctx, goal| {
             let proof = s.prove(ctx, goal, 0)?;
             s.at_run_time(ctx, goal, proof)
         });
-        let left = s.left.take().map(Box::new);
-        let checked = found.and_then(|t| own.check(&mut ctx.clone(), &t, goal, Mode::Ghost, Pos::Other).ok());
-        match checked {
-            Some(e) if own.diags.is_empty() && !budget.spent() => Ok(e),
-            _ => Err(left),
-        }
+        (found, s.left.take().map(Box::new))
     }
 
     /// What a lemma with the parameters `ctx` and the result `goal` may be proved by induction on.
@@ -1080,4 +1081,51 @@ fn same_text(c: &Closure, pat: &TermRef, t: &TermRef, n: usize, bounds: &Bounds)
     }
     let pat = unshift(pat, u32::try_from(n).ok()?).ok()?;
     (term_bytes(&pat) == term_bytes(t)).then(|| bounds.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Env;
+    use vow_syntax::{parse_file, Globals, ParseOptions};
+
+    /// The steps that searches and messages took for the last declaration of `src`, and whether it checks.
+    fn work(src: &str) -> (u64, bool) {
+        let (mut globals, mut env) = (Globals::with_builtins(), Env::new());
+        let builtins = concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/builtins.vow");
+        let builtins = std::fs::read_to_string(builtins).expect("std/builtins.vow");
+        let mut last = false;
+        for (file, text) in [&*builtins, src].into_iter().enumerate() {
+            let options = ParseOptions { allow_builtin: file == 0, visible: None };
+            for d in parse_file(&mut globals, file as u32, text, &options).unwrap_or_else(|e| panic!("{e:?}")) {
+                last = env.check_decl(&d).is_ok();
+            }
+        }
+        let all = &env.budget.searches;
+        (all.failed.get() + all.notes.get().map_or(0, |n| n.used()), last)
+    }
+
+    /// A program that is being written has many goals that do not hold or that need a lemma. The time of a step is about 0.2 µs.
+    #[test]
+    fn a_failure_costs_little() {
+        const SUM: &str = "fn s(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { s(n - 1) + n } }\n";
+        const LIST: &str = "type L { nil, cons(h: i64, t: L) }
+            fn app(a: L, b: L) -> L { match a { nil => b, cons(h, t) => L.cons(h, app(t, b)) } }
+            fn rev(a: L) -> L { match a { nil => L.nil, cons(h, t) => app(rev(t), L.cons(h, L.nil)) } }\n";
+        const ACK: &str = "fn ack(m: i64, n: i64, f: i64) -> i64 decreases f { if f <= 0 { 0 } else { if m <= 0 { n + 1 } else {
+            if n <= 0 { ack(m - 1, 1, f - 1) } else { ack(m - 1, ack(m, n - 1, f - 1), f - 1) } } } }\n";
+        let wrong: String = (1..9).map(|i| format!("  ghost let _: s(n) < s(n + m) + {i} = auto;\\n").replace("\\n", "\n")).collect();
+        for (goal, most) in [
+            (format!("{SUM}fn bad(n: i64, m: i64) -> s(n) + s(m) < s(n + m) + 1 where 0 <= n, 0 <= m {{ auto }}"), 1_000_000),
+            (format!("{SUM}fn bad(n: i64) -> s(n) < 5 {{ auto }}"), 400_000),
+            (format!("{LIST}fn bad(a: L) -> Eq(L, rev(rev(a)), a) {{ auto }}"), 1_000_000),
+            (format!("{ACK}fn bad(m: i64, n: i64, f: i64) -> n < ack(m, n, f) where 0 <= n, 0 <= m, 9 < f {{ auto }}"), 1_000_000),
+            (format!("{SUM}proc bad(n: i64, m: i64) -> i64 {{\n{wrong}  0\n}}"), 2_000_000),
+        ] {
+            let (steps, checks) = crate::with_big_stack({
+                let goal = goal.clone();
+                move || work(&goal)
+            });
+            assert!(!checks && steps <= most, "{steps} steps, checks: {checks}\n{goal}");
+        }
+    }
 }

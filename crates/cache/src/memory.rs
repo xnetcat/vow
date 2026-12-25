@@ -45,6 +45,32 @@ pub fn about(name: &str) -> impl Iterator<Item = &str> {
     functions.chain(itself).chain(BEHIND_A_TYPE.iter().filter_map(move |s| name.strip_suffix(s)))
 }
 
+/// For each of the names that the declaration `d` of `name` is about, whether the file `of` that name is that of `d`: the kernel takes
+/// `f_g` for a law about `f` from there, and which of the names it was found by is not known. `D.ext` and `m.ext` are about the type of
+/// the equation that they state; `None` if they do not state one.
+pub(crate) fn beside(name: &str, d: &Decl, of: impl Fn(&str) -> Option<u32>) -> Option<Vec<u8>> {
+    let here = d.span().file;
+    let near = |n: &str| u8::from(of(n) == Some(here));
+    if !name.ends_with(EXT) {
+        return Some(about(name).map(near).collect());
+    }
+    let mut says = match d {
+        Decl::Fn(f) => &f.ret,
+        Decl::Axiom(a) => &a.ty,
+        _ => return None,
+    };
+    while let Term::Pi { cod, .. } = &**says {
+        says = cod;
+    }
+    let Term::Eq { ty, .. } = &**says else { return None };
+    let mut head = ty;
+    while let Term::App { fun, .. } = &**head {
+        head = fun;
+    }
+    let Term::Global { name, .. } = &**head else { return None };
+    Some(vec![near(name)])
+}
+
 /// The results of earlier checks, shared by every [`CachedEnv`] they are given to.
 #[derive(Clone)]
 pub struct Memory(Rc<RefCell<Store>>);
@@ -133,8 +159,10 @@ pub(crate) struct Recall {
     owed_names: HashMap<Name, usize>,
     /// The hash of the text of each declaration and of all that it mentions, by name.
     texts: HashMap<Name, Hash>,
-    /// The declarations that `auto` can find by their name: the file and the text of each.
-    laws: Vec<(Name, u32, Hash)>,
+    /// The file of each declaration, by name.
+    files: HashMap<Name, u32>,
+    /// The declarations that `auto` can find by their name: the file and the text of each, and what `beside` says.
+    laws: Vec<(Name, u32, Hash, Option<Vec<u8>>)>,
 }
 
 /// Appends `h` and what it belongs to.
@@ -244,6 +272,7 @@ impl CachedEnv {
             owed: Vec::new(),
             owed_names: HashMap::new(),
             texts: HashMap::new(),
+            files: HashMap::new(),
             laws: Vec::new(),
         });
         self
@@ -303,12 +332,13 @@ impl CachedEnv {
         (sha256(&b), sure)
     }
 
-    /// The hash of the revisions of `names`, which the elaboration of `decl` added, and of which are
-    /// in its file.
-    fn added(&mut self, names: &[Name], decl: &Decl) -> Hash {
+    /// The hash of the revisions of `names`, which the elaboration of `decl` added, and of where they are.
+    fn added(&mut self, names: &[Name], decl: &Decl) -> Option<Hash> {
         let mut b = self.revisions(names).0.to_vec();
-        b.extend(names.iter().map(|n| u8::from(self.is_found_in(n, decl.span().file))));
-        sha256(&b)
+        for n in names {
+            b.extend(self.place(n, decl.span().file)?);
+        }
+        Some(sha256(&b))
     }
 
     /// Checks `decl`, or takes its result from the memory.
@@ -329,14 +359,14 @@ impl CachedEnv {
 
         match memory.get(&key) {
             Some(Outcome::Checked { elab, names: added_names, added, sem }) => {
-                if self.added(&added_names, decl) == added {
+                if self.added(&added_names, decl) == Some(added) {
                     if let Some(elab) = self.take_over(decl, &elab, sem) {
                         self.know(decl, text, if sem.is_some() { None } else { Some((decl.clone(), key)) });
                         return Ok(elab);
                     }
                 }
             }
-            Some(Outcome::Failed { diags, laws, registered }) if laws == self.laws(decl) => {
+            Some(Outcome::Failed { diags, laws, registered }) if self.laws(decl) == Some(laws) => {
                 self.fail(decl, text, &registered, true);
                 return Err(attach(&diags, decl.span()));
             }
@@ -354,7 +384,9 @@ impl CachedEnv {
                 let added = self.added(&added_names, decl);
                 let anchor = |s: Span| self.anchor(s);
                 let bytes = on_stack_for(elab, || ser::encode_decl(elab, Some(&anchor)));
-                memory.put(key, Outcome::Checked { elab: bytes.into(), names: added_names.into(), added, sem });
+                if let Some(added) = added {
+                    memory.put(key, Outcome::Checked { elab: bytes.into(), names: added_names.into(), added, sem });
+                }
                 if !sure {
                     self.unsure(decl, key);
                 }
@@ -364,8 +396,8 @@ impl CachedEnv {
                 // Something the kernel accepted and the second checker did not is there.
                 let registered: Rc<[Name]> = decl.names().filter(|n| self.env.global_type(n).is_some()).cloned().collect();
                 if !decl.names().any(|n| self.env.is_checked(n)) {
-                    if let Some(diags) = detach(ds, decl.span()) {
-                        memory.put(key, Outcome::Failed { diags, laws: self.laws(decl), registered: registered.clone() });
+                    if let (Some(diags), Some(laws)) = (detach(ds, decl.span()), self.laws(decl)) {
+                        memory.put(key, Outcome::Failed { diags, laws, registered: registered.clone() });
                     }
                 }
                 self.fail(decl, text, &registered, false);
@@ -424,14 +456,16 @@ impl CachedEnv {
         sha256(&b)
     }
 
-    /// The hash of the laws that `auto` finds when it checks `decl`: which are in its file matters.
-    fn laws(&self, decl: &Decl) -> Hash {
+    /// The hash of the laws that `auto` finds when it checks `decl`: which are in its file matters, and which in the files of what they
+    /// are about. `None` if that is not known of one.
+    fn laws(&self, decl: &Decl) -> Option<Hash> {
         let mut b = Vec::new();
-        for (name, file, h) in self.recall.iter().flat_map(|r| &r.laws) {
+        for (name, file, h, beside) in self.recall.iter().flat_map(|r| &r.laws) {
             b.push(u8::from(*file == decl.span().file));
+            b.extend(beside.as_ref()?);
             entry(&mut b, name, h);
         }
-        sha256(&b)
+        Some(sha256(&b))
     }
 
     /// The elaborated declaration `bytes` at the position of `decl`, registered when it has the
@@ -468,7 +502,14 @@ impl CachedEnv {
         let declared_there = |n: &str| decl.names().any(|own| &**own == n) || r.texts.contains_key(n) || self.env.global_type(n).is_some();
         let is_law = |n: &str| about(n).any(declared_there) || BY_TYPE.contains(&n) || INDEXED.iter().any(|(_, f)| *f == n);
         let laws: Vec<Name> = decl.names().filter(|n| is_law(n)).cloned().collect();
-        r.laws.extend(laws.into_iter().map(|n| (n, decl.span().file, text)));
+        let file = decl.span().file;
+        for n in declared(decl) {
+            r.files.insert(n, file);
+        }
+        r.laws.extend(laws.into_iter().map(|n| {
+            let beside = beside(&n, decl, |of| r.files.get(of).copied());
+            (n, file, text, beside)
+        }));
         for n in declared(decl) {
             r.texts.insert(n, text);
         }

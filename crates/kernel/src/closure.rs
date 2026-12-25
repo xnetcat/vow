@@ -38,7 +38,11 @@ const MAX_GIVEN: usize = 400;
 const MAX_TERM: usize = 20_000;
 /// Questions to the solver for one goal, and the work on each.
 const MAX_ASKED: usize = 96;
-const MAX_WORK: u64 = 40_000;
+const MAX_WORK: u64 = 8_000;
+/// After so many questions that took all of this work and had no answer a search gives up: one that finds a proof has hardly any. The
+/// second number is for a declaration that is tried again.
+const MAX_OPEN: u32 = 6;
+const MAX_OPEN_AGAIN: u32 = 2;
 /// How deep a term is put together from what its parts are equal to.
 const MAX_SHORTEST: usize = 12;
 /// Variables from here on stand for the steps of the proof.
@@ -642,6 +646,13 @@ impl<'c, 'g> Closure<'c, 'g> {
         let facts: Vec<Fact> = self.facts.iter().cloned().chain(derived).collect();
         let (proved, steps) = auto::prove_counted(&facts, goal, MAX_WORK);
         self.ck.ev.budget.charge(steps);
+        if !proved && steps >= MAX_WORK {
+            let open = self.ck.open_questions.get() + 1;
+            self.ck.open_questions.set(open);
+            if open > if self.ck.again { MAX_OPEN_AGAIN } else { MAX_OPEN } {
+                self.ck.ev.budget.stop();
+            }
+        }
         proved
     }
 

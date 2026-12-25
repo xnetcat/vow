@@ -169,6 +169,40 @@ fn a_proof_is_not_reused_when_its_law_moved_to_another_file() {
     eq_lines("moved law", &cold, &describe_all(&run(&mut cached(dir.path()), &elsewhere)));
 }
 
+/// The same for `P.ext` and `m.ext`, which are about the type that they state an equation of, and for a law that may be about two
+/// functions, of which one is not in its file any more.
+#[test]
+fn a_proof_is_not_reused_when_what_its_law_is_about_moved() {
+    let ext = |p: &str, law: &str| {
+        let data = format!("type {p} {{ p(x: i64, y: i64) }}\naxiom sum: (a: {p}) -> i64;\n");
+        let law = format!("axiom {law}: (a: {p}, b: {p}, ghost x: Eq(i64, sum(a), sum(b))) -> Eq({p}, a, b);\n");
+        let goal = format!("fn goal(a: {p}, b: {p}, ghost x: Eq(i64, sum(a), sum(b))) -> Eq({p}, a, b) {{ auto }}\n");
+        (data, law, goal)
+    };
+    for (p, law) in [("P", "P.ext"), ("m.P", "m.ext")] {
+        let (data, law, goal) = ext(p, law);
+        moved([&format!("{data}{law}"), "", &goal], [&data, &law, &goal]);
+        moved([&data, "", &format!("{law}{goal}")], [&data, &law, &goal]);
+    }
+    const A: &str = "axiom a: (n: i64) -> i64;\n";
+    const AB: &str = "axiom a_b: (n: i64) -> i64;\n";
+    const LAW: &str = "axiom a_b_c: (n: i64) -> Eq(Bool, 0 <= a_b(n), true);\n";
+    const GOAL: &str = "fn goal(n: i64) -> Eq(Bool, 0 - 1 < a_b(n), true) { auto }\n";
+    moved([A, &format!("{AB}{LAW}"), GOAL], [AB, &format!("{A}{LAW}"), GOAL]);
+}
+
+/// The goal, which is last, is proved in the program `here` and not in `there`, also with the cache of the other one.
+fn moved(here: [&str; 3], there: [&str; 3]) {
+    let dir = TempDir::new("moved-about");
+    let (here, there) = (parse_with_std(&here), parse_with_std(&there));
+    for (decls, accepted) in [(&here, true), (&there, false), (&here, true)] {
+        let cold = describe_all(&run(&mut CachedEnv::new(None), decls));
+        let warm = run(&mut cached(dir.path()), decls);
+        assert_eq!(warm.last().is_some_and(|r| r.is_ok()), accepted);
+        eq_lines("moved", &cold, &describe_all(&warm));
+    }
+}
+
 /// A `?` frees the parts of a value whose type has no `T.free`, and calls `T.free` when there is one:
 /// a stored result of the one is none of the other.
 #[test]

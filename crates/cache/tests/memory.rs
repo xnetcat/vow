@@ -201,8 +201,15 @@ fn a_law_counts_only_in_the_files_where_auto_finds_it() {
         const GOAL: &str = "fn goal(n: i64) -> Eq(Bool, 0 - 1 < size(n), true) { auto }\n";
         let memory = Memory::new(1 << 20);
         let with_law = format!("{LAW}{GOAL}");
-        // The goal has the same text in all three.
-        for (files, accepted) in [([SIZE, LAW, GOAL], false), ([SIZE, "", &with_law], true), ([SIZE, LAW, GOAL], false)] {
+        let together = format!("{SIZE}{LAW}");
+        // The goal has the same text in all of them.
+        for (files, accepted) in [
+            ([SIZE, LAW, GOAL], false),
+            ([SIZE, "", &with_law], true),
+            ([SIZE, LAW, GOAL], false),
+            (["", &together, GOAL], true),
+            ([SIZE, LAW, GOAL], false),
+        ] {
             let mut globals = Globals::with_builtins();
             let mut env = fresh(true).with_memory(&memory);
             let mut last = None;

@@ -1597,11 +1597,13 @@ program, and both checkers check it like a proof that was written. A lemma that 
 like any other, with its check of termination. So the search is not trusted.
 
 Its limits count steps, not time, so the answer is the same on every machine: 8 rounds, 32 cases of which 4 are inside each other, 64
-uses of lemmas and 64 unfolded calls in one case, and the work of all searches in a declaration. A proof that is cut off by one of these
-needs a `ghost let` with a step in between, or a lemma.
+uses of lemmas and 64 unfolded calls in one case, and the work of one search. A search also stops after a few questions that the solver
+does not settle. The searches of a declaration that find nothing share one amount of work, about 0.2 s; those that find a proof do not count.
+A proof that is cut off by one of these needs a `ghost let` with a step in between, or a lemma.
 
-A message says small values for which the goal is false, computed also through functions with `decreases`; else which case is left, and
-a lemma to write, if the goal follows from it:
+A message says small values for which the goal is false, computed also through functions with `decreases`. It does so only if every fact
+in scope was computed for them too and holds. Where the solver alone has values, the message says that it cannot exclude them, and which fact
+it did not look at. Otherwise there is the case that is left, and a lemma to write, if the goal follows from it and no values refute it:
 
 ```text
 error[E2035]: the arithmetic solver could not prove `h`, argument 3 of `need`

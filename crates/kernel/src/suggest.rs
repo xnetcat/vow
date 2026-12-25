@@ -2,7 +2,7 @@
 //! write. Nothing here takes part in a proof. A lemma is written down only when the goal follows with it, and it says so
 //! when `auto` proves the lemma itself.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64};
@@ -14,17 +14,22 @@ use crate::globals::{Global, Globals, Kind};
 use crate::pretty::{render, unique_names};
 use crate::search::{By, Induction, Left};
 use crate::term_util::{map_free, mk, spine, walk};
-use crate::value::{vglobal, Budget, Head, Val, V};
+use crate::value::{vglobal, vvar, Budget, Head, Val, V};
 
 /// Work for all notes on one declaration.
-const NOTES_LIMIT: u64 = 3_000_000;
+const NOTES_LIMIT: u64 = 600_000;
 /// Nodes of a goal that a lemma is written for.
 const MAX_STATED: usize = 120;
 /// Facts that a lemma has as conditions.
 const MAX_CONDITIONS: usize = 6;
 /// Assignments that are tried on a goal, and values for one variable.
-const MAX_TRIED: usize = 3_000;
-const MAX_VALUES: usize = 12;
+const MAX_TRIED: usize = 10_000;
+const MAX_VALUES: usize = 24;
+/// Numbers that are tried for every variable, and how many of those in the program are tried as well.
+const SMALL: [i64; 5] = [0, 1, 2, -1, 3];
+const MAX_NUMBERS: usize = 12;
+/// A variable that is in no context, for a value that is only looked at.
+const UNKNOWN: usize = usize::MAX / 2;
 /// Functions that are looked at for those that a goal reaches.
 const MAX_REACHED: usize = 500;
 
@@ -42,26 +47,32 @@ impl Checker<'_> {
     /// `f` with a part of the work for notes, which is counted apart from the work of checking: what is said when a proof fails does
     /// not change what checks.
     fn for_a_note<T>(&self, f: impl FnOnce(Rc<Budget>) -> T) -> T {
-        let all = self.notes.get_or_init(|| Budget::new(NOTES_LIMIT));
-        let part = Budget::new((NOTES_LIMIT / 6).min(all.limit() - all.used()));
+        let all = self.ev.budget.searches.notes.get_or_init(|| Budget::new(NOTES_LIMIT));
+        let part = Budget::new((NOTES_LIMIT / 4).min(all.limit() - all.used()));
         let r = f(part.clone());
         all.charge(part.used());
         r
     }
 
-    /// Values of the variables for which `goal` computes to something false while the facts in scope that are about them hold.
+    /// Values of the variables for which `goal` computes to something false while every fact in scope computes to something true.
+    /// There are none where a fact cannot be computed: it may be what excludes them.
     pub(crate) fn false_for(&self, ctx: &Ctx, goal: &V) -> Option<Vec<(String, String)>> {
-        let s = self.statement(ctx, goal, true)?;
+        let s = self.in_scope(ctx, goal)?;
         // The solver finds the values for a goal about numbers alone.
         self.functions_in(&s.goal).first()?;
-        let running = self.that_run(&s);
+        self.refuted(&s)
+    }
+
+    /// Values of the variables that make `s` false.
+    fn refuted(&self, s: &Statement) -> Option<Vec<(String, String)>> {
+        let (running, numbers) = self.that_run(s);
         self.for_a_note(|budget| {
             let ck = Checker::with_budget(running.as_ref().unwrap_or(self.ev.g), false, budget).for_search();
             let mut tried = 0;
             (1..4).find_map(|depth| {
                 let mut env = Vec::new();
-                ck.refute(&s, &mut env, depth, &mut tried).then(|| {
-                    let shown = env.iter().zip(&s.names).take(s.params).filter(|(v, _)| !matches!(&***v, Val::Refl(..)));
+                ck.refute(s, &mut env, (depth, &numbers), &mut tried).then(|| {
+                    let shown = env.iter().zip(&s.names).filter(|(v, _)| !matches!(&***v, Val::Refl(..)));
                     shown.filter_map(|(v, n)| Some((n.to_string(), render(&*ck.ev.quote(0, v)?, &[])))).collect()
                 })
             })
@@ -69,13 +80,22 @@ impl Checker<'_> {
     }
 
     /// The globals in which the functions with `decreases` that `s` reaches compute too, as their `f.unfold` says; `None` when
-    /// there are none. Only for values: a call of an unknown would unfold for ever.
-    fn that_run(&self, s: &Statement) -> Option<Globals> {
+    /// there are none. Only for values: a call of an unknown would unfold for ever. And the numbers in `s` and in what it reaches,
+    /// with those next to them, which are where a comparison changes.
+    fn that_run(&self, s: &Statement) -> (Option<Globals>, Vec<i64>) {
         let mut out: Option<Globals> = None;
+        let mut numbers: Vec<i64> = Vec::new();
         let mut seen = BTreeSet::new();
-        let mut todo: Vec<TermRef> = s.tys.iter().cloned().chain([s.goal.clone()]).collect();
-        while let Some(t) = todo.pop() {
+        let mut todo: VecDeque<TermRef> = [s.goal.clone()].into_iter().chain(s.tys.iter().cloned()).collect();
+        while let Some(t) = todo.pop_front() {
             walk(&t, 0, &mut |t, _| {
+                if let Term::Int { value, .. } = t {
+                    for x in [*value, value.wrapping_add(1), value.wrapping_sub(1)] {
+                        if numbers.len() < MAX_NUMBERS && !SMALL.contains(&x) && !numbers.contains(&x) {
+                            numbers.push(x);
+                        }
+                    }
+                }
                 let Term::Global { name, .. } = t else { return };
                 if seen.len() >= MAX_REACHED || !seen.insert(name.clone()) {
                     return;
@@ -85,7 +105,7 @@ impl Checker<'_> {
                 if f.kind != FnKind::Total {
                     return;
                 }
-                todo.push(f.body.clone());
+                todo.push_back(f.body.clone());
                 if f.decreases.is_some() {
                     let kind = Kind::Fn { arity: *arity, body: Some(f.body.clone()), rec_arg: None };
                     let runs = Global { ty: g.ty.clone(), kind, decl: g.decl.clone(), checked: true };
@@ -93,22 +113,22 @@ impl Checker<'_> {
                 }
             });
         }
-        out
+        (out, numbers)
     }
 
     /// Looks for values of the variables after `env` that make `s` false.
-    fn refute(&self, s: &Statement, env: &mut Vec<V>, depth: usize, tried: &mut usize) -> bool {
+    fn refute(&self, s: &Statement, env: &mut Vec<V>, size: (usize, &[i64]), tried: &mut usize) -> bool {
         let Some(ty) = s.tys.get(env.len()) else {
-            *tried += 1;
             let Val::Eq(_, x, y) = &*self.ev.eval(env, &s.goal) else { return false };
             return self.closed(x) && self.closed(y) && !self.ev.conv(0, x, y);
         };
-        for v in self.values(&self.ev.eval(env, ty), depth) {
+        for v in self.values(&self.ev.eval(env, ty), size) {
+            *tried += 1;
             if *tried >= MAX_TRIED || self.ev.budget.spent() {
                 return false;
             }
             env.push(v);
-            if self.refute(s, env, depth, tried) {
+            if self.refute(s, env, size, tried) {
                 return true;
             }
             env.pop();
@@ -116,8 +136,8 @@ impl Checker<'_> {
         false
     }
 
-    /// Some values of the type `ty`, small ones first; none for a type that has no small values.
-    fn values(&self, ty: &V, depth: usize) -> Vec<V> {
+    /// Some values of the type `ty`, small ones first, with these numbers; none for a type that has no small values.
+    fn values(&self, ty: &V, (depth, numbers): (usize, &[i64])) -> Vec<V> {
         if let Val::Eq(a, x, y) = &**ty {
             // A fact about values holds by computing, or not at all.
             return if self.ev.conv(0, x, y) { vec![Rc::new(Val::Refl(a.clone(), x.clone()))] } else { Vec::new() };
@@ -126,7 +146,7 @@ impl Checker<'_> {
             return vec![vglobal(I64)];
         }
         if matches!(&**ty, Val::Neu(Head::Global(n), args) if &**n == I64 && args.is_empty()) {
-            return [0, 1, 2, -1, 3].into_iter().take(depth + 2).map(|x| Rc::new(Val::Int(x))).collect();
+            return SMALL.iter().take(depth + 2).chain(numbers).map(|x| Rc::new(Val::Int(*x))).collect();
         }
         let Some((data, decl, args)) = self.data_type(ty) else { return Vec::new() };
         let mut out = Vec::new();
@@ -134,7 +154,7 @@ impl Checker<'_> {
             let mut made = vec![args.to_vec()];
             for f in &c.fields {
                 let longer = |env: Vec<V>| {
-                    let values = self.values(&self.ev.eval(&env, &f.ty), depth - 1);
+                    let values = self.values(&self.ev.eval(&env, &f.ty), (depth - 1, numbers));
                     values.into_iter().map(move |v| env.iter().cloned().chain([v]).collect())
                 };
                 made = made.into_iter().flat_map(longer).take(MAX_VALUES).collect();
@@ -194,6 +214,9 @@ impl Checker<'_> {
             // Without conditions if it is proved like that.
             for facts in [false, true] {
                 let Some(s) = self.statement(at, &says, facts) else { break };
+                if self.refuted(&s).is_some() {
+                    continue;
+                }
                 let Some(f) = self.as_lemma(&s, span) else { break };
                 let text = written(&f, s.params);
                 let helps = if before.as_ref() == Some(&text) { true } else { self.follows_with(&f, ctx, goal, span) };
@@ -230,6 +253,7 @@ impl Checker<'_> {
         self.for_a_note(|budget| {
             let mut ck = Checker::with_budget(&g, false, budget.clone());
             ck.induction = self.induction.clone();
+            ck.again = true;
             ck.search_within(ctx, goal, &[], span, budget).is_ok()
         })
     }
@@ -239,6 +263,7 @@ impl Checker<'_> {
         let g = self.with_lemma(f, false, span);
         let prove = |by: Option<By>, budget: Rc<Budget>| {
             let mut ck = Checker::with_budget(&g, false, budget.clone());
+            ck.again = true;
             let mut ctx = Ctx::default();
             for p in &f.params {
                 let ty = ck.eval(&ctx, &p.ty);
@@ -256,28 +281,89 @@ impl Checker<'_> {
     /// `goal` with the variables that it mentions, and with `facts` the facts that are about these alone.
     fn statement(&self, ctx: &Ctx, goal: &V, facts: bool) -> Option<Statement> {
         let d = ctx.depth();
-        let write = |v: &V| self.ev.folding(&[], &[], false, || self.ev.quote_max(d, v, MAX_STATED));
-        let goal = write(goal)?;
-        let free = |t: &Term| {
-            let mut out = BTreeSet::new();
-            walk(t, 0, &mut |t, k| {
-                if let Term::Var { idx, .. } = t {
-                    out.extend(idx.checked_sub(k).and_then(|i| d.checked_sub(i as usize + 1)));
-                }
-            });
-            out
-        };
-        let mut need = BTreeSet::new();
-        let mut todo = free(&goal);
-        while let Some(l) = todo.pop_last() {
-            if need.insert(l) {
-                todo.extend(free(&*write(&ctx.tys[l])?));
-            }
-        }
+        let goal = self.stated(d, goal)?;
+        let need = self.closed_over(ctx, free(&goal, d))?;
         let is_fact = |l: &usize| !need.contains(l) && matches!(&*ctx.tys[*l], Val::Eq(..));
-        let about = |l: &usize| write(&ctx.tys[*l]).map(|t| free(&t)).is_some_and(|f| !f.is_empty() && f.is_subset(&need));
+        let about = |l: &usize| self.stated(d, &ctx.tys[*l]).map(|t| free(&t, d)).is_some_and(|f| !f.is_empty() && f.is_subset(&need));
         let conditions: Vec<usize> = (0..d).filter(|l| facts && is_fact(l) && about(l)).take(MAX_CONDITIONS).collect();
         let (params, all) = (need.len(), need.iter().copied().chain(conditions).collect::<Vec<usize>>());
+        self.stating(ctx, &goal, &all, params)
+    }
+
+    /// `goal` with every fact in scope and the variables in them. Each fact stands as soon as its variables are there. `None` if there is a
+    /// fact that is a function, or one that is too large.
+    fn in_scope(&self, ctx: &Ctx, goal: &V) -> Option<Statement> {
+        let d = ctx.depth();
+        let goal = self.stated(d, goal)?;
+        let mut all = free(&goal, d);
+        for (l, ty) in ctx.tys.iter().enumerate() {
+            match &**ty {
+                Val::Pi(..) if self.says(ty, &mut BTreeSet::new()) => return None,
+                _ if self.says(ty, &mut BTreeSet::new()) => {
+                    all.insert(l);
+                }
+                _ => {}
+            }
+        }
+        let mut left = self.closed_over(ctx, all)?;
+        let mut order: Vec<usize> = Vec::new();
+        while let Some(first) = left.first().copied() {
+            let ready = |l: &usize| {
+                matches!(&*ctx.tys[*l], Val::Eq(..)) && self.stated(d, &ctx.tys[*l]).is_some_and(|t| free(&t, d).is_disjoint(&left))
+            };
+            let next = left.iter().copied().find(ready).unwrap_or(first);
+            left.remove(&next);
+            order.push(next);
+        }
+        self.stating(ctx, &goal, &order, order.len())
+    }
+
+    /// Whether a value of the type `ty` proves something: an equation, or a type that has one in it, or that may have no value.
+    fn says(&self, ty: &V, seen: &mut BTreeSet<Name>) -> bool {
+        match &**ty {
+            Val::Eq(..) => true,
+            Val::Neu(Head::Match(_), _) => true,
+            Val::Neu(Head::Global(n), _) => {
+                let Some(Kind::Data { .. }) = self.ev.g.get(n).map(|g| &g.kind) else { return false };
+                let Some((_, d, args)) = self.data_type(ty) else { return false };
+                if !seen.insert(n.clone()) {
+                    return false;
+                }
+                d.ctors.is_empty()
+                    || d.ctors.iter().any(|c| {
+                        let mut env = args.to_vec();
+                        c.fields.iter().any(|f| {
+                            let says = self.says(&self.ev.eval(&env, &f.ty), seen);
+                            env.push(vvar(UNKNOWN));
+                            says
+                        })
+                    })
+            }
+            Val::Pi(.., rest) => self.says(&self.ev.inst(rest, vvar(UNKNOWN)), seen),
+            _ => false,
+        }
+    }
+
+    /// `v` as it is stated in a context of `d` variables, if it is not too long.
+    fn stated(&self, d: usize, v: &V) -> Option<TermRef> {
+        self.ev.folding(&[], &[], false, || self.ev.quote_max(d, v, MAX_STATED))
+    }
+
+    /// `some` with the variables in their types.
+    fn closed_over(&self, ctx: &Ctx, mut some: BTreeSet<usize>) -> Option<BTreeSet<usize>> {
+        let d = ctx.depth();
+        let mut need = BTreeSet::new();
+        while let Some(l) = some.pop_last() {
+            if need.insert(l) {
+                some.extend(free(&*self.stated(d, &ctx.tys[l])?, d));
+            }
+        }
+        Some(need)
+    }
+
+    /// `goal` in scope of the variables `all`, of which the first `params` have names.
+    fn stating(&self, ctx: &Ctx, goal: &TermRef, all: &[usize], params: usize) -> Option<Statement> {
+        let d = ctx.depth();
         let moved = |t: &TermRef, to: usize| {
             map_free(t, 0, &|j| {
                 let place = d.checked_sub(j as usize + 1).and_then(|l| all.iter().position(|x| *x == l));
@@ -287,9 +373,9 @@ impl Checker<'_> {
         let names = unique_names(&ctx.names);
         Some(Statement {
             names: all.iter().enumerate().map(|(p, l)| if p < params { names[*l].as_str().into() } else { "_".into() }).collect(),
-            tys: all.iter().enumerate().map(|(p, l)| Some(moved(&write(&ctx.tys[*l])?, p))).collect::<Option<_>>()?,
+            tys: all.iter().enumerate().map(|(p, l)| Some(moved(&self.stated(d, &ctx.tys[*l])?, p))).collect::<Option<_>>()?,
             params,
-            goal: moved(&goal, all.len()),
+            goal: moved(goal, all.len()),
         })
     }
 
@@ -327,6 +413,17 @@ impl Checker<'_> {
             span,
         })
     }
+}
+
+/// The levels of the variables of `t`, a term in scope of `d`.
+fn free(t: &Term, d: usize) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    walk(t, 0, &mut |t, k| {
+        if let Term::Var { idx, .. } = t {
+            out.extend(idx.checked_sub(k).and_then(|i| d.checked_sub(i as usize + 1)));
+        }
+    });
+    out
 }
 
 /// The note that the goal is false for `values`; `facts` says that the facts hold then.

@@ -411,6 +411,9 @@ impl Checker<'_> {
             (self.hypotheses(ctx, &mut atoms), goal, atoms)
         };
         let (facts, goal, atoms) = self.folding(ctx, problem);
+        // Equations in scope that the solver does not read.
+        let unread = |l: &usize| matches!(&*ctx.tys[*l], Val::Eq(..)) && !facts.iter().any(|(_, k)| k == l);
+        let unread: Vec<usize> = (0..ctx.depth()).filter(unread).collect();
         let mut laws = 0;
         for (_, l) in &facts {
             laws += usize::from(is_law(*l));
@@ -482,8 +485,18 @@ impl Checker<'_> {
             if shown.is_empty() {
                 d = d.note(GOAL_FALSE.to_string());
             } else {
-                let known = if called(&goal, &atoms).is_some() { "; the solver does not know what excludes this" } else { "" };
-                d = d.note(format!("the goal is false{holding} when {}{more}{known}", shown.join(", ")));
+                let shown = format!("{}{more}", shown.join(", "));
+                let except = unread.first().map(|l| {
+                    let more = if unread.len() > 1 { format!(" and {} more facts", unread.len() - 1) } else { String::new() };
+                    format!("; it did not look at `{}`{more}", self.show_fact(ctx, &ctx.tys[*l]))
+                });
+                if except.is_some() || called(&goal, &atoms).is_some() {
+                    d.values.clear();
+                    let except = except.unwrap_or_default();
+                    d = d.note(format!("the solver cannot exclude {shown}, for which the goal is false{except}"));
+                } else {
+                    d = d.note(format!("the goal is false{holding} when {shown}"));
+                }
                 wraps = found.wraps.is_some();
                 if let Some((t, x)) = found.wraps.and_then(|(e, x)| Some((term(&e, &atoms)?, x))) {
                     d = d.note(format!("`{}` does not fit into an `i64` then: it wraps around to {x}", pretty(&t, &ctx.names)));

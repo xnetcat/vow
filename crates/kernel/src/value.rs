@@ -16,7 +16,7 @@
 //!   bodies, and every `let` bound to a term containing a loop is opaque, so the checker
 //!   never needs their value.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -25,6 +25,7 @@ use vow_core::{canonical_f64, Arm, Decl, Link, Motive, Mult, Name, Span, Term, T
 
 use crate::globals::{Global, Globals, Kind, Op};
 use crate::look::{Finds, Watch};
+use crate::search::Searches;
 use crate::term_util::{app, global, mk, var};
 
 pub(crate) type V = Rc<Val>;
@@ -143,8 +144,8 @@ pub(crate) struct Budget {
     depth: Cell<u32>,
     spent: Cell<bool>,
     limit: u64,
-    /// What the searches for proofs may do in the whole declaration (`search.rs`), once there was one.
-    pub searches: OnceCell<Rc<Budget>>,
+    /// What the searches for proofs did in the whole declaration (`search.rs`), also in the tries of it before this one.
+    pub searches: Rc<Searches>,
     /// What `Env::look` and `Env::proofs` take notes of; `None` in every other check.
     pub watch: Option<Rc<Watch>>,
     /// Where `Env::found` notes what is left out; `None` in every other check.
@@ -157,7 +158,16 @@ impl Budget {
     }
 
     pub fn watching(limit: u64, watch: Option<Rc<Watch>>, finds: Option<Finds>) -> Rc<Budget> {
-        let (left, depth, spent, searches) = (Cell::new(limit), Cell::new(0), Cell::new(false), OnceCell::new());
+        Budget::with(limit, watch, finds, Rc::default())
+    }
+
+    /// All the steps again for another try to check the same declaration, whose searches go on with what is left to them.
+    pub fn again(&self) -> Rc<Budget> {
+        Budget::with(self.limit, self.watch.clone(), self.finds.clone(), self.searches.clone())
+    }
+
+    fn with(limit: u64, watch: Option<Rc<Watch>>, finds: Option<Finds>, searches: Rc<Searches>) -> Rc<Budget> {
+        let (left, depth, spent) = (Cell::new(limit), Cell::new(0), Cell::new(false));
         Rc::new(Budget { left, depth, spent, limit, searches, watch, finds })
     }
 
@@ -169,6 +179,11 @@ impl Budget {
     /// The steps taken so far.
     pub fn used(&self) -> u64 {
         self.limit - self.left.get()
+    }
+
+    /// Counts as spent from now on, whatever is left.
+    pub fn stop(&self) {
+        self.spent.set(true);
     }
 
     pub fn limit(&self) -> u64 {

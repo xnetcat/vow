@@ -244,12 +244,14 @@ struct Attempt {
     by: Option<By>,
     /// Whether nobody reads why it fails.
     quiet: bool,
+    /// Whether there was one before.
+    again: bool,
     budget: Rc<Budget>,
 }
 
 impl Attempt {
     fn new(budget: Rc<Budget>) -> Attempt {
-        Attempt { by: None, quiet: false, budget }
+        Attempt { by: None, quiet: false, again: false, budget }
     }
 }
 
@@ -662,6 +664,7 @@ impl Env {
         let is_proc = f.kind == FnKind::Proc;
         let mut ck = Checker::with_budget(&self.globals, is_proc, how.budget);
         ck.quiet = how.quiet;
+        ck.again = how.again;
         ck.passing.known = alive;
         ck.passing.shown = self.watch.as_ref().map(|_| Vec::new());
         ck.rec = f.decreases.clone().map(|measure| Rc::new(RecInfo { name: f.name.clone(), arity: f.params.len(), measure }));
@@ -734,26 +737,35 @@ impl Env {
         };
         // Only an `auto` can do more with it.
         let failed = diags.iter().any(|d| d.code == E_AUTO_GOAL || d.code == E_AUTO_UNPROVED);
+        // What is false for some values has no proof.
+        let failed = failed && Checker::with_budget(&self.globals, false, self.budget.again()).false_for(&open.ctx, &open.ret).is_none();
         for by in tries.iter().filter(|_| failed) {
             let measure = match by {
-                By::Measure(m) => Some(m.clone()),
+                // It is checked as one that is written.
+                By::Measure(m) => {
+                    let mut ck = Checker::with_budget(&self.globals, false, self.budget.again());
+                    let m = ck.check(&mut open.ctx.clone(), m, &vglobal(I64), Mode::Ghost, Pos::Other);
+                    match m {
+                        Ok(m) if ck.diags.is_empty() => Some(m),
+                        _ => continue,
+                    }
+                }
                 By::Argument(_) => None,
             };
             if measure.is_some() && self.globals.contains_key(&unfold_name(&open.sig.name)) {
                 continue;
             }
             let open = Open { sig: FnDecl { decreases: measure, ..open.sig.clone() }, ..open.clone() };
-            // Each has the work of a declaration, so that one that does not lead to a proof costs the others nothing.
-            let budget = Budget::watching(STEP_LIMIT, self.watch.clone(), self.finds.clone());
-            let how = Attempt { by: Some(by.clone()), quiet: true, budget: budget.clone() };
+            // Each has the steps of a declaration, but the searches in all of them share what a failure may cost.
+            let budget = self.budget.again();
+            let how = Attempt { by: Some(by.clone()), quiet: true, again: true, budget: budget.clone() };
             if let (Ok(checked), false) = (self.terminating(open, how), budget.spent()) {
                 return Ok(checked);
             }
         }
         // Once more for the message, with the cases of the first induction.
-        let budget = Budget::watching(STEP_LIMIT, self.watch.clone(), self.finds.clone());
         let by = if failed { Some(tries.swap_remove(0)) } else { None };
-        self.terminating(open.clone(), Attempt { by, quiet: false, budget })
+        self.terminating(open.clone(), Attempt { by, quiet: false, again: true, budget: self.budget.again() })
     }
 
     fn check_fn(&mut self, f: &FnDecl) -> Result<Decl, Vec<Diag>> {

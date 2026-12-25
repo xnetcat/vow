@@ -133,6 +133,60 @@ fn a_message_has_the_case_that_is_left_or_values() {
     });
 }
 
+/// Values are given for a false goal only when every fact in scope was computed for them and holds, also one about a variable that is
+/// not in the goal, one in a value, and one that is a function.
+#[test]
+fn values_agree_with_every_fact() {
+    vow_kernel::with_big_stack(|| {
+        const HEAD: &str = "type O { none, some(v: i64) }
+type R { r(x: i64, ghost lo: Eq(Bool, 5 < x, true)) }
+type Never { }
+fn pick(n: i64) -> O { if 1 < n && n < 9 { O.some(n) } else { O.none } }
+fn s(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { i64.xor(s(n - 1), 0) + n } }
+fn has(l: L, x: i64) -> Bool { match l { nil => false, cons(h, t) => h == x || has(t, x) } }
+";
+        let said = |goal: &str| notes(&format!("{LISTS}{HEAD}{goal}")).join("\n");
+        for goal in [
+            "fn f(n: i64) -> i64 { match pick(n) { none => 0, some(v) => { ghost let _: 0 < s(n) = auto; 0 } } }",
+            "fn f(a: L, n: i64) -> 0 < len(a) where has(a, n) { auto }",
+            "fn f(n: i64, ghost k: (i: i64) -> Eq(Bool, i < n, true)) -> 0 < s(n) { auto }",
+            "fn f(n: i64, no: Never) -> 0 < s(n) { auto }",
+            "fn f(n: i64, r: R, ghost h: Eq(i64, r.x, n)) -> 0 < s(n) { auto }",
+        ] {
+            let said = said(goal);
+            assert!(!said.contains("the goal is false") || said.contains("the solver cannot exclude"), "{goal}\n{said}");
+            assert!(!said.contains("the facts hold"), "{goal}\n{said}");
+        }
+        let unread = said("fn f(n: i64) -> i64 { match pick(n) { none => 0, some(v) => { ghost let _: 0 < s(n) = auto; 0 } } }");
+        assert!(unread.contains("it did not look at `Eq(O, pick(n), O.some(v))`"), "{unread}");
+        // With the facts that hold there are values, and the numbers next to those in the goal and the facts are among them.
+        for (goal, values) in [
+            ("fn f(a: L, n: i64) -> len(a) < 1 where has(a, n) { auto }", ", and the facts hold, when a = L.cons(0, L.nil), n = 0"),
+            ("fn f(n: i64) -> s(n) < 700 where n < 40 { auto }", ", and the facts hold, when n = 39"),
+            ("fn f(a: L, x: i64) -> has(a, x) where 3 < x { auto }", ", and the facts hold, when a = L.nil, x = 4"),
+            ("fn f(n: i64) -> i64 { match pick(n) { none => 0, some(v) => { ghost let _: s(n) < 36 = auto; 0 } } }", " when n = 8, v = 8"),
+        ] {
+            let said = said(goal);
+            assert!(said.contains(&format!("the goal is false{values}")), "{goal}\n{said}");
+        }
+    });
+}
+
+/// A lemma that is false for some values is not offered.
+#[test]
+fn no_false_lemma_is_offered() {
+    vow_kernel::with_big_stack(|| {
+        const HAS: &str = "fn has(l: L, x: i64) -> Bool { match l { nil => false, cons(h, t) => h == x || has(t, x) } }\n";
+        for goal in [
+            "fn use(a: L, x: i64, s: Str) -> i64 { if 3 < x && Str.len(s) == 2 { ghost let _: has(a, x) = auto; Str.drop(s); 0 } else { Str.drop(s); 1 } }",
+            "fn use(a: L, x: i64, s: Str) -> i64 { if 100 < x && Str.len(s) == 2 { ghost let _: has(a, x) = auto; Str.drop(s); 0 } else { Str.drop(s); 1 } }",
+        ] {
+            let said = notes(&format!("{LISTS}{HAS}{goal}")).join("\n");
+            assert!(!said.contains("fn has"), "{said}");
+        }
+    });
+}
+
 // ----- Random equations -----
 
 const FUNCTIONS: &str = "type N { z, s(n: N) }

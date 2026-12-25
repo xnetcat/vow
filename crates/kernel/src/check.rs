@@ -1,7 +1,7 @@
 //! The bidirectional checker of LANGUAGE.md section 6. Every successful check returns the
 //! elaborated term, with `Let.ty`, `Match.scrut_ty` and `Match.motive` filled in.
 
-use std::cell::OnceCell;
+use std::cell::Cell;
 use std::rc::Rc;
 
 use vow_arith::{Expr, Fact, Rel};
@@ -205,8 +205,10 @@ pub(crate) struct Checker<'g> {
     pub(crate) searching: bool,
     /// Whether this only finds out if the declaration checks: an `auto` that fails then needs no notes.
     pub(crate) quiet: bool,
-    /// The work that notes on what does not check may still take.
-    pub(crate) notes: OnceCell<Rc<Budget>>,
+    /// Whether the declaration was tried before (`Env::check_proof`).
+    pub(crate) again: bool,
+    /// The questions of a search that the solver did not answer with the work it may do.
+    pub(crate) open_questions: Cell<u32>,
     /// The laws tried for the goal at hand (`laws.rs`).
     pub(crate) tried: Option<Tried>,
     /// Nodes that arms `_` have added to the declaration.
@@ -258,7 +260,8 @@ impl<'g> Checker<'g> {
             in_laws: 0,
             searching: false,
             quiet: false,
-            notes: OnceCell::new(),
+            again: false,
+            open_questions: Cell::new(0),
             tried: None,
             copied: 0,
             passing: Passing::default(),
@@ -1582,6 +1585,49 @@ impl<'g> Checker<'g> {
             Err(left) => left,
         };
         self.auto_unproved(ctx, &told(ctx, &laws), goal, (&argument, left), span)
+    }
+
+    /// A checker for terms that a search makes. The proofs of facts in them need no laws and no search of their own.
+    pub(crate) fn for_search(&self) -> Checker<'g> {
+        let mut ck = Checker::with_budget(self.ev.g, false, self.ev.budget.clone());
+        ck.in_laws = 2;
+        ck.searching = true;
+        ck
+    }
+
+    /// A proof of `goal`, elaborated, that is not found by the solver and `laws` alone; or the case that is left.
+    fn search(&self, ctx: &Ctx, goal: &V, laws: &[Law], span: Span) -> Result<TermRef, Option<Box<Left>>> {
+        // Nobody reads why a second proof fails.
+        if self.in_laws > 0 || !matches!(**goal, Val::Eq(..) | Val::Pi(..)) || (self.quiet && !self.diags.is_empty()) {
+            return Err(None);
+        }
+        let work = self.work_for(span);
+        let found = self.search_within(ctx, goal, laws, span, work.clone());
+        self.searched(span, &work, found.is_ok());
+        found
+    }
+
+    /// `search` with this budget. What `propose` gives is only a term. It is a proof when it checks against `goal` like one that is
+    /// written there, by a checker that shares nothing with the search but the work that is left.
+    pub(crate) fn search_within(
+        &self,
+        ctx: &Ctx,
+        goal: &V,
+        laws: &[Law],
+        span: Span,
+        budget: Rc<Budget>,
+    ) -> Result<TermRef, Option<Box<Left>>> {
+        let mut own = Checker::with_budget(self.ev.g, false, budget.clone()).for_search();
+        own.again = self.again;
+        own.induction = self.induction.clone();
+        let (term, left) = own.propose(ctx, goal, laws, span);
+        let mut ck = Checker::with_budget(self.ev.g, false, budget.clone()).for_search();
+        ck.rec = self.rec.clone();
+        let checked = term.and_then(|t| ck.check(&mut ctx.clone(), &t, goal, Mode::Ghost, Pos::Other).ok());
+        match checked {
+            Some(e) if ck.diags.is_empty() && !budget.spent() => Ok(e),
+            _ => Err(left),
+        }
     }
 
     /// Reports that `auto` did not prove `goal`, for `argument`; `known` is `ctx` with the laws
