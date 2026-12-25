@@ -230,7 +230,13 @@ fn every_command_has_help_and_an_example() {
             c.example.replace("7:3", "2:7").replace("vow new app", "vow new other").split(' ').skip(1).map(String::from).collect();
         let done = run(&app, &args.iter().map(String::as_str).collect::<Vec<_>>());
         // The language server ends with 1 when its input ends without the word for it.
-        assert_eq!(done.status, Some(i32::from(c.name == "lsp")), "{}: {}{}", c.example, done.stdout, done.stderr);
+        // `vow update` leaves what cargo built alone, before it asks the network for anything.
+        let status = match c.name {
+            "lsp" => 1,
+            "update" => 2,
+            _ => 0,
+        };
+        assert_eq!(done.status, Some(status), "{}: {}{}", c.example, done.stdout, done.stderr);
     }
 }
 

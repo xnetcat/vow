@@ -69,8 +69,8 @@ For a huge `len` the sum `from + len` wraps around to a negative number and pass
 | [Web pages](docs/WEB.md) | a page and its server in one program |
 | [Interfaces](docs/UI.md) | forms, tables, dialogs, dates and charts for pages, and tests of them without a browser |
 | [Library](docs/LIBRARY.md) | vectors, maps, sorting, JSON, CSV, TOML, Markdown, regular expressions, dates, large numbers, gzip |
-| [Tests](docs/TESTING.md) | made-up values that shrink when a test fails, a clock and files that a test sets, every order of threads |
-| [Tools](docs/LANGUAGE.md#10-tools) | formatter, packages, [language server](docs/EDITORS.md), and for [agents](docs/AGENT_SETUP.md) a guide in the compiler and a skill |
+| [Tests](docs/TESTING.md) | made-up values that shrink when a test fails, a clock and files that a test sets, every order of threads, [benchmarks](docs/TOOLS.md) |
+| [Tools](docs/LANGUAGE.md#10-tools) | formatter, packages, [lint, profiler, documentation](docs/TOOLS.md), [language server](docs/EDITORS.md), and for [agents](docs/AGENT_SETUP.md) a guide in the compiler and a skill |
 | [Targets](docs/LANGUAGE.md#9-runtime-and-targets) | Linux on x86-64 and ARM64, macOS on ARM64, WebAssembly, a browser page; each machine builds for all |
 
 The [cookbook](docs/COOKBOOK.md) has 30 short programs to copy.

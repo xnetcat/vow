@@ -171,7 +171,7 @@ macro_rules! template {
 impl Kind {
     /// AGENTS.md, with the commands that work in such a package.
     fn notes(&self) -> String {
-        const RUN: &str = "vow run MAIN -- ARG         # check, build and run it\n";
+        const RUN: &str = "vow run MAIN -- ARG     # check, build and run it\n";
         const PAGE: &str = "vow build MAIN --target web -o out --style style.css && vow run serve.vow   # build the page and serve it\n";
         let text = include_str!("new/AGENTS.md");
         let text = match self.option {

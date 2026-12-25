@@ -65,6 +65,8 @@ fn g(a: Pair(i64)) -> i64 {
 fn long(a: Pair(Pair(Pair(Pair(Pair(Pair(Pair(Pair(i64))))))))) -> i64 { let m = a; let _ = m; 0 }
 fn inner(ghost A: Type, x: A) -> i64 { let a = x; let A = 1; let b = x; A }
 fn outer(ghost A: Type, ghost x: A, ghost B: Type) -> (ghost A: Type, y: A) -> i64 { fn(ghost A, y) => { let c = y; let _ = c; 0 } }
+fn same(ghost A: Type, x: A) -> A { x }
+fn nameless(ghost A: Type, x: A) -> i64 { let A = 1; let _ = same(x); A }
 fn wrong(n: i64) -> Bool { let more = n; more }
 "#;
 
@@ -82,7 +84,9 @@ fn types_and_arguments_that_nobody_wrote() {
         if options.contains("all") {
             has("let w«: vec.Vec(i64)» = vec.push(«i64, »v, two);");
             assert!(shown.contains("vec.fold(«i64, »«i64, »w, 0"), "{shown}");
-            assert!(shown.contains("half(all«, "), "{shown}");
+            // What is proved is no argument. One that has no name there is an `_`.
+            assert!(shown.contains("half(all)"), "{shown}");
+            assert!(shown.contains("same(«_, »x)"), "{shown}");
         } else {
             has("let one = 1; let two«: i64» = one + 1; // 𝕏");
             has("let w«: vec.Vec(i64)» = vec.push(v, two);");

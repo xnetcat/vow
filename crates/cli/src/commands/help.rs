@@ -273,9 +273,10 @@ Exit status: 0 this is the newest or was replaced, 1 with --check when there is 
     Command {
         name: "completions",
         usage: "  vow completions bash|zsh|fish",
-        about: "Prints what the shell needs to complete commands, options and files, for its start file or a file in its directory of completions.",
+        about: "Prints what the shell needs to complete commands, options and files, for its start file or a file in its directory of
+completions, such as ~/.local/share/bash-completion/completions/vow.",
         options: &[],
-        example: "vow completions bash > ~/.local/share/bash-completion/completions/vow",
+        example: "vow completions bash",
     },
 ];
 
