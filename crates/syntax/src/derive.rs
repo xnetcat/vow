@@ -46,6 +46,8 @@ pub(crate) enum ParamSort {
 pub(crate) struct TypeInfo {
     pub linear: bool,
     pub params: Vec<ParamSort>,
+    /// The parameters whose values `from_json` needs, because it tests a condition that mentions them.
+    pub read_with: Vec<usize>,
 }
 
 fn param_sorts(params: &[Param]) -> Vec<ParamSort> {
@@ -69,7 +71,42 @@ pub(crate) fn type_info(d: &ast::Decl) -> Option<(&str, TypeInfo)> {
         },
         _ => return None,
     };
-    Some((&name.name, TypeInfo { linear, params: param_sorts(params) }))
+    Some((&name.name, TypeInfo { linear, params: param_sorts(params), read_with: Vec::new() }))
+}
+
+/// [`TypeInfo::read_with`] of the type that `d` declares, where `known` gives that of a type declared before it.
+pub(crate) fn read_with<'a>(d: &ast::Decl, known: &dyn Fn(&str) -> Option<&'a TypeInfo>) -> Vec<usize> {
+    let ast::Decl::Data { name, params, ctors, refines, .. } = d else { return Vec::new() };
+    let mut found: Vec<usize> = Vec::new();
+    // A type that contains itself needs what it is found to need.
+    loop {
+        let before = found.clone();
+        for ty in ctors.iter().flat_map(|c| &c.fields).map(|f| &f.ty) {
+            let mut places: Vec<&Expr> = Vec::new();
+            if is_proof(ty) {
+                // An equation of numbers is left to `auto`, but for a refinement.
+                let tested = matches!(ty.kind, ExprKind::Holds(_)) || head(ty).is_some_and(|(_, args)| condition(&args).is_some());
+                places.extend((tested || *refines).then_some(ty));
+            } else {
+                let mut open = vec![ty];
+                while let Some(ty) = open.pop() {
+                    let Some((of, args)) = head(ty) else { continue };
+                    let needs = if of == name.name { before.as_slice() } else { known(of).map_or(&[][..], |t| &t.read_with) };
+                    places.extend(needs.iter().filter_map(|i| args.get(*i).copied()));
+                    open.extend(args);
+                }
+            }
+            for (i, p) in params.iter().enumerate() {
+                let mentioned = places.iter().any(|e| crate::par::mention(e, &[p.name.name.as_str()], &|_| false).is_some());
+                if mentioned && !found.contains(&i) {
+                    found.push(i);
+                }
+            }
+        }
+        if found.len() == before.len() {
+            return found;
+        }
+    }
 }
 
 /// The words, in the order in which their declarations are written: `json` and `gen` use `free`.
@@ -555,8 +592,15 @@ impl<'a> Gen<'a> {
     /// `fn T.name(ghost A: Own, FIRST, clone_A: ..) -> RET {\n`.
     fn header(&self, name: &str, first: &[String], ret: &str) -> String {
         // A generator tests what the type says of its parameters, so it needs their values.
-        let there = |sort: ParamSort| matches!(self.op, Op::Gen | Op::Check) && sort == ParamSort::Value;
-        let ghosts = self.params.iter().map(|(p, ty, sort)| format!("{}{p}: {ty}", if there(*sort) { "" } else { "ghost " }));
+        // Reading JSON tests the conditions of the fields, too.
+        let read_with = self.globals.type_info(self.data).map_or(&[][..], |t| &t.read_with);
+        let there = |i: usize, sort: ParamSort| match self.op {
+            Op::Gen | Op::Check => sort == ParamSort::Value,
+            Op::FromJson => sort == ParamSort::Value && read_with.contains(&i),
+            _ => false,
+        };
+        let ghosts =
+            self.params.iter().enumerate().map(|(i, (p, ty, sort))| format!("{}{p}: {ty}", if there(i, *sort) { "" } else { "ghost " }));
         let functions = self.takes(self.op).into_iter().map(|(n, ty)| format!("{n}: {ty}"));
         let all: Vec<String> = ghosts.chain(first.iter().cloned()).chain(functions).collect();
         format!("{} {}.{name}{}({}) -> {ret} {{\n", if self.procs { "proc" } else { "fn" }, self.data, self.suffix(), all.join(", "))

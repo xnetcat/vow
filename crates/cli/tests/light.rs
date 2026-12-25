@@ -738,6 +738,14 @@ fn expand_of_what_does_not_check() {
     ] {
         assert!(out.stdout.contains(text), "no {text:?} in\n{}", out.stdout);
     }
+    // A `//` in a string is no comment.
+    std::fs::write(&file, "proc main() { print_line(r\"//\"); print_line(\"a//b\") }\n").expect("write");
+    let out = vow(&["expand", s(&file)]);
+    assert!(
+        out.stdout.contains("// `main` in full\n") && !out.stdout.contains("print_line(\"") && !out.stdout.contains("print_line(r"),
+        "{}",
+        out.stdout
+    );
     // A name that another one hides.
     std::fs::write(&file, "type Box(ghost n: i64) { mk(i: i64) }\nfn len(n: i64, b: Box(n)) -> i64 { n }\nfn t(n: i64, b: Box(n)) -> i64 { let n = 3; len(b) + n }\n").expect("write");
     let out = vow(&["expand", s(&file)]);
@@ -1026,7 +1034,7 @@ proc test.a(e: Even, ref v: vec.Vec(i64), i: i64) -> Bool where 0 <= i && i < 9,
 import \"std/vec.vow\";
 type Even { even(n: i64, ghost even: Eq(Bool, 0 <= n, true)) } derive (show, gen)
 service Log { put(n: i64, ghost ok: Eq(Bool, 0 <= n, true)) -> Unit }
-proc test.a(e: Even, ref v: vec.Vec(i64), i: i64, ghost h: Eq(Bool, 0 <= i && i < 9, true), ghost big: Eq(Bool, e.n < i, true)) -> Bool {
+proc test.a(e: Even, ref v: vec.Vec(i64), i: i64, ghost _: Eq(Bool, 0 <= i && i < 9, true), ghost big: Eq(Bool, e.n < i, true)) -> Bool {
   if i < vec.len(i64, v) { vec.at(i64, v, i, auto, auto) == e.n } else { true }
 }
 ";

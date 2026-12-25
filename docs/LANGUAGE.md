@@ -387,13 +387,14 @@ are a brace, and a `}` alone is `E1070`. In a `".."` without the `$` braces are 
 
 **`==` for other types.** `a == b` and `a != b` compare two `Bool`s, two `Str`s (`Str.eq`), or two values of a type `D` with a
 function `D.eq(a: D, b: D) -> Bool` in the file of `D` or in this one, such as `derive (eq)` writes. Both are only lent. `E1100` for a type without
-one, and for `f64`, which has `==.`. In a condition for a proof the comparison of `i64`s is the one that `auto` calculates with.
+one, and for `f64`, which has `==.`. Of a refinement (5.11) it compares the values, whether or not there is a `D.eq` for it. In a condition for a proof the comparison of `i64`s is the one that `auto` calculates with.
 
 **Ranges and sets of bytes.** `x in 0..n` is `0 <= x && x < n`, `x in 1..=12` is `1 <= x && x <= 12`, and `b in "+-*/"` is
-`b == '+' || b == '-' || ..`, for a string in ASCII. `x` is computed once. A range or a string without a number in it is `E0121`.
+`b == '+' || b == '-' || ..`, for a string in ASCII. `x` is computed once and `n` only when `0 <= x` holds, as with `&&`. A range or a string without a number in it is `E0121`.
 
 **New fields.** `p with { x = 1, y = p.x }` is `p` with these values in its fields `x` and `y`: a call of the constructor with `p.f`
-for each other field `f`, and `auto` for a proof about a field that changes. The type needs one constructor (`E1103`). The new values see the old `p`. If `p` is
+for each other field `f`, and `auto` for a proof about a field that changes. The type needs one constructor (`E1103`). `p` is computed once and before
+the new values, and these in the order in which they are written. The new values see the old `p`. If `p` is
 owned it is taken apart, and what a new value consumes of it, such as `v.items` in `v with { items = vec.push(v.items, 1) }`, may
 have an owner in it; an owned field that gets a new value and is used nowhere is an error like any owned value that is lost.
 
@@ -961,7 +962,8 @@ both checkers like the rest of the program, so nothing about `derive` has to be 
 2. **Type parameters become arguments**, one function for each, after the values:
    `type Pair(A: Own, B: Own) : Own { .. } derive (eq)` gives
    `Pair.eq(A, B, ref a, ref b, eq_A: (ref a: A, ref b: A) -> Bool, eq_B: ..)`. `free` and `clone` have none for a parameter
-   of sort `Type`, and `from_json` has `from_A` and, for one of sort `Own`, `free_A`; so has `gen`, with `gen_A`.
+   of sort `Type`, and `from_json` has `from_A` and, for one of sort `Own`, `free_A`; so has `gen`, with `gen_A`. A parameter that is a value
+   is a `ghost` one, but `gen` takes it, and so does `from_json` when it has to test a condition that mentions it: `Less.from_json(n, v)` for `type Less(n: i64) = i64 where self < n`.
 3. **`fn` or `proc`.** The functions are `fn`s. `T.to_json`, `T.from_json` and `T.gen` are procs, and so is a function that calls one,
    or one for a type that contains itself inside another type (`kids: vec.Vec(Tree)`). For a type with parameters there is
    also `T.eq_with` and so on, a proc that takes procs.
@@ -972,7 +974,7 @@ both checkers like the rest of the program, so nothing about `derive` has to be 
 5. **Ghost fields** are kept by `clone` and are not part of what the others see. A proof about a field that is copied, such as a
    string, says nothing about the copy (there is no law that `Str.clone(s)` is equal to `s`), so `clone` of such a type is
    a type error: write that one by hand, with a test. `from_json` has to make the proof: a field
-   `ghost h: Eq(Bool, e, true)` is tested, and a value for which `e` is false is an error of the text; any other equation is left
+   `ghost h: Eq(Bool, e, true)` is tested, and a value for which `e` is false is an error of the text; so is the condition `Eq(i64, a, b)` of a refinement. Any other equation is left
    to `auto`, and a ghost field that is none is `E1043`. `gen` tests such a field, and one of the type `Eq(i64, a, b)`, in the same way, and
    makes the value again when the test fails. If that is mostly so, write `T.gen` by hand and make only values that pass.
 6. **The stack.** When the last field of a constructor is of the type itself, `free`, `clone`, `eq`, `cmp`, `hash` and `show` are
@@ -1112,12 +1114,14 @@ proc main() {
   type before `where` can be a number, a data type, an owned type (then the sort is `Own`) or another refinement.
 - Where a `Month` is expected, an `i64` for which `auto` (8.1) proves the condition goes in as it is; it stands for
   `Month.of(e)`. `E1104` says what is not known, and for which value it is false. Where an `i64` is expected, and before `==`,
-  `x.f`, `a[i]`, `match` and in a text with values, a `Month` is its number; it stands for `m.self`. The condition of a `Month` is a fact for `auto` wherever its value is read. This
+  `x.f`, `a[i]`, `match` and in a text with values, a `Month` is its number; it stands for `m.self`. So `==` and a text never
+  call a `Month.eq` or `Month.show`: these are called by their names. The condition of a `Month` is a fact for `auto` wherever its value is read. This
   looks at the types of the two values and goes no further: a `vec.Vec(Month)` is no `vec.Vec(i64)`, and a `(m: Month) -> i64` no
   `(n: i64) -> i64`.
 - `m + 1` is an `i64`. A `let x = m + 1` is one, too; `let x: Month = ..` is not.
 - `Month.check(x)` tests the condition when the program runs and gives an `option.Option(Month)`, or for an owned type an
-  `option.Owned(Full)`, which frees a value that does not pass. The type has it when `std/option.vow` is imported before it and the condition can be computed.
+  `option.Owned(Full)`, which frees a value that does not pass. The type has it when `std/option.vow` is imported before it, the condition can be
+  computed and an owned value of the type before `where` can be freed.
 - `derive` works as for other types (5.8). The text and the JSON of a `Month` are those of its number, and reading JSON tests the condition.
 - A value of the type takes the same words as one without the condition, and going from one to the other computes nothing.
 
@@ -1281,7 +1285,8 @@ loop (i: i64 = a) -> Unit where a <= i {
 }
 ```
 
-so in `body` `auto` knows `a <= i` and `i < b`. `a` and `b` are computed once, before the loop.
+so in `body` `auto` knows `a <= i` and `i < b`. `a` and `b` are computed once, before the loop. Names in them, in
+`e` below and around the `for` mean what they do there, also when `body` or the `for` itself has another variable with the same name: in `for n in 0..n` the second `n` is the outer one.
 
 - `for i in a..b with s: T = e { body }` also passes a value from one round to the next: `s` is `e` at first and then the value
   of `body`. The whole has the last `s` as its value. `where` adds conditions that hold at the start of every round; `i` and `s` may stand in them, and `i` is `b` at the end.

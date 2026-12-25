@@ -271,6 +271,7 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
             Some((Logic::Not(x), _)) if matches!(infix(x), Some(("==" | "==.", ..))) => CMP,
             _ => UN,
         },
+        Term::ByType { form: Form::Equal, .. } => CMP,
         _ => POST,
     };
     let paren = level < prec;
@@ -326,9 +327,7 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
             o.push(']');
         }
         Term::ByType { form: Form::Equal, args: [a, b], .. } => {
-            pp(a, s, POST, o);
-            o.push_str(" == ");
-            pp(b, s, POST, o);
+            pp_infix("==", CMP, a, b, s, o);
         }
         Term::ByType { form: Form::Show { .. } | Form::Take { .. }, args: [buf, x], .. } => {
             o.push_str("$\"{");

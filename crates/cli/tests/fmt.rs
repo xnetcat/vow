@@ -324,6 +324,14 @@ fn the_layout_of_short_forms() {
         ),
         ("type M=i64 where self in 1..=12 derive(eq)type N(n:i64):Own=T where self<n;fn f(ref m:M)->i64{m}", "type M = i64 where self in 1..=12 derive (eq)\ntype N(n: i64) : Own = T where self < n;\nfn f(ref m: M) -> i64 { m }\n".to_string()),
         ("fn f(b:i64)->Bool{b in\"ab\"&&match ref b{other=>other}}", "fn f(b: i64) -> Bool { b in \"ab\" && match ref b { other => other } }\n".to_string()),
+        // A condition that ends in a `)` is no body, and a word before a `(` makes no call.
+        ("type U=i64 where p(self)derive(show)", "type U = i64 where p(self) derive (show)\n".to_string()),
+        ("type U=i64 where(0<self)derive(show)fn f(n:i64)->Bool{n in(1)..2}", "type U = i64 where (0 < self) derive (show)\nfn f(n: i64) -> Bool { n in (1)..2 }\n".to_string()),
+        // The lines of a string in a value of a text belong to the program.
+        (
+            "proc f(){if true{print_line($\"a {g(\"\"\"\n    x\n      y\n    \"\"\")} b\")}else{}}",
+            "proc f() {\n  if true {\n    print_line(\n      $\"a {g(\"\"\"\n    x\n      y\n    \"\"\")} b\",\n    )\n  } else {}\n}\n".to_string(),
+        ),
         ("proc main(){print(1);}", "proc main() {\n  print(1);\n}\n".to_string()),
         ("fn f(a:A)->i64{a [ 0 ] [i+1].x[a[0]]}", "fn f(a: A) -> i64 { a[0][i + 1].x[a[0]] }\n".to_string()),
         ("fn f()->i64{g(fn(a,ref x)=>a+0xFF)}", "fn f() -> i64 { g(fn(a, ref x) => a + 0xFF) }\n".to_string()),

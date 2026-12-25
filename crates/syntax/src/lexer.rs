@@ -296,7 +296,8 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                     _ => Literal::Byte,
                 };
                 let quotes = if quote == b'$' { i + 1 } else { i };
-                let several = lines::starts(bytes, quotes).then(|| Lines::find(file, src, (start, quotes + 3), 0, false, diags));
+                let several =
+                    lines::starts(bytes, quotes).then(|| Lines::find(file, src, (start, quotes + 3), 0, (false, quote == b'$'), diags));
                 let (tok, end, value) = match several {
                     Some(Err(end)) => (Tok::Error, end, false),
                     Some(Ok(l)) => quoted(file, src, start, what, Some(l), diags),

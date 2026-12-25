@@ -155,9 +155,26 @@ impl Notes<'_> {
         text.match_indices(name).map(|m| m.0).filter(whole).count() > 1
     }
 
+    /// Whether there is a comment in `span`. A `//` in a string is none.
+    fn has_comment(&self, span: Span) -> bool {
+        let text = self.of(span);
+        if !text.contains("//") {
+            return false;
+        }
+        let mut end = 0;
+        for t in crate::tokens(text) {
+            let between = text.get(end..t.span.start as usize);
+            if between.is_none_or(|s| s.contains("//")) || t.tok == crate::Tok::Error {
+                return true;
+            }
+            end = t.span.end as usize;
+        }
+        false
+    }
+
     /// Adds `c` unless it would take a comment away.
     fn add(&mut self, c: Change) {
-        if !c.edits.iter().any(|e| self.of(e.span).contains("//")) {
+        if !c.edits.iter().any(|e| self.has_comment(e.span)) {
             self.changes.push(c);
         }
     }

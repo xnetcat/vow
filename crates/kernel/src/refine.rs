@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use vow_core::builtins::{REFINED, REFINED_VALUE};
-use vow_core::{Arm, DataDecl, Diag, Motive, Mult, Span, Term, TermRef};
+use vow_core::{Arm, DataDecl, Diag, Motive, Mult, Name, Run, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
@@ -35,6 +35,16 @@ impl Checker<'_> {
     pub(crate) fn refined(&self, ty: &V) -> Option<V> {
         let (_, decl, args) = self.data_type(ty).filter(|(_, d, _)| is_refinement(d))?;
         Some(self.ev.eval(args, &decl.ctors.first()?.fields.first()?.ty))
+    }
+
+    /// `ty` without the refinements around it.
+    pub(crate) fn unrefined(&self, ty: &V) -> V {
+        let mut of = ty.clone();
+        for _ in 0..MAX_LAYERS {
+            let Some(base) = self.refined(&of) else { break };
+            of = base;
+        }
+        of
     }
 
     /// The value inside `se`, a value of the refinement `sty` of `base`. An owned one is taken out,
@@ -109,6 +119,16 @@ impl Checker<'_> {
 
     fn convert(&mut self, ctx: &mut Ctx, t: &Term, e: &TermRef, (from, to): (&[V], &[V]), mode: Mode, pos: Pos) -> R<TermRef> {
         let span = t.span();
+        if self.mentions_proc(e) {
+            // A proc is called in a `let` or at the end, not in the middle of a term.
+            let Some(of) = from.first() else { return Err(()) };
+            let mult = if self.is_linear(ctx, of) { Mult::Linear } else { Mult::Many };
+            let (name, ty) = (Name::from("%value"), self.quote(ctx, of, span)?);
+            ctx.push_var(name.clone(), mult, of.clone());
+            let body = self.convert(ctx, t, &mk(Term::Var { idx: 0, span }), (from, to), mode, pos);
+            ctx.pop(1);
+            return Ok(mk(Term::Let { mult, name, ty: Some(ty), val: e.clone(), body: body?, run: Run::Here, span }));
+        }
         // What is put into another type has to be taken out of the first one.
         let pos = if to.len() > 1 { Pos::Other } else { pos };
         let mut e = e.clone();
@@ -156,6 +176,10 @@ impl Checker<'_> {
                 let maybe = if self.is_linear(ctx, ty) { "option.Owned" } else { "option.Option" };
                 let check = match self.ev.g.get(format!("{name}.check").as_str()) {
                     Some(_) => format!("`{name}.check(x)` gives an `{maybe}({of})`"),
+                    // An owned value that is refused is freed.
+                    None if self.ev.g.get(maybe).is_some() => {
+                        format!("when a value of the type in `{name}` can be freed (`derive (free)`), `{name}.check(x)` gives an `{maybe}({of})`")
+                    }
                     None => format!("with `import \"std/option.vow\";` before the type, `{name}.check(x)` gives an `{maybe}({of})`"),
                 };
                 d = d.note(format!("hint: {check}, and in the branch of an `if` that tests the condition the value goes in as it is"));

@@ -2,6 +2,7 @@
 //! Binary chains, call groups and block statements are flat vectors so that walking the
 //! tree recurses only as deep as the source nests parentheses and braces.
 
+use crate::patterns::Case;
 use std::rc::Rc;
 use vow_core::{FnKind, Link, Mult, Sort, Span};
 
@@ -220,13 +221,10 @@ pub enum Short {
         at: Span,
         within: Within,
     },
-    /// A match with nested patterns whose last arm is a name alone, `name => used`: what it is when
-    /// that is a constructor, and when it is the name of the value.
+    /// A match with nested patterns whose last arm is a name alone: a constructor, or a name for the value.
     Rest {
-        name: String,
-        used: Expr,
-        ctor: Expr,
-        value: Expr,
+        m: Match,
+        cases: Vec<Case>,
     },
     /// `value with { field = e, .. }`.
     With {
@@ -272,7 +270,7 @@ impl Short {
         match self {
             Short::In { value, within: Within::Range { lo, hi, .. }, .. } => vec![value, lo, hi],
             Short::In { value, within: Within::Bytes(..), .. } => vec![value],
-            Short::Rest { ctor, value, .. } => vec![ctor, value],
+            Short::Rest { m, cases } => [&m.scrut].into_iter().chain(&m.returns).chain(cases.iter().map(|c| &c.body)).collect(),
             Short::For(f) => {
                 let over = match &f.over {
                     Over::Range { lo, hi, .. } => vec![lo, hi],

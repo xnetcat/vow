@@ -1,10 +1,11 @@
 //! The bidirectional checker of LANGUAGE.md section 6. Every successful check returns the
 //! elaborated term, with `Let.ty`, `Match.scrut_ty` and `Match.motive` filled in.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use vow_arith::{Expr, Fact, Rel};
-use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, EACH, F64, I64, I64_EQ, I64_LE, I64_LT, LENGTH, STR, WITH};
+use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, EACH, F64, I64, I64_EQ, I64_LE, I64_LT, LENGTH, OPERAND, STR, WITH};
 use vow_core::rewrite::Slot;
 use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, Name, Run, Sort, Span, Term, TermRef};
 
@@ -1105,15 +1106,21 @@ impl<'g> Checker<'g> {
     }
 
     fn match_(&mut self, ctx: &mut Ctx, t: &Term, goal: Option<&V>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        let mut t = Cow::Borrowed(t);
+        let mut operands = false;
+        if matches!(&*t, Term::Match { eq_name: Some(n), .. } if &**n == OPERAND) {
+            operands = true;
+            if let Term::Match { eq_name, .. } = t.to_mut() {
+                *eq_name = Some("_".into());
+            }
+        }
+        let t = &*t;
         let Term::Match { scrut, eq_name, motive, arms, borrow: lent, span, .. } = t else { return Err(()) };
         let (se, sty) = self.infer(ctx, scrut, mode, Pos::Place)?;
         let borrow = self.borrows(ctx, &se) || (*lent && self.lends_whole(ctx, scrut, (&se, &sty), mode)?);
         let first = match arms.as_slice() {
             [a] if &*a.ctor == WITH => {
-                let mut of = sty.clone();
-                while let Some(base) = self.refined(&of) {
-                    of = base;
-                }
+                let of = self.unrefined(&sty);
                 self.update(ctx, t, (&se, &of), mode)?
             }
             [a] if &*a.ctor == EACH => Named::Instead(self.named_element(ctx, t, &sty, mode)?),
@@ -1132,9 +1139,8 @@ impl<'g> Checker<'g> {
                 let (se, sty) = self.look_through(ctx, (se, sty), &named, scrut.span(), mode, place)?;
                 let scrut = if Rc::ptr_eq(&se, &whole) { scrut } else { &se.clone() };
                 let effects = self.proc_uses;
-                let truth = self.data_type(&sty).is_some_and(|(of, ..)| **of == *BOOL);
                 let done = self.match_on(ctx, (scrut, se, sty), eq_name, motive, &arms, borrow, *span, goal, mode, pos)?;
-                let pure_ = truth && mode == Mode::Runtime && self.proc_uses == effects;
+                let pure_ = operands && mode == Mode::Runtime && self.proc_uses == effects;
                 match if pure_ { self.both_operands(ctx, t, &done.0) } else { None } {
                     Some(t) => {
                         both = true;

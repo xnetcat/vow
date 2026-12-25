@@ -9,3 +9,11 @@
 - Strings over several lines (`"""`) and without escapes (`r"\d+"`).
 - `put(v, i, f(v[i]))`: what a call reads of a value that it also consumes is read first. `break(x)` may consume an owned `x` from outside
   of the loop, and `a && { .. }` an owned value in its second part.
+
+### Repaired
+
+- The cache kept a proof about `p.x` when the fields of the type had changed their names: after `P { p(x: i64, y: i64) }` became
+  `P { p(y: i64, x: i64) }`, `vow check` still accepted what it had proved about `p.x`, and `vow run` took the old field. The names
+  of fields are now a part of what a type is in the cache. `vow check --no-cache` was right all the time.
+- A declaration with `for x in v` or `x with { .. }` gets an entry in the cache like any other. It was checked again in each run.
+- `match n { 5 => 1, m => match m { 6 => 2, k => k } }` in a function that has an `m` of its own took that `m` in the inner match.

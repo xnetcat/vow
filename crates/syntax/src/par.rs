@@ -5,6 +5,7 @@
 //! core term again.
 
 use crate::ast::*;
+use crate::patterns::Pattern;
 use vow_core::Span;
 
 /// The first place in `e` that mentions one of `names`, and which. `global` says whether a
@@ -122,7 +123,19 @@ impl Walk<'_, '_> {
             }
             ExprKind::Continue { args } => self.all(args),
             ExprKind::Short(s) => match &**s {
-                Short::Rest { value, .. } => self.expr(value),
+                Short::Rest { m, cases } => {
+                    self.expr(&m.scrut);
+                    if let Some(r) = &m.returns {
+                        self.under(&m.as_name, |w| w.expr(r));
+                    }
+                    for c in cases {
+                        let last = match &c.pattern {
+                            Pattern::Ctor { name, args } if args.is_empty() => Some(name),
+                            _ => None,
+                        };
+                        self.under(c.pattern.names().into_iter().chain(last).chain(&m.with_name), |w| w.expr(&c.body));
+                    }
+                }
                 Short::For(f) => {
                     match &f.over {
                         Over::Range { lo, hi, .. } => self.all([lo, hi]),

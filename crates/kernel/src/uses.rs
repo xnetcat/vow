@@ -94,9 +94,15 @@ impl Checker<'_> {
     /// The arguments of a call that have to be computed before it, in this order: when one consumes
     /// an owned variable that a later one reads, all that are not variables.
     pub(crate) fn read_first(&mut self, ctx: &Ctx, args: &[Passed], span: Span) -> R<Vec<Lent>> {
+        if !ctx.mults.contains(&Mult::Linear) {
+            return Ok(Vec::new());
+        }
+        // What consumes a variable may give a value that owns nothing: `vec.drop(v)`.
+        let atom = |t: &Term| matches!(t, Term::Int { .. } | Term::Str { .. } | Term::Global { .. });
         let consumers: Vec<usize> = (1..args.len())
             .map(|i| i - 1)
-            .filter(|&i| !matches!(args[i].0, Mult::Ghost | Mult::Ref) && self.is_linear(ctx, &args[i].2))
+            .filter(|&i| !matches!(args[i].0, Mult::Ghost | Mult::Ref) && !atom(&args[i].1))
+            .filter(|&i| !matches!(&*args[i].1, Term::Var { .. }) || self.is_linear(ctx, &args[i].2))
             .collect();
         if consumers.is_empty() {
             return Ok(Vec::new());
@@ -170,7 +176,8 @@ impl Checker<'_> {
         let (mut ends, mut goes_on) = (BTreeSet::new(), BTreeSet::new());
         self.paths(ctx, body, n, Uses::default(), (&mut ends, &mut goes_on));
         // What is gone in the next round cannot be carried there: that stays an error.
-        let mut carried: Vec<u32> = ends.difference(&goes_on).copied().collect();
+        // The oldest first: the type of a variable can mention those before it.
+        let mut carried: Vec<u32> = ends.iter().rev().filter(|v| !goes_on.contains(v)).copied().collect();
         if carried.is_empty() {
             return Ok(None);
         }

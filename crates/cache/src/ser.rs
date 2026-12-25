@@ -924,7 +924,7 @@ fn decl_terms(d: &Decl) -> Vec<&Term> {
 }
 
 /// Global names `d` mentions, sorted and deduplicated, excluding itself (all members of a
-/// group) and (for a data type) its own constructors: exactly `vow_kernel::deps`, computed without recursion and
+/// group), (for a data type) its own constructors and the forms that nothing declares: exactly `vow_kernel::deps`, computed without recursion and
 /// without a kernel thread.
 pub(crate) fn deps(d: &Decl) -> Vec<Name> {
     let mut set = std::collections::BTreeSet::new();
@@ -935,7 +935,7 @@ pub(crate) fn deps(d: &Decl) -> Vec<Name> {
         }
         todo.extend(children(t));
     }
-    for n in d.names() {
+    for n in d.names().map(|n| &**n).chain(vow_core::builtins::FORMS.iter().copied()) {
         set.remove(n);
     }
     if let Decl::Data(dd) = d {

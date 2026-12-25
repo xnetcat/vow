@@ -333,6 +333,8 @@ impl Formatter<'_> {
             (Question, LParen) if self.s.passes_on(a) => false,
             (_, Colon) => header,
             (Minus, _) if a == 0 || !ends_operand(self.s.tok(a - 1)) => false,
+            // `where (a)` and `x in (a)..b` are no calls.
+            (Ident(w), LParen) if matches!(w.as_str(), "where" | "in") && a > 0 && ends_operand(self.s.tok(a - 1)) => true,
             (Ident(_) | RParen | RBracket | Universe | Continue | Break | Fn | Proc, LParen) => false,
             _ => true,
         }
@@ -973,8 +975,9 @@ impl Formatter<'_> {
         // The body, when the declaration ends in one, is laid out after its head, so that
         // a head broken over lines does not indent it further. It shares the
         // declaration's group: when the whole does not fit, the body is broken.
-        if let ([head @ .., body @ Node::Group { .. }, Node::Tok(word), list @ Node::Group { .. }], true) = (nodes, is_type) {
-            if self.is_word(*word, "derive") && !head.is_empty() {
+        if let ([head @ .., body @ Node::Group { open, .. }, Node::Tok(word), list @ Node::Group { .. }], true) = (nodes, is_type) {
+            // A condition may end in a `(..)`, too.
+            if *self.s.tok(*open) == Tok::LBrace && self.is_word(*word, "derive") && !head.is_empty() {
                 let mut out = vec![self.line(head, true), text(" "), self.braces(body), text(" ")];
                 self.token(*word, &mut out);
                 out.push(text(" "));

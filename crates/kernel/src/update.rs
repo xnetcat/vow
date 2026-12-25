@@ -106,7 +106,7 @@ impl Checker<'_> {
         };
         let mut binders = Vec::with_capacity(arm.binders.len());
         for b in &arm.binders {
-            let field = b.strip_prefix(WITH_FIELD).unwrap_or(b);
+            let field = b.strip_prefix(WITH_FIELD).and_then(|b| b.split_once('_')).map_or(&**b, |(_, field)| field);
             let Some(i) = ctor.fields.iter().position(|f| &*f.name == field) else {
                 let list: Vec<&str> = ctor.fields.iter().map(|f| &*f.name).collect();
                 let d = Diag::new(E_UNKNOWN_FIELD, *span, format!("`{name}` has no field `{field}`"));

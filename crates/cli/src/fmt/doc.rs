@@ -48,8 +48,11 @@ pub enum Doc {
 }
 
 /// A token: a string over several lines, whose last line is only its closing quotes, is written with these
-/// lines indented like the code around it.
+/// lines indented like the code around it. A text on one line, whose values have such strings, stays as it is.
 pub fn literal(s: &str) -> Doc {
+    if !s.trim_start_matches(['$', 'r', '#']).starts_with("\"\"\"") {
+        return text(s);
+    }
     let mut lines = s.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
     let (Some(first), Some(last)) = (lines.next(), lines.next_back()) else { return text(s) };
     let indent = &last[..last.len() - last.trim_start().len()];
@@ -68,7 +71,9 @@ fn forced(d: &Doc) -> bool {
         Doc::Concat(v) | Doc::Fill { items: v, .. } | Doc::Call(v) => v.iter().any(forced),
         Doc::Nest(d) | Doc::Last(d) => forced(d),
         Doc::Group { forced, .. } => *forced,
-        Doc::Text(_) | Doc::Lines(..) | Doc::Line | Doc::Soft | Doc::IfBroken(_) => false,
+        // A text with strings over several lines in it.
+        Doc::Text(s) => s.contains('\n'),
+        Doc::Lines(..) | Doc::Line | Doc::Soft | Doc::IfBroken(_) => false,
     }
 }
 

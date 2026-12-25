@@ -175,6 +175,12 @@ impl View {
                         let types = types.map(|t| t.of_field(&u.at(), last - part)).unwrap_or_default();
                         out.push(Reference { at: u.parts[part].clone(), targets: self.members(from, text(part), &types, &UseKind::Field) });
                     }
+                } else if last > 0 && self.files[from].names.words.contains(&u.parts[0]) {
+                    // `self.f` in the condition of a refinement, where `self` is a word.
+                    for part in 1..=last {
+                        let types = types.map(|t| t.of_field(&u.at(), last - part)).unwrap_or_default();
+                        out.push(Reference { at: u.parts[part].clone(), targets: self.members(from, text(part), &types, &UseKind::Field) });
+                    }
                 } else if let Some(p) = self.printing(from, &u.path) {
                     out.push(one(u.at(), p));
                 }

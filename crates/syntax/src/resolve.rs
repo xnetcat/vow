@@ -179,6 +179,8 @@ pub(crate) fn resolve_items(
                 let before = diags.len();
                 let ty = derive::type_info(&d).map(|(n, i)| (n.to_string(), i));
                 let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), diags);
+                // Its conditions are known as such now.
+                let read_with = derive::read_with(&d, &|n| globals.type_info(n));
                 let words = match &*d {
                     ast::Decl::Data { derives, refines, .. } if *refines || !derives.is_empty() => Some((d.clone(), derives.clone())),
                     _ => None,
@@ -205,7 +207,7 @@ pub(crate) fn resolve_items(
                     globals.insert_implied(n, i);
                 }
                 if let Some((n, i)) = ty {
-                    globals.insert_type(n, i);
+                    globals.insert_type(n, derive::TypeInfo { read_with, ..i });
                 }
                 if let Some(d) = test.filter(|_| diags.len() == before) {
                     out.extend(property(globals, &d, file, derived, diags));
@@ -698,15 +700,19 @@ impl<'a> Resolver<'a> {
     // ---- names ----
 
     fn lookup(&self, n: &str) -> Option<u32> {
+        self.position(n).map(|at| count(self.locals.len().saturating_sub(at + 1)))
+    }
+
+    /// The position in `locals` of what the local name `n` means.
+    fn position(&self, n: &str) -> Option<usize> {
         let local = self.locals.iter().rposition(|l| l == n);
         let alias = self.aliases.iter().rfind(|(a, ..)| a == n);
-        let at = match (local, alias) {
+        match (local, alias) {
             // The later of the two hides the other.
-            (Some(l), Some((_, _, since))) if l >= *since => l,
-            (_, Some((_, target, _))) => *target,
-            (l, None) => l?,
-        };
-        Some(count(self.locals.len().saturating_sub(at + 1)))
+            (Some(l), Some((_, _, since))) if l >= *since => Some(l),
+            (_, Some((_, target, _))) => Some(*target),
+            (l, None) => l,
+        }
     }
 
     fn classify(&self, path: &str) -> Head {
@@ -1098,11 +1104,10 @@ impl<'a> Resolver<'a> {
             }
             ExprKind::Rename { names, body } => {
                 let mark = self.aliases.len();
-                for (id, of) in names {
-                    if let Some(at) = self.locals.iter().rposition(|l| l == of) {
-                        self.aliases.push((id.name.clone(), at, self.locals.len()));
-                    }
-                }
+                // What has the name beside it may itself be another name. None of these is in scope of the others.
+                let new: Vec<_> =
+                    names.iter().filter_map(|(id, of)| self.position(of).map(|at| (id.name.clone(), at, self.locals.len()))).collect();
+                self.aliases.extend(new);
                 // A `continue` that `rounds` left as it is stands in a wrong place, whatever is in it.
                 let round = names.iter().any(|(id, _)| id.name == rounds::AT);
                 let vars = if round { self.loops.last_mut().map(|l| l.replace(ANY)) } else { None };
@@ -1128,7 +1133,7 @@ impl<'a> Resolver<'a> {
                     let s = at.to(end);
                     let decided = (boolean(!and, at), at);
                     let (then_, else_) = if *and { ((acc, s), decided) } else { (decided, (acc, s)) };
-                    acc = cond(x, Some(UNNAMED), then_, else_, s);
+                    acc = cond(x, Some(OPERAND), then_, else_, s);
                 }
                 acc
             }

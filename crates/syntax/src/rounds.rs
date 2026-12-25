@@ -5,12 +5,14 @@
 use crate::ast::*;
 use crate::codes;
 use crate::parser::nothing;
-use crate::short::is_simple;
+use crate::short::{is_simple, outside};
 use vow_core::builtins::{EACH, I64, LENGTH, UNIT};
 use vow_core::{Diag, Span};
 
 /// The number of the round, in the body and what follows it.
 pub const AT: &str = "%at";
+/// The counter of a loop whose numbers have no name.
+const ROUND: &str = "%round";
 /// The bounds, where they are computed once before the loop.
 const FROM: &str = "%from";
 const TO: &str = "%to";
@@ -58,9 +60,8 @@ impl Rounds<'_> {
             ExprKind::Match(m) => m.arms.iter_mut().for_each(|a| self.ends(&mut a.body)),
             ExprKind::Rename { body, .. } => self.ends(body),
             ExprKind::Short(s) if matches!(**s, Short::Rest { .. }) => {
-                if let Short::Rest { ctor, value, .. } = &mut **s {
-                    self.ends(ctor);
-                    self.ends(value);
+                if let Short::Rest { cases, .. } = &mut **s {
+                    cases.iter_mut().for_each(|c| self.ends(&mut c.body));
                 }
             }
             ExprKind::Break { .. } => {}
@@ -113,13 +114,17 @@ impl Rounds<'_> {
     }
 }
 
-/// The loop that `f` at `span` stands for.
-pub fn written_out(f: For, span: Span, diags: &mut Vec<Diag>) -> Expr {
-    let For { var, over, carried, conditions, body } = f;
+/// The loop that `f` at `span` stands for. `local` and `global` say what a name is around it, and what `f`
+/// goes over has no short forms left.
+pub fn written_out(f: For, span: Span, local: &dyn Fn(&str) -> bool, global: &dyn Fn(&str) -> bool, diags: &mut Vec<Diag>) -> Expr {
+    let For { mut var, over, carried, conditions, body } = f;
     let at = var.span;
+    // What is written before the `{` means what it does there, whatever the loop and its body call their variables.
+    let mut names = Vec::new();
     let mut before = Vec::new();
-    let mut once = |e: Expr, like: &str| {
+    let mut once = |mut e: Expr, like: &str| {
         if is_simple(&e) {
+            outside(&mut e, &mut names, local, global);
             return e;
         }
         let of = e.span;
@@ -129,10 +134,13 @@ pub fn written_out(f: For, span: Span, diags: &mut Vec<Diag>) -> Expr {
     };
     let (counter, from, to, closed, element) = match over {
         Over::Range { lo, hi, closed } => {
+            if var.name == "_" {
+                var.name = ROUND.to_string();
+            }
             let from = once(lo, FROM);
             (var, from, once(hi, TO), closed, None)
         }
-        Over::Each(of) => {
+        Over::Each(mut of) => {
             if !matches!(of.kind, ExprKind::Name(_) | ExprKind::At { .. } | ExprKind::Field { .. } | ExprKind::Str(_)) {
                 diags.push(
                     Diag::new(
@@ -146,14 +154,20 @@ pub fn written_out(f: For, span: Span, diags: &mut Vec<Diag>) -> Expr {
             let callee = Box::new(expr(ExprKind::Global(LENGTH), of.span));
             let groups = vec![ArgGroup { args: vec![of.clone()], span: of.span }];
             let length = expr(ExprKind::Call { callee, groups }, of.span);
+            let to = once(length, TO);
+            outside(&mut of, &mut names, local, global);
             let index = Box::new(name(AT, of.span));
             let element = expr(ExprKind::At { base: Box::new(of), index }, at);
-            (ident("%round", at), expr(ExprKind::Int(0), at), once(length, TO), false, Some((var, element)))
+            (ident(ROUND, at), expr(ExprKind::Int(0), at), to, false, Some((var, element)))
         }
     };
-    if let Some(c) = carried.as_ref().filter(|c| c.name.name == counter.name) {
-        let message = format!("two variables of one `for`: expected different names, found `{}` twice", c.name.name);
-        diags.push(Diag::new(codes::DUPLICATE_BINDER, c.name.span, message));
+    let mut seen = vec![&counter.name];
+    for v in carried.iter().chain(&conditions).filter(|v| v.name.name != "_") {
+        if seen.contains(&&v.name.name) {
+            let message = format!("two variables of one `for`: expected different names, found `{}` twice", v.name.name);
+            diags.push(Diag::new(codes::DUPLICATE_BINDER, v.name.span, message));
+        }
+        seen.push(&v.name.name);
     }
     let mut body = body;
     Rounds { carries: carried.is_some(), last: closed.then(|| to.clone()), diags }.ends(&mut body);
@@ -164,8 +178,8 @@ pub fn written_out(f: For, span: Span, diags: &mut Vec<Diag>) -> Expr {
         body = expr(ExprKind::Match(Box::new(m)), of);
     }
     let of = body.span;
-    let names = vec![(ident(AT, at), counter.name.clone())];
-    let round = expr(ExprKind::Rename { names, body: Box::new(body) }, of);
+    let number = vec![(ident(AT, at), counter.name.clone())];
+    let round = expr(ExprKind::Rename { names: number, body: Box::new(body) }, of);
     let (ret, done) = match &carried {
         Some(c) => (c.ty.clone(), name(&c.name.name, c.name.span)),
         None => (expr(ExprKind::Global(UNIT), at), nothing(at)),
@@ -181,8 +195,9 @@ pub fn written_out(f: For, span: Span, diags: &mut Vec<Diag>) -> Expr {
     let first = LoopVar { ghost: false, name: counter, ty: expr(ExprKind::Global(I64), at), init: from, span: at };
     let vars = [first].into_iter().chain(carried).chain([bound]).chain(conditions).collect();
     let whole = expr(ExprKind::Loop { vars, ret: Box::new(ret), body: Box::new(all) }, span);
-    if before.is_empty() {
+    let whole = if before.is_empty() { whole } else { block(before, whole, span) };
+    if names.is_empty() {
         return whole;
     }
-    block(before, whole, span)
+    expr(ExprKind::Rename { names, body: Box::new(whole) }, span)
 }

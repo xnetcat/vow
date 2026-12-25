@@ -659,13 +659,14 @@ impl<'a> Hoister<'a> {
                 self.pass_on(result, None, value, at, span, out);
                 return of;
             }
-            // Only ever the body of an arm, a branch or a lambda, so nothing is moved out of it.
+            // Nothing is moved out of it: the names mean something else there.
             ExprKind::Rename { names, body } => {
+                let before = self.effects;
                 let mark = self.scope.len();
                 self.bind_aliases(&names);
                 let body = Box::new(self.seq_point(*body, pos == Pos::Tail));
                 self.scope.truncate(mark);
-                ExprKind::Rename { names, body }
+                return self.finish_container(ExprKind::Rename { names, body }, span, before, out, pos);
             }
             kind @ ExprKind::Pi { .. } => {
                 let e = Expr { kind, span };

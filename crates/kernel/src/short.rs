@@ -548,12 +548,13 @@ impl Checker<'_> {
         Ok(r)
     }
 
-    /// `a == b`: the call of the function that compares two values of the type of `a`.
+    /// `a == b`: the call of the function that compares two values of the type of `a`. A value of a refinement type
+    /// is the value in it, whether the refinement has an `eq` or not: nothing remembers that one was missing.
     fn equal(&mut self, ctx: &mut Ctx, [a, b]: &[TermRef; 2], span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         // What a block or a branch gives is a value of its own, never a place.
         let place = if matches!(&**a, Term::Let { .. } | Term::Match { .. }) { Pos::Other } else { Pos::Place };
         let found = self.infer(ctx, a, mode, place)?;
-        let (ae, aty) = self.look_through(ctx, found, &|me, ty| me.has(ty, "eq", 2, span), span, mode, Pos::Place)?;
+        let (ae, aty) = self.look_through(ctx, found, &|me, ty| me.refined(ty).is_none(), span, mode, Pos::Place)?;
         if is_hole(&aty) {
             return Err(());
         }
@@ -574,7 +575,10 @@ impl Checker<'_> {
         // The parameters of the type are left out.
         let mut args: Vec<TermRef> = (0..first).map(|_| mk(Term::LeftOut { span: a.span() })).collect();
         args.extend([a.clone(), b.clone()]);
-        let r = self.call_of(ctx, &f, args, vec![(ae, aty)], span, mode, pos)?;
+        let r = self.call_of(ctx, &f, args, vec![(ae, aty.clone())], span, mode, pos)?;
+        if !self.ev.conv(ctx.depth(), &r.1, &vglobal(BOOL)) {
+            return self.no_equality(ctx, &aty, span);
+        }
         let number = f == I64_EQ;
         for not in [false, true] {
             let sign = if not { "!" } else { "" };
@@ -599,7 +603,7 @@ impl Checker<'_> {
             }
             Val::Neu(Head::Global(n), _) if self.ev.g.get(format!("{n}.eq").as_str()).is_some() => {
                 format!(
-                    "hint: `{n}.eq` is no `fn` of two such values that stands in the file of the type or in this one; call it by its name"
+                    "hint: `{n}.eq` is no `fn` of two such values with the result `Bool` that stands in the file of the type or in this one; call it by its name"
                 )
             }
             Val::Neu(Head::Global(n), _) => {
@@ -630,7 +634,7 @@ impl Checker<'_> {
         // What a block or a branch gives is a value of its own, never a place.
         let place = if matches!(&**x, Term::Let { .. } | Term::Match { .. }) { Pos::Other } else { Pos::Place };
         let found = self.infer(ctx, x, mode, place)?;
-        let (xe, xty) = self.look_through(ctx, found, &|me, ty| me.has(ty, "show", 1, span), x.span(), mode, Pos::Place)?;
+        let (xe, xty) = self.look_through(ctx, found, &|me, ty| me.refined(ty).is_none(), x.span(), mode, Pos::Place)?;
         if is_hole(&xty) {
             return Err(());
         }
@@ -699,15 +703,6 @@ impl Checker<'_> {
             _ => None,
         };
         (show, params)
-    }
-
-    /// Whether a value of the type `ty` has a text or can be compared: a type of the language, or one
-    /// with the function `what`.
-    fn has(&self, ty: &V, what: &str, values: usize, span: Span) -> bool {
-        match &**ty {
-            Val::Neu(Head::Global(n), _) => [I64, BOOL, STR, F64].contains(&&**n) || self.function_of(n, what, values, span).1.is_some(),
-            _ => false,
-        }
     }
 
     fn no_text<T>(&mut self, ctx: &Ctx, ty: &V, span: Span) -> R<T> {

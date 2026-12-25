@@ -75,9 +75,9 @@ fn every_request_on_every_file() {
     assert!(all.len() > 60);
     let primitives = vow_kernel::Env::primitives();
     let parts: Vec<Vec<PathBuf>> = (0..4).map(|i| all.iter().skip(i).step_by(4).cloned().collect()).collect();
+    // The four servers share what is checked, as those of several windows do.
+    let cache = directory("everything");
     at_once(&parts, |n, part| {
-        // The four servers share what is checked, as those of several windows do.
-        let cache = directory("everything");
         let mut c = Client::start(&repository().join("examples"), ALL, &[("VOW_CACHE_DIR", cache.to_str().expect("a path"))]);
         let mut r = Random::new(n as u64 + 1);
         for path in part {
@@ -1647,6 +1647,9 @@ fn names_in_rounds_and_refinements() {
     assert_eq!(hover("fn f(q: P) -> P { q with { |x = 3 } }"), "p(x: i64, y: i64)");
     assert_eq!(hover("fn f(q: i64) -> i64 { match q { 0 => 1, other => |other } }"), "other: i64");
     assert!(hover("fn f(q: M) -> |M { q }").contains("type M = i64 where 0 < self"));
+    assert_eq!(hover("type A = P where 0 < self.|x && self.y < 9"), "x: i64");
+    // A last arm that another file declares is that, and no name for the value.
+    assert_eq!(hover("fn f(q: i64) -> i64 { match q { 0 => 1, vec => |vec } }"), "vec: i64");
     let mut labels = |more: &str| {
         let found = ask("textDocument/completion", more);
         let found = found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string());
@@ -1670,6 +1673,10 @@ fn names_in_rounds_and_refinements() {
     assert_eq!(
         without(rename("fn f(q: i64) -> i64 { match q { 0 => 1, other => oth|er } }", "rest")),
         "fn f(q: i64) -> i64 { match q { 0 => 1, rest => rest } }"
+    );
+    assert_eq!(
+        rename("type A = P where 0 < self.|x\nfn f(a: A) -> i64 { a.x }", "left"),
+        format!("{}type A = P where 0 < self.left\nfn f(a: A) -> i64 {{ a.left }}", LIB.replace("p(x:", "p(left:"))
     );
     assert_eq!(
         rename("fn f(q: P) -> P { q with { x = q.|x } }", "left"),

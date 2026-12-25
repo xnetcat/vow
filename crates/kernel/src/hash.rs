@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use vow_core::builtins::FORMS;
 use vow_core::{Decl, FnDecl, FnKind, Form, Link, Mult, Name, Param, Sort, Term};
 
 use crate::term_util::{collect_globals, spine};
@@ -48,7 +49,7 @@ pub(crate) fn decl_terms(decl: &Decl) -> Vec<&Term> {
 }
 
 /// Global names a declaration mentions, sorted and deduplicated, excluding itself (for a
-/// group, every member) and, for a data type, its own constructors.
+/// group, every member), for a data type its own constructors, and the forms that nothing declares.
 pub fn deps(decl: &Decl) -> Vec<Name> {
     crate::stack::on_big_stack(|| deps_here(decl))
 }
@@ -58,7 +59,7 @@ fn deps_here(decl: &Decl) -> Vec<Name> {
     for t in decl_terms(decl) {
         collect_globals(t, &mut set);
     }
-    for n in decl.names() {
+    for n in decl.names().map(|n| &**n).chain(FORMS.iter().copied()) {
         set.remove(n);
     }
     if let Decl::Data(d) = decl {
@@ -69,7 +70,7 @@ fn deps_here(decl: &Decl) -> Vec<Name> {
     set.into_iter().collect()
 }
 
-/// SHA-256 over a canonical serialisation of `decl` (without spans or binder names),
+/// SHA-256 over a canonical serialisation of `decl` (without spans or binder names, with the names of fields),
 /// `KERNEL_VERSION`, and the hash of each dependency as given by `dep_hash`.
 pub fn decl_hash(decl: &Decl, dep_hash: &dyn Fn(&str) -> Option<[u8; 32]>) -> [u8; 32] {
     crate::stack::on_big_stack(|| hash_here(decl, dep_hash))
@@ -225,6 +226,9 @@ fn ser_decl(decl: &Decl, b: &mut Out) {
             for c in &d.ctors {
                 put_str(b, &c.name);
                 put_params(b, &c.fields);
+                // These are no binder names: `x.f` finds the field by its name, so which field has it is a
+                // part of what the type means.
+                c.fields.iter().for_each(|f| put_str(b, &f.name));
             }
         }
         Decl::Fn(f) => {

@@ -102,7 +102,14 @@ struct Parts<'a> {
     hidden: Vec<bool>,
     /// The fields that were found.
     fields: Vec<Ident>,
+    /// The number that tells the fields of this `with` from those of one inside of it.
+    number: u32,
     global: &'a dyn Fn(&str) -> bool,
+}
+
+/// The variable for the field `f` of the `with` with this number.
+fn field_name(f: &str, number: u32) -> String {
+    format!("{WITH_FIELD}{number}_{f}")
 }
 
 impl Pass for Parts<'_> {
@@ -112,11 +119,11 @@ impl Pass for Parts<'_> {
         if self.hidden.contains(&true) || (self.global)(path) {
             return;
         }
-        let field = rest.split('.').next().unwrap_or(rest);
+        let (field, inside) = rest.split_once('.').map_or((rest, None), |(f, r)| (f, Some(r)));
         if !self.fields.iter().any(|f| f.name == field) {
             self.fields.push(Ident { name: field.to_string(), span: e.span });
         }
-        *path = format!("{WITH_FIELD}{rest}");
+        *path = inside.into_iter().fold(field_name(field, self.number), |f, r| format!("{f}.{r}"));
     }
 
     fn bind(&mut self, id: &mut Ident) {
@@ -159,10 +166,59 @@ impl Pass for Leaves {
     fn leave(&mut self, _: usize) {}
 }
 
+/// Gives the variables in an expression names that nothing in a program can hide.
+struct Outside<'a> {
+    hidden: Vec<String>,
+    names: &'a mut Vec<(Ident, String)>,
+    local: &'a dyn Fn(&str) -> bool,
+    global: &'a dyn Fn(&str) -> bool,
+}
+
+impl Pass for Outside<'_> {
+    fn expr(&mut self, e: &mut Expr) {
+        let ExprKind::Name(path) = &mut e.kind else { return walk::parts(self, e) };
+        let first = path.split('.').next().unwrap_or(path).to_string();
+        let own = !first.starts_with('%') && !self.hidden.contains(&first) && (self.local)(&first);
+        if !own || (path.contains('.') && (self.global)(path)) {
+            return;
+        }
+        let new = format!("%of_{first}");
+        *path = format!("{new}{}", &path[first.len()..]);
+        if !self.names.iter().any(|(n, _)| n.name == new) {
+            self.names.push((Ident { name: new, span: e.span }, first));
+        }
+    }
+
+    fn bind(&mut self, id: &mut Ident) {
+        self.hidden.push(id.name.clone());
+    }
+
+    fn mark(&self) -> usize {
+        self.hidden.len()
+    }
+
+    fn leave(&mut self, mark: usize) {
+        self.hidden.truncate(mark);
+    }
+}
+
+/// `e`, which is written outside of a form and stands in it, where other variables may have its names:
+/// each variable in it gets another name, which `names` lists for an [`ExprKind::Rename`] around the form.
+/// `local` and `global` say what a name is, and there is no [`Short`] in `e`.
+pub fn outside(e: &mut Expr, names: &mut Vec<(Ident, String)>, local: &dyn Fn(&str) -> bool, global: &dyn Fn(&str) -> bool) {
+    Outside { hidden: Vec::new(), names, local, global }.expr(e);
+}
+
 /// `value with { fields }`: a match that takes the value apart and puts it together again. `x.f` in
 /// a new value is the field of that match, so an owned `x` is taken apart once. The kernel, which
 /// knows the type, writes the arm out.
-pub fn with(value: Expr, mut fields: Vec<(Ident, Expr)>, span: Span, local: &dyn Fn(&str) -> bool, global: &dyn Fn(&str) -> bool) -> Expr {
+pub fn with(
+    mut value: Expr,
+    mut fields: Vec<(Ident, Expr)>,
+    span: Span,
+    local: &dyn Fn(&str) -> bool,
+    global: &dyn Fn(&str) -> bool,
+) -> Expr {
     let first = |path: &str| path.split('.').next().unwrap_or(path).to_string();
     let of = match &value.kind {
         ExprKind::Name(path) if local(&first(path)) => path.clone(),
@@ -180,14 +236,24 @@ pub fn with(value: Expr, mut fields: Vec<(Ident, Expr)>, span: Span, local: &dyn
         leaves.expr(e);
         leaves.0
     });
+    // Tells the names of this `with` from those of one inside of it, which is shorter. A place in the file would
+    // make another declaration of each one that moves.
+    let number = span.end.saturating_sub(span.start);
+    // It is written before the fields, so it is computed before them, and once.
+    if !is_simple(&value) {
+        let at = value.span;
+        let name = Ident { name: format!("{NEW}%{number}"), span: at };
+        let var = Expr { kind: ExprKind::Name(name.name.clone()), span: at };
+        before.push(Stmt::Let { ghost: false, name, ty: None, val: std::mem::replace(&mut value, var), span: at });
+    }
     for (i, (field, mut new)) in fields.into_iter().enumerate() {
         if last.is_some_and(|last| i <= last) {
             let at = new.span;
-            let name = Ident { name: format!("{NEW}{}%{}", field.name, at.start), span: at };
+            let name = Ident { name: format!("{NEW}{}%{number}", field.name), span: at };
             before.push(Stmt::Let { ghost: false, name: name.clone(), ty: None, val: new, span: at });
             new = Expr { kind: ExprKind::Name(name.name), span: at };
         } else {
-            let mut parts = Parts { of: &of, first: &first, hidden: Vec::new(), fields: Vec::new(), global };
+            let mut parts = Parts { of: &of, first: &first, hidden: Vec::new(), fields: Vec::new(), number, global };
             parts.expr(&mut new);
             named.extend(parts.fields);
         }
@@ -199,7 +265,7 @@ pub fn with(value: Expr, mut fields: Vec<(Ident, Expr)>, span: Span, local: &dyn
             binders.push(f);
         }
     }
-    let binders = binders.into_iter().map(|b| Ident { name: format!("{WITH_FIELD}{}", b.name), span: b.span }).collect();
+    let binders = binders.into_iter().map(|b| Ident { name: field_name(&b.name, number), span: b.span }).collect();
     let end = Span::new(span.file, span.end.saturating_sub(1), span.end);
     let kind = ExprKind::Call { callee: Box::new(Expr { kind: ExprKind::Global(WITH), span: end }), groups: vec![ArgGroup { args, span }] };
     let body = Expr { kind, span };

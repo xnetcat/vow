@@ -23,6 +23,12 @@ use vow_core::{Diag, FnKind, Link, Mult, Sort, Span};
 /// vectors, so they do not count here; `depth::MAX_CORE_DEPTH` bounds the core terms
 /// they turn into.
 pub const MAX_NESTING: u32 = 256;
+
+/// The error for an expression with more levels.
+pub fn too_deep(span: Span) -> Diag {
+    let message = format!("expression nested too deeply: expected at most {MAX_NESTING} nested levels, found more");
+    Diag::new(codes::NESTING_TOO_DEEP, span, message)
+}
 /// The largest universe level that can be written. `Type(n)` has type `Type(n + 1)`, which
 /// must also be representable.
 pub const MAX_LEVEL: u32 = u32::MAX - 1;
@@ -387,15 +393,7 @@ impl<'a> Parser<'a> {
     // ---- depth limits ----
 
     fn too_deep(&mut self) -> P<()> {
-        let span = self.span();
-        self.diags.push(Diag::new(
-            codes::NESTING_TOO_DEEP,
-            span,
-            format!(
-                "expression nested too deeply: expected at most {MAX_NESTING} nested levels, \
-                 found more"
-            ),
-        ));
+        self.diags.push(too_deep(self.span()));
         Err(())
     }
 

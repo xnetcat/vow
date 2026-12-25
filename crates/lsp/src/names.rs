@@ -6,7 +6,7 @@
 //! uses. So this works in a text that is being typed. A test renames everything in the library
 //! and the examples with what is found here and compares the core terms.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -173,11 +173,19 @@ pub struct Names {
     pub provided: Vec<(String, String)>,
     /// The paths of the imports and their bytes, with the quotes.
     pub imports: Vec<(String, Range<usize>)>,
+    /// The names that a last arm gives to the whole value.
+    pub wholes: Vec<String>,
     declared: HashMap<String, usize>,
 }
 
 impl Names {
     pub fn of(text: Rc<str>) -> Names {
+        Names::beside(text, &HashSet::new())
+    }
+
+    /// The names of `text` in a program where other files declare `globals`: such a name alone as the last arm of a
+    /// match is a constructor.
+    pub fn beside(text: Rc<str>, globals: &HashSet<String>) -> Names {
         let tokens = tokens(&text);
         let items = items(&tokens);
         let mut out = Names {
@@ -190,6 +198,7 @@ impl Names {
             clauses: Vec::new(),
             wheres: Vec::new(),
             words: Vec::new(),
+            wholes: Vec::new(),
             services: Vec::new(),
             given: Vec::new(),
             provided: Vec::new(),
@@ -208,8 +217,16 @@ impl Names {
             if let Some((name, at)) = &item.name {
                 out.site(Site { name: name.clone(), kind, at: at.clone(), item: i, whole: item.span.clone() });
             }
-            let mut scan =
-                Scan { tokens: &tokens, i: item.rest, end: item.tokens.end, item: i, visible: Vec::new(), depth: 0, out: &mut out };
+            let mut scan = Scan {
+                tokens: &tokens,
+                i: item.rest,
+                end: item.tokens.end,
+                item: i,
+                visible: Vec::new(),
+                depth: 0,
+                globals,
+                out: &mut out,
+            };
             scan.item(item);
         }
         let first = items.first().map_or(tokens.len(), |i| i.tokens.start);
@@ -353,6 +370,8 @@ impl Names {
 }
 
 struct Scan<'t> {
+    /// What other files declare, as far as it matters.
+    globals: &'t HashSet<String>,
     tokens: &'t [Token],
     i: usize,
     end: usize,
@@ -1141,7 +1160,7 @@ impl Scan<'_> {
     fn whole_value(&mut self, at: usize, scope: usize, uses: usize) {
         let Tok::Ident(name) = &self.tokens[at].tok else { return };
         let means = |u: &Use| u.kind == (UseKind::Path { variable: None }) && u.path.split('.').next() == Some(name);
-        let declared = self.out.sites.iter().any(|s| s.name == *name);
+        let declared = self.globals.contains(name) || self.out.sites.iter().any(|s| s.name == *name);
         if name == "_" || declared || !self.out.uses[uses..].iter().any(means) {
             return;
         }
@@ -1151,6 +1170,7 @@ impl Scan<'_> {
         let arm = self.out.uses.iter().rposition(|u| u.kind == UseKind::Constructor && u.at() == place);
         arm.into_iter().for_each(|i| drop(self.out.uses.remove(i)));
         self.out.binders.push(Binder { name: name.clone(), at: place, scope: scope..self.here(), role: Role::Pattern });
+        self.out.wholes.push(name.clone());
     }
 
     fn if_(&mut self) {

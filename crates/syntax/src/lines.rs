@@ -45,12 +45,64 @@ fn line_end(bytes: &[u8], i: usize) -> usize {
     i + bytes.get(i..).unwrap_or(&[]).iter().take_while(|b| **b != b'\n').count()
 }
 
-/// The first closing quotes in the line from `from` to `to`, which are not after a `\` unless `raw`.
-fn inline(line: &[u8], closer: &[u8], raw: bool) -> Option<usize> {
+/// Just after the string whose text starts at `i`, or the end of the line. `text`: it has values.
+fn string_end(line: &[u8], mut i: usize, text: bool) -> usize {
+    while let Some(b) = line.get(i) {
+        match b {
+            b'\\' => i += 2,
+            b'"' => return i + 1,
+            b'{' if text && line.get(i + 1) == Some(&b'{') => i += 2,
+            b'{' if text => i = value_end(line, i + 1),
+            _ => i += 1,
+        }
+    }
+    line.len()
+}
+
+/// Just after the `}` of the value of a text that starts at `i`, or the end of the line. Quotes and braces in
+/// the strings of the value are none of its own.
+fn value_end(line: &[u8], mut i: usize) -> usize {
+    let mut open = 0usize;
+    while let Some(b) = line.get(i) {
+        let word = i > 0 && (line[i - 1].is_ascii_alphanumeric() || line[i - 1] == b'_');
+        match b {
+            b'}' if open == 0 => return i + 1,
+            b'}' => open -= 1,
+            b'{' => open += 1,
+            b'/' if line.get(i + 1) == Some(&b'/') => break,
+            b'"' => {
+                i = string_end(line, i + 1, i > 0 && line[i - 1] == b'$');
+                continue;
+            }
+            b'\'' => {
+                i += if line.get(i + 1) == Some(&b'\\') { 3 } else { 2 };
+                i += line.get(i..).unwrap_or(&[]).iter().take_while(|b| **b != b'\'').count();
+            }
+            b'r' if !word => {
+                if let Some(n) = hashes(line, i + 1) {
+                    let closer: Vec<u8> = std::iter::once(b'"').chain(std::iter::repeat_n(b'#', n)).collect();
+                    let from = i + 1 + closer.len();
+                    let end = inline(line.get(from..).unwrap_or(&[]), &closer, (true, false));
+                    i = end.map_or(line.len(), |at| from + at + closer.len());
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    line.len()
+}
+
+/// The first closing quotes in the `line`, which are not after a `\` unless `raw`, and not in a value when
+/// it is a `text`.
+fn inline(line: &[u8], closer: &[u8], (raw, text): (bool, bool)) -> Option<usize> {
     let mut i = 0;
     while i < line.len() {
         if line[i] == b'\\' && !raw {
             i += 2;
+        } else if text && line[i] == b'{' {
+            i = if line.get(i + 1) == Some(&b'{') { i + 2 } else { value_end(line, i + 1) };
         } else if line[i..].starts_with(closer) {
             return Some(i);
         } else {
@@ -61,14 +113,15 @@ fn inline(line: &[u8], closer: &[u8], raw: bool) -> Option<usize> {
 }
 
 impl Lines {
-    /// Finds the lines of the string whose opening quotes are from `start` to `after`. Every problem
+    /// Finds the lines of the string whose opening quotes are from `start` to `after`. `kind` says whether it is
+    /// raw and whether it is a text with values. Every problem
     /// is reported; then the result is where the string is taken to end.
     pub fn find(
         file: u32,
         src: &str,
         (start, after): (usize, usize),
         hashes: usize,
-        raw: bool,
+        kind: (bool, bool),
         diags: &mut Vec<Diag>,
     ) -> Result<Lines, usize> {
         let bytes = src.as_bytes();
@@ -86,7 +139,7 @@ impl Lines {
                     .into(),
             );
             // The end that was meant.
-            return Err(inline(first, &closer, raw).map_or(open, |i| after + i + closer.len()));
+            return Err(inline(first, &closer, kind).map_or(open, |i| after + i + closer.len()));
         }
         let mut end = open;
         while end < bytes.len() {
@@ -94,7 +147,7 @@ impl Lines {
             let next = line_end(bytes, line);
             let text = bytes.get(line..next).unwrap_or(&[]);
             let indent = text.iter().take_while(|b| matches!(b, b' ' | b'\t')).count();
-            match inline(text, &closer, raw) {
+            match inline(text, &closer, kind) {
                 Some(i) if i == indent => {
                     return Ok(Lines { open, end, close: line + i + closer.len(), indent: (line, line + indent) });
                 }
@@ -174,7 +227,7 @@ pub(crate) fn raw(file: u32, src: &str, start: usize, hashes: usize, diags: &mut
     let quote = start + 1 + hashes;
     let mut out = Vec::new();
     if starts(bytes, quote) {
-        let lines = match Lines::find(file, src, (start, quote + QUOTES.len()), hashes, true, diags) {
+        let lines = match Lines::find(file, src, (start, quote + QUOTES.len()), hashes, (true, false), diags) {
             Ok(l) => l,
             Err(end) => return (Tok::Error, end),
         };
@@ -196,7 +249,7 @@ pub(crate) fn raw(file: u32, src: &str, start: usize, hashes: usize, diags: &mut
     }
     let closer: Vec<u8> = std::iter::once(b'"').chain(std::iter::repeat_n(b'#', hashes)).collect();
     let line = line_end(bytes, quote);
-    match inline(&bytes[quote + 1..line], &closer, true) {
+    match inline(&bytes[quote + 1..line], &closer, (true, false)) {
         Some(n) => {
             let end = quote + 1 + n;
             (Tok::Str(bytes[quote + 1..end].to_vec()), end + closer.len())

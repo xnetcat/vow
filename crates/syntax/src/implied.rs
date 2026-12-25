@@ -36,6 +36,7 @@ use crate::ast::*;
 use crate::codes;
 use crate::notes::Notes;
 use crate::par;
+use crate::parser::{self, MAX_NESTING};
 use crate::patterns;
 use crate::rounds;
 use crate::short;
@@ -295,8 +296,19 @@ pub fn complete(
     notes: Notes,
     diags: &mut Vec<Diag>,
 ) -> Vec<(String, Implied)> {
-    let mut c =
-        Completer { own: Vec::new(), globals, vis, later, locals: Vec::new(), loops: Vec::new(), written: Vec::new(), notes, diags };
+    let mut c = Completer {
+        own: Vec::new(),
+        globals,
+        vis,
+        later,
+        locals: Vec::new(),
+        loops: Vec::new(),
+        written: Vec::new(),
+        spent: patterns::Spent::again(),
+        levels: 0,
+        notes,
+        diags,
+    };
     // No type of theirs mentions one of them, so what may be left out is known before the bodies.
     for d in ds.iter_mut() {
         c.locals.clear();
@@ -372,6 +384,9 @@ struct Completer<'a> {
     loops: Vec<Implied>,
     /// Whether each of them is written, and not what a `for` stands for.
     written: Vec<bool>,
+    /// What patterns have used up, and how deep the tests around this place are nested.
+    spent: patterns::Spent,
+    levels: usize,
     notes: Notes<'a>,
     diags: &'a mut Vec<Diag>,
 }
@@ -673,19 +688,32 @@ impl Completer<'_> {
             s => Box::new(s),
         };
         let full = self.notes.short_form(&s);
+        let levels = self.levels;
         *e = match *s {
             Short::In { value, at, within } => short::is_in(value, at, within, span, self.diags),
             Short::With { value, .. } => value,
-            Short::For(f) => rounds::written_out(*f, span, self.diags),
-            Short::Rest { name, used, ctor, value } => {
-                if self.names_rest(&name, &used) {
-                    value
-                } else {
-                    ctor
+            Short::For(mut f) => {
+                // Only variables in it get other names, and what a short form in it stands for has some, too.
+                if let Over::Each(of) = &mut f.over {
+                    self.expr(of);
                 }
+                let local = |n: &str| self.locals.iter().any(|l| l.name == n);
+                let global = |n: &str| self.globals.visible_kind(n, self.vis).is_some();
+                rounds::written_out(*f, span, &local, &global, self.diags)
+            }
+            Short::Rest { m, cases } => {
+                self.levels += patterns::levels(&cases);
+                if self.levels > 2 * MAX_NESTING as usize {
+                    self.diags.push(parser::too_deep(span));
+                    self.levels = levels;
+                    return;
+                }
+                let is_value = patterns::last_name(&cases).is_some_and(|(name, body)| self.names_rest(&name.name, body));
+                patterns::rest(m, cases, is_value, span, &mut self.spent, self.diags)
             }
         };
         self.expr(e);
+        self.levels = levels;
         self.notes.written_out(full);
     }
 
@@ -875,6 +903,7 @@ impl Completer<'_> {
             ExprKind::Match(m) => {
                 self.expr(&mut m.scrut);
                 self.name_rest(m);
+                let before = patterns::looked_at_once(m, &mut self.spent);
                 if let Some(r) = &mut m.returns {
                     let mark = self.locals.len();
                     if let Some(name) = &m.as_name {
@@ -885,6 +914,10 @@ impl Completer<'_> {
                 }
                 for arm in &mut m.arms {
                     self.scoped(arm.binders.iter().chain(&m.with_name), &mut arm.body);
+                }
+                if let Some(first) = before {
+                    let tail = Box::new(std::mem::replace(e, Expr { kind: ExprKind::Hole, span }));
+                    e.kind = ExprKind::Block(Block { stmts: vec![first], tail });
                 }
             }
             ExprKind::Rename { names, body } => self.scoped(names.iter().map(|(id, _)| id), body),

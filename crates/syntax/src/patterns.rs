@@ -18,7 +18,7 @@ use std::rc::Rc;
 use crate::ast::*;
 use crate::codes;
 use crate::par;
-use vow_core::builtins::STR_EQ;
+use vow_core::builtins::{EACH, PROJECTIONS, STR_EQ};
 use vow_core::{Diag, Span};
 
 /// Surface nodes that a declaration may gain by copying the bodies of arms.
@@ -45,11 +45,6 @@ pub enum Pattern {
 }
 
 impl Pattern {
-    /// Whether it is `_`.
-    fn is_blank(&self) -> bool {
-        matches!(self, Pattern::Any(id) if id.name == "_")
-    }
-
     pub fn span(&self) -> Span {
         match self {
             Pattern::Any(id) => id.span,
@@ -59,11 +54,11 @@ impl Pattern {
     }
 
     /// Its variables, without `_`.
-    fn names<'p>(&'p self, out: &mut Vec<&'p Ident>) {
+    pub fn names(&self) -> Vec<&Ident> {
         match self {
-            Pattern::Any(id) if id.name != "_" => out.push(id),
-            Pattern::Ctor { args, .. } => args.iter().for_each(|a| a.names(out)),
-            _ => {}
+            Pattern::Any(id) if id.name != "_" => vec![id],
+            Pattern::Ctor { args, .. } => args.iter().flat_map(Pattern::names).collect(),
+            _ => Vec::new(),
         }
     }
 }
@@ -83,33 +78,86 @@ pub struct Spent {
     copied: usize,
 }
 
+impl Spent {
+    /// For a second pass over the declaration, whose fresh names are none of the first one.
+    pub fn again() -> Spent {
+        Spent { fresh: usize::MAX / 2, copied: 0 }
+    }
+}
+
 /// `match scrut as .. with .. returns .. { cases }`, without patterns that the core language
 /// does not have.
 pub fn match_(m: Match, cases: Vec<Case>, span: Span, spent: &mut Spent, diags: &mut Vec<Diag>) -> Expr {
     if let Some(arms) = plain(&cases) {
         return Expr { kind: ExprKind::Match(Box::new(Match { arms, ..m })), span };
     }
-    // A name alone is a constructor or, in the last arm, may be the value.
-    let last = match cases.split_last() {
-        Some((Case { pattern: Pattern::Ctor { name, args }, body, span }, before))
-            if args.is_empty()
-                && !matches!(name.name.as_str(), "true" | "false")
-                && par::mention(body, &[&name.name], &|_| false).is_some() =>
+    // A name alone is a constructor or, in the last arm, may be the value: the names in scope decide.
+    match last_name(&cases) {
+        Some((name, body)) if par::mention(body, &[&name.name], &|_| false).is_some() => {
+            Expr { kind: ExprKind::Short(Box::new(Short::Rest { m, cases })), span }
+        }
+        _ => nested(m, cases, span, spent, diags),
+    }
+}
+
+/// The name alone that the last arm is, and its body.
+pub fn last_name(cases: &[Case]) -> Option<(&Ident, &Expr)> {
+    match cases.last() {
+        Some(Case { pattern: Pattern::Ctor { name, args }, body, .. })
+            if args.is_empty() && !matches!(name.name.as_str(), "true" | "false") =>
         {
-            let case = Case { pattern: Pattern::Any(name.clone()), body: body.clone(), span: *span };
-            Some((name.name.clone(), body.clone(), before.iter().cloned().chain([case]).collect::<Vec<_>>()))
+            Some((name, body))
         }
         _ => None,
-    };
-    let Some((name, used, named)) = last else { return nested(m, cases, span, spent, diags) };
-    spent.copied = spent.copied.saturating_add(cases.iter().map(|c| size(&c.body).0).sum());
-    let mut wrong = Vec::new();
-    let ctor = nested(m.clone(), cases, span, spent, &mut wrong);
-    let of_value = nested(m, named, span, spent, diags);
-    if !wrong.is_empty() {
-        return of_value;
     }
-    Expr { kind: ExprKind::Short(Box::new(Short::Rest { name, used, ctor, value: of_value })), span }
+}
+
+/// What the match `m` with `cases` is, whose last arm is a name alone and `is_value` if that is new and used. If
+/// it is not, it is still the value where the arms leave no room for a constructor.
+pub fn rest(m: Match, mut cases: Vec<Case>, is_value: bool, span: Span, spent: &mut Spent, diags: &mut Vec<Diag>) -> Expr {
+    if !is_value {
+        let (mut wrong, copied) = (Vec::new(), spent.copied);
+        let ctor = nested(m.clone(), cases.clone(), span, spent, &mut wrong);
+        if wrong.is_empty() {
+            return ctor;
+        }
+        spent.copied = copied;
+    }
+    if let Some(c) = cases.last_mut() {
+        if let Pattern::Ctor { name, .. } = &c.pattern {
+            c.pattern = Pattern::Any(name.clone());
+        }
+    }
+    nested(m, cases, span, spent, diags)
+}
+
+/// Where the last arm of `m` has a name for the value, and this is a new value: the `let` before the match that
+/// gives it to a variable, which the match looks at instead. The value is there once, whatever the arms do with it.
+pub fn looked_at_once(m: &mut Match, spent: &mut Spent) -> Option<Stmt> {
+    let named = m.arms.last().is_some_and(|a| matches!(a.ctor.name.as_str(), REST | REST_IF_ANY) && !a.binders.is_empty());
+    let plain = !m.lent && m.as_name.is_none() && m.with_name.is_none() && m.returns.is_none();
+    let new = match &m.scrut.kind {
+        ExprKind::Call { callee, .. } => !matches!(&callee.kind, ExprKind::Name(f) if PROJECTIONS.contains(&f.as_str())),
+        ExprKind::Match(_) | ExprKind::If { .. } | ExprKind::Block(_) | ExprKind::Loop { .. } | ExprKind::Rename { .. } => true,
+        _ => false,
+    };
+    if !(named && plain && new) {
+        return None;
+    }
+    spent.fresh += 1;
+    let name = Ident { name: format!("%matched%{}", spent.fresh), span: m.scrut.span };
+    let var = Expr { kind: ExprKind::Name(name.name.clone()), span: m.scrut.span };
+    let val = std::mem::replace(&mut m.scrut, var);
+    Some(Stmt::Let { ghost: false, span: name.span, name, ty: None, val })
+}
+
+/// How many levels the tests of `cases` nest around their bodies.
+pub fn levels(cases: &[Case]) -> usize {
+    let hole = || Expr { kind: ExprKind::Hole, span: Span::NONE };
+    let empty = |c: &Case| Case { pattern: c.pattern.clone(), body: hole(), span: c.span };
+    let m = Match { lent: false, scrut: hole(), as_name: None, with_name: None, returns: None, arms: Vec::new() };
+    let mut spent = Spent::default();
+    size(&nested(m, cases.iter().map(empty).collect(), Span::NONE, &mut spent, &mut Vec::new())).1
 }
 
 /// [`match_`] with cases that the core language does not have.
@@ -134,8 +182,7 @@ fn nested(m: Match, cases: Vec<Case>, span: Span, spent: &mut Spent, diags: &mut
         );
     }
     for c in &cases {
-        let mut names = Vec::new();
-        c.pattern.names(&mut names);
+        let names = c.pattern.names();
         if let Some(id) = names.iter().enumerate().find_map(|(i, id)| names[..i].iter().any(|x| x.name == id.name).then_some(id)) {
             diags.push(Diag::new(
                 codes::DUPLICATE_BINDER,
@@ -145,14 +192,24 @@ fn nested(m: Match, cases: Vec<Case>, span: Span, spent: &mut Spent, diags: &mut
         }
     }
     let mut c = Compiler { lent: m.lent, spent, diags, used: vec![0; cases.len()], cases: &cases, whole: span, failed: false };
-    let (place, before) = match m.scrut.kind {
-        ExprKind::Name(_) => (m.scrut, None),
-        // A part of a value, which is looked at once: it cannot be moved into a variable.
-        _ if m.lent && cases.iter().all(|c| matches!(&c.pattern, Pattern::Ctor { .. }) || c.pattern.is_blank()) => (m.scrut, None),
+    let named = cases.iter().any(|c| matches!(&c.pattern, Pattern::Any(id) if id.name != "_"));
+    // A part of a value. Its owner may keep it, so it cannot be moved into a variable.
+    let part = match &m.scrut.kind {
+        ExprKind::Name(path) => path.contains('.') && !path.starts_with('%'),
+        ExprKind::Field { .. } | ExprKind::At { .. } => true,
+        _ => false,
+    };
+    let of = m.scrut.span;
+    let mut fresh = None;
+    let place = match m.scrut.kind {
+        ExprKind::Name(_) if !(part && named) => m.scrut,
+        // It is looked at once.
+        _ if m.lent && !named && cases.iter().all(|c| matches!(c.pattern, Pattern::Ctor { .. } | Pattern::Any(_))) => m.scrut,
         _ => {
-            let name = Ident { name: c.fresh("matched"), span: m.scrut.span };
-            let place = Expr { kind: ExprKind::Name(name.name.clone()), span: m.scrut.span };
-            (place, Some(Stmt::Let { ghost: false, name, ty: None, span: m.scrut.span, val: m.scrut }))
+            let name = Ident { name: c.fresh("matched"), span: of };
+            let place = Expr { kind: ExprKind::Name(name.name.clone()), span: of };
+            fresh = Some((name, m.scrut));
+            place
         }
     };
     let rows = cases.iter().enumerate().map(|(case, c)| Row { patterns: vec![c.pattern.clone()], names: Vec::new(), case }).collect();
@@ -161,9 +218,18 @@ fn nested(m: Match, cases: Vec<Case>, span: Span, spent: &mut Spent, diags: &mut
     if let (Some(i), false) = (used.iter().position(|n| *n == 0), failed) {
         diags.push(unreachable(&cases[i]));
     }
-    match before {
+    match fresh {
         None => Expr { span, ..out },
-        Some(s) => Expr { kind: ExprKind::Block(Block { stmts: vec![s], tail: Box::new(out) }), span },
+        // Another name of the place, or a copy when the value may be copied.
+        Some((name, scrut)) if part => {
+            let arm = Arm { ctor: Ident { name: EACH.into(), span: of }, binders: vec![name], body: out, span };
+            let m = Match { lent: true, scrut, as_name: None, with_name: None, returns: None, arms: vec![arm] };
+            Expr { kind: ExprKind::Match(Box::new(m)), span }
+        }
+        Some((name, val)) => {
+            let first = Stmt::Let { ghost: false, name, ty: None, span: of, val };
+            Expr { kind: ExprKind::Block(Block { stmts: vec![first], tail: Box::new(out) }), span }
+        }
     }
 }
 
@@ -292,7 +358,13 @@ impl Compiler<'_> {
         let case = &self.cases[row.case];
         self.used[row.case] += 1;
         if self.used[row.case] > 1 {
-            self.spent.copied = self.spent.copied.saturating_add(size(&case.body).0);
+            let before = self.spent.copied;
+            self.spent.copied = before.saturating_add(size(&case.body).0);
+            if before > MAX_COPIED {
+                // It is reported.
+                self.failed = true;
+                return Expr { kind: ExprKind::Hole, span: self.whole };
+            }
             if self.spent.copied > MAX_COPIED {
                 return self.fail(
                     Diag::new(codes::TOO_MANY_CASES, case.pattern.span(), "too many cases: expected arms that few combinations reach, found this one in so many that the program would become too large")
