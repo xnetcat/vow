@@ -59,3 +59,5 @@ cbor: parse next push to_str canonical write read
 protobuf: Schema Read Field schema schemas free encode decode write read field varint push_int push_bytes push_fixed64 push_fixed32 push_varint zigzag unzigzag
 xml: Node Attribute Error Parsed parse message to_str pretty first str each attribute text_of with_namespaces
 jwt: Alg Key Made Token Rules Checked secret pem with_id sign write verify read now header keys of_jwk verify_any free free_rules free_keys
+rational: Rat abs add clone compare div eq free is_whole limited make mul neg of of_f64 of_int parse pow round sign sub text to_decimal to_f64
+matrix: Eigen Matrix add add_scaled at clone det dot eigen fit free free_eigen identity inverse map mul new norm of of_vec scale set solve sub text transpose

@@ -1153,6 +1153,150 @@ def jwt(rnd):
     same("set", good, f"- {now} 0 - -\n{{}}", "no: no key fits the token")
 
 
+# ----- std/matrix.vow -----
+
+def matrix(rnd):
+    from fractions import Fraction as F
+
+    def product(a, b):
+        return [[sum((x * b[k][j] for k, x in enumerate(row)), F(0)) for j in range(len(b[0]) if b else 0)] for row in a]
+
+    def solved(a, b):
+        """Exactly: x with a x == b and the determinant, or None and 0."""
+        n, a, det = len(a), [list(map(F, x)) + list(map(F, y)) for x, y in zip(a, b)], F(1)
+        for c in range(n):
+            p = next((r for r in range(c, n) if a[r][c]), None)
+            if p is None:
+                return None, 0
+            if p != c:
+                a[c], a[p], det = a[p], a[c], -det
+            det *= a[c][c]
+            a[c] = [x / a[c][c] for x in a[c]]
+            for r in range(n):
+                if r != c and a[r][c]:
+                    a[r] = [x - a[r][c] * y for x, y in zip(a[r], a[c])]
+        return [row[n:] for row in a], det
+
+    def read(answer, h, w):
+        x = [float(y) for y in answer.split()]
+        return [x[r * w:(r + 1) * w] for r in range(h)] if len(x) == h * w else None
+
+    def near(want, size, least=1e-9):
+        """Whether the answer is `want` but for so much of the largest number in it, or of `size`."""
+        h, w = len(want), len(want[0]) if want else 0
+        most = max([size] + [abs(float(x)) for row in want for x in row])
+
+        def check(answer):
+            got = read(answer, h, w)
+            return got is not None and all(abs(x - float(y)) <= least * most for a, b in zip(got, want) for x, y in zip(a, b))
+        return check
+
+    def said(h, n, w, *parts):
+        return f"{h} {n} {w} " + " ".join(repr(float(x)) for m in parts for row in m for x in row)
+    number = lambda: rnd.choice([0, 1, -1, rnd.randrange(-9, 10), rnd.randrange(-9, 10), rnd.randrange(-999, 1000) / 8])
+    table = lambda h, w: [[number() for _ in range(w)] for _ in range(h)]
+    turned = lambda a, w: [[row[c] for row in a] for c in range(w)]
+    for i in range(1500):
+        h, n, w = (rnd.choice([1, 1, 2, 3, 4, 5, 8, 9]) for _ in range(3))
+        a, b = table(h, n), table(n, w)
+        same("mul", said(h, n, w, a, b), "", near(product([[F(x) for x in r] for r in a], [[F(x) for x in r] for r in b]), 0, 1e-14))
+        same("across", said(h, n, w, a), "", near(turned(a, n), 0, 0))
+        q = table(n, n)
+        x, det = solved(q, b)
+        one, _ = solved(q, [[int(r == c) for c in range(n)] for r in range(n)])
+        biggest = 1.0
+        for row in q:
+            biggest *= max(1.0, sum(float(x) ** 2 for x in row) ** .5)
+        same("det", said(n, n, 0, q), "", near([[det]], biggest, 1e-14))
+        if x is None:
+            same("solve", said(n, n, w, q, b), "", lambda answer, n=n, w=w: answer == "none" or read(answer, n, w) is not None or "nan" in answer.lower() or "inf" in answer.lower())
+        else:
+            # How far a small error in the numbers may be carried.
+            by = max(abs(float(v)) for row in one for v in row) * max(abs(v) for row in q for v in row)
+            same("solve", said(n, n, w, q, b), "", near(x, 0, 1e-13 * n * n * max(by, 1)))
+            same("inverse", said(n, n, 0, q), "", near(one, 0, 1e-13 * n * n * max(by, 1)))
+        if n <= h:
+            y, t = table(h, w), turned(a, n)
+            square = product([[F(v) for v in r] for r in t], [[F(v) for v in r] for r in a])
+            x, det = solved(square, product([[F(v) for v in r] for r in t], [[F(v) for v in r] for r in y]))
+            if x is None:
+                same("fit", said(h, n, w, a, y), "", "none")
+            else:
+                back, _ = solved(square, [[int(r == c) for c in range(n)] for r in range(n)])
+                by = max(abs(float(v)) for row in back for v in row) * max(float(v) for row in square for v in row)
+                same("fit", said(h, n, w, a, y), "", near(x, max(abs(v) for row in y for v in row) / max(1e-3, max(abs(v) for row in a for v in row)), 1e-13 * h * n * max(by, 1)))
+        s = [[q[r][c] + q[c][r] for c in range(n)] for r in range(n)]
+        most = max(1e-300, max(abs(v) for row in s for v in row))
+
+        def eigen(answer, n=n, s=s, most=most):
+            x = [float(v) for v in answer.split()]
+            if len(x) != n + n * n:
+                return False
+            values, v = x[:n], [x[n + r * n:n + r * n + n] for r in range(n)]
+            for c in range(n):
+                for r in range(n):
+                    if abs(sum(s[r][k] * v[k][c] for k in range(n)) - values[c] * v[r][c]) > 1e-13 * n * most:
+                        return False
+                    if abs(sum(v[k][c] * v[k][r] for k in range(n)) - (r == c)) > 1e-13 * n:
+                        return False
+            return values == sorted(values)
+        same("eigen", said(n, n, 0, s), "", eigen)
+
+
+# ----- std/rational.vow -----
+
+def rational(rnd):
+    import math
+    from fractions import Fraction as F
+
+    def whole():
+        bits = rnd.choice([1, 3, 8, 28, 60, 64, 130, 700])
+        return rnd.getrandbits(bits) * rnd.choice([1, -1])
+
+    def fraction():
+        kind = rnd.random()
+        if kind < .1:
+            return F(rnd.randrange(-9, 10), rnd.randrange(1, 10))
+        if kind < .5:
+            return F(whole(), abs(whole()) or 1)
+        # Near the ends of what a float can be, and in the middle between two of them.
+        m = rnd.choice([rnd.getrandbits(53) | 1 << 52, rnd.getrandbits(rnd.randrange(1, 54)), (1 << 53) - 1, 1])
+        e = rnd.choice([rnd.randrange(-1080, 1025), rnd.randrange(-1080, -1015), rnd.randrange(960, 975), rnd.randrange(-60, 10)])
+        x = F(2 * m + rnd.choice([0, 1]), 2) * F(2) ** e
+        return (x + rnd.choice([0, 0, F(1, 3) * F(2) ** (e - rnd.choice([1, 20, 200])), -F(2) ** (e - 90)])) * rnd.choice([1, -1])
+
+    def nearest(x):
+        try:
+            return x.numerator / x.denominator
+        except OverflowError:
+            return -math.inf if x < 0 else math.inf
+
+    def is_float(x):
+        return lambda answer: struct.pack("d", float(answer)) == struct.pack("d", x)
+    for _ in range(6000):
+        a, b = fraction(), fraction()
+        same("text", str(a), "", str(a))
+        same("add", str(a), str(b), str(a + b))
+        same("sub", str(a), str(b), str(a - b))
+        same("mul", str(a), str(b), str(a * b))
+        same("div", str(a), str(b), str(a / b) if b else "none")
+        same("cmp", str(a), str(rnd.choice([b, a])), lambda answer, a=a, b=b: answer in (str((a > b) - (a < b)), "0"))
+        same("cmp", str(a), str(b), str((a > b) - (a < b)))
+        x = nearest(a)
+        same("float", str(a), "", is_float(x))
+        same("back", str(a), "", str(F(x)) if math.isfinite(x) else "none")
+        same("floor", str(a), "", str(math.floor(a)))
+        same("round", str(a), "", str(round(a)))
+        c = F(whole(), abs(whole()) or 1)
+        most = rnd.choice([1, 2, 7, 10, 113, 1000, 10**6, 10**18])
+        same("limited", str(c), str(most), str(c.limit_denominator(most)))
+        small, n = F(rnd.randrange(-20, 20), rnd.randrange(1, 20)), rnd.randrange(-20, 21)
+        same("pow", str(small), str(n), str(small ** n) if small or n >= 0 else "none")
+    for s, want in {"1.25": "5/4", "-0.50": "-1/2", "1e-3": "1/1000", "2.5E2": "250", "6/4": "3/2", "+6/4": "3/2", "0/5": "0", "-0": "0", "0012/0004": "3", "1/0": "none", "1/-2": "none", "1/": "none", "/2": "none", "1/2/3": "none",
+                    "": "none", "a": "none", "1 /2": "none", "1/2.0": "none", "1.5/2": "none", "1/+2": "none"}.items():
+        same("text", s, "", want)
+
+
 def main():
     rnd = random.Random(int(sys.argv[4]) if len(sys.argv) > 4 else 1)
     globals()[sys.argv[1]](rnd)

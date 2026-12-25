@@ -221,7 +221,7 @@ import "std/msgpack.vow";
 
 type Point : Own { point(x: i64, name: Str) } derive (free, json)
 
-// prints: 14
+// prints: 15
 // prints: .x: a whole number is expected
 proc main() {
   let p = Point.point(300, "tea");
@@ -374,6 +374,97 @@ proc main() -> i64 {
   };
   Str.drop(token);
   jwt.free(key);
+  0
+}
+```
+
+## 4. Numbers
+
+[`LIBRARY.md`](LIBRARY.md) has integers of any length (`std/bigint.vow`) and decimal numbers (`std/decimal.vow`).
+
+### `std/rational.vow`
+
+Fractions of integers of any length. Nothing is rounded.
+
+| Function | What it does |
+|---|---|
+| `rational.of(num, den)`, `rational.make(a, b)`, `rational.of_int(n)` | A fraction in its lowest terms: from two `i64`, where `den` is proved not to be 0; from two `bigint.Int`, or `none`; from one. |
+| `rational.parse(s)`, `rational.text(a)` | Reads `3/4`, `-2`, `1.25` and `2.5e-3`; writes `3/4` and `-2`. |
+| `add`, `sub`, `mul`, `div`, `pow(a, n)` | `div` and `pow` give `none` where they would divide by 0. |
+| `compare(a, b)`, `eq`, `sign`, `is_whole`, `neg`, `abs` | |
+| `rational.of_f64(x)`, `rational.to_f64(a)` | Exactly what a float is; the nearest float. |
+| `rational.limited(a, most)` | The nearest fraction whose lower number is at most `most`. |
+| `rational.round(a, how)`, `rational.to_decimal(a, scale, how)` | A whole number, or one with `scale` decimal places, with a `decimal.Rounding`. |
+
+```vow
+import "std/rational.vow";
+
+proc show(a: rational.Rat) -> Unit {
+  let s = rational.text(a);
+  print_line(s);
+  Str.drop(s);
+  rational.free(a)
+}
+
+// prints: 1/2
+// prints: 3602879701896397/36028797018963968
+// prints: 22/7
+proc main() -> i64 {
+  let a = rational.of(1, 3);
+  let b = rational.of(1, 6);
+  show(rational.add(a, b));
+  rational.free(a);
+  rational.free(b);
+  match rational.of_f64(0.1) { none => Unit.unit, some(x) => show(x) };
+  match rational.parse("3.14159") {
+    none => Unit.unit,
+    some(x) => {
+      show(rational.limited(x, 10));
+      rational.free(x)
+    },
+  };
+  0
+}
+```
+
+### `std/matrix.vow`
+
+Dense matrices of floats, with their sizes in their types: `matrix.Matrix(2, 3)` has 2 rows and 3 columns. A product of sizes that do not fit is an error when the program is checked, and
+so is a row or column out of bounds. A side is at most 1000000 long. A vector is a matrix with one column.
+
+| Function | What it does |
+|---|---|
+| `matrix.new(h, w, x)`, `matrix.identity(n)`, `matrix.of(h, w, fn(r, c) => ..)` | One number everywhere; ones on the diagonal; a function of row and column. |
+| `matrix.of_vec(h, w, v)` | The numbers of a vector, row by row, or `none` if there are not `h * w`. |
+| `at(a, r, c)`, `set(a, r, c, x)`, `map(a, f)`, `scale(a, x)`, `clone`, `text`, `free` | `set`, `map` and `scale` take the matrix and give it back changed. |
+| `add`, `sub`, `mul`, `transpose`, `add_scaled(a, x, b)`, `dot`, `norm` | `add_scaled` is `a + x b`. |
+| `matrix.solve(a, b)`, `matrix.inverse(a)`, `matrix.det(a)` | `none` where there is no single answer. By elimination with the largest pivot. |
+| `matrix.fit(a, b)` | Least squares: the `x` for which `a x` is nearest to `b`. |
+| `matrix.eigen(a)` | The eigenvalues of a symmetric matrix, the smallest first, and a matrix whose columns are the vectors. |
+
+There are no sparse matrices, no complex numbers and no eigenvalues of other matrices. The product of two matrices of 400 by 400 takes 10 ms, the inverse 17 ms.
+
+```vow
+import "std/matrix.vow";
+
+// Two apples and a pear are 4, an apple and three pears are 7.
+//
+// prints: 1.0
+// prints: 2.0
+proc main() -> i64 {
+  let a = matrix.set(matrix.set(matrix.new(2, 2, 1.0), 0, 0, 2.0), 1, 1, 3.0);
+  let b = matrix.set(matrix.new(2, 1, 4.0), 1, 0, 7.0);
+  match matrix.solve(a, b) {
+    none => std.print_line("no single answer"),
+    some(x) => {
+      let s = matrix.text(x);
+      print(s);
+      Str.drop(s);
+      matrix.free(x)
+    },
+  };
+  matrix.free(a);
+  matrix.free(b);
   0
 }
 ```

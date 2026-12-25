@@ -1,0 +1,87 @@
+// Answers for `ci/data_test.py rational`: `a` and mostly `b` are fractions.
+import "cases.vow";
+import "std/rational.vow";
+
+fn shown(r: rational.Rat) -> Str {
+  let s = rational.text(r);
+  let _ = rational.free(r);
+  s
+}
+
+fn maybe(r: option.Owned(rational.Rat)) -> Str {
+  match r {
+    none => "none",
+    some(r) => shown(r),
+  }
+}
+
+fn whole(n: bigint.Int) -> Str {
+  let s = bigint.text(n);
+  let _ = bigint.free(n);
+  s
+}
+
+fn two(ref op: Str, ref a: rational.Rat, ref b: rational.Rat) -> Str {
+  if Str.eq(op, "add") {
+    shown(rational.add(a, b))
+  } else if Str.eq(op, "sub") {
+    shown(rational.sub(a, b))
+  } else if Str.eq(op, "mul") {
+    shown(rational.mul(a, b))
+  } else if Str.eq(op, "div") {
+    maybe(rational.div(a, b))
+  } else {
+    let same = std.eq_bool(rational.eq(a, b), rational.compare(a, b) == 0);
+    if same { std.push_i64("", rational.compare(a, b)) } else { "eq" }
+  }
+}
+
+fn one(ref op: Str, ref a: rational.Rat, n: i64) -> Str {
+  if Str.eq(op, "text") {
+    rational.text(a)
+  } else if Str.eq(op, "float") {
+    float.to_str(rational.to_f64(a))
+  } else if Str.eq(op, "back") {
+    maybe(rational.of_f64(rational.to_f64(a)))
+  } else if Str.eq(op, "limited") {
+    if 1 <= n { shown(rational.limited(a, n)) } else { "" }
+  } else if Str.eq(op, "pow") {
+    maybe(rational.pow(a, n))
+  } else if Str.eq(op, "floor") {
+    whole(rational.round(a, decimal.Rounding.floor))
+  } else if Str.eq(op, "round") {
+    whole(rational.round(a, decimal.Rounding.half_even))
+  } else {
+    "?"
+  }
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let x = rational.parse(a);
+  let r = match x {
+    none => "none",
+    some(x) => {
+      let single = Str.eq(op, "text") || Str.eq(op, "float") || Str.eq(op, "back")
+        || Str.eq(op, "limited") || Str.eq(op, "pow") || Str.eq(op, "floor") || Str.eq(op, "round");
+      let r = if single {
+        one(op, x, option.or(text.parse_i64(b), 0))
+      } else {
+        match rational.parse(b) {
+          none => "none",
+          some(y) => {
+            let r = two(op, x, y);
+            rational.free(y);
+            r
+          },
+        }
+      };
+      rational.free(x);
+      r
+    },
+  };
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

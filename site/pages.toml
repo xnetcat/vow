@@ -334,6 +334,13 @@ from = ["docs/DATA.md#Formats"]
 
 [[page]]
 group = "Library"
+title = "Fractions, matrices, statistics"
+url = "numbers"
+about = "Exact fractions, matrices with their sizes in their types, statistics and Fourier transforms."
+from = ["docs/DATA.md#Numbers"]
+
+[[page]]
+group = "Library"
 title = "Command lines, logs, paths"
 url = "programs"
 about = "What a command line program needs: arguments with help, a log, paths, UUIDs and versions."
