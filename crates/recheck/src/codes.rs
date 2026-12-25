@@ -42,6 +42,17 @@ pub const E_TOO_DEEP: &str = "E2690";
 pub const E_GAVE_UP: &str = "E2691";
 pub const E_FLOAT_TYPE: &str = "E2640";
 pub const E_REC_MEMBER: &str = "E2660";
+/// Ownership (own.rs). The kernel's ownership checker has accepted the declaration when one of these is
+/// reported, so each is a disagreement of the two.
+pub const E_OWN_AGAIN: &str = "E4100";
+pub const E_OWN_LEFT: &str = "E4101";
+pub const E_OWN_ARMS: &str = "E4102";
+pub const E_OWN_BORROWED: &str = "E4103";
+pub const E_OWN_PLACE: &str = "E4104";
+pub const E_OWN_SHARED: &str = "E4105";
+pub const E_OWN_LOOP: &str = "E4106";
+pub const E_OWN_FUNCTION: &str = "E4107";
+pub const E_OWN_THREAD: &str = "E4108";
 
 /// Every code with a one-line meaning.
 pub const ALL: &[(&str, &str)] = &[
@@ -87,4 +98,13 @@ pub const ALL: &[(&str, &str)] = &[
     (E_FLOAT_TYPE, "a float literal while `f64` is not a declared builtin type with no parameters of sort Type"),
     (E_RUN_MARK, "a `let` marked as a branch of a `par let` or as spawned that breaks a rule for these"),
     (E_REC_MEMBER, "a member of a `rec` group that is not a proc"),
+    (E_OWN_AGAIN, "second ownership checker: a variable, or a part of it, is used after it was consumed"),
+    (E_OWN_LEFT, "second ownership checker: a linear variable is not consumed on some path through its scope"),
+    (E_OWN_ARMS, "second ownership checker: the arms of a match consume different variables"),
+    (E_OWN_BORROWED, "second ownership checker: a borrowed variable is consumed"),
+    (E_OWN_PLACE, "second ownership checker: a linear value is lent and is not a place"),
+    (E_OWN_SHARED, "second ownership checker: a variable is borrowed and consumed by one call or by one `par let`"),
+    (E_OWN_LOOP, "second ownership checker: a loop consumes a variable from outside of it"),
+    (E_OWN_FUNCTION, "second ownership checker: a function consumes what is outside of it, or borrows it where the function might be kept"),
+    (E_OWN_THREAD, "second ownership checker: a thread is given a borrow"),
 ];

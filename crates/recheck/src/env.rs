@@ -70,9 +70,11 @@ pub(crate) enum Kind {
     /// `builtin fn Str.len(ref s: Str) -> i64`: the number of bytes of a string literal, and
     /// stuck on anything else.
     Length,
-    /// A procedure (declared, builtin or extern): never unfolds, runtime only.
+    /// A procedure: never unfolds, runtime only. `body` says whether it is declared with one, and
+    /// not `builtin` or `extern`.
     Proc {
         arity: usize,
+        body: bool,
     },
     Prim(Prim),
     /// A `builtin type` (an opaque type constructor).

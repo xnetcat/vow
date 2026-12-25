@@ -76,6 +76,7 @@ pub mod codes;
 mod env;
 mod facts;
 mod machine;
+mod own;
 mod par;
 mod place;
 mod procs;
@@ -314,7 +315,7 @@ fn extern_kind(e: &ExternDecl) -> Kind {
     let is = |t: &TermRef, name: &str| matches!(&**t, Term::Global { name: n, .. } if **n == *name);
     let arity = e.params.len();
     match (e.kind, &e.params[..]) {
-        (FnKind::Proc, _) => Kind::Proc { arity },
+        (FnKind::Proc, _) => Kind::Proc { arity, body: false },
         (_, [s]) if &*e.name == STR_LEN && e.link == Link::Builtin && is(&s.ty, STR) && is(&e.ret, I64) => Kind::Length,
         _ => Kind::BuiltinFn { arity },
     }
@@ -364,7 +365,7 @@ impl Core {
             rc.globals.insert(name.into(), Global { ty, kind: Kind::Prim(op) });
         }
         let print = pi(Mult::Many, i64t(), global(UNIT));
-        rc.globals.insert(IO_PRINT_I64.into(), Global { ty: print, kind: Kind::Proc { arity: 1 } });
+        rc.globals.insert(IO_PRINT_I64.into(), Global { ty: print, kind: Kind::Proc { arity: 1, body: false } });
         rc
     }
 
@@ -604,7 +605,7 @@ impl Core {
     }
 
     fn declare_proc(&mut self, f: &FnDecl) {
-        let kind = Kind::Proc { arity: f.params.len() };
+        let kind = Kind::Proc { arity: f.params.len(), body: true };
         self.globals.insert(f.name.clone(), Global { ty: pis(&f.params, false, f.ret.clone()), kind });
     }
 
@@ -621,7 +622,10 @@ impl Core {
         }
         r.members().try_for_each(|f| self.check_signature(f))?;
         r.members().for_each(|f| self.declare_proc(f));
-        let bodies = r.members().try_for_each(|f| self.check_fn_body(f, true).map(|_| ()));
+        let bodies = r.members().try_for_each(|f| {
+            self.check_fn_body(f, true)?;
+            own::check(&self.globals, f, true)
+        });
         if bodies.is_err() {
             r.members().for_each(|f| {
                 self.globals.remove(&f.name);
@@ -643,9 +647,9 @@ impl Core {
         }
         self.check_signature(f)?;
         let arity = f.params.len();
-        let kind = if is_proc { Kind::Proc { arity } } else { Kind::Fn { arity, body: None, rec_arg: None } };
+        let kind = if is_proc { Kind::Proc { arity, body: true } } else { Kind::Fn { arity, body: None, rec_arg: None } };
         self.globals.insert(f.name.clone(), Global { ty: pis(&f.params, false, f.ret.clone()), kind });
-        let r = self.check_fn_body(f, is_proc);
+        let r = self.check_fn_body(f, is_proc).and_then(|found| own::check(&self.globals, f, is_proc).map(|()| found));
         let (rec_arg, lemma) = match r {
             Ok(x) => x,
             Err(e) => {

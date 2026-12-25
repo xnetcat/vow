@@ -36,6 +36,7 @@ mod structural;
 mod term_util;
 mod value;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -74,6 +75,8 @@ pub struct Env {
     watch: Option<Rc<look::Watch>>,
     /// Set only in the copy that `found` checks in.
     finds: Option<look::Finds>,
+    /// Set by [`Env::with_ownership_aside`]: what the ownership checker said, instead of a refusal.
+    ownership: Option<Rc<RefCell<Vec<Diag>>>>,
 }
 
 impl Default for Env {
@@ -249,6 +252,7 @@ impl Env {
             budget: Budget::new(STEP_LIMIT),
             watch: None,
             finds: None,
+            ownership: None,
         };
         let i64g = Global { ty: Rc::new(Val::Type(0)), kind: Kind::Opaque, decl: None, checked: true };
         env.globals.insert(I64.into(), i64g);
@@ -656,12 +660,31 @@ impl Env {
         }
     }
 
+    /// **For the tests that compare the two ownership checkers.** An environment that accepts what only the
+    /// ownership checker refuses, and gives its diagnostics to [`Env::take_ownership`]. What is in it is not
+    /// checked for memory safety.
+    pub fn with_ownership_aside(mut self) -> Env {
+        self.ownership = Some(Rc::default());
+        self
+    }
+
+    /// The diagnostics of the ownership checker since the last call. See [`Env::with_ownership_aside`].
+    pub fn take_ownership(&self) -> Vec<Diag> {
+        self.ownership.as_ref().map(|o| o.take()).unwrap_or_default()
+    }
+
     /// Ownership (LANGUAGE.md 7.2).
     fn check_ownership(&self, elab: &FnDecl) -> Result<(), Vec<Diag>> {
         let own = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vow_linear::check_fn(elab, &Sigs { env: self, current: elab })));
         match own {
             Ok(diags) if diags.is_empty() => Ok(()),
-            Ok(diags) => Err(once(diags)),
+            Ok(diags) => match &self.ownership {
+                Some(aside) => {
+                    aside.borrow_mut().extend(once(diags));
+                    Ok(())
+                }
+                None => Err(once(diags)),
+            },
             Err(_) => Err(vec![Diag::new(E_INTERNAL, elab.span, "the ownership checker failed")]),
         }
     }
