@@ -76,6 +76,9 @@ def main():
     for name, source in copied.items():
         with open(source, "rb") as f:
             write(os.path.join(out, name), f.read())
+    # The words of brotli are in the module, and their licence wants to be with them.
+    with open(os.path.join(ROOT, "std", "LICENSE-brotli"), "rb") as f:
+        write(os.path.join(out, "LICENSE-brotli"), f.read())
     sizes = {}
     for directory, _, names in os.walk(out):
         for name in names:

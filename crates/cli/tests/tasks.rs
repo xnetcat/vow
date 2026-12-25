@@ -252,8 +252,6 @@ fn refused(port: u16) -> bool {
     true
 }
 
-const SOON: Duration = Duration::from_millis(100);
-
 /// An answer that has begun is finished and says that it is the last, an idle connection is closed, no other is accepted, and the server ends as
 /// soon as that is done, long before the time for it is over.
 #[test]
@@ -265,7 +263,7 @@ fn a_server_ends_after_what_it_has_begun() {
         assert!(idle.read(&mut first).expect("an answer") > 0);
         let silent = server.connect();
         let slow = server.ask("/slow");
-        std::thread::sleep(SOON);
+        assert_eq!(server.running.line(), "begun", "{target:?}");
         let start = Instant::now();
         server.running.signal("TERM");
         assert_eq!(all(idle), "", "{target:?}");
@@ -320,10 +318,10 @@ fn a_server_does_not_wait_longer_than_it_says() {
 #[test]
 fn an_answer_ends_the_server() {
     for target in TARGETS {
-        let server = Server::start(target, "30000", &[]);
+        let mut server = Server::start(target, "30000", &[]);
         let idle = server.connect();
         let slow = server.ask("/slow");
-        std::thread::sleep(SOON);
+        assert_eq!(server.running.line(), "begun", "{target:?}");
         assert!(all(server.ask("/stop")).ends_with("Good bye.\n"));
         assert_eq!(all(idle), "", "{target:?}");
         assert!(all(slow).ends_with("\r\n\r\n1\n"), "{target:?}");
@@ -349,7 +347,7 @@ fn a_server_with_tls() {
     }
     let identity = [cert.to_str().expect("a path"), key.to_str().expect("a path")];
     for target in TARGETS {
-        let server = Server::start(target, "30000", &identity);
+        let mut server = Server::start(target, "30000", &identity);
         let ask = |path: &str| {
             let url = format!("https://localhost:{}{path}", server.port);
             Command::new("curl")
@@ -369,7 +367,7 @@ fn a_server_with_tls() {
         assert!(start.elapsed() < Duration::from_secs(5), "{target:?}");
         let silent = server.connect();
         let slow = ask("/slow");
-        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(server.running.line(), "begun", "{target:?}");
         let start = Instant::now();
         server.running.signal("TERM");
         let slow = text(slow);

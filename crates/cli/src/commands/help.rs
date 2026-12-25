@@ -11,6 +11,25 @@ pub struct Command {
     pub example: &'static str,
 }
 
+impl Command {
+    pub fn about(&self) -> &'static str {
+        self.about
+    }
+
+    /// The options in its usage, each once.
+    pub fn words(&self) -> Vec<&'static str> {
+        let mut out: Vec<&str> = Vec::new();
+        for w in self.usage.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+            let name = w.trim_start_matches('-');
+            if w.starts_with('-') && !name.is_empty() && !out.contains(&w) {
+                out.push(w);
+            }
+        }
+        out.push("--help");
+        out
+    }
+}
+
 /// What each option means, by the names that [`Command::options`] uses.
 const OPTIONS: &[(&str, &str)] = &[
     ("--json", "--json        print one JSON document on stdout instead of text"),
@@ -56,6 +75,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     ("--", "-- ARG...     arguments for the program (`env.args` of std/env.vow)"),
     ("--filter", "--filter TEXT      run only the tests with TEXT in their names"),
+    ("--exact", "--exact            run only the one with exactly the name of --filter"),
     ("--timeout", "--timeout SECONDS  stop a test after this time"),
     ("--memory", "--memory MIB       the most memory that a test may take"),
     ("--jobs", "--jobs N           run so many tests at the same time"),
@@ -72,6 +92,26 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--path", "--path DIR    the package in a directory, relative to this package"),
     ("--git", "--git URL     the package in a git repository, at the commit --rev, given in full"),
     ("--list", "--list        the names of the parts, each with when to read it"),
+    ("--watch", "--watch       run again after each change of a file, until Ctrl-C"),
+    ("--within", "--within PERCENT   measure until the median is known this well, not to 1 %"),
+    ("--seconds", "--seconds S        the most time for each, not 3 s"),
+    ("--save", "--save DIR         keep the results and the executables in a new directory"),
+    ("--against", "--against DIR      run the executables of an earlier --save in turns with the new ones, and say what is slower"),
+    ("--fix", "--fix         change the files, where there is a fix"),
+    ("--rule", "--rule NAMES  look only for these, or for `all`"),
+    ("--rules", "--rules       the names of the rules, each with what it finds"),
+    ("pages", "-o DIR        the directory to write to, not `doc`; one with files that are not from `vow doc` is left alone"),
+    ("--markdown", "--markdown    write Markdown and no web pages"),
+    ("tries", "--check       write nothing: only check the files and try the examples"),
+    ("symbols", "--symbols     for Linux: with the names of the functions and the lines of their declarations, for perf and gdb"),
+    ("--heap", "--heap        count what each function allocates; the program is then built without optimisation"),
+    ("profiled", "--seconds S   stop the program after this time, for one that does not end by itself (Ctrl-C does it, too)"),
+    ("flames", "-o OUT        the page to write; without it, FILE with .profile.html for .vow"),
+    ("newer", "--check       change nothing, and exit with 1 when there is a newer release"),
+    ("--cli", "--cli         a tool for the command line that reads options, files and its input"),
+    ("--lib", "--lib         a library alone, with a test over many values"),
+    ("--server", "--server      a web server that answers with JSON, and tests of its answers"),
+    ("--page", "--page        a page written with std/ui.vow, and a server that sends it with its first view"),
 ];
 
 /// Those that the overview explains.
@@ -80,37 +120,38 @@ const COMMON: &[&str] = &["--json", "--no-cache", "--no-recheck", "--no-opt", "-
 pub const ALL: &[Command] = &[
     Command {
         name: "check",
-        usage: "  vow check FILE [--json] [--no-cache] [--no-recheck]",
+        usage: "  vow check FILE [--json] [--watch] [--no-cache] [--no-recheck]",
         about: "Checks a program and builds nothing. FILE is its root file; the files it imports are loaded with it.
 Exit status: 0 it is right, 1 diagnostics, 2 usage or IO error.",
-        options: &["--json", "--no-cache", "--no-recheck"],
+        options: &["--json", "--watch", "--no-cache", "--no-recheck"],
         example: "vow check prog.vow",
     },
     Command {
         name: "build",
-        usage: "  vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader]
+        usage: "  vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols]
   vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [..]
   vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]",
         about: "Checks a program and writes an executable, a library for C, a WebAssembly module or a page.
 Exit status: 0 written, 1 diagnostics, 2 usage or IO error.",
-        options: &["--target", "-o", "--emit", "web", "--loader", "--threads", "--small", "--stoppable", "--no-opt", "--no-simd", "--cpu", "--json", "--no-cache", "--no-recheck"],
+        options: &["--target", "-o", "--emit", "web", "--loader", "--threads", "--small", "--stoppable", "symbols", "--no-opt", "--no-simd", "--cpu", "--json", "--no-cache", "--no-recheck"],
         example: "vow build prog.vow -o prog",
     },
     Command {
         name: "run",
-        usage: "  vow run FILE [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [-- ARG...]",
-        about: "Checks a program, builds it for this machine and starts it. Exit status: that of the program (main's result, low 8 bits),
-125 if it does not check or build, 126 if FILE cannot be read or the executable cannot be written or started.",
+        usage: "  vow run FILE|URL [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [-- ARG...]",
+        about: "Checks a program, builds it for this machine and starts it. URL is a program of one file at https://.. and may end in
+`#sha256=` and the digest that it must have; what it can reach of the system is said before it starts, as `vow effects` does.
+Exit status: that of the program (main's result, low 8 bits), 125 if it does not check or build, 126 if FILE cannot be read or the executable cannot be written or started.",
         options: &["--", "--no-opt", "--no-simd", "--cpu", "--no-cache", "--no-recheck"],
         example: "vow run prog.vow -- input.txt",
     },
     Command {
         name: "new",
-        usage: "  vow new NAME",
-        about: "Makes a package in the new directory NAME: vow.pkg and vow.lock, a library, a program, a test, and AGENTS.md with
-CLAUDE.md, which tell coding agents how to work there.",
-        options: &[],
-        example: "vow new app",
+        usage: "  vow new NAME [--cli|--lib|--server|--page]",
+        about: "Makes a package in the new directory NAME that checks, passes its tests and runs: vow.pkg and vow.lock, a library, a
+program, tests, .gitignore, and AGENTS.md with CLAUDE.md, which tell coding agents how to work there.",
+        options: &["--cli", "--lib", "--server", "--page"],
+        example: "vow new app --server",
     },
     Command {
         name: "add",
@@ -128,18 +169,61 @@ CLAUDE.md, which tell coding agents how to work there.",
     },
     Command {
         name: "test",
-        usage: "  vow test [FILE...] [--filter TEXT] [--json] [--timeout SECONDS] [--memory MIB] [--jobs N]
+        usage: "  vow test [FILE...] [--filter TEXT] [--exact] [--json] [--timeout SECONDS] [--memory MIB] [--jobs N]
            [--cases N] [--seed N] [--shrink SECONDS] [--replay CHOICES]
-           [--schedules N] [--order ORDER] [--rerun] [--no-cache] [--no-recheck] [--no-opt]",
+           [--schedules N] [--order ORDER] [--rerun] [--watch] [--no-cache] [--no-recheck] [--no-opt]",
         about: "Runs every `proc test.NAME(..) -> Bool` of the files, without files those of the package here, each in a process of its
 own. `true` passes. One with parameters has to hold for all values: it runs with many, and the smallest that fail are printed.
 With --schedules one with threads runs in many orders of them, and the simplest that fails is told step by step.
-One that passed and cannot end otherwise is not run again. Exit status: 0 all passed, 1 one failed or a file does not check,
+One that passed and cannot end otherwise is not run again, and the output says what changed for those that are.
+Exit status: 0 all passed, 1 one failed or a file does not check,
 2 usage or IO error.",
         options: &[
-            "--filter", "--timeout", "--memory", "--jobs", "--cases", "--seed", "--shrink", "--replay", "--schedules", "--order", "--rerun", "--json", "--no-cache", "--no-recheck", "--no-opt",
+            "--filter", "--exact", "--timeout", "--memory", "--jobs", "--cases", "--seed", "--shrink", "--replay", "--schedules", "--order", "--rerun", "--watch", "--json", "--no-cache", "--no-recheck", "--no-opt",
         ],
         example: "vow test --filter parse",
+    },
+    Command {
+        name: "bench",
+        usage: "  vow bench [FILE...] [--filter TEXT] [--exact] [--within PERCENT] [--seconds S] [--save DIR] [--against DIR] [--json]
+           [--no-cache] [--no-recheck] [--no-opt]
+  vow bench [--within PERCENT] [--seconds S] [--json] -- CMD.. [-- CMD..]...",
+        about: "Measures every `bench \"name\" { .. }` of the files, without files those of the package here, or whole programs, which it runs in
+turns. Prints the median, how far it can be off, the range of 80 % of the samples, and the instructions where the system counts them.
+Exit status: 0 measured, 1 one failed, is slower than the one of --against, or a file does not check, 2 usage or IO error.",
+        options: &["--filter", "--exact", "--within", "--seconds", "--save", "--against", "--json", "--no-cache", "--no-recheck", "--no-opt"],
+        example: "vow bench --filter sort --save before",
+    },
+    Command {
+        name: "lint",
+        usage: "  vow lint [FILE...] [--fix] [--rule NAME[,NAME]...] [--json] [--watch] [--no-cache]
+  vow lint --rules",
+        about: "Says what the files, without files those of the package here, can do without: names that nothing uses, conditions that are always
+true, copies that a borrow would save. Each fix was tried: with it everything still checks. `// lint: allow NAME: why` above a
+declaration or on a line keeps what is meant like that. Exit status: 0 nothing found or all of it fixed, 1 something is left or a
+file does not check, 2 usage or IO error.",
+        options: &["--fix", "--rule", "--rules", "--json", "--watch", "--no-cache"],
+        example: "vow lint --fix",
+    },
+    Command {
+        name: "doc",
+        usage: "  vow doc [FILE...] [-o DIR] [--markdown] [--check] [--json] [--no-cache]",
+        about: "Writes the documentation of the files, without files that of the package here: each declaration with its comment, the laws that
+are proved about it, what it assumes and what it reaches of the system, with links and a search. FILE may be a module of the library,
+such as std/vec.vow, and `std` is all of it. A block ```vow in a comment is an example: it is run, and has to be true.
+Exit status: 0 written, 1 a file does not check or an example does not hold, 2 usage or IO error.",
+        options: &["pages", "--markdown", "tries", "--json", "--no-cache"],
+        example: "vow doc -o out/doc",
+    },
+    Command {
+        name: "profile",
+        usage: "  vow profile FILE [--heap] [--seconds S] [-o OUT.html] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [-- ARG...]",
+        about: "Runs a program and says in which functions it spends its time: a table, and a flame graph as a page without outside
+addresses. It looks at the program up to a thousand times a second, and needs no other tool. It runs on Linux on
+x86-64 only.
+Exit status: 0 it ran, whatever its own status, 1 it does not check, 2 usage or IO error.",
+        options: &["--heap", "profiled", "flames", "--json", "--", "--no-cache", "--no-recheck", "--no-opt", "--no-simd"],
+        example: "vow profile prog.vow -- input.txt",
     },
     Command {
         name: "fmt",
@@ -189,6 +273,23 @@ error it prints a program that has it, and its repair; for a module of the libra
 with the types; for a function, such as `vec.push`, all that is said about it.",
         options: &["--list"],
         example: "vow guide proofs",
+    },
+    Command {
+        name: "update",
+        usage: "  vow update [--check]",
+        about: "Puts the newest release in the place of this `vow`, after comparing the archive with its SHA-256 sum. Nothing else asks for
+releases. It needs `curl` and `tar`. A `vow` that cargo or a package manager installed stays as it is.
+Exit status: 0 this is the newest or was replaced, 1 with --check when there is a newer one, 2 usage or IO error.",
+        options: &["newer"],
+        example: "vow update",
+    },
+    Command {
+        name: "completions",
+        usage: "  vow completions bash|zsh|fish",
+        about: "Prints what the shell needs to complete commands, options and files, for its start file or a file in its directory of
+completions, such as ~/.local/share/bash-completion/completions/vow.",
+        options: &[],
+        example: "vow completions bash",
     },
 ];
 

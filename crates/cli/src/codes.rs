@@ -118,3 +118,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_FFI_DEPENDENCY, "a dependency that calls C, without `ffi` in its `dep` line"),
     (E_NO_LIBRARY, "a library of C without a file for the target, or with two"),
 ];
+/// An example in a comment that does not hold (`vow doc`).
+pub const E_EXAMPLE: &str = "E5101";
+/// A program from an address that imports something else than the library.
+pub const E_FAR_IMPORT: &str = "E5102";

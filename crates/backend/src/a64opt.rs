@@ -1316,6 +1316,7 @@ fn executable(
     functions: impl Iterator<Item = Made>,
 ) -> Result<Vec<u8>, BackendError> {
     let limit = if optimized { MAX_PROGRAM_BYTES } else { MOST_PLAIN };
+    crate::symbols::restart();
     let mut asm = Asm::new(way.reach);
     asm.on_any_stack = way.library;
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
@@ -1337,9 +1338,11 @@ fn executable(
         let (i, f, split) = made?;
         asm.align(if optimized { 16 } else { 4 });
         asm.bind(func_labels[i]);
+        let start = asm.len();
         kernels.add(&f, &mut asm);
         function(&f, split, &mut asks, &mut destroys, i, &func_labels, &labels, &kernels, &mut asm, checks, optimized)
             .map_err(|e| in_func(program, i, e))?;
+        crate::symbols::function(program, i, start as usize, asm.len() as usize, 0);
         if asm.len() > limit {
             return Err(BackendError::limit("the program exceeds the code size limit"));
         }

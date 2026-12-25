@@ -1,0 +1,597 @@
+// Writing a word for `derive`. `import "std/derive.vow";`
+//
+//   // tag.vow
+//   proc tag.derive(ref d: derive.Data) -> derive.Made {
+//     let names = for c in d.ctors with s: Str = "" { std.append(s, $"    {c.name} => \"{c.name}\",\n") };
+//     let code = $"fn {d.name}.tag(ref x: {d.name}) -> Str {{\n  match x {{\n{names}  }\n}\n";
+//     Str.drop(names);
+//     derive.Made.made("", code)
+//   }
+//
+// In a file that imports this one, `type Light { red, green } derive (tag)` calls it while the file is read, and has
+// `Light.tag` then. It gets the type as it is written and gives a text of declarations, which is checked like everything else.
+// docs/DERIVE.md says what it may do.
+
+import "std/option.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// ----- The type -----
+
+// What a term is: `i64` and `vec.Vec(Str)` are names, `"a"` is a text and `5` a number.
+type derive.Kind { name, text, number, other } derive (eq)
+
+// A type of a field, or an argument of an option.
+type derive.Term : Own {
+  term(
+    kind: derive.Kind,
+    // As it is written, with one space where there is any.
+    text: Str,
+    // `vec.Vec` in `vec.Vec(Str)`; the bytes of a text; the digits of a number; nothing for others.
+    name: Str,
+    // Whether it is a type whose values are owned.
+    owned: Bool,
+    args: vec.Vec(derive.Term)
+  ),
+}
+
+// `@name(args)`. For the word `cli`, `@cli.name` is `@name`, and comes first.
+type derive.Attr : Own { attr(name: Str, at: i64, args: vec.Vec(derive.Term)) }
+
+type derive.Field : Own {
+  // `doc` is the comment above it and behind it. `at` is its place, for `derive.Made.wrong`.
+  field(name: Str, erased: Bool, doc: Str, at: i64, ty: derive.Term, attrs: vec.Vec(derive.Attr)),
+}
+
+type derive.Ctor : Own {
+  // `fact` is what stands after `where` and `fact_name` its name, both empty if there is none.
+  ctor(
+    name: Str, doc: Str, at: i64, attrs: vec.Vec(derive.Attr), fields: vec.Vec(derive.Field),
+    fact: Str, fact_name: Str
+  ),
+}
+
+// A parameter of the type: `T: Own` is owned, `T: Type` is copied, and `n: i64` is a value.
+type derive.Sort { owned, copied, value } derive (eq)
+
+type derive.Param : Own { param(name: Str, sort: derive.Sort, ty: Str) }
+
+// A type of the program that a field is written with, and its functions: `free` for `T.free`.
+type derive.Known : Own { known(name: Str, owned: Bool, functions: vec.Vec(Str)) }
+
+type derive.Data : Own {
+  // `refines`: written `type T = base where ..`. `functions` are those that the type has already.
+  data(
+    name: Str, owned: Bool, refines: Bool, doc: Str, at: i64, params: vec.Vec(derive.Param),
+    attrs: vec.Vec(derive.Attr), ctors: vec.Vec(derive.Ctor), known: vec.Vec(derive.Known),
+    functions: vec.Vec(Str)
+  ),
+}
+
+type derive.Made : Own {
+  // `code` is a text of declarations, whose names all start with that of the type and a dot. `options` says which
+  // options were read, where they stand and what their arguments are, separated by spaces:
+  // `"type.name(text) ctor.hidden field.default(any) field.also(text*)"`, with `text`, `number`, `name` and `any`.
+  made(options: Str, code: Str),
+  // It cannot be made: `at` is the `at` of the part that is to blame.
+  wrong(at: i64, why: Str),
+}
+
+// ----- Asking -----
+
+// The place in `attrs` of the option `name`, or -1.
+fn derive.find_from(ref attrs: vec.Vec(derive.Attr), ref name: Str, i: i64) -> i64
+  where 0 <= i decreases vec.len(attrs) - i {
+  if i < vec.len(attrs) {
+    if attrs[i].name == name { i } else { derive.find_from(attrs, name, i + 1) }
+  } else {
+    -1
+  }
+}
+
+// Whether the option `name` is there.
+fn derive.has(ref attrs: vec.Vec(derive.Attr), ref name: Str) -> Bool {
+  0 <= derive.find_from(attrs, name, 0)
+}
+
+// The first argument of the option `name`, as it is written, or `other`: `"a b"` with its quotation marks.
+fn derive.code(ref attrs: vec.Vec(derive.Attr), ref name: Str, ref other: Str) -> Str {
+  let i = derive.find_from(attrs, name, 0);
+  if 0 <= i && i < vec.len(attrs) && 0 < vec.len(attrs[i].args) {
+    Str.clone(attrs[i].args[0].text)
+  } else {
+    Str.clone(other)
+  }
+}
+
+// The text, the name or the number that is the first argument of the option `name`, or `other`.
+fn derive.value(ref attrs: vec.Vec(derive.Attr), ref name: Str, ref other: Str) -> Str {
+  let i = derive.find_from(attrs, name, 0);
+  if 0 <= i && i < vec.len(attrs) && 0 < vec.len(attrs[i].args) {
+    Str.clone(attrs[i].args[0].name)
+  } else {
+    Str.clone(other)
+  }
+}
+
+fn derive.str_in(ref v: vec.Vec(Str), ref s: Str, i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { if v[i] == s { true } else { derive.str_in(v, s, i + 1) } } else { false }
+}
+
+fn derive.known_has(ref v: vec.Vec(derive.Known), ref data: Str, ref function: Str, i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if v[i].name == data {
+      derive.str_in(v[i].functions, function, 0)
+    } else {
+      derive.known_has(v, data, function, i + 1)
+    }
+  } else {
+    false
+  }
+}
+
+// Whether the type `data` of the program, which may be the type itself, has the function `data.function`.
+fn derive.can(ref d: derive.Data, ref data: Str, ref function: Str) -> Bool {
+  if d.name == data {
+    derive.str_in(d.functions, function, 0)
+  } else {
+    derive.known_has(d.known, data, function, 0)
+  }
+}
+
+// Whether the type has one constructor.
+fn derive.is_record(ref d: derive.Data) -> Bool { vec.len(d.ctors) == 1 }
+
+// ----- Writing -----
+
+// `out` with `s` as it stands between the quotation marks of a literal, also one with `{..}` in it.
+fn derive.escape_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = s[i];
+    let out = if b == '"' || b == '\\' || b < 32 || b == 127 {
+      let d = i64.shr_u(b, 4);
+      Str.push(
+        Str.push(Str.push(Str.push(out, '\\'), 'x'), text.hex_byte(d)),
+        text.hex_byte(i64.and(b, 15))
+      )
+    } else {
+      Str.push(out, b)
+    };
+    derive.escape_from(out, s, i + 1)
+  } else {
+    out
+  }
+}
+
+// `s` as a literal, with its quotation marks.
+fn derive.quote(ref s: Str) -> Str { Str.push(derive.escape_from("\"", s, 0), '"') }
+
+fn derive.is_word(b: i64) -> Bool { b in 'a'..='z' || b in 'A'..='Z' || b in '0'..='9' || b == '_' }
+
+// Whether the name `word` stands somewhere in `s`, with nothing of a name around it.
+proc derive.mentions(ref s: Str, ref word: Str) -> Bool {
+  loop (i: i64 = 0) -> Bool {
+    match text.find(s, word, i) {
+      none => break(false),
+      some(at) => if derive.is_word(text.byte_at(s, at - 1))
+        || derive.is_word(text.byte_at(s, at + Str.len(word))) {
+        continue(at + 1)
+      } else {
+        break(true)
+      },
+    }
+  }
+}
+
+// Whether the name `word` stands in an argument of one of the options.
+proc derive.attrs_mention(ref attrs: vec.Vec(derive.Attr), ref word: Str) -> Bool {
+  for a in attrs with u: Bool = false {
+    for t in a.args with u: Bool = u { u || derive.mentions(t.text, word) }
+  }
+}
+
+// Whether `name` is a name in the type: of a parameter, a constructor or a field, or in a type, a condition or an option.
+proc derive.is_used(ref d: derive.Data, ref name: Str) -> Bool {
+  let in_type = for p in d.params with u: Bool = derive.attrs_mention(d.attrs, name) {
+    u || p.name == name || derive.mentions(p.ty, name)
+  };
+  for c in d.ctors with u: Bool = in_type {
+    let u = u || c.name == name || derive.mentions(c.fact, name)
+      || derive.attrs_mention(c.attrs, name);
+    for f in c.fields with u: Bool = u {
+      u || f.name == name || derive.mentions(f.ty.text, name) || derive.attrs_mention(f.attrs, name)
+    }
+  }
+}
+
+// A name for a variable: `base`, with `_` behind it as often as it takes to be none that the type uses.
+proc derive.fresh(ref d: derive.Data, base: Str) -> Str {
+  loop (s: Str = base) -> Str {
+    if derive.is_used(d, s) { continue(Str.push(s, '_')) } else { break(s) }
+  }
+}
+
+// The type as it is written with its parameters: `Pair(A, B)`.
+proc derive.applied(ref d: derive.Data) -> Str {
+  let inner = for p in d.params with out: Str = "" {
+    let out = if Str.len(out) == 0 { out } else { Str.concat(out, ", ") };
+    Str.concat(out, p.name)
+  };
+  let out = if Str.len(inner) == 0 { Str.clone(d.name) } else { $"{d.name}({inner})" };
+  Str.drop(inner);
+  out
+}
+
+// Its parameters in front of those of a function, with a comma after each: `ghost A: Own, ghost n: i64, `.
+proc derive.binders(ref d: derive.Data) -> Str {
+  for p in d.params with out: Str = "" { std.append(out, $"ghost {p.name}: {p.ty}, ") }
+}
+
+// The end of the byte literal that starts at byte `i` of `s`.
+proc derive.after_byte(ref s: Str, i: i64) -> i64 {
+  loop (i: i64 = if text.byte_at(s, i + 1) == '\\' { i + 3 } else { i + 2 }) -> i64 {
+    if Str.len(s) <= i || i < 0 || text.byte_at(s, i) == '\'' {
+      break(i + 1)
+    } else {
+      continue(i + 1)
+    }
+  }
+}
+
+// The place of the first `&&` of the condition `s` from byte `i` on that is in no parentheses, -1 if there is none, and -2 if
+// what follows is no list of conditions with `&&` between them: there is a `||`, an `if` or a text in it.
+proc derive.next_and(ref s: Str, i: i64) -> i64 {
+  loop (i: i64 = i, depth: i64 = 0) -> i64 {
+    let c = text.byte_at(s, i);
+    if Str.len(s) <= i || i < 0 {
+      break(-1)
+    } else if c == '\'' {
+      continue(derive.after_byte(s, i), depth)
+    } else if c == '"' || depth == 0 && (c == '|' || c == '{' || text.matches_at(s, "=>", i)) {
+      break(-2)
+    } else if c == '&' && depth == 0 {
+      break(i)
+    } else {
+      continue(i + 1, if c in "([{" { depth + 1 } else if c in ")]}" { depth - 1 } else { depth })
+    }
+  }
+}
+
+// Whether `s` is a list of conditions with `&&` between them, as `derive.next_and` finds them.
+proc derive.is_list(ref s: Str) -> Bool {
+  loop (i: i64 = 0) -> Bool {
+    let n = derive.next_and(s, i);
+    if n < 0 { break(n == -1) } else { continue(n + 2) }
+  }
+}
+
+// An expression of type `Str` for what does not hold of the condition `s`, as `fact` of a constructor has it: the first of its parts
+// that is false.
+proc derive.broken(ref s: Str) -> Str {
+  let parts = derive.is_list(s);
+  loop (from: i64 = 0, out: Str = "") -> Str {
+    let end = if parts { derive.next_and(s, from) } else { -1 };
+    let part = text.slice(s, from, if end < 0 { Str.len(s) } else { end });
+    let shown = text.trim(part);
+    Str.drop(part);
+    let q = derive.quote(shown);
+    if end < 0 || Str.len(s) <= end {
+      Str.drop(shown);
+      let out = std.append(out, if Str.len(out) == 0 { Str.clone(q) } else { $"{{ {q} }}" });
+      Str.drop(q);
+      break(out)
+    } else {
+      let out = std.append(out, $"if !({shown}) {{ {q} }} else ");
+      Str.drop(q);
+      Str.drop(shown);
+      continue(end + 2, out)
+    }
+  }
+}
+
+// ----- Reading what the compiler gives -----
+
+// `x`, read up to byte `next`.
+type derive.Read(T: Own) : Own { read(x: T, next: i64) }
+
+// A text after its length and a colon. The compiler wrote it, so nothing is said when it is not there.
+proc derive.read_text(ref s: Str, from: i64) -> derive.Read(Str) {
+  loop (i: i64 = from, n: i64 = 0) -> derive.Read(Str) {
+    let b = text.byte_at(s, i);
+    if b in '0'..='9' {
+      continue(i + 1, n * 10 + b - 48)
+    } else {
+      break(derive.Read.read(text.slice(s, i + 1, i + 1 + n), i + 1 + n))
+    }
+  }
+}
+
+proc derive.read_number(ref s: Str, from: i64) -> derive.Read(i64) {
+  let read(t, next) = derive.read_text(s, from);
+  let n = option.or(text.parse_i64(t), 0);
+  Str.drop(t);
+  derive.Read.read(n, next)
+}
+
+proc derive.read_all(
+  ghost T: Own, ref s: Str, from: i64, one: proc(ref s: Str, from: i64) -> derive.Read(T)
+) -> derive.Read(vec.Vec(T)) {
+  let read(n, from) = derive.read_number(s, from);
+  for i in 0..n with r: derive.Read(vec.Vec(T)) = derive.Read.read(vec.new(T), from) {
+    let read(v, from) = r;
+    let read(x, from) = one(s, from);
+    derive.Read.read(vec.push(v, x), from)
+  }
+}
+
+proc derive.read_term(ref s: Str, from: i64) -> derive.Read(derive.Term) {
+  let read(k, i) = derive.read_text(s, from);
+  let kind = match k {
+    "name" => derive.Kind.name,
+    "text" => derive.Kind.text,
+    "number" => derive.Kind.number,
+    _ => derive.Kind.other,
+  };
+  Str.drop(k);
+  let read(written, i) = derive.read_text(s, i);
+  let read(name, i) = derive.read_text(s, i);
+  let read(owned, i) = derive.read_number(s, i);
+  let read(args, i) = derive.read_all(derive.Term, s, i, derive.read_term);
+  derive.Read.read(derive.Term.term(kind, written, name, owned == 1, args), i)
+}
+
+proc derive.read_attr(ref s: Str, from: i64) -> derive.Read(derive.Attr) {
+  let read(name, i) = derive.read_text(s, from);
+  let read(at, i) = derive.read_number(s, i);
+  let read(args, i) = derive.read_all(derive.Term, s, i, derive.read_term);
+  derive.Read.read(derive.Attr.attr(name, at, args), i)
+}
+
+proc derive.read_field(ref s: Str, from: i64) -> derive.Read(derive.Field) {
+  let read(name, i) = derive.read_text(s, from);
+  let read(erased, i) = derive.read_number(s, i);
+  let read(doc, i) = derive.read_text(s, i);
+  let read(at, i) = derive.read_number(s, i);
+  let read(ty, i) = derive.read_term(s, i);
+  let read(attrs, i) = derive.read_all(derive.Attr, s, i, derive.read_attr);
+  derive.Read.read(derive.Field.field(name, erased == 1, doc, at, ty, attrs), i)
+}
+
+proc derive.read_ctor(ref s: Str, from: i64) -> derive.Read(derive.Ctor) {
+  let read(name, i) = derive.read_text(s, from);
+  let read(doc, i) = derive.read_text(s, i);
+  let read(at, i) = derive.read_number(s, i);
+  let read(attrs, i) = derive.read_all(derive.Attr, s, i, derive.read_attr);
+  let read(fields, i) = derive.read_all(derive.Field, s, i, derive.read_field);
+  let read(fact, i) = derive.read_text(s, i);
+  let read(fact_name, i) = derive.read_text(s, i);
+  derive.Read.read(derive.Ctor.ctor(name, doc, at, attrs, fields, fact, fact_name), i)
+}
+
+proc derive.read_param(ref s: Str, from: i64) -> derive.Read(derive.Param) {
+  let read(name, i) = derive.read_text(s, from);
+  let read(k, i) = derive.read_text(s, i);
+  let sort = match k {
+    "owned" => derive.Sort.owned,
+    "copied" => derive.Sort.copied,
+    _ => derive.Sort.value,
+  };
+  Str.drop(k);
+  let read(ty, i) = derive.read_text(s, i);
+  derive.Read.read(derive.Param.param(name, sort, ty), i)
+}
+
+proc derive.read_known(ref s: Str, from: i64) -> derive.Read(derive.Known) {
+  let read(name, i) = derive.read_text(s, from);
+  let read(owned, i) = derive.read_number(s, i);
+  let read(functions, i) = derive.read_all(Str, s, i, derive.read_text);
+  derive.Read.read(derive.Known.known(name, owned == 1, functions), i)
+}
+
+proc derive.read_type(ref s: Str) -> derive.Data {
+  let read(name, i) = derive.read_text(s, 0);
+  let read(owned, i) = derive.read_number(s, i);
+  let read(refines, i) = derive.read_number(s, i);
+  let read(doc, i) = derive.read_text(s, i);
+  let read(at, i) = derive.read_number(s, i);
+  let read(params, i) = derive.read_all(derive.Param, s, i, derive.read_param);
+  let read(attrs, i) = derive.read_all(derive.Attr, s, i, derive.read_attr);
+  let read(ctors, i) = derive.read_all(derive.Ctor, s, i, derive.read_ctor);
+  let read(known, i) = derive.read_all(derive.Known, s, i, derive.read_known);
+  let read(functions, i) = derive.read_all(Str, s, i, derive.read_text);
+  derive.Data.data(name, owned == 1, refines == 1, doc, at, params, attrs, ctors, known, functions)
+}
+
+proc derive.free_term(t: derive.Term) {
+  let term(_, written, name, _, args) = t;
+  Str.drop(written);
+  Str.drop(name);
+  vec.drain(args, derive.free_term)
+}
+
+proc derive.free_attr(a: derive.Attr) {
+  let attr(name, _, args) = a;
+  Str.drop(name);
+  vec.drain(args, derive.free_term)
+}
+
+proc derive.free_field(f: derive.Field) {
+  let field(name, _, doc, _, ty, attrs) = f;
+  Str.drop(name);
+  Str.drop(doc);
+  derive.free_term(ty);
+  vec.drain(attrs, derive.free_attr)
+}
+
+proc derive.free_ctor(c: derive.Ctor) {
+  let ctor(name, doc, _, attrs, fields, fact, fact_name) = c;
+  Str.drop(name);
+  Str.drop(doc);
+  Str.drop(fact);
+  Str.drop(fact_name);
+  vec.drain(attrs, derive.free_attr);
+  vec.drain(fields, derive.free_field)
+}
+
+proc derive.free_type(d: derive.Data) {
+  let data(name, _, _, doc, _, params, attrs, ctors, known, functions) = d;
+  Str.drop(name);
+  Str.drop(doc);
+  vec.drain(params, proc(p) => {
+    let param(name, _, ty) = p;
+    Str.drop(name);
+    Str.drop(ty);
+  });
+  vec.drain(attrs, derive.free_attr);
+  vec.drain(ctors, derive.free_ctor);
+  vec.drain(known, proc(k) => {
+    let known(name, _, functions) = k;
+    Str.drop(name);
+    vec.free_all(functions, Str.drop);
+  });
+  vec.free_all(functions, Str.drop)
+}
+
+// ----- The options -----
+
+// What a rule calls `kind`, for a message.
+fn derive.wanted(ref kind: Str) -> Str {
+  match kind {
+    "text" => "a text in quotation marks",
+    "number" => "a number",
+    _ => "a name",
+  }
+}
+
+// Whether an argument is what a rule calls `kind`.
+fn derive.fits(ref kind: Str, ref a: derive.Term) -> Bool {
+  match kind {
+    "text" => a.kind == derive.Kind.text,
+    "number" => a.kind == derive.Kind.number,
+    "name" => a.kind == derive.Kind.name,
+    _ => true,
+  }
+}
+
+// What the arguments in `rule` from byte `i` on, `text*)` or `any,number)`, say about `args`: nothing, or what is wrong.
+proc derive.unfit(ref rule: Str, ref args: vec.Vec(derive.Term)) -> Str {
+  let open = option.or(text.find_byte(rule, '(', 0), Str.len(rule));
+  let inner = text.slice(rule, open + 1, Str.len(rule) - 1);
+  let many = text.ends_with(inner, "*");
+  let kinds = if Str.len(inner) == 0 {
+    vec.new(Str)
+  } else {
+    let s = text.slice(inner, 0, if many { Str.len(inner) - 1 } else { Str.len(inner) });
+    let v = text.to_vec(text.split(s, ","));
+    Str.drop(s);
+    v
+  };
+  Str.drop(inner);
+  let n = vec.len(kinds);
+  let why = if !many && vec.len(args) != n {
+    if n == 0 {
+      "takes no argument"
+    } else {
+      $"takes {n} argument{if n == 1 { "" } else { "s" }}, found {vec.len(args)}"
+    }
+  } else {
+    for i in 0..vec.len(args) with why: Str = "" {
+      let j = if i < n { i } else { n - 1 };
+      if 0 <= j && j < n && !derive.fits(kinds[j], args[i]) {
+        Str.drop(why);
+        let what = derive.wanted(kinds[j]);
+        let r = $"takes {what}, found `{args[i].text}`";
+        Str.drop(what);
+        break(r)
+      } else {
+        why
+      }
+    }
+  };
+  vec.free_all(kinds, Str.drop);
+  why
+}
+
+// What is wrong, and where. `why` is empty when nothing is.
+type derive.Fault : Own { fault(at: i64, why: Str) }
+
+// `r`, or what is wrong with the first of `attrs`, behind a part of the kind `on`, that is not as `rules` say.
+proc derive.fault(
+  ref rules: vec.Vec(Str), ref on: Str, ref attrs: vec.Vec(derive.Attr), r: derive.Fault
+) -> derive.Fault {
+  for a in attrs with r: derive.Fault = r {
+    let fault(at, why) = r;
+    if 0 < Str.len(why) {
+      derive.Fault.fault(at, why)
+    } else {
+      Str.drop(why);
+      let whole = $"{on}.{a.name}";
+      let why = for rule in rules with why: Str = "" {
+        let n = option.or(text.find_byte(rule, '(', 0), Str.len(rule));
+        if n == Str.len(whole) && text.starts_with(rule, whole) {
+          Str.drop(why);
+          break(derive.unfit(rule, a.args))
+        } else {
+          why
+        }
+      };
+      Str.drop(whole);
+      derive.Fault.fault(
+        a.at, if Str.len(why) == 0 { why } else { std.append($"the option `@{a.name}` ", why) }
+      )
+    }
+  }
+}
+
+// The first option of `d` that is not as `rules` say.
+proc derive.first_fault(ref rules: vec.Vec(Str), ref d: derive.Data) -> derive.Fault {
+  let r = derive.fault(rules, "type", d.attrs, derive.Fault.fault(0, ""));
+  for c in d.ctors with r: derive.Fault = r {
+    let r = derive.fault(rules, "ctor", c.attrs, r);
+    for f in c.fields with r: derive.Fault = r { derive.fault(rules, "field", f.attrs, r) }
+  }
+}
+
+// Runs `f` for a type, and prints what it made, for the compiler, which alone calls this. `at(i)` is byte `i` of the type as
+// the readers above want it, and `at(-1)` the number of these bytes.
+proc derive.start(at: proc(i: i64) -> i64, f: proc(ref d: derive.Data) -> derive.Made) {
+  let input = for i in 0..at(-1) with s: Str = "" { text.push_byte(s, at(i)) };
+  let d = derive.read_type(input);
+  Str.drop(input);
+  let r = match f(d) {
+    wrong(at, why) => derive.Made.wrong(at, why),
+    made(options, code) => {
+      let rules = text.to_vec(text.words(options));
+      Str.drop(options);
+      let found = derive.first_fault(rules, d);
+      let names = for r in rules with out: Str = "" {
+        let name = text.slice(r, 0, option.or(text.find_byte(r, '(', 0), Str.len(r)));
+        Str.push(std.append(out, name), ' ')
+      };
+      vec.free_all(rules, Str.drop);
+      let fault(at, why) = found;
+      if Str.len(why) == 0 {
+        Str.drop(why);
+        derive.Made.made(names, code)
+      } else {
+        Str.drop(names);
+        Str.drop(code);
+        derive.Made.wrong(at, why)
+      }
+    },
+  };
+  derive.free_type(d);
+  match r {
+    made(names, code) => {
+      std.print_line(Str.concat("+", names));
+      Str.drop(names);
+      std.print(code)
+    },
+    wrong(at, why) => {
+      std.print_line($"!{at}");
+      std.print(why)
+    },
+  }
+}

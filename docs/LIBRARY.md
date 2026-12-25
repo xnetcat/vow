@@ -1,7 +1,7 @@
 # The library
 
 Containers and sorting (sections 1 to 3), text (section 4), numbers (section 5), programs (section 6) and tests (section 7). `vow check` proves everything
-in these modules except the laws of vectors; none of them adds an `axiom`. The examples are checked by
+in these modules except nine axioms about vectors; none of them adds an `axiom`. The examples are checked by
 `crates/cli/tests/guide.rs`, and what each module leaves to tests stands in its first lines.
 How the functions on text are made fast is in [`internals/speed.md`](internals/speed.md).
 
@@ -60,11 +60,12 @@ take a function that frees one element.
 
 **The model.** `vec.Vec(T)` is the set of finite sequences over `T` of length at most
 9223372036854775807. A push onto a sequence of the greatest length gives the same sequence
-back; no program gets there, because an element takes at least 8 bytes. The laws in
-`std/vec.vow` are true in this model, `crates/syntax/tests/laws.rs` evaluates every one of them
-on small sequences and on lengths at the edges, and the functions are implemented in the
-runtime library that lowering adds to a program (`crates/lower/src/rt/vec.rs`). They are used
-through `axiom`s that `vow check` counts as library laws, like those of `Array`.
+back; no program gets there, because an element takes at least 8 bytes. Nine `axiom`s in
+`std/vec.vow` say what the functions do in this model, one for each function; every other law of
+that file is proved from them. `crates/syntax/tests/laws.rs` evaluates the nine on small sequences and
+on lengths at the edges, and the functions are implemented in the runtime library that lowering adds
+to a program (`crates/lower/src/rt/vec.rs`). `vow check` counts the axioms that a program uses as library
+laws, like those of `Array`.
 
 A data type may hold vectors of itself (`type Tree : Own { node(value: i64, kids: vec.Vec(Tree)) }`,
 [`LANGUAGE.md`](LANGUAGE.md) 5.3). Recursion into the elements is not structural: `vec.at(Tree, kids, i)`
@@ -181,10 +182,39 @@ insertion) does not depend on the hash; only a program that prints a hash, the i
 of the secret gives output that differs from run to run, and that gives the secret away.
 
 *What is proved* is that no access is out of bounds, that everything is freed exactly once, that every
-function ends, and that a key that is found is the one that was looked for. That a key
-that is in the map is found is tested (against a model, with keys that collide and that wrap
-around the end of the index), not proved. A map holds at most 3221225472 keys; one more ends the
-program like running out of memory.
+function ends, and that a key that is found is the one that was looked for. A map holds at most 3221225472
+keys; one more ends the program like running out of memory.
+
+`std/laws/map.vow` and `std/laws/intmap.vow` prove that a key that is put in is found with its value until it is
+taken out, and that no change of one key changes another, for programs that prove something about their own maps:
+
+| Law | What it says |
+|---|---|
+| `intmap.new_right(V)`, `intmap.set_right(right, k, v)` | `intmap.Right(V, m)`: `m` was made by the library. A loop that builds a map takes it along as a ghost. |
+| `intmap.get_set(right, k, v, other)` | `get(set(m, k, v), k, other)` is `v`. |
+| `intmap.get_set_other(right, k, v, k2, other)` | For another key `k2`, `get` gives what it gave before. |
+| `intmap.set_put`, `update_put`, `insert_fresh`, `insert_replaced` | `intmap.Put(V, m, k, v, u)`: `u` is `m` with `v` at `k`. |
+| `intmap.remove_missing`, `remove_removed` | `intmap.Cut(V, m, k, u)`: `u` is `m` without `k`. |
+| `intmap.get_put(put, other)`, `get_put_other(put, k2, other)`, and with `cut` | What `get` finds in `u`. `look_..` and `has_..` say it of `look` and `has`, `len_..` how many keys there are, and `put_right` and `cut_right` that `u` is right again. |
+
+They are proofs only and cost nothing at run time.
+
+```vow
+import "std/intmap.vow";
+import "std/laws/intmap.vow";
+
+fn both(ghost m: intmap.Map(i64), ghost a: i64, ghost b: i64, ghost right: intmap.Right(i64, m))
+  -> intmap.get(intmap.set(intmap.set(m, a, 1), b, 2), a, 0) == 1
+  where intmap.len(m) < 1000, a != b {
+  ghost let len = intmap.len_put(intmap.set_put(right, a, 1));
+  ghost let old = intmap.get_set(right, a, 1, 0);
+  ghost let same = intmap.get_set_other(intmap.set_right(right, a, 1), b, 2, a, 0);
+  auto
+}
+```
+
+`crates/cli/tests/std/map.vow` proves with them that a loop counts how often each number is in a vector. Not proved: `change`,
+and that `fold` goes through every key once.
 
 ### What `derive` uses
 
@@ -216,7 +246,7 @@ the input is, no memory but the stack, O(log n) of it. `le(x, y)` says whether `
 sort is not *stable*). `sort.stable(T, v, le)` keeps their order. It allocates nothing either and takes
 several times as long, because it merges in place: O(n log n) comparisons, O(n log n log n) exchanges. (To
 have both, sort with `sort.vec` by a number of the place last, with `sort.both`.) `sort.stable_sorted`
-gives the same proofs as `sort.sorted`; that equal elements keep their order is tested, not proved.
+gives the same proofs as `sort.sorted`.
 
 `sort.by_key(v, key)` sorts by the number that `key` gives for each element, `sort.by_key(players, fn(ref p) => p.score)`, the
 smallest first; for the largest first give `-1 - p.score`. From a thousand elements on it looks at the digits of the numbers
@@ -228,6 +258,13 @@ place, with memory for a few lists of 256 numbers, and is not stable. `sort.sort
 is `v` after a list of exchanges of two elements, so it holds the same elements; `ordered`, for a
 total preorder `le` and positions `i <= j`, `le(value[i], value[j])` is `true`. `sort.sorted_array` is
 the one for arrays.
+
+`std/laws/sort.vow` says the same of `sort.vec` and `sort.stable` themselves, for proofs about a program that
+sorts: `sort.vec_ordered(T, v, le, order, i, j)`, that `le(w[i], w[j])` for `w = sort.vec(v, le)` and `i <= j`;
+`sort.vec_moves(T, v, le)`, that `w` has the length of `v` and its element at `i` is the one that `v` has at
+`place(i)`, no two from the same place; `sort.stable_ordered` and `sort.stable_moves`; and
+`sort.stable_keeps(T, v, le, order, i, j)`, that of two elements which may both stand before the other the one in
+front was in front, for up to 2^40 elements.
 
 ```vow
 import "std/sort.vow";
@@ -271,15 +308,20 @@ value and the new length, proved), `len`, `get`, `look`, `swap`, `fold`, `each`,
 `deque.find(T, d, i, ..)` says in which of the two vectors element `i` lies, as a place.
 
 **`std/heap.vow`.** `push`, `pop`, `replace` (the first one out and another in), `of_vec` in linear time,
-`to_vec`, `free`. The first value is the place `vec.at(T, h.items, 0, ..)`. `heap.pop_first` also proves
-that what it gives is the value that stood there. That this is the first one by `le` is tested.
+`to_vec`, `free`. The first value is the place `vec.at(T, h.items, 0, ..)`, and `heap.pop` proves that this is
+the one it gives. When `le` is an order (`heap.Order`), it is proved that `of_vec` and `push` give a heap in order
+(`heap.of_vec_ordered`, `heap.push_ordered`), that `pop` and `replace` leave it in order (the field `ordered` of
+their result), and that the value taken out may come before every value that stays (the field `least`). That no
+value is lost is tested.
 
 **`std/set.vow`, `std/intset.vow`.** `add`, `has`, `len`, `insert` and `remove` (with whether they changed
 something), `union`, `intersection`, `difference`, `subset`, `same`, `fold`, `each`, `of_vec`, `to_vec`, `free`.
 
 **`std/ordmap.vow`.** What `std/map.vow` has, for keys of any type with an order, and `first`, `last`,
 `floor` (the last key not after `k`), `ceiling`, `below` and `above`, all as an `ordmap.Place`;
-`ordmap.read` gives what a function makes of the key and the value there. `fold_range` and `each_from` go through
+`ordmap.read` gives what a function makes of the key and the value there. It is proved, for every `le`, that
+the key at the place that `find` gives is the one looked for (`ordmap.find_is`) and that the other four give one on their side of `k`
+(`ordmap.floor_is` and so on); that no key is overlooked is tested. `fold_range` and `each_from` go through
 a part of the keys, `pop_first` and `pop_last` take out one at an end.
 
 ```vow
@@ -744,7 +786,10 @@ proc main() -> i64 {
 | `gzip.compress(s, level)`, `gzip.decompress(s, most)` | A gzip file. `level` is `gzip.Level.fast`, `usual` or `best`. |
 | `gzip.zlib(s, level)`, `gzip.unzlib(s, most)` | The zlib format, as in PNG and in HTTP's `deflate`. |
 | `gzip.deflate(s, level)`, `gzip.inflate(s, most)` | The data without a header and a checksum, as in zip files. |
-| `gzip.crc32(s)`, `gzip.adler32(s)` | The checksums, from 0 to 4294967295. |
+| `gzip.checked(s, level)` | `gzip.compress` with a proof: `ok(packed)` has `gzip.gives(packed, s)`, that it unpacks to `s`. |
+| `gzip.packing(format, level)`, `gzip.unpacking(format)` | A stream for data that comes in pieces or does not fit into memory. `format` is `gzip.Format.gzip`, `zlib` or `raw`. |
+| `gzip.pack_file(from, to, level)`, `gzip.unpack_file(from, to)` | From one open file to another. |
+| `gzip.crc32(s)`, `gzip.adler32(s)` | The checksums, from 0 to 4294967295. More are in `std/checksum.vow` (9). |
 
 A kilobyte can unpack to a megabyte, so `most` says how many bytes may come out. The answer is `ok(text)`, with a proof that
 `Str.len(text) <= most`, `too_long`, or `bad(why)`.
@@ -771,6 +816,8 @@ proc main() {
   Str.drop(packed);
 }
 ```
+
+How streams are used is in section 9.
 
 ## 5. Numbers
 
@@ -822,6 +869,21 @@ proc main() {
 ```
 
 `examples/pi.vow` calculates digits of pi.
+
+`std/laws/bigint.vow` has proofs that `of`, `add`, `sub`, `neg` and `compare` are right, for programs that prove something about
+their own numbers. There a number is worth `bigint.above(a)` less `bigint.below(a)`, two natural numbers of `std/laws/natural.vow`:
+
+| Law | What it says |
+|---|---|
+| `bigint.of_above(x)`, `bigint.of_below(x, less)` | `bigint.of(x)` is worth `x`. |
+| `bigint.add_right(a, b, n, wa, wb, fits)` | `bigint.add(a, b)` is the sum of `a` and `b`. |
+| `bigint.sub_right(a, b, n, wa, wb, fits)` | `a` is the sum of `b` and `bigint.sub(a, b)`. |
+| `bigint.neg_above(a)`, `bigint.neg_below(a)` | `bigint.neg(a)` is worth as much below 0 as `a` above, and as much above as `a` below. |
+| `bigint.compare_right(a, b, n, wa, wb)` | `bigint.compare` gives -1, 0 or 1 as `a` is less than `b`, equal or more. |
+
+`wa: bigint.Within(a, n)` says that `a` comes from these functions and has at most `n` digits of 28 bits; `of_within`, `sum_within` and
+`neg_within` give it. The end of `crates/cli/tests/std/bigint.vow` proves with them that `a + b - b` is `a`. Products, division and
+text have no proof yet.
 
 ### `std/decimal.vow`
 
@@ -948,6 +1010,94 @@ proc main() {
   args.free(p);
 }
 ```
+
+### `std/cli.vow`
+
+A type is the command line of a program: `derive (cli)` writes the functions that read it ([how a `derive` works](DERIVE.md)). `std/args.vow` below it is for arguments that are
+only known when the program runs.
+
+```vow
+import "std/cli.vow";
+
+type Format { png, jpeg @alias("jpg"), webp } derive (cli, show)
+
+// Makes pictures smaller.
+type Resize : Own {
+  resize(
+    input: Str, // The picture.
+    width: i64 @short("w") @value("PIXELS") @default(640), // The new width.
+    format: Format @default(Format.png), // What it is written as.
+    title: option.Owned(Str), // A text for it.
+    tags: vec.Vec(Str) @name("tag"), // A word to write into it.
+    verbose: Bool @short("v"), // Says what it does.
+  )
+    where 1 <= width && width <= 10000,
+} @version("1.2") derive (free, show, cli)
+
+// prints: resize("a.png", 80, jpeg, none, ["x", "y"], true)
+// prints: this does not hold: 1 <= width
+// prints: unknown option "--widht", did you mean `--width`?
+// prints: --format: "gif" is none of png, jpeg, webp
+proc told(ref line: Str) {
+  match Resize.parse(text.split(line, " ")) {
+    ok(o) => {
+      print_line(o);
+      Resize.free(o);
+    },
+    help(s) => std.print(s),
+    error(why) => std.print_line(why),
+  }
+}
+
+proc main() {
+  told("a.png -vw 80 --format=jpg --tag x --tag y");
+  told("a.png -w 0");
+  told("a.png --widht 80");
+  told("a.png --format gif");
+}
+```
+
+A program begins with `let ok(o) = Resize.read() else { stop(status) => status };`. `Resize.read()` takes the arguments of the program. When there is no value it has said why: `--help` and `--version` on
+the standard output with the status 0, and what is wrong on the standard error with the status 2.
+
+| Function | What it does |
+|---|---|
+| `T.read()` | Reads the arguments of the program: `ok(value)` or `stop(status)`. |
+| `T.parse(list)` | The same for a list, without printing: `ok(value)`, `help(text)` or `error(why)`. |
+| `T.help()` | The help text. |
+| `T.completions(shell)` | A script for `bash`, `zsh` or `fish`. The program prints it for `--completions bash`, and `eval "$(resize --completions bash)"` turns it on. |
+
+**What a field is.** One that has to be there is an argument in its place. One that may be missing is an option `--name`:
+
+| Type of the field | On the command line |
+|---|---|
+| `Str`, `i64`, `f64`, a type of choices, a refinement type | `INPUT`; with `@default(e)` an option `--name VALUE` |
+| `Bool` | `--name`; with `@default(true)` it is `--no-name` |
+| `option.Option(T)`, `option.Owned(T)` | `--name VALUE`, `none` when it is missing |
+| `vec.Vec(T)` | `--name VALUE`, as often as one likes |
+| a type with several constructors that have fields | the rest of the line is one of its commands |
+
+A type whose constructors have no fields is one of choices, and a type `T = i64 where ..` is a number that is tested. Both need `derive (cli)`, too. Another type can be a field when it has a function
+`fn T.cli_value(ref s: Str) -> cli.As(T)`, which returns `ok(value)` or `error("is no date")`.
+
+**Commands.** Each constructor of a type with several is a command, and its comment is the help text for it. A last field with such a type makes commands with options before them, and commands can have commands:
+`examples/todo.vow` is a whole program. An error names the command, and `todo add --help` shows what it takes.
+
+**Options** for the `derive`:
+
+| Option | Where | What it does |
+|---|---|---|
+| `@name("x")` | all | another name than that in the program; `dry_run` is `--dry-run` without it |
+| `@version("1.2")` | the type | `--version` |
+| `@short("w")` | a field | `-w`, and makes it an option |
+| `@default(e)` | a field | the value when it is missing, any expression of its type; the help text shows it |
+| `@value("PIXELS")` | a field | what stands for the value in the help text |
+| `@env("PORT")` | a field | takes the variable of the environment when it is missing |
+| `@count` | a field of the type `i64` | how often it is there: `-vvv` is 3 |
+| `@arg`, `@option` | a field | an argument in its place, or an option, whatever its type is |
+| `@command` | a field | its type is one of commands, where that cannot be seen from the type |
+| `@alias("rm", "del")` | a constructor | other names of a command or a choice |
+| `@hidden` | a field, a constructor | is not in the help text and the completions |
 
 ### `std/log.vow`
 
@@ -1082,7 +1232,7 @@ for tests, which is given with `provide`:
 |---|---|---|
 | `time.Clock` | `now()`, `monotonic()`, `sleep(ns)` | `fake.clock(c)`, `c` from `fake.clock.new(at)`: stands still but for `sleep` and `fake.clock.move(c, ns)` |
 | `random.Random` | `seed()`, `fill(n, b)` | `fake.random(r)`, `r` from `fake.random.new(seed)`: the same numbers each time |
-| `fs.Files` | `read(path)`, `write(path, s)`, `append(path, s)`, `exists(path)`, `remove(path)`, `rename(from, to)`, `list(path)` | `fake.files(f)`, `f` from `fake.files.new()`: files in memory; `fake.files.fail(f, path, code)` makes a path fail |
+| `fs.Files` | `read(path)`, `write(path, s)`, `append(path, s)`, `exists(path)`, `remove(path)`, `rename(from, to)`, `list(path)`, `sync(path)` | `fake.files(f)`, `f` from `fake.files.new()`: files in memory; `fake.files.fail(f, path, code)` makes a path fail, and `fake.survives` every operation in turn (below) |
 | `env.Env` | `args()`, `var(name)` | `fake.env(e)`, `e` from `fake.env.new(args)` and `fake.env.set(e, name, value)` |
 | `log.Logger` | `event(level, message)`, `send(e)` | `fake.log(l)`, `l` from `fake.log.new()`: `fake.log.text(l)` has the lines, without the time |
 | `http.Web` | `request(method, url, headers, body, limits)` | `fake_http.web(w)`, `w` from `fake_http.new()`: answers what `fake_http.answer(w, status, body)` and `fake_http.reply(w, r)` were given, in order; `fake_http.asked(w)` has the lines `METHOD URL`, `fake_http.requests(w)` all of it |
@@ -1120,6 +1270,45 @@ proc test.a_full_disk_is_logged() -> Bool {
 // To the standard error, for `log.Logger` is the real one here.
 proc main() -> i64 needs fs.Files, log.Logger { if save("/nowhere/notes", "text") { 1 } else { 0 } }
 ```
+
+**Disks that fail.** `fake.survives(start, run, sound)` runs a save with a fault at its first operation, at its second, and so on over all of
+them, each time on new files that `start` has made:
+
+```vow
+import "std/fake.vow";
+
+proc save(ref s: Str) -> io.Done needs fs.Files {
+  fs.Files.write("notes.new", s)?;
+  fs.Files.sync("notes.new")?;
+  fs.Files.rename("notes.new", "notes")?;
+  // The new name is on the disk after this.
+  fs.Files.sync(".")
+}
+
+proc test.a_save_survives() -> Bool {
+  fake.survives(
+    proc(ref f) => { fake.files.write(f, "notes", "old"); Unit.unit },
+    proc(ref f) => provide fs.Files = fake.files(f) {
+      match save("new") { ok => true, error(code) => false }
+    },
+    proc(ref f, saved) => fake.files.has(f, "notes", "new") || !saved && fake.files.has(f, "notes", "old")
+  )
+}
+```
+
+`run` says whether it did what it should, and `sound` whether the files are then as they may be. The faults are an error with nothing done,
+no space left with nothing and with one byte written, and a crash before the operation. After an error the program goes on; its files are looked at then, and
+once more after a crash at the end. A crash leaves what was synced, or the names and half of what was written, or everything. Without the first `sync` above the test
+fails and prints
+
+```text
+fake.survives: the files are wrong after a run without a fault and a crash at the end: only what was synced is left; `run` had said true
+```
+
+After a crash all operations are errors until `run` ends, so a `run` that tries again for ever does not end. Directories themselves are always there, names reach the disk in the
+order of the operations, and reads are never short: `fs.read` gives a whole file or an error. A test sets one fault by itself with
+`fake.files.fault(f, n, fault)` (`fake.Fault.error(code)`, `cut(bytes, code)` or `crash(left)`), and looks with
+`fake.files.hit(f)`, `fake.files.count(f)`, `fake.files.restart(f)`, `fake.files.crash(f, left)`, `fake.files.settle(f)` and `fake.files.has(f, path, s)`.
 
 `log.Logger` writes text to the standard error and leaves out the level `debug`. A `log.Log` with another handle or form is given with
 `provide log.Logger { event(level, m) => log.event(l, level, m), send(e) => log.send(l, e) } { .. }`. The fake for HTTP is in a module of its own
@@ -1276,6 +1465,18 @@ States may own memory, such as a vector of messages; then `next` borrows the sta
 million states of three numbers in a second, and 600,000 of eight fields with seven steps from each. A state takes the words of its fields (LANGUAGE.md 9.3) and 20 to 40 bytes. That the search misses nothing is tested against
 another algorithm on random graphs, but not proved.
 
+### `std/bench.vow`
+
+What `bench "name" { .. }` blocks call ([`TOOLS.md`](TOOLS.md), Measurements). One of these is called once in a block:
+
+| Function | What it does |
+|---|---|
+| `bench.each(T, run)` | Measures `run(i)`, a `proc(i: i64) -> T`, where `i` is the number of the round. |
+| `bench.fresh(A, T, make, run)` | Measures `run(a)` for an `a` of its own, `make(i)`, in each round. The time for `make` does not count. |
+
+`T` is a type that may be copied. The last value is kept, so what it takes to compute it is not left out. What is the same in every round and only computes, such as
+`f(3)` for a small `fn`, may still be done once for all of them: compute with `i`.
+
 ## 8. Limits
 
 - A key in a map, and an element that `sort` compares, is compared by the function that is
@@ -1284,3 +1485,488 @@ another algorithm on random graphs, but not proved.
   `match x as y with h` and a lemma such as `eq.cong`.
 - A `ref` argument is a variable, a part of one or a string literal. The result of a call is bound
   by a `let` first, so that somebody frees it.
+
+## 9. Packing, archives and checksums
+
+### Streams: `std/stream.vow`
+
+A module with a format has a linear type `Stream` and four functions for it, which are the same for packing and for unpacking:
+
+| Function | What it does |
+|---|---|
+| `gzip.feed(u, s)` | Gives the stream the next bytes of the input. |
+| `gzip.end(u)` | Says that no more will come. |
+| `gzip.next(u)` | Asks for output: `some(u, piece)`, `wants(u)` if it needs input, `done`, or `bad(why)`. |
+| `gzip.free(u)` | Gives the stream back before its end. `done` and `bad` have done that. |
+
+`stream.through(u, from, to, gzip.feed, gzip.end, gzip.next, gzip.free)` runs a stream between two open files, and `stream.each` gives each piece to
+a proc, which may stop. An unpacking stream of `gzip` needs 170 kB, a packing one 600 kB, however long the data is, and a piece has at
+most 132 kB, so a small file that unpacks to a huge one can be noticed on the way.
+
+```vow
+import "std/gzip.vow";
+
+// The output of a stream that gets its input in pieces of `size` bytes, or what is wrong with it.
+proc run(u: gzip.Stream, ref input: Str, size: i64) -> Str {
+  loop (u: gzip.Stream = u, at: i64 = 0, out: Str = "") -> Str {
+    match gzip.next(u) {
+      some(u, piece) => { let more = Str.concat(out, piece); Str.drop(piece); continue(u, at, more) },
+      wants(u) => if at < Str.len(input) {
+        continue(gzip.feed(u, text.slice(input, at, at + size)), at + size, out)
+      } else {
+        continue(gzip.end(u), at, out)
+      },
+      done => break(out),
+      bad(why) => { Str.drop(out); break(why) },
+    }
+  }
+}
+
+// prints: a piece at a time, a piece at a time
+// prints: the data ends too early
+proc main() {
+  let packed = run(gzip.packing(gzip.Format.gzip, gzip.Level.best), "a piece at a time, a piece at a time", 5);
+  print_line(run(gzip.unpacking(gzip.Format.gzip), packed, 7));
+  let cut = text.slice(packed, 0, 20);
+  print_line(run(gzip.unpacking(gzip.Format.gzip), cut, 7));
+  Str.drop(cut);
+  Str.drop(packed);
+}
+```
+
+### `std/checksum.vow`
+
+Sums that find damage. None of them helps against somebody who changes the data on purpose; `std/blake3.vow` and
+`std/crypto/hmac.vow` do.
+
+| Function | What it does |
+|---|---|
+| `checksum.crc32(s)` | CRC-32 of gzip, zip and PNG. |
+| `checksum.crc32c(s)` | CRC-32C (Castagnoli) of iSCSI, ext4 and snappy. |
+| `checksum.crc64(s)` | CRC-64 of xz files, all 64 bits as an `i64`. |
+| `checksum.adler32(s)` | Adler-32 of zlib. |
+| `checksum.xxh64(s, seed)`, `checksum.xxh32(s, seed)` | xxHash, for hash tables and for zstd and lz4 frames. `xxh64` gives all 64 bits as an `i64`. |
+
+In parts: `checksum.crc32_more(sum, s, from, to)` goes on from `sum`, which is 0 at first, and so do `crc32c_more`, `crc64_more` and `adler32_more`, which begins with 1.
+`checksum.xxh64_start(seed)`, `xxh64_add(x, s, from, to)` and `xxh64_end(x)` do it for xxHash, with a value that is owned.
+
+```vow
+import "std/checksum.vow";
+
+// prints: 3421780262 3808858755 152961502 true
+proc main() {
+  let s = "123456789";
+  let parts = checksum.crc32_more(checksum.crc32_more(0, s, 0, 4), s, 4, 9);
+  print_line($"{checksum.crc32(s)} {checksum.crc32c(s)} {checksum.adler32(s)} {parts == checksum.crc32(s)}");
+  Str.drop(s);
+}
+```
+
+### `std/blake3.vow`
+
+BLAKE3, a cryptographic hash.
+
+| Function | What it does |
+|---|---|
+| `blake3.hash(s)` | 32 bytes. |
+| `blake3.keyed(key, s)` | The same with a key of 32 bytes, which the types ask for. Compare two of them with `ct.same_text`. |
+| `blake3.derive(context, secret, n)` | A key of `n` bytes from a secret, for the purpose that `context` names. |
+| `blake3.start()`, `blake3.start_keyed(key)` | A hasher for text that comes in pieces. |
+| `blake3.add(h, s)`, `blake3.add_range(h, s, from, to)`, `blake3.finish(h, n)`, `blake3.drop(h)` | Adds, and gives the hash with `n` bytes. |
+
+```vow
+import "std/blake3.vow";
+import "std/encoding.vow";
+
+// prints: 6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85
+// prints: 6437b3ac38465133ffb63b75273a8db548c558465d79db03
+proc main() {
+  let h = blake3.hash("abc");
+  print_line(encoding.hex(h));
+  Str.drop(h);
+  let h = blake3.finish(blake3.add(blake3.add(blake3.start(), "a"), "bc"), 24);
+  print_line(encoding.hex(h));
+  Str.drop(h);
+}
+```
+
+### `std/lz4.vow` and `std/snappy.vow`
+
+Two formats that pack little and are unpacked fast.
+
+| Function | What it does |
+|---|---|
+| `lz4.compress(s)` | A frame as the program `lz4` writes them, with a checksum. |
+| `lz4.decompress(s, most)` | The text of all frames in `s`: `ok(text)`, `too_long` above `most` bytes, or `bad(why)`. |
+| `lz4.packing()`, `lz4.unpacking()` | Streams, with `lz4.feed`, `end`, `next` and `free`. |
+| `lz4.pack_file(from, to)`, `lz4.unpack_file(from, to)` | A stream between two open files. |
+| `lz4.pack_block(s)`, `lz4.unpack_block(s, most)` | A bare block, which other formats have inside and which does not say how long it or its text is. |
+
+`std/snappy.vow` has the same functions: `snappy.compress` and the streams are for the framed format (`.sz`), `snappy.pack_block` for the bare one,
+which Parquet and many databases use. Frames that need a dictionary and those of `lz4 -l` are refused.
+
+```vow
+import "std/lz4.vow";
+import "std/snappy.vow";
+
+fn shown(ghost most: i64, r: stream.Unpacked(most)) -> Str {
+  match r { ok(s) => s, too_long => "too long", bad(why) => why }
+}
+
+// prints: ten times ten times ten times ten times.
+// prints: too long
+// prints: a copy from before the beginning
+proc main() {
+  let s = "ten times ten times ten times ten times.";
+  let packed = lz4.compress(s);
+  print_line(shown(lz4.decompress(packed, 100)));
+  print_line(shown(lz4.decompress(packed, 20)));
+  print_line(shown(snappy.unpack_block("\x05\x00a\x0e\x02\x00", 100)));
+  Str.drop(packed);
+  Str.drop(s);
+}
+```
+
+### `std/zstd.vow`
+
+Zstandard, which packs better than gzip and is unpacked faster.
+
+| Function | What it does |
+|---|---|
+| `zstd.compress(s, level)` | A frame with a checksum. `level` is `zstd.Level.fast`, about what `zstd -1` does, or `usual`, about `zstd -3`. |
+| `zstd.decompress(s, most)` | The text of all frames in `s`: `ok(text)`, `too_long` above `most` bytes, or `bad(why)`. |
+| `zstd.packing(level)`, `zstd.unpacking()` | Streams, with `zstd.feed`, `end`, `next` and `free`. |
+| `zstd.unpacking_within(window)` | A stream that refuses frames whose copies reach back more than `window` bytes, which is the memory it may take. `unpacking` allows 128 MB. |
+| `zstd.pack_file(level, from, to)`, `zstd.unpack_file(from, to)` | A stream between two open files. |
+
+Frames of every level of the program `zstd` are read. Those that need a dictionary are refused. There are no levels for packing that are slower than `usual`.
+
+```vow
+import "std/zstd.vow";
+
+fn shown(ghost most: i64, r: stream.Unpacked(most)) -> Str {
+  match r { ok(s) => s, too_long => "too long", bad(why) => why }
+}
+
+// prints: ten times ten times ten times ten times.
+// prints: too long
+// prints: the data ends too early
+proc main() {
+  let packed = zstd.compress("ten times ten times ten times ten times.", zstd.Level.usual);
+  print_line(shown(zstd.decompress(packed, 100)));
+  print_line(shown(zstd.decompress(packed, 20)));
+  let cut = text.slice(packed, 0, 20);
+  print_line(shown(zstd.decompress(cut, 100)));
+  Str.drop(cut);
+  Str.drop(packed);
+}
+```
+
+### `std/brotli.vow`
+
+Unpacks brotli data, which web servers send (`content-encoding: br`). It does not pack.
+
+| Function | What it does |
+|---|---|
+| `brotli.decompress(s, most)` | The text: `ok(text)`, `too_long` above `most` bytes, or `bad(why)`. |
+| `brotli.unpacking()` | A stream, with `brotli.feed`, `end`, `next` and `free`. It needs up to 25 MB when the data is long and copies reach back the 16 MB that the format allows. |
+| `brotli.unpack_file(from, to)` | A stream between two open files. |
+
+Data for windows of more than 16 MB (`brotli --large_window`) is refused. The words that brotli knows beforehand add 125 kB to a program. They come from
+the brotli library and are under the MIT licence: who passes the program on has to add the text of [`std/LICENSE-brotli`](../std/LICENSE-brotli).
+
+```vow
+import "std/brotli.vow";
+
+fn shown(ghost most: i64, r: stream.Unpacked(most)) -> Str {
+  match r { ok(s) => s, too_long => "too long", bad(why) => why }
+}
+
+// prints: hello
+// prints: too long
+// prints: the data ends too early
+proc main() {
+  print_line(shown(brotli.decompress("\x03\x02\x80hello\x03", 100)));
+  print_line(shown(brotli.decompress("\x03\x02\x80hello\x03", 4)));
+  print_line(shown(brotli.decompress("\x03\x02\x80hell", 100)));
+}
+```
+
+### `std/xz.vow`
+
+Unpacks xz files, which are smaller than those of the other formats here and slower to unpack. It does not pack.
+
+| Function | What it does |
+|---|---|
+| `xz.decompress(s, most)` | The text of all streams in `s`: `ok(text)`, `too_long` above `most` bytes, or `bad(why)`. |
+| `xz.unpacking()` | A stream, with `xz.feed`, `end`, `next` and `free`. It refuses files whose copies reach back more than 128 MB; `xz -9` makes files that need 64 MB. |
+| `xz.unpacking_within(window)` | The same with another limit, which is about the memory it may take. |
+| `xz.unpack_file(from, to)` | A stream between two open files. |
+
+The checksums and the list of the blocks at the end have to be right. Files with SHA-256 as their check (`xz --check=sha256`), or with a filter
+in front of LZMA2 (`--delta`, `--x86` ..), are refused.
+
+```vow
+import "std/xz.vow";
+
+fn shown(ghost most: i64, r: stream.Unpacked(most)) -> Str {
+  match r { ok(s) => s, too_long => "too long", bad(why) => why }
+}
+
+// prints: hello
+// prints: too long
+// prints: the data ends too early
+proc main() {
+  let packed = "\xfd7zXZ\x00\x00\x01i\"\xde6\x02\x00!\x01\x00\x00\x00\x007'\x97\xd6\x01\x00\x04hello\x00\x00\x00\x00\x86\xa6\x106\x00\x01\x19\x05\xbc\xe8\xec\xcb\x90B\x99\x0d\x01\x00\x00\x00\x00\x01YZ";
+  print_line(shown(xz.decompress(packed, 100)));
+  print_line(shown(xz.decompress(packed, 4)));
+  let cut = text.slice(packed, 0, 30);
+  print_line(shown(xz.decompress(cut, 100)));
+  Str.drop(cut);
+  Str.drop(packed);
+}
+```
+
+### Archives: `std/archive.vow`, `std/tar.vow`, `std/zip.vow`
+
+The name of an entry is a text that somebody else wrote, such as `../../.ssh/authorized_keys`. Whatever writes, on the disk or into an archive, takes an
+`archive.Name` instead, whose type has the proof that the path stays in the directory it is joined to. So no name in an archive leads out, also not through a link that
+was in the directory before. Another process that may write to the directory at the same time can lead out of it: files are opened by their whole path, and it can
+put a link in the place of a directory after that was looked at.
+
+| Function | What it does |
+|---|---|
+| `archive.name(s)` | `some(name)` with the path in its shortest form, or `none` if it leads out, is absolute or empty, or has a byte 0. |
+| `archive.create(root, name, mode)` | Begins a file under `root` and makes the directories above it: `ok(d)`, whose `d.h` is open for writing, or `error(code)`. A link in the place of a directory is an error, and so is the name `.`. |
+| `archive.keep(d)`, `archive.discard(d)` | The file is complete and replaces what has its name, in one step; or it is removed. Until then it is called `.vow-0.part`, and what was there stays. |
+| `archive.draft(path, mode)` | The same for any path. |
+| `archive.make_dir(root, name)` | Makes a directory under `root` and those above it. |
+| `archive.free(e)`, `archive.free_name(n)` | |
+
+An `archive.Entry` has the fields `name` (a `Str`, as it stands in the archive), `kind` (`file`, `directory`, `link`, `hard_link`, `other`), `size`, `mode`, `modified`
+(seconds since 1970) and `target`. The library cannot make links or set times on the disk.
+
+**tar**, read and written a piece at a time:
+
+| Function | What it does |
+|---|---|
+| `tar.reader()`, `tar.feed(r, s)`, `tar.end(r)`, `tar.free(r)` | As for the streams above. |
+| `tar.next(r)` | `entry(r, e)`, then `data(r, piece)` for its bytes and `finished(r)`; `wants(r)`, `done` or `bad(why)`. |
+| `tar.writer()` | A `tar.Writer(0)`. The number is how many bytes the last file still lacks. |
+| `tar.file(w, name, size, mode, modified)` | A `tar.Writer(size)`. |
+| `tar.data(w, s, n)` | The first `n` bytes of `s`. More than the file lacks are not accepted. |
+| `tar.directory(w, name, mode, modified)`, `tar.link(w, name, target, modified)`, `tar.finish(w)` | Like `file` they need a writer that lacks nothing. `finish` gives the last bytes. |
+| `tar.take(w)` | What was made so far, as `taken(w, piece)`. |
+
+ustar, pax and the headers of GNU for long names are read. Files with holes in GNU's format are refused.
+
+```vow
+import "std/tar.vow";
+
+fn small(ref name: archive.Name) -> Str {
+  let w = tar.file(tar.writer(), name, 5, 420, 0);
+  // Without the next line `tar.finish` does not check: 5 bytes are missing.
+  let w = tar.data(w, "hello", 5);
+  tar.finish(w)
+}
+
+// prints: ../a leads out
+// prints: notes/a: 5 bytes
+// prints: hello
+proc main() {
+  let bad = archive.name("../a");
+  if !option.has(bad) { print_line("../a leads out") }
+  option.free(bad, archive.free_name);
+  let some(name) = archive.name("notes//b/../a") else { none => Unit.unit };
+  let s = small(name);
+  archive.free_name(name);
+  loop (r: tar.Reader = tar.end(tar.feed(tar.reader(), s))) -> Unit {
+    match tar.next(r) {
+      entry(r, e) => {
+        print_line($"{e.name}: {e.size} bytes");
+        archive.free(e);
+        continue(r)
+      },
+      data(r, piece) => {
+        std.print_line(piece);
+        continue(r)
+      },
+      finished(r) => continue(r),
+      wants(r) => break(tar.free(r)),
+      done => break(Unit.unit),
+      bad(why) => break(std.print_line(why)),
+    }
+  }
+}
+```
+
+**zip**, read from an open file or a text, because its directory stands at the end; written a piece at a time:
+
+| Function | What it does |
+|---|---|
+| `zip.open(h)`, `zip.open_text(s)`, `zip.close(a)` | `ok(a)`, `bad(why)` or `error(code)`. `a.entries[i].e` is an `archive.Entry`. |
+| `zip.find(a, name)` | `some(i)` with the number of the entry, or `none`. |
+| `zip.read(a, i, most)` | All its bytes: `ok(s)`, `too_long`, `bad(why)` or `error(code)`. |
+| `zip.each(a, i, s, take)` | Gives them to a proc one piece after the other, with a state, as `stream.each` does. |
+| `zip.writer()`, `zip.add(w, name, s, level, mode, modified)` | A file whose text is at hand. `level` is a `gzip.Level`. |
+| `zip.directory(w, name, mode, modified)`, `zip.link(w, name, target, modified)` | A name may have 65535 bytes, that of a directory 65534. The types ask for that. |
+| `zip.begin_file(w, name, level, mode, modified)`, `zip.data(f, s)`, `zip.end_file(f)` | A file whose bytes come in pieces. `end_file` gives the writer back. |
+| `zip.take(w)`, `zip.take_file(f)`, `zip.finish(w)` | What was made so far, and the last bytes. |
+
+Entries are stored or packed with deflate, and may have more than 4 GB. Encrypted entries, other methods, and archives in which entries lie on top of each other are
+refused. More bytes than the directory says never come out of an entry.
+
+```vow
+import "std/zip.vow";
+
+// prints: a.txt: so it goes, so it goes
+proc main() {
+  let some(name) = archive.name("a.txt") else { none => Unit.unit };
+  let w = zip.writer();
+  let w = if Str.len(name.s) <= 65535 { zip.add(w, name, "so it goes, so it goes", gzip.Level.usual, 420, 0) } else { w };
+  archive.free_name(name);
+  let ok(a) = zip.open_text(zip.finish(w)) else { bad(why) => std.print_line(why), error(code) => print_line(code) };
+  if 0 < vec.len(a.entries) {
+    match zip.read(a, 0, 1000) {
+      ok(s) => {
+        print_line($"{a.entries[0].e.name}: {s}");
+        Str.drop(s)
+      },
+      too_long => print_line("too long"),
+      bad(why) => std.print_line(why),
+      error(code) => print_line(code),
+    }
+  }
+  zip.close(a);
+}
+```
+
+[`examples/tools/varc`](../examples/tools/varc/varc.vow) packs and unpacks directories in both formats. It calls `archive.keep` when the last byte of a file came. For a
+zip file its checksum was right then (`zip.each` compares it). A tar file has none for the contents of files, and the one of the gzip, xz, zstd or lz4 data around it
+is known only after many files or all of them, or is not there at all: `.tar.zst` and `.tar.lz4` can be without. So a file from a damaged tar file can replace an old one before the error comes.
+
+### Pictures: `std/image.vow`, `std/png.vow`, `std/jpeg.vow`, `std/gif.vow`
+
+An `image.Image` has the fields `width`, `height` and `pixels`: red, green, blue and alpha of eight bits each, row by row from the top. A colour is a number
+`0xRRGGBBAA`; `image.rgb(r, g, b)` and `image.rgba(r, g, b, a)` make one, `image.red(c)` to `image.alpha(c)` take it apart. Sides go up to 1048576, which the
+functions ask for as a proof: literals have it, other numbers need an `if`.
+
+| Function | What it does |
+|---|---|
+| `image.new(w, h, c)`, `image.draw(w, h, f)` | A picture of one colour, or with the colour `f(x, y)` at each place. |
+| `image.of_bytes(w, h, s)`, `image.bytes(p)` | From and to a text of four bytes a pixel. `none` if the length does not fit. |
+| `image.get(p, x, y)`, `image.set(p, x, y, c)`, `image.map(p, f)` | A pixel (0 outside of the picture), and `f` of every pixel. |
+| `image.crop(p, x, y, w, h)` | A part, transparent where it reaches over the edge. |
+| `image.turn_right(p)`, `turn_left`, `turn_over`, `mirror`, `upside_down` | Turned and mirrored copies. |
+| `image.resize(p, w, h, filter)` | Another size, with `box`, `triangle`, `cubic` or `lanczos`. What is transparent does not colour its neighbours. |
+| `image.resize_light(p, w, h, filter)` | The same with the mean of the light and not of the stored values. |
+| `image.blend(p, over, x, y, opacity)` | `over` laid upon `p`. `opacity` goes from 0 to 255. |
+| `image.grey(p)`, `image.is_opaque(p)`, `image.equal(p, q)`, `image.free(p)` | |
+| `image.linear(c)`, `image.hsl(c)`, `image.ycc(c)`, `image.oklab(c)` | A colour in other spaces, as three `f64`; `image.of_linear(x, alpha)` and so on go back. |
+
+| Function | What it does |
+|---|---|
+| `png.read(s, most)` | `ok(p)`, `too_large` if it has more than `most` pixels, or `bad(why)`. All colour types and depths, interlaced or not. |
+| `png.size(s)` | Width and height from the first 33 bytes of a file. |
+| `png.write(p, level)` | A file, with a `gzip.Level`: with a palette for up to 256 colours, else in grey or colour, with alpha if there is any. |
+| `jpeg.read(s, most)`, `jpeg.size(s)` | The same for JPEG, baseline and progressive, with 1, 3 or 4 components. |
+| `jpeg.write(p, quality, half)` | A baseline file; `quality` from 1 to 100, and `half` for colours at half the width and height. Sides up to 65535. |
+| `gif.read(s, most)`, `gif.size(s)` | The first picture of a GIF file. |
+| `gif.open(s, most)`, `gif.next(s, m)`, `gif.free(m)` | An animation. `next` gives `frame(m)`: `m.canvas` is to be shown for `m.wait` milliseconds; `m.loops` says how often all of it, 0 for ever. |
+
+Samples of 16 bits become the nearest of 8. Gamma, colour profiles, animation and texts in a file are passed over. A file of a few bytes can claim to be a
+picture of any size: `most` is compared with the claim, and memory is only taken once all rows are there, or for JPEG once the file is long enough for its blocks.
+A GIF file may lay a small picture on a large canvas, so `gif.open` takes four bytes for each pixel of the canvas at once: `most` is the only limit there.
+
+A JPEG file that is cut or damaged is an error, where other programs show half a picture. Arithmetic coding, 12 bits and lossless JPEG are not read, and how the
+camera was held (Exif) is not looked at. JPEG has no alpha: `jpeg.write` lays a picture with some upon white.
+GIF files are not written, and WebP is neither read nor written.
+
+```vow
+import "std/gif.vow";
+
+// prints: at 0,0: 255 0 0, for 50 ms
+// prints: at 0,0: 0 255 0, for 70 ms
+// prints: the end, 0
+proc main() {
+  // Two pictures of one pixel, for ever.
+  let s = "GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\xff\0!\xff\x0bNETSCAPE2.0\x03\x01\0\0\0!\xf9\x04\0\x05\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0!\xf9\x04\0\x07\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02L\x01\0;";
+  match gif.open(s, 1000000) {
+    ok(m) => loop (m: gif.Movie = m) -> Unit {
+      match gif.next(s, m) {
+        frame(m) => {
+          let c = image.get(m.canvas, 0, 0);
+          print_line($"at 0,0: {image.red(c)} {image.green(c)} {image.blue(c)}, for {m.wait} ms");
+          continue(m)
+        },
+        done(m) => {
+          print_line($"the end, {m.loops}");
+          gif.free(m);
+          break(Unit.unit)
+        },
+        too_large => break(print_line("too large")),
+        bad(why) => {
+          print_line(why);
+          Str.drop(why);
+          break(Unit.unit)
+        },
+      }
+    },
+    too_large => print_line("too large"),
+    bad(why) => {
+      print_line(why);
+      Str.drop(why)
+    },
+  };
+  Str.drop(s);
+}
+```
+
+```vow
+import "std/png.vow";
+
+// prints: 400 x 200 pixels as PNG: less than 4000 bytes: true
+// prints: 200 x 100, one of them: 0 128 122
+proc main() {
+  let p = image.draw(400, 200, fn(x: i64, y: i64) => image.rgb(0, 128, i64.rem(x, 247)));
+  let s = png.write(p, gzip.Level.usual);
+  print_line($"{image.width(p)} x {image.height(p)} pixels as PNG: less than 4000 bytes: {Str.len(s) < 4000}");
+  image.free(p);
+  match png.read(s, 1000000) {
+    ok(p) => {
+      let q = image.resize(p, 200, 100, image.Filter.lanczos);
+      let c = image.get(q, 61, 50);
+      print_line($"{q.width} x {q.height}, one of them: {image.red(c)} {image.green(c)} {image.blue(c)}");
+      image.free(p);
+      image.free(q);
+    },
+    too_large => print_line("too large"),
+    bad(why) => std.print_line(why),
+  }
+  Str.drop(s);
+}
+```
+
+```vow
+import "std/jpeg.vow";
+
+// prints: 320 x 200, less than 4000 bytes: true
+// prints: no more than 100 pixels: too large
+proc main() {
+  let p = image.draw(320, 200, fn(x: i64, y: i64) => image.rgb(i64.div(x, 2), y, 90));
+  if p.width <= 65535 && p.height <= 65535 {
+    let s = jpeg.write(p, 85, true);
+    match jpeg.size(s) {
+      some(z) => print_line($"{z.width} x {z.height}, less than 4000 bytes: {Str.len(s) < 4000}"),
+      none => print_line("no JPEG"),
+    }
+    match jpeg.read(s, 100) {
+      ok(q) => image.free(q),
+      too_large => print_line("no more than 100 pixels: too large"),
+      bad(why) => std.print_line(why),
+    }
+    Str.drop(s);
+  }
+  image.free(p);
+}
+```

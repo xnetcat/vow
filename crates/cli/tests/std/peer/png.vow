@@ -1,0 +1,74 @@
+import "cases.vow";
+import "std/encoding.vow";
+import "std/gzip.vow";
+import "std/image.vow";
+import "std/option.vow";
+import "std/png.vow";
+import "std/text.vow";
+
+proc number(ref l: text.List, i: i64) -> i64 {
+  let s = text.nth(l, i, "0");
+  let n = match text.parse_i64(s) {
+    none => 0,
+    some(n) => n,
+  };
+  Str.drop(s);
+  n
+}
+
+fn hex(s: Str) -> Str {
+  let h = encoding.hex(s);
+  let _ = Str.drop(s);
+  h
+}
+
+// `r`: the picture in the file `a`, if it has `b` pixels or fewer. `w`: the picture with the bytes `a`, the width, the height and
+// the level in `b`, as a file.
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let l = text.split(b, " ");
+  Str.drop(b);
+  let w = number(l, 0);
+  let h = number(l, 1);
+  let level = number(l, 2);
+  text.drop_list(l);
+  if text.byte_at(op, 0) == 'r' {
+    let r = png.read(a, w);
+    let size = match png.size(a) {
+      some(s) => $"{s.width} {s.height}",
+      none => "none",
+    };
+    Str.drop(a);
+    match r {
+      ok(p) => {
+        let x = hex(image.bytes(p));
+        image.free(p);
+        let r = $"{size} {x}";
+        Str.drop(size);
+        Str.drop(x);
+        r
+      },
+      too_large => {
+        Str.drop(size);
+        "large"
+      },
+      bad(why) => {
+        Str.drop(size);
+        why
+      },
+    }
+  } else {
+    let some(p) = image.of_bytes(w, h, a) else { none => "no picture" };
+    let s = png.write(
+      p,
+      if level == 1 {
+        gzip.Level.fast
+      } else {
+        if level == 6 { gzip.Level.usual } else { gzip.Level.best }
+      },
+    );
+    image.free(p);
+    hex(s)
+  }
+}
+
+proc main() -> i64 { cases.run(answer) }

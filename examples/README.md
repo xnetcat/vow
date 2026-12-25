@@ -62,6 +62,7 @@ call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names,
 | `library/` | a library with callers in C, Rust, Python and Swift (`vow build --emit`, [`docs/FFI.md`](../docs/FFI.md#calling-vow-from-c)) |
 | `cocoa/` | a window of macOS with a button that calls a proc, through the messages of Objective-C |
 | `times.vow` | arguments declared and read with `std/args.vow`: a flag, options with text and with a number, `--help`, and what is said when they are wrong |
+| `todo.vow` | a list in a file, with a type as its command line (`std/cli.vow`): commands with options and arguments, choices, a condition, a variable of the environment, help and completions |
 | `hosts/` | the price of an order as an export that takes and gives JSON, called by a server in Node and by a Cloudflare Worker |
 | `links.vow` | regular expressions with `std/regex.vow`: the links and the headings of a Markdown text, and the text as HTML |
 | `pages.vow` | a small site from Markdown files with `std/md.vow`: links between the files, a table of contents, headings that link to themselves |
@@ -75,7 +76,7 @@ call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names,
 
 The programs that read files or the network have no `.expected` file: `crates/cli/tests/io.rs`,
 `net.rs`, `http.rs`, `tls.rs` and `ui.rs` compare them with the tools of the system and talk to them. Nor has
-`times.vow`, which `stdlib.rs` runs with arguments, or
+`times.vow` and `todo.vow`, which `stdlib.rs` runs with arguments, or
 `workers.vow`, which needs workers in WebAssembly: `crates/cli/tests/parallel.rs` runs it, there and natively.
 
 ```sh
@@ -89,7 +90,8 @@ vow run examples/webapp/main.vow -- out/crew out/jobs.json 8081    # then open h
 (cd examples/workspace && vow test)     # the tests of the application's package
 ```
 
-[`tools/`](tools/README.md) has two larger programs that are compared with the ones they are like: `vgrep`, a `grep` like ripgrep, and `vjq`, a `jq`.
+[`tools/`](tools/README.md) has larger programs. Two are compared with the ones they are like: `vgrep`, a `grep` like ripgrep, and `vjq`, a `jq`; `varc` packs and
+unpacks directories as tar and zip files.
 
 [`ui/`](ui/) has interfaces made of the controls in `std/ui/` ([`docs/UI.md`](../docs/UI.md)): `gallery.vow` with all of them, `board.vow` with cards that are dragged or
 moved by keys, `mail.vow` with 100,000 messages, and `settings.vow`, a form that is saved only when it is right. Their tests need no browser:
