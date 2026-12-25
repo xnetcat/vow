@@ -1,0 +1,361 @@
+{
+ "part": "tools",
+ "date": "2026-12-25",
+ "provisional": true,
+ "machine": {
+  "cpu": "AMD EPYC Processor (with IBPB)",
+  "logical_cpus": 12,
+  "kernel": "6.8.0-147-generic",
+  "load_average": [
+   32.138671875,
+   35.81787109375,
+   25.61865234375
+  ]
+ },
+ "versions": {
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "node": "v22.24.0",
+  "python3": "Python 3.12.3",
+  "perf": "perf version 6.8.12",
+  "blood": "blood 0.0.23 (#304e45c1, store vintage #ce5d0f30)",
+  "vow": {
+   "path": "target/release/vow",
+   "sha256": "19cf3412dcd7a103fdad30d5e5a9d2896073b62f0fedbcf3d838279f3fa38056",
+   "commit": "171c26e595"
+  },
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "rg": "ripgrep 14.1.0",
+  "jq": "jq-1.7",
+  "fd": "fdfind 9.0.0"
+ },
+ "runs": 3,
+ "tree": "linux-headers-6.8.0-155-generic",
+ "missing": {},
+ "results": [
+  {
+   "kind": "grep",
+   "what": "kmalloc",
+   "by": {
+    "vgrep": {
+     "cycles": 55483946.0,
+     "instructions": 60243115.0,
+     "user_s": 0.017461,
+     "rss_kb": 10752,
+     "same_output": true
+    },
+    "bgrep": {
+     "cycles": 32815941.0,
+     "instructions": 29015769.0,
+     "user_s": 0.013273,
+     "rss_kb": 9600,
+     "same_output": true
+    },
+    "ripgrep": {
+     "cycles": 111963586.0,
+     "instructions": 151712777.0,
+     "user_s": 0.031881,
+     "rss_kb": 8192,
+     "same_output": true
+    }
+   }
+  },
+  {
+   "kind": "grep",
+   "what": "zzzzqqqq",
+   "by": {
+    "vgrep": {
+     "cycles": 65756074.0,
+     "instructions": 59715403.0,
+     "user_s": 0.017046000000000002,
+     "rss_kb": 11920,
+     "same_output": true
+    },
+    "bgrep": {
+     "cycles": 38526521.0,
+     "instructions": 28752642.0,
+     "user_s": 0.013634,
+     "rss_kb": 9600,
+     "same_output": true
+    },
+    "ripgrep": {
+     "cycles": 119295881.0,
+     "instructions": 151670441.0,
+     "user_s": 0.036595,
+     "rss_kb": 8192,
+     "same_output": true
+    }
+   }
+  },
+  {
+   "kind": "grep",
+   "what": "-c return",
+   "by": {
+    "vgrep": {
+     "cycles": 64823354.0,
+     "instructions": 62739753.0,
+     "user_s": 0.017693,
+     "rss_kb": 10100,
+     "same_output": true
+    },
+    "bgrep": {
+     "cycles": 52363754.0,
+     "instructions": 38831244.0,
+     "user_s": 0.017519,
+     "rss_kb": 9472,
+     "same_output": true
+    },
+    "ripgrep": {
+     "cycles": 127497631.0,
+     "instructions": 152281064.0,
+     "user_s": 0.038467,
+     "rss_kb": 8192,
+     "same_output": true
+    }
+   }
+  },
+  {
+   "kind": "grep",
+   "what": "(?i)spinlock",
+   "by": {
+    "vgrep": {
+     "cycles": 77794223.0,
+     "instructions": 61379599.0,
+     "user_s": 0.021246,
+     "rss_kb": 11944,
+     "same_output": true
+    },
+    "bgrep": {
+     "cycles": 43553207.0,
+     "instructions": 30305467.0,
+     "user_s": 0.008444,
+     "rss_kb": 9472,
+     "same_output": true
+    },
+    "ripgrep": {
+     "cycles": 124565844.0,
+     "instructions": 158207631.0,
+     "user_s": 0.036155,
+     "rss_kb": 8376,
+     "same_output": true
+    }
+   }
+  },
+  {
+   "kind": "grep",
+   "what": "[a-z]+_lock\\(",
+   "by": {
+    "vgrep": {
+     "cycles": 73078961.0,
+     "instructions": 70673365.0,
+     "user_s": 0.020412,
+     "rss_kb": 7172,
+     "same_output": true
+    },
+    "bgrep": {
+     "cycles": 43632355.0,
+     "instructions": 29656122.0,
+     "user_s": 0.014592,
+     "rss_kb": 9856,
+     "same_output": true
+    },
+    "ripgrep": {
+     "cycles": 116687202.0,
+     "instructions": 152203294.0,
+     "user_s": 0.029938000000000003,
+     "rss_kb": 8192,
+     "same_output": true
+    }
+   }
+  },
+  {
+   "kind": "grep",
+   "what": "EXPORT_SYMBOL|MODULE_LICENSE|late_initcall",
+   "by": {
+    "vgrep": {
+     "cycles": 134578286.0,
+     "instructions": 238675277.0,
+     "user_s": 0.031803000000000005,
+     "rss_kb": 14688,
+     "same_output": true
+    },
+    "bgrep": {
+     "cycles": 51925756.0,
+     "instructions": 52758613.0,
+     "user_s": 0.009405,
+     "rss_kb": 11264,
+     "same_output": true
+    },
+    "ripgrep": {
+     "cycles": 120228040.0,
+     "instructions": 195938579.0,
+     "user_s": 0.032031000000000004,
+     "rss_kb": 8320,
+     "same_output": true
+    }
+   }
+  },
+  {
+   "kind": "grep",
+   "what": "0x[0-9a-f]{8}\\b",
+   "by": {
+    "vgrep": {
+     "cycles": 125675804.0,
+     "instructions": 175433726.0,
+     "user_s": 0.025469000000000002,
+     "rss_kb": 18900,
+     "same_output": true
+    },
+    "bgrep": {
+     "cycles": 54606170.0,
+     "instructions": 71995757.0,
+     "user_s": 0.011394000000000001,
+     "rss_kb": 12160,
+     "same_output": true
+    },
+    "ripgrep": {
+     "cycles": 137997453.0,
+     "instructions": 209125365.0,
+     "user_s": 0.039825,
+     "rss_kb": 8192,
+     "same_output": true
+    }
+   }
+  },
+  {
+   "kind": "jq",
+   "what": "lines: -c .",
+   "by": {
+    "vjq": {
+     "cycles": 436212119.0,
+     "instructions": 1290737767.0,
+     "user_s": 0.10630600000000001,
+     "rss_kb": 71748,
+     "same_output": true
+    },
+    "bjq": {
+     "cycles": 158055442.0,
+     "instructions": 409739348.0,
+     "user_s": 0.035551,
+     "rss_kb": 4480,
+     "same_output": true
+    },
+    "jq": {
+     "cycles": 3552735859.0,
+     "instructions": 10352396419.0,
+     "user_s": 0.9437150000000001,
+     "rss_kb": 3328,
+     "same_output": true
+    }
+   }
+  },
+  {
+   "kind": "jq",
+   "what": "lines: -r .actor.login",
+   "by": {
+    "vjq": {
+     "cycles": 222289613.0,
+     "instructions": 850319522.0,
+     "user_s": 0.062958,
+     "rss_kb": 31484,
+     "same_output": true
+    },
+    "bjq": {
+     "cycles": 114574671.0,
+     "instructions": 291580610.0,
+     "user_s": 0.030065,
+     "rss_kb": 4736,
+     "same_output": true
+    },
+    "jq": {
+     "cycles": 1450367043.0,
+     "instructions": 4716057131.0,
+     "user_s": 0.363559,
+     "rss_kb": 3328,
+     "same_output": true
+    }
+   }
+  },
+  {
+   "kind": "jq",
+   "what": "lines: -c select(.score > 50) | {id, title}",
+   "by": {
+    "vjq": {
+     "cycles": 337601706.0,
+     "instructions": 939410918.0,
+     "user_s": 0.094101,
+     "rss_kb": 32376,
+     "same_output": true
+    },
+    "bjq": {
+     "cycles": 146009207.0,
+     "instructions": 338067461.0,
+     "user_s": 0.041704000000000005,
+     "rss_kb": 4736,
+     "same_output": true
+    },
+    "jq": {
+     "cycles": 1739001589.0,
+     "instructions": 5096046256.0,
+     "user_s": 0.47323200000000004,
+     "rss_kb": 3328,
+     "same_output": true
+    }
+   }
+  },
+  {
+   "kind": "jq",
+   "what": "list: map(select(.public)) | length",
+   "by": {
+    "vjq": {
+     "cycles": 380658750.0,
+     "instructions": 1200493577.0,
+     "user_s": 0.100913,
+     "rss_kb": 55692,
+     "same_output": true
+    },
+    "bjq": {
+     "cycles": 96345503.0,
+     "instructions": 215811541.0,
+     "user_s": 0.027093000000000002,
+     "rss_kb": 33664,
+     "same_output": true
+    },
+    "jq": {
+     "cycles": 2736021492.0,
+     "instructions": 4917324671.0,
+     "user_s": 0.7141780000000001,
+     "rss_kb": 171440,
+     "same_output": true
+    }
+   }
+  },
+  {
+   "kind": "jq",
+   "what": "list: -c group_by(.type) | map({type: .[0].type, stars: map(.stats.stars) | add})",
+   "by": {
+    "vjq": {
+     "cycles": 769280031.0,
+     "instructions": 1412345854.0,
+     "user_s": 0.202716,
+     "rss_kb": 75852,
+     "same_output": true
+    },
+    "bjq": {
+     "cycles": 1958546260.0,
+     "instructions": 1438768116.0,
+     "user_s": 0.5150210000000001,
+     "rss_kb": 186624,
+     "same_output": true
+    },
+    "jq": {
+     "cycles": 4084766717.0,
+     "instructions": 5860769007.0,
+     "user_s": 1.0818180000000002,
+     "rss_kb": 175412,
+     "same_output": true
+    }
+   }
+  }
+ ]
+}

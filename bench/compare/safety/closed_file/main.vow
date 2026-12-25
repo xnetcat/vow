@@ -1,0 +1,12 @@
+import "std/fs.vow";
+
+proc main() {
+  match fs.create("/dev/null") {
+    ok(f) => {
+      let _ = io.close(f);
+      let _ = io.write_all(f, "late\n");
+      std.print_line("written")
+    },
+    error(_) => std.print_line("no file"),
+  }
+}

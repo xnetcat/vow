@@ -1,0 +1,41 @@
+// Reads the JSON file named in the first argument (a list of records) into a value, five times, and adds up `id` of each record.
+import "std/env.vow";
+import "std/fs.vow";
+import "std/json.vow";
+
+proc round(ref s: Str) -> i64 {
+  match json.parse(s) {
+    ok(v) => {
+      let ids = json.as_items(v, fn(ref r) => json.int(r, "id", 0));
+      json.free(v);
+      let sum = loop (i: i64 = 0, sum: i64 = 0) -> i64 {
+        if 0 <= i && i < vec.len(ids) { continue(i + 1, sum + ids[i]) } else { break(sum) }
+      };
+      vec.drop(ids);
+      sum
+    },
+    error(e) => {
+      std.print_line(json.message(s, e));
+      0
+    },
+  }
+}
+
+proc main() -> i64 {
+  let ok(names) = env.args() else { error(code) => code };
+  let path = text.nth(names, 0, "");
+  text.drop_list(names);
+  let ok(s) = fs.read(path) else {
+    error(code) => {
+      Str.drop(path);
+      code
+    },
+  };
+  Str.drop(path);
+  let sum = loop (i: i64 = 0, sum: i64 = 0) -> i64 {
+    if i < 5 { continue(i + 1, sum + round(s)) } else { break(sum) }
+  };
+  io.print_i64(sum);
+  Str.drop(s);
+  0
+}

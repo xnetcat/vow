@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 
 BENCH = os.path.dirname(os.path.abspath(__file__))
@@ -93,7 +94,7 @@ FLAGS = {
     "c-wasm": "clang -O2 --target=wasm32 -mbulk-memory, wasm/libc.c; node run_wasm.mjs",
     "vow-tuned": f"vow build --target {NATIVE} --no-cache, NAME.tuned.vow (NAME.vow where there is none)",
     "vow-simd": f"vow build --target {NATIVE} --no-cache, NAME.simd.vow (NAME.vow where there is none)",
-    "blood": "blood build (overflow checked, for x86-64-v3 on x86-64, as is its default), BLOOD_OBJ_CACHE=0",
+    "blood": "blood build (overflow checked, for x86-64-v3 on x86-64, as is its default), its cache empty",
     "c-O3-native": "clang -O3 -march=native",
     "vow-tuned-wasm": "vow build --target wasm --no-cache, NAME.tuned.vow (NAME.vow where there is none); node run_wasm.mjs",
     "c-wasm-simd": "clang -O3 --target=wasm32 -mbulk-memory -msimd128, wasm/libc.c; node run_wasm.mjs",
@@ -119,8 +120,7 @@ NEEDS = {
 }
 
 RUN_TIMEOUT = 900
-# BLOOD_OBJ_CACHE: Blood is timed without what an earlier build left behind.
-ENV = dict(os.environ, BLOOD_OBJ_CACHE="0", DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1",
+ENV = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1",
            DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1", DOTNET_GENERATE_ASPNET_CERTIFICATE="false",
            NO_COLOR="1", DENO_NO_UPDATE_CHECK="1")
 
@@ -139,11 +139,11 @@ def port(app, lang, ext):
     return source(app, ext if lang not in TUNED or untuned(app, lang) else TUNED[lang])
 
 
-def timed(command, cwd):
+def timed(command, cwd, env=ENV):
     """Runs a build command; returns (CPU seconds of it and its children, its output)."""
     log = os.path.join(cwd, "build.log")
     with open(log, "wb") as out:
-        process = subprocess.Popen(command, cwd=cwd, env=ENV, stdout=out, stderr=out)
+        process = subprocess.Popen(command, cwd=cwd, env=env, stdout=out, stderr=out)
         _, status, usage = os.wait4(process.pid, 0)
         process.returncode = os.waitstatus_to_exitcode(status)
     with open(log, "rb") as f:
@@ -206,7 +206,7 @@ def build(app, lang, out, arguments):
         command = ["rustc", "--edition", "2021", "--crate-name", app, "-C", "opt-level=3", port(app, lang, "rs"), "-o", binary]
         run = [binary]
     elif lang == "blood":
-        # Blood builds packages. It keeps a store next to the manifest, which is new with the directory.
+        # Blood builds packages.
         with open(os.path.join(directory, "package.blood"), "w") as f:
             f.write(f'Package {{ name: "{app}", version: "0.1.0" }}\n')
         shutil.copy(source(app, "blood"), directory)
@@ -243,7 +243,9 @@ def build(app, lang, out, arguments):
 
     compile_seconds = None
     if command:
-        compile_seconds, _ = timed(command, directory)
+        # What an earlier build left in Blood's cache is not used. It has to be outside of the checkout.
+        with tempfile.TemporaryDirectory(prefix="vow-bench-") as cache:
+            compile_seconds, _ = timed(command, directory, dict(ENV, BLOOD_CACHE_DIR=cache) if lang == "blood" else ENV)
         size = os.path.getsize(binary)
     result = {"run": run + arguments, "compile_cpu_s": compile_seconds, "binary_bytes": size}
     native = lang.startswith(("c-", "gcc-", "rust", "blood")) and lang not in ENGINES
@@ -266,11 +268,11 @@ MACOS_EVENTS = {"cycles elapsed": ("cycles", 1), "instructions retired": ("instr
                 "maximum resident set size": ("rss_kb", 1 / 1024)}
 
 
-def measure_macos(lang, command, scratch):
+def measure_macos(lang, command, scratch, accept=(0,)):
     """The same, with cycles and instructions of the kernel for the process, too."""
     log = os.path.join(scratch, "time.txt")
     done = subprocess.run(["/usr/bin/time", "-l", "-o", log] + command, cwd=scratch, env=ENV, capture_output=True, timeout=RUN_TIMEOUT)
-    if done.returncode != 0:
+    if done.returncode not in accept:
         raise RuntimeError(f"{' '.join(command)} exited {done.returncode}: {done.stderr.decode(errors='replace')[-2000:]}")
     sample = {}
     with open(log) as f:
@@ -287,17 +289,17 @@ def measure_macos(lang, command, scratch):
     return sample, program_output(lang, done.stdout)
 
 
-def measure(lang, command, scratch):
-    """One run: user-mode cycles and instructions, user seconds, peak RSS, output."""
+def measure(lang, command, scratch, accept=(0,)):
+    """One run: user-mode cycles and instructions, user seconds, peak RSS, output. `accept`: the exit statuses that are no failure."""
     os.makedirs(scratch, exist_ok=True)
     if MACOS:
-        return measure_macos(lang, command, scratch)
+        return measure_macos(lang, command, scratch, accept)
     stats = os.path.join(scratch, "perf.csv")
     memory = os.path.join(scratch, "rss.txt")
     full = ["perf", "stat", "-x", ",", "-o", stats, "-e", "cycles:u,instructions:u,user_time", "--",
             "/usr/bin/time", "-o", memory, "-f", "%M"] + command
     done = subprocess.run(full, cwd=scratch, env=ENV, capture_output=True, timeout=RUN_TIMEOUT)
-    if done.returncode != 0:
+    if done.returncode not in accept:
         raise RuntimeError(f"{' '.join(command)} exited {done.returncode}: {done.stderr.decode(errors='replace')[-2000:]}")
     sample = {}
     with open(stats) as f:

@@ -1,0 +1,10 @@
+namespace prog
+
+struct Account { scores: [i64; 4], balance: i64 }
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let acc = Account { scores: [0i64; 4], balance: 100 }
+    let i = (std.os.args().len() + 1) * 4
+    acc.scores[i] = 999
+    std.sys.Stdio.write_out("balance ${acc.balance} ${acc.scores[0]}\n")?
+}

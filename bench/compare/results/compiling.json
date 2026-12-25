@@ -1,0 +1,229 @@
+{
+ "part": "compiling",
+ "date": "2026-12-25",
+ "provisional": true,
+ "machine": {
+  "cpu": "AMD EPYC Processor (with IBPB)",
+  "logical_cpus": 12,
+  "kernel": "6.8.0-147-generic",
+  "load_average": [
+   13.77685546875,
+   5.50244140625,
+   2.2685546875
+  ]
+ },
+ "versions": {
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "node": "v22.24.0",
+  "python3": "Python 3.12.3",
+  "perf": "perf version 6.8.12",
+  "blood": "blood 0.0.23 (#304e45c1, store vintage #ce5d0f30)",
+  "vow": {
+   "path": "target/release/vow",
+   "sha256": "19cf3412dcd7a103fdad30d5e5a9d2896073b62f0fedbcf3d838279f3fa38056",
+   "commit": "171c26e595"
+  },
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "rg": "ripgrep 14.1.0",
+  "jq": "jq-1.7",
+  "fd": "fdfind 9.0.0"
+ },
+ "modules": 6,
+ "functions": 72,
+ "results": {
+  "vow": {
+   "lines": 629,
+   "steps": {
+    "check": {
+     "from nothing": {
+      "wall_s": 0.30420662090182304,
+      "cpu_s": 0.149513
+     },
+     "nothing changed": {
+      "wall_s": 0.10683934902772307,
+      "cpu_s": 0.05093399999999999
+     },
+     "one number changed": {
+      "wall_s": 0.13352503394708037,
+      "cpu_s": 0.060438999999999965
+     }
+    },
+    "build": {
+     "from nothing": {
+      "wall_s": 0.23181947879493237,
+      "cpu_s": 0.16587699999999997
+     },
+     "nothing changed": {
+      "wall_s": 0.18313711206428707,
+      "cpu_s": 0.08688299999999997
+     },
+     "one number changed": {
+      "wall_s": 0.21512683387845755,
+      "cpu_s": 0.089805
+     }
+    }
+   }
+  },
+  "blood": {
+   "lines": 577,
+   "steps": {
+    "check": {
+     "from nothing": {
+      "wall_s": 0.9136316271033138,
+      "cpu_s": 0.55001
+     },
+     "nothing changed": {
+      "wall_s": 0.0370363830588758,
+      "cpu_s": 0.016952000000000134
+     },
+     "one number changed": {
+      "wall_s": 0.09832757385447621,
+      "cpu_s": 0.045026999999999984
+     }
+    },
+    "build": {
+     "from nothing": {
+      "wall_s": 3.063984988955781,
+      "cpu_s": 2.445691
+     },
+     "nothing changed": {
+      "wall_s": 0.04312503291293979,
+      "cpu_s": 0.025327999999999795
+     },
+     "one number changed": {
+      "wall_s": 1.5110507649369538,
+      "cpu_s": 1.0001370000000005
+     }
+    },
+    "build, not optimised": {
+     "from nothing": {
+      "wall_s": 2.084906629053876,
+      "cpu_s": 1.3596900000000003
+     },
+     "nothing changed": {
+      "wall_s": 0.07414411008358002,
+      "cpu_s": 0.025611999999999746
+     },
+     "one number changed": {
+      "wall_s": 0.7630131228361279,
+      "cpu_s": 0.3501719999999997
+     }
+    }
+   }
+  },
+  "rust": {
+   "lines": 695,
+   "steps": {
+    "check": {
+     "from nothing": {
+      "wall_s": 0.3380629438906908,
+      "cpu_s": 0.10382100000000039
+     },
+     "nothing changed": {
+      "wall_s": 0.14721043896861374,
+      "cpu_s": 0.05996400000000035
+     },
+     "one number changed": {
+      "wall_s": 0.1699310231488198,
+      "cpu_s": 0.06609499999999979
+     }
+    },
+    "build": {
+     "from nothing": {
+      "wall_s": 0.8351221377961338,
+      "cpu_s": 0.7557760000000004
+     },
+     "nothing changed": {
+      "wall_s": 0.4357864230405539,
+      "cpu_s": 0.1925399999999997
+     },
+     "one number changed": {
+      "wall_s": 0.5493175510782748,
+      "cpu_s": 0.2702489999999993
+     }
+    },
+    "build, not optimised": {
+     "from nothing": {
+      "wall_s": 0.5245132399722934,
+      "cpu_s": 0.33603900000000086
+     },
+     "nothing changed": {
+      "wall_s": 0.36793505516834557,
+      "cpu_s": 0.17255499999999957
+     },
+     "one number changed": {
+      "wall_s": 0.3374499250203371,
+      "cpu_s": 0.1820280000000003
+     }
+    }
+   }
+  },
+  "c": {
+   "lines": 717,
+   "steps": {
+    "check": {
+     "from nothing": {
+      "wall_s": 0.3542735248338431,
+      "cpu_s": 0.347712
+     },
+     "nothing changed": {
+      "wall_s": 0.38263474917039275,
+      "cpu_s": 0.3587129999999994
+     },
+     "one number changed": {
+      "wall_s": 0.36997159221209586,
+      "cpu_s": 0.3476279999999998
+     }
+    },
+    "build": {
+     "from nothing": {
+      "wall_s": 0.9969584681093693,
+      "cpu_s": 0.9697400000000016
+     },
+     "nothing changed": {
+      "wall_s": 0.16930143907666206,
+      "cpu_s": 0.07621400000000111
+     },
+     "one number changed": {
+      "wall_s": 0.3463750178925693,
+      "cpu_s": 0.19130100000000017
+     }
+    },
+    "build, not optimised": {
+     "from nothing": {
+      "wall_s": 0.38480689702555537,
+      "cpu_s": 0.47587700000000055
+     },
+     "nothing changed": {
+      "wall_s": 0.137579940026626,
+      "cpu_s": 0.08042499999999819
+     },
+     "one number changed": {
+      "wall_s": 0.1775125740095973,
+      "cpu_s": 0.14114800000000027
+     }
+    }
+   }
+  },
+  "python": {
+   "lines": 639,
+   "steps": {
+    "check": {
+     "from nothing": {
+      "wall_s": 0.5155620069708675,
+      "cpu_s": 0.25940299999999983
+     },
+     "nothing changed": {
+      "wall_s": 0.256124819861725,
+      "cpu_s": 0.2128489999999985
+     },
+     "one number changed": {
+      "wall_s": 0.2770490259863436,
+      "cpu_s": 0.20258799999999955
+     }
+    }
+   }
+  }
+ }
+}

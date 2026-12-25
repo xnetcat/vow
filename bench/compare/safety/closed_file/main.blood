@@ -1,0 +1,8 @@
+namespace prog
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let f = std.sys.Fs.open("/dev/null", .WriteOnly)?
+    std.sys.Fs.close(move f)?
+    std.sys.Fs.write_all(f, "late\n")?
+    std.sys.Stdio.write_out("written\n")?
+}

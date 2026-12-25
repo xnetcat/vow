@@ -1,0 +1,8 @@
+namespace prog
+
+fn age_of(id: u64) -> Option<i64> { if id == 1 { .Some(30) } else { .None } }
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let age: i64 = match age_of(std.os.args().len() + 2) { .Some(a) => a }
+    std.sys.Stdio.write_out("${age + 1}\n")?
+}

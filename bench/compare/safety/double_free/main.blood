@@ -1,0 +1,9 @@
+namespace prog
+
+fn done(move s: Vec<u8>) { let _ = s.len() }
+
+pub fn main() {
+    let name = std.bytes.of_str("alice")
+    done(move name)
+    done(move name)
+}

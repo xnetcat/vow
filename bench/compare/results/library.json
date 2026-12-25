@@ -1,0 +1,571 @@
+{
+ "part": "library",
+ "date": "2026-12-25",
+ "provisional": true,
+ "machine": {
+  "cpu": "AMD EPYC Processor (with IBPB)",
+  "logical_cpus": 12,
+  "kernel": "6.8.0-147-generic",
+  "load_average": [
+   42.1435546875,
+   23.3330078125,
+   10.71630859375
+  ]
+ },
+ "versions": {
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "node": "v22.24.0",
+  "python3": "Python 3.12.3",
+  "perf": "perf version 6.8.12",
+  "blood": "blood 0.0.23 (#304e45c1, store vintage #ce5d0f30)",
+  "vow": {
+   "path": "target/release/vow",
+   "sha256": "19cf3412dcd7a103fdad30d5e5a9d2896073b62f0fedbcf3d838279f3fa38056",
+   "commit": "171c26e595"
+  },
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "rg": "ripgrep 14.1.0",
+  "jq": "jq-1.7",
+  "fd": "fdfind 9.0.0"
+ },
+ "runs": 3,
+ "crates": {
+  "sha2": "0.10.9",
+  "serde_json": "1.0.157",
+  "base64": "0.22.1",
+  "flate2": "1.1.11",
+  "crc32fast": "1.5.6",
+  "regex": "1.13.2",
+  "num-bigint": "0.4.8",
+  "num-integer": "0.1.47"
+ },
+ "missing": {},
+ "different_output": [],
+ "results": {
+  "sha256": {
+   "what": "SHA-256 of 512 MiB",
+   "by": {
+    "vow": {
+     "cycles": 8842618027.0,
+     "instructions": 37530883652.0,
+     "user_s": 2.3169980000000003,
+     "rss_kb": 67488
+    },
+    "blood": {
+     "cycles": 1147685412.0,
+     "instructions": 1081569322.0,
+     "user_s": 0.29109100000000004,
+     "rss_kb": 67072
+    },
+    "rust": {
+     "cycles": 1148431831.0,
+     "instructions": 1383497928.0,
+     "user_s": 0.289126,
+     "rss_kb": 67328
+    },
+    "python": {
+     "cycles": 1233850836.0,
+     "instructions": 1498487634.0,
+     "user_s": 0.316593,
+     "rss_kb": 79488
+    }
+   }
+  },
+  "jsondom": {
+   "what": "JSON read into values, five times 20 MB",
+   "by": {
+    "vow": {
+     "cycles": 2723568657.0,
+     "instructions": 2797743659.0,
+     "user_s": 0.7155090000000001,
+     "rss_kb": 87436
+    },
+    "blood": {
+     "cycles": 2614030938.0,
+     "instructions": 2619526327.0,
+     "user_s": 0.6788460000000001,
+     "rss_kb": 117888
+    },
+    "rust": {
+     "cycles": 3005113158.0,
+     "instructions": 4181579729.0,
+     "user_s": 0.7684850000000001,
+     "rss_kb": 117352
+    },
+    "python": {
+     "cycles": 4467881057.0,
+     "instructions": 6749700230.0,
+     "user_s": 1.193707,
+     "rss_kb": 99696
+    }
+   }
+  },
+  "numbers": {
+   "what": "5,000,000 numbers sorted, three times",
+   "by": {
+    "vow": {
+     "cycles": 1794930277.0,
+     "instructions": 4332111871.0,
+     "user_s": 0.46780400000000005,
+     "rss_kb": 40924
+    },
+    "blood": {
+     "cycles": 915458192.0,
+     "instructions": 1769343543.0,
+     "user_s": 0.224897,
+     "rss_kb": 79744
+    },
+    "rust": {
+     "cycles": 1125058649.0,
+     "instructions": 3398889819.0,
+     "user_s": 0.290872,
+     "rss_kb": 40960
+    },
+    "c": {
+     "cycles": 7962888427.0,
+     "instructions": 8286594820.0,
+     "user_s": 2.111125,
+     "rss_kb": 79284
+    }
+   }
+  },
+  "base64": {
+   "what": "Base64 of 1 MiB, there and back, 200 times",
+   "by": {
+    "vow": {
+     "cycles": 1740408698.0,
+     "instructions": 7574579986.0,
+     "user_s": 0.44479700000000005,
+     "rss_kb": 3440
+    },
+    "blood": {
+     "cycles": 304463721.0,
+     "instructions": 745512444.0,
+     "user_s": 0.07730100000000001,
+     "rss_kb": 5120
+    },
+    "rust": {
+     "cycles": 879463196.0,
+     "instructions": 3854279124.0,
+     "user_s": 0.23347,
+     "rss_kb": 5248
+    }
+   }
+  },
+  "gzip pack": {
+   "what": "gzip, 6 MB of text packed three times",
+   "by": {
+    "vow": {
+     "cycles": 4149261023.0,
+     "instructions": 6574407146.0,
+     "user_s": 1.083529,
+     "rss_kb": 8352
+    },
+    "blood": {
+     "cycles": 648641600.0,
+     "instructions": 1944322266.0,
+     "user_s": 0.16840100000000002,
+     "rss_kb": 11136
+    },
+    "rust": {
+     "cycles": 5263777842.0,
+     "instructions": 6796375611.0,
+     "user_s": 1.365127,
+     "rss_kb": 15848
+    }
+   }
+  },
+  "gzip unpack": {
+   "what": "gzip, unpacked ten times",
+   "by": {
+    "vow": {
+     "cycles": 1907108839.0,
+     "instructions": 3581264563.0,
+     "user_s": 0.49266800000000005,
+     "rss_kb": 10144
+    },
+    "blood": {
+     "cycles": 324029597.0,
+     "instructions": 1043037420.0,
+     "user_s": 0.08344900000000001,
+     "rss_kb": 9600
+    },
+    "rust": {
+     "cycles": 2457695249.0,
+     "instructions": 3422286375.0,
+     "user_s": 0.6378560000000001,
+     "rss_kb": 13908
+    }
+   }
+  },
+  "regex dates": {
+   "what": "expression `([0-9]{4})-([0-9]{2})-([0-9]{2})`",
+   "by": {
+    "vow": {
+     "cycles": 504936999.0,
+     "instructions": 1550672524.0,
+     "user_s": 0.13001700000000002,
+     "rss_kb": 6144
+    },
+    "blood": {
+     "cycles": 108748741.0,
+     "instructions": 436768883.0,
+     "user_s": 0.026895000000000002,
+     "rss_kb": 8320
+    },
+    "rust": {
+     "cycles": 161215337.0,
+     "instructions": 522069818.0,
+     "user_s": 0.043967000000000006,
+     "rss_kb": 9472
+    }
+   }
+  },
+  "regex words": {
+   "what": "expression `[0-9A-Za-z_]+`",
+   "by": {
+    "vow": {
+     "cycles": 1383739236.0,
+     "instructions": 5443851491.0,
+     "user_s": 0.35890700000000003,
+     "rss_kb": 27404
+    },
+    "blood": {
+     "cycles": 93684891.0,
+     "instructions": 253084828.0,
+     "user_s": 0.023702,
+     "rss_kb": 20352
+    },
+    "rust": {
+     "cycles": 1290099849.0,
+     "instructions": 4068546767.0,
+     "user_s": 0.333498,
+     "rss_kb": 20992
+    }
+   }
+  },
+  "regex mail": {
+   "what": "expression `[a-z0-9.]+@[a-z0-9]+\\.(com|org)`",
+   "by": {
+    "vow": {
+     "cycles": 120665798.0,
+     "instructions": 408870505.0,
+     "user_s": 0.030243000000000003,
+     "rss_kb": 4992
+    },
+    "blood": {
+     "cycles": 48126291.0,
+     "instructions": 142574775.0,
+     "user_s": 0.014015000000000001,
+     "rss_kb": 7296
+    },
+    "rust": {
+     "cycles": 75959348.0,
+     "instructions": 224754272.0,
+     "user_s": 0.021023,
+     "rss_kb": 8064
+    }
+   }
+  },
+  "regex errors": {
+   "what": "expression `(?m)^.*ERROR.*$`",
+   "by": {
+    "vow": {
+     "cycles": 67411012.0,
+     "instructions": 178001170.0,
+     "user_s": 0.017043000000000003,
+     "rss_kb": 4864
+    },
+    "blood": {
+     "cycles": 142679518.0,
+     "instructions": 509461036.0,
+     "user_s": 0.034868,
+     "rss_kb": 6912
+    },
+    "rust": {
+     "cycles": 191274220.0,
+     "instructions": 329366349.0,
+     "user_s": 0.050464,
+     "rss_kb": 8192
+    }
+   }
+  },
+  "regex ending": {
+   "what": "expression `[a-z]+ing\\b`",
+   "by": {
+    "vow": {
+     "cycles": 531691637.0,
+     "instructions": 1638251513.0,
+     "user_s": 0.141069,
+     "rss_kb": 6784
+    },
+    "blood": {
+     "cycles": 170410464.0,
+     "instructions": 634058131.0,
+     "user_s": 0.044520000000000004,
+     "rss_kb": 8960
+    },
+    "rust": {
+     "cycles": 351474106.0,
+     "instructions": 771462073.0,
+     "user_s": 0.090741,
+     "rss_kb": 9604
+    }
+   }
+  },
+  "regex names": {
+   "what": "expression `timeout|cache|request [a-z]+`",
+   "by": {
+    "vow": {
+     "cycles": 652989360.0,
+     "instructions": 1875144256.0,
+     "user_s": 0.172852,
+     "rss_kb": 7252
+    },
+    "blood": {
+     "cycles": 138783429.0,
+     "instructions": 393794121.0,
+     "user_s": 0.036254,
+     "rss_kb": 9472
+    },
+    "rust": {
+     "cycles": 380548391.0,
+     "instructions": 923464557.0,
+     "user_s": 0.097293,
+     "rss_kb": 10368
+    }
+   }
+  },
+  "bigint mul": {
+   "what": "numbers of 3,000 bits multiplied",
+   "by": {
+    "vow": {
+     "cycles": 158519625.0,
+     "instructions": 756414346.0,
+     "user_s": 0.043351,
+     "rss_kb": 256
+    },
+    "blood": {
+     "cycles": 196733168.0,
+     "instructions": 774568167.0,
+     "user_s": 0.05234200000000001,
+     "rss_kb": 1664
+    },
+    "rust": {
+     "cycles": 167443767.0,
+     "instructions": 524638280.0,
+     "user_s": 0.045711,
+     "rss_kb": 2560
+    }
+   }
+  },
+  "bigint long": {
+   "what": "numbers of 300,000 bits multiplied",
+   "by": {
+    "vow": {
+     "cycles": 262609647.0,
+     "instructions": 802789614.0,
+     "user_s": 0.06599300000000001,
+     "rss_kb": 896
+    },
+    "blood": {
+     "cycles": 925756707.0,
+     "instructions": 1683009815.0,
+     "user_s": 0.240211,
+     "rss_kb": 2176
+    },
+    "rust": {
+     "cycles": 143467060.0,
+     "instructions": 393132410.0,
+     "user_s": 0.036992000000000004,
+     "rss_kb": 3712
+    }
+   }
+  },
+  "bigint div": {
+   "what": "6,000 bits divided by 3,000",
+   "by": {
+    "vow": {
+     "cycles": 387950742.0,
+     "instructions": 1135901556.0,
+     "user_s": 0.10142300000000001,
+     "rss_kb": 256
+    },
+    "blood": {
+     "cycles": 212364680.0,
+     "instructions": 832771310.0,
+     "user_s": 0.054508,
+     "rss_kb": 1792
+    },
+    "rust": {
+     "cycles": 284005134.0,
+     "instructions": 842178347.0,
+     "user_s": 0.072953,
+     "rss_kb": 2560
+    }
+   }
+  },
+  "bigint text": {
+   "what": "a number of 9,500 digits printed",
+   "by": {
+    "vow": {
+     "cycles": 125149007.0,
+     "instructions": 377439151.0,
+     "user_s": 0.031243000000000003,
+     "rss_kb": 256
+    },
+    "blood": {
+     "cycles": 237906838.0,
+     "instructions": 383820693.0,
+     "user_s": 0.062888,
+     "rss_kb": 1792
+    },
+    "rust": {
+     "cycles": 80379004.0,
+     "instructions": 210433216.0,
+     "user_s": 0.022196,
+     "rss_kb": 2560
+    }
+   }
+  },
+  "bigint parse": {
+   "what": "a number of 9,500 digits read",
+   "by": {
+    "vow": {
+     "cycles": 59822637.0,
+     "instructions": 289022292.0,
+     "user_s": 0.014516000000000001,
+     "rss_kb": 256
+    },
+    "blood": {
+     "cycles": 37415462.0,
+     "instructions": 97361673.0,
+     "user_s": 0.009852000000000001,
+     "rss_kb": 1792
+    },
+    "rust": {
+     "cycles": 46391588.0,
+     "instructions": 149972686.0,
+     "user_s": 0.011611000000000002,
+     "rss_kb": 2688
+    }
+   }
+  },
+  "bigint powmod": {
+   "what": "power modulo a number of 2,000 bits",
+   "by": {
+    "vow": {
+     "cycles": 258532917.0,
+     "instructions": 1100288854.0,
+     "user_s": 0.06622800000000001,
+     "rss_kb": 256
+    },
+    "blood": {
+     "cycles": 323346983.0,
+     "instructions": 1146163302.0,
+     "user_s": 0.085701,
+     "rss_kb": 1792
+    },
+    "rust": {
+     "cycles": 169826799.0,
+     "instructions": 695269676.0,
+     "user_s": 0.04544,
+     "rss_kb": 2560
+    }
+   }
+  },
+  "bigint gcd": {
+   "what": "greatest common divisor of 3,700 bits",
+   "by": {
+    "vow": {
+     "cycles": 191026360.0,
+     "instructions": 631003117.0,
+     "user_s": 0.04959,
+     "rss_kb": 256
+    },
+    "blood": {
+     "cycles": 670214372.0,
+     "instructions": 2115116699.0,
+     "user_s": 0.17400000000000002,
+     "rss_kb": 1664
+    },
+    "rust": {
+     "cycles": 371828471.0,
+     "instructions": 1561269083.0,
+     "user_s": 0.09672700000000001,
+     "rss_kb": 2560
+    }
+   }
+  },
+  "deque": {
+   "what": "a queue with two ends",
+   "by": {
+    "vow": {
+     "cycles": 1658689043.0,
+     "instructions": 4181171753.0,
+     "user_s": 0.433989,
+     "rss_kb": 16356
+    },
+    "blood": {
+     "cycles": 1300798166.0,
+     "instructions": 3119933708.0,
+     "user_s": 0.338422,
+     "rss_kb": 17280
+    },
+    "rust": {
+     "cycles": 1091948853.0,
+     "instructions": 2551838862.0,
+     "user_s": 0.28518000000000004,
+     "rss_kb": 9600
+    }
+   }
+  },
+  "heap": {
+   "what": "a priority queue",
+   "by": {
+    "vow": {
+     "cycles": 12819456370.0,
+     "instructions": 3356926366.0,
+     "user_s": 3.366448,
+     "rss_kb": 24584
+    },
+    "blood": {
+     "cycles": 9755834051.0,
+     "instructions": 2964915556.0,
+     "user_s": 2.538935,
+     "rss_kb": 25088
+    },
+    "rust": {
+     "cycles": 11701370275.0,
+     "instructions": 2064399059.0,
+     "user_s": 3.03519,
+     "rss_kb": 25472
+    }
+   }
+  },
+  "ordmap": {
+   "what": "a map in order: get, next, range, remove",
+   "by": {
+    "vow": {
+     "cycles": 10482682400.0,
+     "instructions": 2502033613.0,
+     "user_s": 2.677982,
+     "rss_kb": 25216
+    },
+    "blood": {
+     "cycles": 9816014894.0,
+     "instructions": 1797471746.0,
+     "user_s": 2.551515,
+     "rss_kb": 34176
+    },
+    "rust": {
+     "cycles": 8149416926.0,
+     "instructions": 1716726619.0,
+     "user_s": 2.126658,
+     "rss_kb": 28544
+    }
+   }
+  }
+ }
+}

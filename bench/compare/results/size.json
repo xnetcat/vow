@@ -1,0 +1,96 @@
+{
+ "part": "size",
+ "date": "2026-12-25",
+ "provisional": true,
+ "machine": {
+  "cpu": "AMD EPYC Processor (with IBPB)",
+  "logical_cpus": 12,
+  "kernel": "6.8.0-147-generic",
+  "load_average": [
+   9.42041015625,
+   3.94482421875,
+   1.6787109375
+  ]
+ },
+ "versions": {
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "node": "v22.24.0",
+  "python3": "Python 3.12.3",
+  "perf": "perf version 6.8.12",
+  "blood": "blood 0.0.23 (#304e45c1, store vintage #ce5d0f30)",
+  "vow": {
+   "path": "target/release/vow",
+   "sha256": "19cf3412dcd7a103fdad30d5e5a9d2896073b62f0fedbcf3d838279f3fa38056",
+   "commit": "171c26e595"
+  },
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "rg": "ripgrep 14.1.0",
+  "jq": "jq-1.7",
+  "fd": "fdfind 9.0.0"
+ },
+ "results": {
+  "hello": {
+   "vow": {
+    "bytes": 7296,
+    "loads": []
+   },
+   "blood": {
+    "bytes": 102496,
+    "loads": [
+     "libc.so.6"
+    ]
+   },
+   "c": {
+    "bytes": 14520,
+    "loads": [
+     "libc.so.6"
+    ]
+   },
+   "rust": {
+    "bytes": 337208,
+    "loads": [
+     "libgcc_s.so.1",
+     "libc.so.6",
+     "ld-linux-x86-64.so.2"
+    ]
+   }
+  },
+  "wasm": {
+   "vow": {
+    "bytes": 3654,
+    "gzip": 1750,
+    "value": "37550402023"
+   },
+   "rust": {
+    "bytes": 15262,
+    "gzip": 6400,
+    "value": "37550402023"
+   },
+   "c": {
+    "bytes": 704,
+    "gzip": 484,
+    "value": "37550402023"
+   },
+   "blood": {
+    "bytes": 5528,
+    "gzip": 2715,
+    "value": "37550402023"
+   }
+  },
+  "toolchain": {
+   "vow": {
+    "bytes": 18019728,
+    "needs": "nothing else"
+   },
+   "rust": {
+    "bytes": 1327238004,
+    "needs": "a C linker"
+   },
+   "blood": {
+    "bytes": 256856078,
+    "needs": "Clang 16 or later"
+   }
+  }
+ }
+}

@@ -1,0 +1,14 @@
+// The same with `std.crypto` of Blood.
+namespace sha256
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let s = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+/".repeat(1048576)
+    let h: Vec<u8> = []
+    for _ in 0..8u64 {
+        let k = std.crypto.Sha256.new()
+        k.update(h)
+        k.update(s)
+        h = k.finish().to_vec()
+    }
+    std.sys.Stdio.write_out("${std.enc.hex_str(h)}\n")?
+}
