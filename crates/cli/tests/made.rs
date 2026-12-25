@@ -134,6 +134,8 @@ fn a_derive_that_does_something_else_is_refused() {
         ("prefix", "", "fn", made("fn T2.x() -> i64 { 1 }"), &["E1090", "found `T2.x`"]),
         ("axiom", "", "fn", made("axiom T.no: Eq(i64, 0, 1);"), &["E1090", "cannot make an `axiom`"]),
         ("extern", "", "fn", made("extern proc T.e(a: i64) -> Unit = \\\"m\\\" \\\"n\\\";"), &["E1090", "`extern`"]),
+        ("extern c", "", "fn", made("extern \\\"C\\\" proc T.e(a: c.int) -> c.int = \\\"c\\\" \\\"abs\\\";"), &["E1090", "`extern \"C\"`"]),
+        ("extern c type", "", "fn", made("extern \\\"C\\\" type T.H;"), &["E1090", "`extern \"C\"`"]),
         ("export", "", "fn", made("export fn T.e(a: i64) -> i64 { a }"), &["E1090", "`export`"]),
         ("import", "", "fn", made("import \\\"std/fs.vow\\\";"), &["E1090", "cannot import"]),
         ("nested", "", "fn", made("type T.U { u } derive (w)"), &["E1090", "only the built-in words"]),
@@ -635,4 +637,30 @@ proc main() {
         assert_eq!(out.status, Some(0), "{}", out.stderr);
     }
     assert!(!dir.path("pwned").exists());
+}
+
+/// A `derive` does not call C, whichever way it gets there. Its file may declare functions of C for the program.
+#[test]
+fn a_derive_does_not_reach_c() {
+    let dir = TempDir::new("made-c");
+    let declared = "extern \"C\" proc w.abs(n: c.int) -> c.int = \"c\" \"abs\";\nproc w.go(f: proc(n: i64) -> i64) -> i64 { f(3) }\nproc w.deep() -> i64 { w.abs(3) }";
+    let package = "package w\nversion 0.1.0\nffi\nlink c linux \"libc.so.6\" macos \"/usr/lib/libSystem.B.dylib\"\n";
+    let user = "import \"w.vow\";\ntype T { a } derive (w)\nproc main() { print_line(0 < T.n()) }\nproc other() -> i64 { w.abs(3) }\n";
+    for (value, wants) in [
+        ("w.abs(3)", "w.derive -> w.abs"),
+        ("w.deep()", "w.derive -> w.deep -> w.abs"),
+        ("{ let f: proc(n: i64) -> i64 = proc(n) => w.deep(); w.go(f) }", "-> w.abs"),
+        ("w.go(proc(n) => if n in 0..9 { w.abs(n) } else { 0 })", "-> w.abs"),
+        ("7", ""),
+    ] {
+        let w = a_derive(
+            "w",
+            declared,
+            "proc",
+            &format!("let n = {value}; derive.Made.made(\"\", $\"fn {{d.name}}.n() -> i64 {{{{ {{n}} }}}}\\n\")"),
+        );
+        let out = checked(&dir, &[("vow.pkg", package), ("w.vow", &w), ("use.vow", user)]);
+        let good = if wants.is_empty() { out.status == Some(0) } else { out.stdout.contains("error[E1087]") && out.stdout.contains(wants) };
+        assert!(good, "{value}: no {wants:?} in\n{}", out.stdout);
+    }
 }

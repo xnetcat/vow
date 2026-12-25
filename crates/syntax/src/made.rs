@@ -468,6 +468,7 @@ fn allowed(of: &Of, d: &ast::Decl, diags: &mut Vec<Diag>) {
     let (name, what) = match d {
         ast::Decl::Axiom { name, .. } => (name, Some("an `axiom`")),
         ast::Decl::Extern { name, .. } => (name, Some("an `extern` or a `builtin`")),
+        ast::Decl::Foreign { name, .. } => (name, Some("an `extern \"C\"`")),
         ast::Decl::TypeConst { name, .. } => (name, Some("a `builtin`")),
         ast::Decl::Fn { name, export, .. } => (name, export.then_some("an `export`")),
         ast::Decl::Data { name, derives, .. } => {

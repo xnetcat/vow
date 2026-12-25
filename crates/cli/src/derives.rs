@@ -371,6 +371,7 @@ impl Runner {
             order: Vec::new(),
             diags: Vec::new(),
             limits: Vec::new(),
+            ffi: BTreeMap::new(),
         };
         let number = |n: u32| match n < FIRST_USER_FILE {
             true => Some(n),

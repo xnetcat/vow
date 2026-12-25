@@ -218,6 +218,11 @@ several times as long, because it merges in place: O(n log n) comparisons, O(n l
 have both, sort with `sort.vec` by a number of the place last, with `sort.both`.) `sort.stable_sorted`
 gives the same proofs as `sort.sorted`; that equal elements keep their order is tested, not proved.
 
+`sort.by_key(v, key)` sorts by the number that `key` gives for each element, `sort.by_key(players, fn(ref p) => p.score)`, the
+smallest first; for the largest first give `-1 - p.score`. From a thousand elements on it looks at the digits of the numbers
+instead of comparing them, which takes about four fifths of the time of `sort.vec` for five million random numbers. It works in
+place, with memory for a few lists of 256 numbers, and is not stable. `sort.sorted_by_key` gives the proofs of `sort.sorted`.
+
 `sort.sorted(T, v, le)` does the same and also gives the proofs, as ghost fields of
 `sort.Sorted(T, le, v)`: `value` is the result; `len`, its length is that of `v`; `swaps` and `same`, it
 is `v` after a list of exchanges of two elements, so it holds the same elements; `ordered`, for a
