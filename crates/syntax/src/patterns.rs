@@ -83,6 +83,23 @@ impl Spent {
     pub fn again() -> Spent {
         Spent { fresh: usize::MAX / 2, copied: 0 }
     }
+
+    /// A number that nothing else in the declaration has.
+    pub fn number(&mut self) -> usize {
+        self.fresh += 1;
+        self.fresh
+    }
+
+    /// A new name for the variable `like` of the program, which it is called in messages.
+    fn renamed(&mut self, like: &str) -> String {
+        format!("%{like}%{}", self.number())
+    }
+
+    /// A new name for a variable that the program does not have. It keeps a mark for the kernel, which compares names
+    /// of variables with those of constructors: `word` can be one.
+    pub fn invented(&mut self, word: &str) -> String {
+        self.renamed(&format!("%{word}"))
+    }
 }
 
 /// `match scrut as .. with .. returns .. { cases }`, without patterns that the core language
@@ -144,8 +161,7 @@ pub fn looked_at_once(m: &mut Match, spent: &mut Spent) -> Option<Stmt> {
     if !(named && plain && new) {
         return None;
     }
-    spent.fresh += 1;
-    let name = Ident { name: format!("%matched%{}", spent.fresh), span: m.scrut.span };
+    let name = Ident { name: spent.invented("matched"), span: m.scrut.span };
     let var = Expr { kind: ExprKind::Name(name.name.clone()), span: m.scrut.span };
     let val = std::mem::replace(&mut m.scrut, var);
     Some(Stmt::Let { ghost: false, span: name.span, name, ty: None, val })
@@ -206,7 +222,7 @@ fn nested(m: Match, cases: Vec<Case>, span: Span, spent: &mut Spent, diags: &mut
         // It is looked at once.
         _ if m.lent && !named && cases.iter().all(|c| matches!(c.pattern, Pattern::Ctor { .. } | Pattern::Any(_))) => m.scrut,
         _ => {
-            let name = Ident { name: c.fresh("matched"), span: of };
+            let name = Ident { name: c.spent.invented("matched"), span: of };
             let place = Expr { kind: ExprKind::Name(name.name.clone()), span: of };
             fresh = Some((name, m.scrut));
             place
@@ -309,11 +325,6 @@ struct Compiler<'a> {
 }
 
 impl Compiler<'_> {
-    fn fresh(&mut self, like: &str) -> String {
-        self.spent.fresh += 1;
-        format!("%{like}%{}", self.spent.fresh)
-    }
-
     fn fail(&mut self, d: Diag) -> Expr {
         // One error for a match: the others would follow from it.
         if !std::mem::replace(&mut self.failed, true) {
@@ -444,7 +455,11 @@ impl Compiler<'_> {
                                 },
                                 _ => None,
                             });
-                            Ident { name: self.fresh(named.as_deref().unwrap_or("%part")), span: here[0].patterns[j].span() }
+                            let name = match named {
+                                Some(n) => self.spent.renamed(&n),
+                                None => self.spent.invented("part"),
+                            };
+                            Ident { name, span: here[0].patterns[j].span() }
                         }
                     }
                 })
@@ -467,7 +482,7 @@ impl Compiler<'_> {
         }
         // Where an arm has a name for the value, the kernel gives it to the arm for the rest.
         let named = rows.iter().any(|r| matches!(r.patterns.get(j), Some(Pattern::Any(id)) if id.name != "_"));
-        let whole = named.then(|| Ident { name: self.fresh("rest"), span: place.span });
+        let whole = named.then(|| Ident { name: self.spent.invented("rest"), span: place.span });
         let value = whole.as_ref().map_or(place.clone(), |w| Expr { kind: ExprKind::Name(w.name.clone()), span: w.span });
         let rest: Vec<Row> = rows.iter().filter(|r| r.any(j)).map(|r| r.at(j, &value, Vec::new())).collect();
         if let Some(r) = rest.first() {

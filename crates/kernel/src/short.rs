@@ -622,7 +622,9 @@ impl Checker<'_> {
                 )
             }
             Val::Neu(Head::Global(n), _) => {
-                format!("hint: `i64`, `Bool` and `Str` have one, and so has a type with a function `fn {n}.eq(ref a: .., ref b: ..) -> Bool` in its file or in this one; `derive (eq)` writes it")
+                // `ref` is refused where there is nothing to lend.
+                let lent = if self.is_linear(ctx, ty) { "ref " } else { "" };
+                format!("hint: `i64`, `Bool` and `Str` have one, and so has a type with a function `fn {n}.eq({lent}a: .., {lent}b: ..) -> Bool` in its file or in this one; `derive (eq)` writes it")
             }
             _ => "hint: `i64`, `Bool` and `Str` have one, and a type `D` with a function `D.eq`".to_string(),
         };

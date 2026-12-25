@@ -20,6 +20,7 @@ use crate::rounds;
 use crate::services;
 use crate::short;
 use crate::similar::similar;
+use crate::unique;
 use crate::{Derived, Globals, Lookup, Vis};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -523,7 +524,7 @@ impl<'a> Resolver<'a> {
         }
         let env = hoist::Env { globals: self.globals, vis: self.vis };
         let reported = self.diags.len();
-        let body = hoist::hoist_fn(env, kind, &params, &ret, decreases.as_ref(), body, self.diags);
+        let mut body = hoist::hoist_fn(env, kind, &params, &ret, decreases.as_ref(), body, self.diags);
         let n = params.len();
         let types = params.iter().enumerate().map(|(i, p)| (&p.ty, i));
         let measure = decreases.iter().map(|m| (m, n));
@@ -535,6 +536,9 @@ impl<'a> Resolver<'a> {
                 self.declare_unfold(&id.name, count(n), at);
             }
             return None;
+        }
+        if self.diags.len() == reported {
+            unique::check(&mut body);
         }
         let core_params = self.params(&params);
         let ret = self.expr(&ret);
@@ -1168,7 +1172,7 @@ impl<'a> Resolver<'a> {
                     names.iter().filter_map(|(id, of)| self.position(of).map(|at| (id.name.clone(), at, self.locals.len()))).collect();
                 self.aliases.extend(new);
                 // A `continue` that `rounds` left as it is stands in a wrong place, whatever is in it.
-                let round = names.iter().any(|(id, _)| id.name == rounds::AT);
+                let round = names.iter().any(|(id, _)| rounds::is_round(&id.name));
                 let vars = if round { self.loops.last_mut().map(|l| l.replace(ANY)) } else { None };
                 let body = self.expr(body);
                 if let (Some(vars), Some(l)) = (vars, self.loops.last_mut()) {

@@ -13,6 +13,8 @@
 
 ### Repaired
 
+- A type may have a constructor `rest`: a match with a nested pattern on it was `E1102`, because the compiler had a variable of that name.
+
 - The cache kept a proof about `p.x` when the fields of the type had changed their names: after `P { p(x: i64, y: i64) }` became
   `P { p(y: i64, x: i64) }`, `vow check` still accepted what it had proved about `p.x`, and `vow run` took the old field. The names
   of fields are now a part of what a type is in the cache. `vow check --no-cache` was right all the time.

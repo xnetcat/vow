@@ -27,6 +27,7 @@ mod rounds;
 mod services;
 mod short;
 mod similar;
+mod unique;
 mod walk;
 
 use derive::TypeInfo;
