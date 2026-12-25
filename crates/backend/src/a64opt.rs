@@ -1312,7 +1312,7 @@ fn executable(
     let mut runtime = a64rt::Runtime::new(&mut asm, way, &validated.uses, checks, records);
     // `run` comes behind the program's functions.
     func_labels.extend(runtime.labels.threads.filter(|_| !records.targets.is_empty()).map(|t| t.run));
-    runtime.start(&mut asm, program, func_labels[program.main.0 as usize]);
+    runtime.start(&mut asm, program, func_labels[program.main.0 as usize], nested.main);
     let labels = runtime.labels;
     // The registers a call to each function destroys: everything it may, until its code
     // is there.

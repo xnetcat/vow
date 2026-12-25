@@ -27,6 +27,7 @@
 use crate::mir::{Fun, Inst, RtFn};
 use crate::opt;
 use crate::x86par::Routine;
+use crate::BackendError;
 use vow_ir::{Expr, FuncId, Program};
 
 /// What the runtime takes below a function that calls it: on Linux its routines use no more than they touch before they take a lock.
@@ -49,9 +50,21 @@ pub(crate) type Native = (Vec<u8>, StackUse);
 pub(crate) struct Nested<'a> {
     pub(crate) origin: Vec<u32>,
     pub(crate) by: &'a [u64],
+    /// The bytes of the stack that `main` gets if the system gives it less; 0: no code for that.
+    pub(crate) main: u64,
 }
 
 impl Nested<'_> {
+    /// What `emit` makes. How much `main` needs is known when all code is there. Few programs need so much that they have to look whether they have it, so
+    /// the code for that is not in the others: `emit` runs again for those that do.
+    pub(crate) fn emit(self, emit: impl Fn(&Nested) -> Result<Native, BackendError>) -> Result<Native, BackendError> {
+        let made = emit(&self)?;
+        match made.1.for_main() {
+            0 => Ok(made),
+            main => emit(&Nested { main, ..self }),
+        }
+    }
+
     pub(crate) fn need(&self, frames: &Frames, main: FuncId, routines: u64) -> StackUse {
         StackUse::of(frames, main, &self.origin, self.by, routines)
     }

@@ -2137,13 +2137,15 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
     };
     let threads = threads.as_ref();
     let around = Around { uses: &uses, io: &rt.io, place: x86rt::Place::Fixed, fault: rt.fault, handler: true, records: &records };
-    let (on_fault, end_of_handler, stack_size) = (asm.label(), asm.label(), asm.label());
+    let (on_fault, end_of_handler) = (asm.label(), asm.label());
     let mut data = Vec::new();
     let segment = x86rt::segment(&uses, uses.memory || uses.secret != 0 || threads.is_some());
     let origin = x86::code_address(segment.is_some());
 
     emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
-    emit_main_stack(&mut asm, stack_size);
+    if nested.main > 0 {
+        emit_main_stack(&mut asm, nested.main);
+    }
     x86rt::emit_ignore_sigpipe(&mut asm, &uses);
     if uses.memory {
         emit_memory_setup(&mut asm, abort_134, program.initial_memory());
@@ -2238,7 +2240,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
     // Functions no longer called have no code; nothing refers to them either.
     x86::emit_data_bytes(&mut asm, program, &data, origin);
     let need = nested.need(&frames, program.main, stack::ROUTINES_X86);
-    emit_stack_sizes(&mut asm, stack_size, &need, threads);
+    emit_thread_stack(&mut asm, &need, threads);
     let code = asm.finish()?;
     Ok((x86::elf_with_bss(&code, segment), need))
 }
@@ -2538,25 +2540,19 @@ pub(crate) fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label, thre
     alu_imm(asm, 0, Rm::R(RSP), 7 * 8); // add rsp, 56
 }
 
-/// Behind the program: how much stack `main` needs, which [`emit_main_stack`] reads, and how much the other threads do.
-pub(crate) fn emit_stack_sizes(asm: &mut Asm, main: Label, need: &StackUse, threads: Option<&Threads>) {
-    asm.bind(main);
-    asm.bytes(&need.for_main().to_le_bytes());
+/// Behind the program: how much stack each thread but the first needs, or 0.
+pub(crate) fn emit_thread_stack(asm: &mut Asm, need: &StackUse, threads: Option<&Threads>) {
     if let Some(t) = threads {
         asm.bind(t.stack);
         asm.bytes(&need.for_threads().to_le_bytes());
     }
 }
 
-/// Goes on with a stack of its own for `main`, if it is known how much that needs (the number at `size`; else 0) and the
-/// system may give less: the arguments and the environment have a quarter of what it gives, or less.
+/// Goes on with a stack of `size` bytes of its own for `main`, which needs as much, if the system may give less: the arguments and the environment have a quarter of what it gives, or less.
 /// If there is no room for one, all stays as it is.
-pub(crate) fn emit_main_stack(asm: &mut Asm, size: Label) {
+pub(crate) fn emit_main_stack(asm: &mut Asm, size: u64) {
     let stay = asm.label();
-    asm.address(RAX, size);
-    mov_r_rm(asm, RBX, based(RAX, 0));
-    enc(asm, true, false, &[0x85], RBX, Rm::R(RBX)); // test rbx, rbx
-    asm.jcc(CC_E, stay);
+    mov_r_imm(asm, RBX, size as i64, false);
     alu_imm(asm, 5, Rm::R(RSP), 16);
     mov_r_imm(asm, RDI, 3, false); // RLIMIT_STACK
     mov_r_rm(asm, RSI, Rm::R(RSP));

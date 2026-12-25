@@ -140,8 +140,7 @@ pub(crate) struct Runtime {
     pub(crate) shared: a64mac::Shared,
     /// The functions of libSystem used so far, in the order of their pointers.
     functions: Vec<&'static str>,
-    /// Where the bytes are that the stack of `main` needs, and that of any other thread, or 0 (`stack.rs`).
-    main_stack: Label,
+    /// Where the bytes are that the stack of each thread but the first needs, or 0 (`stack.rs`). In a program with threads.
     pub(crate) thread_stack: Label,
 }
 
@@ -187,9 +186,9 @@ impl Runtime {
             error,
             sys,
         };
-        let (main_stack, thread_stack) = (asm.label(), asm.label());
+        let thread_stack = asm.label();
         let shared = a64mac::Shared::new(asm);
-        Runtime { way, uses: *uses, checks, labels, shared, functions: Vec::new(), main_stack, thread_stack }
+        Runtime { way, uses: *uses, checks, labels, shared, functions: Vec::new(), thread_stack }
     }
 
     /// The code for threads.
@@ -336,8 +335,9 @@ impl Runtime {
     // -----------------------------------------------------------------------------------
     // The start
 
-    /// The entry point: sets everything up, calls `main` and ends with its result.
-    pub(crate) fn start(&mut self, asm: &mut Asm, program: &Program, main: Label) {
+    /// The entry point: sets everything up, calls `main` and ends with its result. `stack`: the bytes that `main` needs, if the
+    /// system may give it less.
+    pub(crate) fn start(&mut self, asm: &mut Asm, program: &Program, main: Label, stack: u64) {
         let (handler, data) = (asm.label(), asm.label());
         if !self.linux() {
             // main(argc, argv, envp, apple)
@@ -349,8 +349,12 @@ impl Runtime {
         }
         asm.put(mov(29, ZR));
         self.handle_faults(asm, handler);
-        if self.linux() {
-            self.own_stack(asm);
+        if self.linux() && self.has_threads() {
+            // What it reads is on the stack that the kernel made: before there may be another one.
+            a64par::single_instructions(self, asm);
+        }
+        if stack > 0 {
+            self.own_stack(asm, stack);
         }
         if self.uses.prints() || [SysOp::Write, SysOp::Sendto].iter().any(|op| self.uses.has_sys(*op)) {
             // A write to a closed pipe or connection is an error, not the end.
@@ -434,13 +438,11 @@ impl Runtime {
         asm.add_imm(SP, SP, 32);
     }
 
-    /// Goes on with a stack of its own for `main`, if it is known how much that needs and the system may give less, as
-    /// `x86opt::emit_main_stack` does. (On macOS the file says how much it needs.)
-    fn own_stack(&mut self, asm: &mut Asm) {
+    /// Goes on with a stack of `size` bytes of its own for `main` if the system may give less, as `x86opt::emit_main_stack` does.
+    /// Nothing after it finds what the kernel put on the stack.
+    fn own_stack(&mut self, asm: &mut Asm, size: u64) {
         let stay = asm.label();
-        asm.address(9, self.main_stack);
-        asm.put(load(Mem::X, 20, 9, 0));
-        asm.jump_zero(20, stay);
+        asm.mov_imm(20, size as i64);
         asm.add_imm(SP, SP, -16);
         asm.mov_imm(0, 3); // RLIMIT_STACK
         asm.add_imm(1, SP, 0);
@@ -1186,9 +1188,9 @@ impl Runtime {
     /// The whole executable: `asm` has all code. `Err`: this is more than `most` bytes.
     /// With how much stack its threads need, for the code that makes the stacks.
     pub(crate) fn finish(self, mut asm: Asm, most: u64, need: &StackUse) -> Result<Vec<u8>, BackendError> {
-        for (at, bytes) in [(self.main_stack, need.for_main()), (self.thread_stack, need.for_threads())] {
-            asm.bind(at);
-            asm.bytes(&bytes.to_le_bytes());
+        if self.has_threads() {
+            asm.bind(self.thread_stack);
+            asm.bytes(&need.for_threads().to_le_bytes());
         }
         let state = self.handler_stack() + HANDLER_STACK as u64;
         match self.way.os {
