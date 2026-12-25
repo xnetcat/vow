@@ -1113,7 +1113,7 @@ impl Runtime {
             SysOp::Sigwait => self.svc(asm, 137),
             SysOp::Discard => self.svc(asm, 233),
             SysOp::Truncate => self.svc(asm, 46),
-            SysOp::Lock => self.svc(asm, 25),
+            SysOp::Lock | SysOp::FindLock => self.svc(asm, 25),
         }
     }
 

@@ -1,0 +1,453 @@
+// The bytes of a SQLite file: numbers of variable length, records and the cells of a page. Part of std/sqlite.vow.
+//
+// Everything here takes any bytes: a place outside of them reads as 0, and what cannot be right is refused where it is used,
+// so that a damaged file is an error and never more.
+
+import "std/float.vow";
+import "std/sql.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// ----- Numbers -----
+
+fn sqlite.u8(ref s: Str, i: i64) -> i64 { if i in 0..Str.len(s) { s[i] } else { 0 } }
+
+fn sqlite.u16(ref s: Str, i: i64) -> i64 {
+  if 0 <= i && i < Str.len(s) - 1 { s[i] * 256 + s[i + 1] } else { 0 }
+}
+
+fn sqlite.u32(ref s: Str, i: i64) -> i64 {
+  if 0 <= i && i < Str.len(s) - 3 {
+    ((s[i] * 256 + s[i + 1]) * 256 + s[i + 2]) * 256 + s[i + 3]
+  } else {
+    0
+  }
+}
+
+// `n` bytes from `i` on, the highest first, onto `x`.
+fn sqlite.big(ref s: Str, i: i64, n: i64, x: i64) -> i64 decreases n {
+  if 0 < n { sqlite.big(s, i + 1, n - 1, x * 256 + sqlite.u8(s, i)) } else { x }
+}
+
+fn sqlite.push_u16(s: Str, x: i64) -> Str { text.push_byte(text.push_byte(s, i64.shr_u(x, 8)), x) }
+
+fn sqlite.push_u32(s: Str, x: i64) -> Str {
+  sqlite.push_u16(sqlite.push_u16(s, i64.shr_u(x, 16)), x)
+}
+
+fn sqlite.push_big(s: Str, x: i64, n: i64) -> Str decreases n {
+  if 0 < n { sqlite.push_big(text.push_byte(s, i64.shr_u(x, 8 * (n - 1))), x, n - 1) } else { s }
+}
+
+// A number of one to nine bytes, and where the next thing begins.
+type sqlite.Var { var(v: i64, next: i64) }
+
+fn sqlite.var_from(ref s: Str, i: i64, left: i64, x: i64) -> sqlite.Var decreases left {
+  let b = sqlite.u8(s, i);
+  if left <= 1 {
+    sqlite.Var.var(x * 256 + b, i + 1)
+  } else if b < 128 {
+    sqlite.Var.var(x * 128 + b, i + 1)
+  } else {
+    sqlite.var_from(s, i + 1, left - 1, x * 128 + (b - 128))
+  }
+}
+
+fn sqlite.var(ref s: Str, i: i64) -> sqlite.Var {
+  let b = sqlite.u8(s, i);
+  if b < 128 { sqlite.Var.var(b, i + 1) } else { sqlite.var_from(s, i, 9, 0) }
+}
+
+fn sqlite.var_size_from(x: i64, n: i64) -> i64 where 0 <= n decreases 9 - n {
+  if n < 9 && i64.shr_u(x, 7) != 0 { sqlite.var_size_from(i64.shr_u(x, 7), n + 1) } else { n }
+}
+
+fn sqlite.var_size(x: i64) -> i64 {
+  if x in 0..128 { 1 } else if i64.shr_u(x, 56) != 0 { 9 } else { sqlite.var_size_from(x, 1) }
+}
+
+fn sqlite.push_var_from(s: Str, x: i64, n: i64) -> Str decreases n {
+  if 1 < n {
+    let s = text.push_byte(s, i64.or(128, i64.and(i64.shr_u(x, 7 * (n - 1)), 127)));
+    sqlite.push_var_from(s, x, n - 1)
+  } else {
+    text.push_byte(s, i64.and(x, 127))
+  }
+}
+
+fn sqlite.push_var_high(s: Str, x: i64, n: i64) -> Str decreases n {
+  if 0 < n {
+    let s = text.push_byte(s, i64.or(128, i64.and(i64.shr_u(x, 7 * (n - 1)), 127)));
+    sqlite.push_var_high(s, x, n - 1)
+  } else {
+    s
+  }
+}
+
+fn sqlite.push_var(s: Str, x: i64) -> Str {
+  if x in 0..128 {
+    Str.push(s, x)
+  } else {
+    let n = sqlite.var_size(x);
+    if n == 9 {
+      // Eight bytes of seven bits, and the last eight bits whole.
+      let s = sqlite.push_var_high(s, i64.shr_u(x, 8), 8);
+      text.push_byte(s, x)
+    } else {
+      sqlite.push_var_from(s, x, n)
+    }
+  }
+}
+
+// ----- Records -----
+//
+// A record is the length of its head, a number for each value that says its kind, and the values.
+
+// How many bytes a value of this kind has.
+fn sqlite.width(t: i64) -> i64 {
+  if t < 5 {
+    if t < 0 { 0 } else { t }
+  } else if t < 12 {
+    if t == 5 { 6 } else if t < 8 { 8 } else { 0 }
+  } else {
+    i64.div(t - 12, 2)
+  }
+}
+
+fn sqlite.signed(x: i64, bits: i64) -> i64 { i64.shr_s(i64.shl(x, 64 - bits), 64 - bits) }
+
+// The value of kind `t` whose bytes begin at `i`.
+fn sqlite.value(ref s: Str, t: i64, i: i64) -> sql.Value {
+  if t < 1 {
+    sql.Value.null
+  } else if t < 7 {
+    let n = sqlite.width(t);
+    sql.Value.int(sqlite.signed(sqlite.big(s, i, n, 0), 8 * n))
+  } else if t == 7 {
+    let x = f64.from_bits(sqlite.big(s, i, 8, 0));
+    if x ==. x { sql.Value.real(x) } else { sql.Value.null }
+  } else if t < 10 {
+    sql.Value.int(t - 8)
+  } else if t < 12 {
+    sql.Value.null
+  } else if i64.and(t, 1) == 0 {
+    sql.Value.blob(text.slice(s, i, i + sqlite.width(t)))
+  } else {
+    sql.Value.text(text.slice(s, i, i + sqlite.width(t)))
+  }
+}
+
+// The kind and the place of each value of the record that is `s` from `from` on, two numbers for each, pushed onto `v`. A head that
+// ends too early or too late ends the list; at most `most` values.
+fn sqlite.places(v: vec.Vec(i64), ref s: Str, i: i64, end: i64, at: i64, most: i64) -> vec.Vec(i64)
+  decreases most {
+  if i < end && 0 < most {
+    let var(t, next) = sqlite.var(s, i);
+    sqlite.places(vec.push(vec.push(v, t), at), s, next, end, at + sqlite.width(t), most - 1)
+  } else {
+    v
+  }
+}
+
+fn sqlite.clear(v: vec.Vec(i64)) -> vec.Vec(i64) { vec.truncate(v, 0, fn(x: i64) => Unit.unit) }
+
+// Whether the head of a record of `size` bytes fits what is there, and the values fit, too.
+fn sqlite.sound(ref v: vec.Vec(i64), ref s: Str) -> Bool {
+  let n = vec.len(v);
+  if 2 <= n { 0 <= v[n - 2] && v[n - 1] <= Str.len(s) - sqlite.width(v[n - 2]) } else { true }
+}
+
+fn sqlite.head(v: vec.Vec(i64), ref s: Str) -> vec.Vec(i64) {
+  let var(size, next) = sqlite.var(s, 0);
+  let v = sqlite.places(sqlite.clear(v), s, next, size, size, 32767);
+  if size <= Str.len(s) && sqlite.sound(v, s) { v } else { sqlite.clear(v) }
+}
+
+fn sqlite.int_kind(n: i64) -> i64 {
+  if n in 0..2 {
+    8 + n
+  } else if n in -128..128 {
+    1
+  } else if n in -32768..32768 {
+    2
+  } else if n in -8388608..8388608 {
+    3
+  } else if n in -2147483648..2147483648 {
+    4
+  } else if n in -140737488355328..140737488355328 {
+    5
+  } else {
+    6
+  }
+}
+
+fn sqlite.kind_of(ref v: sql.Value) -> i64 {
+  match v {
+    null => 0,
+    int(n) => sqlite.int_kind(n),
+    real(x) => 7,
+    text(s) => 13 + 2 * Str.len(s),
+    blob(s) => 12 + 2 * Str.len(s),
+  }
+}
+
+fn sqlite.push_body(out: Str, ref v: sql.Value) -> Str {
+  match v {
+    null => out,
+    int(n) => sqlite.push_big(out, n, sqlite.width(sqlite.int_kind(n))),
+    real(x) => sqlite.push_big(out, f64.to_bits(x), 8),
+    text(s) => Str.concat(out, s),
+    blob(s) => Str.concat(out, s),
+  }
+}
+
+// The size of the head without the bytes of its own length.
+fn sqlite.kinds_size(ref v: vec.Vec(sql.Value), i: i64, n: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    sqlite.kinds_size(v, i + 1, n + sqlite.var_size(sqlite.kind_of(v[i])))
+  } else {
+    n
+  }
+}
+
+fn sqlite.record(ref v: vec.Vec(sql.Value)) -> Str {
+  let n = sqlite.kinds_size(v, 0, 0);
+  let size = if n < 127 { n + 1 } else { n + sqlite.var_size(n + 2) };
+  let out = vec.fold(
+    v, sqlite.push_var("", size), fn(out, ref x) => sqlite.push_var(out, sqlite.kind_of(x))
+  );
+  vec.fold(v, out, fn(out, ref x) => sqlite.push_body(out, x))
+}
+
+// All values of a record.
+proc sqlite.values(ref s: Str) -> vec.Vec(sql.Value) {
+  let v = sqlite.head(vec.new(), s);
+  let r = loop (i: i64 = 0, out: vec.Vec(sql.Value) = vec.new()) -> vec.Vec(sql.Value) where 0 <= i {
+    if i < vec.len(v) - 1 {
+      continue(i + 2, vec.push(out, sqlite.value(s, v[i], v[i + 1])))
+    } else {
+      break(out)
+    }
+  };
+  vec.drop(v);
+  r
+}
+
+// ----- Order -----
+//
+// null, then numbers, then texts, then blobs. Whole and real numbers compare as what they are, without rounding.
+
+type sqlite.Collation { binary, nocase, rtrim } derive (eq, show)
+
+fn sqlite.sign(x: i64) -> i64 { if x < 0 { -1 } else if 0 < x { 1 } else { 0 } }
+
+fn sqlite.compare_ints(a: i64, b: i64) -> i64 { if a < b { -1 } else if b < a { 1 } else { 0 } }
+
+fn sqlite.compare_reals(a: f64, b: f64) -> i64 {
+  if a <. b { -1 } else if b <. a { 1 } else { 0 }
+}
+
+fn sqlite.compare_mixed(n: i64, x: f64) -> i64 {
+  if x >=. 9223372036854775808.0 {
+    -1
+  } else if x <. -9223372036854775808.0 {
+    1
+  } else {
+    let whole = f64.to_i64(x);
+    if n < whole {
+      -1
+    } else if whole < n {
+      1
+    } else {
+      // What `x` has behind the point decides.
+      sqlite.compare_reals(f64.from_i64(whole), x)
+    }
+  }
+}
+
+fn sqlite.nocase_from(ref a: Str, ref b: Str, i: i64) -> i64 where 0 <= i decreases Str.len(a) - i {
+  if i < Str.len(a) && i < Str.len(b) {
+    let x = text.lower_byte(a[i]);
+    let y = text.lower_byte(b[i]);
+    if x == y { sqlite.nocase_from(a, b, i + 1) } else { x - y }
+  } else {
+    sqlite.compare_ints(Str.len(a), Str.len(b))
+  }
+}
+
+fn sqlite.without_spaces(ref s: Str, n: i64) -> i64 where n <= Str.len(s) decreases n {
+  if 0 < n { if s[n - 1] == ' ' { sqlite.without_spaces(s, n - 1) } else { n } } else { 0 }
+}
+
+fn sqlite.compare_texts(ref a: Str, ref b: Str, c: sqlite.Collation) -> i64 {
+  match c {
+    binary => sqlite.sign(text.compare(a, b)),
+    nocase => sqlite.sign(sqlite.nocase_from(a, b, 0)),
+    rtrim => {
+      let x = text.slice(a, 0, sqlite.without_spaces(a, Str.len(a)));
+      let y = text.slice(b, 0, sqlite.without_spaces(b, Str.len(b)));
+      let r = sqlite.sign(text.compare(x, y));
+      let _ = Str.drop(x);
+      let _ = Str.drop(y);
+      r
+    },
+  }
+}
+
+fn sqlite.rank(ref v: sql.Value) -> i64 {
+  match v {
+    null => 0,
+    int(n) => 1,
+    real(x) => 1,
+    text(s) => 2,
+    blob(s) => 3,
+  }
+}
+
+// Below 0, 0 or above 0.
+fn sqlite.compare(ref a: sql.Value, ref b: sql.Value, c: sqlite.Collation) -> i64 {
+  match a {
+    int(x) => match b {
+      int(y) => sqlite.compare_ints(x, y),
+      real(y) => sqlite.compare_mixed(x, y),
+      _ => 1 - sqlite.rank(b),
+    },
+    real(x) => match b {
+      int(y) => -sqlite.compare_mixed(y, x),
+      real(y) => sqlite.compare_reals(x, y),
+      _ => 1 - sqlite.rank(b),
+    },
+    text(x) => match b {
+      text(y) => sqlite.compare_texts(x, y, c),
+      _ => 2 - sqlite.rank(b),
+    },
+    blob(x) => match b {
+      blob(y) => sqlite.sign(text.compare(x, y)),
+      _ => 3 - sqlite.rank(b),
+    },
+    null => -sqlite.rank(b),
+  }
+}
+
+// How the column of an index is ordered.
+type sqlite.Order { order(collation: sqlite.Collation, down: Bool) }
+
+fn sqlite.order_at(ref v: vec.Vec(sqlite.Order), i: i64) -> sqlite.Order {
+  if i in 0..vec.len(v) { v[i] } else { sqlite.Order.order(sqlite.Collation.binary, false) }
+}
+
+// The values `key` against the first ones of the record that is `s` from `i` on: below 0 when the key comes first. The
+// record may have more values than the key; then they are the same, 0.
+fn sqlite.compare_from(
+  ref key: vec.Vec(sql.Value), ref by: vec.Vec(sqlite.Order), ref s: Str, k: i64, i: i64, end: i64,
+  at: i64
+) -> i64
+  where 0 <= k decreases vec.len(key) - k {
+  if k < vec.len(key) {
+    if i < end {
+      let var(t, next) = sqlite.var(s, i);
+      let order(collation, down) = sqlite.order_at(by, k);
+      let v = sqlite.value(s, t, at);
+      let c = sqlite.compare(key[k], v, collation);
+      let _ = sql.Value.free(v);
+      if c == 0 {
+        sqlite.compare_from(key, by, s, k + 1, next, end, at + sqlite.width(t))
+      } else if down {
+        -c
+      } else {
+        c
+      }
+    } else {
+      1
+    }
+  } else {
+    0
+  }
+}
+
+fn sqlite.compare_record(
+  ref key: vec.Vec(sql.Value), ref by: vec.Vec(sqlite.Order), ref s: Str, from: i64
+) -> i64 {
+  let var(size, next) = sqlite.var(s, from);
+  sqlite.compare_from(key, by, s, 0, next, from + size, from + size)
+}
+
+// ----- Pages -----
+//
+// A page of a tree has a head of 8 or 12 bytes (after the 100 bytes of the file on page 1), the places of its cells, two
+// bytes each, and the cells, from the end of the page backwards.
+
+fn sqlite.inner_index() -> i64 { 2 }
+fn sqlite.inner_table() -> i64 { 5 }
+fn sqlite.leaf_index() -> i64 { 10 }
+fn sqlite.leaf_table() -> i64 { 13 }
+
+// Where the head is.
+fn sqlite.top(page: i64) -> i64 { if page == 1 { 100 } else { 0 } }
+
+fn sqlite.is_leaf(kind: i64) -> Bool { 8 <= kind }
+
+fn sqlite.is_table(kind: i64) -> Bool { i64.and(kind, 1) == 1 }
+
+fn sqlite.is_tree(kind: i64) -> Bool { kind == 2 || kind == 5 || kind == 10 || kind == 13 }
+
+fn sqlite.head_size(kind: i64) -> i64 { if sqlite.is_leaf(kind) { 8 } else { 12 } }
+
+fn sqlite.cells(ref p: Str, top: i64) -> i64 { sqlite.u16(p, top + 3) }
+
+// The first byte of the cells. 0 stands for 65536.
+fn sqlite.cells_from(ref p: Str, top: i64) -> i64 {
+  let n = sqlite.u16(p, top + 5);
+  if n == 0 { 65536 } else { n }
+}
+
+// Where cell `i` is.
+fn sqlite.cell_at(ref p: Str, top: i64, i: i64) -> i64 {
+  sqlite.u16(p, top + (if sqlite.u8(p, top) < 8 { 12 } else { 8 }) + 2 * i)
+}
+
+// How much of a payload of `size` bytes is in the cell itself. `usable`: the bytes of a page that are used.
+fn sqlite.local(usable: i64, table: Bool, size: i64) -> i64 {
+  let most = if table { usable - 35 } else { i64.div((usable - 12) * 64, 255) - 23 };
+  if size <= most {
+    size
+  } else {
+    let least = i64.div((usable - 12) * 32, 255) - 23;
+    let k = least + i64.rem(size - least, std.max(1, usable - 4));
+    if k <= most { k } else { least }
+  }
+}
+
+// The parts of a cell: `child` is the page below it, `key` the number of the row, `size` that of the whole payload, `local`
+// bytes of which are from `at` on, and `next` is the page with the rest, or 0. `end`: where the cell ends.
+type sqlite.Cell {
+  cell(child: i64, key: i64, size: i64, at: i64, local: i64, next: i64, end: i64),
+}
+
+fn sqlite.cell(ref p: Str, usable: i64, kind: i64, at: i64) -> sqlite.Cell {
+  if kind == 5 {
+    let var(key, end) = sqlite.var(p, at + 4);
+    sqlite.Cell.cell(sqlite.u32(p, at), key, 0, end, 0, 0, end)
+  } else {
+    let child = if kind == 2 { sqlite.u32(p, at) } else { 0 };
+    let var(size, from) = sqlite.var(p, if kind == 2 { at + 4 } else { at });
+    let var(key, from) = if kind == 13 {
+      sqlite.var(p, from)
+    } else {
+      sqlite.Var.var(0, from)
+    };
+    let local = sqlite.local(usable, kind == 13, size);
+    if local == size {
+      sqlite.Cell.cell(child, key, size, from, local, 0, from + local)
+    } else {
+      sqlite.Cell.cell(child, key, size, from, local, sqlite.u32(p, from + local), from + local + 4)
+    }
+  }
+}
+
+// How many bytes of the page a cell takes: at least 4, as a hole that it leaves has to be written down.
+fn sqlite.cell_size(ref p: Str, usable: i64, kind: i64, at: i64) -> i64 {
+  let c = sqlite.cell(p, usable, kind, at);
+  std.max(4, c.end - at)
+}

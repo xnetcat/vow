@@ -127,6 +127,12 @@ struct Lock {
     write: bool,
 }
 
+impl Lock {
+    fn meets(&self, file: usize, from: i64, to: i64) -> bool {
+        self.file == file && self.from < to && from < self.to
+    }
+}
+
 /// Where a path leads, whether or not something is there.
 struct Place {
     /// From the root, without `.` and `..`.
@@ -437,6 +443,28 @@ impl World {
                 let open = *self.handles.get(&a[0]).ok_or(EBADF)?;
                 let word = |i: usize| i64::from_le_bytes(memory[at(2) + i..][..8].try_into().unwrap());
                 self.lock(open, word(0) as u16, (word(0) >> 16) as u16, word(8), word(16), word(24))
+            }
+            SysOp::FindLock => {
+                let open = *self.handles.get(&a[0]).ok_or(EBADF)?;
+                let b = &mut memory[at(2)..][..vow_ir::LOCK_BYTES as usize];
+                let word = |i: usize| i64::from_le_bytes(b[i..][..8].try_into().unwrap());
+                let kind = word(0) as u16;
+                let (file, from, to) = self.lock_range(open, (word(0) >> 16) as u16, word(8), word(16), word(24))?;
+                if kind > 1 {
+                    return Err(EINVAL);
+                }
+                let found = self.locks.iter().find(|l| l.open != open && l.meets(file, from, to) && (kind == 1 || l.write));
+                match found {
+                    None => b[..2].copy_from_slice(&2u16.to_le_bytes()),
+                    Some(l) => {
+                        let len = if l.to == i64::MAX { 0 } else { l.to - l.from };
+                        b[..4].copy_from_slice(&u32::from(l.write).to_le_bytes());
+                        b[8..16].copy_from_slice(&l.from.to_le_bytes());
+                        b[16..24].copy_from_slice(&len.to_le_bytes());
+                        b[24..28].copy_from_slice(&(-1i32).to_le_bytes());
+                    }
+                }
+                Ok(0)
             }
             SysOp::Fsync => match self.kind(a[0])? {
                 Kind::File { .. } | Kind::Dir { .. } => Ok(0),
@@ -864,9 +892,9 @@ impl World {
         Ok(())
     }
 
-    /// `F_OFD_SETLK`: `open` owns the lock on `len` bytes from `start` on, all if `len` is 0.
-    fn lock(&mut self, open: usize, kind: u16, whence: u16, start: i64, len: i64, pid: i64) -> Result<i64, i64> {
-        let Kind::File { file, at, read, write, .. } = self.open[open] else { return Err(EBADF) };
+    /// The file that `open` is, and which bytes of it a `struct flock` means: `len` from `start` on, all if `len` is 0.
+    fn lock_range(&self, open: usize, whence: u16, start: i64, len: i64, pid: i64) -> Result<(usize, i64, i64), i64> {
+        let Kind::File { file, at, .. } = self.open[open] else { return Err(EBADF) };
         let base = match whence {
             0 => 0,
             1 => at as i64,
@@ -879,19 +907,28 @@ impl World {
             1.. => (from, from.checked_add(len).ok_or(EOVERFLOW)?),
             _ => (from.checked_add(len).filter(|f| *f >= 0).ok_or(EINVAL)?, from),
         };
-        if pid as i32 != 0 || kind > 2 {
+        if pid as i32 != 0 {
+            return Err(EINVAL);
+        }
+        Ok((file, from, to))
+    }
+
+    /// `F_OFD_SETLK`: `open` has the lock on these bytes afterwards.
+    fn lock(&mut self, open: usize, kind: u16, whence: u16, start: i64, len: i64, pid: i64) -> Result<i64, i64> {
+        let (file, from, to) = self.lock_range(open, whence, start, len, pid)?;
+        let Kind::File { read, write, .. } = self.open[open] else { return Err(EBADF) };
+        if kind > 2 {
             return Err(EINVAL);
         }
         if kind == 0 && !read || kind == 1 && !write {
             return Err(EBADF);
         }
-        let meets = |l: &Lock| l.file == file && l.from < to && from < l.to;
-        if kind < 2 && self.locks.iter().any(|l| l.open != open && meets(l) && (kind == 1 || l.write)) {
+        if kind < 2 && self.locks.iter().any(|l| l.open != open && l.meets(file, from, to) && (kind == 1 || l.write)) {
             return Err(EAGAIN);
         }
         let mut kept = Vec::new();
         for l in std::mem::take(&mut self.locks) {
-            if l.open != open || !meets(&l) {
+            if l.open != open || !l.meets(file, from, to) {
                 kept.push(l);
                 continue;
             }

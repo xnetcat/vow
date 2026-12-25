@@ -17,7 +17,7 @@
 use crate::rt::{add, call, if_, int, le, load, lt, prim, store, sub, Fb, FnTable, STR_BYTES};
 use crate::{ArgPos, Cx, LResult, Lowerer, Rt};
 use vow_core::{Diag, ExternDecl, Mult, Span, TermRef};
-use vow_ir::{Expr, FuncId, PrimOp, SysOp, Ty, FIRST_HANDLE, NONBLOCK, SET_LOCK};
+use vow_ir::{Expr, FuncId, PrimOp, SysOp, Ty, FIRST_HANDLE, GET_LOCK, NONBLOCK, SET_LOCK};
 
 /// `EIO`, for a host whose answer makes no sense.
 const BAD_ANSWER: i64 = 5;
@@ -125,6 +125,7 @@ const BUILTINS: &[Builtin] = &[
     op("fs.sync_once", 1, 1, SysOp::Fsync, &[V(0)], Done),
     op("fs.resize_once", 3, 2, SysOp::Truncate, &[V(0), V(1)], Done),
     op("fs.lock_once", 2, 2, SysOp::Lock, &[V(0), K(SET_LOCK), Data(1, 0)], Done),
+    op("fs.find_lock_once", 2, 2, SysOp::FindLock, &[V(0), K(GET_LOCK), Data(1, 0)], Filled(1)),
     op("fs.rename_once", 10, 2, SysOp::Rename, &[Data(0, 0), Data(1, 0)], Done),
     op("fs.mkdir_once", 6, 2, SysOp::Mkdir, &[Data(0, 0), V(1)], Done),
     op("fs.rmdir_once", 5, 1, SysOp::Rmdir, &[Data(0, 0)], Done),

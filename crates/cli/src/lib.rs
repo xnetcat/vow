@@ -126,6 +126,10 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("model.vow", include_str!("../../../std/model.vow")),
     ("task.vow", include_str!("../../../std/task.vow")),
     ("sql.vow", include_str!("../../../std/sql.vow")),
+    ("disk.vow", include_str!("../../../std/disk.vow")),
+    ("sqlite/page.vow", include_str!("../../../std/sqlite/page.vow")),
+    ("sqlite/pager.vow", include_str!("../../../std/sqlite/pager.vow")),
+    ("sqlite/tree.vow", include_str!("../../../std/sqlite/tree.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {

@@ -76,6 +76,8 @@ pub enum SysOp {
     Truncate,
     /// `fcntl` with `F_OFD_SETLK`: takes, changes or gives back a lock on a range of bytes, which belongs to the open file.
     Lock,
+    /// `fcntl` with `F_OFD_GETLK`: whether another open file has a lock that excludes this one. The kind becomes 2 if none has.
+    FindLock,
 }
 
 /// What an operand is.
@@ -152,6 +154,8 @@ const SIGNALS: i64 = 8;
 pub const DISCARD: i64 = 4;
 /// `F_OFD_SETLK`.
 pub const SET_LOCK: i64 = 37;
+/// `F_OFD_GETLK`.
+pub const GET_LOCK: i64 = 36;
 /// `sizeof(struct flock)`: the kind (0 to read, 1 to write, 2 none) and where the range counts from, 16 bits each, 4 bytes of
 /// nothing, the first byte and the number of bytes of the range (0: up to the end), 64 bits each, and 8 bytes that have to be 0.
 pub const LOCK_BYTES: i64 = 32;
@@ -208,6 +212,7 @@ pub const SYS_TABLE: &[Row] = &[
     quiet(SysOp::Discard, "madvise", 28, &[Writes(Operand(1)), Int, Is(DISCARD)]),
     row(SysOp::Truncate, "ftruncate", 77, &[Int, Int]),
     row(SysOp::Lock, "fcntl", 72, &[Int, Is(SET_LOCK), Reads(Bytes(LOCK_BYTES))]),
+    row(SysOp::FindLock, "fcntl", 72, &[Int, Is(GET_LOCK), Updates(Bytes(LOCK_BYTES))]),
 ];
 
 impl SysOp {

@@ -77,6 +77,7 @@ const F_GETFL: i64 = 3;
 const F_SETFL: i64 = 4;
 const F_FULLFSYNC: i64 = 51;
 const F_OFD_SETLK: i64 = 90;
+const F_OFD_GETLK: i64 = 92;
 const F_DUPFD_CLOEXEC: i64 = 67;
 const O_NONBLOCK: u64 = 4;
 
@@ -829,10 +830,11 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
         // place are what the call gives on Linux.
         SysOp::Discard => rt.map_again(asm),
         SysOp::Truncate => rt.checked(asm, "_ftruncate"),
-        SysOp::Lock => {
+        SysOp::Lock | SysOp::FindLock => {
             // [16]: the struct flock of macOS: the first byte, the number of bytes, a process, the kind and where the range
-            // counts from.
-            asm.add_imm(SP, SP, -48);
+            // counts from. [48]: where the program has its own.
+            asm.add_imm(SP, SP, -64);
+            asm.put(store(Mem::X, 2, SP, 48));
             asm.put(load(Mem::X, 9, 2, 8));
             asm.put(load(Mem::X, 10, 2, 16));
             asm.put(pair(false, 9, 10, SP, 16, Step::None));
@@ -847,8 +849,18 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
             asm.put(load(Mem::H, 10, 2, 2));
             asm.put(store(Mem::H, 10, SP, 38));
             asm.add_imm(9, SP, 16);
-            fcntl(rt, asm, F_OFD_SETLK);
-            asm.add_imm(SP, SP, 48);
+            fcntl(rt, asm, if op == SysOp::Lock { F_OFD_SETLK } else { F_OFD_GETLK });
+            if op == SysOp::FindLock {
+                // 1, 2 and 3 are 0, 2 and 1 here. After an error it is what it was.
+                asm.put(load(Mem::X, 2, SP, 48));
+                asm.put(load(Mem::H, 9, SP, 36));
+                asm.put(a64::logic(Logic::Orr, false, 9, ZR, 9, Shift::Lsl, 3));
+                asm.mov_imm(10, 0x0102_0000);
+                asm.put(a64::shift_by(Shift::Lsr, 10, 10, 9));
+                asm.put(a64::logic_imm(Logic::And, 10, 10, 0xFF));
+                asm.put(store(Mem::H, 10, 2, 0));
+            }
+            asm.add_imm(SP, SP, 64);
         }
     }
     asm.bind(done);
