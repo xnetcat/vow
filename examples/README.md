@@ -57,6 +57,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `crawl.vow` | finds the broken links of a site, several pages at a time, with a time limit and an end at Ctrl-C (`std/task.vow`); without an address it serves a small site itself |
 | `webapp/` | a task list for a crew: one program for the server and one for the browser, which share the jobs, their rules and the view; the first page is HTML, the browser goes on with it; adding, changing, ordering, filtering, dragging, work without a connection |
 | `times.vow` | arguments declared and read with `std/args.vow`: a flag, options with text and with a number, `--help`, and what is said when they are wrong |
+| `hosts/` | the price of an order as an export that takes and gives JSON, called by a server in Node and by a Cloudflare Worker |
 | `links.vow` | regular expressions with `std/regex.vow`: the links and the headings of a Markdown text, and the text as HTML |
 | `pages.vow` | a small site from Markdown files with `std/md.vow`: links between the files, a table of contents, headings that link to themselves |
 | `toml2json.vow` | a TOML file as JSON with `std/toml.vow` and `std/json.vow`: walking through a tree of values, errors with their place |

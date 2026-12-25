@@ -39,7 +39,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     (
         "--loader",
-        "--loader      with --target wasm: also write vow.js beside the module, which runs it in Node, Bun, Deno or a page
+        "--loader      with --target wasm: also write vow.js beside the module, which runs it in Node, Bun, Deno or a page, and types for TypeScript
               (docs/WEB.md)",
     ),
     (

@@ -69,18 +69,74 @@ pub fn describe_exports(module: &mut Vec<u8>, interface: &Interface) {
 /// starts them, and the script of their workers.
 const LOADER: &str = include_str!("../../../web/vow.js");
 const RUNTIME: &str = include_str!("../../../web/vow-ui.js");
+const TYPES: &str = include_str!("../../../web/vow.d.ts");
 const TEAM: &str = include_str!("../../../web/vow-threads.js");
 const WORKER: &str = include_str!("../../../web/vow-worker.js");
 const NET: &str = include_str!("../../../web/vow-net.js");
 
-/// The files that load `module` where it is not a page made by `--target web`: `vow.js`, and for a module with threads
-/// what that needs next to it.
-pub fn loader(module: &[u8]) -> Vec<(&'static str, &'static str)> {
-    let mut files = vec![("vow.js", LOADER)];
+/// The files that load `module` where it is not a page made by `--target web`: `vow.js`, for a module with threads
+/// what that needs next to it, and the types of all this for TypeScript. `stem` is the name of the module without `.wasm`.
+pub fn loader(module: &[u8], stem: &str, interface: &Interface) -> Vec<(String, String)> {
+    let mut files = vec![("vow.js", LOADER), ("vow.d.ts", TYPES)];
     if module.windows(THREADED.len()).any(|w| w == THREADED) {
         files.extend([("vow-threads.js", TEAM), ("vow-worker.js", WORKER), ("vow-net.js", NET)]);
     }
+    let mut files: Vec<(String, String)> = files.into_iter().map(|(name, text)| (name.into(), text.into())).collect();
+    if !interface.exports.is_empty() {
+        files.push((format!("{stem}.d.ts"), typescript(interface)));
+    }
     files
+}
+
+/// The name of a parameter in TypeScript, where some names of Vow are words of the language.
+fn parameter(name: &str) -> String {
+    const WORDS: &str = " arguments await break case catch class const continue debugger default delete do else enum eval export extends false \
+        finally for function if implements import in instanceof interface let new null package private protected public return static super \
+        switch this throw true try typeof var void while with yield ";
+    let more = if WORDS.contains(&format!(" {name} ")) { "$" } else { "" };
+    format!("{name}{more}")
+}
+
+/// The exports of a program as an interface of TypeScript, for `loadVow<Exports>`.
+fn typescript(interface: &Interface) -> String {
+    let handle = |n: &usize| format!("VowHandle<{}>", Json::str(interface.types[*n].clone()).encode());
+    let mut text = String::from(
+        "// What the module exports, for TypeScript: `loadVow<Exports>(..)` of vow.js.\n\
+         // Written by `vow build --target wasm --loader`, anew each time.\n",
+    );
+    if !interface.types.is_empty() {
+        text.push_str("import type { VowHandle } from \"./vow.js\";\n");
+    }
+    text.push_str("\nexport interface Exports {\n");
+    for e in &interface.exports {
+        let params: Vec<String> = e
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, (t, borrowed))| {
+                let ty = match t {
+                    HostType::I64 => "number | bigint".into(),
+                    HostType::F64 => "number".into(),
+                    HostType::Bool => "boolean".into(),
+                    HostType::Unit => "undefined".into(),
+                    HostType::Str => "string | Uint8Array".into(),
+                    HostType::Handle(n) => handle(n),
+                };
+                let how = if matches!(t, HostType::Handle(_)) && !borrowed { "/* used up */ " } else { "" };
+                format!("{}: {how}{ty}", parameter(&e.names[i]))
+            })
+            .collect();
+        let ret = match &e.ret {
+            HostType::I64 | HostType::F64 => "number".into(),
+            HostType::Bool => "boolean".into(),
+            HostType::Unit => "undefined".into(),
+            HostType::Str => "string".into(),
+            HostType::Handle(n) => handle(n),
+        };
+        text.push_str(&format!("  {}({}): {ret};\n", Json::str(e.name.clone()).encode(), params.join(", ")));
+    }
+    text.push_str("}\n");
+    text
 }
 
 /// The name of the custom section that says how the memory of a module is shared.

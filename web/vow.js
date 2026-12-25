@@ -3,7 +3,7 @@
  * or in Node 22, Bun and Deno. No dependencies.
  *
  *   import { loadVow } from "./vow.js";
- *   const app = await loadVow(fetch("prog.wasm"), {          // bytes, ArrayBuffer, Response or Promise of one
+ *   const app = await loadVow(fetch("prog.wasm"), {          // bytes, ArrayBuffer, Response, WebAssembly.Module or Promise of one
  *     stdout: (text) => {},                                    // what it prints; without this, the process's
  *                                                              // standard output, or the console of a page
  *     output: (stream, bytes) => {},                           // or: every byte written to stream 1 or 2, as it is
@@ -101,6 +101,7 @@
  * change it for any purpose, without conditions: web/LICENSE.
  * SPDX-License-Identifier: 0BSD
  */
+/* @ts-self-types="./vow.d.ts" */
 
 const MAX = BigInt(Number.MAX_SAFE_INTEGER);
 const BUILTIN = new Set(["print_i64", "print_bytes", "abort", "sys", "tick"]);
@@ -720,7 +721,7 @@ export async function loadVow(source, options = {}) {
     if (!bytes.ok) fail(`could not fetch the module: HTTP ${bytes.status}`);
     bytes = await bytes.arrayBuffer();
   }
-  const module = await WebAssembly.compile(bytes);
+  const module = bytes instanceof WebAssembly.Module ? bytes : await WebAssembly.compile(bytes);
   const [shares] = WebAssembly.Module.customSections(module, "vow.threads");
 
   // Link check: the module's imports and the declared ones must be the same set.

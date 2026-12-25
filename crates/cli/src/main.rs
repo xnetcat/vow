@@ -437,7 +437,12 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
         }
     };
     let out = output_path(args, target);
-    let loader = if args.loader { web::loader(&bytes) } else { Vec::new() };
+    let loader = if args.loader {
+        let stem = out.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        web::loader(&bytes, &stem, &vow_lower::interface(c.checker.env()))
+    } else {
+        Vec::new()
+    };
     for (name, text) in &loader {
         // A file of this name that is not one of ours is somebody's work.
         let path = out.with_file_name(name);

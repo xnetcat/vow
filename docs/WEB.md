@@ -821,6 +821,18 @@ process.exitCode = await app.main();
 What it prints goes to the standard output, in a page to the console, or to the function given as `stdout`. A file with `export` functions needs no `main`: call
 them as `app.exports.add(2, 3)`.
 
+`--loader` writes types for TypeScript, too: `vow.d.ts`, and `prog.d.ts` with the exports. A handle has the type of its value:
+
+```text
+import type { Exports } from "./prog.d.ts";
+const app = await loadVow<Exports>(readFile("prog.wasm"));
+const t: VowHandle<"Tally"> = app.exports["tally.new"]("tea");
+```
+
+[`examples/hosts`](../examples/hosts) has one program that answers requests in a server of Node and in a Cloudflare Worker. A worker may not compile a module
+while it runs, so `loadVow` also takes one that is compiled already, which is what `import module from "./shop.wasm"` gives there. The worker is tested in Node
+with the same limits, not at Cloudflare.
+
 ## A module for WASI
 
 ```sh

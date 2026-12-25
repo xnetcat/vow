@@ -49,6 +49,8 @@ pub struct ExportSig {
     pub name: String,
     /// Each parameter's type, and whether the function only borrows it (`ref`).
     pub params: Vec<(HostType, bool)>,
+    /// The names of these parameters.
+    pub names: Vec<String>,
     pub ret: HostType,
 }
 
@@ -168,7 +170,8 @@ impl Lowerer<'_> {
         if let HostType::Handle(_) = ret {
             self.closed_handle(f, &nf, f.span, "the result")?;
         }
-        Ok(ExportSig { name: f.name.to_string(), params, ret })
+        let names = f.params.iter().map(|p| p.name.to_string()).collect();
+        Ok(ExportSig { name: f.name.to_string(), params, names, ret })
     }
 
     fn closed_handle(&self, f: &FnDecl, nf: &Nf, span: Span, what: &str) -> LResult<()> {
