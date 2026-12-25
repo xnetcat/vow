@@ -1,0 +1,49 @@
+// Answers for `ci/data_test.py fuzzy`: `a` and `b` are texts, or `b` is a list of them with `/` between.
+import "cases.vow";
+import "std/float.vow";
+import "std/fuzzy.vow";
+
+proc joined(out: Str, x: i64) -> Str {
+  let r = $"{out}{x} ";
+  Str.drop(out);
+  r
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let r = if op == "distance" {
+    $"{fuzzy.distance(a, b)}"
+  } else if op == "typos" {
+    $"{fuzzy.typos(a, b)}"
+  } else if op == "likeness" {
+    $"{fuzzy.likeness(a, b)}"
+  } else if op == "find" {
+    match fuzzy.find(a, b) {
+      none => "none",
+      found(score, at) => {
+        let out = for x in at with out: Str = joined("", score) { joined(out, x) };
+        vec.drop(at);
+        out
+      },
+    }
+  } else {
+    let v = if Str.len(b) == 0 { vec.new(Str) } else { text.to_vec(text.split(b, "/")) };
+    let out = if op == "closest" {
+      match fuzzy.closest(a, v) {
+        none => "-1",
+        some(i) => $"{i}",
+      }
+    } else {
+      let hits = fuzzy.rank(a, v, 5);
+      let out = for h in hits with out: Str = "" { joined(out, h.place) };
+      vec.drop(hits);
+      out
+    };
+    vec.free_all(v, Str.drop);
+    out
+  };
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

@@ -1,0 +1,294 @@
+// The discrete Fourier transform of any length, and convolution. `import "std/fft.vow";`
+//
+//   let s = fft.real(v);          // complex numbers from the floats of a vector, with their count in the type
+//   let s = fft.forward(s);       // element k is the sum of x[j] e^(-2 pi i j k / n)
+//   s.re[k], s.im[k]
+//   let s = fft.inverse(s);       // back, divided by n
+//   fft.convolve(a, b)            // the coefficients of the product of two polynomials
+//
+// Proved: that all places are in bounds, that everything ends, and that a transform has as many numbers as what it is made from. That the
+// numbers are right is tested against the plain sums in Python. A length that is no power of two takes about eight times as long as one that is.
+
+import "std/math.vow";
+import "std/vec.vow";
+
+// `n` complex numbers: the real parts and the imaginary ones.
+type fft.Signal(n: i64) : Own { signal(re: Array(f64, n), im: Array(f64, n)) }
+
+fn fft.free(ghost n: i64, s: fft.Signal(n)) -> Unit {
+  let signal(re, im) = s;
+  let _ = Array.drop(re);
+  Array.drop(im)
+}
+
+fn fft.filled(ref v: vec.Vec(f64), n: i64, d: Array(f64, n), i: i64) -> Array(f64, n)
+  where 0 <= i decreases n - i {
+  if i < n && i < vec.len(v) { fft.filled(v, n, Array.set(d, i, v[i]), i + 1) } else { d }
+}
+
+// The numbers of `v` as real parts.
+fn fft.real(ref v: vec.Vec(f64)) -> fft.Signal(vec.len(v)) {
+  let n = vec.len(v);
+  fft.Signal.signal(fft.filled(v, n, Array.new(n, 0.0), 0), Array.new(n, 0.0))
+}
+
+fn fft.made(
+  n: i64, re: Array(f64, n), im: Array(f64, n), i: i64, f: (i: i64) -> math.Two
+) -> fft.Signal(n)
+  where 0 <= i decreases n - i {
+  if i < n {
+    let mk(x, y) = f(i);
+    fft.made(n, Array.set(re, i, x), Array.set(im, i, y), i + 1, f)
+  } else {
+    fft.Signal.signal(re, im)
+  }
+}
+
+// Number `i` is `f(i)`, its real part and its imaginary one.
+fn fft.of(n: i64, f: (i: i64) -> math.Two) -> fft.Signal(n) where 0 <= n {
+  fft.made(n, Array.new(n, 0.0), Array.new(n, 0.0), 0, f)
+}
+
+// ----- Powers of two -----
+
+// e^(-pi i j / (2 n)), for 0 <= j <= n.
+fn fft.quarter(j: i64, n: i64) -> math.Two {
+  let angle = math.pi() *. f64.from_i64(j) /. f64.from_i64(n) *. 0.5;
+  math.Two.mk(math.cos(angle), f64.neg(math.sin(angle)))
+}
+
+// e^(-pi i k / n), for 0 <= k <= n. Taken from the nearest quarter below, so that 0, 1 and -1 are exact.
+fn fft.turn(k: i64, n: i64) -> math.Two {
+  if n <= 2 * k {
+    let mk(x, y) = fft.quarter(2 * k - n, n);
+    math.Two.mk(y, f64.neg(x))
+  } else {
+    fft.quarter(2 * k, n)
+  }
+}
+
+// Element `i` below `n / 2` is element `2 i`.
+fn fft.halves(n: i64, w: fft.Signal(n), i: i64) -> fft.Signal(n) where 0 <= i decreases i {
+  if 0 < i && i < n - i {
+    let signal(re, im) = w;
+    let x = re[i + i];
+    let y = im[i + i];
+    fft.halves(n, fft.Signal.signal(Array.set(re, i, x), Array.set(im, i, y)), i - 1)
+  } else {
+    w
+  }
+}
+
+// The factors for all stages: e^(-pi i j / h) at `h + j`, for each power of two `h` below `n` and 0 <= j < h.
+fn fft.factors(n: i64) -> fft.Signal(n) where 0 <= n {
+  let half = i64.shr_u(n, 1);
+  let w = fft.of(
+    n, fn(i) => if half <= i { fft.turn(i - half, half) } else { math.Two.mk(1.0, 0.0) }
+  );
+  fft.halves(n, w, std.max(half - 1, 0))
+}
+
+// Adds 1 to the number whose bits are those of `j` in reverse; `bit` is its lowest.
+fn fft.carry(j: i64, bit: i64) -> i64 decreases bit {
+  if 0 < bit && i64.and(j, bit) == bit {
+    fft.carry(i64.xor(j, bit), i64.div(bit, 2))
+  } else {
+    i64.or(j, bit)
+  }
+}
+
+// Exchanges the elements whose places are each other's with the bits in reverse.
+fn fft.reversed(n: i64, re: Array(f64, n), im: Array(f64, n), i: i64, j: i64) -> fft.Signal(n)
+  where 0 <= i decreases n - i {
+  if i < n {
+    let next = fft.carry(j, i64.shr_u(n, 1));
+    if i < j && j < n {
+      let a = re[i];
+      let b = re[j];
+      let c = im[i];
+      let d = im[j];
+      fft.reversed(
+        n, Array.set(Array.set(re, i, b), j, a), Array.set(Array.set(im, i, d), j, c), i + 1, next
+      )
+    } else {
+      fft.reversed(n, re, im, i + 1, next)
+    }
+  } else {
+    fft.Signal.signal(re, im)
+  }
+}
+
+// Makes transforms of length `2 h` from two of length `h` each, from place `b` on. `j` of the pairs of the first one are done.
+fn fft.stage(
+  n: i64, re: Array(f64, n), im: Array(f64, n), ref w: fft.Signal(n), h: i64, b: i64, j: i64
+) -> fft.Signal(n)
+  where 0 < h && 0 <= b && b <= n && h <= n - b - h && h <= n && 0 <= j && j <= h
+    decreases n - b - j {
+  if j < h {
+    let p = b + j;
+    let q = p + h;
+    let c = w.re[h + j];
+    let d = w.im[h + j];
+    let x = re[q];
+    let y = im[q];
+    let u = x *. c -. y *. d;
+    let v = x *. d +. y *. c;
+    let s = re[p];
+    let t = im[p];
+    fft.stage(
+      n, Array.set(Array.set(re, p, s +. u), q, s -. u),
+      Array.set(Array.set(im, p, t +. v), q, t -. v), w, h, b, j + 1
+    )
+  } else {
+    let b = b + h + h;
+    if h <= n - b - h { fft.stage(n, re, im, w, h, b, 0) } else { fft.Signal.signal(re, im) }
+  }
+}
+
+fn fft.stages(n: i64, s: fft.Signal(n), ref w: fft.Signal(n), h: i64) -> fft.Signal(n)
+  where 0 < h decreases n - h {
+  if h < n && h <= n - h {
+    let signal(re, im) = s;
+    fft.stages(n, fft.stage(n, re, im, w, h, 0, 0), w, h + h)
+  } else {
+    s
+  }
+}
+
+// For a power of two.
+fn fft.short(n: i64, s: fft.Signal(n)) -> fft.Signal(n) where 0 <= n {
+  let w = fft.factors(n);
+  let signal(re, im) = s;
+  let s = fft.stages(n, fft.reversed(n, re, im, 0, 0), w, 1);
+  let _ = fft.free(w);
+  s
+}
+
+fn fft.is_power(n: i64) -> Bool { i64.and(n, n - 1) == 0 }
+
+type fft.Size = i64 where 0 < self
+
+// The least power of two from `n` on.
+fn fft.power(n: i64, p: i64) -> fft.Size
+  where 0 < p && p <= 4611686018427387904 decreases 4611686018427387904 - p {
+  if p < n && p <= 2305843009213693952 { fft.power(n, p + p) } else { p }
+}
+
+// ----- Any length -----
+
+fn fft.product(a: math.Two, b: math.Two) -> math.Two {
+  let mk(x, y) = a;
+  let mk(c, d) = b;
+  math.Two.mk(x *. c -. y *. d, x *. d +. y *. c)
+}
+
+// Element `i`, 0 for a place beyond the ends.
+fn fft.at(n: i64, ref s: fft.Signal(n), i: i64) -> math.Two {
+  if i in 0..n { math.Two.mk(s.re[i], s.im[i]) } else { math.Two.mk(0.0, 0.0) }
+}
+
+fn fft.swapped(ghost n: i64, s: fft.Signal(n)) -> fft.Signal(n) {
+  let signal(re, im) = s;
+  fft.Signal.signal(im, re)
+}
+
+// e^(-pi i j^2 / n).
+fn fft.chirp(j: i64, n: i64) -> math.Two where 0 < n {
+  let square = j * j;
+  let mk(x, y) = fft.turn(i64.rem(square, n), n);
+  if i64.rem(i64.div(square, n), 2) == 0 {
+    math.Two.mk(x, y)
+  } else {
+    math.Two.mk(f64.neg(x), f64.neg(y))
+  }
+}
+
+fn fft.conjugate(a: math.Two) -> math.Two {
+  let mk(x, y) = a;
+  math.Two.mk(x, f64.neg(y))
+}
+
+// 2 j k = j^2 + k^2 - (k - j)^2, so the transform is a convolution with the chirp, and that takes transforms of a power of two (Bluestein).
+fn fft.long(n: i64, s: fft.Signal(n)) -> fft.Signal(n) where 0 < n {
+  let m = fft.power(2 * n - 1, 1);
+  let chirp = fft.of(n, fn(j) => fft.chirp(j, n));
+  let a = fft.short(m, fft.of(m, fn(j) => fft.product(fft.at(n, s, j), fft.at(n, chirp, j))));
+  let b = fft.short(m, fft.of(m, fn(j) => fft.conjugate(fft.at(n, chirp, std.min(j, m - j)))));
+  let c = fft.short(
+    m, fft.swapped(fft.of(m, fn(k) => fft.product(fft.at(m, a, k), fft.at(m, b, k))))
+  );
+  let scale = 1.0 /. f64.from_i64(m);
+  let r = fft.of(n, fn(k) => {
+    let mk(y, x) = fft.at(m, c, k);
+    fft.product(math.Two.mk(x *. scale, y *. scale), fft.at(n, chirp, k))
+  });
+  let _ = fft.free(s);
+  let _ = fft.free(chirp);
+  let _ = fft.free(a);
+  let _ = fft.free(b);
+  let _ = fft.free(c);
+  r
+}
+
+// Element `k` becomes the sum of all x[j] e^(-2 pi i j k / n).
+fn fft.forward(n: i64, s: fft.Signal(n)) -> fft.Signal(n) {
+  if 1 < n { if fft.is_power(n) { fft.short(n, s) } else { fft.long(n, s) } } else { s }
+}
+
+fn fft.scaled(n: i64, d: Array(f64, n), by: f64, i: i64) -> Array(f64, n)
+  where 0 <= i decreases n - i {
+  if i < n {
+    let x = d[i] *. by;
+    fft.scaled(n, Array.set(d, i, x), by, i + 1)
+  } else {
+    d
+  }
+}
+
+// The way back: element `j` becomes the sum of all x[k] e^(2 pi i j k / n), divided by `n`.
+fn fft.inverse(n: i64, s: fft.Signal(n)) -> fft.Signal(n) {
+  let signal(im, re) = fft.forward(n, fft.swapped(s));
+  let by = 1.0 /. f64.from_i64(n);
+  fft.Signal.signal(fft.scaled(n, re, by, 0), fft.scaled(n, im, by, 0))
+}
+
+// ----- Convolution -----
+
+fn fft.push_all(n: i64, ref d: Array(f64, n), to: i64, v: vec.Vec(f64), i: i64) -> vec.Vec(f64)
+  where 0 <= i decreases to - i {
+  if i < to && i < n { fft.push_all(n, d, to, vec.push(v, d[i]), i + 1) } else { v }
+}
+
+fn fft.element(ref v: vec.Vec(f64), i: i64) -> f64 { if i in 0..vec.len(v) { v[i] } else { 0.0 } }
+
+// Element `k` is the sum of all a[i] b[k - i]: the coefficients of a product of polynomials, or a signal through a filter. It has
+// len(a) + len(b) - 1 elements, none if one of them is empty.
+fn fft.convolve(ref a: vec.Vec(f64), ref b: vec.Vec(f64)) -> vec.Vec(f64) {
+  if vec.len(a) == 0 || vec.len(b) == 0 {
+    vec.new()
+  } else {
+    let n = vec.len(a) + vec.len(b) - 1;
+    let m = fft.power(n, 1);
+    // Both at once, one as the real parts and the other as the imaginary ones. Their transforms are the even and the odd part of this one.
+    let z = fft.short(m, fft.of(m, fn(i) => math.Two.mk(fft.element(a, i), fft.element(b, i))));
+    let p = fft.short(
+      m, fft.swapped(
+        fft.of(m, fn(k) => {
+          let mk(x, y) = fft.at(m, z, k);
+          let mk(c, d) = fft.at(m, z, if k == 0 { 0 } else { m - k });
+          fft.product(
+            math.Two.mk(0.5 *. (x +. c), 0.5 *. (y -. d)),
+            math.Two.mk(0.5 *. (y +. d), 0.5 *. (c -. x))
+          )
+        }),
+      ),
+    );
+    let signal(im, re) = p;
+    let re = fft.scaled(m, re, 1.0 /. f64.from_i64(m), 0);
+    let r = fft.push_all(m, re, n, vec.new(), 0);
+    let _ = fft.free(z);
+    let _ = Array.drop(re);
+    let _ = Array.drop(im);
+    r
+  }
+}

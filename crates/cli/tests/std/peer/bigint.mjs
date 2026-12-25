@@ -50,6 +50,12 @@ for (let i = 0; i < 4000; i++) {
 for (let i = -3n; i <= 3n; i++) for (const p of [28n, 31n, 32n, 56n, 63n, 64n, 84n]) { unary((1n << p) + i); unary(-(1n << p) + i); binary((1n << p) + i, -(1n << 28n) + i); }
 // Long ones, which are split.
 for (let i = 0; i < 40; i++) { const a = number(random(60000)), b = number(random(40000)); binary(a, b); unary(a); same("gcd", hex(a * 7n), hex(b), hex(gcd(a * 7n, b))); }
+// A long number by a long one is divided by products of halves.
+for (let i = 0; i < 80; i++) {
+  const n = () => 28 * (450 + random(pick([200, 700, 3000]))) + pick([0, 0, 1, random(28)]);
+  const b = 1n + size(n()), q = pick([() => size(n()), () => (1n << BigInt(n())) - 1n, () => 1n << BigInt(n())])();
+  for (const r of [0n, -1n, b - 1n, size(random(n()))]) { const a = q * b + r; same("div", hex(a), hex(b), `${hex(a / b)} ${hex(a % b)}`); }
+}
 // The largest digits in hundreds of rows, for which a sum of products does not fit in 64 bits if it is never carried.
 const row = (digit, n) => { let x = 0n; for (let i = 0; i < n; i++) x = (x << 28n) | digit; return x; };
 const ones = row(0xfffffffn, 700), half = row(0x7ffffffn, 700);

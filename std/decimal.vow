@@ -5,7 +5,7 @@
 // digits are lost, in `round` and `div`, the call says how many are kept and how it is rounded.
 //
 // The functions lend their arguments (`ref`) and make a new number, but for `neg` and `abs`, which take theirs.
-// There is nothing with an exponent (`1e5`) and no way from or to a float.
+// `parse_exp` and `text_exp` have an exponent: `1.5e-7`. There is no way from or to a float but by its text.
 //
 // Proved: that everything ends and that all places are in bounds. That the results are right is tested, against whole numbers in Node
 // for all ways of rounding.
@@ -293,4 +293,81 @@ fn decimal.trim(ref a: decimal.Dec) -> decimal.Dec {
   } else {
     decimal.clone(a)
   }
+}
+
+// ----- Text with an exponent -----
+
+// Where the exponent begins, `e` or `E`, or the end of the text.
+fn decimal.mark(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    if text.lower_byte(s[i]) == 'e' { i } else { decimal.mark(s, i + 1) }
+  } else {
+    i
+  }
+}
+
+// The first digit from `i` on that is no 0, or the last digit.
+fn decimal.no_zero(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) - 1 && text.byte_at(s, i) == '0' { decimal.no_zero(s, i + 1) } else { i }
+}
+
+// The exponent that is all of `s` from `i` on; 1000000 if it is none.
+fn decimal.exponent(ref s: Str, i: i64) -> i64 {
+  let b = text.byte_at(s, i);
+  let start = if b == '-' || b == '+' { i + 1 } else { i };
+  // JSON allows zeros before the exponent.
+  let start = if 0 <= start { decimal.no_zero(s, start) } else { start };
+  let end = Str.len(s);
+  if end <= start || 9 < end - start || start < 0 {
+    1000000
+  } else if decimal.digits(s, start) != end {
+    1000000
+  } else {
+    let t = text.slice(s, start, end);
+    let n = option.or(i64, text.parse_i64(t), 1000000);
+    let _ = Str.drop(t);
+    if b == '-' { 0 - n } else { n }
+  }
+}
+
+// What `decimal.parse` reads, and after it, if there is one, an exponent: `1.5e-7`, `2E+10`. So every number of JSON is one. The value
+// is exact, and so is the number of digits after the point: `1.50e-1` is 0.150. `none`, too, for what has more than 100000 zeros
+// only because of its exponent: a short text from outside does not get much memory.
+fn decimal.parse_exp(ref s: Str) -> option.Owned(decimal.Dec) {
+  let mid = decimal.mark(s, 0);
+  let e = if mid < Str.len(s) { decimal.exponent(s, mid + 1) } else { 0 };
+  let t = text.slice(s, 0, mid);
+  let d = decimal.parse(t);
+  let _ = Str.drop(t);
+  match d {
+    none => option.Owned.none(),
+    some(d) => {
+      let dec(units, scale) = d;
+      let scale = scale - e;
+      if e < -100000 || 100000 < e || 1000000000 < scale {
+        let _ = bigint.free(units);
+        option.Owned.none()
+      } else if 0 <= scale {
+        option.Owned.some(decimal.Dec.dec(units, scale))
+      } else {
+        let x = decimal.shifted(units, 0 - scale);
+        let _ = bigint.free(units);
+        option.Owned.some(decimal.Dec.dec(x, 0))
+      }
+    },
+  }
+}
+
+// One digit, a point, all others, and the exponent: `1.50e-7`.
+fn decimal.text_exp(ref a: decimal.Dec) -> Str {
+  let size = bigint.abs(bigint.clone(a.units));
+  let s = bigint.text(size);
+  let _ = bigint.free(size);
+  let n = Str.len(s);
+  let out = text.append_range(if a.units.negative { "-" } else { "" }, s, 0, 1);
+  let out = if 1 < n { text.append_range(Str.push(out, '.'), s, 1, n) } else { out };
+  let _ = Str.drop(s);
+  let e = n - 1 - a.scale;
+  let out = Str.push(out, 'e');
+  std.push_i64(if e < 0 { out } else { Str.push(out, '+') }, e)
 }

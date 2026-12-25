@@ -1,0 +1,68 @@
+// Answers for `ci/data_test.py yaml` and `ci/yaml_test.py`: `parse` gives the document in `a` as JSON, `all` all of them on lines, `write` the JSON in `a` as YAML,
+// `again` what that reads as.
+import "cases.vow";
+import "std/yaml.vow";
+
+// The answer on one line.
+proc read(ref a: Str) -> Str {
+  match yaml.parse(a) {
+    ok(v) => json.to_str(v),
+    error(e) => yaml.message(a, e),
+  }
+}
+
+// `text` with one byte changed or left out.
+proc damaged(ref s: Str, n: i64) -> Str {
+  let at = i64.rem(n, Str.len(s) + 1);
+  let out = text.push_byte(text.slice(s, 0, at), i64.shr_u(n, 16));
+  text.append_range(out, s, at + i64.and(n, 1), Str.len(s))
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let n = option.or(text.parse_i64(b), 0);
+  Str.drop(b);
+  let r = if Str.eq(op, "again") || Str.eq(op, "damaged") {
+    let written = match json.parse(a) {
+      ok(v) => yaml.to_str(v),
+      error(e) => json.message(a, e),
+    };
+    let written = if Str.eq(op, "again") {
+      written
+    } else {
+      let other = damaged(written, n);
+      Str.drop(written);
+      other
+    };
+    let r = read(written);
+    Str.drop(written);
+    r
+  } else if Str.eq(op, "write") {
+    match json.parse(a) {
+      ok(v) => yaml.to_str(v),
+      error(e) => json.message(a, e),
+    }
+  } else {
+    if Str.eq(op, "parse") {
+      read(a)
+    } else {
+      match yaml.parse_all(a) {
+        error(e) => std.append("error: ", yaml.message(a, e)),
+        ok(values) => {
+          let out = loop (out: Str = "", i: i64 = 0) -> Str where 0 <= i {
+            if i < vec.len(values) {
+              continue(Str.push(json.push(out, values[i]), '\n'), i + 1)
+            } else {
+              break(out)
+            }
+          };
+          vec.drain(values, json.free);
+          out
+        },
+      }
+    }
+  };
+  Str.drop(a);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

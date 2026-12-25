@@ -1,0 +1,115 @@
+// `std/yaml.vow`: the parts of the language that settings use, errors with their places, and writing. `ci/yaml_test.py` runs the test suite of YAML and
+// `ci/data_test.py yaml` writes and reads random values.
+import "std/yaml.vow";
+
+proc reads(ref s: Str, want: Str) -> Bool {
+  let got = match yaml.parse(s) {
+    ok(v) => json.to_str(v),
+    error(e) => yaml.message(s, e),
+  };
+  let good = Str.eq(got, want);
+  if std.not(good) { std.print_line(Str.clone(got)) }
+  Str.drop(got);
+  Str.drop(want);
+  good
+}
+
+proc test.settings() -> Bool {
+  let s = "# a service\nname: web   # its name\nports:\n- 8080\n- \"80:80\"\nenv: {MODE: 'it''s', DEBUG: no, empty: }\nscript: |\n  set -e\n  make\n\nnote: >-\n  one\n  line\n\n  two\nbase: &base\n  retries: 3\n  tags: [a, b c, [d]]\nprod:\n  <<: *base\n  retries: 5\n8080: x\n";
+  let good = reads(
+    s,
+    "{\"name\":\"web\",\"ports\":[8080,\"80:80\"],\"env\":{\"MODE\":\"it's\",\"DEBUG\":\"no\",\"empty\":null},\"script\":\"set -e\\nmake\\n\",\"note\":\"one line\\ntwo\",\"base\":{\"retries\":3,\"tags\":[\"a\",\"b c\",[\"d\"]]},\"prod\":{\"retries\":5,\"tags\":[\"a\",\"b c\",[\"d\"]]},\"8080\":\"x\"}",
+  );
+  Str.drop(s);
+  good
+}
+
+proc test.scalars() -> Bool {
+  reads(
+    "[1, -2, 0x1F, 0o17, 010, 1.5, 1e3, .5, 9223372036854775808, ~, null, True, yes, 1.2.3, 1-2]",
+    "[1,-2,31,15,10,1.5,1000.0,0.5,9.223372036854776e18,null,null,true,\"yes\",\"1.2.3\",\"1-2\"]"
+  ) && reads("", "null") && reads("- a\r\n- b\r\n", "[\"a\",\"b\"]") && reads("!!str 12", "\"12\"")
+    && reads("!Ref a", "{\"!Ref\":\"a\"}") && reads("\"\\u00e4\\x41\\ud83d\\ude00\"", "\"äA😀\"")
+}
+
+proc test.errors() -> Bool {
+  reads(
+    "a: 1\nb: [1, 2\nc: 3\n",
+    "line 3, column 1: this line is not indented like the ones it belongs to"
+  ) && reads("a: 1\n\tb: 2\n", "line 2, column 2: a tab cannot be part of the indentation")
+    && reads("a: 1\na: 2\n", "line 2, column 1: this name has a value already")
+    && reads("a: b: c", "line 1, column 5: nothing but a comment may follow on this line")
+    && reads("a: *x", "line 1, column 4: no anchor before this has the name")
+    && reads("--- a\n--- b\n", "line 2, column 1: a second document begins here")
+    && reads("a: 'x", "line 1, column 6: a string is not closed")
+    && reads("&a [*a]", "line 1, column 5: too many levels inside each other")
+    && reads("!!int x", "line 1, column 1: this is not what its tag says")
+}
+
+type Server : Own { server(host: Str, port: i64, tags: vec.Vec(Str)) } derive (free, eq, json)
+
+proc test.types() -> Bool {
+  let bad = match yaml.read("host: a\nport: x\ntags: []", Server.from_json) {
+    ok(x) => {
+      Server.free(x);
+      false
+    },
+    error(why) => {
+      let good = Str.eq(why, ".port: a whole number is expected");
+      Str.drop(why);
+      good
+    },
+  };
+  match yaml.read("host: on\nport: 80\ntags: [x, '1']\n", Server.from_json) {
+    error(why) => {
+      Str.drop(why);
+      false
+    },
+    ok(x) => {
+      let text = yaml.write(x, Server.to_json);
+      Server.free(x);
+      let good = Str.eq(text, "host: \"on\"\nport: 80\ntags:\n  - x\n  - \"1\"\n");
+      Str.drop(text);
+      good && bad
+    },
+  }
+}
+
+// `before`, then `n` times `piece` with commas between them, then `after`.
+proc many(before: Str, ref piece: Str, n: i64, ref after: Str) -> Str {
+  let s = loop (s: Str = before, i: i64 = 0) -> Str {
+    if i < n {
+      continue(Str.concat(if i == 0 { s } else { Str.push(s, ',') }, piece), i + 1)
+    } else {
+      break(s)
+    }
+  };
+  Str.concat(s, after)
+}
+
+proc too_much(s: Str) -> Bool {
+  let good = match yaml.parse(s) {
+    ok(x) => {
+      json.free(x);
+      false
+    },
+    error(e) => {
+      let why = yaml.message(s, e);
+      let good = text.ends_with(why, "the aliases stand for too much");
+      Str.drop(why);
+      good
+    },
+  };
+  Str.drop(s);
+  good
+}
+
+// Merging adds nothing here, and still takes time: 800 * 800 * 800 members are looked at, or a long list is read over 100,000 times.
+proc test.merges_that_add_nothing_have_a_limit() -> Bool {
+  let s = many("a: &a {x: 1}\nb: &b {<<: [", "*a", 800, "]}\n");
+  let s = many(Str.concat(s, "c: &c {<<: ["), "*b", 800, "]}\n");
+  let s = many(Str.concat(s, "d: {<<: ["), "*c", 800, "]}\n");
+  let t = many("a: &a {x: [", "1", 100000, "]}\nb: {x: 1, <<: [");
+  let long = too_much(many(t, "*a", 100000, "]}\n"));
+  too_much(s) && long
+}
