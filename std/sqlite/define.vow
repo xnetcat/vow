@@ -3,6 +3,7 @@
 // Each changes the rows of the first tree, and the schema is read again afterwards. `alter` then looks at what it made: a
 // text that means something else now, or that nobody can read, is an error, and nothing has happened.
 
+import "std/sort.vow";
 import "std/sqlite/edit.vow";
 
 proc sqlite.wrong(ref w: sqlite.Work, why: Str) { sqlite.set_fault(w.db, sql.Kind.wrong, why) }
@@ -106,6 +107,72 @@ proc sqlite.is_taken(ref w: sqlite.Work, ref s: sqlite.Schema, ref name: Str, re
   if same && maybe { true } else { sqlite.is_wrong(w, sqlite.refused_name(s, name)) }
 }
 
+// Whether the entry `a` of an index may stand before `b`.
+fn sqlite.entry_le(
+  ref a: vec.Vec(sql.Value), ref b: vec.Vec(sql.Value), ref by: vec.Vec(sqlite.Order), i: i64
+) -> Bool
+  where 0 <= i decreases vec.len(a) - i {
+  if i < vec.len(a) && i < vec.len(b) {
+    let o = sqlite.order_at(by, i);
+    let c = sqlite.compare(a[i], b[i], o.collation);
+    if c == 0 { sqlite.entry_le(a, b, by, i + 1) } else if o.down { 0 < c } else { c < 0 }
+  } else {
+    true
+  }
+}
+
+fn sqlite.weight(ref v: vec.Vec(sql.Value)) -> i64 {
+  vec.fold(v, 48, fn(n, ref x) => n + match x { text(s) => 32 + Str.len(s), blob(s) => 32 + Str.len(s), _ => 32 })
+}
+
+// Puts entries into the tree in their order, so that its pages are filled one after the other.
+proc sqlite.put_sorted(
+  ref w: sqlite.Work, ref x: sqlite.Index, v: vec.Vec(vec.Vec(sql.Value)), ref table: Str, ref name: Str
+) {
+  let v = sort.stable(v, fn(ref a, ref b) => sqlite.entry_le(a, b, x.orders, 0));
+  for i in 0..vec.len(v) {
+    if sqlite.fine(w.db) {
+      if x.unique {
+        let key = vec.truncate(sqlite.clone_values(v[i]), vec.len(x.terms), sql.Value.free);
+        match sqlite.same_key(w.db, x, key, sqlite.Limit.none) {
+          none => Unit.unit,
+          at(n) => sqlite.set_fault(
+            w.db, sql.Kind.unique, $"two rows of `{table}` have the same values for the index `{name}`"
+          ),
+        };
+        sqlite.free_values(key)
+      };
+      sqlite.put_entry(w.db, x.root, v[i], x.orders)
+    }
+  };
+  vec.free_all(v, fn(e) => sqlite.free_values(e))
+}
+
+// The entries of all rows, sorted 64 megabytes at a time.
+proc sqlite.fill_index(ref w: sqlite.Work, ref rel: sqlite.Rel, ref x: sqlite.Index, ref name: Str) {
+  loop (
+    c: sqlite.Cursor = sqlite.first(w.db, rel.root), v: vec.Vec(vec.Vec(sql.Value)) = vec.new(), size: i64 = 0
+  ) -> Unit {
+    if sqlite.is_past(c) || !sqlite.fine(w.db) {
+      sqlite.drop_cursor(c);
+      break(sqlite.put_sorted(w, x, v, rel.name, name))
+    } else {
+      let entered(cells, e) = sqlite.entry_of(w, x, sqlite.read_row(w.db, rel, sqlite.row_here(c)));
+      sqlite.free_values(cells);
+      let entry(there, e) = e;
+      let more = if there { sqlite.weight(e) } else { 0 };
+      let v = if there { vec.push(v, e) } else { sqlite.free_values(e); v };
+      let c = sqlite.next(w.db, c);
+      if 67108864 < size + more {
+        sqlite.put_sorted(w, x, v, rel.name, name);
+        continue(c, vec.new(), 0)
+      } else {
+        continue(c, v, size + more)
+      }
+    }
+  }
+}
+
 proc sqlite.create_index_on(ref w: sqlite.Work, ref s: sqlite.Schema, ref name: Str, ref table: Str, ref words: Str) {
   let read(x, of, why) = sqlite.read_index(s, words);
   let k = sqlite.rel_named(s, table);
@@ -113,29 +180,7 @@ proc sqlite.create_index_on(ref w: sqlite.Work, ref s: sqlite.Schema, ref name: 
   if !bad && k in 0..vec.len(s.rels) {
     let root = sqlite.new_tree(w.db, false);
     let x = x with { root = root };
-    loop (c: sqlite.Cursor = sqlite.first(w.db, s.rels[k].root)) -> Unit {
-      if sqlite.is_past(c) || !sqlite.fine(w.db) {
-        break(sqlite.drop_cursor(c))
-      } else {
-        let cells = sqlite.read_row(w.db, s.rels[k], sqlite.row_here(c));
-        let entered(cells, e) = sqlite.entry_of(w, x, cells);
-        let entry(there, v) = e;
-        if there && x.unique {
-          let key = vec.truncate(sqlite.clone_values(v), vec.len(x.terms), sql.Value.free);
-          match sqlite.same_key(w.db, x, key, sqlite.Limit.none) {
-            none => Unit.unit,
-            at(n) => sqlite.set_fault(
-              w.db, sql.Kind.unique, $"two rows of `{table}` have the same values for the index `{name}`"
-            ),
-          };
-          sqlite.free_values(key)
-        };
-        if there { sqlite.put_entry(w.db, root, v, x.orders) };
-        sqlite.free_values(v);
-        sqlite.free_values(cells);
-        continue(sqlite.next(w.db, c))
-      }
-    };
+    sqlite.fill_index(w, s.rels[k], x, name);
     sqlite.add_schema_row(w.db, "index", Str.clone(name), Str.clone(s.rels[k].name), root, Str.clone(words));
     sqlite.new_cookie(w.db);
     sqlite.Index.free(x)
