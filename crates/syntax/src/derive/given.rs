@@ -228,5 +228,5 @@ pub(crate) fn place(d: &ast::Decl, at: u32) -> Option<Span> {
     let ast::Decl::Data { name, ctors, attrs, span, .. } = d else { return None };
     let names = ctors.iter().flat_map(|c| std::iter::once(c.name.span).chain(c.fields.iter().map(|f| f.name.span)));
     let mut all = std::iter::once(name.span).chain(names).chain(attrs.iter().map(|a| a.span));
-    all.find(|s| s.start == span.start + at)
+    all.find(|s| Some(s.start) == span.start.checked_add(at))
 }

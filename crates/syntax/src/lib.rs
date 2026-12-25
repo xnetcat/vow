@@ -47,8 +47,8 @@ pub use depth::MAX_CORE_DEPTH;
 pub use derive::{CASE as PROPERTY, WORDS as DERIVE_WORDS};
 pub use lexer::{passes_on, Tok, Token};
 pub use made::{
-    check_made, function as derive_function, not_one as not_a_derive, DeriveCall, DeriveFile, Derives, InPlace, DERIVE_MODULE, MADE_FILE,
-    MOST_MADE,
+    check_made, function as derive_function, not_one as not_a_derive, Budget, DeriveCall, DeriveFile, Derives, InPlace, Stop,
+    DERIVE_MODULE, MADE_FILE, MOST_MADE, MOST_STEPS, MOST_STEPS_IN_EDITOR,
 };
 pub use notes::Wanted;
 pub use parser::{MAX_LEVEL, MAX_NESTING};
@@ -83,7 +83,7 @@ pub struct Globals {
     /// The files that a file sees, for those that see `derive.Data`.
     sees: HashMap<u32, Rc<HashSet<u32>>>,
     /// What is resolved is what a `derive` of the program made, which sees these files.
-    making: Option<Rc<HashSet<u32>>>,
+    making: Option<Rc<made::Making>>,
     /// What `const` declares. A use of it looks like one of a variable or of its field.
     constants: HashSet<String>,
 }
@@ -367,6 +367,23 @@ pub struct Derived {
     pub text: String,
     /// The declarations, when a `derive` of the program made them.
     pub made: Option<InPlace>,
+    /// What the words of the language stand for in types that such a `derive` made. Their declarations are in `made`, too, and
+    /// their position is `span`.
+    pub inner: Vec<Derived>,
+    /// The function of the program that made them, and the file that declares it.
+    pub by: Option<(String, u32)>,
+}
+
+impl Derived {
+    /// This text and those in it.
+    pub fn all(&self) -> impl Iterator<Item = &Derived> {
+        std::iter::once(self).chain(&self.inner)
+    }
+
+    /// The names of what a `derive` of the program made.
+    pub fn names(&self) -> impl Iterator<Item = &vow_core::Name> {
+        self.made.iter().flat_map(|m| m.0.iter()).flat_map(Decl::names)
+    }
 }
 
 /// What a `derive` of the program gets.

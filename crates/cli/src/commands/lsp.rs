@@ -11,7 +11,7 @@ use vow_lsp::host::{Host, NotFormatted, Open, Program, ProgramFile, Rules};
 use vow_lsp::json::Json;
 use vow_lsp::session::Session;
 use vow_lsp::{query, server};
-use vow_syntax::{DeriveFile, Derives};
+use vow_syntax::{Budget, DeriveFile, Derived, Derives};
 
 use super::Failure;
 use crate::fmt::FormatError;
@@ -108,8 +108,9 @@ impl Rules for Loaded {
         package.into_iter().flat_map(|p| decl.named().filter_map(|(name, span)| crate::outside_package(p, name, span))).collect()
     }
 
-    fn limits(&self, env: &Env, number: &dyn Fn(u32) -> Option<u32>) -> Vec<Diag> {
-        crate::effects::check_limits(&crate::effects::Effects::numbered(env, &self.0, number))
+    fn limits(&self, env: &Env, number: &dyn Fn(u32) -> Option<u32>, derived: &[&Derived]) -> Vec<Diag> {
+        let made = crate::effects::made_by(derived.iter().copied());
+        crate::effects::check_limits(&crate::effects::Effects::numbered(env, &self.0, number, &made))
     }
 }
 
@@ -149,8 +150,8 @@ impl Host for Driver {
         }
     }
 
-    fn derives(&self, files: Vec<DeriveFile>, cache: Option<Cache>) -> Rc<dyn Derives> {
-        crate::derives::Runner::new(files, cache)
+    fn derives(&self, files: Vec<DeriveFile>, cache: Option<Cache>, budget: Rc<Budget>) -> Rc<dyn Derives> {
+        crate::derives::Runner::new(files, cache, budget)
     }
 
     fn format(&self, path: &str, text: &str, open: Open) -> Result<String, NotFormatted> {

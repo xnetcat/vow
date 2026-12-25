@@ -350,6 +350,35 @@ fn cli.shell_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases St
 
 fn cli.shell(ref s: Str) -> Str { cli.shell_from("", s, 0) }
 
+// The words of `s`, each in single quotes for bash and zsh, which look at nothing in there.
+proc cli.quoted(ref s: Str) -> Str {
+  for w in text.words(s) with out: Str = "" {
+    let out = if Str.len(out) == 0 { out } else { Str.push(out, ' ') };
+    std.append(out, $"'{cli.shell(w)}'")
+  }
+}
+
+fn cli.fish_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let c = s[i];
+    let out = if c == '\'' || c == '\\' { Str.push(out, '\\') } else { out };
+    cli.fish_from(text.push_byte(out, if c < 32 || c == 127 { ' ' } else { c }), s, i + 1)
+  } else {
+    out
+  }
+}
+
+// The words of `s` for `complete -a` of fish. That is a text which fish reads once more, so each word has quotes of its own in it.
+proc cli.fish_words(ref s: Str) -> Str {
+  let all = for w in text.words(s) with out: Str = "" {
+    let out = if Str.len(out) == 0 { out } else { Str.push(out, ' ') };
+    std.append(out, $"'{cli.fish_from("", w, 0)}'")
+  };
+  let r = cli.fish_from("", all, 0);
+  Str.drop(all);
+  r
+}
+
 // `each` for `n`, called as `path`, and then for each command in it.
 proc cli.walk(
   ref n: cli.Node, ref path: Str, out: Str,
@@ -413,7 +442,7 @@ proc cli.values(ref n: cli.Node, each: proc(ref values: Str) -> Str) -> Str {
         } else {
           std.append(out, $"|'{path} -{i.spec.short}'")
         };
-        let known = cli.shell(i.values);
+        let known = cli.quoted(i.values);
         let out = std.append(Str.concat(out, ") "), each(known));
         Str.drop(known);
         Str.concat(out, ";;\n")
@@ -462,7 +491,13 @@ proc cli.bash(ref n: cli.Node, ref f: Str) -> Str {
   {values}    *) case "$at" in
   {words}    esac;;
     esac
-    COMPREPLY=($(compgen -W "${{found[*]}}" -- "$cur"))
+    COMPREPLY=()
+    for i in "${{found[@]}}"; do
+      if [[ $i == "$cur"* ]]; then
+        printf -v i %q "$i"
+        COMPREPLY+=("$i")
+      fi
+    done
   }}
   complete -o default -F {f} {n.name}
 
@@ -515,7 +550,7 @@ proc cli.zsh(ref n: cli.Node, ref f: Str) -> Str {
 
 proc cli.fish_option(ref program: Str, ref f: Str, ref path: Str, ref i: cli.Item) -> Str {
   let help = cli.shell(i.spec.help);
-  let known = cli.shell(i.values);
+  let known = cli.fish_words(i.values);
   let r = $"complete -c {program} -n \"{f}_at '{path}'\" -l {i.spec.name}";
   let r = if Str.len(i.spec.short) == 0 { r } else { std.append(r, $" -s {i.spec.short}") };
   let r = if args.flag_kind(i.spec) {
@@ -996,13 +1031,16 @@ proc cli.plan(ref d: derive.Data, ref f: derive.Field) -> cli.Plan {
   }
 }
 
-// The names of the variables of the made code beside those of the fields.
+// The names of the variables of the made code beside those of the fields, which are read into `x0`, `x1` and so on: a default
+// value may mean something outside by the name of a field.
 type cli.Names : Own { names(node: Str, path: Str, got: Str, list: Str) } derive (free)
 
 // What is made for the fields so far. `late` is 1 after an argument that may be missing, and 2 after one that takes all that are
 // left. `why` is what is wrong, at `at`.
 type cli.Making : Own {
-  making(items: Str, reads: Str, drops: Str, call: Str, late: i64, at: i64, why: Str),
+  making(
+    items: Str, reads: Str, named: Str, drops: Str, call: Str, late: i64, at: i64, why: Str
+  ),
 }
 
 proc cli.option_name(ref f: derive.Field) -> Str {
@@ -1100,7 +1138,7 @@ proc cli.field(
   ref d: derive.Data, ref c: derive.Ctor, ref f: derive.Field, j: i64, ref v: cli.Names,
   m: cli.Making
 ) -> cli.Making {
-  let making(items, reads, drops, call, late, at, old) = m;
+  let making(items, reads, named, drops, call, late, at, old) = m;
   let plan(form, ty, way) = cli.plan(d, f);
   let has_default = derive.has(f.attrs, "default");
   let needed = form == cli.Form.one && !has_default;
@@ -1132,10 +1170,12 @@ proc cli.field(
         Str.drop(more);
         why
       };
-      cli.Making.making(items, reads, drops, call, after, at, why)
+      cli.Making.making(items, reads, named, drops, call, after, at, why)
     },
     way(read, drop, values) => {
-      let x = Str.clone(f.name);
+      let x0 = derive.fresh(d, $"x{j}");
+      // The condition knows the fields by their names.
+      let x = if derive.mentions(c.fact, f.name) { Str.clone(f.name) } else { Str.clone(x0) };
       let flag = form == cli.Form.flag || form == cli.Form.count;
       let items = if form == cli.Form.command {
         std.append(items, $"  let {v.node} = cli.adopt({v.node}, {ty}.cli_node(\"\"));\n")
@@ -1189,7 +1229,9 @@ proc cli.field(
         many => $"cli.many({ty}, {v.got}, {j}, {read}, proc(it: {ty}) => {free})?",
         command => $"{ty}.cli_parse({v.node}, {v.path}, cli.rest({v.got}))?",
       };
-      let reads = std.append(reads, $"  let {x} = {from};\n");
+      let reads = std.append(reads, $"  let {x0} = {from};\n");
+      let named = if x == x0 { named } else { std.append(named, $"  let {x} = {x0};\n") };
+      Str.drop(x0);
       let drops = match form {
         one => if Str.len(drop) == 0 { drops } else { std.append(drops, $"    {drop}({x});\n") },
         maybe_owned => std.append(
@@ -1214,7 +1256,7 @@ proc cli.field(
       Str.drop(drop);
       Str.drop(values);
       Str.drop(ty);
-      cli.Making.making(items, reads, drops, call, after, at, why)
+      cli.Making.making(items, reads, named, drops, call, after, at, why)
     },
   }
 }
@@ -1226,11 +1268,12 @@ type cli.Half : Own { half(code: Str), fault(at: i64, why: Str) }
 proc cli.ctor(
   ref d: derive.Data, ref c: derive.Ctor, ref suffix: Str, head: Str, ref v: cli.Names
 ) -> cli.Half {
-  let start = cli.Making.making("", "", "", "", 0, 0, "");
+  let start = cli.Making.making("", "", "", "", "", 0, 0, "");
   let made = for j in 0..vec.len(c.fields) with m: cli.Making = start {
     cli.field(d, c, c.fields[j], j, v, m)
   };
-  let making(items, reads, drops, call, _, at, why) = made;
+  let making(items, reads, named, drops, call, _, at, why) = made;
+  let reads = std.append(reads, named);
   if 0 < Str.len(why) {
     Str.drop(items);
     Str.drop(reads);
@@ -1284,6 +1327,44 @@ proc cli.aliases(ref attrs: vec.Vec(derive.Attr)) -> Str {
     for a in attrs[at].args with out: Str = "" { Str.push(Str.concat(out, a.name), ' ') }
   } else {
     ""
+  }
+}
+
+// How often `name` is the name or an alias of a constructor.
+proc cli.uses(ref d: derive.Data, ref name: Str) -> i64 {
+  for c in d.ctors with n: i64 = 0 {
+    let own = cli.outer(c.attrs, c.name);
+    let n = if own == name { n + 1 } else { n };
+    Str.drop(own);
+    for w in text.words(cli.aliases(c.attrs)) with n: i64 = n { if w == name { n + 1 } else { n } }
+  }
+}
+
+// What is wrong with `name` for a command, or nothing: no two of all of them may be the same, since one would hide the other.
+proc cli.name_fault(ref d: derive.Data, ref name: Str) -> Str {
+  if !cli.is_name(name) {
+    $"no command can be called `{name}`"
+  } else if 1 < cli.uses(d, name) {
+    $"the command `{name}` is there twice"
+  } else {
+    ""
+  }
+}
+
+// The same for the name and the aliases of `c`.
+proc cli.taken(ref d: derive.Data, ref c: derive.Ctor) -> Str {
+  let own = cli.outer(c.attrs, c.name);
+  let r = cli.name_fault(d, own);
+  Str.drop(own);
+  for a in c.attrs with r: Str = r {
+    for w in a.args with r: Str = r {
+      if a.name != "alias" || 0 < Str.len(r) {
+        r
+      } else {
+        Str.drop(r);
+        cli.name_fault(d, w.name)
+      }
+    }
   }
 }
 
@@ -1363,22 +1444,13 @@ proc cli.commands(
       fault(at, why) => cli.Half.fault(at, why),
       half(code) => {
         let outer = cli.outer(c.attrs, c.name);
-        let twice = for o in d.ctors with t: Bool = false {
-          let other = cli.outer(o.attrs, o.name);
-          let same = o.at < c.at && other == outer;
-          Str.drop(other);
-          t || same
-        };
-        if twice || !cli.is_name(outer) {
+        let why = cli.taken(d, c);
+        if 0 < Str.len(why) {
           Str.drop(code);
-          let why = if twice {
-            $"the command `{outer}` is there twice"
-          } else {
-            $"no command can be called `{outer}`"
-          };
           Str.drop(outer);
           cli.Half.fault(c.at, why)
         } else {
+          Str.drop(why);
           let called = cli.literal(outer);
           let aliases = cli.literal(cli.aliases(c.attrs));
           let about = cli.literal(cli.line(c.doc));

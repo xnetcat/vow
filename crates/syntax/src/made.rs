@@ -9,8 +9,10 @@
 //! resolved with these. Then they get the position of the word, as those of the built-in words have it. The first ones are
 //! kept and are those that are checked ([`check_made`]), so that an error can tell the line.
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use vow_core::builtins::GlobalKind;
 use vow_core::{Decl, Diag, Span};
@@ -32,6 +34,71 @@ pub const DERIVE_MODULE: &str = "<std>/derive.vow";
 
 /// The most bytes that one `derive` may make for one type.
 pub const MOST_MADE: usize = 1 << 20;
+
+/// The steps that all `derive`s of a program have together: calls, rounds of loops and primitive operations, so that copying costs
+/// what it takes.
+pub const MOST_STEPS: u64 = 1_000_000_000;
+
+/// The same in an editor, where somebody waits: about a second.
+pub const MOST_STEPS_IN_EDITOR: u64 = 30_000_000;
+
+/// Says whether to give up, asked every few milliseconds.
+pub type Stop = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// What the `derive`s of a program may still do together.
+pub struct Budget {
+    /// What an answer costs that is known. For a program it costs the same as when it was found, so that a program is not refused
+    /// without the cache that is good with it. An editor pays for its work only.
+    pub known_is_free: bool,
+    pub most: u64,
+    left: Cell<u64>,
+    /// What was paid for already, by a hash of the question.
+    paid: RefCell<HashSet<[u8; 32]>>,
+    pub stop: Option<Stop>,
+    stopped: Cell<bool>,
+}
+
+impl Budget {
+    pub fn new() -> Rc<Budget> {
+        Budget::with(MOST_STEPS, false, None)
+    }
+
+    pub fn in_editor(stop: Option<Stop>) -> Rc<Budget> {
+        Budget::with(MOST_STEPS_IN_EDITOR, true, stop)
+    }
+
+    fn with(most: u64, known_is_free: bool, stop: Option<Stop>) -> Rc<Budget> {
+        Rc::new(Budget { known_is_free, most, left: Cell::new(most), paid: RefCell::default(), stop, stopped: Cell::new(false) })
+    }
+
+    pub fn left(&self) -> u64 {
+        self.left.get()
+    }
+
+    /// Takes the steps that the question `key` cost, once. Whether there were more than these.
+    pub fn pay(&self, key: [u8; 32], steps: u64) -> bool {
+        if !self.paid.borrow_mut().insert(key) {
+            return true;
+        }
+        let left = self.left.get();
+        self.left.set(left.saturating_sub(steps));
+        steps < left
+    }
+
+    /// `stop` said so in the middle of something, whose result is worth nothing.
+    pub fn give_up(&self) {
+        self.stopped.set(true);
+    }
+
+    pub fn gave_up(&self) -> bool {
+        self.stopped.get()
+    }
+
+    /// Whether what was found out with it may be another result with more steps or without a stop.
+    pub fn is_short(&self) -> bool {
+        self.left.get() == 0 || self.stopped.get()
+    }
+}
 
 /// Runs functions of the program while it is parsed.
 pub trait Derives {
@@ -97,6 +164,75 @@ pub(crate) fn is_built_in(word: &str) -> bool {
     WORDS.contains(&word)
 }
 
+/// What is known while the text of a `derive` is resolved.
+#[derive(Clone, Debug)]
+pub(crate) struct Making {
+    /// The files that the `derive` sees.
+    pub its: HashSet<u32>,
+    /// The names in the expressions and conditions of the type that mean something outside of it.
+    pub meant: HashSet<String>,
+    pub data: String,
+}
+
+/// Every name in the text at `span` with all its parts, as `a.b` in `a.b(c)`, but not that of a field behind something else.
+fn names_in(src: &str, span: Span, out: &mut Vec<String>) {
+    let text = src.get(span.start as usize..span.end as usize).unwrap_or("");
+    let tokens = lexer::lex(0, text, &mut Vec::new());
+    let word = |i: usize| match tokens.get(i).map(|t| &t.tok) {
+        Some(Tok::Ident(n)) => Some(n.as_str()),
+        _ => None,
+    };
+    let dot = |i: usize| tokens.get(i).is_some_and(|t| t.tok == Tok::Dot);
+    let mut i = 0;
+    while i < tokens.len() {
+        let Some(first) = word(i).filter(|_| i == 0 || !dot(i - 1)) else {
+            i += 1;
+            continue;
+        };
+        let mut path = first.to_string();
+        i += 1;
+        while let Some(n) = word(i + 1).filter(|_| dot(i)) {
+            path = format!("{path}.{n}");
+            i += 2;
+        }
+        out.push(path);
+    }
+}
+
+/// The names that the user's parts of `d` mean outside of it: in the arguments of its options, in its conditions and in its types.
+/// In a text that has such a part, a variable must not have one of these names.
+fn meant(d: &ast::Decl, word: &str, src: &str, globals: &Globals, vis: Vis) -> HashSet<String> {
+    let ast::Decl::Data { params, ctors, attrs, .. } = d else { return HashSet::new() };
+    let mut found = Vec::new();
+    let word = word.split('.').next().unwrap_or(word);
+    let of_word = |a: &&ast::Attr| a.name.name.split_once('.').is_none_or(|(w, _)| w == word);
+    for e in attrs.iter().filter(of_word).flat_map(|a| &a.args) {
+        names_in(src, e.span, &mut found);
+    }
+    for p in params {
+        names_in(src, p.ty.span, &mut found);
+    }
+    for c in ctors {
+        let mut own = Vec::new();
+        c.fields.iter().for_each(|f| names_in(src, f.ty.span, &mut own));
+        // A field is a variable there.
+        found.extend(own.into_iter().filter(|n| c.fields.iter().all(|f| f.name.name != n.split('.').next().unwrap_or(n))));
+    }
+    let global = |n: &String| {
+        let first = n.split('.').next().unwrap_or(n);
+        let ends = n.match_indices('.').map(|(i, _)| i).chain([n.len()]);
+        params.iter().all(|p| p.name.name != first) && ends.into_iter().any(|i| globals.visible_kind(&n[..i], vis).is_some())
+    };
+    found.into_iter().filter(global).collect()
+}
+
+/// `s`, which a `derive` says, for a message: without what a terminal would obey, and not too long.
+fn plain(s: &str) -> String {
+    let hides = |c: char| c.is_control() || matches!(c, '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let shown: String = s.chars().map(|c| if hides(c) { ' ' } else { c }).take(1001).collect();
+    cut(shown.trim(), 1000)
+}
+
 /// What came of one word.
 pub(crate) struct Made {
     pub decls: Vec<Decl>,
@@ -137,7 +273,7 @@ pub(crate) fn make(globals: &mut Globals, d: &ast::Decl, word: &Ident, file: Fil
     let (head, text) = answer.split_once('\n').unwrap_or((&answer, ""));
     if let Some(at) = head.strip_prefix('!') {
         let span = at.parse().ok().and_then(|at| place(d, at)).unwrap_or(word.span);
-        let message = format!("cannot derive `{}` for `{}`: {}", word.name, name.name, text.trim_end().replace('\n', " "));
+        let message = format!("cannot derive `{}` for `{}`: {}", word.name, name.name, plain(text));
         diags.push(Diag::new(codes::DERIVE_REFUSED, span, message));
         return None;
     }
@@ -151,14 +287,18 @@ pub(crate) fn make(globals: &mut Globals, d: &ast::Decl, word: &Ident, file: Fil
     let its: HashSet<u32> = globals.sees.get(&from).into_iter().flat_map(|s| s.iter().copied()).chain([from]).collect();
     let seen: Option<HashSet<u32>> = vis.visible.map(|v| v.union(&its).copied().collect());
     let vis = Vis { file: vis.file, visible: seen.as_ref() };
-    let decls = declarations(globals, &of, vis, its, diags);
+    let making = Making { its, meant: meant(d, &word.name, file.src, globals, file.vis), data: name.name.clone() };
+    let mut inner = Vec::new();
+    let decls = declarations(globals, &of, vis, making, &mut inner, diags);
     for x in &mut diags[before..] {
         *x = of.placed(std::mem::replace(x, Diag::new("", Span::NONE, "")));
     }
-    let options = head.trim_start_matches('+').split_whitespace().map(str::to_string).collect();
+    let options = head.trim_start_matches('+').split_whitespace().map(plain).collect();
     let moved = decls.iter().map(|d| vow_core::place::at(d, word.span)).collect();
     let made = Some(InPlace(decls.into()));
-    let derived = Derived { data: name.name.clone(), word: word.name.clone(), span: word.span, text: text.to_string(), made };
+    inner.iter_mut().for_each(|i: &mut Derived| i.span = word.span);
+    let by = Some((function, from));
+    let derived = Derived { data: name.name.clone(), word: word.name.clone(), span: word.span, text: text.to_string(), made, inner, by };
     Some(Made { decls: moved, derived, options })
 }
 
@@ -222,15 +362,14 @@ fn placed(mut d: Diag, word: &str, data: &str, at: Span, text: &str) -> Diag {
     let line = text.as_bytes()[..start].iter().filter(|b| **b == b'\n').count();
     let shown = text.lines().nth(line).unwrap_or("").trim();
     d.span = at;
-    d.notes.insert(0, format!("in line {} of what `derive ({word})` made for `{data}`: {}", line + 1, cut(shown)));
+    d.notes.insert(0, format!("in line {} of what `derive ({word})` made for `{data}`: {}", line + 1, cut(&plain(shown), 160)));
     d.notes.push("`vow expand` prints all of it".into());
     d
 }
 
-/// The first 160 characters of `line`.
-fn cut(line: &str) -> String {
-    const MOST: usize = 160;
-    match line.char_indices().nth(MOST) {
+/// The first `most` characters of `line`.
+fn cut(line: &str, most: usize) -> String {
+    match line.char_indices().nth(most) {
         Some((end, _)) => format!("{} ..", &line[..end]),
         None => line.to_string(),
     }
@@ -254,8 +393,15 @@ pub fn check_made(decl: &Decl, from: Option<&Derived>, check: impl FnOnce(&Decl)
     }
 }
 
-/// The declarations of the text. `its` are the files that the `derive` sees.
-fn declarations(globals: &mut Globals, of: &Of, vis: Vis, its: HashSet<u32>, diags: &mut Vec<Diag>) -> Vec<Decl> {
+/// The declarations of the text. What the words in it stand for goes to `inner`.
+fn declarations(
+    globals: &mut Globals,
+    of: &Of,
+    vis: Vis,
+    making: Making,
+    inner: &mut Vec<Derived>,
+    diags: &mut Vec<Diag>,
+) -> Vec<Decl> {
     let before = diags.len();
     let tokens = lexer::lex(MADE_FILE, of.text, diags);
     if let Some(t) = tokens.first().filter(|t| t.tok == Tok::Import) {
@@ -274,10 +420,9 @@ fn declarations(globals: &mut Globals, of: &Of, vis: Vis, its: HashSet<u32>, dia
     if diags.len() > before {
         return Vec::new();
     }
-    let was = globals.making.replace(Rc::new(its));
+    let was = globals.making.replace(Rc::new(making));
     let tested = globals.tested.take();
-    let out =
-        resolve_items(globals, items, File { src: of.text, vis, allow_builtin: false }, &mut Noted::default(), &mut Vec::new(), diags);
+    let out = resolve_items(globals, items, File { src: of.text, vis, allow_builtin: false }, &mut Noted::default(), inner, diags);
     (globals.making, globals.tested) = (was, tested);
     out
 }

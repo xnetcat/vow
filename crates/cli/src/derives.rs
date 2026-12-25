@@ -4,8 +4,8 @@
 //! here, once more and on their own, with the cache of the program: so the front end stays the first step of every
 //! command, and a `derive` means the same for `vow check`, `vow fmt`, `vow expand` and an editor.
 //!
-//! **It ends, and it always says the same.** It runs in the reference interpreter of `vow-backend` with so many calls and
-//! so much memory ([`MOST_CALLS`], [`MOST_MEMORY`]). A proc that could reach the system, start a thread or wait is refused
+//! **It ends, and it always says the same.** It runs in the reference interpreter of `vow-backend`. All that a program runs has so
+//! many steps together ([`Budget`]), which an answer that is known costs, too, and each so much memory ([`MOST_MEMORY`]). A proc that could reach the system, start a thread or wait is refused
 //! before it runs, by what it mentions; the interpreter has no system to reach either, only one in its own memory. The secret of
 //! the hash functions is a constant there. So its answer depends on the text of those files and on the type, and that is the key
 //! under which the answer is kept in the cache.
@@ -20,19 +20,20 @@ use vow_cache::{Cache, CachedEnv};
 use vow_core::{Diag, Name, Span};
 use vow_kernel::sha256;
 use vow_syntax::{
-    check_made, codes, not_a_derive, parse_file_expanding, DeriveCall, DeriveFile, Derives, Globals, ParseOptions, DERIVE_MODULE,
+    check_made, codes, not_a_derive, parse_file_expanding, Budget, DeriveCall, DeriveFile, Derives, Globals, ParseOptions, DERIVE_MODULE,
+    MOST_MADE, MOST_STEPS,
 };
 
-use crate::effects::{Effects, Kind};
+use crate::effects::{Effects, Kind, MadeBy};
 use crate::{load, render, FIRST_USER_FILE, STD_FILES};
 
-/// The most calls of functions, which rounds of loops are, too.
-pub const MOST_CALLS: u64 = 20_000_000;
+/// What a byte of what is made costs, which is read and checked after that, in steps.
+const STEPS_A_BYTE: u64 = 16;
 /// The most memory, in bytes.
 pub const MOST_MEMORY: i64 = 64 << 20;
 
 /// Changes when the same files and the same type may give another answer.
-const VERSION: &str = concat!("derive/1 ", env!("CARGO_PKG_VERSION"));
+const VERSION: &str = concat!("derive/2 ", env!("CARGO_PKG_VERSION"));
 
 /// The proc that runs one, and the one that gives it the type. Their names belong to the library, so that no file has them.
 const START: &str = "std.derive_main";
@@ -75,13 +76,41 @@ pub struct Runner {
     /// In the order in which they are checked.
     files: Vec<DeriveFile>,
     cache: Option<Cache>,
+    budget: Rc<Budget>,
     hashes: RefCell<HashMap<u32, Hash>>,
     /// Itself, for a `derive` in a file with a `derive`.
     me: Weak<Runner>,
 }
 
-/// An answer, or why there is none, which can take as long to find out.
-type Answer = Rc<Result<String, Vec<Diag>>>;
+/// What is known of a question.
+#[derive(Clone)]
+enum Known {
+    /// The answer, or why there is none, and the steps that it took.
+    Ended(Result<String, Vec<Diag>>, u64),
+    /// It did not end within so many steps.
+    Endless(u64),
+}
+
+impl Known {
+    /// For the cache on disk. What is wrong is not kept there.
+    fn text(&self) -> Option<String> {
+        match self {
+            Known::Ended(Ok(text), steps) => Some(format!("{steps}\n{text}")),
+            Known::Ended(Err(_), _) => None,
+            Known::Endless(steps) => Some(format!("{steps}")),
+        }
+    }
+
+    fn read(kept: &[u8]) -> Option<Known> {
+        let kept = std::str::from_utf8(kept).ok()?;
+        match kept.split_once('\n') {
+            Some((steps, text)) => Some(Known::Ended(Ok(text.to_string()), steps.parse().ok()?)),
+            None => Some(Known::Endless(kept.parse().ok()?)),
+        }
+    }
+}
+
+type Answer = Rc<Known>;
 
 /// The answers of this process, the oldest first: an editor asks for the same ones after every change of a text.
 #[derive(Default)]
@@ -101,7 +130,10 @@ thread_local! {
 }
 
 fn size(a: &Answer) -> usize {
-    a.as_ref().as_ref().map_or(1024, String::len)
+    match &**a {
+        Known::Ended(Ok(text), _) => text.len(),
+        _ => 1024,
+    }
 }
 
 impl Answers {
@@ -119,8 +151,8 @@ impl Answers {
 }
 
 impl Runner {
-    pub fn new(files: Vec<DeriveFile>, cache: Option<Cache>) -> Rc<Runner> {
-        Rc::new_cyclic(|me| Runner { files, cache, hashes: RefCell::default(), me: me.clone() })
+    pub fn new(files: Vec<DeriveFile>, cache: Option<Cache>, budget: Rc<Budget>) -> Rc<Runner> {
+        Rc::new_cyclic(|me| Runner { files, cache, budget, hashes: RefCell::default(), me: me.clone() })
     }
 
     /// For the program `loaded`. `None` when it has no `derive`: `std/derive.vow` is not in it.
@@ -131,7 +163,7 @@ impl Runner {
             let sees = loaded.transitive_imports(*n);
             Some(DeriveFile { number: *n, path: f.path.clone(), text: Rc::from(f.text.as_str()), library: f.library, sees })
         };
-        Some(Runner::new(loaded.order.iter().filter_map(file).collect(), cache()))
+        Some(Runner::new(loaded.order.iter().filter_map(file).collect(), cache(), Budget::new()))
     }
 
     fn file(&self, number: u32) -> Option<&DeriveFile> {
@@ -176,6 +208,10 @@ impl Runner {
             return r;
         }
         let ready = Rc::new(self.checked(file));
+        if ready.is_err() && self.budget.is_short() {
+            // Another time a `derive` in it may end.
+            return ready;
+        }
         READY.with_borrow_mut(|r| {
             r.truncate(MOST_READY - 1);
             r.push_front((key, ready.clone()));
@@ -248,34 +284,73 @@ impl Runner {
         ValidProgram::new(program).map_err(|e| cannot(vec![e.message]))
     }
 
-    fn answer(&self, call: &DeriveCall, file: &DeriveFile) -> Result<String, Vec<Diag>> {
+    fn answer(&self, call: &DeriveCall, file: &DeriveFile) -> Known {
         let function = call.function;
         let ready = self.prepare(file);
-        let refuse = |why: String, notes| Err(Refusal::new(codes::DERIVE_RUN, format!("`{function}` {why}"), notes).at(call.span));
+        let refusal = |why: String, notes| Refusal::new(codes::DERIVE_RUN, format!("`{function}` {why}"), notes).at(call.span);
         let ready = match &*ready {
             Ok(r) => r,
-            Err(notes) => return refuse("cannot run: its file does not check".into(), notes.clone()),
+            Err(notes) => return Known::Ended(Err(refusal("cannot run: its file does not check".into(), notes.clone())), 0),
         };
         let program = self.program(ready, function);
-        let program = (*program).as_ref().map_err(|r| r.clone().at(call.span))?;
+        let program = match &*program {
+            Ok(p) => p,
+            Err(r) => return Known::Ended(Err(r.clone().at(call.span)), 0),
+        };
+        let most = self.budget.left();
         let mut machine = Interpreter::of(program);
-        machine.set_fuel(MOST_CALLS);
+        machine.set_steps(most);
         machine.set_max_memory(MOST_MEMORY);
+        if let Some(stop) = self.budget.stop.clone() {
+            machine.stop_when(move || stop());
+        }
         let given: Vec<u8> = call.given.bytes().collect();
         machine.set_host(move |c| match (c.module, c.name, c.args) {
             ("derive", "input", [i]) => Ok(usize::try_from(*i).map_or(given.len() as i64, |i| given.get(i).map_or(0, |b| i64::from(*b)))),
             _ => Err("a `derive` has no host".into()),
         });
         let end = machine.run_main();
-        let failed = |why: String| refuse(why, Vec::new());
-        match end {
-            Ok(Exit::Return(0)) => {}
-            Ok(Exit::Abort(134)) => return failed(format!("needs more than {} MiB of memory", MOST_MEMORY >> 20)),
-            Ok(Exit::Return(n) | Exit::Abort(n)) => return failed(format!("stopped with the status {n}")),
-            Err(_) if machine.fuel() == 0 => return failed(format!("did not end within {MOST_CALLS} calls")),
-            Err(e) => return failed(format!("stopped: {}", e.message)),
+        if machine.steps() == 0 {
+            return Known::Endless(most);
         }
-        String::from_utf8(machine.take_output()).or_else(|_| failed("made a text that is not UTF-8".into()))
+        if machine.was_stopped() {
+            self.budget.give_up();
+        }
+        let failed = |why: String| Err(refusal(why, Vec::new()));
+        let answer = match end {
+            Ok(Exit::Return(0)) => String::from_utf8(machine.take_output()).or_else(|_| failed("made a text that is not UTF-8".into())),
+            Ok(Exit::Abort(134)) => failed(format!("needs more than {} MiB of memory", MOST_MEMORY >> 20)),
+            Ok(Exit::Return(n) | Exit::Abort(n)) => failed(format!("stopped with the status {n}")),
+            Err(e) => failed(format!("stopped: {}", e.message)),
+        };
+        // What is longer is refused without a look at it.
+        let bytes = answer.as_ref().map_or(0, |a| a.len().min(MOST_MADE) as u64);
+        let steps = most - machine.steps() + bytes * STEPS_A_BYTE;
+        if steps < most {
+            Known::Ended(answer, steps)
+        } else {
+            Known::Endless(most)
+        }
+    }
+
+    /// Why there is no answer when `left` steps are not enough.
+    fn endless(&self, call: &DeriveCall, left: u64) -> Vec<Diag> {
+        let (function, budget) = (call.function, &self.budget);
+        let most = budget.most / 1_000_000;
+        let message = if left == budget.most {
+            format!("`{function}` did not end within {most} million steps")
+        } else {
+            format!("`{function}` did not end within the {most} million steps that all `derive`s of a program have together")
+        };
+        let mut notes = Vec::new();
+        if left < budget.most {
+            notes.push(format!("those before it took {} million", (budget.most - left) / 1_000_000));
+        }
+        if budget.known_is_free {
+            let more = MOST_STEPS / 1_000_000;
+            notes.push(format!("this is the limit of an editor: `vow check` gives them {more} million and keeps what they make"));
+        }
+        Refusal::new(codes::DERIVE_RUN, message, notes).at(call.span)
     }
 
     /// Something of the system that `function` reaches, and the way there.
@@ -301,7 +376,8 @@ impl Runner {
             true => Some(n),
             false => self.files.iter().position(|f| f.number == n).map(|i| FIRST_USER_FILE + i as u32),
         };
-        let found: BTreeMap<_, _> = Effects::numbered(checker.env(), &loaded, &number).reach(&[Name::from(function)], &|_, _| false).ways();
+        let made = MadeBy::new();
+        let found: BTreeMap<_, _> = Effects::numbered(checker.env(), &loaded, &number, &made).reach(&[Name::from(function)], &|_, _| false).ways();
         let (kind, way) = found.into_iter().next()?;
         Some((kind, way.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(" -> ")))
     }
@@ -314,26 +390,51 @@ impl Derives for Runner {
             return Err(vec![Diag::new(codes::DERIVE_RUN, call.span, message)]);
         };
         let key = self.key(call, file);
-        if let Some(a) = ANSWERS.with_borrow(|a| a.known.get(&key).cloned()) {
-            let here = |ds: &Vec<Diag>| ds.iter().map(|d| Diag { span: call.span, ..d.clone() }).collect();
-            return match &*a {
-                Ok(text) => Ok(text.clone()),
-                Err(ds) => Err(here(ds)),
-            };
-        }
-        let kept = self.cache.as_ref().and_then(|c| c.text(&key)).and_then(|t| String::from_utf8(t).ok());
-        let answer = match kept {
-            Some(a) => Ok(a),
+        let (budget, left) = (&self.budget, self.budget.left());
+        let kept = || self.cache.as_ref()?.text(&key).and_then(|t| Known::read(&t)).map(Rc::new);
+        let known = ANSWERS.with_borrow(|a| a.known.get(&key).cloned()).or_else(|| {
+            let known = kept()?;
+            ANSWERS.with_borrow_mut(|a| a.keep(key, known.clone()));
+            Some(known)
+        });
+        // One that did not end can end with more steps.
+        let known = known.filter(|k| !matches!(**k, Known::Endless(steps) if steps < left));
+        let answer = match &known {
+            Some(k) => {
+                let good = match &**k {
+                    Known::Ended(_, steps) => budget.known_is_free || budget.pay(key, *steps),
+                    Known::Endless(steps) => {
+                        budget.pay(key, *steps);
+                        false
+                    }
+                };
+                if good { k.clone() } else { Rc::new(Known::Endless(left)) }
+            }
+            // An editor asks for the same after each change, so nothing is tried that cannot end.
+            None if left == 0 => Rc::new(Known::Endless(0)),
             None => {
-                let a = self.answer(call, file);
-                if let (Some(c), Ok(a)) = (&self.cache, &a) {
-                    c.keep_text(&key, a.as_bytes());
+                let new = Rc::new(self.answer(call, file));
+                if budget.gave_up() {
+                    return Err(vec![Diag::new(codes::DERIVE_RUN, call.span, format!("`{}` was stopped", call.function))]);
                 }
-                a
+                let steps = match &*new {
+                    Known::Ended(_, steps) | Known::Endless(steps) => *steps,
+                };
+                budget.pay(key, steps);
+                if !(budget.is_short() && matches!(&*new, Known::Ended(Err(_), _))) {
+                    if let (Some(c), Some(text)) = (&self.cache, new.text()) {
+                        c.keep_text(&key, text.as_bytes());
+                    }
+                    ANSWERS.with_borrow_mut(|a| a.keep(key, new.clone()));
+                }
+                new
             }
         };
-        ANSWERS.with_borrow_mut(|a| a.keep(key, Rc::new(answer.clone())));
-        answer
+        match &*answer {
+            Known::Ended(Ok(text), _) => Ok(text.clone()),
+            Known::Ended(Err(ds), _) => Err(ds.iter().map(|d| Diag { span: call.span, ..d.clone() }).collect()),
+            Known::Endless(_) => Err(self.endless(call, left)),
+        }
     }
 }
 
@@ -351,12 +452,12 @@ mod tests {
     fn answers_have_a_limit() {
         let mut a = Answers::default();
         for i in 0..40u8 {
-            a.keep([i; 32], Rc::new(Ok("x".repeat(1 << 20))));
+            a.keep([i; 32], Rc::new(Known::Ended(Ok("x".repeat(1 << 20)), 1)));
         }
         assert!(
             a.size <= MOST_ANSWERS && a.known.len() == a.order.len() && a.known.contains_key(&[39; 32]) && !a.known.contains_key(&[0; 32])
         );
-        a.keep([39; 32], Rc::new(Ok("y".into())));
+        a.keep([39; 32], Rc::new(Known::Endless(1)));
         assert_eq!(a.known.len(), a.order.len());
     }
 }
