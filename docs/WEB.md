@@ -1,27 +1,16 @@
-# User interfaces and the web
+# Web pages
 
-How to write a web application in Vow: its page, its server, and what both share. The author
-writes no JavaScript. The samples here are checked by `crates/cli/tests/guide.rs`, and the
-complete application near the end runs in a real browser in `crates/cli/tests/ui.rs`.
+A page in Vow is a state, messages and a view, built with one command. You write no JavaScript, and the server can be in the same program.
 
 | Import | Has |
 |---|---|
-| `std/html.vow` | elements, attributes, text and events as a value; writing it as HTML; reading and writing the fields of forms |
-| `std/ui.vow` | the page in a browser: a state, messages, a view, and effects such as requests and timers |
+| `std/html.vow` | elements, attributes, text and events; writing them as HTML; reading the fields of forms |
+| `std/ui.vow` | the page in a browser, and effects such as requests and timers |
 | `std/json.vow` | reading and writing JSON |
-| `std/site.vow` | a server's part: the files of a page, and the page itself with the first view in it |
-| `std/work.vow` | work in the background: what threads send comes to the page as messages |
-
-`vow build --target web` writes the directory that a browser needs. `examples/webapp/` is a
-larger application that uses everything below.
+| `std/site.vow` | the server's part: the files of a page, and the page with its first view in it |
+| `std/work.vow` | work in the background |
 
 ## A page
-
-A page has a **state**, a type of the application's own. A **message** is a value that says what
-happened. `update` takes the state and a message and gives the next state. `view` says what a
-state looks like: always the whole page, from the beginning. The library finds out what is
-different from what is shown, and changes only that, at most once for each frame that the
-browser draws.
 
 ```vow
 import "std/ui.vow";
@@ -82,45 +71,42 @@ proc main() {
 // prints: <main><h1>Cups of tea</h1><p aria-live="polite">2</p><button type="button">One more</button><button type="button">Start again</button></main>
 ```
 
-`vow run` prints
-`<main><h1>Cups of tea</h1><p aria-live="polite">2</p>..`. To see it in a browser:
+To see it in a browser:
 
 ```sh
 vow build tea.vow --target web -o tea --title "Tea"
 python3 -m http.server --directory tea        # or any other server for files
 ```
 
-- The state is an ordinary linear value: it can hold vectors, strings and maps, and `update` changes
-  them in place. The three exports are always the same three lines.
-- The type of messages must be one that may be copied, so it holds numbers and no strings. What the
-  user typed comes beside the message, in `input`.
-- An event carries a value of the application's own type. There is no text that would have to be read
-  back, so there is no malformed message; an event for something that is no longer in the page is
-  dropped.
-- `view` and `update` are ordinary functions, so a test can call them without a browser, as `main`
-  does here and `vow test` does with a `proc test.NAME() -> Bool`.
-- `main` has no part in the page. In an application with a server it is the server.
+- The **state** is a type of your own. It can hold vectors, strings and maps.
+- A **message** says what happened. Its type holds numbers and no strings, since messages are copied. What the user typed comes beside it, in
+  `input`.
+- `update` takes the state and a message and gives the next state.
+- `view` gives the whole page for a state. The library finds what is different from what is shown and changes only that, at most once for each
+  frame of the browser.
+- The three exports are always the same.
+- `main` has no part in the page. Here it lets `vow run` print the first view; in an application with a server it is the server. `view` and
+  `update` can also be called in a `proc test.NAME() -> Bool`.
 
 ## Elements
 
-`html.el(M, "p")` is an empty element; the functions that add to it take it and give it back. `M` is the type
-of messages; on a server without events it can be `Unit`.
+`html.el("p")` is an empty element. The functions that add to it take it and give it back.
 
 | Function | Adds |
 |---|---|
-| `html.attr(M, e, name, value)` | an attribute; a second one with the same name replaces the first |
-| `html.flag(M, e, name, on)` | an attribute without a value, such as `disabled`, when `on` |
-| `html.class(M, e, names)` | classes, to those that are there |
-| `html.text(M, e, s)`, `html.show(M, e, s)` | text: the first takes the string, the second borrows it |
-| `html.number(M, e, n)` | a number as text |
-| `html.add(M, e, child)` | a child |
-| `html.each(M, T, e, v, f)` | one child for each value of a vector |
-| `html.key(M, e, n)`, `html.key_text(M, e, s)` | what makes it the same element in another order |
-| `html.value(M, e, s)`, `html.checked(M, e, on)`, `html.selected(M, e, on)` | what a field shows now |
-| `html.on(M, e, event, m)`, `html.on_key(M, e, key, m)`, `html.instead(M, e, event, m)` | messages |
+| `html.attr(e, name, value)` | an attribute; a second one with the same name replaces the first |
+| `html.flag(e, name, on)` | an attribute without a value, such as `disabled`, when `on` |
+| `html.class(e, names)` | classes, to those that are there |
+| `html.text(e, s)`, `html.show(e, s)` | text: the first takes the string, the second borrows it |
+| `html.number(e, n)` | a number as text |
+| `html.add(e, child)` | a child |
+| `html.each(e, v, f)` | one child for each value of a vector |
+| `html.key(e, n)`, `html.key_text(e, s)` | what makes it the same element in another order |
+| `html.value(e, s)`, `html.checked(e, on)`, `html.selected(e, on)` | what a field shows now |
+| `html.on(e, event, m)`, `html.on_key(e, key, m)`, `html.instead(e, event, m)` | messages |
 
-`html.label(M, tag, s)` is an element with a text in it. What is there only sometimes is an `if`; a
-list is `html.each`:
+`html.label(tag, s)` is an element with a text in it. Where nothing says the type of the messages it is the first argument, `html.el(Msg, "p")`; without
+events it can be `Unit`. What is there only sometimes is an `if`, and a list is `html.each`:
 
 ```vow
 import "std/html.vow";
@@ -153,23 +139,18 @@ proc main() {
 // prints: <ul><li>Figs &amp; dates<button>Buy</button></li><li class="gone">&lt;b&gt;Pears&lt;/b&gt;<small>sold out</small></li></ul>
 ```
 
-**Keys.** Give the elements of a list a key when they can move, or when one in the middle can go. An element
-keeps its focus, its selection, what is typed into it and its place in the document as long as its key
-stays; without keys the first is changed into the new first, and so on. Two children with the same key are both
-shown, but only the first of them can keep the element of the first old child with that key; the others are made
-anew. The search for keys uses the hash of the maps with the secret of the instance ([internals/speed.md](internals/speed.md#keys-that-an-attacker-chooses)), and
-`html.key_text` SipHash with it, so keys that strangers choose cannot make a change of the page cost more than
-its size: a page therefore imports the words of the secret that it reads, and `web/vow.js` draws them.
+**Keys.** Give the elements of a list a key when they can move, or when one in the middle can go. With its key an element keeps its focus, its
+selection, what is typed into it and its place in the document. Without keys the first is changed into the new first, and so on. Of two children with
+the same key only the first can keep its element. Keys may come from strangers: their hash has a secret of the instance
+([internals/speed.md](internals/speed.md#keys-that-an-attacker-chooses)).
 
-**Fields.** The attribute `value` is what a field has at first. `html.value` is what it shows now, after each
-change of the page; use it when the state has the text. When the user types on while the page is changed to
-the same text, the cursor stays where it is.
+**Fields.** The attribute `value` is what a field has at first. `html.value` is what it shows now, after each change of the page. Use it when the state
+has the text. The cursor stays where it is while the user types.
 
 ## No string can add markup
 
-A string that is given to a function of `std/html.vow` cannot add an element, an attribute or a script to
-the page, or end the place it stands in. That holds for the text that a server writes and for the
-page in a browser.
+A string that is given to a function of `std/html.vow` cannot add an element, an attribute or a script, or end the place it stands in, neither in
+the text of a server nor in the browser.
 
 ```vow
 import "std/html.vow";
@@ -186,21 +167,16 @@ proc main() {
 // prints: <p><a href="about:invalid#refused" title="&quot; onclick=&quot;alert(1)" data-refused="onclick">&lt;/a&gt;&lt;script&gt;alert(1)&lt;/script&gt;</a></p>
 ```
 
-- What is refused is shown, and never an error at run time: an unsafe address becomes
-  `about:invalid#refused`, a forbidden element `<refused-tag>`, and an attribute that was left out is named in
-  `data-refused`.
-- Refused are `script` elements, attributes that begin with `on`, `srcdoc`, names that are no names, and addresses
-  other than relative ones and `http:`, `https:`, `mailto:`, `tel:`; for the picture of an `img` also
-  `data:image/` and `blob:`.
-- The exceptions have names that say so: `html.unchecked_html`, `html.unchecked_attr`,
-  `html.unchecked_script`. Search for `unchecked` to review a program. The constructor of `html.Node` is
-  called `unchecked` for the same reason.
-- `html.data(M, id, json)` puts JSON into the page for a script, in an element that is not run.
-- Not covered: what words in a `style` attribute or in `html.add_css` do to the look of the page, and where a relative or
-  `https:` address leads.
+- An unsafe address becomes `about:invalid#refused`, a forbidden element `<refused-tag>`, and an attribute that was left out is named in
+  `data-refused`. None of it is an error at run time.
+- Refused are `script` elements, attributes that begin with `on`, `srcdoc`, names that are no names, and addresses other than relative ones,
+  `http:`, `https:`, `mailto:` and `tel:`; for the picture of an `img` also `data:image/` and `blob:` are allowed.
+- To get around it there are `html.unchecked_html`, `html.unchecked_attr` and `html.unchecked_script`. Search for `unchecked` to review a program.
+- `html.data(id, json)` puts JSON into the page for a script, in an element that is not run.
+- Not covered: how a `style` attribute or `html.add_css` changes the look of the page, and where a relative or `https:` address leads.
 
-This is tested, not proved: `crates/cli/tests/browser/html.mjs` puts hostile strings into every place of many trees,
-and a browser must read back exactly the tree that was built. The grammar of HTML is not known to the checker.
+This is tested, not proved: `crates/cli/tests/browser/html.mjs` puts hostile strings into every place of many trees, and a browser must read back the
+tree that was built.
 
 ## Events
 
@@ -213,17 +189,16 @@ and a browser must read back exactly the tree that was built. The grammar of HTM
 | `paste`, `drop`, `dragstart` | the text that is carried | how many files |
 | others of the pointer | "" | 0 |
 
-`input.x` and `input.y` are the place of the pointer in the window. An event goes to the nearest element that
-has a handler for it, from the inside to the outside, and only to that one. A key is written as in `Enter`,
-`ArrowUp`, `a`, `?`, `Ctrl+s`, `Alt+ArrowUp`, `Ctrl+Shift+k`.
+`input.x` and `input.y` are the place of the pointer in the window. An event goes to the nearest element around it that has a handler, and only to
+that one; it is dropped when that element is no longer in the page. A key is written `Enter`, `ArrowUp`, `a`, `?`, `Ctrl+s`, `Ctrl+Shift+k`.
 
-What the browser itself would do is prevented for `submit`, `html.on_key` and `html.instead`. A click on a link
-with `html.instead` is left to the browser when it is meant for a new tab.
+What the browser itself would do is prevented for `submit`, `html.on_key` and `html.instead`, except for a click on a link that is meant for a new
+tab.
 
 ## A form
 
-The fields come with the message when the form is sent, so a field needs no message of its own. Without scripts the
-browser sends the same form to the server in the same format, and `html.field` reads both.
+The fields come with the message when the form is sent, so a field needs no message of its own. Without scripts the browser sends the same form to
+the server in the same format, and `html.field` reads both.
 
 ```vow
 import "std/ui.vow";
@@ -323,33 +298,30 @@ proc main() {
 // prints: <form novalidate="" method="post"><label for="email">E-mail address</label><input id="email" name="email" type="email" value="ada" aria-invalid="true" aria-describedby="wrong"><p id="wrong">This address has no @ in it.</p><button>Subscribe</button></form>
 ```
 
-- `html.field(form, name)` gives the first field with that name, decoded; `none` when there is none. An unchecked
-  checkbox sends nothing.
-- Every field needs a `label` whose `for` is its `id`, or an `aria-label`. `aria-describedby` ties the message
-  to the field, and `ui.focus` leads there.
-- The check is a `fn` that both sides call. The page checks so that the user knows at once; the server
-  checks because a request can come from anywhere.
+- `html.field(form, name)` gives the first field with that name, decoded, or `none`. An unchecked checkbox sends nothing.
+- Every field needs a `label` whose `for` is its `id`, or an `aria-label`. `aria-describedby` ties the message to the field, and `ui.focus` leads
+  there.
+- `problem` is called on both sides: in the page so that the user knows at once, on the server because a request can come from anywhere.
 
 ## Effects: requests, timers, addresses, storage
 
-`update` starts nothing itself: it returns the next state with a list of effects. `ui.done(S, M, s)` has none, and
-each of these functions adds one. What comes of it is a message.
+`update` starts nothing itself. It returns the next state with a list of effects: `ui.done(s)` has none, and each of these functions adds one to a
+step. What comes of it is a message.
 
 | Function | Message |
 |---|---|
-| `ui.fetch(S, M, step, name, method, url, body, ok, failed)` | `ok` with the body for a status from 200 to 299; else `failed` with the status in `input.number`, or 0 when no answer came within 30 seconds |
-| `ui.after(S, M, step, name, ms, m)`, `ui.every(..)` | `m` once, or again and again |
-| `ui.listen(S, M, step, name, event, m)` | `m` for an event of the window: `popstate`, `online`, `keydown`, `resize`, .. |
-| `ui.shortcut(S, M, step, name, key, m)` | `m` for a key pressed anywhere |
-| `ui.stored(S, M, step, key, ok, failed)` | `ok` with what is stored in this browser, `failed` when nothing is |
-| `ui.custom(S, M, step, name, kind, text, ok, failed)` | what a JavaScript function gives or throws |
-| `ui.cancel(S, M, step, name)` | none, and none any more from the effect with this name |
+| `ui.fetch(step, name, method, url, body, ok, failed)` | `ok` with the body for a status from 200 to 299; else `failed` with the status in `input.number`, or 0 when no answer came within 30 seconds |
+| `ui.after(step, name, ms, m)`, `ui.every(..)` | `m` once, or again and again |
+| `ui.listen(step, name, event, m)` | `m` for an event of the window: `popstate`, `online`, `keydown`, `resize`, .. |
+| `ui.shortcut(step, name, key, m)` | `m` for a key pressed anywhere |
+| `ui.stored(step, key, ok, failed)` | `ok` with what is stored in this browser, `failed` when nothing is |
+| `ui.custom(step, name, kind, text, ok, failed)` | what a JavaScript function gives or throws |
+| `ui.cancel(step, name)` | none, and none any more from the effect with this name |
 | `ui.store`, `ui.forget`, `ui.go`, `ui.replace`, `ui.back`, `ui.load`, `ui.title`, `ui.focus`, `ui.select`, `ui.reveal` | none |
 
-**Late results.** An effect with a name takes the place of the one before it with the same name, whose
-result is then dropped, also when it is already on its way. So of two searches the later one counts, and a
-timer that is started again starts from the beginning. Give the name "" to effects that do not replace each
-other. After `page.stop` no message comes at all.
+**Late results.** An effect takes the place of the one before it with the same name, whose result is then dropped, also when it is already on its way.
+So of two searches the later one counts, and a timer that is started again starts from the beginning. The name "" is for effects that do not replace
+each other. After `page.stop` no message comes.
 
 A field that searches while the user types, 200 milliseconds after the last key:
 
@@ -439,17 +411,15 @@ proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
 }
 ```
 
-**Addresses.** `ui.go` shows another address of the same site without loading it, and `ui.replace` does so without a new
-entry in the history. A page with several addresses gets the first in `init` as `url`, and the others by
-`ui.listen(S, M, step, "address", "popstate", m)`, which comes for `ui.go` and for the back button alike. Build it with
-`--base /`, and let the server send the same page for each of them.
+**Addresses.** `ui.go` shows another address of the same site without loading it, and `ui.replace` does so without a new entry in the history. `init` gets
+the first address as `url`, and `ui.listen(step, "address", "popstate", m)` the others, from `ui.go` and from the back button. Build such a page
+with `--base /`, and let the server send the same page for each address.
 
 ## Work in the background
 
-While `update` or `view` runs, the page stands still. What takes longer than a few milliseconds belongs into a thread
-([`THREADS.md`](THREADS.md)): `spawn` it in `update`, and let it send what it finds into a channel of `Str`.
-`work.receive(S, M, step, name, r, m, ended)` of `std/work.vow` is the effect that passes that on: `m` comes with each text, in
-`input.text`, and `ended` when all senders are closed.
+While `update` or `view` runs, the page stands still. What takes longer than a few milliseconds belongs into a thread ([`THREADS.md`](THREADS.md)): `spawn` it
+in `update`, and let it send what it finds into a channel of `Str`. The effect `work.receive(step, name, r, m, ended)` gives the page the message `m`
+for each text, in `input.text`, and `ended` when all senders are closed.
 
 ```vow
 import "std/work.vow";
@@ -495,95 +465,74 @@ proc update(m: Model, msg: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
 }
 ```
 
-- **Progress** is what the thread sends. The channel has room for as many texts as `chan.new` says, and a thread that is faster than the
-  page waits. The page draws at most once for each frame, however many come.
-- **Cancelling** is `ui.cancel`, or another effect with the same name. No message comes any more, and the next `chan.send` of the thread is
-  refused, which is how it learns that it can stop. So a thread that may be cancelled sends something now and then.
-- **The page's own thread never waits for what another one does.** An export of the page that reaches `chan.send` or `chan.recv` outside of a
-  `spawn` is `E3060`. `par let` in `update` or `view` runs in order; in a thread it uses the processors.
-- **It shares the memory with them**, and so the lock of the allocator, which a thread holds for less than a millisecond, with one exception:
-  when a thread asks for a block above 1008 bytes for which no free one is large enough, all small blocks that threads have freed and nobody uses
-  are first put together again. That takes about 30 milliseconds for a million of them, more when all processors are busy, and `update` or
-  `view` waits so long if it needs the lock then. A thread that builds and frees millions of small values beside large ones may cost the page
-  some frames that way.
-- **An `extern proc` that a thread calls runs on the page**, so it may use the document, and holds up the page as long as it takes.
-- **Two headers.** Threads share memory, which browsers allow only on a page that cannot share a process with another site. The server has to
-  send these with the page and its files, over https or from localhost:
+- **Progress** is what the thread sends. It waits when the channel is full.
+- **Cancelling** is `ui.cancel`, or another effect with the same name. The next `chan.send` of the thread is then refused, so a thread that may be
+  cancelled sends something now and then.
+- **The page's own thread never waits for another one.** `chan.send` or `chan.recv` in an export of the page, outside of a `spawn`, is `E3060`. `par let` in
+  `update` or `view` runs in order.
+- **Pauses.** The threads share the memory and the lock of its allocator, which is held for less than a millisecond, with one exception: when a thread asks
+  for more than 1008 bytes and no free block is large enough, all small blocks that were freed are put together first. That takes about 30
+  milliseconds for a million of them, and the page may have to wait for it.
+- **An `extern proc` that a thread calls runs on the page**, and holds it up.
+- **Two headers.** Browsers let threads share memory only when the page and its files come with these, over https or from localhost:
 
 ```text
 Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
 
-  `std/site.vow` does it for a page that has threads, and for no other. Without them the program does not start, and the console of
-  the browser says why. With them, the page may load a picture, a script or a frame from another site only when that one sends
-  `Cross-Origin-Resource-Policy: cross-origin` (or CORS headers, with the attribute `crossorigin`), and a window
-  of another site that it opens is out of its reach, which some sign-in windows need.
+  `std/site.vow` sends them for a page that has threads. Without them the program does not start, and the console of the browser says why. With them
+  the page may load something from another site only if that sends `Cross-Origin-Resource-Policy: cross-origin` (or CORS headers, with the attribute
+  `crossorigin`), and it cannot reach a window of another site that it opens, which some sign-in windows need.
 
-`examples/web/queens.vow` is a whole application with several threads, progress and a button that cancels, and its server.
+`examples/web/queens.vow` is a whole application with several threads, progress and a button that cancels.
 
 ## JSON
 
 ```vow
 import "std/json.vow";
 
-type Job : Own { job(id: i64, title: Str, tags: vec.Vec(Str)) }
+type Job : Own { job(id: i64, title: Str, tags: vec.Vec(Str)) } derive (free, json)
 
-fn read(ref v: json.Value) -> Job {
-  let tags = json.items(v, "tags", fn(ref x) => json.as_str(x, ""));
-  Job.job(json.int(v, "id", 0), json.str(v, "title", "(no title)"), tags)
-}
-
-proc write(j: Job) -> json.Value {
-  match j {
-    job(id, title, tags) => {
-      let list = json.list_of(tags, proc(ref t) => json.Value.text(Str.clone(t)));
-      vec.free_all(tags, fn(t) => Str.drop(t));
-      json.put(json.put_str(json.put_int(json.object(), "id", id), "title", title), "tags", list)
-    },
+proc show(ref s: Str) {
+  match json.read(s, Job.from_json) {
+    ok(j) => { std.print_line(json.write(j, Job.to_json)); Job.free(j) },
+    error(why) => std.print_line(why),
   }
 }
 
-proc show(s: Str) {
-  match json.parse(s) {
-    ok(v) => {
-      let j = read(v);
-      json.free(v);
-      print_line(json.to_str(write(j)))
-    },
-    error(e) => print_line(json.message(s, e)),
-  };
-  Str.drop(s)
+// By hand, where members may be missing.
+proc title(ref s: Str) -> Str {
+  let ok(v) = json.parse(s) else { error(e) => json.message(s, e) };
+  let t = json.str(v, "title", "(no title)");
+  json.free(v);
+  t
 }
 
 proc main() {
-  show("{\"tags\": [\"a\", \"\\u00e9\"], \"id\": 7}");
-  show("{\"id\": 7,}");
+  show("{\"tags\": [\"a\", \"\\u00e9\"], \"title\": \"x\", \"id\": 7}");
+  show("{\"tags\": [\"a\", 2], \"title\": \"x\", \"id\": 7}");
+  std.print_line(title("{\"id\": 7}"));
+  std.print_line(title("{\"id\": 7,}"));
 }
-// prints: {"id":7,"title":"(no title)","tags":["a","é"]}
+// prints: {"id":7,"title":"x","tags":["a","é"]}
+// prints: .tags[1]: a string is expected
+// prints: (no title)
 // prints: line 1, column 10: a name in quotes is expected here
 ```
 
-- `derive (json)` after a type ([`LANGUAGE.md`](LANGUAGE.md) 5.8) writes `Job.to_json` and `Job.from_json`, and `json.write(Job, j, Job.to_json)`
-  and `json.read(Job, s, Job.from_json)` go from a value to the text and back. `json.read` gives `ok(value)` or `error(why)`, with the
-  place, such as `.tags[2]: a string is expected`. Read by hand, as here, where the text may leave things out or comes
-  in another form.
-- `json.int`, `json.num`, `json.bool`, `json.str` and `json.items` look for a member of an object and take what to give
-  when it is missing or of another kind. `json.maybe_int` and the others tell the difference; `json.member` reads a
-  member with a function of the program.
-- An integer without a point or an exponent that fits an `i64` is exact. Every other number is the nearest `f64`.
-- Refused, with the place in words from `json.message`: everything that RFC 8259 does not allow, half a
-  surrogate pair, numbers beyond every `f64`, and more than 256 levels (`json.parse_deep` takes another
-  limit).
-- A name that comes twice in an object is found as its last one, as in JavaScript.
-- `json.to_str` writes no spaces, and `f64`s so that they read back as the same number. There is no JSON for an
-  infinity or a value that is no number: they become `null`.
+- `json.int`, `json.num`, `json.bool`, `json.str` and `json.items` look for a member and take what to give when it is missing or of another kind.
+  `json.maybe_int` and the others tell the difference, and `json.member` reads a member with a function of the program.
+- `json.object`, `json.put_int`, `json.put_str`, `json.put` and `json.list_of` build a value by hand, and `json.to_str` writes it, without spaces.
+- An integer that fits an `i64` is exact. Every other number is the nearest `f64`, and reads back as the same one. Infinities and NaN become `null`.
+- Of a name that comes twice the last one counts, as in JavaScript.
+- Refused are everything that RFC 8259 does not allow, half a surrogate pair, numbers beyond every `f64`, and more than 256 levels
+  (`json.parse_deep` takes another limit).
 
 ## A complete application
 
-One file for both sides: what an entry is, when it is in order, its form in JSON and what the page looks like are
-written once. The first page comes from the server as HTML; the program in the browser then takes over the elements
-that are there. Without scripts the form still works.
+The page and its server in one file. What an entry is, when it is in order, its form in JSON and what the page looks like are written once. The first page
+comes from the server as HTML, and the program in the browser takes over the elements that are there. Without scripts the form still works.
 
 ```vow
 // A guest book: the server and the page in one file.
@@ -812,21 +761,15 @@ proc main() -> i64 {
 // prints: There is no index.html made by `vow build --target web`.
 ```
 
-- `site.open(dir)` reads the directory of the page once. `site.file(s, path)` is the answer for one of its files,
-  with its type and how long to keep it, or `none`. No path of a request reaches the file system.
-- For a page with threads it adds the two headers of "Work in the background" to its answers.
-- `site.page(M, s, title, view, data)` is the answer with the page: `view` in its place, and `data` for `init`. The
-  view must be what the page shows for this data, then nothing is made anew; where they differ, the page is
-  corrected, and what the user has already typed is kept.
-- `site.is_own(q)` is false for a request that the page of another site made. Ask it before each request
-  that changes something.
-- The page has a `content-security-policy` that allows scripts only from files of this server. If
-  something got into the page all the same, it would not run.
-- The book is in a cell (`std/shared.vow`), and one request after the other is answered with it. Waiting for the clients is
-  outside of that, for as many at a time as there are threads: a connection on which nothing comes holds up nobody.
+- `site.open(dir)` reads the directory of the page once. `site.file(s, path)` is the answer for one of its files, or `none`. No path of a request reaches
+  the file system.
+- `site.page(s, title, view, data)` is the answer with the page: `view` in its place, and `data` for `init`. Where the view is not what the page shows for
+  this data, the page is corrected, and what the user has typed is kept.
+- `site.is_own(q)` is false for a request that the page of another site made. Ask it before each request that changes something.
+- The page has a `content-security-policy` that allows scripts only from files of this server.
+- The book is in a cell (`std/shared.vow`), and one request after the other uses it. The threads wait for their clients outside of that.
 
-In a larger application put the shared part, the page and the server into files of their own, as `examples/webapp/` does: a
-module of types and rules, one with the state and `view`, which the other two import.
+`examples/webapp/` is a larger application, with the shared part, the page and the server in files of their own.
 
 ## `vow build --target web`
 
@@ -843,23 +786,20 @@ vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--base PATH] [
 | `own.HASH.js` | the module given with `--script` |
 | `index.html` | the page, which names the others |
 
-- `HASH` is from the content of the file, so a browser may keep such a file for ever; `index.html` must be asked
-  for again (`cache-control: no-cache`). A new build removes the files of the one before, and no others.
-- `--base` is what the addresses in `index.html` start with. Without it they are relative, which is right for a
-  page with one address, in any directory. A page with several needs `--base /`.
-- The server must give `.wasm` the type `application/wasm`, send two headers when the program has threads
-  ("Work in the background"), and may compress all files. For a small page they are
-  about 30 KB together with gzip.
-- A program without the three exports is `E3058`. An `extern proc` that nothing implements is `E3900`; `--script`
-  names a JavaScript module that exports `imports` for them (as in `web/vow.js`) and `effects` for `ui.custom`:
+- `HASH` is from the content, so a browser may keep such a file for ever. `index.html` must be asked for again (`cache-control: no-cache`). A new build
+  removes the files of the one before, and no others.
+- `--base` is what the addresses in `index.html` start with. Without it they are relative, which is right for a page with one address. A page with several
+  needs `--base /`.
+- The server must give `.wasm` the type `application/wasm`, and may compress all files. For a small page they are about 30 KB together with gzip.
+- A program without the three exports is `E3058`. An `extern proc` that nothing implements is `E3900`; `--script` names a JavaScript module that exports
+  `imports` for them and `effects` for `ui.custom`:
 
 ```text
 export const effects = { copy: (text) => navigator.clipboard.writeText(text) };
 export const imports = { "chart.draw": { params: ["str"], result: "unit", fn: (data) => {} } };
 ```
 
-To put a page into one that exists, build with `--target wasm` and call `mount(element, fetch("app.wasm"), options)`
-of `web/vow-ui.js`.
+To put a page into one that exists, build with `--target wasm` and call `mount(element, fetch("app.wasm"), options)` of `web/vow-ui.js`.
 
 ## A module for JavaScript
 
@@ -867,8 +807,8 @@ of `web/vow-ui.js`.
 vow build prog.vow --target wasm --loader    # prog.wasm, and vow.js beside it
 ```
 
-`vow.js` loads the module, in a page, in Node 22, in Bun and in Deno; its first lines describe all of it. A program with threads gets
-`vow-threads.js` and `vow-worker.js` as well. Without `--loader` only the module is written. This runs a program with Node:
+`vow.js` loads the module, in a page, in Node 22, in Bun and in Deno; its first lines describe all of it. A program with threads gets `vow-threads.js` and
+`vow-worker.js` as well. This runs a program with Node:
 
 ```text
 import { readFile } from "node:fs/promises";
@@ -878,19 +818,16 @@ const app = await loadVow(readFile("prog.wasm"), { args: process.argv.slice(2) }
 process.exitCode = await app.main();
 ```
 
-What it prints goes to the standard output, in a page to the console, or to the function given as `stdout`. A file with
-`export` functions and without `main` is a module too: call them as `app.exports.add(2, 3)`.
+What it prints goes to the standard output, in a page to the console, or to the function given as `stdout`. A file with `export` functions needs no `main`: call
+them as `app.exports.add(2, 3)`.
 
 ## What JavaScript may pass to a program
 
-This extends the host interface of [`LANGUAGE.md`](LANGUAGE.md) 9.4 and is what `std/ui.vow` is built on. It is of use without it, for a
-program that JavaScript calls. An `export` function may take and give, besides `i64`, `Bool`, `f64` and `Unit`:
+An `export` function may take and give `i64`, `Bool`, `f64`, `Unit` ([`LANGUAGE.md`](LANGUAGE.md) 9.4), and
 
-- **Strings.** As a parameter `s: Str` or `ref s: Str`, and as the result. The host makes the string in the program's memory
-  through an exported function, and copies and frees a result. `web/vow.js` does both: in
-  JavaScript they are strings.
-- **One linear value**, such as the state of an application, as `s: T` or `ref s: T`, and as the result.
-  JavaScript gets a handle, an object that shows only the name of the type.
+- **strings**: `s: Str` or `ref s: Str`, and as the result. In JavaScript they are strings;
+- **one linear value**, such as the state of an application: `s: T` or `ref s: T`, and as the result. JavaScript gets a handle that shows only the name of
+  the type.
 
 ```vow
 import "std/text.vow";
@@ -926,15 +863,12 @@ exports["tally.free"](t);
 exports["tally.free"](t);                   // an Error: nothing was called
 ```
 
-The checker proves that the program uses such a value exactly once. On the other side `web/vow.js` keeps the count: a
-handle that was used, that is of another type or from another program, or that a running call has borrowed, is an
-error that is thrown before the program runs. **Outside of the guarantee** is JavaScript that calls the functions of the module
-directly with numbers of its own, or writes to its memory: that is like a wrong implementation of an
-`extern proc`. A value that is dropped in JavaScript is not freed.
+The checker proves that the program uses such a value exactly once. On the other side `web/vow.js` keeps the count: a handle that was used, has another type,
+comes from another program, or is borrowed by a running call is an error that is thrown before the program runs. A value that is dropped in JavaScript is
+not freed. JavaScript that calls the functions of the module directly with numbers of its own, or writes to its memory, is outside of the guarantee.
 
-The type of the linear value must not depend on a parameter (`E3055`), there is at most one besides strings (`E3056`),
-and names that begin with `vow.` are the runtime's (`E3057`). An export that stops with `abort`, or in which an
-import throws, leaves the module in the middle of its work: every later call is an error.
+The type of the linear value must not depend on a parameter (`E3055`), there is at most one besides strings (`E3056`), and names that begin with `vow.` are
+the runtime's (`E3057`). After an export that stops with `abort`, or in which an import throws, every later call is an error.
 
 ```vow-error
 // expect: E3056
@@ -945,9 +879,8 @@ export fn both(a: Tally, ref b: Tally) -> Tally { a }
 
 ## Threads
 
-A module with threads (`spawn`, a channel, or `--threads`; [`THREADS.md`](THREADS.md), section 5) is loaded like any other. Next to
-`web/vow.js` there have to be `vow-threads.js` and `vow-worker.js`; `--target web` writes what it needs itself
-(`worker.HASH.js`). In a page the two headers from "Work in the background" are needed, in Node, Bun and Deno nothing.
+A module with threads ([`THREADS.md`](THREADS.md), section 5) is loaded like any other. `vow-threads.js` and `vow-worker.js` have to be beside `web/vow.js`; `--target web`
+writes what it needs itself. In a page the two headers from "Work in the background" are needed.
 
 ```text
 const app = await loadVow(fetch("prog.wasm"), { ended: (error) => {} });
@@ -957,26 +890,22 @@ app.exports.show();                     // one that does not wait: here and at o
 app.stop();                             // ends all threads; also when nothing goes on, to free what they have
 ```
 
-- **The thread that calls `loadVow`** starts the workers, runs the `extern proc`s and writes the output, so it must come back to its event
-  loop. `app.exports.f(..)` runs on it, and if the program has to wait for another thread there, that is an error, which ends the program. For the
-  lock of the memory it does wait ("Work in the background" says how long that may be). Nothing of yours runs meanwhile: `output` gets
-  what the others print when the export has returned, or prints itself. `output` may call exports.
-- **`main` runs once.** A second `app.main()`, during the first or after it, is an error, and changes nothing for the first.
-- **The end.** When `main` returns, the program is over, whatever its threads do. When a thread aborts, overflows its stack or finds no
-  memory, or an `extern proc` throws, everything ends: each `app.call` and `app.main` that has not returned fails with the error, and if there
-  is none, the function `ended` is told. After the end every call is an error.
-- **Workers** are used again for later threads and calls. They do not keep a process of Node, Bun or Deno from ending; a call that has not returned does.
-- `app.threads` says whether the program can have threads, and the option `processors` how many a `par let` may use.
-- `app.live()` is exact only when no thread runs.
+- **The thread that calls `loadVow`** starts the workers, runs the `extern proc`s and writes the output, so it must come back to its event loop.
+  `app.exports.f(..)` runs on it. If the program has to wait for another thread there, that is an error, which ends the program.
+- **`main` runs once.** A second `app.main()` is an error, and changes nothing for the first.
+- **The end.** When `main` returns, the program is over, whatever its threads do. When a thread aborts, overflows its stack or finds no memory, or an
+  `extern proc` throws, each `app.call` and `app.main` that has not returned fails with the error; if there is none, the function `ended` is told. After the
+  end every call is an error.
+- **Workers** are used again for later threads and calls, and do not keep a process of Node, Bun or Deno from ending.
+- `app.threads` says whether the program can have threads, the option `processors` how many a `par let` may use, and `app.live()` is exact only when no
+  thread runs.
 
 ## What it costs, and limits
 
-- `view` runs from the beginning for every frame in which something changed. For a page with 1,000 rows of a table that
-  is about 3 milliseconds, which is more than a hand-written change of one row, and little compared with what
-  the browser needs to draw. `bench/WEB.md` has the measurements against other ways.
+- `view` runs from the beginning for every frame in which something changed: about 3 milliseconds for a table of 1,000 rows. `bench/WEB.md` compares it with
+  other ways.
+- An element that moves to another parent is made anew.
 - A page may have 4 GiB of HTML and 16777215 handlers.
-- An element is kept only among the children of the same parent: one that moves to another parent is made anew.
-- An SVG or MathML element is one inside of `svg` or `math`; `html.el` does it by the place.
-- Text that is copied, uploaded files, drawing on a canvas, web sockets and the like need `ui.custom` or an
-  `extern proc` and some JavaScript.
-- A state is not kept when the page is loaded again. `ui.store` and `ui.stored` keep what should be.
+- An SVG or MathML element is one inside of `svg` or `math`.
+- Copying, uploading files, drawing on a canvas and web sockets need `ui.custom` or an `extern proc`, and some JavaScript.
+- A state is lost when the page is loaded again, except for what `ui.store` and `ui.stored` keep.

@@ -38,7 +38,7 @@ node site/play/tests/run.mjs                                 # and its JavaScrip
 python3 ci/bench_smoke.py                                    # benchmark programs print what C prints
 python3 ci/check_links.py                                    # links in the Markdown files
 python3 ci/arm_orders.py                                     # the order of memory of threads on ARM64
-python3 ci/trusted.py                                        # the sizes of what is trusted, in README.md and on the site
+python3 ci/trusted.py                                        # the sizes of what is trusted, in docs/TRUST.md and on the site
 ci/package.sh x86_64-unknown-linux-musl dist                 # a release archive, tried in an empty directory
 ```
 
@@ -111,7 +111,7 @@ in `std/`. If it has to be a builtin:
    `crates/backend`. A builtin that computes something while checking needs that rule in
    `crates/kernel` and in `crates/recheck`.
 5. Add it to the list of declarations in [`docs/LANGUAGE.md`](docs/LANGUAGE.md) and correct the
-   counts of trusted declarations in the documents; `ci/trusted.py --update` does it in `README.md`.
+   counts of trusted declarations in the documents; `ci/trusted.py --update` does it in `docs/TRUST.md`.
 6. Test it at the edges (zero, the largest values, empty, out of memory) in the interpreter,
    natively and as WebAssembly, and check that no heap block stays allocated.
 

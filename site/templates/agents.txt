@@ -1,0 +1,52 @@
+# Vow: from nothing to a program that runs
+
+1. Install. It is one program, for Linux and macOS, and goes into ~/.local/bin:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+2. Write `count.vow`:
+
+```vow
+import "std/map.vow";
+import "std/text.vow";
+
+proc main() {
+  let words = text.to_vec(text.words("a rose is a rose"));
+  let m = vec.fold(words, map.new(i64), fn(m, ref w) => map.update(m, w, 0, fn(n) => n + 1));
+  map.each(m, proc(ref word, n) => print_line($"{word} {n}"));
+  map.free(m, fn(n) => Unit.unit);
+  vec.free_all(words, Str.drop);
+}
+```
+
+3. Run it. `vow check` only checks it.
+
+```sh
+vow run count.vow
+```
+
+```text
+a 2
+rose 2
+is 1
+```
+
+4. Before you write more, read these two parts of the guide, which is in the compiler:
+
+```sh
+vow guide instead library
+```
+
+They say what to write for the things that you know from other languages, and have the signatures of the library. `vow guide --list` names the other parts, `vow guide http`
+one of them, `vow guide json` lists the functions of a module, and `vow guide E2035` explains an error.
+
+5. Write one function, check, correct the first error, check again. Where you do not know a term, write `?`: the error says which type is wanted and what is in scope.
+
+6. For a project: `vow new NAME` makes a package with tests and an AGENTS.md.
+   As a skill for Claude Code, Codex, Cursor and OpenCode: {{base}}docs/agents.md
+
+The whole guide without the compiler: {{base}}docs/agent-guide.md
+All documents: {{base}}llms.txt

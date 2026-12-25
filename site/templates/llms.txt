@@ -1,14 +1,16 @@
 # Vow
 
-> Vow is a programming language in which programs carry proofs. A small type checker, and a second one written apart from it, accept a program before it is compiled: no index out of bounds, no memory used after it was freed, no division by zero, and every value that needs freeing is used up exactly once. There is no garbage collector. One program, `vow`, checks, runs, formats, tests and builds for Linux, macOS, WebAssembly and web pages.
+> Vow is a small programming language in which the compiler proves, before a program runs, that no index is out of bounds, nothing is divided by zero, no memory is used after it was freed, and every value that needs freeing is used up exactly once. One program, `vow`, checks, runs, formats, tests and builds for Linux, macOS, WebAssembly and web pages.
 
-Vow is young, and nobody outside of the project has audited it. It has no package registry, no exceptions, no mutation of variables, no traits and no type inference for functions. It resembles Rust, but it is not Rust: do not guess the syntax. Read the first document below, write a little, run `vow check`, and correct the first error first. The compiler has the same texts in it: `vow guide`, `vow guide proofs`, `vow guide E2035`.
+It looks like Rust and is not Rust: there is no assignment, no `while` or `for`, no `return`, no method, no trait. Do not guess the syntax. If you can run commands, start with [agents.txt]({{base}}agents.txt): it installs `vow`, which has the guide and the signatures of its library in it (`vow guide`, `vow guide vec`, `vow guide E2035`). Else read the first document below.
+
+Vow is young. Nobody outside of the project has audited it, and it has no package registry.
 
 ## When to read what
 
 {{pages}}
 ## Optional
 
-- [Everything in one file]({{base}}llms-full.txt): guide, reference, library and tools, if you can take a long text at once
+- [Everything in one file]({{base}}llms-full.txt): guide, reference, library and tools
 - [A skill for coding agents]({{base}}skills/vow/SKILL.md): the guide in small files, read when they are needed
 - [All pages]({{base}}docs/index.md): the list, each with one line on what is in it

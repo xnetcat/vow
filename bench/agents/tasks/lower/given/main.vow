@@ -1,0 +1,24 @@
+import "lower.vow";
+
+// The numbers of `a` before the place `p`, added up. No test of an index is needed: `Place` says that there are that many.
+proc sum_before(n: i64, ref a: Array(i64, n), p: Place(n)) -> i64 {
+  loop (i: i64 = 0, sum: i64 = 0) -> i64 where 0 <= i {
+    if i < p.at { continue(i + 1, sum + a[i]) } else { break(sum) }
+  }
+}
+
+proc show(ref a: Array(i64, 6), x: i64) {
+  let p = lower_bound(6, a, x);
+  if p.at < 6 { print_line($"{x}: {a[p.at]} after {sum_before(6, a, p)}") } else { print_line($"{x}: none after {sum_before(6, a, p)}") }
+}
+
+proc main() {
+  let a = Array.new(6, 2);
+  let a = Array.set(Array.set(Array.set(a, 3, 5), 4, 8), 5, 13);
+  show(a, 1);
+  show(a, 2);
+  show(a, 3);
+  show(a, 13);
+  show(a, 14);
+  Array.drop(a);
+}

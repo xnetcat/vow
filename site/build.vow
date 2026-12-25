@@ -11,7 +11,7 @@
 //   press/paint.vow    the colours of programs
 //   press/shell.vow    what is around the text
 //   press/find.vow     the index for the search
-//   press/agents.vow   llms.txt, llms-full.txt and the parts of the skill
+//   press/agents.vow   llms.txt, agents.txt, llms-full.txt and the parts of the skill
 //   press/figures.vow  the numbers of the charts, from the recorded runs
 //   press/output.vow   writing files
 
@@ -183,7 +183,9 @@ proc build.skill(x: press.Site, ref plan: press.Plan, ref guide: press.Document)
 proc build.for_agents(x: press.Site, ref plan: press.Plan, ref texts: vec.Vec(Str)) -> press.Site {
   let got(x, template) = build.read(x, "site/templates/llms.txt");
   let x = press.write(x, "llms.txt", press.llms(template, plan));
-  // The same under the other name that agents and people try.
+  Str.drop(template);
+  // The way from nothing to a program that runs.
+  let got(x, template) = build.read(x, "site/templates/agents.txt");
   let x = press.write(x, "agents.txt", press.llms(template, plan));
   Str.drop(template);
   let x = press.write(x, "llms-full.txt", press.llms_full(plan, texts));

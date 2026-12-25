@@ -4,24 +4,14 @@
 loop (x: A = init, ..) -> R where fact, .. { body }
 ```
 
-Each way through the body ends in `continue(new values)` or `break(result)`. Loops are only in `proc`s and do not grow
-the stack. A loop keeps **no facts between rounds except those after `where`** (they are ghost variables, `ghost h: 0 <= i`).
-Each is proved at entry and at every `continue`, which does not mention them. After
-the loop nothing is known but the type `R`: put a conclusion in a result type.
+Each way through the body ends with `continue(new values)` or `break(result)`. **A loop forgets every fact but those after `where`.** They are proved at the start and at every
+`continue`. After the loop only the type `R` is known: test the result, or put the fact into a result type.
 
-**Recursion and the stack.** Two kinds of recursion are loops as well: a call of the function itself in tail position, and
-one directly under a constructor, `cons(x, f(rest))` (or `let r = f(rest); cons(x, r)`). Name what other calls give before
-it: `let y = g(x); cons(y, f(rest))`. Any other recursion takes stack for its depth: a few hundred thousand calls natively,
-about ten thousand in WebAssembly. That is plenty for a tree, but not for one as deep as the input is long. There, pass along
-what is built: `f(rest, vec.push(out, x))` for `vec.push(f(rest), x)`, `f(rest, sum + x)` for `x + f(rest)`; or write a `loop`.
-
-The usual invariants: `0 <= i` for an index going up; `i <= n` to know the end; `0 <= lo`, `lo <= hi`, `hi <= n` for
-two ends; `Eq(i64, vec.len(v), n)` when a vector is rebuilt.
+The usual ones are `0 <= i` for an index that goes up, `i <= n` to know the end, `0 <= lo, lo <= hi, hi <= n` for two ends, and `1 <= k, k <= n - i` for the length of a piece at `i`.
 
 ```vow
 type Found(n: i64) { at(i: i64) where ok: 0 <= i && i < n, missing }
 
-// Binary search. From 0 <= lo < hi <= n, `auto` proves the midpoint is in range.
 proc search(n: i64, ref a: Array(i64, n), key: i64) -> Found(n) where 0 <= n {
   loop (lo: i64 = 0, hi: i64 = n) -> Found(n) where 0 <= lo, lo <= hi, hi <= n {
     if lo < hi {
@@ -43,3 +33,31 @@ proc main() {
 }
 // prints: 3
 ```
+
+A piece of a text, with a loop in a loop. The inner result is tested, since only its type is known:
+
+```vow
+import "std/text.vow";
+
+// "aaabb" is "3a2b".
+proc runs(ref s: Str) -> Str {
+  loop (i: i64 = 0, out: Str = "") -> Str where 0 <= i {
+    if i < Str.len(s) {
+      let c = s[i];
+      let k = loop (k: i64 = 1) -> i64 where 1 <= k, k <= Str.len(s) - i {
+        if k < Str.len(s) - i { if s[i + k] == c { continue(k + 1) } else { break(k) } } else { break(k) }
+      };
+      let out = text.push_byte(std.push_i64(out, k), c);
+      if 1 <= k && k <= Str.len(s) - i { continue(i + k, out) } else { break(out) }
+    } else {
+      break(out)
+    }
+  }
+}
+
+proc main() { std.print_line(runs("aaabb")); }
+// prints: 3a2b
+```
+
+**The stack.** A loop, a call in tail position and one directly under a constructor, `cons(x, f(rest))`, take none. Any other recursion takes stack for its depth: a few hundred
+thousand calls natively, about ten thousand in WebAssembly. For something as deep as the input is long write a `loop`, or pass along what is built.
