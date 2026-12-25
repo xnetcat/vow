@@ -811,7 +811,9 @@ proc main() {
 CALLS}
 "#;
     let (pay, form) = ("/pay/7?cents=100000", "content-type: application/x-www-form-urlencoded");
-    let cases: &[(&str, &str, &str, &[&str], &str, &str)] = &[
+    // The sites that may ask, the method, the target, the headers, the body, and what comes of it.
+    type Ask<'a> = (&'a str, &'a str, &'a str, &'a [&'a str], &'a str, &'a str);
+    let cases: &[Ask] = &[
         // The attack: the body says nothing, and the call needs none.
         ("", "POST", pay, &["host: shop.example", "origin: http://evil.example", form], "a=b", "403"),
         ("", "POST", pay, &["host: shop.example", "origin: http://evil.example"], "", "403"),
