@@ -125,6 +125,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("gen.vow", include_str!("../../../std/gen.vow")),
     ("model.vow", include_str!("../../../std/model.vow")),
     ("task.vow", include_str!("../../../std/task.vow")),
+    ("blake3.vow", include_str!("../../../std/blake3.vow")),
     ("zone.vow", include_str!("../../../std/zone.vow")),
     ("zones.vow", include_str!("../../../std/zones.vow")),
     ("dates.vow", include_str!("../../../std/dates.vow")),

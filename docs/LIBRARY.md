@@ -767,6 +767,34 @@ proc main() {
 }
 ```
 
+### `std/blake3.vow`
+
+BLAKE3, a cryptographic hash.
+
+| Function | What it does |
+|---|---|
+| `blake3.hash(s)` | 32 bytes. |
+| `blake3.keyed(key, s)` | The same with a key of 32 bytes, which the types ask for. Compare two of them with `ct.same_text`. |
+| `blake3.derive(context, secret, n)` | A key of `n` bytes from a secret, for the purpose that `context` names. |
+| `blake3.start()`, `blake3.start_keyed(key)` | A hasher for text that comes in pieces. |
+| `blake3.add(h, s)`, `blake3.add_range(h, s, from, to)`, `blake3.finish(h, n)`, `blake3.drop(h)` | Adds, and gives the hash with `n` bytes. |
+
+```vow
+import "std/blake3.vow";
+import "std/encoding.vow";
+
+// prints: 6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85
+// prints: 6437b3ac38465133ffb63b75273a8db548c558465d79db03
+proc main() {
+  let h = blake3.hash("abc");
+  print_line(encoding.hex(h));
+  Str.drop(h);
+  let h = blake3.finish(blake3.add(blake3.add(blake3.start(), "a"), "bc"), 24);
+  print_line(encoding.hex(h));
+  Str.drop(h);
+}
+```
+
 ## 5. Numbers
 
 ### `std/bigint.vow`
