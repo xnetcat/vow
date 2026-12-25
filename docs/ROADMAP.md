@@ -64,8 +64,8 @@ links. The order within a part is not a schedule.
 
 - **Arithmetic wraps.** An overflow that only makes a number wrong is accepted unless the program states
   a bound, so a program is exactly as safe from it as its specification.
-- **A `proc` may loop for ever unless it says `ends`, may deadlock, and recursion without a bound may overflow the stack.** `vow check --ends` and
-  `vow check --stack` name what has no reason. Of the procs of the library 782 have none yet: about 300 of them, most in parsers (Markdown, YAML, XML, TOML, TLS), have a
+- **A `proc` may loop for ever unless it says `ends`, may deadlock, and recursion without a bound may overflow the stack.** `vow check --ends`,
+  `--waits` and `--stack` name what has no reason. Locks of `std/order.vow` cannot be waited for in a circle; channels, cells and tokens have no order. Of the procs of the library 782 have none yet: about 300 of them, most in parsers (Markdown, YAML, XML, TOML, TLS), have a
   loop without a measure, and the others call these. Freeing a channel is among them, so no program with channels ends by proof, and nothing says that a
   waiting thread is woken. `vow test --schedules` looks for deadlocks in tests, in many orders of the threads or all.
 

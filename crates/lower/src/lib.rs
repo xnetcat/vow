@@ -53,6 +53,7 @@ mod host;
 mod kept;
 mod narrow;
 mod nest;
+mod order;
 mod par;
 mod rt;
 mod schedule;
@@ -89,6 +90,7 @@ pub use schedule::Site;
 use built::Built;
 use funcs::{ends_in_eq, ends_in_universe, FuncVal, Template};
 pub use nest::{Nesting, Origin};
+pub use order::Wait;
 use rt::FnTable;
 use schedule::Sites;
 use term::{app, free_vars, global, is_closed, key, map_free, mk, shift, spine, subst_params, var};
@@ -119,6 +121,7 @@ pub mod codes {
     pub use vow_linear::codes::E_HOLDER_KEPT;
     pub const E_INTERNAL: &str = "E3999";
     pub const E_PAGE_WAITS: &str = "E3060";
+    pub const E_TURN_IN_TURN: &str = "E2708";
 
     // E3050 was for `spawn` and channels on a target without threads, and there is none any more.
 
@@ -150,6 +153,7 @@ pub mod codes {
             E_PAGE_WAITS,
             "a page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait",
         ),
+        (E_TURN_IN_TURN, "an `order.run` that a thread may reach inside of another one"),
     ];
 }
 
@@ -221,6 +225,20 @@ pub fn lower_counted(env: &Env, target: Target) -> Result<(Program, Nesting), Ve
 pub fn lower_test_counted(env: &Env, name: &str, pass: i64, fail: i64) -> Result<(Program, Nesting), Vec<Diag>> {
     let view = View { exports: false, threads: Threads::Process, holes: true };
     on_big_stack(|| lower_places(env, view, Start::Test(TestEntry { name, pass, fail }), None, true).map(|l| (l.program, l.nesting)))
+}
+
+/// The error for a program with a `main` in which a thread may have two turns of `std/order.vow`. Others are those of [`lower`].
+pub fn check_order(env: &Env) -> Vec<Diag> {
+    let view = View { exports: false, threads: Threads::Process, holes: false };
+    let found = on_big_stack(|| lower_here(env, view, Start::Main));
+    found.err().unwrap_or_default().into_iter().filter(|d| d.code == E_TURN_IN_TURN).collect()
+}
+
+/// The calls of the program that wait for another thread and have no place in the order of `std/order.vow`. `library`: the files that are
+/// not the user's.
+pub fn waits(env: &Env, library: &[u32]) -> Result<Vec<Wait>, Vec<Diag>> {
+    let view = View { exports: false, threads: Threads::Process, holes: false };
+    on_big_stack(|| lower_places(env, view, Start::Main, None, true).map(|l| order::waits(&l.program, &l.nesting, &l.waits, library)))
 }
 
 /// Where a program starts.
@@ -314,6 +332,8 @@ struct Lowered {
     has: Concurrency,
     /// Empty if nobody asked.
     nesting: Nesting,
+    /// The calls that may wait for another thread.
+    waits: Vec<(FuncId, Span, String)>,
 }
 
 /// The program names the places in the list if `library` is there. `count`: how deep its calls go is found out.
@@ -391,6 +411,9 @@ fn lower_with(
     if let (Start::Page, Some(d)) = (start, par::page_waits(&program, &l.waits)) {
         return Err(vec![d]);
     }
+    if let Some(d) = order::turn_in_turn(env, &program, &l.sources.made) {
+        return Err(vec![d]);
+    }
     let mut checked = vow_backend::validate(&program);
     let over = |r: &Result<(), vow_backend::BackendError>| matches!(r, Err(e) if e.kind == vow_backend::ErrorKind::Limit);
     if over(&checked) && !filled.is_empty() {
@@ -407,7 +430,7 @@ fn lower_with(
         Ok(()) => {
             let same: Vec<_> = filled.iter().map(holes::Filled::versions).collect();
             let nesting = if count { Lowerer::nesting(env, &l.sources, &l.templates, &program, &same) } else { Nesting::default() };
-            Ok(Lowered { program, places, has, nesting })
+            Ok(Lowered { program, places, has, nesting, waits: l.waits })
         }
         Err(e) if e.kind == vow_backend::ErrorKind::Limit => {
             Err(vec![Diag::new(E_LIMIT, main_span, "the program exceeds a backend implementation limit").note(e.message)])

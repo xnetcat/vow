@@ -11,6 +11,7 @@ pub mod host;
 pub use vow_lsp::{disk, json};
 pub mod ends;
 pub mod load;
+pub mod order;
 pub mod pkg;
 pub mod remember;
 pub mod render;
@@ -119,6 +120,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("fun.vow", include_str!("../../../std/fun.vow")),
     ("hash.vow", include_str!("../../../std/hash.vow")),
     ("shared.vow", include_str!("../../../std/shared.vow")),
+    ("order.vow", include_str!("../../../std/order.vow")),
     ("md.vow", include_str!("../../../std/md.vow")),
     ("mdtables.vow", include_str!("../../../std/mdtables.vow")),
     ("toml.vow", include_str!("../../../std/toml.vow")),
@@ -485,6 +487,8 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     // that checks is not refused for them by `build`.
     if diags.is_empty() {
         diags.extend(vow_lower::check_interface(checker.env()));
+        let library: HashSet<vow_core::Name> = decls.iter().filter(|(user, _)| !user).flat_map(|(_, d)| d.names().cloned()).collect();
+        diags.extend(order::check(checker.env(), &user_decls, &library));
     }
     let (axioms, laws) = axioms_used(checker.env(), &user_decls);
     let packages = packages.into_values().collect();

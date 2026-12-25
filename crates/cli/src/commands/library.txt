@@ -26,6 +26,7 @@ math: pi e exp log log2 log10 pow sin cos tan asin acos atan atan2 sinh cosh tan
 md: parse to_html to_text headings Heading Dialect github plain Allow safe free
 net: local any get Listener listen accept close_listener dial dial_until set_timeouts lookup udp send_to receive_from finish_writing share_listener
 option: Option Owned or is_some has free
+order: Turn Lock Row Did Back Two run new clone drop use row clone_row drop_row use_at both
 ordmap: Map new len has find get set update insert remove first last floor below above fold fold_range each free
 par: fold fold_vec each map fill tabulate sort
 path: normal join resolve name parent extension stem with_extension relative is_absolute

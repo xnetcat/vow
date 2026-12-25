@@ -273,7 +273,7 @@ one exception to "a borrowed value is only read", so it needs a reason of its ow
 **What is not prevented is waiting for ever.** A program can deadlock: two threads that each wait for the
 other to send, a thread that receives from a channel whose only sender it holds itself, a branch of a `par let`
 that waits for a value that another branch of the same `par let` is to send (the branches may run in order, so the
-second may not have started). Nothing in the language or the library detects it when a program is checked. A program in which all
+second may not have started). `vow check --waits` lists where that is possible, and locks from `std/order.vow` cannot do it (section 4). A program in which all
 threads wait stops there. `vow test --schedules` finds such orders in a test and says who waits for whom (section 8). The safe
 shapes are a pipeline (every channel points the same way, and no thread waits for one before it) and a
 request that carries the sender for its answer.
@@ -386,6 +386,74 @@ proc main() {
 - A `use` costs what a send and a receive do: about 20 ns when nobody else wants the cell, some hundred when several threads do, and a
   system call when a thread that sleeps has to be woken.
 
+### `std/order.vow`
+
+Locks with levels. A thread that has a lock may only take one of a higher level; anything else is no proof of `k <= level` and does not compile.
+
+| Name | |
+|---|---|
+| `order.Lock(S, level)`, `order.new(S, level, s)` | a lock with the value `s` |
+| `order.Row(S, first, n)`, `order.row(S, first, n, make)` | `n` locks with the levels `first`, `first + 1` .. and the values `make(0)`, `make(1)` .. |
+| `order.run(A, R, a, f) -> R` | `f(a, turn)` with a turn for all levels from 0 on. `f` returns `order.Back.back(r, turn)` |
+| `order.use(.., turn, ref l, a, f) -> order.Back(R, k)` | waits for the lock, and calls `f(s, a, turn)` with its value and a turn for the levels above it. `f` returns `order.Did.did(s, r, turn)`: the value for the lock, the result, and the turn |
+| `order.use_at(.., turn, ref row, i, a, f)` | the same for lock `i` of a row |
+| `order.both(.., turn, a, b, f, g)` | `f(a, turn)` and `g(b, turn)` as a `par let`, each with a turn |
+| `order.clone`, `order.clone_row`, `order.drop`, `order.drop_row` | handles for other threads, as those of a cell |
+
+```vow
+import "std/order.vow";
+
+proc move(ref from: order.Lock(i64, 1), ref to: order.Lock(i64, 2), by: i64) -> i64 {
+  order.run(
+    by, proc(by, turn) => order.use(turn, from, by, proc(x, by, turn) => {
+      let back(now, turn) = order.use(turn, to, by, proc(y, by, turn) => order.Did.did(y + by, y + by, turn));
+      order.Did.did(x - by, now, turn)
+    }),
+  )
+}
+
+// prints: 30
+proc main() {
+  let from: order.Lock(i64, 1) = order.new(100);
+  let to: order.Lock(i64, 2) = order.new(0);
+  print_line(move(from, to, 30));
+  order.drop(from, proc(n) => Unit.unit);
+  order.drop(to, proc(n) => Unit.unit);
+}
+```
+
+```vow-error
+// expect: E2035
+import "std/order.vow";
+
+// `b` is taken first, and then `a`, whose level is lower.
+proc both(ref a: order.Lock(i64, 1), ref b: order.Lock(i64, 2)) -> i64 {
+  order.run(
+    0, proc(u, turn) => order.use(turn, b, 0, proc(y, u, turn) => {
+      let back(r, turn) = order.use(turn, a, 0, proc(x, u, turn) => order.Did.did(x, x, turn));
+      order.Did.did(y, r, turn)
+    }),
+  )
+}
+```
+
+`examples/philosophers.vow` has a row of locks whose numbers are computed.
+
+1. **The turn** is linear. `order.use` consumes it and gives it back at its end, so `f` cannot use the one from outside (`E2509`), only the one that it gets.
+2. **One turn for a thread.** An `order.run` inside of another one is an error (`E2708`), also through a function that was passed or stored, a `par let` or a
+   group of `task.start`. This is seen where the whole program is there: `vow check` of a file with a `main`, `vow build`, `vow run` and `vow test`.
+   A thread that nobody waits for (`spawn`) begins with none and may have its own.
+3. **Nothing by hand.** `order.Turn.turn`, `order.Lock.lock`, `order.Row.row` and `order.inside` are for the library alone (`E2709`).
+
+**Why no threads wait in a circle.** Suppose that some threads wait for each other for ever, and that all of them wait for locks of this kind or for the
+branches of a `par let` or a group. Of the locks that they wait for, take one with the highest level, `l`. A thread that has it is inside of its `f`, with a turn
+for the levels above `l`. If it waits for a lock, that has a higher level, which cannot be. If it waits for branches, these have no turn but one from
+`order.both`, which is for the levels above `l` too, or they would need an `order.run` inside of another one; one of them waits for a lock, again of a higher level.
+
+**What is not in it.** The kernel proves the levels, and rules 2 and 3 are checks of the compiler that nothing checks a second time. A channel, a `shared.Cell` or a `task.Stop`
+that a thread waits for has no level: `vow check --waits` lists each such place, and what is said here holds for a program where it lists none.
+A thread that never gives a lock back, since its `f` goes on for ever, lets the others wait: `ends` (LANGUAGE.md 5.12) is the claim against that.
+
 ### Servers: `http.serve`
 
 `http.serve(l, threads, limits, answer)` takes connections from the listener `l` on `threads` threads and answers the
@@ -462,7 +530,7 @@ const status = await app.main();
 
 ## 6. Limits
 
-- Deadlock is possible with channels (section 3) and with cells, which are channels (section 4). It is not with `par let` alone. Section 8 has the tool that looks for it.
+- Deadlock is possible with channels (section 3) and with cells, which are channels (section 4). It is not with `par let` alone or with the locks of `std/order.vow`. Section 8 has the tool that looks for it.
 - A `par let` helps only when its branches do enough work. The compiler makes plain calls of one in which at most one call can take
   long: of functions without a loop and without calls. It knows nothing else about how long a call takes.
 - Blocks above 256 KB (large arrays, long strings) are allocated and freed under one lock. A program whose

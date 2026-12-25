@@ -12,6 +12,7 @@ use vow_cli::commands::{guide, help};
 use vow_cli::ends;
 use vow_cli::files::write_file;
 use vow_cli::json::Json;
+use vow_cli::order;
 use vow_cli::stack::Report;
 use vow_cli::{
     build, check_loaded, commands, complain, host, load, new_checker, new_checker_with, render, say, web, Checked, DeclChecker, Target,
@@ -55,6 +56,8 @@ struct Args {
     most: Option<u64>,
     /// `vow check`: say which procs end.
     ends: bool,
+    /// `vow check`: say where threads wait without an order.
+    waits: bool,
     /// For `--target wasm`: also write the scripts that load the module.
     loader: bool,
     target: Option<Target>,
@@ -105,6 +108,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         stack: false,
         most: None,
         ends: false,
+        waits: false,
         loader: false,
         target: None,
         out: None,
@@ -123,6 +127,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             "--no-recheck" => args.no_recheck = true,
             "--stack" if cmd == Cmd::Check => args.stack = true,
             "--ends" if cmd == Cmd::Check => args.ends = true,
+            "--waits" if cmd == Cmd::Check => args.waits = true,
             "--most" if cmd == Cmd::Check => {
                 let most = it.next().ok_or("--most needs a value: a number of bytes, as in 65536 or 64K")?;
                 args.most = Some(bytes(most).ok_or_else(|| format!("`{most}` is no number of bytes, as in 65536, 64K or 8M"))?);
@@ -262,7 +267,7 @@ fn run() -> ExitCode {
     }
     let checked = check_loaded(checker(&args), &loaded);
     match args.cmd {
-        Cmd::Check if args.stack && checked.ok() => cmd_stack(&args, &checked),
+        Cmd::Check if (args.stack || args.waits) && checked.ok() => cmd_lowered(&args, &checked),
         Cmd::Check => {
             report(&args, &checked, &checked.diags);
             status(checked.ok())
@@ -298,19 +303,21 @@ fn bytes(s: &str) -> Option<u64> {
     digits.parse::<u64>().ok()?.checked_mul(unit)
 }
 
-/// `vow check --stack` of a program that is right.
-fn cmd_stack(args: &Args, c: &Checked) -> ExitCode {
+/// `vow check --stack` and `--waits` of a program that is right.
+fn cmd_lowered(args: &Args, c: &Checked) -> ExitCode {
     // Without a native target here the numbers are those of another machine.
     let target = Target::host().unwrap_or(Target::LinuxX86_64);
-    let found = match Report::of(c, target) {
-        Ok(r) => r,
-        Err(diags) => {
+    let stack = args.stack.then(|| Report::of(c, target)).transpose();
+    let waits = args.waits.then(|| order::Report::of(c)).transpose();
+    let (stack, waits) = match (stack, waits) {
+        (Ok(s), Ok(w)) => (s, w),
+        (Err(diags), _) | (_, Err(diags)) => {
             report(args, c, &diags);
             return status(false);
         }
     };
-    let diags = args.most.map_or(Vec::new(), |most| found.check(most));
-    report_with(args, c, &diags, Some(&found));
+    let diags = stack.as_ref().zip(args.most).map_or(Vec::new(), |(s, most)| s.check(most));
+    report_with(args, c, &diags, stack.as_ref(), waits.as_ref());
     status(diags.is_empty())
 }
 
@@ -347,11 +354,11 @@ fn pairs(list: &[(String, String)], key: &'static str) -> Json {
 
 /// Prints diagnostics and the summary (text) or the JSON document.
 fn report(args: &Args, c: &Checked, diags: &[Diag]) {
-    report_with(args, c, diags, None);
+    report_with(args, c, diags, None, None);
 }
 
-/// [`report`], with what `vow check --stack` found.
-fn report_with(args: &Args, c: &Checked, diags: &[Diag], stack: Option<&Report>) {
+/// [`report`], with what `vow check --stack` and `--waits` found.
+fn report_with(args: &Args, c: &Checked, diags: &[Diag], stack: Option<&Report>, waits: Option<&order::Report>) {
     if args.json {
         let mut doc = vec![
             ("ok", Json::Bool(diags.is_empty())),
@@ -385,6 +392,7 @@ fn report_with(args: &Args, c: &Checked, diags: &[Diag], stack: Option<&Report>)
             doc.push(("ends", ends::Report::of(c).json(c)));
         }
         doc.extend(stack.map(|s| ("stack", s.json(c))));
+        doc.extend(waits.map(|w| ("waits", w.json(c))));
         say!("{}", Json::Obj(doc).encode());
         return;
     }
@@ -407,6 +415,9 @@ fn report_with(args: &Args, c: &Checked, diags: &[Diag], stack: Option<&Report>)
             }
             if let Some(s) = stack {
                 say!("{}", s.text(c).trim_end());
+            }
+            if let Some(w) = waits {
+                say!("{}", w.text(c).trim_end());
             }
         } else if !c.axioms.is_empty() || c.packages.iter().any(|p| !p.axioms.is_empty()) {
             let _ = writeln!(err, "{}", summary(c));
