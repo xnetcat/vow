@@ -62,7 +62,7 @@ A source file passes through these crates, in this order:
 | Erasure and lowering to the IR | `crates/lower`, `crates/ir` |
 | Optimiser, interpreter, x86-64 and WebAssembly emitters | `crates/backend` |
 | The `vow` command, packages, formatter, web pages | `crates/cli` |
-| The site | `site/`: `vow run site/build.vow -- OUT` makes it from `docs/` and the page list `site/pages.toml`; `python3 ci/site.py` checks it, and with `--update` writes what is made from the documents and kept here |
+| The site | `site/`: `vow run site/build.vow -- OUT` makes it from `docs/` and the page list `site/pages.toml`; `python3 ci/site.py` checks it, and with `--update` writes what is made from the documents and kept here. `site/demos/` has the parts of the start page, `site/examples.toml` the examples of the playground, `node site/draw.mjs` draws the icon and the card |
 | The language server and `vow query` | `crates/lsp`; the kernel's side is `crates/kernel/src/look.rs` |
 | The compiler in a page | `crates/play` on the engine of `crates/lsp`, and [`site/play`](site/play/README.md); what `auto` proved is from `crates/kernel/src/proofs.rs` |
 

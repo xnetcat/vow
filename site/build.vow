@@ -13,13 +13,16 @@
 //   press/find.vow     the index for the search
 //   press/agents.vow   llms.txt, agents.txt, llms-full.txt and the parts of the skill
 //   press/figures.vow  the numbers of the charts, from the recorded runs
+//   press/start.vow    the start page, with its programs
 //   press/output.vow   writing files
 
 import "std/args.vow";
 import "press/agents.vow";
+import "press/examples.vow";
 import "press/figures.vow";
 import "press/find.vow";
 import "press/output.vow";
+import "press/start.vow";
 
 // A file of site/ that has to be there.
 type build.Got : Own { got(site: press.Site, text: Str) }
@@ -196,6 +199,39 @@ proc build.for_agents(x: press.Site, ref plan: press.Plan, ref texts: vec.Vec(St
   press.write(x, "skills/vow/SKILL.md", skill)
 }
 
+// ----- The start page -----
+
+// The number in `version = "0.1.0"` of a text, without a last `.0`.
+proc build.version(ref s: Str) -> Str {
+  let from = option.or(text.find(s, "\nversion = \"", 0), 0) + 12;
+  let v = text.slice(s, from, option.or(text.find(s, "\"", from), from));
+  if text.ends_with(v, ".0") && 5 <= Str.len(v) {
+    let n = Str.len(v) - 2;
+    text.truncate(v, n)
+  } else {
+    v
+  }
+}
+
+proc build.start(x: press.Site, ref plan: press.Plan) -> press.Site {
+  let got(x, template) = build.read(x, "site/index.html");
+  let got(x, cargo) = build.read(x, "Cargo.toml");
+  let shown(x, html) = press.with_programs(x, template);
+  Str.drop(template);
+  let places = press.put(map.new(Str), "base", Str.clone(plan.base));
+  let page = press.fill(html, press.put(places, "version", build.version(cargo)));
+  Str.drop(cargo);
+  Str.drop(html);
+  press.write(x, "index.html", page)
+}
+
+proc build.play(x: press.Site, ref plan: press.Plan) -> press.Site {
+  let got(x, template) = build.read(press.make_dir(x, "play"), "site/play/index.html");
+  let page = press.fill(template, press.put(map.new(Str), "base", Str.clone(plan.base)));
+  Str.drop(template);
+  press.write(x, "play/index.html", page)
+}
+
 // ----- Numbers and files -----
 
 proc build.write_made(x: press.Site, ref name: Str, m: press.Made) -> press.Site {
@@ -203,20 +239,19 @@ proc build.write_made(x: press.Site, ref name: Str, m: press.Made) -> press.Site
   press.write(press.fail_all(x, wrong), name, s)
 }
 
-proc build.data(x: press.Site, ref plan: press.Plan) -> press.Site {
+proc build.data(x: press.Site) -> press.Site {
   let x = press.make_dir(x, "data");
   let x = build.write_made(x, "data/speed.json", press.speed(vec.new()));
   let x = build.write_made(x, "data/mistakes.json", press.mistakes(vec.new()));
-  build.write_made(x, "data/examples.json", press.examples(plan.examples, vec.new()))
+  press.write_examples(x)
 }
 
 proc build.files(x: press.Site) -> press.Site {
   let x = press.copy_dir(press.copy_dir(press.copy_dir(x, "css"), "js"), "fonts");
-  let x = press.make_dir(press.make_dir(x, "play"), "programs");
-  let x = press.copy(press.copy(x, "index.html"), "play/index.html");
-  let x = press.copy(x, "icon.svg");
-  // What the scripts of these two pages load.
-  press.copy(press.copy(x, "programs/seats.vow"), "shared-memory.js")
+  // What the start page shows and runs.
+  let x = press.copy_dir(press.copy_dir(x, "demos"), "programs");
+  let x = press.copy(press.copy(press.copy(x, "icon.svg"), "mark.svg"), "card.png");
+  press.copy(x, "shared-memory.js")
 }
 
 // ----- All of it -----
@@ -246,7 +281,8 @@ proc build.all(x: press.Site) -> press.Site {
   let x = build.around(x, w.plan);
   let x = build.for_agents(x, w.plan, texts);
   vec.free_all(texts, Str.drop);
-  let x = build.data(x, w.plan);
+  let x = build.play(build.start(x, w.plan), w.plan);
+  let x = build.data(x);
   press.World.free(w);
   build.files(x)
 }

@@ -373,6 +373,72 @@ proc press.push_codes(out: Str, ref w: press.World, ref rows: vec.Vec(md.Node)) 
   Str.concat(out, "</tbody>\n</table></div>\n")
 }
 
+// A table with more than two columns: a cell also says which column it is in, because on a phone each row is a small list.
+// A table with five columns or more stays a table there.
+proc press.push_table(
+  out: Str, ref w: press.World, ref columns: vec.Vec(md.Align), ref rows: vec.Vec(md.Node)
+) -> Str {
+  let out = Str.concat(
+    md.fresh_line(out),
+    if 4 < vec.len(columns) {
+      "<div class=\"table\"><table class=\"many\">\n<thead>\n"
+    } else {
+      "<div class=\"table\"><table>\n<thead>\n"
+    },
+  );
+  let heads: vec.Vec(Str) = vec.new();
+  let heads = if 0 < vec.len(rows) {
+    match rows[0] {
+      row(cells) => loop (heads: vec.Vec(Str) = heads, k: i64 = 0) -> vec.Vec(Str) where 0 <= k {
+        if k < vec.len(cells) {
+          let name = md.push_text_of("", cells[k], false);
+          continue(vec.push(heads, name), k + 1)
+        } else {
+          break(heads)
+        }
+      },
+      _ => heads,
+    }
+  } else {
+    heads
+  };
+  let out = loop (out: Str = out, i: i64 = 0) -> Str where 0 <= i {
+    if i < vec.len(rows) {
+      let out = Str.concat(out, if i == 1 { "</thead>\n<tbody>\n<tr>" } else { "<tr>" });
+      let out = match rows[i] {
+        row(cells) => loop (out: Str = out, k: i64 = 0) -> Str where 0 <= k {
+          if k < vec.len(cells) {
+            let out = Str.concat(out, if i == 0 { "<th" } else { "<td" });
+            let out = md.push_align(out, md.align_of(columns, k));
+            let out = if 0 < i && 0 < k && k < vec.len(heads) && 0 < Str.len(heads[k]) {
+              Str.push(md.push_escaped(Str.concat(out, " data-head=\""), heads[k]), '"')
+            } else {
+              out
+            };
+            let out = match cells[k] {
+              cell(inner) => md.push_nodes(
+                Str.push(out, '>'), inner, false, md.safe(), w, press.inline
+              ),
+              _ => Str.push(out, '>'),
+            };
+            continue(Str.concat(out, if i == 0 { "</th>" } else { "</td>" }), k + 1)
+          } else {
+            break(out)
+          }
+        },
+        _ => out,
+      };
+      continue(Str.concat(out, "</tr>\n"), i + 1)
+    } else {
+      break(out)
+    }
+  };
+  vec.drain(heads, Str.drop);
+  Str.concat(
+    out, if 1 < vec.len(rows) { "</tbody>\n</table></div>\n" } else { "</thead>\n</table></div>\n" }
+  )
+}
+
 // The anchor of a heading: that of std/md.vow, but `E2035` where the heading begins with that code.
 fn press.anchor_id(ref id: Str) -> Str {
   let upper = $"E{id}";
@@ -413,6 +479,8 @@ proc press.block(ref w: press.World, out: Str, ref n: md.Node) -> md.Took {
       Str.drop(code);
       if codes {
         md.Took.mine(press.push_codes(out, w, rows))
+      } else if 2 < vec.len(columns) {
+        md.Took.mine(press.push_table(out, w, columns, rows))
       } else {
         md.Took.around(Str.concat(md.fresh_line(out), "<div class=\"table\">"), "</div>\n")
       }

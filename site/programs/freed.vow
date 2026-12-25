@@ -1,0 +1,5 @@
+proc main() {
+  let s = "alice";
+  Str.drop(s);
+  print_line(s);
+}

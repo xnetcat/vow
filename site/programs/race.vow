@@ -1,0 +1,40 @@
+import "std/env.vow";
+import "std/task.vow";
+import "std/text.vow";
+import "std/time.vow";
+
+// Four servers with the same file, and how many milliseconds each of them takes.
+proc takes(i: i64) -> i64 {
+  match env.args() {
+    ok(all) => {
+      let word = if 0 <= i { text.nth(all, i, "500") } else { "500" };
+      let n = text.parse_i64(word);
+      Str.drop(word);
+      text.drop_list(all);
+      match n {
+        some(n) => n,
+        none => 500,
+      }
+    },
+    error(code) => 500,
+  }
+}
+
+proc fetch(i: i64, ref s: task.Stop) -> i64 {
+  let began = time.monotonic();
+  let whole = task.sleep(s, takes(i) * 1000000);
+  let ms = i64.div(time.monotonic() - began, 1000000);
+  if whole {
+    print_line($"{i} has it after {ms} ms")
+  } else {
+    print_line($"{i} stopped after {ms} ms")
+  }
+  i
+}
+
+proc main() {
+  let s = task.new();
+  let first = task.race(4, s, fetch, proc(i) => Unit.unit);
+  task.drop(s);
+  print_line($"first: {first}");
+}

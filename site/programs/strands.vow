@@ -1,0 +1,73 @@
+import "std/chan.vow";
+import "std/env.vow";
+import "std/text.vow";
+import "std/time.vow";
+
+fn divides(d: i64, n: i64) -> Bool where 0 < d { i64.rem(n, d) == 0 }
+
+proc is_prime(n: i64) -> Bool {
+  loop (d: i64 = 2) -> Bool where 0 < d {
+    if n < d * d || 1000000 < d {
+      break(true)
+    } else {
+      if divides(d, n) { break(false) } else { continue(d + 1) }
+    }
+  }
+}
+
+// How many primes there are among the odd numbers `from`, `from + step`, and so on, below `end`.
+proc count(from: i64, step: i64, end: i64, found: chan.Sender(i64)) {
+  let n = loop (i: i64 = from, n: i64 = 0) -> i64 {
+    if i < end {
+      let p = is_prime(i);
+      continue(i + step, if p { n + 1 } else { n })
+    } else {
+      break(n)
+    }
+  };
+  let sent = chan.put(found, n);
+  chan.close(found)
+}
+
+// The number in place `i` of what the program was called with, or `other`.
+proc given(i: i64, other: i64) -> i64 where 0 <= i {
+  match env.args() {
+    ok(all) => {
+      let word = text.nth(all, i, "");
+      let n = text.parse_i64(word);
+      Str.drop(word);
+      text.drop_list(all);
+      match n {
+        some(n) => n,
+        none => other,
+      }
+    },
+    error(code) => other,
+  }
+}
+
+proc main() {
+  let threads = given(0, 4);
+  let end = given(1, 2000000);
+  let began = time.monotonic();
+  let ends(found, all) = chan.new(i64, 16);
+  loop (i: i64 = 0) -> Unit {
+    if i < threads {
+      spawn count(3 + 2 * i, 2 * threads, end, chan.clone_sender(found));
+      continue(i + 1)
+    } else {
+      break(Unit.unit)
+    }
+  }
+  chan.close(found);
+  // 2 is the only even one.
+  let n = loop (n: i64 = 1) -> i64 {
+    match chan.recv(all) {
+      got(k) => continue(n + k),
+      closed => break(n),
+    }
+  };
+  chan.drop(all);
+  let ms = i64.div(time.monotonic() - began, 1000000);
+  print_line($"{n} primes in {ms} ms");
+}

@@ -13,6 +13,7 @@ the console, or has text that is hard to read.
 Standard library only; Node and a Chromium (as crates/cli/tests/browser/cdp.mjs finds one) for the pages."""
 
 import argparse
+import contextlib
 import functools
 import html.parser
 import http.server
@@ -262,9 +263,13 @@ def check_files(top):
         elif f.endswith((".md", ".txt")):
             texts[f] = read(top, f)
             links.learn(f, markdown_anchors(texts[f]))
+    # Each example of the playground has an address there.
+    links.learn("play/index.html", {*pages["play/index.html"].ids, *(f"x={e['id']}" for e in json.loads(read(top, "data/examples.json")))})
     for f, page in sorted(pages.items()):
         for why in page.wrong:
             fail(f"{f}: {why}")
+        if "og:image" not in read(top, f) and f != "404.html" and not f.startswith(COMPILER):
+            fail(f"{f}: has no picture for links from elsewhere")
         if page.titles != 1 and f.startswith("docs/"):
             fail(f"{f}: {page.titles} elements `h1`")
         # The text itself may be about `{{`, which is a brace in a `$"..{e}.."`.
@@ -303,6 +308,15 @@ def check_files(top):
     for f in links.files:
         if f.startswith("skills/vow/references/") and f"({f[len('skills/vow/'):]})" not in skill:
             fail(f"skills/vow/SKILL.md does not say when to read {f}")
+    # Its program is wrong as it says, and right with the repair that it names.
+    program, said = re.search(r"```vow-error\n(.*?)```\s+```\n(.*?)```", texts["llms.txt"], re.S).groups()
+    if message_of(program) != said.strip():
+        fail(f"llms.txt does not show what `vow check` says:\n{message_of(program)}")
+    with tempfile.TemporaryDirectory(dir=scratch()) as d:
+        with open(os.path.join(d, "prog.vow"), "w", encoding="utf-8") as f:
+            f.write(program.replace("i <= 8", "i < 8"))
+        if subprocess.run([VOW, "check", "prog.vow"], cwd=d, capture_output=True, timeout=120).returncode != 0:
+            fail("llms.txt: the repaired program does not compile")
     if (size := len(texts["llms.txt"].encode())) >= 4096:
         fail(f"llms.txt has {size} bytes; it is meant to be read at once")
     print(f"{len(pages)} pages, {len(texts)} texts, {links.count} links")
@@ -402,6 +416,11 @@ class Server(http.server.SimpleHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+    def copyfile(self, source, outputfile):
+        # A page that is left does not wait for the rest of its files.
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            super().copyfile(source, outputfile)
 
     def translate_path(self, path):
         return super().translate_path(path[4:] if path.startswith("/vow/") else "/not-in-the-site")

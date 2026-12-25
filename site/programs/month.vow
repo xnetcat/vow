@@ -1,0 +1,7 @@
+type Month { month(value: i64) where 1 <= value && value <= 12 }
+
+fn quarter(m: Month) -> i64 { i64.div(m.value + 2, 3) }
+
+proc main() {
+  print_line(quarter(Month.month(7)));
+}
