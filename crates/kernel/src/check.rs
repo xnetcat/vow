@@ -13,7 +13,7 @@ use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, 
 use crate::auto::{self, Atoms};
 use crate::codes::*;
 use crate::globals::{Globals, Kind};
-use crate::instances::{about, asked, asked_of, is_member_name, mark, Laws};
+use crate::instances::{calls_member, is_member_name, Laws, Members};
 use crate::laws::{extended, told, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
 use crate::passing::{is_try, Passing};
 use crate::place::{bind_before, bind_lent, Lent};
@@ -688,7 +688,7 @@ impl<'g> Checker<'g> {
             Term::Loop { .. } => self.loop_(ctx, t, mode, pos),
             Term::Continue { .. } | Term::Break { .. } => self.jump(ctx, t, None, mode),
             Term::Field { scrut, field, .. } if is_member_name(field) && !matches!(**scrut, Term::LeftOut { .. }) => {
-                self.instance_law(ctx, t)
+                self.instance_law(ctx, t, mode)
             }
             Term::Field { scrut, field, span } => self.field(ctx, scrut, field, *span, mode, pos),
             Term::ByType { form, args, span } => self.by_type(ctx, *form, args, *span, mode, pos),
@@ -851,8 +851,29 @@ impl<'g> Checker<'g> {
 
     /// `infer_spine` where `given` are the first arguments that are not left out, elaborated,
     /// with their types (short.rs).
-    pub(crate) fn infer_call(&mut self, ctx: &mut Ctx, t: &Term, mut given: Vec<(TermRef, V)>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+    ///
+    /// The frames of [`Checker::infer_ready`] are what a nested call takes of the stack, which is small in a browser. So this
+    /// is a part of its callers, and what only calls with members of instances need is in functions of its own
+    /// ([`Members`]).
+    #[inline(always)]
+    pub(crate) fn infer_call(&mut self, ctx: &mut Ctx, t: &Term, given: Vec<(TermRef, V)>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         let goal = self.expected.take();
+        if calls_member(t) {
+            return self.infer_member(ctx, t, goal, given, mode, pos);
+        }
+        self.infer_ready(ctx, t, goal, (given, Vec::new()), mode, pos)
+    }
+
+    #[inline(never)]
+    fn infer_member(
+        &mut self,
+        ctx: &mut Ctx,
+        t: &Term,
+        goal: Option<V>,
+        mut given: Vec<(TermRef, V)>,
+        mode: Mode,
+        pos: Pos,
+    ) -> R<(TermRef, V)> {
         match self.of_member(ctx, t, goal.as_ref(), &mut given, mode)? {
             Some((t, ready)) => self.infer_ready(ctx, &t, None, (Vec::new(), ready), mode, pos),
             None => self.infer_ready(ctx, t, goal, (given, Vec::new()), mode, pos),
@@ -865,7 +886,7 @@ impl<'g> Checker<'g> {
         ctx: &mut Ctx,
         t: &Term,
         goal: Option<V>,
-        (given, mut ready): (Vec<(TermRef, V)>, Vec<Option<TermRef>>),
+        (given, ready): (Vec<(TermRef, V)>, Vec<Option<TermRef>>),
         mode: Mode,
         pos: Pos,
     ) -> R<(TermRef, V)> {
@@ -922,19 +943,11 @@ impl<'g> Checker<'g> {
             }
             _ => self.infer(ctx, head, mode, Pos::Other)?,
         };
-        // Whether the expected type said what the call leaves out, and no argument.
-        let mut by_goal = false;
+        let mut members = Members::new((head, &fty), &args, ready);
         if left_out(&args) > 0 || !given.is_empty() {
             let found = self.follow(ctx, (head, &fty), &args, goal.as_ref(), given, mode)?;
-            (ready, by_goal) = (found.0.into_iter().map(Some).collect(), found.1);
+            members.follow(found);
         }
-        // The type that the members of an instance after it are about.
-        let mut of: Option<V> = None;
-        let marks = args.iter().any(|(a, _)| mark(a).is_some());
-        let about: Vec<Option<usize>> =
-            if marks { (0..args.len()).map(|i| mark(args[i].0).and_then(|_| about(&args, i))).collect() } else { Vec::new() };
-        // The last argument that is not for a member: the type that the ones after it are for, when they are written.
-        let mut type_before: Option<(Name, TermRef, Option<V>)> = None;
         // The function type before the last argument, and that argument's value.
         let mut before: Option<(V, V)> = None;
         let mut lent: Vec<Lent> = Vec::new();
@@ -953,27 +966,12 @@ impl<'g> Checker<'g> {
                     }
                     let am = if *m == Mult::Ghost { Mode::Ghost } else { mode };
                     let apos = if *m == Mult::Ref { Pos::Place } else { Pos::Other };
-                    let checked = match (ready.get(i), mark(arg), &of) {
-                        (Some(Some(e)), ..) => Ok(e.clone()),
-                        (_, Some(name), Some(of)) => {
-                            let of = of.clone();
-                            let t = self.member(ctx, &of, name, *m == Mult::Ghost, arg.span())?;
-                            self.check_member(ctx, &t, dom, am)
-                        }
-                        // A member that another one gets, for a type inside of its type.
-                        _ if am == Mode::Runtime
-                            && matches!(**arg, Term::App { .. })
-                            && type_before.as_ref().is_some_and(|(of, ..)| asked_of(pname, of).is_some()) =>
-                        {
-                            self.check_member(ctx, arg, dom, am)
-                        }
-                        _ => {
+                    let checked = match self.member_argument(ctx, &members, i, (*m, pname, dom), am)? {
+                        Some(checked) => checked,
+                        None => {
                             let before = self.converted.len();
                             let checked = self.check_arg(ctx, arg, dom, am, apos);
-                            let converted = self.converted.split_off(before);
-                            if !by_goal && self.one_instance(ctx, (head, &whole), &args, (i, dom), &converted).is_err() {
-                                return Err(());
-                            }
+                            self.of_one_instance(ctx, &members, (i, dom), before)?;
                             checked
                         }
                     };
@@ -994,23 +992,12 @@ impl<'g> Checker<'g> {
                             self.or_hole(Err(()), arg.span())?
                         }
                     };
-                    if asked(pname).is_none() {
-                        type_before = Some((pname.clone(), ae.clone(), None));
-                    } else if let Some((name, of, value)) = &mut type_before {
-                        let by_hand = mark(arg).is_none() && !matches!(ready.get(i), Some(Some(_)));
-                        if let Some(member) = asked_of(pname, name).filter(|_| by_hand) {
-                            let of = value.get_or_insert_with(|| self.eval(ctx, of)).clone();
-                            self.stands_for_member(ctx, &ae, &of, member)?;
-                        }
-                    }
+                    self.stands_there(ctx, &mut members, i, pname, &ae)?;
                     // A codomain that ignores the argument does not need its value; this
                     // keeps long operator chains linear instead of quadratic.
                     let needed = rec.as_ref().is_some_and(|r| rec_args.len() < r.arity);
-                    let is_about = about.get(i + 1).copied().flatten() == Some(i);
-                    let av = if needed || is_about || has_var(&c.body, 0) { self.eval(ctx, &ae) } else { vbad() };
-                    if is_about {
-                        of = Some(av.clone());
-                    }
+                    let av = if needed || members.are_about(i) || has_var(&c.body, 0) { self.eval(ctx, &ae) } else { vbad() };
+                    members.are_for(i, &av);
                     if needed {
                         rec_args.push(av.clone());
                     }

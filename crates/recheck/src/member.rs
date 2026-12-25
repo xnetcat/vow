@@ -12,10 +12,11 @@
 
 use std::rc::Rc;
 
-use vow_core::{Mult, Name, Term, TermRef};
+use vow_core::{Decl, Mult, Name, Span, Term, TermRef};
 
 use crate::check::{err, Checker, Mode, Pos};
 use crate::codes::*;
+use crate::decl_terms;
 use crate::env::*;
 use crate::machine::{Ctx, R};
 
@@ -64,6 +65,54 @@ pub(crate) fn short(t: &Term) -> Option<Short> {
     let end = args.iter().position(|a| matches!(**a, Term::LeftOut { .. })).filter(|_| field.contains('.'))?;
     let names = args.split_off(end).split_off(1);
     Some(Short { name: name.clone(), member: field.clone(), args, names })
+}
+
+/// Whether the function of `law` is recorded as that member of some type.
+fn is_law_of(g: &Globals, law: &Short) -> bool {
+    let of = law.name.strip_suffix(&*law.member).and_then(|d| d.strip_suffix('.'));
+    of.is_some_and(|of| recorded(g, of, &law.member).is_some())
+}
+
+/// What in `d` is not elaborated, wherever it stands: the code, the place and the words for it. Only a law in short has a
+/// field access and an argument that is left out, one of each.
+pub(crate) fn unelaborated(g: &Globals, d: &Decl) -> Option<(&'static str, Span, &'static str)> {
+    let mut found = None;
+    let is_own = |l: &Short| d.fns().any(|f| f.name == l.name && f.member.as_ref().is_some_and(|m| m.member == l.member));
+    for t in decl_terms(d) {
+        let (mut laws, mut left_out, mut last) = (0u64, 0u64, Span::NONE);
+        any_node(t, &mut |n| {
+            found = match n {
+                Term::Hole { span } => Some((E_HOLE, *span, "a hole in an elaborated declaration")),
+                Term::ByType { span, .. } => Some((E_NOT_ELABORATED, *span, "a call without its function")),
+                Term::Let { ty: None, span, .. } => Some((E_NOT_ELABORATED, *span, "a let without its type")),
+                Term::Match { scrut_ty, motive, arms, span, .. } => {
+                    let whole = scrut_ty.is_some() && motive.is_some();
+                    let marked = arms.iter().all(|a| a.mults.len() == a.binders.len());
+                    let what =
+                        if whole { "an arm without its binder multiplicities" } else { "a match without its scrutinee type or motive" };
+                    (!whole || !marked).then_some((E_NOT_ELABORATED, *span, what))
+                }
+                Term::LeftOut { span } => {
+                    (left_out, last) = (left_out + 1, *span);
+                    None
+                }
+                Term::Field { span, .. } => match short(n) {
+                    Some(l) if l.names.iter().all(|n| matches!(**n, Term::Global { .. })) => {
+                        laws += 1;
+                        (!is_own(&l) && !is_law_of(g, &l)).then_some((E_MEMBER, *span, "this is no law of an instance"))
+                    }
+                    _ => Some((E_NOT_ELABORATED, *span, "a field access")),
+                },
+                _ => None,
+            };
+            found.is_some()
+        });
+        found = found.or((laws != left_out).then_some((E_NOT_ELABORATED, last, "an argument that is left out")));
+        if found.is_some() {
+            break;
+        }
+    }
+    found
 }
 
 /// A law whose type is known, and where: a law that mentions variables has it only among the same ones.
@@ -201,12 +250,11 @@ impl Checker<'_> {
         Ok(true)
     }
 
-    /// The type of the law `t`, in the short form.
-    pub(crate) fn law(&mut self, ctx: &mut Ctx, t: &TermRef) -> R<TermRef> {
+    /// The type of the law `t`, in the short form. Nothing of a law runs, so it cannot stand where something does.
+    pub(crate) fn law(&mut self, ctx: &mut Ctx, t: &TermRef, mode: Mode) -> R<TermRef> {
         let wrong = || err(E_MEMBER, t.span(), "this is no law of an instance");
         let Some(law) = short(t) else { return err(E_NOT_ELABORATED, t.span(), "a field access") };
-        let of = law.name.strip_suffix(&*law.member).and_then(|d| d.strip_suffix('.')).unwrap_or("");
-        if recorded(self.m.g, of, &law.member).is_none() {
+        if mode != Mode::Ghost || !is_law_of(self.m.g, &law) {
             return wrong();
         }
         let mut n = 0;

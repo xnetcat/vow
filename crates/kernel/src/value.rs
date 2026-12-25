@@ -605,10 +605,7 @@ impl<'g> Ev<'g> {
             Head::Var(_) | Head::Hole | Head::Bad => mk(Term::Hole { span: Span::NONE }),
             Head::Global(n) => global(n),
             Head::Auto => mk(Term::Auto { span: Span::NONE }),
-            Head::Law(l) => {
-                let args = l.args.iter().map(|a| self.q(d, a)).collect::<Option<_>>()?;
-                self.written_law(l, args, Span::NONE)
-            }
+            Head::Law(l) => self.quoted_law(d, l)?,
             Head::Elim(p) => mk(Term::EqElim {
                 ty: self.q(d, &p[0])?,
                 lhs: self.q(d, &p[1])?,
@@ -717,6 +714,10 @@ impl<'g> Ev<'g> {
 
     /// Whether `a` and `b` are the same member of an instance with equal arguments. Its body need not be looked at then,
     /// which for nested types has the body of the next one in it, and so on.
+    ///
+    /// Out of line, like all that only values with members need: `conv_in` is in itself once for each level of a value,
+    /// and what it has on the stack decides how deep a value can be in a browser.
+    #[inline(never)]
     fn same_member(&self, d: usize, a: &V, b: &V) -> bool {
         fn call(v: &Val) -> Option<(&Name, &[V])> {
             match v {
@@ -729,6 +730,17 @@ impl<'g> Ev<'g> {
         f == g && x.len() == y.len() && is_member(self.g, f) && x.iter().zip(y).all(|(x, y)| self.conv_in(d, x, y))
     }
 
+    #[inline(never)]
+    fn same_law(&self, d: usize, a: &Law, b: &Law) -> bool {
+        a.name == b.name && a.args.len() == b.args.len() && a.args.iter().zip(&b.args).all(|(x, y)| self.conv_in(d, x, y))
+    }
+
+    #[inline(never)]
+    fn quoted_law(&self, d: usize, l: &Law) -> Option<TermRef> {
+        let args = l.args.iter().map(|a| self.q(d, a)).collect::<Option<_>>()?;
+        Some(self.written_law(l, args, Span::NONE))
+    }
+
     fn conv_clo(&self, d: usize, c1: &Clo, c2: &Clo) -> bool {
         let x = vvar(d);
         self.conv_in(d + 1, &self.inst(c1, x.clone()), &self.inst(c2, x))
@@ -739,9 +751,7 @@ impl<'g> Ev<'g> {
             (Head::Var(a), Head::Var(b)) => a == b,
             (Head::Global(a), Head::Global(b)) => a == b,
             (Head::Auto, Head::Auto) => true,
-            (Head::Law(a), Head::Law(b)) => {
-                a.name == b.name && a.args.len() == b.args.len() && a.args.iter().zip(&b.args).all(|(x, y)| self.conv_in(d, x, y))
-            }
+            (Head::Law(a), Head::Law(b)) => self.same_law(d, a, b),
             (Head::Elim(p1), Head::Elim(p2)) => p1.iter().zip(p2.iter()).all(|(x, y)| self.conv_in(d, x, y)),
             (Head::Match(m1), Head::Match(m2)) => {
                 self.conv_in(d, &m1.scrut, &m2.scrut)

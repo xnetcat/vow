@@ -406,6 +406,14 @@ impl Env {
         // ill-formed values it was handed once the budget was spent. (Nothing is
         // registered as checked after that point: see `within_budget`.)
         let r = if self.budget.spent() { Err(gave_up(&self.budget, decl.span())) } else { r };
+        // Whatever the way that it took: nothing that is not elaborated leaves the kernel.
+        let r = r.and_then(|e| match assume::unelaborated(&self.globals, &e) {
+            Some(what) => {
+                let msg = format!("`{}` was not elaborated: it contains {what}", decl.name());
+                Err(vec![Diag::new(E_INTERNAL, decl.span(), msg)])
+            }
+            None => Ok(e),
+        });
         if r.is_err() {
             self.tainted = true;
         }

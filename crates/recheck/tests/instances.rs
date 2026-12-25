@@ -6,7 +6,7 @@ mod common;
 
 use common::terms::*;
 use common::{read, repo, std_sources};
-use vow_core::{Decl, MemberOf, Term, TermRef};
+use vow_core::{Decl, MemberOf, Span, Term, TermRef};
 use vow_kernel::Env;
 use vow_recheck::statement::Statements;
 use vow_recheck::Rechecker;
@@ -273,6 +273,123 @@ fn a_law_in_short_is_checked() {
             if !what.contains("name") {
                 assert_eq!(kernel.is_ok(), what == "nothing", "the kernel, {what}: {kernel:?}");
             }
+        }
+    });
+}
+
+/// What was checked can be taken over without a check, as the proof cache does, also with a law in short. Anything that is
+/// not elaborated is refused in every place, by the check of the second checker and by both ways to take something over.
+#[test]
+fn nothing_that_is_not_elaborated_is_taken() {
+    vow_kernel::with_big_stack(|| {
+        let use_it = "fn use(ref x: P(P(A, B), i64)) -> i64 { sized(x) }\n";
+        let (mut tried, mut laws) = (0, 0);
+        for (text, plant) in [(format!("{SIZES}{use_it}"), true), (nested(3), false)] {
+            let p = program(&text);
+            let (mut env, mut rc) = (Env::new(), Rechecker::new());
+            for (i, d) in p.decls.iter().enumerate() {
+                let mut nodes = 0;
+                map_terms(d, &mut |t| {
+                    nodes += size(t);
+                    t.clone()
+                });
+                for n in (0..nodes).filter(|_| plant && i >= p.own) {
+                    let field = |scrut: TermRef, field: &str| mk(Term::Field { scrut, field: field.into(), span: Span::NONE });
+                    let left_out = || mk(Term::LeftOut { span: Span::NONE });
+                    let others: [&dyn Fn(&TermRef) -> TermRef; 6] = [
+                        &|_| mk(Term::Hole { span: Span::NONE }),
+                        &|_| left_out(),
+                        &|_| field(left_out(), "Size.size"),
+                        &|t| field(t.clone(), "x"),
+                        &|t| field(app(t.clone(), &[left_out(), t.clone()]), "Size.size"),
+                        &|t| mk(Term::ByType { form: vow_core::Form::Equal, args: [t.clone(), t.clone()], span: Span::NONE }),
+                    ];
+                    for (which, other) in others.iter().enumerate() {
+                        let (mut left, mut same) = (Some(n), false);
+                        let new = map_terms(d, &mut |t| {
+                            let here = size(t);
+                            match left {
+                                Some(at) if at < here => {
+                                    left = None;
+                                    replace_nth(t, at, &mut |x| {
+                                        same = which == 1 && matches!(**x, Term::LeftOut { .. });
+                                        // `Size.size` of a type, with all its parts, is what a law in short looks like.
+                                        same |= which == 4 && matches!(&**x, Term::Global { name, .. } if member_of(&p, name).is_some());
+                                        other(x)
+                                    })
+                                }
+                                _ => {
+                                    left = left.map(|at| at - here);
+                                    t.clone()
+                                }
+                            }
+                        });
+                        if same {
+                            continue;
+                        }
+                        tried += 1;
+                        let at = || format!("{}, node {n}, change {which}: {new:?}", d.name());
+                        assert!(env.assume_decl(&new).is_err(), "the kernel took {}", at());
+                        assert!(rc.assume(&new).is_err(), "the second checker took {}", at());
+                        assert!(rc.add(&new).is_err(), "the second checker accepted {}", at());
+                    }
+                }
+                map_terms(d, &mut |t| {
+                    rewrite(t, &mut |x| {
+                        laws += usize::from(matches!(**x, Term::Field { .. }));
+                        None
+                    })
+                });
+                env.assume_decl(d).unwrap_or_else(|e| panic!("the kernel does not take back {}: {e:?}", d.name()));
+                rc.assume(d).unwrap_or_else(|e| panic!("the second checker does not take back {}: {e:?}", d.name()));
+            }
+        }
+        assert!(tried > 2_000 && laws > 5, "{tried} changes, {laws} laws in short");
+    });
+}
+
+/// A law in short is a proof that nobody runs: where something runs, the call itself has to stand.
+#[test]
+fn a_law_in_short_does_not_run() {
+    vow_kernel::with_big_stack(|| {
+        let text = format!(
+            "{SIZES}fn use(ref x: P(A, B)) -> i64 {{ sized(x) }}
+fn proof(u: Unit) -> Size.size(P(A, B), u) <= 9 {{ Size.small(P(A, B), u) }}
+fn one(u: Unit, ghost h: Size.size(P(A, B), u) <= 9) -> i64 {{ 1 }}
+fn hidden(u: Unit) -> i64 {{ one(u, Size.small(P(A, B), u)) }}\n"
+        );
+        let p = program(&text);
+        let find = |name: &str| p.decls.iter().position(|d| &**d.name() == name).expect("it is there");
+        let mut short = None;
+        rewrite(&body(&p.decls[find("use")]), &mut |x| {
+            if matches!(**x, Term::Field { .. }) {
+                short = Some(x.clone());
+            }
+            None
+        });
+        let short = short.expect("a law in short");
+        let (proof, hidden) = (find("proof"), find("hidden"));
+        let (mut env, mut rc) = (Env::new(), Rechecker::new());
+        for d in p.decls.iter().filter(|d| !["proof", "hidden"].contains(&&**d.name())) {
+            env.assume_decl(d).expect("it was checked");
+            rc.assume(d).expect("it was checked");
+        }
+        for (i, right) in [(proof, false), (hidden, true)] {
+            let d = &p.decls[i];
+            let mut found = 0;
+            let new = with_body(
+                d,
+                rewrite(&body(d), &mut |x| {
+                    let (head, args) = spine(x);
+                    matches!(&*head, Term::Global { name, .. } if &**name == "P.Size.small").then(|| {
+                        found += 1;
+                        app(short.clone(), &args[args.len() - 1..])
+                    })
+                }),
+            );
+            assert!(found > 0, "{}", d.name());
+            assert_eq!(env.clone().check_decl(&new).is_ok(), right, "the kernel, {}", d.name());
+            assert_eq!(rc.clone().add(&new).is_ok(), right, "the second checker, {}", d.name());
         }
     });
 }

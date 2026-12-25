@@ -88,6 +88,87 @@ fn short_law(t: &Term) -> Option<(&Name, &Name, Vec<&TermRef>)> {
         .then(|| (name, field, args.into_iter().map(|(a, _)| a).take_while(|a| !matches!(***a, Term::LeftOut { .. })).collect()))
 }
 
+/// The function and the member of `t`, when it is a law in short with all its parts: the parameters of the type, one
+/// [`Term::LeftOut`] and the names of members.
+pub(crate) fn whole_short_law(t: &Term) -> Option<(&Name, &Name)> {
+    let (name, member, own) = short_law(t)?;
+    let Term::Field { scrut, .. } = t else { return None };
+    let (_, args) = spine(scrut);
+    let names = args.get(own.len() + 1..)?;
+    names.iter().all(|(a, _)| matches!(***a, Term::Global { .. })).then_some((name, member))
+}
+
+/// Whether the function `name` is recorded as the member `member` of some type.
+pub(crate) fn is_recorded(g: &Globals, name: &str, member: &str) -> bool {
+    let of = name.strip_suffix(member).and_then(|of| of.strip_suffix('.'));
+    of.is_some_and(|of| instance(g, of, member).is_some())
+}
+
+/// Whether `t` is a call of the function that stands for a member, such as `Ord.le(Seat, a, b)`.
+pub(crate) fn calls_member(t: &Term) -> bool {
+    let mut head = t;
+    while let Term::App { fun, .. } = head {
+        head = fun;
+    }
+    let Term::Global { name, .. } = head else { return false };
+    let mut t = t;
+    while let Term::App { fun, arg, .. } = t {
+        if mark(arg) == Some(name) {
+            return true;
+        }
+        t = fun;
+    }
+    false
+}
+
+/// What [`Checker::infer_call`] knows of the instances that a call is about. All that looks into it is out of line: what is
+/// in that function itself takes space on the stack for every call in a call.
+pub(crate) struct Members<'a> {
+    head: &'a Term,
+    /// The type of `head`.
+    ty: V,
+    args: &'a [(&'a TermRef, Span)],
+    /// The arguments that are elaborated already.
+    ready: Vec<Option<TermRef>>,
+    /// Whether the expected type said what the call leaves out, and no argument.
+    by_goal: bool,
+    /// For each argument that is a mark the argument whose type it is about; empty when there is no mark.
+    about: Vec<Option<usize>>,
+    /// The type that the marks after it are about.
+    of: Option<V>,
+    /// The last argument that is not for a member: the type that the ones after it are for, when they are written.
+    type_before: Option<(Name, TermRef, Option<V>)>,
+}
+
+impl<'a> Members<'a> {
+    #[inline(never)]
+    pub(crate) fn new((head, ty): (&'a Term, &V), args: &'a [(&'a TermRef, Span)], ready: Vec<Option<TermRef>>) -> Self {
+        let marks = args.iter().any(|(a, _)| mark(a).is_some());
+        let about = if marks { (0..args.len()).map(|i| mark(args[i].0).and_then(|_| about(args, i))).collect() } else { Vec::new() };
+        Members { head, ty: ty.clone(), args, ready, by_goal: false, about, of: None, type_before: None }
+    }
+
+    /// Takes what [`Checker::follow`] found.
+    #[inline(never)]
+    pub(crate) fn follow(&mut self, (ready, by_goal): (Vec<TermRef>, bool)) {
+        (self.ready, self.by_goal) = (ready.into_iter().map(Some).collect(), by_goal);
+    }
+
+    /// Whether the marks after argument `i` are about it.
+    #[inline(never)]
+    pub(crate) fn are_about(&self, i: usize) -> bool {
+        self.about.get(i + 1).copied().flatten() == Some(i)
+    }
+
+    /// Argument `i` has the value `v`.
+    #[inline(never)]
+    pub(crate) fn are_for(&mut self, i: usize, v: &V) {
+        if self.are_about(i) {
+            self.of = Some(v.clone());
+        }
+    }
+}
+
 /// A law as a value. Two are the same proof when they are the same law for the same type.
 pub(crate) struct Law {
     pub name: Name,
@@ -96,6 +177,7 @@ pub(crate) struct Law {
 }
 
 impl Ev<'_> {
+    #[inline(never)]
     pub(crate) fn law(&self, env: &[V], t: &Term) -> V {
         let Some((name, member, args)) = short_law(t) else { return vbad() };
         let args = args.into_iter().map(|a| self.eval(env, a)).collect();
@@ -226,14 +308,63 @@ impl Checker<'_> {
         Ok(t)
     }
 
+    /// Argument `i` of a call, whose parameter is `(mult, name, dom)`, when it is elaborated already or a member.
+    #[inline(never)]
+    pub(crate) fn member_argument(
+        &mut self,
+        ctx: &mut Ctx,
+        members: &Members,
+        i: usize,
+        (mult, name, dom): (Mult, &Name, &V),
+        mode: Mode,
+    ) -> R<Option<R<TermRef>>> {
+        if let Some(Some(e)) = members.ready.get(i) {
+            return Ok(Some(Ok(e.clone())));
+        }
+        let arg = members.args[i].0;
+        if let (Some(name), Some(of)) = (mark(arg), &members.of) {
+            let t = self.member(ctx, of, name, mult == Mult::Ghost, arg.span())?;
+            return Ok(Some(self.check_member(ctx, &t, dom, mode)));
+        }
+        // A member that another one gets, for a type inside of its type.
+        let is_member = mode == Mode::Runtime
+            && matches!(**arg, Term::App { .. })
+            && members.type_before.as_ref().is_some_and(|(of, ..)| asked_of(name, of).is_some());
+        Ok(is_member.then(|| self.check_member(ctx, arg, dom, mode)))
+    }
+
+    /// After argument `i` was checked: see [`Checker::one_instance`]. `before` is how many terms were converted before it.
+    #[inline(never)]
+    pub(crate) fn of_one_instance(&mut self, ctx: &Ctx, members: &Members, (i, dom): (usize, &V), before: usize) -> R<()> {
+        let converted = self.converted.split_off(before);
+        if members.by_goal {
+            return Ok(());
+        }
+        self.one_instance(ctx, (members.head, &members.ty), members.args, (i, dom), &converted)
+    }
+
+    /// Argument `i` for the parameter `name` is `ae`. What a program writes there for a member is looked at.
+    #[inline(never)]
+    pub(crate) fn stands_there(&mut self, ctx: &Ctx, members: &mut Members, i: usize, name: &Name, ae: &TermRef) -> R<()> {
+        if asked(name).is_none() {
+            members.type_before = Some((name.clone(), ae.clone(), None));
+            return Ok(());
+        }
+        let by_hand = mark(members.args[i].0).is_none() && !matches!(members.ready.get(i), Some(Some(_)));
+        let Some((before, of, value)) = &mut members.type_before else { return Ok(()) };
+        let Some(member) = asked_of(name, before).filter(|_| by_hand) else { return Ok(()) };
+        let of = value.get_or_insert_with(|| self.eval(ctx, of)).clone();
+        self.stands_for_member(ctx, ae, &of, member)
+    }
+
     /// The law `t` in its short form: checks the call that it stands for, whose type is its type.
-    pub(crate) fn instance_law(&mut self, ctx: &mut Ctx, t: &Term) -> R<(TermRef, V)> {
+    /// It is a proof and never runs, so it stands only where nothing does.
+    #[inline(never)]
+    pub(crate) fn instance_law(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode) -> R<(TermRef, V)> {
         let span = t.span();
         let unknown = |me: &mut Self| me.err(E_NO_INSTANCE, span, "this is no law of an instance");
         let Some((name, member, args)) = short_law(t) else { return unknown(self) };
-        let is_it = member.rsplit_once('.').is_some()
-            && name.strip_suffix(&**member).and_then(|d| d.strip_suffix('.')).is_some_and(|d| instance(self.ev.g, d, member).is_some());
-        if !is_it {
+        if mode != Mode::Ghost || !is_recorded(self.ev.g, name, member) {
             return unknown(self);
         }
         let closed = args.iter().all(|a| {
@@ -263,7 +394,10 @@ impl Checker<'_> {
         };
         let written = self.ev.written_law(&Law { name: name.clone(), member: member.clone(), args }, quoted, span);
         let (_, ty) = self.infer_call(ctx, &call, Vec::new(), Mode::Ghost, Pos::Other)?;
-        self.laws.known.insert(key, (at, ty.clone()));
+        // What is found again is given back as it stands, so only what is written out already is remembered.
+        if term_bytes(&written) == key.0 {
+            self.laws.known.insert(key, (at, ty.clone()));
+        }
         Ok((written, ty))
     }
 

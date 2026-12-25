@@ -271,7 +271,7 @@ impl Rechecker {
     /// a recursive `fn` unfolds on the same structurally decreasing parameter, and axioms,
     /// builtins and externs are listed by [`Rechecker::assumptions`]. Its argument is
     /// believed, so only feed it declarations this rechecker version accepted against
-    /// dependencies of the same meaning. Refuses, changing nothing, a hole, a term nested
+    /// dependencies of the same meaning. Refuses, changing nothing, a term that is not elaborated or nested
     /// too deep, a name (or constructor or lemma name) already declared, a mention of a
     /// global not declared before it, a host `extern fn`, and a recursive `fn` with no
     /// structurally decreasing parameter.
@@ -386,8 +386,8 @@ impl Core {
     }
 
     fn add_here(&mut self, decl: &Decl) -> R<()> {
-        if check::has_hole(decl) {
-            return err(E_HOLE, decl.span(), "a hole in an elaborated declaration");
+        if let Some((code, span, what)) = member::unelaborated(&self.globals, decl) {
+            return err(code, if span == Span::NONE { decl.span() } else { span }, what);
         }
         if self.globals.contains_key(&**decl.name()) {
             return err(E_REDECLARED, decl.span(), format!("`{}` is already declared", decl.name()));
@@ -484,8 +484,8 @@ impl Core {
     fn assume_here(&mut self, decl: &Decl) -> R<()> {
         let span = decl.span();
         let name = decl.name();
-        if check::has_hole(decl) {
-            return err(E_HOLE, span, "a hole in an elaborated declaration");
+        if let Some((code, span, what)) = member::unelaborated(&self.globals, decl) {
+            return err(code, if span == Span::NONE { decl.span() } else { span }, what);
         }
         let mut introduced: Vec<String> = decl.names().map(|n| n.to_string()).collect();
         match decl {

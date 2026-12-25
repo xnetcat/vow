@@ -1,7 +1,7 @@
 //! The bidirectional typing judgement of LANGUAGE.md 5 to 8 on elaborated terms.
 
 use vow_core::builtins::{BOOL, BOOL_TRUE, F64, I64, I64_LE, I64_LT, STR};
-use vow_core::{Decl, Diag, Mult, Name, Run, Sort, Span, Term, TermRef};
+use vow_core::{Diag, Mult, Name, Run, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
 use crate::env::*;
@@ -279,7 +279,7 @@ impl<'g> Checker<'g> {
             Term::Continue { span, .. } | Term::Break { span, .. } => {
                 err(E_CANNOT_INFER, *span, "`continue` and `break` need a known type")
             }
-            Term::Field { .. } => self.law(ctx, t),
+            Term::Field { .. } => self.law(ctx, t, mode),
             Term::LeftOut { span } => err(E_NOT_ELABORATED, *span, "an argument that is left out"),
             Term::ByType { span, .. } => err(E_NOT_ELABORATED, *span, "a call without its function"),
         }
@@ -887,24 +887,6 @@ fn distances(hyps: &[vow_arith::Fact], goal: &vow_arith::Fact) -> Vec<usize> {
         frontier = next;
     }
     dist
-}
-
-/// Whether a declaration contains a hole anywhere.
-pub(crate) fn has_hole(d: &Decl) -> bool {
-    let is_hole = &mut |t: &Term| matches!(t, Term::Hole { .. });
-    let params = |ps: &[vow_core::Param], f: &mut dyn FnMut(&Term) -> bool| ps.iter().any(|p| any_node(&p.ty, f));
-    match d {
-        Decl::Data(d) => params(&d.params, is_hole) || d.ctors.iter().any(|c| params(&c.fields, is_hole)),
-        Decl::Fn(_) | Decl::Rec(_) => d.fns().any(|f| {
-            params(&f.params, is_hole)
-                || any_node(&f.ret, is_hole)
-                || any_node(&f.body, is_hole)
-                || f.decreases.as_ref().is_some_and(|m| any_node(m, is_hole))
-        }),
-        Decl::Axiom(a) => any_node(&a.ty, is_hole),
-        Decl::Extern(e) => params(&e.params, is_hole) || any_node(&e.ret, is_hole),
-        Decl::TypeConst(c) => params(&c.params, is_hole),
-    }
 }
 
 /// Whether `infer` finds the type of `t` without being told what is expected: everywhere

@@ -377,6 +377,9 @@ proc main() -> i64 { 4 }\n";
     write(&dir, &[("rank.vow", rank), ("seat.vow", &seat("a.row <= b.row")), ("main.vow", main)]);
     let run = || vow(&["run", s(&dir.path("main.vow"))]);
     assert_eq!((run().status, run().status), (Some(4), Some(4)), "{}", run().stderr);
+    // All of it is remembered, the laws in short as well.
+    let again = vow(&["check", s(&dir.path("main.vow"))]).stdout;
+    assert!(again.contains(" 0 re-checked by the second checker"), "{again}");
     write(&dir, &[("seat.vow", &seat("b.row <= a.row"))]);
     let out = run();
     assert!(out.status == Some(125) && out.stderr.contains("main.vow:4"), "{}", out.stderr);
