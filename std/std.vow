@@ -114,12 +114,76 @@ fn std.abs_nonneg(a: i64, ghost h: Eq(Bool, a == -9223372036854775808, false)) -
 // ----- Strings -----
 // Building text: each consumes the string it appends to and returns the longer one.
 
+// Appends the first `left` digits of a number of nine digits (with its zeros). `t` is the number divided by 10^8, with 57 bits
+// after the point: the bits before it are the first digit.
+fn std.push_first(s: Str, t: i64, left: i64) -> Str decreases left {
+  if 0 < left {
+    std.push_first(
+      Str.push(s, 48 + i64.shr_u(t, 57)), i64.and(t, 144115188075855871) * 10, left - 1
+    )
+  } else {
+    s
+  }
+}
+
+// Appends `v`, a number below 10^9 and not 0. 1441151881 is 2^57 / 10^8, rounded up: with it no digit of such a number is wrong.
+fn std.push_short(s: Str, v: i64) -> Str {
+  if v < 10000 {
+    if v < 100 {
+      if v < 10 {
+        std.push_first(s, v * 144115188100000000, 1)
+      } else {
+        std.push_first(s, v * 14411518810000000, 2)
+      }
+    } else if v < 1000 {
+      std.push_first(s, v * 1441151881000000, 3)
+    } else {
+      std.push_first(s, v * 144115188100000, 4)
+    }
+  } else if v < 1000000 {
+    if v < 100000 {
+      std.push_first(s, v * 14411518810000, 5)
+    } else {
+      std.push_first(s, v * 1441151881000, 6)
+    }
+  } else if v < 10000000 {
+    std.push_first(s, v * 144115188100, 7)
+  } else if v < 100000000 {
+    std.push_first(s, v * 14411518810, 8)
+  } else {
+    std.push_first(s, v * 1441151881, 9)
+  }
+}
+
+// Appends `v`, which is above 0.
+fn std.push_above(s: Str, v: i64) -> Str {
+  if v < 1000000000 {
+    std.push_short(s, v)
+  } else {
+    let high = i64.div(v, 1000000000);
+    let low = i64.rem(v, 1000000000) * 1441151881;
+    if high < 1000000000 {
+      std.push_first(std.push_short(s, high), low, 9)
+    } else {
+      let mid = i64.rem(high, 1000000000) * 1441151881;
+      let s = std.push_short(s, i64.div(high, 1000000000));
+      std.push_first(std.push_first(s, mid, 9), low, 9)
+    }
+  }
+}
+
 // Appends the decimal text of `n`, with a `-` when it is negative.
 fn std.push_i64(s: Str, n: i64) -> Str {
-  let d = Str.from_i64(n);
-  let r = Str.concat(s, d);
-  Str.drop(d);
-  r
+  if 0 < n {
+    std.push_above(s, n)
+  } else if n == 0 {
+    Str.push(s, '0')
+  } else if n == -9223372036854775808 {
+    // `-n` is no `i64`.
+    Str.push(std.push_above(Str.push(s, '-'), 922337203685477580), '8')
+  } else {
+    std.push_above(Str.push(s, '-'), -n)
+  }
 }
 
 // Appends a newline.
