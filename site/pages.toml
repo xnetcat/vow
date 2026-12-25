@@ -94,7 +94,6 @@ group = "Guide"
 title = "More of HTTP"
 url = "http-more"
 about = "Tags, ranges, compression, forms with files, cookies, bodies in pieces, a client that keeps its connections, HTTP/2 and events."
-when = "you need forms, cookies, HTTP/2, events"
 from = ["docs/HTTP.md"]
 
 [[page]]
@@ -109,7 +108,6 @@ group = "Guide"
 title = "Tools for language models"
 url = "mcp"
 about = "std/mcp.vow: servers and clients of the Model Context Protocol."
-when = "you write tools for a language model"
 from = ["docs/MCP.md"]
 
 [[page]]
