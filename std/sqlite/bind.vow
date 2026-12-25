@@ -201,7 +201,7 @@ fn sqlite.look_in(ref t: sqlite.Shown, ref column: Str, any: Bool) -> sqlite.Loo
   }
 }
 
-fn sqlite.look(ref v: vec.Vec(sqlite.Shown), ref table: Str, ref column: Str) -> sqlite.Look {
+fn sqlite.look_up(ref v: vec.Vec(sqlite.Shown), ref table: Str, ref column: Str) -> sqlite.Look {
   let any = Str.len(table) == 0;
   vec.fold(v, sqlite.Look.missing, fn(found, ref t) => if any || text.same_ignoring_case(t.alias, table) {
     let here = sqlite.look_in(t, column, any);
@@ -303,7 +303,7 @@ fn sqlite.one_code(c: sqlite.Code) -> vec.Vec(sqlite.Code) { vec.push(vec.new(sq
 proc sqlite.resolve(b: sqlite.Binder, i: i64, ref table: Str, ref column: Str) -> sqlite.Found {
   if i in 0..vec.len(b.scopes) {
     let wall = b.scopes[i].wall;
-    match sqlite.look(b.scopes[i].tables, table, column) {
+    match sqlite.look_up(b.scopes[i].tables, table, column) {
       twice => sqlite.Found.found(b, vec.new(), true),
       at(slot, k, affinity, collation) => {
         let coded(b, c) = sqlite.in_group(b, i, sqlite.Code.field(slot, k, affinity, collation));
@@ -1382,7 +1382,7 @@ proc sqlite.join_names(
   ) -> sqlite.JoinedNames {
     if i < n {
       let name = sqlite.name_at(using, t, natural, i);
-      let left = sqlite.look(before, "", name);
+      let left = sqlite.look_up(before, "", name);
       let right = sqlite.look_in(t, name, false);
       match left {
         at(slot, k, affinity, collation) => match right {
@@ -1423,7 +1423,7 @@ proc sqlite.join_names(
 fn sqlite.name_of(ref b: sqlite.Binder, ref table: Str, ref column: Str) -> Str {
   let i = vec.len(b.scopes) - 1;
   if 0 <= i {
-    match sqlite.look(b.scopes[i].tables, table, column) {
+    match sqlite.look_up(b.scopes[i].tables, table, column) {
       at(slot, k, affinity, collation) => if 0 <= k && slot in 0..vec.len(b.scopes[i].tables) {
         if k < vec.len(b.scopes[i].tables[slot].columns) {
           Str.clone(b.scopes[i].tables[slot].columns[k].name)
@@ -1486,6 +1486,17 @@ proc sqlite.columns_of(ref items: vec.Vec(sqlite.Code), names: vec.Vec(Str)) -> 
       continue(i + 1, names, vec.push(out, info))
     } else {
       vec.free_all(names, Str.drop);
+      break(out)
+    }
+  }
+}
+
+// The columns of `values`: `column1` and so on.
+proc sqlite.value_columns(n: i64) -> vec.Vec(sqlite.Info) {
+  loop (i: i64 = 1, out: vec.Vec(sqlite.Info) = vec.new()) -> vec.Vec(sqlite.Info) {
+    if i <= n {
+      continue(i + 1, vec.push(out, sqlite.Info.info($"column{i}", sqlite.Affinity.blob, sqlite.Collation.binary)))
+    } else {
       break(out)
     }
   }
@@ -2343,7 +2354,12 @@ rec {
       let popped(b, scope) = sqlite.pop_scope(b);
       let scope(select, tables, captures, aggs, bare, grouped, after, wall) = scope;
       vec.free_all(tables, sqlite.Shown.free);
-      let columns = sqlite.columns_of(items, names);
+      let columns = if 0 < q[n].rows {
+        vec.free_all(names, Str.drop);
+        sqlite.value_columns(i64.div(vec.len(items), q[n].rows))
+      } else {
+        sqlite.columns_of(items, names)
+      };
       let x = sqlite.Plan.plan(
         scans, fixed, sums, group, aggs, bare, having, items, columns, q[n].distinct, order, limit,
         offset, q[n].rows, vec.new(), false, captures, slots, false, false

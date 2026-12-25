@@ -1303,16 +1303,18 @@ proc sqlite.format(ref args: vec.Vec(sql.Value)) -> sql.Value {
 fn sqlite.math_value(x: f64) -> sql.Value { sqlite.real_value(x) }
 
 // The greatest or least of all, null when one of them is.
-fn sqlite.extreme(ref args: vec.Vec(sql.Value), i: i64, best: i64, sign: i64) -> i64
+fn sqlite.extreme(
+  ref args: vec.Vec(sql.Value), i: i64, best: i64, sign: i64, by: sqlite.Collation
+) -> i64
   where 0 <= i decreases vec.len(args) - i {
   if i < vec.len(args) {
     if sql.is_null(args[i]) {
       -1
     } else if best in 0..vec.len(args) {
-      let better = 0 < sign * sqlite.compare(args[i], args[best], sqlite.Collation.binary);
-      sqlite.extreme(args, i + 1, if better { i } else { best }, sign)
+      let better = 0 < sign * sqlite.compare(args[i], args[best], by);
+      sqlite.extreme(args, i + 1, if better { i } else { best }, sign, by)
     } else {
-      sqlite.extreme(args, i + 1, i, sign)
+      sqlite.extreme(args, i + 1, i, sign, by)
     }
   } else {
     best
@@ -1556,8 +1558,10 @@ proc sqlite.any_number() -> sql.Value {
   }
 }
 
-// A function of the list with arguments whose number fits.
-proc sqlite.call(f: sqlite.F, ref args: vec.Vec(sql.Value), facts: sqlite.Facts) -> sql.Value {
+// A function of the list with arguments whose number fits. `by`: how `min`, `max` and `nullif` compare texts.
+proc sqlite.call(
+  f: sqlite.F, ref args: vec.Vec(sql.Value), facts: sqlite.Facts, by: sqlite.Collation
+) -> sql.Value {
   match if f == sqlite.F.substring { sqlite.F.substr } else { f } {
     char => sql.Value.text(
       loop (i: i64 = 0, out: Str = "") -> Str where 0 <= i {
@@ -1582,7 +1586,7 @@ proc sqlite.call(f: sqlite.F, ref args: vec.Vec(sql.Value), facts: sqlite.Facts)
     nullif => {
       let a = sqlite.arg(args, 0);
       let b = sqlite.arg(args, 1);
-      let same = !sql.is_null(b) && sqlite.compare(a, b, sqlite.Collation.binary) == 0;
+      let same = !sql.is_null(b) && sqlite.compare(a, b, by) == 0;
       sql.Value.free(b);
       if same { sql.Value.free(a); sql.Value.null } else { a }
     },
@@ -1596,11 +1600,11 @@ proc sqlite.call(f: sqlite.F, ref args: vec.Vec(sql.Value), facts: sqlite.Facts)
       sql.Value.text(r)
     },
     max => {
-      let i = sqlite.extreme(args, 0, -1, 1);
+      let i = sqlite.extreme(args, 0, -1, 1, by);
       sqlite.arg(args, i)
     },
     min => {
-      let i = sqlite.extreme(args, 0, -1, -1);
+      let i = sqlite.extreme(args, 0, -1, -1, by);
       sqlite.arg(args, i)
     },
     like => if sqlite.arg_null(args, 0) || sqlite.arg_null(args, 1) {
