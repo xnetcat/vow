@@ -5,8 +5,7 @@
 #   ci/package_tools.sh x86_64-unknown-linux-musl dist
 #
 # Makes DIR/vow-tools-TARGET.tar.gz with one program for each directory of apps/ that has a main.vow, and LICENSE.
-# VOW: the compiler, if it is not where ci/package.sh leaves it. There is none for an Intel Mac, which Vow has no
-# native programs for.
+# VOW: the compiler, if it is not where ci/package.sh leaves it.
 set -eu
 
 target=$1
@@ -16,6 +15,7 @@ case "$target" in
   x86_64-unknown-linux-musl) native=linux-x86_64 ;;
   aarch64-unknown-linux-musl) native=linux-arm64 ;;
   aarch64-apple-darwin) native=macos-arm64 ;;
+  x86_64-apple-darwin) native=macos-x86_64 ;;
   *) echo "package_tools: SKIPPED, Vow makes no programs for $target"; exit 0 ;;
 esac
 vow=${VOW:-$root/target/$target/release/vow}

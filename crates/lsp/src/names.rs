@@ -10,7 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
-use vow_syntax::{tokens, Tok, Token};
+use vow_core::builtins::UNIT;
+use vow_syntax::{tokens, Tok, Token, RETURNED};
 
 use crate::outline::{self, items, range, Item};
 
@@ -26,6 +27,7 @@ pub enum SiteKind {
     Fn,
     Proc,
     Axiom,
+    Const,
     Constructor,
     Service,
     /// Of a service.
@@ -90,11 +92,21 @@ pub enum Role {
     Parameter,
     /// Of a constructor; the index of its site.
     Field(usize),
+    /// A parameter of a function of C, by index in [`Names::items`], that comes back with others (docs/FFI.md): also a
+    /// field of `NAME.Result`.
+    Result(usize),
     Variable,
     /// A variable of a pattern.
     Pattern,
     /// The name of an equation, after `with`.
     Proof,
+}
+
+impl Role {
+    /// Whether other declarations can name it, as in `x.f`.
+    pub fn is_field(self) -> bool {
+        matches!(self, Role::Field(_) | Role::Result(_))
+    }
 }
 
 /// A variable or a field.
@@ -120,6 +132,8 @@ pub enum UseKind {
     Operation,
     /// The field `f` in `x with { f = e }`: where `x` ends, and where the whole does.
     Changed { value: usize, whole: usize },
+    /// The name before an argument, `count` in `f(count = 3)`, and that of the function.
+    Argument { of: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,6 +227,7 @@ impl Names {
                 outline::Kind::Proc => SiteKind::Proc,
                 outline::Kind::Axiom => SiteKind::Axiom,
                 outline::Kind::Service => SiteKind::Service,
+                outline::Kind::Const => SiteKind::Const,
             };
             if let Some((name, at)) = &item.name {
                 out.site(Site { name: name.clone(), kind, at: at.clone(), item: i, whole: item.span.clone() });
@@ -223,6 +238,7 @@ impl Names {
                 end: item.tokens.end,
                 item: i,
                 visible: Vec::new(),
+                loops: Vec::new(),
                 depth: 0,
                 globals,
                 out: &mut out,
@@ -269,6 +285,57 @@ impl Names {
         (at <= self.items[i].span.end).then_some(i)
     }
 
+    /// Whether the declaration `item` is one of `extern "C"`.
+    pub fn is_c(&self, item: usize) -> bool {
+        of_c(&self.tokens, &self.items[item])
+    }
+
+    /// The fields of `NAME.Result` for the function of C `item`, each with its type as the declaration has it: `result`,
+    /// which no parameter declares, and the parameters that come back. None if it gives one thing or nothing.
+    pub fn results(&self, item: usize) -> Vec<(&str, String)> {
+        let own = |b: &&Binder| b.role == Role::Result(item);
+        let mut out = Vec::new();
+        for b in self.binders.iter().filter(own) {
+            out.push((b.name.as_str(), self.typed(b.at.end)));
+        }
+        let end = self.items[item].tokens.end;
+        let returned = after_params(&self.tokens[..end], self.items[item].rest).filter(|_| !out.is_empty());
+        if let Some(i) = returned.filter(|i| returns(&self.tokens[..end], *i)) {
+            out.insert(0, (RETURNED, self.typed(range(&self.tokens[i]).end)));
+        }
+        out
+    }
+
+    /// The type that follows the `:` or `->` at or behind byte `at`, on one line.
+    fn typed(&self, at: usize) -> String {
+        let first = self.tokens.partition_point(|t| range(t).start < at);
+        let first = first + usize::from(self.tokens[first].tok == Tok::Colon);
+        let mut depth = 0usize;
+        let ends = |t: &Token| {
+            match t.tok {
+                Tok::LParen => depth += 1,
+                Tok::RParen if depth > 0 => depth -= 1,
+                Tok::RParen | Tok::Eof | Tok::Semi => return true,
+                Tok::Comma | Tok::Assign => return depth == 0,
+                Tok::Ident(ref w) => return depth == 0 && w == WHERE,
+                _ => {}
+            }
+            false
+        };
+        let last = first + self.tokens[first..].iter().position(ends).unwrap_or(0);
+        if last == first {
+            return String::new();
+        }
+        let text = &self.text[range(&self.tokens[first]).start..range(&self.tokens[last - 1]).end];
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// What `u` says if it is one of the words that only `extern "C"` knows, such as `c.int`.
+    pub fn c_word(&self, u: &Use) -> Option<&'static str> {
+        let word = vow_syntax::C_WORDS.iter().find(|w| w.0 == u.path)?;
+        self.item_at(u.at().start).is_some_and(|i| self.is_c(i)).then_some(word.1)
+    }
+
     /// The variables in scope at byte `at`, the innermost first, each name once. In a constructor
     /// those are also the fields before the place.
     pub fn variables_at(&self, at: usize) -> Vec<&Binder> {
@@ -279,6 +346,25 @@ impl Names {
             }
         }
         out
+    }
+
+    /// The parameter `name` of what the site with this index declares, or the field of a constructor, in
+    /// [`Names::binders`]: what `name` means in `f(name = 1)`.
+    pub fn parameter(&self, site: usize, name: &str) -> Option<usize> {
+        let s = self.sites.get(site)?;
+        let whole = if s.kind == SiteKind::Constructor { &self.items.get(s.item)?.span } else { &s.whole };
+        let named = |roles: [Role; 2]| {
+            let of = move |b: &Binder| roles.contains(&b.role) && b.name == name && whole.start <= b.at.start && b.at.end <= whole.end;
+            self.binders.iter().enumerate().filter(move |(_, b)| of(b))
+        };
+        if let Some((i, _)) = named([Role::Field(site); 2]).next() {
+            return Some(i);
+        }
+        // One of C that comes back is a parameter, too.
+        let own = [Role::Parameter, Role::Result(s.item)];
+        // Those of a function in it end before its own do.
+        let end = named(own).map(|(_, b)| b.scope.end).max()?;
+        named(own).find(|(_, b)| b.scope.end == end).map(|(i, _)| i)
     }
 
     /// The comment lines directly above byte `at`, where a declaration starts.
@@ -356,6 +442,10 @@ impl Names {
                     end = range(t).start;
                     break;
                 }
+                Tok::Assign if depth == 0 && item.kind == outline::Kind::Const => {
+                    end = range(t).start;
+                    break;
+                }
                 Tok::LParen | Tok::LBrace => depth += 1,
                 Tok::RParen | Tok::RBrace => depth = depth.saturating_sub(1),
                 _ => {}
@@ -369,6 +459,33 @@ impl Names {
     }
 }
 
+/// Whether `item` is a declaration of `extern "C"`.
+fn of_c(tokens: &[Token], item: &Item) -> bool {
+    let first = item.tokens.start;
+    tokens[first].tok == Tok::Extern && matches!(tokens.get(first + 1).map(|t| &t.tok), Some(Tok::Str(_)))
+}
+
+/// The token after the parameters that start with the `(` at `i`.
+fn after_params(tokens: &[Token], i: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (n, t) in tokens.iter().enumerate().skip(i) {
+        match t.tok {
+            Tok::LParen => depth += 1,
+            Tok::RParen => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+        if depth == 0 {
+            return Some(n + 1);
+        }
+    }
+    None
+}
+
+/// Whether the `->` of a function of C with something that comes back is at `i`.
+fn returns(tokens: &[Token], i: usize) -> bool {
+    tokens.get(i).is_some_and(|t| t.tok == Tok::Arrow) && !outline::path(tokens, i + 1).is_some_and(|(ty, ..)| ty == UNIT)
+}
+
 struct Scan<'t> {
     /// What other files declare, as far as it matters.
     globals: &'t HashSet<String>,
@@ -378,6 +495,8 @@ struct Scan<'t> {
     item: usize,
     /// The variables in scope, by index in `out.binders`.
     visible: Vec<usize>,
+    /// Those of the loops around this place that `continue` gives values, innermost last.
+    loops: Vec<Vec<usize>>,
     depth: usize,
     out: &'t mut Names,
 }
@@ -454,6 +573,9 @@ impl Scan<'_> {
     fn item(&mut self, item: &Item) {
         if self.tok() == &Tok::LParen {
             self.params(Role::Parameter, false);
+            if item.kind == outline::Kind::Proc && of_c(self.tokens, item) {
+                self.come_back();
+            }
         }
         let result = self.result();
         if item.kind == outline::Kind::Service && self.tok() == &Tok::LBrace {
@@ -482,6 +604,21 @@ impl Scan<'_> {
             self.i += usize::from(self.i == start);
         }
         self.leave(0);
+    }
+
+    /// After the parameters of a function of C: which of them are fields of its `Result`.
+    fn come_back(&mut self) {
+        let comes_back = |b: &&usize| {
+            let at = self.out.binders[**b].at.start;
+            let name = self.tokens.partition_point(|t| range(t).start < at);
+            outline::path(&self.tokens[..self.end], name + 2).is_some_and(|(ty, ..)| matches!(&*ty, "c.out" | "c.inout"))
+        };
+        let found: Vec<usize> = self.visible.iter().filter(comes_back).copied().collect();
+        if found.len() + usize::from(returns(&self.tokens[..self.end], self.i)) > 1 {
+            for b in found {
+                self.out.binders[b].role = Role::Result(self.item);
+            }
+        }
     }
 
     /// `= T where c derive (..)` of a type.
@@ -574,7 +711,7 @@ impl Scan<'_> {
             name.clone_from(&u.path);
         }
         if self.eat(&Tok::LParen) {
-            self.list();
+            self.list(None);
         }
         name
     }
@@ -799,9 +936,18 @@ impl Scan<'_> {
                         // A function type; the variable is in scope in all that follows.
                         self.params(Role::Parameter, false);
                     } else {
+                        let before = self.i.checked_sub(1).map(|i| range(&self.tokens[i]).end);
+                        let of = self.out.uses.last().filter(|u| !expect && Some(u.at().end) == before);
+                        let of = of.filter(|u| matches!(&u.kind, UseKind::Path { variable } if variable.is_none() || u.parts.len() > 1));
+                        let kind = of.map(|u| UseKind::Argument { of: u.path.clone() });
                         self.i += 1;
-                        self.list();
+                        self.list(kind);
                     }
+                    expect = false;
+                }
+                Tok::Continue if self.ahead(1) == &Tok::LParen => {
+                    self.i += 2;
+                    self.list(Some(UseKind::Path { variable: None }));
                     expect = false;
                 }
                 Tok::Fn | Tok::Proc if self.ahead(1) == &Tok::LParen => {
@@ -850,7 +996,7 @@ impl Scan<'_> {
                 }
                 Tok::LBracket => {
                     self.i += 1;
-                    self.list();
+                    self.list(None);
                     expect = false;
                 }
                 Tok::Int(_)
@@ -917,10 +1063,25 @@ impl Scan<'_> {
         self.i += usize::from(matches!(self.tok(), Tok::TextClose(_)));
     }
 
-    /// What is left of a list of expressions, with its `)` or `]`.
-    fn list(&mut self) {
+    /// What is left of a list of expressions, with its `)` or `]`. `named` is what a name before one of them is:
+    /// that of a parameter, or a variable of the loop.
+    fn list(&mut self, named: Option<UseKind>) {
         loop {
             let start = self.i;
+            if let (Tok::Ident(name), Tok::Assign, Some(kind)) = (self.tok(), self.ahead(1), &named) {
+                let kind = match kind {
+                    UseKind::Path { .. } => {
+                        let own = self.loops.last().into_iter().flatten().copied();
+                        UseKind::Path { variable: own.into_iter().find(|b| self.out.binders[*b].name == *name) }
+                    }
+                    k => k.clone(),
+                };
+                if name != "_" && kind != (UseKind::Path { variable: None }) {
+                    let (path, parts) = (name.clone(), vec![range(&self.tokens[start])]);
+                    self.out.uses.push(Use { kind, path, parts });
+                }
+                self.i += 2;
+            }
             self.expr(false);
             match self.tok() {
                 Tok::RParen | Tok::RBracket => {
@@ -1228,7 +1389,9 @@ impl Scan<'_> {
             self.conditions(Role::Variable, true, None);
         }
         if self.tok() == &Tok::LBrace {
+            self.loops.push(self.visible[mark..].to_vec());
             self.block();
+            self.loops.pop();
         }
         self.leave(mark);
     }
@@ -1255,14 +1418,20 @@ impl Scan<'_> {
             }
         }
         // The bounds and the first value are outside.
-        for n in std::iter::once(name).chain(carried) {
+        self.bind(name, Role::Variable);
+        let first = self.visible.len();
+        if let Some(n) = carried {
             self.bind(n, Role::Variable);
         }
+        // `continue` gives only what goes from one round to the next.
+        let own = self.visible[first..].to_vec();
         if self.word(0, WHERE) {
             self.conditions(Role::Variable, true, None);
         }
         if self.tok() == &Tok::LBrace {
+            self.loops.push(own);
             self.block();
+            self.loops.pop();
         }
         self.leave(mark);
     }

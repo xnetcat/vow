@@ -42,8 +42,10 @@ proc vjq.read.blank(ref s: Str, i: i64) -> i64 {
   loop (i: i64 = i) -> i64 {
     if 0 <= i && i < Str.len(s) {
       let b = s[i];
-      // After a line feed there is often more.
-      if b == 10 {
+      if 32 < b {
+        break(i)
+      } else if b == 10 {
+        // After a line feed there is often more.
         continue(vjq.read.spaces(s, i + 1))
       } else if b == 32 || b == 13 || b == 9 {
         continue(i + 1)
@@ -174,8 +176,13 @@ proc vjq.read.string(ref s: Str, m: vjq.value.Memory, from: i64) -> vjq.read.Ste
 
 // ----- Numbers -----
 
+// The first place from `i` on that has no digit.
 fn vjq.read.digits(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
-  if i < Str.len(s) {
+  if i <= Str.len(s) - 16 {
+    let x = simd.u8x16.sub(simd.u8x16.load_str(s, i), simd.u8x16.splat(48));
+    let m = simd.u8x16.bits(simd.u8x16.lt(x, simd.u8x16.splat(10)));
+    if m == 65535 { vjq.read.digits(s, i + 16) } else { i + i64.ctz(i64.xor(m, 65535)) }
+  } else if i < Str.len(s) {
     let b = s[i];
     if '0' <= b && b <= '9' { vjq.read.digits(s, i + 1) } else { i }
   } else {
@@ -208,8 +215,8 @@ proc vjq.read.number(ref s: Str, m: vjq.value.Memory, i: i64) -> vjq.read.Step {
       } else if 16777215 < end - i || raised && 9 < end - power {
         vjq.read.wrong(s, m, i, 11)
       } else {
-        // As it is, unless it has an exponent, or needs one.
-        if raised || point && zero && whole + 6 < part {
+        // As it is, unless it has an exponent, or needs one because it is less than a millionth.
+        if raised || point && zero && whole + 6 < part && text.matches_at(s, "000000", whole + 1) {
           let start = vjq.value.pool_size(m);
           let memory(pool, tape, stack, error, run) = m;
           let m = vjq.value.Memory.memory(
@@ -303,8 +310,36 @@ fn vjq.read.zeros(v: vec.Vec(i64), n: i64) -> vec.Vec(i64) decreases n {
 // A place in a table, and the place of the name that is there, or -1.
 type vjq.read.Slot { slot(at: i64, place: i64) }
 
+// Whether the names on the stack from `i` on are surely different: all are in the text that was read, and no two have the same bit
+// in both `a` and `b`. The bits come from the length and the first and the last byte of a name.
+fn vjq.read.distinct(ref src: Str, ref stack: vec.Vec(i64), i: i64, a: i64, b: i64) -> Bool
+  where 0 <= i decreases vec.len(stack) - i {
+  if i < vec.len(stack) - 1 {
+    let v = stack[i];
+    let r = vjq.value.rest(v);
+    let n = i64.and(r, 16777215);
+    let from = i64.shr_s(r, 24);
+    let end = from + n - 1;
+    if vjq.value.tag(v) == vjq.value.read_string() && 0 <= from && from <= end
+      && end < Str.len(src) {
+      let k = src[from] + 5 * n;
+      let one = i64.shl(1, i64.and(k, 63));
+      let other = i64.shl(1, i64.and(3 * src[end] + i64.shr_u(k, 3) + n, 63));
+      if i64.and(a, one) != 0 && i64.and(b, other) != 0 {
+        false
+      } else {
+        vjq.read.distinct(src, stack, i + 2, i64.or(a, one), i64.or(b, other))
+      }
+    } else {
+      false
+    }
+  } else {
+    true
+  }
+}
+
 // Of members with the same name, on the stack from `base` on, the last value counts, at the place of the first.
-proc vjq.read.unique(ref src: Str, m: vjq.value.Memory, base: i64) -> vjq.value.Memory {
+proc vjq.read.last_values(ref src: Str, m: vjq.value.Memory, base: i64) -> vjq.value.Memory {
   let n = vec.len(m.stack);
   let few = n - base <= 32;
   let size = if few { 0 } else { vjq.read.size_for(i64.shr_s(n - base, 1), 64, 40) };
@@ -367,6 +402,15 @@ proc vjq.read.unique(ref src: Str, m: vjq.value.Memory, base: i64) -> vjq.value.
     }
   };
   r
+}
+
+// The same as `vjq.read.last_values`, which has nothing to do for most objects.
+proc vjq.read.unique(ref src: Str, m: vjq.value.Memory, base: i64) -> vjq.value.Memory {
+  if 0 <= base && vjq.read.distinct(src, m.stack, base, 0, 0) {
+    m
+  } else {
+    vjq.read.last_values(src, m, base)
+  }
 }
 
 // Takes the values from `base` on from the stack to an array on the tape, or to an object if they are names and values.

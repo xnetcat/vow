@@ -65,6 +65,12 @@ fn bigint.copy(ref a: bigint.Nat) -> bigint.Nat {
   bigint.nat(a.len, bigint.copied(a.d, 0, a.len, I32s.new(a.len, 0), 0))
 }
 
+// `t` divided by 100000000, rounded down, for a `t` of at least -2^62: 2^36 times that is added first, so that a product of
+// numbers without sign does it, and taken off the quotient.
+fn bigint.hundred_millions(t: i64) -> i64 {
+  i64.shr_u(i64.mul_high(t + 6871947673600000000, -6067343680855748867), 26) - 68719476736
+}
+
 // The digits `r`, which may be too large or negative, as proper ones.
 fn bigint.carried(
   dec: Bool, ghost n: i64, ref r: Array(i64, n), m: i64, d: I32s(m), i: i64, c: i64
@@ -73,10 +79,9 @@ fn bigint.carried(
   if i < m {
     let t = r[i] + c;
     if dec {
-      let q = i64.div(t, 100000000);
-      let x = t - q * 100000000;
-      let q = if x < 0 { q - 1 } else { q };
-      bigint.carried(dec, n, r, m, I32s.set(d, i, if x < 0 { x + 100000000 } else { x }), i + 1, q)
+      let q = bigint.hundred_millions(t);
+      let x = i64.and(t - q * 100000000, 268435455);
+      bigint.carried(dec, n, r, m, I32s.set(d, i, x), i + 1, q)
     } else {
       bigint.carried(dec, n, r, m, I32s.set(d, i, i64.and(t, 268435455)), i + 1, i64.shr_s(t, 28))
     }
@@ -201,37 +206,104 @@ fn bigint.row(
   }
 }
 
-// Carries what is too much in the digits of `r` from `i` up to `end` to the next ones, and at last to `r[end]`.
-fn bigint.sweep(dec: Bool, ghost n: i64, r: Array(i64, n), i: i64, end: i64) -> Array(i64, n)
-  where 0 <= i && end < n && n <= 4398046511104 decreases end - i {
-  if i < end {
-    let t = r[i];
-    let q = if dec { i64.div(t, 100000000) } else { i64.shr_s(t, 28) };
-    let up = r[i + 1] + q;
-    bigint.sweep(
-      dec, n,
-      Array.set(
-        Array.set(r, i, if dec { t - q * 100000000 } else { i64.and(t, 268435455) }), i + 1, up
-      ),
-      i + 1, end
-    )
+// `r[at + i] += a[from + i] * b[k] + a[from + i - 1] * b[k + 1] + a[from + i - 2] * b[k + 2] + a[from + i - 3] * b[k + 3]` for
+// `i < len`: four rows, but for their ends. Each sum is read and written once for four products, which takes half of the time.
+fn bigint.middle(
+  ghost n: i64, r: Array(i64, n), at: i64, ghost m: i64, ref a: I32s(m), from: i64, len: i64,
+  ghost bn: i64, ref b: I32s(bn), k: i64, i: i64
+) -> Array(i64, n)
+  where 0 <= at && 0 <= from && 3 <= i && at <= n - len && from <= m - len && 0 <= k && k <= bn - 4
+    decreases len - i {
+  if i < len {
+    let x = r[at + i] + a[from + i] * b[k] + a[from + i - 1] * b[k + 1] + a[from + i - 2] * b[k + 2]
+      + a[from + i - 3] * b[k + 3];
+    bigint.middle(Array.set(r, at + i, x), at, m, a, from, len, bn, b, k, i + 1)
   } else {
     r
   }
 }
 
-// Adds the rows for the digits from `j` on of the `bl` digits of `b` at `bo`.
+fn bigint.plus_at(ghost n: i64, r: Array(i64, n), i: i64, x: i64) -> Array(i64, n)
+  where 0 <= i && i < n {
+  let x = r[i] + x;
+  Array.set(r, i, x)
+}
+
+// `r[at + i] += a[from + i] * x` for `i < 4`.
+fn bigint.four(
+  ghost n: i64, r: Array(i64, n), at: i64, ghost m: i64, ref a: I32s(m), from: i64, x: i64
+) -> Array(i64, n)
+  where 0 <= at && at <= n - 4 && 0 <= from && from <= m - 4 && 0 <= n && 0 <= m {
+  let r = bigint.plus_at(r, at, a[from] * x);
+  let r = bigint.plus_at(r, at + 1, a[from + 1] * x);
+  let r = bigint.plus_at(r, at + 2, a[from + 2] * x);
+  bigint.plus_at(r, at + 3, a[from + 3] * x)
+}
+
+// What `bigint.row` does for `b[k]` to `b[k + 3]`, one after the other, each one place further up.
+fn bigint.four_rows(
+  ghost n: i64, r: Array(i64, n), at: i64, ghost m: i64, ref a: I32s(m), from: i64, len: i64,
+  ghost bn: i64, ref b: I32s(bn), k: i64
+) -> Array(i64, n)
+  where 0 <= at && 0 <= from && 3 <= len && at <= n - len - 3 && len <= n - 3 && from <= m - len
+    && 0 <= k && k <= bn - 4 {
+  let b0 = b[k];
+  let b1 = b[k + 1];
+  let b2 = b[k + 2];
+  let b3 = b[k + 3];
+  let a0 = a[from];
+  let a1 = a[from + 1];
+  let r = bigint.plus_at(r, at, a0 * b0);
+  let r = bigint.plus_at(r, at + 1, a1 * b0 + a0 * b1);
+  let r = bigint.plus_at(r, at + 2, a[from + 2] * b0 + a1 * b1 + a0 * b2);
+  let r = bigint.middle(r, at, m, a, from, len, bn, b, k, 3);
+  let end = at + len;
+  let z1 = a[from + len - 1];
+  let z2 = a[from + len - 2];
+  let r = bigint.plus_at(r, end, z1 * b1 + z2 * b2 + a[from + len - 3] * b3);
+  let r = bigint.plus_at(r, end + 1, z1 * b2 + z2 * b3);
+  bigint.plus_at(r, end + 2, z1 * b3)
+}
+
+// Adds `c` to digit `i` of `r` and carries what is too much in the digits up to `end` to the next ones, and at last to `r[end]`.
+fn bigint.sweep(
+  dec: Bool, ghost n: i64, r: Array(i64, n), i: i64, end: i64, c: i64
+) -> Array(i64, n)
+  where 0 <= i && i <= end && end < n decreases end - i {
+  let t = r[i] + c;
+  if i < end {
+    if dec {
+      let q = bigint.hundred_millions(t);
+      bigint.sweep(dec, n, Array.set(r, i, t - q * 100000000), i + 1, end, q)
+    } else {
+      bigint.sweep(dec, n, Array.set(r, i, i64.and(t, 268435455)), i + 1, end, i64.shr_s(t, 28))
+    }
+  } else {
+    Array.set(r, i, t)
+  }
+}
+
+// Adds the rows for the digits from `j` on of the `bl` digits of `b` at `bo`: the product of `al` and `bl` digits.
 fn bigint.rows(
   dec: Bool, ghost n: i64, r: Array(i64, n), ghost m: i64, ref a: I32s(m), ao: i64, al: i64,
   ghost bn: i64, ref b: I32s(bn), bo: i64, bl: i64, j: i64
 ) -> Array(i64, n)
-  where 0 <= ao && 0 <= bo && 0 <= j && 0 <= al && n == al + bl && ao <= m - al && bo <= bn - bl
-    && m <= 1099511627776 && bn <= 1099511627776
+  where 0 <= ao && 0 <= bo && 0 <= j && 0 < al && 0 <= bl && al <= n - bl && ao <= m - al
+    && bo <= bn - bl && m <= 1099511627776 && bn <= 1099511627776
     decreases bl - j {
-  if j < bl {
+  if j <= bl - 4 && 3 <= al {
+    let r = bigint.four_rows(r, j, m, a, ao, al, bn, b, bo + j);
+    // 64 rows, and what a sweep leaves, fit in a sum.
+    let r = if i64.and(j, 63) == 60 && j < bl - 4 {
+      bigint.sweep(dec, n, r, j + 4, j + 3 + al, 0)
+    } else {
+      r
+    };
+    bigint.rows(dec, n, r, m, a, ao, al, bn, b, bo, bl, j + 4)
+  } else if j < bl {
     let r = bigint.row(r, j, m, a, ao, al, bn, b, bo + j, 0);
     let r = if i64.and(j, 63) == 63 && j < bl - 1 {
-      bigint.sweep(dec, n, r, j + 1, j + al)
+      bigint.sweep(dec, n, r, j + 1, j + al, 0)
     } else {
       r
     };
@@ -252,6 +324,24 @@ fn bigint.halves(dec: Bool, ghost m: i64, ref a: I32s(m), ao: i64, al: i64, h: i
 
 fn bigint.least(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
 
+// `low + mid B + high B B`, less `low B` and `high B`, for a `B` of `h` digits: what Karatsuba's three products make together.
+fn bigint.three(
+  dec: Bool, n: i64, h: i64, low: I32s(h + h), high: I32s(n - h - h), mid: I32s(h + h + 2)
+) -> I32s(n)
+  where 0 < h && h < 1099511627776 && h <= n - h - h && n - h - h <= h + h {
+  let k = n - h - h;
+  let r = bigint.plus(
+    bigint.plus(Array.new(n, 0), 0, h + h, low, 0, h + h, 0), h + h, k, high, 0, k, 0
+  );
+  let r = bigint.minus(bigint.minus(r, h, h + h, low, 0, h + h, 0), h, k, high, 0, k, 0);
+  // What `mid` has beyond the end of `r` is 0.
+  let r = bigint.plus(r, h, h + h + 2, mid, 0, bigint.least(h + h + 2, n - h), 0);
+  let _ = I32s.drop(low);
+  let _ = I32s.drop(high);
+  let _ = I32s.drop(mid);
+  bigint.settled(dec, n, r)
+}
+
 // The product of `al` digits of `a` at `ao` and `bl` digits of `b` at `bo`. Long ones are split in halves, and three products
 // of halves are enough (Karatsuba): (x + y B)(u + v B) = xu + ((x + y)(u + v) - xu - yv) B + yv B B.
 fn bigint.product(
@@ -263,6 +353,8 @@ fn bigint.product(
     decreases 2 * (al + bl) + (if al < bl { 1 } else { 0 }) {
   if al < bl {
     bigint.product(dec, n, bn, b, bo, bl, m, a, ao, al)
+  } else if bl <= 0 {
+    I32s.new(n, 0)
   } else if bl <= 200 && al <= 1000 {
     bigint.settled(dec, n, bigint.rows(dec, n, Array.new(n, 0), m, a, ao, al, bn, b, bo, bl, 0))
   } else {
@@ -285,21 +377,95 @@ fn bigint.product(
       let mid = bigint.product(dec, h + h + 2, h + 1, x, 0, h + 1, h + 1, y, 0, h + 1);
       let _ = I32s.drop(x);
       let _ = I32s.drop(y);
-      let r = bigint.plus(
-        bigint.plus(Array.new(n, 0), 0, h + h, low, 0, h + h, 0), h + h, n - h - h, high, 0,
-        n - h - h, 0
-      );
-      let r = bigint.minus(
-        bigint.minus(r, h, h + h, low, 0, h + h, 0), h, n - h - h, high, 0, n - h - h, 0
-      );
-      // What `mid` has beyond the end of `r` is 0.
-      let r = bigint.plus(r, h, h + h + 2, mid, 0, bigint.least(h + h + 2, n - h), 0);
-      let _ = I32s.drop(low);
-      let _ = I32s.drop(high);
-      let _ = I32s.drop(mid);
-      bigint.settled(dec, n, r)
+      bigint.three(dec, n, h, low, high, mid)
     }
   }
+}
+
+// Adds the products of each two different digits of the `al` ones of `a` at `ao`, of which the lower one is digit `j` or above it.
+fn bigint.pairs(
+  dec: Bool, ghost n: i64, r: Array(i64, n), ghost m: i64, ref a: I32s(m), ao: i64, al: i64, j: i64
+) -> Array(i64, n)
+  where 0 <= ao && 0 <= j && 0 <= al && ao <= m - al && m <= 1099511627776 && al + al <= n
+    decreases al - j {
+  if j <= al - 8 {
+    let x0 = a[ao + j];
+    let x1 = a[ao + j + 1];
+    let x2 = a[ao + j + 2];
+    let x3 = a[ao + j + 3];
+    let r = bigint.plus_at(r, j + j + 1, x0 * x1);
+    let r = bigint.plus_at(r, j + j + 2, x0 * x2);
+    let r = bigint.plus_at(r, j + j + 3, x0 * x3 + x1 * x2);
+    let r = bigint.plus_at(r, j + j + 4, x1 * x3);
+    let r = bigint.plus_at(r, j + j + 5, x2 * x3);
+    let r = bigint.four_rows(r, j + j + 4, m, a, ao + j + 4, al - j - 4, m, a, ao + j);
+    // Twice the sum of 32 rows and of the seven that may be left at the end fits.
+    let r = if i64.and(j, 31) == 28 {
+      bigint.sweep(dec, n, r, j + j + 8, j + 3 + al, 0)
+    } else {
+      r
+    };
+    bigint.pairs(dec, n, r, m, a, ao, al, j + 4)
+  } else if j < al - 1 {
+    let r = bigint.row(r, j + j + 1, m, a, ao + j + 1, al - j - 1, m, a, ao + j, 0);
+    bigint.pairs(dec, n, r, m, a, ao, al, j + 1)
+  } else {
+    r
+  }
+}
+
+// Twice what is in `r`, and the squares of the `al` digits of `a` at `ao`, carried.
+fn bigint.twice(
+  dec: Bool, ghost n: i64, r: Array(i64, n), ghost m: i64, ref a: I32s(m), ao: i64, al: i64, i: i64,
+  c: i64
+) -> Array(i64, n)
+  where 0 <= ao && 0 <= i && 0 <= al && ao <= m - al && m <= 1099511627776 && al + al <= n
+    decreases al - i {
+  if i < al {
+    let t = r[i + i] + r[i + i] + a[ao + i] * a[ao + i] + c;
+    let q = if dec { bigint.hundred_millions(t) } else { i64.shr_s(t, 28) };
+    let u = r[i + i + 1] + r[i + i + 1] + q;
+    let p = if dec { bigint.hundred_millions(u) } else { i64.shr_s(u, 28) };
+    let r = Array.set(r, i + i, if dec { t - q * 100000000 } else { i64.and(t, 268435455) });
+    let r = Array.set(r, i + i + 1, if dec { u - p * 100000000 } else { i64.and(u, 268435455) });
+    bigint.twice(dec, n, r, m, a, ao, al, i + 1, p)
+  } else {
+    r
+  }
+}
+
+// The digits of `r`, which are proper ones already; frees `r`.
+fn bigint.packed(n: i64, r: Array(i64, n), d: I32s(n), i: i64) -> I32s(n)
+  where 0 <= i decreases n - i {
+  if i < n {
+    bigint.packed(n, r, I32s.set(d, i, i64.and(r[i], 268435455)), i + 1)
+  } else {
+    let _ = Array.drop(r);
+    d
+  }
+}
+
+// The square of `al` digits of `a` at `ao`: half as many products as `bigint.product` takes, and squares where that has products
+// of halves.
+fn bigint.square(dec: Bool, n: i64, ghost m: i64, ref a: I32s(m), ao: i64, al: i64) -> I32s(n)
+  where 0 <= ao && 0 <= al && n == al + al && ao <= m - al && m <= 1099511627776 decreases al {
+  if al <= 300 {
+    let r = bigint.pairs(dec, n, Array.new(n, 0), m, a, ao, al, 0);
+    bigint.packed(n, bigint.twice(dec, n, r, m, a, ao, al, 0, 0), I32s.new(n, 0), 0)
+  } else {
+    let h = al - i64.div(al, 2);
+    let low = bigint.square(dec, h + h, m, a, ao, h);
+    let high = bigint.square(dec, n - h - h, m, a, ao + h, al - h);
+    let x = bigint.halves(dec, m, a, ao, al, h);
+    let mid = bigint.square(dec, h + h + 2, h + 1, x, 0, h + 1);
+    let _ = I32s.drop(x);
+    bigint.three(dec, n, h, low, high, mid)
+  }
+}
+
+fn bigint.square_nat(dec: Bool, ref a: bigint.Nat) -> bigint.Nat {
+  let n = a.len + a.len;
+  bigint.nat(bigint.square(dec, n, a.n, a.d, 0, a.len))
 }
 
 fn bigint.mul_nat(dec: Bool, ref a: bigint.Nat, ref b: bigint.Nat) -> bigint.Nat {
@@ -342,32 +508,70 @@ fn bigint.short_div(ref a: bigint.Nat, v: i64) -> bigint.Shares where 0 < v {
   bigint.Shares.shares(bigint.nat(a.len, q), bigint.small(rest))
 }
 
+// Digit `j` of the quotient with the other sign, for a `unit` of 1 divided by the first digits of the divisor, and those of `r`
+// that decide about it. Its size is at most 2^28, and it is only near to the right one.
+fn bigint.guess(ghost n: i64, ref r: Array(i64, n), t: i64, high: i64, unit: f64) -> i64
+  where 2 <= t && t < n {
+  let below = if 3 <= t { f64.from_i64(r[t - 3]) } else { 0.0 };
+  let x = f64.from_i64(high) *. 268435456.0 +. f64.from_i64(r[t - 2])
+    +. below *. 3.725290298461914e-9;
+  // 1.5 * 2^52 has only whole numbers around it: after the addition the last bits are those of the rounded product.
+  let bits = f64.to_bits(6755399441055744.0 -. x *. unit);
+  i64.shr_s(i64.shl(bits, 32), 32)
+}
+
 type bigint.Work(n: i64, k: i64) : Own { work(r: Array(i64, n), q: I32s(k)) }
 
-// Divides by the first `len` digits of `v`, from digit `j` of the quotient down to 0. What is left stands in `r` up to digit
-// `j + len`. Digits may be negative, and a digit of the quotient is only near to the right one, so that what is left is
-// less than about `v`, or as much below 0: the next digits make up for it. So nothing is ever put right or carried
-// all the way, and a round is one loop that the compiler makes a vector loop. `q` gets the digits with the other sign.
+// Finds digit `j` of the quotient and takes its product with the last `len - low` digits of the first `len` ones of `v`
+// away: those from `low` on, which are six or all. What is left stands in `r` up to digit `j + len - 1`.
+fn bigint.long_digit(
+  ghost n: i64, r: Array(i64, n), ghost m: i64, ref v: I32s(m), len: i64, low: i64, unit: f64,
+  ghost k: i64, q: I32s(k), j: i64
+) -> bigint.Work(n, k)
+  where 2 <= len && len <= m && 0 <= low && low <= len && 0 <= j && j < k && k <= 1099511627776
+    && m <= 1099511627776 && n == k + len {
+  let t = j + len;
+  // Large as the two digits may be, this is what is left, in 64 bits.
+  let high = i64.shl(r[t], 28) + r[t - 1];
+  let x = bigint.guess(r, t, high, unit);
+  let q = I32s.set(q, j, x);
+  let r = Array.set(Array.set(r, t, 0), t - 1, high);
+  if 0 < low && low <= len - 6 {
+    let r = bigint.four(r, j + low, m, v, low, x);
+    let r = bigint.plus_at(r, j + low + 4, v[low + 4] * x);
+    bigint.Work.work(bigint.plus_at(r, j + low + 5, v[low + 5] * x), q)
+  } else {
+    bigint.Work.work(bigint.row(r, j + low, m, v, low, len - low, k, q, j, 0), q)
+  }
+}
+
+// Divides by the first `len` digits of `v`, from digit `j` of the quotient down to 0. Digits may be negative, and a digit of the
+// quotient is only near to the right one, so that what is left is less than about half of `v`, or as much below 0: the next
+// digits make up for it. So nothing is ever put right or carried all the way. `q` gets the digits with the other sign.
+//
+// Four digits of the quotient are found with the first six digits of `v` alone: what the others add to the places that decide
+// about them is too little to count. Then the others follow for all four in one loop. The products have at most 56 bits, so that
+// 32 can be added up before anything is carried, and what is not carried yet from a place that is not looked at counts for
+// less than a millionth of a digit.
 fn bigint.long_from(
-  ghost n: i64, r: Array(i64, n), ghost m: i64, ref v: I32s(m), len: i64, head: f64, k: i64,
+  ghost n: i64, r: Array(i64, n), ghost m: i64, ref v: I32s(m), len: i64, unit: f64, k: i64,
   q: I32s(k), j: i64
 ) -> bigint.Work(n, k)
   where 2 <= len && len <= m && j < k && k <= 1099511627776 && m <= 1099511627776 && n == k + len
     decreases j + 1 {
-  if 0 <= j {
-    let t = j + len;
-    let r = bigint.sweep(false, n, r, if len < 3 { j } else { t - 3 }, t);
-    let below = if 3 <= t { f64.from_i64(r[t - 3]) } else { 0.0 };
-    let top = (f64.from_i64(r[t]) *. 268435456.0 +. f64.from_i64(r[t - 1])) *. 268435456.0
-      +. f64.from_i64(r[t - 2]) +. below /. 268435456.0;
-    let x = 0 - f64.to_i64(f64.round(top /. head));
-    let q = I32s.set(q, j, if -2147483648 <= x && x < 2147483648 { x } else { 0 });
-    let r = bigint.row(r, j, m, v, 0, len, k, q, j, 0);
-    let up = r[t - 1] + i64.shl(r[t], 28);
-    let r = Array.set(Array.set(r, t - 1, up), t, 0);
-    // 16 rows can be added up before a sum does not fit.
-    let r = if i64.and(j, 15) == 0 { bigint.sweep(false, n, r, j, t - 1) } else { r };
-    bigint.long_from(r, m, v, len, head, k, q, j - 1)
+  if 3 <= j && i64.and(j, 3) == 3 && 10 <= len {
+    let low = len - 6;
+    let work(r, q) = bigint.long_digit(r, m, v, len, low, unit, k, q, j);
+    let work(r, q) = bigint.long_digit(r, m, v, len, low, unit, k, q, j - 1);
+    let work(r, q) = bigint.long_digit(r, m, v, len, low, unit, k, q, j - 2);
+    let work(r, q) = bigint.long_digit(r, m, v, len, low, unit, k, q, j - 3);
+    let r = bigint.four_rows(r, j - 3, m, v, 0, low, k, q, j - 3);
+    let r = if i64.and(j, 31) == 3 { bigint.sweep(false, n, r, j - 3, j + len - 4, 0) } else { r };
+    bigint.long_from(r, m, v, len, unit, k, q, j - 4)
+  } else if 0 <= j {
+    let work(r, q) = bigint.long_digit(r, m, v, len, 0, unit, k, q, j);
+    let r = if i64.and(j, 31) == 0 { bigint.sweep(false, n, r, j, j + len - 1, 0) } else { r };
+    bigint.long_from(r, m, v, len, unit, k, q, j - 1)
   } else {
     bigint.Work.work(r, q)
   }
@@ -393,7 +597,7 @@ fn bigint.fix(
   ghost n: i64, r: Array(i64, n), ghost m: i64, ref v: I32s(m), len: i64, more: i64, left: i64
 ) -> bigint.Fixed(n)
   where 0 < len && len <= m && m <= 1099511627776 && len < n && n <= 4398046511104 decreases left {
-  let r = bigint.sweep(false, n, r, 0, len);
+  let r = bigint.sweep(false, n, r, 0, len, 0);
   let top = r[len];
   if left <= 0 {
     bigint.Fixed.fixed(r, more)
@@ -415,8 +619,8 @@ fn bigint.turned(k: i64, q: I32s(k), i: i64, c: i64) -> I32s(k) where 0 <= i dec
   }
 }
 
-// `a` divided by `b`, which is not 0.
-fn bigint.divide_nat(ref a: bigint.Nat, ref b: bigint.Nat) -> bigint.Shares {
+// The time for this is that of `b.len` times the digits of the quotient.
+fn bigint.divide_short(ref a: bigint.Nat, ref b: bigint.Nat) -> bigint.Shares {
   let m = b.len;
   if bigint.compare_nat(a, b) < 0 {
     bigint.Shares.shares(bigint.zero(), bigint.copy(a))
@@ -431,12 +635,115 @@ fn bigint.divide_nat(ref a: bigint.Nat, ref b: bigint.Nat) -> bigint.Shares {
     let head = f64.from_i64(b.d[m - 1]) *. 268435456.0 +. f64.from_i64(b.d[m - 2])
       +. f64.from_i64(bigint.digit(b.d, m, m - 3)) /. 268435456.0;
     let r = bigint.plus(Array.new(n, 0), 0, a.n, a.d, 0, a.len, 0);
-    let work(r, q) = bigint.long_from(r, b.n, b.d, m, head, k, I32s.new(k, 0), k - 1);
+    let work(r, q) = bigint.long_from(r, b.n, b.d, m, 1.0 /. head, k, I32s.new(k, 0), k - 1);
     let fixed(r, more) = bigint.fix(r, b.n, b.d, m, 0, 4);
     let rest = bigint.carried(false, n, r, m, I32s.new(m, 0), 0, 0);
     let _ = Array.drop(r);
     bigint.Shares.shares(bigint.nat(bigint.turned(q, 0, more)), bigint.nat(rest))
   }
+}
+
+// `d[at + i] = a[from + i]` for `i < len`.
+fn bigint.moved(
+  ghost m: i64, ref a: I32s(m), from: i64, len: i64, ghost n: i64, d: I32s(n), at: i64, i: i64
+) -> I32s(n)
+  where 0 <= i && 0 <= at && 0 <= from && at <= n - len && from <= m - len decreases len - i {
+  if i < len {
+    bigint.moved(a, from, len, n, I32s.set(d, at + i, a[from + i]), at, i + 1)
+  } else {
+    d
+  }
+}
+
+// `a` without its last `s` digits.
+fn bigint.high(ref a: bigint.Nat, s: i64) -> bigint.Nat {
+  if 0 <= s && s < a.len {
+    let k = a.len - s;
+    bigint.nat(bigint.moved(a.d, s, k, k, I32s.new(k, 0), 0, 0))
+  } else {
+    bigint.zero()
+  }
+}
+
+// `x` with the last `s` digits of `a` after it.
+fn bigint.joined(ref x: bigint.Nat, ref a: bigint.Nat, s: i64) -> bigint.Nat {
+  if 0 <= s && s <= 1099511627776 {
+    let k = x.len + s;
+    let d = bigint.moved(x.d, 0, x.len, k, I32s.new(k, 0), s, 0);
+    bigint.nat(bigint.moved(a.d, 0, bigint.least(s, a.len), k, d, 0, 0))
+  } else {
+    bigint.zero()
+  }
+}
+
+// The quotient and remainder of `a` by `b` when `q` is a little too large: `rest` is `a - q * b + less`.
+fn bigint.lowered(
+  ref a: bigint.Nat, ref b: bigint.Nat, q: bigint.Nat, rest: bigint.Nat, ref less: bigint.Nat,
+  left: i64
+) -> bigint.Shares decreases left {
+  if 0 <= bigint.compare_nat(rest, less) {
+    let r = bigint.sub_nat(rest, less);
+    let _ = bigint.free_nat(rest);
+    bigint.Shares.shares(q, r)
+  } else if left <= 0 || q.len == 0 {
+    let _ = bigint.free_nat(q);
+    let _ = bigint.free_nat(rest);
+    bigint.divide_short(a, b)
+  } else {
+    let one = bigint.small(1);
+    let x = bigint.sub_nat(q, one);
+    let more = bigint.add_nat(false, rest, b);
+    let _ = bigint.free_nat(one);
+    let _ = bigint.free_nat(q);
+    let _ = bigint.free_nat(rest);
+    bigint.lowered(a, b, x, more, less, left - 1)
+  }
+}
+
+// Long numbers are divided by products of half the length, as Burnikel and Ziegler do. Digits of `b` that say little about the
+// quotient are left out at first: with two digits more than the quotient has, that makes it too large by 2 at most, and
+// their product with the quotient is taken off afterwards. Else the quotient is found in two halves.
+fn bigint.divide_in(ref a: bigint.Nat, ref b: bigint.Nat, left: i64) -> bigint.Shares
+  decreases left {
+  let k = a.len - b.len + 1;
+  let s = b.len - k - 2;
+  if left <= 0 || k < 500 || b.len < 500 {
+    bigint.divide_short(a, b)
+  } else if 0 < s {
+    let x = bigint.high(a, s);
+    let y = bigint.high(b, s);
+    let shares(q, r) = bigint.divide_in(x, y, left - 1);
+    let _ = bigint.free_nat(x);
+    let _ = bigint.free_nat(y);
+    let rest = bigint.joined(r, a, s);
+    let _ = bigint.free_nat(r);
+    let none = bigint.zero();
+    let low = bigint.joined(none, b, s);
+    let _ = bigint.free_nat(none);
+    let less = bigint.mul_nat(false, q, low);
+    let _ = bigint.free_nat(low);
+    let z = bigint.lowered(a, b, q, rest, less, 4);
+    let _ = bigint.free_nat(less);
+    z
+  } else {
+    let h = i64.shr_u(k, 1);
+    let x = bigint.high(a, h);
+    let shares(p, r) = bigint.divide_in(x, b, left - 1);
+    let _ = bigint.free_nat(x);
+    let y = bigint.joined(r, a, h);
+    let _ = bigint.free_nat(r);
+    let shares(q, rest) = bigint.divide_in(y, b, left - 1);
+    let _ = bigint.free_nat(y);
+    let whole = bigint.joined(p, q, h);
+    let _ = bigint.free_nat(p);
+    let _ = bigint.free_nat(q);
+    bigint.Shares.shares(whole, rest)
+  }
+}
+
+// `a` divided by `b`, which is not 0.
+fn bigint.divide_nat(ref a: bigint.Nat, ref b: bigint.Nat) -> bigint.Shares {
+  bigint.divide_in(a, b, 100)
 }
 
 fn bigint.rest_nat(ref a: bigint.Nat, ref b: bigint.Nat) -> bigint.Nat {
@@ -453,7 +760,7 @@ fn bigint.scaled(dec: Bool, n: i64, r: I32s(n), i: i64, end: i64, c: i64) -> I32
   if i < end {
     if dec {
       let t = i64.shl(r[i], 28) + c;
-      let q = i64.div(t, 100000000);
+      let q = bigint.hundred_millions(t);
       bigint.scaled(dec, n, I32s.set(r, i, i64.and(t - q * 100000000, 268435455)), i + 1, end, q)
     } else {
       let t = r[i] * 100000000 + c;
@@ -484,34 +791,112 @@ fn bigint.powers(dec: Bool, len: i64, v: vec.Vec(bigint.Nat), reach: i64) -> vec
   decreases len - reach {
   let k = vec.len(v) - 1;
   if 0 < reach && reach < len - reach && 0 <= k {
-    let next = bigint.mul_nat(dec, v[k], v[k]);
+    let next = bigint.square_nat(dec, v[k]);
     bigint.powers(dec, len, vec.push(v, next), 2 * reach)
   } else {
     v
   }
 }
 
+// Row `i` of a table of 32 rows of 36 digits: the old base to the `i`, for `i` from 0 to 31, which has `i + 3` digits or fewer.
+fn bigint.power_rows(dec: Bool, t: I32s(1152), i: i64, j: i64, c: i64) -> I32s(1152)
+  where 1 <= i && 0 <= j && j <= 36 decreases 37 * (32 - i) - j {
+  if i < 32 {
+    if j < i + 3 {
+      let x = t[36 * (i - 1) + j];
+      let x = (if dec { i64.shl(x, 28) } else { x * 100000000 }) + c;
+      let q = if dec { bigint.hundred_millions(x) } else { i64.shr_u(x, 28) };
+      let y = i64.and(if dec { x - q * 100000000 } else { x }, 268435455);
+      bigint.power_rows(dec, I32s.set(t, 36 * i + j, y), i, j + 1, q)
+    } else {
+      bigint.power_rows(dec, t, i + 1, 0, 0)
+    }
+  } else {
+    t
+  }
+}
+
+// `r[i]` plus the digits at `i` of four rows of the table, times the digits of `a` that they stand for.
+fn bigint.four_powers(
+  r: Array(i64, 36), ref t: I32s(1152), row: i64, ghost m: i64, ref a: I32s(m), at: i64, end: i64,
+  i: i64
+) -> Array(i64, 36)
+  where 0 <= i && end <= 36 && 0 <= row && row <= 1008 && 0 <= at && at <= m - 4 && 0 <= m
+    decreases end - i {
+  if i < end {
+    let x = r[i] + t[row + i] * a[at] + t[row + 36 + i] * a[at + 1] + t[row + 72 + i] * a[at + 2]
+      + t[row + 108 + i] * a[at + 3];
+    bigint.four_powers(Array.set(r, i, x), t, row, m, a, at, end, i + 1)
+  } else {
+    r
+  }
+}
+
+// Adds what the 32 digits of `a` at `from` are worth from digit `i` on. A sum of 32 products has 60 bits.
+fn bigint.by_powers(
+  r: Array(i64, 36), ref t: I32s(1152), ghost m: i64, ref a: I32s(m), from: i64, i: i64
+) -> Array(i64, 36)
+  where 0 <= i && 0 <= from && from <= m - 32 && 0 <= m decreases 32 - i {
+  if i <= 28 {
+    let r = bigint.four_powers(r, t, 36 * i, m, a, from + i, i + 8, 0);
+    bigint.by_powers(r, t, m, a, from, i + 4)
+  } else {
+    r
+  }
+}
+
+// `d + a`, which has no more digits than `d` has room for.
+fn bigint.add_to(
+  dec: Bool, n: i64, d: I32s(n), ghost m: i64, ref a: I32s(m), al: i64, i: i64, c: i64
+) -> I32s(n)
+  where 0 <= i && al <= m decreases n - i {
+  if i < n && (i < al || c != 0) {
+    let t = d[i] + bigint.digit(a, al, i) + c;
+    let base = if dec { 100000000 } else { 268435456 };
+    let more = base <= t;
+    let x = if more { t - base } else { t };
+    bigint.add_to(
+      dec, n, I32s.set(d, i, i64.and(x, 268435455)), m, a, al, i + 1, if more { 1 } else { 0 }
+    )
+  } else {
+    d
+  }
+}
+
 // `len` digits of `a` at `from` in the new base (`dec`: 100000000). `powers[k - 1]` is the old base to the `32 << (k - 1)`: with
-// it the number is split in two and put together again, so that the time is that of the multiplications.
+// it the number is split in two and put together again, so that the time is that of the multiplications. Pieces of 32 digits
+// are sums of the powers in the table `t`, which are carried once, if `table` says that it is filled.
 fn bigint.converted(
   dec: Bool, ghost m: i64, ref a: I32s(m), from: i64, len: i64, ref powers: vec.Vec(bigint.Nat),
-  k: i64
+  ref t: I32s(1152), table: Bool, k: i64
 ) -> bigint.Nat
   where 0 <= from && 0 <= len && from <= m - len && m <= 1099511627776 decreases k {
   let h = i64.shl(32, k - 1);
   if 0 < k && k <= vec.len(powers) {
     if 0 < h && h < len {
-      let low = bigint.converted(dec, m, a, from, h, powers, k - 1);
-      let high = bigint.converted(dec, m, a, from + h, len - h, powers, k - 1);
-      let x = bigint.mul_nat(dec, high, powers[k - 1]);
-      let _ = bigint.free_nat(high);
-      let r = bigint.add_nat(dec, x, low);
-      let _ = bigint.free_nat(x);
-      let _ = bigint.free_nat(low);
-      r
+      let low = bigint.converted(dec, m, a, from, h, powers, t, table, k - 1);
+      let high = bigint.converted(dec, m, a, from + h, len - h, powers, t, table, k - 1);
+      let n = high.len + powers[k - 1].len;
+      if 0 < high.len && low.len < n {
+        let x = bigint.product(
+          dec, n, high.n, high.d, 0, high.len, powers[k - 1].n, powers[k - 1].d, 0,
+          powers[k - 1].len
+        );
+        let r = bigint.nat(bigint.add_to(dec, n, x, low.n, low.d, low.len, 0, 0));
+        let _ = bigint.free_nat(low);
+        let _ = bigint.free_nat(high);
+        r
+      } else {
+        // The upper digits are 0.
+        let _ = bigint.free_nat(high);
+        low
+      }
     } else {
-      bigint.converted(dec, m, a, from, len, powers, k - 1)
+      bigint.converted(dec, m, a, from, len, powers, t, table, k - 1)
     }
+  } else if len == 32 && table {
+    let r = bigint.by_powers(Array.new(36, 0), t, m, a, from, 0);
+    bigint.nat(bigint.settled(dec, 36, r))
   } else {
     let n = len + i64.div(len, 16) + 2;
     bigint.nat(bigint.rebased(dec, m, a, from, len, len, n, I32s.new(n, 0)))
@@ -519,17 +904,23 @@ fn bigint.converted(
 }
 
 fn bigint.in_base(dec: Bool, ref a: bigint.Nat) -> bigint.Nat {
-  let powers = if 32 < a.len {
+  if 32 < a.len {
+    // The table costs as much as it saves for two pieces.
+    let table = 64 < a.len;
+    let t = I32s.set(I32s.new(1152, 0), 0, 1);
+    let t = if table { bigint.power_rows(dec, t, 1, 0, 0) } else { t };
     let one = I32s.set(I32s.new(33, 0), 32, 1);
     let first = bigint.nat(bigint.rebased(dec, 33, one, 0, 33, 33, 36, I32s.new(36, 0)));
     let _ = I32s.drop(one);
-    bigint.powers(dec, a.len, vec.push(bigint.Nat, vec.new(), first), 32)
+    let powers = bigint.powers(dec, a.len, vec.push(bigint.Nat, vec.new(), first), 32);
+    let r = bigint.converted(dec, a.n, a.d, 0, a.len, powers, t, table, vec.len(powers));
+    let _ = vec.free_all(powers, bigint.free_nat);
+    let _ = I32s.drop(t);
+    r
   } else {
-    vec.new()
-  };
-  let r = bigint.converted(dec, a.n, a.d, 0, a.len, powers, vec.len(powers));
-  let _ = vec.free_all(powers, bigint.free_nat);
-  r
+    let n = a.len + i64.div(a.len, 16) + 2;
+    bigint.nat(bigint.rebased(dec, a.n, a.d, 0, a.len, a.len, n, I32s.new(n, 0)))
+  }
 }
 
 // ----- Text -----
@@ -544,7 +935,8 @@ fn bigint.put_digits(n: i64, b: Bytes(n), end: i64, x: i64, base: i64, left: i64
         left - 1
       )
     } else {
-      let q = i64.div(x, 10);
+      // A tenth, rounded down, of a number below 2^30.
+      let q = i64.shr_u(x * 429496730, 32);
       bigint.put_digits(
         Bytes.set(b, end - 1, i64.and(x - q * 10 + 48, 255)), end - 1, q, base, left - 1
       )
@@ -588,6 +980,19 @@ fn bigint.read_digits(ref s: Str, i: i64, end: i64, base: i64, x: i64) -> i64 de
   }
 }
 
+// The same for decimal digits that are all in `s`. `wrong` is less than 0 when one was none.
+fn bigint.read_decimal(ref s: Str, i: i64, end: i64, x: i64, wrong: i64) -> i64
+  where 0 <= i && end <= Str.len(s) decreases end - i {
+  if i < end {
+    let v = s[i] - 48;
+    bigint.read_decimal(s, i + 1, end, x * 10 + v, i64.or(wrong, i64.or(v, 9 - v)))
+  } else if wrong < 0 {
+    -1
+  } else {
+    x
+  }
+}
+
 type bigint.Read(n: i64) : Own { read(d: I32s(n), good: Bool) }
 
 // Digit `i` and those above it from the text before `end`, which begins at `start`.
@@ -597,7 +1002,12 @@ fn bigint.read_from(
   where 0 <= i decreases n - i {
   if i < n {
     let from = end - width;
-    let x = bigint.read_digits(s, if from < start { start } else { from }, end, base, 0);
+    let first = if from < start { start } else { from };
+    let x = if base == 10 && 0 <= first && end <= Str.len(s) {
+      bigint.read_decimal(s, first, end, 0, 0)
+    } else {
+      bigint.read_digits(s, first, end, base, 0)
+    };
     if 0 <= x && x < 268435456 {
       bigint.read_from(s, start, from, base, width, n, I32s.set(d, i, x), i + 1)
     } else {
@@ -800,7 +1210,7 @@ fn bigint.parse_hex(ref s: Str) -> option.Owned(bigint.Int) {
 // `r ^ (2 ^ (number of bits of n below bit)) * a ^ (those bits)`.
 fn bigint.pow_from(ref a: bigint.Nat, n: i64, bit: i64, r: bigint.Nat) -> bigint.Nat decreases bit {
   if 0 < bit {
-    let s = bigint.mul_nat(false, r, r);
+    let s = bigint.square_nat(false, r);
     let _ = bigint.free_nat(r);
     if i64.and(i64.shr_u(n, bit - 1), 1) == 1 {
       let t = bigint.mul_nat(false, s, a);
@@ -833,17 +1243,40 @@ fn bigint.unit(d: i64) -> i64 {
 
 type bigint.Reduced(n: i64, k: i64) : Own { reduced(r: Array(i64, n), u: I32s(k)) }
 
+// Adds the multiple of `m` that makes digit `i` of `r` 0, or that of its first four digits for `four`, and carries that digit on.
+fn bigint.reduce_digit(
+  ghost n: i64, r: Array(i64, n), ref m: bigint.Nat, four: Bool, unit: i64, k: i64, u: I32s(k),
+  i: i64
+) -> bigint.Reduced(n, k)
+  where 0 <= i && i < k && k == m.len && n == 2 * k + 1 {
+  let x = i64.and(i64.and(r[i], 268435455) * unit, 268435455);
+  let u = I32s.set(u, i, x);
+  let r = if four && 4 <= k {
+    bigint.four(r, i, m.n, m.d, 0, x)
+  } else {
+    bigint.row(r, i, m.n, m.d, 0, k, k, u, i, 0)
+  };
+  let up = i64.shr_s(r[i], 28);
+  bigint.Reduced.reduced(bigint.plus_at(r, i + 1, up), u)
+}
+
+// Four at a time: the first four digits of `m` say what the multiples are, and then the others follow in one loop.
 fn bigint.reduce_from(
   ghost n: i64, r: Array(i64, n), ref m: bigint.Nat, unit: i64, k: i64, u: I32s(k), i: i64
 ) -> bigint.Reduced(n, k)
   where 0 <= i && k == m.len && n == 2 * k + 1 decreases k - i {
-  if i < k {
-    let u = I32s.set(u, i, i64.and(i64.and(r[i], 268435455) * unit, 268435455));
-    let r = bigint.row(r, i, m.n, m.d, 0, k, k, u, i, 0);
-    let up = r[i + 1] + i64.shr_s(r[i], 28);
-    let r = Array.set(r, i + 1, up);
+  if i <= k - 4 && 8 <= k {
+    let reduced(r, u) = bigint.reduce_digit(r, m, true, unit, k, u, i);
+    let reduced(r, u) = bigint.reduce_digit(r, m, true, unit, k, u, i + 1);
+    let reduced(r, u) = bigint.reduce_digit(r, m, true, unit, k, u, i + 2);
+    let reduced(r, u) = bigint.reduce_digit(r, m, true, unit, k, u, i + 3);
+    let r = bigint.four_rows(r, i + 4, m.n, m.d, 4, k - 4, k, u, i);
     // 32 rows can be added up before a sum does not fit.
-    let r = if i64.and(i, 31) == 31 { bigint.sweep(false, n, r, i + 1, i + k) } else { r };
+    let r = if i64.and(i, 31) == 28 { bigint.sweep(false, n, r, i + 4, i + 3 + k, 0) } else { r };
+    bigint.reduce_from(r, m, unit, k, u, i + 4)
+  } else if i < k {
+    let reduced(r, u) = bigint.reduce_digit(r, m, false, unit, k, u, i);
+    let r = if i64.and(i, 31) == 31 { bigint.sweep(false, n, r, i + 1, i + k, 0) } else { r };
     bigint.reduce_from(r, m, unit, k, u, i + 1)
   } else {
     bigint.Reduced.reduced(r, u)
@@ -862,30 +1295,70 @@ fn bigint.upper(
   }
 }
 
-// `t` divided by 2^(28 k) modulo `m`, for an odd `m` of `k` digits and `t` less than `m` times that (Montgomery).
-fn bigint.reduced(ref t: bigint.Nat, ref m: bigint.Nat, unit: i64) -> bigint.Nat {
-  let k = m.len;
-  let n = 2 * k + 1;
-  let r = bigint.plus(Array.new(n, 0), 0, t.n, t.d, 0, bigint.least(t.len, n), 0);
-  let reduced(r, u) = bigint.reduce_from(r, m, unit, k, I32s.new(k, 0), 0);
-  let _ = I32s.drop(u);
-  let x = bigint.nat(bigint.upper(r, k, k + 1, I32s.new(k + 1, 0), 0, 0));
-  let _ = Array.drop(r);
-  if bigint.compare_nat(x, m) < 0 {
-    x
+// The product of `a` and `b`, or the square of `a`, in `2 k + 1` digits, for numbers of at most `k`: what a longer one has
+// above them is left out.
+fn bigint.spread(
+  square: Bool, ref a: bigint.Nat, ref b: bigint.Nat, k: i64
+) -> Array(i64, 2 * k + 1)
+  where 0 < k && k <= 1099511627776 {
+  let r = Array.new(2 * k + 1, 0);
+  let al = bigint.least(a.len, k);
+  let bl = bigint.least(b.len, k);
+  if al <= 0 {
+    r
+  } else if square && k <= 300 {
+    let r = bigint.pairs(false, 2 * k + 1, r, a.n, a.d, 0, al, 0);
+    bigint.twice(false, 2 * k + 1, r, a.n, a.d, 0, al, 0, 0)
+  } else if k <= 200 {
+    // The rows are carried once, so that those of the reduction fit in.
+    bigint.sweep(
+      false, 2 * k + 1, bigint.rows(false, 2 * k + 1, r, a.n, a.d, 0, al, b.n, b.d, 0, bl, 0), 0,
+      2 * k, 0
+    )
   } else {
-    let y = bigint.sub_nat(x, m);
-    let _ = bigint.free_nat(x);
-    y
+    let t = if square { bigint.square_nat(false, a) } else { bigint.mul_nat(false, a, b) };
+    let r = bigint.plus(r, 0, t.n, t.d, 0, bigint.least(t.len, 2 * k + 1), 0);
+    let _ = bigint.free_nat(t);
+    r
+  }
+}
+
+// `a * b`, or `a * a` for `square`, divided by 2^(28 k) modulo `m`, for an odd `m` of `k` digits and `a` and `b` less than that
+// (Montgomery).
+fn bigint.reduced(
+  square: Bool, ref a: bigint.Nat, ref b: bigint.Nat, ref m: bigint.Nat, unit: i64
+) -> bigint.Nat {
+  let k = m.len;
+  if k <= 0 {
+    bigint.zero()
+  } else {
+    let n = 2 * k + 1;
+    let reduced(r, u) = bigint.reduce_from(
+      bigint.spread(square, a, b, k), m, unit, k, I32s.new(k, 0), 0
+    );
+    let _ = I32s.drop(u);
+    let x = bigint.nat(bigint.upper(r, k, k + 1, I32s.new(k + 1, 0), 0, 0));
+    let _ = Array.drop(r);
+    if bigint.compare_nat(x, m) < 0 {
+      x
+    } else {
+      let y = bigint.sub_nat(x, m);
+      let _ = bigint.free_nat(x);
+      y
+    }
   }
 }
 
 // `a * b` modulo `m`, or divided by 2^(28 k) if `unit` is not 0.
 fn bigint.times(ref a: bigint.Nat, ref b: bigint.Nat, ref m: bigint.Nat, unit: i64) -> bigint.Nat {
-  let t = bigint.mul_nat(false, a, b);
-  let r = if unit == 0 { bigint.rest_nat(t, m) } else { bigint.reduced(t, m, unit) };
-  let _ = bigint.free_nat(t);
-  r
+  if unit == 0 {
+    let t = bigint.mul_nat(false, a, b);
+    let r = bigint.rest_nat(t, m);
+    let _ = bigint.free_nat(t);
+    r
+  } else {
+    bigint.reduced(false, a, b, m, unit)
+  }
 }
 
 // The powers of `a` from 2 to 15.
@@ -904,7 +1377,14 @@ fn bigint.table(
 fn bigint.squared(r: bigint.Nat, ref m: bigint.Nat, unit: i64, left: i64) -> bigint.Nat
   decreases left {
   if 0 < left {
-    let s = bigint.times(r, r, m, unit);
+    let s = if unit == 0 {
+      let t = bigint.square_nat(false, r);
+      let s = bigint.rest_nat(t, m);
+      let _ = bigint.free_nat(t);
+      s
+    } else {
+      bigint.reduced(true, r, r, m, unit)
+    };
     let _ = bigint.free_nat(r);
     bigint.squared(s, m, unit, left - 1)
   } else {

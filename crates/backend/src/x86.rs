@@ -86,7 +86,7 @@ use crate::resources::Resources;
 use crate::x86opt::{alu_imm, based, emit_complain, emit_fault_handler, emit_handle_faults, mov_r_imm, mov_r_rm, mov_rm_r, Rm};
 use crate::x86par::{self, Around, Records, Routine, Threads};
 use crate::x86rt::{self, Labels, Place};
-use crate::BackendError;
+use crate::{x86c, x86mac, BackendError, Library};
 use vow_ir::{Expr, Func, FuncId, ParCall, PrimOp, Program, Ty};
 
 /// The address space reserved for the linear memory when the kernel allows it.
@@ -111,6 +111,12 @@ pub(crate) struct Asm {
     labels: Vec<Option<usize>>,
     /// (position of a rel32 field, its target)
     fixups: Vec<(usize, Label)>,
+    /// Only in a program that uses a shared library.
+    pub(crate) foreign: Option<x86c::Foreign>,
+    /// Only in a program for macOS.
+    pub(crate) mac: Option<x86mac::Mac>,
+    /// In a library: each distance to its data, by its place in the code, and which byte of the data it is.
+    pub(crate) data_refs: Vec<(usize, u64)>,
 }
 
 const RAX: u8 = 0;
@@ -162,6 +168,11 @@ impl Asm {
         self.labels[l.0] = Some(self.code.len());
     }
 
+    /// Where a label is, once it is bound.
+    pub(crate) fn place(&self, l: Label) -> Option<u64> {
+        self.labels[l.0].map(|at| at as u64)
+    }
+
     fn rel32(&mut self, l: Label) {
         self.fixups.push((self.code.len(), l));
         self.bytes(&[0; 4]);
@@ -185,6 +196,12 @@ impl Asm {
     /// `lea reg, [rip + l]` for one of the first eight registers.
     pub(crate) fn address(&mut self, reg: u8, l: Label) {
         self.bytes(&[0x48, 0x8D, reg << 3 | 5]);
+        self.rel32(l);
+    }
+
+    /// The same for any of the sixteen.
+    pub(crate) fn address_of(&mut self, reg: u8, l: Label) {
+        self.bytes(&[0x48 | (reg >> 3) << 2, 0x8D, (reg & 7) << 3 | 5]);
         self.rel32(l);
     }
 
@@ -270,12 +287,30 @@ struct Runtime {
     threads: Option<Threads>,
 }
 
-pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, BackendError> {
+/// The executable, for macOS if `mac` says how, or the library.
+pub(crate) fn emit(
+    program: &Program,
+    validated: &Validated,
+    mac: Option<x86mac::Settings>,
+    library: Option<&Library>,
+) -> Result<Vec<u8>, BackendError> {
     let layout = &validated.layout;
     let uses = validated.uses;
     let mut asm = Asm::default();
-    let func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
-    let records = Records::new(program, layout);
+    let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
+    if program.calls_c() {
+        func_labels.extend(program.imports.iter().map(|_| asm.label()));
+    }
+    if program.calls_c() || mac.is_some() {
+        x86c::start(&mut asm, program, (true, mac.is_some()), library);
+    }
+    if let Some(settings) = mac {
+        x86mac::start(&mut asm, &uses, settings);
+    }
+    let mut records = Records::new(program, layout);
+    if mac.is_some() {
+        records.handler = crate::a64rt::HANDLER_STACK as i32;
+    }
     let threads = (uses.threads() || uses.sync).then(|| Threads::new(&mut asm));
     let abort_134 = asm.label();
     let rt = Runtime {
@@ -288,14 +323,24 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     };
     let threads = threads.as_ref();
     let around = Around { uses: &uses, io: &rt.io, place: Place::Registers, fault: rt.fault, handler: true, records: &records };
-    let (on_fault, end_of_handler, data) = (asm.label(), asm.label(), asm.label());
+    let (on_fault, end_of_handler) = (asm.label(), asm.label());
+    let mut data = Vec::new();
+    let moves = asm.foreign.is_none() && mac.is_none();
 
-    emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
-    x86rt::emit_ignore_sigpipe(&mut asm, &uses);
+    if library.is_some() {
+        x86c::setup(&mut asm, &uses, &rt.io, None);
+    } else {
+        emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
+        x86rt::emit_ignore_sigpipe(&mut asm, &uses);
+    }
     if uses.memory {
-        emit_memory_setup(&mut asm, abort_134, program.initial_memory());
+        if mac.is_some() {
+            x86mac::memory_setup(&mut asm, Place::Registers, abort_134, program.initial_memory());
+        } else {
+            emit_memory_setup(&mut asm, abort_134, program.initial_memory());
+        }
         // lea rdi, [r15 + at]
-        emit_data(&mut asm, program, data, |asm, at| {
+        data = emit_data(&mut asm, program, moves, |asm, at| {
             asm.bytes(&[0x49, 0x8D, 0xBF]);
             asm.bytes(&(at as i32).to_le_bytes());
         });
@@ -304,25 +349,33 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     if let Some(t) = threads {
         x86par::emit_start(&mut asm, t, &around);
     }
-    // _start: the stack is 16-byte aligned on entry. Reserve main's result slot plus 8
-    // bytes of padding, call main (P = 0, R = 1), and exit with its result.
-    asm.bytes(&[0x48, 0x83, 0xEC, 0x10]); // sub rsp, 16
-    asm.call(func_labels[program.main.0 as usize]);
-    asm.bytes(&[0x48, 0x8B, 0x3C, 0x24]); // mov rdi, [rsp]
-    x86rt::emit_quit(&mut asm, &uses, &rt.io);
+    if uses.foreign {
+        x86c::call_start(&mut asm, threads.is_some());
+    }
+    if library.is_some() {
+        x86c::end_of_setup(&mut asm);
+    } else {
+        // _start: the stack is 16-byte aligned on entry. Reserve main's result slot plus 8
+        // bytes of padding, call main (P = 0, R = 1), and exit with its result.
+        asm.bytes(&[0x48, 0x83, 0xEC, 0x10]); // sub rsp, 16
+        asm.call(func_labels[program.main.0 as usize]);
+        asm.bytes(&[0x48, 0x8B, 0x3C, 0x24]); // mov rdi, [rsp]
+        x86rt::emit_quit(&mut asm, &uses, &rt.io);
+    }
 
     x86rt::emit_runtime(&mut asm, &uses, &rt.io, Place::Registers, rt.fault, threads);
     if let Some(t) = threads {
         x86par::emit_runtime(&mut asm, t, &around);
     }
-    emit_fault_handler(&mut asm, on_fault, end_of_handler, &uses, &rt.io, threads);
+    if library.is_none() {
+        emit_fault_handler(&mut asm, on_fault, end_of_handler, &uses, &rt.io, threads);
+    }
     if uses.memory {
         asm.bind(abort_134);
         x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
         emit_complain(&mut asm, b"out of memory\n");
         asm.bytes(&[0xBF, 0x86, 0x00, 0x00, 0x00]); // mov edi, 134
-        asm.bytes(&[0xB8, 0xE7, 0x00, 0x00, 0x00]); // mov eax, 231 (exit_group)
-        asm.bytes(&[0x0F, 0x05]); // syscall
+        x86rt::emit_exit(&mut asm);
         asm.bind(rt.fault);
         x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
         asm.bytes(&[0x0F, 0x0B]); // ud2
@@ -350,10 +403,23 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
         emit_run(&mut asm, t.run, program, layout, &records, &func_labels)?;
     }
 
-    emit_data_bytes(&mut asm, program, data);
+    if program.calls_c() {
+        let all: Vec<usize> = (0..program.imports.len()).collect();
+        x86c::code(&mut asm, program, &all, &func_labels, program.funcs.len(), rt.io.quit);
+    }
+    if mac.is_some() {
+        x86mac::routines(&mut asm, &uses, &records, threads.map(|t| (t, &around)));
+    }
+    let segment = x86rt::segment(&uses, uses.secret != 0 || threads.is_some());
+    emit_data_bytes(&mut asm, program, &data, moves.then(|| code_address(segment.is_some())));
+    if let Some(library) = library {
+        return x86c::finish_library(asm, library);
+    }
+    if asm.foreign.is_some() {
+        return x86c::finish(asm, segment, uses.memory);
+    }
     let code = asm.finish()?;
-    // The addresses do not depend on whether there is a segment: jumps are relative.
-    Ok(elf_with_bss(&code, x86rt::segment(&uses, uses.secret != 0 || threads.is_some())))
+    Ok(elf_with_bss(&code, segment))
 }
 
 /// `mmap(0, rbx, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)` into
@@ -418,26 +484,100 @@ fn emit_memory_setup(asm: &mut Asm, abort_134: Label, initial: i64) {
     asm.bytes(&[0x4D, 0x8D, 0x6E, 0xF9]); // lea r13, [r14 - 7]
 }
 
-/// Copies the program's data, which [`emit_data_bytes`] puts at `data`, into the memory;
-/// `to(asm, at)` sets `rdi` to the place of the address `at`. Clobbers `rcx`, `rsi` and `rdi`.
-pub(crate) fn emit_data(asm: &mut Asm, program: &Program, data: Label, to: impl Fn(&mut Asm, i64)) {
-    if program.data.is_empty() {
-        return;
-    }
-    asm.address(6, data); // rsi
-    for (at, bytes) in &program.data {
-        to(asm, *at);
-        asm.bytes(&[0xB9]); // mov ecx, length
-        asm.bytes(&(bytes.len() as u32).to_le_bytes());
-        asm.bytes(&[0xF3, 0xA4]); // rep movsb
-    }
+/// The size of a page of memory and of the file.
+const PAGE: i64 = 4096;
+
+/// From how many bytes on whole pages of data are moved into the memory instead of copied: two
+/// system calls take as long as a copy of about this many.
+const MOVED: i64 = 32 << 10;
+
+/// The whole pages in a piece of data at the address `at`, as offsets in it, if they are moved.
+fn pages(at: i64, len: usize) -> Option<(usize, usize)> {
+    let end = at + len as i64;
+    let (from, to) = ((at + PAGE - 1) / PAGE * PAGE, end - end % PAGE);
+    (to - from >= MOVED).then_some(((from - at) as usize, (to - at) as usize))
 }
 
-/// The program's data, one piece after another, after all code.
-pub(crate) fn emit_data_bytes(asm: &mut Asm, program: &Program, data: Label) {
-    if !program.data.is_empty() {
-        asm.bind(data);
-        program.data.iter().for_each(|(_, bytes)| asm.bytes(bytes));
+/// Puts the program's data into the memory; [`emit_data_bytes`] puts it at the labels in the
+/// result, one for each piece. The whole pages of a long piece are not copied: they are mapped from
+/// the file already, and that mapping moves to its place in the memory. A program may write to it like to all of its
+/// memory: the mapping is private, so the kernel copies a page when that happens, and a constant is never written.
+/// `to(asm, at)` sets `rdi` to the place of the address `at`. Clobbers `rax`, `rcx`, `rdx`, `rsi`,
+/// `rdi`, `r8`, `r10` and `r11`.
+///
+/// Only if `moves`: what else is in the file has to be there for the program alone. A library would have a hole then, where the
+/// host can get other memory, and `dlclose` would take that away. macOS has no such call.
+pub(crate) fn emit_data(asm: &mut Asm, program: &Program, moves: bool, to: impl Fn(&mut Asm, i64)) -> Vec<Label> {
+    let copy = |asm: &mut Asm, bytes: usize| {
+        asm.bytes(&[0xB9]); // mov ecx, length
+        asm.bytes(&(bytes as u32).to_le_bytes());
+        asm.bytes(&[0xF3, 0xA4]); // rep movsb
+    };
+    let mut labels = Vec::new();
+    for (at, bytes) in &program.data {
+        let label = asm.label();
+        labels.push(label);
+        asm.address(6, label); // rsi
+        to(asm, *at);
+        let Some((from, end)) = pages(*at, bytes.len()).filter(|_| moves) else {
+            copy(asm, bytes.len());
+            continue;
+        };
+        copy(asm, from);
+        let len = ((end - from) as u32).to_le_bytes();
+        let (moved, done) = (asm.label(), asm.label());
+        // rsi and rdi are at the pages now: mremap(rsi, len, len, MREMAP_MAYMOVE | MREMAP_FIXED, rdi)
+        asm.bytes(&[0x49, 0x89, 0xF8]); // mov r8, rdi
+        asm.bytes(&[0x48, 0x89, 0xF7]); // mov rdi, rsi
+        asm.bytes(&[0xBE]); // mov esi, len
+        asm.bytes(&len);
+        asm.bytes(&[0x89, 0xF2]); // mov edx, esi
+        asm.bytes(&[0x41, 0xBA, 0x03, 0x00, 0x00, 0x00]); // mov r10d, 3
+        asm.bytes(&[0xB8, 0x19, 0x00, 0x00, 0x00]); // mov eax, 25 (mremap)
+        asm.bytes(&[0x0F, 0x05]); // syscall
+        asm.bytes(&[0x4C, 0x39, 0xC0]); // cmp rax, r8
+        asm.jcc(CC_E, moved);
+        // Refused, as a sandbox may: a copy does as well.
+        asm.bytes(&[0x48, 0x89, 0xFE]); // mov rsi, rdi
+        asm.bytes(&[0x4C, 0x89, 0xC7]); // mov rdi, r8
+        copy(asm, end - from);
+        asm.jmp(done);
+        asm.bind(moved);
+        // It is a part of the code's mapping. mprotect(r8, len, PROT_READ | PROT_WRITE)
+        asm.bytes(&[0x4C, 0x89, 0xC7]); // mov rdi, r8
+        asm.bytes(&[0xBE]); // mov esi, len
+        asm.bytes(&len);
+        asm.bytes(&[0xBA, 0x03, 0x00, 0x00, 0x00]); // mov edx, 3
+        asm.bytes(&[0xB8, 0x0A, 0x00, 0x00, 0x00]); // mov eax, 10 (mprotect)
+        asm.bytes(&[0x0F, 0x05]); // syscall
+        asm.bind(done);
+        let rest = asm.label();
+        labels.push(rest);
+        asm.address(6, rest); // rsi
+        to(asm, *at + end as i64);
+        copy(asm, bytes.len() - end);
+    }
+    labels
+}
+
+/// The program's data after all code: each piece at its label. If pages are moved, the code starts at the address `moved`,
+/// and those are pages here too.
+pub(crate) fn emit_data_bytes(asm: &mut Asm, program: &Program, labels: &[Label], moved: Option<u64>) {
+    let mut labels = labels.iter();
+    let mut bind = |asm: &mut Asm| labels.next().into_iter().for_each(|l| asm.bind(*l));
+    for (at, bytes) in &program.data {
+        let (Some((_, end)), Some(origin)) = (pages(*at, bytes.len()), moved) else {
+            bind(asm);
+            asm.bytes(bytes);
+            continue;
+        };
+        let here = (origin + asm.code.len() as u64) as i64;
+        let gap = (*at - here).rem_euclid(PAGE) as usize;
+        asm.bytes(&vec![0; gap]);
+        bind(asm);
+        asm.bytes(&bytes[..end]);
+        bind(asm);
+        asm.bytes(&bytes[end..]);
     }
 }
 
@@ -551,7 +691,7 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
     asm.bytes(&[0x4B, 0x8D, 0x3C, 0x27]); // lea rdi, [r15 + r12]
     asm.bytes(&[0xBA, 0x03, 0x00, 0x00, 0x00]); // mov edx, 3 (PROT_READ | PROT_WRITE)
     asm.bytes(&[0xB8, 0x0A, 0x00, 0x00, 0x00]); // mov eax, 10 (mprotect)
-    asm.bytes(&[0x0F, 0x05]); // syscall  (preserves r8, r9)
+    x86mac::kernel(asm, 10); // (preserves r8, r9)
     asm.bytes(&[0x48, 0x85, 0xC0]); // test rax, rax
     asm.jcc(CC_NE, abort_134);
     asm.bytes(&[0x4D, 0x89, 0xCC]); // mov r12, r9
@@ -691,6 +831,7 @@ impl<'a> FuncGen<'a> {
         let frame_bytes = disp(i64::try_from(frame).unwrap_or(i64::MAX), 0)?;
         self.asm.bytes(&[0x55]); // push rbp
         self.asm.bytes(&[0x48, 0x89, 0xE5]); // mov rbp, rsp
+        x86c::touch(self.asm, frame_bytes);
         self.asm.bytes(&[0x48, 0x81, 0xEC]); // sub rsp, imm32
         self.asm.bytes(&frame_bytes.to_le_bytes());
         self.asm.bind(self.entry);
@@ -777,7 +918,15 @@ impl<'a> FuncGen<'a> {
             Expr::Unit => {}
             Expr::F64(bits) => self.constant(*bits as i64, d)?,
             Expr::Call { func, args } => self.call(*func, args, d, tail)?,
-            Expr::CallImport { .. } => return Err(BackendError::new("internal error: a host import reached the x86 emitter")),
+            Expr::CallImport { import, args } => {
+                let k = import.0 as usize;
+                let import = &self.program.imports[k];
+                if import.c.is_none() {
+                    return Err(BackendError::new("internal error: a host import reached the x86 emitter"));
+                }
+                let to = self.func_labels[self.program.funcs.len() + k];
+                self.call_label(to, &import.params, import.ret, args, d)?;
+            }
             Expr::Spawn { func, args } => {
                 let callee = &self.program.funcs[func.0 as usize];
                 let mut next = d;
@@ -976,15 +1125,30 @@ impl<'a> FuncGen<'a> {
             self.asm.jmp(self.entry);
             return Ok(());
         }
+        self.call_with(self.func_labels[func.0 as usize], params, callee.ret, d)
+    }
+
+    /// Calls the code at `to`, which is not a function of the program.
+    fn call_label(&mut self, to: Label, types: &[Ty], ret: Ty, args: &'a [Expr], d: u32) -> Result<(), BackendError> {
+        let mut next = d;
+        for (arg, ty) in args.iter().zip(types) {
+            self.expr(arg, next, false)?;
+            next += self.layout.slots(*ty);
+        }
+        self.call_with(to, next - d, ret, d)
+    }
+
+    /// Calls the code at `to` with the `params` temporaries from `d` on, where the result goes, too.
+    fn call_with(&mut self, to: Label, params: u32, ret: Ty, d: u32) -> Result<(), BackendError> {
         for i in 0..params {
             let (to, from) = (self.out(i)?, self.temp(d + i)?);
             self.asm.copy(to, from);
         }
-        let results = self.layout.slots(callee.ret);
+        let results = self.layout.slots(ret);
         if results > 0 {
             self.out(params + results - 1)?;
         }
-        self.asm.call(self.func_labels[func.0 as usize]);
+        self.asm.call(to);
         for j in 0..results {
             let (to, from) = (self.temp(d + j)?, self.out(params + j)?);
             self.asm.copy(to, from);
@@ -1023,7 +1187,8 @@ impl<'a> FuncGen<'a> {
                 return Ok(());
             }
             PrimOp::Own => {
-                x86par::load_block(self.asm, RAX, x86par::OWN);
+                let mac = x86mac::is_mac(self.asm);
+                x86par::load_block(self.asm, mac, RAX, x86par::OWN);
                 self.asm.store(a, RAX);
                 return Ok(());
             }
@@ -1451,7 +1616,7 @@ impl<'a> FuncGen<'a> {
 const REP_WORDS: i32 = 128;
 
 /// Virtual address of the file's first byte.
-const BASE: u64 = 0x40_0000;
+pub(crate) const BASE: u64 = 0x40_0000;
 const EHDR_SIZE: u64 = 64;
 const PHDR_SIZE: u64 = 56;
 const PHDRS: u64 = 2;

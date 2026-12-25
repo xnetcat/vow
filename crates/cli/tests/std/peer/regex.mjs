@@ -22,7 +22,9 @@ for (let done = 0; done < 6_000; ) {
   }
   // \B, and what stands for \A and \z, also match in the middle of a character of two units in Node.
   if (/\\[ABz]/.test(p.text)) s = s.replaceAll("😀", "€");
-  const flag = pick(["", "", ...Object.keys(flags)]), text = flag + p.text;
+  // With this in front, which matches nothing, there is too much for the states to be made in advance.
+  const much = done % 12 === 5 ? "(?:[ACEGIKMOQSUWYacegikmoqsuwy02468]{300}){0}" : "";
+  const flag = pick(["", "", ...Object.keys(flags)]), text = flag + much + p.text;
   const at = [0];
   for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); at.push(at[i] + (c < 0x80 ? 1 : c < 0x800 ? 2 : c >= 0xd800 && c < 0xe000 ? 2 : 3)); }
   let last = -1;

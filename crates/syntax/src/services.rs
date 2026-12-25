@@ -74,7 +74,7 @@ fn named(name: impl Into<String>, span: Span) -> Expr {
 }
 
 fn call(callee: Expr, args: Vec<Expr>, span: Span) -> Expr {
-    at(ExprKind::Call { callee: Box::new(callee), groups: vec![ArgGroup { args, span }] }, span)
+    at(ExprKind::Call { callee: Box::new(callee), groups: vec![ArgGroup::new(args, span)] }, span)
 }
 
 /// The global `name`, whichever file declared it and whatever hides it here.
@@ -191,8 +191,9 @@ impl Pass for Recorder<'_> {
             let dotted = path.contains('.');
             let global = self.globals.visible_kind(path, self.vis).is_some();
             let special = matches!(path.as_str(), SPECIAL_EQ | SPECIAL_REFL | SPECIAL_EQ_ELIM);
-            // As in `Resolver::classify`: a variable hides a global only without a dot.
-            let variable = self.names.iter().rev().find(|(n, _)| n == first).filter(|_| !dotted || !(global || special));
+            // As in `Resolver::classify`: with a dot a variable hides only constants.
+            let wins = special || self.globals.beats_variable(path, self.vis);
+            let variable = self.names.iter().rev().find(|(n, _)| n == first).filter(|_| !dotted || !wins);
             let new = match variable {
                 Some((_, now)) => format!("{now}{}", &path[first.len()..]),
                 None => match self.service.iter().position(|p| p.name.name == *path) {
@@ -325,7 +326,7 @@ pub(crate) fn declare(
     all.extend(parameters(&name.name, &service, &args, name.span, None).into_iter().zip(ops).map(|(p, op)| Param { span: op.span, ..p }));
     let of_proc = |name: Ident, params: Vec<Param>, ret: Expr, body: Expr, span: Span| {
         let body = at(ExprKind::Block(Block { stmts: Vec::new(), tail: Box::new(body) }), span);
-        Decl::Fn { kind: FnKind::Proc, name, params, ret, decreases: None, body, export: false, needs: Vec::new(), span }
+        Decl::Fn { kind: FnKind::Proc, name, params, ret, decreases: None, body, export: false, needs: Vec::new(), constant: false, span }
     };
     let mut out = vec![of_proc(name.clone(), all, named(absolute(UNIT), name.span), named(absolute(UNIT_UNIT), name.span), span)];
     for op in ops {
@@ -455,7 +456,7 @@ pub(crate) fn expand(d: &mut Decl, env: &Env, diags: &mut Vec<Diag>) -> Vec<(Str
             Vec::new()
         }
         // `declare` takes these.
-        Decl::Service { .. } => Vec::new(),
+        Decl::Service { .. } | Decl::Foreign { .. } => Vec::new(),
     }
 }
 
@@ -942,7 +943,7 @@ impl Expander<'_> {
             };
             let own: Vec<Ident> = op.params.iter().map(|p| p.name.clone()).collect();
             let passed = own.iter().map(|p| named(p.name.clone(), span));
-            let mut group = ArgGroup { args: of_module.iter().cloned().chain(passed).collect(), span };
+            let mut group = ArgGroup::new(of_module.iter().cloned().chain(passed).collect(), span);
             let body = match found.then(|| self.call(&path, span, &mut group)).flatten() {
                 None => at(ExprKind::Hole, span),
                 Some(instead) => at(ExprKind::Call { callee: Box::new(instead.unwrap_or(named(path, span))), groups: vec![group] }, span),

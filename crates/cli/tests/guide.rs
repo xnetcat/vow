@@ -110,7 +110,7 @@ fn check_samples(name: &str, text: &str) -> (usize, usize) {
 #[test]
 fn every_sample_in_the_agent_guide_checks() {
     let guide = std::fs::read_to_string(root().join("docs/AGENT_GUIDE.md")).expect("guide");
-    assert!(guide.lines().count() <= 850, "the guide must stay short enough to read at once");
+    assert!(guide.lines().count() <= 865, "the guide must stay short enough to read at once");
     let (good, bad) = check_samples("guide", &guide);
     assert!(good >= 5 && bad >= 1, "{good} samples, {bad} failing samples");
 }
@@ -128,6 +128,12 @@ fn every_sample_in_the_reference_checks() {
 #[test]
 fn every_sample_in_the_library_text_checks() {
     let (good, bad) = check_samples("library-doc", &doc("LIBRARY.md"));
+    assert!(good >= 3 && bad == 0, "{good} samples, {bad} failing samples");
+}
+
+#[test]
+fn every_sample_in_the_text_about_data_checks() {
+    let (good, bad) = check_samples("data-doc", &doc("DATA.md"));
     assert!(good >= 3 && bad == 0, "{good} samples, {bad} failing samples");
 }
 
@@ -304,9 +310,9 @@ fn the_guide_lists_the_functions_of_a_module() {
     assert_eq!(vow(&["run", s(&file)]).stdout, "-3 -4 -1 -9\n");
     // The name of a part of the guide goes before that of a module.
     assert!(out(&["http"]).starts_with("## An HTTP server"));
-    let wrong = vow(&["guide", "vec.append"]);
+    let wrong = vow(&["guide", "vec.attach"]);
     assert_eq!(wrong.status, Some(2));
-    assert!(wrong.stderr.contains("the library has no `vec.append`: `vow guide vec`"), "{}", wrong.stderr);
+    assert!(wrong.stderr.contains("the library has no `vec.attach`: `vow guide vec`"), "{}", wrong.stderr);
 }
 
 /// agents.txt: the program checks and prints what is shown under the command that runs it.

@@ -28,7 +28,8 @@ fn vsort_prints_what_sort_prints() {
     let expected = (lines(&expected), String::new(), Some(0));
     assert!(say(&mut Command::new(&exe), &["-s", "-n", "-k1,1"], text.as_bytes(), &files) == expected, "in the memory");
     assert!(parts(&["-s", "-n", "-k1,1"], text.as_bytes()) == expected, "in parts");
-    let first: String = (0..1000).map(|key| text.lines().find(|l| l.starts_with(&format!("{key} "))).expect("a line").to_string() + "\n").collect();
+    let first: String =
+        (0..1000).map(|key| text.lines().find(|l| l.starts_with(&format!("{key} "))).expect("a line").to_string() + "\n").collect();
     assert!(parts(&["-u", "-n", "-k1,1"], text.as_bytes()).0 == first, "the first ones, in parts");
 
     // Nothing is left where the parts were.

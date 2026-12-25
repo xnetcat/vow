@@ -1,0 +1,25 @@
+// Loop variables with the name of a constant that the header reads.
+import "std/vec.vow";
+type P { p(x: i64, y: i64) }
+type S { server(port: i64) }
+const LIM: i64 = 5;
+const O: P = P.p(1, 4);
+const T: vec.Table(i64, _) = [7, 8, 9];
+const server.port: i64 = 4;
+const server.t: vec.Table(i64, _) = [1, 2];
+proc a() -> i64 { for LIM in 0..LIM with n: i64 = LIM { n + LIM } }
+proc b() -> i64 { for O in O.x..=O.y with n: i64 = 0 { n + O } }
+proc c() -> i64 { for server in 0..server.port with n: i64 = 0 { n + server } }
+proc d() -> i64 { for x in T with T: i64 = 0 { T + x } }
+proc e() -> i64 { for x in server.t with server: i64 = 0 { server + x } }
+proc f(server: S) -> i64 { for i in 0..server.port with server: i64 = 0 { server + 1 } }
+proc g(v: i64) -> i64 { for v in 0..v with LIM: i64 = LIM { LIM + v } }
+proc h() -> i64 {
+  for LIM in LIM..=6 with n: i64 = 0 {
+    let k = for LIM in 0..LIM with n: i64 = 0 { n + 1 };
+    n + k
+  }
+}
+proc main() {
+  print_line($"{a()} {b()} {c()} {d()} {e()} {f(S.server(2))} {g(3)} {h()}");
+}

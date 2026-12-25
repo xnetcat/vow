@@ -86,7 +86,7 @@ impl View {
     }
 
     /// The declaration of the global `name` for a use in the file `from`. `f.unfold` is declared
-    /// with `f`.
+    /// with `f`, and `p.Result` with the function `p` of C.
     pub fn global(&self, from: usize, name: &str) -> Option<Target> {
         let find = |name: &str| {
             let mut unsure = None;
@@ -100,9 +100,53 @@ impl View {
             }
             unsure
         };
-        find(name).or_else(|| {
-            let f = find(name.strip_suffix(vow_core::builtins::UNFOLD_SUFFIX)?)?;
-            matches!(self.site(f)?.kind, SiteKind::Fn | SiteKind::Derived { .. }).then_some(f)
+        find(name)
+            .or_else(|| {
+                let f = find(name.strip_suffix(vow_core::builtins::UNFOLD_SUFFIX)?)?;
+                matches!(self.site(f)?.kind, SiteKind::Fn | SiteKind::Derived { .. }).then_some(f)
+            })
+            .or_else(|| {
+                let ty = name.strip_suffix(vow_syntax::GOT).and_then(|n| n.strip_suffix('.')).unwrap_or(name);
+                self.of_c(find(ty.strip_suffix(vow_syntax::RESULT)?.strip_suffix('.')?)?)
+            })
+    }
+
+    /// `target` if it is a function of C.
+    fn of_c(&self, target: Target) -> Option<Target> {
+        let Target::Site(f, s) = target else { return None };
+        let names = &self.files[f].names;
+        (names.sites[s].kind == SiteKind::Proc && names.is_c(names.sites[s].item)).then_some(target)
+    }
+
+    /// The function of C that gives what `part` of `u` in file `from` names and no text declares: the constructor `got`
+    /// of its results, and their field `result`.
+    pub fn results_of(&self, from: usize, u: &Use, part: usize, types: &Types) -> Option<Target> {
+        let last = u.parts.len() - 1;
+        let name = &self.files[from].names.text[u.parts[part].clone()];
+        let of = match u.kind {
+            UseKind::Constructor if name == vow_syntax::GOT => types.of_arm(&u.at(), name),
+            _ if name != vow_syntax::RETURNED => return None,
+            UseKind::Path { .. } if part > 0 => types.of_field(&u.at(), last - part),
+            UseKind::Field => types.of_field_after(&u.at()),
+            UseKind::Changed { whole, .. } => types.of_changed(whole),
+            _ => return None,
+        };
+        of.iter().find_map(|t| self.of_c(self.global(from, t.strip_suffix(vow_syntax::RESULT)?.strip_suffix('.')?)?))
+    }
+
+    /// Whether only the types tell what `found` in file `from` refers to: it can mean several things, or it is a field
+    /// `result`, which the results of C have without a declaration.
+    pub fn is_open(&self, from: usize, found: &Reference) -> bool {
+        let field = || found.targets.iter().any(|t| self.binder(*t).is_some_and(|b| b.role.is_field()));
+        found.targets.len() > 1 || self.files[from].names.text[found.at.clone()] == *vow_syntax::RETURNED && field()
+    }
+
+    /// The function of C whose results are the type `data`: its file and its site.
+    pub fn giver(&self, data: &str) -> Option<(usize, usize)> {
+        let name = data.strip_suffix(vow_syntax::RESULT)?.strip_suffix('.')?;
+        (0..self.files.len()).find_map(|f| match self.of_c(Target::Site(f, self.files[f].names.declared_index(name)?))? {
+            Target::Site(f, s) => Some((f, s)),
+            Target::Binder(..) => None,
         })
     }
 
@@ -119,6 +163,15 @@ impl View {
         let mut out = Vec::new();
         for f in self.visible(from) {
             let names = &self.files[f].names;
+            // The results of a function of C, whose type no text declares.
+            for (b, of) in names.binders.iter().enumerate().filter(|(_, b)| kind != &UseKind::Constructor && b.name == name) {
+                let Role::Result(item) = of.role else { continue };
+                let Some((proc, _)) = &names.items[item].name else { continue };
+                let meant = |t: &Name| t.strip_suffix(vow_syntax::RESULT).and_then(|t| t.strip_suffix('.')) == Some(proc);
+                if types.is_empty() || types.iter().any(meant) {
+                    out.push(Target::Binder(f, b));
+                }
+            }
             for (i, s) in names.sites.iter().enumerate().filter(|(_, s)| s.kind == SiteKind::Constructor) {
                 let Some((ty, ctor)) = s.name.rsplit_once('.') else { continue };
                 if !types.is_empty() && types.iter().all(|t| **t != *ty) {
@@ -140,6 +193,27 @@ impl View {
         out
     }
 
+    /// The constant that `path` in file `from` starts with, before the names of fields, and how many
+    /// parts its name has.
+    pub fn constant(&self, from: usize, path: &str) -> Option<(usize, Target)> {
+        path.rmatch_indices('.').find_map(|(end, _)| {
+            let target = self.global(from, &path[..end])?;
+            let is = self.site(target).is_some_and(|s| s.kind == SiteKind::Const && s.name == path[..end]);
+            is.then(|| (path[..end].matches('.').count() + 1, target))
+        })
+    }
+
+    /// The global that the whole of `path` in file `from` is. `variable` says whether its first part is one, which hides
+    /// a name without a dot, and a constant: `x.f` is the field then, and so it is behind a shorter constant.
+    pub fn whole(&self, from: usize, path: &str, variable: bool) -> Option<Target> {
+        if variable && !path.contains('.') {
+            return None;
+        }
+        let target = self.global(from, path)?;
+        let constant = self.site(target).is_some_and(|s| s.kind == SiteKind::Const && s.name == path);
+        (!constant || !(variable || self.constant(from, path).is_some())).then_some(target)
+    }
+
     /// What the use `u` in file `from` refers to, part by part. `types` are those of the
     /// declaration around it, if that checked.
     pub fn refers(&self, from: usize, u: &Use, types: Option<&Types>) -> Vec<Reference> {
@@ -154,10 +228,10 @@ impl View {
         let mut out = Vec::new();
         match &u.kind {
             UseKind::Path { variable } => {
-                let whole = (last > 0 || variable.is_none()).then(|| self.global(from, &u.path)).flatten();
+                let whole = self.whole(from, &u.path, variable.is_some());
                 if let Some(g) = whole {
                     let site = self.site(g);
-                    let own = last + 1 - usize::from(site.is_some_and(|s| s.name != u.path));
+                    let own = site.map_or(last + 1, |s| s.name.split('.').count().min(last + 1));
                     if last > 0 && site.is_some_and(|s| s.kind.is_member()) {
                         owner(&mut out);
                         out.push(one(u.parts[last].clone(), g));
@@ -172,6 +246,12 @@ impl View {
                 } else if let Some(v) = variable {
                     out.push(one(u.parts[0].clone(), Target::Binder(from, *v)));
                     for part in 1..=last {
+                        let types = types.map(|t| t.of_field(&u.at(), last - part)).unwrap_or_default();
+                        out.push(Reference { at: u.parts[part].clone(), targets: self.members(from, text(part), &types, &UseKind::Field) });
+                    }
+                } else if let Some((n, constant)) = self.constant(from, &u.path) {
+                    out.push(one(u.parts[0].start..u.parts[n - 1].end, constant));
+                    for part in n..=last {
                         let types = types.map(|t| t.of_field(&u.at(), last - part)).unwrap_or_default();
                         out.push(Reference { at: u.parts[part].clone(), targets: self.members(from, text(part), &types, &UseKind::Field) });
                     }
@@ -192,6 +272,13 @@ impl View {
             UseKind::Changed { whole, .. } => {
                 let types = types.map(|t| t.of_changed(*whole)).unwrap_or_default();
                 out.push(Reference { at: u.at(), targets: self.members(from, &u.path, &types, &UseKind::Field) });
+            }
+            UseKind::Argument { of } => {
+                let parameter = self.global(from, of).and_then(|t| match t {
+                    Target::Site(f, s) => Some(Target::Binder(f, self.files[f].names.parameter(s, &u.path)?)),
+                    Target::Binder(..) => None,
+                });
+                out.extend(parameter.map(|t| one(u.at(), t)));
             }
             UseKind::Operation => out.extend(self.global(from, &u.path).map(|t| one(u.at(), t))),
             UseKind::Constructor => {
@@ -369,7 +456,9 @@ impl Renaming {
     pub fn same(&self, old: &Decl, new: &Decl, derived: bool) -> bool {
         let head = |d: &Decl| match d {
             Decl::Data(d) => format!("{:?} {:?}", d.sort, mults(&d.params)),
-            Decl::Fn(_) | Decl::Rec(_) => d.fns().map(|f| format!("{:?} {:?} {};", f.kind, mults(&f.params), f.export)).collect(),
+            Decl::Fn(_) | Decl::Rec(_) => {
+                d.fns().map(|f| format!("{:?} {:?} {} {};", f.kind, mults(&f.params), f.export, f.constant)).collect()
+            }
             Decl::Extern(e) => format!("{:?} {:?} {:?}", e.kind, mults(&e.params), e.link),
             Decl::TypeConst(t) => format!("{:?} {:?}", t.sort, mults(&t.params)),
             Decl::Axiom(_) => String::new(),

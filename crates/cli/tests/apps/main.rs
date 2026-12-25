@@ -15,6 +15,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 /// The directories in `apps/` with a program.
 fn tools() -> Vec<String> {
@@ -163,7 +164,9 @@ fn run(tool: &mut Command, args: &[String], input: &[u8], dir: &Path) -> Ran {
 
 fn build(tool: &str, exe: &Path, options: &[&str]) {
     let source = root().join(format!("apps/{tool}/main.vow"));
-    let out = vow(&[&["build", s(&source), "-o", s(exe)], options].concat());
+    // Without a cache `vjq` takes 20 seconds of a processor, and there may be few that are free.
+    let mut command = Command::new(vow_bin());
+    let out = run_cmd(command.args([&["build", s(&source), "-o", s(exe)], options].concat()), Duration::from_secs(600));
     assert_eq!(out.status, Some(0), "{}", out.stderr);
 }
 

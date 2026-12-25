@@ -38,6 +38,7 @@ place: ``vjq: error in the filter at byte 4: `foo/0` is not in vjq``.
 - A text has to be JSON as RFC 8259 has it. jq also takes `nan`, `01`, `.5`, `5.` and `+1`. What is wrong with a text is said in other words, with the line and the column.
 - Values can be 10,000 deep, in jq 256. Parentheses, brackets and functions of a filter can be 256 deep. A function that calls itself can do so some 1,000 times before its first call has ended, in jq some 100,000 times;
   beyond that an error says so. A call at the end of a function does not count. In a module (`--target wasm`) it is as deep as the stack of the engine goes.
+- `reduce` and `foreach` with several values at the start, as in `reduce .[] as $x (0, 10; . + $x)`, go through the input for each of them. jq 1.7 has lost it after the first: `Cannot iterate over null`.
 - Each file is read on its own; jq puts them together, so that `1` at the end of one and `2` in the next are `12`.
 - A number with more than 17 digits is rounded once when something is calculated with it; jq rounds two times and is sometimes one unit off.
 - What a filter changes is copied, except for the state of a `reduce` that adds to it or sets a member. So `fromstream` of a value with 200,000 members, or a `reduce` that deletes from an object as large

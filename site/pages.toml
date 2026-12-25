@@ -154,6 +154,14 @@ url = "parallel"
 about = "std/par.vow, std/shared.vow and servers with several threads."
 from = ["docs/THREADS.md#The library"]
 
+[[page]]
+group = "Guide"
+title = "C and libraries"
+url = "ffi"
+about = "Libraries of C, frameworks of macOS, and libraries in Vow for C, Rust, Python and Swift."
+when = "C is involved"
+from = ["docs/FFI.md"]
+
 # ---- Reference
 
 [[page]]
@@ -253,7 +261,7 @@ group = "Library"
 title = "The library"
 url = "library"
 about = "What the modules on these pages have in common, and their limits."
-from = ["docs/LIBRARY.md"]
+from = ["docs/LIBRARY.md", "docs/DATA.md"]
 
 [[page]]
 group = "Library"
@@ -315,8 +323,36 @@ from = ["docs/LIBRARY.md#Numbers", "docs/LIBRARY.md#std/sums.vow"]
 group = "Library"
 title = "Dates, clocks, random numbers"
 url = "dates"
-about = "std/calendar.vow, std/time.vow and std/random.vow."
-from = ["docs/LIBRARY.md#std/calendar.vow", "docs/IO.md#Time and random numbers"]
+about = "std/calendar.vow, time zones by name, patterns for dates, cron, std/time.vow and std/random.vow."
+from = ["docs/LIBRARY.md#std/calendar.vow", "docs/DATA.md#Dates", "docs/IO.md#Time and random numbers"]
+
+[[page]]
+group = "Library"
+title = "Unicode"
+url = "unicode"
+about = "Letters of all scripts, upper and lower case, normal forms, what a reader sees as one character, words and columns."
+from = ["docs/DATA.md#Languages"]
+
+[[page]]
+group = "Library"
+title = "YAML, XML, protobuf, tokens"
+url = "formats"
+about = "std/yaml.vow, std/msgpack.vow, std/cbor.vow and std/protobuf.vow, for types with derive (json); std/xml.vow, std/jwt.vow for signed tokens, std/jsonrpc.vow for calls, and std/grammar.vow for formats of your own."
+from = ["docs/DATA.md#Formats"]
+
+[[page]]
+group = "Library"
+title = "Fractions, matrices, statistics"
+url = "fractions-and-matrices"
+about = "Exact fractions, matrices with their sizes in their types, statistics and Fourier transforms."
+from = ["docs/DATA.md#Numbers"]
+
+[[page]]
+group = "Library"
+title = "Graphs, caches, prefixes, typos"
+url = "graphs"
+about = "Shortest ways and orders in graphs, a map with a limit, prefixes, Bloom filters and search that forgives typos."
+from = ["docs/DATA.md#Graphs, caches and search"]
 
 [[page]]
 group = "Library"
@@ -391,7 +427,7 @@ group = "Internals"
 title = "Tools written in Vow"
 url = "tools-in-vow"
 about = "Command line tools of the repository, what they can do, and their speed next to ripgrep, jq and the others."
-from = ["apps/README.md", "apps/vfd/README.md", "apps/vgrep/README.md", "apps/vjq/README.md", "apps/vwc/README.md"]
+from = ["apps/README.md", "apps/vfd/README.md", "apps/vgrep/README.md", "apps/vjq/README.md", "apps/vsort/README.md", "apps/vwc/README.md"]
 
 [[page]]
 group = "Internals"
@@ -488,6 +524,11 @@ when = "work on several threads"
 name = "tests"
 heading = "Tests and packages"
 when = "you write tests, or a package with dependencies"
+
+[[topic]]
+name = "c"
+heading = "C"
+when = "the program calls C, or is a library for another language"
 
 [[topic]]
 name = "library"

@@ -5,10 +5,14 @@ links. The order within a part is not a schedule.
 
 ## Trust
 
-- **The second checker does not check ownership.** Memory safety rests on `crates/linear` and on
-  lowering alone, so a mistake there is not caught by a second implementation.
-- **The path from source to core terms is the kernel's alone.** Parsing, desugaring and elaboration are
-  done once, so an error there makes both checkers check something else than what was written.
+- **The path from the body of a function to core terms is the kernel's alone.** Statements are read by a second
+  parser and compared with what was checked (LANGUAGE.md 9.6). The parsing, desugaring and elaboration of bodies happen
+  once: a mistake there can make a program do something else than its text, within what its statements promise. The language
+  server and the playground do not compare statements.
+- **The value of a first argument that a call leaves out is not compared with the text**, which does not say it. Both checkers check that
+  the types fit it (LANGUAGE.md 9.6).
+- **A generic function that gives back a function which borrows is refused only when the program is built** (`E3003`). `vow check` looks at one
+  declaration at a time and accepts the call (LANGUAGE.md 7.2, rule 9).
 - **Lowering and the backends are tested, not proved.** They are tested against a reference interpreter
   with random programs; optimised code has no bounds checks, so a mistake can corrupt memory.
 - **The laws of arrays, strings and vectors are axioms.** Tests evaluate them in a model; proving them
@@ -23,6 +27,8 @@ links. The order within a part is not a schedule.
   first. It names a lemma that would do, but does not generalise one.
 - **`auto` is not told which lemma to use, or to leave one out.** It takes those that are named after the functions in the goal. A lemma of
   another name takes a `ghost let`.
+- **`f.unfold(1, 0)` may not have the type that one writes for it** where `f` calls itself and proves a condition: the proof in its type is not the
+  one of a call in the program, and the two are not taken as equal (`E2002`). `auto` proves the same equation.
 - **No equality or order for every type.** `derive` writes them for a type, and containers and sorting take them as arguments; no
   code can ask for "the" equality of a type parameter.
 
@@ -30,6 +36,8 @@ links. The order within a part is not a schedule.
 
 - **Stored pure functions.** `std/fun.vow` stores functions with effects. One that proofs may call would need a
   type for its environment in the logic, and has not been needed.
+- **Constants are numbers, texts, data and tables.** There is no list in a list and no `Array`. On ARM64, and below 32 KiB on every processor, a
+  table is copied when the program starts. The compiler takes about 22 KB of memory for each element of one.
 - **`fn`s that call each other.** Procs do so in a group, `rec { .. }`. For `fn`s it needs one measure for all of them; one
   function with a parameter that says which one is meant does the same today.
 - **Tail calls between procs** may grow the stack; only a proc's tail calls to itself are loops for certain.
@@ -39,8 +47,7 @@ links. The order within a part is not a schedule.
 
 ## The library
 
-- **No time zones by name**, no letters beyond ASCII in the classes `\w` and `(?i)` of `regex`, no exponents in the
-  text of `decimal`, no ranges such as `^1.2` in `semver`.
+- **`regex` knows no letters beyond ASCII** in the classes `\w` and `(?i)`. `std/unicode.vow` has what it needs for them.
 - **`gzip` packs and unpacks whole texts.** A stream that does not fit into memory needs a version that
   goes on from where it stopped, as `csv` does.
 - **`regex` reads forwards only.** Where every match ends at the end of the text (`\s+$`), Rust's crate begins there and takes a hundredth of
@@ -62,7 +69,11 @@ links. The order within a part is not a schedule.
 
 ## Targets
 
-- **No macOS on Intel, no Windows, no BSD.** They need WebAssembly and a host.
+- **No Windows, no BSD.** They need WebAssembly and a host. FreeBSD has its own numbers, structs and errors of system calls and no futex, so it needs a
+  translation as macOS has (`a64mac.rs`), and a machine for the tests: GitHub has none.
+- **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) have no threads, and there are none for Intel Macs.
+  An `export` has no structs, arrays or calls back. For more than one linear parameter there is no form either.
+- **32 GiB of memory at most on Intel Macs** ([`internals/macos-x86.md`](internals/macos-x86.md)).
 - **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without resumption, client certificates or
   Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
   of the processor.
@@ -86,6 +97,11 @@ links. The order within a part is not a schedule.
 - **`trees` gains less from four processors than C and Rust do** (on x86-64), and threads allocate blocks above 256 KB under one lock.
 - **Blocks under 1 KB that a program has freed stay with it** until it allocates more than it ever had; only then are they merged, and only
   free space of 1 MiB in one piece goes back to the system. WebAssembly gives nothing back.
+- **The heap asks for pages of 2 MB, and Linux searches for them while the program waits.** That is what the kernel does for `MADV_HUGEPAGE` with its
+  usual setting (`transparent_hugepage/defrag` is `madvise`). Where the memory is scattered it finds none: on a machine with 9 of 23 GB free, but in pieces
+  of 1 MB at most, `vsort` with 50 MB of words took 13.8 s and 10,300 M cycles in the kernel, and with huge pages switched off for the process 2.4 s and
+  1,300 M. `/proc/buddyinfo` shows such a machine by zeros in its last two columns, and `compact_fail` in `/proc/vmstat` grows while a program runs. The heap could stop asking
+  when it did not get them.
 - **`view` of `std/ui.vow` builds the whole page again.** A small change on a large page costs five to ten times what
   hand-written DOM code costs. `std/ui/draw.vow` skips parts that did not change; `std/html.vow` has no way to say so.
 - **The controls of `std/ui/` are only on pages.** There is no window of an operating system for them, no first picture from the server, and

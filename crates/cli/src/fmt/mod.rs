@@ -327,6 +327,8 @@ impl Formatter<'_> {
         use Tok::*;
         let (x, y) = (self.s.tok(a), self.s.tok(b));
         match (x, y) {
+            // The list of a `const`.
+            (Assign, LBracket) => true,
             (LParen | LBracket | Dot | Bang | DotDot | DotDotEq, _)
             | (_, RParen | LBracket | RBracket | Comma | Semi | Dot | DotDot | DotDotEq) => false,
             (_, Question) if self.s.passes_on(b) => false,
@@ -433,7 +435,8 @@ impl Formatter<'_> {
                     let binders = matches!(nodes.get(i + 1), Some(Node::Tok(t)) if *self.s.tok(*t) == Tok::FatArrow);
                     let lambda = prev.is_some_and(|p| matches!(self.s.tok(p), Tok::Fn));
                     let index = *self.s.tok(here) == Tok::LBracket;
-                    let doc = self.bracket(node, call && !binders && !lambda && !index);
+                    let list = index && !call;
+                    let doc = self.bracket(node, list || call && !binders && !lambda && !index);
                     out.push(if in_result && *self.s.tok(here) != Tok::LBrace { Doc::Last(Box::new(doc)) } else { doc });
                 }
             }
@@ -568,7 +571,8 @@ impl Formatter<'_> {
             if !self.placed.borrow()[*open].0 {
                 self.s.before(*open, false, &mut out);
             }
-            out.push(text("()"));
+            out.push(text(self.s.spelled(*open)));
+            out.push(text(self.s.spelled(*close)));
             self.close(*close, &mut out);
             return Doc::Concat(out);
         }
@@ -833,9 +837,14 @@ impl Formatter<'_> {
         if !matches!(tok(0), Some(Tok::If | Tok::Match | Tok::Loop)) && !self.is_for(nodes) {
             return None;
         }
-        // The braces after the condition, the value or the type: not those of an operand.
+        // The braces after the condition, the value or the type: not those of an operand, a bound or a first value.
         let mut i = 1;
-        while !block(i) || i == 1 || tok(i - 1).is_some_and(|t| is_operator(t) || matches!(t, Tok::Bang | Tok::With)) {
+        let goes_on = |t: &Tok| {
+            is_operator(t)
+                || matches!(t, Tok::Bang | Tok::With | Tok::Assign | Tok::DotDot | Tok::DotDotEq)
+                || matches!(t, Tok::Ident(w) if w == "in")
+        };
+        while !block(i) || i == 1 || tok(i - 1).is_some_and(goes_on) {
             i += self.closed(nodes.get(i..)?).unwrap_or(1);
             if i >= nodes.len() {
                 return None;
@@ -926,6 +935,10 @@ impl Formatter<'_> {
             Some(Tok::Fn) => matches!(rest.get(1).and_then(kind), Some(Tok::Ident(_))),
             // `service` can be a name elsewhere, but not before another one.
             Some(Tok::Ident(w)) if &**w == "service" => matches!(rest.get(1).and_then(kind), Some(Tok::Ident(_))),
+            Some(Tok::Ident(w)) if &**w == "const" => {
+                let name = rest.iter().skip(1).map(kind).take_while(|t| matches!(t, Some(Tok::Ident(_) | Tok::Dot))).count();
+                name > 0 && rest.get(1 + name).and_then(kind) == Some(&Tok::Colon)
+            }
             _ => self.rec_group(rest).is_some(),
         };
         let mut i = 0;
@@ -934,6 +947,10 @@ impl Formatter<'_> {
             // `export fn`, `extern proc` and `builtin type` are one start.
             if matches!(kind(&nodes[i]), Some(Tok::Export | Tok::Extern | Tok::Builtin)) {
                 end += 1;
+                // `extern "C" type`
+                if matches!(nodes.get(i + 1).and_then(kind), Some(Tok::Str(_))) {
+                    end += 1;
+                }
             }
             while end < nodes.len() && !starts(&nodes[end..]) {
                 end += 1;
@@ -1047,7 +1064,9 @@ pub fn format_file(path: &str, src: &str) -> Result<String, FormatError> {
 /// [`format_file`] with a short form wherever it leaves the program the same ([`light`]). The file
 /// has to check.
 pub fn format_light(path: &str, src: &str) -> Result<String, FormatError> {
-    format(&light::lighten(path, &implied::shorten(path, src, &|_| None)?, &|_| None)?)
+    let light = light::lighten(path, &implied::shorten(path, src, &|_| None)?, &|_| None)?;
+    // The end of a round that a `for` leaves out can be all that an `else` had.
+    format(&implied::shorten(path, &light, &|_| None)?)
 }
 
 /// [`format_file`], with the texts of the files that are `open`.

@@ -28,7 +28,7 @@
 //! The loader never recurses (an explicit stack holds the files being loaded) and never
 //! reads a file twice.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 
 use vow_core::{Diag, Span};
@@ -36,7 +36,7 @@ use vow_core::{Diag, Span};
 use crate::codes;
 use crate::disk;
 use crate::pkg::graph::{self, Graph, Sources};
-use crate::pkg::manifest::{self, Limit, LOCK, MANIFEST};
+use crate::pkg::manifest::{self, LibraryFile, Limit, LOCK, MANIFEST};
 
 /// The most files one program may have, the root included.
 pub const MAX_FILES: usize = 10_000;
@@ -85,6 +85,8 @@ pub struct Loaded {
     pub diags: Vec<Diag>,
     /// What the packages of the program may reach of the system.
     pub limits: Vec<Limit>,
+    /// The packages that call C, each with its `link` lines.
+    pub ffi: BTreeMap<String, Vec<LibraryFile>>,
 }
 
 impl Loaded {
@@ -212,7 +214,7 @@ pub fn load_open(root: &str, root_text: Option<String>, first_file: u32, open: O
     };
     let canon = vow_lsp::engine::identity(Path::new(root));
     let mut l = Loader {
-        loaded: Loaded { first_file, files: Vec::new(), order: Vec::new(), diags: Vec::new(), limits: Vec::new() },
+        loaded: Loaded { first_file, files: Vec::new(), order: Vec::new(), diags: Vec::new(), limits: Vec::new(), ffi: BTreeMap::new() },
         by_canon: HashMap::new(),
         stack: Vec::new(),
         on_stack: Vec::new(),
@@ -239,9 +241,19 @@ enum From<'a> {
     Disk(Option<FilePackage>),
 }
 
-/// The name of the package at `dir`, what is allowed to it and to others and, when it has
-/// dependencies, its packages, resolved offline and matching `vow.lock`.
-fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<(String, Vec<Limit>, Option<Graph>), Vec<Diag>> {
+/// What the manifests of a program say.
+struct Packages {
+    /// The name of the package of the root file.
+    name: String,
+    /// What is allowed to it and to others.
+    limits: Vec<Limit>,
+    ffi: BTreeMap<String, Vec<LibraryFile>>,
+    /// When it has dependencies.
+    graph: Option<Graph>,
+}
+
+/// The package at `dir`, with its dependencies resolved offline and matching `vow.lock`.
+fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<Packages, Vec<Diag>> {
     let fail = |code, msg: String| vec![Diag::new(code, Span::NONE, msg)];
     let path = dir.join(MANIFEST);
     let text =
@@ -249,7 +261,8 @@ fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<(String, Vec<Lim
     let file = sources.add(&path, text.clone());
     let root = manifest::parse_manifest(file, &text)?;
     if root.deps.is_empty() {
-        return Ok((root.name.clone(), root.limits().collect(), None));
+        let ffi = root.ffi.clone().map(|links| (root.name.clone(), links)).into_iter().collect();
+        return Ok(Packages { limits: root.limits().collect(), name: root.name, ffi, graph: None });
     }
     let lock_path = dir.join(LOCK);
     let text = disk::read_to_string(&lock_path)
@@ -261,7 +274,7 @@ fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<(String, Vec<Lim
         let msg = format!("{} does not match the manifests: run `vow fetch`", lock_path.display());
         return Err(vec![Diag::new(codes::E_LOCK_STALE, Span::new(file, 0, 0), msg)]);
     }
-    Ok((root.name, graph.limits.clone(), Some(graph)))
+    Ok(Packages { name: root.name, limits: graph.limits.clone(), ffi: graph.ffi.clone(), graph: Some(graph) })
 }
 
 /// A file being loaded: its number, its imports, and how many have been handled.
@@ -312,8 +325,9 @@ impl Loader<'_> {
             self.on_stack.push(false);
         }
         match found {
-            Ok((name, limits, graph)) => {
+            Ok(Packages { name, limits, ffi, graph }) => {
                 self.loaded.limits = limits;
+                self.loaded.ffi = ffi;
                 if let Some(own) = self.loaded.files[0].package.as_mut() {
                     own.name = name;
                 }

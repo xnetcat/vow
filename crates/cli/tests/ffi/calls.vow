@@ -1,0 +1,185 @@
+// Every way in which a value reaches C (`lib.c`) and comes back. `ffi.rs` compares the output.
+import "std/float.vow";
+import "std/option.vow";
+import "std/vec.vow";
+
+extern "C" type t.Point { point(x: c.double, y: c.double) }
+extern "C" type t.Small { small(x: c.float, y: c.float, z: c.float) }
+extern "C" type t.Mixed { mixed(n: c.int, x: c.double) }
+extern "C" type t.Packed { packed(a: c.schar, b: c.ushort, c: c.int) }
+extern "C" type t.Large { large(from: t.Point, to: t.Point, n: c.int) }
+extern "C" type t.Half { half(x: c.float, n: c.int) }
+extern "C" type t.Four { four(s: t.Small, w: c.float) }
+extern "C" type t.Counter;
+
+extern "C" proc t.small_signed(a: c.schar) -> c.schar = "test" "small_signed";
+extern "C" proc t.small_unsigned(a: c.uchar) -> c.uchar = "test" "small_unsigned";
+extern "C" proc t.middle(a: c.ushort, b: c.short) -> c.ushort = "test" "middle";
+extern "C" proc t.wide(a: c.uint) -> c.uint = "test" "wide";
+extern "C" proc t.not(b: c.bool) -> c.bool = "test" "not";
+extern "C" proc t.half_of(x: c.float) -> c.float = "test" "half_of";
+extern "C" proc t.many(
+  a: c.int, b: c.long, c: c.int, d: c.long, e: c.int, f: c.long, g: c.int, h: c.long, i: c.schar, j: c.short, k: c.int, l: c.long,
+  m: c.bool, n: c.float, o: c.double,
+) -> c.long = "test" "many";
+extern "C" proc t.floats(
+  a: c.double, b: c.float, c: c.double, d: c.float, e: c.double, f: c.float, g: c.double, h: c.float, i: c.float, j: c.double, k: c.float,
+) -> c.double = "test" "floats";
+
+extern "C" proc t.add(a: t.Point, b: t.Point) -> t.Point = "test" "add";
+extern "C" proc t.turn(s: t.Small) -> t.Small = "test" "turn";
+extern "C" proc t.swap(m: t.Mixed) -> t.Mixed = "test" "swap";
+extern "C" proc t.next(p: t.Packed) -> t.Packed = "test" "next";
+extern "C" proc t.flip(h: t.Half) -> t.Half = "test" "flip";
+extern "C" proc t.reverse(l: t.Large) -> t.Large = "test" "reverse";
+extern "C" proc t.last(a: t.Small, b: t.Small, c: t.Four) -> t.Four = "test" "last";
+extern "C" proc t.behind(
+  a: c.long, b: c.long, c: c.long, d: c.long, e: c.long, m: t.Mixed, f: c.long, l: t.Large, s: t.Small, g: c.int,
+) -> c.long = "test" "behind";
+
+extern "C" proc t.divide(a: c.int, b: c.int, q: c.out(c.int), r: c.out(c.int)) where b != 0 = "test" "divide";
+extern "C" proc t.grow(p: c.inout(t.Point), by: c.in(t.Point), times: c.inout(c.uchar)) -> c.bool = "test" "grow";
+extern "C" proc t.fill(ghost n: i64, to: c.inout(Bytes(n)), size: c.size) where size <= n = "test" "fill";
+extern "C" proc t.sum(ghost n: i64, ref a: Array(i64, n), size: c.size) -> c.long where size <= n = "test" "sum";
+
+extern "C" proc t.counters() -> c.int = "test" "counters";
+extern "C" proc t.new(n: c.long) -> option.Owned(t.Counter) = "test" "counter_new";
+extern "C" proc t.sure(n: c.long) -> t.Counter = "test" "counter_new";
+extern "C" proc t.count(ref c: t.Counter) -> c.long = "test" "counter_next";
+extern "C" proc t.count_on(c: c.inout(t.Counter)) -> c.long = "test" "counter_next";
+extern "C" proc t.Counter.free(c: t.Counter) = "test" "counter_free";
+extern "C" proc t.open(n: c.long, out: c.out(option.Owned(t.Counter))) -> c.int = "test" "counter_open";
+extern "C" proc t.name_of(n: c.int) -> option.Owned(c.string) = "test" "name_of";
+
+extern "C" proc t.join(ghost n: i64, to: c.inout(Bytes(n)), size: c.size, ref format: c.string, rest: c.rest, a: c.int, ref s: c.string, x: c.double) -> c.int
+  where size <= n = "test" "join";
+
+extern "C" proc t.each(ghost T: Own, n: c.int, ref data: c.data(T), step: proc(ref data: c.data(T), n: c.int, x: c.float) -> c.int) -> c.long = "test" "each";
+extern "C" proc t.call_shape(
+  f: proc(
+    p: c.in(t.Point), l: t.Large, flag: c.bool, small: c.schar, a: c.double, b: c.long, c: c.long, d: c.long, e: c.long, f: c.long,
+    g: c.long, h: c.int, i: c.float,
+  ) -> c.double,
+) -> c.double = "test" "call_shape";
+extern "C" proc t.call_text(f: proc(ref s: c.string) -> Unit) = "test" "call_text";
+extern "C" proc t.aligned() -> c.int = "test" "aligned";
+extern "C" proc t.aligned_after(
+  a: c.long, b: c.long, c: c.long, d: c.long, e: c.long, f: c.long, g: c.long, h: c.long, i: c.long,
+) -> c.int = "test" "aligned_after";
+
+proc numbers() {
+  print_line($"{t.small_signed(-128)} {t.small_unsigned(255)} {t.middle(65535, 2)} {t.wide(0)} {t.not(true)} {t.not(false)} {t.half_of(0.5)}");
+  print_line(t.many(1, 2, 3, 4, 5, 6, 7, 8, -9, 10, 11, 12, true, 14.0, 15.0));
+  print_line(t.floats(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0));
+}
+
+proc structs() {
+  let point(x, y) = t.add(t.Point.point(1.0, 2.0), t.Point.point(0.5, 0.25));
+  print_line($"point {x} {y}");
+  let small(x, y, z) = t.turn(t.Small.small(1.0, 2.0, 3.0));
+  print_line($"small {x} {y} {z}");
+  let mixed(n, x) = t.swap(t.Mixed.mixed(-7, 9.0));
+  print_line($"mixed {n} {x}");
+  let packed(a, b, c) = t.next(t.Packed.packed(-128, 65535, 5));
+  print_line($"packed {a} {b} {c}");
+  let half(x, n) = t.flip(t.Half.half(3.0, 4));
+  print_line($"half {x} {n}");
+  let large(from, to, n) = t.reverse(t.Large.large(t.Point.point(1.0, 2.0), t.Point.point(3.0, 4.0), 5));
+  print_line($"large {from.x} {from.y} {to.x} {to.y} {n}");
+  let four(s, w) = t.last(t.Small.small(1.0, 2.0, 3.0), t.Small.small(4.0, 5.0, 6.0), t.Four.four(t.Small.small(0.0, 0.0, 0.0), 0.5));
+  print_line($"four {s.x} {s.y} {s.z} {w}");
+  print_line(
+    t.behind(
+      1, 2, 3, 4, 5, t.Mixed.mixed(1, 2.0), 3, t.Large.large(t.Point.point(1.0, 2.0), t.Point.point(3.0, 4.0), 4),
+      t.Small.small(1.0, 2.0, 5.0), 6,
+    ),
+  );
+}
+
+proc places() {
+  let r = t.divide(-17, 5);
+  print_line($"{r.q} {r.r}");
+  let r = t.grow(t.Point.point(1.0, 2.0), t.Point.point(10.0, 20.0), 255);
+  print_line($"{r.result} {r.p.x} {r.p.y} {r.times}");
+  let b = t.fill(Bytes.new(30, 0), 28);
+  print_line($"{b[0]} {b[27]} {b[28]}");
+  Bytes.drop(b);
+  let a = Array.set(Array.new(4, 10), 2, -5);
+  print_line(t.sum(a, 4));
+  Array.drop(a);
+}
+
+proc pointers() {
+  let c = t.sure(5);
+  print_line(t.count(c));
+  let got(n, c) = t.count_on(c);
+  print_line($"{n} {t.counters()}");
+  t.Counter.free(c);
+  match t.new(-1) {
+    none => print_line("no counter"),
+    some(c) => t.Counter.free(c),
+  }
+  let got(status, c) = t.open(41);
+  match c {
+    none => print_line("not opened"),
+    some(c) => {
+      print_line($"{status} {t.count(c)}");
+      t.Counter.free(c);
+    }
+  }
+  print_line(t.counters());
+  match t.name_of(0) {
+    none => print_line("no name"),
+    some(s) => Str.drop(s),
+  }
+  match t.name_of(1) {
+    none => print_line("no name"),
+    some(s) => {
+      print_line(s);
+      Str.drop(s);
+    }
+  }
+}
+
+proc dots() {
+  let got(n, b) = t.join(Bytes.new(40, 0), 40, "%d %s %.2f", -3, "mid", 2.5);
+  print_line($"{n} {b[0]} {b[3]} {b[9]}");
+  Bytes.drop(b);
+}
+
+proc weigh(ref v: vec.Vec(i64), n: i64, x: f64) -> i64 {
+  if 0 <= n && n < vec.len(v) { v[n] + f64.to_i64(x *. 2.0) } else { -1000 }
+}
+
+proc shape(
+  p: t.Point, l: t.Large, flag: Bool, small: i64, a: f64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: f64,
+) -> f64 {
+  print_line($"{p.x} {p.y} {l.from.x} {l.from.y} {l.to.x} {l.to.y} {l.n} {flag} {small} {a} {b} {c} {d} {e} {f} {g} {h} {i}");
+  1.0 /. 3.0
+}
+
+proc hear(ref s: Str) -> Unit {
+  print_line(s);
+}
+
+proc calls_back() {
+  let v = vec.push(vec.push(vec.push(vec.new(i64), 100), 200), 300);
+  print_line(t.each(3, v, weigh));
+  vec.drop(v);
+  print_line(t.call_shape(shape));
+  t.call_text(hear);
+}
+
+proc stack() {
+  print_line($"{t.aligned()} {t.aligned_after(1, 2, 3, 4, 5, 6, 7, 8, 9)}");
+}
+
+proc main() {
+  numbers();
+  structs();
+  places();
+  pointers();
+  dots();
+  calls_back();
+  stack();
+}

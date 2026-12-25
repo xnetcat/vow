@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use vow_core::builtins::{SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL, UNFOLD_SUFFIX};
 use vow_kernel::Look;
-use vow_syntax::{tree_text, Derived, Tok, Token, DERIVE_WORDS};
+use vow_syntax::{tree_text, Derived, Tok, Token, C_WORDS, DERIVE_WORDS, GOT};
 
 use crate::names::{derived, Names, Role, SiteKind, UseKind};
 use crate::outline::{self, range};
@@ -337,6 +337,8 @@ impl Session {
                 }
             }
             UseKind::Constructor => Vec::new(),
+            // There is one right name, and the signature shows it.
+            UseKind::Argument { .. } => Vec::new(),
             // What the `provide` does not give yet.
             UseKind::Operation => {
                 let around = |at: usize| names.given.iter().filter(|g| g.start <= at && at <= g.end).min_by_key(|g| g.len());
@@ -369,12 +371,21 @@ impl Session {
                 let prefix = &names.text[u.parts[0].start..u.parts[part].start];
                 let prefix: String = prefix.chars().filter(|c| word(*c) || *c == '.').collect();
                 let mut items = Vec::new();
-                if variable.is_some() {
+                let constant = || view.constant(view.root, &prefix).is_some_and(|(n, _)| n == part);
+                if variable.is_some() || constant() {
                     let base = u.parts[0].start..u.parts[part - 1].end;
                     let data = self.data_at(path, &text, base, Some(part - 1), stop)?;
                     items = data.map(|d| fields(&view, &d)).unwrap_or_default();
                 }
-                items.extend(globals(&prefix));
+                // Behind a variable a constant cannot be reached.
+                items.extend(globals(&prefix).into_iter().filter(|g| variable.is_none() || g.kind != Kind::Site(SiteKind::Const)));
+                // `c.int` and the others, in `extern "C"`.
+                if names.item_at(start).is_some_and(|i| names.is_c(i)) {
+                    items.extend(C_WORDS.iter().filter_map(|(word, meaning)| {
+                        let label = word.strip_prefix(prefix.as_str())?.to_string();
+                        Some(Completion { label, kind: Kind::Word, detail: meaning.to_string(), comment: String::new() })
+                    }));
+                }
                 items
             }
             UseKind::Path { .. } => {
@@ -576,6 +587,16 @@ fn data_site(view: &View, data: &str) -> Option<(usize, usize)> {
 
 /// The constructors of `data`: each name, and the pattern with its fields.
 pub fn constructors(view: &View, data: &str) -> Vec<(String, Completion)> {
+    if let Some((f, s)) = view.giver(data) {
+        let names = &view.files[f].names;
+        let results = names.results(names.sites[s].item);
+        let fields: Vec<&str> = results.iter().map(|r| r.0).collect();
+        let typed: Vec<String> = results.iter().map(|(name, ty)| format!("{name}: {ty}")).collect();
+        let shown = |fields: String| format!("{GOT}({fields})");
+        let kind = Kind::Site(SiteKind::Constructor);
+        let got = Completion { label: shown(fields.join(", ")), kind, detail: shown(typed.join(", ")), comment: String::new() };
+        return if results.is_empty() { Vec::new() } else { vec![(GOT.to_string(), got)] };
+    }
     let Some((f, s)) = data_site(view, data) else { return Vec::new() };
     let names = &view.files[f].names;
     let item = names.sites[s].item;
@@ -592,6 +613,16 @@ pub fn constructors(view: &View, data: &str) -> Vec<(String, Completion)> {
 
 /// The fields of `data`, if it has one constructor.
 fn fields(view: &View, data: &str) -> Vec<Completion> {
+    if let Some((f, s)) = view.giver(data) {
+        let names = &view.files[f].names;
+        let shown = names.results(names.sites[s].item).into_iter().map(|(name, ty)| Completion {
+            label: name.to_string(),
+            kind: Kind::Field,
+            detail: format!("{name}: {ty}"),
+            comment: String::new(),
+        });
+        return shown.collect();
+    }
     let Some((f, s)) = data_site(view, data) else { return Vec::new() };
     let names = &view.files[f].names;
     let item = names.sites[s].item;

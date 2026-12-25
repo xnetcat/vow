@@ -14,6 +14,7 @@ pub enum Kind {
     Proc,
     Axiom,
     Service,
+    Const,
 }
 
 impl Kind {
@@ -24,6 +25,7 @@ impl Kind {
             Kind::Proc => "proc",
             Kind::Axiom => "axiom",
             Kind::Service => "service",
+            Kind::Const => "const",
         }
     }
 }
@@ -74,11 +76,20 @@ fn start(tokens: &[Token], i: usize) -> Option<(Kind, usize)> {
         _ => None,
     };
     match tokens[i].tok {
+        // `extern "C" proc`, and `extern "C" type`.
+        Tok::Extern if matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Str(_))) => {
+            Some(kind(i + 2).map_or((Kind::Fn, i + 1), |k| (k, i + 2)))
+        }
         // A keyword without the rest is a declaration that is being written.
         Tok::Export | Tok::Extern | Tok::Builtin => Some(kind(i + 1).map_or((Kind::Fn, i), |k| (k, i + 1))),
         Tok::Type | Tok::Axiom => kind(i).map(|k| (k, i)),
         // `service` can be a name elsewhere, but not before another one.
         Tok::Ident(ref w) if w == "service" && matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => Some((Kind::Service, i)),
+        // So can `const`.
+        Tok::Ident(ref w) if w == "const" => {
+            let (_, _, next) = path(tokens, i + 1)?;
+            (tokens.get(next).map(|t| &t.tok) == Some(&Tok::Colon)).then_some((Kind::Const, i))
+        }
         Tok::Fn | Tok::Proc if matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => kind(i).map(|k| (k, i)),
         _ => None,
     }
@@ -213,6 +224,35 @@ mod tests {
             (Kind::Proc, "proc a(service: i64) -> i64 needs b.S { service }"),
             (Kind::Service, "service b.S { now() -> i64 = a }"),
             (Kind::Proc, "proc c() -> i64 { 1 } service"),
+        ];
+        assert_eq!(found, want.map(|(k, t)| (k, t.to_string())));
+    }
+
+    #[test]
+    fn what_c_declares_is_one_declaration_each() {
+        let text = "extern \"C\" type a.T;\nextern \"C\"\ntype a.S { s(x: c.int) }\nextern \"C\" proc a.f(t: a.T) -> c.int = \"m\" \"f\";\nextern \"C\"\nfn g() -> i64 { 1 }\nextern \"C\"";
+        let found: Vec<_> = items(&vow_syntax::tokens(text))
+            .into_iter()
+            .map(|i| (i.kind, i.name.map(|n| n.0).unwrap_or_default(), text[i.span].to_string()))
+            .collect();
+        let want = [
+            (Kind::Type, "a.T", "extern \"C\" type a.T;"),
+            (Kind::Type, "a.S", "extern \"C\"\ntype a.S { s(x: c.int) }"),
+            (Kind::Proc, "a.f", "extern \"C\" proc a.f(t: a.T) -> c.int = \"m\" \"f\";"),
+            (Kind::Fn, "g", "extern \"C\"\nfn g() -> i64 { 1 }"),
+            (Kind::Fn, "", "extern \"C\""),
+        ];
+        assert_eq!(found, want.map(|(k, n, t)| (k, n.to_string(), t.to_string())));
+    }
+
+    #[test]
+    fn a_constant_is_a_declaration_and_its_word_a_name() {
+        let text = "const A: i64 = 1; fn f(const: i64) -> i64 { const } const b.C: vec.Table(i64, _) = [1, 2]; const x = 3";
+        let found: Vec<_> = items(&vow_syntax::tokens(text)).into_iter().map(|i| (i.kind, text[i.span].to_string())).collect();
+        let want = [
+            (Kind::Const, "const A: i64 = 1;"),
+            (Kind::Fn, "fn f(const: i64) -> i64 { const }"),
+            (Kind::Const, "const b.C: vec.Table(i64, _) = [1, 2]; const x = 3"),
         ];
         assert_eq!(found, want.map(|(k, t)| (k, t.to_string())));
     }

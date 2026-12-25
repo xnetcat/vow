@@ -133,9 +133,8 @@ proc test.very_small_numbers() -> Bool {
   let a = decimal.of(3, 1000000000);
   let b = decimal.of(-1, 0);
   let product = decimal.mul(a, a);
-  let good = decimal.is_zero(product) && is(
-    decimal.round(a, 2, decimal.Rounding.half_even), "0.00"
-  ) && is(decimal.round(a, 2, decimal.Rounding.ceiling), "0.01") && 0 < decimal.compare(a, b);
+  let good = decimal.is_zero(product) && is(decimal.round(a, 2, decimal.Rounding.half_even), "0.00")
+    && is(decimal.round(a, 2, decimal.Rounding.ceiling), "0.01") && 0 < decimal.compare(a, b);
   decimal.free(product);
   decimal.free(a);
   decimal.free(b);
@@ -155,4 +154,36 @@ proc test.long_text() -> Bool {
   Str.drop(t);
   Str.drop(bad);
   good
+}
+
+fn with_exponent(ref s: Str, ref plain: Str, ref exp: Str) -> Bool {
+  match decimal.parse_exp(s) {
+    none => false,
+    some(a) => {
+      let t = decimal.text_exp(a);
+      let good = Str.eq(t, exp);
+      let _ = Str.drop(t);
+      is(a, plain) && good
+    },
+  }
+}
+
+fn no_exponent(ref s: Str) -> Bool {
+  match decimal.parse_exp(s) {
+    none => true,
+    some(a) => {
+      let _ = decimal.free(a);
+      false
+    },
+  }
+}
+
+proc test.exponents() -> Bool {
+  with_exponent("1.5e-7", "0.00000015", "1.5e-7")
+    && with_exponent("2E+10", "20000000000", "2.0000000000e+10")
+    && with_exponent("-1.250e2", "-125.0", "-1.250e+2") && with_exponent("12", "12", "1.2e+1")
+    && with_exponent("0e-3", "0.000", "0e-3") && with_exponent("1e0000000001", "10", "1.0e+1")
+    && with_exponent("1.5E-00000000000000000007", "0.00000015", "1.5e-7")
+    && with_exponent("7e+0000000000", "7", "7e+0") && no_exponent("1e") && no_exponent("e1")
+    && no_exponent("1e1000000000") && no_exponent("1e-1000000000")
 }

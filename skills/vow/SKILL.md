@@ -29,9 +29,7 @@ import "std/text.vow";
 type Item : Own { item(name: Str, qty: i64) } derive (free)
 
 proc total(ref v: vec.Vec(Item)) -> i64 {
-  loop (i: i64 = 0, sum: i64 = 0) -> i64 where 0 <= i {
-    if i < vec.len(v) { continue(i + 1, sum + v[i].qty) } else { break(sum) }
-  }
+  for x in v with sum: i64 = 0 { sum + x.qty }
 }
 
 fn quantity(ref s: Str) -> i64 {
@@ -48,15 +46,15 @@ proc main() {
 // prints: total 7
 ```
 
-A `fn` is pure and always ends: **it has no `loop` and calls no `proc`**. What loops, prints, reads or calls a `proc` is a `proc`. Declare before use. An import adds no name in front of what a file declares.
+A `fn` is pure and always ends: **it has no `for`, no `loop` and calls no `proc`**. What loops, prints, reads or calls a `proc` is a `proc`. Declare before use. An import adds no name in front of what a file declares.
 
 ## Write this, not that
 
 | Write | Not | |
 |---|---|---|
-| `proc f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { break(i + n) } }` | `fn f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { break(i + n) } }` | a `fn` has no `loop` and calls no `proc`; whatever does is a `proc`, and so are its callers |
+| `proc f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { break(i + n) } }` | `fn f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { break(i + n) } }` | a `fn` has no `for` and no `loop` and calls no `proc`; whatever does is a `proc`, and so are its callers |
 | `let n = n + 1;` | `n = n + 1;` | no assignment: a new `n` hides the old one |
-| `loop (i: i64 = 0) -> i64 { if i < n { continue(i + 1) } else { break(i) } }` | `while i < n { }` | there is no `while`; a count is `for i in 0..n { .. }`, the elements `for x in v { .. }` |
+| `loop (i: i64 = 0) -> i64 { if i < n { continue(i + 1) } else { break(i) } }` | `while i < n { }` | there is no `while`. Prefer `for i in 0..n { .. }` to count and `for x in v { .. }` for elements |
 | `if n < 0 { 0 } else { n }` | `if n < 0 { return 0; } n` | the last expression is the value; there is no `return` |
 | `i64.div(n, 2) + i64.rem(n, 2)` | `n / 2 + n % 2` | both cut toward zero: -19 by 10 is -1, the rest -9. The divisor is proved not to be 0 |
 | `s == "a"` | `s == 'a'` | `==` is for two values of one type: `i64`, `Bool`, `Str`, or yours with `derive (eq)`; `'a'` is a number |
@@ -77,7 +75,7 @@ A `fn` is pure and always ends: **it has no `loop` and calls no `proc`**. What l
 ## Owned values
 
 `Str`, vectors, maps, files and types `: Own` are used up exactly once on every path: by a parameter without `ref`, by returning, storing or matching, or by `Str.drop(s)`, `T.free(x)`,
-`vec.free_all(v, T.free)`. Look first, use up last. What a loop uses up is a variable of the loop. `derive (free, clone, eq, cmp, hash, show, json)` after a type writes these
+`vec.free_all(v, T.free)`. Look first, use up last. What a loop uses up is a variable of the loop, except in the value of a `break(..)`. `derive (free, clone, eq, cmp, hash, show, json)` after a type writes these
 functions; do not write them by hand.
 
 ## When `auto` cannot prove something (E2035)
@@ -87,7 +85,7 @@ The last lines of the message have numbers: the case that was forgotten. In this
 1. A huge number in it: a sum wraps. Write `i < n - 1` for `i + 1 < n`, and `0 <= j && j < n - i` for `i + j < n`.
 2. Test it: `if 0 <= i && i < n { .. } else { .. }`. Do this for everything from outside, and for the result of a loop, of which only the type is known.
 3. Demand it from the caller: `fn at(..) -> i64 where 0 <= i, i < n { .. }`.
-4. In a loop, state it: `loop (i: i64 = 0) -> R where 0 <= i { .. }`. A loop forgets every other fact.
+4. In a loop, state it after `where`. `for i in 0..n` knows `0 <= i` and `i < n`; `loop (i: i64 = 0) -> R where 0 <= i { .. }` knows only what stands there.
 5. Put it into a type: `type Place(n: i64) { place(at: i64) where ok: 0 <= at && at < n }`.
 
 ## References
@@ -104,6 +102,7 @@ The last lines of the message have numbers: the case that was forgotten. In this
 | [proofs](references/proofs.md), [invariants](references/invariants.md) | an E2035 or E2037, a precondition, a loop in a loop |
 | [http](references/http.md), [page](references/page.md) | a server, a page |
 | [threads](references/threads.md) | work on several threads |
+| [c](references/c.md) | calls of C, libraries for other languages |
 | [tests](references/tests.md) | tests, a fake clock or disk, packages |
 | [types](references/types.md), [short](references/short.md) | numbers and operators; what a call may leave out |
 | [loop](references/loop.md), [diagnostics](references/diagnostics.md), [limits](references/limits.md) | the commands, error codes, what there is not |

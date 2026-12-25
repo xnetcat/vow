@@ -1,0 +1,172 @@
+// `std/rrule.vow`: examples of RFC 5545. `ci/data_test.py rrule` compares it with `dateutil`.
+import "std/rrule.vow";
+
+// The first `n` days of a rule that begins on 2 September 1997 at 9:00 in New York.
+proc days(ref rule: Str, n: i64) -> Str {
+  let r = match rrule.parse(rule) {
+    wrong(at) => $"wrong {at}",
+    ok(r) => {
+      let z = match zone.named("America/New_York") {
+        ok(z) => z,
+        missing => zone.utc(),
+        broken => zone.utc(),
+      };
+      let start = zone.pick(zone.at(z, calendar.Date.date(1997, 9, 2), 9, 0, 0));
+      let s = loop (w: rrule.Walk = rrule.start(r, z, start), i: i64 = 0, out: Str = "") -> Str {
+        match rrule.next(w) {
+          end => break(Str.push(out, '.')),
+          at(w, m) => {
+            let d = dates.format_in(z, m, if i == 0 { "%Y-%m-%d %H:%M" } else { ", %m-%d %H:%M" });
+            let out = std.append(out, d);
+            if i + 1 < n {
+              continue(w, i + 1, out)
+            } else {
+              rrule.free_walk(w);
+              break(out)
+            }
+          },
+        }
+      };
+      zone.free(z);
+      rrule.free(r);
+      s
+    },
+  };
+  r
+}
+
+proc is(ref rule: Str, n: i64, ref want: Str) -> Bool {
+  let s = days(rule, n);
+  let same = s == want;
+  if !same { print_line(s) }
+  Str.drop(s);
+  same
+}
+
+// It stays 9 o'clock when the clocks go back on 26 October.
+proc test.weekly() -> Bool {
+  is(
+    "FREQ=WEEKLY;UNTIL=19971224T000000Z;INTERVAL=2;WKST=SU;BYDAY=MO,WE,FR", 3,
+    "1997-09-03 09:00, 09-05 09:00, 09-15 09:00"
+  ) && is("FREQ=WEEKLY;INTERVAL=4;COUNT=3", 9, "1997-09-02 09:00, 09-30 09:00, 10-28 09:00.")
+}
+
+// The second to last weekday of the month, the Friday that is a 13th, and the day of elections in the United States.
+proc test.monthly_and_yearly() -> Bool {
+  is(
+    "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-2", 3, "1997-09-29 09:00, 10-30 09:00, 11-27 09:00"
+  )
+    && is(
+      "RRULE:FREQ=MONTHLY;BYDAY=FR;BYMONTHDAY=13", 3, "1998-02-13 09:00, 03-13 09:00, 11-13 09:00"
+    )
+    && is(
+      "FREQ=YEARLY;INTERVAL=4;BYMONTH=11;BYDAY=TU;BYMONTHDAY=2,3,4,5,6,7,8", 2,
+      "1997-11-04 09:00, 11-06 09:00"
+    ) && is("freq=yearly;byday=20mo", 2, "1998-05-18 09:00, 05-17 09:00")
+}
+
+// Plain and numbered days in one list are both meant.
+proc test.mixed_days() -> Bool {
+  is("FREQ=MONTHLY;BYDAY=MO,1TU", 4, "1997-09-02 09:00, 09-08 09:00, 09-15 09:00, 09-22 09:00")
+}
+
+proc test.never() -> Bool {
+  is("FREQ=SECONDLY;INTERVAL=60;BYSECOND=5", 1, ".")
+    && is("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30", 1, ".")
+    && is("FREQ=MINUTELY;BYMONTH=9;BYSETPOS=2", 1, ".")
+}
+
+proc test.refused() -> Bool {
+  is("FREQ=DAILY;COUNT=2;UNTIL=20300101", 1, "wrong 33")
+    && is("FREQ=DAILY;BYHOUR=1,24", 1, "wrong 20") && is("FREQ=OFTEN", 1, "wrong 5")
+    && is("FREQ=WEEKLY;BYMONTHDAY=1", 1, "wrong 24")
+}
+
+// The first moments, in seconds since `m`, of a rule that begins at `m`.
+proc moments(ref rule: Str, ref name: Str, m: i64, n: i64) -> Str {
+  let z = match zone.named(name) {
+    ok(z) => z,
+    missing => zone.utc(),
+    broken => zone.utc(),
+  };
+  let s = match rrule.parse(rule) {
+    wrong(at) => $"wrong {at}",
+    ok(r) => {
+      let s = loop (
+        w: rrule.Walk = rrule.start(r, z, calendar.Moment.moment(m, 0, 0)), i: i64 = 0,
+        out: Str = ""
+      ) -> Str {
+        match rrule.next(w) {
+          end => break(Str.push(out, '.')),
+          at(w, x) => if i + 1 < n {
+            continue(w, i + 1, std.append(out, $"{x.seconds - m} "))
+          } else {
+            rrule.free_walk(w);
+            break(std.append(out, $"{x.seconds - m}"))
+          },
+        }
+      };
+      rrule.free(r);
+      s
+    },
+  };
+  zone.free(z);
+  s
+}
+
+proc come(ref rule: Str, ref name: Str, m: i64, n: i64, ref want: Str) -> Bool {
+  let s = moments(rule, name, m, n);
+  let same = s == want;
+  if !same { print_line($"{rule}: {s}") }
+  Str.drop(s);
+  same
+}
+
+// On 29 March 2026 the clocks of Berlin go from 2:00 to 3:00, so 2:00 and 3:00 are one moment, which counts once. Samoa had no 30 December 2011.
+proc test.clocks_that_jump() -> Bool {
+  come("FREQ=HOURLY;COUNT=5", "Europe/Berlin", 1774738800, 9, "0 3600 7200 10800 14400 .")
+    && come(
+      "FREQ=MINUTELY;INTERVAL=30;COUNT=6", "Europe/Berlin", 1774742400, 9,
+      "0 1800 3600 5400 7200 9000 ."
+    )
+    && come(
+      "FREQ=DAILY;BYHOUR=2,3;COUNT=4", "Europe/Berlin", 1774659600, 9, "0 3600 86400 169200 ."
+    ) && come("FREQ=DAILY;COUNT=3", "Pacific/Apia", 1325152800, 9, "0 86400 172800 .")
+}
+
+// 2:30 comes twice on 25 October 2026. This rule begins at the second one, and nothing comes before it.
+proc test.begins_at_a_time_that_comes_twice() -> Bool {
+  come("FREQ=DAILY;COUNT=3", "Europe/Berlin", 1792891800, 9, "0 86400 172800 .")
+    && come("FREQ=HOURLY;COUNT=3", "Europe/Berlin", 1792891800, 9, "0 3600 7200 .")
+}
+
+// 1:00 in UTC is the second 2:00 in Berlin, but the 2:30 of this rule is the first one, at 0:30.
+proc test.until_is_a_moment() -> Bool {
+  come("FREQ=DAILY;UNTIL=20261025T010000Z", "Europe/Berlin", 1792715400, 9, "0 86400 172800 .")
+    && come("FREQ=DAILY;UNTIL=20261025T002959Z", "Europe/Berlin", 1792715400, 9, "0 86400 .")
+    && come("FREQ=DAILY;UNTIL=20261025T022959", "Europe/Berlin", 1792715400, 9, "0 86400 .")
+}
+
+// A leap second is the one before it, and what stands in a list again changes nothing.
+proc test.second_60_and_doubles() -> Bool {
+  come("FREQ=MINUTELY;BYSECOND=60,0,59,60,0", "UTC", 0, 4, "0 59 60 119")
+    && is("FREQ=DAILY;BYSECOND=61", 1, "wrong 20") && is("FREQ=DAILY;BYMINUTE=60", 1, "wrong 20")
+    && is("FREQ=DAILY;INTERVAL=1000001", 1, "wrong 20")
+}
+
+// `name=0,1,2 ..` up to `n`.
+proc all_of(rule: Str, ref name: Str, n: i64) -> Str {
+  loop (out: Str = Str.push(Str.concat(rule, name), '0'), i: i64 = 1) -> Str {
+    if i < n { continue(std.append(out, $",{i}"), i + 1) } else { break(out) }
+  }
+}
+
+// Each second of a year, which are 31,536,000: the last and the 366th from the end. They are counted and not stored.
+proc test.each_second_of_a_year() -> Bool {
+  let rule = all_of("FREQ=YEARLY;BYMONTH=1,2,3,4,5,6,7,8,9,10,11,12", ";BYHOUR=", 24);
+  let rule = all_of(all_of(rule, ";BYMINUTE=", 60), ";BYSECOND=", 60);
+  let rule = Str.concat(rule, ";BYDAY=MO,TU,WE,TH,FR,SA,SU;BYSETPOS=-1,-366");
+  let good = come(rule, "UTC", 0, 3, "31535634 31535999 63071634");
+  Str.drop(rule);
+  good
+}

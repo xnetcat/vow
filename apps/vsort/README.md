@@ -29,7 +29,18 @@ numbers of `-g` above.
 
 The files are made by `bench.py`; `python3 apps/bench.py --size 50 vsort` prints this table: medians of 5 runs on 8 threads of a virtual machine that was busy with
 other work, about 30 programs at a time. `sort` runs with `LC_ALL=C`. `sort` was faster in six of the seven rows, because of the column "kernel", which is what the
-system did for the program: `vsort` asks for memory in pages of 2 MB, and the memory of this machine was so scattered that it searched for them in vain.
+system did for the program: `vsort` asks for memory in pages of 2 MB, and the memory of this machine was so scattered that the system searched for them in vain.
+
+With such pages switched off for the process (`prctl(PR_SET_THP_DISABLE)`), and files of 50 MB, medians of 3 runs by turns (2 for the addresses):
+
+| | | time | cycles | kernel |
+|---|---|--:|--:|--:|
+| words | vsort | 13,832 ms | 2,425 M | 10,305 M |
+| | vsort without large pages | 2,390 ms | 2,454 M | 1,317 M |
+| | sort | 9,460 ms | 5,298 M | 1,233 M |
+| addresses | vsort | 23,068 ms | 2,147 M | 15,679 M |
+| | vsort without large pages | 5,130 ms | 2,290 M | 1,448 M |
+| | sort | 6,188 ms | 4,346 M | 1,155 M |
 
 ### Files of 100 MB, and of 25 MB for the numbers
 

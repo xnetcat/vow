@@ -82,6 +82,8 @@ that make a vector longer check the size and stop the program when memory runs o
 | Function | What it does |
 |---|---|
 | `vec.take_last(T, v, some)`, `vec.remove(T, v, i, lo, hi)` | The vector without an element, and that element, with the new length proved (`vec.Removed`). `remove` puts the last element in the gap, so it takes constant time. |
+| `vec.Table(T, n)` | A vector whose type says that it has `n` elements: `const PRIMES: vec.Table(i64, _) = [2, 3, 5];` ([`LANGUAGE.md`](LANGUAGE.md) 3.7). `vec.table_none`, `vec.table_one` and `vec.table_join` are what such a list is made of. |
+| `vec.append(T, v, w)` | The elements of `v` and then those of `w`, with the length proved (`vec.Sized`). It moves the elements of `w` one by one. |
 | `vec.update(T, v, i, f, lo, hi)` | Replaces element `i` by what `f` makes of it. The length is proved to stay (`vec.Sized`). |
 | `vec.truncate(T, v, n, drop)`, `vec.free_all(T, v, drop)` | Give elements to `drop`, from the end: those from `n` on, or all of them; `free_all` also frees the vector. |
 | `vec.each(T, v, run)` | A proc that calls `run(i, x)` for every element, in order. |
@@ -215,6 +217,11 @@ sort is not *stable*). `sort.stable(T, v, le)` keeps their order. It allocates n
 several times as long, because it merges in place: O(n log n) comparisons, O(n log n log n) exchanges. (To
 have both, sort with `sort.vec` by a number of the place last, with `sort.both`.) `sort.stable_sorted`
 gives the same proofs as `sort.sorted`; that equal elements keep their order is tested, not proved.
+
+`sort.by_key(v, key)` sorts by the number that `key` gives for each element, `sort.by_key(players, fn(ref p) => p.score)`, the
+smallest first; for the largest first give `-1 - p.score`. From a thousand elements on it looks at the digits of the numbers
+instead of comparing them, which takes about four fifths of the time of `sort.vec` for five million random numbers. It works in
+place, with memory for a few lists of 256 numbers, and is not stable. `sort.sorted_by_key` gives the proofs of `sort.sorted`.
 
 `sort.sorted(T, v, le)` does the same and also gives the proofs, as ghost fields of
 `sort.Sorted(T, le, v)`: `value` is the result; `len`, its length is that of `v`; `swaps` and `same`, it
@@ -826,6 +833,7 @@ written with, its *scale*. Where digits are lost, the call says how many are kep
 | Function | What it does |
 |---|---|
 | `decimal.parse(s)`, `decimal.text(a)` | `-12.50`, and back with the same digits. A text that is no number gives `none`. |
+| `decimal.parse_exp(s)`, `decimal.text_exp(a)` | With an exponent: `1.25e-7`. All numbers of JSON are read. `none` for an exponent beyond 100000. |
 | `decimal.of(n, scale)`, `decimal.of_int(n, scale)` | `n` divided by 10 to the `scale`, from an `i64` or a `bigint.Int`. |
 | `decimal.add(a, b)`, `decimal.sub(a, b)`, `decimal.mul(a, b)` | Exact. |
 | `decimal.div(a, b, scale, how)` | The quotient with `scale` digits after the point; `none` for `b` 0. |
@@ -875,7 +883,7 @@ the distance from UTC, in minutes, at which it is told.
 | `calendar.parse(s)`, `calendar.text(m)`, `calendar.parse_date(s)`, `calendar.date_text(d)` | RFC 3339: `2026-01-31T23:59:59.25+01:00`. |
 | `calendar.parse_http(s, year)`, `calendar.http(m)` | `Sat, 31 Jan 2026 22:59:59 GMT`; the two old forms are read, too. |
 
-There are no time zones by name.
+[`DATA.md`](DATA.md) has time zones by name and other formats of dates.
 
 ```vow
 import "std/calendar.vow";
@@ -1032,13 +1040,19 @@ proc main() -> i64 {
 ### `std/semver.vow`
 
 `semver.parse(s)`, `semver.text(v)`, `semver.compare(a, b)` and `semver.free(v)`: versions such as `1.4.0-beta.2+linux` by the
-rules of Semantic Versioning 2.0.0, with the fields `major`, `minor`, `patch`, `pre` and `build`. There are no ranges such as
-`^1.2`.
+rules of Semantic Versioning 2.0.0, with the fields `major`, `minor`, `patch`, `pre` and `build`.
+
+`semver.range(s)` reads a range as npm has it: `^1.2`, `~1.2.3`, `>=1.2 <2`, `1.x`, `1.2 - 2.3`, `*`, and `||` for one or the other.
+Numbers after an `x` mean nothing, and an `=` too many is read over: `~1.x.3` is `~1.x`, `^=1.2` is `^1.2`.
+`semver.cargo_range(s)` reads one as Cargo has it, where `1.2` is `^1.2` and a comma stands between conditions. `semver.within(v, r)`
+says whether a version is in it; `semver.free_range(r)` frees it. A pre-release such as `1.3.0-beta` is only in a range that names a
+pre-release of 1.3.0, for both.
 
 ```vow
 import "std/semver.vow";
 
 // prints: -1
+// prints: true
 proc main() -> i64 {
   let some(a) = semver.parse("1.4.0-beta.2") else { none => 1 };
   let some(b) = semver.parse("1.4.0-beta.11") else {
@@ -1048,6 +1062,13 @@ proc main() -> i64 {
     },
   };
   print_line(semver.compare(a, b));
+  match semver.range("^1.4.0-beta.1 || 3.x") {
+    none => print_line("no range"),
+    some(r) => {
+      print_line(semver.within(a, r));
+      semver.free_range(r)
+    },
+  };
   semver.free(a);
   semver.free(b);
   0

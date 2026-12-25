@@ -153,10 +153,10 @@ fn every_lowering_code_has_a_rejected_program() {
     for p in &files {
         let text = std::fs::read_to_string(p).expect("read");
         let code = expected_code(&text);
-        // Checking succeeds: these are lowering errors, except the type of `main` (9.1) and
-        // the host interface rules (9.4), which `check` applies too.
+        // Checking succeeds: these are lowering errors, except the type of `main` (9.1), the host
+        // interface rules (9.4) and the values of constants (3.7), which `check` applies too.
         let c = vow(&["check", s(p)]);
-        if ["E3002", "E3014", "E3015", "E3055", "E3056", "E3057"].contains(&code.as_str()) {
+        if ["E1105", "E3002", "E3014", "E3015", "E3055", "E3056", "E3057"].contains(&code.as_str()) {
             assert_eq!(c.status, Some(1), "{}", p.display());
             assert!(c.stderr.contains(&format!("error[{code}]")), "{}: {}", p.display(), c.stderr);
         } else {
@@ -165,11 +165,17 @@ fn every_lowering_code_has_a_rejected_program() {
         let tmp = TempDir::new("rejected");
         for (target, _) in vow_cli::Target::ALL {
             let out_file = tmp.path("out");
-            // Only a page must not wait: everywhere else the program builds.
-            let target = if code == "E3060" {
+            // Only a page must not wait, and only an export of WebAssembly cannot test every condition:
+            // everywhere else the program builds.
+            let only = match code.as_str() {
+                "E3060" => Some("web"),
+                "E4048" => Some("wasm"),
+                _ => None,
+            };
+            let target = if let Some(only) = only.filter(|only| *only != target) {
                 let b = vow(&["build", s(p), "--target", target, "-o", s(&tmp.path("fine"))]);
                 assert_eq!(b.status, Some(0), "{}: {}", p.display(), b.stderr);
-                "web"
+                only
             } else {
                 target
             };
@@ -184,8 +190,8 @@ fn every_lowering_code_has_a_rejected_program() {
             assert!(h.stderr.contains(&format!("error[{code}]")), "{}", h.stderr);
             assert!(!out_file.exists());
         }
-        // It is no page.
-        if code == "E3060" {
+        // It is neither a page nor WebAssembly.
+        if ["E3060", "E4048"].contains(&code.as_str()) {
             assert_eq!(vow(&["run", s(p)]).status, Some(0), "{}", p.display());
             covered.insert(code);
             continue;
@@ -197,7 +203,8 @@ fn every_lowering_code_has_a_rejected_program() {
         covered.insert(code);
     }
     for (code, _) in vow_lower::codes::ALL {
-        if *code != vow_lower::codes::E_INTERNAL {
+        // Only a package may call C: the programs for this one are in `ffi.rs`.
+        if ![vow_lower::codes::E_INTERNAL, vow_lower::codes::E_FOREIGN_FUNCTION].contains(code) {
             assert!(covered.contains(*code), "no rejected program for {code}");
         }
     }

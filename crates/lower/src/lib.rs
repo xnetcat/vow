@@ -46,10 +46,13 @@
 
 mod built;
 mod chan;
+mod constant;
+mod foreign;
 mod funcs;
 mod holes;
 mod host;
 mod kept;
+mod library;
 mod narrow;
 mod par;
 mod rt;
@@ -81,7 +84,8 @@ use vow_core::{DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Nam
 use vow_ir::{CtorDef, Export, Expr, Func, FuncId, Import, ImportId, LocalId, MatchArm, ParCall, PrimOp, Program, Ty, TypeDef, TypeId};
 use vow_kernel::{pretty, Binding, Env};
 
-pub use host::{interface, ExportSig, HostType, Interface, STR_DROP as HOST_STR_DROP, STR_NEW as HOST_STR_NEW};
+pub use host::{interface, Condition, ExportSig, HostType, Interface, STR_DROP as HOST_STR_DROP, STR_NEW as HOST_STR_NEW};
+pub use library::{library_functions, LibraryFunction};
 pub use schedule::Site;
 
 use built::Built;
@@ -116,6 +120,8 @@ pub mod codes {
     pub use vow_linear::codes::E_HOLDER_KEPT;
     pub const E_INTERNAL: &str = "E3999";
     pub const E_PAGE_WAITS: &str = "E3060";
+    pub const E_FOREIGN_FUNCTION: &str = "E4045";
+    pub const E_EXPORT_PROMISE: &str = "E4048";
 
     // E3050 was for `spawn` and channels on a target without threads, and there is none any more.
 
@@ -147,6 +153,8 @@ pub mod codes {
             E_PAGE_WAITS,
             "a page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait",
         ),
+        (E_EXPORT_PROMISE, "an `export` for a WebAssembly module with a condition that cannot be tested while it runs"),
+        (E_FOREIGN_FUNCTION, "a proc given to C that uses a variable from outside, or a value that C cannot keep in one word"),
     ];
 }
 
@@ -191,6 +199,12 @@ pub fn lower_page(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
     on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Module { parallel }, holes: true }, Start::Page))
 }
 
+/// Lowers a library for C: the program's `export`s, in the order of [`library_functions`]. Its own `main`, if it has one, is not part
+/// of it. A `par let` runs its calls one after the other.
+pub fn lower_library(env: &Env) -> Result<Program, Vec<Diag>> {
+    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::None, holes: true }, Start::Library))
+}
+
 /// Lowers the program that runs one test (`vow test`) on a native target: its `main`
 /// calls `name`, a `proc` without parameters returning `Bool` in `env`, and returns `pass` or
 /// `fail`. The program's own `main`, if it has one, is not part of it.
@@ -215,6 +229,8 @@ enum Start<'a> {
     Page,
     /// Nowhere: the functions that it exports are called from outside.
     Exports,
+    /// The same for C.
+    Library,
 }
 
 /// What of a target matters here.
@@ -236,6 +252,8 @@ enum Threads {
     /// In WebAssembly a `spawn`, or a channel: the host may call one export while another waits.
     /// A `par let` only with `parallel`.
     Module { parallel: bool },
+    /// In a library for C, which has no threads. (The backend refuses a `spawn`.)
+    None,
 }
 
 /// What a lowered program has of the things that threads are for.
@@ -252,6 +270,7 @@ impl Threads {
         match self {
             Threads::Process => has.par || has.spawn,
             Threads::Module { parallel } => has.spawn || has.channel || (parallel && has.par),
+            Threads::None => has.spawn || has.channel,
         }
     }
 }
@@ -303,7 +322,7 @@ fn lower_places(env: &Env, view: View, start: Start, library: Option<&[u32]>) ->
     let first = match start {
         Start::Main => Some("main"),
         Start::Test(t) => Some(t.name),
-        Start::Page | Start::Exports => None,
+        Start::Page | Start::Exports | Start::Library => None,
     };
     let built = Rc::new(Built::of(env, first, &exports));
     let sites = || library.map(Sites::new);
@@ -328,13 +347,17 @@ fn lower_with(
     let mut l = Lowerer::new(env);
     l.sites = sites;
     l.fns.threaded = threaded;
-    // A program with exports is a WebAssembly module, which has no way to do it.
-    l.fns.gives_back = if view.exports { 0 } else { rt::back::PAGE };
+    // Another program with exports than a library is a WebAssembly module, which has no way to do it.
+    l.fns.gives_back = if view.exports && !matches!(start, Start::Library) { 0 } else { rt::back::PAGE };
     l.built = Some(built.clone());
     let entry = match start {
         Start::Main => l.main(),
         Start::Test(t) => l.test_main(t),
         Start::Page | Start::Exports => Ok(l.define_main(Expr::Int(0))),
+        Start::Library => {
+            l.signatures();
+            l.library_main()
+        }
     };
     let main = match entry {
         Ok(m) if threaded => l.settled(m),
@@ -342,7 +365,7 @@ fn lower_with(
         Err(e) => return Err(vec![e]),
     };
     l.check_externs();
-    if view.exports {
+    if view.exports && !matches!(start, Start::Library) {
         l.exports();
     }
     while let Some(id) = l.queue.pop_front() {
@@ -573,6 +596,10 @@ struct Lowerer<'e> {
     type_by_layout: HashMap<(String, Vec<Vec<Rt>>), TypeId>,
     /// Normal forms, by the structural key of the term and what its context says.
     nf_memo: HashMap<String, TermRef>,
+    /// The values of the constants that were used (`constant.rs`).
+    constants: HashMap<Name, Expr>,
+    /// Whether such a value is being lowered: its texts and blocks are static data.
+    constant: bool,
     type_by_args: HashMap<String, TypeId>,
     layout_params: HashMap<Name, Vec<LayoutParam>>,
     fns: FnTable,
@@ -874,6 +901,8 @@ impl<'e> Lowerer<'e> {
             insts: Vec::new(),
             type_by_layout: HashMap::new(),
             nf_memo: HashMap::new(),
+            constants: HashMap::new(),
+            constant: false,
             type_by_args: HashMap::new(),
             layout_params: HashMap::new(),
             fns: FnTable::default(),
@@ -1073,7 +1102,7 @@ impl<'e> Lowerer<'e> {
             }
         }
         let id = ImportId(u32::try_from(self.imports.len()).unwrap_or(u32::MAX));
-        self.imports.push(Import { module: module.to_string(), name: name.to_string(), params: tys, ret });
+        self.imports.push(Import { module: module.to_string(), name: name.to_string(), params: tys, ret, c: None });
         self.import_by_name.insert(e.name.clone(), (id, params.clone()));
         Ok((id, params))
     }
@@ -1289,6 +1318,10 @@ impl<'e> Lowerer<'e> {
                     return Ok(Some(Ty::I64));
                 }
                 _ => {}
+            }
+            // The builtin types are above, so this is an `extern "C" type`: a pointer.
+            if args.is_empty() && matches!(self.env.decl(name), Some(Decl::TypeConst(c)) if c.params.is_empty() && c.sort == Sort::Own) {
+                return Ok(Some(Ty::I64));
             }
             if let Some(Decl::Data(d)) = self.env.decl(name) {
                 if d.name == *name && d.params.len() == args.len() {
@@ -1670,7 +1703,7 @@ impl<'e> Lowerer<'e> {
                 }
             }
             Term::Int { value, .. } => Ok(Expr::Int(*value)),
-            Term::Str { bytes, .. } if lent => Ok(self.fns.static_str(bytes)),
+            Term::Str { bytes, .. } if lent || self.constant => Ok(self.fns.static_str(bytes)),
             Term::Str { bytes, .. } => Ok(self.lower_str(cx, bytes)),
             Term::Float { bits, .. } => Ok(Expr::F64(vow_core::canonical_f64(*bits))),
             Term::Let { .. } => self.lower_let(cx, t, want, lent),
@@ -1845,6 +1878,11 @@ impl<'e> Lowerer<'e> {
                 if args.len() != f.params.len() {
                     return Err(partial(f.params.len()));
                 }
+                if f.constant {
+                    if let Some(known) = self.lower_constant(cx, &f, want)? {
+                        return Ok(known);
+                    }
+                }
                 let (id, pos) = self.func_instance(&f, cx, &args, span)?;
                 let args: Vec<_> = args.iter().copied().zip(pos).collect();
                 let call = self.with_args(cx, &args, false, |_, _, args| Ok(Expr::Call { func: id, args }))?;
@@ -1867,6 +1905,7 @@ impl<'e> Lowerer<'e> {
                         None => self.lower_builtin(cx, &e, &args, span),
                     },
                     Link::Import { .. } => self.lower_import(cx, &e, &args, want, span),
+                    Link::C(f) => self.lower_foreign(cx, &e, f, &args, want, span),
                 }
             }
             Some(Decl::Data(d)) if *d.name != *name => {
@@ -1927,7 +1966,7 @@ impl<'e> Lowerer<'e> {
         reuse: bool,
         build: impl FnOnce(&mut Lowerer, &mut Cx, Vec<Expr>) -> LResult<Expr>,
     ) -> LResult<Expr> {
-        let mut bind = std::mem::take(&mut cx.bind_args) || reuse;
+        let mut bind = (std::mem::take(&mut cx.bind_args) || reuse) && !self.constant;
         // Each value with its type and whether it is passed on.
         let mut vals = Vec::new();
         for (a, pos) in args {
@@ -1944,6 +1983,11 @@ impl<'e> Lowerer<'e> {
                 ArgPos::Borrowed(rt) => vals.push((self.lower_as(cx, a, *rt, true)?, ir(*rt), true)),
                 ArgPos::Boxed(tid) => {
                     let v = self.lower(cx, a, Some(Ty::Data(*tid)))?;
+                    if self.constant {
+                        let b = self.static_box(*tid, v, cx.span_or(a.span()))?;
+                        vals.push((b, Ty::I64, true));
+                        continue;
+                    }
                     let b = self.fns.box_fn(&self.types, *tid);
                     vals.push((rt::call(b, vec![v]), Ty::I64, true));
                 }

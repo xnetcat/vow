@@ -292,7 +292,7 @@ proc vjq.filter.prelude() -> Str { r"""
   def env: $ENV;
   def del(f): delpaths([path(f)]);
   def paths: path(..) | select(length > 0);
-  def paths(f): . as $v | paths | select(. as $p | $v | getpath($p) | f);
+  def paths(f): path(.. | select(f)) | select(length > 0);
   def leaf_paths: paths(scalars);
   def pick(f): . as $v | reduce path(f) as $p (null; setpath($p; $v | getpath($p)));
   def add(f): reduce f as $x (null; . + $x);
