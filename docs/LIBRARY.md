@@ -95,6 +95,8 @@ any type; those of `std.*` ask for a type whose values may be copied.
 
 `std/option.vow` has `option.Owned(T: Own) : Own`, with `none` and `some(value)`, for values that
 may be linear; `option.has` looks at one and `option.free` frees one.
+`option.try_add(a, b)`, `option.try_sub` and `option.try_mul` give an `option.Option(i64)`: `none` if the result is no
+`i64`. `std.sat_add`, `std.sat_sub` and `std.sat_mul`, for which nothing is imported, give the nearest number that is one.
 
 ### `std/list.vow`
 
