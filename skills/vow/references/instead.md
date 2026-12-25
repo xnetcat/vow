@@ -27,4 +27,4 @@
 | `let j = end_of(s, i); if i < j { continue(j) } else { break(i) }` | `let k = length_of(s, i); continue(i + k)` | a helper returns the new place, not how far it is: one test, and no sum that can wrap |
 
 More: `struct P { x: i64 }` is `type P { p(x: i64) }`, and a changed field is a new value, `let p(x, y) = q; P.p(x, 5)`. `fn f<T>(x: T)` is `fn f(ghost T: Own, x: T) -> T`.
-`try` is `let s = fs.read(path)?;`. A tuple is a type that you declare. `x as f64` is `f64.from_i64(x)`.
+`try` is `let s = fs.read(path)?;`. A tuple is a type that you declare. An argument may name its parameter, `area(3, height = 4)`, and stays at its place; there are no default values. `x as f64` is `f64.from_i64(x)`.

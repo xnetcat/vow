@@ -109,6 +109,30 @@ fn what_is_found_by_its_name() {
             expected: Ok(&[("T.free", "T.kill")]),
         },
         Case {
+            what: "a parameter takes along its name in the calls of every file",
+            files: &[
+                ("a.vow", "fn f(from: i64, |take: i64) -> i64 { from - take }\nfn g() -> i64 { f(3, take = 1) }\n"),
+                ("b.vow", "import \"a.vow\";\nfn h(take: i64) -> i64 { f(from = take, take = f(take, take = take)) }\n"),
+            ],
+            new: "less",
+            expected: Ok(&[
+                (", take: i64", ", less: i64"),
+                ("from - take", "from - less"),
+                (" take = 1", " less = 1"),
+                (", take = f(", ", less = f("),
+                (", take = take", ", less = take"),
+            ]),
+        },
+        Case {
+            what: "also from one of these calls",
+            files: &[
+                ("a.vow", "import \"b.vow\";\nfn h() -> i64 { f(from = 1, |take = 2) }\n"),
+                ("b.vow", "fn f(from: i64, take: i64) -> i64 { from - take }\n"),
+            ],
+            new: "less",
+            expected: Ok(&[("take", "less")]),
+        },
+        Case {
             what: "a type takes along what is written for it by hand",
             files: &[("a.vow", "type |T : Own { ok(s: Str), none }\nproc T.free(x: T) -> Unit { io.print_i64(1); match x { ok(s) => Str.drop(s), none => {} } }\nfn T.other(n: i64) -> i64 { n }\ntype R { ok(n: i64), error(code: i64) }\nproc g(x: T, r: R) -> R { let k = r?; T.free(x); R.ok(k) }\n")],
             new: "V",

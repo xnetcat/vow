@@ -73,7 +73,7 @@ fn named(name: impl Into<String>, span: Span) -> Expr {
 }
 
 fn call(callee: Expr, args: Vec<Expr>, span: Span) -> Expr {
-    at(ExprKind::Call { callee: Box::new(callee), groups: vec![ArgGroup { args, span }] }, span)
+    at(ExprKind::Call { callee: Box::new(callee), groups: vec![ArgGroup::new(args, span)] }, span)
 }
 
 /// The global `name`, whichever file declared it and whatever hides it here.
@@ -941,7 +941,7 @@ impl Expander<'_> {
             };
             let own: Vec<Ident> = op.params.iter().map(|p| p.name.clone()).collect();
             let passed = own.iter().map(|p| named(p.name.clone(), span));
-            let mut group = ArgGroup { args: of_module.iter().cloned().chain(passed).collect(), span };
+            let mut group = ArgGroup::new(of_module.iter().cloned().chain(passed).collect(), span);
             let body = match found.then(|| self.call(&path, span, &mut group)).flatten() {
                 None => at(ExprKind::Hole, span),
                 Some(instead) => at(ExprKind::Call { callee: Box::new(instead.unwrap_or(named(path, span))), groups: vec![group] }, span),

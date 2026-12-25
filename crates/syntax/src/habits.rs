@@ -62,6 +62,7 @@ pub(crate) fn instead(toks: &[Token], at: usize, expected: &str) -> Option<&'sta
         Tok::DotDot => return Some("hint: a range stands after `in`: `for i in 0..n { .. }`, or the test `i in 0..n`"),
         Tok::Comma if expected == "`)`" => return Some("hint: there are no tuples; declare a type such as `type Pair { pair(a: i64, b: i64) }`"),
         Tok::Colon if expected == "`,` or `}`" => return Some(TYPE_DECL),
+        Tok::Colon if expected == "`,` or `)`" => return Some("hint: an argument with the name of its parameter is `name = value`"),
         Tok::Arrow if expected.contains("`=>`") => return Some("hint: an arm is `pattern => value`"),
         Tok::If if expected.contains("`=>`") => return Some("hint: a pattern has no condition; test it with `if` in the arm"),
         Tok::FatArrow if expected.starts_with("`->`") => return Some("hint: a function value is `fn(x: A) => e`, or `proc(x: A) => e` when it has effects"),

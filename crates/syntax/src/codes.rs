@@ -147,6 +147,8 @@ pub const FIELD_TWICE: &str = "E0122";
 pub const NO_BOUND: &str = "E0123";
 pub const FOR_CONTINUE: &str = "E0124";
 pub const FOR_OVER: &str = "E0125";
+/// `f(count = 3)` where the parameter at that place has another name, or none.
+pub const ARGUMENT_NAME: &str = "E0126";
 
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -214,4 +216,5 @@ pub const ALL: &[(&str, &str)] = &[
     (NO_BOUND, "`type T = ..` without a `where`"),
     (FOR_CONTINUE, "`continue` in a `for` with more values than the loop has"),
     (FOR_OVER, "`for x in v` over a value that nothing owns"),
+    (ARGUMENT_NAME, "an argument with a name that is not that of the parameter at its place"),
 ];

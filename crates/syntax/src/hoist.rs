@@ -472,7 +472,7 @@ impl<'a> Hoister<'a> {
                 self.forbid(body, ctx);
                 self.scope.truncate(mark);
             }
-            ExprKind::Continue { args } => {
+            ExprKind::Continue { args, .. } => {
                 for a in args {
                     self.forbid(a, ctx);
                 }
@@ -768,7 +768,7 @@ impl<'a> Hoister<'a> {
                 };
                 return self.loop_expr(vars, *ret, *body, span, out, pos, exit);
             }
-            ExprKind::Continue { args } => {
+            ExprKind::Continue { args, .. } => {
                 let ghosts = self.loops.last().cloned().unwrap_or_default();
                 let args = args
                     .into_iter()
@@ -782,7 +782,7 @@ impl<'a> Hoister<'a> {
                         }
                     })
                     .collect();
-                ExprKind::Continue { args }
+                ExprKind::Continue { args, names: Vec::new() }
             }
             ExprKind::Break { value } => ExprKind::Break { value: Box::new(self.expr(*value, out, Pos::Inner)) },
             ExprKind::Field { scrut, field } => ExprKind::Field { scrut: Box::new(self.expr(*scrut, out, Pos::Inner)), field },
@@ -948,7 +948,7 @@ impl<'a> Hoister<'a> {
                             }
                         })
                         .collect();
-                    ArgGroup { args, span: g.span }
+                    ArgGroup::new(args, g.span)
                 })
                 .collect();
             return Expr { kind: ExprKind::Call { callee: Box::new(callee), groups }, span };
@@ -981,7 +981,7 @@ impl<'a> Hoister<'a> {
                 }
                 seen_args += 1;
             }
-            done.push(ArgGroup { args, span: g.span });
+            done.push(ArgGroup::new(args, g.span));
             if i == 0 && is_proc {
                 self.effects += 1;
                 if n_groups == 1 && pos.keeps_proc_call() {

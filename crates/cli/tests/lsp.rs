@@ -862,7 +862,34 @@ fn renaming_refuses_what_would_change_the_meaning() {
     let uri = c.open(&path, "");
     let cases: &[(&str, &str, Result<&str, &str>)] = &[
         ("fn f(|a: i64, b: i64) -> i64 { a + b }", "c", Ok("fn f(c: i64, b: i64) -> i64 { c + b }")),
-        ("fn f(|a: i64, b: i64) -> i64 { a + b }", "b", Err("mix them up")),
+        ("fn f(|a: i64, b: i64) -> i64 { a + b }", "b", Err("beside")),
+        // The name of an argument goes with that of its parameter, from both ends.
+        (
+            "fn f(|a: i64, b: i64) -> i64 { a + b }\nfn g(a: i64) -> i64 { f(a = a, b = f(a = 1, 2)) }",
+            "c",
+            Ok("fn f(c: i64, b: i64) -> i64 { c + b }\nfn g(a: i64) -> i64 { f(c = a, b = f(c = 1, 2)) }"),
+        ),
+        (
+            "fn f(a: i64, ghost ok: 0 <= a) -> i64 { let g = fn(a: i64) => a; g(a) }\nfn g() -> i64 { f(|a = 1) }",
+            "c",
+            Ok("fn f(c: i64, ghost ok: 0 <= c) -> i64 { let g = fn(a: i64) => a; g(c) }\nfn g() -> i64 { f(c = 1) }"),
+        ),
+        (
+            "type T { t(|x: i64, y: i64) }\nfn f(a: T) -> T { T.t(x = a.y, y = a.x) }",
+            "z",
+            Ok("type T { t(z: i64, y: i64) }\nfn f(a: T) -> T { T.t(z = a.y, y = a.z) }"),
+        ),
+        ("fn g(a: i64) -> i64 { g(|c = 1) }", "d", Err("no name")),
+        (
+            "proc f(n: i64) -> i64 { loop (i: i64 = 0, |s: i64 = 0) -> i64 { if i < 3 { continue(i = i + 1, s = 7) } else { break(s) } } }",
+            "t",
+            Ok("proc f(n: i64) -> i64 { loop (i: i64 = 0, t: i64 = 0) -> i64 { if i < 3 { continue(i = i + 1, t = 7) } else { break(t) } } }"),
+        ),
+        (
+            "proc f() -> i64 { for i in 0..3 with s: i64 = 0 { let s = 1; continue(|s = s) } }",
+            "t",
+            Ok("proc f() -> i64 { for i in 0..3 with t: i64 = 0 { let s = 1; continue(t = s) } }"),
+        ),
         ("fn f(a: i64) -> i64 { let b = 1; |a + b }", "b", Err("mix them up")),
         ("fn f(a: i64) -> i64 { let |b = 1; a + b }", "a", Err("mix them up")),
         // Hidden only where nothing is used.

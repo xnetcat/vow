@@ -267,7 +267,8 @@ pub fn with(
     }
     let binders = binders.into_iter().map(|b| Ident { name: field_name(&b.name, number), span: b.span }).collect();
     let end = Span::new(span.file, span.end.saturating_sub(1), span.end);
-    let kind = ExprKind::Call { callee: Box::new(Expr { kind: ExprKind::Global(WITH), span: end }), groups: vec![ArgGroup { args, span }] };
+    let kind =
+        ExprKind::Call { callee: Box::new(Expr { kind: ExprKind::Global(WITH), span: end }), groups: vec![ArgGroup::new(args, span)] };
     let body = Expr { kind, span };
     let arm = Arm { ctor: Ident { name: WITH.into(), span }, binders, body, span };
     let m = Match { lent: false, scrut: value, as_name: None, with_name: None, returns: None, arms: vec![arm] };

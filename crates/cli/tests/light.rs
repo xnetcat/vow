@@ -1084,3 +1084,19 @@ type Full : Own = Bytes(4) where Bytes.get(4, self, 0) == 1
     both_ways("ranges", &before, src, &mut hidden);
     assert!(hidden.is_empty(), "{hidden:?}");
 }
+
+/// With and without the names of the arguments it is the same declaration.
+#[test]
+fn names_of_arguments_mean_nothing_more() {
+    let program = |named: bool| {
+        let n = |name: &str| if named { format!("{name} = ") } else { String::new() };
+        let (x, y, a, i, s) = (n("x"), n("y"), n("a"), n("i"), n("s"));
+        format!(
+            "import \"std/vec.vow\";\ntype P {{ p(x: i64, y: i64) }}\nfn sub(x: i64, y: i64) -> i64 where 0 <= y {{ x - y }}\n\
+             fn f(p: P) -> P where p.y in 0..9 {{ P.p({x}sub({x}p.x, {y}p.y), {y}i64.div({a}p.y, 2)) }}\n\
+             proc g() -> i64 {{ loop (i: i64 = 0, s: i64 = 1) -> i64 where 0 <= i {{ if i < 3 {{ continue({i}i + 1, {s}s) }} else {{ break(s) }} }} }}\n\
+             proc h() -> i64 {{ for k in 0..3 with s: i64 = 0 {{ continue({s}s + k) }} }}\nproc main() {{}}\n"
+        )
+    };
+    same(&program(true), &program(false));
+}

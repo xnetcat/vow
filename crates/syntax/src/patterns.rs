@@ -524,7 +524,7 @@ fn test(place: &Expr, literal: &Pattern) -> Expr {
         Pattern::Str(bytes, _) => {
             let args = vec![place, Expr { kind: ExprKind::Str(bytes.clone()), span }];
             let callee = Box::new(Expr { kind: ExprKind::Name(STR_EQ.into()), span });
-            ExprKind::Call { callee, groups: vec![ArgGroup { args, span }] }
+            ExprKind::Call { callee, groups: vec![ArgGroup::new(args, span)] }
         }
         Pattern::Int(n, _) => {
             ExprKind::Binary { ops: vec![(BinOp::Eq, span)], operands: vec![place, Expr { kind: ExprKind::Int(*n), span }] }
@@ -566,7 +566,7 @@ pub fn size(e: &Expr) -> (usize, usize) {
                 todo.extend(vars.iter().flat_map(|v| [&v.ty, &v.init]));
                 todo.extend([&**ret, &**body]);
             }
-            ExprKind::Continue { args } => todo.extend(args),
+            ExprKind::Continue { args, .. } => todo.extend(args),
             ExprKind::Break { value } => todo.push(value),
             ExprKind::Call { callee, groups } => {
                 todo.push(callee);

@@ -861,3 +861,147 @@ fn quotes_in_a_value() {
         "a\"\"\"b }\"{ { <3> 34\n",
     );
 }
+
+/// `f(count = 3)` is `f(3)`: the name is compared with the declaration, and the place decides.
+#[test]
+fn arguments_with_names() {
+    prints(
+        r#"import "std/vec.vow";
+type Point { at(x: i64, y: i64) } derive (show)
+type Pair(A: Type, B: Type) { pair(a: A, b: B) }
+type L : Own { l(items: vec.Vec(i64), n: i64) }
+proc later(ms: i64, by: i64) -> i64 { ms + by }
+service Clock { ahead(ms: i64, by: i64) -> i64 = later }
+axiom same : (n: i64, m: i64) -> Eq(i64, n + m, n + m);
+fn sub(from: i64, take: i64) -> i64 { from - take }
+fn under(x: i64, limit: i64) -> i64 where lo: 0 <= x, hi: x < limit { x }
+fn down(n: i64, acc: i64) -> i64 where 0 <= n decreases n {
+    if n == 0 { acc } else { down(n = n - 1, acc = acc + n) }
+}
+fn known(k: i64) -> i64 where 0 < k { ghost let _ = down.unfold(n = k, acc = 0); k }
+fn first(ref v: vec.Vec(i64), at: i64) -> i64 where at in 0..vec.len(v) { v[at] }
+fn L.free(l: L) -> Unit { match l { l(items, _) => vec.drop(v = items) } }
+rec {
+proc even(n: i64) -> Bool where 0 <= n { if n == 0 { true } else { odd(n = n - 1) } }
+proc odd(n: i64) -> Bool where 0 <= n { if n == 0 { false } else { even(n = n - 1) } }
+}
+proc say(what: Str, n: i64) -> i64 { print_line($"{what} {n}"); Str.drop(what); n }
+proc main() needs Clock {
+    print_line($"{Point.at(x = 3, y = 4)} {Point.at(3, y = 4)}");
+    print_line($"{sub(from = 10, take = 3)} {sub(10, take = 3)} {sub(from = 10, 3)}");
+    print_line($"{under(x = 3, limit = 5)} {under(3, limit = 5, lo = auto, hi = auto)} {under(3, 5, auto, hi = auto)}");
+    print_line($"{down(n = 4, acc = 0)} {i64.div(a = 7, b = 2)} {i64.div(7, 2, nz = auto)} {even(n = 6)}");
+    let p: Pair(A = i64, B = Bool) = Pair.pair(a = 1, b = true);
+    let q = Pair.pair(A = i64, B = Bool, a = 1, b = true);
+    print_line($"{p.a + q.a} {Clock.ahead(ms = 1, by = 2)}");
+    // What is written first is computed first.
+    print_line($"{sub(from = say("a", n = 1), take = say(what = "b", 2))}");
+    let l = L.l(items = vec.push(vec.new(T = i64), 5), n = 2);
+    print_line($"{first(v = l.items, at = 0)} {first(l.items, at = 0)}");
+    L.free(l = l);
+    let s = loop (i: i64 = 0, sum: i64 = 0) -> i64 where i in 0..=5 {
+        if i < 5 { continue(i = i + 1, sum = sum + i) } else { break(sum) }
+    };
+    let t = for k in 0..5 with sum: i64 = 0 { if k == 2 { continue(sum = sum) } else { sum + k } };
+    print_line($"{s} {t}");
+    io.print_i64(x = s);
+}
+"#,
+        "at(3, 4) at(3, 4)\n7 7 7\n3 3 3\n10 3 3 true\n2 3\na 1\nb 2\n-1\n5 5\n10 8\n10\n",
+    );
+}
+
+/// The place decides, so a name that is wrong there is an error, whatever else it is the name of.
+#[test]
+fn wrong_names_of_arguments() {
+    wrong(
+        "type P { p(x: i64, y: i64) }\ntype Q(A: Type) { q(a: A) }\nfn sub(from: i64, take: i64) -> i64 { from - take }\n\
+         fn curry(a: i64) -> (b: i64) -> i64 { fn(b: i64) => a + b }\nfn flag(ok: Bool) -> i64 { if ok { 1 } else { 0 } }\n\
+         fn low(x: i64) -> i64 where 0 <= x { x }\nfn any(_: i64) -> i64 { 1 }\n",
+        &[
+            ("fn f() -> i64 { sub(take = 3, from = 10) }", "E0126", "an argument of `sub`: expected `from` at this place, found `take`\n"),
+            (
+                "fn f() -> i64 { sub(take = 3, 10) }",
+                "E0126",
+                "hint: a name moves no argument: they stand in the order `from, take`, and `from` comes here",
+            ),
+            ("fn f() -> i64 { sub(form = 3, 10) }", "E0126", "hint: write `from = ..`, or only the value"),
+            (
+                "fn f() -> i64 { sub(3, take = 10, take = 3) }",
+                "E0126",
+                "an argument of `sub`: expected only a value, because there is no parameter at this place",
+            ),
+            ("fn f() -> i64 { sub(3, from = 10) }", "E0126", "an argument of `sub`: expected `take` at this place"),
+            ("fn f() -> P { P.p(y = 3, x = 10) }", "E0126", "an argument of `P.p`: expected `x` at this place"),
+            ("fn f() -> Q(i64) { Q.q(A = 3) }", "E0126", "an argument of `Q.q`: expected `a` at this place"),
+            ("fn f() -> Q(B = i64) { Q.q(3) }", "E0126", "an argument of `Q`: expected `A` at this place"),
+            ("fn f() -> i64 { curry(1)(b = 2) }", "E0126", "expected only a value after the first `(..)`, which goes to the result"),
+            (
+                "fn f() -> i64 { curry(a = 1, b = 2) }",
+                "E0126",
+                "an argument of `curry`: expected only a value, because there is no parameter at this place",
+            ),
+            ("fn f(x: i64) -> i64 { flag(x = 3) }", "E0126", "hint: write `ok = ..`; to compare `x` with a value, write `x == ..`"),
+            (
+                "fn f() -> i64 { low(3, _ = auto) }",
+                "E0126",
+                "an argument of `low`: expected only a value, because the parameter at this place has no name, found `_`",
+            ),
+            (
+                "fn f() -> i64 { any(_ = 3) }",
+                "E0126",
+                "an argument of `any`: expected only a value, because the parameter at this place has no name, found `_`",
+            ),
+            ("fn f() -> Eq(a = i64, 1, 1) { refl(i64, 1) }", "E0126", "found one of a value or of a built-in form"),
+            ("fn f() -> Eq(i64, 1, 1) { refl(i64, x = 1) }", "E0126", "found one of a value or of a built-in form"),
+            ("fn f(g: (n: i64) -> i64) -> i64 { g(n = 3) }", "E0126", "found one of a value or of a built-in form"),
+            (
+                "fn f(sub: (from: i64, take: i64) -> i64) -> i64 { sub(from = 3, take = 1) }",
+                "E0126",
+                "found one of a value or of a built-in form",
+            ),
+            ("fn f() -> i64 { (fn(n: i64) => n)(n = 3) }", "E0126", "found one of a value or of a built-in form"),
+            ("proc f() { print(x = 3) }", "E0126", "an argument of `print` with a name: expected only the value, found `x`"),
+            ("fn f() -> i64 { nothing(n = 3) }", "E1001", "unknown name"),
+            ("fn f() -> i64 { sub(from: 3, take: 1) }", "E0100", "hint: an argument with the name of its parameter is `name = value`"),
+            ("fn f() -> i64 { sub(from = , 1) }", "E0100", "expected an expression"),
+            ("fn f() -> i64 { sub(P.x = 1, 1) }", "E0100", "expected `,` or `)`, found `=`"),
+            ("fn f() -> i64 { sub(from = 1) }", "E2002", "type mismatch"),
+            (
+                "proc f() -> i64 { loop (i: i64 = 0, s: i64 = 0) -> i64 { if i < 5 { continue(s = 1, i = 2) } else { break(s) } } }",
+                "E0126",
+                "an argument of `continue`: expected `i` at this place, found `s`",
+            ),
+            (
+                "proc f() -> i64 { for i in 0..3 with s: i64 = 0 { continue(i = 1) } }",
+                "E0126",
+                "an argument of `continue`: expected `s` at this place, found `i`",
+            ),
+            ("proc f() { for i in 0..3 { continue(i = 1) } }", "E0124", "expected no value, found 1"),
+            ("fn f() -> i64 { let sub = 1; sub(from = 3, take = 1) }", "E0126", "found one of a value or of a built-in form"),
+        ],
+    );
+}
+
+/// What the cache knows of a call stays true when the declaration that it calls gets other names.
+#[test]
+fn a_parameter_with_another_name_is_noticed() {
+    let dir = TempDir::new("short");
+    let file = dir.path("p.vow");
+    let cache = dir.path("cache");
+    let check = |parameters: &str| {
+        let text =
+            format!("fn sub({parameters}) -> i64 {{ from - take }}\nproc main() {{ print_line($\"{{sub(from = 3, take = 1)}}\"); }}\n");
+        std::fs::write(&file, text).expect("write");
+        run_cmd(Command::new(vow_bin()).arg("run").arg(&file).env(vow_cli::CACHE_DIR_VAR, &cache), Duration::from_secs(60))
+    };
+    for _ in 0..2 {
+        assert_eq!(check("from: i64, take: i64").stdout, "2\n");
+        let other = check("take: i64, from: i64");
+        assert!(
+            other.stderr.contains("error[E0126]: the name of an argument of `sub`: expected `take` at this place, found `from`"),
+            "{}",
+            other.stderr
+        );
+    }
+}

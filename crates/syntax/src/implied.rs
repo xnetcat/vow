@@ -28,6 +28,10 @@
 //!
 //! `continue` leaves out the last variables of its loop in the same way.
 //!
+//! **Names of arguments.** `f(a, count = 3)` says which parameter the argument is for. The place
+//! alone decides that, so the name is compared with the declaration and then taken away: the call
+//! is the same with it and without it.
+//!
 //! **`print`.** Where nothing has the name `print`, `print(x)` writes the text of `x`.
 //!
 //! An `auto` added here has an empty span, just before the `)`, and an argument left out at the
@@ -44,7 +48,10 @@ use crate::short;
 use crate::{Globals, Vis};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use vow_core::builtins::{GlobalKind, BOOL, BOOL_FALSE, BOOL_TRUE, I64, IO_PRINT_STR, PROC, SPECIAL_EQ, STD_PRINT, UNFOLD_SUFFIX, UNIT};
+use vow_core::builtins::{
+    GlobalKind, BOOL, BOOL_FALSE, BOOL_TRUE, I64, IO_PRINT_STR, PROC, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL, STD_PRINT, UNFOLD_SUFFIX,
+    UNIT,
+};
 use vow_core::{Diag, FnKind, Link, Mult, Span};
 
 /// What a function gives when it has all its arguments, or what a variable is.
@@ -300,8 +307,83 @@ fn gives(ty: &Expr, hidden: &dyn Fn(&str) -> bool) -> Gives {
     }
 }
 
+/// The names of the parameters of a declaration, in order.
+pub type Names = Rc<[String]>;
+
+/// What is known of the declarations of an item: what calls of each may leave out, and the names of
+/// its parameters.
+#[derive(Clone, Default)]
+pub struct Own {
+    pub implied: Vec<(String, Implied)>,
+    pub names: Vec<(String, Names)>,
+}
+
+/// The names of the parameters of all that `d` declares.
+fn names_of(d: &Decl) -> Vec<(String, Names)> {
+    let names = |params: &[Param]| -> Names { params.iter().map(|p| p.name.name.clone()).collect() };
+    match d {
+        Decl::Fn { name, params, decreases, .. } => {
+            let own = names(params);
+            let unfold = decreases.iter().map(|_| (format!("{}{UNFOLD_SUFFIX}", name.name), own.clone())).collect::<Vec<_>>();
+            [(name.name.clone(), own)].into_iter().chain(unfold).collect()
+        }
+        Decl::Extern { name, params, .. } | Decl::TypeConst { name, params, .. } => vec![(name.name.clone(), names(params))],
+        Decl::Data { name, params, ctors, .. } => {
+            let of = |c: &Ctor| params.iter().chain(&c.fields).map(|p| p.name.name.clone()).collect();
+            let ctors = ctors.iter().map(|c| (format!("{}.{}", name.name, c.name.name), of(c)));
+            [(name.name.clone(), names(params))].into_iter().chain(ctors).collect()
+        }
+        Decl::Axiom { name, ty, .. } => {
+            let (mut all, mut ty) = (Vec::new(), ty);
+            while let ExprKind::Pi { binder, cod, .. } = &ty.kind {
+                all.push(binder.as_ref().map_or("_", |(_, id)| &id.name).to_string());
+                ty = cod;
+            }
+            vec![(name.name.clone(), all.into())]
+        }
+        Decl::Service { name, ops, .. } => ops.iter().map(|o| (format!("{}.{}", name.name, o.name.name), names(&o.params))).collect(),
+    }
+}
+
+/// What is wrong with `n`, the name of an argument at the place `at` of `names`. `whose` these are.
+fn wrong_name(n: &Ident, at: usize, names: &[String], whose: &str, kind: &str, known: &dyn Fn(&str) -> bool) -> Option<Diag> {
+    let right = names.get(at);
+    if right == Some(&n.name) && n.name != "_" {
+        return None;
+    }
+    let expected = match right {
+        Some(r) if r != "_" => format!("`{r}` at this place"),
+        Some(_) => format!("only a value, because the {kind} at this place has no name"),
+        None => format!("only a value, because there is no {kind} at this place"),
+    };
+    let message = format!("the name of an argument of {whose}: expected {expected}, found `{}`", n.name);
+    let d = Diag::new(codes::ARGUMENT_NAME, n.span, message);
+    let order = || names.iter().map(String::as_str).filter(|n| *n != "_").collect::<Vec<_>>().join(", ");
+    Some(match right {
+        Some(r) if r != "_" && n.name != "_" && names.contains(&n.name) => {
+            d.note(format!("hint: a name moves no argument: they stand in the order `{}`, and `{r}` comes here", order()))
+        }
+        Some(r) if r != "_" && known(&n.name) => {
+            d.note(format!("hint: write `{r} = ..`; to compare `{}` with a value, write `{} == ..`", n.name, n.name))
+        }
+        Some(r) if r != "_" => d.note(format!("hint: write `{r} = ..`, or only the value")),
+        _ => d.note("hint: write only the value"),
+    })
+}
+
+/// A message about the name before the value of a `print`.
+fn wrong_print(n: &Ident) -> Diag {
+    Diag::new(codes::ARGUMENT_NAME, n.span, format!("an argument of `print` with a name: expected only the value, found `{}`", n.name))
+        .note("hint: write only the value")
+}
+
+/// Compares the `names` in the arguments of a `continue` in a `for` with what the loop carries.
+pub fn names_of_continue(names: &[ArgName], carried: &[String], diags: &mut Vec<Diag>) {
+    diags.extend(names.iter().find_map(|n| wrong_name(&n.name, n.at, carried, "`continue`", "value", &|_| false)));
+}
+
 /// Fills in what the declarations `ds` leave out: one, or the members of a group. `notes` takes
-/// down what they could leave out and what they do. Returns what calls of them may leave out.
+/// down what they could leave out and what they do. Returns what is known of their calls.
 pub fn complete(
     ds: &mut [&mut Decl],
     globals: &Globals,
@@ -309,9 +391,9 @@ pub fn complete(
     later: &HashMap<String, bool>,
     notes: Notes,
     diags: &mut Vec<Diag>,
-) -> Vec<(String, Implied)> {
+) -> Own {
     let mut c = Completer {
-        own: Vec::new(),
+        own: Own::default(),
         globals,
         vis,
         later,
@@ -357,7 +439,8 @@ pub fn complete(
             }
         }
     }
-    let own: Vec<_> = ds.iter().flat_map(|d| of_decl(d, globals, vis)).collect();
+    let own =
+        Own { implied: ds.iter().flat_map(|d| of_decl(d, globals, vis)).collect(), names: ds.iter().flat_map(|d| names_of(d)).collect() };
     c.own.clone_from(&own);
     for d in ds {
         c.locals.clear();
@@ -388,14 +471,14 @@ struct Local {
 }
 
 struct Completer<'a> {
-    own: Vec<(String, Implied)>,
+    own: Own,
     globals: &'a Globals,
     vis: Vis<'a>,
     /// The names that the file declares after this declaration.
     later: &'a HashMap<String, bool>,
     locals: Vec<Local>,
-    /// What `continue` may leave out in the enclosing loops, innermost last.
-    loops: Vec<Implied>,
+    /// What `continue` may leave out in the enclosing loops, innermost last, and their variables.
+    loops: Vec<(Implied, Names)>,
     /// Whether each of them is written, and not what a `for` stands for.
     written: Vec<bool>,
     /// What patterns have used up, and how deep the tests around this place are nested.
@@ -508,7 +591,7 @@ impl Completer<'_> {
         if self.local(path).is_some() {
             return Implied::default();
         }
-        match self.own.iter().find(|(n, _)| n == path) {
+        match self.own.implied.iter().find(|(n, _)| n == path) {
             Some((_, i)) => *i,
             None => self.globals.implied(path, self.vis),
         }
@@ -602,20 +685,63 @@ impl Completer<'_> {
     }
 
     /// Adds the arguments left out of `args`, a list of `callee` that ends at the end of `whole`
-    /// with its `)`.
-    fn fill(&mut self, args: &mut Vec<Expr>, i: Implied, callee: Span, whole: Span) {
+    /// with its `)`. Returns how many first ones.
+    fn fill(&mut self, args: &mut Vec<Expr>, names: &[ArgName], i: Implied, callee: Span, whole: Span) -> usize {
         let autos = args.iter().rev().take(i.facts as usize).take_while(|a| matches!(a.kind, ExprKind::Auto) && a.span.start < a.span.end);
         let autos = if args.len() == i.params as usize { autos.count() } else { 0 };
         if let (Some(last), true) = (args.last(), autos > 0) {
             let from = args.len().checked_sub(autos + 1).and_then(|k| args.get(k)).map(|a| a.span.end);
-            let first = args.get(args.len() - autos).map_or(last.span.start, |a| a.span.start);
+            let at = args.len() - autos;
+            let named = names.iter().find(|n| n.at == at).map(|n| n.name.span.start);
+            let first = named.or(args.get(at).map(|a| a.span.start)).unwrap_or(last.span.start);
             self.notes.written.push(Span::new(last.span.file, from.unwrap_or(first), last.span.end));
         }
         let (first, last) = i.left_out(args.len(), args.first().is_some_and(|a| self.is_type(a)));
         args.splice(0..0, (0..first).map(|_| Expr { kind: ExprKind::LeftOut, span: callee }));
         let at = whole.end.saturating_sub(1);
         args.extend((0..last).map(|_| Expr { kind: ExprKind::Auto, span: Span::new(whole.file, at, at) }));
-        self.notes.arguments(args, callee, (first, last), i.first as usize, whole.end);
+        // Who writes the names of arguments wants to see them.
+        let could = if names.is_empty() { i.first as usize } else { 0 };
+        self.notes.arguments(args, callee, (first, last), could, whole.end);
+        first
+    }
+
+    /// Compares the names in the first argument list of a call of `callee`, whose arguments start
+    /// at the place `first`, with the declaration, and takes them away.
+    fn argument_names(&mut self, callee: &Expr, groups: &mut [ArgGroup], first: usize) {
+        let mut lists = groups.iter_mut().map(|g| std::mem::take(&mut g.names));
+        let names = lists.next().unwrap_or_default();
+        let none = |n: &ArgName, message: &str| Diag::new(codes::ARGUMENT_NAME, n.name.span, message).note("hint: write only the value");
+        let later = lists.flatten().next().map(|n| {
+            none(&n, "an argument with a name: expected only a value after the first `(..)`, which goes to the result, found a name")
+        });
+        self.diags.extend(later);
+        if names.is_empty() {
+            return;
+        }
+        let path = match &callee.kind {
+            ExprKind::Name(path) if self.local(path).is_none() => Some(path),
+            _ => None,
+        };
+        let declared = path.and_then(|p| match self.own.names.iter().find(|(n, _)| n == p) {
+            Some((_, names)) => Some(names.clone()),
+            None => self.globals.names(p, self.vis),
+        });
+        if let (Some(path), Some(declared)) = (path, declared) {
+            let known = |n: &str| self.local(n).is_some();
+            let whose = format!("`{path}`");
+            let wrong = names.iter().find_map(|n| wrong_name(&n.name, first + n.at, &declared, &whose, "parameter", &known));
+            self.diags.extend(wrong);
+            return;
+        }
+        // What is not declared, or not read, is told where the names are looked up.
+        let special = |p: &str| [SPECIAL_EQ, SPECIAL_REFL, SPECIAL_EQ_ELIM, PROC].contains(&p);
+        let value = |p: &str| p.split('.').next().is_some_and(|v| self.local(v).is_some());
+        if path.is_none_or(|p| special(p) || value(p)) {
+            let message =
+                "an argument with a name: expected a call of a declaration by its name, found one of a value or of a built-in form";
+            self.diags.extend(names.first().map(|n| none(n, message)));
+        }
     }
 
     /// Writes the call that `print(x)` or `print_line(x)` stands for in its place, where nothing has
@@ -628,7 +754,7 @@ impl Completer<'_> {
         }
         let known = self.local(name).is_some()
             || self.later.contains_key(name)
-            || self.own.iter().any(|(n, _)| n == name)
+            || self.own.implied.iter().any(|(n, _)| n == name)
             || self.globals.visible_kind(name, self.vis).is_some();
         let [ArgGroup { args, .. }] = groups else { return false };
         if known || args.len() != 1 {
@@ -662,7 +788,7 @@ impl Completer<'_> {
     /// match it gives the value a name. Any other name there is that of a constructor.
     fn names_rest(&self, name: &str, used: &Expr) -> bool {
         self.local(name).is_none()
-            && !self.own.iter().any(|(n, _)| n == name)
+            && !self.own.implied.iter().any(|(n, _)| n == name)
             && self.globals.visible_kind(name, self.vis).is_none()
             && par::mention(used, &[name], &|path| self.globals.visible_kind(path, self.vis).is_some()).is_some()
     }
@@ -777,17 +903,23 @@ impl Completer<'_> {
                 if written {
                     self.notes.facts(&all, starts, span.start + 4, ret.span.end, Some(span), " = auto");
                 }
-                self.loops.push(Implied { params: count(vars.len()), facts: count(facts), ..Implied::default() });
+                let names = vars.iter().map(|v| v.name.name.clone()).collect();
+                self.loops.push((Implied { params: count(vars.len()), facts: count(facts), ..Implied::default() }, names));
                 self.expr(body);
                 self.loops.pop();
                 self.written.pop();
                 self.locals.truncate(mark);
             }
-            ExprKind::Continue { args } => {
+            ExprKind::Continue { args, names } => {
                 for a in args.iter_mut() {
                     self.expr(a);
                 }
-                let i = self.loops.last().copied().unwrap_or_default();
+                let (i, own) = self.loops.last().cloned().unwrap_or_default();
+                let known = |n: &str| !own.iter().any(|o| o == n) && self.local(n).is_some();
+                let wrong = |n: &ArgName| wrong_name(&n.name, n.at, &own, "`continue`", "variable", &known);
+                let names = std::mem::take(names);
+                let wrong = names.iter().find_map(wrong);
+                self.diags.extend(wrong);
                 if self.written.last() == Some(&false) {
                     // It gives the number and all values: only the proofs are left out.
                     let (_, last) = i.left_out(args.len(), false);
@@ -795,7 +927,7 @@ impl Completer<'_> {
                     args.extend((0..last).map(|_| Expr { kind: ExprKind::Auto, span: at }));
                 } else {
                     let word = Span::new(span.file, span.start, span.start + 8);
-                    self.fill(args, i, word, span);
+                    self.fill(args, &names, i, word, span);
                 }
             }
             ExprKind::Break { value } => self.expr(value),
@@ -806,9 +938,15 @@ impl Completer<'_> {
                     self.expr(a);
                 }
                 if print {
+                    for g in groups.iter_mut() {
+                        for n in std::mem::take(&mut g.names) {
+                            self.diags.push(wrong_print(&n.name));
+                        }
+                    }
                     return;
                 }
                 let i = self.implied(callee);
+                let mut first = 0;
                 match groups.as_mut_slice() {
                     // The result of a proc type.
                     [g] if matches!(&callee.kind, ExprKind::Name(n) if n == PROC) => {
@@ -823,10 +961,14 @@ impl Completer<'_> {
                             *a = Expr { span: cond.span, kind: ExprKind::Holds(Box::new(cond)) };
                         }
                     }
-                    [g] => self.fill(&mut g.args, i, callee.span, g.span),
+                    [g] => first = self.fill(&mut g.args, &g.names, i, callee.span, g.span),
                     _ => {}
                 }
-                self.notes.call(e, &|n| self.locals.iter().all(|l| l.name != n));
+                let named = groups.iter().any(|g| !g.names.is_empty());
+                self.argument_names(callee, groups, first);
+                if !named {
+                    self.notes.call(e, &|n| self.locals.iter().all(|l| l.name != n));
+                }
             }
             ExprKind::Binary { ops, operands } => {
                 for o in operands.iter_mut() {

@@ -150,18 +150,14 @@ pub(crate) fn resolve_items(
                 if good {
                     out.extend(group.map(Decl::Rec));
                 }
-                for (n, i) in own {
-                    globals.insert_implied(n, i);
-                }
+                globals.insert_own(own);
                 for d in tests.iter().filter(|_| good) {
                     out.extend(property(globals, d, file, derived, diags));
                 }
             }
             Item::Decl(mut d) if matches!(*d, ast::Decl::Service { .. }) => {
                 let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), diags);
-                for (n, i) in own {
-                    globals.insert_implied(n, i);
-                }
+                globals.insert_own(own);
                 let ast::Decl::Service { name, params, ops, span } = *d else { continue };
                 let before = diags.len();
                 let (service, decls) = services::declare(&name, &params, &ops, span, globals, vis, diags);
@@ -203,9 +199,7 @@ pub(crate) fn resolve_items(
                         out.push(decl);
                     }
                 }
-                for (n, i) in own {
-                    globals.insert_implied(n, i);
-                }
+                globals.insert_own(own);
                 if let Some((n, i)) = ty {
                     globals.insert_type(n, derive::TypeInfo { read_with, ..i });
                 }
@@ -1025,7 +1019,7 @@ impl<'a> Resolver<'a> {
                 acc.unwrap_or_else(|| hole(span))
             }
             ExprKind::Loop { vars, ret, body } => self.loop_expr(vars, ret, body, span),
-            ExprKind::Continue { args } => {
+            ExprKind::Continue { args, .. } => {
                 let args = self.args(args);
                 match self.loops.last() {
                     Some(Some(n)) if *n != args.len() && *n != ANY => {

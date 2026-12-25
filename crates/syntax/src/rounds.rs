@@ -4,6 +4,7 @@
 
 use crate::ast::*;
 use crate::codes;
+use crate::implied;
 use crate::parser::nothing;
 use crate::short::{is_simple, outside};
 use vow_core::builtins::{EACH, I64, LENGTH, UNIT};
@@ -41,7 +42,7 @@ fn block(stmts: Vec<Stmt>, tail: Expr, span: Span) -> Expr {
 
 struct Rounds<'d> {
     /// Whether a value goes from one round to the next.
-    carries: bool,
+    carries: Option<String>,
     /// Whether the last number belongs to the range, and what it is.
     last: Option<Expr>,
     diags: &'d mut Vec<Diag>,
@@ -65,13 +66,15 @@ impl Rounds<'_> {
                 }
             }
             ExprKind::Break { .. } => {}
-            ExprKind::Continue { args } => {
-                let args = std::mem::take(args);
-                let wanted = usize::from(self.carries);
+            ExprKind::Continue { args, names } => {
+                let (args, names) = (std::mem::take(args), std::mem::take(names));
+                let wanted = usize::from(self.carries.is_some());
                 if args.len() > wanted {
-                    let what = if self.carries { "the next value of the variable after `with`" } else { "no value" };
+                    let what = if self.carries.is_some() { "the next value of the variable after `with`" } else { "no value" };
                     let message = format!("`continue` in a `for` goes on with the next number: expected {what}, found {}", args.len());
                     self.diags.push(Diag::new(codes::FOR_CONTINUE, span, message));
+                } else {
+                    implied::names_of_continue(&names, self.carries.as_slice(), self.diags);
                 }
                 let value = args.into_iter().next().unwrap_or_else(|| nothing(span));
                 *e = self.next(value, span);
@@ -90,7 +93,7 @@ impl Rounds<'_> {
         let mut stmts = Vec::new();
         let mut args = vec![next];
         let mut last = nothing(span);
-        match (self.carries, &self.last) {
+        match (self.carries.is_some(), &self.last) {
             (true, None) => args.push(value),
             (true, Some(_)) => {
                 stmts.push(Stmt::Let { ghost: false, name: ident(NEXT, value.span), ty: None, val: value, span });
@@ -100,7 +103,7 @@ impl Rounds<'_> {
             (false, _) if unit => {}
             (false, _) => stmts.push(Stmt::Expr { span: value.span, expr: value }),
         }
-        let mut end = expr(ExprKind::Continue { args }, span);
+        let mut end = expr(ExprKind::Continue { args, names: Vec::new() }, span);
         if let Some(to) = &self.last {
             // `i + 1` may not exist after the last number.
             let last = expr(ExprKind::Break { value: Box::new(last) }, span);
@@ -152,7 +155,7 @@ pub fn written_out(f: For, span: Span, local: &dyn Fn(&str) -> bool, global: &dy
                 );
             }
             let callee = Box::new(expr(ExprKind::Global(LENGTH), of.span));
-            let groups = vec![ArgGroup { args: vec![of.clone()], span: of.span }];
+            let groups = vec![ArgGroup::new(vec![of.clone()], of.span)];
             let length = expr(ExprKind::Call { callee, groups }, of.span);
             let to = once(length, TO);
             outside(&mut of, &mut names, local, global);
@@ -170,7 +173,7 @@ pub fn written_out(f: For, span: Span, local: &dyn Fn(&str) -> bool, global: &dy
         seen.push(&v.name.name);
     }
     let mut body = body;
-    Rounds { carries: carried.is_some(), last: closed.then(|| to.clone()), diags }.ends(&mut body);
+    Rounds { carries: carried.as_ref().map(|c| c.name.name.clone()), last: closed.then(|| to.clone()), diags }.ends(&mut body);
     if let Some((x, element)) = element {
         let of = body.span;
         let arm = Arm { ctor: ident(EACH, x.span), binders: vec![x], body, span: of };

@@ -29,7 +29,7 @@ mod similar;
 mod walk;
 
 use derive::TypeInfo;
-use implied::{Gives, Implied};
+use implied::{Gives, Implied, Names, Own};
 use notes::Noted;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -55,6 +55,8 @@ pub struct Globals {
     map: HashMap<String, (GlobalKind, Option<u32>)>,
     /// What calls of a global may leave out; those that are not here, nothing.
     implied: HashMap<String, Implied>,
+    /// The names of the parameters of a declaration.
+    names: HashMap<String, Names>,
     /// The types, for derived code. The builtin ones without a declaration may be copied.
     types: HashMap<String, TypeInfo>,
     /// First path segments that later files may not declare names under.
@@ -76,9 +78,20 @@ impl Globals {
         let division = Implied { params: 3, facts: 1, ..Implied::default() };
         let comparison = Implied { params: 2, gives: Gives::Bool, ..Implied::default() };
         let known = [(I64_DIV, division), (I64_REM, division), (I64_EQ, comparison), (I64_LT, comparison), (I64_LE, comparison)];
+        let names = BUILTINS.iter().filter_map(|(n, k)| {
+            let of: &[&str] = match k {
+                GlobalKind::Fn { params: 3 } => &["a", "b", "nz"],
+                GlobalKind::Fn { params: 2 } => &["a", "b"],
+                GlobalKind::Fn { .. } => &["a"],
+                GlobalKind::Proc { .. } => &["x"],
+                _ => return None,
+            };
+            Some((n.to_string(), of.iter().map(|p| p.to_string()).collect()))
+        });
         Globals {
             map,
             implied: known.into_iter().map(|(n, i)| (n.to_string(), i)).collect(),
+            names: names.collect(),
             types: HashMap::new(),
             reserved: Vec::new(),
             services: HashMap::new(),
@@ -181,6 +194,22 @@ impl Globals {
     }
 
     /// Records what calls of `name` may leave out, unless something is known already.
+    /// The names of the parameters of the global `name`, if it is visible from the file of `vis`.
+    pub(crate) fn names(&self, name: &str, vis: Vis) -> Option<Names> {
+        self.visible_kind(name, vis)?;
+        self.names.get(name).cloned()
+    }
+
+    /// Takes in what is known of calls of the declarations of an item.
+    pub(crate) fn insert_own(&mut self, own: Own) {
+        for (n, i) in own.implied {
+            self.insert_implied(n, i);
+        }
+        for (n, names) in own.names {
+            self.names.entry(n).or_insert(names);
+        }
+    }
+
     pub(crate) fn insert_implied(&mut self, name: String, implied: Implied) {
         if implied.says_something() {
             self.implied.entry(name).or_insert(implied);

@@ -84,7 +84,7 @@ dependency is a directory or a git commit). Overflow wraps around in every build
 | Tests | `pytest`, `hypothesis`, `mock.patch` | `vow test`, tests with parameters, `provide` ([Tests](TESTING.md#time-files-and-chance)) |
 | Tools | `pip`, `black`, `mypy` | `vow add`, `vow fmt`, `vow check` |
 
-Missing: classes, exceptions, comprehensions, generators, default and named arguments, an interactive prompt (the
+Missing: classes, exceptions, comprehensions, generators, default values of arguments (`f(a, count = 3)` names one, and it stays at its place), an interactive prompt (the
 [playground](https://xnetcat.github.io/vow/play/) comes closest), calls of Python or C, and anything like NumPy. Memory is freed by you; the compiler finds what you forget.
 
 ## TypeScript

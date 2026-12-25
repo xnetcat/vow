@@ -119,11 +119,12 @@ expr     := "(" param,+ ")" "->" expr              // dependent function type
           | "proc" "(" binder,+ ")" "=>" expr
           | binary ("->" expr)?                    // operators (3.3); plain function type
 unary    := ("-" | "!") unary | postfix
-postfix  := primary ( "(" expr,* ")" | "." IDENT | "[" expr "]" | "with" "{" (IDENT "=" expr),+ "}"
+postfix  := primary ( "(" arg,* ")" | "." IDENT | "[" expr "]" | "with" "{" (IDENT "=" expr),+ "}"
           | "?" )*                                 // this "?" without a space before it
+arg      := (IDENT "=")? expr                      // with the name of its parameter (3.7)
 primary  := INT | FLOAT | BYTE | STRING | TEXT | "true" | "false" | path | "Type" ("(" INT ")")?
           | "Own" | "?" | "auto" | "(" expr ")" | block | match | if | loop | for | lambda | provide
-          | "continue" "(" expr,* ")" | "break" "(" expr? ")"
+          | "continue" "(" arg,* ")" | "break" "(" expr? ")"
 lambda   := "fn" "(" binder,+ ")" "=>" expr
 binder   := ("ghost" | "ref")? IDENT (":" expr)?
 block    := "{" stmt* expr? "}"
@@ -373,6 +374,15 @@ without a word, and one that exists at run time and whose value calls a function
 
 A lambda that is passed to a function may leave out the types of its parameters when the arguments
 before it say them, `vec.fold(v, 0, fn(sum, ref x) => sum + x)`; `ghost` and `ref` stay (`E2071`).
+
+**Names of arguments.** `draw(x = 3, y = 4)` is `draw(3, 4)`. A name says which parameter an argument is for, and is compared with the
+declaration: any other name than that of the parameter at this place is `E0126`, which says the right one. It moves no argument and
+leaves none out, so a call reads the same for who does not know the declaration, and the arguments are computed as they
+are written. Each argument of the first list may have one, those with a name and those without in any order: types, facts and fields of a constructor, too, and in a
+`continue` the variables of the loop. A parameter without a name, `_`, has none, nor has one of a function that is a value (5.5).
+
+There are no default values. A default would be a value of the call that is not written there, a change of it would change calls without a word, and a
+call with fewer arguments already means that these follow from the others or are proved. A record of them does it: `Options.new() with { width = 80 }`.
 
 **Elements.** `a[i]` is `Array.get(T, n, a, i)`, `vec.at(T, v, i)`, `Str.byte(s, i)`, `Bytes.get`,
 `I32s.get`, `I16s.get` or `F32s.get`, by the type of `a` (`E2072` for others). The facts are left out, so `auto`
@@ -2261,6 +2271,7 @@ code is missing here):
 | `E0123` | `type T = ..` without a `where` |
 | `E0124` | `continue` in a `for` with more values than the loop has |
 | `E0125` | `for x in v` over a value that nothing owns |
+| `E0126` | An argument with a name that is not that of the parameter at its place |
 | `E1001` | A name that is not a local or an earlier global |
 | `E1002` | `_` referenced or used where a real name is required |
 | `E1003` | A declaration name that is already declared |
@@ -2475,7 +2486,7 @@ code is missing here):
 - Universe polymorphism and cumulativity; indexed families other than `Eq`, the arrays and the
   channel, vector and stored function types; `fn`s that call each other (procs may, 5.9); data types that are declared
   together (5.3 shows what to write instead).
-- Pure functions that are stored or returned (procs can be, 5.7); traits, type classes, overloading, methods; tuples;
+- Pure functions that are stored or returned (procs can be, 5.7); traits, type classes, overloading, methods; default values of parameters (3.7); tuples;
   mutation, exceptions, `return` (but 6.9 and `let .. else`, 3.4).
 - Integer types other than `i64` (narrow arrays store them narrowly, `std/bigint.vow` has whole
   numbers of any size), no characters (a byte is an `i64`), no Unicode type.

@@ -337,6 +337,8 @@ impl Session {
                 }
             }
             UseKind::Constructor => Vec::new(),
+            // There is one right name, and the signature shows it.
+            UseKind::Argument { .. } => Vec::new(),
             // What the `provide` does not give yet.
             UseKind::Operation => {
                 let around = |at: usize| names.given.iter().filter(|g| g.start <= at && at <= g.end).min_by_key(|g| g.len());

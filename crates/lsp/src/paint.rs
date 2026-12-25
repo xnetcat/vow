@@ -115,6 +115,7 @@ pub fn words(view: &View) -> Vec<Word> {
         let last = u.parts.len() - 1;
         let before = |kind: Kind| u.parts[..last].iter().map(move |p| (p.clone(), kind, false));
         match u.kind {
+            UseKind::Argument { .. } => out.push((u.at(), Kind::Parameter, false)),
             UseKind::Field | UseKind::Changed { .. } => out.push((u.at(), Kind::Field, false)),
             UseKind::Operation => out.push((u.at(), Kind::Function, false)),
             UseKind::Constructor => {

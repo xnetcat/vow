@@ -193,6 +193,13 @@ impl View {
                 let types = types.map(|t| t.of_changed(*whole)).unwrap_or_default();
                 out.push(Reference { at: u.at(), targets: self.members(from, &u.path, &types, &UseKind::Field) });
             }
+            UseKind::Argument { of } => {
+                let parameter = self.global(from, of).and_then(|t| match t {
+                    Target::Site(f, s) => Some(Target::Binder(f, self.files[f].names.parameter(s, &u.path)?)),
+                    Target::Binder(..) => None,
+                });
+                out.extend(parameter.map(|t| one(u.at(), t)));
+            }
             UseKind::Operation => out.extend(self.global(from, &u.path).map(|t| one(u.at(), t))),
             UseKind::Constructor => {
                 if last > 0 {

@@ -121,7 +121,7 @@ impl Walk<'_, '_> {
                 self.all(vars.iter().map(|v| &v.init).chain([&**ret]));
                 self.loop_vars(vars, body);
             }
-            ExprKind::Continue { args } => self.all(args),
+            ExprKind::Continue { args, .. } => self.all(args),
             ExprKind::Short(s) => match &**s {
                 Short::Rest { m, cases } => {
                     self.expr(&m.scrut);

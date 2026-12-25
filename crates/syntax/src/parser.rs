@@ -1156,7 +1156,7 @@ impl<'a> Parser<'a> {
         }
         let span = ret.span;
         let callee = Box::new(Expr { kind: ExprKind::Name(PROC.into()), span });
-        let kind = ExprKind::Call { callee, groups: vec![ArgGroup { args: vec![ret], span }] };
+        let kind = ExprKind::Call { callee, groups: vec![ArgGroup::new(vec![ret], span)] };
         Ok(self.function_type(params, Expr { kind, span }, start))
     }
 
@@ -1391,20 +1391,28 @@ impl<'a> Parser<'a> {
         let mut groups = Vec::new();
         while self.at(&Tok::LParen) {
             self.bump();
-            let mut args = Vec::new();
-            loop {
-                if self.at(&Tok::RParen) {
-                    break;
-                }
-                args.push(self.expr()?);
-                if !self.eat(Tok::Comma) {
-                    break;
-                }
-            }
-            self.expect(Tok::RParen, "`,` or `)`")?;
-            groups.push(ArgGroup { args, span: self.since(start) });
+            let (args, names) = self.named_arguments()?;
+            groups.push(ArgGroup { args, names, span: self.since(start) });
         }
         Ok(Expr { kind: ExprKind::Call { callee: Box::new(callee), groups }, span: self.since(start) })
+    }
+
+    /// `(name "=")? expr ("," ..)* ","? ")"`, behind the `(`.
+    fn named_arguments(&mut self) -> P<(Vec<Expr>, Vec<ArgName>)> {
+        let (mut args, mut names) = (Vec::new(), Vec::new());
+        while !self.at(&Tok::RParen) {
+            if matches!(self.cur(), Tok::Ident(_)) && self.peek(1) == &Tok::Assign {
+                let name = self.ident("the name of a parameter")?;
+                self.bump();
+                names.push(ArgName { at: args.len(), name });
+            }
+            args.push(self.expr()?);
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RParen, "`,` or `)`")?;
+        Ok((args, names))
     }
 
     /// A text with values, at its first part.
@@ -1498,18 +1506,8 @@ impl<'a> Parser<'a> {
             Tok::Continue => {
                 self.bump();
                 self.expect(Tok::LParen, "`(` after `continue`")?;
-                let mut args = Vec::new();
-                loop {
-                    if self.at(&Tok::RParen) {
-                        break;
-                    }
-                    args.push(self.expr()?);
-                    if !self.eat(Tok::Comma) {
-                        break;
-                    }
-                }
-                self.expect(Tok::RParen, "`,` or `)`")?;
-                Ok(Expr { kind: ExprKind::Continue { args }, span: self.since(start) })
+                let (args, names) = self.named_arguments()?;
+                Ok(Expr { kind: ExprKind::Continue { args, names }, span: self.since(start) })
             }
             Tok::Break => {
                 self.bump();
