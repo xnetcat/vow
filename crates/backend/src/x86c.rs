@@ -6,16 +6,23 @@
 //! may grow while C calls the program: they are in the state around each call.
 //!
 //! The pointers to the functions and the state have fixed addresses, like everything on x86-64.
+//!
+//! A library is in a process where others may use these addresses: a program that is not PIE has its heap there. So all
+//! memory of a library is where the kernel finds room, and an instruction reaches it through the segment register
+//! `gs`, whose base is the distance from the fixed address to the real one: the instructions have one byte more and are
+//! else the same. Nothing on Linux uses `gs`, but another library made by Vow does. So the code around each function
+//! for C sets it, and gives back what was there. What gets a pointer (the kernel, C, the string
+//! instructions) needs the sum, which [`moved`] makes.
 
 use crate::cabi::{image, only_numbers, plan, shape, Abi, Back, Given, Imports, Piece, Shape, To};
 use crate::check::Uses;
 use crate::elfdyn::{self, Machine, Zeros};
 use crate::foreign::{self, class, message_of, results, OBJC};
-use crate::library::{self, Code, Data, Kind, Library, Ref, DEPTH, LOCK, OWNER, STARTED, STEP};
+use crate::library::{self, Code, Data, Kind, Library, Ref, DEPTH, FAST, GS, LOCK, OWNER, STARTED, STEP};
 use crate::ra::{
     on_stack, Place, ARG_REGS, CALLEE_SAVED, FTEMP, R10, R11, R12, R13, R14, R15, R8, R9, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP, X86, XMM0,
 };
-use crate::x86::{Asm, Label, BASE};
+use crate::x86::{self, Asm, Label, BASE};
 use crate::x86opt::{alu_imm, based, emit_complain, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, COMMITTED, HEAP, LEA, SIZE};
 use crate::x86rt::Labels;
 use crate::{macho, object, x86mac, x86rt, BackendError, Target};
@@ -328,6 +335,7 @@ impl<'b> Stub<'_, 'b> {
             lea(self.asm, d, Rm::M { base: Some(r), index: Some((R15, 0)), disp: 0 });
         } else {
             lea(self.asm, d, based(r, HEAP));
+            moved(self.asm, d);
         }
     }
 
@@ -536,7 +544,9 @@ fn entry(asm: &mut Asm, e: &Entry, to: Label) {
     let kinds: Vec<_> = e.args.iter().flat_map(|a| a.takes().iter().map(|(_, n)| class(*n))).collect();
     let places = places(plain, kinds);
     let given = on_stack(&places) as u32;
-    let mut room = (8 * (given + 1)).next_multiple_of(16);
+    // Where `gs` is kept in a library.
+    let kept = (8 * (given + 1)).next_multiple_of(16);
+    let mut room = kept + 16;
     let images: Vec<u32> = e
         .args
         .iter()
@@ -569,6 +579,7 @@ fn entry(asm: &mut Asm, e: &Entry, to: Label) {
     let library = used(asm).library.as_ref().map(|l| (l.enter, l.leave));
     if let Some((enter, _)) = library {
         asm.call(enter);
+        mov_rm_r(asm, sp(kept), RAX);
     } else if used(asm).macos {
         x86mac::if_stranger(asm, stranger);
     } else {
@@ -615,6 +626,7 @@ fn entry(asm: &mut Asm, e: &Entry, to: Label) {
         keep_memory(asm);
     }
     if let Some((_, leave)) = library {
+        mov_r_rm(asm, RSI, sp(kept));
         asm.call(leave);
     }
     lea(asm, RSP, based(RBP, -8 * (CALLEE_SAVED.len() as i32 - 1)));
@@ -808,15 +820,15 @@ pub(crate) fn touches(frame: i32) -> Vec<u8> {
 
 /// The same in the code of a library, and nothing in that of a program.
 pub(crate) fn touch(asm: &mut Asm, frame: i32) {
-    if asm.foreign.as_ref().is_some_and(|f| f.library.is_some()) {
+    if is_library(asm) {
         asm.bytes(&touches(frame));
     }
 }
 
-/// An instruction with the operands `r` (or more of the opcode), one of the first eight registers, and byte `at` of the
+/// An instruction with the operands `r` (or more of the opcode) and byte `at` of the
 /// data of the library: its table of pointers, and behind [`ROOM`] its state.
 fn own(asm: &mut Asm, op: u8, r: u8, at: u64) {
-    asm.bytes(&[0x48, op, r << 3 | 5]);
+    asm.bytes(&[0x48 | (r >> 3) << 2, op, (r & 7) << 3 | 5]);
     asm.data_refs.push((asm.code.len(), at));
     asm.bytes(&[0; 4]);
 }
@@ -838,12 +850,58 @@ fn this_thread(asm: &mut Asm) {
     asm.bytes(&[0x64, 0x48, 0x8B, 0x04, 0x25, 0, 0, 0, 0]); // mov rax, fs:[0]
 }
 
+/// Whether the program is a library.
+pub(crate) fn is_library(asm: &Asm) -> bool {
+    asm.foreign.as_ref().is_some_and(|f| f.library.is_some())
+}
+
+/// In a library: the address in `r` becomes the real one. Destroys the flags.
+pub(crate) fn moved(asm: &mut Asm, r: u8) {
+    if is_library(asm) {
+        own(asm, 0x03, r, OWN + GS); // add
+    }
+}
+
 /// The memory of the state and of the pointers: everything below that of the program.
 const LOW: i32 = HEAP - POINTERS;
+/// The bytes in front of [`HEAP`] with the state of `x86rt.rs`.
+const RUNTIME: i32 = 1 << 17;
+
+const ARCH_PRCTL: i64 = 158;
+
+/// What sets `gs` or, if not, reads it: with an instruction, or from the kernel where that does not allow it.
+fn gs(asm: &mut Asm, set: bool) {
+    let (slow, done) = (asm.label(), asm.label());
+    own(asm, LOAD, RAX, OWN + FAST);
+    enc(asm, true, false, &[0x85], RAX, Rm::R(RAX)); // test
+    asm.jcc(0x4, slow);
+    if set {
+        asm.bytes(&[0xF3, 0x48, 0x0F, 0xAE, 0xDE]); // wrgsbase rsi
+    } else {
+        asm.bytes(&[0xF3, 0x48, 0x0F, 0xAE, 0xC8]); // rdgsbase rax
+    }
+    asm.jmp(done);
+    asm.bind(slow);
+    if set {
+        mov_r_imm(asm, RDI, 0x1001, false); // ARCH_SET_GS
+    } else {
+        x86rt::push(asm, RAX);
+        mov_r_rm(asm, RSI, Rm::R(RSP));
+        mov_r_imm(asm, RDI, 0x1004, false); // ARCH_GET_GS
+    }
+    mov_r_imm(asm, RAX, ARCH_PRCTL, false);
+    asm.bytes(&[0x0F, 0x05]); // syscall
+    if !set {
+        x86rt::pop(asm, RAX);
+    }
+    asm.bind(done);
+}
 
 /// `enter` and `leave` of a library, and the start of the function that sets it up, which goes on behind this until
-/// [`end_of_setup`]. `enter` and `leave` destroy what a function of C may; `leave` keeps `rax` and `xmm0`.
-pub(crate) fn setup(asm: &mut Asm, uses: &Uses, io: &Labels) {
+/// [`end_of_setup`]. `enter` gives in `rax` what `gs` was, and `leave` gets it in `rsi`. They destroy what a function of
+/// C may; `leave` keeps `rax` and `xmm0`. `heap`: the initial size of the memory of the program, if that is to be behind
+/// the state. Then `rbx` is the size that is reserved, at the end of this.
+pub(crate) fn setup(asm: &mut Asm, uses: &Uses, io: &Labels, heap: Option<i64>) {
     let (enter, leave) = used(asm).library.as_ref().map(|l| (l.enter, l.leave)).expect("a library");
     let (again, setup) = (asm.label(), asm.label());
     asm.bind(enter);
@@ -866,7 +924,12 @@ pub(crate) fn setup(asm: &mut Asm, uses: &Uses, io: &Labels) {
     own(asm, LOAD, RAX, OWN + DEPTH);
     alu_imm(asm, 0, Rm::R(RAX), 1);
     own(asm, STORE, RAX, OWN + DEPTH);
-    alu_imm(asm, 0, Rm::R(RSP), 8);
+    // Also on a level further in: C may have called another library in between.
+    gs(asm, false);
+    mov_rm_r(asm, sp(0), RAX);
+    own(asm, LOAD, RSI, OWN + GS);
+    gs(asm, true);
+    x86rt::pop(asm, RAX);
     asm.bytes(&[0xC3]);
 
     let (inner, done) = (asm.label(), asm.label());
@@ -874,10 +937,13 @@ pub(crate) fn setup(asm: &mut Asm, uses: &Uses, io: &Labels) {
     alu_imm(asm, 5, Rm::R(RSP), 24);
     mov_rm_r(asm, sp(0), RAX);
     mov_rm_r(asm, sp(8), XMM0);
+    mov_rm_r(asm, sp(16), RSI);
     own(asm, LOAD, RAX, OWN + DEPTH);
     alu_imm(asm, 5, Rm::R(RAX), 1);
     asm.jcc(0x5, inner);
     x86rt::emit_call_flush(asm, uses, io, None);
+    mov_r_rm(asm, RSI, sp(16));
+    gs(asm, true);
     mov_r_imm(asm, RAX, 0, false);
     own(asm, STORE, RAX, OWN + DEPTH);
     own(asm, STORE, RAX, OWN + OWNER);
@@ -886,6 +952,7 @@ pub(crate) fn setup(asm: &mut Asm, uses: &Uses, io: &Labels) {
     asm.jmp(done);
     asm.bind(inner);
     own(asm, STORE, RAX, OWN + DEPTH);
+    gs(asm, true);
     asm.bind(done);
     mov_r_rm(asm, RAX, sp(0));
     mov_r_rm(asm, XMM0, sp(8));
@@ -895,23 +962,67 @@ pub(crate) fn setup(asm: &mut Asm, uses: &Uses, io: &Labels) {
     asm.bind(setup);
     CALLEE_SAVED.iter().for_each(|r| x86rt::push(asm, *r));
     alu_imm(asm, 5, Rm::R(RSP), 8);
-    let free = asm.label();
-    mov_r_imm(asm, RDI, POINTERS.into(), false);
-    mov_r_imm(asm, RSI, LOW.into(), false);
-    mov_r_imm(asm, RDX, 3, false); // PROT_READ | PROT_WRITE
-    mov_r_imm(asm, R10, 0x104022, false); // MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE
+    mov_r_imm(asm, RDI, 26, false); // AT_HWCAP2
+    libc_at_once(asm, "getauxval");
+    alu_imm(asm, 4, Rm::R(RAX), 2); // HWCAP2_FSGSBASE
+    own(asm, STORE, RAX, OWN + FAST);
+    gs(asm, false);
+    mov_rm_r(asm, sp(0), RAX);
+
+    let (attempt, got, whole, failed) = (asm.label(), asm.label(), asm.label(), asm.label());
+    mov_r_imm(asm, RBX, if heap.is_some() { x86::RESERVE as i64 } else { 0 }, false);
+    asm.bind(attempt);
+    // Where the kernel finds room.
+    mov_r_imm(asm, RDI, 0, false);
+    lea(asm, RSI, based(RBX, LOW));
+    mov_r_imm(asm, RDX, 0, false); // PROT_NONE
+    mov_r_imm(asm, R10, 0x4022, false); // MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
     mov_r_imm(asm, R8, -1, false);
     mov_r_imm(asm, R9, 0, false);
     mov_r_imm(asm, RAX, 9, false); // mmap
     asm.bytes(&[0x0F, 0x05]); // syscall
-    alu_imm(asm, 7, Rm::R(RAX), POINTERS);
-    asm.jcc(0x4, free);
-    emit_complain(asm, b"the memory at 0x18000000 is in use: a process can have one library made by Vow on x86-64\n");
+    alu_imm(asm, 7, Rm::R(RAX), -4096);
+    asm.jcc(0x6, got); // unsigned: not an error code
+    if let Some(initial) = heap {
+        asm.bytes(&[0x48, 0xD1, 0xEB]); // shr rbx, 1
+        alu_imm(asm, 7, Rm::R(RBX), initial as i32);
+        asm.jcc(0x3, attempt); // jae
+    }
+    asm.bind(failed);
+    emit_complain(asm, b"out of memory\n");
     mov_r_imm(asm, RDI, 134, false);
     x86rt::emit_exit(asm);
-    asm.bind(free);
+    asm.bind(got);
+    mov_r_rm(asm, RBP, Rm::R(RAX));
+    if let Some(initial) = heap {
+        // Limited: give half back, so the stack and the kernel keep room.
+        mov_r_imm(asm, RCX, x86::RESERVE as i64, false);
+        enc(asm, true, false, &[0x3B], RBX, Rm::R(RCX)); // cmp
+        asm.jcc(0x4, whole);
+        alu_imm(asm, 7, Rm::R(RBX), 2 * initial as i32);
+        asm.jcc(0x2, whole);
+        asm.bytes(&[0x48, 0xD1, 0xEB]); // shr rbx, 1
+        lea(asm, RDI, Rm::M { base: Some(RBP), index: Some((RBX, 0)), disp: LOW });
+        mov_r_rm(asm, RSI, Rm::R(RBX));
+        mov_r_imm(asm, RAX, 11, false); // munmap
+        asm.bytes(&[0x0F, 0x05]); // syscall
+    }
+    asm.bind(whole);
+    // The two parts that are used, both small, may be read and written.
+    for (at, size) in [(0, ROOM + 4096), (LOW - RUNTIME, RUNTIME)] {
+        lea(asm, RDI, based(RBP, at));
+        mov_r_imm(asm, RSI, size.into(), false);
+        mov_r_imm(asm, RDX, 3, false); // PROT_READ | PROT_WRITE
+        mov_r_imm(asm, RAX, 10, false); // mprotect
+        asm.bytes(&[0x0F, 0x05]); // syscall
+        enc(asm, true, false, &[0x85], RAX, Rm::R(RAX)); // test
+        asm.jcc(0x5, failed);
+    }
+    lea(asm, RSI, based(RBP, -POINTERS));
+    own(asm, STORE, RSI, OWN + GS);
+    gs(asm, true);
     own(asm, LEA, RSI, 0);
-    mov_r_imm(asm, RDI, POINTERS.into(), false);
+    mov_r_rm(asm, RDI, Rm::R(RBP));
     asm.bytes(&[0xB9]); // mov ecx, the number of pointers
     let count = asm.code.len();
     used(asm).library.as_mut().expect("a library").count = count;
@@ -921,6 +1032,9 @@ pub(crate) fn setup(asm: &mut Asm, uses: &Uses, io: &Labels) {
 
 /// The end of the function that sets a library up.
 pub(crate) fn end_of_setup(asm: &mut Asm) {
+    // `enter` reads it again.
+    mov_r_rm(asm, RSI, sp(0));
+    gs(asm, true);
     alu_imm(asm, 0, Rm::R(RSP), 8);
     CALLEE_SAVED.iter().rev().for_each(|r| x86rt::pop(asm, *r));
     asm.bytes(&[0xC3]);

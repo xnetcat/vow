@@ -41,7 +41,7 @@ use crate::ra::*;
 use crate::x86::{self, Asm, Label};
 use crate::x86c;
 use crate::x86mac;
-use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA, SIZE, STATE};
+use crate::x86opt::{address, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA, SIZE, STATE};
 use crate::x86par::{self, Threads};
 use vow_ir::{Extent, Row, SysArg, SysOp, SYS_TABLE};
 
@@ -79,7 +79,7 @@ pub(crate) fn emit_draw_secret(asm: &mut Asm, uses: &Uses) {
     let (again, drawn) = (asm.label(), asm.label());
     // getrandom(SECRET, bytes, 0): all of so few bytes, or an error.
     asm.bind(again);
-    mov_r_imm(asm, RDI, i64::from(SECRET), false);
+    address(asm, RDI, SECRET.into());
     mov_r_imm(asm, RSI, bytes.into(), false);
     mov_r_imm(asm, RDX, 0, false);
     let number = SysOp::Getrandom.row().number;
@@ -169,7 +169,10 @@ impl Place {
     /// Turns the address in `reg` into a pointer.
     pub(crate) fn pointer(self, asm: &mut Asm, reg: u8) {
         match self {
-            Place::Fixed => alu_imm(asm, 0, Rm::R(reg), HEAP),
+            Place::Fixed => {
+                alu_imm(asm, 0, Rm::R(reg), HEAP);
+                x86c::moved(asm, reg);
+            }
             Place::Registers => enc(asm, true, false, &[0x03], reg, Rm::R(R15)),
         }
     }
@@ -276,7 +279,7 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
         x86mac::probe(asm);
     }
     mov_r_rm(asm, RDX, HELD);
-    mov_r_imm(asm, RSI, i64::from(BYTES), false);
+    address(asm, RSI, BYTES.into());
     test(asm, RDX);
     asm.jcc(CC_E, nothing);
     enc(asm, true, false, &[0x83], 4, HELD); // and qword [HELD], 0
@@ -312,7 +315,7 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
     mov_r_rm(asm, R9, Rm::R(RDX));
     mov_r_imm(asm, RAX, 0x4_0000_0001, false);
     mov_rm_r(asm, Rm::Abs(POLL), RAX);
-    mov_r_imm(asm, RDI, i64::from(POLL), false);
+    address(asm, RDI, POLL.into());
     mov_r_imm(asm, RSI, 1, false);
     mov_r_imm(asm, RDX, -1, false);
     mov_r_imm(asm, RAX, 7, false);
@@ -333,6 +336,7 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
     alu_imm(asm, 7, Rm::R(RAX), BUFFER);
     asm.jcc(CC_A, full);
     alu_imm(asm, 0, Rm::R(RDI), BYTES);
+    x86c::moved(asm, RDI);
     // rdi = to, rsi = from, rdx = count, rax = the new number held back. No byte outside the
     // source is read: the end of the memory may be the end of what is mapped.
     alu_imm(asm, 7, Rm::R(RDX), 16);
@@ -380,7 +384,7 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
     asm.bytes(&[0x56, 0x52]);
     mov_r_imm(asm, RDI, 1, false);
     mov_r_imm(asm, RSI, 0x5401, false);
-    mov_r_imm(asm, RDX, i64::from(TERMINAL), false);
+    address(asm, RDX, TERMINAL.into());
     mov_r_imm(asm, RAX, 16, false);
     x86mac::kernel(asm, 16);
     asm.bytes(&[0x5A, 0x5E]);

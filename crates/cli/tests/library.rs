@@ -188,40 +188,131 @@ for _ in range(3):
     }
 }
 
-/// Two libraries in one process have nothing to do with each other.
+/// Two libraries in one process have nothing to do with each other, also where one is called while the other runs. The
+/// host uses the segment register `gs`, with which a library for x86-64 finds its memory, and gets it back, on a
+/// processor that lets a program change it and (`-DSLOW`) on one that does not.
 #[test]
 fn two_libraries_in_one_process() {
     if none_here() {
         return;
     }
     let dir = TempDir::new("two");
-    let main = dir.path("main.c");
-    std::fs::write(dir.path("one.vow"), "export fn one.up(s: Str) -> Str { Str.push(s, '1') }").expect("write");
-    std::fs::write(dir.path("two.vow"), "export fn two.up(s: Str) -> Str { Str.push(s, '2') }").expect("write");
-    let c = "#include \"one.h\"\n#include \"two.h\"\n#include <stdio.h>\n#include <stdlib.h>\n
+    let cross = dir.path("libcross.so");
+    std::fs::write(dir.path("cross.c"), "#include <stdint.h>\nint64_t (*other)(int64_t);\nint64_t cross(int64_t n) { return other(n); }\n")
+        .expect("write");
+    let mut shared = cc();
+    shared.args(["-shared", "-fPIC", "-o"]).arg(&cross).arg(dir.path("cross.c"));
+    if MAC {
+        shared.arg(format!("-Wl,-install_name,{}", s(&cross)));
+    }
+    done(&mut shared);
+    let system = if MAC { "macos" } else { "linux" };
+    std::fs::write(dir.path("vow.pkg"), format!("package t\nversion 0.1.0\nffi\nlink cross {system} \"{}\"\n", s(&cross))).expect("write");
+    for name in ["one", "two"] {
+        let src = format!(
+            "extern \"C\" proc {name}.cross(n: c.long) -> c.long = \"cross\" \"cross\";
+export fn {name}.up(s: Str) -> Str {{ Str.push(s, '{digit}') }}
+export proc {name}.down(n: i64) -> i64 {{
+  let s = Str.push(Str.clone(\"{name}\"), '{digit}');
+  let inner = if n <= 0 || 100 < n {{ 0 }} else {{ {name}.cross(n - 1) }};
+  print_line(s);
+  let size = Str.len(s);
+  Str.drop(s);
+  if 0 <= inner && inner < 1000 {{ inner + size }} else {{ 0 }}
+}}\n",
+            digit = if name == "one" { 1 } else { 2 }
+        );
+        std::fs::write(dir.path(&format!("{name}.vow")), src).expect("write");
+    }
+    let c = r#"#include "one.h"
+#include "two.h"
+#include <stdio.h>
+#include <stdlib.h>
+#if defined __linux__ && defined __x86_64__
+#include <sys/syscall.h>
+#include <unistd.h>
+static unsigned long gs(void) { unsigned long v = 1; syscall(SYS_arch_prctl, 0x1004, &v); return v; }
+static void set_gs(unsigned long v) { syscall(SYS_arch_prctl, 0x1001, v); }
+#ifdef SLOW
+unsigned long getauxval(unsigned long type) { (void)type; return 0; }
+#endif
+#else
+static unsigned long kept;
+static unsigned long gs(void) { return kept; }
+static void set_gs(unsigned long v) { kept = v; }
+#endif
+extern int64_t (*other)(int64_t);
+static int64_t turn(int64_t n) { return n % 2 ? one_down(n) : two_down(n); }
 int main(void) {
+    set_gs(0x1234000);
     size_t n = 1;
-    char *s = one_up(\"0\", 1, &n);
+    char *s = one_up("0", 1, &n);
     for (int i = 0; i < 1000; i++) {
         char *t = i % 2 ? one_up(s, n, &n) : two_up(s, n, &n);
         free(s);
         s = t;
     }
-    printf(\"%zu %.4s\\n\", n, s);
+    printf("%zu %.4s\n", n, s);
     free(s);
-}\n";
+    other = turn;
+    printf("%d\n", (int)one_down(5));
+    printf("%lx\n", gs());
+}
+"#;
+    let main = dir.path("main.c");
     std::fs::write(&main, c).expect("write");
-    let (one, two) = (emit(&dir, "one.vow", "obj", &[]), emit(&dir, "two.vow", "shared", &[]));
-    let exe = dir.path("main");
-    let mut c = cc();
-    done(c.arg(&main).arg(one).arg(two).arg(format!("-Wl,-rpath,{}", s(&dir.path("")))).arg("-o").arg(&exe));
-    let out = run_cmd(&mut Command::new(exe), TIME);
-    if native() == "linux-x86_64" {
-        // Both want the same place in memory, and the second says so.
-        assert_eq!((out.status, &out.stdout[..]), (Some(134), ""), "{}", out.stderr);
-        assert!(out.stderr.contains("one library made by Vow"), "{}", out.stderr);
-    } else {
-        assert_eq!((out.status, &out.stdout[..]), (Some(0), "1002 0121\n"), "{}", out.stderr);
+    for options in [&[][..], &["--no-opt"]] {
+        let (one, two) = (emit(&dir, "one.vow", "obj", options), emit(&dir, "two.vow", "shared", options));
+        for define in ["-DFAST", "-DSLOW"] {
+            let exe = dir.path("main");
+            let mut c = cc();
+            c.arg(define).arg(&main).arg(&one).arg(&two).arg(&cross);
+            done(c.arg(format!("-Wl,-rpath,{}", s(&dir.path("")))).arg("-o").arg(&exe));
+            let out = run_cmd(&mut Command::new(exe), TIME);
+            assert_eq!((out.status, &out.stderr[..]), (Some(0), ""), "{define} {options:?}");
+            let mut lines: Vec<&str> = out.stdout.lines().collect();
+            lines.sort_unstable();
+            let want = ["1002 0121", "1234000", "24", "one1", "one1", "one1", "two2", "two2", "two2"];
+            assert_eq!(lines, want, "{define} {options:?}");
+        }
+    }
+}
+
+/// The host may have its own memory anywhere, as a program with a fixed address has its heap in the low part.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_memory_of_the_host_is_anywhere() {
+    let dir = TempDir::new("heap");
+    std::fs::write(dir.path("up.vow"), "export fn up.up(s: Str) -> Str { Str.push(s, '!') }").expect("write");
+    let c = r#"#include "up.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+int main(void) {
+    enum { MORE = 1 << 30, STEP = 1 << 16, SIZE = 100 << 20 };
+    char *heap = sbrk(MORE);
+    if (heap == (void *)-1) return 2;
+    for (size_t at = 0; at < MORE; at += STEP) heap[at] = (char)(at / STEP);
+    char *text = malloc(SIZE);
+    memset(text, 'a', SIZE);
+    size_t n = 0;
+    char *out = up_up(text, SIZE, &n);
+    if (n != SIZE + 1 || memcmp(text, out, SIZE) || out[SIZE] != '!') return 3;
+    for (size_t at = 0; at < MORE; at += STEP) if (heap[at] != (char)(at / STEP)) return 4;
+    printf("%d\n", (uintptr_t)heap < 0x18000000 && 0x20000000 < (uintptr_t)heap + MORE);
+}
+"#;
+    let main = dir.path("main.c");
+    std::fs::write(&main, c).expect("write");
+    for options in [&[][..], &["--no-opt"]] {
+        let up = emit(&dir, "up.vow", "shared", options);
+        let exe = dir.path("main");
+        done(cc().arg("-no-pie").arg(&main).arg(&up).arg(format!("-Wl,-rpath,{}", s(&dir.path("")))).arg("-o").arg(&exe));
+        let out = run_cmd(&mut Command::new(exe), TIME);
+        // Where the heap of such a program is on x86-64 is known: it covers the addresses in the code of the library.
+        assert_eq!((out.status, &out.stderr[..]), (Some(0), ""), "{options:?}");
+        assert!(out.stdout == "1\n" || native() != "linux-x86_64", "{}", out.stdout);
     }
 }
 

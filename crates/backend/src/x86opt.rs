@@ -40,7 +40,8 @@
 //! The memory is reserved as in `x86.rs`, but at the fixed address [`HEAP`] below 2 GiB, so
 //! an access at IR address `a + 8 i + c` is one operand `[a + i * 8 + (HEAP + c)]` and no
 //! register holds the base. (`MAP_FIXED_NOREPLACE`; a static executable that never calls
-//! `brk` has nothing else there.) Its size and the reserved and committed byte counts live
+//! `brk` has nothing else there. A library is in a process that uses such addresses itself: there everything is as
+//! far from its place here as the base of the segment register `gs` says, see `x86c.rs`.) Its size and the reserved and committed byte counts live
 //! in a small writable segment just below. The range asks for huge pages, which the
 //! kernel uses once the heap has grown past 2 MiB.
 //!
@@ -135,7 +136,13 @@ pub(crate) enum Rm {
         index: Option<(u8, u8)>,
         disp: i32,
     },
-    /// An absolute 32-bit address.
+    /// The same in the linear memory, in a library relative to `gs` ([`Code::gs`]).
+    Heap {
+        base: Option<u8>,
+        index: Option<(u8, u8)>,
+        disp: i32,
+    },
+    /// An absolute 32-bit address, in a library relative to `gs`, too.
     Abs(i32),
     /// An entry of the function's pool of constants ([`Body::constant`]).
     Pool(u32),
@@ -160,6 +167,9 @@ pub(crate) trait Code {
     fn vex(&self) -> Option<bool> {
         None
     }
+
+    /// Whether the memory and the state are relative to the segment register `gs`.
+    fn gs(&self) -> bool;
 }
 
 impl Code for Asm {
@@ -170,6 +180,17 @@ impl Code for Asm {
     fn put_pool(&mut self, _: u32) {
         unreachable!("only functions have a pool of constants")
     }
+
+    fn gs(&self) -> bool {
+        x86c::is_library(self)
+    }
+}
+
+/// The prefix for an operand, which stands in front of those that say what the registers are.
+fn segment(a: &mut impl Code, rm: Rm) {
+    if a.gs() && matches!(rm, Rm::Heap { .. } | Rm::Abs(_)) {
+        a.put(&[0x65]);
+    }
 }
 
 /// `[rex] opcode modrm [sib] [disp]` with `reg` in the ModRM reg field. If an immediate follows a
@@ -178,9 +199,10 @@ pub(crate) fn enc(a: &mut impl Code, w: bool, byte_regs: bool, opcode: &[u8], re
     let (x, b) = match rm {
         // The numbers of the registers for floats have one bit more.
         Rm::R(r) => (0, (r >> 3) & 1),
-        Rm::M { base, index, .. } => (index.map_or(0, |i| i.0 >> 3), base.map_or(0, |b| b >> 3)),
+        Rm::M { base, index, .. } | Rm::Heap { base, index, .. } => (index.map_or(0, |i| i.0 >> 3), base.map_or(0, |b| b >> 3)),
         Rm::Abs(_) | Rm::Pool(_) => (0, 0),
     };
+    segment(a, rm);
     let rex = 0x40 | (u8::from(w) << 3) | (((reg >> 3) & 1) << 2) | (x << 1) | b;
     if rex != 0x40 || byte_regs {
         a.put(&[rex]);
@@ -190,7 +212,7 @@ pub(crate) fn enc(a: &mut impl Code, w: bool, byte_regs: bool, opcode: &[u8], re
 }
 
 /// `modrm [sib] [disp]`
-pub(crate) fn modrm(a: &mut impl Code, reg: u8, rm: Rm) {
+fn modrm(a: &mut impl Code, reg: u8, rm: Rm) {
     let reg = (reg & 7) << 3;
     match rm {
         Rm::R(r) => a.put(&[0xC0 | reg | (r & 7)]),
@@ -202,12 +224,12 @@ pub(crate) fn modrm(a: &mut impl Code, reg: u8, rm: Rm) {
             a.put(&[0x05 | reg]);
             a.put_pool(k);
         }
-        Rm::M { base: None, index, disp } => {
+        Rm::M { base: None, index, disp } | Rm::Heap { base: None, index, disp } => {
             let (i, s) = index.map_or((4, 0), |(i, s)| (i & 7, s));
             a.put(&[0x04 | reg, (s << 6) | (i << 3) | 5]);
             a.put(&disp.to_le_bytes());
         }
-        Rm::M { base: Some(base), index, disp } => {
+        Rm::M { base: Some(base), index, disp } | Rm::Heap { base: Some(base), index, disp } => {
             let md: u8 = if disp == 0 && base & 7 != 5 {
                 0
             } else if i8::try_from(disp).is_ok() {
@@ -245,9 +267,10 @@ pub(crate) struct Form(pub(crate) u8, pub(crate) u8, pub(crate) u8);
 pub(crate) fn vex(a: &mut impl Code, wide: bool, w: bool, Form(pp, map, op): Form, reg: u8, v: u8, rm: Rm) {
     let (x, b) = match rm {
         Rm::R(r) => (0, (r >> 3) & 1),
-        Rm::M { base, index, .. } => (index.map_or(0, |i| i.0 >> 3), base.map_or(0, |b| b >> 3)),
+        Rm::M { base, index, .. } | Rm::Heap { base, index, .. } => (index.map_or(0, |i| i.0 >> 3), base.map_or(0, |b| b >> 3)),
         Rm::Abs(_) | Rm::Pool(_) => (0, 0),
     };
+    segment(a, rm);
     let not = |bit: u8| (bit & 1) ^ 1;
     let last = (!v & 15) << 3 | u8::from(wide) << 2 | pp;
     if x == 0 && b == 0 && !w && map == 1 {
@@ -397,6 +420,8 @@ pub(crate) struct Body {
     /// All instructions on the registers for floats have a VEX prefix, for a processor with AVX2.
     /// `Some(true)`: some of these registers hold 32 bytes (`x86opt/lanes.rs`).
     vex: Option<bool>,
+    /// [`Code::gs`]
+    pub(crate) gs: bool,
 }
 
 impl Code for Body {
@@ -410,6 +435,10 @@ impl Code for Body {
 
     fn vex(&self) -> Option<bool> {
         self.vex
+    }
+
+    fn gs(&self) -> bool {
+        self.gs
     }
 }
 
@@ -836,7 +865,7 @@ impl Gen<'_> {
     fn heap(&self, m: Addr) -> Rm {
         match self.rm(m) {
             Rm::M { base: None, index: None, disp } => Rm::Abs(disp + HEAP),
-            Rm::M { base, index, disp } => Rm::M { base, index, disp: disp + HEAP },
+            Rm::M { base, index, disp } => Rm::Heap { base, index, disp: disp + HEAP },
             other => other,
         }
     }
@@ -2083,7 +2112,7 @@ pub(crate) fn emit(
     let origin = if asm.foreign.is_some() { x86c::code_address(&asm, segment.is_some()) } else { x86::code_address(segment.is_some()) };
 
     if library.is_some() {
-        x86c::setup(&mut asm, &uses, &rt.io);
+        x86c::setup(&mut asm, &uses, &rt.io, uses.memory.then(|| program.initial_memory()));
     } else {
         emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
         x86rt::emit_ignore_sigpipe(&mut asm, &uses);
@@ -2094,7 +2123,7 @@ pub(crate) fn emit(
         } else {
             emit_memory_setup(&mut asm, abort_134, program.initial_memory());
         }
-        x86::emit_data(&mut asm, program, data, |asm, at| mov_r_imm(asm, RDI, i64::from(HEAP) + at, false));
+        x86::emit_data(&mut asm, program, data, |asm, at| address(asm, RDI, i64::from(HEAP) + at));
     }
     x86rt::emit_draw_secret(&mut asm, &uses);
     if detect {
@@ -2139,7 +2168,10 @@ pub(crate) fn emit(
     if uses.fill {
         asm.bind(rt.fill);
         let size = |asm: &mut Asm| mov_r_rm(asm, RAX, SIZE);
-        let base = |asm: &mut Asm| enc(asm, true, false, &[LEA], RDI, based(RDI, HEAP));
+        let base = |asm: &mut Asm| {
+            enc(asm, true, false, &[LEA], RDI, based(RDI, HEAP));
+            x86c::moved(asm, RDI);
+        };
         x86::emit_fill(&mut asm, rt.fault, size, base);
     }
 
@@ -2362,7 +2394,7 @@ fn function(
     // A block without instructions whose jump needs no moves is never entered: its
     // predecessors go to where it goes.
     let mut gen = Gen {
-        a: Body { labels: f.blocks.len() as u32, vex, ..Body::default() },
+        a: Body { labels: f.blocks.len() as u32, vex, gs: rt.library, ..Body::default() },
         f,
         alloc,
         func_labels,
@@ -2562,10 +2594,42 @@ fn emit_reserve(asm: &mut Asm) {
     alu_imm(asm, 7, Rm::R(RAX), HEAP); // cmp rax, HEAP
 }
 
+/// `r` = the pointer to what is at `at`, an address as the code has it.
+pub(crate) fn address(asm: &mut Asm, r: u8, at: i64) {
+    mov_r_imm(asm, r, at, false);
+    x86c::moved(asm, r);
+}
+
 /// Reserves and commits the initial memory and fills in the state.
 fn emit_memory_setup(asm: &mut Asm, abort_134: Label, initial: i64) {
-    let (attempt, got, done) = (asm.label(), asm.label(), asm.label());
     let initial = initial as i32;
+    // In a library it is reserved, and rbx says how much.
+    if !asm.gs() {
+        reserve(asm, abort_134, initial);
+    }
+    // A wish the kernel may ignore: huge pages for the parts that are large enough.
+    address(asm, RDI, i64::from(HEAP));
+    mov_r_rm(asm, RSI, Rm::R(RBX));
+    mov_r_imm(asm, RDX, 14, false); // MADV_HUGEPAGE
+    mov_r_imm(asm, RAX, 28, false); // madvise
+    asm.bytes(&[0x0F, 0x05]); // syscall
+    address(asm, RDI, i64::from(HEAP));
+    mov_r_imm(asm, RSI, i64::from(initial), false);
+    mov_r_imm(asm, RDX, 3, false); // PROT_READ | PROT_WRITE
+    mov_r_imm(asm, RAX, 10, false); // mprotect
+    asm.bytes(&[0x0F, 0x05]); // syscall
+    enc(asm, true, false, &[0x85], RAX, Rm::R(RAX)); // test rax, rax
+    asm.jcc(CC_NE, abort_134);
+    mov_rm_r(asm, RESERVED, RBX);
+    for (place, v) in [(COMMITTED, initial), (SIZE, initial), (SIZE_7, initial - 7)] {
+        enc(asm, true, false, &[0xC7], 0, place);
+        asm.bytes(&v.to_le_bytes());
+    }
+}
+
+/// Reserves `rbx` bytes, as many as there may be.
+fn reserve(asm: &mut Asm, abort_134: Label, initial: i32) {
+    let (attempt, got, done) = (asm.label(), asm.label(), asm.label());
     mov_r_imm(asm, RBX, x86::RESERVE as i64, false);
     asm.bind(attempt);
     emit_reserve(asm);
@@ -2589,24 +2653,6 @@ fn emit_memory_setup(asm: &mut Asm, abort_134: Label, initial: i64) {
     emit_reserve(asm);
     asm.jcc(CC_NE, abort_134);
     asm.bind(done);
-    // A wish the kernel may ignore: huge pages for the parts that are large enough.
-    mov_r_imm(asm, RDI, i64::from(HEAP), false);
-    mov_r_rm(asm, RSI, Rm::R(RBX));
-    mov_r_imm(asm, RDX, 14, false); // MADV_HUGEPAGE
-    mov_r_imm(asm, RAX, 28, false); // madvise
-    asm.bytes(&[0x0F, 0x05]); // syscall
-    mov_r_imm(asm, RDI, i64::from(HEAP), false);
-    mov_r_imm(asm, RSI, i64::from(initial), false);
-    mov_r_imm(asm, RDX, 3, false); // PROT_READ | PROT_WRITE
-    mov_r_imm(asm, RAX, 10, false); // mprotect
-    asm.bytes(&[0x0F, 0x05]); // syscall
-    enc(asm, true, false, &[0x85], RAX, Rm::R(RAX)); // test rax, rax
-    asm.jcc(CC_NE, abort_134);
-    mov_rm_r(asm, RESERVED, RBX);
-    for (place, v) in [(COMMITTED, initial), (SIZE, initial), (SIZE_7, initial - 7)] {
-        enc(asm, true, false, &[0xC7], 0, place);
-        asm.bytes(&v.to_le_bytes());
-    }
 }
 
 /// `grow(rdi = n) -> rax`: the old size. Clobbers only caller-saved registers.
@@ -2629,6 +2675,7 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
     mov_r_rm(asm, R9, Rm::R(RSI)); // new committed size
     enc(asm, true, false, &[SUB], RSI, Rm::R(R10)); // length to commit
     enc(asm, true, false, &[LEA], RDI, based(R10, HEAP));
+    x86c::moved(asm, RDI);
     mov_r_imm(asm, RDX, 3, false); // PROT_READ | PROT_WRITE
     mov_r_imm(asm, RAX, 10, false);
     x86mac::kernel(asm, 10); // mprotect (preserves r8, r9)
@@ -2654,6 +2701,36 @@ mod tests {
         let mut a = Asm::default();
         f(&mut a);
         a.code
+    }
+
+    /// In a library every operand in the memory and the state has the prefix for `gs`, in front of `rex` and `vex`.
+    #[test]
+    fn a_library_reaches_its_memory_through_gs() {
+        const HERE: Rm = Rm::Heap { base: Some(R9), index: None, disp: 0x10 };
+        let here = |gs: bool, f: &dyn Fn(&mut Body)| {
+            let mut b = Body { gs, ..Body::default() };
+            f(&mut b);
+            b.code
+        };
+        type Make = dyn Fn(&mut Body);
+        let cases: [(&Make, &[u8], &[u8]); 5] = [
+            (&|b| mov_r_rm(b, RAX, HERE), &[], &[0x49, 0x8B, 0x41, 0x10]),
+            (&|b| mov_r_rm(b, XMM0, HERE), &[0xF2], &[0x41, 0x0F, 0x10, 0x41, 0x10]),
+            (&|b| mov_r_rm(b, RAX, Rm::Abs(STATE)), &[], &[0x48, 0x8B, 0x04, 0x25, 0, 0xF0, 0xFF, 0x1F]),
+            (&|b| vex(b, true, false, Form(0, 1, 0x28), XMM0, 0, HERE), &[], &[0xC4, 0xC1, 0x7C, 0x28, 0x41, 0x10]),
+            (
+                &|b| vex(b, true, false, Form(0, 1, 0x28), XMM0, 0, Rm::Abs(STATE)),
+                &[],
+                &[0xC5, 0xFC, 0x28, 0x04, 0x25, 0, 0xF0, 0xFF, 0x1F],
+            ),
+        ];
+        for (f, first, rest) in cases {
+            assert_eq!(here(false, f), [first, rest].concat());
+            assert_eq!(here(true, f), [first, &[0x65], rest].concat());
+        }
+        // The stack and what C points to are where they are.
+        let other: &Make = &|b| mov_r_rm(b, RAX, based(RSP, 0x10));
+        assert_eq!(here(true, other), here(false, other));
     }
 
     #[test]

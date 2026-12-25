@@ -326,7 +326,7 @@ pub(crate) fn emit(
     let (on_fault, end_of_handler, data) = (asm.label(), asm.label(), asm.label());
 
     if library.is_some() {
-        x86c::setup(&mut asm, &uses, &rt.io);
+        x86c::setup(&mut asm, &uses, &rt.io, None);
     } else {
         emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
         x86rt::emit_ignore_sigpipe(&mut asm, &uses);

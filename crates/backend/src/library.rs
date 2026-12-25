@@ -54,12 +54,15 @@ pub(crate) fn functions(program: &Program) -> Option<usize> {
 
 /// The state that `enter` and `leave` use, by its place in some bytes of zeros: room for a `pthread_mutex_t` or an
 /// `os_unfair_lock`, for both of which zeros are a free one; the thread that has it (the number that the system
-/// keeps for it in a register); how often; and whether the runtime is there.
+/// keeps for it in a register); how often; and whether the runtime is there. On x86-64 also what `gs` has to be for the
+/// code of the library, and whether a program may change it without the kernel.
 pub(crate) const LOCK: u64 = 0;
 pub(crate) const OWNER: u64 = 64;
 pub(crate) const DEPTH: u64 = 72;
 pub(crate) const STARTED: u64 = 80;
-pub(crate) const STATE: u64 = 88;
+pub(crate) const GS: u64 = 88;
+pub(crate) const FAST: u64 = 96;
+pub(crate) const STATE: u64 = 104;
 
 /// The threads are those of C, and behind the end of their stacks is one page of 4 KiB that nobody may touch. A
 /// frame that is larger could jump over it, so a larger one is touched in steps of this many bytes. (A function
