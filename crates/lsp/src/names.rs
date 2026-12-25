@@ -250,6 +250,18 @@ impl Names {
         (at <= self.items[i].span.end).then_some(i)
     }
 
+    /// Whether the declaration `item` is one of `extern "C"`.
+    pub fn is_c(&self, item: usize) -> bool {
+        let first = self.items[item].tokens.start;
+        self.tokens[first].tok == Tok::Extern && matches!(self.tokens.get(first + 1).map(|t| &t.tok), Some(Tok::Str(_)))
+    }
+
+    /// What `u` says if it is one of the words that only `extern "C"` knows, such as `c.int`.
+    pub fn c_word(&self, u: &Use) -> Option<&'static str> {
+        let word = vow_syntax::C_WORDS.iter().find(|w| w.0 == u.path)?;
+        self.item_at(u.at().start).is_some_and(|i| self.is_c(i)).then_some(word.1)
+    }
+
     /// The variables in scope at byte `at`, the innermost first, each name once. In a constructor
     /// those are also the fields before the place.
     pub fn variables_at(&self, at: usize) -> Vec<&Binder> {

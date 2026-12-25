@@ -139,7 +139,8 @@ fn every_request_on_every_file() {
                     // Nor `m` of `provide S = m`, whose operations are.
                     let module =
                         |u: &Use| matches!(u.kind, UseKind::Path { variable: None }) && names.provided.iter().any(|p| p.1 == u.path);
-                    let own = u.is_some_and(|u| primitives.iter().any(|p| p.0 == u.path) || module(u));
+                    // Nor `c.int` and the like.
+                    let own = u.is_some_and(|u| primitives.iter().any(|p| p.0 == u.path) || module(u) || names.c_word(u).is_some());
                     assert_eq!(definition.items().len(), usize::from(!own), "{}: {:?}", what("definition", at), u);
                     // The file is there, and has the name there.
                     for place in definition.items() {
@@ -153,6 +154,9 @@ fn every_request_on_every_file() {
                             written.split('.').any(|p| Some(p.to_string()) == last(found) || derived(found).iter().any(|f| f.0 == p));
                         // `print(x)` goes to the function that writes the text of `x`.
                         let part = part || (["print", "print_line"].contains(&&*written) && found.contains(".print"));
+                        // The results of a function of C are declared with it.
+                        let part =
+                            part || (written == vow_syntax::GOT && names.sites.iter().any(|s| s.name == *found && names.is_c(s.item)));
                         assert!(part, "`{found}` in {}: {}: {u:?}", file.display(), what("definition", at));
                     }
                 }
@@ -794,6 +798,51 @@ fn short_forms() {
         rename("fn f(v: list.List(i64)) -> list.List(i64) { list.map(v, fn(|x) => x + 1) }", "e"),
         "fn f(v: list.List(i64)) -> list.List(i64) { list.map(v, fn(e) => e + 1) }"
     );
+    c.shut_down();
+}
+
+/// What `extern "C"` declares, the words that only it knows, and the results that no text declares.
+#[test]
+fn functions_of_c() {
+    let dir = directory("foreign");
+    std::fs::write(dir.join("vow.pkg"), "package m\nversion 0.1.0\nffi\nlink m macos \"/usr/lib/libSystem.B.dylib\" linux \"libm.so.6\"\n")
+        .expect("a file");
+    let path = dir.join("a.vow");
+    let mut c = Client::start(&dir, r#"{"textDocument":{"hover":{"contentFormat":["plaintext"]}}}"#, &[]);
+    let c_part = "extern \"C\" type m.T;\n// Two parts.\nextern \"C\" proc m.split(x: c.double, whole: c.out(c.double)) -> c.double = \"m\" \"modf\";\n";
+    let used = "proc f(x: f64) -> f64 { let got(part, whole) = m.split(x); part }\nfn g(r: m.split.Result) -> i64 { 1 }\n";
+    let text = format!("{c_part}{used}");
+    let uri = c.open(&path, &text);
+    assert!(c.diagnostics(&uri).is_empty(), "{:?}", c.diagnostics(&uri));
+    let symbols = c.request("textDocument/documentSymbol", &c.about(&uri, "")).expect("symbols");
+    let names: Vec<_> = symbols.items().iter().filter_map(|s| s.get("name").as_str()).collect();
+    assert_eq!(names, ["m.T", "m.split", "f", "g"]);
+    let at = |what: &str| text.find(what).expect("it is there");
+    let split = "extern \"C\" proc m.split(x: c.double, whole: c.out(c.double)) -> c.double = \"m\" \"modf\"\n\nTwo parts.";
+    for (what, says) in [
+        ("c.double", "c.double\n\n`double` in C, an `f64` in Vow."),
+        ("c.out", "c.out\n\na pointer to room for a value that comes back; the caller passes nothing."),
+        ("m.split(x);", split),
+        ("got(", split),
+        ("m.split.Result", split),
+    ] {
+        let found = c.request("textDocument/hover", &c.at(&uri, at(what), "")).expect("an answer");
+        assert_eq!(found.at(&["contents", "value"]).as_str(), Some(says), "{what}");
+    }
+    let place = c.request("textDocument/definition", &c.at(&uri, at("got("), "")).expect("an answer");
+    assert_eq!(c.bytes(&text, place.items()[0].get("range")), at("m.split")..at("m.split") + "m.split".len());
+    // The type of the results goes with the name, and `got` is a word of the language.
+    let new = c.request("textDocument/rename", &c.at(&uri, at("m.split"), r#","newName":"m.parts""#)).expect("an edit");
+    assert_eq!(c.edited(&new)[&uri], text.replace("m.split", "m.parts"));
+    assert!(c.request("textDocument/rename", &c.at(&uri, at("got("), r#","newName":"have""#)).is_err());
+    let mut labels = |more: &str| -> Vec<String> {
+        let (text, at) = cursor(&format!("{c_part}{more}"));
+        c.set(&uri, &text);
+        let found = c.request("textDocument/completion", &c.at(&uri, at, "")).expect("an answer");
+        found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect()
+    };
+    assert_eq!(labels("extern \"C\" proc m.g(x: c.u|"), ["uchar", "ushort", "uint", "ulong"]);
+    assert_eq!(labels("proc g(x: c.u|"), Vec::<String>::new());
     c.shut_down();
 }
 

@@ -38,7 +38,7 @@ use vow_core::{Decl, Diag};
 
 pub use depth::MAX_CORE_DEPTH;
 pub use derive::{CASE as PROPERTY, WORDS as DERIVE_WORDS};
-pub use foreign::{GOT, RESULT, RETURNED};
+pub use foreign::{C_WORDS, GOT, RESULT, RETURNED};
 pub use lexer::{passes_on, Tok, Token};
 pub use notes::Wanted;
 pub use parser::{MAX_LEVEL, MAX_NESTING};

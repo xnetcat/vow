@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use vow_core::builtins::{SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL, UNFOLD_SUFFIX};
 use vow_kernel::Look;
-use vow_syntax::{tree_text, Derived, Tok, Token, DERIVE_WORDS};
+use vow_syntax::{tree_text, Derived, Tok, Token, C_WORDS, DERIVE_WORDS};
 
 use crate::names::{derived, Names, Role, SiteKind, UseKind};
 use crate::outline::{self, range};
@@ -345,6 +345,13 @@ impl Session {
                     items = data.map(|d| fields(&view, &d)).unwrap_or_default();
                 }
                 items.extend(globals(&prefix));
+                // `c.int` and the others, in `extern "C"`.
+                if names.item_at(start).is_some_and(|i| names.is_c(i)) {
+                    items.extend(C_WORDS.iter().filter_map(|(word, meaning)| {
+                        let label = word.strip_prefix(prefix.as_str())?.to_string();
+                        Some(Completion { label, kind: Kind::Word, detail: meaning.to_string(), comment: String::new() })
+                    }));
+                }
                 items
             }
             UseKind::Path { .. } => {

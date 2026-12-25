@@ -433,10 +433,14 @@ impl<'a> Parser<'a> {
         self.spent = Spent::default();
         self.decl().map_err(|()| {
             // Step over the declaration's keywords so that recovery does not stop at the `fn`
-            // of the same `export fn NAME`.
-            let prefixed = matches!(self.tok_at(start).tok, Tok::Export | Tok::Extern | Tok::Builtin)
-                && matches!(self.tok_at(start + 1).tok, Tok::Fn | Tok::Proc | Tok::Type);
-            self.pos = start + if prefixed { 2 } else { 1 };
+            // of the same `export fn NAME`, or at the `proc` of `extern "C" proc NAME`.
+            let keyword = match (&self.tok_at(start).tok, &self.tok_at(start + 1).tok) {
+                (Tok::Extern, Tok::Str(_)) => start + 2,
+                (Tok::Export | Tok::Extern | Tok::Builtin, _) => start + 1,
+                _ => start,
+            };
+            let there = keyword > start && matches!(self.tok_at(keyword).tok, Tok::Fn | Tok::Proc | Tok::Type);
+            self.pos = if there { keyword + 1 } else { start + 1 };
             self.recover();
             self.header.take()
         })

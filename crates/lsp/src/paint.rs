@@ -137,6 +137,9 @@ pub fn words(view: &View) -> Vec<Word> {
                     (None, None) => {
                         if view.printing(view.root, &u.path).is_some() {
                             out.push((u.at(), Kind::Function, false));
+                        } else if names.c_word(u).is_some() {
+                            out.extend(before(Kind::Module));
+                            out.push((u.parts[last].clone(), Kind::Type, false));
                         }
                     }
                 }

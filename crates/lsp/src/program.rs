@@ -86,7 +86,7 @@ impl View {
     }
 
     /// The declaration of the global `name` for a use in the file `from`. `f.unfold` is declared
-    /// with `f`.
+    /// with `f`, and `p.Result` with the function `p` of C.
     pub fn global(&self, from: usize, name: &str) -> Option<Target> {
         let find = |name: &str| {
             let mut unsure = None;
@@ -100,10 +100,32 @@ impl View {
             }
             unsure
         };
-        find(name).or_else(|| {
-            let f = find(name.strip_suffix(vow_core::builtins::UNFOLD_SUFFIX)?)?;
-            matches!(self.site(f)?.kind, SiteKind::Fn | SiteKind::Derived { .. }).then_some(f)
-        })
+        find(name)
+            .or_else(|| {
+                let f = find(name.strip_suffix(vow_core::builtins::UNFOLD_SUFFIX)?)?;
+                matches!(self.site(f)?.kind, SiteKind::Fn | SiteKind::Derived { .. }).then_some(f)
+            })
+            .or_else(|| {
+                let ty = name.strip_suffix(vow_syntax::GOT).and_then(|n| n.strip_suffix('.')).unwrap_or(name);
+                self.of_c(find(ty.strip_suffix(vow_syntax::RESULT)?.strip_suffix('.')?)?)
+            })
+    }
+
+    /// `target` if it is a function of C.
+    fn of_c(&self, target: Target) -> Option<Target> {
+        let Target::Site(f, s) = target else { return None };
+        let names = &self.files[f].names;
+        (names.sites[s].kind == SiteKind::Proc && names.is_c(names.sites[s].item)).then_some(target)
+    }
+
+    /// The function of C whose results the pattern `u` in file `from` takes apart: no text has the
+    /// constructor `got`.
+    pub fn results_of(&self, from: usize, u: &Use, types: &Types) -> Option<Target> {
+        let last = &self.files[from].names.text[u.parts.last()?.clone()];
+        if u.kind != UseKind::Constructor || last != vow_syntax::GOT {
+            return None;
+        }
+        types.of_arm(&u.at(), last).iter().find_map(|t| self.of_c(self.global(from, t)?))
     }
 
     /// The proc of the library behind `print` and `print_line`, where nothing has that name
@@ -157,7 +179,7 @@ impl View {
                 let whole = (last > 0 || variable.is_none()).then(|| self.global(from, &u.path)).flatten();
                 if let Some(g) = whole {
                     let site = self.site(g);
-                    let own = last + 1 - usize::from(site.is_some_and(|s| s.name != u.path));
+                    let own = site.map_or(last + 1, |s| s.name.split('.').count().min(last + 1));
                     if last > 0 && site.is_some_and(|s| s.kind.is_member()) {
                         owner(&mut out);
                         out.push(one(u.parts[last].clone(), g));

@@ -268,6 +268,16 @@ impl Session {
         Ok(None)
     }
 
+    /// The function of C whose results the pattern at byte `at` takes apart, and the bytes of the pattern's name.
+    fn results_of_c(&mut self, path: &Path, at: usize, stop: Stop) -> Result<Option<(View, Reference)>, Stopped> {
+        let Some(view) = self.view(path) else { return Ok(None) };
+        let names = view.root().names.clone();
+        let Some((u, _)) = names.use_at(at).filter(|(u, _)| u.kind == UseKind::Constructor) else { return Ok(None) };
+        let types = self.types(path, view.root(), at, stop)?;
+        let found = types.and_then(|t| view.results_of(view.root, u, &t));
+        Ok(found.map(|t| (view, Reference { at: u.at(), targets: vec![t] })))
+    }
+
     pub fn hover(&mut self, path: &Path, at: usize, stop: Stop) -> Result<Option<Hover>, Stopped> {
         let Some(names) = self.engine.text(path).cloned().map(|t| self.names(&t)) else { return Ok(None) };
         let hole = names.tokens.iter().position(|t| matches!(t.tok, Tok::Question | Tok::Auto) && range(t).contains(&at));
@@ -286,12 +296,17 @@ impl Session {
         }
         let Some((view, found)) = self.named(path, at, stop)? else {
             let own = names.use_at(at).filter(|(u, _)| matches!(u.kind, UseKind::Path { variable: None }));
+            if let Some((u, meaning)) = own.and_then(|(u, _)| Some((u, names.c_word(u)?))) {
+                return Ok(Some(Hover { range: u.at(), code: u.path.clone(), declaration: false, comment: format!("{meaning}.") }));
+            }
             let typed = own.zip(self.view(path)).and_then(|((u, _), v)| {
                 let primitive = v.primitive(&u.path).map(|t| format!("{}: {t}", u.path));
                 Some((u.at(), primitive.or_else(|| operations(&v, &names, &u.path))?))
             });
             return Ok(typed.map(|(range, code)| Hover { range, code, declaration: false, comment: String::new() }));
         };
+        let (view, found) =
+            if found.targets.is_empty() { self.results_of_c(path, at, stop)?.unwrap_or((view, found)) } else { (view, found) };
         let Some(target) = found.targets.first().copied() else { return Ok(None) };
         let typed = |code: String| Ok(Some(Hover { range: found.at.clone(), code, declaration: false, comment: String::new() }));
         if let Some(site) = view.site(target) {
@@ -346,6 +361,8 @@ impl Session {
             return Ok(file.map(|f| Place { canon: f.canon.clone(), names: f.names.clone(), range: 0..0 }).into_iter().collect());
         }
         let Some((view, found)) = self.named(path, at, stop)? else { return Ok(Vec::new()) };
+        let (view, found) =
+            if found.targets.is_empty() { self.results_of_c(path, at, stop)?.unwrap_or((view, found)) } else { (view, found) };
         let mut places: Vec<Place> = found.targets.iter().map(|t| self.place(&view, *t)).collect();
         places.dedup_by(|a, b| a.canon == b.canon && a.range == b.range);
         Ok(places)

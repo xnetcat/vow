@@ -106,6 +106,7 @@ fn variables_have_the_scopes_of_the_compiler() {
                 let from = u.at().start;
                 let service = names.services.iter().rfind(|s| s.end <= from).map(|s| text[s.end..from].trim());
                 let begins = service.is_some_and(|between| between == "=" || between.starts_with('(') && between.ends_with(") ="));
+                let special = special || names.c_word(u).is_some();
                 assert!(special || begins || globals.kind(&u.path).is_some(), "{}: `{}` is unknown", path.display(), u.path);
             }
         }

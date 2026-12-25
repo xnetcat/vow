@@ -694,6 +694,10 @@ fn foreign_errors() {
     e("E4042", "extern \"C\" type S { s(n: Nat) }");
     e("E4042", "extern \"C\" type S { s(h: H) }");
     e("E4042", "extern \"C\" type S { s }");
+    // What does not parse is reported once, and does not hide what comes after it.
+    for broken in ["proc f(n: ) = \"c\" \"f\";", "type S { s(n: ) }", "5;"] {
+        e("E0100", &format!("extern \"C\" {broken} extern \"C\" type R; fn r(ref x: R) -> i64 {{ 1 }}"));
+    }
     // A promise that C cannot keep.
     let p = |src: &str| e("E4043", src);
     p("extern \"C\" proc f(n: c.int) -> n < 5 = \"c\" \"f\";");

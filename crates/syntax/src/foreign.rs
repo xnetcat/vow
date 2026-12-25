@@ -71,6 +71,31 @@ const WORDS: &[(&str, CType)] = &[
     (F64, CType::Double),
 ];
 
+/// Every word that has a meaning only in `extern "C"`, and what it says there.
+pub const C_WORDS: &[(&str, &str)] = &[
+    ("c.schar", "`signed char` in C, an `i64` that fits in Vow"),
+    ("c.uchar", "`unsigned char` in C, an `i64` that fits in Vow"),
+    ("c.short", "`short` in C, an `i64` that fits in Vow"),
+    ("c.ushort", "`unsigned short` in C, an `i64` that fits in Vow"),
+    ("c.int", "`int` in C, an `i64` that fits in Vow"),
+    ("c.uint", "`unsigned int` in C, an `i64` that fits in Vow"),
+    ("c.long", "`long` in C, an `i64` in Vow"),
+    ("c.ulong", "`unsigned long` in C, an `i64` in Vow: 2^63 and more are negative numbers"),
+    ("c.size", "`size_t` in C, an `i64` that is not negative in Vow"),
+    ("c.bool", "`bool` in C, a `Bool` in Vow"),
+    ("c.float", "`float` in C, an `f64` in Vow"),
+    ("c.double", "`double` in C, an `f64` in Vow"),
+    ("c.address", "`void *` in C, an `i64` in Vow"),
+    ("c.string", "`const char *` in C, a `Str` in Vow"),
+    ("c.in", "a pointer to a copy of the argument"),
+    ("c.out", "a pointer to room for a value that comes back; the caller passes nothing"),
+    ("c.inout", "a pointer to the argument, which C may change and which comes back"),
+    ("c.data", "a value of Vow that C keeps as a `void *`"),
+    ("c.is", "always this number; the caller passes nothing"),
+    ("c.null", "always a null pointer; the caller passes nothing"),
+    ("c.rest", "where the `...` of the function in C begins"),
+];
+
 const FORMS: &str = "a parameter is a number (`c.int`, `c.uint`, `c.long`, `c.size`, `c.double`, ..), `ref s: c.string`, a lent buffer such as \
                      `ref b: Bytes(n)`, a type declared with `extern \"C\" type`, `c.in(T)`, `c.out(T)`, `c.inout(T)`, `c.data(T)`, `c.address`, \
                      `c.null`, `c.is(N)`, `c.rest` or a proc (docs/FFI.md)";
@@ -658,4 +683,27 @@ fn names(ty: &Expr) -> Vec<String> {
     let mut n = Names(Vec::new());
     crate::walk::Pass::expr(&mut n, &mut ty.clone());
     n.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The words that the declarations look for, read from this file, are those that are described.
+    #[test]
+    fn every_word_is_described() {
+        let code = include_str!("foreign.rs").split("#[cfg(test)]").next().unwrap_or_default();
+        let (before, after) = code.split_once("pub const C_WORDS").expect("the table");
+        let rest = after.split_once("];").expect("its end").1;
+        let mut used: Vec<&str> = [before, rest]
+            .iter()
+            .flat_map(|c| c.split('"').skip(1).step_by(2))
+            .filter(|w| w.starts_with("c.") && !w.contains(' '))
+            .collect();
+        used.sort();
+        used.dedup();
+        let mut described: Vec<&str> = C_WORDS.iter().map(|w| w.0).collect();
+        described.sort();
+        assert_eq!(used, described);
+    }
 }
