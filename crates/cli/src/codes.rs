@@ -107,3 +107,5 @@ pub const ALL: &[(&str, &str)] = &[
 ];
 /// An example in a comment that does not hold (`vow doc`).
 pub const E_EXAMPLE: &str = "E5101";
+/// A program from an address that imports something else than the library.
+pub const E_FAR_IMPORT: &str = "E5102";

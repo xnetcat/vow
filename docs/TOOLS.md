@@ -324,7 +324,15 @@ other branch never runs. So a finding is no guess, but not all there is to find 
 behind it, it counts for the whole file.
 
 `--fix` changes the files, again and again until no change makes room for another. A file in the layout of `vow fmt` stays in it. If the files do not check
-together with the changes, none is written.
+together with the changes, or one of them cannot be written, none is.
+
+A fix is only offered when the program does the same after it. The kernel has every declaration as a term in which variables are places and not names. Both
+terms, before and after, are brought into one form, without proofs and with every value without an effect written out where it is used, and have to be equal. For
+a copy that goes, the original has to have the same value; for an `if` that goes, the checkers have accepted that its condition is always the same.
+
+When a file that is not looked at imports one that is, what the fix would change for it is reported and stays: declarations that nothing uses, imports, a
+`proc` that could be a `fn`, names of parameters. `vow lint` looks for such files in the package, or without one in the same directory. If they
+cannot be read, or there are more than 5000 entries, it is the same. `--rule` with the name of the rule makes these fixes, too.
 
 `--json` prints `{"ok", "diagnostics", "findings": [{"rule", "message", "file", "line", "col", "end_line", "end_col", "notes", "fix"}], "fixed": [{"file", "fixes"}]}`. `fix` is `null` or
 `{"title", "edits": [{"line", "col", "end_line", "end_col", "text"}]}`. When a file does not check, `diagnostics` has the errors as in `vow check --json`.
@@ -346,15 +354,18 @@ vow: https://example.org/count.vow (SHA-256 5d1e..) reaches: files arguments out
 ```
 
 With `#sha256=` and the digest behind the address, a file that is another one is refused. An address begins with `https://`, also after a
-redirection; `http://` is for this machine alone. `curl` or `wget` does the download. Nothing is kept: the next run gets the file again.
+redirection; `http://` is for this machine alone. `curl` does the download. A program has at most 16 MiB and two minutes to come. It is never a file here, belongs to no
+package, and an import of anything but `std/` is [`E5102`](LANGUAGE.md#11-diagnostics). Nothing is kept, also no proofs: the next run gets the program and checks it again.
 
 ## The newest release
 
 `vow update` gets the newest release for this system, compares the archive with its line in `SHA256SUMS`, starts the new `vow` once, and puts it in the place
 of the one that runs. `vow update --check` changes nothing and exits with 1 when there is a newer one. No other command asks for releases.
 
+It needs `curl` and `tar`. The new file has the permissions of the old one. An update that was killed leaves the old `vow` as it was; what else it left goes with the next update.
+
 The sums come from the same place as the archive: they find a broken download, and not a release that somebody has tampered with. A `vow` that cargo
-built or installed is left alone. `VOW_BASE_URL` is a directory with the archive and `SHA256SUMS` to use instead of GitHub, as for `install.sh`.
+built or installed is left alone, and so is one of Homebrew, Nix, Guix, snap, dpkg, rpm, pacman or apk: the message names what replaces it. `VOW_BASE_URL` is a directory with the archive and `SHA256SUMS` to use instead of GitHub, as for `install.sh`.
 
 ## Completion in a shell
 

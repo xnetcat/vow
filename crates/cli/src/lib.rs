@@ -17,6 +17,7 @@ pub mod remember;
 pub mod render;
 pub mod say;
 pub mod shrink;
+pub mod statements;
 pub mod web;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -243,8 +244,8 @@ pub const DEFAULT_CACHE_DIR: &str = ".vow-cache";
 
 /// The checker to use. Every declaration the kernel accepts is re-verified by the
 /// independent second checker (`vow-recheck`) unless `recheck` is false; a declaration
-/// counts as verified only when both accept it (linear ownership is checked by the
-/// kernel's ownership checker alone). With `no_cache` nothing is read from or written to
+/// counts as verified only when both accept it, and each checks ownership on its own.
+/// With `no_cache` nothing is read from or written to
 /// disk. Otherwise successful checks are reused from the cache directory, which is
 /// trusted (see `vow-cache`); entries are keyed by whether the second checker ran, and
 /// by its version. A cache directory that cannot be opened is reported on standard error
@@ -303,6 +304,8 @@ pub struct Checked {
     pub packages: Vec<PackageAssumptions>,
     /// What `derive` made in the user's files.
     pub derived: HashSet<vow_core::Name>,
+    /// What the user's files say, read a second time. Empty when the second checker is off.
+    pub said: statements::Said,
 }
 
 /// The unchecked statements and host functions one dependency brings.
@@ -374,8 +377,11 @@ fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
     if diags.is_empty() {
         for (i, (_, text)) in STD_FILES.iter().enumerate() {
             let options = ParseOptions { allow_builtin: true, visible: None };
-            match parse_file(&mut globals, i as u32, text, &options) {
-                Ok(ds) => decls.extend(ds.into_iter().map(|d| (false, d))),
+            match parse_file_expanding(&mut globals, i as u32, text, &options) {
+                Ok((ds, texts)) => {
+                    derived.extend(texts);
+                    decls.extend(ds.into_iter().map(|d| (false, d)));
+                }
                 Err(ds) => diags.extend(ds),
             }
         }
@@ -466,6 +472,16 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
             }
         }
     }
+    // What was checked is compared with what the files say, also for what the cache knew: its key is
+    // of the parsed declaration.
+    let mut said = statements::Said::default();
+    if diags.is_empty() && checker.rechecked().is_some() {
+        let mut texts = statements::Texts::new(&sources, derived.values());
+        let env = checker.env();
+        diags.extend(texts.compare(decls.iter().filter_map(|(_, d)| env.decl(d.name())), &|n| env.decl(n)));
+        let own: HashSet<u32> = decls.iter().filter(|(user, _)| *user).map(|(_, d)| d.span().file).collect();
+        said = texts.said(|file| own.contains(&file));
+    }
     // The rules for `main` (LANGUAGE.md 9.1), if the file has one, and those of the host
     // interface (9.4) for every `extern` and `export`, reachable or not, so that a program
     // that checks is not refused for them by `build`.
@@ -474,7 +490,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     }
     let (axioms, laws) = axioms_used(checker.env(), &user_decls);
     let packages = packages.into_values().collect();
-    Checked { checker, sources, diags, declarations, axioms, laws, user_decls, packages, derived: made }
+    Checked { checker, sources, diags, declarations, axioms, laws, user_decls, packages, derived: made, said }
 }
 
 /// `E4027` if `name`, declared at `span` in an imported file of package `p`, is outside the

@@ -3,26 +3,34 @@
 //!
 //! A rule looks at the text and proposes a change ([`rules`]). Whether it is right is not decided here: the engine
 //! checks the program with the change, and what does not check then is not reported. So a finding
-//! does not depend on how clever a rule is, and a fix leaves a program that checks. That the changed program does the same
-//! is for the rule to see to, and each says why.
+//! does not depend on how clever a rule is, and a fix leaves a program that checks.
+//!
+//! **The same.** A program that checks can still do something else: `_x` for `x` can be the name of another parameter, and a `let` that
+//! moves can hide a variable. A rule sees to that where it can, and each says why. What decides is [`same`]: a fix is only one when
+//! the kernel has the same for every declaration before and after it, with variables for names and without what never runs.
 //!
 //! **Trials.** A change is tried in a copy of its declaration, which stands before the original under a name of its own and calls
 //! itself where the original does. So the originals stay as they are and nothing that uses them is checked again, each change
 //! has its own answer, and one pass over the file answers for all of them. What is found has to check together, too: first the changes of each
 //! declaration, in a copy, and in the end all of them in the text itself.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+
+use vow_core::Decl;
+use vow_kernel::Env;
 
 use crate::edits::Edits;
 use crate::engine::{Analysis, Engine};
 use crate::names::{Names, UseKind};
 use crate::outline;
 use crate::session::{Session, Stop, Stopped};
+use same::{Claim, Same};
 
 mod rules;
+mod same;
 
 /// Something to look for.
 pub struct Rule {
@@ -58,6 +66,14 @@ pub fn rule(name: &str) -> Option<&'static Rule> {
 pub struct Fix {
     pub title: String,
     pub edits: Edits,
+    /// What it says of a condition whose `if` it takes out.
+    claim: Option<Claim>,
+}
+
+impl Fix {
+    fn new(title: &str, edits: Edits) -> Fix {
+        Fix { title: title.into(), edits, claim: None }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -122,17 +138,17 @@ struct Running {
 
 impl Running {
     /// The change to try, or `Err` with what was found.
-    fn trial(&mut self) -> Result<Edits, Option<Box<Finding>>> {
+    fn trial(&mut self) -> Result<Change, Option<Box<Finding>>> {
         if self.verdict.is_none() {
             match (self.candidate.next)(&self.answers) {
-                Next::Ask(edits) => return Ok(edits),
+                Next::Ask(edits) => return Ok(Change { edits, claims: None }),
                 Next::Nothing => return Err(None),
                 Next::Found(v) => self.verdict = Some(v),
             }
         }
         match &self.verdict {
             Some(v) => match v.fixes.get(self.refused) {
-                Some(fix) => Ok(fix.edits.clone()),
+                Some(fix) => Ok(Change { edits: fix.edits.clone(), claims: Some(fix.claim.iter().cloned().collect()) }),
                 None if v.certain => Err(None),
                 None => Err(Some(Box::new(self.finding(None)))),
             },
@@ -153,6 +169,36 @@ impl Running {
             Some(_) => self.refused += 1,
         }
         None
+    }
+}
+
+/// Something to try.
+#[derive(Clone)]
+struct Change {
+    edits: Edits,
+    /// For a fix, after which everything has to do the same, what it says of conditions. A question has none of this.
+    claims: Option<Vec<Claim>>,
+}
+
+impl Change {
+    /// The fixes of all `findings`.
+    fn of<'f>(findings: impl IntoIterator<Item = &'f Finding>) -> Change {
+        let mut all = Change { edits: Vec::new(), claims: Some(Vec::new()) };
+        for f in findings.into_iter().filter_map(|f| f.fix.as_ref()) {
+            all.add(&Change { edits: f.edits.clone(), claims: Some(f.claim.iter().cloned().collect()) });
+        }
+        all
+    }
+
+    fn add(&mut self, other: &Change) {
+        self.edits.extend(other.edits.iter().cloned());
+        self.claims.iter_mut().for_each(|c| c.extend(other.claims.iter().flatten().cloned()));
+    }
+
+    fn and(&self, other: &Change) -> Change {
+        let mut both = self.clone();
+        both.add(other);
+        both
     }
 }
 
@@ -192,6 +238,8 @@ struct Trials<'s> {
     path: &'s Path,
     shown: String,
     text: Rc<str>,
+    /// The program as it is, for what is done to all of the text.
+    before: Option<(Rc<Analysis>, Env)>,
     units: Vec<Unit>,
     /// What the names of copies end with, and then a number. Without `_`, which would make them laws (LANGUAGE.md 8.1).
     suffix: String,
@@ -238,12 +286,21 @@ impl<'s> Trials<'s> {
         while names.text.contains(&suffix) {
             suffix.push('x');
         }
-        Trials { session, path, shown, text: names.text.clone(), units: units(names), suffix, stop, helpers }
+        Trials { session, path, shown, text: names.text.clone(), before: None, units: units(names), suffix, stop, helpers }
     }
 
-    /// Whether the whole file checks with `edits`.
-    fn check(&mut self, edits: &Edits) -> Result<bool, Stopped> {
-        Ok(self.set(&apply(&self.text, edits))?.diags.is_empty())
+    /// Whether the whole file checks with `change`, and what is left of it does the same.
+    fn check(&mut self, change: &Change) -> Result<bool, Stopped> {
+        let after = self.set(&apply(&self.text, &change.edits))?;
+        if !after.diags.is_empty() {
+            return Ok(false);
+        }
+        let Some(claims) = &change.claims else { return Ok(true) };
+        let (Some((before, old)), Some(new)) = (&self.before, self.session.engine.checkers(self.path)) else { return Ok(false) };
+        // Those that a change removes whole.
+        let gone = |d: &&Decl| change.edits.iter().any(|(r, new)| new.is_empty() && r.contains(&(d.span().start as usize)));
+        let before: Vec<&Decl> = own_decls(before).into_iter().filter(|d| !gone(d)).collect();
+        Ok(Same::new(old, new.env(), not_library(&after)).all(&before, &own_decls(&after), claims))
     }
 
     fn set(&mut self, text: &str) -> Result<Rc<Analysis>, Stopped> {
@@ -273,7 +330,7 @@ impl<'s> Trials<'s> {
     }
 
     /// For each of `asked`, a unit and changes in it, whether that checks. Many of them are shared out to threads.
-    fn answers(&mut self, asked: &[(usize, Edits)]) -> Result<Vec<bool>, Stopped> {
+    fn answers(&mut self, asked: &[(usize, Change)]) -> Result<Vec<bool>, Stopped> {
         let threads = self.helpers.map_or(1, |h| h.threads.min(asked.len() / FOR_A_THREAD).max(1));
         let Some(helpers) = self.helpers.filter(|_| threads > 1) else { return self.answers_here(asked) };
         let open: Vec<(PathBuf, String)> = {
@@ -300,9 +357,9 @@ impl<'s> Trials<'s> {
         Ok((0..asked.len()).map(|i| parts[i % threads][i / threads]).collect())
     }
 
-    fn answers_here(&mut self, asked: &[(usize, Edits)]) -> Result<Vec<bool>, Stopped> {
+    fn answers_here(&mut self, asked: &[(usize, Change)]) -> Result<Vec<bool>, Stopped> {
         let mut answers: Vec<Option<bool>> = vec![None; asked.len()];
-        let copies: Vec<String> = asked.iter().enumerate().map(|(n, (unit, edits))| self.copy(*unit, edits, n)).collect();
+        let copies: Vec<String> = asked.iter().enumerate().map(|(n, (unit, c))| self.copy(*unit, &c.edits, n)).collect();
         loop {
             // The copies that have no answer yet, each before its unit.
             let mut open: Vec<usize> = (0..asked.len()).filter(|n| answers[*n].is_none()).collect();
@@ -312,6 +369,8 @@ impl<'s> Trials<'s> {
             open.sort_by_key(|n| asked[*n].0);
             let (mut text, mut done) = (String::new(), 0);
             let mut places = Vec::new();
+            // By how much the originals have moved.
+            let mut moved: HashMap<usize, usize> = HashMap::new();
             for n in &open {
                 let start = self.units[asked[*n].0].at.start;
                 text.push_str(&self.text[done..start]);
@@ -319,6 +378,7 @@ impl<'s> Trials<'s> {
                 places.push(text.len()..text.len() + copies[*n].len());
                 text.push_str(&copies[*n]);
                 text.push('\n');
+                moved.insert(asked[*n].0, text.len() - start);
             }
             text.push_str(&self.text[done..]);
             let analysis = self.set(&text)?;
@@ -334,12 +394,27 @@ impl<'s> Trials<'s> {
                     if c.elab.is_some() { &mut right } else { &mut unknown }.insert(i);
                 }
             }
+            let checkers = self.session.engine.checkers(self.path);
+            let mut same = checkers.as_ref().map(|c| Same::new(c.env(), c.env(), not_library(&analysis)));
+            let decls = own_decls(&analysis);
+            let within = |r: Range<usize>| decls.iter().copied().filter(|d| r.contains(&(d.span().start as usize))).collect::<Vec<_>>();
             let before = answers.iter().flatten().count();
             for (i, n) in open.iter().enumerate() {
                 if wrong.contains(&i) {
                     answers[*n] = Some(false);
                 } else if right.contains(&i) && !unknown.contains(&i) {
-                    answers[*n] = Some(true);
+                    let (unit, change) = &asked[*n];
+                    let Some(claims) = &change.claims else {
+                        answers[*n] = Some(true);
+                        continue;
+                    };
+                    let (by, at) = (moved[unit], &self.units[*unit].at);
+                    let original = within(at.start + by..at.end + by);
+                    let claims: Vec<Claim> = claims.iter().map(|(r, always)| (r.start + by..r.end + by, *always)).collect();
+                    answers[*n] = same.as_mut().map(|s| {
+                        s.renamed(format!("{}{n}", self.suffix));
+                        !original.is_empty() && s.all(&original, &within(places[i].clone()), &claims)
+                    });
                 }
             }
             if answers.iter().flatten().count() == before {
@@ -352,7 +427,7 @@ impl<'s> Trials<'s> {
     /// Asks about each of `candidates`. What is reported checks together, but for findings without a fix.
     fn run(&mut self, candidates: Vec<Asked>) -> Result<Vec<(bool, Finding)>, Stopped> {
         let mut found: Vec<(bool, Finding)> = Vec::new();
-        let mut accepted: Edits = Vec::new();
+        let mut accepted = Change::of([]);
         let mut running: Vec<(usize, Running)> = Vec::new();
         for (unit, candidate) in candidates {
             let mut one = Running { candidate, answers: Vec::new(), verdict: None, refused: 0 };
@@ -361,10 +436,11 @@ impl<'s> Trials<'s> {
                 continue;
             }
             // What stands outside of declarations is about all of them, and so each goes alone.
-            while let Ok(edits) = one.trial() {
-                let yes = self.check(&[&accepted[..], &edits].concat())?;
+            while let Ok(change) = one.trial() {
+                let all = accepted.and(&change);
+                let yes = self.check(&if change.claims.is_some() { all.clone() } else { Change { claims: None, ..all.clone() } })?;
                 if let Some(finding) = one.answer(yes) {
-                    accepted.extend(edits);
+                    accepted = all;
                     found.push((one.candidate.outward, finding));
                     break;
                 }
@@ -377,8 +453,8 @@ impl<'s> Trials<'s> {
             let mut waiting = Vec::new();
             for (unit, mut one) in running {
                 match one.trial() {
-                    Ok(edits) => {
-                        asked.push((unit, edits));
+                    Ok(change) => {
+                        asked.push((unit, change));
                         waiting.push((unit, one));
                     }
                     Err(finding) => found.extend(finding.map(|f| (one.candidate.outward, *f))),
@@ -394,8 +470,8 @@ impl<'s> Trials<'s> {
             }
         }
         let good = self.together(inside)?;
-        let all: Edits = accepted.iter().cloned().chain(good.iter().flat_map(|(_, f)| changes(f))).collect();
-        if all.is_empty() || self.check(&all)? {
+        let all = accepted.and(&Change::of(good.iter().map(|(_, f)| f)));
+        if all.edits.is_empty() || self.check(&all)? {
             found.extend(good);
         } else {
             self.halves(good, &mut accepted, &mut found)?;
@@ -419,7 +495,7 @@ impl<'s> Trials<'s> {
             }
             units.push((unit, kept));
         }
-        let all = |f: &[(bool, Finding)]| f.iter().flat_map(|(_, f)| changes(f)).collect::<Edits>();
+        let all = |f: &[(bool, Finding)]| Change::of(f.iter().map(|(_, f)| f));
         let answers = self.answers(&units.iter().map(|(u, f)| (*u, all(f))).collect::<Vec<_>>())?;
         let mut apart = Vec::new();
         for ((unit, findings), yes) in units.into_iter().zip(answers) {
@@ -431,8 +507,8 @@ impl<'s> Trials<'s> {
         }
         // Two of these are good alone and not together: one after the other.
         while !apart.is_empty() {
-            let asked: Vec<(usize, Edits)> =
-                apart.iter().map(|(u, good, next)| (*u, [all(good), all(&next.as_slices().0[..1])].concat())).collect();
+            let asked: Vec<(usize, Change)> =
+                apart.iter().map(|(u, good, next)| (*u, all(good).and(&all(&next.as_slices().0[..1])))).collect();
             let answers = self.answers(&asked)?;
             for ((_, good, next), yes) in apart.iter_mut().zip(answers) {
                 let one = next.pop_front();
@@ -447,10 +523,10 @@ impl<'s> Trials<'s> {
     }
 
     /// Those of `findings` with which the text itself checks. Another declaration may have needed what a change took away, for it sees the body of a `fn`.
-    fn halves(&mut self, findings: Vec<(bool, Finding)>, accepted: &mut Edits, found: &mut Vec<(bool, Finding)>) -> Result<(), Stopped> {
-        let edits: Edits = findings.iter().flat_map(|(_, f)| changes(f)).collect();
-        if self.check(&[&accepted[..], &edits].concat())? {
-            accepted.extend(edits);
+    fn halves(&mut self, findings: Vec<(bool, Finding)>, accepted: &mut Change, found: &mut Vec<(bool, Finding)>) -> Result<(), Stopped> {
+        let all = accepted.and(&Change::of(findings.iter().map(|(_, f)| f)));
+        if self.check(&all)? {
+            *accepted = all;
             found.extend(findings);
         } else if findings.len() > 1 {
             let mut first = findings;
@@ -460,6 +536,17 @@ impl<'s> Trials<'s> {
         }
         Ok(())
     }
+}
+
+/// The declarations of the file that was looked at, as the kernel wrote them out.
+fn own_decls(analysis: &Analysis) -> Vec<&Decl> {
+    let own = analysis.stages.last().filter(|s| analysis.loaded.root().is_some_and(|f| f.file == s.report.file));
+    own.into_iter().flat_map(|s| &s.report.decls).filter_map(|c| c.elab.as_deref()).collect()
+}
+
+/// The numbers of the files that are not of the library.
+fn not_library(analysis: &Analysis) -> HashSet<u32> {
+    analysis.loaded.files.iter().filter(|f| !f.library).map(|f| f.file).collect()
 }
 
 /// The changes of a fix.
@@ -554,30 +641,38 @@ fn whole_lines(text: &str, at: &std::ops::Range<usize>) -> std::ops::Range<usize
 impl Session {
     /// What `rules` find in the open files `files`, in the order of each text. What one of them declares may be used in another.
     /// The texts stay as they are.
+    ///
+    /// `named` are the rules that somebody named, whose fixes may take from a file what one that is not among `files` imports it for.
     pub fn lint(
         &mut self,
         files: &[PathBuf],
         rules: &HashSet<&'static str>,
+        named: &HashSet<&'static str>,
         stop: Stop,
         helpers: Option<&Helpers>,
     ) -> Result<Vec<Vec<Finding>>, Refused> {
-        let mut whole: Vec<rules::File> = Vec::new();
+        let (mut whole, mut envs): (Vec<rules::File>, Vec<Option<Env>>) = (Vec::new(), Vec::new());
         for path in files {
             let analysis = self.engine.complete(path, stop).ok_or(Refused::Stopped)?;
             if !analysis.diags.is_empty() {
                 return Err(Refused::Errors(analysis));
             }
             let Some(text) = self.engine.text(path).cloned() else { return Err(Refused::Stopped) };
-            whole.push(rules::File { path: path.clone(), names: self.names(&text), analysis });
+            // Later the engine has other texts.
+            envs.push(self.engine.checkers(path).map(|c| c.env().clone()));
+            whole.push(rules::File { path: path.clone(), names: self.names(&text), analysis, others: Others::default() });
         }
-        let env = files.first().and_then(|f| self.engine.checkers(f)).map(|c| c.env().clone());
+        for file in whole.iter_mut().filter(|f| f.is_program()) {
+            file.others = self.others(&file.path, files);
+        }
         let mut out = Vec::new();
         for (n, file) in whole.iter().enumerate() {
             let shown = file.analysis.loaded.root().map(|f| f.path.clone()).unwrap_or_default();
             let text = file.names.text.clone();
             let mut trials = Trials::new(self, &file.path, shown, &file.names, stop, helpers);
+            trials.before = envs[n].clone().map(|env| (file.analysis.clone(), env));
             let place = |at: usize| trials.units.iter().position(|u| u.at.start <= at && at < u.at.end);
-            let candidates = rules::candidates(&whole, n, env.as_ref(), rules);
+            let candidates = rules::candidates(&whole, n, envs[n].as_ref(), rules);
             let candidates = candidates.into_iter().map(|c| (place(c.at.start).filter(|_| c.rule != "unused-import"), c)).collect();
             let found = trials.run(candidates).and_then(|found| trials.seen_outside(&whole, n, found));
             let unused = found.and_then(|mut found| {
@@ -586,10 +681,23 @@ impl Session {
                 }
                 Ok(found)
             });
+            let left = unused.and_then(|mut found| {
+                let fixes = |f: &[Finding]| f.iter().filter(|f| f.fix.is_some() && f.rule != "unused-allow").count();
+                let before = fixes(&found);
+                settle(&file.names, &mut found, rules);
+                // They were right together, and now there are fewer.
+                if fixes(&found) != before {
+                    trials.those_left(&mut found)?;
+                }
+                Ok(found)
+            });
             // Whatever happened, the text is that of the caller again.
             self.engine.set_text(&file.path, &file.shown(), text);
-            let mut found = unused?;
-            settle(&file.names, &mut found, rules);
+            let mut found = left?;
+            for f in found.iter_mut().filter(|f| file.others.need(f, named)) {
+                f.fix = None;
+                f.help = Some(file.others.why());
+            }
             out.push(found);
         }
         for path in files {
@@ -615,11 +723,31 @@ impl Trials<'_> {
         Ok(out)
     }
 
+    /// Takes from `found` the changes that are not right without those that are gone.
+    fn those_left(&mut self, found: &mut [Finding]) -> Result<(), Stopped> {
+        if self.check(&Change::of(found.iter()))? {
+            return Ok(());
+        }
+        let mut good = Change::of([]);
+        for f in found.iter_mut().filter(|f| f.fix.is_some()) {
+            let all = good.and(&Change::of([&*f]));
+            if self.check(&all)? {
+                good = all;
+            } else {
+                f.fix = None;
+            }
+        }
+        Ok(())
+    }
+
     fn others(&mut self, edits: &Edits, outside: &[&rules::File]) -> Result<bool, Stopped> {
         let text = apply(&self.text, edits);
         self.session.engine.set_text(self.path, &self.shown, text.as_str().into());
         for f in outside {
-            if !self.session.engine.complete(&f.path, self.stop).ok_or(Stopped)?.diags.is_empty() {
+            let after = self.session.engine.complete(&f.path, self.stop).ok_or(Stopped)?;
+            let Some(checkers) = self.session.engine.checkers(&f.path).filter(|_| after.diags.is_empty()) else { return Ok(false) };
+            // Its text is the same, but a name in it could mean something else now.
+            if !Same::new(checkers.env(), checkers.env(), not_library(&after)).all(&own_decls(&f.analysis), &own_decls(&after), &[]) {
                 return Ok(false);
             }
         }
@@ -632,8 +760,9 @@ impl Trials<'_> {
         let outside: Vec<&rules::File> =
             files.iter().enumerate().filter(|(i, f)| *i != own && f.imports(&files[own])).map(|(_, f)| f).collect();
         let checks = |t: &mut Self, e: &Edits| {
-            let all: Edits = e.iter().cloned().chain(before.iter().flat_map(changes)).collect();
-            Ok::<_, Stopped>(t.check(&all)? && t.others(&all, &outside)?)
+            let mut all = Change::of(before.iter());
+            all.edits.extend(e.iter().cloned());
+            Ok::<_, Stopped>(t.check(&all)? && t.others(&all.edits, &outside)?)
         };
         let all: Edits = found.iter().flat_map(changes).collect();
         if found.is_empty() || checks(self, &all)? {
@@ -652,6 +781,73 @@ impl Trials<'_> {
         }
         before.extend(out.into_iter().rev());
         Ok(())
+    }
+}
+
+/// The files that import one which is looked at, and are not looked at themselves.
+#[derive(Default)]
+pub struct Others {
+    /// Their names, and what they use.
+    files: Vec<(String, Rc<Names>)>,
+    /// Whether there may be more: a directory or a file cannot be read, or there are too many.
+    unknown: bool,
+}
+
+/// The rules whose fixes another file can notice that imports this one.
+const NOTICED: [&str; 4] = ["unused-declaration", "unused-import", "could-be-fn", "unused-variable"];
+
+impl Others {
+    /// Whether the fix of `f` is left to who names its rule.
+    fn need(&self, f: &Finding, named: &HashSet<&'static str>) -> bool {
+        // A variable inside is nobody else's.
+        let parameter = f.fix.as_ref().is_some_and(|x| x.title == PARAMETER);
+        let noticed = NOTICED.contains(&f.rule) && (f.rule != "unused-variable" || parameter);
+        (self.unknown || !self.files.is_empty()) && f.fix.is_some() && noticed && !named.contains(f.rule)
+    }
+
+    fn why(&self) -> String {
+        match self.files.first() {
+            Some((name, _)) => format!("`{name}` imports this file, so the fix is only made when `--rule` names the rule"),
+            None => "which files import this one is not known, so the fix is only made when `--rule` names the rule".into(),
+        }
+    }
+}
+
+/// What the fix of a parameter is called.
+const PARAMETER: &str = "Begin its name with `_`";
+
+impl Session {
+    /// The files that import `path`, directly or through others, and are not among `looked`.
+    fn others(&mut self, path: &Path, looked: &[PathBuf]) -> Others {
+        let Some(all) = self.engine.host().beside(path) else { return Others { files: Vec::new(), unknown: true } };
+        // The files that each imports, of those that say so at all.
+        let imports: Vec<(PathBuf, Vec<PathBuf>, String)> = all
+            .into_iter()
+            .map(|(p, text)| {
+                let text = self.engine.text(&p).map_or(text, |t| t.to_string());
+                let names = if text.contains("import") { Names::of(text.as_str().into()).imports } else { Vec::new() };
+                let dir = p.parent().unwrap_or(Path::new("")).to_path_buf();
+                let there =
+                    names.iter().filter(|(i, _)| !i.starts_with("std/")).filter_map(|(i, _)| crate::disk::canonicalize(dir.join(i)).ok());
+                let there = there.collect();
+                (p, there, text)
+            })
+            .collect();
+        let mut reached: HashSet<&Path> = HashSet::from([path]);
+        loop {
+            let next: Vec<&Path> = imports
+                .iter()
+                .filter(|(p, there, _)| !reached.contains(p.as_path()) && there.iter().any(|i| reached.contains(i.as_path())))
+                .map(|(p, _, _)| p.as_path())
+                .collect();
+            if next.is_empty() {
+                break;
+            }
+            reached.extend(next);
+        }
+        let those = imports.iter().filter(|(p, _, _)| p != path && reached.contains(p.as_path()) && !looked.contains(p));
+        let name = |p: &Path| p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        Others { files: those.map(|(p, _, text)| (name(p), Rc::new(Names::of(text.as_str().into())))).collect(), unknown: false }
     }
 }
 
@@ -691,7 +887,7 @@ fn settle(names: &Names, found: &mut Vec<Finding>, rules: &HashSet<&'static str>
                     let line = whole_lines(&names.text, &a.at);
                     let before = names.text[..line.start].trim_end_matches([' ', '\t']).len();
                     let start = if line.start == a.at.start { before } else { line.start };
-                    Fix { title: "Remove the comment".into(), edits: vec![(start..line.end, String::new())] }
+                    Fix::new("Remove the comment", vec![(start..line.end, String::new())])
                 });
                 found.push(Finding { rule: "unused-allow", at: at.clone(), message, help: None, fix });
             }

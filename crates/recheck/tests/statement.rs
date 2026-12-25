@@ -1,0 +1,1228 @@
+//! The second reader of statements (docs/LANGUAGE.md 9.6): what was checked for one text is compared with another
+//! one. It has to be equal to its own text, and different from every other.
+
+mod common;
+
+use common::{read, repo};
+use vow_core::{Decl, Span};
+use vow_kernel::Env;
+use vow_recheck::statement::{words, Statements};
+use vow_syntax::{parse_file_expanding, Globals, ParseOptions};
+
+/// Files that were parsed and checked, with their texts and what `derive` wrote.
+#[derive(Clone)]
+struct Checked {
+    globals: Globals,
+    env: Env,
+    names: Vec<String>,
+    texts: Vec<String>,
+    derived: Vec<(Span, String)>,
+}
+
+impl Checked {
+    fn new() -> Checked {
+        Checked { globals: Globals::with_builtins(), env: Env::new(), names: Vec::new(), texts: Vec::new(), derived: Vec::new() }
+    }
+
+    fn add(&mut self, text: &str, library: bool) {
+        self.try_add(text, library).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    }
+
+    fn try_add(&mut self, text: &str, library: bool) -> Result<(), String> {
+        let options = ParseOptions { allow_builtin: library, visible: None };
+        let file = u32::try_from(self.texts.len()).expect("few files");
+        let (decls, derived) = parse_file_expanding(&mut self.globals, file, text, &options).map_err(|e| format!("{e:?}"))?;
+        for d in &decls {
+            self.env.check_decl(d).map_err(|e| format!("{e:?}"))?;
+            self.names.push(d.name().to_string());
+        }
+        self.texts.push(text.to_string());
+        self.derived.extend(derived.into_iter().map(|d| (d.span, d.text)));
+        Ok(())
+    }
+
+    fn library(names: &[&str]) -> Checked {
+        let mut c = Checked::new();
+        for name in names {
+            c.add(&read(&repo().join(format!("std/{name}.vow"))), true);
+        }
+        c
+    }
+
+    /// The differences between what was checked and `texts`, each with its code.
+    fn against(&self, texts: &[String]) -> Vec<String> {
+        let mut s = Statements::default();
+        for (file, text) in (0..).zip(texts) {
+            s.read(file, text);
+        }
+        for (span, text) in &self.derived {
+            s.read_derived(*span, text);
+        }
+        let declared = |n: &str| self.env.decl(n);
+        let mut out: Vec<String> = s.unread().iter().map(|u| format!("unread `{}`: {}", u.name, u.what)).collect();
+        for name in &self.names {
+            let Some(decl) = self.env.decl(name) else { continue };
+            match s.compare(decl, &declared) {
+                Ok(unsure) => out.extend(unsure.iter().map(|u| format!("unread `{}`: {}", u.name, u.what))),
+                Err(ds) => out.extend(ds.iter().map(|d| format!("{}: {}", d.code, d.message))),
+            }
+        }
+        out.extend(s.missing(&declared).iter().map(|d| format!("{}: {}", d.code, d.message)));
+        out
+    }
+}
+
+/// The library that the programs below use.
+fn base() -> Checked {
+    Checked::library(&["builtins", "std", "eq", "option", "vec"])
+}
+
+/// `text` is equal to what was checked for it, and each text of `changed` is not.
+fn pairs(cases: &[(&str, &[&str])]) {
+    vow_kernel::with_big_stack(|| {
+        let base = base();
+        let mut bad = Vec::new();
+        for (text, changed) in cases {
+            let mut c = base.clone();
+            c.add(text, false);
+            let mut texts = c.texts.clone();
+            let same = c.against(&texts);
+            if !same.is_empty() {
+                bad.push(format!("a difference where there is none:\n{text}\n{same:?}"));
+            }
+            for other in *changed {
+                *texts.last_mut().expect("one") = other.to_string();
+                let found = c.against(&texts);
+                if !found.iter().any(|d| d.starts_with("E4109") || d.starts_with("E4110")) {
+                    bad.push(format!("no difference:\n{text}\n{other}\n{found:?}"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+    });
+}
+
+#[test]
+fn the_library_says_what_was_checked() {
+    vow_kernel::with_big_stack(|| {
+        let c = Checked::library(&["builtins", "std", "eq", "option", "vec", "sort"]);
+        assert_eq!(c.against(&c.texts), Vec::<String>::new());
+    });
+}
+
+#[test]
+fn parameters_conditions_and_results() {
+    pairs(&[
+        (
+            "fn f(a: i64, b: i64) -> i64 where a < b { b - a }",
+            &[
+                "fn f(b: i64, a: i64) -> i64 where a < b { b - a }",
+                "fn f(a: i64, b: i64) -> i64 where b < a { b - a }",
+                "fn f(a: i64, b: i64) -> i64 where a <= b { b - a }",
+                "fn f(a: i64, b: i64) -> i64 where !(a < b) { b - a }",
+                "fn f(a: i64, b: i64) -> i64 { b - a }",
+                "fn f(a: i64, b: i64) -> i64 where a < b, 0 < b { b - a }",
+                "fn f(a: i64, b: i64) -> Bool where a < b { b - a }",
+                "proc f(a: i64, b: i64) -> i64 where a < b { b - a }",
+                "export fn f(a: i64, b: i64) -> i64 where a < b { b - a }",
+                "fn f(a: i64, b: Bool) -> i64 where a < b { b - a }",
+                "fn g(a: i64, b: i64) -> i64 where a < b { b - a }",
+                "",
+            ],
+        ),
+        (
+            "fn f(ghost n: i64, ref v: Bytes(n), ghost h: 8 <= n) -> 0 <= n - 8 { auto }",
+            &[
+                "fn f(ghost n: i64, v: Bytes(n), ghost h: 8 <= n) -> 0 <= n - 8 { auto }",
+                "fn f(n: i64, ref v: Bytes(n), ghost h: 8 <= n) -> 0 <= n - 8 { auto }",
+                "fn f(ghost n: i64, ref v: Bytes(8), ghost h: 8 <= n) -> 0 <= n - 8 { auto }",
+                "fn f(ghost n: i64, ref v: Bytes(n), ghost h: 8 <= n) -> 0 <= n - 9 { auto }",
+                "fn f(ghost n: i64, ref v: Bytes(n), ghost h: 8 <= n) -> 0 <= n + 8 { auto }",
+                "fn f(ghost n: i64, ref v: Bytes(n), ghost h: 8 <= n) -> 0 <= 8 - n { auto }",
+                "fn f(ghost n: i64, ref v: Bytes(n), ghost h: 8 <= n) -> Eq(Bool, 0 <= n - 8, false) { auto }",
+            ],
+        ),
+        (
+            "fn down(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { down(n - 1) } }",
+            &[
+                "fn down(n: i64) -> i64 { if n <= 0 { 0 } else { down(n - 1) } }",
+                "fn down(n: i64) -> i64 decreases n + 1 { if n <= 0 { 0 } else { down(n - 1) } }",
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn operators_bind_as_the_reference_says() {
+    pairs(&[
+        (
+            "axiom test.a : (a: i64, b: i64, c: i64) -> Eq(i64, a - b - c, a - (b + c));",
+            &[
+                "axiom test.a : (a: i64, b: i64, c: i64) -> Eq(i64, a - (b - c), a - (b + c));",
+                "axiom test.a : (a: i64, b: i64, c: i64) -> Eq(i64, a - b - c, a - b + c);",
+                "axiom test.a : (a: i64, b: i64, c: i64) -> Eq(i64, a - (b + c), a - b - c);",
+                "axiom test.a : (a: i64, c: i64, b: i64) -> Eq(i64, a - b - c, a - (b + c));",
+            ],
+        ),
+        (
+            "axiom test.b : (a: i64, b: i64, c: i64) -> Eq(Bool, a + b * c < c && a < b || b == c, true);",
+            &[
+                "axiom test.b : (a: i64, b: i64, c: i64) -> Eq(Bool, (a + b) * c < c && a < b || b == c, true);",
+                "axiom test.b : (a: i64, b: i64, c: i64) -> Eq(Bool, a + b * c < c && (a < b || b == c), true);",
+                "axiom test.b : (a: i64, b: i64, c: i64) -> Eq(Bool, a + b * c < c || a < b && b == c, true);",
+                "axiom test.b : (a: i64, b: i64, c: i64) -> Eq(Bool, a + b * c > c && a < b || b == c, true);",
+            ],
+        ),
+        (
+            "axiom test.c : (a: i64, p: Bool) -> Eq(Bool, !p && -a != 1, a == -9223372036854775808);",
+            &[
+                "axiom test.c : (a: i64, p: Bool) -> Eq(Bool, !(p && -a != 1), a == -9223372036854775808);",
+                "axiom test.c : (a: i64, p: Bool) -> Eq(Bool, !p && a != 1, a == -9223372036854775808);",
+                "axiom test.c : (a: i64, p: Bool) -> Eq(Bool, !p && -a == 1, a == -9223372036854775808);",
+                "axiom test.c : (a: i64, p: Bool) -> Eq(Bool, !p && -a != 1, a == -9223372036854775807);",
+                "axiom test.c : (a: i64, p: Bool) -> Eq(Bool, !p && -a != 1, a == 9223372036854775807);",
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn types_and_services() {
+    pairs(&[
+        (
+            "type Span(n: i64) { mk(from: i64, to: i64, ghost ok: from <= to, ghost end: to <= n) }",
+            &[
+                "type Span(n: i64) { mk(to: i64, from: i64, ghost ok: from <= to, ghost end: to <= n) }",
+                "type Span(n: i64) { mk(from: i64, to: i64, ghost ok: from <= to, ghost end: to < n) }",
+                "type Span(n: i64) { mk(from: i64, to: i64, ghost ok: from <= to) }",
+                "type Span(n: i64) { make(from: i64, to: i64, ghost ok: from <= to, ghost end: to <= n) }",
+                "type Span(n: i64) : Own { mk(from: i64, to: i64, ghost ok: from <= to, ghost end: to <= n) }",
+                "type Span(n: i64) { mk(from: i64, to: i64, ghost ok: from <= to, ghost end: to <= n), none }",
+            ],
+        ),
+        ("type Two { left, right }", &["type Two { right, left }", "type Two { left }"]),
+        (
+            "fn Rel(T: Own) -> Type { (ref a: T, ref b: T) -> Bool } fn use(ghost T: Own, r: Rel(T), ref x: T) -> Bool { r(x, x) }",
+            &[
+                "fn Rel(T: Own) -> Type { (ref a: T, ref b: T) -> Bool } fn use(ghost T: Own, r: Rel(i64), ref x: T) -> Bool { r(x, x) }",
+                "fn Rel(T: Own) -> Type { (ref a: T, ref b: T) -> Bool } fn use(ghost T: Own, r: (ref a: T) -> Bool, ref x: T) -> Bool { r(x, x) }",
+            ],
+        ),
+        (
+            "proc zero(n: i64) -> i64 { n } proc one(n: i64) -> i64 { n }
+             service S { get(n: i64) -> i64 = zero, put(n: i64) -> i64 }
+             proc user(n: i64) -> i64 needs S { S.put(S.get(n)) }",
+            &[
+                "proc zero(n: i64) -> i64 { n } proc one(n: i64) -> i64 { n }
+                 service S { get(n: i64) -> i64 = one, put(n: i64) -> i64 }
+                 proc user(n: i64) -> i64 needs S { S.put(S.get(n)) }",
+                "proc zero(n: i64) -> i64 { n } proc one(n: i64) -> i64 { n }
+                 service S { get(n: i64) -> i64 = zero }
+                 proc user(n: i64) -> i64 needs S { S.put(S.get(n)) }",
+                "proc zero(n: i64) -> i64 { n } proc one(n: i64) -> i64 { n }
+                 service S { get(n: i64) -> i64 = zero, put(n: i64) -> Bool }
+                 proc user(n: i64) -> i64 needs S { S.put(S.get(n)) }",
+                "proc zero(n: i64) -> i64 { n } proc one(n: i64) -> i64 { n }
+                 service S { get(n: i64) -> i64 = zero, put(n: i64) -> i64 }
+                 proc user(n: i64) -> i64 { S.put(S.get(n)) }",
+            ],
+        ),
+        // What is started from outside has no parameters for what it needs, a test with parameters has.
+        (
+            "proc one(ghost T: Type) -> i64 { 1 }
+             service S(T: Type) { get() -> i64 = one }
+             export proc a(n: i64) -> i64 needs S(i64) { S.get() + n }
+             proc test.b() -> Bool needs S(Bool) { S.get() == 1 }
+             proc test.c(n: i64) -> Bool needs S(i64) { S.get() == n }
+             proc main() needs S(i64) { }",
+            &["proc one(ghost T: Type) -> i64 { 1 }
+               service S(T: Type) { get() -> i64 = one }
+               export proc a(n: i64) -> i64 needs S(i64) { S.get() + n }
+               proc test.b() -> Bool needs S(Bool) { S.get() == 1 }
+               proc test.c(n: i64) -> Bool { S.get() == n }
+               proc main() needs S(i64) { }"],
+        ),
+        (
+            "extern proc beep(n: i64) -> Unit = \"host\" \"beep\";",
+            &["extern proc beep(n: i64) -> Unit = \"host\" \"boop\";", "extern proc beep(n: i64) -> i64 = \"host\" \"beep\";"],
+        ),
+        ("proc main() { }", &["proc main() -> Bool { true }", "proc main(n: i64) { }"]),
+    ]);
+}
+
+/// Proofs know the value of a constant, so it belongs to its statement (3.7).
+#[test]
+fn constants() {
+    pairs(&[
+        (
+            "const LIMIT: i64 = 4 * 1024;\nfn f(i: i64) -> i64 where i in 0..LIMIT { i }",
+            &[
+                // Both checkers would prove `i < 4096` from `i < LIMIT`, whatever the file says.
+                "const LIMIT: i64 = 4 * 1025;\nfn f(i: i64) -> i64 where i in 0..LIMIT { i }",
+                "const LIMIT: i64 = 4 + 1024;\nfn f(i: i64) -> i64 where i in 0..LIMIT { i }",
+                "const LIMIT: Bool = 4 * 1024;\nfn f(i: i64) -> i64 where i in 0..LIMIT { i }",
+                "fn LIMIT() -> i64 { 4 * 1024 }\nfn f(i: i64) -> i64 where i in 0..LIMIT { i }",
+                "const LIMIT: i64 = [4096];\nfn f(i: i64) -> i64 where i in 0..LIMIT { i }",
+                "const LIMIT: i64 = 4 * 1024;\nfn f(i: i64) -> i64 where i in 0..4096 { i }",
+                "const LIMIT: i64 = 4 * 1024;\nfn f(i: i64) -> i64 where i in 0..=LIMIT { i }",
+                "const LIMITS: i64 = 4 * 1024;\nfn f(i: i64) -> i64 where i in 0..LIMIT { i }",
+                "fn f(i: i64) -> i64 where i in 0..LIMIT { i }",
+            ],
+        ),
+        ("fn limit() -> i64 { 4 }", &["const limit: i64 = 4;"]),
+        (
+            "type Month = i64 where self in 1..=12\ntype P { p(m: Month, on: Bool, x: f64) }\ntype L : Own { l(name: Str, n: i64) }\n\
+             const MAY: Month = 5;\nconst A: P = P.p(MAY, 1 < 2 && !false, 0.5 *. 3.0);\nconst B: L = L.l(\"b\", -3);\nconst S: Str = \"s\";",
+            &[
+                "type Month = i64 where self in 1..=12\ntype P { p(m: Month, on: Bool, x: f64) }\ntype L : Own { l(name: Str, n: i64) }\n\
+                 const MAY: Month = 6;\nconst A: P = P.p(MAY, 1 < 2 && !false, 0.5 *. 3.0);\nconst B: L = L.l(\"b\", -3);\nconst S: Str = \"s\";",
+                "type Month = i64 where self in 1..=12\ntype P { p(m: Month, on: Bool, x: f64) }\ntype L : Own { l(name: Str, n: i64) }\n\
+                 const MAY: Month = 5;\nconst A: P = P.p(5, 1 < 2 && !false, 0.5 *. 3.0);\nconst B: L = L.l(\"b\", -3);\nconst S: Str = \"s\";",
+                "type Month = i64 where self in 1..=12\ntype P { p(m: Month, on: Bool, x: f64) }\ntype L : Own { l(name: Str, n: i64) }\n\
+                 const MAY: Month = 5;\nconst A: P = P.p(MAY, 1 < 2 && false, 0.5 *. 3.0);\nconst B: L = L.l(\"b\", -3);\nconst S: Str = \"s\";",
+                "type Month = i64 where self in 1..=12\ntype P { p(m: Month, on: Bool, x: f64) }\ntype L : Own { l(name: Str, n: i64) }\n\
+                 const MAY: Month = 5;\nconst A: P = P.p(MAY, 1 < 2 && !false, 0.5 *. 3.5);\nconst B: L = L.l(\"b\", -3);\nconst S: Str = \"s\";",
+                "type Month = i64 where self in 1..=12\ntype P { p(m: Month, on: Bool, x: f64) }\ntype L : Own { l(name: Str, n: i64) }\n\
+                 const MAY: Month = 5;\nconst A: P = P.p(MAY, 1 < 2 && !false, 0.5 *. 3.0);\nconst B: L = L.l(\"b\", 3);\nconst S: Str = \"s\";",
+                "type Month = i64 where self in 1..=12\ntype P { p(m: Month, on: Bool, x: f64) }\ntype L : Own { l(name: Str, n: i64) }\n\
+                 const MAY: Month = 5;\nconst A: P = P.p(MAY, 1 < 2 && !false, 0.5 *. 3.0);\nconst B: L = L.l(\"b\", -3);\nconst S: Str = \"t\";",
+            ],
+        ),
+    ]);
+}
+
+/// `_` is the number of elements, and each element is compared.
+#[test]
+fn tables() {
+    pairs(&[
+        (
+            "const T: vec.Table(i64, _) = [2, 3, 5];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+            &[
+                // The kernel checked a table of three for `_`.
+                "const T: vec.Table(i64, _) = [2, 3];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+                "const T: vec.Table(i64, _) = [2, 3, 5, 5];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+                "const T: vec.Table(i64, _) = [];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+                "const T: vec.Table(i64, 4) = [2, 3, 5];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+                "const T: vec.Table(i64, 3) = [2, 3];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+                "const T: vec.Table(Bool, _) = [2, 3, 5];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+                "const T: vec.Vec(i64) = [2, 3, 5];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+                "const T: vec.Table(i64, _) = [3, 2, 5];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+                "const T: vec.Table(i64, _) = [2, 3, 6];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+                "const T: i64 = 3;\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+            ],
+        ),
+        ("const T: vec.Table(i64, 3) = [2, 3, 5];", &["const T: vec.Table(i64, 3) = [2, 3, 5, 7];", "const T: vec.Table(i64, 2) = [2, 3, 5];"]),
+        ("const T: vec.Table(i64, _) = [];", &["const T: vec.Table(i64, _) = [0];", "const T: vec.Table(i64, 1) = [];"]),
+        (
+            "type M = i64 where self < 9\ntype L : Own { l(s: Str, m: M) }\nconst T: vec.Table(L, _) = [L.l(\"a\", 1), L.l(\"b\", 2 + 1),];\n\
+             const U: vec.Table(M, _) = [1, 2];",
+            &[
+                "type M = i64 where self < 9\ntype L : Own { l(s: Str, m: M) }\nconst T: vec.Table(L, _) = [L.l(\"a\", 1), L.l(\"b\", 2 + 2),];\n\
+                 const U: vec.Table(M, _) = [1, 2];",
+                "type M = i64 where self < 9\ntype L : Own { l(s: Str, m: M) }\nconst T: vec.Table(L, _) = [L.l(\"a\", 1), L.l(\"c\", 2 + 1),];\n\
+                 const U: vec.Table(M, _) = [1, 2];",
+                "type M = i64 where self < 9\ntype L : Own { l(s: Str, m: M) }\nconst T: vec.Table(L, _) = [L.l(\"a\", 1), L.l(\"b\", 2 + 1),];\n\
+                 const U: vec.Table(M, _) = [1, 3];",
+                "type M = i64 where self < 9\ntype L : Own { l(s: Str, m: M) }\nconst T: vec.Table(L, _) = [L.l(\"a\", 1), L.l(\"b\", 2 + 1),];\n\
+                 const U: vec.Table(i64, _) = [1, 2];",
+            ],
+        ),
+    ]);
+}
+
+/// What is long is not unread: the elements stand beside each other.
+#[test]
+fn a_long_table() {
+    let table = |last: &str| format!("const T: vec.Table(i64, _) = [{}{last}];", "1 + 2 * 3, ".repeat(9_999));
+    let (text, other) = (table("4"), table("5"));
+    pairs(&[(&text, &[&other])]);
+}
+
+/// 3.5: a function or a type comes before a variable, and a constant after it.
+#[test]
+fn a_variable_and_a_constant() {
+    const HEAD: &str =
+        "type S { s(port: i64, name: i64) }\nconst server.port: i64 = 80;\nconst K: S = S.s(1, 2);\nconst K2.of: S = S.s(1, 2);\n\
+                        fn q.port(n: i64) -> i64 { n }\n";
+    let of = |s: &str| format!("{HEAD}{s}");
+    let cases = [
+        // The same words with another variable, which decides what they mean.
+        (
+            "axiom a : (server: S) -> server.port < 9;",
+            vec!["axiom a : (other: S) -> server.port < 9;", "axiom a : (server: S) -> server.name < 9;"],
+        ),
+        (
+            "axiom a : (other: S) -> server.port < 9;",
+            vec!["axiom a : (server: S) -> server.port < 9;", "axiom a : (server: i64) -> server.port < 9;"],
+        ),
+        ("axiom a : (K: S) -> K.port < 9;", vec!["axiom a : (k: S) -> K.port < 9;"]),
+        (
+            "axiom a : (k: S) -> K.port < 9;",
+            vec!["axiom a : (K: S) -> K.port < 9;", "axiom a : (k: S) -> K.name < 9;", "axiom a : (k: S) -> k.port < 9;"],
+        ),
+        ("axiom a : (k: S) -> K2.of.port < 9;", vec!["axiom a : (k: S) -> K2.of.name < 9;", "axiom a : (k: S) -> K.port < 9;"]),
+        ("axiom a : (LIM: i64) -> LIM < 9;\nconst LIM: i64 = 3;", vec!["axiom a : (n: i64) -> LIM < 9;\nconst LIM: i64 = 3;"]),
+        ("axiom a : (q: S) -> q.port(1) < 9;", vec!["axiom a : (q: S) -> q.port < 9;"]),
+        // The binder of a function value and the name of a `let` hide a function with one word, too.
+        (
+            "fn len(n: i64) -> i64 { n }\naxiom a : (g: (n: i64) -> i64) -> Eq(i64, { let h = g; len(1) }, 1);",
+            vec!["fn len(n: i64) -> i64 { n }\naxiom a : (g: (n: i64) -> i64) -> Eq(i64, { let len = g; len(1) }, 1);"],
+        ),
+    ];
+    let texts: Vec<(String, Vec<String>)> = cases.iter().map(|(t, o)| (of(t), o.iter().map(|o| of(o)).collect())).collect();
+    let others: Vec<Vec<&str>> = texts.iter().map(|(_, o)| o.iter().map(String::as_str).collect()).collect();
+    let all: Vec<(&str, &[&str])> = texts.iter().zip(&others).map(|((t, _), o)| (t.as_str(), o.as_slice())).collect();
+    pairs(&all);
+}
+
+/// A function `q.port` of another file is meant only where that file is imported, which is not read here.
+#[test]
+fn a_field_or_a_function_of_another_file() {
+    vow_kernel::with_big_stack(|| {
+        let mut c = base();
+        c.add("type S { s(port: i64) }\nfn q.port(n: i64) -> i64 { n }\nconst u.port: i64 = 3;", false);
+        c.add("fn f(q: S) -> i64 where q.port(1) < 9 { 1 }\nfn g(u: S) -> i64 where u.port < 9 { 1 }\nfn h(r: S) -> i64 where q.port(1) < 9 { 1 }", false);
+        assert_eq!(c.against(&c.texts), ["unread `f`: whether `q.port` is a field"]);
+        // It is none of both.
+        let mut texts = c.texts.clone();
+        *texts.last_mut().expect("one") =
+            texts.last().expect("one").replace("q: S) -> i64 where q.port(1)", "q: S) -> i64 where q.port(2)");
+        assert!(c.against(&texts).iter().any(|d| d.starts_with("E4109") && d.contains("`f`")));
+    });
+}
+
+/// 3.7: a name is that of the parameter at its place, and moves nothing.
+#[test]
+fn names_of_arguments() {
+    pairs(&[
+        (
+            "fn sub(from: i64, take: i64) -> i64 { from - take }\naxiom a : (n: i64) -> sub(from = n, take = 1) < n;",
+            &[
+                "fn sub(from: i64, take: i64) -> i64 { from - take }\naxiom a : (n: i64) -> sub(take = n, from = 1) < n;",
+                "fn sub(from: i64, take: i64) -> i64 { from - take }\naxiom a : (n: i64) -> sub(from = 1, take = n) < n;",
+                "fn sub(from: i64, take: i64) -> i64 { from - take }\naxiom a : (n: i64) -> sub(n, tale = 1) < n;",
+                "fn sub(from: i64, take: i64) -> i64 { from - take }\naxiom a : (n: i64) -> sub(n, take = 2) < n;",
+            ],
+        ),
+        (
+            "type P { p(x: i64, y: i64) }\nfn low(ghost T: Own, ref v: vec.Vec(T), at: i64) -> i64 where at in 0..vec.len(v) { at }\n\
+             axiom a : (ref v: vec.Vec(i64), ghost h: 3 < vec.len(v)) -> low(v = v, at = 3) < P.p(x = 1, y = 2).x;",
+            &[
+                "type P { p(x: i64, y: i64) }\nfn low(ghost T: Own, ref v: vec.Vec(T), at: i64) -> i64 where at in 0..vec.len(v) { at }\n\
+                 axiom a : (ref v: vec.Vec(i64), ghost h: 3 < vec.len(v)) -> low(T = v, at = 3) < P.p(x = 1, y = 2).x;",
+                "type P { p(x: i64, y: i64) }\nfn low(ghost T: Own, ref v: vec.Vec(T), at: i64) -> i64 where at in 0..vec.len(v) { at }\n\
+                 axiom a : (ref v: vec.Vec(i64), ghost h: 3 < vec.len(v)) -> low(v = v, at = 3) < P.p(y = 1, x = 2).x;",
+            ],
+        ),
+        // Nothing of the value before the `with` is left, so only its type says what it is.
+        (
+            "type P { p(x: i64, y: i64) }\ntype L { l(from: P, n: i64) }\nconst K: L = L.l(P.p(1, 2), 3);\naxiom a : (K.from with { x = 5, y = 6 }).x < 9;",
+            &["type P { p(x: i64, y: i64) }\ntype L { l(from: P, n: i64) }\nconst K: L = L.l(P.p(1, 2), 3);\naxiom a : (K.n with { x = 5, y = 6 }).x < 9;",
+              "type P { p(x: i64, y: i64) }\ntype L { l(from: P, n: i64) }\nconst K: L = L.l(P.p(1, 2), 3);\naxiom a : (K.to with { x = 5, y = 6 }).x < 9;"],
+        ),
+        // Of a type, and in one that is computed.
+        (
+            "type Row(n: i64) { row(ok: Bool) }\nfn Op(b: Bool) -> Type { if b { (x: i64) -> i64 } else { i64 } }\n\
+             fn f(r: Row(n = 3), g: Op(b = true)) -> i64 { g(1) }",
+            &[
+                "type Row(n: i64) { row(ok: Bool) }\nfn Op(b: Bool) -> Type { if b { (x: i64) -> i64 } else { i64 } }\n\
+                 fn f(r: Row(n = 4), g: Op(b = true)) -> i64 { g(1) }",
+                "type Row(n: i64) { row(ok: Bool) }\nfn Op(b: Bool) -> Type { if b { (x: i64) -> i64 } else { i64 } }\n\
+                 fn f(r: Row(m = 3), g: Op(b = true)) -> i64 { g(1) }",
+                "type Row(n: i64) { row(ok: Bool) }\nfn Op(b: Bool) -> Type { if b { (x: i64) -> i64 } else { i64 } }\n\
+                 fn f(r: Row(n = 3), g: Op(c = true)) -> i64 { g(1) }",
+                "type Row(n: i64) { row(ok: Bool) }\nfn Op(b: Bool) -> Type { if b { (x: i64) -> i64 } else { i64 } }\n\
+                 fn f(r: Row(n = 3), g: Op(b = false)) -> i64 { g(1) }",
+            ],
+        ),
+        // A constant decides what a type is.
+        (
+            "const FAST: Bool = 1 < 2;\ntype C { c(on: Bool) }\nconst K: C = C.c(true);\nfn Op(b: Bool) -> Type { if b { (x: i64) -> i64 } else { i64 } }\n\
+             fn f(g: Op(FAST), h: Op(K.on)) -> i64 { g(1) + h(2) }",
+            &["const FAST: Bool = 1 < 2;\ntype C { c(on: Bool) }\nconst K: C = C.c(true);\nfn Op(b: Bool) -> Type { if b { (x: i64) -> i64 } else { i64 } }\n\
+               fn f(g: Op(!FAST), h: Op(K.on)) -> i64 { g(1) + h(2) }",
+              "const FAST: Bool = 1 < 2;\ntype C { c(on: Bool) }\nconst K: C = C.c(true);\nfn Op(b: Bool) -> Type { if b { (x: i64) -> i64 } else { i64 } }\n\
+               fn f(g: Op(FAST), h: Op(!K.on)) -> i64 { g(1) + h(2) }"],
+        ),
+    ]);
+}
+
+#[test]
+fn a_form_that_it_does_not_know_is_reported() {
+    let mut s = Statements::default();
+    s.read(0, "fn a() -> i64 { 1 } fn b(x: i64 ~ 3) -> i64 { ~ } fn c() -> i64 { 2 }");
+    assert_eq!(s.unread().iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["b"]);
+    assert!(s.written("a").is_some() && s.written("b").is_none() && s.written("c").is_some());
+}
+
+/// Each is equal to its own text: the forms of section 3 that statements of the library do not have.
+#[test]
+fn every_form_that_a_statement_can_have() {
+    let forms = [
+        "fn f(ghost h: Eq(i64, 0xff, 2_5_5), ghost i: Eq(i64, 'a', '\\x61'), ghost j: Eq(i64, -5, - 5)) -> i64 { 1 }",
+        "fn f(ghost h: Eq(Str, \"a\\n\\u{e9}\", \"a\\né\")) -> i64 { 1 }",
+        "fn f(x: f64, ghost h: Eq(Bool, x *. 2.5 -. 1.5e3 <. -1.0 || x ==. x && !(x !=. x), true)) -> i64 { 1 }",
+        "fn f(b: Bool, c: Bool, ghost h: b, ghost i: !c, ghost j: b && !c || c) -> i64 { 1 }",
+        "fn even(n: i64) -> Bool { i64.rem(n, 2) == 0 } fn f(n: i64) -> i64 where even(n), n != 3 { 1 }",
+        "fn f(x: i64) -> { let y = x + 1; ghost let z: i64 = y; Eq(i64, z, x + 1) } { refl(i64, x + 1) }",
+        "fn f(b: Bool) -> if b { i64 } else { Bool } { if b { 1 } else { true } }",
+        "fn f(b: Bool, c: Bool) -> Eq(i64, if b { 1 } else if c { 2 } else { 3 }, if b { 1 } else { if c { 2 } else { 3 } }) { refl(i64, if b { 1 } else if c { 2 } else { 3 }) }",
+        "type N { z, s(n: N) } fn f(n: N) -> match n { z => i64, s(m) => match m { z => Bool, _ => i64 } } { match n as n returns (match n { z => i64, s(m) => match m { z => Bool, _ => i64 } }) { z => 1, s(m) => match m as m returns (match m { z => Bool, _ => i64 }) { z => true, s(k) => 1 } } }",
+        "type P { p(a: i64, b: Bool) } type Q { q(p: P, n: i64) } fn f(q: Q, ghost h: Eq(Bool, q.p.b, true), ghost i: 0 < q.p.a + q.n) -> Eq(i64, q.p.a, q.p.a) { refl(i64, q.p.a) }",
+        "fn f(ref s: Str, ref v: vec.Vec(i64), i: i64) -> i64 where 0 <= i, i < Str.len(s), i < vec.len(v), s[i] < 7, v[i] == 0 { s[i] }",
+        "fn f(ghost T: Own, g: (ref a: T, ghost n: i64) -> (b: i64) -> Bool, h: T -> i64 -> Bool) -> i64 { 1 }",
+        "proc f(ghost T: Own, g: proc(x: T, n: i64) -> T where 0 < n, h: proc(n: i64), x: T) -> T { g(x, 1, auto) }",
+        "fn f(ghost P: i64 -> Type, ghost h: P(1)) -> Eq(Type, (fn(x: i64) => P(x))(1), P(1)) { refl(Type, P(1)) }",
+        "fn k(ghost T: Type, x: T) -> T { x } fn f(x: i64) -> Eq(i64, k(x), k(i64, x)) { refl(i64, x) }",
+        "fn f(x: option.Option(i64), ghost h: Eq(option.Option(i64), x, option.Option.none())) -> i64 { 1 }",
+        "type B(ghost n: i64) : Own { b(ghost lo: 0 <= n, d: Bytes(n)) } fn f(ghost n: i64, b: B(n)) -> B(n) { b }",
+        "rec { proc a(x: i64) -> i64 { if x < 1 { 0 } else { b(x - 1) } } export proc b(y: i64) -> i64 { a(y) } }",
+        "type C { c(a: i64, b: i64) where a < b, d(n: i64) where ok: 0 < n } derive(eq)",
+        "fn f(n: i64, m: i64) -> Eq(i64, (fn(n: i64) => n + m)(n), n + m) { refl(i64, n + m) }",
+        "type Big(T: Type(1)) : Type(1) { big(t: T) } fn f(x: Big(Type)) -> Type { match x { big(t) => t } }",
+        "// a comment (\nfn f( // one }\n  a: i64, // two\n) -> i64 { let s = \"}\"; Str.drop(s); '}' }",
+    ];
+    vow_kernel::with_big_stack(|| {
+        let base = Checked::library(&["builtins", "std", "eq", "vec", "option"]);
+        let mut bad = Vec::new();
+        for text in forms {
+            let mut c = base.clone();
+            let found = c.try_add(text, false).map_or_else(|e| vec![e], |()| c.against(&c.texts));
+            if !found.is_empty() {
+                bad.push(format!("{text}\n{found:?}"));
+            }
+        }
+        assert!(bad.is_empty(), "{} of {}:\n{}", bad.len(), forms.len(), bad.join("\n\n"));
+    });
+}
+
+/// Whatever a file has in it, reading it ends, and nothing is taken for something else.
+#[test]
+fn strange_texts_are_unread_and_do_no_harm() {
+    let long = |a: &str, n: usize, b: &str| format!("fn f() -> {}1{} {{ }}", a.repeat(n), b.repeat(n));
+    let n = 100_000;
+    let texts = [
+        long("(", n, ")"),
+        long("-", n, ""),
+        long("!", n, ""),
+        long("", n, " + 1"),
+        long("", n, " && 1"),
+        long("", n, "(1)"),
+        long("", n, ".a"),
+        long("i64 -> ", n, ""),
+        long("{ ", n, "; }"),
+        long("if a { 1 } else ", n, ""),
+        "fn f(x: 9223372036854775808) -> i64 { 1 }".into(),
+        "fn f(x: 1 - 99999999999999999999999) -> i64 { 1 }".into(),
+        "fn f(x: \"".into(),
+        "fn f(".into(),
+        "fn".into(),
+        "fn f() -> i64 {".into(),
+        "type T(".into(),
+        "} } }".into(),
+        "\u{0}\u{feff} \u{1f600}".into(),
+        "rec { fn a() -> i64 { 1 }".into(),
+    ];
+    for text in &texts {
+        vow_kernel::with_big_stack(|| {
+            let mut s = Statements::default();
+            s.read(0, text);
+            assert!(!s.unread().is_empty() || text.starts_with("rec"), "{}", &text[..text.len().min(80)]);
+        });
+    }
+}
+
+#[test]
+fn exports_are_told_in_their_own_words() {
+    let text = "export proc f(a: i64, // how many\n  s: Str) -> Str { s }\nfn g() -> i64 { 1 }";
+    let mut s = Statements::default();
+    s.read(0, text);
+    let exports: Vec<&str> = s.exports().collect();
+    assert_eq!(exports, ["f"]);
+    let at = s.written("f").expect("read");
+    assert_eq!(words(&text[at.start as usize..at.end as usize]), "export proc f(a: i64, s: Str) -> Str");
+}
+
+/// What a changed word of a statement is.
+fn changed(word: &str, others: &[&str], pick: usize) -> Option<String> {
+    let to = match word {
+        "<" => "<=",
+        "<=" => "<",
+        ">" => ">=",
+        ">=" => ">",
+        "+" => "-",
+        "-" => "+",
+        "*" => "+",
+        "==" => "!=",
+        "!=" => "==",
+        ".." => "..=",
+        "..=" => "..",
+        "&&" => "||",
+        "||" => "&&",
+        "true" => "false",
+        "false" => "true",
+        "ghost" | "ref" => "",
+        "Type" => "Own",
+        "i64" => "Bool",
+        "fn" | "proc" | "type" | "axiom" | "builtin" | "service" | "extern" | "export" | "where" | "decreases" | "needs" | "derive" => {
+            return None
+        }
+        w if w.parse::<u64>().is_ok() => return Some(format!("{}", w.parse::<u64>().ok()?.wrapping_add(1))),
+        w if w.starts_with(|c: char| c.is_ascii_alphabetic()) => others.iter().cycle().skip(pick).find(|o| **o != w)?,
+        _ => return None,
+    };
+    Some(to.to_string())
+}
+
+/// The words, numbers and operators of a statement, each with where it is.
+fn parts(text: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        let rest = &text[at..];
+        let c = rest.chars().next().expect("not at the end");
+        let long = |f: fn(char) -> bool| rest.find(|c| !f(c)).unwrap_or(rest.len());
+        let n = if rest.starts_with("//") {
+            rest.find('\n').unwrap_or(rest.len())
+        } else if c.is_ascii_alphanumeric() || c == '_' {
+            long(|c| c.is_ascii_alphanumeric() || c == '_')
+        } else if rest.starts_with("..") {
+            long(|c| c == '.' || c == '=')
+        } else if "<>=!&|+-*".contains(c) {
+            long(|c| "<>=!&|+-*.".contains(c))
+        } else {
+            c.len_utf8()
+        };
+        if !rest.starts_with("//") && !rest[..n].trim().is_empty() {
+            out.push((at, &rest[..n]));
+        }
+        at += n;
+    }
+    out
+}
+
+/// Statements with the short forms, which the library does not have.
+const SHORT: &str = r#"
+type Month = i64 where self in 1..=12
+type Below(n: i64, m: i64) = i64 where m <= self && self < n
+type Summer = Month where 6 <= self && self != 9
+type Point { point(x: i64, y: i64) }
+type Line { line(from: Point, to: Point, wide: i64, high: i64) where wide <= high }
+type Kind { word(n: i64), sign(n: i64), end }
+type Far = Point where self.x < self.y || self.x in 5..100
+fn eq_of(a: Kind, b: Kind) -> Bool { true }
+fn Kind.eq(a: Kind, b: Kind) -> Bool { true }
+fn next(m: Month, n: Month) -> Month { m }
+fn mix(p: Point, q: Point, n: i64) -> Point { p }
+fn see(a: Kind, b: Kind) -> i64 { 0 }
+fn a1(m: Month, s: Summer, n: i64) -> i64 where m < s, next(s, m) == n, next(m, m) in s..n + 1 { 1 }
+fn a2(p: Point, l: Line) -> i64 where mix(p with { x = p.y + 1 }, l.to with { y = l.from.x, x = 2 }, 3) == p { 1 }
+fn a3(l: Line, f: Far) -> i64 where (l with { from = f, high = l.wide }).from.x < f.x, 0 < (f with { x = f.x + 1 }).x { 1 }
+fn a4(k: Kind, j: Kind, p: Point) -> i64 where 0 < match k { word(n) => n + p.x, other => see(j, other) }, k == j || p.x in 0..p.y { 1 }
+fn a5(k: Kind, n: i64) -> i64 where n + 1 in "+-", see(k, k) < match mix(Point.point(n, 1), Point.point(2, n), n) with { x = 4 } { point(a, b) => a - b } { 1 }
+fn a6(ref s: Str, m: Month, b: Below(m, 0)) -> i64 where s == "ab", b != m, (s == "c") == true { 1 }
+const LOW: Month = 2 + 3;
+const HOME: Point = Point.point(LOW, -7);
+const ROAD: Line = Line.line(from = HOME, to = Point.point(x = 4, y = 5), wide = 6, high = 8);
+const DAYS: vec.Table(i64, _) = [31, 28 + 1, 31 - 1];
+const NAMES: vec.Table(Str, 2) = ["ab", "cd"];
+const ON: vec.Table(Bool, _) = [1 < 2, true && false];
+const p.x: i64 = 9;
+fn a7(p: Point, q: Point) -> i64 where p.x < LOW, HOME.y < q.x, ROAD.to.x < q.y, vec.len(DAYS) < q.x { 1 }
+fn a8(q: Point, m: Month) -> i64 where p.x < q.x, next(m = LOW, n = m) < 9, mix(q, HOME, n = 3) == ROAD.from { 1 }
+"#;
+
+/// One word of a statement is changed, and what was checked for the true one is compared with it.
+#[test]
+fn every_changed_word_is_a_difference() {
+    vow_kernel::with_big_stack(|| {
+        let mut c = Checked::library(&["builtins", "std", "eq", "option", "vec", "sort"]);
+        // Two points are compared by a function that is not `derive`d.
+        c.add(&SHORT.replace("fn eq_of", "fn Point.eq(a: Point, b: Point) -> Bool { true } fn eq_of"), false);
+        assert_eq!(c.against(&c.texts), Vec::<String>::new());
+        let mut whole = Statements::default();
+        for (file, text) in (0..).zip(&c.texts) {
+            whole.read(file, text);
+        }
+        let (mut made, mut missed) = (0, Vec::new());
+        for name in c.names.iter().flat_map(|n| c.env.decl(n).into_iter().flat_map(Decl::names)) {
+            let Some(at) = whole.written(name) else { continue };
+            let Some(decl) = c.env.decl(name) else { continue };
+            let text = &c.texts[at.file as usize][at.start as usize..at.end as usize];
+            let parts = parts(text);
+            let words: Vec<&str> = parts.iter().map(|p| p.1).filter(|w| w.starts_with(|c: char| c.is_ascii_lowercase())).collect();
+            // Not the word before the name, nor the name.
+            for (i, (start, word)) in parts.iter().enumerate().skip(2) {
+                // The name of a parameter of a function type or of a lambda says nothing.
+                let (before, after) = (&text[..*start], text[start + word.len()..].trim_start());
+                let lambda = before.rfind(['(', ')']).is_some_and(|i| before[i..].starts_with('(') && before[..i].ends_with("fn"));
+                // What `derive` writes is compared as declarations of its own.
+                let derive = before.trim_end_matches(|c| c != '(').trim_end_matches(['(', ' ']).ends_with("derive");
+                if after.starts_with(':') || lambda || derive {
+                    continue;
+                }
+                let Some(to) = changed(word, &words, i) else { continue };
+                // Only a function has a body, and with one another declaration would be unread.
+                let body = if ["fn", "proc", "export"].contains(&parts[0].1) { " { }" } else { "" };
+                let other = format!("{}{to}{}{body}", &text[..*start], &text[start + word.len()..]);
+                let declared = |n: &str| c.env.decl(n);
+                let mut s = Statements::default();
+                s.read(0, &other);
+                made += 1;
+                let says = |d: &vow_core::Diag| d.message.contains(&format!("`{name}`"));
+                if s.unread().is_empty() && !s.compare(decl, &declared).is_err_and(|ds| ds.iter().any(says)) {
+                    missed.push(format!("`{word}` -> `{to}` at {start}: {}", vow_recheck::statement::words(&other)));
+                }
+            }
+        }
+        println!("{made} made");
+        assert!(made > 5_000, "{made}");
+        assert!(missed.is_empty(), "{} of {made}:\n{}", missed.len(), missed[..missed.len().min(60)].join("\n"));
+    });
+}
+
+/// Types that have to be computed: a parameter that exists at run time has in the core term the function type that comes
+/// out (5.5). Each is equal to its own text, and every change of what comes out is seen.
+#[test]
+fn types_that_are_computed() {
+    let op = "fn Op(two: Bool) -> Type { if two { (a: i64, b: i64) -> i64 } else { (a: i64) -> i64 } } ";
+    let short = format!(
+        "{op} type Month = i64 where self in 1..=12 type P {{ p(x: i64, y: i64) }} type Low = P where self.x < 9 \
+         fn P.eq(a: P, b: P) -> Bool {{ a.x == b.x }} fn is(a: i64, b: i64) -> Bool {{ a == b }} "
+    );
+    let short = short.as_str();
+    let by = "fn By(ghost n: i64, k: Vek(n)) -> Type { (a: Vek(n)) -> i64 } type Vek(n: i64) { v(x: i64) } ".to_string();
+    // A type is declared before it is used.
+    let by = by.split_once("type").map(|(f, t)| format!("type{t} {f}")).expect("both");
+    let cases: Vec<(String, Vec<String>)> = [
+        (op, "(f: Op(true))", &["(f: Op(false))", "(f: (a: i64) -> i64)", "(f: i64)", "(ghost f: Op(true))", "(f: Op(1 < 0))"][..]),
+        (op, "(f: Op(1 < 2 && 0 <= 0))", &["(f: Op(1 < 2 && 0 < 0))", "(f: Op(!(1 < 2)))"]),
+        (op, "(c: Bool, f: (x: i64) -> Op(c || true))", &["(c: Bool, f: (x: i64) -> Op(c && false))", "(c: Bool, f: (x: Bool) -> Op(true))"]),
+        (op, "(f: proc(x: i64) -> i64, g: Op(true))", &["(f: proc(x: i64) -> i64, g: Op(false))", "(f: proc(x: i64) -> Bool, g: Op(true))"]),
+        // An `if` and a block as the type itself.
+        ("", "(f: if 1 < 2 { (a: i64) -> i64 } else { i64 })", &["(f: if 2 < 1 { (a: i64) -> i64 } else { i64 })", "(f: if 1 < 2 { (a: Bool) -> i64 } else { i64 })"]),
+        ("", "(f: { let T: Type = i64; (a: T) -> T })", &["(f: { let T: Type = Bool; (a: T) -> T })", "(f: { let T: Type = i64; (a: T) -> Bool })"]),
+        ("", "(f: { let T = i64; (a: T, b: T) -> T })", &["(f: { let T = i64; (a: T) -> T })"]),
+        // Type functions with a match, a `let`, `where` and `&&`.
+        (
+            "type K { one, two(n: i64) } fn F(k: K) -> Type { match k { one => (a: i64) -> i64, two(n) => (a: i64, ghost h: Eq(i64, a, n)) -> i64 } } ",
+            "(f: F(K.two(7)))",
+            &["(f: F(K.two(8)))", "(f: F(K.one))"],
+        ),
+        ("fn F(T: Type) -> Type { let U = T; (a: U) -> T } ", "(ghost A: Type, f: F(A))", &["(ghost A: Type, f: F(i64))", "(ghost A: Type, f: (a: A) -> i64)"]),
+        ("fn F(n: i64) -> Type where 0 <= n { (a: i64) -> Eq(i64, a, n) } ", "(f: F(3))", &["(f: F(4))"]),
+        ("fn F(b: Bool, c: Bool) -> Type { if b && c { (a: i64) -> i64 } else { (a: Bool) -> i64 } } ", "(f: F(true, 1 == 1))", &["(f: F(true, 1 == 2))"]),
+        ("fn F(T: Own) -> Type { (ref a: T) -> i64 } ", "(f: F(Str))", &["(f: (a: Str) -> i64)", "(f: F(Bytes(3)))"]),
+        ("fn F(T: Type) -> Type { (n: i64) -> T } fn G(T: Type) -> Type { F(F(T)) } ", "(f: G(Bool))", &["(f: G(i64))", "(f: F(Bool))"]),
+        // A first argument that is left out, from a value and in a computed number.
+        (&by, "(k: i64, v: Vek(k + 1), f: By(v))", &["(k: i64, v: Vek(k + 1), f: By(k, Vek.v(1)))", "(k: i64, v: Vek(k), f: By(k + 1, Vek.v(1)))"]),
+        ("fn By(ghost T: Type, x: T) -> Type { (a: T) -> i64 } ", "(k: i64, f: By(k + 1))", &["(k: i64, f: By(true))", "(k: i64, f: By(Bool, k == 1))"]),
+        // A condition, a parameter behind the first arrows, and one of a lambda in a type.
+        ("fn F(n: i64) -> Type { (a: i64, ghost h: a < n) -> i64 } ", "(f: F(5))", &["(f: F(6))"]),
+        (op, "(f: (x: i64, ghost h: x < 1 + 1) -> Op(true))", &["(f: (x: i64, ghost h: x < 1 + 2) -> Op(true))"]),
+        // A lambda and a field as arguments, and a first argument that only the expected type shows.
+        (
+            "fn F(g: (x: i64) -> i64) -> Type { (a: i64, ghost h: Eq(i64, g(a), 2)) -> i64 } ",
+            "(f: F(fn(x: i64) => x + 1))",
+            &["(f: F(fn(x: i64) => x + 2))", "(f: F(fn(x: i64) => 1 + 1))"],
+        ),
+        (
+            "type P { p(n: i64, k: i64) } fn F(n: i64) -> Type { (a: i64, ghost h: a < n) -> i64 } ",
+            "(p: P, f: F(p.n))",
+            &["(p: P, f: F(p.k))", "(p: P, f: F(3))", "(p: P, f: F(p.n + 1))"],
+        ),
+        (&by, "(k: i64, f: By(Vek.v(k, 1)))", &["(k: i64, f: By(Vek.v(k + 1, 1)))", "(k: i64, f: By(3, Vek.v(1)))"]),
+        // Other terms that are types: a call that returns what it is given, a field, a cast, a name of a `let`, a lambda.
+        ("fn id(T: Type(1), x: T) -> T { x } ", "(f: id(Type, (a: i64) -> i64))", &["(f: id(Type, (a: i64) -> Bool))", "(f: id(Type, i64))"]),
+        (
+            "type B: Type(1) { b(T: Type, n: i64) } ",
+            "(f: B.b((a: i64) -> i64, 2).T)",
+            &["(f: B.b((a: i64) -> Bool, 2).T)", "(f: B.b(i64, 2).T)"],
+        ),
+        (
+            "",
+            "(f: Eq.elim(i64, 1, 1, fn(b: i64, h: Eq(i64, 1, b)) => Type, refl(i64, 1), (a: i64) -> i64))",
+            &["(f: Eq.elim(i64, 1, 1, fn(b: i64, h: Eq(i64, 1, b)) => Type, refl(i64, 1), (a: i64) -> Bool))"],
+        ),
+        (
+            op,
+            "(ghost h: { let T = Op(false); Eq((f: T) -> i64, fn(f: T) => f(1), fn(f: T) => 2) })",
+            &["(ghost h: { let T = Op(true); Eq((f: T) -> i64, fn(f: T) => f(1), fn(f: T) => 2) })"],
+        ),
+        ("", "(f: (fn(T: Type) => (a: T) -> T)(i64))", &["(f: (fn(T: Type) => (a: T) -> T)(Bool))", "(f: (fn(T: Type) => (a: T) -> i64)(Bool))"]),
+        // The short forms in such a type.
+        (short, "(n: i64, f: Op(3 in 1..n))", &["(n: i64, f: Op(3 in 1..n + 1))", "(n: i64, f: Op(3 in 1..=n))"]),
+        (short, "(f: Op(3 in 1..4))", &["(f: Op(3 in 1..3))", "(f: Op(1 in \"ab\"))"]),
+        (short, "(f: Op('b' in \"ab\"))", &["(f: Op('c' in \"ab\"))"]),
+        (short, "(m: Month, f: Op(m == 3))", &["(m: Month, f: Op(m == 4))", "(m: Month, f: Op(m != 3))", "(m: Month, f: Op(m <= 3))"]),
+        (short, "(m: Month, f: Op(is(m, 2)))", &["(m: Month, f: Op(is(m, 3)))", "(m: Month, f: Op(is(2, m)))", "(m: Month, f: Op(m == 2))"]),
+        (short, "(p: P, f: Op((p with { x = 1 }).x == 1))", &["(p: P, f: Op((p with { x = 1 }).x == 2))", "(p: P, f: Op((p with { x = 1 }).y == 1))"]),
+        (short, "(p: P, q: P, f: Op(p with { x = 1 } == q))", &["(p: P, q: P, f: Op(p with { y = 1 } == q))", "(p: P, q: P, f: Op(q with { x = 1 } == q))"]),
+        (short, "(l: Low, f: Op(l.x == 1))", &["(l: Low, f: Op(l.y == 1))"]),
+        (short, "(b: Bool, f: Op(b == true))", &["(b: Bool, f: Op(b == false))", "(b: Bool, f: Op(b != true))"]),
+        (short, "(f: Op(is(P.p(1, 2).y, 2)))", &["(f: Op(is(P.p(1, 2).x, 2)))"]),
+        (op, "(ghost h: Eq((x: Op(true)) -> i64, fn(x: Op(true)) => 1, fn(x) => 1))", &["(ghost h: Eq((x: Op(true)) -> i64, fn(x: Op(false)) => 1, fn(x) => 1))"]),
+    ]
+    .iter()
+    .map(|(before, params, others)| {
+        let whole = |p: &str| format!("{before}fn use{p} -> i64 {{ 1 }}");
+        (whole(params), others.iter().map(|o| whole(o)).collect())
+    })
+    .collect();
+    let others: Vec<Vec<&str>> = cases.iter().map(|c| c.1.iter().map(String::as_str).collect()).collect();
+    pairs(&cases.iter().zip(&others).map(|(c, o)| (c.0.as_str(), o.as_slice())).collect::<Vec<_>>());
+}
+
+/// What the reader cannot compute is said, and only that part is left out: the rest of such a statement is compared,
+/// and a type that is not computed never gets this answer.
+#[test]
+fn what_is_not_compared_hides_nothing_else() {
+    vow_kernel::with_big_stack(|| {
+        let mut c = base();
+        let text =
+            "type K { one, two(n: i64) } fn use(k: K, f: match K.one { one => (a: i64) -> i64, two(n) => i64 }, n: i64) -> i64 { n }";
+        c.add(text, false);
+        let mut texts = c.texts.clone();
+        let mut against = |text: &str| {
+            *texts.last_mut().expect("one") = text.to_string();
+            c.against(&texts)
+        };
+        let said = against(text);
+        assert!(said.len() == 1 && said[0].starts_with("unread `use`: the type of the parameter `f`"), "{said:?}");
+        for (from, to) in
+            [("n: i64) -> i64 { n }", "n: Bool) -> i64 { n }"), ("n: i64) -> i64 { n }", "n: i64) -> Bool { n }"), ("k: K", "ghost k: K")]
+        {
+            let said = against(&text.replace(from, to));
+            assert!(said.iter().any(|s| s.starts_with("E4109")), "{to}: {said:?}");
+        }
+        for f in ["i64", "(a: i64) -> Bool", "(a: Bool) -> i64", "K", "Eq(i64, 1, 1)", "(a: i64, b: i64) -> i64"] {
+            let start = text.find("match K.one").expect("there");
+            let end = text.find(", n: i64) -> i64 { n }").expect("there");
+            let said = against(&format!("{}{f}{}", &text[..start], &text[end..]));
+            assert!(said.iter().any(|s| s.starts_with("E4109")), "{f}: {said:?}");
+        }
+        // Only the argument that is a match is not compared.
+        let text = "type K { one, two(n: i64) } fn F(k: i64, n: i64) -> Type { (a: i64, ghost h: a < k, ghost g: a < n) -> i64 } \
+             fn use(k: K, f: F(match k { one => 1, two(n) => n }, 3)) -> i64 { 1 }";
+        let mut c = base();
+        c.add(text, false);
+        let mut texts = c.texts.clone();
+        let mut against = |text: &str| {
+            *texts.last_mut().expect("one") = text.to_string();
+            c.against(&texts)
+        };
+        let said = against(text);
+        assert!(said.len() == 1 && said[0].starts_with("unread `use`"), "{said:?}");
+        for other in ["n }, 4)", "n }, nothing)", "n }, 3 + 1)"] {
+            let said = against(&text.replace("n }, 3)", other));
+            assert!(said.iter().any(|s| s.starts_with("E4109")), "{other}: {said:?}");
+        }
+    });
+}
+
+/// `auto` can leave a proof that it searched for (8.3), and a call may leave out what another name of a type shows (3.7).
+#[test]
+fn proofs_that_were_found_and_types_with_two_names() {
+    let flag = "fn flag(b: Bool) -> i64 { if b { 1 } else { 1 } } fn one(n: i64, ghost h: Eq(i64, n, 1)) -> i64 { n } ";
+    let names = "type P(V: Type) { p(x: V) } fn M(V: Type) -> Type { P(V) } fn N(V: Type) -> Type { M(V) } fn get(ghost V: Type, m: N(V)) -> i64 { 1 } \
+                 fn S(n: i64) -> Type { P(i64) } fn size(ghost n: i64, m: S(n)) -> i64 { 1 } ";
+    let cases: Vec<(String, Vec<String>)> = [
+        (
+            flag,
+            "(b: Bool) -> Eq(i64, one(flag(b)), one(1))",
+            &["(b: Bool) -> Eq(i64, one(flag(true)), one(1))", "(b: Bool) -> Eq(i64, flag(b), one(1))"][..],
+        ),
+        // An `auto` that is written stands for a proof and for nothing else.
+        (
+            flag,
+            "(b: Bool) -> Eq(i64, one(flag(b), auto), one(1))",
+            &["(b: Bool) -> Eq(i64, one(auto, auto), one(1))", "(b: Bool) -> Eq(i64, one(flag(b), auto), auto)"],
+        ),
+        (
+            names,
+            "(m: P(i64)) -> Eq(i64, get(m), 1)",
+            &["(m: P(i64)) -> Eq(i64, get(P.p(3)), 1)", "(m: P(i64)) -> Eq(i64, get(i64, i64, m), 1)"],
+        ),
+        (names, "(m: S(3)) -> Eq(i64, size(3, m), 1)", &["(m: S(3)) -> Eq(i64, size(m), 1)", "(m: S(3)) -> Eq(i64, size(4, m), 1)"]),
+    ]
+    .iter()
+    .map(|(before, says, others)| {
+        let whole = |p: &str| format!("{before}fn use{p} {{ auto }}");
+        (whole(says), others.iter().map(|o| whole(o)).collect())
+    })
+    .collect();
+    let others: Vec<Vec<&str>> = cases.iter().map(|c| c.1.iter().map(String::as_str).collect()).collect();
+    pairs(&cases.iter().zip(&others).map(|(c, o)| (c.0.as_str(), o.as_slice())).collect::<Vec<_>>());
+}
+
+/// Each text is what stands before it and it, or the first with it in the place of `$`.
+fn with_changes<'a>(cases: &[(&'a str, &'a str, &[&'a str])]) {
+    let whole = |before: &str, says: &str| match before.split_once('$') {
+        Some((a, b)) => format!("{a}{says}{b}"),
+        None => format!("{before}{says}"),
+    };
+    let texts: Vec<(String, Vec<String>)> =
+        cases.iter().map(|(before, says, others)| (whole(before, says), others.iter().map(|o| whole(before, o)).collect())).collect();
+    let others: Vec<Vec<&str>> = texts.iter().map(|c| c.1.iter().map(String::as_str).collect()).collect();
+    pairs(&texts.iter().zip(&others).map(|(c, o)| (c.0.as_str(), o.as_slice())).collect::<Vec<_>>());
+}
+
+/// A lemma that `auto` proves by induction has a measure that nobody wrote (8.3). No other function has one.
+#[test]
+fn a_measure_that_nobody_wrote() {
+    let half = "fn half(n: i64) -> i64 decreases n { if n <= 1 { 0 } else { half(n - 2) + 1 } } ";
+    with_changes(&[
+        (
+            half,
+            "fn half_lo(n: i64) -> 0 <= half(n) && (n < 0 || half(n) <= n) { auto }",
+            &[
+                "fn half_lo(n: i64) -> 0 <= half(n) && (n < 0 || half(n) <= n) decreases n + 1 { auto }",
+                "fn half_lo(n: i64) -> 0 <= half(n) && (n < 0 || half(n) < n) { auto }",
+            ],
+        ),
+        ("fn down(n: i64) -> i64 $ { if n <= 0 { 0 } else { down(n - 1) } }", "decreases n", &["", "decreases n + 1", "decreases 0 - n"]),
+    ]);
+}
+
+#[test]
+fn refinement_types() {
+    let types = "type Month = i64 where self in 1..=12 type Summer = Month where 6 <= self && self <= 8 \
+                 type Below(n: i64) = i64 where self in 0..n type Yes = Bool where self \
+                 type P { p(x: i64, y: i64) } type Low = P where self.x < 100; type Full : Own = vec.Vec(i64) where 0 < vec.len(self) \
+                 fn plus(a: i64, b: i64) -> i64 { if a in 0..100 && b in 0..100 { a + b } else { 0 } } fn next(m: Month) -> Month { 1 } \
+                 fn at(ref v: vec.Vec(i64), i: Below(vec.len(v))) -> i64 { v[i] } ";
+    with_changes(&[
+        (
+            "",
+            "type Month = i64 where 1 <= self && self <= 12",
+            &[
+                "type Month = i64 where 1 <= self && self <= 13",
+                "type Month = i64 where 1 <= self || self <= 12",
+                "type Month = i64 where 0 <= self && self <= 12",
+                "type Month = i64 where 1 <= self",
+                "type Month = Bool where 1 <= self && self <= 12",
+                "type Month : Own = i64 where 1 <= self && self <= 12",
+                "type Month(n: i64) = i64 where 1 <= self && self <= 12",
+                "type Month { of(self: i64) }",
+                "type Month { is(self: i64) where 1 <= self && self <= 12 }",
+            ],
+        ),
+        (
+            "",
+            "type At(n: i64, m: i64) = i64 where n <= self && self < m derive (eq, show)",
+            &[
+                "type At(m: i64, n: i64) = i64 where n <= self && self < m derive (eq, show)",
+                "type At(n: i64, m: i64) = i64 where m <= self && self < n derive (eq, show)",
+                "type At(n: i64, m: Bool) = i64 where n <= self && self < m derive (eq, show)",
+            ],
+        ),
+        (
+            types,
+            "type Big : Own = Full where 2 < vec.len(self)",
+            &["type Big : Own = vec.Vec(i64) where 2 < vec.len(self)", "type Big : Own = Full where 2 < vec.len(vec.new())"],
+        ),
+        // A value goes in and out without a word; which value, and of which type, is still said.
+        (
+            types,
+            "fn f(m: Month, s: Summer) -> i64 where m < s, next(s) == 3 { 1 }",
+            &[
+                "fn f(m: Summer, s: Summer) -> i64 where m < s, next(s) == 3 { 1 }",
+                "fn f(m: Month, s: Month) -> i64 where m < s, next(s) == 3 { 1 }",
+                "fn f(m: Month, s: Summer) -> i64 where s < m, next(s) == 3 { 1 }",
+                "fn f(m: Month, s: Summer) -> i64 where m < s, next(m) == 3 { 1 }",
+                "fn f(m: Month, s: Summer) -> i64 where m < s, s == 3 { 1 }",
+                "fn f(m: i64, s: Summer) -> i64 where m < s, next(s) == 3 { 1 }",
+            ],
+        ),
+        (
+            types,
+            "fn g(ref v: vec.Vec(i64), i: Below(vec.len(v))) -> Eq(i64, at(v, i), v[i]) { auto }",
+            &[
+                "fn g(ref v: vec.Vec(i64), i: Below(vec.len(v))) -> Eq(i64, at(v, i), v[0]) { auto }",
+                "fn g(ref v: vec.Vec(i64), i: Below(vec.len(v) + 1)) -> Eq(i64, at(v, i), v[i]) { auto }",
+                "fn g(ref v: vec.Vec(i64), i: i64) -> Eq(i64, at(v, i), v[i]) { auto }",
+            ],
+        ),
+        (
+            types,
+            "fn h(m: Month) -> i64 where next(m.self) == m { 1 }",
+            &[
+                "fn h(m: Month) -> i64 where next(m.self) == 12 { 1 }",
+                "fn h(m: Month) -> i64 where next(12) == m { 1 }",
+                "fn h(m: Month) -> i64 where m == m { 1 }",
+            ],
+        ),
+        (
+            types,
+            "fn k(l: Low, y: Yes) -> Low where l.x < l.y, if y { true } else { l.x == 3 } { l }",
+            &[
+                "fn k(l: Low, y: Yes) -> Low where l.y < l.x, if y { true } else { l.x == 3 } { l }",
+                "fn k(l: Low, y: Yes) -> P where l.x < l.y, if y { true } else { l.x == 3 } { l }",
+                "fn k(l: Low, y: Yes) -> Low where l.x < l.y, if y { true } else { l.y == 3 } { l }",
+                "fn k(l: P, y: Yes) -> Low where l.x < l.y, if y { true } else { l.x == 3 } { l }",
+            ],
+        ),
+        (
+            types,
+            "fn n(ref v: Full) -> Eq(i64, v[0], vec.at(v, 0)) { auto }",
+            &[
+                "fn n(ref v: Full) -> Eq(i64, v[0], vec.at(v, 1)) { auto }",
+                "fn n(ref v: vec.Vec(i64)) -> Eq(i64, v[0], vec.at(v, 0)) { auto }",
+            ],
+        ),
+        (
+            types,
+            "fn e(m: Month, x: i64) -> i64 where Month.of(3) == m, Month.of(m) == x { 1 }",
+            &[
+                "fn e(m: Month, x: i64) -> i64 where Month.of(4) == m, Month.of(m) == x { 1 }",
+                "fn e(m: Month, x: i64) -> i64 where Month.of(3) == m, Month.of(3) == x { 1 }",
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn ranges_and_sets_of_bytes() {
+    let before = "fn sq(n: i64) -> i64 { if n in 0..9 { n * n } else { 0 } } ";
+    with_changes(&[
+        (
+            before,
+            "fn f(x: i64, n: i64) -> i64 where x in 0..n { x }",
+            &[
+                "fn f(x: i64, n: i64) -> i64 where x in 0..=n { x }",
+                "fn f(x: i64, n: i64) -> i64 where x in 1..n { x }",
+                "fn f(x: i64, n: i64) -> i64 where n in 0..n { x }",
+                "fn f(x: i64, n: i64) -> i64 where x in 0..x { x }",
+                "fn f(x: i64, n: i64) -> i64 where x in 0..n - 1 { x }",
+                "fn f(x: i64, n: i64) -> i64 where !(x in 0..n) { x }",
+            ],
+        ),
+        (
+            before,
+            "fn f(x: i64) -> i64 where sq(x + 1) in x..=sq(x) + 1 { x }",
+            &[
+                "fn f(x: i64) -> i64 where sq(x + 2) in x..=sq(x) + 1 { x }",
+                "fn f(x: i64) -> i64 where sq(x + 1) in x..sq(x) + 1 { x }",
+                "fn f(x: i64) -> i64 where sq(x + 1) in x..=sq(x) { x }",
+                "fn f(x: i64) -> i64 where x + 1 in x..=sq(x) + 1 { x }",
+            ],
+        ),
+        (
+            before,
+            r#"fn f(b: i64) -> i64 where b in "+-*" { b }"#,
+            &[
+                r#"fn f(b: i64) -> i64 where b in "+-" { b }"#,
+                r#"fn f(b: i64) -> i64 where b in "+-*/" { b }"#,
+                r#"fn f(b: i64) -> i64 where b in "-+*" { b }"#,
+                r#"fn f(b: i64) -> i64 where b == '+' { b }"#,
+                r#"fn f(b: i64) -> i64 where 43 in "+-*" { b }"#,
+            ],
+        ),
+    ]);
+    pairs(&[(
+        r##"fn f(b: i64) -> i64 where b in r#""\"#, b - 1 in "a" { b }"##,
+        &[
+            r##"fn f(b: i64) -> i64 where b in r#"\""#, b - 1 in "a" { b }"##,
+            r##"fn f(b: i64) -> i64 where b in r#""\"#, b - 1 in "b" { b }"##,
+        ],
+    )]);
+}
+
+#[test]
+fn comparisons_by_type() {
+    let types = "type K { a, b(n: i64) } derive (eq) type L { a, b(n: i64) } derive (eq) type T : Own { t(s: Str) } derive (eq, free) \
+                 type M = i64 where 0 <= self fn M.eq(a: M, b: M) -> Bool { true } fn other(x: K, y: K) -> Bool { true } ";
+    with_changes(&[
+        (
+            types,
+            "fn f(x: K, y: K) -> i64 where x == y { 1 }",
+            &[
+                "fn f(x: K, y: K) -> i64 where x != y { 1 }",
+                "fn f(x: K, y: K) -> i64 where y == x { 1 }",
+                "fn f(x: K, y: K) -> i64 where other(x, y) { 1 }",
+                "fn f(x: L, y: L) -> i64 where x == y { 1 }",
+                "fn f(x: K, y: K) -> i64 where x == K.a { 1 }",
+            ],
+        ),
+        (types, "fn f(x: K, y: K) -> i64 where other(x, y) { 1 }", &["fn f(x: K, y: K) -> i64 where x == y { 1 }"]),
+        (types, "fn f(x: K, y: K) -> i64 where K.eq(x, y) { 1 }", &["fn f(x: K, y: K) -> i64 where L.eq(x, y) { 1 }"]),
+        (
+            types,
+            r#"fn f(ref s: Str, b: Bool, ref t: T) -> i64 where s == "ab", b == (s != "c"), t == t { 1 }"#,
+            &[
+                r#"fn f(ref s: Str, b: Bool, ref t: T) -> i64 where s == "ac", b == (s != "c"), t == t { 1 }"#,
+                r#"fn f(ref s: Str, b: Bool, ref t: T) -> i64 where s == "ab", b == (s == "c"), t == t { 1 }"#,
+                r#"fn f(ref s: Str, b: Bool, ref t: T) -> i64 where s == "ab", b != (s != "c"), t == t { 1 }"#,
+                r#"fn f(ref s: Str, b: Bool, ref t: T) -> i64 where s == "ab", b == (s != "c"), t != t { 1 }"#,
+            ],
+        ),
+        // The numbers are compared, and not what `M.eq` says.
+        (types, "fn f(x: M, y: M) -> i64 where x == y { 1 }", &["fn f(x: M, y: M) -> i64 where M.eq(x, y) { 1 }"]),
+        (types, "fn f(x: M, y: M) -> i64 where M.eq(x, y) { 1 }", &["fn f(x: M, y: M) -> i64 where x == y { 1 }"]),
+    ]);
+}
+
+#[test]
+fn values_with_new_fields() {
+    let types = "type P { p(x: i64, y: i64) } type Q { p(x: i64, y: i64) } type R { r(at: P, lo: i64, hi: i64) where lo <= hi } \
+                 fn mk(n: i64) -> P { P.p(n, n) } fn sum(q: P) -> i64 { 0 } fn right(q: P, n: i64) -> P { q } \
+                 type Adult = P where 18 <= self.x fn x_of(ghost T: Type, a: T, b: T) -> i64 { 1 } ";
+    with_changes(&[
+        (
+            types,
+            "fn f(a: P, b: P) -> i64 where sum(a with { x = a.y + 0 }) == 0 { 1 }",
+            &[
+                "fn f(a: P, b: P) -> i64 where sum(b with { x = a.y + 0 }) == 0 { 1 }",
+                "fn f(a: P, b: P) -> i64 where sum(a with { x = b.y + 0 }) == 0 { 1 }",
+                "fn f(a: P, b: P) -> i64 where sum(a with { x = a.x + 0 }) == 0 { 1 }",
+                "fn f(a: P, b: P) -> i64 where sum(a with { y = a.y + 0 }) == 0 { 1 }",
+                "fn f(a: P, b: P) -> i64 where sum(a with { x = a.y + 0, y = 0 }) == 0 { 1 }",
+                "fn f(a: P, b: P) -> i64 where sum(a) == 0 { 1 }",
+                "fn f(a: P, b: P) -> i64 where sum(P.p(a.y + 0, b.y)) == 0 { 1 }",
+            ],
+        ),
+        // Each field is new, and only the type of the old value counts.
+        (
+            types,
+            "fn f(a: P, b: Q) -> i64 where sum(a with { y = 1, x = 2 }) == 0 { 1 }",
+            &[
+                "fn f(a: P, b: Q) -> i64 where sum(a with { y = 2, x = 1 }) == 0 { 1 }",
+                "fn f(a: P, b: Q) -> i64 where sum(b with { y = 1, x = 2 }) == 0 { 1 }",
+                "fn f(a: P, b: Q) -> i64 where sum(a.x with { y = 1, x = 2 }) == 0 { 1 }",
+                "fn f(a: P, b: Q) -> i64 where sum(a with { y = 1 }) == 0 { 1 }",
+                "fn f(a: P, b: Q) -> i64 where sum(a with { y = 1, x = 2, z = 3 }) == 0 { 1 }",
+            ],
+        ),
+        (
+            types,
+            "fn f(n: i64, r: R) -> i64 where sum(mk(n) with { x = 3 } with { y = n }) == sum(r.at with { y = r.at.x }) { 1 }",
+            &[
+                "fn f(n: i64, r: R) -> i64 where sum(mk(n) with { y = n } with { x = 3 }) == sum(r.at with { y = r.at.x }) { 1 }",
+                "fn f(n: i64, r: R) -> i64 where sum(mk(3) with { x = 3 } with { y = n }) == sum(r.at with { y = r.at.x }) { 1 }",
+                "fn f(n: i64, r: R) -> i64 where sum(mk(n) with { x = 4 } with { y = n }) == sum(r.at with { y = r.at.x }) { 1 }",
+                "fn f(n: i64, r: R) -> i64 where sum(mk(n) with { x = 3 } with { y = n }) == sum(r.at with { y = r.at.y }) { 1 }",
+                "fn f(n: i64, r: R) -> i64 where sum(mk(n) with { x = 3 } with { y = n }) == sum(mk(r.lo) with { y = r.at.x }) { 1 }",
+            ],
+        ),
+        // The proof is found again, and one written by hand is another text.
+        (
+            types,
+            "fn f(r: R) -> i64 where (r with { lo = r.hi }).lo == 0 { 1 }",
+            &[
+                "fn f(r: R) -> i64 where (r with { lo = r.hi }).hi == 0 { 1 }",
+                "fn f(r: R) -> i64 where (r with { hi = r.hi }).lo == 0 { 1 }",
+            ],
+        ),
+        (
+            types,
+            "fn f(a: Adult) -> i64 where sum(a with { y = a.x }) == 0 { 1 }",
+            &["fn f(a: Adult) -> i64 where sum(a with { y = a.y }) == 0 { 1 }", "fn f(a: Adult) -> i64 where sum(a) == 0 { 1 }"],
+        ),
+    ]);
+}
+
+#[test]
+fn names_for_the_rest_and_strings() {
+    let types = "type K { a, b(n: i64), c(n: i64) } fn see(k: K) -> i64 { 1 } fn mk(n: i64) -> K { K.b(n) } type W { w(k: K, n: i64) } \
+                 fn same(ref s: Str) -> Bool { true } ";
+    with_changes(&[
+        (
+            types,
+            "fn f(k: K, l: K) -> i64 where 0 < match k { b(n) => n, other => see(other) } { 1 }",
+            &[
+                "fn f(k: K, l: K) -> i64 where 0 < match k { b(n) => n, other => see(l) } { 1 }",
+                "fn f(k: K, l: K) -> i64 where 0 < match l { b(n) => n, other => see(other) } { 1 }",
+                "fn f(k: K, l: K) -> i64 where 0 < match k { c(n) => n, other => see(other) } { 1 }",
+                "fn f(k: K, l: K) -> i64 where 0 < match k { b(n) => n, _ => 1 } { 1 }",
+                "fn f(k: K, l: K) -> i64 where 0 < match k { other => see(other) } { 1 }",
+            ],
+        ),
+        (
+            types,
+            "fn f(k: K, n: i64) -> i64 where 0 < match mk(n + 0) { a => 3, it => match it { b(k) => k, more => see(more) } } { 1 }",
+            &[
+                "fn f(k: K, n: i64) -> i64 where 0 < match mk(n + 1) { a => 3, it => match it { b(k) => k, more => see(more) } } { 1 }",
+                "fn f(k: K, n: i64) -> i64 where 0 < match mk(n + 0) { a => 3, it => match k { b(k) => k, more => see(more) } } { 1 }",
+                "fn f(k: K, n: i64) -> i64 where 0 < match mk(n + 0) { a => 3, it => match it { b(k) => k, more => see(k) } } { 1 }",
+            ],
+        ),
+        (
+            types,
+            "fn f(w: W) -> i64 where 0 < match w { w(k, n) => match k { a => n, _ => 1 } } { 1 }",
+            &[
+                "fn f(w: W) -> i64 where 0 < match w { w(k, n) => match k { a => 1, _ => n } } { 1 }",
+                "fn f(w: W) -> i64 where 0 < match w { w(k, n) => match w.k { a => n, _ => 1 } } { 1 }",
+            ],
+        ),
+        (
+            types,
+            r##"fn f(n: i64) -> i64 where same(r"\d+"), same(r#"a"b"#), same("a\"b\n") { 1 }"##,
+            &[
+                r##"fn f(n: i64) -> i64 where same("\\\\d+"), same(r#"a"b"#), same("a\"b\n") { 1 }"##,
+                r##"fn f(n: i64) -> i64 where same(r"\d+"), same(r#"a"c"#), same("a\"b\n") { 1 }"##,
+                r##"fn f(n: i64) -> i64 where same(r"\d+"), same(r#"a"b"#), same(r#"a\"b\n"#) { 1 }"##,
+            ],
+        ),
+        (
+            types,
+            "fn f(n: i64) -> i64 where same(\"\"\"\n    a\\tb \\\n      c\n\n    \\\"\"\"\n    \"\"\") { 1 }",
+            &[
+                "fn f(n: i64) -> i64 where same(\"\"\"\n    a\\tb \\\n      c\n\n    \\\"\"\"\n   \"\"\") { 1 }",
+                "fn f(n: i64) -> i64 where same(r\"\"\"\n    a\\tb \\\n      c\n\n    \\\"\"\"\n    \"\"\") { 1 }",
+                "fn f(n: i64) -> i64 where same(\"a\\tb c\\n\\n\\\"\\\"\\\"\") { 1 }",
+            ],
+        ),
+        (
+            types,
+            "fn f(n: i64) -> i64 where same(\"\"\"\n  a\\tb \\\n    c\n\n  \\\"\"\"\n  \"\"\") { 1 }",
+            &["fn f(n: i64) -> i64 where same(\"a\\tb   c\\n\\n\\\"\\\"\") { 1 }"],
+        ),
+        (
+            types,
+            "fn f(n: i64) -> i64 where same(\"a\\tb   c\\n\\n\\\"\\\"\\\"\") { 1 }",
+            &["fn f(n: i64) -> i64 where same(\"\"\"\n  a\\tb \\\n    c\n\n  \\\"\"\"\n\n  \"\"\") { 1 }"],
+        ),
+    ]);
+}
+
+/// The short forms in bodies are skipped, whatever brackets their strings have.
+#[test]
+fn bodies_with_every_short_form_are_skipped() {
+    let bodies = [
+        r##"for i in 0..n with s: i64 = 0 { s }"##,
+        r##"let a = r"}\"; let b = r#"}"{"#; 1"##,
+        "let a = \"\"\"\n  } \"quoted\" \\\"\"\" {\n  \"\"\"; 1",
+        "let a = r#\"\"\"\n  } \"\"\" { \\\n  \"\"\"#; 1",
+        "let a = $\"\"\"\n  }} {f(\"}\")} {{ {r\"}\\\"} { '}' } \\\"\n  \"\"\"; 1",
+        r###"let a = $"{f(r"}\")} }} {r#""}"#}"; 1"###,
+        r##"if x in '{'..='}' { 1 } else { 2 }"##,
+    ];
+    for body in bodies {
+        let text = format!("fn a(n: i64) -> i64 {{ {body} }} fn b(n: i64) -> i64 {{ 1 }}");
+        let mut s = Statements::default();
+        s.read(0, &text);
+        assert!(s.unread().is_empty() && s.written("a").is_some() && s.written("b").is_some(), "{body}: {:?}", s.unread());
+    }
+    // After a refinement that is not understood the next declaration is read.
+    let mut s = Statements::default();
+    s.read(0, "type A = i64 where self in loop\ntype B = i64 where self in 0..2 export fn b(service: i64) -> i64 { 1 }");
+    assert_eq!(s.unread().iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["A"]);
+    assert!(s.written("B").is_some() && s.written("b").is_some());
+}
+
+/// `bench "name" { .. }` is a proc without parameters whose name is in quotes.
+#[test]
+fn measurements() {
+    let each = "proc bench.each(n: i64) { }\n";
+    let with = |rest: &str| format!("{each}{rest}");
+    let text = with("bench \"one: fn two\" { bench.each(1); }\nfn three() -> i64 { 3 }\n");
+    let changed = [
+        with("bench \"one: fn too\" { bench.each(1); }\nfn three() -> i64 { 3 }\n"),
+        with("fn three() -> i64 { 3 }\n"),
+        with("bench \"one: fn two\" { bench.each(1); }\nbench \"one\" { bench.each(1); }\nfn three() -> i64 { 3 }\n"),
+        // What follows one that is not understood is still read.
+        with("proc four(n: ?) { }\nbench \"one: fn two\" { bench.each(1); }\nfn three() -> Bool { 3 }\n"),
+        with("proc four(n: ?) { }\nbench \"one\" { bench.each(1); }\nfn three() -> i64 { 3 }\n"),
+    ];
+    pairs(&[(&text, &changed.each_ref().map(String::as_str))]);
+}

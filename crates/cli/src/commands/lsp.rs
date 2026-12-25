@@ -164,6 +164,17 @@ impl Host for Driver {
         render::readable(d, text)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn beside(&self, path: &Path) -> Option<Vec<(PathBuf, String)>> {
+        super::lint::beside(path)
+    }
+
+    /// A page has no files but the open ones.
+    #[cfg(target_arch = "wasm32")]
+    fn beside(&self, _: &Path) -> Option<Vec<(PathBuf, String)>> {
+        Some(Vec::new())
+    }
+
     fn library_dir(&self) -> Option<PathBuf> {
         Some(crate::pkg::tree::cache_dir().ok()?.with_file_name("library"))
     }

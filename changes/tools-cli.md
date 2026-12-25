@@ -10,7 +10,8 @@
   compare with an earlier version, run in turns with the new one; `vow bench -- CMD -- CMD` compares whole programs. `std/bench.vow` has
   `each` and `fresh`.
 - `vow lint` finds unused names, imports and declarations, failures that nobody looks at, conditions that are always true, facts that nothing needs,
-  copies that a borrow would save, values that each round of a loop makes anew, and procs that could be a `fn`. Each was tried by both checkers. `--fix` changes the files.
+  copies that a borrow would save, values that each round of a loop makes anew, and procs that could be a `fn`. Each was tried by both checkers. `--fix` changes the files, when
+  the kernel's terms say that the program does the same after it.
 - `vow profile` says in which functions a program spends its time, or with `--heap` which of them allocate: a table, a flame graph as one HTML file, and JSON.
   It needs no other tool. Linux on x86-64.
 - `vow build --symbols` writes executables for Linux with the names of their functions and the lines of the declarations, for `perf`, `gdb` and `addr2line`.
@@ -20,6 +21,7 @@
   benchmark or `main`, for which the extension for VS Code has the commands.
 - `vow test` and `vow bench` take `--exact`: `--filter` is then the whole name.
 - `vow run` and `vow check` take the address of a program of one file at `https://`, with `#sha256=` for the digest it must have. What it can reach is said before it starts.
+  It imports `std/` only (`E5102`).
 - `vow update` puts the newest release in the place of the `vow` that runs, and `vow update --check` only says whether there is one.
 - `vow completions bash`, `zsh` and `fish`.
 - `vow expand` gives a number to a variable that a later one of the same name hides. The later one keeps its name, so more of what it prints checks as it stands.

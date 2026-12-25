@@ -449,8 +449,8 @@ proc main() {
 `examples/links.vow` finds the links in a text and writes others.
 
 If every match has one of a few words in it, as those of `[a-z]+_(get|put)` have, the words are found with vectors and only what is
-around them is read, which is 20 to 60 times as fast ([numbers](VECTORS.md#what-it-brings)). So a word in an expression makes it fast,
-also in the middle, and with `(?i)`.
+around them is read ([numbers](VECTORS.md#what-it-brings)). So a word in an expression makes it fast, also in the middle, and with `(?i)`.
+The next best is a beginning with few different bytes, such as a quote or a digit.
 
 ### `std/search.vow`
 

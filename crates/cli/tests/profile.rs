@@ -29,7 +29,7 @@ fn fib(n: i64) -> i64 where 0 <= n decreases n { if n < 2 { n } else { fib(n - 1
 
 proc little() -> i64 { mixing(1000) + 1 }
 
-proc much() -> i64 { mixing(400000000) + 1 }
+proc much() -> i64 { mixing(ROUNDS) + 1 }
 
 proc main() -> i64 {
   let a = little() + much();
@@ -38,6 +38,13 @@ proc main() -> i64 {
   if a + b == 0 { 1 } else { 7 }
 }
 "#;
+
+/// Some tenths of a second for a program that is optimised.
+const ROUNDS: u64 = 400_000_000;
+
+fn busy(rounds: u64) -> String {
+    BUSY.replace("ROUNDS", &rounds.to_string())
+}
 
 /// `vow profile` looks at programs of this system alone.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -56,8 +63,9 @@ const calls = (a, b) => j.stacks.some(s => s.frames.some((f, i) => f === at(a) &
     #[test]
     fn the_time_is_found_where_it_is_spent() {
         let dir = TempDir::new("profile-time");
-        write(&dir, "b.vow", BUSY);
         for more in [&[][..], &["--no-opt", "--seconds", "1.5"]] {
+            // The second one is ended by `--seconds`, on every machine.
+            write(&dir, "b.vow", &busy(if more.is_empty() { ROUNDS } else { 1000 * ROUNDS }));
             let out = vow_in(&dir, &[&["profile", "b.vow", "--json"], more].concat());
             assert_eq!(out.status, Some(0), "{}", out.stderr);
             let seen = ask(
@@ -82,7 +90,7 @@ const calls = (a, b) => j.stacks.some(s => s.frames.some((f, i) => f === at(a) &
     #[test]
     fn the_table_goes_beside_the_output() {
         let dir = TempDir::new("profile-table");
-        write(&dir, "b.vow", BUSY);
+        write(&dir, "b.vow", &busy(ROUNDS));
         let out = vow_in(&dir, &["profile", "b.vow", "-o", "here.html"]);
         assert_eq!((out.status, out.stdout.as_str()), (Some(0), "done\n"), "{}", out.stderr);
         assert!(out.stderr.contains("its exit status is 7\n  itself with all  function\n"), "{}", out.stderr);
@@ -194,7 +202,7 @@ proc main() -> i64 {
 #[test]
 fn another_system_is_refused() {
     let dir = TempDir::new("profile-elsewhere");
-    write(&dir, "b.vow", BUSY);
+    write(&dir, "b.vow", &busy(ROUNDS));
     let out = vow_in(&dir, &["profile", "b.vow"]);
     assert!(out.status == Some(2) && out.stderr.contains("runs on Linux on x86-64 only"), "{}", out.stderr);
     assert_eq!(std::fs::read_dir(&dir.0).expect("it reads").count(), 1);
@@ -225,7 +233,7 @@ fn functions(elf: &[u8]) -> Vec<(String, &[u8])> {
 #[test]
 fn symbols_are_added_behind_the_same_program() {
     let dir = TempDir::new("symbols");
-    write(&dir, "b.vow", BUSY);
+    write(&dir, "b.vow", &busy(ROUNDS));
     for (target, plain) in [("linux-x86_64", false), ("linux-x86_64", true), ("linux-arm64", false), ("linux-arm64", true)] {
         let mut args = vec!["build", "b.vow", "--target", target, "-o", "without"];
         args.extend(plain.then_some("--no-opt"));

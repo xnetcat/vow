@@ -1,52 +1,110 @@
 //! What `vow` gets from the network, which it does only when it is told to: a program for `vow run URL` and `vow check URL`, and the
-//! newest release for `vow update`. `curl` or `wget` does it, as for `install.sh`.
+//! newest release for `vow update`. `curl` does it. (`wget` has no option that keeps one download on https.)
 
-use std::path::{Path, PathBuf};
+use std::io::Read;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use vow_kernel::sha256;
 
-use super::test::scratch;
-use super::Failure;
-
 /// The largest program.
 const MAX_PROGRAM: u64 = 16 << 20;
+/// How long a program may take.
+const PROGRAM_TIME: Duration = Duration::from_secs(120);
+/// How often an address may lead to another one.
+const MAX_LEADS: usize = 5;
 const DIGEST: &str = "sha256=";
 
 pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Gets what is at `url` into the new file `to`. With `safe` only over HTTPS, also where it leads on.
-pub(super) fn download(url: &str, to: &Path, safe: bool, most: u64) -> Result<Vec<u8>, String> {
-    let start = |name: &str, args: &[&str]| {
-        let all = args.iter().map(AsRef::as_ref).chain([to.as_os_str(), "--".as_ref(), url.as_ref()]);
-        Command::new(name).args(all).stdin(Stdio::null()).output()
-    };
-    let curl = ["-fsSL", "--connect-timeout", "20", "--max-redirs", "5"];
-    let limit = most.to_string();
-    let curl = [&curl[..], &["--max-filesize", &limit], if safe { &["--proto", "=https"] } else { &["--proto", "=http,https"] }, &["-o"]];
-    let done = match start("curl", &curl.concat()) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let wget = [&["-q", "--timeout=20", "--max-redirect=5"][..], if safe { &["--https-only"] } else { &[] }, &["-O"]];
-            start("wget", &wget.concat())
+/// Whether `url` is on this machine.
+fn here(url: &str) -> bool {
+    ["localhost", "127.0.0.1", "[::1]"].contains(&host(url))
+}
+
+/// Whether the address `from` may lead to `to`: to HTTPS always, and to HTTP only from there, on the same host.
+fn may_lead(from: &str, to: &str) -> bool {
+    to.starts_with("https://")
+        || (to.starts_with("http://")
+            && from.starts_with("http://")
+            && !host(to).is_empty()
+            && (host(to) == host(from) || (here(to) && here(from))))
+}
+
+/// What is at `url`: at most `most` bytes, and in at most `time`, wherever it leads.
+pub(super) fn download(url: &str, most: u64, time: Duration) -> Result<Vec<u8>, String> {
+    let end = Instant::now() + time;
+    let mut at = url.to_string();
+    for _ in 0..=MAX_LEADS {
+        let left = end.saturating_duration_since(Instant::now()).as_secs().max(1);
+        let (body, status, next) = one(&at, most, left).map_err(|why| format!("cannot download {url}: {why}"))?;
+        if next.is_empty() {
+            return if status == "200" { Ok(body) } else { Err(format!("cannot download {url}: the answer is {status}")) };
         }
-        done => done,
-    };
-    let done = done.map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "needs `curl` or `wget`".into(),
-        _ => format!("cannot start the download: {e}"),
-    })?;
+        if !may_lead(&at, &next) {
+            return Err(format!("cannot download {url}: it leads to {next}, which is not https://"));
+        }
+        at = next;
+    }
+    Err(format!("cannot download {url}: it leads on more than {MAX_LEADS} times"))
+}
+
+/// The answer at `url` itself: what it holds, its status, and the address that it leads to, if there is one.
+fn one(url: &str, most: u64, seconds: u64) -> Result<(Vec<u8>, String, String), String> {
+    let (seconds, limit) = (seconds.to_string(), most.to_string());
+    let scheme = if url.starts_with("https://") { "=https" } else { "=http" };
+    // Behind the bytes comes a line of its own. `-q`: a file of the user could let it follow by itself. `-g`: brackets in an address
+    // stand for themselves.
+    let mut child = Command::new("curl")
+        .args([
+            "-q",
+            "-gfsS",
+            "--proto",
+            scheme,
+            "--connect-timeout",
+            "20",
+            "--max-time",
+            &seconds,
+            "--speed-limit",
+            "1000",
+            "--speed-time",
+            "30",
+        ])
+        .args(["--max-filesize", &limit, "-w", "\n%{http_code} %{redirect_url}", "--", url])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => "this needs `curl`, which is not installed".to_string(),
+            _ => format!("cannot start `curl`: {e}"),
+        })?;
+    // The last line is short, and curl knows the size only when the answer says it.
+    let mut all = Vec::new();
+    let read = child.stdout.take().map(|out| out.take(most + 4096).read_to_end(&mut all));
+    let too_much = || format!("it has more than {most} bytes, which are the most");
+    if all.len() as u64 >= most + 4096 {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(too_much());
+    }
+    let done = child.wait_with_output().map_err(|e| e.to_string())?;
     if !done.status.success() {
         let why = String::from_utf8_lossy(&done.stderr);
-        let why = why.trim().lines().last().unwrap_or_default();
-        return Err(format!("cannot download {url}{}{why}", if why.is_empty() { "" } else { ": " }));
+        let why = why.trim().lines().last().unwrap_or("`curl` failed").to_string();
+        return Err(if done.status.code() == Some(63) { too_much() } else { why });
     }
-    let size = std::fs::metadata(to).map_err(|e| format!("cannot download {url}: {e}"))?.len();
-    if size > most {
-        return Err(format!("{url} has {size} bytes, and {most} are the most"));
+    read.transpose().map_err(|e| e.to_string())?;
+    let line = all.iter().rposition(|b| *b == b'\n').ok_or("`curl` says nothing about the answer")?;
+    let last = String::from_utf8_lossy(&all[line + 1..]).into_owned();
+    let (status, next) = last.split_once(' ').ok_or("`curl` says nothing about the answer")?;
+    all.truncate(line);
+    if all.len() as u64 > most {
+        return Err(too_much());
     }
-    std::fs::read(to).map_err(|e| format!("cannot read what came from {url}: {e}"))
+    Ok((all, status.to_string(), next.to_string()))
 }
 
 /// Whether the command line means a place in the network with `file`.
@@ -68,13 +126,12 @@ fn host(url: &str) -> &str {
     host.split(':').next().unwrap_or_default()
 }
 
-/// What `url` says: the address, the digest that the program must have, and the name for its file.
-fn parts(url: &str) -> Result<(&str, Option<String>, &str), String> {
+/// What `url` says: the address, and the digest that the program must have.
+fn parts(url: &str) -> Result<(&str, Option<String>), String> {
     if url.contains(|c: char| c.is_whitespace() || c.is_control()) {
         return Err("the address has a space in it".into());
     }
-    let here = ["localhost", "127.0.0.1", "[::1]"].contains(&host(url));
-    if !url.starts_with("https://") && !here {
+    if !url.starts_with("https://") && !here(url) {
         return Err("a program comes over https://, or from this machine: anybody on the way could change it otherwise".into());
     }
     let (address, digest) = match url.split_once('#') {
@@ -85,34 +142,26 @@ fn parts(url: &str) -> Result<(&str, Option<String>, &str), String> {
             (address, Some(digest.ok_or("what follows `#` is `sha256=` and 64 hexadecimal digits, or nothing")?))
         }
     };
-    let path = address.split('?').next().unwrap_or_default();
-    let name = path.rsplit('/').next().unwrap_or_default();
-    let plain = name.len() > 4 && name.ends_with(".vow") && !name.starts_with(['.', '-']);
-    let plain = plain && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-    Ok((address, digest, if plain { name } else { "program.vow" }))
+    Ok((address, digest))
 }
 
-/// A program from the network.
+/// A program from the network. It is never a file: nobody can put another one in its place, and it is beside none that it could import.
 pub struct Program {
-    /// Where it is while this value is there.
-    pub path: PathBuf,
+    /// Where it is from, without the digest.
+    pub address: String,
+    pub text: Vec<u8>,
     pub digest: String,
-    _dir: super::test::Scratch,
 }
 
-/// Gets the program at `url`. It has a directory of its own, so an `import` of another file finds none.
+/// Gets the program at `url`.
 pub fn program(url: &str) -> Result<Program, String> {
-    let (address, wanted, name) = parts(url)?;
-    let dir = scratch().map_err(|e| match e {
-        Failure::Io(e) | Failure::Usage(e) | Failure::Rejected(e) => e,
-    })?;
-    let path = dir.path().join(name);
-    let bytes = download(address, &path, address.starts_with("https://"), MAX_PROGRAM)?;
-    let digest = hex(&sha256(&bytes));
+    let (address, wanted) = parts(url)?;
+    let text = download(address, MAX_PROGRAM, PROGRAM_TIME)?;
+    let digest = hex(&sha256(&text));
     if let Some(w) = wanted.filter(|w| *w != digest) {
         return Err(format!("{address} has the SHA-256 {digest}, not {w}"));
     }
-    Ok(Program { path, digest, _dir: dir })
+    Ok(Program { address: address.to_string(), text, digest })
 }
 
 #[cfg(test)]
@@ -123,18 +172,9 @@ mod tests {
     fn addresses() {
         let digest = "ab".repeat(32);
         let with = format!("https://example.org/a/b.vow?x=/c#sha256={}", digest.to_uppercase());
-        assert_eq!(parts(&with), Ok(("https://example.org/a/b.vow?x=/c", Some(digest.clone()), "b.vow")));
-        for (url, name) in [
-            ("https://example.org", "program.vow"),
-            ("https://example.org/", "program.vow"),
-            ("https://example.org/..vow", "program.vow"),
-            ("https://example.org/-x.vow", "program.vow"),
-            ("https://example.org/%2e%2e%2fx.vow", "program.vow"),
-            ("http://localhost:80/x.vow", "x.vow"),
-            ("http://127.0.0.1/x.vow", "x.vow"),
-            ("http://[::1]:1/x.vow", "x.vow"),
-        ] {
-            assert_eq!(parts(url).map(|p| p.2), Ok(name), "{url}");
+        assert_eq!(parts(&with), Ok(("https://example.org/a/b.vow?x=/c", Some(digest.clone()))));
+        for url in ["https://example.org", "http://localhost:80/x.vow", "http://127.0.0.1/x.vow", "http://[::1]:1/x.vow"] {
+            assert_eq!(parts(url), Ok((url, None)));
         }
         for bad in [
             "http://example.org/x.vow".to_string(),
@@ -148,6 +188,29 @@ mod tests {
             format!("https://example.org/x.vow#md5={digest}"),
         ] {
             assert!(parts(&bad).is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn where_an_address_may_lead() {
+        for (from, to) in [
+            ("https://a.org/x", "https://b.org/y"),
+            ("http://localhost:1/x", "https://b.org/y"),
+            ("http://localhost:1/x", "http://127.0.0.1:2/y"),
+            ("http://mirror.org/x", "http://mirror.org/y"),
+        ] {
+            assert!(may_lead(from, to), "{from} {to}");
+        }
+        for (from, to) in [
+            ("https://a.org/x", "http://a.org/x"),
+            ("https://a.org/x", "http://localhost/x"),
+            ("http://localhost:1/x", "http://a.org/y"),
+            ("http://localhost:1/x", "http://localhost@a.org/y"),
+            ("http://mirror.org/x", "http://localhost/y"),
+            ("http://a@b.org/x", "http://c@d.org/x"),
+            ("http://localhost/x", "file:///etc/passwd"),
+            ("http://localhost/x", "ftp://localhost/x"),
+        ] {
+            assert!(!may_lead(from, to), "{from} {to}");
         }
     }
 }

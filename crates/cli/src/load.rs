@@ -219,6 +219,7 @@ pub fn load_open(root: &str, root_text: Option<String>, first_file: u32, open: O
         full: false,
         graph: None,
         open,
+        far: false,
     };
     let package = package_dir(&canon);
     let own = package.map(|dir| FilePackage { name: String::new(), dir, dependency: false });
@@ -228,6 +229,23 @@ pub fn load_open(root: &str, root_text: Option<String>, first_file: u32, open: O
     }
     l.run();
     Ok(l.loaded)
+}
+
+/// Loads the program `text` from the address `root`. It belongs to no package, and imports only the library.
+pub fn load_far(root: &str, text: String, first_file: u32) -> Loaded {
+    let mut l = Loader {
+        loaded: Loaded { first_file, files: Vec::new(), order: Vec::new(), diags: Vec::new(), limits: Vec::new() },
+        by_canon: HashMap::new(),
+        stack: Vec::new(),
+        on_stack: Vec::new(),
+        full: false,
+        graph: None,
+        open: &|_| None,
+        far: true,
+    };
+    l.enter(root.to_string(), text, PathBuf::from(root), false, None);
+    l.run();
+    l.loaded
 }
 
 /// Where the text of an imported file comes from.
@@ -282,6 +300,8 @@ struct Loader<'a> {
     /// The packages of the program, when the root package has dependencies.
     graph: Option<Graph>,
     open: Open<'a>,
+    /// Whether the root comes from the network, and may import nothing but the library.
+    far: bool,
 }
 
 /// Whether `dir` is a package: it has a `vow.pkg`. A link counts wherever it leads. When that is
@@ -390,6 +410,13 @@ impl Loader<'_> {
             };
             let canon = Path::new(LIBRARY_DIR).join(name);
             return self.target(import, canon.to_string_lossy().into_owned(), canon, From::Library(text));
+        }
+        if self.far {
+            let msg = format!("a program from an address imports only the library (`{LIBRARY}..`), not `{}`", import.path);
+            self.loaded
+                .diags
+                .push(err(codes::E_FAR_IMPORT, msg).note("download the program and what it imports, and run the file".to_string()));
+            return None;
         }
         if let Some(rest) = import.path.strip_prefix(PACKAGE) {
             return self.resolve_package(from, import, rest);

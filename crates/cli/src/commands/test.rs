@@ -336,22 +336,41 @@ fn conditions(args: &Args, checked: &Checked, target: Target, options: &vow_back
     format!("{} {options:?} {} {limits:?} {:?} {cases:?} {PASS} {FAIL}", target.name(), checked.declares_axioms(), args.limit(property))
 }
 
-/// A directory for the executables, removed when dropped.
+/// A directory of its own for files that nobody needs later, removed when dropped.
 pub(super) struct Scratch(PathBuf);
 
-impl Scratch {
-    fn new() -> Result<Scratch, Failure> {
-        use std::os::unix::fs::DirBuilderExt;
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("vow-tests-{}-{nanos}", std::process::id()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| Failure::Io(format!("cannot create {}: {e}", dir.display())))?;
-        Ok(Scratch(dir))
-    }
+/// What the names of these directories begin with, before the process and 32 random digits.
+const SCRATCH: &str = "vow-";
+
+/// A new directory that only this user can look into, with a name that nobody can know before.
+pub(super) fn scratch() -> Result<Scratch, Failure> {
+    use std::io::Read;
+    use std::os::unix::fs::DirBuilderExt;
+    let mut random = [0; 16];
+    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut random));
+    read.map_err(|e| Failure::Io(format!("cannot read /dev/urandom: {e}")))?;
+    let dir = std::env::temp_dir().join(format!("{SCRATCH}{}-{}", std::process::id(), super::remote::hex(&random)));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| Failure::Io(format!("cannot create {}: {e}", dir.display())))?;
+    Ok(Scratch(dir))
 }
 
-/// A new directory for executables, which goes with the value.
-pub(super) fn scratch() -> Result<Scratch, Failure> {
-    Scratch::new()
+/// The process that made the directory with this name.
+fn scratch_of(name: &str) -> Option<u32> {
+    let (pid, random) = name.strip_prefix(SCRATCH)?.split_once('-')?;
+    let random = random.len() == 32 && random.bytes().all(|b| b.is_ascii_hexdigit());
+    pid.parse().ok().filter(|_| random)
+}
+
+/// Removes such directories of this user whose process was killed.
+pub(super) fn sweep_scratch() {
+    let dir = std::env::temp_dir();
+    let own = |m: &std::fs::Metadata| m.is_dir() && super::update::is_own(m);
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let gone = entry.file_name().to_str().and_then(scratch_of).is_some_and(super::update::has_ended);
+        if gone && entry.path().symlink_metadata().is_ok_and(|m| own(&m)) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 impl Scratch {

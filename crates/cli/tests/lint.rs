@@ -8,6 +8,9 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+#[path = "lint/random.rs"]
+mod random;
+
 #[derive(Debug)]
 struct Ran {
     code: Option<i32>,
@@ -340,4 +343,153 @@ fn a_package_comments_and_json() {
         out.stdout.contains("nothing here is a case of `no-effect`") && out.stdout.contains("there is no rule `unused-varable`"),
         "{out:?}"
     );
+}
+
+/// What `a.vow` in `dir` prints, and how it ends.
+fn printed(dir: &TempDir) -> (Option<i32>, String) {
+    let out = ran(&["run", "a.vow"], &dir.0);
+    assert!(out.stderr.is_empty(), "{}\n{}", out.stderr, std::fs::read_to_string(dir.path("a.vow")).expect("read"));
+    (out.code, out.stdout)
+}
+
+/// Fixes that would make a name mean something else, change the order of what happens, or take out what does something. The program after
+/// `--fix` does the same, with the rules that run by default and with all.
+#[test]
+fn a_fix_captures_nothing() {
+    let all: &[(&str, &str)] = &[
+        ("used before it in the round", "proc f(ref b: Str) {\n  loop (i: i64 = 0) -> Unit {\n    if i < 2 {\n      print(b);\n      let b = Str.concat(\"in\", \"ner\");\n      print(b);\n      Str.drop(b);\n      continue(i + 1)\n    } else { break(Unit.unit) }\n  }\n}\nproc main() { f(\"outer\"); }\n"),
+        ("used in a start value", "proc f(ref b: Str) {\n  loop (i: i64 = Str.len(b)) -> Unit {\n    if i < 7 {\n      let b = Str.concat(\"in\", \"ner\");\n      print(b);\n      Str.drop(b);\n      continue(i + 1)\n    } else { break(Unit.unit) }\n  }\n}\nproc main() { f(\"abcd\"); }\n"),
+        ("used in the bounds", "proc f(ref b: Str) {\n  for i in 0..Str.len(b) {\n    let b = Str.concat(\"in\", \"ner\");\n    print(b);\n    print(i);\n    Str.drop(b);\n  };\n}\nproc main() { f(\"ab\"); }\n"),
+        ("used behind the loop", "proc f(ref b: Str) {\n  for i in 0..2 {\n    let b = Str.concat(\"in\", \"ner\");\n    print(b);\n    print(i);\n    Str.drop(b);\n  };\n  print(b);\n}\nproc main() { f(\"abcd\"); }\n"),
+        ("freed with an effect", "type P : Own { p(n: i64, s: Str) }\nproc P.drop(a: P) { print(77); match a { p(_, s) => Str.drop(s) } }\nproc main() {\n  for i in 0..2 {\n    let a = P.p(1, Str.clone(\"x\"));\n    print(a.n + i);\n    P.drop(a);\n  }\n}\n"),
+        ("a parameter with the name", "proc pick(_x: i64, x: i64) -> i64 {\n  print(0);\n  _x\n}\nproc main() { print(pick(1, 2)); }\n"),
+        ("a parameter with the name, called by name", "proc pick(_x: i64, x: i64, __x: i64) -> i64 {\n  print(0);\n  _x + __x\n}\nproc main() { print(pick(_x = 1, x = 2, __x = 3)); }\n"),
+        ("a variable with the name", "proc pick(x: i64, y: i64) -> i64 {\n  print(0);\n  let _x = 5;\n  y + _x\n}\nproc main() { print(pick(1, 2)); }\n"),
+        ("a function with the name", "fn _x() -> i64 { 7 }\nproc pick(x: i64) -> i64 {\n  print(0);\n  _x()\n}\nproc main() { print(pick(1)); }\n"),
+        ("a branch that needs its braces", "fn f(a: i64, b: i64) -> i64 { 10 - if 1 < 2 { a - b } else { 0 } }\nproc main() {\n  print(f(5, 2));\n  let a = 2;\n  let b = 3;\n  print(4 * (if 1 < 2 { a + b } else { 0 }));\n}\n"),
+        ("a branch with a variable", "proc main() {\n  let x = 1;\n  if 1 < 2 {\n    let\n      x = 5;\n    print(x);\n  };\n  print(x);\n}\n"),
+        ("a condition with an effect", "proc p() -> Bool {\n  print(9);\n  true\n}\nproc main() { if p() || true { print(1) } else { print(2) } }\n"),
+        ("a copy that is none", "type P : Own { p(n: i64, s: Str) }\nfn P.clone(ref a: P) -> P { match a { p(n, s) => P.p(n + 1, Str.clone(s)) } }\nfn P.drop(a: P) -> Unit { match a { p(_, s) => Str.drop(s) } }\nproc f(ref a: P) {\n  let b = P.clone(a);\n  print(b.n);\n  P.drop(b);\n}\nproc main() {\n  let a = P.p(1, Str.clone(\"x\"));\n  f(a);\n  P.drop(a);\n}\n"),
+        ("a copy of what is hidden", "proc f(ref a: Str) {\n  let b = Str.clone(a);\n  let a = 5;\n  print(b);\n  print(a);\n  Str.drop(b);\n}\nproc main() { f(\"in\"); }\n"),
+        ("fields that change places", "type P { p(a: i64, b: i64) }\nproc main() {\n  let b = 9;\n  let p = P.p(1, 2);\n  match p { p(b, a) => print(a) };\n  print(b);\n}\n"),
+        ("a fact that hides a variable", "proc main() {\n  let h = 1;\n  ghost let h = 2;\n  let k = 5;\n  print(k);\n}\n"),
+        ("a comment in a text", "proc main() {\n  print(\"// lint: allow no-effect\"); // lint: allow no-effect\n  print(1);\n}\n"),
+    ];
+    std::thread::scope(|s| {
+        for part in 0..4 {
+            s.spawn(move || {
+                for (n, (what, text)) in all.iter().enumerate().skip(part).step_by(4) {
+                    for more in [&[][..], &["--rule", "all"]] {
+                        let dir = TempDir::new(&format!("lint-capture-{n}-{}", more.len()));
+                        std::fs::write(dir.path("a.vow"), text).expect("write");
+                        let before = printed(&dir);
+                        assert!(!before.1.is_empty(), "{what}");
+                        let out = lint(&dir.0, &[&["a.vow", "--fix"], more].concat());
+                        assert!(out.stderr.is_empty(), "{what}: {out:?}");
+                        assert_eq!(printed(&dir), before, "{what}: {}", std::fs::read_to_string(dir.path("a.vow")).expect("read"));
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Examples with procs whose names hide each other and that have something for every rule: after `--fix` they print the same. `SEED` is
+/// for others than these.
+#[test]
+fn random_programs_do_the_same_after_a_fix() {
+    let examples =
+        ["prices", "seats", "wrap", "word_index", "generic", "records", "run_length", "strings", "links", "tokens", "gate", "inventory"];
+    let first: u64 = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let fixed = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for part in 0..4 {
+            let fixed = &fixed;
+            s.spawn(move || {
+                for (n, name) in examples.iter().enumerate().skip(part).step_by(4) {
+                    let text = std::fs::read_to_string(root().join(format!("examples/{name}.vow"))).expect("read");
+                    let (procs, calls) = random::Maker::new(first + n as u64).procs(3);
+                    let at = text.find("proc main()").and_then(|i| Some(i + text[i..].find('{')? + 1)).expect("a `main`");
+                    let dir = TempDir::new(&format!("lint-random-{n}"));
+                    let main = text.find("proc main()").expect("a `main`");
+                    let whole = format!("{}{procs}\n{}\n{calls}{}", &text[..main], &text[main..at], &text[at..]);
+                    std::fs::write(dir.path("a.vow"), &whole).expect("write");
+                    let before = printed(&dir);
+                    let out = lint(&dir.0, &["a.vow", "--fix", "--rule", "all"]);
+                    assert!(out.stderr.is_empty(), "{name}, seed {first} + {n}: {out:?}\n{whole}");
+                    let count = out.stdout.lines().find_map(|l| l.strip_prefix("a.vow: ")?.strip_suffix(" fixed")?.parse::<usize>().ok());
+                    fixed.fetch_add(count.unwrap_or(0), std::sync::atomic::Ordering::SeqCst);
+                    let now = std::fs::read_to_string(dir.path("a.vow")).expect("read");
+                    assert!(printed(&dir) == before, "{name}, seed {first} + {n}:\n{whole}\nis now\n{now}");
+                }
+            });
+        }
+    });
+    let fixed = fixed.into_inner();
+    println!("{fixed} fixes in {} programs", examples.len());
+    assert!(fixed > 100, "{fixed}");
+}
+
+/// What a file has for one that is not looked at stays, unless somebody names the rule.
+#[test]
+fn a_file_that_others_import() {
+    let dir = TempDir::new("lint-imported");
+    let put = |name: &str, text: &str| std::fs::write(dir.path(name), text).expect("write");
+    let main = "import \"std/vec.vow\";\n\nfn helper(n: i64) -> i64 { n + 1 }\n\nfn spare() -> i64 { 1 }\n\nproc rest(n: i64) -> i64 { n }\n\nfn first(a: i64, b: i64) -> i64 { a }\n\nproc main() {\n  let x = 1;\n  print(rest(2) + first(1, 2));\n}\n";
+    let left = |args: &[&str]| {
+        put("main.vow", main);
+        let out = lint(&dir.0, args);
+        (std::fs::read_to_string(dir.path("main.vow")).expect("read"), out)
+    };
+    put("other.vow", "import \"main.vow\";\n\nfn two() -> i64 { helper(1) + first(a = 1, b = 2) }\n");
+    // The variable goes, for it is nobody else's.
+    let (text, out) = left(&["main.vow", "--fix"]);
+    assert_eq!(text, main.replace("  let x = 1;\n", ""), "{out:?}");
+    for says in ["nothing uses `spare`", "`other.vow` imports this file", "`rest` does nothing that a `fn` cannot", "nothing uses `b`"] {
+        assert!(out.stdout.contains(says), "{says}: {out:?}");
+    }
+    assert!(!out.stdout.contains("`helper`") && !out.stdout.contains("--fix`"), "{out:?}");
+    // `all` names none of them.
+    assert_eq!(left(&["main.vow", "--fix", "--rule", "all"]).0, main.replace("  let x = 1;\n", ""));
+    // One that is named is done, and still not with what the other file uses.
+    let (text, out) = left(&["main.vow", "--fix", "--rule", "unused-declaration"]);
+    assert_eq!(text, main.replace("fn spare() -> i64 { 1 }\n\n", ""), "{out:?}");
+    assert_eq!(ran(&["check", "other.vow"], &dir.0).code, Some(0));
+    // With both files there is nothing that is not known.
+    let (text, out) = left(&["main.vow", "other.vow", "--fix"]);
+    assert!(text.contains("fn helper") && !text.contains("spare") && text.contains("fn rest") && !text.contains("import"), "{text}{out:?}");
+    assert_eq!(ran(&["check", "other.vow"], &dir.0).code, Some(0), "{text}");
+    // Through a third file, of a package also from another directory.
+    put("other.vow", "import \"main.vow\";\n");
+    std::fs::create_dir(dir.path("tests")).expect("a directory");
+    put("tests/third.vow", "import \"../other.vow\";\n\nfn three() -> i64 { spare() }\n");
+    assert!(!left(&["main.vow", "--fix", "--rule", "unused-declaration"]).0.contains("spare"));
+    put("vow.pkg", "package app\nversion 0.1.0\n");
+    let (text, out) = left(&["main.vow", "--fix", "--rule", "unused-declaration"]);
+    assert!(text.contains("spare") && !text.contains("helper"), "{text}{out:?}");
+    // Nobody imports it: it goes.
+    for name in ["other.vow", "tests/third.vow", "vow.pkg"] {
+        std::fs::remove_file(dir.path(name)).expect("it goes");
+    }
+    assert!(!left(&["main.vow", "--fix"]).0.contains("helper"));
+}
+
+/// Either all files are changed or none.
+#[test]
+fn a_file_that_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("lint-written");
+    let text = "proc main() {\n  let x = 1;\n  print(2);\n}\n";
+    for name in ["a.vow", "b.vow"] {
+        std::fs::write(dir.path(name), text).expect("write");
+    }
+    std::fs::set_permissions(dir.path("b.vow"), std::fs::Permissions::from_mode(0o444)).expect("chmod");
+    // Whoever may write everything can write this one.
+    if std::fs::OpenOptions::new().append(true).open(dir.path("b.vow")).is_ok() {
+        return;
+    }
+    let out = lint(&dir.0, &["a.vow", "b.vow", "--fix"]);
+    assert!(out.code == Some(2) && out.stderr.contains("cannot write b.vow") && out.stderr.contains("nothing was changed"), "{out:?}");
+    assert_eq!(std::fs::read_to_string(dir.path("a.vow")).expect("read"), text);
+    assert_eq!(std::fs::read_dir(&dir.0).expect("it reads").count(), 2);
 }

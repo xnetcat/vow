@@ -23,6 +23,8 @@ const MAX_ROUNDS: usize = 10;
 struct Args {
     files: Vec<String>,
     rules: HashSet<&'static str>,
+    /// Those that the command line names one by one.
+    named: HashSet<&'static str>,
     fix: bool,
     json: bool,
     cache: bool,
@@ -39,7 +41,7 @@ struct File {
 }
 
 fn parse(argv: &[String]) -> Result<Args, Failure> {
-    let mut a = Args { files: Vec::new(), rules: HashSet::new(), fix: false, json: false, cache: true };
+    let mut a = Args { files: Vec::new(), rules: HashSet::new(), named: HashSet::new(), fix: false, json: false, cache: true };
     let mut it = argv.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -50,7 +52,10 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
                 let names = it.next().ok_or_else(|| Failure::Usage("missing value for `--rule`".into()))?;
                 for name in names.split(',').map(str::trim) {
                     match lint::rule(name) {
-                        Some(r) => _ = a.rules.insert(r.name),
+                        Some(r) => {
+                            a.rules.insert(r.name);
+                            a.named.insert(r.name);
+                        }
                         None if name == "all" => a.rules.extend(lint::RULES.iter().map(|r| r.name)),
                         None => return Err(Failure::Usage(format!("there is no rule `{name}`; `vow lint --rules` lists them"))),
                     }
@@ -83,14 +88,78 @@ fn read(shown: String) -> Result<File, Failure> {
     Ok(File { path: identity(Path::new(&shown)), shown, before: text.clone(), text, findings: Vec::new(), fixed: 0 })
 }
 
-/// Writes the new text of `file`, unless somebody else changed it meanwhile.
-fn write(file: &File) -> Result<(), Failure> {
-    let fail = |e: std::io::Error| Failure::Io(format!("cannot write {}: {e}", file.shown));
-    if std::fs::read(&file.path).map_err(fail)? != file.before.as_bytes() {
-        return Err(Failure::Io(format!("{} changed while it was looked at, and stays as it is", file.shown)));
+/// How many entries of directories are looked at for the files that import one.
+const MAX_BESIDE: usize = 5_000;
+
+/// The other `.vow` files of the package of `path`, or of its directory, with their texts. `None` when one cannot be read or there are
+/// too many.
+pub(super) fn beside(path: &Path) -> Option<Vec<(PathBuf, String)>> {
+    let package = crate::load::package_dir(path);
+    let (mut todo, mut out, mut seen) = (vec![package.as_deref().or(path.parent())?.to_path_buf()], Vec::new(), 0);
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(&dir).ok()? {
+            let entry = entry.ok()?;
+            seen += 1;
+            if seen > MAX_BESIDE {
+                return None;
+            }
+            let (at, kind) = (entry.path(), entry.file_type().ok()?);
+            if kind.is_dir() {
+                // A package inside of this one has files of its own.
+                if package.is_some() && !entry.file_name().to_string_lossy().starts_with('.') && !crate::load::is_package(&at) {
+                    todo.push(at);
+                }
+            } else if at.extension().is_some_and(|x| x == "vow") && at != path {
+                // One that is no text, or a link to nowhere, imports nothing.
+                match crate::disk::read(&at) {
+                    Ok(bytes) => out.extend(String::from_utf8(bytes).ok().map(|text| (at, text))),
+                    Err(_) if at.metadata().is_ok_and(|m| m.is_file()) => return None,
+                    Err(_) => {}
+                }
+            }
+        }
     }
+    Some(out)
+}
+
+/// A new text beside the file that it replaces, removed unless it takes that place.
+struct Ready<'f> {
+    file: &'f File,
+    beside: PathBuf,
+}
+
+impl Drop for Ready<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.beside);
+    }
+}
+
+/// Writes the new text of `file` beside it, unless it cannot be written or somebody else changed it meanwhile.
+fn prepare(file: &File) -> Result<Ready<'_>, Failure> {
+    let fail = |e: std::io::Error| Failure::Io(format!("cannot write {}: {e}; nothing was changed", file.shown));
+    if std::fs::read(&file.path).map_err(fail)? != file.before.as_bytes() {
+        return Err(Failure::Io(format!("{} changed while it was looked at; nothing was changed", file.shown)));
+    }
+    // One that is read-only is meant to stay as it is, though its directory would let it be replaced.
+    std::fs::OpenOptions::new().append(true).open(&file.path).map_err(fail)?;
     let mode = std::fs::metadata(&file.path).map_err(fail)?.permissions().mode() & 0o7777;
-    write_file(&file.path, file.text.as_bytes(), mode).map_err(fail)
+    let name = file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let beside = file.path.with_file_name(format!(".{name}.{}.fixed", std::process::id()));
+    write_file(&beside, file.text.as_bytes(), mode).map_err(fail)?;
+    Ok(Ready { file, beside })
+}
+
+/// Writes all the new texts, or none when one cannot be written.
+fn write<'f>(files: impl Iterator<Item = &'f File>) -> Result<(), Failure> {
+    let ready = files.map(prepare).collect::<Result<Vec<_>, _>>()?;
+    for (n, r) in ready.iter().enumerate() {
+        std::fs::rename(&r.beside, &r.file.path).map_err(|e| {
+            let done: Vec<&str> = ready[..n].iter().map(|r| r.file.shown.as_str()).collect();
+            let done = if done.is_empty() { "nothing was changed".into() } else { format!("changed were {}", done.join(", ")) };
+            Failure::Io(format!("cannot write {}: {e}; {done}", r.file.shown))
+        })?;
+    }
+    Ok(())
 }
 
 pub fn lint(argv: &[String]) -> Result<u8, Failure> {
@@ -123,7 +192,7 @@ pub fn lint(argv: &[String]) -> Result<u8, Failure> {
         for f in &files {
             session.engine.set_text(&f.path, &f.shown, f.text.as_str().into());
         }
-        let found = match session.lint(&paths, &args.rules, &|| false, Some(&helpers)) {
+        let found = match session.lint(&paths, &args.rules, &args.named, &|| false, Some(&helpers)) {
             Ok(found) => found,
             Err(Refused::Errors(analysis)) if round == 0 => return Ok(refused(&analysis, &session, &args)),
             // The changes of the last round do not go together over the files.
@@ -152,9 +221,7 @@ pub fn lint(argv: &[String]) -> Result<u8, Failure> {
             break;
         }
     }
-    for f in files.iter().filter(|f| f.text != f.before) {
-        write(f)?;
-    }
+    write(files.iter().filter(|f| f.text != f.before))?;
     Ok(report(&files, &args))
 }
 

@@ -9,7 +9,7 @@ use vow_core::{Decl, FnKind, Mult, Span, Term};
 use vow_kernel::Env;
 use vow_syntax::Tok;
 
-use super::{whole_lines, Candidate, Finding, Fix, Next, Verdict};
+use super::{whole_lines, Candidate, Finding, Fix, Next, Others, Verdict, PARAMETER};
 use crate::edits::Edits;
 use crate::engine::Analysis;
 use crate::names::{Names, Role, SiteKind, Use, UseKind};
@@ -20,6 +20,8 @@ pub struct File {
     pub path: PathBuf,
     pub names: Rc<Names>,
     pub analysis: Rc<Analysis>,
+    /// Who else imports it.
+    pub others: Others,
 }
 
 impl File {
@@ -47,7 +49,7 @@ impl File {
     }
 
     /// Whether it is started, and so nothing that is only for others to import.
-    fn is_program(&self) -> bool {
+    pub fn is_program(&self) -> bool {
         self.names.items.iter().any(|i| {
             let name = i.name.as_ref().map_or("", |n| n.0.as_str());
             name == "main" || i.kind == Kind::Bench || (i.kind == Kind::Proc && name.starts_with("test."))
@@ -67,7 +69,7 @@ fn never() -> Next {
 
 /// Something that is right when the change `fix` checks.
 fn certain(message: String, title: &str, fix: Edits) -> Next {
-    Next::Found(Verdict { message, help: None, fixes: vec![Fix { title: title.into(), edits: fix }], certain: true })
+    Next::Found(Verdict { message, help: None, fixes: vec![Fix::new(title, fix)], certain: true })
 }
 
 struct Rules<'f> {
@@ -203,13 +205,24 @@ impl Rules<'_> {
                 let Some(inner) = text.strip_prefix('{').and_then(|t| t.strip_suffix('}')) else {
                     return vec![(i.whole.clone(), text.to_string())];
                 };
-                let plain = !inner.contains("let ") && !inner.contains("//");
+                let binds = |t: &&vow_syntax::Token| t.tok == Tok::Let && branch.contains(&(t.span.start as usize));
+                let plain = !self.names.tokens.iter().any(|t| binds(&t)) && !inner.contains("provide") && !inner.contains("//");
+                // In brackets, or as the whole of a value, it needs none of its own.
+                let alone = {
+                    let before = self.text[..i.whole.start].trim_end();
+                    let after = self.text[i.whole.end..].trim_start();
+                    let opens = before.ends_with(['(', ',', '{', ';'])
+                        || (before.ends_with('=') && !before.ends_with("=="))
+                        || before.ends_with("=>");
+                    let simple = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+                    (opens && after.starts_with([')', ',', '}', ';'])) || inner.trim().chars().all(simple)
+                };
                 let bare = match step {
                     // Behind the last one nothing sees its variables.
                     Some(s) => {
                         (s.last || (plain && (inner.trim_end().ends_with(';') || inner.trim().is_empty()))) && !inner.trim().is_empty()
                     }
-                    None => plain && !inner.contains(';'),
+                    None => plain && alone && !inner.contains(';'),
                 };
                 vec![(i.whole.clone(), if bare { inner.trim().to_string() } else { text.to_string() })]
             };
@@ -224,10 +237,12 @@ impl Rules<'_> {
             let written = self.part(&i.condition);
             let pure: Edits = vec![(i.condition.clone(), format!("({{ ghost let _ = {written}; {written} }})"))];
             let condition = written.split_whitespace().collect::<Vec<_>>().join(" ");
+            let whole = i.whole.clone();
             let found = move |always: bool| {
                 let message = format!("`{condition}` is {}", if always { "always true here" } else { "never true here" });
                 let title = if always { "Leave the first branch" } else { "Leave out the first branch" };
-                let fixes = vec![Fix { title: title.into(), edits: if always { right.clone() } else { left.clone() } }];
+                let edits = if always { right.clone() } else { left.clone() };
+                let fixes = vec![Fix { claim: Some((whole.clone(), always)), ..Fix::new(title, edits) }];
                 Next::Found(Verdict { message, help: None, fixes, certain: false })
             };
             self.add("constant-condition", i.condition.clone(), move |answers| match answers {
@@ -336,7 +351,7 @@ impl Rules<'_> {
                 continue;
             }
             let message = format!("nothing uses `{}`", b.name);
-            let blank = Fix { title: "Write `_`".into(), edits: vec![(b.at.clone(), "_".into())] };
+            let blank = Fix::new("Write `_`", vec![(b.at.clone(), "_".into())]);
             match b.role {
                 Role::Variable if self.names.loops.iter().any(|l| l.each == Some(i)) => {
                     self.add("unused-variable", b.at.clone(), move |_| certain(message.clone(), "Write `_`", blank.edits.clone()));
@@ -350,7 +365,7 @@ impl Rules<'_> {
                     self.add("unused-variable", b.at.clone(), move |answers| match answers {
                         [] => Next::Ask(ghost.clone()),
                         [pure, ..] => {
-                            let remove = pure.then(|| Fix { title: "Remove it".into(), edits: gone.clone() });
+                            let remove = pure.then(|| Fix::new("Remove it", gone.clone()));
                             let fixes = remove.into_iter().chain([blank.clone()]).collect();
                             Next::Found(Verdict { message: message.clone(), help: None, fixes, certain: false })
                         }
@@ -371,11 +386,24 @@ impl Rules<'_> {
                     let named =
                         |u: &&Use| u.path == b.name && matches!(&u.kind, UseKind::Argument { of: f } if of.is_some_and(|n| n.0 == *f));
                     let calls = self.names.uses.iter().filter(named).map(|u| u.at().start);
-                    let edits: Edits = std::iter::once(at.start).chain(calls).map(|at| (at..at, "_".into())).collect();
-                    self.add("unused-variable", at, move |_| {
-                        let fixes = vec![Fix { title: "Begin its name with `_`".into(), edits: edits.clone() }];
+                    // Another parameter, a variable or a function can have the name already.
+                    let taken = |n: &str| {
+                        self.names.binders.iter().any(|b| b.name == n)
+                            || self.names.uses.iter().any(|u| u.path.split('.').next() == Some(n))
+                            || self.names.sites.iter().any(|s| s.name.split('.').next() == Some(n))
+                    };
+                    let mut new = format!("_{}", b.name);
+                    while taken(&new) {
+                        new.insert(0, '_');
+                    }
+                    let written = b.at.len();
+                    let edits: Edits = std::iter::once(at.start).chain(calls).map(|at| (at..at + written, new.clone())).collect();
+                    let next = move |_: &[bool]| {
+                        let fixes = vec![Fix::new(PARAMETER, edits.clone())];
                         Next::Found(Verdict { message: message.clone(), help: None, fixes, certain: false })
-                    });
+                    };
+                    // A call in another file can name it.
+                    self.out.push(Candidate { rule: "unused-variable", at, next: Box::new(next), outward: true });
                 }
                 Role::Field(_) => {}
             }
@@ -505,7 +533,8 @@ impl Rules<'_> {
     }
 
     /// A value that depends on nothing of the loop is the same in each round. One round has to have only borrowed it, for it is
-    /// there again in the next; what frees it comes after the loop.
+    /// there again in the next; what frees it comes after the loop. Freeing has no effect of its own: a `proc` that has one is no `fn`,
+    /// and then the program is not the same.
     fn allocates_in_loop(&mut self) {
         let mut found = Vec::new();
         for l in self.names.lets.iter().filter(|l| !l.ghost) {
@@ -561,6 +590,15 @@ impl Rules<'_> {
             let same = |at: usize, name: &str| self.names.variables_at(at).into_iter().find(|b| b.name == name).map(|b| b.at.start);
             let first = |p: &str| p.split('.').next().unwrap_or_default().to_string();
             if roots.map(|u| first(&u.path)).any(|n| same(start, &n) != same(l.whole.start, &n)) {
+                continue;
+            }
+            // From its new place it is seen by more: the start values of the loop, what a round does before it, and what follows. The same
+            // name means another variable there, or a declaration.
+            let name = &self.names.binders[binder].name;
+            let end = self.names.item_at(start).map_or(self.text.len(), |i| self.names.items[i].span.end);
+            let seen = self.names.uses.iter().filter(|u| start <= u.at().start && u.at().start < end && first(&u.path) == *name);
+            let own = UseKind::Path { variable: Some(binder) };
+            if seen.into_iter().any(|u| u.kind != own && !matches!(u.kind, UseKind::Field | UseKind::Argument { .. })) {
                 continue;
             }
             edits.push(self.gone(&l.whole));
@@ -683,7 +721,7 @@ fn head(t: &Term) -> Option<&str> {
 }
 
 /// Whether a value of the type `t` is a proof, as far as one sees: an equation, or a function that gives one.
-fn proves(t: &Term) -> bool {
+pub fn proves(t: &Term) -> bool {
     match t {
         Term::Eq { .. } => true,
         Term::Pi { cod, .. } => proves(cod),
@@ -843,12 +881,9 @@ pub fn unused_declarations(files: &[File], own: usize) -> Vec<Finding> {
             }
         }
     }
-    let elsewhere: HashSet<&str> = files
-        .iter()
-        .enumerate()
-        .filter(|(i, f)| *i != own && f.imports(file))
-        .flat_map(|(_, f)| f.names.uses.iter().flat_map(|u| prefixes(&u.path)))
-        .collect();
+    let importing = files.iter().enumerate().filter(|(i, f)| *i != own && f.imports(file)).map(|(_, f)| &f.names);
+    let importing: Vec<&Rc<Names>> = importing.chain(file.others.files.iter().map(|(_, n)| n)).collect();
+    let elsewhere: HashSet<&str> = importing.iter().flat_map(|n| n.uses.iter().flat_map(|u| prefixes(&u.path))).collect();
     let mut todo: Vec<usize> = Vec::new();
     for (i, item) in names.items.iter().enumerate() {
         let name = item.name.as_ref().map_or("", |n| n.0.as_str());
@@ -891,7 +926,7 @@ pub fn unused_declarations(files: &[File], own: usize) -> Vec<Finding> {
         if names.text[end..].starts_with('\n') {
             end += 1;
         }
-        let fix = Fix { title: "Remove it".into(), edits: vec![(start..end, String::new())] };
+        let fix = Fix::new("Remove it", vec![(start..end, String::new())]);
         Some(Finding { rule: "unused-declaration", at, message: format!("nothing uses `{name}`"), help: None, fix: Some(fix) })
     })
     .collect()

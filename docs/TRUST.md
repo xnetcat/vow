@@ -4,12 +4,13 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 8,280 lines | accept a false proof, if the second checker does too |
+| `crates/kernel`, the type checker | 8,613 lines | accept a false proof, if the second checker does too |
 | the search for proofs, in `crates/kernel` too (not trusted) | 2,324 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 434 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
-| `crates/recheck`, the second checker | 3,226 lines | written separately; it checks every declaration that the first one accepts |
+| `crates/recheck`, the second checker | 6,255 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 3,380 lines | accept a false fact; both checkers use it |
-| `crates/linear`, ownership | 1,322 lines | use after free, double free, a leak; there is no second check |
+| `crates/linear`, ownership | 1,364 lines | use after free, double free, a leak, if the second ownership checker does too |
+| the second ownership checker, in `crates/recheck` too | 1,116 lines | nothing alone; both have to accept a program |
 | `axiom`s in `std/` | 69 | 46 on arrays, byte buffers and strings, 21 on vectors, 2 on `i64.ctz` |
 | trusted `builtin`s in `std/` | 444 functions, 26 types; 295 and 12 of them are vectors, about which nothing is stated | a signature that promises more than the code does |
 
@@ -18,7 +19,8 @@ a comparison, only the second checker would find it.
 
 Also trusted:
 
-- The parser and what it rewrites. Both checkers see its output, so a mistake there is a mistake for both.
+- The parser and what it rewrites, for the bodies of functions. Both checkers see its output, so a mistake there is a mistake for both. The
+  statement of each declaration is read again by a second parser and compared with what was checked ([Language](LANGUAGE.md#96-checking-and-trust)).
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds
   checks, so a mistake there can corrupt memory.
 - Whoever can write to the directory `.vow-cache`, which says what was checked already. `vow check --no-cache` checks everything again.

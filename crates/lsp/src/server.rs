@@ -681,7 +681,7 @@ impl<W: Write> Server<'_, W> {
         if self.linted.get(path).is_none_or(|(of, _)| *of != text) {
             let rules = lint::RULES.iter().filter(|r| !r.asked).map(|r| r.name).collect();
             let files = [path.to_path_buf()];
-            let found = catch_unwind(AssertUnwindSafe(|| self.session.lint(&files, &rules, stop, None)));
+            let found = catch_unwind(AssertUnwindSafe(|| self.session.lint(&files, &rules, &HashSet::new(), stop, None)));
             let found = found.unwrap_or_else(|_| {
                 // Its trials change the text.
                 self.session.engine.set_text(path, &path.to_string_lossy(), text.clone());

@@ -266,7 +266,7 @@ with the types; for a function, such as `vec.push`, all that is said about it.",
         name: "update",
         usage: "  vow update [--check]",
         about: "Puts the newest release in the place of this `vow`, after comparing the archive with its SHA-256 sum. Nothing else asks for
-releases. It needs `curl` or `wget`, and `tar`. A `vow` that cargo built or installed stays as it is.
+releases. It needs `curl` and `tar`. A `vow` that cargo or a package manager installed stays as it is.
 Exit status: 0 this is the newest or was replaced, 1 with --check when there is a newer one, 2 usage or IO error.",
         options: &["newer"],
         example: "vow update",
@@ -296,9 +296,8 @@ usage:
   vow help COMMAND, or vow COMMAND --help
   vow --version
 FILE is the root file; the files it imports are loaded with it. Every declaration is
-checked by the kernel and re-checked by an independent second checker; it is accepted
-only when both accept it (linear ownership is checked by the kernel's ownership checker
-only).
+checked by the kernel and re-checked by an independent second checker, ownership
+included; it is accepted only when both accept it.
 {}
 exit status: 0 ok, 1 diagnostics, 2 usage or IO error. `vow run` exits with the
 program's status (main's result, low 8 bits), or 125 if the program does not check or
