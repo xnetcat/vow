@@ -75,16 +75,14 @@ links. The order within a part is not a schedule.
 - **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) have no threads, and there are none for Intel Macs.
   An `export` has no structs, arrays or calls back. For more than one linear parameter there is no form either.
 - **32 GiB of memory at most on Intel Macs** ([`internals/macos-x86.md`](internals/macos-x86.md)).
+- **Programs for WASI have neither threads nor sockets**, because preview 1 has no way to start or open them, and **components have no
+  streams, files or clocks**: they are for functions. Both would come with the interfaces of WASI 0.2 and 0.3.
+- **WebAssembly is not tested in Firefox**, and Safari only as Playwright's WebKit on a Mac.
 - **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without resumption, client certificates or
   Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
   of the processor.
-- **No sockets in WebAssembly.**
-- **A page that never ends stops its tab.** The playground ends a program with a `main` after ten seconds, but one that draws a
-  page runs where the page does.
-- **Threads in WebAssembly need a host that can stop them.** Bun and Deno do not end a worker that computes without ever
-  waiting, so such a thread runs on after `app.stop()` until the process ends. The stack of a worker is chosen by the
-  engine everywhere but in Node. Bun 1.4 can stand still for ever, inside of the engine, when a process starts and ends several such
-  programs at the same time (about once in 700); one after the other works.
+- **The stack of a thread in WebAssembly** is chosen by the engine everywhere but in Node. Bun 1.4 can stand still for ever, inside of the engine,
+  when a process starts and ends several programs with threads at the same time (about once in 700); one after the other works.
 
 ## Speed
 

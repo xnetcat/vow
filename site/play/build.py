@@ -10,6 +10,7 @@ Python's standard library only; needs Rust with the target wasm32-unknown-unknow
 
 import gzip
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 TARGET = os.path.join(ROOT, "target")
-WEB = ["vow.js", "vow-ui.js", "vow-threads.js", "vow-worker.js"]
+WEB = ["vow.js", "vow-ui.js", "vow-threads.js", "vow-worker.js", "vow-net.js"]
 OWN = ["play.js", "play.d.ts", "play-worker.js", "play-run.js", "test.html"]
 # The stack that the compiler has in the memory of the module. The one of the engine, which nothing here can
 # make larger, has to be the first that is too small, so that the error says what it was.
@@ -26,6 +27,18 @@ STACK = 16 << 20
 
 def cargo(*args, env=None):
     subprocess.run(["cargo", *args], cwd=ROOT, check=True, env={**os.environ, **(env or {})})
+
+
+def scripts():
+    """The files that are copied as they are, by name. An error if one of them loads a script that is not among them."""
+    found = {name: os.path.join(HERE, name) for name in OWN} | {name: os.path.join(ROOT, "web", name) for name in WEB}
+    for name, path in found.items():
+        with open(path, encoding="utf-8") as f:
+            lines = [line for line in f if not line.lstrip().startswith(("//", "*", "/*"))]
+        for other in re.findall(r"""["'](?:\./)?([\w-]+\.js)["']""", "".join(lines)):
+            if other not in found:
+                sys.exit(f"site/play/build.py: {name} loads {other}, which is in neither WEB nor OWN")
+    return found
 
 
 def write(path, data):
@@ -37,6 +50,7 @@ def write(path, data):
 
 def main():
     out = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(HERE, "dist")
+    copied = scripts()
     jobs = ["-j", os.environ.get("JOBS", "4")]
     cargo("build", "--release", *jobs, "-p", "vow-play", "--bin", "make-proofs")
     made = os.path.join(TARGET, "play-proofs")
@@ -59,7 +73,7 @@ def main():
     built = os.path.join(TARGET, "wasm32-unknown-unknown", "play", "vow_play.wasm")
     shutil.copyfile(built, os.path.join(out, "vow.wasm.new"))
     os.replace(os.path.join(out, "vow.wasm.new"), os.path.join(out, "vow.wasm"))
-    for name, source in [(n, os.path.join(HERE, n)) for n in OWN] + [(n, os.path.join(ROOT, "web", n)) for n in WEB]:
+    for name, source in copied.items():
         with open(source, "rb") as f:
             write(os.path.join(out, name), f.read())
     # The words of brotli are in the module, and their licence wants to be with them.

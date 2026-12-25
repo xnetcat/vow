@@ -706,6 +706,7 @@ impl Gen<'_> {
                     RtFn::Sys(op) => self.rt.sys(*op),
                     RtFn::Thread(r) => self.rt.threads.expect("the program has threads").label(*r),
                     RtFn::Host(_) => unreachable!("`validate_for` rejects imports"),
+                    RtFn::Fuel | RtFn::Turn => unreachable!("only made for Wasm"),
                 });
                 if let Some(r) = ret.filter(|r| self.alloc.loc[*r as usize] != Loc::None) {
                     self.mov(self.home(Op::V(r)), Src::R(0));

@@ -76,6 +76,12 @@ pub(crate) struct Traits {
     /// The function has a frame to set up, and a call in tail position reuses it if its
     /// arguments and results fit this many registers.
     pub(crate) frame: Option<usize>,
+    /// Size counts more than speed: no copies of loops.
+    pub(crate) small: bool,
+    /// Equal functions become one (`same.rs`).
+    pub(crate) merge: bool,
+    /// Functions of at most this many instructions are inlined at every call.
+    pub(crate) inline_small: usize,
     /// Functions of at most this many instructions are inlined at calls that are likely to run
     /// often: inside a loop or a recursive function.
     pub(crate) inline_in_loop: usize,
@@ -94,6 +100,9 @@ impl Traits {
             arm64_forms: false,
             free_jumps: true,
             frame: Some(registers),
+            small: false,
+            merge: false,
+            inline_small: INLINE_SMALL,
             inline_in_loop: 160,
             pairs: false,
             has: Has::Sse2,
@@ -103,6 +112,11 @@ impl Traits {
     /// The same choices as on x86-64, with 8 registers of each kind for arguments and results.
     pub(crate) const fn arm64(bounds_checks: bool) -> Traits {
         Traits { x86_forms: false, arm64_forms: true, has: Has::Neon, ..Traits::x86(bounds_checks, 8) }
+    }
+
+    /// For the smallest module (`Options::small`). A call is about as long as four instructions.
+    pub(crate) const fn wasm_small() -> Traits {
+        Traits { small: true, inline_small: 4, inline_in_loop: 4, ..Traits::wasm() }
     }
 
     /// The engine checks accesses, picks instructions and lays out frames. Code is downloaded
@@ -116,6 +130,9 @@ impl Traits {
             arm64_forms: false,
             free_jumps: false,
             frame: None,
+            small: false,
+            merge: true,
+            inline_small: INLINE_SMALL,
             inline_in_loop: 60,
             pairs: false,
             has: Has::Wasm,
@@ -3525,14 +3542,14 @@ pub(crate) fn begin(f: &mut Fun, funcs: &[Effects], traits: &Traits) {
         check(f, "lanewise::lower");
         simplify_as(f, funcs, false, 1);
     }
-    if !bounds_checks && unroll::run(f) {
+    if !bounds_checks && !traits.small && unroll::run(f) {
         check(f, "unroll");
         // Once is enough: more rounds changed next to nothing, and most of these functions are large.
         simplify_as(f, funcs, false, 1);
         unroll::overwritten(f);
         check(f, "overwritten");
     }
-    if rotate(f) {
+    if !traits.small && rotate(f) {
         check(f, "rotate");
         simplify_as(f, funcs, true, ROUNDS);
     }
@@ -3640,6 +3657,7 @@ pub(crate) struct Inliner {
     /// `INLINE_SMALL`, and through larger ones.
     pub(crate) budget: [usize; 2],
     /// See [`Traits`].
+    pub(crate) small: usize,
     pub(crate) in_loop: usize,
     /// Functions called from outside, whose code stays even if every call is inlined.
     pub(crate) roots: Vec<bool>,
@@ -3660,7 +3678,7 @@ impl Inliner {
                 let g = *func as usize;
                 let n = self.sizes[g];
                 let once = self.calls[g] == 1 && !self.roots[g];
-                let limit = if depth > 0 || self.recursive[caller] { self.in_loop } else { INLINE_SMALL };
+                let limit = if depth > 0 || self.recursive[caller] { self.in_loop } else { self.small };
                 let tier = usize::from(n > INLINE_SMALL);
                 let wanted = (once && n <= INLINE_ONCE) || (n <= limit && n <= left[tier]);
                 if self.recursive[g] || self.apart[g] || !wanted || size + n > MAX_CALLER {

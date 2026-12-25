@@ -1684,6 +1684,7 @@ impl Gen<'_> {
                     RtFn::PrintBytes => self.rt.io.print_bytes,
                     RtFn::Fill => self.rt.fill,
                     RtFn::Host(_) => unreachable!("validate_for rejects imports"),
+                    RtFn::Fuel | RtFn::Turn => unreachable!("only made for Wasm"),
                     RtFn::Sys(op) => self.rt.io.sys(*op),
                     RtFn::Thread(r) => self.rt.threads.expect("a program with threads").label(*r),
                 };

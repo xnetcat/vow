@@ -79,6 +79,32 @@ jobs:
           echo "VOW_BROWSER=$(command -v google-chrome)" >> "$GITHUB_ENV"
       - run: python3 ci/test.py --shard ${{ matrix.shard }}/5 --require node,git,strace,taskset,readelf,browser,peers
 
+  # Modules for WASI and components in a host that is not made of JavaScript.
+  wasmtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache: wasmtime
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: wasmtime
+        env:
+          NAME: wasmtime-v52.0.1-x86_64-linux
+          SHA256: d9ba28a44c5eef07c6ca9290264433087895a601aef48ba7ea37d92922fdca9b
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/w.tar.xz" "https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/$NAME.tar.xz"
+          echo "$SHA256  $RUNNER_TEMP/w.tar.xz" | sha256sum -c
+          tar -xJf "$RUNNER_TEMP/w.tar.xz" -C "$RUNNER_TEMP"
+          echo "VOW_WASMTIME=$RUNNER_TEMP/$NAME/wasmtime" >> "$GITHUB_ENV"
+      - run: cargo test -p vow-cli --test wasi --test component
+
   examples:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
