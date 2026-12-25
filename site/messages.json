@@ -40,8 +40,8 @@
   "message": "prog.vow:3:38: error[E2002]: type mismatch\n  |\n3 | fn nothing() -> option.Option(i64) { option.Option.none }\n  |                                      ^^^^^^^^^^^^^^^^^^\n  = expected: option.Option(i64)\n  = actual: (ghost T: Type) -> option.Option(T)\n  = hint: write `option.Option.none()`; the type follows from the one that is expected"
  },
  {
-  "program": "type Colour { red, green }\n\nfn is_red(c: Colour) -> Bool { c == Colour.red }",
-  "message": "prog.vow:3:32: error[E2002]: type mismatch\n  |\n3 | fn is_red(c: Colour) -> Bool { c == Colour.red }\n  |                                ^\n  = expected: i64\n  = actual: Colour\n  = hint: `==` is for numbers; `derive (eq)` after a type `T` writes `T.eq(a, b)`, and `match` looks at one value"
+  "program": "fn is_a(ref s: Str) -> Bool { s == 'a' }",
+  "message": "prog.vow:1:31: error[E2002]: type mismatch\n  |\n1 | fn is_a(ref s: Str) -> Bool { s == 'a' }\n  |                               ^\n  = expected: i64\n  = actual: Str\n  = hint: operators are for numbers; `Str.concat(a, b)` joins two strings, `==` compares them, and `std.push_i64(s, n)` appends a number"
  },
  {
   "program": "fn sum_to(n: i64) -> i64 { if n <= 0 { 0 } else { n + sum_to(n - 1) } }",
@@ -100,8 +100,8 @@
   "message": "prog.vow:1:36: error[E2506]: a `ref` argument must be a variable, a field, an element or a string literal\n  |\n1 | fn digits(n: i64) -> i64 { Str.len($\"{n}\") }\n  |                                    ^^^^\n  = hint: bind the value with `let` first, pass the variable as `ref`, and free it afterwards if it is owned"
  },
  {
-  "program": "proc dots(n: i64) -> Str {\n  let out = \"\";\n  loop (i: i64 = 0) -> Str { if i < n { continue(i + 1) } else { break(Str.push(out, '.')) } }\n}",
-  "message": "prog.vow:3:81: error[E2508]: `out` is declared outside the loop and consumed inside it\n  |\n3 |   loop (i: i64 = 0) -> Str { if i < n { continue(i + 1) } else { break(Str.push(out, '.')) } }\n  |                                                                                 ^^^\n  = variable: out\n  = the loop is here: 3:3\n  = hint: pass it in as a loop variable and give it back with `break`, or borrow it with `ref`"
+  "program": "proc dots(n: i64) {\n  let dot = \".\";\n  for i in 0..n { std.print(dot) }\n}",
+  "message": "prog.vow:3:29: error[E2508]: `dot` is declared outside the loop and consumed inside it\n  |\n3 |   for i in 0..n { std.print(dot) }\n  |                             ^^^\n  = variable: dot\n  = the loop is here: 3:3\n  = hint: pass it in as a loop variable and give it back with `break`, or borrow it with `ref`"
  },
  {
   "program": "import \"std/vec.vow\";\n\nfn listed(ref v: vec.Vec(i64), title: Str) -> Str {\n  vec.fold(v, \"\", fn(text, x) => std.push_i64(Str.concat(title, text), x))\n}",

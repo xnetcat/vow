@@ -1,0 +1,947 @@
+//! Refinement types, `x with { .. }`, `match ref`, `other => ..`, reads before a value is given away,
+//! and `for` (LANGUAGE.md 3.7, 5.11, 6.6 and 7.3) in whole programs: what they do on both targets, and the
+//! ways to misuse them.
+
+mod common;
+use common::*;
+use std::process::Command;
+use std::time::Duration;
+
+/// Runs `src` on this machine and as WebAssembly, with and without the optimiser. The runner of the
+/// module also fails when something is still allocated at the end.
+#[track_caller]
+fn prints(src: &str, expected: &str) {
+    let dir = TempDir::new("short");
+    let file = dir.path("p.vow");
+    std::fs::write(&file, src).expect("write");
+    for opt in [&[][..], &["--no-opt"]] {
+        let run = vow(&[&["run", s(&file), "--no-cache"], opt].concat());
+        assert_eq!(run.status, Some(0), "{}", run.stderr);
+        assert_eq!(run.stdout, expected, "{opt:?}");
+        let wasm = dir.path("p.wasm");
+        let built = vow(&[&["build", s(&file), "--no-cache", "--target", "wasm", "-o", s(&wasm)], opt].concat());
+        assert_eq!(built.status, Some(0), "{}", built.stderr);
+        let runner = root().join("crates/cli/tests/run_wasm.mjs");
+        let run = run_cmd(Command::new("node").arg(runner).arg(&wasm), Duration::from_secs(60));
+        assert_eq!(run.status, Some(0), "{opt:?}: {}", run.stderr);
+        assert_eq!(run.stdout.strip_suffix("main: 0\n").unwrap_or(&run.stdout), expected, "wasm {opt:?}");
+    }
+}
+
+/// What `vow check` says about `src`: for each error its line, its code and the rest of its text.
+fn errors(src: &str) -> Vec<(usize, String, String)> {
+    let dir = TempDir::new("short");
+    let file = dir.path("p.vow");
+    std::fs::write(&file, src).expect("write");
+    let out = vow(&["check", s(&file), "--no-cache"]);
+    assert!(matches!(out.status, Some(0 | 1)), "{src}\n{:?} {}", out.status, out.stderr);
+    assert_eq!(out.status == Some(0), !out.stderr.contains(": error["), "{src}\n{}", out.stderr);
+    let mut all: Vec<(usize, String, String)> = Vec::new();
+    for line in out.stderr.lines() {
+        if let Some((at, rest)) = line.split_once(": error[") {
+            let number = at.rsplit(':').nth(1).and_then(|n| n.parse().ok()).expect("a line number");
+            let (code, text) = rest.split_once("]: ").expect("a code");
+            all.push((number, code.to_string(), text.to_string()));
+        } else if let Some((_, _, text)) = all.last_mut() {
+            text.push('\n');
+            text.push_str(line);
+        }
+    }
+    all
+}
+
+/// Each line of `lines` after `before` is a program with it that has exactly one error, with this code and
+/// this text in it.
+#[track_caller]
+fn wrong(before: &str, lines: &[(&str, &str, &str)]) {
+    let handles: Vec<_> = lines
+        .iter()
+        .map(|&(line, ..)| {
+            let src = format!("{before}{line}\n");
+            std::thread::spawn(move || errors(&src))
+        })
+        .collect();
+    let mut bad = String::new();
+    for (h, (line, code, text)) in handles.into_iter().zip(lines) {
+        let found = h.join().expect("no panic");
+        if !matches!(found.as_slice(), [(_, c, t)] if c == code && t.contains(text)) {
+            bad.push_str(&format!("{line}\n  expected {code} with {text:?}\n  found {found:?}\n"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad}");
+}
+
+/// `match ref x` leaves `x` with its owner; `other` is the whole value, owned or not.
+#[test]
+fn lent_whole_or_named() {
+    prints(
+        r#"import "std/vec.vow";
+import "std/option.vow";
+
+
+type Tree : Own {
+  leaf,
+  node(left: Tree, n: i64, items: vec.Vec(i64), right: Tree),
+  one(items: vec.Vec(i64)),
+}
+
+fn count(ref t: Tree) -> i64 {
+  match t {
+    leaf => 0,
+    one(items) => vec.len(items),
+    node(l, _, v, r) => 1,
+  }
+}
+
+fn free(t: Tree) -> Unit {
+  match t {
+    leaf => Unit.unit,
+    one(items) => vec.drop(items),
+    node(l, _, v, r) => { free(l); vec.drop(v); free(r) }
+  }
+}
+
+fn flat(t: Tree) -> Tree {
+  match t {
+    leaf => Tree.one(vec.new(i64)),
+    other => other,
+  }
+}
+
+fn look(t: Tree) -> i64 {
+  let n = match ref t { one(items) => vec.len(items), other => count(other) + 10, };
+  free(t);
+  n
+}
+
+fn first(v: option.Option(i64)) -> i64 {
+  match v { some(3) => 30, some(x) => x, other => match other { some(_) => 0, none => 7 } }
+}
+
+fn number(n: i64) -> i64 {
+  match n { 0 => 1, 1 => 5, other => other }
+}
+
+proc main() {
+  print_line(look(flat(Tree.leaf)));
+  print_line(look(flat(Tree.node(Tree.leaf, 2, vec.new(i64), Tree.leaf))));
+  print_line(first(option.Option.some(3)) + first(option.Option.some(4)) + first(option.Option.none()));
+  print_line(number(9));
+}
+"#,
+        "0\n11\n41\n9\n",
+    );
+}
+
+/// `x with { .. }` for values that may be copied, that are owned, and that carry a proof.
+#[test]
+fn with_new_fields() {
+    prints(
+        r#"import "std/vec.vow";
+type Point { point(x: i64, y: i64) } derive (eq, show)
+type Range { range(lo: i64, hi: i64) where lo <= hi }
+type Log : Own { log(items: vec.Vec(i64), n: i64, at: Point, limit: i64, ghost ok: n <= limit) }
+type Pair(A: Type, B: Own) : Own { pair(a: A, b: B) }
+
+fn right(p: Point, n: i64) -> Point where p.x in 0..100 && n in 0..100 { p with { x = n + p.x } }
+fn swap(p: Point) -> Point { p with { x = p.y, y = p.x } }
+fn widen(r: Range) -> Range where r.hi < 100 { r with { hi = r.hi + 1 } }
+fn half(p: Pair(i64, Str)) -> Pair(i64, Str) { p with { a = 3 } }
+fn add(l: Log, x: i64) -> Log where l.n < l.limit { l with { items = vec.push(l.items, x), n = l.n + 1 } }
+fn move_(l: Log, n: i64) -> Log { l with { at = l.at with { y = n } } }
+fn of_call(n: i64) -> Point where n in 0..100 { right(Point.point(1, 2), n) with { y = n } }
+proc read(n: i64) -> i64 { print_line($"read {n}"); n }
+proc log2(l: Log) -> Log { l with { at = l.at with { y = read(2), x = read(l.at.y) } } }
+fn free(l: Log) -> Unit { match l { log(items, _, _, _) => vec.drop(items) } }
+
+proc main() {
+  let p = right(Point.point(1, 2), 5);
+  print_line($"{p} {swap(p)} {of_call(9)} ");
+  let l = Log.log(vec.new(), 0, p, 9);
+  let l = move_(add(l, 4), 77);
+  let l = log2(l);
+  print_line($"{l.n} {l.at} {widen(Range.range(1, 2)).hi}");
+  free(l);
+}
+"#,
+        "point(6, 2) point(2, 6) point(10, 9) \nread 2\nread 77\n1 point(77, 2) 3\n",
+    );
+}
+
+/// Fields and variables of the same names, in every order.
+#[test]
+fn with_and_other_names() {
+    prints(
+        r#"type Point { point(x: i64, y: i64) } derive (eq, show)
+type W { w(p: Point, n: i64) } derive (eq, show)
+fn f(x: Point, y: i64) -> Point { x with { x = y, y = x.x } }
+fn shadow(p: Point) -> Point { p with { x = { let p = Point.point(p.y, 100); p.y } } }
+fn lam(p: Point) -> i64 { let g = fn(x: i64) => (p with { x = x }).x; g(p.y) }
+fn inner(a: W) -> W { a with { p = a.p with { x = a.n, y = a.p.x } } }
+fn thm(p: Point) -> Eq(i64, (p with { x = 7 }).y, p.y) { refl(i64, p.y) }
+fn chain(p: Point) -> Point { p with { x = 1 } with { y = p.x } }
+proc main() {
+  print_line($"{f(Point.point(1, 2), 9)} {shadow(Point.point(1, 2))} {lam(Point.point(1, 2))} {inner(W.w(Point.point(1, 2), 9))} {chain(Point.point(5, 6))}");
+}
+"#,
+        "point(9, 1) point(100, 2) 2 w(point(9, 1), 9) point(1, 5)\n",
+    );
+}
+
+/// A `?` in a new field leaves before the value is taken apart.
+#[test]
+fn with_and_early_return() {
+    prints(
+        r#"import "std/vec.vow"; import "std/option.vow";
+type Log : Own { log(items: vec.Vec(i64), n: i64, limit: i64) } derive (free)
+proc get(n: i64) -> option.Option(i64) { print_line($"get {n}"); if n > 3 { option.Option.none() } else { option.Option.some(n) } }
+proc run(a: i64, b: i64) -> option.Option(i64) {
+  let l = Log.log(vec.new(), a, b);
+  let n = get(a)?;
+  let l = l with { limit = b, n = n };
+  match l { log(items, n, k) => { vec.drop(items); option.Option.some(n + 0) } }
+}
+type C { c(a: i64, b: i64) } derive (show)
+proc run2(x: C) -> option.Option(C) {
+  let y = x with { b = get(2)?, a = x.b };
+  option.Option.some(y with { b = get(y.a)? })
+}
+proc main() {
+  match run2(C.c(1, 3)) { some(x) => print_line($"{x}"), none => print_line("none") }
+  match run2(C.c(1, 5)) { some(x) => print_line($"{x}"), none => print_line("none") }
+}
+"#,
+        "get 2\nget 3\nc(3, 3)\nget 2\nget 5\nnone\n",
+    );
+}
+
+/// A value that a call takes is read first; `break` and `&&` may use up what is outside.
+#[test]
+fn reads_come_first() {
+    prints(
+        r#"import "std/vec.vow";
+type Two : Own { two(a: vec.Vec(i64), b: i64) }
+fn put(v: vec.Vec(i64), i: i64, x: i64) -> vec.Vec(i64) where i in 0..vec.len(v) { vec.set(v, i, x) }
+fn double(v: vec.Vec(i64), i: i64) -> vec.Vec(i64) where i in 0..vec.len(v) && v[i] in 0..1000 { put(v, i, v[i] + v[i]) }
+fn sum(v: vec.Vec(i64), n: i64) -> Two { Two.two(v, vec.len(v)) }
+fn pushed(v: vec.Vec(i64)) -> Two { Two.two(vec.push(v, 7), vec.len(v)) }
+fn cross(v: vec.Vec(i64), w: vec.Vec(i64), k: (a: vec.Vec(i64), b: i64, c: vec.Vec(i64)) -> i64) -> i64 { k(vec.push(v, 1), vec.len(w) , w) }
+fn free(t: Two) -> i64 { match t { two(a, b) => { let n = b; vec.drop(a); n } } }
+fn done(v: vec.Vec(i64), b: Bool) -> Bool { b && { let n = vec.len(v); vec.drop(v); n == 2 } }
+fn gone(v: vec.Vec(i64), b: Bool) -> Bool { vec.len(v) == 3 || { let n = vec.len(v); vec.drop(v); n == 2 && b } }
+proc fill(n: i64) -> vec.Vec(i64) {
+  loop (v: vec.Vec(i64) = vec.new(), i: i64 = 0) -> vec.Vec(i64) where 0 <= i {
+    if i < n { continue(vec.push(v, vec.len(v) * 0 + i), i + 1) } else { break(v) }
+  }
+}
+proc first_big(v: vec.Vec(i64), k: i64) -> Two {
+  loop (i: i64 = 0) -> Two where i in 0..=vec.len(v) {
+    if i == vec.len(v) { break(Two.two(v, 0 - 1)) }
+    else if v[i] > k { break(Two.two(vec.set(v, i, 0), i)) }
+    else { continue(i + 1) }
+  }
+}
+proc main() {
+  let v = fill(5);
+  if 3 < vec.len(v) && v[3] in 0..1000 { let v = double(v, 3); if 3 < vec.len(v) { print_line($"{v[3]} {vec.len(v)}"); }; vec.drop(v); } else { vec.drop(v); }
+  print_line($"{free(sum(fill(5), 1))} {free(pushed(fill(4)))} {free(first_big(fill(7), 4))} {free(first_big(fill(7), 40))}");
+  print_line($"{done(fill(2), true)} {done(fill(2), false)} {done(fill(1), true)} {gone(fill(3), false)} {gone(fill(2), true)} {gone(fill(2), false)}");
+}
+"#,
+        "6 5\n5 4 5 -1\ntrue false false true true false\n",
+    );
+}
+
+/// Refinement types of numbers, records and owned values.
+#[test]
+fn refinements() {
+    prints(
+        r#"import "std/option.vow";
+import "std/vec.vow";
+type Month = i64 where 1 <= self && self <= 12
+type Summer = Month where self in 6..9;
+type Below(n: i64) = i64 where 0 <= self && self < n derive (eq, show)
+type Person { person(name: i64, age: i64) } derive (show)
+type Adult = Person where self.age >= 18
+type Full : Own = vec.Vec(i64) where 0 < vec.len(self)
+
+fn next(m: Month) -> Month { if m == 12 { 1 } else { m + 1 } }
+fn days(m: Month) -> i64 { match m { 2 => 28, 4 => 30, 6 => 30, 9 => 30, 11 => 30, _ => 31 } }
+fn first(ref v: Full) -> i64 { v[0] }
+fn age(a: Adult) -> i64 { a.age }
+fn older(a: Adult) -> Adult where a.age < 200 { a with { age = a.age + 1 } }
+fn get(ref v: vec.Vec(i64), i: Below(vec.len(v))) -> i64 { v[i] }
+fn month(n: i64) -> Month where n in 1..=12 { n }
+fn quarter(m: Month) -> Below(4) { i64.div(m - 1, 3) }
+fn back(s: Summer) -> i64 { s }
+fn weird(m: Month) -> Summer { if m in 6..9 { m } else { 7 } }
+
+proc main() {
+  let d: Month = 12;
+  print_line($"{next(d)} {days(next(next(d)))} {d} {quarter(9)} {back(weird(8))}");
+  match Month.check(13) { some(m) => print_line($"{m}"), none => print_line("none") }
+  match Month.check(5) { some(m) => print_line($"{m} {next(m)}"), none => print_line("none") }
+  let v: Full = vec.push(vec.push(vec.new(i64), 3), 4);
+  print_line($"{first(v)} {age(older(Person.person(1, 20)))} {older(Person.person(1, 20))}");
+  if 1 < vec.len(v) { print_line($"{get(v, 1)}"); }
+  vec.drop(v);
+}
+"#,
+        "1 28 12 2 8\nnone\n5 6\n3 21 person(1, 21)\n4\n",
+    );
+}
+
+/// `for` over numbers and elements, with and without a value that goes on.
+#[test]
+fn rounds() {
+    prints(
+        r#"import "std/vec.vow";
+
+fn double(n: i64) -> i64 where 0 <= n, n <= 1000 { n * 2 }
+
+proc main() -> i64 {
+  for i in 0..3 {
+    print($"{i} ");
+  }
+  print_line("");
+  let s = for i in 0..=10 with sum: i64 = 0 where 0 <= sum, sum <= i * 100 {
+    if sum + i <= (i + 1) * 100 { sum + i } else { 0 }
+  };
+  print_line($"{s}");
+  for i in 1..5 {
+    if i == 2 { continue() } else { print($"{double(i)} ") }
+  }
+  let n = 7;
+  for i in n - 3..n {
+    for j in 0..i {
+      print($"{i - j}");
+    }
+    print_line("");
+  }
+  let v = vec.push(vec.push(vec.new(Str), Str.concat("ab", "c")), Str.concat("d", "ef"));
+  for x in v {
+    print_line(x);
+  }
+  let t = for x in v with n: i64 = 0 { if x == "def" { break(100) } else { n } };
+  print_line($"{t}");
+  for b in "xyz" { print($"{b} ") }
+  vec.free_all(v, Str.drop);
+  0
+}
+"#,
+        "0 1 2 \n55\n2 6 8 4321\n54321\n654321\nabc\ndef\n100\n120 121 122 ",
+    );
+}
+
+/// Elements that the vector goes on owning, and the ends of the numbers.
+#[test]
+fn rounds_over_owned() {
+    prints(
+        r#"import "std/vec.vow";
+type Row : Own { row(name: Str, n: i64) } derive (show)
+fn Row.free(r: Row) -> Unit { match r { row(name, _) => Str.drop(name) } }
+type P { p(a: i64, b: i64) }
+
+fn wrapping_add(a: i64, b: i64) -> i64 { if a in 0..1000 && b in 0..1000 { a + b } else { 0 } }
+proc rows() {
+  let v = vec.push(vec.push(vec.new(Row), Row.row(Str.concat("a", "b"), 1)), Row.row(Str.concat("c", "d"), 2));
+  for r in v { print_line($"{r} {r.name} {r.n}") }
+  let sum = for r in v with s: i64 = 0 { wrapping_add(s, r.n) };
+  for r in v { match r { row(name, n) => print_line($"{name}{n}") } }
+  let w = for i in 0..=3 with out: vec.Vec(P) = vec.new(P) { vec.push(out, P.p(i, i)) };
+  for p in w { match p { p(a, b) => { let x = p; print($"{a}{x.b} ") } } }
+  for p in w {
+    if p.a == 1 { continue() }
+    else if p.a == 3 { break() }
+    else { print($"[{p.a}]") }
+  }
+  print_line($"{sum}");
+  vec.free_all(v, Row.free);
+  vec.drop(w);
+}
+
+proc main() -> i64 {
+  rows();
+  for i in 5..2 { print_line("never") }
+  for i in 5..=5 { print_line("once") }
+  for i in 5..=4 { print_line("never") }
+  for i in 9223372036854775806..=9223372036854775807 { print_line($"{i}") }
+  for i in 0..10 { if i == 3 { break() } else { print($"{i}") } }
+  print_line("");
+  0
+}
+"#,
+        r#"row("ab", 1) ab 1
+row("cd", 2) cd 2
+ab1
+cd2
+00 11 22 33 [0][2]3
+once
+9223372036854775806
+9223372036854775807
+012
+"#,
+    );
+}
+
+/// What `auto` knows in the body, and what is computed once.
+#[test]
+fn rounds_and_bounds() {
+    prints(
+        r#"import "std/vec.vow";
+proc zero(v: vec.Vec(i64)) -> vec.Vec(i64) {
+  let n = vec.len(v);
+  for i in 0..n with w: vec.Vec(i64) = v where vec.len(w) == n { vec.set(w, i, i) }
+}
+proc total(ref v: vec.Vec(i64)) -> i64 {
+  for i in 0..vec.len(v) with s: i64 = 0 { if s in 0..1000 && v[i] in 0..1000 { s + v[i] } else { s } }
+}
+proc sum(ref v: vec.Vec(i64)) -> i64 {
+  for x in v with s: i64 = 0 { if s in 0..1000 && x in 0..1000 { s + x } else { s } }
+}
+proc find(ref v: vec.Vec(i64), y: i64) -> Bool { for x in v with found: Bool = false { if x == y { break(true) } else { found } } }
+proc noisy(n: i64) -> i64 { print($"<{n}>"); n }
+proc lines(ref v: vec.Vec(vec.Vec(i64))) { for row in v { for x in row { print($"{x} ") } print_line("") } }
+proc keep(v: vec.Vec(i64)) -> vec.Vec(i64) { for x in v { print($"{x};") } print_line(""); v }
+proc main() {
+  let v = zero(vec.push(vec.push(vec.push(vec.new(i64), 3), 4), 5));
+  print_line($"{total(v)} {sum(v)} {find(v, 2)} {find(v, 3)}");
+  for i in noisy(1)..noisy(4) { print($"{i}") }
+  print_line("");
+  let v = keep(v);
+  let vv = vec.push(vec.push(vec.new(vec.Vec(i64)), v), vec.push(vec.new(i64), 9));
+  lines(vv);
+  vec.free_all(vv, fn(x: vec.Vec(i64)) => vec.drop(x));
+  for i in 0..2 { for j in 0..2 { for i in 0..2 { print($"{i}{j} ") } } }
+  let i = 5; for j in i..i + 2 with k: i64 = i { print($"{j}{k}"); j };
+  print_line("");
+}
+"#,
+        "3 3 true false\n<1><4>123\n0;1;2;\n0 1 2 \n9 \n00 10 01 11 00 10 01 11 5565\n",
+    );
+}
+
+const MISUSED: &str = r#"import "std/option.vow";
+import "std/vec.vow";
+type Month = i64 where 1 <= self && self <= 12
+type Below(n: i64) = i64 where 0 <= self && self < n
+type Full : Own = vec.Vec(i64) where 0 < vec.len(self)
+type P { p(x: i64, y: i64) }
+type R { r(lo: i64, hi: i64) where lo <= hi }
+type L : Own { l(a: Str, b: Str, n: i64) }
+type T : Own { leaf, node(s: Str), two(a: Str, b: Str) }
+type E { e1, e2 }
+fn two(a: Str, b: Str) -> Unit { Str.drop(a); Str.drop(b) }
+fn use(a: Str, n: i64) -> Unit { Str.drop(a) }
+"#;
+
+/// What each form refuses, and why: a value used twice or never, names that would capture others, facts that are not
+/// known, types that do not fit.
+#[test]
+fn misused() {
+    wrong(
+        MISUSED,
+        &[
+            ("fn f(a: L) -> L { a with { a = \"x\" } }", "E2503", "`a` is never consumed"),
+            ("fn f(a: L) -> L { a with { a = Str.concat(a.a, a.a) } }", "E2507", "`a` is borrowed and consumed in the same call"),
+            ("fn f(a: L) -> L { a with { m = 1 } }", "E2053", "`L` has no field `m`"),
+            ("fn f(a: E) -> E { a with { x = 1 } }", "E1103", "`with` needs a type with one constructor, and `E` has 2"),
+            ("fn f(a: i64) -> i64 { a with { x = 1 } }", "E1103", "`with` changes fields: expected a value of a data type"),
+            ("fn f(a: R) -> R { a with { hi = a.hi - 1 } }", "E2035", "goal: a.lo <= a.hi - 1"),
+            ("fn f(a: R) -> R { a with { lo = 9 } }", "E2035", "goal: 9 <= a.hi"),
+            ("fn f(a: P) -> P { a with { } }", "E0100", "expected the name of a field, found `}`"),
+            ("fn f(a: P) -> P { a with { x = true } }", "E2002", "type mismatch"),
+            ("fn f(a: T) -> i64 { match ref a { leaf => 0, _ => 1 } }", "E2503", "`a` is never consumed"),
+            ("fn f() -> i64 { match ref T.leaf { leaf => 0, _ => 1 } }", "E1101", "`match ref` looks at a value that something else owns: expected a variable or a part of on"),
+            ("fn f(a: T) -> T { match a { leaf => T.leaf, _ => T.leaf } }", "E2081", "the arm `_` would lose the field `s` of `node`, which must be used exactly once"),
+            ("fn f(a: T) -> Unit { match a { leaf => Unit.unit, other => use(other, 1) } }", "E2002", "type mismatch"),
+            ("fn f(a: Str) -> Unit { two(a, a) }", "E2502", "`a` is consumed twice"),
+            ("fn f(a: Str, b: Str, g: (a: Str, b: Str, n: i64, m: i64) -> Unit) -> Unit { g(a, Str.push(b, Str.len(a)), Str.len(b), 1) }", "E2035", "goal: Str.len(a) < 256"),
+            ("fn f(a: Str, b: Str, g: (a: Str, b: Str) -> Unit) -> Unit { g(Str.push(a, Str.len(b)), Str.push(b, Str.len(a))) }", "E2035", "goal: Str.len(b) < 256"),
+            ("fn f(a: Str, ref b: Str, g: (ref a: Str, b: Str) -> Unit) -> Unit { g(a, a) }", "E2507", "`a` is borrowed and consumed in the same call"),
+            ("proc f(a: Str) -> Str { loop (i: i64 = 0) -> Str { if i < 3 { Str.drop(a); continue(i + 1) } else { break(a) } } }", "E2508", "`a` is declared outside the loop and consumed inside it"),
+            ("proc f(a: Str) -> Str { loop (i: i64 = 0) -> Str { if i < 3 { break(\"\") } else { break(a) } } }", "E2503", "`a` is not consumed before `break`"),
+            ("fn f(a: Bool, s: Str) -> Bool { a && { true } }", "E2503", "`s` is never consumed"),
+            ("fn f(v: vec.Vec(i64), i: i64) -> Bool { 0 <= i && i < vec.len(v) && { let x = v[i]; vec.drop(v); x == 1 } }", "E2035", "goal: i < vec.len(i64, v)"),
+            ("proc f(s: Str) { for i in 0..3 { Str.drop(s) } }", "E2508", "`s` is declared outside the loop and consumed inside it"),
+            ("proc f(s: Str) { for i in 0..3 { print(s) } }", "E2503", "`s` is never consumed"),
+            ("proc f(v: vec.Vec(Str)) { for s in v { Str.drop(s) } vec.free_all(v, Str.drop) }", "E2050", "the result of `vec.at` still belongs to the value it is part of"),
+            ("proc f(v: vec.Vec(Str)) { for s in v { print(s) } }", "E2503", "`v` is never consumed"),
+            ("proc f() { for s in vec.push(vec.new(Str), \"a\") { print(s) } }", "E0125", "`for x in v` looks at the elements of `v`: expected a variable or a part of one, found a n"),
+            ("proc f(ref v: vec.Vec(Str)) { let k = for s in v with last: Str = \"\" { s }; Str.drop(k) }", "E2050", "the result of `vec.at` still belongs to the value it is part of"),
+            ("proc f(ref a: vec.Vec(i64)) -> i64 { for i in 0..vec.len(a) with s: i64 = 0 { a[i + 1] } }", "E2035", "goal: i + 1 < vec.len(i64, a)"),
+            ("proc f(ref a: vec.Vec(i64)) -> i64 { for i in 0..=vec.len(a) with s: i64 = 0 { a[i] } }", "E2035", "goal: i < vec.len(i64, a)"),
+            ("proc f() { for i in 0..3 { continue(1) } }", "E0124", "`continue` in a `for` goes on with the next number: expected no value, found 1"),
+            ("proc f() -> i64 { for i in 0..3 with s: i64 = 0 { continue(1, 2) } }", "E0124", "`continue` in a `for` goes on with the next number: expected the next value of the variabl"),
+            ("proc f() -> i64 { for i in 0..3 with i: i64 = 0 { i } }", "E1005", "two variables of one `for`: expected different names, found `i` twice"),
+            ("proc f() -> i64 { for i in 0..3 with s: i64 = 0 { continue() } }", "E2002", "type mismatch"),
+            ("proc f() -> i64 { for i in 0..3 with s: i64 = 0 { true } }", "E2002", "type mismatch"),
+            ("proc f() { for i in 0..3 { let x = continue(); 1 } }", "E2032", "`continue` and `break` may appear only in tail position of a loop body"),
+            ("proc f() -> i64 { for i in 0..3 with s: i64 = 5 where s <= i { s } }", "E2035", "the arithmetic solver could not prove `s <= i`, which has to hold when the loop starts"),
+            ("proc f(n: i64) { for i in 0..3 { if true { break(1) } else { 2 } } }", "E2002", "type mismatch"),
+            ("proc f(n: P) { for i in n { print(1) } }", "E2072", "`for x in a` needs a value that has elements by number"),
+            ("fn f(n: i64) -> Bool { n in 5..5 }", "E0121", "no number is in this range: expected a first number below the last, found `5..5`"),
+            ("fn f(n: i64) -> Bool { n in \"\" }", "E0121", "no byte is in this string: expected at least one, found none"),
+            ("fn f(n: i64) -> Bool { n in \"é\" }", "E0121", "the string after `in` is a set of bytes: expected ASCII characters, found the byte 195"),
+            ("fn f(n: Str) -> Bool { n in 0..3 }", "E2002", "type mismatch"),
+            ("fn f(a: E, b: E) -> Bool { a == b }", "E1100", "`==` and `!=` do not compare values of this type"),
+            ("type C { c(x: i64) }  fn f(a: C, b: C) -> Bool { a == b }", "E1100", "`fn C.eq(a: .., b: ..) -> Bool`"),
+            ("type O: Own { o(x: Str) }  fn f(ref a: O, ref b: O) -> Bool { a == b }", "E1100", "`fn O.eq(ref a: .., ref b: ..) -> Bool`"),
+            ("fn f(a: f64, b: f64) -> Bool { a == b }", "E1100", "`==` and `!=` do not compare values of this type"),
+            ("fn f(a: Str, b: i64) -> Bool { a == b }", "E2002", "type mismatch"),
+            ("type M = i64", "E0123", "a type that is another type with a condition: expected `where` after `type M = ..`, found "),
+            ("type M = i64 where 0 < x", "E1001", "unknown name: expected a local variable or a global declared earlier, found `x`"),
+            ("type M = Str where 0 < Str.len(self)", "E2028", "field `self` has a linear type but `M` is in Type(0); only a data type of sort Own may own"),
+            ("type M(n: i64) = i64 where self < n && 0 <= m", "E1001", "unknown name: expected a local variable or a global declared earlier, found `m`"),
+            ("type M = i64 where self", "E2002", "type mismatch"),
+            ("fn f() -> Month { 13 }", "E1104", "13 is no `Month`"),
+            ("fn f(n: i64) -> Month { n }", "E1104", "goal: 1 <= n && n <= 12"),
+            ("fn f(m: Month) -> Month { m + 1 }", "E1104", "goal: 1 <= m + 1 && m + 1 <= 12"),
+            ("fn f(v: vec.Vec(i64)) -> Full { v }", "E1104", "goal: 0 < vec.len(i64, v)"),
+            ("fn f(v: Full) -> i64 { 1 }", "E2503", "`v` is never consumed"),
+            ("fn f(v: Full) -> vec.Vec(i64) { two(v, v) }", "E2002", "type mismatch"),
+            ("fn f(n: i64, x: Below(n)) -> Below(n - 1) { x }", "E1104", "goal: 0 <= x && x < n - 1"),
+            ("fn f(v: vec.Vec(Month)) -> vec.Vec(i64) { v }", "E2002", "type mismatch"),
+            ("fn f(g: (m: Month) -> i64, n: i64) -> i64 { g(n) }", "E1104", "goal: 1 <= n && n <= 12"),
+            ("fn f(m: Month) -> Eq(Bool, m <= 11, true) { auto }", "E2035", "goal: m <= 11"),
+            ("fn f(ghost h: Month) -> Eq(Bool, 1 < 0, true) { auto }", "E2035", "the arithmetic solver could not prove the goal of `auto`"),
+            ("type No = i64 where 1 < 0 && 0 < self  fn f() -> No { 3 }", "E1104", "3 is no `No`"),
+            // The function has no `check`: a value that is refused could not be freed.
+            ("type No : Own = L where self.n == 1  fn f(a: L) -> No { a }", "E1104", "when a value of the type in `No` can be freed (`derive (free)`), `No.check(x)` gives"),
+            // Only one side of an `if` runs, so what stands behind the first condition consumes too early.
+            ("fn deep(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { deep(n - 1) + 1 } }  fn f(v: Str, n: i64) -> Bool { if n < 1000 { Str.drop(v); deep(n) == 0 } else { false } }", "E2504", "`v`"),
+            ("type N { n(x: i64) }  fn N.eq(a: N, b: N) -> i64 { a.x - b.x }  fn f(a: N, b: N) -> Bool { a == b }", "E1100", "`==` and `!=` do not compare values of this type"),
+            // The values that make it false are written as in a program.
+            ("fn next(m: Month) -> Month { if m == 12 { 1 } else { m + 1 } }  fn f(m: Month) -> Eq(i64, next(m), m + 1) { auto }", "E2035", "= the goal is false, and the facts hold, when m = 12"),
+            ("fn next(m: Month) -> Month { if m == 12 { 1 } else { m + 1 } }  fn f(m: Month) -> Eq(Month, next(next(m)), m) { auto }", "E2034", "= the goal is false when m = 11"),
+            // One error, which names nothing that the program does not.
+            ("fn f(a: P) -> P { a with { x = 1, x = 2 } }", "E0122", "found `x` twice"),
+        ],
+    );
+}
+
+/// The nearest programs that are right.
+#[test]
+fn used_well() {
+    for line in [
+        "fn f(a: L) -> L { a with { n = 1 } }",
+        "fn f(a: L) -> L { a with { a = a.b, b = a.a } }",
+        "fn f(a: T) -> T { match a { leaf => T.leaf, nod => nod } }",
+        "fn f(a: Str) -> Unit { use(a, Str.len(a)) }",
+        "proc f(a: Str) -> Str { loop (i: i64 = 0) -> Str { if i < 3 { continue(i + 1) } else { break(a) } } }",
+        "fn f(a: Bool, s: Str) -> Bool { a && { Str.drop(s); true } }",
+        "proc f(ref a: vec.Vec(i64)) -> i64 { for i in 0..vec.len(a) with s: i64 = 0 { a[i] } }",
+    ] {
+        let found = errors(&format!("{MISUSED}{line}\n"));
+        assert!(found.is_empty(), "{line}\n{found:?}");
+    }
+}
+
+/// A name that the form binds, or that its body binds, hides nothing that is written outside of the form.
+#[test]
+fn a_form_means_what_it_says() {
+    prints(
+        r#"import "std/vec.vow";
+type P { p(a: i64, b: i64) }
+
+proc count(n: i64) -> i64 where 0 <= n { for n in 0..n with s: i64 = 0 { s + 1 } }
+proc closed(n: i64) -> i64 where 0 <= n { for i in 0..=n with s: i64 = 0 { let n = -1; s + 1 + i64.and(n, 0) } }
+proc from(s: i64) -> i64 where 0 <= s && s < 100 { for i in s..100 with s: i64 = 0 { s + 1 } }
+proc to(s: i64) -> i64 where 0 <= s { for i in 0..s with s: i64 = 0 { s + 1 } }
+proc both(n: i64) -> i64 where 0 <= n && n < 100 { for i in n..n + 3 with n: i64 = n { n + i } }
+proc nested(n: i64) -> i64 where 0 <= n { for i in 0..=n with s: i64 = 0 { for i in 0..=i with s: i64 = s { s + i } } }
+proc same(n: i64) -> i64 where 0 <= n { for i in 0..=n with s: i64 = 0 { for n in 0..=n with s: i64 = s { s + n } } }
+proc unused(n: i64) -> i64 where 0 <= n { for _ in 0..n with s: i64 = 0 { s + 1 } }
+proc element(ref v: vec.Vec(i64)) -> i64 { for v in v with s: i64 = 0 { s + v } }
+proc hidden(ref v: vec.Vec(i64)) -> i64 { for x in v with s: i64 = 0 { let v = 1; s + x * v } }
+proc carried(ref v: vec.Vec(i64)) -> i64 {
+  let r = for x in v with v: vec.Vec(i64) = vec.push(vec.new(i64), 7) where vec.len(v) == 1 {
+    let w = vec.push(vec.new(i64), v[0] * 10 + x);
+    vec.drop(v);
+    w
+  };
+  let n = if 0 < vec.len(r) { r[0] } else { -1 };
+  vec.drop(r);
+  n
+}
+
+fn inner(x: P, y: P) -> P { x with { b = (y with { a = x.a }).a } }
+fn other_field(x: P, y: P) -> P { x with { a = 1, b = (y with { b = x.a }).b } }
+fn swapped(x: P) -> P { x with { a = x.b, b = x.a } }
+fn twice(x: P, y: P) -> P { x with { a = (x with { a = x.b, b = 5 }).a, b = (y with { a = y.b, b = x.b + y.a }).b } }
+fn under(x: P, y: P) -> P { x with { a = { let x = y; x.a }, b = match y { p(a, b) => x.a + a } } }
+fn shown(x: P) -> i64 { x.a * 100 + x.b }
+
+type T { a(n: i64), b(n: i64), c }
+fn last(n: i64, m: i64) -> i64 { match n { 5 => 1, m => match m { 6 => 2, k => k } } }
+fn values(x: T, y: T) -> i64 {
+  match x { a(0) => 0, y => match y { b(0) => 1, z => match z { a(n) => n, b(n) => n + 10, c => 20 } } }
+}
+fn within(x: T, y: T) -> i64 { match x { a(0) => 0, y => { let x = T.c; match y { a(n) => n, b(n) => n + 10, c => 20 } } } }
+fn tested(x: i64) -> Bool { x + 1 in 0..(if x + 2 in 0..5 { 3 } else { 100 }) }
+
+proc main() -> i64 {
+  print_line($"{count(3)} {closed(3)} {from(90)} {to(5)} {both(5)} {nested(3)} {same(2)} {unused(4)}");
+  let v = vec.push(vec.push(vec.new(i64), 1), 2);
+  print_line($"{element(v)} {hidden(v)} {carried(v)}");
+  vec.drop(v);
+  let x = P.p(1, 2);
+  let y = P.p(3, 4);
+  print_line($"{shown(inner(x, y))} {shown(other_field(x, y))} {shown(swapped(x))} {shown(twice(x, y))} {shown(under(x, y))}");
+  print_line($"{last(7, 70)} {values(T.b(1), T.c)} {within(T.b(1), T.c)} {tested(1)} {tested(3)}");
+  0
+}
+"#,
+        "3 4 10 5 23 10 9 4\n3 3 712\n101 101 201 205 304\n7 11 11 true true\n",
+    );
+}
+
+/// The value before `with` is computed first and once, with and without a `?` in the fields, and freed when one fails.
+#[test]
+fn with_is_computed_as_written() {
+    prints(
+        r#"import "std/option.vow";
+type P { p(a: i64, b: i64) }
+type Q : Own { q(s: Str, n: i64) } derive (free)
+
+proc make() -> P { print_line("make"); P.p(1, 2) }
+proc owned(n: i64) -> Q { print_line($"make {n}"); Q.q(Str.from_i64(n), n) }
+proc get(n: i64) -> option.Option(i64) { print_line($"get {n}"); if n == 0 { option.Option.none(i64) } else { option.Option.some(i64, n) } }
+proc num(n: i64) -> i64 { print_line($"num {n}"); n }
+
+proc go(n: i64) -> option.Option(P) { let q = make() with { a = get(n)?, b = num(7) }; option.Option.some(P, q) }
+proc plain() -> P { make() with { b = num(1), a = num(2) } }
+proc two(n: i64) -> option.Owned(Q) { option.Owned.some(owned(3) with { n = get(4)? } with { n = get(n)? }) }
+proc hold(a: Q, n: i64) -> option.Owned(Q) { let r = a with { n = get(n)? + a.n }; option.Owned.some(r) }
+proc end(o: option.Owned(Q)) -> i64 { match o { none => 0, some(q) => { let n = q.n; Q.free(q); n } } }
+
+proc main() -> i64 {
+  let _ = go(0);
+  let _ = go(1);
+  let _ = plain();
+  print_line(end(two(0)));
+  print_line(end(two(6)));
+  print_line(end(hold(owned(8), 0)));
+  print_line(end(hold(owned(8), 1)));
+  0
+}
+"#,
+        "make\nget 0\nmake\nget 1\nnum 7\nmake\nnum 1\nnum 2\nmake 3\nget 4\nget 0\n0\nmake 3\nget 4\nget 6\n6\nmake 8\nget 0\n0\nmake 8\nget 1\n9\n",
+    );
+}
+
+/// The result of a proc goes into a refinement and out of it wherever it may stand.
+#[test]
+fn refinements_of_what_a_proc_gives() {
+    prints(
+        r#"type Any = i64 where true
+type Pos = i64 where 0 < self
+type Text : Own = Str where true
+
+proc get() -> i64 { print_line("got"); 1 }
+proc any() -> Any { get() }
+proc a() -> i64 { let x: Any = get(); let y: i64 = any(); x + y }
+proc b(c: Bool) -> Any { if c { get() } else { any() } }
+proc c() -> i64 { match any() { 1 => 5, n => n } }
+proc d() -> Any { let p: Any = loop (i: i64 = 0) -> i64 { if i < 3 { let _ = get(); continue(i + 1) } else { break(i) } }; p }
+proc e() -> Pos { let g = get(); if 0 < g { g } else { 1 } }
+proc take(a: Any, b: i64) -> i64 { a * 10 + b }
+proc f() -> i64 { take(get(), any()) }
+proc copy() -> Str { Str.clone("text") }
+proc text() -> Text { copy() }
+proc back() -> Str { text() }
+
+proc main() -> i64 {
+  print_line($"{a()} {b(true)} {b(false)} {c()} {d()} {e()} {f()}");
+  let s = back();
+  print_line(s);
+  Str.drop(s);
+  0
+}
+"#,
+        &("got\n".repeat(11) + "2 1 1 5 3 1 11\ntext\n"),
+    );
+}
+
+/// `==` and a text look at the value in a refinement, whatever functions the refinement has.
+#[test]
+fn a_refinement_is_its_value() {
+    prints(
+        r#"import "std/option.vow";
+type Early = i64 where self in 0..360
+fn before(a: Early, b: Early) -> Bool { a == b }
+fn Early.eq(a: Early, b: Early) -> Bool { i64.rem(a, 180) == i64.rem(b, 180) }
+fn Early.show(a: Early) -> Str { Str.clone("early") }
+fn after(a: Early, b: Early) -> Bool { a == b }
+type M = i64 where self in 1..=12 derive (eq, show)
+type S : Own = Str where 0 < Str.len(self) derive (eq, free)
+type SS : Own = S where self == "ab"
+type One = i64 where Eq(i64, self, 1)
+fn m(m: M, n: i64) -> Bool { m == n && n == m }
+fn s(ref s: S) -> Bool { s == "ab" }
+fn is_one(n: i64) -> Bool { match One.check(n) { some(_) => true, none => false } }
+
+proc main() -> i64 {
+  let x: S = "ab";
+  print_line($"{before(10, 190)} {after(10, 190)} {Early.eq(10, 190)} {m(3, 3)} {s(x)} {is_one(1)} {is_one(2)}");
+  Str.drop(x);
+  let e: Early = 7;
+  print_line($"{e}");
+  let b: S = "ab";
+  match SS.check(b) { some(t) => { print_line(t); Str.drop(t) }, none => print_line("none") };
+  0
+}
+"#,
+        "false false true true true true false\n7\nab\n",
+    );
+}
+
+/// Reading JSON tests a condition with a parameter of the type, also for a type inside another one.
+#[test]
+fn json_with_a_parameter() {
+    prints(
+        r##"import "std/option.vow";
+import "std/json.vow";
+import "std/vec.vow";
+type Less(n: i64) = i64 where self < n derive (json)
+type One = i64 where Eq(i64, self, 1) derive (json)
+type Row(k: i64) : Own { row(a: Less(k), more: vec.Vec(Less(k)), o: One) } derive (free, json)
+
+proc read(n: i64, ref s: Str) {
+  match json.parse(s) {
+    error(_) => print_line("no JSON"),
+    ok(v) => {
+      match Row.from_json(n, v) {
+        ok(row) => { print_line(row.a); Row.free(n, row) },
+        error(why) => { print_line(why); Str.drop(why) },
+      };
+      json.free(v)
+    },
+  }
+}
+
+proc main() -> i64 {
+  read(5, r#"{"a": 3, "more": [1, 4], "o": 1}"#);
+  read(5, r#"{"a": 3, "more": [1, 5], "o": 1}"#);
+  read(5, r#"{"a": 3, "more": [], "o": 2}"#);
+  0
+}
+"##,
+        "3\n.more[1]: this does not hold: self < n\n.o: this does not hold: (self) == (1)\n",
+    );
+}
+
+/// An argument that consumes a variable is computed after those that read it, whatever it gives. A `break` can consume
+/// a variable whose type mentions another one that it consumes.
+#[test]
+fn what_is_consumed_last() {
+    prints(
+        r#"import "std/vec.vow";
+type I : Own { wrap(n: i64, s: Str), empty } derive (free)
+type B : Own { b(item: I, k: i64) } derive (free)
+fn second(a: Unit, n: i64) -> i64 { n }
+fn length(v: vec.Vec(i64)) -> i64 { second(vec.drop(v), vec.len(v)) }
+proc carry(v: vec.Vec(i64), k: i64) -> i64 {
+  let a = Array.new(vec.len(v), 7);
+  loop (i: i64 = 0) -> i64 {
+    if i < k { continue(i + 1) } else { let r = Array.len(a); Array.drop(a); vec.drop(v); break(r) }
+  }
+}
+fn see(ref i: I) -> i64 { match i { wrap(n, s) => n + Str.len(s), empty => 0 } }
+fn part(ref b: B) -> i64 { match ref (b).item { wrap(0, _) => 0, other => see(other) } }
+fn path(ref b: B) -> i64 { match b.item { wrap(0, _) => 0, other => see(other) } }
+fn field(ref b: B) -> i64 { match b.k { 0 => 0, k => k + 1 } }
+
+proc main() -> i64 {
+  let v = vec.push(vec.new(i64), 3);
+  let w = vec.push(vec.new(i64), 3);
+  let b = B.b(I.wrap(5, Str.clone("abc")), 6);
+  print_line($"{length(v)} {carry(w, 3)} {part(b)} {path(b)} {field(b)}");
+  B.free(b);
+  0
+}
+"#,
+        "1 1 8 8 7\n",
+    );
+}
+
+/// Forms inside of each other cost what they are, and one that would need too much is refused at once.
+#[test]
+fn many_forms_in_each_other() {
+    let changes: String = (0..60).map(|i| format!(" with {{ x = {i} }}")).collect();
+    let matches = (0..40).fold("t".to_string(), |t, i| format!("match g({t}) {{ a => T.b({i}), other => other }}"));
+    let deep = |n: usize| {
+        (0..n).fold("n".to_string(), |b, i| format!("match w {{ wrap(zero()) => 0, other{i} => {{ let q{i} = other{i}; {b} }} }}"))
+    };
+    let src = format!(
+        "type P {{ p(x: i64, y: i64) }}
+type T {{ a, b(n: i64) }}
+type N {{ zero, one(n: i64) }}
+type W {{ wrap(n: N) }}
+fn f(a: P) -> P {{ a{changes} }}
+fn g(t: T) -> T {{ t }}
+fn h(t: T) -> T {{ {matches} }}
+fn k(w: W, n: i64) -> i64 {{ {} }}
+proc main() -> i64 {{
+  let p = f(P.p(0, 5));
+  let n = match h(T.a) {{ a => -1, b(n) => n }};
+  print_line($\"{{p.x}} {{p.y}} {{n}} {{k(W.wrap(N.one(1)), 5)}}\");
+  0
+}}
+",
+        deep(6)
+    );
+    prints(&src, "59 5 0 5\n");
+    let src = format!("type N {{ zero, one(n: i64) }}\ntype W {{ wrap(n: N) }}\nfn k(w: W, n: i64) -> i64 {{ {} }}\n", deep(30));
+    let found = errors(&src);
+    assert!(matches!(found.as_slice(), [(3, code, _)] if code == "E0115"), "{found:?}");
+}
+
+/// The quotes and braces in a value of a `$\"\"\"` text do not end it.
+#[test]
+fn quotes_in_a_value() {
+    prints(
+        "proc main() -> i64 {
+  let n = 3;
+  print_line($\"\"\"
+    {r#\"a\"\"\"b\"#} {if n == 3 { \"}\\\"{\" } else { \"x\" }} {{ {$\"<{n}>\"} {'\"'}
+    \"\"\");
+  0
+}
+",
+        "a\"\"\"b }\"{ { <3> 34\n",
+    );
+}
+
+/// Two forms with the same text in one statement had one variable, the later one: `2 2` instead of `1 2`.
+#[test]
+fn equal_forms_in_one_statement() {
+    prints(
+        r#"type Result: Own { ok(value: i64), error(e: Str) }
+type P { p(x: i64, y: i64) } derive (eq)
+type Two { two(a: i64, b: i64) }
+type Own2: Own { own(s: Str, n: i64) }
+fn mk(n: i64) -> P { P.p(n, n) }
+fn own(n: i64) -> Own2 { Own2.own(Str.clone("s"), n) }
+fn Own2.n(o: Own2) -> i64 { match o { own(s, n) => { Str.drop(s); n } } }
+fn sub(a: P, b: P) -> i64 { a.x * 10 + b.x }
+fn pure(n: i64) -> i64 where n in 0..9 { sub(mk(n) with { y = 5 }, mk(1) with { y = 6 }) }
+proc r(n: i64) -> Result { Result.ok(n) }
+proc fails(p: P) -> Result {
+  Result.ok(sub(p with { x = r(5)? }, p with { x = r(9)? }))
+}
+proc main() {
+  print_line($"{(mk(1) with { y = 5 }).x} {(mk(2) with { y = 6 }).x}");
+  print_line($"{(mk(1) with { y = 5 }) == (mk(2) with { y = 5 })} {(mk(3) with { y = 5 }) == (mk(3) with { y = 5 })}");
+  let t = Two.two((mk(3) with { y = 5 }).x, (mk(4) with { y = 6 }).x);
+  print_line($"{t.a} {t.b} {pure(7)}");
+  print_line($"{Own2.n(own(0) with { n = 1 })} {Own2.n(own(0) with { n = 2 })}");
+  match fails(mk(1)) { ok(n) => print_line($"{n}"), error(e) => { print_line(e); Str.drop(e) } }
+}
+"#,
+        "1 2\nfalse true\n3 4 71\n1 2\n59\n",
+    );
+    // The parameter `x` of the operation and the field `x` of the pattern had one name, too.
+    prints(
+        r#"service Calc { f(a: i64, x: i64) -> i64 }
+type Q { q(l: i64, r: i64) }
+proc use_it() -> i64 needs Calc { Calc.f(100, 200) }
+proc main() {
+  let p = Q.q(7, 0);
+  let r = provide Calc { f(a, x) => match p { q(x, 1) => x, q(_, _) => x } } { use_it() };
+  let s = provide Calc { f(x, a) => { provide Calc { f(x, a) => x + a } { use_it() } + x } } { use_it() };
+  print_line($"{r} {s}");
+}
+"#,
+        "200 400\n",
+    );
+}
+
+/// Every form in every place where a value can stand, several of equal length in one statement. What each is worth is
+/// computed here.
+#[test]
+fn random_equal_forms_in_one_statement() {
+    const FORMS: usize = 9;
+    /// A form of the kind `k` with the digits `a` and `b`, and its value.
+    fn form(k: usize, a: i64, b: i64) -> (String, i64) {
+        match k {
+            0 => (format!("(mk({a}) with {{ y = {b} }}).x"), a),
+            1 => (format!("(mk({a}) with {{ x = {b} }}).y"), a),
+            2 => (format!("(if mk({a}).x in {b}..9 {{ 1 }} else {{ 2 }})"), if (b..9).contains(&a) { 1 } else { 2 }),
+            3 => (format!("(match mk({a}) {{ p(1, y) => y + {b}, q => q.x }})"), if a == 1 { a + b } else { a }),
+            4 => (format!("(for i in 0..mk({a}).x with s: i64 = {b} {{ inc(s) }})"), a + b),
+            5 => (format!("(for i in 1..=mk({a}).x with s: i64 = {b} {{ inc(s) }})"), a + b),
+            6 => (format!("T.n(own({a}) with {{ n = {b} }})"), b),
+            7 => (format!("(mk({a}) with {{ x = (mk({b}) with {{ y = 1 }}).x }}).x"), b),
+            _ => (format!("(mk(tell({a})) with {{ y = tell({b}) }}).y"), b),
+        }
+    }
+    let mut state = 0x5EED_u64;
+    let mut below = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let (mut body, mut expected) = (String::new(), String::new());
+    for _ in 0..300 {
+        // Mostly the same kind, so that the texts have the same length.
+        let kind = below(FORMS);
+        let n = 2 + below(3);
+        let forms: Vec<(String, i64)> =
+            (0..n).map(|_| form(if below(4) == 0 { below(FORMS) } else { kind }, below(8) as i64 + 1, below(8) as i64 + 1)).collect();
+        let texts: Vec<&str> = forms.iter().map(|f| f.0.as_str()).collect();
+        let values: Vec<i64> = forms.iter().map(|f| f.1).collect();
+        let all = |by: &str| texts.iter().map(|t| format!("{{{t}}}")).collect::<Vec<_>>().join(by);
+        let (line, value) = match below(5) {
+            0 => (all(" "), values.iter().map(i64::to_string).collect::<Vec<_>>().join(" ")),
+            1 => (format!("{{three({}, {}, 0)}}", texts[0], texts[1]), (values[0] * 100 + values[1] * 10).to_string()),
+            2 => (format!("{{shown(P.p({}, {}))}}", texts[0], texts[1]), (values[0] * 100 + values[1]).to_string()),
+            3 => (format!("{{{} == {}}}", texts[0], texts[1]), (values[0] == values[1]).to_string()),
+            _ => (format!("{{inc({}) + inc({})}}", texts[0], texts[1]), (values[0] + values[1] + 2).to_string()),
+        };
+        body.push_str(&format!("  print_line($\"{line}\");\n"));
+        expected.push_str(&format!("{value}\n"));
+    }
+    let src = format!(
+        r#"type P {{ p(x: i64, y: i64) }}
+type T: Own {{ t(s: Str, n: i64) }}
+fn mk(n: i64) -> P {{ P.p(n, n) }}
+fn own(n: i64) -> T {{ T.t(Str.clone("s"), n) }}
+fn T.n(t: T) -> i64 {{ match t {{ t(s, n) => {{ Str.drop(s); n }} }} }}
+fn inc(n: i64) -> i64 {{ if n in 0..99 {{ n + 1 }} else {{ 99 }} }}
+proc tell(n: i64) -> i64 {{ n }}
+fn digits(a: i64, b: i64, c: i64) -> i64 {{
+  if a in 0..100 && b in 0..100 && c in 0..100 {{ a * 100 + b * 10 + c }} else {{ 0 }}
+}}
+proc three(a: i64, b: i64, c: i64) -> i64 {{ digits(a, b, c) }}
+fn shown(p: P) -> i64 {{ digits(p.x, 0, p.y) }}
+proc main() {{
+{body}}}
+"#
+    );
+    prints(&src, &expected);
+}
+
+/// The names of the kernel's own variables are no constructors, and the ends of a `for` are computed before it starts.
+#[test]
+fn words_of_the_compiler_are_free() {
+    prints(
+        r#"type K { a(n: i64), b(n: i64), rest }
+type M { matched(n: i64), part, tested, new_, value }
+type B: Own { b(s: Str, n: i64) }
+fn see(k: K) -> i64 { match k { a(n) => n, b(n) => n, rest => 99 } }
+fn f(k: K) -> i64 { match k { a(1) => 1, k => see(k) } }
+fn g(m: M) -> i64 { match m { matched(1) => 1, matched(n) => n, part => 3, other => match other { tested => 4, _ => 5 } } }
+proc main() {
+  print_line($"{f(K.a(1))} {f(K.b(2))} {f(K.rest)} {g(M.matched(7))} {g(M.part)} {g(M.tested)} {g(M.value)}");
+  let b = B.b(Str.clone("x"), 3);
+  let c = for i in 0..b.n with b: B = b { b with { n = i } };
+  print_line($"{c.n}");
+  let d = for i in c.n..=4 with c: B = c { c with { n = i } };
+  match d { b(s, n) => { print_line($"{s} {n}"); Str.drop(s) } }
+}
+"#,
+        "1 2 99 7 3 4 5\n2\nx 4\n",
+    );
+}

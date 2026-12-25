@@ -297,3 +297,132 @@ fn a_failed_group_is_not_stored() {
         assert!(!env.env().is_checked(n), "{n}");
     }
 }
+
+/// A form that the parser hands on under a name that nothing declares is no dependency without a hash: every
+/// declaration with one has a key, is taken from the cache the second time, and is checked again when what the form
+/// stands for changes.
+#[test]
+fn short_forms_are_kept() {
+    let program = |fields: &str, more: &str| {
+        format!(
+            "type P {{ p({fields}) }}
+type M = i64 where 0 < self
+type T : Own {{ leaf, one(a: Str) }}
+fn P.eq(a: P, b: P) -> Bool {{ a.x == b.x{more} }}
+fn make() -> P {{ P.p(1, 2) }}
+fn with_() -> P {{ let p = make(); p with {{ y = 3 }} }}
+fn twice() -> P {{ let p = make(); p with {{ y = 3 }} with {{ x = p.y }} }}
+fn called() -> P {{ make() with {{ y = 3, x = i64.div(4, 2) }} }}
+proc each(ref v: Array(i64, 3)) -> i64 {{ for x in v with s: i64 = 0 {{ s + x }} }}
+proc bytes(ref v: Str) -> i64 {{ for x in v with s: i64 = 0 {{ s + x }} }}
+proc range(n: i64) -> i64 {{ for i in 0..n with s: i64 = 0 {{ s + i }} }}
+fn same() -> Bool {{ let p = make(); p == p && 3 in 1..5 }}
+fn text(ref a: Str) -> Bool {{ a == \"b\" }}
+fn rest(n: i64) -> i64 {{ match n {{ 0 => 1, other => other }} }}
+fn look(t: T) -> T {{ let n = match ref t {{ leaf => 1, _ => 2 }}; match t {{ leaf => T.leaf, other => other }} }}
+fn refined(m: M) -> M {{ if m == 3 {{ 1 }} else {{ m }} }}
+fn first(a: Str, k: (a: Str, n: i64) -> i64) -> i64 {{ k(a, Str.len(a)) }}
+"
+        )
+    };
+    let dir = TempDir::new("forms");
+    let run = |src: &str| {
+        let mut env = cached(dir.path());
+        for d in parse_with_std(&[src]) {
+            assert!(env.key_for(&d).is_some(), "`{}` has no key", d.name());
+            env.check_decl(&d).unwrap_or_else(|e| panic!("`{}`: {e:?}", d.name()));
+        }
+        env.checked()
+    };
+    let (first, now) = (program("x: i64, y: i64", ""), program("y: i64, x: i64", ""));
+    assert!(run(&first) > 16);
+    assert_eq!(run(&first), 0);
+    // `P`, its `eq`, and what makes, changes or compares a `P`.
+    assert_eq!(run(&now), 7);
+    assert_eq!(run(&now), 0);
+    // Another `eq` changes itself and what compares with it, and moves what stands below it.
+    assert_eq!(run(&program("y: i64, x: i64", " && a.y == b.y")), 2);
+}
+
+/// `x.f` finds a field by its name, so two fields that change their names are another type: what was proved about
+/// `x.f` is checked again, and is false now.
+#[test]
+fn the_names_of_fields_have_a_meaning() {
+    let program = |fields: &str| {
+        format!(
+            "type P {{ p({fields}) }}
+fn make() -> P {{ P.p(1, 2) }}
+fn first() -> i64 {{ make().x }}
+fn proof() -> Eq(i64, make().x, 1) {{ refl(i64, 1) }}
+"
+        )
+    };
+    let dir = TempDir::new("fields");
+    let run = |fields: &str| {
+        let mut env = cached(dir.path());
+        let results: Vec<bool> = parse_with_std(&[&program(fields)]).iter().map(|d| env.check_decl(d).is_ok()).collect();
+        (env.checked(), results.iter().filter(|ok| !**ok).count())
+    };
+    assert_eq!(run("x: i64, y: i64").1, 0);
+    assert_eq!(run("x: i64, y: i64"), (0, 0));
+    assert_eq!(run("y: i64, x: i64"), (4, 1));
+    // Still refused the second time, and the first program is still right.
+    assert_eq!(run("y: i64, x: i64"), (1, 1));
+    assert_eq!(run("x: i64, y: i64"), (0, 0));
+}
+
+/// `==` and a text look at the value in a refinement. So a function `eq` or `show` of its own that comes later changes
+/// nothing, and what is kept stays right.
+#[test]
+fn a_later_eq_of_a_refinement() {
+    let program = |eq: &str| {
+        format!(
+            "type Angle = i64 where 0 <= self
+{eq}fn same(a: Angle, b: Angle) -> Bool {{ a == b }}
+fn proof() -> Eq(Bool, same(10, 190), false) {{ refl(Bool, false) }}
+proc text(a: Angle) -> Str {{ $\"{{a}}\" }}
+"
+        )
+    };
+    let dir = TempDir::new("later");
+    let run = |eq: &str| {
+        let mut env = cached(dir.path());
+        for d in parse_with_std(&[&program(eq)]) {
+            env.check_decl(&d).unwrap_or_else(|e| panic!("`{}`: {e:?}", d.name()));
+        }
+        env.checked()
+    };
+    assert!(run("") > 3);
+    assert_eq!(run(""), 0);
+    let more = "fn Angle.eq(a: Angle, b: Angle) -> Bool { true }\nfn Angle.show(a: Angle) -> Str { \"angle\" }\n";
+    // The two functions, and nothing that compares.
+    assert_eq!(run(more), 2);
+}
+
+/// What `auto` finds with the `eq` of a type and the proof in a refinement is kept, and is checked again when the `eq` is another one.
+#[test]
+fn lemmas_about_short_forms_are_kept() {
+    let program = |eq: &str| {
+        format!(
+            "type C {{ red, blue(n: i64) }} {eq}
+type Month = i64 where 1 <= self && self <= 12
+fn after(m: Month) -> Month {{ if m == 12 {{ 1 }} else {{ m + 1 }} }}
+fn after_is(m: Month) -> Eq(i64, after(m), m + 1) where m < 12 {{ auto }}
+fn same(a: C, b: C) -> Eq(C, a, b) where a == b {{ auto }}
+"
+        )
+    };
+    let dir = TempDir::new("lemmas");
+    let run = |eq: &str| {
+        let mut env = cached(dir.path());
+        let refused = parse_with_std(&[&program(eq)]).iter().filter(|d| env.check_decl(d).is_err()).count();
+        (env.checked(), refused)
+    };
+    assert_eq!(run("derive (eq)").1, 0);
+    assert_eq!(run("derive (eq)"), (0, 0));
+    let all_equal = "fn C.eq(a: C, b: C) -> Bool { true }";
+    assert_eq!(run(all_equal), (2, 1));
+    // The lemma that says too much is refused each time.
+    assert_eq!(run(all_equal), (1, 1));
+    assert_eq!(run("derive (eq)"), (0, 0));
+}

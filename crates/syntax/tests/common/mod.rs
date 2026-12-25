@@ -135,6 +135,7 @@ pub fn term(t: &Term, names: &mut Vec<String>) -> String {
                 Form::Show { floats: true } => "ShowAll",
                 Form::Take { floats: false } => "Take",
                 Form::Take { floats: true } => "TakeAll",
+                Form::Equal => "Equal",
             };
             format!("({form} {} {})", term(a, names), term(b, names))
         }

@@ -6,23 +6,14 @@ fn cell(w: i64, r: i64, c: i64) -> i64 { r * w + c }
 proc dot(
   h: i64, k: i64, w: i64, ref a: Array(i64, h * k), ref b: Array(i64, k * w), r: i64, c: i64
 ) -> i64
-  where 0 <= h && h <= 1000 && 0 <= k && k <= 1000 && 0 <= w && w <= 1000, 0 <= r && r < h,
-    0 <= c && c < w {
-  loop (i: i64 = 0, sum: i64 = 0) -> i64 where 0 <= i {
-    if i < k {
-      let x = a[r * k + i];
-      let y = b[i * w + c];
-      continue(i + 1, sum + x * y)
-    } else {
-      break(sum)
-    }
-  }
+  where 0 <= h && h <= 1000 && 0 <= k && k <= 1000 && w in 0..=1000, r in 0..h, c in 0..w {
+  for i in 0..k with sum: i64 = 0 { sum + a[r * k + i] * b[i * w + c] }
 }
 
 proc product(
   h: i64, k: i64, w: i64, ref a: Array(i64, h * k), ref b: Array(i64, k * w)
 ) -> Array(i64, h * w)
-  where 0 <= h && h <= 1000 && 0 <= k && k <= 1000 && 0 <= w && w <= 1000 {
+  where 0 <= h && h <= 1000 && 0 <= k && k <= 1000 && w in 0..=1000 {
   loop (r: i64 = 0, out: Array(i64, h * w) = Array.new(h * w, 0)) -> Array(i64, h * w)
     where lo: 0 <= r {
     if r < h {
@@ -41,7 +32,7 @@ proc product(
 }
 
 proc print_matrix(h: i64, w: i64, ref a: Array(i64, h * w))
-  where 0 <= h && h <= 1000 && 0 <= w && w <= 1000 {
+  where 0 <= h && h <= 1000 && w in 0..=1000 {
   loop (r: i64 = 0, c: i64 = 0) -> Unit where 0 <= r && 0 <= c {
     if r < h {
       if c < w {

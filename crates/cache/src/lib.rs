@@ -6,7 +6,8 @@
 //! Every declaration that checked completely gets a *semantic hash*: the kernel's
 //! [`vow_kernel::decl_hash`] of its elaborated form, chained through the semantic hashes
 //! of its dependencies (a builtin's is fixed, derived from its name and
-//! [`vow_kernel::KERNEL_VERSION`]). It ignores spans and binder names.
+//! [`vow_kernel::KERNEL_VERSION`]). It ignores spans and binder names; the names of a constructor's fields
+//! count, because `x.f` finds a field by its name.
 //!
 //! The *cache key* of a declaration about to be checked is SHA-256 over the cache format
 //! version, `KERNEL_VERSION`, the verification mode (the kernel alone, or the kernel and

@@ -14,10 +14,11 @@ fn body(ty: &str, e: &str) -> String {
 
 /// `text` with the numbers of the temporaries `t0`, `t1`, .. removed, and the marks of
 /// equations without a name: a negation, whose branches are constants, has none. (Where one
-/// is, the variables of the branches count it.)
+/// is, the variables of the branches count it.) `==` between names is `i64.eq` when the kernel has
+/// seen that they are numbers. `%operand` says that a match was written as `&&` or `||`.
 fn unnumbered(text: &str) -> String {
     let mut out = String::new();
-    for c in text.replace(" with _ |", " |").chars() {
+    for c in text.replace(" with _ |", " |").replace(" with %operand |", " |").replace("(Equal ", "(i64.eq ").chars() {
         if !(c.is_ascii_digit() && (out.ends_with(" t") || out.ends_with("(t"))) {
             out.push(c);
         }

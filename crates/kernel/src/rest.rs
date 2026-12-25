@@ -6,18 +6,23 @@
 //! A field that such an arm would lose must not be linear. (When the match only borrows its
 //! value, nothing is lost.)
 //!
+//! `other => ..` as the last arm gives the value a name there. For a value that may be copied or is
+//! borrowed that is another name of what is matched on. An owned one is taken apart by the match,
+//! so each arm made here puts it together again from its fields.
+//!
 //! In the same way an arm gets the fields that it leaves out at the end, which must be ghost
 //! proofs of propositions.
 
 use std::borrow::Cow;
+use std::rc::Rc;
 
 use vow_core::builtins::{BOOL, I64};
-use vow_core::{Arm, DataDecl, Diag, Mult, Name, Param, Term};
+use vow_core::{Arm, DataDecl, Diag, Mult, Name, Param, Run, Span, Term, TermRef};
 
 use crate::auto::is_global;
-use crate::check::{Checker, Ctx, R};
+use crate::check::{Checker, Ctx, Mode, R};
 use crate::codes::*;
-use crate::term_util::{map_free, tree_size};
+use crate::term_util::{map_free, map_vars, mk, tree_size, walk};
 use crate::value::{vvar, Val, V};
 
 /// The constructor names of arms that stand for the rest: as a program writes it, and as the
@@ -36,7 +41,116 @@ pub(crate) fn is_fact(f: &Param) -> bool {
     f.mult == Mult::Ghost && matches!(&*f.ty, Term::Eq { ty, .. } if is_global(ty, BOOL) || is_global(ty, I64))
 }
 
+/// The arms of a match whose last one may give the value a name.
+pub(crate) enum Named<'a> {
+    Arms(Cow<'a, [Arm]>),
+    /// What to check in the place of the match.
+    Instead(TermRef),
+}
+
+/// The match `t` on `scrut` as `let name = scrut; match name { .. }`.
+pub(crate) fn named_first(t: &Term, scrut: &TermRef, name: &Name, span: Span) -> TermRef {
+    let mut body = map_free(&mk(t.clone()), 0, &|v| v.saturating_add(1));
+    if let Term::Match { scrut, .. } = Rc::make_mut(&mut body) {
+        *scrut = mk(Term::Var { idx: 0, span: scrut.span() });
+    }
+    mk(Term::Let { mult: Mult::Many, name: name.clone(), ty: None, val: scrut.clone(), body, run: Run::Here, span })
+}
+
 impl Checker<'_> {
+    /// Whether `match ref scrut` lends an owned variable. Of a value that may be copied there is
+    /// nothing to lend, and a value that nothing owns would be lost.
+    pub(crate) fn lends_whole(&mut self, ctx: &Ctx, scrut: &Term, (se, sty): (&Term, &V), mode: Mode) -> R<bool> {
+        if mode == Mode::Ghost || !self.is_linear(ctx, sty) {
+            return Ok(false);
+        }
+        if let Term::Var { .. } = se {
+            return Ok(true);
+        }
+        let message = "`match ref` looks at a value that something else owns: expected a variable or a part of one, found a new value";
+        let d = Diag::new(E_LENDS_NOTHING, scrut.span(), message);
+        self.diags.push(d.note("hint: `match` without `ref` takes it apart, and `let` gives it an owner"));
+        Err(())
+    }
+
+    /// The arms of the match `t`, whose value is `se` of the type `sty`, with the name that the last
+    /// one gives it replaced by the value, unless the match takes the value apart.
+    pub(crate) fn named_rest<'a>(&mut self, ctx: &Ctx, t: &'a Term, (se, sty): (&Term, &V), borrow: bool, mode: Mode) -> R<Named<'a>> {
+        let Term::Match { scrut, eq_name, arms, span, .. } = t else { return Err(()) };
+        let Some((last, before)) = arms.split_last() else { return Ok(Named::Arms(Cow::Borrowed(arms))) };
+        let (REST | REST_IF_ANY, [name]) = (&*last.ctor, last.binders.as_slice()) else { return Ok(Named::Arms(Cow::Borrowed(arms))) };
+        if let Some((data, decl, _)) = self.data_type(sty) {
+            if decl.ctors.iter().any(|c| c.name == *name) {
+                let message = format!("`{name}` is a constructor of `{data}`, but this arm uses it as the name of the value");
+                return self.err(E_REST_IS_CTOR, last.span, message);
+            }
+        }
+        let proof = u32::from(eq_name.is_some());
+        let used = {
+            let mut n = 0u64;
+            walk(&last.body, proof, &mut |t, k| n += u64::from(matches!(t, Term::Var { idx, .. } if *idx == k)));
+            n
+        };
+        let owned = !borrow && self.is_linear(ctx, sty);
+        if mode == Mode::Runtime && used > 0 && !owned && !borrow && !matches!(se, Term::Var { .. }) {
+            return Ok(Named::Instead(named_first(t, scrut, name, *span)));
+        }
+        let mut arms = before.to_vec();
+        if owned && used > 0 && mode == Mode::Runtime {
+            arms.push(last.clone());
+        } else {
+            let body = self.in_place_of_name(&last.body, proof, scrut, last.span)?;
+            arms.push(Arm { binders: Vec::new(), body, ..last.clone() });
+        }
+        Ok(Named::Arms(Cow::Owned(arms)))
+    }
+
+    /// `body` with `scrut` for the variable that the arm of a match on it binds, under `proof` more.
+    fn in_place_of_name(&mut self, body: &TermRef, proof: u32, scrut: &TermRef, span: Span) -> R<TermRef> {
+        let mut used = 0u64;
+        walk(body, proof, &mut |t, k| used += u64::from(matches!(t, Term::Var { idx, .. } if *idx == k)));
+        self.copied = self.copied.saturating_add(tree_size(scrut, MAX_COPIED).saturating_mul(used));
+        self.not_too_large(span)?;
+        Ok(map_vars(body, proof, &|r, k, span| match r.checked_sub(1) {
+            None => {
+                let mut place = map_free(scrut, 0, &|v| v.saturating_add(k));
+                // What is wrong with the place is reported where the name is used.
+                if let Term::ByType { span: at, .. } = Rc::make_mut(&mut place) {
+                    *at = span;
+                }
+                place
+            }
+            Some(n) => mk(Term::Var { idx: n.saturating_add(k), span }),
+        }))
+    }
+
+    /// The body of `for x in v`, where the match `t` gives an element of the type `ty` the name `x`: a
+    /// variable if it may be copied, else another name of the place in `v`, which goes on owning it.
+    pub(crate) fn named_element(&mut self, ctx: &Ctx, t: &Term, ty: &V, mode: Mode) -> R<TermRef> {
+        let Term::Match { scrut, arms, span, .. } = t else { return Err(()) };
+        let [Arm { binders, body, .. }] = arms.as_slice() else { return Err(()) };
+        let [name] = binders.as_slice() else { return Err(()) };
+        if mode == Mode::Ghost || self.is_linear(ctx, ty) {
+            return self.in_place_of_name(body, 0, scrut, *span);
+        }
+        let (name, body) = (name.clone(), body.clone());
+        Ok(mk(Term::Let { mult: Mult::Many, name, ty: None, val: scrut.clone(), body, run: Run::Here, span: *span }))
+    }
+
+    /// Reports that the arms for the rest of the constructors have become too large.
+    fn not_too_large(&mut self, span: Span) -> R<()> {
+        if self.copied <= MAX_COPIED {
+            return Ok(());
+        }
+        let d = Diag::new(
+            E_REST_TOO_LARGE,
+            span,
+            "the arms `_` of this declaration stand for too much text: each is checked once for every constructor it covers",
+        );
+        self.diags.push(d.note("move the body of the arm into a function"));
+        Err(())
+    }
+
     /// `arms` of a match on a `data` applied to `args`, with the arms `_` replaced, and with
     /// all fields where an arm leaves out the last ones, which only prove something. `proof`
     /// is whether an arm also binds the equation of the match.
@@ -72,27 +186,41 @@ impl Checker<'_> {
         }
         let size = tree_size(&rest.body, MAX_COPIED);
         self.copied = self.copied.saturating_add(size.saturating_mul(missing.len().saturating_sub(1) as u64));
-        if self.copied > MAX_COPIED {
-            let d = Diag::new(
-                E_REST_TOO_LARGE,
-                rest.span,
-                "the arms `_` of this declaration stand for too much text: each is checked once for every constructor it covers",
-            );
-            self.diags.push(d.note("move the body of the arm into a function"));
-            return Err(());
-        }
+        self.not_too_large(rest.span)?;
         let mut lost = Vec::new();
         let mut out: Vec<Arm> = arms.iter().filter(|a| !is_rest(a)).cloned().collect();
         for i in missing {
             let c = &data.ctors[i];
-            if !borrowed {
+            let named = rest.binders.first();
+            if !borrowed && named.is_none() {
                 lost.extend(self.linear_field(ctx, data, i, args).map(|f| (c.name.clone(), f)));
             }
             let n = u32::try_from(c.fields.len()).unwrap_or(u32::MAX);
-            let body = map_free(&rest.body, u32::from(proof), &|v| v.saturating_add(n));
+            let body = match named {
+                None => map_free(&rest.body, u32::from(proof), &|v| v.saturating_add(n)),
+                Some(other) => {
+                    // The value was bound before the equation, and is now bound after the fields and it.
+                    let body = map_free(&rest.body, 0, &|v| match (proof, v) {
+                        (true, 0) => 1,
+                        (true, 1) | (false, 0) => 0,
+                        _ => v.saturating_add(n),
+                    });
+                    let args: Vec<TermRef> = args.iter().map(|a| self.quote(ctx, a, rest.span)).collect::<R<_>>()?;
+                    let args = args.iter().map(|a| map_free(a, 0, &|v| v.saturating_add(n).saturating_add(u32::from(proof))));
+                    let fields = (0..n).rev().map(|i| mk(Term::Var { idx: i + u32::from(proof), span: rest.span }));
+                    let of = mk(Term::Global { name: format!("{name}.{}", c.name).into(), span: rest.span });
+                    let val = args.chain(fields).fold(of, |fun, arg| mk(Term::App { fun, arg, span: rest.span }));
+                    let (name, span) = (other.clone(), rest.span);
+                    mk(Term::Let { mult: Mult::Many, name, ty: None, val, body, run: Run::Here, span })
+                }
+            };
             out.push(Arm {
                 ctor: c.name.clone(),
-                binders: vec![Name::from("_"); c.fields.len()],
+                binders: if named.is_some() {
+                    c.fields.iter().map(|f| f.name.clone()).collect()
+                } else {
+                    vec![Name::from("_"); c.fields.len()]
+                },
                 mults: Vec::new(),
                 body,
                 span: rest.span,
@@ -105,7 +233,7 @@ impl Checker<'_> {
                 format!("the arm `_` would lose the field `{field}` of `{ctor}`, which must be used exactly once"),
             );
             let names: Vec<String> = lost.iter().map(|(c, _)| format!("`{c}`")).collect();
-            d = d.note(format!("write an arm for {}", names.join(", ")));
+            d = d.note(format!("write an arm for {}, or `other => ..`, where `other` is the whole value", names.join(", ")));
             self.diags.push(d);
             return Err(());
         }
