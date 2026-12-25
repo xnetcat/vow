@@ -142,9 +142,9 @@ makes everything a branch wrote visible to the caller.
 **What checks it.** Rule 4 is part of the rule for `let` in the kernel (`let_beside` in
 `crates/kernel/src/check.rs`) and in the second checker (`let_after` in `crates/recheck/src/check.rs`); each
 takes the variables out of its context. Rules 2 and 5 are checked by the ownership checker (`crates/linear`),
-which sees the elaborated term. The second checker checks rule 2 again, on its own (`E2538`). It does not check rule 5, as it does not check the other rules of ownership (LANGUAGE.md 7.2): that `E2532` is
-right rests on the ownership checker alone, and `crates/linear/tests/random.rs` compares it with a
-reference that enumerates paths. The parser gives `par let` its meaning, so rule 3 is a
+which sees the elaborated term. The second checker checks both again, on its own: rule 2 (`E2538`) in `crates/recheck/src/par.rs`, and rule 5
+with the other rules of ownership (`E4105`; LANGUAGE.md 7.2) in `crates/recheck/src/own.rs`. `crates/linear/tests/random.rs` compares
+the ownership checker with a reference that enumerates paths, and `crates/cli/tests/mutants.rs` compares the two checkers. The parser gives `par let` its meaning, so rule 3 is a
 matter of lowering: it binds every argument to a variable before the branches.
 
 ## 2. `spawn`
