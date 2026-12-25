@@ -186,7 +186,10 @@ impl<'b> W<'b> {
         self.u8(u8::from(f.constant));
         self.u8(u8::from(f.member.is_some()));
         if let Some(m) = &f.member {
-            self.str(&m.of);
+            self.u8(u8::from(m.of.is_some()));
+            if let Some(of) = &m.of {
+                self.str(of);
+            }
             self.str(&m.member);
         }
         self.span(f.span);
@@ -624,7 +627,12 @@ impl<'a> Reader<'a> {
         let body = self.term()?;
         let export = self.flag()?;
         let constant = self.flag()?;
-        let member = if self.flag()? { Some(MemberOf { of: self.name()?, member: self.name()? }) } else { None };
+        let member = if self.flag()? {
+            let of = if self.flag()? { Some(self.name()?) } else { None };
+            Some(MemberOf { of, member: self.name()? })
+        } else {
+            None
+        };
         let span = self.span()?;
         Ok(FnDecl { kind, name, params, ret, body, export, constant, member, decreases, span })
     }

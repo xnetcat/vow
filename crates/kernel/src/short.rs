@@ -25,6 +25,7 @@ use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::globals::Kind;
 use crate::instances::{about, asked_of, instance, mark};
+use crate::needed::mentions;
 use crate::pretty::render;
 use crate::procs::proc_result;
 use crate::term_util::{global, has_hole, has_var, mk, spine, walk};
@@ -247,8 +248,16 @@ impl Checker<'_> {
                 }
             }
         }
-        self.members_of(ctx, &mut call)?;
         let of_member = matches!(head, Term::Global { name, .. } if m > 0 && mark(args[m - 1].0) == Some(name));
+        // `Checker::of_member` replaces the call by one of the last member, unless it is a proof where something runs.
+        let replaced = of_member && !(mode == Mode::Runtime && self.asks_for_proof(ty, m - 1));
+        if let (true, Term::Global { name, .. }) = (replaced, head) {
+            // The function around it may lack the others.
+            for k in (1..m - 1).filter(|k| !mentions(self.ev.g, name, m, *k)) {
+                (call.found[k], call.members[k]) = (Some(vbad()), Some(mk(Term::LeftOut { span: args[k].0.span() })));
+            }
+        }
+        self.members_of(ctx, &mut call)?;
         let mut out = Vec::new();
         let mut given = given.into_iter();
         for i in m..args.len() {
@@ -272,7 +281,6 @@ impl Checker<'_> {
             if let Some(member) = call.members.get(k).cloned().flatten() {
                 // A call of the member itself is replaced by one of what it is.
                 let e = if of_member { member } else { self.check_member(ctx, &member, &dom.ty, am)? };
-                self.find(span, Slot::Argument(k), |_| render(&e, &ctx.names));
                 first.push(e);
                 continue;
             }
@@ -296,7 +304,9 @@ impl Checker<'_> {
             }
             match self.check_arg(ctx, &written, &dom.ty, am, Pos::Other) {
                 Ok(e) => {
-                    self.find(span, Slot::Argument(k), |_| render(&written, &ctx.names));
+                    // The text of a call has no arguments for members.
+                    let written_before = args[..k].iter().filter(|(a, _)| mark(a).is_none()).count();
+                    self.find(span, Slot::Argument(written_before), |_| render(&written, &ctx.names));
                     first.push(e);
                 }
                 Err(()) => {

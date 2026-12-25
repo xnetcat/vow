@@ -489,7 +489,11 @@ impl Renaming {
             || head(old) != head(new)
             || old.names().zip(new.names()).any(|(a, b)| !self.global(a, b))
             || old.fns().zip(new.fns()).any(|(a, b)| match (&a.member, &b.member) {
-                (Some(a), Some(b)) => !self.global(&a.of, &b.of) || !self.global(&a.member, &b.member),
+                (Some(a), Some(b)) => {
+                    a.of.is_some() != b.of.is_some()
+                        || a.of.iter().zip(&b.of).any(|(a, b)| !self.global(a, b))
+                        || !self.global(&a.member, &b.member)
+                }
                 (a, b) => a.is_some() != b.is_some(),
             })
         {

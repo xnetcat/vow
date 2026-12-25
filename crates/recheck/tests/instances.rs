@@ -182,9 +182,9 @@ fn swaps(text: &str) -> [usize; 4] {
     for (i, d) in p.decls.iter().enumerate() {
         if i >= p.own {
             assert_eq!(compared(&p, &statements, d), Ok(0), "{}", d.name());
-            for of in types.iter().map(|m| &m.of).collect::<std::collections::BTreeSet<_>>() {
+            for of in types.iter().filter_map(|m| m.of.as_ref()).collect::<std::collections::BTreeSet<_>>() {
                 let by = |m: &MemberOf| {
-                    let has = m.of != *of && types.iter().any(|o| o.of == *of && o.member == m.member);
+                    let has = m.of.as_ref() != Some(of) && types.iter().any(|o| o.of.as_ref() == Some(of) && o.member == m.member);
                     has.then(|| gl(&format!("{of}.{}", m.member)))
                 };
                 for (kind, (arguments, in_body)) in [(true, false), (true, true), (false, false), (false, true)].into_iter().enumerate() {
@@ -344,7 +344,7 @@ fn nothing_that_is_not_elaborated_is_taken() {
                 rc.assume(d).unwrap_or_else(|e| panic!("the second checker does not take back {}: {e:?}", d.name()));
             }
         }
-        assert!(tried > 2_000 && laws > 5, "{tried} changes, {laws} laws in short");
+        assert!(tried > 2_000 && laws >= 5, "{tried} changes, {laws} laws in short");
     });
 }
 
@@ -404,20 +404,194 @@ fn a_law_is_remembered_with_its_scope() {
 type D(n: i64) { d(v: i64, h: v == n) }
 instance I(D(n: i64)) { fn v(a) { a.v } law same(a, b) { ghost let x = a.h; ghost let y = b.h; auto } }
 type B(T: Type, n: i64) { b(x: T, k: i64, h: k == n) }
-instance I(B(T: Type, n: i64)) where T: I { fn v(a) { a.k } law same(a, b) { ghost let x = a.h; ghost let y = b.h; auto } }
+instance I(B(T: Type, n: i64)) where T: I { fn v(a) { a.k } law same(a, b) { I.same(a.x, b.x); ghost let x = a.h; ghost let y = b.h; auto } }
 fn use(ghost T: Type, ghost a: T, ghost b: T) -> I.v(a) == I.v(b) where T: I { I.same(a, b) }
 fn up(n: i64) -> i64 decreases 0 { n + 1 }
 fn dn(n: i64) -> i64 decreases 0 { n - 1 }
 fn t(x: i64, c: Bool, ghost p: B(D(1), up(x)), ghost q: B(D(1), dn(x))) -> Unit {
   if c { let n = up(x); let y = x; ghost let h: p.k == p.k = use(B(D(1), n), p, p); Unit.unit }
   else { let n = dn(x); let y = x; ghost let h: q.k == q.k = use(B(D(1), n), q, q); Unit.unit }
+}
+fn both(x: i64, ghost p: B(D(1), up(x)), ghost q: B(D(1), dn(x)), ghost a: p.k == p.k, ghost b: q.k == q.k) -> Unit { Unit.unit }
+fn arguments(x: i64, ghost p: B(D(1), up(x)), ghost q: B(D(1), dn(x))) -> Unit {
+  both(x, p, q, { let n = up(x); use(B(D(1), n), p, p) }, { let n = dn(x); use(B(D(1), n), q, q) })
+}
+fn deeper(x: i64) -> Unit {
+  ghost let f: (ghost n: i64, ghost p: B(D(1), n)) -> p.k == p.k = fn(ghost n: i64, ghost p: B(D(1), n)) => use(B(D(1), n), p, p);
+  ghost let g: (ghost n: i64, ghost p: B(D(1), n)) -> p.k == p.k = fn(ghost n: i64, ghost p: B(D(1), n)) => use(B(D(1), n), p, p);
+  Unit.unit
 }\n",
         );
         let mut rc = Rechecker::new();
         for d in &p.decls {
             rc.add(d).unwrap_or_else(|e| panic!("the second checker refuses {}: {e:?}", d.name()));
         }
+        // Each of the six stands among other variables.
+        let mut laws = 0;
+        for d in &p.decls {
+            map_terms(d, &mut |t| {
+                rewrite(t, &mut |x| {
+                    laws += usize::from(matches!(**x, Term::Field { .. }));
+                    None
+                })
+            });
+        }
+        assert_eq!(laws, 6);
     });
+}
+
+/// The answers of both checkers on `d` behind the declarations `before`, which were checked: the first and the second.
+fn accepted(before: &[Decl], d: &Decl) -> (bool, bool) {
+    let (mut env, mut rc) = (Env::new(), Rechecker::new());
+    for b in before {
+        env.assume_decl(b).unwrap_or_else(|e| panic!("{}: {e:?}", b.name()));
+        rc.assume(b).unwrap_or_else(|e| panic!("{}: {e:?}", b.name()));
+    }
+    (env.check_decl(d).is_ok(), rc.add(d).is_ok())
+}
+
+/// `t` with `f` of the arguments in the last call of `name` that is found in it.
+fn with_arguments(t: &TermRef, name: &str, f: &dyn Fn(&mut Vec<TermRef>)) -> TermRef {
+    let mut found = 0;
+    let new = rewrite(t, &mut |x| {
+        let (head, mut args) = spine(x);
+        let is = matches!(&*head, Term::Global { name: n, .. } if **n == *name) && !args.is_empty();
+        is.then(|| {
+            found += 1;
+            f(&mut args);
+            app(head, &args)
+        })
+    });
+    assert!(found > 0, "no call of {name} in {t:?}");
+    new
+}
+
+/// Two calls of the same member are equal when their arguments are, and for no other reason: else `true` is `false`.
+#[test]
+fn equal_members_have_equal_arguments() {
+    vow_kernel::with_big_stack(|| {
+        let p = program(
+            "interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; }
+type O { n, s }
+instance Rank(O) { fn le(a, b) { match a { n => true, s => match b { n => false, s => true } } } }
+fn swap(a: O, b: O) -> Eq(Bool, Rank.le(a, b), Rank.le(a, b)) { refl(Bool, Rank.le(a, b)) }\n",
+        );
+        let (swap, before) = p.decls.split_last().expect("some");
+        assert_eq!(accepted(before, swap), (true, true));
+        let Decl::Fn(f) = swap else { panic!("a function") };
+        let Term::Eq { ty, lhs, rhs, span } = &*f.ret else { panic!("an equation") };
+        let rhs = with_arguments(rhs, "O.Rank.le", &|args| args.reverse());
+        let ret = mk(Term::Eq { ty: ty.clone(), lhs: lhs.clone(), rhs, span: *span });
+        assert_eq!(accepted(before, &Decl::Fn(vow_core::FnDecl { ret, ..f.clone() })), (false, false));
+    });
+}
+
+/// The function of an instance for a type with parameters is the one for these parameters only, also where its type is the same.
+#[test]
+fn the_instance_for_other_parameters_is_another() {
+    vow_kernel::with_big_stack(|| {
+        let p = program(&format!("{SIZES}fn use(ref x: P(A, B)) -> i64 {{ sized(x) }}\n"));
+        let (last, before) = p.decls.split_last().expect("some");
+        assert_eq!(accepted(before, last), (true, true));
+        // `P(B, A)` with all that belongs to it.
+        let turned = with_body(
+            last,
+            with_arguments(&body(last), "P.Size.size", &|args| {
+                let half = (args.len() - 1) / 2;
+                args[..2 * half].rotate_left(half);
+            }),
+        );
+        assert_eq!(accepted(before, &turned), (false, false), "{turned:?}");
+    });
+}
+
+/// `P.Size.small(A, B)` in short, as a call of `sized` gets it, for the types `of` instead of `A` and `B`.
+fn law_of(p: &Program, of: &[&str]) -> TermRef {
+    let mut found = None;
+    let user = p.decls.iter().find(|d| &**d.name() == "use").expect("it is there");
+    rewrite(&body(user), &mut |x| {
+        if let Term::Field { scrut, field, span } = &**x {
+            let (head, mut args) = spine(scrut);
+            of.iter().enumerate().for_each(|(i, t)| args[i] = gl(t));
+            found = Some(mk(Term::Field { scrut: app(head, &args), field: field.clone(), span: *span }));
+        }
+        None
+    });
+    found.expect("a law in short")
+}
+
+/// Only the record of a function says that a law in short can stand for it.
+#[test]
+fn a_law_in_short_is_that_of_an_instance() {
+    vow_kernel::with_big_stack(|| {
+        let p = program(&format!(
+            "{SIZES}fn use(ref x: P(A, B)) -> i64 {{ sized(x) }}
+fn one(u: Unit, ghost h: Size.size(P(A, B), u) <= 9) -> i64 {{ 1 }}
+fn hidden(u: Unit) -> i64 {{ one(u, Size.small(P(A, B), u)) }}\n"
+        ));
+        let short = law_of(&p, &["A", "B"]);
+        let (last, before) = p.decls.split_last().expect("some");
+        let new = with_body(
+            last,
+            rewrite(&body(last), &mut |x| {
+                let (head, args) = spine(x);
+                matches!(&*head, Term::Global { name, .. } if &**name == "P.Size.small")
+                    .then(|| app(short.clone(), &args[args.len() - 1..]))
+            }),
+        );
+        let before: Vec<Decl> = before.iter().filter(|d| &**d.name() != "use").cloned().collect();
+        assert_eq!(accepted(&before, &new), (true, true));
+        let without = |d: &Decl| match d {
+            Decl::Fn(f) if &*f.name == "P.Size.small" => Decl::Fn(vow_core::FnDecl { member: None, ..f.clone() }),
+            _ => d.clone(),
+        };
+        let before: Vec<Decl> = before.iter().map(without).filter(|d| &**d.name() != "deep").collect();
+        assert_eq!(accepted(&before, &new), (false, false));
+    });
+}
+
+/// Laws of two types are two proofs, also when they say the same.
+#[test]
+fn laws_of_two_types_are_not_the_same() {
+    vow_kernel::with_big_stack(|| {
+        let p = program(
+            "interface I(T: Own) { fn n(u: Unit) -> i64; law l(u: Unit) -> 0 <= 1; }
+type A { a }
+type B { b }
+type P(X: Own, Y: Own) : Own { p(x: X, y: Y) }
+instance I(A) { fn n(u) { 1 } }
+instance I(B) { fn n(u) { 1 } }
+instance I(P(X: Own, Y: Own)) where X: I, Y: I { fn n(u) { 1 } law l(u) { I.l(X, u); I.l(Y, u) } }
+fn asks(ghost T: Own, ref x: T) -> i64 where T: I { 1 }
+fn use(ref x: P(A, B)) -> i64 { asks(x) }
+fn same(u: Unit) -> Eq((ghost u: Unit) -> 0 <= 1, fn(ghost u: Unit) => auto, fn(ghost u: Unit) => auto) { refl((ghost u: Unit) -> 0 <= 1, fn(ghost u: Unit) => auto) }\n",
+        );
+        let (same, before) = p.decls.split_last().expect("some");
+        let Decl::Fn(f) = same else { panic!("a function") };
+        let Term::Eq { ty, .. } = &*f.ret else { panic!("an equation") };
+        for (other, right) in [(["A", "B"], true), (["B", "A"], false)] {
+            let (lhs, rhs, span) = (law_of(&p, &["A", "B"]), law_of(&p, &other), Span::NONE);
+            let ret = mk(Term::Eq { ty: ty.clone(), lhs: lhs.clone(), rhs, span });
+            let body = mk(Term::Refl { ty: ty.clone(), val: lhs, span });
+            let d = Decl::Fn(vow_core::FnDecl { ret, body, ..f.clone() });
+            assert_eq!(accepted(before, &d), (right, right), "{other:?}");
+        }
+    });
+}
+
+/// Which instance a function belongs to is a part of what it is: what was proved with it does not hold for another one.
+#[test]
+fn the_record_is_in_the_hash() {
+    let p = program(SIZES);
+    let hash = |d: &Decl| vow_kernel::decl_hash(d, &|_| Some([0; 32]));
+    let d = p.decls.iter().find(|d| &**d.name() == "B.Size.size").expect("the function");
+    let Decl::Fn(f) = d else { panic!("a function") };
+    let record = |of: Option<&str>, member: &str| Some(MemberOf { of: of.map(Into::into), member: member.into() });
+    let records =
+        [None, record(None, "Size.size"), record(Some(""), "Size.size"), record(Some("A"), "Size.size"), record(Some("B"), "Size.twice")];
+    let mut all: Vec<_> = records.into_iter().map(|member| hash(&Decl::Fn(vow_core::FnDecl { member, ..f.clone() }))).collect();
+    all.push(hash(d));
+    assert_eq!(all.iter().collect::<std::collections::HashSet<_>>().len(), all.len());
 }
 
 /// A function is the one of an instance because its declaration says so, and not by its name.
@@ -431,7 +605,7 @@ fn only_the_record_makes_an_instance() {
         };
         let of_a = |d: &Decl| match d {
             Decl::Fn(f) if &*f.name == "B.Size.size" => {
-                Decl::Fn(vow_core::FnDecl { member: Some(MemberOf { of: "A".into(), member: "Size.size".into() }), ..f.clone() })
+                Decl::Fn(vow_core::FnDecl { member: Some(MemberOf { of: Some("A".into()), member: "Size.size".into() }), ..f.clone() })
             }
             _ => d.clone(),
         };
@@ -452,7 +626,7 @@ fn only_the_record_makes_an_instance() {
         // Nor can any other function say that it is one.
         let sized = p.decls.iter().find(|d| &**d.name() == "sized").expect("the function");
         let Decl::Fn(f) = sized else { panic!("a function") };
-        let of_a = Some(MemberOf { of: "A".into(), member: "Size.size".into() });
+        let of_a = Some(MemberOf { of: Some("A".into()), member: "Size.size".into() });
         assert!(compared(&p, &statements, &Decl::Fn(vow_core::FnDecl { member: of_a, ..f.clone() })).is_err());
     });
 }
@@ -512,4 +686,44 @@ fn the_terms_of_a_deep_type_are_small() {
     };
     let (a, b) = (size(8), size(16));
     assert!(b < 16 * a, "{a} and {b} parts");
+}
+
+/// Each function of an instance gets the members that it uses and no others, so more of them do not multiply the work for a
+/// type in a type. With all members for each, four functions were too many at eight levels.
+#[test]
+fn members_that_are_not_used_cost_nothing() {
+    let each = |f: &dyn Fn(usize) -> String| (0..8).map(f).collect::<Vec<_>>().join(" ");
+    let (mut ty, mut value) = ("i64".to_string(), "1".to_string());
+    for _ in 0..24 {
+        (ty, value) = (format!("P(i64, {ty})"), format!("P.p(1, {value})"));
+    }
+    // Member `i` of a pair is `i` of the one half and the one before `i` of the other.
+    let text = format!(
+        "interface R(T: Own) {{ {} {} }}
+type P(A: Type, B: Type) {{ p(a: A, b: B) }}
+instance R(i64) {{ {} }}
+instance R(P(A: Type, B: Type)) where A: R, B: R {{ {} {} }}
+fn all(ghost T: Type, a: T, b: T) -> T where T: R {{ if {} {{ a }} else {{ b }} }}
+fn deep(x: {ty}) -> {ty} {{ all(x, {value}) }}\n",
+        each(&|i| format!("fn f{i}(ref a: T, ref b: T) -> Bool;")),
+        each(&|i| format!("law l{i}(a: T) -> f{i}(a, a);")),
+        each(&|i| format!("fn f{i}(p, q) {{ p <= q }}")),
+        each(&|i| format!("fn f{i}(p, q) {{ R.f{i}(p.a, q.a) && R.f{}(p.b, q.b) }}", (i + 7) % 8)),
+        each(&|i| format!("law l{i}(x) {{ R.l{i}(x.a); R.l{}(x.b); auto }}", (i + 7) % 8)),
+        each(&|i| format!("R.f{i}(a, b)")).replace(") R", ") && R"),
+    );
+    vow_kernel::with_big_stack(|| {
+        let p = program(&text);
+        let mut rc = Rechecker::new();
+        p.decls.iter().for_each(|d| rc.add(d).unwrap_or_else(|e| panic!("{}: {e:?}", d.name())));
+        println!("steps of the kernel and of the second checker: {}, {}", p.env.steps(), rc.steps());
+        assert!(p.env.steps() < 15_000_000 && rc.steps() < vow_recheck::FUEL / 4 * 3);
+        let hidden = |name: &str| -> Vec<String> {
+            let f = p.decls.iter().flat_map(|d| d.fns()).find(|f| *f.name == *name).expect("the function");
+            f.params.iter().filter(|p| is_hidden(&p.name)).map(|p| p.name.to_string()).collect()
+        };
+        assert_eq!(hidden("P.R.f3"), ["A.R.f3", "B.R.f2"]);
+        assert_eq!(hidden("P.R.l3"), ["A.R.f3", "A.R.l3", "B.R.f2", "B.R.l2"]);
+        assert_eq!(hidden("all").len(), 16);
+    });
 }

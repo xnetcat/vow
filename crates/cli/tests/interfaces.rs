@@ -285,7 +285,21 @@ fn a_type_that_is_nested_too_deep() {
     for _ in 0..60 {
         (ty, value) = (format!("P(i64, {ty})"), format!("P.p(1, {value})"));
     }
-    refused(&format!("{NESTED}fn f(x: {ty}) -> {ty} {{ least(x, {value}) }}\n"), "E2038", &["`Rank`", "nested 60 deep", "P(i64, P(i64"]);
+    let last = format!("fn f(x: {ty}) -> {ty} {{ least(x, {value}) }}\n");
+    // Each function of the pair takes one of each half, so 60 levels are no work to speak of.
+    let out = check(&format!("{NESTED}{last}"));
+    assert!(out.is_empty(), "{out}");
+    // Here each needs two functions of the same half, and these two each.
+    let both = NESTED
+        .replace(
+            "{ if Rank.le(p.a, q.a) { if Rank.le(q.a, p.a) { Rank.le(p.b, q.b) } else { true } } else { false } }",
+            "{ Rank.le(p.b, q.b) && Rank.lt(p.b, q.b) }\n  fn lt(p, q) { Rank.lt(p.b, q.b) || Rank.le(p.b, q.b) }",
+        )
+        .lines()
+        .filter(|l| !l.contains("law "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    refused(&format!("{both}\n{last}"), "E2038", &["`Rank`", "nested 60 deep", "P(i64, P(i64"]);
 }
 
 /// The last condition can have a comma behind it, like everywhere.
@@ -466,4 +480,114 @@ fn f(ghost T: Own, u: Unit) -> i64 where T: S { S.a(T, u) * 10 + S.b(T, u) }
 fn three(u: Unit) -> i64 { 3 }
 proc main() { print_line(f(A, Unit.unit)); print_line(f(A, three, three, Unit.unit)); }\n";
     assert_eq!(runs(text), "12\n33\n");
+}
+
+/// The member of an instance for two values is not that for the two the other way round.
+#[test]
+fn a_member_depends_on_its_arguments() {
+    let text = "interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; }
+type O { n, s }
+instance Rank(O) { fn le(a, b) { match a { n => true, s => match b { n => false, s => true } } } }
+fn swap(a: O, b: O) -> Eq(Bool, Rank.le(a, b), Rank.le(b, a)) { refl(Bool, Rank.le(a, b)) }
+fn bad(u: Unit) -> Eq(Bool, true, false) { swap(O.n, O.s) }\n";
+    refused(text, "E2002", &["main.vow:4"]);
+}
+
+/// A name inside of an interface is its member, also one that comes too late, and never something outside.
+#[test]
+fn a_member_that_comes_too_late() {
+    let b = "fn b(ghost T: Own, ref x: T) -> i64 { 7 }\n";
+    for text in [
+        "interface S(T: Own) { law l(x: T) -> b(x) == 7; fn b(ref x: T) -> i64; }\n",
+        "interface S(T: Own) { fn a(ref x: T) -> i64 { b(x) } fn b(ref x: T) -> i64; }\n",
+        "interface S(T: Own) { fn a(ref x: T) -> i64; fn b(ref x: T) -> i64; }\ninstance S(i64) { fn a(x) { b(x) } fn b(x) { x } }\n",
+    ] {
+        for before in ["", b] {
+            refused(&format!("{before}{text}"), "E1120", &["`b` is a member of `S`", "declare `b` before"]);
+        }
+    }
+    // A parameter hides it, and one that is there already is meant.
+    let text = "interface S(T: Own) { fn a(ref x: T) -> i64; fn c(ref x: T, b: i64) -> i64 { b } fn b(ref x: T) -> i64 { a(x) } }
+instance S(i64) { fn a(b) { b } }
+proc main() { print_line(S.b(4) + S.c(1, 2)); }\n";
+    assert_eq!(runs(&format!("{b}{text}")), "6\n");
+}
+
+/// A type in front of a member that is computed is not compared with the text, and `vow check` says so.
+#[test]
+fn a_type_in_front_that_is_computed() {
+    let dir = TempDir::new("instance-computed");
+    let text = "interface S(T: Own) { fn s(u: Unit) -> i64; }
+type A { a }
+type B { b }
+type L(T: Type) { l(x: T) }
+instance S(A) { fn s(u) { 1 } }
+instance S(B) { fn s(u) { 2 } }
+instance S(L(T: Type)) where T: S { fn s(u) { S.s(T, u) } }
+fn G() -> Type { B }
+fn f(u: Unit) -> Eq(i64, S.s(G(), u), 2) { refl(i64, 2) }
+fn g(u: Unit) -> Eq(i64, S.s(L(G()), u), 2) { refl(i64, 2) }
+fn h(u: Unit) -> Eq(i64, S.s(B, u), 2) { refl(i64, 2) }\n";
+    write(&dir, &[("main.vow", text)]);
+    let out = vow(&["check", s(&dir.path("main.vow"))]);
+    let not: Vec<&str> = out.stdout.lines().filter(|l| l.contains("not compared")).collect();
+    assert!(not.len() == 2 && not[0].contains("`f`") && not[1].contains("`g`"), "{}{}", out.stdout, out.stderr);
+}
+
+/// What `vow expand` writes for the types that a call leaves out stands in their places, also behind the members of the first.
+#[test]
+fn expand_writes_each_type_in_its_place() {
+    let dir = TempDir::new("instance-expand-two");
+    let text = "interface Size(T: Own) { fn one(ref x: T) -> i64; fn size(ref x: T) -> i64; }
+type A { a }
+type B { b }
+type P(X: Own, Y: Own) : Own { p(x: X, y: Y) }
+instance Size(A) { fn one(x) { 1 } fn size(x) { 1 } }
+instance Size(B) { fn one(x) { 1 } fn size(x) { 2 } }
+instance Size(P(X: Own, Y: Own)) where X: Size, Y: Size { fn one(p) { 1 } fn size(p) { Size.size(p.x) + Size.size(p.y) } }
+fn both(ghost T: Own, ghost U: Own, ref x: T, ref y: U) -> i64 where T: Size, U: Size { Size.size(x) + Size.size(y) }
+fn f(a: A, b: B, ref p: P(A, B)) -> i64 { both(a, b) + P.Size.size(p) }\n";
+    write(&dir, &[("main.vow", text)]);
+    let out = vow(&["expand", s(&dir.path("main.vow"))]);
+    for line in [
+        "both(A, B, a, b) + P.Size.size(A, B, p)",
+        // What a function of an instance does not use it does not get.
+        "`P.Size.one(ghost X: Own, ghost Y: Own, p: P(X, Y)) -> i64`",
+        "`P.Size.size(ghost X: Own, X.Size.size: (ref x: X) -> i64, ghost Y: Own, Y.Size.size: (ref x: Y) -> i64, p: P(X, Y)) -> i64`",
+    ] {
+        assert!(out.stdout.contains(line), "expected {line:?}:\n{}{}", out.stdout, out.stderr);
+    }
+}
+
+/// What a member uses it gets, however it uses it: in a default, for another type, in a call of itself, or only through `auto`.
+#[test]
+fn a_member_gets_what_it_uses() {
+    let text = "interface Rank(T: Own) {
+  fn le(ref a: T, ref b: T) -> Bool;
+  fn lt(ref a: T, ref b: T) -> Bool { !le(b, a) }
+  fn gt(ref a: T, ref b: T) -> Bool { lt(b, a) }
+  law refl(a: T) -> le(a, a);
+  law irrefl(a: T) -> !gt(a, a);
+}
+fn Rank.le.default(ghost T: Type, a: T) -> i64 where T: Rank { if Rank.le(a, a) { 10 } else { 0 } }
+type P(A: Type, B: Type) { p(a: A, b: B) }
+type L(A: Type) { nil, cons(a: A, r: L(A)) }
+instance Rank(i64) { fn le(p, q) { p <= q } }
+instance Rank(P(A: Type, B: Type)) where A: Rank, B: Rank {
+  fn le(p, q) { Rank.lt(p.a, q.a) || Rank.le(p.a, q.a) && Rank.le(p.b, q.b) }
+  law refl(p) { Rank.refl(p.a); Rank.refl(p.b); auto }
+  law irrefl(p) { refl(p); auto }
+}
+instance Rank(L(A: Type)) where A: Rank {
+  fn le(a, b) { match a { nil => true, cons(x, xs) => match b { nil => false, cons(y, ys) => Rank.le(P.p(x, 1), P.p(y, 1)) && le(xs, ys) } } }
+  law refl(a) { match a { nil => auto, cons(x, xs) => { ghost let i = Rank.refl(P.p(x, 1)); ghost let h = refl(xs); auto } } }
+  law irrefl(a) { refl(a); auto }
+}
+fn lists(u: Unit) -> Rank.gt(L.cons(2, L.nil()), L.cons(1, L.cons(3, L.nil()))) { auto }
+proc main() {
+  let l = P.p(P.p(1, 2), P.p(3, 4));
+  let k = P.p(P.p(1, 2), P.p(3, 5));
+  print_line($\"{Rank.le(l, k)} {Rank.gt(k, l)} {Rank.lt(k, l)} {P.Rank.lt(l, k)} {Rank.le.default(l)}\");
+}\n";
+    assert_eq!(runs(text), "true true false true 10\n");
 }

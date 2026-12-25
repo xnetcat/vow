@@ -45,7 +45,7 @@ fn is_parameter(ctx: &Ctx, idx: u32) -> bool {
 pub(crate) fn recorded(g: &Globals, of: &str, member: &str) -> Option<Name> {
     let (name, global) = g.get_key_value(format!("{of}.{member}").as_str())?;
     match &global.kind {
-        Kind::Fn { member: Some(m), .. } if *m.of == *of && *m.member == *member => Some(name.clone()),
+        Kind::Fn { member: Some(m), .. } if m.of.as_deref() == Some(of) && *m.member == *member => Some(name.clone()),
         _ => None,
     }
 }
@@ -311,7 +311,10 @@ impl Checker<'_> {
             Some(_) => return Ok(false),
             None => {
                 let Term::Global { name, .. } = &*head else { return Ok(true) };
-                if !matches!(self.m.g.get(name).map(|g| &g.kind), Some(Kind::Fn { member: Some(_), .. })) {
+                if !matches!(
+                    self.m.g.get(name).map(|g| &g.kind),
+                    Some(Kind::Fn { member: Some(vow_core::MemberOf { of: Some(_), .. }), .. })
+                ) {
                     return Ok(true);
                 }
                 let of_type = self.parameters(name).into_iter().zip(args).filter(|((_, p), _)| asked(p).is_none()).map(|(_, a)| a);

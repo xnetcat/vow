@@ -1279,7 +1279,7 @@ fn pairs(ref a: Pair(i64, Seat), ref b: Pair(i64, Seat)) -> Same.eq(a, a) where 
             ("fn le(p, q)", "fn le(q, p)"),
             ("fn le(p, q)", "law le(p, q)"),
             ("instance Same(Pair(A: Own, B: Own)) where A: Same, B: Same", "instance Same(Pair(A: Own, B: Own)) where A: Same"),
-            ("instance Same(Pair(A: Own, B: Own)) where A: Same, B: Same", "instance Same(Pair(A: Own, B: Own)) where A: Rank, B: Same"),
+            ("instance Same(Pair(A: Own, B: Own)) where A: Same, B: Same", "instance Same(Pair(A: Own, B: Own)) where A: Down, B: Same"),
             ("instance Same(Pair(A: Own, B: Own))", "instance Same(Pair(B: Own, A: Own))"),
             ("fn down(v, k) decreases k", "fn down(v, k) decreases v"),
             ("fn down(v, k) decreases k", "fn down(v, k)"),

@@ -71,17 +71,21 @@ pub(crate) fn instance(g: &Globals, of: &str, member: &str) -> Option<Name> {
     let name = format!("{of}.{member}");
     let decl = g.get(&*name)?.decl.as_deref()?;
     let f = decl.fns().find(|f| *f.name == *name)?;
-    f.member.as_ref().is_some_and(|m| *m.of == *of && *m.member == *member).then(|| f.name.clone())
+    f.member.as_ref().is_some_and(|m| m.of.as_deref() == Some(of) && *m.member == *member).then(|| f.name.clone())
+}
+
+fn of_instance(f: &vow_core::FnDecl) -> bool {
+    f.member.as_ref().is_some_and(|m| m.of.is_some())
 }
 
 /// Whether the global `name` is a member of an instance.
 pub(crate) fn is_member(g: &Globals, name: &str) -> bool {
     let decl = g.get(name).and_then(|g| g.decl.as_deref());
-    decl.is_some_and(|d| d.fns().any(|f| *f.name == *name && f.member.is_some()))
+    decl.is_some_and(|d| d.fns().any(|f| *f.name == *name && of_instance(f)))
 }
 
 /// The function, the member and the parameters of the type that `t` has, when it is a law as the module comment says.
-fn short_law(t: &Term) -> Option<(&Name, &Name, Vec<&TermRef>)> {
+pub(crate) fn short_law(t: &Term) -> Option<(&Name, &Name, Vec<&TermRef>)> {
     let Term::Field { scrut, field, .. } = t else { return None };
     let (Term::Global { name, .. }, args) = spine(scrut) else { return None };
     is_member_name(field)
@@ -439,7 +443,7 @@ impl Checker<'_> {
         } else {
             let (Term::Global { name, .. }, args) = spine(&given) else { return Ok(()) };
             let f = self.ev.g.get(name).and_then(|g| g.decl.as_deref()).and_then(|d| d.fns().find(|f| f.name == *name));
-            let Some(f) = f.filter(|f| f.member.is_some()) else { return Ok(()) };
+            let Some(f) = f.filter(|f| of_instance(f)) else { return Ok(()) };
             (name.clone(), f.params.iter().zip(args).filter(|(p, _)| asked(&p.name).is_none()).map(|(_, (a, _))| a.clone()).collect())
         };
         let Val::Neu(Head::Global(d), sp) = &**of else { return wrong(self) };
@@ -456,7 +460,7 @@ impl Checker<'_> {
     }
 
     /// Whether the last of the `marks` members behind the first parameter of `ty` is a proof.
-    fn asks_for_proof(&mut self, ty: &V, marks: usize) -> bool {
+    pub(crate) fn asks_for_proof(&mut self, ty: &V, marks: usize) -> bool {
         let mut rest = ty.clone();
         for _ in 0..marks {
             let Val::Pi(_, _, _, c) = &*rest else { return false };

@@ -10,10 +10,12 @@
 //! of the interface is the type in question, and a member is the parameter or the function for that type. Nothing else
 //! that is in scope where the parameter stands can be meant.
 
+use std::iter::Peekable;
+
 use vow_core::{Decl, FnDecl, FnKind, Mult, Name, Param, Term, TermRef};
 
 use crate::env::{apps, global, spine};
-use crate::member::short;
+use crate::member::{asked_of, short};
 use crate::read::{Asked, Expr, Instance, Interface, Member, Says, Statement};
 use crate::statement::{same_mult, Look, Means, Said, Statements, MOST_LAYERS};
 
@@ -176,12 +178,14 @@ where
         (own, asks)
     }
 
-    /// The parameters for the members of the interfaces that `asks` has for the type parameter `name` of the level `of`.
+    /// The parameters for the members of the interfaces that `asks` has for the type parameter `name` of the level `of`. A
+    /// function of an instance has only those that it uses, so there a missing one is no error: nothing can mention it.
     pub(crate) fn hidden<'c>(
         &mut self,
         (name, of): (&'p str, usize),
         asks: &[Asked<'s>],
-        core: &mut impl Iterator<Item = &'c Param>,
+        core: &mut Peekable<impl Iterator<Item = &'c Param>>,
+        all_of_them: bool,
     ) -> Said {
         let all = self.all;
         let mut done: Vec<(String, Head)> = Vec::new();
@@ -191,6 +195,9 @@ where
                     continue;
                 }
                 let bad = || Err(format!("the parameter for `{}` of `{name}`", full.name));
+                if !all_of_them && !is_next(core, name, &full) {
+                    continue;
+                }
                 let Some(c) = core.next() else { return bad() };
                 let mult = if full.member.law { Mult::Ghost } else { Mult::Many };
                 if c.mult != mult || *c.name != format!("{name}.{}", full.name) || !self.stands_for_member(&full, of, &done, &c.ty) {
@@ -232,15 +239,16 @@ where
         }
         let (Made::Member(full) | Made::Default(full) | Made::Instance(full, _)) = made;
         // Only this says that the function is the one of an instance.
-        let recorded = f.member.as_ref().map(|m| (&*m.of, &*m.member));
+        let recorded = f.member.as_ref().map(|m| (m.of.as_deref(), &*m.member));
         let written = match made {
-            Made::Instance(_, i) => Some((i.of.as_str(), &*full.name)),
-            _ => None,
+            Made::Instance(_, i) => Some((Some(i.of.as_str()), &*full.name)),
+            Made::Default(_) => Some((None, &*full.name)),
+            Made::Member(_) => None,
         };
         if recorded != written {
             return Err("the instance it is a member of".into());
         }
-        let mut core = f.params.iter();
+        let mut core = f.params.iter().peekable();
         let interface = full.name.rsplit_once('.').map_or("", |(i, _)| i);
         let members = self.all.members(interface);
         let mut names = None;
@@ -259,6 +267,9 @@ where
                 let n = members.iter().position(|m| m.name == full.name).unwrap_or(0) + itself;
                 for m in &members[..n] {
                     let bad = || Err(format!("the parameter for `{}`", m.name));
+                    if itself == 0 && !is_next(&mut core, param.name, m) {
+                        continue;
+                    }
                     let Some(c) = core.next() else { return bad() };
                     let mult = if m.member.law { Mult::Ghost } else { Mult::Many };
                     if c.mult != mult || *c.name != format!("{}.{}", param.name, m.name) || !self.stands_for_member(m, 0, &known, &c.ty) {
@@ -279,7 +290,7 @@ where
                     }
                     let level = self.depth;
                     self.bind(w.name, Some(&c.ty));
-                    self.hidden((w.name, level), &i.asks, &mut core)?;
+                    self.hidden((w.name, level), &i.asks, &mut core, false)?;
                 }
                 let around = self.names.len();
                 self.names.push(("", Means::Barrier));
@@ -385,16 +396,28 @@ where
             let values = own.len() - out;
             given.len() == ty + values
                 && !ways[..n].contains(&(*ty, *out))
-                && (*ty == 0 || self.is_type_of(given[0], &found, &args[..first]))
+                && (*ty == 0 || self.is_type_of(given[0], &full.name, &found, &args[..first]))
                 && names.iter().all(|(i, n)| i.checked_sub(*ty).and_then(|i| full.member.params.get(i)).is_some_and(|p| p.name == *n))
                 && given[*ty..].iter().zip(own).all(|(e, t)| self.same(e, t))
                 && own[values..].iter().all(|t| self.proved(t))
         }))
     }
 
+    /// Whether `e` is written as the type whose member `head` is; when `e` has to be computed, that is noted.
+    fn is_type_of(&mut self, e: &'p Expr<'s>, full: &str, head: &Head, first: &[TermRef]) -> bool {
+        if self.is_written_type_of(e, head, first) {
+            return true;
+        }
+        let computed = self.computed_inside(e);
+        if computed {
+            self.unsure.push(format!("the type whose `{full}` is meant, which is computed"));
+        }
+        computed
+    }
+
     /// Whether `e` is written as the type whose member `head` is. The function of an instance has `first` as its first
     /// arguments: the parameters of the type, each with what is asked of it behind it.
-    fn is_type_of(&mut self, e: &'p Expr<'s>, head: &Head, first: &[TermRef]) -> bool {
+    fn is_written_type_of(&mut self, e: &'p Expr<'s>, head: &Head, first: &[TermRef]) -> bool {
         match head {
             Head::Function(name) => {
                 let (Some((Made::Instance(_, i), _)), Some(params)) = (self.all.made(name), self.parameter_names(name)) else {
@@ -563,6 +586,11 @@ where
     fn parameters(&self, name: &str) -> Option<usize> {
         self.parameter_names(name).map(|p| p.len())
     }
+}
+
+/// Whether the next parameter is the one for the member `full` of the type parameter `of`.
+fn is_next<'c>(core: &mut Peekable<impl Iterator<Item = &'c Param>>, of: &str, full: &Full) -> bool {
+    core.peek().is_some_and(|c| asked_of(&c.name, of) == Some(&full.name))
 }
 
 /// Whether the parameter `name` stands for a member.

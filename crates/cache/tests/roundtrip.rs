@@ -378,7 +378,10 @@ impl Rng {
         let decreases = self.opt_term(3);
         let export = self.below(2) == 0;
         let constant = self.below(2) == 0;
-        let member = (self.below(4) == 0).then(|| vow_core::MemberOf { of: self.name(), member: self.name() });
+        let member = (self.below(4) == 0).then(|| {
+            let of = (self.below(2) == 0).then(|| self.name());
+            vow_core::MemberOf { of, member: self.name() }
+        });
         FnDecl { kind, name, params, ret, body: self.term(6), export, constant, member, decreases, span: BASE }
     }
 

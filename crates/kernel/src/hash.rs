@@ -215,7 +215,8 @@ fn ser_fn(f: &FnDecl, b: &mut Out) {
     put_opt(b, f.decreases.as_deref());
     b.push(u8::from(f.member.is_some()));
     if let Some(m) = &f.member {
-        put_str(b, &m.of);
+        b.push(u8::from(m.of.is_some()));
+        put_str(b, m.of.as_deref().unwrap_or(""));
         put_str(b, &m.member);
     }
 }

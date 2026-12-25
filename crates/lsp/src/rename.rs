@@ -598,8 +598,8 @@ impl Session {
             for f in p.before.iter().flat_map(|f| &f.decls).flat_map(|d| d.fns()) {
                 let after = |n: &str| renaming.globals.get(n).cloned().unwrap_or_else(|| n.to_string());
                 let now = match (&f.member, f.name.strip_suffix(DEFAULT)) {
-                    (Some(m), _) => format!("{}.{}", after(&m.of), after(&m.member)),
-                    (None, Some(m)) if renaming.globals.contains_key(m) => format!("{}{DEFAULT}", after(m)),
+                    (Some(vow_core::MemberOf { of: Some(of), member }), _) => format!("{}.{}", after(of), after(member)),
+                    (_, Some(m)) if renaming.globals.contains_key(m) => format!("{}{DEFAULT}", after(m)),
                     _ => continue,
                 };
                 if *now != *f.name {

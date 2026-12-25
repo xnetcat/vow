@@ -321,7 +321,11 @@ fn interface(globals: &mut Globals, d: ast::Decl, file: File, later: &HashMap<St
         let env = interfaces::Env { globals, vis: file.vis, later: &known };
         let Some((function, asks)) = opened.member(m, &env, later, diags) else { break };
         if let Some((function, asks)) = opened.default(m) {
-            out.extend(made(globals, function, asks, file, diags));
+            let mut decls = made(globals, function, asks, file, diags);
+            for f in decls.iter_mut().filter_map(|d| if let Decl::Fn(f) = d { Some(f) } else { None }) {
+                f.member = Some(vow_core::MemberOf { of: None, member: format!("{}.{}", name.name, m.name.name).into() });
+            }
+            out.extend(decls);
         }
         let member = function.member();
         out.extend(made(globals, function, asks, file, diags));
@@ -365,7 +369,7 @@ fn instance(globals: &mut Globals, i: &ast::Instance, file: File, later: &HashMa
         for d in &mut decls {
             if let (Decl::Fn(f), Some(member)) = (d, &member) {
                 if *f.name == *name {
-                    f.member = Some(vow_core::MemberOf { of: i.of.name.as_str().into(), member: member.as_str().into() });
+                    f.member = Some(vow_core::MemberOf { of: Some(i.of.name.as_str().into()), member: member.as_str().into() });
                 }
             }
         }

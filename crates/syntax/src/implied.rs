@@ -627,9 +627,15 @@ impl Completer<'_> {
 
     /// Writes the function that the name of a member means in the place of `callee`, and gives it its
     /// type in `args`.
-    fn member(&self, callee: &mut Expr, args: &mut Vec<Expr>) {
+    fn member(&mut self, callee: &mut Expr, args: &mut Vec<Expr>) {
         let ExprKind::Name(name) = &callee.kind else { return };
         if self.local(name).is_some() {
+            return;
+        }
+        if let Some(d) = self.members.and_then(|m| m.too_early(name, callee.span)) {
+            self.diags.push(d);
+            // Nothing more is said of it.
+            callee.kind = ExprKind::Hole;
             return;
         }
         if let Some((function, of)) = self.members.and_then(|m| m.meaning(name, callee.span)) {

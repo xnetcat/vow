@@ -123,6 +123,9 @@ pub(crate) fn is_mark(e: &Expr) -> bool {
 /// What the names of members mean in an interface or an instance: the function `Ord.le` at one type.
 pub(crate) struct Own {
     members: Vec<String>,
+    /// The short names of the members that are not declared yet, and their interface.
+    later: Vec<String>,
+    interface: String,
     of: Ident,
     params: Vec<Ident>,
 }
@@ -132,6 +135,16 @@ impl Own {
     pub(crate) fn meaning(&self, name: &str, span: Span) -> Option<(Expr, Expr)> {
         let full = self.members.iter().find(|m| m.rsplit_once('.').is_some_and(|(_, n)| n == name))?;
         Some((named(absolute(full), span), self.ty(span)))
+    }
+
+    /// `name` is a member that is not declared yet. Whatever else has that name outside is not meant.
+    pub(crate) fn too_early(&self, name: &str, span: Span) -> Option<Diag> {
+        self.later.iter().any(|l| l == name).then(|| {
+            let message =
+                format!("`{name}` is a member of `{}`: expected one that is declared before this, found it further down", self.interface);
+            let d = Diag::new(codes::INTERFACE, span, message);
+            d.note(format!("hint: declare `{name}` before the members that use it; a function outside needs another name"))
+        })
     }
 
     fn ty(&self, span: Span) -> Expr {
@@ -381,6 +394,8 @@ pub(crate) struct Opened {
     name: Ident,
     param: Param,
     interface: Interface,
+    /// The names of all members that the interface declares.
+    names: Vec<String>,
 }
 
 /// Checks the header of an interface. It is broken after an error.
@@ -471,12 +486,24 @@ pub(crate) fn declare(
             diags.push(error(p.span, format!("a parameter of a member needs a name: expected one in `{}`, found `_`", m.name.name)));
         }
     }
-    (diags.len() == before).then_some(Opened { name: name.clone(), param, interface })
+    (diags.len() == before).then_some(Opened {
+        name: name.clone(),
+        param,
+        interface,
+        names: members.iter().map(|m| m.name.name.clone()).collect(),
+    })
 }
 
 impl Opened {
     fn own(&self) -> Own {
-        Own { members: self.interface.members.iter().map(|k| k.full.clone()).collect(), of: self.param.name.clone(), params: Vec::new() }
+        let known = &self.interface.members;
+        Own {
+            members: known.iter().map(|k| k.full.clone()).collect(),
+            later: self.names.iter().filter(|n| known.iter().all(|k| k.name() != *n)).cloned().collect(),
+            interface: self.name.name.clone(),
+            of: self.param.name.clone(),
+            params: Vec::new(),
+        }
     }
 
     /// The parameters of a declaration about the first members, before its own.
@@ -511,7 +538,10 @@ impl Opened {
         let mut reported = Vec::new();
         implied::complete(&mut [&mut typed], env.globals, env.vis, later, crate::notes::Noted::default().at(""), Some(&own), &mut reported);
         if !reported.is_empty() {
-            diags.extend(reported);
+            for d in reported {
+                let known = diags.iter().any(|o| o.span == d.span && o.message == d.message);
+                diags.extend((!known).then_some(d));
+            }
             return None;
         }
         let Decl::Fn { mut params, mut ret, .. } = typed else { return None };
@@ -790,7 +820,10 @@ impl Instance {
         let decreases = written.and_then(|w| w.decreases.clone());
         let at_ = written.map_or(self.interface.span, |w| w.name.span);
         let decl = function(name, at_, params, ret, decreases, body, written.map_or(self.interface.span, |w| w.span));
-        Made { decl, own: Own { members, of: itself, params: types }, note, member: Some(m.clone()) }
+        let behind = interface.members.iter().skip_while(|k| k.full != m.full);
+        let later = behind.filter(|k| !members.contains(&k.full)).map(|k| k.name().to_string()).collect();
+        let own = Own { members, later, interface: self.interface.name.clone(), of: itself, params: types };
+        Made { decl, own, note, member: Some(m.clone()) }
     }
 }
 

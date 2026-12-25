@@ -381,14 +381,7 @@ where
         if self.same(e, t) {
             return true;
         }
-        let declared = self.declared;
-        let given = |x: &str| match self.names.iter().rev().find(|(n, m)| *n == x || matches!(m, Means::Barrier)) {
-            Some((_, Means::Variable(level))) => self.values[*level].is_some(),
-            Some((_, Means::Given(..))) => true,
-            Some((_, Means::Barrier)) | None => false,
-        };
-        let computed = || is_computed(e, &|f| is_type_function(declared(f)), &given);
-        if mult == Mult::Ghost || !matches!(**t, Term::Pi { .. }) || !computed() {
+        if mult == Mult::Ghost || !matches!(**t, Term::Pi { .. }) || !self.computed(e) {
             return false;
         }
         match self.computes_to(e, t) {
@@ -401,6 +394,22 @@ where
         }
     }
 
+    /// Whether the type `e` is computed here.
+    fn computed(&self, e: &Expr) -> bool {
+        let declared = self.declared;
+        let given = |x: &str| match self.names.iter().rev().find(|(n, m)| *n == x || matches!(m, Means::Barrier)) {
+            Some((_, Means::Variable(level))) => self.values[*level].is_some(),
+            Some((_, Means::Given(..))) => true,
+            Some((_, Means::Barrier)) | None => false,
+        };
+        is_computed(e, &|f| is_type_function(declared(f)), &given)
+    }
+
+    /// Whether the type `e` or a parameter of it is computed here.
+    pub(crate) fn computed_inside(&self, e: &Expr) -> bool {
+        self.computed(e) || matches!(e, Expr::Call(_, args) if args.iter().any(|a| self.computed_inside(a)))
+    }
+
     /// `first` says that nobody calls the function, so that it gets the real operations of what it needs and has no
     /// parameters for them (5.10).
     fn signature(&mut self, f: &'p Function<'s>, params: &[Param], ret: &TermRef, first: bool) -> Said {
@@ -409,11 +418,11 @@ where
             return Err(format!("it has {} parameters and not {}", params.len(), own.len()));
         }
         // Behind each type stand the parameters for what is asked of it.
-        let mut core = params.iter();
+        let mut core = params.iter().peekable();
         for w in own {
             let Some(c) = core.next() else { return Err(format!("the parameter `{}`", w.name)) };
             self.param(w, c)?;
-            self.hidden((w.name, self.depth - 1), &asks, &mut core)?;
+            self.hidden((w.name, self.depth - 1), &asks, &mut core, true)?;
         }
         // The result does not depend on what is needed: it is compared in the scope that it is written in.
         let mut services = core;

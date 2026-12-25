@@ -137,10 +137,11 @@ pub struct FnDecl {
     pub span: Span,
 }
 
-/// That a function is `member`, such as `Ord.le`, of the instance for the type `of`.
+/// That a function is `member`, such as `Ord.le`, of the instance for the type `of`, or what instances get that do not
+/// write it, when there is no type.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MemberOf {
-    pub of: Name,
+    pub of: Option<Name>,
     pub member: Name,
 }
 

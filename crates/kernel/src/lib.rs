@@ -29,6 +29,7 @@ mod hidden;
 mod instances;
 mod laws;
 mod look;
+mod needed;
 mod passing;
 mod place;
 mod pretty;
@@ -393,8 +394,10 @@ impl Env {
         } else if self.globals.contains_key(&**decl.name()) {
             Err(vec![redeclared(decl.name(), decl.span())])
         } else {
-            match decl {
+            let fitting = asks(decl).then(|| needed::marks_that_fit(&self.globals, decl));
+            match fitting.as_ref().unwrap_or(decl) {
                 Decl::Data(d) => self.check_data(d),
+                Decl::Fn(f) if needed::gets_members(f) => self.check_with_members(f),
                 Decl::Fn(f) => self.check_fn(f),
                 Decl::Rec(r) => self.check_rec(r),
                 Decl::Axiom(a) => self.check_axiom(a),
