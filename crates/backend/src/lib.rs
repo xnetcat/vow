@@ -463,14 +463,16 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         library: options.library.is_some(),
     };
     on_big_stack(|| {
+        // A library has no threads.
+        let in_order = if options.library.is_some() { par::in_order(program) } else { None };
+        let program = in_order.as_ref().unwrap_or(program);
         let mut validated = check::validate_for(program, target)?;
         let plain = vectors_go_first(program, &validated, options);
         let program = plain.as_ref().unwrap_or(program);
         if plain.is_some() {
             validated = check::validate_for(program, target)?;
         }
-        // A library has no threads.
-        let worth_it = if options.library.is_some() { par::in_order(program) } else { par::worth_it(program) };
+        let worth_it = par::worth_it(program);
         let program = worth_it.as_ref().unwrap_or(program);
         if worth_it.is_some() {
             validated = check::validate_for(program, target)?;
@@ -510,14 +512,16 @@ pub fn emit_elf_x86_64(program: &Program, options: &Options) -> Result<Vec<u8>, 
 fn emit_x86_64(program: &Program, options: &Options, target: Target) -> Result<Vec<u8>, BackendError> {
     let mac = target.macos().then(|| x86mac::Settings::new(options));
     on_big_stack(|| {
+        // A library has no threads.
+        let in_order = if options.library.is_some() { par::in_order(program) } else { None };
+        let program = in_order.as_ref().unwrap_or(program);
         let mut validated = check::validate_for(program, target)?;
         let plain = vectors_go_first(program, &validated, options);
         let program = plain.as_ref().unwrap_or(program);
         if plain.is_some() {
             validated = check::validate_for(program, target)?;
         }
-        // A library has no threads.
-        let worth_it = if options.library.is_some() { par::in_order(program) } else { par::worth_it(program) };
+        let worth_it = par::worth_it(program);
         let program = worth_it.as_ref().unwrap_or(program);
         if worth_it.is_some() {
             validated = check::validate_for(program, target)?;

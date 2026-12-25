@@ -13,10 +13,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def lines(crate):
-    """The lines of a crate that do something."""
+# What is between a program and C, both ways.
+TO_C = [
+    *(f"backend/src/{name}.rs" for name in ("a64c", "cabi", "elfdyn", "foreign", "library", "object", "x86c")),
+    *(f"lower/src/{name}.rs" for name in ("foreign", "host", "library")),
+]
+
+
+def lines(crate, only=None):
+    """The lines of a crate, or of these files, that do something."""
     tests, count = set(), 0
-    files = sorted((ROOT / "crates" / crate / "src").rglob("*.rs"))
+    files = [ROOT / "crates" / name for name in only] if only else sorted((ROOT / "crates" / crate / "src").rglob("*.rs"))
     for path in files:
         # `#[cfg(test)] mod name;`: the file is a test module.
         for name in re.findall(r"#\[cfg\(test\)\]\s*mod (\w+);", path.read_text()):
@@ -57,14 +64,16 @@ def main():
     types = [line for _, line in declared("builtin type")]
     builtins = declared("builtin")
     sizes = {crate: f"{lines(crate):,}" for crate in ("kernel", "recheck", "arith", "linear")}
+    to_c = f"{lines(None, TO_C):,}"
     by_file = {}
     for name, _ in axioms:
         by_file[name] = by_file.get(name, 0) + 1
-    print(f"lines: {sizes}")
+    print(f"lines: {sizes}, to C {to_c}")
     print(f"axioms: {len(axioms)} {by_file}")
     print(f"builtins: {len(builtins) - len(types)} functions, {len(types)} types")
     wanted = {
         "README.md": [(rf"(\| `crates/{crate}`[^|]*\| )[\d,]+( lines)", size) for crate, size in sizes.items()]
+        + [(r"(\| the code between a program and C[^|]*\| )[\d,]+( lines)", to_c)]
         + [(r"(\| `axiom`s in `std/` \| )\d+( \|)", str(len(axioms)))]
         + [(r"(\| trusted `builtin`s in `std/` \| )\d+( functions)", str(len(builtins) - len(types)))]
         + [(r"(\| trusted `builtin`s in `std/` \| \d+ functions, )\d+( types)", str(len(types)))],

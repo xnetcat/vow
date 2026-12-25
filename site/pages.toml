@@ -142,6 +142,14 @@ from = ["docs/THREADS.md#Channels: std/chan.vow"]
 
 [[page]]
 group = "The language"
+title = "Calling C, and being called"
+url = "ffi"
+about = "Libraries of C, frameworks of macOS, and libraries in Vow for C, Rust, Python and Swift."
+when = "a program calls C, or C, Rust, Python or Swift calls it"
+from = ["docs/FFI.md"]
+
+[[page]]
+group = "The language"
 title = "Floating point"
 url = "floats"
 about = "f64: how it is written, computed, printed and treated in proofs."

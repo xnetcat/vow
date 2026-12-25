@@ -179,15 +179,17 @@ lines and test modules.
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 7,475 lines | accept a false proof, if the second checker does too |
+| `crates/kernel`, the type checker | 7,479 lines | accept a false proof, if the second checker does too |
 | `crates/recheck`, the second checker | 3,221 lines | written separately; re-checks every declaration the kernel accepts |
 | `crates/arith`, the solver behind `auto` | 3,295 lines | accept a false fact; both checkers take its word |
 | `crates/linear`, ownership | 1,285 lines | use after free, double free, leak; not re-checked |
 | `axiom`s in `std/` | 69 | 46 on arrays, byte buffers and strings, 21 on vectors (two of these name model functions), 2 on `i64.ctz` |
 | trusted `builtin`s in `std/` | 444 functions, 26 types; 295 and 12 of them are vectors, with no law about them | a signature that promises more than the code does |
+| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,369 lines | in a program that calls C, or in a library: read or write anywhere |
 
-A program that calls C ([`docs/FFI.md`](docs/FFI.md)) also trusts every `extern "C"` declaration, which `vow check` lists, the library behind it, and the code that
-moves values between the two calling conventions (`cabi.rs`, `a64c.rs`, `x86c.rs`): a mistake in one of them can read or write anywhere.
+A program that calls C ([`docs/FFI.md`](docs/FFI.md)) also trusts every `extern "C"` declaration, which `vow check` lists, and the library behind it: a mistake in one of them can
+read or write anywhere, too.
+A library for C (`vow build --emit`) trusts its caller: a function tests its conditions where a program can test them, and the header lists the others.
 
 Also trusted are the parser and desugaring (both checkers see their output), lowering with the runtime code
 of the builtins, the backends and the optimiser (tested against a reference interpreter), and whoever
@@ -233,7 +235,7 @@ makes a number wrong, endless recursion that the optimiser turns into a loop, an
 | [`docs/LIBRARY.md`](docs/LIBRARY.md) | the library: containers, text, numbers and dates, programs |
 | [`docs/IO.md`](docs/IO.md), [`docs/WEB.md`](docs/WEB.md) | input and output; pages and servers |
 | [`docs/THREADS.md`](docs/THREADS.md), [`docs/FLOATS.md`](docs/FLOATS.md), [`docs/VECTORS.md`](docs/VECTORS.md) | threads; floating point; vector loops and narrow arrays |
-| [`docs/FFI.md`](docs/FFI.md) | calling C, SQLite and macOS frameworks |
+| [`docs/FFI.md`](docs/FFI.md) | calling C, SQLite and macOS frameworks; libraries for C, Rust, Python and Swift |
 | [`docs/internals/`](docs/internals) | for work on the compiler: threads, vector pass, Wasm, speed |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | what is open |
 | [`examples/README.md`](examples/README.md), [`bench/README.md`](bench/README.md) | example programs; how benchmarks are run |

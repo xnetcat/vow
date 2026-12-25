@@ -246,7 +246,8 @@ fn what_is_no_library() {
 #[test]
 fn libraries_for_other_systems() {
     let dir = TempDir::new("cross");
-    std::fs::write(dir.path("p.vow"), "export fn f(n: i64) -> i64 { n }").expect("write");
+    let src = "export proc f(n: i64) -> i64 { if n < 2 { n } else { par let a = f(n - 1), b = f(n - 2); a + b } }";
+    std::fs::write(dir.path("p.vow"), src).expect("write");
     for target in ["linux-x86_64", "linux-arm64", "macos-arm64"] {
         for kind in ["obj", "lib", "shared"] {
             let read = |name: &str| {

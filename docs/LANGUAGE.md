@@ -17,7 +17,7 @@ own document:
 | [`THREADS.md`](THREADS.md) | `par let`, `spawn`, channels, `std/shared.vow`, `std/par.vow`, servers, stopping and groups (`std/task.vow`), and why they are sound; tests in every order of the threads |
 | [`VECTORS.md`](VECTORS.md) | which loops become vector loops, arrays of narrow numbers |
 | [`WEB.md`](WEB.md) | pages in the browser, JSON, the server's part |
-| [`FFI.md`](FFI.md) | calling C: libraries of the system, structs, handles, calls back, Objective-C |
+| [`FFI.md`](FFI.md) | calling C: libraries of the system, structs, handles, calls back, Objective-C; libraries for C, Rust, Python and Swift |
 | [`internals/`](internals/) | how threads share the runtime, the vector pass, the Wasm emitter, speed of the library |
 
 The declarations of the builtins and `std/std.vow` are listed at the [end](#reference-every-operator-builtin-and-form).
@@ -1681,12 +1681,15 @@ Lowering (`crates/lower`) does this:
   may have type `i64`, `f64`, `Bool`, `Str`, `ref Str`, and at most one of a linear type (`T` or
   `ref T`); its result `i64`, `f64`, `Bool`, `Unit`, `Str` or a linear type. No export may be named
   `memory` or begin with `vow.`. Otherwise the declaration is `E3015` (`E3055`, `E3056`, `E3057`).
-  Exports are compiled even when `main` does not reach them. A `Bool` parameter is normalised on
+  Exports are compiled even when `main` does not reach them. The host proves nothing, so a condition
+  (`where`) of an export is tested when it is called, and the program ends with status 133 if it is
+  false. A condition that no program can test is `E4048`, except in a library for C. A `Bool` parameter is normalised on
   entry: any non-zero value the host passes is `true`. How JavaScript passes strings and linear
   values is in [`WEB.md`](WEB.md).
 - `vow check` reports these errors for every `extern` and `export`, reached from `main` or not, and
   whatever the build target.
 - The module exports its memory as `memory` whenever it has one.
+- `vow build --emit obj|lib|shared` makes a library for C of the exports ([`FFI.md`](FFI.md#calling-vow-from-c)).
 
 ### 9.5 Targets and optimisation
 
@@ -1699,7 +1702,7 @@ Lowering (`crates/lower`) does this:
 | Sockets, so `net` and `http` | yes | yes | `io.unsupported()` | `io.unsupported()` |
 | `extern proc` | `E3900` when reached | `E3900` when reached | yes | yes |
 | `extern "C" proc` ([`FFI.md`](FFI.md)) | yes, without threads | yes, on Linux without threads | `E3900` when reached | `E3900` when reached |
-| `export` | no effect | no effect | yes | yes |
+| `export` | in a library (`--emit`) | in a library, but not for `macos-x86_64` | yes | yes |
 | `spawn`, channels | yes | yes | in workers | in workers, on a page that may share memory |
 | `par let` | in threads | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
 
@@ -1741,6 +1744,7 @@ README lists all that is trusted.
 ```sh
 vow check FILE [--json] [--no-cache] [--no-recheck]
 vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-opt] [--no-simd] [--threads] [--loader] [--no-cache] [--no-recheck]
+vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
 vow run FILE [--no-opt] [--no-simd] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
@@ -2247,6 +2251,9 @@ code is missing here):
 | `E4044` | What cannot be the name of a function of C or of a library |
 | `E4045` | A proc for C that uses a variable from outside, or a `c.data(T)` that is not one word |
 | `E4046` | A library of C with no file, or with two, on this target |
+| `E4048` | An `export` of a WebAssembly module with a condition that cannot be tested while it runs |
+| `E4050` | A library (`vow build --emit`) of a program without an `export` |
+| `E4051` | An `export` whose name cannot be one in C, or that has the same one there as another |
 | `E5050` | A package reaches a part of the system that a `vow.pkg` does not allow (4.4) |
 | `E5070` | A test with threads reaches the outside world, so it cannot run in many orders (chapter 10, `vow test`) |
 

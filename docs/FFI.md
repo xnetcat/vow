@@ -1,4 +1,6 @@
-# Calling C
+# Calling C, and being called
+
+This document is about both directions. For a library that C, Rust, Python or Swift can use, see [Calling Vow from C](#calling-vow-from-c).
 
 A program can call functions of a shared library: one of the system, a framework of macOS or one of your own. The compiler writes the
 calls and the tables for the loader itself. It needs no C compiler, no linker and no headers.
@@ -201,6 +203,66 @@ method can reach: the view that sent the message, or an associated object (`objc
 
 Only the first thread, the one of `main`, may use AppKit.
 
+## Calling Vow from C
+
+`vow build --emit` makes a library of the `export`s of a program, and a header beside it. The program needs no `main`.
+No C compiler or linker takes part.
+
+```sh
+vow build series.vow --emit shared     # libseries.so, on macOS libseries.dylib
+vow build series.vow --emit lib        # libseries.a, a static library
+vow build series.vow --emit obj        # series.o, an object file
+cc main.c libseries.a -o main
+```
+
+`--target` can be `linux-x86_64`, `linux-arm64` or `macos-arm64`, on any machine. `examples/library` has a library and programs in C, Rust, Python and Swift that
+use it.
+
+### What a function looks like
+
+`export fn series.mean(ref s: series.Series) -> f64 where 0 < s.count` becomes
+
+```text
+/* `series.mean`
+   s stays valid
+   ends the process unless 0 < s.count */
+double series_mean(series_Series *s);
+```
+
+| Vow | C |
+|---|---|
+| `i64`, `f64`, `Bool`, result `Unit` | `int64_t`, `double`, `bool`, `void` |
+| parameter `Str` or `ref Str` | `const char *s, size_t s_size`; the function copies the bytes |
+| result `Str` | `char *`, which the caller gives to `free()`. A last parameter `size_t *size` gets the number of bytes, unless it is null. A zero follows the text |
+| at most one parameter, and the result, of a linear type | a pointer to a struct without contents |
+
+- `a.b` is `a_b` in C. A name without a dot gets that of the library in front, which is that of the file. Two that are the same are `E4051`, and a program without an `export` is `E4050`.
+- A function with `T` takes the value: the pointer is not valid any more. One with `ref T` leaves it.
+
+### What the caller has to make sure of
+
+C proves nothing, so the header says what is expected, in one of two forms:
+
+- `ends the process unless ..`: the function tests the `where` first. If it is false, the process ends with status 133 and a message. The same happens
+  for a null pointer in place of a value or of a text that is not empty.
+  For each such function there is a second one, `NAME_unchecked`, without the test.
+- `YOU PROMISE, and nothing can test: ..`: what is said about all numbers, for example, has no test. If it is false, everything that was proved with it is, too.
+
+Nothing can test that a pointer came from the library, that it was not used after a function took it, or that a text has as many bytes as the caller says.
+Rust, Python and Swift need the same care, so wrap the functions in a type of that language that frees its value once.
+
+### Threads, stacks and failures
+
+- Every thread may call a library, and one at a time runs in it: the others wait. So a function that calls C must not wait for another thread that calls the library.
+- C that a function calls may call the library again.
+- `spawn`, channels and locks are `E3900` in a library. `par let` runs its parts one after the other.
+- The library uses the stack of the thread that calls it. A recursion that is too deep hits the guard page of that stack, and the process ends.
+- When memory runs out (status 134), or a condition is false, the whole process ends. An exception must not pass through a function of the library.
+- What `print` writes is out when the function returns.
+- A library changes no signal handlers, and its memory stays until the process ends.
+- On Linux the process needs the C library of GNU. On x86-64 a process can have one library made by Vow, because its
+  memory has a fixed address (0x18000000 and up); the second one ends the process with a message. On ARM64 there can be any number.
+
 ## How a call is made
 
 The compiler makes a small function, a *stub*, for each declared one that is reached. It moves the arguments from the registers of Vow's
@@ -208,3 +270,5 @@ own convention to those of C (AAPCS64, Apple's variant of it, or System V for x8
 When all arguments are numbers in registers, a call costs a few moves more than one in C.
 `crates/backend/src/cabi.rs` says which part of a value goes where, `a64c.rs` and `x86c.rs` write the code, and `macho.rs` and `elfdyn.rs` the tables of the loader.
 `crates/cli/tests/ffi/lib.c` is a library that the C compiler of the system builds in the tests, with a function for each of these cases.
+
+For a library, `library.rs` says what happens before and after each of its functions, and `object.rs` writes object files and archives.
