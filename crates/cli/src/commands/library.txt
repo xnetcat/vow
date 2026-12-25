@@ -69,4 +69,5 @@ trie: Longest Next Place Put Removed Trie Walk free free_walk from get has len l
 bloom: Filter add clone free has new of
 fuzzy: Hit Match closest distance find free likeness rank typos
 rrule: Next Parsed Rule Unit Walk free free_walk next parse start
-grammar: Error Grammar Node Parsed Read Tree free free_error free_tree message name node parse parse_as read rule show text
+grammar: Error Grammar Node Parsed Read Tree free free_error free_tree message name node parse parse_deep read rule show text
+jsonrpc: Answer Frame Reply Response Served answer bad_params call frame free no_method notify read read_all response together unframe

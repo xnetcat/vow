@@ -423,6 +423,54 @@ proc main() -> i64 {
 }
 ```
 
+### `std/jsonrpc.vow`
+
+JSON-RPC 2.0, for servers and clients. It works on texts, so that they can come over HTTP, a socket or a pipe.
+
+```vow
+import "std/jsonrpc.vow";
+
+// The state of this server is a sum. `params` is `null` if a call has none.
+proc serve(sum: i64, ref method: Str, ref params: json.Value) -> jsonrpc.Served(i64) {
+  if method == "add" {
+    let sum = sum + json.int(params, "n", 0);
+    jsonrpc.Served.served(sum, jsonrpc.Reply.result(json.Value.int(sum)))
+  } else {
+    jsonrpc.Served.served(sum, jsonrpc.no_method(method))
+  }
+}
+
+proc main() -> i64 {
+  let call = jsonrpc.call(1, "add", json.put_int(json.object(), "n", 5));
+  print_line(call);
+  let answer(sum, out) = jsonrpc.answer(call, 0, serve);
+  print_line(out);
+  match jsonrpc.read(out) {
+    result(id, x) => {
+      let n = json.as_int(x, 0);
+      print($"the sum is {n}\n");
+      json.free(id);
+      json.free(x)
+    },
+    other => jsonrpc.free(other),
+  };
+  Str.drop(call);
+  Str.drop(out);
+  if sum == 5 { 0 } else { 1 }
+}
+// prints: {"jsonrpc":"2.0","id":1,"method":"add","params":{"n":5}}
+// prints: {"jsonrpc":"2.0","result":5,"id":1}
+// prints: the sum is 5
+```
+
+| | |
+| --- | --- |
+| `jsonrpc.answer(s, state, serve)` | The new state and what is to be sent back; that is empty for calls that want no answer. Lists of calls, texts that are no JSON and calls that are none are dealt with. |
+| `Reply.result(v)`, `Reply.error(code, why)`, `Reply.error_with(code, why, data)`, `jsonrpc.no_method(name)`, `jsonrpc.bad_params(why)` | What a method gives. |
+| `jsonrpc.call(id, method, params)`, `jsonrpc.notify(method, params)`, `jsonrpc.together(calls)` | The texts a client sends. |
+| `jsonrpc.read(s)`, `jsonrpc.read_all(s)` | `result(id, value)`, `error(id, code, why, data)` or `bad(why)`; all of them for calls that were sent together. |
+| `jsonrpc.frame(s)`, `jsonrpc.unframe(s, at, most)` | Messages one after the other, each with its `Content-Length`, as language servers send them. A longer one than `most` is refused before it is read. |
+
 ### `std/grammar.vow`
 
 Reads formats of your own. A grammar is a text with rules; `grammar.read` checks it, and `grammar.parse` makes a tree of a text or says where it does not
@@ -494,11 +542,8 @@ proc main() -> i64 {
   Str.drop(rules);
   r
 }
-```
-
-```text
-14 from (sum (product (number "2") (sum (product (number "3")) (product (number "4")))))
-line 1, column 5: expected number or "("
+// prints: 14 from (sum (product (number "2") (sum (product (number "3")) (product (number "4")))))
+// prints: line 1, column 5: expected number or "("
 ```
 
 | In a grammar | Fits |
@@ -514,7 +559,9 @@ line 1, column 5: expected number or "("
 | `_name = ..` | a rule that is not in the tree; what is below it is |
 
 A rule that would call itself without having read anything (`sum = sum "+" x`) is an error of the grammar. JSON of 4.65 MB was read into a tree of 1.6
-million nodes in 480 ms. Parts of rules may stand in each other 4000 deep; a text that goes deeper is refused.
+million nodes in 0.6 s. Parts of rules may stand in each other 600 deep, which is
+about 140 lists in each other in JSON, and a text that goes deeper is refused; `grammar.parse_deep(g, rule, s, depth)` takes another number. In a browser
+1000 is too much for the stack, natively 4000 is not.
 
 ## 4. Numbers
 

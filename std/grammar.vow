@@ -18,8 +18,9 @@
 // below it in the tree. Rules whose names begin with `_` are not in the tree, but what is below them is.
 //
 // What a rule found at a place is kept for the last 65536 places and rules, so that the time grows with the length of the text and not with the number of
-// ways to read it, unless rules go back further than that. Parts of rules may stand in each other 4000 deep; for JSON that is about 900 lists in each
-// other. A rule that would call itself without reading anything is refused by `grammar.read`.
+// ways to read it, unless rules go back further than that. Parts of rules may stand in each other 600 deep; for JSON that is about 140 lists in each
+// other. `grammar.parse_deep` takes another number. So lists are written with `*` and not with a rule that ends with itself. A rule that would call itself
+// without reading anything is refused by `grammar.read`.
 //
 // Proved: that no place is out of bounds. Tested: the trees and the errors, against another interpreter in Python, with random grammars.
 
@@ -41,6 +42,9 @@ type grammar.Part {
   call(rule: i64),
   both(a: i64, b: i64),
   either(a: i64, b: i64),
+  // The same with a rule in front, which takes less of the stack.
+  rule_and(rule: i64, b: i64),
+  rule_or(rule: i64, b: i64),
   many(a: i64),
   ahead(a: i64),
   unless(a: i64),
@@ -142,6 +146,18 @@ fn grammar.in_name(b: i64) -> Bool {
 
 fn grammar.name_end(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) && grammar.in_name(s[i]) { grammar.name_end(s, i + 1) } else { i }
+}
+
+// Part `a` and then `b`, or one of them.
+fn grammar.pair(ref g: grammar.Grammar, a: i64, b: i64, choice: Bool) -> grammar.Part {
+  match grammar.part(g, a) {
+    call(rule) => if choice {
+      grammar.Part.rule_or(rule, b)
+    } else {
+      grammar.Part.rule_and(rule, b)
+    },
+    _ => if choice { grammar.Part.either(a, b) } else { grammar.Part.both(a, b) },
+  }
 }
 
 // Adds a part, which is then the last one.
@@ -296,9 +312,8 @@ fn grammar.joined(x: grammar.Reader, ref v: vec.Vec(i64), i: i64, choice: Bool) 
   if i in 0..vec.len(v) {
     let a = v[i];
     let b = x.last;
-    let x = grammar.with_part(
-      x, if choice { grammar.Part.either(a, b) } else { grammar.Part.both(a, b) }
-    );
+    let both = grammar.pair(x.g, a, b, choice);
+    let x = grammar.with_part(x, both);
     if 0 < i { grammar.joined(x, v, i - 1, choice) } else { x }
   } else {
     x
@@ -367,11 +382,13 @@ rec {
       } else if c == '+' {
         let x = grammar.with_part(x, grammar.Part.many(a));
         let more = x.last;
-        grammar.at(grammar.with_part(x, grammar.Part.both(a, more)), end + 1)
+        let both = grammar.pair(x.g, a, more, false);
+        grammar.at(grammar.with_part(x, both), end + 1)
       } else if c == '?' {
         let x = grammar.with_part(x, grammar.Part.empty);
         let none = x.last;
-        grammar.at(grammar.with_part(x, grammar.Part.either(a, none)), end + 1)
+        let either = grammar.pair(x.g, a, none, true);
+        grammar.at(grammar.with_part(x, either), end + 1)
       } else {
         x
       }
@@ -444,6 +461,8 @@ fn grammar.can_be_empty(
       call(rule) => grammar.flag(rules, rule),
       both(a, b) => grammar.flag(v, a) && grammar.flag(v, b),
       either(a, b) => grammar.flag(v, a) || grammar.flag(v, b),
+      rule_and(rule, b) => grammar.flag(rules, rule) && grammar.flag(v, b),
+      rule_or(rule, b) => grammar.flag(rules, rule) || grammar.flag(v, b),
       many(_) => true,
       ahead(_) => true,
       unless(_) => true,
@@ -507,6 +526,15 @@ fn grammar.beginnings(
         if grammar.flag(empty, a) { grammar.edge(n, v, i, b) } else { v }
       },
       either(a, b) => grammar.edge(n, grammar.edge(n, v, i, a), i, b),
+      rule_and(rule, b) => {
+        let v = grammar.edge(n, v, i, vec.len(g.parts) + rule);
+        if grammar.flag(empty, grammar.rule_at(g, rule).part) {
+          grammar.edge(n, v, i, b)
+        } else {
+          v
+        }
+      },
+      rule_or(rule, b) => grammar.edge(n, grammar.edge(n, v, i, vec.len(g.parts) + rule), i, b),
       many(a) => grammar.edge(n, v, i, a),
       ahead(a) => grammar.edge(n, v, i, a),
       unless(a) => grammar.edge(n, v, i, a),
@@ -653,7 +681,7 @@ type grammar.State : Own {
     at: i64, good: Bool, below: i64,
     // The rule for a word that is being read and where it began, or -1.
     word: i64,
-    word_at: i64, quiet: Bool, depth: i64, too_deep: Bool,
+    word_at: i64, quiet: Bool, depth: i64, most: i64, too_deep: Bool,
     // The last blanks.
     blank: i64,
     blank_end: i64,
@@ -665,7 +693,7 @@ type grammar.State : Own {
 }
 
 fn grammar.free_state(x: grammar.State) -> Unit {
-  let state(_, _, _, _, _, _, _, _, _, _, _, wanted, nodes, cells, memo) = x;
+  let state(_, _, _, _, _, _, _, _, _, _, _, _, wanted, nodes, cells, memo) = x;
   let _ = vec.drop(wanted);
   let _ = vec.drop(nodes);
   let _ = vec.drop(cells);
@@ -741,6 +769,31 @@ fn grammar.with_node(x: grammar.State, i: i64) -> grammar.State {
   }
 }
 
+// The state behind a rule that was tried at `at`, behind the blanks at `from`: its node, what is kept of it, and `below`, what was there before.
+fn grammar.called(
+  x: grammar.State, rule: i64, word: Bool, starts: Bool, silent: Bool, inside: Bool, from: i64,
+  at: i64, key: i64, below: i64
+) -> grammar.State {
+  let x = if starts { x with { word = -1 } } else { x };
+  let to = x.at;
+  let list = if word { -1 } else { x.below };
+  let good = x.good;
+  let new = if good && !inside { vec.len(x.nodes) } else { -1 };
+  let x = if 0 <= new {
+    x with { nodes = vec.push(x.nodes, grammar.Raw.raw(rule, at, to, list)) }
+  } else {
+    x
+  };
+  let m = grammar.Memo.memo(key, if good { to } else { -1 }, new, silent);
+  let x = x with { below = below, memo = grammar.keep(x.memo, m) };
+  if good {
+    grammar.with_node(x, new)
+  } else {
+    let x = if starts { grammar.miss(x, -1 - rule) } else { x };
+    x with { at = from }
+  }
+}
+
 rec {
   // Goes on behind what the rule `_` takes, as often as it fits.
   proc grammar.skip(ref g: grammar.Grammar, ref s: Str, x: grammar.State) -> grammar.State {
@@ -765,6 +818,13 @@ rec {
     }
   }
 
+  // Something was there that must not be there.
+  proc grammar.unwanted(
+    ref g: grammar.Grammar, ref s: Str, part: i64, x: grammar.State
+  ) -> grammar.State {
+    if x.good { grammar.miss(grammar.skip(g, s, x), part) } else { x with { good = true } }
+  }
+
   // Tries part `part` at the place of the state. If it does not fit, place and nodes are as before.
   proc grammar.run(
     ref g: grammar.Grammar, ref s: Str, part: i64, x: grammar.State
@@ -775,14 +835,22 @@ rec {
     let x = loop (
       part: i64 = part, x: grammar.State = x with { depth = depth + 1 }
     ) -> grammar.State {
-      match if depth < 4000 { grammar.part(g, part) } else { grammar.Part.empty } {
-        empty => break(x with { good = true, too_deep = x.too_deep || 4000 <= depth }),
+      match if depth < x.most { grammar.part(g, part) } else { grammar.Part.empty } {
+        empty => break(x with { good = true, too_deep = x.too_deep || x.most <= depth }),
         both(a, b) => {
           let x = grammar.run(g, s, a, x);
           if x.good { continue(b, x) } else { break(x) }
         },
         either(a, b) => {
           let x = grammar.run(g, s, a, x);
+          if x.good { break(x) } else { continue(b, x) }
+        },
+        rule_and(rule, b) => {
+          let x = grammar.call(g, s, rule, x);
+          if x.good { continue(b, x) } else { break(x) }
+        },
+        rule_or(rule, b) => {
+          let x = grammar.call(g, s, rule, x);
           if x.good { break(x) } else { continue(b, x) }
         },
         many(a) => break(
@@ -808,11 +876,7 @@ rec {
           let kept = x.below;
           let quiet = x.quiet;
           let x = grammar.run(g, s, a, x with { quiet = true });
-          let fits = x.good;
-          let x = x with { at = at, below = kept, quiet = quiet };
-          break(
-            if fits { grammar.miss(grammar.skip(g, s, x), part) } else { x with { good = true } }
-          )
+          break(grammar.unwanted(g, s, part, x with { at = at, below = kept, quiet = quiet }))
         },
         call(rule) => break(grammar.call(g, s, rule, x)),
         literal(a, b) => {
@@ -860,6 +924,7 @@ rec {
   proc grammar.call(
     ref g: grammar.Grammar, ref s: Str, rule: i64, x: grammar.State
   ) -> grammar.State {
+    let from = x.at;
     let x = grammar.skip(g, s, x);
     let at = x.at;
     let inside = 0 <= x.word;
@@ -868,7 +933,7 @@ rec {
     let silent = grammar.silent(x);
     if m.key == key && (!m.quiet || silent) {
       if m.to < 0 {
-        x with { good = false }
+        x with { good = false, at = from }
       } else {
         grammar.with_node(x with { good = true, at = m.to }, m.node)
       }
@@ -880,19 +945,7 @@ rec {
       let x = grammar.run(
         g, s, r.part, if starts { x with { word = rule, word_at = at } } else { x }
       );
-      let x = if starts { x with { word = -1 } } else { x };
-      let to = x.at;
-      let list = if r.word { -1 } else { x.below };
-      let good = x.good;
-      let new = if good && !inside { vec.len(x.nodes) } else { -1 };
-      let x = if 0 <= new {
-        x with { nodes = vec.push(x.nodes, grammar.Raw.raw(rule, at, to, list)) }
-      } else {
-        x
-      };
-      let m = grammar.Memo.memo(key, if good { to } else { -1 }, new, silent);
-      let x = x with { below = below, memo = grammar.keep(x.memo, m) };
-      if good { grammar.with_node(x, new) } else if starts { grammar.miss(x, -1 - rule) } else { x }
+      grammar.called(x, rule, r.word, starts, silent, inside, from, at, key, below)
     }
   }
 }
@@ -949,8 +1002,10 @@ fn grammar.memos(n: i64, v: vec.Vec(grammar.Memo)) -> vec.Vec(grammar.Memo) decr
   if 0 < n { grammar.memos(n - 1, vec.push(v, grammar.Memo.memo(-1, 0, 0, false))) } else { v }
 }
 
-// Reads the whole of `s`, which has to be UTF-8, by rule number `rule`.
-proc grammar.parse_as(ref g: grammar.Grammar, rule: i64, ref s: Str) -> grammar.Parsed {
+// Reads the whole of `s`, which has to be UTF-8, by rule number `rule`. Parts of rules may stand in each other `depth` deep: 4000 need 4 MB of the stack.
+proc grammar.parse_deep(
+  ref g: grammar.Grammar, rule: i64, ref s: Str, depth: i64
+) -> grammar.Parsed {
   // A place for each rule at each byte, or 65536: then what is kept is that of the last few thousand bytes.
   let size = loop (n: i64 = 16) -> i64 {
     if n < 65536 && i64.div(n, vec.len(g.rules) * 2 + 1) <= Str.len(s) {
@@ -960,7 +1015,7 @@ proc grammar.parse_as(ref g: grammar.Grammar, rule: i64, ref s: Str) -> grammar.
     }
   };
   let x = grammar.State.state(
-    0, true, -1, -1, 0, false, 0, false, -1, -1, 0, vec.new(), vec.new(), vec.new(),
+    0, true, -1, -1, 0, false, 0, depth, false, -1, -1, 0, vec.new(), vec.new(), vec.new(),
     grammar.memos(size, vec.with_capacity(grammar.Memo, size))
   );
   let x = grammar.call(g, s, rule, x);
@@ -975,7 +1030,7 @@ proc grammar.parse_as(ref g: grammar.Grammar, rule: i64, ref s: Str) -> grammar.
     grammar.free_state(x);
     grammar.Parsed.ok(grammar.Tree.tree(out))
   } else {
-    let state(_, _, _, _, _, _, _, too_deep, _, _, far, wanted, nodes, cells, memo) = x;
+    let state(_, _, _, _, _, _, _, _, too_deep, _, _, far, wanted, nodes, cells, memo) = x;
     vec.drop(nodes);
     vec.drop(cells);
     vec.drop(memo);
@@ -989,7 +1044,7 @@ proc grammar.parse_as(ref g: grammar.Grammar, rule: i64, ref s: Str) -> grammar.
 
 // The same by the first rule of the grammar.
 proc grammar.parse(ref g: grammar.Grammar, ref s: Str) -> grammar.Parsed {
-  grammar.parse_as(g, 0, s)
+  grammar.parse_deep(g, 0, s, 600)
 }
 
 // ----- Looking at a tree -----

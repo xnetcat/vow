@@ -2029,6 +2029,171 @@ _ := [ \t\n\r]+ / "#" [^\n]*
         same("alike", own, s, "yes")
 
 
+# ----- std/jsonrpc.vow -----
+
+def jsonrpc(rnd):
+    import json
+
+    def load(s):
+        return json.loads(s, parse_constant=lambda x: json.loads(""))
+
+    def server(s):
+        """What the specification asks for, and the number of calls that were made."""
+        n = 0
+
+        def failed(id, code, data=None):
+            return {"jsonrpc": "2.0", "id": id, "error": {"code": code} | ({"data": data} if data else {})}
+
+        def one(x):
+            nonlocal n
+            if not isinstance(x, dict):
+                return failed(None, -32600)
+            id = x.get("id")
+            known = id is None or type(id) in (int, float, str)
+            if x.get("jsonrpc") != "2.0" or not known or not isinstance(x.get("method"), str) or "params" in x and not isinstance(x["params"], (list, dict)):
+                return failed(id if known else None, -32600)
+            n += 1
+            m, p = x["method"], x.get("params", [])
+            if m == "subtract":
+                a, b = (p.get("minuend", 0), p.get("subtrahend", 0) if "minuend" in p else 0) if isinstance(p, dict) else [*p, 0, 0][:2]
+                r = {"result": (a if type(a) is int else 0) - (b if type(b) is int else 0)}
+            elif m in ("count", "null"):
+                r = {"result": n if m == "count" else None}
+            else:
+                r = {"error": {"refuse": {"code": -32602}, "fail": {"code": 7, "data": n}}.get(m, {"code": -32601})}
+            return {"jsonrpc": "2.0", "id": id} | r if "id" in x else None
+        try:
+            x = load(s)
+        except ValueError:
+            return 0, failed(None, -32700, "parse")
+        if not isinstance(x, list) or not x:
+            r = one(x)
+        else:
+            r = [y for x in x if (y := one(x)) is not None] or None
+        return n, r
+
+    def bare(x):
+        """Without the words for people, which are there."""
+        if isinstance(x, list):
+            return [bare(y) for y in x]
+        if isinstance(x, dict) and "error" in x:
+            message = x["error"].pop("message")
+            assert message and isinstance(message, str)
+            if x["error"]["code"] == -32700:
+                assert "column" in x["error"]["data"]
+                x["error"]["data"] = "parse"
+        return x
+
+    def alike(want):
+        def test(answer):
+            n, _, r = answer.partition(" ")
+            return int(n) == want[0] and (bare(json.loads(r)) if r else None) == want[1] and repr(json.loads(r) if r else None).count("1.0") == repr(want[1]).count("1.0")
+        return test
+
+    def value(depth=2):
+        x = rnd.random()
+        if x < .3 and depth:
+            return [value(depth - 1) for _ in range(rnd.randrange(3))]
+        if x < .5 and depth:
+            return {rnd.choice(["minuend", "subtrahend", "a"]): value(depth - 1) for _ in range(rnd.randrange(3))}
+        return rnd.choice([None, True, 1, -7, 42, 2.5, "", "x", "\u00e9\"\n"])
+
+    def request():
+        if rnd.random() < .05:
+            return value()
+        x = {"jsonrpc": "2.0", "method": rnd.choice(["subtract", "count", "null", "refuse", "fail", "foo", "\u00e9"])}
+        if rnd.random() < .7:
+            x["params"] = rnd.choice([[42, 23], {"minuend": 42, "subtrahend": 23}, [], {}, value()])
+        if rnd.random() < .8:
+            x["id"] = rnd.choice([1, 2, "a", "\u00e9", 1.5, value()])
+        if rnd.random() < .1:
+            x[rnd.choice(["jsonrpc", "method", "more"])] = value()
+        if rnd.random() < .05:
+            del x[rnd.choice(["jsonrpc", "method"])]
+        items = list(x.items())
+        rnd.shuffle(items)
+        return dict(items)
+
+    def text(x):
+        s = json.dumps(x, ensure_ascii=rnd.random() < .5, indent=rnd.choice([None, None, 1]))
+        if rnd.random() < .15:
+            i = rnd.randrange(len(s) + 1)
+            s = s[:i] + rnd.choice(["", ",", "]", "{", "\"", "1", " "]) + s[i + rnd.randrange(3):]
+        return s
+
+    def response(s):
+        try:
+            return understood(load(s))
+        except ValueError:
+            return "bad"
+
+    def all_of(s):
+        try:
+            x = load(s)
+        except ValueError:
+            return ["bad"]
+        return [understood(y) for y in reversed(x)] if isinstance(x, list) else [understood(x)]
+
+    def understood(x):
+        if not isinstance(x, dict) or x.get("jsonrpc") != "2.0" or "id" not in x or ("result" in x) == ("error" in x):
+            return "bad"
+        if "result" in x:
+            return {"id": x["id"], "result": x["result"]}
+        e = x["error"]
+        if not isinstance(e, dict) or type(e.get("code")) is not int or not isinstance(e.get("message"), str):
+            return "bad"
+        return {"id": x["id"], "code": e["code"], "why": e["message"], "data": e.get("data")}
+    before = "{}"
+    for _ in range(12000):
+        s = text(request() if rnd.random() < .6 else [request() for _ in range(rnd.randrange(5))])
+        same("serve", s, "", alike(server(s)))
+        x = {"jsonrpc": "2.0", "id": value(), "result": value()}
+        if rnd.random() < .5:
+            del x["result"]
+            x["error"] = {"code": rnd.choice([1, -32601, value()]), "message": rnd.choice(["no", value()]), "data": value()}
+            if rnd.random() < .3:
+                del x["error"][rnd.choice(["code", "message", "data"])]
+        if rnd.random() < .2:
+            x[rnd.choice(["result", "error", "jsonrpc", "id"])] = value()
+        if rnd.random() < .1:
+            del x[rnd.choice(list(x))]
+        s = text(x)
+        same("read", s, "", lambda answer, want=response(s): json.loads(answer) == want)
+        s, before = f"[{s}, {before}]" if rnd.random() < .7 else s, s
+        same("all", s, "", lambda answer, want=all_of(s): json.loads(answer) == want)
+
+    def frames(s):
+        at, out = 0, ""
+        while True:
+            head, end, rest = s[at:].partition(b"\r\n\r\n")
+            if not end:
+                return out + ("bad" if len(head) > 8192 else "more")
+            n = -1
+            for line in head.split(b"\r\n"):
+                name, colon, x = line.partition(b":")
+                if name.lower() == b"content-length":
+                    n = int(x) if re.fullmatch(rb"\s*-?[0-9]+\s*", x) else -1
+            if not 0 <= n <= 50:
+                return out + "bad"
+            if len(rest) < n:
+                return out + "more"
+            at += len(head) + 4
+            out += f"{at}-{at + n} "
+            at += n
+    for _ in range(4000):
+        s = b""
+        for _ in range(rnd.randrange(4)):
+            body = rnd.choice(["", "{}", "\u00e9 x", "a\r\n\r\nb", "x" * 50, "x" * 51]).encode()
+            n = rnd.choice([str(len(body))] * 12 + ["x", "", "-1", "99999999999999999999", "3"])
+            lines = [f"{rnd.choice(['Content-Length', 'content-length'])}:{rnd.choice(['', ' ', '  '])}{n}"]
+            if rnd.random() < .3:
+                lines.insert(rnd.randrange(2), rnd.choice(["Content-Type: a", "nothing", "", "X:"]))
+            s += "\r\n".join(lines).encode() + b"\r\n\r\n" + body
+        s = s[:rnd.choice([len(s)] * 3 + [rnd.randrange(len(s) + 1)])]
+        same("frames", s, "", frames(s))
+    same("frames", b"x" * 9000, "", "bad")
+
+
 # ----- std/rrule.vow -----
 
 def rrule(rnd):

@@ -1,0 +1,147 @@
+// `std/jsonrpc.vow`: the examples of the specification. `ci/data_test.py jsonrpc` compares it with a server in Python.
+import "std/jsonrpc.vow";
+
+fn number(ref v: json.Value, name: Str, i: i64) -> i64 {
+  match v {
+    list(items) => {
+      let _ = Str.drop(name);
+      if i in 0..vec.len(items) { json.as_int(items[i], 0) } else { 0 }
+    },
+    _ => json.int(v, name, 0),
+  }
+}
+
+// The state is the number of calls.
+proc serve(n: i64, ref method: Str, ref params: json.Value) -> jsonrpc.Served(i64) {
+  let r = if method == "subtract" {
+    jsonrpc.Reply.result(
+      json.Value.int(number(params, "minuend", 0) - number(params, "subtrahend", 1))
+    )
+  } else if method == "sum" {
+    jsonrpc.Reply.result(
+      json.Value.int(number(params, "", 0) + number(params, "", 1) + number(params, "", 2))
+    )
+  } else if method == "update" {
+    jsonrpc.Reply.result(json.Value.null)
+  } else {
+    jsonrpc.no_method(method)
+  };
+  jsonrpc.Served.served(n + 1, r)
+}
+
+// What `s` is as an answer.
+proc reads(ref s: Str, ref want: Str) -> Bool {
+  let r = jsonrpc.read(s);
+  let is = match ref r {
+    result(_, _) => "result",
+    error(_, code, why, _) => $"error {code} {why}",
+    bad(_) => "bad",
+  };
+  jsonrpc.free(r);
+  let same = is == want;
+  Str.drop(is);
+  same
+}
+
+proc shows(ref s: Str, at: i64, most: i64, ref want: Str) -> Bool {
+  let is = match jsonrpc.unframe(s, at, most) {
+    message(from, to) => $"{from} {to}",
+    more => "more",
+    bad => "bad",
+  };
+  let same = is == want;
+  if !same { print_line(is) }
+  Str.drop(is);
+  same
+}
+
+proc is(ref s: Str, calls: i64, ref want: Str) -> Bool {
+  let answer(n, out) = jsonrpc.answer(s, 0, serve);
+  let same = out == want && n == calls;
+  if !same { print_line(out) }
+  Str.drop(out);
+  same
+}
+
+proc test.calls() -> Bool {
+  is(
+    r#"{"jsonrpc": "2.0", "method": "subtract", "params": [42, 23], "id": 1}"#, 1,
+    r#"{"jsonrpc":"2.0","result":19,"id":1}"#
+  )
+    && is(
+      r#"{"jsonrpc": "2.0", "method": "subtract", "params": {"subtrahend": 23, "minuend": 42}, "id": "x"}"#,
+      1, r#"{"jsonrpc":"2.0","result":19,"id":"x"}"#
+    )
+    && is(
+      r#"{"jsonrpc": "2.0", "method": "foobar", "id": "1"}"#, 1,
+      r#"{"jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found: foobar"},"id":"1"}"#
+    )
+}
+
+// Without an `id` nothing comes back, not even an error.
+proc test.no_answer() -> Bool {
+  is(r#"{"jsonrpc": "2.0", "method": "update", "params": [1,2,3,4,5]}"#, 1, r#""#)
+    && is(r#"{"jsonrpc": "2.0", "method": "foobar"}"#, 1, r#""#)
+    && is(
+      r#"[{"jsonrpc": "2.0", "method": "update"}, {"jsonrpc": "2.0", "method": "update", "params": [7]}]"#,
+      2, r#""#
+    )
+}
+
+proc test.no_calls() -> Bool {
+  is(
+    r#"{"jsonrpc": "2.0", "method": "foobar, "params": "bar", "baz]"#, 0,
+    r#"{"jsonrpc":"2.0","error":{"code":-32700,"message":"Parse error","data":"line 1, column 40: a `,` or `}` is expected here"},"id":null}"#,
+  )
+    && is(
+      r#"{"jsonrpc": "2.0", "method": 1, "params": "bar"}"#, 0,
+      r#"{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request"},"id":null}"#
+    )
+    && is(
+      r#"[]"#, 0,
+      r#"{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request"},"id":null}"#
+    )
+    && is(
+      r#"[1, 2]"#, 0,
+      r#"[{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request"},"id":null},{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request"},"id":null}]"#,
+    )
+    && is(
+      r#"{"jsonrpc": "1.0", "method": "update", "id": 3}"#, 0,
+      r#"{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request"},"id":3}"#
+    )
+}
+
+proc test.together() -> Bool {
+  is(
+    r#"[{"jsonrpc": "2.0", "method": "sum", "params": [1,2,4], "id": "1"}, {"jsonrpc": "2.0", "method": "update", "params": [7]}, {"foo": "boo"}, {"jsonrpc": "2.0", "method": "foo.get", "params": {"name": "myself"}, "id": "5"}]"#,
+    3,
+    r#"[{"jsonrpc":"2.0","result":7,"id":"1"},{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request"},"id":null},{"jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found: foo.get"},"id":"5"}]"#,
+  )
+}
+
+proc test.a_client() -> Bool {
+  let a = jsonrpc.call(
+    5, "sum", json.Value.list(vec.push(json.Value, vec.new(), json.Value.int(4)))
+  );
+  let b = jsonrpc.notify("update", json.Value.null);
+  let s = jsonrpc.together(vec.push(vec.push(Str, vec.new(), a), b));
+  let sent = s
+    == r#"[{"jsonrpc":"2.0","id":5,"method":"sum","params":[4]},{"jsonrpc":"2.0","method":"update"}]"#;
+  Str.drop(s);
+  sent && reads(r#"{"jsonrpc":"2.0","result":null,"id":1}"#, "result")
+    && reads(r#"{"jsonrpc":"2.0","id":1}"#, "bad")
+    && reads(r#"{"jsonrpc":"2.0","error":{"code":-1,"message":"no"},"id":1}"#, "error -1 no")
+    && reads(r#"{"jsonrpc":"2.0","error":{"code":-1,"message":"no"},"result":1,"id":1}"#, "bad")
+    && reads("[1", "bad")
+}
+
+proc test.one_after_the_other() -> Bool {
+  let s = std.append(
+    jsonrpc.frame("{}"), "content-length: 1\r\nContent-Type: x\r\n\r\n7Content-Length: 9\r\n\r\n"
+  );
+  let good = shows(s, 0, 100, "21 23") && shows(s, 23, 100, "61 62") && shows(s, 62, 100, "more")
+    && shows(s, 62, 8, "bad") && shows("Content-Length: x\r\n\r\n", 0, 8, "bad")
+    && shows("Content-Length: 99999999999999999999\r\n\r\n", 0, 8, "bad");
+  Str.drop(s);
+  good
+}

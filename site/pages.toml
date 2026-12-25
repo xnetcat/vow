@@ -329,7 +329,7 @@ from = ["docs/DATA.md#Languages"]
 group = "Library"
 title = "YAML, XML, protobuf, tokens"
 url = "formats"
-about = "std/yaml.vow, std/msgpack.vow, std/cbor.vow and std/protobuf.vow, for types with derive (json); std/xml.vow, and std/jwt.vow for signed tokens."
+about = "std/yaml.vow, std/msgpack.vow, std/cbor.vow and std/protobuf.vow, for types with derive (json); std/xml.vow, std/jwt.vow for signed tokens, std/jsonrpc.vow for calls, and std/grammar.vow for formats of your own."
 from = ["docs/DATA.md#Formats"]
 
 [[page]]

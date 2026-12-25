@@ -22,3 +22,4 @@
 - `std/fuzzy.vow`: distances between words, "did you mean", and search with a few letters as in an editor.
 - `std/rrule.vow`: the times of events that come again, by the `RRULE`s of calendars, in time zones.
 - `std/grammar.vow`: a grammar as a text, by which texts are read into trees, with errors that say what was expected.
+- `std/jsonrpc.vow`: JSON-RPC 2.0 for servers and clients, and the framing of language servers.
