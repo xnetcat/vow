@@ -561,16 +561,17 @@ impl Checker<'_> {
         matches!(self.ev.g.get(name).and_then(|g| g.decl.as_deref()), Some(Decl::Extern(e)) if e.link == Link::Builtin && e.kind == FnKind::Total)
     }
 
-    /// `a`, elaborated, with its type, the function that `table` has for the type and the number of
-    /// parameters of the type. `form` is what needs elements.
+    /// `a`, elaborated, with its type, the function that `table` has for the type, or the type `D` itself under the name
+    /// `D.what`, and the number of parameters of the type. `form` is what needs elements.
     fn with_elements(
         &mut self,
         ctx: &mut Ctx,
         a: &TermRef,
-        table: &[(&str, &'static str)],
+        (table, what): (&[(&str, &'static str)], &str),
         form: &str,
+        span: Span,
         mode: Mode,
-    ) -> R<(TermRef, V, &'static str, usize)> {
+    ) -> R<(TermRef, V, String, usize)> {
         let found = self.infer(ctx, a, mode, Pos::Place)?;
         let indexed = |_: &Checker, ty: &V| matches!(&**ty, Val::Neu(Head::Global(n), _) if INDEXED.iter().any(|(t, _)| *t == &**n));
         let (ae, aty) = self.look_through(ctx, found, &indexed, a.span(), mode, Pos::Place)?;
@@ -578,9 +579,10 @@ impl Checker<'_> {
             return Err(());
         }
         let found = match &*aty {
-            Val::Neu(Head::Global(n), sp) => {
-                table.iter().find(|(t, _)| *t == &**n).filter(|(_, f)| self.is_builtin_fn(f)).map(|(_, f)| (*f, sp.len()))
-            }
+            Val::Neu(Head::Global(n), sp) => match table.iter().find(|(t, _)| *t == &**n) {
+                Some((_, f)) => self.is_builtin_fn(f).then(|| (f.to_string(), sp.len())),
+                None => self.element_function(n, what, sp.len(), span).map(|f| (f, sp.len())),
+            },
             _ => None,
         };
         let Some((f, of)) = found else {
@@ -588,33 +590,65 @@ impl Checker<'_> {
             let d = Diag::new(E_NOT_INDEXED, a.span(), format!("{form} needs a value that has elements by number"))
                 .note(format!("actual: {}", self.show(ctx, &aty)))
                 .note(format!("the types that have them: {}", types.join(", ")));
-            self.diags.push(d);
+            self.diags.push(match &*aty {
+                Val::Neu(Head::Global(n), _) if self.ev.g.get(&**n).and_then(|g| g.decl.as_deref()).is_some_and(|d| matches!(d, Decl::Data(_))) => {
+                    let lent = if self.is_linear(ctx, &aty) { "ref " } else { "" };
+                    let at = format!("fn {n}.at({lent}a: .., i: i64) -> ..");
+                    d.note(match what {
+                        "at" => format!("hint: so has a type with a function `{at} where 0 <= i, i < ..` in its file or in this one"),
+                        _ => format!("hint: so has a type with the functions `fn {n}.len({lent}a: ..) -> i64` and `{at} where 0 <= i, i < {n}.len(a)` in its file or in this one"),
+                    })
+                }
+                _ => d,
+            });
             return Err(());
         };
         Ok((ae, aty, f, of))
     }
 
+    /// `of.what` for a value of the type `of`, which has `params` parameters, and for `at` a number. As with
+    /// [`Checker::function_of`], but what comes after them is ghost: the facts, which a call leaves out.
+    fn element_function(&self, of: &str, what: &str, params: usize, span: Span) -> Option<String> {
+        let name = format!("{of}.{what}");
+        let decl = |name: &str| self.ev.g.get(name)?.decl.as_deref();
+        let (Decl::Fn(f), Some(of)) = (decl(&name)?, decl(of)) else { return None };
+        let near = f.span.file == of.span().file || f.span.file == span.file;
+        let values = if what == "len" { 1 } else { 2 };
+        let ghost = |p: &[vow_core::Param]| p.iter().all(|p| p.mult == Mult::Ghost);
+        let rest = f.params.get(params..)?;
+        let taken = rest.len() >= values
+            && ghost(&f.params[..params])
+            && ghost(&rest[values..])
+            && rest[..values].iter().all(|p| matches!(p.mult, Mult::Ref | Mult::Many));
+        (near && taken && f.kind == FnKind::Total).then_some(name)
+    }
+
     /// The number of elements of `a`, for `for x in a`.
     pub(crate) fn length(&mut self, ctx: &mut Ctx, a: &TermRef, span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
-        let (ae, aty, f, of) = self.with_elements(ctx, a, COUNTED, "`for x in a`", mode)?;
+        let (ae, aty, f, of) = self.with_elements(ctx, a, (COUNTED, "len"), "`for x in a`", span, mode)?;
         let mut args: Vec<TermRef> = (0..of).map(|_| mk(Term::LeftOut { span: a.span() })).collect();
         args.push(a.clone());
-        let r = self.call_of(ctx, f, args, vec![(ae, aty)], span, mode, pos)?;
-        self.find(span, Slot::Length, |me| me.started(ctx, f, &r.0, of));
+        let r = self.call_of(ctx, &f, args, vec![(ae, aty)], span, mode, pos)?;
+        if !self.ev.conv(ctx.depth(), &r.1, &vglobal(I64)) {
+            let d = Diag::new(E_NOT_INDEXED, a.span(), format!("`for x in a` needs the number of elements, which `{f}` does not give"));
+            self.diags.push(d.note("expected: i64".to_string()).note(format!("actual: {}", self.show(ctx, &r.1))));
+            return Err(());
+        }
+        self.find(span, Slot::Length, |me| me.started(ctx, &f, &r.0, of));
         Ok(r)
     }
 
     /// `a[i]`: the call of the function that reads an element of the type of `a`, with `auto` for
     /// the proofs that `i` is in bounds.
     fn element(&mut self, ctx: &mut Ctx, [a, i]: &[TermRef; 2], span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
-        let (ae, aty, f, of) = self.with_elements(ctx, a, INDEXED, "`a[i]`", mode)?;
+        let (ae, aty, f, of) = self.with_elements(ctx, a, (INDEXED, "at"), "`a[i]`", span, mode)?;
         // The parameters of the type come first in `f`, too, and follow from `a`.
         let mut args: Vec<TermRef> = (0..of).map(|_| mk(Term::LeftOut { span: a.span() })).collect();
         args.extend([a.clone(), i.clone()]);
-        let facts = self.arity(f).saturating_sub(args.len());
+        let facts = self.arity(&f).saturating_sub(args.len());
         args.extend((0..facts).map(|_| mk(Term::Auto { span: i.span() })));
-        let r = self.call_of(ctx, f, args, vec![(ae, aty.clone())], span, mode, pos)?;
-        self.find(span, Slot::Element, |me| me.started(ctx, f, &r.0, of));
+        let r = self.call_of(ctx, &f, args, vec![(ae, aty.clone())], span, mode, pos)?;
+        self.find(span, Slot::Element, |me| me.started(ctx, &f, &r.0, of));
         Ok(r)
     }
 
