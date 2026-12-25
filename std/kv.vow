@@ -1,0 +1,834 @@
+// A store of keys and values in a file, both of them any bytes. `import "std/kv.vow";`
+//
+//   let ok(db) = kv.open("shop.kv") else { error(e) => .. };
+//   kv.put(db, "user/1", "Ada");                      // on the disk when it answers `ok`
+//   kv.write(db, kv.unset(kv.set(kv.batch(), "a", "1"), "b"));   // all of it or nothing
+//   match kv.get(db, "user/1") { some(s) => .., none => .., error(e) => .. }
+//   kv.prefix(db, "user/", 100)                       // in the order of the bytes of the keys
+//
+// All keys are in memory, with the place of their value: 100 bytes and the key for each. Values stay in the file, and
+// finding one is one read. A change is written to the end of the file. When more than half of the file is out of date, what
+// is still there is copied to a second file, `shop.kv-b`, and the first one is removed; the next time it is the other way
+// round. The write that starts this waits for it.
+//
+// After a crash or a power failure all writes are there that had answered `ok`, and of the one that was going on all or
+// nothing. After `kv.write_later` some of the last writes may be missing, never one before another that is there. A
+// checksum guards every write and every value. A file that was damaged in another way is an error when it is opened, or
+// when the value is read. Damage to the last write alone looks like a power failure: that write is gone then.
+//
+// One program has a store open at a time: another one gets `busy`. Threads share it with `kv.share`.
+
+import "std/disk.vow";
+import "std/gzip.vow";
+import "std/option.vow";
+import "std/ordmap.vow";
+import "std/shared.vow";
+import "std/vec.vow";
+
+// `at`: the place in the file that cannot be right.
+type kv.Error { io(code: i64), busy, foreign, damaged(at: i64) }
+
+fn kv.message(e: kv.Error) -> Str {
+  match e {
+    io(code) => io.message(code),
+    busy => "another program has the store open",
+    foreign => "this file is not a store of std/kv.vow",
+    damaged(at) => $"the store is damaged at byte {at}",
+  }
+}
+
+type kv.Done { ok, error(e: kv.Error) }
+
+type kv.Got : Own { some(value: Str), none, error(e: kv.Error) }
+
+type kv.Pair : Own { pair(key: Str, value: Str) } derive (free)
+
+type kv.Pairs : Own { ok(v: vec.Vec(kv.Pair)), error(e: kv.Error) }
+
+// Where a value is.
+type kv.Entry { entry(at: i64, len: i64, sum: i64) }
+
+fn kv.le(ref a: Str, ref b: Str) -> Bool { text.compare(a, b) <= 0 }
+
+fn kv.Index() -> Own { ordmap.Map(Str, kv.Entry, kv.le) }
+
+// `side`: which of the two files. `end`: its size; everything before `safe` is certain to be there after a crash. `live`:
+// the bytes that are not out of date. `next`: the size from which on it is copied. `broken`: a write failed, and nobody
+// knows what is on the disk.
+type kv.State : Own {
+  state(
+    d: disk.Disk, file: i64, lock: i64, side: i64, turn: i64, end: i64, safe: i64, live: i64, next: i64,
+    broken: Bool, keys: kv.Index()
+  ),
+}
+
+type kv.Db : Own { db(s: shared.Cell(kv.State)) }
+
+type kv.Opened : Own { ok(db: kv.Db), error(e: kv.Error) }
+
+// ----- What is in a file -----
+//
+// Numbers have 8 bytes, the lowest first. The file begins with 64 bytes: "vowkv 1\n", the number of times it was copied,
+// and the CRC-32 of these 16 bytes. After that come the writes:
+//
+//   checksum   of everything after it
+//   length     of the changes
+//   safe       how much of the file was on the disk for certain when this was written
+//   changes    length of the key, length of the value or -1 for a key that is taken out, checksum of the value, key, value
+//   zeros      up to a multiple of 8
+
+fn kv.head_size() -> i64 { 64 }
+
+fn kv.word(ref s: Str, i: i64) -> i64 { if 0 <= i && i <= Str.len(s) - 8 { text.word(s, i) } else { 0 } }
+
+fn kv.zeros(s: Str, n: i64) -> Str decreases n { if 0 < n { kv.zeros(text.push_byte(s, 0), n - 1) } else { s } }
+
+fn kv.head(turn: i64) -> Str {
+  let s = text.push_word("vowkv 1\n", turn);
+  let sum = gzip.crc32(s);
+  kv.zeros(text.push_word(s, sum), 40)
+}
+
+// The turn in the head of a file, or 0.
+fn kv.turn_of(ref s: Str) -> i64 {
+  let turn = kv.word(s, 8);
+  let good = 0 < turn && 64 <= Str.len(s) && text.starts_with(s, "vowkv 1\n") && kv.word(s, 16) == gzip.crc_of(s, 0, 16);
+  if good { turn } else { 0 }
+}
+
+// Whether `s` can be left of a store whose first 64 bytes were being written when the power failed.
+fn kv.is_begun(ref s: Str, ref whole: Str, i: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    (s[i] == 0 || s[i] == text.byte_at(whole, i)) && kv.is_begun(s, whole, i + 1)
+  } else {
+    Str.len(s) <= 64
+  }
+}
+
+// How many bytes the write at `i` has in all, 0 when it is none. `s` has the bytes of the file from `base` on.
+fn kv.frame(ref s: Str, i: i64, base: i64) -> i64 {
+  let len = kv.word(s, i + 8);
+  let safe = kv.word(s, i + 16);
+  let whole = 24 + i64.and(len + 7, -8);
+  if 0 <= i && 0 < len && len <= Str.len(s) && whole <= Str.len(s) - i && 0 <= safe && safe <= base + i {
+    if kv.word(s, i) == gzip.crc_of(s, i + 8, i + whole) { whole } else { 0 }
+  } else {
+    0
+  }
+}
+
+type kv.Kept : Own { kept(keys: kv.Index(), live: i64, bad: i64) }
+
+fn kv.weight(ref key: Str, e: kv.Entry) -> i64 { 24 + Str.len(key) + e.len }
+
+// Does the changes `s[i..end]`. `bad`: the place of one that is none, or -1.
+proc kv.apply(keys: kv.Index(), live: i64, ref s: Str, i: i64, end: i64, base: i64) -> kv.Kept {
+  loop (keys: kv.Index() = keys, live: i64 = live, i: i64 = i) -> kv.Kept {
+    if i < end {
+      let k = kv.word(s, i);
+      let n = kv.word(s, i + 8);
+      let left = end - i - 24;
+      if 0 <= left && 0 <= k && k <= left && -1 <= n && n <= left - k {
+        let key = text.slice(s, i + 24, i + 24 + k);
+        if n < 0 {
+          match ordmap.remove(Str, kv.Entry, kv.le, keys, key) {
+            missing(m) => {
+              Str.drop(key);
+              continue(m, live, i + 24 + k)
+            },
+            removed(m, old, e) => {
+              let w = kv.weight(old, e);
+              Str.drop(old);
+              Str.drop(key);
+              continue(m, live - w, i + 24 + k)
+            },
+          }
+        } else {
+          let e = kv.Entry.entry(base + i + 24 + k, n, kv.word(s, i + 16));
+          match ordmap.insert(Str, kv.Entry, kv.le, keys, key, e) {
+            fresh(m) => continue(m, live + 24 + k + n, i + 24 + k + n),
+            replaced(m, old, e) => {
+              let w = kv.weight(old, e);
+              Str.drop(old);
+              continue(m, live - w + 24 + k + n, i + 24 + k + n)
+            },
+          }
+        }
+      } else {
+        break(kv.Kept.kept(keys, live, base + i))
+      }
+    } else {
+      break(kv.Kept.kept(keys, live, -1))
+    }
+  }
+}
+
+fn kv.free_keys(m: kv.Index()) -> Unit { ordmap.free(Str, kv.Entry, kv.le, m, Str.drop, fn(e) => Unit.unit) }
+
+// ----- Opening -----
+
+fn kv.name(side: i64) -> Str { if side == 0 { "" } else { "-b" } }
+
+type kv.Loaded : Own { ok(keys: kv.Index(), live: i64, end: i64), error(e: kv.Error) }
+
+// Whether a write that is whole follows the one at `at`, which is not, and says that `at` was on the disk before.
+proc kv.is_followed(ref s: Str, at: i64, base: i64) -> Bool {
+  loop (i: i64 = at + 8, work: i64 = 0) -> Bool {
+    if i <= Str.len(s) - 24 {
+      let safe = kv.word(s, i + 16);
+      let len = kv.word(s, i + 8);
+      if base + at < safe && 0 < len && len <= Str.len(s) - i - 24 {
+        // Bytes that look like the beginning of a write everywhere would cost a checksum each.
+        if 0 < kv.frame(s, i, base) || 16 * Str.len(s) < work { break(true) } else { continue(i + 8, work + len) }
+      } else {
+        continue(i + 8, work)
+      }
+    } else {
+      break(false)
+    }
+  }
+}
+
+// Reads all writes of a file, up to the first that is not whole. That one is the last, which the power interrupted: nothing
+// after it says that it was on the disk.
+proc kv.load(ref d: disk.Disk, file: i64) -> kv.Loaded {
+  match disk.size(d, file) {
+    error(code) => kv.Loaded.error(kv.Error.io(code)),
+    ok(size) => loop (
+      at: i64 = 64, keys: kv.Index() = ordmap.new(kv.le), live: i64 = 0, s: Str = "", base: i64 = 64, want: i64 = 4194304
+    ) -> kv.Loaded {
+      let whole = kv.frame(s, at - base, base);
+      if 0 < whole {
+        let i = at - base;
+        let kept(keys, live, bad) = kv.apply(keys, live, s, i + 24, i + 24 + kv.word(s, i + 8), base);
+        if 0 <= bad {
+          Str.drop(s);
+          kv.free_keys(keys);
+          break(kv.Loaded.error(kv.Error.damaged(bad)))
+        } else {
+          continue(at + whole, keys, live, s, base, 4194304)
+        }
+      } else if base + Str.len(s) < size {
+        // The next piece, and the rest of the file when that is not enough for one write.
+        let more = if base == at && 0 < Str.len(s) { size - at } else { want };
+        Str.drop(s);
+        match disk.read(d, file, at, more) {
+          ok(s) => if s == "" {
+            Str.drop(s);
+            break(kv.Loaded.ok(keys, live, at))
+          } else {
+            continue(at, keys, live, s, at, want)
+          },
+          error(code) => {
+            kv.free_keys(keys);
+            break(kv.Loaded.error(kv.Error.io(code)))
+          },
+        }
+      } else {
+        let bad = kv.is_followed(s, at - base, base);
+        Str.drop(s);
+        if bad {
+          kv.free_keys(keys);
+          break(kv.Loaded.error(kv.Error.damaged(at)))
+        } else {
+          break(kv.Loaded.ok(keys, live, at))
+        }
+      }
+    },
+  }
+}
+
+fn kv.done(r: io.Done) -> kv.Done {
+  match r {
+    ok => kv.Done.ok,
+    error(code) => kv.Done.error(kv.Error.io(code)),
+  }
+}
+
+// `turn`: 0 for a file without the head of a store. `size` is -1 for one that is not there.
+type kv.Look : Own { look(d: disk.Disk, file: i64, size: i64, turn: i64, head: Str), error(d: disk.Disk, e: kv.Error) }
+
+proc kv.look(d: disk.Disk, side: i64) -> kv.Look {
+  let name = kv.name(side);
+  let there = disk.exists(d, name);
+  if there {
+    let opened(d, r) = disk.open(d, name, false);
+    Str.drop(name);
+    match r {
+      error(code) => kv.Look.error(d, kv.Error.io(code)),
+      ok(file) => match disk.size(d, file) {
+        error(code) => kv.Look.error(d, kv.Error.io(code)),
+        ok(size) => match disk.read(d, file, 0, 64) {
+          error(code) => kv.Look.error(d, kv.Error.io(code)),
+          ok(s) => {
+            let turn = kv.turn_of(s);
+            kv.Look.look(d, file, size, turn, s)
+          },
+        },
+      },
+    }
+  } else {
+    Str.drop(name);
+    kv.Look.look(d, -1, -1, 0, "")
+  }
+}
+
+// Makes `file` an empty store.
+proc kv.begin(ref d: disk.Disk, file: i64, turn: i64) -> io.Done {
+  disk.resize(d, file, 0)?;
+  let s = kv.head(turn);
+  let r = disk.write(d, file, 0, s);
+  Str.drop(s);
+  r?;
+  disk.sync(d, file)?;
+  disk.sync_names(d)
+}
+
+fn kv.refused(e: kv.Error) -> kv.Opened { kv.Opened.error(e) }
+
+proc kv.take(d: disk.Disk, file: i64, lock: i64, side: i64, turn: i64) -> kv.Opened {
+  match kv.load(d, file) {
+    error(e) => {
+      disk.drop(d);
+      kv.refused(e)
+    },
+    ok(keys, live, end) => {
+      // What the power interrupted is cut off, for good, before anything new is written behind it.
+      let r = match disk.size(d, file) {
+        error(code) => io.Done.error(code),
+        ok(size) => if end < size {
+          match disk.resize(d, file, end) { ok => disk.sync(d, file), error(code) => io.Done.error(code) }
+        } else {
+          // The last write can be whole and not be on the disk for certain.
+          disk.sync(d, file)
+        },
+      };
+      match r {
+        error(code) => {
+          kv.free_keys(keys);
+          disk.drop(d);
+          kv.refused(kv.Error.io(code))
+        },
+        ok => kv.Opened.ok(kv.Db.db(shared.new(
+          kv.State.state(d, file, lock, side, turn, end, end, live, 0, false, keys)
+        ))),
+      }
+    },
+  }
+}
+
+// Opens the store whose files are on `d`, and makes it when there is none.
+proc kv.open_on(d: disk.Disk) -> kv.Opened {
+  let opened(d, r) = disk.open(d, "-lock", true);
+  match r {
+    error(code) => {
+      disk.drop(d);
+      kv.refused(kv.Error.io(code))
+    },
+    ok(lock) => match disk.lock(d, lock, fs.Lock.write, 0, 1) {
+      error(code) => {
+        disk.drop(d);
+        kv.refused(if code == io.timed_out() { kv.Error.busy } else { kv.Error.io(code) })
+      },
+      ok => match kv.look(d, 0) {
+        error(d, e) => {
+          disk.drop(d);
+          kv.refused(e)
+        },
+        look(d, a, a_size, a_turn, a_head) => match kv.look(d, 1) {
+          error(d, e) => {
+            Str.drop(a_head);
+            disk.drop(d);
+            kv.refused(e)
+          },
+          look(d, b, b_size, b_turn, b_head) => {
+            let first = kv.head(1);
+            let begun = kv.is_begun(a_head, first, 0) && a_size <= 64 && b_size <= 64;
+            Str.drop(first);
+            Str.drop(a_head);
+            Str.drop(b_head);
+            if a_turn == 0 && b_turn == 0 {
+              if begun {
+                let opened(d, r) = if 0 <= a { disk.Opened.opened(d, io.Value.ok(a)) } else { disk.open(d, "", true) };
+                match r {
+                  error(code) => {
+                    disk.drop(d);
+                    kv.refused(kv.Error.io(code))
+                  },
+                  ok(a) => match kv.begin(d, a, 1) {
+                    ok => kv.take(d, a, lock, 0, 1),
+                    error(code) => {
+                      disk.drop(d);
+                      kv.refused(kv.Error.io(code))
+                    },
+                  },
+                }
+              } else {
+                disk.drop(d);
+                kv.refused(kv.Error.foreign)
+              }
+            } else {
+              // The newer file is whole. The other one is what it was made from, or a copy that was not finished.
+              let side = if a_turn < b_turn { 1 } else { 0 };
+              let old = if side == 0 { b } else { a };
+              let d = disk.close(d, old);
+              let name = kv.name(1 - side);
+              if 0 <= old { disk.remove(d, name); };
+              Str.drop(name);
+              kv.take(d, if side == 0 { a } else { b }, lock, side, std.max(a_turn, b_turn))
+            }
+          },
+        },
+      },
+    },
+  }
+}
+
+// The store in the file `path`, and `path-b`, `path-lock` next to it.
+proc kv.open(ref path: Str) -> kv.Opened { kv.open_on(disk.real(path)) }
+
+// One more handle to the same store, for another thread.
+proc kv.share(ref db: kv.Db) -> kv.Db { kv.Db.db(shared.clone(db.s)) }
+
+// The last handle closes the file, after what `kv.write_later` wrote is on the disk.
+proc kv.close(db: kv.Db) {
+  let db(s) = db;
+  shared.drop(s, proc(s) => {
+    let state(d, file, lock, side, turn, end, safe, live, next, broken, keys) = s;
+    if safe < end && !broken { disk.sync(d, file); };
+    kv.free_keys(keys);
+    disk.drop(d)
+  })
+}
+
+// ----- Reading -----
+
+proc kv.read(ref s: kv.State, e: kv.Entry) -> kv.Got {
+  if s.broken {
+    kv.Got.error(kv.Error.io(io.failed()))
+  } else {
+    match disk.read(s.d, s.file, e.at, e.len) {
+      error(code) => kv.Got.error(kv.Error.io(code)),
+      ok(v) => if Str.len(v) == e.len && gzip.crc32(v) == e.sum {
+        kv.Got.some(v)
+      } else {
+        Str.drop(v);
+        kv.Got.error(kv.Error.damaged(e.at))
+      },
+    }
+  }
+}
+
+proc kv.get_in(ref s: kv.State, ref key: Str) -> kv.Got {
+  let e = ordmap.get(Str, kv.Entry, kv.le, s.keys, key, kv.Entry.entry(0, 0, 0));
+  if e.at == 0 { kv.Got.none } else { kv.read(s, e) }
+}
+
+proc kv.get(ref db: kv.Db, ref key: Str) -> kv.Got {
+  shared.read(db.s, Str.clone(key), proc(ref s, key) => {
+    let r = kv.get_in(s, key);
+    Str.drop(key);
+    r
+  })
+}
+
+proc kv.has(ref db: kv.Db, ref key: Str) -> Bool {
+  shared.read(db.s, Str.clone(key), proc(ref s, key) => {
+    let r = ordmap.has(Str, kv.Entry, kv.le, s.keys, key);
+    Str.drop(key);
+    r
+  })
+}
+
+// How many keys there are.
+proc kv.count(ref db: kv.Db) -> i64 { shared.read(db.s, Unit.unit, proc(ref s, u) => ordmap.len(Str, kv.Entry, kv.le, s.keys)) }
+
+type kv.Ends : Own { ends(from: Str, to: Str, open: Bool, most: i64) }
+
+fn kv.is_in(ref key: Str, ref x: kv.Ends) -> Bool { x.open || text.compare(key, x.to) < 0 }
+
+// At most `most` keys with their values, in their order, from the first that is `from` or after it up to the last before
+// `to`.
+proc kv.gather(ref db: kv.Db, x: kv.Ends) -> kv.Pairs {
+  shared.read(db.s, x, proc(ref s, x) => {
+    let r = loop (
+      out: vec.Vec(kv.Pair) = vec.new(), p: ordmap.Place(Str, kv.Entry, kv.le, s.keys) = ordmap.ceiling(Str, kv.Entry, kv.le, s.keys, x.from)
+    ) -> kv.Pairs {
+      match p {
+        absent => break(kv.Pairs.ok(out)),
+        at(j, i) => if vec.len(out) < x.most && kv.is_in(s.keys.nodes[j].keys[i], x) {
+          match kv.read(s, s.keys.nodes[j].values[i]) {
+            some(v) => {
+              let out = vec.push(out, kv.Pair.pair(Str.clone(s.keys.nodes[j].keys[i]), v));
+              continue(out, ordmap.above(Str, kv.Entry, kv.le, s.keys, s.keys.nodes[j].keys[i]))
+            },
+            none => break(kv.Pairs.ok(out)),
+            error(e) => {
+              vec.free_all(out, kv.Pair.free);
+              break(kv.Pairs.error(e))
+            },
+          }
+        } else {
+          break(kv.Pairs.ok(out))
+        },
+      }
+    };
+    let ends(from, to, _, _) = x;
+    Str.drop(from);
+    Str.drop(to);
+    r
+  })
+}
+
+proc kv.range(ref db: kv.Db, ref from: Str, ref to: Str, most: i64) -> kv.Pairs {
+  kv.gather(db, kv.Ends.ends(Str.clone(from), Str.clone(to), false, most))
+}
+
+// The same without an end.
+proc kv.from(ref db: kv.Db, ref from: Str, most: i64) -> kv.Pairs {
+  kv.gather(db, kv.Ends.ends(Str.clone(from), "", true, most))
+}
+
+// Where the last byte of `s` is that is not 255, or -1.
+fn kv.last_low(ref s: Str, i: i64) -> i64 where i <= Str.len(s) decreases i {
+  if 0 < i { if s[i - 1] < 255 { i - 1 } else { kv.last_low(s, i - 1) } } else { -1 }
+}
+
+// The first text after all that begin with `s`; "" when there is none.
+fn kv.after(ref s: Str) -> Str {
+  let i = kv.last_low(s, Str.len(s));
+  if 0 <= i { text.push_byte(text.slice(s, 0, i), text.byte_at(s, i) + 1) } else { "" }
+}
+
+// The keys that begin with `start`.
+proc kv.prefix(ref db: kv.Db, ref start: Str, most: i64) -> kv.Pairs {
+  let to = kv.after(start);
+  let open = to == "";
+  kv.gather(db, kv.Ends.ends(Str.clone(start), to, open, most))
+}
+
+// ----- Writing -----
+
+// Changes that are done together, in their order.
+type kv.Batch : Own { batch(changes: Str) } derive (free)
+
+fn kv.batch() -> kv.Batch { kv.Batch.batch("") }
+
+fn kv.set(b: kv.Batch, ref key: Str, ref value: Str) -> kv.Batch {
+  let batch(s) = b;
+  let s = text.push_word(text.push_word(text.push_word(s, Str.len(key)), Str.len(value)), gzip.crc32(value));
+  kv.Batch.batch(Str.concat(Str.concat(s, key), value))
+}
+
+fn kv.unset(b: kv.Batch, ref key: Str) -> kv.Batch {
+  let batch(s) = b;
+  kv.Batch.batch(Str.concat(text.push_word(text.push_word(text.push_word(s, Str.len(key)), -1), 0), key))
+}
+
+// The bytes of one write.
+fn kv.framed(ref changes: Str, safe: i64) -> Str {
+  let n = Str.len(changes);
+  let s = text.push_word(text.push_word(text.with_capacity(n + 32), n), safe);
+  let s = kv.zeros(Str.concat(s, changes), i64.and(-n, 7));
+  let sum = gzip.crc32(s);
+  let all = text.push_word(text.with_capacity(n + 32), sum);
+  let out = Str.concat(all, s);
+  let _ = Str.drop(s);
+  out
+}
+
+type kv.Wrote : Own { wrote(s: kv.State, r: kv.Done) }
+
+proc kv.append(s: kv.State, b: kv.Batch, now: Bool) -> kv.Wrote {
+  let batch(changes) = b;
+  if s.broken {
+    Str.drop(changes);
+    kv.Wrote.wrote(s, kv.Done.error(kv.Error.io(io.failed())))
+  } else if changes == "" {
+    Str.drop(changes);
+    kv.Wrote.wrote(s, kv.Done.ok)
+  } else {
+    let f = kv.framed(changes, s.safe);
+    let r = disk.write(s.d, s.file, s.end, f);
+    let size = Str.len(f);
+    Str.drop(f);
+    match r {
+      error(code) => {
+        Str.drop(changes);
+        // What was written in part is cut off again.
+        let broken = match disk.resize(s.d, s.file, s.end) { ok => false, error(_) => true };
+        kv.Wrote.wrote(s with { broken = broken }, kv.Done.error(kv.Error.io(code)))
+      },
+      ok => match if now { disk.sync(s.d, s.file) } else { io.Done.ok } {
+        // Nobody knows which of the last writes are on the disk now. Only opening the store tells it.
+        error(code) => {
+          Str.drop(changes);
+          kv.Wrote.wrote(s with { broken = true }, kv.Done.error(kv.Error.io(code)))
+        },
+        ok => {
+          let state(d, file, lock, side, turn, end, safe, live, next, broken, keys) = s;
+          let kept(keys, live, _) = kv.apply(keys, live, changes, 0, Str.len(changes), end + 24);
+          Str.drop(changes);
+          let end = end + size;
+          let safe = if now { end } else { safe };
+          kv.Wrote.wrote(kv.State.state(d, file, lock, side, turn, end, safe, live, next, broken, keys), kv.Done.ok)
+        },
+      },
+    }
+  }
+}
+
+// ----- Copying what is not out of date -----
+
+type kv.Copy : Own { copy(b: kv.Batch, end: i64, r: kv.Done) }
+
+proc kv.put_frame(ref d: disk.Disk, file: i64, b: kv.Batch, end: i64) -> kv.Copy {
+  let batch(changes) = b;
+  if changes == "" {
+    kv.Copy.copy(kv.Batch.batch(changes), end, kv.Done.ok)
+  } else {
+    let f = kv.framed(changes, 0);
+    Str.drop(changes);
+    let r = disk.write(d, file, end, f);
+    let end = end + Str.len(f);
+    Str.drop(f);
+    kv.Copy.copy(kv.batch(), end, kv.done(r))
+  }
+}
+
+// Writes all keys and values to `file`.
+proc kv.copy_all(ref s: kv.State, file: i64) -> kv.Done {
+  loop (
+    b: kv.Batch = kv.batch(), end: i64 = 64, p: ordmap.Place(Str, kv.Entry, kv.le, s.keys) = ordmap.first(Str, kv.Entry, kv.le, s.keys)
+  ) -> kv.Done {
+    match p {
+      absent => {
+        let copy(b, _, r) = kv.put_frame(s.d, file, b, end);
+        kv.Batch.free(b);
+        break(r)
+      },
+      at(j, i) => match kv.read(s, s.keys.nodes[j].values[i]) {
+        some(v) => {
+          let b = kv.set(b, s.keys.nodes[j].keys[i], v);
+          Str.drop(v);
+          let copy(b, end, r) = if 1048576 < Str.len(b.changes) {
+            kv.put_frame(s.d, file, b, end)
+          } else {
+            kv.Copy.copy(b, end, kv.Done.ok)
+          };
+          match r {
+            ok => continue(b, end, ordmap.above(Str, kv.Entry, kv.le, s.keys, s.keys.nodes[j].keys[i])),
+            error(e) => {
+              kv.Batch.free(b);
+              break(kv.Done.error(e))
+            },
+          }
+        },
+        none => {
+          kv.Batch.free(b);
+          break(kv.Done.ok)
+        },
+        error(e) => {
+          kv.Batch.free(b);
+          break(kv.Done.error(e))
+        },
+      },
+    }
+  }
+}
+
+// The head of a copy comes when everything else is on the disk: a file with a head is whole.
+proc kv.seal(ref d: disk.Disk, file: i64, turn: i64) -> io.Done {
+  disk.sync(d, file)?;
+  let h = kv.head(turn);
+  let r = disk.write(d, file, 0, h);
+  Str.drop(h);
+  r?;
+  disk.sync(d, file)?;
+  disk.sync_names(d)
+}
+
+// Makes the copy and reads it again.
+proc kv.new_file(ref s: kv.State, file: i64) -> kv.Loaded {
+  match disk.resize(s.d, file, 0) {
+    error(code) => kv.Loaded.error(kv.Error.io(code)),
+    ok => match kv.copy_all(s, file) {
+      error(e) => kv.Loaded.error(e),
+      ok => match kv.seal(s.d, file, s.turn + 1) {
+        error(code) => kv.Loaded.error(kv.Error.io(code)),
+        ok => match kv.load(s.d, file) {
+          error(e) => kv.Loaded.error(e),
+          ok(keys, live, end) => if ordmap.len(Str, kv.Entry, kv.le, keys) == ordmap.len(Str, kv.Entry, kv.le, s.keys) && live == s.live {
+            kv.Loaded.ok(keys, live, end)
+          } else {
+            kv.free_keys(keys);
+            kv.Loaded.error(kv.Error.damaged(end))
+          },
+        },
+      },
+    },
+  }
+}
+
+proc kv.renew(s: kv.State) -> kv.Wrote {
+  let state(d, file, lock, side, turn, end, safe, live, next, broken, keys) = s;
+  let name = kv.name(1 - side);
+  let opened(d, r) = disk.open(d, name, true);
+  let s = kv.State.state(d, file, lock, side, turn, end, safe, live, next, broken, keys);
+  let out = match r {
+    error(code) => kv.Wrote.wrote(s, kv.Done.error(kv.Error.io(code))),
+    ok(new) => match if broken { kv.Loaded.error(kv.Error.io(io.failed())) } else { kv.new_file(s, new) } {
+      ok(keys2, live, end) => {
+        let state(d, file, lock, side, turn, _, _, _, _, _, keys) = s;
+        kv.free_keys(keys);
+        let d = disk.close(d, file);
+        // It can come back after a crash. Then the turn in its head tells that it is the older one.
+        let old = kv.name(side);
+        disk.remove(d, old);
+        Str.drop(old);
+        kv.Wrote.wrote(kv.State.state(d, new, lock, 1 - side, turn + 1, end, end, live, 0, false, keys2), kv.Done.ok)
+      },
+      error(e) => {
+        // The copy must not be found later with a newer head than that of the file that goes on.
+        let state(d, file, lock, side, turn, end, safe, live, _, broken, keys) = s;
+        let d = disk.close(d, new);
+        let gone = match disk.remove(d, name) { ok => disk.sync_names(d), error(code) => io.Done.error(code) };
+        let broken = broken || match gone { ok => false, error(_) => true };
+        kv.Wrote.wrote(
+          kv.State.state(d, file, lock, side, turn, end, safe, live, 2 * end, broken, keys), kv.Done.error(e)
+        )
+      },
+    },
+  };
+  Str.drop(name);
+  out
+}
+
+proc kv.write_in(s: kv.State, b: kv.Batch, now: Bool) -> kv.Wrote {
+  let wrote(s, r) = kv.append(s, b, now);
+  let old = 1048576 < s.end && 2 * s.live < s.end && s.next <= s.end && !s.broken;
+  if old {
+    // The changes are written, whether this succeeds or not; it is tried again when the file has twice the size.
+    let wrote(s, _) = kv.renew(s);
+    kv.Wrote.wrote(s, r)
+  } else {
+    kv.Wrote.wrote(s, r)
+  }
+}
+
+// ----- What programs call -----
+
+// Does all changes or none. They are on the disk when this answers `ok`.
+proc kv.write(ref db: kv.Db, b: kv.Batch) -> kv.Done {
+  shared.use(db.s, b, proc(s, b) => {
+    let wrote(s, r) = kv.write_in(s, b, true);
+    shared.Did.did(s, r)
+  })
+}
+
+// The same without waiting for the disk. A crash of the program loses nothing; when the power fails, the changes since the
+// last `kv.sync`, `kv.write` or `kv.put` may be missing, the last ones first.
+proc kv.write_later(ref db: kv.Db, b: kv.Batch) -> kv.Done {
+  shared.use(db.s, b, proc(s, b) => {
+    let wrote(s, r) = kv.write_in(s, b, false);
+    shared.Did.did(s, r)
+  })
+}
+
+// Waits until everything that was written is on the disk.
+proc kv.sync(ref db: kv.Db) -> kv.Done {
+  shared.use(db.s, Unit.unit, proc(s, u) => {
+    if s.broken {
+      shared.Did.did(s, kv.Done.error(kv.Error.io(io.failed())))
+    } else if s.safe == s.end {
+      shared.Did.did(s, kv.Done.ok)
+    } else {
+      match disk.sync(s.d, s.file) {
+        ok => {
+          let end = s.end;
+          shared.Did.did(s with { safe = end }, kv.Done.ok)
+        },
+        error(code) => shared.Did.did(s with { broken = true }, kv.Done.error(kv.Error.io(code))),
+      }
+    }
+  })
+}
+
+proc kv.put(ref db: kv.Db, ref key: Str, ref value: Str) -> kv.Done { kv.write(db, kv.set(kv.batch(), key, value)) }
+
+proc kv.delete(ref db: kv.Db, ref key: Str) -> kv.Done { kv.write(db, kv.unset(kv.batch(), key)) }
+
+type kv.Swapped { done, changed, error(e: kv.Error) }
+
+type kv.Wish : Own { wish(key: Str, old: option.Owned(Str), b: kv.Batch) }
+
+// Does the changes if the value of `key` is still `old`, or if there is still none: `changed` when somebody else was
+// faster. So threads change what they have read before.
+proc kv.write_if(ref db: kv.Db, ref key: Str, old: option.Owned(Str), b: kv.Batch) -> kv.Swapped {
+  shared.use(db.s, kv.Wish.wish(Str.clone(key), old, b), proc(s, x) => {
+    let wish(key, old, b) = x;
+    let r = match kv.get_in(s, key) {
+      none => match old {
+        none => kv.Swapped.done,
+        some(o) => { Str.drop(o); kv.Swapped.changed },
+      },
+      some(v) => {
+        let same = match old {
+          none => false,
+          some(o) => { let same = o == v; Str.drop(o); same },
+        };
+        Str.drop(v);
+        if same { kv.Swapped.done } else { kv.Swapped.changed }
+      },
+      error(e) => {
+        match old { none => Unit.unit, some(o) => Str.drop(o) };
+        kv.Swapped.error(e)
+      },
+    };
+    Str.drop(key);
+    match r {
+      done => {
+        let wrote(s, r) = kv.write_in(s, b, true);
+        shared.Did.did(s, match r { ok => kv.Swapped.done, error(e) => kv.Swapped.error(e) })
+      },
+      other => {
+        kv.Batch.free(b);
+        shared.Did.did(s, other)
+      },
+    }
+  })
+}
+
+// Copies the file without what is out of date. Writes do this when more than half of it is.
+proc kv.compact(ref db: kv.Db) -> kv.Done {
+  shared.use(db.s, Unit.unit, proc(s, u) => {
+    let wrote(s, r) = kv.renew(s);
+    shared.Did.did(s, r)
+  })
+}
+
+// The size of the file, and how much of it is in use.
+type kv.Size { size(file: i64, used: i64) }
+
+proc kv.size(ref db: kv.Db) -> kv.Size {
+  shared.read(db.s, Unit.unit, proc(ref s, u) => kv.Size.size(s.end, s.live + 64))
+}
+
+// Reads every value and compares its checksum.
+proc kv.check(ref db: kv.Db) -> kv.Done {
+  shared.read(db.s, Unit.unit, proc(ref s, u) => {
+    loop (p: ordmap.Place(Str, kv.Entry, kv.le, s.keys) = ordmap.first(Str, kv.Entry, kv.le, s.keys)) -> kv.Done {
+      match p {
+        absent => break(kv.Done.ok),
+        at(j, i) => match kv.read(s, s.keys.nodes[j].values[i]) {
+          some(v) => {
+            Str.drop(v);
+            continue(ordmap.above(Str, kv.Entry, kv.le, s.keys, s.keys.nodes[j].keys[i]))
+          },
+          none => break(kv.Done.ok),
+          error(e) => break(kv.Done.error(e)),
+        },
+      }
+    }
+  })
+}

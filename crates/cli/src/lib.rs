@@ -167,6 +167,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("sqlite/define.vow", include_str!("../../../std/sqlite/define.vow")),
     ("sqlite/sound.vow", include_str!("../../../std/sqlite/sound.vow")),
     ("sqlite.vow", include_str!("../../../std/sqlite.vow")),
+    ("kv.vow", include_str!("../../../std/kv.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {
