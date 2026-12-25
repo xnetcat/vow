@@ -351,7 +351,6 @@ fn version_1_syntax_errors() {
     only("E0100", "extern proc e() -> i64 { 0 }");
     only("E0100", "export type T { a }");
     only("E0100", "export axiom a: i64;");
-    only("E0100", "proc t() -> i64 { break() }");
     only("E0100", "proc t() -> i64 { break(1, 2) }");
     only("E0100", "proc t() -> i64 { continue }");
     only("E0100", "proc t() -> i64 { loop (i: i64) -> i64 { break(i) } }");
@@ -374,6 +373,7 @@ fn version_1_resolution_errors() {
     only("E1012", "builtin type T : Own;");
     only("E1013", "proc t() -> i64 { continue(1) }");
     only("E1013", "proc t() -> i64 { break(0) }");
+    only("E1013", "proc t() -> i64 { break() }");
     let m = only("E1013", "proc t() -> i64 { loop () -> i64 { let f = fn(x: i64) => break(x); break(0) } }");
     assert!(m.contains("inside a lambda"), "{m}");
     only("E1014", "proc t() -> i64 { loop (i: i64 = 0) -> i64 { continue(1, 2) } }");

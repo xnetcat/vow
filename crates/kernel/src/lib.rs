@@ -28,12 +28,15 @@ mod place;
 mod pretty;
 mod procs;
 mod proofs;
+mod refine;
 mod rest;
 mod short;
 mod signature;
 mod stack;
 mod structural;
 mod term_util;
+mod update;
+mod uses;
 mod value;
 
 use std::collections::{HashMap, HashSet};

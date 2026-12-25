@@ -22,33 +22,42 @@ const FIELD_TYPE_LIMIT: u64 = 20_000;
 /// A data type applied to all its parameters: its name, declaration and arguments.
 pub(crate) type DataTy<'a> = (&'a Name, &'a DataDecl, &'a [V]);
 
-/// An argument for a `ref` parameter that is not a place and whose type may be copied: its
-/// position in the call, and the name and type of the variable it is bound to.
+/// An argument for a `ref` parameter that is not a place and whose type may be copied, or one that is
+/// computed before the call for another reason: its position in the call, and the name and type
+/// of the variable it is bound to and how it is bound.
 pub(crate) struct Lent {
     pub arg: usize,
     pub name: Name,
     pub ty: TermRef,
+    pub mult: Mult,
 }
 
-/// The call `call` with the arguments `lent`, in the order of their positions, bound to
-/// variables before it: `f(a, b + 1)` as `let x = b + 1; f(a, x)`. Arguments contain no proc
+/// The call `call` with the arguments `lent` bound to variables before it, in the order of
+/// `lent`: `f(a, b + 1)` as `let x = b + 1; f(a, x)`. Arguments contain no proc
 /// calls, so the order in which they are evaluated makes no difference. Nothing is believed
 /// here: the ownership checker and the second checker see an ordinary `let`.
 pub(crate) fn bind_lent(call: &Term, lent: &[Lent], at: Span) -> TermRef {
-    let up = |t: &TermRef, n: usize| shift(t, u32::try_from(n).unwrap_or(u32::MAX));
     let (head, args) = spine(call);
-    let mut call = up(&mk(head.clone()), lent.len());
-    for (i, (a, span)) in args.iter().enumerate() {
-        let arg = match lent.iter().rev().position(|l| l.arg == i) {
-            Some(k) => mk(Term::Var { idx: u32::try_from(k).unwrap_or(u32::MAX), span: a.span() }),
-            None => up(a, lent.len()),
-        };
-        call = mk(Term::App { fun: call, arg, span: *span });
-    }
-    lent.iter().enumerate().rev().fold(call, |body, (n, l)| {
-        let val = args.get(l.arg).map_or_else(|| mk(Term::Hole { span: at }), |(a, _)| up(a, n));
+    let spans: Vec<Span> = args.iter().map(|(_, s)| *s).collect();
+    let args: Vec<TermRef> = args.into_iter().map(|(a, _)| a.clone()).collect();
+    bind_before(&args, lent, at, &|args, n| {
+        let head = shift(&mk(head.clone()), n);
+        args.into_iter().zip(&spans).fold(head, |fun, (arg, span)| mk(Term::App { fun, arg, span: *span }))
+    })
+}
+
+/// `rest` of `args` below variables for those in `lent`, of which it is given the number.
+pub(crate) fn bind_before(args: &[TermRef], lent: &[Lent], at: Span, rest: &dyn Fn(Vec<TermRef>, u32) -> TermRef) -> TermRef {
+    let up = |t: &TermRef, n: usize| shift(t, u32::try_from(n).unwrap_or(u32::MAX));
+    let last = args.iter().enumerate().map(|(i, a)| match lent.iter().rev().position(|l| l.arg == i) {
+        Some(k) => mk(Term::Var { idx: u32::try_from(k).unwrap_or(u32::MAX), span: a.span() }),
+        None => up(a, lent.len()),
+    });
+    let body = rest(last.collect(), u32::try_from(lent.len()).unwrap_or(u32::MAX));
+    lent.iter().enumerate().rev().fold(body, |body, (n, l)| {
+        let val = args.get(l.arg).map_or_else(|| mk(Term::Hole { span: at }), |a| up(a, n));
         let ty = Some(up(&l.ty, n));
-        mk(Term::Let { mult: Mult::Many, name: l.name.clone(), ty, val, body, run: Run::Here, span: at })
+        mk(Term::Let { mult: l.mult, name: l.name.clone(), ty, val, body, run: Run::Here, span: at })
     })
 }
 
@@ -134,7 +143,22 @@ impl<'g> Checker<'g> {
     /// with its motive and then checked like one from the source, so nothing about it is
     /// believed.
     pub(crate) fn field(&mut self, ctx: &mut Ctx, scrut: &Term, field: &Name, span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
-        let (se, sty) = self.infer(ctx, scrut, mode, Pos::Place)?;
+        let found = self.infer(ctx, scrut, mode, Pos::Place)?;
+        let has = |me: &Checker, ty: &V| me.data_type(ty).is_some_and(|(_, d, _)| d.ctors.iter().any(|c| c.fields.iter().any(|f| f.name == *field)));
+        let (se, sty) = self.look_through(ctx, found, &has, span, mode, Pos::Place)?;
+        self.field_of(ctx, (scrut, se, sty), field, span, mode, pos)
+    }
+
+    /// `x.f`, where `x` is `se`, the elaborated form of `scrut`, of the type `sty`.
+    pub(crate) fn field_of(
+        &mut self,
+        ctx: &mut Ctx,
+        (scrut, se, sty): (&Term, TermRef, V),
+        field: &Name,
+        span: Span,
+        mode: Mode,
+        pos: Pos,
+    ) -> R<(TermRef, V)> {
         let Some((dname, decl, _)) = self.data_type(&sty) else {
             if is_hole(&sty) {
                 return Err(());

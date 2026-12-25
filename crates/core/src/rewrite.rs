@@ -69,6 +69,7 @@ pub struct Change {
 impl Change {
     /// Puts `by` in place of the bytes from `start` to `end`.
     pub fn replace(&mut self, start: u32, end: u32, file: u32, by: Vec<Piece>) -> &mut Change {
+        debug_assert!(start <= end, "from {start} to {end}");
         self.edits.push(Edit { span: Span::new(file, start, end), by, after: None });
         self
     }

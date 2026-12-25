@@ -973,7 +973,7 @@ proc b(ref a: Array(i64, 3), s: Str) -> S needs Put(i64) {
     let short =
         vow_cli::fmt::format_file("p.vow", &both_ways("services", &before, &src, &mut hidden)).unwrap_or_else(|_| panic!("the layout"));
     for part in [
-        ") -> R\n  where 0 <= i && i < n needs Disk {",
+        ") -> R\n  where i in 0..n needs Disk {",
         "at(a, i)?",
         "Disk.log(Disk.read(x * 0))",
         "print($\"{sum(a, i)}\")",

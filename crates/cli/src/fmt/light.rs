@@ -154,6 +154,10 @@ impl Before {
         let all: Vec<&Change> = changes.iter().collect();
         let known = |at: Span, slot| found.iter().find(|f| f.at == at && f.slot == slot).map(|f| f.text.clone());
         let long = apply(text, whole(text, self.file), &all, &known).ok_or_else(Vec::new)?;
+        // `a == b` between numbers is what it says.
+        if long == *text {
+            return Ok(None);
+        }
         let exact = self.meaning(text).is_ok_and(|m| self.meaning(&long).is_ok_and(|n| m == n));
         Ok(Some((long, exact)))
     }

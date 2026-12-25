@@ -416,6 +416,14 @@ impl Formatter<'_> {
                     }
                     self.token(*t, out);
                 }
+                Node::Tok(t) if self.is_for(&nodes[i..]) => {
+                    if let Some((doc, next)) = self.for_form(nodes, i, header) {
+                        out.push(doc);
+                        i = next;
+                        continue;
+                    }
+                    self.token(*t, out);
+                }
                 Node::Tok(t) => self.token(*t, out),
                 Node::Group { .. } => {
                     let call = prev
@@ -436,7 +444,8 @@ impl Formatter<'_> {
     fn line(&self, nodes: &[Node], header: bool) -> Doc {
         // The conditions after a `where` are on a line of their own when not all fits on one.
         // Those of a loop are in its head, which is laid out alone.
-        let head = nodes.iter().position(|n| matches!(n, Node::Tok(t) if *self.s.tok(*t) == Tok::Loop)).unwrap_or(nodes.len());
+        let is_loop = |i: &usize| matches!(nodes[*i], Node::Tok(t) if *self.s.tok(t) == Tok::Loop) || self.is_for(&nodes[*i..]);
+        let head = (0..nodes.len()).find(is_loop).unwrap_or(nodes.len());
         let mut starts = 1..head;
         if let Some(w) = starts.find(|&i| matches!(nodes[i], Node::Tok(t) if self.is_where(nodes[i - 1].last(), t))) {
             let (head, conditions) = nodes.split_at(w);
@@ -519,6 +528,15 @@ impl Formatter<'_> {
         out.push(text(" "));
         out.push(self.braces(&nodes[body]));
         Some((group(Doc::Concat(out)), body + 1))
+    }
+
+    /// `for x in v with s: T = e where c { body }` from `nodes[start]`, laid out like a `loop`.
+    fn for_form(&self, nodes: &[Node], start: usize, header: bool) -> Option<(Doc, usize)> {
+        let end = start + self.closed(&nodes[start..])?;
+        let mut out = Vec::new();
+        self.token(nodes[start].first(), &mut out);
+        out.extend([text(" "), self.line(&nodes[start + 1..end - 1], header), text(" "), self.braces(&nodes[end - 1])]);
+        Some((group(Doc::Concat(out)), end))
     }
 
     fn bracket(&self, node: &Node, list: bool) -> Doc {
@@ -638,15 +656,17 @@ impl Formatter<'_> {
         // The constructors of a data type: names with fields, separated by commas. So are the
         // operations of a service, which are long enough for lines of their own.
         let (ctors, ops) = (self.is_type_body(*open), self.is_service_body(*open));
-        let commas = arm(inside) || ctors || ops;
-        let parts = if ctors || ops { split(&self.s, inside, &Tok::Comma) } else { self.statements(inside, commas) };
+        // The new values after `x with`.
+        let fields = open.checked_sub(1).is_some_and(|before| *self.s.tok(before) == Tok::With);
+        let commas = arm(inside) || ctors || ops || fields;
+        let parts = if ctors || ops || fields { split(&self.s, inside, &Tok::Comma) } else { self.statements(inside, commas) };
         let mut body = Vec::new();
         // A block whose last statement ends with `;` has no final expression.
         let many = parts.len() > 1 || (!commas && parts.iter().any(|(_, sep)| sep.is_some()));
         for (n, (part, sep)) in parts.iter().enumerate() {
             let last = n + 1 == parts.len();
             // Several arms or statements are never on one line.
-            body.push(if many && !ctors { Doc::Hard } else { Doc::Line });
+            body.push(if many && !ctors && !fields { Doc::Hard } else { Doc::Line });
             let doc = match (commas, last) {
                 (true, true) => Some(Doc::IfBroken(",")),
                 (true, false) => Some(text(",")),
@@ -729,6 +749,12 @@ impl Formatter<'_> {
         matches!(nodes, [Node::Tok(a), Node::Tok(b), ..] if self.is_word(*a, "provide") && matches!(self.s.tok(*b), Tok::Ident(_)))
     }
 
+    /// Whether `nodes` starts with a `for`, which can be a name elsewhere.
+    fn is_for(&self, nodes: &[Node]) -> bool {
+        matches!(nodes, [Node::Tok(a), Node::Tok(b), Node::Tok(c), ..]
+            if self.is_word(*a, "for") && matches!(self.s.tok(*b), Tok::Ident(_)) && self.is_word(*c, "in"))
+    }
+
     /// Whether the second of `nodes` is the `needs` of a proc: a word between an operand and a name.
     fn is_needs(&self, nodes: &[Node]) -> bool {
         matches!(nodes, [before, Node::Tok(word), Node::Tok(name), ..]
@@ -739,7 +765,7 @@ impl Formatter<'_> {
         matches!(self.s.tok(i), Tok::Ident(w) if &**w == word)
     }
 
-    /// Whether the statement `part` needs its `;`: it is not an `if`, `match`, `loop`, `provide` or
+    /// Whether the statement `part` needs its `;`: it is not an `if`, `match`, `loop`, `for`, `provide` or
     /// block, it is the last one, or what follows would be read as a part of it.
     fn needs_semi(&self, part: &[Node], next: Option<&(&[Node], Option<usize>)>) -> bool {
         self.closed(part) != Some(part.len()) || next.and_then(|(p, _)| p.first()).is_none_or(|n| self.goes_on(n))
@@ -753,7 +779,7 @@ impl Formatter<'_> {
         }
     }
 
-    /// Where the `if`, `match`, `loop`, `provide` or block that `nodes` starts with ends.
+    /// Where the `if`, `match`, `loop`, `for`, `provide` or block that `nodes` starts with ends.
     fn closed(&self, nodes: &[Node]) -> Option<usize> {
         let tok = |i: usize| match nodes.get(i) {
             Some(Node::Tok(t)) => Some(self.s.tok(*t)),
@@ -785,12 +811,12 @@ impl Formatter<'_> {
                 i += 1;
             }
         }
-        if !matches!(tok(0), Some(Tok::If | Tok::Match | Tok::Loop)) {
+        if !matches!(tok(0), Some(Tok::If | Tok::Match | Tok::Loop)) && !self.is_for(nodes) {
             return None;
         }
         // The braces after the condition, the value or the type: not those of an operand.
         let mut i = 1;
-        while !block(i) || i == 1 || tok(i - 1).is_some_and(|t| is_operator(t) || *t == Tok::Bang) {
+        while !block(i) || i == 1 || tok(i - 1).is_some_and(|t| is_operator(t) || matches!(t, Tok::Bang | Tok::With)) {
             i += self.closed(nodes.get(i..)?).unwrap_or(1);
             if i >= nodes.len() {
                 return None;

@@ -35,6 +35,9 @@
 use crate::ast::*;
 use crate::codes;
 use crate::notes::Notes;
+use crate::par;
+use crate::patterns;
+use crate::rounds;
 use crate::short;
 use crate::{Globals, Vis};
 use std::collections::{HashMap, HashSet};
@@ -376,6 +379,11 @@ impl Completer<'_> {
         self.notes.item = d.span();
         let hidden = |params: &[Param], n: &str| params.iter().any(|p| p.name.name == n);
         match d {
+            Decl::Data { ctors, refines: true, .. } => {
+                if let Some(c) = ctors.first() {
+                    self.notes.refinement(&placed(&c.fields), c.span);
+                }
+            }
             Decl::Data { ctors, .. } => {
                 for c in ctors {
                     let facts = facts_at_end(&listed(&c.fields));
@@ -618,6 +626,25 @@ impl Completer<'_> {
         true
     }
 
+    /// Whether `name` is new here and `used` where it is not bound, so that as the last arm of a
+    /// match it gives the value a name. Any other name there is that of a constructor.
+    fn names_rest(&self, name: &str, used: &Expr) -> bool {
+        self.local(name).is_none()
+            && !self.own.iter().any(|(n, _)| n == name)
+            && self.globals.visible_kind(name, self.vis).is_none()
+            && par::mention(used, &[name], &|path| self.globals.visible_kind(path, self.vis).is_some()).is_some()
+    }
+
+    /// Makes the last arm `other => ..` of `m` one for the rest, where `other` is the value.
+    fn name_rest(&self, m: &mut Match) {
+        let Some(last) = m.arms.last_mut() else { return };
+        let special = matches!(last.ctor.name.as_str(), "true" | "false" | patterns::REST | patterns::REST_IF_ANY);
+        if last.binders.is_empty() && !special && self.names_rest(&last.ctor.name, &last.body) {
+            let name = std::mem::replace(&mut last.ctor.name, patterns::REST.into());
+            last.binders.push(Ident { name, span: last.ctor.span });
+        }
+    }
+
     fn scoped<'i>(&mut self, names: impl IntoIterator<Item = &'i Ident>, e: &mut Expr) {
         let mark = self.locals.len();
         for name in names {
@@ -631,9 +658,29 @@ impl Completer<'_> {
     fn short(&mut self, e: &mut Expr) {
         let span = e.span;
         let ExprKind::Short(s) = std::mem::replace(&mut e.kind, ExprKind::Hole) else { return };
+        let s = match *s {
+            Short::With { mut value, mut fields } => {
+                self.expr(&mut value);
+                fields.iter_mut().for_each(|(_, new)| self.expr(new));
+                let local = |n: &str| self.local(n).is_some();
+                let global = |n: &str| self.globals.visible_kind(n, self.vis).is_some();
+                *e = short::with(value, fields, span, &local, &global);
+                return;
+            }
+            s => Box::new(s),
+        };
         let full = self.notes.short_form(&s);
         *e = match *s {
             Short::In { value, at, within } => short::is_in(value, at, within, span, self.diags),
+            Short::With { value, .. } => value,
+            Short::For(f) => rounds::written_out(f, span, self.diags),
+            Short::Rest { name, used, ctor, value } => {
+                if self.names_rest(&name, &used) {
+                    value
+                } else {
+                    ctor
+                }
+            }
         };
         self.expr(e);
         self.notes.written_out(full);
@@ -812,6 +859,7 @@ impl Completer<'_> {
             }
             ExprKind::Match(m) => {
                 self.expr(&mut m.scrut);
+                self.name_rest(m);
                 if let Some(r) = &mut m.returns {
                     let mark = self.locals.len();
                     if let Some(name) = &m.as_name {

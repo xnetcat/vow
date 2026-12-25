@@ -75,6 +75,9 @@ pub(crate) fn type_info(d: &ast::Decl) -> Option<(&str, TypeInfo)> {
 /// The words, in the order in which their declarations are written: `json` and `gen` use `free`.
 pub const WORDS: [&str; 8] = ["free", "clone", "eq", "cmp", "hash", "show", "json", "gen"];
 
+/// What a refinement type has without a word, where the file sees `option.Option`.
+pub(crate) const CHECK: &str = "check";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Op {
     Free,
@@ -86,6 +89,8 @@ enum Op {
     ToJson,
     FromJson,
     Gen,
+    /// `T.check(x)`, which a refinement type has without a word.
+    Check,
 }
 
 impl Op {
@@ -101,6 +106,7 @@ impl Op {
             Op::ToJson => "to_json",
             Op::FromJson => "from_json",
             Op::Gen => "gen",
+            Op::Check => "check",
         }
     }
 
@@ -125,6 +131,7 @@ impl Op {
             Op::ToJson => "json.Value".into(),
             Op::FromJson => format!("json.As({ty})"),
             Op::Gen => format!("gen.Of({ty})"),
+            Op::Check => format!("option.Option({ty})"),
         }
     }
 
@@ -303,6 +310,8 @@ type Names = HashMap<String, String>;
 struct Gen<'a> {
     data: &'a str,
     linear: bool,
+    /// It is a refinement: its text and its JSON are those of the value.
+    refines: bool,
     params: Vec<(&'a str, String, ParamSort)>,
     /// The names that the type is written with, up to the first dot: its own, those of its
     /// parameters, and those in the types of its fields.
@@ -331,7 +340,7 @@ struct Gen<'a> {
 
 /// The declarations for `word`, one of [`WORDS`], of the type `d` with the source text `src`.
 pub(crate) fn expand(d: &ast::Decl, word: &str, span: Span, src: &str, globals: &Globals, vis: Vis) -> Result<String, Vec<Diag>> {
-    let ast::Decl::Data { name, params, sort, ctors, .. } = d else { return Ok(String::new()) };
+    let ast::Decl::Data { name, params, sort, ctors, refines, .. } = d else { return Ok(String::new()) };
     let slice = |s: Span| src.get(s.start as usize..s.end as usize).unwrap_or("").to_string();
     let mut taken = HashSet::from([name.name.split('.').next().unwrap_or_default().to_string()]);
     taken.extend(params.iter().map(|p| p.name.name.clone()));
@@ -348,6 +357,7 @@ pub(crate) fn expand(d: &ast::Decl, word: &str, span: Span, src: &str, globals: 
     let mut g = Gen {
         data: &name.name,
         linear: *sort == Sort::Own,
+        refines: *refines,
         taken,
         params: params.iter().zip(param_sorts(params)).map(|(p, s)| (p.name.name.as_str(), slice(p.ty.span), s)).collect(),
         ctors: ctors
@@ -383,6 +393,7 @@ pub(crate) fn expand(d: &ast::Decl, word: &str, span: Span, src: &str, globals: 
         "hash" => &[Op::Hash],
         "show" => &[Op::Show],
         "gen" => &[Op::Gen],
+        CHECK => &[Op::Check],
         _ => &[Op::ToJson, Op::FromJson],
     };
     let mut out = String::new();
@@ -519,9 +530,10 @@ impl<'a> Gen<'a> {
             match sort {
                 ParamSort::Value => {}
                 ParamSort::Copied if op.nothing_to_do() => {}
+                _ if op == Op::Check => {}
                 _ => one(op),
             }
-            if op.source().is_some() && *sort == ParamSort::Owned {
+            if (op.source().is_some() || op == Op::Check) && *sort == ParamSort::Owned {
                 one(Op::Free);
             }
         }
@@ -543,7 +555,7 @@ impl<'a> Gen<'a> {
     /// `fn T.name(ghost A: Own, FIRST, clone_A: ..) -> RET {\n`.
     fn header(&self, name: &str, first: &[String], ret: &str) -> String {
         // A generator tests what the type says of its parameters, so it needs their values.
-        let there = |sort: ParamSort| self.op == Op::Gen && sort == ParamSort::Value;
+        let there = |sort: ParamSort| matches!(self.op, Op::Gen | Op::Check) && sort == ParamSort::Value;
         let ghosts = self.params.iter().map(|(p, ty, sort)| format!("{}{p}: {ty}", if there(*sort) { "" } else { "ghost " }));
         let functions = self.takes(self.op).into_iter().map(|(n, ty)| format!("{n}: {ty}"));
         let all: Vec<String> = ghosts.chain(first.iter().cloned()).chain(functions).collect();
@@ -824,6 +836,7 @@ impl<'a> Gen<'a> {
             Op::ToJson => self.write_json(&ctors),
             Op::FromJson => self.read_json(&ctors),
             Op::Gen => self.make(&ctors),
+            Op::Check => self.check(&ctors),
         };
         self.ctors = ctors;
         out
@@ -1016,6 +1029,12 @@ impl<'a> Gen<'a> {
     fn show(&mut self, ctors: &[Ctor]) -> String {
         let (x, out_var, open) = (self.var("x"), self.var("out"), self.var("open"));
         self.needed(None, "std.append");
+        if let (true, [c]) = (self.refines, ctors) {
+            let names = self.names(c, "x");
+            let p = self.one(Op::Show, &c.fields[0], &names, &["x"]).text;
+            let pattern = self.pattern(c, "x", |i, _| i == 0);
+            return self.header("show", &self.first(), "Str") + &format!("  match {x} {{ {pattern} => std.append(\"\", {p}) }}\n}}\n");
+        }
         // Only a last field can be the rest of a loop, which then writes the `)` of all.
         let tail = |g: &Self, c: &Ctor| c.last_self(g.data).filter(|l| c.fields[l + 1..].iter().all(|f| f.ghost || is_proof(f.ty)));
         let chain = ctors.iter().any(|c| tail(self, c).is_some());
@@ -1067,6 +1086,12 @@ impl<'a> Gen<'a> {
     fn write_json(&mut self, ctors: &[Ctor]) -> String {
         let (x, v) = (self.var("x"), self.var("v"));
         self.needed(None, "json.put");
+        if let (true, [c]) = (self.refines, ctors) {
+            let names = self.names(c, "x");
+            let p = self.one(Op::ToJson, &c.fields[0], &names, &["x"]).text;
+            let pattern = self.pattern(c, "x", |i, _| i == 0);
+            return self.header("to_json", &self.first(), "json.Value") + &format!("  match {x} {{ {pattern} => {p} }}\n}}\n");
+        }
         let mut arms = String::new();
         for c in ctors {
             let names = self.names(c, "x");
@@ -1089,6 +1114,14 @@ impl<'a> Gen<'a> {
         let (v, whole) = (self.var("v"), self.whole());
         let result = Op::FromJson.result(&whole);
         let first = self.first();
+        if let (true, [c]) = (self.refines, ctors) {
+            let (names, why, value) = (Names::new(), self.var("why"), self.field_var("x", c.fields[0].name));
+            let read = self.apply(Op::FromJson, &c.fields[0], c.fields[0].ty, &names, std::slice::from_ref(&v)).map(|p| p.text).unwrap_or_default();
+            let error = format!("json.As.error({whole}, {why})");
+            let rest = self.tested_value(c, &format!("json.As.ok({whole}, "), |shown| format!("json.As.error({whole}, \"this does not hold: {shown}\")"));
+            let text = format!("  let ok({value}) = {read} else {{ error({why}) => {error} }};\n  {rest}");
+            return self.header("from_json", &first, &result) + &format!("{text}\n}}\n");
+        }
         if let [c] = ctors {
             let text = self.read(c, 0, &mut Vec::new(), &mut Names::new());
             return self.header("from_json", &first, &result) + &format!("{text}\n}}\n");
@@ -1165,6 +1198,42 @@ impl<'a> Gen<'a> {
         }
         names.insert(f.name.to_string(), var);
         text + &self.read(c, i + 1, held, names)
+    }
+
+    // ----- Refinement types -----
+
+    /// `Month.check(x)`: the value as one of the type when its condition is true.
+    fn check(&mut self, ctors: &[Ctor]) -> String {
+        let [c] = ctors else { return String::new() };
+        let whole = self.whole();
+        // An `Option` holds what may be copied.
+        let option = if self.linear { "option.Owned" } else { "option.Option" };
+        self.needed(None, &format!("{option}.some"));
+        let value = self.field_var("x", c.fields[0].name);
+        let first = format!("{value}: {}", self.ty(c.fields[0].ty, &Names::new()));
+        let body = self.tested_value(c, &format!("{option}.some({whole}, "), |_| format!("{option}.none({whole})"));
+        self.header(CHECK, &[first], &format!("{option}({whole})")) + &format!("  {body}\n}}\n")
+    }
+
+    /// `if condition { given T.of(x_self) ) } else { refused }`, where `refused` gets the text of the condition.
+    fn tested_value(&mut self, c: &Ctor, given: &str, refused: impl Fn(&str) -> String) -> String {
+        let (Some(f), Some(cond)) = (c.fields.first(), c.fields.get(1)) else { return String::new() };
+        let var = self.field_var("x", f.name);
+        let names = Names::from([(f.name.to_string(), var.clone())]);
+        let Some((test, value)) = self.tested(cond.ty, &names) else {
+            let message = format!("{}: its condition is no test that a program can make", self.cannot());
+            self.error(codes::DERIVE_PROOF, cond.span, message, "a condition is a `Bool`".into());
+            return String::new();
+        };
+        let shown = self.tested(cond.ty, &Names::new()).map_or(String::new(), |t| t.0).replace('\\', "\\\\").replace('"', "\\\"");
+        let refused = refused(&format!("{}{shown}", if value { "" } else { "not " }));
+        let free = if self.is_linear(f.ty) { self.one(Op::Free, f, &names, &["x"]).text + "; " } else { String::new() };
+        let made = format!("{{ {given}{}) }}", self.build(self.data, c.name, &[var, "auto".into()]));
+        let no = format!("{{ {free}{refused} }}");
+        match value {
+            true => format!("if {test} {made} else {no}"),
+            false => format!("if {test} {no} else {made}"),
+        }
     }
 
     // ----- The lemma of `eq` -----

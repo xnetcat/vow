@@ -143,6 +143,10 @@ pub const TRY_NO_REST: &str = "E1058";
 pub const TEXT_LINES: &str = "E0120";
 /// A range or a string after `in` that says nothing about a number.
 pub const EMPTY_SET: &str = "E0121";
+pub const FIELD_TWICE: &str = "E0122";
+pub const NO_BOUND: &str = "E0123";
+pub const FOR_CONTINUE: &str = "E0124";
+pub const FOR_OVER: &str = "E0125";
 
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -206,4 +210,8 @@ pub const ALL: &[(&str, &str)] = &[
     (PROPERTY_PARAM, "a parameter of a test for which no value can be made at random"),
     (TEXT_LINES, "a `\"\"\"` string whose quotes do not stand on lines of their own, or a line of it that is indented less than its closing quotes"),
     (EMPTY_SET, "a range or a string after `in` without any number in it, or a string with a character outside ASCII"),
+    (FIELD_TWICE, "a field given twice after `with`"),
+    (NO_BOUND, "`type T = ..` without a `where`"),
+    (FOR_CONTINUE, "`continue` in a `for` with more values than the loop has"),
+    (FOR_OVER, "`for x in v` over a value that nothing owns"),
 ];

@@ -384,13 +384,14 @@ The body runs many times, and the value is there once.
 
 ```vow-error
 // expect: E2508
-proc dots(n: i64) -> Str {
-  let out = "";
-  loop (i: i64 = 0) -> Str { if i < n { continue(i + 1) } else { break(Str.push(out, '.')) } }
+proc dots(n: i64) {
+  let dot = ".";
+  for i in 0..n { std.print(dot) }
 }
 ```
 
-What changes, or is used up at the end, is a variable of the loop:
+`std.print` frees what it prints. `print(dot)` only looks at it, and `Str.drop(dot)` comes after the loop. What each round changes is a variable of the
+loop:
 
 ```vow
 proc dots(n: i64) -> Str {

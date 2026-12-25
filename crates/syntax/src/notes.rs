@@ -8,7 +8,7 @@
 use crate::ast::*;
 use crate::short;
 use vow_core::builtins::{
-    BOOL, FLOAT_PUSH, INDEXED, IO_PRINT_STR, SPECIAL_EQ, STD_APPEND, STD_EQ_BOOL, STD_PRINT, STD_PUSH_I64, STD_SHOW_BOOL, STR_CONCAT,
+    BOOL, FLOAT_PUSH, INDEXED, IO_PRINT_STR, REFINED, REFINED_VALUE, SPECIAL_EQ, STD_APPEND, STD_EQ_BOOL, STD_PRINT, STD_PUSH_I64, STD_SHOW_BOOL, STR_CONCAT,
 };
 use vow_core::rewrite::{Change, Piece, Slot};
 use vow_core::Span;
@@ -279,6 +279,19 @@ impl Notes<'_> {
         self.add(change);
     }
 
+    /// `type T = base where condition`, whose fields are `all` and whose text from `base` on is at `of`.
+    pub fn refinement(&mut self, all: &[Fact], of: Span) {
+        let Some(sign) = self.src.get(..of.start as usize).map(|s| s.trim_end()).and_then(|s| s.strip_suffix('=')) else { return };
+        if !self.full() {
+            return;
+        }
+        let mut change = Change::default();
+        change.replace(sign.len() as u32, of.start, of.file, vec![format!("{{ {REFINED}({REFINED_VALUE}: ").as_str().into()]);
+        change.after(of.end, of.file, vec![") }".into()]);
+        self.add(change);
+        self.facts(all, 1, of.start, of.end, None, "");
+    }
+
     // ---- procs without a result ----
 
     /// The result type `ret` of a proc, where `is_unit` says that it is `Unit`.
@@ -428,7 +441,9 @@ impl Notes<'_> {
             return;
         }
         if let ([.., a, b], true) = (args, f.ends_with(".eq") || f == STD_EQ_BOOL) {
-            if is_operand(a) && is_operand(b) {
+            // A pattern `"yes"` is such a call, too, but nobody wrote it.
+            let in_order = [callee.span, a.span, b.span].windows(2).all(|s| s[0].end <= s[1].start) && callee.span.start == e.span.start;
+            if in_order && is_operand(a) && is_operand(b) {
                 change.replace(e.span.start, a.span.start, file, vec![]).replace(a.span.end, b.span.start, file, vec![" == ".into()]);
                 change.replace(b.span.end, e.span.end, file, vec![]);
                 self.add(change);
@@ -770,6 +785,7 @@ impl Notes<'_> {
         }
         let mut change = Change::default();
         match s {
+            Short::Rest { .. } | Short::With { .. } | Short::For(_) => return None,
             Short::In { value, within, .. } => {
                 let (file, from) = (value.span.file, value.span.start);
                 let to = match within {

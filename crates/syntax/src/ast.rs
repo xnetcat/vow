@@ -216,6 +216,30 @@ pub enum ExprKind {
 pub enum Short {
     /// `value in lo..hi` and `value in ".."`; `at` is the `in`.
     In { value: Expr, at: Span, within: Within },
+    /// A match with nested patterns whose last arm is a name alone, `name => used`: what it is when
+    /// that is a constructor, and when it is the name of the value.
+    Rest { name: String, used: Expr, ctor: Expr, value: Expr },
+    /// `value with { field = e, .. }`.
+    With { value: Expr, fields: Vec<(Ident, Expr)> },
+    For(For),
+}
+
+/// `for var in over with carried where conditions { body }`.
+#[derive(Clone, Debug)]
+pub struct For {
+    pub var: Ident,
+    pub over: Over,
+    /// The value that a round gives to the next one, and the loop at the end.
+    pub carried: Option<LoopVar>,
+    pub conditions: Vec<LoopVar>,
+    pub body: Expr,
+}
+
+#[derive(Clone, Debug)]
+pub enum Over {
+    Range { lo: Expr, hi: Expr, closed: bool },
+    /// The elements of a value.
+    Each(Expr),
 }
 
 #[derive(Clone, Debug)]
@@ -232,6 +256,16 @@ impl Short {
         match self {
             Short::In { value, within: Within::Range { lo, hi, .. }, .. } => vec![value, lo, hi],
             Short::In { value, within: Within::Bytes(..), .. } => vec![value],
+            Short::Rest { ctor, value, .. } => vec![ctor, value],
+            Short::For(f) => {
+                let over = match &f.over {
+                    Over::Range { lo, hi, .. } => vec![lo, hi],
+                    Over::Each(of) => vec![of],
+                };
+                let vars = f.carried.iter().chain(&f.conditions).flat_map(|v| [&v.ty, &v.init]);
+                over.into_iter().chain(vars).chain([&f.body]).collect()
+            }
+            Short::With { value, fields } => [value].into_iter().chain(fields.iter().map(|(_, e)| e)).collect(),
         }
     }
 }
@@ -327,6 +361,8 @@ pub struct Branch {
 
 #[derive(Clone, Debug)]
 pub struct Match {
+    /// `match ref x`: the fields are lent, and `x` stays whole.
+    pub lent: bool,
     pub scrut: Expr,
     pub as_name: Option<Ident>,
     pub with_name: Option<Ident>,
@@ -337,7 +373,7 @@ pub struct Match {
 #[derive(Clone, Debug)]
 pub struct Arm {
     /// The bare constructor name, `true` or `false`, [`crate::patterns::REST`] or
-    /// [`crate::patterns::REST_IF_ANY`].
+    /// [`crate::patterns::REST_IF_ANY`]. With one of these two a binder is the whole value.
     pub ctor: Ident,
     pub binders: Vec<Ident>,
     pub body: Expr,
@@ -385,6 +421,8 @@ pub enum Decl {
         params: Vec<Param>,
         sort: Sort,
         ctors: Vec<Ctor>,
+        /// `type T = base where ..`, with the constructor `of` and its field `self`.
+        refines: bool,
         /// The words of `derive (..)`.
         derives: Vec<Ident>,
         span: Span,

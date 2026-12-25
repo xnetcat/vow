@@ -121,13 +121,35 @@ impl Walk<'_, '_> {
                 self.loop_vars(vars, body);
             }
             ExprKind::Continue { args } => self.all(args),
+            ExprKind::Short(s) => match &**s {
+                Short::Rest { value, .. } => self.expr(value),
+                Short::For(f) => {
+                    match &f.over {
+                        Over::Range { lo, hi, .. } => self.all([lo, hi]),
+                        Over::Each(of) => self.expr(of),
+                    }
+                    self.all(f.carried.iter().map(|c| &c.init));
+                    self.under([&f.var], |w| {
+                        let vars: Vec<LoopVar> = f.carried.iter().chain(&f.conditions).cloned().collect();
+                        w.loop_vars(&vars, &f.body);
+                    });
+                }
+                s => self.all(s.parts()),
+            },
+            ExprKind::Provide(p) => {
+                for g in &p.given {
+                    self.all(&g.service.args);
+                    match &g.by {
+                        By::Ops(ops) => ops.iter().for_each(|o| self.under(&o.params, |w| w.expr(&o.body))),
+                        By::Named(_, args) => self.all(args),
+                    }
+                }
+                self.expr(&p.body);
+            }
             ExprKind::Int(_)
             | ExprKind::Bool(_)
             | ExprKind::Type(_)
             | ExprKind::Hole
-            // `services` and `implied` have replaced them.
-            | ExprKind::Provide(_)
-            | ExprKind::Short(_)
             | ExprKind::Str(_)
             | ExprKind::Own
             | ExprKind::Auto

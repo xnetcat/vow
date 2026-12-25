@@ -7,7 +7,7 @@ use crate::lexer::{Tok, Token};
 /// How far back the start of the statement with an error is searched.
 const BACK: usize = 60;
 
-const LOOP: &str = "hint: the only loop is `loop (i: i64 = 0) -> T { if i < n { continue(i + 1) } else { break(x) } }`; what changes from one round to the next is a loop variable";
+const LOOP: &str = "hint: the loops are `for i in 0..n { .. }`, `for x in v { .. }` and `loop (i: i64 = 0) -> T { if i < n { continue(i + 1) } else { break(x) } }`; what changes from one round to the next is a loop variable, in a `for` the one after `with`";
 const CHANGE: &str =
     "hint: a variable never changes: `let x = ..;` makes a new one with the same name, and a loop gets new values with `continue(..)`";
 const BLOCK_VALUE: &str = "hint: the last expression of a block is its value, without `;` after it; there is no `return`";

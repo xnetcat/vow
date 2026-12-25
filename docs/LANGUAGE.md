@@ -58,17 +58,20 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
   `'\u{e9}'`, is `E0116`.
 - Float literals have digits on both sides of the point and an optional exponent: `1.0`,
   `2.5e-3`. `1.`, `.5` and `1e3` are errors.
-- String literals `"..."` are on one line. The escapes are `\n \t \r \0 \\ \"`, `\xHH` (two hex
+- String literals `"..."` are on one line. `r"..."` and `r#"..."#`, with as many `#` on both sides as the text
+  needs, are one without escapes. `"""` starts a string of several lines, which are those after it: the closing `"""`
+  stands on a line of its own, and what is before it on that line is taken off the front of each other one (`E0120`). The line feed before the
+  closing quotes is not a part of the string. `r"""` is the same without escapes. The escapes are `\n \t \r \0 \\ \"`, `\xHH` (two hex
   digits, one byte) and `\u{H..}` (one to six hex digits), which stands for the character with that
   number. No character has a number above `10ffff` or from `d800` to `dfff` (`E0006`). A character
   stands for its UTF-8 bytes.
 - A text with values, `$"..{e}.."`, is on one line, too (3.7). In it `{{` and `}}` are braces.
 - Keywords: `type fn proc axiom builtin extern export import ghost ref let match with as returns
   if else loop continue break auto decreases true false Type Own`. `par` and `spawn` are words
-  with a meaning only where 3.2 puts them, `derive` is one only after a type and `where` only after
+  with a meaning only where 3.2 puts them, so are `for` and `in`, `derive` is one only after a type and `where` only after
   what its conditions belong to (3.1).
 - Punctuation: `( ) [ ] { } , ; : . -> => = == != < <= > >= + - * ! && || ? ` and the float operators
-  `+. -. *. /. ==. !=. <. <=. >. >=.`.
+  `+. -. *. /. ==. !=. <. <=. >. >=.`, and `..` `..=` in a range.
 
 ## 3. Grammar
 
@@ -81,7 +84,9 @@ file     := import* (decl | group)*
 import   := "import" STRING ";"
 decl     := type_decl | fn_decl | service_decl | axiom_decl | extern_decl | builtin_decl
 group    := "rec" "{" ("export"? "proc" ..)+ "}"          each member as in fn_decl
-type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" ("derive" "(" IDENT,+ ")")?
+type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" derive?
+              | "type" path params? (":" sort)? "=" expr "where" condition ";"? derive?      a refinement, 5.11
+derive       := "derive" "(" IDENT,+ ")"
 ctor         := IDENT ("(" param,+ ")")? ("where" condition)?
 sort         := "Type" ("(" INT ")")? | "Own"
 fn_decl      := "export"? "fn" path "(" param,* ")" "->" expr where? ("decreases" expr)? block
@@ -113,10 +118,11 @@ expr     := "(" param,+ ")" "->" expr              // dependent function type
           | "proc" "(" binder,+ ")" "=>" expr
           | binary ("->" expr)?                    // operators (3.3); plain function type
 unary    := ("-" | "!") unary | postfix
-postfix  := primary ( "(" expr,* ")" | "." IDENT | "[" expr "]" | "?" )*    // this "?" without a space before it
+postfix  := primary ( "(" expr,* ")" | "." IDENT | "[" expr "]" | "with" "{" (IDENT "=" expr),+ "}"
+          | "?" )*                                 // this "?" without a space before it
 primary  := INT | FLOAT | BYTE | STRING | TEXT | "true" | "false" | path | "Type" ("(" INT ")")?
-          | "Own" | "?" | "auto" | "(" expr ")" | block | match | if | loop | lambda | provide
-          | "continue" "(" expr,* ")" | "break" "(" expr ")"
+          | "Own" | "?" | "auto" | "(" expr ")" | block | match | if | loop | for | lambda | provide
+          | "continue" "(" expr,* ")" | "break" "(" expr? ")"
 lambda   := "fn" "(" binder,+ ")" "=>" expr
 binder   := ("ghost" | "ref")? IDENT (":" expr)?
 block    := "{" stmt* expr? "}"
@@ -125,17 +131,18 @@ stmt     := "ghost"? "let" IDENT (":" expr)? "=" expr ";"
           | "par" "let" IDENT (":" expr)? "=" expr ("," IDENT (":" expr)? "=" expr)+ ";"
           | "spawn" expr ";"
           | expr ";"
-match    := "match" expr ("as" IDENT)? ("with" IDENT)? ("returns" expr)? "{" arm,* "}"
+match    := "match" "ref"? expr ("as" IDENT)? ("with" IDENT)? ("returns" expr)? "{" arm,* "}"
 arm      := pattern "=>" expr
 if       := "if" expr ("with" IDENT)? block ("else" (block | if))?
 provide  := "provide" (need "{" given,* "}" | need "=" path ("(" expr,* ")")?),+ block
 given    := IDENT "(" IDENT,* ")" "=>" expr
 loop     := "loop" "(" loop_var,* ")" "->" expr where? block
+for      := "for" IDENT "in" (sum (".." | "..=") sum | sum) ("with" IDENT ":" expr "=" expr)? where? block    // 6.6
 loop_var := IDENT ":" expr "=" expr | "ghost" IDENT ":" expr ("=" expr)?
 ```
 
 A `(` starts a dependent function type exactly when it is followed by `ghost IDENT :`,
-`ref IDENT :` or `IDENT :`. An `if`, `match`, `loop`, `provide` or block that is a statement needs no `;`, and
+`ref IDENT :` or `IDENT :`. An `if`, `match`, `loop`, `for`, `provide` or block that is a statement needs no `;`, and
 an arm that ends with `}` no `,`. `provide` is a word with a meaning only before a name (5.10). A `?` directly behind an
 expression belongs to it (6.9); any other is a hole (6.8). `TEXT` is a text with values (3.7). The types of all binders of a
 lambda may be left out where a function type is expected (3.7).
@@ -148,7 +155,7 @@ From the loosest to the tightest:
 |---|---|
 | `a \|\| b` | `match a { true => true, false => b }`: `b` runs only when `a` is false |
 | `a && b` | `match a { true => b, false => false }`: `b` runs only when `a` is true |
-| `==` `!=` `<` `<=` `>` `>=`, and `==.` `!=.` `<.` `<=.` `>.` `>=.` for `f64` | one comparison between two sums |
+| `==` `!=` `<` `<=` `>` `>=`, and `==.` `!=.` `<.` `<=.` `>.` `>=.` for `f64`; `in` | one comparison between two sums, or a sum in a range or a string (3.7) |
 | `+` `-`, `+.` `-.` | |
 | `*`, `*.` `/.` | |
 | `!a`, `-a` | |
@@ -160,9 +167,9 @@ From the loosest to the tightest:
 - The `i64` operators are the builtins: `a + b` is `i64.add(a, b)`, `a - b` is `i64.sub`,
   `a * b` is `i64.mul`, `==` `<` `<=` are `i64.eq` `i64.lt` `i64.le`, `a > b` is `i64.lt(b, a)`,
   `a >= b` is `i64.le(b, a)`, `-a` is `i64.sub(0, a)` or a negative literal. `a != b` is
-  `!(a == b)`. Division has no operator: it needs a proof (`i64.div`, `i64.rem`).
-- The `f64` operators are `f64.add` and so on ([`FLOATS.md`](FLOATS.md)). Nothing is overloaded:
-  mixing operators of `i64` and `f64` is a type error. `E0101` is also what two operators without
+  `!(a == b)`. For values of other types `==` is their function for it (3.7). Division has no operator: it needs a proof (`i64.div`, `i64.rem`).
+- The `f64` operators are `f64.add` and so on ([`FLOATS.md`](FLOATS.md)). Mixing operators
+  of `i64` and `f64` is a type error. `E0101` is also what two operators without
   an order give.
 - `if c with h` for a `c` made with these operators is one `if`, and `h` a proof of
   `Eq(Bool, c, true)` or `Eq(Bool, c, false)`.
@@ -178,6 +185,9 @@ pattern := "_" | IDENT | IDENT "(" pattern,* ")" | "true" | "false" | "-"? INT |
   names a constructor without its type (`E0110`).
 - `_` as the last arm stands for all constructors without an arm. It is an error when it would
   lose a field that must be used (`E2081`), and when there is no constructor left (`E2080`).
+- `other => ..` as the last arm, with a name that is new and that the arm uses, does the same and gives the
+  whole value that name. So it can stand for constructors with owned fields. A name of a constructor of the type is
+  `E1102` there. An arm whose body does not mention the name is one for a constructor, so a misspelled one is found.
 - A nested pattern is translated into matches one inside the other. Text that would be needed
   twice is checked twice, up to a limit (`E0115`, `E2082`). An arm that nothing reaches is `E0112`.
 - A match on numbers or strings ends with `_` (`E0113`). An arm for a number binds nothing, but
@@ -374,6 +384,60 @@ must be in the file of `D` or of the text, so that what a text says depends on n
 one (6.9) leaves the function before anything of the text is made.
 Everything is appended to one string: `$"a{n}b"` is `Str.concat(std.push_i64("a", n), "b")`. `{{` and `}}`
 are a brace, and a `}` alone is `E1070`. In a `".."` without the `$` braces are ordinary bytes.
+
+**`==` for other types.** `a == b` and `a != b` compare two `Bool`s, two `Str`s (`Str.eq`), or two values of a type `D` with a
+function `D.eq(a: D, b: D) -> Bool` in the file of `D` or in this one, such as `derive (eq)` writes. Both are only lent. `E1100` for a type without
+one, and for `f64`, which has `==.`. In a condition for a proof the comparison of `i64`s is the one that `auto` calculates with.
+
+**Ranges and sets of bytes.** `x in 0..n` is `0 <= x && x < n`, `x in 1..=12` is `1 <= x && x <= 12`, and `b in "+-*/"` is
+`b == '+' || b == '-' || ..`, for a string in ASCII. `x` is computed once. A range or a string without a number in it is `E0121`.
+
+**New fields.** `p with { x = 1, y = p.x }` is `p` with these values in its fields `x` and `y`: a call of the constructor with `p.f`
+for each other field `f`, and `auto` for a proof about a field that changes. The type needs one constructor (`E1103`). The new values see the old `p`. If `p` is
+owned it is taken apart, and what a new value consumes of it, such as `v.items` in `v with { items = vec.push(v.items, 1) }`, may
+have an owner in it; an owned field that gets a new value and is used nowhere is an error like any owned value that is lost.
+
+**`match ref`.** A `match` on an owned variable takes it apart. `match ref v { .. }` only looks: the arms see the fields as `ref`
+variables, as with a borrowed `v` (7.3), and `v` stays whole. A new value cannot be lent like that, because nothing would free it (`E1101`).
+
+```vow
+import "std/vec.vow";
+
+type Kind { digit, sign, word } derive (eq, show)
+type Token : Own { number(value: i64), name(text: Str), end } derive (free)
+type Lexer : Own { lexer(tokens: vec.Vec(Token), line: i64, column: i64) }
+
+fn kind(b: i64) -> Kind {
+  if b in '0'..='9' { Kind.digit } else if b in "+-*/" { Kind.sign } else { Kind.word }
+}
+
+fn push(l: Lexer, t: Token) -> Lexer where l.column in 0..1000 {
+  let wide = match ref t {
+    name(text) => Str.len(text) > 1,
+    _ => false,
+  };
+  l with { tokens = vec.push(l.tokens, t), column = if wide { 0 } else { l.column + 1 } }
+}
+
+fn or_end(t: Token) -> Token {
+  match t {
+    name(text) => {
+      Str.drop(text);
+      Token.end
+    },
+    other => other,
+  }
+}
+
+// prints: digit sign true
+// prints: 1 token, column 8
+proc main() {
+  print_line($"{kind('7')} {kind('*')} {kind('x') == Kind.word}");
+  let l = push(Lexer.lexer(vec.new(), 1, 7), or_end(Token.number(3)));
+  print_line($"{vec.len(l.tokens)} token, column {l.column}");
+  match l { lexer(tokens, _, _) => vec.free_all(tokens, Token.free) }
+}
+```
 
 **`print`.** Where nothing is declared with these names, `print(x)` and `print_line(x)` write the
 text of the value `x` to the standard output, the second with a line feed, and free what they made
@@ -1013,6 +1077,50 @@ A service is a way to write parameters. `needs S` adds one of proc type for each
 parser's output has nothing else, so no rule of the checkers is about services, and `vow expand` lists the parameters. At run time function
 arguments are compiled away (5.5): a program that uses real operations through services has the same machine code as one that calls the procs.
 
+### 5.11 Refinement types
+
+`type Month = i64 where 1 <= self && self <= 12` is a type of the numbers for which the condition is true. `self` is the value.
+
+```vow
+import "std/option.vow";
+import "std/vec.vow";
+
+type Month = i64 where self in 1..=12
+type Below(n: i64) = i64 where self in 0..n
+type Full : Own = vec.Vec(i64) where 0 < vec.len(self)
+
+fn next(m: Month) -> Month { if m == 12 { 1 } else { m + 1 } }
+fn at(ref v: vec.Vec(i64), i: Below(vec.len(v))) -> i64 { v[i] }
+fn first(ref v: Full) -> i64 { at(v, 0) }
+
+// prints: 1
+// prints: 13 is no month
+// prints: 7
+proc main() {
+  print_line(next(12));
+  match Month.check(13) {
+    some(m) => print_line(m),
+    none => print_line("13 is no month"),
+  }
+  let v: Full = vec.push(vec.new(i64), 7);
+  print_line(first(v));
+  vec.drop(v);
+}
+```
+
+- It is the data type `Month { of(self: i64) where 1 <= self && self <= 12 }`, with a parameter list and a sort like any other. The
+  type before `where` can be a number, a data type, an owned type (then the sort is `Own`) or another refinement.
+- Where a `Month` is expected, an `i64` for which `auto` (8.1) proves the condition goes in as it is; it stands for
+  `Month.of(e)`. `E1104` says what is not known, and for which value it is false. Where an `i64` is expected, and before `==`,
+  `x.f`, `a[i]`, `match` and in a text with values, a `Month` is its number; it stands for `m.self`. The condition of a `Month` is a fact for `auto` wherever its value is read. This
+  looks at the types of the two values and goes no further: a `vec.Vec(Month)` is no `vec.Vec(i64)`, and a `(m: Month) -> i64` no
+  `(n: i64) -> i64`.
+- `m + 1` is an `i64`. A `let x = m + 1` is one, too; `let x: Month = ..` is not.
+- `Month.check(x)` tests the condition when the program runs and gives an `option.Option(Month)`, or for an owned type an
+  `option.Owned(Full)`, which frees a value that does not pass. The type has it when `std/option.vow` is imported before it and the condition can be computed.
+- `derive` works as for other types (5.8). The text and the JSON of a `Month` are those of its number, and reading JSON tests the condition.
+- A value of the type takes the same words as one without the condition, and going from one to the other computes nothing.
+
 ## 6. Terms and typing
 
 ### 6.1 Core terms
@@ -1162,6 +1270,45 @@ proc main() -> i64 {
   appear anywhere else and refer to the innermost enclosing loop.
 - At run time `continue` starts the next iteration with new values and `break` ends the loop with
   its value. A loop does not grow the stack.
+- `break(e)` may consume linear variables from outside of the loop when no round that goes on does: the kernel then
+  makes them variables of the loop, with the proofs about them, which each `continue` passes on.
+
+`for i in a..b { body }` runs `body` for `i` = `a`, `a + 1` .. up to `b - 1`, and with `a..=b` up to `b`. It is the loop
+
+```text
+loop (i: i64 = a) -> Unit where a <= i {
+  if i < b { body; continue(i + 1) } else { break(Unit.unit) }
+}
+```
+
+so in `body` `auto` knows `a <= i` and `i < b`. `a` and `b` are computed once, before the loop.
+
+- `for i in a..b with s: T = e { body }` also passes a value from one round to the next: `s` is `e` at first and then the value
+  of `body`. The whole has the last `s` as its value. `where` adds conditions that hold at the start of every round; `i` and `s` may stand in them, and `i` is `b` at the end.
+- `for x in v { body }` goes through the elements of an `Array`, `vec.Vec`, `Str`, `Bytes`, `I32s`, `I16s` or `F32s`. An element that may be copied is, one of a linear type is
+  another name for `v[i]` (7.3), so `body` can look at it and not consume it. `v` has to be a variable or a part of one (`E0125`).
+- `continue()` goes on with the next number and `continue(s)` with this value, `break()` and `break(s)` end the loop (`E0124` for more values).
+  They stand in tail positions, as in a `loop`.
+
+```vow
+import "std/vec.vow";
+
+// prints: 0 1 2
+// prints: 14
+// prints: ab cd
+proc main() {
+  for i in 0..3 { print($"{i} ") }
+  print_line("");
+  let v = for i in 0..4 with v: vec.Vec(i64) = vec.new() { vec.push(v, i) };
+  print_line(
+    for x in v with sum: i64 = 0 { if sum in 0..100 && x in 0..10 { sum + x * x } else { sum } }
+  );
+  let words = vec.push(vec.push(vec.new(Str), Str.clone("ab")), Str.clone("cd"));
+  for w in words { print($"{w} ") }
+  vec.free_all(words, Str.drop);
+  vec.drop(v);
+}
+```
 
 ### 6.7 Types that mention computed values
 
@@ -1359,7 +1506,8 @@ positions are ignored. Evaluation order is left to right.
    Matching on a borrowed variable binds its linear fields as borrowed binders.
 7. All arms of a `match` must consume the same set of linear variables from outside the match.
 8. A loop body may borrow, but not consume, a linear variable declared outside the loop.
-   Ownership enters a loop through a loop variable's initial value and leaves through `break`.
+   Ownership enters a loop through a loop variable's initial value and leaves through `break`. (A variable that
+   only a `break` consumes becomes such a loop variable before this is checked, 6.6.)
 9. A function value never consumes a variable from outside, and a partial application holds no
    linear or borrowed argument (`E2509`). A lambda may *borrow* linear and borrowed variables from
    outside in two positions, which show how long it is there:
@@ -1449,6 +1597,12 @@ outside, so an owner cannot disappear between two rounds.
 index and the other arguments of a projection are evaluated when its turn comes, and the element
 is loaded then. An element of several words is loaded into several registers; this is not a copy
 in the sense of the language, because a borrowed value is only read.
+
+A value that a call reads and also consumes is read first: `put(v, i, f(v[i]))` is `let x = f(v[i]); put(v, i, x)`, and so is
+`pair(v, vec.len(v))`. This happens when an argument consumes an owned variable that a later one reads; an argument contains no proc calls, so the
+order makes no difference to what is computed. Two arguments that each read what the other consumes stay an error, and so does one that consumes what another lends (rule 1).
+In `a && b` and `a || b`, a `b` that consumes an owned variable has to run in any case, or the variable would be left over. So both
+sides are computed when `b` calls no proc and has no loop, and `b` cannot rely on `a` for a proof there.
 
 **In core terms** a projection is an ordinary call, and a field an ordinary `match`. A `match` that
 borrows is marked `borrow` in the elaborated term. The kernel sets the mark, the ownership checker
@@ -2029,6 +2183,12 @@ code is missing here):
 | `E0114` | `as`, `with` or `returns` on a match with nested patterns, numbers or strings |
 | `E0115` | Patterns whose translation would be too large |
 | `E0116` | A byte literal `'..'` that is not one byte |
+| `E0120` | A string of several lines whose quotes do not stand on lines of their own, or with a line that is indented less than its closing quotes |
+| `E0121` | A range or a string after `in` without any number in it, or a string with a character outside ASCII |
+| `E0122` | A field given twice after `with` |
+| `E0123` | `type T = ..` without a `where` |
+| `E0124` | `continue` in a `for` with more values than the loop has |
+| `E0125` | `for x in v` over a value that nothing owns |
 | `E1001` | A name that is not a local or an earlier global |
 | `E1002` | `_` referenced or used where a real name is required |
 | `E1003` | A declaration name that is already declared |
@@ -2063,6 +2223,11 @@ code is missing here):
 | `E1070` | A `}` in a text with values `$".."` that ends no value |
 | `E1071` | A `where` with something that is not a condition |
 | `E1072` | A second condition after the `where` of a constructor, which would be a constructor |
+| `E1100` | `==` or `!=` between values of a type that has no function for it |
+| `E1101` | `match ref` on a new value, which nothing would free |
+| `E1102` | The name of a constructor used as `other => ..` for the rest |
+| `E1103` | `with { .. }` on a value whose type does not have exactly one constructor |
+| `E1104` | A value for which the condition of a refinement type is not known, or false |
 | `E2001` | A hole `?`; lists the goal and the variables in scope |
 | `E2002` | Type mismatch; notes give the expected and actual types in normal form |
 | `E2003` | A de Bruijn index outside the variables in scope |
