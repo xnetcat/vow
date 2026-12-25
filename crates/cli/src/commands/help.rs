@@ -166,9 +166,10 @@ std/vec.vow.",
     },
     Command {
         name: "guide",
-        usage: "  vow guide [TOPIC... | CODE... | --list]",
+        usage: "  vow guide [TOPIC... | CODE... | MODULE... | FUNCTION... | --list]",
         about: "Prints the guide for agents, for this version of the language: all of it, or the parts that are named. For the code of an
-error it prints a program that has it, and its repair.",
+error it prints a program that has it, and its repair; for a module of the library, such as `vec`, what a program calls,
+with the types; for a function, such as `vec.push`, all that is said about it.",
         options: &["--list"],
         example: "vow guide proofs",
     },

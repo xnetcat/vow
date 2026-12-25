@@ -62,11 +62,63 @@ fn constructs_of_other_languages() {
         ("fn f() -> Str { 'abc' }", "a string stands in double quotes"),
         ("import \"std/list.vow\"; fn f(ref a: list.List(i64)) -> i64 { a[0] }", "the types that have them: `Array`, `vec.Vec`"),
         ("fn f(a: f64) -> f64 { a * 2.0 }", "`+.` and `<.`"),
+        ("fn f(a: Bool) -> Bool { a == false }", "`std.eq_bool(a, b)`"),
+        ("type C { red, green } fn f(a: C) -> Bool { a == C.red }", "`derive (eq)`"),
+        ("fn f(ref s: Str) -> i64 { Str.len(ref s) }", "a call says nothing about lending"),
+        ("import \"std/option.vow\"; fn f() -> option.Option(i64) { option.Option.none }", "write `option.Option.none()`"),
+        ("type P { at(x: i64) } fn f() -> P { at(1) }", "a constructor has its type in front: `P.at`"),
+        ("fn g() -> i64 { 1 } fn f() -> i64 { main.g() }", "`g` is there without a name in front"),
+        (
+            "import \"std/vec.vow\"; proc d(s: Str) { Str.drop(s) } proc f(v: vec.Vec(Str)) { vec.free_all(v, d) }",
+            "`d` is a proc, and a `fn` is wanted here",
+        ),
+        (
+            "fn f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { if i < n { continue(i + 1) } else { break(i) } } }",
+            "write `proc` instead of `fn`",
+        ),
+        ("proc p() -> i64 { 1 } fn f() -> i64 { p() }", "write `proc` instead of `fn`"),
+        ("import \"../lib/std/vec.vow\"; fn f() -> i64 { 1 }", "`import \"std/vec.vow\";` in every directory"),
+        ("import \"std/map.vow\"; proc f(m: map.Map(i64)) { print_line(map.len(m)) }", "free it with `map.free(m, fn(x) => Unit.unit)`"),
+        ("import \"std/map.vow\"; proc f(m: map.Map(Str)) { print_line(map.len(m)) }", "free it with `map.free(m, Str.drop)`"),
+        ("import \"std/vec.vow\"; proc f(v: vec.Vec(i64)) { print_line(vec.len(v)) }", "free it with `vec.drop(v)`"),
+        ("import \"std/vec.vow\"; proc f(v: vec.Vec(Str)) { print_line(vec.len(v)) }", "free it with `vec.free_all(v, Str.drop)`"),
+        ("import \"std/text.vow\"; proc f(l: text.List) { print_line(text.length(l)) }", "free it with `text.drop_list(l)`"),
+        ("import \"std/json.vow\"; proc f(v: json.Value) { print_line(json.as_int(v, 0)) }", "free it with `json.free(v)`"),
+        ("type P : Own { p(s: Str) } derive (free) proc f(q: P) { print_line(1) }", "free it with `P.free(q)`"),
+        ("type P : Own { p(s: Str) } proc f(q: P) { print_line(1) }", "take it apart with a `match`"),
+        ("type P : Own { p(s: Str) } proc P.free(q: P) { print_line(1) }", "take it apart with a `match`"),
+        (
+            "import \"std/map.vow\"; proc f() { let m: map.Map(i64) = map.new(); let n = map.set(m, \"a\", 1); print_line(1) }",
+            "free it with `map.free(n, fn(x) => ..)`",
+        ),
+        (
+            "import \"std/map.vow\"; proc f() { let m: map.Map(i64) = map.new(); print_line(1) }",
+            "free it with `map.free(m, fn(x) => Unit.unit)`",
+        ),
+        ("proc f() { let s = Str.clone(\"a\"); print_line(1) }", "free it with `Str.drop`"),
+        (
+            "import \"std/map.vow\"; proc f(ref m: map.Map(Str)) -> option.Owned(Str) {\
+             map.look(m, \"k\", option.Owned.none(Str), fn(ref v) => option.Owned.some(Str.clone(v))) }",
+            "these have one owner; `vec.free_all` is there for `vec.drop`, and `map.find` for `map.look`",
+        ),
+        ("import \"std/vec.vow\"; proc f(v: vec.Vec(Str)) { vec.drop(v) }", "these have one owner; `vec.free_all` is there for `vec.drop`"),
+        // The whole condition at once, not one part of it after the other.
+        (
+            "proc far(i: i64) -> i64 { 1 } proc f(ref s: Str) -> i64 { loop (i: i64 = 0) -> i64 where 0 <= i {\
+             if i < Str.len(s) { let k = far(i); continue(i + k) } else { break(i) } } }",
+            "it would follow from `0 <= k && k <= Str.len(s) - i`",
+        ),
     ] {
         let e = refused(src);
         assert!(e.contains(says), "{src}\nexpected {says}, got\n{e}");
     }
     // What the hints recommend is accepted.
+    let src = "import \"std/map.vow\";\nimport \"std/vec.vow\";\nproc f(m: map.Map(i64), n: map.Map(Str), v: vec.Vec(Str), w: vec.Vec(i64)) {\n  \
+        print_line(map.len(m) + map.len(n));\n  map.free(m, fn(x) => Unit.unit);\n  map.free(n, Str.drop);\n  vec.free_all(v, Str.drop);\n  vec.drop(w)\n}\n";
+    let dir = TempDir::new("hints-free");
+    std::fs::write(dir.path("main.vow"), src).expect("write");
+    let out = vow(&["check", s(&dir.path("main.vow"))]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
     let dir = TempDir::new("hints");
     let file = dir.path("main.vow");
     let src = "import \"std/vec.vow\";\nimport \"std/map.vow\";\nimport \"std/intmap.vow\";\nimport \"std/option.vow\";\n\

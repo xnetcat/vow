@@ -13,7 +13,8 @@
 //!
 //! **First arguments.** A call may leave out all of the first parameters that follow from the
 //! others: those whose name stands in the type of a later parameter where a value of that type
-//! shows it, and ghost ones that stand so in the result type. Each stands for
+//! shows it, and ghost ones that stand so in the result type. A type shows its arguments, and so
+//! does a `fn` whose body is a type that shows all of its parameters. Each stands for
 //! [`ExprKind::LeftOut`], which the kernel finds.
 //!
 //! What a call leaves out is decided from the text of the declaration and the number of
@@ -67,6 +68,9 @@ pub struct Implied {
     pub first: u32,
     pub first_is_type: bool,
     pub gives: Gives,
+    /// Whether it is a type under another name whose values show all its arguments, as
+    /// `fn map.Map(V: Own) -> Own { table.Table(Str, V) }` is.
+    pub renames: bool,
 }
 
 impl Implied {
@@ -214,6 +218,7 @@ fn of_params(params: &[P], gives: Gives, in_result: &HashSet<&str>, is_type: &dy
         first: count(first),
         first_is_type: params.first().is_some_and(|(_, _, ty)| is_sort(ty)),
         gives,
+        renames: false,
     }
 }
 
@@ -227,9 +232,15 @@ fn of_decl(d: &Decl, globals: &Globals, vis: Vis) -> Vec<(String, Implied)> {
     let is_type = |n: &str| own == Some(n) || is_type_name(n, globals, vis);
     let gives = |params: &[P], ty: &Expr| gives(ty, &|n| params.iter().any(|(_, p, _)| *p == n));
     match d {
-        Decl::Fn { name, params, decreases, ret, .. } => {
+        Decl::Fn { name, params, decreases, ret, body, .. } => {
             let params = listed(params);
-            let i = of_params(&params, gives(&params, ret), &all_shown(ret, &is_type), &is_type);
+            let body = match &body.kind {
+                ExprKind::Block(Block { stmts, tail }) if stmts.is_empty() => &**tail,
+                _ => body,
+            };
+            let shown = if is_sort(ret) && decreases.is_none() { all_shown(body, &is_type) } else { HashSet::new() };
+            let renames = matches!(body.kind, ExprKind::Call { .. }) && params.iter().all(|(_, p, _)| shown.contains(p));
+            let i = Implied { renames, ..of_params(&params, gives(&params, ret), &all_shown(ret, &is_type), &is_type) };
             let unfold = decreases.iter().map(|_| {
                 // It has the parameters of the function and gives a proof.
                 (format!("{}{UNFOLD_SUFFIX}", name.name), Implied { first: 0, gives: Gives::Other, ..i })
@@ -272,9 +283,12 @@ fn of_decl(d: &Decl, globals: &Globals, vis: Vis) -> Vec<(String, Implied)> {
     }
 }
 
-/// Whether the global `n` is a data type or a builtin type.
+/// Whether the global `n` is a data type or a builtin type, or another name of one.
 fn is_type_name(n: &str, globals: &Globals, vis: Vis) -> bool {
-    [I64, BOOL].contains(&n) || matches!(globals.visible_kind(n, vis), Some(GlobalKind::Data { .. } | GlobalKind::TypeConst { .. }))
+    let kind = globals.visible_kind(n, vis);
+    [I64, BOOL].contains(&n)
+        || matches!(kind, Some(GlobalKind::Data { .. } | GlobalKind::TypeConst { .. }))
+        || globals.implied(n, vis).renames
 }
 
 /// What a value of the type `ty` is, where `hidden` tells the names that do not mean the globals.
@@ -952,7 +966,7 @@ mod tests {
     use super::*;
 
     fn call(params: u32, facts: u32, first: u32) -> Implied {
-        Implied { params, facts, first, first_is_type: true, gives: Gives::Other }
+        Implied { params, facts, first, first_is_type: true, gives: Gives::Other, renames: false }
     }
 
     #[test]

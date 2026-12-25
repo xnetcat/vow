@@ -1,6 +1,5 @@
 // Whoever books a seat has to prove that it exists.
-fn book(ghost n: i64, seats: Array(i64, n), at: i64) -> Array(i64, n)
-  where 0 <= at && at < n {
+fn book(ghost n: i64, seats: Array(i64, n), at: i64) -> Array(i64, n) where 0 <= at && at < n {
   Array.set(seats, at, 1)
 }
 

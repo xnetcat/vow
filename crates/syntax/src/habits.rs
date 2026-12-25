@@ -39,6 +39,9 @@ pub(crate) fn instead(toks: &[Token], at: usize, expected: &str) -> Option<&'sta
     }
     match (here, before(1)) {
         (Tok::Ref | Tok::Ghost, Some(Tok::Colon)) => return Some(MODIFIER),
+        (Tok::Ref, Some(Tok::LParen | Tok::Comma)) if expected == "an expression" => {
+            return Some("hint: a call says nothing about lending: `Str.len(s)`; the declaration of the function has the `ref`")
+        }
         (Tok::Colon, _) if tok(at + 1) == Some(&Tok::Colon) => return Some("hint: a dot joins the parts of a name: `i64.div`, `Point.at`"),
         (Tok::Lt, Some(Tok::Lt)) => return Some("hint: `i64.shl(a, n)` shifts to the left"),
         (Tok::Gt, Some(Tok::Gt)) => {

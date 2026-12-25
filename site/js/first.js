@@ -1,5 +1,8 @@
-// Before the first line is drawn: whether the lamp is on (lamp.js). SPDX-License-Identifier: 0BSD
+// Before anything is drawn: light or dark, as the system says or as it was chosen here (theme.js). SPDX-License-Identifier: 0BSD
 {
-  const saved = (() => { try { return localStorage.lamp; } catch { /* a private window */ } })();
-  if (saved ? saved === "on" : matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.dataset.lamp = "on";
+  const root = document.documentElement, night = matchMedia("(prefers-color-scheme: dark)");
+  const saved = () => { try { return localStorage.theme; } catch { /* a private window */ } };
+  const set = () => { root.dataset.theme = saved() ?? (night.matches ? "dark" : "light"); };
+  set();
+  night.addEventListener("change", () => { set(); dispatchEvent(new Event("vow-theme")); });
 }

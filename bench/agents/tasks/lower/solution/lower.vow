@@ -1,0 +1,13 @@
+type Place(n: i64) { place(at: i64) where ok: 0 <= at && at <= n }
+
+proc lower_bound(n: i64, ref a: Array(i64, n), x: i64) -> Place(n) {
+  ghost let _ = Array.len_nonneg(a);
+  loop (lo: i64 = 0, hi: i64 = n) -> Place(n) where 0 <= lo, lo <= hi, hi <= n {
+    if lo < hi {
+      let mid = lo + i64.div(hi - lo, 2);
+      if a[mid] < x { continue(mid + 1, hi) } else { continue(lo, mid) }
+    } else {
+      break(Place.place(lo))
+    }
+  }
+}

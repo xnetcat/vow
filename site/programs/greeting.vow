@@ -1,0 +1,35 @@
+import "std/env.vow";
+import "std/text.vow";
+import "std/time.vow";
+
+proc greeting() -> Str needs time.Clock {
+  let hour = i64.rem(i64.div(time.Clock.now(), 3600000000000), 24);
+  if hour < 12 { "good morning" } else { "good afternoon" }
+}
+
+// With a clock that stands still at this hour.
+proc greeting_at(hour: i64) -> Str {
+  provide time.Clock {
+    now() => hour * 3600000000000,
+    monotonic() => 0,
+    sleep(ns) => io.Done.ok,
+  } { greeting() }
+}
+
+proc main() needs time.Clock {
+  let s = match env.args() {
+    ok(names) => {
+      let word = text.nth(names, 0, "");
+      let hour = text.parse_i64(word);
+      Str.drop(word);
+      text.drop_list(names);
+      match hour {
+        some(h) => greeting_at(h),
+        none => greeting(),
+      }
+    },
+    error(code) => greeting(),
+  };
+  print_line(s);
+  Str.drop(s)
+}

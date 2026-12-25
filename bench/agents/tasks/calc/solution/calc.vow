@@ -1,0 +1,94 @@
+import "std/io.vow";
+import "std/text.vow";
+
+type Expr : Own { num(n: i64), op(b: i64, l: Expr, r: Expr) } derive (free)
+type Parsed : Own { ok(e: Expr, i: i64), none }
+type Value { ok(n: i64), by_zero }
+
+fn skip(ref s: Str, i: i64) -> i64 { text.skip(s, i, false) }
+
+proc number(ref s: Str, i: i64) -> Parsed {
+  let end = loop (j: i64 = i) -> i64 { if text.is_digit(text.byte_at(s, j)) { continue(j + 1) } else { break(j) } };
+  let digits = text.slice(s, i, end);
+  let n = text.parse_i64(digits);
+  Str.drop(digits);
+  match n { some(n) => Parsed.ok(Expr.num(n), end), none => Parsed.none }
+}
+
+rec {
+  proc factor(ref s: Str, i: i64) -> Parsed {
+    let i = skip(s, i);
+    let b = text.byte_at(s, i);
+    if b == '-' {
+      let ok(e, i) = factor(s, i + 1) else { none => Parsed.none };
+      Parsed.ok(Expr.op('-', Expr.num(0), e), i)
+    } else if b == '(' {
+      let ok(e, i) = sum(s, i + 1) else { none => Parsed.none };
+      let i = skip(s, i);
+      if text.byte_at(s, i) == ')' { Parsed.ok(e, i + 1) } else { Expr.free(e); Parsed.none }
+    } else {
+      number(s, i)
+    }
+  }
+  proc product(ref s: Str, i: i64) -> Parsed {
+    let ok(e, i) = factor(s, i) else { none => Parsed.none };
+    loop (e: Expr = e, i: i64 = i) -> Parsed {
+      let i = skip(s, i);
+      let b = text.byte_at(s, i);
+      if b == '*' || b == '/' {
+        match factor(s, i + 1) { ok(r, i) => continue(Expr.op(b, e, r), i), none => { Expr.free(e); break(Parsed.none) } }
+      } else {
+        break(Parsed.ok(e, i))
+      }
+    }
+  }
+  proc sum(ref s: Str, i: i64) -> Parsed {
+    let ok(e, i) = product(s, i) else { none => Parsed.none };
+    loop (e: Expr = e, i: i64 = i) -> Parsed {
+      let i = skip(s, i);
+      let b = text.byte_at(s, i);
+      if b == '+' || b == '-' {
+        match product(s, i + 1) { ok(r, i) => continue(Expr.op(b, e, r), i), none => { Expr.free(e); break(Parsed.none) } }
+      } else {
+        break(Parsed.ok(e, i))
+      }
+    }
+  }
+}
+
+fn eval(ref e: Expr) -> Value {
+  match e {
+    num(n) => Value.ok(n),
+    op(b, l, r) => {
+      let x = eval(l)?;
+      let y = eval(r)?;
+      match b {
+        '+' => Value.ok(x + y),
+        '-' => Value.ok(x - y),
+        '*' => Value.ok(x * y),
+        _ => if y != 0 { Value.ok(i64.div(x, y)) } else { Value.by_zero },
+      }
+    }
+  }
+}
+
+proc line(ref s: Str) {
+  match sum(s, 0) {
+    none => print_line("error: syntax"),
+    ok(e, i) => {
+      if skip(s, i) < Str.len(s) { print_line("error: syntax") } else {
+        match eval(e) { ok(n) => print_line(n), by_zero => print_line("error: division by zero") }
+      }
+      Expr.free(e);
+    }
+  }
+}
+
+proc main() -> i64 {
+  let ok(s) = io.read_stdin() else { error(code) => 1 };
+  let lines = text.to_vec(text.lines(s));
+  Str.drop(s);
+  vec.each(lines, proc(i, ref l) => if skip(l, 0) < Str.len(l) { line(l) });
+  vec.free_all(lines, Str.drop);
+  0
+}

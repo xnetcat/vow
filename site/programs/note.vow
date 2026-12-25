@@ -1,0 +1,4 @@
+import "std/json.vow";
+import "std/hash.vow";
+
+type Note : Own { note(title: Str, stars: i64) } derive (show, eq, json, free, clone)

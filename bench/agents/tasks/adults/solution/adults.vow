@@ -1,0 +1,28 @@
+import "std/io.vow";
+import "std/json.vow";
+import "std/sort.vow";
+import "std/vec.vow";
+
+type Person : Own { person(name: Str, age: i64, tags: vec.Vec(Str)) } derive (free, clone, json)
+
+fn younger(ref a: Person, ref b: Person) -> Bool { a.age <= b.age }
+
+fn adults(ref v: vec.Vec(Person)) -> vec.Vec(Person) {
+  vec.fold(v, vec.new(Person), fn(out, ref p) => if 18 <= p.age { vec.push(out, Person.clone(p)) } else { out })
+}
+
+proc main() -> i64 {
+  let ok(s) = io.read_stdin() else { error(code) => { io.eprint_line(io.message(code)); 1 } };
+  let r = json.read(s, proc(ref v) => json.read_vec(v, Person.from_json, Person.free));
+  Str.drop(s);
+  match r {
+    ok(all) => {
+      let v = sort.stable(adults(all), younger);
+      vec.free_all(all, Person.free);
+      std.print_line(json.to_str(json.of_vec(v, Person.to_json)));
+      vec.free_all(v, Person.free);
+      0
+    }
+    error(why) => { io.eprint_line(why); 1 }
+  }
+}

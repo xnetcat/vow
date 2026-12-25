@@ -45,8 +45,13 @@ fn operand_hint(head: &Term, actual: &str) -> Option<&'static str> {
     let Term::Global { name, .. } = head else { return None };
     match actual {
         _ if !name.starts_with("i64.") => None,
+        "Bool" if &**name == "i64.eq" => Some("hint: `==` is for numbers; a truth value is its own test, `a` or `!a`, and `std.eq_bool(a, b)` compares two"),
         "Str" => Some("hint: operators are for numbers; `Str.concat(a, b)` joins two strings, `Str.eq(a, b)` compares them, and `std.push_i64(s, n)` appends a number"),
         "f64" => Some("hint: the operators on `f64` end with a dot, such as `+.` and `<.`; `f64.from_i64(n)` converts a number"),
+        // A type of the program, such as `Colour`.
+        _ if &**name == "i64.eq" && actual.starts_with(|c: char| c.is_ascii_uppercase()) && !actual.contains(' ') => {
+            Some("hint: `==` is for numbers; `derive (eq)` after a type `T` writes `T.eq(a, b)`, and `match` looks at one value")
+        }
         _ => None,
     }
 }
@@ -150,6 +155,13 @@ impl Checker<'_> {
             1 => "1 argument".to_string(),
             n => format!("{n} arguments"),
         };
+        // `option.Option.none`: only types are missing, and those a call leaves out.
+        if args.is_empty()
+            && s.params.iter().all(|p| p.starts_with("ghost ") || s.ret.is_none() && [": Type", ": Own"].iter().any(|t| p.ends_with(t)))
+        {
+            self.note_last(format!("hint: write `{}()`; the type follows from the one that is expected", s.name));
+            return;
+        }
         let note = format!("this is a function: it has {given} and needs {}, next `{next}`, of `{}`", s.params.len(), s.text());
         self.note_last(note);
     }
