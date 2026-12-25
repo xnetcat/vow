@@ -28,7 +28,8 @@ pub const FREED: i64 = QUICK_BASE + SMALL_LIMIT / 2;
 const LOW: i64 = FREED + 8;
 /// Where the clock writes seconds and nanoseconds. Both words are read before that and written after it.
 const NOW: i64 = FREED;
-/// The time, in nanoseconds of the monotonic clock, at which what was needed again so far is made up for.
+/// The time, in nanoseconds of the monotonic clock, at which what was needed again so far is made up for, or that of the last look
+/// if that is later.
 pub const NEXT: i64 = FREED + 16;
 /// [`LIVE_BYTES`] when it was last looked.
 const LIVED: i64 = FREED + 24;
@@ -93,8 +94,8 @@ impl FnTable {
                 let clock = prim(PrimOp::Sys(SysOp::ClockGettime), vec![int(MONOTONIC), int(NOW)]);
                 let clock = fb.let_(Ty::I64, clock, |_, _| Expr::Unit);
                 let now = add(mul(load(int(NOW)), int(1_000_000_000)), load(int(NOW + 8)));
-                // What `LOW` is from now on.
-                let becomes = if_(lt(load(int(LIVE_BYTES)), load(int(LIVED))), load(int(LOW)), load(int(LIVED)), Ty::I64);
+                // What `LOW` is from now on. As much in use as before is not more.
+                let becomes = if_(lt(load(int(LIVED)), load(int(LIVE_BYTES))), load(int(LIVED)), load(int(LOW)), Ty::I64);
                 let local = fb.fresh(Ty::I64);
                 let low = loc(local);
                 let heap = untouched(fb);
@@ -107,8 +108,9 @@ impl FnTable {
                         let again = max(fb, int(0), more);
                         let again = fb.let_(Ty::I64, again, |_, a| if_(lt(load(int(CLEAN)), a.clone()), load(int(CLEAN)), a, Ty::I64));
                         let charge = fb.let_(Ty::I64, again, |fb, again| {
-                            let from = max(fb, load(int(NEXT)), now.clone());
-                            let next = store(int(NEXT), add(from, mul(again.clone(), int(NS_PER_BYTE))));
+                            // `NEXT` was the time of the last look or later. So the time since then counts for what was needed again since then.
+                            let next = max(fb, add(load(int(NEXT)), mul(again.clone(), int(NS_PER_BYTE))), now.clone());
+                            let next = store(int(NEXT), next);
                             let looked = vec![next, store(int(LIVED), load(int(LIVE_BYTES))), store(int(USED), heap.clone())];
                             fb.seqs(looked, store(int(CLEAN), sub(load(int(CLEAN)), again)))
                         });

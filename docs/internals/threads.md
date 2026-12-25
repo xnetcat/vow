@@ -98,7 +98,8 @@ their place: `MADV_FREE` leaves them in what the system says the program uses. A
 again, 4 ns have to pass before more is given back, and it may be overdrawn by three quarters of the heap. What is allocated counts as needed again, up to what
 was given back, but for what the heap grew by, which is new memory. Vectors that grow by copying free blocks on the way and need them again. So that this does not use
 up what is needed when they are dropped, a program that grows gives memory back only if the budget could still pay for all of it being needed again. It counts as growing until less is
-in use than before that last became more, or less than a quarter of the heap. Of 60 programs whose arrays grow by a quarter, by half or to twice the size, up to 192 MB and in different orders, 26 kept
+in use than before that last became more, or less than a quarter of the heap. The time since it was last looked pays for what was needed again since then:
+a program that fills and drops a large block after each pause has given it back in each pause. Of 60 programs whose arrays grow by a quarter, by half or to twice the size, up to 192 MB and in different orders, 26 kept
 200 MB and more before this rule after they had dropped everything, and now none keeps more than 13 MB. A loop that fills and drops its whole heap in each turn gets it again once at the start, and then once in 16 s for 4 GB. A program that drops
 all it has at the end pays nothing. One that builds 256 MB, drops them, and at once does the same again keeps them the second time. What the budget refuses stays with the program until another 16 MiB become free after that time: a loop that fills
 and drops 64 MB quickly and then waits keeps them. On an Apple M4, against a compiler that never gives memory back:

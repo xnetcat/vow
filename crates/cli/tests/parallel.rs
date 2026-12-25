@@ -1209,6 +1209,46 @@ proc main() -> i64 {
         arrays.extend((0..count).map(|a| format!("  Array.drop(a{a}_{});\n", sizes.len() - 1)));
         programs.push((name, grown(&arrays), "7".into()));
     }
+    // One array that grows by a quarter to 96 MiB. After each step, 16 MiB are taken and dropped three times, so it is looked twice with
+    // exactly as much in use, and before the third time a small array is dropped. Less than before is in use then, but the program still grows.
+    let mut sizes = vec![96 << 17];
+    while sizes[0] > 1 << 17 {
+        sizes.insert(0, sizes[0] / 5 * 4);
+    }
+    let mut arrays = String::new();
+    for (r, size) in sizes.iter().enumerate() {
+        arrays += &format!("  let a{r} = Array.new({size}, k); let small{r} = Array.new(65536, k);\n");
+        if r > 0 {
+            arrays += &format!("  Array.drop(a{});\n", r - 1);
+        }
+        for turn in 0..3 {
+            if turn == 2 {
+                arrays += &format!("  Array.drop(small{r});\n");
+            }
+            arrays += &format!("  let t{r}_{turn} = Array.new(2097152, k); Array.drop(t{r}_{turn});\n");
+        }
+    }
+    arrays += &format!("  Array.drop(a{});\n", sizes.len() - 1);
+    programs.push(("back-scratch", grown(&arrays), "7".into()));
+    // 32 MiB stay in use, and 64 MiB are filled and dropped before a pause and after it. The pause pays for the second time.
+    let source = r#"
+import "std/io.vow";
+import "std/time.vow";
+
+proc turn(k: i64) -> i64 { let a = Array.new(8388608, k); Array.drop(a); k }
+
+proc main() -> i64 {
+  let steady = Array.new(4194304, 7);
+  turn(7);
+  match time.sleep(600000000) { ok => Unit.unit, error(code) => io.print_i64(code) };
+  io.print_i64(turn(7));
+  match io.read_stdin() { ok(s) => Str.drop(s), error(code) => Unit.unit };
+  io.print_i64(turn(7));
+  Array.drop(steady);
+  0
+}
+"#;
+    programs.push(("back-pause", source.into(), "7".into()));
     for (name, source, sum) in programs {
         let built = built(name, &source);
         for mode in MODES {
