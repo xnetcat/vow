@@ -22,6 +22,7 @@ mod long;
 mod notes;
 mod par;
 mod parser;
+mod part;
 mod patterns;
 mod resolve;
 mod rounds;

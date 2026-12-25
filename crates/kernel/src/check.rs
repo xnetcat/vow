@@ -353,7 +353,7 @@ impl<'g> Checker<'g> {
             let to = self.ev.inst(to, vvar(ctx.depth()));
             (*m != Mult::Ghost && self.conv(ctx, from, actual) && self.conv(ctx, &to, expected)).then_some(())
         };
-        let mut found: Vec<&Name> = self.ev.g.keys().filter(|n| says(n)).filter(|n| fits(n).is_some()).collect();
+        let mut found: Vec<&Name> = self.ev.g.names().filter(|n| says(n)).filter(|n| fits(n).is_some()).collect();
         found.sort_unstable();
         let found: Vec<String> = found.iter().take(3).map(|n| format!("`{n}`")).collect();
         (!found.is_empty()).then(|| format!("hint: {} converts it", found.join(" or ")))

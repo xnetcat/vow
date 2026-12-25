@@ -293,7 +293,7 @@ fn lower_here(env: &Env, view: View, start: Start) -> Result<Program, Vec<Diag>>
 /// The program, which names the places in the list if `library` is there.
 fn lower_places(env: &Env, view: View, start: Start, library: Option<&[u32]>) -> Result<(Program, Vec<Site>), Vec<Diag>> {
     let exports: Vec<&str> = match view.exports {
-        true => env.decls().into_iter().filter(|d| matches!(d, Decl::Fn(f) if f.export)).map(|d| &**d.name()).collect(),
+        true => env.linked().into_iter().filter(|d| matches!(d, Decl::Fn(f) if f.export)).map(|d| &**d.name()).collect(),
         false => Vec::new(),
     };
     // A WebAssembly module may be there only for its exports.
@@ -973,7 +973,7 @@ impl<'e> Lowerer<'e> {
     fn check_externs(&mut self) {
         let mut externs: Vec<ExternDecl> = self
             .env
-            .decls()
+            .linked()
             .into_iter()
             .filter_map(|d| match d {
                 Decl::Extern(e) if matches!(e.link, Link::Import { .. }) => Some(e.clone()),
@@ -1088,7 +1088,7 @@ impl<'e> Lowerer<'e> {
     /// Every `export` function, sorted by name. `main` is left out: it is exported anyway.
     fn export_decls(&self) -> Vec<FnDecl> {
         self.env
-            .decls()
+            .linked()
             .into_iter()
             .filter_map(|d| match d {
                 Decl::Fn(f) if f.export && &*f.name != "main" => Some(f.clone()),

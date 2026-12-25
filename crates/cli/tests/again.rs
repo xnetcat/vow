@@ -30,7 +30,7 @@ const EDITS: &[(&str, &str, &str)] = &[
     ("main.vow", "num.sum(5)", "num.sum(6)"),
     ("shapes.vow", "3 * r * r", "4 * r * r"),
     ("num.vow", "// Numbers.", "// Numbers, and what is known of them.\n// More.\n"),
-    ("shapes.vow", "type Shape {", "// A shape.\n\ntype Shape /* here */ {"),
+    ("shapes.vow", "type Shape {", "// A shape.\n\ntype Shape\n  // Here.\n{"),
     ("nat.vow", "    zero => m,", "\n    // Nothing to add.\n    zero => m,"),
     // Names: of a variable, of a function everywhere and in one file only.
     ("num.vow", "(x: i64) -> i64 { if x < 0 { 0 } else { x } }", "(n: i64) -> i64 { if n < 0 { 0 } else { n } }"),
@@ -338,6 +338,41 @@ fn what_was_built_is_there_again_whatever_happened_to_it() {
     let out = vow(&dir.0, &cache, &["build", "main.vow", "-o", "lib/num.vow", "--target", native()]);
     assert_eq!(out.status, Some(2), "{}", out.stderr);
     assert!(out.stderr.contains("is the input file"), "{}", out.stderr);
+}
+
+/// The code of a program is made again only when something of it is left to make that is not the same.
+#[test]
+fn code_is_made_again_only_for_another_program() {
+    let (dir, cache) = start("code");
+    let code = || files(&cache.join("code-1"));
+    let built = |what: &str, args: &[&str]| -> Vec<u8> {
+        let (status, _, err, built) = same_without_cache(&dir.0, &cache, args, what);
+        assert_eq!(status, Some(0), "{what}: {err}");
+        built.expect("built")
+    };
+    let first = built("at first", &build());
+    let mut entries = code();
+    assert_eq!(entries.len(), 1);
+    let num = program()["lib/num.vow"].clone();
+    // The text, whether the code is the same, and the options.
+    let plain = build();
+    let no_opt = [&plain[..], &["--no-opt"]].concat();
+    let wasm = ["build", "main.vow", "-o", "built", "--target", "wasm"];
+    let cases: [(&str, String, bool, &[&str]); 6] = [
+        ("a comment", format!("// Numbers.\n{num}"), true, &plain),
+        ("a proof", num.replace("0 <= num.up(x) { auto }", "0 <= num.up(x) { if x < 0 { auto } else { auto } }"), true, &plain),
+        ("something nobody uses", format!("{num}\nfn num.more(x: i64) -> i64 {{ x * 3 }}\n"), true, &plain),
+        ("a function", num.replace("{ x + x }", "{ x + x + x }"), false, &plain),
+        ("an option", num.clone(), false, &no_opt),
+        ("a target", num.clone(), false, &wasm),
+    ];
+    for (what, text, same, args) in cases {
+        assert!(!same || text != num, "{what} changes the text");
+        std::fs::write(dir.path("lib/num.vow"), text).expect("write");
+        let bytes = built(what, args);
+        assert_eq!((bytes == first, code().len() - entries.len()), (same, usize::from(!same)), "{what}");
+        entries = code();
+    }
 }
 
 #[test]

@@ -245,9 +245,19 @@ fn run() -> ExitCode {
     if replaces_an_input(&args, &inputs) {
         return ExitCode::from(2);
     }
-    let checked = check_loaded(checker(&args), &loaded);
-    let made = match make(&args, &checked, page) {
-        Ok(files) => files,
+    let make = |mut checked: Checked| {
+        checked.code = again.as_ref().and_then(|_| vow_cli::code::Code::open(&cache_dir()));
+        make(&args, &checked, page.as_ref()).map(|made| (checked, made))
+    };
+    let whole = || make(check_loaded(checker(&args), &loaded));
+    let made = match in_units(&args, &loaded).map(make) {
+        // Lowering reads more declarations than checking does.
+        Some(Ok((checked, _))) if vow_cli::units::damaged(&cache_dir(), &checked) => whole(),
+        Some(made) => made,
+        None => whole(),
+    };
+    let (checked, made) = match made {
+        Ok(both) => both,
         Err(status) => return status,
     };
     let diags = made.as_ref().err().unwrap_or(&checked.diags);
@@ -344,6 +354,16 @@ fn checker(args: &Args) -> Box<dyn DeclChecker> {
         }
     }
     new_checker(args.no_cache, !args.no_recheck)
+}
+
+/// The program as [`check_loaded`] checks it, without a look at the files that were checked before. `None` where that does not go.
+fn in_units(args: &Args, loaded: &load::Loaded) -> Option<Checked> {
+    let testing = cfg!(debug_assertions) && std::env::var_os(vow_cli::testing::REJECT_VAR).is_some();
+    // What a page is made of is looked for among all declarations.
+    if args.no_cache || args.site.is_some() || testing {
+        return None;
+    }
+    vow_cli::units::check(&cache_dir(), loaded, !args.no_recheck).ok()
 }
 
 /// How many declarations were taken from the cache and how many the second checker checked, if it runs.
@@ -483,7 +503,7 @@ fn mode(target: Target) -> u32 {
 type Files = Vec<(String, Vec<u8>)>;
 
 /// What `vow build` and `vow run` make of a program, or what is wrong with it. An error of another kind has been said.
-fn make(args: &Args, c: &Checked, page: Option<(Part, Part)>) -> Result<Result<Files, Vec<Diag>>, ExitCode> {
+fn make(args: &Args, c: &Checked, page: Option<&(Part, Part)>) -> Result<Result<Files, Vec<Diag>>, ExitCode> {
     let one = |bytes: Result<Vec<u8>, Vec<Diag>>| bytes.map(|b| vec![(String::new(), b)]);
     let Some(target) = args.target.or(if args.cmd == Cmd::Run { Target::host() } else { None }).filter(|_| args.cmd != Cmd::Check) else {
         if args.cmd == Cmd::Run {
@@ -499,7 +519,7 @@ fn make(args: &Args, c: &Checked, page: Option<(Part, Part)>) -> Result<Result<F
     let mut parts = Vec::new();
     for (path, part) in [(&site.style, style), (&site.script, script)] {
         match part {
-            Ok(b) => parts.push(b),
+            Ok(b) => parts.push(b.clone()),
             Err(e) => {
                 complain!("vow: cannot read {}: {e}", path.as_deref().unwrap_or_default());
                 return Err(ExitCode::from(2));

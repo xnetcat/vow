@@ -29,7 +29,7 @@ use crate::auto::is_global;
 use crate::build::{self, instantiate};
 use crate::check::{Checker, Ctx, Mode, Pos};
 use crate::closure::{Arg, Closure, Function, Need, Role, Why};
-use crate::globals::Kind;
+use crate::globals::{Global, Kind};
 use crate::hash::term_bytes;
 use crate::laws::Law;
 use crate::term_util::{global, mk, shift, spine, tree_size, unshift, var, walk};
@@ -554,11 +554,15 @@ impl<'s, 'g> Search<'s, 'g> {
             return;
         }
         let mut names: Vec<&Name> = Vec::new();
-        for (law, g) in self.ck.ev.g {
-            let about = |(at, _): (usize, char)| new.get(&law[..at]).is_some_and(|f| self.ck.is_law(law, f, self.span));
-            let states = matches!(&*g.ty, Val::Pi(..)) && matches!(g.kind, Kind::Axiom | Kind::Fn { .. });
+        for law in self.ck.ev.g.names() {
             let last = law.rfind('.').map_or(0, |at| at + 1);
-            if states && law.char_indices().filter(|(at, ch)| *at >= last && *ch == '_').any(about) {
+            let heads = || law[last..].match_indices('_').filter_map(|(at, _)| new.get(&law[..last + at]));
+            // Most names are no law, and looking one up can mean to read it.
+            if heads().next().is_none() {
+                continue;
+            }
+            let states = |g: &Global| matches!(&*g.ty, Val::Pi(..)) && matches!(g.kind, Kind::Axiom | Kind::Fn { .. });
+            if self.ck.ev.g.get(law).is_some_and(states) && heads().any(|f| self.ck.is_law(law, f, self.span)) {
                 names.push(law);
             }
         }

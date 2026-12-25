@@ -1,0 +1,335 @@
+//! What is kept of whole files (`vow_cache::Units`): an environment that reads its declarations when it is asked for them
+//! says the same as one that has them all, and after a change only what depends on it is checked again.
+
+mod common;
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use common::{root, run_cmd, vow_bin, TempDir};
+use vow_cli::load::{load, Loaded};
+use vow_cli::{check_loaded, units, Checked, FIRST_USER_FILE, STD_FILES, STD_MODULES, STD_PREFIX};
+use vow_core::Decl;
+use vow_syntax::{parse_file, Globals, ParseOptions};
+
+/// All there is of `x`, positions included.
+fn shown(x: &impl std::fmt::Debug) -> String {
+    format!("{x:?}")
+}
+
+/// A program with all modules of the library whose number leaves the rest `k` when it is divided by `of`. Those of
+/// `without`, which take the longest, are left out.
+fn library(k: usize, of: usize, without: &[&str]) -> String {
+    let all = STD_MODULES.iter().filter(|(name, _)| without.iter().all(|w| !name.starts_with(w)));
+    let some = all.enumerate().filter(|(i, _)| i % of == k);
+    some.map(|(_, (name, _))| format!("import \"std/{name}\";\n")).collect::<String>() + "proc main() -> i64 { 0 }\n"
+}
+
+fn loaded(root: &Path, text: Option<String>) -> Loaded {
+    let all = load(&root.to_string_lossy(), text, FIRST_USER_FILE).expect("it loads");
+    assert!(all.diags.is_empty(), "{:?}", all.diags);
+    all
+}
+
+/// The examples that are more than one file.
+fn examples() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut todo = vec![root().join("examples")];
+    while let Some(dir) = todo.pop() {
+        for e in std::fs::read_dir(dir).expect("a directory").flatten().map(|e| e.path()) {
+            if e.is_dir() {
+                todo.push(e);
+            } else if e.extension().is_some_and(|x| x == "vow") && std::fs::read_to_string(&e).expect("text").contains("import \"") {
+                out.push(e);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Every file is parsed the same after the names of the files it imports as after those files, and adds the same.
+#[test]
+fn names_that_were_written_down_do_what_the_text_does() {
+    vow_kernel::with_big_stack(|| {
+        let mut programs = vec![loaded(Path::new("all.vow"), Some(library(0, 1, &[])))];
+        programs.extend(examples().iter().map(|e| load(&e.to_string_lossy(), None, FIRST_USER_FILE).expect("it loads")));
+        let (mut parts_seen, mut without) = (0, 0);
+        let mut done: HashSet<PathBuf> = HashSet::new();
+        for p in programs.iter().filter(|p| p.diags.is_empty()) {
+            let std = STD_FILES.iter().enumerate().map(|(i, (_, text))| (i as u32, *text, true, (0..i as u32).collect::<HashSet<u32>>()));
+            let own = p.order.iter().filter_map(|n| p.file(*n).map(|f| (*n, f))).map(|(n, f)| {
+                let seen = (0..FIRST_USER_FILE).chain(p.transitive_imports(n)).collect();
+                (n, f.text.as_str(), f.library, seen)
+            });
+            let mut all = Globals::with_builtins();
+            let mut parts: BTreeMap<u32, Option<Vec<u8>>> = BTreeMap::new();
+            for (n, text, library, seen) in std.chain(own) {
+                if n == FIRST_USER_FILE {
+                    all.reserve_prefix(STD_PREFIX);
+                }
+                let options = ParseOptions { allow_builtin: library, visible: Some(&seen) };
+                let Ok(decls) = parse_file(&mut all, n, text, &options) else { break };
+                let part = all.part(n);
+                parts_seen += usize::from(part.is_some());
+                without += usize::from(part.is_none());
+                parts.insert(n, part);
+                let known = p.file(n).is_some_and(|f| !done.insert(f.canon.clone()));
+                let from: Option<Vec<(u32, &Vec<u8>)>> = seen.iter().map(|j| Some((*j, parts[j].as_ref()?))).collect();
+                let (false, Some(from)) = (known, from) else { continue };
+                let mut few = Globals::with_builtins();
+                from.iter().for_each(|(j, part)| few.add_part(*j, part).expect("a part"));
+                assert_eq!(shown(&parse_file(&mut few, n, text, &options).expect("it parses")), shown(&decls));
+                assert_eq!(few.part(n), parts[&n]);
+                // Taken out, it can be parsed again.
+                few.forget(n);
+                assert_eq!(shown(&parse_file(&mut few, n, text, &options).expect("it parses again")), shown(&decls));
+                assert_eq!(few.part(n), parts[&n]);
+            }
+        }
+        assert!(parts_seen > 200 && without > 0, "{parts_seen} {without}");
+    });
+}
+
+#[test]
+fn what_is_written_down_of_names_is_not_believed_when_it_is_cut() {
+    let mut g = Globals::with_builtins();
+    let text = "type T(A: Own) : Own { a(x: A), b } derive (free)\nfn f(x: i64, h: 0 <= x) -> i64 decreases x { x }\nconst g.h: i64 = 3;\n";
+    let options = ParseOptions { allow_builtin: true, visible: None };
+    for (i, (_, text)) in STD_FILES.iter().enumerate() {
+        parse_file(&mut g, i as u32, text, &options).expect("the library parses");
+    }
+    parse_file(&mut g, 7, text, &ParseOptions::default()).expect("it parses");
+    let part = g.part(7).expect("a part");
+    assert!(g.add_part(8, &part).is_none(), "the names are taken");
+    for n in 0..part.len() {
+        assert!(Globals::with_builtins().add_part(7, &part[..n]).is_none(), "cut at {n}");
+    }
+    for i in 0..part.len() {
+        let mut other = part.clone();
+        other[i] ^= 0x81;
+        let _ = Globals::with_builtins().add_part(7, &other);
+    }
+    assert!(Globals::with_builtins().add_part(7, &[&part[..], &[0]].concat()).is_none());
+}
+
+#[test]
+fn constants_are_in_each_others_way_wherever_they_are() {
+    for (all, clash) in
+        [(&["a.b", "a.b.c"][..], true), (&["a.b.c.d", "x", "a.b"], true), (&["a", "a.b", "a.bc", "b.a"], false), (&[], false)]
+    {
+        assert_eq!(Globals::constants_overlap(all.iter().copied()), clash, "{all:?}");
+    }
+}
+
+/// Asks two environments the same about every declaration.
+fn same_environment(lazy: &Checked, eager: &Checked, what: &str) {
+    let (a, b) = (lazy.checker.env(), eager.checker.env());
+    assert_eq!((&lazy.diags, lazy.declarations), (&eager.diags, eager.declarations), "{what}");
+    assert_eq!((&lazy.axioms, &lazy.laws, &lazy.packages), (&eager.axioms, &eager.laws, &eager.packages), "{what}");
+    let sorted = |mut all: Vec<vow_core::Name>| {
+        all.sort();
+        all
+    };
+    assert_eq!(sorted(a.axioms()), sorted(b.axioms()), "{what}");
+    let linked = |e: &vow_kernel::Env| e.linked().into_iter().cloned().collect::<Vec<Decl>>();
+    assert_eq!(shown(&linked(a)), shown(&linked(b)), "{what}");
+    // Each pair of declarations is printed once, though it has many names.
+    let mut seen: HashSet<(*const Decl, *const Decl)> = HashSet::new();
+    let mut same = |x: Option<&Decl>, y: Option<&Decl>, n: &str| match (x, y) {
+        (Some(x), Some(y)) => assert!(!seen.insert((x, y)) || shown(x) == shown(y), "{what}: {n}\n{x:?}\n{y:?}"),
+        _ => assert!(x.is_none() && y.is_none(), "{what}: {n}"),
+    };
+    // Backwards, so that what a declaration needs is not there yet when it is asked for.
+    for d in b.decls().into_iter().rev() {
+        for n in vow_core::later::brings(d).iter().rev() {
+            assert!(a.is_checked(n), "{what}: {n}");
+            assert_eq!(a.is_derived(n), b.is_derived(n), "{what}: {n}");
+            assert_eq!(a.rec_arg(n), b.rec_arg(n), "{what}: {n}");
+            assert_eq!(shown(&a.global_type(n)), shown(&b.global_type(n)), "{what}: {n}");
+            same(a.decl(n), b.decl(n), n);
+        }
+    }
+    let (x, y) = (a.decls(), b.decls());
+    assert_eq!(x.len(), y.len(), "{what}");
+    x.iter().zip(&y).for_each(|(x, y)| same(Some(x), Some(y), "in the same order"));
+    assert!(!a.is_checked("no.such.name") && a.decl("no.such.name").is_none());
+}
+
+/// The library is checked, and then once more with nothing but what was kept of its files: first all of them, then without
+/// those that are left out, which are checked again after the others.
+fn read_again(k: usize) {
+    let dir = TempDir::new(&format!("units-library-{k}"));
+    vow_kernel::with_big_stack(|| {
+        let program = loaded(Path::new("all.vow"), Some(library(k, 3, &["crypto/", "tls"])));
+        let cache = dir.path("cache");
+        std::fs::create_dir_all(&cache).expect("mkdir");
+        let first = units::check(&cache, &program, true).expect("it is checked");
+        assert!(first.ok() && first.checker.reused() == 0, "{:?}", first.diags);
+        // This one is given every declaration, from what the first run kept of each.
+        let entries_of_all = vow_cache::Cache::open(&cache).expect("the cache");
+        let eager = check_loaded(Box::new(vow_cache::CachedEnv::with_recheck(Some(entries_of_all))), &program);
+        assert_eq!((eager.checker.reused(), eager.checker.damaged().is_none()), (eager.declarations, true));
+        same_environment(&first, &eager, "at first");
+        let entries = |name: &str| -> Vec<PathBuf> {
+            let of = std::fs::read_dir(&cache).expect("the cache").flatten().map(|d| d.path());
+            let of = of.filter(|d| d.file_name().is_some_and(|n| n.to_string_lossy().starts_with(name)));
+            let mut all: Vec<PathBuf> = of.flat_map(|d| std::fs::read_dir(d).expect("a directory").flatten().map(|e| e.path())).collect();
+            all.sort();
+            all
+        };
+        let all = units::check(&cache, &program, true).expect("it is checked");
+        assert_eq!((all.checker.reused(), all.checker.rechecked()), (all.declarations, Some(0)));
+        same_environment(&all, &eager, "from units");
+        for e in entries("v") {
+            std::fs::remove_file(e).expect("rm");
+        }
+        for e in entries("units-").iter().skip(k).step_by(2) {
+            std::fs::remove_file(e).expect("rm");
+        }
+        let half = units::check(&cache, &program, true).expect("it is checked");
+        let again = half.checker.rechecked().expect("it runs");
+        assert!(again > 0 && half.checker.reused() > 0 && again + half.checker.reused() == half.declarations);
+        same_environment(&half, &eager, "from half of the units");
+    });
+}
+
+#[test]
+fn an_environment_that_reads_when_it_is_asked_is_the_same_1() {
+    read_again(0);
+}
+
+#[test]
+fn an_environment_that_reads_when_it_is_asked_is_the_same_2() {
+    read_again(1);
+}
+
+#[test]
+fn an_environment_that_reads_when_it_is_asked_is_the_same_3() {
+    read_again(2);
+}
+
+/// How many declarations were checked by the second checker, and how many there are.
+fn counts(dir: &Path, cache: &Path) -> (usize, usize) {
+    let mut c = Command::new(vow_bin());
+    c.args(["check", "main.vow", "--json"]).current_dir(dir).env(vow_cli::CACHE_DIR_VAR, cache);
+    let out = run_cmd(&mut c, Duration::from_secs(120));
+    assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+    let number = |field: &str| -> usize {
+        let at = out.stdout.find(field).expect("the field") + field.len();
+        out.stdout[at..]
+            .chars()
+            .skip_while(|c| !c.is_ascii_digit())
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse()
+            .expect("a number")
+    };
+    assert_eq!(number("\"rechecked\"") + number("\"reused\""), number("\"declarations\""));
+    (number("\"rechecked\""), number("\"declarations\""))
+}
+
+#[test]
+fn a_change_is_checked_and_what_depends_on_it() {
+    let dir = TempDir::new("units-change");
+    let cache = dir.path("cache");
+    let a = "fn a.up(x: i64) -> i64 { x + 1 }\n\nproc a.say(x: i64) { io.print_i64(x) }\n\nproc a.twice(x: i64) { a.say(x); a.say(x) }\n";
+    let b = "import \"a.vow\";\nfn b.two(x: i64) -> i64 { a.up(a.up(x)) }\nfn b.is(x: i64) -> b.two(x) == x + 2 { auto }\nproc b.say(x: i64) { a.say(b.two(x)) }\n";
+    let main = "import \"b.vow\";\nproc main() -> i64 { b.say(1); 0 }\n";
+    let put = |name: &str, text: &str| std::fs::write(dir.path(name), text).expect("write");
+    put("a.vow", a);
+    put("b.vow", b);
+    put("main.vow", main);
+    let first = counts(&dir.0, &cache);
+    assert_eq!(first.0, first.1, "at first everything is checked");
+    let of = |what: &str, name: &str, text: &str, want: usize| {
+        put(name, text);
+        assert_eq!(counts(&dir.0, &cache), (want, first.1), "{what}");
+        for (name, text) in [("a.vow", a), ("b.vow", b), ("main.vow", main)] {
+            put(name, text);
+        }
+        assert_eq!(counts(&dir.0, &cache), (0, first.1), "the way back from {what}");
+    };
+    of("a comment", "a.vow", &format!("// Up.\n{a}"), 0);
+    // What is said about a declaration has places in it, so one with other places is checked.
+    of("a comment inside", "a.vow", &a.replace("{ x + 1 }", "{\n  // One more.\n  x + 1 }"), 1);
+    // Nobody sees more of a proc than its type.
+    of("the body of a proc", "a.vow", &a.replace("{ io.print_i64(x) }", "{ io.print_i64(x + 1) }"), 1);
+    of("the name of a parameter", "a.vow", &a.replace("a.say(x: i64) { io.print_i64(x) }", "a.say(n: i64) { io.print_i64(n) }"), 1);
+    // What a function gives counts for `b.two`, `b.is` and `b.say`, which stand on it.
+    of("the body of a fn", "a.vow", &a.replace("{ x + 1 }", "{ 1 + x }"), 4);
+    of("a use", "main.vow", &main.replace("b.say(1)", "b.say(2)"), 1);
+}
+
+/// A unit that is intact but for one declaration: what is wrong with it is noticed when it is read, and the run starts anew.
+#[test]
+fn a_declaration_that_is_damaged_is_noticed_when_it_is_read() {
+    let dir = TempDir::new("units-damaged");
+    let cache = dir.path("cache");
+    let main = |n: usize| format!("import \"a.vow\";\nfn main_is(x: i64) -> a.up(x) == x + 1 {{ auto }}\nproc main() -> i64 {{ {n} }}\n");
+    std::fs::write(dir.path("a.vow"), "fn a.up(x: i64) -> i64 { x + 1 }\n").expect("write");
+    std::fs::write(dir.path("main.vow"), main(0)).expect("write");
+    let (_, all) = counts(&dir.0, &cache);
+    let mut units = Vec::new();
+    for d in std::fs::read_dir(&cache).expect("the cache").flatten().map(|d| d.path()).filter(|d| d.is_dir()) {
+        let of_units = d.file_name().is_some_and(|n| n.to_string_lossy().starts_with("units-"));
+        for e in std::fs::read_dir(&d).expect("a directory").flatten().map(|e| e.path()) {
+            if of_units {
+                units.push(e);
+            } else {
+                std::fs::remove_file(e).expect("rm");
+            }
+        }
+    }
+    assert_eq!(units.len(), 4);
+    for u in &units {
+        let mut b = std::fs::read(u).expect("a unit");
+        // The last bytes are of the last declaration.
+        let at = b.len() - 1;
+        b[at] ^= 1;
+        std::fs::write(u, b).expect("write");
+    }
+    // The proof reads `a.up`, and its file is new.
+    std::fs::write(dir.path("main.vow"), main(0).replace("main_is", "main_says")).expect("write");
+    assert_eq!(counts(&dir.0, &cache), (all, all), "everything is checked again");
+}
+
+/// Checking a program of which nothing changed reads none of its declarations, but making its code does.
+#[test]
+fn a_declaration_that_is_damaged_is_noticed_when_the_code_is_made() {
+    let dir = TempDir::new("units-damaged-code");
+    let cache = dir.path("cache");
+    std::fs::write(dir.path("a.vow"), "proc a.say(x: i64) { io.print_i64(x + 1) }\n").expect("write");
+    std::fs::write(dir.path("main.vow"), "import \"a.vow\";\nproc main() -> i64 { a.say(4); 0 }\n").expect("write");
+    let native = vow_cli::Target::host().expect("a native target").name();
+    let build = || {
+        let mut c = Command::new(vow_bin());
+        c.args(["build", "main.vow", "-o", "built", "--target", native]).current_dir(&dir.0).env(vow_cli::CACHE_DIR_VAR, &cache);
+        let out = run_cmd(&mut c, Duration::from_secs(120));
+        assert_eq!((out.status, &*out.stderr), (Some(0), ""), "{}", out.stdout);
+        std::fs::read(dir.path("built")).expect("built")
+    };
+    let first = build();
+    let entries = |kind: &str| -> Vec<PathBuf> {
+        let of = std::fs::read_dir(&cache).expect("the cache").flatten().filter(|d| d.file_name().to_string_lossy().starts_with(kind));
+        of.flat_map(|d| std::fs::read_dir(d.path()).expect("a directory").flatten().map(|e| e.path())).collect()
+    };
+    let units: Vec<(PathBuf, Vec<u8>)> = entries("units-").into_iter().map(|p| (p.clone(), std::fs::read(p).expect("a unit"))).collect();
+    let mut removed = 0;
+    for (unit, whole) in &units {
+        for e in entries("runs-").into_iter().chain(entries("code-")) {
+            std::fs::remove_file(e).expect("rm");
+        }
+        let mut b = whole.clone();
+        // The last bytes are of the last declaration.
+        *b.last_mut().expect("bytes") ^= 1;
+        std::fs::write(unit, &b).expect("write");
+        assert!(build() == first, "the same program");
+        // The unit is not there any more if what is damaged was needed.
+        removed += usize::from(!unit.exists());
+        std::fs::write(unit, whole).expect("write");
+    }
+    assert!(removed >= 2, "{removed} of {}: the function and `main` are both in the program", units.len());
+}

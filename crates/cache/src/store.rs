@@ -21,7 +21,7 @@ use crate::pack::{self, Packs};
 use crate::shelf;
 
 /// Subdirectory for this entry format. Bump together with `FORMAT_VERSION`.
-pub(crate) const FORMAT_DIR: &str = "v11";
+pub(crate) const FORMAT_DIR: &str = "v12";
 pub(crate) const MAGIC: &[u8; 8] = b"VOWCACH2";
 const KEY: usize = 32;
 const SUM: usize = 32;

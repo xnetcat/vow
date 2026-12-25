@@ -2006,9 +2006,10 @@ checks, since every index is proved; a program with axioms of its own gets them 
 A declaration is *verified* only when the kernel and the second checker (`crates/recheck`, written
 separately from this document) both accept it. The second checker re-checks the kernel's elaborated
 form and does not check linear ownership. `--no-recheck` turns it off. Accepted declarations are
-cached in `.vow-cache` (or `$VOW_CACHE_DIR`), keyed by the sources of both checkers; whoever can
-write there can make a program "check", and `--no-cache` checks everything from scratch. The
-README lists all that is trusted.
+cached in `.vow-cache` (or `$VOW_CACHE_DIR`), keyed by the sources of both checkers, and so are whole
+files and whole runs; whoever can write there can make a program "check", and `--no-cache` checks
+everything from scratch. A directory that others can write to is not used. [TRUST.md](TRUST.md) says what
+is remembered and lists all that is trusted.
 
 ## 10. Tools
 

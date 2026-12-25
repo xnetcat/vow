@@ -1,0 +1,340 @@
+//! Checking a program of which most is known: file by file, where a file that was checked before, with the same text
+//! and after the same declarations, is not even parsed (`vow_cache::Units`).
+//!
+//! What is said about a program is the same as [`crate::check_loaded`] says. In what seldom happens, this gives up and
+//! leaves it to that: when a file does not parse, when two files declare one name, when a unit turns out to be damaged,
+//! and when a package has limits, for which all effects of the program are needed.
+//!
+//! The key of a unit ([`Known::key`]) covers all that parsing a file depends on: the text, the compiler, whether the file is
+//! the library's or a package's, and what the files it imports add to the names (`vow_syntax::Globals::part`), directly or
+//! by what they import. Names of other files do not count: they are not visible, and could only change what an error says.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
+use std::rc::Rc;
+
+use vow_cache::{Cache, CachedEnv, Contents, Folder, Is, Unit, Units};
+use vow_core::later::brings;
+use vow_core::sha256::sha256;
+use vow_core::{Decl, Name};
+use vow_syntax::{parse_file_expanding, Derived, Globals, ParseOptions};
+
+use crate::load::Loaded;
+use crate::remember::COMPILER;
+use crate::{assumption, outside_package, record_assumptions, Checked, Checking, PackageAssumptions, Source, STD_FILES, STD_PREFIX};
+
+type Hash = [u8; 32];
+
+/// A file of the program, the library's own two included.
+struct File<'a> {
+    number: u32,
+    text: &'a str,
+    /// It may have `builtin` declarations, and nobody but the compiler can change it.
+    library: bool,
+    package: Option<&'a crate::load::FilePackage>,
+    /// Which of the files before it imports, by index. All see the first two.
+    imports: Vec<usize>,
+    root: bool,
+    /// What stands for the text: its hash, or the name of a file of the library.
+    text_hash: Hash,
+}
+
+/// What is known of a file before anything is checked.
+struct Known {
+    key: Hash,
+    /// The hash of what the file and those it imports add to the names.
+    names: Hash,
+    is: State,
+}
+
+enum State {
+    /// The number of its unit, which may count.
+    Unit(usize),
+    Parsed(Vec<Decl>, Vec<Derived>),
+}
+
+/// The names that parsing knows, which are filled only as far as a file that is parsed needs them.
+struct Names<'a> {
+    files: &'a [File<'a>],
+    globals: Globals,
+    /// The files whose names are in `globals`.
+    there: Vec<bool>,
+}
+
+fn hash(parts: &[&[u8]]) -> Hash {
+    let mut b = Vec::new();
+    for p in parts {
+        b.extend_from_slice(&(p.len() as u64).to_le_bytes());
+        b.extend_from_slice(p);
+    }
+    sha256(&b)
+}
+
+fn files(loaded: &Loaded) -> Vec<File<'_>> {
+    let mut out: Vec<File> = Vec::new();
+    for (i, (path, text)) in STD_FILES.iter().enumerate() {
+        let text_hash = hash(&[b"library", path.as_bytes()]);
+        out.push(File { number: i as u32, text, library: true, package: None, imports: (0..i).collect(), root: false, text_hash });
+    }
+    let mut index: HashMap<u32, usize> = HashMap::new();
+    for number in &loaded.order {
+        let Some(f) = loaded.file(*number) else { continue };
+        index.insert(*number, out.len());
+        let text_hash = if f.library { hash(&[b"library", f.path.as_bytes()]) } else { hash(&[b"text", f.text.as_bytes()]) };
+        let imports = (0..STD_FILES.len()).chain(f.imports.iter().filter_map(|i| index.get(i).copied())).collect();
+        let root = *number == loaded.first_file;
+        out.push(File { number: *number, text: &f.text, library: f.library, package: f.package.as_ref(), imports, root, text_hash });
+    }
+    out
+}
+
+impl Names<'_> {
+    /// All that the file `i` sees, itself left out, in the order of the program.
+    fn seen_by(&self, i: usize) -> BTreeSet<usize> {
+        let mut seen = BTreeSet::new();
+        let mut todo = self.files[i].imports.clone();
+        while let Some(j) = todo.pop() {
+            if seen.insert(j) {
+                todo.extend(&self.files[j].imports);
+            }
+        }
+        seen
+    }
+
+    /// Parses the file `i`. `None` if there is something to say about it.
+    fn parse(&mut self, i: usize, units: &dyn Fn(usize) -> Option<Vec<u8>>) -> Option<(Vec<Decl>, Vec<Derived>)> {
+        let seen = self.seen_by(i);
+        for j in &seen {
+            if !self.there[*j] {
+                match units(*j) {
+                    Some(part) => self.globals.add_part(self.files[*j].number, &part)?,
+                    None => drop(self.parse_alone(*j, &self.seen_by(*j))?),
+                }
+                self.there[*j] = true;
+            }
+        }
+        if self.there[i] {
+            self.globals.forget(self.files[i].number);
+        }
+        self.there[i] = true;
+        self.parse_alone(i, &seen)
+    }
+
+    /// Parses the file `i`, which sees `seen`, all of which is there.
+    fn parse_alone(&mut self, i: usize, seen: &BTreeSet<usize>) -> Option<(Vec<Decl>, Vec<Derived>)> {
+        let f = &self.files[i];
+        let visible: HashSet<u32> = seen.iter().map(|j| self.files[*j].number).collect();
+        if i >= STD_FILES.len() {
+            self.globals.reserve_prefix(STD_PREFIX);
+        }
+        let options = ParseOptions { allow_builtin: f.library, visible: Some(&visible) };
+        let (decls, derived) = parse_file_expanding(&mut self.globals, f.number, f.text, &options).ok()?;
+        let outside = f.package.filter(|_| !f.root);
+        let fits = outside.is_none_or(|p| decls.iter().flat_map(Decl::named).all(|(n, at)| outside_package(p, n, at).is_none()));
+        fits.then_some((decls, derived))
+    }
+}
+
+/// The axioms of the library that the declarations depend on, by name, for those that were checked now.
+struct Laws<'a> {
+    files: &'a [File<'a>],
+    units: Rc<Units>,
+    now: HashMap<Name, Rc<[Name]>>,
+}
+
+impl Laws<'_> {
+    /// Those that `d` depends on, through the library. What it mentions of the user's files is for those to say.
+    fn of(&mut self, d: &Decl, library: bool) -> Rc<[Name]> {
+        let mut all: BTreeSet<Name> = BTreeSet::new();
+        if library && matches!(d, Decl::Axiom(_)) {
+            all.insert(d.name().clone());
+        }
+        for n in vow_kernel::deps(d) {
+            if let Some(laws) = self.now.get(&n) {
+                all.extend(laws.iter().cloned());
+            } else if self.units.file_of(&n).is_some_and(|f| self.files.iter().any(|x| x.number == f && x.library)) {
+                all.extend(self.units.laws_of(&n).into_iter().flatten().cloned());
+            }
+        }
+        let all: Rc<[Name]> = all.into_iter().collect();
+        if library {
+            self.now.extend(brings(d).into_iter().map(|n| (n, all.clone())));
+        }
+        all
+    }
+}
+
+/// Checks `loaded` with the units in the cache directory `dir`, and keeps new ones there. An error when this cannot say what
+/// there is to say: why. Nothing has been said then.
+pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, String> {
+    if !loaded.diags.is_empty() || !loaded.limits.is_empty() {
+        return Err("a file is missing, or a package has limits".into());
+    }
+    const NO_CACHE: &str = "there is no cache";
+    const TWICE: &str = "two files declare one name";
+    const NOT_PARSED: &str = "a file does not parse";
+    let cache = Cache::open(dir).map_err(|_| NO_CACHE)?;
+    let folder = Folder::open(dir).map_err(|_| NO_CACHE)?;
+    let mut checker = if recheck { CachedEnv::with_recheck(Some(cache)) } else { CachedEnv::new(Some(cache)) };
+    let files = files(loaded);
+    let mut names = Names { files: &files, globals: Globals::with_builtins(), there: vec![false; files.len()] };
+
+    // What is known, and the names of what is not.
+    let by_checkers = checker.unit_key();
+    let mut known: Vec<Known> = Vec::new();
+    let mut units: Vec<Unit> = Vec::new();
+    for (i, f) in files.iter().enumerate() {
+        let before: Vec<u8> = f.imports.iter().flat_map(|j| known[*j].names).collect();
+        let package = f.package.map_or(String::new(), |p| format!("{} {}", p.dependency, p.name));
+        let kind = [u8::from(f.library), u8::from(f.root), u8::from(f.package.is_some())];
+        let key = hash(&[by_checkers.as_bytes(), COMPILER.as_bytes(), &kind, package.as_bytes(), &f.text_hash, &before]);
+        let (part, is) = match folder.get(&key, f.number) {
+            Some(unit) => {
+                units.push(unit);
+                (units[units.len() - 1].part.clone(), State::Unit(units.len() - 1))
+            }
+            None => {
+                let part = |j: usize| part_of(&known, &units, j);
+                let (decls, derived) = names.parse(i, &part).ok_or(NOT_PARSED)?;
+                (names.globals.part(f.number), State::Parsed(decls, derived))
+            }
+        };
+        let own = part.map_or(f.text_hash, |p| sha256(&p));
+        known.push(Known { key, names: hash(&[&own, &before]), is });
+    }
+    let units = Rc::new(Units::new(units).ok_or(TWICE)?);
+    if clash(&files, &known, &units, &names.globals) {
+        return Err(TWICE.into());
+    }
+    if !checker.start_with(&units) {
+        return Err("the checkers cannot start with something".into());
+    }
+
+    let mut checking = Checking::default();
+    let mut packages: BTreeMap<String, PackageAssumptions> = BTreeMap::new();
+    let mut laws = Laws { files: &files, units: units.clone(), now: HashMap::new() };
+    let (mut axioms, mut library_axioms, mut used) = (Vec::new(), Vec::new(), HashSet::new());
+    for i in 0..files.len() {
+        let f = &files[i];
+        let dependency = f.package.filter(|p| p.dependency);
+        let its_axioms: &mut Vec<Name> = if f.library { &mut library_axioms } else { &mut axioms };
+        if let State::Unit(u) = known[i].is {
+            let unit = units.unit(u);
+            if checker.take_unit(u) {
+                checking.declarations += unit.declarations();
+                its_axioms.extend(unit.those(Is::Axiom).cloned());
+                if !f.library {
+                    used.extend(unit.laws().cloned());
+                    let host = unit.those(Is::Extern).chain(unit.those(Is::Linked));
+                    checking.user_decls.extend(host.filter_map(|n| checker.env().decl(n)).cloned());
+                }
+                if let Some(p) = dependency {
+                    record_assumptions(&mut packages, &p.name, unit.those(Is::Axiom).map(|n| (true, n)));
+                    record_assumptions(&mut packages, &p.name, unit.those(Is::Extern).map(|n| (false, n)));
+                }
+                continue;
+            }
+            // Something that it depends on has another meaning now. The text says the same as before.
+            let part = |j: usize| part_of(&known, units.all(), j);
+            let (decls, derived) = names.parse(i, &part).ok_or(NOT_PARSED)?;
+            known[i].is = State::Parsed(decls, derived);
+        }
+        let State::Parsed(decls, derived) = std::mem::replace(&mut known[i].is, State::Unit(usize::MAX)) else { continue };
+        if let Some(p) = dependency {
+            record_assumptions(&mut packages, &p.name, decls.iter().filter_map(assumption));
+        }
+        let before = checker.before_file(&decls);
+        checking.derived(derived);
+        let size = decls.len();
+        let mut checked = Vec::with_capacity(size);
+        for decl in decls {
+            let elab = checking.check(&mut checker, !f.library, &decl);
+            let its_laws = laws.of(elab.as_ref().unwrap_or(&decl), f.library);
+            if !f.library {
+                used.extend(its_laws.iter().cloned());
+            }
+            if let Some(elab) = elab {
+                if matches!(elab, Decl::Axiom(_)) {
+                    its_axioms.push(elab.name().clone());
+                }
+                checked.push((decl, elab, its_laws));
+            }
+        }
+        if checked.len() == size && units.damaged().is_none() {
+            let brought: HashSet<Name> = checked.iter().flat_map(|(_, e, _)| brings(e)).collect();
+            let taken = names.globals.declared_in(f.number).filter(|n| !brought.contains(*n)).map(Name::from).collect();
+            let constants = names.globals.constants_of(f.number).into_iter().map(Name::from).collect();
+            let contents = Contents { file: f.number, part: names.globals.part(f.number), taken, constants, decls: &checked };
+            if let Some(unit) = checker.unit(&known[i].key, contents, before) {
+                folder.put(&known[i].key, &unit);
+            }
+        }
+    }
+    let Checking { mut diags, declarations, user_decls, made, .. } = checking;
+    if diags.is_empty() {
+        diags.extend(vow_lower::check_interface(checker.env()));
+    }
+    if let Some(d) = units.damaged() {
+        folder.forget(&d.unit);
+        return Err(format!("what is kept of `{}` is damaged", d.name));
+    }
+    let mut sources: Vec<Source> = STD_FILES.iter().map(|(path, text)| Source { path: path.to_string(), text: text.to_string() }).collect();
+    sources.extend(loaded.files.iter().map(|f| Source { path: f.path.clone(), text: f.text.clone() }));
+    let text = |names: Vec<Name>| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    library_axioms.retain(|a| used.contains(a));
+    Ok(Checked {
+        checker: Box::new(checker),
+        sources,
+        diags,
+        declarations,
+        axioms: text(axioms),
+        laws: text(library_axioms),
+        user_decls,
+        packages: packages.into_values().collect(),
+        derived: made,
+        code: None,
+    })
+}
+
+/// Whether something that `checked` needed later, as for its code, was damaged. Then it is worth nothing, and the unit with
+/// it is removed.
+pub fn damaged(dir: &Path, checked: &Checked) -> bool {
+    let Some(d) = checked.checker.damaged() else { return false };
+    if let Ok(folder) = Folder::open(dir) {
+        folder.forget(&d.unit);
+    }
+    true
+}
+
+/// What the file `j` adds to the names, if its unit says it.
+fn part_of<U: std::borrow::Borrow<Unit>>(known: &[Known], units: &[U], j: usize) -> Option<Vec<u8>> {
+    match known.get(j)?.is {
+        State::Unit(u) => units.get(u)?.borrow().part.clone(),
+        State::Parsed(..) => None,
+    }
+}
+
+/// Whether two files declare one name, or constants that are in each other's way.
+fn clash(files: &[File], known: &[Known], units: &Units, globals: &Globals) -> bool {
+    let mut seen: HashSet<Name> = HashSet::new();
+    let mut constants: Vec<Name> = Vec::new();
+    for (f, k) in files.iter().zip(known) {
+        match &k.is {
+            State::Unit(u) => {
+                let unit = units.unit(*u);
+                if unit.taken.iter().any(|n| units.has(n) || !seen.insert(n.clone())) {
+                    return true;
+                }
+                constants.extend(unit.constants.iter().cloned());
+            }
+            State::Parsed(decls, _) => {
+                let own: HashSet<Name> = decls.iter().flat_map(brings).chain(globals.declared_in(f.number).map(Name::from)).collect();
+                if own.into_iter().any(|n| units.has(&n) || !seen.insert(n)) {
+                    return true;
+                }
+                constants.extend(globals.constants_of(f.number).into_iter().map(Name::from));
+            }
+        }
+    }
+    Globals::constants_overlap(constants.iter().map(|n| &**n))
+}

@@ -3,6 +3,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod again;
+pub mod code;
 pub mod codes;
 pub mod commands;
 pub mod effects;
@@ -17,6 +18,8 @@ pub mod remember;
 pub mod render;
 pub mod say;
 pub mod shrink;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod units;
 pub mod web;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -174,6 +177,10 @@ pub trait DeclChecker {
     fn kept(&self) -> usize {
         0
     }
+    /// What was asked for and could not be read from a cache. Then nothing that was made of the environment counts.
+    fn damaged(&self) -> Option<vow_cache::Damaged> {
+        None
+    }
 }
 
 impl DeclChecker for Env {
@@ -213,6 +220,10 @@ impl DeclChecker for vow_cache::CachedEnv {
 
     fn kept(&self) -> usize {
         vow_cache::CachedEnv::kept(self)
+    }
+
+    fn damaged(&self) -> Option<vow_cache::Damaged> {
+        vow_cache::CachedEnv::damaged(self)
     }
 }
 
@@ -284,6 +295,8 @@ pub struct Checked {
     pub packages: Vec<PackageAssumptions>,
     /// What `derive` made in the user's files.
     pub derived: HashSet<vow_core::Name>,
+    /// Where the code that is made of the program is kept, and looked for first.
+    pub code: Option<code::Code>,
 }
 
 /// The unchecked statements and host functions one dependency brings.
@@ -377,7 +390,7 @@ fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
                             diags.extend(ds.iter().flat_map(Decl::named).filter_map(|(name, span)| outside_package(p, name, span)));
                         }
                         if p.dependency {
-                            record_assumptions(&mut packages, &p.name, &ds);
+                            record_assumptions(&mut packages, &p.name, ds.iter().filter_map(assumption));
                         }
                     }
                     decls.extend(ds.into_iter().map(|d| (!f.library, d)))
@@ -410,43 +423,15 @@ pub fn check_tests(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Chec
 }
 
 fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
-    let Parsed { sources, mut diags, decls, derived, packages } = parsed;
-    let derived: HashMap<Span, Derived> = derived.into_iter().map(|d| (d.span, d)).collect();
-    let mut declarations = 0;
-    let mut user_decls = Vec::new();
-    let mut made = HashSet::new();
-    if diags.is_empty() {
-        let mut refused = HashSet::new();
+    let Parsed { sources, diags, decls, derived, packages } = parsed;
+    let mut checking = Checking { diags, ..Checking::default() };
+    if checking.diags.is_empty() {
+        checking.derived(derived);
         for (user, decl) in &decls {
-            declarations += 1;
-            // What was derived for a type that is refused would only repeat its error.
-            let from = derived.get(&decl.span());
-            if from.is_some_and(|d| refused.contains(&d.data)) {
-                continue;
-            }
-            // The only call to the checker.
-            let checked = checker.check_decl(decl);
-            let elaborated = match checked {
-                Ok(d) => d,
-                Err(ds) => {
-                    if let Decl::Data(d) = decl {
-                        refused.insert(d.name.to_string());
-                    }
-                    diags.extend(ds.into_iter().map(|d| match from {
-                        Some(from) => d.note(derived_note(&from.word)),
-                        None => d,
-                    }));
-                    decl.clone()
-                }
-            };
-            if *user {
-                if from.is_some() {
-                    made.extend(elaborated.names().cloned());
-                }
-                user_decls.push(elaborated);
-            }
+            checking.check(&mut *checker, *user, decl);
         }
     }
+    let Checking { mut diags, declarations, user_decls, made, .. } = checking;
     // The rules for `main` (LANGUAGE.md 9.1), if the file has one, and those of the host
     // interface (9.4) for every `extern` and `export`, reachable or not, so that a program
     // that checks is not refused for them by `build`.
@@ -455,7 +440,60 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     }
     let (axioms, laws) = axioms_used(checker.env(), &user_decls);
     let packages = packages.into_values().collect();
-    Checked { checker, sources, diags, declarations, axioms, laws, user_decls, packages, derived: made }
+    Checked { checker, sources, diags, declarations, axioms, laws, user_decls, packages, derived: made, code: None }
+}
+
+/// The declarations of a program that were checked so far, one after the other.
+#[derive(Default)]
+struct Checking {
+    diags: Vec<Diag>,
+    declarations: usize,
+    /// The user's, as checked.
+    user_decls: Vec<Decl>,
+    /// What `derive` made, by its position, and the names of it in the user's files.
+    from: HashMap<Span, Derived>,
+    made: HashSet<vow_core::Name>,
+    /// The types that did not check.
+    refused: HashSet<String>,
+}
+
+impl Checking {
+    fn derived(&mut self, derived: Vec<Derived>) {
+        self.from.extend(derived.into_iter().map(|d| (d.span, d)));
+    }
+
+    /// Checks `decl`, the next one of the program. The elaborated declaration, if it checked.
+    fn check(&mut self, checker: &mut dyn DeclChecker, user: bool, decl: &Decl) -> Option<Decl> {
+        self.declarations += 1;
+        // What was derived for a type that is refused would only repeat its error.
+        let from = self.from.get(&decl.span());
+        if from.is_some_and(|d| self.refused.contains(&d.data)) {
+            return None;
+        }
+        // The only call to the checker.
+        let checked = checker.check_decl(decl);
+        let elaborated = match checked {
+            Ok(d) => Some(d),
+            Err(ds) => {
+                if let Decl::Data(d) = decl {
+                    self.refused.insert(d.name.to_string());
+                }
+                self.diags.extend(ds.into_iter().map(|d| match from {
+                    Some(from) => d.note(derived_note(&from.word)),
+                    None => d,
+                }));
+                None
+            }
+        };
+        if user {
+            let known = elaborated.clone().unwrap_or_else(|| decl.clone());
+            if from.is_some() {
+                self.made.extend(known.names().cloned());
+            }
+            self.user_decls.push(known);
+        }
+        elaborated
+    }
 }
 
 /// `E4027` if `name`, declared at `span` in an imported file of package `p`, is outside the
@@ -474,20 +512,29 @@ fn outside_package(p: &load::FilePackage, name: &str, span: Span) -> Option<Diag
     Some(if p.dependency && first == "test" { d.note("put tests in a file of their own that other packages do not import") } else { d })
 }
 
-fn record_assumptions(packages: &mut BTreeMap<String, PackageAssumptions>, name: &str, decls: &[Decl]) {
-    for d in decls {
-        let is_axiom = matches!(d, Decl::Axiom(_));
-        let is_extern = matches!(d, Decl::Extern(e) if matches!(e.link, Link::Import { .. }));
-        if !is_axiom && !is_extern {
-            continue;
-        }
+/// Adds what a file of the package `name` makes the program assume: whether it is an axiom, and its name.
+fn record_assumptions<'a>(
+    packages: &mut BTreeMap<String, PackageAssumptions>,
+    name: &str,
+    all: impl Iterator<Item = (bool, &'a vow_core::Name)>,
+) {
+    for (is_axiom, assumed) in all {
         let p = packages.entry(name.to_string()).or_insert_with(|| PackageAssumptions {
             name: name.to_string(),
             axioms: Vec::new(),
             externs: Vec::new(),
         });
         let list = if is_axiom { &mut p.axioms } else { &mut p.externs };
-        list.push(d.name().to_string());
+        list.push(assumed.to_string());
+    }
+}
+
+/// `d` for [`record_assumptions`], if it is assumed.
+fn assumption(d: &Decl) -> Option<(bool, &vow_core::Name)> {
+    match vow_cache::Is::of(d) {
+        vow_cache::Is::Axiom => Some((true, d.name())),
+        vow_cache::Is::Extern => Some((false, d.name())),
+        _ => None,
     }
 }
 
@@ -676,9 +723,17 @@ fn emit(checked: &Checked, program: &vow_ir::Program, target: Target, options: &
         return Err(vec![extern_without_host(checked, target, &import.module, &import.name)]);
     }
     let options = vow_backend::Options { bounds_checks: options.bounds_checks || checked.declares_axioms(), ..options.clone() };
-    let bytes = match target {
+    if checked.checker.damaged().is_some() {
+        // The caller starts anew, and this is of a program that is not whole.
+        return Err(Vec::new());
+    }
+    let make = || match target {
         Target::Wasm => vow_backend::emit_wasm(program, &options),
         native => vow_backend::emit_native(program, &options, native.backend()),
+    };
+    let bytes = match &checked.code {
+        Some(code) => code.get_or(&code::key(program, target, &options), make),
+        None => make(),
     };
     bytes.map_err(|e| {
         vec![match e.kind {

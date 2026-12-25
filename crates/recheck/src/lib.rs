@@ -84,6 +84,7 @@ mod termination;
 use std::rc::Rc;
 
 use vow_core::builtins::*;
+use vow_core::later::Later;
 use vow_core::{
     AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Param, RecDecl, Sort, Span, Term, TermRef,
     TypeConstDecl,
@@ -275,6 +276,12 @@ impl Rechecker {
         self.core.assume_here(elaborated).map_err(|d| vec![d])
     }
 
+    /// **Trusted.** [`Rechecker::assume`] for all declarations of `later`, each at the moment when it is first looked
+    /// up. They come before everything that is declared here, so this is for a new rechecker.
+    pub fn assume_later(&mut self, later: Rc<dyn Later>) {
+        self.core.globals.stored(later);
+    }
+
     /// Checks (`assume == false`) or assumes `decl` with a large stack: here if this thread
     /// has one (`vow_core::stack`, as in a compiler that made one for its whole run, which
     /// then needs no second), else on the worker thread.
@@ -307,6 +314,16 @@ impl Rechecker {
     pub fn assumptions(&self) -> Vec<String> {
         self.core.assumptions.clone()
     }
+}
+
+/// What `decl` declares in the environment `around`, without checks ([`Rechecker::assume`]). `None` if it is refused.
+fn assumed(around: Globals, decl: &Decl) -> Option<Globals> {
+    if decl_terms(decl).into_iter().any(|t| nesting(t) > MAX_NESTING) {
+        return None;
+    }
+    let mut core = Core { globals: around, assumptions: Vec::new() };
+    core.assume_here(decl).ok()?;
+    Some(core.globals)
 }
 
 /// How a function without a body reduces.
