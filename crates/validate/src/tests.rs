@@ -67,7 +67,19 @@ fn simple(number: u32, start: u64, c: &Code, source: Function, at: [Vec<Place>; 
 }
 
 fn image<'a>(arch: Arch, code: &'a [u8], functions: Vec<Compiled>) -> Image<'a> {
-    Image { arch, origin: ORIGIN, code, functions, ends: vec![], leaves: vec![], stubs: vec![], secret: (None, 0), secret_words: 0, memory: 0, gs: false }
+    Image {
+        arch,
+        origin: ORIGIN,
+        code,
+        functions,
+        ends: vec![],
+        leaves: vec![],
+        stubs: vec![],
+        secret: (None, 0),
+        secret_words: 0,
+        memory: 0,
+        gs: false,
+    }
 }
 
 /// `g(x) = x + 1`, then `f(x, y) = g(x) + y`, as `g` and `f` are written here.
@@ -368,6 +380,52 @@ fn memory_is_touched_where_the_graph_does() {
     // The pointer instead of the value, and nothing.
     fails(access("48 89 bc f7 10 01 00 00", 8, false), "does not write v2 to memory");
     fails(access("90", 8, false), "does not read or write all");
+}
+
+#[test]
+fn a_comparison_outlasts_an_instruction_with_jumps_inside() {
+    // cmp x0, #0; then the quotient of both: cbnz x1, .+8; <inside>; sdiv x2, x0, x1; then b.le .+8; ret; ret
+    let after = |inside: &str| {
+        let parts = [("1f 00 00 f1", false), (&*format!("41 00 00 b5 {inside} 02 0c c1 9a"), true), ("4d 00 00 54", true)];
+        let c = code(ORIGIN, &[&parts[..], &[("c0 03 5f d6", true); 2]].concat());
+        let edge = |to| Edge { to, args: vec![] };
+        let args = vec![Arg::Value(0), Arg::Const(0)];
+        let test = Some(Test { and: false, is: Is::LessOrSame, made: false });
+        let first = block(vec![inst(Does::Compute, &[0, 1], &[2])], End::Branch { args, edges: [edge(2), edge(1)], known: false, test });
+        let back = || block(vec![], End::Ret(vec![Arg::Value(2)]));
+        let source = Function { name: "after".into(), words: vec![1; 3], params: vec![0, 1], blocks: vec![first, back(), back()] };
+        let places = [
+            (0, 0, reg(&[0, 1]), reg(&[2])),
+            (0, 1, vec![Place::Reg(0), Place::Const([0, 0])], vec![]),
+            (1, 0, vec![], vec![]),
+            (2, 0, vec![], vec![]),
+        ];
+        let points = places.into_iter().zip(&c.parts);
+        let points =
+            points.map(|((block, first, args, results), (from, to))| Point { block, first, count: 1, from: *from, to: *to, args, results });
+        let blocks = [ORIGIN, c.parts[2].0, c.parts[3].0].map(Some).to_vec();
+        let f =
+            Compiled { number: 0, start: ORIGIN, params: reg(&[0, 1]), results: Some(reg(&[2])), blocks, points: points.collect(), source };
+        check(&image(Arch::Arm64, &c.bytes, vec![f]))
+    };
+    // nop, and cmp x1, #1
+    after("1f 20 03 d5").unwrap();
+    fails(after("3f 04 00 f1"), "goes by a comparison, and the last one was not of v0");
+}
+
+#[test]
+fn a_copy_of_one_word_to_all_of_a_register_reads_one() {
+    // vpbroadcastq, vpbroadcastd and vbroadcasti128 ymm0, [rdi + 8 * rsi + 0x110]
+    let load = |text, bytes| {
+        let mut step = crate::machine::Step::default();
+        crate::x86::decode(&hex(text), ORIGIN, false, &mut step).unwrap();
+        assert_eq!(step.load.map(|x| x.1), Some(bytes), "{text}");
+    };
+    load("c4 e2 7d 59 84 f7 10 01 00 00", 8);
+    load("c4 e2 7d 58 84 f7 10 01 00 00", 4);
+    load("c4 e2 7d 5a 84 f7 10 01 00 00", 16);
+    // vpmovsxdq: four halves of words.
+    load("c4 e2 7d 25 84 f7 10 01 00 00", 16);
 }
 
 #[test]

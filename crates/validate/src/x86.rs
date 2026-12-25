@@ -629,7 +629,18 @@ impl Decoder<'_, '_> {
         }
         if x.map == 2 {
             let (reg, rm) = self.modrm(0)?;
-            self.wide_read(rm, all);
+            let bytes = match op {
+                0x78 => 1,
+                0x79 => 2,
+                0x18 | 0x58 => 4,
+                0x19 | 0x59 => 8,
+                0x1A | 0x5A => 16,
+                0x20 | 0x23 | 0x25 | 0x30 | 0x33 | 0x35 => all / 2,
+                0x21 | 0x24 | 0x31 | 0x34 => all / 4,
+                0x22 | 0x32 => all / 8,
+                _ => all,
+            };
+            self.wide_read(rm, bytes);
             // Copies of one lane, and wider numbers from narrower ones.
             if !matches!(op, 0x18..=0x1E | 0x20..=0x25 | 0x30..=0x35 | 0x58..=0x5A | 0x78 | 0x79) {
                 self.s.read(XMM + x.v);

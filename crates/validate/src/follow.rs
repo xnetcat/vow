@@ -1185,7 +1185,7 @@ impl<'a> Follower<'a> {
             return Err("it never ends".into());
         }
         let mut stack = Vec::new();
-        let mut flags = std::mem::take(&mut self.state.flags);
+        let (mut flags, mut test) = (std::mem::take(&mut self.state.flags), self.state.test);
         let counter = self.counter(from, &seen)?;
         let lost: Vec<(usize, Token)> =
             (0..REGS * LANES).filter(|c| all >> (c / LANES) & 1 == 1).map(|c| (c, self.tokens.fresh())).collect();
@@ -1197,6 +1197,7 @@ impl<'a> Follower<'a> {
             self.reads(allowed | all)?;
             if self.step.flags != Flags::Keep {
                 flags.clear();
+                test = None;
             }
             if self.step.sp != SpChange::Add(0) {
                 return Err("it moves the stack pointer on one way".into());
@@ -1220,8 +1221,7 @@ impl<'a> Follower<'a> {
                 }
             }
         }
-        self.state.flags = flags;
-        self.state.test = None;
+        (self.state.flags, self.state.test) = (flags, test);
         stack.into_iter().for_each(|(from, to)| self.state.forget(from, to));
         for r in (0..REGS).filter(|r| all >> r & 1 == 1) {
             for lane in 0..LANES {
