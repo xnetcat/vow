@@ -1,0 +1,41 @@
+// The same in services, closures, `par let`, `decreases` and with owned constants.
+import "std/vec.vow";
+type S { server(port: i64, t: i64) }
+type Q : Own { q(server: i64, port: Str, n: i64) } derive (free, show, clone, eq)
+const server.port: i64 = 8080;
+const LIM: i64 = 5;
+const server.t: vec.Table(i64, _) = [1, 2, 3];
+proc net_get(server: S) -> i64 { server.port + 1 }
+service Net { get(server: S) -> i64 = net_get }
+proc a(server: S) -> i64 needs Net { Net.get(server) + server.port }
+proc b() -> i64 needs Net { provide Net { get(server) => server.port * 2 } { a(S.server(3, 1)) } }
+proc c(server: S) -> i64 {
+  par let x = net_get(server), y = net_get(S.server(server.port, 1));
+  x + y
+}
+proc d(server: S) -> i64 {
+  let f = fn(x: i64) => server.port + x;
+  f(server.t)
+}
+fn e(server: S, n: i64) -> i64 decreases n { if n <= 0 { server.port } else { e(server, n - 1) } }
+fn g(q: Q) -> Q { q with { n = q.n + server.port + vec.len(server.t) } }
+proc h(server: S) -> i64 {
+  let v = vec.push(vec.new(i64), 1);
+  let n = vec.len(v);
+  vec.drop(v);
+  n
+}
+proc i(s: S) -> i64 { for server in 0..3 with n: i64 = s.port { server + n } }
+fn j(vec: i64, v: vec.Vec(i64)) -> vec.Vec(i64) { v }
+proc main() {
+  let s = S.server(3, 7);
+  print_line(provide Net { get(server) => server.port } { a(s) });
+  print_line(provide Net { get(s) => net_get(s) } { b() });
+  print_line(d(s));
+  print_line(i(s));
+  print_line(c(s));
+  print_line(e(s, 2));
+  let q = g(Q.q(1, "x", 2));
+  print_line(q);
+  Q.free(q);
+}

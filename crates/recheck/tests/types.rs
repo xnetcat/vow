@@ -778,6 +778,9 @@ fn the_second_checker_checks_places_itself() {
         let Term::Let { val, .. } = Rc::make_mut(body) else { panic!() };
         *val = part;
     });
+    // A constant that is not only lent.
+    let src = "const S: Str = \"s\"; fn f() -> Str { \"t\" }";
+    recheck_rejects(src, "E2650", |b| *b = Term::Global { name: "S".into(), span: Span::NONE });
     // A projection without its last argument.
     let src = format!("{PEOPLE}fn f({LENT}) -> i64 {{ let a = {P0}.age; a }}");
     recheck_rejects(&src, "E2650", |b| {
@@ -785,6 +788,18 @@ fn the_second_checker_checks_places_itself() {
         let Term::App { fun, .. } = &**scrut else { panic!() };
         *scrut = fun.clone();
     });
+}
+
+/// Only a `fn` without parameters is a constant: nothing owns its value, which is there before the program runs.
+#[test]
+fn a_constant_is_a_function_without_parameters() {
+    for (src, right) in [("const S: Str = \"s\";", true), ("fn f(x: i64) -> Str { \"s\" }", false), ("proc f() -> Str { \"s\" }", false)] {
+        let (mut decls, _, mut rc) = elaborate(src).unwrap_or_else(|(_, d)| panic!("{src}\n{d}"));
+        let Some(Decl::Fn(mut f)) = decls.pop() else { panic!("not a function") };
+        f.constant = true;
+        let r = rc.add(&Decl::Fn(f)).map(|_| ()).map_err(|e| e[0].code);
+        assert_eq!(r, if right { Ok(()) } else { Err("E2650") }, "{src}");
+    }
 }
 
 /// `t` under one more binder. Only for calls whose arguments are variables, constants and
