@@ -183,7 +183,8 @@ fn a_law_about_a_function_of_a_call_is_used_by_its_name() {
     ));
     both(&format!("{VEC}) -> Eq(i64, vec.len(T, vec.push(T, vec.new(T), x)), 1) {{ auto }}"));
     both(&format!(
-        "{VEC}, ghost r: Eq(Bool, 0 < vec.len(T, v), true)) -> Eq(i64, vec.len(T, vec.put(T, v, 0, x)), vec.len(T, v)) {{ auto }}"
+        "{}, ghost r: Eq(Bool, 0 < vec.len(T, v), true)) -> Eq(i64, vec.len(T, vec.set(T, v, 0, x)), vec.len(T, v)) {{ auto }}",
+        VEC.replace("T: Own", "T: Type")
     ));
     // Its condition has to hold.
     rejected(&format!("{VEC}) -> Eq(i64, vec.len(T, vec.push(T, v, x)), vec.len(T, v) + 1) {{ auto }}"), "E2035");
@@ -267,4 +268,15 @@ fn equations_that_double_a_term_do_not_stop_the_search() {
         both(&src);
         assert!(start.elapsed().as_secs() < 60, "{fields} fields, {levels} levels: {:?}", start.elapsed());
     }
+}
+
+/// `auto` proves by `refl` that a value is itself. The value can have a proof in it that needs a law, here that a vector has no
+/// negative length: without the law in the term the second checker rejects what the first one accepts.
+#[test]
+fn a_proof_inside_of_a_value_keeps_its_law() {
+    const AT: &str =
+        "import \"std/vec.vow\";\nfn f(ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < vec.len(v) - 1";
+    both(&format!("{AT}) -> Eq(T, vec.at(v, i), vec.at(v, i)) {{ auto }}"));
+    both(&format!("{AT}, ghost le: (ref x: T, ref y: T) -> Bool, ghost h: le(vec.at(v, i), vec.at(v, i + 1))) -> Eq(T, vec.at(v, i), vec.at(v, i)) {{ auto }}"));
+    rejected(&format!("{AT}) -> Eq(T, vec.at(v, i), vec.at(v, i + 1)) {{ auto }}"), "E2034");
 }

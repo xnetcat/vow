@@ -478,7 +478,8 @@ fn laws(sources: &[&str], only: Option<&str>) -> Vec<(String, Result<u64, String
         decls = parse_file(&mut g, i as u32, s, &opts).expect("parses");
         m.extend(decls.iter().filter_map(|d| if let Decl::Fn(f) = d { Some((f.name.to_string(), f.clone())) } else { None }));
     }
-    let axioms = decls.iter().filter_map(|d| if let Decl::Axiom(a) = d { Some(a) } else { None }).filter(|a| only.is_none_or(|n| *a.name == *n));
+    let axioms =
+        decls.iter().filter_map(|d| if let Decl::Axiom(a) = d { Some(a) } else { None }).filter(|a| only.is_none_or(|n| *a.name == *n));
     axioms
         .map(|a| {
             let mut n = 0;
@@ -564,13 +565,21 @@ fn wrong_laws_are_caught() {
         ("std.mem.load_store", "if i == j {", "if false {"),
         // The end of the array does not say what is in it.
         ("std.mem.ext", "std.mem.load(k, n, i, lo, hi)(b))", "std.mem.load(k, n, i, lo, hi)(a))"),
-        ("Str.ext", "Eq(i64, Str.at(a, i), Str.at(b, i))) -> Eq(Str, a, b)", "Eq(Bool, 0 <= Str.at(a, i), 0 <= Str.at(b, i))) -> Eq(Str, a, b)"),
+        (
+            "Str.ext",
+            "Eq(i64, Str.at(a, i), Str.at(b, i))) -> Eq(Str, a, b)",
+            "Eq(Bool, 0 <= Str.at(a, i), 0 <= Str.at(b, i))) -> Eq(Str, a, b)",
+        ),
         ("Str.at_to_str", "Eq(i64, Str.at(Bytes.to_str(n, b), i), Bytes.at(n, b, i))", "Eq(i64, Str.at(Bytes.to_str(n, b), i), 0)"),
         ("Bytes.at_to_bytes", "Str.to_bytes(s), i), Str.at(s, i))", "Str.to_bytes(s), i), -1)"),
         // The longest string has no room for one more, and two strings may be too long together.
         ("Str.at_push", "if i == Str.len(s) && i < 9223372036854775807 {", "if i == Str.len(s) {"),
         ("Str.at_push", "{ b } else { Str.at(s, i) }", "{ b } else { -1 }"),
-        ("Str.at_concat", "else if i < 9223372036854775807 { Str.at(b, i - Str.len(a)) } else { -1 }", "else { Str.at(b, i - Str.len(a)) }"),
+        (
+            "Str.at_concat",
+            "else if i < 9223372036854775807 { Str.at(b, i - Str.len(a)) } else { -1 }",
+            "else { Str.at(b, i - Str.len(a)) }",
+        ),
         ("Str.at_concat", "Str.at(b, i - Str.len(a))", "Str.at(b, i)"),
         ("Str.clone_is", "Eq(Str, Str.clone(s), s)", "Eq(Str, Str.clone(s), Str.concat(s, s))"),
         ("Str.eq_is", "Str.Answer(a, b, Str.eq(a, b))", "Str.Answer(a, b, true)"),
@@ -593,7 +602,11 @@ fn wrong_laws_of_vectors_are_caught() {
     let wrong = [
         ("vec.len_nonneg", "0 <= vec.len(v)", "0 < vec.len(v)"),
         ("vec.same", "vec.slot(w, i, fn(ghost y) => Eq(vec.Slot(T), x, y))", "vec.slot(w, i, fn(ghost y) => Eq(vec.Slot(T), x, x))"),
-        ("vec.new_is", "Eq(vec.Slot(T), x, vec.Slot.none())", "Eq(vec.Slot(T), vec.Slot.none(), vec.Slot.none()) -> Eq(Bool, 0 <= i, true)"),
+        (
+            "vec.new_is",
+            "Eq(vec.Slot(T), x, vec.Slot.none())",
+            "Eq(vec.Slot(T), vec.Slot.none(), vec.Slot.none()) -> Eq(Bool, 0 <= i, true)",
+        ),
         ("vec.with_capacity_new", "vec.new()", "vec.with_capacity(n)) -> Eq(i64, n, 0"),
         // A push at the greatest length does not make the vector longer.
         ("vec.push_is", "i == vec.len(v) && i < 9223372036854775807", "i == vec.len(v)"),

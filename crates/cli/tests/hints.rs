@@ -67,7 +67,7 @@ fn constructs_of_other_languages() {
         ("type C { red, green } fn f(a: C) -> Bool { a == C.red }", "`derive (eq)`"),
         ("fn f(ref s: Str) -> i64 { Str.len(ref s) }", "a call says nothing about lending"),
         ("import \"std/option.vow\"; fn f() -> option.Option(i64) { option.Option.none }", "write `option.Option.none()`"),
-        ("type P { at(x: i64) } fn f() -> P { at(1) }", "a constructor has its type in front: `P.at`"),
+        ("type P { at(x: i64) } fn f() -> P { at(1) }", "a constructor has its type in front: `P.at`\n"),
         ("fn g() -> i64 { 1 } fn f() -> i64 { main.g() }", "`g` is there without a name in front"),
         (
             "import \"std/vec.vow\"; proc d(s: Str) { Str.drop(s) } proc f(v: vec.Vec(Str)) { vec.free_all(v, d) }",
