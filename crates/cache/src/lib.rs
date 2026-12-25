@@ -514,8 +514,9 @@ impl CachedEnv {
         self.unverified.extend(elab.names().cloned());
         match elab {
             Decl::Data(d) => self.unverified.extend(d.ctors.iter().map(|c| Name::from(format!("{}.{}", d.name, c.name)))),
-            Decl::Fn(f) if f.decreases.is_some() => {
-                self.unverified.insert(format!("{}{UNFOLD_SUFFIX}", f.name).into());
+            Decl::Fn(_) | Decl::Rec(_) => {
+                let measured = elab.fns().filter(|f| f.decreases.is_some());
+                self.unverified.extend(measured.map(|f| Name::from(format!("{}{UNFOLD_SUFFIX}", f.name))));
             }
             _ => {}
         }
@@ -591,6 +592,9 @@ impl CachedEnv {
             Decl::Rec(r) => {
                 for f in &r.rest {
                     self.sem.insert(f.name.clone(), Sem::Alias(r.first.name.clone()));
+                }
+                for f in r.members().filter(|f| f.decreases.is_some()) {
+                    self.sem.insert(format!("{}{UNFOLD_SUFFIX}", f.name).into(), Sem::Alias(r.first.name.clone()));
                 }
             }
             _ => {}

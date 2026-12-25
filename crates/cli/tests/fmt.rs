@@ -177,6 +177,10 @@ fn the_layout() {
             "rec {\n// one\n\nproc a() -> i64 { 1 } // two\n\n\n\n// three\nproc b() -> i64 { let x = a(); x }\n// four\n} // five",
             "rec {\n  // one\n\n  proc a() -> i64 { 1 } // two\n\n  // three\n  proc b() -> i64 {\n    let x = a();\n    x\n  }\n  // four\n} // five\n",
         ),
+        (
+            "rec{fn a(n:i64)->i64 decreases   n{b(n)}export fn b(n:i64)->i64 decreases 2*n{a(n)}}",
+            "rec {\n  fn a(n: i64) -> i64 decreases n { b(n) }\n  export fn b(n: i64) -> i64 decreases 2 * n { a(n) }\n}\n",
+        ),
         ("proc f(rec:i64)->i64{match rec{0=>1,_=>rec}}", "proc f(rec: i64) -> i64 {\n  match rec {\n    0 => 1,\n    _ => rec,\n  }\n}\n"),
         ("service A{now()->i64=time.now,}service B(T:Own){a()->T}", "service A { now() -> i64 = time.now }\nservice B(T: Own) { a() -> T }\n"),
         (

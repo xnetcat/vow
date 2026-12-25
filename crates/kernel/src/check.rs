@@ -138,8 +138,15 @@ impl LoopFrame {
     }
 }
 
-/// The function being checked when it has a `decreases` measure (section 6.5).
+/// The function being checked when it has a `decreases` measure (section 6.5), with the others of its group (5.9).
 pub(crate) struct RecInfo {
+    /// Which of `members` it is.
+    pub me: usize,
+    pub members: Vec<Measured>,
+}
+
+/// A function with a measure.
+pub(crate) struct Measured {
     pub name: Name,
     pub arity: usize,
     /// The elaborated measure, in scope of the parameters.
@@ -887,15 +894,24 @@ impl<'g> Checker<'g> {
         let (head, args) = spine(t);
         let nargs = args.len();
         let rec = match head {
-            Term::Global { name, .. } => self.rec.clone().filter(|r| r.name == *name),
+            Term::Global { name, .. } => self.rec.clone().and_then(|r| Some((r.members.iter().position(|m| m.name == *name)?, r))),
             _ => None,
         };
-        if let Some(r) = &rec {
+        let called = rec.as_ref().map(|(i, r)| &r.members[*i]);
+        if let Some(r) = called {
             if args.len() < r.arity {
                 return self.err(
                     E_DECREASES,
                     t.span(),
-                    format!("`{}` may occur in its own body only as a call with all {} arguments", r.name, r.arity),
+                    match &rec {
+                        Some((i, r)) if r.me != *i => {
+                            format!(
+                                "`{0}` may occur in its own group only as a call with all {1} arguments",
+                                r.members[*i].name, r.members[*i].arity
+                            )
+                        }
+                        _ => format!("`{}` may occur in its own body only as a call with all {} arguments", r.name, r.arity),
+                    },
                 );
             }
         }
@@ -987,7 +1003,7 @@ impl<'g> Checker<'g> {
                     };
                     // A codomain that ignores the argument does not need its value; this
                     // keeps long operator chains linear instead of quadratic.
-                    let needed = rec.as_ref().is_some_and(|r| rec_args.len() < r.arity);
+                    let needed = called.is_some_and(|r| rec_args.len() < r.arity);
                     let av = if needed || has_var(&c.body, 0) { self.eval(ctx, &ae) } else { vbad() };
                     if needed {
                         rec_args.push(av.clone());
@@ -1040,8 +1056,8 @@ impl<'g> Checker<'g> {
         if !lent.is_empty() {
             fe = bind_lent(&fe, &lent, t.span());
         }
-        if let Some(r) = &rec {
-            let laws = self.decreases(ctx, r, &rec_args, t.span())?;
+        if let (Some((_, all)), Some(called)) = (&rec, called) {
+            let laws = self.decreases(ctx, (&all.members[all.me], called), &rec_args, t.span())?;
             fe = under_laws(&laws, fe, t.span());
         }
         if mode == Mode::Runtime {
@@ -1878,15 +1894,15 @@ impl<'g> Checker<'g> {
         })
     }
 
-    /// At a recursive call of a function with a `decreases` measure `m`, proves
-    /// `m' < m` and `0 <= m'` from the facts in scope, where `m'` is the measure at the
-    /// call's arguments `args` (section 8.1). Returns the laws that the proofs need in scope.
-    fn decreases(&mut self, ctx: &Ctx, rec: &RecInfo, args: &[V], span: Span) -> R<Vec<Law>> {
-        let (Some(params), true) = (ctx.env.get(..rec.arity), args.len() == rec.arity) else {
+    /// At a call of `called` in the body of `rec`, which is the same function or one of its group, proves
+    /// `m' < m` and `0 <= m'` from the facts in scope, where `m` is the measure of `rec` and `m'` that of
+    /// `called` at the call's arguments `args` (section 8.1). Returns the laws that the proofs need in scope.
+    fn decreases(&mut self, ctx: &Ctx, (rec, called): (&Measured, &Measured), args: &[V], span: Span) -> R<Vec<Law>> {
+        let (Some(params), true) = (ctx.env.get(..rec.arity), args.len() == called.arity) else {
             return self.err(E_INTERNAL, span, "a recursive call checked outside the function body");
         };
         let now = self.ev.eval(params, &rec.measure);
-        let next = self.ev.eval(args, &rec.measure);
+        let next = self.ev.eval(args, &called.measure);
         // The goals are not computed here, so that literals stay visible.
         let cmp = |op: &str, a: V, b: V| {
             let c = Rc::new(Val::Neu(Head::Global(op.into()), vec![a, b]));
@@ -1930,7 +1946,11 @@ impl<'g> Checker<'g> {
         let d = Diag::new(
             E_DECREASES_UNPROVED,
             span,
-            format!("cannot show that the measure of `{}` decreases at this recursive call", rec.name),
+            if rec.name == called.name {
+                format!("cannot show that the measure of `{}` decreases at this recursive call", rec.name)
+            } else {
+                format!("cannot show that the measure of `{}` is smaller here than that of `{}`, which calls it", called.name, rec.name)
+            },
         );
         let d = [(&next, "<", &now), (&Rc::new(Val::Int(0)), "<=", &next)]
             .into_iter()

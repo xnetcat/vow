@@ -84,7 +84,7 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
 file     := import* (decl | group)*
 import   := "import" STRING ";"
 decl     := type_decl | fn_decl | const_decl | service_decl | axiom_decl | extern_decl | builtin_decl
-group    := "rec" "{" ("export"? "proc" ..)+ "}"          each member as in fn_decl
+group    := "rec" "{" (("export"? "proc" ..)+ | ("export"? "fn" ..)+) "}"          each member as in fn_decl
 type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" derive?
               | "type" path params? (":" sort)? "=" expr "where" condition ";"? derive?      a refinement, 5.11
 derive       := "derive" "(" IDENT,+ ")"
@@ -254,7 +254,7 @@ proc main() {
   patterns. `true` and `false` are the constructors of `Bool`; they are written bare.
 - A `fn` or `proc` with no parameters is called as `f()`; a bare `f` is an error. A constructor
   with no fields is written without parentheses.
-- Declarations are checked in order. A `fn` or `proc` may refer to itself, and the procs of a group (5.9) to
+- Declarations are checked in order. A `fn` or `proc` may refer to itself, and the members of a group (5.9) to
   each other; everything else refers to what is declared before it.
 
 ### 3.6 Special forms and sugar
@@ -1046,9 +1046,9 @@ both checkers like the rest of the program, so nothing about `derive` has to be 
    an option of an option does not come back as it was. Members that the type does not have are ignored; one that is missing is
    an error, unless it is an option. The error says where, as in the program above.
 
-### 5.9 Procs that call each other
+### 5.9 Functions that call each other
 
-`rec { .. }` holds procs of which each may call all of them, whatever their order:
+`rec { .. }` holds procs of which each may call all of them, whatever their order, or `fn`s that may (below):
 
 ```vow
 rec {
@@ -1058,7 +1058,7 @@ rec {
 proc main() -> i64 { let b = even(10); if b { 0 } else { 1 } }
 ```
 
-1. The members are procs, exported or not (`E1044`). After the group they are procs like others; there is no name for the group.
+1. The members are all procs or all `fn`s, exported or not (`E1044`). After the group they are procs like others; there is no name for the group.
 2. The signatures are checked first, one after another, with only what is declared before the group. A signature cannot mention a member.
    Then each body is checked with all signatures. If one member has an error, none is declared.
 3. The rules for calls of a proc hold inside of the group as they do outside: no call in a type, a proof, a `fn` or a ghost
@@ -1072,10 +1072,30 @@ It is written as a group, and not found out from the calls, so that the order of
 in a group depends on what stands before it, in the file, in the cache and for the reader. An error in a signature is
 an error of this group and not of whichever proc happened to be looked at first.
 
-`fn`s have no groups. Two that call each other are written as one with a parameter that says which one is meant, and a
-measure or a structural argument for both.
+**`fn`s.** Each member needs a measure (`E2540`), of its own and over its own parameters:
 
-**Why it is sound.** A proc claims: *if* the call returns, the result has this type. Assume that of every member, and check the
+```vow
+rec {
+  fn even(n: i64) -> Bool decreases n { if n <= 0 { true } else { odd(n - 1) } }
+  fn odd(n: i64) -> Bool decreases n { if n <= 0 { false } else { even(n - 1) } }
+}
+fn four() -> Eq(Bool, even(4), true) { auto }
+```
+
+1. Where the body of `f` calls the member `g`, itself or another, the measure of `g` at the arguments has to be at least 0 and smaller than
+   that of `f` (`E2037`). When `g` is called with the same number as `f`, let the measures differ: `2 * n + 1` and `2 * n`.
+   This holds for every call, in a proof and in a type, too, and a member may only occur as a call with all arguments (`E2036`).
+2. The measures are checked with the signatures and mention no member. In the bodies no member unfolds and none has a lemma. After the
+   group each is a function with `decreases` like others, with the lemma `f.unfold` (6.5).
+3. There is no structural recursion through several `fn`s: give a value that gets smaller a size, or write one function with a parameter that says which
+   one is meant.
+
+It is sound for the reason of one function with a measure. In an endless run of calls through the members the measures would be an endless
+row of smaller and smaller numbers that are never below 0. So each call ends, whichever member it goes to, and what the signature says of
+its result holds by induction on the measure. The lemmas come last because one of them says what a body computes, which is a claim about a
+body that was not checked while the group was.
+
+**Why it is sound for procs.** A proc claims: *if* the call returns, the result has this type. Assume that of every member, and check the
 bodies: each is shown to return a value of its type in as many steps as it takes, from the same claim for calls that take fewer
 steps. By induction on the number of steps the claim holds for all. This is the argument for a proc that calls itself, with the signatures of several, and
 it needs three things. The *claims must not depend on the members*, which is why signatures are checked without them. The claim must
@@ -1314,7 +1334,7 @@ proc main() -> i64 {
   that counts the nodes would have to end for the same reason. A walk over such a value is a `proc`;
   `derive (free, clone, ..)` writes one, with `vec.drain` and the like.
 - `proc p(params) -> R { body }` may recurse freely and is never unfolded. Procs of one group may call each
-  other (5.9); there is no mutual recursion of `fn`s.
+  other, and so may `fn`s with measures (5.9).
 - **Proc call placement** (core terms, after 3.6): a saturated proc call may appear only as the
   value of a non-ghost `let` or in tail position, where tail position is the body of a proc, and
   from there the body of a `let` and the arms of a `match`. Its arguments must not contain proc
@@ -2519,7 +2539,7 @@ code is missing here):
 | `E1041` | A function of a type that is needed and that is not there, or has other parameters: one that a derived one would call, or the `gen` of a parameter of a test, which `import "std/gen.vow";` or `derive (gen)` gives |
 | `E1042` | A field whose type has no name to call a function by, such as a function type |
 | `E1043` | `derive (json)` or `derive (gen)` for a type with a ghost field that nothing could prove |
-| `E1044` | A `rec` group with something in it that is no proc, or with nothing in it |
+| `E1044` | A `rec` group with something in it that is neither a proc nor a `fn`, with both, or with nothing in it |
 | `E1050` | An operation of a service, or a proc that needs one, where nothing gives it; says who calls whom |
 | `E1051` | A name after `needs` or `provide` that is no service, or a service where a value or a type is expected |
 | `E1052` | A service with the wrong number of arguments, or twice in one `needs` or `provide` |
@@ -2614,7 +2634,7 @@ code is missing here):
 | `E2533` | A `ref` parameter of what `spawn` starts |
 | `E2538` | A `let` marked as a branch of a `par let` or as spawned that breaks a rule for these |
 | `E2539` | A branch of a `par let` in a core term that mentions the result of an earlier one, or a last branch that is missing |
-| `E2540` | A member of a `rec` group that is not a proc |
+| `E2540` | A member of a `rec` group that is a `fn` without a measure, or not of the same kind as the others |
 | `E2549` | Malformed input: the declaration was not elaborated by the kernel as expected |
 | `E2550` | `-> ref` on a function that has no such `ref` parameter, or on one that is exported or comes from outside |
 | `E2551` | `-> ref T` where a `T` may be copied |
@@ -2659,7 +2679,7 @@ code is missing here):
 | `E2640` | A float literal while `f64` is not a declared builtin type with no parameters of sort Type |
 | `E2650` | A projection at run time that is partial, or whose linear result is not in a place position |
 | `E2651` | A match whose `borrow` mark disagrees with what it matches on |
-| `E2660` | A member of a `rec` group that is not a proc, or that has a measure |
+| `E2660` | A member of a `rec` group that is a `fn` without a measure, a proc with one, or not of the same kind as the others |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
 | `E2691` | The reduction budget ran out; not verified |
 | `E3001` | The program has no `main`; only a WebAssembly module may have `export`s alone |
@@ -2728,7 +2748,7 @@ code is missing here):
 ## 12. What the language does not have
 
 - Universe polymorphism and cumulativity; indexed families other than `Eq`, the arrays and the
-  channel, vector and stored function types; `fn`s that call each other (procs may, 5.9); data types that are declared
+  channel, vector and stored function types; data types that are declared
   together (5.3 shows what to write instead).
 - Pure functions that are stored or returned (procs can be, 5.7); traits, type classes, overloading, methods; default values of parameters (3.7); tuples;
   mutation, exceptions, `return` (but 6.9 and `let .. else`, 3.4).

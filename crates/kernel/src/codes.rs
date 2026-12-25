@@ -133,6 +133,6 @@ pub const ALL: &[(&str, &str)] = &[
     (E_REST_LINEAR, "an arm `_` for a constructor with a linear field, which it would lose"),
     (E_REST_TOO_LARGE, "arms `_` that stand for too much text"),
     (E_VARIABLE_IS_CTOR, "an unused variable in a pattern with the name of a constructor of its type"),
-    (E_REC_MEMBER, "a member of a `rec` group that is not a proc"),
+    (E_REC_MEMBER, "a member of a `rec` group that is a `fn` without a measure, or not of the same kind as the others"),
     (E_NO_EQUALITY, "`a == b` or `a != b` for a type without a function that compares two of its values"),
 ];

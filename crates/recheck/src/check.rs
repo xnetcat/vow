@@ -40,8 +40,9 @@ impl Pos {
     }
 }
 
-/// The function being checked when it has a `decreases` measure.
-pub(crate) struct Rec {
+/// A function with a `decreases` measure.
+#[derive(Clone)]
+pub(crate) struct Measured {
     pub name: Name,
     pub arity: usize,
     /// In scope of the parameters.
@@ -63,7 +64,8 @@ pub(crate) struct Frame {
 pub(crate) struct Checker<'g> {
     pub m: Machine<'g>,
     pub in_proc: bool,
-    pub rec: Option<Rec>,
+    /// The function that is checked, first, and the others of its group; none when it has no measure.
+    pub rec: Vec<Measured>,
     pub loops: Vec<Frame>,
     /// The uses of values of proc types seen so far (procs.rs).
     pub effects: u64,
@@ -92,7 +94,7 @@ fn looked_at(m: Mult) -> Pos {
 
 impl<'g> Checker<'g> {
     pub fn new(m: Machine<'g>, in_proc: bool) -> Self {
-        Checker { m, in_proc, rec: None, loops: Vec::new(), effects: 0 }
+        Checker { m, in_proc, rec: Vec::new(), loops: Vec::new(), effects: 0 }
     }
 
     pub(crate) fn kind(&self, name: &str) -> Option<&'g Kind> {
@@ -391,7 +393,7 @@ impl<'g> Checker<'g> {
     /// `decreases` obligations of 8.1.
     fn infer_spine(&mut self, ctx: &mut Ctx, t: &TermRef, mode: Mode, pos: Pos) -> R<TermRef> {
         let (head, args) = spine(t);
-        let mut rec_call = false;
+        let mut rec_call = None;
         let mut fty = match &*head {
             Term::Global { name, span } => {
                 let Some(g) = self.m.g.get(&**name) else {
@@ -412,13 +414,11 @@ impl<'g> Checker<'g> {
                         );
                     }
                 }
-                if let Some(r) = &self.rec {
-                    if r.name == *name {
-                        if args.len() < r.arity {
-                            return err(E_DECREASES, t.span(), format!("`{name}` may occur in its body only fully applied"));
-                        }
-                        rec_call = true;
+                if let Some(called) = self.rec.iter().find(|r| r.name == *name) {
+                    if args.len() < called.arity {
+                        return err(E_DECREASES, t.span(), format!("`{name}` may occur in its body, and in its group, only fully applied"));
                     }
+                    rec_call = Some(called.clone());
                 }
                 g.ty.clone()
             }
@@ -435,8 +435,8 @@ impl<'g> Checker<'g> {
             self.check(ctx, a, dom, ghost_if(*mult, mode), apos)?;
             fty = self.m.subst1(cod, a)?;
         }
-        if rec_call {
-            self.obligations(ctx, &args, t.span())?;
+        if let Some(called) = rec_call {
+            self.obligations(ctx, &called, &args, t.span())?;
         }
         if mode == Mode::Runtime {
             self.projection_use(ctx, &head, args.len(), &fty, t.span(), pos)?;
@@ -798,16 +798,17 @@ impl<'g> Checker<'g> {
         }
     }
 
-    /// At a recursive call of a `decreases` function: `m' < m` and `0 <= m'` (8.1), each a goal
-    /// like those of `auto`.
-    fn obligations(&mut self, ctx: &mut Ctx, args: &[TermRef], span: Span) -> R<()> {
-        let Some(rec) = &self.rec else { return Ok(()) };
-        let (arity, measure) = (rec.arity, rec.measure.clone());
+    /// At a call of `called`, which is the function itself or one of its group: `m' < m` and `0 <= m'` (8.1), each a
+    /// goal like those of `auto`, where `m` is the measure of the function that is checked and `m'` that of `called`.
+    fn obligations(&mut self, ctx: &mut Ctx, called: &Measured, args: &[TermRef], span: Span) -> R<()> {
+        let Some(Measured { arity, measure, .. }) = self.rec.first().cloned() else {
+            return err(E_INTERNAL, span, "a recursive call without a measure");
+        };
         let Some(lift) = ctx.len().checked_sub(arity).and_then(|l| u32::try_from(l).ok()) else {
             return err(E_INTERNAL, span, "recursive call outside the function body");
         };
         let now = self.m.shift(&measure, lift)?;
-        let next = self.m.rebind(&measure, &args[..arity], 0)?;
+        let next = self.m.rebind(&called.measure, &args[..called.arity], 0)?;
         let is = |op: &str, a: &TermRef, b: &TermRef| {
             let lhs = apps(global(op), &[a.clone(), b.clone()]);
             mk(Term::Eq { ty: global(BOOL), lhs, rhs: global(BOOL_TRUE), span: Span::NONE })
@@ -815,7 +816,7 @@ impl<'g> Checker<'g> {
         let zero = mk(Term::Int { value: 0, span: Span::NONE });
         for goal in [is(I64_LT, &next, &now), is(I64_LE, &zero, &next)] {
             if self.proved(ctx, &goal)? != Some(true) {
-                let name = &rec.name;
+                let name = &called.name;
                 return err(E_DECREASES_UNPROVED, span, format!("cannot show that the measure of `{name}` decreases here"));
             }
         }

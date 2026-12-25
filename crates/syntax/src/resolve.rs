@@ -119,7 +119,8 @@ pub(crate) fn resolve_items(
 ) -> Vec<Decl> {
     let File { src, vis, allow_builtin } = file;
     let mut out = Vec::new();
-    let mut later: HashMap<String, bool> = items.iter().flat_map(|i| declared(i).into_iter().map(move |n| (n, is_proc(i)))).collect();
+    let mut later: HashMap<String, Option<FnKind>> =
+        items.iter().flat_map(|i| declared(i).into_iter().map(move |n| (n, function_kind(i)))).collect();
     for item in items {
         for n in declared(&item) {
             later.remove(&n);
@@ -246,7 +247,7 @@ fn with_services(
     decls: &mut [ast::Decl],
     src: &str,
     vis: Vis,
-    later: &HashMap<String, bool>,
+    later: &HashMap<String, Option<FnKind>>,
     diags: &mut Vec<Diag>,
 ) {
     let own: Vec<_> = decls.iter().filter_map(|d| services::needs_of(d, src)).collect();
@@ -313,12 +314,17 @@ fn declared(item: &Item) -> Vec<String> {
     with_ctors(name, ctors)
 }
 
-/// Whether `item` declares procs.
-fn is_proc(item: &Item) -> bool {
+/// Whether `item` declares procs or `fn`s, if either.
+fn function_kind(item: &Item) -> Option<FnKind> {
+    let of = |d: &ast::Decl| match d {
+        ast::Decl::Fn { kind, .. } => Some(*kind),
+        _ => None,
+    };
     match item {
-        Item::Group(..) => true,
-        Item::Decl(d) => matches!(&**d, ast::Decl::Fn { kind: FnKind::Proc, .. }),
-        Item::Failed(h) => matches!(h, Some(Header { kind: HeaderKind::Fn { kind: FnKind::Proc, .. }, .. })),
+        Item::Group(members, _) => members.first().and_then(of),
+        Item::Decl(d) => of(d),
+        Item::Failed(Some(Header { kind: HeaderKind::Fn { kind, .. }, .. })) => Some(*kind),
+        Item::Failed(_) => None,
     }
 }
 
@@ -417,7 +423,7 @@ struct Resolver<'a> {
     /// likely a size.
     size: bool,
     /// The names that this file declares after the current declaration.
-    later: &'a HashMap<String, bool>,
+    later: &'a HashMap<String, Option<FnKind>>,
     diags: &'a mut Vec<Diag>,
 }
 
@@ -845,7 +851,13 @@ impl<'a> Resolver<'a> {
             return;
         }
         let note = if self.later.contains_key(path) {
-            let group = if self.later[path] { "; procs that call each other go in one group, `rec { proc .. proc .. }`" } else { "" };
+            let group = match self.later[path] {
+                Some(FnKind::Proc) => "; procs that call each other go in one group, `rec { proc .. proc .. }`",
+                Some(FnKind::Total) => {
+                    "; `fn`s that call each other go in one group, each with a measure: `rec { fn .. decreases n { .. } fn .. }`"
+                }
+                None => "",
+            };
             format!("`{path}` is declared further down in this file; move its declaration up, before this one{group}")
         } else if let Some(hint) = instead_of_name(path) {
             hint.to_string()

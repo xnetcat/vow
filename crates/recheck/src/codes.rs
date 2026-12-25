@@ -101,7 +101,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_GAVE_UP, "the reduction budget ran out; not verified"),
     (E_FLOAT_TYPE, "a float literal while `f64` is not a declared builtin type with no parameters of sort Type"),
     (E_RUN_MARK, "a `let` marked as a branch of a `par let` or as spawned that breaks a rule for these"),
-    (E_REC_MEMBER, "a member of a `rec` group that is not a proc"),
+    (E_REC_MEMBER, "a member of a `rec` group that is a `fn` without a measure, or not of the same kind as the others"),
     (E_OWN_AGAIN, "second ownership checker: a variable, or a part of it, is used after it was consumed"),
     (E_OWN_LEFT, "second ownership checker: a linear variable is not consumed on some path through its scope"),
     (E_OWN_ARMS, "second ownership checker: the arms of a match consume different variables"),

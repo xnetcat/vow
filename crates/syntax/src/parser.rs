@@ -500,21 +500,22 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `"rec" "{" (export? proc)+ "}"`, at `rec`. If something in it is wrong, each member is a
+    /// `"rec" "{" ((export? proc)+ | (export? fn)+) "}"`, at `rec`. If something in it is wrong, each member is a
     /// failed declaration: no body can be checked without the signatures of all.
     fn group(&mut self, items: &mut Vec<Item>) {
         let start = self.bump();
-        if self.expect(Tok::LBrace, "`{` to start the group of procs").is_err() {
+        if self.expect(Tok::LBrace, "`{` to start the group").is_err() {
             return self.recover();
         }
         // An error in a member must not reach the declarations after the group.
         let end = self.closing_brace();
         let (mut members, mut failed, mut stray) = (Vec::new(), false, false);
+        let mut first = None;
         while self.pos < end {
             let export = self.at(&Tok::Export);
             let kind = if export { self.peek(1) } else { self.cur() };
             if !is_decl_start(kind) {
-                let expected = if export { "`proc` after `export`" } else { "a proc or `}`" };
+                let expected = if export { "`proc` or `fn` after `export`" } else { "a proc, a `fn` or `}`" };
                 // Once: what follows is most likely more of the same.
                 if !stray {
                     self.error_expected(expected);
@@ -524,15 +525,13 @@ impl<'a> Parser<'a> {
                 self.bump();
                 self.recover();
             } else {
-                if *kind != Tok::Proc {
-                    self.diags.push(
-                        Diag::new(
-                            codes::GROUP_MEMBER,
-                            self.span(),
-                            format!("a `rec` group holds only procs: expected `proc` or `export proc`, found {}", kind.describe()),
-                        )
-                        .note("only procs may call each other; declare everything else before the group"),
-                    );
+                let wanted = first.get_or_insert_with(|| if *kind == Tok::Fn { Tok::Fn } else { Tok::Proc }).clone();
+                if *kind != wanted {
+                    let (one, all) = if wanted == Tok::Fn { ("fn", "`fn`s") } else { ("proc", "procs") };
+                    let msg = format!("a `rec` group of {all}: expected `{one}` or `export {one}`, found {}", kind.describe());
+                    let note =
+                        "a group holds procs that call each other, or `fn`s with a measure that do; declare everything else before it";
+                    self.diags.push(Diag::new(codes::GROUP_MEMBER, self.span(), msg).note(note));
                     failed = true;
                 }
                 match self.whole_decl() {
@@ -545,10 +544,10 @@ impl<'a> Parser<'a> {
             }
             self.pos = self.pos.min(end);
         }
-        if self.expect(Tok::RBrace, "a proc or `}`").is_err() {
+        if self.expect(Tok::RBrace, "a proc, a `fn` or `}`").is_err() {
             failed = true;
         } else if members.is_empty() && !failed {
-            let message = "an empty `rec` group: expected at least one proc, found `}`";
+            let message = "an empty `rec` group: expected at least one proc or `fn`, found `}`";
             self.diags.push(Diag::new(codes::GROUP_MEMBER, self.since(start), message));
             failed = true;
         }

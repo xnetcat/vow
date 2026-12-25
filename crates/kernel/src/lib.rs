@@ -57,7 +57,7 @@ use vow_core::{
     TypeConstDecl,
 };
 
-use check::{level, Checker, Ctx, Mode, Pos, RecInfo};
+use check::{level, Checker, Ctx, Measured, Mode, Pos, RecInfo};
 use codes::*;
 use globals::{Global, Globals, Kind, Op};
 use passing::Alive;
@@ -161,6 +161,29 @@ fn sort_name(s: Sort) -> String {
 /// The name of the lemma declared beside a `decreases` function.
 pub(crate) fn unfold_name(f: &str) -> Name {
     format!("{f}.unfold").into()
+}
+
+/// Refuses `f` in the group `r` if it is a proc with a measure, a `fn` without one, or not the same as the others.
+pub(crate) fn group_member(r: &RecDecl, f: &FnDecl) -> Result<(), Diag> {
+    if f.kind == FnKind::Proc && f.decreases.is_some() {
+        return Err(Diag::new(E_DECREASES, f.span, "only a fn may have a `decreases` measure"));
+    }
+    if f.kind != r.first.kind {
+        let msg =
+            format!("`{}` and `{}` in one `rec` group are a proc and a fn: only the same kind may call each other", r.first.name, f.name);
+        return Err(Diag::new(E_REC_MEMBER, f.span, msg));
+    }
+    if f.kind == FnKind::Total && (f.decreases.is_none() || f.constant) {
+        let msg = format!("the fn `{}` in a `rec` group has no measure, so nothing shows that the calls end", f.name);
+        let hint = "hint: write `decreases m` before the body, with an `i64` that is smaller at each call of a member";
+        return Err(Diag::new(E_REC_MEMBER, f.span, msg).note(hint));
+    }
+    Ok(())
+}
+
+/// `f` with its measure, if it has one.
+fn measured(f: &FnDecl) -> Option<Measured> {
+    f.decreases.clone().map(|measure| Measured { name: f.name.clone(), arity: f.params.len(), measure })
 }
 
 /// `(ghost params) -> Eq(R, f(params), body)`, the unfolding lemma of a `decreases`
@@ -284,12 +307,14 @@ struct Attempt {
     quiet: bool,
     /// Whether there was one before.
     again: bool,
+    /// For a `fn` in a group: what all members decrease.
+    group: Option<Rc<RecInfo>>,
     budget: Rc<Budget>,
 }
 
 impl Attempt {
     fn new(budget: Rc<Budget>) -> Attempt {
-        Attempt { by: None, quiet: false, again: false, budget }
+        Attempt { by: None, quiet: false, again: false, group: None, budget }
     }
 }
 
@@ -667,6 +692,7 @@ impl Env {
     /// The body of a function that is registered. Not whether it terminates.
     fn check_body(&self, open: Open, how: Attempt) -> Result<FnDecl, Vec<Diag>> {
         let Open { sig: f, ctx, ret } = open;
+        let group = how.group.clone();
         let shown = self.watch.as_ref().map(|w| w.passed.borrow().len());
         let (body, taken) = self.check_body_with(&f, ctx.clone(), &ret, None, how)?;
         if taken.is_empty() {
@@ -683,7 +709,7 @@ impl Env {
         }
         // What was left out is the same as before and noted already.
         let budget = Budget::watching(STEP_LIMIT, None, None);
-        let checked = self.check_body_with(&f, ctx, &ret, Some(alive), Attempt::new(budget.clone()));
+        let checked = self.check_body_with(&f, ctx, &ret, Some(alive), Attempt { group, ..Attempt::new(budget.clone()) });
         if budget.spent() {
             return Err(gave_up(&budget, f.span));
         }
@@ -718,7 +744,10 @@ impl Env {
         ck.again = how.again;
         ck.passing.known = alive;
         ck.passing.shown = self.watch.as_ref().map(|_| Vec::new());
-        ck.rec = f.decreases.clone().map(|measure| Rc::new(RecInfo { name: f.name.clone(), arity: f.params.len(), measure }));
+        ck.rec = match how.group {
+            Some(group) => Some(group),
+            None => measured(f).map(|m| Rc::new(RecInfo { me: 0, members: vec![m] })),
+        };
         // A lemma with a measure may use itself where that decreases.
         let by = how.by.or_else(|| f.decreases.clone().filter(|_| matches!(**ret, Val::Eq(..))).map(By::Measure));
         ck.induction = by.map(|by| Rc::new(Induction { name: f.name.clone(), arity: f.params.len(), by }));
@@ -838,14 +867,14 @@ impl Env {
             let open = Open { sig: FnDecl { decreases: measure, ..open.sig.clone() }, ..open.clone() };
             // Each has the steps of a declaration, but the searches in all of them share what a failure may cost.
             let budget = self.budget.again();
-            let how = Attempt { by: Some(by.clone()), quiet: true, again: true, budget: budget.clone() };
+            let how = Attempt { by: Some(by.clone()), quiet: true, again: true, group: None, budget: budget.clone() };
             if let (Ok(checked), false) = (self.terminating(open, how), budget.spent()) {
                 return Ok(checked);
             }
         }
         // Once more for the message, with the cases of the first induction.
         let by = if failed { Some(tries.swap_remove(0)) } else { None };
-        self.terminating(open.clone(), Attempt { by, quiet: false, again: true, budget: self.budget.again() })
+        self.terminating(open.clone(), Attempt { by, quiet: false, again: true, group: None, budget: self.budget.again() })
     }
 
     fn check_fn(&mut self, f: &FnDecl) -> Result<Decl, Vec<Diag>> {
@@ -866,16 +895,7 @@ impl Env {
         let rc = Rc::new(Decl::Fn(elab.clone()));
         self.within_budget(f.span)?;
         if let Some(lemma) = lemma {
-            let ty = unfold_lemma(&elab);
-            let mut ck = Checker::with_budget(&self.globals, false, self.budget.clone());
-            let r = ck.check_type(&mut Ctx::default(), &ty);
-            if r.is_err() || !ck.diags.is_empty() {
-                let mut diags = vec![Diag::new(E_INTERNAL, f.span, format!("the lemma `{lemma}` does not type-check"))];
-                diags.extend(ck.diags);
-                return Err(diags);
-            }
-            let ty = ck.ev.eval(&[], &ty);
-            self.within_budget(f.span)?;
+            let ty = self.lemma_type(&elab)?;
             let g = Global { ty, kind: Kind::Opaque, decl: Some(rc.clone()), checked: true };
             self.globals.insert(lemma.clone(), g);
             self.derived.insert(lemma);
@@ -892,16 +912,33 @@ impl Env {
         Ok(Decl::Fn(elab))
     }
 
-    /// `rec { .. }` (LANGUAGE.md 5.9): procs whose bodies may call every member of the group.
+    /// The type of the lemma `f.unfold` of the checked function `f`, whose name is declared.
+    fn lemma_type(&self, f: &FnDecl) -> Result<V, Vec<Diag>> {
+        let ty = unfold_lemma(f);
+        let mut ck = Checker::with_budget(&self.globals, false, self.budget.clone());
+        let r = ck.check_type(&mut Ctx::default(), &ty);
+        if r.is_err() || !ck.diags.is_empty() {
+            let mut diags = vec![Diag::new(E_INTERNAL, f.span, format!("the lemma `{}` does not type-check", unfold_name(&f.name)))];
+            diags.extend(ck.diags);
+            return Err(diags);
+        }
+        let ty = ck.ev.eval(&[], &ty);
+        self.within_budget(f.span)?;
+        Ok(ty)
+    }
+
+    /// `rec { .. }` (LANGUAGE.md 5.9): functions whose bodies may call every member of the group.
     ///
-    /// Sound for the reason a proc may call itself. A proc never unfolds and no type, proof or
+    /// Procs are sound for the reason a proc may call itself. A proc never unfolds and no type, proof or
     /// `fn` can call one, so its signature is only the claim "when a call returns, the result
     /// has this type". A result comes from a run with finitely many calls in it; by induction
     /// on their number each of those returned what its signature claims, because each body
     /// was checked with nothing assumed but these signatures. What needs care is that
     ///
-    /// - every member is a proc: a `fn` that calls itself through another one would prove
-    ///   anything without the termination check;
+    /// - every member is a proc, or every member is a `fn` with a measure. A `fn` that calls itself through
+    ///   another one would prove anything if nothing decreased: where `f` calls `g`, the measure of `g` at
+    ///   the arguments is at least 0 and less than that of `f`, so there is no endless chain of calls
+    ///   through any of them. No member unfolds, and the lemmas `f.unfold` come after all bodies;
     /// - the signatures are checked while no member is declared, so none depends on a claim
     ///   that is not established yet;
     /// - no member counts as checked before all bodies and their ownership are: a failure
@@ -909,15 +946,11 @@ impl Env {
     fn check_rec(&mut self, r: &RecDecl) -> Result<Decl, Vec<Diag>> {
         let mut names = HashSet::new();
         for f in r.members() {
-            if f.kind != FnKind::Proc {
-                let msg = format!("`{}` in a `rec` group is no proc: only procs may call each other", f.name);
-                return Err(vec![Diag::new(E_REC_MEMBER, f.span, msg)]);
-            }
-            if f.decreases.is_some() {
-                return Err(vec![Diag::new(E_DECREASES, f.span, "only a fn may have a `decreases` measure")]);
-            }
-            if !names.insert(&f.name) || self.globals.contains_key(&*f.name) {
-                return Err(vec![redeclared(&f.name, f.span)]);
+            group_member(r, f).map_err(|d| vec![d])?;
+            for n in std::iter::once(f.name.clone()).chain(f.decreases.as_ref().map(|_| unfold_name(&f.name))) {
+                if self.globals.contains_key(&*n) || !names.insert(n.clone()) {
+                    return Err(vec![redeclared(&n, f.span)]);
+                }
             }
         }
         let (mut signed, mut diags) = (Vec::new(), Vec::new());
@@ -932,10 +965,13 @@ impl Env {
         if !complete {
             return Err(once(diags));
         }
+        // The measures as they were elaborated, of every member or of none.
+        let measures = || open.iter().map(|o| measured(&o.sig)).collect::<Option<Vec<_>>>();
+        let groups: Vec<_> = (0..open.len()).map(|me| measures().map(|members| Rc::new(RecInfo { me, members }))).collect();
         let mut members = Vec::new();
-        for o in open {
+        for (o, group) in open.into_iter().zip(groups) {
             let checked = self.on_own_budget(o.sig.span, |env| {
-                let elab = env.check_body(o, Attempt::new(env.budget.clone()))?;
+                let elab = env.check_body(o, Attempt { group, ..Attempt::new(env.budget.clone()) })?;
                 env.check_ownership(&elab)?;
                 Ok(elab)
             });
@@ -947,9 +983,20 @@ impl Env {
         if !diags.is_empty() {
             return Err(once(diags));
         }
+        let mut lemmas = Vec::new();
+        for elab in members.iter().filter(|f| f.decreases.is_some()) {
+            lemmas.push(self.on_own_budget(elab.span, |env| env.lemma_type(elab))?);
+        }
+        let mut lemmas = lemmas.into_iter();
         for elab in &members {
+            let decl = Some(Rc::new(Decl::Fn(elab.clone())));
+            if let Some(ty) = elab.decreases.as_ref().and_then(|_| lemmas.next()) {
+                let lemma = unfold_name(&elab.name);
+                self.globals.insert(lemma.clone(), Global { ty, kind: Kind::Opaque, decl: decl.clone(), checked: true });
+                self.derived.insert(lemma);
+            }
             if let Some(g) = self.globals.get_mut(&elab.name) {
-                g.decl = Some(Rc::new(Decl::Fn(elab.clone())));
+                g.decl = decl;
                 g.checked = true;
             }
         }

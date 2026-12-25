@@ -202,7 +202,7 @@ pub const ALL: &[(&str, &str)] = &[
     (DERIVE_FUNCTION, "a type does not have the function that is needed: for a field, by a `derive` of the type around it; for a parameter of a test, `gen`, from `import \"std/gen.vow\";` or `derive (gen)`"),
     (DERIVE_FIELD, "`derive` for a field whose type has no name, such as a function type"),
     (DERIVE_PROOF, "`derive (json)` or `derive (gen)` for a ghost field that is not an equation"),
-    (GROUP_MEMBER, "a group `rec { .. }` that is empty or holds something other than procs"),
+    (GROUP_MEMBER, "a group `rec { .. }` that is empty or holds something other than only procs or only `fn`s"),
     (TEXT_BRACE, "a `}` in a text with values `$\"..\"` that ends no value"),
     (WHERE_CONDITION, "a `where` with something that is not a condition"),
     (WHERE_LIST, "a second condition after the `where` of a constructor, which would be a constructor"),

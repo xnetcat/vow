@@ -279,6 +279,43 @@ fn a_change_to_any_member_changes_the_key_of_all_that_use_the_group() {
     }
 }
 
+const TOTAL: &str = "\
+rec {
+  fn even(n: i64) -> Bool decreases n { if n <= 0 { true } else { odd(n - 1) } }
+  fn odd(n: i64) -> Bool decreases n { if n <= 0 { false } else { even(n - 1) } }
+}
+
+fn uses_odd(n: i64) -> Eq(Bool, odd(n), if n <= 0 { false } else { even(n - 1) }) { odd.unfold(n) }
+
+proc apart() -> Bool { true }
+";
+
+/// What uses the lemma of a member depends on the group: on its bodies and its measures.
+#[test]
+fn a_change_to_a_total_member_changes_the_key_of_what_uses_its_lemma() {
+    let a = keys_std(TOTAL);
+    for (from, to) in [
+        ("{ true } else { odd(n - 1) }", "{ false } else { odd(n - 1) }"),
+        ("odd(n: i64) -> Bool decreases n {", "odd(n: i64) -> Bool decreases n + 0 {"),
+        ("even(n: i64) -> Bool decreases n {", "even(n: i64) -> Bool decreases n + 0 {"),
+    ] {
+        let edited = TOTAL.replace(from, to);
+        assert_ne!(edited, TOTAL, "{from}");
+        let b = keys_std(&edited);
+        assert_ne!(key_std(&a, "even"), key_std(&b, "even"), "{to}");
+        assert_ne!(key_std(&a, "uses_odd"), key_std(&b, "uses_odd"), "{to}");
+        assert_eq!(key_std(&a, "apart"), key_std(&b, "apart"), "{to}");
+    }
+    // From a store on disk the group comes back with its lemmas.
+    let decls = parse_with_std(&[TOTAL]);
+    let dir = TempDir::new("group-total");
+    let cold = describe_all(&run(&mut cached(dir.path()), &decls));
+    let mut env = cached(dir.path());
+    assert_eq!(cold, describe_all(&run(&mut env, &decls)));
+    assert_eq!(env.checked(), 0);
+    assert!(!env.env().has_errors() && env.env().is_derived("odd.unfold"));
+}
+
 /// A member that fails takes the group along: nothing of it is stored, and what calls a member
 /// that is fine by itself is checked again in every run.
 #[test]
