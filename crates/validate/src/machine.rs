@@ -548,6 +548,10 @@ impl State {
             Where::Fixed(_) | Where::Other => return Ok(()),
         };
         let end = at + i64::from(bytes);
+        // A library touches the pages of a large frame before it makes that, and changes nothing there.
+        if from == Item::Of(Slot::At(a)) && end <= self.sp - around.red_zone {
+            return Ok(());
+        }
         self.may_write(at, end, around)?;
         // Half a word that joins the other half.
         if let (4, Item::Const(k)) = (bytes, from) {

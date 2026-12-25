@@ -276,6 +276,8 @@ impl Decoder<'_, '_> {
                         return Ok(());
                     }
                     (0 | 5, Rm::R(r)) if bytes == 8 => Item::Sum(if r == RSP { SP } else { r }, if group & 7 == 0 { k } else { -k }),
+                    // `or` with 0 leaves what is there.
+                    (1, Rm::M(_)) if k == 0 => Self::slot(rm),
                     _ => Item::Unknown,
                 };
                 self.write(rm, bytes, from)
