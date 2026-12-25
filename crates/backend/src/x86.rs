@@ -84,7 +84,9 @@ use crate::layout::Layout;
 use crate::ra::RSP;
 use crate::resources::Resources;
 use crate::stack::{self, Frames, Native, Nested};
-use crate::x86opt::{alu_imm, based, emit_complain, emit_fault_handler, emit_handle_faults, emit_main_stack, mov_r_imm, mov_r_rm, mov_rm_r, Rm};
+use crate::x86opt::{
+    alu_imm, based, emit_complain, emit_fault_handler, emit_handle_faults, emit_main_stack, mov_r_imm, mov_r_rm, mov_rm_r, Rm,
+};
 use crate::x86par::{self, Around, Records, Routine, Threads};
 use crate::x86rt::{self, Labels, Place};
 use crate::BackendError;

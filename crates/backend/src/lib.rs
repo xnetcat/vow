@@ -301,7 +301,15 @@ pub enum Vectors {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { optimize: true, bounds_checks: false, vectors: Vectors::Auto, most_memory: None, deletes_itself: false, threads: false, nested: Vec::new() }
+        Options {
+            optimize: true,
+            bounds_checks: false,
+            vectors: Vectors::Auto,
+            most_memory: None,
+            deletes_itself: false,
+            threads: false,
+            nested: Vec::new(),
+        }
     }
 }
 

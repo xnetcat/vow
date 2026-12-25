@@ -51,6 +51,7 @@ mod holes;
 mod host;
 mod kept;
 mod narrow;
+mod nest;
 mod par;
 mod rt;
 mod schedule;
@@ -86,6 +87,7 @@ pub use schedule::Site;
 
 use built::Built;
 use funcs::{ends_in_eq, ends_in_universe, FuncVal, Template};
+pub use nest::{Nesting, Origin};
 use rt::FnTable;
 use schedule::Sites;
 use term::{app, free_vars, global, is_closed, key, map_free, mk, shift, spine, subst_params, var};
@@ -204,7 +206,20 @@ pub fn lower_test(env: &Env, name: &str, pass: i64, fail: i64) -> Result<Program
 pub fn lower_schedules(env: &Env, name: &str, pass: i64, fail: i64, library: &[u32]) -> Result<(Program, Vec<Site>), Vec<Diag>> {
     let start = Start::Test(TestEntry { name, pass, fail });
     let view = View { exports: false, threads: Threads::Process, holes: true };
-    on_big_stack(|| lower_places(env, view, start, Some(library)))
+    on_big_stack(|| lower_places(env, view, start, Some(library), false).map(|l| (l.program, l.places)))
+}
+
+/// [`lower_for`], and how deep the calls of the program go.
+pub fn lower_counted(env: &Env, target: Target) -> Result<(Program, Nesting), Vec<Diag>> {
+    let view = View { exports: target == Target::Wasm, threads: Threads::Process, holes: true };
+    let threads = if target == Target::Wasm { Threads::Module { parallel: false } } else { view.threads };
+    on_big_stack(|| lower_places(env, View { threads, ..view }, Start::Main, None, true).map(|l| (l.program, l.nesting)))
+}
+
+/// [`lower_test`], and how deep the calls of the program go.
+pub fn lower_test_counted(env: &Env, name: &str, pass: i64, fail: i64) -> Result<(Program, Nesting), Vec<Diag>> {
+    let view = View { exports: false, threads: Threads::Process, holes: true };
+    on_big_stack(|| lower_places(env, view, Start::Test(TestEntry { name, pass, fail }), None, true).map(|l| (l.program, l.nesting)))
 }
 
 /// Where a program starts.
@@ -286,11 +301,22 @@ pub fn check_interface(env: &Env) -> Vec<Diag> {
 }
 
 fn lower_here(env: &Env, view: View, start: Start) -> Result<Program, Vec<Diag>> {
-    lower_places(env, view, start, None).map(|(program, _)| program)
+    lower_places(env, view, start, None, false).map(|l| l.program)
 }
 
-/// The program, which names the places in the list if `library` is there.
-fn lower_places(env: &Env, view: View, start: Start, library: Option<&[u32]>) -> Result<(Program, Vec<Site>), Vec<Diag>> {
+/// A lowered program, and what else was found out about it.
+struct Lowered {
+    program: Program,
+    /// The places it names.
+    places: Vec<Site>,
+    /// What it has of threads.
+    has: Concurrency,
+    /// Empty if nobody asked.
+    nesting: Nesting,
+}
+
+/// The program names the places in the list if `library` is there. `count`: how deep its calls go is found out.
+fn lower_places(env: &Env, view: View, start: Start, library: Option<&[u32]>, count: bool) -> Result<Lowered, Vec<Diag>> {
     let exports: Vec<&str> = match view.exports {
         true => env.decls().into_iter().filter(|d| matches!(d, Decl::Fn(f) if f.export)).map(|d| &**d.name()).collect(),
         false => Vec::new(),
@@ -307,16 +333,15 @@ fn lower_places(env: &Env, view: View, start: Start, library: Option<&[u32]>) ->
     };
     let built = Rc::new(Built::of(env, first, &exports));
     let sites = || library.map(Sites::new);
-    let (program, places, has) = lower_with(env, view, start, &built, false, sites())?;
-    if view.threads.needed(has) {
+    let lowered = lower_with(env, view, start, &built, false, sites(), count)?;
+    if view.threads.needed(lowered.has) {
         // Only now is it known that the program needs the allocator for threads.
-        return lower_with(env, view, start, &built, true, sites()).map(|(program, places, _)| (program, places));
+        return lower_with(env, view, start, &built, true, sites(), count);
     }
-    Ok((program, places))
+    Ok(lowered)
 }
 
-/// The program, the places it names, and what it has of threads. `threaded`: it allocates as a program must whose
-/// memory threads share.
+/// `threaded`: the program allocates as one must whose memory threads share.
 fn lower_with(
     env: &Env,
     view: View,
@@ -324,7 +349,8 @@ fn lower_with(
     built: &Rc<Built>,
     threaded: bool,
     sites: Option<Sites>,
-) -> Result<(Program, Vec<Site>, Concurrency), Vec<Diag>> {
+    count: bool,
+) -> Result<Lowered, Vec<Diag>> {
     let mut l = Lowerer::new(env);
     l.sites = sites;
     l.fns.threaded = threaded;
@@ -355,6 +381,7 @@ fn lower_with(
         return Err(l.diags);
     }
     let mut filled = if view.holes { holes::fill(&mut l.fns, &l.types, &l.imports) } else { Vec::new() };
+    l.sources.made.extend(l.fns.tries().map(|(id, n)| (id, nest::Made::Runtime(n))));
     let data = l.fns.data();
     let places = l.sites.map_or(Vec::new(), |s| s.list);
     let funcs: Vec<Func> = l.fns.funcs.into_iter().map(|f| f.unwrap_or_else(placeholder)).collect();
@@ -376,7 +403,11 @@ fn lower_with(
         }
     }
     match checked {
-        Ok(()) => Ok((program, places, has)),
+        Ok(()) => {
+            let same: Vec<_> = filled.iter().map(holes::Filled::versions).collect();
+            let nesting = if count { Lowerer::nesting(env, &l.sources, &l.templates, &program, &same) } else { Nesting::default() };
+            Ok(Lowered { program, places, has, nesting })
+        }
         Err(e) if e.kind == vow_backend::ErrorKind::Limit => {
             Err(vec![Diag::new(E_LIMIT, main_span, "the program exceeds a backend implementation limit").note(e.message)])
         }
@@ -594,6 +625,8 @@ struct Lowerer<'e> {
     /// function, the place and the name of what is called.
     lowering: Option<FuncId>,
     waits: Vec<(FuncId, Span, String)>,
+    /// What each function is made for.
+    sources: nest::Sources,
     main_span: Span,
     /// The constructors that the program can build; `None` when nothing is lowered.
     built: Option<Rc<Built>>,
@@ -893,6 +926,7 @@ impl<'e> Lowerer<'e> {
             concurrency: Concurrency::default(),
             lowering: None,
             waits: Vec::new(),
+            sources: nest::Sources::default(),
             main_span: Span::NONE,
             built: None,
             stored: stored::Stored::default(),
@@ -1568,6 +1602,7 @@ impl<'e> Lowerer<'e> {
         let id = self.fns.reserve();
         let pos = passed(&params);
         self.sigs.insert(id, Rc::new(Sig { body: f.body.clone(), span: f.span, entries, params, locals, ret, name }));
+        self.sources.made.insert(id, nest::Made::For(f.name.clone(), funcs.iter().flatten().map(|v| v.template).collect()));
         self.func_by_key.insert(key, id);
         self.queue.push_back(id);
         Ok((id, pos))
@@ -2154,6 +2189,9 @@ impl<'e> Lowerer<'e> {
             }
         });
         let id = self.fns.reserve();
+        if let Some(f) = self.lowering {
+            self.sources.made.insert(id, nest::Made::Loop(f));
+        }
         cx.loops += 1;
         let name = format!("{}.loop{}", cx.name, cx.loops);
         let mut locals: Vec<Ty> = var_info.iter().filter(|(r, _)| *r).map(|(_, rt)| ir(*rt)).collect();

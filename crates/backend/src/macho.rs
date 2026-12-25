@@ -215,10 +215,10 @@ pub(crate) fn executable(code: &[u8], functions: &[&str], state: u64, stack: u64
     id[8] = id[8] & 0x3F | 0x80;
     command(0x1B, &|c| c.0.extend(&id[..16]));
     command(0x32, &|c| c.u32s(&[1, OLDEST, OLDEST, 0])); // LC_BUILD_VERSION, for macOS
-    // LC_MAIN. A stack that is larger than the usual one has to be asked for.
+                                                         // LC_MAIN. A stack that is larger than the usual one has to be asked for.
     let stack = if stack > USUAL_STACK { stack } else { 0 };
     command(0x8000_0028, &|c| c.u64s(&[CODE, stack]));
-                                                   // LC_LOAD_DYLIB: no particular version
+    // LC_LOAD_DYLIB: no particular version
     command(0xC, &|c| {
         c.u32s(&[24, 2, 1 << 16, 1 << 16]);
         c.0.extend(b"/usr/lib/libSystem.B.dylib\0");

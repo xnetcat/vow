@@ -111,8 +111,15 @@ fn scratch(ext: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("lower-{}-{n}.{ext}", std::process::id()))
 }
 
-const OPTS: Options =
-    Options { optimize: false, bounds_checks: true, vectors: Vectors::Auto, most_memory: None, deletes_itself: false, threads: false };
+const OPTS: Options = Options {
+    optimize: false,
+    bounds_checks: true,
+    vectors: Vectors::Auto,
+    most_memory: None,
+    deletes_itself: false,
+    threads: false,
+    nested: Vec::new(),
+};
 
 /// The target whose programs run here.
 pub fn host() -> Target {

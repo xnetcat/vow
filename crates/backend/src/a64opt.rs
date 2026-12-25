@@ -1252,13 +1252,7 @@ pub(crate) struct Way {
 }
 
 /// An executable that does what `program` does, optimised.
-pub(crate) fn emit(
-    program: &Program,
-    validated: &Validated,
-    options: &Options,
-    way: Way,
-    nested: &Nested,
-) -> Result<Native, BackendError> {
+pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, way: Way, nested: &Nested) -> Result<Native, BackendError> {
     mopt::start_checks();
     // With bounds checks a loop has more than one exit in each turn, and stays as it is.
     let vectors = if options.bounds_checks { Vectors::Off } else { options.vectors };
@@ -1334,8 +1328,7 @@ fn executable(
         asm.bind(func_labels[i]);
         kernels.add(&f, &mut asm);
         let made = (&mut asks[..], &mut destroys[..], &mut frames);
-        function(&f, split, made, i, &func_labels, &labels, &kernels, &mut asm, checks, optimized)
-            .map_err(|e| in_func(program, i, e))?;
+        function(&f, split, made, i, &func_labels, &labels, &kernels, &mut asm, checks, optimized).map_err(|e| in_func(program, i, e))?;
         if asm.len() > limit {
             return Err(BackendError::limit("the program exceeds the code size limit"));
         }

@@ -15,6 +15,7 @@ pub mod remember;
 pub mod render;
 pub mod say;
 pub mod shrink;
+pub mod stack;
 pub mod web;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -627,8 +628,8 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
     if target == Target::Wasm {
         return build_wasm(checked, options);
     }
-    let program = vow_lower::lower_for(checked.checker.env(), target.backend())?;
-    emit(checked, &program, target, options)
+    let (program, nesting) = vow_lower::lower_counted(checked.checker.env(), target.backend())?;
+    emit_native(checked, &program, &nesting, target, options).map(|(bytes, _)| bytes)
 }
 
 /// [`build`] for [`Target::Wasm`], which uses nothing of the other targets.
@@ -638,7 +639,7 @@ pub fn build_wasm(checked: &Checked, options: &vow_backend::Options) -> Result<V
     }
     let env = checked.checker.env();
     let program = vow_lower::lower_wasm(env, options.threads)?;
-    let mut bytes = emit(checked, &program, Target::Wasm, options)?;
+    let mut bytes = emit(checked, options, |options| vow_backend::emit_wasm(&program, options))?;
     web::describe_exports(&mut bytes, &vow_lower::interface(env));
     Ok(bytes)
 }
@@ -656,21 +657,34 @@ pub fn build_test(
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let program = vow_lower::lower_test(checked.checker.env(), name, i64::from(pass), i64::from(fail))?;
-    emit(checked, &program, target, options)
+    let (program, nesting) = vow_lower::lower_test_counted(checked.checker.env(), name, i64::from(pass), i64::from(fail))?;
+    emit_native(checked, &program, &nesting, target, options).map(|(bytes, _)| bytes)
 }
 
-/// Emits the lowered program of a checked one.
-fn emit(checked: &Checked, program: &vow_ir::Program, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
-    if let (Some(import), true) = (program.imports.first(), target != Target::Wasm) {
+/// Emits the lowered program of a checked one for `target`, a native one, and says how much stack it needs. Its calls go as deep as
+/// `nesting` says.
+fn emit_native(
+    checked: &Checked,
+    program: &vow_ir::Program,
+    nesting: &vow_lower::Nesting,
+    target: Target,
+    options: &vow_backend::Options,
+) -> Result<(Vec<u8>, vow_backend::StackUse), Vec<Diag>> {
+    if let Some(import) = program.imports.first() {
         return Err(vec![extern_without_host(checked, target, &import.module, &import.name)]);
     }
+    let options = vow_backend::Options { nested: nesting.nested.clone(), ..options.clone() };
+    emit(checked, &options, |options| vow_backend::emit_native_and_stack(program, options, target.backend()))
+}
+
+/// What `with` emits for a checked program.
+fn emit<T>(
+    checked: &Checked,
+    options: &vow_backend::Options,
+    with: impl FnOnce(&vow_backend::Options) -> Result<T, vow_backend::BackendError>,
+) -> Result<T, Vec<Diag>> {
     let options = vow_backend::Options { bounds_checks: options.bounds_checks || checked.declares_axioms(), ..options.clone() };
-    let bytes = match target {
-        Target::Wasm => vow_backend::emit_wasm(program, &options),
-        native => vow_backend::emit_native(program, &options, native.backend()),
-    };
-    bytes.map_err(|e| {
+    with(&options).map_err(|e| {
         vec![match e.kind {
             vow_backend::ErrorKind::Unsupported => {
                 Diag::new(codes::E_UNSUPPORTED_ON_TARGET, Span::NONE, format!("not supported on this target: {}", e.message))

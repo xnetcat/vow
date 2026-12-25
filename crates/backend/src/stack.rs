@@ -165,6 +165,12 @@ pub fn calls(e: &Expr, me: FuncId, found: &mut dyn FnMut(Called)) {
     walk(e, true, me, found);
 }
 
+/// The functions that call each other, by `succ`, which has for each the ones it calls: groups with callees first. One that is
+/// in no circle is a group of its own.
+pub fn circles(succ: &[Vec<u32>]) -> Vec<Vec<usize>> {
+    opt::sccs(succ)
+}
+
 /// What one function of the finished program takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {

@@ -511,6 +511,14 @@ impl FnTable {
         })
     }
 
+    /// The functions of the allocator that call each other, with how often each is active at once at most: [`FnTable::more`]
+    /// tries again after it has given back what kept it from raising the heap top, for each such thing once. In a program
+    /// with threads that are two, and the lock is held meanwhile.
+    pub(crate) fn tries(&self) -> impl Iterator<Item = (FuncId, u64)> + '_ {
+        let most = if self.threaded { 3 } else { 2 };
+        ["rt.take", "rt.search", "rt.more"].into_iter().filter_map(|k| self.memo.get(k)).map(move |id| (*id, most))
+    }
+
     // ----- Allocator -----
 
     /// `rt.alloc(total: I64) -> I64`: the address of the contents (unspecified) of a new

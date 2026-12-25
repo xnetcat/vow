@@ -166,9 +166,8 @@ fn frames_of_all_sizes_fit() {
             if_(eq(a[0].clone(), int(0)), int(1), body, Ty::I64)
         });
         let depth = 2_000_000 / (words + 8);
-        let main = b.func("main", &[], Ty::I64, |fb, _| {
-            fb.let_(Ty::I64, call(wide, vec![int(depth), int(0)]), |fb, x| fb.seq(print(x), int(0)))
-        });
+        let main =
+            b.func("main", &[], Ty::I64, |fb, _| fb.let_(Ty::I64, call(wide, vec![int(depth), int(0)]), |fb, x| fb.seq(print(x), int(0))));
         let p = b.finish(main);
         for optimize in [false, true] {
             let (bytes, need) = emit(&p, nested(&p, wide, depth + 1), optimize, host());
