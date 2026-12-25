@@ -312,10 +312,13 @@ pub fn emit_native(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Resu
     vow_backend::emit_native(p, &options, host())
 }
 
-/// On ARM64: the same with the long form of almost every branch and address.
+/// The same for ARM64 with the long form of almost every branch and address, if this machine can run it. On another one
+/// the program is made too, since `vow-validate` checks it then.
 fn emit_with_long_branches(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Option<Vec<u8>> {
     let options = Options { optimize, bounds_checks, most_memory: MOST_MEMORY, ..Options::default() };
-    host().arm64().then(|| vow_backend::emit_arm64_with_long_branches(p, &options, host()).expect("emit"))
+    let target = if host().arm64() { host() } else { Target::Arm64Linux };
+    let code = vow_backend::emit_arm64_with_long_branches(p, &options, target).expect("emit");
+    host().arm64().then_some(code)
 }
 
 /// SplitMix64: small, deterministic, good enough for test generation.

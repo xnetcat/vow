@@ -83,7 +83,7 @@ pub struct Inst {
     /// that was there before.
     pub compares: bool,
     /// What it asks of them, between integers. With two operands the result is 1 if it holds, else 0. With four it is the
-    /// third one if it holds, else the fourth one, or something made of them.
+    /// third one if it holds, else the fourth one.
     pub test: Option<Test>,
     pub memory: Memory,
 }
@@ -93,6 +93,8 @@ pub struct Inst {
 pub struct Test {
     pub and: bool,
     pub is: Is,
+    /// The result is not the last operand if it does not hold, but something made of it.
+    pub made: bool,
 }
 
 /// How two integers compare. The last four take them as numbers without a sign.
@@ -290,10 +292,8 @@ pub struct Report {
     pub instructions: usize,
     /// Of the machine.
     pub steps: usize,
-    /// The conditions between integers in the code that were compared with the graph, and those that were not, because
-    /// nobody knows what the flags are about there.
+    /// The conditions between integers that were compared with the graph.
     pub conditions: usize,
-    pub open: usize,
 }
 
 /// Why the code is not that of the graph.

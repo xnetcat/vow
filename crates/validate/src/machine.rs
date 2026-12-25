@@ -131,7 +131,9 @@ pub(crate) struct Step {
     /// The two words that it compares, or with `true` the bits that both have with 0. The flags are about that
     /// afterwards. If it keeps them, it goes by the comparison itself.
     pub(crate) compared: Option<(bool, Item, Item)>,
-    /// The outcome of a comparison that makes it jump, take the first one of `picks`, or write 1 and not 0.
+    /// The flags say afterwards how the first word that it writes compares with 0.
+    pub(crate) against_zero: bool,
+    /// The outcome of a comparison that makes it jump, or take the first one of `picks` and not the second one.
     pub(crate) when: Option<Is>,
     pub(crate) picks: Option<(Item, Item)>,
 }
@@ -150,6 +152,7 @@ impl Default for Step {
             flags: Flags::Keep,
             tests: false,
             compared: None,
+            against_zero: false,
             when: None,
             picks: None,
         }
@@ -161,6 +164,17 @@ impl Step {
         self.writes.clear();
         let writes = std::mem::take(&mut self.writes);
         *self = Step { writes, ..Step::default() };
+    }
+
+    /// The register that has a constant now if this makes one, alone or by adding to `last`, the one before. Jumps that go
+    /// far on ARM64 make their address so.
+    pub(crate) fn constant(&self, last: Option<(Reg, u64)>) -> Option<(Reg, u64)> {
+        let [Write { to: Slot::Reg(r, 0), from, .. }] = &self.writes[..] else { return None };
+        match (from, last) {
+            (Item::Const(k), _) => Some((*r, *k)),
+            (Item::Sum(x, more), Some((y, k))) if r == x && *x == y => Some((y, k.wrapping_add_signed(*more))),
+            _ => None,
+        }
     }
 
     /// The same if what is added to the address in memory is `k`.
@@ -342,7 +356,7 @@ impl Around<'_> {
 
 /// The words of the stack of which something is known, in the order of their addresses, which are relative to the
 /// stack pointer at the start of the function.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Stack(Vec<(i64, Token)>);
 
 impl Stack {
@@ -376,7 +390,7 @@ impl Stack {
 }
 
 /// What the registers and the stack hold.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct State {
     pub(crate) regs: Vec<Token>,
     pub(crate) stack: Stack,
@@ -403,6 +417,21 @@ pub(crate) enum Where {
 impl State {
     pub(crate) fn new() -> State {
         State { regs: vec![0; REGS * LANES], stack: Stack::default(), sp: 0, flags: Vec::new(), test: None }
+    }
+
+    /// Two ways meet here: only what both have is known. False if their stack pointers differ.
+    pub(crate) fn meet(&mut self, other: &State) -> bool {
+        for (a, b) in self.regs.iter_mut().zip(&other.regs) {
+            if a != b {
+                *a = 0;
+            }
+        }
+        self.stack.0.retain(|(at, t)| other.stack.get(*at) == Some(*t));
+        if self.flags != other.flags {
+            self.flags.clear();
+        }
+        self.test = self.test.filter(|t| other.test == Some(*t));
+        self.sp == other.sp
     }
 
     pub(crate) fn reg(&self, r: Reg, lane: u8) -> Token {
@@ -557,7 +586,10 @@ impl State {
             *t = self.item(w.from, tokens, around).unwrap_or_else(|| tokens.fresh());
         }
         if s.flags != Flags::Keep {
-            self.test = self.compares(s, tokens, around);
+            self.test = match s.against_zero {
+                true => Some((false, found[0], tokens.of(Kind::Const(0)))),
+                false => self.compares(s, tokens, around),
+            };
         }
         match s.flags {
             Flags::Keep => {}

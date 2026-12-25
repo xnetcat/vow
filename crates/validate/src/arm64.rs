@@ -1,8 +1,8 @@
 //! What an instruction of ARM64 does, from its word. As in `x86.rs`: moves exactly, of everything else what it reads
 //! and overwrites, and nothing that the compiler never makes.
 
-use crate::Is;
 use crate::machine::{Address, Flags, Flow, Item, Reg, Slot, SpChange, Step, Write, SP};
+use crate::Is;
 
 /// The first register for floats.
 pub(crate) const V: Reg = 32;
@@ -371,7 +371,7 @@ impl Decoder<'_> {
                 self.read(index);
                 // All 64 bits of it, shifted by the size or not at all.
                 let shift = if bits(w, 12, 1) == 1 { scale as u8 } else { 0 };
-                self.s.scaled = Some((index as Reg, shift)).filter(|_| bits(w, 13, 3) == 0b011 && index != 31);
+                self.s.scaled = (bits(w, 13, 3) == 0b011 && index != 31).then_some((index as Reg, shift));
                 Address { base: Some(base), index: true, disp: 0 }
             } else {
                 let k = signed(w, 12, 9);
@@ -469,14 +469,20 @@ impl Decoder<'_> {
             _ if w & 0x1F00_0000 == 0x0B00_0000 => self.read(m),
             // With carry, products and quotients.
             0xD0 => self.read(m),
-            // Choices. `cset` is one between 0 and 0 + 1, so it is 1 if the condition does not hold.
+            // Choices.
             0xD4 => {
                 self.read(m);
                 let when = outcome(bits(w, 12, 4));
-                match (bits(w, 30, 1), bits(w, 10, 2)) {
-                    (0, 0) if whole => (self.s.when, self.s.picks) = (when, Some((general(n), general(m)))),
-                    (0, 1) if n == 31 && m == 31 => self.s.when = when.map(Is::not),
-                    _ => {}
+                if whole {
+                    // The other one as it is, with 1 more, with all bits inverted, or both.
+                    let other = match (bits(w, 30, 1), bits(w, 10, 2)) {
+                        (0, 0) => general(m),
+                        (0, 1) if m == 31 => Item::Const(1),
+                        (1, 0) if m == 31 => Item::Const(!0),
+                        (1, 1) if m == 31 => Item::Const(0),
+                        _ => Item::Unknown,
+                    };
+                    (self.s.when, self.s.picks) = (when, Some((general(n), other)));
                 }
             }
             // `ccmp`: no result.

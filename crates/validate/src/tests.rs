@@ -18,7 +18,14 @@ fn block(insts: Vec<Inst>, end: End) -> Block {
 }
 
 fn inst(does: Does, args: &[Value], results: &[Value]) -> Inst {
-    Inst { does, args: args.iter().map(|v| Arg::Value(*v)).collect(), results: results.to_vec(), compares: false, test: None, memory: Memory::Nothing }
+    Inst {
+        does,
+        args: args.iter().map(|v| Arg::Value(*v)).collect(),
+        results: results.to_vec(),
+        compares: false,
+        test: None,
+        memory: Memory::Nothing,
+    }
 }
 
 fn reg(rs: &[u8]) -> Vec<Place> {
@@ -313,10 +320,10 @@ fn access(text: &str, bytes: u16, load: bool) -> Result<Report, Fault> {
     let c = code(ORIGIN, &[(text, true), ("c3", true)]);
     let (does, results, places) = if load { (Does::Compute, vec![3], reg(&[RAX])) } else { (Does::Effect, vec![], vec![]) };
     let v = Arg::Value;
-    let value = Some(v(2)).filter(|_| !load && bytes == 8);
+    let value = (!load && bytes == 8).then_some(v(2));
     let at = Access { base: v(0), index: v(1), shift: 3, disp: 16, bytes, load, store: !load, value };
     let mut args = vec![v(0), v(1)];
-    args.extend(Some(v(2)).filter(|_| !load));
+    args.extend((!load).then_some(v(2)));
     let one = Inst { does, args, results: results.clone(), compares: false, test: None, memory: Memory::Access(Box::new(at)) };
     let end = End::Ret(results.iter().map(|r| v(*r)).collect());
     let source = Function { name: "access".into(), words: vec![1; 4], params: vec![0, 1, 2], blocks: vec![block(vec![one], end)] };
@@ -361,7 +368,8 @@ fn what_nobody_knows_is_an_error() {
 /// of the two numbers, in rcx.
 fn twice(set: &str, choice: &str) -> Result<Report, Fault> {
     let c = code(ORIGIN, &[(set, true), (choice, true), ("c3", true)]);
-    let one = |args: &[Value], result| Inst { compares: true, ..inst(Does::Compute, args, &[result]) };
+    let test = Some(Test { and: false, is: Is::Less, made: false });
+    let one = |args: &[Value], result| Inst { compares: true, test, ..inst(Does::Compute, args, &[result]) };
     let insts = vec![one(&[0, 1], 3), one(&[0, 1, 2, 0], 4)];
     let end = End::Ret(vec![Arg::Value(3), Arg::Value(4)]);
     let source = Function { name: "twice".into(), words: vec![1; 5], params: vec![0, 1, 2], blocks: vec![block(insts, end)] };
@@ -384,6 +392,105 @@ fn a_comparison_is_used_again_only_while_the_flags_are_there() {
 }
 
 #[test]
+fn a_condition_is_that_of_the_graph() {
+    let (set, choice) = ("48 39 f7 0f 9c c1 0f b6 c9", "48 89 f8 48 0f 4c c2");
+    // The same with the operands exchanged: cmp rsi, rdi; setg cl, and cmovg. And with the opposite: mov rax, rdx;
+    // cmovge rax, rdi.
+    twice("48 39 fe 0f 9f c1 0f b6 c9", "48 89 f8 48 0f 4f c2").unwrap();
+    twice(set, "48 89 d0 48 0f 4d c7").unwrap();
+    // setge, setb, and setl with the operands exchanged.
+    fails(twice("48 39 f7 0f 9d c1 0f b6 c9", choice), "the wrong one of two values");
+    fails(twice("48 39 f7 0f 92 c1 0f b6 c9", choice), "not the condition of the graph");
+    fails(twice("48 39 fe 0f 9c c1 0f b6 c9", choice), "not the condition of the graph");
+    // cmovge, cmovle, and cmovl with the values exchanged.
+    fails(twice(set, "48 89 f8 48 0f 4d c2"), "the wrong one of two values");
+    fails(twice(set, "48 89 f8 48 0f 4e c2"), "not the condition of the graph");
+    fails(twice(set, "48 89 d0 48 0f 4c c7"), "the wrong one of two values");
+    // The sign alone: sets, cmovs.
+    fails(twice("48 39 f7 0f 98 c1 0f b6 c9", choice), "a condition that nobody knows");
+    fails(twice(set, "48 89 f8 48 0f 48 c2"), "a condition that nobody knows");
+    // Half of the bits: cmp edi, esi.
+    fails(twice("39 f7 0f 9c c1 0f b6 c9", choice), "nobody knows");
+}
+
+/// The answer to `a is b`, or with `and` to `(a & b) is 0`.
+fn answer((and, a, b, is): (bool, u64, u64, Is)) -> bool {
+    let (a, b) = if and { (a & b, 0) } else { (a, b) };
+    let (x, y) = (a as i64, b as i64);
+    match is {
+        Is::Same => a == b,
+        Is::Different => a != b,
+        Is::Less => x < y,
+        Is::LessOrSame => x <= y,
+        Is::More => x > y,
+        Is::MoreOrSame => x >= y,
+        Is::Below => a < b,
+        Is::BelowOrSame => a <= b,
+        Is::Above => a > b,
+        Is::AboveOrSame => a >= b,
+    }
+}
+
+#[test]
+fn a_question_in_its_plain_form_has_the_same_answer() {
+    use crate::machine::{Kind, Tokens};
+    const ALL: [Is; 10] = [
+        Is::Same,
+        Is::Different,
+        Is::Less,
+        Is::LessOrSame,
+        Is::More,
+        Is::MoreOrSame,
+        Is::Below,
+        Is::BelowOrSame,
+        Is::Above,
+        Is::AboveOrSame,
+    ];
+    let top = 1 << 63;
+    let numbers = [0, 1, 2, 5, top - 1, top, top + 1, u64::MAX - 1, u64::MAX];
+    let mut asked = 0;
+    for (x, y) in numbers.iter().flat_map(|x| numbers.iter().map(move |y| (*x, *y))) {
+        // Which of the two are constants for the validator.
+        for known in 0..4 {
+            let mut tokens = Tokens::new();
+            let mut token = |k, constant: bool| if constant { tokens.of(Kind::Const(k)) } else { tokens.fresh() };
+            let (a, b) = (token(x, known & 1 == 1), token(y, known & 2 == 2));
+            for (is, and) in ALL.into_iter().flat_map(|is| [(is, false), (is, true)]) {
+                for (t, u, k, l) in [(a, b, x, y), (b, a, y, x), (a, a, x, x)] {
+                    let (now, c, d, plain) = crate::follow::plain(&mut tokens, (and, t, u), is);
+                    let value = |t| match tokens.kind(t) {
+                        Kind::Const(k) => k,
+                        _ if t == a => x,
+                        _ => y,
+                    };
+                    assert_eq!(answer((and, k, l, is)), answer((now, value(c), value(d), plain)), "{is:?} {and} {k:#x} {l:#x}");
+                    asked += 1;
+                }
+                assert_ne!(answer((and, x, y, is)), answer((and, x, y, is.not())));
+            }
+        }
+    }
+    assert_eq!(asked, 81 * 4 * 20 * 3);
+    // Asked of a constant, too, `test x, x` is `x == 0`.
+    let mut tokens = Tokens::new();
+    let [x, zero] = [7, 0].map(|k| tokens.of(Kind::Const(k)));
+    let forms = [(true, x, x), (false, x, zero)].map(|q| crate::follow::plain(&mut tokens, q, Is::Same));
+    assert_eq!(forms[0], forms[1]);
+}
+
+#[test]
+fn what_flags_say_is_lost_where_ways_meet() {
+    let mut a = crate::machine::State::new();
+    let mut b = a.clone();
+    (a.test, b.test) = (Some((false, 1, 2)), Some((false, 2, 1)));
+    let same = a.clone();
+    a.meet(&same);
+    assert!(a.test.is_some());
+    a.meet(&b);
+    assert!(a.test.is_none());
+}
+
+#[test]
 fn an_operand_is_not_read_after_something_else_is_there() {
     // The sum of rax, which is what `g` returns, and rsi. The code needs rcx for itself: mov rcx, rax; add rcx, rsi;
     // mov rax, rcx.
@@ -397,4 +504,60 @@ fn an_operand_is_not_read_after_something_else_is_there() {
     // xor edi, edi; mov r8, rdi.
     alone("48 ff c7 49 89 f8", RDI, 8).unwrap();
     fails(alone("31 ff 49 89 f8", RDI, 8), "it reads rdi as an operand");
+}
+
+/// `f(x) = if x == 0 { x } else { x }` on ARM64, with the branch that reaches far: `cbnz` over a jump by x16 to the
+/// second block, `more` in between, and then what fills the room in front of the first block.
+fn far(is: Option<Is>, more: &str, target: u8, fill: &str) -> Result<Report, Fault> {
+    // cbnz x0, .+20; <more>; adrp x16, .; add x16, x16, #target; br x16; <fill>; first: ret; second: ret
+    let bytes = hex(&format!("a0 00 00 b5 {more} 10 00 00 90 10 {:02x} 00 91 00 02 1f d6 {fill} c0 03 5f d6 c0 03 5f d6", 2 | target << 2));
+    let [first, second] = [24, 28].map(|k| ORIGIN + k);
+    let edge = |to| Edge { to, args: vec![] };
+    let end = End::Branch {
+        args: vec![Arg::Value(0), Arg::Const(0)],
+        edges: [edge(2), edge(1)],
+        known: false,
+        test: is.map(|is| Test { and: false, is, made: false }),
+    };
+    let back = || block(vec![], End::Ret(vec![Arg::Value(0)]));
+    let source = Function { name: "far".into(), words: vec![1], params: vec![0], blocks: vec![block(vec![], end), back(), back()] };
+    let point = |block, from, to, args| Point { block, first: 0, count: 1, from, to, args, results: vec![] };
+    let points = vec![
+        point(0, ORIGIN, ORIGIN + 20, vec![Place::Reg(0), Place::Const([0, 0])]),
+        point(1, first, first + 4, vec![]),
+        point(2, second, second + 4, vec![]),
+    ];
+    let blocks = vec![Some(ORIGIN), Some(first), Some(second)];
+    let f = Compiled { number: 0, start: ORIGIN, params: reg(&[0]), results: Some(reg(&[0])), blocks, points, source };
+    check(&image(Arch::Arm64, &bytes, vec![f]))
+}
+
+#[test]
+fn a_branch_over_a_far_jump_ends_in_front_of_what_fills_the_room() {
+    const NOP: &str = "1f 20 03 d5";
+    far(None, NOP, 28, NOP).unwrap();
+    // The far jump goes to the first block too.
+    fails(far(None, NOP, 24, NOP), "does not go to every block");
+    // mov x0, xzr on the way of the jump, and in front of the first block.
+    fails(far(None, "e0 03 1f aa", 28, NOP), "x0");
+    fails(far(None, NOP, 28, "e0 03 1f aa"), "goes on behind the end");
+    // It is `x == 0` that goes far.
+    far(Some(Is::Same), NOP, 28, NOP).unwrap();
+    fails(far(Some(Is::Different), NOP, 28, NOP), "where no block begins");
+    fails(far(Some(Is::Less), NOP, 28, NOP), "not the condition of the graph");
+    // The far jump goes behind both.
+    fails(far(None, NOP, 32, NOP), "where no block begins");
+}
+
+#[test]
+fn a_routine_may_jump_far_to_an_address_that_it_makes() {
+    // adrp x16, .; <add>; br x16; mov x9, x1; ret
+    let keeps_x9 = |add: &str| {
+        let bytes = hex(&format!("10 00 00 90 {add} 00 02 1f d6 e9 03 01 aa c0 03 5f d6"));
+        crate::routine::follow(&image(Arch::Arm64, &bytes, vec![]), ORIGIN).map(|kept| kept.has(9 * crate::machine::LANES))
+    };
+    // add x16, x16, #12, and #16, which is behind the `mov`; and mov x16, x1.
+    assert_eq!(keeps_x9("10 32 00 91"), Ok(false));
+    assert_eq!(keeps_x9("10 42 00 91"), Ok(true));
+    assert!(keeps_x9("f0 03 01 aa").is_err_and(|(at, why)| at == ORIGIN + 8 && why.contains("should call nothing")));
 }

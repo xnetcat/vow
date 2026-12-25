@@ -2,7 +2,8 @@
 //! `tests/validate.rs` of the `vow` command. The allocator or an emitter does one thing wrong, at one place of a program.
 //! They are in builds with debug assertions only, and there only when a test asks for one.
 
-use crate::mir::{Class, Fun, Inst, Op, V};
+use crate::a64low::ArmOp;
+use crate::mir::{Cc, Class, Fun, Inst, Op, Term, V};
 use crate::ra::{Alloc, Loc, Machine, Set};
 use crate::{ErrorKind, Options, Target};
 use std::cell::Cell;
@@ -40,10 +41,16 @@ pub enum Fault {
     Split,
     /// A word is read from the place next to it on the stack.
     Load,
+    /// A load or store in the memory of the program is 8 bytes further.
+    Address,
+    /// Its index is scaled in another way.
+    Scale,
+    /// A condition between integers is another one: `<=` for `<`, `!=` for `==`.
+    Condition,
 }
 
 /// Those that are made in programs.
-pub const ALL: [Fault; 13] = [
+pub const ALL: [Fault; 16] = [
     Fault::Register,
     Fault::Slot,
     Fault::Constant,
@@ -57,6 +64,9 @@ pub const ALL: [Fault; 13] = [
     Fault::Edge,
     Fault::Split,
     Fault::Load,
+    Fault::Address,
+    Fault::Scale,
+    Fault::Condition,
 ];
 
 thread_local! {
@@ -129,6 +139,58 @@ pub(crate) fn allocation(a: &mut Alloc, named: Option<&mut Fun>, names: V, m: &M
             b.reg = other(m, b.reg);
             a.used |= 1 << b.reg;
         }
+    }
+}
+
+/// The faults of the code of single instructions. `f` is the function without other names, if there are none.
+pub(crate) fn code(named: &mut Option<Fun>, f: &Fun) {
+    if !matches!(PLAN.get().0, Some(Fault::Address | Fault::Scale | Fault::Condition)) {
+        return;
+    }
+    for b in &mut named.get_or_insert_with(|| f.clone()).blocks {
+        for i in &mut b.insts {
+            match i {
+                Inst::Load { addr, .. }
+                | Inst::Store { addr, .. }
+                | Inst::LoadAs { addr, .. }
+                | Inst::StoreAs { addr, .. }
+                | Inst::BinMem { addr, .. }
+                | Inst::FBinMem { addr, .. }
+                | Inst::Update { addr, .. } => {
+                    if here(Fault::Address) {
+                        addr.disp += 8;
+                    }
+                    if matches!(addr.index, Op::V(_)) && here(Fault::Scale) {
+                        addr.shift ^= 3;
+                    }
+                }
+                Inst::Set { cond, .. } | Inst::Select { cond, .. } => condition(&mut cond.cc),
+                Inst::Arm { op: ArmOp::Choose { cc, .. }, .. } => condition(cc),
+                _ => {}
+            }
+        }
+        if let Term::Br { cond, .. } = &mut b.term {
+            condition(&mut cond.cc);
+        }
+    }
+}
+
+fn condition(cc: &mut Cc) {
+    let other = match *cc {
+        Cc::E => Cc::Ne,
+        Cc::Ne => Cc::E,
+        Cc::L => Cc::Le,
+        Cc::Le => Cc::L,
+        Cc::G => Cc::Ge,
+        Cc::Ge => Cc::G,
+        Cc::UL => Cc::ULe,
+        Cc::ULe => Cc::UL,
+        Cc::UG => Cc::UGe,
+        Cc::UGe => Cc::UG,
+        Cc::FEq | Cc::FNe | Cc::FLt | Cc::FNlt | Cc::FLe | Cc::FNle => return,
+    };
+    if here(Fault::Condition) {
+        *cc = other;
     }
 }
 

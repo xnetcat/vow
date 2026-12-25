@@ -2473,6 +2473,8 @@ fn function(
     let (mut named, mut alloc) = split::allocate(f, &cfg, &order, &freq, frame, &X86, &destroyed);
     #[cfg(debug_assertions)]
     crate::faults::allocation(&mut alloc, named.as_mut(), f.nv, &X86);
+    #[cfg(debug_assertions)]
+    crate::faults::code(&mut named, f);
     let f = named.as_ref().unwrap_or(f);
 
     let mut out = 0usize;

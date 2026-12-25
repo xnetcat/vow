@@ -22,6 +22,8 @@ struct Here {
     kept: Kept,
     /// Where such words are on the stack.
     stored: BTreeMap<i64, usize>,
+    /// The register that the last instruction gave a constant, for jumps that go far on ARM64.
+    constant: Option<(Reg, u64)>,
 }
 
 const NOT_FOLLOWED: &str = "it moves the stack pointer in a way that nobody follows";
@@ -39,6 +41,7 @@ impl Here {
             pointer: self.pointer.filter(|_| self.pointer == other.pointer),
             kept: self.kept.and(other.kept),
             stored: self.stored.iter().filter(|(at, c)| other.stored.get(at) == Some(c)).map(|(at, c)| (*at, *c)).collect(),
+            constant: self.constant.filter(|_| self.constant == other.constant),
         })
     }
 
@@ -134,7 +137,8 @@ impl Here {
 pub(crate) fn follow(image: &Image, start: u64) -> Result<Kept, (u64, String)> {
     let mut kept = Kept::ALL;
     let mut seen: HashMap<u64, Here> = HashMap::new();
-    let first = Here { room: 0, aligned: false, copy: None, pointer: None, kept: Kept::ALL, stored: BTreeMap::new() };
+    let (room, stored) = (0, BTreeMap::new());
+    let first = Here { room, aligned: false, copy: None, pointer: None, kept: Kept::ALL, stored, constant: None };
     let mut work = vec![(start, first)];
     let mut step = Step::default();
     while let Some((at, mut here)) = work.pop() {
@@ -164,8 +168,11 @@ pub(crate) fn follow(image: &Image, start: u64) -> Result<Kept, (u64, String)> {
         if image.arch == Arch::X86_64 && x86::clears_upper(bytes) {
             (16..REGS).for_each(|r| (2..LANES).for_each(|lane| here.kept.remove(r * LANES + lane)));
         }
+        let before = here.constant;
+        here.constant = step.constant(before);
         let next = at + step.len;
         match step.flow {
+            Flow::JumpTo(r) if before.is_some_and(|(x, _)| x == r) => work.extend(before.map(|(_, to)| (to, here))),
             Flow::Next => work.push((next, here)),
             Flow::Jump(to) => work.push((to, here)),
             Flow::Branch(to) => work.extend([(to, here.clone()), (next, here)]),

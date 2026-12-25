@@ -71,13 +71,15 @@ fn test(and: bool, cc: Cc) -> Option<Test> {
         Cc::UGe => Is::AboveOrSame,
         Cc::FEq | Cc::FNe | Cc::FLt | Cc::FNlt | Cc::FLe | Cc::FNle => return None,
     };
-    Some(Test { and, is })
+    Some(Test { and, is, made: false })
 }
 
 fn condition(i: &Inst) -> Option<Test> {
     match i {
         Inst::Set { cond, .. } | Inst::Select { cond, .. } => test(cond.test, cond.cc),
-        Inst::Arm { op: ArmOp::Choose { test: and, cc, other: Else::Same }, .. } => test(*and, *cc),
+        Inst::Arm { op: ArmOp::Choose { test: and, cc, other }, .. } => {
+            test(*and, *cc).map(|t| Test { made: !matches!(other, Else::Same), ..t })
+        }
         _ => None,
     }
 }
@@ -91,7 +93,9 @@ fn memory(i: &Inst) -> Memory {
     };
     match i {
         Inst::Load { .. } | Inst::LoadAs { .. } => i.access().map_or(Memory::Nothing, |(a, elem)| at(a, elem, true, None)),
-        Inst::Store { val, .. } | Inst::StoreAs { val, .. } => i.access().map_or(Memory::Nothing, |(a, elem)| at(a, elem, false, Some(*val))),
+        Inst::Store { val, .. } | Inst::StoreAs { val, .. } => {
+            i.access().map_or(Memory::Nothing, |(a, elem)| at(a, elem, false, Some(*val)))
+        }
         Inst::BinMem { addr, .. } | Inst::FBinMem { addr, .. } => at(addr, Elem::Word, true, None),
         Inst::Update { addr, .. } => match at(addr, Elem::Word, true, None) {
             Memory::Access(a) => Memory::Access(Box::new(Access { store: true, ..*a })),
@@ -109,7 +113,9 @@ fn edge(e: &crate::mir::Edge) -> Edge {
 fn end(t: &Term, known: impl Fn(crate::mir::Cond) -> bool) -> End {
     match t {
         Term::Jmp(e) => End::Jump(edge(e)),
-        Term::Br { cond, t, f } => End::Branch { args: args([&cond.a, &cond.b]), edges: [edge(t), edge(f)], known: known(*cond), test: test(cond.test, cond.cc) },
+        Term::Br { cond, t, f } => {
+            End::Branch { args: args([&cond.a, &cond.b]), edges: [edge(t), edge(f)], known: known(*cond), test: test(cond.test, cond.cc) }
+        }
         Term::Switch { v, edges, .. } => End::Switch { arg: arg(*v), edges: edges.iter().map(edge).collect() },
         Term::Ret(vals) => End::Ret(args(vals)),
         Term::Tail { func, args: a } => End::Tail(*func, args(a)),

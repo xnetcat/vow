@@ -2,8 +2,8 @@
 //! gets to know what it reads and what it overwrites. Instructions that the compiler never makes are refused, so that
 //! an error in this table shows.
 
-use crate::Is;
 use crate::machine::{Address, Flags, Flow, Item, Reg, Slot, SpChange, Step, SP};
+use crate::Is;
 
 /// The first register for floats.
 pub(crate) const XMM: Reg = 16;
@@ -205,6 +205,7 @@ impl Decoder<'_, '_> {
                 if form >= 4 {
                     let k = self.c.imm(if form == 4 { 1 } else { self.size().min(4) as usize })?;
                     self.s.read(RAX);
+                    self.s.against_zero = matches!(group, 1 | 4 | 6) && bytes == 8;
                     if group != 7 {
                         self.s.reg(RAX, Item::Unknown);
                     } else if bytes == 8 {
@@ -221,6 +222,7 @@ impl Decoder<'_, '_> {
                 }
                 self.read(from, bytes);
                 self.read(to, bytes);
+                self.s.against_zero = matches!(group, 1 | 4 | 6) && bytes == 8;
                 if group != 7 {
                     self.write(to, bytes, Item::Unknown)?;
                 } else if bytes == 8 {
@@ -263,6 +265,7 @@ impl Decoder<'_, '_> {
                 let (group, rm) = self.modrm(after)?;
                 let k = self.c.imm(after)?;
                 self.read(rm, bytes);
+                self.s.against_zero = matches!(group & 7, 1 | 4 | 6) && bytes == 8;
                 let from = match (group & 7, rm) {
                     (7, _) => {
                         self.s.compared = (bytes == 8).then(|| (false, Self::slot(rm), Item::Const(k as u64)));
@@ -888,6 +891,10 @@ pub(crate) fn decode(bytes: &[u8], here: u64, s: &mut Step) -> Result<(), String
         _ => None,
     };
     d.s.when = code.and_then(outcome);
+    // `setcc`
+    if op == 0x0F && matches!(behind(0), 0x90..=0x9F) {
+        d.s.picks = Some((Item::Const(1), Item::Const(0)));
+    }
     let len = d.c.at as u64;
     s.len = len;
     Ok(())
