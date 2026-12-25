@@ -539,6 +539,8 @@ fn programs_without_memory_pay_nothing_for_it() {
         // differential test), and no mmap in the native start-up code.
         let mmap: &[u8] = match host() {
             Target::Arm64Macos => b"_mmap\0",
+            // The memory is a part of the file, and this makes it usable.
+            Target::X86_64Macos => b"_mprotect\0",
             Target::Arm64Linux => &[0xC8, 0x1B, 0x80, 0xD2], // mov x8, #222
             _ => &[0xB8, 0x09, 0x00, 0x00, 0x00, 0x0F, 0x05],
         };

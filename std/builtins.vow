@@ -309,10 +309,11 @@ fn std.mem.store(k: std.mem.Kind, n: i64, i: i64, ghost lo: 0 <= i, ghost hi: i 
 }
 
 // Every array has a length of at least 0. The only ways to make one are its `new`, which demands a proof of `0 <= n`,
-// and `Str.to_bytes`, where `n` is the length of a string; its `set` keeps the length. An `extern proc` that returns one is
-// not compiled (E3014). An `export` may take one, also a `Bytes(-1)` (LANGUAGE.md 9.4), but the host gives no length with it:
-// it passes on a handle that another export returned, so no host has one for `Bytes(-1)` unless it makes up an address, and
-// then nothing about the memory holds. So `Array(T, n)` is empty when `n < 0`.
+// and `Str.to_bytes`, where `n` is the length of a string; its `set` keeps the length. An `extern proc` that returns
+// one is not compiled (E3014), and an `extern "C" proc` gives back only an array that the same call was given
+// (E4042). An `export` may take one, also a `Bytes(-1)` (LANGUAGE.md 9.4), but the host gives no length with it: it
+// passes on a handle that another export returned, so no host has one for `Bytes(-1)` unless it makes up an address,
+// and then nothing about the memory holds. So `Array(T, n)` is empty when `n < 0`.
 axiom std.mem.nonneg: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost a: std.mem.Of(k, n))
   -> 0 <= n;
 

@@ -68,7 +68,11 @@ links. The order within a part is not a schedule.
 
 ## Targets
 
-- **No macOS on Intel, no Windows, no BSD.** They need WebAssembly and a host.
+- **No Windows, no BSD.** They need WebAssembly and a host. FreeBSD has its own numbers, structs and errors of system calls and no futex, so it needs a
+  translation as macOS has (`a64mac.rs`), and a machine for the tests: GitHub has none.
+- **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) have no threads, and there are none for Intel Macs.
+  An `export` has no structs, arrays or calls back. For more than one linear parameter there is no form either.
+- **32 GiB of memory at most on Intel Macs** ([`internals/macos-x86.md`](internals/macos-x86.md)).
 - **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without resumption, client certificates or
   Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
   of the processor.

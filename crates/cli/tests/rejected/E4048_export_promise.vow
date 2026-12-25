@@ -1,0 +1,6 @@
+// expect: E4048
+// The condition of `p` speaks of every `i`, so no code can test it when a host calls. The header of a C library
+// states it as a promise of the caller; an export of WebAssembly has no place to state it.
+export fn p(n: i64, ghost all: (i: i64) -> Eq(Bool, i64.lt(i * 0, n), true)) -> i64 { n }
+
+proc main() -> i64 { 0 }
