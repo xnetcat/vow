@@ -181,7 +181,10 @@ import "std/yaml.vow";
 
 type Server : Own { server(host: Str, port: i64, tags: vec.Vec(Str)) } derive (free, json)
 
+// prints: host: tea
+// prints: port: 80
 // prints: tags:
+// prints:   - new
 // prints:   - fast
 // prints: line 2, column 1: this name has a value already
 proc main() -> i64 {
@@ -191,10 +194,9 @@ proc main() -> i64 {
       1
     },
   };
-  let server(host, port, tags) = x;
+  std.print(yaml.write(x, Server.to_json));
+  Server.free(x);
   std.print_line(yaml.message("port: 1\nport: 2", yaml.Error.error(13, 8)));
-  Str.drop(host);
-  vec.free_all(tags, Str.drop);
   0
 }
 ```
@@ -281,6 +283,97 @@ proc main() -> i64 {
   };
   Str.drop(bytes);
   protobuf.free(p);
+  0
+}
+```
+
+### `std/xml.vow`
+
+XML 1.0. A document is a tree of `xml.Node`: `element(name, attributes, children)`, `text(s)`, `comment(s)` and `instruction(name, s)`.
+
+| Function | What it does |
+|---|---|
+| `xml.parse(s)`, `xml.message(s, e)` | `ok(root)`, or an error with its place, and that error in words. |
+| `xml.to_str(x)`, `xml.pretty(x)` | The text on one line, or a line for each element. |
+| `xml.first(x, path)`, `xml.str(x, path, other)` | The text of the first element that `book/title` leads to, or of an attribute, `book/@id`; if there is none, `none` or `other`. `*` is any name. |
+| `xml.each(x, path, run)` | Calls `run` with every such element. |
+| `xml.attribute(x, name)`, `xml.text_of(x)`, `xml.Node.free(x)` | One attribute; all text inside. |
+| `xml.with_namespaces(x)` | The same tree with names such as `{http://www.w3.org/2000/svg}path` in place of prefixes; `none` if a prefix is not declared. |
+
+What a DOCTYPE declares is read over, so nothing is fetched and no entity grows; an entity other than the five of XML and numbers is an error. So are another encoding than UTF-8 and more than
+256 levels. 7.5 MB are read in 0.13 s, and Python's expat, which is written in C, takes 0.2 s.
+
+```vow
+import "std/xml.vow";
+
+// prints: Tea for 3
+// prints: line 1, column 7: this closes an element that is not the last one opened
+proc main() -> i64 {
+  let ok(x) = xml.parse("<shop><item price=\"3\"><name>Tea</name></item></shop>") else { error(_) => 1 };
+  xml.each(x, "item", proc(ref item: xml.Node) => {
+    let name = xml.str(item, "name", "?");
+    let price = xml.str(item, "@price", "?");
+    std.print_line($"{name} for {price}");
+    Str.drop(name);
+    Str.drop(price)
+  });
+  xml.Node.free(x);
+  match xml.parse("<a><b></a>") {
+    ok(x) => xml.Node.free(x),
+    error(e) => std.print_line(xml.message("<a><b></a>", e)),
+  };
+  0
+}
+```
+
+### `std/jwt.vow`
+
+JSON Web Tokens: signing and checking them, with HS256 to HS512, RS256 to RS512, PS256 to PS512, ES256 and ES384. There is no encryption (JWE) and no EdDSA. The cryptography is that
+of [`TLS.md`](TLS.md), which nobody from outside has looked at.
+
+| Function | What it does |
+|---|---|
+| `jwt.secret(alg, s)`, `jwt.pem(alg, file)` | `ok(key)` or `error(why)`: a key from a secret, or from a file in PEM: a private key, a public one, or a certificate. |
+| `jwt.write(key, x, T.to_json)`, `jwt.sign(key, claims)` | `ok(token)` for a value of a type with `derive (json)`, or for a `json.Value`. |
+| `jwt.read(key, token, rules, T.from_json)`, `jwt.verify(key, token, rules)` | The claims, or why they are not to be believed. |
+| `jwt.now()`, `jwt.Rules.rules(now, leeway, issuer, audience)` | The rules for this moment; or a time in seconds, by how many seconds clocks may differ, and what `iss` and `aud` have to be. |
+| `jwt.keys(file)`, `jwt.verify_any(keys, token, rules)` | The keys in a JWK set, as a server that signs publishes it, and a check with the one that the token names. |
+| `jwt.header(token)`, `jwt.with_id(key, id)` | The header, which nobody has checked; the key with a `kid`. |
+
+A key is made for one algorithm. A token that names another one, or `none`, is refused, so a public key cannot be passed off as a secret. `exp`, `nbf` and `iat` are always looked at, and
+a token with an `aud` is refused if the rules do not say whom the program is. A secret shorter than the hash is refused.
+
+```vow
+import "std/jwt.vow";
+
+type Claims : Own { claims(sub: Str, exp: i64) } derive (free, json)
+
+// prints: ann
+// prints: the token has expired
+proc main() -> i64 {
+  let ok(key) = jwt.secret(jwt.Alg.hs256, "a secret of at least 32 bytes, as it must be") else {
+    error(why) => {
+      std.print_line(why);
+      1
+    },
+  };
+  let c = Claims.claims("ann", 1000);
+  let token = match jwt.write(key, c, Claims.to_json) { ok(s) => s, error(why) => why };
+  Claims.free(c);
+  loop (now: i64 = 999) -> Unit {
+    let rules = jwt.Rules.rules(now, 0, "", "");
+    match jwt.read(key, token, rules, Claims.from_json) {
+      ok(c) => {
+        print_line(c.sub);
+        Claims.free(c)
+      },
+      error(why) => std.print_line(why),
+    };
+    jwt.free_rules(rules);
+    if now < 1000 { continue(now + 1) } else { break(Unit.unit) }
+  };
+  Str.drop(token);
+  jwt.free(key);
   0
 }
 ```

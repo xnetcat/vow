@@ -7,3 +7,8 @@
 - `std/yaml.vow`: YAML 1.2 for reading and writing, with the place of each error. It reads all of the YAML test suite, and types with `derive (json)`.
 - `std/msgpack.vow`, `std/cbor.vow`: MessagePack and CBOR, for types with `derive (json)` and for data of any form.
 - `std/protobuf.vow`: Protocol Buffers by the text of a `.proto` file, without generated code; what it writes is byte for byte what `protoc` writes.
+- `std/xml.vow`: XML with places of errors, paths and namespaces; a DOCTYPE cannot fetch or grow anything.
+- `std/jwt.vow`: JSON Web Tokens with secrets, RSA and elliptic curves, and sets of keys. A key is good for one algorithm only.
+- `std/semver.vow` reads ranges, as npm (`^1.2 || >=3 <4`) and as Cargo has them.
+- `std/decimal.vow` reads and writes exponents: `1.25e-7`.
+- `std/bigint.vow` divides long numbers faster: one of two million digits by one of a million in 0.45 s, which took 2.7 s.

@@ -870,6 +870,289 @@ def protobuf(rnd):
         same("encode", "{}", "a.b.One\n" + file[:i] + rnd.choice(["", "{", "}", ";", '"', "message", "/*", "<", "1", "="]) + file[i + rnd.randrange(4):], lambda got: True)
 
 
+# ----- std/xml.vow -----
+
+def xml_read(data, full=False):
+    """What expat makes of a document, as crates/cli/tests/std/peer/xml.vow shows it, or None."""
+    from xml.parsers import expat
+    parser = expat.ParserCreate(namespace_separator="}" if full else None)
+    parser.buffer_text = True
+    stack = [[]]
+
+    def name(s):
+        s = "{" + s if full and "}" in s else s
+        return s.encode().hex()
+
+    def start(tag, attributes):
+        stack[-1].append("e" + name(tag) + "".join(f",{name(k)}={v.encode().hex()}" for k, v in zip(attributes[::2], attributes[1::2])) + "[")
+        stack.append([])
+
+    def end(_):
+        inner = "".join(stack.pop())
+        stack[-1][-1] += inner + "]"
+
+    def text(s):
+        if stack[-1] and stack[-1][-1][0] == "t":
+            stack[-1][-1] = stack[-1][-1][:-1] + s.encode().hex() + ";"
+        else:
+            stack[-1].append("t" + s.encode().hex() + ";")
+    parser.ordered_attributes = True
+    parser.StartElementHandler, parser.EndElementHandler, parser.CharacterDataHandler = start, end, text
+    parser.CommentHandler = lambda s: stack[-1].append("c" + s.encode().hex() + ";")
+    parser.ProcessingInstructionHandler = lambda t, s: stack[-1].append("i" + t.encode().hex() + "," + s.encode().hex() + ";")
+    try:
+        parser.Parse(data, True)
+    except (expat.ExpatError, LookupError):
+        return None
+    # Outside of the root there are only comments and instructions.
+    return "".join(x for x in stack[0] if x[0] == "e")
+
+
+def xml(rnd):
+    import xml.etree.ElementTree as tree
+    names = ["a", "b", "item", "x-1", "_y", "p:a", "q:b", "p:b", "é", "名", "a.b", "xml:a", "A"]
+    texts = ["", "x", " ", "\n", "\t", "\r\n", "\r", "tea & <milk>", "]]", "]", ">", "é", "😀", "\"", "'", "--", "a b  c", "\u0085", "\u2028"]
+
+    types = [x.encode() for x in ["<!DOCTYPE a>", '<!DOCTYPE a SYSTEM "a>b.dtd">', "<!DOCTYPE a [\n<!-- ]> ' -->\n<!ELEMENT a ANY>\n<?go ]>?>]>", '<!DOCTYPE a PUBLIC "-//x" "b">', "<!DOCTYPE a><!DOCTYPE a>"]]
+
+    def said(s, quote=""):
+        out = ""
+        for c in s:
+            n = ord(c)
+            if c in "&<" or c == quote or (c == ">" and rnd.random() < .7) or rnd.random() < .05:
+                known = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;"}.get(c)
+                out += known if known and rnd.random() < .6 else rnd.choice([f"&#{n};", f"&#x{n:x};", f"&#x{n:04X};"])
+            else:
+                out += c
+        return out
+
+    def words():
+        return "".join(rnd.choice(texts) for _ in range(rnd.randrange(4)))
+
+    def blank(least=0):
+        return "".join(rnd.choice(" \n\t\r") if rnd.random() < .3 else " " for _ in range(rnd.choice([least, least, least, least + 1])))
+
+    def other():
+        s = words()
+        return rnd.choice([lambda: "<!--" + s.replace("-", "") + "-->", lambda: "<?go" + (" " + s.replace("?", "") if s else "") + "?>"])()
+
+    def element(depth):
+        tag = rnd.choice(names)
+        out = "<" + tag
+        if rnd.random() < .25:
+            out += blank(1) + rnd.choice(['xmlns:p="urn:p"', "xmlns:q='urn:q'", 'xmlns="urn:all"', 'xmlns=""', 'xmlns:p="urn:q"', 'xmlns:q="urn:q" xmlns:p="urn:q"'])
+        for k in rnd.sample(names, rnd.choice([0, 0, 1, 2, 3])):
+            quote = rnd.choice("\"'")
+            out += blank(1) + k + blank() + "=" + blank() + quote + said(words(), quote) + quote
+        if rnd.random() < .2:
+            return out + blank() + "/>"
+        out += blank() + ">"
+        for _ in range(rnd.choice([0, 1, 1, 2, 3, 4]) if depth < 5 else 0):
+            kind = rnd.random()
+            if kind < .45:
+                out += element(depth + 1)
+            elif kind < .8:
+                out += said(words()).replace("]]>", "]]&gt;")
+            elif kind < .9:
+                out += "<![CDATA[" + words().replace("]]>", "") + "]]>"
+            else:
+                out += other()
+        return out + "</" + tag + blank() + ">"
+
+    def document():
+        out = rnd.choice(["", "", "\ufeff"])
+        if rnd.random() < .3:
+            out += "<?xml" + blank(1) + rnd.choice(['version="1.0"', "version='1.0'", 'version = "1.0" encoding="UTF-8"', 'version="1.0" encoding="utf-8" standalone="yes"', 'version="1.0" standalone="no"',
+                                                    'encoding="UTF-8"', 'version="1.0" standalone="maybe"', 'version="1.0" standalone="yes" encoding="UTF-8"', 'version="1.0" x="1"', "version='1.0' encoding='latin1'"]) + blank() + "?>"
+        if rnd.random() < .3:
+            out += blank() + rnd.choice(types).decode()
+        out += blank() + (other() if rnd.random() < .1 else "") + element(0) + blank() + (other() if rnd.random() < .1 else "")
+        return out.encode()
+
+    def ask(data):
+        # A DOCTYPE is only read over here, and only UTF-8 is read.
+        spoiled = any(b"DOCTYPE" in x for x in re.split(b"|".join(map(re.escape, types)), data))
+        # And expat is older than the rule by which `go\U0001f600` is a name.
+        if spoiled or re.search(rb"<\?(?!go[\s?]|xml\s+version)|encoding=(?!['\"](?:utf-8|latin1)['\"])", data, re.I):
+            return None
+        if b"'latin1'" in data:
+            return same("read", data, "", lambda answer: answer.startswith("no"))
+        whole, full = xml_read(data), xml_read(data, True)
+        no = lambda answer: answer.startswith("no")
+        # Refused here on purpose: a version such as `1.`, and unknown entities, which expat leaves out if a DTD elsewhere might have them.
+        odd = b"<!DOCTYPE" in data or re.search(rb"version\s*=\s*['\"](?!1\.\d+['\"])", data)
+        if whole is not None and odd:
+            same("read", data, "", lambda answer: answer == whole or "known entity" in answer or "`<?xml`" in answer)
+            return None
+        same("read", data, "", no if whole is None else whole)
+        same("full", data, "", no if full is None else full)
+        return whole
+    pieces = [b"<", b">", b"&", b"/", b"]]>", b"--", b"-->", b"<!--", b"<![CDATA[", b"?>", b"<?", b"<a>", b"</a>", b"'", b'"', b"=", b" ", b"\x00", b"\x01", b"\xff", b"\xc3", b"\xef\xbf\xbf", b"&#0;", b"&#xD800;", b"&#1114112;", b"&#;", b"&#x;", b"&x;", b"&lt", b":", b"xmlns:p=''", b"x", b"<?xml version='1.0'?>", b"\x7f"]
+    for _ in range(12000):
+        data = document()
+        whole = ask(data)
+        if whole is not None:
+            same("again", data, "", whole)
+
+            def pretty(answer, whole=whole):
+                text = bytes.fromhex(answer)
+                if not text:
+                    return False
+
+                def bare(x):
+                    inner = [y for y in x if isinstance(y.tag, str)]
+                    text = "".join(x.itertext())
+                    mixed = any(t and t.strip(" \n") for t in [x.text] + [y.tail for y in x])
+                    return x.tag, x.attrib, [bare(y) for y in inner], text if mixed else "" if inner else text.strip(" \n")
+                return bare(tree.fromstring(text)) == bare(tree.fromstring(data_of[whole]))
+            data_of[whole] = data
+            if xml_read(data, True) is not None:
+                same("pretty", data, "", pretty)
+        for _ in range(3):
+            at = rnd.randrange(len(data) + 1)
+            ask(data[:at] + (rnd.choice(pieces) if rnd.random() < .7 else b"") + data[at + rnd.choice([0, 0, 1, 1, 5]):])
+    deep = lambda n: b"<a>" * n + b"</a>" * n
+    same("read", deep(256), "", xml_read(deep(256)))
+    same("read", deep(257), "", lambda answer: "levels" in answer)
+    book = '<shop><book id="1"><title>Tea</title></book><book id="2"><title>Milk <b>and</b> more</title><year>1999</year></book></shop>'
+    for path, want in [("book/title", "Tea"), ("book/year", "1999"), ("*/year", "1999"), ("book/@id", "1"), ("book/none", "none"), ("title", "none"), ("book/title/b", "and"), ("", "TeaMilk and more1999"), ("@id", "none")]:
+        same("first", book, path, want)
+
+
+data_of = {}
+
+
+# ----- std/jwt.vow -----
+
+def jwt(rnd):
+    import base64
+    import hashlib
+    import hmac
+    import json
+    try:
+        import jwt as py
+        from cryptography.hazmat.primitives import serialization as ser
+        from cryptography.hazmat.primitives.asymmetric import ec, rsa
+    except ImportError:
+        sys.exit(print("left out: PyJWT or cryptography is not installed"))
+    part = lambda x: base64.urlsafe_b64encode(x if isinstance(x, bytes) else json.dumps(x).encode()).rstrip(b"=").decode()
+    now = 1_800_000_000
+
+    def pair(key):
+        kinds = [ser.PrivateFormat.PKCS8, ser.PrivateFormat.TraditionalOpenSSL]
+        private = [key.private_bytes(ser.Encoding.PEM, k, ser.NoEncryption()).decode() for k in kinds]
+        public = [key.public_key().public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo).decode()]
+        if isinstance(key, rsa.RSAPrivateKey):
+            public.append(key.public_key().public_bytes(ser.Encoding.PEM, ser.PublicFormat.PKCS1).decode())
+        return private, public
+    rs, rs2, p256, other, p384 = (pair(k) for k in (rsa.generate_private_key(65537, 2048), rsa.generate_private_key(65537, 3072), ec.generate_private_key(ec.SECP256R1()),
+                                                    ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP384R1())))
+    secrets = {n: "".join(rnd.choice("abcdefgh\u00e9 \n") for _ in range(k)) for n, k in (("HS256", 40), ("HS384", 60), ("HS512", 140))}
+    keys = {**{a: ([s], [s]) for a, s in secrets.items()}, "RS256": rs, "RS384": rs2, "RS512": rs, "PS256": rs, "PS384": rs, "PS512": rs2, "ES256": p256, "ES384": p384}
+
+    # Python reads a key once: that takes it most of the time.
+    loaded = {}
+    for private, public in (rs, rs2, p256, other, p384):
+        loaded.update({x: ser.load_pem_private_key(x.encode(), None) for x in private})
+        loaded.update({x: ser.load_pem_public_key(x.encode()) for x in public})
+
+    def known(key):
+        return loaded.get(key, key)
+
+    def claims():
+        c = {}
+        for name in ("exp", "nbf", "iat"):
+            if rnd.random() < .5:
+                c[name] = now + rnd.choice([-100, -11, -10, -9, -1, 0, 1, 9, 10, 11, 100, 100, 1000])
+        if rnd.random() < .5:
+            c["iss"] = rnd.choice(["me", "you"])
+        if rnd.random() < .5:
+            c["aud"] = rnd.choice(["app", "web", ["app", "x"], ["y"], []])
+        c["sub"] = rnd.choice(["1", "é", "\"x\""])
+        return c
+
+    def judged(token, key, alg, leeway, issuer, audience):
+        """What PyJWT says at the time `now`."""
+        import datetime
+        real = py.api_jwt.datetime
+
+        class fixed(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.datetime.fromtimestamp(now, tz)
+        py.api_jwt.datetime = fixed
+        try:
+            return py.decode(token, known(key), algorithms=[alg], leeway=leeway, issuer=issuer, audience=audience)
+        except (py.PyJWTError, TypeError):
+            return None
+        finally:
+            py.api_jwt.datetime = real
+
+    def is_no(answer):
+        return answer.startswith("no")
+
+    def ask(token, alg, key, leeway=0, issuer=None, audience=None):
+        want = judged(token, key, alg, leeway, issuer, audience)
+        # PyJWT reads over characters that are not base64url and bits that should be 0, and takes an empty list of those it is for as none.
+        parts = token.split(".")
+        exact = all(re.fullmatch(r"[\w-]*", x, re.A) and part(base64.urlsafe_b64decode(x + "===")) == x for x in parts if len(x) % 4 != 1)
+        if not exact or want and want.get("aud") == [] and audience is None:
+            want = None
+        same("verify", token, f"{alg} {now} {leeway} {issuer or '-'} {audience or '-'}\n{key}", is_no if want is None else (lambda answer: not is_no(answer) and json.loads(answer) == want))
+
+    def checks(alg, key, want):
+        def right(token):
+            if is_no(token):
+                return False
+            return py.decode(token, known(key), algorithms=[alg], options={"verify_exp": False, "verify_nbf": False, "verify_iat": False, "verify_aud": False}) == want
+        return right
+    for alg, (private, public) in keys.items():
+        for i in range(40 if alg[0] != "H" else 400):
+            c, key, check = claims(), rnd.choice(private), rnd.choice(public)
+            token = py.encode(c, known(key), algorithm=alg)
+            text = json.dumps(c, separators=(",", ":"), ensure_ascii=False)
+            if alg[0] == "H":
+                same("sign", text, f"{alg}\n{key}", checks(alg, key, c))
+            elif i < 6:
+                same("sign", text, f"{alg}\n{key}", checks(alg, check, c))
+            ask(token, alg, check, rnd.choice([0, 0, 10]), rnd.choice([None, "me", "you"]), rnd.choice([None, "app", "web"]))
+            # One character changed, a part missing, or two tokens mixed.
+            at = rnd.randrange(len(token))
+            for bad in (token[:at] + rnd.choice("AbZ9-_.=+/ ") + token[at + 1:], token[:at], token.rsplit(".", 1)[0] + ".", token + rnd.choice(["A", "=", "."])):
+                ask(bad, alg, check)
+            if i < 5:
+                ask(token, alg, private[0] if alg[0] == "H" else {"R": rs2, "P": rs2, "E": other}[alg[0]][1][0] if (alg, private) != ("x", 0) else check)
+    # An algorithm that is not the key's: none at all, or a public key used as a secret.
+    for head in ({"alg": "none"}, {"alg": "None", "typ": "JWT"}, {"alg": "HS256"}, {}, {"alg": ["RS256"]}, {"alg": "RS256", "crit": ["x"], "x": 1}, []):
+        body = part(head) + "." + part({"sub": "1"})
+        for alg in ("RS256", "ES256", "HS256"):
+            key = keys[alg][1][0]
+            for sig in (b"", hmac.new(keys["RS256"][1][0].encode(), body.encode(), hashlib.sha256).digest()):
+                same("verify", body + "." + part(sig), f"{alg} {now} 0 - -\n{key}", is_no)
+    good = py.encode({"sub": "1"}, rs[0][0], algorithm="RS256")
+    for body in (b"[]", b"1", b"", b"{", b"{}x", b"\xff"):
+        s = part({"alg": "HS256"}) + "." + part(body)
+        same("verify", s + "." + part(hmac.new(secrets["HS256"].encode(), s.encode(), hashlib.sha256).digest()), f"HS256 {now} 0 - -\n{secrets['HS256']}", is_no)
+    for claim in ({"exp": "2030"}, {"exp": None}, {"nbf": "x"}, {"exp": True}, {"aud": 1}, {"exp": now}, {"nbf": now + 1}):
+        ask(py.encode(claim, secrets["HS256"], algorithm="HS256") if "exp" not in claim or isinstance(claim["exp"], int) else py.api_jws.encode(json.dumps(claim).encode(), secrets["HS256"], "HS256"), "HS256", secrets["HS256"])
+    for alg, key in (("RS256", ""), ("RS256", p256[0][0]), ("ES256", rs[1][0]), ("ES256", p384[1][0]), ("ES384", p256[0][0]), ("HS256", "short"), ("HS512", "x" * 63), ("RS256", rs[1][0].replace("A", "B", 3)), ("RS256", rs[0][0][:300])):
+        same("verify", good, f"{alg} {now} 0 - -\n{key}", is_no)
+    # A set of keys: each token finds its own.
+    jwks, tokens = [{"kty": "OKP", "kid": "odd"}, 5], []
+    for kid, alg in (("a", "RS256"), ("b", "ES256"), ("c", "ES384"), ("d", "PS384")):
+        kind = {"R": py.algorithms.RSAAlgorithm, "P": py.algorithms.RSAAlgorithm, "E": py.algorithms.ECAlgorithm}[alg[0]]
+        public = ser.load_pem_public_key(keys[alg][1][0].encode())
+        jwk = json.loads(kind.to_jwk(public))
+        jwks.append({k: v for k, v in jwk.items() if k != "key_ops"} | {"kid": kid} | ({} if alg == "RS256" else {"alg": alg}))
+        tokens.append((kid, alg, keys[alg][0][0]))
+    file = json.dumps({"keys": jwks})
+    for kid, alg, key in tokens:
+        for named in ("a", "b", "c", "d", "x", None):
+            token = py.encode({"sub": kid}, known(key), algorithm=alg, headers={"kid": named} if named else {})
+            same("set", token, f"- {now} 0 - -\n{file}", '{"sub":"' + kid + '"}' if named == kid else is_no)
+    same("set", good, f"- {now} 0 - -\n{{}}", "no: no key fits the token")
+
+
 def main():
     rnd = random.Random(int(sys.argv[4]) if len(sys.argv) > 4 else 1)
     globals()[sys.argv[1]](rnd)

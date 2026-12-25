@@ -116,11 +116,6 @@ fn protobuf.little(ref s: Str, i: i64, n: i64) -> i64 decreases n {
 }
 
 rec {
-  // The field at the byte `i` of the message that ends before `end`. A group, which old files have, is read over: `wire` is 3.
-  proc protobuf.field(ref s: Str, i: i64, end: i64) -> protobuf.Field {
-    protobuf.field_in(s, i, end, 100)
-  }
-
   proc protobuf.field_in(ref s: Str, i: i64, end: i64, depth: i64) -> protobuf.Field {
     let varint(tag, next) = protobuf.varint(s, i, end);
     let number = i64.shr_u(tag, 3);
@@ -159,6 +154,11 @@ rec {
       protobuf.no_field()
     }
   }
+}
+
+// The field at the byte `i` of the message that ends before `end`. A group, which old files have, is read over: `wire` is 3.
+proc protobuf.field(ref s: Str, i: i64, end: i64) -> protobuf.Field {
+  protobuf.field_in(s, i, end, 100)
 }
 
 // ----- What a `.proto` file says -----

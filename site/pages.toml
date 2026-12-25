@@ -327,9 +327,9 @@ from = ["docs/DATA.md#Languages"]
 
 [[page]]
 group = "Library"
-title = "YAML, MessagePack, CBOR, protobuf"
+title = "YAML, XML, protobuf, tokens"
 url = "formats"
-about = "std/yaml.vow, std/msgpack.vow, std/cbor.vow and std/protobuf.vow, for types with derive (json)."
+about = "std/yaml.vow, std/msgpack.vow, std/cbor.vow and std/protobuf.vow, for types with derive (json); std/xml.vow, and std/jwt.vow for signed tokens."
 from = ["docs/DATA.md#Formats"]
 
 [[page]]

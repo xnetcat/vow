@@ -64,3 +64,57 @@ proc test.order() -> Bool {
     && before("1.0.0-99999999999999999998", "1.0.0-99999999999999999999")
     && order("1.0.0+a", "1.0.0+b") == 0 && order("1.0.0-a.1+a", "1.0.0-a.1") == 0
 }
+
+// Whether `v` is in the range; `none` for a text that is no range.
+fn placed(ref v: Str, ref range: Str, npm: Bool) -> option.Option(Bool) {
+  match if npm { semver.range(range) } else { semver.cargo_range(range) } {
+    none => option.Option.none(Bool),
+    some(r) => {
+      let good = match semver.parse(v) {
+        none => false,
+        some(v) => {
+          let good = semver.within(v, r);
+          let _ = semver.free(v);
+          good
+        },
+      };
+      let _ = semver.free_range(r);
+      option.Option.some(good)
+    },
+  }
+}
+
+fn into(ref v: Str, ref range: Str) -> Bool { option.or(Bool, placed(v, range, true), false) }
+
+fn out_of(ref v: Str, ref range: Str) -> Bool { !option.or(Bool, placed(v, range, true), true) }
+
+fn no_range(ref range: Str) -> Bool {
+  match placed("1.2.3", range, true) {
+    none => true,
+    some(_) => false,
+  }
+}
+
+proc test.ranges() -> Bool {
+  into("1.2.0", "^1.2") && into("1.9.9", "^1.2") && out_of("2.0.0", "^1.2")
+    && out_of("1.1.9", "^1.2") && into("0.2.9", "^0.2.3") && out_of("0.3.0", "^0.2.3")
+    && into("0.0.3", "^0.0.3") && out_of("0.0.4", "^0.0.3") && into("1.2.9", "~1.2.3")
+    && out_of("1.3.0", "~1.2.3") && into("1.5.0", ">=1 <2") && out_of("2.0.0", ">=1 <2")
+    && into("2.3.9", "1.2 - 2.3") && out_of("2.4.0", "1.2 - 2.3") && into("3.0.1", "1.x || 3.*")
+    && out_of("2.0.0", "1.x || 3.*") && into("7.0.0", "") && into("7.0.0", "*")
+    && out_of("1.2.9", ">1.2") && into("1.3.0", ">1.2") && into("1.2.9", "<=1.2")
+}
+
+proc test.ranges_and_pre_releases() -> Bool {
+  out_of("1.3.0-beta", "^1.2") && out_of("2.0.0-alpha", "^1.2") && out_of("1.0.0-a", "*")
+    && into("1.3.0-beta", ">=1.3.0-alpha") && out_of("1.4.0-beta", ">=1.3.0-alpha")
+    && into("1.2.3-b", "^1.2.3-a") && into("1.2.4", "^1.2.3-a")
+}
+
+proc test.cargo_and_no_ranges() -> Bool {
+  option.or(Bool, placed("1.9.0", "1.2.3", false), false)
+    && !option.or(Bool, placed("1.9.0", "1.2.*", false), true)
+    && option.or(Bool, placed("1.4.9", ">=1.2, <1.5", false), false) && no_range("^")
+    && no_range("1.2.3.4") && no_range("1.x.3") && no_range("^1.2 b") && no_range("1 | 2")
+    && no_range("9007199254740992")
+}

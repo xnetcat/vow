@@ -1,0 +1,143 @@
+// `std/xml.vow`: what is read and written, places of errors, paths and namespaces. `ci/data_test.py xml` compares it with expat.
+import "std/xml.vow";
+
+proc again(ref s: Str, ref want: Str) -> Bool {
+  match xml.parse(s) {
+    error(_) => false,
+    ok(x) => {
+      let t = xml.to_str(x);
+      let good = Str.eq(t, want);
+      Str.drop(t);
+      xml.Node.free(x);
+      good
+    },
+  }
+}
+
+proc test.reads_and_writes() -> Bool {
+  again("<a/>", "<a/>") && again("\xef\xbb\xbf<?xml version='1.0'?>\n<a></a >\n<!-- x -->", "<a/>")
+    && again(
+      "<a b='1' c=\"&lt;&#x20AC;&quot;\">x &amp; y</a>",
+      "<a b=\"1\" c=\"&lt;€&quot;\">x &amp; y</a>"
+    )
+    && again(
+      "<a>1<![CDATA[<b>&]]>2<!--c--><?go on?></a>", "<a>1&lt;b&gt;&amp;2<!--c--><?go on?></a>"
+    ) && again("<a b='1\n2&#10;3'>\r\n\r</a>", "<a b=\"1 2&#10;3\">\n\n</a>")
+    && again("<!DOCTYPE a [ <!ENTITY x \"]>\"> ]><a/>", "<a/>")
+}
+
+proc wrong(ref s: Str, ref want: Str) -> Bool {
+  match xml.parse(s) {
+    ok(x) => {
+      xml.Node.free(x);
+      false
+    },
+    error(e) => {
+      let t = xml.message(s, e);
+      let good = text.starts_with(t, want);
+      Str.drop(t);
+      good
+    },
+  }
+}
+
+proc test.errors_have_a_place() -> Bool {
+  wrong("", "line 1, column 1: a document has one")
+    && wrong("<a>\n <b></a>", "line 2, column 5: this closes")
+    && wrong("<a>\n<b>", "line 2, column 1: this is not closed")
+    && wrong("<a/><b/>", "line 1, column 5: a document")
+    && wrong("<a b='1' b='2'/>", "line 1, column 10: this name")
+    && wrong("<a b=1/>", "line 1, column 6: an attribute")
+    && wrong("<a>&x;</a>", "line 1, column 4: `&`") && wrong("<a b='<'/>", "line 1, column 7: `<`")
+    && wrong("<a>\x01</a>", "line 1, column 4: the text")
+    && wrong("<a>]]></a>", "line 1, column 4: `]]>`")
+    && wrong("<!DOCTYPE a [<!ENTITY x 'y'>]><a>&x;</a>", "line 1, column 34: `&`")
+    && wrong("<?xml version='1.0' encoding='latin1'?><a/>", "line 1, column 1: only UTF-8")
+    && wrong("<a>&#0;</a>", "line 1, column 4: there is no such")
+    && wrong("<a b='1'c='2'/>", "line 1, column 9: white space")
+}
+
+proc first_is(ref x: xml.Node, path: Str, ref want: Str) -> Bool {
+  match xml.first(x, path) {
+    none => Str.eq(want, "none"),
+    some(s) => {
+      let good = Str.eq(s, want);
+      Str.drop(s);
+      good
+    },
+  }
+}
+
+proc test.paths() -> Bool {
+  let s = "<shop><book id='1'><title>Tea</title></book><book id='2'><title>Hot <b>milk</b></title><year>1999</year></book></shop>";
+  let r = xml.parse(s);
+  Str.drop(s);
+  match r {
+    error(_) => false,
+    ok(x) => {
+      let good = first_is(x, "book/title", "Tea") && first_is(x, "book/year", "1999")
+        && first_is(x, "book/@id", "1") && first_is(x, "book/title/b", "milk")
+        && first_is(x, "*/x", "none") && first_is(x, "@id", "none");
+      xml.Node.free(x);
+      good
+    },
+  }
+}
+
+proc names(ref s: Str, ref want: Str) -> Bool {
+  match xml.parse(s) {
+    error(_) => false,
+    ok(x) => match xml.with_namespaces(x) {
+      none => Str.eq(want, "none"),
+      some(x) => {
+        let t = xml.to_str(x);
+        let good = Str.eq(t, want);
+        Str.drop(t);
+        xml.Node.free(x);
+        good
+      },
+    },
+  }
+}
+
+proc test.namespaces() -> Bool {
+  names(
+    "<a xmlns='u' xmlns:p='v' b='1' p:b='2'><p:c/><d xmlns=''/></a>",
+    "<{u}a b=\"1\" {v}b=\"2\"><{v}c/><d/></{u}a>"
+  ) && names("<p:a/>", "none") && names("<a xmlns:p='u' xmlns:q='u' p:x='' q:x=''/>", "none")
+    && names("<a:b:c xmlns:a='u'/>", "none")
+}
+
+proc test.pretty_and_what_cannot_be_said() -> Bool {
+  let v = vec.push(
+    vec.new(xml.Node),
+    xml.Node.element("b", vec.new(), vec.push(vec.new(xml.Node), xml.Node.text("t\x01")))
+  );
+  let x = xml.Node.element("a", vec.new(), vec.push(v, xml.Node.comment("x--y-")));
+  let s = xml.pretty(x);
+  let good = Str.eq(s, "<a>\n  <b>t\u{fffd}</b>\n  <!--x- -y- -->\n</a>\n");
+  Str.drop(s);
+  xml.Node.free(x);
+  good
+}
+
+// Elements in elements up to the limit, and one more.
+proc nested(n: i64) -> Bool {
+  let s = loop (s: Str = "", i: i64 = 0) -> Str {
+    if i < n { continue(Str.concat(s, "<a>"), i + 1) } else { break(s) }
+  };
+  let s = loop (s: Str = s, i: i64 = 0) -> Str {
+    if i < n { continue(Str.concat(s, "</a>"), i + 1) } else { break(s) }
+  };
+  let good = match xml.parse(s) {
+    ok(x) => {
+      xml.Node.free(x);
+      true
+    },
+    error(_) => false,
+  };
+  Str.drop(s);
+  good
+}
+
+proc test.levels() -> Bool { nested(256) && !nested(257) && !nested(100000) }

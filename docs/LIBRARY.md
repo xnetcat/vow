@@ -824,6 +824,7 @@ written with, its *scale*. Where digits are lost, the call says how many are kep
 | Function | What it does |
 |---|---|
 | `decimal.parse(s)`, `decimal.text(a)` | `-12.50`, and back with the same digits. A text that is no number gives `none`. |
+| `decimal.parse_exp(s)`, `decimal.text_exp(a)` | With an exponent: `1.25e-7`. All numbers of JSON are read. `none` for an exponent beyond 100000. |
 | `decimal.of(n, scale)`, `decimal.of_int(n, scale)` | `n` divided by 10 to the `scale`, from an `i64` or a `bigint.Int`. |
 | `decimal.add(a, b)`, `decimal.sub(a, b)`, `decimal.mul(a, b)` | Exact. |
 | `decimal.div(a, b, scale, how)` | The quotient with `scale` digits after the point; `none` for `b` 0. |
@@ -1030,13 +1031,18 @@ proc main() -> i64 {
 ### `std/semver.vow`
 
 `semver.parse(s)`, `semver.text(v)`, `semver.compare(a, b)` and `semver.free(v)`: versions such as `1.4.0-beta.2+linux` by the
-rules of Semantic Versioning 2.0.0, with the fields `major`, `minor`, `patch`, `pre` and `build`. There are no ranges such as
-`^1.2`.
+rules of Semantic Versioning 2.0.0, with the fields `major`, `minor`, `patch`, `pre` and `build`.
+
+`semver.range(s)` reads a range as npm has it: `^1.2`, `~1.2.3`, `>=1.2 <2`, `1.x`, `1.2 - 2.3`, `*`, and `||` for one or the other.
+`semver.cargo_range(s)` reads one as Cargo has it, where `1.2` is `^1.2` and a comma stands between conditions. `semver.within(v, r)`
+says whether a version is in it; `semver.free_range(r)` frees it. A pre-release such as `1.3.0-beta` is only in a range that names a
+pre-release of 1.3.0, for both.
 
 ```vow
 import "std/semver.vow";
 
 // prints: -1
+// prints: true
 proc main() -> i64 {
   let some(a) = semver.parse("1.4.0-beta.2") else { none => 1 };
   let some(b) = semver.parse("1.4.0-beta.11") else {
@@ -1046,6 +1052,13 @@ proc main() -> i64 {
     },
   };
   print_line(semver.compare(a, b));
+  match semver.range("^1.4.0-beta.1 || 3.x") {
+    none => print_line("no range"),
+    some(r) => {
+      print_line(semver.within(a, r));
+      semver.free_range(r)
+    },
+  };
   semver.free(a);
   semver.free(b);
   0

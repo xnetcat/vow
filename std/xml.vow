@@ -1,0 +1,1042 @@
+// XML 1.0: reading, writing and looking things up. `import "std/xml.vow";`
+//
+//   xml.parse(s)                    // the root element, or an error with its place; `xml.message(s, e)` puts it into words
+//   xml.to_str(node), xml.pretty(node)
+//   xml.attribute(node, "id"), xml.text_of(node), xml.path(node, "book/title")
+//
+// A document that breaks a rule of the language is refused: an element that is not closed, a second root, an attribute that comes twice, a
+// character that XML does not have. Comments and instructions inside the root are kept, those outside are read over.
+//
+// What a DOCTYPE says is read over, too. So nothing is ever fetched, no text grows by entities that stand for others, and
+// an entity that is not one of `&lt; &gt; &amp; &apos; &quot;` or a number is an error. The text is UTF-8; another
+// encoding in the first line is an error. More than 256 levels are an error.
+
+import "std/option.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+type xml.Attribute : Own { attribute(name: Str, value: Str) } derive (free, clone, eq, show)
+
+type xml.Node : Own {
+  element(name: Str, attributes: vec.Vec(xml.Attribute), children: vec.Vec(xml.Node)),
+  text(s: Str),
+  comment(s: Str),
+  // `<?name s?>`
+  instruction(name: Str, s: Str),
+} derive (free, clone, eq, show)
+
+type xml.Error { error(what: i64, at: i64) }
+
+type xml.Parsed : Own { ok(root: xml.Node), error(error: xml.Error) }
+
+fn xml.reason(what: i64) -> Str {
+  match what {
+    1 => "the text is not UTF-8, or has a character that XML does not allow",
+    2 => "a name was expected",
+    3 => "this is not closed",
+    4 => "an attribute needs `=` and a value in quotes",
+    5 => "this name has a value already",
+    6 => "`<` has to be written as `&lt;` here",
+    7 => "`&` has to be written as `&amp;`, or a known entity has to follow it",
+    8 => "there is no such character",
+    9 => "`]]>` has to be written as `]]&gt;` here",
+    10 => "`--` is not allowed in a comment",
+    11 => "this closes an element that is not the last one opened",
+    12 => "a document has one element that is around everything",
+    13 => "`<?xml` is only allowed as the first thing, with a version and in the right order",
+    14 => "only UTF-8 is read",
+    15 => "a DOCTYPE is only allowed once, before the first element",
+    16 => "there are more than 256 levels",
+    17 => "white space is missing before this",
+    _ => "`>` was expected",
+  }
+}
+
+// `line 3, column 7: ..`; columns are bytes.
+proc xml.message(ref s: Str, e: xml.Error) -> Str {
+  let error(what, at) = e;
+  loop (i: i64 = 0, line: i64 = 1, start: i64 = 0) -> Str {
+    match text.find_byte(s, '\n', i) {
+      some(j) => if j < at {
+        continue(j + 1, line + 1, j + 1)
+      } else {
+        break($"line {line}, column {at - start + 1}: {xml.reason(what)}")
+      },
+      none => break($"line {line}, column {at - start + 1}: {xml.reason(what)}"),
+    }
+  }
+}
+
+// ----- Characters -----
+
+fn xml.is_blank(b: i64) -> Bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' }
+
+fn xml.is_char(c: i64) -> Bool {
+  if c < 32 {
+    c == 9 || c == 10 || c == 13
+  } else {
+    c < 55296 || (57344 <= c && c < 65534) || (65536 <= c && c < 1114112)
+  }
+}
+
+// The first byte from `i` on that begins no character of XML, or the end. `end`: how far the text is UTF-8.
+fn xml.good_from(ref s: Str, i: i64, end: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && i < end {
+    let b = s[i];
+    if b < 32 {
+      if xml.is_blank(b) { xml.good_from(s, i + 1, end) } else { i }
+    } else if b == 239 && text.byte_at(s, i + 1) == 191 && 190 <= text.byte_at(s, i + 2) {
+      i
+    } else {
+      xml.good_from(s, i + 1, end)
+    }
+  } else {
+    i
+  }
+}
+
+fn xml.starts_name(c: i64) -> Bool {
+  if c < 128 {
+    let l = text.lower_byte(c);
+    (97 <= l && l < 123) || c == '_' || c == ':'
+  } else if c < 8192 {
+    192 <= c && c != 215 && c != 247 && !(768 <= c && c < 880) && c != 894
+  } else {
+    c == 8204 || c == 8205 || (8304 <= c && c < 8592) || (11264 <= c && c < 12272)
+      || (12289 <= c && c < 55296) || (63744 <= c && c < 64976) || (65008 <= c && c < 65534)
+      || (65536 <= c && c < 983040)
+  }
+}
+
+fn xml.in_name(c: i64) -> Bool {
+  xml.starts_name(c) || text.is_digit(c) || c == '-' || c == '.' || c == 183
+    || (768 <= c && c < 880) || c == 8255 || c == 8256
+}
+
+fn xml.char_size(b: i64) -> i64 {
+  if b < 128 { 1 } else if b < 224 { 2 } else if b < 240 { 3 } else { 4 }
+}
+
+// The character at `i` of a text that is UTF-8, or -1 at the end.
+fn xml.char_at(ref s: Str, i: i64) -> i64 {
+  let b = text.byte_at(s, i);
+  let tail = fn(k: i64) => i64.and(text.byte_at(s, i + k), 63);
+  if b < 128 {
+    b
+  } else if b < 224 {
+    i64.and(b, 31) * 64 + tail(1)
+  } else if b < 240 {
+    (i64.and(b, 15) * 64 + tail(1)) * 64 + tail(2)
+  } else {
+    ((i64.and(b, 7) * 64 + tail(1)) * 64 + tail(2)) * 64 + tail(3)
+  }
+}
+
+fn xml.name_from(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let c = xml.char_at(s, i);
+    let next = i + xml.char_size(s[i]);
+    if xml.in_name(c) && i < next && next <= Str.len(s) { xml.name_from(s, next) } else { i }
+  } else {
+    i
+  }
+}
+
+// The end of the name that begins at `i`, or `i` if there is none.
+fn xml.name_end(ref s: Str, i: i64) -> i64 {
+  if 0 <= i && xml.starts_name(xml.char_at(s, i)) { xml.name_from(s, i) } else { i }
+}
+
+fn xml.blank_from(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) { if xml.is_blank(s[i]) { xml.blank_from(s, i + 1) } else { i } } else { i }
+}
+
+fn xml.blank(ref s: Str, i: i64) -> i64 { if 0 <= i { xml.blank_from(s, i) } else { i } }
+
+// ----- Text -----
+
+type xml.Run : Own { run(out: Str, next: i64), failed(what: i64, at: i64) }
+
+fn xml.no_run(out: Str, what: i64, at: i64) -> xml.Run {
+  Str.drop(out);
+  xml.Run.failed(what, at)
+}
+
+// The number between `&#` and `;`, or -1 if it is none.
+fn xml.reference(ref s: Str, i: i64, base: i64, x: i64, first: Bool, left: i64) -> i64
+  decreases left {
+  let b = text.byte_at(s, i);
+  let d = text.hex_value(b);
+  if b == ';' {
+    if first { -1 } else { x }
+  } else if d < 0 || base <= d || 1114111 < x || left <= 0 {
+    -1
+  } else {
+    xml.reference(s, i + 1, base, x * base + d, false, left - 1)
+  }
+}
+
+// What the entity that begins with the `&` at `i` stands for; -1 is an unknown one, -2 a character that there is not.
+fn xml.entity(ref s: Str, i: i64) -> i64 {
+  if text.matches_at(s, "&lt;", i) {
+    '<'
+  } else if text.matches_at(s, "&gt;", i) {
+    '>'
+  } else if text.matches_at(s, "&amp;", i) {
+    '&'
+  } else if text.matches_at(s, "&quot;", i) {
+    '"'
+  } else if text.matches_at(s, "&apos;", i) {
+    '\''
+  } else if text.matches_at(s, "&#", i) {
+    let c = if text.byte_at(s, i + 2) == 'x' {
+      xml.reference(s, i + 3, 16, 0, true, 100000)
+    } else {
+      xml.reference(s, i + 2, 10, 0, true, 100000)
+    };
+    if xml.is_char(c) { c } else { -2 }
+  } else {
+    -1
+  }
+}
+
+// The text from `i` on up to a `<` or, inside of an attribute, up to `quote`, which is -1 otherwise.
+proc xml.run(ref s: Str, i: i64, quote: i64) -> xml.Run {
+  let inside = 0 <= quote;
+  loop (out: Str = "", from: i64 = i, i: i64 = i) -> xml.Run {
+    let b = text.byte_at(s, i);
+    if b == '<' || b < 0 || (inside && b == quote) {
+      if inside && b != quote {
+        break(xml.no_run(out, if b < 0 { 3 } else { 6 }, i))
+      } else {
+        break(xml.Run.run(text.append_range(out, s, from, i), i))
+      }
+    } else if b == '&' {
+      let c = xml.entity(s, i);
+      if c < 0 {
+        break(xml.no_run(out, 6 - c, i))
+      } else {
+        let out = text.push_char(text.append_range(out, s, from, i), c);
+        let next = option.or(text.find_byte(s, ';', i), i) + 1;
+        continue(out, next, next)
+      }
+    } else if b == '\r' || (inside && (b == '\n' || b == '\t')) {
+      let out = Str.push(text.append_range(out, s, from, i), if inside { ' ' } else { '\n' });
+      let next = if b == '\r' && text.byte_at(s, i + 1) == '\n' { i + 2 } else { i + 1 };
+      continue(out, next, next)
+    } else if b == ']' && !inside && text.matches_at(s, "]]>", i) {
+      break(xml.no_run(out, 9, i))
+    } else {
+      continue(out, from, i + 1)
+    }
+  }
+}
+
+// `s[from .. to]` in which every line ends with `\n`.
+proc xml.lines(ref s: Str, from: i64, to: i64) -> Str {
+  loop (out: Str = "", from: i64 = from) -> Str {
+    let i = option.or(text.find_byte(s, '\r', from), to);
+    if i < to {
+      let out = Str.push(text.append_range(out, s, from, i), '\n');
+      continue(out, if text.byte_at(s, i + 1) == '\n' { i + 2 } else { i + 1 })
+    } else {
+      break(text.append_range(out, s, from, to))
+    }
+  }
+}
+
+// ----- Reading -----
+
+fn xml.find_from(ref v: vec.Vec(xml.Attribute), ref name: Str, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if Str.eq(v[i].name, name) { i } else { xml.find_from(v, name, i + 1) }
+  } else {
+    -1
+  }
+}
+
+fn xml.free_all(v: vec.Vec(xml.Attribute)) -> Unit { vec.free_all(v, xml.Attribute.free) }
+
+type xml.Tag : Own {
+  tag(attributes: vec.Vec(xml.Attribute), next: i64),
+  failed(what: i64, at: i64),
+}
+
+fn xml.no_tag(v: vec.Vec(xml.Attribute), what: i64, at: i64) -> xml.Tag {
+  xml.free_all(v);
+  xml.Tag.failed(what, at)
+}
+
+// Attributes from `i` on; `next` is the first byte that belongs to none.
+proc xml.attributes(ref s: Str, i: i64) -> xml.Tag {
+  loop (v: vec.Vec(xml.Attribute) = vec.new(), i: i64 = i) -> xml.Tag {
+    let start = xml.blank(s, i);
+    let end = xml.name_end(s, start);
+    if end == start {
+      break(xml.Tag.tag(v, start))
+    } else if start == i {
+      break(xml.no_tag(v, 17, start))
+    } else {
+      let mid = xml.blank(s, end);
+      let open = xml.blank(s, mid + 1);
+      let quote = text.byte_at(s, open);
+      if text.byte_at(s, mid) != '=' || (quote != '"' && quote != '\'') {
+        break(xml.no_tag(v, 4, if text.byte_at(s, mid) != '=' { mid } else { open }))
+      } else {
+        let name = text.slice(s, start, end);
+        if 0 <= xml.find_from(v, name, 0) {
+          Str.drop(name);
+          break(xml.no_tag(v, 5, start))
+        } else {
+          match xml.run(s, open + 1, quote) {
+            failed(what, at) => {
+              Str.drop(name);
+              break(xml.no_tag(v, what, if what == 3 { open } else { at }))
+            },
+            run(value, next) => {
+              continue(vec.push(v, xml.Attribute.attribute(name, value)), next + 1)
+            },
+          }
+        }
+      }
+    }
+  }
+}
+
+// An element whose end has not come.
+type xml.Open : Own {
+  open(name: Str, attributes: vec.Vec(xml.Attribute), children: vec.Vec(xml.Node), at: i64),
+}
+
+proc xml.free_open(x: xml.Open) -> Unit {
+  let open(name, attributes, children, _) = x;
+  Str.drop(name);
+  xml.free_all(attributes);
+  vec.drain(children, xml.Node.free)
+}
+
+proc xml.failed(v: vec.Vec(xml.Open), what: i64, at: i64) -> xml.Parsed {
+  vec.drain(v, xml.free_open);
+  xml.Parsed.error(xml.Error.error(what, at))
+}
+
+// Text after text, as with CDATA, is one.
+fn xml.joined(v: vec.Vec(xml.Node), more: Str) -> vec.Vec(xml.Node) {
+  if 0 < vec.len(v) {
+    let taken(rest, last) = vec.pop(v);
+    match last {
+      text(s) => {
+        let s = Str.concat(s, more);
+        Str.drop(more);
+        vec.push(rest, xml.Node.text(s))
+      },
+      element(name, a, c) => {
+        vec.push(vec.push(rest, xml.Node.element(name, a, c)), xml.Node.text(more))
+      },
+      comment(s) => vec.push(vec.push(rest, xml.Node.comment(s)), xml.Node.text(more)),
+      instruction(name, s) => {
+        vec.push(vec.push(rest, xml.Node.instruction(name, s)), xml.Node.text(more))
+      },
+    }
+  } else {
+    vec.push(v, xml.Node.text(more))
+  }
+}
+
+// Adds a node to the element that was opened last. Outside of all of them it is dropped.
+proc xml.add(v: vec.Vec(xml.Open), x: xml.Node) -> vec.Vec(xml.Open) {
+  if 0 < vec.len(v) {
+    let taken(rest, last) = vec.pop(v);
+    let open(name, attributes, children, at) = last;
+    let children = match x {
+      text(s) => if Str.len(s) == 0 {
+        Str.drop(s);
+        children
+      } else {
+        xml.joined(children, s)
+      },
+      element(n, a, c) => vec.push(children, xml.Node.element(n, a, c)),
+      comment(s) => vec.push(children, xml.Node.comment(s)),
+      instruction(n, s) => vec.push(children, xml.Node.instruction(n, s)),
+    };
+    vec.push(rest, xml.Open.open(name, attributes, children, at))
+  } else {
+    xml.Node.free(x);
+    v
+  }
+}
+
+// The byte after a DOCTYPE that begins at `i`, or -1. Quotes, comments, instructions and what is between `[` and `]` are read over.
+proc xml.after_doctype(ref s: Str, i: i64) -> i64 {
+  let past = fn(ref what: Str, from: i64) => match text.find(s, what, from) {
+    some(j) => j + Str.len(what),
+    none => -1,
+  };
+  loop (i: i64 = i, inside: Bool = false) -> i64 {
+    let b = text.byte_at(s, i);
+    if b < 0 {
+      break(-1)
+    } else if b == '"' || b == '\'' {
+      match text.find_byte(s, b, i + 1) {
+        some(j) => continue(j + 1, inside),
+        none => break(-1),
+      }
+    } else if text.matches_at(s, "<!--", i) {
+      let j = past("-->", i + 4);
+      if j < 0 { break(-1) } else { continue(j, inside) }
+    } else if text.matches_at(s, "<?", i) {
+      let j = past("?>", i + 2);
+      if j < 0 { break(-1) } else { continue(j, inside) }
+    } else if b == '[' {
+      continue(i + 1, true)
+    } else if b == ']' {
+      continue(i + 1, false)
+    } else if b == '>' && !inside {
+      break(i + 1)
+    } else {
+      continue(i + 1, inside)
+    }
+  }
+}
+
+// `1.` and digits.
+fn xml.is_version(ref s: Str, i: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    text.is_digit(s[i]) && xml.is_version(s, i + 1)
+  } else {
+    2 < Str.len(s) && text.starts_with(s, "1.")
+  }
+}
+
+// `version="1.0" encoding="UTF-8" standalone="yes"`: 0, or what is wrong with it.
+fn xml.first_line(ref v: vec.Vec(xml.Attribute)) -> i64 {
+  let n = vec.len(v);
+  let e = xml.find_from(v, "encoding", 0);
+  let a = xml.find_from(v, "standalone", 0);
+  let known = 1 + (if 0 <= e { 1 } else { 0 }) + (if 0 <= a { 1 } else { 0 });
+  if n < 1 || n != known || (0 <= a && a != n - 1) {
+    13
+  } else if !(Str.eq(v[0].name, "version") && xml.is_version(v[0].value, 2)) {
+    13
+  } else if 0 <= a && a < n && !(Str.eq(v[a].value, "yes") || Str.eq(v[a].value, "no")) {
+    13
+  } else if 0 <= e && e < n {
+    let good = text.same_ignoring_case(v[e].value, "utf-8")
+      || text.same_ignoring_case(v[e].value, "utf8")
+      || text.same_ignoring_case(v[e].value, "us-ascii");
+    if good { 0 } else { 14 }
+  } else {
+    0
+  }
+}
+
+type xml.Step : Own {
+  // Go on at `next`.
+  step(v: vec.Vec(xml.Open), next: i64),
+  // The root is closed.
+  root(x: xml.Node, next: i64),
+  failed(v: vec.Vec(xml.Open), what: i64, at: i64),
+}
+
+// The start of an element at `i`, a `<`.
+proc xml.opened(ref s: Str, i: i64, v: vec.Vec(xml.Open)) -> xml.Step {
+  let end = xml.name_end(s, i + 1);
+  if end == i + 1 {
+    xml.Step.failed(v, 2, i + 1)
+  } else if 256 <= vec.len(v) {
+    xml.Step.failed(v, 16, i)
+  } else {
+    match xml.attributes(s, end) {
+      failed(what, at) => xml.Step.failed(v, what, at),
+      tag(attributes, next) => {
+        let empty = text.byte_at(s, next) == '/';
+        let close = if empty { next + 1 } else { next };
+        if text.byte_at(s, close) != '>' {
+          xml.free_all(attributes);
+          xml.Step.failed(
+            v, if Str.len(s) <= close { 3 } else { 18 }, if Str.len(s) <= close { i } else { close }
+          )
+        } else {
+          let name = text.slice(s, i + 1, end);
+          if empty {
+            let x = xml.Node.element(name, attributes, vec.new());
+            if vec.len(v) == 0 {
+              vec.drain(v, xml.free_open);
+              xml.Step.root(x, close + 1)
+            } else {
+              xml.Step.step(xml.add(v, x), close + 1)
+            }
+          } else {
+            let x = xml.Open.open(name, attributes, vec.new(), i);
+            xml.Step.step(vec.push(v, x), close + 1)
+          }
+        }
+      },
+    }
+  }
+}
+
+// The end of an element at `i`, a `</`.
+proc xml.closed(ref s: Str, i: i64, v: vec.Vec(xml.Open)) -> xml.Step {
+  let end = xml.name_end(s, i + 2);
+  let close = xml.blank(s, end);
+  if vec.len(v) == 0 {
+    xml.Step.failed(v, 12, i)
+  } else {
+    let taken(rest, last) = vec.pop(v);
+    let same = text.matches_at(s, last.name, i + 2) && Str.len(last.name) == end - i - 2;
+    if !same {
+      xml.Step.failed(vec.push(rest, last), 11, i)
+    } else if text.byte_at(s, close) != '>' {
+      xml.Step.failed(vec.push(rest, last), 18, close)
+    } else {
+      let open(name, attributes, children, _) = last;
+      let x = xml.Node.element(name, attributes, children);
+      if vec.len(rest) == 0 {
+        vec.drain(rest, xml.free_open);
+        xml.Step.root(x, close + 1)
+      } else {
+        xml.Step.step(xml.add(rest, x), close + 1)
+      }
+    }
+  }
+}
+
+// `<!--`, `<![CDATA[` or `<?` at `i`.
+proc xml.special(ref s: Str, i: i64, v: vec.Vec(xml.Open)) -> xml.Step {
+  if text.matches_at(s, "<!--", i) {
+    match text.find(s, "--", i + 4) {
+      none => xml.Step.failed(v, 3, i),
+      some(j) => if text.byte_at(s, j + 2) == '>' {
+        xml.Step.step(xml.add(v, xml.Node.comment(xml.lines(s, i + 4, j))), j + 3)
+      } else {
+        xml.Step.failed(v, 10, j)
+      },
+    }
+  } else if text.matches_at(s, "<?", i) {
+    let end = xml.name_end(s, i + 2);
+    let start = xml.blank(s, end);
+    match text.find(s, "?>", end) {
+      none => xml.Step.failed(v, 3, i),
+      some(j) => {
+        let name = text.slice(s, i + 2, end);
+        if end == i + 2 || (start == end && j != end) || text.same_ignoring_case(name, "xml") {
+          Str.drop(name);
+          xml.Step.failed(
+            v, if end == i + 2 { 2 } else if start == end && j != end { 17 } else { 13 }, i
+          )
+        } else {
+          xml.Step.step(xml.add(v, xml.Node.instruction(name, xml.lines(s, start, j))), j + 2)
+        }
+      },
+    }
+  } else if text.matches_at(s, "<![CDATA[", i) && 0 < vec.len(v) {
+    match text.find(s, "]]>", i + 9) {
+      none => xml.Step.failed(v, 3, i),
+      some(j) => xml.Step.step(xml.add(v, xml.Node.text(xml.lines(s, i + 9, j))), j + 3),
+    }
+  } else {
+    xml.Step.failed(v, 2, i + 1)
+  }
+}
+
+// Where the first line `<?xml ..?>` that begins at `i` ends, or `i` if there is none; or an error.
+proc xml.start(ref s: Str, i: i64) -> xml.Tag {
+  if text.matches_at(s, "<?xml", i) && xml.is_blank(text.byte_at(s, i + 5)) {
+    match xml.attributes(s, i + 5) {
+      failed(what, at) => xml.Tag.failed(13, at),
+      tag(v, next) => {
+        let what = xml.first_line(v);
+        if what != 0 {
+          xml.no_tag(v, what, i)
+        } else if text.matches_at(s, "?>", next) {
+          xml.Tag.tag(v, next + 2)
+        } else {
+          xml.no_tag(v, 13, next)
+        }
+      },
+    }
+  } else {
+    xml.Tag.tag(vec.new(), i)
+  }
+}
+
+// What stands after the root: nothing but white space, comments and instructions.
+proc xml.finish(ref s: Str, root: xml.Node, i: i64) -> xml.Parsed {
+  loop (root: xml.Node = root, i: i64 = i) -> xml.Parsed {
+    let i = xml.blank(s, i);
+    if Str.len(s) <= i {
+      break(xml.Parsed.ok(root))
+    } else if text.matches_at(s, "<!--", i) || text.matches_at(s, "<?", i) {
+      match xml.special(s, i, vec.new()) {
+        step(v, next) => {
+          vec.drain(v, xml.free_open);
+          continue(root, next)
+        },
+        failed(v, what, at) => {
+          xml.Node.free(root);
+          break(xml.failed(v, what, at))
+        },
+        root(x, next) => {
+          xml.Node.free(x);
+          continue(root, next)
+        },
+      }
+    } else {
+      xml.Node.free(root);
+      break(xml.Parsed.error(xml.Error.error(12, i)))
+    }
+  }
+}
+
+proc xml.document(ref s: Str, i: i64) -> xml.Parsed {
+  loop (v: vec.Vec(xml.Open) = vec.new(), i: i64 = i, doctype: Bool = false) -> xml.Parsed {
+    let none = vec.len(v) == 0;
+    let i = if none { xml.blank(s, i) } else { i };
+    let b = text.byte_at(s, i);
+    let c = text.byte_at(s, i + 1);
+    if b < 0 {
+      let at = if 0 < vec.len(v) { v[vec.len(v) - 1].at } else { i };
+      break(xml.failed(v, if none { 12 } else { 3 }, at))
+    } else if b != '<' {
+      if none {
+        break(xml.failed(v, 12, i))
+      } else {
+        match xml.run(s, i, -1) {
+          failed(what, at) => break(xml.failed(v, what, at)),
+          run(out, next) => continue(xml.add(v, xml.Node.text(out)), next, doctype),
+        }
+      }
+    } else if c == '!' && none && text.matches_at(s, "<!DOCTYPE", i) {
+      let next = xml.after_doctype(s, i + 9);
+      if doctype || !xml.is_blank(text.byte_at(s, i + 9)) {
+        break(xml.failed(v, 15, i))
+      } else if next < 0 {
+        break(xml.failed(v, 3, i))
+      } else {
+        continue(v, next, true)
+      }
+    } else {
+      let step = if c == '/' {
+        xml.closed(s, i, v)
+      } else if c == '!' || c == '?' {
+        xml.special(s, i, v)
+      } else {
+        xml.opened(s, i, v)
+      };
+      match step {
+        step(v, next) => continue(v, next, doctype),
+        failed(v, what, at) => break(xml.failed(v, what, at)),
+        root(x, next) => break(xml.finish(s, x, next)),
+      }
+    }
+  }
+}
+
+// The root element of the document that is all of `s`.
+proc xml.parse(ref s: Str) -> xml.Parsed {
+  let end = text.utf8_end(s);
+  let good = xml.good_from(s, 0, end);
+  if good < Str.len(s) {
+    let wide = text.byte_at(s, 1) == 0 || text.byte_at(s, 0) == 0 || 254 <= text.byte_at(s, 0);
+    xml.Parsed.error(xml.Error.error(if wide { 14 } else { 1 }, good))
+  } else {
+    match xml.start(s, if text.matches_at(s, "\xef\xbb\xbf", 0) { 3 } else { 0 }) {
+      failed(what, at) => xml.Parsed.error(xml.Error.error(what, at)),
+      tag(v, next) => {
+        xml.free_all(v);
+        xml.document(s, next)
+      },
+    }
+  }
+}
+
+// ----- Writing -----
+
+// `s` with entities for what has a meaning in XML. A control character, which XML does not have, becomes U+FFFD.
+proc xml.put_text(out: Str, ref s: Str, inside: Bool) -> Str {
+  loop (out: Str = out, from: i64 = 0, i: i64 = 0) -> Str {
+    let b = text.byte_at(s, i);
+    if b < 0 {
+      break(text.append_range(out, s, from, i))
+    } else if (b < 32 && (inside || (b != '\n' && b != '\t'))) || b == '&' || b == '<' || b == '>'
+      || (inside && b == '"') {
+      let out = text.append_range(out, s, from, i);
+      let what = match b {
+        '&' => "&amp;",
+        '<' => "&lt;",
+        '>' => "&gt;",
+        '"' => "&quot;",
+        '\n' => "&#10;",
+        '\t' => "&#9;",
+        '\r' => "&#13;",
+        _ => "\u{fffd}",
+      };
+      let out = Str.concat(out, what);
+      Str.drop(what);
+      continue(out, i + 1, i + 1)
+    } else {
+      continue(out, from, i + 1)
+    }
+  }
+}
+
+// `s` with a space between two bytes `a` and `b`, which would end what it stands in.
+proc xml.put_apart(out: Str, ref s: Str, a: i64, b: i64) -> Str {
+  loop (out: Str = out, i: i64 = 0) -> Str {
+    let c = text.byte_at(s, i);
+    if c < 0 {
+      break(if 0 < i && a == b && text.byte_at(s, i - 1) == a { Str.push(out, ' ') } else { out })
+    } else if c == b && 0 < i && text.byte_at(s, i - 1) == a {
+      continue(Str.push(Str.push(out, ' '), c), i + 1)
+    } else {
+      continue(Str.push(out, c), i + 1)
+    }
+  }
+}
+
+fn xml.is_text(ref x: xml.Node) -> Bool {
+  match x {
+    text(_) => true,
+    element(_, _, _) => false,
+    comment(_) => false,
+    instruction(_, _) => false,
+  }
+}
+
+fn xml.has_text(ref v: vec.Vec(xml.Node), i: i64) -> Bool where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { xml.is_text(v[i]) || xml.has_text(v, i + 1) } else { false }
+}
+
+fn xml.spaces(out: Str, n: i64) -> Str decreases n {
+  if n <= 0 { out } else { xml.spaces(Str.push(out, ' '), n - 1) }
+}
+
+fn xml.new_line(out: Str, indent: i64) -> Str {
+  if indent < 0 { out } else { xml.spaces(Str.push(out, '\n'), 2 * indent) }
+}
+
+// Writes `x` after `out`. `indent`: how many levels are around it; below 0 there are no line ends but those of the text.
+proc xml.put(out: Str, ref x: xml.Node, indent: i64) -> Str {
+  match x {
+    text(s) => xml.put_text(out, s, false),
+    comment(s) => Str.concat(xml.put_apart(Str.concat(out, "<!--"), s, '-', '-'), "-->"),
+    instruction(name, s) => {
+      let out = Str.concat(Str.concat(out, "<?"), name);
+      let out = if 0 < Str.len(s) { xml.put_apart(Str.push(out, ' '), s, '?', '>') } else { out };
+      Str.concat(out, "?>")
+    },
+    element(name, attributes, children) => {
+      let out = Str.concat(Str.push(out, '<'), name);
+      let out = loop (out: Str = out, i: i64 = 0) -> Str {
+        if 0 <= i && i < vec.len(attributes) {
+          let out = Str.concat(Str.push(out, ' '), attributes[i].name);
+          let out = xml.put_text(Str.concat(out, "=\""), attributes[i].value, true);
+          continue(Str.push(out, '"'), i + 1)
+        } else {
+          break(out)
+        }
+      };
+      if vec.len(children) == 0 {
+        Str.concat(out, "/>")
+      } else {
+        // White space around text would be a part of it.
+        let inner = if indent < 0 || xml.has_text(children, 0) { -1 } else { indent + 1 };
+        let out = loop (out: Str = Str.push(out, '>'), i: i64 = 0) -> Str {
+          if 0 <= i && i < vec.len(children) {
+            continue(xml.put(xml.new_line(out, inner), children[i], inner), i + 1)
+          } else {
+            break(out)
+          }
+        };
+        let out = if inner < 0 { out } else { xml.new_line(out, indent) };
+        Str.push(Str.concat(Str.concat(out, "</"), name), '>')
+      }
+    },
+  }
+}
+
+// `x` in one piece, which reads as the same again. For a file put `<?xml version="1.0"?>` before it, which may be left out.
+proc xml.to_str(ref x: xml.Node) -> Str { xml.put("", x, -1) }
+
+// `x` with a line for each element, and two spaces for each level. An element with text in it stays on one line.
+proc xml.pretty(ref x: xml.Node) -> Str { Str.push(xml.put("", x, 0), '\n') }
+
+// ----- Looking -----
+
+// The value of the attribute `name` of the element `x`.
+fn xml.attribute(ref x: xml.Node, name: Str) -> option.Owned(Str) {
+  let r = match x {
+    element(_, v, _) => {
+      let i = xml.find_from(v, name, 0);
+      if 0 <= i && i < vec.len(v) {
+        option.Owned.some(Str.clone(v[i].value))
+      } else {
+        option.Owned.none(Str)
+      }
+    },
+    text(_) => option.Owned.none(Str),
+    comment(_) => option.Owned.none(Str),
+    instruction(_, _) => option.Owned.none(Str),
+  };
+  let _ = Str.drop(name);
+  r
+}
+
+fn xml.is_named(ref x: xml.Node, ref name: Str) -> Bool {
+  match x {
+    element(n, _, _) => Str.eq(n, name) || Str.eq(name, "*"),
+    text(_) => false,
+    comment(_) => false,
+    instruction(_, _) => false,
+  }
+}
+
+proc xml.push_text(out: Str, ref x: xml.Node) -> Str {
+  match x {
+    text(s) => Str.concat(out, s),
+    comment(_) => out,
+    instruction(_, _) => out,
+    element(_, _, v) => loop (out: Str = out, i: i64 = 0) -> Str {
+      if 0 <= i && i < vec.len(v) { continue(xml.push_text(out, v[i]), i + 1) } else { break(out) }
+    },
+  }
+}
+
+// All text inside of `x`.
+proc xml.text_of(ref x: xml.Node) -> Str { xml.push_text("", x) }
+
+proc xml.each_from(ref x: xml.Node, ref path: Str, from: i64, run: proc(ref x: xml.Node)) {
+  let to = option.or(text.find_byte(path, '/', from), Str.len(path));
+  let name = text.slice(path, from, to);
+  match x {
+    element(_, _, v) => loop (i: i64 = 0) -> Unit {
+      if 0 <= i && i < vec.len(v) {
+        if xml.is_named(v[i], name) {
+          if to < Str.len(path) { xml.each_from(v[i], path, to + 1, run) } else { run(v[i]) }
+        }
+        continue(i + 1)
+      } else {
+        break(Unit.unit)
+      }
+    },
+    text(_) => Unit.unit,
+    comment(_) => Unit.unit,
+    instruction(_, _) => Unit.unit,
+  }
+  Str.drop(name)
+}
+
+// Calls `run` with each element that the path leads to from `x`, in their order: `book/title` are the `title` in each `book` in `x`.
+// `*` is any name.
+proc xml.each(ref x: xml.Node, path: Str, run: proc(ref x: xml.Node)) {
+  xml.each_from(x, path, 0, run);
+  Str.drop(path)
+}
+
+proc xml.first_from(ref x: xml.Node, ref path: Str, from: i64) -> option.Owned(Str) {
+  if Str.len(path) <= from {
+    option.Owned.some(xml.text_of(x))
+  } else if text.byte_at(path, from) == '@' {
+    xml.attribute(x, text.slice(path, from + 1, Str.len(path)))
+  } else {
+    let to = option.or(text.find_byte(path, '/', from), Str.len(path));
+    let name = text.slice(path, from, to);
+    let r = match x {
+      element(_, _, v) => loop (i: i64 = 0) -> option.Owned(Str) {
+        if 0 <= i && i < vec.len(v) {
+          if xml.is_named(v[i], name) {
+            match xml.first_from(v[i], path, to + 1) {
+              none => continue(i + 1),
+              some(s) => break(option.Owned.some(s)),
+            }
+          } else {
+            continue(i + 1)
+          }
+        } else {
+          break(option.Owned.none(Str))
+        }
+      },
+      text(_) => option.Owned.none(Str),
+      comment(_) => option.Owned.none(Str),
+      instruction(_, _) => option.Owned.none(Str),
+    };
+    Str.drop(name);
+    r
+  }
+}
+
+// The text of the first element that the path leads to; `book/@id` is an attribute.
+proc xml.first(ref x: xml.Node, path: Str) -> option.Owned(Str) {
+  let r = xml.first_from(x, path, 0);
+  Str.drop(path);
+  r
+}
+
+// The same, or `other` if there is none: `xml.str(x, "book/title", "")`.
+proc xml.str(ref x: xml.Node, path: Str, other: Str) -> Str {
+  match xml.first(x, path) {
+    none => other,
+    some(s) => {
+      Str.drop(other);
+      s
+    },
+  }
+}
+
+// ----- Names with a namespace -----
+
+// `scope` has the prefixes and what they stand for, the inner ones last.
+fn xml.meaning(ref scope: vec.Vec(xml.Attribute), ref name: Str, end: i64, i: i64) -> i64
+  where i <= vec.len(scope) decreases i {
+  if 0 < i {
+    if Str.len(scope[i - 1].name) == end && text.matches_at(name, scope[i - 1].name, 0) {
+      i - 1
+    } else {
+      xml.meaning(scope, name, end, i - 1)
+    }
+  } else {
+    -1
+  }
+}
+
+// `{uri}local` for the name `prefix:local`; "" if nobody says what the prefix is.
+fn xml.full_name(ref scope: vec.Vec(xml.Attribute), ref name: Str, inside: Bool) -> Str {
+  let colon = option.or(text.find_byte(name, ':', 0), -1);
+  let local = text.slice(name, colon + 1, Str.len(name));
+  if !xml.starts_name(xml.char_at(local, 0)) || colon == 0
+    || option.is_some(text.find_byte(local, ':', 0)) {
+    let _ = Str.drop(local);
+    ""
+  } else if colon < 0 && inside {
+    local
+  } else {
+    let i = xml.meaning(scope, name, if colon < 0 { 0 } else { colon }, vec.len(scope));
+    if 0 <= i && i < vec.len(scope) {
+      if Str.len(scope[i].value) == 0 {
+        local
+      } else {
+        let out = Str.push(Str.concat("{", scope[i].value), '}');
+        let out = Str.concat(out, local);
+        let _ = Str.drop(local);
+        out
+      }
+    } else if colon < 0 {
+      local
+    } else {
+      let _ = Str.drop(local);
+      ""
+    }
+  }
+}
+
+// `scope` and what the attributes `v` add to it.
+proc xml.inner_scope(ref scope: vec.Vec(xml.Attribute), ref v: vec.Vec(xml.Attribute)) -> vec.Vec(
+  xml.Attribute
+) {
+  loop (r: vec.Vec(xml.Attribute) = vec.clone(scope, xml.Attribute.clone), i: i64 = 0) -> vec.Vec(
+    xml.Attribute
+  ) {
+    if 0 <= i && i < vec.len(v) {
+      if Str.eq(v[i].name, "xmlns") {
+        continue(vec.push(r, xml.Attribute.attribute("", Str.clone(v[i].value))), i + 1)
+      } else if text.starts_with(v[i].name, "xmlns:") {
+        let prefix = text.slice(v[i].name, 6, Str.len(v[i].name));
+        continue(vec.push(r, xml.Attribute.attribute(prefix, Str.clone(v[i].value))), i + 1)
+      } else {
+        continue(r, i + 1)
+      }
+    } else {
+      break(r)
+    }
+  }
+}
+
+type xml.Names : Own { names(attributes: vec.Vec(xml.Attribute), good: Bool) }
+
+proc xml.full_names(ref scope: vec.Vec(xml.Attribute), v: vec.Vec(xml.Attribute)) -> xml.Names {
+  let r = loop (r: xml.Names = xml.Names.names(vec.new(), true), i: i64 = 0) -> xml.Names {
+    let names(out, good) = r;
+    if 0 <= i && i < vec.len(v) {
+      if Str.eq(v[i].name, "xmlns") {
+        continue(xml.Names.names(out, good), i + 1)
+      } else if text.starts_with(v[i].name, "xmlns:") {
+        // A prefix has to stand for something, and has to be one.
+        let good = good && 0 < Str.len(v[i].value) && xml.starts_name(xml.char_at(v[i].name, 6))
+          && !option.is_some(text.find_byte(v[i].name, ':', 6));
+        continue(xml.Names.names(out, good), i + 1)
+      } else {
+        let name = xml.full_name(scope, v[i].name, true);
+        let good = good && 0 < Str.len(name) && xml.find_from(out, name, 0) < 0;
+        let x = xml.Attribute.attribute(name, Str.clone(v[i].value));
+        continue(xml.Names.names(vec.push(out, x), good), i + 1)
+      }
+    } else {
+      break(xml.Names.names(out, good))
+    }
+  };
+  xml.free_all(v);
+  r
+}
+
+proc xml.reversed(v: vec.Vec(xml.Node)) -> vec.Vec(xml.Node) {
+  loop (v: vec.Vec(xml.Node) = v, out: vec.Vec(xml.Node) = vec.new()) -> vec.Vec(xml.Node) {
+    if 0 < vec.len(v) {
+      let taken(rest, x) = vec.pop(v);
+      continue(rest, vec.push(out, x))
+    } else {
+      vec.drain(v, xml.Node.free);
+      break(out)
+    }
+  }
+}
+
+type xml.Many : Own { many(v: vec.Vec(xml.Node), good: Bool) }
+
+type xml.Full : Own { full(x: xml.Node, good: Bool) }
+
+proc xml.full(ref scope: vec.Vec(xml.Attribute), x: xml.Node) -> xml.Full {
+  match x {
+    text(s) => xml.Full.full(xml.Node.text(s), true),
+    comment(s) => xml.Full.full(xml.Node.comment(s), true),
+    instruction(name, s) => xml.Full.full(xml.Node.instruction(name, s), true),
+    element(name, attributes, children) => {
+      let scope = xml.inner_scope(scope, attributes);
+      let whole = xml.full_name(scope, name, false);
+      Str.drop(name);
+      let names(attributes, good) = xml.full_names(scope, attributes);
+      let good = good && 0 < Str.len(whole);
+      let many(children, good) = loop (
+        left: vec.Vec(xml.Node) = xml.reversed(children), out: vec.Vec(xml.Node) = vec.new(),
+        good: Bool = good
+      ) -> xml.Many {
+        if 0 < vec.len(left) {
+          let taken(left, x) = vec.pop(left);
+          let full(x, fine) = xml.full(scope, x);
+          continue(left, vec.push(out, x), good && fine)
+        } else {
+          vec.drain(left, xml.Node.free);
+          break(xml.Many.many(out, good))
+        }
+      };
+      xml.free_all(scope);
+      xml.Full.full(xml.Node.element(whole, attributes, children), good)
+    },
+  }
+}
+
+// `x`, the root of a document, with the names that prefixes stand for: `<a:b xmlns:a="http://c.d">` is an element with the name
+// `{http://c.d}b`. The attributes `xmlns` are gone. `none`: there is a prefix that nobody has declared.
+proc xml.with_namespaces(x: xml.Node) -> option.Owned(xml.Node) {
+  let first = xml.Attribute.attribute("xml", "http://www.w3.org/XML/1998/namespace");
+  let scope = vec.push(vec.new(xml.Attribute), first);
+  let full(x, good) = xml.full(scope, x);
+  xml.free_all(scope);
+  if good {
+    option.Owned.some(x)
+  } else {
+    xml.Node.free(x);
+    option.Owned.none()
+  }
+}
