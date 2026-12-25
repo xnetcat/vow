@@ -356,8 +356,33 @@ fn every_module_of_the_library_both_ways() {
         both_ways(name, &before, src, &mut here);
         hidden.lock().expect("no panic").extend(here);
     });
-    let hidden = hidden.into_inner().expect("no panic");
-    assert!(hidden.len() < 12, "{hidden:#?}");
+    // What these stand for in full cannot be written with the names that they have: a type in it needs a variable that another one
+    // of that name hides, or a field that another field's type needs. A new declaration does better without; if it cannot, it goes here.
+    let known = [
+        "bigint.vow: bigint.joined",
+        "heap.vow: heap.order.push_items",
+        "heap.vow: heap.order.top_ordered",
+        "heap.vow: heap.replace",
+        "laws/bigint.vow: bigint.digits.all_below",
+        "laws/bigint.vow: bigint.digits.less_past",
+        "laws/bigint.vow: bigint.of_above",
+        "laws/bigint.vow: bigint.of_below",
+        "laws/natural.vow: natural.less_more",
+        "laws/sort.vow: sort.check_saw",
+        "laws/sort.vow: sort.finish_is",
+        "laws/table.vow: table.change_here",
+        "laws/table.vow: table.change_on",
+        "laws/table.vow: table.renumber_is",
+        "regex.vow: regex.start_from",
+        "soa.vow: soa.last",
+        "soa.vow: soa.set_other",
+        "sort.vow: sort.check",
+        "sort.vow: sort.risen",
+    ];
+    let mut new = hidden.into_inner().expect("no panic");
+    new.retain(|n| !known.contains(&n.as_str()));
+    new.sort();
+    assert_eq!(new, [""; 0]);
 }
 
 /// Writes the modules of `std/` with short forms, for a time when nobody else changes them:

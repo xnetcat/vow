@@ -305,6 +305,27 @@ fn the_lock_must_match_the_manifests() {
     w.ok("outer", &["test"]);
 }
 
+/// `snappy` was the name of a package before `std/snappy.vow` took it. The dependency has another name since, and the lock
+/// with the old one can be written again.
+#[test]
+fn a_lock_with_a_name_that_the_library_took_later() {
+    let w = World::new("pkg-lock-name");
+    w.package("squeeze", "squeeze", "", &[("squeeze.vow", "fn squeeze.f() -> i64 { 1 }\n")]);
+    w.package("other", "other", "", &[("other.vow", "fn other.f() -> i64 { 2 }\n")]);
+    w.package("app", "app", "dep other path \"../other\"\ndep squeeze path \"../squeeze\"\n", &[]);
+    w.ok("app", &["fetch"]);
+    let right = w.read("app/vow.lock");
+    let old = right.replace("path squeeze \"../squeeze\"", "path snappy \"../snappy\"").replace("deps\n", "deps snappy\n");
+    assert!(old != right && old.contains("path snappy"));
+    w.put("app/vow.lock", &old);
+    w.ok("app", &["fetch"]);
+    assert_eq!(w.read("app/vow.lock"), right);
+    // In a manifest it is still refused.
+    w.package("app", "app", "dep snappy path \"../squeeze\"\n", &[]);
+    let out = w.vow_in("app", &["fetch"]);
+    assert!(out.status == Some(1) && out.stderr.contains("the standard library uses it"), "{}", out.stderr);
+}
+
 #[test]
 fn a_package_file_cannot_leave_its_package() {
     let w = World::new("pkg-escape");

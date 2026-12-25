@@ -8,11 +8,11 @@ vow-recheck:test:agreement	240
 vow-cli:lib:vow_cli	229
 vow-recheck:test:fuzz	196
 vow-backend:test:par	174
+vow-cli:test:stdlib	170
 vow-cli:test:parallel	150
 vow-cli:test:crypto	136
 vow-lower:test:strangers	127
 vow-cli:test:wasm_threads	125
-vow-cli:test:stdlib	170
 vow-lower:test:task	122
 vow-cli:test:ui	119
 vow-backend:test:sys	114
@@ -33,7 +33,7 @@ vow-cli:test:guide	71
 vow-cli:test:short	67
 vow-backend:test:simd	61
 vow-cli:test:fmt	61
-vow-cli:test:tools	60
+vow-cli:test:tools	90
 vow-cli:test:http	52
 vow-cli:test:remembered	51
 vow-recheck:test:types	51

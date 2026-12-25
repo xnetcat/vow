@@ -237,7 +237,7 @@ pub struct Names {
     pub provided: Vec<(String, String)>,
     /// The paths of the imports and their bytes, with the quotes.
     pub imports: Vec<(String, Range<usize>)>,
-    /// The names that a last arm gives to the whole value.
+    /// The names that a last arm gives to the whole value, and the paths that begin with one there.
     pub wholes: Vec<String>,
     declared: HashMap<String, usize>,
 }
@@ -247,9 +247,17 @@ impl Names {
         Names::beside(text, &HashSet::new())
     }
 
-    /// The names of `text` in a program where other files declare `globals`: such a name alone as the last arm of a
-    /// match is a constructor.
-    pub fn beside(text: Rc<str>, globals: &HashSet<String>) -> Names {
+    /// These names in a program where other files declare the names for which `global` holds. A name alone as the last
+    /// arm of a match is the value or a constructor, and which one can depend on them.
+    pub fn among(self: Rc<Names>, global: impl Fn(&str) -> bool) -> Rc<Names> {
+        let globals: HashSet<String> = self.wholes.iter().filter(|n| global(n)).cloned().collect();
+        if globals.is_empty() {
+            return self;
+        }
+        Rc::new(Names::beside(self.text.clone(), &globals))
+    }
+
+    fn beside(text: Rc<str>, globals: &HashSet<String>) -> Names {
         let tokens = tokens(&text);
         let items = items(&tokens);
         let mut out = Names {
@@ -287,6 +295,7 @@ impl Names {
             if let Some((name, at)) = &item.name {
                 out.site(Site { name: name.clone(), kind, at: at.clone(), item: i, whole: item.span.clone() });
             }
+            let same = |o: &&Item| item.group.is_some() && o.group == item.group;
             let mut scan = Scan {
                 tokens: &tokens,
                 i: item.rest,
@@ -296,6 +305,7 @@ impl Names {
                 loops: Vec::new(),
                 depth: 0,
                 globals,
+                group: items.iter().filter(same).filter_map(|o| o.name.as_ref()).map(|n| n.0.clone()).collect(),
                 out: &mut out,
             };
             scan.item(item);
@@ -542,8 +552,9 @@ fn returns(tokens: &[Token], i: usize) -> bool {
 }
 
 struct Scan<'t> {
-    /// What other files declare, as far as it matters.
+    /// What other files declare, as far as it matters, and the procs of the group `rec { .. }` around this one.
     globals: &'t HashSet<String>,
+    group: Vec<String>,
     tokens: &'t [Token],
     i: usize,
     end: usize,
@@ -1430,13 +1441,24 @@ impl Scan<'_> {
     /// The uses from `uses` on are those in the arm.
     fn whole_value(&mut self, at: usize, scope: usize, uses: usize) {
         let Tok::Ident(name) = &self.tokens[at].tok else { return };
-        let means = |u: &Use| u.kind == (UseKind::Path { variable: None }) && u.path.split('.').next() == Some(name);
-        let declared = self.globals.contains(name) || self.out.sites.iter().any(|s| s.name == *name);
-        if name == "_" || declared || !self.out.uses[uses..].iter().any(means) {
+        // `name.f` is what is declared with this name, as far as there is such a thing. A constant is not: it does not
+        // hide the field of a variable.
+        let declared = |path: &str| {
+            let is = |s: &Site| s.name == path && !(s.kind == SiteKind::Const && path.contains('.'));
+            let here = self.out.sites.iter().any(is) || self.group.iter().any(|n| n == path);
+            here || self.globals.contains(path)
+        };
+        let found = self.out.uses.iter().enumerate().skip(uses);
+        let found = found.filter(|(_, u)| u.kind == (UseKind::Path { variable: None }) && u.path.split('.').next() == Some(name));
+        let found: Vec<usize> = found.filter(|(_, u)| !declared(&u.path)).map(|(i, _)| i).collect();
+        if name == "_" || declared(name) || found.is_empty() {
             return;
         }
         let new = self.out.binders.len();
-        self.out.uses[uses..].iter_mut().filter(|u| means(u)).for_each(|u| u.kind = UseKind::Path { variable: Some(new) });
+        for i in found {
+            self.out.uses[i].kind = UseKind::Path { variable: Some(new) };
+            self.out.wholes.push(self.out.uses[i].path.clone());
+        }
         let place = range(&self.tokens[at]);
         let arm = self.out.uses.iter().rposition(|u| u.kind == UseKind::Constructor && u.at() == place);
         arm.into_iter().for_each(|i| drop(self.out.uses.remove(i)));

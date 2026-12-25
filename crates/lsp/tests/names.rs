@@ -9,6 +9,7 @@ use std::rc::Rc;
 use support::{at_once, repository};
 use vow_cli::derives::Runner;
 use vow_cli::{load, FIRST_USER_FILE, STD_FILES};
+use vow_core::builtins::GlobalKind;
 use vow_core::Decl;
 use vow_lsp::names::{derived, Names, Role, SiteKind, UseKind};
 use vow_syntax::{parse_file, parse_file_expanding, Globals, ParseOptions, DERIVE_WORDS};
@@ -64,7 +65,65 @@ fn hashes(decls: &[Decl]) -> HashMap<String, [u8; 32]> {
     decls.iter().map(|d| (d.name().to_string(), vow_kernel::decl_hash(d, &|n| Some(vow_kernel::sha256(n.as_bytes()))))).collect()
 }
 
-/// Every variable gets a name that nothing else has. The program must stay the same.
+/// Every variable of `text` gets a name that nothing else has. The program must stay the same.
+/// These are the names that the server found.
+#[track_caller]
+fn same_when_renamed(path: &Path, text: &str) -> Rc<Names> {
+    let (before, globals) = front(path, text).expect("it parses");
+    let names = Rc::new(Names::of(Rc::from(text)));
+    let own = before.first().and_then(|d| globals.file_of(d.name()));
+    // `x.f` is a constant only where `x` is no variable.
+    let beats = |n: &str| globals.kind(n).is_some_and(|k| !(n.contains('.') && matches!(k, GlobalKind::Const)));
+    let names = names.among(|n| beats(n) && globals.file_of(n) != own);
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for (i, b) in names.binders.iter().enumerate() {
+        if !b.role.is_field() {
+            edits.push((b.at.start, b.at.end, format!("zz{i}")));
+        }
+    }
+    for u in &names.uses {
+        if let UseKind::Argument { of } = &u.kind {
+            let own = names.declared_index(of).and_then(|s| names.parameter(s, &u.path));
+            if let Some(p) = own.filter(|p| !matches!(names.binders[*p].role, Role::Field(_))) {
+                edits.push((u.at().start, u.at().end, format!("zz{p}")));
+            }
+            continue;
+        }
+        let UseKind::Path { variable: Some(v) } = u.kind else { continue };
+        if u.path.contains('.') && beats(&u.path) {
+            continue;
+        }
+        let new = match names.binders[v].role {
+            // A field is in scope in the fields after it, and keeps its name here.
+            Role::Field(_) | Role::Result(_) => continue,
+            _ => format!("zz{v}"),
+        };
+        edits.push((u.parts[0].start, u.parts[0].end, new));
+    }
+    edits.sort();
+    let mut new = text.to_string();
+    for (start, end, by) in edits.iter().rev() {
+        new.replace_range(*start..*end, by);
+    }
+    let (after, _) = front(path, &new).unwrap_or_else(|e| panic!("{}: {e}\n{new}", path.display()));
+    let (before, after) = (hashes(&before), hashes(&after));
+    for (name, hash) in &before {
+        assert_eq!(after.get(name), Some(hash), "{}: {name}", path.display());
+    }
+    // What is no variable is a global.
+    for u in names.uses.iter().filter(|u| matches!(u.kind, UseKind::Path { variable: None })) {
+        let special = ["Eq", "refl", "Eq.elim", "print", "print_line", "self"].contains(&&*u.path);
+        // In `provide S = m(a)`, `m` is what the names of several procs begin with. There is one for
+        // each operation of `S`, or the program would not parse.
+        let from = u.at().start;
+        let service = names.services.iter().rfind(|s| s.end <= from).map(|s| text[s.end..from].trim());
+        let begins = service.is_some_and(|between| between == "=" || between.starts_with('(') && between.ends_with(") ="));
+        let special = special || names.c_word(u).is_some();
+        assert!(special || begins || globals.kind(&u.path).is_some(), "{}: `{}` is unknown", path.display(), u.path);
+    }
+    names
+}
+
 #[test]
 fn variables_have_the_scopes_of_the_compiler() {
     let programs = programs();
@@ -72,57 +131,44 @@ fn variables_have_the_scopes_of_the_compiler() {
     let parts: Vec<&[PathBuf]> = programs.chunks(programs.len().div_ceil(4)).collect();
     at_once(&parts, |_, part| {
         for path in *part {
-            let text = std::fs::read_to_string(path).expect("a file");
-            let (before, globals) = front(path, &text).expect("it parses");
-            let names = Names::of(Rc::from(text.as_str()));
-            let mut edits: Vec<(usize, usize, String)> = Vec::new();
-            for (i, b) in names.binders.iter().enumerate() {
-                if !b.role.is_field() {
-                    edits.push((b.at.start, b.at.end, format!("zz{i}")));
-                }
-            }
-            for u in &names.uses {
-                if let UseKind::Argument { of } = &u.kind {
-                    let own = names.declared_index(of).and_then(|s| names.parameter(s, &u.path));
-                    if let Some(p) = own.filter(|p| !matches!(names.binders[*p].role, Role::Field(_))) {
-                        edits.push((u.at().start, u.at().end, format!("zz{p}")));
-                    }
-                    continue;
-                }
-                let UseKind::Path { variable: Some(v) } = u.kind else { continue };
-                if u.path.contains('.') && globals.kind(&u.path).is_some() {
-                    continue;
-                }
-                let new = match names.binders[v].role {
-                    // A field is in scope in the fields after it, and keeps its name here.
-                    Role::Field(_) | Role::Result(_) => continue,
-                    _ => format!("zz{v}"),
-                };
-                edits.push((u.parts[0].start, u.parts[0].end, new));
-            }
-            edits.sort();
-            let mut new = text.clone();
-            for (start, end, by) in edits.iter().rev() {
-                new.replace_range(*start..*end, by);
-            }
-            let (after, _) = front(path, &new).unwrap_or_else(|e| panic!("{}: {e}\n{new}", path.display()));
-            let (before, after) = (hashes(&before), hashes(&after));
-            for (name, hash) in &before {
-                assert_eq!(after.get(name), Some(hash), "{}: {name}", path.display());
-            }
-            // What is no variable is a global.
-            for u in names.uses.iter().filter(|u| matches!(u.kind, UseKind::Path { variable: None })) {
-                let special = ["Eq", "refl", "Eq.elim", "print", "print_line", "self"].contains(&&*u.path);
-                // In `provide S = m(a)`, `m` is what the names of several procs begin with. There is one for
-                // each operation of `S`, or the program would not parse.
-                let from = u.at().start;
-                let service = names.services.iter().rfind(|s| s.end <= from).map(|s| text[s.end..from].trim());
-                let begins = service.is_some_and(|between| between == "=" || between.starts_with('(') && between.ends_with(") ="));
-                let special = special || names.c_word(u).is_some();
-                assert!(special || begins || globals.kind(&u.path).is_some(), "{}: `{}` is unknown", path.display(), u.path);
-            }
+            same_when_renamed(path, &std::fs::read_to_string(path).expect("a file"));
         }
     });
+}
+
+/// In the last arm `p => ..`, `p` is the value if the arm uses it. `p.f` is no use of it where that is the name of a
+/// function: one before it, itself, one of the same group or one of another file. A constant `p.f` does not count.
+#[test]
+fn a_last_arm_is_a_constructor_beside_functions_that_begin_with_its_name() {
+    let own = "import \"std/vec.vow\";
+type Kind { raw, zlib, vec }
+type P { p(n: i64), q(n: i64) }
+fn vec.number(n: i64) -> i64 { n + 1 }
+fn p.f(n: i64) -> i64 { n }
+fn p.g(p: P) -> i64 { match p { p(n) => n, q(n) => n } }
+";
+    let constructor = [
+        "fn t(k: Kind, n: i64) -> i64 { match k { raw => 0, zlib => 1, vec => if vec.number(n) == 3 { 2 } else { 3 } } }",
+        "fn t(k: Kind, ref v: vec.Vec(i64)) -> i64 { match k { raw => 0, zlib => 1, vec => vec.len(v) } }",
+        "fn vec.t(k: Kind, n: i64) -> i64 decreases n { match k { raw => 0, zlib => 1, vec => if 0 < n { vec.t(k, n - 1) } else { 7 } } }",
+        "rec {
+  proc t(k: Kind, n: i64) -> i64 { match k { raw => 0, zlib => 1, vec => if 0 < n { vec.u(k, n - 1) } else { 7 } } }
+  proc vec.u(k: Kind, n: i64) -> i64 { if 0 < n { t(k, n - 1) } else { 0 } }
+}",
+    ];
+    let value = [
+        "fn t(a: P) -> i64 { match a { p(1) => 1, p => p.g(p) } }",
+        "fn t(a: P) -> i64 { match a { p(1) => 1, p => p.f(match p { p(n) => n, q(n) => n }) } }",
+        "fn t(a: P) -> i64 { match a { p(1) => 1, vec => p.g(vec) + vec.number(2) } }",
+        "type R { r(n: i64) } fn t(a: R) -> i64 { match a { r(1) => 1, s => s.n } }",
+        "type R { r(n: i64) } const s.n: i64 = 9; fn t(a: R) -> i64 { match a { r(1) => 1, s => s.n } }",
+    ];
+    for (rest, wholes) in constructor.iter().map(|t| (t, 0)).chain(value.iter().map(|t| (t, 1))) {
+        let text = format!("{own}{rest}\n");
+        let names = same_when_renamed(Path::new("small.vow"), &text);
+        let found = names.binders.iter().filter(|b| b.scope.start > own.len() && ["p", "vec", "s"].contains(&&*b.name));
+        assert_eq!(found.count(), wholes, "{rest}");
+    }
 }
 
 /// A parameter that comes back from C with something else is also a field of the type of the results. One that comes back

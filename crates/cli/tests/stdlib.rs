@@ -64,7 +64,7 @@ macro_rules! modules {
     };
 }
 
-modules! { deque heap set intset ordmap encoding url args cli regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc }
+modules! { deque heap set intset ordmap encoding url args cli regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc checksum blake3 inflate deflate lz4 snappy zstd brotli xz archive tar zip image png jpeg gif }
 
 /// What `auto` knows of `vec.Vec`, whose laws are part of what is trusted.
 #[test]
@@ -82,6 +82,7 @@ fn agrees_with_node(name: &str) {
     assert_eq!(built.status, Some(0), "{name}:\n{}", built.stderr);
     let out = run_cmd(Command::new("node").arg(peer.join(format!("{name}.mjs"))).arg(&program), Duration::from_secs(300));
     assert_eq!(out.status, Some(0), "{name}:\n{}{}", out.stdout, out.stderr);
+    out.stdout.lines().filter(|l| l.starts_with("skipped")).for_each(|l| println!("{l}"));
 }
 
 macro_rules! peers {
@@ -93,7 +94,23 @@ macro_rules! peers {
     )*};
 }
 
-peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex bigint_like_node bigint decimal_like_node decimal csv_like_node csv log_like_node log path_like_node path uuid_like_node uuid semver_like_node semver gzip_like_node gzip calendar_like_node calendar unicode_like_node unicode }
+peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex bigint_like_node bigint decimal_like_node decimal csv_like_node csv log_like_node log path_like_node path uuid_like_node uuid semver_like_node semver gzip_like_node gzip calendar_like_node calendar unicode_like_node unicode checksum_like_node checksum blake3_like_reference blake3 lz4_like_reference lz4 zstd_like_node zstd brotli_like_node brotli xz_like_liblzma xz archives_like_reference archive image_like_floating_point image png_like_reference png jpeg_like_floating_point jpeg gif_like_reference gif }
+
+/// Uses of the library that its types are there to refuse: each file in `tests/std/rejected` fails with the code in its first line only.
+#[test]
+fn what_the_types_of_the_library_refuse() {
+    let mut n = 0;
+    for file in std::fs::read_dir(root().join("crates/cli/tests/std/rejected")).expect("read") {
+        let file = file.expect("read").path();
+        let text = std::fs::read_to_string(&file).expect("read");
+        let code = text.lines().next().and_then(|l| l.strip_prefix("// expect: ")).expect("an `// expect: CODE` line");
+        let r = vow(&["check", s(&file)]);
+        assert_eq!(r.status, Some(1), "{}", file.display());
+        assert!(r.stderr.contains(&format!("error[{code}]")) && r.stderr.contains("\n1 error(s)"), "{}: {}", file.display(), r.stderr);
+        n += 1;
+    }
+    assert!(n > 2, "{n} files");
+}
 
 /// Compares `std/NAME.vow` with Python and what it has in its own library: `ci/data_test.py` makes the inputs and knows the answers.
 fn agrees_with_python(name: &str) {
