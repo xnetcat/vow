@@ -7,9 +7,9 @@
   "logical_cpus": 12,
   "kernel": "6.8.0-147-generic",
   "load_average": [
-   9.42041015625,
-   3.94482421875,
-   1.6787109375
+   17.77783203125,
+   24.8212890625,
+   23.818359375
   ]
  },
  "versions": {
@@ -21,8 +21,8 @@
   "blood": "blood 0.0.23 (#304e45c1, store vintage #ce5d0f30)",
   "vow": {
    "path": "target/release/vow",
-   "sha256": "19cf3412dcd7a103fdad30d5e5a9d2896073b62f0fedbcf3d838279f3fa38056",
-   "commit": "171c26e595"
+   "sha256": "f6dbde0b11867ca8f90652550ac9f25c59fe86ad077500ded16c33a54eb9e69f",
+   "commit": "996d9db302"
   },
   "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
   "rg": "ripgrep 14.1.0",
@@ -80,11 +80,11 @@
   },
   "toolchain": {
    "vow": {
-    "bytes": 18019728,
+    "bytes": 18328952,
     "needs": "nothing else"
    },
    "rust": {
-    "bytes": 1327238004,
+    "bytes": 678261850,
     "needs": "a C linker"
    },
    "blood": {

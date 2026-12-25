@@ -17,6 +17,7 @@ import common  # noqa: E402
 import compiling  # noqa: E402
 import features  # noqa: E402
 import mistakes  # noqa: E402
+import page  # noqa: E402
 import speed  # noqa: E402
 
 PARTS = {"programs": speed.programs, "library": speed.library, "tools": speed.tools, "compiling": compiling.compiling, "size": speed.size, "safety": mistakes.safety, "features": features.features}
@@ -35,11 +36,12 @@ def main():
     parser.add_argument("--mistakes", help="with the part `safety`: only these, shown and not kept")
     parser.add_argument("--columns", help="with --mistakes: only these languages")
     parser.add_argument("--accept", action="store_true", help="record what the wrong programs do now as what is expected")
-    parser.add_argument("--page", action="store_true", help="only write the page")
+    parser.add_argument("--page", action="store_true", help="measure nothing, only write docs/COMPARE.md from the results that are there")
+    parser.add_argument("--check", action="store_true", help="measure nothing, only check features.toml and that docs/COMPARE.md is up to date")
     a = parser.parse_args()
     a.size = tuple(int(x) for x in a.size.split("x"))
     a.out = os.path.abspath(a.out)
-    chosen = [] if a.page else a.parts.split(",")
+    chosen = [] if a.page or a.check else a.parts.split(",")
     unknown = [p for p in chosen if p not in PARTS]
     if unknown:
         parser.error(f"unknown part {unknown[0]}")
@@ -53,6 +55,13 @@ def main():
         except Exception as error:
             failed.append(part)
             print(f"FAILED {part}: {error}", file=sys.stderr)
+    if a.check:
+        wrong = features.errors_in(features.table()) + (["docs/COMPARE.md is out of date: python3 bench/compare/run.py --page"] if page.outdated() else [])
+        print("\n".join(wrong) or "the comparison is up to date")
+        return 1 if wrong else 0
+    if not failed and not a.mistakes:
+        page.write()
+        print("wrote docs/COMPARE.md")
     return 1 if failed else 0
 
 

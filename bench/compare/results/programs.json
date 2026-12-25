@@ -1,0 +1,833 @@
+{
+ "part": "programs",
+ "date": "2026-12-25",
+ "provisional": true,
+ "machine": {
+  "cpu": "AMD EPYC Processor (with IBPB)",
+  "logical_cpus": 12,
+  "kernel": "6.8.0-147-generic",
+  "load_average": [
+   17.69921875,
+   22.56396484375,
+   23.095703125
+  ]
+ },
+ "versions": {
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "node": "v22.24.0",
+  "python3": "Python 3.12.3",
+  "perf": "perf version 6.8.12",
+  "blood": "blood 0.0.23 (#304e45c1, store vintage #ce5d0f30)",
+  "vow": {
+   "path": "target/release/vow",
+   "sha256": "f6dbde0b11867ca8f90652550ac9f25c59fe86ad077500ded16c33a54eb9e69f",
+   "commit": "996d9db302"
+  },
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "rg": "ripgrep 14.1.0",
+  "jq": "jq-1.7",
+  "fd": "fdfind 9.0.0"
+ },
+ "runs": 3,
+ "flags": {
+  "vow": "vow build --target linux-x86_64 --no-cache",
+  "blood": "blood build (overflow checked, for x86-64-v3 on x86-64, as is its default), its cache empty",
+  "c-O3": "clang -O3",
+  "c-O3-native": "clang -O3 -march=native",
+  "rust": "rustc --edition 2021 -C opt-level=3",
+  "python": "python3 -I"
+ },
+ "results": {
+  "sieve": {
+   "python": {
+    "instructions": 11064899102.0,
+    "cycles": 3209855210.0,
+    "rss_kb": 49408
+   },
+   "vow": {
+    "instructions": 406580631.0,
+    "cycles": 221791116.0,
+    "rss_kb": 19468,
+    "compile_cpu_s": 0.036076,
+    "binary_bytes": 8240
+   },
+   "blood": {
+    "instructions": 299914788.0,
+    "cycles": 262555314.0,
+    "rss_kb": 21248,
+    "compile_cpu_s": 1.908927,
+    "stripped_bytes": 133792,
+    "binary_bytes": 133800
+   },
+   "c-O3": {
+    "instructions": 413323897.0,
+    "cycles": 272871760.0,
+    "rss_kb": 20864,
+    "compile_cpu_s": 0.132043,
+    "stripped_bytes": 14536,
+    "binary_bytes": 16112
+   },
+   "c-O3-native": {
+    "instructions": 453323856.0,
+    "cycles": 263360995.0,
+    "rss_kb": 20864,
+    "compile_cpu_s": 0.141948,
+    "stripped_bytes": 14536,
+    "binary_bytes": 16112
+   },
+   "rust": {
+    "instructions": 386746645.0,
+    "cycles": 239013364.0,
+    "rss_kb": 21376,
+    "compile_cpu_s": 0.343114,
+    "stripped_bytes": 338352,
+    "binary_bytes": 4493696
+   }
+  },
+  "matmul": {
+   "python": {
+    "instructions": 49232235416.0,
+    "cycles": 15304816051.0,
+    "rss_kb": 31700,
+    "reduced_size": "1 of 8 multiplications"
+   },
+   "c-O3": {
+    "instructions": 3748831795.0,
+    "cycles": 752452057.0,
+    "rss_kb": 5028,
+    "compile_cpu_s": 0.150758,
+    "stripped_bytes": 14552,
+    "binary_bytes": 16208
+   },
+   "blood": {
+    "instructions": 3874634392.0,
+    "cycles": 821405931.0,
+    "rss_kb": 5376,
+    "compile_cpu_s": 2.438284,
+    "stripped_bytes": 139304,
+    "binary_bytes": 139312
+   },
+   "c-O3-native": {
+    "instructions": 1414033365.0,
+    "cycles": 337831129.0,
+    "rss_kb": 5024,
+    "compile_cpu_s": 0.138503,
+    "stripped_bytes": 14552,
+    "binary_bytes": 16208
+   },
+   "vow": {
+    "instructions": 1736542127.0,
+    "cycles": 439322903.0,
+    "rss_kb": 3712,
+    "compile_cpu_s": 0.041028999999999996,
+    "binary_bytes": 10288
+   },
+   "rust": {
+    "instructions": 3748171233.0,
+    "cycles": 793671457.0,
+    "rss_kb": 5632,
+    "compile_cpu_s": 0.32736699999999996,
+    "stripped_bytes": 338912,
+    "binary_bytes": 4494264
+   }
+  },
+  "json": {
+   "python": {
+    "instructions": 17548189339.0,
+    "cycles": 4976126250.0,
+    "rss_kb": 17536,
+    "reduced_size": "3 of 30 parse passes"
+   },
+   "c-O3": {
+    "instructions": 1916870727.0,
+    "cycles": 538064524.0,
+    "rss_kb": 4736,
+    "compile_cpu_s": 0.35590700000000003,
+    "stripped_bytes": 18664,
+    "binary_bytes": 20496
+   },
+   "c-O3-native": {
+    "instructions": 1904262685.0,
+    "cycles": 589398494.0,
+    "rss_kb": 4608,
+    "compile_cpu_s": 0.340975,
+    "stripped_bytes": 18664,
+    "binary_bytes": 20496
+   },
+   "rust": {
+    "instructions": 1981290894.0,
+    "cycles": 580275708.0,
+    "rss_kb": 5248,
+    "compile_cpu_s": 0.40069899999999997,
+    "stripped_bytes": 349768,
+    "binary_bytes": 4507320
+   },
+   "vow": {
+    "instructions": 1729073978.0,
+    "cycles": 547526815.0,
+    "rss_kb": 3328,
+    "compile_cpu_s": 0.18329299999999998,
+    "binary_bytes": 44592
+   },
+   "blood": {
+    "instructions": 2064120936.0,
+    "cycles": 610562051.0,
+    "rss_kb": 4992,
+    "compile_cpu_s": 2.0130280000000003,
+    "stripped_bytes": 158304,
+    "binary_bytes": 158312
+   }
+  },
+  "wordcount": {
+   "python": {
+    "instructions": 28504507762.0,
+    "cycles": 10077711916.0,
+    "rss_kb": 31616
+   },
+   "c-O3-native": {
+    "instructions": 450546558.0,
+    "cycles": 250008266.0,
+    "rss_kb": 13568,
+    "compile_cpu_s": 0.166976,
+    "stripped_bytes": 14560,
+    "binary_bytes": 16264
+   },
+   "rust": {
+    "instructions": 507265616.0,
+    "cycles": 303311015.0,
+    "rss_kb": 14080,
+    "compile_cpu_s": 0.320648,
+    "stripped_bytes": 340640,
+    "binary_bytes": 4496232
+   },
+   "vow": {
+    "instructions": 525895569.0,
+    "cycles": 248834702.0,
+    "rss_kb": 14328,
+    "compile_cpu_s": 0.059345999999999996,
+    "binary_bytes": 17232
+   },
+   "blood": {
+    "instructions": 480222007.0,
+    "cycles": 220273592.0,
+    "rss_kb": 14080,
+    "compile_cpu_s": 1.737719,
+    "stripped_bytes": 145832,
+    "binary_bytes": 145840
+   },
+   "c-O3": {
+    "instructions": 467615279.0,
+    "cycles": 239407409.0,
+    "rss_kb": 13568,
+    "compile_cpu_s": 0.163905,
+    "stripped_bytes": 14560,
+    "binary_bytes": 16264
+   }
+  },
+  "vm": {
+   "python": {
+    "instructions": 94685576208.0,
+    "cycles": 25109393813.0,
+    "rss_kb": 10368
+   },
+   "rust": {
+    "instructions": 1732450367.0,
+    "cycles": 508038744.0,
+    "rss_kb": 1792,
+    "compile_cpu_s": 0.18784199999999998,
+    "stripped_bytes": 338768,
+    "binary_bytes": 4494160
+   },
+   "vow": {
+    "instructions": 1446328201.0,
+    "cycles": 443284680.0,
+    "rss_kb": 256,
+    "compile_cpu_s": 0.039401,
+    "binary_bytes": 10800
+   },
+   "blood": {
+    "instructions": 1635884167.0,
+    "cycles": 741208907.0,
+    "rss_kb": 1664,
+    "compile_cpu_s": 1.5847229999999999,
+    "stripped_bytes": 136608,
+    "binary_bytes": 136616
+   },
+   "c-O3": {
+    "instructions": 1274319760.0,
+    "cycles": 525219489.0,
+    "rss_kb": 1408,
+    "compile_cpu_s": 0.12234799999999998,
+    "stripped_bytes": 14520,
+    "binary_bytes": 16040
+   },
+   "c-O3-native": {
+    "instructions": 1263108259.0,
+    "cycles": 531329425.0,
+    "rss_kb": 1408,
+    "compile_cpu_s": 0.13307999999999998,
+    "stripped_bytes": 14520,
+    "binary_bytes": 16040
+   }
+  },
+  "trees": {
+   "python": {
+    "instructions": 47142511473.0,
+    "cycles": 26311576134.0,
+    "rss_kb": 22656
+   },
+   "vow": {
+    "instructions": 930901747.0,
+    "cycles": 454767354.0,
+    "rss_kb": 8192,
+    "compile_cpu_s": 0.048374,
+    "binary_bytes": 15354
+   },
+   "c-O3": {
+    "instructions": 3373847671.0,
+    "cycles": 1326434316.0,
+    "rss_kb": 9600,
+    "compile_cpu_s": 0.237872,
+    "stripped_bytes": 14544,
+    "binary_bytes": 16248
+   },
+   "blood": {
+    "instructions": 6246020363.0,
+    "cycles": 1871089898.0,
+    "rss_kb": 9984,
+    "compile_cpu_s": 1.717383,
+    "stripped_bytes": 135320,
+    "binary_bytes": 135328
+   },
+   "rust": {
+    "instructions": 3779611690.0,
+    "cycles": 1157416352.0,
+    "rss_kb": 9984,
+    "compile_cpu_s": 0.241386,
+    "stripped_bytes": 339184,
+    "binary_bytes": 4494992
+   },
+   "c-O3-native": {
+    "instructions": 3366397982.0,
+    "cycles": 1061563013.0,
+    "rss_kb": 9600,
+    "compile_cpu_s": 0.13466,
+    "stripped_bytes": 14544,
+    "binary_bytes": 16248
+   }
+  },
+  "queens": {
+   "python": {
+    "instructions": 57447524067.0,
+    "cycles": 15469283969.0,
+    "rss_kb": 10112
+   },
+   "blood": {
+    "instructions": 871219408.0,
+    "cycles": 1247221226.0,
+    "rss_kb": 1280,
+    "compile_cpu_s": 1.69368,
+    "stripped_bytes": 125528,
+    "binary_bytes": 125536
+   },
+   "c-O3-native": {
+    "instructions": 783851317.0,
+    "cycles": 1262855647.0,
+    "rss_kb": 1408,
+    "compile_cpu_s": 0.122489,
+    "stripped_bytes": 14520,
+    "binary_bytes": 16128
+   },
+   "c-O3": {
+    "instructions": 783851154.0,
+    "cycles": 1246997852.0,
+    "rss_kb": 1408,
+    "compile_cpu_s": 0.12786599999999998,
+    "stripped_bytes": 14520,
+    "binary_bytes": 16128
+   },
+   "vow": {
+    "instructions": 811138590.0,
+    "cycles": 1248341338.0,
+    "rss_kb": 256,
+    "compile_cpu_s": 0.04069099999999999,
+    "binary_bytes": 10496
+   },
+   "rust": {
+    "instructions": 976217090.0,
+    "cycles": 1363224067.0,
+    "rss_kb": 1792,
+    "compile_cpu_s": 0.191102,
+    "stripped_bytes": 338904,
+    "binary_bytes": 4494272
+   }
+  },
+  "life": {
+   "python": {
+    "instructions": 18476282217.0,
+    "cycles": 4504923606.0,
+    "rss_kb": 11008,
+    "reduced_size": "20 of 200 generations"
+   },
+   "c-O3": {
+    "instructions": 1311993363.0,
+    "cycles": 640107103.0,
+    "rss_kb": 1792,
+    "compile_cpu_s": 0.169572,
+    "stripped_bytes": 14544,
+    "binary_bytes": 16160
+   },
+   "c-O3-native": {
+    "instructions": 1309154974.0,
+    "cycles": 740131616.0,
+    "rss_kb": 1792,
+    "compile_cpu_s": 0.13677299999999998,
+    "stripped_bytes": 14544,
+    "binary_bytes": 16160
+   },
+   "vow": {
+    "instructions": 132111904.0,
+    "cycles": 40218893.0,
+    "rss_kb": 512,
+    "compile_cpu_s": 0.050002,
+    "binary_bytes": 10370
+   },
+   "rust": {
+    "instructions": 1715665072.0,
+    "cycles": 834845089.0,
+    "rss_kb": 2432,
+    "compile_cpu_s": 0.258476,
+    "stripped_bytes": 339056,
+    "binary_bytes": 4494400
+   },
+   "blood": {
+    "instructions": 1570230552.0,
+    "cycles": 707987209.0,
+    "rss_kb": 2176,
+    "compile_cpu_s": 1.6655980000000001,
+    "stripped_bytes": 139880,
+    "binary_bytes": 139888
+   }
+  },
+  "editdist": {
+   "python": {
+    "instructions": 9137584958.0,
+    "cycles": 2613495606.0,
+    "rss_kb": 10752,
+    "reduced_size": "strings of 2,500 instead of 10,000 bytes (1/16 of the cells)"
+   },
+   "c-O3-native": {
+    "instructions": 1398832451.0,
+    "cycles": 714900271.0,
+    "rss_kb": 1664,
+    "compile_cpu_s": 0.146779,
+    "stripped_bytes": 14544,
+    "binary_bytes": 16224
+   },
+   "rust": {
+    "instructions": 1744255517.0,
+    "cycles": 522860890.0,
+    "rss_kb": 2048,
+    "compile_cpu_s": 0.25989599999999996,
+    "stripped_bytes": 339768,
+    "binary_bytes": 4495216
+   },
+   "vow": {
+    "instructions": 1698741194.0,
+    "cycles": 712676850.0,
+    "rss_kb": 256,
+    "compile_cpu_s": 0.044572,
+    "binary_bytes": 11344
+   },
+   "c-O3": {
+    "instructions": 1744009879.0,
+    "cycles": 526412655.0,
+    "rss_kb": 1664,
+    "compile_cpu_s": 0.150098,
+    "stripped_bytes": 14544,
+    "binary_bytes": 16224
+   },
+   "blood": {
+    "instructions": 1848800735.0,
+    "cycles": 738125120.0,
+    "rss_kb": 1920,
+    "compile_cpu_s": 1.6428319999999998,
+    "stripped_bytes": 143016,
+    "binary_bytes": 143024
+   }
+  },
+  "path": {
+   "python": {
+    "instructions": 66318328294.0,
+    "cycles": 31877419653.0,
+    "rss_kb": 100096
+   },
+   "vow": {
+    "instructions": 929401790.0,
+    "cycles": 574489013.0,
+    "rss_kb": 19580,
+    "compile_cpu_s": 0.063362,
+    "binary_bytes": 10064
+   },
+   "rust": {
+    "instructions": 1086355249.0,
+    "cycles": 687175807.0,
+    "rss_kb": 21632,
+    "compile_cpu_s": 0.297451,
+    "stripped_bytes": 340784,
+    "binary_bytes": 4496416
+   },
+   "blood": {
+    "instructions": 1170770427.0,
+    "cycles": 943372612.0,
+    "rss_kb": 21504,
+    "compile_cpu_s": 1.595394,
+    "stripped_bytes": 141536,
+    "binary_bytes": 141544
+   },
+   "c-O3": {
+    "instructions": 792849914.0,
+    "cycles": 830266416.0,
+    "rss_kb": 21120,
+    "compile_cpu_s": 0.160422,
+    "stripped_bytes": 14536,
+    "binary_bytes": 16112
+   },
+   "c-O3-native": {
+    "instructions": 798475138.0,
+    "cycles": 783965245.0,
+    "rss_kb": 21120,
+    "compile_cpu_s": 0.155687,
+    "stripped_bytes": 14536,
+    "binary_bytes": 16112
+   }
+  },
+  "nbody": {
+   "python": {
+    "instructions": 25796346927.0,
+    "cycles": 7223025961.0,
+    "rss_kb": 10624,
+    "reduced_size": "500,000 of 5,000,000 steps"
+   },
+   "vow": {
+    "instructions": 1980185458.0,
+    "cycles": 773706417.0,
+    "rss_kb": 256,
+    "compile_cpu_s": 0.123461,
+    "binary_bytes": 26026
+   },
+   "blood": {
+    "instructions": 1700379919.0,
+    "cycles": 945257181.0,
+    "rss_kb": 1280,
+    "compile_cpu_s": 1.7004709999999998,
+    "stripped_bytes": 141784,
+    "binary_bytes": 141792
+   },
+   "c-O3-native": {
+    "instructions": 1735342338.0,
+    "cycles": 862284591.0,
+    "rss_kb": 1536,
+    "compile_cpu_s": 0.149866,
+    "stripped_bytes": 14808,
+    "binary_bytes": 16360
+   },
+   "c-O3": {
+    "instructions": 2660342555.0,
+    "cycles": 998954646.0,
+    "rss_kb": 1536,
+    "compile_cpu_s": 0.14965699999999998,
+    "stripped_bytes": 14808,
+    "binary_bytes": 16360
+   },
+   "rust": {
+    "instructions": 2320483688.0,
+    "cycles": 966885389.0,
+    "rss_kb": 2048,
+    "compile_cpu_s": 0.195011,
+    "stripped_bytes": 363736,
+    "binary_bytes": 4521064
+   }
+  },
+  "mandelbrot": {
+   "python": {
+    "instructions": 20888237238.0,
+    "cycles": 6417683233.0,
+    "rss_kb": 10368,
+    "reduced_size": "400 of 1,000 rows"
+   },
+   "blood": {
+    "instructions": 781077126.0,
+    "cycles": 635977521.0,
+    "rss_kb": 1280,
+    "compile_cpu_s": 1.508554,
+    "stripped_bytes": 125912,
+    "binary_bytes": 125920
+   },
+   "c-O3": {
+    "instructions": 1105332059.0,
+    "cycles": 624581479.0,
+    "rss_kb": 1408,
+    "compile_cpu_s": 0.11737,
+    "stripped_bytes": 14520,
+    "binary_bytes": 16016
+   },
+   "c-O3-native": {
+    "instructions": 932738900.0,
+    "cycles": 588037969.0,
+    "rss_kb": 1408,
+    "compile_cpu_s": 0.129328,
+    "stripped_bytes": 14520,
+    "binary_bytes": 16016
+   },
+   "rust": {
+    "instructions": 1103872995.0,
+    "cycles": 622753662.0,
+    "rss_kb": 1920,
+    "compile_cpu_s": 0.21523599999999998,
+    "stripped_bytes": 338128,
+    "binary_bytes": 4493464
+   },
+   "vow": {
+    "instructions": 1275346729.0,
+    "cycles": 615118407.0,
+    "rss_kb": 256,
+    "compile_cpu_s": 0.024387,
+    "binary_bytes": 1448
+   }
+  },
+  "wc": {
+   "python": {
+    "instructions": 4575169877.0,
+    "cycles": 2086773000.0,
+    "rss_kb": 10880
+   },
+   "c-O3": {
+    "instructions": 1320739166.0,
+    "cycles": 757832408.0,
+    "rss_kb": 1536,
+    "compile_cpu_s": 0.11888399999999999,
+    "stripped_bytes": 14552,
+    "binary_bytes": 16256
+   },
+   "c-O3-native": {
+    "instructions": 1568932108.0,
+    "cycles": 780521497.0,
+    "rss_kb": 1536,
+    "compile_cpu_s": 0.121238,
+    "stripped_bytes": 14552,
+    "binary_bytes": 16256
+   },
+   "rust": {
+    "instructions": 1275468604.0,
+    "cycles": 755258458.0,
+    "rss_kb": 1920,
+    "compile_cpu_s": 0.24638899999999997,
+    "stripped_bytes": 346584,
+    "binary_bytes": 4504200
+   },
+   "vow": {
+    "instructions": 2202240351.0,
+    "cycles": 497954781.0,
+    "rss_kb": 256,
+    "compile_cpu_s": 0.24751099999999998,
+    "binary_bytes": 17770
+   },
+   "blood": {
+    "instructions": 1088173640.0,
+    "cycles": 812030073.0,
+    "rss_kb": 1792,
+    "compile_cpu_s": 1.84752,
+    "stripped_bytes": 155544,
+    "binary_bytes": 155544
+   }
+  },
+  "maps": {
+   "python": {
+    "instructions": 16974738590.0,
+    "cycles": 14663466743.0,
+    "rss_kb": 37652
+   },
+   "c-O3-native": {
+    "instructions": 440951512.0,
+    "cycles": 1059783100.0,
+    "rss_kb": 14424,
+    "compile_cpu_s": 0.16647099999999998,
+    "stripped_bytes": 14544,
+    "binary_bytes": 16192
+   },
+   "rust": {
+    "instructions": 1049280052.0,
+    "cycles": 2459685878.0,
+    "rss_kb": 15044,
+    "compile_cpu_s": 0.38324,
+    "stripped_bytes": 353032,
+    "binary_bytes": 4518104
+   },
+   "vow": {
+    "instructions": 560798732.0,
+    "cycles": 1475388852.0,
+    "rss_kb": 12128,
+    "compile_cpu_s": 0.183286,
+    "binary_bytes": 22704
+   },
+   "c-O3": {
+    "instructions": 438522695.0,
+    "cycles": 1107550938.0,
+    "rss_kb": 14428,
+    "compile_cpu_s": 0.169316,
+    "stripped_bytes": 14544,
+    "binary_bytes": 16192
+   },
+   "blood": {
+    "instructions": 709500899.0,
+    "cycles": 1812119996.0,
+    "rss_kb": 12032,
+    "compile_cpu_s": 1.759738,
+    "stripped_bytes": 150376,
+    "binary_bytes": 150384
+   }
+  },
+  "sorting": {
+   "python": {
+    "instructions": 7646215807.0,
+    "cycles": 5656295675.0,
+    "rss_kb": 87652
+   },
+   "rust": {
+    "instructions": 365363306.0,
+    "cycles": 332724453.0,
+    "rss_kb": 20608,
+    "compile_cpu_s": 0.378853,
+    "stripped_bytes": 345208,
+    "binary_bytes": 4502200
+   },
+   "blood": {
+    "instructions": 525978145.0,
+    "cycles": 198569401.0,
+    "rss_kb": 11008,
+    "compile_cpu_s": 2.037787,
+    "stripped_bytes": 145632,
+    "binary_bytes": 145640
+   },
+   "vow": {
+    "instructions": 386132812.0,
+    "cycles": 359432030.0,
+    "rss_kb": 18440,
+    "compile_cpu_s": 0.643852,
+    "binary_bytes": 26176
+   },
+   "c-O3": {
+    "instructions": 418102930.0,
+    "cycles": 722597186.0,
+    "rss_kb": 19712,
+    "compile_cpu_s": 0.144471,
+    "stripped_bytes": 14560,
+    "binary_bytes": 16296
+   },
+   "c-O3-native": {
+    "instructions": 416903693.0,
+    "cycles": 791056561.0,
+    "rss_kb": 19712,
+    "compile_cpu_s": 0.130637,
+    "stripped_bytes": 14560,
+    "binary_bytes": 16296
+   }
+  },
+  "blur": {
+   "python": {
+    "instructions": 4021148556.0,
+    "cycles": 960526834.0,
+    "rss_kb": 19008,
+    "reduced_size": "4 of 400 rounds"
+   },
+   "vow": {
+    "instructions": 290995708.0,
+    "cycles": 83466709.0,
+    "rss_kb": 512,
+    "compile_cpu_s": 0.047599,
+    "binary_bytes": 10242
+   },
+   "blood": {
+    "instructions": 644252813.0,
+    "cycles": 161733037.0,
+    "rss_kb": 2304,
+    "compile_cpu_s": 1.71338,
+    "stripped_bytes": 140000,
+    "binary_bytes": 140008
+   },
+   "c-O3": {
+    "instructions": 1458472706.0,
+    "cycles": 304697625.0,
+    "rss_kb": 1920,
+    "compile_cpu_s": 0.179444,
+    "stripped_bytes": 14544,
+    "binary_bytes": 16160
+   },
+   "c-O3-native": {
+    "instructions": 655884860.0,
+    "cycles": 166141373.0,
+    "rss_kb": 1920,
+    "compile_cpu_s": 0.145499,
+    "stripped_bytes": 14544,
+    "binary_bytes": 16160
+   },
+   "rust": {
+    "instructions": 531977317.0,
+    "cycles": 107384032.0,
+    "rss_kb": 2432,
+    "compile_cpu_s": 0.285648,
+    "stripped_bytes": 339920,
+    "binary_bytes": 4495264
+   }
+  },
+  "saxpy": {
+   "python": {
+    "instructions": 1310205375.0,
+    "cycles": 407147500.0,
+    "rss_kb": 10880,
+    "reduced_size": "200 of 200,000 rounds"
+   },
+   "blood": {
+    "instructions": 356792467.0,
+    "cycles": 142679617.0,
+    "rss_kb": 1792,
+    "compile_cpu_s": 1.655457,
+    "stripped_bytes": 138208,
+    "binary_bytes": 138216
+   },
+   "c-O3-native": {
+    "instructions": 380655071.0,
+    "cycles": 145217563.0,
+    "rss_kb": 1536,
+    "compile_cpu_s": 0.145998,
+    "stripped_bytes": 14544,
+    "binary_bytes": 16160
+   },
+   "c-O3": {
+    "instructions": 1156079500.0,
+    "cycles": 279448826.0,
+    "rss_kb": 1408,
+    "compile_cpu_s": 0.15091,
+    "stripped_bytes": 14544,
+    "binary_bytes": 16160
+   },
+   "vow": {
+    "instructions": 612943091.0,
+    "cycles": 147617232.0,
+    "rss_kb": 256,
+    "compile_cpu_s": 0.03567,
+    "binary_bytes": 8889
+   },
+   "rust": {
+    "instructions": 1155041587.0,
+    "cycles": 302045332.0,
+    "rss_kb": 1920,
+    "compile_cpu_s": 0.22860999999999998,
+    "stripped_bytes": 338672,
+    "binary_bytes": 4494016
+   }
+  }
+ }
+}

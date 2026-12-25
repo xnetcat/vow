@@ -7,9 +7,9 @@
   "logical_cpus": 12,
   "kernel": "6.8.0-147-generic",
   "load_average": [
-   35.04638671875,
-   37.71484375,
-   25.2119140625
+   37.2080078125,
+   27.23583984375,
+   24.68359375
   ]
  },
  "versions": {
@@ -21,8 +21,8 @@
   "blood": "blood 0.0.23 (#304e45c1, store vintage #ce5d0f30)",
   "vow": {
    "path": "target/release/vow",
-   "sha256": "19cf3412dcd7a103fdad30d5e5a9d2896073b62f0fedbcf3d838279f3fa38056",
-   "commit": "171c26e595"
+   "sha256": "f6dbde0b11867ca8f90652550ac9f25c59fe86ad077500ded16c33a54eb9e69f",
+   "commit": "996d9db302"
   },
   "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
   "rg": "ripgrep 14.1.0",
@@ -69,7 +69,7 @@
    },
    "rust": {
     "outcome": "stopped at run time",
-    "seen": "exit 101: thread 'main' (250193) panicked at main.rs:4:21: index out of bounds: the len is 4 but the index is 4"
+    "seen": "exit 101: thread 'main' (336238) panicked at main.rs:4:21: index out of bounds: the len is 4 but the index is 4"
    },
    "python": {
     "outcome": "stopped at run time",
@@ -95,7 +95,7 @@
    },
    "rust": {
     "outcome": "stopped at run time",
-    "seen": "exit 101: thread 'main' (250663) panicked at main.rs:8:5: index out of bounds: the len is 4 but the index is 4"
+    "seen": "exit 101: thread 'main' (336538) panicked at main.rs:8:5: index out of bounds: the len is 4 but the index is 4"
    },
    "python": {
     "outcome": "stopped at run time",
@@ -111,10 +111,6 @@
    }
   },
   "use_after_free": {
-   "python": {
-    "outcome": "cannot be written",
-    "seen": "memory is freed by the interpreter"
-   },
    "vow": {
     "outcome": "compile error",
     "seen": "main.vow:4:16: error[E2501]: `s` is used after it was consumed"
@@ -127,6 +123,10 @@
     "outcome": "compile error",
     "seen": "error[E0382]: borrow of moved value: `name`"
    },
+   "python": {
+    "outcome": "cannot be written",
+    "seen": "memory is freed by the interpreter"
+   },
    "c": {
     "outcome": "silently wrong",
     "seen": "exit 0, printed 'mallory mallory'"
@@ -137,10 +137,6 @@
    }
   },
   "double_free": {
-   "python": {
-    "outcome": "cannot be written",
-    "seen": "memory is freed by the interpreter"
-   },
    "vow": {
     "outcome": "compile error",
     "seen": "main.vow:4:12: error[E2502]: `s` is consumed twice"
@@ -152,6 +148,10 @@
    "rust": {
     "outcome": "compile error",
     "seen": "error[E0382]: use of moved value: `name`"
+   },
+   "python": {
+    "outcome": "cannot be written",
+    "seen": "memory is freed by the interpreter"
    },
    "c": {
     "outcome": "stopped at run time",
@@ -199,7 +199,7 @@
    },
    "rust": {
     "outcome": "stopped at run time",
-    "seen": "exit 101: thread 'main' (251304) panicked at main.rs:5:52: called `Option::unwrap()` on a `None` value"
+    "seen": "exit 101: thread 'main' (337007) panicked at main.rs:5:52: called `Option::unwrap()` on a `None` value"
    },
    "python": {
     "outcome": "stopped at run time",
@@ -225,7 +225,7 @@
    },
    "rust": {
     "outcome": "stopped at run time",
-    "seen": "exit 101: thread 'main' (251502) panicked at main.rs:3:20: attempt to divide by zero"
+    "seen": "exit 101: thread 'main' (337228) panicked at main.rs:3:20: attempt to divide by zero"
    },
    "python": {
     "outcome": "stopped at run time",
@@ -241,10 +241,6 @@
    }
   },
   "overflow_index": {
-   "python": {
-    "outcome": "cannot be written",
-    "seen": "integers have no limit"
-   },
    "vow": {
     "outcome": "compile error",
     "seen": "main.vow:7:43: error[E2035]: the arithmetic solver could not prove `lo`, argument 5 of `Array.get`, which was left out"
@@ -255,7 +251,11 @@
    },
    "rust": {
     "outcome": "stopped at run time",
-    "seen": "exit 101: thread 'main' (251881) panicked at main.rs:5:25: index out of bounds: the len is 8 but the index is 18446744073709551615"
+    "seen": "exit 101: thread 'main' (337527) panicked at main.rs:5:25: index out of bounds: the len is 8 but the index is 18446744073709551615"
+   },
+   "python": {
+    "outcome": "cannot be written",
+    "seen": "integers have no limit"
    },
    "c": {
     "outcome": "silently wrong",
@@ -267,10 +267,6 @@
    }
   },
   "overflow_value": {
-   "python": {
-    "outcome": "cannot be written",
-    "seen": "integers have no limit"
-   },
    "vow": {
     "outcome": "silently wrong",
     "seen": "exit 0, printed '-6446744066709551615'"
@@ -282,6 +278,10 @@
    "rust": {
     "outcome": "silently wrong",
     "seen": "exit 0, printed '-6446744066709551615'"
+   },
+   "python": {
+    "outcome": "cannot be written",
+    "seen": "integers have no limit"
    },
    "c": {
     "outcome": "silently wrong",
@@ -311,11 +311,13 @@
    },
    "c": {
     "outcome": "silently wrong",
-    "seen": "exit 0, printed '0'"
+    "seen": "exit 0, printed '0'",
+    "warning": "main.c:5:11: warning: enumeration value 'TRIANGLE' not handled in switch [-Wswitch]"
    },
    "c-sanitized": {
     "outcome": "silently wrong",
-    "seen": "exit 0, printed '0'"
+    "seen": "exit 0, printed '0'",
+    "warning": "main.c:5:11: warning: enumeration value 'TRIANGLE' not handled in switch [-Wswitch]"
    }
   },
   "recursion": {
@@ -325,7 +327,7 @@
    },
    "blood": {
     "outcome": "stopped at run time",
-    "seen": "SIGSEGV: blood crash: SIGSEGV (signal 11) addr=0x7ffe33959ff8 (possible stack overflow)"
+    "seen": "SIGSEGV: blood crash: SIGSEGV (signal 11) addr=0x7ffcf26ebff8 (possible stack overflow)"
    },
    "rust": {
     "outcome": "silently wrong",
@@ -385,15 +387,15 @@
    },
    "python": {
     "outcome": "silently wrong",
-    "seen": "exit 0, printed '2797444'"
+    "seen": "exit 0, printed '2808178'"
    },
    "c": {
     "outcome": "silently wrong",
-    "seen": "exit 0, printed '39571056'"
+    "seen": "exit 0, printed '39510878'"
    },
    "c-sanitized": {
     "outcome": "silently wrong",
-    "seen": "exit 0, printed '38155894'"
+    "seen": "exit 0, printed '29024458'"
    }
   },
   "wrong_algorithm": {
@@ -407,7 +409,7 @@
    },
    "rust": {
     "outcome": "stopped at run time",
-    "seen": "exit 101: thread 'main' (253689) panicked at main.rs:3:5: assertion failed: 0 <= r && r < n"
+    "seen": "exit 101: thread 'main' (339684) panicked at main.rs:3:5: assertion failed: 0 <= r && r < n"
    },
    "python": {
     "outcome": "stopped at run time",
@@ -453,10 +455,6 @@
     "outcome": "cannot be written",
     "seen": "a function cannot return a view"
    },
-   "python": {
-    "outcome": "cannot be written",
-    "seen": "a reference keeps its object alive"
-   },
    "blood": {
     "outcome": "compile error",
     "seen": "[access] rejected view_escapes: borrowed view (borrowed at expr 10) (prog:prog.name) at prog.blood:4:13 (expr 10)"
@@ -464,6 +462,10 @@
    "rust": {
     "outcome": "compile error",
     "seen": "error[E0515]: cannot return reference to local variable `s`"
+   },
+   "python": {
+    "outcome": "cannot be written",
+    "seen": "a reference keeps its object alive"
    },
    "c": {
     "outcome": "silently wrong",
@@ -537,7 +539,8 @@
    },
    "rust": {
     "outcome": "silently wrong",
-    "seen": "exit 0, printed 'saved'"
+    "seen": "exit 0, printed 'saved'",
+    "warning": "warning: unused `Result` that must be used"
    },
    "python": {
     "outcome": "stopped at run time",
@@ -559,11 +562,11 @@
    },
    "blood": {
     "outcome": "stopped at run time",
-    "seen": "SIGSEGV: blood crash: SIGSEGV (signal 11) addr=0x7ffdfb713ff8 (possible stack overflow)"
+    "seen": "SIGSEGV: blood crash: SIGSEGV (signal 11) addr=0x7ffcbc7daff8 (possible stack overflow)"
    },
    "rust": {
     "outcome": "stopped at run time",
-    "seen": "SIGABRT: thread 'main' (254638) has overflowed its stack"
+    "seen": "SIGABRT: thread 'main' (341395) has overflowed its stack"
    },
    "python": {
     "outcome": "stopped at run time",
@@ -631,14 +634,6 @@
    }
   },
   "file_left_open": {
-   "rust": {
-    "outcome": "cannot be written",
-    "seen": "leaving the block closes it"
-   },
-   "python": {
-    "outcome": "cannot be written",
-    "seen": "the interpreter closes it when nothing holds it"
-   },
    "vow": {
     "outcome": "compile error",
     "seen": "main.vow:5:5: error[E2503]: `f` is never consumed"
@@ -646,6 +641,14 @@
    "blood": {
     "outcome": "compile error",
     "seen": "[access] rejected linear_not_consumed: linear value `f` must be consumed before scope exit; a `linear` value must be consumed exactly once: pass it on to the function that consumes it (`close(move x)`, `send(move x)`), or return it (prog:pr"
+   },
+   "rust": {
+    "outcome": "cannot be written",
+    "seen": "leaving the block closes it"
+   },
+   "python": {
+    "outcome": "cannot be written",
+    "seen": "the interpreter closes it when nothing holds it"
    },
    "c": {
     "outcome": "not noticed",
@@ -657,10 +660,6 @@
    }
   },
   "utf8_cut": {
-   "python": {
-    "outcome": "cannot be written",
-    "seen": "a position counts characters, not bytes"
-   },
    "vow": {
     "outcome": "silently wrong",
     "seen": "exit 0, printed 'caf�'"
@@ -671,7 +670,11 @@
    },
    "rust": {
     "outcome": "stopped at run time",
-    "seen": "exit 101: thread 'main' (257758) panicked at main.rs:3:22: end byte index 4 is not a char boundary; it is inside 'é' (bytes 3..5 of string)"
+    "seen": "exit 101: thread 'main' (357185) panicked at main.rs:3:22: end byte index 4 is not a char boundary; it is inside 'é' (bytes 3..5 of string)"
+   },
+   "python": {
+    "outcome": "cannot be written",
+    "seen": "a position counts characters, not bytes"
    },
    "c": {
     "outcome": "silently wrong",
@@ -693,7 +696,7 @@
    },
    "rust": {
     "outcome": "stopped at run time",
-    "seen": "exit 101: thread 'main' (257928) panicked at main.rs:4:22: byte range starts at 6 but ends at 3"
+    "seen": "exit 101: thread 'main' (359315) panicked at main.rs:4:22: byte range starts at 6 but ends at 3"
    },
    "python": {
     "outcome": "silently wrong",

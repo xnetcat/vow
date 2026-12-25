@@ -23,6 +23,10 @@ def timed(command, cwd, env):
     return {"wall_s": wall, "cpu_s": after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime}
 
 
+def least(runs):
+    return {k: min(r[k] for r in runs) for k in runs[0]}
+
+
 def commands(lang, directory, modules, home):
     """What is done in the directory of a language: {what: (command, whether it leaves `program`)}."""
     env = dict(ENV)
@@ -59,7 +63,9 @@ def compiling(a):
 
 def measure(a, top):
     modules, count = a.size
-    first, second = generate.program(modules, count, 0), generate.program(modules, count, 5)
+    first = generate.program(modules, count, 0)
+    # Another number each time, so that no cache has seen the program before.
+    changed = [generate.program(modules, count, 5 + n) for n in range(a.runs)]
     results, outputs = {}, {}
     for lang in ("vow", "blood", "rust", "c", "python"):
         if lang == "blood" and not BLOOD:
@@ -77,9 +83,13 @@ def measure(a, top):
             step = entry["steps"][kind] = {}
             time.sleep(0.02)
             step["from nothing"] = timed(command[kind], directory, env)
-            step["nothing changed"] = timed(command[kind], directory, env)
-            generate.put(directory, second[lang])
-            step["one number changed"] = timed(command[kind], directory, env)
+            # The short steps are taken several times, and the least counts.
+            step["nothing changed"] = least([timed(command[kind], directory, env) for _ in range(a.runs)])
+            again = []
+            for program in changed:
+                generate.put(directory, program[lang])
+                again.append(timed(command[kind], directory, env))
+            step["one number changed"] = least(again)
             if kind.startswith("build"):
                 outputs[(lang, kind)] = call([os.path.join(directory, "program")])
         if lang == "python":
@@ -87,4 +97,4 @@ def measure(a, top):
         print(lang, {k: {w: round(t["wall_s"], 2) for w, t in s.items()} for k, s in entry["steps"].items()}, flush=True)
     if len(set(outputs.values())) != 1:
         raise RuntimeError(f"compiling: the programs do not print the same: {outputs}")
-    keep("compiling", a.provisional, {"modules": modules, "functions": modules * count, "results": results})
+    keep("compiling", a.provisional, {"runs": a.runs, "modules": modules, "functions": modules * count, "results": results})

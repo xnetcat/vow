@@ -175,5 +175,5 @@ is that Vow proves an index and a divisor where Blood traps at run time.
 | Tests | `test "name" (seed: u64, mut random: std.Tape) { assert .. }` | `proc test.name(n: i64) -> Bool { .. }`; the values are made from the types |
 | Names | `namespace shop.cart`, no imports | `import "cart.vow";`, names such as `cart.total` |
 
-Missing: assignment, traits, methods, integers other than `i64`, `defer`, native windows, SQL and calls of C. The [benchmarks](../bench/RESULTS.md) compare Vow with C and Rust,
-not with Blood.
+Missing: assignment, traits, methods, integers other than `i64`, `defer`, native windows, SQL and calls of C. [Vow and other languages](COMPARE.md) has the
+speed, the mistakes and the features of both next to each other.
