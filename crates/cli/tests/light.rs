@@ -1267,6 +1267,15 @@ fn new_fields_in_full() {
             "fn t(v: V) -> V { v with { q = v.q with { n = 1 }, p = v.p with { y = v.q.n } } }",
             "fn t(v: V) -> V { match v { v(p, q, s) => V.v(P.p(p.x, q.n), Q.q(q.a, 1), s) } }",
         ),
+        // The new value reads the old one, and there are three of them.
+        (
+            "fn t(v: V) -> V { v with { p = v.p with { y = v.p.x + v.p.y } } }",
+            "fn t(v: V) -> V { match v { v(p, q, s) => V.v(P.p(p.x, p.x + p.y), q, s) } }",
+        ),
+        (
+            "fn t(v: V) -> V { v with { q = v.q with { a = v.q.a with { x = v.q.a.y } } } }",
+            "fn t(v: V) -> V { match v { v(p, q, s) => V.v(p, Q.q({ let old2 = q.a; P.p(old2.y, old2.y) }, q.n), s) } }",
+        ),
     ] {
         in_full_is(short, long);
     }

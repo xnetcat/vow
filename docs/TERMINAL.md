@@ -215,7 +215,8 @@ proc main() {
 - What `std/vt.vow` does not know: lines that break anew when the width changes, and what was scrolled away.
 - One terminal can be open at a time.
 - A program that calls C ([`FFI.md`](FFI.md)) has no threads and locks on Linux. There `process.start`, `process.try_wait`, `term.hold` and
-  `std/prompt.vow` work, and `term.open`, `tui.run`, `std/pty.vow`, `process.wait`, `process.run`, `process.output` and `process.feed` are `E3900`.
+  `std/prompt.vow` work, and `term.open`, `tui.run`, `std/pty.vow`, `process.wait`, `process.wait_until`,
+  `process.stop`, `process.run`, `process.output` and `process.feed` are `E3900`.
 - In a library for C, `process.output`, `process.feed` and `process.wait` serve one pipe after the other. A program that writes more to its errors than a pipe holds
   (64 KiB on Linux), or does so before it has read its input, waits for ever: give its errors a file with `process.errors_to` there.
 - An answer of the terminal that comes after a program has ended at once is typed into the shell. `term.open` asks two questions.
