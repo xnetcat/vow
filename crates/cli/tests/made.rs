@@ -779,7 +779,19 @@ type Shop : Own {
 
 proc said(word: Str) -> api.Answer(Str) { std.print($"[{word}] "); api.Answer.ok(word) }
 
-proc ask(sites: Str, method: Str, target: Str, headers: Str, body: Str) {
+proc routed(ref method: Str, ref target: Str, ref body: Str) -> option.Owned(api.Reply) {
+  let s = "";
+  let r = Shop.route(
+    s, method, target, body,
+    pay = proc(ref s: Str, id: i64, cents: i64) => said($"paid {id} {cents}"),
+    add = proc(ref s: Str, name: Str) => said(name),
+    show = proc(ref s: Str, id: i64) => said($"shown {id}")
+  );
+  Str.drop(s);
+  r
+}
+
+proc ask(hosts: Str, sites: Str, method: Str, target: Str, headers: Str, body: Str) {
   let lines = text.to_vec(text.lines(headers));
   let hs = for l in lines with hs: http.Headers = http.Headers.nil {
     let at = option.or(text.find(l, ": ", 0), 0);
@@ -788,17 +800,8 @@ proc ask(sites: Str, method: Str, target: Str, headers: Str, body: Str) {
   vec.free_all(lines, Str.drop);
   Str.drop(headers);
   let q = http.Request.mk(method, target, 1, hs, body);
-  let s = "";
-  let r = wire.answer_to(
-    sites, q,
-    proc(ref method, ref target, ref body) => Shop.route(
-      s, method, target, body,
-      pay = proc(ref s: Str, id: i64, cents: i64) => said($"paid {id} {cents}"),
-      add = proc(ref s: Str, name: Str) => said(name),
-      show = proc(ref s: Str, id: i64) => said($"shown {id}")
-    )
-  );
-  Str.drop(s);
+  let r = if hosts == "" { wire.answer(q, routed) } else { wire.answer_to(hosts, sites, q, routed) };
+  Str.drop(hosts);
   Str.drop(sites);
   http.drop_request(q);
   match r {
@@ -837,7 +840,7 @@ CALLS}
         ("", "POST", pay, &["host: shop.example", "origin: https://Shop.example"], "", "[paid 7 100000] 200"),
         ("", "POST", pay, &["host: 127.0.0.1:9", "origin: https://shop.example", "sec-fetch-site: same-origin"], "", "[paid 7 100000] 200"),
         ("", "POST", pay, &["host: shop.example"], "", "[paid 7 100000] 200"),
-        ("", "POST", "/add", &["Content-Type: Application/JSON; charset=utf-8"], "{\\\"name\\\":\\\"x\\\"}", "[x] 200"),
+        ("", "POST", "/add", &["host: h", "Content-Type: Application/JSON; charset=utf-8"], "{\\\"name\\\":\\\"x\\\"}", "[x] 200"),
         ("", "GET", "/pay/7", &["host: shop.example", "origin: http://evil.example", "sec-fetch-site: cross-site"], "", "[shown 7] 200"),
         (
             "https://b.example https://app.example",
@@ -850,16 +853,62 @@ CALLS}
         ("https://b.example https://app.example", "POST", pay, &["host: h", "origin: http://app.example"], "", "403"),
         ("https://b.example", "POST", pay, &["host: h", "origin: https://b.example", form], "a=b", "415"),
     ];
+    // The names of the server, "" for those of this machine, the `host` headers, and whether it is asked under one of them.
+    let names: &[(&str, &[&str], bool)] = &[
+        ("", &["host: localhost:8080"], true),
+        ("", &["host: LocalHost"], true),
+        ("", &["host: 127.0.0.1:8080"], true),
+        ("", &["host: [::1]:8080"], true),
+        ("", &["host: [::1]"], true),
+        // A page whose name leads to this machine by now: for the browser all is of one site.
+        ("", &["host: evil.example:8080", "origin: http://evil.example:8080", "sec-fetch-site: same-origin"], false),
+        ("", &["host: evil.example:8080"], false),
+        ("", &["host: localhost.evil.example"], false),
+        ("", &["host: 127.0.0.1.evil.example:8080"], false),
+        ("", &["host: [::1].evil.example"], false),
+        ("", &["host: [::1"], false),
+        ("", &["host: ::1"], false),
+        ("", &["host: localhost, 127.0.0.1"], false),
+        ("", &["host: localhost", "host: evil.example"], false),
+        ("", &["host: "], false),
+        ("", &["host: :8080"], false),
+        ("", &[], false),
+        ("shop.example, h", &["host: Shop.example:443"], true),
+        ("shop.example, h", &["host: h"], true),
+        ("shop.example, h", &["host: localhost"], false),
+        ("shop.example, h", &["host: a.shop.example"], false),
+        ("shop.example,", &["host: "], false),
+        ("shop.example,", &[], false),
+    ];
     let mut calls = String::new();
-    for (sites, method, target, headers, body, _) in cases {
-        calls += &format!("  ask(\"{sites}\", \"{method}\", \"{target}\", \"{}\", \"{body}\");\n", headers.join("\\n"));
+    let mut wants: Vec<(&str, String)> = Vec::new();
+    for (hosts, headers, known) in names {
+        let from = headers.join("\\n");
+        for (method, target, does) in
+            [("GET", "/pay/7", "[shown 7] 200"), ("HEAD", "/pay/7", ""), ("POST", pay, "[paid 7 100000] 200"), ("GET", "/x", "none")]
+        {
+            // What the program itself has at a path is its own matter.
+            let want = if *known || does == "none" { does } else { "403" };
+            if want.is_empty() {
+                continue;
+            }
+            calls += &format!("  ask(\"{hosts}\", \"\", \"{method}\", \"{target}\", \"{from}\", \"\");\n");
+            wants.push((want, format!("{method} {target} of {hosts:?} with {headers:?}")));
+        }
+    }
+    for (sites, method, target, headers, body, want) in cases {
+        wants.push((want, format!("{method} {target} for {sites:?} with {headers:?} and {body:?}")));
+        calls += &format!(
+            "  ask(\"shop.example, 127.0.0.1, h\", \"{sites}\", \"{method}\", \"{target}\", \"{}\", \"{body}\");\n",
+            headers.join("\\n")
+        );
     }
     let dir = TempDir::new("made-wire");
     let out = vow_in(&dir, &[("use.vow", &program.replace("CALLS", &calls))], &["run", "use.vow"]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
     let found: Vec<&str> = out.stdout.lines().collect();
-    assert_eq!(found.len(), cases.len(), "{}", out.stdout);
-    for (found, case) in found.iter().zip(cases) {
-        assert_eq!(*found, case.5, "{case:?}");
+    assert_eq!(found.len(), wants.len(), "{}", out.stdout);
+    for (found, (want, asked)) in found.iter().zip(&wants) {
+        assert_eq!(found, want, "{asked}");
     }
 }

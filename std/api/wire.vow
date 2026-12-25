@@ -3,6 +3,8 @@
 //
 //   // in a server, for a request `q`
 //   wire.answer(q, proc(ref m, ref t, ref b) => Shop.route(s, m, t, b, list = list, show = show, ..))
+//   // the same for a server that others ask, too, under the name `shop.example`
+//   wire.answer_to("shop.example", "", q, proc(ref m, ref t, ref b) => Shop.route(..))
 //
 //   // in a client
 //   let s = wire.server("http://127.0.0.1:8080");
@@ -79,10 +81,11 @@ proc wire.is_ours(ref q: http.Request, ref sites: Str) -> Bool {
   r
 }
 
-// `wire.answer`, and the pages of `sites` may call everything, too: `"https://app.example.com https://shop.example.com"`. That a browser shows them
-// the answers takes headers and a reply to `OPTIONS` that the program gives.
+// `wire.answer` for a server with the names `hosts`: `"shop.example, localhost"`, with commas between them and without ports. Asked under another
+// name it calls nothing. The pages of `sites` may call everything, too: `"https://app.example.com https://admin.example.com"`. That a browser
+// shows them the answers takes headers and a reply to `OPTIONS` that the program gives.
 proc wire.answer_to(
-  ref sites: Str, ref q: http.Request,
+  ref hosts: Str, ref sites: Str, ref q: http.Request,
   route: proc(ref method: Str, ref target: Str, ref body: Str) -> option.Owned(api.Reply)
 ) -> option.Owned(http.Response) {
   // `http://host/books?all=true`, as a proxy is asked, is `/books?all=true`.
@@ -90,7 +93,8 @@ proc wire.answer_to(
   let rest = option.or(text.find_byte(q.target, '?', 0), Str.len(q.target));
   let target = text.append_range(path, q.target, rest, Str.len(q.target));
   let json_ = wire.is_json(q);
-  let ours = q.method == "GET" || q.method == "HEAD" || wire.is_ours(q, sites);
+  let known = http.is_asked_as(q, hosts);
+  let ours = known && (q.method == "GET" || q.method == "HEAD" || wire.is_ours(q, sites));
   // No call has a method without a name, so this carries out nothing and says only whether there is one with the path.
   let r = if json_ && ours { route(q.method, target, q.body) } else { route("", target, "") };
   Str.drop(target);
@@ -105,6 +109,8 @@ proc wire.answer_to(
           wire.response(
             if ours {
               api.refusal(415, "a body has to be JSON, with the content type `application/json`")
+            } else if !known {
+              api.refusal(403, "this server is not asked under this name")
             } else {
               api.refusal(403, "a page of another site cannot ask for this")
             },
@@ -118,11 +124,14 @@ proc wire.answer_to(
 // What `route`, the router of an API, answers to `q`, or none when no call has the path. A page of another site calls nothing: a body
 // has to be `application/json`, else the answer is 415, and what is neither a `GET` nor a `HEAD` may not come from elsewhere, else it is 403.
 // A `GET` can come from every page, so a call that changes something is none.
+//
+// The server is asked as `localhost`, `127.0.0.1` or `[::1]`; under every other name, which could be that of another site, the answer is 403.
+// `wire.answer_to` is for a server that has a name.
 proc wire.answer(
   ref q: http.Request,
   route: proc(ref method: Str, ref target: Str, ref body: Str) -> option.Owned(api.Reply)
 ) -> option.Owned(http.Response) {
-  wire.answer_to("", q, route)
+  wire.answer_to("localhost, 127.0.0.1, [::1]", "", q, route)
 }
 
 // ----- A client -----
