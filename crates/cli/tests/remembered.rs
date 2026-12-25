@@ -311,7 +311,7 @@ import "lib.vow";
 fn below(i: i64, n: i64, ghost h: Eq(Bool, i < n, true)) -> i64 { i }
 proc test.deep() -> Bool { io.print_str("seen\n"); lib.two(3) == 9 }
 proc test.proof() -> Bool { below(3, 7, auto) == 3 }
-proc test.sums(a: i64, b: i64) -> Bool { a + b == b + a }
+proc test.sums(a: i64, b: i64) -> Bool { a +% b == b +% a }
 proc other() -> i64 { 1 }
 "#;
 const LIB: &str = "fn lib.one() -> i64 { 6 }\nfn lib.two(x: i64) -> i64 { x + lib.one() }\n";

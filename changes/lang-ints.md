@@ -14,6 +14,7 @@
 - `vow.js`: the message of a `VowAbort` says which sum of which line did not fit.
 
 - `vow test` says which sum did not fit instead of `out of memory (status 134)`.
+- `vow test` waits for the last answers of a test that ended its process. On a busy machine it named the wrong case, with "out of memory".
 
 ### The standard library
 
