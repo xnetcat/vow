@@ -57,10 +57,10 @@ fn diff.rebuild_from(
     diff.rebuild_from(
       diff.push_range(
         diff.push_range(out, a, i, diff.edit_at(edits, k).at), added, j,
-        j + diff.edit_at(edits, k).new
+        j +% diff.edit_at(edits, k).new
       ),
-      a, edits, added, k + 1, diff.edit_at(edits, k).at + diff.edit_at(edits, k).old,
-      j + diff.edit_at(edits, k).new
+      a, edits, added, k + 1, diff.edit_at(edits, k).at +% diff.edit_at(edits, k).old,
+      j +% diff.edit_at(edits, k).new
     )
   } else {
     diff.push_range(out, a, i, vec.len(a))
@@ -319,7 +319,9 @@ fn diff.same_from(
 
 // The elements that come, in order.
 proc diff.added(ref b: vec.Vec(i64), ref edits: vec.Vec(diff.Edit)) -> vec.Vec(i64) {
-  for e in edits with out: vec.Vec(i64) = vec.new() { diff.push_range(out, b, e.to, e.to + e.new) }
+  for e in edits with out: vec.Vec(i64) = vec.new() {
+    diff.push_range(out, b, e.to, std.sat_add(e.to, e.new))
+  }
 }
 
 // The script of these edits, when they make `b` of `a`; or else one that does.

@@ -98,7 +98,7 @@ impl Rounds<'_> {
 
     /// The end of a round whose body gives `value`.
     fn next(&self, value: Expr, span: Span) -> Expr {
-        let next = binary(BinOp::AddWraps, name(&self.at, span), expr(ExprKind::Int(1), span), span);
+        let next = binary(BinOp::Add, name(&self.at, span), expr(ExprKind::Int(1), span), span);
         let unit = matches!(&value.kind, ExprKind::Name(_)) && value.span.start == value.span.end;
         let mut stmts = Vec::new();
         let mut args = vec![next];

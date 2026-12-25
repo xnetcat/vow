@@ -62,11 +62,11 @@ fn everywhere(dir: &TempDir) -> Out {
 #[test]
 fn a_program_ends_where_a_result_does_not_fit() {
     let cases = [
-        ("n + (MAX - 4)", 4, format!("{MAX}\n"), "3:36: the sum does not fit into an `i64`"),
-        ("(MIN + 4) - n", 4, format!("{MIN}\n"), "3:36: the difference does not fit into an `i64`"),
-        ("n * 2305843009213693952", 3, "6917529027641081856\n".into(), "3:36: the product does not fit into an `i64`"),
-        ("n * -2305843009213693952", 4, format!("{MIN}\n"), "3:36: the product does not fit into an `i64`"),
-        ("-((MIN + 4) -% n)", 3, format!("{MAX}\n"), "3:36: the difference does not fit into an `i64`"),
+        ("n + (MAX - 4)", 4, format!("{MAX}\n"), "3:34: the sum does not fit into an `i64`"),
+        ("(MIN + 4) - n", 4, format!("{MIN}\n"), "3:34: the difference does not fit into an `i64`"),
+        ("n * 2305843009213693952", 3, "6917529027641081856\n".into(), "3:34: the product does not fit into an `i64`"),
+        ("n * -2305843009213693952", 4, format!("{MIN}\n"), "3:34: the product does not fit into an `i64`"),
+        ("-((MIN + 4) -% n)", 3, format!("{MAX}\n"), "3:34: the difference does not fit into an `i64`"),
     ];
     for (i, (sum, last, printed, message)) in cases.into_iter().enumerate() {
         let sum = sum.replace("(MAX - 4)", "9223372036854775803").replace("(MIN + 4)", "(-9223372036854775804)");
@@ -155,7 +155,7 @@ fn what_is_not_proved() {
         "fn f(a: i64, b: i64) -> i64 { if i64.mul_fits(a, b) { a * (b + 1) } else { 0 } }",
         // The condition is true because the sum wraps around in it.
         "fn f(a: i64) -> i64 where a + 1 < 0 { a + 1 }",
-        "fn f(a: i64 where self in 0..=4294967296) -> i64 { a * a }",
+        "type Some = i64 where self in 0..=4294967296\nfn f(a: Some) -> i64 { a * a }",
         "fn f(a: i64, ghost h: Eq(Bool, false, true)) -> i64 { i64.add_exact(a, 1, h) }\nfn g(a: i64) -> i64 { a + 1 }",
         "proc f(n: i64) -> i64 { loop (i: i64 = 0, s: i64 = 0) -> i64 { if i < n { continue(i + 1, s + i) } else { break(s) } } }",
     ];
@@ -252,5 +252,80 @@ proc main() { let n = 4; print_line(need(n, n, auto)); let sum = n + n; if sum <
     for line in ["overflow prove", "overflow trap", "overflow wrap"] {
         let out = everywhere(&package("overflow-proofs", line, text));
         assert_eq!((out.stdout.as_str(), out.status), ("3\n3\n", Some(0)), "{line}: {}", out.stderr);
+    }
+}
+
+/// Functions of the library whose numbers go to the ends of what there is: none of them may stop there.
+#[test]
+fn the_library_at_the_ends() {
+    let main = r#"
+import "std/bigint.vow";
+import "std/decimal.vow";
+import "std/fs.vow";
+import "std/gen.vow";
+import "std/json.vow";
+import "std/math.vow";
+import "std/option.vow";
+import "std/semver.vow";
+import "std/text.vow";
+import "std/time.vow";
+import "std/uuid.vow";
+
+proc back(x: i64) {
+  if gen.of_code(gen.code_of(x)) != x { print_line("not the same number"); }
+  let b = bigint.of(x);
+  if option.or(bigint.to_i64(b), 7) != x { print_line("not the same number"); }
+  bigint.free(b);
+}
+
+proc json_back(s: Str) {
+  match json.parse(s) {
+    ok(v) => { print_line(json.push("", v)); json.free(v) },
+    error(_) => print_line("no JSON"),
+  };
+  Str.drop(s);
+}
+
+proc main() {
+  back(0); back(1); back(-1); back(4611686018427387904); back(-4611686018427387904);
+  back(9223372036854775807); back(-9223372036854775807); back(-9223372036854775808);
+  print_line(time.after(5, 9223372036854775807));
+  print_line(time.after(-5, -9223372036854775808));
+  match time.sleep(-9223372036854775808) { ok => print_line("slept"), error(c) => print_line(c) };
+  print_line(time.rfc3339(-9223372036854775808));
+  print_line(time.rfc3339(9223372036854775807));
+  print_line(math.sin(1.0e300));
+  match text.find_byte("abcdefghijklmnopqrst\xc3", 195, 0) { some(n) => print_line(n), none => print_line("none") };
+  match decimal.parse_exp("1.5e-9223372036854775807") { some(d) => { print_line("some"); decimal.free(d) }, none => print_line("none") };
+  match uuid.parse("ffffffff-ffff-4fff-bfff-ffffffffffff") { some(id) => print_line(uuid.text(id)), none => print_line("none") };
+  json_back("[9223372036854775807, -9223372036854775808, 1e-9223372036854775807]");
+}
+"#;
+    let dir = files("overflow-library", &[("main.vow", main)]);
+    let out = everywhere(&dir);
+    let want =
+        "9223372036854775807\n-9223372036854775808\nslept\n1677-09-21T00:12:43Z\n2262-04-11T23:47:16Z\n-0.8178819121159085\n20\nnone\n\
+                ffffffff-ffff-4fff-bfff-ffffffffffff\n[9223372036854775807,-9223372036854775808,0.0]\n";
+    assert_eq!((out.stdout.as_str(), out.status), (want, Some(0)), "{}", out.stderr);
+}
+
+/// The value of a constant is part of its statement, which is read from the text a second time: with a proof or a test in it, it
+/// is still what the file says.
+#[test]
+fn constants_and_tables() {
+    let text = "import \"std/vec.vow\";\nconst LIMIT: i64 = 4 * 1024 - 1;\nconst BIG: i64 = i64.shl(3, 40);\n\
+                const FAR: i64 = BIG + LIMIT * 2;\nconst BELOW: i64 = -BIG;\n\
+                const NS: vec.Table(i64, _) = [BIG - 1, 2 * 3 + 1, 5 *% 5];\n\
+                fn at(i: i64) -> i64 where i in 0..vec.len(NS) { NS[i] }\n\
+                proc main() { print_line(LIMIT); print_line(FAR); print_line(BELOW); print_line(at(0) + at(1) + at(2)); }\n";
+    for (i, policy) in ["", "overflow trap", "overflow wrap"].into_iter().enumerate() {
+        let dir = package(&format!("overflow-const-{i}"), policy, text);
+        let out = everywhere(&dir);
+        assert_eq!(
+            (out.stdout.as_str(), out.status),
+            ("4095\n3298534891518\n-3298534883328\n3298534883359\n", Some(0)),
+            "{policy}: {}",
+            out.stderr
+        );
     }
 }

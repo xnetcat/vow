@@ -188,7 +188,7 @@ proc test.whole_numbers_are_written_right() -> Bool {
       if k < 19 {
         if right(p - 1) && right(p) && right(p + 1) && right(1 - p) && right(-p)
           && right(p + i64.div(p, 3)) {
-          continue(k + 1, p * 10)
+          continue(k + 1, p *% 10)
         } else {
           break(false)
         }

@@ -79,7 +79,7 @@ fn text.push_byte(s: Str, b: i64) -> Str { Str.push(s, i64.and(b, 255)) }
 // ----- Searching -----
 
 // The number whose eight bytes are all `b`.
-fn text.eight_times(b: i64) -> i64 { i64.and(b, 255) * 72340172838076673 }
+fn text.eight_times(b: i64) -> i64 { i64.and(b, 255) *% 72340172838076673 }
 
 // Marks the bytes of `x` that are 0 with their high bit; the result is 0 if there are none. Subtracting 1
 // from every byte borrows from a 0 first, which sets its high bit; bytes that had theirs set before do not

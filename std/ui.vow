@@ -1070,7 +1070,7 @@ proc ui.find_handler(
           if k == 0 {
             break(ui.Place.place(at, first))
           } else {
-            continue(k - 1, at + html.size(w), first + html.handlers(w))
+            continue(k -% 1, at + html.size(w), first + html.handlers(w))
           }
         } else {
           break(ui.Place.place(0 - 1, 0))

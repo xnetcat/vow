@@ -347,7 +347,7 @@ proc json.number(ref s: Str, i: i64) -> json.Read {
     } else if m == 0 && negative {
       json.Read.read(json.Value.num(f64.neg(0.0)), whole)
     } else {
-      json.Read.read(json.Value.int(if negative { -m } else { m }), whole)
+      json.Read.read(json.Value.int(if negative { 0 -% m } else { m }), whole)
     }
   }
 }

@@ -564,7 +564,11 @@ pub fn verdict(code: Option<i32>, signal: Option<i32>, stderr: &str) -> Option<S
     Some(match (code, signal) {
         (Some(c), _) if c == i32::from(PASS) => return None,
         (Some(c), _) if c == i32::from(FAIL) => "returned false".into(),
-        (Some(134), _) => "out of memory (status 134)".into(),
+        // The program says where a sum did not fit; if it says nothing, there was no memory.
+        (Some(134), _) => match stderr.lines().next_back() {
+            Some(line) if line.ends_with(" does not fit into an `i64`") => format!("{line} (status 134)"),
+            _ => "out of memory (status 134)".into(),
+        },
         (Some(c), _) => format!("stopped with status {c} before the test returned"),
         (None, Some(11)) if overflow => "stack overflow".into(),
         (None, Some(11)) => "stack overflow (SIGSEGV)".into(),
@@ -814,6 +818,8 @@ mod tests {
             assert!(verdict(Some(code), None, "").is_some(), "{code}");
         }
         assert_eq!(verdict(Some(134), None, "").as_deref(), Some("out of memory (status 134)"));
+        let sum = "p.vow:3:11: the sum does not fit into an `i64`";
+        assert_eq!(verdict(Some(134), None, &format!("text\n{sum}\n")), Some(format!("{sum} (status 134)")));
         assert_eq!(verdict(None, Some(11), "stack overflow: the recursion is too deep\n").as_deref(), Some("stack overflow"));
         assert_eq!(verdict(None, Some(11), "").as_deref(), Some("stack overflow (SIGSEGV)"));
         assert_eq!(verdict(None, Some(9), "").as_deref(), Some("killed by signal 9"));

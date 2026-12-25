@@ -51,16 +51,7 @@ proc time.monotonic() -> i64 {
 
 // The time `ns` nanoseconds after `at` (before it, when `ns` is negative), or the last (first) one
 // that there is: a wait of the largest number goes on for ever, instead of being over at once.
-fn time.after(at: i64, ns: i64) -> i64 {
-  let t = at + ns;
-  if 0 < ns {
-    if t < at { 9223372036854775807 } else { t }
-  } else if at < t {
-    -9223372036854775808
-  } else {
-    t
-  }
-}
+fn time.after(at: i64, ns: i64) -> i64 { std.sat_add(at, ns) }
 
 // Stores the eight bytes of `x` from `from` on.
 fn time.put_word(b: Bytes(16), x: i64, from: i64, i: i64) -> Bytes(16)
@@ -143,7 +134,7 @@ fn time.civil(ns: i64) -> time.Civil {
   let minute = time.floor_div(rest - hour * 3600, 60);
   let week = time.floor_div(days + 4, 7);
   time.Civil.mk(
-    year, month, day, hour, minute, rest - (hour * 3600 + minute * 60), ns - seconds * 1000000000,
+    year, month, day, hour, minute, rest - (hour * 3600 + minute * 60), ns -% seconds *% 1000000000,
     days + 4 - week * 7
   )
 }

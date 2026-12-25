@@ -1726,7 +1726,7 @@ proc protobuf.digits(ref s: Str) -> option.Option(i64) {
       || (n == 1844674407370955161 && 5 < d) {
       break(option.Option.none())
     } else {
-      continue(i + 1, n * 10 + d)
+      continue(i + 1, n *% 10 +% d)
     }
   }
 }

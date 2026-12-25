@@ -466,7 +466,7 @@ fn gzip.run(
           )
         } else if e < 268435456 {
           let n = i64.and(e, 31);
-          let more = i64.shr_u(i64.and(bits, i64.shl(1, n) - 1), i64.and(i64.shr_u(e, 8), 15));
+          let more = i64.shr_u(i64.and(bits, i64.shl(1, n) -% 1), i64.and(i64.shr_u(e, 8), 15));
           let length = 1 + i64.and(i64.shr_u(e, 16), 511) + i64.and(more, 31);
           let bits = i64.shr_u(bits, n);
           let have = have - n;
@@ -474,7 +474,7 @@ fn gzip.run(
           let e = if 0 <= e { e } else { gzip.long_entry(dist_words, bits, true, 1, 0, 16) };
           if 0 <= e {
             let n = i64.and(e, 31);
-            let more = i64.shr_u(i64.and(bits, i64.shl(1, n) - 1), i64.and(i64.shr_u(e, 8), 15));
+            let more = i64.shr_u(i64.and(bits, i64.shl(1, n) -% 1), i64.and(i64.shr_u(e, 8), 15));
             let distance = 1 + i64.and(i64.shr_u(e, 16), 32767) + i64.and(more, 8191);
             if distance <= at - base && n <= have {
               let b = gzip.copy(b, distance, at, length);
@@ -1507,9 +1507,9 @@ fn gzip.write_symbols(
       let ea = i64.and(i64.shr_u(a, 4), 15);
       let kb = i64.and(b, 15);
       let eb = i64.and(i64.shr_u(b, 4), 15);
-      let first = i64.or(i64.shr_u(a, 8), i64.shl(i64.and(length, i64.shl(1, ea) - 1), ka));
+      let first = i64.or(i64.shr_u(a, 8), i64.shl(i64.and(length, i64.shl(1, ea) -% 1), ka));
       let second = i64.or(
-        i64.shr_u(b, 8), i64.shl(i64.and(i64.and(x, 32767), i64.shl(1, eb) - 1), kb)
+        i64.shr_u(b, 8), i64.shl(i64.and(i64.and(x, 32767), i64.shl(1, eb) -% 1), kb)
       );
       let w = i64.or(first, i64.shl(second, ka + ea));
       let k = ka + ea + kb + eb;

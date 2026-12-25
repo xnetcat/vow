@@ -744,7 +744,7 @@ fn bigint.signed(negative: Bool, m: bigint.Nat) -> bigint.Int {
 }
 
 fn bigint.of(x: i64) -> bigint.Int {
-  bigint.signed(x < 0, bigint.small(if x < 0 { -x } else { x }))
+  bigint.signed(x < 0, bigint.small(if x < 0 { 0 -% x } else { x }))
 }
 
 fn bigint.free(a: bigint.Int) -> Unit {
@@ -768,7 +768,7 @@ fn bigint.to_i64(ref a: bigint.Int) -> option.Option(i64) {
     i64.or(i64.shl(top, 56), i64.shl(bigint.digit(a.m.d, a.m.len, 1), 28)),
     bigint.digit(a.m.d, a.m.len, 0)
   );
-  let x = if a.negative { -x } else { x };
+  let x = if a.negative { 0 -% x } else { x };
   if a.m.len <= 3 && top < 256 && (if x < 0 { a.negative } else { !a.negative }) {
     option.Option.some(x)
   } else {

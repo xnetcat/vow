@@ -2,16 +2,16 @@
 // bytes, halves and bits. The number that is printed at the end depends on all results; Node's big integers give the same one.
 import "std/crypto/word.vow";
 
-fn next(x: i64) -> i64 { (x * 6364136223846793005) + 1442695040888963407 }
+fn next(x: i64) -> i64 { (x *% 6364136223846793005) +% 1442695040888963407 }
 
 // A quarter of them is one of the numbers at the edges.
 fn number(x: i64) -> i64 {
-  let mixed = i64.xor(x, i64.shr_u(x, 29)) * 5871781006564002453;
+  let mixed = i64.xor(x, i64.shr_u(x, 29)) *% 5871781006564002453;
   match i64.and(i64.shr_u(x, 40), 15) {
     0 => 0,
     1 => 0 - 1,
     2 => i64.shl(1, 63),
-    3 => i64.shl(1, 63) - 1,
+    3 => i64.shl(1, 63) -% 1,
     _ => i64.xor(mixed, i64.shr_u(mixed, 32)),
   }
 }
@@ -22,9 +22,9 @@ fn high_of_halves(a: i64, b: i64) -> i64 {
   let a1 = i64.shr_u(a, 32);
   let b0 = word.low32(b);
   let b1 = i64.shr_u(b, 32);
-  let mid = (a1 * b0) + i64.shr_u(a0 * b0, 32);
-  let low = (a0 * b1) + word.low32(mid);
-  (a1 * b1) + i64.shr_u(mid, 32) + i64.shr_u(low, 32)
+  let mid = (a1 *% b0) +% i64.shr_u(a0 *% b0, 32);
+  let low = (a0 *% b1) +% word.low32(mid);
+  (a1 *% b1) +% i64.shr_u(mid, 32) +% i64.shr_u(low, 32)
 }
 
 // Eight bytes of `b` from `i` on, one by one.
@@ -108,7 +108,7 @@ proc main() -> i64 {
       let w = if high == high_of_halves(p, q) { w } else { w + 1 };
       let some = i64.shl(p, j * 2);
       let w = if i64.ctz(some) == zeros(some) { w } else { w + 1 };
-      continue(n + 1, x2, b, wrong + w, (i64.xor(sum, got) * 6364136223846793005) + high)
+      continue(n + 1, x2, b, wrong + w, (i64.xor(sum, got) *% 6364136223846793005) +% high)
     } else {
       Bytes.drop(40, b);
       break(Round.mk(wrong, sum))

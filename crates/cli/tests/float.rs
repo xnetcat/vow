@@ -204,7 +204,7 @@ fn text_of_any_length_reads_as_the_nearest_value() {
     let items = r#"
 fn digits(s: Str, n: i64, r: i64) -> Str decreases n {
   if 0 < n with more {
-    digits(Str.push(s, 48 + i64.rem(i64.shr_u(r, 8), 10, refl(Bool, false)), auto, auto), n - 1, (r * 6364136223846793005) + 1442695040888963407)
+    digits(Str.push(s, 48 + i64.rem(i64.shr_u(r, 8), 10, refl(Bool, false)), auto, auto), n - 1, (r *% 6364136223846793005) +% 1442695040888963407)
   } else { s }
 }
 

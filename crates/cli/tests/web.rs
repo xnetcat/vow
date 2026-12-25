@@ -191,6 +191,10 @@ assert.deepEqual(app.live(), {{ blocks: 0, bytes: 0 }});
 // abort throws VowAbort with the code: a request over the allocator's limit ends with 134.
 assert.equal(app.exports.boom(10), 1);
 assert.throws(() => app.exports.boom(2 ** 40), (e) => e instanceof VowAbort && e instanceof Error && e.code === 134);
+
+// A sum that does not fit stops the program too, and the error says where it is.
+const other = await load();
+assert.throws(() => other.exports.square(2n ** 62n), (e) => e instanceof VowAbort && e.code === 134 && /kinds\.vow:\d+:\d+/.test(e.message) && !/out of memory/.test(e.message));
 "##
         ),
     );

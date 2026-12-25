@@ -343,7 +343,7 @@ fn decimal.parse_exp(ref s: Str) -> option.Owned(decimal.Dec) {
     none => option.Owned.none(),
     some(d) => {
       let dec(units, scale) = d;
-      let scale = scale - e;
+      let scale = scale -% e;
       if e < -100000 || 100000 < e || 1000000000 < scale {
         let _ = bigint.free(units);
         option.Owned.none()

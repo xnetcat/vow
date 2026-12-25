@@ -121,7 +121,7 @@ fn net.put(ghost n: i64, b: Bytes(n), at: i64, x: i64, count: i64) -> Bytes(n)
 // The number in the `count` bytes of `b` from `at` on, the highest first, after `more`.
 fn net.get(ghost n: i64, ref b: Bytes(n), at: i64, count: i64, more: i64) -> i64
   where 0 <= at, 0 <= count, count <= n - at, 0 <= n decreases count {
-  if 0 < count { net.get(b, at + 1, count - 1, more * 256 + b[at]) } else { more }
+  if 0 < count { net.get(b, at + 1, count - 1, more *% 256 +% b[at]) } else { more }
 }
 
 fn net.new_buffer() -> Bytes(40) { Bytes.new(40, 0) }
@@ -1094,7 +1094,7 @@ proc net.ask_udp(
   let r = match net.send_to(u, server, question) {
     error(code) => net.Answer.error(code),
     ok => loop () -> net.Answer {
-      let left = until - time.monotonic();
+      let left = std.sat_sub(until, time.monotonic());
       if left <= 0 {
         break(net.Answer.error(io.timed_out()))
       } else {
@@ -1133,7 +1133,7 @@ proc net.take_until(
     if n <= Str.len(s) {
       break(io.Exact.ok(r, s))
     } else {
-      let left = until - time.monotonic();
+      let left = std.sat_sub(until, time.monotonic());
       if left <= 0 {
         break(io.Exact.error(r, s, io.timed_out()))
       } else {
@@ -1158,10 +1158,10 @@ proc net.ask_tcp(
   connect: proc(a: net.Address, wait: i64) -> io.Open
 ) -> net.Answer {
   // A limit of 0 would be none.
-  let left = until - time.monotonic();
+  let left = std.sat_sub(until, time.monotonic());
   let opened = if left <= 0 { io.Open.error(io.timed_out()) } else { connect(server, left) };
   let h = opened?;
-  let left = until - time.monotonic();
+  let left = std.sat_sub(until, time.monotonic());
   net.set_timeout(h, 21, if left <= 0 { 1 } else { left });
   let n = Str.len(question);
   let message = Str.concat(text.push_byte(text.push_byte("", i64.shr_u(n, 8)), n), question);

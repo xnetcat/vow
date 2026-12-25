@@ -539,10 +539,10 @@ fn math.reduce_large(x: f64) -> math.Angle {
   let sh = i64.and(at, 63);
   let g2 = math.digits(i + 2, sh);
   let g1 = math.digits(i + 1, sh);
-  let w2 = m * g2;
-  let y1 = m * g1;
-  let w1 = y1 + float.high(m, g2);
-  let w0 = m * math.digits(i, sh) + float.high(m, g1) + float.carry(w1, y1);
+  let w2 = m *% g2;
+  let y1 = m *% g1;
+  let w1 = y1 +% float.high(m, g2);
+  let w0 = m *% math.digits(i, sh) +% float.high(m, g1) +% float.carry(w1, y1);
   // Two bits for the quarter, and the fraction as a number with a sign.
   let f0 = i64.or(i64.shl(w0, 2), i64.shr_u(w1, 62));
   let f1 = i64.or(i64.shl(w1, 2), i64.shr_u(w2, 62));

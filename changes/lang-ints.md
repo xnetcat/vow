@@ -13,6 +13,8 @@
 
 - `vow.js`: the message of a `VowAbort` says which sum of which line did not fit.
 
+- `vow test` says which sum did not fit instead of `out of memory (status 134)`.
+
 ### The standard library
 
 - `option.try_add`, `option.try_sub` and `option.try_mul` give an `Option`, `std.sat_add`, `std.sat_sub` and `std.sat_mul` the nearest number that fits.

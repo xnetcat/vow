@@ -70,17 +70,18 @@ proc main() -> i64 { 0 }
 }
 
 /// A program that gets its operations as a service is the same machine code as one that calls them: the
-/// functions are compiled away, and nothing is left of the service.
+/// functions are compiled away, and nothing is left of the service. (The sums wrap around: a message about one
+/// would have the name of the file in it.)
 #[test]
 fn a_real_service_costs_nothing() {
     let program = |needs: &str, now: &str, plus: &str, service: &str| {
         format!(
             "import \"std/time.vow\";
-proc plus(a: i64, ref s: Str) -> i64 {{ a + Str.len(s) }}
+proc plus(a: i64, ref s: Str) -> i64 {{ a +% Str.len(s) }}
 {service}
 proc round(n: i64, ref s: Str) -> i64 {needs} {{ let t = {now}(); let u = {plus}(n, s); if t < 0 {{ 0 }} else {{ u }} }}
 proc work(n: i64, ref s: Str) -> i64 {needs} {{
-  loop (i: i64 = 0, all: i64 = 0) -> i64 {{ if i < n {{ continue(i + 1, all + round(i, s)) }} else {{ break(all) }} }}
+  loop (i: i64 = 0, all: i64 = 0) -> i64 {{ if i < n {{ continue(i + 1, all +% round(i, s)) }} else {{ break(all) }} }}
 }}
 proc main() -> i64 {needs} {{ work(100, \"abc\") }}
 "
