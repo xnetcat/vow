@@ -27,8 +27,9 @@ pub fn bound(e: &Expr) -> u64 {
         | ExprKind::Bool(_)
         | ExprKind::Type(_)
         | ExprKind::Hole
-        // `services` has replaced it.
+        // `services` and `implied` have replaced them.
         | ExprKind::Provide(_)
+        | ExprKind::Short(_)
         | ExprKind::Str(_)
         | ExprKind::Own
         | ExprKind::Auto

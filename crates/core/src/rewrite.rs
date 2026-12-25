@@ -19,6 +19,11 @@ pub enum Slot {
     Shows,
     /// There, what ends that call.
     Closes,
+    /// The start of the call that `a == b` at the place stands for, up to `a`: of `a != b` when it is
+    /// `true`. Empty for numbers. [`Slot::Closes`] is what ends it.
+    Compares(bool),
+    /// What stands between the two there: a comma, or for numbers the operator.
+    Between(bool),
 }
 
 /// `text` is what stands for `slot` at `at`.
@@ -64,6 +69,7 @@ pub struct Change {
 impl Change {
     /// Puts `by` in place of the bytes from `start` to `end`.
     pub fn replace(&mut self, start: u32, end: u32, file: u32, by: Vec<Piece>) -> &mut Change {
+        debug_assert!(start <= end, "from {start} to {end}");
         self.edits.push(Edit { span: Span::new(file, start, end), by, after: None });
         self
     }

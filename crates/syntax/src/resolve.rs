@@ -15,8 +15,11 @@ use crate::implied;
 use crate::lexer;
 use crate::notes::Noted;
 use crate::parser::{self, Header, HeaderKind, Item};
+use crate::rounds;
 use crate::services;
+use crate::short;
 use crate::similar::similar;
+use crate::unique;
 use crate::{Derived, Globals, Lookup, Vis};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -177,8 +180,10 @@ pub(crate) fn resolve_items(
                 let before = diags.len();
                 let ty = derive::type_info(&d).map(|(n, i)| (n.to_string(), i));
                 let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), diags);
+                // Its conditions are known as such now.
+                let read_with = derive::read_with(&d, &|n| globals.type_info(n));
                 let words = match &*d {
-                    ast::Decl::Data { derives, .. } if !derives.is_empty() => Some((d.clone(), derives.clone())),
+                    ast::Decl::Data { derives, refines, .. } if *refines || !derives.is_empty() => Some((d.clone(), derives.clone())),
                     _ => None,
                 };
                 let test = tested(globals, &d, vis);
@@ -203,7 +208,7 @@ pub(crate) fn resolve_items(
                     globals.insert_implied(n, i);
                 }
                 if let Some((n, i)) = ty {
-                    globals.insert_type(n, i);
+                    globals.insert_type(n, derive::TypeInfo { read_with, ..i });
                 }
                 if let Some(d) = test.filter(|_| diags.len() == before) {
                     out.extend(property(globals, &d, file, derived, diags));
@@ -211,9 +216,17 @@ pub(crate) fn resolve_items(
                 if let Some((d, words)) = words.filter(|_| diags.len() == before) {
                     // Each word sees what the ones before it declared, so one at a time.
                     let sorted = derive::WORDS.iter().filter_map(|w| words.iter().find(|x| x.name == *w));
-                    for word in sorted {
+                    // A refinement has a function that tests its condition, where that can be written.
+                    let own = match &*d {
+                        ast::Decl::Data { refines: true, name, .. } if globals.visible_kind("option.Option", vis).is_some() => {
+                            Some(ast::Ident { name: derive::CHECK.into(), span: name.span })
+                        }
+                        _ => None,
+                    };
+                    for word in own.iter().chain(sorted) {
                         let text = match derive::expand(&d, &word.name, word.span, src, globals, vis) {
                             Ok(text) => text,
+                            Err(_) if word.name == derive::CHECK => continue,
                             Err(e) => {
                                 diags.extend(e);
                                 continue;
@@ -404,6 +417,9 @@ struct Resolver<'a> {
     diags: &'a mut Vec<Diag>,
 }
 
+/// In `loops`, any number of variables.
+const ANY: usize = usize::MAX;
+
 /// How many diagnostics a file may have for an unknown name to get a hint.
 const MAX_NOTED: usize = 50;
 
@@ -500,7 +516,7 @@ impl<'a> Resolver<'a> {
         let ast::Decl::Fn { kind, name: id, params, ret, decreases, body, export, needs: _, span } = d else { return None };
         let env = hoist::Env { globals: self.globals, vis: self.vis };
         let reported = self.diags.len();
-        let body = hoist::hoist_fn(env, kind, &params, &ret, decreases.as_ref(), body, self.diags);
+        let mut body = hoist::hoist_fn(env, kind, &params, &ret, decreases.as_ref(), body, self.diags);
         let n = params.len();
         let types = params.iter().enumerate().map(|(i, p)| (&p.ty, i));
         let measure = decreases.iter().map(|m| (m, n));
@@ -512,6 +528,9 @@ impl<'a> Resolver<'a> {
                 self.declare_unfold(&id.name, count(n), at);
             }
             return None;
+        }
+        if self.diags.len() == reported {
+            unique::check(&mut body);
         }
         let core_params = self.params(&params);
         let ret = self.expr(&ret);
@@ -531,7 +550,7 @@ impl<'a> Resolver<'a> {
     /// caller drops it anyway when any error was reported.
     fn decl(&mut self, d: ast::Decl) -> Option<Decl> {
         match d {
-            ast::Decl::Data { name: id, params, sort, ctors, derives: _, span } => {
+            ast::Decl::Data { name: id, params, sort, ctors, refines: _, derives: _, span } => {
                 let ok = self.decl_name_ok(&id);
                 let n_params = count(params.len());
                 if ok {
@@ -685,15 +704,19 @@ impl<'a> Resolver<'a> {
     // ---- names ----
 
     fn lookup(&self, n: &str) -> Option<u32> {
+        self.position(n).map(|at| count(self.locals.len().saturating_sub(at + 1)))
+    }
+
+    /// The position in `locals` of what the local name `n` means.
+    fn position(&self, n: &str) -> Option<usize> {
         let local = self.locals.iter().rposition(|l| l == n);
         let alias = self.aliases.iter().rfind(|(a, ..)| a == n);
-        let at = match (local, alias) {
+        match (local, alias) {
             // The later of the two hides the other.
-            (Some(l), Some((_, _, since))) if l >= *since => l,
-            (_, Some((_, target, _))) => *target,
-            (l, None) => l?,
-        };
-        Some(count(self.locals.len().saturating_sub(at + 1)))
+            (Some(l), Some((_, _, since))) if l >= *since => Some(l),
+            (_, Some((_, target, _))) => Some(*target),
+            (l, None) => l,
+        }
     }
 
     fn classify(&self, path: &str) -> Head {
@@ -973,9 +996,8 @@ impl<'a> Resolver<'a> {
         match &e.kind {
             ExprKind::Int(value) => Rc::new(Term::Int { value: *value, span }),
             ExprKind::Bool(b) => boolean(*b, span),
-            // `services` has replaced it.
-            // The last two are gone here, but for errors.
-            ExprKind::Hole | ExprKind::Provide(_) | ExprKind::Try { .. } => hole(span),
+            // All but the first are gone here, but for errors.
+            ExprKind::Hole | ExprKind::Provide(_) | ExprKind::Short(_) | ExprKind::Try { .. } => hole(span),
             ExprKind::Str(bytes) => Rc::new(Term::Str { bytes: bytes.clone(), span }),
             ExprKind::Own => Rc::new(Term::Own { span }),
             ExprKind::Float(bits) => Rc::new(Term::Float { bits: *bits, span }),
@@ -1010,7 +1032,7 @@ impl<'a> Resolver<'a> {
             ExprKind::Continue { args } => {
                 let args = self.args(args);
                 match self.loops.last() {
-                    Some(Some(n)) if *n != args.len() => {
+                    Some(Some(n)) if *n != args.len() && *n != ANY => {
                         let n = *n;
                         self.error(
                             codes::CONTINUE_ARITY,
@@ -1050,6 +1072,14 @@ impl<'a> Resolver<'a> {
                 for (i, (op, op_span)) in ops.iter().enumerate() {
                     let rhs = self.expr(&operands[i + 1]);
                     let s = operands[0].span.to(operands[i + 1].span);
+                    // By the type of what is compared, unless one of them can only be a number.
+                    if matches!(op, BinOp::Eq | BinOp::Ne) && !operands.iter().any(short::is_number) {
+                        acc = Rc::new(Term::ByType { form: Form::Equal, args: [acc, rhs], span: s });
+                        if *op == BinOp::Ne {
+                            acc = not(acc, s);
+                        }
+                        continue;
+                    }
                     let (f, a, b) = match op {
                         BinOp::Add => (I64_ADD, acc, rhs),
                         BinOp::Sub => (I64_SUB, acc, rhs),
@@ -1089,12 +1119,17 @@ impl<'a> Resolver<'a> {
             }
             ExprKind::Rename { names, body } => {
                 let mark = self.aliases.len();
-                for (id, of) in names {
-                    if let Some(at) = self.locals.iter().rposition(|l| l == of) {
-                        self.aliases.push((id.name.clone(), at, self.locals.len()));
-                    }
-                }
+                // What has the name beside it may itself be another name. None of these is in scope of the others.
+                let new: Vec<_> =
+                    names.iter().filter_map(|(id, of)| self.position(of).map(|at| (id.name.clone(), at, self.locals.len()))).collect();
+                self.aliases.extend(new);
+                // A `continue` that `rounds` left as it is stands in a wrong place, whatever is in it.
+                let round = names.iter().any(|(id, _)| rounds::is_round(&id.name));
+                let vars = if round { self.loops.last_mut().map(|l| l.replace(ANY)) } else { None };
                 let body = self.expr(body);
+                if let (Some(vars), Some(l)) = (vars, self.loops.last_mut()) {
+                    *l = vars;
+                }
                 self.aliases.truncate(mark);
                 body
             }
@@ -1113,7 +1148,7 @@ impl<'a> Resolver<'a> {
                     let s = at.to(end);
                     let decided = (boolean(!and, at), at);
                     let (then_, else_) = if *and { ((acc, s), decided) } else { (decided, (acc, s)) };
-                    acc = cond(x, Some(UNNAMED), then_, else_, s);
+                    acc = cond(x, Some(OPERAND), then_, else_, s);
                 }
                 acc
             }
@@ -1201,13 +1236,14 @@ impl<'a> Resolver<'a> {
                 // match on a variable, a call or `v[i]`, for `auto`, unless it is `match x { c(a, b) => a }`: that is
                 // the field `a` of `x`, a place, and proves nothing.
                 let on_bool = m.arms.iter().any(|a| matches!(a.ctor.name.as_str(), "true" | "false"));
-                let place = matches!(m.arms.as_slice(), [a] if is_name(&a.body));
+                // So does the name that a `for` gives to an element.
+                let place = matches!(m.arms.as_slice(), [a] if is_name(&a.body) || a.ctor.name == EACH);
                 let on_value = matches!(&*scrut, Term::Var { .. } | Term::App { .. } | Term::ByType { form: Form::At, .. })
                     && !place
                     && !m.arms.is_empty();
                 let proof = m.with_name.as_ref().map(|h| h.name.as_str()).or((on_bool || on_value).then_some(UNNAMED));
                 let arms = m.arms.iter().map(|arm| self.arm(arm, m.with_name.as_ref(), proof)).collect();
-                Rc::new(Term::Match { scrut, scrut_ty: None, eq_name: proof.map(name), motive, arms, borrow: false, span })
+                Rc::new(Term::Match { scrut, scrut_ty: None, eq_name: proof.map(name), motive, arms, borrow: m.lent, span })
             }
             ExprKind::If { cond: test, with_name, then_, else_ } => {
                 let scrut = self.expr(test);

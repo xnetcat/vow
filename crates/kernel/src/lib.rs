@@ -32,6 +32,7 @@ mod place;
 mod pretty;
 mod procs;
 mod proofs;
+mod refine;
 mod rest;
 mod search;
 mod short;
@@ -40,6 +41,8 @@ mod stack;
 mod structural;
 mod suggest;
 mod term_util;
+mod update;
+mod uses;
 mod value;
 
 use std::collections::{HashMap, HashSet};

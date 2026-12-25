@@ -18,7 +18,7 @@ proc line(ref what: Str, n: i64) { std.print_line(std.push_i64(Str.push(Str.clon
 // Adds `n` pieces. A sum that is too large for an `i64` would be negative: then nothing is added.
 fn delivered(old: Item, n: i64) -> Item {
   let count = old.count + n;
-  if 0 <= count { Item.item(old.price, count) } else { old }
+  if 0 <= count { old with { count = count } } else { old }
 }
 
 // Takes `n` pieces out, if there are that many.
@@ -28,7 +28,7 @@ proc sell(stock: map.Map(Item), ref name: Str, n: i64) -> map.Map(Item) {
     stock
   } else if n <= old.count {
     line(name, n * old.price);
-    map.set(stock, name, Item.item(old.price, old.count - n))
+    map.set(stock, name, old with { count = old.count - n })
   } else {
     line(name, -1);
     stock
