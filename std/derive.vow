@@ -424,6 +424,25 @@ proc derive.free_type(d: derive.Data) {
 
 // ----- The options -----
 
+// What a rule calls `kind`, for a message.
+fn derive.wanted(ref kind: Str) -> Str {
+  match kind {
+    "text" => "a text in quotation marks",
+    "number" => "a number",
+    _ => "a name",
+  }
+}
+
+// Whether an argument is what a rule calls `kind`.
+fn derive.fits(ref kind: Str, ref a: derive.Term) -> Bool {
+  match kind {
+    "text" => a.kind == derive.Kind.text,
+    "number" => a.kind == derive.Kind.number,
+    "name" => a.kind == derive.Kind.name,
+    _ => true,
+  }
+}
+
 // What the arguments in `rule` from byte `i` on, `text*)` or `any,number)`, say about `args`: nothing, or what is wrong.
 proc derive.unfit(ref rule: Str, ref args: vec.Vec(derive.Term)) -> Str {
   let open = option.or(text.find_byte(rule, '(', 0), Str.len(rule));
@@ -448,25 +467,12 @@ proc derive.unfit(ref rule: Str, ref args: vec.Vec(derive.Term)) -> Str {
   } else {
     for i in 0..vec.len(args) with why: Str = "" {
       let j = if i < n { i } else { n - 1 };
-      let wrong = if 0 <= j && j < n {
-        match kinds[j] {
-          "text" => args[i].kind != derive.Kind.text,
-          "number" => args[i].kind != derive.Kind.number,
-          "name" => args[i].kind != derive.Kind.name,
-          _ => false,
-        }
-      } else {
-        false
-      };
-      if wrong && 0 <= j && j < n {
+      if 0 <= j && j < n && !derive.fits(kinds[j], args[i]) {
         Str.drop(why);
-        break(
-          match kinds[j] {
-            "text" => $"takes a text in quotation marks, found `{args[i].text}`",
-            "number" => $"takes a number, found `{args[i].text}`",
-            _ => $"takes a name, found `{args[i].text}`",
-          }
-        )
+        let what = derive.wanted(kinds[j]);
+        let r = $"takes {what}, found `{args[i].text}`";
+        Str.drop(what);
+        break(r)
       } else {
         why
       }

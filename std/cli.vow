@@ -181,24 +181,32 @@ fn cli.unfit(name: Str, ref s: Str, why: Str) -> Str {
   std.append(Str.push(args.quoted(Str.concat(name, ": "), s), ' '), why)
 }
 
+// The values `all` of item `i`.
+proc cli.each(
+  ghost T: Own, ref g: cli.Got, i: i64, ref all: vec.Vec(Str), read: proc(ref s: Str) -> cli.As(T),
+  free: proc(x: T) -> Unit
+) -> cli.As(vec.Vec(T)) {
+  for s in all with r: cli.As(vec.Vec(T)) = cli.As.ok(vec.new(T)) {
+    match r {
+      error(why) => cli.As.error(why),
+      ok(v) => match read(s) {
+        ok(x) => cli.As.ok(vec.push(v, x)),
+        error(why) => {
+          vec.drain(v, free);
+          break(cli.As.error(cli.unfit(cli.name(g, i), s, why)))
+        },
+      },
+    }
+  }
+}
+
 // Every value of item `i`.
 proc cli.many(
   ghost T: Own, ref g: cli.Got, i: i64, read: proc(ref s: Str) -> cli.As(T),
   free: proc(x: T) -> Unit
 ) -> cli.As(vec.Vec(T)) {
   if i in 0..vec.len(g.values) {
-    for s in g.values[i] with r: cli.As(vec.Vec(T)) = cli.As.ok(vec.new(T)) {
-      match r {
-        error(why) => cli.As.error(why),
-        ok(v) => match read(s) {
-          ok(x) => cli.As.ok(vec.push(v, x)),
-          error(why) => {
-            vec.drain(v, free);
-            break(cli.As.error(cli.unfit(cli.name(g, i), s, why)))
-          },
-        },
-      }
-    }
+    cli.each(g, i, g.values[i], read, free)
   } else {
     cli.As.ok(vec.new(T))
   }
