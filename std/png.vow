@@ -1,0 +1,985 @@
+// PNG files (ISO 15948) to and from pictures. `import "std/png.vow";`
+//
+//   png.read(bytes, most)     the picture in a file, if it has no more than `most` pixels
+//   png.size(bytes)           width and height, from the first bytes of a file
+//   png.write(picture, level) a file; what comes out of `png.read` is the same picture
+//
+// All colour types, depths and interlaced files are read. Samples of 16 bits become the nearest of 8, and colours stay as they are
+// stored: gamma, colour profiles, animation and texts in a file are passed over. A few bytes can stand for a picture of a million
+// by a million pixels, so nothing is reserved for more than `most` of them.
+
+import "std/checksum.vow";
+import "std/deflate.vow";
+import "std/gzip.vow";
+import "std/image.vow";
+import "std/option.vow";
+import "std/simd.vow";
+import "std/text.vow";
+
+type png.Read(most: i64) : Own {
+  ok(p: image.Image) where fits: p.width * p.height <= most,
+  too_large,
+  bad(why: Str),
+}
+
+// What the first chunk says. `colour`: 0 grey, 2 red, green and blue, 3 a place in the palette, 4 grey and alpha, 6 all four.
+type png.Head { head(width: i64, height: i64, depth: i64, colour: i64, interlaced: Bool), none }
+
+// The four bytes from `i` on, the highest first.
+fn png.number(ref s: Str, i: i64) -> i64 { gzip.backwards(s, i) }
+
+// Whether the checksum of the chunk at `i` with `n` bytes is right.
+fn png.checks(ref s: Str, i: i64, n: i64) -> Bool {
+  checksum.crc32_more(0, s, i + 4, i + 8 + n) == png.number(s, i + 8 + n)
+}
+
+fn png.header(ref s: Str) -> png.Head {
+  if Str.len(s) < 33 || !text.starts_with(s, "\x89PNG\x0d\x0a\x1a\x0a\x00\x00\x00\x0dIHDR")
+    || !png.checks(s, 8, 13) {
+    png.Head.none
+  } else {
+    let w = png.number(s, 16);
+    let h = png.number(s, 20);
+    let depth = text.byte_at(s, 24);
+    let colour = text.byte_at(s, 25);
+    let lace = text.byte_at(s, 28);
+    let small = depth == 1 || depth == 2 || depth == 4;
+    let known = if colour == 0 {
+      small || depth == 8 || depth == 16
+    } else if colour == 3 {
+      small || depth == 8
+    } else {
+      (colour == 2 || colour == 4 || colour == 6) && (depth == 8 || depth == 16)
+    };
+    if known && 0 < w && w < 2147483648 && 0 < h && h < 2147483648 && text.byte_at(s, 26) == 0
+      && text.byte_at(s, 27) == 0 && lace < 2 {
+      png.Head.head(w, h, depth, colour, lace == 1)
+    } else {
+      png.Head.none
+    }
+  }
+}
+
+type png.Size { size(width: i64, height: i64) }
+
+// How large the picture is, or `none` if `s` does not begin like a PNG file. The first 33 bytes are enough.
+fn png.size(ref s: Str) -> option.Option(png.Size) {
+  match png.header(s) {
+    head(w, h, depth, colour, lace) => option.Option.some(png.Size.size(w, h)),
+    none => option.Option.none(png.Size),
+  }
+}
+
+// ----- Chunks -----
+
+// What the chunks have: the compressed data, and where the palette and the transparent colours are.
+type png.Parts : Own {
+  parts(data: Str, colours: i64, count: i64, clear: i64, clears: i64, why: i64),
+}
+
+fn png.reason(why: i64) -> Str {
+  if why == 1 {
+    "no PNG file"
+  } else if why == 2 {
+    "the file ends too early"
+  } else if why == 3 {
+    "a checksum is wrong"
+  } else if why == 4 {
+    "a chunk that has to be understood and is not known"
+  } else if why == 5 {
+    "a chunk in the wrong place or of the wrong length"
+  } else if why == 6 {
+    "no palette"
+  } else if why == 7 {
+    "too few pixels"
+  } else if why == 8 {
+    "too many pixels"
+  } else {
+    "a filter that does not exist"
+  }
+}
+
+fn png.failed(data: Str, why: i64) -> png.Parts { png.Parts.parts(data, 0, 0, 0, 0, why) }
+
+// From the chunk at `i` on. `stage`: 0 in front of the data, 1 in it, 2 behind it.
+fn png.chunks(
+  ref s: Str, i: i64, colour: i64, data: Str, stage: i64, colours: i64, count: i64, clear: i64,
+  clears: i64
+) -> png.Parts
+  where 0 <= i decreases Str.len(s) - i {
+  let left = Str.len(s) - i;
+  let n = png.number(s, i);
+  if left < 12 || left - 12 < n || n < 0 {
+    png.failed(data, 2)
+  } else {
+    let next = i + 12 + n;
+    let kind = png.number(s, i + 4);
+    if !png.checks(s, i, n) {
+      png.failed(data, 3)
+    } else if i64.and(kind, 0x20000000) != 0 && kind != 0x74524e53 {
+      // This bit in the first letter says that a reader may pass over the chunk.
+      let stage = if stage == 1 { 2 } else { stage };
+      png.chunks(s, next, colour, data, stage, colours, count, clear, clears)
+    } else if kind == 0x49444154 {
+      if stage == 2 {
+        png.failed(data, 5)
+      } else {
+        let data = text.append_range(data, s, i + 8, i + 8 + n);
+        png.chunks(s, next, colour, data, 1, colours, count, clear, clears)
+      }
+    } else if kind == 0x504c5445 {
+      if stage != 0 || 0 < count || 0 < clears || 768 < n || n == 0 || i64.rem(n, 3) != 0
+        || colour == 0 || colour == 4 {
+        png.failed(data, 5)
+      } else {
+        png.chunks(s, next, colour, data, stage, i + 8, i64.div(n, 3), clear, clears)
+      }
+    } else if kind == 0x74524e53 {
+      let fits = if colour == 0 {
+        n == 2
+      } else if colour == 2 {
+        n == 6
+      } else {
+        colour == 3 && 0 < n && n <= count
+      };
+      if stage != 0 || 0 < clears || !fits {
+        png.failed(data, 5)
+      } else {
+        png.chunks(s, next, colour, data, stage, colours, count, i + 8, n)
+      }
+    } else if kind == 0x49454e44 {
+      if colour == 3 && count == 0 {
+        png.failed(data, 6)
+      } else if stage == 0 {
+        png.failed(data, 7)
+      } else {
+        png.Parts.parts(data, colours, count, clear, clears, 0)
+      }
+    } else {
+      png.failed(data, if kind == 0x49484452 { 5 } else { 4 })
+    }
+  }
+}
+
+// The palette as numbers whose lowest byte is red. A place without a colour is black.
+fn png.palette(
+  ref s: Str, c: i64, count: i64, clear: i64, clears: i64, t: I32s(256), i: i64
+) -> I32s(256)
+  where 0 <= i decreases 256 - i {
+  if i < count && i < 256 {
+    let a = if i < clears { text.byte_at(s, clear + i) } else { 255 };
+    let r = text.byte_at(s, c + 3 * i);
+    let g = text.byte_at(s, c + 3 * i + 1);
+    let b = text.byte_at(s, c + 3 * i + 2);
+    let x = r + 256 * (g + 256 * b) + 16777216 * (if 127 < a { a - 256 } else { a });
+    let x = if x < -2147483648 { 0 } else if 2147483647 < x { 0 } else { x };
+    png.palette(s, c, count, clear, clears, I32s.set(t, i, x), i + 1)
+  } else {
+    t
+  }
+}
+
+// ----- Filters -----
+
+// `w` has two rows of the file, this one and the one above, and a row of pixels. `n` bytes at `at` get what the bytes of `s` from
+// `i` on say; `above` is where the row above is. What the first pixel has on its left is 0.
+fn png.up(
+  ref s: Str, i: i64, ghost m: i64, w: Bytes(m), at: i64, above: i64, left: i64, same: Bool
+) -> Bytes(m)
+  where 0 <= i && 0 <= at && 0 <= above && left <= 0x1000000 && i <= Str.len(s) - 16 - left
+    && at <= m - 16 - left && above <= m - 16 - left
+    decreases left + 16 {
+  if 0 < left {
+    let x = simd.u8x16.load_str(s, i);
+    let v = if same { x } else { simd.u8x16.add(x, simd.u8x16.load(w, above)) };
+    png.up(s, i + 16, m, simd.u8x16.store(w, at, v), at + 16, above + 16, left - 16, same)
+  } else {
+    w
+  }
+}
+
+fn png.sub(
+  ref s: Str, i: i64, ghost m: i64, w: Bytes(m), at: i64, left: i64, step: i64, a: simd.u8x16
+) -> Bytes(m)
+  where 0 <= i && 0 <= at && left <= 0x1000000 && i <= Str.len(s) - 16 - left && 1 <= step
+    && step <= 8 && at <= m - 16 - left
+    decreases left + 8 {
+  if 0 < left {
+    let v = simd.u8x16.add(simd.u8x16.load_str(s, i), a);
+    png.sub(s, i + step, m, simd.u8x16.store(w, at, v), at + step, left - step, step, v)
+  } else {
+    w
+  }
+}
+
+// `(a + b) / 2` without the bit that falls off.
+fn png.mean(a: simd.u8x16, b: simd.u8x16) -> simd.u8x16 {
+  simd.u8x16.add(simd.u8x16.and(a, b), simd.u8x16.shr_u(simd.u8x16.xor(a, b), 1))
+}
+
+fn png.average(
+  ref s: Str, i: i64, ghost m: i64, w: Bytes(m), at: i64, above: i64, left: i64, step: i64,
+  a: simd.u8x16
+) -> Bytes(m)
+  where 0 <= i && 0 <= at && 0 <= above && left <= 0x1000000 && i <= Str.len(s) - 16 - left
+    && 1 <= step && step <= 8 && at <= m - 16 - left && above <= m - 16 - left
+    decreases left + 8 {
+  if 0 < left {
+    let v = simd.u8x16.add(simd.u8x16.load_str(s, i), png.mean(a, simd.u8x16.load(w, above)));
+    png.average(
+      s, i + step, m, simd.u8x16.store(w, at, v), at + step, above + step, left - step, step, v
+    )
+  } else {
+    w
+  }
+}
+
+fn png.far(x: simd.i16x8) -> simd.i16x8 {
+  simd.i16x8.max(x, simd.i16x8.sub(simd.i16x8.splat(0), x))
+}
+
+// Whichever of `a` (left), `b` (above) and `c` (above on the left) is nearest to `a + b - c`; the first of them where two are.
+fn png.nearest(a: simd.i16x8, b: simd.i16x8, c: simd.i16x8) -> simd.i16x8 {
+  let p = simd.i16x8.sub(b, c);
+  let q = simd.i16x8.sub(a, c);
+  let pa = png.far(p);
+  let pb = png.far(q);
+  let pc = png.far(simd.i16x8.add(p, q));
+  let least = simd.i16x8.min(pa, simd.i16x8.min(pb, pc));
+  let other = simd.i16x8.select(simd.i16x8.eq(pb, least), b, c);
+  simd.i16x8.select(simd.i16x8.eq(pa, least), a, other)
+}
+
+fn png.paeth(
+  ref s: Str, i: i64, ghost m: i64, w: Bytes(m), at: i64, above: i64, left: i64, step: i64,
+  a: simd.i16x8, c: simd.i16x8
+) -> Bytes(m)
+  where 0 <= i && 0 <= at && 0 <= above && left <= 0x1000000 && i <= Str.len(s) - 16 - left
+    && 1 <= step && step <= 8 && at <= m - 16 - left && above <= m - 16 - left
+    decreases left + 8 {
+  if 0 < left {
+    let b = simd.i16x8.widen_lo(simd.u8x16.load(w, above));
+    let near = png.nearest(a, b, c);
+    let v = simd.u8x16.add(simd.u8x16.load_str(s, i), simd.u8x16.narrow(near, near));
+    png.paeth(
+      s, i + step, m, simd.u8x16.store(w, at, v), at + step, above + step, left - step, step,
+      simd.i16x8.widen_lo(v), b
+    )
+  } else {
+    w
+  }
+}
+
+fn png.unfilter(
+  ref s: Str, i: i64, ghost m: i64, w: Bytes(m), at: i64, above: i64, n: i64, step: i64, filter: i64
+) -> Bytes(m)
+  where 0 <= i && 0 <= at && 0 <= above && n <= 0x1000000 && i <= Str.len(s) - 16 - n && 1 <= step
+    && step <= 8 && at <= m - 16 - n && above <= m - 16 - n {
+  if filter == 1 {
+    png.sub(s, i, m, w, at, n, step, simd.u8x16.splat(0))
+  } else if filter == 3 {
+    png.average(s, i, m, w, at, above, n, step, simd.u8x16.splat(0))
+  } else if filter == 4 {
+    png.paeth(s, i, m, w, at, above, n, step, simd.i16x8.splat(0), simd.i16x8.splat(0))
+  } else {
+    png.up(s, i, m, w, at, above, n, filter == 0)
+  }
+}
+
+// ----- Rows of samples to rows of pixels -----
+
+// Four pixels from the 16 bytes at `from`, `step` bytes further each time. `k`: which byte goes where. A pixel that is `key` then
+// becomes transparent, and `alpha` is set in the others.
+fn png.spread(
+  ghost m: i64, w: Bytes(m), from: i64, at: i64, left: i64, step: i64, k: simd.u8x16,
+  key: simd.i32x4, alpha: simd.i32x4
+) -> Bytes(m)
+  where 0 <= from && from <= at - 16 - step * 4 * left && 1 <= step && step <= 4 && 0 <= left
+    && left <= 0x100000 && 0 <= at && at <= m - 16 - 16 * left
+    decreases left {
+  if 0 < left {
+    let v = simd.i32x4.of_bytes(simd.u8x16.shuffle(simd.u8x16.load(w, from), k));
+    let set = simd.i32x4.and(alpha, simd.i32x4.not(simd.i32x4.eq(v, key)));
+    let w = simd.u8x16.store(w, at, simd.i32x4.bytes(simd.i32x4.or(v, set)));
+    png.spread(m, w, from + 4 * step, at + 16, left - 1, step, k, key, alpha)
+  } else {
+    w
+  }
+}
+
+// Sample `i` of a row at `from`: 8 bits or fewer as they are, 16 bits whole.
+fn png.sample(ghost m: i64, ref w: Bytes(m), from: i64, i: i64, depth: i64) -> i64
+  where 0 <= from && 0 <= i && i <= 0x1000000 && from <= m - 2 * i - 2 {
+  if depth == 16 {
+    256 * w[from + 2 * i] + w[from + 2 * i + 1]
+  } else if depth == 8 {
+    w[from + i]
+  } else if depth == 4 {
+    i64.and(i64.shr_u(w[from + i64.shr_u(i, 1)], 4 - 4 * i64.and(i, 1)), 15)
+  } else {
+    if depth == 2 {
+      i64.and(i64.shr_u(w[from + i64.shr_u(i, 2)], 6 - 2 * i64.and(i, 3)), 3)
+    } else {
+      i64.and(i64.shr_u(w[from + i64.shr_u(i, 3)], 7 - i64.and(i, 7)), 1)
+    }
+  }
+}
+
+// The same from 0 to 255.
+fn png.level(x: i64, depth: i64) -> i64 {
+  if depth == 16 {
+    i64.shr_u(x * 255 + 32895, 16)
+  } else if depth == 8 {
+    x
+  } else if depth == 4 {
+    x * 17
+  } else {
+    if depth == 2 { x * 85 } else { x * 255 }
+  }
+}
+
+// The slow way for all that is not of eight bits, and for palettes: pixel `x` of `count` and the following.
+fn png.one_by_one(
+  ghost m: i64, w: Bytes(m), from: i64, at: i64, x: i64, count: i64, depth: i64, colour: i64,
+  ref t: I32s(256), kr: i64, kg: i64, kb: i64
+) -> Bytes(m)
+  where 0 <= from && 0 <= x && count <= 0x100000 && from <= m - 8 * count - 2 && 0 <= at
+    && at <= m - 4 * count
+    decreases count - x {
+  if x < count {
+    let w = if colour == 3 {
+      let v = t[i64.and(png.sample(w, from, x, depth), 255)];
+      let w = Bytes.set(w, at + 4 * x, i64.and(v, 255));
+      let w = Bytes.set(w, at + 4 * x + 1, i64.and(i64.shr_u(v, 8), 255));
+      let w = Bytes.set(w, at + 4 * x + 2, i64.and(i64.shr_u(v, 16), 255));
+      Bytes.set(w, at + 4 * x + 3, i64.and(i64.shr_u(v, 24), 255))
+    } else {
+      if colour == 0 {
+        let v = png.sample(w, from, x, depth);
+        let g = png.level(v, depth);
+        image.store(w, at + 4 * x, image.rgba(g, g, g, if v == kr { 0 } else { 255 }))
+      } else if colour == 4 {
+        let g = png.level(png.sample(w, from, 2 * x, depth), depth);
+        let a = png.level(png.sample(w, from, 2 * x + 1, depth), depth);
+        image.store(w, at + 4 * x, image.rgba(g, g, g, a))
+      } else {
+        let n = if colour == 2 { 3 } else { 4 };
+        let r = png.sample(w, from, n * x, depth);
+        let g = png.sample(w, from, n * x + 1, depth);
+        let b = png.sample(w, from, n * x + 2, depth);
+        let a = if colour == 2 {
+          if r == kr && g == kg && b == kb { 0 } else { 255 }
+        } else {
+          png.level(png.sample(w, from, 4 * x + 3, depth), depth)
+        };
+        let c = image.rgba(png.level(r, depth), png.level(g, depth), png.level(b, depth), a);
+        image.store(w, at + 4 * x, c)
+      }
+    };
+    png.one_by_one(m, w, from, at, x + 1, count, depth, colour, t, kr, kg, kb)
+  } else {
+    w
+  }
+}
+
+fn png.masks(colour: i64) -> simd.u8x16 {
+  let i = if colour == 0 { 0 } else if colour == 2 { 16 } else { 32 };
+  simd.u8x16.load_str(
+    "\x00\x00\x00\xff\x01\x01\x01\xff\x02\x02\x02\xff\x03\x03\x03\xff\x00\x01\x02\xff\x03\x04\x05\xff\x06\x07\x08\xff\x09\x0a\x0b\xff\x00\x00\x00\x01\x02\x02\x02\x03\x04\x04\x04\x05\x06\x06\x06\x07",
+    i
+  )
+}
+
+// What the rows need to know. `row` is the room for one of them, and `m` that of the two rows and the row of pixels. The key is a
+// colour that is transparent, -1 for none.
+type png.Kind { kind(depth: i64, colour: i64, bits: i64, kr: i64, kg: i64, kb: i64) }
+
+// A row of `count` pixels, made from the samples at `from`. The pixels are at `at` then, or at `from` if they were pixels already.
+fn png.pixels(
+  ghost m: i64, w: Bytes(m), from: i64, at: i64, count: i64, k: png.Kind, ref t: I32s(256)
+) -> Bytes(m)
+  where 0 <= from && 1 <= count && count <= 0x100000 && from <= at - 32 - 8 * count && 0 <= at
+    && at <= m - 32 - 4 * count {
+  let kind(depth, colour, bits, kr, kg, kb) = k;
+  if depth != 8 || colour == 3 {
+    png.one_by_one(m, w, from, at, 0, count, depth, colour, t, kr, kg, kb)
+  } else {
+    let fours = i64.shr_u(count + 3, 2);
+    let step = if colour == 0 { 1 } else if colour == 2 { 3 } else { 2 };
+    // Without a key the highest byte of it is 1, as in no pixel yet.
+    let key = if kr < 0 {
+      16777216
+    } else if colour == 0 {
+      i64.and(kr, 255) * 65793
+    } else {
+      i64.and(kr, 255) + 256 * i64.and(kg, 255) + 65536 * i64.and(kb, 255)
+    };
+    let alpha = simd.i32x4.splat(if colour == 4 { 0 } else { -16777216 });
+    png.spread(m, w, from, at, fours, step, png.masks(colour), simd.i32x4.splat(key), alpha)
+  }
+}
+
+// The pixels of a row that belong to one pass of an interlaced picture, `step` bytes apart.
+fn png.scatter(
+  ghost m: i64, ref w: Bytes(m), from: i64, size: i64, b: Bytes(size), at: i64, step: i64, left: i64
+) -> Bytes(size)
+  where 0 <= from && 0 <= left && left <= 0x100000 && from <= m - 4 * left && 0 <= at && 4 <= step
+    && step <= 32 && size <= 0x100000000000
+    decreases left {
+  if 0 < left && at <= size - 4 {
+    let b = image.store(b, at, image.load(w, from));
+    png.scatter(m, w, from + 4, size, b, at + step, step, left - 1)
+  } else {
+    b
+  }
+}
+
+// Where unpacking is: `i` is the next byte of the rows. `why` as in `png.reason`.
+type png.Work(size: i64, m: i64) : Own { work(b: Bytes(size), w: Bytes(m), i: i64, why: i64) }
+
+fn png.row_size(count: i64, bits: i64) -> i64 { i64.shr_u(count * bits + 7, 3) }
+
+// `rows` rows of a pass. The next one is put at `at`, and the one before is at `above`.
+fn png.rows(
+  ref s: Str, i: i64, size: i64, b: Bytes(size), at: i64, stride: i64, step: i64, ghost m: i64,
+  w: Bytes(m), here: i64, above: i64, line: i64, count: i64, n: i64, k: png.Kind, ref t: I32s(256),
+  rows: i64
+) -> png.Work(size, m)
+  where 0 <= i && 0 <= at && at <= 0x100000000000 && 0 <= stride && stride <= 0x8000000 && 4 <= step
+    && step <= 32 && size <= 0x100000000000 && 0 <= here && 0 <= above && 1 <= count
+    && count <= 0x100000 && 1 <= n && n <= 8 * count && here <= line - 32 - 8 * count
+    && above <= line - 32 - 8 * count && 0 <= line && line <= m - 32 - 4 * count
+    decreases rows {
+  if rows <= 0 {
+    png.Work.work(b, w, i, 0)
+  } else if Str.len(s) - 17 - n < i {
+    png.Work.work(b, w, i, 7)
+  } else {
+    let filter = s[i];
+    if 4 < filter {
+      png.Work.work(b, w, i, 9)
+    } else {
+      let bytes = i64.and(i64.shr_u(k.bits + 7, 3), 15);
+      let bytes = if bytes < 1 { 1 } else if 8 < bytes { 8 } else { bytes };
+      let w = png.unfilter(s, i + 1, m, w, here, above, n, bytes, filter);
+      let whole = k.colour == 6 && k.depth == 8;
+      let w = if whole { w } else { png.pixels(m, w, here, line, count, k, t) };
+      let from = if whole { here } else { line };
+      let b = if step == 4 && at <= size - 4 * count {
+        image.bring(w, from, size, b, at, 4 * count)
+      } else {
+        png.scatter(m, w, from, size, b, at, step, count)
+      };
+      let next = image.min(at + stride, 0x100000000000);
+      png.rows(
+        s, i + 1 + n, size, b, next, stride, step, m, w, above, here, line, count, n, k, t, rows - 1
+      )
+    }
+  }
+}
+
+// Zeros for the row above the first one.
+fn png.clear(ghost m: i64, w: Bytes(m), at: i64, end: i64) -> Bytes(m)
+  where 0 <= at && end <= m - 16 decreases end - at + 16 {
+  if at < end {
+    png.clear(m, simd.u8x16.store(w, at, simd.u8x16.splat(0)), at + 16, end)
+  } else {
+    w
+  }
+}
+
+// One pass: the pixels from `x`, `y` on, every `dx` and `dy` further.
+fn png.pass(
+  ref s: Str, i: i64, size: i64, b: Bytes(size), ghost m: i64, w: Bytes(m), line: i64, width: i64,
+  height: i64, x: i64, y: i64, dx: i64, dy: i64, k: png.Kind, ref t: I32s(256)
+) -> png.Work(size, m)
+  where 0 <= i && size <= 0x100000000000 && 1 <= width && width <= 0x100000 && 1 <= height
+    && height <= 0x100000 && 0 <= x && x < 8 && 0 <= y && y < 8 && 1 <= dx && dx <= 8 && 1 <= dy
+    && dy <= 8 && line == 16 * width + 128 && m == line + 4 * width + 64 {
+  let count = i64.div(width - x + dx - 1, dx);
+  let rows = i64.div(height - y + dy - 1, dy);
+  let bits = if 1 <= k.bits && k.bits <= 64 { k.bits } else { 1 };
+  if count < 1 || width < count || rows < 1 {
+    png.Work.work(b, w, i, 0)
+  } else {
+    let n = png.row_size(count, bits);
+    if n < 1 || 8 * count < n {
+      png.Work.work(b, w, i, 7)
+    } else {
+      let second = 8 * width + 64;
+      let w = png.clear(m, w, second, second + n);
+      png.rows(
+        s, i, size, b, 4 * (y * width + x), 4 * dy * width, 4 * dx, m, w, 0, second, line, count, n,
+        k, t, rows
+      )
+    }
+  }
+}
+
+// The passes of an interlaced picture (Adam7) from `p` on.
+fn png.passes(
+  ref s: Str, size: i64, m: i64, r: png.Work(size, m), line: i64, width: i64, height: i64, p: i64,
+  k: png.Kind, ref t: I32s(256)
+) -> png.Work(size, m)
+  where size <= 0x100000000000 && 1 <= width && width <= 0x100000 && 1 <= height
+    && height <= 0x100000 && line == 16 * width + 128 && m == line + 4 * width + 64 && 0 <= p
+    decreases 7 - p {
+  let work(b, w, i, why) = r;
+  if p < 7 && why == 0 && 0 <= i {
+    let x = i64.and(text.byte_at("\x00\x04\x00\x02\x00\x01\x00", p), 7);
+    let y = i64.and(text.byte_at("\x00\x00\x04\x00\x02\x00\x01", p), 7);
+    let dx = 1 + i64.and(text.byte_at("\x07\x07\x03\x03\x01\x01\x00", p), 7);
+    let dy = 1 + i64.and(text.byte_at("\x07\x07\x07\x03\x03\x01\x01", p), 7);
+    let r = png.pass(s, i, size, b, m, w, line, width, height, x, y, dx, dy, k, t);
+    png.passes(s, size, m, r, line, width, height, p + 1, k, t)
+  } else {
+    png.Work.work(b, w, i, why)
+  }
+}
+
+// How many bytes the rows of a pass have, and all from pass `p` on.
+fn png.pass_size(width: i64, height: i64, bits: i64, x: i64, y: i64, dx: i64, dy: i64) -> i64
+  where 1 <= dx && 1 <= dy {
+  let count = i64.div(width - x + dx - 1, dx);
+  let rows = i64.div(height - y + dy - 1, dy);
+  if count < 1 || rows < 1 { 0 } else { rows * (1 + png.row_size(count, bits)) }
+}
+
+fn png.all_sizes(width: i64, height: i64, bits: i64) -> i64 {
+  png.pass_size(width, height, bits, 0, 0, 8, 8) + png.pass_size(width, height, bits, 4, 0, 8, 8)
+    + png.pass_size(width, height, bits, 0, 4, 4, 8)
+    + png.pass_size(width, height, bits, 2, 0, 4, 4)
+    + png.pass_size(width, height, bits, 0, 2, 2, 4)
+    + png.pass_size(width, height, bits, 1, 0, 2, 2)
+    + png.pass_size(width, height, bits, 0, 1, 1, 2)
+}
+
+fn png.samples(colour: i64) -> i64 {
+  if colour == 2 { 3 } else if colour == 4 { 2 } else { if colour == 6 { 4 } else { 1 } }
+}
+
+// The picture from its rows, which have 16 bytes more behind them.
+fn png.picture(
+  ref s: Str, most: i64, width: i64, height: i64, lace: Bool, k: png.Kind, ref t: I32s(256)
+) -> png.Read(most)
+  where 1 <= width && width <= 0x100000 && 1 <= height && height <= 0x100000
+    && width * height <= most {
+  let size = 4 * (width * height);
+  let line = 16 * width + 128;
+  let m = line + 4 * width + 64;
+  let b = Bytes.new(size, 0);
+  let w = Bytes.new(m, 0);
+  let work(b, w, i, why) = if lace {
+    png.passes(s, size, m, png.Work.work(b, w, 0, 0), line, width, height, 0, k, t)
+  } else {
+    png.pass(s, 0, size, b, m, w, line, width, height, 0, 0, 1, 1, k, t)
+  };
+  let _ = Bytes.drop(w);
+  if why == 0 {
+    png.Read.ok(image.Image.image(width, height, size, b))
+  } else {
+    let _ = Bytes.drop(b);
+    png.Read.bad(png.reason(why))
+  }
+}
+
+// The picture in a file, if it has no more than `most` pixels and no side is longer than 1048576.
+fn png.read(ref s: Str, most: i64) -> png.Read(most) {
+  match png.header(s) {
+    none => png.Read.bad(
+      png.reason(
+        if Str.len(s) < 33 && text.starts_with(s, "\x89PNG\x0d\x0a\x1a\x0a") { 2 } else { 1 }
+      ),
+    ),
+    head(width, height, depth, colour, lace) => if 1 <= width && width <= 0x100000 && 1 <= height
+      && height <= 0x100000 && width * height <= most {
+      let parts(data, c, count, clear, clears, why) = png.chunks(s, 33, colour, "", 0, 0, 0, 0, 0);
+      if why != 0 {
+        let _ = Str.drop(data);
+        png.Read.bad(png.reason(why))
+      } else {
+        let bits = depth * png.samples(colour);
+        let all = if lace {
+          png.all_sizes(width, height, bits)
+        } else {
+          png.pass_size(width, height, bits, 0, 0, 1, 1)
+        };
+        let r = gzip.unzlib(data, all);
+        let _ = Str.drop(data);
+        match r {
+          too_long => png.Read.bad(png.reason(8)),
+          bad(why) => png.Read.bad(why),
+          ok(rows) => if Str.len(rows) != all {
+            let _ = Str.drop(rows);
+            png.Read.bad(png.reason(7))
+          } else {
+            let rows = text.push_word(text.push_word(rows, 0), 0);
+            let t = png.palette(s, c, count, clear, clears, I32s.new(256, -16777216), 0);
+            let key = 0 < clears && colour != 3;
+            let kr = if key { i64.shr_u(png.number(s, clear), 16) } else { -1 };
+            let kg = if key { i64.shr_u(png.number(s, clear + 2), 16) } else { -1 };
+            let kb = if key { i64.shr_u(png.number(s, clear + 4), 16) } else { -1 };
+            let k = png.Kind.kind(depth, colour, bits, kr, kg, kb);
+            let r = png.picture(rows, most, width, height, lace, k, t);
+            let _ = I32s.drop(t);
+            let _ = Str.drop(rows);
+            r
+          },
+        }
+      }
+    } else {
+      png.Read.too_large(most)
+    },
+  }
+}
+
+// ----- Writing -----
+
+// The colours of a picture in the order they come in, if they are 256 or fewer. `places`: a table of 1024 places, where the
+// place that follows from a colour or one behind it has 1 more than its number. `count` is 257 when there are more.
+type png.Colours : Own { colours(list: Array(i64, 256), places: I16s(1024), count: i64) }
+
+fn png.place(c: i64) -> i64 { i64.shr_u(i64.and(c * 2654435769, 4294967295), 22) }
+
+// The number of the colour `c`, or minus one and the free place for it.
+fn png.find(ref list: Array(i64, 256), ref places: I16s(1024), c: i64, at: i64, turns: i64) -> i64
+  decreases turns {
+  let at = i64.and(at, 1023);
+  let k = places[at] - 1;
+  if k < 0 || 255 < k || turns <= 0 {
+    -1 - at
+  } else {
+    if list[k] == c { k } else { png.find(list, places, c, at + 1, turns - 1) }
+  }
+}
+
+fn png.count(n: i64, ref b: Bytes(n), i: i64, last: i64, t: png.Colours) -> png.Colours
+  where 0 <= i decreases n - i {
+  if i <= n - 4 {
+    let c = image.load(b, i);
+    if c == last {
+      png.count(n, b, i + 4, last, t)
+    } else {
+      let colours(list, places, count) = t;
+      let k = png.find(list, places, c, png.place(c), 1024);
+      if 0 <= k {
+        png.count(n, b, i + 4, c, png.Colours.colours(list, places, count))
+      } else if 0 <= count && count < 256 {
+        let list = Array.set(list, count, c);
+        let places = I16s.set(places, i64.and(-1 - k, 1023), count + 1);
+        png.count(n, b, i + 4, c, png.Colours.colours(list, places, count + 1))
+      } else {
+        png.Colours.colours(list, places, 257)
+      }
+    }
+  } else {
+    t
+  }
+}
+
+// Eight bytes or fewer, the highest first: the numbers of a PNG file.
+fn png.push_number(out: Str, x: i64) -> Str {
+  deflate.push_bytes(out, i64.shr_u(text.swapped(x), 32), 4)
+}
+
+// A chunk: its length, its four letters, `data[from .. to]` and the checksum.
+fn png.chunk(out: Str, ref kind: Str, ref data: Str, from: i64, to: i64) -> Str {
+  let out = png.push_number(out, to - from);
+  let begin = Str.len(out);
+  let out = text.append_range(Str.concat(out, kind), data, from, to);
+  let sum = checksum.crc32_more(0, out, begin, Str.len(out));
+  png.push_number(out, sum)
+}
+
+// The data in chunks of at most a billion bytes.
+fn png.data(out: Str, ref data: Str, from: i64) -> Str
+  where 0 <= from decreases Str.len(data) - from {
+  let left = Str.len(data) - from;
+  if left <= 1000000000 {
+    png.chunk(out, "IDAT", data, from, Str.len(data))
+  } else {
+    let out = png.chunk(out, "IDAT", data, from, from + 1000000000);
+    png.data(out, data, from + 1000000000)
+  }
+}
+
+fn png.push_colours(out: Str, ref list: Array(i64, 256), i: i64, count: i64) -> Str
+  where 0 <= i decreases count - i {
+  if i < count && i < 256 {
+    let c = list[i];
+    let out = text.push_byte(out, image.red(c));
+    let out = text.push_byte(text.push_byte(out, image.green(c)), image.blue(c));
+    png.push_colours(out, list, i + 1, count)
+  } else {
+    out
+  }
+}
+
+// The alpha of the colours up to the last that lets something through.
+fn png.push_alpha(out: Str, ref list: Array(i64, 256), i: i64, count: i64) -> Str
+  where 0 <= i decreases count - i {
+  if i < count && i < 256 {
+    png.push_alpha(text.push_byte(out, image.alpha(list[i])), list, i + 1, count)
+  } else {
+    out
+  }
+}
+
+fn png.clears(ref list: Array(i64, 256), count: i64) -> i64 decreases count {
+  if 0 < count && count <= 256 {
+    if image.alpha(list[count - 1]) < 255 { count } else { png.clears(list, count - 1) }
+  } else {
+    0
+  }
+}
+
+// Rows of places in the palette, `bits` each: `x` is the next pixel of its row, and `held` has the bits begun.
+fn png.places(
+  n: i64, ref b: Bytes(n), i: i64, x: i64, width: i64, bits: i64, held: i64, ref t: png.Colours,
+  last: i64, place: i64, out: Str
+) -> Str
+  where 0 <= i decreases n - i {
+  if i <= n - 4 {
+    let c = image.load(b, i);
+    let k = if c == last { place } else { png.find(t.list, t.places, c, png.place(c), 1024) };
+    let out = if x == 0 { text.push_byte(out, 0) } else { out };
+    let held = i64.or(i64.shl(held, bits), k);
+    let full = i64.and((x + 1) * bits, 7);
+    let end = x + 1 == width;
+    let out = if full == 0 {
+      text.push_byte(out, held)
+    } else {
+      if end { text.push_byte(out, i64.shl(held, 8 - full)) } else { out }
+    };
+    let held = if full == 0 || end { 0 } else { held };
+    png.places(n, b, i + 4, if end { 0 } else { x + 1 }, width, bits, held, t, c, k, out)
+  } else {
+    out
+  }
+}
+
+fn png.little(ghost n: i64, ref b: Bytes(n), i: i64) -> i64 where 0 <= i && i <= n - 4 {
+  b[i] + 256 * b[i + 1] + 65536 * b[i + 2] + 16777216 * b[i + 3]
+}
+
+// `left` pixels from `from` on, of which `step` bytes each are kept: `k` says which.
+fn png.take(
+  ghost n: i64, ref b: Bytes(n), from: i64, ghost m: i64, w: Bytes(m), at: i64, left: i64,
+  step: i64, k: simd.u8x16
+) -> Bytes(m)
+  where 0 <= from && 0 <= left && left <= 0x100000 && from <= n - 4 * left && 0 <= at && 1 <= step
+    && step <= 4 && at <= m - 16 - 4 * left
+    decreases left {
+  if 4 <= left {
+    let v = simd.u8x16.shuffle(simd.u8x16.load(b, from), k);
+    let w = simd.u8x16.store(w, at, v);
+    png.take(b, from + 16, m, w, at + 4 * step, left - 4, step, k)
+  } else if 0 < left {
+    let v = simd.i32x4.bytes(simd.i32x4.splat(png.little(b, from)));
+    let w = simd.u8x16.store(w, at, simd.u8x16.shuffle(v, k));
+    png.take(b, from + 4, m, w, at + step, left - 1, step, k)
+  } else {
+    w
+  }
+}
+
+// A row after each of the filters 1 to 4: `x` what is there, `a` left, `b` above, `c` above on the left.
+type png.Four { four(v1: simd.u8x16, v2: simd.u8x16, v3: simd.u8x16, v4: simd.u8x16) }
+
+fn png.after(x: simd.u8x16, a: simd.u8x16, b: simd.u8x16, c: simd.u8x16) -> png.Four {
+  let lo = png.nearest(simd.i16x8.widen_lo(a), simd.i16x8.widen_lo(b), simd.i16x8.widen_lo(c));
+  let hi = png.nearest(simd.i16x8.widen_hi(a), simd.i16x8.widen_hi(b), simd.i16x8.widen_hi(c));
+  png.Four.four(
+    simd.u8x16.sub(x, a), simd.u8x16.sub(x, b), simd.u8x16.sub(x, png.mean(a, b)),
+    simd.u8x16.sub(x, simd.u8x16.narrow(lo, hi))
+  )
+}
+
+// How far the bytes of `v` are from 0, up or down, added by twos to `sum`.
+fn png.add_far(sum: simd.i16x8, v: simd.u8x16) -> simd.i16x8 {
+  let d = simd.i16x8.of_bytes(simd.u8x16.min(v, simd.u8x16.sub(simd.u8x16.splat(0), v)));
+  let even = simd.i16x8.and(d, simd.i16x8.splat(255));
+  simd.i16x8.add(sum, simd.i16x8.add(even, simd.i16x8.shr_u(d, 8)))
+}
+
+fn png.total(v: simd.i16x8) -> i64 {
+  let w = simd.i32x4.add(simd.i32x4.widen_lo(v), simd.i32x4.widen_hi(v));
+  simd.i32x4.lane(w, 0) + simd.i32x4.lane(w, 1) + simd.i32x4.lane(w, 2) + simd.i32x4.lane(w, 3)
+}
+
+type png.Sums { sums(s0: i64, s1: i64, s2: i64, s3: i64, s4: i64) }
+
+// The sums for the row at `at`. 120 vectors fit into lanes of 16 bits, then the lanes are added.
+fn png.measure(
+  ghost m: i64, ref w: Bytes(m), at: i64, above: i64, left: i64, step: i64, turns: i64,
+  s0: simd.i16x8, s1: simd.i16x8, s2: simd.i16x8, s3: simd.i16x8, s4: simd.i16x8, all: png.Sums
+) -> png.Sums
+  where 1 <= step && step <= 4 && step <= at && step <= above && left <= 0x1000000
+    && at <= m - 16 - left && above <= m - 16 - left
+    decreases left + 16 {
+  if left <= 0 {
+    png.Sums.sums(
+      all.s0 + png.total(s0), all.s1 + png.total(s1), all.s2 + png.total(s2),
+      all.s3 + png.total(s3), all.s4 + png.total(s4)
+    )
+  } else {
+    let x = simd.u8x16.load(w, at);
+    let four(v1, v2, v3, v4) = png.after(
+      x, simd.u8x16.load(w, at - step), simd.u8x16.load(w, above), simd.u8x16.load(w, above - step)
+    );
+    let s0 = png.add_far(s0, x);
+    let s1 = png.add_far(s1, v1);
+    let s2 = png.add_far(s2, v2);
+    let s3 = png.add_far(s3, v3);
+    let s4 = png.add_far(s4, v4);
+    if turns <= 1 {
+      let all = png.Sums.sums(
+        all.s0 + png.total(s0), all.s1 + png.total(s1), all.s2 + png.total(s2),
+        all.s3 + png.total(s3), all.s4 + png.total(s4)
+      );
+      let z = simd.i16x8.splat(0);
+      png.measure(m, w, at + 16, above + 16, left - 16, step, 120, z, z, z, z, z, all)
+    } else {
+      png.measure(m, w, at + 16, above + 16, left - 16, step, turns - 1, s0, s1, s2, s3, s4, all)
+    }
+  }
+}
+
+fn png.put(
+  ghost m: i64, ref w: Bytes(m), at: i64, above: i64, ghost r: i64, b: Bytes(r), to: i64, left: i64,
+  step: i64, filter: i64
+) -> Bytes(r)
+  where 1 <= step && step <= 4 && step <= at && step <= above && left <= 0x1000000
+    && at <= m - 16 - left && above <= m - 16 - left && 0 <= to && to <= r - 16 - left
+    decreases left + 16 {
+  if 0 < left {
+    let x = simd.u8x16.load(w, at);
+    let v = if filter == 0 {
+      x
+    } else {
+      let four(v1, v2, v3, v4) = png.after(
+        x, simd.u8x16.load(w, at - step), simd.u8x16.load(w, above),
+        simd.u8x16.load(w, above - step)
+      );
+      if filter == 1 { v1 } else if filter == 2 { v2 } else { if filter == 3 { v3 } else { v4 } }
+    };
+    png.put(
+      m, w, at + 16, above + 16, r, simd.u8x16.store(b, to, v), to + 16, left - 16, step, filter
+    )
+  } else {
+    b
+  }
+}
+
+// The filter with the smallest sum, the first of them where two are the same.
+fn png.best(s: png.Sums) -> i64 {
+  let least = image.min(image.min(image.min(s.s0, s.s1), image.min(s.s2, s.s3)), s.s4);
+  if s.s0 == least {
+    0
+  } else if s.s1 == least {
+    1
+  } else {
+    if s.s2 == least { 2 } else if s.s3 == least { 3 } else { 4 }
+  }
+}
+
+// The rows of the picture `b` from `from` on to `r`, each behind the number of its filter. `w` has this row at `here` and the one
+// above at `above`, with room in front of each for the pixel on the left, which is 0.
+fn png.rows_out(
+  n: i64, ref b: Bytes(n), from: i64, width: i64, ghost m: i64, w: Bytes(m), here: i64, above: i64,
+  size: i64, r: Bytes(size), to: i64, step: i64, k: simd.u8x16
+) -> Bytes(size)
+  where 0 <= from && 1 <= width && width <= 0x100000 && 16 <= here && 16 <= above && 1 <= step
+    && step <= 4 && here <= m - 32 - 4 * width && above <= m - 32 - 4 * width && 0 <= to
+    decreases n - from {
+  let row = step * width;
+  if from <= n - 4 * width && to <= size - 17 - row {
+    let w = png.take(b, from, m, w, here, width, step, k);
+    let w = simd.u8x16.store(w, here + row, simd.u8x16.splat(0));
+    let z = simd.i16x8.splat(0);
+    let all = png.measure(
+      m, w, here, above, row, step, 120, z, z, z, z, z, png.Sums.sums(0, 0, 0, 0, 0)
+    );
+    let filter = png.best(all);
+    let r = Bytes.set(r, to, i64.and(filter, 7));
+    let r = png.put(m, w, here, above, size, r, to + 1, row, step, filter);
+    png.rows_out(n, b, from + 4 * width, width, m, w, above, here, size, r, to + 1 + row, step, k)
+  } else {
+    let _ = Bytes.drop(w);
+    r
+  }
+}
+
+// The rows of samples of 8 bits, `step` of them for a pixel.
+fn png.filtered(ref p: image.Image, step: i64, k: simd.u8x16) -> Str where 1 <= step && step <= 4 {
+  let width = p.width;
+  let all = p.height * (step * width + 1);
+  let size = all + 16;
+  let m = 8 * width + 128;
+  let second = 4 * width + 64;
+  let r = png.rows_out(
+    p.size, p.pixels, 0, width, m, Bytes.new(m, 0), 16, second, size, Bytes.new(size, 0), 0, step, k
+  );
+  text.truncate(Bytes.to_str(r), all)
+}
+
+fn png.finish(
+  ref p: image.Image, depth: i64, colour: i64, ref between: Str, rows: Str, level: gzip.Level
+) -> Str {
+  let head = png.push_number(png.push_number("", p.width), p.height);
+  let head = text.push_byte(text.push_byte(head, depth), colour);
+  let head = Str.concat(head, "\x00\x00\x00");
+  let out = png.chunk("\x89PNG\x0d\x0a\x1a\x0a", "IHDR", head, 0, 13);
+  let _ = Str.drop(head);
+  let out = Str.concat(out, between);
+  let data = gzip.zlib(rows, level);
+  let _ = Str.drop(rows);
+  let out = png.data(out, data, 0);
+  let _ = Str.drop(data);
+  png.chunk(out, "IEND", "", 0, 0)
+}
+
+// A PNG file, not interlaced. The smallest kind of pixels that keeps the picture is taken: a palette for up to 256 colours, grey,
+// or red, green and blue, with alpha where some pixel lets something through.
+fn png.write(ref p: image.Image, level: gzip.Level) -> Str {
+  let t = png.Colours.colours(Array.new(256, 0), I16s.new(1024, 0), 0);
+  let t = png.count(p.size, p.pixels, 0, -1, t);
+  let count = t.count;
+  let opaque = image.is_opaque(p);
+  let grey = image.is_grey(p);
+  let r = if count <= 16 || (count <= 256 && !(grey && opaque)) {
+    let bits = if count <= 2 {
+      1
+    } else if count <= 4 {
+      2
+    } else {
+      if count <= 16 { 4 } else { 8 }
+    };
+    let colours = png.push_colours("", t.list, 0, count);
+    let between = png.chunk("", "PLTE", colours, 0, Str.len(colours));
+    let _ = Str.drop(colours);
+    let clear = png.push_alpha("", t.list, 0, png.clears(t.list, count));
+    let between = if Str.len(clear) == 0 {
+      between
+    } else {
+      png.chunk(between, "tRNS", clear, 0, Str.len(clear))
+    };
+    let _ = Str.drop(clear);
+    let rows = png.places(p.size, p.pixels, 0, 0, p.width, bits, 0, t, -1, 0, "");
+    let r = png.finish(p, bits, 3, between, rows, level);
+    let _ = Str.drop(between);
+    r
+  } else {
+    let step = if grey { if opaque { 1 } else { 2 } } else { if opaque { 3 } else { 4 } };
+    let k = simd.u8x16.load_str(
+      "\x00\x04\x08\x0c\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x00\x03\x04\x07\x08\x0b\x0c\x0f\xff\xff\xff\xff\xff\xff\xff\xff\x00\x01\x02\x04\x05\x06\x08\x09\x0a\x0c\x0d\x0e\xff\xff\xff\xff\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f",
+      16 * (step - 1)
+    );
+    let colour = if grey { if opaque { 0 } else { 4 } } else { if opaque { 2 } else { 6 } };
+    png.finish(p, 8, colour, "", png.filtered(p, step, k), level)
+  };
+  let colours(list, places, _) = t;
+  let _ = Array.drop(list);
+  let _ = I16s.drop(places);
+  r
+}
