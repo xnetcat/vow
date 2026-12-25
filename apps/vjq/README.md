@@ -25,7 +25,7 @@ $ vjq -r '.rows[] | [.id, .name, .price] | @csv' orders.json
 The options are those of jq: `-n -s -R -r -j --raw-output0 -a -c --tab --indent -S -C -M --unbuffered -f -e --arg --argjson --slurpfile --rawfile --args --jsonargs`.
 On a screen it prints in the colours of jq, unless `NO_COLOR` is set.
 
-Results, most messages of errors and the exit status are those of jq (package 1.7.1-3ubuntu0.24.04.4): 840 command lines are compared byte for byte. A number that
+Results, most messages of errors and the exit status are those of jq (package 1.7.1-3ubuntu0.24.04.4): 869 command lines are compared byte for byte. A number that
 is only passed on or compared keeps all its digits. A filter that is wrong stops vjq before anything is read, with the status 3 and the
 place: ``vjq: error in the filter at byte 4: `foo/0` is not in vjq``.
 

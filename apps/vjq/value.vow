@@ -91,7 +91,7 @@ fn vjq.value.file_at(ref files: vec.Vec(vjq.value.File), at: i64, i: i64) -> i64
 }
 
 fn vjq.value.file_from(ref files: vec.Vec(vjq.value.File), i: i64) -> i64 {
-  if 0 <= i && i < vec.len(files) { files[i].from } else { 0 }
+  if 0 <= i && i < vec.len(files) && 0 < files[i].from { files[i].from } else { 0 }
 }
 
 fn vjq.value.file_name(ref files: vec.Vec(vjq.value.File), i: i64) -> Str {

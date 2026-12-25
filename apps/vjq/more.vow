@@ -65,7 +65,9 @@ proc vjq.more.bound_of(ref src: Str, m: vjq.value.Memory, k: i64, name: Str) -> 
 
 // `v[k]`, where `k` may be a slice as an object.
 proc vjq.more.step(ref src: Str, m: vjq.value.Memory, v: i64, k: i64) -> vjq.value.Made {
-  if vjq.value.kind(k) == 6 && (vjq.value.kind(v) == 5 || vjq.value.kind(v) == 0) {
+  if vjq.value.kind(k) == 6 && vjq.value.kind(v) == 0 {
+    vjq.more.ok(m, vjq.value.null())
+  } else if vjq.value.kind(k) == 6 && vjq.value.kind(v) == 5 {
     let made(m, from) = vjq.more.bound_of(src, m, k, "start");
     let made(m, to) = vjq.more.bound_of(src, m, k, "end");
     if from == -1 || to == -1 {
@@ -1057,7 +1059,10 @@ proc vjq.more.clean(s: Str) -> Str {
 }
 
 proc vjq.more.format(ref src: Str, m: vjq.value.Memory, f: i64, x: i64) -> vjq.value.Made {
-  if f == 80 {
+  if f < 0 {
+    let why = Str.push(vjq.value.push_span("", src, m, vjq.value.span(m, -f)), ' ');
+    vjq.more.failed(m, json.push_all(why, "is not a valid format"))
+  } else if f == 80 {
     vjq.run.to_text(src, m, x, false)
   } else if f == 81 {
     vjq.run.to_text(src, m, x, true)
@@ -1732,6 +1737,21 @@ proc vjq.more.environment(ref src: Str, m: vjq.value.Memory) -> vjq.value.Made {
   }
 }
 
+// How many line feeds there are from `from`, where a file begins, up to `end`. `vjq.more.counted` keeps the last answer, so that asking for each
+// value of a long text does not go through all of it again.
+fn vjq.more.feeds(ref src: Str, ref m: vjq.value.Memory, from: i64, end: i64) -> i64 {
+  let counted = m.run.out.counted;
+  if from < counted && counted <= end {
+    m.run.out.feeds + search.count(src, 10, counted, end)
+  } else {
+    search.count(src, 10, from, end)
+  }
+}
+
+proc vjq.more.counted(m: vjq.value.Memory, n: i64, end: i64) -> vjq.value.Memory {
+  m with { run = m.run with { out = m.run.out with { feeds = n, counted = end } } }
+}
+
 // Text for the standard error.
 proc vjq.more.complain(m: vjq.value.Memory, s: Str) -> vjq.value.Memory {
   let memory(pool, tape, stack, error, run) = m;
@@ -1776,7 +1796,7 @@ proc vjq.more.apply(
 ) -> vjq.value.Made {
   let base = vjq.run.height(m);
   let number = vjq.value.is_number(x);
-  if 80 <= op && op < 90 {
+  if op < 0 || 80 <= op && op < 90 {
     vjq.more.format(src, m, op, x)
   } else if 40 <= op && op < 70 {
     if number {
@@ -1832,19 +1852,19 @@ proc vjq.more.apply(
         let r = f64.abs(vjq.value.number(src, m, x)) ==. float.inf();
         vjq.more.ok(m, vjq.value.bool(r))
       } else {
-        vjq.more.no_number(src, m, x)
+        vjq.more.ok(m, vjq.value.bool(false))
       },
       34 => if number {
         let r = vjq.value.is_nan(vjq.value.number(src, m, x));
         vjq.more.ok(m, vjq.value.bool(r))
       } else {
-        vjq.more.no_number(src, m, x)
+        vjq.more.ok(m, vjq.value.bool(false))
       },
       35 => if number {
         let r = f64.abs(vjq.value.number(src, m, x));
         vjq.more.ok(m, vjq.value.bool(2.2250738585072014e-308 <=. r && r <. float.inf()))
       } else {
-        vjq.more.no_number(src, m, x)
+        vjq.more.ok(m, vjq.value.bool(false))
       },
       36 => vjq.value.of_float(m, f64.from_i64(time.now()) /. 1.0e9),
       37 => if vjq.value.kind(x) != 5 {
@@ -1890,10 +1910,17 @@ proc vjq.more.apply(
         let from = vjq.value.file_from(
           m.run.files, vjq.value.file_at(m.run.files, m.run.next - 1, 0)
         );
-        // jq reads the line feed behind a value with it.
-        let at = m.run.next;
-        let end = if text.byte_at(src, at) == 10 { at + 1 } else { at };
-        vjq.more.ok(m, vjq.value.of_i64(search.count(src, 10, from, end)))
+        // jq reads a line at a time: that of the last byte of the value is counted, too.
+        let end = if m.run.next <= 0 {
+          0
+        } else {
+          match text.find_byte(src, 10, m.run.next - 1) {
+            some(k) => k + 1,
+            none => Str.len(src),
+          }
+        };
+        let n = vjq.more.feeds(src, m, from, end);
+        vjq.more.ok(vjq.more.counted(m, n, end), vjq.value.of_i64(n))
       },
       72 => {
         let s = vjq.value.push("[\"DEBUG:\",", src, m, x, 0);

@@ -32,6 +32,30 @@ proc vjq.print.next(ref src: Str, m: vjq.value.Memory, at: i64) -> vjq.read.Step
   }
 }
 
+// All values as one array, or all lines as one string.
+proc vjq.print.whole(ref src: Str, m: vjq.value.Memory) -> vjq.read.Step {
+  let n = Str.len(src);
+  if m.run.raw {
+    let made(m, v) = vjq.value.of_text(m, vjq.more.clean(Str.clone(src)));
+    vjq.read.Step.step(m, v, n, 0)
+  } else {
+    let base = vjq.run.height(m);
+    loop (i: i64 = vjq.read.blank(src, 0), m: vjq.value.Memory = m) -> vjq.read.Step {
+      if n <= i {
+        let made(m, v) = vjq.read.pack(m, base, false);
+        break(vjq.read.Step.step(m, v, n, 0))
+      } else {
+        let step(m, v, at, wrong) = vjq.print.next(src, m, i);
+        if wrong != 0 {
+          break(vjq.read.Step.step(vjq.read.cut_stack(m, base), 0, at, wrong))
+        } else {
+          continue(vjq.read.blank(src, at), vjq.read.push(m, v))
+        }
+      }
+    }
+  }
+}
+
 // ----- Output -----
 
 // Writes what is there, if it goes anywhere.

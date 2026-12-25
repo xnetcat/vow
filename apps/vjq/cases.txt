@@ -4904,3 +4904,174 @@ run	-c	[paths(length > 1)]
 in	[[1,2],{"a":[1,2]}]
 out	[[0],[0,1],[1,"a"],[1,"a",1]]
 status	0
+
+# A mistake in a file, `-n -s`, lines counted, and the small ones that a review found.
+
+run	-ncs	input	two.json
+out	[1,[2],{"a":3}]
+status	0
+
+run	-ncs	[inputs]	two.json	wide.json
+out	[[1,[2],{"a":3},{"b":1,"a":{"d":[1,"\xc3\xa9\xf0\x9f\x98\x80",null,{}],"c":"x\\ty"}},[1,2,[3,{"z":1,"y":2}]],"s\xc3\xbc"]]
+status	0
+
+run	-ncs	input_filename,input,input_filename,input_line_number	two.json
+out	null
+out	[1,[2],{"a":3}]
+out	"two.json"
+out	1
+status	0
+
+run	-ncRs	input	text.txt
+out	"one\\ntwo \xef\xbf\xbd \\"q\\"\\n\\nlast"
+status	0
+
+run	-ncRs	[input,try input catch "none"]	lines.json
+out	["{\\"id\\": 1, \\"type\\": \\"issue\\", \\"who\\": {\\"login\\": \\"ann\\", \\"admin\\": true}, \\"tags\\": [\\"a\\", \\"b\\"], \\"score\\": 2.5}\\n{\\"id\\": 2, \\"type\\": \\"push\\", \\"who\\": {\\"login\\": \\"bo\\", \\"admin\\": false}, \\"tags\\": [], \\"score\\": -1}\\n{\\"id\\": 3, \\"type\\": \\"issue\\", \\"who\\": {\\"login\\": \\"c\\\\u00e9\\", \\"admin\\": false}, \\"tags\\": [\\"b\\"], \\"score\\": null}\\n{\\"id\\": 4, \\"type\\": \\"fork\\", \\"who\\": {\\"login\\": \\"ann\\", \\"admin\\": true}, \\"tags\\": [\\"c\\", \\"a\\", \\"c\\"], \\"score\\": 1000.0}\\n","none"]
+status	0
+
+run	-ncs	first(inputs)	empty.json
+out	[]
+status	0
+
+run	-ncs	.	two.json
+out	null
+status	0
+
+run	-ncs	[limit(1;inputs)],[inputs]	two.json
+out	[[1,[2],{"a":3}]]
+out	[]
+status	0
+
+run	-n	input|input_filename	two.json
+out	"two.json"
+status	0
+
+run	-nc	input|error("x")	two.json
+err	jq: error (at two.json:1): x
+status	5
+
+run	-c	[inputs|input_line_number]	lines.json
+out	[2,3,4]
+status	0
+
+run	-c	.,input_line_number	two.json	wide.json
+out	1
+out	1
+out	[2]
+out	1
+out	{"a":3}
+out	1
+out	{"b":1,"a":{"d":[1,"\xc3\xa9\xf0\x9f\x98\x80",null,{}],"c":"x\\ty"}}
+out	1
+out	[1,2,[3,{"z":1,"y":2}]]
+out	2
+out	"s\xc3\xbc"
+out	3
+status	0
+
+run	-Rc	input_line_number,error("x")	lines.json
+out	1
+out	2
+out	3
+out	4
+err	jq: error (at lines.json:1): x
+err	jq: error (at lines.json:2): x
+err	jq: error (at lines.json:3): x
+err	jq: error (at lines.json:4): x
+status	5
+
+run	-c	input_line_number,error("x")	two.json	lines.json
+out	1
+out	1
+out	1
+out	1
+out	2
+out	3
+out	4
+err	jq: error (at two.json:1): x
+err	jq: error (at two.json:1): x
+err	jq: error (at two.json:1): x
+err	jq: error (at lines.json:1): x
+err	jq: error (at lines.json:2): x
+err	jq: error (at lines.json:3): x
+err	jq: error (at lines.json:4): x
+status	5
+
+run	-c	1|halt_error	two.json	missing.json
+err	1
+status	5
+
+run	-nc	"a",null,true,[1],{},1,0,infinite,nan | [isnormal,isinfinite,isnan]
+out	[false,false,false]
+out	[false,false,false]
+out	[false,false,false]
+out	[false,false,false]
+out	[false,false,false]
+out	[true,false,false]
+out	[false,false,false]
+out	[false,true,false]
+out	[false,false,true]
+status	0
+
+run	-nc	"nan","NaN","-nan"," nan " | tonumber | isnan
+out	true
+out	true
+out	true
+out	true
+status	0
+
+run	-nc	null|.[null]
+err	jq: error (at <unknown>): Cannot index null with null
+status	5
+
+run	-nc	null|.[{}]
+out	null
+status	0
+
+run	-nc	null|.["a"],.[1],.[1:]
+out	null
+out	null
+out	null
+status	0
+
+run	-nc	@foo "abc"
+out	"abc"
+status	0
+
+run	-nc	@foo "a\\(1)"
+err	jq: error (at <unknown>): foo is not a valid format
+status	5
+
+run	-nc	[1|@foo]
+err	jq: error (at <unknown>): foo is not a valid format
+status	5
+
+run	-nc	try @foo catch .
+out	"foo is not a valid format"
+status	0
+
+run	-nc	if false then @foo else 1 end
+out	1
+status	0
+
+run	-nc	{@foo "x": 1}
+out	{"x":1}
+status	0
+
+run	-nc	@base32
+err	jq: error (at <unknown>): base32 is not a valid format
+status	5
+
+run	-nc	"nanx"|try tonumber catch 1
+out	1
+status	0
+
+run	-c	.,length
+in	"\\udc00x" "a\\udfffb"
+out	"\xef\xbf\xbdx"
+out	2
+out	"a\xef\xbf\xbdb"
+out	3
+status	0
+
