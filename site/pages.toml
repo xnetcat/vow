@@ -341,6 +341,13 @@ from = ["docs/DATA.md#Numbers"]
 
 [[page]]
 group = "Library"
+title = "Graphs, caches, prefixes, typos"
+url = "graphs"
+about = "Shortest ways and orders in graphs, a map with a limit, prefixes, Bloom filters and search that forgives typos."
+from = ["docs/DATA.md#Graphs, caches and search"]
+
+[[page]]
+group = "Library"
 title = "Command lines, logs, paths"
 url = "programs"
 about = "What a command line program needs: arguments with help, a log, paths, UUIDs and versions."

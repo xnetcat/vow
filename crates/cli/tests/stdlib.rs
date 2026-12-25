@@ -64,7 +64,7 @@ macro_rules! modules {
     };
 }
 
-modules! { deque heap set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft }
+modules! { deque heap set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy }
 
 /// What `auto` knows of `vec.Vec`, whose laws are part of what is trusted.
 #[test]
@@ -115,7 +115,7 @@ macro_rules! pythons {
     )*};
 }
 
-pythons! { zone_like_python zone dates_like_python dates cron_like_python cron yaml_like_python yaml msgpack_like_python msgpack cbor_like_python cbor protobuf_like_python protobuf xml_like_python xml jwt_like_python jwt rational_like_python rational matrix_like_python matrix stats_like_python stats fft_like_python fft }
+pythons! { zone_like_python zone dates_like_python dates cron_like_python cron yaml_like_python yaml msgpack_like_python msgpack cbor_like_python cbor protobuf_like_python protobuf xml_like_python xml jwt_like_python jwt rational_like_python rational matrix_like_python matrix stats_like_python stats fft_like_python fft graph_like_python graph lru_like_python lru trie_like_python trie bloom_like_python bloom fuzzy_like_python fuzzy }
 
 /// Every function of these modules that docs/LIBRARY.md and docs/DATA.md name is declared.
 #[test]

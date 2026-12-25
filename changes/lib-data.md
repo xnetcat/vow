@@ -16,3 +16,7 @@
 - `std/matrix.vow`: matrices whose sizes are checked with the program; products, equations, least squares, eigenvalues of symmetric ones.
 - `std/stats.vow`: mean, variance, median, quantiles, correlation, lines through points, histograms and the normal distribution. A median of numbers that are not in order does not check.
 - `std/fft.vow`: Fourier transforms of any length and convolution; 2^20 numbers in 49 ms.
+- `std/graph.vow`: shortest ways, orders of tasks or the cycle that prevents one, parts that hang together, and spanning trees.
+- `std/lru.vow`: a map with a limit, from which the entry that was not used for the longest time goes.
+- `std/trie.vow`: the longest known prefix of a text, and all keys with a prefix. `std/bloom.vow`: Bloom filters.
+- `std/fuzzy.vow`: distances between words, "did you mean", and search with a few letters as in an editor.

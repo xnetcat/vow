@@ -1440,6 +1440,305 @@ def fft(rnd):
         same("convolve", " ".join(map(str, a)), " ".join(map(str, b)), lambda answer, want=want: [round(float(x)) for x in answer.split()] == want)
 
 
+# ----- std/graph.vow -----
+
+def graph(rnd):
+    def reach(n, edges, a):
+        """Distance by weight from `a`, by trying every edge until nothing gets shorter."""
+        d = [None] * n
+        d[a] = 0
+        while True:
+            changed = False
+            for x, y, w in edges:
+                if d[x] is not None and (d[y] is None or d[x] + w < d[y]):
+                    d[y], changed = d[x] + w, True
+            if not changed:
+                return d
+
+    def paths_fit(n, edges, a, d):
+        cheapest = {}
+        for x, y, w in edges:
+            cheapest[x, y] = min(w, cheapest.get((x, y), w))
+
+        def test(answer):
+            got = [int(x) for x in answer.split()]
+            at = 0
+            for b in range(n):
+                if d[b] is None:
+                    if got[at] != -1:
+                        return False
+                    at += 1
+                    continue
+                if got[at] != d[b] or got[at + 1] != a:
+                    return False
+                # The way that is written has to be one, end at `b` and be as long as it says.
+                at += 1
+                way = [got[at]]
+                while way[-1] != b:
+                    at += 1
+                    way.append(got[at])
+                at += 1
+                if any(e not in cheapest for e in zip(way, way[1:])) or sum(cheapest[e] for e in zip(way, way[1:])) != d[b]:
+                    return False
+            return at == len(got)
+        return test
+    for _ in range(4000):
+        n = rnd.choice([0, 1, 2, 3, 5, 8, rnd.randrange(1, 30)])
+        m = rnd.choice([0, n, 2 * n, rnd.randrange(3 * n + 1)]) if n else 0
+        most = rnd.choice([1, 3, 1000, 10**17])
+        edges = [(rnd.randrange(n), rnd.randrange(n), rnd.randrange(most)) for _ in range(m)]
+        if rnd.random() < .5:
+            # Without cycles, in an order that nobody sees.
+            names = rnd.sample(range(n), n)
+            edges = [(names[min(x, y)], names[max(x, y)], w) for x, y, w in edges if x != y]
+        text = " ".join(map(str, [n] + [x for e in edges for x in e]))
+        steps = [reach(n, [(x, y, 1) for x, y, _ in edges], a) for a in range(n)]
+        if n:
+            a = rnd.randrange(n)
+            same("steps", text, str(a), "".join(f"{-1 if x is None else x} " for x in steps[a]))
+            same("paths", text, str(a), paths_fit(n, edges, a, reach(n, edges, a)))
+        same("degree", text, "", "".join(f"{sum(e[0] == a for e in edges)} " for a in range(n)))
+        there = {(x, y) for x, y, _ in edges}
+        cyclic = any(steps[y][x] is not None for x, y, _ in edges)
+
+        def ordered(answer, n=n, there=there, cyclic=cyclic):
+            word, *v = answer.split()
+            v = [int(x) for x in v]
+            if word == "cycle":
+                return cyclic and len(set(v)) == len(v) > 0 and all(e in there for e in zip(v, v[1:] + v[:1]))
+            return not cyclic and sorted(v) == list(range(n)) and all(v.index(x) < v.index(y) for x, y in there)
+        same("order", text, "", ordered)
+
+        def grouped(answer, n=n, steps=steps, there=there):
+            count, rest = answer.split(":")
+            g = [int(x) for x in rest.split()]
+            return len(g) == n and set(g) == set(range(int(count))) and all(g[x] <= g[y] for x, y in there) and all(
+                (g[x] == g[y]) == (steps[x][y] is not None and steps[y][x] is not None) for x in range(n) for y in range(n))
+        same("groups", text, "", grouped)
+        either = [(x, y, w) for e in edges for x, y, w in (e, (e[1], e[0], e[2]))]
+        linked = [reach(n, either, a) for a in range(n)]
+
+        def parts(answer, n=n, linked=linked):
+            g = [int(x) for x in answer.split(":")[1].split()]
+            return len(g) == n and all((g[x] == g[y]) == (linked[x][y] is not None) for x in range(n) for y in range(n))
+        same("both", text, "", parts)
+        # Prim's way, node by node, for the sum of the cheapest tree.
+        left, total, count = set(range(n)), 0, 0
+        while left:
+            part = {left.pop()}
+            while True:
+                w = min((w for x, y, w in either if x in part and y in left), default=None)
+                if w is None:
+                    break
+                y = next(y for x, y, v in either if v == w and x in part and y in left)
+                part.add(y)
+                left.discard(y)
+                total, count = total + w, count + 1
+
+        def tree(answer, n=n, edges=edges, total=total, count=count, linked=linked):
+            v = [int(x) for x in answer.split()]
+            t = list(zip(v[::3], v[1::3], v[2::3]))
+            if len(t) != count or sum(w for _, _, w in t) != total or any(e not in edges for e in t):
+                return False
+            again = [(x, y, w) for e in t for x, y, w in (e, (e[1], e[0], e[2]))]
+            return not n or all((a is None) == (b is None) for a, b in zip(reach(n, again, 0), linked[0]))
+        same("tree", text, "", tree)
+    # A sum that no i64 holds is no way.
+    same("paths", "3 0 1 9223372036854775807 1 2 1", "0", "0 0 9223372036854775807 0 1 -1 ")
+
+
+# ----- std/lru.vow, std/trie.vow, std/bloom.vow -----
+
+def lru(rnd):
+    import collections
+    for _ in range(6000):
+        most = rnd.choice([1, 2, 3, 8, 40])
+        d, ops, want = collections.OrderedDict(), [], []
+        for i in range(rnd.randrange(1, 120)):
+            key = "k" + str(rnd.randrange(rnd.choice([2, most + 2, 3 * most])))
+            op = rnd.choice("ppppggghro")
+            ops += [op, key]
+            if op == "p":
+                if key in d:
+                    want.append(f"{key}={d.pop(key)}")
+                    d[key] = str(i)
+                else:
+                    d[key] = str(i)
+                    want.append("=".join(d.popitem(last=False)) if len(d) > most else "-")
+            elif op == "g":
+                want.append(d.get(key, "none"))
+                if key in d:
+                    d.move_to_end(key)
+            elif op == "h":
+                want.append("true" if key in d else "false")
+            elif op == "r":
+                want.append(f"{key}={d.pop(key)}" if key in d else "-")
+            else:
+                want.append("=".join(d.popitem(last=False)) if d else "-")
+        same("run", " ".join(ops), str(most), " ".join(want + ["|"] + [f"{k}={v}" for k, v in reversed(d.items())]) + " ")
+
+
+def trie(rnd):
+    for _ in range(5000):
+        letters = rnd.choice(["ab", "abc", "abcdefgh", "a\u00e9\U0001f600", "/x\u007f"])
+        def word(most=6):
+            return "".join(rnd.choice(letters) for _ in range(rnd.randrange(most)))
+        d, ops, want = {}, [], []
+        for i in range(rnd.randrange(1, 80)):
+            op = rnd.choice("ppppgrlu")
+            key = word(12 if op == "l" else 6) if rnd.random() < .7 or not d else rnd.choice(list(d))
+            ops += [op, "." + key]
+            if op == "p":
+                want.append(d.get(key, "-"))
+                d[key] = str(i)
+            elif op == "g":
+                want.append(d.get(key, "none"))
+            elif op == "r":
+                want.append(d.pop(key, "-"))
+            elif op == "l":
+                best = max((k for k in d if key.startswith(k)), key=len, default=None)
+                want.append("none" if best is None else f"{len(best.encode())}={d[best]}")
+            else:
+                most = i % 7
+                want.append("[" + "".join("." + k + "," for k in sorted((k for k in d if k.startswith(key)), key=str.encode)[:most]) + "]")
+        same("run", " ".join(ops), "", " ".join(want + ["|"] + [f".{k}={d[k]}" for k in sorted(d, key=str.encode)]) + " ")
+
+
+def bloom(rnd):
+    # The program adds `count` texts with a prefix, looks for all of them and for as many others: how many of them it finds is checked here.
+    for i, (count, wrong) in enumerate([(1, .01), (2, .5), (100, .1), (1000, .01), (1000, .3), (20000, .01), (20000, .001), (50000, .02), (100000, .05), (3000, 1e-6), (0, .01), (10, 0.0), (10, 1.0)]):
+        def right(answer, count=count, wrong=wrong):
+            found, others, bits = map(int, answer.split())
+            part = min(max(wrong, 1e-15), .5)
+            expected = 200000 * part
+            size = max(count, 1) * -math.log(part) / math.log(2) ** 2
+            return found == count and size <= bits <= size + 64 and others <= expected * 1.25 + 5 * expected ** .5 + 1 and (count < 1000 or others >= expected * .6 - 5 * expected ** .5 - 1)
+        import math
+        for seed in range(3):
+            same("count", f"{count} {wrong!r}", str(seed * 12345), right)
+    # The bits, which must never change: a filter can be saved.
+    m64 = (1 << 64) - 1
+
+    def turn(x, n):
+        return (x << n | x >> 64 - n) & m64
+
+    def mix(x):
+        x = (x ^ x >> 30) * 0xBF58476D1CE4E5B9 & m64
+        x = (x ^ x >> 27) * 0x94D049BB133111EB & m64
+        return x ^ x >> 31
+
+    def siphash(k, l, text):
+        a, b, c, d = k ^ 0x736F6D6570736575, l ^ 0x646F72616E646F6D, k ^ 0x6C7967656E657261, l ^ 0x7465646279746573
+
+        def step(a, b, c, d):
+            a, c = (a + b) & m64, (c + d) & m64
+            b, d, a = turn(b, 13) ^ a, turn(d, 16) ^ c, turn(a, 32)
+            a, c = (a + d) & m64, (c + b) & m64
+            return a, turn(b, 17) ^ c, turn(c, 32), turn(d, 21) ^ a
+        text += bytes(7 - len(text) % 8) + bytes([len(text) & 255])
+        for i in range(0, len(text), 8):
+            w = int.from_bytes(text[i:i + 8], "little")
+            a, b, c, d = step(a, b, c, d ^ w)
+            a ^= w
+        c ^= 255
+        for _ in range(3):
+            a, b, c, d = step(a, b, c, d)
+        return a ^ b ^ c ^ d
+    for _ in range(3000):
+        text, seed = "".join(rnd.choice("abc \u00e9\0") for _ in range(rnd.randrange(40))), rnd.randrange(-2**63, 2**63)
+        h, words = siphash(seed & m64, mix(seed & m64), text.encode()), [0] * 5
+        go = mix(h) | 1
+        for _ in range(6):
+            words[(h >> 7) % 5] |= 1 << (h & 63)
+            h = (h + go) & m64
+        same("bits", text, str(seed), "".join(f"{w - (w >> 63 << 64)} " for w in words))
+
+
+# ----- std/fuzzy.vow -----
+
+def fuzzy(rnd):
+    import functools
+    import unicodedata
+
+    def distance(a, b, swaps):
+        @functools.cache
+        def d(i, j):
+            if not i or not j:
+                return i + j
+            best = min(d(i - 1, j) + 1, d(i, j - 1) + 1, d(i - 1, j - 1) + (a[i - 1] != b[j - 1]))
+            if swaps and i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                best = min(best, d(i - 2, j - 2) + 1)
+            return best
+        # Step by step, so that a long text does not go too deep.
+        for i in range(len(a) + 1):
+            for j in range(len(b) + 1):
+                d(i, j)
+        return d(len(a), len(b))
+
+    def worth(s, j):
+        c, before = s[j], s[j - 1] if j else "\n"
+        if not before.isalnum():
+            return 24 if c.isalnum() or c == "_" else 16
+        return 22 if c.isupper() and not before.isupper() or c.isdigit() and not before.isdigit() else 16
+
+    def value(s, at):
+        gaps = [b - a - 1 for a, b in zip(at, at[1:])]
+        return sum(worth(s, j) for j in at) + sum(8 if g == 0 else -2 - g for g in gaps)
+
+    def fits(q, c):
+        return q == c or q == c.lower()
+
+    def best(q, s):
+        """The best score of all ways to place the letters, by trying them."""
+        @functools.cache
+        def go(i, j):
+            if not fits(q[i], s[j]):
+                return None
+            if i == 0:
+                return worth(s, j)
+            before = [x + (8 if k == j - 1 else -2 - (j - k - 1)) for k in range(j) if (x := go(i - 1, k)) is not None]
+            return max(before) + worth(s, j) if before else None
+        return max((x for j in range(len(s)) if (x := go(len(q) - 1, j)) is not None), default=None)
+
+    def well_found(q, s):
+        want = best(q, s) if q else 0
+
+        def test(answer):
+            if want is None or answer == "none":
+                return want is None and answer == "none"
+            score, *at = map(int, answer.split())
+            return score == want and len(at) == len(q) and all(a < b for a, b in zip(at, at[1:])) and all(fits(c, s[j]) for c, j in zip(q, at)) and (not q or value(s, at) == want)
+        return test
+
+    def word(letters, most):
+        return "".join(rnd.choice(letters) for _ in range(rnd.randrange(most + 1)))
+    for i in range(5000):
+        letters = rnd.choice(["ab", "abcdef", "ae\u00e9\u0111\u4e2d\U0001f600", "abcdefghijklmnopqrstuvwxyz"])
+        a = word(letters, 12)
+        b = word(letters, 12) if rnd.random() < .5 else "".join(c for c in a if rnd.random() < .9) + word(letters, 1)
+        if i % 100 == 0:
+            a, b = word(letters, 150), word(letters, 150)
+        elif i % 10 == 0:
+            n = rnd.choice([62, 63, 64, 65, 66])
+            a = "".join(rnd.choice(letters) for _ in range(n))
+            b = "".join(rnd.choice(letters) if rnd.random() < .1 else c for c in a) + word(letters, 6)
+        d = distance(a, b, False)
+        same("distance", a, b, str(d))
+        same("typos", a, b, str(distance(a, b, True)))
+        same("likeness", a, b, lambda answer, want=1 - d / max(len(a), len(b)) if a or b else 1.0: abs(float(answer) - want) < 1e-15)
+        s = word("abAB_/1 \u00e9\u00c9", 14)
+        q = word("ab1\u00e9A", 4)
+        same("find", q, s, well_found(q, s))
+        words = [word(letters, 8) for _ in range(rnd.randrange(8))]
+        near = [distance(a, w, True) for w in words]
+        same("closest", a, "/".join(words), str(near.index(min(near)) if near and min(near) <= max(len(a) // 3, 1) else -1) if words != [""] else lambda answer: True)
+        names = [word("abAB_1", 8) + "x" for _ in range(rnd.randrange(1, 12))]
+        q = word("abx", 3)
+        scores = {k: best(q, n) if q else 0 for k, n in enumerate(names)}
+        order = sorted((k for k in scores if scores[k] is not None), key=lambda k: (-scores[k], len(names[k]), k))
+        same("rank", q, "/".join(names), "".join(f"{k} " for k in order[:5]))
+
+
 def main():
     rnd = random.Random(int(sys.argv[4]) if len(sys.argv) > 4 else 1)
     globals()[sys.argv[1]](rnd)

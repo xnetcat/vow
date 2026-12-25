@@ -1,0 +1,99 @@
+// `std/graph.vow`: small graphs drawn by hand. `ci/data_test.py graph` compares it with slow and simple versions.
+import "std/graph.vow";
+
+proc says(v: vec.Vec(i64), ref want: Str) -> Bool {
+  let s = for x in v with s: Str = "" {
+    let more = $"{s}{x} ";
+    Str.drop(s);
+    more
+  };
+  vec.drop(v);
+  let same = s == want;
+  if !same { print_line(s) }
+  Str.drop(s);
+  same
+}
+
+fn add(v: vec.Vec(graph.Edge(5)), from: i64, to: i64, weight: i64) -> vec.Vec(graph.Edge(5))
+  where from in 0..5 && to in 0..5 && 0 <= weight {
+  vec.push(v, graph.Edge.edge(from, to, weight))
+}
+
+// The short way from 0 to 3 has more edges than the long one, and nothing leads to 4.
+fn roads() -> vec.Vec(graph.Edge(5)) {
+  add(add(add(add(add(vec.new(), 0, 3, 10), 0, 1, 2), 1, 2, 3), 2, 3, 4), 4, 0, 1)
+}
+
+proc test.shortest() -> Bool {
+  let g = graph.of(5, roads());
+  let s = graph.steps(g, 0);
+  let p = graph.paths(g, 0);
+  let good = s[3] == 1 && s[4] == -1 && p.distance[3] == 9 && p.distance[4] == -1
+    && graph.degree(g, 0) == 2 && graph.degree(g, 3) == 0;
+  let there = says(graph.path(p, 3), "0 1 2 3 ");
+  let nowhere = says(graph.path(p, 4), "");
+  let here = says(graph.path(p, 0), "0 ");
+  Array.drop(s);
+  graph.free_paths(p);
+  graph.free(g);
+  good && there && nowhere && here
+}
+
+proc test.what_comes_first() -> Bool {
+  let g = graph.of(5, roads());
+  let good = match graph.order(g) {
+    order(v) => says(v, "4 0 1 2 3 "),
+    cycle(v) => {
+      vec.drop(v);
+      false
+    },
+  };
+  graph.free(g);
+  good
+}
+
+// 3 leads back to 1. Node 0 and node 4 come before the cycle and are not a part of it.
+proc test.a_cycle() -> Bool {
+  let g = graph.of(5, add(roads(), 3, 1, 0));
+  let good = match graph.order(g) {
+    cycle(v) => says(v, "3 1 2 "),
+    order(v) => {
+      vec.drop(v);
+      false
+    },
+  };
+  let r = graph.groups(g);
+  let grouped = r.count == 3 && r.of[1] == r.of[2] && r.of[2] == r.of[3] && r.of[0] != r.of[1]
+    && r.of[4] == 0;
+  graph.free_groups(r);
+  graph.free(g);
+  good && grouped
+}
+
+proc test.parts_and_tree() -> Bool {
+  let g = graph.both(5, add(add(add(vec.new(), 0, 1, 5), 3, 4, 1), 4, 3, 7));
+  let r = graph.groups(g);
+  let good = r.count == 3 && r.of[0] == r.of[1] && r.of[3] == r.of[4];
+  graph.free_groups(r);
+  graph.free(g);
+  let t = graph.tree(5, roads());
+  let sum = for e in t with sum: i64 = 0 {
+    if sum in 0..1000 && e.weight in 0..1000 { sum + e.weight } else { sum }
+  };
+  let good = good && vec.len(t) == 4 && sum == 10;
+  vec.drop(t);
+  good
+}
+
+proc test.no_nodes() -> Bool {
+  let g = graph.of(0, vec.new());
+  let r = graph.groups(g);
+  let good = r.count == 0;
+  graph.free_groups(r);
+  let o = match graph.order(g) {
+    order(v) => says(v, ""),
+    cycle(v) => says(v, "a cycle"),
+  };
+  graph.free(g);
+  good && o
+}

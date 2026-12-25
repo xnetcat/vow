@@ -1,4 +1,4 @@
-# Dates, languages, formats and numbers
+# Dates, languages, formats, numbers and search
 
 Modules for data that comes from outside or goes there. [`LIBRARY.md`](LIBRARY.md) has the containers, plain text and the other modules. The examples are checked by
 `crates/cli/tests/guide.rs`; what each module is tested against stands in its first lines.
@@ -536,3 +536,166 @@ proc main() {
   vec.drop(p);
 }
 ```
+
+## 5. Graphs, caches and search
+
+[`LIBRARY.md`](LIBRARY.md) has maps, sets, queues and heaps.
+
+### `std/graph.vow`
+
+Graphs with the nodes 0 to n - 1. An edge is a `graph.Edge(n)`: that both ends are nodes and that the weight is not negative is known when the program is checked.
+
+| Function | What it does |
+|---|---|
+| `graph.of(n, edges)`, `graph.both(n, edges)` | A graph from a vector of edges; in the second one each edge also leads back. |
+| `graph.steps(g, from)` | For each node over how many edges the shortest way leads, -1 for none. |
+| `graph.paths(g, from)`, `graph.path(p, to)` | The shortest ways by weight: `p.distance[i]`, `p.before[i]`; the nodes on one of them. |
+| `graph.order(g)` | `order(nodes)`, in which every edge leads forward, or `cycle(nodes)`, which is why there is none. |
+| `graph.groups(g)` | Which nodes can reach each other: `r.of[i]` is a number below `r.count`. For a graph made with `both`, its connected parts. |
+| `graph.tree(n, edges)` | The cheapest edges that connect what all of them connect. |
+| `graph.degree(g, i)`, `graph.reversed(g)` | How many edges leave a node; every edge the other way round. |
+| `free`, `free_paths`, `free_order`, `free_groups` | |
+
+The shortest ways in a graph of a million nodes and 3.6 million edges take 0.8 s, the number of edges 0.1 s. No function goes deeper into the stack for a longer way.
+
+```vow
+import "std/graph.vow";
+
+// Task 3 needs 1 and 2, and both need 0.
+//
+// prints: [0, 1, 2, 3]
+proc main() {
+  let e = vec.push(vec.push(vec.new(graph.Edge(4)), graph.Edge.edge(0, 1, 0)), graph.Edge.edge(0, 2, 0));
+  let g = graph.of(4, vec.push(vec.push(e, graph.Edge.edge(1, 3, 0)), graph.Edge.edge(2, 3, 0)));
+  match graph.order(g) {
+    order(v) => {
+      let s = vec.show(v, fn(x) => $"{x}");
+      print_line(s);
+      Str.drop(s);
+      vec.drop(v)
+    },
+    cycle(v) => {
+      std.print_line("they wait for each other");
+      vec.drop(v)
+    },
+  }
+  graph.free(g);
+}
+```
+
+### `std/lru.vow`
+
+A map with a limit. When it is full, the entry that was not used for the longest time goes. The keys are texts.
+
+| Function | What it does |
+|---|---|
+| `lru.new(V, most)` | An empty one with room for `most` entries. |
+| `lru.find(c, key)` | `hit(c, i)`, where the value is `c.m.values[i]`, or `miss(c)`. The entry is now the one used last. |
+| `lru.set(c, key, value, drop)` | Puts a value there. What has to go is given to `drop`. |
+| `lru.put(c, key, value)` | The same, but gives back what had to go: `nothing(c)` or `entry(c, key, value)`. |
+| `lru.remove(c, key)`, `lru.pop(c)` | Take out one entry, and the one that was not used for the longest time. |
+| `lru.has(c, key)`, `lru.len(c)`, `lru.each(c, run)`, `lru.free(c, drop)` | `has` does not count as a use. `each` begins with the entry used last. |
+
+```vow
+import "std/lru.vow";
+
+// prints: b is gone
+proc main() {
+  let free = fn(_: i64) => Unit.unit;
+  let c = lru.set(lru.set(lru.new(i64, 2), "a", 1, free), "b", 2, free);
+  let c = match lru.find(c, "a") { hit(c, _) => c, miss(c) => c };
+  let c = lru.set(c, "c", 3, free);
+  print_line(if lru.has(c, "b") { "b is there" } else { "b is gone" });
+  lru.free(c, free);
+}
+```
+
+### `std/trie.vow`
+
+A map from texts that can look for the beginning of one. For whole keys a map is faster.
+
+| Function | What it does |
+|---|---|
+| `trie.new(V)`, `trie.set(t, key, value, drop)`, `trie.put(t, key, value)` | `put` gives an old value back: `fresh(t)` or `replaced(t, old)`. |
+| `trie.place(t, key)`, `trie.get(t, key, other)`, `trie.has(t, key)` | `at(i)`, where the value is `t.values[i]`, or `absent`; the value, if it may be copied. |
+| `trie.longest(t, s, from)` | The longest key that stands in `s` at byte `from`: `key(end, i)` or `none`. |
+| `trie.under(t, prefix, most)` | The keys that begin with `prefix`, in the order of their bytes. |
+| `trie.from(t, prefix)`, `trie.next(t, w)` | The same one after the other, with their values. |
+| `trie.remove(t, key)`, `trie.len(t)`, `trie.free(t, drop)` | |
+
+```vow
+import "std/trie.vow";
+
+// prints: +44 United Kingdom
+proc main() {
+  let t = trie.set(trie.new(Str), "+4", "somewhere in Europe", Str.drop);
+  let t = trie.set(t, "+44", "United Kingdom", Str.drop);
+  match trie.longest(t, "+442071234567", 0) {
+    none => print_line("nowhere"),
+    key(end, i) => {
+      let code = text.slice("+442071234567", 0, end);
+      print_line($"{code} {t.values[i]}");
+      Str.drop(code)
+    },
+  }
+  trie.free(t, Str.drop);
+}
+```
+
+### `std/bloom.vow`
+
+A set of texts that takes about 10 bits for each and is sometimes wrong. `false` means that a text was never added. `true` is wrong for the part of other texts that `new` was given.
+
+| Function | What it does |
+|---|---|
+| `bloom.new(count, wrong)` | Empty, for `count` texts; `wrong` is 0.01 for one wrong `true` in a hundred. |
+| `bloom.add(b, s)`, `bloom.has(b, s)` | |
+| `bloom.of(bits, hashes, seed)` | One that was saved, from its fields `b.bits`, `b.hashes` and `b.seed`. The bits are the same on every machine. |
+| `bloom.clone(b)`, `bloom.free(b)` | |
+
+```vow
+import "std/bloom.vow";
+
+// prints: true false
+proc main() {
+  let b = bloom.add(bloom.new(1000, 0.01), "ann@example.org");
+  print_line($"{bloom.has(b, "ann@example.org")} {bloom.has(b, "bob@example.org")}");
+  bloom.free(b);
+}
+```
+
+### `std/fuzzy.vow`
+
+Texts that are nearly the same, and search with a few letters, as in the list of files of an editor. Characters are counted, not bytes.
+
+| Function | What it does |
+|---|---|
+| `fuzzy.distance(a, b)`, `fuzzy.typos(a, b)` | How many characters to put in, take out or change; `typos` counts two neighbours in the wrong order once. |
+| `fuzzy.likeness(a, b)` | 1 for the same texts, 0 for texts with nothing in common. |
+| `fuzzy.closest(word, words)` | The place of the one that was probably meant, or `none` if all are too far away. |
+| `fuzzy.find(query, s)` | `found(score, at)` with the places of the letters, for showing them, or `none`. |
+| `fuzzy.rank(query, texts, most)` | The texts that fit best: `h.place` and `h.score`. |
+
+`find` gives more for letters at the start of words and next to each other. Its places are those with the best score. A lower-case letter in the query also stands for the upper-case one.
+`rank` looks through a million names in 0.1 s.
+
+```vow
+import "std/fuzzy.vow";
+
+// prints: Did you mean install?
+// prints: src/get_file.vow
+proc main() {
+  let names = vec.push(vec.push(vec.new(Str), "remove"), "install");
+  match fuzzy.closest("isntall", names) {
+    none => Unit.unit,
+    some(i) => if i in 0..vec.len(names) { print_line($"Did you mean {names[i]}?") },
+  }
+  vec.free_all(names, Str.drop);
+  let files = vec.push(vec.push(vec.new(Str), "src/budget_of.vow"), "src/get_file.vow");
+  let hits = fuzzy.rank("getf", files, 1);
+  for h in hits { if h.place in 0..vec.len(files) { print_line(files[h.place]) } }
+  vec.drop(hits);
+  vec.free_all(files, Str.drop);
+}
+```
+

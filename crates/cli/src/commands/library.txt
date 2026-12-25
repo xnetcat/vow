@@ -63,3 +63,8 @@ rational: Rat abs add clone compare div eq free is_whole limited make mul neg of
 matrix: Eigen Matrix add add_scaled at clone det dot eigen fit free free_eigen identity inverse map mul new norm of of_vec scale set solve sub text transpose
 stats: Line Method Ordered Running add cdf correlation covariance deviation deviation_all erf erfc free greatest histogram inverse join least line mean median pdf quantile running running_variance sort sorted sum variance variance_all
 fft: Signal at convolve forward free inverse of real
+graph: Edge Graph Groups Order Paths both degree free free_groups free_order free_paths groups of order path paths reversed steps tree
+lru: Cache Found Taken each find free has len new pop put remove set
+trie: Longest Next Place Put Removed Trie Walk free free_walk from get has len longest new next place put remove set under
+bloom: Filter add clone free has new of
+fuzzy: Hit Match closest distance find free likeness rank typos
