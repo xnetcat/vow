@@ -1,7 +1,7 @@
 # The library
 
 Containers and sorting (sections 1 to 3), text (section 4), numbers (section 5), programs (section 6) and tests (section 7). `vow check` proves everything
-in these modules except the laws of vectors; none of them adds an `axiom`. The examples are checked by
+in these modules except nine axioms about vectors; none of them adds an `axiom`. The examples are checked by
 `crates/cli/tests/guide.rs`, and what each module leaves to tests stands in its first lines.
 How the functions on text are made fast is in [`internals/speed.md`](internals/speed.md).
 
@@ -60,11 +60,12 @@ take a function that frees one element.
 
 **The model.** `vec.Vec(T)` is the set of finite sequences over `T` of length at most
 9223372036854775807. A push onto a sequence of the greatest length gives the same sequence
-back; no program gets there, because an element takes at least 8 bytes. The laws in
-`std/vec.vow` are true in this model, `crates/syntax/tests/laws.rs` evaluates every one of them
-on small sequences and on lengths at the edges, and the functions are implemented in the
-runtime library that lowering adds to a program (`crates/lower/src/rt/vec.rs`). They are used
-through `axiom`s that `vow check` counts as library laws, like those of `Array`.
+back; no program gets there, because an element takes at least 8 bytes. Nine `axiom`s in
+`std/vec.vow` say what the functions do in this model, one for each function; every other law of
+that file is proved from them. `crates/syntax/tests/laws.rs` evaluates the nine on small sequences and
+on lengths at the edges, and the functions are implemented in the runtime library that lowering adds
+to a program (`crates/lower/src/rt/vec.rs`). `vow check` counts the axioms that a program uses as library
+laws, like those of `Array`.
 
 A data type may hold vectors of itself (`type Tree : Own { node(value: i64, kids: vec.Vec(Tree)) }`,
 [`LANGUAGE.md`](LANGUAGE.md) 5.3). Recursion into the elements is not structural: `vec.at(Tree, kids, i)`
@@ -181,10 +182,39 @@ insertion) does not depend on the hash; only a program that prints a hash, the i
 of the secret gives output that differs from run to run, and that gives the secret away.
 
 *What is proved* is that no access is out of bounds, that everything is freed exactly once, that every
-function ends, and that a key that is found is the one that was looked for. That a key
-that is in the map is found is tested (against a model, with keys that collide and that wrap
-around the end of the index), not proved. A map holds at most 3221225472 keys; one more ends the
-program like running out of memory.
+function ends, and that a key that is found is the one that was looked for. A map holds at most 3221225472
+keys; one more ends the program like running out of memory.
+
+`std/laws/map.vow` and `std/laws/intmap.vow` prove that a key that is put in is found with its value until it is
+taken out, and that no change of one key changes another, for programs that prove something about their own maps:
+
+| Law | What it says |
+|---|---|
+| `intmap.new_right(V)`, `intmap.set_right(right, k, v)` | `intmap.Right(V, m)`: `m` was made by the library. A loop that builds a map takes it along as a ghost. |
+| `intmap.get_set(right, k, v, other)` | `get(set(m, k, v), k, other)` is `v`. |
+| `intmap.get_set_other(right, k, v, k2, other)` | For another key `k2`, `get` gives what it gave before. |
+| `intmap.set_put`, `update_put`, `insert_fresh`, `insert_replaced` | `intmap.Put(V, m, k, v, u)`: `u` is `m` with `v` at `k`. |
+| `intmap.remove_missing`, `remove_removed` | `intmap.Cut(V, m, k, u)`: `u` is `m` without `k`. |
+| `intmap.get_put(put, other)`, `get_put_other(put, k2, other)`, and with `cut` | What `get` finds in `u`. `look_..` and `has_..` say it of `look` and `has`, `len_..` how many keys there are, and `put_right` and `cut_right` that `u` is right again. |
+
+They are proofs only and cost nothing at run time.
+
+```vow
+import "std/intmap.vow";
+import "std/laws/intmap.vow";
+
+fn both(ghost m: intmap.Map(i64), ghost a: i64, ghost b: i64, ghost right: intmap.Right(i64, m))
+  -> intmap.get(intmap.set(intmap.set(m, a, 1), b, 2), a, 0) == 1
+  where intmap.len(m) < 1000, a != b {
+  ghost let len = intmap.len_put(intmap.set_put(right, a, 1));
+  ghost let old = intmap.get_set(right, a, 1, 0);
+  ghost let same = intmap.get_set_other(intmap.set_right(right, a, 1), b, 2, a, 0);
+  auto
+}
+```
+
+`crates/cli/tests/std/map.vow` proves with them that a loop counts how often each number is in a vector. Not proved: `change`,
+and that `fold` goes through every key once.
 
 ### What `derive` uses
 
@@ -216,7 +246,7 @@ the input is, no memory but the stack, O(log n) of it. `le(x, y)` says whether `
 sort is not *stable*). `sort.stable(T, v, le)` keeps their order. It allocates nothing either and takes
 several times as long, because it merges in place: O(n log n) comparisons, O(n log n log n) exchanges. (To
 have both, sort with `sort.vec` by a number of the place last, with `sort.both`.) `sort.stable_sorted`
-gives the same proofs as `sort.sorted`; that equal elements keep their order is tested, not proved.
+gives the same proofs as `sort.sorted`.
 
 `sort.by_key(v, key)` sorts by the number that `key` gives for each element, `sort.by_key(players, fn(ref p) => p.score)`, the
 smallest first; for the largest first give `-1 - p.score`. From a thousand elements on it looks at the digits of the numbers
@@ -228,6 +258,13 @@ place, with memory for a few lists of 256 numbers, and is not stable. `sort.sort
 is `v` after a list of exchanges of two elements, so it holds the same elements; `ordered`, for a
 total preorder `le` and positions `i <= j`, `le(value[i], value[j])` is `true`. `sort.sorted_array` is
 the one for arrays.
+
+`std/laws/sort.vow` says the same of `sort.vec` and `sort.stable` themselves, for proofs about a program that
+sorts: `sort.vec_ordered(T, v, le, order, i, j)`, that `le(w[i], w[j])` for `w = sort.vec(v, le)` and `i <= j`;
+`sort.vec_moves(T, v, le)`, that `w` has the length of `v` and its element at `i` is the one that `v` has at
+`place(i)`, no two from the same place; `sort.stable_ordered` and `sort.stable_moves`; and
+`sort.stable_keeps(T, v, le, order, i, j)`, that of two elements which may both stand before the other the one in
+front was in front, for up to 2^40 elements.
 
 ```vow
 import "std/sort.vow";
@@ -271,15 +308,20 @@ value and the new length, proved), `len`, `get`, `look`, `swap`, `fold`, `each`,
 `deque.find(T, d, i, ..)` says in which of the two vectors element `i` lies, as a place.
 
 **`std/heap.vow`.** `push`, `pop`, `replace` (the first one out and another in), `of_vec` in linear time,
-`to_vec`, `free`. The first value is the place `vec.at(T, h.items, 0, ..)`. `heap.pop_first` also proves
-that what it gives is the value that stood there. That this is the first one by `le` is tested.
+`to_vec`, `free`. The first value is the place `vec.at(T, h.items, 0, ..)`, and `heap.pop` proves that this is
+the one it gives. When `le` is an order (`heap.Order`), it is proved that `of_vec` and `push` give a heap in order
+(`heap.of_vec_ordered`, `heap.push_ordered`), that `pop` and `replace` leave it in order (the field `ordered` of
+their result), and that the value taken out may come before every value that stays (the field `least`). That no
+value is lost is tested.
 
 **`std/set.vow`, `std/intset.vow`.** `add`, `has`, `len`, `insert` and `remove` (with whether they changed
 something), `union`, `intersection`, `difference`, `subset`, `same`, `fold`, `each`, `of_vec`, `to_vec`, `free`.
 
 **`std/ordmap.vow`.** What `std/map.vow` has, for keys of any type with an order, and `first`, `last`,
 `floor` (the last key not after `k`), `ceiling`, `below` and `above`, all as an `ordmap.Place`;
-`ordmap.read` gives what a function makes of the key and the value there. `fold_range` and `each_from` go through
+`ordmap.read` gives what a function makes of the key and the value there. It is proved, for every `le`, that
+the key at the place that `find` gives is the one looked for (`ordmap.find_is`) and that the other four give one on their side of `k`
+(`ordmap.floor_is` and so on); that no key is overlooked is tested. `fold_range` and `each_from` go through
 a part of the keys, `pop_first` and `pop_last` take out one at an end.
 
 ```vow
@@ -827,6 +869,21 @@ proc main() {
 ```
 
 `examples/pi.vow` calculates digits of pi.
+
+`std/laws/bigint.vow` has proofs that `of`, `add`, `sub`, `neg` and `compare` are right, for programs that prove something about
+their own numbers. There a number is worth `bigint.above(a)` less `bigint.below(a)`, two natural numbers of `std/laws/natural.vow`:
+
+| Law | What it says |
+|---|---|
+| `bigint.of_above(x)`, `bigint.of_below(x, less)` | `bigint.of(x)` is worth `x`. |
+| `bigint.add_right(a, b, n, wa, wb, fits)` | `bigint.add(a, b)` is the sum of `a` and `b`. |
+| `bigint.sub_right(a, b, n, wa, wb, fits)` | `a` is the sum of `b` and `bigint.sub(a, b)`. |
+| `bigint.neg_above(a)`, `bigint.neg_below(a)` | `bigint.neg(a)` is worth as much below 0 as `a` above, and as much above as `a` below. |
+| `bigint.compare_right(a, b, n, wa, wb)` | `bigint.compare` gives -1, 0 or 1 as `a` is less than `b`, equal or more. |
+
+`wa: bigint.Within(a, n)` says that `a` comes from these functions and has at most `n` digits of 28 bits; `of_within`, `sum_within` and
+`neg_within` give it. The end of `crates/cli/tests/std/bigint.vow` proves with them that `a + b - b` is `a`. Products, division and
+text have no proof yet.
 
 ### `std/decimal.vow`
 

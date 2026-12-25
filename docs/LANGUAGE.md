@@ -680,8 +680,8 @@ zeros (logical); `i64.shr_s` fills with copies of the sign bit (arithmetic), whi
 a power of two rounding down. Every shift is defined for every count: the count is taken modulo
 64. The bit operations have no operators. The kernel computes these `i64` functions on literals, all but
 `i64.mul_high`, of which it knows nothing: `auto` proves no more about it than that equal
-arguments give equal results. Nor does `auto` know more about `i64.ctz`, but two laws say what it is:
-`i64.ctz_range` and `i64.ctz_bit`. The kernel computes `Str.len` of a string literal, the number of its bytes, too:
+arguments give equal results. Nor does `auto` know more about `i64.ctz`, but three laws say what it is:
+`i64.ctz_range`, `i64.ctz_bit` and `i64.ctz_is`. The kernel computes `Str.len` of a string literal, the number of its bytes, too:
 `Str.len("é")` is 2.
 
 ### 5.3 Data types
@@ -866,11 +866,14 @@ proof.
 - `axiom name: T;` assumes an inhabitant of `T`. Axioms are listed in the check report.
 - **Arrays, byte buffers and strings** are declared in `std/builtins.vow`: `Array(T, n)`,
   `Bytes(n)`, `Str`, the narrow arrays `I32s(n)`, `I16s(n)`, `F32s(n)` ([`VECTORS.md`](VECTORS.md)),
-  with laws about them stated as axioms: what a read gives after `new` and after `set`, that a
-  length is never negative, that a byte is in `0..255` (`Bytes.get_lo`, `Str.byte_hi`, ...), and
-  that the conversions between buffers and strings keep every byte. `vow check` lists the laws a
+  with laws about them: what a read gives after `new` and after `set`, that a length is never
+  negative, that a byte is in `0..255` (`Bytes.get_lo`, `Str.byte_hi`, ...), and that the conversions
+  between buffers and strings keep every byte. The laws are theorems. They are proved from 13 axioms:
+  six say for all five kinds of memory what `new`, a read and a write do and that arrays with the same
+  elements are equal (`std.mem.load_store`, `std.mem.ext`, ...), seven say which bytes the string
+  functions give (`Str.at_push`, `Str.eq_is`, ...). `vow check` lists the axioms of the library a
   program uses as *library laws*, apart from the axioms its own files declare. A test
-  (`crates/syntax/tests/laws.rs`) evaluates every law in a model.
+  (`crates/syntax/tests/laws.rs`) evaluates every axiom in a model.
 - **Strings.** A string literal is a term of type `Str`. Two literals are definitionally equal
   exactly when their bytes are equal. Evaluating a literal at run time creates a new string that
   the program owns. A literal (or an `if`, `match` or block that ends in literals only) that is
@@ -2160,7 +2163,7 @@ the checked terms (9.6); `--no-recheck` prints none.
 
 ```text
 $ vow check area.vow
-ok: 161 declarations, 0 reused from cache, 161 re-checked by the second checker; axioms used: none
+ok: 204 declarations, 0 reused from cache, 204 re-checked by the second checker; axioms used: none
 export fn area(w: i64, h: i64) -> i64
 ```
 
@@ -2749,7 +2752,7 @@ code is missing here):
 ## Reference: every operator, builtin and form
 
 The declarations of `std/builtins.vow` and `std/std.vow`, one a line: `ref` is borrowed, `ghost`
-erased, anything else is consumed if linear. Laws are axioms. A test keeps this list complete.
+erased, anything else is consumed if linear. A test keeps this list complete.
 The operators are in 3.3; the forms of declarations and expressions in 3.1 and 3.2.
 
 ### Core types and builtins
@@ -2774,8 +2777,9 @@ fn i64.div(a: i64, b: i64, ghost nz: Eq(Bool, i64.eq(b, 0), false)) -> i64  // q
 fn i64.rem(a: i64, b: i64, ghost nz: Eq(Bool, i64.eq(b, 0), false)) -> i64  // remainder, sign of `a`
 fn i64.mul_high(a: i64, b: i64) -> i64  // the high 64 bits of the product of 128, both without sign
 fn i64.ctz(a: i64) -> i64  // how many zeros are below the lowest bit that is set; 64 for 0
-axiom i64.ctz_range: (a: i64) -> Eq(Bool, 0 <= i64.ctz(a) && i64.ctz(a) <= 64, true)  // law: a count from 0 to 64
+axiom i64.ctz_range: (a: i64) -> Eq(Bool, 0 <= i64.ctz(a) && i64.ctz(a) <= 64 && (a == 0 || i64.ctz(a) < 64), true)  // law: a count from 0 to 64, and 64 only for 0
 axiom i64.ctz_bit: (a: i64) -> (ghost nz: Eq(Bool, a == 0, false)) -> Eq(i64, i64.shl(1, i64.ctz(a)), i64.and(a, -a))  // law: where the lowest bit of `a` is, which is `a & -a`
+axiom i64.ctz_is: (ghost a: i64) -> (ghost j: i64) -> (ghost lo: 0 <= j) -> (ghost hi: j < 64) -> Eq(Bool, if j < i64.ctz(a) { i64.and(a, i64.shl(1, j)) == 0 } else { j != i64.ctz(a) || i64.and(a, i64.shl(1, j)) != 0 }, true)  // law: the bits below that one are 0, and it is 1
 proc io.print_i64(x: i64) -> Unit  // writes decimal and a newline
 Eq(A, a, b)  // the proposition that `a` equals `b`, both of type `A`
 refl(A, a)  // proof of `Eq(A, a, a)`
@@ -2793,12 +2797,12 @@ fn Array.len(ghost T: Type, ghost n: i64, ref a: Array(T, n)) -> i64  // the len
 fn Array.get(ghost T: Type, ghost n: i64, ref a: Array(T, n), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> T  // element `i`
 fn Array.set(ghost T: Type, ghost n: i64, a: Array(T, n), i: i64, v: T, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> Array(T, n)  // consumes `a`; element `i` replaced
 fn Array.drop(ghost T: Type, ghost n: i64, a: Array(T, n)) -> Unit  // frees the array
-axiom Array.len_is: (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> Eq(i64, Array.len(T, n, a), n)  // law: the run-time length is `n`
-axiom Array.len_nonneg: (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> Eq(Bool, 0 <= n, true)  // law: every array has `0 <= n`
-axiom Array.get_irrel: (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> (ghost i: i64) -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(T, Array.get(T, n, a, i, lo1, hi1), Array.get(T, n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
-axiom Array.get_new: (ghost T: Type) -> (ghost n: i64) -> (ghost fill: T) -> (ghost nonneg: Eq(Bool, 0 <= n, true)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(T, Array.get(T, n, Array.new(T, n, fill, nonneg), i, lo, hi), fill)  // law: a new array holds `fill` everywhere
-axiom Array.get_set_same: (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> (ghost i: i64) -> (ghost v: T) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(T, Array.get(T, n, Array.set(T, n, a, i, v, lo, hi), i, lo2, hi2), v)  // law: read back what was written
-axiom Array.get_set_other: (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> (ghost i: i64) -> (ghost v: T) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true)) -> (ghost ne: Eq(Bool, i == j, false)) -> Eq(T, Array.get(T, n, Array.set(T, n, a, i, v, lo, hi), j, lo2, hi2), Array.get(T, n, a, j, lo2, hi2))  // law: other indices are unchanged
+fn Array.len_is(ghost T: Type, ghost n: i64, ghost a: Array(T, n)) -> Eq(i64, Array.len(T, n, a), n)  // law: the run-time length is `n`
+fn Array.len_nonneg(ghost T: Type, ghost n: i64, ghost a: Array(T, n)) -> 0 <= n  // law: every array has `0 <= n`
+fn Array.get_irrel(ghost T: Type, ghost n: i64, ghost a: Array(T, n), ghost i: i64, ghost lo1: 0 <= i, ghost hi1: i < n, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(T, Array.get(T, n, a, i, lo1, hi1), Array.get(T, n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
+fn Array.get_new(ghost T: Type, ghost n: i64, ghost fill: T, ghost nonneg: 0 <= n, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> Eq(T, Array.get(T, n, Array.new(T, n, fill, nonneg), i, lo, hi), fill)  // law: a new array holds `fill` everywhere
+fn Array.get_set_same(ghost T: Type, ghost n: i64, ghost a: Array(T, n), ghost i: i64, ghost v: T, ghost lo: 0 <= i, ghost hi: i < n, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(T, Array.get(T, n, Array.set(T, n, a, i, v, lo, hi), i, lo2, hi2), v)  // law: read back what was written
+fn Array.get_set_other(ghost T: Type, ghost n: i64, ghost a: Array(T, n), ghost i: i64, ghost v: T, ghost lo: 0 <= i, ghost hi: i < n, ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < n, ghost ne: Eq(Bool, i == j, false)) -> Eq(T, Array.get(T, n, Array.set(T, n, a, i, v, lo, hi), j, lo2, hi2), Array.get(T, n, a, j, lo2, hi2))  // law: other indices are unchanged
 type Bytes(n: i64) : Own  // linear; `n` bytes, one byte of memory each
 fn Bytes.new(n: i64, fill: i64, ghost nonneg: Eq(Bool, 0 <= n, true), ghost lo: Eq(Bool, 0 <= fill, true), ghost hi: Eq(Bool, fill < 256, true)) -> Bytes(n)  // `n` bytes `fill`
 fn Bytes.len(ghost n: i64, ref b: Bytes(n)) -> i64  // the length, at run time
@@ -2806,16 +2810,16 @@ fn Bytes.get(ghost n: i64, ref b: Bytes(n), i: i64, ghost lo: Eq(Bool, 0 <= i, t
 fn Bytes.set(ghost n: i64, b: Bytes(n), i: i64, v: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true), ghost vlo: Eq(Bool, 0 <= v, true), ghost vhi: Eq(Bool, v < 256, true)) -> Bytes(n)  // consumes `b`; byte `i` replaced
 fn Bytes.drop(ghost n: i64, b: Bytes(n)) -> Unit  // frees the buffer
 fn Bytes.to_str(ghost n: i64, b: Bytes(n)) -> Str  // the string with the bytes of `b`; no copy
-axiom Bytes.len_is: (ghost n: i64) -> (ghost b: Bytes(n)) -> Eq(i64, Bytes.len(n, b), n)  // law: the run-time length is `n`
-axiom Bytes.len_nonneg: (ghost n: i64) -> (ghost b: Bytes(n)) -> Eq(Bool, 0 <= n, true)  // law: every buffer has `0 <= n`
-axiom Bytes.get_lo: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(Bool, 0 <= Bytes.get(n, b, i, lo, hi), true)  // law: a byte is at least 0
-axiom Bytes.get_hi: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(Bool, Bytes.get(n, b, i, lo, hi) < 256, true)  // law: a byte is below 256
-axiom Bytes.get_irrel: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(i64, Bytes.get(n, b, i, lo1, hi1), Bytes.get(n, b, i, lo2, hi2))  // law: a read does not depend on the bound proofs
-axiom Bytes.get_new: (ghost n: i64) -> (ghost fill: i64) -> (ghost nonneg: Eq(Bool, 0 <= n, true)) -> (ghost flo: Eq(Bool, 0 <= fill, true)) -> (ghost fhi: Eq(Bool, fill < 256, true)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(i64, Bytes.get(n, Bytes.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill)  // law: a new buffer holds `fill` everywhere
-axiom Bytes.get_set_same: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost v: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost vlo: Eq(Bool, 0 <= v, true)) -> (ghost vhi: Eq(Bool, v < 256, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(i64, Bytes.get(n, Bytes.set(n, b, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)  // law: read back what was written
-axiom Bytes.get_set_other: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost v: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost vlo: Eq(Bool, 0 <= v, true)) -> (ghost vhi: Eq(Bool, v < 256, true)) -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true)) -> (ghost ne: Eq(Bool, i == j, false)) -> Eq(i64, Bytes.get(n, Bytes.set(n, b, i, v, lo, hi, vlo, vhi), j, lo2, hi2), Bytes.get(n, b, j, lo2, hi2))  // law: other indices are unchanged
-axiom Bytes.to_str_len: (ghost n: i64) -> (ghost b: Bytes(n)) -> Eq(i64, Str.len(Bytes.to_str(n, b)), n)  // law: the string has `n` bytes
-axiom Bytes.to_str_byte: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < Str.len(Bytes.to_str(n, b)), true)) -> Eq(i64, Str.byte(Bytes.to_str(n, b), i, lo2, hi2), Bytes.get(n, b, i, lo, hi))  // law: which are those of the buffer
+fn Bytes.len_is(ghost n: i64, ghost b: Bytes(n)) -> Eq(i64, Bytes.len(n, b), n)  // law: the run-time length is `n`
+fn Bytes.len_nonneg(ghost n: i64, ghost b: Bytes(n)) -> 0 <= n  // law: every buffer has `0 <= n`
+fn Bytes.get_lo(ghost n: i64, ghost b: Bytes(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> 0 <= Bytes.get(n, b, i, lo, hi)  // law: a byte is at least 0
+fn Bytes.get_hi(ghost n: i64, ghost b: Bytes(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> Bytes.get(n, b, i, lo, hi) < 256  // law: a byte is below 256
+fn Bytes.get_irrel(ghost n: i64, ghost b: Bytes(n), ghost i: i64, ghost lo1: 0 <= i, ghost hi1: i < n, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(i64, Bytes.get(n, b, i, lo1, hi1), Bytes.get(n, b, i, lo2, hi2))  // law: a read does not depend on the bound proofs
+fn Bytes.get_new(ghost n: i64, ghost fill: i64, ghost nonneg: 0 <= n, ghost flo: 0 <= fill, ghost fhi: fill < 256, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> Eq(i64, Bytes.get(n, Bytes.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill)  // law: a new buffer holds `fill` everywhere
+fn Bytes.get_set_same(ghost n: i64, ghost b: Bytes(n), ghost i: i64, ghost v: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost vlo: 0 <= v, ghost vhi: v < 256, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(i64, Bytes.get(n, Bytes.set(n, b, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)  // law: read back what was written
+fn Bytes.get_set_other(ghost n: i64, ghost b: Bytes(n), ghost i: i64, ghost v: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost vlo: 0 <= v, ghost vhi: v < 256, ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < n, ghost ne: Eq(Bool, i == j, false)) -> Eq(i64, Bytes.get(n, Bytes.set(n, b, i, v, lo, hi, vlo, vhi), j, lo2, hi2), Bytes.get(n, b, j, lo2, hi2))  // law: other indices are unchanged
+fn Bytes.to_str_len(ghost n: i64, ghost b: Bytes(n)) -> Eq(i64, Str.len(Bytes.to_str(n, b)), n)  // law: the string has `n` bytes
+fn Bytes.to_str_byte(ghost n: i64, ghost b: Bytes(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost lo2: 0 <= i, ghost hi2: i < Str.len(Bytes.to_str(n, b))) -> Eq(i64, Str.byte(Bytes.to_str(n, b), i, lo2, hi2), Bytes.get(n, b, i, lo, hi))  // law: which are those of the buffer
 type Str : Own  // linear string of bytes
 fn Str.len(ref s: Str) -> i64  // length in bytes
 fn Str.byte(ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < Str.len(s), true)) -> i64  // byte `i`, as 0..255
@@ -2827,12 +2831,59 @@ fn Str.from_i64(n: i64) -> Str  // decimal text of `n`
 fn Str.drop(s: Str) -> Unit  // frees the string
 fn Str.to_bytes(s: Str) -> Bytes(Str.len(s))  // the buffer with the bytes of `s`; no copy
 proc io.print_str(ref s: Str) -> Unit  // writes the bytes, no newline
-axiom Str.len_nonneg: (ghost s: Str) -> Eq(Bool, 0 <= Str.len(s), true)  // law: a length is never negative
-axiom Str.len_push: (ghost s: Str) -> (ghost b: i64) -> (ghost lo: Eq(Bool, 0 <= b, true)) -> (ghost hi: Eq(Bool, b < 256, true)) -> Eq(i64, Str.len(Str.push(s, b, lo, hi)), if Str.len(s) < 9223372036854775807 { Str.len(s) + 1 } else { Str.len(s) })  // law: a push adds one byte, if there is room
-axiom Str.len_concat: (ghost a: Str) -> (ghost b: Str) -> Eq(i64, Str.len(Str.concat(a, b)), if Str.len(b) <= 9223372036854775807 - Str.len(a) { Str.len(a) + Str.len(b) } else { 9223372036854775807 })  // law: joining adds the lengths, if there is room
-axiom Str.byte_lo: (ghost s: Str) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true)) -> Eq(Bool, 0 <= Str.byte(s, i, lo, hi), true)  // law: a byte is at least 0
-axiom Str.byte_hi: (ghost s: Str) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true)) -> Eq(Bool, Str.byte(s, i, lo, hi) < 256, true)  // law: a byte is below 256
-axiom Str.to_bytes_get: (ghost s: Str) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < Str.len(s), true)) -> Eq(i64, Bytes.get(Str.len(s), Str.to_bytes(s), i, lo2, hi2), Str.byte(s, i, lo, hi))  // law: the buffer has the bytes of `s`
+fn Str.len_nonneg(ghost s: Str) -> 0 <= Str.len(s)  // law: a length is never negative
+fn Str.len_push(ghost s: Str, ghost b: i64, ghost lo: 0 <= b, ghost hi: b < 256) -> Eq(i64, Str.len(Str.push(s, b, lo, hi)), if Str.len(s) < 9223372036854775807 { Str.len(s) + 1 } else { Str.len(s) })  // law: a push adds one byte, if there is room
+fn Str.len_concat(ghost a: Str, ghost b: Str) -> Eq(i64, Str.len(Str.concat(a, b)), if Str.len(b) <= 9223372036854775807 - Str.len(a) { Str.len(a) + Str.len(b) } else { 9223372036854775807 })  // law: joining adds the lengths, if there is room
+fn Str.byte_lo(ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < Str.len(s)) -> 0 <= Str.byte(s, i, lo, hi)  // law: a byte is at least 0
+fn Str.byte_hi(ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < Str.len(s)) -> Str.byte(s, i, lo, hi) < 256  // law: a byte is below 256
+fn Str.to_bytes_get(ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < Str.len(s), ghost lo2: 0 <= i, ghost hi2: i < Str.len(s)) -> Eq(i64, Bytes.get(Str.len(s), Str.to_bytes(s), i, lo2, hi2), Str.byte(s, i, lo, hi))  // law: the buffer has the bytes of `s`
+fn Bytes.at_in(ghost n: i64, ghost b: Bytes(n), ghost i: i64) -> Eq(Bool, 0 <= Bytes.at(n, b, i), 0 <= i && i < n)  // law: `Bytes.at` is not negative exactly inside of the buffer
+fn Str.at_in(ghost s: Str, ghost i: i64) -> Eq(Bool, 0 <= Str.at(s, i), 0 <= i && i < Str.len(s))  // law: `Str.at` is not negative exactly inside of the string
+fn Str.counted(ghost s: Str, ghost n: i64, ghost nonneg: 0 <= n, ghost has: (ghost i: i64) -> Eq(Bool, 0 <= Str.at(s, i), 0 <= i && i < n)) -> Eq(i64, Str.len(s), n)  // law: a string whose bytes are at `0..n-1` has the length `n`
+fn Str.eq_true(ghost a: Str, ghost b: Str, ghost h: Str.eq(a, b)) -> Eq(Str, a, b)  // law: strings that `Str.eq` finds equal are equal
+fn Str.eq_same(ghost s: Str) -> Str.eq(s, s)  // law: `Str.eq` finds a string equal to itself
+```
+
+### What memory does (`std/builtins.vow`)
+
+The laws of arrays, buffers and strings are theorems, proved from the axioms here: six about every kind of
+memory, and seven about strings. The rest are the steps of those proofs.
+
+```text
+type std.mem.Kind : Type(1)  // the kinds of memory: an array of `T`, a byte buffer, and arrays of narrow numbers
+fn std.mem.Of(k: std.mem.Kind, n: i64) -> Own  // `Array(T, n)`, `Bytes(n)`, `I16s(n)`, `I32s(n)` or `F32s(n)`
+fn std.mem.Element(k: std.mem.Kind) -> Type  // what a read gives: `T`, `i64` or `f64`
+fn std.mem.kept(k: std.mem.Kind) -> (x: std.mem.Element(k)) -> std.mem.Element(k)  // what a place of this kind keeps of a value: all of it, its low bits, or the nearest binary32 number
+fn std.mem.len(k: std.mem.Kind, n: i64) -> (ref a: std.mem.Of(k, n)) -> i64  // the function that gives the length
+fn std.mem.new(k: std.mem.Kind, n: i64, ghost nonneg: 0 <= n) -> (x: std.mem.Element(k)) -> std.mem.Of(k, n)  // the function that makes `n` places with one value
+fn std.mem.load(k: std.mem.Kind, n: i64, i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> (ref a: std.mem.Of(k, n)) -> std.mem.Element(k)  // the function that reads place `i`
+fn std.mem.store(k: std.mem.Kind, n: i64, i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> (a: std.mem.Of(k, n)) -> (x: std.mem.Element(k)) -> std.mem.Of(k, n)  // the function that writes place `i`
+axiom std.mem.nonneg: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost a: std.mem.Of(k, n)) -> 0 <= n  // axiom 1: memory has no negative length
+axiom std.mem.len_is: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost a: std.mem.Of(k, n)) -> Eq(i64, std.mem.len(k, n)(a), n)  // axiom 2: the run-time length is `n`
+axiom std.mem.load_kept: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost a: std.mem.Of(k, n)) -> (ghost i: i64) -> (ghost lo: 0 <= i) -> (ghost hi: i < n) -> Eq(std.mem.Element(k), std.mem.kept(k)(std.mem.load(k, n, i, lo, hi)(a)), std.mem.load(k, n, i, lo, hi)(a))  // axiom 3: what a read gives is a value that the place can keep
+axiom std.mem.load_new: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost nonneg: 0 <= n) -> (ghost x: std.mem.Element(k)) -> (ghost i: i64) -> (ghost lo: 0 <= i) -> (ghost hi: i < n) -> Eq(std.mem.Element(k), std.mem.load(k, n, i, lo, hi)(std.mem.new(k, n, nonneg)(x)), std.mem.kept(k)(x))  // axiom 4: a read of new memory gives what is kept of the value it was made with
+axiom std.mem.load_store: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost a: std.mem.Of(k, n)) -> (ghost i: i64) -> (ghost lo: 0 <= i) -> (ghost hi: i < n) -> (ghost x: std.mem.Element(k)) -> (ghost j: i64) -> (ghost lo2: 0 <= j) -> (ghost hi2: j < n) -> Eq(std.mem.Element(k), std.mem.load(k, n, j, lo2, hi2)(std.mem.store(k, n, i, lo, hi)(a, x)), if i == j { std.mem.kept(k)(x) } else { std.mem.load(k, n, j, lo2, hi2)(a) })  // axiom 5: a read after a write gives what is kept of the value written, and at another place what was there
+axiom std.mem.ext: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost a: std.mem.Of(k, n)) -> (ghost b: std.mem.Of(k, n)) -> (ghost same: (ghost i: i64) -> (ghost lo: 0 <= i) -> (ghost hi: i < n) -> Eq(std.mem.Element(k), std.mem.load(k, n, i, lo, hi)(a), std.mem.load(k, n, i, lo, hi)(b))) -> Eq(std.mem.Of(k, n), a, b)  // axiom 6: two memories with the same elements are equal
+fn Str.at(ref s: Str, i: i64) -> i64  // byte `i`, or -1 outside of the string
+fn Bytes.at(n: i64, ref b: Bytes(n), i: i64) -> i64  // byte `i`, or -1 outside of the buffer
+axiom Str.ext: (ghost a: Str) -> (ghost b: Str) -> (ghost same: (ghost i: i64) -> Eq(i64, Str.at(a, i), Str.at(b, i))) -> Eq(Str, a, b)  // axiom: two strings with the same bytes are equal
+axiom Str.at_to_str: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> Eq(i64, Str.at(Bytes.to_str(n, b), i), Bytes.at(n, b, i))  // axiom: the string has the bytes of the buffer
+axiom Bytes.at_to_bytes: (ghost s: Str) -> (ghost i: i64) -> Eq(i64, Bytes.at(Str.len(s), Str.to_bytes(s), i), Str.at(s, i))  // axiom: the buffer has the bytes of the string
+axiom Str.at_push: (ghost s: Str) -> (ghost b: i64) -> (ghost lo: 0 <= b) -> (ghost hi: b < 256) -> (ghost i: i64) -> Eq(i64, Str.at(Str.push(s, b, lo, hi), i), if i == Str.len(s) && i < 9223372036854775807 { b } else { Str.at(s, i) })  // axiom: a push writes one byte after the others, unless the string has 2^63 - 1
+axiom Str.at_concat: (ghost a: Str) -> (ghost b: Str) -> (ghost i: i64) -> Eq(i64, Str.at(Str.concat(a, b), i), if i < Str.len(a) { Str.at(a, i) } else if i < 9223372036854775807 { Str.at(b, i - Str.len(a)) } else { -1 })  // axiom: joining writes the bytes of `b` after those of `a`, up to 2^63 - 1 in all
+axiom Str.clone_is: (ghost s: Str) -> Eq(Str, Str.clone(s), s)  // axiom: a copy is the same string
+fn Str.Answer(ghost a: Str, ghost b: Str, e: Bool) -> Type  // what an answer of `Str.eq` says: that the strings are equal, or that they are not
+axiom Str.eq_is: (ghost a: Str) -> (ghost b: Str) -> Str.Answer(a, b, Str.eq(a, b))  // axiom: `Str.eq` says whether two strings are equal
+fn std.mem.Only(y: Bool, p: Eq(Bool, true, y)) -> Type  // that `p` is the only proof of `true = y`, for `y` either value
+fn std.mem.only(ghost p: Eq(Bool, true, true)) -> Eq(Eq(Bool, true, true), p, refl(Bool, true))  // there is one proof of `true = true`
+fn std.mem.any_proof(ghost b: Bool, ghost P: (ghost p: b) -> Type, ghost p: b, ghost q: b, h: P(p)) -> P(q)  // two proofs of one fact about a `Bool` are equal
+fn std.mem.in_range(ghost lo: i64, ghost hi: i64, ghost P: (z: i64) -> (ghost a: lo <= z) -> (ghost b: z < hi) -> Type, ghost x: i64, ghost y: i64, ghost same: Eq(i64, x, y), ghost a: lo <= x, ghost b: x < hi, ghost a2: lo <= y, ghost b2: y < hi, h: P(x, a, b)) -> P(y, a2, b2)  // what holds of a number in a range holds of an equal one, whatever the proofs of the range are
+fn std.mem.load_irrel(ghost k: std.mem.Kind, ghost n: i64, ghost a: std.mem.Of(k, n), ghost i: i64, ghost lo1: 0 <= i, ghost hi1: i < n, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(std.mem.Element(k), std.mem.load(k, n, i, lo1, hi1)(a), std.mem.load(k, n, i, lo2, hi2)(a))  // what a read gives does not depend on the proofs
+fn std.mem.then(ghost A: Own, ghost c: Bool, ghost x: A, ghost y: A, ghost h: c) -> Eq(A, if c { x } else { y }, x)  // an `if` whose condition holds is its first arm
+fn std.mem.other(ghost A: Own, ghost c: Bool, ghost x: A, ghost y: A, ghost h: Eq(Bool, c, false)) -> Eq(A, if c { x } else { y }, y)  // an `if` whose condition does not hold is its second arm
+fn std.mem.eq_trans(ghost A: Own, ghost a: A, ghost b: A, ghost c: A, h1: Eq(A, a, b), ghost h2: Eq(A, b, c)) -> Eq(A, a, c)  // two equations in a row
+fn std.mem.load_same(ghost k: std.mem.Kind, ghost n: i64, ghost a: std.mem.Of(k, n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost x: std.mem.Element(k), ghost lo2: 0 <= i, ghost hi2: i < n, ghost y: std.mem.Element(k), ghost is: Eq(std.mem.Element(k), std.mem.kept(k)(x), y)) -> Eq(std.mem.Element(k), std.mem.load(k, n, i, lo2, hi2)(std.mem.store(k, n, i, lo, hi)(a, x)), y)  // a read of the place just written
+fn std.mem.load_other(ghost k: std.mem.Kind, ghost n: i64, ghost a: std.mem.Of(k, n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost x: std.mem.Element(k), ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < n, ghost ne: Eq(Bool, i == j, false)) -> Eq(std.mem.Element(k), std.mem.load(k, n, j, lo2, hi2)(std.mem.store(k, n, i, lo, hi)(a, x)), std.mem.load(k, n, j, lo2, hi2)(a))  // a read of another place
 ```
 
 ### The standard library (`std/std.vow`)
@@ -2926,28 +2977,28 @@ fn I32s.len(ghost n: i64, ref a: I32s(n)) -> i64  // the length, at run time
 fn I32s.get(ghost n: i64, ref a: I32s(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> i64  // element `i`
 fn I32s.set(ghost n: i64, a: I32s(n), i: i64, v: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true), ghost vlo: Eq(Bool, -2147483648 <= v, true), ghost vhi: Eq(Bool, v < 2147483648, true)) -> I32s(n)  // consumes `a`; element `i` becomes `v`
 fn I32s.drop(ghost n: i64, a: I32s(n)) -> Unit  // frees the array
-axiom I32s.len_is: (ghost n: i64) -> (ghost a: I32s(n)) -> Eq(i64, I32s.len(n, a), n)  // law: the run-time length is `n`
-axiom I32s.len_nonneg: (ghost n: i64) -> (ghost a: I32s(n)) -> Eq(Bool, 0 <= n, true)  // law: every array has `0 <= n`
-axiom I32s.get_lo: (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(Bool, -2147483648 <= I32s.get(n, a, i, lo, hi), true)  // law: an element is in the range
-axiom I32s.get_hi: (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(Bool, I32s.get(n, a, i, lo, hi) < 2147483648, true)  // law: an element is in the range
-axiom I32s.get_irrel: (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(i64, I32s.get(n, a, i, lo1, hi1), I32s.get(n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
-axiom I32s.get_new: (ghost n: i64) -> (ghost fill: i64) -> (ghost nonneg: Eq(Bool, 0 <= n, true)) -> (ghost flo: Eq(Bool, -2147483648 <= fill, true)) -> (ghost fhi: Eq(Bool, fill < 2147483648, true)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(i64, I32s.get(n, I32s.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill)  // law: a new array holds `fill` everywhere
-axiom I32s.get_set_same: (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost v: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost vlo: Eq(Bool, -2147483648 <= v, true)) -> (ghost vhi: Eq(Bool, v < 2147483648, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(i64, I32s.get(n, I32s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)  // law: a read of what was written
-axiom I32s.get_set_other: (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost v: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost vlo: Eq(Bool, -2147483648 <= v, true)) -> (ghost vhi: Eq(Bool, v < 2147483648, true)) -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true)) -> (ghost ne: Eq(Bool, i == j, false)) -> Eq(i64, I32s.get(n, I32s.set(n, a, i, v, lo, hi, vlo, vhi), j, lo2, hi2), I32s.get(n, a, j, lo2, hi2))  // law: a write leaves the other elements alone
+fn I32s.len_is(ghost n: i64, ghost a: I32s(n)) -> Eq(i64, I32s.len(n, a), n)  // law: the run-time length is `n`
+fn I32s.len_nonneg(ghost n: i64, ghost a: I32s(n)) -> 0 <= n  // law: every array has `0 <= n`
+fn I32s.get_lo(ghost n: i64, ghost a: I32s(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> -2147483648 <= I32s.get(n, a, i, lo, hi)  // law: an element is in the range
+fn I32s.get_hi(ghost n: i64, ghost a: I32s(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> I32s.get(n, a, i, lo, hi) < 2147483648  // law: an element is in the range
+fn I32s.get_irrel(ghost n: i64, ghost a: I32s(n), ghost i: i64, ghost lo1: 0 <= i, ghost hi1: i < n, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(i64, I32s.get(n, a, i, lo1, hi1), I32s.get(n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
+fn I32s.get_new(ghost n: i64, ghost fill: i64, ghost nonneg: 0 <= n, ghost flo: -2147483648 <= fill, ghost fhi: fill < 2147483648, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> Eq(i64, I32s.get(n, I32s.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill)  // law: a new array holds `fill` everywhere
+fn I32s.get_set_same(ghost n: i64, ghost a: I32s(n), ghost i: i64, ghost v: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost vlo: -2147483648 <= v, ghost vhi: v < 2147483648, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(i64, I32s.get(n, I32s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)  // law: a read of what was written
+fn I32s.get_set_other(ghost n: i64, ghost a: I32s(n), ghost i: i64, ghost v: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost vlo: -2147483648 <= v, ghost vhi: v < 2147483648, ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < n, ghost ne: Eq(Bool, i == j, false)) -> Eq(i64, I32s.get(n, I32s.set(n, a, i, v, lo, hi, vlo, vhi), j, lo2, hi2), I32s.get(n, a, j, lo2, hi2))  // law: a write leaves the other elements alone
 type I16s(n: i64) : Own  // linear; `n` numbers of 2 bytes each, in -32768..32767
 fn I16s.new(n: i64, fill: i64, ghost nonneg: Eq(Bool, 0 <= n, true), ghost lo: Eq(Bool, -32768 <= fill, true), ghost hi: Eq(Bool, fill < 32768, true)) -> I16s(n)  // `n` elements `fill`
 fn I16s.len(ghost n: i64, ref a: I16s(n)) -> i64  // the length, at run time
 fn I16s.get(ghost n: i64, ref a: I16s(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> i64  // element `i`
 fn I16s.set(ghost n: i64, a: I16s(n), i: i64, v: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true), ghost vlo: Eq(Bool, -32768 <= v, true), ghost vhi: Eq(Bool, v < 32768, true)) -> I16s(n)  // consumes `a`; element `i` becomes `v`
 fn I16s.drop(ghost n: i64, a: I16s(n)) -> Unit  // frees the array
-axiom I16s.len_is: (ghost n: i64) -> (ghost a: I16s(n)) -> Eq(i64, I16s.len(n, a), n)  // law: the run-time length is `n`
-axiom I16s.len_nonneg: (ghost n: i64) -> (ghost a: I16s(n)) -> Eq(Bool, 0 <= n, true)  // law: every array has `0 <= n`
-axiom I16s.get_lo: (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(Bool, -32768 <= I16s.get(n, a, i, lo, hi), true)  // law: an element is in the range
-axiom I16s.get_hi: (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(Bool, I16s.get(n, a, i, lo, hi) < 32768, true)  // law: an element is in the range
-axiom I16s.get_irrel: (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(i64, I16s.get(n, a, i, lo1, hi1), I16s.get(n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
-axiom I16s.get_new: (ghost n: i64) -> (ghost fill: i64) -> (ghost nonneg: Eq(Bool, 0 <= n, true)) -> (ghost flo: Eq(Bool, -32768 <= fill, true)) -> (ghost fhi: Eq(Bool, fill < 32768, true)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(i64, I16s.get(n, I16s.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill)  // law: a new array holds `fill` everywhere
-axiom I16s.get_set_same: (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost v: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost vlo: Eq(Bool, -32768 <= v, true)) -> (ghost vhi: Eq(Bool, v < 32768, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(i64, I16s.get(n, I16s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)  // law: a read of what was written
-axiom I16s.get_set_other: (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost v: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost vlo: Eq(Bool, -32768 <= v, true)) -> (ghost vhi: Eq(Bool, v < 32768, true)) -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true)) -> (ghost ne: Eq(Bool, i == j, false)) -> Eq(i64, I16s.get(n, I16s.set(n, a, i, v, lo, hi, vlo, vhi), j, lo2, hi2), I16s.get(n, a, j, lo2, hi2))  // law: a write leaves the other elements alone
+fn I16s.len_is(ghost n: i64, ghost a: I16s(n)) -> Eq(i64, I16s.len(n, a), n)  // law: the run-time length is `n`
+fn I16s.len_nonneg(ghost n: i64, ghost a: I16s(n)) -> 0 <= n  // law: every array has `0 <= n`
+fn I16s.get_lo(ghost n: i64, ghost a: I16s(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> -32768 <= I16s.get(n, a, i, lo, hi)  // law: an element is in the range
+fn I16s.get_hi(ghost n: i64, ghost a: I16s(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> I16s.get(n, a, i, lo, hi) < 32768  // law: an element is in the range
+fn I16s.get_irrel(ghost n: i64, ghost a: I16s(n), ghost i: i64, ghost lo1: 0 <= i, ghost hi1: i < n, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(i64, I16s.get(n, a, i, lo1, hi1), I16s.get(n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
+fn I16s.get_new(ghost n: i64, ghost fill: i64, ghost nonneg: 0 <= n, ghost flo: -32768 <= fill, ghost fhi: fill < 32768, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> Eq(i64, I16s.get(n, I16s.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill)  // law: a new array holds `fill` everywhere
+fn I16s.get_set_same(ghost n: i64, ghost a: I16s(n), ghost i: i64, ghost v: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost vlo: -32768 <= v, ghost vhi: v < 32768, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(i64, I16s.get(n, I16s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)  // law: a read of what was written
+fn I16s.get_set_other(ghost n: i64, ghost a: I16s(n), ghost i: i64, ghost v: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost vlo: -32768 <= v, ghost vhi: v < 32768, ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < n, ghost ne: Eq(Bool, i == j, false)) -> Eq(i64, I16s.get(n, I16s.set(n, a, i, v, lo, hi, vlo, vhi), j, lo2, hi2), I16s.get(n, a, j, lo2, hi2))  // law: a write leaves the other elements alone
 fn F32s.round(x: f64) -> f64  // the nearest binary32 number, ties to even; an infinity from 2^128 - 2^103 on; NaN for NaN
 type F32s(n: i64) : Own  // linear; `n` numbers of 4 bytes each, IEEE 754 binary32
 fn F32s.new(n: i64, fill: f64, ghost nonneg: Eq(Bool, 0 <= n, true)) -> F32s(n)  // `n` elements `F32s.round(fill)`
@@ -2955,13 +3006,13 @@ fn F32s.len(ghost n: i64, ref a: F32s(n)) -> i64  // the length, at run time
 fn F32s.get(ghost n: i64, ref a: F32s(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> f64  // element `i`, as the `f64` equal to it
 fn F32s.set(ghost n: i64, a: F32s(n), i: i64, v: f64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> F32s(n)  // consumes `a`; element `i` becomes `F32s.round(v)`
 fn F32s.drop(ghost n: i64, a: F32s(n)) -> Unit  // frees the array
-axiom F32s.round_twice: (ghost x: f64) -> Eq(f64, F32s.round(F32s.round(x)), F32s.round(x))  // law: a rounded number stays as it is
-axiom F32s.len_is: (ghost n: i64) -> (ghost a: F32s(n)) -> Eq(i64, F32s.len(n, a), n)  // law: the run-time length is `n`
-axiom F32s.len_nonneg: (ghost n: i64) -> (ghost a: F32s(n)) -> Eq(Bool, 0 <= n, true)  // law: every array has `0 <= n`
-axiom F32s.get_rounded: (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(f64, F32s.round(F32s.get(n, a, i, lo, hi)), F32s.get(n, a, i, lo, hi))  // law: an element is a rounded number
-axiom F32s.get_irrel: (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64) -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(f64, F32s.get(n, a, i, lo1, hi1), F32s.get(n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
-axiom F32s.get_new: (ghost n: i64) -> (ghost fill: f64) -> (ghost nonneg: Eq(Bool, 0 <= n, true)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(f64, F32s.get(n, F32s.new(n, fill, nonneg), i, lo, hi), F32s.round(fill))  // law: a new array holds `fill` everywhere, rounded
-axiom F32s.get_set_same: (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64) -> (ghost v: f64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(f64, F32s.get(n, F32s.set(n, a, i, v, lo, hi), i, lo2, hi2), F32s.round(v))  // law: a read of what was written, rounded
-axiom F32s.get_set_other: (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64) -> (ghost v: f64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true)) -> (ghost ne: Eq(Bool, i == j, false)) -> Eq(f64, F32s.get(n, F32s.set(n, a, i, v, lo, hi), j, lo2, hi2), F32s.get(n, a, j, lo2, hi2))  // law: a write leaves the other elements alone
+fn F32s.round_twice(ghost x: f64) -> Eq(f64, F32s.round(F32s.round(x)), F32s.round(x))  // law: a rounded number stays as it is
+fn F32s.len_is(ghost n: i64, ghost a: F32s(n)) -> Eq(i64, F32s.len(n, a), n)  // law: the run-time length is `n`
+fn F32s.len_nonneg(ghost n: i64, ghost a: F32s(n)) -> 0 <= n  // law: every array has `0 <= n`
+fn F32s.get_rounded(ghost n: i64, ghost a: F32s(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> Eq(f64, F32s.round(F32s.get(n, a, i, lo, hi)), F32s.get(n, a, i, lo, hi))  // law: an element is a rounded number
+fn F32s.get_irrel(ghost n: i64, ghost a: F32s(n), ghost i: i64, ghost lo1: 0 <= i, ghost hi1: i < n, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(f64, F32s.get(n, a, i, lo1, hi1), F32s.get(n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
+fn F32s.get_new(ghost n: i64, ghost fill: f64, ghost nonneg: 0 <= n, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> Eq(f64, F32s.get(n, F32s.new(n, fill, nonneg), i, lo, hi), F32s.round(fill))  // law: a new array holds `fill` everywhere, rounded
+fn F32s.get_set_same(ghost n: i64, ghost a: F32s(n), ghost i: i64, ghost v: f64, ghost lo: 0 <= i, ghost hi: i < n, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(f64, F32s.get(n, F32s.set(n, a, i, v, lo, hi), i, lo2, hi2), F32s.round(v))  // law: a read of what was written, rounded
+fn F32s.get_set_other(ghost n: i64, ghost a: F32s(n), ghost i: i64, ghost v: f64, ghost lo: 0 <= i, ghost hi: i < n, ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < n, ghost ne: Eq(Bool, i == j, false)) -> Eq(f64, F32s.get(n, F32s.set(n, a, i, v, lo, hi), j, lo2, hi2), F32s.get(n, a, j, lo2, hi2))  // law: a write leaves the other elements alone
 ```
 
