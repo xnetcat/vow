@@ -596,7 +596,8 @@ proc sqlite.setting(
       none => sqlite.set_fault(st.w.db, sql.Kind.wrong, $"`{name}` is a whole number"),
     }
   }
-  let none = value == "";
+  // SQLite answers this one also when it is set.
+  let none = value == "" || name == "busy_timeout";
   Str.drop(value);
   let n = shared.read(st.w.db, Unit.unit, proc(ref p, u) => look(p));
   sqlite.told(st, name, if none { sqlite.one_int(n) } else { vec.new() })

@@ -2135,18 +2135,18 @@ proc query.run(
 // As `sql.all`, with `T.columns()`, `T.of_row` and `T.free`.
 proc query.all(
   ghost T: Own, ghost kinds: query.Kinds, ref c: sql.Conn, ref schema: Str, ref q: Str,
-  args: query.Args(kinds), ref columns: Str, read: proc(ref r: sql.Rows, row: i64) -> sql.As(T),
+  args: query.Args(kinds), columns: Str, read: proc(ref r: sql.Rows, row: i64) -> sql.As(T),
   free: proc(x: T)
 ) -> sql.All(T)
   where query.right(query.verdict(schema, q, kinds, columns)) {
-  sql.all(c, q, query.values(args), Str.clone(columns), read, free)
+  sql.all(c, q, query.values(args), columns, read, free)
 }
 
 // As `sql.first`.
 proc query.first(
   ghost T: Own, ghost kinds: query.Kinds, ref c: sql.Conn, ref schema: Str, ref q: Str,
-  args: query.Args(kinds), ref columns: Str, read: proc(ref r: sql.Rows, row: i64) -> sql.As(T)
+  args: query.Args(kinds), columns: Str, read: proc(ref r: sql.Rows, row: i64) -> sql.As(T)
 ) -> sql.First(T)
   where query.right(query.verdict(schema, q, kinds, columns)) {
-  sql.first(c, q, query.values(args), Str.clone(columns), read)
+  sql.first(c, q, query.values(args), columns, read)
 }

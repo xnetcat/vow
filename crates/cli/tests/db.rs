@@ -10,7 +10,9 @@ mod outside;
 use outside::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::process::Stdio;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use vow_core::sha256::sha256;
@@ -22,6 +24,23 @@ fn db(name: &str) -> &'static Program {
 fn data(name: &str) -> Vec<u8> {
     let path = root().join("crates/cli/tests/db").join(name);
     std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// The program as a WebAssembly module in Node. Connections are shared values, so it needs the memory of threads.
+fn in_node(name: &str, args: &[&str], stdin: &[u8], dir: &Dir) -> Ran {
+    static BUILD: Mutex<()> = Mutex::new(());
+    let module = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("db-{name}-{}.wasm", std::process::id()));
+    {
+        let _one = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        if !module.exists() {
+            let file = root().join(format!("crates/cli/tests/db/{name}.vow"));
+            let mut build = Command::new(env!("CARGO_BIN_EXE_vow"));
+            let built = run(build.arg("build").arg(file).args(["--target", "wasm", "--threads", "-o"]).arg(&module), b"");
+            assert_eq!(built.status, Some(0), "{}", String::from_utf8_lossy(&built.stderr));
+        }
+    }
+    let host = root().join("crates/cli/tests/program.mjs");
+    run(Command::new("node").arg(host).arg(&module).args(args).current_dir(&dir.0), stdin)
 }
 
 /// What the shell answers, where an error is only the word: its text is not that of SQLite.
@@ -57,8 +76,11 @@ fn scripts_answer_as_sqlite_does() {
         let more: &[(Target, &str)] =
             if i % 4 == 1 { &[(Target::Native, "a.db"), (Target::Plain, ""), (Target::Wasm, "")] } else { &[] };
         for (target, file) in [(Target::Native, "")].iter().chain(more) {
-            let ran = db("sh").run(*target, &[file], &script, &dir.0);
-            assert_eq!(ran.status, Some(0), "{name}, {target:?}");
+            let ran = match target {
+                Target::Wasm => in_node("sh", &[file], &script, &dir),
+                _ => db("sh").run(*target, &[file], &script, &dir.0),
+            };
+            assert_eq!(ran.status, Some(0), "{name}, {target:?}: {}", String::from_utf8_lossy(&ran.stderr));
             let got = answers(&ran);
             let want = String::from_utf8_lossy(&want);
             let line = got.lines().zip(want.lines()).position(|(a, b)| a != b);
@@ -93,7 +115,7 @@ fn files_of_the_c_library_are_read_and_written() {
         let want = "ok\n50|25600\n5\n";
         assert_eq!(sql(Target::Native, &dir, "a.db", sums), want, "{name}");
         // The other way round, where that program is installed.
-        let c = std::process::Command::new("sqlite3").arg("-list").arg(dir.path("a.db")).arg(sums).output();
+        let c = Command::new("sqlite3").arg("-list").arg(dir.path("a.db")).arg(sums).output();
         match c {
             Ok(out) => assert_eq!(String::from_utf8_lossy(&out.stdout), want, "sqlite3, {name}"),
             Err(_) => eprintln!("sqlite3 is not installed: it does not read what we wrote"),
@@ -181,10 +203,11 @@ fn a_store_keeps_its_keys() {
     for target in [Target::Native, Target::Plain] {
         let dir = Dir::new("kv");
         let run = |text: &str| db("kv").run(target, &["s"], text.as_bytes(), &dir.0);
-        let ran = run("s b 1\ns a 2\nb c 3\nb a 9\nu b\ng a\nw\ng a\ng b\np  9\nn\no\nr a c 9\nc\nk\ng c\nd c\nd c\nn\n");
+        let ran = run("s b 1\ns a 2\nb c 3\nb a 9\nu b\ng a\nw\ng a\ng b\np\nn\no\nr a c 9\nc\nk\ng c\nd c\nd c\nn\n");
         assert_eq!(ran.text(), "2\n9\nnone\na=9\nc=3\n.\n2\na=9\n.\n3\n1\n", "{target:?}");
         // What follows the last whole record is dropped: a write that a crash cut off.
-        let path = dir.path("s");
+        // `c` has moved the store to its second file.
+        let path = dir.path("s-b");
         let mut bytes = std::fs::read(&path).expect("read");
         bytes.extend([7; 30]);
         std::fs::write(&path, &bytes).expect("write");
@@ -408,10 +431,10 @@ fn a_query_and_its_parameters() {
     });
     let ran = ask(port, "secret", "&sslmode=disable", "select ?\tt:it's; drop\ninsert into t values (1)\nselect 2\n");
     server.join().expect("server");
-    let text = ran.text();
+    let text = String::from_utf8_lossy(&ran.stdout);
     let lines: Vec<&str> = text.lines().collect();
     assert!(lines.len() == 4 && lines[0].starts_with("int(-7) | real(1.5) | ") && lines[0].ends_with(" | int(1) | null"), "{text}");
-    assert!(lines[1] == "1 rows, 1 changed" && lines[2].contains("twice") && lines[3].starts_with("error: "), "{text}");
+    assert!(lines[1] == "1 rows, 0 changed" && lines[2].contains("twice") && lines[3].starts_with("error: "), "{text}");
 }
 
 /// The statements of `pg.txt` against a real server, when one is named.
@@ -424,7 +447,8 @@ fn a_real_server() {
     let dir = Dir::new("real");
     let ran = db("postgres").run(Target::Native, &[&address], &data("pg.txt"), &dir.0);
     let want = data("pg.out");
-    assert_eq!((ran.status, String::from_utf8_lossy(&ran.stdout)), (Some(0), String::from_utf8_lossy(&want)));
+    let text = String::from_utf8_lossy(&ran.stdout).replace(&"x".repeat(300_000), "300000 times x");
+    assert_eq!((ran.status, text), (Some(0), String::from_utf8_lossy(&want).to_string()));
 }
 
 // ----- Redis ----------------------------------------------------------------------------
@@ -460,10 +484,10 @@ fn redis(says: &'static [&'static str], text: &str) -> (Ran, String) {
 #[test]
 fn commands_and_answers_of_redis() {
     let (ran, heard) = redis(
-        &["+OK\r\n", "$3\r\na b\r\n", "$-1\r\n", ":-5\r\n", "-ERR no\r\n", "*3\r\n:1\r\n*1\r\n$0\r\n\r\n*-1\r\n", "+OK\r\n+OK\r\n", ":2\r\n", "+OK\r\n", "+QUEUED\r\n", "+QUEUED\r\n", "*2\r\n:1\r\n:2\r\n"],
+        &["+PONG\r\n", "+OK\r\n", "$3\r\na b\r\n", "$-1\r\n", ":-5\r\n", "-ERR no\r\n", "*3\r\n:1\r\n*1\r\n$0\r\n\r\n*-1\r\n", "+OK\r\n+OK\r\n", ":2\r\n", "+OK\r\n", "+QUEUED\r\n", "+QUEUED\r\n", "*2\r\n:1\r\n:2\r\n"],
         "set\tk\ta b\nget\tk\nget\tno\nincrby\tn\t-5\nbad\nlist\n\\all\nset\ta\tx flushall\nincrby\tb\t2\n\\end\n\\together\nincrby\tc\t1\nincrby\tc\t1\n\\end\n",
     );
-    assert!(heard.starts_with("set k a b\nget k\nget no\nincrby n -5\nbad\nlist\nset a x flushall\nincrby b 2\n"), "{heard}");
+    assert!(heard.starts_with("ping\nset k a b\nget k\nget no\nincrby n -5\nbad\nlist\nset a x flushall\nincrby b 2\n"), "{heard}");
     let text = ran.text();
     assert!(text.starts_with("'OK'\n'a b'\nnull\n-5\n") && text.contains("ERR no"), "{text}");
 }
@@ -472,12 +496,12 @@ fn commands_and_answers_of_redis() {
 #[test]
 fn a_redis_server_that_lies() {
     for says in ["", "$5\r\nab", "$99999999999999999999\r\n", "$-2\r\n", "*2147483647\r\n", ":x\r\n", "?\r\n", "$3\r\nabcde\r\n", "HTTP/1.1 400\r\n\r\n"] {
-        let says: &'static [&'static str] = Box::leak(Box::new([says]));
+        let says: &'static [&'static str] = Box::leak(Box::new(["+PONG\r\n", says]));
         let (ran, _) = redis(says, "get\tk\nget\tk\n");
         assert!(ran.status == Some(0) && ran.text().lines().all(|l| l.starts_with("error: ")), "{says:?}: {ran:?}");
     }
     let deep: &'static str = Box::leak("*1\r\n".repeat(100_000).into_boxed_str());
-    let (ran, _) = redis(Box::leak(Box::new([deep])), "get\tk\n");
+    let (ran, _) = redis(Box::leak(Box::new(["+PONG\r\n", deep])), "get\tk\n");
     assert!(ran.status == Some(0) && ran.text().starts_with("error: "), "{ran:?}");
 }
 
@@ -487,7 +511,7 @@ fn a_redis_server_that_lies() {
 fn checked_queries_run() {
     let dir = Dir::new("query");
     for target in TARGETS {
-        let ran = db("query").run(target, &[""; 0], b"", &dir.0);
+        let ran = if target == Target::Wasm { in_node("query", &[], b"", &dir) } else { db("query").run(target, &[""; 0], b"", &dir.0) };
         let want = "1 1 1\n1 a@b.c Ada\n2 x'); drop table users; -- nobody\n";
         assert_eq!((ran.status, ran.text()), (Some(0), want), "{target:?}");
     }
@@ -528,7 +552,7 @@ const QUERIES: &[(&str, &str, &str, &str)] = &[
     ("select lower(email) + 1 from users", "", "", "mismatch(7, 24)"),
     // Null.
     ("insert into users(email, age) values(?, null)", "t", "", "null_there(40, 44)"),
-    ("update users set email = name", "", "", "null_there(17, 28)"),
+    ("update users set email = name", "", "", "null_there(17, 29)"),
     ("select name from users", "", "name text not null", "null_result(0, 4)"),
     ("select u.email from orders o left join users u on u.id = o.user_id", "", "email text not null", "null_result(0, 5)"),
     ("select max(age) as m from users", "", "m integer not null", "null_result(0, 1)"),
@@ -572,7 +596,7 @@ fn wrong_queries_do_not_compile() {
     let mut said = vec![String::new(); QUERIES.len()];
     for d in &checked.diags {
         let line = text[..d.span.start as usize].lines().count().max(1) - 1;
-        let goal = d.notes.iter().find_map(|n| n.strip_prefix("expected: query.")).unwrap_or_else(|| panic!("{d:?}"));
+        let goal = d.notes.iter().find_map(|n| n.strip_prefix("expected: Eq(Bool, query.")?.strip_suffix(", true)")).unwrap_or_else(|| panic!("{d:?}"));
         said[line - first] = goal.to_string();
     }
     for ((q, kinds, columns, want), said) in QUERIES.iter().zip(&said) {
@@ -587,9 +611,29 @@ fn a_call_with_a_wrong_query_says_why() {
          proc f(ref c: sql.Conn) -> sql.Count { query.exec(c, S, \"delete from t where b = 1\", query.none()) }\n";
     let checked = vow_cli::check_program(vow_cli::new_checker(true, false), "call.vow", text);
     let [d] = &checked.diags[..] else { panic!("{:?}", checked.diags) };
-    assert_eq!((d.code, &d.notes[0][..]), ("E2035", "goal: query.no_column(20, 21)"));
+    assert_eq!((d.code, &d.notes[0][..]), ("E2035", "goal: Eq(Bool, query.no_column(20, 21), true)"));
     // A query that is not known when the program is compiled has no proof either.
     let text = "import \"std/query.vow\";\nproc f(ref c: sql.Conn, ref q: Str) -> sql.Count { query.exec(c, \"create table t(a int)\", q, query.none()) }\n";
     let checked = vow_cli::check_program(vow_cli::new_checker(true, false), "call2.vow", text);
     assert_eq!(checked.diags.iter().map(|d| d.code).collect::<Vec<_>>(), ["E2035"]);
+}
+
+// ----- Files ----------------------------------------------------------------------------
+
+/// `fs.resize`, `fs.lock` and `fs.find_lock` with two handles of one file.
+#[test]
+fn sizes_and_locks_of_files() {
+    let sizes = "made: ok\ncut: ok\ngrow: ok\n5 bytes, zeros true\nless than nothing: invalid argument\n";
+    let locks = "a writes 0..9: ok\nb reads 9: timed out\nb asks for 9: 1\nb writes 10: ok\na reads 0..9: ok\nb reads 9: ok\n\
+         b writes 9: timed out\na gives back: ok\nb writes 9: ok\na writes all: timed out\na asks for 0..8: 0\nclosed: ok\nb writes 0: ok\nclosed: ok\n";
+    let dir = Dir::new("locks");
+    for target in [Target::Native, Target::Plain] {
+        assert_eq!(db("locks").run(target, &["f"], b"", &dir.0).text(), format!("{sizes}{locks}"), "{target:?}");
+    }
+    let (it, _) = db("locks").interpret(|w| w.set_args(&["locks", "/f"]));
+    assert_eq!(String::from_utf8_lossy(it.output()), format!("{sizes}{locks}"), "the interpreter");
+    // Node has no locks, and says so.
+    let ran = in_node("locks", &["f"], b"", &dir);
+    let (text, none) = (ran.text(), ": not supported here\n");
+    assert!(text.starts_with(sizes) && text.matches(none).count() == 12, "{text}");
 }

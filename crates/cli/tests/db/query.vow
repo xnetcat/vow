@@ -7,6 +7,12 @@ create table users(id integer primary key, email text not null unique, name text
 create table orders(id integer primary key, user_id integer not null references users(id), total real not null, note text);
 """;
 
+const ADD: Str = "insert into users(email, name) values(?, ?)";
+
+const BUY: Str = "insert into orders(user_id, total) select id, ? from users where email = ?";
+
+const ASK: Str = "select u.id, u.email, u.name from users u left join orders o on o.user_id = u.id where o.id is null or o.total > ? order by u.id";
+
 type User : Own { user(id: i64, email: Str, name: option.Owned(Str)) } derive (free)
 
 fn User.columns() -> Str { "id integer not null, email text not null, name text" }
@@ -32,20 +38,17 @@ fn no_name() -> option.Owned(Str) { option.Owned.none(Str) }
 
 proc work(ref c: sql.Conn) -> sql.Done {
   sql.script(c, SHOP)?;
-  let add = "insert into users(email, name) values(?, ?)";
   let one = query.exec(
-    c, SHOP, add, query.text_or_null(query.text(query.none(), "a@b.c"), option.Owned.some("Ada"))
+    c, SHOP, ADD, query.text_or_null(query.text(query.none(), "a@b.c"), option.Owned.some("Ada"))
   )?;
   let two = query.exec(
-    c, SHOP, add,
+    c, SHOP, ADD,
     query.text_or_null(query.text(query.none(), "x'); drop table users; --"), no_name())
   )?;
-  let buy = "insert into orders(user_id, total) select id, ? from users where email = ?";
-  let three = query.exec(c, SHOP, buy, query.text(query.real(query.none(), 9.5), "a@b.c"))?;
+  let three = query.exec(c, SHOP, BUY, query.text(query.real(query.none(), 9.5), "a@b.c"))?;
   print_line($"{one} {two} {three}");
-  let q = "select u.id, u.email, u.name from users u left join orders o on o.user_id = u.id where o.id is null or o.total > ? order by u.id";
   let all = query.all(
-    c, SHOP, q, query.real(query.none(), 5.0), User.columns(), User.of_row, User.free
+    c, SHOP, ASK, query.real(query.none(), 5.0), User.columns(), User.of_row, User.free
   )?;
   for i in 0..vec.len(all) {
     let name = match all[i].name {
