@@ -155,6 +155,10 @@ pub fn words(view: &View) -> Vec<Word> {
                         } else if names.c_word(u).is_some() {
                             out.extend(before(Kind::Module));
                             out.push((u.parts[last].clone(), Kind::Type, false));
+                        } else if view.promised(view.root, &u.path).is_some() {
+                            // It is not known yet, and nearly all that a `derive` makes are functions.
+                            out.extend(before(Kind::Module));
+                            out.push((u.parts[last].clone(), Kind::Function, false));
                         }
                     }
                 }

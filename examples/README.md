@@ -58,6 +58,7 @@ call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names,
 | `fetch.vow` | fetches an `http://` or `https://` address to a file, and checks the server's certificate |
 | `crawl.vow` | finds the broken links of a site, several pages at a time, with a time limit and an end at Ctrl-C (`std/task.vow`); without an address it serves a small site itself |
 | `webapp/` | a task list for a crew: one program for the server and one for the browser, which share the jobs, their rules and the view; the first page is HTML, the browser goes on with it; adding, changing, ordering, filtering, dragging, work without a connection |
+| `books/` | the books of a shop as an HTTP API: one type makes the router of `server.vow`, the client `client.vow` for a terminal, the requests of `page.vow` in the browser, and the OpenAPI description |
 | `sqlite/` | notes in the SQLite of the system, whose functions of C are called directly ([`docs/FFI.md`](../docs/FFI.md)): databases and queries that are freed once, failures as values |
 | `library/` | a library with callers in C, Rust, Python and Swift (`vow build --emit`, [`docs/FFI.md`](../docs/FFI.md#calling-vow-from-c)) |
 | `cocoa/` | a window of macOS with a button that calls a proc, through the messages of Objective-C |
@@ -87,6 +88,8 @@ vow run examples/wc.vow -- std/*.vow    # arguments for the program come after `
 vow run examples/http_server.vow -- 8080 # then open http://127.0.0.1:8080/
 vow build examples/webapp/browser.vow --target web -o out/crew --base / --title "Before we launch" --style examples/webapp/style.css
 vow run examples/webapp/main.vow -- out/crew out/jobs.json 8081    # then open http://127.0.0.1:8081/
+vow build examples/books/page.vow --target web -o out/books --base / --title "Books"
+vow run examples/books/server.vow -- --port 8080 --site out/books  # then open http://127.0.0.1:8080/
 (cd examples/workspace && vow test)     # the tests of the application's package
 ```
 

@@ -1,0 +1,35 @@
+// The books of a small shop as an HTTP API. The server (`server.vow`), the client for a terminal (`client.vow`) and the page
+// (`page.vow`) import this file, so none of them can ask for something that the others do not know.
+import "std/api.vow";
+import "std/cli.vow";
+
+type Kind { novel, poems } derive (json, api.schema, cli, eq, show)
+
+// A book that the shop has.
+type Book : Own {
+  book(
+    id: i64, title: Str, cents: i64, // The price.
+    kind: Kind
+  )
+    where 0 <= cents,
+} derive (free, json, api.schema, show)
+
+// The books of a shop.
+type Shop : Own {
+  // Lists the books.
+  list(
+    kind: option.Option(Kind), // Only these.
+    most: i64 @default(20), // No more than this.
+  ) @get("/api/books", vec.Vec(Book)),
+  // Shows one book.
+  one(id: i64) @get("/api/books/{id}", Book),
+  // Adds a book.
+  add(
+    title: Str, // As it is on the cover.
+    cents: i64, // The price.
+    kind: Kind @default(Kind.novel), // What it is.
+  ) @post("/api/books", Book) @status(201)
+    where 0 <= cents,
+  // Takes a book out of the shop.
+  remove(id: i64) @delete("/api/books/{id}"),
+} derive (free, cli, api)
