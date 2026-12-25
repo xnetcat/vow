@@ -510,6 +510,32 @@ proc test.what_an_input_method_works_on() -> Bool {
   a && b && c
 }
 
+// ----- What lies on what -----
+
+// A page paints a box that is moved after all that stands still, also when that comes later in the tree and in another box.
+proc test.what_is_moved_lies_above_what_stands() -> Bool {
+  let show: (d: draw.Draw(i64), ref far: i64) -> draw.Draw(i64) = fn(d, ref far) => draw.box(
+    d, look.row(0), fn(d) => {
+      let square = fn(c: i64) => look.fill(
+        look.height(look.width(look.plain(), 20), 20), look.hex(c)
+      );
+      let d = draw.box(
+        d, look.plain(),
+        fn(d) => draw.within(
+          draw.at(draw.open(d, draw.Role.none, square(255)), draw.Put.x, f64.from_i64(far)),
+          fn(d) => d
+        ),
+      );
+      draw.box(d, look.plain(), fn(d) => draw.box(d, square(65280), fn(d) => d))
+    },
+  );
+  let c = picture.of(10, show, 60, 30, 1.0, false, face.built());
+  let r = pixel(c, 5, 5) != 255 && pixel(c, 12, 5) == 255 && pixel(c, 25, 5) == 255
+    && pixel(c, 35, 5) == 65280;
+  paint.drop(c);
+  r
+}
+
 // ----- What is painted anew -----
 
 // A picture of many things that depends on every bit of `n`.

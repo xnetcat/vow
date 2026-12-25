@@ -202,8 +202,23 @@ pub fn load(root: &str, root_text: Option<String>, first_file: u32) -> Result<Lo
     load_open(root, root_text, first_file, &|_| None)
 }
 
+/// [`load`] for a page that is to be a window: `host` is the module that opens windows on the system, and `name` what the window is called.
+/// The program gets `std/ui/window.vow` for its `import "std/ui/dom.vow";`, and one file more, which begins at [`WINDOW_START`].
+pub fn load_window(root: &str, first_file: u32, host: &str, name: &str) -> Result<Loaded, RootError> {
+    load_all(root, None, first_file, &|_| None, Some((host, name)))
+}
+
+/// The proc without parameters where a program in a window begins.
+pub const WINDOW_START: &str = "window.start";
+/// The path that the file with it is shown as.
+pub const WINDOW_FILE: &str = "<window>";
+
 /// [`load`], with the texts of the files that are `open`.
 pub fn load_open(root: &str, root_text: Option<String>, first_file: u32, open: Open) -> Result<Loaded, RootError> {
+    load_all(root, root_text, first_file, open, None)
+}
+
+fn load_all(root: &str, root_text: Option<String>, first_file: u32, open: Open, window: Option<(&str, &str)>) -> Result<Loaded, RootError> {
     let text = match root_text {
         Some(t) => t,
         None => match text_of(disk::read_named(root)) {
@@ -221,6 +236,7 @@ pub fn load_open(root: &str, root_text: Option<String>, first_file: u32, open: O
         full: false,
         graph: None,
         open,
+        window: window.is_some(),
     };
     let package = package_dir(&canon);
     let own = package.map(|dir| FilePackage { name: String::new(), dir, dependency: false });
@@ -229,6 +245,9 @@ pub fn load_open(root: &str, root_text: Option<String>, first_file: u32, open: O
         l.load_packages(&own.dir);
     }
     l.run();
+    if let Some((host, name)) = window {
+        l.add_window(host, name);
+    }
     Ok(l.loaded)
 }
 
@@ -295,6 +314,8 @@ struct Loader<'a> {
     /// The packages of the program, when the root package has dependencies.
     graph: Option<Graph>,
     open: Open<'a>,
+    /// Whether the program is to be a window.
+    window: bool,
 }
 
 /// Whether `dir` is a package: it has a `vow.pkg`. A link counts wherever it leads. When that is
@@ -341,6 +362,20 @@ impl Loader<'_> {
                 self.loaded.order.push(self.number(0));
             }
         }
+    }
+
+    /// Adds the file that shows the page of the root file in a window.
+    fn add_window(&mut self, host: &str, name: &str) {
+        let name: String = name.chars().map(|c| if c.is_control() || "\\\"${}".contains(c) { ' ' } else { c }).collect();
+        let stem = Path::new(host).file_stem().unwrap_or_default().to_string_lossy();
+        let text = format!(
+            "import \"{LIBRARY}{host}\";\nproc {WINDOW_START}() -> Bool {{ {stem}.run(\"{name}\", page.start, page.step, page.stop) }}\n"
+        );
+        let file = self.enter(WINDOW_FILE.into(), text, WINDOW_FILE.into(), true, None);
+        let root = self.loaded.first_file;
+        let i = self.index(file);
+        self.loaded.files[i].imports.push(root);
+        self.run();
     }
 
     /// Registers a new file and pushes it on the stack.
@@ -392,7 +427,11 @@ impl Loader<'_> {
     fn resolve(&mut self, from: u32, import: &vow_syntax::Import) -> Option<u32> {
         let err = |code, msg: String| Diag::new(code, import.span, msg);
         if let Some(name) = import.path.strip_prefix(LIBRARY) {
-            let Some((name, text)) = crate::STD_MODULES.iter().find(|(n, _)| *n == name) else {
+            let name = if self.window && name == "ui/dom.vow" { "ui/window.vow" } else { name };
+            // What calls the system is only for the file that opens the window.
+            let hidden = if self.window { crate::WINDOW_MODULES } else { &[] };
+            let hidden = hidden.iter().filter(|_| name == "ui/window.vow" || self.loaded.files[self.index(from)].library);
+            let Some((name, text)) = crate::STD_MODULES.iter().chain(hidden).find(|(n, _)| *n == name) else {
                 let known: Vec<String> = crate::STD_MODULES.iter().map(|(n, _)| format!("`{LIBRARY}{n}`")).collect();
                 let d = err(codes::E_IMPORT_UNREADABLE, format!("the standard library has no module `{}`", import.path)).note(format!(
                     "its modules are {}; for a directory of your own write `./{}`",

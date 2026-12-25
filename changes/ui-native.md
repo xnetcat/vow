@@ -1,3 +1,8 @@
+### The compiler and the tools
+
+- `vow run --window FILE` and `vow build --window FILE` give a page of `std/ui/` a window of its own on macOS (ARM64 and Intel), without a change to
+  the program and without a browser. [`docs/UI.md`](../docs/UI.md#windows) says what works there. A script (`VOW_WINDOW=FILE`) works such a program in tests.
+
 ### The standard library
 
 - `std/ui/picture.vow` draws an interface of `std/ui/` as a picture, without a browser: `picture.of(state, show, width, height, scale, dark, letters)`

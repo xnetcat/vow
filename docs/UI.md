@@ -315,7 +315,7 @@ The stage does not know where things are. What depends on the layout is seen in 
 
 ## Pictures without a browser
 
-`picture.of` draws what a function like `show` makes of a state, here 420 by 120 pixels of a window at two pixels for each, by day. `picture.png` makes a file of
+`picture.of` draws what a function like `show` makes of a state, here 420 by 140 pixels of a window at two pixels for each, by day. `picture.png` makes a file of
 it, and the checksum of its pixels is enough for a test.
 
 ```vow
@@ -334,7 +334,7 @@ fn show(d: draw.Draw(Msg), ref name: Str) -> draw.Draw(Msg) {
 }
 
 proc main() {
-  let c = picture.of("Ane", show, 420, 120, 2.0, false, face.built());
+  let c = picture.of("Ane", show, 420, 140, 2.0, false, face.built());
   let png = picture.png(c); // fs.write("tea.png", png)
   let rows = picture.rows(c);
   print_line($"{c.w} by {c.h}, {gzip.crc32(rows)}");
@@ -342,7 +342,7 @@ proc main() {
   Str.drop(png);
   paint.drop(c)
 }
-// prints: 840 by 240, 746813853
+// prints: 840 by 280, 3077038642
 ```
 
 `face.built()` is a typeface that is part of the library. With it a picture has the same bytes on ARM64, x86-64 and WebAssembly.
@@ -353,6 +353,56 @@ What it can do with letters: outlines of TrueType (`.ttf`, and the first typefac
 each letter. Files with outlines of PostScript (`.otf`), the axes of variable typefaces, marks that have to be placed on a letter, Arabic and the scripts of India are not covered.
 
 A picture shows boxes, text, borders, corners, shadows and paths. It has no pictures from an address (`draw.source`) yet: their box stays empty.
+
+## Windows
+
+A page can have a window of its own instead of a browser, without a change to the program:
+
+```sh
+vow run --window examples/ui/gallery.vow
+vow build --window examples/ui/gallery.vow -o gallery
+```
+
+The program is one file, which needs nothing that has to be installed. `vow` draws the window itself, as `picture.of` does, and only what has changed.
+Windows exist on macOS, for ARM64 and Intel.
+
+| | In a window |
+|---|---|
+| Letters | those of the system, through CoreText, so all scripts. Emoji have no colours. |
+| Keys | the shortcuts of the program, and in fields those of macOS. Input methods write into the field and show there what they work on. |
+| Menus | About, Hide and Quit, New Window, Undo, Cut, Copy, Paste, Select All, and those of the windows. Each new window begins with the first state of the program. |
+| `ui.store`, `ui.stored` | files in `~/Library/Application Support/NAME`, one for each key. NAME is that of the program's file without `.vow`. |
+| `ui.fetch` | addresses that begin with `https://` or `http://`. Cookies are forgotten when the window closes. An answer over 16 MiB fails. |
+| `ui.go`, `ui.back` | change the address that the program hears of; nothing shows it |
+| `ui.load`, links to other sites | open the address with the program that the user has for `https://`, `http://` or `mailto:`; other addresses do nothing |
+| `ui.custom` | fails: there is no JavaScript |
+
+Text can be selected in fields only, and pictures from an address (`draw.source`) stay empty.
+
+For a test, the variable `VOW_WINDOW` names a file with one thing to do in each line. Nobody sees the window then, it does not get the keyboard, its clipboard
+is its own, and `ui.store` writes into `$TMPDIR/vow-window`.
+
+```text
+size 420 400
+press 200 65
+text Åse
+key Meta+a
+picture shown.png
+quit
+```
+
+| Line | Does |
+|---|---|
+| `press X Y`, `down X Y`, `up X Y`, `move X Y` | the pointer, in pixels from the top left corner |
+| `wheel X Y N` | scrolls N pixels down there |
+| `key NAME` | a key, named as for `draw.on_key` |
+| `text T`, `work T` | what an input method writes, and what it still works on |
+| `size W H` | another size |
+| `wait N` | N milliseconds |
+| `stored KEY` | waits until the program has stored something under KEY |
+| `built` | draws the letters of `face.built()` |
+| `picture FILE` | writes what the window shows as a PNG |
+| `quit` | ends the program, as the end of the file does |
 
 ## The controls
 
@@ -477,4 +527,4 @@ A list of 100,000 messages has about 230 elements on the page.
 - `draw.each` keeps a line only in its own list. One that moves to another list is made anew.
 - There is no field for formatted text and none for files.
 - The controls speak English where they have words of their own: the names of months and "The month before", "Keep it".
-- Windows outside of a browser do not exist yet. [`internals/ui.md`](internals/ui.md) says what a screen has to do.
+- Windows outside of a browser exist on macOS only ([Windows](#windows)).

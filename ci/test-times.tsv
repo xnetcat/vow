@@ -50,6 +50,7 @@ vow-lower:test:passing	31
 vow-lower:test:sorting	31
 vow-backend:test:turns	31
 vow-cli:test:v1	30
+vow-cli:test:window	30
 vow-lower:test:shared	30
 vow-arith:test:explain	28
 vow-cli:test:tls	28

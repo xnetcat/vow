@@ -50,6 +50,8 @@ struct Args {
     threads: bool,
     /// For `--target wasm`: also write the scripts that load the module.
     loader: bool,
+    /// The program is a page, which gets a window.
+    window: bool,
     /// Not a program, but a library for C.
     emit: Option<library::Kind>,
     target: Option<Target>,
@@ -98,6 +100,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         cpu: None,
         threads: false,
         loader: false,
+        window: false,
         emit: None,
         target: None,
         out: None,
@@ -125,6 +128,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
                 });
             }
             "--threads" if cmd == Cmd::Build => args.threads = true,
+            "--window" => args.window = true,
             "--loader" if cmd == Cmd::Build => args.loader = true,
             "--target" if cmd == Cmd::Build => {
                 let target = it.next().map(String::as_str);
@@ -192,6 +196,9 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     if args.loader && (web || args.target != Some(Target::Wasm)) {
         return Err("--loader is an option of --target wasm; --target web writes what loads the page itself".into());
     }
+    if args.window && args.emit.is_some() {
+        return Err("--window makes a program, and --emit a library".into());
+    }
     if web {
         args.site = Some(site);
     } else if let Some(o) = only_web {
@@ -231,7 +238,18 @@ fn run() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let loaded = match load::load(&args.file, None, FIRST_USER_FILE) {
+    let loaded = if args.window {
+        let target = args.target.or(Target::host());
+        let Some(host) = target.and_then(vow_cli::window_host) else {
+            complain!("vow: --window is for macos-arm64 and macos-x86_64, not for {}", target.map_or("this machine", |t| t.name()));
+            return ExitCode::from(2);
+        };
+        let name = Path::new(&args.file).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        load::load_window(&args.file, FIRST_USER_FILE, host, &name)
+    } else {
+        load::load(&args.file, None, FIRST_USER_FILE)
+    };
+    let loaded = match loaded {
         Ok(l) => l,
         Err(e) => {
             match e {
@@ -255,7 +273,10 @@ fn run() -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    let checked = check_loaded(checker(&args), &loaded);
+    let mut checked = check_loaded(checker(&args), &loaded);
+    if args.window {
+        web::explain_window(&mut checked, &loaded);
+    }
     match args.cmd {
         Cmd::Check => {
             report(&args, &checked, &checked.diags);
@@ -418,9 +439,12 @@ fn options(args: &Args) -> vow_backend::Options {
     vow_backend::Options { optimize: !args.no_opt, vectors, threads: args.threads, ..Default::default() }
 }
 
-fn compile(c: &Checked, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
+fn compile(args: &Args, c: &Checked, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
     if !c.ok() {
         return Err(c.diags.clone());
+    }
+    if args.window {
+        return vow_cli::build_window(c, target, options);
     }
     build(c, target, options)
 }
@@ -434,7 +458,7 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
     if let Some(kind) = args.emit {
         return cmd_build_library(args, c, (target, kind), &out);
     }
-    let bytes = match compile(c, target, &options(args)) {
+    let bytes = match compile(args, c, target, &options(args)) {
         Ok(b) => b,
         Err(diags) => {
             report(args, c, &diags);
@@ -554,7 +578,7 @@ fn cmd_run(args: &Args, c: &Checked) -> ExitCode {
         return ExitCode::from(RUN_NOT_STARTED);
     };
     let options = vow_backend::Options { deletes_itself: true, ..options(args) };
-    let bytes = match compile(c, target, &options) {
+    let bytes = match compile(args, c, target, &options) {
         Ok(b) => b,
         Err(diags) => {
             report(args, c, &diags);

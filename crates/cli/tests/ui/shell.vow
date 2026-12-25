@@ -16,8 +16,26 @@ import "std/ui/view.vow";
 import "std/ui/picture.vow";
 import "std/ui/shell.vow";
 
-type Model : Own { model(name: Str, note: Str, more: i64, ticks: i64, chosen: i64, sure: Bool, was: Str) }
-type Msg { more, name, note, tick, save, saved, load, loaded, failed, ask, close, pick(n: i64), old, other, help }
+type Model : Own {
+  model(name: Str, note: Str, more: i64, ticks: i64, chosen: i64, sure: Bool, was: Str),
+}
+type Msg {
+  more,
+  name,
+  note,
+  tick,
+  save,
+  saved,
+  load,
+  loaded,
+  failed,
+  ask,
+  close,
+  pick(n: i64),
+  old,
+  other,
+  help,
+}
 
 type P : Own { p(p: shell.Shell(Model, Msg), ok: Bool) }
 
@@ -26,28 +44,23 @@ fn instead(old: Str, ref new: Str) -> Str {
   Str.clone(new)
 }
 proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
-  ui.shortcut(ui.done(Model, Msg, Model.model("", "one\ntwo", 0, 0, -1, false, "")), "help", "Ctrl+h", Msg.help)
+  ui.shortcut(
+    ui.done(Model, Msg, Model.model("", "one\ntwo", 0, 0, -1, false, "")), "help", "Ctrl+h",
+    Msg.help
+  )
 }
 
 proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
   match m {
     more => ui.done(Model, Msg, s with { more = s.more + 1 }),
-    name => {
-      ui.done(Model, Msg, s with { name = instead(s.name, input.text) })
-    },
-    note => {
-      ui.done(Model, Msg, s with { note = instead(s.note, input.text) })
-    },
+    name => { ui.done(Model, Msg, s with { name = instead(s.name, input.text) }) },
+    note => { ui.done(Model, Msg, s with { note = instead(s.note, input.text) }) },
     tick => ui.done(Model, Msg, s with { ticks = s.ticks + 1 }),
     save => ui.after(ui.store(ui.done(Model, Msg, s), "name", "Ane"), "soon", 500, Msg.tick),
     saved => ui.done(Model, Msg, s),
     load => ui.stored(ui.done(Model, Msg, s), "name", Msg.loaded, Msg.failed),
-    loaded => {
-      ui.done(Model, Msg, s with { was = instead(s.was, input.text) })
-    },
-    failed => {
-      ui.done(Model, Msg, s with { was = Str.concat(s.was, "nothing") })
-    },
+    loaded => { ui.done(Model, Msg, s with { was = instead(s.was, input.text) }) },
+    failed => { ui.done(Model, Msg, s with { was = Str.concat(s.was, "nothing") }) },
     ask => ui.done(Model, Msg, s with { sure = true }),
     close => ui.done(Model, Msg, s with { sure = false }),
     pick(n) => ui.done(Model, Msg, s with { chosen = n }),
@@ -57,7 +70,8 @@ proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
   }
 }
 
-fn rows(d: draw.Draw(Msg), ref id: Str, c: i64, i: i64, to: i64) -> draw.Draw(Msg) where 0 <= i decreases to - i {
+fn rows(d: draw.Draw(Msg), ref id: Str, c: i64, i: i64, to: i64) -> draw.Draw(Msg)
+  where 0 <= i decreases to - i {
   if i < to {
     let d = kit.line(d, id, i, 10000, 24, i == c, Msg.pick(i), fn(d) => draw.text(d, $"Row {i}"));
     rows(d, id, c, i + 1, to)
@@ -84,11 +98,15 @@ fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
       draw.on(
         draw.value(
           draw.typed(
-            draw.name(draw.open(d, draw.Role.field, look.tall(look.full(look.plain()), look.px(66))), "Note"),
+            draw.name(
+              draw.open(d, draw.Role.field, look.tall(look.full(look.plain()), look.px(66))), "Note"
+            ),
             draw.Typed.lines(3)
-          ), s.note
-        ), draw.On.edit, Msg.note
-      )
+          ),
+          s.note
+        ),
+        draw.On.edit, Msg.note
+      ),
     );
     let d = kit.button(d, kit.Kind.plain, "Save", Msg.save);
     let d = kit.button(d, kit.Kind.plain, "Load", Msg.load);
@@ -96,10 +114,15 @@ fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
     let d = kit.button(d, kit.Kind.plain, "Open", Msg.old);
     let c = s.chosen;
     let id = "rows";
-    let d = kit.list(d, "rows", "Rows", 10000, 24, look.px(144), c, fn(x) => Msg.pick(x.i), fn(d, from, to) => rows(d, id, c, std.max(from, 0), to));
+    let d = kit.list(
+      d, "rows", "Rows", 10000, 24, look.px(144), c, fn(x) => Msg.pick(x.i),
+      fn(d, from, to) => rows(d, id, c, std.max(from, 0), to)
+    );
     Str.drop(id);
     if s.sure {
-      kit.dialog(d, "sure", "Sure?", Msg.close, fn(d) => kit.button(d, kit.Kind.plain, "Yes", Msg.close))
+      kit.dialog(
+        d, "sure", "Sure?", Msg.close, fn(d) => kit.button(d, kit.Kind.plain, "Yes", Msg.close)
+      )
     } else {
       d
     }
@@ -110,39 +133,49 @@ proc main() {}
 // ----- Doing something -----
 
 proc ev(x: P, kind: i64, wait: i64, a: i64, b: i64, c: i64, d: i64, said: Str) -> P {
-  match x { p(p, ok) => {
-    let now = p.s.now + wait;
-    let p = shell.step(p, shell.event(kind, now, a, b, c, d, said), update, show);
-    P.p(p, ok)
-  } }
+  match x {
+    p(p, ok) => {
+      let now = p.s.now + wait;
+      let p = shell.step(p, shell.event(kind, now, a, b, c, d, said), update, show);
+      P.p(p, ok)
+    },
+  }
 }
 // Another picture; what is on the canvas is what all of it drawn anew would be.
 proc frame(x: P) -> P {
-  match ev(x, shell.FRAME(), 16, 0, 0, 0, 0, "") { p(p, ok) => match p { shell(s, v, c, at, told, hurt, orders, urls, url) => {
-    let new = paint.canvas(c.w, c.h, 255);
-    let all = paint.all(new);
-    match view.paint(s.d, v, new, all) { painted(v, new) => {
-      let a = picture.rows(c);
-      let b = picture.rows(new);
-      let same = Str.eq(a, b);
-      if !same { io.print_str("the canvas is not what a new one is\n") }
-      Str.drop(a);
-      Str.drop(b);
-      paint.drop(new);
-      P.p(shell.Shell.shell(s, v, c, at, told, hurt, orders, urls, url), ok && same)
-    } }
-  } } }
+  match ev(x, shell.FRAME(), 16, 0, 0, 0, 0, "") {
+    p(p, ok) => match p {
+      shell(s, v, c, at, told, hurt, orders, urls, url) => {
+        let new = paint.canvas(c.w, c.h, 255);
+        let all = paint.all(new);
+        match view.paint(s.d, v, new, all) {
+          painted(v, new) => {
+            let a = picture.rows(c);
+            let b = picture.rows(new);
+            let same = Str.eq(a, b);
+            if !same { io.print_str("the canvas is not what a new one is\n") }
+            Str.drop(a);
+            Str.drop(b);
+            paint.drop(new);
+            P.p(shell.Shell.shell(s, v, c, at, told, hurt, orders, urls, url), ok && same)
+          },
+        }
+      },
+    },
+  }
 }
 proc begun() -> P {
   let p = P.p(shell.start("", "", init, face.built()), true);
   frame(ev(p, shell.SIZE(), 1, i64.or(400, i64.shl(700, 32)), f64.to_bits(1.0), 0, 0, ""))
 }
 proc finish(x: P) -> Bool {
-  match frame(x) { p(p, ok) => {
-    let quiet = Str.len(p.s.trouble) == 0;
-    shell.free(p, fn(s) => free_model(s));
-    ok && quiet
-  } }
+  match frame(x) {
+    p(p, ok) => {
+      let quiet = Str.len(p.s.trouble) == 0;
+      shell.free(p, fn(s) => free_model(s));
+      ok && quiet
+    },
+  }
 }
 proc must(x: P, what: Str, is: Bool) -> P {
   if !is { print_line($"not so: {what}") }
@@ -178,7 +211,8 @@ proc name_is(x: P, want: Str) -> P {
   must(x, want, same)
 }
 // Whether there is an order of this kind with this text first.
-fn ordered(ref v: vec.Vec(stage.Todo), kind: i64, ref a: Str, i: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
+fn ordered(ref v: vec.Vec(stage.Todo), kind: i64, ref a: Str, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
   if i < vec.len(v) {
     if v[i].kind == kind && Str.eq(v[i].a, a) { i } else { ordered(v, kind, a, i + 1) }
   } else {
@@ -206,7 +240,9 @@ proc test.a_button_is_pressed_where_it_was_taken() -> Bool {
   // The button that goes down on it and up elsewhere presses nothing.
   let at = spot(x, draw.Role.button, "More");
   let x = ev(x, shell.DOWN(), 5, at.x, at.y, 0, 1, "");
-  let x = ev(ev(x, shell.MOVE(), 5, at.x, at.y + 6400, 0, 0, ""), shell.UP(), 5, at.x, at.y + 6400, 0, 1, "");
+  let x = ev(
+    ev(x, shell.MOVE(), 5, at.x, at.y + 6400, 0, 0, ""), shell.UP(), 5, at.x, at.y + 6400, 0, 1, ""
+  );
   let n = x.p.s.state.more;
   finish(must(x, "still two", n == 2))
 }
@@ -337,7 +373,10 @@ proc test.things_are_used_by_their_number() -> Bool {
   Str.drop(more);
   let x = ev(x, shell.USED(), 5, i, 0, 0, 0, "");
   let n = x.p.s.state.more;
-  let x = ev(ev(must(x, "pressed", n == 1), shell.USED(), 5, 100000, 0, 0, 0, ""), shell.USED(), 5, -1, 2, 0, 0, "x");
+  let x = ev(
+    ev(must(x, "pressed", n == 1), shell.USED(), 5, 100000, 0, 0, 0, ""), shell.USED(), 5, -1, 2, 0,
+    0, "x"
+  );
   finish(x)
 }
 

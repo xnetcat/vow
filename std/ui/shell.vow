@@ -45,6 +45,7 @@ import "std/ui/view.vow";
 //   ANSWER  the number of the order, 1 when all went well, a number; the text is the result
 //   USED    a node, by its number in the picture, and 0 to press it, 1 to give it the focus, 2 to put the text into it: for those who do not see the screen
 //   ADDRESS another address: the text
+//   CHOOSE  a part of the text of the field, where it begins and how long it is, counted in units of UTF-16 as the systems do
 fn shell.SIZE() -> i64 { 1 }
 fn shell.FRAME() -> i64 { 2 }
 fn shell.MOVE() -> i64 { 3 }
@@ -61,6 +62,7 @@ fn shell.TIME() -> i64 { 13 }
 fn shell.ANSWER() -> i64 { 14 }
 fn shell.USED() -> i64 { 15 }
 fn shell.ADDRESS() -> i64 { 16 }
+fn shell.CHOOSE() -> i64 { 17 }
 
 proc shell.event(kind: i64, time: i64, a: i64, b: i64, c: i64, d: i64, said: Str) -> Str {
   let s = text.with_capacity(48 + Str.len(said));
@@ -348,7 +350,7 @@ fn shell.told_of(ref v: vec.Vec(shell.Told), id: i64, i: i64) -> shell.Told
 // The field shows what the program says: `draw.value` is put in the place of what was typed when it is another text, and what is known about fields that are gone is forgotten.
 proc shell.fields(ghost M: Type, ref d: draw.Draw(M), v: view.View) -> view.View {
   match v {
-    view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark) => {
+    view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark, late) => {
       let edits = loop (
         old: vec.Vec(edit.Edit) = edits, out: vec.Vec(edit.Edit) = vec.new(edit.Edit)
       ) -> vec.Vec(edit.Edit) {
@@ -382,7 +384,9 @@ proc shell.fields(ghost M: Type, ref d: draw.Draw(M), v: view.View) -> view.View
           }
         }
       };
-      view.View.view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark)
+      view.View.view(
+        nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark, late
+      )
     },
   }
 }
@@ -1927,6 +1931,23 @@ proc shell.resized(
   }
 }
 
+// Other letters from now on.
+proc shell.letters(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), letters: fun.Proc(face.Order, face.Answer)
+) -> shell.Shell(S, M) {
+  let scale = p.at.scale;
+  match p {
+    shell(s, v, c, at, told, hurt, orders, urls, url) => {
+      let v = v with { w = v.w with { f = face.with_host(v.w.f, letters, scale) } };
+      shell.moved(
+        shell.Shell.shell(
+          s, v, c, at with { fresh = true, dirty = true }, told, hurt, orders, urls, url
+        ),
+      )
+    },
+  }
+}
+
 // After every event: the effects, and what has to happen when the focus is somewhere else.
 proc shell.settled(
   ghost S: Own, ghost M: Type, p: shell.Shell(S, M),
@@ -1993,6 +2014,144 @@ proc shell.used(
   }
 }
 
+// What is chosen in the field that has the focus, and what an input method works on, in units of UTF-16; -1 for the length when there is no field, or no such text.
+type shell.Chosen { chosen(at: i64, long: i64, mark: i64, marked: i64) }
+proc shell.chosen(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M)) -> shell.Chosen {
+  let i = shell.focused(p);
+  let k = if shell.is_field(p, i) { view.edit_of(p.v.edits, view.id(p.v, i), 0) } else { -1 };
+  if k < 0 || vec.len(p.v.edits) <= k {
+    shell.Chosen.chosen(0, if shell.is_field(p, i) { 0 } else { -1 }, 0, -1)
+  } else {
+    let from = edit.start(p.v.edits[k]);
+    let to = edit.stop(p.v.edits[k]);
+    let mark = p.v.edits[k].mark;
+    let end = p.v.edits[k].end;
+    let at = ui.units(p.v.edits[k].text, 0, from);
+    let long = ui.units(p.v.edits[k].text, from, to);
+    let first = ui.units(p.v.edits[k].text, 0, std.max(mark, 0));
+    let marked = if mark < 0 { -1 } else { ui.units(p.v.edits[k].text, mark, end) };
+    shell.Chosen.chosen(at, long, first, marked)
+  }
+}
+// Where `n` units of UTF-16 after `i` are.
+fn shell.after_units(ref s: Str, i: i64, n: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if Str.len(s) <= i {
+    i
+  } else if text.is_tail(s[i]) {
+    shell.after_units(s, i + 1, n)
+  } else if n <= 0 {
+    i
+  } else {
+    shell.after_units(s, i + 1, if s[i] < 240 { n - 1 } else { n - 2 })
+  }
+}
+
+// The pointer.
+proc shell.pointed(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), kind: i64, a: i64, b: i64, c: i64, d: i64,
+  said: Str, update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let at = fn(p: shell.Shell(S, M)) => p with {
+    at = p.at with { x = a, y = b, inside = true },
+    s = p.s with { more = p.s.more with { x = i64.shr_s(a, 6), y = i64.shr_s(b, 6) } },
+  };
+  if kind == shell.MOVE() {
+    Str.drop(said);
+    shell.move(p, a, b, update, show)
+  } else if kind == shell.DOWN() {
+    Str.drop(said);
+    shell.down(at(p), c, i64.and(d, 255), 256 <= d, update, show)
+  } else if kind == shell.UP() {
+    Str.drop(said);
+    if c == 0 { shell.up(at(p), d, update, show) } else { p }
+  } else if kind == shell.LEAVE() {
+    Str.drop(said);
+    if p.at.held < 2 {
+      shell.hover(p with { at = p.at with { inside = false } }, update, show)
+    } else {
+      p
+    }
+  } else if kind == shell.WHEEL() {
+    Str.drop(said);
+    let h = shell.hit(p, a, b);
+    let p = if d == 0 { p } else { shell.scroll(p, h.i, 0, d) };
+    let p = shell.laid(p, update, show);
+    if c == 0 {
+      p
+    } else {
+      let h = shell.hit(p, a, b);
+      shell.scroll(p, h.i, c, 0)
+    }
+  } else {
+    Str.drop(said);
+    p
+  }
+}
+
+// The keyboard, an input method and the clipboard.
+proc shell.wrote(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), kind: i64, a: i64, b: i64, c: i64, d: i64,
+  said: Str, update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  if kind == shell.KEY() {
+    shell.key(p, said, a, update, show)
+  } else if kind == shell.TYPED() {
+    shell.write(p, said, 1, 0, update, show)
+  } else if kind == shell.WORKED() {
+    shell.write(p, said, 9, a, update, show)
+  } else if kind == shell.PASTED() {
+    shell.write(p, said, 0, 0, update, show)
+  } else {
+    Str.drop(said);
+    p
+  }
+}
+
+// All the others.
+proc shell.other(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), kind: i64, a: i64, b: i64, c: i64, d: i64,
+  said: Str, update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  if kind == shell.AWAKE() {
+    Str.drop(said);
+    let p = if a == 1 { p } else { shell.release(p, true, update, show) };
+    let now = p.s.now;
+    p with { at = p.at with { awake = a == 1, blink = now, dirty = true } }
+  } else if kind == shell.TIME() {
+    Str.drop(said);
+    let p = shell.timers(p, update, show);
+    // The caret comes and goes.
+    let blinks = p.at.awake && shell.is_field(p, shell.focused(p));
+    if blinks { p with { at = p.at with { dirty = true } } } else { p }
+  } else if kind == shell.ANSWER() {
+    shell.answer(p, a, b == 1, c, said, update, show)
+  } else if kind == shell.USED() {
+    shell.used(p, a, b, said, update, show)
+  } else if kind == shell.CHOOSE() {
+    Str.drop(said);
+    let i = shell.focused(p);
+    if shell.is_field(p, i) {
+      match shell.editing(p, i) {
+        editing(p, k) => shell.edit(p, k, proc(e) => {
+          let from = shell.after_units(e.text, 0, a);
+          let to = shell.after_units(e.text, std.max(from, 0), b);
+          edit.choose(e, from, to)
+        }),
+      }
+    } else {
+      p
+    }
+  } else if kind == shell.ADDRESS() {
+    shell.at_address(shell.go(p, said, true), update, show)
+  } else {
+    Str.drop(said);
+    p
+  }
+}
+
 proc shell.step(
   ghost S: Own, ghost M: Type, p: shell.Shell(S, M), event: Str,
   update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
@@ -2022,65 +2181,12 @@ proc shell.step(
   } else {
     // An event is for the picture that is laid out.
     let p = shell.laid(p, update, show);
-    let at = fn(p: shell.Shell(S, M)) => p with {
-      at = p.at with { x = a, y = b, inside = true },
-      s = p.s with { more = p.s.more with { x = i64.shr_s(a, 6), y = i64.shr_s(b, 6) } },
-    };
-    let p = if kind == shell.MOVE() {
-      Str.drop(said);
-      shell.move(p, a, b, update, show)
-    } else if kind == shell.DOWN() {
-      Str.drop(said);
-      shell.down(at(p), c, i64.and(d, 255), 256 <= d, update, show)
-    } else if kind == shell.UP() {
-      Str.drop(said);
-      if c == 0 { shell.up(at(p), d, update, show) } else { p }
-    } else if kind == shell.LEAVE() {
-      Str.drop(said);
-      if p.at.held < 2 {
-        shell.hover(p with { at = p.at with { inside = false } }, update, show)
-      } else {
-        p
-      }
-    } else if kind == shell.WHEEL() {
-      Str.drop(said);
-      let h = shell.hit(p, a, b);
-      let p = if d == 0 { p } else { shell.scroll(p, h.i, 0, d) };
-      let p = shell.laid(p, update, show);
-      if c == 0 {
-        p
-      } else {
-        let h = shell.hit(p, a, b);
-        shell.scroll(p, h.i, c, 0)
-      }
-    } else if kind == shell.KEY() {
-      shell.key(p, said, a, update, show)
-    } else if kind == shell.TYPED() {
-      shell.write(p, said, 1, 0, update, show)
-    } else if kind == shell.WORKED() {
-      shell.write(p, said, 9, a, update, show)
-    } else if kind == shell.PASTED() {
-      shell.write(p, said, 0, 0, update, show)
-    } else if kind == shell.AWAKE() {
-      Str.drop(said);
-      let p = if a == 1 { p } else { shell.release(p, true, update, show) };
-      let now = p.s.now;
-      p with { at = p.at with { awake = a == 1, blink = now, dirty = true } }
-    } else if kind == shell.TIME() {
-      Str.drop(said);
-      let p = shell.timers(p, update, show);
-      // The caret comes and goes.
-      let blinks = p.at.awake && shell.is_field(p, shell.focused(p));
-      if blinks { p with { at = p.at with { dirty = true } } } else { p }
-    } else if kind == shell.ANSWER() {
-      shell.answer(p, a, b == 1, c, said, update, show)
-    } else if kind == shell.USED() {
-      shell.used(p, a, b, said, update, show)
-    } else if kind == shell.ADDRESS() {
-      shell.at_address(shell.go(p, said, true), update, show)
+    let p = if shell.MOVE() <= kind && kind <= shell.WHEEL() {
+      shell.pointed(p, kind, a, b, c, d, said, update, show)
+    } else if shell.KEY() <= kind && kind <= shell.PASTED() {
+      shell.wrote(p, kind, a, b, c, d, said, update, show)
     } else {
-      Str.drop(said);
-      p
+      shell.other(p, kind, a, b, c, d, said, update, show)
     };
     shell.settled(p, update, show)
   }

@@ -87,5 +87,5 @@ links. The order within a part is not a schedule.
   free space of 1 MiB in one piece goes back to the system. WebAssembly gives nothing back.
 - **`view` of `std/ui.vow` builds the whole page again.** A small change on a large page costs five to ten times what
   hand-written DOM code costs. `std/ui/draw.vow` skips parts that did not change; `std/html.vow` has no way to say so.
-- **The controls of `std/ui/` are only on pages.** There is no window of an operating system for them, no first picture from the server, and
+- **Interfaces of `std/ui/` have windows on macOS only.** There is no first picture from the server, and
   no field for formatted text or for files ([`UI.md`](UI.md#limits)).

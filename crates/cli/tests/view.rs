@@ -9,7 +9,7 @@ fn boxes_text_and_pixels() {
     let file = root().join("crates/cli/tests/ui/view.vow");
     let res = vow(&["test", file.to_str().unwrap()]);
     assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
-    assert!(format!("{}{}", res.stdout, res.stderr).contains("23 passed, 0 failed"), "{}{}", res.stdout, res.stderr);
+    assert!(format!("{}{}", res.stdout, res.stderr).contains("24 passed, 0 failed"), "{}{}", res.stdout, res.stderr);
 }
 
 #[test]

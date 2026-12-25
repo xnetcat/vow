@@ -1,0 +1,1923 @@
+// Windows on macOS: AppKit shows what `std/ui/shell.vow` draws and tells it what happens. No program can import this module; `vow run --window` adds it.
+//
+// AppKit calls methods of a class that is made here, `VowView`. A method in Vow gets the object and what happened, and nothing of the program, so it writes down what happened
+// (the number of its view, then an event of `shell.event` or a question of its own) and posts it to a notification center of this process, which calls `mac.heard` at once with
+// the state that it was given at the beginning. While the program is busy, what happens is kept and comes next.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/option.vow";
+import "std/fun.vow";
+import "std/chan.vow";
+import "std/io.vow";
+import "std/fs.vow";
+import "std/env.vow";
+import "std/float.vow";
+import "std/ui/look.vow";
+import "std/ui/draw.vow";
+import "std/ui/stage.vow";
+import "std/ui/layout.vow";
+import "std/ui/paint.vow";
+import "std/ui/picture.vow";
+import "std/ui/view.vow";
+import "std/ui/shell.vow";
+import "std/ui/window.vow";
+import "std/ui/face.vow";
+import "std/ui/macfonts.vow";
+
+// ----- C -----
+
+extern "C" type mac.Range { range(at: c.ulong, long: c.ulong) }
+extern "C" type mac.Point { point(x: c.double, y: c.double) }
+extern "C" type mac.Size { size(w: c.double, h: c.double) }
+extern "C" type mac.Rect { rect(at: mac.Point, size: mac.Size) }
+extern "C" type mac.Pool;
+
+extern "C" proc mac.pool() -> mac.Pool = "objc" "objc_autoreleasePoolPush";
+extern "C" proc mac.end_pool(p: mac.Pool) = "objc" "objc_autoreleasePoolPop";
+extern "C" proc mac.retain(o: c.address) -> c.address = "objc" "objc_retain";
+extern "C" proc mac.release(o: c.address) = "objc" "objc_release";
+extern "C" proc mac.class(ref name: c.string) -> c.address = "objc" "objc_getClass";
+extern "C" proc mac.sel(ref name: c.string) -> c.address = "objc" "sel_registerName";
+extern "C" proc mac.sel_name(s: c.address) -> c.string = "objc" "sel_getName";
+extern "C" proc mac.new_class(
+  super: c.address, ref name: c.string, extra: c.is(0)
+) -> c.address = "objc" "objc_allocateClassPair";
+extern "C" proc mac.register(class: c.address) = "objc" "objc_registerClassPair";
+extern "C" proc mac.protocol(ref name: c.string) -> c.address = "objc" "objc_getProtocol";
+extern "C" proc mac.adopt(
+  class: c.address, protocol: c.address
+) -> c.bool = "objc" "class_addProtocol";
+extern "C" proc mac.method(
+  class: c.address, sel: c.address,
+  code: proc(self: c.address, sel: c.address, x: c.address) -> Unit, ref types: c.string
+) -> c.bool = "objc" "class_addMethod";
+extern "C" proc mac.asked(
+  class: c.address, sel: c.address,
+  code: proc(self: c.address, sel: c.address, x: c.address) -> c.bool, ref types: c.string
+) -> c.bool = "objc" "class_addMethod";
+extern "C" proc mac.forward(
+  class: c.address, sel: c.address, code: c.address, ref types: c.string
+) -> c.bool = "objc" "class_addMethod";
+extern "C" proc mac.code(
+  class: c.address, sel: c.address
+) -> c.address = "objc" "class_getMethodImplementation";
+extern "C" proc mac.symbol(where_: c.is(-2), ref name: c.string) -> c.address = "c" "dlsym";
+extern "C" proc mac.can(
+  o: c.address, sel: c.address
+) -> c.bool = "Foundation" "-[NSObject respondsToSelector:]";
+extern "C" proc mac.perform(
+  o: c.address, sel: c.address, x: c.address
+) -> c.address = "Foundation" "-[NSObject performSelector:withObject:]";
+
+extern "C" proc mac.room(n: c.is(16), one: c.is(1)) -> c.address = "c" "calloc";
+extern "C" proc mac.give(p: c.address) = "c" "free";
+extern "C" proc mac.peek(x: c.out(i64), from: c.address, n: c.is(8)) = "c" "memcpy";
+extern "C" proc mac.poke(to: c.address, x: c.in(i64), n: c.is(8)) = "c" "memcpy";
+// Where the bytes are: nothing is copied.
+extern "C" proc mac.address(
+  ghost n: i64, ref b: Bytes(n), from: c.null, many: c.is(0)
+) -> c.address = "c" "memmove";
+extern "C" proc mac.copy(to: c.address, from: c.address, n: c.size) where 0 <= n = "c" "memcpy";
+extern "C" proc mac.clock() -> c.double = "QuartzCore" "CACurrentMediaTime";
+
+// ----- Foundation -----
+
+extern "C" proc mac.text(
+  ref s: c.string
+) -> c.address = "Foundation" "+[NSString stringWithUTF8String:]";
+extern "C" proc mac.read(s: c.address) -> option.Owned(
+  c.string
+) = "Foundation" "-[NSString UTF8String]";
+extern "C" proc mac.length(s: c.address) -> c.ulong = "Foundation" "-[NSString length]";
+extern "C" proc mac.before(
+  s: c.address, at: c.ulong
+) -> c.address = "Foundation" "-[NSString substringToIndex:]";
+extern "C" proc mac.plain(s: c.address) -> c.address = "Foundation" "-[NSAttributedString string]";
+extern "C" proc mac.data(ref b: Str, n: c.ulong) -> c.address
+  where n <= Str.len(b) = "Foundation" "+[NSMutableData dataWithBytes:length:]";
+extern "C" proc mac.size(d: c.address) -> c.ulong = "Foundation" "-[NSData length]";
+extern "C" proc mac.bytes(ghost n: i64, d: c.address, b: c.inout(Bytes(n)), many: c.ulong)
+  where many <= n = "Foundation" "-[NSData getBytes:length:]";
+extern "C" proc mac.replace(d: c.address, at: mac.Range, ref s: Str)
+  where at.long <= Str.len(s) = "Foundation" "-[NSMutableData replaceBytesInRange:withBytes:]";
+extern "C" proc mac.objects() -> c.address = "Foundation" "+[NSMutableDictionary dictionary]";
+extern "C" proc mac.put(
+  d: c.address, x: c.address, key: c.address
+) = "Foundation" "-[NSMutableDictionary setObject:forKey:]";
+extern "C" proc mac.number(x: c.long) -> c.address = "Foundation" "+[NSNumber numberWithLong:]";
+extern "C" proc mac.none() -> c.address = "Foundation" "+[NSArray array]";
+
+extern "C" proc mac.invoked(i: c.address) -> c.address = "Foundation" "-[NSInvocation selector]";
+extern "C" proc mac.target(i: c.address) -> c.address = "Foundation" "-[NSInvocation target]";
+extern "C" proc mac.arg(
+  i: c.address, x: c.out(i64), at: c.long
+) = "Foundation" "-[NSInvocation getArgument:atIndex:]";
+extern "C" proc mac.arg_range(
+  i: c.address, x: c.out(mac.Range), at: c.long
+) = "Foundation" "-[NSInvocation getArgument:atIndex:]";
+extern "C" proc mac.gives(
+  i: c.address, x: c.in(i64)
+) = "Foundation" "-[NSInvocation setReturnValue:]";
+extern "C" proc mac.gives_range(
+  i: c.address, x: c.in(mac.Range)
+) = "Foundation" "-[NSInvocation setReturnValue:]";
+extern "C" proc mac.gives_rect(
+  i: c.address, x: c.in(mac.Rect)
+) = "Foundation" "-[NSInvocation setReturnValue:]";
+
+extern "C" proc mac.center() -> c.address = "CoreFoundation" "CFNotificationCenterGetLocalCenter";
+extern "C" proc mac.observe(
+  ghost T: Own, center: c.address, ref data: c.data(T),
+  code: proc(
+    center: c.address, ref data: c.data(T), name: c.address, object: c.address, info: c.address
+  ) -> Unit,
+  name: c.address, object: c.null, how: c.is(4)
+) = "CoreFoundation" "CFNotificationCenterAddObserver";
+extern "C" proc mac.ignore(
+  ghost T: Own, center: c.address, ref data: c.data(T)
+) = "CoreFoundation" "CFNotificationCenterRemoveEveryObserver";
+extern "C" proc mac.post(
+  center: c.address, name: c.address, object: c.address, info: c.null, now: c.is(1)
+) = "CoreFoundation" "CFNotificationCenterPostNotification";
+
+extern "C" proc mac.timer(
+  seconds: c.double, target: c.address, sel: c.address, info: c.null, again: c.is(0)
+) -> c.address = "Foundation" "+[NSTimer timerWithTimeInterval:target:selector:userInfo:repeats:]";
+extern "C" proc mac.run_loop() -> c.address = "Foundation" "+[NSRunLoop mainRunLoop]";
+extern "C" proc mac.add_timer(
+  l: c.address, t: c.address, mode: c.address
+) = "Foundation" "-[NSRunLoop addTimer:forMode:]";
+extern "C" proc mac.invalidate(t: c.address) = "Foundation" "-[NSTimer invalidate]";
+
+// ----- AppKit -----
+
+extern "C" proc mac.app() -> c.address = "AppKit" "+[NSApplication sharedApplication]";
+extern "C" proc mac.policy(
+  app: c.address, policy: c.long
+) -> c.bool = "AppKit" "-[NSApplication setActivationPolicy:]";
+extern "C" proc mac.activate(
+  app: c.address, others: c.bool
+) = "AppKit" "-[NSApplication activateIgnoringOtherApps:]";
+extern "C" proc mac.run_app(app: c.address) = "AppKit" "-[NSApplication run]";
+extern "C" proc mac.stop_app(app: c.address, sender: c.null) = "AppKit" "-[NSApplication stop:]";
+extern "C" proc mac.wake(
+  app: c.address, event: c.address, first: c.bool
+) = "AppKit" "-[NSApplication postEvent:atStart:]";
+extern "C" proc mac.other_event(
+  kind: c.ulong, at: mac.Point, mods: c.ulong, time: c.double, window: c.long, context: c.null,
+  sort: c.short, a: c.long, b: c.long
+) -> c.address = "AppKit" "+[NSEvent otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:]";
+
+extern "C" proc mac.alloc(class: c.address) -> c.address = "objc" "objc_alloc";
+extern "C" proc mac.init_window(
+  w: c.address, place: mac.Rect, style: c.ulong, backing: c.ulong, later: c.bool
+) -> c.address = "AppKit" "-[NSWindow initWithContentRect:styleMask:backing:defer:]";
+extern "C" proc mac.init_view(
+  v: c.address, place: mac.Rect
+) -> c.address = "AppKit" "-[NSView initWithFrame:]";
+extern "C" proc mac.keep(
+  w: c.address, released: c.bool
+) = "AppKit" "-[NSWindow setReleasedWhenClosed:]";
+extern "C" proc mac.title(w: c.address, s: c.address) = "AppKit" "-[NSWindow setTitle:]";
+extern "C" proc mac.set_view(w: c.address, v: c.address) = "AppKit" "-[NSWindow setContentView:]";
+extern "C" proc mac.set_delegate(w: c.address, v: c.address) = "AppKit" "-[NSWindow setDelegate:]";
+extern "C" proc mac.first(
+  w: c.address, v: c.address
+) -> c.bool = "AppKit" "-[NSWindow makeFirstResponder:]";
+extern "C" proc mac.moves(
+  w: c.address, on: c.bool
+) = "AppKit" "-[NSWindow setAcceptsMouseMovedEvents:]";
+extern "C" proc mac.middle(w: c.address) = "AppKit" "-[NSWindow center]";
+extern "C" proc mac.cascade(
+  w: c.address, from: mac.Point
+) -> mac.Point = "AppKit" "-[NSWindow cascadeTopLeftFromPoint:]";
+extern "C" proc mac.show(
+  w: c.address, sender: c.null
+) = "AppKit" "-[NSWindow makeKeyAndOrderFront:]";
+extern "C" proc mac.show_back(w: c.address, sender: c.null) = "AppKit" "-[NSWindow orderBack:]";
+extern "C" proc mac.close(w: c.address) = "AppKit" "-[NSWindow close]";
+extern "C" proc mac.least(w: c.address, size: mac.Size) = "AppKit" "-[NSWindow setContentMinSize:]";
+extern "C" proc mac.see_through(
+  w: c.address, alpha: c.double
+) = "AppKit" "-[NSWindow setAlphaValue:]";
+extern "C" proc mac.scale(w: c.address) -> c.double = "AppKit" "-[NSWindow backingScaleFactor]";
+extern "C" proc mac.seen(w: c.address) -> c.ulong = "AppKit" "-[NSWindow occlusionState]";
+extern "C" proc mac.is_key(w: c.address) -> c.bool = "AppKit" "-[NSWindow isKeyWindow]";
+extern "C" proc mac.to_screen(
+  w: c.address, r: mac.Rect
+) -> mac.Rect = "AppKit" "-[NSWindow convertRectToScreen:]";
+extern "C" proc mac.window_of(v: c.address) -> c.address = "AppKit" "-[NSView window]";
+extern "C" proc mac.frame(v: c.address) -> mac.Rect = "AppKit" "-[NSView frame]";
+extern "C" proc mac.input(v: c.address) -> c.address = "AppKit" "-[NSView inputContext]";
+extern "C" proc mac.handle(
+  c: c.address, event: c.address
+) -> c.bool = "AppKit" "-[NSTextInputContext handleEvent:]";
+extern "C" proc mac.discard(c: c.address) = "AppKit" "-[NSTextInputContext discardMarkedText]";
+extern "C" proc mac.moved(
+  c: c.address
+) = "AppKit" "-[NSTextInputContext invalidateCharacterCoordinates]";
+extern "C" proc mac.look_of(v: c.address) -> c.address = "AppKit" "-[NSView effectiveAppearance]";
+extern "C" proc mac.look_name(a: c.address) -> c.address = "AppKit" "-[NSAppearance name]";
+extern "C" proc mac.set_layer(v: c.address, layer: c.address) = "AppKit" "-[NSView setLayer:]";
+extern "C" proc mac.want_layer(v: c.address, on: c.bool) = "AppKit" "-[NSView setWantsLayer:]";
+extern "C" proc mac.area(
+  a: c.address, r: mac.Rect, how: c.ulong, owner: c.address, info: c.null
+) -> c.address = "AppKit" "-[NSTrackingArea initWithRect:options:owner:userInfo:]";
+extern "C" proc mac.track(v: c.address, area: c.address) = "AppKit" "-[NSView addTrackingArea:]";
+extern "C" proc mac.link(
+  v: c.address, target: c.address, sel: c.address
+) -> c.address = "AppKit" "-[NSView displayLinkWithTarget:selector:]";
+extern "C" proc mac.start_link(
+  l: c.address, loop_: c.address, mode: c.address
+) = "QuartzCore" "-[CADisplayLink addToRunLoop:forMode:]";
+extern "C" proc mac.pause(l: c.address, on: c.bool) = "QuartzCore" "-[CADisplayLink setPaused:]";
+extern "C" proc mac.workspace() -> c.address = "AppKit" "+[NSWorkspace sharedWorkspace]";
+extern "C" proc mac.calm(
+  w: c.address
+) -> c.bool = "AppKit" "-[NSWorkspace accessibilityDisplayShouldReduceMotion]";
+extern "C" proc mac.open(
+  w: c.address, url: c.address
+) -> c.bool = "AppKit" "-[NSWorkspace openURL:]";
+extern "C" proc mac.url(s: c.address) -> c.address = "Foundation" "+[NSURL URLWithString:]";
+extern "C" proc mac.board() -> c.address = "AppKit" "+[NSPasteboard generalPasteboard]";
+extern "C" proc mac.board_named(
+  name: c.address
+) -> c.address = "AppKit" "+[NSPasteboard pasteboardWithName:]";
+extern "C" proc mac.clear(b: c.address) -> c.long = "AppKit" "-[NSPasteboard clearContents]";
+extern "C" proc mac.copied(
+  b: c.address, s: c.address, kind: c.address
+) -> c.bool = "AppKit" "-[NSPasteboard setString:forType:]";
+extern "C" proc mac.pasted(
+  b: c.address, kind: c.address
+) -> c.address = "AppKit" "-[NSPasteboard stringForType:]";
+extern "C" proc mac.set_cursor(c: c.address) = "AppKit" "-[NSCursor set]";
+
+extern "C" proc mac.kind(e: c.address) -> c.ulong = "AppKit" "-[NSEvent type]";
+extern "C" proc mac.place(e: c.address) -> mac.Point = "AppKit" "-[NSEvent locationInWindow]";
+extern "C" proc mac.mods(e: c.address) -> c.ulong = "AppKit" "-[NSEvent modifierFlags]";
+extern "C" proc mac.presses(e: c.address) -> c.long = "AppKit" "-[NSEvent clickCount]";
+extern "C" proc mac.wheel_x(e: c.address) -> c.double = "AppKit" "-[NSEvent scrollingDeltaX]";
+extern "C" proc mac.wheel_y(e: c.address) -> c.double = "AppKit" "-[NSEvent scrollingDeltaY]";
+extern "C" proc mac.fine(e: c.address) -> c.bool = "AppKit" "-[NSEvent hasPreciseScrollingDeltas]";
+extern "C" proc mac.key_code(e: c.address) -> c.ushort = "AppKit" "-[NSEvent keyCode]";
+extern "C" proc mac.typed(e: c.address) -> c.address = "AppKit" "-[NSEvent characters]";
+extern "C" proc mac.letter(
+  e: c.address
+) -> c.address = "AppKit" "-[NSEvent charactersIgnoringModifiers]";
+extern "C" proc mac.again(e: c.address) -> c.bool = "AppKit" "-[NSEvent isARepeat]";
+
+extern "C" proc mac.menu(
+  m: c.address, title: c.address
+) -> c.address = "AppKit" "-[NSMenu initWithTitle:]";
+extern "C" proc mac.item(
+  m: c.address, title: c.address, sel: c.address, key: c.address
+) -> c.address = "AppKit" "-[NSMenu addItemWithTitle:action:keyEquivalent:]";
+extern "C" proc mac.item_mods(
+  i: c.address, mods: c.ulong
+) = "AppKit" "-[NSMenuItem setKeyEquivalentModifierMask:]";
+extern "C" proc mac.item_menu(i: c.address, m: c.address) = "AppKit" "-[NSMenuItem setSubmenu:]";
+extern "C" proc mac.item_line() -> c.address = "AppKit" "+[NSMenuItem separatorItem]";
+extern "C" proc mac.add_item(m: c.address, i: c.address) = "AppKit" "-[NSMenu addItem:]";
+extern "C" proc mac.main_menu(
+  app: c.address, m: c.address
+) = "AppKit" "-[NSApplication setMainMenu:]";
+extern "C" proc mac.windows_menu(
+  app: c.address, m: c.address
+) = "AppKit" "-[NSApplication setWindowsMenu:]";
+
+// ----- Pixels -----
+
+extern "C" proc mac.new_layer() -> c.address = "QuartzCore" "+[CALayer layer]";
+extern "C" proc mac.contents(l: c.address, x: c.address) = "QuartzCore" "-[CALayer setContents:]";
+extern "C" proc mac.shown_contents(l: c.address) -> c.address = "QuartzCore" "-[CALayer contents]";
+extern "C" proc mac.gravity(
+  l: c.address, s: c.address
+) = "QuartzCore" "-[CALayer setContentsGravity:]";
+extern "C" proc mac.layer_scale(
+  l: c.address, x: c.double
+) = "QuartzCore" "-[CALayer setContentsScale:]";
+extern "C" proc mac.opaque(l: c.address, on: c.bool) = "QuartzCore" "-[CALayer setOpaque:]";
+extern "C" proc mac.begin() = "QuartzCore" "+[CATransaction begin]";
+extern "C" proc mac.still(on: c.bool) = "QuartzCore" "+[CATransaction setDisableActions:]";
+extern "C" proc mac.commit() = "QuartzCore" "+[CATransaction commit]";
+extern "C" proc mac.surface(what: c.address) -> c.address = "IOSurface" "IOSurfaceCreate";
+extern "C" proc mac.lock(
+  s: c.address, how: c.uint, seed: c.null
+) -> c.int = "IOSurface" "IOSurfaceLock";
+extern "C" proc mac.unlock(
+  s: c.address, how: c.uint, seed: c.null
+) -> c.int = "IOSurface" "IOSurfaceUnlock";
+extern "C" proc mac.base(s: c.address) -> c.address = "IOSurface" "IOSurfaceGetBaseAddress";
+extern "C" proc mac.row(s: c.address) -> c.size = "IOSurface" "IOSurfaceGetBytesPerRow";
+extern "C" proc mac.space(
+  name: c.address
+) -> c.address = "CoreGraphics" "CGColorSpaceCreateWithName";
+extern "C" proc mac.space_list(
+  s: c.address
+) -> c.address = "CoreGraphics" "CGColorSpaceCopyPropertyList";
+extern "C" proc mac.set_value(
+  s: c.address, key: c.address, x: c.address
+) = "IOSurface" "IOSurfaceSetValue";
+
+// ----- For a while later, for the end, and for scripts -----
+
+extern "C" proc mac.after(
+  o: c.address, sel: c.address, x: c.address, seconds: c.double
+) = "Foundation" "-[NSObject performSelector:withObject:afterDelay:]";
+extern "C" proc mac.leave(o: c.address) -> c.address = "objc" "objc_autorelease";
+extern "C" proc mac.replace_all(
+  d: c.address, s: c.address
+) = "Foundation" "-[NSMutableData setData:]";
+extern "C" proc mac.process() -> c.address = "Foundation" "+[NSProcessInfo processInfo]";
+extern "C" proc mac.set_name(
+  p: c.address, s: c.address
+) = "Foundation" "-[NSProcessInfo setProcessName:]";
+extern "C" proc mac.app_delegate(
+  app: c.address, x: c.address
+) = "AppKit" "-[NSApplication setDelegate:]";
+extern "C" proc mac.key_event(
+  kind: c.ulong, at: mac.Point, mods: c.ulong, time: c.double, window: c.long, context: c.null,
+  typed: c.address, letter: c.address, again: c.bool, code: c.ushort
+) -> c.address = "AppKit" "+[NSEvent keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:]";
+extern "C" proc mac.mouse_event(
+  kind: c.ulong, at: mac.Point, mods: c.ulong, time: c.double, window: c.long, context: c.null,
+  number: c.long, presses: c.long, force: c.float
+) -> c.address = "AppKit" "+[NSEvent mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:]";
+extern "C" proc mac.key_down(v: c.address, e: c.address) = "AppKit" "-[NSView keyDown:]";
+extern "C" proc mac.command_key(
+  v: c.address, e: c.address
+) -> c.bool = "AppKit" "-[NSView performKeyEquivalent:]";
+extern "C" proc mac.insert(
+  v: c.address, s: c.address, at: mac.Range
+) = "AppKit" "-[NSView insertText:replacementRange:]";
+extern "C" proc mac.mark(
+  v: c.address, s: c.address, chosen: mac.Range, at: mac.Range
+) = "AppKit" "-[NSView setMarkedText:selectedRange:replacementRange:]";
+extern "C" proc mac.content_size(
+  w: c.address, size: mac.Size
+) = "AppKit" "-[NSWindow setContentSize:]";
+
+// ----- Requests -----
+
+extern "C" proc mac.keep_with(
+  o: c.address, key: c.address, x: c.address, how: c.is(1)
+) = "objc" "objc_setAssociatedObject";
+extern "C" proc mac.kept_with(
+  o: c.address, key: c.address
+) -> c.address = "objc" "objc_getAssociatedObject";
+extern "C" proc mac.brief() -> c.address = "Foundation" "+[NSURLSessionConfiguration ephemeralSessionConfiguration]";
+extern "C" proc mac.main_queue() -> c.address = "Foundation" "+[NSOperationQueue mainQueue]";
+extern "C" proc mac.session(
+  config: c.address, delegate: c.address, queue: c.address
+) -> c.address = "Foundation" "+[NSURLSession sessionWithConfiguration:delegate:delegateQueue:]";
+extern "C" proc mac.end_session(s: c.address) = "Foundation" "-[NSURLSession invalidateAndCancel]";
+extern "C" proc mac.request(
+  url: c.address, cache: c.is(0), seconds: c.double
+) -> c.address = "Foundation" "+[NSMutableURLRequest requestWithURL:cachePolicy:timeoutInterval:]";
+extern "C" proc mac.set_method(
+  r: c.address, s: c.address
+) = "Foundation" "-[NSMutableURLRequest setHTTPMethod:]";
+extern "C" proc mac.set_body(
+  r: c.address, d: c.address
+) = "Foundation" "-[NSMutableURLRequest setHTTPBody:]";
+extern "C" proc mac.set_header(
+  r: c.address, value: c.address, name: c.address
+) = "Foundation" "-[NSMutableURLRequest setValue:forHTTPHeaderField:]";
+extern "C" proc mac.task(
+  s: c.address, r: c.address
+) -> c.address = "Foundation" "-[NSURLSession dataTaskWithRequest:]";
+extern "C" proc mac.resume(t: c.address) = "Foundation" "-[NSURLSessionTask resume]";
+extern "C" proc mac.cancel(t: c.address) = "Foundation" "-[NSURLSessionTask cancel]";
+extern "C" proc mac.name_task(
+  t: c.address, s: c.address
+) = "Foundation" "-[NSURLSessionTask setTaskDescription:]";
+extern "C" proc mac.task_name(
+  t: c.address
+) -> c.address = "Foundation" "-[NSURLSessionTask taskDescription]";
+extern "C" proc mac.response(
+  t: c.address
+) -> c.address = "Foundation" "-[NSURLSessionTask response]";
+extern "C" proc mac.status(r: c.address) -> c.long = "Foundation" "-[NSHTTPURLResponse statusCode]";
+extern "C" proc mac.no_data() -> c.address = "Foundation" "+[NSMutableData data]";
+extern "C" proc mac.append(
+  d: c.address, more: c.address
+) = "Foundation" "-[NSMutableData appendData:]";
+extern "C" proc mac.reason(
+  e: c.address
+) -> c.address = "Foundation" "-[NSError localizedDescription]";
+extern "C" proc mac.method3(
+  class: c.address, sel: c.address,
+  code: proc(self: c.address, sel: c.address, a: c.address, b: c.address, d: c.address) -> Unit,
+  ref types: c.string
+) -> c.bool = "objc" "class_addMethod";
+
+proc mac.later(o: i64, name: Str) {
+  mac.after(o, mac.sel(name), 0, 0.0);
+  Str.drop(name)
+}
+// Ends `mac.run_app`, which looks at it after the next event.
+proc mac.end_app() {
+  let app = mac.app();
+  mac.stop_app(app);
+  mac.wake(app, mac.other_event(15, mac.Point.point(0.0, 0.0), 0, mac.clock(), 0, 0, 0, 0), true)
+}
+
+// ----- What the methods write down -----
+
+fn mac.TICK() -> i64 { 100 } // the screen can show another picture
+fn mac.LOOK() -> i64 { 101 } // the window has another size, another screen or other colours
+fn mac.SHUT() -> i64 { 102 } // the window goes away
+fn mac.ASK() -> i64 { 103 } // where the caret is, and what is chosen
+fn mac.DONE() -> i64 { 104 } // what an input method works on is good as it is
+fn mac.NEW() -> i64 { 105 } // another window
+fn mac.QUIT() -> i64 { 106 }
+fn mac.LINE() -> i64 { 107 } // the next line of the script
+fn mac.SAVE() -> i64 { 108 } // write the picture into the file
+
+fn mac.BUILT() -> i64 { 109 } // letters that are the same everywhere
+
+fn mac.NAME() -> Str { "VowHeard" }
+
+// Posts an event for the window of `view` and gives the object that the program has answered in: `mac.answer` reads it.
+proc mac.say(view: i64, event: Str) -> i64 {
+  let s = Str.concat(text.push_word("", view), event);
+  Str.drop(event);
+  // Room for an answer.
+  let s = loop (s: Str = s) -> Str {
+    if Str.len(s) < 80 { continue(Str.push(s, 0)) } else { break(s) }
+  };
+  let d = mac.data(s, Str.len(s));
+  Str.drop(s);
+  let name = mac.NAME();
+  mac.post(mac.center(), mac.text(name), d);
+  Str.drop(name);
+  d
+}
+proc mac.now() -> i64 { f64.to_i64(mac.clock() *. 1000.0) }
+proc mac.tell(view: i64, kind: i64, a: i64, b: i64, c: i64, d: i64, said: Str) -> i64 {
+  // The length of the text comes first: there may be zeros behind it.
+  let s = Str.concat(text.push_word("", Str.len(said)), said);
+  Str.drop(said);
+  mac.say(view, shell.event(kind, mac.now(), a, b, c, d, s))
+}
+proc mac.string_of(d: i64) -> Str {
+  let n = std.max(std.min(mac.size(d), 16777216), 0);
+  let b = mac.bytes(n, d, Bytes.new(n, 0), n);
+  Bytes.to_str(b)
+}
+proc mac.string(s: i64) -> Str {
+  if s == 0 {
+    ""
+  } else {
+    match mac.read(s) {
+      none => "",
+      some(s) => s,
+    }
+  }
+}
+
+// ----- The methods -----
+
+fn mac.has(x: i64, bit: i64) -> Bool { i64.and(x, bit) != 0 }
+
+// What the names of the keys without a letter are, by their place on the keyboard.
+fn mac.key_at(code: i64) -> Str {
+  if code == 36 || code == 76 {
+    "Enter"
+  } else if code == 48 {
+    "Tab"
+  } else if code == 49 {
+    " "
+  } else if code == 51 {
+    "Backspace"
+  } else if code == 53 {
+    "Escape"
+  } else if code == 117 {
+    "Delete"
+  } else if code == 115 {
+    "Home"
+  } else if code == 119 {
+    "End"
+  } else if code == 116 {
+    "PageUp"
+  } else if code == 121 {
+    "PageDown"
+  } else if code == 123 {
+    "ArrowLeft"
+  } else if code == 124 {
+    "ArrowRight"
+  } else if code == 125 {
+    "ArrowDown"
+  } else if code == 126 {
+    "ArrowUp"
+  } else if code == 122 {
+    "F1"
+  } else if code == 120 {
+    "F2"
+  } else if code == 99 {
+    "F3"
+  } else if code == 118 {
+    "F4"
+  } else if code == 96 {
+    "F5"
+  } else if code == 97 {
+    "F6"
+  } else if code == 98 {
+    "F7"
+  } else if code == 100 {
+    "F8"
+  } else if code == 101 {
+    "F9"
+  } else if code == 109 {
+    "F10"
+  } else if code == 103 {
+    "F11"
+  } else if code == 111 {
+    "F12"
+  } else {
+    ""
+  }
+}
+fn mac.lower(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) { mac.lower(text.push_byte(out, text.lower_byte(s[i])), s, i + 1) } else { out }
+}
+// The name of a key as `draw.on_key` has it, such as "Ctrl+Shift+k", "ArrowUp" or "a"; "" for one that types nothing.
+proc mac.key_name(e: i64) -> Str {
+  let m = mac.mods(e);
+  let special = mac.key_at(mac.key_code(e));
+  let shift = mac.has(m, 131072);
+  let ctrl = mac.has(m, 262144);
+  let alt = mac.has(m, 524288);
+  let meta = mac.has(m, 1048576);
+  if Str.len(special) == 0 && !ctrl && !alt && !meta {
+    Str.drop(special);
+    mac.string(mac.typed(e))
+  } else {
+    let name = if Str.len(special) == 0 {
+      Str.drop(special);
+      let s = mac.string(mac.letter(e));
+      let l = mac.lower("", s, 0);
+      Str.drop(s);
+      l
+    } else {
+      special
+    };
+    if Str.len(name) == 0 {
+      name
+    } else {
+      let out = "";
+      let out = if ctrl { std.append(out, "Ctrl+") } else { out };
+      let out = if alt { std.append(out, "Alt+") } else { out };
+      let out = if shift { std.append(out, "Shift+") } else { out };
+      std.append(if meta { std.append(out, "Meta+") } else { out }, name)
+    }
+  }
+}
+
+// The first word of an answer.
+type mac.Answer { answer(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64) }
+proc mac.answer(d: i64) -> mac.Answer {
+  let s = mac.string_of(d);
+  let w = fn(i: i64) => if 0 <= i && 8 * i + 8 <= Str.len(s) { draw.word(s, 8 * i) } else { 0 };
+  let a = mac.Answer.answer(w(1), w(2), w(3), w(4), w(5), w(6), w(7), w(8));
+  Str.drop(s);
+  a
+}
+proc mac.ask(view: i64) -> mac.Answer { mac.answer(mac.tell(view, mac.ASK(), 0, 0, 0, 0, "")) }
+
+// ----- Scripts -----
+
+// With VOW_WINDOW=FILE a program is worked by the lines of FILE, for tests: its windows cannot be seen, never get the keyboard, and have a clipboard of their own.
+//
+//   press X Y       presses what is at this place, in pixels from the top left corner; also down, up, move
+//   wheel X Y N     scrolls N pixels down there
+//   key NAME        a key, named as for `draw.on_key`
+//   text T          types T, as an input method does when it is done; work T: as while it still works
+//   size W H        gives the window another size
+//   wait N          N milliseconds
+//   stored KEY      waits until the program has stored something under KEY, for which there was nothing when it began
+//   built           draws the letters of std/ui/built.vow, which are the same everywhere
+//   picture FILE    writes what the window shows as a PNG
+//   quit            as at the end of the file
+
+fn mac.code_of(ref name: Str, i: i64) -> i64 decreases i {
+  if i <= 0 {
+    0
+  } else {
+    let s = mac.key_at(i);
+    let same = Str.len(s) != 0 && Str.eq(s, name);
+    Str.drop(s);
+    if same { i } else { mac.code_of(name, i - 1) }
+  }
+}
+type mac.Press : Own { press(name: Str, mods: i64) }
+fn mac.strip(name: Str, mods: i64, left: i64) -> mac.Press decreases left {
+  let cut = fn(name: Str, n: i64) => {
+    let s = text.slice(name, n, Str.len(name));
+    Str.drop(name);
+    s
+  };
+  if left <= 0 {
+    mac.Press.press(name, mods)
+  } else if text.starts_with(name, "Ctrl+") {
+    mac.strip(cut(name, 5), i64.or(mods, 262144), left - 1)
+  } else if text.starts_with(name, "Alt+") {
+    mac.strip(cut(name, 4), i64.or(mods, 524288), left - 1)
+  } else if text.starts_with(name, "Shift+") {
+    mac.strip(cut(name, 6), i64.or(mods, 131072), left - 1)
+  } else if text.starts_with(name, "Meta+") {
+    mac.strip(cut(name, 5), i64.or(mods, 1048576), left - 1)
+  } else {
+    mac.Press.press(name, mods)
+  }
+}
+proc mac.script_key(view: i64, name: Str) {
+  match mac.strip(name, 0, 5) {
+    press(name, mods) => {
+      let code = mac.code_of(name, 127);
+      let letters = mac.text(name);
+      let e = mac.key_event(
+        10, mac.Point.point(0.0, 0.0), mods, mac.clock(), 0, letters, letters, false,
+        if 0 < code && code < 128 { code } else { 200 }
+      );
+      Str.drop(name);
+      if !mac.command_key(view, e) { mac.key_down(view, e) }
+    },
+  }
+}
+fn mac.NOWHERE() -> i64 { 9223372036854775807 }
+fn mac.whole(ref s: Str) -> i64 { option.or(text.parse_i64(s), 0) }
+
+// Does the next line of the script, and comes back for the one after it.
+proc mac.script(view: i64) -> i64 {
+  let line = mac.string_of(mac.tell(view, mac.LINE(), 0, 0, 0, 0, ""));
+  let end = option.or(text.find_byte(line, 32, 0), Str.len(line));
+  let what = text.slice(line, 0, end);
+  let rest = text.slice(line, end + 1, Str.len(line));
+  let list = text.words(rest);
+  let nth: proc(i: i64) -> i64 = proc(i) => {
+    let s = text.nth(list, i, "0");
+    let n = mac.whole(s);
+    Str.drop(s);
+    n
+  };
+  let x = nth(0);
+  let y = nth(1);
+  let z = nth(2);
+  text.drop_list(list);
+  let mouse: proc(kind: i64) -> Unit = proc(kind) => {
+    let at = mac.Point.point(f64.from_i64(x), mac.frame(view).size.h -. f64.from_i64(y));
+    let e = mac.mouse_event(kind, at, 0, mac.clock(), 0, 0, 1, 1.0);
+    let sel = if kind == 1 {
+      mac.sel("mouseDown:")
+    } else if kind == 2 {
+      mac.sel("mouseUp:")
+    } else {
+      mac.sel("mouseMoved:")
+    };
+    let done = mac.perform(view, sel, e);
+  };
+  let wait = match what {
+    "press" => {
+      mouse(5);
+      mouse(1);
+      mouse(2);
+      0
+    },
+    "move" => {
+      mouse(5);
+      0
+    },
+    "down" => {
+      mouse(1);
+      0
+    },
+    "up" => {
+      mouse(2);
+      0
+    },
+    "wheel" => {
+      let d = mac.tell(view, shell.WHEEL(), x * 64, y * 64, 0, z * 64, "");
+      0
+    },
+    "key" => {
+      mac.script_key(view, Str.clone(rest));
+      0
+    },
+    "text" => {
+      mac.insert(view, mac.text(rest), mac.Range.range(mac.NOWHERE(), 0));
+      0
+    },
+    "work" => {
+      let s = mac.text(rest);
+      mac.mark(view, s, mac.Range.range(mac.length(s), 0), mac.Range.range(mac.NOWHERE(), 0));
+      0
+    },
+    "size" => {
+      mac.content_size(mac.window_of(view), mac.Size.size(f64.from_i64(x), f64.from_i64(y)));
+      0
+    },
+    "wait" => x,
+    "built" => {
+      let d = mac.tell(view, mac.BUILT(), 0, 0, 0, 0, "");
+      0
+    },
+    "picture" => {
+      let d = mac.tell(view, mac.TICK(), 0, 0, 0, 0, "");
+      let d = mac.tell(view, mac.SAVE(), 0, 0, 0, 0, Str.clone(rest));
+      0
+    },
+    "" => 0,
+    "stored" => 0,
+    "quit" => {
+      let d = mac.tell(view, mac.QUIT(), 0, 0, 0, 0, "");
+      -1
+    },
+    _ => {
+      io.eprint_line($"unknown line in the script: {line}");
+      0
+    },
+  };
+  Str.drop(what);
+  Str.drop(rest);
+  Str.drop(line);
+  if 0 <= wait { mac.after(view, mac.sel("vowScript:"), 0, f64.from_i64(wait) /. 1000.0) }
+  0
+}
+
+// ----- The methods that get events -----
+
+// Whether the program has done something about the key.
+proc mac.press_key(view: i64, e: i64) -> Bool {
+  let name = mac.key_name(e);
+  if Str.len(name) == 0 {
+    Str.drop(name);
+    false
+  } else {
+    mac.answer(mac.tell(view, shell.KEY(), if mac.again(e) { 1 } else { 0 }, 0, 0, 0, name)).a == 1
+  }
+}
+
+// Everything that the pointer, the keyboard, the window and the timers do comes here; which of them it is, is known by the name of the method or the kind of the event.
+proc mac.on_mouse(self: i64, sel: i64, e: i64) {
+  let kind = mac.kind(e);
+  let m = mac.mods(e);
+  match mac.place(e) {
+    point(px, py) => {
+      let x = f64.to_i64(px *. 64.0);
+      let y = f64.to_i64((mac.frame(self).size.h -. py) *. 64.0);
+      let other = kind == 3 || kind == 4 || mac.has(m, 262144);
+      let button = if other { 2 } else { 0 };
+      if kind == 9 || kind == 8 {
+        let r = mac.tell(
+          self, if kind == 9 { shell.LEAVE() } else { shell.MOVE() }, x, y, 0, 0, ""
+        );
+      } else if kind == 22 {
+        // A mouse with a wheel counts lines.
+        let by = if mac.fine(e) { 64.0 } else { 1536.0 };
+        let right = f64.to_i64(0.0 -. mac.wheel_x(e) *. by);
+        let down = f64.to_i64(0.0 -. mac.wheel_y(e) *. by);
+        if right != 0 || down != 0 {
+          let r = mac.tell(self, shell.WHEEL(), x, y, right, down, "");
+        }
+      } else if kind == 1 || kind == 3 {
+        let r = mac.tell(self, mac.DONE(), 0, 0, 0, 0, "");
+        let n = i64.or(i64.and(mac.presses(e), 255), if mac.has(m, 131072) { 256 } else { 0 });
+        let r = mac.tell(self, shell.DOWN(), x, y, button, n, "");
+      } else if kind == 2 || kind == 4 {
+        let r = mac.tell(self, shell.UP(), x, y, button, i64.and(mac.presses(e), 255), "");
+      } else {
+        let r = mac.tell(self, shell.MOVE(), x, y, 0, 0, "");
+      }
+    },
+  }
+}
+proc mac.on_key(self: i64, sel: i64, e: i64) {
+  // Keys with Cmd were offered to `performKeyEquivalent:` before.
+  if !mac.has(mac.mods(e), 1048576) {
+    let c = mac.input(self);
+    let working = 0 <= mac.ask(self).d;
+    if working || !mac.press_key(self, e) {
+      let done = mac.handle(c, e);
+    }
+  }
+}
+proc mac.on_command_key(self: i64, sel: i64, e: i64) -> Bool {
+  if mac.has(mac.mods(e), 1048576) && mac.kind(e) == 10 { mac.press_key(self, e) } else { false }
+}
+// `sel` is the name of the method.
+proc mac.on_other(self: i64, sel: i64, x: i64) {
+  let s = mac.sel_name(sel);
+  let say: proc(kind: i64, a: i64) -> i64 = proc(kind, a) => mac.tell(self, kind, a, 0, 0, 0, "");
+  let key: proc(name: Str) -> i64 = proc(name) => mac.tell(self, shell.KEY(), 0, 0, 0, 0, name);
+  let r = match s {
+    "vowTick:" => say(mac.TICK(), 0),
+    "vowTime:" => say(shell.TIME(), 0),
+    "windowDidBecomeKey:" => say(shell.AWAKE(), 1),
+    "windowDidResignKey:" => {
+      let r = say(mac.DONE(), 0);
+      say(shell.AWAKE(), 0)
+    },
+    "windowWillClose:" => say(mac.SHUT(), 0),
+    "newDocument:" => say(mac.NEW(), 0),
+    "vowQuit:" => say(mac.QUIT(), 0),
+    "copy:" => key("Meta+c"),
+    "cut:" => key("Meta+x"),
+    "paste:" => key("Meta+v"),
+    "selectAll:" => key("Meta+a"),
+    "undo:" => key("Meta+z"),
+    "redo:" => key("Shift+Meta+z"),
+    "vowScript:" => mac.script(self),
+    "doCommandBySelector:" => 0,
+    _ => say(mac.LOOK(), 0),
+  };
+  Str.drop(s)
+}
+proc mac.yes(self: i64, sel: i64, x: i64) -> Bool { true }
+proc mac.is_working(self: i64, sel: i64, x: i64) -> Bool { 0 <= mac.ask(self).d }
+
+// The text that a method of an input method was given: it may come with colours.
+proc mac.said(x: i64) -> i64 {
+  if x != 0 && mac.can(x, mac.sel("string")) { mac.plain(x) } else { x }
+}
+
+// ----- Requests -----
+
+fn mac.MOST() -> i64 { 16777216 } // bytes of an answer
+
+// Sends the request `id` of a program. The view gets the answer: `mac.on_data` its parts, `mac.on_end` its end.
+proc mac.fetch(view: i64, id: i64, ref method: Str, ref url: Str, ref body: Str) -> Bool {
+  let web = text.starts_with(url, "https://") || text.starts_with(url, "http://");
+  let to = if web { mac.url(mac.text(url)) } else { 0 };
+  if to == 0 {
+    false
+  } else {
+    let key = mac.sel("vowSession");
+    let old = mac.kept_with(view, key);
+    let session = if old != 0 {
+      old
+    } else {
+      let s = mac.session(mac.brief(), view, mac.main_queue());
+      mac.keep_with(view, key, s);
+      s
+    };
+    let r = mac.request(to, 30.0);
+    mac.set_method(r, mac.text(method));
+    if Str.len(body) != 0 {
+      mac.set_body(r, mac.data(body, Str.len(body)));
+      mac.set_header(r, mac.text("application/json"), mac.text("Content-Type"))
+    }
+    let t = mac.task(session, r);
+    let name = $"{id}";
+    mac.name_task(t, mac.text(name));
+    Str.drop(name);
+    mac.keep_with(t, key, mac.no_data());
+    mac.resume(t);
+    true
+  }
+}
+proc mac.on_data(self: i64, sel: i64, session: i64, task: i64, d: i64) {
+  let all = mac.kept_with(task, mac.sel("vowSession"));
+  if all != 0 {
+    if mac.size(all) + mac.size(d) <= mac.MOST() { mac.append(all, d) } else { mac.cancel(task) }
+  }
+}
+proc mac.on_end(self: i64, sel: i64, session: i64, task: i64, e: i64) {
+  let name = mac.string(mac.task_name(task));
+  let id = mac.whole(name);
+  Str.drop(name);
+  let r = mac.response(task);
+  let status = if e == 0 && r != 0 && mac.can(r, mac.sel("statusCode")) {
+    mac.status(r)
+  } else {
+    0
+  };
+  let s = if e != 0 {
+    mac.string(mac.reason(e))
+  } else {
+    mac.string_of(mac.kept_with(task, mac.sel("vowSession")))
+  };
+  let ok = 200 <= status && status < 300;
+  let d = mac.tell(self, shell.ANSWER(), id, if ok { 1 } else { 0 }, status, 0, s);
+}
+
+// The methods of `NSTextInputClient` that get or give structs.
+proc mac.on_invocation(self: i64, sel: i64, i: i64) {
+  let s = mac.sel_name(mac.invoked(i));
+  match s {
+    "insertText:replacementRange:" => {
+      let r = mac.arg_range(i, 3);
+      if r.at != mac.NOWHERE() && mac.ask(self).d < 0 {
+        let d = mac.tell(self, shell.CHOOSE(), r.at, r.long, 0, 0, "");
+      }
+      let d = mac.tell(self, shell.TYPED(), 0, 0, 0, 0, mac.string(mac.said(mac.arg(i, 2))));
+    },
+    "setMarkedText:selectedRange:replacementRange:" => {
+      let t = mac.said(mac.arg(i, 2));
+      let at = mac.arg_range(i, 3).at;
+      let before = if 0 <= at && at < mac.length(t) {
+        mac.string(mac.before(t, at))
+      } else {
+        mac.string(t)
+      };
+      let n = Str.len(before);
+      Str.drop(before);
+      let d = mac.tell(self, shell.WORKED(), n, 0, 0, 0, mac.string(t));
+    },
+    "unmarkText" => {
+      let d = mac.tell(self, mac.DONE(), 0, 0, 0, 0, "");
+    },
+    "selectedRange" => {
+      let a = mac.ask(self);
+      mac.gives_range(
+        i, if a.b < 0 { mac.Range.range(mac.NOWHERE(), 0) } else { mac.Range.range(a.a, a.b) }
+      )
+    },
+    "markedRange" => {
+      let a = mac.ask(self);
+      mac.gives_range(
+        i, if a.d < 0 { mac.Range.range(mac.NOWHERE(), 0) } else { mac.Range.range(a.c, a.d) }
+      )
+    },
+    "firstRectForCharacterRange:actualRange:" => {
+      let a = mac.ask(self);
+      let px = fn(x: i64) => f64.from_i64(x) /. 64.0;
+      let high = px(a.g);
+      let at = mac.Point.point(px(a.e), mac.frame(self).size.h -. px(a.f) -. high);
+      mac.gives_rect(
+        i, mac.to_screen(mac.window_of(self), mac.Rect.rect(at, mac.Size.size(1.0, high)))
+      )
+    },
+    "validAttributesForMarkedText" => mac.gives(i, (mac.none())),
+    "characterIndexForPoint:" => mac.gives(i, (mac.NOWHERE())),
+    _ => mac.gives(i, (0)),
+  }
+  Str.drop(s)
+}
+
+// ----- What is kept -----
+
+// `view`, `win`, `layer`: the objects of AppKit. `link`: what calls for each picture of the screen, or 0 before macOS 14. `timer`: the one that runs, or 0; `soon`: it runs for the next picture. `a`, `b`: two pictures
+// in the memory of the screen, of which `turn` is the next one to draw into; `owea`, `oweb`: what they lack. `work`: the text that an input method works on. `faces`: the names of the typefaces that the letters come from. `cursor`: the one that is shown.
+type mac.Window(S: Own, M: Type) : Own {
+  window(
+    view: i64, win: i64, layer: i64, link: i64, timer: i64, soon: Bool, a: i64, b: i64, wide: i64,
+    high: i64, turn: Bool, owea: vec.Vec(paint.Area), oweb: vec.Vec(paint.Area), work: Str,
+    faces: Str, cursor: i64, p: shell.Shell(S, M)
+  ),
+}
+// `class`: that of the views. `test`: a script works the program, and nobody sees it. `lines`: the script, `line` the next line of it. `quit`: the program is to end.
+type mac.State(S: Own, M: Type) : Own {
+  state(
+    app: window.Program(S, M), name: Str, dir: Str, class: i64, windows: vec.Vec(mac.Window(S, M)),
+    test: Bool, lines: vec.Vec(Str), line: i64, quit: Bool
+  ),
+}
+// The state is in the channel while nobody uses it. `later`: what happened while somebody did. `room`: two numbers in the memory of C: whether the state is out, and how much is in `later`.
+type mac.Host(S: Own, M: Type) : Own {
+  host(room: i64, state: chan.Ends(mac.State(S, M)), later: chan.Ends(i64)),
+}
+
+proc mac.free_window(
+  ghost S: Own, ghost M: Type, ref app: window.Program(S, M), w: mac.Window(S, M)
+) {
+  match w {
+    window(
+      view, win, layer, link, timer, soon, a, b, wide, high, turn, owea, oweb, work, faces, cursor,
+      p
+    ) => {
+      if timer != 0 { mac.invalidate(timer) }
+      if link != 0 { mac.invalidate(link) }
+      let session = mac.kept_with(view, mac.sel("vowSession"));
+      if session != 0 { mac.end_session(session) }
+      mac.contents(layer, 0);
+      if a != 0 { mac.release(a) }
+      if b != 0 { mac.release(b) }
+      vec.drop(owea);
+      vec.drop(oweb);
+      Str.drop(work);
+      Str.drop(faces);
+      fun.call(app.stop, p)
+    },
+  }
+}
+
+// ----- Pixels -----
+
+proc mac.new_surface(w: i64, h: i64) -> i64 {
+  let d = mac.objects();
+  mac.put(d, mac.number(w), mac.text("IOSurfaceWidth"));
+  mac.put(d, mac.number(h), mac.text("IOSurfaceHeight"));
+  mac.put(d, mac.number(4), mac.text("IOSurfaceBytesPerElement"));
+  mac.put(d, mac.number(1111970369), mac.text("IOSurfacePixelFormat"));
+  let s = mac.surface(d);
+  let space = mac.space(mac.text("kCGColorSpaceSRGB"));
+  if s != 0 && space != 0 {
+    let list = mac.space_list(space);
+    if list != 0 {
+      mac.set_value(s, mac.text("IOSurfaceColorSpace"), list);
+      mac.release(list)
+    }
+    mac.release(space)
+  }
+  s
+}
+
+// Copies the areas from the canvas.
+proc mac.fill(surface: i64, ref c: paint.Canvas, ref areas: vec.Vec(paint.Area)) {
+  let locked = mac.lock(surface, 0);
+  let to = mac.base(surface);
+  let row = mac.row(surface);
+  let from = mac.address(c.n, c.px);
+  if to != 0 && c.w * 4 <= row {
+    loop (i: i64 = 0, y: i64 = -1) -> Unit where 0 <= i {
+      if i < vec.len(areas) {
+        let a = paint.meet(areas[i], paint.all(c));
+        let y = if y < 0 { a.y0 } else { y };
+        if paint.is_empty(a) || a.y1 <= y {
+          continue(i + 1, -1)
+        } else {
+          mac.copy(
+            to + y * row + a.x0 * 4, from + (y * c.w + a.x0) * 4, std.max((a.x1 - a.x0) * 4, 0)
+          );
+          continue(i, y + 1)
+        }
+      } else {
+        break(Unit.unit)
+      }
+    }
+  }
+  let done = mac.unlock(surface, 0);
+}
+
+fn mac.add_areas(
+  v: vec.Vec(paint.Area), ref more: vec.Vec(paint.Area), i: i64
+) -> vec.Vec(paint.Area)
+  where 0 <= i decreases vec.len(more) - i {
+  if i < vec.len(more) { mac.add_areas(view.add_area(v, more[i], 0), more, i + 1) } else { v }
+}
+
+proc mac.showing(surface: i64, layer: i64, ref c: paint.Canvas, ref areas: vec.Vec(paint.Area)) {
+  if surface != 0 {
+    mac.fill(surface, c, areas);
+    // Without a transaction the layer would fade from one picture to the next.
+    mac.begin();
+    mac.still(true);
+    mac.contents(layer, surface);
+    mac.commit()
+  }
+}
+
+// Gives the screen what is new on the canvas.
+proc mac.present(ghost S: Own, ghost M: Type, w: mac.Window(S, M)) -> mac.Window(S, M) {
+  match w {
+    window(
+      view, win, layer, link, timer, soon, a, b, wide, high, turn, owea, oweb, work, faces, cursor,
+      p
+    ) => match p {
+      shell(s, v, c, at, told, hurt, orders, urls, url) => {
+        let owea = mac.add_areas(owea, hurt, 0);
+        let oweb = mac.add_areas(oweb, hurt, 0);
+        let any = 0 < vec.len(hurt);
+        vec.drop(hurt);
+        let other = wide != c.w || high != c.h;
+        let a = if other {
+          if a != 0 { mac.release(a) }
+          mac.new_surface(c.w, c.h)
+        } else {
+          a
+        };
+        let b = if other {
+          if b != 0 { mac.release(b) }
+          mac.new_surface(c.w, c.h)
+        } else {
+          b
+        };
+        let owea = if other {
+          vec.drop(owea);
+          vec.push(vec.new(paint.Area), paint.all(c))
+        } else {
+          owea
+        };
+        let oweb = if other {
+          vec.drop(oweb);
+          vec.push(vec.new(paint.Area), paint.all(c))
+        } else {
+          oweb
+        };
+        let wide = c.w;
+        let high = c.h;
+        let p = shell.Shell.shell(s, v, c, at, told, vec.new(paint.Area), orders, urls, url);
+        if !any && !other {
+          mac.Window.window(
+            view, win, layer, link, timer, soon, a, b, wide, high, turn, owea, oweb, work, faces,
+            cursor, p
+          )
+        } else if turn {
+          mac.showing(b, layer, p.c, oweb);
+          vec.drop(oweb);
+          mac.Window.window(
+            view, win, layer, link, timer, soon, a, b, wide, high, false, owea, vec.new(paint.Area),
+            work, faces, cursor, p
+          )
+        } else {
+          mac.showing(a, layer, p.c, owea);
+          vec.drop(owea);
+          mac.Window.window(
+            view, win, layer, link, timer, soon, a, b, wide, high, true, vec.new(paint.Area), oweb,
+            work, faces, cursor, p
+          )
+        }
+      },
+    },
+  }
+}
+
+// ----- What the program orders -----
+
+proc mac.cursor(kind: i64) -> i64 {
+  let of = mac.class("NSCursor");
+  let get: proc(name: Str) -> i64 = proc(name) => {
+    let s = mac.sel(name);
+    Str.drop(name);
+    if mac.can(of, s) { mac.perform(of, s, 0) } else { 0 }
+  };
+  let c = if kind == 1 {
+    get("pointingHandCursor")
+  } else if kind == 2 {
+    get("IBeamCursor")
+  } else if kind == 3 {
+    get("openHandCursor")
+  } else if kind == 4 {
+    get("closedHandCursor")
+  } else if kind == 5 {
+    get("resizeLeftRightCursor")
+  } else if kind == 6 {
+    get("resizeUpDownCursor")
+  } else if kind == 7 {
+    get("operationNotAllowedCursor")
+  } else {
+    0
+  };
+  if c == 0 { get("arrowCursor") } else { c }
+}
+
+// Tests have a clipboard of their own, so that the one of the user stays as it is.
+proc mac.clipboard(test: Bool) -> i64 {
+  if test { mac.board_named(mac.text("VowTest")) } else { mac.board() }
+}
+fn mac.PLAIN() -> Str { "public.utf8-plain-text" }
+
+proc mac.step(
+  ghost S: Own, ghost M: Type, ref app: window.Program(S, M), p: shell.Shell(S, M), event: Str
+) -> shell.Shell(S, M) {
+  fun.call(app.step, window.Next.next(p, event))
+}
+
+proc mac.event(kind: i64, a: i64, b: i64, c: i64, d: i64, said: Str) -> Str {
+  shell.event(kind, mac.now(), a, b, c, d, said)
+}
+
+type mac.Did(S: Own, M: Type) : Own { did(p: shell.Shell(S, M), orders: vec.Vec(stage.Todo)) }
+// Does everything that the program wants of the system.
+proc mac.orders(
+  ghost S: Own, ghost M: Type, ref app: window.Program(S, M), view: i64, win: i64, ref dir: Str,
+  test: Bool, p: shell.Shell(S, M)
+) -> shell.Shell(S, M) {
+  loop (p: shell.Shell(S, M) = p, rounds: i64 = 0) -> shell.Shell(S, M) {
+    if vec.len(p.orders) == 0 || 100 <= rounds {
+      break(p)
+    } else {
+      match p {
+        shell(s, v, c, at, told, hurt, orders, urls, url) => {
+          let p = shell.Shell.shell(s, v, c, at, told, hurt, vec.new(stage.Todo), urls, url);
+          let p = loop (p: shell.Shell(S, M) = p, i: i64 = 0) -> shell.Shell(S, M) where 0 <= i {
+            if i < vec.len(orders) {
+              let kind = orders[i].kind;
+              let id = orders[i].id;
+              let answer: proc(p: shell.Shell(S, M), ok: Bool, s: Str) -> shell.Shell(S, M) = proc(
+                p, ok, s
+              ) => mac.step(app, p, mac.event(shell.ANSWER(), id, if ok { 1 } else { 0 }, 0, 0, s));
+              let p = if kind == 6 {
+                match window.stored(dir, orders[i].a) {
+                  ok(s) => answer(p, true, s),
+                  error(code) => answer(p, false, ""),
+                }
+              } else if kind == 10 {
+                match window.store(dir, orders[i].a, orders[i].b) {
+                  ok => p,
+                  error(code) => {
+                    let why = io.message(code);
+                    io.eprint_line($"cannot store in {dir}: {why}");
+                    Str.drop(why);
+                    p
+                  },
+                }
+              } else if kind == 11 {
+                window.forget(dir, orders[i].a);
+                p
+              } else if kind == 15 {
+                let url = mac.url(mac.text(orders[i].a));
+                if url != 0 && !test && window.opens(orders[i].a) {
+                  let ok = mac.open(mac.workspace(), url);
+                }
+                p
+              } else if kind == 18 {
+                mac.title(win, mac.text(orders[i].a));
+                p
+              } else if kind == 30 {
+                let b = mac.clipboard(test);
+                let n = mac.clear(b);
+                let kind = mac.PLAIN();
+                let ok = mac.copied(b, mac.text(orders[i].a), mac.text(kind));
+                Str.drop(kind);
+                p
+              } else if kind == 31 {
+                let kind = mac.PLAIN();
+                let s = mac.string(mac.pasted(mac.clipboard(test), mac.text(kind)));
+                Str.drop(kind);
+                if Str.len(s) == 0 {
+                  Str.drop(s);
+                  p
+                } else {
+                  mac.step(app, p, mac.event(shell.PASTED(), 0, 0, 0, 0, s))
+                }
+              } else if kind == 1 {
+                if mac.fetch(view, id, orders[i].a, orders[i].b, orders[i].c) {
+                  p
+                } else {
+                  answer(
+                    p, false,
+                    "a window fetches only from addresses that begin with https:// or http://"
+                  )
+                }
+              } else {
+                p
+              };
+              continue(p, i + 1)
+            } else {
+              break(p)
+            }
+          };
+          vec.free_all(orders, stage.free_todo);
+          continue(p, rounds + 1)
+        },
+      }
+    }
+  }
+}
+
+// ----- Time -----
+
+// Asks to be called when there is something to do: for the next picture of the screen, or when a timer ends.
+// The name for all the ways in which the run loop waits. A display link wants this very object, and does nothing for a text that is equal.
+proc mac.common() -> i64 {
+  let at = mac.symbol("NSRunLoopCommonModes");
+  if at != 0 { mac.peek(at) } else { mac.text("kCFRunLoopCommonModes") }
+}
+
+proc mac.plan(ghost S: Own, ghost M: Type, w: mac.Window(S, M), test: Bool) -> mac.Window(S, M) {
+  let rest = shell.rest(w.p, mac.now());
+  let hidden = !test && i64.and(mac.seen(w.win), 2) == 0;
+  if w.link != 0 { mac.pause(w.link, rest != 0 || hidden) }
+  let soon = rest == 0 && !hidden;
+  if soon && w.soon {
+    // It stays: otherwise a pointer that moves all the time would put the picture off for ever.
+    w
+  } else {
+    if w.timer != 0 { mac.invalidate(w.timer) }
+    // The picture of a window that nobody sees can wait.
+    let ms = if rest != 0 { rest } else if hidden { 1000 } else if w.link != 0 { 250 } else { 16 };
+    let timer = if ms < 0 {
+      0
+    } else {
+      let t = mac.timer(f64.from_i64(ms) /. 1000.0, w.view, mac.sel("vowTime:"));
+      mac.add_timer(mac.run_loop(), t, mac.common());
+      t
+    };
+    w with { timer = timer, soon = soon }
+  }
+}
+
+proc mac.picture(
+  ghost S: Own, ghost M: Type, ref app: window.Program(S, M), w: mac.Window(S, M)
+) -> mac.Window(S, M) {
+  let frame: proc(w: mac.Window(S, M)) -> mac.Window(S, M) = proc(w) => w with {
+    p = mac.step(app, w.p, mac.event(shell.FRAME(), 0, 0, 0, 0, "")),
+  };
+  let w = frame(w);
+  // Only now is it known which typefaces the program wants.
+  let faces = $"{w.p.s.d.back.theme.text};{w.p.s.d.back.theme.display};{w.p.s.d.back.theme.code}";
+  let same = Str.eq(faces, w.faces);
+  let built = ".";
+  let own = Str.eq(w.faces, built);
+  Str.drop(built);
+  if same || own {
+    Str.drop(faces);
+    mac.present(w)
+  } else {
+    let letters = macfonts.letters(
+      Str.clone(w.p.s.d.back.theme.text), Str.clone(w.p.s.d.back.theme.display),
+      Str.clone(w.p.s.d.back.theme.code)
+    );
+    let w = w with {
+      faces = Str.concat(text.clear(w.faces), faces),
+      p = shell.letters(w.p, letters),
+    };
+    Str.drop(faces);
+    mac.present(frame(w))
+  }
+}
+
+// The window has another size, is on another screen, or the user wants other colours.
+proc mac.looked(
+  ghost S: Own, ghost M: Type, ref app: window.Program(S, M), w: mac.Window(S, M), test: Bool
+) -> mac.Window(S, M) {
+  let size = mac.frame(w.view).size;
+  let scale = mac.scale(w.win);
+  let name = mac.string(mac.look_name(mac.look_of(w.view)));
+  let dark = !test && text.contains(name, "Dark");
+  Str.drop(name);
+  let calm = test || mac.calm(mac.workspace());
+  let screen = (if dark { 1 } else { 0 }) + (if calm { 2 } else { 0 });
+  let wide = f64.to_i64(size.w);
+  let high = f64.to_i64(size.h);
+  let same = wide == w.p.at.width && high == w.p.at.height && scale ==. w.p.at.scale
+    && screen == w.p.at.screen;
+  if same {
+    w
+  } else {
+    mac.begin();
+    mac.still(true);
+    mac.layer_scale(w.layer, scale);
+    let e = mac.event(
+      shell.SIZE(), i64.or(wide, i64.shl(high, 32)), f64.to_bits(scale), screen, 1, ""
+    );
+    // At once, so that a window that is made larger has no empty edge.
+    let w = mac.picture(app, w with { p = mac.step(app, w.p, e) });
+    mac.commit();
+    w
+  }
+}
+
+// ----- What happens -----
+
+type mac.Heard { heard(view: i64, kind: i64) }
+
+proc mac.save(ghost S: Own, ghost M: Type, ref w: mac.Window(S, M), ref path: Str) {
+  // What the screen has, read back from it.
+  let s = mac.shown_contents(w.layer);
+  let c = paint.canvas(w.wide, w.high, 0);
+  if s != 0 {
+    let locked = mac.lock(s, 1);
+    let from = mac.base(s);
+    let row = mac.row(s);
+    let to = mac.address(c.n, c.px);
+    loop (y: i64 = 0) -> Unit {
+      if y < c.h {
+        mac.copy(to + y * c.w * 4, from + y * row, std.max(c.w * 4, 0));
+        continue(y + 1)
+      } else {
+        break(Unit.unit)
+      }
+    }
+    let done = mac.unlock(s, 1);
+  }
+  let png = picture.png(c);
+  paint.drop(c);
+  match fs.write(path, png) {
+    ok => Unit.unit,
+    error(code) => {
+      let why = io.message(code);
+      io.eprint_line($"cannot write {path}: {why}");
+      Str.drop(why)
+    },
+  }
+  Str.drop(png)
+}
+
+proc mac.reply(d: i64, a: mac.Answer) {
+  let s = text.push_word(text.push_word(text.push_word(text.push_word("", a.a), a.b), a.c), a.d);
+  let s = text.push_word(text.push_word(text.push_word(text.push_word(s, a.e), a.f), a.g), a.h);
+  if 64 <= Str.len(s) { mac.replace(d, mac.Range.range(8, 64), s) }
+  Str.drop(s)
+}
+
+// After an event: what the program ordered, how the pointer looks, and when there is something to do again.
+proc mac.settle(
+  ghost S: Own, ghost M: Type, ref app: window.Program(S, M), w: mac.Window(S, M), ref dir: Str,
+  test: Bool
+) -> mac.Window(S, M) {
+  match w {
+    window(
+      view, win, layer, link, timer, soon, a, b, wide, high, turn, owea, oweb, work, faces, cursor,
+      p
+    ) => {
+      let p = mac.orders(app, view, win, dir, test, p);
+      let kind = shell.pointer(p);
+      if kind != cursor && !test && p.at.inside { mac.set_cursor(mac.cursor(kind)) }
+      mac.plan(
+        mac.Window.window(
+          view, win, layer, link, timer, soon, a, b, wide, high, turn, owea, oweb, work, faces,
+          kind, p
+        ),
+        test
+      )
+    },
+  }
+}
+
+// One event for one window. `d` gets the answer.
+proc mac.window_event(
+  ghost S: Own, ghost M: Type, ref app: window.Program(S, M), w: mac.Window(S, M), ref dir: Str,
+  test: Bool, event: Str, d: i64
+) -> mac.Window(S, M) {
+  let kind = draw.word(event, 0);
+  let a = draw.word(event, 16);
+  let e = fn(i: i64) => draw.word(event, i);
+  let long = draw.word(event, 48);
+  let said = text.slice(event, 56, 56 + std.max(std.min(long, Str.len(event)), 0));
+  let time = draw.word(event, 8);
+  let b = draw.word(event, 24);
+  let c = draw.word(event, 32);
+  let f = draw.word(event, 40);
+  Str.drop(event);
+  if kind == mac.ASK() {
+    Str.drop(said);
+    let chosen = shell.chosen(w.p);
+    if chosen.long < 0 {
+      mac.reply(d, mac.Answer.answer(0, -1, 0, -1, 0, 0, 0, 0));
+      w
+    } else {
+      match w {
+        window(
+          view, win, layer, link, timer, soon, a, b, wide, high, turn, owea, oweb, work, faces,
+          cursor, p
+        ) => {
+          let i = shell.focused(p);
+          match shell.caret(p, i) {
+            caret(p, at) => {
+              mac.reply(
+                d,
+                mac.Answer.answer(
+                  chosen.at, chosen.long, chosen.mark, chosen.marked, at.x, at.y, at.h, 0
+                ),
+              );
+              mac.Window.window(
+                view, win, layer, link, timer, soon, a, b, wide, high, turn, owea, oweb, work,
+                faces, cursor, p
+              )
+            },
+          }
+        },
+      }
+    }
+  } else if kind == mac.SAVE() {
+    mac.save(w, said);
+    Str.drop(said);
+    w
+  } else if kind == mac.BUILT() {
+    Str.drop(said);
+    let name = ".";
+    let w = w with {
+      faces = Str.concat(text.clear(w.faces), name),
+      p = shell.letters(w.p, face.built()),
+    };
+    Str.drop(name);
+    w
+  } else if kind == mac.TICK() {
+    Str.drop(said);
+    mac.settle(app, mac.picture(app, w), dir, test)
+  } else if kind == mac.LOOK() {
+    Str.drop(said);
+    mac.settle(app, mac.looked(app, w, test), dir, test)
+  } else if kind == mac.DONE() {
+    Str.drop(said);
+    if Str.len(w.work) == 0 {
+      w
+    } else {
+      mac.discard(mac.input(w.view));
+      let s = Str.clone(w.work);
+      mac.settle(
+        app,
+        w with {
+          work = text.clear(w.work),
+          p = mac.step(app, w.p, mac.event(shell.TYPED(), 0, 0, 0, 0, s)),
+        },
+        dir, test
+      )
+    }
+  } else {
+    let work = if kind == shell.WORKED() { Str.clone(said) } else { "" };
+    let keep = kind != shell.WORKED() && kind != shell.TYPED();
+    let w = w with { p = mac.step(app, w.p, shell.event(kind, time, a, b, c, f, said)) };
+    if kind == shell.KEY() {
+      mac.reply(d, mac.Answer.answer(if w.p.at.done { 1 } else { 0 }, 0, 0, 0, 0, 0, 0, 0))
+    }
+    let w = if keep { w } else { w with { work = Str.concat(text.clear(w.work), work) } };
+    Str.drop(work);
+    let w = if kind == shell.TIME() { w with { soon = false } } else { w };
+    // Where nothing calls for each picture of the screen, a timer does: before macOS 14, and without a screen.
+    let w = if kind == shell.TIME() && shell.rest(w.p, mac.now()) == 0 {
+      mac.picture(app, w)
+    } else {
+      w
+    };
+    mac.settle(app, w, dir, test)
+  }
+}
+
+fn mac.find(ghost S: Own, ghost M: Type, ref v: vec.Vec(mac.Window(S, M)), view: i64, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { if v[i].view == view { i } else { mac.find(v, view, i + 1) } } else { -1 }
+}
+
+proc mac.new_window(
+  ghost S: Own, ghost M: Type, ref app: window.Program(S, M), class: i64, ref name: Str, test: Bool,
+  from: i64
+) -> mac.Window(S, M) {
+  let place = mac.Rect.rect(mac.Point.point(0.0, 0.0), mac.Size.size(1000.0, 720.0));
+  let win = mac.init_window(mac.alloc(mac.class("NSWindow")), place, 15, 2, false);
+  mac.keep(win, false);
+  mac.title(win, mac.text(name));
+  mac.least(win, mac.Size.size(280.0, 200.0));
+  let view = mac.init_view(mac.alloc(class), place);
+  let layer = mac.new_layer();
+  mac.gravity(layer, mac.text("topLeft"));
+  mac.opaque(layer, true);
+  mac.set_layer(view, layer);
+  mac.want_layer(view, true);
+  mac.set_view(win, view);
+  // The window keeps it from here on.
+  mac.release(view);
+  mac.set_delegate(win, view);
+  mac.moves(win, true);
+  // The pointer comes, moves and goes: in the window that is in front, whatever its size.
+  let area = mac.area(mac.alloc(mac.class("NSTrackingArea")), place, 1 + 2 + 32 + 512, view);
+  mac.track(view, area);
+  mac.release(area);
+  let link = if mac.can(view, mac.sel("displayLinkWithTarget:selector:")) {
+    let l = mac.link(view, view, mac.sel("vowTick:"));
+    mac.start_link(l, mac.run_loop(), mac.common());
+    l
+  } else {
+    0
+  };
+  let p = fun.call(app.start, "/");
+  let w = mac.Window.window(
+    view, win, layer, link, 0, false, 0, 0, 0, 0, false, vec.new(paint.Area), vec.new(paint.Area),
+    "", "", 0, p
+  );
+  let w = mac.looked(app, w, test);
+  let on = mac.first(win, view);
+  if test {
+    // Nobody sees it, and the window that the user works in stays the one with the keyboard.
+    mac.see_through(win, 0.0);
+    mac.show_back(win);
+    w
+  } else {
+    mac.middle(win);
+    w
+  }
+}
+
+proc mac.set_line(d: i64, ref s: Str) { mac.replace_all(d, mac.data(s, Str.len(s))) }
+
+// One thing that happened.
+proc mac.happened(ghost S: Own, ghost M: Type, s: mac.State(S, M), d: i64) -> mac.State(S, M) {
+  let event = mac.string_of(d);
+  let view = draw.word(event, 0);
+  let event = {
+    let e = text.slice(event, 8, Str.len(event));
+    Str.drop(event);
+    e
+  };
+  let kind = draw.word(event, 0);
+  match s {
+    state(app, name, dir, class, windows, test, lines, line, quit) => {
+      let i = mac.find(windows, view, 0);
+      if kind == mac.NEW() {
+        Str.drop(event);
+        let w = mac.settle(app, mac.new_window(app, class, name, test, 0), dir, test);
+        let win = w.win;
+        if test && line == 0 { mac.after(w.view, mac.sel("vowScript:"), 0, 0.0) }
+        let s = mac.State.state(
+          app, name, dir, class, vec.push(windows, w), test, lines, line, quit
+        );
+        if !test { mac.show(win) }
+        s
+      } else if kind == mac.LINE() {
+        Str.drop(event);
+        let there = if 0 <= line && line < vec.len(lines) {
+          mac.set_line(d, lines[line]);
+          window.is_there(dir, lines[line])
+        } else {
+          mac.set_line(d, "quit");
+          true
+        };
+        if !there { mac.set_line(d, "wait 10") }
+        mac.State.state(
+          app, name, dir, class, windows, test, lines, if there { line + 1 } else { line }, quit
+        )
+      } else if kind == mac.QUIT() {
+        Str.drop(event);
+        vec.each(windows, proc(i, ref w) => mac.later(w.win, "close"));
+        if vec.len(windows) == 0 { mac.end_app() }
+        mac.State.state(app, name, dir, class, windows, test, lines, line, true)
+      } else if i < 0 || vec.len(windows) <= i {
+        Str.drop(event);
+        mac.State.state(app, name, dir, class, windows, test, lines, line, quit)
+      } else {
+        match vec.remove(windows, i) {
+          removed(rest, w) => if kind == mac.SHUT() {
+            Str.drop(event);
+            // AppKit still works with the window: it goes when the pool is emptied.
+            mac.set_delegate(w.win, 0);
+            mac.leave(w.win);
+            mac.free_window(app, w);
+            if vec.len(rest) == 0 { mac.end_app() }
+            mac.State.state(app, name, dir, class, rest, test, lines, line, quit)
+          } else {
+            let w = mac.window_event(app, w, dir, test, event, d);
+            mac.State.state(app, name, dir, class, vec.push(rest, w), test, lines, line, quit)
+          },
+        }
+      }
+    },
+  }
+}
+
+proc mac.free_state(ghost S: Own, ghost M: Type, s: mac.State(S, M)) {
+  match s {
+    state(app, name, dir, class, windows, test, lines, line, quit) => {
+      vec.drain(windows, proc(w) => mac.free_window(app, w));
+      window.free(app);
+      Str.drop(name);
+      Str.drop(dir);
+      vec.free_all(lines, fn(l) => Str.drop(l))
+    },
+  }
+}
+
+// AppKit has called a method, which has written down in `d` what happened.
+proc mac.heard(ghost S: Own, ghost M: Type, ref hosts: vec.Vec(mac.Host(S, M)), d: i64) {
+  if 0 < vec.len(hosts) {
+    let room = hosts[0].room;
+    if mac.peek(room) != 0 {
+      let n = mac.peek(room + 8);
+      if n < 4000 {
+        mac.poke(room + 8, (n + 1));
+        let sent = chan.put(hosts[0].later.sender, mac.retain(d));
+      }
+    } else {
+      match chan.recv(hosts[0].state.receiver) {
+        closed => Unit.unit,
+        got(s) => {
+          mac.poke(room, (1));
+          let s = loop (s: mac.State(S, M) = mac.happened(s, d)) -> mac.State(S, M) {
+            let n = mac.peek(room + 8);
+            if n <= 0 {
+              break(s)
+            } else {
+              mac.poke(room + 8, (n - 1));
+              match chan.recv(hosts[0].later.receiver) {
+                closed => break(s),
+                got(d) => {
+                  let s = mac.happened(s, d);
+                  mac.release(d);
+                  continue(s)
+                },
+              }
+            }
+          };
+          mac.poke(room, (0));
+          match chan.send(hosts[0].state.sender, s) {
+            sent => Unit.unit,
+            refused(s) => mac.free_state(s),
+          }
+        },
+      }
+    }
+  }
+}
+
+// ----- The beginning -----
+
+proc mac.new_view_class() -> i64 {
+  let c = mac.new_class(mac.class("NSView"), "VowView");
+  let ok = mac.adopt(c, mac.protocol("NSTextInputClient"));
+  let mouse: proc(name: Str) -> Unit = proc(name) => {
+    let ok = mac.method(c, mac.sel(name), mac.on_mouse, "v@:@");
+    Str.drop(name)
+  };
+  mouse("mouseDown:");
+  mouse("mouseUp:");
+  mouse("mouseDragged:");
+  mouse("mouseMoved:");
+  mouse("mouseEntered:");
+  mouse("mouseExited:");
+  mouse("rightMouseDown:");
+  mouse("rightMouseUp:");
+  mouse("scrollWheel:");
+  let ok = mac.method(c, mac.sel("keyDown:"), mac.on_key, "v@:@");
+  let ok = mac.asked(c, mac.sel("performKeyEquivalent:"), mac.on_command_key, "B@:@");
+  let ok = mac.asked(c, mac.sel("acceptsFirstResponder"), mac.yes, "B@:");
+  let ok = mac.asked(
+    c, mac.sel("applicationShouldTerminateAfterLastWindowClosed:"), mac.yes, "B@:@"
+  );
+  let ok = mac.asked(c, mac.sel("hasMarkedText"), mac.is_working, "B@:");
+  let other: proc(name: Str) -> Unit = proc(name) => {
+    let ok = mac.method(c, mac.sel(name), mac.on_other, "v@:@");
+    Str.drop(name)
+  };
+  other("vowTick:");
+  other("vowTime:");
+  other("vowScript:");
+  other("vowQuit:");
+  other("newDocument:");
+  other("windowDidResize:");
+  other("windowDidChangeBackingProperties:");
+  other("windowDidChangeOcclusionState:");
+  other("windowDidBecomeKey:");
+  other("windowDidResignKey:");
+  other("windowWillClose:");
+  other("viewDidChangeEffectiveAppearance");
+  other("copy:");
+  other("cut:");
+  other("paste:");
+  other("selectAll:");
+  other("undo:");
+  other("redo:");
+  other("doCommandBySelector:");
+  // What a proc cannot take or give goes through `forwardInvocation:`.
+  let ok = mac.method(c, mac.sel("forwardInvocation:"), mac.on_invocation, "v@:@");
+  let code = mac.code(c, mac.sel("vowNothing"));
+  let large = mac.symbol("_objc_msgForward_stret");
+  let forward: proc(name: Str, types: Str) -> Unit = proc(name, types) => {
+    let ok = mac.forward(
+      c, mac.sel(name), if large != 0 && Str.len(types) > 60 { large } else { code }, types
+    );
+    Str.drop(name);
+    Str.drop(types)
+  };
+  forward("insertText:replacementRange:", "v@:@{_NSRange=QQ}");
+  forward("setMarkedText:selectedRange:replacementRange:", "v@:@{_NSRange=QQ}{_NSRange=QQ}");
+  forward("unmarkText", "v@:");
+  forward("selectedRange", "{_NSRange=QQ}@:");
+  forward("markedRange", "{_NSRange=QQ}@:");
+  forward("attributedSubstringForProposedRange:actualRange:", "@@:{_NSRange=QQ}^{_NSRange=QQ}");
+  forward("validAttributesForMarkedText", "@@:");
+  forward(
+    "firstRectForCharacterRange:actualRange:",
+    "{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}"
+  );
+  forward("characterIndexForPoint:", "Q@:{CGPoint=dd}");
+  let ok = mac.method3(c, mac.sel("URLSession:dataTask:didReceiveData:"), mac.on_data, "v@:@@@");
+  let ok = mac.method3(c, mac.sel("URLSession:task:didCompleteWithError:"), mac.on_end, "v@:@@@");
+  mac.register(c);
+  c
+}
+
+proc mac.menus(app: i64, ref name: Str) {
+  let menu: proc(title: Str) -> i64 = proc(title) => {
+    let m = mac.menu(mac.alloc(mac.class("NSMenu")), mac.text(title));
+    Str.drop(title);
+    m
+  };
+  let line: proc(m: i64, title: Str, action: Str, key: Str) -> i64 = proc(
+    m, title, action, key
+  ) => {
+    let i = mac.item(m, mac.text(title), mac.sel(action), mac.text(key));
+    Str.drop(title);
+    Str.drop(action);
+    Str.drop(key);
+    i
+  };
+  let bar = menu("");
+  let under: proc(title: Str, m: i64) -> Unit = proc(title, m) => {
+    let i = line(bar, title, "submenuAction:", "");
+    mac.item_menu(i, m);
+    mac.release(m)
+  };
+  let m = menu("");
+  let i = line(m, $"Hide {name}", "hide:", "h");
+  let i = line(m, "Hide Others", "hideOtherApplications:", "h");
+  mac.item_mods(i, 1572864);
+  let i = line(m, "Show All", "unhideAllApplications:", "");
+  mac.add_item(m, mac.item_line());
+  let i = line(m, $"Quit {name}", "vowQuit:", "q");
+  under("", m);
+  let m = menu("File");
+  let i = line(m, "New Window", "newDocument:", "n");
+  let i = line(m, "Close Window", "performClose:", "w");
+  under("File", m);
+  let m = menu("Edit");
+  let i = line(m, "Undo", "undo:", "z");
+  let i = line(m, "Redo", "redo:", "Z");
+  mac.add_item(m, mac.item_line());
+  let i = line(m, "Cut", "cut:", "x");
+  let i = line(m, "Copy", "copy:", "c");
+  let i = line(m, "Paste", "paste:", "v");
+  let i = line(m, "Select All", "selectAll:", "a");
+  under("Edit", m);
+  let m = menu("Window");
+  let i = line(m, "Minimize", "performMiniaturize:", "m");
+  let i = line(m, "Zoom", "performZoom:", "");
+  let i = line(m, "Enter Full Screen", "toggleFullScreen:", "f");
+  mac.item_mods(i, 1310720);
+  mac.windows_menu(app, m);
+  under("Window", m);
+  mac.main_menu(app, bar);
+  mac.release(bar)
+}
+
+// Shows the page in a window until the last one is closed. Whether nothing went wrong.
+proc mac.run(
+  ghost S: Own, ghost M: Type, name: Str, start: proc(data: Str, url: Str) -> dom.Page(S, M),
+  step: proc(p: dom.Page(S, M), event: Str) -> dom.Page(S, M), stop: proc(p: dom.Page(S, M))
+) -> Bool {
+  let pool = mac.pool();
+  let script = match env.var("VOW_WINDOW") {
+    value(s) => s,
+    missing => "",
+    error(code) => "",
+  };
+  let test = Str.len(script) != 0;
+  let lines = if test {
+    match fs.read(script) {
+      ok(s) => {
+        let l = text.lines(s);
+        Str.drop(s);
+        text.to_vec(l)
+      },
+      error(code) => {
+        let why = io.message(code);
+        io.eprint_line($"cannot read {script}: {why}");
+        Str.drop(why);
+        vec.new(Str)
+      },
+    }
+  } else {
+    vec.new(Str)
+  };
+  Str.drop(script);
+  let home = match env.var(if test { "TMPDIR" } else { "HOME" }) {
+    value(s) => s,
+    missing => "/tmp",
+    error(code) => "/tmp",
+  };
+  let dir = if test { $"{home}/vow-window" } else { $"{home}/Library/Application Support/{name}" };
+  Str.drop(home);
+  mac.set_name(mac.process(), mac.text(name));
+  let app = mac.app();
+  let ok = mac.policy(app, if test { 1 } else { 0 });
+  let class = mac.new_view_class();
+  let helper = mac.init_view(
+    mac.alloc(class), mac.Rect.rect(mac.Point.point(0.0, 0.0), mac.Size.size(1.0, 1.0))
+  );
+  mac.app_delegate(app, helper);
+  if !test { mac.menus(app, name) }
+  let room = mac.room();
+  let host = mac.Host.host(room, chan.new(mac.State(S, M), 1), chan.new(i64, 4096));
+  let state = mac.State.state(
+    window.program(start, step, stop), name, dir, class, vec.new(mac.Window(S, M)), test, lines, 0,
+    false
+  );
+  match chan.send(host.state.sender, state) {
+    sent => Unit.unit,
+    refused(s) => mac.free_state(s),
+  }
+  let hosts = vec.push(vec.new(mac.Host(S, M)), host);
+  let title = mac.NAME();
+  mac.observe(
+    mac.center(), hosts,
+    proc(center, ref data, name, object, info) => mac.heard(S, M, data, object), mac.text(title)
+  );
+  Str.drop(title);
+  let d = mac.tell(helper, mac.NEW(), 0, 0, 0, 0, "");
+  if !test { mac.activate(app, true) }
+  mac.run_app(app);
+  mac.ignore(mac.center(), hosts);
+  mac.app_delegate(app, 0);
+  mac.release(helper);
+  vec.drain(hosts, proc(h) => match h {
+    host(room, state, later) => {
+      mac.give(room);
+      match state {
+        ends(a, b) => {
+          chan.finish(b, proc(s) => mac.free_state(s));
+          chan.close(a)
+        },
+      }
+      match later {
+        ends(a, b) => {
+          chan.drop(b);
+          chan.close(a)
+        },
+      }
+    },
+  });
+  mac.end_pool(pool);
+  true
+}

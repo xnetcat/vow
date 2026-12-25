@@ -205,13 +205,14 @@ type view.Scroll { scroll(id: i64, x: i64, y: i64, reach: i64) }
 // How places of the layout become places of the screen: `by` times the place, and `x` and `y` further.
 type view.Zoom { zoom(by: f64, x: f64, y: f64) }
 
-// `ids`: a number for each node that stays the same for the same thing. `tops`: which layer each node is in: the number of its outermost node. `was`: what was painted last. `text`: what is in the fields.
+// `ids`: a number for each node that stays the same for the same thing. `tops`: which layer each node is in: the number of its outermost node. `was`: what was painted last. `text`: what is in the fields. `late`: boxes that are painted after the rest of their group.
+type view.Late { late(i: i64, z: view.Zoom, clip: paint.Area) }
 type view.View : Own {
   view(
     nodes: vec.Vec(draw.Node), w: layout.Work(face.Faces), ids: vec.Vec(i64), tops: vec.Vec(i64),
     dress: vec.Vec(view.Dress), eases: view.Eases, ops: vec.Vec(view.Op),
     turns: vec.Vec(paint.Turn), was: vec.Vec(view.Op), scrolls: vec.Vec(view.Scroll),
-    edits: vec.Vec(edit.Edit), text: Str, dark: Bool
+    edits: vec.Vec(edit.Edit), text: Str, dark: Bool, late: vec.Vec(view.Late)
   ),
 }
 
@@ -222,12 +223,12 @@ proc view.new(faces: face.Faces) -> view.View {
       faces, vec.new(), vec.new(), vec.new(), vec.new(), vec.new(), vec.new(), 0, 0, 0, 0, 100
     ),
     vec.new(), vec.new(), vec.new(), view.no_eases(), vec.new(), vec.new(), vec.new(), vec.new(),
-    vec.new(edit.Edit), "", false
+    vec.new(edit.Edit), "", false, vec.new()
   )
 }
 proc view.free(v: view.View) -> Unit {
   match v {
-    view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark) => {
+    view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark, late) => {
       vec.drop(nodes);
       face.free(layout.finish(w));
       vec.drop(ids);
@@ -239,7 +240,8 @@ proc view.free(v: view.View) -> Unit {
       vec.drop(was);
       vec.drop(scrolls);
       vec.free_all(edits, edit.free);
-      Str.drop(text)
+      Str.drop(text);
+      vec.drop(late)
     },
   }
 }
@@ -275,6 +277,12 @@ fn view.float(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, which: i64, othe
     let x = f64.from_bits(draw.word(d.back.store[n.scope].body, at + 8));
     if x <. 1000000.0 && -1000000.0 <. x { x } else { other }
   }
+}
+
+// Whether the box `i` is shifted, scaled or turned.
+fn view.is_moved(ghost M: Type, ref d: draw.Draw(M), ref v: view.View, i: i64) -> Bool {
+  let has = fn(which: i64) => 0 <= view.has_fact(d, view.node(v, i), 13, which);
+  i64.and(layout.get_node(v.w.nodes, i).fact, 32) != 0 && (has(3) || has(4) || has(5) || has(7))
 }
 
 // ----- Numbers for things -----
@@ -526,7 +534,7 @@ proc view.arrange(
   ghost M: Type, ref d: draw.Draw(M), v: view.View, width: i64, height: i64, now: view.Now
 ) -> view.View {
   match v {
-    view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark) => {
+    view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark, late) => {
       vec.drop(nodes);
       vec.drop(ids);
       vec.drop(tops);
@@ -563,7 +571,7 @@ proc view.arrange(
                   break(
                     view.View.view(
                       nodes, view.inlines(nodes, w), ids, tops, vec.new(), eases, ops, turns, was,
-                      scrolls, edits, text, dark
+                      scrolls, edits, text, dark, late
                     )
                   )
                 },
@@ -886,7 +894,7 @@ type view.Wide : Own { wide(v: view.View, w: i64) }
 proc view.wide(v: view.View, ref s: Str, from: i64, to: i64, style: i64) -> view.Wide {
   match v {
     view(
-      nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark
+      nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark, late
     ) => match w {
       work(
         f, boxes, clips, info, looks, words, runs, out, out2, width, height, space
@@ -897,7 +905,7 @@ proc view.wide(v: view.View, ref s: Str, from: i64, to: i64, style: i64) -> view
             layout.Work.work(
               f, boxes, clips, info, looks, words, runs, out, out2, width, height, space
             ),
-            ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark
+            ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark, late
           ),
           x
         ),
@@ -1044,7 +1052,7 @@ fn view.inner(ghost M: Type, ref d: draw.Draw(M), ref v: view.View, i: i64) -> v
 fn view.move_text(v: view.View, id: i64, x: i64, y: i64) -> view.View {
   let k = view.edit_of(v.edits, id, 0);
   match v {
-    view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark) => {
+    view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark, late) => {
       let edits = if 0 <= k && k < vec.len(edits) {
         match vec.swap(edits, k, edit.new(0, "")) {
           taken(edits, e) => match vec.swap(edits, k, e with { x = x, y = y }) {
@@ -1057,7 +1065,9 @@ fn view.move_text(v: view.View, id: i64, x: i64, y: i64) -> view.View {
       } else {
         edits
       };
-      view.View.view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark)
+      view.View.view(
+        nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark, late
+      )
     },
   }
 }
@@ -1455,6 +1465,7 @@ rec {
       };
       let scale = if kind == 3 { scale *. (0.96 +. 0.04 *. part) } else { scale };
       let z = if kind == 2 { z with { y = z.y +. (1.0 -. part) *. 512.0 *. z.by } } else { z };
+      let mark = vec.len(v.late);
       let z = if scale ==. 1.0 {
         z
       } else {
@@ -1471,13 +1482,30 @@ rec {
         let v = view.push(v, 7, 0, paint.meet(view.bounds(v, i, z), clip), 0, 0, 0, 0, 0, 0, 0, 0);
         let begun = from < vec.len(v.ops);
         let v = view.whole(d, v, i, z, clip, turn, now);
+        let v = view.rest(d, v, mark, now);
         if begun {
           view.close(v, from, 7, f64.to_i64(dress.see *. 100.0 +. 0.5), 0, 0, 0, 0)
         } else {
           v
         }
+      } else if view.is_moved(d, v, i) || view.is_layer(v, i) {
+        view.rest(d, view.whole(d, v, i, z, clip, turn, now), mark, now)
       } else {
         view.whole(d, v, i, z, clip, turn, now)
+      }
+    }
+  }
+
+  // The boxes that waited since `mark`. A page paints what is shifted, scaled or turned after what stands still, too.
+  proc view.rest(
+    ghost M: Type, ref d: draw.Draw(M), v: view.View, mark: i64, now: view.Now
+  ) -> view.View {
+    loop (v: view.View = v, k: i64 = mark) -> view.View {
+      if 0 <= k && k < vec.len(v.late) {
+        let l = v.late[k];
+        continue(view.put(d, v, l.i, l.z, l.clip, now), k + 1)
+      } else {
+        break(v with { late = vec.truncate(v.late, mark, fn(l) => Unit.unit) })
       }
     }
   }
@@ -1537,12 +1565,14 @@ rec {
         v
       };
       let begun = from < vec.len(v.ops);
+      let mark = vec.len(v.late);
       let v = if n.role == 9 { view.field(d, v, i, z, own, now) } else { v };
       let v = if i64.and(info.fact, 2) != 0 {
         view.lines(d, v, i, z, own, b.x + layout.edge(v.w, l, 3), b.y + layout.edge(v.w, l, 0))
       } else {
-        view.kids(d, view.kids(d, v, i, z, own, false, now), i, z, own, true, now)
+        view.kids(d, view.kids(d, v, i, z, own, false, mark, now), i, z, own, true, mark, now)
       };
+      let v = if cuts { view.rest(d, v, mark, now) } else { v };
       let v = if begun {
         if from + 1 == vec.len(v.ops) {
           v with { ops = view.shorter(v.ops) }
@@ -1572,10 +1602,10 @@ rec {
     }
   }
 
-  // What is in the box `i`: first all that is not pinned, and then what is.
+  // What is in the box `i`: first all that is not pinned, and then what is. What is shifted lies between the two.
   proc view.kids(
     ghost M: Type, ref d: draw.Draw(M), v: view.View, i: i64, z: view.Zoom, clip: paint.Area,
-    pinned: Bool, now: view.Now
+    pinned: Bool, mark: i64, now: view.Now
   ) -> view.View {
     let end = layout.next_of(v.nodes, i);
     let flows = i64.and(layout.get_node(v.w.nodes, i).fact, 2) != 0;
@@ -1587,6 +1617,10 @@ rec {
         let pin = look.bits(layout.get_look(v.w.looks, k).flow, 21, 1) == 1;
         if view.is_layer(v, k) || pin != pinned {
           continue(v, next)
+        } else if view.is_moved(d, v, k) {
+          continue(v with { late = vec.push(v.late, view.Late.late(k, z, clip)) }, next)
+        } else if pinned {
+          continue(view.put(d, view.rest(d, v, mark, now), k, z, clip, now), next)
         } else {
           continue(view.put(d, v, k, z, clip, now), next)
         }
@@ -1599,14 +1633,14 @@ rec {
 proc view.record(ghost M: Type, ref d: draw.Draw(M), v: view.View, now: view.Now) -> view.View {
   let z = view.Zoom.zoom(now.scale /. 64.0, 0.0, 0.0);
   let v = match v {
-    view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark) => {
+    view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark, late) => {
       vec.drop(dress);
       vec.drop(was);
       vec.drop(turns);
       match view.dressed(d, nodes, ids, w, dark, eases, now) {
         dressed(dress, eases) => view.View.view(
           nodes, w, ids, tops, dress, eases, vec.new(), vec.new(), ops, scrolls, edits,
-          text.truncate(text, 0), dark
+          text.truncate(text, 0), dark, late
         ),
       }
     },
@@ -1614,7 +1648,9 @@ proc view.record(ghost M: Type, ref d: draw.Draw(M), v: view.View, now: view.Now
   let window = view.area(z, layout.Box.box(0, 0, v.w.width, v.w.height));
   let ground = look.resolve(d.back.theme, v.dark, look.ground());
   let shade = look.resolve(d.back.theme, v.dark, look.shade());
-  let v = view.put(d, view.box(v, window, window, 0, ground), 0, z, window, now);
+  let v = view.rest(
+    d, view.put(d, view.box(v, window, window, 0, ground), 0, z, window, now), 0, now
+  );
   loop (v: view.View = v, i: i64 = 1) -> view.View {
     if vec.len(v.nodes) <= i {
       break(v)
@@ -1872,7 +1908,7 @@ proc view.paint(
 ) -> view.Painted {
   match v {
     view(
-      nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark
+      nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark, late
     ) => match w {
       work(f, boxes, clips, info, looks, words, runs, out, out2, width, height, space) => {
         let h = loop (
@@ -1893,7 +1929,7 @@ proc view.paint(
                 layout.Work.work(
                   f, boxes, clips, info, looks, words, runs, out, out2, width, height, space
                 ),
-                ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark
+                ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark, late
               ),
               c
             )

@@ -1,0 +1,367 @@
+// The letters of a window on macOS, from CoreText: its shaping, its typefaces and its rasteriser, for `std/ui/face.vow`. No program can import this module; `std/ui/mac.vow` uses it.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/fun.vow";
+import "std/option.vow";
+import "std/float.vow";
+import "std/ui/look.vow";
+import "std/ui/layout.vow";
+import "std/ui/paint.vow";
+import "std/ui/face.vow";
+
+extern "C" type macfonts.Range { range(at: c.long, long: c.long) }
+extern "C" type macfonts.Point { point(x: c.double, y: c.double) }
+extern "C" type macfonts.Size { size(w: c.double, h: c.double) }
+extern "C" type macfonts.Rect { rect(at: macfonts.Point, size: macfonts.Size) }
+
+extern "C" proc macfonts.retain(o: c.address) -> c.address = "objc" "objc_retain";
+extern "C" proc macfonts.release(o: c.address) = "objc" "objc_release";
+extern "C" proc macfonts.pool() -> c.address = "objc" "objc_autoreleasePoolPush";
+extern "C" proc macfonts.end_pool(p: c.address) = "objc" "objc_autoreleasePoolPop";
+extern "C" proc macfonts.text(
+  ref s: c.string
+) -> c.address = "Foundation" "+[NSString stringWithUTF8String:]";
+extern "C" proc macfonts.table() -> c.address = "Foundation" "+[NSMutableDictionary dictionary]";
+extern "C" proc macfonts.get(
+  d: c.address, key: c.address
+) -> c.address = "Foundation" "-[NSDictionary objectForKey:]";
+extern "C" proc macfonts.put(
+  d: c.address, x: c.address, key: c.address
+) = "Foundation" "-[NSMutableDictionary setObject:forKey:]";
+extern "C" proc macfonts.number(
+  x: c.long
+) -> c.address = "Foundation" "+[NSNumber numberWithLong:]";
+extern "C" proc macfonts.count(a: c.address) -> c.ulong = "Foundation" "-[NSArray count]";
+extern "C" proc macfonts.nth(
+  a: c.address, i: c.ulong
+) -> c.address = "Foundation" "-[NSArray objectAtIndex:]";
+extern "C" proc macfonts.system(
+  size: c.double, weight: c.double
+) -> c.address = "AppKit" "+[NSFont systemFontOfSize:weight:]";
+extern "C" proc macfonts.digits(
+  size: c.double, weight: c.double
+) -> c.address = "AppKit" "+[NSFont monospacedDigitSystemFontOfSize:weight:]";
+extern "C" proc macfonts.code(
+  size: c.double, weight: c.double
+) -> c.address = "AppKit" "+[NSFont monospacedSystemFontOfSize:weight:]";
+extern "C" proc macfonts.manager() -> c.address = "AppKit" "+[NSFontManager sharedFontManager]";
+extern "C" proc macfonts.members(
+  m: c.address, family: c.address
+) -> c.address = "AppKit" "-[NSFontManager availableMembersOfFontFamily:]";
+extern "C" proc macfonts.family(
+  m: c.address, family: c.address, traits: c.ulong, weight: c.long, size: c.double
+) -> c.address = "AppKit" "-[NSFontManager fontWithFamily:traits:weight:size:]";
+extern "C" proc macfonts.slanted(
+  m: c.address, font: c.address, trait_: c.is(1)
+) -> c.address = "AppKit" "-[NSFontManager convertFont:toHaveTrait:]";
+extern "C" proc macfonts.alloc_string(class: c.address) -> c.address = "objc" "objc_alloc";
+extern "C" proc macfonts.class(ref name: c.string) -> c.address = "objc" "objc_getClass";
+extern "C" proc macfonts.styled(
+  a: c.address, s: c.address, with_: c.address
+) -> c.address = "Foundation" "-[NSAttributedString initWithString:attributes:]";
+extern "C" proc macfonts.line(
+  s: c.address
+) -> c.address = "CoreText" "CTLineCreateWithAttributedString";
+extern "C" proc macfonts.runs(l: c.address) -> c.address = "CoreText" "CTLineGetGlyphRuns";
+extern "C" proc macfonts.wide(
+  l: c.address, up: c.null, down: c.null, lead: c.null
+) -> c.double = "CoreText" "CTLineGetTypographicBounds";
+extern "C" proc macfonts.many(r: c.address) -> c.long = "CoreText" "CTRunGetGlyphCount";
+extern "C" proc macfonts.of(r: c.address) -> c.address = "CoreText" "CTRunGetAttributes";
+extern "C" proc macfonts.signs(
+  ghost n: i64, r: c.address, which: macfonts.Range, to: c.inout(Bytes(n))
+)
+  where 0 <= which.long && which.long * 2 <= n, which.long <= 1000000 = "CoreText" "CTRunGetGlyphs";
+extern "C" proc macfonts.places(
+  ghost n: i64, r: c.address, which: macfonts.Range, to: c.inout(Bytes(n))
+)
+  where 0 <= which.long && which.long * 16 <= n,
+    which.long <= 1000000 = "CoreText" "CTRunGetPositions";
+extern "C" proc macfonts.up(f: c.address) -> c.double = "CoreText" "CTFontGetAscent";
+extern "C" proc macfonts.down(f: c.address) -> c.double = "CoreText" "CTFontGetDescent";
+extern "C" proc macfonts.sized(
+  f: c.address, size: c.double, matrix: c.null, other: c.null
+) -> c.address = "CoreText" "CTFontCreateCopyWithAttributes";
+extern "C" proc macfonts.box(
+  f: c.address, how: c.is(0), sign: c.in(c.ushort), each: c.null, n: c.is(1)
+) -> macfonts.Rect = "CoreText" "CTFontGetBoundingRectsForGlyphs";
+extern "C" proc macfonts.draw(
+  f: c.address, sign: c.in(c.ushort), at: c.in(macfonts.Point), n: c.is(1), to: c.address
+) = "CoreText" "CTFontDrawGlyphs";
+extern "C" proc macfonts.canvas(
+  data: c.null, w: c.size, h: c.size, bits: c.is(8), row: c.size, space: c.null, alpha: c.is(7)
+) -> c.address
+  where 0 <= w, 0 <= h, 0 <= row = "CoreGraphics" "CGBitmapContextCreate";
+extern "C" proc macfonts.pixels(
+  to: c.address
+) -> c.address = "CoreGraphics" "CGBitmapContextGetData";
+extern "C" proc macfonts.smooth(
+  to: c.address, on: c.bool
+) = "CoreGraphics" "CGContextSetShouldSmoothFonts";
+extern "C" proc macfonts.between(
+  to: c.address, on: c.bool
+) = "CoreGraphics" "CGContextSetShouldSubpixelPositionFonts";
+extern "C" proc macfonts.exact(
+  to: c.address, on: c.bool
+) = "CoreGraphics" "CGContextSetShouldSubpixelQuantizeFonts";
+extern "C" proc macfonts.free_canvas(to: c.address) = "CoreGraphics" "CGContextRelease";
+extern "C" proc macfonts.fetch(ghost n: i64, to: c.inout(Bytes(n)), from: c.address, many: c.size)
+  where 0 <= many, many <= n = "c" "memcpy";
+
+// The typefaces that a theme names, as lists. `known`: a dictionary with the font for each style. `keep`: one with every font that a sign was given from, so that its number stays right.
+type macfonts.Letters : Own { letters(text: Str, display: Str, code: Str, known: i64, keep: i64) }
+
+fn macfonts.weight(w: i64) -> f64 {
+  if w <= 100 {
+    0.0 -. 0.8
+  } else if w <= 200 {
+    0.0 -. 0.6
+  } else if w <= 300 {
+    0.0 -. 0.4
+  } else if w <= 400 {
+    0.0
+  } else if w <= 500 {
+    0.23 *. f64.from_i64(w - 400) /. 100.0
+  } else if w <= 600 {
+    0.23 +. 0.07 *. f64.from_i64(w - 500) /. 100.0
+  } else if w <= 700 {
+    0.3 +. 0.1 *. f64.from_i64(w - 600) /. 100.0
+  } else if w <= 800 {
+    0.4 +. 0.16 *. f64.from_i64(w - 700) /. 100.0
+  } else {
+    0.62
+  }
+}
+// The same on the scale from 0 to 15 that families have.
+fn macfonts.step(w: i64) -> i64 {
+  if w <= 300 {
+    3
+  } else if w <= 400 {
+    5
+  } else if w <= 500 {
+    6
+  } else if w <= 600 {
+    8
+  } else if w <= 700 {
+    9
+  } else if w <= 800 {
+    10
+  } else {
+    11
+  }
+}
+
+// A font by the first name of the list that this Mac has.
+proc macfonts.choose(
+  ref names: Str, code: Bool, size: f64, weight: i64, slanted: Bool, digits: Bool
+) -> i64 {
+  let w = macfonts.weight(weight);
+  let own = if code {
+    macfonts.code(size, w)
+  } else if digits {
+    macfonts.digits(size, w)
+  } else {
+    macfonts.system(size, w)
+  };
+  let comma = ",";
+  let list = text.split(names, comma);
+  Str.drop(comma);
+  let found = loop (list: text.List = list, font: i64 = 0) -> i64 {
+    match list {
+      nil => break(font),
+      cons(name, rest) => {
+        let plain = text.trim(name);
+        Str.drop(name);
+        let font = if font != 0 {
+          font
+        } else {
+          match plain {
+            "system-ui" => own,
+            "-apple-system" => own,
+            "sans-serif" => own,
+            "ui-sans-serif" => own,
+            "monospace" => macfonts.code(size, w),
+            "ui-monospace" => macfonts.code(size, w),
+            "" => 0,
+            _ => {
+              let serif = match plain {
+                "serif" => true,
+                "ui-serif" => true,
+                _ => false,
+              };
+              let family = if serif { macfonts.text("New York") } else { macfonts.text(plain) };
+              let family = if serif && macfonts.members(macfonts.manager(), family) == 0 {
+                macfonts.text("Times New Roman")
+              } else {
+                family
+              };
+              if macfonts.members(macfonts.manager(), family) == 0 {
+                0
+              } else {
+                macfonts.family(
+                  macfonts.manager(), family, if 600 < weight { 2 } else { 0 },
+                  macfonts.step(weight), size
+                )
+              }
+            },
+          }
+        };
+        Str.drop(plain);
+        continue(rest, font)
+      },
+    }
+  };
+  let font = if found == 0 { own } else { found };
+  if slanted { macfonts.slanted(macfonts.manager(), font) } else { font }
+}
+
+proc macfonts.font(ref l: macfonts.Letters, style: i64) -> i64 {
+  let key = macfonts.number(style);
+  let old = macfonts.get(l.known, key);
+  if old != 0 {
+    old
+  } else {
+    let size = f64.from_i64(std.max(layout.size_of(style), 64)) /. 64.0;
+    let weight = face.weight(style);
+    let slanted = look.bits(style, 28, 1) == 1;
+    let digits = look.bits(style, 29, 1) == 1;
+    let kind = layout.face_of(style);
+    let font = if kind == 3 {
+      macfonts.choose(l.code, true, size, weight, slanted, digits)
+    } else if kind == 2 {
+      macfonts.choose(l.display, false, size, weight, slanted, digits)
+    } else {
+      macfonts.choose(l.text, false, size, weight, slanted, digits)
+    };
+    macfonts.put(l.known, font, key);
+    font
+  }
+}
+
+fn macfonts.word(ref s: Str, i: i64) -> i64 {
+  if 0 <= i && i <= Str.len(s) - 8 { text.word(s, i) } else { 0 }
+}
+fn macfonts.half(n: i64, ref b: Bytes(n), i: i64) -> i64 {
+  if 0 <= i && i < n - 1 { b[i] + 256 * b[i + 1] } else { 0 }
+}
+
+proc macfonts.shape(ref l: macfonts.Letters, s: Str, style: i64) -> face.Answer {
+  let pool = macfonts.pool();
+  let font = macfonts.font(l, style);
+  let r = if Str.len(s) == 0 {
+    // So far below the middle of a line that capitals and small letters together stand in it.
+    face.Answer.shaped(vec.new(), f64.to_i64((macfonts.up(font) -. macfonts.down(font)) *. 32.0))
+  } else {
+    let track = layout.track_of(style);
+    let with_ = macfonts.table();
+    macfonts.put(with_, font, macfonts.text("NSFont"));
+    let string = macfonts.styled(
+      macfonts.alloc_string(macfonts.class("NSAttributedString")), macfonts.text(s), with_
+    );
+    let line = macfonts.line(string);
+    let wide = f64.to_i64(macfonts.wide(line) *. 64.0 +. 0.5);
+    let runs = macfonts.runs(line);
+    let r = loop (k: i64 = 0, v: vec.Vec(face.Glyph) = vec.new()) -> face.Answer where 0 <= k {
+      if macfonts.count(runs) <= k {
+        let more = vec.len(v) * track;
+        break(face.Answer.shaped(v, wide + more))
+      } else {
+        let run = macfonts.nth(runs, k);
+        let n = std.min(std.max(macfonts.many(run), 0), 100000);
+        let used = macfonts.get(macfonts.of(run), macfonts.text("NSFont"));
+        let used = if used == 0 { font } else { used };
+        macfonts.put(l.keep, used, macfonts.number(used));
+        let signs = macfonts.signs(n * 2, run, macfonts.Range.range(0, n), Bytes.new(n * 2, 0));
+        let places = Bytes.to_str(
+          macfonts.places(n * 16, run, macfonts.Range.range(0, n), Bytes.new(n * 16, 0))
+        );
+        let v = loop (i: i64 = 0, v: vec.Vec(face.Glyph) = v) -> vec.Vec(face.Glyph) where 0 <= i {
+          if n <= i {
+            break(v)
+          } else {
+            let x = f64.from_bits(macfonts.word(places, 16 * i));
+            let g = macfonts.half(n * 2, signs, 2 * i);
+            let at = f64.to_i64(x *. 64.0 +. 0.5) + vec.len(v) * track;
+            continue(i + 1, vec.push(v, face.Glyph.glyph(used, g, at)))
+          }
+        };
+        Bytes.drop(signs);
+        Str.drop(places);
+        continue(k + 1, v)
+      }
+    };
+    macfonts.release(line);
+    macfonts.release(string);
+    r
+  };
+  Str.drop(s);
+  macfonts.end_pool(pool);
+  r
+}
+
+proc macfonts.mask(s: face.Sign) -> paint.Mask {
+  let font = macfonts.sized(s.font, f64.from_i64(s.size) /. 64.0);
+  let sign = i64.and(s.sign, 65535);
+  let b = macfonts.box(font, sign);
+  let whole = fn(x: f64) => f64.to_i64(f64.floor(f64.max(f64.min(x, 4000.0), 0.0 -. 4000.0)));
+  let none = b.size.w <=. 0.0 || b.size.h <=. 0.0;
+  // One pixel more at every side, for the edges.
+  let left = whole(b.at.x) - 1;
+  let right = whole(b.at.x +. b.size.w) + 3;
+  let low = whole(b.at.y) - 1;
+  let high = whole(b.at.y +. b.size.h) + 2;
+  let w = std.max(right - left, 0);
+  let h = std.max(high - low, 0);
+  let m = if none { paint.new_mask(0, 0, 0, 0) } else { paint.new_mask(left, 0 - high, w, h) };
+  let to = if none { 0 } else { macfonts.canvas(w, h, w) };
+  let m = if to == 0 {
+    m
+  } else {
+    macfonts.smooth(to, false);
+    macfonts.between(to, true);
+    macfonts.exact(to, false);
+    let part = f64.from_i64(s.part) *. 0.25;
+    macfonts.draw(
+      font, sign, macfonts.Point.point(f64.from_i64(0 - left) +. part, f64.from_i64(0 - low)), to
+    );
+    match m {
+      mask(w, h, x, y, n, px) => {
+        let from = macfonts.pixels(to);
+        let px = if from == 0 { px } else { macfonts.fetch(n, px, from, std.max(n, 0)) };
+        macfonts.free_canvas(to);
+        paint.Mask.mask(w, h, x, y, n, px)
+      },
+    }
+  };
+  macfonts.release(font);
+  m
+}
+
+proc macfonts.free(l: macfonts.Letters) {
+  match l {
+    letters(text, display, code, known, keep) => {
+      Str.drop(text);
+      Str.drop(display);
+      Str.drop(code);
+      macfonts.release(known);
+      macfonts.release(keep)
+    },
+  }
+}
+
+// The letters for a theme with these lists of names.
+proc macfonts.letters(text: Str, display: Str, code: Str) -> fun.Proc(face.Order, face.Answer) {
+  let l = macfonts.Letters.letters(
+    text, display, code, macfonts.retain(macfonts.table()), macfonts.retain(macfonts.table())
+  );
+  fun.new(
+    macfonts.Letters, face.Order, face.Answer, l, proc(
+      ref l: macfonts.Letters, o: face.Order
+    ) => match o {
+      shape(s, style) => macfonts.shape(l, s, style),
+      draw(s) => face.Answer.drawn(macfonts.mask(s)),
+    },
+    proc(l) => macfonts.free(l)
+  )
+}

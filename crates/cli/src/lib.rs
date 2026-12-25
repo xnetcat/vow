@@ -34,6 +34,12 @@ pub const STD_PATH: &str = "<std>/std.vow";
 /// The standard library in load order, as `(path, text)`. It is parsed with `builtin`
 /// declarations allowed and checked before every program.
 pub const STD_FILES: &[(&str, &str)] = &[(STD_BUILTINS_PATH, STD_BUILTINS_SOURCE), (STD_PATH, STD_SOURCE)];
+/// The modules that show a page in a window (`vow run --window`), which no program can import: they call the system.
+pub static WINDOW_MODULES: &[(&str, &str)] = &[
+    ("ui/window.vow", include_str!("../../../std/ui/window.vow")),
+    ("ui/macfonts.vow", include_str!("../../../std/ui/macfonts.vow")),
+    ("ui/mac.vow", include_str!("../../../std/ui/mac.vow")),
+];
 /// The modules of the standard library that a program gets only when it imports them, as
 /// `import "std/NAME.vow";`: the file's name in `std/` and its text. A module `NAME.vow`
 /// declares only names `NAME.*` (or `NAME`), may contain `builtin` declarations, and
@@ -662,6 +668,19 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
     }
     let program = vow_lower::lower_for(checked.checker.env(), target.backend())?;
     emit(checked, program, target, options)
+}
+
+/// The module that opens windows on `target`.
+pub fn window_host(target: Target) -> Option<&'static str> {
+    match target {
+        Target::MacosArm64 | Target::MacosX86_64 => Some("ui/mac.vow"),
+        _ => None,
+    }
+}
+
+/// Builds the program that shows a page in a window, from what [`load::load_window`] gave.
+pub fn build_window(checked: &Checked, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
+    build_test(checked, target, load::WINDOW_START, (0, 1), options)
 }
 
 /// [`build`] for [`Target::Wasm`], which uses nothing of the other targets.

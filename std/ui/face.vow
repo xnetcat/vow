@@ -80,6 +80,18 @@ proc face.forget(f: face.Faces, scale: f64) -> face.Faces {
   }
 }
 
+// Asks another source of letters from now on.
+proc face.with_host(
+  f: face.Faces, new: fun.Proc(face.Order, face.Answer), scale: f64
+) -> face.Faces {
+  match face.forget(f, scale) {
+    faces(host, scale, find, words, signs, look, known, size, ink, used, asked) => {
+      fun.drop(host);
+      face.Faces.faces(new, scale, find, words, signs, look, known, size, ink, used, asked)
+    },
+  }
+}
+
 // When this many bytes of masks or words are known, everything is forgotten before the next picture.
 proc face.tidy(f: face.Faces) -> face.Faces {
   if 33554432 < f.used || 400000 < vec.len(f.words) {

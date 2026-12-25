@@ -1,0 +1,78 @@
+// A program for the tests of real windows: it writes into its storage what a window tells it.
+import "std/ui/dom.vow";
+import "std/ui/kit.vow";
+
+type Model : Own { model(text: Str, notes: Str, asks: Bool) }
+type Msg { typed, noted, send, good, bad, ask, close, again }
+
+fn instead(old: Str, ref new: Str) -> Str {
+  Str.drop(old);
+  Str.clone(new)
+}
+fn start(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  let s = ui.done(Model, Msg, Model.model("", "", false));
+  ui.title(ui.stored(s, "typed", Msg.again, Msg.close), "Harbour")
+}
+fn free_model(s: Model) -> Unit {
+  match s {
+    model(text, notes, asks) => {
+      Str.drop(text);
+      Str.drop(notes)
+    },
+  }
+}
+
+proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  match m {
+    typed => {
+      let s = s with { text = instead(s.text, input.text) };
+      ui.store(ui.done(Model, Msg, s), "typed", Str.clone(input.text))
+    },
+    noted => {
+      let s = s with { notes = instead(s.notes, input.text) };
+      ui.store(ui.done(Model, Msg, s), "noted", Str.clone(input.text))
+    },
+    again => ui.store(ui.done(Model, Msg, s), "before", Str.clone(input.text)),
+    send => {
+      let url = Str.clone(s.text);
+      let body = if Str.len(s.notes) == 0 { "" } else { Str.clone(s.notes) };
+      let method = if Str.len(body) == 0 { "GET" } else { "POST" };
+      ui.fetch(ui.done(Model, Msg, s), "send", method, url, body, Msg.good, Msg.bad)
+    },
+    good => {
+      let said = $"good {input.number} {input.text}";
+      ui.store(ui.done(Model, Msg, s), "answer", said)
+    },
+    bad => {
+      let said = $"bad {input.number} {input.text}";
+      ui.store(ui.done(Model, Msg, s), "answer", said)
+    },
+    ask => ui.done(Model, Msg, s with { asks = true }),
+    close => ui.done(Model, Msg, s with { asks = false }),
+  }
+}
+
+fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  let d = draw.box(d, look.pad(look.col(16), 24), fn(d) => {
+    let d = kit.field(d, kit.asks("text", "Address"), s.text, Msg.typed);
+    let d = kit.field(d, kit.asks("notes", "Notes"), s.notes, Msg.noted);
+    let d = kit.button(d, kit.Kind.main, "Send", Msg.send);
+    kit.button(d, kit.Kind.plain, "Ask", Msg.ask)
+  });
+  if s.asks {
+    kit.dialog(
+      d, "ask", "Leave the harbour?", Msg.close,
+      fn(d) => kit.button(d, kit.Kind.plain, "Stay", Msg.close)
+    )
+  } else {
+    d
+  }
+}
+
+export proc page.start(data: Str, url: Str) -> dom.Page(Model, Msg) { dom.start(data, url, start) }
+export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) {
+  dom.step(p, event, update, show)
+}
+export proc page.stop(p: dom.Page(Model, Msg)) { dom.stop(p, fn(s) => free_model(s)) }
+
+proc main() {}
