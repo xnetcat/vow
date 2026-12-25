@@ -85,9 +85,6 @@ extern "C" proc mac.clock() -> c.double = "QuartzCore" "CACurrentMediaTime";
 
 // ----- Foundation -----
 
-extern "C" proc mac.text(
-  ref s: c.string
-) -> c.address = "Foundation" "+[NSString stringWithUTF8String:]";
 extern "C" proc mac.read(s: c.address) -> option.Owned(
   c.string
 ) = "Foundation" "-[NSString UTF8String]";
@@ -505,7 +502,7 @@ proc mac.say(view: i64, event: Str) -> i64 {
   let d = mac.data(s, Str.len(s));
   Str.drop(s);
   let name = mac.NAME();
-  mac.post(mac.center(), mac.text(name), d);
+  mac.post(mac.center(), macfonts.text(name), d);
   Str.drop(name);
   d
 }
@@ -860,7 +857,7 @@ proc mac.script_key(view: i64, name: Str) {
   match mac.strip(name, 0, 5) {
     press(name, mods) => {
       let code = mac.code_of(name, 127);
-      let letters = mac.text(name);
+      let letters = macfonts.text(name);
       let e = mac.key_event(
         10, mac.Point.point(0.0, 0.0), mods, mac.clock(), 0, letters, letters, false,
         if 0 < code && code < 128 { code } else { 200 }
@@ -930,11 +927,11 @@ proc mac.script(view: i64) -> i64 {
       0
     },
     "text" => {
-      mac.insert(view, mac.text(rest), mac.Range.range(mac.NOWHERE(), 0));
+      mac.insert(view, macfonts.text(rest), mac.Range.range(mac.NOWHERE(), 0));
       0
     },
     "work" => {
-      let s = mac.text(rest);
+      let s = macfonts.text(rest);
       mac.mark(view, s, mac.Range.range(mac.length(s), 0), mac.Range.range(mac.NOWHERE(), 0));
       0
     },
@@ -971,7 +968,7 @@ proc mac.script(view: i64) -> i64 {
       if o == 0 {
         io.eprint_line($"no field has this name: {name}")
       } else {
-        mac.part_fill(o, mac.text(s))
+        mac.part_fill(o, macfonts.text(s))
       }
       Str.drop(name);
       Str.drop(s);
@@ -1093,7 +1090,7 @@ fn mac.MOST() -> i64 { 16777216 } // bytes of an answer
 // Sends the request `id` of a program. The view gets the answer: `mac.on_data` its parts, `mac.on_end` its end.
 proc mac.fetch(view: i64, id: i64, ref method: Str, ref url: Str, ref body: Str) -> Bool {
   let web = text.starts_with(url, "https://") || text.starts_with(url, "http://");
-  let to = if web { mac.url(mac.text(url)) } else { 0 };
+  let to = if web { mac.url(macfonts.text(url)) } else { 0 };
   if to == 0 {
     false
   } else {
@@ -1107,14 +1104,14 @@ proc mac.fetch(view: i64, id: i64, ref method: Str, ref url: Str, ref body: Str)
       s
     };
     let r = mac.request(to, 30.0);
-    mac.set_method(r, mac.text(method));
+    mac.set_method(r, macfonts.text(method));
     if Str.len(body) != 0 {
       mac.set_body(r, mac.data(body, Str.len(body)));
-      mac.set_header(r, mac.text("application/json"), mac.text("Content-Type"))
+      mac.set_header(r, macfonts.text("application/json"), macfonts.text("Content-Type"))
     }
     let t = mac.task(session, r);
     let name = $"{id}";
-    mac.name_task(t, mac.text(name));
+    mac.name_task(t, macfonts.text(name));
     Str.drop(name);
     mac.keep_with(t, key, mac.no_data());
     mac.resume(t);
@@ -1252,16 +1249,16 @@ proc mac.free_window(
 
 proc mac.new_surface(w: i64, h: i64) -> i64 {
   let d = mac.objects();
-  mac.put(d, mac.number(w), mac.text("IOSurfaceWidth"));
-  mac.put(d, mac.number(h), mac.text("IOSurfaceHeight"));
-  mac.put(d, mac.number(4), mac.text("IOSurfaceBytesPerElement"));
-  mac.put(d, mac.number(1111970369), mac.text("IOSurfacePixelFormat"));
+  mac.put(d, mac.number(w), macfonts.text("IOSurfaceWidth"));
+  mac.put(d, mac.number(h), macfonts.text("IOSurfaceHeight"));
+  mac.put(d, mac.number(4), macfonts.text("IOSurfaceBytesPerElement"));
+  mac.put(d, mac.number(1111970369), macfonts.text("IOSurfacePixelFormat"));
   let s = mac.surface(d);
-  let space = mac.space(mac.text("kCGColorSpaceSRGB"));
+  let space = mac.space(macfonts.text("kCGColorSpaceSRGB"));
   if s != 0 && space != 0 {
     let list = mac.space_list(space);
     if list != 0 {
-      mac.set_value(s, mac.text("IOSurfaceColorSpace"), list);
+      mac.set_value(s, macfonts.text("IOSurfaceColorSpace"), list);
       mac.release(list)
     }
     mac.release(space)
@@ -1421,7 +1418,7 @@ proc mac.cursor(kind: i64) -> i64 {
 
 // Tests have a clipboard of their own, so that the one of the user stays as it is.
 proc mac.clipboard(test: Bool) -> i64 {
-  if test { mac.board_named(mac.text("VowTest")) } else { mac.board() }
+  if test { mac.board_named(macfonts.text("VowTest")) } else { mac.board() }
 }
 fn mac.PLAIN() -> Str { "public.utf8-plain-text" }
 
@@ -1474,24 +1471,24 @@ proc mac.orders(
                 window.forget(dir, orders[i].a);
                 p
               } else if kind == 15 {
-                let url = mac.url(mac.text(orders[i].a));
+                let url = mac.url(macfonts.text(orders[i].a));
                 if url != 0 && !test && window.opens(orders[i].a) {
                   let ok = mac.open(mac.workspace(), url);
                 }
                 p
               } else if kind == 18 {
-                mac.title(win, mac.text(orders[i].a));
+                mac.title(win, macfonts.text(orders[i].a));
                 p
               } else if kind == 30 {
                 let b = mac.clipboard(test);
                 let n = mac.clear(b);
                 let kind = mac.PLAIN();
-                let ok = mac.copied(b, mac.text(orders[i].a), mac.text(kind));
+                let ok = mac.copied(b, macfonts.text(orders[i].a), macfonts.text(kind));
                 Str.drop(kind);
                 p
               } else if kind == 31 {
                 let kind = mac.PLAIN();
-                let s = mac.string(mac.pasted(mac.clipboard(test), mac.text(kind)));
+                let s = mac.string(mac.pasted(mac.clipboard(test), macfonts.text(kind)));
                 Str.drop(kind);
                 if Str.len(s) == 0 {
                   Str.drop(s);
@@ -1530,7 +1527,7 @@ proc mac.orders(
 // The name for all the ways in which the run loop waits. A display link wants this very object, and does nothing for a text that is equal.
 proc mac.common() -> i64 {
   let at = mac.symbol("NSRunLoopCommonModes");
-  if at != 0 { mac.peek(at) } else { mac.text("kCFRunLoopCommonModes") }
+  if at != 0 { mac.peek(at) } else { macfonts.text("kCFRunLoopCommonModes") }
 }
 
 proc mac.plan(ghost S: Own, ghost M: Type, w: mac.Window(S, M), test: Bool) -> mac.Window(S, M) {
@@ -1804,11 +1801,11 @@ proc mac.new_window(
   let place = mac.Rect.rect(mac.Point.point(0.0, 0.0), mac.Size.size(1000.0, 720.0));
   let win = mac.init_window(mac.alloc(mac.class("NSWindow")), place, 15, 2, false);
   mac.keep(win, false);
-  mac.title(win, mac.text(name));
+  mac.title(win, macfonts.text(name));
   mac.least(win, mac.Size.size(280.0, 200.0));
   let view = mac.init_view(mac.alloc(class), place);
   let layer = mac.new_layer();
-  mac.gravity(layer, mac.text("topLeft"));
+  mac.gravity(layer, macfonts.text("topLeft"));
   mac.opaque(layer, true);
   mac.set_layer(view, layer);
   mac.want_layer(view, true);
@@ -2050,14 +2047,14 @@ proc mac.new_view_class() -> i64 {
 
 proc mac.menus(app: i64, ref name: Str) {
   let menu: proc(title: Str) -> i64 = proc(title) => {
-    let m = mac.menu(mac.alloc(mac.class("NSMenu")), mac.text(title));
+    let m = mac.menu(mac.alloc(mac.class("NSMenu")), macfonts.text(title));
     Str.drop(title);
     m
   };
   let line: proc(m: i64, title: Str, action: Str, key: Str) -> i64 = proc(
     m, title, action, key
   ) => {
-    let i = mac.item(m, mac.text(title), mac.sel(action), mac.text(key));
+    let i = mac.item(m, macfonts.text(title), mac.sel(action), macfonts.text(key));
     Str.drop(title);
     Str.drop(action);
     Str.drop(key);
@@ -2138,7 +2135,7 @@ proc mac.run(
   };
   let dir = if test { $"{home}/vow-window" } else { $"{home}/Library/Application Support/{name}" };
   Str.drop(home);
-  mac.set_name(mac.process(), mac.text(name));
+  mac.set_name(mac.process(), macfonts.text(name));
   let app = mac.app();
   let ok = mac.policy(app, if test { 1 } else { 0 });
   let class = mac.new_view_class();
@@ -2161,7 +2158,8 @@ proc mac.run(
   let title = mac.NAME();
   mac.observe(
     mac.center(), hosts,
-    proc(center, ref data, name, object, info) => mac.heard(S, M, data, object), mac.text(title)
+    proc(center, ref data, name, object, info) => mac.heard(S, M, data, object),
+    macfonts.text(title)
   );
   Str.drop(title);
   let d = mac.tell(helper, mac.NEW(), 0, 0, 0, 0, "");

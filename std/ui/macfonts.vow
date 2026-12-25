@@ -9,6 +9,7 @@ import "std/ui/look.vow";
 import "std/ui/layout.vow";
 import "std/ui/paint.vow";
 import "std/ui/face.vow";
+import "std/ui/shell.vow";
 
 extern "C" type macfonts.Range { range(at: c.long, long: c.long) }
 extern "C" type macfonts.Point { point(x: c.double, y: c.double) }
@@ -19,9 +20,16 @@ extern "C" proc macfonts.retain(o: c.address) -> c.address = "objc" "objc_retain
 extern "C" proc macfonts.release(o: c.address) = "objc" "objc_release";
 extern "C" proc macfonts.pool() -> c.address = "objc" "objc_autoreleasePoolPush";
 extern "C" proc macfonts.end_pool(p: c.address) = "objc" "objc_autoreleasePoolPop";
-extern "C" proc macfonts.text(
+extern "C" proc macfonts.string(
   ref s: c.string
 ) -> c.address = "Foundation" "+[NSString stringWithUTF8String:]";
+// Every text goes to the system by this one: a zero byte would end the program in the call above, and for what is not UTF-8 it gives nothing.
+proc macfonts.text(ref s: Str) -> i64 {
+  let all = shell.plain(s);
+  let r = macfonts.string(all);
+  Str.drop(all);
+  r
+}
 extern "C" proc macfonts.table() -> c.address = "Foundation" "+[NSMutableDictionary dictionary]";
 extern "C" proc macfonts.get(
   d: c.address, key: c.address

@@ -7,6 +7,7 @@ import "std/float.vow";
 import "std/ui/draw.vow";
 import "std/ui/layout.vow";
 import "std/ui/reader.vow";
+import "std/ui/macfonts.vow";
 
 extern "C" type macread.Point { point(x: c.double, y: c.double) }
 extern "C" type macread.Size { size(w: c.double, h: c.double) }
@@ -22,9 +23,6 @@ extern "C" proc macread.keep(
 extern "C" proc macread.kept(
   o: c.address, key: c.address
 ) -> c.address = "objc" "objc_getAssociatedObject";
-extern "C" proc macread.text(
-  ref s: c.string
-) -> c.address = "Foundation" "+[NSString stringWithUTF8String:]";
 extern "C" proc macread.number(x: c.long) -> c.address = "Foundation" "+[NSNumber numberWithLong:]";
 extern "C" proc macread.long(x: c.address) -> c.long = "Foundation" "-[NSNumber longValue]";
 extern "C" proc macread.equal(
@@ -169,15 +167,15 @@ fn macread.role(ref p: reader.Part) -> Str {
 // Whether the text of the part is its value, and it has no name.
 fn macread.is_text(role: i64) -> Bool { role == 1 || role == 24 || role == 47 || role == 100 }
 
-proc macread.string(ref s: Str) -> i64 { if Str.len(s) == 0 { 0 } else { macread.text(s) } }
+proc macread.string(ref s: Str) -> i64 { if Str.len(s) == 0 { 0 } else { macfonts.text(s) } }
 
 proc macread.value(ref p: reader.Part) -> i64 {
   let r = p.role;
   let state = fn(what: draw.Is) => std.max(reader.state(p, what), 0);
   if r == 9 {
-    macread.text(p.value)
+    macfonts.text(p.value)
   } else if macread.is_text(r) {
-    macread.text(p.name)
+    macfonts.text(p.name)
   } else if r == 2 {
     macread.number(p.level)
   } else if 5 <= r && r <= 7 {
@@ -230,7 +228,7 @@ proc macread.show(view: i64, class: i64, high: i64, ref parts: vec.Vec(reader.Pa
       vec.drop(lists);
       // A number in the place of the list of the last time.
       if macread.changed(view, macread.sel("vowOrder"), macread.number(order)) && known != 0 {
-        macread.post(view, macread.text("AXLayoutChanged"))
+        macread.post(view, macfonts.text("AXLayoutChanged"))
       }
       break(has)
     } else {
@@ -246,7 +244,7 @@ proc macread.show(view: i64, class: i64, high: i64, ref parts: vec.Vec(reader.Pa
       let sub = text.nth(list, 1, "");
       text.drop_list(list);
       Str.drop(names);
-      macread.set_role(o, macread.text(role));
+      macread.set_role(o, macfonts.text(role));
       macread.set_subrole(o, macread.string(sub));
       Str.drop(role);
       Str.drop(sub);
@@ -291,18 +289,18 @@ proc macread.show(view: i64, class: i64, high: i64, ref parts: vec.Vec(reader.Pa
       macread.keep(o, macread.sel("vowView"), home);
       macread.keep(o, macread.sel("vowHas"), if id == focus && focus != 0 { key } else { 0 });
       if macread.changed(o, value, macread.value(parts[i])) && old != 0 {
-        macread.post(o, macread.text("AXValueChanged"))
+        macread.post(o, macfonts.text("AXValueChanged"))
       }
       // What a program says by itself.
       let r = parts[i].role;
       if r == 32 || r == 33 {
         if macread.changed(o, macread.sel("vowSaid"), named) && known != 0 && named != 0 {
           let info = macread.objects();
-          macread.put(info, named, macread.text("AXAnnouncementKey"));
+          macread.put(info, named, macfonts.text("AXAnnouncementKey"));
           macread.put(
-            info, macread.number(if r == 32 { 90 } else { 50 }), macread.text("AXPriorityKey")
+            info, macread.number(if r == 32 { 90 } else { 50 }), macfonts.text("AXPriorityKey")
           );
-          macread.post_with(view, macread.text("AXAnnouncementRequested"), info)
+          macread.post_with(view, macfonts.text("AXAnnouncementRequested"), info)
         }
       }
       continue(
@@ -314,6 +312,6 @@ proc macread.show(view: i64, class: i64, high: i64, ref parts: vec.Vec(reader.Pa
   macread.keep(view, macread.sel("vowTop"), top);
   macread.keep(view, macread.sel("vowParts"), all);
   if macread.changed(view, macread.sel("vowFocus"), has) && has != 0 && known != 0 {
-    macread.post(has, macread.text("AXFocusedUIElementChanged"))
+    macread.post(has, macfonts.text("AXFocusedUIElementChanged"))
   }
 }

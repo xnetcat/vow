@@ -64,6 +64,24 @@ fn shell.USED() -> i64 { 15 }
 fn shell.ADDRESS() -> i64 { 16 }
 fn shell.CHOOSE() -> i64 { 17 }
 
+// The characters of `s` from `i` on; those from `from` on are still to be appended.
+fn shell.plain_from(out: Str, ref s: Str, from: i64, i: i64) -> Str
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let n = text.utf8_at(s, i);
+    if 0 < n && n <= 4 && s[i] != 0 {
+      shell.plain_from(out, s, from, i + n)
+    } else {
+      let next = i + if n < 0 && -4 < n { 0 - n } else { 1 };
+      shell.plain_from(Str.concat(text.append_range(out, s, from, i), "\u{fffd}"), s, next, next)
+    }
+  } else {
+    text.append_range(out, s, from, Str.len(s))
+  }
+}
+// A text of the program as the functions and messages of a system take it: what is not UTF-8, and each zero byte, is U+FFFD.
+fn shell.plain(ref s: Str) -> Str { shell.plain_from("", s, 0, 0) }
+
 proc shell.event(kind: i64, time: i64, a: i64, b: i64, c: i64, d: i64, said: Str) -> Str {
   let s = text.with_capacity(48 + Str.len(said));
   let s = text.push_word(text.push_word(text.push_word(s, kind), time), a);
