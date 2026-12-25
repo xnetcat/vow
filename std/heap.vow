@@ -1681,6 +1681,23 @@ fn heap.pop(
   }
 }
 
+// The value that `heap.pop` takes out with the proof that it stood first, and nothing about the order.
+type heap.First(T: Own, le: (ref x: T, ref y: T) -> Bool, from: heap.Heap(T, le)) : Own {
+  first(
+    rest: heap.Heap(T, le), value: T, ghost len: Eq(i64, heap.len(rest), heap.len(from) - 1),
+    ghost is: (ghost lo: 0 <= 0, ghost hi: 0 < vec.len(from.items))
+      -> Eq(T, value, vec.at(T, from.items, 0, lo, hi)),
+  ),
+}
+
+fn heap.pop_first(
+  ghost T: Own, le: (ref x: T, ref y: T) -> Bool, h: heap.Heap(T, le)
+) -> heap.First(T, le, h)
+  where 0 < heap.len(h) {
+  let popped(rest, value, len, first, ordered, least) = heap.pop(h);
+  heap.First.first(T, le, h, rest, value, len, first)
+}
+
 // What `heap.replace` gives: as `heap.Popped`, but the value taken out may come before the others only if it may come before `x`.
 type heap.Replaced(T: Own, le: (ref x: T, ref y: T) -> Bool, from: heap.Heap(T, le), x: T) : Own {
   popped(

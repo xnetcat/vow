@@ -516,6 +516,13 @@ fn vec.swap_slot(
 }
 
 // A write, here as `vec.swap(..).rest`, keeps the length and every other element.
+// `v` with `x` for element `i`. The laws below say it of `vec.swap(..).rest`, which this is, since they are also for elements
+// that cannot be copied: this function drops the old one.
+fn vec.put(ghost T: Type, v: vec.Vec(T), i: i64, x: T) -> vec.Vec(T)
+  where lo: 0 <= i, hi: i < vec.len(v) {
+  vec.swap(T, v, i, x, lo, hi).rest
+}
+
 fn vec.len_put(
   ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost x: T, ghost lo: 0 <= i,
   ghost hi: i < vec.len(v)
@@ -643,51 +650,74 @@ fn vec.same_len(
   eq.trans(eq.cong(vec.Vec(T), i64, fn(ref v: vec.Vec(T)) => vec.len(v), v, w, is), len)
 }
 
-fn vec.push_long(
-  ghost T: Own, ghost v: vec.Vec(T), ghost x: T, ghost n: i64,
-  ghost len: Eq(i64, vec.len(v), n - 1), ghost some: 0 < n
-) -> Eq(i64, vec.len(vec.push(v, x)), n) {
-  ghost let _ = vec.len_push_is(v, x);
-  auto
+// `out` and behind it the elements of `v` from `vec.len(out)` to `n`.
+fn vec.prefix_onto(ghost T: Type, ref v: vec.Vec(T), n: i64, out: vec.Vec(T)) -> vec.Vec(T)
+  where hi: n <= vec.len(v), le: vec.len(out) <= n decreases n - vec.len(out) {
+  if vec.len(out) < n {
+    let x = v[vec.len(out)];
+    vec.prefix_onto(v, n, vec.push(out, x))
+  } else {
+    out
+  }
 }
 
 // The first `n` elements of `v`, as a vector of its own.
 fn vec.prefix(ghost T: Type, ref v: vec.Vec(T), n: i64) -> vec.Vec(T)
-  where lo: 0 <= n, hi: n <= vec.len(v) decreases n {
-  if n == 0 with none { vec.new() } else { vec.push(vec.prefix(v, n - 1), v[n - 1]) }
+  where lo: 0 <= n, hi: n <= vec.len(v) {
+  vec.prefix_onto(v, n, vec.new())
 }
 
-fn vec.prefix_step(
-  ghost T: Type, ghost v: vec.Vec(T), ghost n: i64, ghost lo: 0 <= n, ghost hi: n <= vec.len(v),
-  ghost some: Eq(Bool, n == 0, false)
+fn vec.prefix_onto_step(
+  ghost T: Type, ghost v: vec.Vec(T), ghost n: i64, ghost out: vec.Vec(T),
+  ghost hi: n <= vec.len(v), ghost le: vec.len(out) <= n, ghost more: vec.len(out) < n
 ) -> Eq(
-  vec.Vec(T), vec.prefix(T, v, n, lo, hi),
-  vec.push(vec.prefix(T, v, n - 1, auto, auto), vec.at(T, v, n - 1, auto, auto))
+  vec.Vec(T), vec.prefix_onto(T, v, n, out, hi, le),
+  vec.prefix_onto(T, v, n, vec.push(out, vec.at(T, v, vec.len(out), auto, auto)), auto, auto)
 ) {
   eq.trans(
-    vec.prefix.unfold(T, v, n, lo, hi),
-    std.mem.other(
-      vec.Vec(T), n == 0, vec.new(T),
-      vec.push(vec.prefix(T, v, n - 1, auto, auto), vec.at(T, v, n - 1, auto, auto)), some
+    vec.prefix_onto.unfold(T, v, n, out, hi, le),
+    std.mem.then(
+      vec.Vec(T), vec.len(out) < n,
+      vec.prefix_onto(T, v, n, vec.push(out, vec.at(T, v, vec.len(out), auto, auto)), auto, auto),
+      out, more
     ),
   )
+}
+
+fn vec.prefix_onto_end(
+  ghost T: Type, ghost v: vec.Vec(T), ghost n: i64, ghost out: vec.Vec(T),
+  ghost hi: n <= vec.len(v), ghost le: vec.len(out) <= n,
+  ghost end: Eq(Bool, vec.len(out) < n, false)
+) -> Eq(vec.Vec(T), vec.prefix_onto(T, v, n, out, hi, le), out) {
+  auto
+}
+
+fn vec.len_prefix_onto(
+  ghost T: Type, ghost v: vec.Vec(T), ghost n: i64, ghost out: vec.Vec(T),
+  ghost hi: n <= vec.len(v), ghost le: vec.len(out) <= n
+) -> Eq(i64, vec.len(vec.prefix_onto(T, v, n, out, hi, le)), n) decreases n - vec.len(out) {
+  ghost let is: Eq(i64, vec.len(vec.prefix_onto(T, v, n, out, hi, le)), n) = if vec.len(out)
+    < n with more {
+    ghost let next: vec.Vec(T) = vec.push(out, vec.at(T, v, vec.len(out), auto, auto));
+    vec.same_len(
+      T, vec.prefix_onto(T, v, n, out, hi, le), vec.prefix_onto(T, v, n, next, auto, auto), n,
+      vec.prefix_onto_step(T, v, n, out, hi, le, more),
+      vec.len_prefix_onto(T, v, n, next, auto, auto)
+    )
+  } else {
+    vec.same_len(
+      T, vec.prefix_onto(T, v, n, out, hi, le), out, n,
+      vec.prefix_onto_end(T, v, n, out, hi, le, auto), auto
+    )
+  };
+  auto
 }
 
 fn vec.len_prefix(
   ghost T: Type, ghost v: vec.Vec(T), ghost n: i64
 ) -> Eq(i64, vec.len(vec.prefix(T, v, n, lo, hi)), n)
-  where lo: 0 <= n, hi: n <= vec.len(v) decreases n {
-  ghost let is: Eq(i64, vec.len(vec.prefix(T, v, n, lo, hi)), n) = if n == 0 with none {
-    vec.same_len(T, vec.prefix(T, v, n, lo, hi), vec.new(T), n, auto, auto)
-  } else {
-    ghost let u: vec.Vec(T) = vec.prefix(T, v, n - 1, auto, auto);
-    ghost let x: T = vec.at(T, v, n - 1, auto, auto);
-    vec.same_len(
-      T, vec.prefix(T, v, n, lo, hi), vec.push(u, x), n, vec.prefix_step(T, v, n, lo, hi, none),
-      vec.push_long(T, u, x, n, vec.len_prefix(T, v, n - 1), auto)
-    )
-  };
-  auto
+  where lo: 0 <= n, hi: n <= vec.len(v) {
+  vec.len_prefix_onto(T, v, n, vec.new(T), auto, auto)
 }
 
 // The element at the end of `vec.push(u, w[n])`, by any name `i` of that index.
@@ -718,40 +748,69 @@ fn vec.slot_last(
   )(lo2, hi2, hi3, same)
 }
 
+// Element `i` of `out` and what follows it is that of `v`, when `out` has the first elements of `v`.
+fn vec.at_prefix_onto(
+  ghost T: Type, ghost v: vec.Vec(T), ghost n: i64, ghost out: vec.Vec(T),
+  ghost hi: n <= vec.len(v), ghost le: vec.len(out) <= n,
+  ghost same: (ghost j: i64) -> (ghost jlo: 0 <= j) -> (ghost jhi: j < vec.len(out))
+    -> (ghost jv: j < vec.len(v)) -> Eq(T, vec.at(T, out, j, jlo, jhi), vec.at(T, v, j, jlo, jv)),
+  ghost i: i64, ghost lo2: 0 <= i, ghost hi2: i < vec.len(v),
+  ghost hi3: i < vec.len(vec.prefix_onto(T, v, n, out, hi, le))
+) -> Eq(
+  T, vec.at(T, vec.prefix_onto(T, v, n, out, hi, le), i, lo2, hi3), vec.at(T, v, i, lo2, hi2)
+) decreases n - vec.len(out) {
+  ghost let len: Eq(i64, vec.len(vec.prefix_onto(T, v, n, out, hi, le)), n) = vec.len_prefix_onto(
+    T, v, n, out, hi, le
+  );
+  ghost let inside: i < n = auto;
+  ghost let is: Eq(
+    T, vec.at(T, vec.prefix_onto(T, v, n, out, hi, le), i, lo2, hi3), vec.at(T, v, i, lo2, hi2)
+  ) = if vec.len(out) < n with more {
+    ghost let x: T = vec.at(T, v, vec.len(out), auto, auto);
+    ghost let next: vec.Vec(T) = vec.push(out, x);
+    ghost let hi4: i < vec.len(vec.prefix_onto(T, v, n, next, auto, auto)) = {
+      ghost let _ = vec.len_prefix_onto(T, v, n, next, auto, auto);
+      auto
+    };
+    eq.trans(
+      vec.equal_at(
+        T, vec.prefix_onto(T, v, n, out, hi, le), vec.prefix_onto(T, v, n, next, auto, auto),
+        vec.prefix_onto_step(T, v, n, out, hi, le, more), i, lo2, hi3, hi4
+      ),
+      vec.at_prefix_onto(
+        T, v, n, next, auto, auto,
+        fn(ghost j, ghost jlo, ghost jhi, ghost jv) => if j < vec.len(out) with old {
+          eq.trans(vec.at_push_other(T, out, x, j, jlo, old, jlo, jhi), same(j, jlo, old, jv))
+        } else {
+          vec.slot_last(T, out, v, vec.len(out), j, auto, auto, auto, auto, jlo, jhi, jv)
+        },
+        i, lo2, hi2, hi4
+      ),
+    )
+  } else {
+    ghost let hi4: i < vec.len(out) = auto;
+    eq.trans(
+      vec.equal_at(
+        T, vec.prefix_onto(T, v, n, out, hi, le), out,
+        vec.prefix_onto_end(T, v, n, out, hi, le, auto), i, lo2, hi3, hi4
+      ),
+      same(i, lo2, hi4, hi2)
+    )
+  };
+  auto
+}
+
 fn vec.at_prefix(
   ghost T: Type, ghost v: vec.Vec(T), ghost n: i64, ghost lo: 0 <= n, ghost hi: n <= vec.len(v),
   ghost i: i64, ghost lo2: 0 <= i, ghost hi2: i < vec.len(v),
   ghost hi3: i < vec.len(vec.prefix(T, v, n, lo, hi))
-) -> Eq(T, vec.at(T, vec.prefix(T, v, n, lo, hi), i, lo2, hi3), vec.at(T, v, i, lo2, hi2))
-  decreases n {
-  ghost let some: Eq(Bool, n == 0, false) = {
-    ghost let _ = vec.len_prefix(T, v, n, lo, hi);
-    auto
-  };
-  ghost let u: vec.Vec(T) = vec.prefix(T, v, n - 1, auto, auto);
-  ghost let x: T = vec.at(T, v, n - 1, auto, auto);
-  ghost let is: Eq(vec.Vec(T), vec.prefix(T, v, n, lo, hi), vec.push(u, x)) = vec.prefix_step(
-    T, v, n, lo, hi, some
-  );
-  ghost let len: Eq(i64, vec.len(u), n - 1) = vec.len_prefix(v, n - 1);
-  ghost let hi4: i
-    < vec.len(vec.push(u, x)) = Eq.elim(
-      vec.Vec(T), vec.prefix(T, v, n, lo, hi), vec.push(u, x),
-      fn(ghost w: vec.Vec(T), ghost _: Eq(vec.Vec(T), vec.prefix(T, v, n, lo, hi), w)) => Eq(
-        Bool, i < vec.len(w), true
-      ),
-      is, hi3
-    );
-  eq.trans(
-    vec.equal_at(T, vec.prefix(T, v, n, lo, hi), vec.push(u, x), is, i, lo2, hi3, hi4),
-    if i < n - 1 with inside {
-      eq.trans(
-        vec.at_push_other(T, u, x, i, lo2, auto, lo2, hi4),
-        vec.at_prefix(T, v, n - 1, auto, auto, i, lo2, hi2, auto)
-      )
-    } else {
-      vec.slot_last(T, u, v, n - 1, i, auto, auto, auto, auto, lo2, hi4, hi2)
+) -> Eq(T, vec.at(T, vec.prefix(T, v, n, lo, hi), i, lo2, hi3), vec.at(T, v, i, lo2, hi2)) {
+  vec.at_prefix_onto(
+    T, v, n, vec.new(T), auto, auto, fn(ghost j, ghost jlo, ghost jhi, ghost jv) => {
+      ghost let none = vec.len_new(T);
+      std.impossible(Eq(T, vec.at(T, vec.new(T), j, jlo, jhi), vec.at(T, v, j, jlo, jv)), auto)
     },
+    i, lo2, hi2, hi3
   )
 }
 

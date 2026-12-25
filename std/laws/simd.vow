@@ -1,8 +1,9 @@
 // What the vector operations do, for proofs. `import "std/laws/simd.vow";`
 //
 // A vector is a list of numbers, its lanes, and every operation of `std/simd.vow` and `std/simd32.vow` is a function of lists: the table
-// `simd.says` has what lane `i` of a result is. Seven axioms say that the 295 functions do that. A program that does not import this
-// file assumes nothing about them.
+// `simd.says` has what lane `i` of a result is. Thirteen axioms say that the 295 functions do that: two for the operations, two that a
+// vector is its lanes, two for what a lane can hold, six for loads and stores, and one for `bits`. A program that does not import
+// this file assumes nothing about them.
 //
 // The table and the functions can both be run, and `crates/cli/tests/simd_laws.rs` compares them for every entry.
 

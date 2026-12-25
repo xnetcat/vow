@@ -246,3 +246,16 @@ proc test.a_value_put_in_comes_out_in_order() -> Bool {
   let two(x, y) = after_push(v, 7);
   x == 5 && y == 7
 }
+
+proc test.pop_first_gives_the_value_that_stood_first() -> Bool {
+  let h = heap.push(i64, up, heap.push(i64, up, heap.new(i64, up), 8), 3);
+  if 0 < heap.len(i64, up, h) with some {
+    let first(rest, x, len, is) = heap.pop_first(i64, up, h);
+    let n = heap.len(i64, up, rest);
+    vec.drop(heap.to_vec(i64, up, rest));
+    x == 3 && n == 1
+  } else {
+    vec.drop(heap.to_vec(i64, up, h));
+    false
+  }
+}
