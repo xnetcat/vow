@@ -89,7 +89,7 @@ The [cookbook](docs/COOKBOOK.md) has 30 short programs to copy.
 
 ## What is trusted
 
-The two checkers, the solver, 69 axioms about arrays, strings and vectors, and the code generator have to be right for a proof to mean something. [The
+The two checkers, the solver, 38 axioms about memory, strings and vectors, and the code generator have to be right for a proof to mean something. [The
 list](docs/TRUST.md) has the size of each, and what a check does not say.
 
 ## Speed
