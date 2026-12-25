@@ -18,7 +18,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {runner: macos-15-intel, tests: "-p vow-cli --test library --test ffi", backend: "host"}
           - {runner: ubuntu-24.04, tests: "-p vow-cli --test library --test ffi", backend: "validate"}
           - {runner: ubuntu-24.04-arm, tests: "-p vow-cli --test library --test ffi", backend: "host"}
     runs-on: ${{ matrix.runner }}

@@ -28,9 +28,12 @@ static void values(void) {
     SAME(t_words(1, 2, "abcd", 4, 3) == 4321);
     SAME(t_div(7, 2) == 3 && t_div_unchecked(7, 2) == 3 && t_div(INT64_MAX, -1) == -INT64_MAX);
     SAME(t_promised(1) == 1);
-    text(t_first_argument(&n), n, "one", 3);
-    text(t_variable("LIBRARY", 7, &n), n, "from C", 6);
-    text(t_variable("LIBRARY_", 8, &n), n, "missing", 7);
+    m = t_first_argument(&n);
+    text(m, n, "one", 3);
+    m = t_variable("LIBRARY", 7, &n);
+    text(m, n, "from C", 6);
+    m = t_variable("LIBRARY_", 8, &n);
+    text(m, n, "missing", 7);
     // A text of a megabyte, there and back.
     size_t size = 1 << 20;
     char *big = malloc(size + 1);
@@ -56,7 +59,7 @@ static void stacks(void) {
     for (int i = 0; i < 1000000; i++) t_done(t_push(t_stack(), i));
 }
 
-// Several threads at once, each with values of its own, and stacks from the smallest size on.
+// Several threads at once, each with values of its own, and stacks from the smallest size of ARM64 Linux on.
 static void *work(void *arg) {
     int64_t k = *(int64_t *)arg;
     for (int64_t round = 0; round < 200; round++) {
@@ -79,7 +82,7 @@ static void threads(void) {
     for (int i = 0; i < 8; i++) {
         pthread_attr_t attr;
         pthread_attr_init(&attr);
-        SAME(pthread_attr_setstacksize(&attr, (size_t)65536 << (i % 4)) == 0);
+        SAME(pthread_attr_setstacksize(&attr, (size_t)131072 << (i % 3)) == 0);
         k[i] = i + 1;
         SAME(pthread_create(&t[i], &attr, work, &k[i]) == 0);
         pthread_attr_destroy(&attr);

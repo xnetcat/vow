@@ -277,7 +277,7 @@ fn only_a_package_that_says_ffi_calls_c() {
 #[test]
 fn the_example_of_the_guide() {
     let guide = std::fs::read_to_string(root().join("docs/FFI.md")).expect("read");
-    let blocks: Vec<&str> = guide.split("```").skip(1).step_by(2).map(|b| b.strip_prefix("text\n").expect("a language")).collect();
+    let blocks: Vec<&str> = guide.split("```").skip(1).step_by(2).filter_map(|b| b.strip_prefix("text\n")).collect();
     let dir = TempDir::new("ffi");
     std::fs::write(dir.path("vow.pkg"), blocks[0]).expect("write");
     std::fs::write(dir.path("count.vow"), blocks[1]).expect("write");

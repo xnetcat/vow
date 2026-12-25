@@ -150,7 +150,9 @@ fn other_languages_call_the_example() {
         done(Command::new("install_name_tool").arg("-id").arg(&shared).arg(&shared));
         done(Command::new("strip").arg("-x").arg(&shared));
         done(Command::new("codesign").args(["-f", "-s", "-"]).arg(&shared));
-    } else if there("strip") {
+    } else {
+        let read = done(Command::new("readelf").args(["--all", "--wide"]).arg(&shared));
+        assert!(read.stderr.is_empty() && read.stdout.contains("series_mean_unchecked"), "{}{}", read.stdout, read.stderr);
         done(Command::new("strip").arg("--strip-unneeded").arg(&shared));
     }
     says(&mut Command::new(link(&dir, &example("main.c"), &shared, "c-stripped")));

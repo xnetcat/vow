@@ -39,6 +39,9 @@ impl Code {
     }
 }
 
+/// A section of a Mach-O file: name, segment, address, size, relocations, alignment as a power of two, flags.
+type Part<'a> = (&'a str, &'a str, u64, u64, &'a [u8], u32, u32);
+
 /// A section of an ELF file: name, type, flags, bytes, size, link, info, alignment, size of an entry.
 struct Section {
     name: &'static str,
@@ -200,7 +203,7 @@ pub(crate) fn macho(code: &Code) -> Vec<u8> {
         u32s(&mut table_list, &[8 * k, (first + k) | 3 << 25 | 1 << 27]); // ARM64_RELOC_UNSIGNED
     }
 
-    let sections: [(&str, &str, u64, u64, &[u8], u32, u32); 3] = [
+    let sections: [Part; 3] = [
         ("__text", "__TEXT", 0, code.bytes.len() as u64, &code_list, ALIGN.trailing_zeros(), 0x8000_0400),
         ("__const", "__DATA", table, code.table(), &table_list, 3, 0),
         ("__bss", "__DATA", zeros, code.state, &[], 6, 1), // zeros
@@ -266,7 +269,7 @@ pub(crate) fn archive(object: &[u8], symbols: &[(String, u64)], apple: bool) -> 
         out.extend(name.as_bytes().iter().take(if apple { name.len() } else { 0 }));
         out.resize(at + 60 + padded, 0);
         out.extend(bytes);
-        if out.len() % 2 != 0 {
+        if !out.len().is_multiple_of(2) {
             out.push(b'\n');
         }
     };

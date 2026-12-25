@@ -259,7 +259,7 @@ fn file(code: &[u8], imports: &Imports, place: &Place, offers: Offers) -> Vec<u8
     segments.extend(zeros.iter().map(|(at, bytes)| (1, read_write, 0, *at, 0, *bytes, page)));
     // The sections of a library are at the end of the file: the linker of C reads them.
     let sections = if offers.is_some() { round_up(data + filled, 8) } else { 0 };
-    let count: [u16; 2] = if offers.is_some() { [7, 6] } else { [0, 0] };
+    let count: [u16; 2] = if offers.is_some() { [10, 9] } else { [0, 0] };
     half(&mut out, &[if offers.is_some() { 3 } else { 2 }, machine.number()]); // ET_DYN, ET_EXEC
     word(&mut out, &[1]);
     long(&mut out, &[if offers.is_some() { 0 } else { base + start }, HEADER, sections]); // entry, segments, sections
@@ -278,10 +278,11 @@ fn file(code: &[u8], imports: &Imports, place: &Place, offers: Offers) -> Vec<u8
     if offers.is_none() {
         return out;
     }
-    let names = b"\0.text\0.dynsym\0.dynstr\0.hash\0.dynamic\0.shstrtab\0";
+    let names = b"\0.text\0.dynsym\0.dynstr\0.hash\0.dynamic\0.shstrtab\0.rela.dyn\0.data.rel.ro\0.bss\0";
     let named = |name: &[u8]| names.windows(name.len()).position(|w| w == name).expect("it is one of them") as u32;
     out.resize(sections as usize, 0);
-    let names_at = sections + 7 * 64;
+    let names_at = sections + 10 * 64;
+    // `strip` writes the segments anew from the sections, so these name every byte that the loader maps.
     // (name, type, flags, address, place in the file, bytes, the names it uses, number of local symbols, alignment, bytes of an entry)
     for (name, kind, flags, address, offset, bytes, link, info, align, entry) in [
         (&b"\0"[..], 0, 0, 0, 0, 0, 0, 0, 0, 0),
@@ -289,7 +290,10 @@ fn file(code: &[u8], imports: &Imports, place: &Place, offers: Offers) -> Vec<u8
         (b".dynsym\0", 11, 2, at + t.symbols, read + t.symbols, t.hash - t.symbols, 3, 1, 8, SYMBOL),
         (b".dynstr\0", 3, 2, at + t.names, read + t.names, t.names_size, 0, 0, 1, 0),
         (b".hash\0", 5, 2, at + t.hash, read + t.hash, t.relocations - t.hash, 2, 0, 8, 4),
+        (b".rela.dyn\0", 4, 2, at + t.relocations, read + t.relocations, t.relocations_size, 2, 0, 8, RELOCATION),
+        (b".data.rel.ro\0", 1, 3, pointers, data, dynamic_at, 0, 0, 8, 0),
         (b".dynamic\0", 6, 3, dynamic, data + dynamic_at, dynamic_bytes, 3, 0, 8, 16),
+        (b".bss\0", 8, 3, pointers + filled, data + filled, room + state - filled, 0, 0, 8, 0),
         (b".shstrtab\0", 3, 0, 0, names_at, names.len() as u64, 0, 0, 1, 0),
     ] {
         word(&mut out, &[named(name), kind]);

@@ -257,7 +257,7 @@ Rust, Python and Swift need the same care, so wrap the functions in a type of th
 - C that a function calls may call the library again.
 - `spawn`, channels and locks are `E3900` in a library. `par let` runs its parts one after the other.
 - The library uses the stack of the thread that calls it. A recursion that is too deep hits the guard page of that stack, and the process ends.
-- When memory runs out (status 134), or a condition is false, the whole process ends. An exception must not pass through a function of the library.
+- When memory runs out (status 134), or a condition is false, the whole process ends. An exception or a `longjmp` must not pass through a function of the library, and a signal handler must not call one.
 - What `print` writes is out when the function returns.
 - A library changes no signal handlers. Its memory stays until the process ends, also after `dlclose`.
 - `env.args` and `env.var` give what the process has that uses the library.

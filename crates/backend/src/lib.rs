@@ -613,7 +613,7 @@ mod tests {
         let large = sum(50_000);
         let e = optimized_wasm(&large, false).unwrap_err();
         assert_eq!((e.kind, e.message.contains("function too large")), (ErrorKind::Limit, true), "{}", e.message);
-        let plain = Options { optimize: false, ..options };
+        let plain = Options { optimize: false, ..options.clone() };
         assert!(emit_wasm(&large, &options).unwrap() == emit_wasm(&large, &plain).unwrap());
         assert!(emit_elf_x86_64(&large, &options).unwrap() == emit_elf_x86_64(&large, &plain).unwrap());
     }
