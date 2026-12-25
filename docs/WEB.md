@@ -314,9 +314,12 @@ step. What comes of it is a message.
 | `ui.after(step, name, ms, m)`, `ui.every(..)` | `m` once, or again and again |
 | `ui.listen(step, name, event, m)` | `m` for an event of the window: `popstate`, `online`, `keydown`, `resize`, .. |
 | `ui.shortcut(step, name, key, m)` | `m` for a key pressed anywhere |
+| `ui.socket(step, name, url, heard, closed)` | `heard` with each text that the server sends over a WebSocket; `closed` once with the code in `input.number`, 1006 when there is no connection |
+| `ui.events(step, name, url, event, heard, closed)` | `heard` with the data of each event of that name (`"message"` without one) from the server; the browser connects again by itself, and `closed` comes when it gives up |
 | `ui.stored(step, key, ok, failed)` | `ok` with what is stored in this browser, `failed` when nothing is |
 | `ui.custom(step, name, kind, text, ok, failed)` | what a JavaScript function gives or throws |
 | `ui.cancel(step, name)` | none, and none any more from the effect with this name |
+| `ui.send(step, name, text)` | none: sends `text` over the WebSocket with this name, once it is connected |
 | `ui.store`, `ui.forget`, `ui.go`, `ui.replace`, `ui.back`, `ui.load`, `ui.title`, `ui.focus`, `ui.select`, `ui.reveal` | none |
 
 **Late results.** An effect takes the place of the one before it with the same name, whose result is then dropped, also when it is already on its way.
@@ -410,6 +413,10 @@ proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
   }
 }
 ```
+
+**A WebSocket.** `ui.cancel` with its name closes it. When `closed` comes, start it again after a while with `ui.after`;
+`examples/chat.vow` does, and has the server too (`std/websocket.vow`, [`IO.md`](IO.md)). Messages that are no text close
+the connection, with the code 1003.
 
 **Addresses.** `ui.go` shows another address of the same site without loading it, and `ui.replace` does so without a new entry in the history. `init` gets
 the first address as `url`, and `ui.listen(step, "address", "popstate", m)` the others, from `ui.go` and from the back button. Build such a page
@@ -521,6 +528,8 @@ proc main() {
 // prints: line 1, column 10: a name in quotes is expected here
 ```
 
+- `derive (schema)` writes `T.schema()`, the JSON Schema of `T`, and `json.schema_object`, `json.schema_field` and their neighbours build one by hand.
+- `json.take`, `json.add` and `json.clone` take a tree of values apart and put it together.
 - `json.int`, `json.num`, `json.bool`, `json.str` and `json.items` look for a member and take what to give when it is missing or of another kind.
   `json.maybe_int` and the others tell the difference, and `json.member` reads a member with a function of the program.
 - `json.object`, `json.put_int`, `json.put_str`, `json.put` and `json.list_of` build a value by hand, and `json.to_str` writes it, without spaces.
@@ -761,13 +770,15 @@ proc main() -> i64 {
 // prints: There is no index.html made by `vow build --target web`.
 ```
 
-- `site.open(dir)` reads the directory of the page once. `site.file(s, path)` is the answer for one of its files, or `none`. No path of a request reaches
-  the file system.
+- `site.open(dir)` reads the directory of the page once. `site.file(s, path)` is the answer for one of its files, with its type, a tag and how long to
+  keep it, or `none`. No path of a request reaches the file system. `content.fit(q, r)` then sends it compressed, or not again when the browser has it
+  ([`HTTP.md`](HTTP.md)).
 - `site.page(s, title, view, data)` is the answer with the page: `view` in its place, and `data` for `init`. Where the view is not what the page shows for
   this data, the page is corrected, and what the user has typed is kept.
 - `site.is_own(q)` is false for a request that the page of another site made. Ask it before each request that changes something.
 - The page has a `content-security-policy` that allows scripts only from files of this server.
-- The book is in a cell (`std/shared.vow`), and one request after the other uses it. The threads wait for their clients outside of that.
+- The book is in a cell (`std/shared.vow`), and one request after the other uses it. The threads wait for their clients outside of that, and a connection
+  on which nothing comes holds none.
 
 `examples/webapp/` is a larger application, with the shared part, the page and the server in files of their own.
 
