@@ -3,6 +3,8 @@
 model of the architecture (ARMv8, in the form of its definition in `herd7`). `docs/internals/arm64.md` has the table of the
 words that threads share; for each pair of accesses that has to keep an order there is a short program here.
 Nothing bad may happen in it, and it has to happen once an order that the table calls needed is taken away.
+The orders are those of the source: `SITES` says which place there each access of the programs stands for, and
+the check fails if an access there has another order than the table, is new, or is gone.
 A processor shows only some of what the model allows, so the stress tests in
 `crates/backend/tests/par.rs` cannot show that an order is enough. This can, for the short programs.
 
@@ -27,7 +29,11 @@ Instructions of a thread, as tuples:
 
 Standard library only."""
 import itertools
+import re
 import sys
+from pathlib import Path
+
+SOURCE = Path(__file__).resolve().parent.parent / "crates/backend/src/a64par.rs"
 
 
 class Regs(dict):
@@ -223,7 +229,7 @@ def second_thief(weak):
     """The same for a thief that reads what another thief left, whose cas does not release."""
     o = lambda s: s not in weak
     owner = [("W", "arg", 1, N), ("RMW", "queue", "_", lambda v, r: 2, N, o("push"))]
-    one = [("RMW", "queue", "c", lambda v, r: 12 if v == 2 else None, A, N)]
+    one = [("RMW", "queue", "c", lambda v, r: 12 if v == 2 else None, o("take"), N)]
     two = [("RMW", "queue", "c", lambda v, r: 22 if v == 12 else None, o("take"), N),
            ("IF", ["c"], lambda r: r["c"] == 12), ("R", "arg", "a", N)]
     return allowed([owner, one, two], {"arg": 0, "queue": 0}, lambda r, m: r[2].get("a") == 0)
@@ -250,7 +256,7 @@ def not_what_comes_after(weak):
     end of the call says, with a status read after it, that the call is done."""
     o = lambda s: s not in weak
     thief = [("RMW", "status", "_", lambda v, r: 1, N, o("done")), ("RMW", "queue", "_", lambda v, r: 5, N, o("push"))]
-    owner = [("R", "queue", "q", o("await queue")), ("IF", ["q"], lambda r: r["q"] == 5), ("R", "status", "s", A)]
+    owner = [("R", "queue", "q", o("await queue")), ("IF", ["q"], lambda r: r["q"] == 5), ("R", "status", "s", o("await"))]
     return allowed([thief, owner], {"queue": 0, "status": 0}, lambda r, m: r[1].get("s") == 0)
 
 
@@ -274,7 +280,7 @@ def push_and_sleep(weak):
     """The push sees that a thread sleeps, or the thread sees the record."""
     o = lambda s: s not in weak
     push = [("RMW", "queue", "_", lambda v, r: v + 1, N, o("push")), ("R", "idle", "i", o("push looks at idle"))]
-    sleep = [("RMW", "idle", "_", lambda v, r: v + 1, A, o("to sleep")), ("R", "queue", "q", o("look"))]
+    sleep = [("RMW", "idle", "_", lambda v, r: v + 1, o("to sleep acquires"), o("to sleep")), ("R", "queue", "q", o("look"))]
     return allowed([push, sleep], {"queue": 0, "idle": 0}, lambda r, m: r[0]["i"] == 0 and r[1]["q"] == 0)
 
 
@@ -283,8 +289,8 @@ def push_and_sleep_new_block(weak):
     o = lambda s: s not in weak
     # `made`: the start of the thread, an edge the system gives.
     maker = [("W", "blocks", 1, L), ("W", "made", 1, L)]
-    push = [("R", "made", "m", A), ("IF", ["m"], lambda r: r["m"] == 1), ("RMW", "queue", "_", lambda v, r: 1, N, L), ("R", "idle", "i", A)]
-    sleep = [("RMW", "idle", "_", lambda v, r: 1, A, o("to sleep")), ("R", "blocks", "b", o("look at blocks"))]
+    push = [("R", "made", "m", A), ("IF", ["m"], lambda r: r["m"] == 1), ("RMW", "queue", "_", lambda v, r: 1, N, o("push")), ("R", "idle", "i", o("push looks at idle"))]
+    sleep = [("RMW", "idle", "_", lambda v, r: 1, o("to sleep acquires"), o("to sleep")), ("R", "blocks", "b", o("look at blocks"))]
     return allowed([maker, push, sleep], {"blocks": 0, "made": 0, "queue": 0, "idle": 0}, lambda r, m: r[1].get("i") == 0 and r[2]["b"] == 0)
 
 
@@ -292,16 +298,16 @@ def finder_and_sleeper(weak):
     """One that searched found a record and saw nobody who sleeps; the one that goes to sleep afterwards sees the
     queue as the finder left it."""
     o = lambda s: s not in weak
-    finder = [("RMW", "queue", "_", lambda v, r: 7, A, N), ("RMW", "idle", "i", lambda v, r: v + 10, N, o("found"))]
-    sleeper = [("RMW", "idle", "i", lambda v, r: v + 1, o("to sleep acquires"), L), ("IF", ["i"], lambda r: r["i"] == 10), ("R", "queue", "q", A)]
+    finder = [("RMW", "queue", "_", lambda v, r: 7, o("take"), N), ("RMW", "idle", "i", lambda v, r: v + 10, N, o("found"))]
+    sleeper = [("RMW", "idle", "i", lambda v, r: v + 1, o("to sleep acquires"), o("to sleep")), ("IF", ["i"], lambda r: r["i"] == 10), ("R", "queue", "q", o("look"))]
     return allowed([finder, sleeper], {"queue": 0, "idle": 0}, lambda r, m: r[1].get("q") == 0)
 
 
 def token(weak):
     """Who gets a token finds the record it was given for."""
     o = lambda s: s not in weak
-    push = [("RMW", "queue", "_", lambda v, r: 1, N, L), ("RMW", "tokens", "_", lambda v, r: v + 1, N, o("give"))]
-    woken = [("RMW", "tokens", "t", lambda v, r: v - 1 if v else None, o("get"), N), ("IF", ["t"], lambda r: r["t"] == 1), ("R", "queue", "q", A)]
+    push = [("RMW", "queue", "_", lambda v, r: 1, N, o("push")), ("RMW", "tokens", "_", lambda v, r: v + 1, N, o("give"))]
+    woken = [("RMW", "tokens", "t", lambda v, r: v - 1 if v else None, o("get"), N), ("IF", ["t"], lambda r: r["t"] == 1), ("R", "queue", "q", o("look"))]
     return allowed([push, woken], {"queue": 0, "tokens": 0}, lambda r, m: r[1].get("q") == 0)
 
 
@@ -334,9 +340,10 @@ def new_block(weak):
 
 def own_word(weak):
     """The plain addition of the owner to its queue word loses no take: it has seen the last one."""
+    o = lambda s: s not in weak
     owner = [("RMW", "queue", "a", lambda v, r: v - 1, N, N), ("IF", ["a"], lambda r: r["a"] == 11),
              ("R", "queue", "b", N), ("W", "queue", lambda r: r["b"] + 1, N)]
-    thief = [("RMW", "queue", "c", lambda v, r: 11 if v == 1 else None, A, N)]
+    thief = [("RMW", "queue", "c", lambda v, r: 11 if v == 1 else None, o("take"), N)]
     return allowed([owner, thief], {"queue": 1}, lambda r, m: r[0].get("a") == 11 and m["queue"] != 11)
 
 
@@ -359,6 +366,104 @@ TESTS = [
     (new_block, ["insert"], ["list"]),
     (own_word, [], []),
 ]
+
+
+# Each access in the source that may have an order, as they come there: the routine, what it is, the order it has to have, and the
+# names in the programs above of its load, if that acquires, and of its store, if that releases. Some have an order that no
+# program needs; `docs/internals/arm64.md` has it all the same, because all changes of a word have the same one.
+SITES = [
+    ("take()", "exchange", "Acquire", ["take"], []),
+    ("not_busy()", "store_release", "Release", [], ["not busy"]),
+    ("lock", "exchange", "Acquire", ["lock"], []),
+    ("lock", "fetch", "Acquire", ["lock"], []),
+    ("unlock", "fetch", "Release", [], ["unlock"]),
+    ("block", "load_acquire", "Acquire", ["list"], []),
+    ("block", "exchange", "Acquire", ["busy"], []),
+    ("block", "exchange", "Release", [], ["insert"]),
+    ("Push", "fetch", "Release", [], ["push"]),
+    ("Push", "load_acquire", "Acquire", ["push looks at idle"], []),
+    ("Pop", "fetch", "None", [], []),
+    ("take, look", "load_acquire", "Acquire", ["look at blocks", "list"], []),
+    ("take, look", "load_acquire", "Acquire", ["look"], []),
+    ("task", "fetch", "Release", [], ["done"]),
+    ("Await", "load_acquire", "Acquire", ["await"], []),
+    ("Await", "load_acquire", "Acquire", ["await queue"], []),
+    ("Await", "exchange", "Acquire", ["sleep"], []),
+    ("to_search()", "exchange", "Both", ["call"], []),
+    ("call", "add_shared", "Release", [], ["give"]),
+    ("call", "add_shared", "Both", [], []),
+    ("call", "add_shared", "Both", [], []),
+    ("search", "add_shared", "Both", ["to sleep acquires"], ["to sleep"]),
+    ("search", "exchange", "Acquire", ["get"], []),
+    ("search", "add_shared", "Both", [], ["found"]),
+    ("search", "add_shared", "Both", [], []),
+]
+
+
+def accesses(text):
+    """The accesses with an order in the source: (routine, what, order, line)."""
+    place, found = "", []
+    for number, line in enumerate(text.split("\n"), 1):
+        line = line.split("//")[0]
+        # Three places where a routine begins: a function, the label it is called by, and a function inside of one.
+        for form, name in [(r"^(?:pub(?:\(\w+\))? )?fn (\w+)", "{}()"), (r"asm\.bind\(t\.(?:label\(Routine::)?(\w+)", "{}"),
+                           (r"^    let (to_search) = \|", "{}()"), (r"for \(label, takes\) in \[\(t\.(take), true\), \(t\.look, false\)\]", "{}, look")]:
+            m = re.search(form, line)
+            if m:
+                place = name.format(m[1])
+        if re.match(r"^(pub(\(\w+\))? )?fn |^use |^    self, ", line):
+            continue
+        for m in re.finditer(r"(?<!\.)\b((?:a64::)?)(fetch|exchange|add_shared|compare_swap|load_exclusive|store_exclusive|load_acquire|store_release)\(", line):
+            order = re.search(r"Order::(\w+)", line)
+            if m[2] in ("load_acquire", "store_release"):
+                order = {"load_acquire": "Acquire", "store_release": "Release"}[m[2]]
+            elif order:
+                order = order[1]
+            elif place in ("fetch()", "exchange()", "add_shared()") and re.search(r"\border\b", line):
+                continue  # It passes on the order it got.
+            else:
+                order = "?"
+            found.append((place, m[2], order, number))
+    return found
+
+
+def compare(text):
+    """What is wrong in the source, and the names in the programs that do not have their order there."""
+    found, wrong, weak = accesses(text), [], set()
+    if [f[:2] for f in found] != [s[:2] for s in SITES]:
+        have, want = [f"{p}: {w}" for p, w, _, _ in found], [f"{s[0]}: {s[1]}" for s in SITES]
+        k = next((k for k, (a, b) in enumerate(zip(have, want)) if a != b), min(len(have), len(want)))
+        at = f"line {found[k][3]} has `{have[k]}`" if k < len(have) else "the source ends"
+        return [f"{at} where the table has `{want[k] if k < len(want) else 'nothing more'}`"], weak
+    for (place, what, order, line), (_, _, want, acquires, releases) in zip(found, SITES):
+        if order != want:
+            wrong.append(f"line {line}, `{what}` in `{place}` has the order {order}, and the table {want}")
+        if order not in ("Acquire", "Both"):
+            weak.update(acquires)
+        if order not in ("Release", "Both"):
+            weak.update(releases)
+    return wrong, weak
+
+
+def test_compare(text):
+    """Each order in the source that is changed, and each access that loses it or goes, is found."""
+    lines = text.split("\n")
+    for (place, what, order, number), site in zip(accesses(text), SITES):
+        line = lines[number - 1]
+        if what in ("load_acquire", "store_release"):
+            others = [line.replace(what + "(true, ", "load(Mem::X, ").replace(what + "(false, ", "load(Mem::W, ")]
+        else:
+            others = [line.replace(f"Order::{order}", f"Order::{o}") for o in ("None", "Acquire", "Release", "Both") if o != order]
+        for other in others + [""]:
+            assert other != line, f"line {number}"
+            wrong, weak = compare("\n".join(lines[:number - 1] + [other] + lines[number:]))
+            assert wrong, f"line {number}: {other.strip()}"
+            if "Order::None" in other:
+                assert weak >= set(site[3] + site[4]), f"line {number}: {weak}"
+    # The names in the programs all stand for a place.
+    names = {n for s in SITES for n in s[3] + s[4]}
+    used = {n for _, needed, spare in TESTS for n in needed + spare}
+    assert used == names, used ^ names
 
 
 def self_test():
@@ -384,17 +489,25 @@ def self_test():
 
 def main():
     self_test()
-    failures = 0
+    text = SOURCE.read_text()
+    wrong, weak = compare(text)
+    failures = len(wrong)
+    for w in wrong:
+        print(f"FAIL {SOURCE.name}: {w}")
+    if not wrong:
+        test_compare(text)
     for test, needed, spare in TESTS:
         cases = [(set(), False)] + [({k}, True) for k in needed] + [({k}, False) for k in spare]
         looked = 0
         for taken, breaks in cases:
-            found, n = test(taken)
+            found, n = test(taken | weak)
             looked += n
             if (found is not None) != breaks:
                 failures += 1
                 print(f"FAIL {test.__name__} without {sorted(taken) or 'nothing'}: {found or 'nothing bad happens'}")
         print(f"{test.__name__}: {looked} executions, needs {', '.join(needed) or 'nothing'}")
+    if not failures:
+        print(f"{SOURCE.name}: {len(SITES)} accesses have the orders of the table")
     return 1 if failures else 0
 
 

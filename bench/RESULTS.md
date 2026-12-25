@@ -657,22 +657,22 @@ Two thirds of the executables stay within 3% from run to run. Those of `sieve` w
 
 The programs for one module of the library each, against the crates that people use for it or Rust's own library, measured in the same
 way (`results/arm64_library.json`; Vow on 25 December, Rust the day before, when the compiler of that day gave the same numbers for Vow on
-both, but for 4% in `ordmap`):
+both, but for 4% in `ordmap`; `heap` and `ordmap` wait for memory, and their cycles changed by up to 7% between sets of runs on the 25th):
 
 | App | Vow | Rust | Vow / Rust | instructions | memory, MiB |
 |---|---:|---:|---:|---:|---:|
-| base64 | 937 | 596 | 1.57 | 1.63 | 5 and 5 |
-| regex | 2114 | 1137 | 1.86 | 1.83 | 28 and 77 |
-| gzip | 3642 | 2837 | 1.28 | 0.96 | 10 and 63 |
-| bigint | 1135 | 987 | 1.15 | 1.12 | 2 and 6 |
-| heap | 1577 | 1622 | 0.97 | 1.60 | 24 and 27 |
-| ordmap | 1778 | 1620 | 1.10 | 1.21 | 27 and 27 |
-| deque | 1564 | 779 | 2.01 | 2.04 | 17 and 10 |
-| geometric mean | | | 1.37 | | |
+| base64 | 947 | 596 | 1.59 | 1.63 | 5 and 5 |
+| regex | 2111 | 1137 | 1.86 | 1.83 | 28 and 77 |
+| gzip | 3644 | 2837 | 1.28 | 0.96 | 10 and 63 |
+| bigint | 1138 | 987 | 1.15 | 1.12 | 2 and 6 |
+| heap | 1618 | 1622 | 1.00 | 1.60 | 24 and 27 |
+| ordmap | 1909 | 1620 | 1.18 | 1.21 | 27 and 27 |
+| deque | 1157 | 779 | 1.49 | 2.10 | 17 and 10 |
+| geometric mean | | | 1.34 | | |
 
 **Where Vow is behind most.**
 
-- `deque`, 2.0 times Rust: `std/deque.vow` is two vectors back to back, so a value that goes in at one end and out at the other is moved
+- `deque`, 1.5 times Rust, and 1.7 in the median, as its runs differ by a sixth: `std/deque.vow` is two vectors back to back, so a value that goes in at one end and out at the other is moved
   from one to the other in between, one at a time, with both lengths written back. Rust has a ring.
 - `regex`, 1.9 times, and 3.7 for the dates in it: every search first reads the text from its end and notes a state for each byte. In the
   copy of this loop where most of the time goes, the allocator leaves the counter in memory, which is loaded four times for each byte; on
@@ -698,6 +698,9 @@ less than 2%, but for `sieve`, whose runs differ by more than that.
 | `blur`, tuned | 59.7 | 51.9 | the same |
 | `bigint` | 1,178 | 1,136 | came with the change for `wc`; by which part of it was not examined |
 | `gzip` | 3,522 | 3,640 | see above |
+
+`deque` came down later that day, from 1,582 to 1,313 (the median of 12 interleaved runs): two words are loaded one by one if one of them was just
+stored. No other program changed by more than 1.5% with that.
 
 **Threads** (the programs of `bench/threads/`, with the number of threads written into the source, as macOS cannot take processors away from a process).
 The best wall time of 13 interleaved runs, in milliseconds, at a load of 4 on 10 processors, 4 of them fast ones. `blocks` allocates and frees

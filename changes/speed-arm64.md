@@ -8,6 +8,7 @@
   numbers through a channel take 41 ms and not 142, and a `par let` in every call of a recursion costs half as much.
 - A thread that waits for a channel looks for a moment before it sleeps, and its sender makes no call of the system for it: on
   Linux a stream of numbers through a channel is about five times as fast. On all targets.
+- ARM64: a loop that calls `vec.push` takes a fifth fewer cycles, as the length and the capacity are loaded one by one.
 - Programs for Linux and macOS give memory back to the system while they run: one that dropped 490 MB of vectors has 1 MB
   left on macOS, and 2 MB on Linux. Before, it kept all of it until its end.
 

@@ -1191,3 +1191,46 @@ proc main() -> i64 {
         }
     }
 }
+
+/// A loop that takes and drops the same large block gets its pages from the system again only now and then.
+#[test]
+fn a_loop_keeps_its_memory() {
+    const SOURCE: &str = r#"
+import "std/io.vow";
+
+proc main() -> i64 {
+  let s = loop (k: i64 = 1, s: i64 = 0) -> i64 {
+    if k <= 20 { let a = Array.new(8388608, k); let x = Array.get(a, 7); Array.drop(a); continue(k + 1, s + x) } else { break(s) }
+  };
+  io.print_i64(s);
+  match io.read_stdin() { ok(s) => Str.drop(s), error(code) => Unit.unit };
+  0
+}
+"#;
+    const BYTES: u64 = 8 << 23;
+    let built = built("back-loop", SOURCE);
+    let program = built.dir.path("fast");
+    let start = std::time::Instant::now();
+    // How often a page came from the system, and the size of one.
+    let (faults, page) = if cfg!(target_os = "macos") {
+        let o = Command::new("/usr/bin/time").arg("-l").arg(program).stdin(Stdio::null()).output().expect("time");
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "210\n");
+        let text = String::from_utf8_lossy(&o.stderr).into_owned();
+        let line = text.lines().find(|l| l.ends_with("page reclaims")).expect("a line for them").trim();
+        (line.split(' ').next().expect("a word").parse::<u64>().expect("a number"), 16384)
+    } else {
+        let mut child = Command::new(program).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("the program starts");
+        let mut lines = BufReader::new(child.stdout.take().expect("a pipe")).lines();
+        assert_eq!(lines.next().expect("a line").expect("text"), "210");
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).expect("its numbers");
+        drop(child.stdin.take());
+        assert!(child.wait().expect("the end").success());
+        // The name, in brackets, is the second of the words, and `minflt` the tenth.
+        let after = stat.rsplit(')').next().expect("the rest");
+        (after.split_whitespace().nth(7).expect("a word").parse().expect("a number"), 4096)
+    };
+    let ms = start.elapsed().as_millis() as u64;
+    // The first time, once more, and then once for each four nanoseconds that a byte costs; it was five times more before.
+    let times = faults * page * 10 / BYTES;
+    assert!(times <= 25 + 10 * ms / 260, "the memory came from the system {}.{} times in {ms} ms", times / 10, times % 10);
+}

@@ -4,8 +4,10 @@
 //!
 //! Getting a page again costs about as much as filling it several times (0.05 ns for each byte on an Apple M4). So that a
 //! program that allocates and frees the same large blocks in a loop does not pay that each time, there is a budget: for
-//! each byte that became free four nanoseconds have to pass, and it may run ahead of that by four times the bytes of the heap
-//! ([`NEXT`]). That is enough for a program whose vectors grow by copying and that then frees all it has at once.
+//! each byte that was given back and is needed again four nanoseconds have to pass before more is given back, and the budget may run
+//! ahead of that by three quarters of the bytes of the heap ([`NEXT`], [`CREDIT`]). What is allocated is taken to be memory that was given
+//! back as long as there is any ([`CLEAN`]). So a loop that frees the whole heap in each round gets all of it again once at the start.
+//! A program that drops what it has and does not allocate any more pays nothing for that.
 //!
 //! With threads all of this runs with the lock held. Blocks in quick lists, in the store and those that
 //! threads keep are in use for the heap, so they stay. A program for WebAssembly has none of this: a module cannot
@@ -16,13 +18,19 @@ use vow_ir::{SysOp, DISCARD};
 
 /// The bytes that became free since it was last looked whether to give memory back.
 pub const FREED: i64 = QUICK_BASE + SMALL_LIMIT / 2;
-/// The time, in nanoseconds of the monotonic clock, at which what was given back so far is made up for.
+/// The time, in nanoseconds of the monotonic clock, at which what was needed again so far is made up for.
 pub const NEXT: i64 = FREED + 8;
 /// Where the clock writes seconds and nanoseconds.
 const NOW: i64 = FREED + 16;
-const _: () = assert!(NOW + 16 <= HEAP_START);
+/// [`LIVE_BYTES`] when it was last looked.
+const LIVED: i64 = FREED + 32;
+/// The bytes that were given back and, as far as is known, not needed again.
+const CLEAN: i64 = FREED + 40;
+const _: () = assert!(CLEAN + 8 <= HEAP_START);
 /// A program for tests does not wait: its clock stands still, and its blocks are small.
 const NS_PER_BYTE: i64 = if cfg!(test) { 0 } else { 4 };
+/// How far the budget may run ahead, for each byte of the heap: as if three quarters of them were needed again.
+const CREDIT: i64 = NS_PER_BYTE / 4 * 3;
 /// So many pages become free between two times: 16 MiB.
 const EVERY: i64 = if cfg!(test) { 32 } else { 1 << 8 };
 /// Smaller blocks are left as they are. It is where a size class begins.
@@ -66,16 +74,32 @@ impl FnTable {
                 let clock = fb.let_(Ty::I64, clock, |_, _| Expr::Unit);
                 let now = add(mul(load(int(NOW)), int(1_000_000_000)), load(int(NOW + 8)));
                 let look = fb.let_(Ty::I64, now, |fb, now| {
-                    // What is above the used part was never touched.
-                    let above = fb.let_(Ty::I64, load(int(HEAP_TOP)), |_, top| {
-                        let used = load(int(USED_END));
-                        if_(le(add(top.clone(), int(LEAST)), used.clone()), call(discard, vec![top, used]), Expr::Unit, Ty::Unit)
+                    // What was allocated since it was last looked: what became free, and what there is more of.
+                    let more = add(n.clone(), sub(load(int(LIVE_BYTES)), load(int(LIVED))));
+                    let again = max(fb, int(0), more);
+                    let again = fb.let_(Ty::I64, again, |_, a| if_(lt(load(int(CLEAN)), a.clone()), load(int(CLEAN)), a, Ty::I64));
+                    let charge = fb.let_(Ty::I64, again, |fb, again| {
+                        let from = max(fb, load(int(NEXT)), now.clone());
+                        let next = store(int(NEXT), add(from, mul(again.clone(), int(NS_PER_BYTE))));
+                        fb.seqs(vec![next, store(int(LIVED), load(int(LIVE_BYTES)))], store(int(CLEAN), sub(load(int(CLEAN)), again)))
                     });
-                    let next = max(fb, load(int(NEXT)), now.clone());
-                    let next = store(int(NEXT), add(next, mul(n.clone(), int(NS_PER_BYTE))));
-                    let ahead = mul(untouched(fb), int(4 * NS_PER_BYTE));
-                    let all = call(me, vec![int(FIRST), load(int(FIRST))]);
-                    if_(le(load(int(NEXT)), add(now, ahead)), fb.seqs(vec![next, above], all), Expr::Unit, Ty::Unit)
+                    let heap = untouched(fb);
+                    let give = fb.let_(Ty::I64, heap, |fb, heap| {
+                        // What is above the used part was never touched.
+                        let above = fb.let_(Ty::I64, load(int(HEAP_TOP)), |_, top| {
+                            if_(
+                                le(add(top.clone(), int(LEAST)), heap.clone()),
+                                call(discard, vec![top, heap.clone()]),
+                                Expr::Unit,
+                                Ty::Unit,
+                            )
+                        });
+                        let clean = store(int(CLEAN), sub(heap.clone(), load(int(LIVE_BYTES))));
+                        let all = call(me, vec![int(FIRST), load(int(FIRST))]);
+                        let time = le(load(int(NEXT)), add(now, mul(heap, int(CREDIT))));
+                        if_(time, fb.seqs(vec![clean, above], all), Expr::Unit, Ty::Unit)
+                    });
+                    fb.seq(charge, give)
                 });
                 let look = fb.seqs(vec![store(int(FREED), int(0)), clock], look);
                 if_(lt(n.clone(), int(every)), store(int(FREED), n), look, Ty::Unit)

@@ -123,6 +123,23 @@ compiler before and after, one after the other: `nbody` 1.00 to 0.88, `sieve` 1.
 Tried and left out: small counted loops written out two to four times. `matmul` gained a third, which pairs of registers bring as well,
 `bigint` 4%, and `ordmap` lost 5%, for 200 lines that would have to be trusted.
 
+## Words that were just stored
+
+Two loads of words next to each other become one `ldp`, unless one of the words was stored shortly before (`recent.rs`). An M4 hands a word that
+was just stored on to `ldr` at once, and to `ldp` after about seven cycles, also if `stp` stored both:
+
+| in each round | ns |
+|---|---:|
+| `ldr`, `ldr`, add 1, `str` of the first word | 0.25 |
+| `ldp`, add 1, `str` | 1.70 |
+| `ldp`, add 1, `stp` of both | 1.71 |
+| `ldp`, 16 additions that wait for each other, `str` | 5.26, and 3.88 with two `ldr` |
+
+`vec.push` in a loop is the usual case: it reads the length and the capacity, and stores the length. It takes 6.3 cycles and not 8.0 now, and `deque` in
+`bench/apps` takes 17% fewer (the median). A store counts if it is earlier in the block or in the same innermost loop, at the same distance from the same value.
+Values that become each other at jumps are the same value here, because a vector that grows may move. Of 41 programs in `bench/`, 31 stay the same
+to the byte.
+
 ## Values around rare calls
 
 As on x86-64, a value may be in a register that calls destroy, if they are rare: `Alloc::saves` lists the registers to store in front
@@ -204,7 +221,8 @@ A lock taken by `swp` and one taken by `cas` are the same for this. A thread tha
   of `STATUS`, the release of `unlock`, and (once in six runs) the acquire of `lock`.
 - For the others the processor kept the order by itself. `ci/arm_orders.py` goes through every execution that
   the architecture allows, for 15 short programs, one for each line of reasoning above. With the orders of the table nothing bad can happen;
-  without one, for each that is needed, it can.
+  without one, for each that is needed, it can. It reads the orders in `a64par.rs`: its list `SITES` has each access there with the order it has to have and
+  what it is called in the short programs. It fails if an order is another one, and if an access is new or gone. Whoever changes one changes `SITES`.
 
 ## Vector loops
 

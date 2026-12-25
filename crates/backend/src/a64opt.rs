@@ -61,6 +61,7 @@ use crate::middle::{in_func, middle};
 use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, WideOp, B, NONE, V};
 use crate::mopt::{self, Traits};
 use crate::ra::{allocate, on_stack, registers, Alloc, Brief, Loc, Place, Save, Set};
+use crate::recent::Recent;
 use crate::vector::arm::{self, Kernels};
 use crate::x86opt::layout;
 use crate::x86par::Records;
@@ -785,8 +786,8 @@ impl Gen<'_> {
     }
 
     /// Two loads, or two stores, of words next to each other, in one instruction. `false`: they
-    /// are not that.
-    fn pair(&mut self, i: &Inst, j: &Inst, number: u32) -> bool {
+    /// are not that, or `recent` is true for the lower address of two loads.
+    fn pair(&mut self, i: &Inst, j: &Inst, number: u32, recent: impl FnOnce(&Addr) -> bool) -> bool {
         // Neither has an operand that is spilled.
         if self.alloc.brief.get(self.brief).is_some_and(|b| b.number <= number + 1) {
             return false;
@@ -808,6 +809,9 @@ impl Gen<'_> {
         // The zero register goes with integers only.
         let ((low, r), (high, s)) = if x.disp < y.disp { ((x.disp, r), (y.disp, s)) } else { ((y.disp, s), (x.disp, r)) };
         if !near || high - low != 8 || !a64::pair_offset(low) || a64::is_float(r) != a64::is_float(s) {
+            return false;
+        }
+        if load && recent(if x.disp < y.disp { x } else { y }) {
             return false;
         }
         let base = self.reg(x.base);
@@ -865,7 +869,8 @@ impl Gen<'_> {
         }
     }
 
-    fn generate(&mut self, cfg: &Cfg, order: &[B], aligned: &[bool]) {
+    fn generate(&mut self, cfg: &Cfg, freq: &[u64], order: &[B], aligned: &[bool]) {
+        let mut recent = Recent::new(self.f, cfg, freq);
         // What the flags hold at the end of each block.
         let mut flags = vec![None; self.f.blocks.len()];
         if !self.bare[0] {
@@ -901,7 +906,9 @@ impl Gen<'_> {
             while let Some(inst) = block.insts.get(i) {
                 let number = start + 1 + i as u32;
                 i += 1;
-                if block.insts.get(i).is_some_and(|next| self.pair(inst, next, number)) {
+                let f = self.f;
+                let known = |low: &Addr| recent.as_mut().is_some_and(|r| r.stored(f, cfg, freq, b, i - 1, low));
+                if block.insts.get(i).is_some_and(|next| self.pair(inst, next, number, known)) {
                     i += 1;
                     continue;
                 }
@@ -1226,7 +1233,7 @@ fn function(
     for (lp, _) in cfg.loops.iter().zip(&innermost).filter(|(_, inner)| **inner) {
         aligned[lp.header as usize] = true;
     }
-    gen.generate(&cfg, &order, &aligned);
+    gen.generate(&cfg, &freq, &order, &aligned);
     destroys[index] = writes & LOST;
     Ok(())
 }
