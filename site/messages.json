@@ -112,6 +112,10 @@
   "message": "prog.vow:6:5: error[E2503]: `h` is never consumed\n  |\n6 |     ok(h) => 0,\n  |     ^^^^^^^^^^\n  = variable: h\n  = its scope, the arm `ok`, ends here: 6:14\n  = hint: close it with `io.close`, return it or pass it on"
  },
  {
+  "program": "fn joiner(n: i64) -> (a: Str, ref b: Str) -> Str { Str.concat }\nfn bad(s: Str) -> i64 { let g = joiner(1)(s); 0 }\nproc main() -> i64 { 0 }",
+  "message": "prog.vow:2:43: error[E2509]: the result of this call is a function, which might keep this argument\n  |\n2 | fn bad(s: Str) -> i64 { let g = joiner(1)(s); 0 }\n  |                                           ^\n  = hint: a function value can be called any number of times; give it all its arguments"
+ },
+ {
   "program": "import \"std/vec.vow\";\ntype P : Own { p(name: Str) }\nfn drop_p(x: P) -> Unit { match x { p(name) => Str.drop(name) } }\nproc bad(x: P) -> i64 {\n  Str.len(x.name)\n}\nproc main() -> i64 { 0 }",
   "message": "prog.vow:4:10: error[E2503]: `x` is never consumed\n  |\n4 | proc bad(x: P) -> i64 {\n  |          ^^^^\n  = variable: x\n  = its scope, the body, ends here: 5:17\n  = hint: take it apart with a `match` that consumes its linear fields, return it or pass it on"
  },
