@@ -372,7 +372,7 @@ pub fn declared(d: &Decl) -> Vec<Name> {
     if let Decl::Data(d) = d {
         out.extend(d.ctors.iter().map(|c| Name::from(format!("{}.{}", d.name, c.name))));
     }
-    out.extend(d.fns().filter(|f| f.decreases.is_some()).map(|f| Name::from(format!("{}{UNFOLD_SUFFIX}", f.name))));
+    out.extend(d.fns().filter(|f| f.has_unfold()).map(|f| Name::from(format!("{}{UNFOLD_SUFFIX}", f.name))));
     out
 }
 

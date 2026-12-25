@@ -224,13 +224,19 @@ impl Walk<'_, '_> {
                 }
                 Ok(true)
             }
-            Term::Loop { vars, ret, body, .. } => {
+            Term::Loop { vars, ret, ends, body, .. } => {
                 for (i, v) in vars.iter().enumerate() {
                     if !self.under(&vec![false; i], &v.ty)? || !self.ok(&v.init)? {
                         return Ok(false);
                     }
                 }
-                Ok(self.ok(ret)? && self.under(&vec![false; vars.len()], body)?)
+                let new = vec![false; vars.len()];
+                if let Some(m) = ends.measure() {
+                    if !self.under(&new, m)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(self.ok(ret)? && self.under(&new, body)?)
             }
             Term::Continue { args, .. } => {
                 for a in args {

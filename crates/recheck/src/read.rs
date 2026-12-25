@@ -6,7 +6,7 @@
 //! or a text with values in a statement is [`Unread`], which is reported and never taken for equal.
 
 use vow_core::builtins::{REFINED, REFINED_VALUE};
-use vow_core::{Mult, Span};
+use vow_core::{Ends, Mult, Span};
 
 use crate::text;
 
@@ -108,7 +108,9 @@ pub(crate) struct Function<'s> {
     pub params: Vec<Param<'s>>,
     pub ret: Option<Expr<'s>>,
     pub needs: Vec<(String, Vec<Expr<'s>>)>,
+    /// Of a proc the measure after `ends by`.
     pub decreases: Option<Expr<'s>>,
+    pub ends: Ends,
     pub link: Link,
 }
 
@@ -628,7 +630,17 @@ impl<'s> Reader<'s> {
                 }
             }
         }
-        Ok(Function { is_proc, export, params, ret, needs, decreases, link: Link::Body })
+        let mut ends = Ends::Unsaid;
+        let mut decreases = decreases;
+        if is_proc && self.word("forever") {
+            ends = Ends::Forever;
+        } else if is_proc && self.word("ends") {
+            ends = Ends::Always;
+            if self.word("by") {
+                decreases = Some(self.expr()?);
+            }
+        }
+        Ok(Function { is_proc, export, params, ret, needs, decreases, ends, link: Link::Body })
     }
 
     /// `where lo: a, b`: ghost parameters.

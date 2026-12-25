@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use vow_core::{DataDecl, Mult, Name, Param, Sort, Span, Term, TermRef};
+use vow_core::{DataDecl, Ends, Mult, Name, Param, Sort, Span, Term, TermRef};
 
 /// A primitive operation of LANGUAGE.md 5.2, computed on literals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +77,8 @@ pub(crate) enum Kind {
     Proc {
         arity: usize,
         body: bool,
+        /// What it says about its end, checked before.
+        ends: Ends,
     },
     Prim(Prim),
     /// A `builtin type` (an opaque type constructor).
@@ -262,12 +264,13 @@ pub(crate) fn for_children_under<'a>(t: &'a Term, f: &mut dyn FnMut(&'a Term, us
                 f(&a.body, a.binders.len() + usize::from(eq_name.is_some()));
             }
         }
-        Term::Loop { vars, ret, body, .. } => {
+        Term::Loop { vars, ret, ends, body, .. } => {
             for (i, v) in vars.iter().enumerate() {
                 f(&v.ty, i);
                 f(&v.init, 0);
             }
             f(ret, 0);
+            ends.measure().into_iter().for_each(|m| f(m, vars.len()));
             f(body, vars.len());
         }
         Term::Continue { args, .. } => {

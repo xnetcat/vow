@@ -38,9 +38,10 @@ fn decreasing(f: &str, n: usize, p: usize, t: &Term, depth: usize, smaller: &mut
         | Term::Str { .. }
         | Term::Auto { .. }
         | Term::Float { .. } => true,
-        Term::Loop { vars, ret, body, .. } => {
+        Term::Loop { vars, ret, ends, body, .. } => {
             vars.iter().enumerate().all(|(i, v)| go(&v.ty, depth + i, smaller) && go(&v.init, depth, smaller))
                 && go(ret, depth, smaller)
+                && ends.measure().is_none_or(|m| go(m, depth + vars.len(), smaller))
                 && go(body, depth + vars.len(), smaller)
         }
         Term::Continue { args, .. } => args.iter().all(|a| go(a, depth, smaller)),

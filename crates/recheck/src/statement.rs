@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 
 use vow_core::builtins::*;
-use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, FnDecl, FnKind, Link, Mult, Name, Param, Sort, Span, Term, TermRef};
+use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, Ends, FnDecl, FnKind, Link, Mult, Name, Param, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
 use crate::computed::*;
@@ -491,6 +491,10 @@ where
         }
         let started = w.export || s.name == "main" || (s.name.starts_with("test.") && w.params.is_empty());
         self.signature(w, &f.params, &f.ret, started && w.is_proc)?;
+        // What the kernel found out about one that says nothing was checked with its body.
+        if w.ends != Ends::Unsaid && w.ends != f.ends {
+            return Err("whether it ends".into());
+        }
         match (&w.decreases, &f.decreases) {
             (None, None) => Ok(()),
             (Some(w), Some(c)) if self.same(w, c) => Ok(()),

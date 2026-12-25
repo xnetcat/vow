@@ -148,10 +148,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
         }
         Decl::Fn(f) => {
             let arity = f.params.len();
-            let lemma = f.decreases.as_ref().map(|_| unfold_name(&f.name));
-            if f.decreases.is_some() && f.kind != FnKind::Total {
-                return Err(refuse(E_DECREASES, span, "only a fn may have a `decreases` measure"));
-            }
+            let lemma = f.has_unfold().then(|| unfold_name(&f.name));
             if let Some(l) = lemma.as_ref().filter(|l| env.globals.contains_key(&***l)) {
                 return Err(redeclared(l, span));
             }
@@ -184,7 +181,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             }
         }
         Decl::Rec(r) => {
-            if let Some(f) = r.members().find(|f| f.kind != FnKind::Proc || f.decreases.is_some()) {
+            if let Some(f) = r.members().find(|f| f.kind != FnKind::Proc) {
                 return Err(refuse(E_REC_MEMBER, f.span, format!("`{}` in a `rec` group is no proc", f.name)));
             }
             let types = r.members().map(|f| eval_type(env, span, &pis(&f.params, false, f.ret.clone())));

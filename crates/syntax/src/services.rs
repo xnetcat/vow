@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use vow_core::builtins::{GlobalKind, PROC, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL, UNIT, UNIT_UNIT};
-use vow_core::{Diag, FnKind, Mult, Span};
+use vow_core::{Diag, Ends, FnKind, Mult, Span};
 
 use crate::ast::*;
 use crate::similar::similar;
@@ -326,7 +326,19 @@ pub(crate) fn declare(
     all.extend(parameters(&name.name, &service, &args, name.span, None).into_iter().zip(ops).map(|(p, op)| Param { span: op.span, ..p }));
     let of_proc = |name: Ident, params: Vec<Param>, ret: Expr, body: Expr, span: Span| {
         let body = at(ExprKind::Block(Block { stmts: Vec::new(), tail: Box::new(body) }), span);
-        Decl::Fn { kind: FnKind::Proc, name, params, ret, decreases: None, body, export: false, needs: Vec::new(), constant: false, span }
+        Decl::Fn {
+            kind: FnKind::Proc,
+            name,
+            params,
+            ret,
+            decreases: None,
+            ends: Ends::Unsaid,
+            body,
+            export: false,
+            needs: Vec::new(),
+            constant: false,
+            span,
+        }
     };
     let mut out = vec![of_proc(name.clone(), all, named(absolute(UNIT), name.span), named(absolute(UNIT_UNIT), name.span), span)];
     for op in ops {

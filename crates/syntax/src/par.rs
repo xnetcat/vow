@@ -131,9 +131,10 @@ impl Walk<'_, '_> {
                 self.expr(cond);
                 self.under(with_name, |w| w.all([&**then_, &**else_]));
             }
-            ExprKind::Loop { vars, ret, body } => {
+            ExprKind::Loop { vars, ret, ends, body } => {
                 self.all(vars.iter().map(|v| &v.init).chain([&**ret]));
                 self.loop_vars(vars, body);
+                ends.measure().into_iter().for_each(|m| self.loop_vars(vars, m));
             }
             ExprKind::Continue { args, .. } => self.all(args),
             ExprKind::Short(s) => match &**s {

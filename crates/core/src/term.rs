@@ -75,7 +75,7 @@ pub enum Term {
     /// `loop (vars) -> ret { body }` (LANGUAGE.md 6.6). `vars[i].ty` is in scope of
     /// `vars[0..i]`; every `init` and `ret` are in the scope outside the loop; `body`
     /// binds all the variables, the first outermost.
-    Loop { vars: Vec<LoopVar>, ret: TermRef, body: TermRef, span: Span },
+    Loop { vars: Vec<LoopVar>, ret: TermRef, ends: Rounds, body: TermRef, span: Span },
     /// `continue(args)`, one argument per variable of the innermost enclosing loop.
     Continue { args: Vec<TermRef>, span: Span },
     /// `break(value)`.
@@ -139,6 +139,35 @@ pub enum Run {
     WithNext,
     /// On a thread of its own, without waiting for it: `spawn f(..);`.
     Spawn,
+}
+
+/// How often a loop goes round (LANGUAGE.md 6.6).
+#[derive(Clone, Debug)]
+pub enum Rounds {
+    /// The program says nothing, and the kernel found no reason for an end.
+    Unsaid,
+    /// `ends by m`: an `i64` in the scope of the body, ghost, that is smaller in each round than in the one before.
+    By(TermRef),
+    /// `forever`: it may go round for ever, and each round ends or waits.
+    Forever,
+}
+
+impl Rounds {
+    pub fn measure(&self) -> Option<&TermRef> {
+        match self {
+            Rounds::By(m) => Some(m),
+            Rounds::Unsaid | Rounds::Forever => None,
+        }
+    }
+
+    /// The same with another measure.
+    pub fn map(&self, f: impl FnOnce(&TermRef) -> TermRef) -> Rounds {
+        match self {
+            Rounds::By(m) => Rounds::By(f(m)),
+            Rounds::Unsaid => Rounds::Unsaid,
+            Rounds::Forever => Rounds::Forever,
+        }
+    }
 }
 
 /// One variable of a loop.

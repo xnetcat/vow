@@ -116,6 +116,19 @@ pub enum FnKind {
     Proc,
 }
 
+/// Whether a `proc` ends, if the procs that are passed to it do (LANGUAGE.md 5.10). Waiting for something outside of the
+/// thread does not count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Ends {
+    /// Nobody says so.
+    #[default]
+    Unsaid,
+    /// It does a finite number of steps.
+    Always,
+    /// It may go on for ever, but only by rounds of loops that say `forever`.
+    Forever,
+}
+
 #[derive(Clone, Debug)]
 pub struct FnDecl {
     pub kind: FnKind,
@@ -128,9 +141,12 @@ pub struct FnDecl {
     /// `const`: no parameters, total, and the value belongs to the program, so that a linear one
     /// is only lent (LANGUAGE.md 3.7).
     pub constant: bool,
-    /// `decreases m`, in scope of the parameters; only on a `Total` function
-    /// (LANGUAGE.md 8.1).
+    /// `decreases m` of a `Total` function (LANGUAGE.md 8.1), or the `m` of `ends by m` of a `Proc` (5.10), in scope of the
+    /// parameters.
     pub decreases: Option<TermRef>,
+    /// Whether a `Proc` ends. The parser writes down what the program says; the kernel fills in what it found where that is
+    /// nothing. `Unsaid` for a `Total` function, which always ends.
+    pub ends: Ends,
     pub span: Span,
 }
 
@@ -141,6 +157,13 @@ pub struct RecDecl {
     pub first: FnDecl,
     pub rest: Vec<FnDecl>,
     pub span: Span,
+}
+
+impl FnDecl {
+    /// Whether the kernel declares `NAME.unfold` beside it.
+    pub fn has_unfold(&self) -> bool {
+        self.kind == FnKind::Total && self.decreases.is_some()
+    }
 }
 
 impl RecDecl {

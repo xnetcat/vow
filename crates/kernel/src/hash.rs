@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use vow_core::builtins::FORMS;
-use vow_core::{Decl, FnDecl, FnKind, Form, Link, Mult, Name, Param, Sort, Term};
+use vow_core::{Decl, Ends, FnDecl, FnKind, Form, Link, Mult, Name, Param, Rounds, Sort, Term};
 
 use crate::term_util::{collect_globals, spine};
 
@@ -213,6 +213,11 @@ fn ser_fn(f: &FnDecl, b: &mut Out) {
     ser_term(&f.body, b);
     b.push(u8::from(f.export) | u8::from(f.constant) << 1);
     put_opt(b, f.decreases.as_deref());
+    b.push(match f.ends {
+        Ends::Unsaid => 0,
+        Ends::Always => 1,
+        Ends::Forever => 2,
+    });
 }
 
 fn ser_decl(decl: &Decl, b: &mut Out) {
@@ -385,7 +390,7 @@ fn ser_term(t: &Term, b: &mut Out) {
             b.extend_from_slice(bytes);
         }
         Term::Auto { .. } => b.push(15),
-        Term::Loop { vars, ret, body, .. } => {
+        Term::Loop { vars, ret, ends, body, .. } => {
             b.push(16);
             put_len(b, vars.len());
             for v in vars {
@@ -394,6 +399,12 @@ fn ser_term(t: &Term, b: &mut Out) {
                 ser_term(&v.init, b);
             }
             ser_term(ret, b);
+            b.push(match ends {
+                Rounds::Unsaid => 0,
+                Rounds::By(_) => 1,
+                Rounds::Forever => 2,
+            });
+            ends.measure().into_iter().for_each(|m| ser_term(m, b));
             ser_term(body, b);
         }
         Term::Continue { args, .. } => {
@@ -512,7 +523,13 @@ mod tests {
             Term::Own { span },
             Term::Str { bytes: std::rc::Rc::from([]), span },
             Term::Auto { span },
-            Term::Loop { vars: vec![LoopVar { mult: Mult::Many, name: n(), ty: x(), init: x(), span }], ret: x(), body: x(), span },
+            Term::Loop {
+                vars: vec![LoopVar { mult: Mult::Many, name: n(), ty: x(), init: x(), span }],
+                ret: x(),
+                ends: Rounds::Unsaid,
+                body: x(),
+                span,
+            },
             Term::Continue { args: vec![], span },
             Term::Break { value: x(), span },
             Term::Float { bits: 0, span },

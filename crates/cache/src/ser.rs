@@ -18,8 +18,8 @@
 use std::rc::Rc;
 
 use vow_core::{
-    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Form, Link, LoopVar, Motive, Mult, Name, Param, RecDecl, Run,
-    Sort, Span, Term, TermRef, TypeConstDecl,
+    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Form, Link, LoopVar, Motive, Mult, Name, Param, RecDecl,
+    Rounds, Run, Sort, Span, Term, TermRef, TypeConstDecl,
 };
 
 /// The deepest term nesting the reader accepts. Equal to the kernel's own limit, so
@@ -180,6 +180,11 @@ impl<'b> W<'b> {
         self.params(&f.params);
         self.term(&f.ret);
         self.opt_term(&f.decreases);
+        self.u8(match f.ends {
+            Ends::Unsaid => 0,
+            Ends::Always => 1,
+            Ends::Forever => 2,
+        });
         self.term(&f.body);
         self.u8(u8::from(f.export));
         self.u8(u8::from(f.constant));
@@ -358,7 +363,7 @@ impl<'b> W<'b> {
                 self.u8(15);
                 self.span(*span);
             }
-            Term::Loop { vars, ret, body, span } => {
+            Term::Loop { vars, ret, ends, body, span } => {
                 self.u8(16);
                 self.len(vars.len());
                 for v in vars {
@@ -369,6 +374,12 @@ impl<'b> W<'b> {
                     self.span(v.span);
                 }
                 self.term(ret);
+                self.u8(match ends {
+                    Rounds::Unsaid => 0,
+                    Rounds::By(_) => 1,
+                    Rounds::Forever => 2,
+                });
+                ends.measure().into_iter().for_each(|m| self.term(m));
                 self.term(body);
                 self.span(*span);
             }
@@ -611,11 +622,17 @@ impl<'a> Reader<'a> {
         let params = self.params()?;
         let ret = self.term()?;
         let decreases = self.opt_term()?;
+        let ends = match self.u8()? {
+            0 => Ends::Unsaid,
+            1 => Ends::Always,
+            2 => Ends::Forever,
+            _ => return Err(Bad::Malformed),
+        };
         let body = self.term()?;
         let export = self.flag()?;
         let constant = self.flag()?;
         let span = self.span()?;
-        Ok(FnDecl { kind, name, params, ret, body, export, constant, decreases, span })
+        Ok(FnDecl { kind, name, params, ret, body, export, constant, decreases, ends, span })
     }
 
     fn decl(&mut self) -> R<Decl> {
@@ -802,8 +819,14 @@ impl<'a> Reader<'a> {
                     vars.push(LoopVar { mult, name, ty, init, span });
                 }
                 let ret = self.term()?;
+                let ends = match self.u8()? {
+                    0 => Rounds::Unsaid,
+                    1 => Rounds::By(self.term()?),
+                    2 => Rounds::Forever,
+                    _ => return Err(Bad::Malformed),
+                };
                 let body = self.term()?;
-                Term::Loop { vars, ret, body, span: self.span()? }
+                Term::Loop { vars, ret, ends, body, span: self.span()? }
             }
             17 => {
                 let n = self.count()?;
@@ -861,13 +884,14 @@ fn children(t: &Term) -> Vec<&Term> {
         | Term::Str { .. }
         | Term::Auto { .. }
         | Term::Float { .. } => vec![],
-        Term::Loop { vars, ret, body, .. } => {
+        Term::Loop { vars, ret, ends, body, .. } => {
             let mut v: Vec<&Term> = Vec::new();
             for x in vars {
                 v.push(&x.ty);
                 v.push(&x.init);
             }
             v.push(ret);
+            v.extend(ends.measure().map(|m| &**m));
             v.push(body);
             v
         }

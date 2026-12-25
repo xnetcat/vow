@@ -37,6 +37,8 @@ pub const E_AUTO_GOAL: &str = "E2034";
 pub const E_AUTO_UNPROVED: &str = "E2035";
 pub const E_DECREASES: &str = "E2036";
 pub const E_DECREASES_UNPROVED: &str = "E2037";
+pub const E_ENDS: &str = "E2702";
+pub const E_ROUNDS: &str = "E2703";
 pub const E_GAVE_UP: &str = "E2038";
 pub const E_NOT_PLACE: &str = "E2050";
 pub const E_PROJECTION_PARTIAL: &str = "E2051";
@@ -103,7 +105,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_CONTINUE_ARITY, "a continue whose number of arguments differs from the number of loop variables"),
     (E_AUTO_GOAL, "an auto whose goal is unknown, or is no arithmetic fact and was not proved"),
     (E_AUTO_UNPROVED, "an auto goal the arithmetic solver could not prove; lists the goal and the facts available"),
-    (E_DECREASES, "a decreases clause on a proc, or a recursive occurrence that is not a fully applied call"),
+    (E_DECREASES, "a recursive occurrence that is not a fully applied call, in a function with a measure"),
     (E_DECREASES_UNPROVED, "a recursive call whose measure the solver could not show to decrease; lists the goals and facts"),
     (E_GAVE_UP, "the kernel gave up after its step budget for evaluation and conversion (or their depth limit): the declaration is not verified"),
     (E_NOT_PLACE, "a linear part of a value (a projection such as vec.at, or a field) used at run time other than as a `ref` argument or the scrutinee of a match"),
@@ -133,4 +135,6 @@ pub const ALL: &[(&str, &str)] = &[
     (E_VARIABLE_IS_CTOR, "an unused variable in a pattern with the name of a constructor of its type"),
     (E_REC_MEMBER, "a member of a `rec` group that is not a proc"),
     (E_NO_EQUALITY, "`a == b` or `a != b` for a type without a function that compares two of its values"),
+    (E_ENDS, "a proc with `ends` in which something may go on for ever, or one with `forever` in which something other than such a loop may"),
+    (E_ROUNDS, "a `continue` where the measure of a loop is not shown to get smaller; lists the goal and facts"),
 ];
