@@ -18,11 +18,13 @@ fn err<T>(code: &'static str, span: Span, msg: String) -> R<T> {
 }
 
 impl Checker<'_> {
-    /// The number of parameters of the projection at the head `h`, if it is one.
+    /// The number of parameters of the projection at the head `h`, if it is one. A constant is one
+    /// without parameters: a part of the program.
     fn projection_arity(&self, h: &Term) -> Option<usize> {
         let Term::Global { name, .. } = h else { return None };
         match self.m.g.get(&**name)?.kind {
             Kind::BuiltinFn { arity } if PROJECTIONS.contains(&&**name) => Some(arity),
+            Kind::Fn { constant: true, .. } => Some(0),
             _ => None,
         }
     }
@@ -60,7 +62,7 @@ impl Checker<'_> {
                     }
                     t = inner;
                 }
-                Term::App { .. } => {
+                Term::Global { .. } | Term::App { .. } => {
                     let mut h = t;
                     while let Term::App { fun, .. } = h {
                         h = fun;

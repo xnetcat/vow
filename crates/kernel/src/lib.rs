@@ -678,6 +678,7 @@ impl Env {
         let is_proc = f.kind == FnKind::Proc;
         let mut ck = Checker::with_budget(&self.globals, is_proc, how.budget);
         ck.quiet = how.quiet;
+        ck.in_constant = f.constant;
         ck.again = how.again;
         ck.passing.known = alive;
         ck.passing.shown = self.watch.as_ref().map(|_| Vec::new());

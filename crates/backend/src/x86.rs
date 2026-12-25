@@ -291,7 +291,8 @@ pub(crate) fn emit(program: &Program, validated: &Validated, nested: &Nested) ->
     };
     let threads = threads.as_ref();
     let around = Around { uses: &uses, io: &rt.io, place: Place::Registers, fault: rt.fault, handler: true, records: &records };
-    let (on_fault, end_of_handler, data, stack_size) = (asm.label(), asm.label(), asm.label(), asm.label());
+    let (on_fault, end_of_handler, stack_size) = (asm.label(), asm.label(), asm.label());
+    let mut data = Vec::new();
 
     emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
     emit_main_stack(&mut asm, stack_size);
@@ -299,7 +300,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, nested: &Nested) ->
     if uses.memory {
         emit_memory_setup(&mut asm, abort_134, program.initial_memory());
         // lea rdi, [r15 + at]
-        emit_data(&mut asm, program, data, |asm, at| {
+        data = emit_data(&mut asm, program, |asm, at| {
             asm.bytes(&[0x49, 0x8D, 0xBF]);
             asm.bytes(&(at as i32).to_le_bytes());
         });
@@ -358,12 +359,12 @@ pub(crate) fn emit(program: &Program, validated: &Validated, nested: &Nested) ->
         frames.add_run(frame, &records.targets);
     }
 
-    emit_data_bytes(&mut asm, program, data);
+    let segment = x86rt::segment(&uses, uses.secret != 0 || threads.is_some());
+    emit_data_bytes(&mut asm, program, &data, code_address(segment.is_some()));
     let need = nested.need(&frames, program.main, stack::ROUTINES_X86);
     crate::x86opt::emit_stack_sizes(&mut asm, stack_size, &need, threads);
     let code = asm.finish()?;
-    // The addresses do not depend on whether there is a segment: jumps are relative.
-    Ok((elf_with_bss(&code, x86rt::segment(&uses, uses.secret != 0 || threads.is_some())), need))
+    Ok((elf_with_bss(&code, segment), need))
 }
 
 /// `mmap(0, rbx, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)` into
@@ -428,26 +429,97 @@ fn emit_memory_setup(asm: &mut Asm, abort_134: Label, initial: i64) {
     asm.bytes(&[0x4D, 0x8D, 0x6E, 0xF9]); // lea r13, [r14 - 7]
 }
 
-/// Copies the program's data, which [`emit_data_bytes`] puts at `data`, into the memory;
-/// `to(asm, at)` sets `rdi` to the place of the address `at`. Clobbers `rcx`, `rsi` and `rdi`.
-pub(crate) fn emit_data(asm: &mut Asm, program: &Program, data: Label, to: impl Fn(&mut Asm, i64)) {
-    if program.data.is_empty() {
-        return;
-    }
-    asm.address(6, data); // rsi
-    for (at, bytes) in &program.data {
-        to(asm, *at);
-        asm.bytes(&[0xB9]); // mov ecx, length
-        asm.bytes(&(bytes.len() as u32).to_le_bytes());
-        asm.bytes(&[0xF3, 0xA4]); // rep movsb
-    }
+/// The size of a page of memory and of the file.
+const PAGE: i64 = 4096;
+
+/// From how many bytes on whole pages of data are moved into the memory instead of copied: two
+/// system calls take as long as a copy of about this many.
+const MOVED: i64 = 32 << 10;
+
+/// The whole pages in a piece of data at the address `at`, as offsets in it, if they are moved.
+fn pages(at: i64, len: usize) -> Option<(usize, usize)> {
+    let end = at + len as i64;
+    let (from, to) = ((at + PAGE - 1) / PAGE * PAGE, end - end % PAGE);
+    (to - from >= MOVED).then_some(((from - at) as usize, (to - at) as usize))
 }
 
-/// The program's data, one piece after another, after all code.
-pub(crate) fn emit_data_bytes(asm: &mut Asm, program: &Program, data: Label) {
-    if !program.data.is_empty() {
-        asm.bind(data);
-        program.data.iter().for_each(|(_, bytes)| asm.bytes(bytes));
+/// Puts the program's data into the memory; [`emit_data_bytes`] puts it at the labels in the
+/// result, one for each piece. The whole pages of a long piece are not copied: they are mapped from
+/// the file already, and that mapping moves to its place in the memory. A program may write to it like to all of its
+/// memory: the mapping is private, so the kernel copies a page when that happens, and a constant is never written.
+/// `to(asm, at)` sets `rdi` to the place of the address `at`. Clobbers `rax`, `rcx`, `rdx`, `rsi`,
+/// `rdi`, `r8`, `r10` and `r11`.
+pub(crate) fn emit_data(asm: &mut Asm, program: &Program, to: impl Fn(&mut Asm, i64)) -> Vec<Label> {
+    let copy = |asm: &mut Asm, bytes: usize| {
+        asm.bytes(&[0xB9]); // mov ecx, length
+        asm.bytes(&(bytes as u32).to_le_bytes());
+        asm.bytes(&[0xF3, 0xA4]); // rep movsb
+    };
+    let mut labels = Vec::new();
+    for (at, bytes) in &program.data {
+        let label = asm.label();
+        labels.push(label);
+        asm.address(6, label); // rsi
+        to(asm, *at);
+        let Some((from, end)) = pages(*at, bytes.len()) else {
+            copy(asm, bytes.len());
+            continue;
+        };
+        copy(asm, from);
+        let len = ((end - from) as u32).to_le_bytes();
+        let (moved, done) = (asm.label(), asm.label());
+        // rsi and rdi are at the pages now: mremap(rsi, len, len, MREMAP_MAYMOVE | MREMAP_FIXED, rdi)
+        asm.bytes(&[0x49, 0x89, 0xF8]); // mov r8, rdi
+        asm.bytes(&[0x48, 0x89, 0xF7]); // mov rdi, rsi
+        asm.bytes(&[0xBE]); // mov esi, len
+        asm.bytes(&len);
+        asm.bytes(&[0x89, 0xF2]); // mov edx, esi
+        asm.bytes(&[0x41, 0xBA, 0x03, 0x00, 0x00, 0x00]); // mov r10d, 3
+        asm.bytes(&[0xB8, 0x19, 0x00, 0x00, 0x00]); // mov eax, 25 (mremap)
+        asm.bytes(&[0x0F, 0x05]); // syscall
+        asm.bytes(&[0x4C, 0x39, 0xC0]); // cmp rax, r8
+        asm.jcc(CC_E, moved);
+        // Refused, as a sandbox may: a copy does as well.
+        asm.bytes(&[0x48, 0x89, 0xFE]); // mov rsi, rdi
+        asm.bytes(&[0x4C, 0x89, 0xC7]); // mov rdi, r8
+        copy(asm, end - from);
+        asm.jmp(done);
+        asm.bind(moved);
+        // It is a part of the code's mapping. mprotect(r8, len, PROT_READ | PROT_WRITE)
+        asm.bytes(&[0x4C, 0x89, 0xC7]); // mov rdi, r8
+        asm.bytes(&[0xBE]); // mov esi, len
+        asm.bytes(&len);
+        asm.bytes(&[0xBA, 0x03, 0x00, 0x00, 0x00]); // mov edx, 3
+        asm.bytes(&[0xB8, 0x0A, 0x00, 0x00, 0x00]); // mov eax, 10 (mprotect)
+        asm.bytes(&[0x0F, 0x05]); // syscall
+        asm.bind(done);
+        let rest = asm.label();
+        labels.push(rest);
+        asm.address(6, rest); // rsi
+        to(asm, *at + end as i64);
+        copy(asm, bytes.len() - end);
+    }
+    labels
+}
+
+/// The program's data after all code, which starts at the address `origin`: each piece at its label,
+/// and one whose pages are moved so that they are pages here too.
+pub(crate) fn emit_data_bytes(asm: &mut Asm, program: &Program, labels: &[Label], origin: u64) {
+    let mut labels = labels.iter();
+    let mut bind = |asm: &mut Asm| labels.next().into_iter().for_each(|l| asm.bind(*l));
+    for (at, bytes) in &program.data {
+        let Some((_, end)) = pages(*at, bytes.len()) else {
+            bind(asm);
+            asm.bytes(bytes);
+            continue;
+        };
+        let here = (origin + asm.code.len() as u64) as i64;
+        let gap = (*at - here).rem_euclid(PAGE) as usize;
+        asm.bytes(&vec![0; gap]);
+        bind(asm);
+        asm.bytes(&bytes[..end]);
+        bind(asm);
+        asm.bytes(&bytes[end..]);
     }
 }
 

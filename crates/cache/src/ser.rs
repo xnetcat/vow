@@ -182,6 +182,7 @@ impl<'b> W<'b> {
         self.opt_term(&f.decreases);
         self.term(&f.body);
         self.u8(u8::from(f.export));
+        self.u8(u8::from(f.constant));
         self.span(f.span);
     }
 
@@ -612,8 +613,9 @@ impl<'a> Reader<'a> {
         let decreases = self.opt_term()?;
         let body = self.term()?;
         let export = self.flag()?;
+        let constant = self.flag()?;
         let span = self.span()?;
-        Ok(FnDecl { kind, name, params, ret, body, export, decreases, span })
+        Ok(FnDecl { kind, name, params, ret, body, export, constant, decreases, span })
     }
 
     fn decl(&mut self) -> R<Decl> {

@@ -2137,7 +2137,8 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
     };
     let threads = threads.as_ref();
     let around = Around { uses: &uses, io: &rt.io, place: x86rt::Place::Fixed, fault: rt.fault, handler: true, records: &records };
-    let (on_fault, end_of_handler, data, stack_size) = (asm.label(), asm.label(), asm.label(), asm.label());
+    let (on_fault, end_of_handler, stack_size) = (asm.label(), asm.label(), asm.label());
+    let mut data = Vec::new();
     let segment = x86rt::segment(&uses, uses.memory || uses.secret != 0 || threads.is_some());
     let origin = x86::code_address(segment.is_some());
 
@@ -2146,7 +2147,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
     x86rt::emit_ignore_sigpipe(&mut asm, &uses);
     if uses.memory {
         emit_memory_setup(&mut asm, abort_134, program.initial_memory());
-        x86::emit_data(&mut asm, program, data, |asm, at| mov_r_imm(asm, RDI, i64::from(HEAP) + at, false));
+        data = x86::emit_data(&mut asm, program, |asm, at| mov_r_imm(asm, RDI, i64::from(HEAP) + at, false));
     }
     x86rt::emit_draw_secret(&mut asm, &uses);
     if detect {
@@ -2235,7 +2236,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
     }
     frames.kernels = kernels.emit(&mut asm, origin);
     // Functions no longer called have no code; nothing refers to them either.
-    x86::emit_data_bytes(&mut asm, program, data);
+    x86::emit_data_bytes(&mut asm, program, &data, origin);
     let need = nested.need(&frames, program.main, stack::ROUTINES_X86);
     emit_stack_sizes(&mut asm, stack_size, &need, threads);
     let code = asm.finish()?;

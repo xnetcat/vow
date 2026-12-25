@@ -153,6 +153,8 @@ pub(crate) mod shared;
 mod task;
 mod vec;
 
+pub(crate) use vec::vec_stride;
+
 use std::collections::HashMap;
 
 use crate::types::Types;
@@ -1146,18 +1148,23 @@ impl FnTable {
         if let Some(at) = self.static_strs.get(bytes) {
             return int(*at);
         }
-        let block = self.heap_start() + self.statics.len() as i64;
+        let size = (str_block(bytes.len() as i64) + 31) & !31;
+        let at = self.static_block(&[&(bytes.len() as i64).to_le_bytes(), &(size - STR_BYTES - 8).to_le_bytes(), bytes].concat());
+        self.static_strs.insert(bytes.to_vec(), at);
+        int(at)
+    }
+
+    /// The address of a static block with the content `bytes`, behind a word with its size as on
+    /// the heap.
+    pub(crate) fn static_block(&mut self, bytes: &[u8]) -> i64 {
+        let start = self.statics.len();
         // A multiple of 32 bytes, so that blocks of that size on the heap still lie in one
         // cache line each.
-        let size = (str_block(bytes.len() as i64) + 31) & !31;
-        for word in [size, bytes.len() as i64, size - STR_BYTES - 8] {
-            self.statics.extend_from_slice(&word.to_le_bytes());
-        }
+        let end = (start + 8 + bytes.len()).next_multiple_of(32);
+        self.statics.extend_from_slice(&((end - start) as i64).to_le_bytes());
         self.statics.extend_from_slice(bytes);
-        self.statics.resize(self.statics.len().next_multiple_of(32), 0);
-        debug_assert_eq!(self.heap_start() + self.statics.len() as i64, block + size);
-        self.static_strs.insert(bytes.to_vec(), block + 8);
-        int(block + 8)
+        self.statics.resize(end, 0);
+        self.heap_start() + start as i64 + 8
     }
 
     /// What the memory holds when the program starts: nothing, or the static strings and the

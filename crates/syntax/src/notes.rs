@@ -6,7 +6,9 @@
 //! here never decides what a program means.
 
 use crate::ast::*;
+use crate::long;
 use crate::short;
+use crate::shorter;
 use vow_core::builtins::{
     BOOL, FLOAT_PUSH, INDEXED, IO_PRINT_STR, REFINED, REFINED_VALUE, SPECIAL_EQ, STD_APPEND, STD_EQ_BOOL, STD_PRINT, STD_PUSH_I64,
     STD_SHOW_BOOL, STR_CONCAT,
@@ -19,8 +21,8 @@ use vow_core::Span;
 pub enum Wanted {
     #[default]
     Nothing,
-    /// Long forms that have a short one: conditions, `where`, `a[i]`, texts, `print` and procs
-    /// without a result.
+    /// Long forms that have a short one: conditions, `where`, `a[i]`, `for`, `with`, texts, `print` and
+    /// procs without a result.
     Forms,
     /// First arguments that follow from the others.
     Arguments,
@@ -41,7 +43,15 @@ pub(crate) struct Noted {
 impl Noted {
     /// To note things in the text `src`.
     pub fn at<'a>(&'a mut self, src: &'a str) -> Notes<'a> {
-        Notes { src, wanted: self.wanted, written: &mut self.written, changes: &mut self.changes, item: Span::NONE, lines: Vec::new() }
+        Notes {
+            src,
+            wanted: self.wanted,
+            written: &mut self.written,
+            changes: &mut self.changes,
+            item: Span::NONE,
+            lines: Vec::new(),
+            invented: Vec::new(),
+        }
     }
 }
 
@@ -56,6 +66,8 @@ pub(crate) struct Notes<'a> {
     pub item: Span,
     /// The texts with values that `print_line` added a line feed to.
     lines: Vec<Span>,
+    /// The variables that long forms have got.
+    invented: Vec<String>,
 }
 
 /// A condition as a ghost parameter: its name, its type and all of it.
@@ -131,7 +143,7 @@ impl Notes<'_> {
         self.src.get(start as usize..end as usize).unwrap_or("")
     }
 
-    fn of(&self, span: Span) -> &str {
+    pub fn of(&self, span: Span) -> &str {
         self.text(span.start, span.end)
     }
 
@@ -146,7 +158,7 @@ impl Notes<'_> {
     }
 
     /// Whether the declaration uses `name` within `span` more often than where it is declared.
-    fn is_used(&self, name: &str, span: Span) -> bool {
+    pub fn is_used(&self, name: &str, span: Span) -> bool {
         let text = self.of(span);
         let whole = |at: &usize| {
             let (before, after) = (text[..*at].chars().next_back(), text[at + name.len()..].chars().next());
@@ -229,7 +241,7 @@ impl Notes<'_> {
     }
 
     /// ` where c, name: c` for `facts`. A name that is `used` nowhere is left out.
-    fn wheres(&self, facts: &[Fact], used: impl Fn(&str) -> bool) -> Vec<Piece> {
+    pub fn wheres(&self, facts: &[Fact], used: impl Fn(&str) -> bool) -> Vec<Piece> {
         let mut out = Vec::new();
         for (i, (name, ty, _)) in facts.iter().enumerate() {
             out.push(if i == 0 { " where ".into() } else { ", ".into() });
@@ -790,23 +802,29 @@ impl Notes<'_> {
     }
 
     /// `like`, with a number if something in the declaration has that name.
-    fn unused(&self, like: &str) -> String {
+    pub fn unused(&mut self, like: &str) -> String {
         let text = self.src;
         let used = |n: &str| {
             text.match_indices(n).any(|(at, _)| !text[at + n.len()..].starts_with(Self::is_word) && !text[..at].ends_with(Self::is_word))
         };
         let numbered = (1..).map(|i| format!("{like}{i}"));
-        std::iter::once(like.to_string()).chain(numbered).find(|n| !used(n)).unwrap_or_default()
+        let free = |n: &String| !used(n) && !self.invented.contains(n);
+        let name = std::iter::once(like.to_string()).chain(numbered).find(free).unwrap_or_default();
+        self.invented.push(name.clone());
+        name
     }
 
-    /// What the short form `s` is in full. It is added when the changes of its parts are.
-    pub fn short_form(&self, s: &Short) -> Option<Change> {
+    /// What the short form `s` at `span` is in full. It is added when the changes of its parts are. `local` and `global`
+    /// say what a name is around it.
+    pub fn short_form(&mut self, s: &Short, span: Span, local: &dyn Fn(&str) -> bool, global: &dyn Fn(&str) -> bool) -> Option<Change> {
         if !self.full() {
             return None;
         }
         let mut change = Change::default();
         match s {
-            Short::Rest { .. } | Short::With { .. } | Short::For(_) => return None,
+            Short::For(f) => return long::rounds(self, f, span, local, global),
+            Short::With { value, fields } => return long::with(self, value, fields, span, local, global),
+            Short::Rest { .. } => return None,
             Short::In { value, within, .. } => {
                 let (file, from) = (value.span.file, value.span.start);
                 let to = match within {
@@ -849,7 +867,28 @@ impl Notes<'_> {
         Some(change)
     }
 
-    /// Adds what [`Notes::short_form`] gave.
+    /// The same for a match whose last arm has a name for the value.
+    pub fn rest(&mut self, m: &Match, span: Span, global: &dyn Fn(&str) -> bool) -> Option<Change> {
+        if self.full() {
+            long::rest(self, m, span, global)
+        } else {
+            None
+        }
+    }
+
+    /// The `for` that the `loop` at `span` is, to be added when the changes of its parts are.
+    pub fn counted(&mut self, vars: &[LoopVar], ret: &Expr, body: &Expr, span: Span) -> Option<Change> {
+        let looked = self.short() && self.starts_with(span, "loop");
+        looked.then(|| shorter::rounds(self, vars, ret, body, span)).flatten()
+    }
+
+    /// The call `e` with `args` of a constructor with the fields `names`, of which the first `skipped` follow from the others.
+    pub fn copied(&mut self, args: &[Expr], names: &[String], skipped: usize, span: Span, local: &dyn Fn(&str) -> bool) {
+        let change = if self.short() { shorter::with(self, args, names, skipped, span, local) } else { None };
+        self.written_out(change);
+    }
+
+    /// Adds what [`Notes::short_form`], [`Notes::rest`] or [`Notes::counted`] gave.
     pub fn written_out(&mut self, change: Option<Change>) {
         change.into_iter().for_each(|c| self.add(c));
     }
