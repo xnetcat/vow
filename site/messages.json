@@ -88,8 +88,8 @@
   "message": "prog.vow:1:36: error[E2506]: a `ref` argument must be a variable, a field, an element or a string literal\n  |\n1 | fn digits(n: i64) -> i64 { Str.len($\"{n}\") }\n  |                                    ^^^^\n  = hint: bind the value with `let` first, pass the variable as `ref`, and free it afterwards if it is owned"
  },
  {
-  "program": "proc dots(n: i64) -> Str {\n  let out = \"\";\n  loop (i: i64 = 0) -> Str { if i < n { continue(i + 1) } else { break(Str.push(out, '.')) } }\n}",
-  "message": "prog.vow:3:81: error[E2508]: `out` is declared outside the loop and consumed inside it\n  |\n3 |   loop (i: i64 = 0) -> Str { if i < n { continue(i + 1) } else { break(Str.push(out, '.')) } }\n  |                                                                                 ^^^\n  = variable: out\n  = the loop is here: 3:3\n  = hint: pass it in as a loop variable and give it back with `break`, or borrow it with `ref`"
+  "program": "proc dots(n: i64) {\n  let dot = \".\";\n  for i in 0..n { std.print(dot) }\n}",
+  "message": "prog.vow:3:29: error[E2508]: `dot` is declared outside the loop and consumed inside it\n  |\n3 |   for i in 0..n { std.print(dot) }\n  |                             ^^^\n  = variable: dot\n  = the loop is here: 3:3\n  = hint: pass it in as a loop variable and give it back with `break`, or borrow it with `ref`"
  },
  {
   "program": "import \"std/vec.vow\";\n\nfn listed(ref v: vec.Vec(i64), title: Str) -> Str {\n  vec.fold(v, \"\", fn(text, x) => std.push_i64(Str.concat(title, text), x))\n}",
