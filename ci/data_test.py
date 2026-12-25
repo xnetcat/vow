@@ -1739,6 +1739,296 @@ def fuzzy(rnd):
         same("rank", q, "/".join(names), "".join(f"{k} " for k in order[:5]))
 
 
+# ----- std/grammar.vow -----
+
+def grammar(rnd):
+    sys.setrecursionlimit(20000)
+
+    class Long(Exception):
+        pass
+
+    def written(c, inside):
+        """A character in a text with quotes, or in a set."""
+        plain = {"\n": "\\n", "\t": "\\t", "\r": "\\r"}
+        if c in plain:
+            return plain[c]
+        if c in ("]\\-^" if inside else "\"\\"):
+            return "\\" + c
+        return f"\\u{{{ord(c):x}}}" if rnd.random() < .1 else c
+
+    def shown(c):
+        return {"\n": "\\n", "\t": "\\t", "\r": "\\r", '"': '\\"', "\\": "\\\\"}.get(c, c)
+
+    def part(p, tight=0):
+        """The part as a text; `tight`: 0 in a choice, 1 in a row, 2 before a sign."""
+        kind = p[0]
+        if kind == "literal":
+            s = '"' + "".join(written(c, False) for c in p[1]) + '"'
+        elif kind == "set":
+            s = "[" + "^" * p[2] + "".join(written(a, True) + ("-" + written(b, True) if a != b else "") for a, b in p[1]) + "]"
+        elif kind == "any":
+            s = "."
+        elif kind == "call":
+            s = p[1]
+        elif kind in "*+?":
+            s = part(p[1], 2) + rnd.choice(["", "", " "]) + kind
+            return f"({s})" if tight > 1 else s
+        elif kind in "&!":
+            s = kind + part(p[1], 2 if p[1][0] in ("row", "choice") else 1)
+            return f"({s})" if tight > 1 else s
+        elif kind == "row":
+            s = rnd.choice([" ", "  ", "\n  ", " # and\n"]).join(part(q, 1) for q in p[1])
+            return f"({s})" if tight else s
+        else:
+            s = " / ".join(part(q, 0 if q[0] == "row" else 1) for q in p[1])
+            return f"( {s})"
+        return s
+
+    def random_part(names, depth):
+        x = rnd.random()
+        if depth <= 0 or x < .5:
+            y = rnd.random()
+            if y < .4:
+                return "call", rnd.choice(names)
+            if y < .8:
+                return "literal", "".join(rnd.choice("ab(\u00e9,") for _ in range(rnd.choice([1, 1, 1, 2, 0])))
+            if y < .95:
+                other = rnd.random() < .3
+                pairs = [tuple(sorted(rnd.choice("ab0-^]\u00e9\u4e2d") for _ in range(2))) if rnd.random() < .5 else (c := rnd.choice("ab0(\\"), c) for _ in range(rnd.randrange(0 if other else 1, 3))]
+                return "set", pairs, other
+            return "any",
+        if x < .72:
+            return "row", [random_part(names, depth - 1) for _ in range(rnd.randrange(2, 4))]
+        if x < .85:
+            return "choice", [random_part(names, depth - 1) for _ in range(rnd.randrange(2, 4))]
+        return rnd.choice("**+??&!"), random_part(names, depth - 1)
+
+    def empty(p, known):
+        kind = p[0]
+        if kind == "literal":
+            return not p[1]
+        if kind == "call":
+            return known[p[1]]
+        if kind == "row":
+            return all(empty(q, known) for q in p[1])
+        if kind == "choice":
+            return any(empty(q, known) for q in p[1])
+        return empty(p[1], known) if kind == "+" else kind in "*?&!"
+
+    def begins(p, known):
+        kind = p[0]
+        if kind == "call":
+            return {p[1]}
+        if kind == "row":
+            out = set()
+            for q in p[1]:
+                out |= begins(q, known)
+                if not empty(q, known):
+                    break
+            return out
+        if kind == "choice":
+            return set().union(*(begins(q, known) for q in p[1]))
+        return begins(p[1], known) if kind in "*+?&!" else set()
+
+    def endless(rules):
+        known = dict.fromkeys(rules, False)
+        while (new := {n: empty(p, known) for n, (_, p) in rules.items()}) != known:
+            known = new
+        to = {n: begins(p, known) for n, (_, p) in rules.items()}
+
+        def reached(n):
+            seen, left = set(), list(to[n])
+            while left:
+                m = left.pop()
+                if m not in seen:
+                    seen.add(m)
+                    left += to[m]
+            return seen
+        return any(n in reached(n) for n in rules)
+
+    def read(rules, numbers, s):
+        """The nodes, or the place and what was missing. Without keeping anything: only texts that need few steps are used."""
+        far, wanted, steps, places = 0, [], 0, [len(c.encode()) for c in s]
+        for i in range(len(places)):
+            places[i] += places[i - 1] if i else 0
+        places = [0, *places]
+
+        def miss(at, what, quiet, word):
+            nonlocal far, wanted
+            if quiet or at == word or at < far:
+                return
+            if at > far:
+                far, wanted = at, []
+            if what not in wanted:
+                wanted.append(what)
+
+        def skip(at, word):
+            if word is not None or "_" not in rules:
+                return at
+            while (r := run(rules["_"][1], at, at, True)) and r[0] > at:
+                at = r[0]
+            return at
+
+        def run(p, at, word, quiet):
+            """The place behind the part and its nodes, or None. `word`: where the word began that is being read."""
+            nonlocal steps
+            steps += 1
+            if steps > 20000:
+                raise Long
+            kind = p[0]
+            if kind == "row":
+                nodes = []
+                for q in p[1]:
+                    if not (r := run(q, at, word, quiet)):
+                        return None
+                    at, nodes = r[0], nodes + r[1]
+                return at, nodes
+            if kind == "choice":
+                for q in p[1]:
+                    if r := run(q, at, word, quiet):
+                        return r
+                return None
+            if kind == "?":
+                return run(p[1], at, word, quiet) or (at, [])
+            if kind in ("*", "+"):
+                nodes = []
+                if kind == "+":
+                    if not (r := run(p[1], at, word, quiet)):
+                        return None
+                    at, nodes = r
+                while (r := run(p[1], at, word, quiet)) and r[0] > at:
+                    at, nodes = r[0], nodes + r[1]
+                return at, nodes
+            if kind == "&":
+                return (at, []) if run(p[1], at, word, quiet) else None
+            if kind == "!":
+                if not run(p[1], at, word, True):
+                    return at, []
+                miss(skip(at, word), "something else", quiet, word)
+                return None
+            at = skip(at, word)
+            if kind == "call":
+                is_word, body = rules[p[1]]
+                starts = is_word and word is None
+                r = run(body, at, at if starts else word, quiet)
+                if not r:
+                    if starts:
+                        miss(at, p[1], quiet, None)
+                    return None
+                if word is not None:
+                    return r[0], []
+                nodes = [] if is_word else r[1]
+                return r[0], nodes if p[1][0] == "_" else [(numbers[p[1]], places[at], places[r[0]], nodes)]
+            c = s[at] if at < len(s) else None
+            if kind == "literal":
+                if s.startswith(p[1], at):
+                    return at + len(p[1]), []
+                miss(at, '"' + "".join(map(shown, p[1])) + '"', quiet, word)
+            elif kind == "any":
+                if c is not None:
+                    return at + 1, []
+                miss(at, "a character", quiet, word)
+            else:
+                if c is not None and any(a <= c <= b for a, b in p[1]) != p[2]:
+                    return at + 1, []
+                miss(at, "[" + "^" * p[2] + "".join(shown(a) + ("-" + shown(b) if a != b else "") for a, b in p[1]) + "]", quiet, word)
+            return None
+        r = run(("call", next(iter(rules))), 0, None, False)
+        if r:
+            at = skip(r[0], None)
+            if at == len(s):
+                return r[1]
+            miss(at, "the end", False, None)
+        return far, wanted
+
+    def flat(nodes, start, out):
+        for rule, a, b, below in nodes:
+            place = len(out)
+            out.append(None)
+            flat(below, start, out)
+            out[place] = f"{rule},{a},{b},{len(out)} "
+        return out
+
+    def some_text(rules, p, left):
+        """A text that may fit."""
+        kind = p[0]
+        gap = rnd.choice(["", "", " ", "\n"]) if "_" in rules else ""
+        if kind == "literal":
+            return gap + p[1]
+        if kind == "any":
+            return gap + rnd.choice("ab\u00e9 ")
+        if kind == "set":
+            return gap + (rnd.choice("ab(0") if p[2] or not p[1] else rnd.choice([c for pair in p[1] for c in pair]))
+        if left <= 0:
+            return ""
+        if kind == "call":
+            return some_text(rules, rules[p[1]][1], left - 1)
+        if kind == "row":
+            return "".join(some_text(rules, q, left - 1) for q in p[1])
+        if kind == "choice":
+            return some_text(rules, rnd.choice(p[1]), left - 1)
+        if kind in "&!":
+            return ""
+        n = rnd.randrange(3) if kind == "*" else rnd.randrange(1, 3) if kind == "+" else rnd.randrange(2)
+        return "".join(some_text(rules, p[1], left - 1) for _ in range(n))
+
+    good = []
+    while len(cases) < 40000:
+        names = rnd.sample(["a", "b1", "_c", "D_d", "e"], rnd.randrange(1, 6))
+        rules = {n: (rnd.random() < .35, random_part(names, rnd.randrange(1, 4))) for n in names}
+        if rnd.random() < .6:
+            rules["_"] = True, rnd.choice([("*", ("set", [(" ", " "), ("\n", "\n")], False)), ("literal", " "), ("+", ("choice", [("literal", " "), ("literal", "\n")]))])
+        text = "".join(f"{n}{rnd.choice(['', ' '])}{':=' if w and n != '_' else '='} {part(p)}\n" for n, (w, p) in rules.items())
+        # A rule has its number from the place where its name stands first.
+        numbers = {}
+        for n in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", re.sub(r'"(\\.|[^"\\])*"|\[(\\.|[^\]\\])*\]|#.*', " ", text)):
+            numbers.setdefault(n, len(numbers))
+        if endless(rules):
+            same("read", text, "", "wrong")
+            continue
+        good.append(text)
+        for _ in range(8):
+            s = some_text(rules, ("call", names[0]), 12)[:60]
+            for _ in range(rnd.choice([0, 0, 1, 2])):
+                i = rnd.randrange(len(s) + 1)
+                s = s[:i] + rnd.choice(["", "a", "b", " ", "(", "\u00e9", ",", "0"]) + s[i + rnd.randrange(2):]
+            try:
+                r = read(rules, numbers, s)
+            except Long:
+                continue
+            if isinstance(r, list):
+                same("tree", text, s, "".join(flat(r, 0, [])))
+                continue
+            at, wanted = r
+            before = s[:at]
+            if len(wanted) <= 20:
+                words = " or ".join(filter(None, [", ".join(wanted[:-1]), wanted[-1]]))
+                same("tree", text, s, f"line {before.count(chr(10)) + 1}, column {len(before) - before.rfind(chr(10))}: expected {words}")
+
+    # The language of grammars as a grammar: it takes the same texts, apart from rules that are missing, there twice, or without an end.
+    own = r"""
+grammar = rule+
+rule = name (":=" / "=") choice
+choice = row ("/" row)*
+row = item*
+item = [&!] item / one [*+?]?
+one = !(name (":=" / "=")) name / text / set / "." / "(" choice ")"
+name := [A-Za-z0-9_]+
+text := '"' (!'"' char)* '"' / "'" (!"'" char)* "'"
+set := "[" "^" (!"]" pair)* "]" / "[" (!"]" pair)+ "]"
+pair := char "-" !"]" char / char
+char := "\\u{" hex hex? hex? hex? hex? hex? "}" / "\\" [ntr\\"'\]\-\^] / [^\\\n]
+hex := [0-9a-fA-F]
+_ := [ \t\n\r]+ / "#" [^\n]*
+"""
+    for _ in range(6000):
+        s = rnd.choice(good)
+        for _ in range(rnd.randrange(1, 4)):
+            i = rnd.randrange(len(s) + 1)
+            s = s[:i] + rnd.choice(["", "", *"()[]\"'/*=:-^&!.# \\", "\\u{", "\n"]) + s[i + rnd.randrange(3):]
+        same("alike", own, s, "yes")
+
+
 # ----- std/rrule.vow -----
 
 def rrule(rnd):

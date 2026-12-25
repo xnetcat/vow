@@ -423,6 +423,99 @@ proc main() -> i64 {
 }
 ```
 
+### `std/grammar.vow`
+
+Reads formats of your own. A grammar is a text with rules; `grammar.read` checks it, and `grammar.parse` makes a tree of a text or says where it does not
+fit and what was expected there.
+
+```vow
+import "std/grammar.vow";
+
+// What node `i` of the tree is worth.
+proc value(ref g: grammar.Grammar, ref t: grammar.Tree, ref s: Str, i: i64) -> i64 {
+  let n = grammar.node(t, i);
+  let part = grammar.text(s, n);
+  let r = if n.rule == grammar.rule(g, "number") {
+    option.or(i64, text.parse_i64(part), 0)
+  } else {
+    let product = n.rule == grammar.rule(g, "product");
+    loop (k: i64 = i + 1, r: i64 = if product { 1 } else { 0 }) -> i64 {
+      if k < n.next {
+        let x = value(g, t, s, k);
+        continue(grammar.node(t, k).next, if product { r * x } else { r + x })
+      } else {
+        break(r)
+      }
+    }
+  };
+  Str.drop(part);
+  r
+}
+
+proc try(ref g: grammar.Grammar, ref s: Str) -> Unit {
+  match grammar.parse(g, s) {
+    ok(t) => {
+      let shown = grammar.show(g, t, s);
+      let r = value(g, t, s, 0);
+      print($"{r} from {shown}\n");
+      Str.drop(shown);
+      grammar.free_tree(t)
+    },
+    wrong(e) => {
+      let m = grammar.message(g, s, e);
+      print($"{m}\n");
+      Str.drop(m);
+      grammar.free_error(e)
+    },
+  }
+}
+
+proc main() -> i64 {
+  let rules = r"""
+    sum     = product ('+' product)*
+    product = _value ('*' _value)*
+    _value  = number / '(' sum ')'
+    number := [0-9]+
+    _      := [ \n]*
+    """;
+  let r = match grammar.read(rules) {
+    ok(g) => {
+      try(g, "2 * (3 + 4)");
+      try(g, "2 * + 4");
+      grammar.free(g);
+      0
+    },
+    wrong(at, why) => {
+      print($"byte {at}: {why}\n");
+      Str.drop(why);
+      1
+    },
+  };
+  Str.drop(rules);
+  r
+}
+```
+
+```text
+14 from (sum (product (number "2") (sum (product (number "3")) (product (number "4")))))
+line 1, column 5: expected number or "("
+```
+
+| In a grammar | Fits |
+| --- | --- |
+| `'abc'` `"abc"` | this text; escapes are `\n \t \r \\ \" \' \] \- \^ \u{e9}` |
+| `[a-z_]` `[^"]` `.` | one of these characters, any but these, any |
+| `a b` | one after the other |
+| `a / b` | the first one that fits; a longer one has to stand before its beginning |
+| `a*` `a+` `a?` | any number, one or more, one or none |
+| `&a` `!a` | nothing, if `a` fits here or does not |
+| `name = ..` | a rule; what the rule `_` takes is skipped before each of its parts |
+| `name := ..` | a word: nothing is skipped in it, and it has nothing below it in the tree |
+| `_name = ..` | a rule that is not in the tree; what is below it is |
+
+A rule that would call itself without having read anything (`sum = sum "+" x`) is an error of the grammar. JSON of 4.65 MB was read into a tree of 1.6
+million nodes in 480 ms. Parts of rules may stand in each other 4000 deep; a text that goes deeper is refused.
+
 ## 4. Numbers
 
 [`LIBRARY.md`](LIBRARY.md) has integers of any length (`std/bigint.vow`) and decimal numbers (`std/decimal.vow`).

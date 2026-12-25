@@ -1,0 +1,100 @@
+// `std/grammar.vow`: trees, errors, and grammars that are refused. `ci/data_test.py grammar` compares it with a second interpreter.
+import "std/grammar.vow";
+
+// The tree of `s`, or what is wrong with the grammar or with `s`.
+proc tree(ref rules: Str, ref s: Str) -> Str {
+  match grammar.read(rules) {
+    wrong(at, why) => {
+      let r = $"{at}: {why}";
+      Str.drop(why);
+      r
+    },
+    ok(g) => {
+      let r = match grammar.parse(g, s) {
+        ok(t) => {
+          let r = grammar.show(g, t, s);
+          grammar.free_tree(t);
+          r
+        },
+        wrong(e) => {
+          let r = grammar.message(g, s, e);
+          grammar.free_error(e);
+          r
+        },
+      };
+      grammar.free(g);
+      r
+    },
+  }
+}
+
+proc check(ref rules: Str, ref s: Str, ref want: Str) -> Unit {
+  let r = tree(rules, s);
+  if r != want {
+    print(s);
+    print(" gives ");
+    print(r);
+    print("\n");
+  }
+  Str.drop(r)
+}
+
+proc main() -> i64 {
+  let sums = r"""
+  sum     = product (('+' / '-') product)*   # the first rule is that of the whole text
+  product = _value (('*' / '/') _value)*
+  _value  = number / '(' sum ')'
+  number := [0-9]+ ('.' [0-9]+)?
+  _      := [ \n]*
+  """;
+  check(
+    sums, " 1 + 2.5*3 ", "(sum (product (number \"1\")) (product (number \"2.5\") (number \"3\")))"
+  );
+  check(sums, "((7))", "(sum (product (sum (product (sum (product (number \"7\")))))))");
+  check(sums, "1 +\n  * 2", "line 2, column 3: expected number or \"(\"");
+  check(sums, "1 2", "line 1, column 3: expected \"*\", \"/\", \"+\", \"-\" or the end");
+  // Inside a word the error says what is missing there.
+  check(sums, "1.x", "line 1, column 3: expected [0-9]");
+  check(sums, "", "line 1, column 1: expected number or \"(\"");
+  Str.drop(sums);
+
+  // Looking ahead: names that are not key words. Characters are not bytes.
+  let names = "all = (key / name)*  key := ('if' / 'in') ![a-z\u{e9}]  name := [a-z\\u{e9}]+  _ := ' '+";
+  check(
+    names, "if iffy in int \u{e9}t\u{e9}",
+    "(all (key \"if\") (name \"iffy\") (key \"in\") (name \"int\") (name \"\u{e9}t\u{e9}\"))"
+  );
+  check(names, "\u{e9} 1", "line 1, column 3: expected key, name or the end");
+  Str.drop(names);
+
+  // Without `_` nothing is skipped.
+  check("a = 'x' 'y'", "x y", "line 1, column 2: expected \"y\"");
+  check("a = [^\\]\\n]* . b? b = \"\"", "ab]", "(a (b \"\"))");
+  check("a = &'x' . / !'x' .", "y", "(a \"y\")");
+
+  // Grammars that cannot work.
+  check("", "", "0: there is no rule");
+  check("a = b", "", "4: there is no rule with this name");
+  check("a = 'x' a = 'y'", "", "8: this rule was there before");
+  check("a = 'x'? a", "", "0: this rule comes back to itself without having read anything");
+  check(
+    "a = !b b = c c = 'x'* b", "", "11: this rule comes back to itself without having read anything"
+  );
+  check("a = (b", "", "6: `)` is missing");
+  check("a = 'x", "", "6: a text ends without its quote");
+  check("a = [b-a]", "", "5: the first character of a range comes after the last one");
+  check("a = '\\q'", "", "5: this escape is not known");
+  check("a = []", "", "5: a set without characters fits nothing");
+
+  // Deep ones end with an error, and many ways to read a text do not take long.
+  let deep = for i in 0..100000 with s: Str = "" { Str.push(s, '(') };
+  check("a = '(' a ')' / 'x'", deep, "nested too deeply");
+  Str.drop(deep);
+  let open = for i in 0..300 with s: Str = "" { Str.push(s, '(') };
+  let r = tree("a = b '1' / b '2' / b  b = '(' a ')' / '(' a ']' / 'x'", open);
+  if r != "line 1, column 301: expected \"(\" or \"x\"" { print(r) }
+  Str.drop(r);
+  Str.drop(open);
+  print("done\n");
+  0
+}

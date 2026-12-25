@@ -1,0 +1,1163 @@
+// Reading texts by a grammar that is itself a text. `import "std/grammar.vow";`
+//
+//   sum     = product (("+" / "-") product)*
+//   product = value (("*" / "/") value)*
+//   value   = number / "(" sum ")"
+//   number := [0-9]+
+//   _      := [ \t\n]*
+//
+//   match grammar.read(rules) { ok(g) => .., wrong(at, why) => .. }
+//   match grammar.parse(g, s) { ok(t) => .., wrong(e) => .. }      // the first rule has to fit the whole text
+//   grammar.message(g, s, e)                                       // line 1, column 5: expected number or "("
+//
+// `a b` is one after the other, `a / b` the first one that fits (so the longer one has to stand first), `a*` `a+` `a?` any number, one or more, one or
+// none, `&a` and `!a` look ahead without going on. "abc" and 'abc' stand for themselves, `[a-z_]` for one of these characters, `[^"]` for any other
+// one, `.` for any. Escapes are \n \t \r \\ \" \' \] \- \^ and \u{e9}. `#` begins a comment.
+//
+// A rule with `=` skips what the rule `_` takes before each of its parts, if there is one. A rule with `:=` is a word: it skips nothing and has nothing
+// below it in the tree. Rules whose names begin with `_` are not in the tree, but what is below them is.
+//
+// What a rule found at a place is kept for the last 65536 places and rules, so that the time grows with the length of the text and not with the number of
+// ways to read it, unless rules go back further than that. Parts of rules may stand in each other 4000 deep; for JSON that is about 900 lists in each
+// other. A rule that would call itself without reading anything is refused by `grammar.read`.
+//
+// Proved: that no place is out of bounds. Tested: the trees and the errors, against another interpreter in Python, with random grammars.
+
+import "std/graph.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/unicode.vow";
+import "std/vec.vow";
+
+// ----- Grammars -----
+
+// A part of a rule; `a` and `b` are the numbers of other parts. The bytes of a literal are those from `from` to `to` of `letters`. A set has the pairs `from`
+// to `to` of `ranges`.
+type grammar.Part {
+  empty,
+  any,
+  literal(from: i64, to: i64),
+  set(from: i64, to: i64, other: Bool),
+  call(rule: i64),
+  both(a: i64, b: i64),
+  either(a: i64, b: i64),
+  many(a: i64),
+  ahead(a: i64),
+  unless(a: i64),
+}
+
+type grammar.Range { range(from: i64, to: i64) }
+
+// `part` is -1 until the rule is read; `mention` is the place where its name stands first.
+type grammar.Rule { rule(part: i64, word: Bool, hidden: Bool, mention: i64) }
+
+type grammar.Grammar : Own {
+  grammar(
+    parts: vec.Vec(grammar.Part), rules: vec.Vec(grammar.Rule), names: vec.Vec(Str), letters: Str,
+    ranges: vec.Vec(grammar.Range),
+    // The number of the rule `_`, or -1.
+    space: i64,
+  ),
+}
+
+fn grammar.free(g: grammar.Grammar) -> Unit {
+  let grammar(parts, rules, names, letters, ranges, _) = g;
+  let _ = vec.drop(parts);
+  let _ = vec.drop(rules);
+  let _ = vec.free_all(names, Str.drop);
+  let _ = Str.drop(letters);
+  vec.drop(ranges)
+}
+
+fn grammar.part(ref g: grammar.Grammar, i: i64) -> grammar.Part {
+  if i in 0..vec.len(g.parts) { g.parts[i] } else { grammar.Part.empty }
+}
+
+fn grammar.rule_at(ref g: grammar.Grammar, i: i64) -> grammar.Rule {
+  if i in 0..vec.len(g.rules) { g.rules[i] } else { grammar.Rule.rule(-1, false, false, 0) }
+}
+
+fn grammar.number_from(ref names: vec.Vec(Str), ref name: Str, i: i64) -> i64
+  where 0 <= i decreases vec.len(names) - i {
+  if i < vec.len(names) {
+    if names[i] == name { i } else { grammar.number_from(names, name, i + 1) }
+  } else {
+    -1
+  }
+}
+
+// The number of the rule with this name, by which the nodes of a tree are told apart; -1 if there is none.
+fn grammar.rule(ref g: grammar.Grammar, ref name: Str) -> i64 {
+  grammar.number_from(g.names, name, 0)
+}
+
+// The name of rule number `i`.
+fn grammar.name(ref g: grammar.Grammar, i: i64) -> Str {
+  if i in 0..vec.len(g.names) { Str.clone(g.names[i]) } else { "" }
+}
+
+// ----- Reading a grammar -----
+
+// The grammar so far, the place in its text, the last part that was read, and what is wrong: empty for nothing.
+type grammar.Reader : Own { reader(g: grammar.Grammar, at: i64, last: i64, wrong: Str) }
+
+type grammar.Read : Own { ok(g: grammar.Grammar), wrong(at: i64, why: Str) }
+
+fn grammar.fail(x: grammar.Reader, at: i64, why: Str) -> grammar.Reader {
+  let reader(g, old, last, wrong) = x;
+  if Str.len(wrong) == 0 {
+    let _ = Str.drop(wrong);
+    grammar.Reader.reader(g, at, last, why)
+  } else {
+    let _ = Str.drop(why);
+    grammar.Reader.reader(g, old, last, wrong)
+  }
+}
+
+fn grammar.is_wrong(ref x: grammar.Reader) -> Bool { 0 < Str.len(x.wrong) }
+
+fn grammar.line_end(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && s[i] != '\n' { grammar.line_end(s, i + 1) } else { i }
+}
+
+// Behind blanks and comments.
+fn grammar.blanks(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    if text.is_space(s[i]) {
+      grammar.blanks(s, i + 1)
+    } else if s[i] == '#' {
+      let end = grammar.line_end(s, i + 1);
+      if i < end && end < Str.len(s) { grammar.blanks(s, end) } else { Str.len(s) }
+    } else {
+      i
+    }
+  } else {
+    i
+  }
+}
+
+fn grammar.in_name(b: i64) -> Bool {
+  b == '_' || text.is_digit(b) || text.lower_byte(b) in 'a'..='z'
+}
+
+fn grammar.name_end(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && grammar.in_name(s[i]) { grammar.name_end(s, i + 1) } else { i }
+}
+
+// Adds a part, which is then the last one.
+fn grammar.with_part(x: grammar.Reader, p: grammar.Part) -> grammar.Reader {
+  let reader(g, at, _, wrong) = x;
+  let last = vec.len(g.parts);
+  grammar.Reader.reader(g with { parts = vec.push(g.parts, p) }, at, last, wrong)
+}
+
+fn grammar.at(x: grammar.Reader, at: i64) -> grammar.Reader { x with { at = at } }
+
+// The number of a name, which is a new rule if it was not there before.
+type grammar.Known : Own { known(g: grammar.Grammar, i: i64) }
+
+fn grammar.know(g: grammar.Grammar, name: Str, at: i64) -> grammar.Known {
+  let i = grammar.rule(g, name);
+  if 0 <= i {
+    let _ = Str.drop(name);
+    grammar.Known.known(g, i)
+  } else {
+    let i = vec.len(g.names);
+    let hidden = text.byte_at(name, 0) == '_';
+    let rule = grammar.Rule.rule(-1, false, hidden, at);
+    grammar.Known.known(
+      g with { names = vec.push(g.names, name), rules = vec.push(g.rules, rule) }, i
+    )
+  }
+}
+
+// The character at `i`, with its escape if it has one, and the place after it; -1 for one that is not known.
+fn grammar.char(ref s: Str, i: i64) -> grammar.Range {
+  if i in 0..Str.len(s) {
+    let x = unicode.at(s, i);
+    if x.c != 92 {
+      grammar.Range.range(x.c, x.next)
+    } else {
+      let b = text.byte_at(s, i + 1);
+      let c = if b == 'n' {
+        10
+      } else if b == 't' {
+        9
+      } else if b == 'r' {
+        13
+      } else if b == 92 || b in "\"'-]^" {
+        b
+      } else {
+        -1
+      };
+      if b == 'u' && text.byte_at(s, i + 2) == '{' {
+        let end = option.or(i64, text.find_byte(s, '}', i + 3), -1);
+        let digits = text.slice(s, i + 3, end);
+        let c = if 0 < Str.len(digits) && Str.len(digits) <= 6 {
+          option.or(i64, text.parse_hex(digits), -1)
+        } else {
+          -1
+        };
+        let _ = Str.drop(digits);
+        grammar.Range.range(if c in 0..55296 || c in 57344..1114112 { c } else { -1 }, end + 1)
+      } else {
+        grammar.Range.range(c, i + 2)
+      }
+    }
+  } else {
+    grammar.Range.range(-1, i)
+  }
+}
+
+// The rest of a literal that ends with the byte `quote`.
+fn grammar.literal(ref s: Str, i: i64, quote: i64, from: i64, x: grammar.Reader) -> grammar.Reader
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && s[i] != '\n' {
+    if s[i] == quote {
+      let to = Str.len(x.g.letters);
+      grammar.at(grammar.with_part(x, grammar.Part.literal(from, to)), i + 1)
+    } else {
+      let range(c, next) = grammar.char(s, i);
+      if c < 0 {
+        grammar.fail(x, i, "this escape is not known")
+      } else if i < next && next <= Str.len(s) {
+        let reader(g, at, last, wrong) = x;
+        grammar.literal(
+          s, next, quote, from,
+          grammar.Reader.reader(g with { letters = text.push_char(g.letters, c) }, at, last, wrong)
+        )
+      } else {
+        x
+      }
+    }
+  } else {
+    grammar.fail(x, i, "a text ends without its quote")
+  }
+}
+
+fn grammar.set(ref s: Str, i: i64, other: Bool, from: i64, x: grammar.Reader) -> grammar.Reader
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && s[i] != '\n' {
+    if s[i] == ']' {
+      let to = vec.len(x.g.ranges);
+      if from == to && !other {
+        grammar.fail(x, i, "a set without characters fits nothing")
+      } else {
+        grammar.at(grammar.with_part(x, grammar.Part.set(from, to, other)), i + 1)
+      }
+    } else {
+      let range(c, next) = grammar.char(s, i);
+      let range(d, end) = if text.byte_at(s, next) == '-' && text.byte_at(s, next + 1) != ']' {
+        grammar.char(s, next + 1)
+      } else {
+        grammar.Range.range(c, next)
+      };
+      if c < 0 || d < 0 {
+        grammar.fail(x, i, "this escape is not known")
+      } else if d < c {
+        grammar.fail(x, i, "the first character of a range comes after the last one")
+      } else if i < end && end <= Str.len(s) {
+        let reader(g, at, last, wrong) = x;
+        grammar.set(
+          s, end, other, from,
+          grammar.Reader.reader(
+            g with { ranges = vec.push(g.ranges, grammar.Range.range(c, d)) }, at, last, wrong
+          ),
+        )
+      } else {
+        x
+      }
+    }
+  } else {
+    grammar.fail(x, i, "a set ends without `]`")
+  }
+}
+
+// Where the sign of a definition behind the name at `i` ends, or -1 if there is none.
+fn grammar.defines(ref s: Str, i: i64) -> i64 where 0 <= i {
+  let end = grammar.name_end(s, i);
+  if i < end {
+    let at = grammar.blanks(s, end);
+    if text.byte_at(s, at) == '=' {
+      at + 1
+    } else if text.byte_at(s, at) == ':' && text.byte_at(s, at + 1) == '=' {
+      at + 2
+    } else {
+      -1
+    }
+  } else {
+    -1
+  }
+}
+
+// The parts `v[0]` to `v[i]` in one: one after the other, or the first one that fits.
+fn grammar.joined(x: grammar.Reader, ref v: vec.Vec(i64), i: i64, choice: Bool) -> grammar.Reader
+  decreases i {
+  if i in 0..vec.len(v) {
+    let a = v[i];
+    let b = x.last;
+    let x = grammar.with_part(
+      x, if choice { grammar.Part.either(a, b) } else { grammar.Part.both(a, b) }
+    );
+    if 0 < i { grammar.joined(x, v, i - 1, choice) } else { x }
+  } else {
+    x
+  }
+}
+
+type grammar.Row : Own { row(x: grammar.Reader, v: vec.Vec(i64)) }
+
+rec {
+  // A name, a text, a set, `.` or something in parentheses.
+  proc grammar.read_one(ref s: Str, x: grammar.Reader, depth: i64) -> grammar.Reader {
+    let i = grammar.blanks(s, std.max(x.at, 0));
+    let b = text.byte_at(s, i);
+    if b == '"' || b == 39 {
+      let from = Str.len(x.g.letters);
+      grammar.literal(s, i + 1, b, from, x)
+    } else if b == '[' {
+      let from = vec.len(x.g.ranges);
+      let other = text.byte_at(s, i + 1) == '^';
+      grammar.set(s, if other { i + 2 } else { i + 1 }, other, from, x)
+    } else if b == '.' {
+      grammar.at(grammar.with_part(x, grammar.Part.any), i + 1)
+    } else if b == '(' {
+      if depth <= 0 {
+        grammar.fail(x, i, "too many parentheses in each other")
+      } else {
+        let x = grammar.read_choice(s, grammar.at(x, i + 1), depth - 1);
+        let end = grammar.blanks(s, std.max(x.at, 0));
+        if text.byte_at(s, end) == ')' {
+          grammar.at(x, end + 1)
+        } else {
+          grammar.fail(x, end, "`)` is missing")
+        }
+      }
+    } else if grammar.in_name(b) {
+      let end = grammar.name_end(s, i);
+      let reader(g, _, last, wrong) = x;
+      let known(g, rule) = grammar.know(g, text.slice(s, i, end), i);
+      grammar.with_part(grammar.Reader.reader(g, end, last, wrong), grammar.Part.call(rule))
+    } else {
+      grammar.fail(x, i, "a name, a text in quotes, a set or `(` has to stand here")
+    }
+  }
+
+  // The same with what can stand before and behind it.
+  proc grammar.read_item(ref s: Str, x: grammar.Reader, depth: i64) -> grammar.Reader {
+    let i = grammar.blanks(s, std.max(x.at, 0));
+    let b = text.byte_at(s, i);
+    if b == '&' || b == '!' {
+      if depth <= 0 {
+        grammar.fail(x, i, "too many signs in a row")
+      } else {
+        let x = grammar.read_item(s, grammar.at(x, i + 1), depth - 1);
+        let a = x.last;
+        grammar.with_part(x, if b == '&' { grammar.Part.ahead(a) } else { grammar.Part.unless(a) })
+      }
+    } else {
+      let x = grammar.read_one(s, x, depth);
+      let end = grammar.blanks(s, std.max(x.at, 0));
+      let c = text.byte_at(s, end);
+      let a = x.last;
+      if grammar.is_wrong(x) {
+        x
+      } else if c == '*' {
+        grammar.at(grammar.with_part(x, grammar.Part.many(a)), end + 1)
+      } else if c == '+' {
+        let x = grammar.with_part(x, grammar.Part.many(a));
+        let more = x.last;
+        grammar.at(grammar.with_part(x, grammar.Part.both(a, more)), end + 1)
+      } else if c == '?' {
+        let x = grammar.with_part(x, grammar.Part.empty);
+        let none = x.last;
+        grammar.at(grammar.with_part(x, grammar.Part.either(a, none)), end + 1)
+      } else {
+        x
+      }
+    }
+  }
+
+  // Parts one after the other, up to `/`, `)`, the next rule or the end.
+  proc grammar.read_row(ref s: Str, x: grammar.Reader, depth: i64) -> grammar.Reader {
+    let row(x, v) = loop (x: grammar.Reader = x, v: vec.Vec(i64) = vec.new()) -> grammar.Row {
+      let i = grammar.blanks(s, std.max(x.at, 0));
+      let b = text.byte_at(s, i);
+      if grammar.is_wrong(x) || b < 0 || b == '/' || b == ')' || 0 <= grammar.defines(s, i) {
+        break(grammar.Row.row(x, v))
+      } else {
+        let x = grammar.read_item(s, x, depth);
+        let last = x.last;
+        continue(x, vec.push(v, last))
+      }
+    };
+    let x = if vec.len(v) == 0 { grammar.with_part(x, grammar.Part.empty) } else { x };
+    let x = grammar.joined(x, v, vec.len(v) - 2, false);
+    vec.drop(v);
+    x
+  }
+
+  proc grammar.read_choice(ref s: Str, x: grammar.Reader, depth: i64) -> grammar.Reader {
+    let row(x, v) = loop (x: grammar.Reader = x, v: vec.Vec(i64) = vec.new()) -> grammar.Row {
+      let x = grammar.read_row(s, x, depth);
+      let last = x.last;
+      let v = vec.push(v, last);
+      let i = grammar.blanks(s, std.max(x.at, 0));
+      if !grammar.is_wrong(x) && text.byte_at(s, i) == '/' {
+        continue(grammar.at(x, i + 1), v)
+      } else {
+        break(grammar.Row.row(x, v))
+      }
+    };
+    let x = grammar.joined(x, v, vec.len(v) - 2, true);
+    vec.drop(v);
+    x
+  }
+}
+
+// ----- What cannot work -----
+
+fn grammar.first_missing(ref g: grammar.Grammar, i: i64) -> i64
+  where 0 <= i decreases vec.len(g.rules) - i {
+  if i < vec.len(g.rules) {
+    if g.rules[i].part < 0 { i } else { grammar.first_missing(g, i + 1) }
+  } else {
+    -1
+  }
+}
+
+fn grammar.flag(ref v: vec.Vec(Bool), i: i64) -> Bool {
+  if i in 0..vec.len(v) { v[i] } else { false }
+}
+
+// For each part whether it can fit without reading anything, from the parts before it and what is known about the rules.
+fn grammar.can_be_empty(
+  ref g: grammar.Grammar, ref rules: vec.Vec(Bool), i: i64, v: vec.Vec(Bool)
+) -> vec.Vec(Bool)
+  where 0 <= i decreases vec.len(g.parts) - i {
+  if i < vec.len(g.parts) {
+    let x = match g.parts[i] {
+      empty => true,
+      any => false,
+      literal(from, to) => from == to,
+      set(_, _, _) => false,
+      call(rule) => grammar.flag(rules, rule),
+      both(a, b) => grammar.flag(v, a) && grammar.flag(v, b),
+      either(a, b) => grammar.flag(v, a) || grammar.flag(v, b),
+      many(_) => true,
+      ahead(_) => true,
+      unless(_) => true,
+    };
+    grammar.can_be_empty(g, rules, i + 1, vec.push(v, x))
+  } else {
+    v
+  }
+}
+
+fn grammar.of_rules(
+  ref g: grammar.Grammar, ref parts: vec.Vec(Bool), i: i64, v: vec.Vec(Bool)
+) -> vec.Vec(Bool)
+  where 0 <= i decreases vec.len(g.rules) - i {
+  if i < vec.len(g.rules) {
+    grammar.of_rules(g, parts, i + 1, vec.push(v, grammar.flag(parts, g.rules[i].part)))
+  } else {
+    v
+  }
+}
+
+fn grammar.how_many(ref v: vec.Vec(Bool), i: i64, n: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { grammar.how_many(v, i + 1, if v[i] { n + 1 } else { n }) } else { n }
+}
+
+// The parts that can be empty. With each round one more rule at least is known to be so, or it is the last.
+fn grammar.empty_parts(ref g: grammar.Grammar, rules: vec.Vec(Bool), left: i64) -> vec.Vec(Bool)
+  decreases left {
+  let parts = grammar.can_be_empty(g, rules, 0, vec.new());
+  let next = grammar.of_rules(g, parts, 0, vec.new());
+  let same = grammar.how_many(next, 0, 0) == grammar.how_many(rules, 0, 0);
+  let _ = vec.drop(rules);
+  if 0 < left && !same {
+    let _ = vec.drop(parts);
+    grammar.empty_parts(g, next, left - 1)
+  } else {
+    let _ = vec.drop(next);
+    parts
+  }
+}
+
+fn grammar.edge(n: i64, v: vec.Vec(graph.Edge(n)), a: i64, b: i64) -> vec.Vec(graph.Edge(n)) {
+  if a in 0..n && b in 0..n { vec.push(v, graph.Edge.edge(a, b, 0)) } else { v }
+}
+
+// From each part to those that begin where it begins; the rules are the nodes behind the parts.
+fn grammar.beginnings(
+  n: i64, ref g: grammar.Grammar, ref empty: vec.Vec(Bool), i: i64, v: vec.Vec(graph.Edge(n))
+) -> vec.Vec(graph.Edge(n))
+  where 0 <= i decreases vec.len(g.parts) - i {
+  if i < vec.len(g.parts) {
+    let v = match g.parts[i] {
+      empty => v,
+      any => v,
+      literal(_, _) => v,
+      set(_, _, _) => v,
+      call(rule) => grammar.edge(n, v, i, vec.len(g.parts) + rule),
+      both(a, b) => {
+        let v = grammar.edge(n, v, i, a);
+        if grammar.flag(empty, a) { grammar.edge(n, v, i, b) } else { v }
+      },
+      either(a, b) => grammar.edge(n, grammar.edge(n, v, i, a), i, b),
+      many(a) => grammar.edge(n, v, i, a),
+      ahead(a) => grammar.edge(n, v, i, a),
+      unless(a) => grammar.edge(n, v, i, a),
+    };
+    grammar.beginnings(n, g, empty, i + 1, v)
+  } else {
+    v
+  }
+}
+
+fn grammar.rule_edges(
+  n: i64, ref g: grammar.Grammar, i: i64, v: vec.Vec(graph.Edge(n))
+) -> vec.Vec(graph.Edge(n))
+  where 0 <= i decreases vec.len(g.rules) - i {
+  if i < vec.len(g.rules) {
+    grammar.rule_edges(n, g, i + 1, grammar.edge(n, v, vec.len(g.parts) + i, g.rules[i].part))
+  } else {
+    v
+  }
+}
+
+fn grammar.rule_among(ref v: vec.Vec(i64), least: i64, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if least <= v[i] { v[i] - least } else { grammar.rule_among(v, least, i + 1) }
+  } else {
+    -1
+  }
+}
+
+// The number of a rule that comes back to itself without having read anything, or -1.
+fn grammar.endless(ref g: grammar.Grammar) -> i64 {
+  let nothing = vec.new(Bool);
+  let none = grammar.of_rules(g, nothing, 0, vec.new());
+  let _ = vec.drop(nothing);
+  let empty = grammar.empty_parts(g, none, vec.len(g.rules));
+  let n = vec.len(g.parts) + vec.len(g.rules);
+  let r = if 0 <= n {
+    let edges = grammar.rule_edges(n, g, 0, grammar.beginnings(n, g, empty, 0, vec.new()));
+    let around = graph.of(n, edges);
+    let order = graph.order(n, around);
+    let _ = graph.free(around);
+    let r = match ref order {
+      order(_) => -1,
+      cycle(v) => grammar.rule_among(v, vec.len(g.parts), 0),
+    };
+    let _ = graph.free_order(order);
+    r
+  } else {
+    -1
+  };
+  let _ = vec.drop(empty);
+  r
+}
+
+// Reads a grammar. `wrong(at, why)` has the byte where the error is.
+proc grammar.read(ref s: Str) -> grammar.Read {
+  let none = grammar.Grammar.grammar(vec.new(), vec.new(), vec.new(), "", vec.new(), -1);
+  let x = loop (x: grammar.Reader = grammar.Reader.reader(none, 0, -1, "")) -> grammar.Reader {
+    let i = std.max(grammar.blanks(s, std.max(x.at, 0)), 0);
+    let begin = grammar.defines(s, i);
+    if grammar.is_wrong(x) || i == Str.len(s) {
+      break(x)
+    } else if begin < 0 {
+      break(grammar.fail(x, i, "a rule has to begin here: a name and then `=` or `:=`"))
+    } else {
+      let reader(g, _, last, wrong) = x;
+      let known(g, rule) = grammar.know(g, text.slice(s, i, grammar.name_end(s, i)), i);
+      let x = grammar.Reader.reader(g, begin, last, wrong);
+      if 0 <= grammar.rule_at(x.g, rule).part {
+        break(grammar.fail(x, i, "this rule was there before"))
+      } else {
+        let x = grammar.read_choice(s, x, 100);
+        let part = x.last;
+        let old = grammar.rule_at(x.g, rule);
+        let word = text.byte_at(s, begin - 2) == ':' || rule == grammar.rule(x.g, "_");
+        let reader(g, at, last, wrong) = x;
+        let g = if rule in 0..vec.len(g.rules) {
+          g with { rules = vec.set(g.rules, rule, old with { part = part, word = word }) }
+        } else {
+          g
+        };
+        let x = grammar.Reader.reader(g, at, last, wrong);
+        let i = grammar.blanks(s, std.max(x.at, 0));
+        if text.byte_at(s, i) == ')' {
+          break(grammar.fail(x, i, "`)` without `(`"))
+        } else {
+          continue(x)
+        }
+      }
+    }
+  };
+  let missing = grammar.first_missing(x.g, 0);
+  let x = if grammar.is_wrong(x) {
+    x
+  } else if vec.len(x.g.rules) == 0 {
+    grammar.fail(x, Str.len(s), "there is no rule")
+  } else if 0 <= missing {
+    let at = grammar.rule_at(x.g, missing).mention;
+    grammar.fail(x, at, "there is no rule with this name")
+  } else {
+    let rule = grammar.endless(x.g);
+    let at = grammar.rule_at(x.g, rule).mention;
+    if 0 <= rule {
+      grammar.fail(x, at, "this rule comes back to itself without having read anything")
+    } else {
+      x
+    }
+  };
+  let reader(g, at, _, wrong) = x;
+  if Str.len(wrong) == 0 {
+    Str.drop(wrong);
+    let space = grammar.rule(g, "_");
+    grammar.Read.ok(g with { space = space })
+  } else {
+    grammar.free(g);
+    grammar.Read.wrong(at, wrong)
+  }
+}
+
+// ----- Reading a text -----
+
+// Rule number `rule` took the bytes from `from` to `to`. What is below it follows it in the tree, up to number `next`, which is where the node beside it stands,
+// if there is one.
+type grammar.Node { node(rule: i64, from: i64, to: i64, next: i64) }
+
+type grammar.Tree : Own { tree(nodes: vec.Vec(grammar.Node)) }
+
+fn grammar.free_tree(t: grammar.Tree) -> Unit {
+  let tree(nodes) = t;
+  vec.drop(nodes)
+}
+
+// While reading, what is below a node is a list of cells, the last node first. Lists are shared and never changed.
+type grammar.Raw { raw(rule: i64, from: i64, to: i64, below: i64) }
+
+type grammar.Cell { cell(node: i64, rest: i64) }
+
+// What a rule found at a place: `key` stands for both, `to` is -1 if it did not fit. `quiet` says that nobody was told what was missing.
+type grammar.Memo { memo(key: i64, to: i64, node: i64, quiet: Bool) }
+
+type grammar.State : Own {
+  state(
+    at: i64, good: Bool, below: i64,
+    // The rule for a word that is being read and where it began, or -1.
+    word: i64,
+    word_at: i64, quiet: Bool, depth: i64, too_deep: Bool,
+    // The last blanks.
+    blank: i64,
+    blank_end: i64,
+    // The farthest place where something was missing, and what: parts, or -1 - n for rule n.
+    far: i64,
+    wanted: vec.Vec(i64), nodes: vec.Vec(grammar.Raw), cells: vec.Vec(grammar.Cell),
+    memo: vec.Vec(grammar.Memo)
+  ),
+}
+
+fn grammar.free_state(x: grammar.State) -> Unit {
+  let state(_, _, _, _, _, _, _, _, _, _, _, wanted, nodes, cells, memo) = x;
+  let _ = vec.drop(wanted);
+  let _ = vec.drop(nodes);
+  let _ = vec.drop(cells);
+  vec.drop(memo)
+}
+
+// The end of the text as something that can be missing.
+fn grammar.end() -> i64 { -9223372036854775807 }
+
+fn grammar.is_known(ref v: vec.Vec(i64), x: i64, i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { v[i] == x || grammar.is_known(v, x, i + 1) } else { false }
+}
+
+// At the start of a word nobody is told what is missing: that will be the word.
+fn grammar.silent(ref x: grammar.State) -> Bool { x.quiet || 0 <= x.word && x.at == x.word_at }
+
+// `what` is missing at the place of the state.
+fn grammar.miss(x: grammar.State, what: i64) -> grammar.State {
+  let at = x.at;
+  if grammar.silent(x) || at < x.far {
+    x with { good = false }
+  } else if x.far < at {
+    x with {
+      good = false,
+      far = at,
+      wanted = vec.push(vec.truncate(x.wanted, 0, fn(_) => Unit.unit), what),
+    }
+  } else if grammar.is_known(x.wanted, what, 0) || 20 <= vec.len(x.wanted) {
+    x with { good = false }
+  } else {
+    x with { good = false, wanted = vec.push(x.wanted, what) }
+  }
+}
+
+fn grammar.in_set(ref v: vec.Vec(grammar.Range), i: i64, to: i64, c: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  if i < to && i < vec.len(v) {
+    let r = v[i];
+    c in r.from..=r.to || grammar.in_set(v, i + 1, to, c)
+  } else {
+    false
+  }
+}
+
+fn grammar.same(ref s: Str, at: i64, ref letters: Str, i: i64, to: i64) -> Bool
+  where 0 <= i decreases Str.len(letters) - i {
+  if i < to && i < Str.len(letters) {
+    text.byte_at(s, at) == letters[i] && grammar.same(s, at + 1, letters, i + 1, to)
+  } else {
+    true
+  }
+}
+
+fn grammar.memo_at(ref v: vec.Vec(grammar.Memo), key: i64) -> grammar.Memo {
+  let i = i64.and(key, vec.len(v) - 1);
+  if i in 0..vec.len(v) { v[i] } else { grammar.Memo.memo(-1, 0, 0, false) }
+}
+
+fn grammar.keep(v: vec.Vec(grammar.Memo), m: grammar.Memo) -> vec.Vec(grammar.Memo) {
+  let i = i64.and(m.key, vec.len(v) - 1);
+  if i in 0..vec.len(v) { vec.set(v, i, m) } else { v }
+}
+
+// The state with node `i` as the last one so far; -1 for none.
+fn grammar.with_node(x: grammar.State, i: i64) -> grammar.State {
+  if i < 0 {
+    x
+  } else {
+    let new = vec.len(x.cells);
+    let below = x.below;
+    x with { cells = vec.push(x.cells, grammar.Cell.cell(i, below)), below = new }
+  }
+}
+
+rec {
+  // Goes on behind what the rule `_` takes, as often as it fits.
+  proc grammar.skip(ref g: grammar.Grammar, ref s: Str, x: grammar.State) -> grammar.State {
+    if g.space < 0 || 0 <= x.word || x.at == x.blank_end || Str.len(s) <= x.at {
+      x
+    } else if x.at == x.blank {
+      let end = x.blank_end;
+      x with { at = end }
+    } else {
+      let from = x.at;
+      let quiet = x.quiet;
+      let part = grammar.rule_at(g, g.space).part;
+      let x = loop (
+        x: grammar.State = x with { word = g.space, word_at = from, quiet = true }
+      ) -> grammar.State {
+        let at = x.at;
+        let x = grammar.run(g, s, part, x);
+        if x.good && at < x.at { continue(x) } else { break(x) }
+      };
+      let end = x.at;
+      x with { good = true, word = -1, quiet = quiet, blank = from, blank_end = end }
+    }
+  }
+
+  // Tries part `part` at the place of the state. If it does not fit, place and nodes are as before.
+  proc grammar.run(
+    ref g: grammar.Grammar, ref s: Str, part: i64, x: grammar.State
+  ) -> grammar.State {
+    let from = x.at;
+    let below = x.below;
+    let depth = x.depth;
+    let x = loop (
+      part: i64 = part, x: grammar.State = x with { depth = depth + 1 }
+    ) -> grammar.State {
+      match if depth < 4000 { grammar.part(g, part) } else { grammar.Part.empty } {
+        empty => break(x with { good = true, too_deep = x.too_deep || 4000 <= depth }),
+        both(a, b) => {
+          let x = grammar.run(g, s, a, x);
+          if x.good { continue(b, x) } else { break(x) }
+        },
+        either(a, b) => {
+          let x = grammar.run(g, s, a, x);
+          if x.good { break(x) } else { continue(b, x) }
+        },
+        many(a) => break(
+          loop (x: grammar.State = x) -> grammar.State {
+            let at = x.at;
+            let kept = x.below;
+            let x = grammar.run(g, s, a, x);
+            if x.good && at < x.at {
+              continue(x)
+            } else {
+              break(x with { good = true, at = at, below = kept })
+            }
+          }
+        ),
+        ahead(a) => {
+          let at = x.at;
+          let kept = x.below;
+          let x = grammar.run(g, s, a, x);
+          break(x with { at = at, below = kept })
+        },
+        unless(a) => {
+          let at = x.at;
+          let kept = x.below;
+          let quiet = x.quiet;
+          let x = grammar.run(g, s, a, x with { quiet = true });
+          let fits = x.good;
+          let x = x with { at = at, below = kept, quiet = quiet };
+          break(
+            if fits { grammar.miss(grammar.skip(g, s, x), part) } else { x with { good = true } }
+          )
+        },
+        call(rule) => break(grammar.call(g, s, rule, x)),
+        literal(a, b) => {
+          let x = grammar.skip(g, s, x);
+          let at = x.at;
+          if grammar.same(s, at, g.letters, std.max(a, 0), b) {
+            break(x with { good = true, at = at + b - a })
+          } else {
+            break(grammar.miss(x, part))
+          }
+        },
+        any => {
+          let x = grammar.skip(g, s, x);
+          let at = x.at;
+          if at in 0..Str.len(s) {
+            break(x with { good = true, at = unicode.at(s, at).next })
+          } else {
+            break(grammar.miss(x, part))
+          }
+        },
+        set(a, b, other) => {
+          let x = grammar.skip(g, s, x);
+          let at = x.at;
+          if at in 0..Str.len(s) {
+            let c = unicode.at(s, at);
+            let there = grammar.in_set(g.ranges, std.max(a, 0), b, c.c);
+            if there == other {
+              break(grammar.miss(x, part))
+            } else {
+              break(x with { good = true, at = c.next })
+            }
+          } else {
+            break(grammar.miss(x, part))
+          }
+        },
+      }
+    };
+    if x.good {
+      x with { depth = depth }
+    } else {
+      x with { at = from, below = below, depth = depth }
+    }
+  }
+
+  proc grammar.call(
+    ref g: grammar.Grammar, ref s: Str, rule: i64, x: grammar.State
+  ) -> grammar.State {
+    let x = grammar.skip(g, s, x);
+    let at = x.at;
+    let inside = 0 <= x.word;
+    let key = (at * vec.len(g.rules) + rule) * 2 + (if inside { 1 } else { 0 });
+    let m = grammar.memo_at(x.memo, key);
+    let silent = grammar.silent(x);
+    if m.key == key && (!m.quiet || silent) {
+      if m.to < 0 {
+        x with { good = false }
+      } else {
+        grammar.with_node(x with { good = true, at = m.to }, m.node)
+      }
+    } else {
+      let r = grammar.rule_at(g, rule);
+      let below = x.below;
+      let starts = r.word && !inside;
+      let x = x with { below = -1 };
+      let x = grammar.run(
+        g, s, r.part, if starts { x with { word = rule, word_at = at } } else { x }
+      );
+      let x = if starts { x with { word = -1 } } else { x };
+      let to = x.at;
+      let list = if r.word { -1 } else { x.below };
+      let good = x.good;
+      let new = if good && !inside { vec.len(x.nodes) } else { -1 };
+      let x = if 0 <= new {
+        x with { nodes = vec.push(x.nodes, grammar.Raw.raw(rule, at, to, list)) }
+      } else {
+        x
+      };
+      let m = grammar.Memo.memo(key, if good { to } else { -1 }, new, silent);
+      let x = x with { below = below, memo = grammar.keep(x.memo, m) };
+      if good { grammar.with_node(x, new) } else if starts { grammar.miss(x, -1 - rule) } else { x }
+    }
+  }
+}
+
+fn grammar.behind(ref v: vec.Vec(grammar.Cell), list: i64, left: i64, out: vec.Vec(i64)) -> vec.Vec(
+  i64
+) decreases left {
+  if 0 < left && list in 0..vec.len(v) {
+    grammar.behind(v, v[list].rest, left - 1, vec.push(out, v[list].node))
+  } else {
+    out
+  }
+}
+
+// Adds the node and all below it to the tree. Of a hidden one only what is below it.
+proc grammar.lay_out(
+  ref g: grammar.Grammar, ref x: grammar.State, node: i64, out: vec.Vec(grammar.Node)
+) -> vec.Vec(grammar.Node) {
+  if node in 0..vec.len(x.nodes) {
+    let r = x.nodes[node];
+    let hidden = grammar.rule_at(g, r.rule).hidden;
+    let place = vec.len(out);
+    let out = if hidden { out } else { vec.push(out, grammar.Node.node(r.rule, r.from, r.to, 0)) };
+    let below = grammar.behind(x.cells, r.below, vec.len(x.cells), vec.new());
+    let n = vec.len(below);
+    let out = for i in 0..n with out: vec.Vec(grammar.Node) = out {
+      let k = n - 1 - i;
+      let next = if k in 0..vec.len(below) { below[k] } else { -1 };
+      grammar.lay_out(g, x, next, out)
+    };
+    vec.drop(below);
+    let end = vec.len(out);
+    if !hidden && place in 0..vec.len(out) {
+      vec.set(out, place, grammar.Node.node(r.rule, r.from, r.to, end))
+    } else {
+      out
+    }
+  } else {
+    out
+  }
+}
+
+// What is wrong with a text: at byte `at` one of these was missing. Nothing is in `wanted` if the text is nested too deeply.
+type grammar.Error : Own { error(at: i64, wanted: vec.Vec(i64)) }
+
+type grammar.Parsed : Own { ok(t: grammar.Tree), wrong(e: grammar.Error) }
+
+fn grammar.free_error(e: grammar.Error) -> Unit {
+  let error(_, wanted) = e;
+  vec.drop(wanted)
+}
+
+fn grammar.memos(n: i64, v: vec.Vec(grammar.Memo)) -> vec.Vec(grammar.Memo) decreases n {
+  if 0 < n { grammar.memos(n - 1, vec.push(v, grammar.Memo.memo(-1, 0, 0, false))) } else { v }
+}
+
+// Reads the whole of `s`, which has to be UTF-8, by rule number `rule`.
+proc grammar.parse_as(ref g: grammar.Grammar, rule: i64, ref s: Str) -> grammar.Parsed {
+  // A place for each rule at each byte, or 65536: then what is kept is that of the last few thousand bytes.
+  let size = loop (n: i64 = 16) -> i64 {
+    if n < 65536 && i64.div(n, vec.len(g.rules) * 2 + 1) <= Str.len(s) {
+      continue(n * 2)
+    } else {
+      break(n)
+    }
+  };
+  let x = grammar.State.state(
+    0, true, -1, -1, 0, false, 0, false, -1, -1, 0, vec.new(), vec.new(), vec.new(),
+    grammar.memos(size, vec.with_capacity(grammar.Memo, size))
+  );
+  let x = grammar.call(g, s, rule, x);
+  let x = if x.good {
+    let x = grammar.skip(g, s, x);
+    if x.at == Str.len(s) { x } else { grammar.miss(x, grammar.end()) }
+  } else {
+    x
+  };
+  if x.good && !x.too_deep {
+    let out = grammar.lay_out(g, x, vec.len(x.nodes) - 1, vec.new());
+    grammar.free_state(x);
+    grammar.Parsed.ok(grammar.Tree.tree(out))
+  } else {
+    let state(_, _, _, _, _, _, _, too_deep, _, _, far, wanted, nodes, cells, memo) = x;
+    vec.drop(nodes);
+    vec.drop(cells);
+    vec.drop(memo);
+    grammar.Parsed.wrong(
+      grammar.Error.error(
+        far, if too_deep { vec.truncate(wanted, 0, fn(_) => Unit.unit) } else { wanted }
+      ),
+    )
+  }
+}
+
+// The same by the first rule of the grammar.
+proc grammar.parse(ref g: grammar.Grammar, ref s: Str) -> grammar.Parsed {
+  grammar.parse_as(g, 0, s)
+}
+
+// ----- Looking at a tree -----
+
+// Node `i`; 0 is the whole text. What is below node `i` begins with `i + 1`, and `next` is the one beside it. One of rule -1 if there is no such node.
+fn grammar.node(ref t: grammar.Tree, i: i64) -> grammar.Node {
+  if i in 0..vec.len(t.nodes) { t.nodes[i] } else { grammar.Node.node(-1, 0, 0, i + 1) }
+}
+
+// The bytes of a node.
+fn grammar.text(ref s: Str, n: grammar.Node) -> Str { text.slice(s, n.from, n.to) }
+
+fn grammar.put_char(out: Str, c: i64) -> Str {
+  if c == 10 {
+    std.append(out, "\\n")
+  } else if c == 9 {
+    std.append(out, "\\t")
+  } else if c == 13 {
+    std.append(out, "\\r")
+  } else if c == '"' || c == 92 {
+    text.push_char(Str.push(out, 92), c)
+  } else {
+    text.push_char(out, c)
+  }
+}
+
+fn grammar.put_literal(out: Str, ref letters: Str, i: i64, to: i64) -> Str
+  where 0 <= i decreases Str.len(letters) - i {
+  if i < to && i < Str.len(letters) {
+    let c = unicode.at(letters, i);
+    grammar.put_literal(grammar.put_char(out, c.c), letters, c.next, to)
+  } else {
+    out
+  }
+}
+
+fn grammar.put_ranges(out: Str, ref v: vec.Vec(grammar.Range), i: i64, to: i64) -> Str
+  where 0 <= i decreases vec.len(v) - i {
+  if i < to && i < vec.len(v) {
+    let range(a, b) = v[i];
+    let out = grammar.put_char(out, a);
+    grammar.put_ranges(
+      if a == b { out } else { grammar.put_char(Str.push(out, '-'), b) }, v, i + 1, to
+    )
+  } else {
+    out
+  }
+}
+
+// Something that was missing, for people.
+fn grammar.put_wanted(ref g: grammar.Grammar, out: Str, what: i64) -> Str {
+  if what == grammar.end() {
+    std.append(out, "the end")
+  } else if what < 0 {
+    std.append(out, grammar.name(g, -1 - what))
+  } else {
+    match grammar.part(g, what) {
+      literal(a, b) => Str.push(
+        grammar.put_literal(Str.push(out, '"'), g.letters, std.max(a, 0), b), '"'
+      ),
+      set(a, b, other) => Str.push(
+        grammar.put_ranges(
+          std.append(out, if other { "[^" } else { "[" }), g.ranges, std.max(a, 0), b
+        ),
+        ']'
+      ),
+      any => std.append(out, "a character"),
+      _ => std.append(out, "something else"),
+    }
+  }
+}
+
+fn grammar.told(ref v: vec.Vec(Str), x: Str, i: i64) -> Bool where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if v[i] == x {
+      let _ = Str.drop(x);
+      true
+    } else {
+      grammar.told(v, x, i + 1)
+    }
+  } else {
+    let _ = Str.drop(x);
+    false
+  }
+}
+
+// What was missing, each once.
+fn grammar.all_wanted(
+  ref g: grammar.Grammar, ref v: vec.Vec(i64), i: i64, out: vec.Vec(Str)
+) -> vec.Vec(Str)
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    let new = grammar.put_wanted(g, "", v[i]);
+    if grammar.told(out, Str.clone(new), 0) {
+      let _ = Str.drop(new);
+      grammar.all_wanted(g, v, i + 1, out)
+    } else {
+      grammar.all_wanted(g, v, i + 1, vec.push(out, new))
+    }
+  } else {
+    out
+  }
+}
+
+fn grammar.put_all(out: Str, ref v: vec.Vec(Str), i: i64) -> Str
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    let between = if i == 0 { "" } else if i == vec.len(v) - 1 { " or " } else { ", " };
+    let out = std.append(out, between);
+    grammar.put_all(std.append(out, Str.clone(v[i])), v, i + 1)
+  } else {
+    out
+  }
+}
+
+fn grammar.line_of(ref s: Str, i: i64, at: i64, line: i64, column: i64) -> grammar.Range
+  where 0 <= i decreases Str.len(s) - i {
+  if i < at && i < Str.len(s) {
+    let c = unicode.at(s, i);
+    if c.c == '\n' {
+      grammar.line_of(s, c.next, at, line + 1, 1)
+    } else {
+      grammar.line_of(s, c.next, at, line, column + 1)
+    }
+  } else {
+    grammar.Range.range(line, column)
+  }
+}
+
+// `line 1, column 5: expected number or "("`.
+fn grammar.message(ref g: grammar.Grammar, ref s: Str, ref e: grammar.Error) -> Str {
+  let range(line, column) = grammar.line_of(s, 0, e.at, 1, 1);
+  if vec.len(e.wanted) == 0 {
+    "nested too deeply"
+  } else {
+    let words = grammar.all_wanted(g, e.wanted, 0, vec.new());
+    let out = grammar.put_all($"line {line}, column {column}: expected ", words, 0);
+    let _ = vec.free_all(words, Str.drop);
+    out
+  }
+}
+
+proc grammar.show_from(
+  ref g: grammar.Grammar, ref t: grammar.Tree, ref s: Str, i: i64, out: Str
+) -> Str {
+  if i in 0..vec.len(t.nodes) {
+    let n = t.nodes[i];
+    let out = std.append(std.append(out, "("), grammar.name(g, n.rule));
+    if n.next <= i + 1 {
+      let out = grammar.put_literal(std.append(out, " \""), s, std.max(n.from, 0), n.to);
+      std.append(out, "\")")
+    } else {
+      let out = loop (k: i64 = i + 1, out: Str = out) -> Str {
+        if k < n.next && k in i + 1..vec.len(t.nodes) {
+          let out = grammar.show_from(g, t, s, k, Str.push(out, ' '));
+          continue(t.nodes[k].next, out)
+        } else {
+          break(out)
+        }
+      };
+      Str.push(out, ')')
+    }
+  } else {
+    out
+  }
+}
+
+// The tree as a text, for tests and for looking at it: `(sum (number "1") (number "2"))`.
+proc grammar.show(ref g: grammar.Grammar, ref t: grammar.Tree, ref s: Str) -> Str {
+  grammar.show_from(g, t, s, 0, "")
+}
