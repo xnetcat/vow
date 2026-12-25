@@ -1,0 +1,83 @@
+// `std/msgpack.vow`: types, streams, and what is no value. `ci/data_test.py msgpack` compares all forms with a reader in Python.
+import "std/encoding.vow";
+import "std/msgpack.vow";
+
+type Point : Own { point(x: i64, y: f64, name: Str, tags: vec.Vec(Str)) } derive (free, eq, json)
+
+proc hex_is(s: Str, ref want: Str) -> Bool {
+  let hex = encoding.hex(s);
+  let good = Str.eq(hex, want);
+  Str.drop(s);
+  Str.drop(hex);
+  good
+}
+
+proc test.types() -> Bool {
+  let p = Point.point(-200, 1.5, "tea", vec.push(vec.new(Str), "a"));
+  let bytes = msgpack.write(p, Point.to_json);
+  let good = match msgpack.read(bytes, Point.from_json) {
+    ok(q) => {
+      let same = Point.eq(p, q);
+      Point.free(q);
+      same
+    },
+    error(why) => {
+      Str.drop(why);
+      false
+    },
+  };
+  Point.free(p);
+  // A map of four: `x`, `y` as a float of 32 bits, `name`, `tags`.
+  hex_is(bytes, "84a178d1ff38a179ca3fc00000a46e616d65a3746561a47461677391a161") && good
+}
+
+proc message_is(ref s: Str, want: Str) -> Bool {
+  let got = match msgpack.read(s, Point.from_json) {
+    ok(p) => {
+      Point.free(p);
+      "ok"
+    },
+    error(why) => why,
+  };
+  let good = Str.eq(got, want);
+  Str.drop(got);
+  Str.drop(want);
+  good
+}
+
+proc test.what_is_wrong() -> Bool {
+  message_is("", "byte 0: the bytes end before the value does")
+    && message_is("\x91\x01\x01", "byte 2: something follows after the value")
+    && message_is("\xc1", "byte 0: no value begins with this byte")
+    && message_is("\xa1\xff", "byte 1: this text is not UTF-8")
+    && message_is("\xdd\xff\xff\xff\xff", "byte 5: the bytes end before the value does")
+    && message_is("\x81\xa1x\xa1y", ".x: a whole number is expected")
+}
+
+fn number(ref v: pack.Value) -> i64 {
+  match v {
+    int(n) => n,
+    bool(b) => if b { 1000 } else { 0 },
+    _ => 0,
+  }
+}
+
+proc test.one_after_the_other() -> Bool {
+  let s = "\x01\xcd\x01\x00\xc3";
+  let sum = loop (i: i64 = 0, sum: i64 = 0) -> i64 {
+    if i == Str.len(s) {
+      break(sum)
+    } else {
+      match msgpack.next(s, i) {
+        read(v, next) => {
+          let n = number(v);
+          pack.free(v);
+          continue(next, sum + n)
+        },
+        failed(_, _) => break(-1),
+      }
+    }
+  };
+  Str.drop(s);
+  sum == 1257
+}

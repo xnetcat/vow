@@ -1,0 +1,307 @@
+// MessagePack: reading and writing. `import "std/msgpack.vow";`
+//
+//   msgpack.write(x, Point.to_json)              // the bytes of a value of a type with `derive (json)`
+//   msgpack.read(bytes, Point.from_json)         // and back, or why it does not fit
+//   msgpack.parse(bytes)                         // `ok(v)`, a `pack.Value` (std/pack.vow), for data of any form
+//   msgpack.next(bytes, i)                       // the value at the byte `i`, and where it ends, for one after the other
+//
+// Writing takes the shortest form for each number and length; a float takes five bytes where these are exact. Reading takes every form. A time is an `ext` of the kind -1.
+//
+// Tested against a reader and a writer in Python that `ci/data_test.py` has from the specification, and with damaged bytes.
+
+import "std/json.vow";
+import "std/pack.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// ----- Reading -----
+
+fn msgpack.fail(what: i64, at: i64) -> pack.Read { pack.Read.failed(what, at) }
+
+// The `n` bytes at `i`; `kind` is 0 for a text, 1 for bytes, 2 for an `ext`, whose kind is the byte before `i`.
+fn msgpack.string(ref s: Str, i: i64, n: i64, kind: i64) -> pack.Read {
+  if n < 0 || Str.len(s) < i || Str.len(s) - i < n {
+    msgpack.fail(1, Str.len(s))
+  } else {
+    let t = text.slice(s, i, i + n);
+    if kind == 0 {
+      let good = text.utf8_end(t);
+      if good == n {
+        pack.Read.read(pack.Value.text(t), i + n)
+      } else {
+        Str.drop(t);
+        msgpack.fail(4, i + good)
+      }
+    } else if kind == 1 {
+      pack.Read.read(pack.Value.bytes(t), i + n)
+    } else {
+      pack.Read.read(pack.Value.ext(i64.shr_s(i64.shl(text.byte_at(s, i - 1), 56), 56), t), i + n)
+    }
+  }
+}
+
+rec {
+  // The list of `n` values that begins at `i`, or the map of `n` pairs.
+  proc msgpack.many(ref s: Str, i: i64, n: i64, map: Bool, depth: i64) -> pack.Read {
+    if depth < 1 {
+      msgpack.fail(5, i)
+    } else {
+      loop (
+        keys: vec.Vec(pack.Value) = vec.new(), items: vec.Vec(pack.Value) = vec.new(), i: i64 = i,
+        left: i64 = if map { 2 * n } else { n }
+      ) -> pack.Read {
+        if left <= 0 {
+          break(
+            pack.Read.read(
+              if map {
+                pack.Value.map(keys, items)
+              } else {
+                vec.drain(keys, pack.free);
+                pack.Value.list(items)
+              },
+              i
+            )
+          )
+        } else {
+          match msgpack.value(s, i, depth) {
+            failed(what, at) => {
+              pack.free(pack.Value.map(keys, items));
+              break(msgpack.fail(what, at))
+            },
+            read(v, next) => if map && i64.and(left, 1) == 0 {
+              continue(vec.push(keys, v), items, next, left - 1)
+            } else {
+              continue(keys, vec.push(items, v), next, left - 1)
+            },
+          }
+        }
+      }
+    }
+  }
+
+  // The value at `i`, with at most `depth` levels inside each other.
+  proc msgpack.value(ref s: Str, i: i64, depth: i64) -> pack.Read {
+    let b = text.byte_at(s, i);
+    if b < 0 {
+      msgpack.fail(1, i)
+    } else if b < 128 {
+      pack.Read.read(pack.Value.int(b), i + 1)
+    } else if b < 144 {
+      msgpack.many(s, i + 1, b - 128, true, depth - 1)
+    } else if b < 160 {
+      msgpack.many(s, i + 1, b - 144, false, depth - 1)
+    } else if b < 192 {
+      msgpack.string(s, i + 1, b - 160, 0)
+    } else if 224 <= b {
+      pack.Read.read(pack.Value.int(b - 256), i + 1)
+    } else if b == 192 {
+      pack.Read.read(pack.Value.null, i + 1)
+    } else if b == 194 || b == 195 {
+      pack.Read.read(pack.Value.bool(b == 195), i + 1)
+    } else if b == 193 {
+      msgpack.fail(2, i)
+    } else {
+      // How many bytes the number or length after the first byte has.
+      let size = match b {
+        196 => 1,
+        197 => 2,
+        198 => 4,
+        199 => 1,
+        200 => 2,
+        201 => 4,
+        202 => 4,
+        203 => 8,
+        204 => 1,
+        205 => 2,
+        206 => 4,
+        207 => 8,
+        208 => 1,
+        209 => 2,
+        210 => 4,
+        211 => 8,
+        217 => 1,
+        218 => 2,
+        219 => 4,
+        220 => 2,
+        221 => 4,
+        222 => 2,
+        223 => 4,
+        _ => 0,
+      };
+      let next = i + 1 + size;
+      if Str.len(s) < next {
+        msgpack.fail(1, Str.len(s))
+      } else {
+        let n = pack.uint(s, i + 1, size);
+        if b < 199 {
+          msgpack.string(s, next, n, 1)
+        } else if b < 202 {
+          msgpack.string(s, next + 1, n, 2)
+        } else if b == 202 {
+          pack.Read.read(pack.Value.num(pack.widen(n, 23, 127)), next)
+        } else if b == 203 {
+          pack.Read.read(pack.Value.num(f64.from_bits(n)), next)
+        } else if b < 208 {
+          pack.Read.read(if n < 0 { pack.Value.big(false, n) } else { pack.Value.int(n) }, next)
+        } else if b < 212 {
+          let unused = 64 - 8 * size;
+          pack.Read.read(pack.Value.int(i64.shr_s(i64.shl(n, unused), unused)), next)
+        } else if b < 217 {
+          msgpack.string(s, i + 2, i64.shl(1, b - 212), 2)
+        } else if b < 220 {
+          msgpack.string(s, next, n, 0)
+        } else {
+          msgpack.many(s, next, n, 222 <= b, depth - 1)
+        }
+      }
+    }
+  }
+}
+
+// The value at the byte `i`, and where the next one begins.
+proc msgpack.next(ref s: Str, i: i64) -> pack.Read { msgpack.value(s, i, 256) }
+
+// The one value in `s`.
+proc msgpack.parse(ref s: Str) -> pack.Parsed {
+  match msgpack.value(s, 0, 256) {
+    failed(what, at) => pack.Parsed.error(pack.Error.error(what, at)),
+    read(v, next) => if next == Str.len(s) {
+      pack.Parsed.ok(v)
+    } else {
+      pack.free(v);
+      pack.Parsed.error(pack.Error.error(3, next))
+    },
+  }
+}
+
+// ----- Writing -----
+
+fn msgpack.push_int(out: Str, n: i64) -> Str {
+  if 0 <= n {
+    if n < 128 {
+      text.push_byte(out, n)
+    } else if n < 256 {
+      pack.push_head(out, 204, n, 1)
+    } else if n < 65536 {
+      pack.push_head(out, 205, n, 2)
+    } else if n < 4294967296 {
+      pack.push_head(out, 206, n, 4)
+    } else {
+      pack.push_head(out, 207, n, 8)
+    }
+  } else if -32 <= n {
+    text.push_byte(out, n)
+  } else if -128 <= n {
+    pack.push_head(out, 208, n, 1)
+  } else if -32768 <= n {
+    pack.push_head(out, 209, n, 2)
+  } else if -2147483648 <= n {
+    pack.push_head(out, 210, n, 4)
+  } else {
+    pack.push_head(out, 211, n, 8)
+  }
+}
+
+// A length: `short` plus itself below `limit`, or in one byte after `first` (not if that is 0), two or four after the next ones.
+fn msgpack.push_len(out: Str, n: i64, short: i64, limit: i64, first: i64, second: i64) -> Str {
+  if n < limit {
+    text.push_byte(out, short + n)
+  } else if n < 256 && first != 0 {
+    pack.push_head(out, first, n, 1)
+  } else if n < 65536 {
+    pack.push_head(out, second, n, 2)
+  } else {
+    pack.push_head(out, second + 1, n, 4)
+  }
+}
+
+fn msgpack.push_num(out: Str, x: f64) -> Str {
+  let bits = pack.narrow(x, 23, 127);
+  if bits < 0 {
+    pack.push_head(out, 203, f64.to_bits(x), 8)
+  } else {
+    pack.push_head(out, 202, bits, 4)
+  }
+}
+
+fn msgpack.push_text(out: Str, ref s: Str) -> Str {
+  Str.concat(msgpack.push_len(out, Str.len(s), 160, 32, 217, 218), s)
+}
+
+// Appends `v`. What MessagePack does not have is written as what comes nearest: a tag is left out, a simple value is `nil`, and a negative number beyond `i64` is a
+// float.
+proc msgpack.push(out: Str, ref v: pack.Value) -> Str {
+  match v {
+    null => text.push_byte(out, 192),
+    simple(_) => text.push_byte(out, 192),
+    bool(b) => text.push_byte(out, if b { 195 } else { 194 }),
+    int(n) => msgpack.push_int(out, n),
+    big(negative, bits) => if negative {
+      msgpack.push_num(out, pack.big_num(negative, bits))
+    } else {
+      pack.push_head(out, 207, bits, 8)
+    },
+    num(x) => msgpack.push_num(out, x),
+    text(s) => msgpack.push_text(out, s),
+    bytes(s) => Str.concat(msgpack.push_len(out, Str.len(s), 0, 0, 196, 197), s),
+    ext(kind, s) => {
+      let n = Str.len(s);
+      let out = if n == 1 || n == 2 || n == 4 || n == 8 || n == 16 {
+        text.push_byte(out, 212 + i64.ctz(n))
+      } else {
+        msgpack.push_len(out, n, 0, 0, 199, 200)
+      };
+      Str.concat(text.push_byte(out, kind), s)
+    },
+    tagged(_, v) => msgpack.push(out, v),
+    list(items) => loop (
+      out: Str = msgpack.push_len(out, vec.len(items), 144, 16, 0, 220), i: i64 = 0
+    ) -> Str where 0 <= i {
+      if i < vec.len(items) { continue(msgpack.push(out, items[i]), i + 1) } else { break(out) }
+    },
+    map(keys, values) => {
+      let n = if vec.len(values) < vec.len(keys) { vec.len(values) } else { vec.len(keys) };
+      loop (out: Str = msgpack.push_len(out, n, 128, 16, 0, 222), i: i64 = 0) -> Str where 0 <= i {
+        if i < vec.len(keys) && i < vec.len(values) {
+          continue(msgpack.push(msgpack.push(out, keys[i]), values[i]), i + 1)
+        } else {
+          break(out)
+        }
+      }
+    },
+  }
+}
+
+// `v` as MessagePack. Frees `v`.
+proc msgpack.to_str(v: pack.Value) -> Str {
+  let out = msgpack.push("", v);
+  pack.free(v);
+  out
+}
+
+// ----- Types with `derive (json)` -----
+
+proc msgpack.write(ghost T: Own, ref x: T, to: proc(ref x: T) -> json.Value) -> Str {
+  let v = to(x);
+  let p = pack.of_json(v);
+  json.free(v);
+  msgpack.to_str(p)
+}
+
+proc msgpack.read(ghost T: Own, ref s: Str, from: proc(ref v: json.Value) -> json.As(T)) -> json.As(
+  T
+) {
+  match msgpack.parse(s) {
+    error(e) => json.As.error(pack.message(e)),
+    ok(p) => {
+      let v = pack.to_json(p);
+      pack.free(p);
+      let r = from(v);
+      json.free(v);
+      match r {
+        ok(x) => json.As.ok(x),
+        error(why) => json.As.error(why),
+      }
+    },
+  }
+}

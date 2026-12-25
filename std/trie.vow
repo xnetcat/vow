@@ -1,0 +1,309 @@
+// A map from texts that can look for the beginning of a text. `import "std/trie.vow";`
+//
+//   let t = trie.set(t, "/users", 1, drop);
+//   trie.longest(t, "/users/7/edit", 0)     // the longest key with which the text begins: for paths, prefixes of numbers, words of a language
+//   trie.under(t, "/us", 10)                // up to ten keys that begin with "/us", in order
+//   trie.place(t, key)                      // `at(i)`: the value is `t.values[i]`
+//
+// Looking for a key takes a step for each of its bytes and for each other byte that some key has at that place. A map (`std/map.vow`) is faster when only
+// whole keys are looked for.
+//
+// Proved: that no place is out of bounds, that every value is freed once or given back, and that everything ends. That the right keys are found is
+// tested, against a sorted list in Python.
+
+import "std/option.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// The end of all keys that begin with the same bytes. `down` is the first of the nodes for one byte more and `next` the one after this with the same
+// beginning, in the order of `byte`; `value` is the number of the value if a key ends here. All three are -1 for none.
+type trie.Node { node(byte: i64, down: i64, next: i64, value: i64) }
+
+// Node 0 is the empty beginning. The key of `values[i]` ends at node `ends[i]`.
+type trie.Trie(V: Own) : Own {
+  trie(nodes: vec.Vec(trie.Node), values: vec.Vec(V), ends: vec.Vec(i64)),
+}
+
+fn trie.new(ghost V: Own) -> trie.Trie(V) {
+  trie.Trie.trie(vec.push(vec.new(trie.Node), trie.Node.node(0, -1, -1, -1)), vec.new(V), vec.new())
+}
+
+fn trie.len(ghost V: Own, ref t: trie.Trie(V)) -> i64 { vec.len(t.values) }
+
+fn trie.free(ghost V: Own, t: trie.Trie(V), drop: (value: V) -> Unit) -> Unit {
+  let trie(nodes, values, ends) = t;
+  let _ = vec.drop(nodes);
+  let _ = vec.drop(ends);
+  vec.free_all(values, drop)
+}
+
+// Node `i`; one without anything beyond the ends.
+fn trie.node(ref nodes: vec.Vec(trie.Node), i: i64) -> trie.Node {
+  if i in 0..vec.len(nodes) { nodes[i] } else { trie.Node.node(-1, -1, -1, -1) }
+}
+
+fn trie.put_node(nodes: vec.Vec(trie.Node), i: i64, x: trie.Node) -> vec.Vec(trie.Node) {
+  if i in 0..vec.len(nodes) { vec.set(nodes, i, x) } else { nodes }
+}
+
+// ----- Finding -----
+
+// From node `i` on, the one for `byte`, or -1. No more than 256 stand in a row.
+fn trie.along(ref nodes: vec.Vec(trie.Node), i: i64, byte: i64, left: i64) -> i64 decreases left {
+  let x = trie.node(nodes, i);
+  if x.byte == byte && 0 <= i {
+    i
+  } else if 0 < left && 0 <= i && x.byte < byte {
+    trie.along(nodes, x.next, byte, left - 1)
+  } else {
+    -1
+  }
+}
+
+// The node for `key` from its byte `i` on, starting at node `at`; -1 if there is none.
+fn trie.walk(ref nodes: vec.Vec(trie.Node), ref key: Str, i: i64, at: i64) -> i64
+  where 0 <= i decreases Str.len(key) - i {
+  if i < Str.len(key) && 0 <= at {
+    trie.walk(nodes, key, i + 1, trie.along(nodes, trie.node(nodes, at).down, key[i], 256))
+  } else {
+    at
+  }
+}
+
+// Where the value of a key is.
+type trie.Place(V: Own, t: trie.Trie(V)) { absent, at(i: i64) where i in 0..vec.len(t.values) }
+
+fn trie.place(ghost V: Own, ref t: trie.Trie(V), ref key: Str) -> trie.Place(V, t) {
+  let i = trie.node(t.nodes, trie.walk(t.nodes, key, 0, 0)).value;
+  if i in 0..vec.len(t.values) { trie.Place.at(i) } else { trie.Place.absent() }
+}
+
+fn trie.has(ghost V: Own, ref t: trie.Trie(V), ref key: Str) -> Bool {
+  match trie.place(t, key) {
+    absent => false,
+    at(_) => true,
+  }
+}
+
+// The value of a key, or `other`.
+fn trie.get(ghost V: Type, ref t: trie.Trie(V), ref key: Str, other: V) -> V {
+  match trie.place(t, key) {
+    absent => other,
+    at(i) => t.values[i],
+  }
+}
+
+// The key ends before byte `end` of the text, and its value is `t.values[i]`.
+type trie.Longest(V: Own, t: trie.Trie(V)) {
+  none,
+  key(end: i64, i: i64) where i in 0..vec.len(t.values),
+}
+
+fn trie.longest_from(
+  ghost V: Own, ref t: trie.Trie(V), ref s: Str, i: i64, at: i64, best: trie.Longest(V, t)
+) -> trie.Longest(V, t)
+  where 0 <= i decreases Str.len(s) - i {
+  if at < 0 {
+    best
+  } else {
+    let x = trie.node(t.nodes, at);
+    let best = if x.value in 0..vec.len(t.values) {
+      trie.Longest.key(V, t, i, x.value)
+    } else {
+      best
+    };
+    if i < Str.len(s) {
+      trie.longest_from(V, t, s, i + 1, trie.along(t.nodes, x.down, s[i], 256), best)
+    } else {
+      best
+    }
+  }
+}
+
+// The longest key that stands in `s` at byte `from`.
+fn trie.longest(ghost V: Own, ref t: trie.Trie(V), ref s: Str, from: i64) -> trie.Longest(V, t)
+  where 0 <= from {
+  trie.longest_from(V, t, s, from, 0, trie.Longest.none())
+}
+
+// ----- In order -----
+
+// What a walk does next at its node: tell of its value, go down to the first node below it, or on to the one beside it.
+type trie.Step { value, down, on }
+
+// A walk through some keys in order. It stands at node `at`, whose key is `key`; `above` are the nodes over it, up to the one where the walk began.
+type trie.Walk : Own { walk(at: i64, step: trie.Step, above: vec.Vec(i64), key: Str) }
+
+// A walk through the keys that begin with `prefix`, for `trie.next`.
+fn trie.from(ghost V: Own, ref t: trie.Trie(V), ref prefix: Str) -> trie.Walk {
+  trie.Walk.walk(trie.walk(t.nodes, prefix, 0, 0), trie.Step.value, vec.new(), Str.clone(prefix))
+}
+
+fn trie.free_walk(w: trie.Walk) -> Unit {
+  let walk(_, _, above, key) = w;
+  let _ = vec.drop(above);
+  Str.drop(key)
+}
+
+// The walk is at the key `w.key`, whose value is `t.values[i]`; or there are no more.
+type trie.Next(V: Own, t: trie.Trie(V)) : Own {
+  end,
+  key(w: trie.Walk, i: i64) where i in 0..vec.len(t.values),
+}
+
+// Goes on to the next key, in the order of their bytes.
+proc trie.next(ghost V: Own, ref t: trie.Trie(V), w: trie.Walk) -> trie.Next(V, t) {
+  loop (w: trie.Walk = w) -> trie.Next(V, t) {
+    let walk(at, step, above, key) = w;
+    let x = trie.node(t.nodes, at);
+    match step {
+      value => {
+        let w = trie.Walk.walk(at, trie.Step.down, above, key);
+        if x.value in 0..vec.len(t.values) {
+          break(trie.Next.key(V, t, w, x.value))
+        } else {
+          continue(w)
+        }
+      },
+      down => {
+        let byte = trie.node(t.nodes, x.down).byte;
+        if byte in 0..256 {
+          continue(
+            trie.Walk.walk(x.down, trie.Step.value, vec.push(above, at), Str.push(key, byte))
+          )
+        } else {
+          continue(trie.Walk.walk(at, trie.Step.on, above, key))
+        }
+      },
+      on => if 0 < vec.len(above) {
+        let key = text.truncate(key, Str.len(key) - 1);
+        let byte = trie.node(t.nodes, x.next).byte;
+        if byte in 0..256 {
+          continue(trie.Walk.walk(x.next, trie.Step.value, above, Str.push(key, byte)))
+        } else {
+          let taken(above, up) = vec.pop(above);
+          continue(trie.Walk.walk(up, trie.Step.on, above, key))
+        }
+      } else {
+        trie.free_walk(trie.Walk.walk(at, step, above, key));
+        break(trie.Next.end())
+      },
+    }
+  }
+}
+
+// The keys that begin with `prefix`, in the order of their bytes, at most `most` of them.
+proc trie.under(ghost V: Own, ref t: trie.Trie(V), ref prefix: Str, most: i64) -> vec.Vec(Str) {
+  loop (w: trie.Walk = trie.from(t, prefix), v: vec.Vec(Str) = vec.new()) -> vec.Vec(Str) {
+    if vec.len(v) < most {
+      match trie.next(t, w) {
+        end => break(v),
+        key(w, _) => {
+          let k = Str.clone(w.key);
+          continue(w, vec.push(v, k))
+        },
+      }
+    } else {
+      trie.free_walk(w);
+      break(v)
+    }
+  }
+}
+
+// ----- Changes -----
+
+type trie.Put(V: Own) : Own { fresh(t: trie.Trie(V)), replaced(t: trie.Trie(V), old: V) }
+
+// Puts a node for `byte` below `at`, after those with smaller ones; the new one is the last of `nodes`. `before` is the one it comes after, or -1.
+fn trie.grow(nodes: vec.Vec(trie.Node), at: i64, byte: i64, before: i64, left: i64) -> vec.Vec(
+  trie.Node
+) decreases left {
+  let next = if before < 0 { trie.node(nodes, at).down } else { trie.node(nodes, before).next };
+  if 0 < left && 0 <= next && trie.node(nodes, next).byte < byte {
+    trie.grow(nodes, at, byte, next, left - 1)
+  } else {
+    let i = vec.len(nodes);
+    let nodes = vec.push(nodes, trie.Node.node(byte, -1, next, -1));
+    if before < 0 {
+      let x = trie.node(nodes, at);
+      trie.put_node(nodes, at, x with { down = i })
+    } else {
+      let x = trie.node(nodes, before);
+      trie.put_node(nodes, before, x with { next = i })
+    }
+  }
+}
+
+type trie.Way : Own { way(nodes: vec.Vec(trie.Node), at: i64) }
+
+// The same as `walk`, but makes the nodes that are missing.
+fn trie.make(nodes: vec.Vec(trie.Node), ref key: Str, i: i64, at: i64) -> trie.Way
+  where 0 <= i decreases Str.len(key) - i {
+  if i < Str.len(key) {
+    let next = trie.along(nodes, trie.node(nodes, at).down, key[i], 256);
+    if next < 0 {
+      let new = vec.len(nodes);
+      trie.make(trie.grow(nodes, at, key[i], -1, 256), key, i + 1, new)
+    } else {
+      trie.make(nodes, key, i + 1, next)
+    }
+  } else {
+    trie.Way.way(nodes, at)
+  }
+}
+
+// Puts `value` at `key`.
+fn trie.put(ghost V: Own, t: trie.Trie(V), ref key: Str, value: V) -> trie.Put(V) {
+  let trie(nodes, values, ends) = t;
+  let way(nodes, at) = trie.make(nodes, key, 0, 0);
+  let x = trie.node(nodes, at);
+  if x.value in 0..vec.len(values) {
+    let taken(values, old) = vec.swap(values, x.value, value);
+    trie.Put.replaced(trie.Trie.trie(nodes, values, ends), old)
+  } else {
+    let nodes = trie.put_node(nodes, at, x with { value = vec.len(values) });
+    trie.Put.fresh(trie.Trie.trie(nodes, vec.push(values, value), vec.push(ends, at)))
+  }
+}
+
+// The same, where an old value is given to `drop`.
+fn trie.set(
+  ghost V: Own, t: trie.Trie(V), ref key: Str, value: V, drop: (value: V) -> Unit
+) -> trie.Trie(V) {
+  match trie.put(t, key, value) {
+    fresh(t) => t,
+    replaced(t, old) => {
+      let _ = drop(old);
+      t
+    },
+  }
+}
+
+type trie.Removed(V: Own) : Own { missing(t: trie.Trie(V)), removed(t: trie.Trie(V), value: V) }
+
+// Takes out the value of `key`. The nodes stay, for the next key with this beginning.
+fn trie.remove(ghost V: Own, t: trie.Trie(V), ref key: Str) -> trie.Removed(V) {
+  let at = trie.walk(t.nodes, key, 0, 0);
+  let i = trie.node(t.nodes, at).value;
+  if i in 0..vec.len(t.values) {
+    let trie(nodes, values, ends) = t;
+    let x = trie.node(nodes, at);
+    let nodes = trie.put_node(nodes, at, x with { value = -1 });
+    // The last value takes the place of this one.
+    let last = vec.len(ends) - 1;
+    let end = if last in 0..vec.len(ends) { ends[last] } else { -1 };
+    let y = trie.node(nodes, end);
+    let nodes = if i < last { trie.put_node(nodes, end, y with { value = i }) } else { nodes };
+    let ends = if i in 0..vec.len(ends) { vec.set(ends, i, end) } else { ends };
+    let ends = if 0 < vec.len(ends) {
+      let taken(ends, _) = vec.pop(ends);
+      ends
+    } else {
+      ends
+    };
+    let removed(values, value) = vec.remove(values, i);
+    trie.Removed.removed(trie.Trie.trie(nodes, values, ends), value)
+  } else {
+    trie.Removed.missing(t)
+  }
+}

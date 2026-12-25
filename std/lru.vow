@@ -1,0 +1,223 @@
+// A map with a limit: when it is full, the entry that was not used for the longest time goes. `import "std/lru.vow";`
+//
+//   let c = lru.new(1000);
+//   let c = lru.set(c, key, value, drop);         // `drop` frees a value that goes
+//   match lru.find(c, key) {
+//     hit(c, i) => .. c.m.values[i] ..,           // now the entry that was used last
+//     miss(c) => ..,
+//   }
+//
+// The keys are texts. Each function takes the same time however many entries there are (`each` and `free` go through all). `lru.put` says which entry
+// had to go, for a cache whose values have to be written somewhere first.
+//
+// Proved: that no place is out of bounds, that every value is freed once or given back, and that there is room for one entry at least. That the right
+// entry goes is tested, against `OrderedDict` in Python.
+
+import "std/map.vow";
+import "std/option.vow";
+
+// `older[i]` is the entry used last before entry `i`, and `newer[i]` the first one after it; -1 at the ends.
+type lru.Cache(V: Own) : Own {
+  cache(
+    m: map.Map(V), older: vec.Vec(i64), newer: vec.Vec(i64), oldest: i64, newest: i64, most: i64
+  )
+    where 0 < most,
+}
+
+// A cache for `most` entries.
+fn lru.new(ghost V: Own, most: i64) -> lru.Cache(V) where 0 < most {
+  lru.Cache.cache(map.new(V), vec.new(), vec.new(), -1, -1, most)
+}
+
+fn lru.len(ghost V: Own, ref c: lru.Cache(V)) -> i64 { map.len(c.m) }
+
+// Whether the key is there, which does not count as a use.
+fn lru.has(ghost V: Own, ref c: lru.Cache(V), ref key: Str) -> Bool { map.has(c.m, key) }
+
+fn lru.free(ghost V: Own, c: lru.Cache(V), drop: (value: V) -> Unit) -> Unit {
+  let cache(m, older, newer, _, _, _) = c;
+  let _ = vec.drop(older);
+  let _ = vec.drop(newer);
+  map.free(m, drop)
+}
+
+// ----- The order -----
+
+// `v` with `x` at `i`; nothing happens beyond the ends.
+fn lru.put_at(v: vec.Vec(i64), i: i64, x: i64) -> vec.Vec(i64) {
+  if i in 0..vec.len(v) { vec.set(v, i, x) } else { v }
+}
+
+fn lru.get_at(ref v: vec.Vec(i64), i: i64) -> i64 { if i in 0..vec.len(v) { v[i] } else { -1 } }
+
+type lru.Links : Own { links(older: vec.Vec(i64), newer: vec.Vec(i64), oldest: i64, newest: i64) }
+
+// Makes `a` the one before `b`; -1 for either stands for the end.
+fn lru.join(x: lru.Links, a: i64, b: i64) -> lru.Links {
+  let links(older, newer, oldest, newest) = x;
+  let newer = lru.put_at(newer, a, b);
+  let older = lru.put_at(older, b, a);
+  lru.Links.links(older, newer, if a < 0 { b } else { oldest }, if b < 0 { a } else { newest })
+}
+
+// Takes entry `i` out of the order.
+fn lru.part(x: lru.Links, i: i64) -> lru.Links {
+  let a = lru.get_at(x.older, i);
+  let b = lru.get_at(x.newer, i);
+  lru.join(x, a, b)
+}
+
+// Puts entry `i`, which is not in the order, behind all others.
+fn lru.last(x: lru.Links, i: i64) -> lru.Links {
+  let newest = x.newest;
+  lru.join(lru.join(x, newest, i), i, -1)
+}
+
+// Entry `i` was used.
+fn lru.used(x: lru.Links, i: i64) -> lru.Links {
+  if x.newest == i { x } else { lru.last(lru.part(x, i), i) }
+}
+
+// ----- Finding -----
+
+// The entry is number `i`: its value is `c.m.values[i]`.
+type lru.Found(V: Own) : Own {
+  hit(c: lru.Cache(V), i: i64) where i in 0..vec.len(c.m.values),
+  miss(c: lru.Cache(V)),
+}
+
+// Looks for `key`, which makes its entry the one that was used last.
+fn lru.find(ghost V: Own, c: lru.Cache(V), ref key: Str) -> lru.Found(V) {
+  match map.find(c.m, key) {
+    absent => lru.Found.miss(c),
+    at(i) => {
+      let cache(m, older, newer, oldest, newest, most) = c;
+      let links(older, newer, oldest, newest) = lru.used(
+        lru.Links.links(older, newer, oldest, newest), i
+      );
+      lru.Found.hit(lru.Cache.cache(m, older, newer, oldest, newest, most), i)
+    },
+  }
+}
+
+// ----- Changes -----
+
+type lru.Taken(V: Own) : Own {
+  nothing(c: lru.Cache(V)),
+  entry(c: lru.Cache(V), key: Str, value: V),
+}
+
+fn lru.shorter(v: vec.Vec(i64)) -> vec.Vec(i64) {
+  if 0 < vec.len(v) {
+    let taken(v, _) = vec.pop(v);
+    v
+  } else {
+    v
+  }
+}
+
+// Takes out entry `i`. The last entry of the table gets its number.
+fn lru.take(ghost V: Own, c: lru.Cache(V), i: i64) -> lru.Taken(V) {
+  if i in 0..vec.len(c.m.keys) {
+    let cache(m, older, newer, oldest, newest, most) = c;
+    let last = vec.len(m.keys) - 1;
+    match table.slot_of(Str.eq, m.keys, m.index, m.keys[i], table.hash_str(m.keys[i])) {
+      empty(_) => lru.Taken.nothing(lru.Cache.cache(m, older, newer, oldest, newest, most)),
+      used(pos, _, _, j) => {
+        let x = lru.part(lru.Links.links(older, newer, oldest, newest), i);
+        let a = lru.get_at(x.older, last);
+        let b = lru.get_at(x.newer, last);
+        let links(older, newer, oldest, newest) = if i < last {
+          lru.join(lru.join(x, a, i), i, b)
+        } else {
+          x
+        };
+        let older = lru.shorter(older);
+        let newer = lru.shorter(newer);
+        match table.take(table.hash_str, m, pos, j) {
+          missing(m) => lru.Taken.nothing(lru.Cache.cache(m, older, newer, oldest, newest, most)),
+          removed(m, key, value) => lru.Taken.entry(
+            lru.Cache.cache(m, older, newer, oldest, newest, most), key, value
+          ),
+        }
+      },
+    }
+  } else {
+    lru.Taken.nothing(c)
+  }
+}
+
+// Takes out the entry of `key`.
+fn lru.remove(ghost V: Own, c: lru.Cache(V), ref key: Str) -> lru.Taken(V) {
+  match map.find(c.m, key) {
+    absent => lru.Taken.nothing(c),
+    at(i) => lru.take(c, i),
+  }
+}
+
+// Takes out the entry that was not used for the longest time.
+fn lru.pop(ghost V: Own, c: lru.Cache(V)) -> lru.Taken(V) {
+  let i = c.oldest;
+  lru.take(c, i)
+}
+
+// Adds an entry whose key is not there.
+fn lru.add(ghost V: Own, c: lru.Cache(V), key: Str, value: V) -> lru.Taken(V) {
+  let cache(m, older, newer, oldest, newest, most) = c;
+  let i = map.len(m);
+  let older = vec.push(older, -1);
+  let newer = vec.push(newer, -1);
+  let links(older, newer, oldest, newest) = lru.last(
+    lru.Links.links(older, newer, oldest, newest), i
+  );
+  match map.insert(m, key, value) {
+    fresh(m) => lru.Taken.nothing(lru.Cache.cache(m, older, newer, oldest, newest, most)),
+    replaced(m, old) => lru.Taken.entry(
+      lru.Cache.cache(m, older, newer, oldest, newest, most), "", old
+    ),
+  }
+}
+
+// Puts `value` at `key`, as the entry that was used last. `entry` is what had to go: the old value of that key, or if the cache was full the entry that
+// was not used for the longest time.
+fn lru.put(ghost V: Own, c: lru.Cache(V), key: Str, value: V) -> lru.Taken(V) {
+  match lru.find(c, key) {
+    hit(c, i) => {
+      let cache(m, older, newer, oldest, newest, most) = c;
+      let replaced(m, old) = table.replace_at(m, i, value);
+      lru.Taken.entry(lru.Cache.cache(m, older, newer, oldest, newest, most), key, old)
+    },
+    miss(c) => {
+      match lru.add(c, key, value) {
+        nothing(c) => if c.most < lru.len(c) { lru.pop(c) } else { lru.Taken.nothing(c) },
+        entry(c, key, old) => lru.Taken.entry(c, key, old),
+      }
+    },
+  }
+}
+
+// The same, where what has to go is given to `drop`.
+fn lru.set(
+  ghost V: Own, c: lru.Cache(V), ref key: Str, value: V, drop: (value: V) -> Unit
+) -> lru.Cache(V) {
+  match lru.put(c, Str.clone(key), value) {
+    nothing(c) => c,
+    entry(c, key, old) => {
+      let _ = Str.drop(key);
+      let _ = drop(old);
+      c
+    },
+  }
+}
+
+// Calls `run` for each entry, the one used last first.
+proc lru.each(ghost V: Own, ref c: lru.Cache(V), run: proc(ref key: Str, ref value: V)) {
+  loop (i: i64 = c.newest, left: i64 = lru.len(c)) -> Unit {
+    if 0 < left && i in 0..vec.len(c.m.keys) && i < vec.len(c.m.values) {
+      run(c.m.keys[i], c.m.values[i]);
+      continue(lru.get_at(c.older, i), left - 1)
+    } else {
+      break(Unit.unit)
+    }
+  }
+}
