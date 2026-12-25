@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use support::{at_once, repository};
+use vow_cli::derives::Runner;
 use vow_cli::{load, FIRST_USER_FILE, STD_FILES};
 use vow_core::Decl;
 use vow_lsp::names::{derived, Names, Role, SiteKind, UseKind};
@@ -33,24 +34,28 @@ fn programs() -> Vec<PathBuf> {
 /// The declarations of the last file, and all names that are declared.
 fn front(path: &Path, text: &str) -> Result<(Vec<Decl>, Globals), String> {
     let mut globals = Globals::with_builtins();
-    fn options(visible: Option<&HashSet<u32>>) -> ParseOptions<'_> {
-        ParseOptions { allow_builtin: true, visible }
+    fn options(visible: Option<&HashSet<u32>>, allow_builtin: bool) -> ParseOptions<'_> {
+        ParseOptions { allow_builtin, visible }
     }
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     for (i, (p, t)) in STD_FILES.iter().enumerate() {
         let own = p.ends_with(&format!("/{name}")) && path.ends_with(format!("std/{name}"));
-        let decls = parse_file(&mut globals, i as u32, if own { text } else { t }, &options(None)).map_err(|e| format!("{e:?}"))?;
+        let decls = parse_file(&mut globals, i as u32, if own { text } else { t }, &options(None, true)).map_err(|e| format!("{e:?}"))?;
         if own {
             return Ok((decls, globals));
         }
     }
     let loaded = load::load(&path.to_string_lossy(), Some(text.into()), FIRST_USER_FILE).expect("the text is given");
     assert!(loaded.diags.is_empty(), "{:?}", loaded.diags);
+    globals.run_derives_with(Runner::of(&loaded, || None));
+    // A file of the library that is opened by itself is the first one, and `loaded` does not know what it is.
+    let of_library = path.starts_with(repository().join("std"));
     let mut decls = Vec::new();
     for n in &loaded.order {
         let visible = (0..FIRST_USER_FILE).chain(loaded.transitive_imports(*n)).collect();
         let file = loaded.file(*n).expect("a file");
-        decls = parse_file(&mut globals, *n, &file.text, &options(Some(&visible))).map_err(|e| format!("{e:?}"))?;
+        decls =
+            parse_file(&mut globals, *n, &file.text, &options(Some(&visible), file.library || of_library)).map_err(|e| format!("{e:?}"))?;
     }
     Ok((decls, globals))
 }
@@ -245,4 +250,12 @@ type Pair(A: Own, B: Type) : Own { pair(a: A, b: B) } derive (free, clone, eq, c
     // Every name of the table is written for one of these types.
     let all = DERIVE_WORDS.iter().flat_map(|w| derived(w)).filter(|f| !f.1).count();
     assert_eq!(unsure.len(), all, "{unsure:?}");
+}
+
+#[test]
+fn options_are_no_names_and_their_arguments_are() {
+    let text = "type T : Own { a(x: Str @default(first) @tag.short(\"x\"), y: i64 @hidden) @alias(second) } @version(third) derive (free)";
+    let names = Names::of(text.into());
+    let uses: Vec<&str> = names.uses.iter().map(|u| u.path.as_str()).collect();
+    assert_eq!(uses, ["Str", "first", "i64", "second", "third"]);
 }
