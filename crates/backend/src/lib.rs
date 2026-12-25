@@ -74,6 +74,7 @@ mod crypt;
 mod elf;
 mod float;
 mod freq;
+mod heapwatch;
 mod interp;
 mod layout;
 mod macho;

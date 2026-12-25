@@ -345,7 +345,7 @@ if (parts.includes("tools")) {
   fs.symlinkSync(`${dir}/out/x.vow`, `${dir}/in/link.vow`);
   put("in/linked.vow", 'import "sub/deep.vow";\nproc test.a() -> Bool { true }\n');
   put("in/sub/deep.vow", 'import "../link.vow";\n');
-  put("in/pack/vow.pkg", 'package pack\nversion 0.1.0\ndep out path "../../out"\n');
+  put("in/pack/vow.pkg", 'package inner\nversion 0.1.0\ndep out path "../../out"\n');
   put("out/vow.pkg", "package out\nversion 0.1.0\n");
   execFileSync(process.env.VOW, ["fetch"], { cwd: `${dir}/in/pack` });
   put("out/vow.pkg", "package out\nversion 0.1.0\nprivate\n");

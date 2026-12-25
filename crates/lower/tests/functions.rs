@@ -335,13 +335,21 @@ fn what_a_function_cannot_do() {
 #[test]
 fn a_function_type_for_a_type_parameter() {
     // `f(s)` is a `T`, a type that may be copied. If `T` is a function type, calling it
-    // twice would free `s` twice.
-    fails(
-        r#"
+    // twice would free `s` twice. The checkers refuse to give such a `T`.
+    let held = r#"
 type Two(T: Type) { mk(a: T, b: T) }
 fn dup(ghost T: Type, s: Str, f: (s: Str) -> T) -> Two(T) { let r = f(s); Two.mk(T, r, r) }
 proc use(p: Two((x: i64) -> Unit)) -> i64 { 0 }
 proc main() -> i64 { use(dup((x: i64) -> Unit, "abc", fn(s: Str) => fn(x: i64) => Str.drop(s))) }
+"#;
+    let refused = check_files(&[held]).err().expect("refused");
+    assert!(refused.iter().all(|d| d.code == "E2509"), "{refused:#?}");
+    // A function that only borrows and comes back is seen here.
+    fails(
+        r#"
+fn same(ghost T: Type, x: T) -> T { x }
+fn f(s: Str) -> i64 { let g = same((x: i64) -> i64, fn(x) => x + Str.len(s)); Str.drop(s); g(2) }
+proc main() -> i64 { f("abc") }
 "#,
         "E3003",
     );

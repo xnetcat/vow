@@ -38,7 +38,7 @@ use std::collections::HashSet;
 use codes::*;
 use holds::{For, Held, Lambda};
 use vow_core::builtins::{ARRAY, ARRAY_DROP, BYTES, BYTES_DROP, F32S, I16S, I32S, IO_CLOSE, IO_HANDLE, STR, STR_DROP};
-use vow_core::{Arm, Decl, Diag, FnDecl, FnKind, LoopVar, Mult, Name, Param, Run, Span, Term};
+use vow_core::{Arm, Decl, Diag, FnDecl, FnKind, LoopVar, Mult, Name, Param, Run, Span, Term, TermRef};
 
 /// The parameter multiplicities of the globals a declaration calls.
 pub trait Signatures {
@@ -47,15 +47,14 @@ pub trait Signatures {
     /// `None` for anything else.
     fn params(&self, global: &str) -> Option<Vec<Mult>>;
 
-    /// The field at `index` of the constructor `D.c`, as declared. Used only in the text of
-    /// diagnostics.
-    fn field(&self, _ctor: &str, _index: usize) -> Option<Param> {
+    /// For a `fn` or `proc`: the type of its result, as declared, in terms of its parameters.
+    fn result(&self, _global: &str) -> Option<TermRef> {
         None
     }
 
-    /// The type of the result of the function `global`, in terms of its parameters. Used only in
-    /// the text of diagnostics.
-    fn result(&self, _global: &str) -> Option<Term> {
+    /// The field at `index` of the constructor `D.c`, as declared. Used only in the text of
+    /// diagnostics.
+    fn field(&self, _ctor: &str, _index: usize) -> Option<Param> {
         None
     }
 
@@ -892,8 +891,9 @@ impl<'a> Checker<'a> {
                     // its arguments is a new function value, which would hold the same.
                     plan.push(if functions { Task::Function(head, For::Call) } else { Task::Eval(head, false) });
                 }
+                let more = if args.len() > ps.len() { self.returned(head, ps.len()) } else { Vec::new() };
                 for (i, a) in args.iter().enumerate() {
-                    match ps.get(i).copied().unwrap_or(Mult::Linear) {
+                    match ps.get(i).or(more.get(i - ps.len().min(i))).copied().unwrap_or(Mult::Linear) {
                         Mult::Many if functions && self.is_function(a) => plan.push(Task::Function(a, For::Call)),
                         Mult::Ghost => {}
                         // Static data: nobody owns it, so there is nothing to consume or keep.
@@ -910,7 +910,9 @@ impl<'a> Checker<'a> {
                 if !matches!(head, Term::Global { .. }) {
                     plan.push(Task::Eval(head, false));
                 }
-                plan.extend(args.iter().map(|a| Task::Eval(a, false)));
+                let mults = self.returned(head, 0);
+                let ghost = |i: usize| mults.get(i) == Some(&Mult::Ghost);
+                plan.extend(args.iter().enumerate().filter(|(i, _)| !ghost(*i)).map(|(_, a)| Task::Eval(a, false)));
             }
         }
         if functions {
@@ -941,6 +943,50 @@ impl<'a> Checker<'a> {
             self.internal(span, format!("the type of `{name}` does not show how its arguments are passed"));
         }
         Some((name, mults))
+    }
+
+    /// The multiplicities of the parameters that `f` has after its first `n` arguments, as far as its type is
+    /// written out: for what is called and is the result of another call, or has no name. Such a call consumes
+    /// what is linear, and the kernel lets it borrow nothing (`returned.rs` there), so all that is asked here is
+    /// which arguments do not exist at run time.
+    fn returned(&self, f: &Term, n: usize) -> Vec<Mult> {
+        let arrows = |mut t: &Term, mults: &mut Vec<Mult>| {
+            while let Term::Pi { mult, cod, .. } = t {
+                mults.push(*mult);
+                t = cod;
+            }
+        };
+        let mut mults = Vec::new();
+        let (mut f, mut n) = (f, n);
+        loop {
+            f = match f {
+                Term::Let { body, .. } => body,
+                Term::App { .. } => {
+                    let (head, args) = spine(f);
+                    n += args.len();
+                    head
+                }
+                Term::Global { name, .. } => {
+                    mults = self.sigs.params(name).unwrap_or_default();
+                    if let Some(ty) = self.sigs.result(name) {
+                        arrows(&ty, &mut mults);
+                    }
+                    break;
+                }
+                Term::Match { motive: Some(m), .. } => break arrows(&m.body, &mut mults),
+                Term::Loop { ret, .. } => break arrows(ret, &mut mults),
+                Term::EqElim { motive, .. } => {
+                    let mut t = &**motive;
+                    while let Term::Lam { body, .. } = t {
+                        t = body;
+                    }
+                    break arrows(t, &mut mults);
+                }
+                _ => break,
+            };
+        }
+        mults.drain(..n.min(mults.len()));
+        mults
     }
 
     /// Checks a lambda that is applied to `n` arguments where it stands. It consumes them, so
