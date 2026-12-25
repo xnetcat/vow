@@ -1,0 +1,242 @@
+//! Checks what the native code generators of `vow-backend` made of a program: every function, in every build that
+//! asks for it. It shares no code with them, not even tables, and finds out for itself what they decided.
+//!
+//! # What is checked
+//!
+//! [`check`] gets the finished machine code and, for each function, the graph it was made from ([`Function`]) with a
+//! list that says which bytes are for which instruction and where these find their operands ([`Point`]). It reads the
+//! bytes (`x86.rs`, `arm64.rs`), follows what each register and each word of the stack holds (`machine.rs`,
+//! `follow.rs`), and refuses the program unless
+//!
+//! - each instruction finds each operand where the list says, on every way through the function: no value was
+//!   overwritten, spilled to a place that another one has, moved in the wrong order or lost in a call;
+//! - it reads no other register and no other word of the stack than those of its operands, and writes the register
+//!   that the list says for its result;
+//! - each jump goes to a block that follows in the graph, and each entry of a jump table to the right one;
+//! - a call passes its arguments and takes its results where the called function has them, and that is the function
+//!   of the graph;
+//! - a function returns with the stack pointer and the return address it began with, gives back the registers that
+//!   belong to its caller, and writes nothing to the caller's part of the stack but its results.
+//!
+//! What a call destroys is not taken from the code generator. It is what is left of the registers when the bytes of
+//! the called function have been followed to each of its ends.
+//!
+//! # What is not
+//!
+//! - Whether the bytes of an instruction compute what the graph says, from the operands that were checked.
+//! - Whether a conditional jump tests the right condition.
+//! - The runtime (allocation, output, threads), of which the convention for calls is taken for granted.
+//! - That the list is complete: an instruction of the graph that is not in it is reported.
+//!
+//! The model of memory is that of the compiler: a program's loads and stores do not touch the stack.
+
+mod arm64;
+mod follow;
+mod machine;
+mod routine;
+#[cfg(test)]
+mod tests;
+mod x86;
+
+pub use machine::Reg;
+use std::collections::HashMap;
+
+/// The number of a value in [`Function::words`].
+pub type Value = u32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arch {
+    X86_64,
+    Arm64,
+}
+
+/// A function as it is before registers are allocated: a graph of blocks in which each value has one definition.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Function {
+    pub name: String,
+    /// How many words of 64 bits each value has: 1, 2 or 4.
+    pub words: Vec<u8>,
+    pub params: Vec<Value>,
+    pub blocks: Vec<Block>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    pub params: Vec<Value>,
+    pub insts: Vec<Inst>,
+    pub end: End,
+}
+
+/// An operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arg {
+    Value(Value),
+    Const(u64),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inst {
+    pub does: Does,
+    pub args: Vec<Arg>,
+    pub results: Vec<Value>,
+    /// The first two operands are compared, and the outcome decides something: the code may use a comparison of them
+    /// that was there before.
+    pub compares: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Does {
+    /// The result is the operand. No code is for it but moves, which are followed.
+    Copy,
+    /// The result is this constant, of one word or two.
+    Const([u64; 2]),
+    /// The result is this word of the process's secret.
+    Secret(u8),
+    /// The result is what this register holds from the start of the program on. No code is for it.
+    Held(Reg),
+    /// Calls the function of this number.
+    Call(u32),
+    /// Calls a routine that is not one of the functions.
+    Routine,
+    /// Computes the results from the operands and from memory.
+    Compute,
+    /// The same, but something else may depend on it: it is there even if nothing needs its results.
+    Effect,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edge {
+    pub to: u32,
+    pub args: Vec<Arg>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    Jump(Edge),
+    /// Goes to the first one if a condition on the operands holds. `known`: it depends on constants only, so the code
+    /// may have one of the ways only.
+    Branch {
+        args: Vec<Arg>,
+        edges: [Edge; 2],
+        known: bool,
+    },
+    /// Goes to the edge of this number.
+    Switch {
+        arg: Arg,
+        edges: Vec<Edge>,
+    },
+    Ret(Vec<Arg>),
+    /// Returns what the function of this number does.
+    Tail(u32, Vec<Arg>),
+    /// Ends the program.
+    Exit(Arg),
+}
+
+/// Where the code has a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Reg(Reg),
+    /// On the stack, so many bytes above the stack pointer.
+    Stack(i64),
+    /// It is a constant, of one word or two.
+    Const([u64; 2]),
+    Secret(u8),
+    /// It has none, as nothing needs it.
+    Nowhere,
+}
+
+/// The code of one instruction of the graph, or of several in a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Point {
+    pub block: u32,
+    /// The number of the first instruction in the block; that of the end is one more than the last one's.
+    pub first: u32,
+    pub count: u32,
+    /// The addresses of its first byte and behind its last one. For the end of a block the second one is behind all
+    /// code of the block.
+    pub from: u64,
+    pub to: u64,
+    /// The places of the operands at the first address, and of the results at the last one, of all instructions
+    /// one after the other. For a `Ret` and a `Tail` there are none: their places are those of the function.
+    pub args: Vec<Place>,
+    pub results: Vec<Place>,
+}
+
+/// A function and its code. A function that has code for several kinds of processors is there once for each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Compiled {
+    /// The number that calls have.
+    pub number: u32,
+    pub source: Function,
+    pub start: u64,
+    /// Where it finds its arguments when it starts, relative to the stack pointer then.
+    pub params: Vec<Place>,
+    /// Where its results are when it returns, relative to the same. `None`: it has no `Ret`.
+    pub results: Option<Vec<Place>>,
+    /// The address of each block; `None` for one that only jumps on and has no code.
+    pub blocks: Vec<Option<u64>>,
+    /// In the order of the graph's instructions within each block.
+    pub points: Vec<Point>,
+}
+
+/// A program for a processor.
+#[derive(Clone, Debug)]
+pub struct Image<'a> {
+    pub arch: Arch,
+    /// The address of the first byte of `code`.
+    pub origin: u64,
+    pub code: &'a [u8],
+    /// In the order they were generated.
+    pub functions: Vec<Compiled>,
+    /// Routines that are called but never return.
+    pub ends: Vec<u64>,
+    /// Routines without calls that the code generator made for this program: they are followed, too.
+    pub leaves: Vec<u64>,
+    /// Where the words of the secret are: relative to a register, or absolute.
+    pub secret: (Option<Reg>, i64),
+    pub secret_words: u8,
+}
+
+/// What was checked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub functions: usize,
+    pub instructions: usize,
+    /// Of the machine.
+    pub steps: usize,
+}
+
+/// Why the code is not that of the graph.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fault {
+    pub function: String,
+    /// The number of the block, and of the instruction in it.
+    pub at: Option<(u32, u32)>,
+    pub address: u64,
+    pub message: String,
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "in `{}`", self.function)?;
+        if let Some((b, i)) = self.at {
+            write!(f, ", block {b}, instruction {i}")?;
+        }
+        write!(f, ", at {:#x}: {}", self.address, self.message)
+    }
+}
+
+/// Follows all code of the program.
+pub fn check(image: &Image) -> Result<Report, Fault> {
+    let mut kept: HashMap<u64, machine::Kept> = HashMap::new();
+    for at in &image.leaves {
+        let k = routine::follow(image, *at).map_err(|(address, message)| Fault {
+            function: "a loop in vector instructions".into(),
+            at: None,
+            address,
+            message,
+        })?;
+        kept.insert(*at, k);
+    }
+    follow::program(image, kept)
+}

@@ -1,0 +1,650 @@
+//! What an instruction of ARM64 does, from its word. As in `x86.rs`: moves exactly, of everything else what it reads
+//! and overwrites, and nothing that the compiler never makes.
+
+use crate::machine::{Address, Flags, Flow, Item, Reg, Slot, SpChange, Step, Write, SP};
+
+/// The first register for floats.
+pub(crate) const V: Reg = 32;
+/// The return address.
+pub(crate) const LR: Reg = 30;
+
+/// `n` bits of `w` from bit `at` on.
+fn bits(w: u32, at: u32, n: u32) -> u32 {
+    w >> at & ((1 << n) - 1)
+}
+
+/// The same with a sign.
+fn signed(w: u32, at: u32, n: u32) -> i64 {
+    i64::from((bits(w, at, n) << (32 - n)) as i32 >> (32 - n))
+}
+
+/// A general register as an operand: number 31 is 0.
+fn general(r: u32) -> Item {
+    if r == 31 {
+        Item::Const(0)
+    } else {
+        Item::Of(Slot::Reg(r as Reg, 0))
+    }
+}
+
+/// The constant of `and`, `orr` and `eor`.
+fn bitmask(w: u32) -> Option<u64> {
+    let (n, immr, imms) = (bits(w, 22, 1), bits(w, 16, 6), bits(w, 10, 6));
+    let len = 31 - (n << 6 | !imms & 63).leading_zeros().min(31);
+    let size = 1u32 << len;
+    let (s, r) = (imms & (size - 1), immr & (size - 1));
+    if len == 0 || s == size - 1 {
+        return None;
+    }
+    let one = if s == 63 { u64::MAX } else { (1u64 << (s + 1)) - 1 };
+    let whole = if size == 64 { u64::MAX } else { (1u64 << size) - 1 };
+    let turned = if r == 0 { one } else { (one >> r | one << (size - r)) & whole };
+    Some((0..64 / size).fold(0, |m, k| m | turned << (k * size)))
+}
+
+/// The number that 8 bits stand for in `fmov`.
+fn float(k: u32) -> u64 {
+    let (sign, b, low) = (u64::from(k >> 7), k >> 6 & 1, u64::from(k & 0x3F));
+    let exponent = if b == 1 { 0x0FF } else { 0x100 };
+    sign << 63 | exponent << 54 | low << 48
+}
+
+/// The constant of `movi`, `mvni` and `fmov` of a vector, in each half.
+fn modified(w: u32) -> Option<u64> {
+    let (op, mode) = (bits(w, 29, 1), bits(w, 12, 4));
+    let k = bits(w, 16, 3) << 5 | bits(w, 5, 5);
+    let twice = |x: u32| u64::from(x) << 32 | u64::from(x);
+    let x = match mode {
+        // `orr` and `bic` have odd numbers here.
+        0 | 2 | 4 | 6 => twice(k << (4 * mode)),
+        8 | 10 => twice((k << (4 * (mode - 8))) * 0x0001_0001),
+        12 | 13 => twice(if mode == 12 { k << 8 | 0xFF } else { k << 16 | 0xFFFF }),
+        14 if op == 0 => return Some(u64::from(k) * 0x0101_0101_0101_0101),
+        14 => return Some((0..8).filter(|i| k >> i & 1 == 1).fold(0, |m, i| m | 0xFF << (8 * i))),
+        15 if op == 1 => return Some(float(k)),
+        15 => {
+            let (sign, b, low) = (k >> 7, k >> 6 & 1, k & 0x3F);
+            return Some(twice(sign << 31 | if b == 1 { 0x1F } else { 0x20 } << 25 | low << 19));
+        }
+        _ => return None,
+    };
+    Some(if op == 1 { !x } else { x })
+}
+
+struct Decoder<'s> {
+    w: u32,
+    here: u64,
+    s: &'s mut Step,
+}
+
+impl Decoder<'_> {
+    fn field(&self, at: u32) -> u32 {
+        bits(self.w, at, 5)
+    }
+
+    fn read(&mut self, r: u32) {
+        if r != 31 {
+            self.s.read(r as Reg);
+        }
+    }
+
+    fn read_v(&mut self, r: u32) {
+        self.s.read(V + r as Reg);
+    }
+
+    fn write(&mut self, r: u32, from: Item) {
+        if r != 31 {
+            self.s.reg(r as Reg, from);
+        }
+    }
+
+    /// A register for floats, whose upper half becomes 0 or something else.
+    fn write_v(&mut self, r: u32, low: Item, high: Item) {
+        self.s.write(Slot::Reg(V + r as Reg, 0), low);
+        self.s.write(Slot::Reg(V + r as Reg, 1), high);
+    }
+
+    fn relative(&self, words: i64) -> u64 {
+        self.here.wrapping_add_signed(4 * words)
+    }
+
+    fn base(&mut self, n: u32) -> Reg {
+        if n == 31 {
+            SP
+        } else {
+            self.read(n);
+            n as Reg
+        }
+    }
+
+    fn unknown(&self) -> String {
+        format!("no instruction the validator knows: {:08x}", self.w)
+    }
+
+    /// The registers `d`, `n`, and their kind of `add` and `sub` with a constant.
+    fn immediate(&mut self) -> Result<(), String> {
+        let (w, d, n) = (self.w, self.field(0), self.field(5));
+        let whole = w >> 31 == 1;
+        match bits(w, 23, 6) {
+            0x20 | 0x21 => {
+                let k = signed(w, 5, 19) << 2 | i64::from(bits(w, 29, 2));
+                let at = if whole { (self.here & !0xFFF).wrapping_add_signed(k << 12) } else { self.here.wrapping_add_signed(k) };
+                self.write(d, Item::Const(at));
+            }
+            0x22 => {
+                let k = i64::from(bits(w, 10, 12)) << (12 * bits(w, 22, 1));
+                let k = if bits(w, 30, 1) == 1 { -k } else { k };
+                let base = self.base(n);
+                let from = if whole { Item::Sum(base, k) } else { Item::Unknown };
+                match (d, bits(w, 29, 1)) {
+                    (31, 1) => {}
+                    (31, _) => self.s.sp = if base == SP && whole { SpChange::Add(k) } else { SpChange::Unknown },
+                    _ => self.write(d, from),
+                }
+            }
+            0x24 => {
+                self.read(n);
+                let op = bits(w, 29, 2);
+                let from = if op == 1 && n == 31 && whole { bitmask(w).map_or(Item::Unknown, Item::Const) } else { Item::Unknown };
+                match (d, op) {
+                    (31, 3) => {}
+                    (31, _) => self.s.sp = SpChange::Unknown,
+                    _ => self.write(d, from),
+                }
+            }
+            0x25 => {
+                let (k, at) = (bits(w, 5, 16) as u16, 16 * bits(w, 21, 2) as u8);
+                let from = match bits(w, 29, 2) {
+                    _ if !whole => Item::Unknown,
+                    0 => Item::Const(!(u64::from(k) << at)),
+                    2 => Item::Const(u64::from(k) << at),
+                    3 => Item::Insert(d as Reg, k, at),
+                    _ => return Err(self.unknown()),
+                };
+                if bits(w, 29, 2) == 3 {
+                    self.read(d);
+                }
+                self.write(d, from);
+            }
+            0x26 => {
+                self.read(n);
+                if bits(w, 29, 2) == 1 {
+                    self.read(d);
+                }
+                self.write(d, Item::Unknown);
+            }
+            0x27 => {
+                self.read(n);
+                self.read(self.field(16));
+                self.write(d, Item::Unknown);
+            }
+            _ => return Err(self.unknown()),
+        }
+        Ok(())
+    }
+
+    fn branch(&mut self) -> Result<(), String> {
+        let w = self.w;
+        self.s.flow = match w {
+            _ if w & 0x7C00_0000 == 0x1400_0000 => {
+                let to = self.relative(signed(w, 0, 26));
+                if w >> 31 == 1 {
+                    self.write(LR.into(), Item::Unknown);
+                    Flow::Call(to)
+                } else {
+                    Flow::Jump(to)
+                }
+            }
+            _ if w & 0xFF00_0010 == 0x5400_0000 => Flow::Branch(self.relative(signed(w, 5, 19))),
+            _ if w & 0x7E00_0000 == 0x3400_0000 => {
+                self.read(self.field(0));
+                Flow::Branch(self.relative(signed(w, 5, 19)))
+            }
+            _ if w & 0x7E00_0000 == 0x3600_0000 => {
+                self.read(self.field(0));
+                Flow::Branch(self.relative(signed(w, 5, 14)))
+            }
+            _ if w & 0xFFFF_FC1F == 0xD61F_0000 => {
+                self.read(self.field(5));
+                Flow::JumpTo(self.field(5) as Reg)
+            }
+            _ if w & 0xFFFF_FC1F == 0xD63F_0000 => {
+                self.read(self.field(5));
+                self.write(LR.into(), Item::Unknown);
+                Flow::CallTo(Some(self.field(5) as Reg))
+            }
+            0xD65F_03C0 => {
+                self.read(LR.into());
+                Flow::Ret
+            }
+            _ if w & 0xFFE0_001F == 0xD400_0001 => {
+                (0..9).for_each(|r| self.read(r));
+                // What a system call destroys on Linux and on macOS.
+                [0, 1, 16, 17].into_iter().for_each(|r| self.write(r, Item::Unknown));
+                Flow::Next
+            }
+            _ if w & 0xFFE0_001F == 0xD420_0000 => Flow::Stop,
+            // Hints, and barriers.
+            _ if w & 0xFFFF_F01F == 0xD503_201F || w & 0xFFFF_F01F == 0xD503_301F => Flow::Next,
+            _ if w & 0xFFF0_0000 == 0xD530_0000 => {
+                self.write(self.field(0), Item::Unknown);
+                Flow::Next
+            }
+            _ if w & 0xFFF0_0000 == 0xD510_0000 => {
+                self.read(self.field(0));
+                Flow::Next
+            }
+            _ => return Err(self.unknown()),
+        };
+        Ok(())
+    }
+
+    /// One register of a load or store.
+    fn transfer(&mut self, load: bool, float: bool, t: u32, a: Address, bytes: u16, whole: bool) {
+        let at = |k: i64| Slot::At(a.plus(k));
+        if load {
+            let from = if whole { Item::Of(at(0)) } else { Item::Unknown };
+            match float {
+                true => self.write_v(t, from, if bytes == 16 { Item::Of(at(8)) } else { Item::Const(0) }),
+                false => self.write(t, from),
+            }
+            return;
+        }
+        let from = match float {
+            true => {
+                self.read_v(t);
+                Item::Of(Slot::Reg(V + t as Reg, 0))
+            }
+            false => {
+                self.read(t);
+                general(t)
+            }
+        };
+        self.s.writes.push(Write { to: at(0), bytes: bytes.min(8), from: if whole { from } else { Item::Unknown } });
+        if bytes == 16 {
+            self.s.write(at(8), Item::Of(Slot::Reg(V + t as Reg, 1)));
+        }
+    }
+
+    /// The register of the address becomes the sum, before the access or behind it.
+    fn step(&mut self, base: Reg, by: i64) {
+        if base == SP {
+            self.s.sp = SpChange::Add(by);
+        } else {
+            self.s.reg(base, Item::Sum(base, by));
+        }
+    }
+
+    fn memory(&mut self) -> Result<(), String> {
+        let w = self.w;
+        let (t, n, float) = (self.field(0), self.field(5), bits(w, 26, 1) == 1);
+        // Relative to the instruction.
+        if w & 0x3B00_0000 == 0x1800_0000 {
+            let bytes = match (bits(w, 30, 2), float) {
+                (1, _) => 8,
+                (2, true) => 16,
+                (0 | 2, _) => 4,
+                _ => return Err(self.unknown()),
+            };
+            let at = Address { base: None, index: false, disp: self.relative(signed(w, 5, 19)) as i64 };
+            self.transfer(true, float, t, at, bytes, bytes >= 8);
+            return Ok(());
+        }
+        // Two registers.
+        if w & 0x3A00_0000 == 0x2800_0000 {
+            let bytes: u16 = match (bits(w, 30, 2), float) {
+                (0, _) => 4,
+                (2, false) | (1, true) => 8,
+                (2, true) => 16,
+                _ => return Err(self.unknown()),
+            };
+            let (load, mode) = (bits(w, 22, 1) == 1, bits(w, 23, 2));
+            let k = signed(w, 15, 7) * i64::from(bytes);
+            let base = self.base(n);
+            let at = Address::based(base, if mode == 1 { 0 } else { k });
+            self.transfer(load, float, t, at, bytes, bytes >= 8);
+            self.transfer(load, float, self.field(10), at.plus(bytes.into()), bytes, bytes >= 8);
+            if load {
+                self.s.load = Some((at, 2 * bytes));
+            }
+            if mode & 1 == 1 {
+                self.step(base, k);
+            }
+            return Ok(());
+        }
+        // One.
+        if w & 0x3A00_0000 == 0x3800_0000 {
+            let (size, opc) = (bits(w, 30, 2), bits(w, 22, 2));
+            let atomic = bits(w, 24, 1) == 0 && bits(w, 21, 1) == 1 && bits(w, 10, 2) == 0;
+            if atomic && !float {
+                let by = self.field(16);
+                let base = self.base(n);
+                self.read(by);
+                let at = Slot::At(Address::based(base, 0));
+                self.s.writes.push(Write { to: at, bytes: 1 << size, from: Item::Unknown });
+                self.write(t, Item::Unknown);
+                return Ok(());
+            }
+            let wide = float && opc & 2 == 2;
+            let scale = if wide { 4 } else { size };
+            let bytes = 1u16 << scale;
+            let load = if float { opc & 1 == 1 } else { opc != 0 };
+            let whole = bytes >= 8 && (float || opc < 2);
+            let base = self.base(n);
+            let mut step = None;
+            let at = if bits(w, 24, 1) == 1 {
+                Address::based(base, i64::from(bits(w, 10, 12)) << scale)
+            } else if bits(w, 21, 1) == 1 {
+                if bits(w, 10, 2) != 2 {
+                    return Err(self.unknown());
+                }
+                self.read(self.field(16));
+                Address { base: Some(base), index: true, disp: 0 }
+            } else {
+                let k = signed(w, 12, 9);
+                match bits(w, 10, 2) {
+                    0 => Address::based(base, k),
+                    1 => {
+                        step = Some(k);
+                        Address::based(base, 0)
+                    }
+                    3 => {
+                        step = Some(k);
+                        Address::based(base, k)
+                    }
+                    _ => return Err(self.unknown()),
+                }
+            };
+            self.transfer(load, float, t, at, bytes, whole);
+            if load {
+                self.s.load = Some((at, bytes));
+            }
+            if let Some(k) = step {
+                self.step(base, k);
+            }
+            return Ok(());
+        }
+        // With an order, exclusive, and `cas`.
+        if w & 0x3F00_0000 == 0x0800_0000 {
+            let (s, load, ordered, swap) = (self.field(16), bits(w, 22, 1) == 1, bits(w, 23, 1) == 1, bits(w, 21, 1) == 1);
+            let base = self.base(n);
+            let store = Write { to: Slot::At(Address::based(base, 0)), bytes: 1 << bits(w, 30, 2), from: Item::Unknown };
+            if swap {
+                if !ordered {
+                    return Err(self.unknown());
+                }
+                self.read(s);
+                self.read(t);
+                self.s.writes.push(store);
+                self.write(s, Item::Unknown);
+            } else if load {
+                self.write(t, Item::Unknown);
+            } else {
+                self.read(t);
+                self.s.writes.push(store);
+                if !ordered {
+                    self.write(s, Item::Unknown);
+                }
+            }
+            return Ok(());
+        }
+        // `ld1` of one lane, which leaves the others.
+        if w & 0xBFFF_0000 == 0x0D40_0000 {
+            self.base(n);
+            self.read_v(t);
+            self.write_v(t, Item::Unknown, Item::Unknown);
+            return Ok(());
+        }
+        Err(self.unknown())
+    }
+
+    fn register(&mut self) -> Result<(), String> {
+        let (w, d, n, m) = (self.w, self.field(0), self.field(5), self.field(16));
+        let whole = w >> 31 == 1;
+        // `add` and `sub` with the stack pointer.
+        if w & 0x1F20_0000 == 0x0B20_0000 {
+            let (less, flags) = (bits(w, 30, 1) == 1, bits(w, 29, 1) == 1);
+            self.read(m);
+            let base = self.base(n);
+            let plain = whole && base == SP && bits(w, 10, 6) == 0b01_1000;
+            match d {
+                31 if flags => {}
+                31 => self.s.sp = if plain { SpChange::Reg(m as Reg, less) } else { SpChange::Unknown },
+                _ => self.write(d, if plain { Item::SpAnd(m as Reg, less) } else { Item::Unknown }),
+            }
+            return Ok(());
+        }
+        self.read(n);
+        let mut from = Item::Unknown;
+        match bits(w, 21, 8) {
+            // Logic, with the plain `orr` of 0 that is a move; sums.
+            _ if w & 0x1F00_0000 == 0x0A00_0000 => {
+                self.read(m);
+                if w & 0xFFE0_FFE0 == 0xAA00_03E0 {
+                    from = general(m);
+                }
+            }
+            _ if w & 0x1F00_0000 == 0x0B00_0000 => self.read(m),
+            // With carry, choices, products and quotients.
+            0xD0 | 0xD4 => self.read(m),
+            // `ccmp`: no result.
+            0xD2 => {
+                if bits(w, 11, 1) == 0 {
+                    self.read(m);
+                }
+                return Ok(());
+            }
+            0xD6 => {
+                if bits(w, 30, 1) == 0 {
+                    self.read(m);
+                }
+            }
+            _ if w & 0x1F00_0000 == 0x1B00_0000 => {
+                self.read(m);
+                self.read(self.field(10));
+            }
+            _ => return Err(self.unknown()),
+        }
+        self.write(d, from);
+        Ok(())
+    }
+
+    /// Floats and vectors.
+    fn float(&mut self) -> Result<(), String> {
+        let (w, d, n, m) = (self.w, self.field(0), self.field(5), self.field(16));
+        let v = |r: u32, lane: u8| Item::Of(Slot::Reg(V + r as Reg, lane));
+        let zero = Item::Const(0);
+        // One number.
+        if w & 0x7F20_0000 == 0x1E20_0000 {
+            let double = bits(w, 22, 2) == 1;
+            if bits(w, 10, 6) == 0 {
+                let (mode, op, whole) = (bits(w, 19, 2), bits(w, 16, 3), w >> 31 == 1);
+                match (mode, op) {
+                    (0, 2 | 3) => {
+                        self.read(n);
+                        self.write_v(d, Item::Unknown, zero);
+                    }
+                    (0, 7) => {
+                        self.read(n);
+                        self.write_v(d, if whole { general(n) } else { Item::Unknown }, zero);
+                    }
+                    (0, 6) => {
+                        self.read_v(n);
+                        self.write(d, if whole { v(n, 0) } else { Item::Unknown });
+                    }
+                    (_, 0 | 1 | 4 | 5) => {
+                        self.read_v(n);
+                        self.write(d, Item::Unknown);
+                    }
+                    _ => return Err(self.unknown()),
+                }
+                return Ok(());
+            }
+            if bits(w, 10, 5) == 0b10000 {
+                self.read_v(n);
+                let same = double && bits(w, 15, 6) == 0;
+                self.write_v(d, if same { v(n, 0) } else { Item::Unknown }, zero);
+                return Ok(());
+            }
+            match (bits(w, 10, 4), bits(w, 10, 2)) {
+                // A comparison with 0 has its bit in the lowest field.
+                (0b1000, _) => {
+                    self.read_v(n);
+                    if bits(w, 3, 1) == 0 {
+                        self.read_v(m);
+                    }
+                }
+                (k, _) if k & 7 == 0b100 => {
+                    let from = if double { Item::Const(float(bits(w, 13, 8))) } else { Item::Unknown };
+                    self.write_v(d, from, zero);
+                }
+                (_, 2 | 3) => {
+                    self.read_v(n);
+                    self.read_v(m);
+                    self.write_v(d, Item::Unknown, zero);
+                }
+                _ => return Err(self.unknown()),
+            }
+            return Ok(());
+        }
+        // Lanes from and to registers.
+        if w & 0x9FE0_8400 == 0x0E00_0400 {
+            let (four, five) = (bits(w, 11, 4), bits(w, 16, 5));
+            // The lane, if it is a whole word.
+            let lane = (five & 15 == 8).then_some((five >> 4) as u8);
+            let word = |r: u32| lane.map_or(Item::Unknown, |lane| v(r, lane));
+            if bits(w, 29, 1) == 1 {
+                self.read_v(d);
+                self.read_v(n);
+                match lane {
+                    Some(lane) => self.s.write(Slot::Reg(V + d as Reg, lane), v(n, (four >> 3) as u8)),
+                    None => self.write_v(d, Item::Unknown, Item::Unknown),
+                }
+                return Ok(());
+            }
+            match four {
+                0 => {
+                    self.read_v(n);
+                    self.write_v(d, word(n), word(n));
+                }
+                1 => {
+                    self.read(n);
+                    let from = if lane.is_some() { general(n) } else { Item::Unknown };
+                    self.write_v(d, from, from);
+                }
+                3 => {
+                    self.read_v(d);
+                    self.read(n);
+                    match lane {
+                        Some(lane) => self.s.write(Slot::Reg(V + d as Reg, lane), general(n)),
+                        None => self.write_v(d, Item::Unknown, Item::Unknown),
+                    }
+                }
+                5 | 7 => {
+                    self.read_v(n);
+                    self.write(d, if four == 7 { word(n) } else { Item::Unknown });
+                }
+                _ => return Err(self.unknown()),
+            }
+            return Ok(());
+        }
+        // One lane as a number of its own.
+        if w & 0xFFE0_FC00 == 0x5E00_0400 {
+            self.read_v(n);
+            let five = bits(w, 16, 5);
+            self.write_v(d, if five & 15 == 8 { v(n, (five >> 4) as u8) } else { Item::Unknown }, zero);
+            return Ok(());
+        }
+        // A constant in all lanes.
+        if w & 0x9FF8_0400 == 0x0F00_0400 {
+            let k = modified(w).ok_or_else(|| self.unknown())?;
+            let whole = bits(w, 30, 1) == 1;
+            self.write_v(d, Item::Const(k), Item::Const(if whole { k } else { 0 }));
+            return Ok(());
+        }
+        if w & 0x9F00_0000 == 0x0F00_0000 && bits(w, 10, 1) == 1 && bits(w, 23, 1) == 0 {
+            // A shift by a constant. The one that makes numbers narrower may leave the lower half.
+            self.read_v(n);
+            if bits(w, 30, 1) == 1 && matches!(bits(w, 11, 5), 0b10000 | 0b10001) {
+                self.read_v(d);
+            }
+            self.write_v(d, Item::Unknown, Item::Unknown);
+            return Ok(());
+        }
+        let vector = w & 0x9F00_0000 == 0x0E00_0000;
+        if !vector {
+            return Err(self.unknown());
+        }
+        // `orr` of a register with itself is a move.
+        if w & 0xFFE0_FC00 == 0x4EA0_1C00 && n == m {
+            self.read_v(n);
+            self.write_v(d, v(n, 0), v(n, 1));
+            return Ok(());
+        }
+        self.read_v(n);
+        // Two registers, or all lanes of one: there is no `m`.
+        let two = bits(w, 21, 1) == 1 && bits(w, 10, 2) == 2 && matches!(bits(w, 17, 4), 0 | 8);
+        let into = match (two, bits(w, 10, 6)) {
+            // `xtn2`, `sqxtun2`, `fcvtn2` and those that add to what is there
+            (true, _) => bits(w, 30, 1) == 1 && matches!(bits(w, 12, 5), 0b10010 | 0b10100 | 0b10110) || bits(w, 12, 5) == 0b00110,
+            // `mla`, `mls`, their long forms, and `bsl`, `bit`, `bif`
+            (_, 0b100101) => true,
+            (_, k) if k & 0b110011 == 0b100000 => bits(w, 21, 1) == 1,
+            (_, 0b000111) => bits(w, 29, 1) == 1 && bits(w, 22, 2) != 0,
+            _ => false,
+        };
+        if !two {
+            self.read_v(m);
+        }
+        if into {
+            self.read_v(d);
+        }
+        self.write_v(d, Item::Unknown, Item::Unknown);
+        Ok(())
+    }
+}
+
+/// Reads the instruction at the start of `bytes`, whose address is `here`.
+pub(crate) fn decode(bytes: &[u8], here: u64, s: &mut Step) -> Result<(), String> {
+    s.clear();
+    let four = bytes.get(..4).ok_or("the code ends within an instruction")?;
+    let w = u32::from_le_bytes(four.try_into().expect("four bytes"));
+    let mut d = Decoder { w, here, s };
+    match bits(w, 25, 4) {
+        // Never an instruction: it ends the program.
+        0 if w >> 16 == 0 => d.s.flow = Flow::Stop,
+        8 | 9 => d.immediate()?,
+        10 | 11 => d.branch()?,
+        4 | 6 | 12 | 14 => d.memory()?,
+        5 | 13 => d.register()?,
+        7 | 15 => d.float()?,
+        _ => return Err(d.unknown()),
+    }
+    d.s.len = 4;
+    (d.s.flags, d.s.tests) = flags(w);
+    Ok(())
+}
+
+/// What the instruction does with the flags, and whether it goes by them.
+fn flags(w: u32) -> (Flags, bool) {
+    let sets = bits(w, 29, 1) == 1;
+    match bits(w, 21, 8) {
+        // Sums with a constant or a register.
+        _ if w & 0x1F00_0000 == 0x1100_0000 || w & 0x1F00_0000 == 0x0B00_0000 => (if sets { Flags::Compare } else { Flags::Keep }, false),
+        // `ands`, `bics`
+        _ if w & 0x1F80_0000 == 0x1200_0000 || w & 0x1F00_0000 == 0x0A00_0000 => {
+            (if bits(w, 29, 2) == 3 { Flags::Compare } else { Flags::Keep }, false)
+        }
+        // `b.cond`
+        _ if w >> 24 == 0x54 => (Flags::Keep, true),
+        // A system call.
+        _ if w >> 24 == 0xD4 => (Flags::Lose, false),
+        // With carry, `ccmp`, and choices
+        0xD0 | 0xD4 => (Flags::Keep, true),
+        0xD2 => (Flags::Compare, true),
+        // Floats: `fcmp`, `fcsel`
+        _ if w & 0x7F20_FC00 == 0x1E20_2000 => (Flags::Compare, false),
+        _ if w & 0x7F20_0C00 == 0x1E20_0C00 => (Flags::Keep, true),
+        _ => (Flags::Keep, false),
+    }
+}

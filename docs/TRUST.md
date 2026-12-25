@@ -9,6 +9,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | `crates/recheck`, the second checker | 3,221 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 3,380 lines | accept a false fact; both checkers use it |
 | `crates/linear`, ownership | 1,322 lines | use after free, double free, a leak; there is no second check |
+| `crates/validate`, the check of the machine code | 3,198 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
 | `axiom`s in `std/` | 69 | 46 on arrays, byte buffers and strings, 21 on vectors, 2 on `i64.ctz` |
 | trusted `builtin`s in `std/` | 444 functions, 26 types; 295 and 12 of them are vectors, about which nothing is stated | a signature that promises more than the code does |
 
@@ -17,6 +18,9 @@ Also trusted:
 - The parser and what it rewrites. Both checkers see its output, so a mistake there is a mistake for both.
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds
   checks, so a mistake there can corrupt memory.
+- Not the allocation of registers for x86-64 and ARM64: in every build [a separate check](internals/validate.md) follows the finished machine code and refuses it if a
+  value is not where it is needed, a call destroys a register that is still in use, or a jump goes elsewhere. It does not check what an instruction computes, nor the
+  passes before.
 - Whoever can write to the directory `.vow-cache`, which says what was checked already. `vow check --no-cache` checks everything again.
 
 `vow check FILE` lists the `axiom`s that your own files declare and the laws of the library that the program uses.

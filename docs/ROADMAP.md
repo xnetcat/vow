@@ -9,8 +9,9 @@ links. The order within a part is not a schedule.
   lowering alone, so a mistake there is not caught by a second implementation.
 - **The path from source to core terms is the kernel's alone.** Parsing, desugaring and elaboration are
   done once, so an error there makes both checkers check something else than what was written.
-- **Lowering and the backends are tested, not proved.** They are tested against a reference interpreter
-  with random programs; optimised code has no bounds checks, so a mistake can corrupt memory.
+- **Lowering and the optimiser are tested, not proved.** They are tested against a reference interpreter
+  with random programs; optimised code has no bounds checks, so a mistake can corrupt memory. The allocation of registers is
+  [checked in every build](internals/validate.md). The passes before it, what single machine instructions compute, and that each load and store is in bounds are not yet.
 - **The laws of arrays, strings and vectors are axioms.** Tests evaluate them in a model; proving them
   from a definition of memory would take them out of the trusted base.
 - **Some properties of the library are only tested.** That a key in a map is found, and that

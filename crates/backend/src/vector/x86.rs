@@ -266,6 +266,11 @@ impl Kernels {
         self.of[k]
     }
 
+    /// The routines, in no order that means anything.
+    pub(crate) fn labels(&self) -> Vec<Label> {
+        self.all.iter().map(|k| self.of[k]).collect()
+    }
+
     /// Appends the routines, to code that starts at address `origin`.
     pub(crate) fn emit(self, asm: &mut Asm, origin: u64) {
         for k in &self.all {

@@ -61,6 +61,8 @@ pub const E_PACKAGE_DECL_NAME: &str = "E4027";
 pub const E_NOT_A_TEST: &str = "E4028";
 /// Fetching a git dependency failed.
 pub const E_FETCH: &str = "E4029";
+/// The validator found machine code that does not do what the program says: a mistake of the compiler.
+pub const E_MISCOMPILED: &str = "E4120";
 
 /// A program or a dependency that reaches more of the system than a `vow.pkg` allows.
 pub const E_NOT_ALLOWED: &str = "E5050";
@@ -101,6 +103,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_PACKAGE_DECL_NAME, "a declaration in a package file outside the package's names"),
     (E_NOT_A_TEST, "a `test.` declaration that is not a `proc` returning `Bool`"),
     (E_FETCH, "fetching a git dependency failed"),
+    (E_MISCOMPILED, "a mistake of the compiler: the machine code is not that of the program"),
     (E_NO_PAGE, "a program without the exports of a page, built for the web"),
     (E_NOT_ALLOWED, "a program or a dependency that reaches more of the system than an `allow` of `vow.pkg` lists"),
     (E_ORDERS_OUTSIDE, "a test for `vow test --schedules` that reaches the outside world"),

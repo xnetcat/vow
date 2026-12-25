@@ -61,6 +61,7 @@ A source file passes through these crates, in this order:
 | Remembering what was checked | `crates/cache` |
 | Erasure and lowering to the IR | `crates/lower`, `crates/ir` |
 | Optimiser, interpreter, x86-64 and WebAssembly emitters | `crates/backend` |
+| The check of the machine code in every build | `crates/validate`, told by `crates/backend/src/told.rs` |
 | The `vow` command, packages, formatter, web pages | `crates/cli` |
 | The site | `site/`: `vow run site/build.vow -- OUT` makes it from `docs/` and the page list `site/pages.toml`; `python3 ci/site.py` checks it, and with `--update` writes what is made from the documents and kept here. `site/demos/` has the parts of the start page, `site/examples.toml` the examples of the playground, `node site/draw.mjs` draws the icon and the card |
 | The language server and `vow query` | `crates/lsp`; the kernel's side is `crates/kernel/src/look.rs` |
@@ -70,7 +71,7 @@ A source file passes through these crates, in this order:
 
 Read [`docs/LANGUAGE.md`](docs/LANGUAGE.md) for what the language means,
 [`docs/internals/`](docs/internals) for [threads](docs/internals/threads.md), the
-[vector pass](docs/internals/vectors.md), the [Wasm emitter](docs/internals/wasm.md) and
+[vector pass](docs/internals/vectors.md), the [check of the machine code](docs/internals/validate.md), the [Wasm emitter](docs/internals/wasm.md) and
 [speed](docs/internals/speed.md), and [`docs/ROADMAP.md`](docs/ROADMAP.md) for what is open.
 
 ## The rules of the project

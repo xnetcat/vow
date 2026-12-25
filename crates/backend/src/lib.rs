@@ -71,6 +71,9 @@ mod a64rt;
 mod a64twins;
 mod check;
 mod elf;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod faults;
 mod float;
 mod freq;
 mod interp;
@@ -93,6 +96,7 @@ mod split;
 mod strength;
 mod thin;
 mod threads;
+mod told;
 mod unroll;
 mod vector;
 mod wasm;
@@ -131,6 +135,9 @@ pub enum ErrorKind {
     /// The interpreter ran out of fuel, nested too deep, accessed memory out of bounds,
     /// or was asked for something the program does not offer.
     Runtime,
+    /// The validator (`vow-validate`) found that the machine code does not do what the program says: a mistake of
+    /// this backend, or of the validator.
+    Miscompiled,
 }
 
 impl BackendError {
@@ -270,6 +277,9 @@ pub struct Options {
     /// (`wasmpar.rs`), so nobody gets one who did not ask for it. (A program with `Spawn` or an
     /// operation that synchronises needs such a host in any case.)
     pub threads: bool,
+    /// Has `vow-validate` compare the finished machine code with the graph of each function, in optimised x86-64 code
+    /// and in all ARM64 code. A difference is an error ([`ErrorKind::Miscompiled`]).
+    pub validate: bool,
 }
 
 /// Which vector instructions there are.
@@ -292,7 +302,15 @@ pub enum Vectors {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { optimize: true, bounds_checks: false, vectors: Vectors::Auto, most_memory: None, deletes_itself: false, threads: false }
+        Options {
+            optimize: true,
+            bounds_checks: false,
+            vectors: Vectors::Auto,
+            most_memory: None,
+            deletes_itself: false,
+            threads: false,
+            validate: true,
+        }
     }
 }
 
@@ -431,7 +449,8 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         a64rt::Os::Linux => Target::Arm64Linux,
         a64rt::Os::Mac => Target::Arm64Macos,
     };
-    let way = a64opt::Way { os, reach, most_memory: options.most_memory, deletes_itself: options.deletes_itself };
+    let way =
+        a64opt::Way { os, reach, most_memory: options.most_memory, deletes_itself: options.deletes_itself, validate: options.validate };
     on_big_stack(|| {
         let mut validated = check::validate_for(program, target)?;
         let plain = vectors_go_first(program, &validated, options);

@@ -1,0 +1,296 @@
+//! Small functions in bytes, right ones and ones with one thing wrong.
+
+use crate::*;
+
+const ORIGIN: u64 = 0x40_0000;
+/// Registers of x86-64.
+const RAX: u8 = 0;
+const RCX: u8 = 1;
+const RSI: u8 = 6;
+const RDI: u8 = 7;
+
+fn hex(text: &str) -> Vec<u8> {
+    text.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
+}
+
+fn block(insts: Vec<Inst>, end: End) -> Block {
+    Block { params: Vec::new(), insts, end }
+}
+
+fn inst(does: Does, args: &[Value], results: &[Value]) -> Inst {
+    Inst { does, args: args.iter().map(|v| Arg::Value(*v)).collect(), results: results.to_vec(), compares: false }
+}
+
+fn reg(rs: &[u8]) -> Vec<Place> {
+    rs.iter().map(|r| Place::Reg(*r)).collect()
+}
+
+/// Code in parts: `(text, is it an instruction or the end)`. The others are moves.
+struct Code {
+    bytes: Vec<u8>,
+    parts: Vec<(u64, u64)>,
+}
+
+fn code(start: u64, parts: &[(&str, bool)]) -> Code {
+    let mut c = Code { bytes: Vec::new(), parts: Vec::new() };
+    for (text, told) in parts {
+        let from = start + c.bytes.len() as u64;
+        c.bytes.extend(hex(text));
+        if *told {
+            c.parts.push((from, start + c.bytes.len() as u64));
+        }
+    }
+    c
+}
+
+/// A function of one block. `places`: the operands and results of each instruction and of the end.
+fn simple(number: u32, start: u64, c: &Code, source: Function, at: [Vec<Place>; 2], places: Vec<[Vec<Place>; 2]>) -> Compiled {
+    let [params, results] = at;
+    assert_eq!(places.len(), c.parts.len());
+    let points = c.parts.iter().zip(places).zip(0..).map(|(((from, to), [args, results]), first)| Point {
+        block: 0,
+        first,
+        count: 1,
+        from: *from,
+        to: *to,
+        args,
+        results,
+    });
+    Compiled { number, start, params, results: Some(results), blocks: vec![Some(start)], points: points.collect(), source }
+}
+
+fn image<'a>(arch: Arch, code: &'a [u8], functions: Vec<Compiled>) -> Image<'a> {
+    Image { arch, origin: ORIGIN, code, functions, ends: vec![], leaves: vec![], secret: (None, 0), secret_words: 0 }
+}
+
+/// `g(x) = x + 1`, then `f(x, y) = g(x) + y`, as `g` and `f` are written here.
+fn caller(arch: Arch, g: &[(&str, bool)], f: &[(&str, bool)], ret: u8, args: [u8; 2], y_at: u8) -> Result<Report, Fault> {
+    let g = code(ORIGIN, g);
+    let start = ORIGIN + g.bytes.len() as u64;
+    let f = code(start, f);
+    let bytes = [&g.bytes[..], &f.bytes].concat();
+    let leaf = Function {
+        name: "g".into(),
+        words: vec![1; 2],
+        params: vec![0],
+        blocks: vec![block(vec![inst(Does::Compute, &[0], &[1])], End::Ret(vec![Arg::Value(1)]))],
+    };
+    let calls = vec![inst(Does::Call(0), &[0], &[2]), inst(Does::Compute, &[2, 1], &[3])];
+    let whole =
+        Function { name: "f".into(), words: vec![1; 4], params: vec![0, 1], blocks: vec![block(calls, End::Ret(vec![Arg::Value(3)]))] };
+    let (x, r) = (reg(&args[..1]), reg(&[ret]));
+    let none = || [vec![], vec![]];
+    let functions = vec![
+        simple(0, ORIGIN, &g, leaf, [x.clone(), r.clone()], vec![[r.clone(), r.clone()], none()]),
+        simple(1, start, &f, whole, [reg(&args), r.clone()], vec![[x, r.clone()], [reg(&[ret, y_at]), r], none()]),
+    ];
+    check(&image(arch, &bytes, functions))
+}
+
+/// The bytes of `f` for x86-64, whose call goes back to the start of the program.
+fn x86(g: &[(&str, bool)], before: &str, y_at: (u8, &str), after: &str) -> Result<Report, Fault> {
+    let to = |parts: &[&str]| parts.iter().map(|p| hex(p).len() as i32).sum::<i32>();
+    let g_size: i32 = g.iter().map(|(p, _)| hex(p).len() as i32).sum();
+    let d = -(g_size + to(&[before]) + 5);
+    let call = format!("e8 {}", d.to_le_bytes().map(|b| format!("{b:02x}")).join(" "));
+    caller(Arch::X86_64, g, &[(before, false), (&call, true), (y_at.1, true), (after, true)], RAX, [RDI, RSI], y_at.0)
+}
+
+const G: [(&str, bool); 3] = [("48 89 f8", false), ("48 83 c0 01", true), ("c3", true)];
+/// `add rax, rsi`
+const FROM_RSI: (u8, &str) = (RSI, "48 01 f0");
+/// `add rax, rbx`
+const FROM_RBX: (u8, &str) = (3, "48 01 d8");
+
+fn fails(r: Result<Report, Fault>, with: &str) {
+    match r {
+        Ok(_) => panic!("nothing found instead of: {with}"),
+        Err(e) => assert!(e.to_string().contains(with), "{e}\ninstead of: {with}"),
+    }
+}
+
+#[test]
+fn a_call_leaves_what_the_code_of_the_other_function_does_not_write() {
+    let report = x86(&G, "", FROM_RSI, "c3").unwrap();
+    assert_eq!((report.functions, report.instructions), (2, 5));
+    // `g` clears rsi as well, on its way out: the fault of an allocator that takes too little for destroyed.
+    let more = [G[0], G[1], ("31 f6 c3", true)];
+    fails(x86(&more, "", FROM_RSI, "c3"), "`f`");
+}
+
+#[test]
+fn a_register_of_the_caller_is_saved_and_given_back() {
+    x86(&G, "53 48 89 f3", FROM_RBX, "5b c3").unwrap();
+    // Never saved.
+    fails(x86(&G, "48 89 f3", FROM_RBX, "c3"), "rbx belongs to the caller");
+    // Saved, and another register gets it.
+    fails(x86(&G, "53 48 89 f3", FROM_RBX, "59 c3"), "rbx belongs to the caller");
+    // Not taken from the stack.
+    fails(x86(&G, "53 48 89 f3", FROM_RBX, "c3"), "stack pointer");
+}
+
+#[test]
+fn arguments_and_results_are_where_the_other_side_has_them() {
+    // `g` takes its argument from rcx.
+    fails(x86(&[("48 89 c8", false), G[1], G[2]], "", FROM_RSI, "c3"), "`g`");
+    // The argument of `f` is lost before the call: `mov rdi, rsi`.
+    fails(x86(&G, "48 89 f7", FROM_RSI, "c3"), "operand 0");
+    // The result is: `mov rax, rsi` behind the sum.
+    fails(x86(&G, "", FROM_RSI, "48 89 f0 c3"), "result 0");
+    // The sum is of something else than the emitter says.
+    fails(x86(&G, "", (RSI, "48 01 c8"), "c3"), "it reads rcx");
+}
+
+/// `f(x, y) = (y, x)` with the registers of a call, where the two have to change places.
+fn swap(moves: &str) -> Result<Report, Fault> {
+    swap_in([RAX, RCX], moves)
+}
+
+fn swap_in(both: [u8; 2], moves: &str) -> Result<Report, Fault> {
+    let c = code(ORIGIN, &[(moves, false), ("c3", true)]);
+    let end = End::Ret(vec![Arg::Value(1), Arg::Value(0)]);
+    let source = Function { name: "swap".into(), words: vec![1; 2], params: vec![0, 1], blocks: vec![block(vec![], end)] };
+    let both = || reg(&both);
+    check(&image(Arch::X86_64, &c.bytes, vec![simple(0, ORIGIN, &c, source, [both(), both()], vec![[vec![], vec![]]])]))
+}
+
+#[test]
+fn moves_at_the_same_time() {
+    // By a third register, by the stack, by `xchg`, and floats by three times `xorps`.
+    swap("48 89 c2 48 89 c8 48 89 d1").unwrap();
+    swap("50 48 89 c8 59").unwrap();
+    swap("48 87 c8").unwrap();
+    swap_in([16, 17], "0f 57 c1 0f 57 c8 0f 57 c1").unwrap();
+    // One after the other, and with one `xor` too few.
+    fails(swap("48 89 c8 48 89 c1"), "result 1");
+    fails(swap_in([16, 17], "0f 57 c1 0f 57 c8"), "result 0");
+    // Only the lower half: `mov edx, eax`.
+    fails(swap("89 c2 48 89 c8 48 89 d1"), "result 1");
+}
+
+#[test]
+fn the_same_for_arm64() {
+    // g: add x0, x0, #1; ret. f: str x30, [sp, #-16]!; bl g; add x0, x0, x1; ldr x30, [sp], #16; ret
+    let g = [("", false), ("00 04 00 91", true), ("c0 03 5f d6", true)];
+    let f = |before, call, y: (u8, _), after| {
+        caller(Arch::Arm64, &g, &[(before, false), (call, true), (y.1, true), (after, true)], 0, [0, 1], y.0)
+    };
+    let save = "fe 0f 1f f8";
+    let call = "fd ff ff 97";
+    let (from_x1, back) = ((1, "00 00 01 8b"), "fe 07 41 f8 c0 03 5f d6");
+    f(save, call, from_x1, back).unwrap();
+    // Without the return address.
+    fails(f("1f 20 03 d5", call, from_x1, "c0 03 5f d6"), "return address");
+    // y in x19, which nobody saves: mov x19, x1.
+    let to_x19 = "fe 0f 1f f8 f3 03 01 aa";
+    fails(f(to_x19, "fc ff ff 97", (19, "00 00 13 8b"), back), "x19 belongs to the caller");
+    // The caller believes that x9 is kept: mov x9, x1, and g writes it.
+    let to_x9 = "fe 0f 1f f8 e9 03 01 aa";
+    f(to_x9, "fc ff ff 97", (9, "00 00 09 8b"), back).unwrap();
+    let more = [("", false), ("00 04 00 91", true), ("e9 03 1f aa c0 03 5f d6", true)];
+    let parts = [(to_x9, false), ("fb ff ff 97", true), ("00 00 09 8b", true), (back, true)];
+    fails(caller(Arch::Arm64, &more, &parts, 0, [0, 1], 9), "operand 1");
+}
+
+/// `loop(n, x)`: `n` turns of `x = x + x`, with a block for the head and one for the turn.
+fn turns(body: &str, places: [u8; 2]) -> Result<Report, Fault> {
+    // test rdi, rdi; je out; <body>; jmp head; out: mov rax, rsi; ret
+    let body = hex(body);
+    let mut bytes = hex("48 85 ff 74");
+    bytes.push(body.len() as u8 + 2);
+    let head = ORIGIN;
+    let turn = ORIGIN + bytes.len() as u64;
+    bytes.extend(&body);
+    let jump = ORIGIN + bytes.len() as u64;
+    bytes.extend([0xEB, (head as i64 - jump as i64 - 2) as u8]);
+    let out = ORIGIN + bytes.len() as u64;
+    bytes.extend(hex("48 89 f0 c3"));
+    let v = Arg::Value;
+    let edge = |to, args| Edge { to, args };
+    let source = Function {
+        name: "turns".into(),
+        words: vec![1; 6],
+        params: vec![0, 1],
+        blocks: vec![
+            block(vec![], End::Jump(edge(1, vec![v(0), v(1)]))),
+            Block {
+                params: vec![2, 3],
+                insts: vec![],
+                end: End::Branch { args: vec![v(2), Arg::Const(0)], edges: [edge(3, vec![]), edge(2, vec![])], known: false },
+            },
+            block(vec![inst(Does::Compute, &[3], &[4]), inst(Does::Compute, &[2], &[5])], End::Jump(edge(1, vec![v(5), v(4)]))),
+            block(vec![], End::Ret(vec![v(3)])),
+        ],
+    };
+    let point = |block, first, from, to, args, results| Point { block, first, count: 1, from, to, args, results };
+    let points = vec![
+        point(0, 0, head, head, vec![], vec![]),
+        point(1, 0, head, turn, vec![Place::Reg(RDI), Place::Const([0, 0])], vec![]),
+        point(2, 0, turn, turn + 3, reg(&[RSI]), reg(&[places[0]])),
+        point(2, 1, turn + 3, turn + 7, reg(&[RDI]), reg(&[places[1]])),
+        point(2, 2, jump, out, vec![], vec![]),
+        point(3, 0, out + 3, out + 4, vec![], vec![]),
+    ];
+    let blocks = vec![Some(head), Some(head), Some(turn), Some(out)];
+    let f = Compiled { number: 0, start: ORIGIN, params: reg(&[RDI, RSI]), results: Some(reg(&[RAX])), blocks, points, source };
+    check(&image(Arch::X86_64, &bytes, vec![f]))
+}
+
+#[test]
+fn each_turn_of_a_loop_begins_with_the_same_places() {
+    // add rsi, rsi; sub rdi, 1
+    turns("48 01 f6 48 83 ef 01", [RSI, RDI]).unwrap();
+    // The register of `n` is written behind that: xor edi, edi.
+    fails(turns("48 01 f6 48 83 ef 01 31 ff", [RSI, RDI]), "operand 0");
+    // x is lost at the end of the first turn, by mov rsi, rdi: the second one does not find it.
+    fails(turns("48 01 f6 48 83 ef 01 48 89 fe", [RSI, RDI]), "is v3, which is not in rsi");
+}
+
+#[test]
+fn what_nobody_knows_is_an_error() {
+    // cpuid, which no code of the compiler for a function has.
+    fails(swap("0f a2"), "swap");
+    // An instruction that ends behind the code.
+    let c = code(ORIGIN, &[("48", true)]);
+    let source = Function { name: "cut".into(), words: vec![], params: vec![], blocks: vec![block(vec![], End::Ret(vec![]))] };
+    let f = simple(0, ORIGIN, &c, source, [vec![], vec![]], vec![[vec![], vec![]]]);
+    fails(check(&image(Arch::X86_64, &c.bytes, vec![f])), "cut");
+}
+
+/// `f(x, y, z) = (if x < y { z } else { x }) after x < y`, whose choice uses the comparison again. `set` makes the first
+/// of the two numbers, in rcx.
+fn twice(set: &str, choice: &str) -> Result<Report, Fault> {
+    let c = code(ORIGIN, &[(set, true), (choice, true), ("c3", true)]);
+    let one = |args: &[Value], result| Inst { compares: true, ..inst(Does::Compute, args, &[result]) };
+    let insts = vec![one(&[0, 1], 3), one(&[0, 1, 2, 0], 4)];
+    let end = End::Ret(vec![Arg::Value(3), Arg::Value(4)]);
+    let source = Function { name: "twice".into(), words: vec![1; 5], params: vec![0, 1, 2], blocks: vec![block(insts, end)] };
+    const RDX: u8 = 2;
+    let places = vec![[reg(&[RDI, RSI]), reg(&[RCX])], [reg(&[RDI, RSI, RDX, RDI]), reg(&[RAX])], [vec![], vec![]]];
+    let f = simple(0, ORIGIN, &c, source, [reg(&[RDI, RSI, RDX]), reg(&[RCX, RAX])], places);
+    check(&image(Arch::X86_64, &c.bytes, vec![f]))
+}
+
+#[test]
+fn a_comparison_is_used_again_only_while_the_flags_are_there() {
+    // cmp rdi, rsi; setl cl; movzx ecx, cl, and then mov rax, rdi; cmovl rax, rdx
+    let (set, choice) = ("48 39 f7 0f 9c c1 0f b6 c9", "48 89 f8 48 0f 4c c2");
+    twice(set, choice).unwrap();
+    // A register becomes 0 in between by xor r8d, r8d; and by mov r8d, 0, which leaves the flags alone.
+    fails(twice(set, &format!("45 31 c0 {choice}")), "the last one was not of v0");
+    twice(set, &format!("41 b8 00 00 00 00 {choice}")).unwrap();
+    // The comparison was of rdi with rdx.
+    fails(twice("48 39 d7 0f 9c c1 0f b6 c9", choice), "it reads rdx");
+}
+
+#[test]
+fn an_operand_is_not_read_after_something_else_is_there() {
+    // The sum of rax, which is what `g` returns, and rsi. The code needs rcx for itself: mov rcx, rax; add rcx, rsi;
+    // mov rax, rcx.
+    x86(&G, "", (RSI, "48 89 c1 48 01 f1 48 89 c8"), "c3").unwrap();
+    // The same with rsi, in which y is: mov rsi, rax; add rsi, rsi; mov rax, rsi.
+    fails(x86(&G, "", (RSI, "48 89 c6 48 01 f6 48 89 f0"), "c3"), "it reads rsi as an operand");
+    // The divisor is where the upper half of what is divided goes: cqo; idiv rdx,
+    // and before the call: mov rdx, rsi.
+    fails(x86(&G, "48 89 f2", (2, "48 99 48 f7 fa"), "c3"), "divides by a register");
+}

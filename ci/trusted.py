@@ -71,7 +71,7 @@ def main():
     for name in SEARCH:
         if not (ROOT / "crates/kernel/src" / name).is_file():
             sys.exit(f"SEARCH: there is no crates/kernel/src/{name}")
-    sizes = {crate: f"{lines(crate, without=SEARCH if crate == 'kernel' else ()):,}" for crate in ("kernel", "recheck", "arith", "linear")}
+    sizes = {crate: f"{lines(crate, without=SEARCH if crate == 'kernel' else ()):,}" for crate in ("kernel", "recheck", "arith", "linear", "validate")}
     search = f"{lines('kernel', only=SEARCH):,}"
     by_file = {}
     for name, _ in axioms:

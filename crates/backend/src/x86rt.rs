@@ -60,7 +60,7 @@ const TERMINAL: i32 = STATE + 128;
 
 /// The secret, away from what is written while the program runs (`x86par.rs` uses the state
 /// page up to offset 1024).
-const SECRET: i32 = STATE + 1024;
+pub(crate) const SECRET: i32 = STATE + 1024;
 
 /// Where word `k` of the secret is.
 pub(crate) fn secret(k: u8) -> Rm {

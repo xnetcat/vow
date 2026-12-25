@@ -162,6 +162,11 @@ impl Asm {
         self.labels[l.0] = Some(self.code.len());
     }
 
+    /// How many bytes are in front of the label, if it has a place.
+    pub(crate) fn place(&self, l: Label) -> Option<usize> {
+        self.labels[l.0]
+    }
+
     fn rel32(&mut self, l: Label) {
         self.fixups.push((self.code.len(), l));
         self.bytes(&[0; 4]);

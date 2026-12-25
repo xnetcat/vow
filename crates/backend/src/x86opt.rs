@@ -90,6 +90,7 @@ use crate::mopt::{self, Traits};
 use crate::near;
 use crate::ra::*;
 use crate::simd::lanewise::{self, Has};
+use crate::told::{self, Told};
 use crate::x86::{self, Asm, Label};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
@@ -526,7 +527,8 @@ impl Body {
 
     /// Appends the function to `asm`, whose first byte is at address `origin`, with every
     /// jump in its shortest form.
-    pub(crate) fn flush(self, asm: &mut Asm, origin: u64) {
+    /// Returns the address of each mark.
+    pub(crate) fn flush(self, asm: &mut Asm, origin: u64) -> Vec<u64> {
         let start = origin + asm.code.len() as u64;
         let mut long = vec![false; self.marks.len()];
         let mut at = vec![0u64; self.labels as usize];
@@ -658,6 +660,7 @@ impl Body {
                 bits[..size / 8].iter().for_each(|b| asm.bytes(&b.to_le_bytes()));
             }
         }
+        at
     }
 }
 
@@ -764,9 +767,25 @@ struct Gen<'a> {
     flags: Option<(bool, Op, Op)>,
     /// What goes behind the last block.
     far: Vec<Far>,
+    /// For the validator, if it is asked.
+    told: Option<Told<u32>>,
+    /// Then also where the register that `Term::Exit` needs is loaded.
+    loaded: Option<u32>,
 }
 
 type Move = (Src, Src);
+
+fn told_place(s: Src) -> vow_validate::Place {
+    use vow_validate::Place;
+    match s {
+        Src::R(r) => Place::Reg(r),
+        Src::M(at) | Src::W(at) | Src::Q(at) => Place::Stack(at.into()),
+        Src::I(k) => Place::Const([k as u64, 0]),
+        Src::F(k) => Place::Const([k, 0]),
+        Src::P(x, y) => Place::Const([x, y]),
+        Src::Secret(k) => Place::Secret(k),
+    }
+}
 
 fn in_reg(s: Src) -> u8 {
     match s {
@@ -876,6 +895,8 @@ impl Gen<'_> {
                 let m = self.frm(src);
                 sse(&mut self.a, 0, false, 0x10, r, m); // movups
             }
+            #[cfg(debug_assertions)]
+            Src::M(d) if crate::faults::here(crate::faults::Fault::Load) => mov_r_rm(&mut self.a, r, stack(d + 8)),
             other => mov_r_rm(&mut self.a, r, other.rm()),
         }
     }
@@ -996,6 +1017,10 @@ impl Gen<'_> {
     /// nothing before or after (those among the moves are left out here).
     fn moves(&mut self, moves: impl IntoIterator<Item = Move>, mut free: Set) {
         let mut pending: Vec<Move> = moves.into_iter().filter(|(d, s)| d != s).collect();
+        #[cfg(debug_assertions)]
+        if crate::faults::moves(&mut pending) {
+            return pending.into_iter().for_each(|(d, s)| self.mov(d, s, 0));
+        }
         free &= self.scratch;
         for (d, s) in &pending {
             for x in [d, s] {
@@ -1352,6 +1377,49 @@ impl Gen<'_> {
         self.a.vex = self.a.vex.map(|_| yes);
     }
 
+    /// A mark at this place.
+    fn here(&mut self) -> u32 {
+        let l = self.a.label();
+        self.a.bind(l);
+        l
+    }
+
+    /// `call` writes a call, whose operands and results are at these places.
+    fn tell_call(&mut self, args: Vec<Src>, results: Vec<Src>, call: Mark) {
+        if self.told.is_none() {
+            return self.a.mark(call);
+        }
+        let from = self.here();
+        self.a.mark(call);
+        let to = self.here();
+        let result = |s| if let Src::I(_) = s { vow_validate::Place::Nowhere } else { told_place(s) };
+        let (args, results) = (args.into_iter().map(told_place).collect(), results.into_iter().map(result).collect());
+        self.told.as_mut().expect("just looked").code(1, (from, to), args, results);
+    }
+
+    /// Where instruction `i` finds its operands, and where its results go.
+    fn places(&self, i: &Inst) -> (Vec<vow_validate::Place>, Vec<vow_validate::Place>) {
+        let args = told::operands(i).into_iter().map(|o| told_place(self.src(o))).collect();
+        let result = |v| self.dst(v).map_or(vow_validate::Place::Nowhere, vow_validate::Place::Reg);
+        (args, i.dst().into_iter().map(result).collect())
+    }
+
+    /// [`Gen::inst`], and what the validator has to know of it.
+    fn told_inst(&mut self, i: &Inst, number: u32) {
+        if self.told.is_none() || matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. }) {
+            return self.inst(i, number);
+        }
+        if told::only_moves(i) {
+            self.inst(i, number);
+            return self.told.as_mut().expect("just looked").moves(i);
+        }
+        let (args, results) = self.places(i);
+        let from = self.here();
+        self.inst(i, number);
+        let to = self.here();
+        self.told.as_mut().expect("just looked").code(1, (from, to), args, results);
+    }
+
     fn inst(&mut self, i: &Inst, number: u32) {
         if let Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } = i {
             self.clear_upper();
@@ -1565,8 +1633,10 @@ impl Gen<'_> {
                 let places = op_places(self.f, args);
                 let skip = on_stack(&places);
                 let moves: Vec<Move> = args.iter().zip(places).map(|(a, p)| (to(p, 0), self.home(*a))).collect();
+                let given = moves.iter().map(|m| m.0).collect();
                 self.moves(moves, self.alloc.free_at(4 * number));
-                self.a.mark(Mark::Call { to: self.func_labels[*func as usize], tail: false });
+                let results = self.needed(rets, v_places(self.f, rets).into_iter().map(|p| to(p, skip)));
+                self.tell_call(given, results, Mark::Call { to: self.func_labels[*func as usize], tail: false });
                 let moves: Vec<Move> = rets
                     .iter()
                     .zip(v_places(self.f, rets))
@@ -1577,8 +1647,10 @@ impl Gen<'_> {
             }
             Inst::Vector { kernel, args, rets } => {
                 let moves: Vec<Move> = args.iter().zip(VECTOR_ARGS).map(|(a, r)| (Src::R(r), self.home(*a))).collect();
+                let given = moves.iter().map(|m| m.0).collect();
                 self.moves(moves, self.alloc.free_at(4 * number));
-                self.a.mark(Mark::Call { to: self.kernels.label(kernel), tail: false });
+                let results = self.needed(rets, vector_results(args.len(), rets.len()).map(Src::R));
+                self.tell_call(given, results, Mark::Call { to: self.kernels.label(kernel), tail: false });
                 let moves: Vec<Move> = rets
                     .iter()
                     .zip(vector_results(args.len(), rets.len()))
@@ -1589,6 +1661,7 @@ impl Gen<'_> {
             }
             Inst::Rt { f, args, ret } => {
                 let moves: Vec<Move> = args.iter().zip(x86rt::SYS_REGS).map(|(a, r)| (Src::R(r), self.home(*a))).collect();
+                let given = moves.iter().map(|m| m.0).collect();
                 self.moves(moves, self.alloc.free_at(4 * number));
                 let to = match f {
                     RtFn::Print => self.rt.io.print_i64,
@@ -1599,7 +1672,8 @@ impl Gen<'_> {
                     RtFn::Sys(op) => self.rt.io.sys(*op),
                     RtFn::Thread(r) => self.rt.threads.expect("a program with threads").label(*r),
                 };
-                self.a.mark(Mark::Call { to, tail: false });
+                let results = self.needed(ret.as_slice(), std::iter::once(Src::R(RAX)));
+                self.tell_call(given, results, Mark::Call { to, tail: false });
                 if let Some(r) = ret.filter(|r| self.alloc.loc[*r as usize] != Loc::None) {
                     self.mov(self.home(Op::V(r)), Src::R(RAX), 0);
                 }
@@ -1836,6 +1910,11 @@ impl Gen<'_> {
         mov_r_rm(&mut self.a, d, Rm::R(if rem { RDX } else { RAX }));
     }
 
+    /// The places of those results that something reads; the others have none ([`Loc::None`]).
+    fn needed(&self, rets: &[V], places: impl Iterator<Item = Src>) -> Vec<Src> {
+        rets.iter().zip(places).map(|(r, p)| if self.alloc.loc[*r as usize] == Loc::None { Src::I(0) } else { p }).collect()
+    }
+
     /// The values passed along a jump, as moves that do something.
     fn edge_moves(&self, args: &[Op], params: &[V]) -> Vec<Move> {
         params
@@ -1916,6 +1995,7 @@ impl Gen<'_> {
                 self.flags = None;
             }
             self.at = b;
+            self.told.iter_mut().for_each(|t| t.begin(b));
             let used = self.upper.used.get(b as usize) == Some(&true);
             self.whole(used);
             if self.upper.clears.get(b as usize) == Some(&true) {
@@ -1934,7 +2014,7 @@ impl Gen<'_> {
                     }
                     self.saves += 1;
                 }
-                self.inst(inst, number);
+                self.told_inst(inst, number);
                 self.whole(used);
                 for s in first..self.saves {
                     let Save { reg, kind, at, .. } = self.alloc.saves[s];
@@ -1968,7 +2048,7 @@ impl Gen<'_> {
             // The label of what follows in the code; blocks that only jump on count as
             // their target.
             let next = order[k + 1..].iter().find(|n| self.label[**n as usize] == **n).copied().unwrap_or(NONE);
-            self.term(&block.term, number, next, self.bare[b as usize]);
+            self.told_term(&block.term, number, next, self.bare[b as usize]);
             if let Term::Br { .. } = block.term {
                 flags[b as usize] = self.flags;
             }
@@ -1978,6 +2058,25 @@ impl Gen<'_> {
         }
         self.whole(false);
         self.emit_far();
+    }
+
+    /// [`Gen::term`], and what the validator has to know of it.
+    fn told_term(&mut self, t: &Term, number: u32, next: B, bare: bool) {
+        if self.told.is_none() {
+            return self.term(t, number, next, bare);
+        }
+        let mut args = Vec::new();
+        match t {
+            Term::Br { .. } | Term::Switch { .. } => t.own_ops(|o, _| args.push(told_place(self.src(o)))),
+            Term::Exit(Op::I(134)) if self.rt.no_memory.is_some() => args.push(told_place(Src::I(134))),
+            Term::Exit(_) => args.push(told_place(Src::R(RDI))),
+            _ => {}
+        }
+        let from = self.here();
+        self.term(t, number, next, bare);
+        let from = self.loaded.take().unwrap_or(from);
+        let to = self.here();
+        self.told.as_mut().expect("just looked").code(1, (from, to), args, Vec::new());
     }
 
     fn term(&mut self, t: &Term, number: u32, next: B, bare: bool) {
@@ -2055,6 +2154,7 @@ impl Gen<'_> {
             Term::Exit(code) => {
                 let s = self.home(*code);
                 self.load(RDI, s, false);
+                self.loaded = self.told.is_some().then(|| self.here());
                 if self.rt.prints {
                     self.a.mark(Mark::Call { to: self.rt.io.quit, tail: true });
                 } else {
@@ -2200,6 +2300,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     // What each does about memory, once its code is there.
     let mut asks = vec![Asks::Never; func_labels.len()];
     let mut kernels = vector::x86::Kernels::default();
+    let mut told = Vec::new();
     for Versions { number: i, f, wide } in ready {
         let mut versions = vec![(None, f)];
         versions.extend(wide.map(|f| (Some(asm.label()), f)));
@@ -2212,6 +2313,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
             let here = origin + asm.code.len() as u64;
             pad(&mut asm, padding(here, 0) as usize);
             asm.bind(label.unwrap_or(func_labels[i]));
+            let start = origin + asm.code.len() as u64;
             if let (Some(to), None) = (second, label) {
                 enc(&mut asm, false, false, &[0x80], 7, vector::x86::AVX2); // cmp byte [AVX2], 0
                 asm.bytes(&[0]);
@@ -2220,8 +2322,25 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
             // What a call of itself destroys is not known before both are there.
             destroys[i] = CALLER_SAVED;
             let vex = (has == Has::Avx2).then(|| (0..f.nv).any(|v| f.class(v) == Class::Quad));
-            function(f, frame, vex, options.bounds_checks, &mut asks, &mut destroys, i, &func_labels, &kernels, rt, &mut asm, origin)
-                .map_err(|e| in_func(program, i, e))?;
+            let tell = options.validate.then_some(&mut told);
+            let name = (program.funcs.get(i).map_or("run", |f| &f.name), start);
+            function(
+                f,
+                frame,
+                vex,
+                options.bounds_checks,
+                &mut asks,
+                &mut destroys,
+                i,
+                &func_labels,
+                &kernels,
+                rt,
+                &mut asm,
+                origin,
+                tell,
+                name,
+            )
+            .map_err(|e| in_func(program, i, e))?;
             destroyed |= destroys[i];
         }
         destroys[i] = destroyed;
@@ -2229,10 +2348,26 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
             return Err(BackendError::limit("the optimised program exceeds the code size limit"));
         }
     }
+    let leaves = kernels.labels();
     kernels.emit(&mut asm, origin);
     // Functions no longer called have no code; nothing refers to them either.
     x86::emit_data_bytes(&mut asm, program, data);
+    let address = |l: &Label| asm.place(*l).map(|k| origin + k as u64);
+    let ends = [rt.fault, rt.io.quit, abort_134].iter().filter_map(address).collect();
+    let leaves = leaves.iter().filter_map(address).collect();
     let code = asm.finish()?;
+    if options.validate {
+        told::check(&vow_validate::Image {
+            arch: vow_validate::Arch::X86_64,
+            origin,
+            code: &code,
+            functions: told,
+            ends,
+            leaves,
+            secret: (None, x86rt::SECRET.into()),
+            secret_words: vow_ir::SECRET_WORDS,
+        })?;
+    }
     Ok(x86::elf_with_bss(&code, segment))
 }
 
@@ -2302,6 +2437,9 @@ fn function(
     rt: Runtime,
     asm: &mut Asm,
     origin: u64,
+    // For the validator: what is known of the functions, and the name and the address of this one.
+    tell: Option<&mut Vec<vow_validate::Compiled>>,
+    (name, start): (&str, u64),
 ) -> Result<(), BackendError> {
     let cfg = Cfg::new(&f);
     let mut order = layout(&f, &cfg);
@@ -2313,17 +2451,26 @@ fn function(
     }
     let f = &f;
     // `f` is not the function above once values have other names: it knows which of those are floats.
+    #[cfg(debug_assertions)]
+    let unnamed = crate::faults::here(crate::faults::Fault::Names).then_some(f);
+    #[cfg(not(debug_assertions))]
+    let unnamed: Option<&Fun> = None;
     let destroyed = |f: &Fun, i: &Inst| match i {
         // Passing arguments and results writes their registers, too.
         Inst::Call { func, args, rets } => {
             // The upper halves are cleared before it.
             let halves = if vex == Some(true) { 0xFFFF << XMM0 } else { 0 };
+            let f = unnamed.unwrap_or(f);
             destroys[*func as usize] | halves | registers(&op_places(f, args)) | registers(&v_places(f, rets))
         }
         Inst::Vector { args, .. } => VECTOR_ARGS[..args.len()].iter().fold(vector::x86::CLOBBERS, |m, r| m | 1 << r),
         _ => CALLER_SAVED,
     };
-    let (named, alloc) = split::allocate(f, &cfg, &order, &freq, frame, &X86, &destroyed);
+    let told = tell.is_some().then(|| Told::new(f, &cfg, &X86, name.to_owned()));
+    #[allow(unused_mut)]
+    let (mut named, mut alloc) = split::allocate(f, &cfg, &order, &freq, frame, &X86, &destroyed);
+    #[cfg(debug_assertions)]
+    crate::faults::allocation(&mut alloc, named.as_mut(), f.nv, &X86);
     let f = named.as_ref().unwrap_or(f);
 
     let mut out = 0usize;
@@ -2361,6 +2508,8 @@ fn function(
     }
     // Those that vector loops use are among the ones written here.
     let used = alloc.used | writes & !CALLER_SAVED;
+    #[cfg(debug_assertions)]
+    let used = used & CALLER_SAVED | crate::faults::fewer(crate::faults::Fault::Kept, used & !CALLER_SAVED);
     let saved: Vec<u8> = CALLEE_SAVED.iter().copied().filter(|r| used & (1 << r) != 0).collect();
     let slots = out as u64 + u64::from(alloc.slots) + saved.len() as u64;
     if slots > MAX_FRAME_SLOTS {
@@ -2419,6 +2568,8 @@ fn function(
         scratch: CALLER_SAVED,
         flags: None,
         far: Vec::new(),
+        told,
+        loaded: None,
     };
     let skipped: Vec<Option<B>> = f
         .blocks
@@ -2481,8 +2632,15 @@ fn function(
         }
     }
     gen.generate(&cfg, &order, &aligned);
-    gen.a.flush(asm, origin);
+    let has_code = told::with_code(&order, &gen.label);
+    let marks = gen.a.flush(asm, origin);
+    if let (Some(all), Some(told)) = (tell, gen.told) {
+        let block = |b: B| has_code[b as usize].then(|| marks[b as usize]);
+        all.push(told.finish(index as u32, start, |l| marks[l as usize], block));
+    }
     destroys[index] = writes & CALLER_SAVED;
+    #[cfg(debug_assertions)]
+    (destroys[index] = crate::faults::fewer(crate::faults::Fault::Destroyed, destroys[index]));
     Ok(())
 }
 
@@ -2883,6 +3041,100 @@ mod tests {
         f
     }
 
+    fn validates(code: &[u8], functions: Vec<vow_validate::Compiled>) -> Result<(), BackendError> {
+        told::check(&vow_validate::Image {
+            arch: vow_validate::Arch::X86_64,
+            origin: x86::code_address(false),
+            code,
+            functions,
+            ends: Vec::new(),
+            leaves: Vec::new(),
+            secret: (None, x86rt::SECRET.into()),
+            secret_words: vow_ir::SECRET_WORDS,
+        })
+    }
+
+    /// The code of these functions, the first one at the start, and what the validator is told of them.
+    fn compiled(all: Vec<Fun>) -> (Vec<u8>, Vec<vow_validate::Compiled>) {
+        let mut asm = Asm::default();
+        let labels: Vec<Label> = all.iter().map(|_| asm.label()).collect();
+        let rt = Runtime {
+            io: Labels::new(&mut asm, false),
+            prints: false,
+            grow: asm.label(),
+            fill: asm.label(),
+            fault: asm.label(),
+            no_memory: None,
+            threads: None,
+        };
+        let kernels = vector::x86::Kernels::default();
+        let origin = x86::code_address(false);
+        let (mut asks, mut destroys, mut told) = (vec![Asks::Never; all.len()], vec![CALLER_SAVED; all.len()], Vec::new());
+        for (k, f) in all.into_iter().enumerate() {
+            asm.bind(labels[k]);
+            let name = ("test", origin + asm.code.len() as u64);
+            let tell = Some(&mut told);
+            function(f, None, None, false, &mut asks, &mut destroys, k, &labels, &kernels, rt, &mut asm, origin, tell, name).unwrap();
+        }
+        (asm.finish().unwrap(), told)
+    }
+
+    /// The first function gives back the first of `ARGS` floats, and writes no register. The second one makes as many in
+    /// each turn of a loop. Behind an inner loop that needs `many` others it passes them to the first function, while `across`
+    /// more are in use.
+    #[cfg(debug_assertions)]
+    fn passing_floats(many: V, across: V) -> Vec<Fun> {
+        const ARGS: V = 6;
+        let to = |to: B| Edge { to, args: Vec::new() };
+        let place = |v: V| Addr::of(Op::I(i64::from(v) * 8));
+        let load = |v: V| Inst::Load { wide: true, dst: v, addr: place(v) };
+        let store = |v: V| Inst::Store { wide: true, addr: place(v), val: Op::V(v) };
+        let mut first = Fun::default();
+        first.params = (0..ARGS).map(|_| first.fresh()).collect();
+        first.params.clone().into_iter().for_each(|v| first.set_class(v, Class::Float));
+        first.add_block(Vec::new(), Vec::new(), Term::Ret(vec![Op::V(0)]));
+        let mut f = Fun::default();
+        (0..ARGS + many + across + 1).for_each(|_| {
+            let v = f.fresh();
+            f.set_class(v, Class::Float);
+        });
+        let n = f.fresh();
+        let again = Cond::cmp(Cc::L, Op::V(n), Op::I(9));
+        let (ours, others) = (0..ARGS, ARGS..ARGS + many);
+        let (more, result) = (others.end..others.end + across, others.end + across);
+        f.add_block(Vec::new(), vec![Inst::Load { wide: true, dst: n, addr: place(n) }], Term::Jmp(to(1)));
+        f.add_block(
+            Vec::new(),
+            ours.clone().map(load).chain(ours.clone().flat_map(|v| [store(v), store(v), store(v)])).collect(),
+            Term::Jmp(to(2)),
+        );
+        f.add_block(Vec::new(), others.clone().map(load).collect(), Term::Jmp(to(3)));
+        let inner = others.flat_map(|v| [store(v), store(v)]).collect();
+        f.add_block(Vec::new(), inner, Term::Br { cond: again.clone(), t: to(3), f: to(4) });
+        let mut last: Vec<Inst> = more.clone().map(load).collect();
+        last.push(Inst::Call { func: 0, args: ours.map(Op::V).collect(), rets: vec![result] });
+        last.extend(more.chain([result]).map(store));
+        f.add_block(Vec::new(), last, Term::Br { cond: again, t: to(1), f: to(5) });
+        f.add_block(Vec::new(), Vec::new(), Term::Ret(Vec::new()));
+        vec![first, f]
+    }
+
+    /// What a call destroys depends on which of its arguments are floats. The allocator once asked that of the function
+    /// that did not know the values with other names. No program of the tests is compiled in another way because of that.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_call_that_was_asked_about_with_the_old_names_is_refused() {
+        use crate::faults::{with, Fault, EVERYWHERE};
+        for across in 1..12 {
+            let make = |at| with(Fault::Names, at, || compiled(passing_floats(16, across))).0;
+            let (right, told) = make(usize::MAX);
+            validates(&right, told).unwrap_or_else(|e| panic!("{across}: {e}"));
+            let (wrong, told) = make(EVERYWHERE);
+            let e = validates(&wrong, told).expect_err("the call destroys a value that is needed after it");
+            assert!(e.kind == crate::ErrorKind::Miscompiled && e.message.contains("is not in xmm1 here"), "{across}: {e}");
+        }
+    }
+
     /// Moves between places of all kinds, and comparisons whose flags are used again: what random programs
     /// seldom have, because the passes before leave few of either.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -2893,36 +3145,10 @@ mod tests {
         for seed in 0..400 {
             let f = moving(seed);
             mopt::check(&f, "moves");
-            let mut asm = Asm::default();
-            let main = asm.label();
-            let rt = Runtime {
-                io: Labels::new(&mut asm, false),
-                prints: false,
-                grow: asm.label(),
-                fill: asm.label(),
-                fault: asm.label(),
-                no_memory: None,
-                threads: None,
-            };
-            asm.bind(main);
-            let kernels = vector::x86::Kernels::default();
-            function(
-                f,
-                None,
-                None,
-                false,
-                &mut [Asks::Never],
-                &mut [CALLER_SAVED],
-                0,
-                &[main],
-                &kernels,
-                rt,
-                &mut asm,
-                x86::code_address(false),
-            )
-            .unwrap();
+            let (code, told) = compiled(vec![f]);
+            validates(&code, told).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
             let file = dir.join(format!("{seed}"));
-            std::fs::write(&file, x86::elf_with_bss(&asm.finish().unwrap(), None)).unwrap();
+            std::fs::write(&file, x86::elf_with_bss(&code, None)).unwrap();
             std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             // A process that another test starts at this moment has the file open for writing until it runs
             // its own program.
