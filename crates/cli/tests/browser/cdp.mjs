@@ -112,19 +112,16 @@ export class Browser {
   }
 
   async close() {
-    const gone = new Promise((resolve) => this.child.on("exit", resolve));
+    // `exit` comes when the first process ends. Those that it started end a little later and may write into the directory until then,
+    // even make it again. They hold the other end of stderr, so `close` comes after the last of them.
+    const gone = new Promise((resolve) => this.child.on("close", resolve));
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(resolve, 10000); });
     this.kill();
-    await gone;
+    await Promise.race([gone, late]);
+    clearTimeout(timer);
     process.off("exit", this.kill);
-    // The processes that it started end a little later than itself, and may write a file into a directory that is being removed.
-    for (let left = 100; ; left--) {
-      try {
-        return rmSync(this.dir, { recursive: true, force: true });
-      } catch (e) {
-        if (left === 0) throw e;
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-    }
+    rmSync(this.dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
   }
 }
 
