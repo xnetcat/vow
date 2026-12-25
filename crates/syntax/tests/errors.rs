@@ -409,7 +409,10 @@ fn every_code_is_documented_and_unique() {
     for (code, desc) in codes::ALL {
         assert!(seen.insert(*code), "duplicate code {code}");
         assert!(!desc.is_empty() && !desc.contains('\n'));
-        assert!(code.len() == 5 && (code.starts_with("E0") || code.starts_with("E1") || *code == codes::PAR_EARLIER_RESULT));
+        assert!(
+            code.len() == 5
+                && (code.starts_with("E0") || code.starts_with("E1") || [codes::PAR_EARLIER_RESULT, codes::LENDS].contains(code))
+        );
     }
 }
 
@@ -429,6 +432,22 @@ fn pattern_errors() {
     only("E0114", "fn t(n: i64) -> i64 { match n with h { 0 => 1, _ => 2 } }");
     let many: String = (0..300).map(|i| format!("{i} => 1, ")).collect();
     only("E0115", &int(&format!("{many}_ => 0")));
+}
+
+/// `-> ref T` needs somebody who lends (LANGUAGE.md 7.5).
+#[test]
+fn lent_result_errors() {
+    let m = only("E2550", "fn t(a: Nat) -> ref Nat { a }");
+    assert!(m.contains("no") || m.contains("none"), "{m}");
+    let m = only("E2550", "fn t(ref a: Nat, b: Nat) -> ref(b) Nat { a }");
+    assert!(m.contains("`b`"), "{m}");
+    only("E2550", "fn t(ref a: Nat) -> ref(c) Nat { a }");
+    only("E2550", "fn t(ref a: Nat) -> ref(a, a) Nat { a }");
+    only("E2550", "export fn t(ref a: Nat) -> ref Nat { a }");
+    only("E2550", "extern proc t(ref a: Nat) -> ref Nat = \"m\" \"t\";");
+    only("E2550", "service s { get(ref a: Nat) -> ref Nat }");
+    only("E0100", "fn t(ref a: Nat) -> ref() Nat { a }");
+    only("E0100", "fn t(f: (ref a: Nat) -> ref Nat) -> i64 { 0 }");
 }
 
 #[test]
@@ -694,6 +713,7 @@ fn every_code_is_exercised() {
     not_visible_error();
     pattern_errors();
     par_let_errors();
+    lent_result_errors();
     derive_errors();
     property_errors();
     group_errors();

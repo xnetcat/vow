@@ -1117,14 +1117,14 @@ fn wrong_constants() {
         "import \"std/vec.vow\";\ntype P : Own { p(name: Str, n: i64) }\nconst T: vec.Table(i64, _) = [2, 3];\n\
          const W: vec.Table(Str, _) = [\"a\"];\nconst S: Str = \"s\";\nconst H: P = P.p(\"h\", 1);\nfn g() -> i64 { 3 }\n",
         &[
-            ("proc f() { let t = T; vec.drop(t); }", "E2050", "the constant `T` belongs to the program: it can only be lent"),
+            ("proc f() { let t = T; vec.drop(t); }", "E2050", "this is only borrowed here"),
             ("proc f() { vec.drop(vec.push(T, 4)); }", "E2050", "to own such a value, make a copy"),
             ("proc f() { Str.drop(S); }", "E2050", "the constant `S` belongs"),
             ("fn f() -> Str { S }", "E2050", "the constant `S` belongs"),
             ("proc f() { Str.drop(H.name); }", "E2050", ""),
-            ("proc f() { let s = W[0]; Str.drop(s); }", "E2050", ""),
+            ("proc f() { let s = W[0]; Str.drop(s); }", "E2505", "borrowed variable `s`"),
             ("proc f() { match H { p(name, n) => Str.drop(name) } }", "E2505", "borrowed variable `name`"),
-            ("proc f(b: Bool) { let s = if b { S } else { \"\" }; Str.drop(s); }", "E2050", "the constant `S` belongs"),
+            ("proc f(b: Bool) { let s = if b { S } else { \"\" }; Str.drop(s); }", "E2505", "borrowed variable `s`"),
             ("fn f() -> P { P.p(S, 1) }", "E2050", "the constant `S` belongs"),
             ("const U: vec.Table(Str, _) = [S];", "E2050", "the constant `S` belongs"),
             ("fn f() -> i64 { T[2] }", "E2035", "2 < vec.len(i64, T)"),

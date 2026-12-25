@@ -184,7 +184,7 @@ fn linear_values_stay_linear() {
         // A `ref` argument that is not a variable would leak at a linear type.
         ("proc f() -> i64 { peek(Str, Str.clone(\"a\")) }", "E2506"),
         ("proc f(c: Bool) -> i64 { peek(Str, if c { \"a\" } else { Str.clone(\"b\") }) }", "E2506"),
-        ("proc f() -> i64 { peek(Box(Str), Box.box(Str, \"a\")) }", "E2506"),
+        ("proc f() -> i64 { peek(Box(Str), Box.box(Str, Str.clone(\"a\"))) }", "E2506"),
         // A borrowed literal is not a value to keep.
         ("proc g(ref s: Str) -> Str { s } proc f() -> Str { g(\"a\") }", "E2505"),
         // A borrow and a use of the same linear variable.
@@ -634,23 +634,21 @@ fn places_can_be_lent_matched_on_and_read() {
 }
 
 #[test]
-fn a_part_is_never_a_value() {
+fn a_part_is_never_a_value_of_its_own() {
     let v0 = V0;
     for (body, code) in [
         // Bound, returned, stored, passed on.
-        (format!("Unit {{ let s = {v0}; Str.drop(s) }}"), "E2050"),
+        (format!("Unit {{ let s = {v0}; Str.drop(s) }}"), "E2505"),
         (format!("Str {{ {v0} }}"), "E2050"),
         (format!("Box(Str) {{ Box.box(Str, {v0}) }}"), "E2050"),
         (format!("Unit {{ Str.drop({v0}) }}"), "E2050"),
         (format!("vec.Vec(Str) {{ vec.push(Str, vec.new(Str), {v0}) }}"), "E2050"),
         (format!("Str {{ if 1 < 2 {{ {v0} }} else {{ \"\" }} }}"), "E2050"),
-        (format!("Unit {{ {v0}; Unit.unit }}"), "E2050"),
         (format!("Str {{ Eq.elim(Own, Str, Str, fn(X: Own, e: Eq(Own, Str, X)) => X, refl(Own, Str), {v0}) }}"), "E2050"),
-        ("i64 { Str.len({ let i = 0; vec.at(Str, v, i, auto, h) }) }".to_string(), "E2506"),
         // The same for a field.
         (format!("Str {{ {P0}.name }}"), "E2050"),
-        (format!("Unit {{ let s = {P0}.name; Str.drop(s) }}"), "E2050"),
-        (format!("Unit {{ let s = {P0}; drop_p(s) }}"), "E2050"),
+        (format!("Unit {{ let s = {P0}.name; Str.drop(s) }}"), "E2505"),
+        (format!("Unit {{ let s = {P0}; drop_p(s) }}"), "E2505"),
         // Through the match that a field is short for.
         (format!("Str {{ match {P0} {{ p(name, age) => name }} }}"), "E2505"),
         (format!("Unit {{ match {P0} {{ p(name, age) => Str.drop(name) }} }}"), "E2505"),
@@ -659,20 +657,30 @@ fn a_part_is_never_a_value() {
         ("i64 { let g = vec.at(Str, v); 0 }".to_string(), "E2051"),
         ("i64 { let g = vec.at(Str); 0 }".to_string(), "E2051"),
         ("i64 { let g = vec.at; 0 }".to_string(), "E2051"),
-        // With the last proof left out it is a whole call, whose result cannot be bound.
-        ("i64 { let g = vec.at(Str, v, 0, auto); 0 }".to_string(), "E2050"),
+        // With the last proof left out it is a whole call, whose result is no function.
+        ("i64 { let g = vec.at(Str, v, 0, auto); Str.drop(g); 0 }".to_string(), "E2505"),
         (format!("i64 {{ let g = if true {{ fn(i: i64) => Str.len({v0}) }} else {{ fn(i: i64) => i }}; g(1) }}"), "E2509"),
         (format!("i64 {{ let g = if true {{ fn(i: i64) => {P0}.age }} else {{ fn(i: i64) => i }}; g(1) }}"), "E2509"),
         // A place needs a variable that lives long enough.
         ("i64 { Str.len(vec.at(Str, vec.new(Str), 0, auto, ?)) }".to_string(), "E2001"),
-        ("i64 { Str.len(Box.box(Str, \"a\").x) }".to_string(), "E2506"),
+        ("i64 { Str.len(Box.box(Str, Str.clone(\"a\")).x) }".to_string(), "E2506"),
     ] {
         rejects(&format!("{PEOPLE}fn f({LENT}) -> {body}"), code);
+    }
+    // Named, or at the end of a block, it is a view (7.5).
+    for body in [
+        format!("Unit {{ {v0}; Unit.unit }}"),
+        format!("i64 {{ let s = {v0}; Str.len(s) }}"),
+        "i64 { Str.len({ let i = 0; vec.at(Str, v, i, auto, h) }) }".to_string(),
+        format!("i64 {{ let s = {P0}; s.age }}"),
+        "i64 { Str.len(Box.box(Str, \"a\").x) }".to_string(),
+    ] {
+        both(&format!("{PEOPLE}fn f({LENT}) -> {body}"));
     }
     for (src, code) in [
         // The type of the elements is a parameter, or computes to a linear type.
         ("fn f(ghost T: Own, ref v: vec.Vec(T), ghost h: Eq(Bool, 0 < vec.len(T, v), true)) -> T { vec.at(T, v, 0, auto, h) }", "E2050"),
-        ("fn Id(T: Own) -> Own { T } fn f(ref v: vec.Vec(Id(Str)), ghost h: Eq(Bool, 0 < vec.len(Str, v), true)) -> Unit { let s = vec.at(Id(Str), v, 0, auto, h); Str.drop(s) }", "E2050"),
+        ("fn Id(T: Own) -> Own { T } fn f(ref v: vec.Vec(Id(Str)), ghost h: Eq(Bool, 0 < vec.len(Str, v), true)) -> Unit { let s = vec.at(Id(Str), v, 0, auto, h); Str.drop(s) }", "E2505"),
         // In a loop: its start value, its result.
         ("proc f(ref v: vec.Vec(Str), ghost h: Eq(Bool, 0 < vec.len(Str, v), true)) -> Str { loop (s: Str = vec.at(Str, v, 0, auto, h)) -> Str { break(s) } }", "E2050"),
         ("proc f(ref v: vec.Vec(Str), ghost h: Eq(Bool, 0 < vec.len(Str, v), true)) -> Str { loop (i: i64 = 0) -> Str { break(vec.at(Str, v, 0, auto, h)) } }", "E2050"),
@@ -688,7 +696,7 @@ fn no_use_after_free_through_a_place() {
     for (src, code) in [
         // The vector is consumed by the call that borrows its element, on either side of it.
         (format!("fn f({OWN}) -> vec.Vec(Str) {{ both_of({v0}, v) }}"), "E2507"),
-        (format!("fn g(v: vec.Vec(Str), ref a: Str) -> vec.Vec(Str) {{ v }} fn f({OWN}) -> vec.Vec(Str) {{ g(v, {v0}) }}"), "E2507"),
+        (format!("fn g(v: vec.Vec(Str), ref a: Str) -> vec.Vec(Str) {{ v }} fn f({OWN}) -> vec.Vec(Str) {{ g(v, {v0}) }}"), "E2501"),
         // By the index, which is evaluated after the vector is looked up.
         (
             "fn g(v: vec.Vec(Str), ghost e: Eq(i64, vec.len(Str, v), 0)) -> i64 { match vec.free(Str, v, e) { unit => 0 } }

@@ -222,6 +222,7 @@ fn f(ref a: Str, ref b: Str) -> ref(a) Str { g(a, b) }"#,
         ),
         ("E2506", r#"fn f(ref p: Pair) -> ref Str { Str.clone("x") }"#),
         ("E2506", r#"proc main() -> i64 { let p = new(); let x = first(p); let q = Pair.pair(x, Str.clone("c")); free(p); 0 }"#),
+        ("E2551", r#"fn f(ref p: Pair) -> ref i64 { 3 }"#),
         ("E2552", r#"proc main() -> i64 { let p = new(); let x = List.cons(p.a, List.nil); free(p); 0 }"#),
         ("E2507", r#"proc main() -> i64 { let p = new(); let y = Rest.rest(first(p), free(p)); length(y.x) }"#),
         (

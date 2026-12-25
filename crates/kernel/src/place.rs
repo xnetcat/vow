@@ -298,7 +298,12 @@ impl<'g> Checker<'g> {
         let motive = Motive { name: FIELD_MOTIVE.into(), body: ty };
         let (e, rty) = self.match_on(ctx, (scrut, se, sty), &None, &Some(motive), &[arm], borrow, span, None, mode, Pos::Other)?;
         if mode == Mode::Runtime && !pos.lends() && borrow && self.is_linear(ctx, &rty) {
-            let d = Diag::new(E_NOT_PLACE, span, format!("field `{field}` still belongs to the value it is part of"))
+            // The value in a refinement (5.11) is a field that nobody wrote.
+            let whole = match &**field == vow_core::builtins::REFINED_VALUE {
+                true => "this is only borrowed here and still belongs to its owner".to_string(),
+                false => format!("field `{field}` still belongs to the value it is part of"),
+            };
+            let d = Diag::new(E_NOT_PLACE, span, whole)
                 .note(format!("its type is linear: {}", self.show(ctx, &rty)))
                 .note("hint: give it a name with `let`, pass it as a `ref` argument or `match` on it; to own it, take the value apart with `match`");
             self.diags.push(d);
