@@ -100,15 +100,14 @@ fn signals_of_several_programs() {
     let mut p = apps("signals");
     assert_eq!((p.line(), p.line()), ("ready".into(), "ready".into()));
     p.signal("INT");
-    assert_eq!((p.line(), p.line()), ("stopped".into(), "stopped".into()));
-    assert_eq!(p.line(), "no listener");
+    assert_eq!(p.lines_in_any_order(3), ["no listener", "stopped", "stopped"]);
     p.signal("INT");
     assert_eq!(p.end(), (None, Some(2), String::new()));
     // One program ends without having heard any signal. The other goes on to hear them.
     let mut p = apps("one-ends");
     assert_eq!(p.line(), "one is left");
     p.signal("TERM");
-    assert_eq!((p.line(), p.line()), ("stopped".into(), "no listener".into()));
+    assert_eq!(p.lines_in_any_order(2), ["no listener", "stopped"]);
     p.signal("TERM");
     assert_eq!(p.end(), (None, Some(15), String::new()));
     let mut p = apps("two-at-once");
@@ -138,6 +137,13 @@ impl Running {
         let mut line = String::new();
         self.out.read_line(&mut line).expect("a line");
         line.trim_end().to_string()
+    }
+
+    /// The next `n` lines, sorted: several threads print them, so any of them can be the first.
+    fn lines_in_any_order(&mut self, n: usize) -> Vec<String> {
+        let mut lines: Vec<String> = (0..n).map(|_| self.line()).collect();
+        lines.sort();
+        lines
     }
 
     fn signal(&self, name: &str) {
