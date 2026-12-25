@@ -314,6 +314,17 @@ async function play(tab) {
   if ((await value()) !== 'proc main() {\n  print_line("a <b>")\n}\n') say(`typing gives ${JSON.stringify(await value())}`);
   await until("what is typed does not run by itself", `${text(".printed")} === "a <b>\\n"`);
 
+  // Somebody types on and accepts before the list has followed, as on a slow machine: what was typed belongs to the word.
+  for (const [more, line] of [["li", "print_line"], ["zz", "print_zz\n  "]]) {
+    await tab.eval("(() => { const f = document.querySelector('.write textarea'); f.focus(); f.select(); document.execCommand('delete'); })()");
+    await insert("proc main() {\n  ");
+    await tab.type("print_");
+    await until("no completion for print_", "document.querySelector('.offers:not([hidden]) [aria-selected=true]')");
+    await tab.eval("(() => { while (!/print_line/.test(document.querySelector('.offers [aria-selected=true]').textContent)) press('ArrowDown'); function press(key) { document.querySelector('.write textarea').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); } })()");
+    await tab.eval(`(() => { const f = document.querySelector('.write textarea'); document.execCommand('insertText', false, '${more}'); f.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); })()`);
+    if ((await value()) !== `proc main() {\n  ${line}`) say(`accepting after "print_${more}" gives ${JSON.stringify(await value())}`);
+  }
+
   // The numbers of a mistake stand in the text, below their line.
   await tab.eval("(() => { const f = document.querySelector('.write textarea'); f.focus(); f.select(); })()");
   await insert("import \"part.vow\";\nproc main() { print_line(third(9)) }\n");
