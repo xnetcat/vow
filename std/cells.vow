@@ -518,7 +518,7 @@ fn cells.digits(ref s: Str, i: i64, end: i64, n: i64) -> i64 where 0 <= i decrea
 }
 
 // Number `k`, from 0 on, of those in `s` from `i` up to `end`, with `;` between them. `other` when it is not there. `part` 1 is what follows
-// after a `:`, as in `5:2`.
+// after a `:`, as in `5:2`. A number below 0 is 0.
 fn cells.param(ref s: Str, i: i64, end: i64, k: i64, part: i64, other: i64) -> i64
   where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) && i < end {
@@ -529,6 +529,8 @@ fn cells.param(ref s: Str, i: i64, end: i64, k: i64, part: i64, other: i64) -> i
       cells.param(s, i + 1, end, k, part, other)
     } else if b == ':' {
       if part <= 0 { other } else { cells.param(s, i + 1, end, k, part - 1, other) }
+    } else if part <= 0 && b == '-' {
+      0
     } else if 0 < part || !(b in '0'..='9') {
       cells.param(s, i + 1, end, k, part, other)
     } else {

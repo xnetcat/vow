@@ -21,8 +21,7 @@ const O_RDWR: i64 = 2;
 enum To {
     N(i64),
     R(u8),
-    /// The 64 bits, or the lowest 32 with zeros above, at this place from `sp` on.
-    M(i64),
+    /// The 32 bits at this place from `sp` on, with zeros above.
     W(i64),
     /// The address of this place.
     A(i64),
@@ -36,7 +35,6 @@ fn call(rt: &mut Runtime, asm: &mut Asm, number: i64, name: &'static str, args: 
         match arg {
             N(n) => asm.mov_imm(to, *n),
             R(r) => asm.put(mov(to, *r)),
-            M(at) => asm.put(load(Mem::X, to, SP, *at)),
             W(at) => asm.put(load(Mem::W, to, SP, *at)),
             A(at) => asm.add_imm(to, SP, *at),
         }
@@ -55,7 +53,6 @@ fn ioctl(rt: &mut Runtime, asm: &mut Asm, file: To, [linux, mac]: [i64; 2], argu
             N(n) => asm.mov_imm(9, n),
             R(r) => asm.put(mov(9, r)),
             A(at) => asm.add_imm(9, SP, at),
-            M(at) => asm.put(load(Mem::X, 9, SP, at)),
             W(at) => asm.put(load(Mem::W, 9, SP, at)),
         }
         asm.put(store(Mem::X, 9, SP, 0));
@@ -70,7 +67,8 @@ fn mask(rt: &mut Runtime, asm: &mut Asm, set: i64, old: Option<i64>) {
     call(rt, asm, 135, "_sigprocmask", &[N(how), A(set), old.map_or(N(0), A), N(8)]);
 }
 
-/// A pipe whose ends other programs do not get, at `at`.
+/// A pipe whose ends other programs do not get, at `at`. Neither end is one of the numbers 0 to 2, which are free in a program that
+/// was started without its standard files: what it prints would go there.
 fn pipe(rt: &mut Runtime, asm: &mut Asm, at: i64, failed: Label) {
     call(rt, asm, 59, "_pipe", &[A(at), N(0x80000)]);
     asm.jump_not_zero(0, failed);
@@ -78,6 +76,21 @@ fn pipe(rt: &mut Runtime, asm: &mut Asm, at: i64, failed: Label) {
         for end in [at, at + 4] {
             close_later(rt, asm, W(end));
         }
+    }
+    for end in [at, at + 4] {
+        let high = asm.label();
+        asm.put(load(Mem::W, 9, SP, end));
+        asm.put(a64::cmp_imm(9, 3));
+        asm.jump_if(Cc::Hs, high);
+        asm.mov_imm(9, 3);
+        asm.put(store(Mem::X, 9, SP, 0));
+        call(rt, asm, 25, "_fcntl", &[W(end), N(if rt.linux() { 1030 } else { 67 }), N(3)]); // F_DUPFD_CLOEXEC
+        asm.jump_bit(true, 0, 63, high);
+        asm.put(store(Mem::X, 0, SP, 8));
+        call(rt, asm, 57, "_close", &[W(end)]);
+        asm.put(load(Mem::W, 9, SP, 8));
+        asm.put(store(Mem::W, 9, SP, end));
+        asm.bind(high);
     }
 }
 
@@ -369,6 +382,10 @@ pub(crate) fn emit_hold(rt: &mut Runtime, asm: &mut Asm, release: Label) {
     (0..4).for_each(|k| keep(asm, 19 + 2 * k, 20 + 2 * k, KEPT + 16 * i64::from(k)));
     for (r, operand) in [(file, 0), (mode, 1), (from, 2), (length, 3), (to, 4)] {
         asm.put(mov(r, operand));
+    }
+    for handle in [file, to] {
+        asm.put(a64::cmp_imm(handle, 3));
+        asm.jump_if(Cc::Lo, bad);
     }
     asm.put(a64::cmp_imm(length, HOLD_TEXT as u64));
     asm.jump_if(Cc::Hi, bad);

@@ -1,0 +1,138 @@
+// `std/process.vow`: programs that are started, what they get, how they end, and what stays of them.
+import "std/env.vow";
+import "std/process.vow";
+import "std/task.vow";
+import "std/time.vow";
+
+proc show(o: process.Output) {
+  match o {
+    ok(end, out, errors) => {
+      print_line($"{end} [{out}] [{errors}]");
+      Str.drop(out);
+      Str.drop(errors)
+    }
+    error(code) => print_line($"error {code}"),
+  }
+}
+
+fn code(r: io.Done) -> i64 { match r { ok => 0, error(code) => code } }
+
+proc ends() {
+  print_line(process.run(process.arg(process.command("true"), "x")));
+  print_line(process.run(process.shell("exit 3")));
+  print_line(process.run(process.shell("kill -9 $$")));
+  print_line(process.run(process.command("no-such-program-anywhere")));
+  print_line(process.run(process.command("/etc/passwd")));
+  print_line(process.run(process.command("/")));
+  print_line(process.run(process.command("")));
+  print_line(process.run(process.command("true\0b")));
+  print_line(process.run(process.arg(process.command("true"), "a\0b")));
+  print_line(process.run(process.env(process.command("true"), "a\0b", "c")));
+  print_line(process.run(process.env(process.command("true"), "a=b", "c")));
+  print_line(process.run(process.dir(process.command("true"), "/usr\0b")));
+  print_line(process.run(process.dir(process.command("true"), "/no/such/directory")));
+}
+
+proc gets() {
+  // What looks like an order for a shell is an argument like others.
+  show(process.output(process.arg(process.arg(process.shell("echo \"$#:$1:$2\"; echo err >&2"), "a;b $(id) \"'"), "")));
+  let c = process.env(process.env(process.dir(process.shell("echo $FOO; pwd; cat"), "/usr"), "FOO", "old"), "FOO", "new");
+  show(process.feed(c, "fed"));
+  show(process.output(process.clear_env(process.env(process.command("/usr/bin/env"), "ONLY", "this one"))));
+  show(process.output(process.without_env(process.shell("echo ${HOME-gone}"), "HOME")));
+  // Nothing that this program has open is open there: the shell opens the directory itself.
+  let c = process.shell("for f in 3 4 5 6 7 8 9; do if { true <&$f; } 2>/dev/null; then echo open $f; fi; done; echo closed");
+  show(process.output(c));
+  show(process.output(process.errors_to(process.shell("echo a; echo b >&2; echo c"), process.Stream.with_output)));
+}
+
+// More than a pipe holds, in both directions at once.
+proc much() {
+  let s = for i in 0..200000 with s: Str = "" { Str.concat(s, "0123456789") };
+  match process.feed(process.shell("cat; cat /dev/zero | head -c 300000 >&2"), Str.clone(s)) {
+    ok(end, out, errors) => {
+      print_line($"{end} {Str.eq(out, s)} {Str.len(errors)}");
+      Str.drop(out);
+      Str.drop(errors)
+    }
+    error(code) => print_line(code),
+  };
+  // One that does not read what it gets.
+  match process.feed(process.command("true"), s) {
+    ok(end, out, errors) => { print_line(end); Str.drop(out); Str.drop(errors) }
+    error(code) => print_line(code),
+  };
+  let v = vec.push(vec.new(process.Command), process.shell("seq 1 100000"));
+  let v = vec.push(vec.push(v, process.arg(process.command("grep"), "7")), process.arg(process.command("wc"), "-l"));
+  match process.pipeline(v) {
+    ok(end, out, errors) => { print_line($"{end} {text.trim(out)}"); Str.drop(out); Str.drop(errors) }
+    error(code) => print_line(code),
+  }
+}
+
+proc stops() {
+  let begin = time.monotonic();
+  match process.start(process.arg(process.command("sleep"), "100")) {
+    ok(c) => print_line(process.stop(c, 5000000000)),
+    error(code) => print_line(code),
+  };
+  // One that does not listen, and its children.
+  match process.start(process.group(process.shell("trap '' TERM; sleep 100 & sleep 100"))) {
+    ok(c) => {
+      time.sleep(300000000);
+      print_line(code(process.signal_group(c, 0)));
+      let id = c.pid;
+      process.signal_group(c, process.kill());
+      print_line(process.wait(c));
+      time.sleep(100000000);
+      // This one alone, never a group or all that there are.
+      print_line(code(process.send(0 - id, 0)));
+      print_line(process.is_fine(process.run(process.arg(process.shell("kill -0 -- -$1 2>/dev/null"), $"{id}"))))
+    }
+    error(code) => print_line(code),
+  };
+  let s = task.new_for(200000000);
+  match process.start(process.arg(process.command("sleep"), "100")) {
+    ok(c) => match process.wait_until(c, s) {
+      ended(end) => print_line(end),
+      running(c) => { print_line("still runs"); print_line(process.stop(c, 1000000000)) }
+    },
+    error(code) => print_line(code),
+  };
+  task.drop(s);
+  print_line(time.monotonic() - begin < 6000000000);
+  // Nobody is left.
+  show(process.output(process.arg(process.shell("ps -o ppid= -o stat= | grep -c \"^ *$1 .*Z\""), $"{process.id()}")));
+}
+
+// A thousand programs leave neither a process nor a file behind.
+proc many() {
+  let n = for i in 0..500 with n: i64 = 0 {
+    match process.output(process.arg(process.command("/bin/echo"), "x")) {
+      ok(end, out, errors) => { let r = if process.is_fine(end) && out == "x\n" { n + 1 } else { n }; Str.drop(out); Str.drop(errors); r }
+      error(code) => n,
+    }
+  };
+  let failed = for i in 0..600 with n: i64 = 0 {
+    if process.run(process.command("/no/such")) == process.End.error(2) { n + 1 } else { n }
+  };
+  print_line($"{n} {failed}")
+}
+
+proc main() -> i64 {
+  let what = match env.args() {
+    ok(l) => { let s = text.join(l, " "); text.drop_list(l); s }
+    error(code) => ""
+  };
+  match what {
+    "ends" => ends(),
+    "gets" => gets(),
+    "much" => much(),
+    "stops" => stops(),
+    "many" => many(),
+    "exit" => { print_line("written first"); process.exit(Unit, 300 + 7) }
+    _ => Unit.unit,
+  };
+  Str.drop(what);
+  0
+}

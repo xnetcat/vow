@@ -1,0 +1,120 @@
+// `std/pty.vow` and `std/term.vow`: a program in a terminal, what it is told, and that the terminal is what it was after every end.
+// The arguments: what to do, and the path of `held.vow` built.
+import "std/env.vow";
+import "std/pty.vow";
+
+const LONG: i64 = 20000000000;
+
+proc show(ref p: pty.Pty) {
+  let s = vt.show(p.screen);
+  let modes = $"screen {vt.mode(p.screen, 1049)}, mouse {vt.mode(p.screen, 1003)}, cursor {vt.mode(p.screen, 25)}, paste {vt.mode(p.screen, 2004)}, wraps {vt.mode(p.screen, 7)}, keys {p.screen.keys}";
+  print_line($"{s}{modes}");
+  Str.drop(s);
+  Str.drop(modes)
+}
+
+proc sh(script: Str, held: Str) -> pty.Pty {
+  match pty.start(process.arg(process.shell(script), held), 60, 20) {
+    ok(p) => p,
+    error(code) => { print_line($"error {code}"); process.exit(pty.Pty, 1) }
+  }
+}
+
+proc events(ref held: Str) {
+  let p = sh("\"$1\"; echo \"it ends with $?\"", Str.clone(held));
+  let p = pty.wait_text(p, "size", LONG);
+  show(p);
+  pty.press(p, "Ctrl+c");
+  pty.press(p, "Alt+Shift+x");
+  pty.press(p, "ArrowUp");
+  pty.press(p, "F5");
+  pty.write(p, "é日\xffz");
+  pty.paste(p, "one\ntwo\x1b[201~x");
+  pty.click(p, 3, 4);
+  pty.press(p, "Escape");
+  let p = pty.wait_text(p, "Escape", LONG);
+  let p = pty.resize(p, 70, 22);
+  let p = pty.wait_text(p, "size(70", LONG);
+  show(p);
+  pty.press(p, "q");
+  let p = pty.wait_text(p, "ends", LONG);
+  show(p);
+  print_line(pty.finish(p, LONG))
+}
+
+proc until_quit(p: pty.Pty, ref word: Str) -> pty.Pty {
+  let p = pty.wait_text(p, "size", LONG);
+  pty.press(p, "q");
+  pty.wait_text(p, word, LONG)
+}
+
+// However it ends, the terminal reads as it did before, and shows it.
+proc ends(ref held: Str) {
+  let p = sh(
+    "a=$(stty -g); check() { sleep 0.3; [ \"$a\" = \"$(stty -g)\" ] && echo \"$1 good\" || echo \"$1 BAD\"; }; for s in close end deep; do \"$1\" $s 2>/dev/null; check $s; done; for s in KILL TERM ABRT SEGV HUP; do { \"$1\" & p=$!; sleep 0.5; [ \"$a\" = \"$(stty -g)\" ] && echo never raw; kill -$s $p; wait $p; } 2>/dev/null; check $s; done; echo over",
+    Str.clone(held)
+  );
+  let p = until_quit(p, "close ");
+  let p = until_quit(p, "end ");
+  let p = until_quit(p, "deep ");
+  let p = pty.wait_text(p, "over", LONG);
+  show(p);
+  print_line(pty.finish(p, LONG))
+}
+
+// A terminal of one cell, and bytes that are nothing.
+proc small(ref held: Str) {
+  match pty.start(process.command(Str.clone(held)), 1, 1) {
+    error(code) => print_line(code),
+    ok(p) => {
+      let p = pty.settle(p, 300000000);
+      pty.write(p, "\x1b[\x1b]\x1b[999999999999999999999;;;:::~\x1b[<9999999999999999;-1;M\x00\xff\xfe\x1b[M\x1b[200~never\x1b\x1b\x1b[A\x1bO");
+      let p = pty.settle(p, 1500000000);
+      let p = pty.resize(p, 100, 30);
+      let p = pty.wait_text(p, "size", LONG);
+      print_line($"{vt.has(p.screen, "size(100, 30)")}");
+      pty.write(p, "q");
+      print_line(pty.finish(p, LONG))
+    },
+  }
+}
+
+// The terminal goes away.
+proc gone(ref held: Str) {
+  match pty.start(process.command(Str.clone(held)), 30, 10) {
+    error(code) => print_line(code),
+    ok(p) => {
+      let p = pty.wait_text(p, "size", LONG);
+      let pty(outside, child, screen, over) = p;
+      vt.Screen.free(screen);
+      io.close(outside);
+      let s = task.new_for(LONG);
+      match process.wait_until(child, s) {
+        // Whoever begins a session is told with a signal, others by reading.
+        ended(e) => print_line(e == process.End.killed(1) || e == process.End.exited(4)),
+        running(c) => { print_line("still there"); process.stop(c, 1); }
+      };
+      task.drop(s)
+    },
+  }
+}
+
+proc main() -> i64 {
+  match env.args() {
+    ok(l) => {
+      let v = text.to_vec(l);
+      if vec.len(v) == 2 {
+        match v[0] {
+          "events" => events(v[1]),
+          "ends" => ends(v[1]),
+          "small" => small(v[1]),
+          "gone" => gone(v[1]),
+          _ => Unit.unit,
+        }
+      };
+      vec.free_all(v, Str.drop)
+    }
+    error(code) => Unit.unit,
+  };
+  0
+}

@@ -95,8 +95,8 @@ pub enum SysOp {
 
 /// The description of a program for [`SysOp::Spawn`], in words of 8 bytes: the number of words; the index `e` of the first one for
 /// the environment; the name of the file; the directory to start in, or 0; the arguments, then 0; from `e` on the environment,
-/// then 0. A text is given by its distance from the start. The texts lie behind the words, each with a zero byte at its end, and
-/// the last byte of the description is one. An implementation checks all of this (`EINVAL`), and may write addresses into the words.
+/// then 0. A text is given by its distance from the start and ends at a zero byte. An implementation checks that every text begins
+/// inside of the description, whose last byte is zero (`EINVAL`), and may write addresses into the words.
 pub const SPAWN_WORDS: i64 = 4;
 
 /// What the last operand of [`SysOp::Spawn`] asks for, added up.

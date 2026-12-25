@@ -295,6 +295,10 @@ pub(crate) fn emit_hold(asm: &mut Asm, place: Place, release: Label) {
     mov_r_rm(asm, RBP, Rm::R(R10));
     push(asm, R8);
     pop(asm, R9); // no system call here has a sixth operand
+    for handle in [RDI, R9] {
+        alu_imm(asm, 7, Rm::R(handle), 3);
+        asm.jcc(CC_B, bad);
+    }
     alu_imm(asm, 7, Rm::R(R10), HOLD_TEXT as i32);
     asm.jcc(CC_A, bad);
     alu_imm(asm, 7, Rm::R(RSI), hold::SILENT as i32);
@@ -310,6 +314,19 @@ pub(crate) fn emit_hold(asm: &mut Asm, place: Place, release: Label) {
     asm.jcc(CC_S, free);
     call(asm, 293, &[A(stack(PIPES)), N(CLOEXEC)]); // pipe2
     asm.jcc(CC_S, free);
+    // A program that was started without its standard files has the numbers 0 to 2 free, and what it prints would go into the pipe.
+    for end in [PIPES, PIPES + 4] {
+        let high = asm.label();
+        half(asm, RDI, stack(end));
+        alu_imm(asm, 7, Rm::R(RDI), 3);
+        asm.jcc(CC_AE, high);
+        call(asm, 72, &[R(RDI), N(1030), N(3)]); // fcntl: F_DUPFD_CLOEXEC
+        asm.jcc(CC_S, high);
+        half(asm, RDI, stack(end));
+        enc(asm, false, false, &[0x89], RAX, stack(end));
+        call(asm, 3, &[]);
+        asm.bind(high);
+    }
     // No signal ends the child before it is out of the way.
     put(asm, true, stack(ALL), -1);
     call(asm, 14, &[N(SIG_SETMASK), A(stack(ALL)), A(stack(OLD)), N(8)]);
