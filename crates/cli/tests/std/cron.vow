@@ -1,0 +1,43 @@
+// `std/cron.vow`: nights in which clocks change, both days given, and texts that are no schedules.
+// `ci/data_test.py cron` compares it with a search through all minutes.
+import "std/cron.vow";
+
+proc next_is(ref schedule: Str, t: i64, want: i64) -> Bool {
+  let ok(c) = cron.parse(schedule) else { wrong(field) => false };
+  match zone.of_today("Europe/Berlin") {
+    ok(z) => {
+      let r = option.or(cron.next(c, z, t), -1);
+      zone.free(z);
+      r == want
+    },
+    _ => false,
+  }
+}
+
+proc test.nights_when_clocks_change() -> Bool {
+  // 29 March 2026 has no 02:30: the job is due at 03:30 and then on the next day. 25 October has two, and it is due in the first one.
+  next_is("30 2 * * *", 1774738800, 1774747800) && next_is("30 2 * * *", 1774747800, 1774830600)
+    && next_is("30 2 * * *", 1792879200, 1792888200)
+    && next_is("30 2 * * *", 1792888200, 1792978200)
+  // Every hour is due in both.
+  && next_is("30 * * * *", 1792888200, 1792891800) && next_is("30 * * * *", 1774744200, 1774747800)
+}
+
+proc test.days() -> Bool {
+  // The 13th or a Friday: 1 January 2026 is a Thursday.
+  next_is("0 0 13 * FRI", 1767222000, 1767308400) && next_is("0 0 * * 7", 1767222000, 1767481200)
+    && next_is("0 0 30 2 *", 0, -1) && next_is("@monthly", 1767222000, 1769900400)
+}
+
+fn wrong_at(ref s: Str) -> i64 {
+  match cron.parse(s) {
+    ok(c) => -1,
+    wrong(field) => field,
+  }
+}
+
+proc test.refuses() -> Bool {
+  wrong_at("") == 0 && wrong_at("* * * *") == 0 && wrong_at("60 * * * *") == 1
+    && wrong_at("* * 0 * *") == 3 && wrong_at("*/0 * * * *") == 1 && wrong_at("* * * JANU *") == 4
+    && wrong_at("0 0 1 1 0") == -1
+}

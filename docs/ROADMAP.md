@@ -5,10 +5,14 @@ links. The order within a part is not a schedule.
 
 ## Trust
 
-- **The second checker does not check ownership.** Memory safety rests on `crates/linear` and on
-  lowering alone, so a mistake there is not caught by a second implementation.
-- **The path from source to core terms is the kernel's alone.** Parsing, desugaring and elaboration are
-  done once, so an error there makes both checkers check something else than what was written.
+- **The path from the body of a function to core terms is the kernel's alone.** Statements are read by a second
+  parser and compared with what was checked (LANGUAGE.md 9.6). The parsing, desugaring and elaboration of bodies happen
+  once: a mistake there can make a program do something else than its text, within what its statements promise. The language
+  server and the playground do not compare statements.
+- **The value of a first argument that a call leaves out is not compared with the text**, which does not say it. Both checkers check that
+  the types fit it (LANGUAGE.md 9.6).
+- **A generic function that gives back a function which borrows is refused only when the program is built** (`E3003`). `vow check` looks at one
+  declaration at a time and accepts the call (LANGUAGE.md 7.2, rule 9).
 - **Lowering and the backends are tested, not proved.** They are tested against a reference interpreter
   with random programs; optimised code has no bounds checks, so a mistake can corrupt memory.
 - **The laws of arrays, strings and vectors are axioms.** Tests evaluate them in a model; proving them
@@ -43,14 +47,18 @@ links. The order within a part is not a schedule.
 
 ## The library
 
-- **No time zones by name**, no letters beyond ASCII in the classes `\w` and `(?i)` of `regex`, no exponents in the
-  text of `decimal`, no ranges such as `^1.2` in `semver`.
+- **`regex` knows no letters beyond ASCII** in the classes `\w` and `(?i)`. `std/unicode.vow` has what it needs for them.
 - **`gzip` packs and unpacks whole texts.** A stream that does not fit into memory needs a version that
   goes on from where it stopped, as `csv` does.
-- **`regex` reads the whole text twice** where an expression has no word that every match must contain. The dates in a log take 3.7 times what
-  Rust's take.
-- **`deque` is two vectors back to back**, not a ring, and takes twice what Rust's takes for a queue. `base64` takes 1.6 times what a Rust
-  crate takes.
+- **`regex` reads forwards only.** Where every match ends at the end of the text (`\s+$`), Rust's crate begins there and takes a hundredth of
+  the time. Expressions without a word, with bytes at the beginning that are everywhere (`[0-9]+`), take up to 1.9 times what Rust's take.
+- **`deque` is two vectors back to back**, not a ring, and takes 1.2 to 1.4 times what Rust's takes for a queue. A ring has empty places, and
+  `vec` has no value for one.
+- **Digits are appended one at a time**, and the length of the text goes through memory for each. Writing numbers as JSON takes 1.5 (whole) to
+  2.3 times (floats) what `serde_json` takes. A builtin that appends eight bytes at once would help.
+- **`sort.vec` for numbers** compares two at a time and takes 1.1 to 1.7 times what `sort_unstable` of Rust takes.
+- **The search for several words** (`std/search.vow`) looks up tables of 16 bytes, which is one instruction with AVX2, NEON and `simd128` and a
+  loop on x86-64 without AVX2: `unlikely|likely|barrier` takes 60 times as long there. Few words could be compared without tables.
 
 ## Safety
 

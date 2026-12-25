@@ -1,0 +1,283 @@
+// When something is due that happens again and again, by the five fields of cron: `30 2 * * MON-FRI`.
+// `import "std/cron.vow";`
+//
+//   match cron.parse("*/15 8-17 * * MON-FRI") {
+//     ok(c) => cron.next(c, z, now),                    // `some(seconds)` since 1970, in the zone `z` of `std/zone.vow`
+//     wrong(field) => ..,                               // 1 to 5, or 0 if there are not five fields
+//   }
+//
+// The fields are minute, hour, day of the month, month and day of the week (0 and 7 are Sunday). Each is `*`, a number, a name (`JAN`, `MON`), a range
+// `1-5`, one with steps `*/15`, `10-40/10`, or several of these with a `,`. If both days are given, one of them is enough, as cron has it. There are also
+// `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly` and `@annually`.
+//
+// When clocks change, a job with an hour of its own is due once a day: for 02:30 in a night that leaves it out at 03:30, and in one that has it twice at the first
+// one. A job whose hour is `*` goes by the time that passes, and so misses nothing and is due in both hours.
+//
+// Tested against a search minute by minute in Python, around changes of clocks.
+
+import "std/calendar.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/time.vow";
+import "std/vec.vow";
+import "std/zone.vow";
+
+// Bit `n` of each number says whether `n` is meant. `either`: whether one of the two days is enough.
+type cron.Schedule {
+  schedule(minutes: i64, hours: i64, days: i64, months: i64, weekdays: i64, either: Bool),
+} derive (eq, show)
+
+type cron.Parsed { ok(schedule: cron.Schedule), wrong(field: i64) }
+
+// ----- Reading -----
+
+// The place of the three letters at `i` in `names`, from `first` on, or -1.
+fn cron.name(ref s: Str, i: i64, ref names: Str, k: i64) -> i64
+  where 0 <= k decreases Str.len(names) - k {
+  if k < Str.len(names) - 2 {
+    let same = text.lower_byte(text.byte_at(s, i)) == names[k]
+      && text.lower_byte(text.byte_at(s, i + 1)) == names[k + 1]
+      && text.lower_byte(text.byte_at(s, i + 2)) == names[k + 2];
+    if same { i64.div(k, 3) } else { cron.name(s, i, names, k + 3) }
+  } else {
+    -1
+  }
+}
+
+// A number or a name at `i`; `names` has those of three letters, of which the first one stands for `first`.
+fn cron.value(ref s: Str, i: i64, ref names: Str, first: i64) -> zone.Number {
+  let number(n, end) = zone.number(s, i, 4, -1);
+  if 0 <= n {
+    zone.Number.number(n, end)
+  } else {
+    let k = cron.name(s, i, names, 0);
+    if k < 0 { zone.Number.number(-1, i) } else { zone.Number.number(k + first, i + 3) }
+  }
+}
+
+fn cron.bits(from: i64, to: i64, step: i64, mask: i64) -> i64 where 0 < step decreases to - from {
+  if from <= to && 0 <= from && to < 64 {
+    let mask = i64.or(mask, i64.shl(1, from));
+    if step <= to - from { cron.bits(from + step, to, step, mask) } else { mask }
+  } else {
+    mask
+  }
+}
+
+// The parts of a field from `i` on, as bits; 0 if it is wrong.
+fn cron.parts(ref s: Str, i: i64, lo: i64, hi: i64, ref names: Str, mask: i64) -> i64
+  where 0 <= i decreases Str.len(s) - i {
+  let star = text.byte_at(s, i) == '*';
+  let number(from, end) = if star {
+    zone.Number.number(lo, i + 1)
+  } else {
+    cron.value(s, i, names, lo)
+  };
+  let range = !star && text.byte_at(s, end) == '-';
+  let number(to, end) = if range {
+    cron.value(s, end + 1, names, lo)
+  } else {
+    zone.Number.number(if star { hi } else { from }, end)
+  };
+  let steps = text.byte_at(s, end) == '/';
+  let number(step, end) = if steps {
+    zone.number(s, end + 1, 4, -1)
+  } else {
+    zone.Number.number(1, end)
+  };
+  // `5/10` is `5-59/10`.
+  let to = if steps && !star && !range { hi } else { to };
+  let more = text.byte_at(s, end) == ',';
+  if from < lo || hi < to || to < from || step < 1 || end <= i || (!more && end != Str.len(s)) {
+    0
+  } else {
+    let mask = cron.bits(from, to, step, mask);
+    if more {
+      if end < Str.len(s) { cron.parts(s, end + 1, lo, hi, names, mask) } else { 0 }
+    } else {
+      mask
+    }
+  }
+}
+
+fn cron.of_fields(ref v: vec.Vec(Str)) -> cron.Parsed {
+  if vec.len(v) == 5 {
+    let minutes = cron.parts(v[0], 0, 0, 59, "", 0);
+    let hours = cron.parts(v[1], 0, 0, 23, "", 0);
+    let days = cron.parts(v[2], 0, 1, 31, "", 0);
+    let months = cron.parts(v[3], 0, 1, 12, "janfebmaraprmayjunjulaugsepoctnovdec", 0);
+    let week = cron.parts(v[4], 0, 0, 7, "sunmontuewedthufrisat", 0);
+    let wrong = if minutes == 0 {
+      1
+    } else if hours == 0 {
+      2
+    } else if days == 0 {
+      3
+    } else {
+      if months == 0 { 4 } else if week == 0 { 5 } else { 0 }
+    };
+    if wrong == 0 {
+      // Sunday is 0 and 7. A field that begins with a star does not count as given.
+      let week = i64.and(i64.or(week, i64.shr_u(week, 7)), 127);
+      let either = text.byte_at(v[2], 0) != '*' && text.byte_at(v[4], 0) != '*';
+      cron.Parsed.ok(cron.Schedule.schedule(minutes, hours, days, months, week, either))
+    } else {
+      cron.Parsed.wrong(wrong)
+    }
+  } else {
+    cron.Parsed.wrong(0)
+  }
+}
+
+fn cron.short(ref s: Str) -> Str {
+  match s {
+    "@hourly" => "0 * * * *",
+    "@daily" => "0 0 * * *",
+    "@midnight" => "0 0 * * *",
+    "@weekly" => "0 0 * * 0",
+    "@monthly" => "0 0 1 * *",
+    "@yearly" => "0 0 1 1 *",
+    "@annually" => "0 0 1 1 *",
+    _ => "",
+  }
+}
+
+fn cron.fields(ref s: Str, i: i64, v: vec.Vec(Str)) -> vec.Vec(Str)
+  where 0 <= i decreases Str.len(s) - i {
+  let from = text.skip(s, i, false);
+  let to = text.skip(s, from, true);
+  if from < to && i < to && to <= Str.len(s) {
+    cron.fields(s, to, vec.push(v, text.slice(s, from, to)))
+  } else {
+    v
+  }
+}
+
+fn cron.parse(ref s: Str) -> cron.Parsed {
+  let t = text.trim(s);
+  let long = cron.short(t);
+  let v = if Str.len(long) == 0 {
+    cron.fields(t, 0, vec.new())
+  } else {
+    cron.fields(long, 0, vec.new())
+  };
+  let r = cron.of_fields(v);
+  let _ = vec.free_all(v, Str.drop);
+  let _ = Str.drop(t);
+  let _ = Str.drop(long);
+  r
+}
+
+// ----- Asking -----
+
+fn cron.has(mask: i64, n: i64) -> Bool { i64.and(i64.shr_u(mask, n), 1) == 1 }
+
+fn cron.has_day(c: cron.Schedule, day: i64) -> Bool {
+  let d = calendar.date_of(day);
+  let a = cron.has(c.days, d.day);
+  let b = cron.has(c.weekdays, calendar.weekday(day));
+  cron.has(c.months, d.month) && (if c.either { a || b } else { a && b })
+}
+
+// Whether something is due in the minute that a clock shows.
+fn cron.is_due(c: cron.Schedule, d: calendar.Date, hour: i64, minute: i64) -> Bool {
+  cron.has_day(c, calendar.day(d)) && cron.has(c.hours, hour) && cron.has(c.minutes, minute)
+}
+
+// The first bit of `mask` from `n` on, or 64.
+fn cron.next_bit(mask: i64, n: i64) -> i64 {
+  if n < 0 || 63 < n { 64 } else { i64.ctz(i64.shl(i64.shr_u(mask, n), n)) }
+}
+
+// The first minute of a day from `minute` on that is due, both counted from midnight, or -1.
+fn cron.minute_from(c: cron.Schedule, minute: i64) -> i64 {
+  let hour = i64.div(minute, 60);
+  let same = if cron.has(c.hours, hour) {
+    cron.next_bit(c.minutes, minute - hour * 60)
+  } else {
+    64
+  };
+  if same < 60 {
+    hour * 60 + same
+  } else {
+    let hour = cron.next_bit(c.hours, hour + 1);
+    if hour < 24 { hour * 60 + cron.next_bit(c.minutes, 0) } else { -1 }
+  }
+}
+
+// The first minute, counted from 1970 as a clock shows it, that is due from `minute` of `day` on, within `left` days; or -1. A day is 0 or later here.
+fn cron.shown_from(c: cron.Schedule, day: i64, minute: i64, left: i64) -> i64 decreases left {
+  if left <= 0 {
+    -9223372036854775808
+  } else {
+    let m = if cron.has_day(c, day) { cron.minute_from(c, minute) } else { -1 };
+    if 0 <= m { day * 1440 + m } else { cron.shown_from(c, day + 1, 0, left - 1) }
+  }
+}
+
+fn cron.no_time() -> i64 { -9223372036854775808 }
+
+// The first minute shown after the minute `m`. In eight years and a bit there is every date that there is, 29 February in 2096 and 2104 too.
+fn cron.shown_after(c: cron.Schedule, m: i64) -> i64 {
+  let day = time.floor_div(m + 1, 1440);
+  cron.shown_from(c, day, m + 1 - day * 1440, 2930)
+}
+
+// With an hour of its own: from the shown minute `m` on, the earliest moment after `t`. `best` is one that was found, `cron.no_time()` if none
+// was; a later minute can be an earlier moment where clocks are set forward.
+fn cron.by_clock(c: cron.Schedule, ref z: zone.Zone, t: i64, m: i64, best: i64, left: i64) -> i64
+  decreases left {
+  let next = if 0 < left { cron.shown_after(c, m) } else { cron.no_time() };
+  if next == cron.no_time() {
+    best
+  } else {
+    let day = time.floor_div(next, 1440);
+    let at = zone.pick(zone.at(z, calendar.date_of(day), 0, next - day * 1440, 0));
+    let found = best != cron.no_time();
+    if found && best <= at.seconds - 10800 {
+      best
+    } else {
+      let best = if t < at.seconds && (!found || at.seconds < best) { at.seconds } else { best };
+      if best != cron.no_time() && 10800 < next * 60 - (best + at.offset * 60) {
+        best
+      } else {
+        cron.by_clock(c, z, t, next, best, left - 1)
+      }
+    }
+  }
+}
+
+// Without an hour: by the time that passes from `t` on, and from one change of clocks to the next.
+fn cron.by_time(c: cron.Schedule, ref z: zone.Zone, t: i64, left: i64) -> i64 decreases left {
+  let offset = zone.kind_at(z, t).offset;
+  let next = cron.shown_after(c, time.floor_div(t + offset, 60));
+  if next == cron.no_time() || left <= 0 {
+    cron.no_time()
+  } else {
+    let at = next * 60 - offset;
+    match zone.next_change(z, t) {
+      none => at,
+      some(change) => if at < change {
+        at
+      } else {
+        // The moment of the change itself may be due.
+        let offset = zone.kind_at(z, change).offset;
+        let m = time.floor_div(change + offset, 60);
+        let first = m * 60 == change + offset && cron.shown_after(c, m - 1) == m;
+        if first { change } else { cron.by_time(c, z, change, left - 1) }
+      },
+    }
+  }
+}
+
+// The first moment after `seconds` at which it is due, in seconds since 1970; `none` if it never is, as on 30 February.
+fn cron.next(c: cron.Schedule, ref z: zone.Zone, seconds: i64) -> option.Option(i64) {
+  let r = if c.hours == 16777215 {
+    cron.by_time(c, z, seconds, 40)
+  } else {
+    let shown = time.floor_div(seconds + zone.kind_at(z, seconds).offset, 60);
+    // From some hours before on, for minutes that were left out by a change just now.
+    cron.by_clock(c, z, seconds, shown - 180, cron.no_time(), 4000)
+  };
+  if r == cron.no_time() { option.Option.none() } else { option.Option.some(r) }
+}

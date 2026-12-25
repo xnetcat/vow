@@ -1,0 +1,80 @@
+// Answers for `ci/data_test.py grammar`: `a` is a grammar, `b` a text. The tree as numbers, `rule,from,to,next` for each node, or what is wrong.
+import "cases.vow";
+import "std/grammar.vow";
+
+// What is wrong with the grammar `s`: 0 for nothing, 1 for its rules, 2 for how it is written, 3 for either, as reading ended there.
+proc state(ref s: Str) -> i64 {
+  match grammar.read(s) {
+    ok(g) => {
+      grammar.free(g);
+      0
+    },
+    wrong(_, why) => {
+      let r = if text.starts_with(why, "there is no rule with")
+        || text.starts_with(why, "this rule comes back") {
+        1
+      } else if text.starts_with(why, "this rule was")
+        || text.starts_with(why, "the first character") {
+        3
+      } else {
+        2
+      };
+      Str.drop(why);
+      r
+    },
+  }
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let r = match grammar.read(a) {
+    wrong(at, why) => {
+      Str.drop(why);
+      if op == "read" { "wrong" } else { $"grammar {at}" }
+    },
+    ok(g) => {
+      let r = if op == "read" {
+        "ok"
+      } else if op == "alike" {
+        let x = state(b);
+        match grammar.parse(g, b) {
+          ok(t) => {
+            grammar.free_tree(t);
+            if x == 2 { "read only by the grammar" } else { "yes" }
+          },
+          wrong(e) => {
+            grammar.free_error(e);
+            if x < 2 { "not read by the grammar" } else { "yes" }
+          },
+        }
+      } else {
+        match grammar.parse(g, b) {
+          wrong(e) => {
+            let what = grammar.message(g, b, e);
+            grammar.free_error(e);
+            what
+          },
+          ok(t) => {
+            let out = if op == "show" {
+              grammar.show(g, t, b)
+            } else {
+              for n in t.nodes with out: Str = "" {
+                let next = $"{out}{n.rule},{n.from},{n.to},{n.next} ";
+                Str.drop(out);
+                next
+              }
+            };
+            grammar.free_tree(t);
+            out
+          },
+        }
+      };
+      grammar.free(g);
+      r
+    },
+  };
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

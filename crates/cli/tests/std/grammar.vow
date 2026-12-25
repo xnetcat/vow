@@ -1,0 +1,101 @@
+// `std/grammar.vow`: trees, errors, and grammars that are refused. `ci/data_test.py grammar` compares it with a second interpreter.
+import "std/grammar.vow";
+
+// The tree of `s`, or what is wrong with the grammar or with `s`.
+proc tree(ref rules: Str, ref s: Str) -> Str {
+  match grammar.read(rules) {
+    wrong(at, why) => {
+      let r = $"{at}: {why}";
+      Str.drop(why);
+      r
+    },
+    ok(g) => {
+      let r = match grammar.parse(g, s) {
+        ok(t) => {
+          let r = grammar.show(g, t, s);
+          grammar.free_tree(t);
+          r
+        },
+        wrong(e) => {
+          let r = grammar.message(g, s, e);
+          grammar.free_error(e);
+          r
+        },
+      };
+      grammar.free(g);
+      r
+    },
+  }
+}
+
+proc is(ref rules: Str, ref s: Str, ref want: Str) -> Bool {
+  let r = tree(rules, s);
+  let same = r == want;
+  if !same { print_line(r) }
+  Str.drop(r);
+  same
+}
+
+proc test.sums() -> Bool {
+  let sums = r"""
+  sum     = product (('+' / '-') product)*   # the first rule is that of the whole text
+  product = _value (('*' / '/') _value)*
+  _value  = number / '(' sum ')'
+  number := [0-9]+ ('.' [0-9]+)?
+  _      := [ \n]*
+  """;
+  let good = is(
+    sums, " 1 + 2.5*3 ", "(sum (product (number \"1\")) (product (number \"2.5\") (number \"3\")))"
+  ) && is(sums, "((7))", "(sum (product (sum (product (sum (product (number \"7\")))))))")
+    && is(sums, "1 +\n  * 2", "line 2, column 3: expected number or \"(\"")
+    && is(sums, "1 2", "line 1, column 3: expected \"*\", \"/\", \"+\", \"-\" or the end")
+    && is(sums, "1.x", "line 1, column 3: expected [0-9]")
+    && is(sums, "", "line 1, column 1: expected number or \"(\"");
+  Str.drop(sums);
+  good
+}
+
+// Looking ahead: names that are not key words. Characters are not bytes.
+proc test.words() -> Bool {
+  let names = "all = (key / name)*  key := ('if' / 'in') ![a-z\u{e9}]  name := [a-z\\u{e9}]+  _ := ' '+";
+  let good = is(
+    names, "if iffy in int \u{e9}t\u{e9}",
+    "(all (key \"if\") (name \"iffy\") (key \"in\") (name \"int\") (name \"\u{e9}t\u{e9}\"))"
+  ) && is(names, "\u{e9} 1", "line 1, column 3: expected key, name or the end");
+  Str.drop(names);
+  good
+}
+
+proc test.without_blanks() -> Bool {
+  is("a = 'x' 'y'", "x y", "line 1, column 2: expected \"y\"")
+    && is("a = [^\\]\\n]* . b? b = \"\"", "ab]", "(a (b \"\"))")
+    && is("a = &'x' . / !'x' .", "y", "(a \"y\")")
+}
+
+proc test.refused() -> Bool {
+  is("", "", "0: there is no rule") && is("a = b", "", "4: there is no rule with this name")
+    && is("a = 'x' a = 'y'", "", "8: this rule was there before")
+    && is("a = 'x'? a", "", "0: this rule comes back to itself without having read anything")
+    && is(
+      "a = !b b = c c = 'x'* b", "",
+      "11: this rule comes back to itself without having read anything"
+    ) && is("a = (b", "", "6: `)` is missing")
+    && is("a = 'x", "", "6: a text ends without its quote")
+    && is("a = [b-a]", "", "5: the first character of a range comes after the last one")
+    && is("a = '\\q'", "", "5: this escape is not known")
+    && is("a = []", "", "5: a set without characters fits nothing")
+}
+
+// Deep ones end with an error, and many ways to read a text do not take long.
+proc test.deep() -> Bool {
+  let deep = for _ in 0..100000 with s: Str = "" { Str.push(s, '(') };
+  let good = is("a = '(' a ')' / 'x'", deep, "nested too deeply");
+  Str.drop(deep);
+  let open = for _ in 0..120 with s: Str = "" { Str.push(s, '(') };
+  let fast = is(
+    "a = b '1' / b '2' / b  b = '(' a ')' / '(' a ']' / 'x'", open,
+    "line 1, column 121: expected \"(\" or \"x\""
+  );
+  Str.drop(open);
+  good && fast
+}
