@@ -999,17 +999,14 @@ fn vec.append(ghost T: Own, v: vec.Vec(T), w: vec.Vec(T)) -> vec.Sized(T, vec.le
 
 // A list `[a, b, c]` as the value of a `const` is made of these three. They are not run: the
 // compiler puts the elements into the program.
-fn vec.table_none(ghost T: Own) -> vec.Table(T, 0) {
-  vec.new(T)
-}
+fn vec.table_none(ghost T: Own) -> vec.Table(T, 0) { vec.new(T) }
 
-fn vec.table_one(ghost T: Own, x: T) -> vec.Table(T, 1) {
-  vec.push(vec.new(T), x)
-}
+fn vec.table_one(ghost T: Own, x: T) -> vec.Table(T, 1) { vec.push(vec.new(T), x) }
 
 fn vec.table_join(
   ghost T: Own, ghost a: i64, ghost b: i64, v: vec.Table(T, a), w: vec.Table(T, b)
-) -> vec.Table(T, a + b) where a < 4611686018427387904, b < 4611686018427387904 {
+) -> vec.Table(T, a + b)
+  where a < 4611686018427387904, b < 4611686018427387904 {
   let sized(out) = vec.append(v, w);
   out
 }

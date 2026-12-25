@@ -10,19 +10,24 @@ type Player : Own { player(score: i64, id: i64) }
 fn by_score(ref a: Player, ref b: Player) -> Bool { a.score >= b.score }
 
 fn score_order() -> sort.Preorder(Player, by_score) {
-  sort.Preorder.preorder(Player, by_score, fn(x, y, ghost no) => auto, fn(x, y, z, ghost xy, ghost yz) => auto)
+  sort.Preorder.preorder(
+    Player, by_score, fn(x, y, ghost no) => auto, fn(x, y, z, ghost xy, ghost yz) => auto
+  )
 }
 
 // Who is first after `sort.vec` has no fewer points than anyone.
-fn laws.best(ghost v: vec.Vec(Player), ghost i: i64) -> vec.at(sort.vec(v, by_score), i).score <= vec.at(sort.vec(v, by_score), 0).score
+fn laws.best(ghost v: vec.Vec(Player), ghost i: i64) -> vec.at(sort.vec(v, by_score), i).score
+  <= vec.at(sort.vec(v, by_score), 0).score
   where 0 <= i, i < vec.len(sort.vec(v, by_score)) {
   ghost let is = sort.vec_ordered(Player, v, by_score, score_order(), 0, i);
   auto
 }
 
 // Of two players with as many points, the one who came first in the list stays first.
-fn laws.ties(ref v: vec.Vec(Player), i: i64, j: i64)
-  -> sort.place(vec.len(v), sort.stable_sorted(v, by_score).swaps, i) < sort.place(vec.len(v), sort.stable_sorted(v, by_score).swaps, j)
+fn laws.ties(
+  ref v: vec.Vec(Player), i: i64, j: i64
+) -> sort.place(vec.len(v), sort.stable_sorted(v, by_score).swaps, i)
+  < sort.place(vec.len(v), sort.stable_sorted(v, by_score).swaps, j)
   where 0 <= i, i < j, j < vec.len(sort.stable(v, by_score)), room: vec.len(v) <= 1000000,
     tie: vec.at(sort.stable(v, by_score), i).score == vec.at(sort.stable(v, by_score), j).score {
   sort.stable_keeps(Player, v, by_score, score_order(), i, j)
@@ -31,12 +36,17 @@ fn laws.ties(ref v: vec.Vec(Player), i: i64, j: i64)
 // Sorts by points, and proves of every two neighbours with as many that the one in front was in front.
 proc test.ties() -> Bool {
   let v = loop (i: i64 = 0, v: vec.Vec(Player) = vec.new()) -> vec.Vec(Player) {
-    if i < 3000 { continue(i + 1, vec.push(v, Player.player(i64.rem(i * i, 61), i))) } else { break(v) }
+    if i < 3000 {
+      continue(i + 1, vec.push(v, Player.player(i64.rem(i * i, 61), i)))
+    } else {
+      break(v)
+    }
   };
   let v = sort.stable(v, by_score);
   let good = loop (i: i64 = 1, good: Bool = vec.len(v) == 3000, ghost lo: 1 <= i) -> Bool {
     if i < vec.len(v) {
-      let points = v[i - 1].score > v[i].score || (v[i - 1].score == v[i].score && v[i - 1].id < v[i].id);
+      let points = v[i - 1].score > v[i].score
+        || (v[i - 1].score == v[i].score && v[i - 1].id < v[i].id);
       continue(i + 1, good && points)
     } else {
       break(good)
@@ -52,12 +62,16 @@ proc test.short_ways() -> Bool {
     if i < 100 { continue(i + 1, vec.push(v, Player.player(i64.div(i, 2), i))) } else { break(v) }
   };
   let down = loop (i: i64 = 0, v: vec.Vec(Player) = vec.new()) -> vec.Vec(Player) {
-    if i < 100 { continue(i + 1, vec.push(v, Player.player(100 - i64.div(i, 2), i))) } else { break(v) }
+    if i < 100 {
+      continue(i + 1, vec.push(v, Player.player(100 - i64.div(i, 2), i)))
+    } else {
+      break(v)
+    }
   };
   let up = sort.stable(up, by_score);
   let down = sort.stable(down, by_score);
-  let good = vec.len(up) == 100 && vec.len(down) == 100 && up[0].id == 98 && up[1].id == 99 && up[99].id == 1
-    && down[0].id == 0 && down[99].id == 99;
+  let good = vec.len(up) == 100 && vec.len(down) == 100 && up[0].id == 98 && up[1].id == 99
+    && up[99].id == 1 && down[0].id == 0 && down[99].id == 99;
   vec.free_all(up, fn(p) => match p { player(score, id) => Unit.unit });
   vec.free_all(down, fn(p) => match p { player(score, id) => Unit.unit });
   good
