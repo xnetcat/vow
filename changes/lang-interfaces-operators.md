@@ -1,0 +1,3 @@
+- `+`, `-`, `*`, `<`, `<=`, `>`, `>=`, `==` and `$"{x}"` work for every type with an instance of `std.Add`, `std.Sub`, `std.Mul`, `std.Ord`, `std.Equal` or `std.Show`, and in a function with `where T: std.Ord`. An order has to be total and transitive, or the program does not compile.
+- `instance std.Ord(D) by derive` and `instance std.Equal(D) by derive` write the comparison of all fields with the proofs of its laws.
+- `for x in v` and `v[i]` work for a type `D` with functions `D.len` and `D.at`.

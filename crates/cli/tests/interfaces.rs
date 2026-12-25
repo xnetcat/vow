@@ -228,3 +228,16 @@ fn what_cannot_be_derived() {
         ],
     );
 }
+
+/// For an interface of a program `by derive` takes the functions that the type has under the names of the members, and the laws are proved for them.
+#[test]
+fn derived_for_an_interface_of_a_program() {
+    let interface = "interface Size(T: Type) { fn size(a: T) -> i64; law size_low(a: T) -> 0 <= size(a); }\ntype Box { of(n: i64) }\n";
+    let dir = TempDir::new("instance-derive");
+    let good = format!("{interface}fn Box.size(b: Box) -> i64 {{ if 0 <= b.n {{ b.n }} else {{ 0 }} }}\ninstance Size(Box) by derive\nproc main() -> i64 {{ Size.size(Box.of(7)) }}\n");
+    write(&dir, &[("main.vow", &good)]);
+    let out = vow(&["run", s(&dir.path("main.vow"))]);
+    assert_eq!(out.status, Some(7), "{}", out.stderr);
+    refused(&format!("{interface}fn Box.size(b: Box) -> i64 {{ b.n }}\ninstance Size(Box) by derive\n"), "E20", &["size_low"]);
+    refused(&format!("{interface}instance Size(Box) by derive\n"), "E1129", &["size"]);
+}
