@@ -720,6 +720,24 @@ proc json.put(v: json.Value, name: Str, value: json.Value) -> json.Value {
   }
 }
 
+// The same, but `v` as it is when `value` is empty: `null`, `""`, `[]` or `{}`.
+proc json.put_full(v: json.Value, name: Str, value: json.Value) -> json.Value {
+  let empty = match ref value {
+    null => true,
+    text(s) => Str.len(s) == 0,
+    list(items) => vec.len(items) == 0,
+    object(names, values) => vec.len(names) == 0,
+    _ => false,
+  };
+  if empty {
+    Str.drop(name);
+    json.free(value);
+    v
+  } else {
+    json.put(v, name, value)
+  }
+}
+
 proc json.put_int(v: json.Value, name: Str, n: i64) -> json.Value {
   json.put(v, name, json.Value.int(n))
 }
@@ -894,6 +912,38 @@ proc json.field(
       }
     },
     _ => json.expected("an object"),
+  }
+}
+
+// The same for one that `json.put_full` wrote: one that is missing is read as the first of `null`, `""`, `[]` and `{}`
+// that `read` takes.
+proc json.field_or_empty(
+  ghost T: Own, ref v: json.Value, ref name: Str, read: proc(ref v: json.Value) -> json.As(T)
+) -> json.As(T) {
+  let there = match v {
+    object(names, values) => json.find_from(names, name, vec.len(names)) in 0..vec.len(values),
+    _ => true,
+  };
+  if there {
+    json.field(T, v, name, read)
+  } else {
+    for i in 0..4 with r: json.As(T) = json.As.error("") {
+      match r {
+        ok(x) => break(json.As.ok(x)),
+        error(why) => {
+          Str.drop(why);
+          let empty = match i {
+            0 => json.Value.null,
+            1 => json.Value.text(""),
+            2 => json.array(),
+            _ => json.object(),
+          };
+          let r = read(empty);
+          json.free(empty);
+          r
+        },
+      }
+    }
   }
 }
 

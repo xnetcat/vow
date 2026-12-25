@@ -1,4 +1,4 @@
-//! What a `derive` of the program gets of a type: its declaration as data (`derive.Type` of `std/derive.vow`), in a form
+//! What a `derive` of the program gets of a type: its declaration as data (`derive.Data` of `std/derive.vow`), in a form
 //! that `derive.start` there reads. Each part is a text after its length and a colon, a number is such a text, and a list
 //! is its length and its parts.
 //!

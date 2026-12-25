@@ -19,7 +19,7 @@ use vow_backend::{Exit, Interpreter};
 use vow_cache::{Cache, CachedEnv};
 use vow_core::{Diag, Name};
 use vow_kernel::sha256;
-use vow_syntax::{codes, not_a_derive, parse_file, DeriveCall, Derives, Globals, ParseOptions};
+use vow_syntax::{codes, check_made, not_a_derive, parse_file_expanding, DeriveCall, DeriveFile, Derives, Globals, ParseOptions, DERIVE_MODULE};
 
 use crate::effects::{Effects, Kind};
 use crate::{load, render, FIRST_USER_FILE, STD_FILES};
@@ -39,17 +39,6 @@ const START_FILE: u32 = u32::MAX - 2;
 
 type Hash = [u8; 32];
 
-/// A file of a program.
-#[derive(Clone)]
-pub struct DeriveFile {
-    pub number: u32,
-    pub path: String,
-    pub text: Rc<str>,
-    pub library: bool,
-    /// The files that it sees, besides those that every program has.
-    pub sees: Vec<u32>,
-}
-
 /// What is known after a file with a `derive` in it, or why it cannot be used.
 type Ready = Rc<Result<(Globals, CachedEnv), Vec<String>>>;
 
@@ -58,52 +47,62 @@ pub struct Runner {
     files: Vec<DeriveFile>,
     cache: Option<Cache>,
     hashes: RefCell<HashMap<u32, Hash>>,
-    ready: RefCell<HashMap<u32, Ready>>,
     /// Itself, for a `derive` in a file with a `derive`.
     me: Weak<Runner>,
 }
 
+/// An answer, or why there is none, which can take as long to find out.
+type Answer = Rc<Result<String, Vec<Diag>>>;
+
 /// The answers of this process, the oldest first: an editor asks for the same ones after every change of a text.
 #[derive(Default)]
 struct Answers {
-    known: HashMap<Hash, Rc<str>>,
+    known: HashMap<Hash, Answer>,
     order: VecDeque<Hash>,
     size: usize,
 }
 
 const MOST_ANSWERS: usize = 16 << 20;
+/// How many files with a `derive` stay checked: an editor has the same ones after every change of a type.
+const MOST_READY: usize = 4;
 
 thread_local! {
     static ANSWERS: RefCell<Answers> = RefCell::default();
+    static READY: RefCell<VecDeque<(Hash, Ready)>> = RefCell::default();
+}
+
+fn size(a: &Answer) -> usize {
+    a.as_ref().as_ref().map_or(1024, String::len)
 }
 
 impl Answers {
-    fn keep(&mut self, key: Hash, answer: Rc<str>) {
-        self.size += answer.len();
+    fn keep(&mut self, key: Hash, answer: Answer) {
+        self.size += size(&answer);
         match self.known.insert(key, answer) {
-            Some(old) => self.size -= old.len(),
+            Some(old) => self.size -= size(&old),
             None => self.order.push_back(key),
         }
         while self.size > MOST_ANSWERS {
             let Some(old) = self.order.pop_front() else { break };
-            self.size -= self.known.remove(&old).map_or(0, |a| a.len());
+            self.size -= self.known.remove(&old).map_or(0, |a| size(&a));
         }
     }
 }
 
 impl Runner {
     pub fn new(files: Vec<DeriveFile>, cache: Option<Cache>) -> Rc<Runner> {
-        Rc::new_cyclic(|me| Runner { files, cache, hashes: RefCell::default(), ready: RefCell::default(), me: me.clone() })
+        Rc::new_cyclic(|me| Runner { files, cache, hashes: RefCell::default(), me: me.clone() })
     }
 
-    /// For the program `loaded`.
-    pub fn of(loaded: &load::Loaded, cache: Option<Cache>) -> Rc<Runner> {
+    /// For the program `loaded`. `None` when it has no `derive`: `std/derive.vow` is not in it.
+    pub fn of(loaded: &load::Loaded, cache: impl FnOnce() -> Option<Cache>) -> Option<Rc<dyn Derives>> {
+        loaded.files.iter().find(|f| f.library && f.path == DERIVE_MODULE)?;
         let file = |n: &u32| {
             let f = loaded.file(*n)?;
             let sees = loaded.transitive_imports(*n);
             Some(DeriveFile { number: *n, path: f.path.clone(), text: Rc::from(f.text.as_str()), library: f.library, sees })
         };
-        Runner::new(loaded.order.iter().filter_map(file).collect(), cache)
+        Some(Runner::new(loaded.order.iter().filter_map(file).collect(), cache()))
     }
 
     fn file(&self, number: u32) -> Option<&DeriveFile> {
@@ -111,7 +110,7 @@ impl Runner {
     }
 
     /// The files that a `derive` in `file` depends on, itself the last.
-    fn needed(&self, file: &DeriveFile) -> Vec<&DeriveFile> {
+    fn needed<'a>(&'a self, file: &'a DeriveFile) -> Vec<&'a DeriveFile> {
         let sees: HashSet<u32> = file.sees.iter().copied().collect();
         self.files.iter().filter(|f| f.number != file.number && sees.contains(&f.number)).chain([self.file(file.number).unwrap_or(file)]).collect()
     }
@@ -133,26 +132,36 @@ impl Runner {
 
     /// Parses and checks `file` and what it needs.
     fn prepare(&self, file: &DeriveFile) -> Ready {
-        if let Some(r) = self.ready.borrow().get(&file.number) {
-            return r.clone();
+        let mut all = Vec::new();
+        for f in self.needed(file) {
+            all.extend(f.number.to_le_bytes());
+            all.extend(self.hash(f));
+            all.extend(sha256(f.path.as_bytes()));
+        }
+        let key = sha256(&all);
+        if let Some(r) = READY.with_borrow(|r| r.iter().find(|(k, _)| *k == key).map(|(_, r)| r.clone())) {
+            return r;
         }
         let ready = Rc::new(self.checked(file));
-        self.ready.borrow_mut().insert(file.number, ready.clone());
+        READY.with_borrow_mut(|r| {
+            r.truncate(MOST_READY - 1);
+            r.push_front((key, ready.clone()));
+        });
         ready
     }
 
     fn checked(&self, file: &DeriveFile) -> Result<(Globals, CachedEnv), Vec<String>> {
         let mut globals = Globals::with_builtins();
-        if let Some(me) = self.me.upgrade() {
-            globals.run_derives_with(me);
-        }
+        globals.run_derives_with(self.me.upgrade().map(|me| me as Rc<dyn Derives>));
         let mut checker = CachedEnv::with_recheck(self.cache.clone());
         let mut add = |number: u32, path: &str, text: &str, options: &ParseOptions| {
             let told = |ds: Vec<Diag>| ds.iter().take(1).map(|d| self.told(d, number, path, text)).collect::<Vec<_>>();
-            for d in parse_file(&mut globals, number, text, options).map_err(told)? {
-                checker.check_decl(&d).map_err(told)?;
+            let (decls, derived) = parse_file_expanding(&mut globals, number, text, options).map_err(told)?;
+            for d in decls {
+                let from = derived.iter().find(|m| m.span == d.span());
+                check_made(&d, from, |d| checker.check_decl(d)).map_err(told)?;
             }
-            Ok(())
+            Ok::<_, Vec<String>>(())
         };
         for (i, (path, text)) in STD_FILES.iter().enumerate() {
             add(i as u32, path, text, &ParseOptions { allow_builtin: true, visible: None })?;
@@ -188,13 +197,14 @@ impl Runner {
             return refuse(codes::DERIVE_SYSTEM, message, vec![way]);
         }
         let text = format!(
-            "proc {START}() -> Bool {{ derive.start(\"{}\", proc(ref d: derive.Type) => {function}(d)); true }}\n",
+            "proc {START}() -> Bool {{ derive.start(\"{}\", proc(ref d: derive.Data) => {function}(d)); true }}\n",
             literal(call.given)
         );
         // Who calls it with a type that is another one sees that here.
         let wrong = || refuse(codes::DERIVE_NOT_ONE, not_a_derive(function), Vec::new());
         let mut globals = globals.clone();
-        let Ok(decls) = parse_file(&mut globals, START_FILE, &text, &ParseOptions { allow_builtin: false, visible: None }) else {
+        let options = ParseOptions { allow_builtin: false, visible: None };
+        let Ok((decls, _)) = parse_file_expanding(&mut globals, START_FILE, &text, &options) else {
             return wrong();
         };
         let mut env = checker.env().clone();
@@ -265,21 +275,22 @@ impl Derives for Runner {
         };
         let key = self.key(call, file);
         if let Some(a) = ANSWERS.with_borrow(|a| a.known.get(&key).cloned()) {
-            return Ok(a.to_string());
+            let here = |ds: &Vec<Diag>| ds.iter().map(|d| Diag { span: call.span, ..d.clone() }).collect();
+            return a.as_ref().as_ref().map(String::clone).map_err(here);
         }
         let kept = self.cache.as_ref().and_then(|c| c.text(&key)).and_then(|t| String::from_utf8(t).ok());
         let answer = match kept {
-            Some(a) => a,
+            Some(a) => Ok(a),
             None => {
-                let a = self.answer(call, file)?;
-                if let Some(c) = &self.cache {
+                let a = self.answer(call, file);
+                if let (Some(c), Ok(a)) = (&self.cache, &a) {
                     c.keep_text(&key, a.as_bytes());
                 }
                 a
             }
         };
-        ANSWERS.with_borrow_mut(|a| a.keep(key, Rc::from(answer.as_str())));
-        Ok(answer)
+        ANSWERS.with_borrow_mut(|a| a.keep(key, Rc::new(answer.clone())));
+        answer
     }
 }
 
@@ -314,10 +325,10 @@ mod tests {
     fn answers_have_a_limit() {
         let mut a = Answers::default();
         for i in 0..40u8 {
-            a.keep([i; 32], Rc::from("x".repeat(1 << 20)));
+            a.keep([i; 32], Rc::new(Ok("x".repeat(1 << 20))));
         }
         assert!(a.size <= MOST_ANSWERS && a.known.len() == a.order.len() && a.known.contains_key(&[39; 32]) && !a.known.contains_key(&[0; 32]));
-        a.keep([39; 32], Rc::from("y"));
+        a.keep([39; 32], Rc::new(Ok("y".into())));
         assert_eq!(a.known.len(), a.order.len());
     }
 }

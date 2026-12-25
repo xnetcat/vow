@@ -43,6 +43,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("simd.vow", include_str!("../../../std/simd.vow")),
     ("simd32.vow", include_str!("../../../std/simd32.vow")),
     ("search.vow", include_str!("../../../std/search.vow")),
+    ("derive.vow", include_str!("../../../std/derive.vow")),
     ("sums.vow", include_str!("../../../std/sums.vow")),
     ("math.vow", include_str!("../../../std/math.vow")),
     ("text.vow", include_str!("../../../std/text.vow")),
@@ -366,7 +367,7 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
         }
         // Every name under `std.` belongs to the standard library.
         globals.reserve_prefix(STD_PREFIX);
-        globals.run_derives_with(derives::Runner::of(loaded, cache));
+        globals.run_derives_with(derives::Runner::of(loaded, || cache));
         if tests {
             globals.run_tests_of(loaded.first_file);
         }
@@ -432,17 +433,14 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
                 continue;
             }
             // The only call to the checker.
-            let checked = checker.check_decl(decl);
+            let checked = vow_syntax::check_made(decl, from, |d| checker.check_decl(d));
             let elaborated = match checked {
                 Ok(d) => d,
                 Err(ds) => {
                     if let Decl::Data(d) = decl {
                         refused.insert(d.name.to_string());
                     }
-                    diags.extend(match from {
-                        Some(from) => from.explained(decl, ds, |d| checker.check_decl(d).err().unwrap_or_default()),
-                        None => ds,
-                    });
+                    diags.extend(ds);
                     decl.clone()
                 }
             };

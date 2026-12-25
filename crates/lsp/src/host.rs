@@ -3,8 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use vow_cache::Cache;
 use vow_core::{Decl, Diag};
 use vow_kernel::Env;
+use vow_syntax::{DeriveFile, Derives};
 
 /// The texts of the files that an editor has open, by canonical path.
 pub type Open<'a> = &'a dyn Fn(&Path) -> Option<String>;
@@ -69,6 +71,8 @@ pub trait Host {
     fn reserved(&self) -> &'static str;
     /// Loads the program whose root is `root`, with the contents `text`.
     fn load(&self, root: &str, text: &str, open: Open) -> Program;
+    /// What runs the `derive`s in `files`, which are in the order in which they are checked.
+    fn derives(&self, files: Vec<DeriveFile>, cache: Option<Cache>) -> Rc<dyn Derives>;
     /// The canonical layout of `text`, the contents of `path`.
     fn format(&self, path: &str, text: &str, open: Open) -> Result<String, NotFormatted>;
     /// The message and the notes of a diagnostic as `vow check` shows them. `text` is that of its

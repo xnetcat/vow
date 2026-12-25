@@ -304,9 +304,9 @@ fn the_guide_lists_the_functions_of_a_module() {
     assert_eq!(vow(&["run", s(&file)]).stdout, "-3 -4 -1 -9\n");
     // The name of a part of the guide goes before that of a module.
     assert!(out(&["http"]).starts_with("## An HTTP server"));
-    let wrong = vow(&["guide", "vec.append"]);
+    let wrong = vow(&["guide", "vec.attach"]);
     assert_eq!(wrong.status, Some(2));
-    assert!(wrong.stderr.contains("the library has no `vec.append`: `vow guide vec`"), "{}", wrong.stderr);
+    assert!(wrong.stderr.contains("the library has no `vec.attach`: `vow guide vec`"), "{}", wrong.stderr);
 }
 
 /// agents.txt: the program checks and prints what is shown under the command that runs it.

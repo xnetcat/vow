@@ -974,7 +974,7 @@ impl<'a> Checker<'a> {
                 }
                 _ => None,
             },
-            Term::App { .. } => {
+            Term::Global { .. } | Term::App { .. } => {
                 let (head, args) = spine(t);
                 let Term::Global { name, .. } = head else { return None };
                 let ps = self.sigs.params(name).filter(|ps| self.sigs.projection(name) && ps.len() == args.len())?;

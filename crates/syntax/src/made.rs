@@ -6,8 +6,8 @@
 //! This crate cannot run anything. The driver gives it something that can: [`Derives`].
 //!
 //! The tokens of the text have positions in the text, in a file with the number [`MADE_FILE`], and the declarations are
-//! resolved with these. Then they get the position of the word, as those of the built-in words have it, and the first
-//! ones are kept: when one of them does not check, it is checked again with its own positions, to tell the line.
+//! resolved with these. Then they get the position of the word, as those of the built-in words have it. The first ones are
+//! kept and are those that are checked ([`check_made`]), so that an error can tell the line.
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -15,7 +15,7 @@ use std::rc::Rc;
 use vow_core::builtins::GlobalKind;
 use vow_core::{Decl, Diag, Span};
 
-use crate::ast::{self, Ident};
+use crate::ast::{self, Ident, Place};
 use crate::derive::{given, place, WORDS};
 use crate::lexer::Tok;
 use crate::notes::Noted;
@@ -27,6 +27,9 @@ use crate::{codes, lexer, Derived, Globals, Lookup, Vis};
 /// The file number of what a `derive` of the program made. No file has it, and no diagnostic that leaves this crate.
 pub const MADE_FILE: u32 = u32::MAX - 1;
 
+/// The module that every file with a `derive` in it imports.
+pub const DERIVE_MODULE: &str = "<std>/derive.vow";
+
 /// The most bytes that one `derive` may make for one type.
 pub const MOST_MADE: usize = 1 << 20;
 
@@ -34,6 +37,17 @@ pub const MOST_MADE: usize = 1 << 20;
 pub trait Derives {
     /// The answer of `derive.start` in `std/derive.vow` for the call.
     fn run(&self, call: &DeriveCall) -> Result<String, Vec<Diag>>;
+}
+
+/// A file of a program, for what runs a `derive`.
+#[derive(Clone)]
+pub struct DeriveFile {
+    pub number: u32,
+    pub path: String,
+    pub text: Rc<str>,
+    pub library: bool,
+    /// The files that it sees, besides those that every program has.
+    pub sees: Vec<u32>,
 }
 
 /// `function(type)`, for a word of a `derive`.
@@ -103,6 +117,10 @@ pub(crate) fn make(globals: &mut Globals, d: &ast::Decl, word: &Ident, file: Fil
             return None;
         }
     };
+    if globals.kind(crate::DERIVE_TYPE).is_none() {
+        diags.push(Diag::new(codes::DERIVE_NOT_ONE, word.span, not_one(&function)));
+        return None;
+    }
     let Some(runner) = globals.derives.0.clone() else {
         let message = format!("cannot derive `{}`: a `derive` of the program does not run here", word.name);
         diags.push(Diag::new(codes::DERIVE_RUN, word.span, message));
@@ -130,12 +148,10 @@ pub(crate) fn make(globals: &mut Globals, d: &ast::Decl, word: &Ident, file: Fil
     }
     let of = Of { word: &word.name, span: word.span, data: &name.name, text };
     // It sees what its own file sees, too. A name means the same everywhere, so nothing is mistaken for something else.
-    let seen: Option<HashSet<u32>> = vis.visible.map(|v| {
-        let its = globals.sees.get(&from).into_iter().flat_map(|s| s.iter().copied());
-        v.iter().copied().chain([from]).chain(its).collect()
-    });
+    let its: HashSet<u32> = globals.sees.get(&from).into_iter().flat_map(|s| s.iter().copied()).chain([from]).collect();
+    let seen: Option<HashSet<u32>> = vis.visible.map(|v| v.union(&its).copied().collect());
     let vis = Vis { file: vis.file, visible: seen.as_ref() };
-    let decls = declarations(globals, &of, vis, diags);
+    let decls = declarations(globals, &of, vis, its, diags);
     for x in &mut diags[before..] {
         *x = of.placed(std::mem::replace(x, Diag::new("", Span::NONE, "")));
     }
@@ -174,7 +190,7 @@ fn find(globals: &Globals, function: &str, word: &Ident, vis: Vis) -> Result<u32
 
 /// What is wrong with a function that cannot be used after `derive`.
 pub fn not_one(function: &str) -> String {
-    format!("`{function}` is no `derive`: expected `fn {function}(ref d: derive.Type) -> derive.Made`, or a `proc`")
+    format!("`{function}` is no `derive`: expected `fn {function}(ref d: derive.Data) -> derive.Made`, or a `proc`")
 }
 
 /// The words there are.
@@ -220,20 +236,26 @@ fn cut(line: &str) -> String {
     }
 }
 
-impl Derived {
-    /// The errors `found` of checking `decl`, which is one of these. For what a `derive` of the program made they are
-    /// those of `check`, which checks a declaration, for the same one with its positions in the text; then they say which line it is.
-    pub fn explained(&self, decl: &Decl, found: Vec<Diag>, check: impl FnOnce(&Decl) -> Vec<Diag>) -> Vec<Diag> {
-        let own = self.made.iter().flat_map(|m| m.0.iter()).find(|d| d.name() == decl.name());
-        let exact = own.map(check).filter(|e| e.iter().any(|d| d.span.file == MADE_FILE));
-        match exact {
-            Some(e) => e.into_iter().map(|d| placed(d, &self.word, &self.data, self.span, &self.text)).collect(),
-            None => found.into_iter().map(|d| d.note(crate::derived_note(&self.word))).collect(),
-        }
+/// Checks `decl` with `check`. When it is one of `from`, which a `derive` of the program made, `check` gets it with its
+/// positions in the made text, and an error says which line it is.
+pub fn check_made(decl: &Decl, from: Option<&Derived>, check: impl FnOnce(&Decl) -> Result<Decl, Vec<Diag>>) -> Result<Decl, Vec<Diag>> {
+    let exact = from.and_then(|f| f.made.as_ref()?.0.iter().find(|d| d.name() == decl.name()));
+    let told = |d: Diag| match from {
+        Some(f) if d.span.file == MADE_FILE => placed(d, &f.word, &f.data, f.span, &f.text),
+        // Nothing else has a position in such a text to show.
+        None if d.span.file == MADE_FILE => Diag { span: decl.span(), ..d },
+        Some(f) => d.note(crate::derived_note(&f.word)),
+        None => d,
+    };
+    match (check(exact.unwrap_or(decl)), exact) {
+        (Ok(d), Some(_)) => Ok(vow_core::place::at(&d, decl.span())),
+        (Ok(d), None) => Ok(d),
+        (Err(found), _) => Err(found.into_iter().map(told).collect()),
     }
 }
 
-fn declarations(globals: &mut Globals, of: &Of, vis: Vis, diags: &mut Vec<Diag>) -> Vec<Decl> {
+/// The declarations of the text. `its` are the files that the `derive` sees.
+fn declarations(globals: &mut Globals, of: &Of, vis: Vis, its: HashSet<u32>, diags: &mut Vec<Diag>) -> Vec<Decl> {
     let before = diags.len();
     let tokens = lexer::lex(MADE_FILE, of.text, diags);
     if let Some(t) = tokens.first().filter(|t| t.tok == Tok::Import) {
@@ -252,7 +274,7 @@ fn declarations(globals: &mut Globals, of: &Of, vis: Vis, diags: &mut Vec<Diag>)
     if diags.len() > before {
         return Vec::new();
     }
-    let was = std::mem::replace(&mut globals.making, true);
+    let was = globals.making.replace(Rc::new(its));
     let tested = globals.tested.take();
     let out = resolve_items(globals, items, File { src: of.text, vis, allow_builtin: false }, &mut Noted::default(), &mut Vec::new(), diags);
     (globals.making, globals.tested) = (was, tested);
@@ -285,30 +307,37 @@ fn allowed(of: &Of, d: &ast::Decl, diags: &mut Vec<Diag>) {
     }
 }
 
-/// Reports the options of `d` that none of `read` is, where each is a word and an option that it read.
+/// Reports the options of `d` that nobody read. Each of `read` is a word and an option of it with the part that it stands
+/// behind, as in `field.name`.
 pub(crate) fn unread(d: &ast::Decl, read: &[(String, String)], diags: &mut Vec<Diag>) {
     let ast::Decl::Data { attrs, derives, .. } = d else { return };
-    let of = |n: &str| match n.split_once('.') {
-        Some((word, option)) => read.iter().any(|(w, o)| w.split('.').next() == Some(word) && o == option),
-        None => read.iter().any(|(_, o)| o == n),
+    let of = |part: &str, n: &str| {
+        let (word, option) = n.split_once('.').map_or((None, n), |(w, o)| (Some(w), o));
+        let is = |r: &str| r.split_once('.') == Some((part, option));
+        read.iter().any(|(w, r)| word.is_none_or(|x| w.split('.').next() == Some(x)) && is(r))
     };
     for (i, a) in attrs.iter().enumerate() {
         let name = a.name.name.as_str();
+        let (part, called) = match a.on {
+            Place::Type => ("type", "a type"),
+            Place::Ctor(_) => ("ctor", "a constructor"),
+            Place::Field(..) => ("field", "a field"),
+        };
         if attrs[..i].iter().any(|b| b.on == a.on && b.name.name == name) {
             diags.push(Diag::new(codes::DERIVE_OPTION, a.span, format!("the option `@{name}` is there twice")));
-        } else if !of(name) {
+        } else if !of(part, name) {
             let message = match derives.is_empty() {
                 true => format!("nothing reads the option `@{name}`: the type has no `derive`"),
-                false => format!("nothing reads the option `@{name}`: no word of this `derive` has it"),
+                false => format!("nothing reads the option `@{name}` behind {called}: no word of this `derive` has it there"),
             };
-            let mut known: Vec<&str> = read.iter().map(|(_, o)| o.as_str()).collect();
+            let mut known: Vec<&str> = read.iter().filter_map(|(_, r)| Some(r.split_once('.').filter(|(p, _)| *p == part)?.1)).collect();
             known.sort_unstable();
             known.dedup();
             let near = similar(name, known.iter().copied());
             let note = match (near.first(), known.is_empty()) {
                 (Some(n), _) => format!("did you mean `@{n}`?"),
-                (None, true) => "its words read no options".to_string(),
-                (None, false) => format!("there are {}", known.iter().map(|o| format!("`@{o}`")).collect::<Vec<_>>().join(", ")),
+                (None, true) => format!("its words read no options behind {called}"),
+                (None, false) => format!("behind {called} there are {}", known.iter().map(|o| format!("`@{o}`")).collect::<Vec<_>>().join(", ")),
             };
             diags.push(Diag::new(codes::DERIVE_OPTION, a.span, message).note(note));
         }

@@ -92,7 +92,23 @@ pub struct Expr {
 #[derive(Clone, Debug)]
 pub struct ArgGroup {
     pub args: Vec<Expr>,
+    /// The arguments that are written with the name of their parameter. [`crate::implied`] compares
+    /// these with the declaration and takes them away.
+    pub names: Vec<ArgName>,
     pub span: Span,
+}
+
+impl ArgGroup {
+    pub fn new(args: Vec<Expr>, span: Span) -> ArgGroup {
+        ArgGroup { args, names: Vec::new(), span }
+    }
+}
+
+/// The name before an argument, `count = 3`, and which of the arguments that are written it is.
+#[derive(Clone, Debug)]
+pub struct ArgName {
+    pub at: usize,
+    pub name: Ident,
 }
 
 #[derive(Clone, Debug)]
@@ -117,6 +133,8 @@ pub enum ExprKind {
     },
     Continue {
         args: Vec<Expr>,
+        /// As in [`ArgGroup`]: those of the variables of the loop.
+        names: Vec<ArgName>,
     },
     Break {
         value: Box<Expr>,
@@ -472,6 +490,8 @@ pub enum Decl {
         export: bool,
         /// The services after `needs`; the parser accepts them only on a `proc`.
         needs: Vec<Need>,
+        /// `const NAME: ret = body;`: a `fn` without parameters that is used without `()`.
+        constant: bool,
         span: Span,
     },
     /// `builtin fn`, `builtin proc` or `extern proc`. A builtin's span starts at the

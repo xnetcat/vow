@@ -107,7 +107,7 @@ pub const DERIVE_FUNCTION: &str = "E1041";
 pub const DERIVE_FIELD: &str = "E1042";
 /// A ghost field that `from_json` or a generator cannot fill in.
 pub const DERIVE_PROOF: &str = "E1043";
-/// A word after `derive` names something that is no `fn` or `proc` from `ref derive.Type` to `derive.Made` of another file.
+/// A word after `derive` names something that is no `fn` or `proc` from `ref derive.Data` to `derive.Made` of another file.
 pub const DERIVE_NOT_ONE: &str = "E1085";
 /// A `derive` of the program that does not end, needs too much memory or stops.
 pub const DERIVE_RUN: &str = "E1086";
@@ -161,6 +161,11 @@ pub const FIELD_TWICE: &str = "E0122";
 pub const NO_BOUND: &str = "E0123";
 pub const FOR_CONTINUE: &str = "E0124";
 pub const FOR_OVER: &str = "E0125";
+/// `f(count = 3)` where the parameter at that place has another name, or none.
+pub const ARGUMENT_NAME: &str = "E0126";
+pub const CONST_VALUE: &str = "E0127";
+/// A pattern would give the name of a constant to whatever value is there.
+pub const CONST_PATTERN: &str = "E0128";
 
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -208,7 +213,7 @@ pub const ALL: &[(&str, &str)] = &[
     (DERIVE_FUNCTION, "a type does not have the function that is needed: for a field, by a `derive` of the type around it; for a parameter of a test, `gen`, from `import \"std/gen.vow\";` or `derive (gen)`"),
     (DERIVE_FIELD, "`derive` for a field whose type has no name, such as a function type"),
     (DERIVE_PROOF, "`derive (json)` or `derive (gen)` for a ghost field that is not an equation"),
-    (DERIVE_NOT_ONE, "a word after `derive` that names something other than a `fn` or `proc` from `ref derive.Type` to `derive.Made` in an imported file"),
+    (DERIVE_NOT_ONE, "a word after `derive` that names something other than a `fn` or `proc` from `ref derive.Data` to `derive.Made` in an imported file"),
     (DERIVE_RUN, "a `derive` of the program that does not end, needs too much memory or stops"),
     (DERIVE_SYSTEM, "a `derive` of the program that reaches the system"),
     (DERIVE_REFUSED, "a `derive` of the program that says it cannot be used for this type"),
@@ -235,4 +240,7 @@ pub const ALL: &[(&str, &str)] = &[
     (NO_BOUND, "`type T = ..` without a `where`"),
     (FOR_CONTINUE, "`continue` in a `for` with more values than the loop has"),
     (FOR_OVER, "`for x in v` over a value that nothing owns"),
+    (CONST_VALUE, "a `const` with a value that is not made of literals, operators, constructors and other constants, or a list that does not fit its type"),
+    (ARGUMENT_NAME, "an argument with a name that is not that of the parameter at its place"),
+    (CONST_PATTERN, "the name of a constant in a pattern, which does not compare with it"),
 ];

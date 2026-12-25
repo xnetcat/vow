@@ -7,6 +7,7 @@
 
 use crate::ast::{self, Arm as SArm, BinOp, Expr, ExprKind, Param as SParam, Stmt};
 use crate::codes;
+use crate::constant;
 use crate::depth::{self, MAX_CORE_DEPTH};
 use crate::derive;
 use crate::habits::instead_of_name;
@@ -152,18 +153,14 @@ pub(crate) fn resolve_items(
                 if good {
                     out.extend(group.map(Decl::Rec));
                 }
-                for (n, i) in own {
-                    globals.insert_implied(n, i);
-                }
+                globals.insert_own(own);
                 for d in tests.iter().filter(|_| good) {
                     out.extend(property(globals, d, file, derived, diags));
                 }
             }
             Item::Decl(mut d) if matches!(*d, ast::Decl::Service { .. }) => {
                 let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), diags);
-                for (n, i) in own {
-                    globals.insert_implied(n, i);
-                }
+                globals.insert_own(own);
                 let ast::Decl::Service { name, params, ops, span } = *d else { continue };
                 let before = diags.len();
                 let (service, decls) = services::declare(&name, &params, &ops, span, globals, vis, diags);
@@ -212,9 +209,7 @@ pub(crate) fn resolve_items(
                         out.push(decl);
                     }
                 }
-                for (n, i) in own {
-                    globals.insert_implied(n, i);
-                }
+                globals.insert_own(own);
                 if let Some((n, i)) = ty {
                     globals.insert_type(n, derive::TypeInfo { read_with, ..i });
                 }
@@ -400,6 +395,13 @@ fn register_header(globals: &mut Globals, h: Header, file: u32) {
             }
         }
         HeaderKind::Axiom => globals.insert(h.name, GlobalKind::Const, file),
+        HeaderKind::Const { table } => {
+            let unfold = unfold_name(&h.name);
+            globals.insert_constant(h.name, file);
+            if table && !globals.is_taken(&unfold) {
+                globals.insert(unfold, GlobalKind::Fn { params: 0 }, file);
+            }
+        }
         HeaderKind::TypeConst { params } => globals.insert(h.name, GlobalKind::TypeConst { params }, file),
         HeaderKind::Service => {
             globals.services.insert(h.name.clone(), Rc::new(services::Service::failed()));
@@ -409,9 +411,11 @@ fn register_header(globals: &mut Globals, h: Header, file: u32) {
 }
 
 enum Head {
+    /// `K.f..` where this many bytes are the name of a constant `K`.
+    Part(usize),
     Underscore,
     Local(u32),
-    /// `x.f..` where `x` is this local variable and no visible global has that name.
+    /// `x.f..` where `x` is this local variable and no visible global but a constant has that name.
     Field(u32),
     Special(&'static str, usize),
     Global(GlobalKind),
@@ -501,6 +505,16 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// Reports a constant `a.b.c` beside another one `a.b`, whose field `c` has the same path.
+    fn constant_name_ok(&mut self, id: &ast::Ident) -> bool {
+        let Some(other) = self.globals.overlapping_constant(&id.name).map(str::to_string) else { return true };
+        let (short, long) = if other.len() < id.name.len() { (&other, &id.name) } else { (&id.name, &other) };
+        let message =
+            format!("two meanings of a name: expected a name that is no field of another constant, found `{long}` beside `{short}`");
+        self.error(codes::DUPLICATE_DECL, id.span, message);
+        false
+    }
+
     /// Reports the first expression whose core term would be too deep to build safely.
     /// Each expression comes with the number of binders around it: the kernel nests
     /// parameters and fields into `Pi` chains, so a wide declaration is a deep term.
@@ -525,17 +539,24 @@ impl<'a> Resolver<'a> {
     /// Declares the function `d` by its name and its number of parameters. False when the name
     /// cannot be declared, which is reported.
     fn declare_function(&mut self, d: &ast::Decl) -> bool {
-        let ast::Decl::Fn { kind, name, params, .. } = d else { return false };
-        let ok = self.decl_name_ok(name);
+        let ast::Decl::Fn { kind, name, params, constant, .. } = d else { return false };
+        let ok = self.decl_name_ok(name) && (!constant || self.constant_name_ok(name));
         if ok {
-            self.insert(name.name.clone(), fn_kind(*kind, count(params.len())));
+            if *constant {
+                self.globals.insert_constant(name.name.clone(), self.vis.file);
+            } else {
+                self.insert(name.name.clone(), fn_kind(*kind, count(params.len())));
+            }
         }
         ok
     }
 
     /// The function `d`, for which [`Resolver::declare_function`] returned `ok`.
     fn function(&mut self, d: ast::Decl, ok: bool) -> Option<FnDecl> {
-        let ast::Decl::Fn { kind, name: id, params, ret, decreases, body, export, needs: _, span } = d else { return None };
+        let ast::Decl::Fn { kind, name: id, params, ret, decreases, body, export, needs: _, constant, span } = d else { return None };
+        if constant {
+            self.constant(&id.name, &body);
+        }
         let env = hoist::Env { globals: self.globals, vis: self.vis };
         let reported = self.diags.len();
         let mut body = hoist::hoist_fn(env, kind, &params, &ret, decreases.as_ref(), body, self.diags);
@@ -565,7 +586,19 @@ impl<'a> Resolver<'a> {
         if let Some(at) = unfold {
             self.declare_unfold(&id.name, count(n), at);
         }
-        Some(FnDecl { kind, name: name(&id.name), params: core_params, ret, body, export, decreases, span })
+        Some(FnDecl { kind, name: name(&id.name), params: core_params, ret, body, export, decreases, constant, span })
+    }
+
+    /// Reports the first part of the value `e` of the constant `name` that is not known before the program
+    /// runs.
+    fn constant(&mut self, name: &str, e: &Expr) {
+        if let Some((at, what)) = constant::unknown(name, e, self.globals, self.vis) {
+            let message = format!("expected literals, operators, constructors and other constants as the value of a `const`, found {what}");
+            self.diags.push(
+                Diag::new(codes::CONST_VALUE, at.span, message)
+                    .note("hint: a `fn` without parameters may compute its value: `fn limit() -> i64 { .. }`, used as `limit()`"),
+            );
+        }
     }
 
     /// Resolves one declaration. Returns `None` when it is too deep to resolve; the
@@ -757,9 +790,15 @@ impl<'a> Resolver<'a> {
             _ => {}
         }
         let found = self.globals.lookup(path, self.vis);
-        if !matches!(found, Lookup::Found(_)) {
+        // A constant looks like a field, so the variable or the shorter constant in front of it wins. A function does not: it
+        // is called.
+        let constant = self.globals.is_constant(path, self.vis);
+        if constant || !matches!(found, Lookup::Found(_)) {
             if let Some(i) = path.split_once('.').and_then(|(x, _)| self.lookup(x)) {
                 return Head::Field(i);
+            }
+            if let Some(n) = self.constant_before(path).filter(|n| !constant || self.globals.is_constant(&path[..*n], self.vis)) {
+                return Head::Part(n);
             }
         }
         match found {
@@ -767,6 +806,25 @@ impl<'a> Resolver<'a> {
             Lookup::Hidden => Head::Hidden,
             Lookup::Missing => Head::Unknown,
         }
+    }
+
+    /// Reports a variable in what a `derive` of the program made that is in the way of something that the file of that
+    /// `derive` sees under the same name. One of the two is a name of the type, and which of them is meant nobody can tell.
+    fn captured(&mut self, path: &str, span: Span) {
+        let Some(its) = &self.globals.making else { return };
+        let vis = Vis { file: self.vis.file, visible: Some(its) };
+        let sees = |g: &Globals| g.file_of(path).is_some_and(|f| its.contains(&f)) && g.visible_kind(path, vis).is_some();
+        if sees(self.globals) && matches!(self.classify(path), Head::Local(_) | Head::Field(_)) {
+            let message = format!("`{path}` is a variable here, and also a name that the `derive` sees: it could mean either");
+            let note = "give one of the two another name; in a `derive`, `derive.fresh` makes one for a variable";
+            self.diags.push(Diag::new(codes::DERIVE_CAPTURE, span, message).note(note));
+        }
+    }
+
+    /// The length of the longest name of a constant that `path` starts with.
+    fn constant_before(&self, path: &str) -> Option<usize> {
+        let constant = |n: &usize| matches!(self.globals.lookup(&path[..*n], self.vis), Lookup::Found(GlobalKind::Const));
+        path.rmatch_indices('.').map(|(n, _)| n).find(constant).filter(|n| &path[..*n] != I64)
     }
 
     fn underscore_error(&mut self, span: Span) {
@@ -842,10 +900,12 @@ impl<'a> Resolver<'a> {
 
     /// A name that is not the callee of a call.
     fn name_ref(&mut self, path: &str, span: Span) -> TermRef {
+        self.captured(path, span);
         match self.classify(path) {
             Head::Underscore => self.underscore_error(span),
             Head::Local(idx) => return Rc::new(Term::Var { idx, span }),
             Head::Field(idx) => return self.field_access(idx, path, span),
+            Head::Part(n) => return self.part_access(n, path, span),
             Head::Special(form, arity) => self.special_error(form, arity, None, span),
             Head::Global(GlobalKind::Fn { params: 0 } | GlobalKind::Proc { params: 0 }) => {
                 self.error(codes::ZERO_PARAM_CALL, span, format!("`{path}` has no parameters: expected `{path}()`, found `{path}`"))
@@ -870,6 +930,12 @@ impl<'a> Resolver<'a> {
         }
         let var = Rc::new(Term::Var { idx, span });
         path.split('.').skip(1).fold(var, |scrut, f| Rc::new(Term::Field { scrut, field: name(f), span }))
+    }
+
+    /// The field access `path`, whose first `n` bytes are the name of a constant.
+    fn part_access(&mut self, n: usize, path: &str, span: Span) -> TermRef {
+        let (constant, fields) = (global(&path[..n], span), path[n..].trim_start_matches('.'));
+        fields.split('.').fold(constant, |scrut, f| Rc::new(Term::Field { scrut, field: name(f), span }))
     }
 
     fn args(&mut self, args: &[Expr]) -> Vec<TermRef> {
@@ -922,6 +988,7 @@ impl<'a> Resolver<'a> {
         let Some((g0, rest)) = groups.split_first() else {
             return self.name_ref(path, span);
         };
+        self.captured(path, span);
         match self.classify(path) {
             Head::Underscore => {
                 self.underscore_error(span);
@@ -929,12 +996,16 @@ impl<'a> Resolver<'a> {
                 self.apply(hole(span), rest, None)
             }
             Head::Local(idx) => self.apply(Rc::new(Term::Var { idx, span }), groups, None),
-            Head::Field(_) if g0.args.is_empty() => {
+            here @ (Head::Field(_) | Head::Part(_)) if g0.args.is_empty() => {
+                let of = match here {
+                    Head::Part(n) => &path[..n],
+                    _ => path.split('.').next().unwrap_or(path),
+                };
                 self.diags.push(
                     Diag::new(
                         codes::EMPTY_ARGS,
                         Span::new(span.file, span.start, g0.span.end),
-                        format!("empty argument list: a field of `{}` cannot be called with `()`", path.split('.').next().unwrap_or(path)),
+                        format!("empty argument list: a field of `{of}` cannot be called with `()`"),
                     )
                     .note("hint: there are no methods; the value is an argument, as in `Str.len(s)`, `Array.len(a)` and `vec.len(v)`"),
                 );
@@ -942,6 +1013,10 @@ impl<'a> Resolver<'a> {
             }
             Head::Field(idx) => {
                 let head = self.field_access(idx, path, span);
+                self.apply(head, groups, None)
+            }
+            Head::Part(n) => {
+                let head = self.part_access(n, path, span);
                 self.apply(head, groups, None)
             }
             Head::Special(form, arity) => {
@@ -974,6 +1049,10 @@ impl<'a> Resolver<'a> {
                     hole(g0.span)
                 };
                 self.apply(head, rest, None)
+            }
+            Head::Global(GlobalKind::Const) if g0.args.is_empty() => {
+                self.error(codes::EMPTY_ARGS, g0.span, format!("`{path}` is not a function: expected `{path}`, found `{path}()`"));
+                self.apply(global(path, span), rest, None)
             }
             Head::Global(GlobalKind::Proc { params }) => {
                 let a = self.args(&g0.args);
@@ -1051,7 +1130,7 @@ impl<'a> Resolver<'a> {
                 acc.unwrap_or_else(|| hole(span))
             }
             ExprKind::Loop { vars, ret, body } => self.loop_expr(vars, ret, body, span),
-            ExprKind::Continue { args } => {
+            ExprKind::Continue { args, .. } => {
                 let args = self.args(args);
                 match self.loops.last() {
                     Some(Some(n)) if *n != args.len() && *n != ANY => {
@@ -1331,7 +1410,7 @@ impl<'a> Resolver<'a> {
 }
 
 /// Whether `name` is the constructor `word` of a type: `Shape.dot` for `dot`. Types begin with a capital letter.
-fn is_constructor(name: &str, word: &str) -> bool {
+pub(crate) fn is_constructor(name: &str, word: &str) -> bool {
     let owner = name.rsplit_once('.').filter(|(_, last)| *last == word).map(|(owner, _)| owner.rsplit('.').next().unwrap_or(owner));
     owner.is_some_and(|o| o.starts_with(|c: char| c.is_ascii_uppercase()))
 }

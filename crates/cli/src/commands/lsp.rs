@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use vow_cache::Cache;
 use vow_core::{Decl, Diag};
 use vow_kernel::Env;
 use vow_lsp::engine::{identity, Engine};
@@ -10,6 +11,7 @@ use vow_lsp::host::{Host, NotFormatted, Open, Program, ProgramFile, Rules};
 use vow_lsp::json::Json;
 use vow_lsp::session::Session;
 use vow_lsp::{query, server};
+use vow_syntax::{DeriveFile, Derives};
 
 use super::Failure;
 use crate::fmt::FormatError;
@@ -145,6 +147,10 @@ impl Host for Driver {
             diags: loaded.diags.clone(),
             rules: Rc::new(Loaded(loaded)),
         }
+    }
+
+    fn derives(&self, files: Vec<DeriveFile>, cache: Option<Cache>) -> Rc<dyn Derives> {
+        crate::derives::Runner::new(files, cache)
     }
 
     fn format(&self, path: &str, text: &str, open: Open) -> Result<String, NotFormatted> {

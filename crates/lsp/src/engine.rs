@@ -29,7 +29,7 @@ use vow_cache::{Cache, CachedEnv, Memory};
 use vow_core::builtins::UNFOLD_SUFFIX;
 use vow_core::{Decl, Diag, Name, Span};
 use vow_kernel::{sha256, Look, Proofs};
-use vow_syntax::{derived_note, import_section, parse_file_partly, Derived, Globals, ParseOptions};
+use vow_syntax::{import_section, parse_file_partly, DeriveFile, Derived, Derives, Globals, ParseOptions, DERIVE_MODULE};
 
 use crate::disk;
 use crate::host::{Host, Program, Rules};
@@ -109,6 +109,21 @@ impl Loaded {
     /// The file that was loaded, the first one.
     pub fn root(&self) -> Option<&LoadedFile> {
         self.files.first()
+    }
+
+    /// What runs the `derive`s that `file` can use. `None` when it can use none.
+    fn derives(&self, file: &LoadedFile, host: &dyn Host, cache: Option<Cache>) -> Option<Rc<dyn Derives>> {
+        let module = self.files.iter().find(|f| f.library && f.path == DERIVE_MODULE)?;
+        file.visible.contains(&module.file).then(|| {
+            let of = |f: &LoadedFile| DeriveFile {
+                number: f.file,
+                path: f.path.clone(),
+                text: f.text.clone(),
+                library: f.library,
+                sees: f.visible.clone(),
+            };
+            host.derives(self.order().map(of).collect(), cache)
+        })
     }
 
     fn index(&self, number: u32) -> usize {
@@ -796,6 +811,7 @@ impl Engine {
             }
             let visible: HashSet<u32> = file.visible.iter().copied().collect();
             let options = ParseOptions { allow_builtin: file.library, visible: Some(&visible) };
+            globals.run_derives_with(loaded.derives(file, &*self.host, self.cache.clone()));
             let mut derived = Vec::new();
             let (decls, diags) = parse_file_partly(&mut globals, file.file, &file.text, &options, &mut Vec::new(), &mut derived);
             Front { file: file.file, decls, derived, diags }
@@ -899,7 +915,7 @@ impl Engine {
                 None => Some(self.prelude().copy()),
             };
             let (Some(state), Some(file)) = (state, pass.loaded.order().nth(pass.stages.len())) else { return Err(()) };
-            pass.current = Some(self.open_file(state, file));
+            pass.current = Some(self.open_file(state, &pass.loaded, file));
             return Ok(false);
         };
         if let Some(decl) = current.todo.next() {
@@ -919,7 +935,7 @@ impl Engine {
             // The next file goes on from here.
             let kept = starts.then(|| state.copy());
             pass.stages.push(self.stage(key, report, kept));
-            let next = self.open_file(state, next);
+            let next = self.open_file(state, &pass.loaded, next);
             pass.current = Some(next);
             return Ok(false);
         }
@@ -942,11 +958,12 @@ impl Engine {
     }
 
     /// Parses `file`, to be checked from `state`.
-    fn open_file(&self, mut state: State, file: &LoadedFile) -> Current {
+    fn open_file(&self, mut state: State, loaded: &Loaded, file: &LoadedFile) -> Current {
         let asked = self.panic_on.as_deref().and_then(|p| p.strip_prefix("text "));
         assert!(!asked.is_some_and(|p| file.text.contains(p)), "a test asked for a panic");
         let visible: HashSet<u32> = file.visible.iter().copied().collect();
         let options = ParseOptions { allow_builtin: file.library, visible: Some(&visible) };
+        state.globals.run_derives_with(loaded.derives(file, &*self.host, self.cache.clone()));
         let mut derived = Vec::new();
         let (decls, front) = parse_file_partly(&mut state.globals, file.file, &file.text, &options, &mut Vec::new(), &mut derived);
         let named = front.iter().filter_map(|d| quoted(&d.message));
@@ -989,7 +1006,7 @@ impl Engine {
         let asked = decl.names().any(|n| self.panic_on.as_deref() == Some(&**n));
         let result = catch_unwind(AssertUnwindSafe(|| {
             assert!(!asked, "a test asked for a panic");
-            checker.check_decl(&decl)
+            vow_syntax::check_made(&decl, from, |d| checker.check_decl(d))
         }));
         let Ok(result) = result else {
             let message = format!("internal error: checking `{}` failed", decl.name());
@@ -1006,9 +1023,6 @@ impl Engine {
                 }
                 if *broken_free {
                     diags.retain(|d| d.code != E_TRY_NOT_FREED);
-                }
-                if let Some(from) = from {
-                    diags = diags.into_iter().map(|d| d.note(derived_note(&from.word))).collect();
                 }
                 if let Decl::Data(d) = &*decl {
                     current.refused.insert(d.name.clone());
@@ -1125,7 +1139,7 @@ impl Engine {
                 let state = self.state_after(&loaded, &stages, before)?;
                 let ((decls, derived, front), mut start) = match known {
                     Some(front) => (front, state.checker),
-                    None => self.front_of(state, own, text),
+                    None => self.front_of(state, &loaded, own, text),
                 };
                 start.write_results(false);
                 Looked { base, text: text.clone(), used: text.clone(), front, decls, derived, checker: copy(&start), start, done: 0 }
@@ -1140,7 +1154,7 @@ impl Engine {
             }
             let Some(used) = looked.with_holes(span) else { break };
             let state = self.state_after(&loaded, &stages, before)?;
-            ((looked.decls, looked.derived, looked.front), _) = self.front_of(state, own, &used);
+            ((looked.decls, looked.derived, looked.front), _) = self.front_of(state, &loaded, own, &used);
             (looked.used, looked.checker, looked.done) = (used, copy(&looked.start), 0);
             index = looked.index(span);
         }
@@ -1232,9 +1246,9 @@ impl Engine {
     }
 
     /// What the front end makes of `text` in the place of the text of `file`.
-    fn front_of(&self, state: State, file: &LoadedFile, text: &Rc<str>) -> (Parsed, CachedEnv) {
+    fn front_of(&self, state: State, loaded: &Loaded, file: &LoadedFile, text: &Rc<str>) -> (Parsed, CachedEnv) {
         let file = LoadedFile { text: text.clone(), path: String::new(), visible: file.visible.clone(), ..*file };
-        let current = self.open_file(state, &file);
+        let current = self.open_file(state, loaded, &file);
         ((current.todo.map(Rc::new).collect(), current.report.derived, current.report.front), current.state.checker)
     }
 
@@ -1247,7 +1261,7 @@ impl Engine {
         let known = from.checked_sub(1).and_then(|i| stages[i].state.borrow().as_ref().map(State::copy));
         let mut state = known.unwrap_or_else(|| self.prelude().copy());
         for file in loaded.order().take(count).skip(from) {
-            let mut current = self.open_file(state, file);
+            let mut current = self.open_file(state, loaded, file);
             while let Some(d) = current.todo.next() {
                 self.check(&mut current, d).ok()?;
             }
