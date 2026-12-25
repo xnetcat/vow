@@ -311,7 +311,48 @@ done; `stage.end` prints why, with an outline of the picture, and gives `false`.
 | `stage.looks(outline)` | is this the whole picture |
 
 Things are found by the name that a screen reader says. A button without a name cannot be tested, nor used by someone who cannot see it.
-The stage does not know where things are. What depends on the layout needs a look at the page.
+The stage does not know where things are. What depends on the layout is seen in a picture.
+
+## Pictures without a browser
+
+`picture.of` draws what a function like `show` makes of a state, here 420 by 120 pixels of a window at two pixels for each, by day. `picture.png` makes a file of
+it, and the checksum of its pixels is enough for a test.
+
+```vow
+import "std/gzip.vow";
+import "std/ui/kit.vow";
+import "std/ui/face.vow";
+import "std/ui/picture.vow";
+
+type Msg { more }
+
+fn show(d: draw.Draw(Msg), ref name: Str) -> draw.Draw(Msg) {
+  draw.within(draw.open(d, draw.Role.main, look.pad(look.col(12), 24)), fn(d) => {
+    let d = kit.title(d, 1, $"Tea for {name}");
+    kit.button(d, kit.Kind.main, "One more cup", Msg.more)
+  })
+}
+
+proc main() {
+  let c = picture.of("Ane", show, 420, 120, 2.0, false, face.built());
+  let png = picture.png(c); // fs.write("tea.png", png)
+  let rows = picture.rows(c);
+  print_line($"{c.w} by {c.h}, {gzip.crc32(rows)}");
+  Str.drop(rows);
+  Str.drop(png);
+  paint.drop(c)
+}
+// prints: 840 by 240, 746813853
+```
+
+`face.built()` is a typeface that is part of the library. With it a picture has the same bytes on ARM64, x86-64 and WebAssembly.
+`crates/cli/tests/view.rs` compares the programs of `examples/ui/` in this way. The typefaces that are installed are what
+`fonts.system(["/usr/share/fonts"], "Inter, sans-serif", "monospace")` of `std/ui/fonts.vow` gives.
+
+What it can do with letters: outlines of TrueType (`.ttf`, and the first typeface of a `.ttc`), pairs that are set closer, ligatures, and scripts that are written from left to right with a sign for
+each letter. Files with outlines of PostScript (`.otf`), the axes of variable typefaces, marks that have to be placed on a letter, Arabic and the scripts of India are not covered.
+
+A picture shows boxes, text, borders, corners, shadows and paths. It has no pictures from an address (`draw.source`) yet: their box stays empty.
 
 ## The controls
 

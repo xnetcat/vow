@@ -1,0 +1,1903 @@
+// The picture of an interface in pixels: takes the tree of `std/ui/draw.vow`, lays it out, turns it into a list of things to paint, and paints those that are
+// not on the canvas yet. `import "std/ui/view.vow";`
+//
+//   let v = view.arrange(d, view.new(face.built()), 640, 400, view.still(2.0));
+//   let v = view.record(d, v, view.still(2.0));
+//   view.paint(d, v, canvas, area)
+//
+// `std/ui/shell.vow` does this for a window and `std/ui/picture.vow` for a file. What stands where is the work of `std/ui/layout.vow`, letters come from
+// `std/ui/face.vow` and pixels from `std/ui/paint.vow`. Looks are those that `std/ui/dom.vow` gives a page: what is said there about colours, shadows, rings and motion holds here.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/intmap.vow";
+import "std/table.vow";
+import "std/math.vow";
+import "std/ui/look.vow";
+import "std/ui/motion.vow";
+import "std/ui/draw.vow";
+import "std/ui/stage.vow";
+import "std/ui/layout.vow";
+import "std/ui/paint.vow";
+import "std/ui/face.vow";
+import "std/ui/edit.vow";
+
+// ----- What a picture depends on besides the tree -----
+
+// `scale`: pixels of the screen for one of the layout. `time`: in milliseconds. `hover`, `press`, `focus`: the nodes below the pointer, pressed, and with the focus, or -1.
+// `ring`: the focus is to be seen, because it came by the keyboard. `caret`: the caret is to be seen now. `bar`: the node whose scroll bar is held, or -1. `rest`: nothing moves: everything is at its goal.
+type view.Now {
+  now(
+    scale: f64, time: i64, hover: i64, press: i64, focus: i64, ring: Bool, caret: Bool, bar: i64,
+    rest: Bool
+  ),
+}
+
+// A picture that nobody uses, with everything at its place.
+fn view.still(scale: f64) -> view.Now { view.Now.now(scale, 0, -1, -1, -1, false, false, -1, true) }
+
+// ----- What moves by itself -----
+
+// A value that goes to its goal: `a` and `b` are the colours it goes between, and `run` goes from 0 to 1; for a number `run` is all.
+type view.Ease { ease(key: i64, a: i64, b: i64, run: motion.Run) }
+
+// `old`: those of the last picture, found by their key; `new`: those of this one. `out`: the last answer. `moving`: something is on its way.
+type view.Eases : Own {
+  eases(
+    old: vec.Vec(view.Ease), find: intmap.Map(i64), new: vec.Vec(view.Ease), number: f64,
+    colour: i64, moving: Bool
+  ),
+}
+
+fn view.no_eases() -> view.Eases {
+  view.Eases.eases(vec.new(), intmap.new(), vec.new(), 0.0, 0, false)
+}
+fn view.free_eases(e: view.Eases) -> Unit {
+  match e {
+    eases(old, find, new, number, colour, moving) => {
+      vec.drop(old);
+      intmap.free(find, fn(x) => Unit.unit);
+      vec.drop(new)
+    },
+  }
+}
+
+fn view.index(m: intmap.Map(i64), ref v: vec.Vec(view.Ease), i: i64) -> intmap.Map(i64)
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { view.index(intmap.set(m, v[i].key, i), v, i + 1) } else { m }
+}
+// Begins another picture.
+fn view.next_eases(e: view.Eases) -> view.Eases {
+  match e {
+    eases(old, find, new, number, colour, moving) => {
+      vec.drop(old);
+      intmap.free(find, fn(x) => Unit.unit);
+      let find = view.index(intmap.new(), new, 0);
+      view.Eases.eases(new, find, vec.new(), 0.0, 0, false)
+    },
+  }
+}
+
+// Begins the same picture again.
+fn view.again(e: view.Eases) -> view.Eases {
+  match e {
+    eases(old, find, new, number, colour, moving) => {
+      vec.drop(new);
+      view.Eases.eases(old, find, vec.new(), 0.0, 0, false)
+    },
+  }
+}
+
+fn view.known(ref e: view.Eases, key: i64) -> i64 { intmap.get(e.find, key, -1) }
+
+fn view.push_ease(
+  e: view.Eases, x: view.Ease, number: f64, colour: i64, moves: Bool
+) -> view.Eases {
+  match e {
+    eases(old, find, new, a, b, moving) => view.Eases.eases(
+      old, find, vec.push(new, x), number, colour, moving || moves
+    ),
+  }
+}
+
+// The number that goes to `to`: it is there at once the first time.
+fn view.ease(e: view.Eases, key: i64, to: f64, how: motion.How, now: view.Now) -> view.Eases {
+  let i = view.known(e, key);
+  let run = if now.rest || i < 0 || vec.len(e.old) <= i {
+    motion.still(to, how)
+  } else {
+    e.old[i].run
+  };
+  let run = if run.to ==. to { run } else { motion.go(run, to, now.time) };
+  view.push_ease(
+    e, view.Ease.ease(key, 0, 0, run), motion.at(run, now.time), 0, !motion.ended(run, now.time)
+  )
+}
+
+// `a` and `b` mixed: what cannot be seen has the colour of the other.
+fn view.between(a: i64, b: i64, x: f64) -> i64 {
+  if a == b || 1.0 <=. x {
+    b
+  } else {
+    let aa = f64.from_i64(look.bits(a, 0, 8)) *. (1.0 -. x);
+    let ba = f64.from_i64(look.bits(b, 0, 8)) *. x;
+    let all = aa +. ba;
+    if all <=. 0.0 {
+      0
+    } else {
+      let one = fn(at: i64) => look.within(
+        f64.to_i64(
+          (f64.from_i64(look.bits(a, at, 8)) *. aa +. f64.from_i64(look.bits(b, at, 8)) *. ba)
+            /. all
+            +. 0.5,
+        ),
+        0, 255
+      );
+      i64.or(
+        i64.or(i64.shl(one(24), 24), i64.shl(one(16), 16)),
+        i64.or(i64.shl(one(8), 8), look.within(f64.to_i64(all +. 0.5), 0, 255))
+      )
+    }
+  }
+}
+
+fn view.ease_colour(
+  e: view.Eases, key: i64, to: i64, how: motion.How, now: view.Now
+) -> view.Eases {
+  let i = view.known(e, key);
+  let rest = view.Ease.ease(key, to, to, motion.still(1.0, how));
+  let x = if now.rest || i < 0 || vec.len(e.old) <= i {
+    rest
+  } else {
+    let x = e.old[i];
+    if x.b == to {
+      x
+    } else {
+      view.Ease.ease(
+        key, view.between(x.a, x.b, motion.at(x.run, now.time)), to,
+        motion.go(motion.still(0.0, how), 1.0, now.time)
+      )
+    }
+  };
+  view.push_ease(
+    e, x, 0.0, view.between(x.a, x.b, motion.at(x.run, now.time)), !motion.ended(x.run, now.time)
+  )
+}
+
+// How far something that is new has appeared, from 0 to 1. `late`: milliseconds before it begins.
+fn view.appear(e: view.Eases, key: i64, how: motion.How, late: i64, now: view.Now) -> view.Eases {
+  let i = view.known(e, key);
+  let run = if now.rest {
+    motion.still(1.0, how)
+  } else if i < 0 || vec.len(e.old) <= i {
+    motion.go(motion.still(0.0, how), 1.0, now.time + late)
+  } else {
+    e.old[i].run
+  };
+  view.push_ease(
+    e, view.Ease.ease(key, 0, 0, run), motion.at(run, now.time), 0, !motion.ended(run, now.time)
+  )
+}
+
+fn view.how_of(w: i64, other: motion.How) -> motion.How {
+  let packed = look.bits(w, 0, 34);
+  if packed == 0 { other } else { motion.unpacked(packed) }
+}
+
+// ----- What is painted -----
+
+// `kind`: 1 a box, 2 a border, 3 a shadow, 4 text, 5 a path, 6 a dashed border, 7 and 8 begin and end something that is faint as a whole, 9 and 10 begin and end something
+// that is cut off by round corners. `mark`: a number made from all that is to be seen, so that two pictures can be compared. `at`: where it can paint, in pixels of the screen.
+// `a` to `h`: for boxes the place, the four radii and the colour; see `view.do`.
+type view.Op {
+  op(
+    kind: i64, mark: i64, at: paint.Area, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64,
+    h: i64
+  ),
+}
+
+// The colours of a node after everything that changes them. `see`: how much of it is there, 0 to 1.
+type view.Dress { dress(fill: i64, ink: i64, edge: i64, see: f64) }
+
+// How far a box is scrolled, in 64ths of a pixel. `reach`: what `draw.reach` asked for last.
+type view.Scroll { scroll(id: i64, x: i64, y: i64, reach: i64) }
+
+// How places of the layout become places of the screen: `by` times the place, and `x` and `y` further.
+type view.Zoom { zoom(by: f64, x: f64, y: f64) }
+
+// `ids`: a number for each node that stays the same for the same thing. `tops`: which layer each node is in: the number of its outermost node. `was`: what was painted last. `text`: what is in the fields.
+type view.View : Own {
+  view(
+    nodes: vec.Vec(draw.Node), w: layout.Work(face.Faces), ids: vec.Vec(i64), tops: vec.Vec(i64),
+    dress: vec.Vec(view.Dress), eases: view.Eases, ops: vec.Vec(view.Op),
+    turns: vec.Vec(paint.Turn), was: vec.Vec(view.Op), scrolls: vec.Vec(view.Scroll),
+    edits: vec.Vec(edit.Edit), text: Str, dark: Bool
+  ),
+}
+
+proc view.new(faces: face.Faces) -> view.View {
+  view.View.view(
+    vec.new(),
+    layout.Work.work(
+      faces, vec.new(), vec.new(), vec.new(), vec.new(), vec.new(), vec.new(), 0, 0, 0, 0, 100
+    ),
+    vec.new(), vec.new(), vec.new(), view.no_eases(), vec.new(), vec.new(), vec.new(), vec.new(),
+    vec.new(edit.Edit), "", false
+  )
+}
+proc view.free(v: view.View) -> Unit {
+  match v {
+    view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark) => {
+      vec.drop(nodes);
+      face.free(layout.finish(w));
+      vec.drop(ids);
+      vec.drop(tops);
+      vec.drop(dress);
+      view.free_eases(eases);
+      vec.drop(ops);
+      vec.drop(turns);
+      vec.drop(was);
+      vec.drop(scrolls);
+      vec.free_all(edits, edit.free);
+      Str.drop(text)
+    },
+  }
+}
+
+fn view.at(ref v: vec.Vec(i64), i: i64, other: i64) -> i64 {
+  if 0 <= i && i < vec.len(v) { v[i] } else { other }
+}
+fn view.node(ref v: view.View, i: i64) -> draw.Node {
+  if 0 <= i && i < vec.len(v.nodes) { v.nodes[i] } else { draw.Node.node(-1, 0, -1, 0, 0, 0, 0, 0) }
+}
+fn view.dress_of(ref v: vec.Vec(view.Dress), i: i64) -> view.Dress {
+  if 0 <= i && i < vec.len(v) { v[i] } else { view.Dress.dress(0, 255, 0, 1.0) }
+}
+fn view.id(ref v: view.View, i: i64) -> i64 { view.at(v.ids, i, 0) }
+
+// Whether node `i` is inside of `box` or is it.
+fn view.inside(ref v: view.View, box: i64, i: i64) -> Bool {
+  0 <= box && box <= i && i < layout.next_of(v.nodes, box)
+}
+
+fn view.has_fact(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, kind: i64, which: i64) -> i64 {
+  if n.kind == 2 && 0 <= n.scope && n.scope < vec.len(d.back.store) {
+    draw.fact_of(d.back.store[n.scope].body, n.at, kind, which)
+  } else {
+    -1
+  }
+}
+fn view.float(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, which: i64, other: f64) -> f64 {
+  let at = view.has_fact(d, n, 13, which);
+  if at < 0 || n.scope < 0 || vec.len(d.back.store) <= n.scope {
+    other
+  } else {
+    let x = f64.from_bits(draw.word(d.back.store[n.scope].body, at + 8));
+    if x <. 1000000.0 && -1000000.0 <. x { x } else { other }
+  }
+}
+
+// ----- Numbers for things -----
+
+// A node is the same thing as in the picture before when it is in the same thing, has the same role and the same key, or is without a key the same one of its role there.
+type view.Count { count(parent: i64, n: i64) }
+fn view.more_counts(v: vec.Vec(view.Count), n: i64) -> vec.Vec(view.Count) decreases n {
+  if 0 < n { view.more_counts(vec.push(v, view.Count.count(-2, 0)), n - 1) } else { v }
+}
+type view.Numbers : Own { numbers(ids: vec.Vec(i64), tops: vec.Vec(i64)) }
+fn view.numbered(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, ids: vec.Vec(i64),
+  tops: vec.Vec(i64), counts: vec.Vec(view.Count), ref nodes: vec.Vec(layout.Node)
+) -> view.Numbers
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    let n = v[i];
+    let role = if n.kind == 1 { 63 } else { i64.and(n.role, 63) };
+    let slot = std.max(n.depth, 0) * 64 + role;
+    let counts = if slot < vec.len(counts) {
+      counts
+    } else {
+      view.more_counts(counts, slot + 64 - vec.len(counts))
+    };
+    let c = if 0 <= slot && slot < vec.len(counts) {
+      counts[slot]
+    } else {
+      view.Count.count(-2, 0)
+    };
+    let which = if c.parent == n.parent { c.n } else { 0 };
+    let counts = if 0 <= slot && slot < vec.len(counts) {
+      vec.set(counts, slot, view.Count.count(n.parent, which + 1))
+    } else {
+      counts
+    };
+    let key = if n.kind == 2 && 0 <= n.scope && n.scope < vec.len(d.back.store) {
+      if i64.and(draw.flags(draw.word(d.back.store[n.scope].body, n.at)), 1) == 0 {
+        which
+      } else {
+        let at = draw.fact_of(d.back.store[n.scope].body, n.at, 24, 0);
+        if at < 0 { which } else { draw.fact_number(d.back.store[n.scope].body, at) + 1048576 }
+      }
+    } else {
+      which
+    };
+    let id = face.mix(face.mix(view.at(ids, n.parent, 1), role + 1), key);
+    let top = if i == 0 || i64.and(layout.get_node(nodes, i).fact, 1) == 1 {
+      i
+    } else {
+      view.at(tops, n.parent, 0)
+    };
+    view.numbered(d, v, i + 1, vec.push(ids, id), vec.push(tops, top), counts, nodes)
+  } else {
+    vec.drop(counts);
+    view.Numbers.numbers(ids, tops)
+  }
+}
+
+// ----- Where everything stands -----
+
+fn view.scroll_of(ref v: vec.Vec(view.Scroll), id: i64, i: i64) -> view.Scroll
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if v[i].id == id { v[i] } else { view.scroll_of(v, id, i + 1) }
+  } else {
+    view.Scroll.scroll(id, 0, 0, 0)
+  }
+}
+fn view.set_scroll(v: vec.Vec(view.Scroll), s: view.Scroll, i: i64) -> vec.Vec(view.Scroll)
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if v[i].id == s.id { vec.set(v, i, s) } else { view.set_scroll(v, s, i + 1) }
+  } else {
+    vec.push(v, s)
+  }
+}
+
+// The numbers of a node that `draw.at` gave and that go to a new value slowly.
+type view.Sized : Own { sized(w: layout.Work(face.Faces), e: view.Eases) }
+proc view.sized(
+  ref ids: vec.Vec(i64), w: layout.Work(face.Faces), e: view.Eases, now: view.Now
+) -> view.Sized {
+  loop (w: layout.Work(face.Faces) = w, e: view.Eases = e, i: i64 = 0) -> view.Sized where 0 <= i {
+    if i < vec.len(w.nodes) {
+      let n = w.nodes[i];
+      let moves = layout.get_look(w.looks, i).moves;
+      if i64.and(n.fact, 32) == 0 || i64.and(look.bits(moves, 60, 3), 4) == 0 {
+        continue(w, e, i + 1)
+      } else {
+        let how = view.how_of(moves, motion.brisk());
+        let id = view.at(ids, i, 0);
+        let e = view.ease(e, face.mix(id, 11), f64.from_i64(n.movex), how, now);
+        let x = f64.to_i64(e.number);
+        let e = view.ease(e, face.mix(id, 12), f64.from_i64(n.movey), how, now);
+        let y = f64.to_i64(e.number);
+        let e = if n.wide < 0 {
+          e
+        } else {
+          view.ease(e, face.mix(id, 13), f64.from_i64(n.wide), how, now)
+        };
+        let wide = if n.wide < 0 { n.wide } else { std.max(f64.to_i64(e.number), 0) };
+        let e = if n.tall < 0 {
+          e
+        } else {
+          view.ease(e, face.mix(id, 14), f64.from_i64(n.tall), how, now)
+        };
+        let tall = if n.tall < 0 { n.tall } else { std.max(f64.to_i64(e.number), 0) };
+        continue(
+          w with {
+            nodes = layout.set_node(
+              w.nodes, i, n with { movex = x, movey = y, wide = wide, tall = tall }
+            ),
+          },
+          e, i + 1
+        )
+      }
+    } else {
+      break(view.Sized.sized(w, e))
+    }
+  }
+}
+
+fn view.join(a: layout.Box, b: layout.Box) -> layout.Box {
+  if a.w <= 0 {
+    b
+  } else {
+    let x = std.min(a.x, b.x);
+    let y = std.min(a.y, b.y);
+    layout.Box.box(x, y, std.max(a.x + a.w, b.x + b.w) - x, std.max(a.y + a.h, b.y + b.h) - y)
+  }
+}
+fn view.widen(
+  ref v: vec.Vec(draw.Node), boxes: vec.Vec(layout.Box), j: i64, box: i64, b: layout.Box, left: i64
+) -> vec.Vec(layout.Box) decreases left {
+  if left <= 0 || j <= box || vec.len(v) <= j {
+    boxes
+  } else {
+    let old = layout.get_box(boxes, j);
+    let boxes = layout.set_box(boxes, j, view.join(old, b));
+    view.widen(v, boxes, if 0 <= j && j < vec.len(v) { v[j].parent } else { -1 }, box, b, left - 1)
+  }
+}
+// The boxes in the lines of a paragraph are where their words are.
+proc view.inlines(ref v: vec.Vec(draw.Node), w: layout.Work(face.Faces)) -> layout.Work(
+  face.Faces
+) {
+  loop (w: layout.Work(face.Faces) = w, i: i64 = 0) -> layout.Work(face.Faces) where 0 <= i {
+    if i < vec.len(w.nodes) {
+      let n = w.nodes[i];
+      if i64.and(n.fact, 2) == 0 || layout.next_of(v, i) <= i + 2 {
+        continue(w, i + 1)
+      } else {
+        let end = layout.next_of(v, i);
+        let clip = layout.get_box(w.clips, i);
+        let l = layout.get_look(w.looks, i);
+        let b = layout.get_box(w.boxes, i);
+        let left = b.x + layout.edge(w, l, 3);
+        let top = b.y + layout.edge(w, l, 0);
+        let line = layout.get_words(w.words, i).line;
+        let w = loop (w: layout.Work(face.Faces) = w, k: i64 = i + 1) -> layout.Work(face.Faces) {
+          if k < end {
+            continue(
+              w with {
+                boxes = layout.set_box(w.boxes, k, layout.nowhere()),
+                clips = layout.set_box(w.clips, k, clip),
+              },
+              k + 1
+            )
+          } else {
+            break(w)
+          }
+        };
+        let w = loop (w: layout.Work(face.Faces) = w, k: i64 = n.first) -> layout.Work(face.Faces) {
+          if k < n.first + n.many {
+            let r = layout.get_run(w.runs, k);
+            let place = layout.Box.box(left + r.x, top + r.y, r.w, line);
+            continue(w with { boxes = view.widen(v, w.boxes, r.node, i, place, 64) }, k + 1)
+          } else {
+            break(w)
+          }
+        };
+        continue(w, i + 1)
+      }
+    } else {
+      break(w)
+    }
+  }
+}
+
+// Which boxes scroll and how far they are, after the layout: no further than there is something. A box that is to show a part of its content is moved there; `again`: the
+// layout has to be made anew, because one was.
+type view.Reached : Own { reached(v: vec.Vec(view.Scroll), again: Bool) }
+proc view.reached(
+  ghost M: Type, ref d: draw.Draw(M), ref nodes: vec.Vec(draw.Node), ref ids: vec.Vec(i64),
+  ref w: layout.Work(face.Faces), old: vec.Vec(view.Scroll)
+) -> view.Reached {
+  loop (v: vec.Vec(view.Scroll) = vec.new(), again: Bool = false, i: i64 = 0) -> view.Reached
+    where 0 <= i {
+    if i < vec.len(nodes) {
+      let l = layout.get_look(w.looks, i);
+      if i64.and(l.flow, 7168) == 0 || nodes[i].kind != 2 {
+        continue(v, again, i + 1)
+      } else {
+        let b = layout.get_box(w.boxes, i);
+        let n = layout.get_node(w.nodes, i);
+        let s = view.scroll_of(old, view.at(ids, i, 0), 0);
+        let at = view.has_fact(d, nodes[i], 23, 0);
+        let scope = nodes[i].scope;
+        let want = if 0 <= at && 0 <= scope && scope < vec.len(d.back.store) {
+          draw.word(d.back.store[scope].body, at + 8)
+        } else {
+          0
+        };
+        let from = i64.and(want, 4294967295) * 64;
+        let to = i64.shr_u(want, 32) * 64;
+        let y = if want == 0 || want == s.reach {
+          s.y
+        } else if from < s.y {
+          from
+        } else if s.y + b.h < to {
+          to - b.h
+        } else {
+          s.y
+        };
+        let y = std.max(std.min(y, n.inh - b.h), 0);
+        let x = std.max(std.min(s.x, n.inw - b.w), 0);
+        let moved = y != std.max(std.min(s.y, n.inh - b.h), 0);
+        let v = if x == 0 && y == 0 && want == 0 {
+          v
+        } else {
+          vec.push(v, view.Scroll.scroll(s.id, x, y, want))
+        };
+        continue(v, again || moved, i + 1)
+      }
+    } else {
+      vec.drop(old);
+      break(view.Reached.reached(v, again))
+    }
+  }
+}
+
+proc view.scrolled(ref v: vec.Vec(view.Scroll), ref ids: vec.Vec(i64), i: i64) -> layout.Box {
+  let s = view.scroll_of(v, view.at(ids, i, 0), 0);
+  layout.Box.box(s.x, s.y, 0, 0)
+}
+
+// Lays out the picture for a window of `width` by `height` pixels.
+proc view.arrange(
+  ghost M: Type, ref d: draw.Draw(M), v: view.View, width: i64, height: i64, now: view.Now
+) -> view.View {
+  match v {
+    view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark) => {
+      vec.drop(nodes);
+      vec.drop(ids);
+      vec.drop(tops);
+      let nodes = draw.flat(d);
+      let faces = face.tidy(layout.finish(w));
+      let dark = draw.in_dark(d);
+      let eases = view.next_eases(eases);
+      loop (
+        faces: face.Faces = faces, eases: view.Eases = eases,
+        scrolls: vec.Vec(view.Scroll) = scrolls, turn: i64 = 0
+      ) -> view.View {
+        let w = layout.start(d, nodes, faces);
+        match view.numbered(
+          d, nodes, 0, vec.with_capacity(vec.len(nodes)), vec.with_capacity(vec.len(nodes)),
+          vec.new(), w.nodes
+        ) {
+          numbers(ids, tops) => match view.sized(ids, w, eases, now) {
+            sized(w, eases) => {
+              let w = layout.run(
+                d, nodes, w, width * 64, height * 64,
+                proc(i: i64) => view.scrolled(scrolls, ids, i),
+                proc(f: face.Faces, ref s: Str, from: i64, to: i64, style: i64) => face.word(
+                  f, s, from, to, style
+                ),
+              );
+              match view.reached(d, nodes, ids, w, scrolls) {
+                reached(scrolls, again) => if again && turn == 0 {
+                  vec.drop(ids);
+                  vec.drop(tops);
+                  continue(layout.finish(w), view.again(eases), scrolls, 1)
+                } else {
+                  break(
+                    view.View.view(
+                      nodes, view.inlines(nodes, w), ids, tops, dress, eases, ops, turns, was,
+                      scrolls, edits, text, dark
+                    )
+                  )
+                },
+              }
+            },
+          },
+        }
+      }
+    },
+  }
+}
+
+// ----- Colours -----
+
+// The colour `c` of a look; `ink`: the colour that text has there.
+fn view.colour(ref t: look.Theme, dark: Bool, c: i64, ink: i64) -> i64 {
+  if c != 0 && look.bits(c, 0, 8) == 0 && look.bits(c, 24, 8) == 0 {
+    look.thin(ink, std.max(look.bits(c, 16, 8), 1))
+  } else {
+    look.resolve(t, dark, c)
+  }
+}
+
+type view.Dressed : Own { dressed(v: vec.Vec(view.Dress), e: view.Eases) }
+
+// The colours of all nodes, with what the pointer, the focus and time do to them.
+proc view.dressed(
+  ghost M: Type, ref d: draw.Draw(M), ref nodes: vec.Vec(draw.Node), ref ids: vec.Vec(i64),
+  ref w: layout.Work(face.Faces), dark: Bool, e: view.Eases, now: view.Now
+) -> view.Dressed {
+  let ground = look.resolve(d.back.theme, dark, look.ink());
+  loop (
+    v: vec.Vec(view.Dress) = vec.with_capacity(vec.len(nodes)), e: view.Eases = e, i: i64 = 0
+  ) -> view.Dressed where 0 <= i {
+    if i < vec.len(nodes) {
+      let n = nodes[i];
+      let layer = i64.and(layout.get_node(w.nodes, i).fact, 1) == 1;
+      let up = if n.parent < 0 || layer { ground } else { view.dress_of(v, n.parent).ink };
+      if n.kind != 2 {
+        continue(vec.push(v, view.Dress.dress(0, up, 0, 1.0)), e, i + 1)
+      } else {
+        let l = layout.get_look(w.looks, i);
+        let next = std.max(n.next, i + 1);
+        let hover = i <= now.hover && now.hover < next;
+        let held = i <= now.press && now.press < next;
+        let focus = i <= now.focus && now.focus < next;
+        let pick = fn(at: i64, w: i64) => if held && look.bits(l.press, at, 32) != 0 && w == 0 {
+          look.bits(l.press, at, 32)
+        } else if hover && look.bits(l.hover, at, 32) != 0 && w == 0 {
+          look.bits(l.hover, at, 32)
+        } else {
+          look.bits(l.paint, at, 32)
+        };
+        let ink = pick(32, 0);
+        let ink = if ink == 0 { up } else { view.colour(d.back.theme, dark, ink, up) };
+        let fill = view.colour(d.back.theme, dark, pick(0, 0), ink);
+        let rim = if focus && i64.shr_u(l.rim, 32) != 0 {
+          i64.shr_u(l.rim, 32)
+        } else if hover && look.bits(l.rim, 0, 32) != 0 {
+          look.bits(l.rim, 0, 32)
+        } else {
+          look.bits(l.edge, 0, 32)
+        };
+        let edge = view.colour(d.back.theme, dark, rim, ink);
+        let what = look.bits(l.moves, 60, 3);
+        let how = view.how_of(l.moves, motion.brisk());
+        let id = view.at(ids, i, 0);
+        let slow = i64.and(what, 1) != 0;
+        let e = if slow { view.ease_colour(e, face.mix(id, 1), fill, how, now) } else { e };
+        let fill = if slow { e.colour } else { fill };
+        let e = if slow { view.ease_colour(e, face.mix(id, 2), ink, how, now) } else { e };
+        let ink = if slow { e.colour } else { ink };
+        let e = if slow { view.ease_colour(e, face.mix(id, 3), edge, how, now) } else { e };
+        let edge = if slow { e.colour } else { edge };
+        // How much of it is there: what the look and the program say, whether it is shown at all, and how far it has appeared.
+        let faint = look.bits(l.shape, 20, 8);
+        let see = if faint == 0 { 1.0 } else { f64.from_i64(faint - 1) /. 100.0 };
+        let see = if i64.and(layout.get_node(w.nodes, i).fact, 32) == 0 {
+          see
+        } else {
+          view.float(d, n, 6, see)
+        };
+        let e = if i64.and(what, 2) != 0 {
+          view.ease(e, face.mix(id, 4), see, how, now)
+        } else {
+          e
+        };
+        let see = if i64.and(what, 2) != 0 { e.number } else { see };
+        let reveal = look.bits(l.flow, 60, 2);
+        let there = if reveal == 0 || n.parent < 0 {
+          true
+        } else {
+          let end = layout.next_of(nodes, n.parent);
+          (n.parent <= now.hover && now.hover < end) || (n.parent <= now.focus && now.focus < end)
+        };
+        let e = if reveal == 0 {
+          e
+        } else {
+          view.ease(e, face.mix(id, 5), if there { 1.0 } else { 0.0 }, motion.quick(), now)
+        };
+        let see = if reveal == 0 { see } else { see *. e.number };
+        let kind = look.bits(l.moves, 36, 3);
+        let e = if kind == 0 {
+          e
+        } else {
+          view.appear(
+            e, face.mix(id, 6), view.how_of(l.moves, motion.How.out(180)),
+            if kind == 4 { 500 } else { 0 }, now
+          )
+        };
+        let see = if kind == 0 { see } else { see *. f64.min(f64.max(e.number, 0.0), 1.0) };
+        continue(
+          vec.push(v, view.Dress.dress(fill, ink, edge, f64.min(f64.max(see, 0.0), 1.0))), e, i + 1
+        )
+      }
+    } else {
+      break(view.Dressed.dressed(v, e))
+    }
+  }
+}
+
+// ----- What is painted -----
+
+fn view.to(z: view.Zoom, x: i64) -> i64 {
+  f64.to_i64(f64.floor(f64.from_i64(x) *. z.by +. z.x +. 0.5))
+}
+fn view.down(z: view.Zoom, y: i64) -> i64 {
+  f64.to_i64(f64.floor(f64.from_i64(y) *. z.by +. z.y +. 0.5))
+}
+// So many pixels of the layout in pixels of the screen, at least one when there are any.
+fn view.thick(z: view.Zoom, n: i64) -> i64 {
+  if n <= 0 { 0 } else { std.max(f64.to_i64(f64.from_i64(n * 64) *. z.by +. 0.5), 1) }
+}
+
+fn view.area(z: view.Zoom, b: layout.Box) -> paint.Area {
+  paint.Area.area(
+    view.to(z, b.x), view.down(z, b.y), view.to(z, b.x + b.w), view.down(z, b.y + b.h)
+  )
+}
+fn view.grown(a: paint.Area, n: i64) -> paint.Area {
+  paint.Area.area(a.x0 - n, a.y0 - n, a.x1 + n, a.y1 + n)
+}
+
+fn view.push(
+  v: view.View, kind: i64, extra: i64, at: paint.Area, a: i64, b: i64, c: i64, d: i64, e: i64,
+  f: i64, g: i64, h: i64
+) -> view.View {
+  if paint.is_empty(at) {
+    v
+  } else {
+    // `a` to `c` of a text and of a path are where it is in memory, which is not to be seen: `extra` stands for its letters.
+    let m = face.mix(face.mix(face.mix(face.mix(extra, kind), at.x0), at.y0), at.x1);
+    let m = if kind == 4 || kind == 5 {
+      face.mix(m, at.y1)
+    } else {
+      face.mix(face.mix(face.mix(face.mix(m, at.y1), a), b), c)
+    };
+    let m = face.mix(
+      face.mix(face.mix(face.mix(m, if kind == 5 { 0 } else { d }), e), f), face.mix(g, h)
+    );
+    v with { ops = vec.push(v.ops, view.Op.op(kind, m, at, a, b, c, d, e, f, g, h)) }
+  }
+}
+
+// The four corners of a look in 16ths of a pixel of the screen, 16 bits each.
+fn view.radii(ref t: look.Theme, l: look.Look, z: view.Zoom, a: paint.Area) -> i64 {
+  let half = 8 * std.max(std.min(a.x1 - a.x0, a.y1 - a.y0), 0);
+  let r = fn(at: i64) => {
+    let step = look.bits(l.shape, at, 4);
+    let n = if step == 0 {
+      0
+    } else if step == 15 {
+      half
+    } else {
+      std.min(f64.to_i64(f64.from_i64(look.colour_or(t.corners, step - 1, 0) * 1024) *. z.by), half)
+    };
+    std.min(n, 65535)
+  };
+  i64.or(i64.or(r(0), i64.shl(r(4), 16)), i64.or(i64.shl(r(8), 32), i64.shl(r(12), 48)))
+}
+fn view.more_round(r: i64, by: i64) -> i64 {
+  let one = fn(at: i64) => {
+    let x = look.bits(r, at, 16);
+    i64.shl(if x == 0 && 0 < by { 0 } else { look.within(x + 16 * by, 0, 65535) }, at)
+  };
+  i64.or(i64.or(one(0), one(16)), i64.or(one(32), one(48)))
+}
+
+fn view.box(v: view.View, clip: paint.Area, a: paint.Area, radii: i64, colour: i64) -> view.View {
+  if look.bits(colour, 0, 8) == 0 {
+    v
+  } else {
+    view.push(
+      v, 1, 0, paint.meet(a, clip), a.x0, a.y0, a.x1 - a.x0, a.y1 - a.y0, radii, colour, 0, 0
+    )
+  }
+}
+// `wide`: the widths at the top, right, bottom and left, 16 bits each.
+fn view.border(
+  v: view.View, clip: paint.Area, a: paint.Area, radii: i64, colour: i64, wide: i64, dashed: Bool
+) -> view.View {
+  if look.bits(colour, 0, 8) == 0 || wide == 0 {
+    v
+  } else {
+    view.push(
+      v, if dashed { 6 } else { 2 }, 0, paint.meet(a, clip), a.x0, a.y0, a.x1 - a.x0, a.y1 - a.y0,
+      radii, colour, wide, 0
+    )
+  }
+}
+fn view.even(n: i64) -> i64 {
+  i64.or(i64.or(n, i64.shl(n, 16)), i64.or(i64.shl(n, 32), i64.shl(n, 48)))
+}
+
+// ----- Text -----
+
+fn view.scope_hash(ghost M: Type, ref d: draw.Draw(M), scope: i64, from: i64, to: i64) -> i64 {
+  if 0 <= scope && scope < vec.len(d.back.store) {
+    face.hash(d.back.store[scope].body, from, to, 77)
+  } else {
+    0
+  }
+}
+
+// Adds a piece of text: the bytes `from` to `to` of a scope, or of `v.text` when `scope` is -1. `x`, `y`: its left end and its base line in the layout. `flags`: 1 spaces as written, 2 dots after it.
+fn view.letters(
+  ghost M: Type, ref d: draw.Draw(M), v: view.View, z: view.Zoom, clip: paint.Area, scope: i64,
+  from: i64, to: i64, x: i64, y: i64, wide: i64, style: i64, colour: i64, flags: i64
+) -> view.View {
+  let size = layout.size_of(style);
+  let at = paint.meet(
+    clip,
+    view.area(
+      z,
+      layout.Box.box(
+        x - i64.div(size, 3), y - i64.div(size * 5, 4), wide + size, i64.div(size * 7, 4)
+      ),
+    ),
+  );
+  if to <= from || look.bits(colour, 0, 8) == 0 || paint.is_empty(at) {
+    v
+  } else {
+    let left = f64.to_i64((f64.from_i64(x) *. z.by +. z.x) *. 64.0);
+    let hash = if scope < 0 {
+      face.hash(v.text, from, to, 77)
+    } else {
+      view.scope_hash(d, scope, from, to)
+    };
+    let hash = face.mix(face.mix(hash, left), f64.to_bits(z.by));
+    let base = view.down(z, y);
+    view.push(
+      v, 4, hash, at, scope, from, to, left, base, colour, style,
+      i64.or(flags, i64.shl(f64.to_i64(z.by *. 64.0 *. 65536.0), 8))
+    )
+  }
+}
+
+// The lines of text of node `i`, whose first line begins at `left`, `top`.
+proc view.lines(
+  ghost M: Type, ref d: draw.Draw(M), v: view.View, i: i64, z: view.Zoom, clip: paint.Area,
+  left: i64, top: i64
+) -> view.View {
+  let n = layout.get_node(v.w.nodes, i);
+  let place = layout.get_box(v.w.boxes, i);
+  loop (v: view.View = v, k: i64 = n.first) -> view.View {
+    if n.first + n.many <= k {
+      break(v)
+    } else {
+      let r = layout.get_run(v.w.runs, k);
+      let t = layout.text_of(d, v.nodes, r.node);
+      let words = layout.get_words(v.w.words, r.node);
+      let up = view.node(v, r.node).parent;
+      let x = left + r.x;
+      let y = place.y + n.base + r.y;
+      let size = layout.size_of(words.style);
+      let ink = view.dress_of(v.dress, r.node).ink;
+      let row = view.area(z, layout.Box.box(x, top + r.y, r.w, words.line));
+      // A box in a line that has a colour of its own, such as code in a sentence.
+      let v = if up <= i {
+        v
+      } else {
+        let l = layout.get_look(v.w.looks, up);
+        let a = view.area(
+          z,
+          layout.Box.box(
+            x - layout.edge(v.w, l, 3), y - i64.div(size * 17, 16),
+            r.w + layout.edge(v.w, l, 3) + layout.edge(v.w, l, 1), i64.div(size * 11, 8)
+          ),
+        );
+        let radii = view.radii(d.back.theme, l, z, a);
+        let fill = view.dress_of(v.dress, up).fill;
+        view.box(v, clip, a, radii, fill)
+      };
+      let v = view.letters(
+        d, v, z, clip, t.scope, r.from, r.to, x, y, r.w, words.style, ink,
+        i64.or(if i64.and(words.how, 8) == 0 { 0 } else { 1 }, if r.dots { 2 } else { 0 })
+      );
+      let thin = view.thick(z, 1);
+      let v = if i64.and(words.how, 16) == 0 {
+        v
+      } else {
+        let at = view.down(z, y + i64.div(size * 18, 100));
+        view.box(v, clip, paint.Area.area(row.x0, at, row.x1, at + thin), 0, ink)
+      };
+      let v = if i64.and(words.how, 32) == 0 {
+        v
+      } else {
+        let at = view.down(z, y - i64.div(size * 30, 100));
+        view.box(v, clip, paint.Area.area(row.x0, at, row.x1, at + thin), 0, ink)
+      };
+      continue(v, k + 1)
+    }
+  }
+}
+
+// ----- Fields -----
+
+type view.Wide : Own { wide(v: view.View, w: i64) }
+// How wide a piece of text is, with its spaces as written.
+proc view.wide(v: view.View, ref s: Str, from: i64, to: i64, style: i64) -> view.Wide {
+  match v {
+    view(
+      nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark
+    ) => match w {
+      work(
+        f, boxes, clips, info, looks, words, runs, out, out2, width, height, space
+      ) => match face.wide(f, s, from, to, true, style) {
+        width(f, x) => view.Wide.wide(
+          view.View.view(
+            nodes,
+            layout.Work.work(
+              f, boxes, clips, info, looks, words, runs, out, out2, width, height, space
+            ),
+            ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark
+          ),
+          x
+        ),
+      },
+    },
+  }
+}
+
+// A line of a field: the bytes `from` to `to`; the next one begins at `next`.
+type view.Line { line(from: i64, to: i64, next: i64) }
+type view.Lines : Own { lines(v: view.View, lines: vec.Vec(view.Line)) }
+
+// Breaks the text of a field into lines that fit into `room`; with `one` there is one line however long it is.
+proc view.break_lines(v: view.View, ref s: Str, style: i64, room: i64, one: Bool) -> view.Lines {
+  let n = Str.len(s);
+  if one {
+    view.Lines.lines(v, vec.push(vec.new(view.Line), view.Line.line(0, n, n + 1)))
+  } else {
+    loop (
+      v: view.View = v, out: vec.Vec(view.Line) = vec.new(), from: i64 = 0, i: i64 = 0, x: i64 = 0
+    ) -> view.Lines {
+      let p = layout.piece(s, i, n, true);
+      if p.kind == 0 {
+        break(view.Lines.lines(v, vec.push(out, view.Line.line(from, n, n + 1))))
+      } else if p.kind == 3 {
+        continue(v, vec.push(out, view.Line.line(from, p.from, p.end)), p.end, p.end, 0)
+      } else {
+        match view.wide(v, s, p.from, p.end, style) {
+          wide(v, w) => if x + w <= room || p.kind == 2 {
+            continue(v, out, from, p.end, x + w)
+          } else if from < i {
+            continue(v, vec.push(out, view.Line.line(from, i, i)), i, i, 0)
+          } else {
+            // A word that is wider than the field: as many signs as fit.
+            let cut = loop (v: view.View = v, k: i64 = edit.next(s, i)) -> view.Wide {
+              let more = edit.next(s, k);
+              if p.end <= k || more <= k {
+                break(view.Wide.wide(v, p.end))
+              } else {
+                match view.wide(v, s, i, more, style) {
+                  wide(v, w) => if room < w {
+                    break(view.Wide.wide(v, k))
+                  } else {
+                    continue(v, more)
+                  },
+                }
+              }
+            };
+            match cut {
+              wide(v, k) => continue(v, vec.push(out, view.Line.line(from, k, k)), k, k, 0),
+            }
+          },
+        }
+      }
+    }
+  }
+}
+
+fn view.get_line(ref v: vec.Vec(view.Line), i: i64) -> view.Line {
+  if 0 <= i && i < vec.len(v) { v[i] } else { view.Line.line(0, 0, 0) }
+}
+// The line in which the place `at` is.
+fn view.line_of(ref v: vec.Vec(view.Line), at: i64, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) - 1 { if at < v[i].next { i } else { view.line_of(v, at, i + 1) } } else { i }
+}
+
+fn view.edit_of(ref v: vec.Vec(edit.Edit), id: i64, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { if v[i].id == id { i } else { view.edit_of(v, id, i + 1) } } else { -1 }
+}
+
+// What is shown in a field, and what is chosen in it. `secret`: a dot for every sign.
+type view.Shown : Own {
+  shown(s: Str, at: i64, from: i64, mark: i64, end: i64, x: i64, y: i64, hint: Bool),
+}
+
+fn view.dots(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = Str.byte(s, i);
+    view.dots(if 128 <= b && b < 192 { out } else { Str.concat(out, "\u{2022}") }, s, i + 1)
+  } else {
+    out
+  }
+}
+fn view.signs(ref s: Str, i: i64, to: i64, n: i64) -> i64 where 0 <= i decreases to - i {
+  if i < to {
+    let b = text.byte_at(s, i);
+    view.signs(s, i + 1, to, if 128 <= b && b < 192 { n } else { n + 1 })
+  } else {
+    n
+  }
+}
+
+fn view.shown(ghost M: Type, ref d: draw.Draw(M), ref v: view.View, i: i64) -> view.Shown {
+  let n = view.node(v, i);
+  let k = view.edit_of(v.edits, view.id(v, i), 0);
+  let secret = 0 <= view.has_fact(d, n, 16, 1);
+  let shown = if 0 <= k && k < vec.len(v.edits) {
+    view.Shown.shown(
+      Str.clone(v.edits[k].text), v.edits[k].at, v.edits[k].from, v.edits[k].mark, v.edits[k].end,
+      v.edits[k].x, v.edits[k].y, false
+    )
+  } else {
+    view.Shown.shown(stage.fact(d, n, 14, 0), 0, 0, -1, -1, 0, 0, false)
+  };
+  match shown {
+    shown(s, at, from, mark, end, x, y, hint) => if Str.len(s) == 0 {
+      Str.drop(s);
+      view.Shown.shown(stage.fact(d, n, 15, 0), 0, 0, -1, -1, 0, 0, true)
+    } else if secret {
+      let place = fn(k: i64) => 3 * view.signs(s, 0, k, 0);
+      let a = place(at);
+      let b = place(from);
+      let t = view.dots("", s, 0);
+      Str.drop(s);
+      view.Shown.shown(t, a, b, -1, -1, x, y, false)
+    } else {
+      view.Shown.shown(s, at, from, mark, end, x, y, hint)
+    },
+  }
+}
+
+// Where the text of a field stands: the corner of its first line without scrolling, the room in it, and its lines.
+type view.Inner {
+  inner(x: i64, y: i64, w: i64, h: i64, line: i64, style: i64, level: i64, one: Bool),
+}
+fn view.inner(ghost M: Type, ref d: draw.Draw(M), ref v: view.View, i: i64) -> view.Inner {
+  let b = layout.get_box(v.w.boxes, i);
+  let l = layout.get_look(v.w.looks, i);
+  let k = layout.get_words(v.w.words, i);
+  let top = layout.edge(v.w, l, 0);
+  let left = layout.edge(v.w, l, 3);
+  let h = std.max(b.h - top - layout.edge(v.w, l, 2), 0);
+  let w = std.max(b.w - left - layout.edge(v.w, l, 1), 0);
+  let one = view.has_fact(d, view.node(v, i), 16, 7) < 0;
+  let base = layout.get_node(v.w.nodes, i).base - top;
+  view.Inner.inner(
+    b.x + left, b.y + top + if one { i64.div(h - k.line, 2) } else { 0 }, w, h, k.line, k.style,
+    base, one
+  )
+}
+
+fn view.move_text(v: view.View, id: i64, x: i64, y: i64) -> view.View {
+  let k = view.edit_of(v.edits, id, 0);
+  match v {
+    view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark) => {
+      let edits = if 0 <= k && k < vec.len(edits) {
+        match vec.swap(edits, k, edit.new(0, "")) {
+          taken(edits, e) => match vec.swap(edits, k, e with { x = x, y = y }) {
+            taken(edits, none) => {
+              edit.free(none);
+              edits
+            },
+          },
+        }
+      } else {
+        edits
+      };
+      view.View.view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark)
+    },
+  }
+}
+
+// The bytes `from` to `to` of `s` go into the text of the picture; its length before is where they are.
+fn view.add_text(v: view.View, ref s: Str, from: i64, to: i64) -> view.View {
+  v with { text = text.append_range(v.text, s, from, to) }
+}
+
+type view.Placed : Own { placed(v: view.View, b: layout.Box) }
+// The part of a line between two places in it, as a box.
+proc view.part(
+  v: view.View, ref s: Str, l: view.Line, from: i64, to: i64, x: i64, y: i64, line: i64, style: i64
+) -> view.Placed {
+  let a = std.min(std.max(from, l.from), l.to);
+  let b = std.min(std.max(to, a), l.to);
+  match view.wide(v, s, l.from, a, style) {
+    wide(v, before) => match view.wide(v, s, a, b, style) {
+      wide(v, w) => {
+        // The end of a line that goes on is chosen too.
+        let more = if to >= l.next && from < l.next && l.to < l.next { 256 } else { 0 };
+        view.Placed.placed(v, layout.Box.box(x + before, y, w + more, line))
+      },
+    },
+  }
+}
+
+proc view.field(
+  ghost M: Type, ref d: draw.Draw(M), v: view.View, i: i64, z: view.Zoom, clip: paint.Area,
+  now: view.Now
+) -> view.View {
+  let k = view.inner(d, v, i);
+  let id = view.id(v, i);
+  let focus = now.focus == i;
+  let room = paint.meet(
+    clip,
+    view.area(
+      z,
+      layout.Box.box(
+        k.x - 64, if k.one { k.y - 4096 } else { k.y }, k.w + 128,
+        if k.one { k.line + 8192 } else { k.h }
+      ),
+    ),
+  );
+  let own = view.dress_of(v.dress, i).ink;
+  let accent = look.resolve(d.back.theme, v.dark, look.accent());
+  let on_accent = look.resolve(d.back.theme, v.dark, look.on_accent());
+  let faint = look.resolve(d.back.theme, v.dark, look.faint());
+  match view.shown(d, v, i) {
+    shown(s, at, from, mark, end, sx, sy, hint) => match view.break_lines(
+      v, s, k.style, k.w, k.one
+    ) {
+      lines(v, lines) => {
+        let row = view.line_of(lines, at, 0);
+        let here = view.get_line(lines, row);
+        match view.part(v, s, here, here.from, at, k.x, 0, 0, k.style) {
+          placed(v, before) => {
+            // The field is moved so that the caret can be seen.
+            let full = vec.len(lines) * k.line;
+            let sx = if !k.one || !focus {
+              if focus { 0 } else { sx }
+            } else {
+              std.max(std.min(sx, before.w), before.w - k.w + 64)
+            };
+            let sy = if k.one {
+              0
+            } else if focus {
+              std.max(
+                std.min(std.max(std.min(sy, row * k.line), (row + 1) * k.line - k.h), full - k.h), 0
+              )
+            } else {
+              std.max(std.min(sy, full - k.h), 0)
+            };
+            let sx = std.max(sx, 0);
+            let v = view.move_text(v, id, sx, sy);
+            let lo = std.min(at, from);
+            let hi = std.max(at, from);
+            let start = Str.len(v.text);
+            let v = view.add_text(v, s, 0, Str.len(s));
+            let v = loop (v: view.View = v, j: i64 = 0) -> view.View where 0 <= j {
+              if j < vec.len(lines) {
+                let l = lines[j];
+                let y = k.y - sy + j * k.line;
+                if y + k.line < k.y - 4096 || k.y + k.h + 4096 < y {
+                  continue(v, j + 1)
+                } else {
+                  let x = k.x - sx;
+                  match view.wide(v, s, l.from, l.to, k.style) {
+                    wide(v, w) => {
+                      let ink = if hint { faint } else { own };
+                      let write = fn(v: view.View, clip: paint.Area, ink: i64) => view.letters(
+                        d, v, z, clip, -1, start + l.from, start + l.to, x, y + k.level, w, k.style,
+                        ink, 1
+                      );
+                      let v = write(v, room, ink);
+                      let v = if focus && lo < hi && lo < l.next && l.from <= hi {
+                        match view.part(v, s, l, lo, hi, x, y, k.line, k.style) {
+                          placed(v, b) => {
+                            let a = view.area(z, b);
+                            let v = view.box(v, room, a, 0, accent);
+                            write(v, paint.meet(room, a), on_accent)
+                          },
+                        }
+                      } else {
+                        v
+                      };
+                      let v = if 0 <= mark && mark < l.next && l.from < end {
+                        match view.part(v, s, l, mark, end, x, y, k.line, k.style) {
+                          placed(v, b) => {
+                            let a = view.area(z, b);
+                            let low = view.down(
+                              z, y + k.level + i64.div(layout.size_of(k.style) * 18, 100)
+                            );
+                            view.box(
+                              v, room, paint.Area.area(a.x0, low, a.x1, low + view.thick(z, 1)), 0,
+                              own
+                            )
+                          },
+                        }
+                      } else {
+                        v
+                      };
+                      continue(v, j + 1)
+                    },
+                  }
+                }
+              } else {
+                break(v)
+              }
+            };
+            vec.drop(lines);
+            Str.drop(s);
+            if focus && now.caret && lo == hi {
+              let a = view.area(
+                z,
+                layout.Box.box(
+                  k.x - sx + before.w, k.y - sy + row * k.line + i64.div(k.line, 10), 0,
+                  i64.div(k.line * 8, 10)
+                ),
+              );
+              view.box(v, room, a with { x1 = a.x0 + view.thick(z, 1) }, 0, own)
+            } else {
+              v
+            }
+          },
+        }
+      },
+    },
+  }
+}
+
+// ----- Drawings -----
+
+fn view.number(
+  ghost M: Type, ref d: draw.Draw(M), n: draw.Node, kind: i64, which: i64, other: i64
+) -> i64 {
+  let at = view.has_fact(d, n, kind, which);
+  if at < 0 || n.scope < 0 || vec.len(d.back.store) <= n.scope {
+    other
+  } else {
+    draw.fact_number(d.back.store[n.scope].body, at)
+  }
+}
+
+// Turns `turns` full turns around `x`, `y` after `t`.
+fn view.turned(t: paint.Turn, turns: f64, x: f64, y: f64) -> paint.Turn {
+  if turns ==. 0.0 {
+    t
+  } else {
+    let s = math.sin(turns *. 6.283185307179586);
+    let c = math.cos(turns *. 6.283185307179586);
+    let px = fn(a: f64, b: f64) => c *. a -. s *. b;
+    let py = fn(a: f64, b: f64) => s *. a +. c *. b;
+    paint.Turn.turn(
+      px(t.a, t.b), py(t.a, t.b), px(t.c, t.d), py(t.c, t.d), px(t.e -. x, t.f -. y) +. x,
+      py(t.e -. x, t.f -. y) +. y
+    )
+  }
+}
+
+// The paths of the drawing `i`, which is stretched to the box `b`.
+proc view.drawing(
+  ghost M: Type, ref d: draw.Draw(M), v: view.View, i: i64, z: view.Zoom, clip: paint.Area,
+  turn: f64
+) -> view.View {
+  let n = view.node(v, i);
+  let b = layout.get_box(v.w.boxes, i);
+  let x = f64.from_i64(b.x) *. z.by +. z.x;
+  let y = f64.from_i64(b.y) *. z.by +. z.y;
+  let w = f64.from_i64(b.w) *. z.by;
+  let h = f64.from_i64(b.h) *. z.by;
+  let vw = f64.from_i64(std.max(view.number(d, n, 9, 10, std.max(i64.div(b.w, 64), 1)), 1));
+  let vh = f64.from_i64(std.max(view.number(d, n, 9, 9, std.max(i64.div(b.h, 64), 1)), 1));
+  let whole = view.turned(
+    paint.Turn.turn(w /. vw, 0.0, 0.0, h /. vh, x, y), turn, x +. w *. 0.5, y +. h *. 0.5
+  );
+  let end = layout.next_of(v.nodes, i);
+  let around = paint.meet(view.grown(view.area(z, b), view.thick(z, 4)), clip);
+  loop (v: view.View = v, k: i64 = i + 1) -> view.View {
+    if end <= k {
+      break(v)
+    } else {
+      let p = view.node(v, k);
+      let at = view.has_fact(d, p, 18, 0);
+      if at < 0 || p.scope < 0 || vec.len(d.back.store) <= p.scope {
+        continue(v, k + 1)
+      } else {
+        let l = layout.get_look(v.w.looks, k);
+        let dress = view.dress_of(v.dress, k);
+        let x = view.float(d, p, 3, 0.0);
+        let y = view.float(d, p, 4, 0.0);
+        let to = at + 8 + draw.low(draw.word(d.back.store[p.scope].body, at));
+        let index = vec.len(v.turns);
+        let hash = view.scope_hash(d, p.scope, at + 8, to);
+        let t = whole with { e = whole.e +. x *. z.by *. 64.0, f = whole.f +. y *. z.by *. 64.0 };
+        let hash = face.mix(
+          face.mix(face.mix(hash, f64.to_bits(t.a)), face.mix(f64.to_bits(t.b), f64.to_bits(t.c))),
+          face.mix(face.mix(f64.to_bits(t.d), f64.to_bits(t.e)), f64.to_bits(t.f))
+        );
+        let wide = f64.to_i64(f64.from_i64(look.bits(l.edge, 32, 4) * 64 * 256) *. z.by);
+        let see = f64.to_i64(dress.see *. 100.0 +. 0.5);
+        let v = view.push(
+          v with { turns = vec.push(v.turns, t) }, 5, hash, around, p.scope, at + 8, to, index,
+          look.thin(dress.fill, see), look.thin(dress.edge, see), wide, hash
+        );
+        continue(v, k + 1)
+      }
+    }
+  }
+}
+
+// ----- All of it -----
+
+// Where the node `i` and all in it can paint.
+proc view.bounds(ref v: view.View, i: i64, z: view.Zoom) -> paint.Area {
+  let end = layout.next_of(v.nodes, i);
+  loop (k: i64 = i, a: paint.Area = paint.nothing()) -> paint.Area {
+    if end <= k {
+      break(view.grown(a, view.thick(z, 4)))
+    } else {
+      let n = layout.get_node(v.w.nodes, k);
+      if k != i && i64.and(n.fact, 1) == 1 {
+        continue(layout.next_of(v.nodes, k), a)
+      } else {
+        let l = layout.get_look(v.w.looks, k);
+        let b = view.area(z, layout.get_box(v.w.boxes, k));
+        let lifted = look.bits(l.shape, 16, 4);
+        let b = if lifted == 0 {
+          b
+        } else {
+          view.grown(b, view.thick(z, if lifted == 1 { 6 } else if lifted == 2 { 46 } else { 112 }))
+        };
+        let c = view.area(z, layout.get_box(v.w.clips, k));
+        continue(
+          k + 1, paint.join(a, if lifted == 0 { paint.meet(b, view.grown(c, 0)) } else { b })
+        )
+      }
+    }
+  }
+}
+
+fn view.is_layer(ref v: view.View, i: i64) -> Bool {
+  i64.and(layout.get_node(v.w.nodes, i).fact, 1) == 1
+}
+
+// Ends the group that began at the command `from`: `kind` 7 or 9. One in which nothing was painted is taken away.
+fn view.close(
+  v: view.View, from: i64, kind: i64, a: i64, b: i64, c: i64, d: i64, e: i64
+) -> view.View {
+  if 0 <= from && from < vec.len(v.ops) {
+    let o = v.ops[from];
+    view.push(v, kind + 1, 0, o.at, a, b, c, d, e, 0, 0, 0)
+  } else {
+    v
+  }
+}
+
+// The scroll bars of a box: `down` for the one at its right side.
+fn view.scroll_bar(ref v: view.View, i: i64, down: Bool) -> layout.Box {
+  let b = layout.get_box(v.w.boxes, i);
+  let n = layout.get_node(v.w.nodes, i);
+  let all = if down { n.inh } else { n.inw };
+  let seen = if down { b.h } else { b.w };
+  let l = layout.get_look(v.w.looks, i);
+  if look.bits(l.flow, if down { 11 } else { 10 }, 1) == 0 || all <= seen + 32 || seen < 1536 {
+    layout.nowhere()
+  } else {
+    let s = view.scroll_of(v.scrolls, view.id(v, i), 0);
+    let room = seen - 256;
+    let long = std.max(i64.div(room * seen, std.max(all, 1)), 1536);
+    let at = 128 + i64.div((room - long) * (if down { s.y } else { s.x }), std.max(all - seen, 1));
+    if down {
+      layout.Box.box(b.x + b.w - 512, b.y + at, 384, long)
+    } else {
+      layout.Box.box(b.x + at, b.y + b.h - 512, long, 384)
+    }
+  }
+}
+
+proc view.bars(
+  ghost M: Type, ref d: draw.Draw(M), v: view.View, i: i64, z: view.Zoom, clip: paint.Area,
+  now: view.Now
+) -> view.View {
+  let over = view.inside(v, i, now.hover) || now.bar == i;
+  let colour = look.thin(
+    look.resolve(d.back.theme, v.dark, look.rule()),
+    if now.bar == i { 100 } else if over { 70 } else { 40 }
+  );
+  loop (v: view.View = v, k: i64 = 0) -> view.View {
+    if 1 < k {
+      break(v)
+    } else {
+      let b = view.scroll_bar(v, i, k == 0);
+      if b.w == 0 {
+        continue(v, k + 1)
+      } else {
+        let a = view.area(z, b);
+        let r = std.min(8 * std.min(a.x1 - a.x0, a.y1 - a.y0), 65535);
+        continue(view.box(v, clip, a, view.even(r), colour), k + 1)
+      }
+    }
+  }
+}
+
+fn view.ring_inside(role: i64) -> Bool {
+  role == 24 || role == 30 || role == 41 || role == 27 || role == 39 || role == 35 || role == 23
+}
+
+// How far the box with this key in `eases` has appeared.
+fn view.arrived(ref e: view.Eases, key: i64, now: view.Now) -> f64 {
+  let i = view.known(e, key);
+  if now.rest {
+    1.0
+  } else if 0 <= i && i < vec.len(e.old) {
+    motion.at(e.old[i].run, now.time)
+  } else {
+    0.0
+  }
+}
+fn view.shorter(v: vec.Vec(view.Op)) -> vec.Vec(view.Op) {
+  if 0 < vec.len(v) { match vec.pop(v) { taken(v, x) => v } } else { v }
+}
+
+// Whether node `i` is the chosen entry of a list or of a table that has the focus itself.
+fn view.is_active(
+  ghost M: Type, ref d: draw.Draw(M), ref v: view.View, i: i64, now: view.Now
+) -> Bool {
+  let role = view.node(v, now.focus).role;
+  if !now.ring || now.focus == i || !(role == 23 || role == 35) || !view.inside(v, now.focus, i) {
+    false
+  } else {
+    stage.is(d, view.node(v, i), draw.Is.chosen) == 1
+  }
+}
+
+rec {
+  proc view.put(
+    ghost M: Type, ref d: draw.Draw(M), v: view.View, i: i64, z: view.Zoom, clip: paint.Area,
+    now: view.Now
+  ) -> view.View {
+    let n = view.node(v, i);
+    let b = layout.get_box(v.w.boxes, i);
+    let l = layout.get_look(v.w.looks, i);
+    if n.kind != 2 {
+      if paint.is_empty(clip) { v } else { view.lines(d, v, i, z, clip, b.x, b.y) }
+    } else if paint.is_empty(clip) {
+      v
+    } else {
+      let info = layout.get_node(v.w.nodes, i);
+      let dress = view.dress_of(v.dress, i);
+      let moved = i64.and(info.fact, 32) != 0;
+      let id = view.id(v, i);
+      let scale = if moved { view.float(d, n, 5, 1.0) } else { 1.0 };
+      let turn = if moved { view.float(d, n, 7, 0.0) } else { 0.0 };
+      let slow = moved && i64.and(look.bits(l.moves, 60, 3), 4) != 0;
+      let how = view.how_of(l.moves, motion.brisk());
+      let v = if slow {
+        v with { eases = view.ease(v.eases, face.mix(id, 15), scale, how, now) }
+      } else {
+        v
+      };
+      let scale = if slow { v.eases.number } else { scale };
+      let v = if slow {
+        v with { eases = view.ease(v.eases, face.mix(id, 16), turn, how, now) }
+      } else {
+        v
+      };
+      let turn = if slow { v.eases.number } else { turn };
+      // What appears comes from a little lower, or is a little smaller at first.
+      let kind = look.bits(l.moves, 36, 3);
+      let part = if kind == 2 || kind == 3 {
+        view.arrived(v.eases, face.mix(id, 6), now)
+      } else {
+        1.0
+      };
+      let scale = if kind == 3 { scale *. (0.96 +. 0.04 *. part) } else { scale };
+      let z = if kind == 2 { z with { y = z.y +. (1.0 -. part) *. 512.0 *. z.by } } else { z };
+      let z = if scale ==. 1.0 {
+        z
+      } else {
+        let cx = f64.from_i64(b.x) +. f64.from_i64(b.w) *. 0.5;
+        let cy = f64.from_i64(b.y) +. f64.from_i64(b.h) *. 0.5;
+        view.Zoom.zoom(
+          z.by *. scale, z.x +. cx *. z.by *. (1.0 -. scale), z.y +. cy *. z.by *. (1.0 -. scale)
+        )
+      };
+      if dress.see <=. 0.004 {
+        v
+      } else if dress.see <. 0.996 {
+        let from = vec.len(v.ops);
+        let v = view.push(v, 7, 0, paint.meet(view.bounds(v, i, z), clip), 0, 0, 0, 0, 0, 0, 0, 0);
+        let begun = from < vec.len(v.ops);
+        let v = view.whole(d, v, i, z, clip, turn, now);
+        if begun {
+          view.close(v, from, 7, f64.to_i64(dress.see *. 100.0 +. 0.5), 0, 0, 0, 0)
+        } else {
+          v
+        }
+      } else {
+        view.whole(d, v, i, z, clip, turn, now)
+      }
+    }
+  }
+
+  proc view.whole(
+    ghost M: Type, ref d: draw.Draw(M), v: view.View, i: i64, z: view.Zoom, clip: paint.Area,
+    turn: f64, now: view.Now
+  ) -> view.View {
+    let n = view.node(v, i);
+    let b = layout.get_box(v.w.boxes, i);
+    let l = layout.get_look(v.w.looks, i);
+    let info = layout.get_node(v.w.nodes, i);
+    let dress = view.dress_of(v.dress, i);
+    let a = view.area(z, b);
+    if n.role == 43 {
+      view.drawing(d, v, i, z, clip, turn)
+    } else {
+      let radii = view.radii(d.back.theme, l, z, a);
+      let lifted = look.bits(l.shape, 16, 4);
+      let v = if lifted == 0 {
+        v
+      } else {
+        let far = view.thick(z, if lifted == 1 { 6 } else if lifted == 2 { 46 } else { 112 });
+        view.push(
+          v, 3, 0, paint.meet(view.grown(a, far), clip), a.x0, a.y0, a.x1 - a.x0, a.y1 - a.y0,
+          radii, std.min(lifted, 3), f64.to_i64(z.by *. 64.0 *. 256.0),
+          if v.dark { 1 } else { look.resolve(d.back.theme, false, look.ink()) }
+        )
+      };
+      let v = view.box(v, clip, a, radii, dress.fill);
+      let side = fn(at: i64) => view.thick(z, look.bits(l.edge, at, 4));
+      let wide = i64.or(
+        i64.or(side(32), i64.shl(side(36), 16)),
+        i64.or(i64.shl(side(40), 32), i64.shl(side(44), 48))
+      );
+      let v = view.border(v, clip, a, radii, dress.edge, wide, look.bits(l.edge, 48, 1) == 1);
+      let within = view.inside(v, i, now.focus) && i64.shr_u(l.rim, 32) != 0;
+      let thin = view.thick(z, 1);
+      let v = if !within {
+        v
+      } else if side(32) == 0 {
+        // A border below the box alone grows upwards, one all around inwards.
+        let y = a.y1 - side(40);
+        view.box(v, clip, paint.Area.area(a.x0, y - thin, a.x1, y), 0, dress.edge)
+      } else {
+        let c = paint.Area.area(a.x0 + side(44), a.y0 + side(32), a.x1 - side(36), a.y1 - side(40));
+        view.border(
+          v, clip, c, view.more_round(radii, 0 - side(32)), dress.edge, view.even(thin), false
+        )
+      };
+      let cuts = i64.and(l.flow, 7168) != 0;
+      let own = if cuts { paint.meet(clip, a) } else { clip };
+      let from = vec.len(v.ops);
+      let v = if cuts && radii != 0 {
+        view.push(v, 9, 0, own, a.x0, a.y0, a.x1 - a.x0, a.y1 - a.y0, radii, 0, 0, 0)
+      } else {
+        v
+      };
+      let begun = from < vec.len(v.ops);
+      let v = if n.role == 9 { view.field(d, v, i, z, own, now) } else { v };
+      let v = if i64.and(info.fact, 2) != 0 {
+        view.lines(d, v, i, z, own, b.x + layout.edge(v.w, l, 3), b.y + layout.edge(v.w, l, 0))
+      } else {
+        view.kids(d, view.kids(d, v, i, z, own, false, now), i, z, own, true, now)
+      };
+      let v = if begun {
+        if from + 1 == vec.len(v.ops) {
+          v with { ops = view.shorter(v.ops) }
+        } else {
+          view.close(
+            v, from, 9, a.x0 + side(44), a.y0 + side(32), a.x1 - a.x0 - side(44) - side(36),
+            a.y1 - a.y0 - side(32) - side(40), view.more_round(radii, 0 - side(32))
+          )
+        }
+      } else {
+        v
+      };
+      let v = if cuts { view.bars(d, v, i, z, own, now) } else { v };
+      let chosen = view.is_active(d, v, i, now);
+      if (now.ring && now.focus == i && i64.shr_u(l.rim, 32) == 0) || chosen {
+        let far = if chosen || view.ring_inside(n.role) { -2 } else { 2 };
+        let two = view.thick(z, 2);
+        let out = if far < 0 { a } else { view.grown(a, 2 * two) };
+        let r = if far < 0 { radii } else { view.more_round(radii, 2 * two) };
+        view.border(
+          v, if far < 0 { clip } else { view.grown(clip, 2 * two) }, out, r,
+          look.resolve(d.back.theme, v.dark, look.accent()), view.even(two), false
+        )
+      } else {
+        v
+      }
+    }
+  }
+
+  // What is in the box `i`: first all that is not pinned, and then what is.
+  proc view.kids(
+    ghost M: Type, ref d: draw.Draw(M), v: view.View, i: i64, z: view.Zoom, clip: paint.Area,
+    pinned: Bool, now: view.Now
+  ) -> view.View {
+    let end = layout.next_of(v.nodes, i);
+    let flows = i64.and(layout.get_node(v.w.nodes, i).fact, 2) != 0;
+    loop (v: view.View = v, k: i64 = if flows { end } else { i + 1 }) -> view.View {
+      if end <= k {
+        break(v)
+      } else {
+        let next = layout.next_of(v.nodes, k);
+        let pin = look.bits(layout.get_look(v.w.looks, k).flow, 21, 1) == 1;
+        if view.is_layer(v, k) || pin != pinned {
+          continue(v, next)
+        } else {
+          continue(view.put(d, v, k, z, clip, now), next)
+        }
+      }
+    }
+  }
+}
+
+// Makes the list of what is painted for the picture that `view.arrange` laid out. `was` is then the list before.
+proc view.record(ghost M: Type, ref d: draw.Draw(M), v: view.View, now: view.Now) -> view.View {
+  let z = view.Zoom.zoom(now.scale /. 64.0, 0.0, 0.0);
+  let v = match v {
+    view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark) => {
+      vec.drop(dress);
+      vec.drop(was);
+      vec.drop(turns);
+      match view.dressed(d, nodes, ids, w, dark, eases, now) {
+        dressed(dress, eases) => view.View.view(
+          nodes, w, ids, tops, dress, eases, vec.new(), vec.new(), ops, scrolls, edits,
+          text.truncate(text, 0), dark
+        ),
+      }
+    },
+  };
+  let window = view.area(z, layout.Box.box(0, 0, v.w.width, v.w.height));
+  let ground = look.resolve(d.back.theme, v.dark, look.ground());
+  let shade = look.resolve(d.back.theme, v.dark, look.shade());
+  let v = view.put(d, view.box(v, window, window, 0, ground), 0, z, window, now);
+  loop (v: view.View = v, i: i64 = 1) -> view.View {
+    if vec.len(v.nodes) <= i {
+      break(v)
+    } else if view.is_layer(v, i) {
+      let v = if stage.is(d, view.node(v, i), draw.Is.modal) == 1 {
+        // The shade comes slowly and stays as long as the dialog.
+        let key = face.mix(view.id(v, i), 7);
+        let v = v with { eases = view.appear(v.eases, key, motion.How.out(160), 0, now) };
+        let part = f64.to_i64(v.eases.number *. 100.0 +. 0.5);
+        view.box(v, window, window, 0, if part <= 0 { 0 } else { look.thin(shade, part) })
+      } else {
+        v
+      };
+      continue(view.put(d, v, i, z, window, now), i + 1)
+    } else {
+      continue(v, i + 1)
+    }
+  }
+}
+
+// ----- What has changed -----
+
+fn view.index_ops(m: intmap.Map(i64), ref v: vec.Vec(view.Op), i: i64) -> intmap.Map(i64)
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { view.index_ops(intmap.set(m, v[i].mark, i), v, i + 1) } else { m }
+}
+
+fn view.add_area(v: vec.Vec(paint.Area), a: paint.Area, i: i64) -> vec.Vec(paint.Area)
+  where 0 <= i decreases vec.len(v) - i {
+  if paint.is_empty(a) {
+    v
+  } else if i < vec.len(v) {
+    let b = v[i];
+    let both = paint.join(a, b);
+    let size = fn(a: paint.Area) => (a.x1 - a.x0) * (a.y1 - a.y0);
+    // Two areas are one when that is not much more to paint, and when there are many of them.
+    if size(both) <= size(a) + size(b) + 4096 || (7 <= i && i == vec.len(v) - 1) {
+      vec.set(v, i, both)
+    } else {
+      view.add_area(v, a, i + 1)
+    }
+  } else {
+    vec.push(v, a)
+  }
+}
+
+fn view.passed(out: vec.Vec(paint.Area), ref v: vec.Vec(view.Op), i: i64, to: i64) -> vec.Vec(
+  paint.Area
+) decreases to - i {
+  if 0 <= i && i < to && i < vec.len(v) {
+    view.passed(view.add_area(out, v[i].at, 0), v, i + 1, to)
+  } else {
+    out
+  }
+}
+
+// What has to be painted anew, compared with the picture before: all that was painted then and is not now, and the other way round. A thing that is painted earlier or later than
+// others than it was counts as another.
+proc view.changed(ref v: view.View) -> vec.Vec(paint.Area) {
+  let find = view.index_ops(intmap.new(), v.was, 0);
+  let out = loop (out: vec.Vec(paint.Area) = vec.new(), i: i64 = 0, next: i64 = 0) -> vec.Vec(
+    paint.Area
+  )
+    where 0 <= i {
+    if i < vec.len(v.ops) {
+      let o = v.ops[i];
+      let same = if 0 <= next && next < vec.len(v.was) {
+        v.was[next].mark == o.mark
+      } else {
+        false
+      };
+      let k = if same { next } else { intmap.get(find, o.mark, -1) };
+      if next <= k && k < vec.len(v.was) {
+        let out = view.passed(out, v.was, next, k);
+        continue(out, i + 1, k + 1)
+      } else {
+        continue(view.add_area(out, o.at, 0), i + 1, next)
+      }
+    } else {
+      break(view.passed(out, v.was, next, vec.len(v.was)))
+    }
+  };
+  intmap.free(find, fn(x) => Unit.unit);
+  out
+}
+
+// ----- Painting -----
+
+fn view.shape(o: view.Op) -> paint.Shape {
+  paint.Shape.shape(
+    o.a, o.b, o.c, o.d, look.bits(o.e, 0, 16), look.bits(o.e, 16, 16), look.bits(o.e, 32, 16),
+    look.bits(o.e, 48, 16)
+  )
+}
+
+type view.Hand : Own { hand(f: face.Faces, c: paint.Canvas, kept: vec.Vec(paint.Kept)) }
+
+fn view.as_hand(d: face.Drawn, kept: vec.Vec(paint.Kept)) -> view.Hand {
+  match d { drawn(f, c) => view.Hand.hand(f, c, kept) }
+}
+
+// Dashes along the four sides, three times as long as they are wide.
+proc view.dashes(c: paint.Canvas, clip: paint.Area, o: view.Op) -> paint.Canvas {
+  let one = std.max(look.bits(o.g, 0, 16), 1);
+  let step = one * 6;
+  loop (c: paint.Canvas = c, side: i64 = 0, at: i64 = 0) -> paint.Canvas {
+    let long = if side < 2 { o.c } else { o.d };
+    if 3 < side {
+      break(c)
+    } else if long <= at {
+      continue(c, side + 1, 0)
+    } else {
+      let end = std.min(at + one * 3, long);
+      let t = look.bits(
+        o.g, if side == 0 { 0 } else if side == 1 { 32 } else if side == 2 { 48 } else { 16 }, 16
+      );
+      let a = if side == 0 {
+        paint.Area.area(o.a + at, o.b, o.a + end, o.b + t)
+      } else if side == 1 {
+        paint.Area.area(o.a + at, o.b + o.d - t, o.a + end, o.b + o.d)
+      } else if side == 2 {
+        paint.Area.area(o.a, o.b + at, o.a + t, o.b + end)
+      } else {
+        paint.Area.area(o.a + o.c - t, o.b + at, o.a + o.c, o.b + end)
+      };
+      let c = if paint.is_empty(a) {
+        c
+      } else {
+        paint.box(
+          c, clip, paint.Shape.shape(a.x0, a.y0, a.x1 - a.x0, a.y1 - a.y0, 0, 0, 0, 0), o.f, 100
+        )
+      };
+      continue(c, side, at + step)
+    }
+  }
+}
+
+fn view.turn_of(ref v: vec.Vec(paint.Turn), i: i64) -> paint.Turn {
+  if 0 <= i && i < vec.len(v) { v[i] } else { paint.Turn.turn(1.0, 0.0, 0.0, 1.0, 0.0, 0.0) }
+}
+
+// The inside of a path and its line are kept as masks, like letters.
+proc view.path(
+  ghost M: Type, ref d: draw.Draw(M), f: face.Faces, c: paint.Canvas, clip: paint.Area, o: view.Op,
+  t: paint.Turn, line: Bool
+) -> face.Drawn {
+  let colour = if line { o.f } else { o.e };
+  if look.bits(colour, 0, 8) == 0 || o.a < 0 || vec.len(d.back.store) <= o.a || (line && o.g <= 0) {
+    face.Drawn.drawn(f, c)
+  } else {
+    let key = face.mix(face.mix(o.h, if line { o.g } else { -1 }), 5);
+    let check = face.mix(face.mix(9, o.h), if line { o.g } else { -1 });
+    let i = intmap.get(f.look, key, -1);
+    if 0 <= i && face.get_known(f, i).check == check {
+      face.stamp(f, c, clip, i, 0, 0, colour, 100)
+    } else {
+      let s = text.slice(d.back.store[o.a].body, o.b, o.c);
+      let p = paint.read_path(s, t);
+      Str.drop(s);
+      let m = if line { paint.stroked(p, f64.from_i64(o.g) /. 256.0) } else { paint.filled(p) };
+      paint.free_path(p);
+      match face.learn(f, key, check, m) {
+        found(f, i) => face.stamp(f, c, clip, i, 0, 0, colour, 100),
+      }
+    }
+  }
+}
+
+proc view.shadows(c: paint.Canvas, clip: paint.Area, o: view.Op) -> paint.Canvas {
+  let s = view.shape(o);
+  let px = fn(n: i64) => std.max(i64.shr_s(n * o.g + 128, 8), 1);
+  let dark = o.h == 1;
+  let one = if dark { 102 } else { look.thin(o.h, 9) };
+  let two = if dark { 136 } else { look.thin(o.h, 16) };
+  if o.f == 1 {
+    paint.shadow(c, clip, s, px(1), px(2), one, 100)
+  } else if o.f == 2 {
+    paint.shadow(paint.shadow(c, clip, s, px(6), px(20), two, 100), clip, s, px(1), px(2), one, 100)
+  } else {
+    paint.shadow(
+      paint.shadow(c, clip, s, px(16), px(48), two, 100), clip, s, px(2), px(4), one, 100
+    )
+  }
+}
+
+proc view.do(
+  ghost M: Type, ref d: draw.Draw(M), ref turns: vec.Vec(paint.Turn), ref written: Str,
+  h: view.Hand, o: view.Op, area: paint.Area
+) -> view.Hand {
+  let clip = paint.meet(o.at, area);
+  if paint.is_empty(clip) {
+    h
+  } else {
+    match h {
+      hand(f, c, kept) => if o.kind == 1 {
+        view.Hand.hand(f, paint.box(c, clip, view.shape(o), o.f, 100), kept)
+      } else if o.kind == 2 {
+        view.Hand.hand(
+          f,
+          paint.border(
+            c, clip, view.shape(o), look.bits(o.g, 0, 16), look.bits(o.g, 16, 16),
+            look.bits(o.g, 32, 16), look.bits(o.g, 48, 16), o.f, 100
+          ),
+          kept
+        )
+      } else if o.kind == 3 {
+        view.Hand.hand(f, view.shadows(c, clip, o), kept)
+      } else if o.kind == 4 {
+        let by = f64.from_i64(i64.shr_u(o.h, 8)) /. 65536.0;
+        let as_is = i64.and(o.h, 1) != 0;
+        let dots = i64.and(o.h, 2) != 0;
+        if o.a < 0 {
+          view.as_hand(
+            face.line(f, c, clip, written, o.b, o.c, as_is, dots, o.g, by, o.d, o.e, o.f, 100), kept
+          )
+        } else if o.a < vec.len(d.back.store) {
+          view.as_hand(
+            face.line(
+              f, c, clip, d.back.store[o.a].body, o.b, o.c, as_is, dots, o.g, by, o.d, o.e, o.f, 100
+            ),
+            kept
+          )
+        } else {
+          view.Hand.hand(f, c, kept)
+        }
+      } else if o.kind == 5 {
+        let t = view.turn_of(turns, o.d);
+        match view.path(d, f, c, clip, o, t, false) {
+          drawn(f, c) => view.as_hand(view.path(d, f, c, clip, o, t, true), kept),
+        }
+      } else if o.kind == 6 {
+        view.Hand.hand(f, view.dashes(c, clip, o), kept)
+      } else if o.kind == 7 || o.kind == 9 {
+        let k = paint.keep(c, clip);
+        view.Hand.hand(f, c, vec.push(kept, k))
+      } else if (o.kind == 8 || o.kind == 10) && 0 < vec.len(kept) {
+        match vec.pop(kept) {
+          taken(kept, k) => view.Hand.hand(
+            f, if o.kind == 8 { paint.fade(c, k, o.a) } else { paint.trim(c, k, view.shape(o)) },
+            kept
+          ),
+        }
+      } else {
+        view.Hand.hand(f, c, kept)
+      },
+    }
+  }
+}
+
+type view.Painted : Own { painted(v: view.View, c: paint.Canvas) }
+
+// Paints what of the picture lies in `area`.
+proc view.paint(
+  ghost M: Type, ref d: draw.Draw(M), v: view.View, c: paint.Canvas, area: paint.Area
+) -> view.Painted {
+  match v {
+    view(
+      nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark
+    ) => match w {
+      work(f, boxes, clips, info, looks, words, runs, out, out2, width, height, space) => {
+        let h = loop (
+          h: view.Hand = view.Hand.hand(f, c, vec.new(paint.Kept)), i: i64 = 0
+        ) -> view.Hand where 0 <= i {
+          if i < vec.len(ops) {
+            continue(view.do(d, turns, text, h, ops[i], area), i + 1)
+          } else {
+            break(h)
+          }
+        };
+        match h {
+          hand(f, c, kept) => {
+            vec.free_all(kept, paint.free_kept);
+            view.Painted.painted(
+              view.View.view(
+                nodes,
+                layout.Work.work(
+                  f, boxes, clips, info, looks, words, runs, out, out2, width, height, space
+                ),
+                ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark
+              ),
+              c
+            )
+          },
+        }
+      },
+    },
+  }
+}
