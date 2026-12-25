@@ -10,6 +10,10 @@ import "std/vec.vow";
 
 // ----- Numbers -----
 
+fn sqlite.zeros(n: i64) -> Str {
+  if 0 <= n { Bytes.to_str(Bytes.new(n, 0)) } else { "" }
+}
+
 fn sqlite.u8(ref s: Str, i: i64) -> i64 { if i in 0..Str.len(s) { s[i] } else { 0 } }
 
 fn sqlite.u16(ref s: Str, i: i64) -> i64 {

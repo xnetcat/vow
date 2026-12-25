@@ -308,10 +308,6 @@ proc sqlite.peek(ref p: sqlite.Pager, n: i64, at: i64) -> i64 {
 // Page 1 has the number of the first page of a list at 32 and how many unused pages there are at 36. A page of the list has the
 // number of the next one, how many numbers follow, and these: pages that are not used either.
 
-fn sqlite.zeros(n: i64) -> Str {
-  if 0 <= n { Bytes.to_str(Bytes.new(n, 0)) } else { "" }
-}
-
 type sqlite.New : Own { new(p: sqlite.Pager, n: i64) }
 
 // A page to use, with zeros in it: an unused one or a new one at the end of the file.
