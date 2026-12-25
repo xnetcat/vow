@@ -2308,10 +2308,10 @@ ok   t.vow: test.many (1000 orders, not all)
 FAIL t.vow: test.two_ways: a deadlock: both threads wait for ever
 ```
 
-Below the last line are the steps that lead there, who waits for what and who has it, and a line that does it again: `vow test t.vow --filter test.two_ways --order 1:1`.
+Below the last line are a drawing with a column for each thread, the steps that lead there, who waits for what and who has it, and a line that does it again: `vow test t.vow --filter test.two_ways --order 1:1`.
 `--order` runs one test in the one order that a failure printed. Tests without threads and channels, and those with parameters, run as always. One with threads that reaches the outside world is `E5070`: give it
 fakes (5.10). `--timeout` ends the search for a test, after which it has passed in the orders so far. With `--json`, `orders` is `null` for a test that ran as always, and else
-`{"orders", "all", "stopped", "seed", "failed"}`; `failed` is `null` or `{"names", "steps": [{"number", "text"}], "waiting", "changes", "fewest", "tried", "order", "again"}`.
+`{"orders", "all", "stopped", "seed", "failed"}`; `failed` is `null` or `{"names", "threads", "drawing", "steps": [{"number", "thread", "does", "waits", "starts", "text"}], "waiting", "changes", "fewest", "tried", "order", "again"}`.
 [`THREADS.md`](THREADS.md), section 8, has an example, how it works and what it does not show.
 
 ### `vow effects`
