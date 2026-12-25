@@ -14,10 +14,13 @@
 //   that.
 //
 // The method is a quicksort (a merge sort for the stable ones), about whose order nothing is
-// proved. A look at every two neighbours in its result finds that they are in order, which
+// proved here. A look at every two neighbours in its result finds that they are in order, which
 // proves that all are; if they are not, a heapsort follows, which is proved to end with them
 // in order. That happens when the elements were arranged against the choice of the pivots, or
 // when `le` is no order.
+//
+// `std/laws/sort.vow` proves what `sort.vec` and `sort.stable` do in terms of the elements, and that
+// `sort.stable` keeps the order of equal ones.
 //
 // The rest is the proof. It is about any container of which two functions are known, one that
 // compares two positions and one that exchanges them, and exists only while a program is
@@ -1048,8 +1051,8 @@ fn sort.quick(
 // ----- A stable sort -----
 //
 // Short runs are sorted by insertion and then merged in place, by exchanges only: the SymMerge
-// of Kim and Kutzner. It needs O(n log n) comparisons and O(n log n log n) exchanges. Nothing is
-// proved about the order, as for `sort.quick`; positions are checked while it runs.
+// of Kim and Kutzner. It needs O(n log n) comparisons and O(n log n log n) exchanges. That it makes
+// the order of a stable sort is proved in `std/laws/sort.vow`; positions are checked while it runs.
 
 // Whether the element at `i` may stand before the one at `j`; for positions only.
 fn sort.may(
@@ -1119,29 +1122,42 @@ fn sort.border(
   }
 }
 
-// Merges the elements from `lo` to `m` with those from `m` to `hi`, each in order: finds how much of the second
-// part belongs into the first half and exchanges it with as much of the first part.
+// How many elements of the part from `lo` to `m` belong into the first half of both parts together,
+// which ends at `half`, as the position behind them.
+fn sort.start(
+  ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(size), ref c: C, n: i64, lo: i64, m: i64,
+  hi: i64, half: i64
+) -> i64
+  where Eq(i64, size(c), n) {
+  if m > half {
+    sort.border(size, test, c, n, half + m - hi, half, half + m - 1)
+  } else {
+    sort.border(size, test, c, n, lo, m, half + m - 1)
+  }
+}
+
+// Merges the elements from `lo` to `m` with those from `m` to `hi`, each in order: finds how much of the
+// second part belongs into the first half and exchanges it with as much of the first part. A part without
+// elements changes nothing.
 fn sort.merge(
   ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(size), swap: sort.Swap(size),
   ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
   s: sort.Moved(C, size, th.after, c0, n), lo: i64, m: i64, hi: i64
-) -> sort.Moved(C, size, th.after, c0, n)
-  where 0 <= lo, lo < m, m < hi, hi <= n decreases hi - lo {
-  let moved(c, sized, swaps, from) = s;
-  if sort.may(size, test, c, n, m - 1, m) {
-    sort.Moved.moved(C, size, th.after, c0, n, c, sized, swaps, from)
-  } else {
-    let half = lo + i64.shr_u(hi - lo, 1);
-    let start = if m > half {
-      sort.border(size, test, c, n, half + m - hi, half, half + m - 1)
+) -> sort.Moved(C, size, th.after, c0, n) decreases hi - lo {
+  if 0 <= lo && lo < m && m < hi && hi <= n {
+    let moved(c, sized, swaps, from) = s;
+    if sort.may(C, size, test, c, n, m - 1, m, sized) {
+      sort.Moved.moved(C, size, th.after, c0, n, c, sized, swaps, from)
     } else {
-      sort.border(size, test, c, n, lo, m, half + m - 1)
-    };
-    let end = half + m - start;
-    let s = sort.Moved.moved(C, size, th.after, c0, n, c, sized, swaps, from);
-    let s = sort.swap_parts(th, c0, n, s, start, m, end);
-    let s = if lo < start && start < half { sort.merge(th, c0, n, s, lo, start, half) } else { s };
-    if half < end && end < hi { sort.merge(th, c0, n, s, half, end, hi) } else { s }
+      let half = lo + i64.shr_u(hi - lo, 1);
+      let start = sort.start(C, size, test, c, n, lo, m, hi, half, sized);
+      let end = half + m - start;
+      let s = sort.Moved.moved(C, size, th.after, c0, n, c, sized, swaps, from);
+      let s = sort.swap_parts(th, c0, n, s, start, m, end);
+      sort.merge(th, c0, n, sort.merge(th, c0, n, s, lo, start, half), half, end, hi)
+    }
+  } else {
+    s
   }
 }
 
@@ -1175,75 +1191,112 @@ type sort.Checked(C: Own, size: (c: C) -> i64, rel: sort.Rel(C), c: C) {
   ),
 }
 
-// The first element is in order.
-fn sort.first(
-  ghost C: Own, ghost size: (c: C) -> i64, ghost rel: sort.Rel(C), ghost c: C,
-  ghost laws: sort.Laws(C, size, rel), ghost i: i64, ghost j: i64
-) -> Eq(Bool, rel(c, i, j), true)
-  where 0 <= i, i <= j, j < 1, j < size(c) {
-  sort.at(C, rel, c, i, j, 0, 0, auto, auto, sort.refl(laws, c, 0))
-}
-
-// The elements up to `m` are in order when those before `m` are and the last of these may
-// stand before the one at `m`.
-fn sort.longer(
-  ghost C: Own, ghost size: (c: C) -> i64, ghost rel: sort.Rel(C), ghost c: C, m: i64,
-  ghost before: (
-    ghost laws: sort.Laws(C, size, rel), i: i64, j: i64, ghost ilo: 0 <= i, ghost ij: i <= j,
-    ghost jm: j < m, ghost jhi: j < size(c)
-  ) -> Eq(Bool, rel(c, i, j), true),
-  ghost m0: 0 < m, ghost ms: m < size(c), ghost last: Eq(Bool, rel(c, m - 1, m), true),
-  ghost laws: sort.Laws(C, size, rel), i: i64, j: i64
-) -> Eq(Bool, rel(c, i, j), true)
-  where ilo: 0 <= i, ij: i <= j, jm: j < m + 1 {
-  if j < m {
-    sort.by(rel(c, i, j), before(laws, i, j, auto, auto, auto, auto))
-  } else if i < m {
-    sort.at(
-      C, rel, c, i, j, i, m, auto, auto,
-      laws.trans(
-        c, i, m - 1, m, auto, auto, auto, auto, auto, auto,
-        before(laws, i, m - 1, auto, auto, auto, auto), last
-      ),
-    )
-  } else {
-    sort.at(C, rel, c, i, j, m, m, auto, auto, sort.refl(laws, c, m))
-  }
-}
-
-// Compares every two neighbours from `m` on; the elements before `m` are in order.
-fn sort.check_from(
-  ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(size), ghost swap: sort.Swap(size),
-  ghost th: sort.Theory(C, size, test, swap), ref c: C, n: i64, m: i64,
-  ghost before: (
-    ghost laws: sort.Laws(C, size, th.rel), i: i64, j: i64, ghost ilo: 0 <= i, ghost ij: i <= j,
-    ghost jm: j < m, ghost jhi: j < size(c)
-  ) -> Eq(Bool, th.rel(c, i, j), true),
-) -> sort.Checked(C, size, th.rel, c)
+// Whether every element from `m` on may stand behind the one in front of it.
+fn sort.rising(
+  ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(size), ref c: C, n: i64, m: i64
+) -> Bool
   where 0 < m, Eq(i64, size(c), n) decreases n - m {
   if m < n {
     if test(c, m - 1, m, auto, auto, auto, auto) {
-      sort.check_from(
-        th, c, n, m + 1,
-        fn(
-          ghost laws: sort.Laws(C, size, th.rel), i: i64, j: i64, ghost ilo: 0 <= i,
-          ghost ij: i <= j, ghost jm: j < m + 1, ghost jhi: j < size(c)
-        ) => sort.longer(
-          C, size, th.rel, c, m, before, auto, auto,
-          sort.told(th, c, m - 1, m, auto, auto, auto, auto, true), laws, i, j
-        ),
-      )
+      sort.rising(size, test, c, n, m + 1)
     } else {
-      sort.Checked.no(C, size, th.rel, c)
+      false
     }
   } else {
-    sort.Checked.yes(
-      C, size, th.rel, c,
-      fn(
-        ghost laws: sort.Laws(C, size, th.rel), i: i64, j: i64, ghost ilo: 0 <= i, ghost ij: i <= j,
-        ghost jhi: j < size(c)
-      ) => before(laws, i, j, auto, auto, auto, auto),
-    )
+    true
+  }
+}
+
+// What that says of the element at `k`: `m` goes up to it.
+fn sort.rises_at(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost c: C, ghost n: i64,
+  ghost m: i64, ghost mp: 0 < m, ghost sized: Eq(i64, size(c), n),
+  ghost all: sort.rising(C, size, test, c, n, m, mp)
+) -> Eq(Bool, test(c, m - 1, m, auto, auto, auto, auto), true)
+  where m < n {
+  ghost let step = sort.rising.unfold(C, size, test, c, n, m, mp, sized);
+  auto
+}
+
+fn sort.rises_next(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost c: C, ghost n: i64,
+  ghost m: i64, ghost mp: 0 < m, ghost sized: Eq(i64, size(c), n),
+  ghost all: sort.rising(C, size, test, c, n, m, mp), ghost mq: 0 < m + 1
+) -> sort.rising(C, size, test, c, n, m + 1, mq)
+  where m < n {
+  ghost let step = sort.rising.unfold(C, size, test, c, n, m, mp, sized);
+  auto
+}
+
+fn sort.rises_to(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost c: C, ghost n: i64,
+  m: i64, ghost mp: 0 < m, ghost sized: Eq(i64, size(c), n),
+  ghost all: sort.rising(C, size, test, c, n, m, mp), k: i64, ghost kp: 0 < k
+) -> sort.rising(C, size, test, c, n, k, kp)
+  where m <= k, k < n decreases n - m {
+  if m == k {
+    ghost let same: Eq(i64, m, k) = auto;
+    ghost let there = Eq.elim(
+      i64, m, k,
+      fn(x: i64, ghost e: Eq(i64, m, x)) => (ghost xp: 0 < x) -> Eq(
+        Bool, sort.rising(C, size, test, c, n, x, xp), true
+      ),
+      same,
+      fn(ghost xp) => std.mem.any_proof(
+        0 < m, fn(ghost p: 0 < m) => Eq(Bool, sort.rising(C, size, test, c, n, m, p), true), mp, xp,
+        all
+      ),
+    )(kp);
+    eq.trans(Bool, sort.rising(C, size, test, c, n, k, kp), true, true, there, refl(Bool, true))
+  } else {
+    ghost let next = sort.rises_next(C, size, test, c, n, m, mp, sized, all, auto);
+    sort.rises_to(C, size, test, c, n, m + 1, auto, sized, next, k, kp)
+  }
+}
+
+fn sort.rises(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c: C, ghost n: i64,
+  ghost sized: Eq(i64, size(c), n), ghost all: sort.rising(C, size, test, c, n, 1), k: i64
+) -> Eq(Bool, th.rel(c, k - 1, k), true)
+  where kp: 0 < k, k < n {
+  ghost let here = sort.rises_to(C, size, test, c, n, 1, auto, sized, all, k, kp);
+  ghost let said = sort.rises_at(C, size, test, c, n, k, kp, sized, here);
+  sort.told(th, c, k - 1, k, auto, auto, auto, auto, true, said)
+}
+
+// Then all are in order.
+fn sort.risen(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c: C, ghost n: i64,
+  ghost sized: Eq(i64, size(c), n),
+  ghost near: (k: i64, ghost kl: 0 < k, ghost kh: k < n) -> Eq(Bool, th.rel(c, k - 1, k), true),
+  ghost laws: sort.Laws(C, size, th.rel), i: i64, j: i64
+) -> Eq(Bool, th.rel(c, i, j), true)
+  where 0 <= i, i <= j, j < n decreases j {
+  if i == j {
+    sort.at(C, th.rel, c, i, j, i, i, auto, auto, sort.refl(laws, c, i))
+  } else {
+    ghost let far = sort.risen(C, size, test, swap, th, c, n, sized, near, laws, i, j - 1);
+    ghost let both = laws.trans(
+      c, i, j - 1, j, auto, auto, auto, auto, auto, auto, far, near(j, auto, auto)
+    );
+    auto
+  }
+}
+
+// `b` as an answer, when it means that `c` is in order.
+fn sort.answer(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost rel: sort.Rel(C), ghost c: C, b: Bool,
+  ghost means: (ghost yes: b)
+    -> (
+      ghost laws: sort.Laws(C, size, rel), i: i64, j: i64, ghost ilo: 0 <= i, ghost ij: i <= j,
+      ghost jhi: j < size(c)
+    ) -> Eq(Bool, rel(c, i, j), true),
+) -> sort.Checked(C, size, rel, c) {
+  match b with is {
+    true => sort.Checked.yes(C, size, rel, c, means(is)),
+    false => sort.Checked.no(C, size, rel, c),
   }
 }
 
@@ -1251,13 +1304,14 @@ fn sort.check(
   ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(size), ghost swap: sort.Swap(size),
   ghost th: sort.Theory(C, size, test, swap), ref c: C, n: i64
 ) -> sort.Checked(C, size, th.rel, c)
-  where 0 <= n, Eq(i64, size(c), n) {
-  sort.check_from(
-    th, c, n, 1,
-    fn(
-      ghost laws: sort.Laws(C, size, th.rel), i: i64, j: i64, ghost ilo: 0 <= i, ghost ij: i <= j,
-      ghost jm: j < 1, ghost jhi: j < size(c)
-    ) => sort.first(C, size, th.rel, c, laws, i, j),
+  where sized: Eq(i64, size(c), n) {
+  sort.answer(
+    C, size, th.rel, c, sort.rising(size, test, c, n, 1),
+    fn(ghost all) => fn(ghost laws, i, j, ghost ilo, ghost ij, ghost jhi) => sort.risen(
+      C, size, test, swap, th, c, n, sized,
+      fn(k, ghost kl, ghost kh) => sort.rises(C, size, test, swap, th, c, n, sized, all, k), laws,
+      i, j
+    ),
   )
 }
 
@@ -1287,8 +1341,23 @@ fn sort.reverse(
   if i < j { sort.reverse(th, c0, n, sort.exchanged(th, c0, n, s, i, j), i + 1, j - 1) } else { s }
 }
 
-// `s`, and that it is in order. When a look at it says no, because `sort.quick` stopped or the
-// order is no total preorder, a heapsort makes it so.
+// `c`, which comes from `c0`, and that it is in order. When a look at it says no, because `sort.quick`
+// stopped or the order is no total preorder, a heapsort makes it so.
+fn sort.settle(
+  ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(size), swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64, c: C,
+  ghost sized: Eq(i64, size(c), n), ghost swaps: sort.Swaps,
+  ghost from: Eq(C, sort.apply(th.after, c0, swaps), c), look: sort.Checked(C, size, th.rel, c)
+) -> sort.Done(C, size, th.rel, th.after, c0)
+  where 0 <= n, Eq(i64, n, size(c0)) {
+  match look {
+    yes(ordered) => sort.Done.done(C, size, th.rel, th.after, c0, c, auto, swaps, from, ordered),
+    no => sort.heapsort(
+      th, c0, n, sort.Moved.moved(C, size, th.after, c0, n, c, sized, swaps, from)
+    ),
+  }
+}
+
 fn sort.finish(
   ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(size), swap: sort.Swap(size),
   ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
@@ -1296,12 +1365,8 @@ fn sort.finish(
 ) -> sort.Done(C, size, th.rel, th.after, c0)
   where 0 <= n, Eq(i64, n, size(c0)) {
   let moved(c, sized, swaps, from) = s;
-  match sort.check(th, c, n) {
-    yes(ordered) => sort.Done.done(C, size, th.rel, th.after, c0, c, auto, swaps, from, ordered),
-    no => sort.heapsort(
-      th, c0, n, sort.Moved.moved(C, size, th.after, c0, n, c, sized, swaps, from)
-    ),
-  }
+  let look = sort.check(C, size, test, swap, th, c, n, sized);
+  sort.settle(th, c0, n, c, sized, swaps, from, look)
 }
 
 // `left` and `2 * n` for each time that `k` can be halved: about `2 n log2 n` for `k = n`, twice
@@ -1310,33 +1375,47 @@ fn sort.budget(n: i64, k: i64, left: i64) -> i64 decreases k {
   if 0 < k { sort.budget(n, i64.shr_s(k, 1), left + n + n) } else { left }
 }
 
+// Exchanges elements of `c0`, whose neighbours are not all in order, until they should be.
+fn sort.arrange(
+  ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(size), swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), c0: C, n: i64, stable: Bool
+) -> sort.Moved(C, size, th.after, c0, n)
+  where sized: Eq(i64, size(c0), n), 0 <= n {
+  let falling = sort.falling(size, test, c0, n, 1);
+  let s = sort.Moved.moved(C, size, th.after, c0, n, c0, sized, sort.Swaps.start, refl(C, c0));
+  if falling {
+    sort.reverse(th, c0, n, s, 0, n - 1)
+  } else if stable {
+    sort.keeping(th, c0, n, s, 0, n)
+  } else {
+    let work(s, left) = sort.quick(th, c0, n, s, 0, n, sort.budget(n, n, 0));
+    s
+  }
+}
+
+fn sort.run_from(
+  ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(size), swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), c: C, n: i64, stable: Bool,
+  look: sort.Checked(C, size, th.rel, c)
+) -> sort.Done(C, size, th.rel, th.after, c)
+  where sized: Eq(i64, size(c), n), pos: 0 <= n {
+  match look {
+    yes(ordered) => sort.Done.done(
+      C, size, th.rel, th.after, c, c, auto, sort.Swaps.start, refl(C, c), ordered
+    ),
+    no => sort.finish(th, c, n, sort.arrange(C, size, test, swap, th, c, n, stable, sized, pos)),
+  }
+}
+
 // Sorts `c`, which has `n` positions, with O(n log n) comparisons and exchanges. `stable`:
 // elements that may stand before each other keep their order.
 fn sort.run(
   ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(size), swap: sort.Swap(size),
   ghost th: sort.Theory(C, size, test, swap), c: C, n: i64, stable: Bool
 ) -> sort.Done(C, size, th.rel, th.after, c)
-  where sized: Eq(i64, size(c), n), 0 <= n {
-  ghost let c0: C = c;
-  match sort.check(th, c, n) {
-    yes(ordered) => sort.Done.done(
-      C, size, th.rel, th.after, c0, c, auto, sort.Swaps.start, refl(C, c), ordered
-    ),
-    no => {
-      let falling = sort.falling(size, test, c, n, 1);
-      let s = sort.Moved.moved(C, size, th.after, c0, n, c, sized, sort.Swaps.start, refl(C, c));
-      sort.finish(
-        th, c0, n, if falling {
-          sort.reverse(th, c0, n, s, 0, n - 1)
-        } else if stable {
-          sort.keeping(th, c0, n, s, 0, n)
-        } else {
-          let work(s, left) = sort.quick(th, c0, n, s, 0, n, sort.budget(n, n, 0));
-          s
-        },
-      )
-    },
-  }
+  where sized: Eq(i64, size(c), n), pos: 0 <= n {
+  let look = sort.check(C, size, test, swap, th, c, n, sized);
+  sort.run_from(C, size, test, swap, th, c, n, stable, look, sized, pos)
 }
 
 // ----- Conditions on positions -----
@@ -1895,11 +1974,21 @@ type sort.Sorted(T: Own, le: sort.Compare(T), from: vec.Vec(T)) : Own {
   ),
 }
 
-fn sort.sorted_as(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T), stable: Bool) -> sort.Sorted(
-  T, le, v
+// The order of the positions of a vector, and the exchange of two.
+fn sort.vec_defs(ghost T: Own, ghost le: sort.Compare(T)) -> sort.Defs(vec.Vec(T)) {
+  sort.defs(
+    vec.Vec(T), T, fn(v) => vec.len(v), le, fn(v, i, ghost lo, ghost hi) => vec.at(T, v, i, lo, hi),
+    fn(v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+      T, v, i, j, ilo, ihi, jlo, jhi
+    ),
+  )
+}
+
+fn sort.vec_run(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T), stable: Bool) -> sort.Done(
+  vec.Vec(T), fn(v) => vec.len(v), sort.vec_defs(T, le).rel, sort.vec_defs(T, le).after, v
 ) {
   let n = vec.len(v);
-  let done(w, sized, swaps, same, ordered) = sort.run(
+  sort.run(
     sort.theory(
       vec.Vec(T), T, fn(v) => vec.len(v), le,
       fn(v, i, ghost lo, ghost hi) => vec.at(T, v, i, lo, hi),
@@ -1912,7 +2001,16 @@ fn sort.sorted_as(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T), stable: Bool
       sort.vec_cells()
     ),
     v, n, stable
-  );
+  )
+}
+
+fn sort.sorted_from(
+  ghost T: Own, ghost v: vec.Vec(T), le: sort.Compare(T),
+  done: sort.Done(
+    vec.Vec(T), fn(v) => vec.len(v), sort.vec_defs(T, le).rel, sort.vec_defs(T, le).after, v
+  ),
+) -> sort.Sorted(T, le, v) {
+  let done(w, sized, swaps, same, ordered) = done;
   sort.Sorted.sorted(
     T, le, v, w, sized, swaps, same,
     fn(ghost order, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi, ghost ij) => sort.rel_le(
@@ -1938,6 +2036,13 @@ fn sort.sorted_as(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T), stable: Bool
   )
 }
 
+fn sort.sorted_as(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T), stable: Bool) -> sort.Sorted(
+  T, le, v
+) {
+  let done = sort.vec_run(v, le, stable);
+  sort.sorted_from(T, v, le, done)
+}
+
 // Sorts `v` in place, in O(n log n) steps whatever it holds. `le(x, y)` says whether `x` may
 // stand before `y`. Elements that may stand before each other can end up in any order.
 fn sort.sorted(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T)) -> sort.Sorted(T, le, v) {
@@ -1950,8 +2055,8 @@ fn sort.vec(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T)) -> vec.Vec(T) {
   w
 }
 
-// The same, but elements that may stand before each other keep their order: that is tested,
-// not proved. It takes no memory either, but more time.
+// The same, but elements that may stand before each other keep their order: that is
+// `sort.stable_keeps` of `std/laws/sort.vow`. It takes no memory either, but more time.
 fn sort.stable_sorted(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T)) -> sort.Sorted(T, le, v) {
   sort.sorted_as(v, le, true)
 }

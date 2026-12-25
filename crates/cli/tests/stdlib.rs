@@ -64,7 +64,7 @@ macro_rules! modules {
     };
 }
 
-modules! { deque heap map set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc }
+modules! { deque heap sort map set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc }
 
 /// What `auto` knows of `vec.Vec`, whose laws are part of what is trusted.
 #[test]
@@ -170,6 +170,32 @@ fn the_laws_of_maps_prove_no_more_than_is_so() {
     assert!(!program("map.get(map.set(m, a, 7), a, 0) == map.get(m, a, 0)", other));
     assert!(!program("map.get(map.set(m, a, 7), a, 0) == map.get(m, a, 0)", "map.get_set_other(right, a, 7, a, 0)"));
     assert!(!program("map.len(map.set(m, a, 7)) == map.len(m) + 1", "map.len_put(map.set_put(right, a, 7))"));
+}
+
+/// `sort.stable_keeps` is about the stable sort and about elements that may both stand first.
+#[test]
+fn the_laws_of_sorting_prove_no_more_than_is_so() {
+    let dir = TempDir::new("sort_laws");
+    let program = |sort: &str, tie: &str, less: &str| {
+        let file = dir.path("main.vow");
+        let text = format!(
+            "import \"std/sort.vow\";\nimport \"std/laws/sort.vow\";\nimport \"std/vec.vow\";\n\
+             type P : Own {{ p(n: i64, id: i64) }}\nfn le(ref a: P, ref b: P) -> Bool {{ a.n <= b.n }}\n\
+             fn order() -> sort.Preorder(P, le) {{\n  \
+             sort.Preorder.preorder(P, le, fn(x, y, ghost no) => auto, fn(x, y, z, ghost xy, ghost yz) => auto)\n}}\n\
+             fn claim(ref v: vec.Vec(P), i: i64, j: i64) -> sort.place(vec.len(v), {sort}_sorted(v, le).swaps, i)\n  \
+             {less} sort.place(vec.len(v), {sort}_sorted(v, le).swaps, j)\n  \
+             where 0 <= i, i < j, j < vec.len({sort}(v, le)), room: vec.len(v) < 1000,\n    \
+             tie: vec.at({sort}(v, le), i).n {tie} vec.at({sort}(v, le), j).n {{\n  \
+             sort.stable_keeps(P, v, le, order(), i, j)\n}}\nproc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text.replace("sort.vec_sorted", "sort.sorted")).expect("write");
+        vow(&["check", s(&file)]).status == Some(0)
+    };
+    assert!(program("sort.stable", "==", "<"));
+    assert!(!program("sort.stable", "<=", "<"), "elements that are not equal may have changed places");
+    assert!(!program("sort.stable", "==", ">"));
+    assert!(!program("sort.vec", "==", "<"), "`sort.vec` is not stable");
 }
 
 /// `examples/times.vow` with arguments, on both targets: what it prints, the help text, and an error.

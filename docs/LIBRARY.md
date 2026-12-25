@@ -246,13 +246,20 @@ the input is, no memory but the stack, O(log n) of it. `le(x, y)` says whether `
 sort is not *stable*). `sort.stable(T, v, le)` keeps their order. It allocates nothing either and takes
 several times as long, because it merges in place: O(n log n) comparisons, O(n log n log n) exchanges. (To
 have both, sort with `sort.vec` by a number of the place last, with `sort.both`.) `sort.stable_sorted`
-gives the same proofs as `sort.sorted`; that equal elements keep their order is tested, not proved.
+gives the same proofs as `sort.sorted`.
 
 `sort.sorted(T, v, le)` does the same and also gives the proofs, as ghost fields of
 `sort.Sorted(T, le, v)`: `value` is the result; `len`, its length is that of `v`; `swaps` and `same`, it
 is `v` after a list of exchanges of two elements, so it holds the same elements; `ordered`, for a
 total preorder `le` and positions `i <= j`, `le(value[i], value[j])` is `true`. `sort.sorted_array` is
 the one for arrays.
+
+`std/laws/sort.vow` says the same of `sort.vec` and `sort.stable` themselves, for proofs about a program that
+sorts: `sort.vec_ordered(T, v, le, order, i, j)`, that `le(w[i], w[j])` for `w = sort.vec(v, le)` and `i <= j`;
+`sort.vec_moves(T, v, le)`, that `w` has the length of `v` and its element at `i` is the one that `v` has at
+`place(i)`, no two from the same place; `sort.stable_ordered` and `sort.stable_moves`; and
+`sort.stable_keeps(T, v, le, order, i, j)`, that of two elements which may both stand before the other the one in
+front was in front, for up to 2^40 elements.
 
 ```vow
 import "std/sort.vow";
