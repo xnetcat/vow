@@ -123,11 +123,11 @@ unsafe fn call(main: *mut c_void) -> i64 {
         "vorps xmm0, xmm0, xmm1",
         "vextractf128 xmm1, ymm15, 1",
         "vorps xmm0, xmm0, xmm1",
-        "vmovups [{upper}], xmm0",
+        "vmovups [r12], xmm0",
         "vzeroupper",
         main = in(reg) main,
         // In a register that a function keeps, but for `rbx`, which the compiler does not give.
-        upper = in("r12") upper.as_mut_ptr(),
+        in("r12") upper.as_mut_ptr(),
         out("rax") result,
         clobber_abi("C"),
     );
