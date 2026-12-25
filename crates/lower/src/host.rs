@@ -127,6 +127,9 @@ impl Lowerer<'_> {
         if &*f.name == "memory" {
             return Err(bad(f.span, "the name `memory` is taken by the module's exported memory".into()));
         }
+        if self.wasi && &*f.name == crate::wasi::START {
+            return Err(err(E_EXPORT_NAME, f.span, "`export _start`: for WASI this name is that of the function that runs `main`"));
+        }
         if f.name.split('.').next() == Some(RESERVED) {
             return Err(err(E_EXPORT_NAME, f.span, format!("`export {}`: names that start with `{RESERVED}.` are the runtime's", f.name)));
         }

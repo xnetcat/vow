@@ -62,6 +62,7 @@ mod task;
 mod term;
 mod types;
 mod vec;
+mod wasi;
 
 /// The runtime's memory map, for tests and hosts that inspect a program's memory.
 pub mod runtime {
@@ -157,14 +158,14 @@ use codes::*;
 /// WebAssembly view: exports are compiled even when `main` does not reach them). `env`
 /// must have no errors.
 pub fn lower(env: &Env) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Process, holes: true }, Start::Main))
+    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Process, holes: true, wasi: false }, Start::Main))
 }
 
 /// [`lower`] without the pass that makes loops of recursion under a constructor, for the tests that
 /// compare the two.
 #[doc(hidden)]
 pub fn lower_with_recursion(env: &Env) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Process, holes: false }, Start::Main))
+    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Process, holes: false, wasi: false }, Start::Main))
 }
 
 /// Lowers for one target. On a native one `export` has no effect (9.4), so only what `main`
@@ -174,13 +175,27 @@ pub fn lower_for(env: &Env, target: Target) -> Result<Program, Vec<Diag>> {
     if target == Target::Wasm {
         return lower_wasm(env, false);
     }
-    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process, holes: true }, Start::Main))
+    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process, holes: true, wasi: false }, Start::Main))
 }
 
 /// Lowers for [`Target::Wasm`]. `parallel`: a `par let` may use threads
 /// (`vow_backend::Options::threads`), also when nothing else in the program does.
 pub fn lower_wasm(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Module { parallel, sockets: true }, holes: true }, Start::Main))
+    on_big_stack(|| {
+        lower_here(env, View { exports: true, threads: Threads::Module { parallel, sockets: true }, holes: true, wasi: false }, Start::Main)
+    })
+}
+
+/// Lowers for a host of WASI preview 1: every operation of the outside world becomes a call of one of its functions
+/// (`wasi.rs`), and a program with a `main` exports `_start`. With the program goes what it needs and such a host
+/// does not have, if there is anything.
+pub fn lower_wasi(env: &Env) -> Result<(Program, Option<&'static str>), Vec<Diag>> {
+    let threads = Threads::Module { parallel: false, sockets: false };
+    let view = View { exports: true, threads, holes: true, wasi: true };
+    on_big_stack(|| lower_all(env, view, Start::Main, None)).map(|(program, _, has)| {
+        let lacks = if has.spawn || has.channel { Some(wasi::NO_THREADS) } else { has.socket.then_some(wasi::NO_SOCKETS) };
+        (program, lacks)
+    })
 }
 
 /// Lowers a page for a browser (`vow build --target web`): a WebAssembly module with every
@@ -190,7 +205,11 @@ pub fn lower_wasm(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
 /// run on the browser's own thread.
 pub fn lower_page(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
     on_big_stack(|| {
-        lower_here(env, View { exports: true, threads: Threads::Module { parallel, sockets: false }, holes: true }, Start::Page)
+        lower_here(
+            env,
+            View { exports: true, threads: Threads::Module { parallel, sockets: false }, holes: true, wasi: false },
+            Start::Page,
+        )
     })
 }
 
@@ -199,14 +218,14 @@ pub fn lower_page(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
 /// `fail`. The program's own `main`, if it has one, is not part of it.
 pub fn lower_test(env: &Env, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
     let start = Start::Test(TestEntry { name, pass, fail });
-    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process, holes: true }, start))
+    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process, holes: true, wasi: false }, start))
 }
 
 /// [`lower_test`] for a run whose threads do what a plan says (`vow_backend::schedule`): the program names the
 /// places in the list, and only the interpreter runs it. `library`: the files that are not the user's.
 pub fn lower_schedules(env: &Env, name: &str, pass: i64, fail: i64, library: &[u32]) -> Result<(Program, Vec<Site>), Vec<Diag>> {
     let start = Start::Test(TestEntry { name, pass, fail });
-    let view = View { exports: false, threads: Threads::Process, holes: true };
+    let view = View { exports: false, threads: Threads::Process, holes: true, wasi: false };
     on_big_stack(|| lower_places(env, view, start, Some(library)))
 }
 
@@ -228,6 +247,8 @@ struct View {
     threads: Threads,
     /// Recursion under a constructor becomes a loop ([`holes`]).
     holes: bool,
+    /// For a host of WASI ([`wasi`]).
+    wasi: bool,
 }
 
 /// What makes a program one whose memory threads share, which needs the allocator for that.
@@ -249,6 +270,8 @@ struct Concurrency {
     spawn: bool,
     channel: bool,
     socket: bool,
+    /// It opens files.
+    opens: bool,
 }
 
 impl Threads {
@@ -295,6 +318,11 @@ fn lower_here(env: &Env, view: View, start: Start) -> Result<Program, Vec<Diag>>
 
 /// The program, which names the places in the list if `library` is there.
 fn lower_places(env: &Env, view: View, start: Start, library: Option<&[u32]>) -> Result<(Program, Vec<Site>), Vec<Diag>> {
+    lower_all(env, view, start, library).map(|(program, places, _)| (program, places))
+}
+
+/// [`lower_places`], and what the program has of threads.
+fn lower_all(env: &Env, view: View, start: Start, library: Option<&[u32]>) -> Result<(Program, Vec<Site>, Concurrency), Vec<Diag>> {
     let exports: Vec<&str> = match view.exports {
         true => env.decls().into_iter().filter(|d| matches!(d, Decl::Fn(f) if f.export)).map(|d| &**d.name()).collect(),
         false => Vec::new(),
@@ -314,9 +342,9 @@ fn lower_places(env: &Env, view: View, start: Start, library: Option<&[u32]>) ->
     let (program, places, has) = lower_with(env, view, start, &built, false, sites())?;
     if view.threads.needed(has) {
         // Only now is it known that the program needs the allocator for threads.
-        return lower_with(env, view, start, &built, true, sites()).map(|(program, places, _)| (program, places));
+        return lower_with(env, view, start, &built, true, sites());
     }
-    Ok((program, places))
+    Ok((program, places, has))
 }
 
 /// The program, the places it names, and what it has of threads. `threaded`: it allocates as a program must whose
@@ -331,6 +359,7 @@ fn lower_with(
 ) -> Result<(Program, Vec<Site>, Concurrency), Vec<Diag>> {
     let mut l = Lowerer::new(env);
     l.sites = sites;
+    l.wasi = view.wasi;
     l.fns.threaded = threaded;
     // A program with exports is a WebAssembly module, which has no way to do it.
     l.fns.gives_back = if view.exports { 0 } else { rt::back::PAGE };
@@ -359,6 +388,10 @@ fn lower_with(
         return Err(l.diags);
     }
     let mut filled = if view.holes { holes::fill(&mut l.fns, &l.types, &l.imports) } else { Vec::new() };
+    if view.wasi {
+        let start = wasi::adapt(&mut l.fns, &mut l.imports, matches!(start, Start::Main).then_some(main), l.concurrency.opens);
+        l.exports.extend(start.map(|func| Export { name: wasi::START.into(), func }));
+    }
     let data = l.fns.data();
     let places = l.sites.map_or(Vec::new(), |s| s.list);
     let funcs: Vec<Func> = l.fns.funcs.into_iter().map(|f| f.unwrap_or_else(placeholder)).collect();
@@ -607,6 +640,8 @@ struct Lowerer<'e> {
     built: Option<Rc<Built>>,
     stored: stored::Stored,
     /// For [`lower_schedules`].
+    /// The program is for a host of WASI.
+    wasi: bool,
     sites: Option<Sites>,
 }
 
@@ -906,6 +941,7 @@ impl<'e> Lowerer<'e> {
             main_span: Span::NONE,
             built: None,
             stored: stored::Stored::default(),
+            wasi: false,
             sites: None,
         }
     }

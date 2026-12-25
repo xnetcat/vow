@@ -1019,7 +1019,7 @@ impl Select<'_> {
                     RtFn::PrintBytes => self.idx.print_bytes,
                     RtFn::Grow => self.idx.grow,
                     RtFn::Fill => self.idx.fill,
-                    RtFn::Host(i) => self.idx.user_imports + i,
+                    RtFn::Host(i) => self.idx.hosts[*i as usize],
                     RtFn::Sys(_) => self.idx.sys,
                     RtFn::Turn => self.idx.turns().function,
                     RtFn::Thread(_) | RtFn::Fuel => unreachable!("handled above"),

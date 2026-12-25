@@ -85,7 +85,7 @@ use crate::resources::Resources;
 use crate::wasmopt::turns;
 use crate::wasmpar::{self, atomic, Part, Threads};
 use crate::x86par::{Records, Routine, CODE, THIEF, VALUES};
-use crate::BackendError;
+use crate::{wasi, BackendError};
 use std::collections::HashMap;
 use vow_ir::{Expr, Func, FuncId, ParCall, PrimOp, Program, Ty, MAX_SYS_ARGS, SECRET_WORDS};
 
@@ -324,8 +324,8 @@ pub(crate) struct Indices {
     pub(crate) print_bytes: u32,
     pub(crate) abort: u32,
     pub(crate) sys: u32,
-    /// The first program import.
-    pub(crate) user_imports: u32,
+    /// The function to call for each import of the program: the import, or its adapter (`wasi.rs`).
+    pub(crate) hosts: Vec<u32>,
     /// The Wasm function of each IR function, `u32::MAX` for one without code.
     pub(crate) funcs: Vec<u32>,
     /// The `Fill64` helper.
@@ -453,7 +453,8 @@ pub(crate) fn assemble(
     };
     let print_i64 = builtin(uses.print_i64, "print_i64", vec![op::I64], vec![], &mut imports);
     let print_bytes = builtin(uses.print_bytes, "print_bytes", vec![op::I32, op::I32], vec![], &mut imports);
-    let abort = builtin(uses.abort || uses.grow, "abort", vec![op::I64], vec![], &mut imports);
+    let exit = if threads.is_none() { wasi::exit(program) } else { None };
+    let mut abort = builtin((uses.abort || uses.grow) && exit.is_none(), "abort", vec![op::I64], vec![], &mut imports);
     let sys = builtin(uses.sys != 0, "sys", vec![op::I64; 1 + MAX_SYS_ARGS], vec![op::I64], &mut imports);
     let tick = builtin(uses.turns, "tick", vec![], vec![], &mut imports);
     if let Some(t) = &mut threads {
@@ -468,7 +469,10 @@ pub(crate) fn assemble(
     let user_imports = imports.len() as u32;
     for import in &program.imports {
         let params = import.params.iter().flat_map(|t| values(layout, *t)).collect();
-        let t = types.index_of(params, values(layout, import.ret));
+        let t = match wasi::type_of(import, types) {
+            Some(t) => t,
+            None => types.index_of(params, values(layout, import.ret)),
+        };
         imports.push((&import.module, &import.name, t));
     }
     let first = imports.len() as u32;
@@ -480,14 +484,25 @@ pub(crate) fn assemble(
     let fill = grow + u32::from(uses.grow);
     let turn = fill + u32::from(uses.fill);
     let mut extra = turn + u32::from(uses.turns);
+    let mut hosts: Vec<u32> = (user_imports..first).collect();
+    let mut adapters = Vec::new();
+    for (host, import) in hosts.iter_mut().zip(&program.imports) {
+        if let Some(code) = wasi::adapter(import, *host) {
+            adapters.push((types.index_of(vec![op::I64; import.params.len()], values(layout, import.ret)), code));
+            *host = extra;
+            extra += 1;
+        }
+    }
+    if let Some(i) = exit {
+        abort = hosts[i];
+    }
     if let Some(t) = &mut threads {
         t.first = extra;
         t.run = funcs[program.funcs.len()];
         extra += t.count();
     }
     let turns = uses.turns.then_some(Counting { function: turn, fuel });
-    let idx =
-        Indices { print_i64, print_bytes, abort, sys, user_imports, funcs, grow, fill, extra, secrets: uses.secret, size, threads, turns };
+    let idx = Indices { print_i64, print_bytes, abort, sys, hosts, funcs, grow, fill, extra, secrets: uses.secret, size, threads, turns };
 
     let slots = |tys: &[Ty]| tys.iter().flat_map(|t| values(layout, *t)).collect::<Vec<u8>>();
     let mut func_types: Vec<u32> = order
@@ -525,6 +540,10 @@ pub(crate) fn assemble(
     if uses.turns {
         func_types.push(types.index(0, 0));
         bodies.push(turn_helper(fuel, tick));
+    }
+    for (ty, body) in adapters {
+        func_types.push(ty);
+        bodies.push(body);
     }
     if let Some(t) = &idx.threads {
         for (params, results, body) in t.functions(program) {
@@ -1126,7 +1145,7 @@ impl<'a> FuncGen<'a> {
                         self.code.push(op::F64_REINTERPRET_I64);
                     }
                 }
-                self.call(self.idx.user_imports + import.0);
+                self.call(self.idx.hosts[import.0 as usize]);
                 if self.program.imports[import.0 as usize].ret == Ty::Bool {
                     normalise_bool(&mut self.code);
                 }

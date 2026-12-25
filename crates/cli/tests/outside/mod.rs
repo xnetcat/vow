@@ -47,9 +47,13 @@ pub enum Target {
     Wasm,
     /// WebAssembly as `vow build` makes it, loaded by `web/vow.js`: a program with sockets has threads there.
     Loaded,
+    /// WebAssembly for a host of WASI, which is Node here.
+    Wasi,
 }
 
 pub const TARGETS: [Target; 3] = [Target::Native, Target::Plain, Target::Wasm];
+/// For programs with neither threads nor sockets.
+pub const WITH_WASI: [Target; 4] = [Target::Native, Target::Plain, Target::Wasm, Target::Wasi];
 
 /// A checked program and what it was built to.
 pub struct Program {
@@ -190,10 +194,11 @@ impl Program {
                 std::fs::create_dir_all(&dir).expect("directory");
                 let out = dir.join(format!("{}-{n}", std::process::id()));
                 let options = vow_backend::Options { optimize: target != Target::Plain, ..Default::default() };
-                if target == Target::Loaded {
+                if matches!(target, Target::Loaded | Target::Wasi) {
                     let name = self.path.to_str().expect("path");
                     let checked = vow_cli::check_program(vow_cli::new_checker(true, false), name, &self.text);
-                    std::fs::write(&out, vow_cli::build_wasm(&checked, &options).expect("build")).expect("write");
+                    let of = if target == Target::Wasi { vow_cli::Target::Wasi } else { vow_cli::Target::Wasm };
+                    std::fs::write(&out, vow_cli::build(&checked, of, &options).expect("build")).expect("write");
                     return out;
                 }
                 let bytes = match target {
@@ -212,6 +217,11 @@ impl Program {
         if target == Target::Wasm {
             let mut c = Command::new("node");
             c.arg(root().join("crates/cli/tests/run_wasm.mjs")).arg(built);
+            c
+        } else if target == Target::Wasi {
+            // The first argument of a host is the name of the program. Without the warning that this part of Node may change.
+            let mut c = Command::new("node");
+            c.arg("--no-warnings").arg(root().join("crates/cli/tests/run_wasi.mjs")).arg(built);
             c
         } else if target == Target::Loaded {
             // `VOW_ENGINE`: `bun`, or `deno run -A`.

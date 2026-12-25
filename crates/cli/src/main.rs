@@ -17,7 +17,7 @@ use vow_cli::{
 };
 use vow_core::Diag;
 
-const TARGETS: &str = "wasm, linux-x86_64, linux-arm64, macos-arm64 or web";
+const TARGETS: &str = "wasm, wasi, linux-x86_64, linux-arm64, macos-arm64 or web";
 
 /// `vow run` statuses that are not the program's own.
 const RUN_NOT_BUILT: u8 = 125;
@@ -183,8 +183,8 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     if args.threads && args.target != Some(Target::Wasm) {
         return Err("--threads is an option of --target wasm and web; a native program uses threads without it".into());
     }
-    if args.small && args.target != Some(Target::Wasm) {
-        return Err("--small is an option of --target wasm and web".into());
+    if args.small && !args.target.is_some_and(Target::is_wasm) {
+        return Err("--small is an option of --target wasm, wasi and web".into());
     }
     if args.small && args.no_opt {
         return Err("--small asks for a small module, and --no-opt for one that is not optimised".into());
@@ -372,7 +372,7 @@ fn default_output(file: &str, target: Target) -> PathBuf {
     let p = Path::new(file);
     let stem = p.file_stem().map(|s| s.to_os_string()).unwrap_or_else(|| "out".into());
     let mut out = p.with_file_name(stem);
-    if target == Target::Wasm {
+    if target.is_wasm() {
         out.set_extension("wasm");
     }
     out
@@ -447,7 +447,7 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    let mode = if target == Target::Wasm { 0o644 } else { 0o755 };
+    let mode = if target.is_wasm() { 0o644 } else { 0o755 };
     if let Err(e) = write_file(&out, &bytes, mode) {
         complain!("vow: cannot write {}: {e}", out.display());
         return ExitCode::from(2);

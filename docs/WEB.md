@@ -821,6 +821,22 @@ process.exitCode = await app.main();
 What it prints goes to the standard output, in a page to the console, or to the function given as `stdout`. A file with `export` functions needs no `main`: call
 them as `app.exports.add(2, 3)`.
 
+## A module for WASI
+
+```sh
+vow build prog.vow --target wasi          # prog.wasm
+wasmtime run --dir . prog.wasm a b
+```
+
+The module imports functions of WASI preview 1 and nothing else, so it needs no `vow.js`: wasmtime, `node:wasi` and Bun run it. `--small` works as above.
+
+- The program sees the directories that the host gives it. A path belongs to the longest name that it begins with. An absolute path is looked for only
+  under names that begin with `/`: with `--dir .`, `/etc/hosts` is not `./etc/hosts` as it is for programs in C and Rust. Outside of the directories, the
+  error is 13, "permission denied".
+- WASI has no permissions of files: `mode` in `fs.Metadata` is 0, and a file that is created has those that the host chooses.
+- WASI preview 1 has neither threads nor a way to open a socket. A program that reaches one of them does not build (`E3900`).
+- wasmtime takes a status from 126 on for an error of its own and ends with another one.
+
 ## Servers
 
 A program that opens a socket has threads as WebAssembly, also without a `spawn` of its own. In Node, Bun and Deno the thread that loaded it does what is asked of

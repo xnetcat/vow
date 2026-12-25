@@ -97,6 +97,7 @@ mod thin;
 mod threads;
 mod unroll;
 mod vector;
+pub mod wasi;
 mod wasm;
 mod wasmopt;
 mod wasmpar;

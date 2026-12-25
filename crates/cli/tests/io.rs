@@ -306,7 +306,7 @@ fn texts_agree_with_rust() {
     assert_eq!(result, 0);
     compare(it.output(), "interpreter");
     let dir = Dir::new("texts");
-    for target in TARGETS {
+    for target in WITH_WASI {
         let ran = p.run::<&str>(target, &[], input.as_bytes(), &dir.0);
         assert_eq!(ran.status, Some(0), "{target:?}");
         compare(&ran.stdout, &format!("{target:?}"));
@@ -498,6 +498,12 @@ fn some_name(rng: &mut Rng) -> Vec<u8> {
 /// in the interpreter's world: also for names that are odd, too long, or not there.
 #[test]
 fn files_agree_with_rust() {
+    compare_files(&TARGETS, |name| name);
+    // Node takes `a/..` out of a path without looking whether there is an `a`.
+    compare_files(&[Target::Wasi], |name| if name.contains(&b'.') { b"a".to_vec() } else { name });
+}
+
+fn compare_files(targets: &[Target], change: impl Fn(Vec<u8>) -> Vec<u8>) {
     const OPERATIONS: [&str; 14] =
         ["read", "write", "append", "new", "patch", "copy", "rename", "mkdir", "mkdirs", "remove", "rmdir", "list", "stat", "exists"];
     let mut rng = Rng(11);
@@ -505,10 +511,10 @@ fn files_agree_with_rust() {
     let mut operations = Vec::new();
     for _ in 0..4000 {
         let op = *rng.pick(&OPERATIONS);
-        let a = some_name(&mut rng);
+        let a = change(some_name(&mut rng));
         let b = match op {
             // (The model cannot say which of two errors comes first when `b` is empty.)
-            "copy" | "rename" => Some(some_name(&mut rng)).filter(|b| !b.is_empty()).unwrap_or(b"b".to_vec()),
+            "copy" | "rename" => Some(change(some_name(&mut rng))).filter(|b| !b.is_empty()).unwrap_or(b"b".to_vec()),
             _ => (0..rng.below(6)).map(|_| rng.next() as u8).collect(),
         };
         let _ = writeln!(input, "{op} {} {}", encode(&a), encode(&b));
@@ -540,12 +546,12 @@ fn files_agree_with_rust() {
         }
     };
     compare(&world, "interpreter", own_errors);
-    for target in TARGETS {
+    for &target in targets {
         let dir = Dir::new("files");
         let ran = p.run::<&str>(target, &[], input.as_bytes(), &dir.0);
         assert_eq!(ran.status, Some(0), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
         let got: Vec<&str> = ran.text().lines().collect();
-        if own_errors && target != Target::Wasm {
+        if own_errors && matches!(target, Target::Native | Target::Plain) {
             let differs = got.iter().zip(&world).position(|(g, w)| g != w);
             let line = |i: usize| format!("operation {i}, `{}`: {} and not {}", input.lines().nth(i).unwrap_or("?"), got[i], world[i]);
             assert_eq!((got.len(), differs.map(line)), (world.len(), None), "{target:?}");
@@ -629,7 +635,7 @@ fn lines_through_a_reader_and_a_writer() {
                 check(result, it.output(), it.world().file("/out"), "interpreter");
             }
         }
-        for target in TARGETS {
+        for target in WITH_WASI {
             for path in ["-", "out"] {
                 let ran = p.run(target, &[&most, path], input, &dir.0);
                 let file = std::fs::read(dir.path("out")).ok().filter(|_| path == "out");
@@ -643,7 +649,7 @@ fn lines_through_a_reader_and_a_writer() {
 #[test]
 fn slow_input() {
     let p = program("crates/cli/tests/outside/lines.vow");
-    for target in TARGETS {
+    for target in WITH_WASI {
         let mut child = p.command(target).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().expect("start");
         let mut to = child.stdin.take().expect("stdin");
         for piece in ["one\ntw", "o", "\n", "\nfour", "", " and more"] {
@@ -686,7 +692,7 @@ fn exact_numbers_of_bytes() {
         assert_eq!(String::from_utf8_lossy(it.output()), want);
     }
     let dir = Dir::new("exact");
-    for target in TARGETS {
+    for target in WITH_WASI {
         assert_eq!(p.run::<&str>(target, &[], input.as_bytes(), &dir.0).text(), want, "{target:?}");
     }
 }
@@ -722,7 +728,7 @@ fn times_of_files() {
     } else {
         assert!(far > 0, "this file system keeps no time after the year 2262");
     }
-    for target in TARGETS {
+    for target in WITH_WASI {
         let ran = program("crates/cli/tests/outside/files.vow").run::<&str>(target, &[], input.as_bytes(), &dir.0);
         assert_eq!(ran.text(), want, "{target:?}");
     }
@@ -857,7 +863,7 @@ fn arguments_environment_clocks_and_large_files() {
     let p = program("crates/cli/tests/outside/environment.vow");
     let want = "a\n\nx y\n\u{fc}\n--\na=b\n\nmissing\n0\n0\nend\n";
     let dir = Dir::new("environment");
-    for target in TARGETS {
+    for target in WITH_WASI {
         let ran = run(
             p.command(target)
                 .args(["a", "", "x y", "\u{fc}", "--"])
@@ -930,7 +936,7 @@ fn odd_files() {
     if !linux {
         println!("skipped: a file of the system without a size, and /dev/full, which only Linux has");
     }
-    for target in TARGETS {
+    for target in WITH_WASI {
         let ran = wc.run(target, &["/dev/stdin", "empty", "/dev/null"], b"a b\n", &dir.0);
         assert_eq!((ran.status, ran.text()), (Some(0), "1 2 4 /dev/stdin\n0 0 0 empty\n0 0 0 /dev/null\n1 2 4 total\n"), "{target:?}");
         let ran = wc.run(target, &["."], b"", &dir.0);
@@ -980,7 +986,7 @@ fn examples_agree_with_the_tools_of_the_system() {
     let names: Vec<&str> = names.iter().map(|n| &n[..]).collect();
     let wc = program("examples/wc.vow");
     let grep = program("examples/grep.vow");
-    for target in TARGETS {
+    for target in WITH_WASI {
         for files in [&names[..], &names[..1], &names[3..7], &[]] {
             // The same but for the width of the columns.
             let columns = |ran: &Ran| ran.text().lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>();

@@ -498,7 +498,7 @@ mod tests {
             print_bytes: 0,
             abort: 0,
             sys: 0,
-            user_imports: 0,
+            hosts: vec![],
             funcs: vec![],
             fill: 0,
             grow: 0,
