@@ -144,6 +144,14 @@ fn other_languages_call_the_example() {
     says(&mut Command::new(link(&dir, &example("main.c"), &shared, "c-shared")));
     if there("python3") {
         says(Command::new("python3").arg(example("main.py")).arg(&shared));
+        // Closed and opened again.
+        let again = "import sys, ctypes, _ctypes
+for _ in range(3):
+    lib = ctypes.CDLL(sys.argv[1])
+    lib.series_new.restype = ctypes.c_void_p
+    assert lib.series_new(b'x', 1)
+    _ctypes.dlclose(lib._handle)";
+        done(Command::new("python3").args(["-c", again]).arg(&shared));
     }
     // The tools of the system can change it.
     if MAC {
