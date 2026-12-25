@@ -422,9 +422,9 @@ proc vloc.list() -> Str {
     if Str.len(t) <= i {
       break(out)
     } else {
-      let end = option.or(text.find_byte(t, '\n', i), Str.len(t));
-      let tab = option.or(text.find_byte(t, '\t', i), end);
-      let next = option.or(text.find_byte(t, '\t', tab + 1), end);
+      let end = vloc.row_end(t, i);
+      let tab = option.or(text.find_byte(t, '~', i), end);
+      let next = option.or(text.find_byte(t, '~', tab + 1), end);
       let out = Str.concat(text.append_range(out, t, i, tab), ": ");
       let ends = text.slice(t, tab + 1, next);
       let words = vloc.words(ends);

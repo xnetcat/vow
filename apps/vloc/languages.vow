@@ -4,115 +4,125 @@ import "std/option.vow";
 import "std/text.vow";
 import "std/vec.vow";
 
-// A language in each line, with tabs between: its name; the ends of its files, and with `=` whole names; what begins a comment up to the end of a line;
-// beginning and end of longer comments; texts in quotes; and the programs of `#!` lines. The names are those of cloc.
+// A language in each line, with `~` between: its name; the ends of its files, and with `=` whole names; what begins a comment up to the end of a line;
+// beginning and end of longer comments; texts in quotes; and the programs of `#!` lines. The names are those of cloc. A line that begins with a blank goes on
+// with the one before it.
 //
 // `&` before a comment: there can be one in another. `^`: only at the beginning of a line. After a quote, `+` is for a text over several lines, `=` for one without
 // `\`, `:` for one that is a comment if a line begins with it, `#` for one that is raw after `r`, with as many `#` as there are; what stands behind that is the end if
 // it is another one. `3"` are three of them. `c`: a character in `'`, and a lonely `'` is none.
 fn vloc.table() -> Str { r"""
-  Ada	ada adb ads pad	--			
-  Assembly	asm s S	// ; # @ | ! --	/* */		
-  awk	awk auk gawk mawk nawk	#			awk gawk mawk nawk
-  Bazel	=BUILD =WORKSPACE	#			
-  Bourne Again Shell	bash =.bashrc =.bash_profile =.bash_aliases =.bash_logout	#			bash
-  Bourne Shell	sh =.profile	#			sh dash ash
-  C	c cats ec idc pgc	//	/* */	" c	
-  C#	cs	//	/* */	" c @"+ 3"+	
-  C++	C c++ c++m cc CC ccm cpp cppm cxx cxxm h++ inl ipp ixx pcc tcc tpp	//	/* */	" c	
-  C/C++ Header	H h hh hpp hxx	//	/* */	" c	
-  Clojure	clj	;			
-  ClojureScript	cljs	;			
-  CMake	cmake cmake.in =CMakeLists.txt	#	#[[ ]]		
-  CoffeeScript	coffee cakefile	#	### ###	" ' 3"+ '''+	coffee
-  Crystal	cr	#			crystal
-  CSS	css		/* */	" '	
-  CSV	csv				
-  CUDA	cu cuh	//	/* */	" c	
-  Cython	pxd pxi pyx	#		3": ''':	
-  D	d dd	//	/* */ &/+ +/	"+ c `+=	
-  Dart	dart	//	&/* */	" ' 3"+ '''+	
-  diff	diff patch				
-  Dockerfile	dockerfile =Dockerfile	#			
-  DOS Batch	BAT bat BTM btm CMD cmd	rem REM Rem :: @rem @REM			
-  Elixir	ex exs	#		" 3"+	elixir
-  Elm	elm	--	&{- -}	" 3"+ c	
-  Erlang	erl hrl	%			escript
-  F#	fs fsi	//	&(* *)	"+ 3"+ c	
-  Fish Shell	fish	#			fish
-  Fortran 77	F f f77 F77 for ftn FTN pfo	!			
-  Fortran 90	F90 f90	!			
-  Fortran 95	F95 f95	!			
-  GLSL	comp fp frag frg fsh geo geom glsl glslf glslv gshader tesc tese vert vrx vsh vshader	//	/* */	"	
-  Go	go	//	/* */	" c `+=	
-  Gradle	gradle gradle.kts	//	/* */	" ' 3"+ '''+	
-  GraphQL	gql graphql graphqls	#		3"+	
-  Groovy	gant groovy	//	/* */	" ' 3"+ '''+	groovy
-  Haskell	hs hsc	--	&{- -}	" c	runhaskell
-  HCL	hcl nomad tf tfvars	# //	/* */	"	
-  HTML	htm html html.hl xht		<!-- -->		
-  INI	buildozer.spec editorconfig ini lektorproject	; #			
-  Java	java	//	/* */	" c 3"+	
-  JavaScript	_js bones cjs es6 jake jakefile js jsb jscad jsfl jsm jss mjs njs pac sjs ssjs xsjs xsjslib	//	/* */	" ' `+	node nodejs deno bun
-  JSON	arcconfig avsc composer.lock geojson gltf har htmlhintrc json json-tmlanguage jsonl mcmeta mcmod.info tern-config tern-project tfstate tfstate.backup topojson watchmanconfig webapp webmanifest yyp				
-  JSX	jsx	//	/* */	" ' `+	
-  Julia	jl	#	&#= =#	" 3"+	julia
-  Kotlin	kt ktm kts	//	&/* */	" c 3"+=	
-  LESS	less	//	/* */	" '	
-  Lisp	asd el lisp lsp cl jl.lisp	;	&#| |#		sbcl clisp
-  LLVM IR	ll	;			
-  Lua	lua nse p8 pd_lua rbxs wlua	--	--[[ ]] --[=[ ]=] --[==[ ]==]	" ' [[+=]]	lua luajit
-  make	am Gnumakefile gnumakefile Makefile makefile mk =GNUmakefile =Makefile =makefile	#			make
-  Markdown	contents.lr livemd markdown md mdown mdwn mdx mkd mkdn mkdown ronn workbook		<!-- -->		
-  Meson	meson.build =meson.build	#		'''+	
-  Nim	nim nim.cfg nimble nimrod nims	#	&#[ ]#	" 3"+ c	
-  Nix	nix	#	/* */	"+ ''+=	
-  Objective-C++	mm	//	/* */	" c	
-  OCaml	eliom eliomi ml ml4 mli mll mly		&(* *)	"+ c	
-  Odin	odin	//	&/* */	" c `+=	
-  OpenCL	cl.h	//	/* */	" c	
-  Pascal	dpr lpr pas pascal	//	{ } (* *)	'=	
-  Perl	ack al cpanfile makefile.pl perl ph plh plx pm psgi rexfile pl p6	#	^=pod ^=cut ^=head ^=cut ^=over ^=cut ^=item ^=cut ^=begin ^=cut ^=for ^=cut ^=encoding ^=cut		perl
-  PHP	aw ctp phakefile php php3 php4 php5 php_cs php_cs.dist phps phpt phtml	// #	/* */	" '	php
-  PowerShell	ps1 psd1 psm1	#	<# #>		pwsh
-  Properties	properties	# !			
-  Protocol Buffers	proto	//	/* */	" '	
-  Python	buck build.bazel gclient gyp gypi lmi py py3 pyde pyi pyp pyt pyw sconscript sconstruct snakefile tac workspace wscript wsgi xpy =SConstruct	#		3": ''':	python python2 python3 pypy pypy3 uv
-  R	expr-dist R r rd rprofile rsx	#			Rscript
-  Racket	rkt rktd rktl scrbl	;	&#| |#	"+	racket
-  reStructuredText	rest rest.txt rst rst.txt	..			
-  Ruby	appraisals berksfile brewfile builder buildfile capfile dangerfile deliverfile eye fastfile gemfile gemfile.lock gemspec god guardfile irbrc jarfile jbuilder mavenfile mspec podfile podspec pryrc puppetfile rabl rb rbuild rbw rbx ru snapfile thor thorfile vagrantfile watchr =Gemfile =Vagrantfile =Podfile =Brewfile	#	^=begin ^=end		ruby
-  Rust	rs rs.in	//	&/* */	"# c	rust-script
-  Sass	sass	//	/* */		
-  Scala	kojo sbt scala	//	&/* */	" c 3"+=	scala
-  Scheme	sc sch scm sld sps ss sls	;	&#| |#	"+	guile
-  SCSS	scss	//	/* */	" '	
-  sed	sed	#			sed
-  Solidity	sol	//	/* */	" '	
-  SQL	cql mysql psql SQL sql tab udf viw	--	/* */	'+=	
-  Starlark	bazel bzl	#		3": ''':	
-  Svelte	svelte	//	<!-- --> /* */	" `+	
-  SVG	SVG svg		<!-- -->		
-  Swift	swift	//	&/* */	" 3"+	swift
-  Tcl/Tk	itk tcl tk	#			tclsh wish
-  TeX	aux bbx bib bst cbx dtx ins lbx ltx mkii mkiv mkvi sty tex cls	%			
-  Text	text txt				
-  Thrift	thrift	// #	/* */	" '	
-  TOML	toml	#		3"+ '''+=	
-  TypeScript	tsx ts mts cts	//	/* */	" ' `+	ts-node tsx
-  Vala	vala	//	/* */	" c 3"+=	
-  Verilog-SystemVerilog	sv svh v	//	/* */	"	
-  VHDL	VHD vhd VHDL vhdl vhf vhi vho vhs vht vhw	--	/* */	"	
-  vim script	vim =.vimrc =_vimrc	"			
-  Visual Basic .NET	VB vb vbproj	' rem Rem REM			
-  Vow	vow	//		" 3"+ c	
-  Vuejs Component	vue	//	<!-- --> /* */	" `+	
-  WebAssembly	wast wat	;;	&(; ;)	"	
-  XML	adml admx ant app.config axml classpath csl iml ivy jelly kml launch natvis nuspec osm plist proj props rdf resx rss storyboard targets tmlanguage vcxproj web.config wsf xib xlf xliff XML xml xml.dist xul		<!-- -->		
-  XSD	XSD xsd		<!-- -->		
-  YAML	clang-format clang-tidy gemrc glide.lock mir reek rviz sublime-syntax syntax yaml yaml-tmlanguage yml yml.mysql	#			
-  Zig	zig	//		" c	
-  zsh	zsh =.zshrc =.zshenv =.zprofile =.zlogin	#			zsh
+  Ada~ada adb ads pad~--~~~
+  Assembly~asm s S~// ; # @ | ! --~/* */~~
+  awk~awk auk gawk mawk nawk~#~~~awk gawk mawk nawk
+  Bazel~=BUILD =WORKSPACE~#~~~
+  Bourne Again Shell~bash =.bashrc =.bash_profile =.bash_aliases =.bash_logout~#~~~bash
+  Bourne Shell~sh =.profile~#~~~sh dash ash
+  C~c cats ec idc pgc~//~/* */~" c~
+  C#~cs~//~/* */~" c @"+ 3"+~
+  C++~C c++ c++m cc CC ccm cpp cppm cxx cxxm h++ inl ipp ixx pcc tcc tpp~//~/* */~" c~
+  C/C++ Header~H h hh hpp hxx~//~/* */~" c~
+  Clojure~clj~;~~~
+  ClojureScript~cljs~;~~~
+  CMake~cmake cmake.in =CMakeLists.txt~#~#[[ ]]~~
+  CoffeeScript~coffee cakefile~#~### ###~" ' 3"+ '''+~coffee
+  Crystal~cr~#~~~crystal
+  CSS~css~~/* */~" '~
+  CSV~csv~~~~
+  CUDA~cu cuh~//~/* */~" c~
+  Cython~pxd pxi pyx~#~~3": ''':~
+  D~d dd~//~/* */ &/+ +/~"+ c `+=~
+  Dart~dart~//~&/* */~" ' 3"+ '''+~
+  diff~diff patch~~~~
+  Dockerfile~dockerfile =Dockerfile~#~~~
+  DOS Batch~BAT bat BTM btm CMD cmd~rem REM Rem :: @rem @REM~~~
+  Elixir~ex exs~#~~" 3"+~elixir
+  Elm~elm~--~&{- -}~" 3"+ c~
+  Erlang~erl hrl~%~~~escript
+  F#~fs fsi~//~&(* *)~"+ 3"+ c~
+  Fish Shell~fish~#~~~fish
+  Fortran 77~F f f77 F77 for ftn FTN pfo~!~~~
+  Fortran 90~F90 f90~!~~~
+  Fortran 95~F95 f95~!~~~
+  GLSL~comp fp frag frg fsh geo geom glsl glslf glslv gshader tesc tese vert vrx vsh vshader~//~/* */~"~
+  Go~go~//~/* */~" c `+=~
+  Gradle~gradle gradle.kts~//~/* */~" ' 3"+ '''+~
+  GraphQL~gql graphql graphqls~#~~3"+~
+  Groovy~gant groovy~//~/* */~" ' 3"+ '''+~groovy
+  Haskell~hs hsc~--~&{- -}~" c~runhaskell
+  HCL~hcl nomad tf tfvars~# //~/* */~"~
+  HTML~htm html html.hl xht~~<!-- -->~~
+  INI~buildozer.spec editorconfig ini lektorproject~; #~~~
+  Java~java~//~/* */~" c 3"+~
+  JavaScript~_js bones cjs es6 jake jakefile js jsb jscad jsfl jsm jss mjs njs pac sjs ssjs xsjs xsjslib~//~/* */~" ' `+~node nodejs deno bun
+  JSON~arcconfig avsc composer.lock geojson gltf har htmlhintrc json json-tmlanguage jsonl mcmeta
+    mcmod.info tern-config tern-project tfstate tfstate.backup topojson watchmanconfig webapp
+    webmanifest yyp~~~~
+  JSX~jsx~//~/* */~" ' `+~
+  Julia~jl~#~&#= =#~" 3"+~julia
+  Kotlin~kt ktm kts~//~&/* */~" c 3"+=~
+  LESS~less~//~/* */~" '~
+  Lisp~asd el lisp lsp cl jl.lisp~;~&#| |#~~sbcl clisp
+  LLVM IR~ll~;~~~
+  Lua~lua nse p8 pd_lua rbxs wlua~--~--[[ ]] --[=[ ]=] --[==[ ]==]~" ' [[+=]]~lua luajit
+  make~am Gnumakefile gnumakefile Makefile makefile mk =GNUmakefile =Makefile =makefile~#~~~make
+  Markdown~contents.lr livemd markdown md mdown mdwn mdx mkd mkdn mkdown ronn workbook~~<!-- -->~~
+  Meson~meson.build =meson.build~#~~'''+~
+  Nim~nim nim.cfg nimble nimrod nims~#~&#[ ]#~" 3"+ c~
+  Nix~nix~#~/* */~"+ ''+=~
+  Objective-C++~mm~//~/* */~" c~
+  OCaml~eliom eliomi ml ml4 mli mll mly~~&(* *)~"+ c~
+  Odin~odin~//~&/* */~" c `+=~
+  OpenCL~cl.h~//~/* */~" c~
+  Pascal~dpr lpr pas pascal~//~{ } (* *)~'=~
+  Perl~ack al cpanfile makefile.pl perl ph plh plx pm psgi rexfile pl p6~#~^=pod ^=cut ^=head
+    ^=cut ^=over ^=cut ^=item ^=cut ^=begin ^=cut ^=for ^=cut ^=encoding ^=cut~~perl
+  PHP~aw ctp phakefile php php3 php4 php5 php_cs php_cs.dist phps phpt phtml~// #~/* */~" '~php
+  PowerShell~ps1 psd1 psm1~#~<# #>~~pwsh
+  Properties~properties~# !~~~
+  Protocol Buffers~proto~//~/* */~" '~
+  Python~buck build.bazel gclient gyp gypi lmi py py3 pyde pyi pyp pyt pyw sconscript sconstruct snakefile tac workspace wscript wsgi xpy =SConstruct~#~~3": ''':~python python2 python3 pypy pypy3 uv
+  R~expr-dist R r rd rprofile rsx~#~~~Rscript
+  Racket~rkt rktd rktl scrbl~;~&#| |#~"+~racket
+  reStructuredText~rest rest.txt rst rst.txt~..~~~
+  Ruby~appraisals berksfile brewfile builder buildfile capfile dangerfile deliverfile eye
+    fastfile gemfile gemfile.lock gemspec god guardfile irbrc jarfile jbuilder mavenfile mspec
+    podfile podspec pryrc puppetfile rabl rb rbuild rbw rbx ru snapfile thor thorfile vagrantfile
+    watchr =Gemfile =Vagrantfile =Podfile =Brewfile~#~^=begin ^=end~~ruby
+  Rust~rs rs.in~//~&/* */~"# c~rust-script
+  Sass~sass~//~/* */~~
+  Scala~kojo sbt scala~//~&/* */~" c 3"+=~scala
+  Scheme~sc sch scm sld sps ss sls~;~&#| |#~"+~guile
+  SCSS~scss~//~/* */~" '~
+  sed~sed~#~~~sed
+  Solidity~sol~//~/* */~" '~
+  SQL~cql mysql psql SQL sql tab udf viw~--~/* */~'+=~
+  Starlark~bazel bzl~#~~3": ''':~
+  Svelte~svelte~//~<!-- --> /* */~" `+~
+  SVG~SVG svg~~<!-- -->~~
+  Swift~swift~//~&/* */~" 3"+~swift
+  Tcl/Tk~itk tcl tk~#~~~tclsh wish
+  TeX~aux bbx bib bst cbx dtx ins lbx ltx mkii mkiv mkvi sty tex cls~%~~~
+  Text~text txt~~~~
+  Thrift~thrift~// #~/* */~" '~
+  TOML~toml~#~~3"+ '''+=~
+  TypeScript~tsx ts mts cts~//~/* */~" ' `+~ts-node tsx
+  Vala~vala~//~/* */~" c 3"+=~
+  Verilog-SystemVerilog~sv svh v~//~/* */~"~
+  VHDL~VHD vhd VHDL vhdl vhf vhi vho vhs vht vhw~--~/* */~"~
+  vim script~vim =.vimrc =_vimrc~"~~~
+  Visual Basic .NET~VB vb vbproj~' rem Rem REM~~~
+  Vow~vow~//~~" 3"+ c~
+  Vuejs Component~vue~//~<!-- --> /* */~" `+~
+  WebAssembly~wast wat~;;~&(; ;)~"~
+  XML~adml admx ant app.config axml classpath csl iml ivy jelly kml launch natvis nuspec osm
+    plist proj props rdf resx rss storyboard targets tmlanguage vcxproj web.config wsf xib xlf
+    xliff XML xml xml.dist xul~~<!-- -->~~
+  XSD~XSD xsd~~<!-- -->~~
+  YAML~clang-format clang-tidy gemrc glide.lock mir reek rviz sublime-syntax syntax yaml
+    yaml-tmlanguage yml yml.mysql~#~~~
+  Zig~zig~//~~" c~
+  zsh~zsh =.zshrc =.zshenv =.zprofile =.zlogin~#~~~zsh
   """ }
 
 // ----- The table as values -----
@@ -150,13 +160,22 @@ proc vloc.free_known(k: vloc.Known) {
   map.free(names, fn(n) => Unit.unit);
 }
 
+// Where the line of a table that begins at `i` ends, with those that go on with it.
+proc vloc.row_end(ref t: Str, i: i64) -> i64 {
+  loop (i: i64 = i) -> i64 {
+    let end = option.or(text.find_byte(t, '\n', i), Str.len(t));
+    if text.byte_at(t, end + 1) == ' ' { continue(end + 1) } else { break(end) }
+  }
+}
+
 proc vloc.words(ref s: Str) -> vec.Vec(Str) {
   loop (i: i64 = 0, v: vec.Vec(Str) = vec.new()) -> vec.Vec(Str) {
     if Str.len(s) <= i {
       break(v)
     } else {
       let end = option.or(text.find_byte(s, ' ', i), Str.len(s));
-      continue(end + 1, if i < end { vec.push(v, text.slice(s, i, end)) } else { v })
+      let last = if text.byte_at(s, end - 1) == '\n' { end - 1 } else { end };
+      continue(end + 1, if i < last { vec.push(v, text.slice(s, i, last)) } else { v })
     }
   }
 }
@@ -278,9 +297,9 @@ proc vloc.known() -> vloc.Known {
     if Str.len(t) <= i {
       break(k)
     } else {
-      let end = option.or(text.find_byte(t, '\n', i), Str.len(t));
+      let end = vloc.row_end(t, i);
       let line = text.slice(t, i, end);
-      let list = text.split(line, "\t");
+      let list = text.split(line, "~");
       Str.drop(line);
       let fields = text.to_vec(list);
       let known(all, names) = k;

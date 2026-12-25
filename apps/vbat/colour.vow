@@ -38,56 +38,190 @@ fn vbat.code(style: i64) -> Str {
   }
 }
 
-// The words of languages: names as vloc has them with commas between, a tab, and the words.
+// The words of languages: names as vloc has them with commas between, `~`, and the words. A line that begins with a blank goes on with the one before it.
 fn vbat.words() -> Str { r"""
-  C,C++,C/C++ Header,CUDA,OpenCL,GLSL,Objective-C++	auto bool break case catch char class const constexpr continue default delete do double else enum explicit extern false final float for friend goto if inline int long mutable namespace new noexcept nullptr NULL operator override private protected public register restrict return short signed sizeof static static_assert struct switch template this throw true try typedef typename union unsigned using virtual void volatile while in out uniform vec2 vec3 vec4 mat4 include define ifdef ifndef endif elif pragma undef error
-  C#	abstract as async await base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach get goto if implicit in init int interface internal is lock long namespace new null object operator out override params private protected public readonly record ref return sbyte sealed set short sizeof static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using var virtual void volatile when where while with yield
-  D	abstract alias align assert auto bool break case cast catch char class const continue default delegate delete do double else enum export extern false final finally float for foreach function goto if immutable import in inout int interface invariant is lazy long mixin module new nothrow null out override package private protected public pure ref return scope shared short static string struct super switch template this throw true try typeof uint ulong union unittest version void while with
-  Rust	as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type union unsafe use where while bool char f32 f64 i8 i16 i32 i64 i128 isize str u8 u16 u32 u64 u128 usize
-  Vow	fn proc type const let in if then else match loop break continue return for while with where decreases import export builtin allow derive ref own ghost rec prop theorem lemma assume assert true false service ok error some none i64 i32 u8 f64 f32 Str Bool Unit Own Bytes Type Prop
-  Go	break case chan const continue default defer else fallthrough false for func go goto if import interface iota map nil package range return select struct switch true type var any bool byte error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr
-  Zig	addrspace align allowzero and anyframe anytype asm async await break callconv catch comptime const continue defer else enum errdefer error export extern false fn for if inline linksection noalias noinline nosuspend null opaque or orelse packed pub resume return struct suspend switch test threadlocal true try undefined union unreachable usingnamespace var volatile while bool void i8 i32 i64 u8 u16 u32 u64 usize f32 f64
-  Odin	asm auto_cast bit_set break case cast context continue defer distinct do dynamic else enum fallthrough false for foreign if import in map matrix nil not_in or_else or_return package proc return struct switch transmute true typeid union using when where bool int string f32 f64 i32 i64 u8 u32 u64
-  Java,Kotlin,Scala,Groovy,Gradle	abstract as assert boolean break by byte case catch char class companion const constructor continue data def default do double else enum extends false final finally float for forSome fun given goto if implements implicit import in init inner instanceof int interface internal is it lateinit lazy long match native new null object open operator out override package permits private protected public record return sealed short static strictfp super suspend switch synchronized this throw throws trait transient true try type typealias val var vararg void volatile when while with yield
-  Swift	any as associatedtype async await break case catch class continue convenience default defer deinit do else enum extension fallthrough false fileprivate final for func get guard if import in indirect infix init inout internal is lazy let mutating nil open operator override private protocol public repeat required rethrows return self Self set some static struct subscript super switch throw throws true try typealias unowned var weak where while
-  Dart,Vala	abstract as assert async await bool break case catch class const continue covariant default deferred do double dynamic else enum export extends extension external factory false final finally for get hide if implements import in int interface is late library mixin namespace new null on operator part required rethrow return set show signal static string String super switch sync this throw true try typedef unowned using var void while with yield
-  JavaScript,TypeScript,JSX,Vuejs Component,Svelte,CoffeeScript	abstract any as async await boolean break case catch class const constructor continue debugger declare default delete do else enum export extends false finally for from function get if implements import in infer instanceof interface is keyof let module namespace never new null number object of package private protected public readonly return satisfies set static string super switch symbol then this throw true try type typeof undefined unknown unless var void while with yield
-  Python,Cython,Starlark,Bazel,Meson	False None True and as assert async await break case cdef class continue cpdef def del elif else endif endforeach except finally for foreach from global if import in is lambda match nonlocal not or pass raise return self try while with yield
-  Ruby,Crystal	BEGIN END alias and begin break case class def defined do else elsif end ensure extend false for if in include loop macro module next nil not or private protected public raise redo require require_relative rescue retry return self struct super then true undef unless until when while yield attr_accessor attr_reader attr_writer
-  PHP	abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enum extends false final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new null or print private protected public readonly require require_once return static switch throw trait true try unset use var while xor yield
-  Bourne Shell,Bourne Again Shell,zsh,Fish Shell	alias and begin break case cd continue declare do done echo elif else end esac eval exec exit export false fi for function if in local not or printf read readonly return select set shift source switch test then time trap true type typeset unset until while
-  Perl	and cmp continue defined delete die do each else elsif eq eval exists for foreach ge given goto grep gt if join keys last le local lt map my ne next no not or our package print printf push qw redo require return say scalar shift sort splice split sub tie undef unless unshift until use values wantarray warn when while xor
-  Lua	and break do else elseif end false for function goto if in local nil not or repeat return self then true until while
-  Tcl/Tk	break catch continue else elseif expr for foreach global if incr lappend list namespace package proc puts return set string switch then upvar uplevel variable while
-  awk	BEGIN END break continue delete do else exit for function getline if in next nextfile print printf return while
-  sed	b d n p q s t y
-  SQL	add all alter and any as asc begin between bigint blob boolean by cascade case cast char check column commit constraint create cross current_timestamp database default delete desc distinct drop else end except exists explain false foreign from full function grant group having if in index inner insert int integer intersect into is join key left like limit not null numeric offset on or order outer over partition primary real references returning right rollback row select set smallint table text then timestamp to transaction trigger true union unique update using values varchar view when where window with
-  Haskell,Elm	as case class data default deriving do else exposing family forall foreign hiding if import in infix infixl infixr instance let module newtype of port qualified then type where
-  OCaml,F#	abstract and as assert async begin class constraint default do done downto elif else end exception extern external false for fun function functor if in include inherit initializer inline interface lazy let match member method module mutable namespace new nonrec null object of open or override private rec return sig struct then to true try type use val virtual when while with yield
-  Clojure,ClojureScript,Lisp,Scheme,Racket	and begin case cond def defmacro defmethod defmulti defn defparameter defprotocol defrecord defun defvar define do doseq else fn for if lambda let let* letrec loop nil ns or progn quote recur require set setq unless when while
-  Elixir,Erlang	after alias and begin case catch cond def defdelegate defimpl defmacro defmodule defp defprotocol defstruct do else end export false fn for fun if import in module nil not of or quote raise receive record require rescue spec true try unless unquote use when with
-  Julia	abstract baremodule begin break catch const continue do else elseif end export false finally for function global if import in isa let local macro module mutable nothing primitive quote return struct true try type using where while
-  R	break else FALSE for function if in Inf library NA NaN next NULL repeat require return TRUE while
-  Nim	addr and as asm bind block break case cast concept const continue converter defer discard distinct div do elif else end enum except export false finally for from func if import in include interface is isnot iterator let macro method mixin mod nil not notin object of or out proc ptr raise ref return shl shr static template true try tuple type using var when while xor yield
-  Nix	assert builtins else false if import in inherit let null or rec then true with
-  HCL	false for if in null resource data variable output locals module provider terraform true
-  Pascal,Ada	abstract accept access all and array begin body case class const constant constructor declare destructor do downto else elsif end entry except exception exit file finally for function generic goto if implementation in inherited initialization interface is label limited loop mod new nil not null object of or others out overriding package pragma private procedure program property protected public range record renames repeat return reverse select separate set subtype synchronized tagged task terminate then to try type unit until use uses var when while with xor
-  Fortran 77,Fortran 90,Fortran 95	allocatable allocate call case character complex contains cycle deallocate dimension do else elseif end enddo endif exit function if implicit in inout integer intent interface intrinsic logical module none only out parameter pointer print private procedure program public pure read real recursive result return save select stop subroutine target then type use where while write
-  Protocol Buffers,Thrift	bool bytes double enum exception extend extensions false fixed32 fixed64 float i16 i32 i64 import include int32 int64 list map message namespace oneof option optional package public repeated required reserved returns rpc service sfixed32 sfixed64 sint32 sint64 stream string struct syntax throws to true typedef uint32 uint64 void
-  GraphQL	directive enum extend false fragment implements input interface mutation null on query scalar schema subscription true type union
-  Solidity	abstract address anonymous as assembly bool break bytes calldata catch constant constructor continue contract delete do else emit enum event external false fallback for function if immutable import indexed interface internal is library mapping memory modifier new override payable pragma private public pure receive return returns revert solidity storage string struct this throw true try uint uint256 unchecked using view virtual while
-  Dockerfile	ADD ARG AS CMD COPY ENTRYPOINT ENV EXPOSE FROM HEALTHCHECK LABEL MAINTAINER ONBUILD RUN SHELL STOPSIGNAL USER VOLUME WORKDIR
-  make	define else endef endif export ifdef ifeq ifndef ifneq include override unexport vpath
-  CMake	add_custom_command add_custom_target add_executable add_library add_subdirectory cmake_minimum_required else elseif endforeach endfunction endif endmacro endwhile find_package foreach function if include install macro message option project return set target_compile_definitions target_compile_options target_include_directories target_link_libraries unset while
-  PowerShell	begin break catch class continue data do dynamicparam else elseif end enum exit filter finally for foreach from function if in param process return switch throw trap try until using var while
-  DOS Batch	call cd cls copy del do echo else endlocal errorlevel exist exit for goto if in not pause set setlocal shift start
-  vim script	augroup autocmd call catch command echo else elseif endfor endfunction endif endtry endwhile execute finally for function if in let map nnoremap return set silent throw try unlet while
-  Visual Basic .NET	And As Boolean ByRef ByVal Case Class Const Dim Do Each Else ElseIf End Enum Exit False For Friend Function Get If Implements Imports In Inherits Integer Interface Is Loop Me Mod Module MyBase Namespace New Next Not Nothing Object Of Or Overrides Private Property Protected Public Return Select Set Shared String Structure Sub Then Throw To True Try Using While With
-  Verilog-SystemVerilog	always always_comb always_ff assign begin bit case class default else end endcase endclass endfunction endgenerate endmodule endtask enum for function generate genvar if initial inout input int integer interface localparam logic module negedge output package packed parameter posedge reg return signed struct task typedef unsigned while wire
-  VHDL	architecture begin case component constant downto else elsif end entity for function generic if in inout is library loop map not of others out package port process range record return signal subtype then to type use variable wait when while
-  LLVM IR	add alloca align and ashr br call constant declare define double fadd fcmp fdiv float fmul fsub getelementptr global i1 i16 i32 i64 i8 icmp label load lshr mul nounwind or phi private ptr ret sdiv select sext shl srem store sub switch target to trunc type udiv unreachable void xor zext
-  WebAssembly	block br br_if br_table call call_indirect data drop elem else end export f32 f64 func global i32 i64 if import local loop memory module mut nop offset param result return select start table then type unreachable
-  JSON,YAML,TOML,INI,Properties	false no null off on true yes
+  C,C++,C/C++ Header,CUDA,OpenCL,GLSL,Objective-C++~auto bool break case catch char class const
+    constexpr continue default delete do double else enum explicit extern false final float for
+    friend goto if inline int long mutable namespace new noexcept nullptr NULL operator override
+    private protected public register restrict return short signed sizeof static static_assert
+    struct switch template this throw true try typedef typename union unsigned using virtual void
+    volatile while in out uniform vec2 vec3 vec4 mat4 include define ifdef ifndef endif elif
+    pragma undef error
+  C#~abstract as async await base bool break byte case catch char checked class const continue
+    decimal default delegate do double else enum event explicit extern false finally fixed float
+    for foreach get goto if implicit in init int interface internal is lock long namespace new
+    null object operator out override params private protected public readonly record ref return
+    sbyte sealed set short sizeof static string struct switch this throw true try typeof uint
+    ulong unchecked unsafe ushort using var virtual void volatile when where while with yield
+  D~abstract alias align assert auto bool break case cast catch char class const continue default
+    delegate delete do double else enum export extern false final finally float for foreach
+    function goto if immutable import in inout int interface invariant is lazy long mixin module
+    new nothrow null out override package private protected public pure ref return scope shared
+    short static string struct super switch template this throw true try typeof uint ulong union
+    unittest version void while with
+  Rust~as async await break const continue crate dyn else enum extern false fn for if impl in let
+    loop match mod move mut pub ref return self Self static struct super trait true type union
+    unsafe use where while bool char f32 f64 i8 i16 i32 i64 i128 isize str u8 u16 u32 u64 u128
+    usize
+  Vow~fn proc type const let in if then else match loop break continue return for while with
+    where decreases import export builtin allow derive ref own ghost rec prop theorem lemma
+    assume assert true false service ok error some none i64 i32 u8 f64 f32 Str Bool Unit Own
+    Bytes Type Prop
+  Go~break case chan const continue default defer else fallthrough false for func go goto if
+    import interface iota map nil package range return select struct switch true type var any
+    bool byte error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16
+    uint32 uint64 uintptr
+  Zig~addrspace align allowzero and anyframe anytype asm async await break callconv catch
+    comptime const continue defer else enum errdefer error export extern false fn for if inline
+    linksection noalias noinline nosuspend null opaque or orelse packed pub resume return struct
+    suspend switch test threadlocal true try undefined union unreachable usingnamespace var
+    volatile while bool void i8 i32 i64 u8 u16 u32 u64 usize f32 f64
+  Odin~asm auto_cast bit_set break case cast context continue defer distinct do dynamic else enum
+    fallthrough false for foreign if import in map matrix nil not_in or_else or_return package
+    proc return struct switch transmute true typeid union using when where bool int string f32
+    f64 i32 i64 u8 u32 u64
+  Java,Kotlin,Scala,Groovy,Gradle~abstract as assert boolean break by byte case catch char class
+    companion const constructor continue data def default do double else enum extends false final
+    finally float for forSome fun given goto if implements implicit import in init inner
+    instanceof int interface internal is it lateinit lazy long match native new null object open
+    operator out override package permits private protected public record return sealed short
+    static strictfp super suspend switch synchronized this throw throws trait transient true try
+    type typealias val var vararg void volatile when while with yield
+  Swift~any as associatedtype async await break case catch class continue convenience default
+    defer deinit do else enum extension fallthrough false fileprivate final for func get guard if
+    import in indirect infix init inout internal is lazy let mutating nil open operator override
+    private protocol public repeat required rethrows return self Self set some static struct
+    subscript super switch throw throws true try typealias unowned var weak where while
+  Dart,Vala~abstract as assert async await bool break case catch class const continue covariant
+    default deferred do double dynamic else enum export extends extension external factory false
+    final finally for get hide if implements import in int interface is late library mixin
+    namespace new null on operator part required rethrow return set show signal static string
+    String super switch sync this throw true try typedef unowned using var void while with yield
+  JavaScript,TypeScript,JSX,Vuejs Component,Svelte,CoffeeScript~abstract any as async await
+    boolean break case catch class const constructor continue debugger declare default delete do
+    else enum export extends false finally for from function get if implements import in infer
+    instanceof interface is keyof let module namespace never new null number object of package
+    private protected public readonly return satisfies set static string super switch symbol then
+    this throw true try type typeof undefined unknown unless var void while with yield
+  Python,Cython,Starlark,Bazel,Meson~False None True and as assert async await break case cdef
+    class continue cpdef def del elif else endif endforeach except finally for foreach from
+    global if import in is lambda match nonlocal not or pass raise return self try while with
+    yield
+  Ruby,Crystal~BEGIN END alias and begin break case class def defined do else elsif end ensure
+    extend false for if in include loop macro module next nil not or private protected public
+    raise redo require require_relative rescue retry return self struct super then true undef
+    unless until when while yield attr_accessor attr_reader attr_writer
+  PHP~abstract and array as break callable case catch class clone const continue declare default
+    do echo else elseif empty enum extends false final finally fn for foreach function global
+    goto if implements include include_once instanceof insteadof interface isset list match
+    namespace new null or print private protected public readonly require require_once return
+    static switch throw trait true try unset use var while xor yield
+  Bourne Shell,Bourne Again Shell,zsh,Fish Shell~alias and begin break case cd continue declare
+    do done echo elif else end esac eval exec exit export false fi for function if in local not
+    or printf read readonly return select set shift source switch test then time trap true type
+    typeset unset until while
+  Perl~and cmp continue defined delete die do each else elsif eq eval exists for foreach ge given
+    goto grep gt if join keys last le local lt map my ne next no not or our package print printf
+    push qw redo require return say scalar shift sort splice split sub tie undef unless unshift
+    until use values wantarray warn when while xor
+  Lua~and break do else elseif end false for function goto if in local nil not or repeat return
+    self then true until while
+  Tcl/Tk~break catch continue else elseif expr for foreach global if incr lappend list namespace
+    package proc puts return set string switch then upvar uplevel variable while
+  awk~BEGIN END break continue delete do else exit for function getline if in next nextfile print
+    printf return while
+  sed~b d n p q s t y
+  SQL~add all alter and any as asc begin between bigint blob boolean by cascade case cast char
+    check column commit constraint create cross current_timestamp database default delete desc
+    distinct drop else end except exists explain false foreign from full function grant group
+    having if in index inner insert int integer intersect into is join key left like limit not
+    null numeric offset on or order outer over partition primary real references returning right
+    rollback row select set smallint table text then timestamp to transaction trigger true union
+    unique update using values varchar view when where window with
+  Haskell,Elm~as case class data default deriving do else exposing family forall foreign hiding
+    if import in infix infixl infixr instance let module newtype of port qualified then type where
+  OCaml,F#~abstract and as assert async begin class constraint default do done downto elif else
+    end exception extern external false for fun function functor if in include inherit
+    initializer inline interface lazy let match member method module mutable namespace new nonrec
+    null object of open or override private rec return sig struct then to true try type use val
+    virtual when while with yield
+  Clojure,ClojureScript,Lisp,Scheme,Racket~and begin case cond def defmacro defmethod defmulti
+    defn defparameter defprotocol defrecord defun defvar define do doseq else fn for if lambda
+    let let* letrec loop nil ns or progn quote recur require set setq unless when while
+  Elixir,Erlang~after alias and begin case catch cond def defdelegate defimpl defmacro defmodule
+    defp defprotocol defstruct do else end export false fn for fun if import in module nil not of
+    or quote raise receive record require rescue spec true try unless unquote use when with
+  Julia~abstract baremodule begin break catch const continue do else elseif end export false
+    finally for function global if import in isa let local macro module mutable nothing primitive
+    quote return struct true try type using where while
+  R~break else FALSE for function if in Inf library NA NaN next NULL repeat require return TRUE
+    while
+  Nim~addr and as asm bind block break case cast concept const continue converter defer discard
+    distinct div do elif else end enum except export false finally for from func if import in
+    include interface is isnot iterator let macro method mixin mod nil not notin object of or out
+    proc ptr raise ref return shl shr static template true try tuple type using var when while
+    xor yield
+  Nix~assert builtins else false if import in inherit let null or rec then true with
+  HCL~false for if in null resource data variable output locals module provider terraform true
+  Pascal,Ada~abstract accept access all and array begin body case class const constant
+    constructor declare destructor do downto else elsif end entry except exception exit file
+    finally for function generic goto if implementation in inherited initialization interface is
+    label limited loop mod new nil not null object of or others out overriding package pragma
+    private procedure program property protected public range record renames repeat return
+    reverse select separate set subtype synchronized tagged task terminate then to try type unit
+    until use uses var when while with xor
+  Fortran 77,Fortran 90,Fortran 95~allocatable allocate call case character complex contains
+    cycle deallocate dimension do else elseif end enddo endif exit function if implicit in inout
+    integer intent interface intrinsic logical module none only out parameter pointer print
+    private procedure program public pure read real recursive result return save select stop
+    subroutine target then type use where while write
+  Protocol Buffers,Thrift~bool bytes double enum exception extend extensions false fixed32
+    fixed64 float i16 i32 i64 import include int32 int64 list map message namespace oneof option
+    optional package public repeated required reserved returns rpc service sfixed32 sfixed64
+    sint32 sint64 stream string struct syntax throws to true typedef uint32 uint64 void
+  GraphQL~directive enum extend false fragment implements input interface mutation null on query
+    scalar schema subscription true type union
+  Solidity~abstract address anonymous as assembly bool break bytes calldata catch constant
+    constructor continue contract delete do else emit enum event external false fallback for
+    function if immutable import indexed interface internal is library mapping memory modifier
+    new override payable pragma private public pure receive return returns revert solidity
+    storage string struct this throw true try uint uint256 unchecked using view virtual while
+  Dockerfile~ADD ARG AS CMD COPY ENTRYPOINT ENV EXPOSE FROM HEALTHCHECK LABEL MAINTAINER ONBUILD
+    RUN SHELL STOPSIGNAL USER VOLUME WORKDIR
+  make~define else endef endif export ifdef ifeq ifndef ifneq include override unexport vpath
+  CMake~add_custom_command add_custom_target add_executable add_library add_subdirectory
+    cmake_minimum_required else elseif endforeach endfunction endif endmacro endwhile
+    find_package foreach function if include install macro message option project return set
+    target_compile_definitions target_compile_options target_include_directories
+    target_link_libraries unset while
+  PowerShell~begin break catch class continue data do dynamicparam else elseif end enum exit
+    filter finally for foreach from function if in param process return switch throw trap try
+    until using var while
+  DOS Batch~call cd cls copy del do echo else endlocal errorlevel exist exit for goto if in not
+    pause set setlocal shift start
+  vim script~augroup autocmd call catch command echo else elseif endfor endfunction endif endtry
+    endwhile execute finally for function if in let map nnoremap return set silent throw try
+    unlet while
+  Visual Basic .NET~And As Boolean ByRef ByVal Case Class Const Dim Do Each Else ElseIf End Enum
+    Exit False For Friend Function Get If Implements Imports In Inherits Integer Interface Is
+    Loop Me Mod Module MyBase Namespace New Next Not Nothing Object Of Or Overrides Private
+    Property Protected Public Return Select Set Shared String Structure Sub Then Throw To True
+    Try Using While With
+  Verilog-SystemVerilog~always always_comb always_ff assign begin bit case class default else end
+    endcase endclass endfunction endgenerate endmodule endtask enum for function generate genvar
+    if initial inout input int integer interface localparam logic module negedge output package
+    packed parameter posedge reg return signed struct task typedef unsigned while wire
+  VHDL~architecture begin case component constant downto else elsif end entity for function
+    generic if in inout is library loop map not of others out package port process range record
+    return signal subtype then to type use variable wait when while
+  LLVM IR~add alloca align and ashr br call constant declare define double fadd fcmp fdiv float
+    fmul fsub getelementptr global i1 i16 i32 i64 i8 icmp label load lshr mul nounwind or phi
+    private ptr ret sdiv select sext shl srem store sub switch target to trunc type udiv
+    unreachable void xor zext
+  WebAssembly~block br br_if br_table call call_indirect data drop elem else end export f32 f64
+    func global i32 i64 if import local loop memory module mut nop offset param result return
+    select start table then type unreachable
+  JSON,YAML,TOML,INI,Properties~false no null off on true yes
   """ }
 
 type vbat.Painter : Own { painter(l: vloc.Language, words: map.Map(i64), kind: i64) }
@@ -125,8 +259,8 @@ proc vbat.painter(l: vloc.Language) -> vbat.Painter {
     if Str.len(t) <= i {
       break(map.new(i64))
     } else {
-      let tab = option.or(text.find_byte(t, '\t', i), Str.len(t));
-      let end = option.or(text.find_byte(t, '\n', i), Str.len(t));
+      let tab = option.or(text.find_byte(t, '~', i), Str.len(t));
+      let end = vloc.row_end(t, i);
       let here = loop (i: i64 = i) -> Bool {
         if tab <= i {
           break(false)
