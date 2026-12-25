@@ -152,6 +152,7 @@ fn kind(s: &Symbol) -> &'static str {
         SiteKind::Fn => "fn",
         SiteKind::Proc => "proc",
         SiteKind::Axiom => "axiom",
+        SiteKind::Const => "const",
         SiteKind::Constructor => "constructor",
         SiteKind::Derived { .. } => "derived",
         SiteKind::Service => "service",

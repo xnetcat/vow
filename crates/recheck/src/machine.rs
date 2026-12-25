@@ -605,7 +605,7 @@ impl<'g> Machine<'g> {
     fn unfold(&self, ctx: &Ctx, name: &str, args: &[TermRef]) -> R<Option<TermRef>> {
         let Some(g) = self.g.get(name) else { return Ok(None) };
         match &g.kind {
-            Kind::Fn { arity, body: Some(body), rec_arg } if args.len() >= *arity => {
+            Kind::Fn { arity, body: Some(body), rec_arg, .. } if args.len() >= *arity => {
                 if let Some(p) = rec_arg {
                     let Some(a) = args.get(*p) else { return Ok(None) };
                     let a = self.whnf(ctx, a)?;
@@ -774,7 +774,7 @@ impl<'g> Machine<'g> {
         let (h, args) = spine(t);
         let Term::Global { name, .. } = &*h else { return false };
         matches!(self.g.get(&**name).map(|g| &g.kind),
-            Some(Kind::Fn { arity, body: Some(_), rec_arg: None }) if args.len() < *arity)
+            Some(Kind::Fn { arity, body: Some(_), rec_arg: None, .. }) if args.len() < *arity)
     }
 
     fn under<T>(&self, ctx: &mut Ctx, k: usize, f: impl FnOnce(&mut Ctx) -> R<T>) -> R<T> {

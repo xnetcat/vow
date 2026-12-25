@@ -10,6 +10,7 @@
 
 mod ast;
 pub mod codes;
+mod constant;
 mod depth;
 mod derive;
 mod habits;
@@ -18,6 +19,7 @@ mod implied;
 mod interfaces;
 mod lexer;
 mod lines;
+mod long;
 mod notes;
 mod par;
 mod parser;
@@ -26,12 +28,13 @@ mod resolve;
 mod rounds;
 mod services;
 mod short;
+mod shorter;
 mod similar;
 mod unique;
 mod walk;
 
 use derive::TypeInfo;
-use implied::{Gives, Implied};
+use implied::{Gives, Implied, Names, Own};
 use notes::Noted;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -57,6 +60,8 @@ pub struct Globals {
     map: HashMap<String, (GlobalKind, Option<u32>)>,
     /// What calls of a global may leave out; those that are not here, nothing.
     implied: HashMap<String, Implied>,
+    /// The names of the parameters of a declaration.
+    names: HashMap<String, Names>,
     /// The types, for derived code. The builtin ones without a declaration may be copied.
     types: HashMap<String, TypeInfo>,
     /// First path segments that later files may not declare names under.
@@ -77,6 +82,8 @@ pub struct Globals {
     tested: Option<u32>,
     /// The files of the standard library.
     library: HashSet<u32>,
+    /// What `const` declares. A use of it looks like one of a variable or of its field.
+    constants: HashSet<String>,
 }
 
 impl Globals {
@@ -86,9 +93,20 @@ impl Globals {
         let division = Implied { params: 3, facts: 1, ..Implied::default() };
         let comparison = Implied { params: 2, gives: Gives::Bool, ..Implied::default() };
         let known = [(I64_DIV, division), (I64_REM, division), (I64_EQ, comparison), (I64_LT, comparison), (I64_LE, comparison)];
+        let names = BUILTINS.iter().filter_map(|(n, k)| {
+            let of: &[&str] = match k {
+                GlobalKind::Fn { params: 3 } => &["a", "b", "nz"],
+                GlobalKind::Fn { params: 2 } => &["a", "b"],
+                GlobalKind::Fn { .. } => &["a"],
+                GlobalKind::Proc { .. } => &["x"],
+                _ => return None,
+            };
+            Some((n.to_string(), of.iter().map(|p| p.to_string()).collect()))
+        });
         Globals {
             map,
             implied: known.into_iter().map(|(n, i)| (n.to_string(), i)).collect(),
+            names: names.collect(),
             types: HashMap::new(),
             reserved: Vec::new(),
             services: HashMap::new(),
@@ -99,6 +117,7 @@ impl Globals {
             members: HashMap::new(),
             tested: None,
             library: HashSet::new(),
+            constants: HashSet::new(),
         }
     }
 
@@ -161,6 +180,33 @@ impl Globals {
             Lookup::Found(k) => Some(k),
             _ => None,
         }
+    }
+
+    /// Whether `name` is declared with `const` where the file of `vis` sees it.
+    pub(crate) fn is_constant(&self, name: &str, vis: Vis) -> bool {
+        self.constants.contains(name) && self.visible_kind(name, vis).is_some()
+    }
+
+    /// Whether `path` is a constant that the file of `vis` sees, or a part of one.
+    pub(crate) fn is_of_constant(&self, path: &str, vis: Vis) -> bool {
+        self.is_constant(path, vis) || path.match_indices('.').any(|(n, _)| self.is_constant(&path[..n], vis))
+    }
+
+    /// Whether the path `x.f` is this global also where `x` is a variable. A constant is not: `x.f` would look like the
+    /// field of the variable, and a new constant in a package would change what the programs that use it do.
+    pub(crate) fn beats_variable(&self, path: &str, vis: Vis) -> bool {
+        self.visible_kind(path, vis).is_some() && !self.constants.contains(path)
+    }
+
+    pub(crate) fn insert_constant(&mut self, name: String, file: u32) {
+        self.constants.insert(name.clone());
+        self.insert(name, GlobalKind::Const, file);
+    }
+
+    /// The constant whose name goes on where `name` ends, or the other way round. `a.b.c` could be the field `c` of `a.b`.
+    pub(crate) fn overlapping_constant(&self, name: &str) -> Option<&str> {
+        let goes_on = |long: &str, short: &str| short.contains('.') && long.strip_prefix(short).is_some_and(|r| r.starts_with('.'));
+        self.constants.iter().filter(|c| goes_on(c, name) || goes_on(name, c)).map(String::as_str).min()
     }
 
     /// [`Globals::visible_kind`] of a function of the standard library: that of one which a program
@@ -226,6 +272,22 @@ impl Globals {
     }
 
     /// Records what calls of `name` may leave out, unless something is known already.
+    /// The names of the parameters of the global `name`, if it is visible from the file of `vis`.
+    pub(crate) fn names(&self, name: &str, vis: Vis) -> Option<Names> {
+        self.visible_kind(name, vis)?;
+        self.names.get(name).cloned()
+    }
+
+    /// Takes in what is known of calls of the declarations of an item.
+    pub(crate) fn insert_own(&mut self, own: Own) {
+        for (n, i) in own.implied {
+            self.insert_implied(n, i);
+        }
+        for (n, names) in own.names {
+            self.names.entry(n).or_insert(names);
+        }
+    }
+
     pub(crate) fn insert_implied(&mut self, name: String, implied: Implied) {
         if implied.says_something() {
             self.implied.entry(name).or_insert(implied);
@@ -454,14 +516,14 @@ fn parse_file_noted(
     let tokens = lexer::lex(file, src, &mut diags);
     noted.written.extend(final_units(&tokens));
     noted.written.extend(initial_autos(&tokens));
-    let items = parser::parse(&tokens, &mut diags);
+    let (items, names) = parser::parse_noting(&tokens, &mut diags);
     if options.allow_builtin {
         globals.library.insert(file);
     } else {
         globals.library.remove(&file);
     }
     let vis = Vis { file, visible: options.visible };
-    let decls = resolve::resolve_items(
+    let mut decls = resolve::resolve_items(
         globals,
         items,
         resolve::File { src, vis, allow_builtin: options.allow_builtin, own: None },
@@ -469,8 +531,31 @@ fn parse_file_noted(
         derived,
         &mut diags,
     );
+    constants_in_patterns(globals, vis, &names, &mut decls, &mut diags);
     diags.sort_by_key(|d| (d.span.start, d.span.end));
     (decls, diags)
+}
+
+/// Reports each of `names`, those alone in patterns, that is a constant: it would match everything. What else is said about
+/// that match follows from it, and the declaration is not checked further. Those declared below it count, too.
+fn constants_in_patterns(globals: &Globals, vis: Vis, names: &[parser::PatternName], decls: &mut Vec<Decl>, diags: &mut Vec<Diag>) {
+    let inside = |outer: Span, s: Span| outer.start <= s.start && s.end <= outer.end;
+    for n in names {
+        let name = n.name.name.as_str();
+        if !globals.is_constant(name, vis) || (n.constructor && globals.visible_names(vis).any(|g| resolve::is_constructor(g, name))) {
+            continue;
+        }
+        let about = [codes::PATTERN_PATH, codes::PATTERNS_DISAGREE, codes::UNREACHABLE_ARM, codes::NO_DEFAULT];
+        diags.retain(|d| !(about.contains(&d.code) && inside(n.whole, d.span)));
+        decls.retain(|d| !inside(d.span(), n.name.span));
+        let message = format!(
+            "a pattern does not compare with a constant: expected a value, a constructor or a new name, found the constant `{name}`"
+        );
+        diags.push(
+            Diag::new(codes::CONST_PATTERN, n.name.span, message)
+                .note(format!("hint: write its value in the pattern, or test `x == {name}` with an `if`; a variable needs another name")),
+        );
+    }
 }
 
 /// Where a block ends with `Unit.unit`, and where the `else` of an `if` is empty but for

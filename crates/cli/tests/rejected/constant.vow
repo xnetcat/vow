@@ -1,0 +1,12 @@
+// expect: E1105
+// Whether two values of a type of the program are equal is computed by a function, and a table has to be
+// known when the program is compiled.
+import "std/vec.vow";
+
+type Color { red, green } derive (eq)
+
+const SAME: vec.Table(Bool, _) = [true, Color.red == Color.green];
+
+proc main() {
+  print(SAME[1]);
+}

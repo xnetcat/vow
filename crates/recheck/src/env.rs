@@ -62,6 +62,8 @@ pub(crate) enum Kind {
         arity: usize,
         body: Option<TermRef>,
         rec_arg: Option<usize>,
+        /// A `const`: without parameters, and its value belongs to the program (3.7).
+        constant: bool,
     },
     /// A `builtin fn` with this many parameters: total, and never unfolds.
     BuiltinFn {

@@ -307,7 +307,7 @@ impl<'a> Hoister<'a> {
 
     /// Reports a branch of a `par let` that mentions the result of an earlier one.
     fn par_names(&mut self, branches: &[Branch]) {
-        let global = |path: &str| self.globals.visible_kind(path, self.vis).is_some();
+        let global = |path: &str| self.globals.beats_variable(path, self.vis);
         for (i, b) in branches.iter().enumerate() {
             let earlier: Vec<&str> = branches[..i].iter().map(|b| b.name.name.as_str()).filter(|n| *n != "_").collect();
             if let Some((name, span)) = b.ty.iter().chain([&b.val]).find_map(|e| crate::par::mention(e, &earlier, &global)) {
@@ -472,7 +472,7 @@ impl<'a> Hoister<'a> {
                 self.forbid(body, ctx);
                 self.scope.truncate(mark);
             }
-            ExprKind::Continue { args } => {
+            ExprKind::Continue { args, .. } => {
                 for a in args {
                     self.forbid(a, ctx);
                 }
@@ -671,6 +671,17 @@ impl<'a> Hoister<'a> {
                 self.pass_on(result, None, value, at, span, out);
                 return of;
             }
+            // The `loop` of a `for` is a statement or the value of a `let` like one that is written. What moves out of its
+            // first values does not mention the invented names.
+            ExprKind::Rename { names, body }
+                if pos.keeps_proc_call() && short::are_outside(&names) && matches!(body.kind, ExprKind::Loop { .. }) =>
+            {
+                let mark = self.scope.len();
+                self.bind_aliases(&names);
+                let body = Box::new(self.expr(*body, out, pos));
+                self.scope.truncate(mark);
+                ExprKind::Rename { names, body }
+            }
             // Nothing is moved out of it: the names mean something else there.
             ExprKind::Rename { names, body } => {
                 let before = self.effects;
@@ -768,7 +779,7 @@ impl<'a> Hoister<'a> {
                 };
                 return self.loop_expr(vars, *ret, *body, span, out, pos, exit);
             }
-            ExprKind::Continue { args } => {
+            ExprKind::Continue { args, .. } => {
                 let ghosts = self.loops.last().cloned().unwrap_or_default();
                 let args = args
                     .into_iter()
@@ -782,7 +793,7 @@ impl<'a> Hoister<'a> {
                         }
                     })
                     .collect();
-                ExprKind::Continue { args }
+                ExprKind::Continue { args, names: Vec::new() }
             }
             ExprKind::Break { value } => ExprKind::Break { value: Box::new(self.expr(*value, out, Pos::Inner)) },
             ExprKind::Field { scrut, field } => ExprKind::Field { scrut: Box::new(self.expr(*scrut, out, Pos::Inner)), field },
@@ -948,7 +959,7 @@ impl<'a> Hoister<'a> {
                             }
                         })
                         .collect();
-                    ArgGroup { args, span: g.span }
+                    ArgGroup::new(args, g.span)
                 })
                 .collect();
             return Expr { kind: ExprKind::Call { callee: Box::new(callee), groups }, span };
@@ -981,7 +992,7 @@ impl<'a> Hoister<'a> {
                 }
                 seen_args += 1;
             }
-            done.push(ArgGroup { args, span: g.span });
+            done.push(ArgGroup::new(args, g.span));
             if i == 0 && is_proc {
                 self.effects += 1;
                 if n_groups == 1 && pos.keeps_proc_call() {

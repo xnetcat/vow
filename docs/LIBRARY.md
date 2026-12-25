@@ -82,6 +82,8 @@ that make a vector longer check the size and stop the program when memory runs o
 | Function | What it does |
 |---|---|
 | `vec.take_last(T, v, some)`, `vec.remove(T, v, i, lo, hi)` | The vector without an element, and that element, with the new length proved (`vec.Removed`). `remove` puts the last element in the gap, so it takes constant time. |
+| `vec.Table(T, n)` | A vector whose type says that it has `n` elements: `const PRIMES: vec.Table(i64, _) = [2, 3, 5];` ([`LANGUAGE.md`](LANGUAGE.md) 3.7). `vec.table_none`, `vec.table_one` and `vec.table_join` are what such a list is made of. |
+| `vec.append(T, v, w)` | The elements of `v` and then those of `w`, with the length proved (`vec.Sized`). It moves the elements of `w` one by one. |
 | `vec.update(T, v, i, f, lo, hi)` | Replaces element `i` by what `f` makes of it. The length is proved to stay (`vec.Sized`). |
 | `vec.truncate(T, v, n, drop)`, `vec.free_all(T, v, drop)` | Give elements to `drop`, from the end: those from `n` on, or all of them; `free_all` also frees the vector. |
 | `vec.each(T, v, run)` | A proc that calls `run(i, x)` for every element, in order. |

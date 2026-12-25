@@ -336,7 +336,7 @@ fn function(name: String, at_: Span, params: Vec<Param>, ret: Expr, decreases: O
             at(ExprKind::Block(Block { stmts: Vec::new(), tail: Box::new(body) }), end)
         }
     };
-    Decl::Fn { kind: FnKind::Total, name: Ident { name, span: at_ }, params, ret, decreases, body, export: false, needs: Vec::new(), span }
+    Decl::Fn { kind: FnKind::Total, name: Ident { name, span: at_ }, params, ret, decreases, body, export: false, constant: false, needs: Vec::new(), span }
 }
 
 /// The body of a law that `proof` proves. It is ghost: a law is no code, and may use those that a

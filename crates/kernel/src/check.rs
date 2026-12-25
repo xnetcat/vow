@@ -187,6 +187,8 @@ pub(crate) struct Checker<'g> {
     pub diags: Vec<Diag>,
     /// Checking the body of a proc.
     pub(crate) in_proc: bool,
+    /// Checking the value of a `const`, which the compiler has to compute.
+    pub(crate) in_constant: bool,
     /// Number of lambdas around the current term.
     pub(crate) lam_depth: u32,
     /// The loops around the current term, innermost last.
@@ -202,7 +204,7 @@ pub(crate) struct Checker<'g> {
     pub(crate) argument: Option<Param>,
     /// What the call that is checked next has to be, when it leaves out arguments that may
     /// follow from that (short.rs).
-    expected: Option<V>,
+    pub(crate) expected: Option<V>,
     /// How many laws are being checked, one in the other.
     pub(crate) in_laws: u8,
     /// Checking what a search found (`search.rs`): an `auto` in it stands for the one in a value, so it stays one.
@@ -256,6 +258,7 @@ impl<'g> Checker<'g> {
             ev: Ev::with_budget(g, budget),
             diags: Vec::new(),
             in_proc,
+            in_constant: false,
             lam_depth: 0,
             loops: Vec::new(),
             proc_uses: 0,

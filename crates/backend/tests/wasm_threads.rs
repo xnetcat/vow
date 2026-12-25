@@ -38,7 +38,7 @@ fn count(pb: &mut ProgramBuilder) -> FuncId {
 fn finish_and_join(pb: &mut ProgramBuilder) -> (FuncId, FuncId) {
     let finish = pb.func("finish", &[], Ty::Unit, |fb, _| {
         let one = prim(PrimOp::StoreWord, vec![int(DONE), add(load64(int(DONE)), int(1))]);
-        seqs(fb, vec![lock(), one, unlock(), prim(PrimOp::Wake, vec![int(DONE), int(1)])], Expr::Unit)
+        seqs(fb, vec![lock(), one, unlock(), prim(PrimOp::Wake, vec![int(DONE), int(1 << 20)])], Expr::Unit)
     });
     let join = pb.declare("join", &[Ty::I64], Ty::Unit);
     pb.define(join, |fb, p| {
@@ -75,6 +75,14 @@ fn spawns(n: i64) -> Program {
     let mut pb = ProgramBuilder::new();
     let (finish, join) = finish_and_join(&mut pb);
     main_of(pb, |_| (0..n).map(|_| Expr::Spawn { func: finish, args: vec![] }).chain([call(join, vec![int(n)]), print(int(7))]).collect())
+}
+
+/// The same with threads that all wait for each other, so that none ends before the last one is there.
+fn waits_for_all(n: i64) -> Program {
+    let mut pb = ProgramBuilder::new();
+    let (finish, join) = finish_and_join(&mut pb);
+    let both = pb.func("both", &[], Ty::Unit, |fb, _| fb.seq(call(finish, vec![]), call(join, vec![int(n)])));
+    main_of(pb, |_| (0..n).map(|_| Expr::Spawn { func: both, args: vec![] }).chain([call(join, vec![int(n)]), print(int(7))]).collect())
 }
 
 /// Only locks: something in the host may still call it from two threads.
@@ -162,9 +170,13 @@ fn run_with(p: &Program, limits: &str) -> Vec<Result<Outcome, String>> {
 #[test]
 fn no_more_threads() {
     for (n, given) in [(1, 0), (5, 3)] {
-        for run in run_with(&spawns(n), &format!("\"threads\":{given}")) {
+        for run in run_with(&waits_for_all(n), &format!("\"threads\":{given}")) {
             let e = run.unwrap_err();
             assert!(e.contains("no thread"), "{e}");
+        }
+        // With enough of them the same program ends.
+        for run in run_with(&waits_for_all(n), &format!("\"threads\":{n}")) {
+            assert_eq!(run, Ok(Outcome::returned(&[7], 0)));
         }
     }
     for run in run_with(&a_par(), "\"threads\":0") {
