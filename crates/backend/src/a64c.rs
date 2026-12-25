@@ -16,16 +16,20 @@ use crate::a64par::BLOCK;
 use crate::a64rt::Runtime;
 use crate::cabi::{image, only_numbers, plan, shape, Abi, Back, Given, Piece, Plan, Shape, To};
 use crate::foreign::{class, message_of, results, OBJC};
+use crate::library::{self, DEPTH, LOCK, OWNER, STARTED};
 use crate::ra::{on_stack, Place};
 use vow_core::foreign::Message;
 use vow_ir::foreign::{CNumber, CValue, Entry, Foreign as Import, Pass};
 use vow_ir::{Program, Ty};
 
 /// The state, from `Runtime::foreign_state` on: the address of the memory, the key under which the C library keeps
-/// the block of each thread, and the selectors.
+/// the block of each thread, what `library.rs` describes, and the selectors.
 const BASE: u64 = 0;
 const KEY: u64 = 8;
-const SELECTORS: u64 = 16;
+const LIBRARY: u64 = 16;
+/// Eight bytes that stay 0.
+pub(crate) const NOTHING: u64 = LIBRARY + library::STATE;
+const SELECTORS: u64 = NOTHING + 8;
 
 pub(crate) struct Foreign {
     /// Fills in the state.
@@ -34,13 +38,18 @@ pub(crate) struct Foreign {
     pub(crate) thread: Label,
     /// Ends the program on a thread that it did not start.
     stranger: Label,
+    /// In a library, before and after a function of it that C calls.
+    enter: Label,
+    leave: Label,
+    /// The code of each function of a library that C may call, in their order.
+    pub(crate) functions: Vec<Label>,
     selectors: Vec<String>,
 }
 
 impl Foreign {
     pub(crate) fn new(asm: &mut Asm) -> Foreign {
-        let [start, thread, stranger] = std::array::from_fn(|_| asm.label());
-        Foreign { start, thread, stranger, selectors: Vec::new() }
+        let [start, thread, stranger, enter, leave] = std::array::from_fn(|_| asm.label());
+        Foreign { start, thread, stranger, enter, leave, functions: Vec::new(), selectors: Vec::new() }
     }
 
     /// The bytes of the state.
@@ -167,16 +176,21 @@ impl<'b> Stub<'_, 'b> {
             }
             Arg::Pass(Pass::Is(n)) => self.asm.mov_imm(r, *n),
             Arg::Pass(Pass::Function(e)) => {
-                let known = self.entries.iter().find(|(_, k)| *k == &**e).map(|(l, _)| *l);
-                let l = known.unwrap_or_else(|| {
-                    let l = self.asm.label();
-                    self.entries.push((l, e));
-                    l
-                });
+                let l = self.entry(e);
                 self.asm.address(r, l);
             }
             Arg::Pass(_) => unreachable!("it has a number"),
         }
+    }
+
+    /// The code through which C calls `e`.
+    fn entry(&mut self, e: &'b Entry) -> Label {
+        let known = self.entries.iter().find(|(_, k)| *k == e).map(|(l, _)| *l);
+        known.unwrap_or_else(|| {
+            let l = self.asm.label();
+            self.entries.push((l, e));
+            l
+        })
     }
 
     /// `x16` = the function.
@@ -450,13 +464,18 @@ fn entry(rt: &mut Runtime, asm: &mut Asm, e: &Entry, params: &[Ty], to: Label) {
         }
     }
     let state = rt.foreign_state();
-    rt.state(asm, 9, state + KEY);
-    asm.put(load(Mem::X, 0, 9, 0));
-    rt.libc(asm, "pthread_getspecific");
-    asm.jump_zero(0, rt.foreign.stranger);
-    // 1 stands for the 0 of a program without threads.
-    asm.put(a64::cmp_imm(0, 1));
-    asm.put(a64::select(Else::Same, BLOCK, ZR, 0, Cc::Eq));
+    if rt.way.library {
+        asm.call(rt.foreign.enter);
+        asm.mov_imm(BLOCK, 0);
+    } else {
+        rt.state(asm, 9, state + KEY);
+        asm.put(load(Mem::X, 0, 9, 0));
+        rt.libc(asm, "pthread_getspecific");
+        asm.jump_zero(0, rt.foreign.stranger);
+        // 1 stands for the 0 of a program without threads.
+        asm.put(a64::cmp_imm(0, 1));
+        asm.put(a64::select(Else::Same, BLOCK, ZR, 0, Cc::Eq));
+    }
     rt.state(asm, 9, state + BASE);
     asm.put(load(Mem::X, MEMORY, 9, 0));
 
@@ -493,10 +512,79 @@ fn entry(rt: &mut Runtime, asm: &mut Asm, e: &Entry, params: &[Ty], to: Label) {
             asm.put(a64::float1(F1::Narrow, V0, V0));
         }
     }
+    if rt.way.library {
+        asm.call(rt.foreign.leave);
+    }
     at_sp(asm, true, Mem::X, MEMORY, frame - 24);
     at_sp(asm, true, Mem::X, BLOCK, frame - 16);
     at_sp(asm, true, Mem::X, LR, frame - 8);
     asm.add_imm(SP, SP, frame);
+    asm.put(a64::RET);
+}
+
+/// `x9` = what is different for each thread.
+fn this_thread(rt: &Runtime, asm: &mut Asm) {
+    // tpidr_el0, or tpidrro_el0, in which macOS has it
+    asm.put(if rt.linux() { 0xD53B_D049 } else { 0xD53B_D069 });
+}
+
+/// `enter` and `leave` of a library (`library.rs`), and what sets it up. All three destroy what a function of C may;
+/// `leave` keeps `x0` and `v0`.
+pub(crate) fn guard(rt: &mut Runtime, asm: &mut Asm, setup: Label) {
+    let state = rt.foreign_state() + LIBRARY;
+    let (lock, unlock) =
+        if rt.linux() { ("pthread_mutex_lock", "pthread_mutex_unlock") } else { ("os_unfair_lock_lock", "os_unfair_lock_unlock") };
+    let (again, ready) = (asm.label(), asm.label());
+    asm.bind(rt.foreign.enter);
+    asm.put(pair(false, 19, LR, SP, -16, Step::Before));
+    rt.state(asm, 19, state);
+    this_thread(rt, asm);
+    // Only this thread writes its own number there.
+    asm.put(load(Mem::X, 10, 19, OWNER as i64));
+    asm.put(a64::cmp(9, 10));
+    asm.jump_if(Cc::Eq, again);
+    asm.add_imm(0, 19, LOCK as i64);
+    rt.libc(asm, lock);
+    this_thread(rt, asm);
+    asm.put(store(Mem::X, 9, 19, OWNER as i64));
+    asm.put(load(Mem::X, 9, 19, STARTED as i64));
+    asm.jump_not_zero(9, ready);
+    asm.call(setup);
+    asm.mov_imm(9, 1);
+    asm.put(store(Mem::X, 9, 19, STARTED as i64));
+    asm.bind(ready);
+    asm.bind(again);
+    asm.put(load(Mem::X, 9, 19, DEPTH as i64));
+    asm.add_imm(9, 9, 1);
+    asm.put(store(Mem::X, 9, 19, DEPTH as i64));
+    asm.put(pair(true, 19, LR, SP, 16, Step::After));
+    asm.put(a64::RET);
+
+    let inner = asm.label();
+    asm.bind(rt.foreign.leave);
+    asm.put(pair(false, 19, LR, SP, -32, Step::Before));
+    at_sp(asm, false, Mem::X, 0, 16);
+    at_sp(asm, false, Mem::D, V0, 24);
+    rt.state(asm, 19, state);
+    asm.put(load(Mem::X, 9, 19, DEPTH as i64));
+    asm.put(a64::cmp_imm(9, 1));
+    asm.jump_if(Cc::Ne, inner);
+    if rt.uses.prints() {
+        asm.call(rt.labels.raw_flush);
+    }
+    asm.put(store(Mem::X, ZR, 19, DEPTH as i64));
+    asm.put(store(Mem::X, ZR, 19, OWNER as i64));
+    asm.add_imm(0, 19, LOCK as i64);
+    rt.libc(asm, unlock);
+    let done = asm.label();
+    asm.jump(done);
+    asm.bind(inner);
+    asm.add_imm(9, 9, -1);
+    asm.put(store(Mem::X, 9, 19, DEPTH as i64));
+    asm.bind(done);
+    at_sp(asm, true, Mem::X, 0, 16);
+    at_sp(asm, true, Mem::D, V0, 24);
+    asm.put(pair(true, 19, LR, SP, 32, Step::After));
     asm.put(a64::RET);
 }
 
@@ -509,9 +597,17 @@ pub(crate) fn code(rt: &mut Runtime, asm: &mut Asm, program: &Program, called: &
         let Some(c) = &import.c else { continue };
         asm.align(16);
         asm.bind(labels[first + k]);
+        if library::is_list(import) {
+            asm.put(a64::RET);
+            let functions = c.args.iter().filter_map(|a| if let Pass::Function(e) = a { Some(e) } else { None });
+            let made = functions.map(|e| Stub { rt: &mut *rt, asm: &mut *asm, entries: &mut entries }.entry(e)).collect();
+            rt.foreign.functions = made;
+            continue;
+        }
         Stub { rt, asm, entries: &mut entries }.write(import, c);
     }
-    let any = !entries.is_empty();
+    // In a library every thread is welcome.
+    let any = !entries.is_empty() && !rt.way.library;
     for (label, e) in entries {
         let f = &program.funcs[e.func.0 as usize];
         asm.align(16);
@@ -522,9 +618,11 @@ pub(crate) fn code(rt: &mut Runtime, asm: &mut Asm, program: &Program, called: &
     asm.align(16);
     asm.bind(rt.foreign.start);
     asm.put(pair(false, 19, LR, SP, -16, Step::Before));
-    if any {
+    if any || rt.way.library {
         rt.state(asm, 9, state + BASE);
         asm.put(store(Mem::X, MEMORY, 9, 0));
+    }
+    if any {
         rt.state(asm, 0, state + KEY);
         asm.mov_imm(1, 0);
         rt.libc(asm, "pthread_key_create");
@@ -567,7 +665,7 @@ pub(crate) fn code(rt: &mut Runtime, asm: &mut Asm, program: &Program, called: &
     asm.bind(rt.foreign.stranger);
     if any {
         rt.complain(asm, b"C called a proc of the program on a thread that the program did not start\n");
-        asm.mov_imm(0, 134);
+        asm.mov_imm(0, 133);
         rt.exit(asm);
     }
 }

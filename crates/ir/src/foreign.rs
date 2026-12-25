@@ -7,6 +7,10 @@
 
 use crate::FuncId;
 
+/// The name of an import that is no function: a program that is a library for C calls it in `main`, and its
+/// [`Pass::Function`]s are the functions of the library.
+pub const LIBRARY: &str = "vow.library";
+
 /// A number as C has it. In the program it is an `F64` when `float`, and otherwise an `I64` (or a `Bool`,
 /// for one byte without a sign), which holds the same number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

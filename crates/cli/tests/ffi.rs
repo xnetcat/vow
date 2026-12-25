@@ -91,6 +91,7 @@ impl Project {
         let out = self.run();
         assert_eq!((out.status, &out.stdout[..]), (status, stdout), "{}", out.stderr);
         assert!(if says.is_empty() { out.stderr.is_empty() } else { out.stderr.contains(says) }, "{:?} lacks {says:?}", out.stderr);
+        assert!(!out.stderr.contains("memory"), "{}", out.stderr);
     }
 
     /// The program is refused with this one diagnostic.
@@ -195,12 +196,12 @@ fn a_handle_is_freed_once_and_not_used_again() {
 fn what_c_gives_is_tested() {
     let null = "C gave a null pointer where the declaration says that there is a value\n";
     let main = "proc main() -> i64 { let c = t.sure(0 - 1); let n = t.count(c); t.Counter.free(c); n }";
-    Project::with_library(&format!("{COUNTER}{main}")).gives(Some(134), "", null);
+    Project::with_library(&format!("{COUNTER}{main}")).gives(Some(133), "", null);
     let text = "extern \"C\" proc t.name(n: c.int) -> c.string = \"test\" \"name_of\";\nproc main() { let s = t.name(0); print_line(s); Str.drop(s); }";
-    Project::with_library(text).gives(Some(134), "", null);
+    Project::with_library(text).gives(Some(133), "", null);
     let zero = "extern \"C\" proc t.strlen(ref s: c.string) -> c.size = \"c\" \"strlen\";
 proc main() { let s = \"a\\0b\"; print_line(\"before\"); print_line(t.strlen(s)); Str.drop(s); }";
-    Project::with_library(zero).gives(Some(134), "before\n", "a text for C has a zero byte inside");
+    Project::with_library(zero).gives(Some(133), "before\n", "a text for C has a zero byte inside");
 }
 
 /// The number has to fit in the type of C, and the range in the buffer.
@@ -222,7 +223,7 @@ fn c_calls_only_on_threads_that_the_program_started() {
 proc hear(ref s: Str) -> Unit { print_line(s); }
 proc main() { print_line(\"before\"); t.on_a_thread(hear); print_line(\"after\"); }";
     let out = Project::with_library(src).run();
-    assert_eq!(out.status, Some(134), "{}", out.stderr);
+    assert_eq!(out.status, Some(133), "{}", out.stderr);
     assert!(!out.stdout.contains("another") && !out.stdout.contains("after"), "{}", out.stdout);
     assert!(out.stderr.contains("C called a proc of the program on a thread that the program did not start"), "{}", out.stderr);
 }

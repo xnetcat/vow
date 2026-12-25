@@ -32,8 +32,9 @@ use crate::a64opt::{Way, COMMITTED, RESERVED, SECRET, SIZE, SIZE_7};
 use crate::cabi::Imports;
 use crate::check::Uses;
 use crate::elfdyn::{self, Machine};
+use crate::library::{Code, Data, Kind, Library, Ref};
 use crate::x86par::Records;
-use crate::{a64c, a64mac, a64par, elf, foreign, macho, BackendError, Target};
+use crate::{a64c, a64mac, a64par, elf, foreign, macho, object, BackendError, Target};
 use vow_ir::{Extent, Program, Row, SysArg, SysOp, SECRET_WORDS, SYS_TABLE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -357,6 +358,10 @@ impl Runtime {
     /// The entry point: sets everything up, calls `main` and ends with its result.
     pub(crate) fn start(&mut self, asm: &mut Asm, program: &Program, main: Label) {
         let (handler, data) = (asm.label(), asm.label());
+        if self.way.library {
+            self.start_library(asm, program, data);
+            return self.routines(asm, program, handler, data);
+        }
         if self.linux() && self.uses.foreign {
             a64c::enter(self, asm);
         }
@@ -395,9 +400,47 @@ impl Runtime {
         }
         asm.call(main);
         asm.jump(self.labels.abort);
+        self.routines(asm, program, handler, data);
+    }
 
+    /// `enter` and `leave` (`library.rs`) and the function that they call once. It gives back all registers that
+    /// belong to the caller. Signals are left to the program that uses the library.
+    fn start_library(&mut self, asm: &mut Asm, program: &Program, data: Label) {
+        let setup = asm.label();
+        a64c::guard(self, asm, setup);
+        asm.bind(setup);
+        asm.put(pair(false, 19, LR, SP, -48, Step::Before));
+        keep(asm, 20, 21, 16);
+        keep(asm, MEMORY, 29, 32);
+        asm.put(mov(29, ZR));
+        if !self.linux() {
+            // No arguments and no environment: lists that end at once.
+            self.state(asm, 9, ARGUMENTS);
+            self.state(asm, 10, self.foreign_state() + a64c::NOTHING);
+            asm.put(pair(false, 10, 10, 9, 0, Step::None));
+        }
+        if self.memory() {
+            self.reserve(asm, program.initial_memory());
+        }
+        if !program.data.is_empty() {
+            self.copy_data(asm, data, program.data.len());
+        }
+        if self.uses.secret != 0 {
+            self.draw_secret(asm);
+        }
+        asm.call(self.foreign.start);
+        back(asm, 20, 21, 16);
+        back(asm, MEMORY, 29, 32);
+        asm.put(pair(true, 19, LR, SP, 48, Step::After));
+        asm.put(a64::RET);
+    }
+
+    /// The code that a program calls, and its data.
+    fn routines(&mut self, asm: &mut Asm, program: &Program, handler: Label, data: Label) {
         self.end(asm);
-        self.fault_handler(asm, handler);
+        if !self.way.library {
+            self.fault_handler(asm, handler);
+        }
         self.output(asm);
         if self.uses.grow {
             asm.bind(self.labels.raw_grow);
@@ -1179,10 +1222,13 @@ impl Runtime {
     }
 
     /// The whole executable: `asm` has all code. `Err`: this is more than `most` bytes.
-    pub(crate) fn finish(self, asm: Asm, most: u64) -> Result<Vec<u8>, BackendError> {
+    pub(crate) fn finish(self, asm: Asm, most: u64, library: Option<&Library>) -> Result<Vec<u8>, BackendError> {
         let state = self.foreign_state() + self.foreign.state();
         if 8 * self.imports.functions.len() as u64 + elfdyn::dynamic_size(&self.imports) > POINTERS || self.imports.libraries.len() > 200 {
             return Err(BackendError::limit(format!("the program uses more than {} functions of C", POINTERS / 8)));
+        }
+        if let Some(library) = library {
+            return self.finish_library(asm, most, state, library);
         }
         let libraries = &self.imports.libraries;
         match self.way.os {
@@ -1192,21 +1238,63 @@ impl Runtime {
                 let tables = elfdyn::tables_size(machine, &self.imports) + 8;
                 let pointers = |size: u64| round_up(start + size + tables, 1 << 16);
                 let mut at = 0;
-                let code = asm.finish(start, most, |size| {
+                let data = |size| {
                     at = pointers(size);
                     at
-                })?;
+                };
+                let code = asm.finish_with(start, most, data, &[])?.code;
                 let place = elfdyn::Place { machine, base: elf::BASE, pointers: at, room: POINTERS, state, zeros: &[] };
                 Ok(elfdyn::executable(&code, &self.imports, &place))
             }
             Os::Linux => {
-                let code = asm.finish(elf::CODE, most, elf::state_address)?;
+                let code = asm.finish_with(elf::CODE, most, elf::state_address, &[])?.code;
                 Ok(elf::executable(&code, state))
             }
             Os::Mac => {
-                let code = asm.finish(macho::code_address(libraries), most, |size| macho::data_address(libraries, size))?;
+                let code = asm.finish_with(macho::code_address(libraries), most, |size| macho::data_address(libraries, size), &[])?.code;
                 Ok(macho::executable(&code, &self.imports, state))
             }
         }
+    }
+
+    fn finish_library(self, asm: Asm, most: u64, state: u64, library: &Library) -> Result<Vec<u8>, BackendError> {
+        let labels = &self.foreign.functions;
+        let names = library.symbols.iter().map(|s| self.symbol(s));
+        let shared = library.kind == Kind::Shared;
+        let machine = Machine::Arm64;
+        if shared {
+            let mut at = 0;
+            let origin = if self.linux() { elfdyn::code_start(0) } else { macho::library_code(&self.imports.libraries, &library.name) };
+            let data = |size: u64| {
+                at = if self.linux() {
+                    round_up(origin + size + elfdyn::library_tables(machine, &self.imports, library) + 8, 1 << 16)
+                } else {
+                    macho::library_data(&self.imports.libraries, &library.name, size)
+                };
+                at
+            };
+            let made = asm.finish_with(origin, most, data, labels)?;
+            let symbols: Vec<(String, u64)> = names.zip(made.labels.iter().map(|l| origin + l)).collect();
+            if !self.linux() {
+                return Ok(macho::library(&made.code, &self.imports, state, &library.name, &symbols));
+            }
+            let place = elfdyn::Place { machine, base: 0, pointers: at, room: POINTERS, state, zeros: &[] };
+            return Ok(elfdyn::library(&made.code, &self.imports, &place, &library.name, &symbols));
+        }
+        let mut made = asm.finish_with(0, most, |_| 0, labels)?;
+        for (at, _) in &made.refs {
+            // The linker writes the distances.
+            let at = *at as usize;
+            for (at, field) in [(at, 0x60FF_FFE0), (at + 4, 0x003F_FC00)] {
+                let word = u32::from_le_bytes(made.code[at..at + 4].try_into().expect("four bytes")) & !field;
+                made.code[at..at + 4].copy_from_slice(&word.to_le_bytes());
+            }
+        }
+        let symbols: Vec<(String, u64)> = names.zip(made.labels).collect();
+        let refs = made.refs.iter().map(|(at, to)| Ref { at: *at, to: Data::of(*to, POINTERS) }).collect();
+        let mac = !self.linux();
+        let code = Code { bytes: made.code, symbols, refs, imports: self.imports, state };
+        let object = if mac { object::macho(&code) } else { object::elf(machine, &code) };
+        Ok(if library.kind == Kind::Archive { object::archive(&object, &code.symbols, mac) } else { object })
     }
 }

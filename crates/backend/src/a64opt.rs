@@ -56,6 +56,7 @@ use crate::a64rt::{self, Labels, Os};
 use crate::a64twins;
 use crate::check::Validated;
 use crate::freq::{self, Asks};
+use crate::library::{self, Library};
 use crate::limits::MAX_PROGRAM_BYTES;
 use crate::middle::{in_func, middle};
 use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, WideOp, B, NONE, V};
@@ -390,10 +391,11 @@ impl Gen<'_> {
     /// that nothing steps over them: a frame that could, which only the plain code has, touches what it takes.
     fn make_room(&mut self) {
         let mut left = self.frame.slots;
-        while left > MAX_FRAME as i64 {
-            self.a.add_imm(SP, SP, -(MAX_FRAME as i64));
+        let step = if self.a.on_any_stack { library::STEP } else { MAX_FRAME as i64 };
+        while left > step {
+            self.a.add_imm(SP, SP, -step);
             self.a.put(a64::store(Mem::X, ZR, SP, 0));
-            left -= MAX_FRAME as i64;
+            left -= step;
         }
         self.a.add_imm(SP, SP, -left);
     }
@@ -1235,6 +1237,8 @@ pub(crate) struct Way {
     pub(crate) most_memory: Option<u64>,
     /// `Options::deletes_itself`.
     pub(crate) deletes_itself: bool,
+    /// The program is a library (`library.rs`).
+    pub(crate) library: bool,
 }
 
 /// An executable that does what `program` does, optimised.
@@ -1256,11 +1260,11 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
         let split = mopt::finish(&mut f, &effects, &traits);
         Ok((i, f, split))
     });
-    executable(program, validated, way, options.bounds_checks, true, &records, &module.imports, functions)
+    executable(program, validated, way, options.library.as_ref(), options.bounds_checks, true, &records, &module.imports, functions)
 }
 
 /// The same without optimisation, for every program that `validate` accepts.
-pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way) -> Result<Vec<u8>, BackendError> {
+pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way, library: Option<&Library>) -> Result<Vec<u8>, BackendError> {
     mopt::start_checks();
     let records = Records::new(program, &validated.layout);
     let layout = &validated.layout;
@@ -1279,7 +1283,7 @@ pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way) -> 
         Ok((i, f, None))
     });
     let imports: Vec<usize> = (0..foreign::stubs(program)).collect();
-    executable(program, validated, way, true, false, &records, &imports, functions)
+    executable(program, validated, way, library, true, false, &records, &imports, functions)
 }
 
 type Made = Result<(usize, Fun, Option<B>), BackendError>;
@@ -1289,6 +1293,7 @@ fn executable(
     program: &Program,
     validated: &Validated,
     way: Way,
+    library: Option<&Library>,
     checks: bool,
     optimized: bool,
     records: &Records,
@@ -1298,6 +1303,7 @@ fn executable(
 ) -> Result<Vec<u8>, BackendError> {
     let limit = if optimized { MAX_PROGRAM_BYTES } else { MOST_PLAIN };
     let mut asm = Asm::new(way.reach);
+    asm.on_any_stack = way.library;
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     let mut runtime = a64rt::Runtime::new(&mut asm, way, &validated.uses, checks, records);
     // `run` comes behind the program's functions.
@@ -1332,7 +1338,7 @@ fn executable(
         }
     }
     // Functions no longer called have no code; nothing refers to them either.
-    runtime.finish(asm, limit)
+    runtime.finish(asm, limit, library)
 }
 
 #[cfg(test)]

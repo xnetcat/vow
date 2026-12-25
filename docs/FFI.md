@@ -124,7 +124,7 @@ extern "C" proc notes.close(db: notes.Db) -> c.int = "sqlite3" "sqlite3_close_v2
 Using one after it was freed, freeing it twice or forgetting it does not compile (`E2501`, `E2502`, `E2503`).
 
 A pointer that may be null has the type `option.Owned(T)`, also for `c.string`. Where the declaration has no `option.Owned` and C
-gives null, the program ends with status 134 and a message.
+gives null, the program ends with status 133 and a message.
 
 Lifetimes between two handles are not in the types. If a query must be freed before its database, wrap both in one type of your own.
 
@@ -153,7 +153,7 @@ extern "C" proc t.each(
   usual way to give it something: a value that C passes on as `void *`. That both have the same `T` is a promise of the declaration.
 - A function pointer without parameters, `void (*)(void)`, is `proc(none: c.int) -> Unit`: the proc gets a number that means nothing.
 - The numbers are not proved to be in range: test them with `if`.
-- C may call it on a thread that the program started, `main` included. On any other thread the program ends with status 134 and a message.
+- C may call it on a thread that the program started, `main` included. On any other thread the program ends with status 133 and a message.
 - An exception of C++ or Objective-C, or a `longjmp`, must not pass through a proc. An exception that gets there ends the program.
 
 ## Libraries

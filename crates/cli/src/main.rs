@@ -12,8 +12,8 @@ use vow_cli::commands::{guide, help};
 use vow_cli::files::write_file;
 use vow_cli::json::Json;
 use vow_cli::{
-    build, check_loaded, commands, complain, host, load, new_checker, new_checker_with, render, say, web, Checked, DeclChecker, Target,
-    FIRST_USER_FILE, NO_HOST,
+    build, check_loaded, commands, complain, host, library, load, new_checker, new_checker_with, render, say, web, Checked, DeclChecker,
+    Target, FIRST_USER_FILE, NO_HOST,
 };
 use vow_core::Diag;
 
@@ -41,6 +41,8 @@ struct Args {
     threads: bool,
     /// For `--target wasm`: also write the scripts that load the module.
     loader: bool,
+    /// Not a program, but a library for C.
+    emit: Option<library::Kind>,
     target: Option<Target>,
     out: Option<String>,
     /// For `--target web`: the page's title, language, style sheet, script and base.
@@ -86,6 +88,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         no_simd: false,
         threads: false,
         loader: false,
+        emit: None,
         target: None,
         out: None,
         site: None,
@@ -115,6 +118,11 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
                     None => return Err("--target needs a value".into()),
                 });
             }
+            "--emit" if cmd == Cmd::Build => {
+                let name = it.next().ok_or("--emit needs a value")?;
+                let unknown = || format!("unknown kind of library `{name}`; expected obj, lib or shared");
+                args.emit = Some(library::kind(name).ok_or_else(unknown)?);
+            }
             "-o" if cmd == Cmd::Build => match it.next() {
                 Some(o) => args.out = Some(o.clone()),
                 None => return Err("-o needs a value".into()),
@@ -143,6 +151,12 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     args.file = file.ok_or("missing FILE")?;
     if cmd == Cmd::Build && args.target.is_none() {
         args.target = Some(Target::host().ok_or_else(|| format!("{NO_HOST}; --target is one of {TARGETS}"))?);
+    }
+    if let (Some(_), Some(target)) = (args.emit, args.target) {
+        if web || !library::possible(target) {
+            let name = if web { "web" } else { target.name() };
+            return Err(format!("--emit makes libraries for linux-x86_64, linux-arm64 and macos-arm64, not for {name}"));
+        }
     }
     if args.threads && args.target != Some(Target::Wasm) {
         return Err("--threads is an option of --target wasm and web; a native program uses threads without it".into());
@@ -335,7 +349,16 @@ fn output_path(args: &Args, target: Target) -> PathBuf {
         dir.push("-web");
         return dir.into();
     }
-    args.out.clone().map(PathBuf::from).unwrap_or_else(|| default_output(&args.file, target))
+    let default = || match args.emit {
+        Some(kind) => Path::new(&args.file).with_file_name(library::file_name(&library_name(args), kind, target)),
+        None => default_output(&args.file, target),
+    };
+    args.out.clone().map_or_else(default, PathBuf::from)
+}
+
+/// The name of the library that the program is to be.
+fn library_name(args: &Args) -> String {
+    library::name_of(&Path::new(&args.file).file_stem().unwrap_or_default().to_string_lossy())
 }
 
 /// Whether `a` and `b` name the same file, through any path, symlink or hard link.
@@ -364,6 +387,10 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
     if let Some(site) = &args.site {
         return cmd_build_site(args, c, site, &output_path(args, target));
     }
+    let out = output_path(args, target);
+    if let Some(kind) = args.emit {
+        return cmd_build_library(args, c, (target, kind), &out);
+    }
     let bytes = match compile(c, target, &options(args)) {
         Ok(b) => b,
         Err(diags) => {
@@ -371,7 +398,6 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let out = output_path(args, target);
     let loader = if args.loader { web::loader(&bytes) } else { Vec::new() };
     for (name, text) in &loader {
         // A file of this name that is not one of ours is somebody's work.
@@ -398,6 +424,41 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
     if !args.json {
         let beside: String = loader.iter().map(|(name, _)| format!(", and {name} beside it")).collect();
         say!("wrote {} ({} bytes){beside}", out.display(), bytes.len());
+    }
+    ExitCode::from(0)
+}
+
+/// Writes a library, and its header beside it.
+fn cmd_build_library(args: &Args, c: &Checked, (target, kind): (Target, library::Kind), out: &Path) -> ExitCode {
+    let name = library_name(args);
+    let file = out.file_name().unwrap_or_default().to_string_lossy();
+    let built = match library::build(c, target, kind, (&name, &file), &options(args)) {
+        Ok(b) => b,
+        Err(diags) => {
+            report(args, c, &diags);
+            return ExitCode::from(1);
+        }
+    };
+    let header = out.with_file_name(format!("{name}.h"));
+    let ours = |old: &[u8]| old.starts_with(library::MARK.as_bytes());
+    if header == out {
+        complain!("vow: {} is where the header goes; choose another -o", out.display());
+        return ExitCode::from(2);
+    }
+    if header.symlink_metadata().is_ok() && !std::fs::read(&header).is_ok_and(|old| ours(&old)) {
+        complain!("vow: {} is there already and is not from `vow build`; move it, or write the library elsewhere", header.display());
+        return ExitCode::from(2);
+    }
+    let mode = if kind == library::Kind::Shared { 0o755 } else { 0o644 };
+    for (path, bytes, mode) in [(out, &built.bytes[..], mode), (&header, built.header.as_bytes(), 0o644)] {
+        if let Err(e) = write_file(path, bytes, mode) {
+            complain!("vow: cannot write {}: {e}", path.display());
+            return ExitCode::from(2);
+        }
+    }
+    report(args, c, &[]);
+    if !args.json {
+        say!("wrote {} ({} bytes), and {name}.h beside it", out.display(), built.bytes.len());
     }
     ExitCode::from(0)
 }

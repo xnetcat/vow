@@ -529,6 +529,7 @@ fn translated(asm: &mut Asm, uses: &Uses, records: &Records, threads: Option<&Th
         reach: a64::Reach::FULL,
         most_memory: settings.most_memory,
         deletes_itself: settings.deletes_itself,
+        library: false,
     };
     let mut rt = a64rt::Runtime::new(&mut code, way, uses, false, records);
     for (op, _) in &operations {

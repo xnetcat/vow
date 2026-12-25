@@ -14,8 +14,11 @@ use vow_ir::foreign::{self as abi, CNumber, CValue, Pass};
 use vow_ir::{CtorDef, Expr, FuncId, Import, ImportId, LocalId, MatchArm, PrimOp, SysOp, Ty, TypeDef, TypeId};
 
 use crate::codes::*;
-use crate::rt::{add, call, eq, if_, int, load, lt, prim, store8, Fb, FnTable, OOM_STATUS, STR_BYTES};
+use crate::rt::{add, call, eq, if_, int, load, lt, prim, store8, Fb, FnTable, STR_BYTES};
 use crate::{err, internal, ir, ArgPos, Cx, LResult, Lowerer, Rt};
+
+/// The exit status when C, or a host that calls an `export`, breaks what was declared. (134 says that there is no more memory.)
+const MISUSE_STATUS: i64 = 133;
 
 /// The library whose functions the code here calls itself.
 const LIBC: &str = "c";
@@ -68,7 +71,7 @@ fn inside(opened: Opened, body: Expr, result: Ty) -> Expr {
 
 impl Lowerer<'_> {
     /// The import of a function of C, one for each way it is called.
-    fn c_import(&mut self, library: &str, symbol: &str, c: abi::Foreign, params: Vec<Ty>, ret: Ty) -> ImportId {
+    pub(crate) fn c_import(&mut self, library: &str, symbol: &str, c: abi::Foreign, params: Vec<Ty>, ret: Ty) -> ImportId {
         let import = Import { module: library.into(), name: symbol.into(), params, ret, c: Some(Box::new(c)) };
         let k = self.imports.iter().position(|i| *i == import).unwrap_or_else(|| {
             self.imports.push(import);
@@ -84,7 +87,7 @@ impl Lowerer<'_> {
         self.c_import(LIBC, "strlen", c, vec![Ty::I64], Ty::I64)
     }
 
-    fn memcpy(&mut self) -> ImportId {
+    pub(crate) fn memcpy(&mut self) -> ImportId {
         let word = || Pass::Value(CValue::number(CNumber::WORD));
         let c = abi::Foreign { args: vec![Pass::Address, word(), word()], ret: None };
         self.c_import(LIBC, "memcpy", c, vec![Ty::I64; 3], Ty::Unit)
@@ -621,14 +624,14 @@ impl Lowerer<'_> {
 }
 
 impl FnTable {
-    /// A function that writes `message` to standard error and ends the program with status 134.
-    fn c_failure(&mut self, message: &str, ty: Ty) -> FuncId {
+    /// A function that writes `message` to standard error and ends the program with [`MISUSE_STATUS`].
+    pub(crate) fn c_failure(&mut self, message: &str, ty: Ty) -> FuncId {
         let key = format!("rt.c_failure.{ty:?}.{message}");
         self.memo(&key, |t, own| {
             let text = t.static_str(message.as_bytes());
             let mut fb = Fb::new(&[]);
             let write = prim(PrimOp::Sys(SysOp::Write), vec![int(2), add(text, int(STR_BYTES)), int(message.len() as i64)]);
-            let end = fb.seq(prim(PrimOp::Abort, vec![int(OOM_STATUS)]), call(own, Vec::new()));
+            let end = fb.seq(prim(PrimOp::Abort, vec![int(MISUSE_STATUS)]), call(own, Vec::new()));
             let body = fb.let_(Ty::I64, write, |_, _| end);
             fb.finish("rt.c_failure", ty, body)
         })

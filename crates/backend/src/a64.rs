@@ -771,6 +771,8 @@ pub(crate) struct Asm {
     reach: Reach,
     /// Which words are no code: the first, and how many.
     data: Vec<(u32, u32)>,
+    /// The code runs on stacks that others made, with a small guard page behind the end.
+    pub(crate) on_any_stack: bool,
 }
 
 /// What [`Asm::parts`] gives: a label by its number, an instruction, four bytes that are none, or an item.
@@ -780,6 +782,15 @@ pub(crate) enum Part {
     Word(u32),
     Data(u32),
     Item(Item),
+}
+
+/// What [`Asm::finish_with`] gives.
+pub(crate) struct Finished {
+    pub(crate) code: Vec<u8>,
+    /// Where each label is in it.
+    pub(crate) labels: Vec<u64>,
+    /// Each `adrp` with an `add` behind it that gives an address in the data segment, and which.
+    pub(crate) refs: Vec<(u64, u64)>,
 }
 
 impl Asm {
@@ -793,6 +804,7 @@ impl Asm {
             pairs: Vec::new(),
             paired: Default::default(),
             reach,
+            on_any_stack: false,
             data: Vec::new(),
         }
     }
@@ -984,7 +996,19 @@ impl Asm {
     /// The code, to be loaded at the address `origin`, with the constants behind it. `data`
     /// gives the address of the data segment, from the size of the code. `Err`: more than
     /// `most` bytes.
-    pub(crate) fn finish(mut self, origin: u64, most: u64, data: impl FnOnce(u64) -> u64) -> Result<Vec<u8>, BackendError> {
+    #[cfg(test)]
+    pub(crate) fn finish(self, origin: u64, most: u64, data: impl FnOnce(u64) -> u64) -> Result<Vec<u8>, BackendError> {
+        self.finish_with(origin, most, data, &[]).map(|f| f.code)
+    }
+
+    /// The same, with the places of these labels, and of all that refers to the data segment.
+    pub(crate) fn finish_with(
+        mut self,
+        origin: u64,
+        most: u64,
+        data: impl FnOnce(u64) -> u64,
+        labels: &[Label],
+    ) -> Result<Finished, BackendError> {
         self.put_pool();
         let too_large = || BackendError::limit("the program exceeds the code size limit");
         if self.len() > most {
@@ -1024,6 +1048,9 @@ impl Asm {
             return Err(too_large());
         }
         let data = data(bytes);
+        let refers = |(k, (_, i)): (usize, &(u32, Item))| if let Item::Data(_, at) = i { Some((4 * start[k], *at)) } else { None };
+        let refs = self.items.iter().enumerate().filter_map(refers).collect();
+        let labels = labels.iter().map(|l| 4 * self.at(*l, &start)).collect();
         let mut out: Vec<u8> = Vec::with_capacity(bytes as usize);
         let mut from = 0;
         for (k, (at, i)) in self.items.iter().enumerate() {
@@ -1034,7 +1061,7 @@ impl Asm {
             debug_assert_eq!(out.len() as u64, 4 * (start[k] + u64::from(size[k])));
         }
         out.extend(self.words[from..].iter().flat_map(|w| w.to_le_bytes()));
-        Ok(out)
+        Ok(Finished { code: out, labels, refs })
     }
 
     /// Where a label is, in words.

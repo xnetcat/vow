@@ -12,9 +12,12 @@
 //!
 //! The symbols have no versions: the loader takes the first version that a library has of each, as it does for
 //! every program without them. The programs are for the C library of GNU, whose loader has these names.
+//!
+//! A shared library has the same parts, but no loader of its own, no address, and a table by which others find its functions.
 
 use crate::a64rt::round_up;
 use crate::cabi::Imports;
+use crate::library::Library;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Machine {
@@ -23,7 +26,7 @@ pub(crate) enum Machine {
 }
 
 impl Machine {
-    fn number(self) -> u16 {
+    pub(crate) fn number(self) -> u16 {
         if self == Machine::X86_64 {
             62
         } else {
@@ -86,6 +89,9 @@ pub(crate) fn code_start(zeros: usize) -> u64 {
     round_up(HEADER + SEGMENT * (6 + zeros as u64), 16)
 }
 
+/// What a shared library is called, and its functions with their addresses.
+type Offers<'a> = Option<(&'a str, &'a [(String, u64)])>;
+
 /// The tables for the loader, which are behind the code: the bytes, and where each is in them.
 struct Tables {
     bytes: Vec<u8>,
@@ -94,21 +100,38 @@ struct Tables {
     names: u64,
     names_size: u64,
     relocations: u64,
-    /// The places of the names of the libraries among the names.
+    relocations_size: u64,
+    /// The places of the names of the libraries among the names, and of that of this one.
     libraries: Vec<u64>,
+    own: Option<u64>,
 }
 
 /// The bytes of [`Tables`].
 pub(crate) fn tables_size(machine: Machine, imports: &Imports) -> u64 {
-    tables(machine, imports, 0).bytes.len() as u64
+    tables(machine, imports, 0, None).bytes.len() as u64
+}
+
+/// The same for a shared library.
+pub(crate) fn library_tables(machine: Machine, imports: &Imports, library: &Library) -> u64 {
+    let symbols: Vec<(String, u64)> = library.symbols.iter().map(|s| (s.clone(), 0)).collect();
+    tables(machine, imports, 0, Some((&library.name, &symbols))).bytes.len() as u64
+}
+
+/// The hash of a name in the table of a file.
+fn hash(name: &str) -> u32 {
+    name.bytes().fold(0, |h: u32, b| {
+        let h = (h << 4).wrapping_add(b.into());
+        let high = h & 0xF000_0000;
+        (h ^ high >> 24) & !high
+    })
 }
 
 /// The bytes of `.dynamic`.
 pub(crate) fn dynamic_size(imports: &Imports) -> u64 {
-    16 * (13 + imports.libraries.len() as u64)
+    16 * (14 + imports.libraries.len() as u64)
 }
 
-fn tables(machine: Machine, imports: &Imports, pointers: u64) -> Tables {
+fn tables(machine: Machine, imports: &Imports, pointers: u64, offers: Offers) -> Tables {
     let mut names = vec![0];
     let mut name = |s: &str| {
         let at = names.len() as u64;
@@ -117,21 +140,36 @@ fn tables(machine: Machine, imports: &Imports, pointers: u64) -> Tables {
         at
     };
     let libraries = imports.libraries.iter().map(|l| name(l)).collect();
+    let own = offers.map(|(n, _)| name(n));
     let functions: Vec<u64> = imports.functions.iter().map(|(_, f)| name(f)).collect();
-    let mut out: Vec<u8> = machine.loader().as_bytes().to_vec();
-    out.push(0);
+    let mut out: Vec<u8> = Vec::new();
+    if offers.is_none() {
+        out.extend(machine.loader().as_bytes());
+        out.push(0);
+    }
     let longs = |out: &mut Vec<u8>, k: &[u64]| k.iter().for_each(|k| out.extend(k.to_le_bytes()));
     out.resize(out.len().next_multiple_of(8), 0);
     let symbols = out.len() as u64;
     longs(&mut out, &[0; 3]);
     // Of any kind, global, from elsewhere.
     functions.iter().for_each(|f| longs(&mut out, &[f | 1 << 36, 0, 0]));
-    // Nobody finds a symbol here: one bucket, which is empty.
-    let hash = out.len() as u64;
-    for word in [1, 1 + functions.len() as u32, 0] {
+    let offered = offers.map_or(&[][..], |(_, s)| s);
+    for (symbol, address) in offered {
+        // A function, global, in the first section.
+        longs(&mut out, &[name(symbol) | 0x12 << 32 | 1 << 48, *address, 0]);
+    }
+    // One list of the functions that others find here for each bucket: the first one, and behind each the next one.
+    let hash_at = out.len() as u64;
+    let count = 1 + functions.len() + offered.len();
+    let mut first = vec![0; offered.len().max(1)];
+    let mut next = vec![0; count];
+    for (k, (symbol, _)) in offered.iter().enumerate() {
+        let (k, bucket) = (1 + functions.len() + k, hash(symbol) as usize % first.len());
+        next[k] = std::mem::replace(&mut first[bucket], k as u32);
+    }
+    for word in [&[first.len() as u32, count as u32][..], &first, &next].concat() {
         out.extend(word.to_le_bytes());
     }
-    out.resize(out.len() + 4 * (1 + functions.len()), 0);
     out.resize(out.len().next_multiple_of(8), 0);
     let relocations = out.len() as u64;
     for k in 0..functions.len() as u64 {
@@ -139,15 +177,34 @@ fn tables(machine: Machine, imports: &Imports, pointers: u64) -> Tables {
     }
     let start = out.len() as u64;
     out.extend(&names);
-    Tables { bytes: out, symbols, hash, names: start, names_size: names.len() as u64, relocations, libraries }
+    Tables {
+        bytes: out,
+        symbols,
+        hash: hash_at,
+        names: start,
+        names_size: names.len() as u64,
+        relocations,
+        relocations_size: start - relocations,
+        libraries,
+        own,
+    }
 }
 
 /// The executable of `code`, whose first instruction is where it starts, at `code_start` from the base.
 pub(crate) fn executable(code: &[u8], imports: &Imports, place: &Place) -> Vec<u8> {
+    file(code, imports, place, None)
+}
+
+/// A shared library called `name` with these functions. Its base is 0: the loader puts it anywhere.
+pub(crate) fn library(code: &[u8], imports: &Imports, place: &Place, name: &str, symbols: &[(String, u64)]) -> Vec<u8> {
+    file(code, imports, place, Some((name, symbols)))
+}
+
+fn file(code: &[u8], imports: &Imports, place: &Place, offers: Offers) -> Vec<u8> {
     let Place { machine, base, pointers, room, state, zeros } = *place;
     let start = code_start(zeros.len());
     let read = round_up(start + code.len() as u64, 8);
-    let t = tables(machine, imports, pointers);
+    let t = tables(machine, imports, pointers, offers);
     let size = read + t.bytes.len() as u64;
     let page = machine.page();
     let at = base + read;
@@ -155,6 +212,7 @@ pub(crate) fn executable(code: &[u8], imports: &Imports, place: &Place) -> Vec<u
 
     let dynamic_at = 8 * functions;
     let mut entries: Vec<[u64; 2]> = t.libraries.iter().map(|l| [1, *l]).collect(); // DT_NEEDED
+    entries.extend(t.own.map(|n| [14, n])); // DT_SONAME
     entries.extend([
         [4, at + t.hash],
         [5, at + t.names],
@@ -162,7 +220,7 @@ pub(crate) fn executable(code: &[u8], imports: &Imports, place: &Place) -> Vec<u
         [10, t.names_size],
         [11, SYMBOL],
         [7, at + t.relocations],
-        [8, RELOCATION * functions],
+        [8, t.relocations_size],
         [9, RELOCATION],
         // Everything is looked up at the start.
         [30, 8],
@@ -171,6 +229,7 @@ pub(crate) fn executable(code: &[u8], imports: &Imports, place: &Place) -> Vec<u
         [21, 0],
         [0, 0],
     ]);
+    let dynamic_bytes = 16 * entries.len() as u64;
     let filled = dynamic_at + 16 * entries.len() as u64;
     assert!(filled <= room, "the pointers have {room} bytes and need {filled}");
     // The place in the file: as far into a page as in memory.
@@ -186,20 +245,25 @@ pub(crate) fn executable(code: &[u8], imports: &Imports, place: &Place) -> Vec<u
     // (type, flags, place in the file, address, bytes in the file, bytes, alignment)
     let loader = machine.loader().len() as u64 + 1;
     let dynamic = pointers + dynamic_at;
+    // PT_INTERP, but not in a library.
+    let interpreter = offers.is_none().then_some((3, read_only, read, at, loader, loader, 1));
     let mut segments = vec![
-        (3, read_only, read, at, loader, loader, 1),                 // PT_INTERP
         (1, read_execute, 0, base, size, size, page),                // PT_LOAD
         (1, read_write, data, pointers, filled, room + state, page), // PT_LOAD
         (2, read_write, data + dynamic_at, dynamic, filled - dynamic_at, filled - dynamic_at, 8), // PT_DYNAMIC
         (0x6474_E551, read_write, 0, 0, 0, 0, 16),                   // PT_GNU_STACK
         (0x6474_E552, read_only, data, pointers, filled, room, 1),   // PT_GNU_RELRO
     ];
+    segments.splice(0..0, interpreter);
     segments.extend(zeros.iter().map(|(at, bytes)| (1, read_write, 0, *at, 0, *bytes, page)));
-    half(&mut out, &[2, machine.number()]); // ET_EXEC
+    // The sections of a library are at the end of the file: the linker of C reads them.
+    let sections = if offers.is_some() { round_up(data + filled, 8) } else { 0 };
+    let count: [u16; 2] = if offers.is_some() { [7, 6] } else { [0, 0] };
+    half(&mut out, &[if offers.is_some() { 3 } else { 2 }, machine.number()]); // ET_DYN, ET_EXEC
     word(&mut out, &[1]);
-    long(&mut out, &[base + start, HEADER, 0]); // entry, segments, no sections
+    long(&mut out, &[if offers.is_some() { 0 } else { base + start }, HEADER, sections]); // entry, segments, sections
     word(&mut out, &[0]);
-    half(&mut out, &[HEADER as u16, SEGMENT as u16, segments.len() as u16, 64, 0, 0]);
+    half(&mut out, &[HEADER as u16, SEGMENT as u16, segments.len() as u16, 64, count[0], count[1]]);
     for (kind, flags, offset, address, in_file, bytes, align) in segments {
         word(&mut out, &[kind, flags]);
         long(&mut out, &[offset, address, address, in_file, bytes, align]);
@@ -210,5 +274,28 @@ pub(crate) fn executable(code: &[u8], imports: &Imports, place: &Place) -> Vec<u
     out.extend(&t.bytes);
     out.resize((data + dynamic_at) as usize, 0);
     entries.iter().for_each(|e| long(&mut out, e));
+    if offers.is_none() {
+        return out;
+    }
+    let names = b"\0.text\0.dynsym\0.dynstr\0.hash\0.dynamic\0.shstrtab\0";
+    let named = |name: &[u8]| names.windows(name.len()).position(|w| w == name).expect("it is one of them") as u32;
+    out.resize(sections as usize, 0);
+    let names_at = sections + 7 * 64;
+    // (name, type, flags, address, place in the file, bytes, the names it uses, number of local symbols, alignment, bytes of an entry)
+    for (name, kind, flags, address, offset, bytes, link, info, align, entry) in [
+        (&b"\0"[..], 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        (b".text\0", 1, 6, base + start, start, code.len() as u64, 0, 0, 16, 0),
+        (b".dynsym\0", 11, 2, at + t.symbols, read + t.symbols, t.hash - t.symbols, 3, 1, 8, SYMBOL),
+        (b".dynstr\0", 3, 2, at + t.names, read + t.names, t.names_size, 0, 0, 1, 0),
+        (b".hash\0", 5, 2, at + t.hash, read + t.hash, t.relocations - t.hash, 2, 0, 8, 4),
+        (b".dynamic\0", 6, 3, dynamic, data + dynamic_at, dynamic_bytes, 3, 0, 8, 16),
+        (b".shstrtab\0", 3, 0, 0, names_at, names.len() as u64, 0, 0, 1, 0),
+    ] {
+        word(&mut out, &[named(name), kind]);
+        long(&mut out, &[flags, address, offset, bytes]);
+        word(&mut out, &[link, info]);
+        long(&mut out, &[align, entry]);
+    }
+    out.extend(names);
     out
 }

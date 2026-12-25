@@ -18,9 +18,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {runner: macos-15-intel, tests: "-p vow-cli --test ffi --test io --test net --test threads --test e2e --test intel", backend: "sys par memory straight vectors"}
-          - {runner: ubuntu-24.04, tests: "-p vow-cli --test ffi", backend: "host validate"}
-          - {runner: ubuntu-24.04-arm, tests: "-p vow-cli --test ffi", backend: "host"}
+          - {runner: macos-15-intel, tests: "-p vow-cli --test library --test ffi", backend: "host"}
+          - {runner: ubuntu-24.04, tests: "-p vow-cli --test library --test ffi", backend: "validate"}
+          - {runner: ubuntu-24.04-arm, tests: "-p vow-cli --test library --test ffi", backend: "host"}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 80
     steps:

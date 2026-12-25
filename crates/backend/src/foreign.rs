@@ -11,7 +11,7 @@ use crate::layout::Layout;
 use crate::limits::MAX_PARAM_SLOTS;
 use crate::mir::{Class, Fun, Inst, RtFn, Term};
 use crate::x86par::Records;
-use crate::{BackendError, Target};
+use crate::{library, BackendError, Options, Target};
 use vow_core::foreign::{message, Message};
 use vow_ir::foreign::{CNumber, Foreign, Pass};
 use vow_ir::{Import, Program, Ty};
@@ -79,6 +79,9 @@ pub(crate) fn check(program: &Program, layout: &Layout) -> Result<(), BackendErr
     };
     for (i, import) in program.imports.iter().enumerate() {
         let Some(c) = &import.c else { continue };
+        if library::is_list(import) && !(c.ret.is_none() && c.args.iter().all(|a| matches!(a, Pass::Function(_)))) {
+            return Err(BackendError::new("the functions of a library are not all functions"));
+        }
         let bad = |what: &str| Err(BackendError::new(format!("import {i} ({}): {what}", import.name)));
         let values = c.args.iter().filter_map(|a| match a {
             Pass::Value(v) | Pass::In(v) | Pass::Out(v) | Pass::InOut(v) => Some(v),
@@ -144,6 +147,24 @@ pub(crate) fn supported(program: &Program, uses: &Uses, target: Target) -> Resul
     if !macos && (uses.threads() || uses.sync) {
         // They are made without the C library, which has to know every thread that calls it.
         return Err(BackendError::unsupported(format!("on {} a program that calls C cannot use threads or locks", target.name())));
+    }
+    Ok(())
+}
+
+/// What a library cannot be or have, once a `par let` runs its calls one after the other.
+pub(crate) fn library(program: &Program, uses: &Uses, target: Target, options: &Options) -> Result<(), BackendError> {
+    let functions = library::functions(program);
+    let Some(l) = &options.library else {
+        return if functions.is_none() { Ok(()) } else { Err(BackendError::new("a library that is to be an executable")) };
+    };
+    if functions != Some(l.symbols.len()) {
+        return Err(BackendError::new("a library with another number of functions than names"));
+    }
+    if target == Target::X86_64Macos {
+        return Err(BackendError::unsupported("on macOS a library can only be made for Apple processors"));
+    }
+    if uses.threads() || uses.sync {
+        return Err(BackendError::unsupported("a library for C cannot use threads, channels or locks"));
     }
     Ok(())
 }

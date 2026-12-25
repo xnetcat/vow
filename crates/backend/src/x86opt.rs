@@ -717,6 +717,8 @@ struct Runtime {
     prints: bool,
     /// Whether the program is for macOS.
     mac: bool,
+    /// Whether it is a library.
+    library: bool,
     grow: Label,
     fill: Label,
     fault: Label,
@@ -1041,6 +1043,9 @@ impl Gen<'_> {
         }
         let bytes = self.slot(self.alloc.slots);
         if bytes > 0 {
+            if self.rt.library {
+                self.a.put(&x86c::touches(bytes));
+            }
             alu_imm(&mut self.a, 5, Rm::R(RSP), bytes);
         }
     }
@@ -2024,13 +2029,14 @@ fn exit(a: &mut impl Code) {
 // ---------------------------------------------------------------------------------------
 // Program
 
-/// The executable, for macOS if `mac` says how.
+/// The executable, for macOS if `mac` says how, or the library that `options` describe.
 pub(crate) fn emit(
     program: &Program,
     validated: &Validated,
     options: &Options,
     mac: Option<x86mac::Settings>,
 ) -> Result<Vec<u8>, BackendError> {
+    let library = options.library.as_ref();
     mopt::start_checks();
     let uses = validated.uses;
     let mut records = Records::new(program, &validated.layout);
@@ -2046,7 +2052,7 @@ pub(crate) fn emit(
     let detect = detect || module.funs.iter().flatten().any(twice);
     let mut asm = Asm::default();
     if program.calls_c() || mac.is_some() {
-        x86c::start(&mut asm, program, false, mac.is_some());
+        x86c::start(&mut asm, program, (false, mac.is_some()), library);
     }
     if let Some(settings) = mac {
         x86mac::start(&mut asm, &uses, settings);
@@ -2063,6 +2069,7 @@ pub(crate) fn emit(
         io: Labels::new(&mut asm, threads.is_some()),
         prints: uses.prints() || uses.foreign || mac.is_some(),
         mac: mac.is_some(),
+        library: library.is_some(),
         grow: asm.label(),
         fill: asm.label(),
         fault: asm.label(),
@@ -2075,8 +2082,12 @@ pub(crate) fn emit(
     let segment = x86rt::segment(&uses, uses.memory || uses.secret != 0 || threads.is_some());
     let origin = if asm.foreign.is_some() { x86c::code_address(&asm, segment.is_some()) } else { x86::code_address(segment.is_some()) };
 
-    emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
-    x86rt::emit_ignore_sigpipe(&mut asm, &uses);
+    if library.is_some() {
+        x86c::setup(&mut asm, &uses, &rt.io);
+    } else {
+        emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
+        x86rt::emit_ignore_sigpipe(&mut asm, &uses);
+    }
     if uses.memory {
         if mac.is_some() {
             x86mac::memory_setup(&mut asm, x86rt::Place::Fixed, abort_134, program.initial_memory());
@@ -2095,15 +2106,21 @@ pub(crate) fn emit(
     if uses.foreign {
         x86c::call_start(&mut asm, threads.is_some());
     }
-    // _start: main's result comes back in rdi, the exit status argument.
-    asm.call(func_labels[program.main.0 as usize]);
-    x86rt::emit_quit(&mut asm, &uses, &rt.io);
+    if library.is_some() {
+        x86c::end_of_setup(&mut asm);
+    } else {
+        // _start: main's result comes back in rdi, the exit status argument.
+        asm.call(func_labels[program.main.0 as usize]);
+        x86rt::emit_quit(&mut asm, &uses, &rt.io);
+    }
 
     x86rt::emit_runtime(&mut asm, &uses, &rt.io, x86rt::Place::Fixed, rt.fault, threads);
     if let Some(t) = threads {
         x86par::emit_runtime(&mut asm, t, &around);
     }
-    emit_fault_handler(&mut asm, on_fault, end_of_handler, &uses, &rt.io, threads);
+    if library.is_none() {
+        emit_fault_handler(&mut asm, on_fault, end_of_handler, &uses, &rt.io, threads);
+    }
     if uses.memory {
         asm.bind(abort_134);
         x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
@@ -2173,6 +2190,9 @@ pub(crate) fn emit(
     }
     // Functions no longer called have no code; nothing refers to them either.
     x86::emit_data_bytes(&mut asm, program, data);
+    if let Some(library) = library {
+        return x86c::finish_library(asm, library);
+    }
     if asm.foreign.is_some() {
         return x86c::finish(asm, segment, uses.memory);
     }

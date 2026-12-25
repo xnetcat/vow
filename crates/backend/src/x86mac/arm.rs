@@ -455,7 +455,7 @@ mod tests {
             let mut uses = Uses { spawn: threads, memory: true, ..Uses::default() };
             ops.iter().for_each(|op| uses.sys |= 1 << *op as u8);
             let mut arm = code();
-            let way = Way { os: Os::Mac, reach: Reach::FULL, most_memory: None, deletes_itself: false };
+            let way = Way { os: Os::Mac, reach: Reach::FULL, most_memory: None, deletes_itself: false, library: false };
             let mut rt = Runtime::new(&mut arm, way, &uses, false, &records);
             for op in &ops {
                 arm.bind(rt.labels.sys(*op));

@@ -79,11 +79,13 @@ mod foreign;
 mod freq;
 mod interp;
 mod layout;
+mod library;
 mod macho;
 mod middle;
 mod mir;
 mod mopt;
 mod near;
+mod object;
 mod opt;
 mod par;
 mod ra;
@@ -114,6 +116,7 @@ use std::fmt;
 use vow_ir::Program;
 
 pub use interp::{interpret, Exit, HostCall, Interpreter, Run, DEFAULT_MAX_MEMORY, DEFAULT_SECRET};
+pub use library::{Kind, Library};
 pub use world::{Connection, Event, World};
 
 /// Why a program was rejected or could not be run or compiled.
@@ -282,6 +285,9 @@ pub struct Options {
     /// (`wasmpar.rs`), so nobody gets one who did not ask for it. (A program with `Spawn` or an
     /// operation that synchronises needs such a host in any case.)
     pub threads: bool,
+    /// The program is a library for C, whose functions are those that its import [`vow_ir::foreign::LIBRARY`] gets, and the
+    /// result is this kind of file. Not for macOS on Intel, whose programs need addresses that a library cannot have.
+    pub library: Option<Library>,
 }
 
 /// Which vector instructions there are.
@@ -301,7 +307,15 @@ pub enum Vectors {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { optimize: true, bounds_checks: false, vectors: Vectors::Auto, most_memory: None, deletes_itself: false, threads: false }
+        Options {
+            optimize: true,
+            bounds_checks: false,
+            vectors: Vectors::Auto,
+            most_memory: None,
+            deletes_itself: false,
+            threads: false,
+            library: None,
+        }
     }
 }
 
@@ -441,7 +455,13 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         a64rt::Os::Linux => Target::Arm64Linux,
         a64rt::Os::Mac => Target::Arm64Macos,
     };
-    let way = a64opt::Way { os, reach, most_memory: options.most_memory, deletes_itself: options.deletes_itself };
+    let way = a64opt::Way {
+        os,
+        reach,
+        most_memory: options.most_memory,
+        deletes_itself: options.deletes_itself,
+        library: options.library.is_some(),
+    };
     on_big_stack(|| {
         let mut validated = check::validate_for(program, target)?;
         let plain = vectors_go_first(program, &validated, options);
@@ -449,11 +469,13 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         if plain.is_some() {
             validated = check::validate_for(program, target)?;
         }
-        let worth_it = par::worth_it(program);
+        // A library has no threads.
+        let worth_it = if options.library.is_some() { par::in_order(program) } else { par::worth_it(program) };
         let program = worth_it.as_ref().unwrap_or(program);
         if worth_it.is_some() {
             validated = check::validate_for(program, target)?;
         }
+        foreign::library(program, &validated.uses, target, options)?;
         if options.optimize {
             let result = match optimized(program, &validated, target)? {
                 Some((optimized, v)) => a64opt::emit(&optimized, &v, options, way),
@@ -465,7 +487,7 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
                 other => return other,
             }
         }
-        without_vectors(program, &validated, target, |p, v| a64opt::emit_plain(p, v, way))
+        without_vectors(program, &validated, target, |p, v| a64opt::emit_plain(p, v, way, options.library.as_ref()))
     })
 }
 
@@ -494,11 +516,13 @@ fn emit_x86_64(program: &Program, options: &Options, target: Target) -> Result<V
         if plain.is_some() {
             validated = check::validate_for(program, target)?;
         }
-        let worth_it = par::worth_it(program);
+        // A library has no threads.
+        let worth_it = if options.library.is_some() { par::in_order(program) } else { par::worth_it(program) };
         let program = worth_it.as_ref().unwrap_or(program);
         if worth_it.is_some() {
             validated = check::validate_for(program, target)?;
         }
+        foreign::library(program, &validated.uses, target, options)?;
         if options.optimize {
             let result = match optimized(program, &validated, target)? {
                 Some((optimized, v)) => x86opt::emit(&optimized, &v, options, mac),
@@ -511,7 +535,7 @@ fn emit_x86_64(program: &Program, options: &Options, target: Target) -> Result<V
                 other => return other,
             }
         }
-        without_vectors(program, &validated, target, |p, v| x86::emit(p, v, mac))
+        without_vectors(program, &validated, target, |p, v| x86::emit(p, v, mac, options.library.as_ref()))
     })
 }
 

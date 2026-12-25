@@ -8,14 +8,17 @@
 //! The pointers to the functions and the state have fixed addresses, like everything on x86-64.
 
 use crate::cabi::{image, only_numbers, plan, shape, Abi, Back, Given, Imports, Piece, Shape, To};
+use crate::check::Uses;
 use crate::elfdyn::{self, Machine, Zeros};
 use crate::foreign::{self, class, message_of, results, OBJC};
+use crate::library::{self, Code, Data, Kind, Library, Ref, DEPTH, LOCK, OWNER, STARTED, STEP};
 use crate::ra::{
-    on_stack, Place, ARG_REGS, CALLEE_SAVED, FTEMP, R11, R12, R13, R14, R15, R8, R9, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP, X86, XMM0,
+    on_stack, Place, ARG_REGS, CALLEE_SAVED, FTEMP, R10, R11, R12, R13, R14, R15, R8, R9, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP, X86, XMM0,
 };
 use crate::x86::{Asm, Label, BASE};
 use crate::x86opt::{alu_imm, based, emit_complain, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, COMMITTED, HEAP, LEA, SIZE};
-use crate::{macho, x86mac, x86rt, BackendError, Target};
+use crate::x86rt::Labels;
+use crate::{macho, object, x86mac, x86rt, BackendError, Target};
 use vow_core::foreign::Message;
 use vow_ir::foreign::{CNumber, Entry, Foreign as Import, Pass};
 use vow_ir::{Program, Ty};
@@ -43,6 +46,9 @@ pub(crate) struct Foreign {
     /// Whether the code is that of `x86.rs`.
     pub(crate) plain: bool,
     pub(crate) macos: bool,
+    /// Whether the program is a library (`library.rs`): these say where the functions are that are called before and
+    /// after each of its own, the code of each of its own, and the number of pointers, which is known at the end.
+    library: Option<Lib>,
     /// Whether the program has threads: only on macOS.
     threads: bool,
     /// Fills in the state.
@@ -52,9 +58,19 @@ pub(crate) struct Foreign {
     selectors: Vec<String>,
 }
 
+struct Lib {
+    /// Where the code starts: in a file at a multiple of the size of a page.
+    start: u64,
+    enter: Label,
+    leave: Label,
+    functions: Vec<Label>,
+    /// The place of the 32 bits in the code.
+    count: usize,
+}
+
 impl Foreign {
     pub(crate) fn new(asm: &mut Asm, imports: Imports, plain: bool, macos: bool) -> Foreign {
-        Foreign { imports, plain, macos, threads: false, start: asm.label(), stranger: asm.label(), selectors: Vec::new() }
+        Foreign { imports, plain, macos, library: None, threads: false, start: asm.label(), stranger: asm.label(), selectors: Vec::new() }
     }
 
     /// The bytes behind the pointers.
@@ -268,16 +284,21 @@ impl<'b> Stub<'_, 'b> {
             }
             Arg::Pass(Pass::Is(n)) => mov_r_imm(self.asm, r, *n, false),
             Arg::Pass(Pass::Function(e)) => {
-                let known = self.entries.iter().find(|(_, k)| *k == &**e).map(|(l, _)| *l);
-                let l = known.unwrap_or_else(|| {
-                    let l = self.asm.label();
-                    self.entries.push((l, e));
-                    l
-                });
+                let l = self.entry(e);
                 self.asm.address_of(r, l);
             }
             Arg::Pass(_) => unreachable!("it has a number"),
         }
+    }
+
+    /// The code through which C calls `e`.
+    fn entry(&mut self, e: &'b Entry) -> Label {
+        let known = self.entries.iter().find(|(_, k)| *k == e).map(|(l, _)| *l);
+        known.unwrap_or_else(|| {
+            let l = self.asm.label();
+            self.entries.push((l, e));
+            l
+        })
     }
 
     /// Calls the function. `memory`: its result is a struct in memory.
@@ -369,6 +390,7 @@ impl<'b> Stub<'_, 'b> {
         };
         let images: Vec<u32> = args.iter().map(|a| take(value(a).map_or(8, image))).collect();
         let result = take(c.ret.as_ref().map_or(0, image));
+        touch(self.asm, room as i32);
         alu_imm(self.asm, 5, Rm::R(RSP), room as i32);
         alu_imm(self.asm, 4, Rm::R(RSP), -16);
         // Above rbp are its old value and the return address.
@@ -533,6 +555,7 @@ fn entry(asm: &mut Asm, e: &Entry, params: &[Ty], to: Label) {
     mov_r_rm(asm, RBP, Rm::R(RSP));
     let saved = CALLEE_SAVED.iter().filter(|r| **r != RBP);
     saved.clone().for_each(|r| x86rt::push(asm, *r));
+    touch(asm, room as i32);
     alu_imm(asm, 5, Rm::R(RSP), room as i32);
     alu_imm(asm, 4, Rm::R(RSP), -16);
 
@@ -548,7 +571,10 @@ fn entry(asm: &mut Asm, e: &Entry, params: &[Ty], to: Label) {
         }
     }
     let stranger = used(asm).stranger;
-    if used(asm).macos {
+    let library = used(asm).library.as_ref().map(|l| (l.enter, l.leave));
+    if let Some((enter, _)) = library {
+        asm.call(enter);
+    } else if used(asm).macos {
         x86mac::if_stranger(asm, stranger);
     } else {
         mov_r_rm(asm, RDI, KEY);
@@ -593,6 +619,9 @@ fn entry(asm: &mut Asm, e: &Entry, params: &[Ty], to: Label) {
     if plain {
         keep_memory(asm);
     }
+    if let Some((_, leave)) = library {
+        asm.call(leave);
+    }
     lea(asm, RSP, based(RBP, -8 * (CALLEE_SAVED.len() as i32 - 1)));
     saved.rev().for_each(|r| x86rt::pop(asm, *r));
     x86rt::pop(asm, RBP);
@@ -621,7 +650,7 @@ pub(crate) fn enter(asm: &mut Asm) {
 }
 
 /// Before the first instruction of a program that calls C, or of any for macOS.
-pub(crate) fn start(asm: &mut Asm, program: &Program, plain: bool, macos: bool) {
+pub(crate) fn start(asm: &mut Asm, program: &Program, (plain, macos): (bool, bool), library: Option<&Library>) {
     let mut imports = foreign::imports(if macos { Target::X86_64Macos } else { Target::X86_64Linux });
     if macos {
         // Where the code starts depends on the libraries.
@@ -632,9 +661,13 @@ pub(crate) fn start(asm: &mut Asm, program: &Program, plain: bool, macos: bool) 
             }
         }
     }
-    let f = Foreign::new(asm, imports, plain, macos);
+    let mut f = Foreign::new(asm, imports, plain, macos);
+    if let Some(l) = library {
+        let start = if l.kind == Kind::Shared { elfdyn::code_start(0) } else { 0 };
+        f.library = Some(Lib { start, enter: asm.label(), leave: asm.label(), functions: Vec::new(), count: 0 });
+    }
     asm.foreign = Some(f);
-    if !macos {
+    if !macos && library.is_none() {
         enter(asm);
     }
 }
@@ -651,6 +684,7 @@ pub(crate) fn call_start(asm: &mut Asm, threads: bool) {
 pub(crate) fn code_address(asm: &Asm, more: bool) -> u64 {
     match &asm.foreign {
         Some(f) if f.macos => BASE + macho::code_start(&f.imports.libraries),
+        Some(Foreign { library: Some(l), .. }) => l.start,
         _ => linux_code_address(more),
     }
 }
@@ -700,9 +734,17 @@ pub(crate) fn code(asm: &mut Asm, program: &Program, called: &[usize], labels: &
         let import = &program.imports[*k];
         let Some(c) = &import.c else { continue };
         asm.bind(labels[first + k]);
+        if library::is_list(import) {
+            asm.bytes(&[0xC3]);
+            let functions = c.args.iter().filter_map(|a| if let Pass::Function(e) = a { Some(e) } else { None });
+            let made = functions.map(|e| Stub { asm: &mut *asm, plain, entries: &mut entries }.entry(e)).collect();
+            used(asm).library.as_mut().expect("a program that is a library").functions = made;
+            continue;
+        }
         Stub { asm, plain, entries: &mut entries }.write(import, c);
     }
-    let any = !entries.is_empty();
+    // In a library every thread is welcome.
+    let any = !entries.is_empty() && used(asm).library.is_none();
     for (label, e) in entries {
         let f = &program.funcs[e.func.0 as usize];
         asm.bind(label);
@@ -712,7 +754,7 @@ pub(crate) fn code(asm: &mut Asm, program: &Program, called: &[usize], labels: &
     let start = used(asm).start;
     asm.bind(start);
     alu_imm(asm, 5, Rm::R(RSP), 8);
-    if plain && used(asm).threads {
+    if plain && (used(asm).threads || used(asm).library.is_some()) {
         KEPT.iter().zip(0..).for_each(|(r, k)| mov_rm_r(asm, Rm::Abs(MEMORY + 8 * k), *r));
     }
     if any && used(asm).macos {
@@ -754,7 +796,175 @@ pub(crate) fn code(asm: &mut Asm, program: &Program, called: &[usize], labels: &
     asm.bind(stranger);
     if any {
         emit_complain(asm, b"C called a proc of the program on a thread that the program did not start\n");
-        mov_r_imm(asm, RDI, 134, false);
+        mov_r_imm(asm, RDI, 133, false);
         x86rt::emit_exit(asm);
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Libraries (`library.rs`)
+
+/// What touches a frame of so many bytes that is about to be made, in steps that no guard page of a stack fits
+/// between. Destroys the flags.
+pub(crate) fn touches(frame: i32) -> Vec<u8> {
+    let steps = (1..).map(|k| k * STEP as i32).take_while(|at| *at <= frame);
+    // or qword [rsp - at], 0
+    steps.flat_map(|at| [&[0x48, 0x83, 0x8C, 0x24][..], &(-at).to_le_bytes(), &[0]].concat()).collect()
+}
+
+/// The same in the code of a library, and nothing in that of a program.
+pub(crate) fn touch(asm: &mut Asm, frame: i32) {
+    if asm.foreign.as_ref().is_some_and(|f| f.library.is_some()) {
+        asm.bytes(&touches(frame));
+    }
+}
+
+/// An instruction with the operands `r` (or more of the opcode), one of the first eight registers, and byte `at` of the
+/// data of the library: its table of pointers, and behind [`ROOM`] its state.
+fn own(asm: &mut Asm, op: u8, r: u8, at: u64) {
+    asm.bytes(&[0x48, op, r << 3 | 5]);
+    asm.data_refs.push((asm.code.len(), at));
+    asm.bytes(&[0; 4]);
+}
+
+const LOAD: u8 = 0x8B;
+const STORE: u8 = 0x89;
+/// Where the state is that `library.rs` describes.
+const OWN: u64 = ROOM as u64;
+
+/// Calls a function of the C library through the table of the file, which is there before the memory is.
+fn libc_at_once(asm: &mut Asm, name: &str) {
+    let f = used(asm);
+    let k = f.imports.pointer(&f.imports.libraries[0].clone(), name);
+    own(asm, 0xFF, 2, 8 * k as u64);
+}
+
+/// `rax` = what is different for each thread.
+fn this_thread(asm: &mut Asm) {
+    asm.bytes(&[0x64, 0x48, 0x8B, 0x04, 0x25, 0, 0, 0, 0]); // mov rax, fs:[0]
+}
+
+/// The memory of the state and of the pointers: everything below that of the program.
+const LOW: i32 = HEAP - POINTERS;
+
+/// `enter` and `leave` of a library, and the start of the function that sets it up, which goes on behind this until
+/// [`end_of_setup`]. `enter` and `leave` destroy what a function of C may; `leave` keeps `rax` and `xmm0`.
+pub(crate) fn setup(asm: &mut Asm, uses: &Uses, io: &Labels) {
+    let (enter, leave) = used(asm).library.as_ref().map(|l| (l.enter, l.leave)).expect("a library");
+    let (again, setup) = (asm.label(), asm.label());
+    asm.bind(enter);
+    alu_imm(asm, 5, Rm::R(RSP), 8);
+    this_thread(asm);
+    // Only this thread writes its own number there.
+    own(asm, 0x3B, RAX, OWN + OWNER); // cmp
+    asm.jcc(0x4, again);
+    own(asm, LEA, RDI, OWN + LOCK);
+    libc_at_once(asm, "pthread_mutex_lock");
+    this_thread(asm);
+    own(asm, STORE, RAX, OWN + OWNER);
+    own(asm, LOAD, RAX, OWN + STARTED);
+    enc(asm, true, false, &[0x85], RAX, Rm::R(RAX)); // test
+    asm.jcc(0x5, again);
+    asm.call(setup);
+    mov_r_imm(asm, RAX, 1, false);
+    own(asm, STORE, RAX, OWN + STARTED);
+    asm.bind(again);
+    own(asm, LOAD, RAX, OWN + DEPTH);
+    alu_imm(asm, 0, Rm::R(RAX), 1);
+    own(asm, STORE, RAX, OWN + DEPTH);
+    alu_imm(asm, 0, Rm::R(RSP), 8);
+    asm.bytes(&[0xC3]);
+
+    let (inner, done) = (asm.label(), asm.label());
+    asm.bind(leave);
+    alu_imm(asm, 5, Rm::R(RSP), 24);
+    mov_rm_r(asm, sp(0), RAX);
+    mov_rm_r(asm, sp(8), XMM0);
+    own(asm, LOAD, RAX, OWN + DEPTH);
+    alu_imm(asm, 5, Rm::R(RAX), 1);
+    asm.jcc(0x5, inner);
+    x86rt::emit_call_flush(asm, uses, io, None);
+    mov_r_imm(asm, RAX, 0, false);
+    own(asm, STORE, RAX, OWN + DEPTH);
+    own(asm, STORE, RAX, OWN + OWNER);
+    own(asm, LEA, RDI, OWN + LOCK);
+    libc_at_once(asm, "pthread_mutex_unlock");
+    asm.jmp(done);
+    asm.bind(inner);
+    own(asm, STORE, RAX, OWN + DEPTH);
+    asm.bind(done);
+    mov_r_rm(asm, RAX, sp(0));
+    mov_r_rm(asm, XMM0, sp(8));
+    alu_imm(asm, 0, Rm::R(RSP), 24);
+    asm.bytes(&[0xC3]);
+
+    asm.bind(setup);
+    CALLEE_SAVED.iter().for_each(|r| x86rt::push(asm, *r));
+    alu_imm(asm, 5, Rm::R(RSP), 8);
+    let free = asm.label();
+    mov_r_imm(asm, RDI, POINTERS.into(), false);
+    mov_r_imm(asm, RSI, LOW.into(), false);
+    mov_r_imm(asm, RDX, 3, false); // PROT_READ | PROT_WRITE
+    mov_r_imm(asm, R10, 0x104022, false); // MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE
+    mov_r_imm(asm, R8, -1, false);
+    mov_r_imm(asm, R9, 0, false);
+    mov_r_imm(asm, RAX, 9, false); // mmap
+    asm.bytes(&[0x0F, 0x05]); // syscall
+    alu_imm(asm, 7, Rm::R(RAX), POINTERS);
+    asm.jcc(0x4, free);
+    emit_complain(asm, b"the memory at 0x18000000 is in use: a process can have one library made by Vow on x86-64\n");
+    mov_r_imm(asm, RDI, 134, false);
+    x86rt::emit_exit(asm);
+    asm.bind(free);
+    own(asm, LEA, RSI, 0);
+    mov_r_imm(asm, RDI, POINTERS.into(), false);
+    asm.bytes(&[0xB9]); // mov ecx, the number of pointers
+    let count = asm.code.len();
+    used(asm).library.as_mut().expect("a library").count = count;
+    asm.bytes(&[0; 4]);
+    asm.bytes(&[0xF3, 0x48, 0xA5]); // rep movsq
+}
+
+/// The end of the function that sets a library up.
+pub(crate) fn end_of_setup(asm: &mut Asm) {
+    alu_imm(asm, 0, Rm::R(RSP), 8);
+    CALLEE_SAVED.iter().rev().for_each(|r| x86rt::pop(asm, *r));
+    asm.bytes(&[0xC3]);
+}
+
+pub(crate) fn finish_library(mut asm: Asm, library: &Library) -> Result<Vec<u8>, BackendError> {
+    let mut f = asm.foreign.take().expect("a program with a shared library");
+    let lib = f.library.take().expect("a library");
+    let imports = f.imports;
+    let shared = library.kind == Kind::Shared;
+    if 8 * imports.functions.len() as u64 + elfdyn::dynamic_size(&imports) > ROOM as u64 || imports.libraries.len() > 200 {
+        return Err(BackendError::limit(format!("the library uses more than {} functions of C", ROOM / 8)));
+    }
+    let start = lib.start;
+    let place = |l: &Label| asm.place(*l).map(|at| start + at).ok_or_else(|| BackendError::new("a function without code"));
+    let places = lib.functions.iter().map(place).collect::<Result<Vec<u64>, _>>()?;
+    let symbols: Vec<(String, u64)> = library.symbols.iter().cloned().zip(places).collect();
+    let refs = std::mem::take(&mut asm.data_refs);
+    let mut code = asm.finish()?;
+    let size = code.len() as u64;
+    let mut write = |at: usize, v: i64| {
+        let v = i32::try_from(v).map_err(|_| BackendError::limit("the library exceeds the code size limit"))?;
+        code[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        Ok::<(), BackendError>(())
+    };
+    write(lib.count, imports.functions.len() as i64)?;
+    if shared {
+        let machine = Machine::X86_64;
+        let end = start + size + elfdyn::library_tables(machine, &imports, library) + 8;
+        let pointers = end.next_multiple_of(1 << 12);
+        for (at, to) in &refs {
+            write(*at, (pointers + to) as i64 - (start as i64 + *at as i64 + 4))?;
+        }
+        let place = elfdyn::Place { machine, base: 0, pointers, room: ROOM as u64, state: library::STATE, zeros: &[] };
+        return Ok(elfdyn::library(&code, &imports, &place, &library.name, &symbols));
+    }
+    let refs = refs.iter().map(|(at, to)| Ref { at: *at as u64, to: Data::of(*to, ROOM as u64) }).collect();
+    let code = Code { bytes: code, symbols, refs, imports, state: library::STATE };
+    let object = object::elf(Machine::X86_64, &code);
+    Ok(if library.kind == Kind::Archive { object::archive(&object, &code.symbols, false) } else { object })
 }

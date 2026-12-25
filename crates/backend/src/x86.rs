@@ -86,7 +86,7 @@ use crate::resources::Resources;
 use crate::x86opt::{alu_imm, based, emit_complain, emit_fault_handler, emit_handle_faults, mov_r_imm, mov_r_rm, mov_rm_r, Rm};
 use crate::x86par::{self, Around, Records, Routine, Threads};
 use crate::x86rt::{self, Labels, Place};
-use crate::{x86c, x86mac, BackendError};
+use crate::{x86c, x86mac, BackendError, Library};
 use vow_ir::{Expr, Func, FuncId, ParCall, PrimOp, Program, Ty};
 
 /// The address space reserved for the linear memory when the kernel allows it.
@@ -115,6 +115,8 @@ pub(crate) struct Asm {
     pub(crate) foreign: Option<x86c::Foreign>,
     /// Only in a program for macOS.
     pub(crate) mac: Option<x86mac::Mac>,
+    /// In a library: each distance to its data, by its place in the code, and which byte of the data it is.
+    pub(crate) data_refs: Vec<(usize, u64)>,
 }
 
 const RAX: u8 = 0;
@@ -164,6 +166,11 @@ impl Asm {
 
     pub(crate) fn bind(&mut self, l: Label) {
         self.labels[l.0] = Some(self.code.len());
+    }
+
+    /// Where a label is, once it is bound.
+    pub(crate) fn place(&self, l: Label) -> Option<u64> {
+        self.labels[l.0].map(|at| at as u64)
     }
 
     fn rel32(&mut self, l: Label) {
@@ -280,8 +287,13 @@ struct Runtime {
     threads: Option<Threads>,
 }
 
-/// The executable, for macOS if `mac` says how.
-pub(crate) fn emit(program: &Program, validated: &Validated, mac: Option<x86mac::Settings>) -> Result<Vec<u8>, BackendError> {
+/// The executable, for macOS if `mac` says how, or the library.
+pub(crate) fn emit(
+    program: &Program,
+    validated: &Validated,
+    mac: Option<x86mac::Settings>,
+    library: Option<&Library>,
+) -> Result<Vec<u8>, BackendError> {
     let layout = &validated.layout;
     let uses = validated.uses;
     let mut asm = Asm::default();
@@ -290,7 +302,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, mac: Option<x86mac:
         func_labels.extend(program.imports.iter().map(|_| asm.label()));
     }
     if program.calls_c() || mac.is_some() {
-        x86c::start(&mut asm, program, true, mac.is_some());
+        x86c::start(&mut asm, program, (true, mac.is_some()), library);
     }
     if let Some(settings) = mac {
         x86mac::start(&mut asm, &uses, settings);
@@ -313,8 +325,12 @@ pub(crate) fn emit(program: &Program, validated: &Validated, mac: Option<x86mac:
     let around = Around { uses: &uses, io: &rt.io, place: Place::Registers, fault: rt.fault, handler: true, records: &records };
     let (on_fault, end_of_handler, data) = (asm.label(), asm.label(), asm.label());
 
-    emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
-    x86rt::emit_ignore_sigpipe(&mut asm, &uses);
+    if library.is_some() {
+        x86c::setup(&mut asm, &uses, &rt.io);
+    } else {
+        emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
+        x86rt::emit_ignore_sigpipe(&mut asm, &uses);
+    }
     if uses.memory {
         if mac.is_some() {
             x86mac::memory_setup(&mut asm, Place::Registers, abort_134, program.initial_memory());
@@ -334,18 +350,24 @@ pub(crate) fn emit(program: &Program, validated: &Validated, mac: Option<x86mac:
     if uses.foreign {
         x86c::call_start(&mut asm, threads.is_some());
     }
-    // _start: the stack is 16-byte aligned on entry. Reserve main's result slot plus 8
-    // bytes of padding, call main (P = 0, R = 1), and exit with its result.
-    asm.bytes(&[0x48, 0x83, 0xEC, 0x10]); // sub rsp, 16
-    asm.call(func_labels[program.main.0 as usize]);
-    asm.bytes(&[0x48, 0x8B, 0x3C, 0x24]); // mov rdi, [rsp]
-    x86rt::emit_quit(&mut asm, &uses, &rt.io);
+    if library.is_some() {
+        x86c::end_of_setup(&mut asm);
+    } else {
+        // _start: the stack is 16-byte aligned on entry. Reserve main's result slot plus 8
+        // bytes of padding, call main (P = 0, R = 1), and exit with its result.
+        asm.bytes(&[0x48, 0x83, 0xEC, 0x10]); // sub rsp, 16
+        asm.call(func_labels[program.main.0 as usize]);
+        asm.bytes(&[0x48, 0x8B, 0x3C, 0x24]); // mov rdi, [rsp]
+        x86rt::emit_quit(&mut asm, &uses, &rt.io);
+    }
 
     x86rt::emit_runtime(&mut asm, &uses, &rt.io, Place::Registers, rt.fault, threads);
     if let Some(t) = threads {
         x86par::emit_runtime(&mut asm, t, &around);
     }
-    emit_fault_handler(&mut asm, on_fault, end_of_handler, &uses, &rt.io, threads);
+    if library.is_none() {
+        emit_fault_handler(&mut asm, on_fault, end_of_handler, &uses, &rt.io, threads);
+    }
     if uses.memory {
         asm.bind(abort_134);
         x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
@@ -387,6 +409,9 @@ pub(crate) fn emit(program: &Program, validated: &Validated, mac: Option<x86mac:
         x86mac::routines(&mut asm, &uses, &records, threads.map(|t| (t, &around)));
     }
     emit_data_bytes(&mut asm, program, data);
+    if let Some(library) = library {
+        return x86c::finish_library(asm, library);
+    }
     if asm.foreign.is_some() {
         return x86c::finish(asm, x86rt::segment(&uses, uses.secret != 0 || threads.is_some()), uses.memory);
     }
@@ -730,6 +755,7 @@ impl<'a> FuncGen<'a> {
         let frame_bytes = disp(i64::try_from(frame).unwrap_or(i64::MAX), 0)?;
         self.asm.bytes(&[0x55]); // push rbp
         self.asm.bytes(&[0x48, 0x89, 0xE5]); // mov rbp, rsp
+        x86c::touch(self.asm, frame_bytes);
         self.asm.bytes(&[0x48, 0x81, 0xEC]); // sub rsp, imm32
         self.asm.bytes(&frame_bytes.to_le_bytes());
         self.asm.bind(self.entry);
