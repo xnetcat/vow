@@ -1,0 +1,150 @@
+// Things that move: springs and curves as functions of time. `import "std/ui/motion.vow";`
+//
+//   let r = motion.go(motion.still(0.0, motion.brisk()), 240.0, now);     // from 0 towards 240, from now on
+//   motion.at(r, later)                                                   // where it is
+//   motion.go(r, 0.0, later)                                              // turned around on its way, with the speed that it has
+//
+// A `motion.Run` is a value: where something is at any time follows from it and the time alone, so a test can look at every
+// moment, and nothing has to be done between two pictures. `draw.moving` asks for new pictures only until a run has ended.
+// Times are in milliseconds.
+
+import "std/math.vow";
+
+type motion.How {
+  // Swings to its goal: `ms` is the time of one swing, `bounce` how far it goes beyond, from 0 (not at all) to 900.
+  spring(ms: i64, bounce: i64),
+  // Fast at first and then slower; slow, fast and slow; always as fast.
+  out(ms: i64),
+  both(ms: i64),
+  even(ms: i64),
+}
+
+// What the kit uses: for things that answer at once, for things that open, and for things that are thrown.
+fn motion.quick() -> motion.How { motion.How.out(120) }
+fn motion.brisk() -> motion.How { motion.How.spring(280, 0) }
+fn motion.lively() -> motion.How { motion.How.spring(420, 180) }
+
+// `from` and `to`: where it began, at the time `start`, and where it goes. `speed`: units per second at the start.
+type motion.Run { run(from: f64, to: f64, speed: f64, start: i64, how: motion.How) }
+
+// Something that rests at `x`, and moves as `how` says when it is sent elsewhere.
+fn motion.still(x: f64, how: motion.How) -> motion.Run { motion.Run.run(x, x, 0.0, 0, how) }
+
+// How far something is from its goal, and how fast it is.
+type motion.Point { point(x: f64, speed: f64) }
+
+// How far a spring is from its goal after `t` seconds, when it began `x` away from it with the speed `v`.
+fn motion.swing(ms: i64, bounce: i64, x: f64, v: f64, t: f64) -> motion.Point {
+  let ms = if ms < 1 { 1 } else { ms };
+  let bounce = if bounce < 0 { 0 } else if 900 < bounce { 900 } else { bounce };
+  let w = 6283.185307179586 /. f64.from_i64(ms);
+  if bounce == 0 {
+    let b = v +. w *. x;
+    let e = math.exp(f64.neg(w *. t));
+    motion.Point.point(e *. (x +. b *. t), e *. (b -. w *. (x +. b *. t)))
+  } else {
+    let z = 1.0 -. f64.from_i64(bounce) /. 1000.0;
+    let d = w *. f64.sqrt(1.0 -. z *. z);
+    let b = (v +. z *. w *. x) /. d;
+    let e = math.exp(f64.neg(z *. w *. t));
+    let s = math.sin(d *. t);
+    let c = math.cos(d *. t);
+    let y = x *. c +. b *. s;
+    motion.Point.point(e *. y, e *. (d *. (b *. c -. x *. s) -. z *. w *. y))
+  }
+}
+
+fn motion.length(how: motion.How) -> i64 {
+  let ms = match how { spring(ms, bounce) => ms, out(ms) => ms, both(ms) => ms, even(ms) => ms };
+  if ms < 1 { 1 } else { ms }
+}
+
+// Where the run is `t` milliseconds after its start, and its speed.
+fn motion.after(r: motion.Run, t: i64) -> motion.Point {
+  if t <= 0 { motion.Point.point(r.from, r.speed) } else {
+    let way = r.to -. r.from;
+    let seconds = f64.from_i64(t) /. 1000.0;
+    match r.how {
+      spring(ms, bounce) => {
+        let p = motion.swing(ms, bounce, f64.neg(way), r.speed, seconds);
+        motion.Point.point(r.to +. p.x, p.speed)
+      }
+      _ => {
+        let ms = motion.length(r.how);
+        if ms <= t { motion.Point.point(r.to, 0.0) } else {
+          let u = f64.from_i64(t) /. f64.from_i64(ms);
+          let per = 1000.0 /. f64.from_i64(ms);
+          let rest = 1.0 -. u;
+          match r.how {
+            out(ms) => motion.Point.point(r.to -. way *. rest *. rest *. rest, 3.0 *. way *. rest *. rest *. per),
+            both(ms) => motion.Point.point(
+              r.from +. way *. (u *. u *. (3.0 -. 2.0 *. u)), 6.0 *. way *. u *. rest *. per
+            ),
+            _ => motion.Point.point(r.from +. way *. u, way *. per),
+          }
+        }
+      }
+    }
+  }
+}
+
+// Whether the run is at its goal for good, as far as anyone can see: within a thousandth of its way.
+fn motion.ended(r: motion.Run, now: i64) -> Bool {
+  let t = now - r.start;
+  match r.how {
+    spring(ms, bounce) => {
+      if r.from ==. r.to && r.speed ==. 0.0 { true } else if motion.length(r.how) * 20 < t { true } else {
+        let p = motion.after(r, t);
+        let ms = f64.from_i64(motion.length(r.how));
+        let near = f64.max(f64.abs(r.to -. r.from), f64.abs(r.speed) *. ms /. 6283.0) /. 1000.0;
+        f64.abs(p.x -. r.to) <=. near && f64.abs(p.speed) *. ms <=. near *. 6283.0
+      }
+    }
+    _ => r.from ==. r.to || motion.length(r.how) <= t,
+  }
+}
+
+// Where it is at the time `now`.
+fn motion.at(r: motion.Run, now: i64) -> f64 {
+  if motion.ended(r, now) { r.to } else { motion.after(r, now - r.start).x }
+}
+
+// Sends it to `to` from where it is now, with the speed that it has.
+fn motion.go(r: motion.Run, to: f64, now: i64) -> motion.Run {
+  if motion.ended(r, now) { motion.Run.run(r.to, to, 0.0, now, r.how) } else {
+    let p = motion.after(r, now - r.start);
+    motion.Run.run(p.x, to, p.speed, now, r.how)
+  }
+}
+
+// Puts it at `x` at once: under a finger that drags it.
+fn motion.put(r: motion.Run, x: f64) -> motion.Run { motion.still(x, r.how) }
+
+fn motion.settled_from(r: motion.Run, t: i64, left: i64) -> i64 decreases left {
+  if left <= 0 { t } else if motion.ended(r, t) { t } else { motion.settled_from(r, t + 16, left - 1) }
+}
+
+// After how many milliseconds something that goes from 0 to 1 is there for good.
+fn motion.settled(how: motion.How) -> i64 {
+  motion.settled_from(motion.Run.run(0.0, 1.0, 0.0, 0, how), 0, 4096)
+}
+
+// `how` as one number of 34 bits, for `look.eased`, and back.
+fn motion.packed(how: motion.How) -> i64 {
+  let ms = i64.and(motion.length(how), 65535);
+  match how {
+    spring(m, bounce) => i64.or(ms, i64.shl(i64.and(bounce, 65535), 16)),
+    out(m) => i64.or(ms, i64.shl(1, 32)),
+    both(m) => i64.or(ms, i64.shl(2, 32)),
+    even(m) => i64.or(ms, i64.shl(3, 32)),
+  }
+}
+
+fn motion.unpacked(w: i64) -> motion.How {
+  let ms = i64.and(w, 65535);
+  let kind = i64.and(i64.shr_u(w, 32), 3);
+  if kind == 0 { motion.How.spring(ms, i64.and(i64.shr_u(w, 16), 65535)) }
+  else if kind == 1 { motion.How.out(ms) }
+  else if kind == 2 { motion.How.both(ms) }
+  else { motion.How.even(ms) }
+}
