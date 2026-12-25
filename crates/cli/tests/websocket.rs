@@ -13,10 +13,10 @@ fn talk(parts: &str, more: &[(&str, &Path)]) {
     let exe = program("crates/cli/tests/websocket/peer.vow").build(Target::Native);
     let mut cmd = Command::new("node");
     cmd.arg(root().join("crates/cli/tests/websocket/talk.mjs")).arg(exe).arg(&dir.0).env("PARTS", parts);
-    let ran = cmd.envs(more.iter().copied()).output().expect("node");
-    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    assert!(ran.status.success(), "{parts}: {}{}", text(&ran.stdout), text(&ran.stderr));
-    eprint!("{}", text(&ran.stdout));
+    cmd.envs(more.iter().copied());
+    let ran = node(&mut cmd, 120);
+    assert!(ran.status == Some(0), "{parts}: {}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr));
+    eprint!("{}", ran.lossy());
 }
 
 #[test]

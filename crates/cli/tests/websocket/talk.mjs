@@ -1,7 +1,6 @@
 // `std/websocket.vow` against others: Node's client, and frames made here by hand, right and wrong ones. `node talk.mjs PEER DIR`: `PEER` is the
 // program made from `peer.vow`, `DIR` a directory for files. The part with a page is skipped where there is no Chromium. Everything is on this machine.
 // `PARTS` says what is done; "chat" takes the program and the page of `examples/chat.vow` from `CHAT` and `SITE`. Prints a line for each check that fails, and at the end how many there were.
-import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import { writeFileSync } from "node:fs";
 import http from "node:http";
@@ -9,6 +8,7 @@ import https from "node:https";
 import net from "node:net";
 import { ca, certificate, file, names, pair, purposes, usage, SERVER } from "../crypto/certs.mjs";
 import { Browser, findBrowser } from "../browser/cdp.mjs";
+import { spawn } from "../outside/children.mjs";
 
 const [PEER, DIR] = process.argv.slice(2);
 let checks = 0, wrong = 0;
@@ -18,16 +18,13 @@ const check = (what, ok, more = "") => {
 };
 const same = (what, got, want) => check(what, JSON.stringify(got) === JSON.stringify(want), `${JSON.stringify(got)} for ${JSON.stringify(want)}`);
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-const running = new Set();
-process.on("exit", () => running.forEach((p) => p.kill("SIGKILL")));
 
 const start = (args) => {
   const p = spawn(PEER, args);
-  running.add(p);
   p.out = ""; p.err = "";
   p.stdout.on("data", (d) => (p.out += d));
   p.stderr.on("data", (d) => (p.err += d));
-  p.end = new Promise((done) => p.on("close", (code) => { running.delete(p); done(code); }));
+  p.end = new Promise((done) => p.on("close", done));
   return p;
 };
 const server = async ({ threads = 16, wait = 5000, total = 5000, body = 1 << 22, tls = [] } = {}) => {
@@ -250,7 +247,6 @@ const withNode = async (s, scheme) => {
 // The other side asks for new keys while two threads send and a third reads: the one that reads hears it, and those that send have to do it.
 const newKeys = async (s, roots) => {
   const p = spawn("openssl", ["s_client", "-connect", `localhost:${s.port}`, "-servername", "localhost", "-CAfile", roots, "-msg"]);
-  running.add(p);
   let out = Buffer.alloc(0), err = "";
   p.stdout.on("data", (d) => (out = Buffer.concat([out, d])));
   p.stderr.on("data", (d) => (err += d));
@@ -268,7 +264,6 @@ const newKeys = async (s, roots) => {
   const goes = await until(() => out.length > before + 20000);
   const updates = count("<<< TLS 1.3, Handshake [length 0005], KeyUpdate");
   p.kill("SIGKILL");
-  running.delete(p);
   check("new keys while others send", begun && goes && updates === 3, `${begun} ${goes} ${updates} ${text().slice(-200)} ${s.err.slice(-200)}`);
 };
 
@@ -360,7 +355,6 @@ const inPage = async (s) => {
 const chat = async ({ CHAT, SITE }) => {
   const open = async (port) => {
     const p = spawn(CHAT, [SITE, String(port)], { stdio: ["ignore", "pipe", "inherit"] });
-    running.add(p);
     const line = String(await new Promise((done) => { p.stdout.once("data", done); p.once("close", () => done("it ended")); }));
     return [p, line.trim().slice("Open ".length)];
   };

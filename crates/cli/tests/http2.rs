@@ -12,10 +12,9 @@ fn talk(parts: &str) {
     let exe = program("crates/cli/tests/http2/peer.vow").build(Target::Native);
     let mut cmd = Command::new("node");
     cmd.arg(root().join("crates/cli/tests/http2/talk.mjs")).arg(exe).env("PARTS", parts).env("DIR", &dir.0);
-    let ran = cmd.output().expect("node");
-    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    assert!(ran.status.success(), "{parts}: {}{}", text(&ran.stdout), text(&ran.stderr));
-    eprint!("{}", text(&ran.stdout));
+    let ran = node(&mut cmd, 120);
+    assert!(ran.status == Some(0), "{parts}: {}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr));
+    eprint!("{}", ran.lossy());
 }
 
 #[test]
@@ -73,6 +72,7 @@ fn long_noise() {
     let exe = program("crates/cli/tests/http2/peer.vow").build(Target::Native);
     let mut cmd = Command::new("node");
     cmd.arg(root().join("crates/cli/tests/http2/talk.mjs")).arg(exe).env("PARTS", "noise").env("DIR", &dir.0);
-    let ran = cmd.env("SEEDS", format!("{seed},{}", seed + 1)).env("NOISE_MS", "120000").output().expect("node");
-    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
+    cmd.env("SEEDS", format!("{seed},{}", seed + 1)).env("NOISE_MS", "120000");
+    let ran = node(&mut cmd, 300);
+    assert!(ran.status == Some(0), "{}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr));
 }

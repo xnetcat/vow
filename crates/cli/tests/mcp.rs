@@ -11,10 +11,10 @@ fn talk(part: &str) {
     let exe = program("crates/cli/tests/mcp/peer.vow").build(Target::Native);
     let mut cmd = Command::new("node");
     cmd.arg(root().join("crates/cli/tests/mcp/talk.mjs")).arg(exe).env("PARTS", part);
-    let ran = cmd.env("VOW", env!("CARGO_BIN_EXE_vow")).env("DIR", &dir.0).output().expect("node");
-    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    assert!(ran.status.success(), "{part}: {}{}", text(&ran.stdout), text(&ran.stderr));
-    eprint!("{}", text(&ran.stdout));
+    cmd.env("VOW", env!("CARGO_BIN_EXE_vow")).env("DIR", &dir.0);
+    let ran = node(&mut cmd, 120);
+    assert!(ran.status == Some(0), "{part}: {}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr));
+    eprint!("{}", ran.lossy());
 }
 
 #[test]

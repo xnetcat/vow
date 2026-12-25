@@ -1,12 +1,13 @@
 // node talk.mjs PEER: talks HTTP/2 with `peer.vow`: with the client and the server of Node, with curl, and with frames made by hand.
 // PARTS chooses among blocks, server, tls, client, wrong, floods, slow and noise (NOISE_MS long, SEEDS at the same time). DIR: an empty directory, for a
 // certificate.
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http2 from "node:http2";
 import net from "node:net";
 import readline from "node:readline";
 import { promisify } from "node:util";
+import { spawn } from "../outside/children.mjs";
 
 const [peer] = process.argv.slice(2);
 const parts = (process.env.PARTS ?? "blocks,server,tls,client,wrong,floods,slow,drips").split(",");

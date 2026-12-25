@@ -1,12 +1,13 @@
 // node talk.mjs PEER: talks to `peer.vow`, as clients of its server and as servers and proxies for its client.
 // PARTS chooses among server, client, proxy and noise (NOISE_MS long). DIR: an empty directory, for a certificate.
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import readline from "node:readline";
 import zlib from "node:zlib";
+import { spawn } from "../outside/children.mjs";
 
 const [peer] = process.argv.slice(2);
 const parts = (process.env.PARTS ?? "server,client,proxy,changes").split(",");

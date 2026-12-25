@@ -3,7 +3,6 @@
 // a connection every `STEP`th is made. `PARTS` in the environment names the parts to run; `web` needs two
 // programs in `SERVER` and `FETCH`. Everything is on this machine. Prints one line per check that fails,
 // and at the end how many there were.
-import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -11,6 +10,7 @@ import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
 import { ca, certificate, file, names, ocsp, pair, pem, purposes, staple, usage, CLIENT, SERVER } from "../crypto/certs.mjs";
+import { spawn } from "../outside/children.mjs";
 
 const [PEER, DIR, SEED = "1", STEP = "17"] = process.argv.slice(2);
 const step = Number(STEP);
@@ -45,14 +45,10 @@ const mine = Object.fromEntries(kinds.map(([name, kind]) => [name, keep(`my-${na
 
 // ----- Programs -----
 
-const running = new Set();
-process.on("exit", () => running.forEach((p) => p.kill("SIGKILL")));
-
 // Runs a program to its end. `out` is what it wrote, or with `hashed` the hash of that.
 // Its input ends at once, or when `until` stands in its output. `heard` gets the output as it comes.
 const run = (command, args, { input = "", limit = 20000, hashed = false, until = "", heard = () => {} } = {}) => new Promise((done) => {
   const p = spawn(command, args);
-  running.add(p);
   const hash = crypto.createHash("sha256"), parts = [], errors = [];
   const timer = setTimeout(() => p.kill("SIGKILL"), limit);
   p.stdout.on("data", (d) => {
@@ -66,7 +62,6 @@ const run = (command, args, { input = "", limit = 20000, hashed = false, until =
   if (!until) p.stdin.end();
   p.on("close", (code, signal) => {
     clearTimeout(timer);
-    running.delete(p);
     done({ code, signal, out: hashed ? hash.digest("hex") : Buffer.concat(parts), err: Buffer.concat(errors).toString() });
   });
 });
@@ -74,12 +69,11 @@ const run = (command, args, { input = "", limit = 20000, hashed = false, until =
 // Starts our server for `count` connections: its port, and what it says at its end.
 const serve = (id, { mode = "echo", count = 1, protocol = "", data = "", limit = 5000, wait = limit, asks = "", must = "", status = "" } = {}) => new Promise((done) => {
   const p = spawn(PEER, ["server", id.chain, id.key, protocol, mode, String(count), data, String(limit), String(wait), asks, must, status]);
-  running.add(p);
   let out = "", err = "";
   p.stderr.on("data", (d) => (err += d));
   // It waits for a connection without a limit, and the program that should make one may have ended at once.
   const timer = setTimeout(() => p.kill("SIGKILL"), 60000 + 4 * wait);
-  const end = new Promise((ended) => p.on("close", (code, signal) => { clearTimeout(timer); running.delete(p); ended({ code, signal, err }); }));
+  const end = new Promise((ended) => p.on("close", (code, signal) => { clearTimeout(timer); ended({ code, signal, err }); }));
   p.stdout.on("data", (d) => { out += d; if (out.endsWith("\n")) done({ port: Number(out), end, stop: () => p.kill("SIGKILL"), said: () => err }); });
 });
 
@@ -92,7 +86,6 @@ const openssl = async (id, args, use) => {
   for (let attempt = 0; attempt < 20; attempt++) {
     const port = last++;
     const p = spawn("openssl", ["s_server", "-accept", `127.0.0.1:${port}`, "-cert", id.chain, ...id.rest, "-key", id.key, "-tls1_3", ...args]);
-    running.add(p);
     let said = "", ended = false;
     p.stdout.on("data", (d) => (said += d));
     p.stderr.on("data", (d) => (said += d));
@@ -102,7 +95,7 @@ const openssl = async (id, args, use) => {
       for (let i = 0; i < 6000 && !ended && !said.includes("ACCEPT"); i++) await sleep(10);
       if (said.includes("ACCEPT")) return await use(port, p, () => said);
       if (!said.includes("in use")) throw new Error(`openssl s_server ${args.join(" ")} does not listen: ${said}`);
-    } finally { p.kill("SIGKILL"); running.delete(p); }
+    } finally { p.kill("SIGKILL"); }
   }
   throw new Error("no port for openssl s_server");
 };
@@ -259,7 +252,6 @@ const withClients = async () => {
   // The client's keys change, and it wants new ones of ours.
   const s = await serve(ids.p256);
   const p = spawn("openssl", ["s_client", "-connect", `127.0.0.1:${s.port}`, "-CAfile", roots]);
-  running.add(p);
   let text = "", said = "";
   p.stdout.on("data", (d) => (text += d));
   p.stderr.on("data", (d) => (said += d));
@@ -749,6 +741,69 @@ const waits = async () => {
     took = Date.now() - start;
     check(`server, the client ${slow ? "is slow" : "says nothing"}`, clean(end) && end.err === "handshake: timed out\n" && took >= 450 && took < 2500, `${took} ${end.err}`);
   }
+  // One side's `Finished` arrives changed, then nothing more comes, and nobody closes: ours says why and goes, as client and as
+  // server, and a server with one thread goes on with the next client.
+  {
+    // Passes on what comes, but not that a side has closed. `side` is the one whose first encrypted record is changed; for a
+    // client that is its `Finished`.
+    const between = async (to, side) => {
+      const open = [];
+      const server = net.createServer({ allowHalfOpen: true }, (a) => {
+        const b = net.connect({ port: to, host: "127.0.0.1", allowHalfOpen: true });
+        open.push(a, b);
+        const pass = (from, into, change) => {
+          let rest = Buffer.alloc(0);
+          from.on("error", () => {}).on("data", (d) => {
+            rest = Buffer.concat([rest, d]);
+            while (rest.length >= 5 && rest.length >= 5 + rest.readUInt16BE(3)) {
+              const record = Buffer.from(rest.subarray(0, 5 + rest.readUInt16BE(3)));
+              rest = rest.subarray(record.length);
+              if (change && record[0] === 23) { change = false; record[record.length - 1] ^= 1; into.write(record); from.removeAllListeners("data").pause(); return; }
+              into.write(record);
+            }
+          });
+        };
+        pass(a, b, side === "client");
+        pass(b, a, side === "server");
+      });
+      await new Promise((done) => server.listen(0, "127.0.0.1", done));
+      return { port: server.address().port, end: () => { open.forEach((c) => c.destroy()); server.close(); } };
+    };
+    const others = (port) => tls.connect({ port, host: "127.0.0.1", servername: "localhost", ca: readFileSync(roots) }).on("error", () => {}).on("data", () => {});
+
+    const theirs = tls.createServer({ cert: readFileSync(ids.p256.chain), key: readFileSync(ids.p256.key) }, (c) => c.on("error", () => {})).on("tlsClientError", () => {});
+    await new Promise((done) => theirs.listen(0, "127.0.0.1", done));
+    let way = await between(theirs.address().port, "server"), start = Date.now();
+    const r = await client(way.port, { limit: 1000 });
+    check("client, a changed record of the handshake and then nothing", r.err.startsWith("handshake: TLS: ") && Date.now() - start < 15000, `${Date.now() - start} ${r.err}`);
+    way.end();
+    theirs.close();
+
+    const s = await serve(ids.p256, { limit: 1000 });
+    way = await between(s.port, "client");
+    start = Date.now();
+    let c = others(way.port);
+    const end = await s.end;
+    check("server, a changed Finished and then nothing", clean(end) && end.err.startsWith("handshake: TLS: ") && Date.now() - start < 15000, `${Date.now() - start} ${end.err}`);
+    c.destroy();
+    way.end();
+
+    const p = spawn(PEER, ["hurried", ids.p256.chain, ids.p256.key, "300", "60000"]);
+    const port = await new Promise((up) => p.stdout.once("data", (d) => up(Number(d))));
+    way = await between(port, "client");
+    start = Date.now();
+    c = others(way.port);
+    await new Promise((done) => c.once("secureConnect", done));
+    const text = await new Promise((done) => {
+      let text = "";
+      const next = others(port).on("data", (d) => (text += d)).on("close", () => done(text));
+      next.on("secureConnect", () => next.write("GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n"));
+    });
+    check("https: the next client after a changed Finished", text.startsWith("HTTP/1.1 200 ") && Date.now() - start < 15000, `${Date.now() - start} ${text}`);
+    c.destroy();
+    way.end();
+    p.kill();
+  }
   // Something that is no TLS at all.
   for (const text of ["GET / HTTP/1.1\r\nhost: localhost\r\n\r\n", "\x16\x03\x01\xff\xff", "\x16\x03\x01\x00\x00", "\x80\x2e\x01\x03\x01", "\x14\x03\x03\x00\x01\x01", "\x17\x03\x03\x00\x01\x00", "\x16\x03\x01\x00\x04\x01\xff\xff\xff"]) {
     const s = await serve(ids.p256, { limit: 1000 });
@@ -768,7 +823,6 @@ const waits = async () => {
 // On a busy machine the bytes may pause for longer than a read may take, so there are three tries.
 const drips = async (left = 3) => {
   const p = spawn(PEER, ["hurried", ids.p256.chain, ids.p256.key, "300", "900"]);
-  running.add(p);
   const port = await new Promise((up) => p.stdout.once("data", (d) => up(Number(d))));
   let slow = false;
   const between = net.createServer((a) => {
@@ -793,7 +847,6 @@ const drips = async (left = 3) => {
   const [a, b] = [await first, await second];
   between.close();
   p.kill();
-  running.delete(p);
   if (a.took < 900 && left > 1) return drips(left - 1);
   check("https: a request byte by byte", a.text === "" && a.took >= 900 && a.took < 20000, `${a.took} ${a.text}`);
   check("https: the next client after it", b.text.startsWith("HTTP/1.1 200 ") && b.text.endsWith("here\n"), b.text);
@@ -802,13 +855,11 @@ const drips = async (left = 3) => {
 // Whoever connects and says nothing has the only thread as long as one read may take, and not as long as a request.
 const silence = async () => {
   const p = spawn(PEER, ["hurried", ids.p256.chain, ids.p256.key, "300", "60000"]);
-  running.add(p);
   const port = await new Promise((up) => p.stdout.once("data", (d) => up(Number(d))));
   const start = Date.now();
   await new Promise((done) => net.connect(port, "127.0.0.1").on("error", () => {}).on("data", () => {}).on("close", done));
   check("https: silence instead of a handshake", Date.now() - start < 15000, Date.now() - start);
   p.kill();
-  running.delete(p);
 };
 
 const web = async () => {
@@ -817,13 +868,12 @@ const web = async () => {
   const { SERVER: OURS, FETCH } = process.env;
   const site = async (id, use) => {
     const p = spawn(OURS, [id.chain, id.key]);
-    running.add(p);
     let out = "", err = "";
     p.stderr.on("data", (d) => (err += d));
-    const end = new Promise((ended) => p.on("close", (code, signal) => { running.delete(p); ended({ code, signal, err }); }));
+    const end = new Promise((ended) => p.on("close", (code, signal) => { ended({ code, signal, err }); }));
     await new Promise((up) => p.stdout.on("data", (d) => { out += d; if (out.endsWith("\n")) up(); }));
-    await use(Number(out.match(/:(\d+)\n/)[1]));
-    if (id !== ids.p256) p.kill();
+    // Only `POST /stop` ends it, and that may not have arrived.
+    if (!await use(Number(out.match(/:(\d+)\n/)[1]))) p.kill();
     return end;
   };
   const trust = readFileSync(roots);
@@ -894,6 +944,7 @@ const web = async () => {
       check("https: the server goes on", after.status === 200, after.body);
       const stop = await ask(port, "/stop", { method: "POST", agent: false });
       check("https: the end of the server", stop.status === 200 && stop.body.toString() === "Good bye.\n", stop.body);
+      return stop.status === 200;
     });
     check(`https, ${id.name}: the server`, id === ids.p256 ? clean(end) && end.err === "" : end.err === "", end.err + end.code);
   }

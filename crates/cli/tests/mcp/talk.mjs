@@ -1,10 +1,11 @@
 // node talk.mjs PEER: talks to `peer.vow` as a client and as a server of the Model Context Protocol, by the letter of its revisions.
 // PARTS chooses among http, stdio, client, noise (NOISE_MS long), and tools: `vow mcp`, with the compiler in VOW and an empty directory in DIR.
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import readline from "node:readline";
+import { spawn } from "../outside/children.mjs";
 
 const [peer] = process.argv.slice(2);
 const parts = (process.env.PARTS ?? "http,stdio,client").split(",");

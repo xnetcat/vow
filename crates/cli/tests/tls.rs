@@ -46,11 +46,10 @@ fn talk(parts: &str, seed: u64, step: usize, size: usize) {
     }
     cmd.arg(root().join("crates/cli/tests/tls/talk.mjs")).arg(exe).arg(&dir.0).args([seed.to_string(), step.to_string()]);
     cmd.env("PARTS", parts).env("SIZE", size.to_string());
-    // The script has a time limit for all that it starts.
-    let ran = cmd.output().expect("node");
-    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    assert!(ran.status.success(), "{parts}: {}{}", text(&ran.stdout), text(&ran.stderr));
-    eprint!("{}", text(&ran.stdout));
+    // The attacks are thousands of connections.
+    let ran = node(&mut cmd, if parts == "web" { 120 } else { 240 });
+    assert!(ran.status == Some(0), "{parts}: {}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr));
+    eprint!("{}", ran.lossy());
 }
 
 #[test]
