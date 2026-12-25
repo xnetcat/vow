@@ -5,9 +5,26 @@
 //! goes through a block again when another way knows less, until nothing changes. An error on the way is one in the
 //! end, as there is never more to know than the first time.
 
-use crate::machine::{Address, Around, Flags, Flow, Item, Kept, Kind, Slot, SpChange, State, Step, Token, Tokens, Write, LANES, REGS, SP};
-use crate::{arm64, x86, Arch, Arg, Compiled, Does, Edge, End, Fault, Image, Place, Point, Reg, Report, Value};
+use crate::machine::{
+    Address, Around, Flags, Flow, Item, Kept, Kind, Slot, SpChange, State, Step, Token, Tokens, Where, Write, LANES, REGS, SP,
+};
+use crate::{
+    arm64, x86, Access, Arch, Arg, Compiled, Does, Edge, End, Fault, Image, Inst, Is, Memory, Place, Point, Reg, Report, Test, Value,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
+
+/// What is known on a way through the code of an end, and the edges that may follow there.
+type Way = (State, Range<usize>);
+
+/// Two ways meet within the code of an end that has `all` edges.
+fn meet(mut a: Way, b: &Way, all: usize) -> Result<Way, String> {
+    if !a.0.meet(&b.0) {
+        return Err("two ways meet with different stacks".into());
+    }
+    let left = if a.1 == b.1 { a.1 } else { 0..all };
+    Ok((a.0, left))
+}
 
 /// A word of a register, from [`FIRST`] on by its number, or of the stack, by its address.
 type Cell = i64;
@@ -62,6 +79,7 @@ pub(crate) fn program(image: &Image, leaves: HashMap<u64, Kept>) -> Result<Repor
         report.functions += 1;
         report.instructions += f.source.blocks.iter().map(|b| b.insts.len() + 1).sum::<usize>();
         report.steps += g.steps;
+        report.conditions += g.conditions;
         p.kept.entry(f.number).and_modify(|all| *all = all.and(kept)).or_insert(kept);
     }
     Ok(report)
@@ -129,12 +147,71 @@ struct Held {
     moved: bool,
 }
 
+/// A load or store of the graph that the instruction is for, and which of its bytes the code has read and written.
+struct Wanted<'a> {
+    access: &'a Access,
+    read: u32,
+    written: u32,
+}
+
+/// An address in memory as a sum: registers by what they hold, each shifted, and a constant.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Sum {
+    parts: [Option<(Token, u8)>; 2],
+    more: i64,
+}
+
+/// The same question in one form for all ways to ask it: of two words `a is b`, or with `true` of the bits that both have
+/// whether these are 0.
+pub(crate) fn plain(tokens: &mut Tokens, (mut and, mut a, mut b): (bool, Token, Token), mut is: Is) -> (bool, Token, Token, Is) {
+    let zero = tokens.of(Kind::Const(0));
+    let top = tokens.of(Kind::Const(1 << 63));
+    let constant = |t: Token| matches!(tokens.kind(t), Kind::Const(_));
+    // Constants stay on the side where they are if both are: a value that is one only on this way is still the value.
+    if constant(a) && !constant(b) || !constant(a) && !constant(b) && a > b {
+        (a, b) = (b, a);
+        is = if and { is } else { is.turned() };
+    }
+    if and && a == b {
+        // All bits of one word.
+        (and, b) = (false, zero);
+    } else if and && b == top && matches!(is, Is::Same | Is::Different) {
+        (and, b, is) = (false, zero, if is == Is::Same { Is::MoreOrSame } else { Is::Less });
+    }
+    if and {
+        is = match is {
+            Is::BelowOrSame => Is::Same,
+            Is::Above => Is::Different,
+            other => other,
+        };
+        return (and, a, b, is);
+    }
+    // `x <= 4` is `x < 5`, and without a sign `x < 1` is `x == 0`.
+    if let Kind::Const(k) = tokens.kind(b) {
+        let next = match is {
+            Is::LessOrSame if k != i64::MAX as u64 => Some((Is::Less, k.wrapping_add(1))),
+            Is::More if k != i64::MAX as u64 => Some((Is::MoreOrSame, k.wrapping_add(1))),
+            Is::BelowOrSame if k != u64::MAX => Some((Is::Below, k + 1)),
+            Is::Above if k != u64::MAX => Some((Is::AboveOrSame, k + 1)),
+            _ => None,
+        };
+        let (now, k) = next.unwrap_or((is, k));
+        let (now, k) = match (now, k) {
+            (Is::Below, 1) => (Is::Same, 0),
+            (Is::AboveOrSame, 1) => (Is::Different, 0),
+            same => same,
+        };
+        (is, b) = (now, tokens.of(Kind::Const(k)));
+    }
+    (and, a, b, is)
+}
+
 /// A register that has at these addresses only values from `first` to `last`.
 struct Counter {
     reg: Reg,
     first: i64,
     last: i64,
-    body: std::ops::Range<u64>,
+    body: Range<u64>,
 }
 
 /// What is known at the start of a block: which words of values, registers and words of the stack hold the same. Those
@@ -149,6 +226,8 @@ struct Entry {
     fixed: Vec<Option<Token>>,
     /// The classes that the flags are about.
     flags: Vec<u32>,
+    /// What they say, as in [`State::test`].
+    test: Option<(bool, u32, u32)>,
 }
 
 struct Follower<'a> {
@@ -185,10 +264,17 @@ struct Follower<'a> {
     operands: Vec<Held>,
     /// The registers of operands that the instruction has overwritten and may not read again.
     gone: u64,
+    wanted: Vec<Wanted<'a>>,
+    /// The instruction may read words of the runtime.
+    runtime: bool,
+    /// It may read jump tables.
+    tables: bool,
     /// What the instruction compares, as long as it has not done so.
     compared: Option<[Arg; 2]>,
     step: Step,
     steps: usize,
+    /// As in [`Report`].
+    conditions: usize,
     /// For the message.
     now: Option<(u32, u32)>,
     address: u64,
@@ -241,9 +327,13 @@ impl<'a> Follower<'a> {
             ranges: Vec::new(),
             operands: Vec::new(),
             gone: 0,
+            wanted: Vec::new(),
+            runtime: false,
+            tables: false,
             compared: None,
             step: Step::default(),
             steps: 0,
+            conditions: 0,
             now: None,
             address: f.start,
         }
@@ -401,8 +491,9 @@ impl<'a> Follower<'a> {
             let t = self.tokens.fresh();
             self.env[self.first[v as usize] as usize + lane as usize] = t;
             // It is what the code has just computed, which the flags may be about.
-            if self.found(p, lane, self.state.sp).is_some_and(|old| self.state.flags.contains(&old)) {
+            if let Some(old) = self.found(p, lane, self.state.sp).filter(|old| self.state.flags.contains(old)) {
                 self.state.flags.push(t);
+                self.state.test = self.state.test.map(|(and, x, y)| (and, if x == old { t } else { x }, y));
             }
             match p {
                 Place::Reg(r) if (r as usize) < REGS => self.state.set(r, lane, t),
@@ -421,7 +512,7 @@ impl<'a> Follower<'a> {
         self.steps += 1;
         let bytes = self.around.bytes(at);
         match self.p.image.arch {
-            Arch::X86_64 => x86::decode(bytes, at, &mut self.step)?,
+            Arch::X86_64 => x86::decode(bytes, at, self.p.image.gs, &mut self.step)?,
             Arch::Arm64 => arm64::decode(bytes, at, &mut self.step)?,
         }
         Ok(at + self.step.len)
@@ -429,10 +520,116 @@ impl<'a> Follower<'a> {
 
     /// Does the instruction that was read at `at`.
     fn run(&mut self, at: u64) -> Result<(), String> {
+        self.memory()?;
         self.state.run(&self.step, &mut self.tokens, &self.around)?;
         if self.p.image.arch == Arch::X86_64 && x86::clears_upper(self.around.bytes(at)) {
             let zero = self.tokens.of(Kind::Const(0));
             (16..32).for_each(|r| (2..4).for_each(|lane| self.state.set(r, lane, zero)));
+        }
+        Ok(())
+    }
+
+    fn sum(&self, parts: [Option<(Token, u8)>; 2], mut more: i64) -> Sum {
+        let mut parts = parts.map(|p| {
+            p.filter(|(t, shift)| match self.tokens.kind(*t) {
+                Kind::Const(k) => {
+                    more = more.wrapping_add((k as i64) << shift);
+                    false
+                }
+                _ => true,
+            })
+        });
+        parts.sort_unstable();
+        Sum { parts, more }
+    }
+
+    /// Whether the instruction that was read touches memory outside of the stack only where the graph does. What it
+    /// touches is noted in `wanted`.
+    fn memory(&mut self) -> Result<(), String> {
+        let load = self.step.load.map(|(a, bytes)| (a, bytes, None));
+        let stores = self.step.writes.iter().filter_map(|w| if let Slot::At(a) = w.to { Some((a, w.bytes, Some(w.from))) } else { None });
+        // One that writes a pair has two.
+        let mut all = [None; 5];
+        all.iter_mut().zip(load.into_iter().chain(stores)).for_each(|(to, x)| *to = Some(x));
+        for (a, bytes, stored) in all.into_iter().flatten() {
+            let place = self.state.locate(a, &self.tokens);
+            if matches!(place, Where::Stack(_) | Where::Below(_)) {
+                if self.step.gs {
+                    return Err("it looks for the stack in the segment of the memory".into());
+                }
+                continue;
+            }
+            let index = if a.index { self.step.scaled } else { None };
+            let part = |r: Reg, shift| (self.state.reg(r, 0), shift);
+            let at = self.sum([a.base.map(|r| part(r, 0)), index.map(|(r, shift)| part(r, shift))], a.disp);
+            // Without the segment of a library it would be somewhere else.
+            let clear = (!a.index || index.is_some()) && self.step.gs == self.p.image.gs;
+            // In words, as one instruction may do two loads of the graph.
+            let mut found = clear;
+            for k in (0..bytes).step_by(8).take_while(|_| clear) {
+                let value = stored.filter(|_| bytes == 8);
+                found &= self.touches(at, i64::from(k), bytes.min(8), stored.is_some(), value)?;
+            }
+            if found {
+                continue;
+            }
+            let ours = match place {
+                _ if !a.index && self.around.secret(a.base, a.disp).is_some() => self.step.gs == self.p.image.gs,
+                // The code is not in that segment.
+                _ if self.step.gs => false,
+                Where::Fixed(at) => self.around.bytes(at).len() >= bytes.into(),
+                // An entry of a jump table: [`Follower::table`] looks at all of them.
+                _ => self.tables && a.index && a.base.is_some_and(|r| r != SP && self.in_code(self.state.reg(r, 0))),
+            };
+            if stored.is_some() || !self.runtime && !ours {
+                let does = if stored.is_some() { "writes" } else { "reads" };
+                return Err(format!("it {does} {bytes} bytes in memory where the graph does not"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `t` is an address in the code.
+    fn in_code(&self, t: Token) -> bool {
+        matches!(self.tokens.kind(t), Kind::Const(at) if !self.around.bytes(at).is_empty())
+    }
+
+    /// Whether these bytes, `k` behind the address `at`, are of a load or store that the graph has here.
+    fn touches(&mut self, at: Sum, k: i64, bytes: u16, store: bool, value: Option<Item>) -> Result<bool, String> {
+        for n in 0..self.wanted.len() {
+            let access = self.wanted[n].access;
+            if store && !access.store || !store && !access.load {
+                continue;
+            }
+            let (base, index) = (self.arg(access.base, 0), self.arg(access.index, 0));
+            let there = self.sum([Some((base, 0)), Some((index, access.shift))], access.disp.wrapping_add(self.p.image.memory));
+            let from = at.more.wrapping_add(k).wrapping_sub(there.more);
+            if there.parts != at.parts || from < 0 || from + i64::from(bytes) > access.bytes.into() {
+                continue;
+            }
+            if let (Some(item), Some(v)) = (value, access.value) {
+                let want = self.arg(v, (from / 8) as u8);
+                if self.state.item(item, &mut self.tokens, &self.around) != Some(want) {
+                    return Err(format!("it does not write {} to memory", name(v)));
+                }
+            }
+            let mask = (((1u64 << bytes) - 1) << from) as u32;
+            let done = if store { &mut self.wanted[n].written } else { &mut self.wanted[n].read };
+            *done |= mask;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Whether the code has done all that the graph has in memory for the instruction. `needed`: something reads its
+    /// result.
+    fn done(&mut self, needed: bool) -> Result<(), String> {
+        self.runtime = false;
+        for w in self.wanted.drain(..) {
+            let all = ((1u64 << w.access.bytes) - 1) as u32;
+            if w.access.store && w.written != all || w.access.load && needed && w.read != all {
+                return Err("it does not read or write all that the graph does".into());
+            }
         }
         Ok(())
     }
@@ -491,6 +688,8 @@ impl<'a> Follower<'a> {
             }
         }
         let first = f.blocks.first().copied().flatten().ok_or("its first block has no code")?;
+        // A word of the runtime says which processor this is.
+        self.runtime = true;
         let mut at = f.start;
         while at < first {
             let next = self.decode(at)?;
@@ -512,6 +711,7 @@ impl<'a> Follower<'a> {
         if at != first {
             return Err("an instruction begins within another one".into());
         }
+        self.runtime = false;
         self.arrive(0)
     }
 
@@ -571,8 +771,9 @@ impl<'a> Follower<'a> {
         let mut flags: Vec<u32> = self.state.flags.iter().filter_map(|t| class(*t, false)).collect();
         flags.sort_unstable();
         flags.dedup();
+        let test = self.state.test.and_then(|(and, x, y)| Some((and, class(x, tokens.stable(x))?, class(y, tokens.stable(y))?)));
         self.classes = classes;
-        Entry { sp: self.state.sp, words, cells, fixed, flags }
+        Entry { sp: self.state.sp, words, cells, fixed, flags, test }
     }
 
     /// Leaves in `e` only what holds on this way, too. Whether that is less than before.
@@ -617,6 +818,15 @@ impl<'a> Follower<'a> {
         e.flags.retain(|c| about(holds[*c as usize]));
         less |= e.flags.len() != n;
         e.flags.extend(more);
+        let test = e.test.zip(self.state.test).and_then(|((and, x, y), (now, a, b))| {
+            let same = |c: u32, t: Token| if holds[c as usize] == t { Some(c) } else { other(&new, c, t) };
+            if and != now {
+                return None;
+            }
+            Some((and, same(x, a)?, same(y, b)?))
+        });
+        less |= e.test != test;
+        e.test = test;
         less
     }
 
@@ -636,6 +846,7 @@ impl<'a> Follower<'a> {
         self.state.stack.set(e.cells[registers..].iter().map(|(at, c)| (*at, of(c))));
         self.state.sp = e.sp;
         self.state.flags.clear();
+        self.state.test = e.test.map(|(and, x, y)| (and, of(&x), of(&y)));
         self.state.flags.extend(e.flags.iter().map(of));
         let mut words = e.words.iter();
         for v in &self.live[b as usize] {
@@ -694,6 +905,7 @@ impl<'a> Follower<'a> {
         if end {
             return self.end(&block.end, p);
         }
+        self.tables = false;
         let insts = &block.insts[first..first + count];
         let (args, results) = (insts.iter().flat_map(|i| &i.args), insts.iter().flat_map(|i| &i.results));
         if args.clone().count() != p.args.len() || results.clone().count() != p.results.len() {
@@ -714,7 +926,16 @@ impl<'a> Follower<'a> {
         }
         let compared = insts.iter().find(|i| i.compares).map(|i| [i.args[0], i.args[1]]);
         let call = insts.iter().map(|i| i.does).find(|d| matches!(d, Does::Call(_) | Does::Routine));
-        let written = self.region(call, compared, p)?;
+        for i in insts {
+            match &i.memory {
+                Memory::Nothing => {}
+                Memory::Runtime => self.runtime = true,
+                Memory::Access(access) => self.wanted.push(Wanted { access, read: 0, written: 0 }),
+            }
+        }
+        let test = insts.iter().find(|i| i.test.is_some());
+        let written = self.region(call, compared, test, p)?;
+        self.done(p.results.iter().any(|r| *r != Place::Nowhere) || p.results.is_empty())?;
         let there = p.args.iter().fold(self.always(), |m, a| if let Place::Reg(r) = a { m | 1 << r } else { m });
         for (v, place) in results.zip(&p.results) {
             if let Place::Reg(r) = place {
@@ -737,7 +958,7 @@ impl<'a> Follower<'a> {
     }
 
     /// The code of an instruction of the graph. Gives the registers that it writes.
-    fn region(&mut self, call: Option<Does>, compared: Option<[Arg; 2]>, p: &Point) -> Result<u64, String> {
+    fn region(&mut self, call: Option<Does>, compared: Option<[Arg; 2]>, test: Option<&Inst>, p: &Point) -> Result<u64, String> {
         let allowed = p.args.iter().fold(self.always(), |m, a| if let Place::Reg(r) = a { m | 1 << r } else { m });
         let mut written = 0;
         let mut called = false;
@@ -758,6 +979,9 @@ impl<'a> Follower<'a> {
             }
             self.reads(allowed | written)?;
             self.flags()?;
+            if let Some(i) = test {
+                self.chooses(i)?;
+            }
             written |= self.written();
             read |= self.step.reads;
             self.run(at)?;
@@ -806,6 +1030,62 @@ impl<'a> Follower<'a> {
         Ok(())
     }
 
+    /// Whether the condition by which the last instruction goes is that of the graph, or (`false`) its opposite. `None`:
+    /// it goes by none.
+    fn outcome(&mut self, test: Test, args: &[Arg]) -> Result<Option<bool>, String> {
+        let Some(when) = self.step.when else {
+            // Such as the sign or the overflow alone, which no comparison of the graph is.
+            return if self.step.tests || matches!(self.step.flow, Flow::Branch(_)) {
+                Err("it goes by a condition that nobody knows".into())
+            } else {
+                Ok(None)
+            };
+        };
+        let have = match self.step.flags {
+            Flags::Keep if self.step.compared.is_some() => self.state.compares(&self.step, &mut self.tokens, &self.around),
+            _ => self.state.test,
+        };
+        let have = have.ok_or("it goes by a condition, and nobody knows what was compared")?;
+        // Such a comparison leaves another carry on ARM64 than one with 0.
+        let carry = matches!(when, Is::Below | Is::BelowOrSame | Is::Above | Is::AboveOrSame);
+        if have.0 && self.p.image.arch == Arch::Arm64 && carry {
+            return Err("it goes by flags that no comparison of bits leaves".into());
+        }
+        let want = (test.and, self.arg(args[0], 0), self.arg(args[1], 0));
+        let (have, want) = (plain(&mut self.tokens, have, when), plain(&mut self.tokens, want, test.is));
+        self.conditions += 1;
+        if (have.0, have.1, have.2) != (want.0, want.1, want.2) || have.3 != want.3 && have.3 != want.3.not() {
+            let (a, b) = (name(args[0]), name(args[1]));
+            let and = if test.and { "both have" } else { "compare" };
+            return Err(format!(
+                "it goes by {:?}, and that is not the condition of the graph: {:?} for what {a} and {b} {and}",
+                have.3, want.3
+            ));
+        }
+        Ok(Some(have.3 == want.3))
+    }
+
+    /// Checks an instruction that writes 1 or 0, or one of two words, by a condition.
+    fn chooses(&mut self, i: &Inst) -> Result<(), String> {
+        let Some(test) = i.test else { return Ok(()) };
+        let Some(same) = self.outcome(test, &i.args)? else { return Ok(()) };
+        let Some((yes, no)) = self.step.picks else { return Err("it does not choose".into()) };
+        let (t, f) = match i.args[2..] {
+            [t, f] => (self.arg(t, 0), self.arg(f, 0)),
+            _ => (self.tokens.of(Kind::Const(1)), self.tokens.of(Kind::Const(0))),
+        };
+        // What is made of the second one is not compared.
+        let (t, f) = (Some(t), (!test.made).then_some(f));
+        let wants = if same { [t, f] } else { [f, t] };
+        for (x, want) in [yes, no].into_iter().zip(wants) {
+            let has = self.state.item(x, &mut self.tokens, &self.around);
+            if want.is_some() && has != want {
+                return Err("it takes the wrong one of two values".into());
+            }
+        }
+        Ok(())
+    }
+
     /// The operands that are in registers, with what is in them.
     fn hold(&mut self, p: &Point) {
         self.operands.clear();
@@ -817,7 +1097,7 @@ impl<'a> Follower<'a> {
         }
     }
 
-    fn ints(&self) -> std::ops::Range<Reg> {
+    fn ints(&self) -> Range<Reg> {
         match self.p.image.arch {
             Arch::X86_64 => 0..16,
             Arch::Arm64 => 0..32,
@@ -908,7 +1188,7 @@ impl<'a> Follower<'a> {
             return Err("it never ends".into());
         }
         let mut stack = Vec::new();
-        let mut flags = std::mem::take(&mut self.state.flags);
+        let (mut flags, mut test) = (std::mem::take(&mut self.state.flags), self.state.test);
         let counter = self.counter(from, &seen)?;
         let lost: Vec<(usize, Token)> =
             (0..REGS * LANES).filter(|c| all >> (c / LANES) & 1 == 1).map(|c| (c, self.tokens.fresh())).collect();
@@ -920,11 +1200,12 @@ impl<'a> Follower<'a> {
             self.reads(allowed | all)?;
             if self.step.flags != Flags::Keep {
                 flags.clear();
+                test = None;
             }
             if self.step.sp != SpChange::Add(0) {
                 return Err("it moves the stack pointer on one way".into());
             }
-            if let Some(c) = counter.as_ref().filter(|c| self.step.added == Some(c.reg) && c.body.contains(&at)) {
+            if let Some(c) = counter.as_ref().filter(|c| self.step.added() == Some(c.reg) && c.body.contains(&at)) {
                 for w in &self.step.writes {
                     if let Slot::At(Address { base: Some(SP), disp, .. }) = w.to {
                         let (low, high) = (self.state.sp + disp + c.first, self.state.sp + disp + c.last + i64::from(w.bytes));
@@ -937,13 +1218,13 @@ impl<'a> Follower<'a> {
             self.run(at)?;
             for w in &self.step.writes {
                 if let Slot::At(a) = w.to {
-                    if let crate::machine::Where::Stack(at) = self.state.locate(a, &self.tokens) {
+                    if let Where::Stack(at) = self.state.locate(a, &self.tokens) {
                         stack.push((at, at + i64::from(w.bytes)));
                     }
                 }
             }
         }
-        self.state.flags = flags;
+        (self.state.flags, self.state.test) = (flags, test);
         stack.into_iter().for_each(|(from, to)| self.state.forget(from, to));
         for r in (0..REGS).filter(|r| all >> r & 1 == 1) {
             for lane in 0..LANES {
@@ -1024,6 +1305,7 @@ impl<'a> Follower<'a> {
         }
         let sp = self.state.sp;
         self.state.flags.clear();
+        self.state.test = None;
         self.state.forget(i64::MIN + 8, sp + above);
         Ok(())
     }
@@ -1095,23 +1377,26 @@ impl<'a> Follower<'a> {
         let edges: Vec<&Edge> = end.edges().collect();
         let mut taken = vec![false; edges.len()];
         // The code of the end only goes forward. What has jumped ahead has not seen the instructions in between: this is
-        // what it knew when it jumped.
-        let mut ahead: BTreeMap<u64, State> = BTreeMap::new();
+        // what it knew when it jumped, and the edges that were left.
+        let mut ahead: BTreeMap<u64, Way> = BTreeMap::new();
         let mut table = None;
         // On x86-64 where such a jump goes, once it is computed.
         let mut entry = None;
         let mut at = p.from;
         let mut falls = true;
         let mut finished = false;
+        // The edges that are left after a jump by the condition of the graph.
+        let mut left = 0..edges.len();
         // A comparison reads its operands, and nothing else.
         let tests = matches!(end, End::Branch { .. } | End::Switch { .. });
+        self.tables = matches!(end, End::Switch { .. });
         let mut may = p.args.iter().fold(self.always(), |m, a| if let Place::Reg(r) = a { m | 1 << r } else { m });
         self.gone = 0;
         self.compared =
             if let End::Branch { args, .. } = end { args.first().copied().zip(args.get(1).copied()).map(|(a, b)| [a, b]) } else { None };
         self.ranges = p.args.iter().filter_map(|a| if let Place::Stack(at) = a { Some((*at, at + 8)) } else { None }).collect();
         while at < p.to {
-            self.land(ahead.remove(&at), &mut falls)?;
+            self.land(ahead.remove(&at), &mut falls, &mut left, edges.len())?;
             let next = self.decode(at)?;
             // Without a free register for the jump by a table, one is put on the stack and taken back.
             let own = matches!(end, End::Switch { .. })
@@ -1138,23 +1423,36 @@ impl<'a> Follower<'a> {
                             entry = (a.index && table.is_some()).then(|| self.state.reg(*r, 0));
                         }
                     }
-                    // Up to the end of the code, behind which there may be something that fills the room in front of a loop.
-                    Flow::Branch(to) if at < to && to <= p.to => match ahead.get_mut(&to) {
-                        Some(other) => {
-                            if !other.meet(&self.state) {
-                                return Err("two ways meet with different stacks".into());
-                            }
+                    Flow::Branch(to) => {
+                        let same = match end {
+                            End::Branch { test: Some(test), args, .. } => self.outcome(*test, args)?,
+                            _ => None,
+                        };
+                        let (there, here) = match same {
+                            Some(true) => (0..1, 1..2),
+                            Some(false) => (1..2, 0..1),
+                            None => (left.clone(), left.clone()),
+                        };
+                        // Up to the end of the code, behind which there may be something that fills the room in front of a loop.
+                        if at < to && to <= p.to {
+                            let known = (self.state.clone(), there);
+                            let all = match ahead.remove(&to) {
+                                Some(other) => meet(other, &known, edges.len())?,
+                                None => known,
+                            };
+                            ahead.insert(to, all);
+                        } else {
+                            self.goes(to, &edges[there.clone()], &mut taken[there])?;
                         }
-                        None => _ = ahead.insert(to, self.state.clone()),
-                    },
-                    Flow::Branch(to) => self.goes(to, &edges, &mut taken)?,
+                        left = here;
+                    }
                     Flow::Jump(to) => {
                         falls = false;
                         finished = true;
                         match end {
                             End::Tail(n, _) => self.tail(*n, args, to)?,
                             End::Exit(_) if self.p.ends.contains(&to) => {}
-                            _ => self.goes(to, &edges, &mut taken)?,
+                            _ => self.goes(to, &edges[left.clone()], &mut taken[left.clone()])?,
                         }
                     }
                     Flow::Table(_, _) | Flow::JumpTo(_) if matches!(end, End::Switch { .. }) => {
@@ -1187,7 +1485,7 @@ impl<'a> Follower<'a> {
             }
             at = next;
         }
-        self.land(ahead.remove(&at), &mut falls)?;
+        self.land(ahead.remove(&at), &mut falls, &mut left, edges.len())?;
         if at != p.to || !ahead.is_empty() {
             return Err("an instruction begins within another one".into());
         }
@@ -1206,7 +1504,7 @@ impl<'a> Follower<'a> {
                 }
                 at = next;
             }
-            self.goes(at, &edges, &mut taken)?;
+            self.goes(at, &edges[left.clone()], &mut taken[left])?;
             finished = true;
         }
         let known = match end {
@@ -1221,14 +1519,13 @@ impl<'a> Follower<'a> {
     }
 
     /// At a place in the code of an end to which `ahead` has jumped, if anything has. `falls`: the instruction before it
-    /// goes on here too.
-    fn land(&mut self, ahead: Option<State>, falls: &mut bool) -> Result<(), String> {
-        let Some(ahead) = ahead else { return Ok(()) };
-        if !*falls {
-            self.state = ahead;
-        } else if !self.state.meet(&ahead) {
-            return Err("two ways meet with different stacks".into());
+    /// goes on here too, with the edges of `left`, of `all`.
+    fn land(&mut self, ahead: Option<Way>, falls: &mut bool, left: &mut Range<usize>, all: usize) -> Result<(), String> {
+        let Some(mut way) = ahead else { return Ok(()) };
+        if *falls {
+            way = meet(way, &(std::mem::replace(&mut self.state, State::new()), left.clone()), all)?;
         }
+        (self.state, *left) = way;
         *falls = true;
         Ok(())
     }

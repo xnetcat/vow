@@ -2,6 +2,7 @@
 //! and overwrites, and nothing that the compiler never makes.
 
 use crate::machine::{Address, Flags, Flow, Item, Reg, Slot, SpChange, Step, Write, SP};
+use crate::Is;
 
 /// The first register for floats.
 pub(crate) const V: Reg = 32;
@@ -25,6 +26,23 @@ fn general(r: u32) -> Item {
     } else {
         Item::Of(Slot::Reg(r as Reg, 0))
     }
+}
+
+/// What a condition asks of the flags.
+fn outcome(code: u32) -> Option<Is> {
+    Some(match code {
+        0 => Is::Same,
+        1 => Is::Different,
+        2 => Is::AboveOrSame,
+        3 => Is::Below,
+        8 => Is::Above,
+        9 => Is::BelowOrSame,
+        10 => Is::MoreOrSame,
+        11 => Is::Less,
+        12 => Is::More,
+        13 => Is::LessOrSame,
+        _ => return None,
+    })
 }
 
 /// The constant of `and`, `orr` and `eor`.
@@ -137,6 +155,10 @@ impl Decoder<'_> {
                 let base = self.base(n);
                 let from = if whole { Item::Sum(base, k) } else { Item::Unknown };
                 match (d, bits(w, 29, 1)) {
+                    // Adding a constant compares with minus that, but for 0.
+                    (31, 1) if whole && base != SP && (k != 0 || bits(w, 30, 1) == 1) => {
+                        self.s.compared = Some((false, general(n), Item::Const(k.wrapping_neg() as u64)));
+                    }
                     (31, 1) => {}
                     (31, _) => self.s.sp = if base == SP && whole { SpChange::Add(k) } else { SpChange::Unknown },
                     _ => self.write(d, from),
@@ -147,7 +169,7 @@ impl Decoder<'_> {
                 let op = bits(w, 29, 2);
                 let from = if op == 1 && n == 31 && whole { bitmask(w).map_or(Item::Unknown, Item::Const) } else { Item::Unknown };
                 match (d, op) {
-                    (31, 3) => {}
+                    (31, 3) => self.s.compared = bitmask(w).filter(|_| whole).map(|k| (true, general(n), Item::Const(k))),
                     (31, _) => self.s.sp = SpChange::Unknown,
                     _ => self.write(d, from),
                 }
@@ -195,13 +217,20 @@ impl Decoder<'_> {
                     Flow::Jump(to)
                 }
             }
-            _ if w & 0xFF00_0010 == 0x5400_0000 => Flow::Branch(self.relative(signed(w, 5, 19))),
+            _ if w & 0xFF00_0010 == 0x5400_0000 => {
+                self.s.when = outcome(bits(w, 0, 4));
+                Flow::Branch(self.relative(signed(w, 5, 19)))
+            }
             _ if w & 0x7E00_0000 == 0x3400_0000 => {
                 self.read(self.field(0));
+                self.s.compared = (w >> 31 == 1).then(|| (false, general(self.field(0)), Item::Const(0)));
+                self.s.when = Some(if bits(w, 24, 1) == 0 { Is::Same } else { Is::Different });
                 Flow::Branch(self.relative(signed(w, 5, 19)))
             }
             _ if w & 0x7E00_0000 == 0x3600_0000 => {
                 self.read(self.field(0));
+                self.s.compared = Some((true, general(self.field(0)), Item::Const(1 << (bits(w, 31, 1) << 5 | bits(w, 19, 5)))));
+                self.s.when = Some(if bits(w, 24, 1) == 0 { Is::Same } else { Is::Different });
                 Flow::Branch(self.relative(signed(w, 5, 14)))
             }
             _ if w & 0xFFFF_FC1F == 0xD61F_0000 => {
@@ -338,7 +367,11 @@ impl Decoder<'_> {
                 if bits(w, 10, 2) != 2 {
                     return Err(self.unknown());
                 }
-                self.read(self.field(16));
+                let index = self.field(16);
+                self.read(index);
+                // All 64 bits of it, shifted by the size or not at all.
+                let shift = if bits(w, 12, 1) == 1 { scale as u8 } else { 0 };
+                self.s.scaled = (bits(w, 13, 3) == 0b011 && index != 31).then_some((index as Reg, shift));
                 Address { base: Some(base), index: true, disp: 0 }
             } else {
                 let k = signed(w, 12, 9);
@@ -416,6 +449,15 @@ impl Decoder<'_> {
         }
         self.read(n);
         let mut from = Item::Unknown;
+        // `cmp` and `tst` of two registers as they are.
+        if whole && d == 31 && bits(w, 22, 2) == 0 && bits(w, 10, 6) == 0 && bits(w, 21, 1) == 0 {
+            let and = match bits(w, 24, 7) {
+                0x6B => Some(false),
+                0x6A => Some(true),
+                _ => None,
+            };
+            self.s.compared = and.map(|and| (and, general(n), general(m)));
+        }
         match bits(w, 21, 8) {
             // Logic, with the plain `orr` of 0 that is a move; sums.
             _ if w & 0x1F00_0000 == 0x0A00_0000 => {
@@ -425,8 +467,24 @@ impl Decoder<'_> {
                 }
             }
             _ if w & 0x1F00_0000 == 0x0B00_0000 => self.read(m),
-            // With carry, choices, products and quotients.
-            0xD0 | 0xD4 => self.read(m),
+            // With carry, products and quotients.
+            0xD0 => self.read(m),
+            // Choices.
+            0xD4 => {
+                self.read(m);
+                let when = outcome(bits(w, 12, 4));
+                if whole {
+                    // The other one as it is, with 1 more, with all bits inverted, or both.
+                    let other = match (bits(w, 30, 1), bits(w, 10, 2)) {
+                        (0, 0) => general(m),
+                        (0, 1) if m == 31 => Item::Const(1),
+                        (1, 0) if m == 31 => Item::Const(!0),
+                        (1, 1) if m == 31 => Item::Const(0),
+                        _ => Item::Unknown,
+                    };
+                    (self.s.when, self.s.picks) = (when, Some((general(n), other)));
+                }
+            }
             // `ccmp`: no result.
             0xD2 => {
                 if bits(w, 11, 1) == 0 {

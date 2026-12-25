@@ -14,8 +14,8 @@ links. The order within a part is not a schedule.
 - **A generic function that gives back a function which borrows is refused only when the program is built** (`E3003`). `vow check` looks at one
   declaration at a time and accepts the call (LANGUAGE.md 7.2, rule 9).
 - **Lowering and the optimiser are tested, not proved.** They are tested against a reference interpreter
-  with random programs; optimised code has no bounds checks, so a mistake can corrupt memory. The allocation of registers is
-  [checked in every build](internals/validate.md). The passes before it, what single machine instructions compute, and that each load and store is in bounds are not yet.
+  with random programs; optimised code has no bounds checks, so a mistake can corrupt memory. The allocation of registers, the addresses in memory and the conditions are
+  [checked in every build](internals/validate.md). The passes before it, what other machine instructions compute, and that each load and store is in bounds are not yet.
 - **The laws of arrays, strings and vectors are axioms.** Tests evaluate them in a model; proving them
   from a definition of memory would take them out of the trusted base.
 - **Some properties of the library are only tested.** That a key in a map is found, and that

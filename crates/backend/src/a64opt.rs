@@ -1244,6 +1244,8 @@ fn function(
     };
     #[cfg(debug_assertions)]
     crate::faults::allocation(&mut alloc, named.as_mut(), f.nv, &ARM64);
+    #[cfg(debug_assertions)]
+    crate::faults::code(&mut named, f);
     let f = named.as_ref().unwrap_or(f);
 
     let mut out = 0usize;
@@ -1512,6 +1514,8 @@ fn executable(
                 stubs: told::placed(stubs, at),
                 secret: (Some(MEMORY), SECRET),
                 secret_words: vow_ir::SECRET_WORDS,
+                memory: 0,
+                gs: false,
             })
         }));
     }

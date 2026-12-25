@@ -3,6 +3,7 @@
 //! an error in this table shows.
 
 use crate::machine::{Address, Flags, Flow, Item, Reg, Slot, SpChange, Step, SP};
+use crate::Is;
 
 /// The first register for floats.
 pub(crate) const XMM: Reg = 16;
@@ -138,8 +139,8 @@ impl Decoder<'_, '_> {
         if let Some(i) = index_of(self.c.bytes, self.c.at, self.p) {
             self.s.read(i);
             // The scale is in the upper bits of the byte behind this one.
-            let plain = self.c.bytes[self.c.at + 1] >> 6 == 0 && !self.p.segment;
-            self.s.added = plain.then_some(i);
+            let shift = self.c.bytes[self.c.at + 1] >> 6;
+            self.s.scaled = (!self.p.segment).then_some((i, shift));
         }
         let (reg, rm) = modrm(&mut self.c, self.p, after)?;
         if let Rm::M(Address { base: Some(b), .. }) = rm {
@@ -202,10 +203,13 @@ impl Decoder<'_, '_> {
             0x00..=0x3F if op & 7 < 6 => {
                 let (group, form) = (op >> 3, op & 7);
                 if form >= 4 {
-                    self.c.imm(if form == 4 { 1 } else { self.size().min(4) as usize })?;
+                    let k = self.c.imm(if form == 4 { 1 } else { self.size().min(4) as usize })?;
                     self.s.read(RAX);
+                    self.s.against_zero = matches!(group, 1 | 4 | 6) && bytes == 8;
                     if group != 7 {
                         self.s.reg(RAX, Item::Unknown);
+                    } else if bytes == 8 {
+                        self.s.compared = Some((false, Item::Of(Slot::Reg(RAX, 0)), Item::Const(k as u64)));
                     }
                     return Ok(());
                 }
@@ -218,8 +222,11 @@ impl Decoder<'_, '_> {
                 }
                 self.read(from, bytes);
                 self.read(to, bytes);
+                self.s.against_zero = matches!(group, 1 | 4 | 6) && bytes == 8;
                 if group != 7 {
                     self.write(to, bytes, Item::Unknown)?;
+                } else if bytes == 8 {
+                    self.s.compared = Some((false, Self::slot(to), Self::slot(from)));
                 }
                 Ok(())
             }
@@ -258,8 +265,12 @@ impl Decoder<'_, '_> {
                 let (group, rm) = self.modrm(after)?;
                 let k = self.c.imm(after)?;
                 self.read(rm, bytes);
+                self.s.against_zero = matches!(group & 7, 1 | 4 | 6) && bytes == 8;
                 let from = match (group & 7, rm) {
-                    (7, _) => return Ok(()),
+                    (7, _) => {
+                        self.s.compared = (bytes == 8).then(|| (false, Self::slot(rm), Item::Const(k as u64)));
+                        return Ok(());
+                    }
                     (4, Rm::R(RSP)) if bytes == 8 && k < 0 && (-k).count_ones() == 1 => {
                         self.s.sp = SpChange::Align(-k);
                         return Ok(());
@@ -275,6 +286,7 @@ impl Decoder<'_, '_> {
                 let (reg, rm) = self.modrm(0)?;
                 self.read(Rm::R(reg), bytes);
                 self.read(rm, bytes);
+                self.s.compared = (bytes == 8).then(|| (true, Self::slot(rm), Self::slot(Rm::R(reg))));
                 Ok(())
             }
             0x86 | 0x87 => {
@@ -394,10 +406,16 @@ impl Decoder<'_, '_> {
                     _ => 0,
                 };
                 let (_, rm) = self.modrm(after)?;
-                self.c.at += after;
+                let k = if after == 0 { 0 } else { self.c.imm(after)? };
                 self.read(rm, bytes);
                 match group {
-                    0 | 1 => Ok(()),
+                    0 | 1 => {
+                        // The bits above those of a smaller operand count for nothing.
+                        let mask = if bytes == 8 { k as u64 } else { k as u64 & ((1 << (8 * bytes)) - 1) };
+                        let low = bytes > 1 || self.p.rex || matches!(rm, Rm::R(0..=3));
+                        self.s.compared = (low && matches!(rm, Rm::R(_)) || bytes == 8).then(|| (true, Self::slot(rm), Item::Const(mask)));
+                        Ok(())
+                    }
                     2 | 3 => self.write(rm, bytes, Item::Unknown),
                     _ => {
                         self.s.read(RAX);
@@ -488,6 +506,7 @@ impl Decoder<'_, '_> {
                 let (reg, rm) = self.modrm(0)?;
                 self.s.read(reg);
                 self.read(rm, size);
+                self.s.picks = (size == 8).then(|| (Self::slot(rm), Self::slot(Rm::R(reg))));
                 self.write(Rm::R(reg), 8, Item::Unknown)
             }
             0x80..=0x8F => {
@@ -610,7 +629,18 @@ impl Decoder<'_, '_> {
         }
         if x.map == 2 {
             let (reg, rm) = self.modrm(0)?;
-            self.wide_read(rm, all);
+            let bytes = match op {
+                0x78 => 1,
+                0x79 => 2,
+                0x18 | 0x58 => 4,
+                0x19 | 0x59 => 8,
+                0x1A | 0x5A => 16,
+                0x20 | 0x23 | 0x25 | 0x30 | 0x33 | 0x35 => all / 2,
+                0x21 | 0x24 | 0x31 | 0x34 => all / 4,
+                0x22 | 0x32 => all / 8,
+                _ => all,
+            };
+            self.wide_read(rm, bytes);
             // Copies of one lane, and wider numbers from narrower ones.
             if !matches!(op, 0x18..=0x1E | 0x20..=0x25 | 0x30..=0x35 | 0x58..=0x5A | 0x78 | 0x79) {
                 self.s.read(XMM + x.v);
@@ -788,6 +818,23 @@ pub(crate) fn clears_upper(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xC5, 0xF8, 0x77])
 }
 
+/// What the last four bits of a conditional jump and its like ask of the flags.
+fn outcome(op: u8) -> Option<Is> {
+    Some(match op & 15 {
+        2 => Is::Below,
+        3 => Is::AboveOrSame,
+        4 => Is::Same,
+        5 => Is::Different,
+        6 => Is::BelowOrSame,
+        7 => Is::Above,
+        12 => Is::Less,
+        13 => Is::MoreOrSame,
+        14 => Is::LessOrSame,
+        15 => Is::More,
+        _ => return None,
+    })
+}
+
 /// What an instruction with one opcode byte does with the flags. `group`: the number in the byte behind that, which
 /// says more for some.
 fn flags_of_one(op: u8, group: u8) -> (Flags, bool) {
@@ -820,8 +867,9 @@ fn flags_of_two(op: u8) -> (Flags, bool) {
     }
 }
 
-/// Reads the instruction at the start of `bytes`, whose address is `here`.
-pub(crate) fn decode(bytes: &[u8], here: u64, s: &mut Step) -> Result<(), String> {
+/// Reads the instruction at the start of `bytes`, whose address is `here`. `gs`: addresses relative to that segment are
+/// those in the memory of the program.
+pub(crate) fn decode(bytes: &[u8], here: u64, gs: bool, s: &mut Step) -> Result<(), String> {
     s.clear();
     let mut d = Decoder { c: Reader { bytes, at: 0, here }, p: Bits::default(), s };
     let op = loop {
@@ -829,6 +877,7 @@ pub(crate) fn decode(bytes: &[u8], here: u64, s: &mut Step) -> Result<(), String
             0x66 => d.p.operand = true,
             0xF3 => d.p.rep = true,
             0xF2 => d.p.repne = true,
+            0x65 if gs => d.s.gs = true,
             0x64 | 0x65 => d.p.segment = true,
             0xF0 => {}
             b @ 0x40..=0x4F => {
@@ -851,6 +900,16 @@ pub(crate) fn decode(bytes: &[u8], here: u64, s: &mut Step) -> Result<(), String
         0xC4 | 0xC5 => (if matches!(behind(if op == 0xC4 { 2 } else { 1 }), 0x2E | 0x2F) { Flags::Compare } else { Flags::Keep }, false),
         _ => flags_of_one(op, behind(0) >> 3 & 7),
     };
+    let code = match op {
+        0x70..=0x7F => Some(op),
+        0x0F if matches!(behind(0), 0x40..=0x4F | 0x80..=0x9F) => Some(behind(0)),
+        _ => None,
+    };
+    d.s.when = code.and_then(outcome);
+    // `setcc`
+    if op == 0x0F && matches!(behind(0), 0x90..=0x9F) {
+        d.s.picks = Some((Item::Const(1), Item::Const(0)));
+    }
     let len = d.c.at as u64;
     s.len = len;
     Ok(())

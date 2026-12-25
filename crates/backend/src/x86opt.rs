@@ -2493,6 +2493,7 @@ pub(crate) fn emit(
     x86::emit_data_bytes(&mut asm, program, &data, moves.then_some(origin));
     if options.validate {
         let ends = [rt.fault, rt.io.quit, abort_134];
+        let gs = asm.gs();
         let stubs = told::stubs(program, &validated.layout, &X86, first_stub, &func_labels[first_stub..]);
         asm.watch = Some(Box::new(move |at, code| {
             let addresses = |all: &[Label]| all.iter().filter_map(|l| Some(origin + at(*l)?)).collect();
@@ -2506,6 +2507,8 @@ pub(crate) fn emit(
                 stubs: told::placed(stubs, |l| Some(origin + at(l)?)),
                 secret: (None, x86rt::SECRET.into()),
                 secret_words: vow_ir::SECRET_WORDS,
+                memory: HEAP.into(),
+                gs,
             })
         }));
     }
@@ -2619,6 +2622,8 @@ fn function(
     let (mut named, mut alloc) = split::allocate(f, &cfg, &order, &freq, frame, &X86, &destroyed);
     #[cfg(debug_assertions)]
     crate::faults::allocation(&mut alloc, named.as_mut(), f.nv, &X86);
+    #[cfg(debug_assertions)]
+    crate::faults::code(&mut named, f);
     let f = named.as_ref().unwrap_or(f);
 
     let mut out = 0usize;
@@ -3254,6 +3259,8 @@ mod tests {
             stubs: Vec::new(),
             secret: (None, x86rt::SECRET.into()),
             secret_words: vow_ir::SECRET_WORDS,
+            memory: HEAP.into(),
+            gs: false,
         })
     }
 

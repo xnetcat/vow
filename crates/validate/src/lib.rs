@@ -82,6 +82,90 @@ pub struct Inst {
     /// The first two operands are compared, and the outcome decides something: the code may use a comparison of them
     /// that was there before.
     pub compares: bool,
+    /// What it asks of them, between integers. With two operands the result is 1 if it holds, else 0. With four it is the
+    /// third one if it holds, else the fourth one.
+    pub test: Option<Test>,
+    pub memory: Memory,
+}
+
+/// A question about two integers `a` and `b`: `a is b`, or with `and`, `(a & b) is 0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Test {
+    pub and: bool,
+    pub is: Is,
+    /// The result is not the last operand if it does not hold, but something made of it.
+    pub made: bool,
+}
+
+/// How two integers compare. The last four take them as numbers without a sign.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Is {
+    Same,
+    Different,
+    Less,
+    LessOrSame,
+    More,
+    MoreOrSame,
+    Below,
+    BelowOrSame,
+    Above,
+    AboveOrSame,
+}
+
+impl Is {
+    /// The opposite.
+    fn not(self) -> Is {
+        match self {
+            Is::Same => Is::Different,
+            Is::Different => Is::Same,
+            Is::Less => Is::MoreOrSame,
+            Is::LessOrSame => Is::More,
+            Is::More => Is::LessOrSame,
+            Is::MoreOrSame => Is::Less,
+            Is::Below => Is::AboveOrSame,
+            Is::BelowOrSame => Is::Above,
+            Is::Above => Is::BelowOrSame,
+            Is::AboveOrSame => Is::Below,
+        }
+    }
+
+    /// The same question with the numbers exchanged.
+    fn turned(self) -> Is {
+        match self {
+            Is::Less => Is::More,
+            Is::LessOrSame => Is::MoreOrSame,
+            Is::More => Is::Less,
+            Is::MoreOrSame => Is::LessOrSame,
+            Is::Below => Is::Above,
+            Is::BelowOrSame => Is::AboveOrSame,
+            Is::Above => Is::Below,
+            Is::AboveOrSame => Is::BelowOrSame,
+            same => same,
+        }
+    }
+}
+
+/// What an instruction does in memory besides its own function's part of the stack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Memory {
+    Nothing,
+    /// It reads words that belong to the runtime, such as the size of the memory.
+    Runtime,
+    Access(Box<Access>),
+}
+
+/// One load or store in the memory of the program, at `base + (index << shift) + disp` relative to [`Image::memory`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Access {
+    pub base: Arg,
+    pub index: Arg,
+    pub shift: u8,
+    pub disp: i64,
+    pub bytes: u16,
+    pub load: bool,
+    pub store: bool,
+    /// The value of 64 bits that a store writes as it is, if it is one of that kind.
+    pub value: Option<Arg>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +203,8 @@ pub enum End {
         args: Vec<Arg>,
         edges: [Edge; 2],
         known: bool,
+        /// The condition, if it is one between integers.
+        test: Option<Test>,
     },
     /// Goes to the edge of this number.
     Switch {
@@ -209,6 +295,10 @@ pub struct Image<'a> {
     /// Where the words of the secret are: relative to a register, or absolute.
     pub secret: (Option<Reg>, i64),
     pub secret_words: u8,
+    /// What the code adds to the addresses in the memory of the program, if no value of the graph has that in it.
+    pub memory: i64,
+    /// The memory is relative to the segment register `gs`, as in a library for x86-64.
+    pub gs: bool,
 }
 
 /// What was checked.
@@ -218,6 +308,8 @@ pub struct Report {
     pub instructions: usize,
     /// Of the machine.
     pub steps: usize,
+    /// The conditions between integers that were compared with the graph.
+    pub conditions: usize,
 }
 
 /// Why the code is not that of the graph.

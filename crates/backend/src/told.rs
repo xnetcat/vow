@@ -5,13 +5,14 @@
 //! The emitters keep a [`Told`] while they write a function if the program is to be checked. `L` is a label of
 //! theirs.
 
+use crate::a64::Else;
 use crate::a64low::{ArmOp, MEMORY};
 use crate::layout::Layout;
-use crate::mir::{Cfg, Class, Fun, Inst, Op, Term, WideOp, B, V};
+use crate::mir::{Addr, Cc, Cfg, Class, Elem, Fun, Inst, Op, Term, WideOp, B, V};
 use crate::ra::{self, Machine};
 use crate::{BackendError, ErrorKind};
 use vow_ir::{Program, Ty};
-use vow_validate::{Arg, Block, Compiled, Does, Edge, End, Function, Place, Point, Stub, Value};
+use vow_validate::{Access, Arg, Block, Compiled, Does, Edge, End, Function, Is, Memory, Place, Point, Stub, Test, Value};
 
 /// The bytes at the start of a function's own part of the stack that a call puts there.
 const PUSHED_X86: i64 = 8;
@@ -57,6 +58,56 @@ pub(crate) fn operands<T>(i: &Inst, mut one: impl FnMut(Op) -> T) -> Vec<T> {
     all
 }
 
+/// The question that a condition asks, if it is one about integers.
+fn test(and: bool, cc: Cc) -> Option<Test> {
+    let is = match cc {
+        Cc::E => Is::Same,
+        Cc::Ne => Is::Different,
+        Cc::L => Is::Less,
+        Cc::Le => Is::LessOrSame,
+        Cc::G => Is::More,
+        Cc::Ge => Is::MoreOrSame,
+        Cc::UL => Is::Below,
+        Cc::ULe => Is::BelowOrSame,
+        Cc::UG => Is::Above,
+        Cc::UGe => Is::AboveOrSame,
+        Cc::FEq | Cc::FNe | Cc::FLt | Cc::FNlt | Cc::FLe | Cc::FNle => return None,
+    };
+    Some(Test { and, is, made: false })
+}
+
+fn condition(i: &Inst) -> Option<Test> {
+    match i {
+        Inst::Set { cond, .. } | Inst::Select { cond, .. } => test(cond.test, cond.cc),
+        Inst::Arm { op: ArmOp::Choose { test: and, cc, other }, .. } => {
+            test(*and, *cc).map(|t| Test { made: !matches!(other, Else::Same), ..t })
+        }
+        _ => None,
+    }
+}
+
+fn memory(i: &Inst) -> Memory {
+    let at = |a: &Addr, elem: Elem, load, store: Option<Op>| {
+        // A binary32 number is made of the value first, and of a smaller integer only the lowest bytes are written.
+        let value = store.filter(|_| elem.bytes() >= 8).map(arg);
+        let (base, index, bytes) = (arg(a.base), arg(a.index), elem.bytes() as u16);
+        Memory::Access(Box::new(Access { base, index, shift: a.shift, disp: a.disp, bytes, load, store: store.is_some(), value }))
+    };
+    match i {
+        Inst::Load { .. } | Inst::LoadAs { .. } => i.access().map_or(Memory::Nothing, |(a, elem)| at(a, elem, true, None)),
+        Inst::Store { val, .. } | Inst::StoreAs { val, .. } => {
+            i.access().map_or(Memory::Nothing, |(a, elem)| at(a, elem, false, Some(*val)))
+        }
+        Inst::BinMem { addr, .. } | Inst::FBinMem { addr, .. } => at(addr, Elem::Word, true, None),
+        Inst::Update { addr, .. } => match at(addr, Elem::Word, true, None) {
+            Memory::Access(a) => Memory::Access(Box::new(Access { store: true, ..*a })),
+            other => other,
+        },
+        Inst::Check { .. } | Inst::MemSize { .. } | Inst::Own { .. } => Memory::Runtime,
+        _ => Memory::Nothing,
+    }
+}
+
 fn edge(e: &crate::mir::Edge) -> Edge {
     Edge { to: e.to, args: args(&e.args) }
 }
@@ -64,7 +115,9 @@ fn edge(e: &crate::mir::Edge) -> Edge {
 fn end(t: &Term, known: impl Fn(crate::mir::Cond) -> bool) -> End {
     match t {
         Term::Jmp(e) => End::Jump(edge(e)),
-        Term::Br { cond, t, f } => End::Branch { args: args([&cond.a, &cond.b]), edges: [edge(t), edge(f)], known: known(*cond) },
+        Term::Br { cond, t, f } => {
+            End::Branch { args: args([&cond.a, &cond.b]), edges: [edge(t), edge(f)], known: known(*cond), test: test(cond.test, cond.cc) }
+        }
         Term::Switch { v, edges, .. } => End::Switch { arg: arg(*v), edges: edges.iter().map(edge).collect() },
         Term::Ret(vals) => End::Ret(args(vals)),
         Term::Tail { func, args: a } => End::Tail(*func, args(a)),
@@ -88,7 +141,7 @@ fn function(f: &Fun, cfg: &Cfg, m: &Machine, name: String) -> Function {
             let mut results: Vec<Value> = Vec::new();
             i.defs(|v| results.push(v));
             let compares = matches!(i, Inst::Set { .. } | Inst::Select { .. } | Inst::Arm { op: ArmOp::Choose { .. }, .. });
-            vow_validate::Inst { does: does(i), args: operands(i, arg), results, compares }
+            vow_validate::Inst { does: does(i), args: operands(i, arg), results, compares, test: condition(i), memory: memory(i) }
         });
         blocks[b as usize] = Block { params: from.params.clone(), insts: insts.collect(), end: end(&from.term, known) };
     }
