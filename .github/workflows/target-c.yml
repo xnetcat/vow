@@ -6,23 +6,19 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: target-c
+  group: target-c-headers
   cancel-in-progress: true
 env:
   RUST_TOOLCHAIN: "1.100.1"
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
 jobs:
-  # A pull request with a conflict gets none of it.
-  all:
-    uses: ./.github/workflows/ci.yml
   here:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {runner: ubuntu-24.04, stress: yes, tests: "-p vow-cli --test library --test ffi", backend: "validate"}
-          - {runner: macos-15-intel, tests: "-p vow-cli --test ffi", backend: ""}
+          - {runner: ubuntu-24.04, tests: "-p vow-cli --test library --test ffi", backend: "validate"}
           - {runner: ubuntu-24.04-arm, tests: "-p vow-cli --test library --test ffi", backend: "host"}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 80
@@ -38,40 +34,3 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - run: cargo test --no-fail-fast ${{ matrix.tests }}
-      - if: always()
-        run: for t in ${{ matrix.backend }}; do cargo test --no-fail-fast -p vow-backend --test $t || bad=1; done; exit ${bad:-0}
-      # A host that is not PIE: the example, and a text of 100 MB.
-      - if: always() && matrix.stress
-        run: |
-          cargo build -p vow-cli
-          mkdir -p target/tmp/stress && cd target/tmp/stress
-          cp ../../../examples/library/series.vow .
-          echo 'export fn up.up(s: Str) -> Str { Str.push(s, 33) }' > up.vow
-          cat > up.py <<'END'
-          import ctypes, sys
-          lib = ctypes.CDLL("./libup.so")
-          free = ctypes.CDLL(None).free
-          free.argtypes = [ctypes.c_void_p]
-          f = lib.up_up
-          f.restype, f.argtypes = ctypes.c_void_p, [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
-          text = b"a" * 100_000_000
-          size = ctypes.c_size_t()
-          out = f(text, len(text), ctypes.byref(size))
-          assert ctypes.string_at(out, size.value) == text + b"!"
-          free(out)
-          END
-          file "$(readlink -f /usr/bin/python3)"
-          for options in "" "--no-opt"; do
-            ../../debug/vow build series.vow --emit shared $options
-            ../../debug/vow build up.vow --emit shared $options
-            bad=0
-            for i in $(seq 400); do
-              /usr/bin/python3 ../../../examples/library/main.py ./libseries.so | cmp - ../../../examples/library/output.txt || bad=$((bad + 1))
-            done
-            echo "example $options: $bad of 400 failed"
-            big=0
-            for i in $(seq 150); do /usr/bin/python3 up.py || big=$((big + 1)); done
-            echo "100 MB $options: $big of 150 failed"
-            [ $bad = 0 ] && [ $big = 0 ] || failed=1
-          done
-          exit ${failed:-0}

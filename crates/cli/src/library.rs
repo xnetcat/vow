@@ -107,7 +107,7 @@ fn owner(symbol: &str, used: &[&str]) -> Option<&'static str> {
         Some("a function of C that this library calls")
     } else if GLIBC.split_whitespace().any(|n| n == symbol) {
         Some("the C library")
-    } else if HEADERS.split_whitespace().any(|n| n == symbol) {
+    } else if is_in_a_header(symbol) {
         Some("a header of C")
     } else if symbol.strip_prefix('_').is_some_and(|rest| rest.starts_with(|c: char| c == '_' || c.is_ascii_uppercase())) {
         Some("the compilers of C")
@@ -167,14 +167,13 @@ void volatile wchar_t while xor xor_eq NULL EOF char8_t char16_t char32_t contra
 const HEADERS: &str = " size_t ptrdiff_t max_align_t nullptr_t offsetof \
 int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t intptr_t uintptr_t intmax_t uintmax_t \
 int_least8_t int_least16_t int_least32_t int_least64_t uint_least8_t uint_least16_t uint_least32_t uint_least64_t \
-int_fast8_t int_fast16_t int_fast32_t int_fast64_t uint_fast8_t uint_fast16_t uint_fast32_t uint_fast64_t \
-INT8_C INT16_C INT32_C INT64_C INTMAX_C UINT8_C UINT16_C UINT32_C UINT64_C UINTMAX_C \
-INT8_MIN INT16_MIN INT32_MIN INT64_MIN INT8_MAX INT16_MAX INT32_MAX INT64_MAX UINT8_MAX UINT16_MAX UINT32_MAX UINT64_MAX \
-INT_LEAST8_MIN INT_LEAST16_MIN INT_LEAST32_MIN INT_LEAST64_MIN INT_LEAST8_MAX INT_LEAST16_MAX INT_LEAST32_MAX INT_LEAST64_MAX \
-UINT_LEAST8_MAX UINT_LEAST16_MAX UINT_LEAST32_MAX UINT_LEAST64_MAX \
-INT_FAST8_MIN INT_FAST16_MIN INT_FAST32_MIN INT_FAST64_MIN INT_FAST8_MAX INT_FAST16_MAX INT_FAST32_MAX INT_FAST64_MAX \
-UINT_FAST8_MAX UINT_FAST16_MAX UINT_FAST32_MAX UINT_FAST64_MAX INTPTR_MIN INTPTR_MAX UINTPTR_MAX INTMAX_MIN INTMAX_MAX UINTMAX_MAX \
-PTRDIFF_MIN PTRDIFF_MAX SIZE_MAX RSIZE_MAX SIG_ATOMIC_MIN SIG_ATOMIC_MAX WCHAR_MIN WCHAR_MAX WINT_MIN WINT_MAX ";
+int_fast8_t int_fast16_t int_fast32_t int_fast64_t uint_fast8_t uint_fast16_t uint_fast32_t uint_fast64_t ";
+
+/// Whether the headers define `name`: a type, or a limit such as `INT64_MAX` and `SIZE_WIDTH`, of which each C library has others.
+fn is_in_a_header(name: &str) -> bool {
+    let limit = ["_MIN", "_MAX", "_WIDTH", "_C"].iter().any(|end| name.ends_with(end));
+    limit && !name.contains(|c: char| c.is_ascii_lowercase()) || HEADERS.split_whitespace().any(|n| n == name)
+}
 
 /// `name` for a parameter in C that no other of the same function has.
 fn parameter(name: &str, taken: &mut BTreeSet<String>) -> String {
@@ -183,7 +182,7 @@ fn parameter(name: &str, taken: &mut BTreeSet<String>) -> String {
     if !c.starts_with(|c: char| c.is_ascii_alphabetic()) || c.starts_with("TARGET_") {
         c.insert(0, 'p');
     }
-    while [WORDS, HEADERS].iter().any(|words| words.contains(&format!(" {c} "))) || !taken.insert(c.clone()) {
+    while WORDS.contains(&format!(" {c} ")) || is_in_a_header(&c) || !taken.insert(c.clone()) {
         c.push('_');
     }
     c
@@ -292,7 +291,10 @@ mod tests {
         let mut taken = BTreeSet::new();
         let names = ["int", "int_", "x'", "_a", "n", "n", "ü"].map(|n| parameter(n, &mut taken));
         assert_eq!(names, ["int_", "int__", "x_", "p_a", "n", "n_", "p_"]);
-        assert_eq!(["linux", "size_t", "INT8_MAX"].map(|n| parameter(n, &mut taken)), ["linux_", "size_t_", "INT8_MAX_"]);
+        assert_eq!(
+            ["linux", "size_t", "INT8_MAX", "INT_FAST16_WIDTH", "max"].map(|n| parameter(n, &mut taken)),
+            ["linux_", "size_t_", "INT8_MAX_", "INT_FAST16_WIDTH_", "max"]
+        );
     }
 
     #[test]
