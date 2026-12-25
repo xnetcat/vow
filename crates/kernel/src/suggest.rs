@@ -2,7 +2,7 @@
 //! write. Nothing here takes part in a proof. A lemma is written down only when the goal follows with it, and it says so
 //! when `auto` proves the lemma itself.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::rc::Rc;
 
 use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64};
@@ -32,6 +32,8 @@ const MAX_NUMBERS: usize = 12;
 const UNKNOWN: usize = usize::MAX / 2;
 /// Functions that are looked at for those that a goal reaches.
 const MAX_REACHED: usize = 500;
+/// Types inside of a type that are looked at for one that proves something.
+const MAX_TYPES: usize = 32;
 
 /// A goal on its own: its variables, the facts about them, and what it says.
 struct Statement {
@@ -120,7 +122,8 @@ impl Checker<'_> {
     fn refute(&self, s: &Statement, env: &mut Vec<V>, size: (usize, &[i64]), tried: &mut usize) -> bool {
         let Some(ty) = s.tys.get(env.len()) else {
             let Val::Eq(_, x, y) = &*self.ev.eval(env, &s.goal) else { return false };
-            return self.closed(x) && self.closed(y) && !self.ev.conv(0, x, y);
+            let mut seen = HashSet::new();
+            return self.closed(x, &mut seen) && self.closed(y, &mut seen) && !self.ev.conv(0, x, y);
         };
         for v in self.values(&self.ev.eval(env, ty), size) {
             *tried += 1;
@@ -166,12 +169,16 @@ impl Checker<'_> {
         out
     }
 
-    /// Whether `v` is computed: literals and constructors all the way.
-    fn closed(&self, v: &V) -> bool {
+    /// Whether `v` is computed: literals and constructors all the way. `seen`: the parts that were looked at. A value that a program
+    /// uses twice is there once, and following it each time would take twice as long for each level.
+    fn closed(&self, v: &V, seen: &mut HashSet<*const Val>) -> bool {
+        if !seen.insert(Rc::as_ptr(v)) {
+            return true;
+        }
         match &**v {
             Val::Int(_) => true,
             Val::Neu(Head::Global(n), args) => match self.ev.g.get(n).map(|g| &g.kind) {
-                Some(Kind::Ctor { params, .. }) => args.iter().skip(*params).all(|a| self.closed(a) || matches!(&**a, Val::Refl(..))),
+                Some(Kind::Ctor { params, .. }) => args.iter().skip(*params).all(|a| matches!(&**a, Val::Refl(..)) || self.closed(a, seen)),
                 _ => false,
             },
             _ => false,
@@ -298,8 +305,8 @@ impl Checker<'_> {
         let mut all = free(&goal, d);
         for (l, ty) in ctx.tys.iter().enumerate() {
             match &**ty {
-                Val::Pi(..) if self.says(ty, &mut BTreeSet::new()) => return None,
-                _ if self.says(ty, &mut BTreeSet::new()) => {
+                Val::Pi(..) if self.says(d, ty, &mut Vec::new()) => return None,
+                _ if self.says(d, ty, &mut Vec::new()) => {
                     all.insert(l);
                 }
                 _ => {}
@@ -319,27 +326,32 @@ impl Checker<'_> {
     }
 
     /// Whether a value of the type `ty` proves something: an equation, or a type that has one in it, or that may have no value.
-    fn says(&self, ty: &V, seen: &mut BTreeSet<Name>) -> bool {
+    /// `seen`: the types that were looked at, each with its arguments. After many it is said to prove something, which is the safe answer.
+    fn says(&self, d: usize, ty: &V, seen: &mut Vec<V>) -> bool {
         match &**ty {
             Val::Eq(..) => true,
             Val::Neu(Head::Match(_), _) => true,
             Val::Neu(Head::Global(n), _) => {
                 let Some(Kind::Data { .. }) = self.ev.g.get(n).map(|g| &g.kind) else { return false };
-                let Some((_, d, args)) = self.data_type(ty) else { return false };
-                if !seen.insert(n.clone()) {
+                let Some((_, decl, args)) = self.data_type(ty) else { return false };
+                if seen.len() >= MAX_TYPES {
+                    return true;
+                }
+                if seen.iter().any(|t| self.ev.conv(d, t, ty)) {
                     return false;
                 }
-                d.ctors.is_empty()
-                    || d.ctors.iter().any(|c| {
+                seen.push(ty.clone());
+                decl.ctors.is_empty()
+                    || decl.ctors.iter().any(|c| {
                         let mut env = args.to_vec();
                         c.fields.iter().any(|f| {
-                            let says = self.says(&self.ev.eval(&env, &f.ty), seen);
+                            let says = self.says(d, &self.ev.eval(&env, &f.ty), seen);
                             env.push(vvar(UNKNOWN));
                             says
                         })
                     })
             }
-            Val::Pi(.., rest) => self.says(&self.ev.inst(rest, vvar(UNKNOWN)), seen),
+            Val::Pi(.., rest) => self.says(d, &self.ev.inst(rest, vvar(UNKNOWN)), seen),
             _ => false,
         }
     }

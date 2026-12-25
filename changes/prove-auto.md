@@ -7,3 +7,5 @@
 - The solver multiplies equations: from `2 * s == (n - 1) * n` it proves `2 * (s + n) == n * (n + 1)`.
 - When `auto` fails, the message has the case that is left, small values for which a goal about a function is false, or a lemma to paste, with
   whether `auto` proves it.
+- **Gone from `std/`**, because `auto` finds what they proved: `par.empty`, `par.middle_is`, `par.within`, `heap.last_is_first`, `heap.swapped_first`, `sort.str_in`,
+  `sort.when_false`, `sort.when_true`, `text.no_keys`, `diff.edit_is`, `diff.given`, `diff.otherwise` and `diff.then`. Write `auto` where a program named one.

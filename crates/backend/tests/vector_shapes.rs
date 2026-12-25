@@ -86,6 +86,10 @@ fn contents() -> Vec<(i64, Vec<u8>)> {
     let mut bytes =
         |from: i64, small: bool| (from, (0..4096).map(|k| if small && k % 8 > 1 { 0 } else { rng.next() as u8 }).collect::<Vec<u8>>());
     let mut data = vec![bytes(A, false), bytes(B, false), bytes(C, true)];
+    // The number that ends a search, once for each width where only its loops get to: random bytes have it in a wide element hardly ever.
+    for (at, width) in [(2 * 45, 2), (4 * 30, 4), (8 * 40, 8)] {
+        data[0].1[at..at + width].copy_from_slice(&100i64.to_le_bytes()[..width]);
+    }
     let special = [0.0, -0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0e-40, f64::MAX];
     let x = |k: usize| if k % 11 == 7 { special[k / 11 % 7] } else { (k * k % 1013) as f64 / 8.0 - 60.0 };
     data.push((D, (0..512).flat_map(|k| x(k).to_le_bytes()).collect()));
