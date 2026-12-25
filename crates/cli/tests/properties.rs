@@ -153,14 +153,13 @@ fn what_else_can_go_wrong() {
         out.stdout
     };
     let run = |name: &str, body: &str| run_for(name, "2", body);
-    // Two times in three it fails.
-    let text = run("a.vow", "proc test.a(n: i64) -> Bool { i64.rem(time.now(), 3) == 0 }");
-    assert!(
+    // Two times in three it fails. By chance all smaller values can pass (2 to 4 runs of 100), which says nothing: then once more.
+    let mut texts = (0..5).map(|_| run("a.vow", "proc test.a(n: i64) -> Bool { i64.rem(time.now(), 3) == 0 }"));
+    assert!(texts.any(|text| {
         text.contains("the test depends on more than its values")
             || text.contains("smaller values failed too, but not each time")
-            || text.contains("n = 0\n"),
-        "{text}"
-    );
+            || text.contains("n = 0\n")
+    }));
     let gen = |n: &str| {
         format!("type P {{ p(x: i64) }} derive (show)\nproc P.gen(ref t: gen.Tape) -> gen.Of(P) {{ let n = gen.int(t); gen.Of.made(P, P.p(if n > 100 {{ {n} }} else {{ n }})) }}\nproc test.a(p: P) -> Bool {{ true }}")
     };
