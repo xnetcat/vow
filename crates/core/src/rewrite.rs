@@ -207,7 +207,7 @@ fn write(
             Piece::New(new) => new.write(out, src, source, &Taken::read(&found(new.at, Slot::With)?)?)?,
             Piece::Field(new, field) => {
                 let text = found(new.at, Slot::With)?;
-                match new.old(src, Taken::read(&text)?.how) {
+                match new.old(source, Taken::read(&text)?.how)? {
                     Some(old) => out.push_str(&format!("{old}.{field}")),
                     None => out.push_str(&binder(src, field, &new.new)),
                 }
@@ -224,18 +224,19 @@ fn write(
 }
 
 impl New {
-    /// What the old value is called in the call, and `None` where a match gives its fields names.
-    fn old(&self, src: &str, how: &str) -> Option<String> {
-        match how {
+    /// What the old value is called in the call, and `None` inside where a match gives its fields names. The value may be a
+    /// field of one that a `with` around this one takes apart, and is called as that says then.
+    fn old(&self, source: &mut dyn FnMut(Span) -> Option<String>, how: &str) -> Option<Option<String>> {
+        Some(match how {
             "parts" => None,
-            "place" if !self.always => src.get(self.value.start as usize..self.value.end as usize).map(String::from),
+            "place" if !self.always => Some(source(self.value)?),
             _ => Some(self.name.clone()),
-        }
+        })
     }
 
     fn write(&self, out: &mut String, src: &str, source: &mut dyn FnMut(Span) -> Option<String>, taken: &Taken) -> Option<()> {
         let [(ctor, call, fields)] = taken.ctors.as_slice() else { return None };
-        let old = self.old(src, taken.how);
+        let old = self.old(source, taken.how)?;
         let first = self.always || taken.how == "value";
         if first {
             out.push_str(&format!("{{ let {} = {}; ", self.name, source(self.value)?));
