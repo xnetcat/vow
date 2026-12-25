@@ -23,7 +23,6 @@ use std::rc::Rc;
 use vow_core::builtins::PROJECTIONS;
 use vow_core::{Diag, FnDecl, Mult, Name, Run, Sort, Span, Term, TermRef};
 
-use crate::check::{Checker, Mode, Pos};
 use crate::codes::*;
 use crate::env::*;
 use crate::machine::{Ctx, Entry, Machine, R};
@@ -87,10 +86,15 @@ struct Binder<'a> {
 struct Passing {
     /// For each argument given.
     mults: Vec<Mult>,
+    /// So many of the arguments go to a function that has a name, and for which it is therefore
+    /// known who frees what it is given. The others go to the result of a call, a block or a field.
+    named: usize,
     /// The call has exactly the arguments of the declaration or of the type of the variable.
     complete: bool,
-    /// The call has at least those of the declaration.
-    runs: bool,
+    /// The call has fewer.
+    partial: bool,
+    /// Whether the result is a function, when that is known already.
+    function: Option<bool>,
     /// A function passed for a parameter that may be copied may borrow: what is called has a body,
     /// or is a variable (7.2, rule 9).
     lends: bool,
@@ -101,10 +105,9 @@ type Held = Vec<(u32, Span)>;
 
 pub(crate) struct Owner<'g, 'a> {
     globals: &'g Globals,
-    in_proc: bool,
     span: Span,
-    /// The type checker, made when a type has to be computed.
-    types: Option<Checker<'g>>,
+    /// What computes types, made when it is needed.
+    machine: Option<Machine<'g>>,
     scope: Vec<Binder<'a>>,
     /// The multiplicities of the variables of the loops around, the innermost last.
     loops: Vec<Vec<Mult>>,
@@ -144,8 +147,8 @@ fn arrows<'t>(mut ty: &'t TermRef, want: usize, mults: &mut Vec<Mult>) -> &'t Te
 }
 
 /// Checks the body of `f`, which is declared already (as its own calls need).
-pub(crate) fn check(globals: &Globals, f: &FnDecl, in_proc: bool) -> R<()> {
-    let mut o = Owner { globals, in_proc, span: f.span, types: None, scope: Vec::new(), loops: Vec::new() };
+pub(crate) fn check(globals: &Globals, f: &FnDecl) -> R<()> {
+    let mut o = Owner { globals, span: f.span, machine: None, scope: Vec::new(), loops: Vec::new() };
     for p in &f.params {
         o.bind(&p.name, p.mult, Ty::Known(&p.ty), p.span);
     }
@@ -446,6 +449,13 @@ impl<'g, 'a> Owner<'g, 'a> {
         for (i, (a, m)) in args.iter().copied().zip(&how.mults).enumerate() {
             match m {
                 Mult::Ghost => {}
+                Mult::Ref if i >= how.named => {
+                    if !self.argument_copyable(head, &args, i)? {
+                        let msg = "a function without a name borrows an argument, and nothing says who frees it".to_string();
+                        return self.refuse(E_OWN_FUNCTION, a.span(), msg);
+                    }
+                    uses = self.after(uses, a)?;
+                }
                 Mult::Ref => {
                     let (lent, anchor) = match self.lend(a)? {
                         Some(x) => x,
@@ -469,12 +479,58 @@ impl<'g, 'a> Owner<'g, 'a> {
                 Mult::Many | Mult::Linear => uses = self.after(uses, a)?,
             }
         }
-        if !how.runs && (!held.is_empty() || uses.of.iter().any(|(_, u)| u.consumed.is_some())) {
+        self.kept(t, (head, &args), &how)?;
+        self.apart(&uses, &held)?;
+        Ok((uses, held))
+    }
+
+    /// A call whose result is a function: that would hold what the call was given, and can be called
+    /// any number of times. An argument may be a value that has no name, so this asks how each is
+    /// passed and not what is used. (What runs inside of the arguments runs once, when the call is made.)
+    fn kept(&mut self, t: &'a TermRef, (head, args): (&TermRef, &[&TermRef]), how: &Passing) -> R<()> {
+        let owned: Vec<usize> = (0..args.len()).filter(|i| matches!(how.mults[*i], Mult::Linear | Mult::Ref)).collect();
+        if how.partial && !owned.is_empty() {
             let msg = "a call that waits for more arguments holds one that is linear or borrowed".to_string();
             return self.refuse(E_OWN_FUNCTION, t.span(), msg);
         }
-        self.apart(&uses, &held)?;
-        Ok((uses, held))
+        if how.partial || owned.is_empty() || !self.returns_function(head, args, how)? {
+            return Ok(());
+        }
+        for i in owned {
+            if !self.argument_copyable(head, args, i)? {
+                let msg = "the result of a call is a function, which might keep this linear or borrowed argument".to_string();
+                return self.refuse(E_OWN_FUNCTION, args[i].span(), msg);
+            }
+        }
+        Ok(())
+    }
+
+    fn returns_function(&mut self, head: &TermRef, args: &[&TermRef], how: &Passing) -> R<bool> {
+        if let Some(known) = how.function {
+            return Ok(known);
+        }
+        if let Term::Global { name, .. } = &**head {
+            let globals = self.globals;
+            let mut mults = Vec::new();
+            let result = globals.get(name).map(|g| arrows(&g.ty, args.len(), &mut mults));
+            if let (Some(result), true) = (result, mults.len() == args.len()) {
+                // The result of `fn id(ghost T: Own, x: T) -> T` is what is given for `T`.
+                let given = match &**result {
+                    Term::Var { idx, .. } => args.len().checked_sub(*idx as usize + 1).map(|i| args[i]),
+                    _ => None,
+                };
+                if self.no_arrow(given.unwrap_or(result)) {
+                    return Ok(false);
+                }
+                if let Some(Term::Var { idx, span }) = given.map(|t| &**t) {
+                    let b = self.var(*idx, *span)?;
+                    if matches!((b.ty, b.def), (Ty::Known(sort), None) if matches!(&**sort, Term::Own { .. } | Term::Type { .. })) {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(self.computed(head, args)?.1)
     }
 
     /// What is borrowed for as long as something runs is not consumed by what runs before it starts: rule 4,
@@ -511,26 +567,31 @@ impl<'g, 'a> Owner<'g, 'a> {
                     }
                 };
                 arrows(&g.ty, n, &mut mults);
+                let mut function = None;
                 if mults.len() < n {
-                    mults = self.computed(head, args)?.0;
+                    let (all, more) = self.computed(head, args)?;
+                    mults = all;
+                    function = Some(more);
                 }
-                // An argument beyond the declaration goes to a function that this one returned: consumed.
-                mults.iter_mut().skip(arity).filter(|m| **m == Mult::Ref).for_each(|m| *m = Mult::Linear);
-                Ok(Passing { mults, complete: n == arity, runs: n >= arity, lends })
+                Ok(Passing { mults, named: arity, complete: n == arity, partial: n < arity, function, lends })
             }
             Term::Var { idx, span } => {
-                if let Ty::Known(ty) = self.var(*idx, *span)?.ty {
+                let ty = self.var(*idx, *span)?.ty;
+                if let Ty::Known(ty) = ty {
                     let rest = arrows(ty, n, &mut mults);
                     if mults.len() == n && self.no_arrow(rest) {
-                        return Ok(Passing { mults, complete: true, runs: true, lends: true });
+                        return Ok(Passing { mults, named: n, complete: true, partial: false, function: Some(false), lends: true });
                     }
                 }
                 let (mults, more) = self.computed(head, args)?;
-                Ok(Passing { mults, complete: !more, runs: !more, lends: true })
+                match ty {
+                    Ty::Known(_) => Ok(Passing { mults, named: n, complete: !more, partial: more, function: Some(more), lends: true }),
+                    _ => Ok(Passing { mults, named: 0, complete: !more, partial: false, function: Some(more), lends: true }),
+                }
             }
             _ => {
                 let (mults, more) = self.computed(head, args)?;
-                Ok(Passing { mults, complete: !more, runs: !more, lends: true })
+                Ok(Passing { mults, named: 0, complete: !more, partial: false, function: Some(more), lends: true })
             }
         }
     }
@@ -686,17 +747,17 @@ impl<'g, 'a> Owner<'g, 'a> {
 
     // ----- types --------------------------------------------------------------------
 
-    /// The scope as the type checker has it.
-    fn context(&mut self) -> R<(Ctx, &mut Checker<'g>)> {
-        let (globals, span, in_proc) = (self.globals, self.span, self.in_proc);
-        let types = self.types.get_or_insert_with(|| Checker::new(Machine::new(globals, FUEL, span), in_proc));
+    /// The scope as the type checker has it, and what computes in it.
+    fn context(&mut self) -> R<(Ctx, &Machine<'g>)> {
+        let (globals, span) = (self.globals, self.span);
+        let m = &*self.machine.get_or_insert_with(|| Machine::new(globals, FUEL, span));
         let mut ctx = Ctx::default();
         for b in &self.scope {
             let ty = match b.ty {
                 Ty::Known(ty) => ty.clone(),
                 Ty::Equation => sort_term(Sort::Type(0)),
                 Ty::Field { of, ctor, index } => {
-                    let of = types.m.whnf(&ctx, &types.m.shift(of, index)?)?;
+                    let of = m.whnf(&ctx, &m.shift(of, index)?)?;
                     let (head, args) = spine(&of);
                     let Term::Global { name, .. } = &*head else {
                         return Err(Diag::new(E_INTERNAL, b.span, "a match on what is no data type"));
@@ -712,13 +773,13 @@ impl<'g, 'a> Owner<'g, 'a> {
                     };
                     let mut vals = args;
                     vals.extend((0..index).rev().map(var));
-                    types.m.rebind(&field.ty, &vals, 0)?
+                    m.rebind(&field.ty, &vals, 0)?
                 }
             };
-            let def = b.def.filter(|v| !types.m.opaque_value(v)).cloned();
+            let def = b.def.filter(|v| !m.opaque_value(v)).cloned();
             ctx.e.push(Entry { name: b.name.clone(), ty, mult: b.mult, def });
         }
-        Ok((ctx, types))
+        Ok((ctx, m))
     }
 
     /// Whether values of the type `ty`, in the scope as it is, may be copied.
@@ -746,53 +807,105 @@ impl<'g, 'a> Owner<'g, 'a> {
             }
             _ => {}
         }
-        let (mut ctx, types) = self.context()?;
-        types.copyable(&mut ctx, ty)
-    }
-
-    /// The type of `head` in the scope as it is.
-    fn head_type(types: &mut Checker<'g>, ctx: &mut Ctx, head: &TermRef) -> R<TermRef> {
-        match &**head {
-            Term::Global { name, span } => match types.m.g.get(name) {
-                Some(g) => Ok(g.ty.clone()),
-                None => Err(Diag::new(E_INTERNAL, *span, "an unknown name")),
-            },
-            Term::Var { idx, span } => match ctx.get(*idx).map(|e| e.ty.clone()) {
-                Some(ty) => types.m.shift(&ty, idx.saturating_add(1)),
-                None => Err(Diag::new(E_INTERNAL, *span, "an unknown variable")),
-            },
-            _ => types.infer(ctx, head, Mode::Runtime, Pos::Other),
-        }
+        let (mut ctx, m) = self.context()?;
+        may_copy(m, &mut ctx, ty)
     }
 
     /// The multiplicity of the parameter for each of `args`, from the computed type of `head`,
     /// and whether there are more parameters after them.
     fn computed(&mut self, head: &TermRef, args: &[&TermRef]) -> R<(Vec<Mult>, bool)> {
-        let (mut ctx, types) = self.context()?;
-        let mut ty = Self::head_type(types, &mut ctx, head)?;
+        let (mut ctx, m) = self.context()?;
+        let mut ty = type_of(m, &mut ctx, head)?;
         let mut mults = Vec::with_capacity(args.len());
         for a in args {
-            let Term::Pi { mult, cod, .. } = &*types.m.whnf(&ctx, &ty)? else {
+            let Term::Pi { mult, cod, .. } = &*m.whnf(&ctx, &ty)? else {
                 return Err(Diag::new(E_INTERNAL, a.span(), "an argument for what is no function"));
             };
             mults.push(*mult);
-            ty = types.m.subst1(cod, a)?;
+            ty = m.subst1(cod, a)?;
         }
-        let more = matches!(&*types.m.whnf(&ctx, &ty)?, Term::Pi { .. });
+        let more = matches!(&*m.whnf(&ctx, &ty)?, Term::Pi { .. });
         Ok((mults, more))
     }
 
     /// Whether the parameter for argument `i` of a call has a type whose values may be copied.
     fn argument_copyable(&mut self, head: &TermRef, args: &[&TermRef], i: usize) -> R<bool> {
-        let (mut ctx, types) = self.context()?;
-        let mut ty = Self::head_type(types, &mut ctx, head)?;
+        let (mut ctx, m) = self.context()?;
+        let mut ty = type_of(m, &mut ctx, head)?;
         for (k, a) in args.iter().enumerate() {
-            let Term::Pi { dom, cod, .. } = &*types.m.whnf(&ctx, &ty)? else { break };
+            let Term::Pi { dom, cod, .. } = &*m.whnf(&ctx, &ty)? else { break };
             if k == i {
-                return types.copyable(&mut ctx, dom);
+                return may_copy(m, &mut ctx, dom);
             }
-            ty = types.m.subst1(cod, a)?;
+            ty = m.subst1(cod, a)?;
         }
         Err(Diag::new(E_INTERNAL, head.span(), "an argument without a parameter"))
+    }
+}
+
+/// Whether values of the type `ty` may be copied: whether the type of its weak-head normal form is
+/// another sort than `Own`.
+fn may_copy(m: &Machine, ctx: &mut Ctx, ty: &TermRef) -> R<bool> {
+    let ty = m.whnf(ctx, ty)?;
+    // Functions and proofs.
+    if matches!(&*ty, Term::Pi { .. } | Term::Eq { .. } | Term::Type { .. } | Term::Own { .. }) {
+        return Ok(true);
+    }
+    let sort = type_of(m, ctx, &ty)?;
+    match &*m.whnf(ctx, &sort)? {
+        Term::Type { .. } => Ok(true),
+        Term::Own { .. } => Ok(false),
+        _ => Err(Diag::new(E_INTERNAL, ty.span(), "a type that is none")),
+    }
+}
+
+/// The type of `t`, which the type checker has accepted where it stands: it is read off and nothing is
+/// checked again, for what `auto` proved there does not follow from the types of the variables alone.
+fn type_of(m: &Machine, ctx: &mut Ctx, t: &TermRef) -> R<TermRef> {
+    let wrong = |span: Span| Err(Diag::new(E_INTERNAL, span, "a function or a type whose own type is not written down"));
+    match &**t {
+        Term::Global { name, span } => match m.g.get(name) {
+            Some(g) => Ok(g.ty.clone()),
+            None => wrong(*span),
+        },
+        Term::Var { idx, span } => match ctx.get(*idx).map(|e| e.ty.clone()) {
+            Some(ty) => m.shift(&ty, idx.saturating_add(1)),
+            None => wrong(*span),
+        },
+        Term::App { span, .. } => {
+            let (head, args) = call_of(t);
+            let mut ty = type_of(m, ctx, head)?;
+            for a in args {
+                let Term::Pi { cod, .. } = &*m.whnf(ctx, &ty)? else { return wrong(*span) };
+                ty = m.subst1(cod, a)?;
+            }
+            Ok(ty)
+        }
+        Term::Let { mult, name, ty: Some(ty), val, body, .. } => {
+            let def = Some(val).filter(|v| !m.opaque_value(v)).cloned();
+            ctx.e.push(Entry { name: name.clone(), ty: ty.clone(), mult: *mult, def });
+            let of_body = type_of(m, ctx, body);
+            ctx.e.pop();
+            m.subst1(&of_body?, val)
+        }
+        Term::Lam { mult, name, dom, body, span } => {
+            ctx.e.push(Entry { name: name.clone(), ty: dom.clone(), mult: *mult, def: None });
+            let of_body = type_of(m, ctx, body);
+            ctx.e.pop();
+            Ok(Rc::new(Term::Pi { mult: *mult, name: name.clone(), dom: dom.clone(), cod: of_body?, span: *span }))
+        }
+        Term::Match { scrut, motive: Some(motive), .. } => m.subst1(&motive.body, scrut),
+        Term::EqElim { rhs, motive, proof, span, .. } => {
+            let at = Rc::new(Term::App { fun: motive.clone(), arg: rhs.clone(), span: *span });
+            Ok(Rc::new(Term::App { fun: at, arg: proof.clone(), span: *span }))
+        }
+        Term::Loop { ret, .. } => Ok(ret.clone()),
+        // For the body of a lambda.
+        Term::Int { span, .. } => Ok(Rc::new(Term::Global { name: vow_core::builtins::I64.into(), span: *span })),
+        Term::Float { span, .. } => Ok(Rc::new(Term::Global { name: vow_core::builtins::F64.into(), span: *span })),
+        Term::Str { span, .. } => Ok(Rc::new(Term::Global { name: vow_core::builtins::STR.into(), span: *span })),
+        Term::Refl { ty, val, span } => Ok(Rc::new(Term::Eq { ty: ty.clone(), lhs: val.clone(), rhs: val.clone(), span: *span })),
+        Term::Pi { .. } | Term::Eq { .. } | Term::Type { .. } | Term::Own { .. } => Ok(sort_term(Sort::Type(0))),
+        _ => wrong(t.span()),
     }
 }

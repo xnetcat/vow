@@ -29,6 +29,7 @@ mod pretty;
 mod procs;
 mod proofs;
 mod rest;
+mod returned;
 mod short;
 mod signature;
 mod stack;
@@ -191,6 +192,16 @@ impl vow_linear::Signatures for Sigs<'_> {
             return Some(self.current.params.iter().map(|p| p.mult).collect());
         }
         self.env.param_mults(global)
+    }
+
+    fn result(&self, global: &str) -> Option<TermRef> {
+        if *self.current.name == *global {
+            return Some(self.current.ret.clone());
+        }
+        match self.env.globals.get(global)?.decl.as_deref() {
+            Some(Decl::Fn(f)) if *f.name == *global => Some(f.ret.clone()),
+            _ => None,
+        }
     }
 
     fn field(&self, ctor: &str, index: usize) -> Option<Param> {
@@ -446,6 +457,14 @@ impl Env {
                 out.extend(of(&c.fields));
                 Some(out)
             }
+            (Kind::Axiom, Some(Decl::Axiom(a))) => {
+                let (mut ty, mut out) = (&a.ty, Vec::new());
+                while let Term::Pi { mult, cod, .. } = &**ty {
+                    out.push(*mult);
+                    ty = cod;
+                }
+                Some(out)
+            }
             (Kind::Fn { arity, .. } | Kind::Proc { arity }, None) => pi_mults(&Ev::new(&self.globals), &g.ty, *arity),
             (Kind::Builtin(op), _) => pi_mults(&Ev::new(&self.globals), &g.ty, op.arity()),
             _ => None,
@@ -642,6 +661,7 @@ impl Env {
     ) -> Result<(TermRef, Alive), Vec<Diag>> {
         let is_proc = f.kind == FnKind::Proc;
         let mut ck = Checker::with_budget(&self.globals, is_proc, budget);
+        ck.aside = self.ownership.clone();
         ck.passing.known = alive;
         ck.passing.shown = self.watch.as_ref().map(|_| Vec::new());
         ck.rec = f.decreases.clone().map(|measure| Rc::new(RecInfo { name: f.name.clone(), arity: f.params.len(), measure }));

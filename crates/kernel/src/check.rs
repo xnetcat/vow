@@ -1,6 +1,7 @@
 //! The bidirectional checker of LANGUAGE.md section 6. Every successful check returns the
 //! elaborated term, with `Let.ty`, `Match.scrut_ty` and `Match.motive` filled in.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use vow_arith::{Expr, Fact, Rel};
@@ -16,6 +17,7 @@ use crate::passing::{is_try, Passing};
 use crate::place::{bind_lent, Lent};
 use crate::pretty::{mult_prefix, render as pretty, unique_names};
 use crate::procs::proc_result;
+use crate::returned::Given;
 use crate::short::{leaves_out, left_out};
 use crate::signature::is_no_value;
 use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, unshift, walk};
@@ -115,6 +117,8 @@ pub(crate) struct Ctx {
     pub mults: Vec<Mult>,
     /// Whether the variable is bound by a `let`.
     pub lets: Vec<bool>,
+    /// The functions among the variables that were read from a field, ascending (returned.rs).
+    pub functions: Vec<usize>,
 }
 
 impl Ctx {
@@ -143,6 +147,9 @@ impl Ctx {
             self.mults.pop();
             self.lets.pop();
         }
+        while self.functions.last().is_some_and(|l| *l >= self.depth()) {
+            self.functions.pop();
+        }
     }
 
     /// Takes the innermost `n` variables out.
@@ -154,6 +161,7 @@ impl Ctx {
             names: self.names.split_off(at),
             mults: self.mults.split_off(at),
             lets: self.lets.split_off(at),
+            functions: self.functions.split_off(self.functions.partition_point(|l| *l < at)),
         }
     }
 
@@ -164,6 +172,7 @@ impl Ctx {
         self.names.append(&mut other.names);
         self.mults.append(&mut other.mults);
         self.lets.append(&mut other.lets);
+        self.functions.append(&mut other.functions);
     }
 }
 
@@ -202,6 +211,8 @@ pub(crate) struct Checker<'g> {
     pub(crate) copied: u64,
     /// What is freed at each `?` (`passing`).
     pub(crate) passing: Passing,
+    /// See `Env::with_ownership_aside`.
+    pub(crate) aside: Option<Rc<RefCell<Vec<Diag>>>>,
 }
 
 /// `c` as the pattern of an arm.
@@ -247,6 +258,7 @@ impl<'g> Checker<'g> {
             tried: None,
             copied: 0,
             passing: Passing::default(),
+            aside: None,
         }
     }
 
@@ -851,6 +863,7 @@ impl<'g> Checker<'g> {
         // The function type before the last argument, and that argument's value.
         let mut before: Option<(V, V)> = None;
         let mut lent: Vec<Lent> = Vec::new();
+        let mut owned: Vec<Given> = Vec::new();
         let n = args.len();
         for (i, (arg, span)) in args.into_iter().enumerate() {
             let ty = fty.clone();
@@ -892,6 +905,9 @@ impl<'g> Checker<'g> {
                     }
                     fty = self.ev.inst(c, av.clone());
                     before = Some((ty.clone(), av));
+                    if am == Mode::Runtime && matches!(m, Mult::Linear | Mult::Ref) {
+                        owned.push(Given { index: i, mult: *m, ty: dom.clone(), span: arg.span() });
+                    }
                     if apos == Pos::Place && am == Mode::Runtime && !self.may_lend(ctx, &ae) && !self.is_linear(ctx, dom) {
                         lent.push(Lent { arg: i, name: pname.clone(), ty: self.quote(ctx, dom, arg.span())? });
                     }
@@ -919,6 +935,7 @@ impl<'g> Checker<'g> {
         }
         if mode == Mode::Runtime {
             self.projection_ok(ctx, head, nargs, &fty, t.span(), pos)?;
+            self.no_function_keeps(ctx, head, nargs, &owned, &fty);
         }
         let fty = self.proc_call(ctx, t, head, nargs, fty, (mode, pos))?;
         Ok((fe, fty))
@@ -1306,6 +1323,9 @@ impl<'g> Checker<'g> {
                 return Err(());
             }
             let v = vvar(ctx.depth());
+            if matches!(*fty, Val::Pi(..)) {
+                ctx.functions.push(ctx.depth());
+            }
             ctx.push_var(x.clone(), mult, fty);
             fenv.push(v);
             mults.push(mult);

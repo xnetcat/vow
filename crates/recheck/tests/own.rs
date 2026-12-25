@@ -230,6 +230,59 @@ fn functions_borrow_only_where_it_shows_for_how_long() {
         // A parameter that is a function holds nothing that is known here.
         ("ok", with("fn f(g: (x: i64) -> i64, s: Str) -> i64 { let n = g(Str.len(s)); Str.drop(s); n }")),
         ("E4107", with("fn add(a: i64, ref s: Str) -> i64 { a } fn f(ref s: Str) -> i64 { let g = both(fn(x: i64) => Str.len(s)); 0 }")),
+        // What it holds has no name: found by the changed programs of `crates/cli/tests/mutants.rs`.
+        ("E4107", with("fn f(n: i64) -> i64 { let g = Str.concat(Str.from_i64(n)); n }")),
+        ("E4107", with("fn f(n: i64) -> Str { { let k = n; Str.concat(Str.from_i64(k)) }(\"b\") }")),
+        ("E4107", with("type P : Own { p(a: Str, n: i64) } fn f(n: i64) -> i64 { let g = P.p(Str.from_i64(n)); n }")),
+    ];
+    all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
+}
+
+/// Rule 9 where the function that is called was computed, returned or read from a field, or where the
+/// result of a call is a function. `vow check` accepted most of these before the second checker came.
+#[test]
+fn what_a_call_returns_keeps_nothing_and_borrows_nothing() {
+    let g = "fn h(n: i64) -> (a: Str, ref b: Str) -> Str { Str.concat } fn len(n: i64) -> (ref s: Str) -> i64 { Str.len } \
+             fn part(ghost A: Own, f: (x: Str) -> A, s: Str) -> A { f(s) } fn idt(ghost T: Type, x: T) -> T { x } fn id(ghost T: Own, x: T) -> T { x } \
+             fn unused(n: i64) -> (ghost t: Str) -> i64 { fn(ghost t: Str) => n } \
+             type Len { l(g: (ref s: Str) -> i64) } type Eat { e(g: (s: Str) -> i64) } type Add { a(g: (a: Str, n: i64) -> Str) } ";
+    let with = |f: &str| format!("{g} {f}");
+    let cases = [
+        ("E4107", with("fn f(n: i64) -> i64 { let g = { let k = n; Str.concat }(Str.from_i64(n)); n }")),
+        ("E4107", with("fn f(n: i64) -> i64 { let g = h(1)(Str.from_i64(n)); n }")),
+        ("E4107", with("fn f(s: Str) -> i64 { let g = h(1)(s); 0 }")),
+        ("E4107", with("fn f(s: Str) -> i64 { let g = part((ref b: Str) -> Str, Str.concat, s); 0 }")),
+        ("ok", with("fn f(s: Str) -> Str { part(Str, fn(x: Str) => x, s) }")),
+        // Who would free what is lent to a function that nobody can name?
+        ("E4107", with("fn f(s: Str) -> i64 { let k = { let x = 1; Str.len }(s); Str.drop(s); k }")),
+        ("E4107", with("fn f(s: Str) -> i64 { { let x = 1; Str.len }(s) }")),
+        ("E4107", with("fn f(b: Bool, s: Str) -> i64 { (if b { Str.len } else { Str.len })(s) }")),
+        ("E4107", with("fn f(ref s: Str) -> i64 { len(3)(s) }")),
+        ("E4107", with("fn f(s: Str) -> Str { h(1)(s, \"b\") }")),
+        ("E4107", with("fn f(x: Len, ref s: Str) -> i64 { match x { l(g) => g(s) } }")),
+        ("E4107", with("fn f(x: Add, s: Str) -> i64 { match x { a(g) => { let k = g(s); 0 } } }")),
+        ("ok", with("fn f(x: Eat, s: Str) -> i64 { match x { e(g) => g(s) } }")),
+        ("E4101", with("fn f(x: Eat, s: Str) -> i64 { match x { e(g) => 0 } }")),
+        ("ok", with("fn f(x: Add, s: Str) -> Str { match x { a(g) => g(s, 1) } }")),
+        ("E4100", with("fn f(x: Eat, s: Str) -> i64 { match x { e(g) => g(s) + g(s) } }")),
+        ("ok", with("fn f(n: i64) -> i64 { { let x = n; i64.add(n) }(1) }")),
+        // What is ghost does not exist when it runs.
+        ("ok", with("fn f(n: i64, s: Str) -> Str { let k = unused(n)(s); s }")),
+        ("ok", with("fn f(n: i64, s: Str) -> Str { let k = { let x = n; unused(x) }(s); s }")),
+        ("ok", with("fn f(n: i64, s: Str) -> Str { let k = (if n < 0 { unused(n) } else { unused(1) })(s); s }")),
+        ("ok", with("axiom ax: (ghost s: Str) -> (n: i64) -> Eq(i64, n, n); fn f(n: i64, s: Str) -> Str { let k = ax(s, n); s }")),
+        ("E4107", with("axiom ax: (s: Str) -> (n: i64) -> Eq(i64, n, n); fn f(n: i64, s: Str) -> i64 { let k = ax(s); n }")),
+        // The type of what is called is written down; the proof in it does not follow from the types around it.
+        (
+            "ok",
+            with("fn f(ref s: Str, i: i64, ghost lo: 0 <= i) -> i64 { if i < Str.len(s) { { let b = Str.byte(s, i, auto, auto); i64.add(b) }(1) } else { 0 } }"),
+        ),
+        // Evaluated once, when the function is made.
+        ("ok", "fn f(s: Str) -> i64 { let g = i64.add({ let n = Str.len(s); Str.drop(s); n }); g(1) + g(2) }".into()),
+        ("ok", with("fn f(s: Str) -> i64 { let g = id((x: i64) -> i64, fn(x: i64) => x); Str.drop(s); g(1) }")),
+        // The limit of rules that see one declaration: `idt` gives back what it was given. Such a
+        // program is not built (E3003, `crates/cli/tests/mutants.rs`).
+        ("ok", with("fn f(s: Str) -> i64 { let g = idt((x: i64) -> i64, fn(x: i64) => x + Str.len(s)); Str.drop(s); g(1) }")),
     ];
     all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
 }
@@ -261,6 +314,11 @@ fn threads_share_only_what_is_borrowed() {
         ("E4108", with("proc f(s: Str) { spawn start(proc(x) => x + Str.len(s)); Str.drop(s) }")),
         ("E4108", with("proc f(s: Str) { let g: proc(x: i64) -> i64 = proc(x) => x + Str.len(s); spawn start(g); Str.drop(s) }")),
         ("ok", with("proc f(n: i64) { spawn start(proc(x) => x + n); }")),
+        // Only what has a body runs beside something else.
+        ("E2538", with("proc f(s: Str) { spawn Str.drop(s); }")),
+        ("E2538", with("proc f(s: chan.Sender(Str)) { spawn chan.close(s); }")),
+        ("E2538", with("proc f(n: i64) -> i64 { par let a = chan.new(i64, 1, auto), b = num(n); match a { ends(x, y) => { chan.close(x); chan.drop(y); b } } }")),
+        ("E2538", with("proc f(n: i64) -> i64 { par let b = num(n), a = io.print_i64(n); b }")),
     ];
     all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
 }

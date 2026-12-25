@@ -52,14 +52,14 @@
 //! - The marks of `par let` and `spawn` (docs/THREADS.md): complete calls, a spawned proc
 //!   that owns its arguments (`E2538`). A branch is checked in the context without the
 //!   results of the branches before it.
+//! - Ownership (7.2 to 7.4 and docs/THREADS.md 1 and 2; own.rs, `E41xx`): what is linear is
+//!   consumed once on every path, what is borrowed is not consumed, a borrow does not outlive
+//!   what it borrows, and nothing is borrowed and consumed by one call or `par let`.
 //! - Holes are rejected; `builtin`/`extern` declarations and axioms are accepted as
 //!   assumptions and listed by [`Rechecker::assumptions`]; `extern fn` is rejected.
 //!
 //! # What is not re-checked
 //!
-//! - Linear ownership (7.2): consumption, borrowing and the other ownership rules have
-//!   their own reference implementation (`vow-linear`). So is that no branch of a `par let`
-//!   consumes what another one borrows (`E2532`).
 //! - Which file a `builtin` declaration comes from (only the standard library may write
 //!   them), `export` signatures (9.4), and every lowering/runtime rule (E3xxx).
 //! - Anything that runs out of the reduction budget or the nesting limit: that is
@@ -624,7 +624,7 @@ impl Core {
         r.members().for_each(|f| self.declare_proc(f));
         let bodies = r.members().try_for_each(|f| {
             self.check_fn_body(f, true)?;
-            own::check(&self.globals, f, true)
+            own::check(&self.globals, f)
         });
         if bodies.is_err() {
             r.members().for_each(|f| {
@@ -649,7 +649,7 @@ impl Core {
         let arity = f.params.len();
         let kind = if is_proc { Kind::Proc { arity, body: true } } else { Kind::Fn { arity, body: None, rec_arg: None } };
         self.globals.insert(f.name.clone(), Global { ty: pis(&f.params, false, f.ret.clone()), kind });
-        let r = self.check_fn_body(f, is_proc).and_then(|found| own::check(&self.globals, f, is_proc).map(|()| found));
+        let r = self.check_fn_body(f, is_proc).and_then(|found| own::check(&self.globals, f).map(|()| found));
         let (rec_arg, lemma) = match r {
             Ok(x) => x,
             Err(e) => {

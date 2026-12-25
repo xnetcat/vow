@@ -105,6 +105,6 @@ pub const ALL: &[(&str, &str)] = &[
     (E_OWN_PLACE, "second ownership checker: a linear value is lent and is not a place"),
     (E_OWN_SHARED, "second ownership checker: a variable is borrowed and consumed by one call or by one `par let`"),
     (E_OWN_LOOP, "second ownership checker: a loop consumes a variable from outside of it"),
-    (E_OWN_FUNCTION, "second ownership checker: a function consumes what is outside of it, or borrows it where the function might be kept"),
+    (E_OWN_FUNCTION, "second ownership checker: a function consumes what is outside of it, or it borrows something or holds an argument where it might be kept"),
     (E_OWN_THREAD, "second ownership checker: a thread is given a borrow"),
 ];

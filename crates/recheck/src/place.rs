@@ -1,7 +1,7 @@
 //! The rules of docs/LANGUAGE.md on places (7.3) and on passing functions (5.5),
 //! from that text.
 //!
-//! What a borrowed part may be used for is checked by the ownership checker. Here: that no
+//! What a borrowed part may be used for is a rule of ownership (own.rs). Here: that no
 //! linear value is produced by a projection outside place position, and that the mark on a
 //! `match` that says whether it borrows agrees with what it looks at.
 

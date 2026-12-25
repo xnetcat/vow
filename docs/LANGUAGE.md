@@ -1381,14 +1381,34 @@ positions are ignored. Evaluation order is left to right.
    function argument is known by its lambda (5.5), and there one that borrows and is kept is
    `E2521`. A function cannot be kept in any other way (`E3003`, `E3004`).
 
-   A call with more arguments than the declaration has parameters (possible when the result is
-   itself a function) evaluates every extra argument as consumed.
+   A call whose result is a function takes no linear or borrowed argument either: the result might
+   keep it (`E2509`). In a generic call the result is what the type given for `T` says. A function
+   without a name (a block, the result of another call, a field of a data value) takes no borrowed
+   argument, since nothing would say who frees it (`E2509`); a linear one it consumes. Such calls are
+   checked because proofs use them. No program is built from them (`E3003`, `E3004`).
+
+   ```vow-error
+   // expect: E2509
+   fn joiner(n: i64) -> (a: Str, ref b: Str) -> Str { Str.concat }
+   fn bad(s: Str) -> i64 { let g = joiner(1)(s); 0 }
+   proc main() -> i64 { 0 }
+   ```
 10. A linear variable that is not consumed on some path is an error. There is no implicit drop:
     free a builtin value with its `drop` function and take a data value apart with `match`.
 
 Violations are `E25xx` errors. Each names the variable, where it was consumed and where it was
-used again or left unconsumed. The second checker does not check these rules (9.6 and README, the
-trusted base).
+used again or left unconsumed. The second checker checks the same rules on its own, by other means
+(`crates/recheck/src/own.rs`), and refuses with `E41xx` what breaks one. `crates/cli/tests/mutants.rs`
+changes functions of the library, the examples and the benchmarks at random, wants both to give the same
+verdict on each, and runs what both accept in the reference interpreter, which watches the heap.
+
+Three things follow from the rules and are easy to overlook:
+
+- A path that reaches a `match` without arms does not exist. Nothing has to be consumed on it.
+- What runs inside an argument runs once, when the call is made: `i64.add({ let n = Str.len(s); Str.drop(s); n })`
+  is a function that holds a number.
+- A copyable projection as a `ref` argument (a generic `ref x: T` with `T` = `i64`) borrows its root for the
+  whole call, like any place.
 
 ### 7.3 Places
 
@@ -1993,9 +2013,9 @@ without a name. What `derive` writes is declared at its word in the clause. `--s
 | `E1xxx` | Name resolution and desugaring |
 | `E2xxx` | Kernel (`E25xx`: the ownership checker; `E26xx`: the second checker) |
 | `E3xxx` | Lowering and code generation |
-| `E4xxx` | The driver: loading the files of a program |
+| `E4xxx` | The driver: loading the files of a program (`E41xx`: ownership and statements in the second checker) |
 
-Codes are stable: a code is never reused or renumbered. An `E26xx` on a declaration the kernel
+Codes are stable: a code is never reused or renumbered. An `E26xx` or `E41xx` on a declaration the kernel
 accepted means the two checkers disagree, a compiler bug to report, except `E2690` and `E2691`,
 which mean the second checker gave up (simplify or split the declaration).
 
