@@ -19,9 +19,10 @@ import "std/time.vow";
 import "std/sqlite/page.vow";
 
 // The write-ahead log: `end` is where the next frame goes, after the last one that a commit made count. `s0` and `s1` are the sums up
-// to there, over numbers with the highest byte first if `big`.
+// to there, over numbers with the highest byte first if `big`. `pages`: how many the database has after the last commit.
 type sqlite.Log {
-  log(file: i64, end: i64, salt: i64, salt2: i64, s0: i64, s1: i64, big: Bool, round: i64),
+  log(file: i64, end: i64, salt: i64, salt2: i64, s0: i64, s1: i64, big: Bool, round: i64,
+    pages: i64),
 }
 
 // Numbers about the file. `file`, `journal` and `wal` are open files of the disk or -1; a database in memory has no `file`.
@@ -629,7 +630,7 @@ proc sqlite.sums(ref s: Str, at: i64, n: i64, from: sqlite.Sums, big: Bool) -> s
   }
 }
 
-fn sqlite.no_log() -> sqlite.Log { sqlite.Log.log(-1, 0, 0, 0, 0, 0, false, 0) }
+fn sqlite.no_log() -> sqlite.Log { sqlite.Log.log(-1, 0, 0, 0, 0, 0, false, 0, 0) }
 
 fn sqlite.set_log(p: sqlite.Pager, l: sqlite.Log) -> sqlite.Pager {
   p with { m = p.m with { log = l } }
@@ -690,8 +691,9 @@ proc sqlite.read_frames(p: sqlite.Pager) -> sqlite.Pager {
                 break(p)
               }
             };
-            let l = l with { end = next, s0 = sums.a, s1 = sums.b };
-            let p = p with { m = p.m with { count = commit, log = l } };
+            let p = sqlite.set_log(
+              p, l with { end = next, s0 = sums.a, s1 = sums.b, pages = commit }
+            );
             continue(p, next, sums, sqlite.clear(new))
           }
         } else {
@@ -737,7 +739,7 @@ proc sqlite.open_log(p: sqlite.Pager) -> sqlite.Pager {
           sqlite.read_frames(sqlite.set_log(p, l with { file = n }))
         } else {
           let p = sqlite.no_frames(sqlite.forget(p));
-          let l = sqlite.Log.log(n, 32, salt, salt2, sums.a, sums.b, big, round);
+          let l = sqlite.Log.log(n, 32, salt, salt2, sums.a, sums.b, big, round, 0);
           sqlite.read_frames(sqlite.set_log(p, l))
         }
       },
@@ -806,7 +808,7 @@ proc sqlite.write_log(p: sqlite.Pager) -> sqlite.Pager {
     let s = sqlite.push_u32(sqlite.push_u32(sqlite.push_u32(s, round), salt), salt2);
     let sums = sqlite.sums(s, 0, 24, sqlite.Sums.sums(0, 0), false);
     let s = sqlite.push_u32(sqlite.push_u32(s, sums.a), sums.b);
-    sqlite.Head.head(s, sqlite.Log.log(l.file, 0, salt, salt2, sums.a, sums.b, false, round))
+    sqlite.Head.head(s, sqlite.Log.log(l.file, 0, salt, salt2, sums.a, sums.b, false, round, 0))
   } else {
     sqlite.Head.head("", l)
   };
@@ -848,6 +850,8 @@ proc sqlite.write_log(p: sqlite.Pager) -> sqlite.Pager {
   let end = at + Str.len(s);
   Str.drop(s);
   let p = sqlite.sync_file(p, l.file);
+  // A log that is new has a name that is new.
+  let p = if l.end < 32 { sqlite.sync_names(p) } else { p };
   let p = if sqlite.ok(p) {
     let pager(d, m, pages, dirty, frames, saves, fault) = p;
     let frames = loop (i: i64 = 0, frames: intmap.Map(i64) = frames) -> intmap.Map(i64) where 0 <= i {
@@ -857,7 +861,7 @@ proc sqlite.write_log(p: sqlite.Pager) -> sqlite.Pager {
         break(frames)
       }
     };
-    let l = l with { end = end, s0 = sums.a, s1 = sums.b };
+    let l = l with { end = end, s0 = sums.a, s1 = sums.b, pages = m.count };
     sqlite.Pager.pager(d, m with { log = l }, pages, dirty, frames, saves, fault)
   } else {
     // Perhaps all of it was written: it must not count later.
@@ -1008,6 +1012,12 @@ proc sqlite.look(p: sqlite.Pager, write: Bool) -> sqlite.Pager {
               let p = sqlite.read_head(p, s, bytes);
               Str.drop(s);
               let p = if p.m.walled { sqlite.open_log(sqlite.exclusive(p)) } else { p };
+              // The head of the file is older than the log.
+              let p = if p.m.walled && 32 < p.m.log.end && 0 < p.m.log.pages {
+                p with { m = p.m with { count = p.m.log.pages } }
+              } else {
+                p
+              };
               if write { sqlite.reserve(p) } else { p }
             },
           },
@@ -1283,7 +1293,7 @@ proc sqlite.open_pager(d: disk.Disk, create: Bool) -> sqlite.Pager {
   let opened(d, r) = disk.open(d, "", create);
   match r {
     ok(n) => sqlite.new_pager(d, sqlite.empty_meta(n, 4096)),
-    error(code) => sqlite.fail_io(sqlite.new_pager(d, sqlite.empty_meta(-1, 4096)), code),
+    error(code) => sqlite.fail_io(sqlite.new_pager(d, sqlite.empty_meta(1000000, 4096)), code),
   }
 }
 
