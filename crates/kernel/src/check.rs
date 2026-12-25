@@ -22,7 +22,7 @@ use crate::procs::proc_result;
 use crate::rest::Named;
 use crate::returned::Given;
 use crate::search::{Induction, Left};
-use crate::short::{leaves_out, left_out};
+use crate::short::{leaves_out, left_out, Converted};
 use crate::signature::is_no_value;
 use crate::suggest::false_when;
 use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, unshift, walk};
@@ -233,8 +233,9 @@ pub(crate) struct Checker<'g> {
     pub(crate) passing: Passing,
     /// The laws of instances that were checked (instances.rs).
     pub(crate) laws: Laws,
-    /// The terms that were made values of another type (refine.rs), with their places and the types they had.
-    pub(crate) converted: Vec<(Span, V)>,
+    /// The terms that were made values of another type (refine.rs), as far as they can say which type a call around them is
+    /// about (short.rs).
+    pub(crate) converted: Vec<Converted>,
     /// See `Env::with_ownership_aside`.
     pub(crate) aside: Option<Rc<RefCell<Vec<Diag>>>>,
 }
@@ -943,9 +944,9 @@ impl<'g> Checker<'g> {
             }
             _ => self.infer(ctx, head, mode, Pos::Other)?,
         };
-        let mut members = Members::new((head, &fty), &args, ready);
+        let mut members = Members::new((t.span(), head, &fty), &args, ready);
         if left_out(&args) > 0 || !given.is_empty() {
-            let found = self.follow(ctx, (head, &fty), &args, goal.as_ref(), given, mode)?;
+            let found = self.follow(ctx, (t.span(), head, &fty), &args, goal.as_ref(), given, mode)?;
             members.follow(found);
         }
         // The function type before the last argument, and that argument's value.
@@ -971,7 +972,7 @@ impl<'g> Checker<'g> {
                         None => {
                             let before = self.converted.len();
                             let checked = self.check_arg(ctx, arg, dom, am, apos);
-                            self.of_one_instance(ctx, &members, (i, dom), before)?;
+                            self.one_instance(ctx, members.call(), i, before)?;
                             checked
                         }
                     };

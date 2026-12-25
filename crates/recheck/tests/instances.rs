@@ -394,6 +394,32 @@ fn hidden(u: Unit) -> i64 {{ one(u, Size.small(P(A, B), u)) }}\n"
     });
 }
 
+/// A law is remembered with the values around it: the same variables with the same types can stand for other values.
+#[test]
+fn a_law_is_remembered_with_its_scope() {
+    vow_kernel::with_big_stack(|| {
+        // The kernel accepts it here, the second checker below.
+        let p = program(
+            "interface I(T: Own) { fn v(ref a: T) -> i64; law same(a: T, b: T) -> v(a) == v(b); }
+type D(n: i64) { d(v: i64, h: v == n) }
+instance I(D(n: i64)) { fn v(a) { a.v } law same(a, b) { ghost let x = a.h; ghost let y = b.h; auto } }
+type B(T: Type, n: i64) { b(x: T, k: i64, h: k == n) }
+instance I(B(T: Type, n: i64)) where T: I { fn v(a) { a.k } law same(a, b) { ghost let x = a.h; ghost let y = b.h; auto } }
+fn use(ghost T: Type, ghost a: T, ghost b: T) -> I.v(a) == I.v(b) where T: I { I.same(a, b) }
+fn up(n: i64) -> i64 decreases 0 { n + 1 }
+fn dn(n: i64) -> i64 decreases 0 { n - 1 }
+fn t(x: i64, c: Bool, ghost p: B(D(1), up(x)), ghost q: B(D(1), dn(x))) -> Unit {
+  if c { let n = up(x); let y = x; ghost let h: p.k == p.k = use(B(D(1), n), p, p); Unit.unit }
+  else { let n = dn(x); let y = x; ghost let h: q.k == q.k = use(B(D(1), n), q, q); Unit.unit }
+}\n",
+        );
+        let mut rc = Rechecker::new();
+        for d in &p.decls {
+            rc.add(d).unwrap_or_else(|e| panic!("the second checker refuses {}: {e:?}", d.name()));
+        }
+    });
+}
+
 /// A function is the one of an instance because its declaration says so, and not by its name.
 #[test]
 fn only_the_record_makes_an_instance() {

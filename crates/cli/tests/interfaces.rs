@@ -333,6 +333,74 @@ fn least(ghost T: Type, a: T, b: T) -> T where T: Rank { if Rank.le(a, b) { a } 
     assert_eq!(runs(&format!("{one}proc main() {{ let m: M = 3; print_line(least(2, m)); }}\n")), "2\n");
 }
 
+/// A part of an argument can be of another type than the whole argument: in a function, in a call, in a constructor. The
+/// answer is the same in both orders, and one with a type in front of it is taken.
+#[test]
+fn two_instances_inside_of_arguments() {
+    let i = "import \"std/option.vow\";
+interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; }
+instance Rank(i64) { fn le(a, b) { a <= b } }
+type M = i64 where 0 <= self
+instance Rank(M) { fn le(a, b) { b <= a } }
+type Pair(A: Type, B: Type) { p(a: A, b: B) }
+instance Rank(Pair(A: Type, B: Type)) where A: Rank, B: Rank { fn le(a, b) { Rank.le(a.a, b.a) } }
+type Opt(A: Type) { none, some(a: A) }
+instance Rank(Opt(A: Type)) where A: Rank { fn le(a, b) { match a { none => true, some(x) => match b { none => false, some(y) => Rank.le(x, y) } } } }
+type L(A: Type) { nil, cons(a: A, r: L(A)) }
+fn id(ghost T: Type, x: T) -> T { x }
+fn first(ghost T: Type, l: L(T), d: T) -> T where T: Rank { match l { nil => d, cons(a, _) => if Rank.le(a, d) { a } else { d } } }
+fn head(ghost T: Type, l: L(T)) -> L(T) where T: Rank { l }
+fn least(ghost T: Type, a: T, b: T) -> T where T: Rank { if Rank.le(a, b) { a } else { b } }
+fn lazy(ghost T: Type, a: T, f: (u: Unit) -> T) -> T where T: Rank { if Rank.le(a, f(Unit.unit)) { a } else { f(Unit.unit) } }
+fn all(ghost T: Type, a: T, f: (x: T) -> Bool) -> Bool where T: Rank { f(a) && Rank.le(a, a) }
+fn next(m: M) -> M { if m < 9 { m + 1 } else { m } }
+fn size(ghost T: Type, l: L(T)) -> i64 { 1 }\n";
+    let refused = [
+        "lazy(m, fn(u: Unit) => 5)",
+        "lazy(5, fn(u: Unit) => m)",
+        "lazy(m, fn(u: Unit) => if c { 5 } else { id(6) })",
+        "least(m, id(5))",
+        "least(id(5), m)",
+        "least(m, id(id(5)))",
+        "least(Pair.p(m, 1), Pair.p(5, 1))",
+        "least(Opt.some(m), Opt.some(5))",
+        "first(L.cons(5, L.nil()), m)",
+        "first(L.cons(m, L.nil()), 5)",
+        "head(L.cons(m, L.cons(5, L.nil())))",
+        "least(if c { 5 } else { m }, m)",
+        "least(m, { let x = 5; x })",
+        "least(m, least(m, 5))",
+        "Rank.le(m, id(5))",
+        "Rank.le(id(5), m)",
+    ];
+    let accepted = [
+        "least(m, next(5))",
+        "least(M, m, 5)",
+        "least(i64, 5, m)",
+        "lazy(M, m, fn(u: Unit) => 5)",
+        "lazy(i64, 5, fn(u: Unit) => m)",
+        "least(n, size(L.cons(m, L.nil())))",
+        "all(m, fn(x: M) => x <= 5)",
+        "least(m, least(M, m, 5))",
+        "least(m, { let x: M = 5; x })",
+        "least(Pair.p(m, 1), Pair.p(m, 5))",
+        "head(L.cons(5, L.nil()))",
+    ];
+    let mut text = i.to_string();
+    let first = i.lines().count() + 1;
+    for call in refused.iter().chain(&accepted) {
+        text += &format!("fn t{}(m: M, n: i64, c: Bool) -> i64 {{ let r = {call}; 1 }}\n", text.lines().count() + 1);
+    }
+    let out = check(&text);
+    let at = |code: &str| -> Vec<usize> {
+        let line = |l: &str| l.split_once(&format!(": error[{code}]")).and_then(|(at, _)| at.rsplit(':').nth(1)?.parse().ok());
+        out.lines().filter_map(line).collect()
+    };
+    let wanted: Vec<usize> = (first..first + refused.len()).collect();
+    assert_eq!(at("E1127"), wanted, "{out}");
+    assert!(out.contains(&format!("{} error(s)", refused.len())), "{out}");
+}
+
 /// By hand a function of one's own can be given, but not that of the instance of another type.
 #[test]
 fn the_function_of_another_instance_by_hand() {

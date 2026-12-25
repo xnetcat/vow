@@ -24,7 +24,7 @@ use vow_core::{Decl, Diag, FnKind, Form, Link, Mult, Name, Span, Term, TermRef};
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::globals::Kind;
-use crate::instances::{about, instance, mark};
+use crate::instances::{about, asked_of, instance, mark};
 use crate::pretty::render;
 use crate::procs::proc_result;
 use crate::term_util::{global, has_hole, has_var, mk, spine, walk};
@@ -48,8 +48,31 @@ pub(crate) fn leaves_out(t: &Term) -> bool {
     matches!(t, Term::App { .. }) && left_out(&spine(t).1) > 0
 }
 
+/// A term that was made a value of another type, where that says which type the call around it is about.
+pub(crate) struct Converted {
+    /// The place of the term that has the new type because of it: the term itself, or a call around it.
+    pub at: Span,
+    /// The place of the term itself.
+    pub of: Span,
+    pub from: V,
+    pub to: V,
+}
+
+/// A call, as [`Checker::one_instance`] looks at it.
+#[derive(Clone, Copy)]
+pub(crate) struct Asking<'a> {
+    pub span: Span,
+    pub head: &'a Term,
+    /// The type of `head`.
+    pub ty: &'a V,
+    pub args: &'a [(&'a TermRef, Span)],
+    /// Which of the arguments left out the expected type said.
+    pub by_goal: &'a [bool],
+}
+
 /// A call whose first arguments are being found.
 struct Call<'a> {
+    span: Span,
     head: &'a Term,
     ty: V,
     args: &'a [(&'a TermRef, Span)],
@@ -57,8 +80,8 @@ struct Call<'a> {
     found: Vec<Option<V>>,
     /// The terms for those that are members of an instance ([`crate::instances`]).
     members: Vec<Option<TermRef>>,
-    /// Whether the type that the call is expected to have says one of them.
-    by_goal: bool,
+    /// Which of them the type says that the call is expected to have.
+    by_goal: Vec<bool>,
     /// The values of the arguments after them, as far as they were checked.
     rest: Vec<V>,
     mode: Mode,
@@ -159,20 +182,29 @@ impl Checker<'_> {
 
     /// Finds the arguments that the call `head(args)` leaves out. Returns the first arguments of the
     /// call, elaborated: at least those left out, and as many after them as had to be looked at.
-    /// `given` are the arguments after those left out that are elaborated already, with their types. Also returns whether
-    /// the expected type says what one of those left out is.
+    /// `given` are the arguments after those left out that are elaborated already, with their types. Also returns which
+    /// of those left out the expected type says.
     pub(crate) fn follow(
         &mut self,
         ctx: &mut Ctx,
-        (head, ty): (&Term, &V),
+        (whole, head, ty): (Span, &Term, &V),
         args: &[(&TermRef, Span)],
         goal: Option<&V>,
         given: Vec<(TermRef, V)>,
         mode: Mode,
-    ) -> R<(Vec<TermRef>, bool)> {
+    ) -> R<(Vec<TermRef>, Vec<bool>)> {
         let m = left_out(args);
-        let mut call =
-            Call { head, ty: ty.clone(), args, found: vec![None; m], members: vec![None; m], by_goal: false, rest: Vec::new(), mode };
+        let mut call = Call {
+            span: whole,
+            head,
+            ty: ty.clone(),
+            args,
+            found: vec![None; m],
+            members: vec![None; m],
+            by_goal: vec![false; m],
+            rest: Vec::new(),
+            mode,
+        };
         // Which are shown by the type of an argument, and what the whole call has as its type.
         // A member of an instance follows from the type before it, and from nothing else.
         let mut shown: Vec<bool> = args.iter().take(m).map(|(a, _)| mark(a).is_some()).collect();
@@ -205,12 +237,12 @@ impl Checker<'_> {
         // `option.Option.some(3)` where an `option.Option(Month)` is expected: the argument alone would say `i64`.
         for (k, v) in from_goal.iter().enumerate().filter(|(k, _)| shown[*k]) {
             call.found[k] = v.clone().filter(|v| self.mentions_refinement(v));
-            call.by_goal |= call.found[k].is_some();
+            call.by_goal[k] = call.found[k].is_some();
         }
         if shown.contains(&false) {
             for (k, v) in from_goal.into_iter().enumerate().filter(|(k, _)| !shown[*k]) {
                 match v {
-                    Some(v) => call.found[k] = Some(v),
+                    Some(v) => (call.found[k], call.by_goal[k]) = (Some(v), true),
                     None => return self.not_known(ctx, &call, k, goal),
                 }
             }
@@ -307,50 +339,91 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Refuses argument `i` of the call `head(args)`, whose parameter has the type `dom`, when `dom` is the type whose
-    /// instance is meant and the argument by itself is of another type with an instance: `least(m, 2)` for a `Month` and
-    /// an `i64`. The order of the arguments must not choose. `ty` is the type of `head`, and `converted` are the terms
-    /// that were made values of another type.
-    pub(crate) fn one_instance(
-        &mut self,
-        ctx: &Ctx,
-        (head, ty): (&Term, &V),
-        args: &[(&TermRef, Span)],
-        (i, dom): (usize, &V),
-        converted: &[(Span, V)],
-    ) -> R<()> {
-        if converted.is_empty() || !args.iter().any(|(a, _)| mark(a).is_some()) {
+    /// Which arguments left out the type `ty` mentions, in a context of `d` variables. A type that is not known to say
+    /// so mentions `all` of them.
+    fn mentioned_in(&self, d: usize, ty: &V, all: usize, out: &mut Vec<usize>) {
+        match &**ty {
+            Val::Neu(head, sp) => {
+                match head {
+                    Head::Var(l) if *l >= PLACE => out.push(l - PLACE),
+                    Head::Match(_) | Head::Elim(_) => out.extend(0..all),
+                    _ => {}
+                }
+                sp.iter().for_each(|a| self.mentioned_in(d, a, all, out));
+            }
+            Val::Eq(a, x, y) => [a, x, y].into_iter().for_each(|v| self.mentioned_in(d, v, all, out)),
+            Val::Pi(_, _, dom, c) => {
+                self.mentioned_in(d, dom, all, out);
+                self.mentioned_in(d + 1, &self.ev.inst(c, vvar(d)), all, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the type `ty` has its own function for the member `member`: that of an instance, or a parameter.
+    fn has_own(&self, ctx: &Ctx, ty: &V, member: &str) -> bool {
+        match &**ty {
+            Val::Neu(Head::Global(d), _) => instance(self.ev.g, d, member).is_some(),
+            Val::Neu(Head::Var(l), sp) if sp.is_empty() => {
+                let Some(of) = ctx.names.get(*l) else { return false };
+                ctx.names[l + 1..].iter().any(|n| asked_of(n, of) == Some(member))
+            }
+            _ => false,
+        }
+    }
+
+    /// Refuses the call when it leaves out a type that an instance is found for, and argument `i`, which was just checked,
+    /// has a value of one type with an instance made one of another: `least(m, 2)` for a `Month` and an `i64`. The order
+    /// of the arguments would choose. `before` is how many conversions there were before the argument.
+    ///
+    /// The value can be anywhere in the argument where the type of the whole follows from it: at the end of a `let`, in
+    /// an arm, in a lambda, or in a call in the same way, such as `id(2)` or `Option.some(2)`. So what was converted in the
+    /// argument is kept for the calls around this one when the type of this one mentions what it was converted to.
+    #[inline(never)]
+    pub(crate) fn one_instance(&mut self, ctx: &Ctx, call: Asking, i: usize, before: usize) -> R<()> {
+        if self.converted.len() == before {
             return Ok(());
         }
-        // The parameter has the type that is left out, and the call needs an instance for it.
-        let before: Vec<V> = (0..i).map(|k| vvar(PLACE + k)).collect();
-        let of = match self.parameter(ty, before).as_ref().map(|p| &*p.ty) {
-            Some(Val::Neu(Head::Var(l), sp)) if *l >= PLACE && sp.is_empty() => *l - PLACE,
-            _ => return Ok(()),
-        };
-        let left_out = args.get(of).is_some_and(|(a, _)| matches!(***a, Term::LeftOut { .. }));
-        let member = (0..args.len()).filter(|k| about(args, *k) == Some(of)).find_map(|k| mark(args[k].0));
-        let Some(member) = member.filter(|_| left_out) else { return Ok(()) };
-        let mut results = Vec::new();
-        let mut todo: Vec<&Term> = vec![args[i].0];
+        let mut converted = self.converted.split_off(before);
+        let mut ends = Vec::new();
+        let mut todo: Vec<&Term> = vec![call.args[i].0];
         while let Some(t) = todo.pop() {
             match t {
-                Term::Let { body, .. } => todo.push(body),
+                Term::Let { body, .. } | Term::Lam { body, .. } => todo.push(body),
                 Term::Match { arms, .. } => todo.extend(arms.iter().map(|a| &*a.body)),
-                _ => results.push(t.span()),
+                _ => ends.push(t.span()),
             }
         }
-        let has = |ty: &V| matches!(&**ty, Val::Neu(Head::Global(d), _) if instance(self.ev.g, d, member).is_some());
-        let Some((span, ty)) = converted.iter().find(|(at, ty)| results.contains(at) && has(ty) && has(dom)) else { return Ok(()) };
-        let (interface, a, b) = (member.rsplit_once('.').map_or("", |n| n.0), self.show(ctx, dom), self.show(ctx, ty));
-        let d = Diag::new(
-            E_TWO_INSTANCES,
-            *span,
-            format!("the arguments of this call are a `{a}` and a `{b}`, and each has its own `{interface}`"),
-        )
-        .note(format!("hint: write the type that is meant: `{}({a}, ..)` or `{0}({b}, ..)`", render(head, &[])));
-        self.diags.push(d);
-        Err(())
+        converted.retain(|c| ends.contains(&c.at));
+        let places = |n: usize| (0..n).map(|k| vvar(PLACE + k));
+        let Some(dom) = self.parameter(call.ty, places(i)).filter(|_| !converted.is_empty()) else { return Ok(()) };
+        let (d, m) = (ctx.depth(), left_out(call.args));
+        let mut mentioned = Vec::new();
+        self.mentioned_in(d, &dom.ty, m, &mut mentioned);
+        mentioned.retain(|k| *k < m && mark(call.args[*k].0).is_none());
+        let asked = (0..m).filter_map(|k| Some((about(call.args, k)?, mark(call.args[k].0)?)));
+        for (_, member) in asked.filter(|(of, _)| mentioned.contains(of) && !call.by_goal.get(*of).copied().unwrap_or(false)) {
+            let Some(c) = converted.iter().find(|c| self.has_own(ctx, &c.from, member) && self.has_own(ctx, &c.to, member)) else {
+                continue;
+            };
+            let (interface, a, b) = (member.rsplit_once('.').map_or("", |n| n.0), self.show(ctx, &c.to), self.show(ctx, &c.from));
+            let d = Diag::new(
+                E_TWO_INSTANCES,
+                c.of,
+                format!("the arguments of this call are a `{a}` and a `{b}`, and each has its own `{interface}`"),
+            )
+            .note(format!("hint: write the type that is meant: `{}({a}, ..)` or `{0}({b}, ..)`", render(call.head, &[])));
+            self.diags.push(d);
+            return Err(());
+        }
+        let mut of_whole = Vec::new();
+        if let Some(ty) = self.applied(call.ty, places(call.args.len())) {
+            self.mentioned_in(d, &ty, m, &mut of_whole);
+        }
+        if mentioned.iter().any(|k| of_whole.contains(k)) {
+            self.converted.extend(converted.into_iter().map(|c| Converted { at: call.span, ..c }));
+        }
+        Ok(())
     }
 
     /// Checks `t`, a member of an instance, as an argument. One of a type with parameters is written as
@@ -395,13 +468,10 @@ impl Checker<'_> {
             let av = self.eval(ctx, &ae);
             return Ok((ae, av));
         }
+        let before = self.converted.len();
         let ae = if given.is_none() && self.known(ctx, &dom.ty).is_some() {
-            let before = self.converted.len();
             let r = self.check_arg(ctx, arg, &dom.ty, am, pos);
-            let converted = self.converted.split_off(before);
-            if !call.by_goal {
-                self.one_instance(ctx, (call.head, &call.ty), call.args, (i, &dom.ty), &converted)?;
-            }
+            self.one_instance(ctx, call.asking(), i, before)?;
             if r.is_err() {
                 self.note_waiting(call.head, (i, call.args.len(), left_out(call.args)), arg.span());
             }
@@ -420,7 +490,11 @@ impl Checker<'_> {
                     self.read(ctx.depth(), ctx.depth(), &dom.ty, &ty, &mut call.found);
                     (ae, ty)
                 }
-                None => self.read_argument(ctx, call, i, arg, &dom.ty, (am, pos))?,
+                None => {
+                    let read = self.read_argument(ctx, call, i, arg, &dom.ty, (am, pos));
+                    self.one_instance(ctx, call.asking(), i, before)?;
+                    read?
+                }
             };
             if is_hole(&ty) {
                 return Err(());
@@ -891,6 +965,10 @@ impl Checker<'_> {
 }
 
 impl Call<'_> {
+    fn asking(&self) -> Asking<'_> {
+        Asking { span: self.span, head: self.head, ty: &self.ty, args: self.args, by_goal: &self.by_goal }
+    }
+
     /// The values of the arguments before number `i`: a place for one that is not known.
     fn before(&self, i: usize) -> Vec<V> {
         let found = self.found.iter().enumerate().map(|(k, v)| v.clone().unwrap_or_else(|| vvar(PLACE + k)));

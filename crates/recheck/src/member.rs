@@ -119,7 +119,8 @@ pub(crate) fn unelaborated(g: &Globals, d: &Decl) -> Option<(&'static str, Span,
 pub(crate) struct Known {
     mark: u64,
     law: Short,
-    scope: Vec<TermRef>,
+    /// The types and the values of the variables.
+    scope: Vec<(TermRef, Option<TermRef>)>,
     ty: TermRef,
 }
 
@@ -260,10 +261,18 @@ impl Checker<'_> {
         let mut n = 0;
         mark(&apps(global(&law.name), &law.args), &mut n);
         let closed = self.m.fv(t)? == 0;
-        let scope = |ctx: &Ctx| if closed { Vec::new() } else { ctx.e.iter().map(|e| e.ty.clone()).collect::<Vec<_>>() };
-        let here = scope(ctx);
+        // The value of a `let` belongs to its scope as much as its type: two arms of a `match` can have the same names.
+        let here: Vec<(TermRef, Option<TermRef>)> =
+            if closed { Vec::new() } else { ctx.e.iter().map(|e| (e.ty.clone(), e.def.clone())).collect() };
+        let is = |(a, x): &(TermRef, Option<TermRef>), (b, y): &(TermRef, Option<TermRef>)| {
+            Rc::ptr_eq(a, b)
+                && match (x, y) {
+                    (Some(x), Some(y)) => Rc::ptr_eq(x, y),
+                    (x, y) => x.is_none() && y.is_none(),
+                }
+        };
         for k in &self.laws {
-            let same = k.mark == n && k.scope.len() == here.len() && k.scope.iter().zip(&here).all(|(a, b)| Rc::ptr_eq(a, b));
+            let same = k.mark == n && k.scope.len() == here.len() && k.scope.iter().zip(&here).all(|(a, b)| is(a, b));
             if same && self.same_law(&k.law, &law)? {
                 return Ok(k.ty.clone());
             }

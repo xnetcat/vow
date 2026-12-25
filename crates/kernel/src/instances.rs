@@ -29,7 +29,7 @@ use crate::codes::*;
 use crate::globals::{Globals, Kind};
 use crate::hash::term_bytes;
 use crate::pretty::render;
-use crate::short::left_out;
+use crate::short::{left_out, Asking};
 use crate::term_util::{mk, spine, unshift, walk};
 use crate::value::{vbad, Ev, Head, Val, V};
 
@@ -124,14 +124,15 @@ pub(crate) fn calls_member(t: &Term) -> bool {
 /// What [`Checker::infer_call`] knows of the instances that a call is about. All that looks into it is out of line: what is
 /// in that function itself takes space on the stack for every call in a call.
 pub(crate) struct Members<'a> {
+    span: Span,
     head: &'a Term,
     /// The type of `head`.
     ty: V,
     args: &'a [(&'a TermRef, Span)],
     /// The arguments that are elaborated already.
     ready: Vec<Option<TermRef>>,
-    /// Whether the expected type said what the call leaves out, and no argument.
-    by_goal: bool,
+    /// Which of the arguments left out the expected type said, and no argument.
+    by_goal: Vec<bool>,
     /// For each argument that is a mark the argument whose type it is about; empty when there is no mark.
     about: Vec<Option<usize>>,
     /// The type that the marks after it are about.
@@ -142,16 +143,20 @@ pub(crate) struct Members<'a> {
 
 impl<'a> Members<'a> {
     #[inline(never)]
-    pub(crate) fn new((head, ty): (&'a Term, &V), args: &'a [(&'a TermRef, Span)], ready: Vec<Option<TermRef>>) -> Self {
+    pub(crate) fn new((span, head, ty): (Span, &'a Term, &V), args: &'a [(&'a TermRef, Span)], ready: Vec<Option<TermRef>>) -> Self {
         let marks = args.iter().any(|(a, _)| mark(a).is_some());
         let about = if marks { (0..args.len()).map(|i| mark(args[i].0).and_then(|_| about(args, i))).collect() } else { Vec::new() };
-        Members { head, ty: ty.clone(), args, ready, by_goal: false, about, of: None, type_before: None }
+        Members { span, head, ty: ty.clone(), args, ready, by_goal: Vec::new(), about, of: None, type_before: None }
     }
 
     /// Takes what [`Checker::follow`] found.
     #[inline(never)]
-    pub(crate) fn follow(&mut self, (ready, by_goal): (Vec<TermRef>, bool)) {
+    pub(crate) fn follow(&mut self, (ready, by_goal): (Vec<TermRef>, Vec<bool>)) {
         (self.ready, self.by_goal) = (ready.into_iter().map(Some).collect(), by_goal);
+    }
+
+    pub(crate) fn call(&self) -> Asking<'_> {
+        Asking { span: self.span, head: self.head, ty: &self.ty, args: self.args, by_goal: &self.by_goal }
     }
 
     /// Whether the marks after argument `i` are about it.
@@ -224,13 +229,16 @@ impl Ev<'_> {
     }
 }
 
+/// The bytes of a law, and where the values of its variables are.
+type LawAt = (Vec<u8>, Vec<usize>);
+
 /// The types of the laws that were checked, by what they are and where: a law is the argument of every function on
 /// the way to a nested type, and has the same type each time.
 #[derive(Default)]
 pub(crate) struct Laws {
-    /// By the bytes of the law and, unless it mentions no variable, the value of the innermost one at that place, which is
-    /// another one in each scope.
-    known: std::collections::HashMap<(Vec<u8>, usize), (Option<V>, V)>,
+    /// By the bytes of the law and the values of the variables that it mentions: the same `let` in two arms of a `match` can
+    /// have two values. They are kept, so that no other value gets the place in memory of one of them.
+    known: std::collections::HashMap<LawAt, (Vec<V>, V)>,
 }
 
 impl Checker<'_> {
@@ -333,16 +341,6 @@ impl Checker<'_> {
         Ok(is_member.then(|| self.check_member(ctx, arg, dom, mode)))
     }
 
-    /// After argument `i` was checked: see [`Checker::one_instance`]. `before` is how many terms were converted before it.
-    #[inline(never)]
-    pub(crate) fn of_one_instance(&mut self, ctx: &Ctx, members: &Members, (i, dom): (usize, &V), before: usize) -> R<()> {
-        let converted = self.converted.split_off(before);
-        if members.by_goal {
-            return Ok(());
-        }
-        self.one_instance(ctx, (members.head, &members.ty), members.args, (i, dom), &converted)
-    }
-
     /// Argument `i` for the parameter `name` is `ae`. What a program writes there for a member is looked at.
     #[inline(never)]
     pub(crate) fn stands_there(&mut self, ctx: &Ctx, members: &mut Members, i: usize, name: &Name, ae: &TermRef) -> R<()> {
@@ -367,13 +365,18 @@ impl Checker<'_> {
         if mode != Mode::Ghost || !is_recorded(self.ev.g, name, member) {
             return unknown(self);
         }
-        let closed = args.iter().all(|a| {
-            let mut free = false;
-            walk(a, 0, &mut |t, k| free |= matches!(t, Term::Var { idx, .. } if *idx as usize >= k as usize));
-            !free
-        });
-        let at = if closed { None } else { ctx.env.last().cloned() };
-        let key = (term_bytes(t), at.as_ref().map_or(0, |v| Rc::as_ptr(v) as usize));
+        let mut free = std::collections::BTreeSet::new();
+        for a in &args {
+            walk(a, 0, &mut |t, k| {
+                if let Term::Var { idx, .. } = t {
+                    free.extend((*idx as usize).checked_sub(k as usize));
+                }
+            });
+        }
+        let Some(at) = free.iter().map(|i| ctx.env.iter().rev().nth(*i).cloned()).collect::<Option<Vec<V>>>() else {
+            return unknown(self);
+        };
+        let key = (term_bytes(t), at.iter().map(|v| Rc::as_ptr(v) as usize).collect());
         self.ev.budget.charge(1 + key.0.len() as u64 / 16);
         if let Some((_, ty)) = self.laws.known.get(&key) {
             return Ok((mk(t.clone()), ty.clone()));
@@ -508,7 +511,7 @@ impl Checker<'_> {
         }
         let (of, ready) = if left_out(&args) > 0 {
             let fty = g.ty.clone();
-            let mut found = self.follow(ctx, (head, &fty), &args, goal, std::mem::take(given), mode)?.0.into_iter();
+            let mut found = self.follow(ctx, (t.span(), head, &fty), &args, goal, std::mem::take(given), mode)?.0.into_iter();
             let Some(of) = found.next() else { return Err(()) };
             (of, found.skip(marks).map(Some).collect())
         } else {

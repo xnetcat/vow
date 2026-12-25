@@ -13,6 +13,7 @@ use vow_core::{Arm, DataDecl, Diag, Motive, Mult, Name, Run, Span, Term, TermRef
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::pretty::FIELD_MOTIVE;
+use crate::short::Converted;
 use crate::term_util::{has_loop, mk, shift};
 use crate::value::{vvar, V};
 
@@ -116,7 +117,7 @@ impl Checker<'_> {
         let pairs = (0..from.len()).flat_map(|i| (0..to.len()).map(move |j| (i, j)));
         let (i, j) = pairs.filter(|(i, j)| self.conv(ctx, &from[*i], &to[*j])).min_by_key(|(i, j)| i + j)?;
         if i + j > 0 {
-            self.converted.push((t.span(), ty.clone()));
+            self.converted.push(Converted { at: t.span(), of: t.span(), from: ty.clone(), to: goal.clone() });
         }
         if i == 0 && j > 0 {
             self.find(t.span(), Slot::Refines, |me| {
