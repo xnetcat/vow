@@ -72,6 +72,12 @@ fn vec() {
     passes("vec");
 }
 
+/// What makes values for tests, which talks to `vow test` through two functions that are built in.
+#[test]
+fn gen() {
+    passes("gen");
+}
+
 /// Compares `std/NAME.vow` with Node: `tests/std/peer/NAME.mjs` makes random and damaged inputs and knows
 /// the answers, `tests/std/peer/NAME.vow` answers them.
 fn agrees_with_node(name: &str) {
