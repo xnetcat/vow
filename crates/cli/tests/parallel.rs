@@ -123,7 +123,7 @@ fn mix(x: i64) -> i64 {
   i64.xor(x, i64.shl(x, 17))
 }
 proc pause(seed: i64) -> i64 {
-  let r = i64.and(mix((seed * 7919) + 12345), 65535);
+  let r = i64.and(mix((seed *% 7919) +% 12345), 65535);
   if r < 200 {
     match time.sleep(r * 100) { ok => 0, error(code) => 0 }
   } else {

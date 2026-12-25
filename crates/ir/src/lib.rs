@@ -48,7 +48,7 @@
 //!
 //! `AddOrStop(a, b, text)` is `Add(a, b)` if the exact sum is an `I64`; `SubOrStop` and `MulOrStop` are alike. If it is
 //! not, the program ends as `Abort(134)` does, after what `text` says went to standard error. `text` is an `Int`, not negative and
-//! below 2^31, the address of a message: the eight bytes there are its length, and it starts 16 bytes after them. It is
+//! below 2^31, the address of a message: the eight bytes there are its length, not 0, and it starts 16 bytes after them. It is
 //! there when the program starts (`Program::data`), and nothing changes it. In WebAssembly the host gets
 //! `abort(134 + 256 * text)` and reads the message from the memory; the interpreter ends with the same number.
 //!
