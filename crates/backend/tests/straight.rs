@@ -650,6 +650,37 @@ fn what_is_worth_a_join_depends_on_the_machine() {
     compare_all(&[quotients, roots].map(|p| ("a join".to_string(), p)));
 }
 
+/// The differences between five numbers, each of which goes into four of them. Two of them alone are not worth putting
+/// their numbers together, but all ten share that.
+#[test]
+fn stores_that_pay_only_together() {
+    let differences = |several: bool| {
+        on_arrays(ProgramBuilder::new(), |fb, a, b| {
+            let all: Vec<(i64, i64)> = (0..5).flat_map(|i| (i + 1..5).map(move |j| (i, j))).collect();
+            let mut points: Vec<Expr> = Vec::new();
+            let mut lets: Vec<(LocalId, Expr)> = Vec::new();
+            for k in 0..5 {
+                let l = fb.fresh(Ty::F64);
+                lets.push((l, fload(at(&a, 2 * k))));
+                points.push(Expr::Local(l));
+            }
+            let mut body = Expr::Unit;
+            for (n, (i, j)) in all.into_iter().enumerate().take(if several { 10 } else { 2 }) {
+                let d = prim(PrimOp::FSub, vec![points[i as usize].clone(), points[j as usize].clone()]);
+                body = fb.seq(fstore(at(&b, n as i64), d), body);
+            }
+            lets.into_iter().rev().fold(body, |body, (local, val)| Expr::Let { local, val: Box::new(val), body: Box::new(body) })
+        })
+    };
+    // `subpd`, `f64x2.sub` and `fsub v.2d, v.2d, v.2d`.
+    let difference = Form { x86: &[0x66, 0x0F, 0x5C], wasm: &[0xFD, 0xF1, 0x01], arm64: (0x4EE0_D400, 21) };
+    let (some, few) = (differences(true), differences(false));
+    let [x86, wasm, _] = made(&some, &difference);
+    assert!(x86 >= 3 && wasm >= 3, "{x86} and {wasm} pairs of differences");
+    assert_eq!(made(&few, &difference)[0], 0);
+    compare_all(&[some, few].map(|p| ("differences".to_string(), p)));
+}
+
 /// `a[0]` and `a[1]` are read, changed and written in each round of a loop. An Apple M4 hands a word on to the next round at once, and
 /// a pair only after some cycles: so there is none on ARM64, but if the next round goes on to the next two words there is.
 #[test]

@@ -3465,6 +3465,12 @@ pub(crate) fn split_edges(f: &mut Fun) {
 /// Everything after inlining: loops, machine-level forms, and the shape code generation
 /// expects. Returns the block that may hold the prologue (see [`split_frame`]).
 pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<B> {
+    begin(f, funcs, traits);
+    complete(f, funcs, traits)
+}
+
+/// The first half of [`finish`], up to numbers in pairs.
+pub(crate) fn begin(f: &mut Fun, funcs: &[Effects], traits: &Traits) {
     let bounds_checks = traits.bounds_checks;
     if lanewise::any(f) {
         lanewise::lower(f, traits.has);
@@ -3498,9 +3504,17 @@ pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<
     number_values(f, funcs, true);
     check(f, "number_values after lowering");
     if traits.pairs {
-        crate::slp::run(f, funcs.len(), traits.arm64_forms);
+        if crate::slp::run(f, funcs.len(), traits.arm64_forms) {
+            // Numbers taken out of a pair that nothing needs, which `slp/four.rs` would count.
+            remove_dead(f);
+        }
         check(f, "slp");
     }
+}
+
+/// The second half of [`finish`].
+pub(crate) fn complete(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<B> {
+    let bounds_checks = traits.bounds_checks;
     if traits.x86_forms {
         legalize(f);
     }
