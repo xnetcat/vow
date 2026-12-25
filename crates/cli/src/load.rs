@@ -189,6 +189,26 @@ fn identity(path: &Path) -> std::io::Result<PathBuf> {
     disk::canonicalize(path)
 }
 
+/// The directory that programs are read from, for a `vow` that `vow mcp` starts. The library and packages from git are not on this disk, or are
+/// checked against `vow.lock`; everything else has to be in here.
+pub const ONLY_IN_VAR: &str = "VOW_ONLY_IN";
+
+/// Why the file or directory `path` may not be looked at, when it may not. It is asked before the disk says whether the file is there.
+pub fn refused(path: &Path) -> Option<String> {
+    let only = PathBuf::from(std::env::var_os(ONLY_IN_VAR).filter(|v| !v.is_empty())?);
+    let mut plain = PathBuf::new();
+    for c in std::env::current_dir().unwrap_or_default().join(path).components() {
+        match c {
+            Component::ParentDir => drop(plain.pop()),
+            Component::CurDir => {}
+            c => plain.push(c),
+        }
+    }
+    // Links are followed when there is something to follow.
+    let inside = identity(path).unwrap_or(plain).starts_with(&only);
+    (!inside).then(|| format!("it is outside of {}, the directory of this server: start `vow mcp` in a directory that has both", only.display()))
+}
+
 /// Where the text of a file comes from before the disk is asked: what an editor has open, by
 /// canonical path. A file that was never saved has the canonical path of its directory and its name.
 pub type Open<'a> = &'a dyn Fn(&Path) -> Option<String>;
@@ -202,6 +222,9 @@ pub fn load(root: &str, root_text: Option<String>, first_file: u32) -> Result<Lo
 
 /// [`load`], with the texts of the files that are `open`.
 pub fn load_open(root: &str, root_text: Option<String>, first_file: u32, open: Open) -> Result<Loaded, RootError> {
+    if let Some(why) = refused(Path::new(root)) {
+        return Err(RootError::Io(std::io::Error::new(std::io::ErrorKind::PermissionDenied, why)));
+    }
     let text = match root_text {
         Some(t) => t,
         None => match text_of(disk::read_named(root)) {
@@ -420,6 +443,10 @@ impl Loader<'_> {
         let dir = Path::new(&importer.path).parent().unwrap_or(Path::new(""));
         let display = join_display(dir, &import.path);
         let read_path = dir.join(&import.path);
+        if let Some(why) = refused(&read_path) {
+            self.loaded.diags.push(err(codes::E_IMPORT_UNREADABLE, format!("cannot read imported file `{display}`: {why}")));
+            return None;
+        }
         let canon = match identity(&read_path).or_else(|e| self.unsaved(&read_path).ok_or(e)) {
             Ok(c) => c,
             Err(e) => {
@@ -493,6 +520,9 @@ impl Loader<'_> {
         let display = dep.dir.join(rel).display().to_string();
         if let Some(files) = &dep.files {
             return self.git_target(import, display, rel, files, package);
+        }
+        if let Some(why) = refused(&dep.dir.join(rel)) {
+            return fail(self, codes::E_IMPORT_UNREADABLE, format!("cannot read imported file `{display}`: {why}"));
         }
         let canon = match identity(&dep.dir.join(rel)) {
             Ok(c) => c,

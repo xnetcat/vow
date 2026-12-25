@@ -71,7 +71,8 @@ Other clients take a file with
 { "mcpServers": { "vow": { "command": "vow", "args": ["mcp", "/path/to/the/project"] } } }
 ```
 
-The server looks only at `.vow` files in the directory that it is given, or else in the one that it is started in, and at what these import. `test` runs the tests, which
+The server reads only programs in the directory that it is given, or else in the one that it is started in, besides the library and the packages that `vow fetch` got. An import
+such as `../other/x.vow` that leads out of it is an error: start the server in the directory above. `test` runs the tests, which
 may do what the user may do. A call ends after 600 seconds, or `--timeout SECONDS`. Up to three calls run at the same time. Claude Code 2.1.354 was tried.
 
 ## In an editor

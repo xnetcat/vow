@@ -1,6 +1,6 @@
 // node talk.mjs PEER: talks to `peer.vow` as a client and as a server of the Model Context Protocol, by the letter of its revisions.
 // PARTS chooses among http, stdio, client, noise (NOISE_MS long), and tools: `vow mcp`, with the compiler in VOW and an empty directory in DIR.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -336,6 +336,39 @@ if (parts.includes("tools")) {
   check("a call that takes too long", r.failed && r.text.includes("was ended after 1 s"), r);
   w.stdin.end();
   same("and the server goes on", await w.over, 0);
+  // Imports that lead out of the directory, by name, through a link, in a package and to one: none is read, and nobody hears whether it is there.
+  for (const d of ["in/sub", "in/pack", "out", "above/inner"]) fs.mkdirSync(`${dir}/${d}`, { recursive: true });
+  put("out/x.vow", "fn private() -> i64 { true }\n");
+  put("in/named.vow", 'import "../out/x.vow";\nproc test.a() -> Bool { true }\n');
+  put("in/gone.vow", 'import "../out/gone.vow";\nproc test.a() -> Bool { true }\n');
+  fs.symlinkSync(`${dir}/out/x.vow`, `${dir}/in/link.vow`);
+  put("in/linked.vow", 'import "sub/deep.vow";\nproc test.a() -> Bool { true }\n');
+  put("in/sub/deep.vow", 'import "../link.vow";\n');
+  put("in/pack/vow.pkg", 'package pack\nversion 0.1.0\ndep out path "../../out"\n');
+  put("out/vow.pkg", "package out\nversion 0.1.0\n");
+  execFileSync(process.env.VOW, ["fetch"], { cwd: `${dir}/in/pack` });
+  put("out/vow.pkg", "package out\nversion 0.1.0\nprivate\n");
+  put("in/pack/main.vow", 'import "pkg:out/x.vow";\nproc test.a() -> Bool { true }\n');
+  put("in/fine.vow", 'import "std/vec.vow";\nimport "sub/../sub/fine.vow";\nproc test.a() -> Bool { four() == 4 }\n');
+  put("in/sub/fine.vow", 'import "../../in/four.vow";\n');
+  put("in/four.vow", "fn four() -> i64 { 4 }\n");
+  const inside = program(process.env.VOW, ["mcp", `${dir}/in`]);
+  for (const file of ["named.vow", "gone.vow", "linked.vow", "pack/main.vow"]) {
+    for (const [name, args] of [["check", {}], ["expand", {}], ["test", {}], ["query", { line: 2 }]]) {
+      r = await inside.tool(name, { file, ...args });
+      check(`${name} of ${file}`, !/private|No such/.test(r.text) && (name === "query" || r.text.includes("start `vow mcp` in a directory that has both")), r);
+    }
+  }
+  r = await inside.tool("test", { file: "fine.vow" });
+  check("imports in the directory", /1 passed, 0 failed/.test(r.text), r);
+  inside.stdin.end();
+  // The package around the directory has tests that are outside of it.
+  put("above/vow.pkg", "package above\nversion 0.1.0\n");
+  put("above/x.vow", "proc test.private() -> Bool { true }\n");
+  const inner = program(process.env.VOW, ["mcp", `${dir}/above/inner`]);
+  r = await inner.tool("test", {});
+  check("test of the package above", r.failed && !r.text.includes("private") && r.text.includes("start `vow mcp`"), r);
+  inner.stdin.end();
 }
 
 // Messages that are cut, changed and put together: the server answers each request that follows as if nothing had been.

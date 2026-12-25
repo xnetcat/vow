@@ -12,7 +12,7 @@ use super::manifest::{self, Limit, Lock, Locked, Manifest, Source, MANIFEST};
 use super::tree::{self, Tree};
 use crate::codes;
 use crate::disk;
-use crate::load::relative_path;
+use crate::load::{refused, relative_path};
 
 /// The manifests and lock read, so that diagnostics can point into them. They get the
 /// file numbers from `first`.
@@ -147,6 +147,10 @@ pub fn resolve(root_dir: &Path, root: &Manifest, lock: Option<&Lock>, mode: Mode
                             codes::E_GIT_PATH_DEPENDENCY,
                             format!("`{from}` is a git package, so its dependencies must be git packages, but `{}` is a path", dep.name),
                         ));
+                    }
+                    if let Some(why) = refused(&from_dir.join(rel)) {
+                        let msg = format!("cannot read dependency `{}` at `{rel}`: {why}", dep.name);
+                        return Err(fail(codes::E_DEPENDENCY_UNREADABLE, msg));
                     }
                     let dir = disk::canonicalize(from_dir.join(rel)).map_err(|e| {
                         fail(codes::E_DEPENDENCY_UNREADABLE, format!("cannot read dependency `{}` at `{rel}`: {e}", dep.name))

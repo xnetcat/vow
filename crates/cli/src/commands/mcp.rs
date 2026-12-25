@@ -413,6 +413,7 @@ impl Runner {
     }
 
     /// The path of a file that a client may name: a `.vow` file inside the directory of the server, also when it is reached through links.
+    /// What the file imports is checked by the command, which has the directory in [`load::ONLY_IN_VAR`].
     fn file(&self, name: &str, library: bool) -> Result<String, String> {
         let path = self.dir.join(name);
         if library && name.starts_with(load::LIBRARY) && !name.contains("..") && !path.exists() {
@@ -439,7 +440,7 @@ impl Runner {
     /// Runs the command. What it says is right for the client also when it found mistakes (status 1); a wrong use is a failure.
     fn run(&self, args: &[String], stop: &AtomicBool) -> Result<String, String> {
         let mut command = Command::new(&self.vow);
-        command.args(args).current_dir(&self.dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.args(args).env(load::ONLY_IN_VAR, &self.dir).current_dir(&self.dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = command.spawn().map_err(|e| format!("vow cannot be started: {e}"))?;
         let (out, err) = (child.stdout.take(), child.stderr.take());
         let start = Instant::now();
@@ -517,7 +518,7 @@ mod tests {
         assert_eq!((start.chars().count(), more), (MOST / 2, MOST as u64));
     }
 
-    /// Nothing outside of the directory is looked at, and nothing that is no program.
+    /// A client can name nothing outside of the directory, and nothing that is no program. Imports: `crates/cli/tests/mcp.rs`.
     #[test]
     fn files_outside() {
         let dir = std::env::temp_dir().join(format!("vow-mcp-{}", std::process::id()));
