@@ -55,7 +55,6 @@ jobs:
         if: success() || failure()
       - run: python ci/examples.py
         if: success() || failure()
-        if: success() || failure()
       - run: cargo test -p vow-cli --no-fail-fast --test windows --test net --test threads --test test_runner --test properties --test stdlib
         if: success() || failure()
       - run: cargo test -p vow-backend --no-fail-fast --test sys --test programs --test shapes --test memory --test par --test data
