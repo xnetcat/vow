@@ -16,6 +16,7 @@
 // calls itself, because the kernel never unfolds such a function: a goal about the length
 // of a text is about the call and not about its long body.
 
+import "std/simd.vow";
 import "std/option.vow";
 
 // ----- Values and tests -----
@@ -42,16 +43,7 @@ fn float.below(a: i64, b: i64) -> Bool {
 fn float.carry(sum: i64, a: i64) -> i64 { if float.below(sum, a) { 1 } else { 0 } }
 
 // The upper 64 bits of the product.
-fn float.high(a: i64, b: i64) -> i64 {
-  let a0 = i64.and(a, 4294967295);
-  let a1 = i64.shr_u(a, 32);
-  let b0 = i64.and(b, 4294967295);
-  let b1 = i64.shr_u(b, 32);
-  let x = a0 * b1;
-  let y = a1 * b0;
-  let mid = i64.shr_u(a0 * b0, 32) + i64.and(x, 4294967295) + i64.and(y, 4294967295);
-  a1 * b1 + i64.shr_u(x, 32) + i64.shr_u(y, 32) + i64.shr_u(mid, 32)
-}
+fn float.high(a: i64, b: i64) -> i64 { i64.mul_high(a, b) }
 
 // ----- Powers -----
 
@@ -229,29 +221,30 @@ fn float.shortest(c: i64, q: i64, power: Bool) -> float.Decimal {
 // rounded up; the error stays below one unit of the ninth digit.
 fn float.point(v: i64) -> i64 { v * 1441151881 }
 
-// Appends the digits `i..to` that are at `from` or after it, of a number of 18 digits.
+// Appends the digits `i..to` of a number of 18 digits, with a point in front of digit `point`.
 // `t` holds digit `i` and those after it in the same half, as a fixed point number below
 // 10 with 57 bits after the point; `next` is the lower half.
-fn float.digits(s: Str, t: i64, next: i64, i: i64, from: i64, to: i64) -> Str
+fn float.digits(s: Str, t: i64, next: i64, i: i64, point: i64, to: i64) -> Str
   where 0 <= i decreases to - i {
   if i < to {
-    let s = if i < from { s } else { Str.push(s, 48 + i64.shr_u(t, 57)) };
+    let s = if i == point { Str.push(s, '.') } else { s };
+    let s = Str.push(s, 48 + i64.shr_u(t, 57));
     if i == 8 {
-      float.digits(s, float.point(next), 0, i + 1, from, to)
+      float.digits(s, float.point(next), 0, i + 1, point, to)
     } else {
-      float.digits(s, i64.and(t, 144115188075855871) * 10, next, i + 1, from, to)
+      float.digits(s, i64.and(t, 144115188075855871) * 10, next, i + 1, point, to)
     }
   } else {
     s
   }
 }
 
-// Appends the digits `from..to` of `v`, a number of 18 digits with its zeros (digit 0 is
-// the first).
-fn float.push_digits(s: Str, v: i64, from: i64, to: i64) -> Str {
+// Appends the first `to` digits of `v`, a number of 18 digits with its zeros, with a point in front of digit `point` (digit 0
+// is the first) if that is one of them.
+fn float.push_digits(s: Str, v: i64, point: i64, to: i64) -> Str {
   let high = i64.div(v, 1000000000);
   let low = i64.rem(v, 1000000000);
-  float.digits(s, float.point(high), low, 0, from, to)
+  float.digits(s, float.point(high), low, 0, point, to)
 }
 
 fn float.push_point(s: Str) -> Str { Str.push(s, '.') }
@@ -328,12 +321,12 @@ fn float.decimal(bits: i64) -> float.Decimal {
 fn float.push_number(s: Str, d: i64, n: i64, p: i64) -> Str {
   if std.and(-3 <= p, p <= 16) {
     if p <= 0 {
-      float.push_digits(float.push_zeros(float.push_point(float.push_zeros(s, 1)), -p), d, 0, n)
+      float.push_digits(float.push_zeros(float.push_point(float.push_zeros(s, 1)), -p), d, -1, n)
     } else {
-      float.push_digits(float.push_point(float.push_digits(s, d, 0, p)), d, p, std.max(n, p + 1))
+      float.push_digits(s, d, p, std.max(n, p + 1))
     }
   } else {
-    let t = float.push_digits(float.push_point(float.push_digits(s, d, 0, 1)), d, 1, std.max(n, 2));
+    let t = float.push_digits(s, d, 1, std.max(n, 2));
     std.push_i64(Str.push(t, 'e'), p - 1)
   }
 }
@@ -476,15 +469,6 @@ fn float.quotient(high: i64, low: i64, k: i64, odd: i64) -> i64 {
   }
 }
 
-fn float.push_whole(s: Str, v: i64) -> Str {
-  if std.and(0 < v, v < 1000000000000000000) {
-    let mk(d, p) = float.wide(v, 0);
-    float.push_digits(s, d, 0, p)
-  } else {
-    std.push_i64(s, v)
-  }
-}
-
 // Appends the point and `n` zeros, or nothing when `n` is 0.
 fn float.push_none(s: Str, n: i64) -> Str {
   if 0 < n { float.push_zeros(float.push_point(s), n) } else { s }
@@ -493,11 +477,9 @@ fn float.push_none(s: Str, n: i64) -> Str {
 // Appends `whole + part / 10^n`, with `n` decimals, at most 18.
 fn float.push_parts(s: Str, whole: i64, part: i64, n: i64) -> Str {
   let one = float.ten(n);
-  let s = float.push_whole(s, if part == one { whole + 1 } else { whole });
+  let s = std.push_i64(s, if part == one { whole + 1 } else { whole });
   if 0 < n {
-    float.push_digits(
-      float.push_point(s), if part == one { 0 } else { part * float.ten(18 - n) }, 0, n
-    )
+    float.push_digits(s, if part == one { 0 } else { part * float.ten(18 - n) }, 0, n)
   } else {
     s
   }
@@ -568,7 +550,7 @@ fn float.push_short(s: Str, c: i64, q: i64, n: i64) -> Str where 0 <= n {
   if 10 < q {
     float.push_exact(s, c, q, n)
   } else if 0 <= q {
-    float.push_none(float.push_whole(s, i64.shl(c, q)), n)
+    float.push_none(std.push_i64(s, i64.shl(c, q)), n)
   } else {
     let k = -q;
     let whole = if k < 64 { i64.shr_u(c, k) } else { 0 };
@@ -630,6 +612,44 @@ fn float.read(
     }
   } else {
     float.Read.mk(i, m, n, e, more)
+  }
+}
+
+// The number that the eight bytes from `i` on say, or -1 if one of them is no digit. Pairs of digits are put together in all
+// lanes of a word at once, then pairs of pairs, then the two halves.
+fn float.eight(ref s: Str, i: i64) -> i64 where 0 <= i, i <= Str.len(s) - 16 {
+  let x = simd.i64x2.lane(simd.i64x2.of_bytes(simd.u8x16.load_str(s, i)), 0);
+  let d = x - 3472328296227680304;
+  if i64.and(i64.or(x + 5063812098665367110, d), -9187201950435737472) == 0 {
+    let two = 10 * d + i64.shr_u(d, 8);
+    let a = i64.and(two, 1095216660735) * 4294967296000100;
+    let b = i64.and(i64.shr_u(two, 16), 1095216660735) * 42949672960001;
+    i64.shr_u(a + b, 32)
+  } else {
+    -1
+  }
+}
+
+// `float.read` for the digits after the point.
+fn float.read_part(ref s: Str, i: i64, end: i64, m: i64, n: i64, e: i64, more: Bool) -> float.Read
+  where 0 <= i, end <= Str.len(s) decreases end - i {
+  if 0 < n && n <= 10 && i <= Str.len(s) - 16 && i + 8 <= end {
+    let d = float.eight(s, i);
+    if d < 0 {
+      float.read(s, i, end, 1, m, n, e, more)
+    } else {
+      float.read_part(s, i + 8, end, m * 100000000 + d, n + 8, e - 8, more)
+    }
+  } else if n == 0 && i < end {
+    // The zeros in front are no digits of `m`.
+    let d = s[i] - 48;
+    if 0 <= d && d <= 9 {
+      float.read_part(s, i + 1, end, d, if d == 0 { 0 } else { 1 }, e - 1, more)
+    } else {
+      float.Read.mk(i, m, n, e, more)
+    }
+  } else {
+    float.read(s, i, end, 1, m, n, e, more)
   }
 }
 
@@ -838,7 +858,11 @@ fn float.magnitude(ref s: Str, i: i64, end: i64) -> option.Option(f64)
   let from = if dot { j + 1 } else { j };
   if 0 <= from {
     let mk(k, m, n, e, more) = (
-      if dot { float.read(s, from, end, 1, m, n, e, more) } else { float.Read.mk(j, m, n, e, more) }
+      if dot {
+        float.read_part(s, from, end, m, n, e, more)
+      } else {
+        float.Read.mk(j, m, n, e, more)
+      }
     );
     if std.and(j == i, k == from) {
       // No digits.

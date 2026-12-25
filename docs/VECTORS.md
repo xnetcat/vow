@@ -317,7 +317,8 @@ A function with vectors is compiled two times for x86-64, and its first instruct
 program runs on every x86-64. `vow build --cpu avx2` leaves the first one out, and `--cpu native` does when this machine has AVX2: the
 file is smaller, all code of numbers may use the instructions of AVX, and on a processor without AVX2 the program says so and
 ends with status 134. Without AVX2, a search that needs `shuffle` can be slower than one
-byte at a time; in the library only that for several words (`std/search.vow`) does. `--no-opt`, and a program with `axiom`s of its
+byte at a time; in the library only the search for several words (`std/search.vow`) does. `std/encoding.vow` works without `shuffle`: base64
+from `i64x4`, whose sums, shifts and bits are one instruction for each word also with `--no-simd`. `--no-opt`, and a program with `axiom`s of its
 own, whose accesses are checked when it runs, have no vector instructions.
 
 ## What it brings
@@ -342,8 +343,7 @@ vector instructions by hand. Cycles for one call, strings of so many bytes, with
 | a copy | 32 / 25 | 34 / 33 | 55 / 46 | 164 / 310 | 4131 / 11187 |
 
 Short strings pay up to 9 cycles for the tests in front. (`==`, `text.common` and copies go 8 bytes at a
-time without vectors.) The check for UTF-8 is not a loop that qualifies and stays as it was, and
-`text.contains`, which starts a comparison at every byte, ends nearly all of them in the first turn
+time without vectors.) `text.contains`, which starts a comparison at every byte, ends nearly all of them in the first turn
 and gains nothing.
 
 Programs with vectors of their own (cycles, least of eight runs on the busy machine of `bench/RESULTS.md`):
@@ -359,23 +359,29 @@ the same vectors itself; naming them only makes the program a quarter shorter. `
 words are short, and its time goes into the table.
 
 In the library, `std/search.vow` looks for a word in 0.2 cycles for each byte and for several words in 0.5 to 0.8.
-`std/regex.vow` looks for the words that every match must have and reads only what is around them, and `std/json.vow` goes
-over strings and white space with vectors. Cycles for each byte of 4 MB of C headers:
+`std/encoding.vow` makes base64 and hexadecimal digits, reads them and checks UTF-8 32 bytes at a time, `std/csv.vow` looks for the
+ends of fields and `std/json.vow` goes over strings and white space 16 at a time. `std/regex.vow` looks for the words that every match
+must have, or for the bytes with which one can begin if they are in three ranges or fewer, until that saves less than it costs.
+Cycles for each byte of 4 MB of C headers, in the library before 25 December 2026, now, and in the crate `regex` 1 of Rust (for bytes,
+without Unicode):
 
-| Expression | before | now |
-|---|---:|---:|
-| `kmalloc` | 12.9 | 0.21 |
-| `(?i)spinlock` | 12.4 | 0.30 |
-| `[a-z]+_lock\(` | 12.4 | 0.30 |
-| `unlikely\|likely\|barrier` | 13.1 | 0.41 |
-| `\bint\b` | 13.1 | 2.2 |
-| `struct\s+device\s*\*` | 12.4 | 3.1 |
-| `^#define\s+\w+` | 13.0 | 13.8 |
-| `[A-Z][a-z]+ [A-Z][a-z]+` | 13.1 | 14.5 |
-| `[0-9]+` | 24.6 | 25.9 |
+| Expression | before | now | Rust |
+|---|---:|---:|---:|
+| `define` | 6.0 | 0.73 | 0.67 |
+| `(?i)struct` | 0.68 | 0.29 | 0.59 |
+| `[a-z]+_lock\(` | 0.13 | 0.11 | 0.21 |
+| `unlikely\|likely\|barrier` | 0.23 | 0.21 | 0.35 |
+| `\bint\b` | 5.5 | 1.4 | 1.2 |
+| `struct\s+\w+\s*\*` | 0.66 | 0.30 | 0.30 |
+| `(?m)^#define\s+\w+` | 18.8 | 3.7 | 3.6 |
+| `[A-Z][a-z]+ [A-Z][a-z]+` | 13.6 | 8.8 | 6.3 |
+| `[0-9]+` | 15.0 | 8.6 | 4.5 |
+| `"[^"]*"` | 22.9 | 7.5 | 6.2 |
+| `/\*[^*]*\*/` | 14.9 | 1.9 | 1.8 |
+| `\s+$` | 11.2 | 8.4 | 0.07 |
 
-The last three have no word to look for, or one that is everywhere, and pay a little for the attempt. Reading 8 MB of JSON takes 24% fewer cycles
-than before. [`examples/tools`](../examples/tools/README.md) has a `grep` and a `jq` that are made of this, measured against ripgrep and jq.
+For the last one Rust reads backwards from the end of the text, where every match has to end; `std/regex.vow` does not. Reading 8 MB of JSON
+took 24% fewer cycles when it got vectors. [`examples/tools`](../examples/tools/README.md) has a `grep` and a `jq` that are made of this, measured against ripgrep and jq.
 
 ## Limits
 
