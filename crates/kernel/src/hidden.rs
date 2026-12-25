@@ -194,7 +194,7 @@ impl Checker<'_> {
 
     fn refuse_hidden(&mut self, span: Span) {
         let d = Diag::new(E_CAPTURED, span, MESSAGE)
-            .note("hint: what is generic may use that result any number of times; let the function take all its arguments at once, or give another type");
+            .note("hint: let this call give a value that is no function, such as a number or a data value, and write the function that uses it after the call");
         match &self.aside {
             Some(aside) => aside.borrow_mut().push(d),
             None => self.diags.push(d),

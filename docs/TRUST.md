@@ -4,12 +4,12 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 7,718 lines | accept a false proof, if the second checker does too |
-| the search for proofs, in `crates/kernel` too (not trusted) | 2,287 lines | miss a proof; the kernel and the second checker check each proof that it finds |
-| `crates/recheck`, the second checker | 3,221 lines | written separately; it checks every declaration that the first one accepts |
-| `crates/arith`, the solver behind `auto` | 3,372 lines | accept a false fact; both checkers use it |
-| `crates/linear`, ownership | 1,322 lines | use after free, double free, a leak, if the second ownership checker does too |
-| the second ownership checker, in `crates/recheck` too | 0 lines | nothing alone; both have to accept a program |
+| `crates/kernel`, the type checker | 8,051 lines | accept a false proof, if the second checker does too |
+| the search for proofs, in `crates/kernel` too (not trusted) | 2,305 lines | miss a proof; the kernel and the second checker check each proof that it finds |
+| `crates/recheck`, the second checker | 5,520 lines | written separately; it checks every declaration that the first one accepts |
+| `crates/arith`, the solver behind `auto` | 3,380 lines | accept a false fact; both checkers use it |
+| `crates/linear`, ownership | 1,364 lines | use after free, double free, a leak, if the second ownership checker does too |
+| the second ownership checker, in `crates/recheck` too | 1,113 lines | nothing alone; both have to accept a program |
 | `axiom`s in `std/` | 69 | 46 on arrays, byte buffers and strings, 21 on vectors, 2 on `i64.ctz` |
 | trusted `builtin`s in `std/` | 444 functions, 26 types; 295 and 12 of them are vectors, about which nothing is stated | a signature that promises more than the code does |
 

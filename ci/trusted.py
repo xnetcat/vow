@@ -97,6 +97,7 @@ def main():
             for part, crate in (("The checker", "kernel"), ("The second checker", "recheck"), ("The arithmetic solver", "arith"), ("The ownership checker", "linear"))
         ]
         + [(r"(<tr><th scope=\"row\">The search for proofs</th><td>)[\d,]+( lines)", search)]
+        + [(r"(<tr><th scope=\"row\">The second ownership checker</th><td>)[\d,]+( lines)", ownership)]
         + [(r"(<tr><th scope=\"row\">Laws of [^<]*</th><td>)\d+( axioms)", str(len(axioms)))],
     }
     wrong = 0

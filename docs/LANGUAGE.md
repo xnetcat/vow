@@ -1397,7 +1397,8 @@ positions are ignored. Evaluation order is left to right.
    type that it may decide (`E2509`). This holds for the arguments of calls and constructors, the fields of a matched
    value, the motive of an `Eq.elim` and the variables of a loop. A `vec.fold` that
    collects a function is accepted over a `Vec(i64)`, whose elements may be copied, and refused over a `Vec(Str)`, whose elements the
-   step borrows. No such call can be built (`E3003`, `E3004`), so only proofs can meet this rule.
+   step borrows. No such call can be built (`E3003`, `E3004`), so only proofs can meet this rule. Let the call give a value that is no
+   function, and write the function that uses it after the call.
 
    ```vow-error
    // expect: E2509
@@ -1842,8 +1843,8 @@ The language server and the playground do not make this comparison.
 
 Accepted declarations are
 cached in `.vow-cache` (or `$VOW_CACHE_DIR`), keyed by the sources of both checkers; whoever can
-write there can make a program "check", and `--no-cache` checks everything from scratch. The
-README lists all that is trusted.
+write there can make a program "check", and `--no-cache` checks everything from scratch.
+[`TRUST.md`](TRUST.md) lists all that is trusted.
 
 ## 10. Tools
 

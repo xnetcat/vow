@@ -107,7 +107,27 @@ fn spawn(c: &mut Command) -> Child {
 
 fn output(c: &mut Command) -> Output {
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
-    spawn(c).wait_with_output().expect("wait")
+    for _ in 0..200 {
+        let got = spawn(c).wait_with_output().expect("wait");
+        // How a shell says that the executable is busy, as in `spawn`.
+        if got.status.code() != Some(126) {
+            return got;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the executable stays busy");
+}
+
+/// The command that runs `program` with no handles but the standard ones. Without this, one that uses handles by their number may read
+/// what another test prints: macOS has no way to open a pipe that is closed in new programs from the start, so one that is started at
+/// that moment by another thread gets it.
+fn with_own_handles(program: &Path) -> Command {
+    if !cfg!(target_os = "macos") {
+        return Command::new(program);
+    }
+    let mut c = Command::new("/bin/sh");
+    c.arg("-c").arg("exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; exec \"$0\"").arg(program);
+    c
 }
 
 fn interp(p: &Program, setup: impl FnOnce(&mut World)) -> (Vec<u8>, Exit, u64) {
@@ -204,7 +224,7 @@ fn files_in_the_world_and_on_linux_agree() {
         for mode in NATIVE_MODES {
             let dir = temp_dir();
             let program = install(&p, mode);
-            let got = output(Command::new(&program.0).current_dir(&dir));
+            let got = output(with_own_handles(&program.0).current_dir(&dir));
             let files = tree(&dir);
             std::fs::remove_dir_all(&dir).expect("remove temp dir");
             let show = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
@@ -305,7 +325,7 @@ fn every_kind_of_name_gives_the_same_answer() {
         for mode in NATIVE_MODES {
             let dir = temp_dir();
             let program = install(&p, mode);
-            let got = output(Command::new(&program.0).current_dir(&dir));
+            let got = output(with_own_handles(&program.0).current_dir(&dir));
             let files = tree(&dir);
             std::fs::remove_dir_all(&dir).expect("remove temp dir");
             assert!(got.status.success(), "{:?}", got.status);
@@ -388,7 +408,7 @@ fn directories_list_their_entries_in_every_buffer_size() {
     let dir = temp_dir();
     names.iter().for_each(|n| std::fs::write(dir.join(n), "").expect("write"));
     for mode in NATIVE_MODES {
-        let got = output(Command::new(&install(&p, mode).0).current_dir(&dir));
+        let got = output(with_own_handles(&install(&p, mode).0).current_dir(&dir));
         assert_eq!((got.status.code(), sorted(&got.stdout)), (Some(0), want.clone()));
     }
     std::fs::remove_dir_all(&dir).expect("remove");
@@ -850,7 +870,7 @@ fn every_operation_runs_on_every_target() {
     let results: Vec<i64> = shown.lines().map(|l| l.parse().expect("a number")).collect();
     assert_eq!(results.len(), table.len());
     for mode in NATIVE_MODES {
-        let got = output(&mut Command::new(&install(&on_linux, mode).0));
+        let got = output(&mut with_own_handles(&install(&on_linux, mode).0));
         let lines: Vec<i64> = String::from_utf8(got.stdout).expect("text").lines().map(|l| l.parse().expect("a number")).collect();
         assert_eq!(lines.len(), results.len(), "{:?}: {:?}", mode, got.status);
         for ((row, here), there) in table.iter().zip(&lines).zip(&results) {
@@ -941,7 +961,7 @@ fn no_operation_leaves_the_memory() {
         let e = it.run_main().expect_err(name);
         assert!(e.message.contains("outside the memory"), "{}: {}", name, e);
         for mode in NATIVE_MODES {
-            let got = output(&mut Command::new(&install(p, mode).0));
+            let got = output(&mut with_own_handles(&install(p, mode).0));
             assert_eq!((got.status.signal(), &got.stdout[..]), (Some(4), &b"1\n"[..]), "{} {:?}", name, mode);
         }
     });
@@ -1037,16 +1057,7 @@ fn a_duplicate_is_never_a_standard_stream() {
     assert_eq!(out, b"0\n3\n");
     for mode in NATIVE_MODES {
         let program = install(&p, mode);
-        let run = || output(Command::new("sh").arg("-c").arg("exec \"$0\" <&-").arg(&program.0));
-        let mut got = run();
-        // A busy executable, as in `spawn`; the shell reports it with this status.
-        for _ in 0..200 {
-            if got.status.code() != Some(126) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            got = run();
-        }
+        let got = output(Command::new("sh").arg("-c").arg("exec \"$0\" <&-").arg(&program.0));
         assert_eq!(String::from_utf8_lossy(&got.stdout), "0\n3\n", "{:?}", mode);
     }
 }
