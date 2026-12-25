@@ -22,7 +22,7 @@ APPS_DIR = os.path.join(BENCH, "apps")
 APPS = ["sieve", "matmul", "json", "wordcount", "vm", "trees", "queens", "life", "editdist", "path",
         "nbody", "mandelbrot", "wc", "maps", "sorting", "blur", "saxpy"]
 LANGS = ["vow", "vow-wasm", "c-O2", "c-O3", "c-tuned", "c-native", "gcc-O2", "rust", "rust-tuned", "cs", "node", "bun", "deno",
-         "python", "c-wasm", "vow-tuned", "c-O3-native", "vow-tuned-wasm", "c-wasm-simd", "c-tuned-wasm", "vow-simd"]
+         "python", "c-wasm", "vow-tuned", "c-O3-native", "vow-tuned-wasm", "c-wasm-simd", "c-tuned-wasm", "vow-simd", "blood"]
 # The tuned ports: NAME.EXT where there is one, else the plain port.
 TUNED = {"vow-tuned": "tuned.vow", "vow-tuned-wasm": "tuned.vow", "rust-tuned": "tuned.rs", "c-tuned": "tuned.c",
          "c-native": "tuned.c", "c-tuned-wasm": "tuned.c", "vow-simd": "simd.vow"}
@@ -32,6 +32,7 @@ MACOS = sys.platform == "darwin"
 # The native target of this machine.
 NATIVE = "macos-arm64" if MACOS else "linux-arm64" if platform.machine() == "aarch64" else "linux-x86_64"
 VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "release", "vow")))
+BLOOD = os.path.abspath(os.environ["BLOOD"]) if "BLOOD" in os.environ else shutil.which("blood")
 WASM_LOADER = os.path.join(ROOT, "crates", "cli", "tests", "run_wasm.mjs")
 
 # C for Wasm: the few functions of the C library that the apps use, as there is none for it.
@@ -92,6 +93,7 @@ FLAGS = {
     "c-wasm": "clang -O2 --target=wasm32 -mbulk-memory, wasm/libc.c; node run_wasm.mjs",
     "vow-tuned": f"vow build --target {NATIVE} --no-cache, NAME.tuned.vow (NAME.vow where there is none)",
     "vow-simd": f"vow build --target {NATIVE} --no-cache, NAME.simd.vow (NAME.vow where there is none)",
+    "blood": "blood build (overflow checked, for x86-64-v3 on x86-64, as is its default), BLOOD_OBJ_CACHE=0",
     "c-O3-native": "clang -O3 -march=native",
     "vow-tuned-wasm": "vow build --target wasm --no-cache, NAME.tuned.vow (NAME.vow where there is none); node run_wasm.mjs",
     "c-wasm-simd": "clang -O3 --target=wasm32 -mbulk-memory -msimd128, wasm/libc.c; node run_wasm.mjs",
@@ -117,7 +119,8 @@ NEEDS = {
 }
 
 RUN_TIMEOUT = 900
-ENV = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1",
+# BLOOD_OBJ_CACHE: Blood is timed without what an earlier build left behind.
+ENV = dict(os.environ, BLOOD_OBJ_CACHE="0", DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1",
            DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1", DOTNET_GENERATE_ASPNET_CERTIFICATE="false",
            NO_COLOR="1", DENO_NO_UPDATE_CHECK="1")
 
@@ -202,6 +205,13 @@ def build(app, lang, out, arguments):
     elif lang in ("rust", "rust-tuned"):
         command = ["rustc", "--edition", "2021", "--crate-name", app, "-C", "opt-level=3", port(app, lang, "rs"), "-o", binary]
         run = [binary]
+    elif lang == "blood":
+        # Blood builds packages. It keeps a store next to the manifest, which is new with the directory.
+        with open(os.path.join(directory, "package.blood"), "w") as f:
+            f.write(f'Package {{ name: "{app}", version: "0.1.0" }}\n')
+        shutil.copy(source(app, "blood"), directory)
+        command = [BLOOD, "build", f"{app}.main", "-o", binary]
+        run = [binary]
     elif lang == "cs":
         project = os.path.join(directory, f"{app}.csproj")
         with open(project, "w") as f:
@@ -236,7 +246,7 @@ def build(app, lang, out, arguments):
         compile_seconds, _ = timed(command, directory)
         size = os.path.getsize(binary)
     result = {"run": run + arguments, "compile_cpu_s": compile_seconds, "binary_bytes": size}
-    native = lang.startswith(("c-", "gcc-", "rust")) and lang not in ENGINES
+    native = lang.startswith(("c-", "gcc-", "rust", "blood")) and lang not in ENGINES
     if size is not None and native:  # Vow's has no symbols
         result["stripped_bytes"] = stripped_size(binary, directory)
     return result
@@ -418,6 +428,8 @@ def versions(langs):
         if shutil.which(command[0]):
             done = subprocess.run(command, capture_output=True, text=True, env=ENV)
             found[name] = (done.stdout or done.stderr).strip().split("\n")[0]
+    if "blood" in langs:
+        found["blood"] = subprocess.run([BLOOD, "--version"], capture_output=True, text=True, env=ENV).stdout.strip()
     if any(lang.startswith("vow") for lang in langs):
         with open(VOW, "rb") as f:
             digest = hashlib.sha256(f.read()).hexdigest()
@@ -454,7 +466,7 @@ def main():
         sys.exit("--runs must be at least 1")
     out = os.path.abspath(args.out)
 
-    missing = [l for l in langs if l in NEEDS and not shutil.which(NEEDS[l])]
+    missing = [l for l in langs if (l in NEEDS and not shutil.which(NEEDS[l])) or (l == "blood" and not BLOOD)]
     if missing:
         print(f"skipped, not installed: {', '.join(missing)}", file=sys.stderr)
         langs = [l for l in langs if l not in missing]

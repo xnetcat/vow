@@ -1,0 +1,63 @@
+// Levenshtein distance of two strings of about 10,000 bytes, with a two-row table.
+// The second string is the first with random substitutions, deletions and insertions.
+// A row holds columns 1..m; column 0 is the row number and lives in a variable.
+// Prints both lengths, the distance after every 2,500 rows, and the distance.
+namespace editdist
+
+const N: u64 = 10000
+
+fn next(x: i64) -> i64 { (x * 1366 + 150889) % 714025 }
+fn letter(x: i64) -> u8 { (97 + x / 7 % 4).to_u8() }
+
+// One row of the table; its last column.
+fn line(b: [u8], c: u8, i: i64, prev: [i64], mut cur: [i64]) -> i64 requires prev.len == b.len && cur.len == b.len {
+    let diag = i
+    let left = i + 1
+    for j in 0..b.len() {
+        let up = prev[j]
+        let change = if b[j] == c { diag } else { diag + 1 }
+        let v = std.num.min(change, std.num.min(up, left) + 1)
+        cur[j] = v
+        diag = up
+        left = v
+    }
+    left
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let a: Vec<u8> = []
+    let b: Vec<u8> = []
+    let x: i64 = 1
+    for _ in 0..N {
+        x = next(x)
+        a.push(letter(x))
+    }
+    // The same letters, but of 20 one is dropped, one is replaced and one gets a new
+    // letter behind it.
+    x = 1
+    let y: i64 = 2
+    for _ in 0..N {
+        x = next(x)
+        y = next(y)
+        let kind = y % 20
+        if kind == 0 { continue }
+        if kind == 1 {
+            b.push(letter(y))
+        } else {
+            b.push(letter(x))
+            if kind == 2 { b.push(letter(y)) }
+        }
+    }
+    std.sys.Stdio.write_out("${a.len()}\n${b.len()}\n")?
+    let m = b.len()
+    let prev = Vec.with_capacity<i64>(m)
+    for j in 0..m { prev.push(j.to_i64() + 1) }
+    let cur = Vec.filled<i64>(m, 0)
+    let last = m.to_i64()
+    for i in 0..a.len() {
+        last = line(b, a[i], i.to_i64(), prev, mut cur.view_of_mut())
+        if (i + 1) % 2500 == 0 { std.sys.Stdio.write_out("$last\n")? }
+        std.mem.swap(mut prev, mut cur)
+    }
+    std.sys.Stdio.write_out("$last\n")?
+}
