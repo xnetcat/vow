@@ -66,6 +66,9 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--seconds", "--seconds S        the most time for each, not 3 s"),
     ("--save", "--save DIR         keep the results and the executables in a new directory"),
     ("--against", "--against DIR      run the executables of an earlier --save in turns with the new ones, and say what is slower"),
+    ("--fix", "--fix         change the files, where there is a fix"),
+    ("--rule", "--rule NAMES  look only for these, or for `all`"),
+    ("--rules", "--rules       the names of the rules, each with what it finds"),
     ("--cli", "--cli         a tool for the command line that reads options, files and its input"),
     ("--lib", "--lib         a library alone, with a test over many values"),
     ("--server", "--server      a web server that answers with JSON, and tests of its answers"),
@@ -149,6 +152,17 @@ turns. Prints the median, how far it can be off, the range of 80 % of the sample
 Exit status: 0 measured, 1 one failed, is slower than the one of --against, or a file does not check, 2 usage or IO error.",
         options: &["--filter", "--within", "--seconds", "--save", "--against", "--json", "--no-cache", "--no-recheck", "--no-opt"],
         example: "vow bench --filter sort --save before",
+    },
+    Command {
+        name: "lint",
+        usage: "  vow lint [FILE...] [--fix] [--rule NAME[,NAME]...] [--json] [--watch] [--no-cache]
+  vow lint --rules",
+        about: "Says what the files, without files those of the package here, can do without: names that nothing uses, conditions that are always
+true, copies that a borrow would save. Each fix was tried: with it everything still checks. `// lint: allow NAME: why` above a
+declaration or on a line keeps what is meant like that. Exit status: 0 nothing found or all of it fixed, 1 something is left or a
+file does not check, 2 usage or IO error.",
+        options: &["--fix", "--rule", "--rules", "--json", "--watch", "--no-cache"],
+        example: "vow lint --fix",
     },
     Command {
         name: "fmt",

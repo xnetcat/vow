@@ -10,6 +10,7 @@ pub mod edits;
 pub mod engine;
 pub mod host;
 pub mod json;
+pub mod lint;
 pub mod names;
 pub mod outline;
 pub mod paint;

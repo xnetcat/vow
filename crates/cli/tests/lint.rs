@@ -1,0 +1,244 @@
+//! `vow lint`: what each rule finds and what its fix makes of it, what has to stay unmentioned, and that a fixed program does
+//! what it did.
+
+mod common;
+use common::*;
+
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+#[derive(Debug)]
+struct Ran {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn ran(args: &[&str], dir: &Path) -> Ran {
+    let out =
+        run_cmd(Command::new(vow_bin()).args(args).current_dir(dir).env(vow_cli::CACHE_DIR_VAR, cache_dir()), Duration::from_secs(120));
+    Ran { code: out.status, stdout: out.stdout, stderr: out.stderr }
+}
+
+fn lint(dir: &Path, args: &[&str]) -> Ran {
+    ran(&[&["lint"], args].concat(), dir)
+}
+
+/// `LINE:COL RULE` of all that is found in `text`, and the text with the fixes.
+fn linted(tag: &str, text: &str, rules: &str) -> (Vec<String>, String) {
+    let dir = TempDir::new(tag);
+    std::fs::write(dir.path("a.vow"), text).expect("write");
+    let out = lint(&dir.0, &["a.vow", "--rule", rules, "--json"]);
+    assert!(out.stderr.is_empty() && out.code == Some(i32::from(out.stdout.contains("\"rule\""))), "{tag}: {out:?}");
+    let found = node_json(&out.stdout, "j.findings.map(f => `${f.line}:${f.col} ${f.rule}`).join('\\n')");
+    lint(&dir.0, &["a.vow", "--rule", rules, "--fix"]);
+    (found.lines().map(String::from).collect(), std::fs::read_to_string(dir.path("a.vow")).expect("read"))
+}
+
+/// Each case: a rule, a program, where something is found, and the program after `--fix`.
+fn cases(all: &[(&str, &str, &[&str], &str)]) {
+    std::thread::scope(|s| {
+        for part in 0..3 {
+            s.spawn(move || {
+                for (n, (rule, text, places, fixed)) in all.iter().enumerate().skip(part).step_by(3) {
+                    let (found, now) = linted(&format!("lint-{rule}-{n}"), text, rule);
+                    let places: Vec<String> = places.iter().map(|p| format!("{p} {rule}")).collect();
+                    assert_eq!(found, places, "{rule}, case {n}:\n{text}");
+                    assert_eq!(now, *fixed, "{rule}, case {n}");
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn each_rule_finds_and_fixes() {
+    cases(&[
+        (
+            "unused-import",
+            "import \"std/vec.vow\";\nimport \"std/text.vow\";\n\nproc main() {\n  print(text.lower_byte('A'));\n}\n",
+            &["1:1"],
+            "import \"std/text.vow\";\n\nproc main() {\n  print(text.lower_byte('A'));\n}\n",
+        ),
+        (
+            "unused-variable",
+            "fn f(a: i64, b: i64) -> i64 { a }\n\nproc tick() -> i64 {\n  print(1);\n  2\n}\n\nproc main() {\n  let x = 3;\n  let y = tick();\n  print(f(1, 2));\n}\n",
+            &["1:14", "9:7", "10:7"],
+            "fn f(a: i64, _b: i64) -> i64 { a }\n\nproc tick() -> i64 {\n  print(1);\n  2\n}\n\nproc main() {\n  let _ = tick();\n  print(f(1, 2));\n}\n",
+        ),
+        (
+            "unused-field",
+            "type P { mk(a: i64, b: i64) }\n\nproc main() {\n  match P.mk(1, 2) { mk(a, b) => print(a) };\n}\n",
+            &["4:28"],
+            "type P { mk(a: i64, b: i64) }\n\nproc main() {\n  match P.mk(1, 2) { mk(a, _) => print(a) };\n}\n",
+        ),
+        (
+            "unused-declaration",
+            "fn b() -> i64 { 1 }\n\n// Nobody.\nfn a() -> i64 { b() }\n\nfn c() -> i64 { 2 }\n\nproc main() { print(c()); }\n",
+            &["1:4", "4:4"],
+            "fn c() -> i64 { 2 }\n\nproc main() { print(c()); }\n",
+        ),
+        (
+            "ignored-failure",
+            "type R { ok(n: i64), failed(why: i64) }\n\nproc ask(n: i64) -> R {\n  print(n);\n  if n < 3 { R.ok(n) } else { R.failed(n) }\n}\n\nproc main() {\n  ask(2);\n  let _ = ask(4);\n}\n",
+            &["9:3"],
+            "type R { ok(n: i64), failed(why: i64) }\n\nproc ask(n: i64) -> R {\n  print(n);\n  if n < 3 { R.ok(n) } else { R.failed(n) }\n}\n\nproc main() {\n  ask(2);\n  let _ = ask(4);\n}\n",
+        ),
+        (
+            "no-effect",
+            "fn f(n: i64) -> i64 { n }\n\nproc g(n: i64) -> i64 {\n  print(n);\n  n\n}\n\nproc main() {\n  f(1);\n  g(2);\n  f(g(3));\n  print(4);\n}\n",
+            &["9:3"],
+            "fn f(n: i64) -> i64 { n }\n\nproc g(n: i64) -> i64 {\n  print(n);\n  n\n}\n\nproc main() {\n  g(2);\n  f(g(3));\n  print(4);\n}\n",
+        ),
+        (
+            "constant-condition",
+            "fn f(n: i64) -> i64 {\n  if 5 < n {\n    if 3 < n { 1 } else { 2 }\n  } else {\n    if 7 < n { 3 } else { 4 }\n  }\n}\n\nproc main() { print(f(1)); }\n",
+            &["3:8", "5:8"],
+            "fn f(n: i64) -> i64 {\n  if 5 < n {\n    1\n  } else {\n    4\n  }\n}\n\nproc main() { print(f(1)); }\n",
+        ),
+        (
+            "unneeded-fact",
+            "fn at(n: i64, ghost low: 0 <= n) -> i64 { n }\n\nproc main() {\n  ghost let a: 1 <= 2 = auto;\n  ghost let b: 0 <= 5 = auto;\n  print(at(5, b));\n}\n",
+            &["4:3"],
+            "fn at(n: i64, ghost low: 0 <= n) -> i64 { n }\n\nproc main() {\n  ghost let b: 0 <= 5 = auto;\n  print(at(5, b));\n}\n",
+        ),
+        (
+            "needless-copy",
+            "proc size(ref s: Str) -> i64 {\n  let copy = Str.clone(s);\n  let n = Str.len(copy) + Str.len(s);\n  Str.drop(copy);\n  n\n}\n\nproc main() { print(size(\"abc\")); }\n",
+            &["2:14"],
+            "proc size(ref s: Str) -> i64 {\n  let n = Str.len(s) + Str.len(s);\n  n\n}\n\nproc main() { print(size(\"abc\")); }\n",
+        ),
+        (
+            "allocates-in-loop",
+            "proc main() {\n  loop (i: i64 = 0) -> Unit {\n    if i < 3 {\n      let s = Str.clone(\"abc\");\n      print(s);\n      Str.drop(s);\n      continue(i + 1)\n    } else {\n      break(Unit.unit)\n    }\n  }\n}\n",
+            &["4:15"],
+            "proc main() {\n  let s = Str.clone(\"abc\");\n  let result = loop (i: i64 = 0) -> Unit {\n    if i < 3 {\n      print(s);\n      continue(i + 1)\n    } else {\n      break(Unit.unit)\n    }\n  };\n  Str.drop(s);\n  result\n}\n",
+        ),
+        (
+            "could-be-fn",
+            "proc twice(n: i64) -> i64 { n + n }\n\nproc says(n: i64) -> i64 {\n  print(n);\n  n\n}\n\nproc main() { print(twice(says(2))); }\n",
+            &["1:6"],
+            "fn twice(n: i64) -> i64 { n + n }\n\nproc says(n: i64) -> i64 {\n  print(n);\n  n\n}\n\nproc main() { print(twice(says(2))); }\n",
+        ),
+        (
+            "may-wrap",
+            "fn f(n: i64) -> i64 { n + 1 }\n\nfn g(n: i64) -> i64 where n < 100 { n + 1 }\n\nfn h(n: i64) -> i64 { if 0 < n && n < 100 { n * n } else { 0 } }\n\nproc main() { print(f(1) - g(2)); }\n",
+            &["1:23"],
+            "fn f(n: i64) -> i64 { n + 1 }\n\nfn g(n: i64) -> i64 where n < 100 { n + 1 }\n\nfn h(n: i64) -> i64 { if 0 < n && n < 100 { n * n } else { 0 } }\n\nproc main() { print(f(1) - g(2)); }\n",
+        ),
+        (
+            "unused-allow",
+            "// lint: allow unused-variable: the interface asks for it\nfn f(a: i64, b: i64) -> i64 { a + b }\n\nproc main() { print(f(1, 2)); }\n",
+            // The other rule has to be looked for, too, to know that.
+            &[],
+            "// lint: allow unused-variable: the interface asks for it\nfn f(a: i64, b: i64) -> i64 { a + b }\n\nproc main() { print(f(1, 2)); }\n",
+        ),
+    ]);
+}
+
+/// Nothing of this may be reported: it is needed, or the change would make another program of it.
+#[test]
+fn what_is_needed_stays() {
+    let reply = "type R { ok(n: i64), failed(why: i64) }\n\nproc ask(n: i64) -> R {\n  print(n);\n  R.ok(n)\n}\n\n";
+    let silent = |rule: &str, text: &str| {
+        let (found, now) = linted(&format!("lint-stays-{rule}-{}", text.len()), text, rule);
+        assert!(found.is_empty(), "{rule}: {found:?}\n{text}");
+        assert_eq!(now, text);
+    };
+    let all: &[(&str, String)] = &[
+        // The condition prints.
+        ("constant-condition", "proc main() { if ({ print(1); true }) { print(2) } else { print(3) } }\n".into()),
+        ("constant-condition", "fn f(n: i64) -> i64 { if n < 8 { 8 } else { n } }\n\nfn g(n: i64) -> i64 { if n < 9 { 9 } else { f(n) } }\n\nproc main() { print(g(1)); }\n".into()),
+        // The original is gone, or another variable has its name, where the copy is read.
+        ("needless-copy", "proc f(s: Str) {\n  let c = Str.clone(s);\n  Str.drop(s);\n  print(c);\n  Str.drop(c);\n}\n\nproc main() { f(Str.clone(\"a\")); }\n".into()),
+        ("needless-copy", "proc f(ref s: Str) {\n  let c = Str.clone(s);\n  let s = Str.clone(\"other\");\n  print(c);\n  print(s);\n  Str.drop(c);\n  Str.drop(s);\n}\n\nproc main() { f(\"a\"); }\n".into()),
+        // Another value in each round, one that a proc makes, and one that few rounds need.
+        ("allocates-in-loop", "proc main() {\n  loop (i: i64 = 0) -> Unit {\n    if i < 3 {\n      let s = $\"{i}\";\n      print(s);\n      Str.drop(s);\n      continue(i + 1)\n    } else {\n      break(Unit.unit)\n    }\n  }\n}\n".into()),
+        ("allocates-in-loop", "proc make() -> Str {\n  print(1);\n  Str.clone(\"a\")\n}\n\nproc main() {\n  loop (i: i64 = 0) -> Unit {\n    if i < 3 {\n      let s = make();\n      print(s);\n      Str.drop(s);\n      continue(i + 1)\n    } else {\n      break(Unit.unit)\n    }\n  }\n}\n".into()),
+        ("allocates-in-loop", "proc main() {\n  loop (i: i64 = 0) -> Unit {\n    if i == 7 {\n      let s = Str.clone(\"seven\");\n      print(s);\n      Str.drop(s);\n      continue(i + 1)\n    } else {\n      if i < 9 { continue(i + 1) } else { break(Unit.unit) }\n    }\n  }\n}\n".into()),
+        ("ignored-failure", format!("{reply}proc main() {{\n  let _ = ask(1);\n  match ask(2) {{ ok(n) => print(n), failed(_) => {{}} }};\n}}\n")),
+        // Without an end it is no `fn`, and what is given where a proc is asked for stays one.
+        ("could-be-fn", "proc spin(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == 0 { break(i) } else { continue(i - 2) } } }\n\nproc main() { print(spin(4)); }\n".into()),
+        // The proof by induction needs its own statement for less.
+        ("unneeded-fact", "fn half(n: i64) -> i64 decreases n { if n <= 1 { 0 } else { half(n - 2) + 1 } }\n\nfn half_lo(n: i64) -> 0 <= half(n) && (n < 0 || half(n) <= n) decreases n {\n  ghost let _ = half.unfold(n);\n  if n <= 1 {\n    auto\n  } else {\n    ghost let _ = half_lo(n - 2);\n    auto\n  }\n}\n\nproc main() { print(half(3)); }\n".into()),
+        ("unused-variable", "fn f(_a: i64, b: i64) -> i64 { b }\n\nfn at(n: i64, ghost low: 0 <= n) -> i64 { n }\n\nfn apply(g: (x: i64) -> i64) -> i64 { g(1) }\n\nfn one(n: i64) -> i64 { 1 }\n\nproc main() { print(f(1, 2) + at(3, auto) + apply(one) + apply(fn(x) => 2)); }\n".into()),
+        ("unused-declaration", "fn a() -> i64 { 1 }\n\nfn b() -> i64 { 2 }\n\nproc test.a() -> Bool { a() == 1 }\n\nexport proc c() -> i64 { b() }\n\nproc main() {}\n".into()),
+        // Nothing starts here: all of it is for others.
+        ("unused-declaration,could-be-fn", "proc a() -> i64 { 1 }\n".into()),
+    ];
+    std::thread::scope(|s| {
+        for part in 0..3 {
+            s.spawn(move || all.iter().skip(part).step_by(3).for_each(|(rule, text)| silent(rule, text)));
+        }
+    });
+}
+
+/// With every fix, and what those make room for, an example prints what it printed.
+#[test]
+fn a_fixed_program_does_what_it_did() {
+    std::thread::scope(|s| {
+        for name in ["prices", "seats", "wrap", "word_index"] {
+            s.spawn(move || {
+                let dir = TempDir::new(&format!("lint-{name}"));
+                std::fs::copy(root().join(format!("examples/{name}.vow")), dir.path("a.vow")).expect("copy");
+                let before = ran(&["run", "a.vow"], &dir.0);
+                let text = std::fs::read_to_string(dir.path("a.vow")).expect("read");
+                // With something for it to do.
+                let more = text.replace(
+                    "proc main() {\n",
+                    "proc main() {\n  ghost let _: 1 <= 2 = auto;\n  if 2 < 1 { print(5) } else { print(6) };\n  let extra = 7;\n",
+                );
+                assert_ne!(more, text, "{name}");
+                std::fs::write(dir.path("a.vow"), more).expect("write");
+                let out = lint(&dir.0, &["a.vow", "--rule", "all", "--fix"]);
+                assert!(out.stdout.contains(" fixed"), "{name}: {out:?}");
+                let now = std::fs::read_to_string(dir.path("a.vow")).expect("read");
+                assert!(!now.contains("extra = 7") && !now.contains("2 < 1") && !now.contains("1 <= 2"), "{now}");
+                let after = ran(&["run", "a.vow"], &dir.0);
+                assert_eq!((after.code, after.stdout), (before.code, format!("6{}", before.stdout)), "{name}");
+            });
+        }
+    });
+}
+
+#[test]
+fn a_package_comments_and_json() {
+    let dir = TempDir::new("lint-package");
+    let put = |name: &str, text: &str| std::fs::write(dir.path(name), text).expect("write");
+    put("vow.pkg", "package app\nversion 0.1.0\n");
+    // Nothing in the package uses `app.spare`, but another package can. `helper` is used in the other file as a proc.
+    put("app.vow", "fn app.spare() -> i64 { 1 }\n\nproc app.run(f: proc(x: i64) -> i64) -> i64 { f(1) }\n");
+    put(
+        "main.vow",
+        "// lint: allow unused-variable: a sample\n\nimport \"app.vow\";\n\nfn f(a: i64, b: i64) -> i64 { a }\n\n// lint: allow no-effect, unused-declaration\nproc g() { f(1, 2); }\n\nproc main() {\n  f(3, 4); // lint: allow no-effect: to show it\n  f(5, 6);\n  print(app.run(proc(n) => n));\n}\n",
+    );
+    let out = lint(&dir.0, &["--json"]);
+    let got =
+        node_json(&out.stdout, "JSON.stringify([j.ok, j.findings.map(f => [f.file, f.line, f.rule, f.fix.title, f.fix.edits.length])])");
+    assert_eq!((got.trim(), out.code), (r#"[false,[["main.vow",12,"no-effect","Remove it",1]]]"#, Some(1)));
+    assert_eq!(lint(&dir.0, &["--fix"]).code, Some(0));
+    let clean = lint(&dir.0, &[]);
+    assert_eq!((clean.stdout.trim(), clean.code), ("nothing found in 2 files", Some(0)));
+
+    put("bad.vow", "proc main() { f( }\n");
+    let before = std::fs::read_to_string(dir.path("main.vow")).expect("read");
+    let bad = lint(&dir.0, &["--fix"]);
+    assert!(bad.code == Some(1) && bad.stderr.contains("bad.vow does not check, and only what checks is looked at"), "{bad:?}");
+    assert_eq!(std::fs::read_to_string(dir.path("main.vow")).expect("read"), before);
+    for (args, says) in [
+        (&["--rule", "nothing"][..], "there is no rule `nothing`"),
+        (&["--rule"], "missing value"),
+        (&["--loud"], "unknown option `--loud`"),
+        (&["none.vow"], "cannot read none.vow"),
+    ] {
+        let out = lint(&dir.0, args);
+        assert!(out.code == Some(2) && out.stderr.contains(says), "{args:?}: {out:?}");
+    }
+    put("main.vow", "// lint: allow no-effect, unused-varable\nproc main() {}\n");
+    let out = lint(&dir.0, &["main.vow"]);
+    assert!(
+        out.stdout.contains("nothing here is a case of `no-effect`") && out.stdout.contains("there is no rule `unused-varable`"),
+        "{out:?}"
+    );
+}

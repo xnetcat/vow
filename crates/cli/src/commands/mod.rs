@@ -1,4 +1,4 @@
-//! The commands around packages and source files: `vow new`, `add`, `fetch`, `test`, `fmt`,
+//! The commands around packages and source files: `vow new`, `add`, `fetch`, `test`, `lint`, `fmt`,
 //! `expand`, `effects`, `query`, `guide` and `lsp`. Exit status as for the other commands: 0 success, 1 diagnostics, 2 usage or IO
 //! error.
 
@@ -11,6 +11,8 @@ pub mod expand;
 mod fmt;
 pub mod guide;
 pub mod help;
+#[cfg(not(target_arch = "wasm32"))]
+mod lint;
 pub mod library;
 pub mod lsp;
 #[cfg(not(target_arch = "wasm32"))]
@@ -31,7 +33,7 @@ use std::process::ExitCode;
 use crate::complain;
 
 /// The commands handled here.
-pub const NAMES: &[&str] = &["new", "add", "fetch", "test", "fmt", "expand", "effects", "query", "guide", "lsp", "bench"];
+pub const NAMES: &[&str] = &["new", "add", "fetch", "test", "fmt", "expand", "effects", "query", "guide", "lsp", "bench", "lint"];
 
 /// Why a command did not succeed.
 pub enum Failure {
@@ -56,6 +58,7 @@ pub fn run(argv: &[String]) -> ExitCode {
         Some("fetch") => project::fetch(rest),
         Some("test") => test::test(rest),
         Some("bench") => bench::bench(rest),
+        Some("lint") => lint::lint(rest),
         Some("fmt") => fmt::fmt(rest),
         Some("expand") => expand::expand(rest),
         Some("query") => lsp::query(rest),

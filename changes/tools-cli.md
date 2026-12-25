@@ -9,3 +9,5 @@
 - `bench "name" { .. }` blocks and `vow bench`: median, spread and instructions, over several processes. `--save` and `--against`
   compare with an earlier version, run in turns with the new one; `vow bench -- CMD -- CMD` compares whole programs. `std/bench.vow` has
   `each` and `fresh`.
+- `vow lint` finds unused names, imports and declarations, failures that nobody looks at, conditions that are always true, facts that nothing needs,
+  copies that a borrow would save, values that each round of a loop makes anew, and procs that could be a `fn`. Each was tried by both checkers. `--fix` changes the files.

@@ -170,3 +170,53 @@ ls -l /usr/bin  34.2 ms  ±7.00 % !  28.9 ms .. 55.2 ms  20.8M instructions
 [{"file", "name", "ok", "reason", "ns", "low", "high", "p10", "p90", "instructions", "cpu", "memory", "against": {"ns", "instructions", "verdict", "ratio", "low", "high"}, "notes", "samples"}],
 "errors"}`. Times are in nanoseconds and memory in bytes, `samples` has a list for each process, `verdict` is `faster`, `slower`, `same` or `unclear`, and what is not known is `null`.
 With programs there is `"among": [{"name", "than", "verdict", "ratio", "low", "high"}]`.
+
+## What a program can do without
+
+```text
+$ vow lint
+main.vow:3:8: warning[constant-condition]: `3 < n` is always true here
+  |
+3 |     if 3 < n { 1 } else { 2 }
+  |        ^^^^^
+main.vow:10:14: warning[needless-copy]: this copies `s` only to look at it: `s` itself does
+   |
+10 |   let copy = Str.clone(s);
+   |              ^^^^^^^^^^^^
+2 found; `vow lint --fix` takes care of 2
+```
+
+`vow lint` looks at the files, without files at those of the package here. They have to check. Exit status 1 when something is left.
+
+| Rule | It finds | `--fix` |
+|---|---|---|
+| `unused-import` | an import that nothing in the file needs | removes it |
+| `unused-variable` | a variable or a parameter that nothing uses | removes the `let`, or writes `_`; a parameter gets a `_` in front |
+| `unused-declaration` | a declaration that nothing leads to from `main`, tests, benches, exports and what the package has for others | removes it |
+| `ignored-failure` | `e;` where `e` can be a failure, as `?` knows them | |
+| `no-effect` | `e;` that calls no proc and uses nothing up | removes it |
+| `constant-condition` | the condition of an `if` that is always true, or never | leaves the branch that runs |
+| `unneeded-fact` | a `ghost let` without which everything checks | removes it |
+| `needless-copy` | `let c = T.clone(x)` that is only looked at and freed, while `x` is there | uses `x` |
+| `allocates-in-loop` | a value that each round of a loop makes and frees, always the same | makes it once, before the loop |
+| `could-be-fn` | a `proc` whose body is one of a `fn`; not of what a package has for others | writes `fn` |
+| `unused-allow` | a comment that allows what nothing does | removes it |
+| `unused-field` | a name in a pattern that nothing uses; only with `--rule` | writes `_` |
+| `may-wrap` | `+`, `-` or `*` of `i64` that nothing shows to stay in range; only with `--rule` | |
+
+`--rule NAME,NAME` looks only for these, and `--rule all` for all of them.
+
+What is reported was tried: the change is made in a copy of the declaration, and both checkers accept it. A condition is always true when they accept a proof that the
+other branch never runs. So a finding is no guess, but not all there is to find is found: `auto` has to see it.
+
+`// lint: allow NAME, NAME: why` above a declaration, on a line or alone on the line before keeps what is meant like that. Before the first import, with an empty line
+behind it, it counts for the whole file.
+
+`--fix` changes the files, again and again until no change makes room for another. A file in the layout of `vow fmt` stays in it. If the files do not check
+together with the changes, none is written.
+
+`--json` prints `{"ok", "diagnostics", "findings": [{"rule", "message", "file", "line", "col", "end_line", "end_col", "notes", "fix"}], "fixed": [{"file", "fixes"}]}`. `fix` is `null` or
+`{"title", "edits": [{"line", "col", "end_line", "end_col", "text"}]}`. When a file does not check, `diagnostics` has the errors as in `vow check --json`.
+
+Trying takes time: 0.1 s for the file above, 2 s for `std/html.vow` with 1365 lines, and 48 s for `std/ui.vow` with 1219, where one long proc has conditions that `auto` needs seconds
+for (a machine with 8 threads, half of which `vow lint` uses, that had other work to do).

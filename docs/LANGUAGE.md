@@ -1794,6 +1794,7 @@ vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs
          [--watch] [--no-cache] [--no-recheck] [--no-opt]
 vow bench [FILE...] [--filter TEXT] [--within PERCENT] [--seconds S] [--save DIR] [--against DIR] [--json] [--no-cache] [--no-recheck] [--no-opt]
 vow bench [--within PERCENT] [--seconds S] [--json] -- CMD.. [-- CMD..]...
+vow lint [FILE...] [--fix] [--rule NAME[,NAME]...] [--json] [--watch] [--no-cache] | vow lint --rules [--json]
 vow effects FILE [--json]
 vow fmt FILE... [--light] [--check]
 vow expand FILE
