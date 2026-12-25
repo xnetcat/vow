@@ -412,12 +412,15 @@ fn split(asm: &mut Asm) {
     asm.bytes(&[0xC1, 0xEE, 0x10]); // shr esi, 16
 }
 
+/// What [`probe`] makes sure of on Linux. `stack.rs` counts it, and what is pushed before.
+pub(crate) const ROOM: i32 = 2 << 10;
+
 /// Fails here, before a lock is taken, if the stack is nearly full.
 fn probe(asm: &mut Asm) {
     if x86mac::is_mac(asm) {
         return x86mac::probe(asm);
     }
-    enc(asm, true, false, &[0x83], 1, based(RSP, -2048)); // or qword [rsp - 2048], 0
+    enc(asm, true, false, &[0x83], 1, based(RSP, -ROOM)); // or qword [rsp - ROOM], 0
     asm.bytes(&[0]);
 }
 
@@ -564,7 +567,12 @@ pub(crate) fn emit_runtime(asm: &mut Asm, t: &Threads, x: &Around) {
     }
     asm.bind(t.no_thread);
     x86rt::emit_call_flush(asm, x.uses, x.io, Some(t));
-    crate::x86opt::emit_complain(asm, b"cannot start a thread\n");
+    // `StackUse::for_the_code`: how long the text is, and the text.
+    asm.address(RSI, t.stack);
+    load(asm, RDX, based(RSI, 8));
+    alu_imm(asm, 0, Rm::R(RSI), 16);
+    mov_r_imm(asm, RDI, 2, false);
+    syscall(asm, 1); // write
     mov_r_imm(asm, RDI, 134, false);
     x86rt::emit_exit(asm);
 }

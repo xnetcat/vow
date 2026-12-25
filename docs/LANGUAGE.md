@@ -1934,6 +1934,8 @@ Calls in tail position that are loops do not count here. If all recursion in a n
 in the finished code, and every thread gets a stack that is large enough, `main` too when the system gives it less (64 KB are taken to be there
 in any case): such a program does not overflow its stack. `vow check --stack` (chapter 10) says how much each thread needs, and names the recursion that
 has no bound: one on data is as deep as the data, and a `proc` that calls itself may do so for ever.
+No thread gets less than it may need: if the system has no room for its stack, the program ends with status 134 and
+`cannot start a thread with a stack of 1073741824 bytes`. A smaller number in a `where` helps then.
 A function that calls C has no bound either, recursive or not, and nor has what calls it: nobody knows how much stack C takes, or how often it calls back.
 In a program that calls C, `main` keeps the stack that the system gives it. In a library for C every function runs on the stack of its caller, which
 no compiler of Vow can make larger.
@@ -2173,7 +2175,7 @@ stack of main (linux-x86_64): at most 4728 bytes
 ```
 
 `fib 24 x 26`: one call takes 24 bytes, and at most 26 are active at once. The 4096 bytes that the runtime may take are in the
-sum. A program that also adds up a tree has no bound, and `x ?` stands where nobody knows how many calls there are:
+sum; on ARM64 Linux it is 18 KB, and on macOS 64 KB, for functions of the system. A program that also adds up a tree has no bound, and `x ?` stands where nobody knows how many calls there are:
 
 ```text
 stack of main (linux-x86_64): no bound
@@ -2183,7 +2185,7 @@ no bound: `total` (tree.vow:5:1): as deep as the data it takes apart
 
 `-> C ?` at the end of a way stands for a function of C.
 
-With `--most 64K` (bytes, or `K`, `M`, `G`) it is an error if a thread may need more (`E2701`) or
+With `--most 1M` (bytes, or `K`, `M`, `G`) it is an error if a thread may need more (`E2701`) or
 has no bound (`E2700`). `--json` adds `"stack": {"target", "main", "exports", "threads", "unbounded"}`: `main` and
 `threads` are `{"bytes", "way": [{"name", "file", "line", "column", "bytes", "times", "calls_c"}]}`, with `null` for what is not known, for `main` of a library, and for `threads` if the program
 starts none; `exports` is a list of the same with a `name`, empty for a program; and

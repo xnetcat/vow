@@ -78,8 +78,8 @@ pub(crate) const GUARD: i64 = 128 << 10;
 const MAX_STACK: i64 = 256 << 20;
 /// The largest size of a page there is.
 const PAGE: i64 = 1 << 16;
-/// What [`probe`] makes sure of: more than the functions of libSystem called here need.
-const ROOM: i64 = 16 << 10;
+/// What [`probe`] makes sure of: more than the functions of libSystem called here need. `stack.rs` counts it, and what is pushed before.
+pub(crate) const ROOM: i64 = 16 << 10;
 
 // What all threads share, by its place in the state: the list of blocks, whether the pool was started,
 // and words that threads change often, each in a cache line of its own.
@@ -460,7 +460,11 @@ pub(crate) fn routines(rt: &mut Runtime, asm: &mut Asm) {
     }
     asm.bind(t.no_thread);
     rt.flush_last(asm, false);
-    rt.complain(asm, b"cannot start a thread\n");
+    // `StackUse::for_the_code`: how long the text is, and the text.
+    asm.address(9, rt.thread_stack);
+    asm.put(load(Mem::X, 2, 9, 8));
+    asm.add_imm(1, 9, 16);
+    rt.write_error(asm);
     asm.mov_imm(0, 134);
     rt.exit(asm);
 }

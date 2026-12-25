@@ -34,15 +34,20 @@
 
 use crate::mir::{Fun, Inst, RtFn};
 use crate::opt;
-use crate::x86par::Routine;
-use crate::BackendError;
+use crate::x86par::{self, Routine};
+use crate::{a64par, x86mac, BackendError};
 use vow_ir::{Expr, FuncId, ImportId, Program};
 
-/// What the runtime takes below a function that calls it: on Linux its routines use no more than they touch before they take a lock.
-pub(crate) const ROUTINES_X86: u64 = 4 << 10;
-pub(crate) const ROUTINES_ARM64: u64 = 16 << 10;
+/// More than the routines of the runtime push, in all that call each other, before one of them touches the stack for the last time
+/// (`probe` in `a64par.rs` and `x86par.rs`), or without that. The largest thing is a set of 1024 bytes, for the processors.
+const PUSHED: u64 = 2 << 10;
+/// What the runtime takes below a function that calls it. A routine that takes a lock first touches the stack `ROOM` bytes further
+/// down, whatever it needs itself, so a stack has to have these, too, below all that was pushed before.
+pub(crate) const ROUTINES_X86: u64 = x86par::ROOM as u64 + PUSHED;
+pub(crate) const ROUTINES_ARM64: u64 = a64par::ROOM as u64 + PUSHED;
 /// On macOS, and in a library for C, they call functions of the system.
 pub(crate) const ROUTINES_SYSTEM: u64 = 64 << 10;
+const _: () = assert!(ROUTINES_SYSTEM >= 2 * (a64par::ROOM as u64 + PUSHED) && x86mac::PROBE as i64 <= a64par::ROOM);
 
 /// The most that a stack is made for. A program that may need more gets the usual one.
 pub(crate) const MOST_MAIN: u64 = 64 << 30;
@@ -50,6 +55,8 @@ pub(crate) const MOST_THREAD: u64 = 1 << 30;
 /// What the system gives to `main` in any case: a program that needs no more does not ask how much it is.
 const ALWAYS: u64 = 64 << 10;
 const PAGE: u64 = 16 << 10;
+/// A stack that usually is not the reason why a thread does not start.
+const LARGE: u64 = 1 << 20;
 
 /// An executable, and how much stack it needs.
 pub(crate) type Native = (Vec<u8>, StackUse);
@@ -324,6 +331,17 @@ impl StackUse {
     pub(crate) fn for_threads(&self) -> u64 {
         self.threads.flatten().map(whole).filter(|b| *b <= MOST_THREAD).unwrap_or(0)
     }
+
+    /// What the code reads: [`StackUse::for_threads`], and the length and the text of what a program says that cannot start one.
+    /// Nobody gets a smaller stack than was promised, so a large one is named: it may be the reason.
+    pub(crate) fn for_the_code(&self) -> Vec<u8> {
+        let size = self.for_threads();
+        let text = match size {
+            0..=LARGE => "cannot start a thread\n".to_string(),
+            _ => format!("cannot start a thread with a stack of {size} bytes\n"),
+        };
+        [&size.to_le_bytes()[..], &(text.len() as u64).to_le_bytes(), text.as_bytes()].concat()
+    }
 }
 
 fn whole(bytes: u64) -> u64 {
@@ -381,6 +399,47 @@ mod tests {
         let frame = |i: u32| s.frames.iter().find(|f| f.func == Some(FuncId(i))).unwrap();
         assert_eq!((frame(0).next, frame(0).calls_c), (Some(FuncId(1)), false));
         assert_eq!((frame(1).next, frame(1).calls_c), (None, true));
+    }
+
+    /// While a function waits for a `Par`, the one behind all others may run a call of another thread on top of it.
+    #[test]
+    fn who_waits_needs_room_for_the_call_of_another_thread() {
+        let mut f = frames(&[(16, &[1]), (100, &[])]);
+        f.made[2] = Some(Made { frame: 48, calls: vec![1], ..Made::default() });
+        let need = |f: &Frames| StackUse::of(f, FuncId(0), &[0, 1], &[], 1000);
+        assert_eq!(need(&f).main, Some(1000 + 16 + 100));
+        f.made[0].as_mut().unwrap().waits = true;
+        assert_eq!(need(&f).main, Some(1000 + 16 + (48 + 1000) + 100));
+    }
+
+    #[test]
+    fn a_thread_starts_in_the_function_that_runs_calls() {
+        let mut f = frames(&[(16, &[]), (100, &[])]);
+        assert_eq!(StackUse::of(&f, FuncId(0), &[0, 1], &[], 1000).threads, None);
+        f.made[2] = Some(Made { frame: 48, calls: vec![1], ..Made::default() });
+        assert_eq!(StackUse::of(&f, FuncId(0), &[0, 1], &[], 1000).threads, Some(Some(1000 + 48 + 100)));
+    }
+
+    #[test]
+    fn the_routines_for_vectors_count_everywhere() {
+        let mut f = frames(&[(16, &[]), (100, &[])]);
+        f.made[2] = Some(Made { frame: 48, calls: vec![1], ..Made::default() });
+        f.kernels = 700;
+        let s = StackUse::of(&f, FuncId(0), &[0, 1], &[], 1000);
+        assert_eq!((s.main, s.threads, s.of_entry(FuncId(1))), (Some(1716), Some(Some(1848)), Some(1800)));
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_a_thread_names_a_large_stack() {
+        let said = |threads| {
+            let code = StackUse { threads, ..StackUse::default() }.for_the_code();
+            let word = |at: usize| u64::from_le_bytes(code[at..at + 8].try_into().unwrap());
+            assert_eq!(word(8) as usize, code.len() - 16);
+            (word(0), String::from_utf8(code[16..].to_vec()).unwrap())
+        };
+        assert_eq!(said(Some(None)), (0, "cannot start a thread\n".into()));
+        assert_eq!(said(Some(Some(5000))), (PAGE, "cannot start a thread\n".into()));
+        assert_eq!(said(Some(Some(3 << 20))), (3 << 20, "cannot start a thread with a stack of 3145728 bytes\n".into()));
     }
 
     #[test]
