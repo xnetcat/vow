@@ -2229,7 +2229,7 @@ fn function(
         Inst::Vector { args, .. } => VECTOR_ARGS[..args.len()].iter().fold(vector::x86::CLOBBERS, |m, r| m | 1 << r),
         _ => CALLER_SAVED,
     };
-    let (named, alloc) = split::allocate(f, &cfg, &order, &freq, frame, &destroyed);
+    let (named, alloc) = split::allocate(f, &cfg, &order, &freq, frame, &X86, &destroyed);
     let f = named.as_ref().unwrap_or(f);
 
     let mut out = 0usize;

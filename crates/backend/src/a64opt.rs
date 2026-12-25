@@ -1104,7 +1104,12 @@ fn function(
         Inst::Vector { args, .. } => arm::CLOBBERS | ((1 << args.len()) - 1),
         _ => LOST,
     };
-    let alloc = allocate(f, &cfg, &order, &freq, &ARM64, &destroyed);
+    // `limit` is off for programs that are not optimised.
+    let (named, alloc) = match limit {
+        true => crate::split::allocate(f, &cfg, &order, &freq, split, &ARM64, &destroyed),
+        false => (None, allocate(f, &cfg, &order, &freq, &ARM64, &destroyed)),
+    };
+    let f = named.as_ref().unwrap_or(f);
 
     let mut out = 0usize;
     // Registers the code writes besides the allocated ones.

@@ -14,7 +14,7 @@
 //! least of all that was tried is what is used ([`cost`]): the first allocation, if nothing was better.
 
 use crate::mir::{Cfg, Fun, Inst, Map, Op, Term, B, NONE, V};
-use crate::ra::{self, op_places, v_places, Alloc, Loc, Place, Set, X86};
+use crate::ra::{self, Alloc, Loc, Machine, Place, Set};
 
 /// How often a function is allocated again.
 const ROUNDS: usize = 3;
@@ -29,12 +29,22 @@ const WORTH: u64 = 400;
 
 const LOAD: u64 = 4;
 const STORE: u64 = 4;
-/// An operand in memory of an instruction that is there anyway.
+/// An operand in memory of an instruction that is there anyway. ARM64 has no such operands: there it is a [`LOAD`].
 const OPERAND: u64 = 3;
 const MOVE: u64 = 1;
 
+/// What a use of a value on the stack costs, if the instruction could have it in memory.
+fn operand(m: &Machine) -> u64 {
+    if m.arm64 {
+        LOAD
+    } else {
+        OPERAND
+    }
+}
+
 /// What the places of values cost: loads, stores and moves, weighted by how often they run.
-fn cost(f: &Fun, a: &Alloc, freq: &[u64]) -> u64 {
+fn cost(f: &Fun, a: &Alloc, freq: &[u64], m: &Machine) -> u64 {
+    let operand = operand(m);
     let home = |o: Op| match o {
         Op::V(v) => a.loc[v as usize],
         Op::I(k) => Loc::K(k),
@@ -52,7 +62,7 @@ fn cost(f: &Fun, a: &Alloc, freq: &[u64]) -> u64 {
         Place::Reg(r) => Loc::R(r),
         Place::Stack(_) => Loc::S(NONE),
     };
-    let passed = |ops: &[Op]| ops.iter().zip(op_places(f, ops)).map(|(o, p)| moved(place(p), home(*o))).sum::<u64>();
+    let passed = |ops: &[Op]| ops.iter().zip(m.op_places(f, ops)).map(|(o, p)| moved(place(p), home(*o))).sum::<u64>();
     let mut sum = 0u64;
     for (b, block) in f.blocks.iter().enumerate().filter(|(b, _)| a.start[*b] != NONE) {
         let (start, w) = (a.start[b], freq[b]);
@@ -71,11 +81,11 @@ fn cost(f: &Fun, a: &Alloc, freq: &[u64]) -> u64 {
                 Inst::Copy { dst, src } => here += moved(a.loc[*dst as usize], home(*src)),
                 Inst::Call { args, rets, .. } => {
                     here += passed(args);
-                    here += rets.iter().zip(v_places(f, rets)).map(|(v, p)| moved(a.loc[*v as usize], place(p))).sum::<u64>();
+                    here += rets.iter().zip(m.v_places(f, rets)).map(|(v, p)| moved(a.loc[*v as usize], place(p))).sum::<u64>();
                 }
                 _ => i.uses(|v| {
                     if matches!(a.loc[v as usize], Loc::S(_)) && !in_brief(number, v) {
-                        here += OPERAND;
+                        here += operand;
                     }
                 }),
             }
@@ -88,7 +98,7 @@ fn cost(f: &Fun, a: &Alloc, freq: &[u64]) -> u64 {
             Term::Ret(ops) | Term::Tail { args: ops, .. } => here += passed(ops),
             t => t.uses(|v| {
                 if matches!(a.loc[v as usize], Loc::S(_)) && !in_brief(last, v) {
-                    here += OPERAND;
+                    here += operand;
                 }
             }),
         }
@@ -111,6 +121,7 @@ struct Name {
 
 struct Splitter<'a> {
     f: Fun,
+    machine: &'static Machine,
     cfg: &'a Cfg,
     freq: &'a [u64],
     /// Where the prologue goes, if not to the start: nothing before it may use the stack.
@@ -189,7 +200,7 @@ impl Splitter<'_> {
 
     /// New names for values that `a` has on the stack; returns whether there are any.
     fn names(&mut self, a: &Alloc) -> bool {
-        let (f, cfg, freq) = (&self.f, self.cfg, self.freq);
+        let (f, cfg, freq, operand) = (&self.f, self.cfg, self.freq, operand(self.machine));
         let home = crate::mir::def_blocks(f);
         let on_stack = |v: V| matches!(a.loc[v as usize], Loc::S(_));
         let mut users: Map<V, Vec<(B, u64)>> = Map::default();
@@ -203,10 +214,10 @@ impl Splitter<'_> {
             };
             let block = &f.blocks[b as usize];
             for i in &block.insts {
-                i.operands(|o, _, memory| note(o, if memory { OPERAND } else { LOAD }));
+                i.operands(|o, _, memory| note(o, if memory { operand } else { LOAD }));
             }
-            block.term.own_ops(|o, memory| note(o, if memory { OPERAND } else { LOAD }));
-            block.term.edges().flat_map(|e| &e.args).for_each(|o| note(*o, OPERAND));
+            block.term.own_ops(|o, memory| note(o, if memory { operand } else { LOAD }));
+            block.term.edges().flat_map(|e| &e.args).for_each(|o| note(*o, operand));
         }
         let mut found: Vec<(u64, Name)> = Vec::new();
         let mut steps = 0;
@@ -307,7 +318,7 @@ impl Splitter<'_> {
     }
 }
 
-/// Allocates `f` for x86-64. The function that comes back, if any, is `f` with more names; the allocation is
+/// Allocates `f` for `machine`. The function that comes back, if any, is `f` with more names; the allocation is
 /// for that one.
 pub(crate) fn allocate(
     f: &Fun,
@@ -315,29 +326,30 @@ pub(crate) fn allocate(
     order: &[B],
     freq: &[u64],
     frame: Option<B>,
+    machine: &'static Machine,
     calls: &dyn Fn(&Inst) -> Set,
 ) -> (Option<Fun>, Alloc) {
-    let first = ra::allocate(f, cfg, order, freq, &X86, calls);
+    let first = ra::allocate(f, cfg, order, freq, machine, calls);
     if cfg.loops.is_empty() || !first.loc.iter().any(|l| matches!(l, Loc::S(_))) || f.size() > MAX_INSTS {
         return (None, first);
     }
-    let mut least = cost(f, &first, freq);
+    let mut least = cost(f, &first, freq, machine);
     let mut best = (None, first);
     let work =
         cfg.rpo.iter().fold(0u64, |sum, b| sum.saturating_add(freq[*b as usize].saturating_mul(f.blocks[*b as usize].insts.len() as u64)));
-    let mut s = Splitter { f: f.clone(), cfg, freq, frame, names: Vec::new(), work, tried: Map::default() };
+    let mut s = Splitter { f: f.clone(), machine, cfg, freq, frame, names: Vec::new(), work, tried: Map::default() };
     let mut last: Option<Alloc> = None;
     for _ in 0..ROUNDS {
         let a = last.as_ref().unwrap_or(&best.1);
         if !s.names(a) {
             break;
         }
-        let mut a = ra::allocate(&s.f, cfg, order, freq, &X86, calls);
+        let mut a = ra::allocate(&s.f, cfg, order, freq, machine, calls);
         if s.undo(&a) {
-            a = ra::allocate(&s.f, cfg, order, freq, &X86, calls);
+            a = ra::allocate(&s.f, cfg, order, freq, machine, calls);
         }
         crate::mopt::check(&s.f, "split");
-        let c = cost(&s.f, &a, freq);
+        let c = cost(&s.f, &a, freq, machine);
         if c < least {
             least = c;
             best = (Some(s.f.clone()), a);
@@ -352,7 +364,9 @@ pub(crate) fn allocate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::a64low::ARM64;
     use crate::mir::{Addr, Cc, Cond, Edge};
+    use crate::ra::X86;
 
     fn to(to: B) -> Edge {
         Edge { to, args: Vec::new() }
@@ -396,14 +410,14 @@ mod tests {
     }
 
     /// The function with other names if it got some, and its allocations before and after that.
-    fn split(f: Fun, freq: &[u64]) -> (Fun, Alloc, Alloc) {
+    fn split(f: Fun, freq: &[u64], m: &'static Machine) -> (Fun, Alloc, Alloc) {
         let (cfg, order) = (Cfg::new(&f), (0..freq.len() as B).collect::<Vec<_>>());
         let none = |_: &Inst| Set::default();
-        let first = ra::allocate(&f, &cfg, &order, freq, &X86, &none);
-        let (new, second) = allocate(&f, &cfg, &order, freq, None, &none);
-        let (before, split) = (cost(&f, &first, freq), new.is_some());
+        let first = ra::allocate(&f, &cfg, &order, freq, m, &none);
+        let (new, second) = allocate(&f, &cfg, &order, freq, None, m, &none);
+        let (before, split) = (cost(&f, &first, freq, m), new.is_some());
         let f = new.unwrap_or(f);
-        let after = cost(&f, &second, freq);
+        let after = cost(&f, &second, freq, m);
         assert!(if split { after < before } else { after == before }, "{before} {after}");
         (f, first, second)
     }
@@ -416,23 +430,34 @@ mod tests {
         vs.filter(|v| matches!(a.loc[*v as usize], Loc::S(_))).count()
     }
 
+    /// The machines, and how many values are more than fit beside six others.
+    const MACHINES: [(&Machine, V); 2] = [(&X86, 15), (&ARM64, 25)];
+
     #[test]
     fn a_value_has_a_register_in_the_loop_that_needs_it() {
-        let (f, first, second) = split(one_after_the_other(6, 15), &[16, 4096, 16, 1024, 16]);
+        MACHINES.iter().for_each(|(m, many)| in_the_loop_that_needs_it(m, *many));
+    }
+
+    fn in_the_loop_that_needs_it(m: &'static Machine, many: V) {
+        let (f, first, second) = split(one_after_the_other(6, many), &[16, 4096, 16, 1024, 16], m);
         assert_eq!(on_stack(&first, 0..6), 6, "{:?}", first.loc);
         // The copies are at the end of the block in front of the second loop, which no longer needs the old names.
         assert_eq!([0, 1, 2, 3, 4].map(|b| copies(&f, b)), [0, 0, 6, 0, 0]);
-        f.blocks[3].insts.iter().for_each(|i| i.uses(|v| assert!(v >= 21 && matches!(second.loc[v as usize], Loc::R(_)))));
+        f.blocks[3].insts.iter().for_each(|i| i.uses(|v| assert!(v >= 6 + many && matches!(second.loc[v as usize], Loc::R(_)))));
         assert_eq!(on_stack(&second, 0..6), 6);
     }
 
     #[test]
     fn a_value_leaves_its_register_to_an_inner_loop() {
-        let (f, first, second) = split(around_another(6, 15), &[16, 1024, 1024, 4096, 1024, 16]);
+        MACHINES.iter().for_each(|(m, many)| to_an_inner_loop(m, *many));
+    }
+
+    fn to_an_inner_loop(m: &'static Machine, many: V) {
+        let (f, first, second) = split(around_another(6, many), &[16, 1024, 1024, 4096, 1024, 16], m);
         assert_eq!(on_stack(&first, 0..6), 6, "{:?}", first.loc);
         // What is needed behind the inner loop is another name, stored in front of it.
         assert_eq!([0, 1, 2, 3, 4, 5].map(|b| copies(&f, b)), [0, 0, 6, 0, 0, 0]);
-        f.blocks[4].insts.iter().for_each(|i| i.uses(|v| assert!(v >= 21 && matches!(second.loc[v as usize], Loc::S(_)))));
+        f.blocks[4].insts.iter().for_each(|i| i.uses(|v| assert!(v >= 6 + many && matches!(second.loc[v as usize], Loc::S(_)))));
         assert_eq!(on_stack(&second, 0..6), 0);
     }
 
@@ -440,7 +465,7 @@ mod tests {
     fn what_fits_is_left_alone() {
         for f in [one_after_the_other(4, 6), around_another(4, 6)] {
             let freq = &[16, 1024, 1024, 4096, 1024, 16][..f.blocks.len()];
-            let (f, _, second) = split(f, freq);
+            let (f, _, second) = split(f, freq, &X86);
             assert_eq!((on_stack(&second, 0..10), (0..f.blocks.len()).map(|b| copies(&f, b)).sum::<usize>()), (0, 0));
         }
     }
