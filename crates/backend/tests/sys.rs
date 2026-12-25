@@ -107,7 +107,27 @@ fn spawn(c: &mut Command) -> Child {
 
 fn output(c: &mut Command) -> Output {
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
-    spawn(c).wait_with_output().expect("wait")
+    for _ in 0..200 {
+        let got = spawn(c).wait_with_output().expect("wait");
+        // How a shell says that the executable is busy, as in `spawn`.
+        if got.status.code() != Some(126) {
+            return got;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the executable stays busy");
+}
+
+/// The command that runs `program` with no handles but the standard ones. Without this, one that uses handles by their number may read
+/// what another test prints: macOS has no way to open a pipe that is closed in new programs from the start, so one that is started at
+/// that moment by another thread gets it.
+fn with_own_handles(program: &Path) -> Command {
+    if !cfg!(target_os = "macos") {
+        return Command::new(program);
+    }
+    let mut c = Command::new("/bin/sh");
+    c.arg("-c").arg("exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; exec \"$0\"").arg(program);
+    c
 }
 
 fn interp(p: &Program, setup: impl FnOnce(&mut World)) -> (Vec<u8>, Exit, u64) {
@@ -204,7 +224,7 @@ fn files_in_the_world_and_on_linux_agree() {
         for mode in NATIVE_MODES {
             let dir = temp_dir();
             let program = install(&p, mode);
-            let got = output(Command::new(&program.0).current_dir(&dir));
+            let got = output(with_own_handles(&program.0).current_dir(&dir));
             let files = tree(&dir);
             std::fs::remove_dir_all(&dir).expect("remove temp dir");
             let show = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
@@ -305,7 +325,7 @@ fn every_kind_of_name_gives_the_same_answer() {
         for mode in NATIVE_MODES {
             let dir = temp_dir();
             let program = install(&p, mode);
-            let got = output(Command::new(&program.0).current_dir(&dir));
+            let got = output(with_own_handles(&program.0).current_dir(&dir));
             let files = tree(&dir);
             std::fs::remove_dir_all(&dir).expect("remove temp dir");
             assert!(got.status.success(), "{:?}", got.status);
@@ -388,7 +408,7 @@ fn directories_list_their_entries_in_every_buffer_size() {
     let dir = temp_dir();
     names.iter().for_each(|n| std::fs::write(dir.join(n), "").expect("write"));
     for mode in NATIVE_MODES {
-        let got = output(Command::new(&install(&p, mode).0).current_dir(&dir));
+        let got = output(with_own_handles(&install(&p, mode).0).current_dir(&dir));
         assert_eq!((got.status.code(), sorted(&got.stdout)), (Some(0), want.clone()));
     }
     std::fs::remove_dir_all(&dir).expect("remove");
@@ -863,8 +883,9 @@ fn every_operation_runs_on_every_target() {
     }
     let p = s.program(int(0));
     vow_backend::validate(&p).expect("valid");
-    // The two that would wait for ever on Linux (`files_that_are_waited_for`, and `tasks.rs` of the command line), and one that is no error.
-    let waits = |op| matches!(op, SysOp::Poll | SysOp::Sigwait | SysOp::Watch);
+    // The two that would wait for ever on Linux (`files_that_are_waited_for`, and `tasks.rs` of the command line), one that is no error, and
+    // one that finds nothing wrong (`only_the_pages_that_are_discarded_change`).
+    let waits = |op| matches!(op, SysOp::Poll | SysOp::Sigwait | SysOp::Watch | SysOp::Discard);
     let table: Vec<_> = rows().filter(|r| !waits(r.op)).collect();
     let mut s = Steps::new();
     for row in &table {
@@ -877,7 +898,7 @@ fn every_operation_runs_on_every_target() {
     let results: Vec<i64> = shown.lines().map(|l| l.parse().expect("a number")).collect();
     assert_eq!(results.len(), table.len());
     for mode in NATIVE_MODES {
-        let got = output(&mut Command::new(&install(&on_linux, mode).0));
+        let got = output(&mut with_own_handles(&install(&on_linux, mode).0));
         let lines: Vec<i64> = String::from_utf8(got.stdout).expect("text").lines().map(|l| l.parse().expect("a number")).collect();
         assert_eq!(lines.len(), results.len(), "{:?}: {:?}", mode, got.status);
         for ((row, here), there) in table.iter().zip(&lines).zip(&results) {
@@ -967,7 +988,7 @@ fn no_operation_leaves_the_memory() {
         let e = it.run_main().expect_err(name);
         assert!(e.message.contains("outside the memory"), "{}: {}", name, e);
         for mode in NATIVE_MODES {
-            let got = output(&mut Command::new(&install(p, mode).0));
+            let got = output(&mut with_own_handles(&install(p, mode).0));
             assert_eq!((got.status.signal(), &got.stdout[..]), (Some(4), &b"1\n"[..]), "{} {:?}", name, mode);
         }
     });
@@ -1019,6 +1040,39 @@ fn memory_is_not_carried_across_an_operation() {
     assert_eq!(String::from_utf8_lossy(&outcome.output), format!("1\n8\n{}\nstored.\n8\n2\n", read));
 }
 
+/// What is before and behind discarded pages stays, and they can be written again.
+#[test]
+fn only_the_pages_that_are_discarded_change() {
+    const PAGES: i64 = 1 << 16;
+    let mut s = Steps::new();
+    s.push(prim(PrimOp::MemGrow, vec![int(8 * PAGES)]));
+    let words = [PAGES - 8, PAGES, 2 * PAGES + 4096, 3 * PAGES - 8, 3 * PAGES];
+    for (i, at) in words.iter().enumerate() {
+        s.push(store64(int(*at), int(i as i64 + 10)));
+    }
+    s.sys(SysOp::Discard, &[PAGES, 2 * PAGES, 4]);
+    for at in [words[0], words[4]] {
+        s.push(print(load64(int(at))));
+    }
+    // What was stored before is not known any more.
+    for (i, word) in words.iter().enumerate().take(4).skip(1) {
+        s.push(print(if_(eq(load64(int(*word)), int(i as i64 + 10)), int(1), int(0), Ty::I64)));
+    }
+    for at in &words[1..4] {
+        s.push(store64(int(*at), int(*at)));
+        s.push(print(load64(int(*at))));
+    }
+    let p = s.program(int(0));
+    let again: String = words[1..4].iter().map(|at| format!("{at}\n")).collect();
+    let want = format!("0\n10\n14\n0\n0\n0\n{again}");
+    // Not in WebAssembly, whose hosts do not have the operation.
+    assert_eq!(String::from_utf8_lossy(&interp(&p, |_| {}).0), want);
+    for mode in NATIVE_MODES {
+        let got = output(&mut Command::new(&install(&p, mode).0));
+        assert_eq!((String::from_utf8_lossy(&got.stdout).into_owned(), got.status.code()), (want.clone(), Some(0)), "{mode:?}");
+    }
+}
+
 /// An operation whose result nobody uses still happens, once, in order.
 #[test]
 fn an_unused_result_does_not_drop_the_operation() {
@@ -1063,16 +1117,7 @@ fn a_duplicate_is_never_a_standard_stream() {
     assert_eq!(out, b"0\n3\n");
     for mode in NATIVE_MODES {
         let program = install(&p, mode);
-        let run = || output(Command::new("sh").arg("-c").arg("exec \"$0\" <&-").arg(&program.0));
-        let mut got = run();
-        // A busy executable, as in `spawn`; the shell reports it with this status.
-        for _ in 0..200 {
-            if got.status.code() != Some(126) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            got = run();
-        }
+        let got = output(Command::new("sh").arg("-c").arg("exec \"$0\" <&-").arg(&program.0));
         assert_eq!(String::from_utf8_lossy(&got.stdout), "0\n3\n", "{:?}", mode);
     }
 }

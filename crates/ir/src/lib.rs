@@ -160,7 +160,8 @@ mod sys;
 
 pub use simd::{Lanes, Simd, SimdOp};
 pub use sys::{
-    Extent, Row, SysArg, SysOp, FIRST_HANDLE, MAX_SYS_ARGS, NONBLOCK, POLL_BYTES, ROUND_KEYS, STAT_BYTES, SYS_TABLE, TIMESPEC_BYTES,
+    Extent, Row, SysArg, SysOp, DISCARD, FIRST_HANDLE, MAX_SYS_ARGS, NONBLOCK, POLL_BYTES, ROUND_KEYS, STAT_BYTES, SYS_TABLE,
+    TIMESPEC_BYTES,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

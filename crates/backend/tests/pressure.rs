@@ -24,6 +24,9 @@ const COUNT: FuncId = FuncId(0);
 const HALVE: FuncId = FuncId(1);
 /// Has more arguments than there are registers for them.
 const MIX: FuncId = FuncId(2);
+/// Too large to be inlined, though it needs few registers, and leaves those of its floats as they are: only passing them
+/// writes those. (What calls itself is thought to destroy all registers.)
+const HOLD: FuncId = FuncId(3);
 
 const BIN: [PrimOp; 8] = [PrimOp::Add, PrimOp::Sub, PrimOp::Mul, PrimOp::And, PrimOp::Or, PrimOp::Xor, PrimOp::Shl, PrimOp::ShrU];
 const FBIN: [PrimOp; 6] = [PrimOp::FAdd, PrimOp::FSub, PrimOp::FMul, PrimOp::FDiv, PrimOp::FMin, PrimOp::FMax];
@@ -47,10 +50,14 @@ fn helpers() -> Vec<Func> {
     let sum = (9..19).fold(sum, |s, k| prim(PrimOp::Xor, vec![mul(s, int(9)), bits(local(k))]));
     let args = (0..19).map(|k| if k == 0 { sub(local(0), int(1)) } else { local(if k < 9 { 9 - k } else { 27 - k }) }).collect();
     let mix = add(sum, call(MIX, args));
+    let floats = [2, 3, 4].map(local);
+    let mixed = (0..80).fold(x.clone(), |s, k| prim(PrimOp::Xor, vec![mul(s, int(2 * k + 9)), load64(int(INTS + 8 * (k % WORDS)))]));
+    let hold = floats.into_iter().fold(add(mixed, n.clone()), |s, x| prim(PrimOp::Xor, vec![mul(s, int(9)), bits(x)]));
     vec![
         func("count", &[Ty::I64, Ty::I64], Ty::I64, if_(lt(int(0), n.clone()), count, x.clone(), Ty::I64)),
         func("halve", &[Ty::I64, Ty::F64], Ty::F64, if_(lt(int(0), n.clone()), halve, x.clone(), Ty::F64)),
         func("mix", &types, Ty::I64, if_(lt(int(0), n), mix, int(1), Ty::I64)),
+        func("hold", &[Ty::I64, Ty::I64, Ty::F64, Ty::F64, Ty::F64], Ty::I64, hold),
     ]
 }
 
@@ -120,7 +127,8 @@ impl Gen<'_> {
             let x = self.one(Ty::F64);
             return call(HALVE, vec![few, x]);
         }
-        match self.rng.below(8) {
+        match self.rng.below(10) {
+            8 | 9 => call(HOLD, [vec![few, self.one(Ty::I64)], (0..3).map(|_| self.one(Ty::F64)).collect()].concat()),
             0..=2 => {
                 let x = self.one(Ty::I64);
                 call(COUNT, vec![few, x])

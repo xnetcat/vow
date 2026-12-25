@@ -11,9 +11,12 @@
 //!      sub count, count, #turns ; setup
 //! top: body ; add pointer, pointer, #stride * turns ..
 //!      add done, done, #turns ; cmp done, count ; b.le top
-//!      finish ; add count, count, #turns
+//!      flush ; finish ; add count, count, #turns
 //! skip:
 //! ```
+//!
+//! Where sums collect in narrow lanes, [`LIMIT`] takes the place of `count` in the loop: it is where `flush` and `clear` have to run,
+//! or `count`, if that comes first.
 //!
 //! # Registers
 //!
@@ -39,6 +42,8 @@ use std::rc::Rc;
 /// The turns done.
 const DONE: u8 = 13;
 const TEMP: u8 = 14;
+/// The turns after which narrow lanes are full. The operations of a body and a flush do not need this register.
+const LIMIT: u8 = X17;
 /// The vector register between two instructions of one operation.
 const VTEMP: u8 = V0 + 31;
 
@@ -76,6 +81,29 @@ pub(super) fn join(v: &mut Version) {
                     v.body[u] = new;
                 }
             }
+            // The product has to be read here only, and its operands have to be then what they are now.
+            Vop::Add(l) | Vop::Sub(l) if i.a != i.b => {
+                let still = |r: Reg| !v.carried.contains(&r);
+                let product = |r: Reg| {
+                    let q = made[r as usize].filter(|q| *q < p && read[r as usize].len() == 1)?;
+                    let x = v.body[q];
+                    let from = match x.op {
+                        Vop::MulLong { from, signed, high } if from as u8 + 1 == l as u8 => Some(Half { from, signed, high }),
+                        Vop::Mul16 if l == Lane::W2 => None,
+                        Vop::Mul32 if l == Lane::W4 => None,
+                        _ => return None,
+                    };
+                    (still(x.a) && still(x.b)).then_some((from, x.a, x.b))
+                };
+                let sub = i.op == Vop::Sub(l);
+                let found = product(i.b).map(|m| (m, i.a)).or_else(|| if sub { None } else { product(i.a).map(|m| (m, i.b)) });
+                if let Some(((half, b, c), a)) = found {
+                    let op = half.map_or(Vop::MulAddTo { sub, lane: l }, |half| Vop::MulAddLong { sub, half });
+                    read[b as usize].push(p);
+                    read[c as usize].push(p);
+                    v.body[p] = Vi { op, a, b, c, ..i };
+                }
+            }
             Vop::Even(l) if i.a != i.b => {
                 let shift = |r: Reg| {
                     let q = made[r as usize].filter(|_| read[r as usize].len() == 1)?;
@@ -89,19 +117,115 @@ pub(super) fn join(v: &mut Version) {
                 if let (Some((q, k)), Some((r, other))) = (shift(i.a), shift(i.b)) {
                     if k == other {
                         // In place of the shift that comes last, so that both sources are there.
-                        let (low, high) = (v.body[q].a, v.body[r].a);
+                        let (mut low, mut high) = (v.body[q].a, v.body[r].a);
                         let half = v.body[q].dst;
+                        // The bits that stay do not depend on a carry out of the wide lanes.
+                        let round = match (rounded(v, &made, low, k), rounded(v, &made, high, k)) {
+                            (Some(x), Some(y)) => {
+                                (low, high) = (x, y);
+                                true
+                            }
+                            _ => false,
+                        };
+                        let (first, second) = if round {
+                            (Vop::RoundNarrow { lane: l, k, high: false }, Vop::RoundNarrow { lane: l, k, high: true })
+                        } else {
+                            (Vop::ShrNarrow(l, k), Vop::ShrNarrowHigh(l, k))
+                        };
                         let nothing = Vi { op: Vop::Copy, dst: v.body[r].dst, a: half, b: NO, c: NO, mem: None };
                         let last = q.max(r);
                         v.body[q.min(r)] = nothing;
-                        v.body[last] = Vi { op: Vop::ShrNarrow(l, k), dst: half, a: low, b: NO, c: NO, mem: None };
-                        v.body[p] = Vi { op: Vop::ShrNarrowHigh(l, k), dst: i.dst, a: half, b: high, c: NO, mem: None };
+                        v.body[last] = Vi { op: first, dst: half, a: low, b: NO, c: NO, mem: None };
+                        v.body[p] = Vi { op: second, dst: i.dst, a: half, b: high, c: NO, mem: None };
                     }
                 }
             }
             _ => {}
         }
     }
+}
+
+/// The other operand if `r` is a sum with half of `1 << k`, and nothing changes that operand.
+fn rounded(v: &Version, made: &[Option<usize>], r: Reg, k: u8) -> Option<Reg> {
+    let i = &v.body[made[r as usize]?];
+    let Vop::Add(l) = i.op else { return None };
+    let half = super::lower::repeat(1 << (k - 1), l.bytes());
+    let is_half = |r: Reg| {
+        let set = v.setup.iter().rfind(|i| i.dst == r && !v.carried.contains(&r));
+        set.is_some_and(|i| matches!(i.op, Vop::Const(c) if v.consts[c as usize][..2] == [half; 2]))
+    };
+    let other = if is_half(i.b) { i.a } else { is_half(i.a).then_some(i.b)? };
+    (!v.carried.contains(&other)).then_some(other)
+}
+
+/// Gives a sum, or another reduction, that a round of the loop adds to several times a register for each of these additions, if
+/// they would take longer one after the other than the rest of the round side by side. `flush` or `finish` puts them together.
+pub(super) fn apart(v: &mut Version) {
+    // In quarters of a cycle: four operations on vectors, three loads or stores, eight instructions of any kind. A processor
+    // that does fewer at once only has more registers than it needs.
+    let memory = v.body.iter().filter(|i| i.mem.is_some()).count();
+    let round = (v.body.len() - memory).max(memory * 4 / 3).max((v.body.len() + v.carried.len()) / 2);
+    let mut new = v.clone();
+    for r in v.carried.iter().copied() {
+        let Some((join, time)) = v.body.iter().find(|i| i.dst == r).and_then(|i| repeated(i.op)) else { continue };
+        let adds: Vec<usize> = (0..v.body.len()).filter(|p| v.body[*p].dst == r).collect();
+        let only = adds.iter().all(|p| {
+            let i = &v.body[*p];
+            i.a == r && i.b != r && i.c != r && repeated(i.op) == Some((join, time))
+        });
+        let reads = v.body.iter().flat_map(operands).filter(|x| *x == r).count();
+        if !only || reads != adds.len() || adds.len() < 2 || adds.len() * time * 4 <= round || !neutral(v, r, join) {
+            continue;
+        }
+        let parts = (1..adds.len()).find(|n| adds.len().div_ceil(*n) * time * 4 <= round).unwrap_or(adds.len());
+        let regs: Vec<Reg> = std::iter::once(r).chain((1..parts as Reg).map(|k| new.regs + k - 1)).collect();
+        new.regs += parts as Reg - 1;
+        for (k, p) in adds.into_iter().enumerate() {
+            let to = regs[k % parts];
+            (new.body[p].dst, new.body[p].a) = (to, to);
+        }
+        let near = v.clear.iter().any(|i| i.dst == r);
+        for x in regs.into_iter().skip(1) {
+            new.carried.push(x);
+            for code in [&mut new.setup, &mut new.clear] {
+                let same: Vec<Vi> = code.iter().filter(|i| i.dst == r).map(|i| Vi { dst: x, ..*i }).collect();
+                code.extend(same);
+            }
+            let sum = Vi { op: join, dst: r, a: r, b: x, c: NO, mem: None };
+            if near { &mut new.flush } else { &mut new.finish }.insert(0, sum);
+        }
+    }
+    if new.regs != v.regs && fits(&new) {
+        *v = new;
+    }
+}
+
+/// For an operation `r = op(r, x)` that may be done in any order: what puts two such `r` together, and the cycles from one to
+/// the next.
+fn repeated(op: Vop) -> Option<(Vop, usize)> {
+    let twice = |l: Lane| Lane::of(2 * l.bytes());
+    Some(match op {
+        Vop::Add(l) | Vop::Sub(l) => (Vop::Add(l), 2),
+        Vop::AddWide { half, .. } => (Vop::Add(twice(half.from)), 2),
+        Vop::AddPairs { from, .. } => (Vop::Add(twice(from)), 3),
+        Vop::MulAddTo { lane, .. } => (Vop::Add(lane), 3),
+        Vop::MulAddLong { half, .. } => (Vop::Add(twice(half.from)), 3),
+        Vop::And | Vop::Or | Vop::Xor | Vop::Best { .. } => (op, 2),
+        _ => return None,
+    })
+}
+
+/// Whether `r` starts as something that `join` does not notice, so that it may be there twice.
+fn neutral(v: &Version, r: Reg, join: Vop) -> bool {
+    if matches!(join, Vop::And | Vop::Or | Vop::Best { .. }) {
+        return true;
+    }
+    let set = |r: Reg| v.setup.iter().rfind(|i| i.dst == r).map(|i| (i.op, i.a));
+    let from = match set(r) {
+        Some((Vop::Copy, a)) => set(a),
+        other => other,
+    };
+    matches!(from, Some((Vop::Const(k), _)) if v.consts[k as usize] == [0; 4])
 }
 
 /// `i`, which reads `wide`, reading `from` in its place, which has the lanes of `half`.
@@ -168,6 +292,8 @@ pub(super) struct Placed {
 struct Assigned {
     setup: Vec<Placed>,
     body: Vec<Placed>,
+    flush: Vec<Placed>,
+    clear: Vec<Placed>,
     finish: Vec<Placed>,
     /// The registers in use of those that belong to the caller, as a number of them.
     saved: usize,
@@ -204,7 +330,7 @@ fn try_assign(v: &Version, regs: &'static [u8], free: usize) -> Option<Assigned>
     let mut read = vec![false; n];
     let mut inside = vec![false; n];
     v.finish.iter().flat_map(operands).for_each(|r| read[r as usize] = true);
-    v.body.iter().flat_map(operands).chain(v.carried.iter().copied()).for_each(|r| inside[r as usize] = true);
+    v.body.iter().chain(&v.flush).flat_map(operands).chain(v.carried.iter().copied()).for_each(|r| inside[r as usize] = true);
     let mut h = Homes { v, regs, home: vec![None; n], late: vec![None; n], free: regs.iter().rev().copied().collect(), most: 0 };
     for i in &v.setup {
         let r = i.dst as usize;
@@ -216,8 +342,9 @@ fn try_assign(v: &Version, regs: &'static [u8], free: usize) -> Option<Assigned>
     }
     let setup = h.piece(&v.setup)?;
     let body = h.piece(&v.body)?;
+    let (flush, clear) = (h.piece(&v.flush)?, h.piece(&v.clear)?);
     let finish = h.piece(&v.finish)?;
-    Some(Assigned { setup, body, finish, saved: h.most.saturating_sub(free) })
+    Some(Assigned { setup, body, flush, clear, finish, saved: h.most.saturating_sub(free) })
 }
 
 impl Homes<'_> {
@@ -280,6 +407,8 @@ impl Homes<'_> {
                 let is_free = |r: u8| self.free.contains(&r);
                 let tied = match i.op {
                     Vop::LoadLane(..) | Vop::AddPairs { .. } | Vop::ToF32High | Vop::ShrNarrowHigh(..) => Some(a),
+                    Vop::RoundNarrow { high: true, .. } => Some(a),
+                    Vop::MulAddTo { .. } | Vop::MulAddLong { .. } => Some(a),
                     // Any of the three may be it.
                     Vop::Blend => Some([c, a, b].into_iter().find(|r| is_free(*r)).unwrap_or(c)),
                     _ => None,
@@ -287,6 +416,7 @@ impl Homes<'_> {
                 let others: Vec<u8> = match i.op {
                     Vop::Blend => [a, b, c].into_iter().filter(|r| Some(*r) != tied).collect(),
                     Vop::LoadLane(..) => vec![],
+                    Vop::MulAddTo { .. } | Vop::MulAddLong { .. } => vec![b, c],
                     _ if tied.is_some() => vec![b],
                     _ => vec![],
                 };
@@ -363,6 +493,8 @@ pub(super) struct Gen<'a> {
     pub(super) v: &'a Version,
     /// Whether turns may have been done before this version starts.
     later: bool,
+    /// Whether the narrow lanes may be full before the turns are done.
+    fills: bool,
     /// What each pointer has more than the kernel was given.
     bias: &'a [i64],
 }
@@ -420,7 +552,9 @@ fn emit(asm: &mut Asm, k: &Kernel) {
             asm.put(a64::cmp_imm(0, v.turns.into()));
             asm.jump_if(Cc::Lt, skip);
         }
-        Gen { asm, k, v, later: i > 0, bias: &bias }.version(code, end, last);
+        // What the version before this one leaves is less than one round of it.
+        let fills = v.rounds > 0 && (i == 0 || k.versions[i - 1].turns > v.rounds.saturating_mul(v.turns));
+        Gen { asm, k, v, later: i > 0, fills, bias: &bias }.version(code, end, last);
         if !last {
             asm.bind(skip);
         }
@@ -439,6 +573,7 @@ impl Gen<'_> {
         self.asm.add_imm(0, 0, -turns);
         let (top, bottom, out) = (self.asm.label(), self.asm.label(), self.asm.label());
         code.setup.iter().for_each(|i| self.inst(i, bottom));
+        self.limit();
         self.asm.align(16);
         self.asm.bind(top);
         let exact =
@@ -449,9 +584,17 @@ impl Gen<'_> {
             self.asm.add_imm(1 + p as u8, 1 + p as u8, s * turns);
         }
         self.asm.add_imm(DONE, DONE, turns);
-        self.asm.put(a64::cmp(DONE, 0));
+        self.asm.put(a64::cmp(DONE, if self.fills { LIMIT } else { 0 }));
         self.asm.jump_if(Cc::Le, top);
+        if self.fills {
+            self.asm.put(a64::cmp(DONE, 0));
+            self.asm.jump_if(Cc::Gt, bottom);
+            code.flush.iter().chain(&code.clear).for_each(|i| self.inst(i, bottom));
+            self.limit();
+            self.asm.jump(top);
+        }
         self.asm.bind(bottom);
+        code.flush.iter().for_each(|i| self.inst(i, bottom));
         code.finish.iter().for_each(|i| self.inst(i, bottom));
         if !last {
             self.asm.add_imm(0, 0, turns);
@@ -469,6 +612,15 @@ impl Gen<'_> {
                 self.asm.jump(end);
             }
             self.asm.bind(over);
+        }
+    }
+
+    /// Sets [`LIMIT`] for as many rounds as the narrow lanes hold: the last of them starts there.
+    fn limit(&mut self) {
+        if self.fills {
+            self.asm.add_imm(LIMIT, DONE, (i64::from(self.v.rounds) - 1) * i64::from(self.v.turns));
+            self.asm.put(a64::cmp(LIMIT, 0));
+            self.asm.put(a64::select(Else::Same, LIMIT, LIMIT, 0, Cc::Lt));
         }
     }
 
@@ -598,6 +750,9 @@ impl Gen<'_> {
                 neon::pick(Pick::Odd, l, d, VTEMP, d)
             }
             Vop::MulLong { from, signed, high } => neon::mul_long(signed, high, of(from), d, a, b),
+            Vop::MulAddTo { sub, lane } => neon::three(if sub { V3::MulSub } else { V3::MulAdd }, of(lane), d, b, c),
+            Vop::MulAddLong { sub, half } => neon::mul_add_long(sub, half.signed, half.high, of(half.from), d, b, c),
+            Vop::NotLess { lane, signed } => neon::three(if signed { V3::NotLess } else { V3::NotLessU }, of(lane), d, a, b),
             Vop::Pairs { from, signed } => neon::two(if signed { V2::PairsS } else { V2::PairsU }, of(from), d, a),
             Vop::AddPairs { from, signed } => neon::two(if signed { V2::AccPairsS } else { V2::AccPairsU }, of(from), d, b),
             Vop::And => neon::bits(Bits::And, d, a, b),
@@ -628,8 +783,9 @@ impl Gen<'_> {
             Vop::AddLong { sub, half } => {
                 neon::add_long(if sub { VLong::Sub } else { VLong::Add }, half.signed, half.high, of(half.from), d, a, b)
             }
-            Vop::ShrNarrow(l, k) => neon::shr_narrow(false, of(l), d, a, k),
-            Vop::ShrNarrowHigh(l, k) => neon::shr_narrow(true, of(l), d, b, k),
+            Vop::ShrNarrow(l, k) => neon::shr_narrow(false, false, of(l), d, a, k),
+            Vop::ShrNarrowHigh(l, k) => neon::shr_narrow(false, true, of(l), d, b, k),
+            Vop::RoundNarrow { lane, k, high } => neon::shr_narrow(true, high, of(lane), d, if high { b } else { a }, k),
             Vop::Even(l) => neon::pick(Pick::Even, of(l), d, a, b),
             Vop::Swap => neon::ext(d, a, a, 8),
             Vop::Reverse(l) => {
@@ -669,7 +825,7 @@ impl Gen<'_> {
             Vop::ToF32High => neon::narrow_float(true, d, b),
             Vop::Leave { .. } => {
                 // Each byte of the lanes, all ones or 0, as four bits.
-                self.asm.put(neon::shr_narrow(false, 0, VTEMP, a, 4));
+                self.asm.put(neon::shr_narrow(false, false, 0, VTEMP, a, 4));
                 self.asm.put(a64::to_bits(TEMP, VTEMP));
                 return self.asm.jump_not_zero(TEMP, out);
             }

@@ -689,6 +689,11 @@ impl World {
             }
             // There are no signals.
             SysOp::Sigmask | SysOp::Sigwait => Err(38),
+            // Whoever reads that finds something else than was there, and no zeros either.
+            SysOp::Discard => {
+                memory[at(0)..][..at(1)].fill(0xDB);
+                Ok(0)
+            }
         }
     }
 

@@ -73,6 +73,9 @@ pub enum SysOp {
     /// `ppoll` of many descriptors, without a set of signals. The second operand is the size of their entries in bytes, 8 for
     /// each, where the system call has their number; the third is how long to wait, which may hold anything afterwards.
     Watch,
+    /// `madvise` with `MADV_DONTNEED`: nobody needs what is in these pages, which may hold anything afterwards and take
+    /// no memory until they are written. The address and the number of bytes are multiples of 64 KiB.
+    Discard,
     /// This and the three after it are no system calls but instructions of the processor; `crypt.rs` in the backend says what
     /// they do. Which of the others there are: a sum of bits.
     Processor,
@@ -153,6 +156,8 @@ pub const NONBLOCK: i64 = 0x5421;
 const SIGNALS: i64 = 8;
 /// Fifteen keys of 16 bytes, for the 14 rounds of AES with a key of 32 bytes.
 pub const ROUND_KEYS: i64 = 240;
+/// `MADV_DONTNEED`.
+pub const DISCARD: i64 = 4;
 /// The first number of a file that is not one of the three standard streams.
 pub const FIRST_HANDLE: i64 = 3;
 
@@ -204,6 +209,7 @@ pub const SYS_TABLE: &[Row] = &[
     quiet(SysOp::Sigmask, "rt_sigprocmask", 14, &[Int, Reads(Bytes(SIGNALS)), Is(0), Is(SIGNALS)]),
     row(SysOp::Sigwait, "rt_sigtimedwait", 128, &[Reads(Bytes(SIGNALS)), Is(0), Is(0), Is(SIGNALS)]),
     row(SysOp::Watch, "ppoll", 271, &[Updates(Operand(1)), Int, Updates(Bytes(TIMESPEC_BYTES)), Is(0), Is(0)]),
+    quiet(SysOp::Discard, "madvise", 28, &[Writes(Operand(1)), Int, Is(DISCARD)]),
     // The numbers are none that Linux has.
     quiet(SysOp::Processor, "processor", 100_000, &[]),
     quiet(SysOp::Cipher, "cipher", 100_001, &[Reads(Bytes(ROUND_KEYS)), Int, Reads(Bytes(16)), Updates(Operand(4)), Int]),

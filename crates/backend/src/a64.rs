@@ -516,6 +516,29 @@ pub(crate) fn store_exclusive(wide: bool, order: Order, s: u8, t: u8, n: u8) -> 
     0x0800_7C00 | shared(wide, t, n) | u32::from(matches!(order, Order::Release | Order::Both)) << 15 | x(s) << 16
 }
 
+/// What this order adds to one of the instructions below.
+fn single(order: Order, acquires: u32, releases: u32) -> u32 {
+    match order {
+        Order::None => 0,
+        Order::Acquire => acquires,
+        Order::Release => releases,
+        Order::Both => acquires | releases,
+    }
+}
+
+/// `swp by, old, [n]`, or with `add` `ldadd`: `old` = the word, which becomes `by`, or to which `by` is added. (ARMv8.1, as
+/// `compare_swap`)
+pub(crate) fn fetch(add: bool, wide: bool, order: Order, by: u8, old: u8, n: u8) -> u32 {
+    // With no register for the old word there is no acquiring.
+    assert!(old != ZR);
+    0x3820_0000 | shared(wide, old, n) | if add { 0 } else { 0x8000 } | single(order, 1 << 23, 1 << 22) | x(by) << 16
+}
+
+/// `cas old, new, [n]`: the word becomes `new` if it was `old`, which becomes what the word was.
+pub(crate) fn compare_swap(wide: bool, order: Order, old: u8, new: u8, n: u8) -> u32 {
+    0x08A0_7C00 | shared(wide, new, n) | single(order, 1 << 22, 1 << 15) | x(old) << 16
+}
+
 /// `cbnz s`, `words` instructions back.
 pub(crate) fn again(s: u8, words: i64) -> u32 {
     cbz(true, s, -words)

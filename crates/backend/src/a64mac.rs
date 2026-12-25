@@ -841,6 +841,9 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
             asm.put(a64::addsub(true, false, 0, ZR, 9, Shift::Lsl, 0));
             asm.add_imm(SP, SP, 16);
         }
+        // `madvise` only marks the pages there, and they count until the system is short of memory. New ones in their
+        // place are what the call gives on Linux.
+        SysOp::Discard => rt.map_again(asm),
     }
     asm.bind(done);
 }

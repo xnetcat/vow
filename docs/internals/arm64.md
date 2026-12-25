@@ -91,24 +91,24 @@ Below 1 is faster than C.
 
 | program | cycles | instructions | why |
 |---|---:|---:|---|
-| `sieve` | 1.09 | 1.38 | clang writes the loop that strikes numbers out four times |
-| `blur` | 1.07 | 1.10 | NEON in both |
+| `sieve` | 1.11 | 1.38 | clang writes the loop that strikes numbers out four times |
 | `matmul` | 1.07 | 1.27 | both do several turns at once in general registers: NEON has no product of 64 bits |
-| `wordcount` | 1.07 | 1.13 | |
+| `wordcount` | 1.06 | 1.13 | |
 | `mandelbrot` | 1.07 | 1.08 | |
 | `saxpy` | 1.03 | 1.05 | NEON in both |
-| `editdist` | 0.99 | 1.07 | |
+| `blur` | 1.01 | 1.07 | NEON in both |
+| `editdist` | 1.00 | 1.07 | |
 | `queens` | 0.99 | 0.99 | |
-| `maps` | 0.97 | 1.72 | |
-| `json` | 0.95 | 0.92 | |
+| `maps` | 0.96 | 1.72 | |
+| `json` | 0.95 | 0.94 | |
 | `path` | 0.94 | 1.10 | both take the smaller child in the heap with `csel` |
 | `nbody` | 0.88 | 0.95 | both compute two coordinates at once |
-| `sorting` | 0.76 | 1.07 | |
-| `vm` | 0.59 | 1.34 | Vow puts a copy of the dispatch behind each instruction of the machine; clang goes back to one |
-| `wc` | 0.39 | 0.38 | NEON in Vow |
-| `trees` | 0.27 | 0.18 | the program takes blocks from lists of its own; C calls `malloc` and `free` for each node |
+| `sorting` | 0.75 | 1.07 | |
+| `vm` | 0.60 | 1.34 | Vow puts a copy of the dispatch behind each instruction of the machine; clang goes back to one |
+| `wc` | 0.31 | 0.26 | NEON in Vow |
+| `trees` | 0.26 | 0.18 | the program takes blocks from lists of its own; C calls `malloc` and `free` for each node |
 | `life` | 0.09 | 0.13 | NEON in Vow |
-| geometric mean | 0.73 | 0.84 | before pairs and saves 0.74 and 0.89, before there were vector loops 1.24 and 1.48 |
+| geometric mean | 0.71 | 0.82 | before narrow sums 0.73 and 0.84, before pairs and saves 0.74 and 0.89, before there were vector loops 1.24 and 1.48 |
 
 `bench/results/arm64.json` has the numbers, also of the tuned ports and of Rust, and [`bench/RESULTS.md`](../../bench/RESULTS.md#arm64-24-december-2026)
 shows them. They include the kernel's share of each process, unlike those from Linux.
@@ -122,6 +122,23 @@ compiler before and after, one after the other: `nbody` 1.00 to 0.88, `sieve` 1.
 
 Tried and left out: small counted loops written out two to four times. `matmul` gained a third, which pairs of registers bring as well,
 `bigint` 4%, and `ordmap` lost 5%, for 200 lines that would have to be trusted.
+
+## Words that were just stored
+
+Two loads of words next to each other become one `ldp`, unless one of the words was stored shortly before (`recent.rs`). An M4 hands a word that
+was just stored on to `ldr` at once, and to `ldp` after about seven cycles, also if `stp` stored both:
+
+| in each round | ns |
+|---|---:|
+| `ldr`, `ldr`, add 1, `str` of the first word | 0.25 |
+| `ldp`, add 1, `str` | 1.70 |
+| `ldp`, add 1, `stp` of both | 1.71 |
+| `ldp`, 16 additions that wait for each other, `str` | 5.26, and 3.88 with two `ldr` |
+
+`vec.push` in a loop is the usual case: it reads the length and the capacity, and stores the length. It takes 6.3 cycles and not 8.0 now, and `deque` in
+`bench/apps` takes 17% fewer (the median). A store counts if it is earlier in the block or in the same innermost loop, at the same distance from the same value.
+Values that become each other at jumps are the same value here, because a vector that grows may move. Of 41 programs in `bench/`, 31 stay the same
+to the byte.
 
 ## Values around rare calls
 
@@ -146,14 +163,29 @@ mutex, and every block has a condition variable. `__ulock_wait` is what the syst
 is not documented; `os_sync_wait_on_address` is, and needs macOS 14.4, while programs run from 11 on. Sleeping is the slow path in any
 case: a thread first looks at the word some hundred times.
 
-**Atomic instructions.** All are loops of `ldxr` and `stxr`, with `a` and `l` where the table says so. `ldadd`, `swp` and `cas`
-are missing on the first servers (ARMv8.0), so a program for Linux would have to ask at its start and have both.
-Every Mac has them, but on an Apple M4 they gained nothing: 4 million forks took the same time, and
-a channel with four senders took 0.5 s instead of 0.15 s. So there is one form for both.
+**Atomic instructions.** ARMv8.1 has single instructions for them (`swp`, `ldadd`, `cas`), with `a` and `l` where the table says so.
+Every Mac has them. The first servers (ARMv8.0) do not, so a program for Linux looks at its start whether the kernel says
+that they are there (`AT_HWCAP`), and has a loop of `ldxr` and `stxr` beside each of them. Taking a free lock and
+giving it back costs 8 cycles with them on an Apple M4, and 28 with the loops. When several threads want one lock, a thread that did not get it
+makes 1 pause (`isb`), then 2, 4 and so on up to 64: without that, `cas` is slower than the loop with four threads, because the
+cache line of the lock changes hands after every section.
+
+On an Apple M4, macOS, best of 9 runs at a load of 10 to 50 from other programs; Rust 1.100.1 with `sync_channel` and `thread::spawn`:
+
+| | loops, one pause | now | Rust |
+|---|---:|---:|---:|
+| 3 million numbers through a channel with room for 256, two threads | 142 ms | 41 ms | 56 ms |
+| 2 million, four senders | 258 ms | 59 ms | 51 ms |
+| 10 million sent and received by one thread | 215 ms | 77 ms | 134 ms |
+| 100,000 numbers to and fro (`bench/threads/pingpong.vow`) | 34 ms | 31 ms | 345 ms |
+| 20,000 threads, one after the other, each with a channel | 374 ms | 346 ms | 532 ms |
+| `fib(35)` with a `par let` in every call | 30.5 ms | 14.8 ms | |
 
 **The order of memory.** Two rules of the architecture carry all of it. What was written before a store that *releases*
-(`stlr`, `stlxr`) is seen after a load that *acquires* (`ldar`, `ldaxr`) and finds that store, or what other threads made of it with
-atomic instructions. And a store that releases and a later load that acquires stay in this order. Every word that two threads may
+(`stlr`, `stlxr`, `swpl`) is seen after a load that *acquires* (`ldar`, `ldaxr`, `casa`) and finds that store, or what other threads made of it with
+atomic instructions. And a store that releases and a later load that acquires stay in this order. For the model a single instruction is a load and a store
+as the two of a loop are, and it allows no execution with the one that it does not allow with the other. (`swp` and `ldadd` acquire only if the
+old word goes to a register, which `a64::fetch` asserts.) Every word that two threads may
 use at the same time, with who writes it, who reads it, and the order that takes:
 
 | Word | Written | Read | Why |
@@ -189,7 +221,8 @@ A lock taken by `swp` and one taken by `cas` are the same for this. A thread tha
   of `STATUS`, the release of `unlock`, and (once in six runs) the acquire of `lock`.
 - For the others the processor kept the order by itself. `ci/arm_orders.py` goes through every execution that
   the architecture allows, for 15 short programs, one for each line of reasoning above. With the orders of the table nothing bad can happen;
-  without one, for each that is needed, it can.
+  without one, for each that is needed, it can. It reads the orders in `a64par.rs`: its list `SITES` has each access there with the order it has to have and
+  what it is called in the short programs. It fails if an order is another one, and if an access is new or gone. Whoever changes one changes `SITES`.
 
 ## Vector loops
 
@@ -234,10 +267,21 @@ The costs in `slp.rs` were measured with small programs that go over an array, i
 | a copy of four integers | 2.09 | 1.84 | `ldp` and `stp` against `ldr q` and `str q` |
 | two sums in memory, always the same two words | 3.43 | 8.70 | left alone, see below |
 
-The last line is the one to know. An M4 hands a word that was just stored to the next load of it almost at once, but 16 bytes only after about seven
-cycles. A pair that is changed in memory at one address in each round of a short loop loses by that, so `Slp::carries` finds such words and leaves
-them apart. In a register, or when the next round goes on to other words, a pair loses nothing. It takes as long when 16 bytes are loaded that
-two instructions stored, 8 each.
+The last line is the one to know. An M4 hands a word that a general register stored to the next load of it almost at once, but 16 bytes only after about seven
+cycles, and floats take that long one by one, too. Cycles for one round of a loop that adds to two words in memory and does nothing else:
+
+| each round reads and writes | two integers | two floats |
+|---|---:|---:|
+| word by word | 1 to 4.5 | 9.0 |
+| 16 bytes | 8.0 | 9.1 |
+| 16 bytes, written word by word | 10.5 | 11.5 |
+| word by word, and the two change places | 1 to 4 | |
+| 16 bytes, and the two change places | 10.1 | |
+
+So `Slp::words_of_loops` finds the integers that a round of a short loop stores and where the next round finds them, at the same address or one that
+moved by a constant. `Slp::carries` leaves two apart that the next round reads, changes with at most two operations and writes again, in their places or
+in each other's. And a pair of integers that a round loads costs more in the estimate (`STALL`) if the round before did not
+store it as this pair. In a register, or when the next round goes on to other words, a pair loses nothing.
 
 On x86-64 the pass also moves square roots and divisions to the front of long blocks. Here that is off: an M4 finds them itself, and `nbody` spilled
 so much for it that it executed 25% more instructions and took 5% more cycles.
