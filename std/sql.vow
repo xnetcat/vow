@@ -3,7 +3,7 @@
 //
 //   let ok(c) = sqlite.open("shop.db") else { .. };
 //   let who = sql.bind(sql.none(), sql.of_int(7));
-//   let r = sql.first(c, "select id, name from users where id = ?", who, User.columns(), User.of_row, User.free);
+//   let r = sql.first(c, "select id, name from users where id = ?", who, User.columns(), User.of_row);
 //   sql.close(c);
 //
 // Values never become part of the text of a query: they are parameters, `?` or `?1` in every database. A name that a
@@ -66,15 +66,15 @@ fn sql.free_values(v: vec.Vec(sql.Value)) -> Unit { vec.free_all(v, sql.Value.fr
 // ----- Errors -----
 
 type sql.Kind {
-  wrong,        // the text of the query, a name or a parameter
-  unique,       // a key that is there already
-  constraint,   // another rule of the schema: `not null`, `check`, a foreign key
-  busy,         // somebody else has the lock, or the transactions exclude each other: try again
-  mismatch,     // a value that does not fit the type it is read as
-  refused,      // no permission, wrong password
-  full,         // no space
-  damaged,      // the file or an answer is not what it should be
-  lost,         // no connection, or an error of input and output: this connection is over
+  wrong, // the text of the query, a name or a parameter
+  unique, // a key that is there already
+  constraint, // another rule of the schema: `not null`, `check`, a foreign key
+  busy, // somebody else has the lock, or the transactions exclude each other: try again
+  mismatch, // a value that does not fit the type it is read as
+  refused, // no permission, wrong password
+  full, // no space
+  damaged, // the file or an answer is not what it should be
+  lost, // no connection, or an error of input and output: this connection is over
   unsupported,
 } derive (eq, show)
 
@@ -201,9 +201,7 @@ fn sql.of_str(ref s: Str) -> sql.Value { sql.Value.text(Str.clone(s)) }
 
 fn sql.of_blob(ref b: sql.Blob) -> sql.Value { sql.Value.blob(Str.clone(b.bytes)) }
 
-proc sql.of_option(
-  ghost T: Type, o: option.Option(T), to: proc(x: T) -> sql.Value
-) -> sql.Value {
+proc sql.of_option(ghost T: Type, o: option.Option(T), to: proc(x: T) -> sql.Value) -> sql.Value {
   match o {
     none => sql.Value.null,
     some(x) => to(x),
@@ -393,13 +391,14 @@ type sql.Conn : Own { conn(ask: fun.Proc(sql.Ask, sql.Answer)) }
 
 // A connection over a driver with the state `S`.
 proc sql.conn(
-  ghost S: Own, state: S, answer: proc(s: S, a: sql.Ask) -> shared.Did(S, sql.Answer), free: proc(s: S)
+  ghost S: Own, state: S, answer: proc(s: S, a: sql.Ask) -> shared.Did(S, sql.Answer),
+  free: proc(s: S)
 ) -> sql.Conn {
   sql.Conn.conn(
     fun.new(
       shared.new(state), proc(ref c: shared.Cell(S), a: sql.Ask) => shared.use(c, a, answer),
       proc(c: shared.Cell(S)) => shared.drop(c, free)
-    )
+    ),
   )
 }
 
@@ -533,7 +532,9 @@ proc sql.insert_text(ref table: Str, ref columns: Str) -> Str {
 
 // Inserts one row: `sql.insert(c, "users", User.columns(), User.to_row(u))`. The number of the new row, where the
 // database has such numbers, else 0.
-proc sql.insert(ref c: sql.Conn, ref table: Str, columns: Str, row: vec.Vec(sql.Value)) -> sql.Count {
+proc sql.insert(
+  ref c: sql.Conn, ref table: Str, columns: Str, row: vec.Vec(sql.Value)
+) -> sql.Count {
   let q = sql.insert_text(table, columns);
   Str.drop(columns);
   let r = sql.run(c, q, row);
@@ -578,7 +579,8 @@ proc sql.begin(c: sql.Conn) -> sql.Begun { sql.begin_as(c, true) }
 // Begins one that only reads, or that writes only perhaps.
 proc sql.begin_read(c: sql.Conn) -> sql.Begun { sql.begin_as(c, false) }
 
-// `ended(c, ok)`: everything the transaction did is there for good. `ended(c, error(..))`: nothing of it is.
+// `ended(c, ok)`: everything the transaction did is there for good. `ended(c, error(..))`: nothing of it is, unless the kind is `lost`:
+// then the connection broke while the answer was on its way, and only a look at the rows says whether it was kept.
 proc sql.commit(t: sql.Tx) -> sql.Ended {
   let tx(c) = t;
   match sql.done(sql.ask(c, sql.Ask.commit)) {
@@ -661,25 +663,30 @@ proc sql.step_state(ref c: sql.Conn, i: i64, ref s: sql.Step) -> sql.Count {
       sql.Count.error(
         sql.fault(
           sql.Kind.wrong,
-          $"step {i + 1} of the migrations, `{s.name}`, is not the one that this database has: steps are only added, never changed"
-        )
+          $"step {i + 1} of the migrations, `{s.name}`, is not the one that this database has: steps are only added, never changed",
+        ),
       )
     }
   }
 }
 
 proc sql.run_step(ref c: sql.Conn, i: i64, ref s: sql.Step) -> sql.Count {
-  let done = sql.within(c, proc(ref c: sql.Conn) => {
-    // Another process that is at the same step waits here, and then fails, as the row is there.
-    let row = sql.bind(sql.bind(sql.bind(sql.none(), sql.of_int(i)), sql.of_str(s.name)), sql.of_str(s.text));
-    match sql.exec(c, "insert into vow_migrations (id, name, body) values (?, ?, ?)", row) {
-      error(e) => sql.Result.error(e),
-      ok(n) => match sql.script(c, s.text) {
+  let done = sql.within(
+    c, proc(ref c: sql.Conn) => {
+      // Another process that is at the same step waits here, and then fails, as the row is there.
+      let row = sql.bind(
+        sql.bind(sql.bind(sql.none(), sql.of_int(i)), sql.of_str(s.name)), sql.of_str(s.text)
+      );
+      match sql.exec(c, "insert into vow_migrations (id, name, body) values (?, ?, ?)", row) {
         error(e) => sql.Result.error(e),
-        ok => sql.Result.ok(n),
-      },
-    }
-  }, proc(n: i64) => Unit.unit);
+        ok(n) => match sql.script(c, s.text) {
+          error(e) => sql.Result.error(e),
+          ok => sql.Result.ok(n),
+        },
+      }
+    },
+    proc(n: i64) => Unit.unit
+  );
   match done {
     ok(n) => sql.Count.ok(1),
     error(e) => {
@@ -702,7 +709,8 @@ proc sql.run_step(ref c: sql.Conn, i: i64, ref s: sql.Step) -> sql.Count {
 // `vow_migrations` says which it had. Several processes may do this at the same time.
 proc sql.migrate(ref c: sql.Conn, steps: vec.Vec(sql.Step)) -> sql.Count {
   let r = match sql.exec(
-    c, "create table if not exists vow_migrations (id bigint primary key, name text not null, body text not null)",
+    c,
+    "create table if not exists vow_migrations (id bigint primary key, name text not null, body text not null)",
     sql.none()
   ) {
     error(e) => sql.Count.error(e),
@@ -759,7 +767,7 @@ proc sql.pool_new(size: i64, open: fun.Proc(Unit, sql.Opened)) -> sql.Pool {
     } else {
       break(Unit.unit)
     }
-  };
+  }
   sql.Pool.pool(back, out, shared.new(open))
 }
 
@@ -767,9 +775,13 @@ proc sql.pool_new(size: i64, open: fun.Proc(Unit, sql.Opened)) -> sql.Pool {
 proc sql.pool_of(c: sql.Conn) -> sql.Pool {
   let ends(back, out) = chan.new(sql.Slot, 1);
   sql.put_slot(back, sql.Slot.open(c));
-  let none = fun.new(Unit.unit, proc(ref u: Unit, a: Unit) => {
-    sql.Opened.error(sql.fault(sql.Kind.lost, "the one connection of this pool is over"))
-  }, proc(u: Unit) => Unit.unit);
+  let none = fun.new(
+    Unit.unit,
+    proc(ref u: Unit, a: Unit) => {
+      sql.Opened.error(sql.fault(sql.Kind.lost, "the one connection of this pool is over"))
+    },
+    proc(u: Unit) => Unit.unit
+  );
   sql.Pool.pool(back, out, shared.new(none))
 }
 
@@ -825,7 +837,10 @@ proc sql.pool.give(ref p: sql.Pool, c: sql.Conn) {
 
 // Where connections come from. A program gives a pool, `provide sql.Source = sql.pool(p) { .. }`, and a test a pool of
 // one database in memory: `sql.pool_of(sqlite.memory())`.
-service sql.Source { take() -> sql.Opened, give(c: sql.Conn) }
+service sql.Source {
+  take() -> sql.Opened,
+  give(c: sql.Conn),
+}
 
 // Runs `body` with a connection that is given back afterwards.
 proc sql.use(ghost T: Own, body: proc(ref c: sql.Conn) -> sql.Result(T)) -> sql.Result(T)

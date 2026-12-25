@@ -171,6 +171,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("wire.vow", include_str!("../../../std/wire.vow")),
     ("postgres.vow", include_str!("../../../std/postgres.vow")),
     ("redis.vow", include_str!("../../../std/redis.vow")),
+    ("query.vow", include_str!("../../../std/query.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {

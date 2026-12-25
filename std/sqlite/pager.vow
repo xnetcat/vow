@@ -21,8 +21,9 @@ import "std/sqlite/page.vow";
 // The write-ahead log: `end` is where the next frame goes, after the last one that a commit made count. `s0` and `s1` are the sums up
 // to there, over numbers with the highest byte first if `big`. `pages`: how many the database has after the last commit.
 type sqlite.Log {
-  log(file: i64, end: i64, salt: i64, salt2: i64, s0: i64, s1: i64, big: Bool, round: i64,
-    pages: i64),
+  log(
+    file: i64, end: i64, salt: i64, salt2: i64, s0: i64, s1: i64, big: Bool, round: i64, pages: i64
+  ),
 }
 
 // Numbers about the file. `file`, `journal` and `wal` are open files of the disk or -1; a database in memory has no `file`.
@@ -48,7 +49,7 @@ type sqlite.Pager : Own {
   ),
 }
 
-fn sqlite.none(x: i64) -> Unit { Unit.unit }
+fn sqlite.none(x: i64) -> Unit {}
 
 fn sqlite.free_save(s: sqlite.Save) -> Unit {
   let save(count, pages) = s;
@@ -94,7 +95,11 @@ fn sqlite.io_kind(code: i64) -> sql.Kind {
 }
 
 fn sqlite.fail_io(p: sqlite.Pager, code: i64) -> sqlite.Pager {
-  let why = if code == io.timed_out() { "somebody else uses the database" } else { io.message(code) };
+  let why = if code == io.timed_out() {
+    "somebody else uses the database"
+  } else {
+    io.message(code)
+  };
   sqlite.fail(p, sqlite.io_kind(code), why)
 }
 
@@ -159,12 +164,10 @@ proc sqlite.make_room(p: sqlite.Pager) -> sqlite.Pager {
     p
   } else {
     let pager(d, m, pages, dirty, frames, saves, fault) = p;
-    let kept = intmap.fold(
-      dirty, intmap.new(Str), fn(t, n, _) => match intmap.find(pages, n) {
-        absent => t,
-        at(i) => sqlite.put_page(t, n, Str.clone(pages.values[i])),
-      }
-    );
+    let kept = intmap.fold(dirty, intmap.new(Str), fn(t, n, _) => match intmap.find(pages, n) {
+      absent => t,
+      at(i) => sqlite.put_page(t, n, Str.clone(pages.values[i])),
+    });
     intmap.free(pages, Str.drop);
     sqlite.Pager.pager(d, m, kept, dirty, frames, saves, fault)
   }
@@ -401,7 +404,11 @@ const sqlite.JOURNAL: Str = "\xd9\xd5\x05\xf9\x20\xa1\x63\xd7";
 // The number `start` and every 200th byte of the page, from the end.
 proc sqlite.journal_sum(ref s: Str, from: i64, size: i64, start: i64) -> i64 {
   loop (i: i64 = size - 200, sum: i64 = start) -> i64 {
-    if 0 < i { continue(i - 200, sum + sqlite.u8(s, from + i)) } else { break(i64.and(sum, 4294967295)) }
+    if 0 < i {
+      continue(i - 200, sum + sqlite.u8(s, from + i))
+    } else {
+      break(i64.and(sum, 4294967295))
+    }
   }
 }
 
@@ -750,7 +757,12 @@ proc sqlite.open_log(p: sqlite.Pager) -> sqlite.Pager {
         let same = good && 32 <= l.end && l.salt == salt && l.salt2 == salt2 && l.round == round;
         if !good {
           // Empty: what is in the file counts, and that may have changed.
-          let l = sqlite.no_log() with { file = n, salt = l.salt, salt2 = l.salt2, round = l.round };
+          let l = sqlite.no_log() with {
+            file = n,
+            salt = l.salt,
+            salt2 = l.salt2,
+            round = l.round,
+          };
           sqlite.set_log(sqlite.no_frames(sqlite.forget(p)), l)
         } else if size != p.m.size {
           sqlite.fail(p, sql.Kind.damaged, "the log has pages of another size")
@@ -873,7 +885,8 @@ proc sqlite.write_log(p: sqlite.Pager) -> sqlite.Pager {
   let p = if l.end < 32 { sqlite.sync_names(p) } else { p };
   let p = if sqlite.ok(p) {
     let pager(d, m, pages, dirty, frames, saves, fault) = p;
-    let frames = loop (i: i64 = 0, frames: intmap.Map(i64) = frames) -> intmap.Map(i64) where 0 <= i {
+    let frames = loop (i: i64 = 0, frames: intmap.Map(i64) = frames) -> intmap.Map(i64)
+      where 0 <= i {
       if i < vec.len(keys) && i < vec.len(places) {
         continue(i + 1, intmap.set(frames, keys[i], places[i]))
       } else {
@@ -921,7 +934,15 @@ proc sqlite.read_head(p: sqlite.Pager, ref s: Str, bytes: i64) -> sqlite.Pager {
     } else {
       sqlite.forget(p)
     };
-    let p = p with { m = p.m with { size = size, usable = usable, count = count, change = change, walled = walled } };
+    let p = p with {
+      m = p.m with {
+        size = size,
+        usable = usable,
+        count = count,
+        change = change,
+        walled = walled,
+      },
+    };
     if there < count && !walled {
       sqlite.fail(p, sql.Kind.damaged, $"the file has {there} pages and not {count}")
     } else {
@@ -1100,9 +1121,7 @@ proc sqlite.end(p: sqlite.Pager) -> sqlite.Pager {
   let pager(d, m, pages, dirty, frames, saves, fault) = p;
   intmap.free(dirty, sqlite.none);
   let saves = vec.truncate(saves, 0, sqlite.free_save);
-  sqlite.unlock(
-    sqlite.Pager.pager(d, m with { tx = 0 }, pages, intmap.new(), frames, saves, fault)
-  )
+  sqlite.unlock(sqlite.Pager.pager(d, m with { tx = 0 }, pages, intmap.new(), frames, saves, fault))
 }
 
 // ----- Points to go back to -----
@@ -1166,7 +1185,8 @@ proc sqlite.back(p: sqlite.Pager) -> sqlite.Pager {
     let pager(d, m, pages, dirty, frames, saves, fault) = sqlite.no_fault(p);
     let removed(saves, save(count, kept)) = vec.take_last(saves);
     // Pages that are new since then.
-    let pair(pages, dirty) = for n in count + 1..=m.count with a: sqlite.Pair = sqlite.Pair.pair(pages, dirty) {
+    let pair(pages, dirty) = for n in count + 1..=m.count
+      with a: sqlite.Pair = sqlite.Pair.pair(pages, dirty) {
       let pair(pages, dirty) = a;
       let pages = match intmap.remove(pages, n) {
         missing(t) => t,
@@ -1180,11 +1200,12 @@ proc sqlite.back(p: sqlite.Pager) -> sqlite.Pager {
     let first = if 0 < vec.len(saves) { saves[0].count } else { count };
     let pages = intmap.fold(kept, pages, fn(t, n, ref s) => sqlite.put_page(t, n, Str.clone(s)));
     let dirty = intmap.fold(
-      kept, dirty, fn(t, n, ref s) => if n <= first && !sqlite.kept_before(saves, n, 0) {
+      kept, dirty,
+      fn(t, n, ref s) => if n <= first && !sqlite.kept_before(saves, n, 0) {
         sqlite.without(t, n)
       } else {
         t
-      }
+      },
     );
     intmap.free(kept, Str.drop);
     let saves = vec.push(saves, sqlite.Save.save(count, intmap.new()));
@@ -1221,9 +1242,7 @@ proc sqlite.failed(p: sqlite.Pager) -> sqlite.Pager {
   let p = if disk.exists(p.d, "-journal") { sqlite.undo(p) } else { p };
   let pager(d, m, pages, dirty, frames, saves, none) = sqlite.forget(p);
   vec.free_all(none, sql.Error.free);
-  sqlite.end(
-    sqlite.Pager.pager(d, m with { change = -1 }, pages, dirty, frames, saves, fault)
-  )
+  sqlite.end(sqlite.Pager.pager(d, m with { change = -1 }, pages, dirty, frames, saves, fault))
 }
 
 proc sqlite.wait_exclusive(p: sqlite.Pager) -> sqlite.Pager {
@@ -1288,9 +1307,7 @@ fn sqlite.empty_meta(file: i64, size: i64) -> sqlite.Meta {
 }
 
 fn sqlite.new_pager(d: disk.Disk, m: sqlite.Meta) -> sqlite.Pager {
-  sqlite.Pager.pager(
-    d, m, intmap.new(), intmap.new(), intmap.new(), vec.new(), vec.new()
-  )
+  sqlite.Pager.pager(d, m, intmap.new(), intmap.new(), intmap.new(), vec.new(), vec.new())
 }
 
 // The database whose file has the name of the disk. A disk that has no such file gets one, unless `create` is false.

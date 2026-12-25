@@ -50,7 +50,9 @@ fn wire.byte(ref w: wire.Wire, i: i64) -> i64 {
   if 0 <= i && 0 <= k && k < Str.len(w.in) { w.in[k] } else { -1 }
 }
 
-fn wire.piece(ref w: wire.Wire, from: i64, to: i64) -> Str { text.slice(w.in, w.at + from, w.at + to) }
+fn wire.piece(ref w: wire.Wire, from: i64, to: i64) -> Str {
+  text.slice(w.in, w.at + from, w.at + to)
+}
 
 fn wire.skip(w: wire.Wire, n: i64) -> wire.Wire {
   let wire(link, in, at, most, code) = w;
@@ -75,7 +77,9 @@ proc wire.more(w: wire.Wire) -> wire.Wire {
   } else {
     match link {
       plain(h) => match io.read_text_once(h, in, 65536) {
-        ok(in, count) => wire.Wire.wire(wire.Link.plain(h), in, at, most, if count == 0 { io.reset() } else { 0 }),
+        ok(in, count) => wire.Wire.wire(
+          wire.Link.plain(h), in, at, most, if count == 0 { io.reset() } else { 0 }
+        ),
         error(in, code) => wire.Wire.wire(
           wire.Link.plain(h), in, at, most, if code == io.interrupted() { 0 } else { code }
         ),
@@ -108,7 +112,10 @@ proc wire.send(w: wire.Wire, ref s: Str) -> wire.Wire {
   } else {
     match link {
       plain(h) => {
-        let code = match io.write_all(h, s) { ok => 0, error(code) => code };
+        let code = match io.write_all(h, s) {
+          ok => 0,
+          error(code) => code,
+        };
         wire.Wire.wire(wire.Link.plain(h), in, at, most, code)
       },
       secure(c) => match tls.write(c, s) {
@@ -123,8 +130,12 @@ proc wire.send(w: wire.Wire, ref s: Str) -> wire.Wire {
 // How long each read and write may take from now on, in nanoseconds; 0: any time.
 proc wire.set_wait(ref w: wire.Wire, wait: i64) {
   match w.link {
-    plain(h) => { net.set_timeouts(h, wait, wait); },
-    secure(c) => { tls.set_timeouts(c, wait, wait); },
+    plain(h) => {
+      net.set_timeouts(h, wait, wait);
+    },
+    secure(c) => {
+      tls.set_timeouts(c, wait, wait);
+    },
     off => Unit.unit,
   }
 }
@@ -178,8 +189,12 @@ proc wire.close(w: wire.Wire) {
   let wire(link, in, _, _, _) = w;
   Str.drop(in);
   match link {
-    plain(h) => { io.close(h); },
-    secure(c) => { tls.close(c); },
+    plain(h) => {
+      io.close(h);
+    },
+    secure(c) => {
+      tls.close(c);
+    },
     off => Unit.unit,
   }
 }

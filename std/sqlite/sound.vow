@@ -28,11 +28,15 @@ proc sqlite.enter_page(a: sqlite.Audit, n: i64) -> sqlite.Entering {
     sqlite.Entering.entering(sqlite.note(a, $"page {n} is used twice"), false)
   } else {
     let audit(seen, bad, rows, last, count) = a;
-    sqlite.Entering.entering(sqlite.Audit.audit(intmap.set(seen, n, 1), bad, rows, last, count), true)
+    sqlite.Entering.entering(
+      sqlite.Audit.audit(intmap.set(seen, n, 1), bad, rows, last, count), true
+    )
   }
 }
 
-proc sqlite.audit_chain(ref db: sqlite.Db(), a: sqlite.Audit, c: sqlite.Cell, usable: i64) -> sqlite.Audit {
+proc sqlite.audit_chain(
+  ref db: sqlite.Db(), a: sqlite.Audit, c: sqlite.Cell, usable: i64
+) -> sqlite.Audit {
   loop (n: i64 = c.next, left: i64 = c.size - c.local, a: sqlite.Audit = a) -> sqlite.Audit {
     if 0 < left {
       let entering(a, good) = sqlite.enter_page(a, n);
@@ -55,7 +59,9 @@ fn sqlite.is_well_so_far(ref a: sqlite.Audit) -> Bool { vec.len(a.bad) == 0 }
 // Looks at the tree below page `n`, which is `height` pages high, or -1 as long as nobody knows: its height.
 type sqlite.High : Own { high(a: sqlite.Audit, height: i64) }
 
-proc sqlite.audit_tree(ref db: sqlite.Db(), a: sqlite.Audit, n: i64, table: Bool, depth: i64) -> sqlite.High {
+proc sqlite.audit_tree(
+  ref db: sqlite.Db(), a: sqlite.Audit, n: i64, table: Bool, depth: i64
+) -> sqlite.High {
   let entering(a, good) = sqlite.enter_page(a, n);
   if !good || 40 < depth {
     sqlite.High.high(a, 0)
@@ -168,7 +174,9 @@ proc sqlite.audit_index(
       let entry(there, v) = e;
       let found = if there {
         let at = sqlite.seek_entry(w.db, i.root, v, i.orders, false);
-        let same = if sqlite.is_past(at) { false } else {
+        let same = if sqlite.is_past(at) {
+          false
+        } else {
           let s = sqlite.record_here(w.db, at, "");
           let same = sqlite.compare_record(v, i.orders, s, 0) == 0;
           Str.drop(s);
@@ -180,11 +188,17 @@ proc sqlite.audit_index(
         true
       };
       sqlite.free_values(v);
-      let a = if found { a } else { sqlite.note(a, $"row {row} of `{x.name}` is missing in the index `{i.name}`") };
+      let a = if found {
+        a
+      } else {
+        sqlite.note(a, $"row {row} of `{x.name}` is missing in the index `{i.name}`")
+      };
       continue(sqlite.next(w.db, c), a, if there { n + 1 } else { n })
     }
   };
-  let a = if rows == entries { a } else {
+  let a = if rows == entries {
+    a
+  } else {
     sqlite.note(a, $"the index `{i.name}` has {entries} entries for {rows} rows")
   };
   let bad = loop (
@@ -209,16 +223,24 @@ proc sqlite.audit_index(
       }
     }
   };
-  if bad { sqlite.note(a, $"the entries of the index `{i.name}` are not in their order") } else { a }
+  if bad {
+    sqlite.note(a, $"the entries of the index `{i.name}` are not in their order")
+  } else {
+    a
+  }
 }
 
-proc sqlite.audited_pages(ref w: sqlite.Work, ref s: sqlite.Schema, count: i64, size: i64) -> vec.Vec(Str) {
+proc sqlite.audited_pages(
+  ref w: sqlite.Work, ref s: sqlite.Schema, count: i64, size: i64
+) -> vec.Vec(Str) {
   let a = sqlite.audit_free(w.db, sqlite.Audit.audit(intmap.new(), vec.new(), 0, 0, count));
   let a = for k in 0..vec.len(s.rels) with a: sqlite.Audit = a {
     if s.rels[k].why == "" {
       let high(a, h) = sqlite.audit_tree(w.db, a with { rows = 0 }, s.rels[k].root, true, 0);
       for i in 0..vec.len(s.rels[k].indexes) with a: sqlite.Audit = a {
-        let high(a, h) = sqlite.audit_tree(w.db, a with { rows = 0 }, s.rels[k].indexes[i].root, false, 0);
+        let high(a, h) = sqlite.audit_tree(
+          w.db, a with { rows = 0 }, s.rels[k].indexes[i].root, false, 0
+        );
         if sqlite.is_well_so_far(a) {
           let entries = a.rows;
           sqlite.audit_index(w, a, s.rels[k], s.rels[k].indexes[i], entries)

@@ -29,15 +29,17 @@ type sqlite.Kept : Own { kept(words: Str, x: sqlite.Prepared) } derive (free)
 // first of `points` began. `defined`: the schema was changed in it.
 type sqlite.State : Own {
   state(
-    w: sqlite.Work, schema: vec.Vec(sqlite.Schema), kept: vec.Vec(sqlite.Kept), places: map.Map(i64),
-    tx: i64, points: vec.Vec(Str), foreign: Bool, defined: Bool
+    w: sqlite.Work, schema: vec.Vec(sqlite.Schema), kept: vec.Vec(sqlite.Kept),
+    places: map.Map(i64), tx: i64, points: vec.Vec(Str), foreign: Bool, defined: Bool
   ),
 }
 
 type sqlite.Said : Own { said(st: sqlite.State, a: sql.Answer) }
 
 proc sqlite.state_of(p: sqlite.Pager) -> sqlite.State {
-  let w = sqlite.Work.work(shared.new(p), shared.new(vec.new(sqlite.Known)), vec.new(), sqlite.Facts.facts(0, 0, 0));
+  let w = sqlite.Work.work(
+    shared.new(p), shared.new(vec.new(sqlite.Known)), vec.new(), sqlite.Facts.facts(0, 0, 0)
+  );
   sqlite.State.state(w, vec.new(), vec.new(), map.new(), 0, vec.new(), true, false)
 }
 
@@ -148,7 +150,9 @@ proc sqlite.stop(ref st: sqlite.State, write: Bool) {
       sqlite.undo_keeping(p)
     } else if write {
       let pager(d, m, pages, dirty, frames, saves, fault) = p;
-      let p = sqlite.release(sqlite.back(sqlite.Pager.pager(d, m, pages, dirty, frames, saves, vec.new())));
+      let p = sqlite.release(
+        sqlite.back(sqlite.Pager.pager(d, m, pages, dirty, frames, saves, vec.new()))
+      );
       let pager(d, m, pages, dirty, frames, saves, none) = p;
       vec.free_all(none, sql.Error.free);
       sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault)
@@ -165,7 +169,9 @@ proc sqlite.begin_tx(st: sqlite.State, write: Bool, tx: i64) -> sqlite.State {
 }
 
 proc sqlite.end_tx(st: sqlite.State, keep: Bool) -> sqlite.State {
-  sqlite.on_pager(st, proc(p) => if keep { sqlite.commit(sqlite.no_fault(p)) } else { sqlite.undo_all(p) });
+  sqlite.on_pager(
+    st, proc(p) => if keep { sqlite.commit(sqlite.no_fault(p)) } else { sqlite.undo_all(p) }
+  );
   let state(w, schema, kept, places, tx, points, foreign, defined) = st;
   let points = vec.truncate(points, 0, Str.drop);
   let st = sqlite.State.state(w, schema, kept, places, 0, points, foreign, false);
@@ -249,7 +255,11 @@ proc sqlite.control(st: sqlite.State, x: sqlite.Statement) -> sqlite.Said {
         sqlite.said_wrong(st, why)
       } else {
         Str.drop(name);
-        if i == 0 && st.tx == 2 { sqlite.said(sqlite.end_tx(st, true)) } else { sqlite.said(sqlite.cut_points(st, i)) }
+        if i == 0 && st.tx == 2 {
+          sqlite.said(sqlite.end_tx(st, true))
+        } else {
+          sqlite.said(sqlite.cut_points(st, i))
+        }
       }
     },
     other => {
@@ -261,7 +271,8 @@ proc sqlite.control(st: sqlite.State, x: sqlite.Statement) -> sqlite.Said {
 
 // ----- Pragmas -----
 
-fn sqlite.names_of(ref list: Str, i: i64, v: vec.Vec(Str)) -> vec.Vec(Str) where 0 <= i decreases Str.len(list) - i {
+fn sqlite.names_of(ref list: Str, i: i64, v: vec.Vec(Str)) -> vec.Vec(Str)
+  where 0 <= i decreases Str.len(list) - i {
   match text.find_byte(list, ' ', i) {
     some(at) => if i <= at && at < Str.len(list) {
       sqlite.names_of(list, at + 1, vec.push(v, text.slice(list, i, at)))
@@ -294,7 +305,7 @@ proc sqlite.head_number(st: sqlite.State, name: Str, value: Str, at: i64) -> sql
       some(n) => sqlite.on_pager(st, proc(p) => sqlite.poke(p, 1, at, i64.and(n, 4294967295))),
       none => sqlite.set_fault(st.w.db, sql.Kind.wrong, $"`{name}` is a whole number"),
     }
-  };
+  }
   let page = sqlite.page(st.w.db, 1);
   let n = sqlite.signed(sqlite.u32(page, at), 32);
   Str.drop(page);
@@ -305,34 +316,40 @@ proc sqlite.head_number(st: sqlite.State, name: Str, value: Str, at: i64) -> sql
 }
 
 proc sqlite.is_on(ref s: Str) -> Bool {
-  s == "1" || text.same_ignoring_case(s, "on") || text.same_ignoring_case(s, "yes") || text.same_ignoring_case(s, "true")
+  s == "1" || text.same_ignoring_case(s, "on") || text.same_ignoring_case(s, "yes")
+    || text.same_ignoring_case(s, "true")
 }
 
 proc sqlite.is_off(ref s: Str) -> Bool {
-  s == "0" || text.same_ignoring_case(s, "off") || text.same_ignoring_case(s, "no") || text.same_ignoring_case(s, "false")
+  s == "0" || text.same_ignoring_case(s, "off") || text.same_ignoring_case(s, "no")
+    || text.same_ignoring_case(s, "false")
 }
 
 // The journal is `wal` or `delete`; this goes from one to the other.
 proc sqlite.set_mode(st: sqlite.State, wal: Bool) -> sqlite.State {
   sqlite.start(st, true);
-  sqlite.on_pager(st, proc(p) => if sqlite.ok(p) && p.m.walled != wal {
-    let p = sqlite.checkpoint(p);
-    // This change goes through the journal, whatever the mode was, so that the head of the file itself says it.
-    let p = p with { m = p.m with { walled = false } };
-    let old = sqlite.peek(p, 1, 16);
-    sqlite.poke(p, 1, 16, i64.or(i64.and(old, 4294901760), if wal { 514 } else { 257 }))
-  } else {
-    p
-  });
+  sqlite.on_pager(
+    st, proc(p) => if sqlite.ok(p) && p.m.walled != wal {
+      let p = sqlite.checkpoint(p);
+      // This change goes through the journal, whatever the mode was, so that the head of the file itself says it.
+      let p = p with { m = p.m with { walled = false } };
+      let old = sqlite.peek(p, 1, 16);
+      sqlite.poke(p, 1, 16, i64.or(i64.and(old, 4294901760), if wal { 514 } else { 257 }))
+    } else {
+      p
+    },
+  );
   sqlite.stop(st, true);
   if !wal && sqlite.fine(st.w.db) {
     sqlite.on_pager(st, proc(p) => {
       let pager(d, m, pages, dirty, frames, saves, fault) = p;
       let d = disk.close(d, m.log.file);
       disk.remove(d, "-wal");
-      sqlite.no_frames(sqlite.Pager.pager(d, m with { log = sqlite.no_log() }, pages, dirty, frames, saves, fault))
+      sqlite.no_frames(
+        sqlite.Pager.pager(d, m with { log = sqlite.no_log() }, pages, dirty, frames, saves, fault)
+      )
     })
-  };
+  }
   st
 }
 
@@ -354,7 +371,9 @@ proc sqlite.mode(st: sqlite.State, value: Str) -> sqlite.Said {
   } else if st.tx != 0 {
     sqlite.said_wrong(st, "the journal cannot change in a transaction")
   } else {
-    sqlite.told(sqlite.set_mode(st, wal), "journal_mode", sqlite.one_text(if wal { "wal" } else { "delete" }))
+    sqlite.told(
+      sqlite.set_mode(st, wal), "journal_mode", sqlite.one_text(if wal { "wal" } else { "delete" })
+    )
   }
 }
 
@@ -363,13 +382,20 @@ proc sqlite.table_here(ref st: sqlite.State, ref name: Str) -> i64 {
   if 0 < vec.len(st.schema) { sqlite.rel_named(st.schema[0], name) } else { -1 }
 }
 
-fn sqlite.push_int(v: vec.Vec(sql.Value), n: i64) -> vec.Vec(sql.Value) { vec.push(v, sql.Value.int(n)) }
+fn sqlite.push_int(v: vec.Vec(sql.Value), n: i64) -> vec.Vec(sql.Value) {
+  vec.push(v, sql.Value.int(n))
+}
 
-fn sqlite.push_text(v: vec.Vec(sql.Value), s: Str) -> vec.Vec(sql.Value) { vec.push(v, sql.Value.text(s)) }
+fn sqlite.push_text(v: vec.Vec(sql.Value), s: Str) -> vec.Vec(sql.Value) {
+  vec.push(v, sql.Value.text(s))
+}
 
-fn sqlite.push_bool(v: vec.Vec(sql.Value), b: Bool) -> vec.Vec(sql.Value) { sqlite.push_int(v, if b { 1 } else { 0 }) }
+fn sqlite.push_bool(v: vec.Vec(sql.Value), b: Bool) -> vec.Vec(sql.Value) {
+  sqlite.push_int(v, if b { 1 } else { 0 })
+}
 
-fn sqlite.term_place(ref v: vec.Vec(sqlite.Term), ref name: Str, i: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
+fn sqlite.term_place(ref v: vec.Vec(sqlite.Term), ref name: Str, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
   if i < vec.len(v) {
     let same = match v[i].e {
       name(table, column) => text.same_ignoring_case(column, name),
@@ -391,12 +417,14 @@ proc sqlite.kind_text(ref kind: Str) -> Str {
   let known = "INTEGER INT REAL TEXT BLOB ANY";
   let v = sqlite.names_of(known, 0, vec.new());
   Str.drop(known);
-  let r = vec.fold(v, Str.clone(kind), fn(r, ref k) => if text.same_ignoring_case(k, r) {
-    let _ = Str.drop(r);
-    Str.clone(k)
-  } else {
-    r
-  });
+  let r = vec.fold(
+    v, Str.clone(kind), fn(r, ref k) => if text.same_ignoring_case(k, r) {
+      let _ = Str.drop(r);
+      Str.clone(k)
+    } else {
+      r
+    },
+  );
   vec.free_all(v, Str.drop);
   r
 }
@@ -409,11 +437,15 @@ proc sqlite.table_cells(ref x: sqlite.Rel) -> vec.Vec(sql.Value) {
     create_table(name, table, maybe, words, select) => {
       let out = for i in 0..vec.len(table.columns) with v: vec.Vec(sql.Value) = vec.new() {
         let v = sqlite.push_text(sqlite.push_int(v, i), Str.clone(table.columns[i].name));
-        let v = sqlite.push_bool(sqlite.push_text(v, sqlite.kind_text(table.columns[i].kind)), table.columns[i].not_null);
+        let v = sqlite.push_bool(
+          sqlite.push_text(v, sqlite.kind_text(table.columns[i].kind)), table.columns[i].not_null
+        );
         let v = if table.columns[i].said_to == 0 {
           vec.push(v, sql.Value.null)
         } else {
-          sqlite.push_text(v, text.slice(x.text, table.columns[i].said_from, table.columns[i].said_to))
+          sqlite.push_text(
+            v, text.slice(x.text, table.columns[i].said_from, table.columns[i].said_to)
+          )
         };
         sqlite.push_int(v, sqlite.key_place(table.keys, table.columns[i].name))
       };
@@ -431,10 +463,20 @@ proc sqlite.table_cells(ref x: sqlite.Rel) -> vec.Vec(sql.Value) {
 }
 
 fn sqlite.action_name(n: i64) -> Str {
-  if n == 1 { "SET NULL" } else if n == 2 { "SET DEFAULT" } else if n == 3 { "CASCADE" } else { "NO ACTION" }
+  if n == 1 {
+    "SET NULL"
+  } else if n == 2 {
+    "SET DEFAULT"
+  } else if n == 3 {
+    "CASCADE"
+  } else {
+    "NO ACTION"
+  }
 }
 
-fn sqlite.index_cells(v: vec.Vec(sql.Value), ref x: sqlite.Rel, ref terms: vec.Vec(sqlite.Code), i: i64) -> vec.Vec(sql.Value)
+fn sqlite.index_cells(
+  v: vec.Vec(sql.Value), ref x: sqlite.Rel, ref terms: vec.Vec(sqlite.Code), i: i64
+) -> vec.Vec(sql.Value)
   where 0 <= i decreases vec.len(terms) - i {
   if i < vec.len(terms) {
     let k = match terms[i] {
@@ -469,14 +511,19 @@ proc sqlite.about(st: sqlite.State, name: Str, value: Str) -> sqlite.Said {
         sqlite.table_cells(st.schema[0].rels[k])
       } else if name == "index_list" {
         for i in 0..vec.len(st.schema[0].rels[k].indexes) with v: vec.Vec(sql.Value) = vec.new() {
-          let v = sqlite.push_text(sqlite.push_int(v, i), Str.clone(st.schema[0].rels[k].indexes[i].name));
+          let v = sqlite.push_text(
+            sqlite.push_int(v, i), Str.clone(st.schema[0].rels[k].indexes[i].name)
+          );
           let v = sqlite.push_bool(v, st.schema[0].rels[k].indexes[i].unique);
-          let v = sqlite.push_text(v, if st.schema[0].rels[k].indexes[i].text == "" { "u" } else { "c" });
+          let v = sqlite.push_text(
+            v, if st.schema[0].rels[k].indexes[i].text == "" { "u" } else { "c" }
+          );
           sqlite.push_bool(v, 0 < vec.len(st.schema[0].rels[k].indexes[i].where_))
         }
       } else {
         for i in 0..vec.len(st.schema[0].rels[k].foreign) with v: vec.Vec(sql.Value) = vec.new() {
-          for j in 0..vec.len(st.schema[0].rels[k].foreign[i].columns) with v: vec.Vec(sql.Value) = v {
+          for j in 0..vec.len(st.schema[0].rels[k].foreign[i].columns)
+            with v: vec.Vec(sql.Value) = v {
             let v = sqlite.push_int(sqlite.push_int(v, i), j);
             let v = sqlite.push_text(v, Str.clone(st.schema[0].rels[k].foreign[i].table));
             let v = sqlite.push_text(v, Str.clone(st.schema[0].rels[k].foreign[i].columns[j]));
@@ -485,8 +532,12 @@ proc sqlite.about(st: sqlite.State, name: Str, value: Str) -> sqlite.Said {
             } else {
               vec.push(v, sql.Value.null)
             };
-            let v = sqlite.push_text(v, sqlite.action_name(st.schema[0].rels[k].foreign[i].updated));
-            let v = sqlite.push_text(v, sqlite.action_name(st.schema[0].rels[k].foreign[i].deleted));
+            let v = sqlite.push_text(
+              v, sqlite.action_name(st.schema[0].rels[k].foreign[i].updated)
+            );
+            let v = sqlite.push_text(
+              v, sqlite.action_name(st.schema[0].rels[k].foreign[i].deleted)
+            );
             sqlite.push_text(v, "NONE")
           }
         }
@@ -515,13 +566,19 @@ proc sqlite.about(st: sqlite.State, name: Str, value: Str) -> sqlite.Said {
 proc sqlite.integrity(st: sqlite.State, name: Str) -> sqlite.Said {
   sqlite.start(st, false);
   let st = sqlite.know_schema(st);
-  let bad = if 0 < vec.len(st.schema) && sqlite.fine(st.w.db) { sqlite.audited(st.w, st.schema[0]) } else { vec.new() };
+  let bad = if 0 < vec.len(st.schema) && sqlite.fine(st.w.db) {
+    sqlite.audited(st.w, st.schema[0])
+  } else {
+    vec.new()
+  };
   sqlite.stop(st, false);
   let cells = if vec.len(bad) == 0 {
     vec.free(bad);
     sqlite.one_text("ok")
   } else {
-    let cells = vec.fold(bad, vec.new(sql.Value), fn(v, ref s) => vec.push(v, sql.Value.text(Str.clone(s))));
+    let cells = vec.fold(
+      bad, vec.new(sql.Value), fn(v, ref s) => vec.push(v, sql.Value.text(Str.clone(s)))
+    );
     vec.free_all(bad, Str.drop);
     cells
   };
@@ -538,7 +595,7 @@ proc sqlite.setting(
       some(n) => sqlite.on_pager(st, proc(p) => set(p, n)),
       none => sqlite.set_fault(st.w.db, sql.Kind.wrong, $"`{name}` is a whole number"),
     }
-  };
+  }
   let none = value == "";
   Str.drop(value);
   let n = shared.read(st.w.db, Unit.unit, proc(ref p, u) => look(p));
@@ -603,16 +660,24 @@ proc sqlite.pragma_of(st: sqlite.State, name: Str, value: Str) -> sqlite.Said {
     sqlite.stop(st, false);
     sqlite.setting(st, low, value, proc(ref p) => p.m.size, sqlite.set_size)
   } else if low == "busy_timeout" {
-    sqlite.setting(st, low, value, proc(ref p) => p.m.wait, proc(p, n) => p with { m = p.m with { wait = std.max(n, 0) } })
+    sqlite.setting(
+      st, low, value, proc(ref p) => p.m.wait,
+      proc(p, n) => p with { m = p.m with { wait = std.max(n, 0) } }
+    )
   } else if low == "cache_size" {
     sqlite.setting(
       st, low, value, proc(ref p) => p.m.room,
-      proc(p, n) => p with { m = p.m with { room = std.max(16, if n < 0 { i64.div(-n * 1024, std.max(p.m.size, 1)) } else { n }) } }
+      proc(p, n) => p with {
+        m = p.m with {
+          room = std.max(16, if n < 0 { i64.div(-n * 1024, std.max(p.m.size, 1)) } else { n }),
+        },
+      },
     )
   } else if low == "encoding" && value == "" {
     Str.drop(value);
     sqlite.told(st, low, sqlite.one_text("UTF-8"))
-  } else if low == "synchronous" && (value == "" || value == "2" || text.same_ignoring_case(value, "full")) {
+  } else if low == "synchronous"
+    && (value == "" || value == "2" || text.same_ignoring_case(value, "full")) {
     let none = value == "";
     Str.drop(value);
     sqlite.told(st, low, if none { sqlite.one_int(2) } else { vec.new() })
@@ -626,7 +691,8 @@ proc sqlite.pragma_of(st: sqlite.State, name: Str, value: Str) -> sqlite.Said {
   } else if low == "integrity_check" || low == "quick_check" {
     Str.drop(value);
     sqlite.integrity(st, low)
-  } else if low == "table_info" || low == "index_list" || low == "index_info" || low == "foreign_key_list" {
+  } else if low == "table_info" || low == "index_list" || low == "index_info"
+    || low == "foreign_key_list" {
     sqlite.about(st, low, value)
   } else {
     let why = $"`pragma {low}` is not supported{if value == "" { "" } else { " with this value" }}";
@@ -650,7 +716,11 @@ proc sqlite.free_asking(a: sqlite.Asking) {
 proc sqlite.line_of(ref s: Str, at: i64) -> Str {
   let end = std.min(at, Str.len(s));
   let line = loop (i: i64 = 0, n: i64 = 1) -> i64 {
-    if i < end { continue(i + 1, if text.byte_at(s, i) == '\n' { n + 1 } else { n }) } else { break(n) }
+    if i < end {
+      continue(i + 1, if text.byte_at(s, i) == '\n' { n + 1 } else { n })
+    } else {
+      break(n)
+    }
   };
   let from = loop (i: i64 = end) -> i64 {
     if 0 < i && text.byte_at(s, i - 1) != '\n' { continue(i - 1) } else { break(i) }
@@ -705,8 +775,11 @@ proc sqlite.run_ready(ref st: sqlite.State, ref x: sqlite.Prepared) -> sqlite.Re
   if x.why != "" {
     sqlite.set_fault(st.w.db, x.kind, Str.clone(x.why))
   } else if given != x.args {
-    sqlite.set_fault(st.w.db, sql.Kind.wrong, $"the statement has {x.args} parameters, and {given} values are there")
-  };
+    sqlite.set_fault(
+      st.w.db, sql.Kind.wrong,
+      $"the statement has {x.args} parameters, and {given} values are there"
+    )
+  }
   if sqlite.fine(st.w.db) && 0 < vec.len(st.schema) {
     sqlite.forget_known(st.w);
     match x.what {
@@ -751,7 +824,10 @@ proc sqlite.end_statement(
   };
   let held(width, count, cells) = rows;
   let names = vec.fold(columns, vec.new(Str), fn(v, ref c) => vec.push(v, Str.clone(c.name)));
-  let rows = sql.rows_of(names, cells, count) with { changed = std.max(changed, 0), last = st.w.facts.last };
+  let rows = sql.rows_of(names, cells, count) with {
+    changed = std.max(changed, 0),
+    last = st.w.facts.last,
+  };
   sqlite.Said.said(st, sqlite.answer_of(fault, rows))
 }
 
@@ -770,10 +846,14 @@ fn sqlite.is_plain_statement(ref x: sqlite.Statement) -> Bool {
 }
 
 // Runs one statement. `keep`: its plan is remembered.
-proc sqlite.answer_query(st: sqlite.State, words: Str, args: vec.Vec(sql.Value), keep: Bool) -> sqlite.Said {
+proc sqlite.answer_query(
+  st: sqlite.State, words: Str, args: vec.Vec(sql.Value), keep: Bool
+) -> sqlite.Said {
   let st = sqlite.with_args(st, args);
   let i = map.get(st.places, words, -1);
-  let asked = if 0 <= i { vec.new(sqlite.Asking) } else {
+  let asked = if 0 <= i {
+    vec.new(sqlite.Asking)
+  } else {
     let parsed(p, x) = sqlite.parse(words);
     vec.push(vec.new(sqlite.Asking), sqlite.Asking.asking(p, x))
   };
@@ -818,7 +898,9 @@ proc sqlite.answer_query(st: sqlite.State, words: Str, args: vec.Vec(sql.Value),
       vec.drain(asked, sqlite.free_asking);
       Str.drop(words);
       let none = vec.new(sqlite.Info);
-      let r = sqlite.end_statement(st, sqlite.Result.result(sqlite.no_set(), -1, 0), none, writes, false);
+      let r = sqlite.end_statement(
+        st, sqlite.Result.result(sqlite.no_set(), -1, 0), none, writes, false
+      );
       vec.free(none);
       r
     } else if i in 0..vec.len(st.kept) {
@@ -830,7 +912,9 @@ proc sqlite.answer_query(st: sqlite.State, words: Str, args: vec.Vec(sql.Value),
       vec.free_all(columns, sqlite.Info.free);
       said
     } else {
-      let asked = if 0 < vec.len(asked) { asked } else {
+      let asked = if 0 < vec.len(asked) {
+        asked
+      } else {
         let parsed(p, x) = sqlite.parse(words);
         vec.push(asked, sqlite.Asking.asking(p, x))
       };
@@ -843,7 +927,9 @@ proc sqlite.answer_query(st: sqlite.State, words: Str, args: vec.Vec(sql.Value),
         let r = sqlite.run_ready(st, x);
         let columns = sqlite.clone_infos(x.columns);
         let good = x.why == "" && keep && !defines;
-        let kept(st, n) = if good { sqlite.keep_plan(st, words, x) } else {
+        let kept(st, n) = if good {
+          sqlite.keep_plan(st, words, x)
+        } else {
           sqlite.Prepared.free(x);
           Str.drop(words);
           sqlite.KeptAs.kept(st, -1)
@@ -906,7 +992,13 @@ proc sqlite.answer(st: sqlite.State, a: sql.Ask) -> shared.Did(sqlite.State, sql
 proc sqlite.conn_of(p: sqlite.Pager) -> sql.Opened {
   // The head of the file says whether it is a database. When others keep us waiting, the first query finds out.
   let p = if sqlite.ok(p) { sqlite.begin(p, false) } else { p };
-  let p = if sqlite.ok(p) { sqlite.end(p) } else if sqlite.is_busy(p) { sqlite.no_fault(p) } else { p };
+  let p = if sqlite.ok(p) {
+    sqlite.end(p)
+  } else if sqlite.is_busy(p) {
+    sqlite.no_fault(p)
+  } else {
+    p
+  };
   if sqlite.ok(p) {
     sql.Opened.ok(sql.conn(sqlite.state_of(p), sqlite.answer, sqlite.close_state))
   } else {
@@ -924,7 +1016,9 @@ proc sqlite.conn_of(p: sqlite.Pager) -> sql.Opened {
 }
 
 // The database in the file `path`, which is made when it is not there.
-proc sqlite.open(ref path: Str) -> sql.Opened { sqlite.conn_of(sqlite.open_pager(disk.real(path), true)) }
+proc sqlite.open(ref path: Str) -> sql.Opened {
+  sqlite.conn_of(sqlite.open_pager(disk.real(path), true))
+}
 
 // The same, but a file that is not there is an error.
 proc sqlite.open_existing(ref path: Str) -> sql.Opened {
@@ -935,4 +1029,6 @@ proc sqlite.open_existing(ref path: Str) -> sql.Opened {
 proc sqlite.open_on(d: disk.Disk) -> sql.Opened { sqlite.conn_of(sqlite.open_pager(d, true)) }
 
 // A database in memory, which is empty at first and is gone when it is closed.
-proc sqlite.memory() -> sql.Conn { sql.conn(sqlite.state_of(sqlite.memory_pager()), sqlite.answer, sqlite.close_state) }
+proc sqlite.memory() -> sql.Conn {
+  sql.conn(sqlite.state_of(sqlite.memory_pager()), sqlite.answer, sqlite.close_state)
+}

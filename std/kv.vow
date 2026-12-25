@@ -57,8 +57,8 @@ fn kv.Index() -> Own { ordmap.Map(Str, kv.Entry, kv.le) }
 // knows what is on the disk.
 type kv.State : Own {
   state(
-    d: disk.Disk, file: i64, lock: i64, side: i64, turn: i64, end: i64, safe: i64, live: i64, next: i64,
-    broken: Bool, keys: kv.Index()
+    d: disk.Disk, file: i64, lock: i64, side: i64, turn: i64, end: i64, safe: i64, live: i64,
+    next: i64, broken: Bool, keys: kv.Index()
   ),
 }
 
@@ -79,9 +79,13 @@ type kv.Opened : Own { ok(db: kv.Db), error(e: kv.Error) }
 
 fn kv.head_size() -> i64 { 64 }
 
-fn kv.word(ref s: Str, i: i64) -> i64 { if 0 <= i && i <= Str.len(s) - 8 { text.word(s, i) } else { 0 } }
+fn kv.word(ref s: Str, i: i64) -> i64 {
+  if 0 <= i && i <= Str.len(s) - 8 { text.word(s, i) } else { 0 }
+}
 
-fn kv.zeros(s: Str, n: i64) -> Str decreases n { if 0 < n { kv.zeros(text.push_byte(s, 0), n - 1) } else { s } }
+fn kv.zeros(s: Str, n: i64) -> Str decreases n {
+  if 0 < n { kv.zeros(text.push_byte(s, 0), n - 1) } else { s }
+}
 
 fn kv.head(turn: i64) -> Str {
   let s = text.push_word("vowkv 1\n", turn);
@@ -92,7 +96,8 @@ fn kv.head(turn: i64) -> Str {
 // The turn in the head of a file, or 0.
 fn kv.turn_of(ref s: Str) -> i64 {
   let turn = kv.word(s, 8);
-  let good = 0 < turn && 64 <= Str.len(s) && text.starts_with(s, "vowkv 1\n") && kv.word(s, 16) == gzip.crc_of(s, 0, 16);
+  let good = 0 < turn && 64 <= Str.len(s) && text.starts_with(s, "vowkv 1\n")
+    && kv.word(s, 16) == gzip.crc_of(s, 0, 16);
   if good { turn } else { 0 }
 }
 
@@ -110,7 +115,8 @@ fn kv.frame(ref s: Str, i: i64, base: i64) -> i64 {
   let len = kv.word(s, i + 8);
   let safe = kv.word(s, i + 16);
   let whole = 24 + i64.and(len + 7, -8);
-  if 0 <= i && 0 < len && len <= Str.len(s) && whole <= Str.len(s) - i && 0 <= safe && safe <= base + i {
+  if 0 <= i && 0 < len && len <= Str.len(s) && whole <= Str.len(s) - i && 0 <= safe
+    && safe <= base + i {
     if kv.word(s, i) == gzip.crc_of(s, i + 8, i + whole) { whole } else { 0 }
   } else {
     0
@@ -163,7 +169,9 @@ proc kv.apply(keys: kv.Index(), live: i64, ref s: Str, i: i64, end: i64, base: i
   }
 }
 
-fn kv.free_keys(m: kv.Index()) -> Unit { ordmap.free(Str, kv.Entry, kv.le, m, Str.drop, fn(e) => Unit.unit) }
+fn kv.free_keys(m: kv.Index()) -> Unit {
+  ordmap.free(Str, kv.Entry, kv.le, m, Str.drop, fn(e) => Unit.unit)
+}
 
 // ----- Opening -----
 
@@ -179,7 +187,11 @@ proc kv.is_followed(ref s: Str, at: i64, base: i64) -> Bool {
       let len = kv.word(s, i + 8);
       if base + at < safe && 0 < len && len <= Str.len(s) - i - 24 {
         // Bytes that look like the beginning of a write everywhere would cost a checksum each.
-        if 0 < kv.frame(s, i, base) || 16 * Str.len(s) < work { break(true) } else { continue(i + 8, work + len) }
+        if 0 < kv.frame(s, i, base) || 16 * Str.len(s) < work {
+          break(true)
+        } else {
+          continue(i + 8, work + len)
+        }
       } else {
         continue(i + 8, work)
       }
@@ -195,12 +207,15 @@ proc kv.load(ref d: disk.Disk, file: i64) -> kv.Loaded {
   match disk.size(d, file) {
     error(code) => kv.Loaded.error(kv.Error.io(code)),
     ok(size) => loop (
-      at: i64 = 64, keys: kv.Index() = ordmap.new(kv.le), live: i64 = 0, s: Str = "", base: i64 = 64, want: i64 = 4194304
+      at: i64 = 64, keys: kv.Index() = ordmap.new(kv.le), live: i64 = 0, s: Str = "",
+      base: i64 = 64, want: i64 = 4194304
     ) -> kv.Loaded {
       let whole = kv.frame(s, at - base, base);
       if 0 < whole {
         let i = at - base;
-        let kept(keys, live, bad) = kv.apply(keys, live, s, i + 24, i + 24 + kv.word(s, i + 8), base);
+        let kept(keys, live, bad) = kv.apply(
+          keys, live, s, i + 24, i + 24 + kv.word(s, i + 8), base
+        );
         if 0 <= bad {
           Str.drop(s);
           kv.free_keys(keys);
@@ -246,7 +261,10 @@ fn kv.done(r: io.Done) -> kv.Done {
 }
 
 // `turn`: 0 for a file without the head of a store. `size` is -1 for one that is not there.
-type kv.Look : Own { look(d: disk.Disk, file: i64, size: i64, turn: i64, head: Str), error(d: disk.Disk, e: kv.Error) }
+type kv.Look : Own {
+  look(d: disk.Disk, file: i64, size: i64, turn: i64, head: Str),
+  error(d: disk.Disk, e: kv.Error),
+}
 
 proc kv.look(d: disk.Disk, side: i64) -> kv.Look {
   let name = kv.name(side);
@@ -297,7 +315,10 @@ proc kv.take(d: disk.Disk, file: i64, lock: i64, side: i64, turn: i64) -> kv.Ope
       let r = match disk.size(d, file) {
         error(code) => io.Done.error(code),
         ok(size) => if end < size {
-          match disk.resize(d, file, end) { ok => disk.sync(d, file), error(code) => io.Done.error(code) }
+          match disk.resize(d, file, end) {
+            ok => disk.sync(d, file),
+            error(code) => io.Done.error(code),
+          }
         } else {
           // The last write can be whole and not be on the disk for certain.
           disk.sync(d, file)
@@ -309,9 +330,11 @@ proc kv.take(d: disk.Disk, file: i64, lock: i64, side: i64, turn: i64) -> kv.Ope
           disk.drop(d);
           kv.refused(kv.Error.io(code))
         },
-        ok => kv.Opened.ok(kv.Db.db(shared.new(
-          kv.State.state(d, file, lock, side, turn, end, end, live, 0, false, keys)
-        ))),
+        ok => kv.Opened.ok(
+          kv.Db.db(
+            shared.new(kv.State.state(d, file, lock, side, turn, end, end, live, 0, false, keys))
+          ),
+        ),
       }
     },
   }
@@ -349,7 +372,11 @@ proc kv.open_on(d: disk.Disk) -> kv.Opened {
             Str.drop(b_head);
             if a_turn == 0 && b_turn == 0 {
               if begun {
-                let opened(d, r) = if 0 <= a { disk.Opened.opened(d, io.Value.ok(a)) } else { disk.open(d, "", true) };
+                let opened(d, r) = if 0 <= a {
+                  disk.Opened.opened(d, io.Value.ok(a))
+                } else {
+                  disk.open(d, "", true)
+                };
                 match r {
                   error(code) => {
                     disk.drop(d);
@@ -373,7 +400,9 @@ proc kv.open_on(d: disk.Disk) -> kv.Opened {
               let old = if side == 0 { b } else { a };
               let d = disk.close(d, old);
               let name = kv.name(1 - side);
-              if 0 <= old { disk.remove(d, name); };
+              if 0 <= old {
+                disk.remove(d, name);
+              }
               Str.drop(name);
               kv.take(d, if side == 0 { a } else { b }, lock, side, std.max(a_turn, b_turn))
             }
@@ -395,7 +424,9 @@ proc kv.close(db: kv.Db) {
   let db(s) = db;
   shared.drop(s, proc(s) => {
     let state(d, file, lock, side, turn, end, safe, live, next, broken, keys) = s;
-    if safe < end && !broken { disk.sync(d, file); };
+    if safe < end && !broken {
+      disk.sync(d, file);
+    }
     kv.free_keys(keys);
     disk.drop(d)
   })
@@ -441,7 +472,9 @@ proc kv.has(ref db: kv.Db, ref key: Str) -> Bool {
 }
 
 // How many keys there are.
-proc kv.count(ref db: kv.Db) -> i64 { shared.read(db.s, Unit.unit, proc(ref s, u) => ordmap.len(Str, kv.Entry, kv.le, s.keys)) }
+proc kv.count(ref db: kv.Db) -> i64 {
+  shared.read(db.s, Unit.unit, proc(ref s, u) => ordmap.len(Str, kv.Entry, kv.le, s.keys))
+}
 
 type kv.Ends : Own { ends(from: Str, to: Str, open: Bool, most: i64) }
 
@@ -452,7 +485,10 @@ fn kv.is_in(ref key: Str, ref x: kv.Ends) -> Bool { x.open || text.compare(key, 
 proc kv.gather(ref db: kv.Db, x: kv.Ends) -> kv.Pairs {
   shared.read(db.s, x, proc(ref s, x) => {
     let r = loop (
-      out: vec.Vec(kv.Pair) = vec.new(), p: ordmap.Place(Str, kv.Entry, kv.le, s.keys) = ordmap.ceiling(Str, kv.Entry, kv.le, s.keys, x.from)
+      out: vec.Vec(kv.Pair) = vec.new(),
+      p: ordmap.Place(Str, kv.Entry, kv.le, s.keys) = ordmap.ceiling(
+        Str, kv.Entry, kv.le, s.keys, x.from
+      ),
     ) -> kv.Pairs {
       match p {
         absent => break(kv.Pairs.ok(out)),
@@ -516,13 +552,17 @@ fn kv.batch() -> kv.Batch { kv.Batch.batch("") }
 
 fn kv.set(b: kv.Batch, ref key: Str, ref value: Str) -> kv.Batch {
   let batch(s) = b;
-  let s = text.push_word(text.push_word(text.push_word(s, Str.len(key)), Str.len(value)), gzip.crc32(value));
+  let s = text.push_word(
+    text.push_word(text.push_word(s, Str.len(key)), Str.len(value)), gzip.crc32(value)
+  );
   kv.Batch.batch(Str.concat(Str.concat(s, key), value))
 }
 
 fn kv.unset(b: kv.Batch, ref key: Str) -> kv.Batch {
   let batch(s) = b;
-  kv.Batch.batch(Str.concat(text.push_word(text.push_word(text.push_word(s, Str.len(key)), -1), 0), key))
+  kv.Batch.batch(
+    Str.concat(text.push_word(text.push_word(text.push_word(s, Str.len(key)), -1), 0), key)
+  )
 }
 
 // The bytes of one write.
@@ -556,7 +596,10 @@ proc kv.append(s: kv.State, b: kv.Batch, now: Bool) -> kv.Wrote {
       error(code) => {
         Str.drop(changes);
         // What was written in part is cut off again.
-        let broken = match disk.resize(s.d, s.file, s.end) { ok => false, error(_) => true };
+        let broken = match disk.resize(s.d, s.file, s.end) {
+          ok => false,
+          error(_) => true,
+        };
         kv.Wrote.wrote(s with { broken = broken }, kv.Done.error(kv.Error.io(code)))
       },
       ok => match if now { disk.sync(s.d, s.file) } else { io.Done.ok } {
@@ -571,7 +614,10 @@ proc kv.append(s: kv.State, b: kv.Batch, now: Bool) -> kv.Wrote {
           Str.drop(changes);
           let end = end + size;
           let safe = if now { end } else { safe };
-          kv.Wrote.wrote(kv.State.state(d, file, lock, side, turn, end, safe, live, next, broken, keys), kv.Done.ok)
+          kv.Wrote.wrote(
+            kv.State.state(d, file, lock, side, turn, end, safe, live, next, broken, keys),
+            kv.Done.ok
+          )
         },
       },
     }
@@ -599,7 +645,8 @@ proc kv.put_frame(ref d: disk.Disk, file: i64, b: kv.Batch, end: i64) -> kv.Copy
 // Writes all keys and values to `file`.
 proc kv.copy_all(ref s: kv.State, file: i64) -> kv.Done {
   loop (
-    b: kv.Batch = kv.batch(), end: i64 = 64, p: ordmap.Place(Str, kv.Entry, kv.le, s.keys) = ordmap.first(Str, kv.Entry, kv.le, s.keys)
+    b: kv.Batch = kv.batch(), end: i64 = 64,
+    p: ordmap.Place(Str, kv.Entry, kv.le, s.keys) = ordmap.first(Str, kv.Entry, kv.le, s.keys)
   ) -> kv.Done {
     match p {
       absent => {
@@ -617,7 +664,9 @@ proc kv.copy_all(ref s: kv.State, file: i64) -> kv.Done {
             kv.Copy.copy(b, end, kv.Done.ok)
           };
           match r {
-            ok => continue(b, end, ordmap.above(Str, kv.Entry, kv.le, s.keys, s.keys.nodes[j].keys[i])),
+            ok => continue(
+              b, end, ordmap.above(Str, kv.Entry, kv.le, s.keys, s.keys.nodes[j].keys[i])
+            ),
             error(e) => {
               kv.Batch.free(b);
               break(kv.Done.error(e))
@@ -658,7 +707,8 @@ proc kv.new_file(ref s: kv.State, file: i64) -> kv.Loaded {
         error(code) => kv.Loaded.error(kv.Error.io(code)),
         ok => match kv.load(s.d, file) {
           error(e) => kv.Loaded.error(e),
-          ok(keys, live, end) => if ordmap.len(Str, kv.Entry, kv.le, keys) == ordmap.len(Str, kv.Entry, kv.le, s.keys) && live == s.live {
+          ok(keys, live, end) => if ordmap.len(Str, kv.Entry, kv.le, keys)
+            == ordmap.len(Str, kv.Entry, kv.le, s.keys) && live == s.live {
             kv.Loaded.ok(keys, live, end)
           } else {
             kv.free_keys(keys);
@@ -677,7 +727,11 @@ proc kv.renew(s: kv.State) -> kv.Wrote {
   let s = kv.State.state(d, file, lock, side, turn, end, safe, live, next, broken, keys);
   let out = match r {
     error(code) => kv.Wrote.wrote(s, kv.Done.error(kv.Error.io(code))),
-    ok(new) => match if broken { kv.Loaded.error(kv.Error.io(io.failed())) } else { kv.new_file(s, new) } {
+    ok(new) => match if broken {
+      kv.Loaded.error(kv.Error.io(io.failed()))
+    } else {
+      kv.new_file(s, new)
+    } {
       ok(keys2, live, end) => {
         let state(d, file, lock, side, turn, _, _, _, _, _, keys) = s;
         kv.free_keys(keys);
@@ -686,16 +740,26 @@ proc kv.renew(s: kv.State) -> kv.Wrote {
         let old = kv.name(side);
         disk.remove(d, old);
         Str.drop(old);
-        kv.Wrote.wrote(kv.State.state(d, new, lock, 1 - side, turn + 1, end, end, live, 0, false, keys2), kv.Done.ok)
+        kv.Wrote.wrote(
+          kv.State.state(d, new, lock, 1 - side, turn + 1, end, end, live, 0, false, keys2),
+          kv.Done.ok
+        )
       },
       error(e) => {
         // The copy must not be found later with a newer head than that of the file that goes on.
         let state(d, file, lock, side, turn, end, safe, live, _, broken, keys) = s;
         let d = disk.close(d, new);
-        let gone = match disk.remove(d, name) { ok => disk.sync_names(d), error(code) => io.Done.error(code) };
-        let broken = broken || match gone { ok => false, error(_) => true };
+        let gone = match disk.remove(d, name) {
+          ok => disk.sync_names(d),
+          error(code) => io.Done.error(code),
+        };
+        let broken = broken || match gone {
+          ok => false,
+          error(_) => true,
+        };
         kv.Wrote.wrote(
-          kv.State.state(d, file, lock, side, turn, end, safe, live, 2 * end, broken, keys), kv.Done.error(e)
+          kv.State.state(d, file, lock, side, turn, end, safe, live, 2 * end, broken, keys),
+          kv.Done.error(e)
         )
       },
     },
@@ -754,7 +818,9 @@ proc kv.sync(ref db: kv.Db) -> kv.Done {
   })
 }
 
-proc kv.put(ref db: kv.Db, ref key: Str, ref value: Str) -> kv.Done { kv.write(db, kv.set(kv.batch(), key, value)) }
+proc kv.put(ref db: kv.Db, ref key: Str, ref value: Str) -> kv.Done {
+  kv.write(db, kv.set(kv.batch(), key, value))
+}
 
 proc kv.delete(ref db: kv.Db, ref key: Str) -> kv.Done { kv.write(db, kv.unset(kv.batch(), key)) }
 
@@ -770,18 +836,28 @@ proc kv.write_if(ref db: kv.Db, ref key: Str, old: option.Owned(Str), b: kv.Batc
     let r = match kv.get_in(s, key) {
       none => match old {
         none => kv.Swapped.done,
-        some(o) => { Str.drop(o); kv.Swapped.changed },
+        some(o) => {
+          Str.drop(o);
+          kv.Swapped.changed
+        },
       },
       some(v) => {
         let same = match old {
           none => false,
-          some(o) => { let same = o == v; Str.drop(o); same },
+          some(o) => {
+            let same = o == v;
+            Str.drop(o);
+            same
+          },
         };
         Str.drop(v);
         if same { kv.Swapped.done } else { kv.Swapped.changed }
       },
       error(e) => {
-        match old { none => Unit.unit, some(o) => Str.drop(o) };
+        match old {
+          none => Unit.unit,
+          some(o) => Str.drop(o),
+        }
         kv.Swapped.error(e)
       },
     };
@@ -789,7 +865,12 @@ proc kv.write_if(ref db: kv.Db, ref key: Str, old: option.Owned(Str), b: kv.Batc
     match r {
       done => {
         let wrote(s, r) = kv.write_in(s, b, true);
-        shared.Did.did(s, match r { ok => kv.Swapped.done, error(e) => kv.Swapped.error(e) })
+        shared.Did.did(
+          s, match r {
+            ok => kv.Swapped.done,
+            error(e) => kv.Swapped.error(e),
+          },
+        )
       },
       other => {
         kv.Batch.free(b);
@@ -817,7 +898,9 @@ proc kv.size(ref db: kv.Db) -> kv.Size {
 // Reads every value and compares its checksum.
 proc kv.check(ref db: kv.Db) -> kv.Done {
   shared.read(db.s, Unit.unit, proc(ref s, u) => {
-    loop (p: ordmap.Place(Str, kv.Entry, kv.le, s.keys) = ordmap.first(Str, kv.Entry, kv.le, s.keys)) -> kv.Done {
+    loop (
+      p: ordmap.Place(Str, kv.Entry, kv.le, s.keys) = ordmap.first(Str, kv.Entry, kv.le, s.keys)
+    ) -> kv.Done {
       match p {
         absent => break(kv.Done.ok),
         at(j, i) => match kv.read(s, s.keys.nodes[j].values[i]) {

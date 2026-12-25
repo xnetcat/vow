@@ -8,7 +8,9 @@ import "std/sqlite/tree.vow";
 // ----- Rows in memory -----
 
 // `count` rows of `width` cells each, one after the other.
-type sqlite.Held : Own { held(width: i64, count: i64, cells: vec.Vec(sql.Value)) } derive (free, clone)
+type sqlite.Held : Own {
+  held(width: i64, count: i64, cells: vec.Vec(sql.Value)),
+} derive (free, clone)
 
 fn sqlite.no_set() -> sqlite.Held { sqlite.Held.held(0, 0, vec.new()) }
 
@@ -44,7 +46,8 @@ type sqlite.Frame : Own {
   ),
 }
 
-fn sqlite.filled(ghost T: Own, v: vec.Vec(T), n: i64, make: (u: Unit) -> T) -> vec.Vec(T) decreases n {
+fn sqlite.filled(ghost T: Own, v: vec.Vec(T), n: i64, make: (u: Unit) -> T) -> vec.Vec(T)
+  decreases n {
   if 0 < n { sqlite.filled(vec.push(v, make(Unit.unit)), n - 1, make) } else { v }
 }
 
@@ -101,9 +104,7 @@ proc sqlite.push_key(out: Str, ref v: sql.Value, by: sqlite.Collation) -> Str {
 // ----- What stays from one query to the next -----
 
 // The result of a query that does not depend on the rows around it: its rows, or the keys of its only column.
-type sqlite.Known : Own {
-  nothing, rows(x: sqlite.Held), keys(m: map.Map(i64), null: Bool),
-}
+type sqlite.Known : Own { nothing, rows(x: sqlite.Held), keys(m: map.Map(i64), null: Bool) }
 
 fn sqlite.free_known(x: sqlite.Known) -> Unit {
   match x {
@@ -125,59 +126,67 @@ type sqlite.Work : Own {
 type sqlite.Told : Own { told(known: Bool, value: sql.Value) }
 
 proc sqlite.first_known(ref w: sqlite.Work, n: i64) -> sqlite.Told {
-  shared.read(w.known, Unit.unit, proc(ref v, u) => if n in 0..vec.len(v) {
-    match v[n] {
-      rows(s) => sqlite.Told.told(
-        true, if 0 < vec.len(s.cells) { sql.Value.clone(s.cells[0]) } else { sql.Value.null }
-      ),
-      _ => sqlite.Told.told(false, sql.Value.null),
-    }
-  } else {
-    sqlite.Told.told(false, sql.Value.null)
-  })
+  shared.read(
+    w.known, Unit.unit, proc(ref v, u) => if n in 0..vec.len(v) {
+      match v[n] {
+        rows(s) => sqlite.Told.told(
+          true, if 0 < vec.len(s.cells) { sql.Value.clone(s.cells[0]) } else { sql.Value.null }
+        ),
+        _ => sqlite.Told.told(false, sql.Value.null),
+      }
+    } else {
+      sqlite.Told.told(false, sql.Value.null)
+    },
+  )
 }
 
 proc sqlite.count_known(ref w: sqlite.Work, n: i64) -> i64 {
-  shared.read(w.known, Unit.unit, proc(ref v, u) => if n in 0..vec.len(v) {
-    match v[n] {
-      rows(s) => s.count,
-      _ => -1,
-    }
-  } else {
-    -1
-  })
+  shared.read(
+    w.known, Unit.unit, proc(ref v, u) => if n in 0..vec.len(v) {
+      match v[n] {
+        rows(s) => s.count,
+        _ => -1,
+      }
+    } else {
+      -1
+    },
+  )
 }
 
 // A copy of the rows that are known of plan `n`.
 proc sqlite.rows_known(ref w: sqlite.Work, n: i64) -> sqlite.Held {
-  shared.read(w.known, Unit.unit, proc(ref v, u) => if n in 0..vec.len(v) {
-    match v[n] {
-      rows(s) => sqlite.Held.clone(s),
-      _ => sqlite.no_set(),
-    }
-  } else {
-    sqlite.no_set()
-  })
+  shared.read(
+    w.known, Unit.unit, proc(ref v, u) => if n in 0..vec.len(v) {
+      match v[n] {
+        rows(s) => sqlite.Held.clone(s),
+        _ => sqlite.no_set(),
+      }
+    } else {
+      sqlite.no_set()
+    },
+  )
 }
 
 // Whether `key` is among the keys of plan `n`: 1 yes, 0 no, 2 no, but there is a null, -1 the keys are not known, 3 there are none.
 proc sqlite.key_known(ref w: sqlite.Work, n: i64, ref key: Str) -> i64 {
-  shared.read(w.known, Unit.unit, proc(ref v, u) => if n in 0..vec.len(v) {
-    match v[n] {
-      keys(m, null) => if map.has(m, key) {
-        1
-      } else if null {
-        2
-      } else if map.len(m) == 0 {
-        3
-      } else {
-        0
-      },
-      _ => -1,
-    }
-  } else {
-    -1
-  })
+  shared.read(
+    w.known, Unit.unit, proc(ref v, u) => if n in 0..vec.len(v) {
+      match v[n] {
+        keys(m, null) => if map.has(m, key) {
+          1
+        } else if null {
+          2
+        } else if map.len(m) == 0 {
+          3
+        } else {
+          0
+        },
+        _ => -1,
+      }
+    } else {
+      -1
+    },
+  )
 }
 
 proc sqlite.set_known(ref w: sqlite.Work, n: i64, x: sqlite.Known) {
@@ -196,9 +205,10 @@ proc sqlite.set_known(ref w: sqlite.Work, n: i64, x: sqlite.Known) {
 
 // Forgets all results: the next statement has other plans, or other rows.
 proc sqlite.forget_known(ref w: sqlite.Work) {
-  shared.use(w.known, Unit.unit, proc(v, u) => shared.Did.did(
-    vec.truncate(v, 0, sqlite.free_known), Unit.unit
-  ))
+  shared.use(
+    w.known, Unit.unit,
+    proc(v, u) => shared.Did.did(vec.truncate(v, 0, sqlite.free_known), Unit.unit)
+  )
 }
 
 // ----- Sums -----
@@ -346,7 +356,11 @@ fn sqlite.field_of(
   } else if x.kind == 1 && slot in 0..vec.len(sets) {
     let width = sets[slot].width;
     let at = x.row * width + if k < 0 { width - 1 } else { k };
-    if at in 0..vec.len(sets[slot].cells) { sql.Value.clone(sets[slot].cells[at]) } else { sql.Value.null }
+    if at in 0..vec.len(sets[slot].cells) {
+      sql.Value.clone(sets[slot].cells[at])
+    } else {
+      sql.Value.null
+    }
   } else {
     sql.Value.null
   }
@@ -384,22 +398,48 @@ fn sqlite.is_plus(op: sqlite.Unary) -> Bool { op == sqlite.Unary.plus }
 proc sqlite.unary_of(op: sqlite.Unary, v: sql.Value) -> sql.Value {
   match op {
     plus => v,
-    neg => { let r = sqlite.negative(v); sql.Value.free(v); r },
-    bit_not => {
-      let r = if sql.is_null(v) { sql.Value.null } else { sql.Value.int(i64.xor(sqlite.int_of(v), -1)) };
+    neg => {
+      let r = sqlite.negative(v);
       sql.Value.free(v);
       r
     },
-    not => { let r = sqlite.of_truth(sqlite.not_of(sqlite.truth(v))); sql.Value.free(v); r },
-    is_null => { let r = sql.is_null(v); sql.Value.free(v); sql.Value.int(if r { 1 } else { 0 }) },
-    not_null => { let r = sql.is_null(v); sql.Value.free(v); sql.Value.int(if r { 0 } else { 1 }) },
+    bit_not => {
+      let r = if sql.is_null(v) {
+        sql.Value.null
+      } else {
+        sql.Value.int(i64.xor(sqlite.int_of(v), -1))
+      };
+      sql.Value.free(v);
+      r
+    },
+    not => {
+      let r = sqlite.of_truth(sqlite.not_of(sqlite.truth(v)));
+      sql.Value.free(v);
+      r
+    },
+    is_null => {
+      let r = sql.is_null(v);
+      sql.Value.free(v);
+      sql.Value.int(if r { 1 } else { 0 })
+    },
+    not_null => {
+      let r = sql.is_null(v);
+      sql.Value.free(v);
+      sql.Value.int(if r { 0 } else { 1 })
+    },
   }
 }
 
 // ----- Orders -----
 
 fn sqlite.compare_sorted(ref a: sql.Value, ref b: sql.Value, ref x: sqlite.Sort) -> i64 {
-  let nulls = if sql.is_null(a) && !sql.is_null(b) { -1 } else if sql.is_null(b) && !sql.is_null(a) { 1 } else { 0 };
+  let nulls = if sql.is_null(a) && !sql.is_null(b) {
+    -1
+  } else if sql.is_null(b) && !sql.is_null(a) {
+    1
+  } else {
+    0
+  };
   if x.nulls != 0 && nulls != 0 {
     if x.nulls == 1 { nulls } else { -nulls }
   } else {
@@ -420,12 +460,16 @@ fn sqlite.compare_lines(
   }
 }
 
-fn sqlite.sorted_lines(v: vec.Vec(sqlite.Line), ref by: vec.Vec(sqlite.Sort)) -> vec.Vec(sqlite.Line) {
+fn sqlite.sorted_lines(v: vec.Vec(sqlite.Line), ref by: vec.Vec(sqlite.Sort)) -> vec.Vec(
+  sqlite.Line
+) {
   sort.stable(v, fn(ref x, ref y) => sqlite.compare_lines(x.keys, y.keys, by, 0) <= 0)
 }
 
 // The lines from `skip` on, `left` of them, as rows.
-proc sqlite.lines_out(v: vec.Vec(sqlite.Line), out: sqlite.Held, skip: i64, left: i64) -> sqlite.Held {
+proc sqlite.lines_out(
+  v: vec.Vec(sqlite.Line), out: sqlite.Held, skip: i64, left: i64
+) -> sqlite.Held {
   let v = vec.truncate(v, if left < 0 { vec.len(v) } else { skip + left }, sqlite.Line.free);
   loop (
     v: vec.Vec(sqlite.Line) = sqlite.poured(vec.new(sqlite.Line), v), out: sqlite.Held = out,
@@ -499,7 +543,11 @@ fn sqlite.greatest_row(ref v: sql.Value, open: Bool) -> sqlite.Limit {
     } else {
       let down = f64.floor(x);
       if down ==. x && open {
-        if down ==. -9223372036854775808.0 { sqlite.Limit.none } else { sqlite.Limit.at(f64.to_i64(down) - 1) }
+        if down ==. -9223372036854775808.0 {
+          sqlite.Limit.none
+        } else {
+          sqlite.Limit.at(f64.to_i64(down) - 1)
+        }
       } else {
         sqlite.Limit.at(f64.to_i64(down))
       }
@@ -515,7 +563,11 @@ fn sqlite.row_equal(ref v: sql.Value) -> sqlite.Limit {
     int(n) => sqlite.Limit.at(n),
     real(x) => {
       let n = f64.to_i64(x);
-      if f64.from_i64(n) ==. x && x <. 9223372036854775807.0 { sqlite.Limit.at(n) } else { sqlite.Limit.none }
+      if f64.from_i64(n) ==. x && x <. 9223372036854775807.0 {
+        sqlite.Limit.at(n)
+      } else {
+        sqlite.Limit.none
+      }
     },
     _ => sqlite.Limit.none,
   }
@@ -610,7 +662,9 @@ fn sqlite.set_hash(r: sqlite.Run, i: i64, x: sqlite.Hash) -> sqlite.Run {
   sqlite.Run.run(f, out, lines, seen, groups, index, skip, left, stop, hit)
 }
 
-fn sqlite.set_group(r: sqlite.Run, aggs: vec.Vec(sql.Value), bare: vec.Vec(sql.Value)) -> sqlite.Run {
+fn sqlite.set_group(
+  r: sqlite.Run, aggs: vec.Vec(sql.Value), bare: vec.Vec(sql.Value)
+) -> sqlite.Run {
   let run(f, out, lines, seen, groups, index, skip, left, stop, hit) = r;
   let frame(slots, sets, hashes, each, old, old2, outer) = f;
   let _ = sqlite.free_values(old);
@@ -647,7 +701,11 @@ proc sqlite.opened(s: Str, head: vec.Vec(i64), ref others: vec.Vec(sql.Value)) -
   let n = i64.div(vec.len(head), 2);
   if n < vec.len(others) {
     let v = loop (k: i64 = n, v: vec.Vec(sql.Value) = sqlite.values(s)) -> vec.Vec(sql.Value) {
-      if k in 0..vec.len(others) { continue(k + 1, vec.push(v, sql.Value.clone(others[k]))) } else { break(v) }
+      if k in 0..vec.len(others) {
+        continue(k + 1, vec.push(v, sql.Value.clone(others[k])))
+      } else {
+        break(v)
+      }
     };
     Str.drop(s);
     let s = sqlite.record(v);
@@ -710,7 +768,9 @@ fn sqlite.entry_row(ref s: Str, ref head: vec.Vec(i64)) -> i64 {
 type sqlite.Got2 : Own { got(r: sqlite.Run, v: vec.Vec(sql.Value)) }
 
 // Remembers a row for `distinct`; `hit` says whether it was not there before.
-proc sqlite.note_row(r: sqlite.Run, ref cells: vec.Vec(sql.Value), ref by: vec.Vec(sqlite.Info)) -> sqlite.Run {
+proc sqlite.note_row(
+  r: sqlite.Run, ref cells: vec.Vec(sql.Value), ref by: vec.Vec(sqlite.Info)
+) -> sqlite.Run {
   let key = loop (i: i64 = 0, out: Str = "") -> Str where 0 <= i {
     if i < vec.len(cells) {
       let c = if i < vec.len(by) { by[i].collation } else { sqlite.Collation.binary };
@@ -726,7 +786,9 @@ proc sqlite.note_row(r: sqlite.Run, ref cells: vec.Vec(sql.Value), ref by: vec.V
   sqlite.Run.run(f, out, lines, seen, groups, index, skip, left, stop, !there)
 }
 
-fn sqlite.push_line(r: sqlite.Run, cells: vec.Vec(sql.Value), keys: vec.Vec(sql.Value)) -> sqlite.Run {
+fn sqlite.push_line(
+  r: sqlite.Run, cells: vec.Vec(sql.Value), keys: vec.Vec(sql.Value)
+) -> sqlite.Run {
   let run(f, out, lines, seen, groups, index, skip, left, stop, hit) = r;
   let lines = vec.push(lines, sqlite.Line.line(cells, keys));
   sqlite.Run.run(f, out, lines, seen, groups, index, skip, left, stop, hit)
@@ -734,7 +796,8 @@ fn sqlite.push_line(r: sqlite.Run, cells: vec.Vec(sql.Value), keys: vec.Vec(sql.
 
 // Keeps the best lines only when there are many more than are wanted.
 fn sqlite.cut_lines(r: sqlite.Run, ref by: vec.Vec(sqlite.Sort)) -> sqlite.Run {
-  if 0 <= r.left && r.skip < 1000000 && r.left < 1000000 && 2 * (r.skip + r.left) + 1000 < vec.len(r.lines) {
+  if 0 <= r.left && r.skip < 1000000 && r.left < 1000000
+    && 2 * (r.skip + r.left) + 1000 < vec.len(r.lines) {
     let run(f, out, lines, seen, groups, index, skip, left, stop, hit) = r;
     let lines = vec.truncate(sqlite.sorted_lines(lines, by), skip + left, sqlite.Line.free);
     sqlite.Run.run(f, out, lines, seen, groups, index, skip, left, stop, hit)
@@ -831,11 +894,17 @@ proc sqlite.add_value(
           count_all => sqlite.Counted.counted(a, false),
           count => sqlite.Counted.counted(a with { n = a.n + 1 }, false),
           sum => sqlite.Counted.counted(sqlite.add_number(a with { n = a.n + 1 }, args[0]), false),
-          total => sqlite.Counted.counted(sqlite.add_number(a with { n = a.n + 1 }, args[0]), false),
+          total => sqlite.Counted.counted(
+            sqlite.add_number(a with { n = a.n + 1 }, args[0]), false
+          ),
           avg => sqlite.Counted.counted(sqlite.add_number(a with { n = a.n + 1 }, args[0]), false),
           group_concat => {
             let acc(n, kind, whole, sum, rest, wide, best, joined, seen) = a;
-            let joined = if n == 0 || vec.len(args) < 2 { joined } else { std.append(joined, sqlite.text_of(args[1])) };
+            let joined = if n == 0 || vec.len(args) < 2 {
+              joined
+            } else {
+              std.append(joined, sqlite.text_of(args[1]))
+            };
             let joined = std.append(joined, sqlite.text_of(args[0]));
             sqlite.Counted.counted(
               sqlite.Acc.acc(n + 1, kind, whole, sum, rest, wide, best, joined, seen), false
@@ -845,7 +914,12 @@ proc sqlite.add_value(
             let c = if a.n == 0 { 1 } else { sqlite.compare(args[0], a.best, by) };
             let better = a.n == 0 || (if kind == sqlite.Sum.max { 0 < c } else { c < 0 });
             let acc(n, kind, whole, sum, rest, wide, best, joined, seen) = a;
-            let best = if better { sql.Value.free(best); sql.Value.clone(args[0]) } else { best };
+            let best = if better {
+              sql.Value.free(best);
+              sql.Value.clone(args[0])
+            } else {
+              best
+            };
             sqlite.Counted.counted(
               sqlite.Acc.acc(n + 1, kind, whole, sum, rest, wide, best, joined, seen), better
             )
@@ -860,9 +934,21 @@ proc sqlite.add_value(
 
 proc sqlite.sum_result(ref w: sqlite.Work, a: sqlite.Acc, kind: sqlite.Sum) -> sql.Value {
   match kind {
-    count_all => { let n = a.n; sqlite.free_acc(a); sql.Value.int(n) },
-    count => { let n = a.n; sqlite.free_acc(a); sql.Value.int(n) },
-    total => { let x = sqlite.real_sum(a); sqlite.free_acc(a); sqlite.real_value(x) },
+    count_all => {
+      let n = a.n;
+      sqlite.free_acc(a);
+      sql.Value.int(n)
+    },
+    count => {
+      let n = a.n;
+      sqlite.free_acc(a);
+      sql.Value.int(n)
+    },
+    total => {
+      let x = sqlite.real_sum(a);
+      sqlite.free_acc(a);
+      sqlite.real_value(x)
+    },
     avg => {
       let n = a.n;
       let x = sqlite.real_sum(a);
@@ -873,7 +959,11 @@ proc sqlite.sum_result(ref w: sqlite.Work, a: sqlite.Acc, kind: sqlite.Sum) -> s
       let r = if a.n == 0 {
         sql.Value.null
       } else if a.kind == 2 {
-        if a.wide { sqlite.set_fault(w.db, sql.Kind.wrong, "a sum has more than 64 bits: `total` gives a real number") };
+        if a.wide {
+          sqlite.set_fault(
+            w.db, sql.Kind.wrong, "a sum has more than 64 bits: `total` gives a real number"
+          )
+        }
         sqlite.real_value(sqlite.real_sum(a))
       } else {
         sql.Value.int(a.whole)
@@ -885,7 +975,12 @@ proc sqlite.sum_result(ref w: sqlite.Work, a: sqlite.Acc, kind: sqlite.Sum) -> s
       let acc(n, kind, whole, sum, rest, wide, best, joined, seen) = a;
       sql.Value.free(best);
       vec.free_all(seen, fn(m) => map.free(m, fn(x: i64) => Unit.unit));
-      if n == 0 { Str.drop(joined); sql.Value.null } else { sql.Value.text(joined) }
+      if n == 0 {
+        Str.drop(joined);
+        sql.Value.null
+      } else {
+        sql.Value.text(joined)
+      }
     },
     _ => {
       let acc(n, kind, whole, sum, rest, wide, best, joined, seen) = a;
@@ -943,7 +1038,6 @@ proc sqlite.pick(
   }
 }
 
-
 // The rows of both, each once. Of rows that are equal the last one stays, which may be `1.0` in the place of `1`.
 proc sqlite.united(a: sqlite.Held, b: sqlite.Held, ref by: vec.Vec(sqlite.Info)) -> sqlite.Held {
   let held(width, count, cells) = a;
@@ -954,7 +1048,9 @@ proc sqlite.united(a: sqlite.Held, b: sqlite.Held, ref by: vec.Vec(sqlite.Info))
   let last = loop (i: i64 = 0, m: map.Map(i64) = map.new()) -> map.Map(i64) where 0 <= i {
     if i < vec.len(keys) { continue(i + 1, map.set(m, keys[i], i)) } else { break(m) }
   };
-  let out = loop (i: i64 = 0, out: sqlite.Held = sqlite.Held.held(width, 0, vec.new())) -> sqlite.Held where 0 <= i {
+  let out = loop (
+    i: i64 = 0, out: sqlite.Held = sqlite.Held.held(width, 0, vec.new())
+  ) -> sqlite.Held where 0 <= i {
     if i < vec.len(keys) {
       if map.get(last, keys[i], -1) == i {
         let line = for k in 0..width with line: vec.Vec(sql.Value) = vec.new() {
@@ -992,7 +1088,8 @@ proc sqlite.reduced(
     };
     let keyed(keys, cells) = sqlite.keyed(cells, width, count, by);
     let start = sqlite.Picked.picked(sqlite.Held.held(width, 0, vec.new()), map.new());
-    let picked(out, seen) = loop (i: i64 = 0, x: sqlite.Picked = start) -> sqlite.Picked where 0 <= i {
+    let picked(out, seen) = loop (i: i64 = 0, x: sqlite.Picked = start) -> sqlite.Picked
+      where 0 <= i {
       if i < vec.len(keys) {
         let there = map.has(others, keys[i]);
         let wanted = there == (op == 3);
@@ -1026,12 +1123,17 @@ fn sqlite.is_choosy(f: sqlite.F) -> Bool {
 
 // Whether a sum decides which row stands for its group.
 fn sqlite.is_extreme(ref x: sqlite.Plan) -> Bool {
-  if vec.len(x.aggs) == 1 { x.aggs[0].kind == sqlite.Sum.min || x.aggs[0].kind == sqlite.Sum.max } else { false }
+  if vec.len(x.aggs) == 1 {
+    x.aggs[0].kind == sqlite.Sum.min || x.aggs[0].kind == sqlite.Sum.max
+  } else {
+    false
+  }
 }
 
 // Whether all that is asked is how many rows a table has: then its tree tells it.
 fn sqlite.just_counts(ref x: sqlite.Plan) -> Bool {
-  if x.grouped && vec.len(x.group) == 0 && vec.len(x.aggs) == 1 && vec.len(x.scans) == 1 && vec.len(x.bare) == 0 {
+  if x.grouped && vec.len(x.group) == 0 && vec.len(x.aggs) == 1 && vec.len(x.scans) == 1
+    && vec.len(x.bare) == 0 {
     let tree = match x.scans[0].from {
       tree(root) => true,
       _ => false,
@@ -1061,7 +1163,9 @@ proc sqlite.count_rows(ref db: sqlite.Db(), root: i64) -> i64 {
 }
 
 // Every value once, as something of affinity `to`, and no nulls.
-proc sqlite.once(v: vec.Vec(sql.Value), to: sqlite.Affinity, by: sqlite.Collation) -> vec.Vec(sql.Value) {
+proc sqlite.once(v: vec.Vec(sql.Value), to: sqlite.Affinity, by: sqlite.Collation) -> vec.Vec(
+  sql.Value
+) {
   loop (
     v: vec.Vec(sql.Value) = sqlite.poured(vec.new(sql.Value), v),
     out: vec.Vec(sql.Value) = vec.new(), m: map.Map(i64) = map.new()
@@ -1090,10 +1194,14 @@ proc sqlite.once(v: vec.Vec(sql.Value), to: sqlite.Affinity, by: sqlite.Collatio
 // Whether plan `k` reads the last rows of plan `n`.
 fn sqlite.goes_on(ref plans: vec.Vec(sqlite.Plan), k: i64, n: i64) -> Bool {
   if k in 0..vec.len(plans) {
-    vec.fold(plans[k].scans, false, fn(b, ref x) => b || (match x.from {
-      last(m) => m == n,
-      _ => false,
-    }))
+    vec.fold(
+      plans[k].scans, false, fn(b, ref x) => b || (
+        match x.from {
+          last(m) => m == n,
+          _ => false,
+        }
+      ),
+    )
   } else {
     false
   }
@@ -1116,7 +1224,9 @@ proc sqlite.run_count(ref w: sqlite.Work, ref x: sqlite.Plan, r: sqlite.Run) -> 
 }
 
 // The cells of a row by which the result is put in order.
-proc sqlite.line_keys(ref line: vec.Vec(sql.Value), ref by: vec.Vec(sqlite.Sort)) -> vec.Vec(sql.Value) {
+proc sqlite.line_keys(ref line: vec.Vec(sql.Value), ref by: vec.Vec(sqlite.Sort)) -> vec.Vec(
+  sql.Value
+) {
   loop (i: i64 = 0, out: vec.Vec(sql.Value) = vec.new()) -> vec.Vec(sql.Value) where 0 <= i {
     if i < vec.len(by) {
       let k = match by[i].code {
@@ -1132,7 +1242,9 @@ proc sqlite.line_keys(ref line: vec.Vec(sql.Value), ref by: vec.Vec(sqlite.Sort)
 }
 
 // The rows of a list in their order, without the first `skip`, and `limit` of them.
-proc sqlite.arranged(x: sqlite.Held, ref by: vec.Vec(sqlite.Sort), skip: i64, limit: i64) -> sqlite.Held {
+proc sqlite.arranged(
+  x: sqlite.Held, ref by: vec.Vec(sqlite.Sort), skip: i64, limit: i64
+) -> sqlite.Held {
   if vec.len(by) == 0 && skip == 0 && limit < 0 {
     x
   } else {
@@ -1172,7 +1284,9 @@ proc sqlite.end_run(r: sqlite.Run, ref by: vec.Vec(sqlite.Sort)) -> sqlite.Held 
   } else {
     sqlite.lines_out(sqlite.sorted_lines(lines, by), out, skip, left)
   };
-  let none = sqlite.Run.run(f, sqlite.no_set(), vec.new(), seen, groups, index, skip, left, stop, hit);
+  let none = sqlite.Run.run(
+    f, sqlite.no_set(), vec.new(), seen, groups, index, skip, left, stop, hit
+  );
   sqlite.free_run(none);
   out
 }
@@ -1217,7 +1331,9 @@ proc sqlite.read_table(
 ) -> sqlite.Held {
   let none = vec.new(sqlite.Held);
   let start = sqlite.Reading.reading("", vec.new(), vec.new(), 0);
-  let out = loop (c: sqlite.Cursor = sqlite.first(db, root), x: sqlite.Reading = start) -> sqlite.Held {
+  let out = loop (
+    c: sqlite.Cursor = sqlite.first(db, root), x: sqlite.Reading = start
+  ) -> sqlite.Held {
     let reading(s, head, cells, count) = x;
     if sqlite.is_past(c) {
       sqlite.drop_cursor(c);
@@ -1272,7 +1388,6 @@ proc sqlite.sum_results(
   }
 }
 
-
 type sqlite.Folded : Own { folded(m: map.Map(i64), null: Bool) }
 
 rec {
@@ -1287,10 +1402,22 @@ rec {
       } else {
         sql.Value.null
       },
-      outer(k, affinity, collation) => if k in 0..vec.len(f.outer) { sql.Value.clone(f.outer[k]) } else { sql.Value.null },
+      outer(k, affinity, collation) => if k in 0..vec.len(f.outer) {
+        sql.Value.clone(f.outer[k])
+      } else {
+        sql.Value.null
+      },
       agg(k) => if k in 0..vec.len(f.aggs) { sql.Value.clone(f.aggs[k]) } else { sql.Value.null },
-      bare(k, affinity, collation) => if k in 0..vec.len(f.bare) { sql.Value.clone(f.bare[k]) } else { sql.Value.null },
-      each(slot) => if slot in 0..vec.len(f.each) { sql.Value.clone(f.each[slot]) } else { sql.Value.null },
+      bare(k, affinity, collation) => if k in 0..vec.len(f.bare) {
+        sql.Value.clone(f.bare[k])
+      } else {
+        sql.Value.null
+      },
+      each(slot) => if slot in 0..vec.len(f.each) {
+        sql.Value.clone(f.each[slot])
+      } else {
+        sql.Value.null
+      },
       un(op, a) => sqlite.unary_of(op, sqlite.eval(w, plans, f, a)),
       math(op, a, b) => {
         let x = sqlite.eval(w, plans, f, a);
@@ -1326,7 +1453,11 @@ rec {
         }
       },
       call(func, args) => {
-        let by = if sqlite.is_choosy(func) && 0 < vec.len(args) { sqlite.wish(args[0]).by } else { sqlite.Collation.binary };
+        let by = if sqlite.is_choosy(func) && 0 < vec.len(args) {
+          sqlite.wish(args[0]).by
+        } else {
+          sqlite.Collation.binary
+        };
         let v = sqlite.eval_all(w, plans, f, args);
         let r = sqlite.call(func, v, w.facts, by);
         sqlite.free_values(v);
@@ -1340,7 +1471,8 @@ rec {
   }
 
   proc sqlite.eval_all(
-    ref w: sqlite.Work, ref plans: vec.Vec(sqlite.Plan), ref f: sqlite.Frame, ref v: vec.Vec(sqlite.Code)
+    ref w: sqlite.Work, ref plans: vec.Vec(sqlite.Plan), ref f: sqlite.Frame,
+    ref v: vec.Vec(sqlite.Code)
   ) -> vec.Vec(sql.Value) {
     loop (i: i64 = 0, out: vec.Vec(sql.Value) = vec.new()) -> vec.Vec(sql.Value) where 0 <= i {
       if i < vec.len(v) {
@@ -1415,7 +1547,8 @@ rec {
 
   // Whether all conditions are true.
   proc sqlite.holds(
-    ref w: sqlite.Work, ref plans: vec.Vec(sqlite.Plan), ref f: sqlite.Frame, ref v: vec.Vec(sqlite.Code)
+    ref w: sqlite.Work, ref plans: vec.Vec(sqlite.Plan), ref f: sqlite.Frame,
+    ref v: vec.Vec(sqlite.Code)
   ) -> Bool {
     loop (i: i64 = 0) -> Bool where 0 <= i {
       if i < vec.len(v) {
@@ -1442,14 +1575,18 @@ rec {
     ref w: sqlite.Work, ref plans: vec.Vec(sqlite.Plan), ref f: sqlite.Frame, n: i64
   ) -> sql.Value {
     let alone = sqlite.captured(plans, n) == 0;
-    let told(known, value) = if alone { sqlite.first_known(w, n) } else { sqlite.Told.told(false, sql.Value.null) };
+    let told(known, value) = if alone {
+      sqlite.first_known(w, n)
+    } else {
+      sqlite.Told.told(false, sql.Value.null)
+    };
     if known {
       value
     } else {
       sql.Value.free(value);
       let x = sqlite.run_inner(w, plans, f, n);
       let v = if 0 < vec.len(x.cells) { sql.Value.clone(x.cells[0]) } else { sql.Value.null };
-      if alone { sqlite.set_known(w, n, sqlite.Known.rows(x)) } else { sqlite.Held.free(x) };
+      if alone { sqlite.set_known(w, n, sqlite.Known.rows(x)) } else { sqlite.Held.free(x) }
       v
     }
   }
@@ -1464,7 +1601,7 @@ rec {
     } else {
       let x = sqlite.run_inner(w, plans, f, n);
       let count = x.count;
-      if alone { sqlite.set_known(w, n, sqlite.Known.rows(x)) } else { sqlite.Held.free(x) };
+      if alone { sqlite.set_known(w, n, sqlite.Known.rows(x)) } else { sqlite.Held.free(x) }
       count
     };
     if 0 < count { 1 } else { 0 }
@@ -1504,9 +1641,17 @@ rec {
           break(sqlite.Folded.folded(m, null))
         }
       };
-      let r = if map.has(m, key) { 1 } else if some_null { 2 } else if map.len(m) == 0 { 3 } else { 0 };
+      let r = if map.has(m, key) {
+        1
+      } else if some_null {
+        2
+      } else if map.len(m) == 0 {
+        3
+      } else {
+        0
+      };
       let known = sqlite.Known.keys(m, some_null);
-      if alone { sqlite.set_known(w, n, known) } else { sqlite.free_known(known) };
+      if alone { sqlite.set_known(w, n, known) } else { sqlite.free_known(known) }
       r
     };
     Str.drop(key);
@@ -1518,7 +1663,9 @@ rec {
     ref w: sqlite.Work, ref plans: vec.Vec(sqlite.Plan), ref f: sqlite.Frame, ref c: sqlite.Code
   ) -> vec.Vec(sql.Value) {
     match c {
-      list(a, items, by) => sqlite.once(sqlite.eval_all(w, plans, f, items), sqlite.Affinity.none, by),
+      list(a, items, by) => sqlite.once(
+        sqlite.eval_all(w, plans, f, items), sqlite.Affinity.none, by
+      ),
       within(a, n, to, by) => {
         let held(width, count, cells) = sqlite.run_inner(w, plans, f, n);
         sqlite.once(cells, to, by)
@@ -1553,7 +1700,11 @@ rec {
         } else {
           sqlite.nest(w, plans, plans[n], 0, sqlite.fill_sets(w, plans, plans[n], r))
         };
-        let r = if plans[n].grouped && limit != 0 { sqlite.end_groups(w, plans, plans[n], r) } else { r };
+        let r = if plans[n].grouped && limit != 0 {
+          sqlite.end_groups(w, plans, plans[n], r)
+        } else {
+          r
+        };
         sqlite.end_run(r, plans[n].order)
       }
     } else {
@@ -1568,7 +1719,9 @@ rec {
   ) -> i64 {
     if 0 < vec.len(v) {
       let x = sqlite.apply(sqlite.eval(w, plans, f, v[0]), sqlite.Affinity.integer);
-      if !sqlite.is_int(x) { sqlite.set_fault(w.db, sql.Kind.wrong, "`limit` and `offset` are whole numbers") };
+      if !sqlite.is_int(x) {
+        sqlite.set_fault(w.db, sql.Kind.wrong, "`limit` and `offset` are whole numbers")
+      }
       let n = sqlite.int_of(x);
       sql.Value.free(x);
       n
@@ -1582,7 +1735,8 @@ rec {
     ref w: sqlite.Work, ref plans: vec.Vec(sqlite.Plan), ref x: sqlite.Plan, r: sqlite.Run
   ) -> sqlite.Run {
     let width = vec.len(x.columns);
-    loop (i: i64 = 0, r: sqlite.Run = r, cells: vec.Vec(sql.Value) = vec.new()) -> sqlite.Run where 0 <= i {
+    loop (i: i64 = 0, r: sqlite.Run = r, cells: vec.Vec(sql.Value) = vec.new()) -> sqlite.Run
+      where 0 <= i {
       if i < vec.len(x.items) {
         let cells = vec.push(cells, sqlite.eval(w, plans, r.f, x.items[i]));
         if vec.len(cells) == width {
@@ -1619,13 +1773,12 @@ rec {
 
   // Queries that are joined by `union` and the like, and those that go on with what they gave last.
   proc sqlite.run_parts(
-    ref w: sqlite.Work, ref plans: vec.Vec(sqlite.Plan), n: i64, f: sqlite.Frame, skip: i64, limit: i64
+    ref w: sqlite.Work, ref plans: vec.Vec(sqlite.Plan), n: i64, f: sqlite.Frame, skip: i64,
+    limit: i64
   ) -> sqlite.Held {
     if n in 0..vec.len(plans) {
       let recursive = plans[n].recursive;
-      let out = loop (
-        i: i64 = 0, out: sqlite.Held = sqlite.no_set()
-      ) -> sqlite.Held where 0 <= i {
+      let out = loop (i: i64 = 0, out: sqlite.Held = sqlite.no_set()) -> sqlite.Held where 0 <= i {
         if i < vec.len(plans[n].parts) {
           let part(op, k) = plans[n].parts[i];
           if recursive && sqlite.goes_on(plans, k, n) {
@@ -1633,19 +1786,26 @@ rec {
           } else {
             let rows = sqlite.run_inner(w, plans, f, k);
             let first = i == 0;
-            continue(i + 1, if first {
-              sqlite.Held.free(out);
-              rows
-            } else {
-              sqlite.combined(out, rows, op, plans[n].columns)
-            })
+            continue(
+              i + 1, if first {
+                sqlite.Held.free(out);
+                rows
+              } else {
+                sqlite.combined(out, rows, op, plans[n].columns)
+              },
+            )
           }
         } else {
           break(out)
         }
       };
       let most = if limit < 0 { -1 } else { limit + skip };
-      let out = if recursive { sqlite.repeat(w, plans, n, f, out, most) } else { sqlite.free_frame(f); out };
+      let out = if recursive {
+        sqlite.repeat(w, plans, n, f, out, most)
+      } else {
+        sqlite.free_frame(f);
+        out
+      };
       sqlite.arranged(out, plans[n].order, skip, limit)
     } else {
       sqlite.free_frame(f);
@@ -1655,13 +1815,17 @@ rec {
 
   // Runs the parts that are about the query itself with its last rows, until there are none, or more than `most`.
   proc sqlite.repeat(
-    ref w: sqlite.Work, ref plans: vec.Vec(sqlite.Plan), n: i64, f: sqlite.Frame, start: sqlite.Held,
-    most: i64
+    ref w: sqlite.Work, ref plans: vec.Vec(sqlite.Plan), n: i64, f: sqlite.Frame,
+    start: sqlite.Held, most: i64
   ) -> sqlite.Held {
     if n in 0..vec.len(plans) {
       // With `union` a row that was there does not go on.
       let once = vec.fold(plans[n].parts, false, fn(b, part) => b || part.op == 1);
-      let start = if once { sqlite.combined(start, sqlite.no_set(), 1, plans[n].columns) } else { start };
+      let start = if once {
+        sqlite.combined(start, sqlite.no_set(), 1, plans[n].columns)
+      } else {
+        start
+      };
       let out = sqlite.Held.clone(start);
       let out = loop (last: sqlite.Held = start, out: sqlite.Held = out) -> sqlite.Held {
         if last.count == 0 || 0 <= most && most <= out.count || !sqlite.fine(w.db) {
@@ -1669,11 +1833,14 @@ rec {
           break(out)
         } else {
           sqlite.set_known(w, n, sqlite.Known.rows(last));
-          let new = loop (i: i64 = 0, new: sqlite.Held = sqlite.no_set()) -> sqlite.Held where 0 <= i {
+          let new = loop (i: i64 = 0, new: sqlite.Held = sqlite.no_set()) -> sqlite.Held
+            where 0 <= i {
             if i < vec.len(plans[n].parts) {
               let part(op, k) = plans[n].parts[i];
               if sqlite.goes_on(plans, k, n) {
-                continue(i + 1, sqlite.combined(new, sqlite.run_inner(w, plans, f, k), 2, plans[n].columns))
+                continue(
+                  i + 1, sqlite.combined(new, sqlite.run_inner(w, plans, f, k), 2, plans[n].columns)
+                )
               } else {
                 continue(i + 1, new)
               }
@@ -1712,7 +1879,8 @@ rec {
     } else if vec.len(x.order) == 0 || x.sorted {
       sqlite.push_out(r, cells)
     } else {
-      let keys = loop (i: i64 = 0, out: vec.Vec(sql.Value) = vec.new()) -> vec.Vec(sql.Value) where 0 <= i {
+      let keys = loop (i: i64 = 0, out: vec.Vec(sql.Value) = vec.new()) -> vec.Vec(sql.Value)
+        where 0 <= i {
         if i < vec.len(x.order) {
           continue(i + 1, vec.push(out, sqlite.eval(w, plans, r.f, x.order[i].code)))
         } else {
@@ -1750,7 +1918,11 @@ rec {
       };
       if x.scans[k].left && !r.hit && !r.stop {
         let r = sqlite.at_row(r, slot, -1);
-        if sqlite.holds(w, plans, r.f, x.scans[k].tests) { sqlite.nest(w, plans, x, k + 1, r) } else { r }
+        if sqlite.holds(w, plans, r.f, x.scans[k].tests) {
+          sqlite.nest(w, plans, x, k + 1, r)
+        } else {
+          r
+        }
       } else {
         r
       }
@@ -1768,7 +1940,11 @@ rec {
   ) -> sqlite.Run {
     if k in 0..vec.len(x.scans) {
       if sqlite.holds(w, plans, r.f, x.scans[k].on) {
-        let r = if sqlite.holds(w, plans, r.f, x.scans[k].tests) { sqlite.nest(w, plans, x, k + 1, r) } else { r };
+        let r = if sqlite.holds(w, plans, r.f, x.scans[k].tests) {
+          sqlite.nest(w, plans, x, k + 1, r)
+        } else {
+          r
+        };
         sqlite.set_hit(r, true)
       } else {
         sqlite.set_hit(r, false)
@@ -1851,9 +2027,11 @@ rec {
           r
         },
         hash(keys, own, by) => {
-          let r = if sqlite.is_ready(r, slot) { r } else { sqlite.make_hash(
-            w, plans, r, slot, root, x.scans[k].width, x.scans[k].others, own, by
-          ) };
+          let r = if sqlite.is_ready(r, slot) {
+            r
+          } else {
+            sqlite.make_hash(w, plans, r, slot, root, x.scans[k].width, x.scans[k].others, own, by)
+          };
           let key = sqlite.key_of(w, plans, r.f, keys, by);
           let first = if Str.len(key) == 0 { -1 } else { sqlite.first_row(r, slot, key) };
           Str.drop(key);
@@ -1921,7 +2099,9 @@ rec {
     let buffers(r, s, head) = sqlite.take_buffers(r, slot);
     let hit(s, size, next) = sqlite.find_row(w.db, root, row, s);
     if size < 0 {
-      if must { sqlite.set_fault(w.db, sql.Kind.damaged, $"an index has row {row}, and the table has none") };
+      if must {
+        sqlite.set_fault(w.db, sql.Kind.damaged, $"an index has row {row}, and the table has none")
+      }
       sqlite.set_hit(sqlite.put_slot(r, slot, sqlite.Slot.slot(2, 0, s, head)), false)
     } else if k in 0..vec.len(x.scans) {
       sqlite.visit(w, plans, x, k, sqlite.load_row(r, slot, row, s, head, x.scans[k].others))
@@ -1985,7 +2165,11 @@ rec {
     let empty = loop (i: i64 = 0) -> Bool where 0 <= i {
       if i < vec.len(key) && i < vec.len(same) {
         // `a = null` is never true; `a is null` has the null itself as its value.
-        if sql.is_null(key[i]) && !sqlite.is_null_code(same[i]) { break(true) } else { continue(i + 1) }
+        if sql.is_null(key[i]) && !sqlite.is_null_code(same[i]) {
+          break(true)
+        } else {
+          continue(i + 1)
+        }
       } else {
         break(false)
       }
@@ -2029,9 +2213,16 @@ rec {
       if i < vec.len(v) {
         let x = sqlite.eval(w, plans, f, v[i]);
         let null = sql.is_null(x);
-        let out = sqlite.push_key(out, x, if i < vec.len(by) { by[i] } else { sqlite.Collation.binary });
+        let out = sqlite.push_key(
+          out, x, if i < vec.len(by) { by[i] } else { sqlite.Collation.binary }
+        );
         sql.Value.free(x);
-        if null { Str.drop(out); break("") } else { continue(i + 1, out) }
+        if null {
+          Str.drop(out);
+          break("")
+        } else {
+          continue(i + 1, out)
+        }
       } else {
         break(out)
       }
@@ -2041,9 +2232,14 @@ rec {
   // Lists the rows of a slot by their keys; those of a table are read into memory first.
   proc sqlite.make_hash(
     ref w: sqlite.Work, ref plans: vec.Vec(sqlite.Plan), r: sqlite.Run, slot: i64, root: i64,
-    width: i64, ref others: vec.Vec(sql.Value), ref own: vec.Vec(sqlite.Code), ref by: vec.Vec(sqlite.Collation)
+    width: i64, ref others: vec.Vec(sql.Value), ref own: vec.Vec(sqlite.Code),
+    ref by: vec.Vec(sqlite.Collation)
   ) -> sqlite.Run {
-    let r = if root == 0 { r } else { sqlite.set_rows(r, slot, sqlite.read_table(w.db, root, width, others)) };
+    let r = if root == 0 {
+      r
+    } else {
+      sqlite.set_rows(r, slot, sqlite.read_table(w.db, root, width, others))
+    };
     let n = sqlite.rows_in(r, slot);
     // From the last row to the first, so that the first one stands at the head.
     loop (
@@ -2086,7 +2282,12 @@ rec {
     let taken(r, g, i, new) = sqlite.take_group(r, key);
     Str.drop(key);
     let group(bare, accs) = g;
-    let bare = if new { sqlite.free_values(bare); sqlite.eval_all(w, plans, r.f, x.bare) } else { bare };
+    let bare = if new {
+      sqlite.free_values(bare);
+      sqlite.eval_all(w, plans, r.f, x.bare)
+    } else {
+      bare
+    };
     let accs = if new { sqlite.new_accs(accs, x.aggs) } else { accs };
     let summed(accs, better) = loop (
       k: i64 = 0, accs: vec.Vec(sqlite.Acc) = accs, better: Bool = false

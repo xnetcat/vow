@@ -117,6 +117,8 @@ pipe has gone.
 | `fs.open`, `fs.create`, `fs.create_new`, `fs.append` | a handle; `create_new` fails when the file is there |
 | `fs.copy(from, to)`, `fs.copy_all(from, to)` | by path, and between handles; a file is never copied onto itself |
 | `fs.seek`, `fs.position`, `fs.seek_end`, `fs.sync` | on handles of files |
+| `fs.resize(h, size)` | cuts a file or fills it with zeros |
+| `fs.lock(h, kind, first, count)`, `fs.find_lock` | locks on some bytes of a file, against other processes: `read`, `write` or `none`; not in WebAssembly |
 | `fs.metadata`, `fs.link_metadata`, `fs.metadata_of_handle`, `fs.exists` | kind, size, mode, time of change |
 | `fs.list`, `fs.create_dir`, `fs.create_dir_all`, `fs.remove`, `fs.remove_dir`, `fs.rename`, `fs.join` | directories |
 

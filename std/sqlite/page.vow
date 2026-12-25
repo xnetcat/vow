@@ -10,9 +10,7 @@ import "std/vec.vow";
 
 // ----- Numbers -----
 
-fn sqlite.zeros(n: i64) -> Str {
-  if 0 <= n { Bytes.to_str(Bytes.new(n, 0)) } else { "" }
-}
+fn sqlite.zeros(n: i64) -> Str { if 0 <= n { Bytes.to_str(Bytes.new(n, 0)) } else { "" } }
 
 fn sqlite.u8(ref s: Str, i: i64) -> i64 { if i in 0..Str.len(s) { s[i] } else { 0 } }
 
@@ -170,15 +168,15 @@ fn sqlite.head(v: vec.Vec(i64), ref s: Str) -> vec.Vec(i64) {
 fn sqlite.int_kind(n: i64) -> i64 {
   if n in 0..2 {
     8 + n
-  } else if n in -128..128 {
+  } else if n in - 128..128 {
     1
-  } else if n in -32768..32768 {
+  } else if n in - 32768..32768 {
     2
-  } else if n in -8388608..8388608 {
+  } else if n in - 8388608..8388608 {
     3
-  } else if n in -2147483648..2147483648 {
+  } else if n in - 2147483648..2147483648 {
     4
-  } else if n in -140737488355328..140737488355328 {
+  } else if n in - 140737488355328..140737488355328 {
     5
   } else {
     6
@@ -227,7 +225,8 @@ fn sqlite.record(ref v: vec.Vec(sql.Value)) -> Str {
 // All values of a record.
 proc sqlite.values(ref s: Str) -> vec.Vec(sql.Value) {
   let v = sqlite.head(vec.new(), s);
-  let r = loop (i: i64 = 0, out: vec.Vec(sql.Value) = vec.new()) -> vec.Vec(sql.Value) where 0 <= i {
+  let r = loop (i: i64 = 0, out: vec.Vec(sql.Value) = vec.new()) -> vec.Vec(sql.Value)
+    where 0 <= i {
     if i < vec.len(v) - 1 {
       continue(i + 2, vec.push(out, sqlite.value(s, v[i], v[i + 1])))
     } else {
@@ -248,9 +247,7 @@ fn sqlite.sign(x: i64) -> i64 { if x < 0 { -1 } else if 0 < x { 1 } else { 0 } }
 
 fn sqlite.compare_ints(a: i64, b: i64) -> i64 { if a < b { -1 } else if b < a { 1 } else { 0 } }
 
-fn sqlite.compare_reals(a: f64, b: f64) -> i64 {
-  if a <. b { -1 } else if b <. a { 1 } else { 0 }
-}
+fn sqlite.compare_reals(a: f64, b: f64) -> i64 { if a <. b { -1 } else if b <. a { 1 } else { 0 } }
 
 fn sqlite.compare_mixed(n: i64, x: f64) -> i64 {
   if x >=. 9223372036854775808.0 {
@@ -425,9 +422,7 @@ fn sqlite.local(usable: i64, table: Bool, size: i64) -> i64 {
 
 // The parts of a cell: `child` is the page below it, `key` the number of the row, `size` that of the whole payload, `local`
 // bytes of which are from `at` on, and `next` is the page with the rest, or 0. `end`: where the cell ends.
-type sqlite.Cell {
-  cell(child: i64, key: i64, size: i64, at: i64, local: i64, next: i64, end: i64),
-}
+type sqlite.Cell { cell(child: i64, key: i64, size: i64, at: i64, local: i64, next: i64, end: i64) }
 
 fn sqlite.cell(ref p: Str, usable: i64, kind: i64, at: i64) -> sqlite.Cell {
   if kind == 5 {
@@ -436,11 +431,7 @@ fn sqlite.cell(ref p: Str, usable: i64, kind: i64, at: i64) -> sqlite.Cell {
   } else {
     let child = if kind == 2 { sqlite.u32(p, at) } else { 0 };
     let var(size, from) = sqlite.var(p, if kind == 2 { at + 4 } else { at });
-    let var(key, from) = if kind == 13 {
-      sqlite.var(p, from)
-    } else {
-      sqlite.Var.var(0, from)
-    };
+    let var(key, from) = if kind == 13 { sqlite.var(p, from) } else { sqlite.Var.var(0, from) };
     let local = sqlite.local(usable, kind == 13, size);
     if local == size {
       sqlite.Cell.cell(child, key, size, from, local, 0, from + local)

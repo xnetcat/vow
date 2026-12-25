@@ -62,7 +62,7 @@ proc sqlite.read_chain(ref db: sqlite.Db(), s: Str, n: i64, size: i64, usable: i
   loop (s: Str = s, n: i64 = n) -> Str {
     let left = size - Str.len(s);
     if left <= 0 || n == 0 {
-      if 0 < left { sqlite.damaged(db, n) };
+      if 0 < left { sqlite.damaged(db, n) }
       break(s)
     } else {
       let page = sqlite.page(db, n);
@@ -108,7 +108,9 @@ fn sqlite.push_page(c: sqlite.Cursor, page: Str, i: i64) -> sqlite.Cursor {
 fn sqlite.pop_page(c: sqlite.Cursor) -> sqlite.Cursor {
   let cursor(pages, at, usable, n) = c;
   let depth = std.max(vec.len(pages) - 1, 0);
-  sqlite.Cursor.cursor(vec.truncate(pages, depth, Str.drop), vec.truncate(at, depth, sqlite.none), usable, n)
+  sqlite.Cursor.cursor(
+    vec.truncate(pages, depth, Str.drop), vec.truncate(at, depth, sqlite.none), usable, n
+  )
 }
 
 fn sqlite.last_at(ref c: sqlite.Cursor) -> i64 {
@@ -493,8 +495,7 @@ proc sqlite.find_row(ref db: sqlite.Db(), root: i64, key: i64, s: Str) -> sqlite
         } else {
           break(
             shared.Did.did(
-              sqlite.fail(p, sql.Kind.damaged, "a tree leads to itself"),
-              sqlite.Hit.hit(s, -1, 0)
+              sqlite.fail(p, sql.Kind.damaged, "a tree leads to itself"), sqlite.Hit.hit(s, -1, 0)
             )
           )
         },
@@ -564,7 +565,7 @@ proc sqlite.node_of(ref db: sqlite.Db(), n: i64) -> sqlite.Node {
     }
   };
   let right = if sqlite.is_leaf(kind) { 0 } else { sqlite.u32(page, top + 8) };
-  if !sqlite.is_tree(kind) { sqlite.damaged(db, n) };
+  if !sqlite.is_tree(kind) { sqlite.damaged(db, n) }
   Str.drop(page);
   sqlite.Node.node(kind, cells, right)
 }
@@ -627,8 +628,7 @@ proc sqlite.divide(ref cells: vec.Vec(Str), kind: i64, room: i64, goal: i64) -> 
   let moves = kind != 13;
   loop (
     v: vec.Vec(i64) = vec.push(vec.new(i64), 0), from: i64 = 0, i: i64 = 0, full: i64 = 0
-  ) -> vec.Vec(i64)
-    where 0 <= i {
+  ) -> vec.Vec(i64) where 0 <= i {
     if i < n && i < vec.len(cells) {
       let need = 2 + sqlite.room_for(cells[i]);
       if from < i && (room < full + need || from == 0 && goal <= full) && (!moves || from + 1 < i) {
@@ -726,9 +726,7 @@ proc sqlite.spread(
   ref db: sqlite.Db(), kind: i64, ref cells: vec.Vec(Str), right: i64, ref parts: vec.Vec(i64),
   ref pages: vec.Vec(i64)
 ) -> sqlite.Spread {
-  let r = loop (
-    k: i64 = 0, dividers: vec.Vec(Str) = vec.new(), last: i64 = 0
-  ) -> sqlite.Spread {
+  let r = loop (k: i64 = 0, dividers: vec.Vec(Str) = vec.new(), last: i64 = 0) -> sqlite.Spread {
     let from = sqlite.path_at(parts, 2 * k);
     let to = sqlite.path_at(parts, 2 * k + 1);
     if 2 * k + 1 < vec.len(parts) {
@@ -751,7 +749,7 @@ proc sqlite.spread(
       break(sqlite.Spread.spread(dividers, last))
     }
   };
-  for k in i64.div(vec.len(parts), 2)..vec.len(pages) { sqlite.free(db, sqlite.path_at(pages, k)) };
+  for k in i64.div(vec.len(parts), 2)..vec.len(pages) { sqlite.free(db, sqlite.path_at(pages, k)) }
   r
 }
 
@@ -797,15 +795,14 @@ proc sqlite.settle(
       if n == 0 && !sqlite.is_leaf(kind) && right != 0 {
         // The root has one page below it: it takes the cells of that, if they fit.
         let below = sqlite.node_of(db, right);
-        let need = sqlite.head_size(below.kind) + sqlite.fill(below.cells, 0, vec.len(below.cells), 0);
+        let need = sqlite.head_size(below.kind)
+          + sqlite.fill(below.cells, 0, vec.len(below.cells), 0);
         if need <= room {
           sqlite.free(db, right);
-          sqlite.write_node(
-            db, page, below.kind, below.cells, 0, vec.len(below.cells), below.right
-          )
+          sqlite.write_node(db, page, below.kind, below.cells, 0, vec.len(below.cells), below.right)
         } else {
           sqlite.write_node(db, page, kind, cells, 0, 0, right)
-        };
+        }
         sqlite.drop_node(below);
         vec.free_all(cells, Str.drop)
       } else {
@@ -989,7 +986,9 @@ proc sqlite.make_cell(ref db: sqlite.Db(), table: Bool, key: i64, ref payload: S
       if 0 <= k && sqlite.fine(db) {
         let n = sqlite.alloc(db);
         let from = local + k * each;
-        let page = text.append_range(sqlite.push_u32(text.with_capacity(full), next), payload, from, from + each);
+        let page = text.append_range(
+          sqlite.push_u32(text.with_capacity(full), next), payload, from, from + each
+        );
         let blank = sqlite.zeros(full - Str.len(page));
         let page = std.append(page, blank);
         sqlite.put(db, n, page);
@@ -1034,11 +1033,11 @@ proc sqlite.insert_at(ref db: sqlite.Db(), root: i64, c: sqlite.Cursor, cell: St
     } else {
       Str.drop(cell);
       sqlite.put(db, page, new)
-    };
+    }
     vec.drop(path)
   } else {
     Str.drop(cell)
-  };
+  }
   sqlite.drop_cursor(c)
 }
 
@@ -1068,7 +1067,7 @@ proc sqlite.put_row(ref db: sqlite.Db(), root: i64, key: i64, ref record: Str) {
     } else {
       Str.drop(cell);
       sqlite.put(db, page, new)
-    };
+    }
     vec.drop(path);
     sqlite.drop_cursor(c)
   } else {
@@ -1081,7 +1080,7 @@ proc sqlite.remove_at(ref db: sqlite.Db(), root: i64, c: sqlite.Cursor, all: Boo
   let last = vec.len(c.pages) - 1;
   if 0 <= last {
     let i = sqlite.last_at(c);
-    if all { sqlite.free_chain(db, sqlite.cell_here(c), c.usable) };
+    if all { sqlite.free_chain(db, sqlite.cell_here(c), c.usable) }
     let path = sqlite.path_of(c, root);
     let page = sqlite.path_at(path, 2 * last);
     let new = sqlite.without_cell(c.pages[last], i, c.usable, last == 0);
@@ -1092,19 +1091,15 @@ proc sqlite.remove_at(ref db: sqlite.Db(), root: i64, c: sqlite.Cursor, all: Boo
       sqlite.settle(db, path, last, sqlite.Node.node(kind, cells, right), false)
     } else {
       sqlite.put(db, page, new)
-    };
+    }
     vec.drop(path)
-  };
+  }
   sqlite.drop_cursor(c)
 }
 
 proc sqlite.delete_row(ref db: sqlite.Db(), root: i64, key: i64) {
   let c = sqlite.path_to_row(db, root, key);
-  if sqlite.is_row(c, key) {
-    sqlite.remove_at(db, root, c, true)
-  } else {
-    sqlite.drop_cursor(c)
-  }
+  if sqlite.is_row(c, key) { sqlite.remove_at(db, root, c, true) } else { sqlite.drop_cursor(c) }
 }
 
 // Puts an entry into the tree of an index, after those that are equal.
@@ -1167,7 +1162,7 @@ proc sqlite.delete_entry(
     } else {
       sqlite.damaged(db, page);
       sqlite.drop_cursor(c)
-    };
+    }
     vec.drop(path);
     true
   }
@@ -1179,7 +1174,7 @@ proc sqlite.delete_entry(
 proc sqlite.new_tree(ref db: sqlite.Db(), table: Bool) -> i64 {
   let n = sqlite.alloc(db);
   let none = vec.new(Str);
-  if n != 0 { sqlite.write_node(db, n, if table { 13 } else { 10 }, none, 0, 0, 0) };
+  if n != 0 { sqlite.write_node(db, n, if table { 13 } else { 10 }, none, 0, 0, 0) }
   vec.free(none);
   n
 }
@@ -1198,11 +1193,11 @@ proc sqlite.clear_tree(ref db: sqlite.Db(), n: i64, all: Bool, depth: i64) {
       if i < count {
         let c = sqlite.cell(page, usable, kind, sqlite.cell_at(page, top, i));
         if sqlite.fine(db) { sqlite.free_chain(db, c, usable) }
-      };
+      }
       if !sqlite.is_leaf(kind) && sqlite.fine(db) {
         sqlite.clear_tree(db, sqlite.below(page, i), true, depth + 1)
       }
-    };
+    }
     if all {
       sqlite.free(db, n)
     } else {
@@ -1210,6 +1205,6 @@ proc sqlite.clear_tree(ref db: sqlite.Db(), n: i64, all: Bool, depth: i64) {
       sqlite.write_node(db, n, if sqlite.is_table(kind) { 13 } else { 10 }, none, 0, 0, 0);
       vec.free(none)
     }
-  };
+  }
   Str.drop(page)
 }

@@ -11,8 +11,28 @@ import "std/sqlite/page.vow";
 type sqlite.Affinity { none, blob, text, numeric, integer, real } derive (eq, show)
 
 type sqlite.Op {
-  or, and, equal, unequal, is, is_not, lt, le, gt, ge, bit_and, bit_or, shl, shr, add, sub, mul, div, rem,
-  concat, get, get_text,
+  or,
+  and,
+  equal,
+  unequal,
+  is,
+  is_not,
+  lt,
+  le,
+  gt,
+  ge,
+  bit_and,
+  bit_or,
+  shl,
+  shr,
+  add,
+  sub,
+  mul,
+  div,
+  rem,
+  concat,
+  get,
+  get_text,
 } derive (eq, show)
 
 type sqlite.Unary { neg, plus, not, bit_not, is_null, not_null } derive (eq, show)
@@ -28,7 +48,9 @@ type sqlite.Expr : Own {
   list(a: sqlite.Expr, items: vec.Vec(sqlite.Expr)),
   within(a: sqlite.Expr, select: i64),
   case(base: vec.Vec(sqlite.Expr), whens: vec.Vec(sqlite.Expr), other: vec.Vec(sqlite.Expr)),
-  call(name: Str, args: vec.Vec(sqlite.Expr), distinct: Bool, star: Bool, only: vec.Vec(sqlite.Expr)),
+  call(
+    name: Str, args: vec.Vec(sqlite.Expr), distinct: Bool, star: Bool, only: vec.Vec(sqlite.Expr)
+  ),
   cast(a: sqlite.Expr, to: sqlite.Affinity),
   collate(a: sqlite.Expr, collation: sqlite.Collation),
   query(select: i64),
@@ -48,8 +70,11 @@ type sqlite.Source : Own {
   ),
 } derive (free)
 
-type sqlite.Item : Own { star, star_of(table: Str), item(e: sqlite.Expr, alias: Str, text: Str) }
-  derive (free, clone)
+type sqlite.Item : Own {
+  star,
+  star_of(table: Str),
+  item(e: sqlite.Expr, alias: Str, text: Str),
+} derive (free, clone)
 
 // `nulls`: 0 as usual, 1 first, 2 last.
 type sqlite.Term : Own { term(e: sqlite.Expr, down: Bool, nulls: i64) } derive (free, clone)
@@ -62,10 +87,12 @@ type sqlite.Select : Own {
     distinct: Bool, items: vec.Vec(sqlite.Item), from: vec.Vec(sqlite.Source),
     where_: vec.Vec(sqlite.Expr), group: vec.Vec(sqlite.Expr), having: vec.Vec(sqlite.Expr),
     // The rows of `values`, one after the other, in `items`; `rows` is how many.
-    rows: i64, parts: vec.Vec(sqlite.Part), order: vec.Vec(sqlite.Term),
-    limit: vec.Vec(sqlite.Expr), offset: vec.Vec(sqlite.Expr),
+    rows: i64,
+    parts: vec.Vec(sqlite.Part), order: vec.Vec(sqlite.Term), limit: vec.Vec(sqlite.Expr),
+    offset: vec.Vec(sqlite.Expr),
     // The names that `with` gives its columns, and whether it is about itself.
-    names: vec.Vec(Str), recursive: Bool
+    names: vec.Vec(Str),
+    recursive: Bool
   ),
 } derive (free)
 
@@ -120,9 +147,7 @@ type sqlite.Statement : Own {
     table: Str, alias: Str, sets: vec.Vec(sqlite.Set), from: vec.Vec(sqlite.Source),
     where_: vec.Vec(sqlite.Expr), clash: sqlite.Clash, returning: vec.Vec(sqlite.Item)
   ),
-  delete(
-    table: Str, alias: Str, where_: vec.Vec(sqlite.Expr), returning: vec.Vec(sqlite.Item)
-  ),
+  delete(table: Str, alias: Str, where_: vec.Vec(sqlite.Expr), returning: vec.Vec(sqlite.Item)),
   create_table(name: Str, table: sqlite.Table, maybe: Bool, text: Str, select: i64),
   create_index(
     name: Str, table: Str, key: sqlite.Key, where_: vec.Vec(sqlite.Expr), maybe: Bool, text: Str
@@ -241,11 +266,7 @@ proc sqlite.token(ref s: Str, i: i64) -> sqlite.Token {
     let two = b == '<' && (next == '=' || next == '>' || next == '<')
       || b == '>' && (next == '=' || next == '>') || b == '=' && next == '='
       || b == '!' && next == '=' || b == '|' && next == '|' || b == '-' && next == '>';
-    let n = if two {
-      if b == '-' && text.byte_at(s, i + 2) == '>' { 3 } else { 2 }
-    } else {
-      1
-    };
+    let n = if two { if b == '-' && text.byte_at(s, i + 2) == '>' { 3 } else { 2 } } else { 1 };
     sqlite.Token.token(if b in "+-*/%&|~<>=!(),.;" { 7 } else { 9 }, i, i + n)
   }
 }
@@ -374,11 +395,12 @@ fn sqlite.expect(ref s: Str, p: sqlite.Parser, ref w: Str) -> sqlite.Parser {
 
 // Words that are never names without quotes.
 const sqlite.RESERVED: vec.Table(Str, _) = [
-  "select", "from", "where", "group", "order", "having", "limit", "union", "except", "intersect", "join", "on", "using",
-  "set", "values", "and", "or", "not", "null", "is", "in", "between", "case", "when", "then", "else", "create", "table",
-  "index", "into", "insert", "update", "delete", "drop", "default", "primary", "unique", "check", "foreign", "references",
-  "constraint", "collate", "distinct", "as", "exists", "returning", "commit", "to", "isnull", "notnull", "escape",
-  "alter", "add", "all", "transaction", "autoincrement", "deferrable",
+  "select", "from", "where", "group", "order", "having", "limit", "union", "except", "intersect",
+  "join", "on", "using", "set", "values", "and", "or", "not", "null", "is", "in", "between", "case",
+  "when", "then", "else", "create", "table", "index", "into", "insert", "update", "delete", "drop",
+  "default", "primary", "unique", "check", "foreign", "references", "constraint", "collate",
+  "distinct", "as", "exists", "returning", "commit", "to", "isnull", "notnull", "escape", "alter",
+  "add", "all", "transaction", "autoincrement", "deferrable"
 ];
 
 fn sqlite.is_reserved(ref s: Str, t: sqlite.Token) -> Bool {
@@ -588,7 +610,14 @@ proc sqlite.param(ref s: Str, p: sqlite.Parser, t: sqlite.Token) -> sqlite.Got {
       sqlite.Got.got(p, sqlite.Expr.param(known))
     } else {
       let n = vec.len(params);
-      let params = vec.push(params, if w == "?" { Str.drop(w); "" } else { w });
+      let params = vec.push(
+        params, if w == "?" {
+          Str.drop(w);
+          ""
+        } else {
+          w
+        },
+      );
       let p = sqlite.Parser.parser(tokens, i, selects, withs, params, why, at);
       sqlite.Got.got(p, sqlite.Expr.param(n))
     }
@@ -598,7 +627,11 @@ proc sqlite.param(ref s: Str, p: sqlite.Parser, t: sqlite.Token) -> sqlite.Got {
       if vec.len(v) < number && number <= 32766 { continue(vec.push(v, "")) } else { break(v) }
     };
     let p = sqlite.Parser.parser(tokens, i, selects, withs, params, why, at);
-    let p = if number in 1..=32766 { p } else { sqlite.complain(p, "a parameter has a number from 1 on") };
+    let p = if number in 1..=32766 {
+      p
+    } else {
+      sqlite.complain(p, "a parameter has a number from 1 on")
+    };
     sqlite.Got.got(p, sqlite.Expr.param(number - 1))
   }
 }
@@ -725,8 +758,8 @@ type sqlite.Items : Own { items(p: sqlite.Parser, v: vec.Vec(sqlite.Item)) }
 
 fn sqlite.empty_select() -> sqlite.Select {
   sqlite.Select.select(
-    false, vec.new(), vec.new(), vec.new(), vec.new(), vec.new(), 0, vec.new(), vec.new(), vec.new(),
-    vec.new(), vec.new(), false
+    false, vec.new(), vec.new(), vec.new(), vec.new(), vec.new(), 0, vec.new(), vec.new(),
+    vec.new(), vec.new(), vec.new(), false
   )
 }
 
@@ -797,9 +830,7 @@ fn sqlite.take_select(p: sqlite.Parser, n: i64) -> sqlite.TakenSelect {
   let parser(tokens, i, selects, withs, params, why, at) = p;
   if n in 0..vec.len(selects) {
     let taken(selects, x) = vec.swap(selects, n, sqlite.empty_select());
-    sqlite.TakenSelect.taken(
-      sqlite.Parser.parser(tokens, i, selects, withs, params, why, at), x
-    )
+    sqlite.TakenSelect.taken(sqlite.Parser.parser(tokens, i, selects, withs, params, why, at), x)
   } else {
     sqlite.TakenSelect.taken(
       sqlite.Parser.parser(tokens, i, selects, withs, params, why, at), sqlite.empty_select()
@@ -822,16 +853,21 @@ fn sqlite.is_about(ref p: sqlite.Parser, ref parts: vec.Vec(sqlite.Part), n: i64
 }
 
 // Select `from` gets the number `to`, and the names of its columns.
-proc sqlite.moved_select(p: sqlite.Parser, from: i64, to: i64, names: vec.Vec(Str)) -> sqlite.Parser {
+proc sqlite.moved_select(
+  p: sqlite.Parser, from: i64, to: i64, names: vec.Vec(Str)
+) -> sqlite.Parser {
   let taken(p, x) = sqlite.take_select(p, from);
-  let select(distinct, items, sources, where_, group, having, rows, parts, order, limit, offset, none, _) = x;
+  let select(
+    distinct, items, sources, where_, group, having, rows, parts, order, limit, offset, none, _
+  ) = x;
   vec.free_all(none, Str.drop);
   let recursive = sqlite.is_about(p, parts, to);
   sqlite.set_select(
-    p, to, sqlite.Select.select(
+    p, to,
+    sqlite.Select.select(
       distinct, items, sources, where_, group, having, rows, parts, order, limit, offset, names,
       recursive
-    )
+    ),
   )
 }
 
@@ -846,10 +882,11 @@ proc sqlite.finish_select(
   vec.drain(c, sqlite.Expr.free);
   vec.drain(d, sqlite.Expr.free);
   sqlite.set_select(
-    p, n, sqlite.Select.select(
+    p, n,
+    sqlite.Select.select(
       distinct, items, from, where_, group, having, rows, parts, order, limit, offset, names,
       recursive
-    )
+    ),
   )
 }
 
@@ -866,7 +903,9 @@ proc sqlite.poured(ghost T: Own, v: vec.Vec(T), w: vec.Vec(T)) -> vec.Vec(T) {
   }
 }
 
-proc sqlite.plain_items(items: vec.Vec(sqlite.Item), v: vec.Vec(sqlite.Expr)) -> vec.Vec(sqlite.Item) {
+proc sqlite.plain_items(items: vec.Vec(sqlite.Item), v: vec.Vec(sqlite.Expr)) -> vec.Vec(
+  sqlite.Item
+) {
   loop (
     items: vec.Vec(sqlite.Item) = items,
     v: vec.Vec(sqlite.Expr) = sqlite.poured(vec.new(sqlite.Expr), v)
@@ -881,7 +920,9 @@ proc sqlite.plain_items(items: vec.Vec(sqlite.Item), v: vec.Vec(sqlite.Expr)) ->
   }
 }
 
-proc sqlite.joined_sources(v: vec.Vec(sqlite.Source), w: vec.Vec(sqlite.Source)) -> vec.Vec(sqlite.Source) {
+proc sqlite.joined_sources(v: vec.Vec(sqlite.Source), w: vec.Vec(sqlite.Source)) -> vec.Vec(
+  sqlite.Source
+) {
   sqlite.poured(v, sqlite.poured(vec.new(sqlite.Source), w))
 }
 
@@ -1007,9 +1048,15 @@ rec {
     } else {
       // `in t` is all of a table.
       let sources(p, v) = sqlite.source(s, p, vec.new(), depth + 1);
-      let select(distinct, items, from, where_, group, having, rows, parts, order, limit, offset, names, recursive) = sqlite.empty_select();
+      let select(
+        distinct, items, from, where_, group, having, rows, parts, order, limit, offset, names,
+        recursive
+      ) = sqlite.empty_select();
       vec.drain(from, sqlite.Source.free);
-      let x = sqlite.Select.select(distinct, vec.push(items, sqlite.Item.star), v, where_, group, having, rows, parts, order, limit, offset, names, recursive);
+      let x = sqlite.Select.select(
+        distinct, vec.push(items, sqlite.Item.star), v, where_, group, having, rows, parts, order,
+        limit, offset, names, recursive
+      );
       let chosen(p, n) = sqlite.add_select(p, x);
       sqlite.Got.got(p, sqlite.Expr.within(a, n))
     }
@@ -1037,9 +1084,7 @@ rec {
       let least = w == "9223372036854775808";
       Str.drop(w);
       if least {
-        sqlite.Got.got(
-          sqlite.skip(p, 2), sqlite.Expr.lit(sql.Value.int(-9223372036854775808))
-        )
+        sqlite.Got.got(sqlite.skip(p, 2), sqlite.Expr.lit(sql.Value.int(-9223372036854775808)))
       } else {
         let got(p, e) = sqlite.unary(s, sqlite.skip(p, 1), depth + 1);
         sqlite.Got.got(p, sqlite.Expr.un(sqlite.Unary.neg, e))
@@ -1085,7 +1130,11 @@ rec {
     } else if t.kind == 6 {
       let v = sqlite.unhex(s, t.from + 2, t.to - 1);
       let bad = sql.is_null(v);
-      let p = if bad { sqlite.complain(p, "a blob has two digits from 0 to f for each byte") } else { sqlite.skip(p, 1) };
+      let p = if bad {
+        sqlite.complain(p, "a blob has two digits from 0 to f for each byte")
+      } else {
+        sqlite.skip(p, 1)
+      };
       sqlite.Got.got(p, sqlite.Expr.lit(v))
     } else if t.kind == 8 {
       sqlite.param(s, p, t)
@@ -1127,8 +1176,10 @@ rec {
       sqlite.function(s, p, depth + 1)
     } else {
       let clock = t.kind == 1 && !sqlite.sees(s, p, 1, ".")
-        && (sqlite.at(s, p, "current_time") || sqlite.at(s, p, "current_date")
-          || sqlite.at(s, p, "current_timestamp"));
+        && (
+          sqlite.at(s, p, "current_time") || sqlite.at(s, p, "current_date")
+            || sqlite.at(s, p, "current_timestamp")
+        );
       let named(p, a) = sqlite.name(s, p);
       if clock {
         let low = sqlite.lower(a);
@@ -1157,7 +1208,9 @@ rec {
       let got(p, e) = sqlite.expr(s, p, 1, depth);
       sqlite.Exprs.exprs(p, sqlite.one_expr(e))
     };
-    let exprs(p, whens) = loop (p: sqlite.Parser = p, v: vec.Vec(sqlite.Expr) = vec.new()) -> sqlite.Exprs {
+    let exprs(p, whens) = loop (
+      p: sqlite.Parser = p, v: vec.Vec(sqlite.Expr) = vec.new()
+    ) -> sqlite.Exprs {
       let got(p, a) = sqlite.expr(s, sqlite.expect(s, p, "when"), 1, depth);
       let got(p, b) = sqlite.expr(s, sqlite.expect(s, p, "then"), 1, depth);
       let v = vec.push(vec.push(v, a), b);
@@ -1208,7 +1261,11 @@ rec {
       sqlite.Chosen.chosen(sqlite.complain(p, "this is nested too deeply"), 0)
     } else {
       let withs = vec.len(p.withs);
-      let p = if sqlite.at(s, p, "with") { sqlite.with_list(s, sqlite.skip(p, 1), depth + 1) } else { p };
+      let p = if sqlite.at(s, p, "with") {
+        sqlite.with_list(s, sqlite.skip(p, 1), depth + 1)
+      } else {
+        p
+      };
       let chosen(p, n) = sqlite.compound(s, p, depth + 1);
       sqlite.Chosen.chosen(sqlite.cut_withs(p, withs), n)
     }
@@ -1234,7 +1291,9 @@ rec {
 
   proc sqlite.compound(ref s: Str, p: sqlite.Parser, depth: i64) -> sqlite.Chosen {
     let chosen(p, first) = sqlite.simple(s, p, depth);
-    let parted(p, parts) = loop (p: sqlite.Parser = p, v: vec.Vec(sqlite.Part) = vec.new()) -> sqlite.Parted {
+    let parted(p, parts) = loop (
+      p: sqlite.Parser = p, v: vec.Vec(sqlite.Part) = vec.new()
+    ) -> sqlite.Parted {
       let op = if sqlite.at2(s, p, "union", "all") {
         2
       } else if sqlite.at(s, p, "union") {
@@ -1302,10 +1361,11 @@ rec {
         p
       };
       sqlite.add_select(
-        p, sqlite.Select.select(
+        p,
+        sqlite.Select.select(
           distinct, items, from, where_, group, having, 0, vec.new(), vec.new(), vec.new(),
           vec.new(), vec.new(), false
-        )
+        ),
       )
     }
   }
@@ -1340,10 +1400,11 @@ rec {
       }
     };
     sqlite.add_select(
-      p, sqlite.Select.select(
+      p,
+      sqlite.Select.select(
         false, items, vec.new(), vec.new(), vec.new(), vec.new(), rows, vec.new(), vec.new(),
         vec.new(), vec.new(), vec.new(), false
-      )
+      ),
     )
   }
 
@@ -1408,7 +1469,9 @@ rec {
     let p = if natural { sqlite.skip(p, 1) } else { p };
     let left = sqlite.at(s, p, "left");
     let p = if sqlite.at(s, p, "right") || sqlite.at(s, p, "full") {
-      sqlite.complain(p, "`right` and `full` joins are not supported: turn the tables round for `left`")
+      sqlite.complain(
+        p, "`right` and `full` joins are not supported: turn the tables round for `left`"
+      )
     } else if left || sqlite.at(s, p, "inner") || sqlite.at(s, p, "cross") {
       sqlite.skip(p, 1)
     } else {
@@ -1446,9 +1509,10 @@ rec {
       let chosen(p, n) = sqlite.query(s, sqlite.skip(p, 1), depth + 1);
       let named(p, alias) = sqlite.alias(s, sqlite.expect(s, p, ")"));
       sqlite.Sources.sources(
-        p, vec.push(
+        p,
+        vec.push(
           v, sqlite.Source.source("", alias, n, sqlite.Join.inner, vec.new(), vec.new(), false)
-        )
+        ),
       )
     } else if sqlite.at(s, p, "(") {
       // Brackets around joins that all are of the inner kind change nothing.
@@ -1489,9 +1553,10 @@ rec {
       };
       let n = sqlite.with_named(p.withs, name, vec.len(p.withs));
       sqlite.Sources.sources(
-        p, vec.push(
+        p,
+        vec.push(
           v, sqlite.Source.source(name, alias, n, sqlite.Join.inner, vec.new(), vec.new(), false)
-        )
+        ),
       )
     }
   }
@@ -1588,9 +1653,7 @@ proc sqlite.referred(ref s: Str, p: sqlite.Parser, columns: vec.Vec(Str)) -> sql
       continue(sqlite.skip(p, 2), columns, table, to, deleted, updated)
     } else {
       break(
-        sqlite.Referred.referred(
-          p, sqlite.Foreign.foreign(columns, table, to, deleted, updated)
-        )
+        sqlite.Referred.referred(p, sqlite.Foreign.foreign(columns, table, to, deleted, updated))
       )
     }
   }
@@ -1650,12 +1713,16 @@ proc sqlite.column(ref s: Str, p: sqlite.Parser, t: sqlite.Table) -> sqlite.Tabl
       let p = if counted { sqlite.skip(p, 1) } else { p };
       let t = t with { counted = t.counted || counted };
       let t = sqlite.add_key(t, sqlite.Key.key(sqlite.one_term(name, down), true, true));
-      continue(p, t, name, kind, collation, not_null, fallback, if down { 2 } else { 1 }, generated, said)
+      continue(
+        p, t, name, kind, collation, not_null, fallback, if down { 2 } else { 1 }, generated, said
+      )
     } else if sqlite.at2(s, p, "not", "null") {
       let p = sqlite.no_clash(s, sqlite.skip(p, 2));
       continue(p, t, name, kind, collation, true, fallback, primary, generated, said)
     } else if sqlite.at(s, p, "null") {
-      continue(sqlite.skip(p, 1), t, name, kind, collation, not_null, fallback, primary, generated, said)
+      continue(
+        sqlite.skip(p, 1), t, name, kind, collation, not_null, fallback, primary, generated, said
+      )
     } else if sqlite.at(s, p, "unique") {
       let p = sqlite.no_clash(s, sqlite.skip(p, 1));
       let t = sqlite.add_key(t, sqlite.Key.key(sqlite.one_term(name, false), false, true));
@@ -1674,9 +1741,7 @@ proc sqlite.column(ref s: Str, p: sqlite.Parser, t: sqlite.Table) -> sqlite.Tabl
       let e = if less { sqlite.Expr.un(sqlite.Unary.neg, e) } else { e };
       vec.drain(fallback, sqlite.Expr.free);
       let said = sqlite.Token.token(1, from, sqlite.peek_token(p, -1).to);
-      continue(
-        p, t, name, kind, collation, not_null, sqlite.one_expr(e), primary, generated, said
-      )
+      continue(p, t, name, kind, collation, not_null, sqlite.one_expr(e), primary, generated, said)
     } else if sqlite.at(s, p, "collate") {
       let collated(p, c) = sqlite.collation(s, sqlite.skip(p, 1));
       continue(p, t, name, kind, c, not_null, fallback, primary, generated, said)
@@ -1811,7 +1876,9 @@ proc sqlite.paired(
 }
 
 proc sqlite.set_list(ref s: Str, p: sqlite.Parser) -> sqlite.Sets {
-  loop (p: sqlite.Parser = sqlite.expect(s, p, "set"), v: vec.Vec(sqlite.Set) = vec.new()) -> sqlite.Sets {
+  loop (
+    p: sqlite.Parser = sqlite.expect(s, p, "set"), v: vec.Vec(sqlite.Set) = vec.new()
+  ) -> sqlite.Sets {
     let sets(p, v) = if sqlite.at(s, p, "(") {
       let names(p, names) = sqlite.name_list(s, p);
       let got(p, e) = sqlite.expr(s, sqlite.expect(s, p, "="), 1, 0);
@@ -1958,9 +2025,7 @@ proc sqlite.create_table(ref s: Str, p: sqlite.Parser) -> sqlite.Parsed {
   let from = sqlite.peek_token(p, -1).from;
   if sqlite.at(s, p, "as") {
     let chosen(p, n) = sqlite.query(s, sqlite.skip(p, 1), 0);
-    sqlite.Parsed.parsed(
-      p, sqlite.Statement.create_table(name, sqlite.empty_table(), maybe, "", n)
-    )
+    sqlite.Parsed.parsed(p, sqlite.Statement.create_table(name, sqlite.empty_table(), maybe, "", n))
   } else {
     let tabled(p, t) = sqlite.table_body(s, p);
     let kept = sqlite.kept_text(s, p, "CREATE TABLE ", from);
@@ -1979,9 +2044,10 @@ proc sqlite.create_index(ref s: Str, p: sqlite.Parser, unique: Bool) -> sqlite.P
   let first = if unique { "CREATE UNIQUE INDEX " } else { "CREATE INDEX " };
   let kept = sqlite.kept_text(s, p, first, from);
   sqlite.Parsed.parsed(
-    p, sqlite.Statement.create_index(
+    p,
+    sqlite.Statement.create_index(
       name, table, sqlite.Key.key(v, false, unique), where_, maybe, kept
-    )
+    ),
   )
 }
 

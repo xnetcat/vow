@@ -65,7 +65,9 @@ fn sqlite.affinity(ref c: sqlite.Code) -> sqlite.Affinity {
 // How an expression wants to be compared: 0 it does not say, 1 the collation of a column, 2 one that `collate` says.
 type sqlite.Wish { wish(level: i64, by: sqlite.Collation) }
 
-fn sqlite.better(a: sqlite.Wish, b: sqlite.Wish) -> sqlite.Wish { if a.level < b.level { b } else { a } }
+fn sqlite.better(a: sqlite.Wish, b: sqlite.Wish) -> sqlite.Wish {
+  if a.level < b.level { b } else { a }
+}
 
 fn sqlite.wish(ref c: sqlite.Code) -> sqlite.Wish {
   match c {
@@ -131,7 +133,9 @@ type sqlite.Scan : Own {
   ),
 } derive (free)
 
-type sqlite.Sort : Own { sort(code: sqlite.Code, order: sqlite.Order, nulls: i64) } derive (free, clone)
+type sqlite.Sort : Own {
+  sort(code: sqlite.Code, order: sqlite.Order, nulls: i64),
+} derive (free, clone)
 
 type sqlite.Sum { count_all, count, sum, total, avg, min, max, group_concat } derive (eq, show)
 
@@ -229,8 +233,8 @@ fn sqlite.column_from(ref v: vec.Vec(sqlite.Info), ref name: Str, i: i64) -> i64
 
 fn sqlite.is_row_name(ref name: Str) -> Bool {
   // "" is the number of the row for the plans of `update` and `delete`, whatever the columns are called.
-  Str.len(name) == 0 || text.same_ignoring_case(name, "rowid") || text.same_ignoring_case(name, "_rowid_")
-    || text.same_ignoring_case(name, "oid")
+  Str.len(name) == 0 || text.same_ignoring_case(name, "rowid")
+    || text.same_ignoring_case(name, "_rowid_") || text.same_ignoring_case(name, "oid")
 }
 
 // ----- Which rows an expression is about -----
@@ -282,11 +286,12 @@ rec {
 }
 
 // `v` with each code turned by `f`.
-proc sqlite.map_codes(
-  v: vec.Vec(sqlite.Code), f: proc(c: sqlite.Code) -> sqlite.Code
-) -> vec.Vec(sqlite.Code) {
+proc sqlite.map_codes(v: vec.Vec(sqlite.Code), f: proc(c: sqlite.Code) -> sqlite.Code) -> vec.Vec(
+  sqlite.Code
+) {
   loop (
-    v: vec.Vec(sqlite.Code) = sqlite.poured(vec.new(sqlite.Code), v), out: vec.Vec(sqlite.Code) = vec.new()
+    v: vec.Vec(sqlite.Code) = sqlite.poured(vec.new(sqlite.Code), v),
+    out: vec.Vec(sqlite.Code) = vec.new()
   ) -> vec.Vec(sqlite.Code) {
     if 0 < vec.len(v) {
       let removed(v, c) = vec.take_last(v);
@@ -310,9 +315,7 @@ rec {
       both(a, b) => sqlite.Code.both(sqlite.moved(a, to), sqlite.moved(b, to)),
       either(a, b) => sqlite.Code.either(sqlite.moved(a, to), sqlite.moved(b, to)),
       fit(a, by) => sqlite.Code.fit(sqlite.moved(a, to), by),
-      list(a, items, by) => sqlite.Code.list(
-        sqlite.moved(a, to), sqlite.moved_all(items, to), by
-      ),
+      list(a, items, by) => sqlite.Code.list(sqlite.moved(a, to), sqlite.moved_all(items, to), by),
       case(whens, other) => sqlite.Code.case(
         sqlite.moved_all(whens, to), sqlite.moved_all(other, to)
       ),

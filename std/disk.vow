@@ -29,9 +29,7 @@ type disk.Held { held(who: i64, file: i64, write: Bool, from: i64, to: i64) }
 
 // `left`: how many changes the power lasts for, or -1. `count`: how many there were. `users`: how many files were opened.
 type disk.State : Own {
-  state(
-    files: vec.Vec(disk.File), locks: vec.Vec(disk.Held), users: i64, left: i64, count: i64
-  ),
+  state(files: vec.Vec(disk.File), locks: vec.Vec(disk.Held), users: i64, left: i64, count: i64),
 }
 
 type disk.World : Own { world(s: shared.Cell(disk.State)) }
@@ -172,7 +170,8 @@ proc disk.crash(ref w: disk.World, seed: i64) {
         if exists && !disk.named(kept, f.name, 0) {
           let file(name, now, safe, open, here, _) = f;
           Str.drop(now);
-          let torn(safe, r) = loop (i: i64 = 0, s: Str = safe, r: random.Rng = r) -> disk.Torn where 0 <= i {
+          let torn(safe, r) = loop (i: i64 = 0, s: Str = safe, r: random.Rng = r) -> disk.Torn
+            where 0 <= i {
             if i < vec.len(open) {
               let torn(s, r) = disk.apply_part(s, open[i], r);
               continue(i + 1, s, r)
@@ -281,7 +280,9 @@ proc disk.open_fake(ref s: shared.Cell(disk.State), name: Str, create: Bool) -> 
     let i = disk.find(files, name, 0);
     if 0 <= i {
       Str.drop(name);
-      shared.Did.did(disk.State.state(files, locks, users + 1, left, count), disk.Slot.fake(i, users))
+      shared.Did.did(
+        disk.State.state(files, locks, users + 1, left, count), disk.Slot.fake(i, users)
+      )
     } else if create && left != 0 {
       let n = vec.len(files);
       let files = vec.push(files, disk.File.file(name, "", "", vec.new(), true, false));
@@ -574,9 +575,8 @@ proc disk.sync_names(ref d: disk.Disk) -> io.Done {
           disk.State.state(files, locks, users, left, count), io.Done.error(disk.off())
         )
       } else {
-        let files = loop (
-          i: i64 = 0, files: vec.Vec(disk.File) = files
-        ) -> vec.Vec(disk.File) where 0 <= i {
+        let files = loop (i: i64 = 0, files: vec.Vec(disk.File) = files) -> vec.Vec(disk.File)
+          where 0 <= i {
           if i < vec.len(files) {
             let sized(files) = vec.update(files, i, fn(f) => f with { kept = f.here });
             continue(i + 1, files)
@@ -635,15 +635,11 @@ fn disk.excludes(h: disk.Held, who: i64, file: i64, write: Bool, from: i64, to: 
 }
 
 // `v` without the bytes `from..to` of what `who` has of this file.
-fn disk.unlocked(v: vec.Vec(disk.Held), h: disk.Held, who: i64, file: i64, from: i64, to: i64) -> vec.Vec(
-  disk.Held
-) {
+fn disk.unlocked(
+  v: vec.Vec(disk.Held), h: disk.Held, who: i64, file: i64, from: i64, to: i64
+) -> vec.Vec(disk.Held) {
   if h.file == file && h.who == who {
-    let v = if h.from < from {
-      vec.push(v, h with { to = std.min(h.to, from) })
-    } else {
-      v
-    };
+    let v = if h.from < from { vec.push(v, h with { to = std.min(h.to, from) }) } else { v };
     if to < h.to { vec.push(v, h with { from = std.max(h.from, to) }) } else { v }
   } else {
     vec.push(v, h)
@@ -668,9 +664,10 @@ proc disk.lock(ref d: disk.Disk, file: i64, kind: fs.Lock, first: i64, count: i6
             none => true,
             _ => false,
           };
-          let busy = !none && vec.fold(
-            s.locks, false, fn(b, h) => b || disk.excludes(h, who, i, write, first, to)
-          );
+          let busy = !none
+            && vec.fold(
+              s.locks, false, fn(b, h) => b || disk.excludes(h, who, i, write, first, to)
+            );
           if s.left == 0 {
             shared.Did.did(s, io.Done.error(disk.off()))
           } else if busy {
@@ -708,11 +705,7 @@ proc disk.locked(ref d: disk.Disk, file: i64, first: i64, count: i64) -> io.Valu
           let b = vec.fold(
             s.locks, false, fn(b, h) => b || disk.excludes(h, who, i, true, first, first + count)
           );
-          if s.left == 0 {
-            io.Value.error(disk.off())
-          } else {
-            io.Value.ok(if b { 1 } else { 0 })
-          }
+          if s.left == 0 { io.Value.error(disk.off()) } else { io.Value.ok(if b { 1 } else { 0 }) }
         }),
       },
     }
