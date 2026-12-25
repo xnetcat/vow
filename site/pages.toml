@@ -306,10 +306,10 @@ from = ["docs/LIBRARY.md#Text"]
 
 [[page]]
 group = "Library"
-title = "Large and decimal numbers"
+title = "Large and decimal numbers, sums"
 url = "numbers"
-about = "std/bigint.vow and std/decimal.vow."
-from = ["docs/LIBRARY.md#Numbers"]
+about = "std/bigint.vow, std/decimal.vow, and std/sums.vow, which adds many floats eight at a time."
+from = ["docs/LIBRARY.md#Numbers", "docs/LIBRARY.md#std/sums.vow"]
 
 [[page]]
 group = "Library"

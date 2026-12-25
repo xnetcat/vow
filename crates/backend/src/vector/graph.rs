@@ -304,12 +304,12 @@ pub(super) fn read(f: &Fun, cfg: &Cfg, l: u32, at: &[Range], tested: &Map<V, Ran
                     // What comes behind an exit happens only if no turn of the group takes it.
                     (true, false) => {
                         let out = r.and(when, not);
-                        r.leave(out)?;
+                        r.leave(out);
                         pass(&mut r, t.to, &t.args, when);
                     }
                     (false, true) => {
                         let out = r.and(when, c);
-                        r.leave(out)?;
+                        r.leave(out);
                         pass(&mut r, e.to, &e.args, when);
                     }
                     (false, false) => return None,
@@ -344,6 +344,11 @@ pub(super) fn read(f: &Fun, cfg: &Cfg, l: u32, at: &[Range], tested: &Map<V, Ran
     let first = r.accesses.iter().position(|a| a.store).unwrap_or(r.accesses.len()) as u32;
     let late = r.reads(|a| a >= first);
     if updates.iter().any(|u| matches!(u, Update::Last(n) if old[*n as usize] || late[*n as usize])) {
+        return None;
+    }
+    // The vector loop finds out whether it goes on before any turn of the group writes. What the scalar loop writes in the
+    // turns up to an exit it still writes itself. But an exit may not need what is read behind a write.
+    if late[r.exit as usize] {
         return None;
     }
     let last = |k: u32| matches!(updates[k as usize], Update::Last(_));
@@ -702,13 +707,8 @@ impl Reader<'_> {
     }
 
     /// Takes a second exit when `out` holds.
-    fn leave(&mut self, out: N) -> Option<()> {
-        // The vector loop finds out before it writes.
-        if self.accesses.iter().any(|a| a.store) {
-            return None;
-        }
+    fn leave(&mut self, out: N) {
         self.exit = self.or(self.exit, out);
-        Some(())
     }
 
     fn inst(&mut self, i: &Inst, when: N) -> Option<()> {

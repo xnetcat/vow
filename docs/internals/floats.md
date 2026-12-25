@@ -7,7 +7,8 @@
   not `x` (for `-0.0`), and `x -. x` is not zero (for infinity).
 - **MIR.** Floats are values of a class of their own.
 - **x86-64.** That class has `xmm0` to `xmm15`, with SSE2, which every x86-64 has. Rounding to an integral value takes a few instructions, since
-  SSE4.1 is not assumed. A float that is needed after a call to a function that is not inlined is kept in the frame.
+  SSE4.1 is not assumed. Code for processors with AVX2 (the second copy of a function with vectors, and all code with `--cpu avx2`) uses the
+  forms with three operands and rounds with one instruction, `vroundsd`. The results are the same. A float that is needed after a call to a function that is not inlined is kept in the frame.
 - **ARM64.** The class has `d0` to `d30`, of which a call keeps eight. There is one instruction for each rounding.
 - **WebAssembly, and the plain emitters.** A float is an `f64` local or a stack slot.
 

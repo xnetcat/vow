@@ -37,6 +37,7 @@ set: Set new len has add insert remove free fold each to_vec of_vec union inters
 shared: Cell Did new clone use read drop
 site: Site read open file page is_own free
 sort: vec stable array sorted stable_sorted both str_le
+sums: array dot vec vec_dot
 table: Inserted Removed Place
 task: Stop new new_for child share drop stop stopped left sleep recv send all all_ok first_ok race each jobs add retry every on_signals
 text: List split lines words nth length reverse join to_vec of_vec sort drop_list slice truncate clear trim find find_byte contains starts_with ends_with byte_at compare is_space is_digit lower_byte same_ignoring_case skip parse_i64 parse_hex push_byte push_char append append_range utf8_at

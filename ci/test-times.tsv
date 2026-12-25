@@ -41,12 +41,14 @@ vow-recheck:test:timing	46
 vow-cli:test:kit	43
 vow-arith:test:equations	40
 vow-backend:test:pressure	39
+vow-backend:test:fours	38
 vow-cli:test:tasks	37
 vow-cli:test:math	34
 vow-backend:test:wasm_threads	33
 vow-cache:test:equivalence	33
 vow-lower:test:passing	31
 vow-lower:test:sorting	31
+vow-backend:test:turns	31
 vow-cli:test:v1	30
 vow-lower:test:shared	30
 vow-arith:test:explain	28
@@ -67,6 +69,7 @@ vow-syntax:test:laws	16
 vow-backend:test:constants	15
 vow-lower:test:maps	15
 vow-recheck:test:forms	15
+vow-backend:test:across	15
 vow-backend:test:graphs	14
 vow-cli:test:passing	13
 vow-arith:test:fuzz	12

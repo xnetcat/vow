@@ -71,12 +71,10 @@ links. The order within a part is not a schedule.
 
 ## Speed
 
-- **Branches with two sides that are alike** become one side with conditional moves only on ARM64 (`a64twins.rs`). It made the
-  heap of `path` 1.6 times as fast there; nobody has measured it on x86-64.
 - **Maps lose to C**, because keys and values are kept apart from the index: a lookup is two dependent
   memory accesses.
-- **Straight-line code is vectorised two numbers at a time**: with AVX2 four would fit. Float sums,
-  searches that write, and divisions by unknown numbers are not vectorised.
+- **Straight-line code is vectorised four numbers at a time only with AVX2.** AVX-512 is not used. Divisions by unknown numbers are
+  not vectorised, and floats are only added in another order by `std/sums.vow`.
 - **On ARM64 a pair may still be put together from words that the last round stored one by one.** An Apple M4 takes some seven cycles for that.
   `Slp::carries` looks for a word that comes back to its own place after at most two operations; two that change places in each
   round, for example, are not found. No program in `bench/` does it.
