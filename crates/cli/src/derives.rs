@@ -19,7 +19,9 @@ use vow_backend::{Exit, Interpreter};
 use vow_cache::{Cache, CachedEnv};
 use vow_core::{Diag, Name};
 use vow_kernel::sha256;
-use vow_syntax::{codes, check_made, not_a_derive, parse_file_expanding, DeriveCall, DeriveFile, Derives, Globals, ParseOptions, DERIVE_MODULE};
+use vow_syntax::{
+    check_made, codes, not_a_derive, parse_file_expanding, DeriveCall, DeriveFile, Derives, Globals, ParseOptions, DERIVE_MODULE,
+};
 
 use crate::effects::{Effects, Kind};
 use crate::{load, render, FIRST_USER_FILE, STD_FILES};
@@ -112,7 +114,11 @@ impl Runner {
     /// The files that a `derive` in `file` depends on, itself the last.
     fn needed<'a>(&'a self, file: &'a DeriveFile) -> Vec<&'a DeriveFile> {
         let sees: HashSet<u32> = file.sees.iter().copied().collect();
-        self.files.iter().filter(|f| f.number != file.number && sees.contains(&f.number)).chain([self.file(file.number).unwrap_or(file)]).collect()
+        self.files
+            .iter()
+            .filter(|f| f.number != file.number && sees.contains(&f.number))
+            .chain([self.file(file.number).unwrap_or(file)])
+            .collect()
     }
 
     fn hash(&self, file: &DeriveFile) -> Hash {
@@ -327,7 +333,9 @@ mod tests {
         for i in 0..40u8 {
             a.keep([i; 32], Rc::new(Ok("x".repeat(1 << 20))));
         }
-        assert!(a.size <= MOST_ANSWERS && a.known.len() == a.order.len() && a.known.contains_key(&[39; 32]) && !a.known.contains_key(&[0; 32]));
+        assert!(
+            a.size <= MOST_ANSWERS && a.known.len() == a.order.len() && a.known.contains_key(&[39; 32]) && !a.known.contains_key(&[0; 32])
+        );
         a.keep([39; 32], Rc::new(Ok("y".into())));
         assert_eq!(a.known.len(), a.order.len());
     }

@@ -18,8 +18,8 @@ mod hoist;
 mod implied;
 mod lexer;
 mod lines;
-mod made;
 mod long;
+mod made;
 mod notes;
 mod par;
 mod parser;
@@ -46,7 +46,10 @@ use vow_core::{Decl, Diag};
 pub use depth::MAX_CORE_DEPTH;
 pub use derive::{CASE as PROPERTY, WORDS as DERIVE_WORDS};
 pub use lexer::{passes_on, Tok, Token};
-pub use made::{function as derive_function, not_one as not_a_derive, check_made, DeriveCall, DeriveFile, Derives, InPlace, DERIVE_MODULE, MADE_FILE, MOST_MADE};
+pub use made::{
+    check_made, function as derive_function, not_one as not_a_derive, DeriveCall, DeriveFile, Derives, InPlace, DERIVE_MODULE, MADE_FILE,
+    MOST_MADE,
+};
 pub use notes::Wanted;
 pub use parser::{MAX_LEVEL, MAX_NESTING};
 

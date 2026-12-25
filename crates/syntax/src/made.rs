@@ -223,7 +223,7 @@ fn placed(mut d: Diag, word: &str, data: &str, at: Span, text: &str) -> Diag {
     let shown = text.lines().nth(line).unwrap_or("").trim();
     d.span = at;
     d.notes.insert(0, format!("in line {} of what `derive ({word})` made for `{data}`: {}", line + 1, cut(shown)));
-    d.notes.push(crate::derived_note(word));
+    d.notes.push("`vow expand` prints all of it".into());
     d
 }
 
@@ -276,7 +276,8 @@ fn declarations(globals: &mut Globals, of: &Of, vis: Vis, its: HashSet<u32>, dia
     }
     let was = globals.making.replace(Rc::new(its));
     let tested = globals.tested.take();
-    let out = resolve_items(globals, items, File { src: of.text, vis, allow_builtin: false }, &mut Noted::default(), &mut Vec::new(), diags);
+    let out =
+        resolve_items(globals, items, File { src: of.text, vis, allow_builtin: false }, &mut Noted::default(), &mut Vec::new(), diags);
     (globals.making, globals.tested) = (was, tested);
     out
 }
@@ -337,9 +338,12 @@ pub(crate) fn unread(d: &ast::Decl, read: &[(String, String)], diags: &mut Vec<D
             let note = match (near.first(), known.is_empty()) {
                 (Some(n), _) => format!("did you mean `@{n}`?"),
                 (None, true) => format!("its words read no options behind {called}"),
-                (None, false) => format!("behind {called} there are {}", known.iter().map(|o| format!("`@{o}`")).collect::<Vec<_>>().join(", ")),
+                (None, false) => {
+                    format!("behind {called} there are {}", known.iter().map(|o| format!("`@{o}`")).collect::<Vec<_>>().join(", "))
+                }
             };
-            diags.push(Diag::new(codes::DERIVE_OPTION, a.span, message).note(note));
+            let d = Diag::new(codes::DERIVE_OPTION, a.span, message);
+            diags.push(if derives.is_empty() { d } else { d.note(note) });
         }
     }
 }
