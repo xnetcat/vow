@@ -769,6 +769,9 @@ proc main() -> i64 {
 - The page has a `content-security-policy` that allows scripts only from files of this server.
 - The book is in a cell (`std/shared.vow`), and one request after the other uses it. The threads wait for their clients outside of that.
 
+A type can say what the server and the page tell each other: `derive (api)` makes the router of the server from it, and `page.fetch` sends a call from the page
+([`LIBRARY.md`](LIBRARY.md#stdapivow-stdapiwirevow-and-stdapipagevow)). `examples/books/` is an application of this kind.
+
 `examples/webapp/` is a larger application, with the shared part, the page and the server in files of their own.
 
 ## `vow build --target web`

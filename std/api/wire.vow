@@ -1,0 +1,129 @@
+// What `derive (api)` makes, on `std/http.vow`: a server that answers its calls, and `send` for its client.
+// `import "std/api/wire.vow";`
+//
+//   // in a server, for a request `q`
+//   wire.answer(q, proc(ref m, ref t, ref b) => Shop.route(s, m, t, b, list = list, show = show, ..))
+//
+//   // in a client
+//   let s = wire.server("http://127.0.0.1:8080");
+//   let book = Shop.call.show(s, wire.send, 7);
+//   wire.Server.free(s);
+//
+// Whether a caller may do what it asks for is for the server to say, before `wire.answer` or in the functions of the calls: what they
+// need to know of the request, such as who sent it, goes into the state `s`.
+
+import "std/api.vow";
+import "std/http.vow";
+
+// ----- A server -----
+
+proc wire.response(r: api.Reply) -> http.Response {
+  let reply(status, allow, body) = r;
+  let hs = if Str.len(allow) == 0 {
+    Str.drop(allow);
+    http.Headers.nil
+  } else {
+    http.add(http.Headers.nil, "allow", allow)
+  };
+  let hs = if Str.len(body) == 0 { hs } else { http.add(hs, "content-type", "application/json") };
+  http.Response.mk(status, hs, body)
+}
+
+// Whether the body of `q`, if there is one, says that it is JSON.
+proc wire.is_json(ref q: http.Request) -> Bool {
+  if Str.len(q.body) == 0 {
+    true
+  } else {
+    let type_ = http.get(q.headers, "content-type", "");
+    let end = option.or(text.find_byte(type_, ';', 0), Str.len(type_));
+    let start = text.slice(type_, 0, end);
+    let bare = text.trim(start);
+    let r = text.same_ignoring_case(bare, "application/json");
+    Str.drop(type_);
+    Str.drop(start);
+    Str.drop(bare);
+    r
+  }
+}
+
+// What `route`, the router of an API, answers to `q`, or none when no call has the path. A call takes a body only as
+// `application/json`, which a form of a page elsewhere cannot send; another one is 415.
+proc wire.answer(
+  ref q: http.Request,
+  route: proc(ref method: Str, ref target: Str, ref body: Str) -> option.Owned(api.Reply)
+) -> option.Owned(http.Response) {
+  // `http://host/books?all=true`, as a proxy is asked, is `/books?all=true`.
+  let path = http.path(q.target);
+  let rest = option.or(text.find_byte(q.target, '?', 0), Str.len(q.target));
+  let target = text.append_range(path, q.target, rest, Str.len(q.target));
+  let good = wire.is_json(q);
+  // Two words are no JSON, so nothing that needs a body is called.
+  let r = if good { route(q.method, target, q.body) } else { route(q.method, target, "not JSON") };
+  Str.drop(target);
+  match r {
+    none => option.Owned.none(),
+    some(r) => if good || r.status != 400 {
+      option.Owned.some(wire.response(r))
+    } else {
+      api.Reply.free(r);
+      let why = "a body has to be JSON, with the content type `application/json`";
+      option.Owned.some(wire.response(api.refusal(415, why)))
+    },
+  }
+}
+
+// ----- A client -----
+
+// Where the server is, `http://127.0.0.1:8080` or `https://example.com/v1`, and what goes with each request.
+type wire.Server : Own { server(base: Str, headers: http.Headers, limits: http.Limits) }
+
+fn wire.server(base: Str) -> wire.Server {
+  wire.Server.server(base, http.Headers.nil, http.limits())
+}
+
+proc wire.Server.free(s: wire.Server) {
+  let server(base, headers, _) = s;
+  Str.drop(base);
+  http.drop_headers(headers)
+}
+
+// `s` with a header for each request, such as `authorization`.
+proc wire.with_header(s: wire.Server, name: Str, value: Str) -> wire.Server {
+  let server(base, headers, limits) = s;
+  wire.Server.server(base, http.add(headers, name, value), limits)
+}
+
+fn wire.with_limits(s: wire.Server, l: http.Limits) -> wire.Server {
+  let server(base, headers, _) = s;
+  wire.Server.server(base, headers, l)
+}
+
+proc wire.copy(ref hs: http.Headers, onto: http.Headers) -> http.Headers {
+  match hs {
+    nil => onto,
+    cons(name, value, rest) => wire.copy(
+      rest, http.Headers.cons(Str.clone(name), Str.clone(value), onto)
+    ),
+  }
+}
+
+// Sends a request and waits for the reply. When there is none its status is 0, and its body says why.
+proc wire.send(ref s: wire.Server, q: api.Request) -> api.Reply {
+  let request(method, path, body) = q;
+  let hs = http.add(wire.copy(s.headers, http.Headers.nil), "accept", "application/json");
+  let hs = if Str.len(body) == 0 { hs } else { http.add(hs, "content-type", "application/json") };
+  let base = text.slice(
+    s.base, 0, if text.ends_with(s.base, "/") { Str.len(s.base) - 1 } else { Str.len(s.base) }
+  );
+  let url = std.append(base, path);
+  let r = http.request(method, url, hs, body, s.limits);
+  Str.drop(url);
+  match r {
+    error(code) => api.Reply.reply(0, "", tls.message(code)),
+    ok(r) => {
+      let mk(status, headers, body) = r;
+      http.drop_headers(headers);
+      api.Reply.reply(status, "", body)
+    },
+  }
+}

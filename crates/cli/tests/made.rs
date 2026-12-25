@@ -421,3 +421,81 @@ proc main() {
                 this does not hold: 0 <= x\n.s: a string is expected\n.k.W.w\"{x}: a whole number is expected\n";
     assert_eq!((out.status, out.stdout.as_str()), (Some(0), want), "{}", out.stderr);
 }
+
+/// What `derive (WORD)` of `import` says of each type: a part of the message, or nothing when it takes it.
+fn refusals(word: &str, import: &str, before: &str, cases: &[(&str, &str, &str)]) {
+    let mut wrong = String::new();
+    for (i, (body, words, want)) in cases.iter().enumerate() {
+        let dir = TempDir::new(&format!("made-{word}-{i}"));
+        let text = format!("import \"{import}\";\n{before}\ntype A {body} derive ({words})\nproc main() {{}}\n");
+        let out = checked(&dir, &[("use.vow", &text)]);
+        let good = if want.is_empty() {
+            out.status == Some(0)
+        } else {
+            out.status == Some(1) && out.stdout.contains("error[E1088]") && out.stdout.contains(want)
+        };
+        if !good {
+            wrong += &format!("{body}: {:?}, no `{want}` in\n{}\n", out.status, out.stdout);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// Each mistake in the description of an API is said at its place, when the program is compiled.
+#[test]
+fn what_api_refuses() {
+    let before = "type Book : Own { book(id: i64, title: Str) } derive (free, clone, json)\ntype Shade { red, blue }";
+    let all = [
+        ("x(id: i64) @get(\"/b/{id}/{id}\", Book)", "the path has `{id}` twice"),
+        ("x(id: i64) @get(\"/b/x/x/{id}\", Book)", ""),
+        ("x(id: i64) @get(\"/b/{ix}\", Book)", "there is no field `ix`"),
+        ("x(id: i64) @get(\"b\", Book)", "a path starts with `/`"),
+        ("x(id: i64) @get(\"/b c\", Book)", "`b c` in the path"),
+        ("x(id: i64) @get(\"/b/../c\", Book)", "`..` in the path"),
+        ("x(id: i64)", "a call has one of `@get"),
+        ("x(id: i64) @get(\"/b\") @post(\"/b\")", "a call has one of `@get"),
+        ("x(id: i64) @get()", "`@get` takes the path and the type of the answer"),
+        ("x(id: i64) @get(\"/b\", Shade)", "the answer: a value of `Shade` is no JSON"),
+        ("x(id: Shade) @get(\"/b\", Book)", "a value of `Shade` is no JSON"),
+        ("x(f: proc(a: i64) -> i64) @post(\"/b\", Book)", "a value of `proc(a: i64) -> i64` is no JSON"),
+        ("x(id: i64) @get(\"/b/{id}\", Book) @status(404)", "200 to 299"),
+        ("x(id: i64) @get(\"/b/{id}\", Book), y(no: i64) @get(\"/b/{no}\")", "`x` has the same method and the same path"),
+        ("x(id: i64) @get(\"/b/{id}\", Book), y(no: i64) @delete(\"/b/{no}\")", ""),
+        ("x(id: vec.Vec(i64)) @get(\"/b/{id}\", Book)", "is no part of a path"),
+        ("x(b: Book @body) @get(\"/b\", Book)", "have no body"),
+        ("x(b: Book @body, c: i64) @post(\"/b\", Book)", "it is the whole body"),
+        ("x(b: Book @body, c: i64 @query) @post(\"/b\", Book)", ""),
+        ("x(b: i64, c: i64 @rename(\"b\")) @post(\"/b\", Book)", "another field is called `b`"),
+        ("x(b: option.Option(i64) @default(3)) @get(\"/b\", Book)", "a `@default` is never used"),
+        ("x(id: i64 @default(5)) @get(\"/b/{id}\", Book)", "a `@default` is never used"),
+        ("x(id: i64 @query) @get(\"/b/{id}\", Book)", "it is in the path"),
+        ("x(id: i64, ghost h: 0 <= id) @get(\"/b\", Book)", "a `ghost` field is in no request"),
+        ("x(id: i64) @get(\"/b\", Book) where 0 <= id", ""),
+        ("route(id: i64) @get(\"/b\", Book)", "a function of its own with this name"),
+    ];
+    let bodies: Vec<String> = all.iter().map(|c| format!(": Own {{ {} }}", c.0)).collect();
+    let mut cases: Vec<(&str, &str, &str)> = bodies.iter().zip(&all).map(|(b, c)| (b.as_str(), "free, api", c.1)).collect();
+    cases.push((": Own { x(id: i64) @get(\"/b\") }", "api", "it has no `free`"));
+    cases.push(("(T: Own) : Own { x(v: T) @get(\"/b\") }", "api", "a type with parameters is no API"));
+    refusals("api", "std/api.vow", before, &cases);
+}
+
+#[test]
+fn what_soa_refuses() {
+    let many = |n: usize| format!("{{ t({}) }}", (0..n).map(|i| format!("f{i}: i64")).collect::<Vec<_>>().join(", "));
+    let (most, more) = (many(16), many(17));
+    let cases = [
+        (most.as_str(), "soa", ""),
+        (&more, "soa", "it has 17 fields"),
+        ("{ a(x: i64), b }", "soa", "one constructor"),
+        ("{ a }", "soa", "it has no field"),
+        ("= i64 where 0 <= self", "soa", "one constructor"),
+        ("{ a(x: i64) where 0 <= x }", "soa", "it has a condition"),
+        ("{ a(x: i64, ghost h: 0 <= x) }", "soa", "a `ghost` field"),
+        (": Own { a(x: i64, name: Str) }", "soa", "a `Str` has one owner"),
+        ("(T: Type) { a(x: T) }", "soa", "a type with parameters"),
+        // Fields with the names of variables of the made code.
+        ("{ v(v: i64, i: i64, a: i64, x0: i64, q0: i64, len: i64, hi: i64, soa: i64) }", "soa", ""),
+    ];
+    refusals("soa", "std/soa.vow", "", &cases);
+}

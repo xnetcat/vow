@@ -1,0 +1,306 @@
+// `std/api.vow`: what a client sends, what the router makes of it, and what comes back. The router stands in for the server.
+import "std/api.vow";
+import "std/io.vow";
+
+type Kind { novel, poems @rename("poetry") } derive (json, eq, show, api.schema)
+
+type Rating = i64 where self in 1..=5 derive (json, api.schema)
+
+type Place { shelf(n: i64), window, at(x: f64, y: f64) } derive (json, api.schema)
+
+// A book that the shop has.
+type Book : Own {
+  book(
+    id: i64,
+    title: Str, // As it is on the cover.
+    kind: Kind,
+    tags: vec.Vec(Str) @omit_empty,
+    rating: option.Option(Rating),
+    place: Place @default(Place.window),
+    like: vec.Vec(Book) @default(vec.new(Book)),
+  ),
+} derive (free, json, api.schema)
+
+// The books of a shop.
+type Shop : Own {
+  // All books, the newest first.
+  list(
+    kind: option.Option(Kind),
+    tags: vec.Vec(Str) @rename("tag"),
+    most: i64 @default(20), // No more than this.
+    exact: Bool @default(false),
+    max: option.Option(f64),
+  ) @get("/books", vec.Vec(Str)),
+  // One book.
+  one(id: i64) @get("/books/{id}", Str),
+  // The newest one.
+  newest @get("/books/new", Str),
+  add(
+    title: Str,
+    kind: Kind @default(Kind.novel),
+    cents: i64 @rename("price"),
+    note: option.Owned(Str),
+  ) @post("/books", Str) @status(201)
+    where 0 <= cents,
+  remove(id: i64) @delete("/books/{id}"),
+  change(id: i64, book: Book @body, by: Str @query) @put("/books/{id}", Book),
+  tag(id: i64, name: Str) @patch("/books/{id}/tags/{name}", option.Option(i64)),
+  // The names of the variables that are made are other ones.
+  odd(method: Str, body: Str, s: Str, x0: Str, json: Str, v: Str, a: Str)
+    @post("/odd", map.Map(i64)),
+} derive (free, api)
+
+// ----- A server and a way to it -----
+
+proc list(
+  ref s: Str, kind: option.Option(Kind), tags: vec.Vec(Str), most: i64, exact: Bool,
+  max: option.Option(f64)
+) -> api.Answer(vec.Vec(Str)) {
+  let k = match kind {
+    none => "any",
+    some(k) => Kind.show(k),
+  };
+  let m = match max {
+    none => "",
+    some(x) => $" {x}",
+  };
+  let all = $"{s} {k} {most} {exact}{m}";
+  Str.drop(k);
+  Str.drop(m);
+  api.Answer.ok(vec.push(tags, all))
+}
+
+proc one(ref s: Str, id: i64) -> api.Answer(Str) {
+  if id < 100 {
+    api.Answer.ok($"book {id}")
+  } else {
+    api.Answer.failed(404, $"there is no \"{id}\"")
+  }
+}
+
+proc newest(ref s: Str) -> api.Answer(Str) { api.Answer.ok("the newest") }
+
+proc add(ref s: Str, title: Str, kind: Kind, cents: i64, note: option.Owned(Str)) -> api.Answer(
+  Str
+) {
+  let n = match note {
+    none => "-",
+    some(n) => n,
+  };
+  let r = $"{title}|{Kind.show(kind)}|{cents}|{n}";
+  Str.drop(title);
+  Str.drop(n);
+  api.Answer.ok(r)
+}
+
+proc remove(ref s: Str, id: i64) -> api.Answer(Unit) { api.Answer.ok(Unit.unit) }
+
+proc change(ref s: Str, id: i64, b: Book, by: Str) -> api.Answer(Book) {
+  let book(_, title, kind, tags, rating, place, like) = b;
+  api.Answer.ok(Book.book(id, title, kind, vec.push(tags, by), rating, place, like))
+}
+
+proc tag(ref s: Str, id: i64, name: Str) -> api.Answer(option.Option(i64)) {
+  let n = Str.len(name);
+  Str.drop(name);
+  api.Answer.ok(if id == n { option.Option.some(n) } else { option.Option.none() })
+}
+
+proc odd(
+  ref s: Str, method: Str, body: Str, st: Str, x0: Str, js: Str, v: Str, a: Str
+) -> api.Answer(map.Map(i64)) {
+  let all = vec.push(vec.push(vec.push(vec.push(vec.new(Str), method), body), st), x0);
+  let all = vec.push(vec.push(vec.push(all, js), v), a);
+  let m = for i in 0..vec.len(all) with m: map.Map(i64) = map.new(i64) { map.set(m, all[i], i) };
+  vec.free_all(all, Str.drop);
+  api.Answer.ok(m)
+}
+
+proc ask(ref method: Str, ref target: Str, ref body: Str) -> api.Reply {
+  let s = "shop";
+  let r = Shop.route(
+    s, method, target, body, list = list, one = one, newest = newest, add = add, remove = remove,
+    change = change, tag = tag, odd = odd
+  );
+  Str.drop(s);
+  match r {
+    none => api.Reply.reply(-1, "", ""),
+    some(r) => r,
+  }
+}
+
+proc send(ref c: Str, q: api.Request) -> api.Reply {
+  let request(method, target, body) = q;
+  let r = ask(method, target, body);
+  Str.drop(method);
+  Str.drop(target);
+  Str.drop(body);
+  r
+}
+
+// ----- The tests -----
+
+// Whether `found` is `want`, and says so if not.
+proc is(found: Str, want: Str) -> Bool {
+  let r = found == want;
+  if !r { std.print_line($"found:    {found}\nexpected: {want}") }
+  Str.drop(found);
+  Str.drop(want);
+  r
+}
+
+proc replied(method: Str, target: Str, body: Str, want: Str) -> Bool {
+  let reply(status, allow, text) = ask(method, target, body);
+  Str.drop(method);
+  Str.drop(target);
+  Str.drop(body);
+  let found = $"{status} {allow}{text}";
+  Str.drop(allow);
+  Str.drop(text);
+  is(found, want)
+}
+
+proc said(
+  ghost T: Own, a: api.Answer(T), to: proc(ref x: T) -> json.Value, free: proc(x: T)
+) -> Str {
+  match a {
+    ok(x) => {
+      let v = to(x);
+      free(x);
+      json.to_str(v)
+    },
+    failed(status, why) => std.append($"{status}: ", why),
+  }
+}
+
+proc text_of(a: api.Answer(Str)) -> Str { said(a, json.of_str, Str.drop) }
+
+proc sent(call: Shop, want: Str) -> Bool {
+  let q = Shop.request(call);
+  Shop.free(call);
+  let request(method, url, body) = q;
+  let found = $"{method} {url} {body}";
+  Str.drop(method);
+  Str.drop(url);
+  Str.drop(body);
+  is(found, want)
+}
+
+proc tagged(a: api.Answer(option.Option(i64))) -> Str {
+  match a {
+    ok(x) => match x {
+      none => "null",
+      some(n) => $"{n}",
+    },
+    failed(status, why) => std.append($"{status}: ", why),
+  }
+}
+
+proc test.what_a_client_sends() -> Bool {
+  let tags = vec.push(vec.push(vec.new(Str), "a b&c=1"), "ü%");
+  sent(
+    Shop.list(option.Option.some(Kind.poems), tags, 3, true, option.Option.some(0.5)),
+    "GET /books?kind=poetry&tag=a+b%26c%3D1&tag=%C3%BC%25&most=3&exact=true&max=0.5 "
+  ) && sent(Shop.one(-7), "GET /books/-7 ") && sent(Shop.newest, "GET /books/new ")
+    && sent(
+      Shop.add("T/\"", Kind.novel, 5, option.Owned.none()),
+      "POST /books {\"title\":\"T/\\\"\",\"kind\":\"novel\",\"price\":5}"
+    ) && sent(Shop.remove(1), "DELETE /books/1 ")
+    && sent(Shop.tag(3, "a/b ?#+"), "PATCH /books/3/tags/a%2Fb%20%3F%23%2B ")
+}
+
+proc a_book() -> Book {
+  Book.book(
+    1, "x", Kind.poems, vec.new(), option.Option.some(Rating.of(4)), Place.at(0.5, 1.0), vec.new()
+  )
+}
+
+proc test.there_and_back() -> Bool {
+  let u = "a connection";
+  let tags = vec.push(vec.push(vec.new(Str), "a b&c=1"), "1");
+  let all = Shop.call.list(
+    u, send, option.Option.some(Kind.poems), tags, 3, true, option.Option.some(0.5)
+  );
+  let r = is(
+    said(
+      all, proc(ref v: vec.Vec(Str)) => json.of_vec(Str, v, json.of_str),
+      proc(v: vec.Vec(Str)) => vec.free_all(v, Str.drop)
+    ),
+    "[\"a b&c=1\",\"1\",\"shop poems 3 true 0.5\"]"
+  ) && is(text_of(Shop.call.one(u, send, 7)), "\"book 7\"")
+    && is(text_of(Shop.call.one(u, send, 100)), "404: there is no \"100\"")
+    && is(text_of(Shop.call.newest(u, send)), "\"the newest\"")
+    && is(
+      text_of(Shop.call.add(u, send, "ä\n", Kind.poems, 0, option.Owned.some("n"))),
+      "\"ä\\n|poems|0|n\""
+    )
+    && is(
+      said(Shop.call.remove(u, send, 1), proc(ref x: Unit) => json.Value.null, proc(x: Unit) => x),
+      "null"
+    )
+    && is(
+      said(Shop.call.change(u, send, 5, a_book(), "me/you&"), Book.to_json, Book.free),
+      "{\"id\":5,\"title\":\"x\",\"kind\":\"poetry\",\"tags\":[\"me/you&\"],\"rating\":4,\"place\":{\"at\":{\"x\":0.5,\"y\":1.0}},\"like\":[]}",
+    ) && is(tagged(Shop.call.tag(u, send, 3, "a/b")), "3")
+    && is(tagged(Shop.call.tag(u, send, 2, "a/b")), "null")
+    && is(
+      said(
+        Shop.call.odd(u, send, "a", "b", "c", "d", "e", "f", "g"),
+        proc(ref m: map.Map(i64)) => json.of_map(i64, m, json.Value.int),
+        proc(m: map.Map(i64)) => map.drain(m, proc(x: i64) => Unit.unit)
+      ),
+      "{\"a\":0,\"b\":1,\"c\":2,\"d\":3,\"e\":4,\"f\":5,\"g\":6}"
+    );
+  Str.drop(u);
+  r
+}
+
+proc test.requests_that_are_wrong() -> Bool {
+  replied("GET", "/books", "", "200 [\"shop any 20 false\"]")
+    && replied("GET", "/books?", "", "200 [\"shop any 20 false\"]")
+    && replied("HEAD", "/books/7", "", "200 \"book 7\"")
+    && replied("GET", "/books?most=x", "", "400 {\"error\":\"most: a whole number is expected\"}")
+    && replied(
+      "GET", "/books?most=1&most=2", "", "400 {\"error\":\"most is there more than once\"}"
+    )
+    && replied(
+      "GET", "/books?%zz", "", "400 {\"error\":\"the query has a `%` without two digits\"}"
+    )
+    && replied(
+      "GET", "/books/9223372036854775808", "", "400 {\"error\":\"id: a whole number is expected\"}"
+    ) && replied("GET", "/books/7/8", "", "-1 ") && replied("GET", "/Books", "", "-1 ")
+    && replied("GET", "books", "", "-1 ") && replied("GET", "", "", "-1 ")
+    && replied("get", "/books", "", "405 GET, POST{\"error\":\"this is there for GET, POST\"}")
+    && replied(
+      "POST", "/books/new", "",
+      "405 GET, DELETE, PUT{\"error\":\"this is there for GET, DELETE, PUT\"}"
+    )
+    && replied(
+      "POST", "/books", "{",
+      "400 {\"error\":\"the body is no JSON: line 1, column 2: the text ends too early\"}"
+    ) && replied("POST", "/books", "", "400 {\"error\":\".title: is missing\"}")
+    && replied("POST", "/books", "[]", "400 {\"error\":\"an object is expected\"}")
+    && replied(
+      "POST", "/books", "{\"title\":\"a\",\"price\":-1}",
+      "400 {\"error\":\"this does not hold: 0 <= cents\"}"
+    )
+    && replied("POST", "/books", "{\"title\":\"a\",\"price\":1,\"more\":1}", "201 \"a|novel|1|-\"")
+    && replied("PUT", "/books/3?by=x", "", "400 {\"error\":\"the body: an object is expected\"}")
+    && replied("PUT", "/books/3", "{}", "400 {\"error\":\"the body: .id: is missing\"}")
+    && replied("DELETE", "/books/3", "anything", "204 ")
+}
+
+// An answer that is none: another server, a page that says what is wrong, or nothing at all.
+proc test.answers_that_are_wrong() -> Bool {
+  is(
+    text_of(Shop.answer.one(200, "5")),
+    "200: the answer is not what was expected: a string is expected"
+  )
+    && is(
+      text_of(Shop.answer.one(200, "")),
+      "200: the answer is not what was expected: a string is expected"
+    ) && is(text_of(Shop.answer.one(502, "<h1>Bad</h1>")), "502: <h1>Bad</h1>")
+    && is(text_of(Shop.answer.one(500, "{\"error\":\"why\"}")), "500: why")
+    && is(text_of(Shop.answer.one(302, "")), "302: ")
+    && is(text_of(Shop.answer.one(0, "connection refused")), "0: connection refused")
+}

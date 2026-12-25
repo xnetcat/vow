@@ -6,6 +6,7 @@ runs while the program is compiled, gets the type as data, and returns the text 
 code that you wrote.
 
 `cli` in [`std/cli.vow`](../std/cli.vow) is such a function: it makes the command line of a program out of a type ([`LIBRARY.md`](LIBRARY.md#stdclivow)).
+[`std/api.vow`](../std/api.vow) makes an HTTP API, and [`std/soa.vow`](../std/soa.vow) a container with one array for each field.
 
 ## An example
 
