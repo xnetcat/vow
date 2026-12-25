@@ -106,6 +106,10 @@ fn programs() -> Vec<(String, Option<String>)> {
         vow_files(&root().join(dir), &mut files);
     }
     out.extend(files.into_iter().map(|f| (f.display().to_string(), None)));
+    // The programs of the short forms are strings in their test.
+    let short = include_str!("short.rs").split("r#\"").skip(1).filter_map(|s| s.split("\"#").next());
+    let programs = short.filter(|s| s.contains("proc main()")).zip(1..);
+    out.extend(programs.map(|(text, n)| (format!("crates/cli/tests/short.rs, program {n}"), Some(text.to_string()))));
     out
 }
 

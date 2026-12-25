@@ -2010,6 +2010,10 @@ statement is compared.
 Where a first argument is left out (3.7), the text does not say its value. The comparison does not look at the value that the
 elaborator found. It appears in the types of the other arguments, and both checkers check those.
 
+The short forms of 3.7 in a statement are read by this parser, too, and compared with what they stand for. Where a value goes into
+a refinement type or out of it (5.11), the text says nothing. The comparison looks through the change, because the value
+is the same and both checkers check the types.
+
 The language server and the playground do not make this comparison.
 
 Accepted declarations are

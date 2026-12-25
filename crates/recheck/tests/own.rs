@@ -173,10 +173,10 @@ fn a_loop_keeps_what_is_outside() {
     all(&[
         ("ok", "proc f(s: Str) -> i64 { let n = loop (i: i64 = 0, n: i64 = 0) -> i64 { if i < 3 { continue(i + 1, n + Str.len(s)) } else { break(n) } }; Str.drop(s); n }"),
         ("ok", "proc f(s: Str) -> Str { loop (i: i64 = 0, t: Str = s) -> Str { if i < 3 { continue(i + 1, Str.push(t, 'a')) } else { break(t) } } }"),
-        ("E4106", "proc f(s: Str) -> i64 { loop (i: i64 = 0) -> i64 { Str.drop(s); break(i) } }"),
+        ("ok", "proc f(s: Str) -> i64 { loop (i: i64 = 0) -> i64 { Str.drop(s); break(i) } }"),
         ("E4106", "proc f(s: Str) -> i64 { loop (i: i64 = 0) -> i64 { if i < 3 { Str.drop(s); continue(i + 1) } else { Str.drop(s); break(0) } } }"),
+        ("ok", "proc f(s: Str) -> i64 { loop (i: i64 = 0) -> i64 { if i < 3 { continue(i + 1) } else { Str.drop(s); break(0) } } }"),
         // Where the ways out differ, that is said first.
-        ("E4102", "proc f(s: Str) -> i64 { loop (i: i64 = 0) -> i64 { if i < 3 { continue(i + 1) } else { Str.drop(s); break(0) } } }"),
         ("E4102", "proc f(s: Str) -> i64 { loop (i: i64 = 0, t: Str = s) -> i64 { if i < 3 { continue(i + 1, t) } else { break(0) } } }"),
         ("E4100", "proc f(s: Str) -> i64 { loop (i: i64 = 0, t: Str = s) -> i64 { if i < 3 { Str.drop(t); continue(i + 1, t) } else { Str.drop(t); break(0) } } }"),
         ("E4100", "proc f(s: Str) -> i64 { let n = loop (i: i64 = 0, t: Str = s) -> i64 { if i < 3 { continue(i + 1, t) } else { Str.drop(t); break(0) } }; Str.drop(s); n }"),
@@ -465,4 +465,142 @@ fn no_large_value_is_computed_to_find_a_function_type() {
         ),
     ];
     all(&cases.iter().map(|s| ("ok", s.as_str())).collect::<Vec<_>>());
+}
+
+/// The short forms (docs/LANGUAGE.md 3.4 and 3.7) with owned values: what each consumes, and where it does so twice, never or
+/// on one path only.
+#[test]
+fn short_forms_of_owned_values() {
+    let t = "type P { p(x: i64, y: i64) } type L : Own { l(a: Str, b: Str, n: i64) } type N : Own { n(l: L, items: vec.Vec(i64)) } \
+             type T : Own { leaf, node(s: Str), two(a: Str, b: Str) } type R : Own { r(s: Str, lo: i64, hi: i64, ghost ok: lo <= hi) } \
+             fn free(x: L) -> Unit { let l(a, b, n) = x; Str.drop(a); Str.drop(b) } fn size(ref t: T) -> i64 { 1 } \
+             fn T.free(t: T) -> Unit { match t { leaf => Unit.unit, node(s) => Str.drop(s), two(a, b) => { Str.drop(a); Str.drop(b) } } } \
+             fn both(ref t: T, u: T) -> T { u } ";
+    let cases = [
+        // `x with { .. }` takes an owned `x` apart: the other fields go into the new value.
+        ("ok", "fn f(x: L) -> L { x with { n = 1 } }"),
+        ("ok", "fn f(x: L) -> L { x with { n = Str.len(x.a) } }"),
+        ("ok", "fn f(x: L) -> L { x with { a = Str.push(x.a, 'a'), n = x.n } }"),
+        ("ok", "fn f(x: L) -> L { x with { a = x.b, b = x.a } }"),
+        ("ok", "fn f(x: L, s: Str) -> L { x with { a = { Str.drop(x.a); s } } }"),
+        ("ok", "fn f(v: N) -> N { v with { items = vec.push(v.items, 1) } }"),
+        ("ok", "fn f(v: N) -> N { v with { l = v.l with { a = Str.push(v.l.a, 'a') } } }"),
+        ("ok", "fn f(x: R) -> R { x with { lo = x.hi } }"),
+        ("E4101", "fn f(x: L) -> L { x with { a = \"x\" } }"),
+        ("E4101", "fn f(x: L, s: Str) -> L { x with { n = 1 } }"),
+        ("E4101", "fn f(v: N) -> N { v with { l = L.l(\"\", \"\", 0) } }"),
+        ("E4100", "fn f(x: L, s: Str) -> L { x with { a = { Str.drop(s); x.a }, b = { Str.drop(x.b); s } } }"),
+        ("E4100", "fn f(x: L) -> L { x with { a = x.b } }"),
+        ("E4100", "fn f(x: L) -> L { let y = x with { n = 1 }; free(x); y }"),
+        ("E4100", "fn f(x: L) -> L { free(x); x with { n = 1 } }"),
+        ("E4103", "fn f(ref x: L) -> L { x with { n = 1 } }"),
+        ("E4102", "fn f(b: Bool, x: L) -> L { x with { a = if b { x.a } else { \"\" } } }"),
+        // `match ref x` leaves `x` with its owner.
+        ("ok", "fn f(x: T) -> i64 { let n = match ref x { node(s) => Str.len(s), two(a, _) => Str.len(a), _ => 0 }; T.free(x); n }"),
+        ("ok", "fn f(x: T) -> T { let n = match ref x { leaf => 0, more => size(more) }; x }"),
+        ("ok", "fn f(x: L) -> i64 { let n = match ref x { l(a, _, n) => n + 0 }; free(x); n }"),
+        ("E4101", "fn f(x: T) -> i64 { match ref x { node(s) => Str.len(s), _ => 0 } }"),
+        ("E4103", "fn f(x: T) -> Str { let s = match ref x { node(s) => s, _ => \"\" }; T.free(x); s }"),
+        ("E4100", "fn f(x: T) -> i64 { T.free(x); match ref x { node(s) => Str.len(s), _ => 0 } }"),
+        ("E4100", "fn f(x: T) -> i64 { match ref x { node(s) => { T.free(x); Str.len(s) }, _ => { T.free(x); 0 } } }"),
+        // `other` is the whole value, which the arm owns.
+        ("ok", "fn f(x: T) -> T { match x { leaf => T.node(\"\"), other => other } }"),
+        ("ok", "fn f(x: T) -> i64 { match x { leaf => 0, other => { let n = size(other); T.free(other); n } } }"),
+        ("ok", "fn f(ref x: T) -> i64 { match x { leaf => 0, other => size(other) } }"),
+        ("ok", "fn f(x: T) -> T { match T.node(\"\") { leaf => x, other => { T.free(x); other } } }"),
+        ("E4101", "fn f(x: T) -> i64 { match x { leaf => 0, other => size(other) } }"),
+        ("E4100", "fn f(x: T) -> T { match x { leaf => T.leaf, other => { T.free(other); other } } }"),
+        ("E4102", "fn f(x: T) -> T { match x { leaf => T.leaf, other => { T.free(x); other } } }"),
+        ("E4103", "fn f(ref x: T) -> T { match x { leaf => T.leaf, other => other } }"),
+        ("E4105", "fn f(x: T) -> T { match x { leaf => T.leaf, other => both(other, other) } }"),
+    ];
+    let cases = cases.map(|(c, s)| (c, format!("{t}{s}")));
+    all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
+}
+
+/// What a call takes is read first, and `break`, `&&` and `||` may consume what is outside (docs/LANGUAGE.md 7.3).
+#[test]
+fn reads_before_a_value_is_given_away() {
+    let t = "fn put(v: vec.Vec(i64), i: i64, x: i64) -> vec.Vec(i64) where i in 0..vec.len(v) { vec.set(v, i, x) } \
+             fn keep(ref a: Str, b: Str) -> Str { b } fn use(a: Str, n: i64) -> Unit { Str.drop(a) } \
+             fn drop_n(a: Str) -> i64 { Str.drop(a); 0 } fn sum(a: i64, b: i64) -> i64 { a } ";
+    let cases = [
+        ("ok", "fn f(v: vec.Vec(i64), i: i64) -> vec.Vec(i64) where i in 0..vec.len(v), v[i] in 0..9 { put(v, i, v[i] + 1) }"),
+        ("ok", "fn f(s: Str) -> Unit { use(s, Str.len(s)) }"),
+        ("ok", "fn f(s: Str) -> i64 { sum(drop_n(s), Str.len(s)) }"),
+        ("ok", "proc f(s: Str) -> Unit { let n = loop (i: i64 = 0, t: Str = s) -> i64 { if i in 0..3 { continue(Str.len(t) * 0 + i + 1, t) } else { Str.drop(t); break(i) } }; Unit.unit }"),
+        ("E4105", "fn f(s: Str) -> Str { keep(s, s) }"),
+        ("E4100", "fn f(s: Str) -> Unit { use(s, drop_n(s)) }"),
+        ("E4103", "fn f(ref s: Str) -> Unit { use(s, Str.len(s)) }"),
+        ("ok", "proc f(s: Str) -> Str { loop (i: i64 = 0) -> Str { if i < 3 { continue(i + 1) } else { break(s) } } }"),
+        ("ok", "proc f(s: Str, t: Str) -> Str { loop (i: i64 = 0) -> Str { if i < 3 { continue(i + 1) } else { Str.drop(t); break(s) } } }"),
+        ("ok", "proc f(s: Str) -> i64 { loop (i: i64 = 0) -> i64 { if i < Str.len(s) { continue(i + 1) } else { let n = Str.len(s); Str.drop(s); break(n) } } }"),
+        ("E4102", "proc f(s: Str) -> Str { loop (i: i64 = 0) -> Str { if i < 3 { break(\"\") } else { break(s) } } }"),
+        ("E4100", "proc f(s: Str) -> Str { let t = loop (i: i64 = 0) -> Str { if i < 3 { continue(i + 1) } else { break(s) } }; Str.drop(s); t }"),
+        ("E4106", "proc f(s: Str) -> Str { loop (i: i64 = 0) -> Str { if i < 3 { Str.drop(s); continue(i + 1) } else { break(s) } } }"),
+        ("E4103", "proc f(ref s: Str) -> Str { loop (i: i64 = 0) -> Str { if i < 3 { continue(i + 1) } else { break(s) } } }"),
+        ("ok", "fn f(b: Bool, s: Str) -> Bool { b && { Str.drop(s); true } }"),
+        ("ok", "fn f(b: Bool, s: Str) -> Bool { b || { let n = Str.len(s); Str.drop(s); n == 2 } }"),
+        ("ok", "fn f(b: Bool, s: Str, t: Str) -> Bool { b && { Str.drop(s); b } && { Str.drop(t); true } }"),
+        ("E4100", "fn f(b: Bool, s: Str) -> Bool { let c = b && { Str.drop(s); true }; Str.drop(s); c }"),
+        ("E4101", "fn f(b: Bool, s: Str) -> Bool { b && Str.len(s) == 2 }"),
+        ("E4100", "fn f(b: Bool, s: Str) -> Bool { b && { Str.drop(s); Str.drop(s); true } }"),
+        ("E4103", "fn f(b: Bool, ref s: Str) -> Bool { b && { Str.drop(s); true } }"),
+        // The first part always runs, so nothing is made up for the second one.
+        ("E4101", "fn f(b: Bool, s: Str) -> Bool { b && true }"),
+    ];
+    let cases = cases.map(|(c, s)| (c, format!("{t}{s}")));
+    all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
+}
+
+/// `for` is a loop (docs/LANGUAGE.md 6.6): it carries what stands after `with`, looks at the elements, and keeps what is outside.
+#[test]
+fn rounds_of_owned_values() {
+    all(&[
+        ("ok", "proc f(v: vec.Vec(i64)) -> vec.Vec(i64) { for i in 0..3 with w: vec.Vec(i64) = v { vec.push(w, i) } }"),
+        ("ok", "proc f(s: Str) -> i64 { let n = for i in 0..3 with n: i64 = 0 { Str.len(s) }; Str.drop(s); n }"),
+        ("ok", "proc f(v: vec.Vec(Str)) -> vec.Vec(Str) { let n = for x in v with n: i64 = 0 { Str.len(x) }; v }"),
+        ("ok", "proc f(ref v: vec.Vec(Str)) -> Str { for x in v with s: Str = \"\" { Str.drop(s); Str.clone(x) } }"),
+        ("ok", "proc f(ref v: vec.Vec(i64)) -> vec.Vec(i64) { for x in v with w: vec.Vec(i64) = vec.new() { if x == 3 { break(w) } else { vec.push(w, x) } } }"),
+        ("ok", "proc f(s: Str) -> Str { for i in 0..=9 with t: Str = s { if i == 3 { continue(t) } else { Str.push(t, 'a') } } }"),
+        ("E4102", "proc f(s: Str) { for i in 0..3 { Str.drop(s) } }"),
+        ("E4101", "proc f(s: Str) { for i in 0..3 { Str.len(s); } }"),
+        ("E4102", "proc f(s: Str) -> Str { for i in 0..3 with t: Str = s { \"\" } }"),
+        ("E4100", "proc f(s: Str) -> Str { for i in 0..3 with t: Str = s { Str.drop(t); t } }"),
+        ("E4100", "proc f(s: Str) -> Str { let r = for i in 0..3 with t: Str = s { t }; Str.drop(s); r }"),
+        ("E4102", "proc f(s: Str) -> Str { for i in 0..3 with t: Str = s { if i == 1 { break(\"\") } else { t } } }"),
+        ("E4103", "proc f(ref s: Str) -> Str { for i in 0..3 with t: Str = s { t } }"),
+        ("E4101", "proc f(v: vec.Vec(Str)) { for x in v { Str.len(x); } }"),
+    ]);
+}
+
+/// A value goes into a refinement of an owned type and out of it (docs/LANGUAGE.md 5.11), and has one owner all the way.
+#[test]
+fn refinements_of_owned_types() {
+    let t = "type Full : Own = vec.Vec(i64) where 0 < vec.len(self) type Big : Own = Full where 2 <= vec.len(self) \
+             type L : Own { l(s: Str, n: i64) } type One : Own = L where self.n == 1 type M = i64 where 0 <= self \
+             fn len(ref v: Full) -> i64 { vec.len(v) } fn free(v: Full) -> Unit { vec.drop(v) } fn two(a: Full, b: Full) -> Unit { free(a); free(b) } ";
+    let cases = [
+        ("ok", "fn f(v: vec.Vec(i64)) -> Full where 0 < vec.len(v) { v }"),
+        ("ok", "fn f(v: Full) -> vec.Vec(i64) { v }"),
+        ("ok", "fn f(v: Big) -> Unit { let n = len(v); vec.drop(v) }"),
+        ("ok", "fn f(ref v: Big) -> i64 { v[0] + 0 * v[1] }"),
+        ("ok", "fn f(v: vec.Vec(i64)) -> Full { let w: Full = vec.push(v, 1); w }"),
+        ("ok", "fn f(x: One) -> L { x with { n = 2 } }"),
+        ("ok", "fn f(x: One, s: Str) -> One { x with { s = { Str.drop(x.s); s } } }"),
+        ("ok", "fn f(x: One) -> i64 { match x { l(s, n) => { Str.drop(s); n } } }"),
+        ("ok", "fn f(v: Str, m: M) -> M { Str.drop(v); m }"),
+        ("ok", "proc f(v: Full) -> Full { for i in 0..3 with w: Full = v { w } }"),
+        ("E4101", "fn f(v: Full) -> i64 { len(v) }"),
+        ("E4101", "fn f(v: Full) -> i64 { v[0] }"),
+        ("E4101", "fn f(x: One) -> i64 { x.n }"),
+        ("E4100", "fn f(v: Full) -> Unit { two(v, v) }"),
+        ("E4100", "fn f(v: Full) -> vec.Vec(i64) { free(v); v }"),
+        ("E4100", "fn f(v: vec.Vec(i64)) -> Full where 0 < vec.len(v) { vec.drop(v); v }"),
+        ("E4100", "fn f(v: Full) -> Unit { let w: vec.Vec(i64) = v; vec.drop(w); free(v) }"),
+        ("E4103", "fn f(ref v: vec.Vec(i64)) -> Full where 0 < vec.len(v) { v }"),
+        ("E4102", "fn f(b: Bool, v: Full) -> i64 { if b { free(v); 1 } else { 0 } }"),
+    ];
+    let cases = cases.map(|(c, s)| (c, format!("{t}{s}")));
+    all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
 }

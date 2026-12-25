@@ -5,7 +5,10 @@
 //! It reads the expressions of 3.2 as far as a statement can have them. A loop, a `provide`, a nested pattern
 //! or a text with values in a statement is [`Unread`], which is reported and never taken for equal.
 
+use vow_core::builtins::{REFINED, REFINED_VALUE};
 use vow_core::{Mult, Span};
+
+use crate::text;
 
 /// An expression as it is written.
 #[derive(Clone, Debug)]
@@ -24,6 +27,17 @@ pub(crate) enum Expr<'s> {
     At(Box<Expr<'s>>, Box<Expr<'s>>),
     /// An operator of 3.3 between two operands.
     Two(&'s str, Box<Expr<'s>>, Box<Expr<'s>>),
+    /// `value in lo..hi`, or with `..=` when `closed`.
+    Within {
+        value: Box<Expr<'s>>,
+        lo: Box<Expr<'s>>,
+        hi: Box<Expr<'s>>,
+        closed: bool,
+    },
+    /// `value in "+-"`
+    Among(Box<Expr<'s>>, Vec<u8>),
+    /// `value with { f = new }`
+    With(Box<Expr<'s>>, Vec<(&'s str, Expr<'s>)>),
     Not(Box<Expr<'s>>),
     Minus(Box<Expr<'s>>),
     Arrow(Vec<Param<'s>>, Box<Expr<'s>>),
@@ -162,93 +176,10 @@ struct Token<'s> {
 }
 
 /// Longer ones first.
-const SIGNS: [&str; 36] = [
-    "==.", "!=.", "<=.", ">=.", "->", "=>", "==", "!=", "<=", ">=", "<.", ">.", "+.", "-.", "*.", "/.", "&&", "||", "(", ")", "[", "]",
-    "{", "}", ",", ";", ":", ".", "=", "<", ">", "+", "-", "*", "!", "?",
+const SIGNS: [&str; 38] = [
+    "==.", "!=.", "<=.", ">=.", "..=", "..", "->", "=>", "==", "!=", "<=", ">=", "<.", ">.", "+.", "-.", "*.", "/.", "&&", "||", "(", ")",
+    "[", "]", "{", "}", ",", ";", ":", ".", "=", "<", ">", "+", "-", "*", "!", "?",
 ];
-
-/// The bytes of the literal whose first `"` or `'` is at `at`, and where it ends.
-fn literal(text: &str, at: usize) -> Option<(Vec<u8>, usize)> {
-    let src = text.as_bytes();
-    let quote = src[at];
-    let mut out = Vec::new();
-    let mut i = at + 1;
-    loop {
-        let c = *src.get(i)?;
-        i += 1;
-        match c {
-            b'\n' => return None,
-            c if c == quote => return Some((out, i)),
-            b'\\' => {
-                let e = *src.get(i)?;
-                i += 1;
-                match e {
-                    b'n' => out.push(b'\n'),
-                    b't' => out.push(b'\t'),
-                    b'r' => out.push(b'\r'),
-                    b'0' => out.push(0),
-                    b'\\' | b'"' | b'\'' => out.push(e),
-                    b'x' => {
-                        out.push(u8::from_str_radix(text.get(i..i + 2)?, 16).ok()?);
-                        i += 2;
-                    }
-                    b'u' => {
-                        let rest = text.get(i..)?.strip_prefix('{')?;
-                        let digits = &rest[..rest.find('}')?];
-                        let c = char::from_u32(u32::from_str_radix(digits, 16).ok()?)?;
-                        out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
-                        i += digits.len() + 2;
-                    }
-                    _ => return None,
-                }
-            }
-            c => out.push(c),
-        }
-    }
-}
-
-/// The end of the text with values whose first `"` is at `at`: a brace in it opens an expression, in which there
-/// can be texts again.
-fn end_of_values(src: &[u8], at: usize) -> Option<usize> {
-    // `true` for a text, `false` for an expression in braces.
-    let mut inside = vec![true];
-    let mut i = at + 1;
-    while let Some(text) = inside.last().copied() {
-        let c = *src.get(i)?;
-        i += 1;
-        match (text, c) {
-            (_, b'\n') => return None,
-            (true, b'\\') => i += 1,
-            (true, b'"') => {
-                inside.pop();
-            }
-            (true, b'{') if src.get(i) == Some(&b'{') => i += 1,
-            (_, b'{') => inside.push(false),
-            (false, b'}') => {
-                inside.pop();
-            }
-            (false, b'$') if src.get(i) == Some(&b'"') => {
-                i += 1;
-                inside.push(true);
-            }
-            (false, b'"') => {
-                while *src.get(i)? != b'"' {
-                    i += if src[i] == b'\\' { 2 } else { 1 };
-                }
-                i += 1;
-            }
-            (false, b'\'') => {
-                i += if *src.get(i)? == b'\\' { 2 } else { 1 };
-                while *src.get(i)? != b'\'' {
-                    i += 1;
-                }
-                i += 1;
-            }
-            _ => {}
-        }
-    }
-    Some(i)
-}
 
 /// The number that starts at `at`, and where it ends.
 fn number(text: &str, at: usize) -> (Tok<'_>, usize) {
@@ -298,21 +229,28 @@ fn tokens(text: &str) -> Vec<Token<'_>> {
                 }
                 continue;
             }
-            b'"' => match literal(text, i) {
+            b'r' if text::hashes(src, i + 1).is_some() => match text::hashes(src, i + 1).and_then(|n| text::raw(text, i, n)) {
                 Some((bytes, end)) => {
                     i = end;
                     Tok::Text(bytes)
                 }
                 None => Tok::Other,
             },
-            b'\'' => match literal(text, i) {
+            b'"' => match if text::has_lines(src, i) { text::lines(text, i, 0, false) } else { text::literal(text, i) } {
+                Some((bytes, end)) => {
+                    i = end;
+                    Tok::Text(bytes)
+                }
+                None => Tok::Other,
+            },
+            b'\'' => match text::literal(text, i) {
                 Some((bytes, end)) if bytes.len() == 1 => {
                     i = end;
                     Tok::Int(bytes[0].into())
                 }
                 _ => Tok::Other,
             },
-            b'$' if src.get(i + 1) == Some(&b'"') => match end_of_values(src, i + 1) {
+            b'$' if src.get(i + 1) == Some(&b'"') => match text::end_of_values(text, i + 1) {
                 Some(end) => {
                     i = end;
                     Tok::Values
@@ -535,7 +473,17 @@ impl<'s> Reader<'s> {
         self.at = from;
         let mut depth = 0i32;
         while *self.peek() != Tok::End {
-            let end = self.at > from && matches!(self.toks[self.at - 1].tok, Tok::Sign("}" | ";" | ")"));
+            let end = self.at > from
+                && match &self.toks[self.at - 1].tok {
+                    Tok::Sign("}" | ";" | ")") => true,
+                    // The condition of a refinement can end with anything. In it no name stands behind these words.
+                    Tok::Word("if" | "match" | "in" | "export" | "extern" | "builtin") | Tok::Sign(_) => false,
+                    _ => match self.toks.get(self.at + 1).map(|t| &t.tok) {
+                        Some(Tok::Word(w)) => !matches!(*w, "in" | "with" | "as" | "returns" | "where" | "derive"),
+                        Some(Tok::Sign("{")) => self.is_word("rec"),
+                        _ => false,
+                    },
+                };
             if depth == 0 && end && matches!(self.peek(), Tok::Word(w) if FIRST.contains(w)) {
                 return;
             }
@@ -710,15 +658,26 @@ impl<'s> Reader<'s> {
     fn data(&mut self) -> R<Says<'s>> {
         let params = self.params_if_any()?;
         let sort = if self.sign(":") { self.sort()? } else { Sort::Type(0) };
-        self.need("{")?;
-        let ctors = self.list("}", |r| {
-            let name = r.identifier()?;
-            let mut fields = r.params_if_any()?;
-            if r.word("where") {
-                fields.push(r.condition()?);
+        let ctors = if self.sign("=") {
+            // A refinement is the type `{ of(self: base) where condition }` (5.11).
+            let base = Param { mult: Mult::Many, name: REFINED_VALUE, ty: self.expr()? };
+            if !self.word("where") {
+                return self.unread("a refinement without a condition");
             }
-            Ok((name, fields))
-        })?;
+            let fields = vec![base, self.condition()?];
+            self.sign(";");
+            vec![(REFINED, fields)]
+        } else {
+            self.need("{")?;
+            self.list("}", |r| {
+                let name = r.identifier()?;
+                let mut fields = r.params_if_any()?;
+                if r.word("where") {
+                    fields.push(r.condition()?);
+                }
+                Ok((name, fields))
+            })?
+        };
         if self.is_word("derive") && self.sign_after("(") {
             self.at += 1;
             self.skip()?;
@@ -841,6 +800,19 @@ impl<'s> Reader<'s> {
 
     fn comparison(&mut self) -> R<Expr<'s>> {
         let a = self.sum()?;
+        if self.word("in") {
+            if let Tok::Text(bytes) = self.peek() {
+                let bytes = bytes.clone();
+                self.at += 1;
+                return Ok(Expr::Among(Box::new(a), bytes));
+            }
+            let lo = Box::new(self.sum()?);
+            let closed = !self.sign("..");
+            if closed {
+                self.need("..=")?;
+            }
+            return Ok(Expr::Within { value: Box::new(a), lo, hi: Box::new(self.sum()?), closed });
+        }
         match self.operator(&["==", "!=", "<", "<=", ">", ">=", "==.", "!=.", "<.", "<=.", ">.", ">=."]) {
             Some(op) => Ok(Expr::Two(op, Box::new(a), Box::new(self.sum()?))),
             None => Ok(a),
@@ -897,6 +869,14 @@ impl<'s> Reader<'s> {
                 e = Expr::At(Box::new(e), Box::new(i));
             } else if self.sign(".") {
                 e = Expr::Field(Box::new(e), self.identifier()?);
+            } else if self.is_word("with") && self.sign_after("{") {
+                self.at += 2;
+                let new = self.list("}", |r| {
+                    let field = r.identifier()?;
+                    r.need("=")?;
+                    Ok((field, r.expr()?))
+                })?;
+                e = Expr::With(Box::new(e), new);
             } else if self.is_sign("?") {
                 return self.unread("a `?`");
             } else {
@@ -1010,6 +990,8 @@ impl<'s> Reader<'s> {
 
     fn cases(&mut self) -> R<Expr<'s>> {
         self.at += 1;
+        // Whether it takes an owned value apart is nothing that a statement could say.
+        self.word("ref");
         let on = Box::new(self.expr()?);
         let named = if self.word("as") { Some(self.identifier()?) } else { None };
         let with = if self.word("with") { Some(self.identifier()?) } else { None };
@@ -1058,6 +1040,12 @@ pub(crate) fn names(e: &Expr, f: &mut dyn FnMut(&[&str])) {
         Expr::At(a, b) | Expr::Two(_, a, b) => {
             names(a, f);
             names(b, f);
+        }
+        Expr::Among(a, _) => names(a, f),
+        Expr::Within { value, lo, hi, .. } => [value, lo, hi].into_iter().for_each(|e| names(e, f)),
+        Expr::With(value, new) => {
+            names(value, f);
+            new.iter().for_each(|(_, e)| names(e, f));
         }
         Expr::Arrow(ps, to) => {
             params(ps, f);

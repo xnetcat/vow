@@ -85,6 +85,7 @@ mod procs;
 mod read;
 pub mod statement;
 mod termination;
+mod text;
 
 use std::rc::Rc;
 

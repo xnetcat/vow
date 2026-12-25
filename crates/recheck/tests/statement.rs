@@ -74,7 +74,7 @@ impl Checked {
 
 /// The library that the programs below use.
 fn base() -> Checked {
-    Checked::library(&["builtins", "std", "eq", "vec"])
+    Checked::library(&["builtins", "std", "eq", "option", "vec"])
 }
 
 /// `text` is equal to what was checked for it, and each text of `changed` is not.
@@ -598,4 +598,359 @@ fn proofs_that_were_found_and_types_with_two_names() {
     .collect();
     let others: Vec<Vec<&str>> = cases.iter().map(|c| c.1.iter().map(String::as_str).collect()).collect();
     pairs(&cases.iter().zip(&others).map(|(c, o)| (c.0.as_str(), o.as_slice())).collect::<Vec<_>>());
+}
+
+/// The text `before` with `fn use` or whatever stands for `$` in it.
+fn with_changes<'a>(cases: &[(&'a str, &'a str, &[&'a str])]) {
+    let whole = |before: &str, says: &str| match before.split_once('$') {
+        Some((a, b)) => format!("{a}{says}{b}"),
+        None => format!("{before}{says}"),
+    };
+    let texts: Vec<(String, Vec<String>)> =
+        cases.iter().map(|(before, says, others)| (whole(before, says), others.iter().map(|o| whole(before, o)).collect())).collect();
+    let others: Vec<Vec<&str>> = texts.iter().map(|c| c.1.iter().map(String::as_str).collect()).collect();
+    pairs(&texts.iter().zip(&others).map(|(c, o)| (c.0.as_str(), o.as_slice())).collect::<Vec<_>>());
+}
+
+/// A lemma that `auto` proves by induction has a measure that nobody wrote (8.3). No other function has one.
+#[test]
+fn a_measure_that_nobody_wrote() {
+    let half = "fn half(n: i64) -> i64 decreases n { if n <= 1 { 0 } else { half(n - 2) + 1 } } ";
+    with_changes(&[
+        (
+            half,
+            "fn half_lo(n: i64) -> 0 <= half(n) && (n < 0 || half(n) <= n) { auto }",
+            &[
+                "fn half_lo(n: i64) -> 0 <= half(n) && (n < 0 || half(n) <= n) decreases n + 1 { auto }",
+                "fn half_lo(n: i64) -> 0 <= half(n) && (n < 0 || half(n) < n) { auto }",
+            ],
+        ),
+        ("fn down(n: i64) -> i64 $ { if n <= 0 { 0 } else { down(n - 1) } }", "decreases n", &["", "decreases n + 1", "decreases 0 - n"]),
+    ]);
+}
+
+#[test]
+fn refinement_types() {
+    let types = "type Month = i64 where self in 1..=12 type Summer = Month where 6 <= self && self <= 8 \
+                 type Below(n: i64) = i64 where self in 0..n type Yes = Bool where self \
+                 type P { p(x: i64, y: i64) } type Low = P where self.x < 100; type Full : Own = vec.Vec(i64) where 0 < vec.len(self) \
+                 fn plus(a: i64, b: i64) -> i64 { if a in 0..100 && b in 0..100 { a + b } else { 0 } } fn next(m: Month) -> Month { 1 } \
+                 fn at(ref v: vec.Vec(i64), i: Below(vec.len(v))) -> i64 { v[i] } ";
+    with_changes(&[
+        (
+            "",
+            "type Month = i64 where 1 <= self && self <= 12",
+            &[
+                "type Month = i64 where 1 <= self && self <= 13",
+                "type Month = i64 where 1 <= self || self <= 12",
+                "type Month = i64 where 0 <= self && self <= 12",
+                "type Month = i64 where 1 <= self",
+                "type Month = Bool where 1 <= self && self <= 12",
+                "type Month : Own = i64 where 1 <= self && self <= 12",
+                "type Month(n: i64) = i64 where 1 <= self && self <= 12",
+                "type Month { of(self: i64) }",
+                "type Month { is(self: i64) where 1 <= self && self <= 12 }",
+            ],
+        ),
+        (
+            "",
+            "type At(n: i64, m: i64) = i64 where n <= self && self < m derive (eq, show)",
+            &[
+                "type At(m: i64, n: i64) = i64 where n <= self && self < m derive (eq, show)",
+                "type At(n: i64, m: i64) = i64 where m <= self && self < n derive (eq, show)",
+                "type At(n: i64, m: Bool) = i64 where n <= self && self < m derive (eq, show)",
+            ],
+        ),
+        (
+            types,
+            "type Big : Own = Full where 2 < vec.len(self)",
+            &["type Big : Own = vec.Vec(i64) where 2 < vec.len(self)", "type Big : Own = Full where 2 < vec.len(vec.new())"],
+        ),
+        // A value goes in and out without a word; which value, and of which type, is still said.
+        (
+            types,
+            "fn f(m: Month, s: Summer) -> i64 where m < s, next(s) == 3 { 1 }",
+            &[
+                "fn f(m: Summer, s: Summer) -> i64 where m < s, next(s) == 3 { 1 }",
+                "fn f(m: Month, s: Month) -> i64 where m < s, next(s) == 3 { 1 }",
+                "fn f(m: Month, s: Summer) -> i64 where s < m, next(s) == 3 { 1 }",
+                "fn f(m: Month, s: Summer) -> i64 where m < s, next(m) == 3 { 1 }",
+                "fn f(m: Month, s: Summer) -> i64 where m < s, s == 3 { 1 }",
+                "fn f(m: i64, s: Summer) -> i64 where m < s, next(s) == 3 { 1 }",
+            ],
+        ),
+        (
+            types,
+            "fn g(ref v: vec.Vec(i64), i: Below(vec.len(v))) -> Eq(i64, at(v, i), v[i]) { auto }",
+            &[
+                "fn g(ref v: vec.Vec(i64), i: Below(vec.len(v))) -> Eq(i64, at(v, i), v[0]) { auto }",
+                "fn g(ref v: vec.Vec(i64), i: Below(vec.len(v) + 1)) -> Eq(i64, at(v, i), v[i]) { auto }",
+                "fn g(ref v: vec.Vec(i64), i: i64) -> Eq(i64, at(v, i), v[i]) { auto }",
+            ],
+        ),
+        (
+            types,
+            "fn h(m: Month) -> i64 where next(m.self) == m { 1 }",
+            &[
+                "fn h(m: Month) -> i64 where next(m.self) == 12 { 1 }",
+                "fn h(m: Month) -> i64 where next(12) == m { 1 }",
+                "fn h(m: Month) -> i64 where m == m { 1 }",
+            ],
+        ),
+        (
+            types,
+            "fn k(l: Low, y: Yes) -> Low where l.x < l.y, if y { true } else { l.x == 3 } { l }",
+            &[
+                "fn k(l: Low, y: Yes) -> Low where l.y < l.x, if y { true } else { l.x == 3 } { l }",
+                "fn k(l: Low, y: Yes) -> P where l.x < l.y, if y { true } else { l.x == 3 } { l }",
+                "fn k(l: Low, y: Yes) -> Low where l.x < l.y, if y { true } else { l.y == 3 } { l }",
+                "fn k(l: P, y: Yes) -> Low where l.x < l.y, if y { true } else { l.x == 3 } { l }",
+            ],
+        ),
+        (
+            types,
+            "fn n(ref v: Full) -> Eq(i64, v[0], vec.at(v, 0)) { auto }",
+            &[
+                "fn n(ref v: Full) -> Eq(i64, v[0], vec.at(v, 1)) { auto }",
+                "fn n(ref v: vec.Vec(i64)) -> Eq(i64, v[0], vec.at(v, 0)) { auto }",
+            ],
+        ),
+        (
+            types,
+            "fn e(m: Month, x: i64) -> i64 where Month.of(3) == m, Month.of(m) == x { 1 }",
+            &[
+                "fn e(m: Month, x: i64) -> i64 where Month.of(4) == m, Month.of(m) == x { 1 }",
+                "fn e(m: Month, x: i64) -> i64 where Month.of(3) == m, Month.of(3) == x { 1 }",
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn ranges_and_sets_of_bytes() {
+    let before = "fn sq(n: i64) -> i64 { if n in 0..9 { n * n } else { 0 } } ";
+    with_changes(&[
+        (
+            before,
+            "fn f(x: i64, n: i64) -> i64 where x in 0..n { x }",
+            &[
+                "fn f(x: i64, n: i64) -> i64 where x in 0..=n { x }",
+                "fn f(x: i64, n: i64) -> i64 where x in 1..n { x }",
+                "fn f(x: i64, n: i64) -> i64 where n in 0..n { x }",
+                "fn f(x: i64, n: i64) -> i64 where x in 0..x { x }",
+                "fn f(x: i64, n: i64) -> i64 where x in 0..n - 1 { x }",
+                "fn f(x: i64, n: i64) -> i64 where !(x in 0..n) { x }",
+            ],
+        ),
+        (
+            before,
+            "fn f(x: i64) -> i64 where sq(x + 1) in x..=sq(x) + 1 { x }",
+            &[
+                "fn f(x: i64) -> i64 where sq(x + 2) in x..=sq(x) + 1 { x }",
+                "fn f(x: i64) -> i64 where sq(x + 1) in x..sq(x) + 1 { x }",
+                "fn f(x: i64) -> i64 where sq(x + 1) in x..=sq(x) { x }",
+                "fn f(x: i64) -> i64 where x + 1 in x..=sq(x) + 1 { x }",
+            ],
+        ),
+        (
+            before,
+            r#"fn f(b: i64) -> i64 where b in "+-*" { b }"#,
+            &[
+                r#"fn f(b: i64) -> i64 where b in "+-" { b }"#,
+                r#"fn f(b: i64) -> i64 where b in "+-*/" { b }"#,
+                r#"fn f(b: i64) -> i64 where b in "-+*" { b }"#,
+                r#"fn f(b: i64) -> i64 where b == '+' { b }"#,
+                r#"fn f(b: i64) -> i64 where 43 in "+-*" { b }"#,
+            ],
+        ),
+    ]);
+    pairs(&[(
+        r##"fn f(b: i64) -> i64 where b in r#""\"#, b - 1 in "a" { b }"##,
+        &[
+            r##"fn f(b: i64) -> i64 where b in r#"\""#, b - 1 in "a" { b }"##,
+            r##"fn f(b: i64) -> i64 where b in r#""\"#, b - 1 in "b" { b }"##,
+        ],
+    )]);
+}
+
+#[test]
+fn comparisons_by_type() {
+    let types = "type K { a, b(n: i64) } derive (eq) type L { a, b(n: i64) } derive (eq) type T : Own { t(s: Str) } derive (eq, free) \
+                 type M = i64 where 0 <= self fn M.eq(a: M, b: M) -> Bool { true } fn other(x: K, y: K) -> Bool { true } ";
+    with_changes(&[
+        (
+            types,
+            "fn f(x: K, y: K) -> i64 where x == y { 1 }",
+            &[
+                "fn f(x: K, y: K) -> i64 where x != y { 1 }",
+                "fn f(x: K, y: K) -> i64 where y == x { 1 }",
+                "fn f(x: K, y: K) -> i64 where other(x, y) { 1 }",
+                "fn f(x: L, y: L) -> i64 where x == y { 1 }",
+                "fn f(x: K, y: K) -> i64 where x == K.a { 1 }",
+            ],
+        ),
+        (types, "fn f(x: K, y: K) -> i64 where other(x, y) { 1 }", &["fn f(x: K, y: K) -> i64 where x == y { 1 }"]),
+        (types, "fn f(x: K, y: K) -> i64 where K.eq(x, y) { 1 }", &["fn f(x: K, y: K) -> i64 where L.eq(x, y) { 1 }"]),
+        (
+            types,
+            r#"fn f(ref s: Str, b: Bool, ref t: T) -> i64 where s == "ab", b == (s != "c"), t == t { 1 }"#,
+            &[
+                r#"fn f(ref s: Str, b: Bool, ref t: T) -> i64 where s == "ac", b == (s != "c"), t == t { 1 }"#,
+                r#"fn f(ref s: Str, b: Bool, ref t: T) -> i64 where s == "ab", b == (s == "c"), t == t { 1 }"#,
+                r#"fn f(ref s: Str, b: Bool, ref t: T) -> i64 where s == "ab", b != (s != "c"), t == t { 1 }"#,
+                r#"fn f(ref s: Str, b: Bool, ref t: T) -> i64 where s == "ab", b == (s != "c"), t != t { 1 }"#,
+            ],
+        ),
+        // The numbers are compared, and not what `M.eq` says.
+        (types, "fn f(x: M, y: M) -> i64 where x == y { 1 }", &["fn f(x: M, y: M) -> i64 where M.eq(x, y) { 1 }"]),
+        (types, "fn f(x: M, y: M) -> i64 where M.eq(x, y) { 1 }", &["fn f(x: M, y: M) -> i64 where x == y { 1 }"]),
+    ]);
+}
+
+#[test]
+fn values_with_new_fields() {
+    let types = "type P { p(x: i64, y: i64) } type Q { p(x: i64, y: i64) } type R { r(at: P, lo: i64, hi: i64) where lo <= hi } \
+                 fn mk(n: i64) -> P { P.p(n, n) } fn sum(q: P) -> i64 { 0 } fn right(q: P, n: i64) -> P { q } \
+                 type Adult = P where 18 <= self.x fn x_of(ghost T: Type, a: T, b: T) -> i64 { 1 } ";
+    with_changes(&[
+        (
+            types,
+            "fn f(a: P, b: P) -> i64 where sum(a with { x = a.y + 0 }) == 0 { 1 }",
+            &[
+                "fn f(a: P, b: P) -> i64 where sum(b with { x = a.y + 0 }) == 0 { 1 }",
+                "fn f(a: P, b: P) -> i64 where sum(a with { x = b.y + 0 }) == 0 { 1 }",
+                "fn f(a: P, b: P) -> i64 where sum(a with { x = a.x + 0 }) == 0 { 1 }",
+                "fn f(a: P, b: P) -> i64 where sum(a with { y = a.y + 0 }) == 0 { 1 }",
+                "fn f(a: P, b: P) -> i64 where sum(a with { x = a.y + 0, y = 0 }) == 0 { 1 }",
+                "fn f(a: P, b: P) -> i64 where sum(a) == 0 { 1 }",
+                "fn f(a: P, b: P) -> i64 where sum(P.p(a.y + 0, b.y)) == 0 { 1 }",
+            ],
+        ),
+        // Each field is new, and only the type of the old value counts.
+        (
+            types,
+            "fn f(a: P, b: Q) -> i64 where sum(a with { y = 1, x = 2 }) == 0 { 1 }",
+            &[
+                "fn f(a: P, b: Q) -> i64 where sum(a with { y = 2, x = 1 }) == 0 { 1 }",
+                "fn f(a: P, b: Q) -> i64 where sum(b with { y = 1, x = 2 }) == 0 { 1 }",
+                "fn f(a: P, b: Q) -> i64 where sum(a.x with { y = 1, x = 2 }) == 0 { 1 }",
+                "fn f(a: P, b: Q) -> i64 where sum(a with { y = 1 }) == 0 { 1 }",
+                "fn f(a: P, b: Q) -> i64 where sum(a with { y = 1, x = 2, z = 3 }) == 0 { 1 }",
+            ],
+        ),
+        (
+            types,
+            "fn f(n: i64, r: R) -> i64 where sum(mk(n) with { x = 3 } with { y = n }) == sum(r.at with { y = r.at.x }) { 1 }",
+            &[
+                "fn f(n: i64, r: R) -> i64 where sum(mk(n) with { y = n } with { x = 3 }) == sum(r.at with { y = r.at.x }) { 1 }",
+                "fn f(n: i64, r: R) -> i64 where sum(mk(3) with { x = 3 } with { y = n }) == sum(r.at with { y = r.at.x }) { 1 }",
+                "fn f(n: i64, r: R) -> i64 where sum(mk(n) with { x = 4 } with { y = n }) == sum(r.at with { y = r.at.x }) { 1 }",
+                "fn f(n: i64, r: R) -> i64 where sum(mk(n) with { x = 3 } with { y = n }) == sum(r.at with { y = r.at.y }) { 1 }",
+                "fn f(n: i64, r: R) -> i64 where sum(mk(n) with { x = 3 } with { y = n }) == sum(mk(r.lo) with { y = r.at.x }) { 1 }",
+            ],
+        ),
+        // The proof is found again, and one written by hand is another text.
+        (
+            types,
+            "fn f(r: R) -> i64 where (r with { lo = r.hi }).lo == 0 { 1 }",
+            &[
+                "fn f(r: R) -> i64 where (r with { lo = r.hi }).hi == 0 { 1 }",
+                "fn f(r: R) -> i64 where (r with { hi = r.hi }).lo == 0 { 1 }",
+            ],
+        ),
+        (
+            types,
+            "fn f(a: Adult) -> i64 where sum(a with { y = a.x }) == 0 { 1 }",
+            &["fn f(a: Adult) -> i64 where sum(a with { y = a.y }) == 0 { 1 }", "fn f(a: Adult) -> i64 where sum(a) == 0 { 1 }"],
+        ),
+    ]);
+}
+
+#[test]
+fn names_for_the_rest_and_strings() {
+    let types = "type K { a, b(n: i64), c(n: i64) } fn see(k: K) -> i64 { 1 } fn mk(n: i64) -> K { K.b(n) } type W { w(k: K, n: i64) } \
+                 fn same(ref s: Str) -> Bool { true } ";
+    with_changes(&[
+        (
+            types,
+            "fn f(k: K, l: K) -> i64 where 0 < match k { b(n) => n, other => see(other) } { 1 }",
+            &[
+                "fn f(k: K, l: K) -> i64 where 0 < match k { b(n) => n, other => see(l) } { 1 }",
+                "fn f(k: K, l: K) -> i64 where 0 < match l { b(n) => n, other => see(other) } { 1 }",
+                "fn f(k: K, l: K) -> i64 where 0 < match k { c(n) => n, other => see(other) } { 1 }",
+                "fn f(k: K, l: K) -> i64 where 0 < match k { b(n) => n, _ => 1 } { 1 }",
+                "fn f(k: K, l: K) -> i64 where 0 < match k { other => see(other) } { 1 }",
+            ],
+        ),
+        (
+            types,
+            "fn f(k: K, n: i64) -> i64 where 0 < match mk(n + 0) { a => 3, it => match it { b(k) => k, more => see(more) } } { 1 }",
+            &[
+                "fn f(k: K, n: i64) -> i64 where 0 < match mk(n + 1) { a => 3, it => match it { b(k) => k, more => see(more) } } { 1 }",
+                "fn f(k: K, n: i64) -> i64 where 0 < match mk(n + 0) { a => 3, it => match k { b(k) => k, more => see(more) } } { 1 }",
+                "fn f(k: K, n: i64) -> i64 where 0 < match mk(n + 0) { a => 3, it => match it { b(k) => k, more => see(k) } } { 1 }",
+            ],
+        ),
+        (
+            types,
+            "fn f(w: W) -> i64 where 0 < match w { w(k, n) => match k { a => n, _ => 1 } } { 1 }",
+            &[
+                "fn f(w: W) -> i64 where 0 < match w { w(k, n) => match k { a => 1, _ => n } } { 1 }",
+                "fn f(w: W) -> i64 where 0 < match w { w(k, n) => match w.k { a => n, _ => 1 } } { 1 }",
+            ],
+        ),
+        (
+            types,
+            r##"fn f(n: i64) -> i64 where same(r"\d+"), same(r#"a"b"#), same("a\"b\n") { 1 }"##,
+            &[
+                r##"fn f(n: i64) -> i64 where same("\\\\d+"), same(r#"a"b"#), same("a\"b\n") { 1 }"##,
+                r##"fn f(n: i64) -> i64 where same(r"\d+"), same(r#"a"c"#), same("a\"b\n") { 1 }"##,
+                r##"fn f(n: i64) -> i64 where same(r"\d+"), same(r#"a"b"#), same(r#"a\"b\n"#) { 1 }"##,
+            ],
+        ),
+        (
+            types,
+            "fn f(n: i64) -> i64 where same(\"\"\"\n    a\\tb \\\n      c\n\n    \\\"\"\"\n    \"\"\") { 1 }",
+            &[
+                "fn f(n: i64) -> i64 where same(\"\"\"\n    a\\tb \\\n      c\n\n    \\\"\"\"\n   \"\"\") { 1 }",
+                "fn f(n: i64) -> i64 where same(r\"\"\"\n    a\\tb \\\n      c\n\n    \\\"\"\"\n    \"\"\") { 1 }",
+                "fn f(n: i64) -> i64 where same(\"a\\tb c\\n\\n\\\"\\\"\\\"\") { 1 }",
+            ],
+        ),
+        (
+            types,
+            "fn f(n: i64) -> i64 where same(\"\"\"\n  a\\tb \\\n    c\n\n  \\\"\"\"\n  \"\"\") { 1 }",
+            &["fn f(n: i64) -> i64 where same(\"a\\tb   c\\n\\n\\\"\\\"\") { 1 }"],
+        ),
+        (
+            types,
+            "fn f(n: i64) -> i64 where same(\"a\\tb   c\\n\\n\\\"\\\"\\\"\") { 1 }",
+            &["fn f(n: i64) -> i64 where same(\"\"\"\n  a\\tb \\\n    c\n\n  \\\"\"\"\n\n  \"\"\") { 1 }"],
+        ),
+    ]);
+}
+
+/// The short forms in bodies are skipped, whatever brackets their strings have.
+#[test]
+fn bodies_with_every_short_form_are_skipped() {
+    let bodies = [
+        r##"for i in 0..n with s: i64 = 0 { s }"##,
+        r##"let a = r"}\"; let b = r#"}"{"#; 1"##,
+        "let a = \"\"\"\n  } \"quoted\" \\\"\"\" {\n  \"\"\"; 1",
+        "let a = r#\"\"\"\n  } \"\"\" { \\\n  \"\"\"#; 1",
+        "let a = $\"\"\"\n  }} {f(\"}\")} {{ {r\"}\\\"} { '}' } \\\"\n  \"\"\"; 1",
+        r###"let a = $"{f(r"}\")} }} {r#""}"#}"; 1"###,
+        r##"if x in '{'..='}' { 1 } else { 2 }"##,
+    ];
+    for body in bodies {
+        let text = format!("fn a(n: i64) -> i64 {{ {body} }} fn b(n: i64) -> i64 {{ 1 }}");
+        let mut s = Statements::default();
+        s.read(0, &text);
+        assert!(s.unread().is_empty() && s.written("a").is_some() && s.written("b").is_some(), "{body}: {:?}", s.unread());
+    }
+    // After a refinement that is not understood the next declaration is read.
+    let mut s = Statements::default();
+    s.read(0, "type A = i64 where self in loop\ntype B = i64 where self in 0..2 export fn b(service: i64) -> i64 { 1 }");
+    assert_eq!(s.unread().iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["A"]);
+    assert!(s.written("B").is_some() && s.written("b").is_some());
 }

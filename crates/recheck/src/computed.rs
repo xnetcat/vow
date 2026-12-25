@@ -18,7 +18,7 @@ use crate::env::*;
 use crate::machine::{Ctx, Entry, Machine, R};
 use crate::own::type_of;
 use crate::read::{Binder, Expr};
-use crate::statement::{at_variable, found, same_mult, Look, Means, Written};
+use crate::statement::{at_variable, found, is_refinement, same_mult, Look, Means, Written, MOST_LAYERS};
 use crate::{decl_terms, Core, FUEL};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -111,7 +111,7 @@ pub(crate) fn is_computed(e: &Expr, is_function: &dyn Fn(&str) -> bool, is_given
             Expr::Name(path) => is_elim(path) || is_function(&path.join(".")),
             f => is_computed(f, is_function, is_given) || matches!(f, Expr::Lambda(..)),
         },
-        Expr::If { .. } | Expr::Let { .. } | Expr::Match { .. } | Expr::Field(..) | Expr::At(..) => true,
+        Expr::If { .. } | Expr::Let { .. } | Expr::Match { .. } | Expr::Field(..) | Expr::At(..) | Expr::With(..) => true,
         _ => false,
     }
 }
@@ -158,15 +158,35 @@ where
         self.computing(t, None, |_, m, ctx| of_fact(m, ctx, t).unwrap_or(Answer::Unknown)).unwrap_or(Answer::Unknown)
     }
 
+    /// Whether `e` is a value of the data type `data`, or of a refinement of it.
+    pub(crate) fn is_value_of(&mut self, e: &'p Expr<'s>, data: &str) -> Answer {
+        let answer = self.computing(&global(data), Some(e), |l, m, ctx| {
+            let Some(t) = l.term(m, ctx, e) else { return Answer::Different };
+            let mut ty = type_of(m, ctx, &t).ok();
+            for _ in 0..MOST_LAYERS {
+                let Some(Ok(of)) = ty.take().map(|ty| m.whnf(ctx, &ty)) else { return Answer::Unknown };
+                match data_of(m, &of) {
+                    Some((d, _)) if &*d.name == data => return Answer::Same,
+                    Some((d, args)) if is_refinement(&d) => ty = m.rebind(&d.ctors[0].fields[0].ty, &args, 0).ok(),
+                    Some(_) => return Answer::Different,
+                    None if waits(&of) => return Answer::Unknown,
+                    None => return Answer::Different,
+                }
+            }
+            Answer::Unknown
+        });
+        answer.unwrap_or(Answer::Unknown)
+    }
+
     /// `e` where a type is expected: a condition stands for the equation that it is true (3.7). The result is `None` if
     /// the text has a name that is neither in scope nor declared.
     fn type_term(&mut self, m: &Machine, ctx: &mut Ctx, e: &'p Expr<'s>) -> Option<TermRef> {
         let t = self.term(m, ctx, e)?;
         let condition = match e {
-            Expr::Two(..) | Expr::Not(_) => true,
+            Expr::Two(..) | Expr::Not(_) | Expr::Within { .. } | Expr::Among(..) => true,
             Expr::Arrow(..) | Expr::Proc(..) | Expr::Type(_) | Expr::Own | Expr::Lambda(..) => false,
             // Whether it is one or a type is not looked for in there. What is computed is a type.
-            Expr::If { .. } | Expr::Let { .. } | Expr::Match { .. } => false,
+            Expr::If { .. } | Expr::Let { .. } | Expr::Match { .. } | Expr::With(..) => false,
             _ => match type_of(m, ctx, &t).and_then(|ty| m.whnf(ctx, &ty)) {
                 Ok(ty) => matches!(&*ty, Term::Global { name, .. } if &**name == BOOL),
                 Err(_) => return Some(hole()),
@@ -219,28 +239,41 @@ where
             Expr::Arrow(params, to) => return self.arrow(m, ctx, params, Some(to), false),
             Expr::Proc(params, to) => return self.arrow(m, ctx, params, to.as_deref(), true),
             Expr::Call(..) => return self.call_term(m, ctx, e),
-            Expr::Not(a) => choice(self.term(m, ctx, a)?, None, boolean(false), boolean(true)),
+            Expr::Not(a) => choice(self.value(m, ctx, a)?, None, boolean(false), boolean(true)),
             Expr::Minus(a) => match &**a {
                 Expr::Int(n) => mk(Term::Int { value: n.wrapping_neg(), span: Span::NONE }),
                 Expr::Float(x) => mk(Term::Float { bits: (-x).to_bits(), span: Span::NONE }),
-                a => apps(global(I64_SUB), &[mk(Term::Int { value: 0, span: Span::NONE }), self.term(m, ctx, a)?]),
+                a => apps(global(I64_SUB), &[mk(Term::Int { value: 0, span: Span::NONE }), self.value(m, ctx, a)?]),
             },
             Expr::Two(op, a, b) => {
-                let (a, b) = (self.term(m, ctx, a)?, self.term(m, ctx, b)?);
+                let (a, b) = (self.value(m, ctx, a)?, self.value(m, ctx, b)?);
                 match crate::statement::operator(op) {
                     Some((name, true)) => apps(global(name), &[b, a]),
                     Some((name, false)) => apps(global(name), &[a, b]),
                     None => match *op {
                         "&&" => choice(a, None, b, boolean(false)),
                         "||" => choice(a, None, boolean(true), b),
-                        "!=" => choice(apps(global(I64_EQ), &[a, b]), None, boolean(false), boolean(true)),
+                        "==" => equality(m, ctx, a, b),
+                        "!=" => choice(equality(m, ctx, a, b), None, boolean(false), boolean(true)),
                         "!=." => choice(apps(global("f64.eq"), &[a, b]), None, boolean(false), boolean(true)),
                         _ => hole(),
                     },
                 }
             }
+            Expr::Within { value, lo, hi, closed } => {
+                let (x, lo, hi) = (self.value(m, ctx, value)?, self.value(m, ctx, lo)?, self.value(m, ctx, hi)?);
+                let to = apps(global(if *closed { I64_LE } else { I64_LT }), &[x.clone(), hi]);
+                choice(apps(global(I64_LE), &[lo, x]), None, to, boolean(false))
+            }
+            Expr::Among(value, bytes) => {
+                let x = self.value(m, ctx, value)?;
+                let is = |b: &u8| apps(global(I64_EQ), &[x.clone(), mk(Term::Int { value: i64::from(*b), span: Span::NONE })]);
+                let Some((last, before)) = bytes.split_last() else { return Some(boolean(false)) };
+                before.iter().rfold(is(last), |rest, b| choice(is(b), None, boolean(true), rest))
+            }
+            Expr::With(value, new) => return self.changed_term(m, ctx, value, new),
             Expr::If { cond, with, yes, no } => {
-                let scrut = self.term(m, ctx, cond)?;
+                let scrut = self.value(m, ctx, cond)?;
                 let Some(h) = with else { return Some(choice(scrut, None, self.term(m, ctx, yes)?, self.term(m, ctx, no)?)) };
                 let mut arm = |l: &mut Self, value: bool, body: &'p Expr<'s>| {
                     let ty = mk(Term::Eq { ty: global(BOOL), lhs: scrut.clone(), rhs: boolean(value), span: Span::NONE });
@@ -255,6 +288,7 @@ where
                     Some(ty) => self.type_term(m, ctx, ty)?,
                     None => type_of(m, ctx, &val).unwrap_or_else(|_| hole()),
                 };
+                let val = fitted(m, ctx, val, &ty);
                 let body = self.within(ctx, name, ty.clone(), Some(val.clone()), |l, ctx| l.term(m, ctx, body))?;
                 let mult = if *ghost { Mult::Ghost } else { Mult::Many };
                 mk(Term::Let { mult, name: (*name).into(), ty: Some(ty), val, body, span: Span::NONE, run: Default::default() })
@@ -266,6 +300,35 @@ where
             }
             Expr::At(..) | Expr::Match { .. } => hole(),
         })
+    }
+
+    /// `e` where a number, a truth value or the operand of an `==` is expected: of a refinement type it is the value.
+    fn value(&mut self, m: &Machine, ctx: &mut Ctx, e: &'p Expr<'s>) -> Option<TermRef> {
+        let t = self.term(m, ctx, e)?;
+        Some(unrefined(m, ctx, t, None))
+    }
+
+    /// `value with { .. }`: the constructor with these fields and those of `value`.
+    fn changed_term(&mut self, m: &Machine, ctx: &mut Ctx, value: &'p Expr<'s>, new: &'p [(&'s str, Expr<'s>)]) -> Option<TermRef> {
+        let of = self.term(m, ctx, value)?;
+        let of = unrefined(m, ctx, of, new.first().map(|(field, _)| *field));
+        let Some((d, args)) = type_of(m, ctx, &of).and_then(|ty| m.whnf(ctx, &ty)).ok().and_then(|ty| data_of(m, &ty)) else {
+            return Some(hole());
+        };
+        let [c] = d.ctors.as_slice() else { return Some(hole()) };
+        let mut call = apps(global(&format!("{}.{}", d.name, c.name)), &args);
+        for f in &c.fields {
+            let arg = match new.iter().find(|(field, _)| *field == &*f.name) {
+                Some((_, e)) => {
+                    let t = self.term(m, ctx, e)?;
+                    fitted(m, ctx, t, &f.ty)
+                }
+                None if matches!(*f.ty, Term::Eq { .. }) => mk(Term::Auto { span: Span::NONE }),
+                None => field_term(m, ctx, of.clone(), &f.name),
+            };
+            call = app(call, arg);
+        }
+        Some(call)
     }
 
     fn lambda_term(&mut self, m: &Machine, ctx: &mut Ctx, binders: &'p [Binder<'s>], body: &'p Expr<'s>) -> Option<TermRef> {
@@ -285,11 +348,11 @@ where
                 let v = u32::try_from(self.depth - 1 - level).map_or_else(|_| hole(), var);
                 Some(path[1..].iter().fold(v, |of, name| field_term(m, ctx, of, name)))
             }
-            Some(Means::Given(e, scope)) if path.len() == 1 => {
+            Some(Means::Given(e, scope)) => {
                 let hidden = self.names.split_off(scope);
                 let t = self.term(m, ctx, e);
                 self.names.extend(hidden);
-                t
+                Some(path[1..].iter().fold(t?, |of, name| field_term(m, ctx, of, name)))
             }
             _ => match path {
                 ["true"] => Some(boolean(true)),
@@ -339,6 +402,14 @@ where
         }
         if let Term::Global { name, .. } = &*f {
             let (first, facts) = self.left_out(name, lists.len(), args.len());
+            let mut ty = m.g.get(name).map_or_else(hole, |g| g.ty.clone());
+            for i in 0..first + args.len() {
+                let Term::Pi { dom, cod, .. } = &*ty.clone() else { break };
+                if let Some(arg) = i.checked_sub(first).map(|i| &mut args[i]) {
+                    *arg = fitted(m, ctx, arg.clone(), dom);
+                }
+                ty = cod.clone();
+            }
             args.extend((0..facts).map(|_| mk(Term::Auto { span: Span::NONE })));
             if first > 0 {
                 args.splice(0..0, following(m, ctx, name, first, &args));
@@ -348,6 +419,72 @@ where
     }
 }
 
+/// The data type that `ty` is, and its arguments.
+fn data_of(m: &Machine, ty: &TermRef) -> Option<(Rc<vow_core::DataDecl>, Vec<TermRef>)> {
+    let (head, args) = spine(ty);
+    let Term::Global { name, .. } = &*head else { return None };
+    match m.g.get(name).map(|g| &g.kind) {
+        Some(Kind::Data { decl, .. }) => Some((decl.clone(), args)),
+        _ => None,
+    }
+}
+
+/// The value of `t` when its type is a refinement (5.11), or a refinement of one. With a `field` it is enough that the type
+/// has this field.
+fn unrefined(m: &Machine, ctx: &mut Ctx, mut t: TermRef, field: Option<&str>) -> TermRef {
+    for _ in 0..MOST_LAYERS {
+        let Ok(ty) = type_of(m, ctx, &t).and_then(|ty| m.whnf(ctx, &ty)) else { break };
+        let Some((d, _)) = data_of(m, &ty).filter(|(d, _)| is_refinement(d)) else { break };
+        if field.is_some_and(|field| d.ctors[0].fields.iter().any(|f| &*f.name == field)) {
+            break;
+        }
+        t = field_term(m, ctx, t, REFINED_VALUE);
+    }
+    t
+}
+
+/// `t` where a value of the type `want` is expected, of which only the name matters. A value of a refinement of it is taken
+/// out; one that has to be put into a refinement is a hole.
+fn fitted(m: &Machine, ctx: &mut Ctx, t: TermRef, want: &TermRef) -> TermRef {
+    let Term::Global { name, .. } = &*spine(want).0 else { return t };
+    let mut of = t.clone();
+    for _ in 0..MOST_LAYERS {
+        let Ok(ty) = type_of(m, ctx, &of).and_then(|ty| m.whnf(ctx, &ty)) else { return t };
+        match data_of(m, &ty) {
+            Some((d, _)) if d.name == *name => return of,
+            Some((d, _)) if is_refinement(&d) => of = field_term(m, ctx, of, REFINED_VALUE),
+            _ => break,
+        }
+    }
+    if matches!(m.g.get(name).map(|g| &g.kind), Some(Kind::Data { decl, .. }) if is_refinement(decl)) {
+        hole()
+    } else {
+        of
+    }
+}
+
+/// `a == b`, by the type of `a` (3.7).
+fn equality(m: &Machine, ctx: &mut Ctx, a: TermRef, b: TermRef) -> TermRef {
+    let Ok(ty) = type_of(m, ctx, &a).and_then(|ty| m.whnf(ctx, &ty)) else { return hole() };
+    let Term::Global { name: of, .. } = &*spine(&ty).0 else { return hole() };
+    let f = match &**of {
+        I64 => I64_EQ.to_string(),
+        BOOL => STD_EQ_BOOL.to_string(),
+        STR => STR_EQ.to_string(),
+        of => format!("{of}.eq"),
+    };
+    let Some(g) = m.g.get(f.as_str()) else { return hole() };
+    let (mut n, mut ty) = (0usize, &g.ty);
+    while let Term::Pi { cod, .. } = &**ty {
+        n += 1;
+        ty = cod;
+    }
+    let args = [a, b];
+    let mut all = following(m, ctx, &f, n.saturating_sub(2), &args);
+    all.extend(args);
+    apps(global(&f), &all)
+}
+
 /// The field `name` of `of`: a match with one arm that is this field (6.4). Its type can mention the fields before it.
 fn field_term(m: &Machine, ctx: &mut Ctx, of: TermRef, name: &str) -> TermRef {
     let Ok(ty) = type_of(m, ctx, &of).and_then(|ty| m.whnf(ctx, &ty)) else { return hole() };
@@ -355,7 +492,12 @@ fn field_term(m: &Machine, ctx: &mut Ctx, of: TermRef, name: &str) -> TermRef {
     let Term::Global { name: data, .. } = &*head else { return hole() };
     let Some(Kind::Data { decl, .. }) = m.g.get(data).map(|g| &g.kind) else { return hole() };
     let [c] = decl.ctors.as_slice() else { return hole() };
-    let Some(i) = c.fields.iter().position(|f| &*f.name == name) else { return hole() };
+    let Some(i) = c.fields.iter().position(|f| &*f.name == name) else {
+        // It is a field of the value in a refinement.
+        let Ok(_deep) = m.enter() else { return hole() };
+        let inner = if is_refinement(decl) { field_term(m, ctx, of, REFINED_VALUE) } else { return hole() };
+        return field_term(m, ctx, inner, name);
+    };
     // `known` gets the arguments of the type and then each field up to this one.
     for (j, f) in c.fields[..=i].iter().enumerate() {
         let Ok(body) = m.rebind(&f.ty, &known, 0).and_then(|ty| m.shift(&ty, 1)) else { return hole() };
@@ -449,6 +591,28 @@ fn of_fact(m: &Machine, ctx: &mut Ctx, t: &TermRef) -> R<Answer> {
     Ok(answer)
 }
 
+/// `t` computed, without the calls and matches that go from a refinement type to the type under it and back (5.11). The text does
+/// not show them, and they change no value.
+fn bare(m: &Machine, ctx: &Ctx, t: &TermRef) -> R<TermRef> {
+    let mut t = m.whnf(ctx, t)?;
+    let is = |name: &str| matches!(m.g.get(name).map(|g| &g.kind), Some(Kind::Data { decl, .. }) if is_refinement(decl));
+    loop {
+        let (head, args) = spine(&t);
+        let inner = match &*head {
+            Term::Global { name, .. } => match name.strip_suffix(REFINED).and_then(|n| n.strip_suffix('.')).filter(|n| is(n)) {
+                Some(_) if args.len() >= 2 => args[args.len() - 2].clone(),
+                _ => return Ok(t),
+            },
+            Term::Match { scrut, scrut_ty: Some(ty), arms, .. } if args.is_empty() => match (arms.as_slice(), &*spine(ty).0) {
+                ([arm], Term::Global { name, .. }) if is(name) && matches!(*arm.body, Term::Var { idx: 1, .. }) => scrut.clone(),
+                _ => return Ok(t),
+            },
+            _ => return Ok(t),
+        };
+        t = m.whnf(ctx, &inner)?;
+    }
+}
+
 /// Whether `a`, made from the text, and `b`, which was checked, are equal by definition and have the same marks.
 fn alike(m: &Machine, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<Answer> {
     use Answer::*;
@@ -457,7 +621,7 @@ fn alike(m: &Machine, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<Answer> {
     if found(a) && (found(b) || of_fact(m, ctx, b).is_ok_and(|x| x == Same)) {
         return Ok(Same);
     }
-    let (a, b) = (m.whnf(ctx, a)?, m.whnf(ctx, b)?);
+    let (a, b) = (bare(m, ctx, a)?, bare(m, ctx, b)?);
     if waits(&a) {
         return Ok(Unknown);
     }
