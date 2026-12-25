@@ -1,0 +1,2230 @@
+// The Model Context Protocol: tools, resources and prompts for programs that work with a language model.
+// `import "std/mcp.vow";`
+//
+//     // Which numbers to add.
+//     type Sum { sum(a: i64, b: i64) } derive (json, schema)
+//
+//     proc tools() -> mcp.Server {
+//       let s = mcp.server("calculator", "1.0.0", "Adds.");
+//       mcp.tool(s, "add", "Adds two whole numbers.", Sum.schema(), Sum.from_json, Unit.unit,
+//         proc(ref e: Unit, ref x: mcp.Call, q: Sum) => mcp.text($"{q.a + q.b}"), proc(e: Unit) => e)
+//     }
+//
+//     mcp.serve_stdio(Unit.unit, 4, proc(ref c: Unit) => tools())                         // the client has started this program
+//     mcp.serve_http(listener, 16, http.limits(), Unit.unit, proc(ref c: Unit) => tools())  // at `/mcp`
+//
+// What a tool takes is a type: `derive (schema)` tells the model, `derive (json)` reads what it sends, and a tool runs only with a
+// value of that type. Each thread of a server makes the tools for itself; what they share is in `c` (`std/shared.vow`).
+//
+// The revision is 2026-07-28, in which each request stands alone. Clients of the revisions 2024-11-05 to 2025-11-25, which begin
+// with `initialize`, are answered as those say. There are no subscriptions, completions, sampling and no tasks.
+//
+// A client: `mcp.connect(url, ..)`, `mcp.tools`, `mcp.call`.
+
+import "std/json.vow";
+import "std/http.vow";
+import "std/sse.vow";
+import "std/fun.vow";
+import "std/vec.vow";
+import "std/chan.vow";
+import "std/shared.vow";
+import "std/task.vow";
+import "std/encoding.vow";
+
+fn mcp.revision() -> Str { "2026-07-28" }
+
+// ----- What is sent -----
+
+type mcp.Content : Own {
+  text(s: Str),
+  // The bytes of a file, and its media type, such as "image/png".
+  image(data: Str, kind: Str),
+  audio(data: Str, kind: Str),
+  // A resource that the client may read, by its address, and by its name for people.
+  link(uri: Str, name: Str),
+}
+
+// What a tool gives back. `value`: the same for programs, of the type that `mcp.gives` has told.
+type mcp.Result : Own {
+  ok(content: vec.Vec(mcp.Content), value: option.Owned(json.Value)),
+  // The model reads why, and may try again.
+  failed(why: Str),
+  // Asks the person at the client, who answers in a form for `schema`. The tool is called again, with the answer and with
+  // `state`: see `mcp.answer`.
+  ask(name: Str, what: Str, schema: json.Value, state: Str),
+}
+
+// A text for the model.
+fn mcp.text(s: Str) -> mcp.Result {
+  mcp.Result.ok(vec.push(mcp.Content, vec.new(), mcp.Content.text(s)), option.Owned.none())
+}
+
+proc mcp.value(v: json.Value) -> mcp.Result {
+  let s = json.push("", v);
+  mcp.Result.ok(vec.push(mcp.Content, vec.new(), mcp.Content.text(s)), option.Owned.some(v))
+}
+
+// The content of a resource.
+type mcp.Read : Own {
+  text(kind: Str, s: Str),
+  bytes(kind: Str, s: Str),
+  // There is none with this address.
+  none,
+  failed(why: Str),
+}
+
+type mcp.Message : Own { user(c: mcp.Content), model(c: mcp.Content) }
+
+type mcp.Said : Own { ok(messages: vec.Vec(mcp.Message)), failed(why: Str) }
+
+// One message of the user.
+fn mcp.say(s: Str) -> mcp.Said {
+  mcp.Said.ok(vec.push(mcp.Message, vec.new(), mcp.Message.user(mcp.Content.text(s))))
+}
+
+proc mcp.put_data(v: json.Value, kind: Str, data: Str, media: Str) -> json.Value {
+  let s = encoding.base64(data);
+  Str.drop(data);
+  json.put_str(json.put_str(json.put_str(v, "type", kind), "data", s), "mimeType", media)
+}
+
+proc mcp.of_content(c: mcp.Content) -> json.Value {
+  match c {
+    text(s) => json.put_str(json.put_str(json.object(), "type", "text"), "text", s),
+    image(data, kind) => mcp.put_data(json.object(), "image", data, kind),
+    audio(data, kind) => mcp.put_data(json.object(), "audio", data, kind),
+    link(uri, name) => json.put_str(
+      json.put_str(json.put_str(json.object(), "type", "resource_link"), "uri", uri), "name", name
+    ),
+  }
+}
+
+proc mcp.turned(v: vec.Vec(json.Value)) -> vec.Vec(json.Value) {
+  loop (v: vec.Vec(json.Value) = v, out: vec.Vec(json.Value) = vec.new()) -> vec.Vec(json.Value) {
+    if 0 < vec.len(v) {
+      let taken(v, x) = vec.pop(v);
+      continue(v, vec.push(out, x))
+    } else {
+      json.free(json.Value.list(v));
+      break(out)
+    }
+  }
+}
+
+proc mcp.of_contents(v: vec.Vec(mcp.Content)) -> json.Value {
+  let out = loop (v: vec.Vec(mcp.Content) = v, out: vec.Vec(json.Value) = vec.new()) -> vec.Vec(
+    json.Value
+  ) {
+    if 0 < vec.len(v) {
+      let taken(v, c) = vec.pop(v);
+      continue(v, vec.push(out, mcp.of_content(c)))
+    } else {
+      vec.drain(v, proc(c) => json.free(mcp.of_content(c)));
+      break(out)
+    }
+  };
+  json.Value.list(mcp.turned(out))
+}
+
+// ----- Where a request came from -----
+
+// Where the messages for one client go.
+type mcp.Out : Own {
+  lines(h: io.Handle),
+  // The answer to an HTTP request, which begins with the first message.
+  waiting(w: http.Waiting, streams: Bool),
+  stream(t: http.Stream),
+  none,
+}
+
+// The call that a tool works for. `stop`: the client no longer wants the answer, or the server ends; give it to what waits.
+type mcp.Call : Own {
+  call(
+    stop: task.Stop, out: shared.Cell(mcp.Out), token: json.Value, answers: json.Value, state: Str,
+    can: json.Value, modern: Bool
+  ),
+}
+
+proc mcp.drop_out(o: mcp.Out) {
+  match o {
+    lines(h) => {
+      io.close(h);
+
+    },
+    waiting(w, streams) => http.abandon(w),
+    stream(t) => http.close(http.finish(t)),
+    none => Unit.unit,
+  }
+}
+
+proc mcp.drop_call(x: mcp.Call) {
+  let call(stop, out, token, answers, state, can, modern) = x;
+  task.drop(stop);
+  shared.drop(out, mcp.drop_out);
+  json.free(token);
+  json.free(answers);
+  Str.drop(state);
+  json.free(can)
+}
+
+// Sends a message that is not the last one. False when it goes nowhere: the client has gone, or did not say that it reads
+// a stream.
+proc mcp.tell(ref out: shared.Cell(mcp.Out), message: json.Value) -> Bool {
+  let line = json.to_str(message);
+  shared.use(out, line, proc(o, line) => match o {
+    lines(h) => {
+      let line = text.push_byte(line, '\n');
+      let r = io.write_all(h, line);
+      Str.drop(line);
+      shared.Did.did(
+        mcp.Out.lines(h), match r {
+          ok => true,
+          error(code) => false,
+        },
+      )
+    },
+    waiting(w, streams) => if streams {
+      let t = sse.send(sse.start(w), "", "", line);
+      Str.drop(line);
+      let alive = sse.alive(t);
+      shared.Did.did(mcp.Out.stream(t), alive)
+    } else {
+      Str.drop(line);
+      shared.Did.did(mcp.Out.waiting(w, streams), false)
+    },
+    stream(t) => {
+      let t = sse.send(t, "", "", line);
+      Str.drop(line);
+      let alive = sse.alive(t);
+      shared.Did.did(mcp.Out.stream(t), alive)
+    },
+    none => {
+      Str.drop(line);
+      shared.Did.did(mcp.Out.none, false)
+    },
+  })
+}
+
+proc mcp.message() -> json.Value { json.put_str(json.object(), "jsonrpc", "2.0") }
+
+proc mcp.notice(method: Str, params: json.Value) -> json.Value {
+  json.put(json.put_str(mcp.message(), "method", method), "params", params)
+}
+
+// Tells how far the work is, when the client wants to know: `done` has to grow, and `total` is 0.0 when nobody knows it. When the
+// client has gone, `x.stop` is stopped.
+proc mcp.progress(ref x: mcp.Call, done: f64, total: f64, what: Str) {
+  if json.is_null(x.token) {
+    Str.drop(what)
+  } else {
+    let p = json.put_num(
+      json.put(json.object(), "progressToken", json.clone(x.token)), "progress", done
+    );
+    let p = if 0.0 <. total { json.put_num(p, "total", total) } else { p };
+    let p = if Str.len(what) == 0 {
+      Str.drop(what);
+      p
+    } else {
+      json.put_str(p, "message", what)
+    };
+    if !mcp.tell(x.out, mcp.notice("notifications/progress", p)) && x.modern { task.stop(x.stop) }
+  }
+}
+
+// What the person at the client has answered to `mcp.Result.ask` with this name.
+type mcp.Answer(A: Own) : Own {
+  // Nobody was asked yet.
+  none,
+  yes(a: A),
+  // They do not want to say, or have closed the form.
+  no,
+  // The answer is none of the kind that was asked for.
+  wrong(why: Str),
+}
+
+proc mcp.answer(
+  ghost A: Own, ref x: mcp.Call, name: Str, from: proc(ref v: json.Value) -> json.As(A)
+) -> mcp.Answer(A) {
+  if json.has(x.answers, Str.clone(name)) {
+    let taken(all, v) = json.take(json.clone(x.answers), name);
+    json.free(all);
+    let action = json.str(v, "action", "");
+    let taken(rest, content) = json.take(v, "content");
+    json.free(rest);
+    let r = if Str.eq(action, "accept") {
+      match from(content) {
+        ok(a) => mcp.Answer.yes(a),
+        error(why) => mcp.Answer.wrong(why),
+      }
+    } else {
+      mcp.Answer.no(A)
+    };
+    Str.drop(action);
+    json.free(content);
+    r
+  } else {
+    Str.drop(name);
+    mcp.Answer.none(A)
+  }
+}
+
+// ----- A server -----
+
+type mcp.Asked : Own { asked(args: json.Value, x: mcp.Call) }
+
+type mcp.Done : Own { done(r: mcp.Result, x: mcp.Call) }
+
+// `about`: what `tools/list` says of it.
+type mcp.Tool : Own { tool(name: Str, about: json.Value, run: fun.Proc(mcp.Asked, mcp.Done)) }
+
+// `uri`: its address, or with `whole` false what its address begins with.
+type mcp.Resource : Own {
+  resource(uri: Str, whole: Bool, about: json.Value, read: fun.Proc(Str, mcp.Read)),
+}
+
+type mcp.Prompt : Own { prompt(name: Str, about: json.Value, run: fun.Proc(json.Value, mcp.Said)) }
+
+// `hosts`: the names under which the server may be asked over HTTP.
+type mcp.Server : Own {
+  server(
+    name: Str, version: Str, about: Str, hosts: Str, tools: vec.Vec(mcp.Tool),
+    resources: vec.Vec(mcp.Resource), prompts: vec.Vec(mcp.Prompt)
+  ),
+}
+
+// `about` tells the model when to use the server at all, or is "".
+fn mcp.server(name: Str, version: Str, about: Str) -> mcp.Server {
+  mcp.Server.server(
+    name, version, about, "localhost, 127.0.0.1, [::1]", vec.new(), vec.new(), vec.new()
+  )
+}
+
+// Under which names, separated by commas, the server is asked over HTTP: from outside of this machine only `hosts`. Without it these are
+// the names of this machine itself. A request for another name is refused, for a page could have made it (DNS rebinding).
+proc mcp.at(s: mcp.Server, hosts: Str) -> mcp.Server {
+  let server(name, version, about, old, tools, resources, prompts) = s;
+  Str.drop(old);
+  mcp.Server.server(name, version, about, hosts, tools, resources, prompts)
+}
+
+proc mcp.drop(s: mcp.Server) {
+  let server(name, version, about, hosts, tools, resources, prompts) = s;
+  Str.drop(name);
+  Str.drop(version);
+  Str.drop(about);
+  Str.drop(hosts);
+  vec.drain(tools, proc(t) => {
+    let tool(name, about, run) = t;
+    Str.drop(name);
+    json.free(about);
+    fun.drop(run)
+  });
+  vec.drain(resources, proc(r) => {
+    let resource(uri, whole, about, read) = r;
+    Str.drop(uri);
+    json.free(about);
+    fun.drop(read)
+  });
+  vec.drain(prompts, proc(p) => {
+    let prompt(name, about, run) = p;
+    Str.drop(name);
+    json.free(about);
+    fun.drop(run)
+  })
+}
+
+proc mcp.described(name: Str, about: Str) -> json.Value {
+  json.put_str(json.put_str(json.object(), "name", name), "description", about)
+}
+
+// Adds a tool. `about` tells the model what it does and when to use it. `schema` and `from` are `A.schema()` and `A.from_json` of the
+// type of its arguments. `run` gets `e`, what the tool owns, which `free` takes at the end.
+proc mcp.tool(
+  ghost E: Own, ghost A: Own, s: mcp.Server, name: Str, about: Str, schema: json.Value,
+  from: proc(ref v: json.Value) -> json.As(A), e: E,
+  run: proc(ref e: E, ref x: mcp.Call, a: A) -> mcp.Result, free: proc(e: E)
+) -> mcp.Server {
+  let server(own, version, all, hosts, tools, resources, prompts) = s;
+  let told = json.put(mcp.described(Str.clone(name), about), "inputSchema", schema);
+  let f = fun.new(
+    E, mcp.Asked, mcp.Done, e, proc(ref e: E, q: mcp.Asked) => {
+      let asked(args, x) = q;
+      let r = match from(args) {
+        ok(a) => run(e, x, a),
+        error(why) => mcp.Result.failed(http.put("The arguments are wrong: ", why)),
+      };
+      json.free(args);
+      mcp.Done.done(r, x)
+    },
+    free
+  );
+  let tools = vec.push(tools, mcp.Tool.tool(name, told, f));
+  mcp.Server.server(own, version, all, hosts, tools, resources, prompts)
+}
+
+// The same for a tool that takes no arguments.
+proc mcp.bare_tool(
+  ghost E: Own, s: mcp.Server, name: Str, about: Str, e: E,
+  run: proc(ref e: E, ref x: mcp.Call) -> mcp.Result, free: proc(e: E)
+) -> mcp.Server {
+  let schema = json.schema_object(json.schema_fields());
+  mcp.tool(
+    E, Unit, s, name, about, schema, proc(ref v: json.Value) => json.As.ok(Unit, Unit.unit), e,
+    proc(ref e: E, ref x: mcp.Call, q: Unit) => run(e, x), free
+  )
+}
+
+// Says more of the tool that was added last: "title" with a text, "annotations", "outputSchema", "icons", ..
+proc mcp.also(s: mcp.Server, what: Str, value: json.Value) -> mcp.Server {
+  let server(name, version, about, hosts, tools, resources, prompts) = s;
+  let tools = if 0 < vec.len(tools) {
+    let taken(tools, t) = vec.pop(tools);
+    let tool(name, told, run) = t;
+    vec.push(tools, mcp.Tool.tool(name, json.put(told, what, value), run))
+  } else {
+    Str.drop(what);
+    json.free(value);
+    tools
+  };
+  mcp.Server.server(name, version, about, hosts, tools, resources, prompts)
+}
+
+// The tool that was added last changes nothing, so that a client need not ask before each call.
+proc mcp.only_reads(s: mcp.Server) -> mcp.Server {
+  mcp.also(s, "annotations", json.put_bool(json.object(), "readOnlyHint", true))
+}
+
+// The tool that was added last gives an `mcp.value` for this schema.
+proc mcp.gives(s: mcp.Server, schema: json.Value) -> mcp.Server {
+  mcp.also(s, "outputSchema", schema)
+}
+
+fn mcp.is_object(ref v: json.Value) -> Bool {
+  match v {
+    null => false,
+    bool(b) => false,
+    int(n) => false,
+    num(x) => false,
+    text(s) => false,
+    list(items) => false,
+    object(names, values) => true,
+  }
+}
+
+// The argument `name` of the tool that was added last goes over HTTP into the header `Mcp-Param-HEADER` too, so that what stands between
+// the client and the server can read it. It has to be a text, a whole number, or `true` and `false`.
+proc mcp.header(s: mcp.Server, name: Str, header: Str) -> mcp.Server {
+  let server(own, version, about, hosts, tools, resources, prompts) = s;
+  let tools = if 0 < vec.len(tools) {
+    let taken(tools, t) = vec.pop(tools);
+    let tool(tool, told, run) = t;
+    let taken(told, schema) = json.take(told, "inputSchema");
+    let taken(schema, members) = json.take(schema, "properties");
+    let taken(members, one) = json.take(members, Str.clone(name));
+    let one = if mcp.is_object(one) {
+      json.put_str(one, "x-mcp-header", header)
+    } else {
+      Str.drop(header);
+      one
+    };
+    let schema = json.put(schema, "properties", json.put(members, name, one));
+    vec.push(tools, mcp.Tool.tool(tool, json.put(told, "inputSchema", schema), run))
+  } else {
+    Str.drop(name);
+    Str.drop(header);
+    tools
+  };
+  mcp.Server.server(own, version, about, hosts, tools, resources, prompts)
+}
+
+// Adds a resource with the address `uri`, or, when that has a `{`, all whose address begins with what is before it (`file:///{path}`). `kind`: the
+// media type, or "". `read` gets the address that was asked for: with a `{` it comes from outside, and has to be checked.
+proc mcp.resource(
+  ghost E: Own, s: mcp.Server, uri: Str, name: Str, about: Str, kind: Str, e: E,
+  read: proc(ref e: E, uri: Str) -> mcp.Read, free: proc(e: E)
+) -> mcp.Server {
+  let server(own, version, all, hosts, tools, resources, prompts) = s;
+  let open = option.or(text.find_byte(uri, '{', 0), -1);
+  let told = json.put_str(
+    mcp.described(name, about), if open < 0 { "uri" } else { "uriTemplate" }, Str.clone(uri)
+  );
+  let told = if Str.len(kind) == 0 {
+    Str.drop(kind);
+    told
+  } else {
+    json.put_str(told, "mimeType", kind)
+  };
+  let uri = if open < 0 { uri } else { text.truncate(uri, open) };
+  let f = fun.new(E, Str, mcp.Read, e, read, free);
+  let resources = vec.push(resources, mcp.Resource.resource(uri, open < 0, told, f));
+  mcp.Server.server(own, version, all, hosts, tools, resources, prompts)
+}
+
+// The members of the schema of an object, as the arguments of a prompt.
+proc mcp.arguments(schema: json.Value) -> json.Value {
+  let needed = json.items(schema, "required", fn(ref x) => json.as_str(x, ""));
+  let taken(rest, members) = json.take(schema, "properties");
+  json.free(rest);
+  let out = match members {
+    object(names, values) => {
+      let out = loop (i: i64 = 0, out: json.Value = json.array()) -> json.Value where 0 <= i {
+        if i < vec.len(names) && i < vec.len(values) {
+          let one = json.put_str(json.object(), "name", Str.clone(names[i]));
+          let about = json.str(values[i], "description", "");
+          let one = if Str.len(about) == 0 {
+            Str.drop(about);
+            one
+          } else {
+            json.put_str(one, "description", about)
+          };
+          let must = 0 <= json.find_from(needed, names[i], vec.len(needed));
+          continue(i + 1, json.add(out, json.put_bool(one, "required", must)))
+        } else {
+          break(out)
+        }
+      };
+      json.free(json.Value.object(names, values));
+      out
+    },
+    null => json.array(),
+    bool(b) => json.array(),
+    int(n) => json.array(),
+    num(x) => json.array(),
+    text(s) => {
+      Str.drop(s);
+      json.array()
+    },
+    list(items) => {
+      json.free(json.Value.list(items));
+      json.array()
+    },
+  };
+  json.free_names(needed);
+  out
+}
+
+// Adds a prompt, which a person chooses at the client. Its arguments are texts: the fields of `A` are of the types `Str` and
+// `option.Owned(Str)`.
+proc mcp.prompt(
+  ghost E: Own, ghost A: Own, s: mcp.Server, name: Str, about: Str, schema: json.Value,
+  from: proc(ref v: json.Value) -> json.As(A), e: E, run: proc(ref e: E, a: A) -> mcp.Said,
+  free: proc(e: E)
+) -> mcp.Server {
+  let server(own, version, all, hosts, tools, resources, prompts) = s;
+  let told = json.put(mcp.described(Str.clone(name), about), "arguments", mcp.arguments(schema));
+  let f = fun.new(
+    E, json.Value, mcp.Said, e, proc(ref e: E, v: json.Value) => {
+      let r = match from(v) {
+        ok(a) => run(e, a),
+        error(why) => mcp.Said.failed(http.put("The arguments are wrong: ", why)),
+      };
+      json.free(v);
+      r
+    },
+    free
+  );
+  let prompts = vec.push(prompts, mcp.Prompt.prompt(name, told, f));
+  mcp.Server.server(own, version, all, hosts, tools, resources, prompts)
+}
+
+// ----- One request -----
+
+// `id`: `null` when it cannot be told. `data`: `null` for none.
+proc mcp.mistake(id: json.Value, code: i64, why: Str, data: json.Value) -> json.Value {
+  let e = json.put_str(json.put_int(json.object(), "code", code), "message", why);
+  let e = if json.is_null(data) {
+    json.free(data);
+    e
+  } else {
+    json.put(e, "data", data)
+  };
+  let m = if json.is_null(id) {
+    json.free(id);
+    mcp.message()
+  } else {
+    json.put(mcp.message(), "id", id)
+  };
+  json.put(m, "error", e)
+}
+
+// `version`: of a request that stands alone, or "" for one of a client that has begun with `initialize`. `can`: what the client says that it can do.
+type mcp.Request : Own {
+  request(
+    id: json.Value, method: Str, params: json.Value, version: Str, can: json.Value,
+    token: json.Value
+  ),
+}
+
+proc mcp.drop_request(q: mcp.Request) {
+  let request(id, method, params, version, can, token) = q;
+  json.free(id);
+  Str.drop(method);
+  json.free(params);
+  Str.drop(version);
+  json.free(can);
+  json.free(token)
+}
+
+type mcp.Heard : Own {
+  request(q: mcp.Request),
+  notice(method: Str, params: json.Value),
+  // `status`: for HTTP.
+  wrong(status: i64, reply: json.Value),
+}
+
+fn mcp.is_id(ref v: json.Value) -> Bool {
+  match v {
+    null => false,
+    bool(b) => false,
+    int(n) => true,
+    num(x) => false,
+    text(s) => true,
+    list(items) => false,
+    object(names, values) => false,
+  }
+}
+
+proc mcp.supported() -> json.Value { json.add(json.array(), json.Value.text(mcp.revision())) }
+
+// A request that stands alone has to say its revision and what the client can do.
+proc mcp.checked(q: mcp.Request) -> mcp.Heard {
+  let alone = Str.eq(q.method, "server/discover") || 0 < Str.len(q.version);
+  if !alone || (Str.eq(q.version, "2026-07-28") && mcp.is_object(q.can)) {
+    mcp.Heard.request(q)
+  } else {
+    let known = Str.eq(q.version, "2026-07-28") || Str.len(q.version) == 0;
+    let request(id, method, params, version, can, token) = q;
+    Str.drop(method);
+    json.free(params);
+    json.free(can);
+    json.free(token);
+    if known {
+      Str.drop(version);
+      mcp.Heard.wrong(
+        400,
+        mcp.mistake(
+          id, -32602,
+          "`_meta` needs `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`.",
+          json.Value.null
+        ),
+      )
+    } else {
+      let data = json.put(json.object(), "supported", mcp.supported());
+      mcp.Heard.wrong(
+        400,
+        mcp.mistake(
+          id, -32022, "Unsupported protocol version", json.put_str(data, "requested", version)
+        ),
+      )
+    }
+  }
+}
+
+// What a message says, and what is wrong with it.
+proc mcp.hear(ref s: Str) -> mcp.Heard {
+  let ok(m) = json.parse(s) else {
+    error(e) => mcp.Heard.wrong(
+      400, mcp.mistake(json.Value.null, -32700, json.message(s, e), json.Value.null)
+    ),
+  };
+  let version = json.str(m, "jsonrpc", "");
+  let method = json.str(m, "method", "");
+  let named = json.has(m, "id");
+  let taken(m, id) = json.take(m, "id");
+  let taken(m, params) = json.take(m, "params");
+  json.free(m);
+  let right = Str.eq(version, "2.0") && 0 < Str.len(method) && (!named || mcp.is_id(id));
+  Str.drop(version);
+  let empty = json.is_null(params);
+  if !right {
+    Str.drop(method);
+    json.free(params);
+    let id = if mcp.is_id(id) {
+      id
+    } else {
+      json.free(id);
+      json.Value.null
+    };
+    mcp.Heard.wrong(400, mcp.mistake(id, -32600, "This is no request.", json.Value.null))
+  } else if !empty && !mcp.is_object(params) {
+    Str.drop(method);
+    json.free(params);
+    mcp.Heard.wrong(400, mcp.mistake(id, -32602, "`params` is no object.", json.Value.null))
+  } else {
+    let params = if empty {
+      json.free(params);
+      json.object()
+    } else {
+      params
+    };
+    if named {
+      let taken(params, meta) = json.take(params, "_meta");
+      let version = json.str(meta, "io.modelcontextprotocol/protocolVersion", "");
+      let taken(meta, can) = json.take(meta, "io.modelcontextprotocol/clientCapabilities");
+      let taken(meta, token) = json.take(meta, "progressToken");
+      json.free(meta);
+      let token = if mcp.is_id(token) {
+        token
+      } else {
+        json.free(token);
+        json.Value.null
+      };
+      mcp.checked(mcp.Request.request(id, method, params, version, can, token))
+    } else {
+      json.free(id);
+      mcp.Heard.notice(method, params)
+    }
+  }
+}
+
+// The end of a request: `status` is for HTTP, and what is asked for an unknown method or a wrong argument.
+type mcp.Reply : Own { reply(status: i64, message: json.Value) }
+
+proc mcp.refused(
+  id: json.Value, modern: Bool, status: i64, code: i64, why: Str, data: json.Value
+) -> mcp.Reply {
+  // The older revisions know no other status for an answer.
+  mcp.Reply.reply(if modern { status } else { 200 }, mcp.mistake(id, code, why, data))
+}
+
+// The name and the version of the server.
+proc mcp.itself(ref s: mcp.Server) -> json.Value {
+  json.put_str(
+    json.put_str(json.object(), "name", Str.clone(s.name)), "version", Str.clone(s.version)
+  )
+}
+
+// The result of a request that went well. `keep`: for how many milliseconds a client may use it again, or -1 where that is not said.
+proc mcp.good(
+  ref s: mcp.Server, id: json.Value, modern: Bool, result: json.Value, keep: i64
+) -> mcp.Reply {
+  let result = if modern {
+    let r = if json.has(result, "resultType") {
+      result
+    } else {
+      json.put_str(result, "resultType", "complete")
+    };
+    let r = if keep < 0 {
+      r
+    } else {
+      json.put_str(json.put_int(r, "ttlMs", keep), "cacheScope", "private")
+    };
+    json.put(
+      r, "_meta", json.put(json.object(), "io.modelcontextprotocol/serverInfo", mcp.itself(s))
+    )
+  } else {
+    result
+  };
+  mcp.Reply.reply(200, json.put(json.put(mcp.message(), "id", id), "result", result))
+}
+
+proc mcp.offers(ref s: mcp.Server) -> json.Value {
+  let v = json.object();
+  let v = if 0 < vec.len(s.tools) { json.put(v, "tools", json.object()) } else { v };
+  let v = if 0 < vec.len(s.resources) { json.put(v, "resources", json.object()) } else { v };
+  if 0 < vec.len(s.prompts) { json.put(v, "prompts", json.object()) } else { v }
+}
+
+proc mcp.introduced(ref s: mcp.Server, v: json.Value) -> json.Value {
+  let v = json.put(v, "capabilities", mcp.offers(s));
+  if Str.len(s.about) == 0 { v } else { json.put_str(v, "instructions", Str.clone(s.about)) }
+}
+
+// The answer to `initialize`: the revision that the client asks for, or the last one of those that begin so.
+proc mcp.begun(ref s: mcp.Server, ref params: json.Value) -> json.Value {
+  let asked = json.str(params, "protocolVersion", "");
+  let known = Str.eq(asked, "2025-11-25") || Str.eq(asked, "2025-06-18")
+    || Str.eq(asked, "2025-03-26") || Str.eq(asked, "2024-11-05");
+  let version = if known {
+    asked
+  } else {
+    Str.drop(asked);
+    "2025-11-25"
+  };
+  let v = json.put_str(json.object(), "protocolVersion", version);
+  mcp.introduced(s, json.put(v, "serverInfo", mcp.itself(s)))
+}
+
+proc mcp.of_result(r: mcp.Result) -> json.Value {
+  match r {
+    ok(content, value) => {
+      let v = json.put(json.object(), "content", mcp.of_contents(content));
+      match value {
+        none => v,
+        some(x) => json.put(v, "structuredContent", x),
+      }
+    },
+    failed(why) => {
+      let all = vec.push(mcp.Content, vec.new(), mcp.Content.text(why));
+      json.put_bool(json.put(json.object(), "content", mcp.of_contents(all)), "isError", true)
+    },
+    ask(what, message, schema, state) => {
+      let form = json.put_str(json.put_str(json.object(), "mode", "form"), "message", message);
+      let form = json.put(form, "requestedSchema", schema);
+      let one = json.put(
+        json.put_str(json.object(), "method", "elicitation/create"), "params", form
+      );
+      let v = json.put_str(json.object(), "resultType", "input_required");
+      let v = json.put(v, "inputRequests", json.put(json.object(), what, one));
+      if Str.len(state) == 0 {
+        Str.drop(state);
+        v
+      } else {
+        json.put_str(v, "requestState", state)
+      }
+    },
+  }
+}
+
+fn mcp.is_ask(ref r: mcp.Result) -> Bool {
+  match r {
+    ok(content, value) => false,
+    failed(why) => false,
+    ask(what, message, schema, state) => true,
+  }
+}
+
+proc mcp.call_tool(
+  ref s: mcp.Server, i: i64, q: mcp.Request, stop: task.Stop, out: shared.Cell(mcp.Out)
+) -> mcp.Reply {
+  let request(id, method, params, version, can, token) = q;
+  let modern = 0 < Str.len(version);
+  Str.drop(method);
+  Str.drop(version);
+  let taken(params, args) = json.take(params, "arguments");
+  let taken(params, answers) = json.take(params, "inputResponses");
+  let state = json.str(params, "requestState", "");
+  json.free(params);
+  let args = if json.is_null(args) {
+    json.free(args);
+    json.object()
+  } else {
+    args
+  };
+  let x = mcp.Call.call(stop, out, token, answers, state, can, modern);
+  if 0 <= i && i < vec.len(s.tools) {
+    let done(r, x) = fun.call(s.tools[i].run, mcp.Asked.asked(args, x));
+    let able = json.has(x.can, "elicitation");
+    mcp.drop_call(x);
+    if mcp.is_ask(r) && !(modern && able) {
+      json.free(mcp.of_result(r));
+      if modern {
+        let need = json.put(json.object(), "elicitation", json.object());
+        mcp.refused(
+          id, true, 400, -32021, "This tool has to ask the person at the client.",
+          json.put(json.object(), "requiredCapabilities", need)
+        )
+      } else {
+        let why = "This tool has to ask the person at the client, which needs a client of the revision 2026-07-28.";
+        mcp.good(s, id, false, mcp.of_result(mcp.Result.failed(why)), -1)
+      }
+    } else {
+      mcp.good(s, id, modern, mcp.of_result(r), -1)
+    }
+  } else {
+    json.free(args);
+    mcp.drop_call(x);
+    mcp.refused(id, modern, 200, -32602, "There is no such tool.", json.Value.null)
+  }
+}
+
+proc mcp.give(ref s: mcp.Server, id: json.Value, modern: Bool, one: json.Value) -> mcp.Reply {
+  mcp.good(s, id, modern, json.put(json.object(), "contents", json.add(json.array(), one)), 0)
+}
+
+proc mcp.read_resource(ref s: mcp.Server, id: json.Value, modern: Bool, uri: Str) -> mcp.Reply {
+  // The one with this address, or else the first whose address begins like it and that has something there.
+  let found = loop (i: i64 = 0, whole: Bool = true) -> mcp.Read where 0 <= i {
+    if i < vec.len(s.resources) {
+      let fits = if s.resources[i].whole {
+        whole && Str.eq(s.resources[i].uri, uri)
+      } else {
+        !whole && text.starts_with(uri, s.resources[i].uri)
+      };
+      if fits {
+        match fun.call(s.resources[i].read, Str.clone(uri)) {
+          none => continue(i + 1, whole),
+          text(kind, t) => break(mcp.Read.text(kind, t)),
+          bytes(kind, t) => break(mcp.Read.bytes(kind, t)),
+          failed(why) => break(mcp.Read.failed(why)),
+        }
+      } else {
+        continue(i + 1, whole)
+      }
+    } else if whole {
+      continue(0, false)
+    } else {
+      break(mcp.Read.none)
+    }
+  };
+  let one = json.put_str(json.object(), "uri", Str.clone(uri));
+  match found {
+    text(kind, t) => {
+      Str.drop(uri);
+      mcp.give(s, id, modern, json.put_str(json.put_str(one, "mimeType", kind), "text", t))
+    },
+    bytes(kind, t) => {
+      Str.drop(uri);
+      let coded = encoding.base64(t);
+      Str.drop(t);
+      mcp.give(s, id, modern, json.put_str(json.put_str(one, "mimeType", kind), "blob", coded))
+    },
+    none => {
+      json.free(one);
+      mcp.refused(
+        id, modern, 200, if modern { -32602 } else { -32002 }, "Resource not found",
+        json.put_str(json.object(), "uri", uri)
+      )
+    },
+    failed(why) => {
+      json.free(one);
+      mcp.refused(id, modern, 200, -32603, why, json.put_str(json.object(), "uri", uri))
+    },
+  }
+}
+
+proc mcp.drop_messages(m: vec.Vec(mcp.Message)) {
+  vec.drain(m, proc(m) => match m {
+    user(c) => json.free(mcp.of_content(c)),
+    model(c) => json.free(mcp.of_content(c)),
+  })
+}
+
+proc mcp.get_prompt(
+  ref s: mcp.Server, i: i64, id: json.Value, modern: Bool, args: json.Value
+) -> mcp.Reply {
+  if 0 <= i && i < vec.len(s.prompts) {
+    let args = if json.is_null(args) {
+      json.free(args);
+      json.object()
+    } else {
+      args
+    };
+    match fun.call(s.prompts[i].run, args) {
+      failed(why) => mcp.refused(id, modern, 200, -32602, why, json.Value.null),
+      ok(messages) => {
+        let all = loop (
+          m: vec.Vec(mcp.Message) = messages, out: vec.Vec(json.Value) = vec.new()
+        ) -> vec.Vec(json.Value) {
+          if 0 < vec.len(m) {
+            let taken(m, one) = vec.pop(m);
+            let one = match one {
+              user(c) => json.put(
+                json.put_str(json.object(), "role", "user"), "content", mcp.of_content(c)
+              ),
+              model(c) => json.put(
+                json.put_str(json.object(), "role", "assistant"), "content", mcp.of_content(c)
+              ),
+            };
+            continue(m, vec.push(out, one))
+          } else {
+            mcp.drop_messages(m);
+            break(out)
+          }
+        };
+        let v = json.put(json.object(), "messages", json.Value.list(mcp.turned(all)));
+        mcp.good(
+          s, id, modern,
+          json.put_str(v, "description", json.str(s.prompts[i].about, "description", "")), -1
+        )
+      },
+    }
+  } else {
+    json.free(args);
+    mcp.refused(id, modern, 200, -32602, "There is no such prompt.", json.Value.null)
+  }
+}
+
+// How long a client may keep a list: the server has the same as long as it runs.
+fn mcp.keeps() -> i64 { 300000 }
+
+proc mcp.all_tools(ref s: mcp.Server) -> json.Value {
+  loop (i: i64 = 0, out: json.Value = json.array()) -> json.Value where 0 <= i {
+    if i < vec.len(s.tools) {
+      continue(i + 1, json.add(out, json.clone(s.tools[i].about)))
+    } else {
+      break(out)
+    }
+  }
+}
+
+proc mcp.all_resources(ref s: mcp.Server, whole: Bool) -> json.Value {
+  loop (i: i64 = 0, out: json.Value = json.array()) -> json.Value where 0 <= i {
+    if i < vec.len(s.resources) {
+      let mine = std.eq_bool(s.resources[i].whole, whole);
+      continue(i + 1, if mine { json.add(out, json.clone(s.resources[i].about)) } else { out })
+    } else {
+      break(out)
+    }
+  }
+}
+
+proc mcp.all_prompts(ref s: mcp.Server) -> json.Value {
+  loop (i: i64 = 0, out: json.Value = json.array()) -> json.Value where 0 <= i {
+    if i < vec.len(s.prompts) {
+      continue(i + 1, json.add(out, json.clone(s.prompts[i].about)))
+    } else {
+      break(out)
+    }
+  }
+}
+
+proc mcp.give_all(
+  ref s: mcp.Server, id: json.Value, modern: Bool, what: Str, all: json.Value
+) -> mcp.Reply {
+  mcp.good(s, id, modern, json.put(json.object(), what, all), mcp.keeps())
+}
+
+// Does what a request asks for. `out` gets what a tool tells before it is done.
+proc mcp.run(
+  ref s: mcp.Server, q: mcp.Request, stop: task.Stop, out: shared.Cell(mcp.Out)
+) -> mcp.Reply {
+  let modern = 0 < Str.len(q.version);
+  if Str.eq(q.method, "tools/call") {
+    let name = json.str(q.params, "name", "");
+    let i = loop (i: i64 = 0) -> i64 where 0 <= i {
+      if i < vec.len(s.tools) {
+        if Str.eq(s.tools[i].name, name) { break(i) } else { continue(i + 1) }
+      } else {
+        break(-1)
+      }
+    };
+    Str.drop(name);
+    mcp.call_tool(s, i, q, stop, out)
+  } else {
+    task.drop(stop);
+    shared.drop(out, mcp.drop_out);
+    let request(id, method, params, version, can, token) = q;
+    Str.drop(version);
+    json.free(can);
+    json.free(token);
+    let paged = json.has(params, "cursor");
+    let r = if text.ends_with(method, "/list") && paged {
+      // A list comes whole, so no cursor was ever given out.
+      mcp.refused(id, modern, 200, -32602, "There is no such cursor.", json.Value.null)
+    } else if Str.eq(method, "tools/list") && 0 < vec.len(s.tools) {
+      mcp.give_all(s, id, modern, "tools", mcp.all_tools(s))
+    } else if Str.eq(method, "resources/list") && 0 < vec.len(s.resources) {
+      mcp.give_all(s, id, modern, "resources", mcp.all_resources(s, true))
+    } else if Str.eq(method, "resources/templates/list") && 0 < vec.len(s.resources) {
+      mcp.give_all(s, id, modern, "resourceTemplates", mcp.all_resources(s, false))
+    } else if Str.eq(method, "prompts/list") && 0 < vec.len(s.prompts) {
+      mcp.give_all(s, id, modern, "prompts", mcp.all_prompts(s))
+    } else if Str.eq(method, "resources/read") && 0 < vec.len(s.resources) {
+      mcp.read_resource(s, id, modern, json.str(params, "uri", ""))
+    } else if Str.eq(method, "prompts/get") && 0 < vec.len(s.prompts) {
+      let name = json.str(params, "name", "");
+      let i = loop (i: i64 = 0) -> i64 where 0 <= i {
+        if i < vec.len(s.prompts) {
+          if Str.eq(s.prompts[i].name, name) { break(i) } else { continue(i + 1) }
+        } else {
+          break(-1)
+        }
+      };
+      Str.drop(name);
+      let taken(rest, args) = json.take(json.clone(params), "arguments");
+      json.free(rest);
+      mcp.get_prompt(s, i, id, modern, args)
+    } else if modern && Str.eq(method, "server/discover") {
+      let v = json.put(json.object(), "supportedVersions", mcp.supported());
+      mcp.good(s, id, true, mcp.introduced(s, v), mcp.keeps())
+    } else if !modern && Str.eq(method, "initialize") {
+      mcp.good(s, id, false, mcp.begun(s, params), -1)
+    } else if !modern && Str.eq(method, "ping") {
+      mcp.good(s, id, false, json.object(), -1)
+    } else {
+      mcp.refused(id, modern, 404, -32601, "There is no such method.", json.Value.null)
+    };
+    Str.drop(method);
+    json.free(params);
+    r
+  }
+}
+
+// ----- Lines: the standard streams, or any other connection -----
+
+type mcp.Job : Own { job(q: mcp.Request, stop: task.Stop) }
+
+type mcp.Running : Own { running(id: Str, stop: task.Stop) }
+
+fn mcp.All() -> Own { shared.Cell(vec.Vec(mcp.Running)) }
+
+proc mcp.drop_running(r: mcp.Running) {
+  let running(id, stop) = r;
+  Str.drop(id);
+  task.drop(stop)
+}
+
+// Stops the calls with this id, or all when it is "". With `over` they are no longer of interest either.
+proc mcp.stop_calls(ref all: mcp.All(), id: Str, over: Bool) {
+  shared.use(all, id, proc(v, id) => {
+    let left = loop (v: vec.Vec(mcp.Running) = v, out: vec.Vec(mcp.Running) = vec.new()) -> vec.Vec(
+      mcp.Running
+    ) {
+      if 0 < vec.len(v) {
+        let taken(v, one) = vec.pop(v);
+        if Str.len(id) == 0 || Str.eq(one.id, id) {
+          if over {
+            mcp.drop_running(one);
+            continue(v, out)
+          } else {
+            task.stop(one.stop);
+            continue(v, vec.push(out, one))
+          }
+        } else {
+          continue(v, vec.push(out, one))
+        }
+      } else {
+        vec.drain(v, mcp.drop_running);
+        break(out)
+      }
+    };
+    Str.drop(id);
+    shared.Did.did(left, Unit.unit)
+  })
+}
+
+proc mcp.work(
+  s: mcp.Server, jobs: chan.Receiver(mcp.Job), out: shared.Cell(mcp.Out), all: mcp.All(),
+  over: chan.Sender(Unit)
+) {
+  loop () -> Unit {
+    match chan.recv(jobs) {
+      closed => break(Unit.unit),
+      got(job) => {
+        let job(q, stop) = job;
+        let id = json.push("", q.id);
+        let reply(status, m) = mcp.run(s, q, task.share(stop), shared.clone(out));
+        // Nobody waits for the answer to a call that was stopped.
+        if task.flag(stop) {
+          json.free(m)
+        } else {
+          mcp.tell(out, m);
+
+        }
+        task.drop(stop);
+        mcp.stop_calls(all, id, true);
+        continue()
+      },
+    }
+  }
+  mcp.drop(s);
+  chan.finish(jobs, proc(job) => {
+    let job(q, stop) = job;
+    mcp.drop_request(q);
+    task.drop(stop)
+  });
+  shared.drop(out, mcp.drop_out);
+  shared.drop(all, proc(v) => vec.drain(v, mcp.drop_running));
+  chan.close(over)
+}
+
+// The longest message.
+fn mcp.longest() -> i64 { 67108864 }
+
+// Serves one client whose messages are lines of `r`, and whose answers go to `out`, until `r` ends. `threads` requests are worked on at a time. `make`
+// makes the tools, once for each thread, from `c`. A call that the client has given up is stopped, and at the end all that are not done within five
+// seconds.
+proc mcp.serve_lines(
+  ghost C: Own, r: io.Reader, out: io.Handle, threads: i64, ref c: C,
+  make: proc(ref c: C) -> mcp.Server
+) -> io.Done {
+  let out = shared.new(mcp.Out.lines(out));
+  let all = shared.new(vec.new(mcp.Running));
+  let ends(give, take) = chan.new(mcp.Job, 64);
+  let ends(over, heard) = chan.new(Unit, 1);
+  loop (n: i64 = 0) -> Unit {
+    if n < threads || n == 0 {
+      spawn mcp.work(
+        make(c), chan.clone_receiver(take), shared.clone(out), shared.clone(all),
+        chan.clone_sender(over)
+      );
+      continue(n + 1)
+    } else {
+      break(Unit.unit)
+    }
+  }
+  chan.close(over);
+  chan.finish(take, proc(job) => {
+    let job(q, stop) = job;
+    mcp.drop_request(q);
+    task.drop(stop)
+  });
+  let code = loop (r: io.Reader = r) -> i64 {
+    match io.read_line_max(r, mcp.longest()) {
+      end(r) => {
+        io.close_reader(r);
+        break(0)
+      },
+      error(r, code) => {
+        io.close_reader(r);
+        break(code)
+      },
+      line(r, line) => {
+        let blank = text.skip(line, 0, false) == Str.len(line);
+        if !blank {
+          match mcp.hear(line) {
+            wrong(status, m) => {
+              mcp.tell(out, m);
+
+            },
+            notice(method, params) => {
+              if Str.eq(method, "notifications/cancelled") {
+                let taken(rest, id) = json.take(params, "requestId");
+                json.free(rest);
+                mcp.stop_calls(all, json.to_str(id), false)
+              } else {
+                json.free(params)
+              }
+              Str.drop(method)
+            },
+            request(q) => {
+              let stop = task.new();
+              let one = mcp.Running.running(json.push("", q.id), task.share(stop));
+              shared.use(all, one, proc(v, one) => shared.Did.did(vec.push(v, one), Unit.unit));
+              match chan.send(give, mcp.Job.job(q, stop)) {
+                sent => Unit.unit,
+                refused(job) => {
+                  let job(q, stop) = job;
+                  mcp.drop_request(q);
+                  task.drop(stop)
+                },
+              }
+            },
+          }
+        }
+        Str.drop(line);
+        continue(r)
+      },
+    }
+  };
+  chan.close(give);
+  let soon = task.new_for(5000000000);
+  let done = match task.recv(heard, soon) {
+    closed => true,
+    stopped => false,
+    got(u) => true,
+  };
+  task.drop(soon);
+  if !done {
+    mcp.stop_calls(all, "", false);
+    match chan.recv(heard) {
+      closed => Unit.unit,
+      got(u) => u,
+    }
+  }
+  chan.drop(heard);
+  shared.drop(all, proc(v) => vec.drain(v, mcp.drop_running));
+  shared.drop(out, mcp.drop_out);
+  if code == 0 { io.Done.ok } else { io.Done.error(code) }
+}
+
+// Serves the client that has started this program, over the standard streams. Nothing else may be printed; `io.eprint_line` is for messages to people.
+proc mcp.serve_stdio(
+  ghost C: Own, ref c: C, threads: i64, make: proc(ref c: C) -> mcp.Server
+) -> io.Done {
+  let ok(h) = io.stdin() else { error(code) => io.Done.error(code) };
+  match io.stdout() {
+    error(code) => {
+      io.close(h);
+      io.Done.error(code)
+    },
+    ok(out) => mcp.serve_lines(io.reader(h), out, threads, c, make),
+  }
+}
+
+// ----- HTTP -----
+
+// A value of a header that carries a name: as it is, or in base64 as `=?base64?..?=`. `none` when it is wrong.
+proc mcp.plain(value: Str) -> option.Owned(Str) {
+  let n = Str.len(value);
+  if text.starts_with(value, "=?base64?") && text.ends_with(value, "?=") && 11 <= n {
+    let coded = text.slice(value, 9, n - 2);
+    Str.drop(value);
+    let r = encoding.unbase64(coded);
+    Str.drop(coded);
+    match r {
+      ok(s) => option.Owned.some(s),
+      bad(at) => option.Owned.none(),
+    }
+  } else {
+    option.Owned.some(value)
+  }
+}
+
+// Whether all of it is ASCII that can be seen, or spaces.
+proc mcp.is_header(ref s: Str) -> Bool {
+  loop (i: i64 = 0) -> Bool {
+    if i < Str.len(s) {
+      let b = text.byte_at(s, i);
+      if 32 <= b && b < 127 { continue(i + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  }
+}
+
+// `value` as such a header.
+proc mcp.coded(value: Str) -> Str {
+  let n = Str.len(value);
+  let edge = n == 0 || text.is_space(text.byte_at(value, 0))
+    || text.is_space(text.byte_at(value, n - 1));
+  let same = text.starts_with(value, "=?base64?") && text.ends_with(value, "?=");
+  if !edge && !same && mcp.is_header(value) {
+    value
+  } else {
+    let s = http.put(http.put("=?base64?", encoding.base64(value)), "?=");
+    Str.drop(value);
+    s
+  }
+}
+
+proc mcp.position(ref names: vec.Vec(Str), name: Str) -> i64 {
+  let i = json.find_from(names, name, vec.len(names));
+  Str.drop(name);
+  i
+}
+
+// An argument that is a header too: `x-mcp-header` in the schema of a tool. `path`: the names that lead to it.
+type mcp.Param : Own { param(name: Str, path: vec.Vec(Str)) } derive (free)
+
+rec {
+  // The arguments of `schema` that are headers, after `out`.
+  proc mcp.params(
+    ref schema: json.Value, ref path: vec.Vec(Str), out: vec.Vec(mcp.Param)
+  ) -> vec.Vec(mcp.Param) {
+    match schema {
+      null => out,
+      bool(b) => out,
+      int(n) => out,
+      num(x) => out,
+      text(s) => out,
+      list(items) => out,
+      object(names, values) => {
+        let i = mcp.position(names, "properties");
+        if 0 <= i && i < vec.len(values) { mcp.params_in(values[i], path, out) } else { out }
+      },
+    }
+  }
+
+  proc mcp.params_in(
+    ref members: json.Value, ref path: vec.Vec(Str), out: vec.Vec(mcp.Param)
+  ) -> vec.Vec(mcp.Param) {
+    match members {
+      null => out,
+      bool(b) => out,
+      int(n) => out,
+      num(x) => out,
+      text(s) => out,
+      list(items) => out,
+      object(names, values) => loop (i: i64 = 0, out: vec.Vec(mcp.Param) = out) -> vec.Vec(
+        mcp.Param
+      )
+        where 0 <= i {
+        if i < vec.len(names) && i < vec.len(values) {
+          let here = vec.push(vec.clone(path, fn(ref s) => Str.clone(s)), Str.clone(names[i]));
+          let name = json.str(values[i], "x-mcp-header", "");
+          let out = mcp.params(values[i], here, out);
+          if Str.len(name) == 0 {
+            Str.drop(name);
+            json.free_names(here);
+            continue(i + 1, out)
+          } else {
+            continue(i + 1, vec.push(out, mcp.Param.param(name, here)))
+          }
+        } else {
+          break(out)
+        }
+      },
+    }
+  }
+}
+
+// The argument at `path` as the text of a header, or `none` when it is not given.
+proc mcp.argument(ref v: json.Value, ref path: vec.Vec(Str), at: i64) -> option.Owned(Str)
+  where 0 <= at {
+  if at < vec.len(path) {
+    match v {
+      null => option.Owned.none(),
+      bool(b) => option.Owned.none(),
+      int(n) => option.Owned.none(),
+      num(x) => option.Owned.none(),
+      text(s) => option.Owned.none(),
+      list(items) => option.Owned.none(),
+      object(names, values) => {
+        let i = json.find_from(names, path[at], vec.len(names));
+        if 0 <= i && i < vec.len(values) {
+          mcp.argument(values[i], path, at + 1)
+        } else {
+          option.Owned.none()
+        }
+      },
+    }
+  } else {
+    match v {
+      null => option.Owned.none(),
+      bool(b) => option.Owned.some(if b { "true" } else { "false" }),
+      int(n) => option.Owned.some(Str.from_i64(n)),
+      num(x) => option.Owned.none(),
+      text(s) => option.Owned.some(Str.clone(s)),
+      list(items) => option.Owned.none(),
+      object(names, values) => option.Owned.none(),
+    }
+  }
+}
+
+// Whether the header `name` says `want`, once.
+proc mcp.says(ref hs: http.Headers, ref name: Str, ref want: Str, coded: Bool) -> Bool {
+  if http.count(hs, name) == 1 {
+    let given = http.get(hs, name, "");
+    let given = if coded { mcp.plain(given) } else { option.Owned.some(given) };
+    match given {
+      none => false,
+      some(s) => {
+        let same = Str.eq(s, want);
+        Str.drop(s);
+        same
+      },
+    }
+  } else {
+    false
+  }
+}
+
+// The arguments of a tool, as `tools/list` describes it, that are headers.
+proc mcp.headers_of(ref tool: json.Value) -> vec.Vec(mcp.Param) {
+  let taken(rest, schema) = json.take(json.clone(tool), "inputSchema");
+  json.free(rest);
+  let none = vec.new(Str);
+  let all = mcp.params(schema, none, vec.new());
+  json.free_names(none);
+  json.free(schema);
+  all
+}
+
+proc mcp.arguments_differ(
+  ref tool: json.Value, ref hs: http.Headers, ref params: json.Value
+) -> Str {
+  let all = mcp.headers_of(tool);
+  let r = loop (i: i64 = 0) -> Str where 0 <= i {
+    if i < vec.len(all) {
+      let taken(rest, args) = json.take(json.clone(params), "arguments");
+      json.free(rest);
+      let want = mcp.argument(args, all[i].path, 0);
+      json.free(args);
+      let name = Str.concat("mcp-param-", all[i].name);
+      let same = match want {
+        none => http.count(hs, name) == 0,
+        some(v) => {
+          let same = mcp.says(hs, name, v, true);
+          Str.drop(v);
+          same
+        },
+      };
+      Str.drop(name);
+      if same {
+        continue(i + 1)
+      } else {
+        break($"Mcp-Param-{all[i].name} is not the argument that the body has.")
+      }
+    } else {
+      break("")
+    }
+  };
+  vec.free_all(all, mcp.Param.free);
+  r
+}
+
+// What is different in the headers of a request from what its body says, or "".
+proc mcp.differs(ref s: mcp.Server, ref hs: http.Headers, ref q: mcp.Request) -> Str {
+  if !mcp.says(hs, "mcp-protocol-version", q.version, false) {
+    "MCP-Protocol-Version is not the revision that the body names."
+  } else if !mcp.says(hs, "mcp-method", q.method, false) {
+    "Mcp-Method is not the method that the body names."
+  } else {
+    let call = Str.eq(q.method, "tools/call");
+    let what = if Str.eq(q.method, "resources/read") {
+      "uri"
+    } else if call || Str.eq(q.method, "prompts/get") {
+      "name"
+    } else {
+      ""
+    };
+    if Str.len(what) == 0 {
+      what
+    } else {
+      let name = json.str(q.params, what, "");
+      let same = mcp.says(hs, "mcp-name", name, true);
+      let r = if !same {
+        "Mcp-Name is not the name that the body has."
+      } else if call {
+        loop (i: i64 = 0) -> Str where 0 <= i {
+          if i < vec.len(s.tools) {
+            if Str.eq(s.tools[i].name, name) {
+              break(mcp.arguments_differ(s.tools[i].about, hs, q.params))
+            } else {
+              continue(i + 1)
+            }
+          } else {
+            break("")
+          }
+        }
+      } else {
+        ""
+      };
+      Str.drop(name);
+      r
+    }
+  }
+}
+
+// Whether the request came under a name of the server and, when a page made it, from a page of the server.
+proc mcp.is_for(ref s: mcp.Server, ref q: http.Request) -> Bool {
+  let host = http.get(q.headers, "host", "");
+  // What is behind the name is the port; an address of IPv6 has colons of its own, in brackets.
+  let from = if text.byte_at(host, 0) == '[' {
+    option.or(text.find_byte(host, ']', 0), Str.len(host))
+  } else {
+    0
+  };
+  let name = text.slice(host, 0, option.or(text.find_byte(host, ':', from), Str.len(host)));
+  Str.drop(host);
+  let known = http.lists(s.hosts, name);
+  known && http.is_own(q)
+}
+
+fn mcp.is_wrong(status: i64) -> http.Response { http.Response.mk(status, http.Headers.nil, "") }
+
+proc mcp.last(ref out: shared.Cell(mcp.Out), reply: mcp.Reply) -> http.Step {
+  shared.use(out, reply, proc(o, reply) => {
+    let reply(status, m) = reply;
+    let body = json.to_str(m);
+    let step = match o {
+      lines(h) => {
+        io.close(h);
+        Str.drop(body);
+        http.Step.left
+      },
+      none => {
+        Str.drop(body);
+        http.Step.left
+      },
+      waiting(w, streams) => http.Step.go(http.respond(w, http.json(status, body))),
+      stream(t) => {
+        let t = sse.send(t, "", "", body);
+        Str.drop(body);
+        http.Step.go(http.finish(t))
+      },
+    };
+    shared.Did.did(mcp.Out.none, step)
+  })
+}
+
+// Answers a request to the address of the server. Whoever may not use the server has to be sent away before: there is no login here.
+proc mcp.respond(ref s: mcp.Server, w: http.Waiting, q: http.Request) -> http.Step {
+  let status = if !mcp.is_for(s, q) {
+    403
+  } else if !Str.eq(q.method, "POST") {
+    405
+  } else {
+    let kind = http.get(q.headers, "content-type", "");
+    let end = option.or(text.find_byte(kind, ';', 0), Str.len(kind));
+    let whole = text.slice(kind, 0, end);
+    Str.drop(kind);
+    let kind = text.trim(whole);
+    Str.drop(whole);
+    let json = http.is(kind, "application/json");
+    Str.drop(kind);
+    if json { 200 } else { 415 }
+  };
+  if status != 200 {
+    http.drop_request(q);
+    let hs = if status == 405 {
+      http.Headers.cons("allow", "POST", http.Headers.nil)
+    } else {
+      http.Headers.nil
+    };
+    http.Step.go(http.respond(w, http.Response.mk(status, hs, "")))
+  } else {
+    let mk(method, target, minor, headers, body) = q;
+    Str.drop(method);
+    Str.drop(target);
+    let heard = mcp.hear(body);
+    Str.drop(body);
+    let step = match heard {
+      wrong(status, m) => http.Step.go(http.respond(w, http.json(status, json.to_str(m)))),
+      notice(method, params) => {
+        Str.drop(method);
+        json.free(params);
+        http.Step.go(http.respond(w, mcp.is_wrong(202)))
+      },
+      request(q) => {
+        let modern = 0 < Str.len(q.version);
+        let why = if modern { mcp.differs(s, headers, q) } else { "" };
+        if Str.len(why) == 0 {
+          Str.drop(why);
+          let streams = http.any_lists(headers, "accept", "text/event-stream") && 0 < minor;
+          let stop = http.token(w);
+          let out = shared.new(mcp.Out.waiting(w, streams));
+          let reply = mcp.run(s, q, stop, shared.clone(out));
+          let step = mcp.last(out, reply);
+          shared.drop(out, mcp.drop_out);
+          step
+        } else {
+          let request(id, method, params, version, can, token) = q;
+          Str.drop(method);
+          json.free(params);
+          Str.drop(version);
+          json.free(can);
+          json.free(token);
+          let m = mcp.mistake(id, -32020, why, json.Value.null);
+          http.Step.go(http.respond(w, http.json(400, json.to_str(m))))
+        }
+      },
+    };
+    http.drop_headers(headers);
+    step
+  }
+}
+
+// Serves clients over HTTP at the path `/mcp`. `make` makes the tools, once for each thread, from `c`.
+proc mcp.serve_http(
+  ghost C: Own, l: net.Listener, threads: i64, limits: http.Limits, ref c: C,
+  make: proc(ref c: C) -> mcp.Server
+) -> io.Done {
+  http.serve_with(
+    C, mcp.Server, l, threads, limits, c, make, proc(s, w, q) => {
+      let path = http.path(q.target);
+      let here = Str.eq(path, "/mcp");
+      Str.drop(path);
+      let step = if here {
+        mcp.respond(s, w, q)
+      } else {
+        http.drop_request(q);
+        http.Step.go(http.respond(w, http.text(404, "The address is /mcp.")))
+      };
+      match step {
+        go(c) => http.Turn.go(s, c),
+        stop(c) => http.Turn.stop(s, c),
+        left => http.Turn.left(s),
+      }
+    },
+    mcp.drop
+  )
+}
+
+// ----- A client -----
+
+type mcp.Way : Own {
+  // `session`: what a server of an older revision has called this client, or "".
+  web(url: Str, headers: http.Headers, l: http.Limits, session: Str),
+  lines(r: io.Reader, out: io.Handle),
+}
+
+// `version`: the revision that both speak. `about`: what the server said of itself. `tools`: the list of its tools once it was asked for, or `null`.
+type mcp.Client : Own {
+  client(
+    way: mcp.Way, version: Str, name: Str, own: Str, next: i64, about: json.Value, tools: json.Value
+  ),
+}
+
+type mcp.Got : Own {
+  ok(c: mcp.Client, result: json.Value),
+  // The server says no: with a code of JSON-RPC, which is negative, or with a status of HTTP.
+  refused(c: mcp.Client, code: i64, why: Str, data: json.Value),
+  // The connection is over.
+  lost(code: i64),
+}
+
+type mcp.Connected : Own { ok(c: mcp.Client), refused(code: i64, why: Str), error(code: i64) }
+
+// `version`: the revision that was spoken.
+proc mcp.close_way(w: mcp.Way, ref version: Str) {
+  match w {
+    lines(r, out) => {
+      io.close(out);
+      io.close_reader(r);
+
+    },
+    web(url, headers, l, session) => {
+      if 0 < Str.len(session) {
+        // The server may forget this client.
+        let hs = http.Headers.cons("mcp-session-id", session, headers);
+        let hs = http.Headers.cons("mcp-protocol-version", Str.clone(version), hs);
+        match http.request("DELETE", url, hs, "", l) {
+          ok(r) => http.drop_response(r),
+          error(code) => Unit.unit,
+        }
+      } else {
+        Str.drop(session);
+        http.drop_headers(headers)
+      }
+      Str.drop(url)
+    },
+  }
+}
+
+proc mcp.close(c: mcp.Client) {
+  let client(way, version, name, own, next, about, tools) = c;
+  mcp.close_way(way, version);
+  Str.drop(version);
+  Str.drop(name);
+  Str.drop(own);
+  json.free(about);
+  json.free(tools)
+}
+
+proc mcp.copy_headers(ref hs: http.Headers, onto: http.Headers) -> http.Headers {
+  match hs {
+    nil => onto,
+    cons(name, value, rest) => mcp.copy_headers(
+      rest, http.Headers.cons(Str.clone(name), Str.clone(value), onto)
+    ),
+  }
+}
+
+// The answer in a message, when it is the one to the request `id`.
+type mcp.Word : Own { no, ok(result: json.Value), refused(code: i64, why: Str, data: json.Value) }
+
+proc mcp.answered(ref s: Str, id: i64) -> mcp.Word {
+  let ok(m) = json.parse(s) else { error(e) => mcp.Word.no };
+  let mine = json.int(m, "id", -1) == id || (!json.has(m, "id") && json.has(m, "error"));
+  let taken(m, result) = json.take(m, "result");
+  let taken(m, e) = json.take(m, "error");
+  let asks = json.has(m, "method");
+  json.free(m);
+  if !mine || asks {
+    json.free(result);
+    json.free(e);
+    mcp.Word.no
+  } else if mcp.is_object(e) {
+    json.free(result);
+    let code = json.int(e, "code", -32603);
+    let why = json.str(e, "message", "");
+    let taken(e, data) = json.take(e, "data");
+    json.free(e);
+    mcp.Word.refused(code, why, data)
+  } else {
+    json.free(e);
+    let kind = json.str(result, "resultType", "complete");
+    let known = Str.eq(kind, "complete") || Str.eq(kind, "input_required");
+    Str.drop(kind);
+    if known && mcp.is_object(result) {
+      mcp.Word.ok(result)
+    } else {
+      json.free(result);
+      mcp.Word.refused(-32603, "The server gave a result of an unknown kind.", json.Value.null)
+    }
+  }
+}
+
+// The answer among events.
+proc mcp.answered_in(ref s: Str, id: i64) -> mcp.Word {
+  loop (at: i64 = 0) -> mcp.Word {
+    match sse.next(s, at) {
+      none => break(mcp.Word.no),
+      some(name, number, data, retry, next) => {
+        Str.drop(name);
+        Str.drop(number);
+        let r = mcp.answered(data, id);
+        Str.drop(data);
+        match r {
+          no => continue(next),
+          ok(result) => break(mcp.Word.ok(result)),
+          refused(code, why, data) => break(mcp.Word.refused(code, why, data)),
+        }
+      },
+    }
+  }
+}
+
+type mcp.Asking : Own { ok(way: mcp.Way, said: mcp.Word), lost(code: i64) }
+
+// Sends `m`, and waits for the answer to `id`; with -1 there is none. `hs`: more headers for this message.
+proc mcp.ask_way(w: mcp.Way, m: json.Value, id: i64, hs: http.Headers) -> mcp.Asking {
+  let body = json.to_str(m);
+  match w {
+    lines(r, out) => {
+      http.drop_headers(hs);
+      let body = text.push_byte(body, '\n');
+      let sent = io.write_all(out, body);
+      Str.drop(body);
+      match sent {
+        error(code) => {
+          mcp.close_way(mcp.Way.lines(r, out), "");
+          mcp.Asking.lost(code)
+        },
+        ok => if id < 0 {
+          mcp.Asking.ok(mcp.Way.lines(r, out), mcp.Word.no)
+        } else {
+          loop (r: io.Reader = r, out: io.Handle = out) -> mcp.Asking {
+            match io.read_line_max(r, mcp.longest()) {
+              end(r) => {
+                mcp.close_way(mcp.Way.lines(r, out), "");
+                break(mcp.Asking.lost(io.reset()))
+              },
+              error(r, code) => {
+                mcp.close_way(mcp.Way.lines(r, out), "");
+                break(mcp.Asking.lost(code))
+              },
+              line(r, s) => {
+                let said = mcp.answered(s, id);
+                Str.drop(s);
+                match said {
+                  no => continue(r, out),
+                  ok(result) => break(mcp.Asking.ok(mcp.Way.lines(r, out), mcp.Word.ok(result))),
+                  refused(code, why, data) => break(
+                    mcp.Asking.ok(mcp.Way.lines(r, out), mcp.Word.refused(code, why, data))
+                  ),
+                }
+              },
+            }
+          }
+        },
+      }
+    },
+    web(url, headers, l, session) => {
+      let hs = mcp.copy_headers(headers, hs);
+      let hs = if Str.len(session) == 0 {
+        hs
+      } else {
+        http.Headers.cons("mcp-session-id", Str.clone(session), hs)
+      };
+      let hs = http.Headers.cons("accept", "application/json, text/event-stream", hs);
+      let hs = http.Headers.cons("content-type", "application/json", hs);
+      match http.request("POST", url, hs, body, l) {
+        error(code) => {
+          http.drop_headers(headers);
+          Str.drop(url);
+          Str.drop(session);
+          mcp.Asking.lost(code)
+        },
+        ok(r) => {
+          let mk(status, given, body) = r;
+          let kind = http.get(given, "content-type", "");
+          let session = http.get(given, "mcp-session-id", session);
+          http.drop_headers(given);
+          let said = if id < 0 {
+            mcp.Word.no
+          } else if text.starts_with(kind, "text/event-stream") {
+            mcp.answered_in(body, id)
+          } else {
+            mcp.answered(body, id)
+          };
+          Str.drop(kind);
+          Str.drop(body);
+          let said = match said {
+            no => if id < 0 && status < 300 {
+              mcp.Word.no
+            } else {
+              mcp.Word.refused(status, "There is no answer of the protocol.", json.Value.null)
+            },
+            ok(result) => mcp.Word.ok(result),
+            refused(code, why, data) => mcp.Word.refused(code, why, data),
+          };
+          mcp.Asking.ok(mcp.Way.web(url, headers, l, session), said)
+        },
+      }
+    },
+  }
+}
+
+// Asks the server for `method`; `hs` are more headers. The result of `ok` may have the `resultType` "input_required" only when the program has said
+// that it can ask somebody, which this client does not.
+proc mcp.ask_with(c: mcp.Client, method: Str, params: json.Value, hs: http.Headers) -> mcp.Got {
+  let client(way, version, name, own, next, about, tools) = c;
+  let modern = Str.eq(version, "2026-07-28");
+  let hs = if Str.len(version) == 0 {
+    hs
+  } else {
+    http.Headers.cons("mcp-protocol-version", Str.clone(version), hs)
+  };
+  let hs = if modern {
+    let what = if Str.eq(method, "resources/read") {
+      json.str(params, "uri", "")
+    } else if Str.eq(method, "tools/call") || Str.eq(method, "prompts/get") {
+      json.str(params, "name", "")
+    } else {
+      ""
+    };
+    let hs = if Str.len(what) == 0 {
+      Str.drop(what);
+      hs
+    } else {
+      http.Headers.cons("mcp-name", mcp.coded(what), hs)
+    };
+    http.Headers.cons("mcp-method", Str.clone(method), hs)
+  } else {
+    hs
+  };
+  let params = if modern {
+    let who = json.put_str(
+      json.put_str(json.object(), "name", Str.clone(name)), "version", Str.clone(own)
+    );
+    let meta = json.put_str(
+      json.object(), "io.modelcontextprotocol/protocolVersion", Str.clone(version)
+    );
+    let meta = json.put(meta, "io.modelcontextprotocol/clientInfo", who);
+    json.put(
+      params, "_meta", json.put(meta, "io.modelcontextprotocol/clientCapabilities", json.object())
+    )
+  } else {
+    params
+  };
+  let m = json.put_str(json.put_int(mcp.message(), "id", next), "method", method);
+  match mcp.ask_way(way, json.put(m, "params", params), next, hs) {
+    lost(code) => {
+      Str.drop(version);
+      Str.drop(name);
+      Str.drop(own);
+      json.free(about);
+      json.free(tools);
+      mcp.Got.lost(code)
+    },
+    ok(way, said) => {
+      let c = mcp.Client.client(way, version, name, own, next + 1, about, tools);
+      match said {
+        ok(result) => mcp.Got.ok(c, result),
+        refused(code, why, data) => mcp.Got.refused(c, code, why, data),
+        no => mcp.Got.refused(c, -32603, "", json.Value.null),
+      }
+    },
+  }
+}
+
+// Asks for any method: "resources/read" with `{"uri": ..}`, "prompts/get" with `{"name": .., "arguments": ..}`.
+proc mcp.request(c: mcp.Client, method: Str, params: json.Value) -> mcp.Got {
+  mcp.ask_with(c, method, params, http.Headers.nil)
+}
+
+proc mcp.begin_old(c: mcp.Client) -> mcp.Connected {
+  let client(way, version, name, own, next, about, tools) = c;
+  Str.drop(version);
+  let who = json.put_str(
+    json.put_str(json.object(), "name", Str.clone(name)), "version", Str.clone(own)
+  );
+  let params = json.put_str(json.object(), "protocolVersion", "2025-11-25");
+  let params = json.put(json.put(params, "capabilities", json.object()), "clientInfo", who);
+  match mcp.request(
+    mcp.Client.client(way, "", name, own, next, about, tools), "initialize", params
+  ) {
+    lost(code) => mcp.Connected.error(code),
+    refused(c, code, why, data) => {
+      json.free(data);
+      mcp.close(c);
+      mcp.Connected.refused(code, why)
+    },
+    ok(c, result) => {
+      let version = json.str(result, "protocolVersion", "");
+      let known = Str.eq(version, "2025-11-25") || Str.eq(version, "2025-06-18")
+        || Str.eq(version, "2025-03-26") || Str.eq(version, "2024-11-05");
+      let client(way, old, name, own, next, about, tools) = c;
+      Str.drop(old);
+      json.free(about);
+      if known {
+        let m = mcp.notice("notifications/initialized", json.object());
+        let hs = http.Headers.cons("mcp-protocol-version", Str.clone(version), http.Headers.nil);
+        match mcp.ask_way(way, m, -1, hs) {
+          ok(way, said) => {
+            match said {
+              no => Unit.unit,
+              ok(v) => json.free(v),
+              refused(code, why, data) => {
+                Str.drop(why);
+                json.free(data)
+              },
+            }
+            mcp.Connected.ok(mcp.Client.client(way, version, name, own, next, result, tools))
+          },
+          lost(code) => {
+            Str.drop(version);
+            Str.drop(name);
+            Str.drop(own);
+            json.free(result);
+            json.free(tools);
+            mcp.Connected.error(code)
+          },
+        }
+      } else {
+        json.free(result);
+        mcp.close(mcp.Client.client(way, version, name, own, next, json.Value.null, tools));
+        mcp.Connected.refused(-32022, "The server chose a revision that nobody knows.")
+      }
+    },
+  }
+}
+
+// Finds out which revision the server speaks: the one of today, or an older one that begins with `initialize`.
+proc mcp.begin(c: mcp.Client) -> mcp.Connected {
+  match mcp.request(c, "server/discover", json.object()) {
+    lost(code) => mcp.Connected.error(code),
+    ok(c, result) => {
+      let all = json.items(result, "supportedVersions", fn(ref x) => json.as_str(x, ""));
+      let mine = mcp.revision();
+      let common = 0 <= json.find_from(all, mine, vec.len(all));
+      Str.drop(mine);
+      json.free_names(all);
+      if common {
+        let client(way, version, name, own, next, about, tools) = c;
+        json.free(about);
+        mcp.Connected.ok(mcp.Client.client(way, version, name, own, next, result, tools))
+      } else {
+        json.free(result);
+        mcp.close(c);
+        mcp.Connected.refused(-32022, "The server does not speak the revision 2026-07-28.")
+      }
+    },
+    refused(c, code, why, data) => {
+      json.free(data);
+      if code == -32020 || code == -32021 || code == -32022 {
+        mcp.close(c);
+        mcp.Connected.refused(code, why)
+      } else {
+        Str.drop(why);
+        mcp.begin_old(c)
+      }
+    },
+  }
+}
+
+fn mcp.client_over(way: mcp.Way, name: Str, version: Str) -> mcp.Client {
+  mcp.Client.client(way, mcp.revision(), name, version, 1, json.Value.null, json.Value.null)
+}
+
+// Connects to the server at `url`. `name` and `version` are those of this program; `headers` go with each request, such as "authorization".
+proc mcp.connect(
+  url: Str, name: Str, version: Str, headers: http.Headers, l: http.Limits
+) -> mcp.Connected {
+  mcp.begin(mcp.client_over(mcp.Way.web(url, headers, l, ""), name, version))
+}
+
+// The same to a server whose messages are lines of `r`, and that reads lines from `out`.
+proc mcp.connect_lines(r: io.Reader, out: io.Handle, name: Str, version: Str) -> mcp.Connected {
+  mcp.begin(mcp.client_over(mcp.Way.lines(r, out), name, version))
+}
+
+// How often `name` is the name of a member somewhere in `v`.
+proc mcp.mentions(ref v: json.Value, ref name: Str) -> i64 {
+  match v {
+    null => 0,
+    bool(b) => 0,
+    int(n) => 0,
+    num(x) => 0,
+    text(s) => 0,
+    list(items) => loop (i: i64 = 0, n: i64 = 0) -> i64 where 0 <= i {
+      if i < vec.len(items) {
+        let m = mcp.mentions(items[i], name);
+        continue(i + 1, n + m)
+      } else {
+        break(n)
+      }
+    },
+    object(names, values) => loop (i: i64 = 0, n: i64 = 0) -> i64 where 0 <= i {
+      if i < vec.len(names) && i < vec.len(values) {
+        let m = mcp.mentions(values[i], name);
+        continue(i + 1, n + m + if Str.eq(names[i], name) { 1 } else { 0 })
+      } else {
+        break(n)
+      }
+    },
+  }
+}
+
+// Whether the schema at `path` is of a type that fits into a header.
+proc mcp.is_plain(ref tool: json.Value, ref path: vec.Vec(Str)) -> Bool {
+  let taken(rest, schema) = json.take(json.clone(tool), "inputSchema");
+  json.free(rest);
+  let last = loop (i: i64 = 0, v: json.Value = schema) -> json.Value where 0 <= i {
+    if i < vec.len(path) {
+      let taken(rest, all) = json.take(v, "properties");
+      json.free(rest);
+      let taken(rest, one) = json.take(all, Str.clone(path[i]));
+      json.free(rest);
+      continue(i + 1, one)
+    } else {
+      break(v)
+    }
+  };
+  let kind = json.str(last, "type", "");
+  json.free(last);
+  let r = Str.eq(kind, "string") || Str.eq(kind, "integer") || Str.eq(kind, "boolean");
+  Str.drop(kind);
+  r
+}
+
+// Whether the headers that a tool wants are as they have to be: names of headers, each once, for arguments that are whole numbers, texts or
+// `true` and `false`, and that are reached through `properties` alone.
+proc mcp.is_sound(ref tool: json.Value) -> Bool {
+  let all = mcp.headers_of(tool);
+  let count = mcp.mentions(tool, "x-mcp-header");
+  let good = loop (i: i64 = 0) -> Bool where 0 <= i {
+    if i < vec.len(all) {
+      let once = loop (j: i64 = 0) -> Bool where 0 <= j {
+        if j < i && j < vec.len(all) {
+          if text.same_ignoring_case(all[j].name, all[i].name) {
+            break(false)
+          } else {
+            continue(j + 1)
+          }
+        } else {
+          break(true)
+        }
+      };
+      if once && http.is_token(all[i].name, 0, Str.len(all[i].name))
+        && mcp.is_plain(tool, all[i].path) {
+        continue(i + 1)
+      } else {
+        break(false)
+      }
+    } else {
+      break(true)
+    }
+  };
+  let r = good && count == vec.len(all);
+  vec.free_all(all, mcp.Param.free);
+  r
+}
+
+proc mcp.sound_ones(all: json.Value, out: json.Value) -> json.Value {
+  match all {
+    list(items) => loop (
+      v: vec.Vec(json.Value) = mcp.turned(items), out: json.Value = out
+    ) -> json.Value {
+      if 0 < vec.len(v) {
+        let taken(v, one) = vec.pop(v);
+        if mcp.is_sound(one) {
+          continue(v, json.add(out, one))
+        } else {
+          json.free(one);
+          continue(v, out)
+        }
+      } else {
+        json.free(json.Value.list(v));
+        break(out)
+      }
+    },
+    null => out,
+    bool(b) => out,
+    int(n) => out,
+    num(x) => out,
+    text(s) => {
+      Str.drop(s);
+      out
+    },
+    object(names, values) => {
+      json.free(json.Value.object(names, values));
+      out
+    },
+  }
+}
+
+// All tools of the server, a list of objects with `name`, `description`, `inputSchema`, .. Tools that ask for headers in a wrong way are left out, as
+// the protocol wants it.
+proc mcp.tools(c: mcp.Client) -> mcp.Got {
+  loop (
+    c: mcp.Client = c, params: json.Value = json.object(), out: json.Value = json.array()
+  ) -> mcp.Got {
+    match mcp.request(c, "tools/list", params) {
+      lost(code) => {
+        json.free(out);
+        break(mcp.Got.lost(code))
+      },
+      refused(c, code, why, data) => {
+        json.free(out);
+        break(mcp.Got.refused(c, code, why, data))
+      },
+      ok(c, result) => {
+        let cursor = json.str(result, "nextCursor", "");
+        let taken(rest, all) = json.take(result, "tools");
+        json.free(rest);
+        let out = mcp.sound_ones(all, out);
+        if Str.len(cursor) == 0 {
+          Str.drop(cursor);
+          let client(way, version, name, own, next, about, old) = c;
+          json.free(old);
+          let c = mcp.Client.client(way, version, name, own, next, about, json.clone(out));
+          break(mcp.Got.ok(c, out))
+        } else {
+          continue(c, json.put_str(json.object(), "cursor", cursor), out)
+        }
+      },
+    }
+  }
+}
+
+proc mcp.headers_for(ref tool: json.Value, ref args: json.Value) -> http.Headers {
+  let all = mcp.headers_of(tool);
+  let hs = loop (i: i64 = 0, hs: http.Headers = http.Headers.nil) -> http.Headers where 0 <= i {
+    if i < vec.len(all) {
+      match mcp.argument(args, all[i].path, 0) {
+        none => continue(i + 1, hs),
+        some(v) => continue(
+          i + 1, http.Headers.cons(Str.concat("mcp-param-", all[i].name), mcp.coded(v), hs)
+        ),
+      }
+    } else {
+      break(hs)
+    }
+  };
+  vec.free_all(all, mcp.Param.free);
+  hs
+}
+
+proc mcp.param_headers(ref tools: json.Value, ref name: Str, ref args: json.Value) -> http.Headers {
+  match tools {
+    null => http.Headers.nil,
+    bool(b) => http.Headers.nil,
+    int(n) => http.Headers.nil,
+    num(x) => http.Headers.nil,
+    text(s) => http.Headers.nil,
+    object(names, values) => http.Headers.nil,
+    list(items) => loop (i: i64 = 0) -> http.Headers where 0 <= i {
+      if i < vec.len(items) {
+        let own = json.str(items[i], "name", "");
+        let same = Str.eq(own, name);
+        Str.drop(own);
+        if same { break(mcp.headers_for(items[i], args)) } else { continue(i + 1) }
+      } else {
+        break(http.Headers.nil)
+      }
+    },
+  }
+}
+
+// Calls the tool `name` with the object `args`. The result has `content`, and `isError` when the tool failed: see `mcp.said`.
+proc mcp.call(c: mcp.Client, name: Str, args: json.Value) -> mcp.Got {
+  // Over HTTP some arguments are headers too, which only the list of the tools says.
+  let web = match c.way {
+    web(url, headers, l, session) => true,
+    lines(r, out) => false,
+  };
+  let know = !web || !Str.eq(c.version, "2026-07-28") || !json.is_null(c.tools);
+  let known = if know { mcp.Got.ok(c, json.Value.null) } else { mcp.tools(c) };
+  match known {
+    lost(code) => {
+      Str.drop(name);
+      json.free(args);
+      mcp.Got.lost(code)
+    },
+    refused(c, code, why, data) => {
+      Str.drop(name);
+      json.free(args);
+      mcp.Got.refused(c, code, why, data)
+    },
+    ok(c, all) => {
+      json.free(all);
+      let hs = if web { mcp.param_headers(c.tools, name, args) } else { http.Headers.nil };
+      let params = json.put(json.put_str(json.object(), "name", name), "arguments", args);
+      mcp.ask_with(c, "tools/call", params, hs)
+    },
+  }
+}
+
+// The texts in the result of a tool, one below the other.
+proc mcp.said(ref result: json.Value) -> Str {
+  let all = json.items(result, "content", fn(ref x) => json.str(x, "text", ""));
+  let list = text.of_vec(all);
+  let s = text.join(list, "\n");
+  text.drop_list(list);
+  s
+}

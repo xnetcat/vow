@@ -83,7 +83,7 @@ fn meaning(code: &str) -> Option<&'static str> {
     .map(|(_, meaning)| *meaning)
 }
 
-fn list() -> String {
+pub fn list() -> String {
     let mut out = String::from("vow guide              all parts\n");
     for (name, _, when) in TOPICS {
         let _ = writeln!(out, "vow guide {name:<12} {when}");

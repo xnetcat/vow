@@ -888,6 +888,7 @@ proc main() -> i64 {
 | `hash` | `T.hash(ref x) -> i64`, the same for values that are equal; it needs `std/hash.vow` and is another one in every process |
 | `show` | `T.show(ref x) -> Str`, the value as the language writes it, without type arguments |
 | `json` | `T.to_json(ref x) -> json.Value` and `T.from_json(ref v: json.Value) -> json.As(T)`; it needs `std/json.vow` |
+| `schema` | `T.schema() -> json.Value`, the JSON Schema of what `T.to_json` writes, with the comments of the fields and the bounds that `where` gives them ([`MCP.md`](MCP.md)); it needs `std/json.vow` |
 | `gen` | `T.gen(ref t: gen.Tape) -> gen.Of(T)`, a proc that makes a value for a test (chapter 10, `vow test`); it needs `std/gen.vow` |
 
 `ref` is there when `T` is linear. `vow expand FILE` prints what is written for the types of a file. It is checked by
@@ -2099,9 +2100,9 @@ code is missing here):
 | `E1014` | Continue with the wrong number of arguments |
 | `E1015` | A global declared in a file that is not imported |
 | `E1016` | A `proc(..) => ..` as the value of a `let` without a type |
-| `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show`, `json` and `gen`, or one that comes twice |
+| `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show`, `json`, `gen` and `schema`, or one that comes twice |
 | `E1041` | A function of a type that is needed and that is not there, or has other parameters: one that a derived one would call, or the `gen` of a parameter of a test, which `import "std/gen.vow";` or `derive (gen)` gives |
-| `E1042` | A field whose type has no name to call a function by, such as a function type |
+| `E1042` | A field whose type has no name to call a function by, such as a function type; or `derive (schema)` for a type that contains itself |
 | `E1043` | `derive (json)` or `derive (gen)` for a type with a ghost field that nothing could prove |
 | `E1044` | A `rec` group with something in it that is no proc, or with nothing in it |
 | `E1050` | An operation of a service, or a proc that needs one, where nothing gives it; says who calls whom |

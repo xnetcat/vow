@@ -312,3 +312,57 @@ fn only_functions_of_the_library() {
         assert!(out.status == Some(1) && out.stderr.contains("error[E1041]") && out.stderr.contains(said), "{}", out.stderr);
     }
 }
+
+/// `derive (schema)`: the JSON Schema of a type, with its comments and those bounds that a schema can say.
+#[test]
+fn schemas() {
+    let dir = TempDir::new("derive-schema");
+    let file = dir.path("a.vow");
+    let source = "import \"std/json.vow\";
+import \"std/option.vow\";
+import \"std/map.vow\";
+type Level { low, high, // The most \\\"of\\\" all.
+  top } derive (json, schema)
+type Pair(A: Own, B: Own) : Own { pair(a: A, b: B) } derive (free, json, schema)
+// Whom to greet.
+type Hello : Own {
+  hello(
+    // The name,
+    // as it is written.
+    name: Str,
+    times: i64, // how often
+    mood: option.Option(Bool), tags: vec.Vec(Str), more: map.Map(f64), from: i64, to: i64, two: Pair(Str, vec.Vec(Str)),
+  ) where 0 < times && times <= 10 && from <= to && 0 < Str.len(name) && Str.len(name) < 100,
+} derive (free, json, schema)
+type Shape { dot, circle(r: f64, ghost h: Eq(Bool, 0.0 <. r, true)) } derive (json, schema)
+proc main() {
+  print_line(json.to_str(Level.schema()));
+  print_line(json.to_str(Hello.schema()));
+  print_line(json.to_str(Shape.schema()));
+}
+"
+    .replace("\\\"", "\"");
+    std::fs::write(&file, source).expect("write");
+    let o = vow(&["run", s(&file)]);
+    assert_eq!(o.status, Some(0), "{}", o.stderr);
+    let lines: Vec<&str> = o.stdout.lines().collect();
+    assert_eq!(lines, SCHEMAS, "{}", o.stdout);
+    let check = |source: &str| {
+        std::fs::write(&file, source).expect("write");
+        let o = vow(&["check", s(&file)]);
+        assert_eq!(o.status, Some(1), "{}", o.stdout);
+        o.stderr
+    };
+    let text = check("import \"std/json.vow\";\ntype T : Own { leaf, node(l: T, r: T) } derive (free, schema)\n");
+    assert!(text.contains("error[E1042]"), "{text}");
+    let text = check("type T { t(x: i64) } derive (schema)\n");
+    assert!(text.contains("error[E1041]") && text.contains("add `import \"std/json.vow\";`"), "{text}");
+    let text = check("import \"std/json.vow\";\ntype U { u(x: i64) }\ntype T { t(x: U) } derive (schema)\n");
+    assert!(text.contains("error[E1041]") && text.contains("needs `U.schema`"), "{text}");
+}
+
+const SCHEMAS: &[&str] = &[
+    r#"{"anyOf":[{"type":"string","enum":["low","top"]},{"type":"string","enum":["high"],"description":"The most \"of\" all."}]}"#,
+    r#"{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":99,"description":"The name, as it is written."},"times":{"type":"integer","minimum":1,"maximum":10,"description":"how often"},"mood":{"anyOf":[{"type":"boolean"},{"type":"null"}]},"tags":{"type":"array","items":{"type":"string"}},"more":{"type":"object","additionalProperties":{"type":"number"}},"from":{"type":"integer"},"to":{"type":"integer"},"two":{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"array","items":{"type":"string"}}},"required":["a","b"]}},"required":["name","times","tags","more","from","to","two"],"description":"Whom to greet. It holds: from <= to."}"#,
+    r#"{"anyOf":[{"type":"string","enum":["dot"]},{"type":"object","properties":{"circle":{"type":"object","properties":{"r":{"type":"number"}},"required":["r"],"description":"It holds: 0.0 <. r."}},"required":["circle"]}]}"#,
+];

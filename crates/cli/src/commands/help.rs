@@ -178,6 +178,14 @@ with the types; for a function, such as `vec.push`, all that is said about it.",
         options: &["--list"],
         example: "vow guide proofs",
     },
+    Command {
+        name: "mcp",
+        usage: "  vow mcp [DIR] [--timeout SECONDS]",
+        about: "Gives a coding agent check, query, expand, guide and test as tools of the Model Context Protocol, over standard input and
+output, for the files in DIR; docs/AGENT_SETUP.md says how a client starts it. A call may take 600 seconds, or --timeout.",
+        options: &[],
+        example: "vow mcp",
+    },
 ];
 
 fn option(name: &str) -> &'static str {
