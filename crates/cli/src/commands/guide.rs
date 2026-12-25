@@ -131,12 +131,13 @@ fn part(name: &str) -> Result<String, Failure> {
     if let Some(meaning) = meaning(&code) {
         return Ok(format!("## {code}\n\n{meaning}. All codes: {REFERENCE}#{code}"));
     }
-    if let Some(text) = library::of_module(name).or_else(|| library::of_name(name)) {
+    if let Some(text) = library::of_module(name).or_else(|| library::of_type(name)).or_else(|| library::of_name(name)) {
         return Ok(text);
     }
-    let module = name.split('.').next().filter(|m| m.len() < name.len() && library::of_module(m).is_some());
+    let known = |m: &str| library::of_module(m).or_else(|| library::of_type(m)).is_some();
+    let module = name.split('.').next().filter(|m| m.len() < name.len() && known(m));
     Err(Failure::Usage(match module {
-        Some(module) => format!("the library has no `{name}`: `vow guide {module}` has what is in `std/{module}.vow`"),
+        Some(module) => format!("the library has no `{name}`: `vow guide {module}` lists what there is"),
         None => {
             let names: Vec<&str> = TOPICS.iter().map(|(n, _, _)| *n).collect();
             format!(

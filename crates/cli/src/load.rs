@@ -162,6 +162,16 @@ fn join_display(dir: &Path, rel: &str) -> String {
     out.to_string_lossy().into_owned()
 }
 
+/// Says how to import a file of the library that was looked for on the disk.
+fn in_the_library(path: &str, d: Diag) -> Diag {
+    match path.rsplit_once(LIBRARY) {
+        Some((before, name)) if before.ends_with('/') && crate::STD_MODULES.iter().any(|(n, _)| *n == name) => {
+            d.note(format!("hint: the library is in the compiler: `import \"{LIBRARY}{name}\";` in every directory"))
+        }
+        _ => d,
+    }
+}
+
 /// How `path` is reached from the directory `dir`, both absolute: `../a/b.vow`. Only the names are looked at.
 fn relative(dir: &Path, path: &Path) -> Option<String> {
     let same = dir.components().zip(path.components()).take_while(|(a, b)| a == b).count();
@@ -413,8 +423,8 @@ impl Loader<'_> {
         let canon = match identity(&read_path).or_else(|e| self.unsaved(&read_path).ok_or(e)) {
             Ok(c) => c,
             Err(e) => {
-                let msg = format!("cannot read imported file `{display}`: {e}");
-                self.loaded.diags.push(err(codes::E_IMPORT_UNREADABLE, msg));
+                let d = err(codes::E_IMPORT_UNREADABLE, format!("cannot read imported file `{display}`: {e}"));
+                self.loaded.diags.push(in_the_library(&import.path, d));
                 return None;
             }
         };
@@ -586,8 +596,8 @@ impl Loader<'_> {
         match (self.open)(&canon).map_or_else(|| read_text(&canon), Ok) {
             Ok(text) => Some(self.enter(display, text, canon, false, package)),
             Err(ReadError::Io(e)) => {
-                let msg = format!("cannot read imported file `{display}`: {e}");
-                self.loaded.diags.push(err(codes::E_IMPORT_UNREADABLE, msg));
+                let d = err(codes::E_IMPORT_UNREADABLE, format!("cannot read imported file `{display}`: {e}"));
+                self.loaded.diags.push(in_the_library(&import.path, d));
                 None
             }
             Err(ReadError::NotUtf8) => {

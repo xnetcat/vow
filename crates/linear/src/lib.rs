@@ -471,7 +471,7 @@ impl<'a> Checker<'a> {
                 // The type is written in terms of the declaration's parameters, so only a
                 // name without arguments means the same here.
                 let ty = field.as_ref().and_then(|f| self.type_name(&f.ty, 0));
-                let hint = hint_consume(ty.as_deref());
+                let hint = self.hint_free(ty.as_deref(), if &*b.name == "_" { "x" } else { &b.name });
                 if &*b.name == "_" {
                     let what = field.map_or(format!("field {} of `{ctor}`", index + 1), |f| format!("field `{}`", f.name));
                     let msg = format!("the wildcard discards the linear {what}; bind it and consume it");
@@ -481,22 +481,47 @@ impl<'a> Checker<'a> {
                 }
             }
             _ if &*b.name != "_" => {
-                let hint = hint_consume(ty.as_deref());
+                let hint = self.hint_free(ty.as_deref(), if &*b.name == "_" { "x" } else { &b.name });
                 (span, named, vec![format!("variable: {}", b.name), place, use_hint(hint)])
             }
             Origin::Let(_, val) => {
-                let hint = hint_consume(ty.as_deref());
+                let hint = self.hint_free(ty.as_deref(), if &*b.name == "_" { "x" } else { &b.name });
                 let msg = format!("this {} value is discarded", of(&ty));
                 let note = "a linear value must be consumed exactly once; a statement `e;` and `let _ = e;` throw it away";
                 (val, msg, vec![note.into(), format!("hint: bind it with `let x = ..;`, then {hint}{ELSEWHERE}")])
             }
             Origin::Named(_) => {
-                let hint = hint_consume(ty.as_deref());
+                let hint = self.hint_free(ty.as_deref(), if &*b.name == "_" { "x" } else { &b.name });
                 let msg = format!("this {} value is bound to `_`, so it is never consumed", of(&ty));
                 (span, msg, vec![place, format!("hint: give it a name, then {hint}{ELSEWHERE}")])
             }
         };
         self.report(level, E_NOT_CONSUMED, span, msg, notes);
+    }
+
+    /// [`hint_consume`] for `x`, or the function of the library or the program that by its name frees a value of the type `ty`.
+    fn hint_free(&self, ty: Option<&str>, x: &str) -> String {
+        let (head, element) = ty.map_or(("", ""), |t| t.split_once('(').map_or((t, ""), |(head, args)| (head, args.trim_end_matches(')'))));
+        let (module, own) = head.rsplit_once('.').unwrap_or(("", head));
+        let own = own.to_lowercase();
+        let mut names: Vec<String> = ["free", "drop"].iter().map(|f| format!("{head}.{f}")).collect();
+        names.extend(["free", "drop", "close"].iter().map(|f| format!("{module}.{f}_{own}")));
+        let number = ["i64", "f64", "Bool"].contains(&element);
+        // `map.free` is for a `map.Map`, `ordmap.free` for an `ordmap.Map`.
+        if module.ends_with(&own) || ["json.Value", "html.Node"].contains(&head) {
+            names.extend([if number { "drop" } else { "free_all" }, "free"].iter().map(|f| format!("{module}.{f}")));
+        }
+        let given = |f: &String| self.sigs.params(f).map(|ps| ps.iter().filter(|m| **m != Mult::Ghost).count());
+        let of_element = match element {
+            STR => STR_DROP,
+            _ if number => "fn(x) => Unit.unit",
+            _ => "fn(x) => ..",
+        };
+        match names.iter().find_map(|f| Some((f, given(f)?))) {
+            Some((f, 1)) if !module.is_empty() || !own.is_empty() => format!("free it with `{f}({x})`"),
+            Some((f, 2)) => format!("free it with `{f}({x}, {of_element})`"),
+            _ => hint_consume(ty),
+        }
     }
 
     fn level(&self, idx: u32) -> Option<usize> {

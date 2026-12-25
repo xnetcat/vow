@@ -12,6 +12,19 @@ use crate::{load, module_name, STD_FILES, STD_MODULES};
 /// `MODULE: NAME..`, the names that programs use.
 const USED: &str = include_str!("library.txt");
 
+/// The functions of numbers that are in the checkers and that no file declares, those that have an operator left out.
+const I64: &str = "\
+fn i64.div(a: i64, b: i64) -> i64 where b != 0  // The quotient, cut toward zero: -3 for -19 and 5.
+fn i64.rem(a: i64, b: i64) -> i64 where b != 0  // The rest, with the sign of `a`: -4 for -19 and 5.
+fn i64.and(a: i64, b: i64) -> i64  // The bits that are set in both.
+fn i64.or(a: i64, b: i64) -> i64  // The bits that are set in one of them.
+fn i64.xor(a: i64, b: i64) -> i64  // The bits that are set in exactly one.
+fn i64.shl(a: i64, n: i64) -> i64  // Shifted left by `n` modulo 64.
+fn i64.shr_u(a: i64, n: i64) -> i64  // Shifted right, filled with zeros.
+fn i64.shr_s(a: i64, n: i64) -> i64  // Shifted right, filled with the sign.
+fn i64.ctz(a: i64) -> i64  // How many zeros are below the lowest bit that is set; 64 for 0.
+";
+
 /// The modules of [`USED`] with their names.
 pub fn used() -> impl Iterator<Item = (&'static str, Vec<&'static str>)> {
     let lines = USED.lines().filter(|l| !l.starts_with('#'));
@@ -103,8 +116,24 @@ pub fn of_module(name: &str) -> Option<String> {
     Some(out)
 }
 
+/// `vow guide Str`: what is always there and has the name of this type in front.
+pub fn of_type(name: &str) -> Option<String> {
+    let mut lines = if name == "i64" { I64.to_string() } else { String::new() };
+    for s in STD_FILES.iter().flat_map(|(_, text)| symbols(text)) {
+        let own = s.name.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+        if own && !is_law(&s) && matches!(s.kind, SiteKind::Type | SiteKind::Fn | SiteKind::Proc) {
+            lines += &line(&s);
+        }
+    }
+    let functions = lines.lines().filter(|l| l.contains(&format!(" {name}."))).count();
+    (functions > 0).then(|| format!("Always there, without an import.\n\n{}", lines.trim_end()))
+}
+
 /// `vow guide vec.push`: one declaration with all that its comment says.
 pub fn of_name(name: &str) -> Option<String> {
+    if let Some(l) = I64.lines().find(|l| l.split(['(', ' ']).nth(1) == Some(name)) {
+        return Some(l.into());
+    }
     let first = name.split('.').next()?;
     let always = STD_FILES.iter().map(|(_, text)| (String::new(), *text));
     let there = module(first).into_iter().map(|(import, text)| (format!("import \"{import}\";\n"), text));

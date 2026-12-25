@@ -336,7 +336,8 @@ and `needs` come after `where`. An `extern proc` has none: the host does not kno
 none of them. Of a declaration with `n` parameters, let `k` be the number of its facts (3.6). Its
 first `m` parameters *follow* when each stands in the type of a later parameter, where a value of
 that type shows it (`n` in `Array(T, n)`, but not in `Array(T, 2 * n)`), or, if it is ghost, in the
-result type. This is read from the text of the declaration; what `needs`
+result type. A `fn` that is another name for a type which shows all its parameters, such as
+`fn map.Map(V: Own) -> Own { table.Table(Str, V) }`, shows them, too. This is read from the text of the declaration; what `needs`
 adds (5.10) does not count. A call with one argument list of `g` arguments
 
 - is the call in full, or without some facts (3.6), when `n - k <= g`,
