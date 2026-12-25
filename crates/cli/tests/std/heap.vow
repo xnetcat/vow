@@ -5,7 +5,7 @@ import "std/sort.vow";
 
 fn up(x: i64, y: i64) -> Bool { x <= y }
 
-fn gone(x: i64) -> Unit { Unit.unit }
+fn gone(x: i64) -> Unit {}
 
 // Whether everything comes out in order, `left` values in all.
 proc in_order(h: heap.Heap(i64, up), left: i64) -> Bool {
@@ -51,9 +51,7 @@ proc test.every_size_comes_out_in_order() -> Bool {
 }
 
 // The sum of the values, which shows that they are the same ones.
-fn sum(ref v: vec.Vec(i64)) -> i64 {
-  vec.fold(i64, i64, v, 0, fn(a: i64, x: i64) => a + x * x)
-}
+fn sum(ref v: vec.Vec(i64)) -> i64 { vec.fold(i64, i64, v, 0, fn(a: i64, x: i64) => a + x * x) }
 
 proc test.values_are_kept() -> Bool {
   let v = random_vec(5000, 3, 1000000);
@@ -149,9 +147,7 @@ proc test.values_that_own_memory() -> Bool {
 }
 
 // An order that is none: nothing is lost, and everything ends.
-fn never(x: i64, y: i64) -> Bool {
-  false
-}
+fn never(x: i64, y: i64) -> Bool { false }
 
 proc test.an_order_that_is_none() -> Bool {
   let h = heap.of_vec(i64, never, random_vec(1000, 1, 1000));
@@ -164,4 +160,89 @@ proc test.an_order_that_is_none() -> Bool {
       break(n == 1000)
     }
   }
+}
+
+// ----- The laws, in a program -----
+
+// `up` is an order, so what comes out of a heap comes in order.
+fn is_order() -> heap.Order(i64, up) {
+  heap.Order.order(
+    i64, up, fn(ghost x: i64, ghost y: i64, ghost no: Eq(Bool, up(x, y), false)) => auto,
+    fn(ghost x: i64, ghost y: i64, ghost z: i64, ghost xy: up(x, y), ghost yz: up(y, z)) => auto
+  )
+}
+
+type Two { two(x: i64, y: i64) where x <= y }
+
+// The two smallest of a list; the type says that they come in order, and that is proved.
+fn smallest(v: vec.Vec(i64)) -> Two where 2 <= vec.len(v) {
+  ghost let was = heap.of_vec_ordered(i64, up, is_order(), v);
+  let h = heap.of_vec(i64, up, v);
+  if 2 <= heap.len(i64, up, h) with more {
+    match heap.pop(i64, up, h) {
+      popped(h2, x, len, first, ordered, least) => {
+        ghost let l = least(is_order(), was);
+        match heap.pop(i64, up, h2) {
+          popped(h3, y, len2, first2, ordered2, least2) => {
+            ghost let xy = heap.least_at(i64, up, x, h2.items, l, 0);
+            ghost let same = first2(auto, auto);
+            heap.free(i64, up, h3, gone);
+            Two.two(x, y)
+          },
+        }
+      },
+    }
+  } else {
+    heap.free(i64, up, h, gone);
+    Two.two(0, 0)
+  }
+}
+
+proc test.the_smallest_two_are_proved_to_be_in_order() -> Bool {
+  loop (n: i64 = 2, ok: Bool = true) -> Bool {
+    if n < 100 {
+      let v = random_vec(n, n, 1000);
+      if 2 <= vec.len(v) {
+        let two(x, y) = smallest(v);
+        continue(n + 1, ok && x <= y)
+      } else {
+        vec.drop(v);
+        continue(n + 1, false)
+      }
+    } else {
+      break(ok)
+    }
+  }
+}
+
+// The same after a value was put in.
+fn after_push(v: vec.Vec(i64), x: i64) -> Two where 1 <= vec.len(v) {
+  ghost let was = heap.of_vec_ordered(i64, up, is_order(), v);
+  let h = heap.of_vec(i64, up, v);
+  ghost let is = heap.push_ordered(i64, up, is_order(), h, x, was);
+  let h = heap.push(i64, up, h, x);
+  if 2 <= heap.len(i64, up, h) with more {
+    match heap.pop(i64, up, h) {
+      popped(h2, a, len, first, ordered, least) => {
+        ghost let l = least(is_order(), is);
+        match heap.pop(i64, up, h2) {
+          popped(h3, b, len2, first2, ordered2, least2) => {
+            ghost let ab = heap.least_at(i64, up, a, h2.items, l, 0);
+            ghost let same = first2(auto, auto);
+            heap.free(i64, up, h3, gone);
+            Two.two(a, b)
+          },
+        }
+      },
+    }
+  } else {
+    heap.free(i64, up, h, gone);
+    Two.two(0, 0)
+  }
+}
+
+proc test.a_value_put_in_comes_out_in_order() -> Bool {
+  let v = vec.push(vec.push(vec.new(i64), 5), 9);
+  let two(x, y) = after_push(v, 7);
+  x == 5 && y == 7
 }

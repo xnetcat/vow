@@ -1,7 +1,7 @@
 # The library
 
 Containers and sorting (sections 1 to 3), text (section 4), numbers (section 5), programs (section 6) and tests (section 7). `vow check` proves everything
-in these modules except the laws of vectors; none of them adds an `axiom`. The examples are checked by
+in these modules except nine axioms about vectors; none of them adds an `axiom`. The examples are checked by
 `crates/cli/tests/guide.rs`, and what each module leaves to tests stands in its first lines.
 How the functions on text are made fast is in [`internals/speed.md`](internals/speed.md).
 
@@ -60,11 +60,12 @@ take a function that frees one element.
 
 **The model.** `vec.Vec(T)` is the set of finite sequences over `T` of length at most
 9223372036854775807. A push onto a sequence of the greatest length gives the same sequence
-back; no program gets there, because an element takes at least 8 bytes. The laws in
-`std/vec.vow` are true in this model, `crates/syntax/tests/laws.rs` evaluates every one of them
-on small sequences and on lengths at the edges, and the functions are implemented in the
-runtime library that lowering adds to a program (`crates/lower/src/rt/vec.rs`). They are used
-through `axiom`s that `vow check` counts as library laws, like those of `Array`.
+back; no program gets there, because an element takes at least 8 bytes. Nine `axiom`s in
+`std/vec.vow` say what the functions do in this model, one for each function; every other law of
+that file is proved from them. `crates/syntax/tests/laws.rs` evaluates the nine on small sequences and
+on lengths at the edges, and the functions are implemented in the runtime library that lowering adds
+to a program (`crates/lower/src/rt/vec.rs`). `vow check` counts the axioms that a program uses as library
+laws, like those of `Array`.
 
 A data type may hold vectors of itself (`type Tree : Own { node(value: i64, kids: vec.Vec(Tree)) }`,
 [`LANGUAGE.md`](LANGUAGE.md) 5.3). Recursion into the elements is not structural: `vec.at(Tree, kids, i)`
@@ -271,8 +272,11 @@ value and the new length, proved), `len`, `get`, `look`, `swap`, `fold`, `each`,
 `deque.find(T, d, i, ..)` says in which of the two vectors element `i` lies, as a place.
 
 **`std/heap.vow`.** `push`, `pop`, `replace` (the first one out and another in), `of_vec` in linear time,
-`to_vec`, `free`. The first value is the place `vec.at(T, h.items, 0, ..)`. `heap.pop_first` also proves
-that what it gives is the value that stood there. That this is the first one by `le` is tested.
+`to_vec`, `free`. The first value is the place `vec.at(T, h.items, 0, ..)`, and `heap.pop` proves that this is
+the one it gives. When `le` is an order (`heap.Order`), it is proved that `of_vec` and `push` give a heap in order
+(`heap.of_vec_ordered`, `heap.push_ordered`), that `pop` and `replace` leave it in order (the field `ordered` of
+their result), and that the value taken out may come before every value that stays (the field `least`). That no
+value is lost is tested.
 
 **`std/set.vow`, `std/intset.vow`.** `add`, `has`, `len`, `insert` and `remove` (with whether they changed
 something), `union`, `intersection`, `difference`, `subset`, `same`, `fold`, `each`, `of_vec`, `to_vec`, `free`.

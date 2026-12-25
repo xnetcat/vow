@@ -269,9 +269,9 @@ fn axioms_listed_are_only_those_the_program_uses() {
     )
     .expect("write");
     let c = vow(&["check", s(&p)]);
-    assert!(c.stdout.ends_with("axioms used: Bytes.set_ok; library laws used: Str.len_nonneg\n"), "{}", c.stdout);
+    assert!(c.stdout.ends_with("axioms used: Bytes.set_ok; library laws used: std.mem.nonneg\n"), "{}", c.stdout);
     let c = vow(&["check", s(&p), "--json"]);
-    assert_eq!(node_json(&c.stdout, "[j.axioms.join(','), j.laws.join(',')].join(';')"), "Bytes.set_ok;Str.len_nonneg");
+    assert_eq!(node_json(&c.stdout, "[j.axioms.join(','), j.laws.join(',')].join(';')"), "Bytes.set_ok;std.mem.nonneg");
 }
 
 #[test]

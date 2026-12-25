@@ -20,7 +20,7 @@ use crate::pretty::{mult_prefix, render as pretty, unique_names};
 use crate::procs::proc_result;
 use crate::rest::Named;
 use crate::returned::Given;
-use crate::search::{Induction, Left};
+use crate::search::{has_auto, Induction, Left};
 use crate::short::{leaves_out, left_out};
 use crate::signature::is_no_value;
 use crate::suggest::false_when;
@@ -1793,9 +1793,22 @@ impl<'g> Checker<'g> {
         }
         let quoted = (self.quote(ctx, a, span), self.quote(ctx, x, span));
         Some(match quoted {
-            (Ok(ty), Ok(val)) => Ok(mk(Term::Refl { ty, val, span })),
+            (Ok(ty), Ok(val)) => Ok(mk(Term::Refl { ty, val: self.with_proofs(ctx, val, a), span })),
             _ => Err(()),
         })
+    }
+
+    /// `t`, written from a value of the type `ty`, with the proofs in it made again: a value has none of the laws that the solver
+    /// needed for them. When that fails, `t` stays as it is, and the second checker says whether its proofs hold.
+    fn with_proofs(&mut self, ctx: &Ctx, t: TermRef, ty: &V) -> TermRef {
+        if !has_auto(&t) {
+            return t;
+        }
+        let before = self.diags.len();
+        let made = self.check(&mut ctx.clone(), &t, ty, Mode::Ghost, Pos::Other);
+        let clean = self.diags.len() == before;
+        self.diags.truncate(before);
+        made.ok().filter(|_| clean).unwrap_or(t)
     }
 
     /// At a recursive call of a function with a `decreases` measure `m`, proves
