@@ -50,6 +50,7 @@ fn talk(parts: &str, seed: u64, step: usize, size: usize) {
     let ran = cmd.output().expect("node");
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     assert!(ran.status.success(), "{parts}: {}{}", text(&ran.stdout), text(&ran.stderr));
+    eprint!("{}", text(&ran.stdout));
 }
 
 #[test]
@@ -73,8 +74,14 @@ fn changed_bytes() {
 }
 
 #[test]
-fn sessions_and_key_exchange_with_ml_kem() {
-    talk("sessions,hybrid", 1, 1, 1);
+fn sessions_that_go_on() {
+    talk("sessions", 1, 1, 1);
+}
+
+/// Also with the first messages cut at every seventh place.
+#[test]
+fn key_exchange_with_ml_kem() {
+    talk("hybrid", 1, 7, 1);
 }
 
 #[test]

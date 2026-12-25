@@ -123,6 +123,8 @@ const type = async (p, lines, text, said, changed) => {
 };
 const typed = ["one", "k", "two", "K", "three", "K", "K", "four"];
 
+// How much is done at the same time.
+const WIDTH = 4;
 const clean = (r) => r.code === 0 && r.signal === null;
 const suites = ["TLS_CHACHA20_POLY1305_SHA256", "TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384"];
 const request = put("request.txt", "GET / HTTP/1.0\r\n\r\n");
@@ -449,25 +451,92 @@ const answers = async () => {
   }
 };
 
-// Key exchange with ML-KEM: Node has it from OpenSSL 3.5 on.
-const hybrid = async () => {
-  const groups = "X25519MLKEM768";
-  try { tls.createSecureContext({ ecdhCurve: groups }); } catch { console.log("this Node has no X25519MLKEM768"); return; }
-  for (const curve of [groups, `P-256:${groups}`]) {
-    const server = tls.createServer({ cert: readFileSync(ids.p256.chain), key: readFileSync(ids.p256.key), ecdhCurve: groups }, (c) => { c.on("error", () => {}); c.end(`${JSON.stringify(c.getSharedSigalgs?.() ?? [])}\n`); });
-    await new Promise((done) => server.listen(0, "127.0.0.1", done));
-    const r = await client(server.address().port, { data: small });
-    check("hybrid, client", clean(r) && r.err === "connected\n", r.err);
-    server.close();
-    const s = await serve(ids.p256);
-    const got = await new Promise((done) => {
-      let text = "";
-      const c = tls.connect({ port: s.port, host: "127.0.0.1", ca: readFileSync(roots), servername: "localhost", ecdhCurve: curve }, () => c.write("hello\n"));
-      c.on("data", (d) => { text += d; c.end(); }).on("error", (e) => done(e.message)).on("close", () => done(text));
+// Between a client and a server: what `side` sends (0: the client) goes on in pieces of the sizes that `cut()` gives for each connection, and what
+// comes after these as it is. There is a pause after each piece, so that the other side reads it alone.
+const chopper = (port, side, cut) => new Promise((done) => {
+  const seen = { bytes: 0 };
+  const server = net.createServer({ allowHalfOpen: true }, (a) => {
+    const b = net.connect({ port, host: "127.0.0.1", allowHalfOpen: true });
+    [[a, b], [b, a]].forEach(([from, to], i) => {
+      const sizes = i === side ? cut() : [];
+      let left = sizes.shift(), queue = Promise.resolve(), first = i === side;
+      to.setNoDelay(true);
+      from.on("data", (d) => {
+        if (first) { seen.bytes = d.length; first = false; }
+        queue = queue.then(async () => {
+          while (d.length > 0) {
+            const n = Math.min(left ?? d.length, d.length);
+            to.write(d.subarray(0, n));
+            d = d.subarray(n);
+            if (left !== undefined) { left = left > n ? left - n : sizes.shift(); await (sizes.length > 9 ? new Promise(setImmediate) : sleep(1)); }
+          }
+        });
+      });
+      from.on("end", () => { queue = queue.then(() => to.end()); });
+      from.on("error", () => to.destroy());
     });
+  });
+  server.listen(0, "127.0.0.1", () => done({ port: server.address().port, seen, stop: () => server.close() }));
+});
+// The ways to cut `n` bytes in two, at every `by`th place, and all of them in pieces of one size.
+const ways = (n, by) => [...[1, 2, 3, 5, 17, 100, 255, 256, 257, 1000].map((k) => [`pieces of ${k}`, Array(Math.ceil(n / k)).fill(k)]), ...Array.from({ length: Math.ceil((n - 1) / by) }, (_, k) => [`cut at ${k * by + 1}`, [k * by + 1]])];
+
+// Key exchange with ML-KEM: Node has it from OpenSSL 3.5 on. Its hello and the answer are longer than one packet, so they are cut in all places.
+const hybrid = async () => {
+  let groups = "X25519MLKEM768";
+  try { tls.createSecureContext({ ecdhCurve: groups }); } catch { console.log(`skipped: this Node has no ${groups}, so X25519 stands for it`); groups = "X25519"; }
+  const theirs = async (ecdhCurve) => {
+    const server = tls.createServer({ cert: readFileSync(ids.p256.chain), key: readFileSync(ids.p256.key), ecdhCurve }, (c) => { c.on("error", () => {}); c.end("hello from Node\n"); });
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    return server;
+  };
+  // Some versions of Node (22.23.5 does, 22.24.0 does not) close without the goodbye of TLS, which our client has to say. OpenSSL's client tells which it is.
+  const judge = await theirs("X25519");
+  const told = await run("openssl", ["s_client", "-connect", `127.0.0.1:${judge.address().port}`, "-CAfile", roots, "-quiet"], { until: "\n", limit: 8000 });
+  judge.close();
+  const rude = /unexpected eof/.test(told.err);
+  check("hybrid, what OpenSSL hears of Node", told.out.toString() === "hello from Node\n", told.err);
+  if (rude) console.log("skipped: the goodbye of this Node's server, which sends none");
+  const want = rude ? "connected\nread: the connection was cut off\n" : "connected\n";
+  const fine = (r) => r.signal === null && (rude || r.code === 0) && r.err === want && r.out.toString() === "hello from Node\n";
+  const ask = (port, ecdhCurve) => new Promise((done) => {
+    let text = "";
+    const c = tls.connect({ port, host: "127.0.0.1", ca: readFileSync(roots), servername: "localhost", ecdhCurve }, () => c.write("hello\n"));
+    c.on("data", (d) => { text += d; c.end(); }).on("error", (e) => done(e.message)).on("close", () => done(text));
+  });
+  const server = await theirs(groups);
+  for (const curve of [groups, `P-256:${groups}`]) {
+    const r = await client(server.address().port, { data: small });
+    check("hybrid, client", fine(r), r.err);
+    const s = await serve(ids.p256);
+    const got = await ask(s.port, curve);
     const end = await s.end;
     check(`hybrid, server, ${curve}`, clean(end) && end.err === "" && got === "hello\n", end.err + got);
   }
+  // Runs `one` for each way, some at a time, behind a chopper each. The first try tells how long it is.
+  const all = async (what, side, by, port, one) => {
+    const probe = await chopper(await port(), side, () => []);
+    check(`${what} in one piece`, await one(probe.port, "whole"), "");
+    probe.stop();
+    const list = ways(probe.seen.bytes, by);
+    check(`${what}: longer than nothing`, probe.seen.bytes > 200, probe.seen.bytes);
+    let next = 0;
+    await Promise.all(Array.from({ length: WIDTH }, async () => {
+      let sizes = [];
+      const c = await chopper(await port(), side, () => [...sizes]);
+      while (next < list.length) {
+        const [name, cut] = list[next++];
+        sizes = cut;
+        check(`${what}, ${name}`, await one(c.port, name), "");
+      }
+      c.stop();
+    }));
+  };
+  const servers = [];
+  await all("hybrid, the hello of Node", 0, step, async () => { const s = await serve(ids.p256, { count: 1000000, limit: 30000 }); servers.push(s); return s.port; }, async (port) => (await ask(port, groups)) === "hello\n");
+  for (const s of servers) { check("hybrid, no complaint", s.said() === "", s.said()); s.stop(); }
+  await all("hybrid, the answer of Node", 1, 5 * step, () => server.address().port, async (port) => fine(await client(port, { data: small, limit: 30000 })));
+  server.close();
 };
 
 // ----- Attacks on the bytes of a connection -----
@@ -503,7 +572,6 @@ const records = (bytes) => {
   return r;
 };
 
-const WIDTH = 4;
 const attacks = async () => {
   let seed = Number(SEED);
   const random = (n) => (seed = (seed * 48271) % 2147483647) % n;
