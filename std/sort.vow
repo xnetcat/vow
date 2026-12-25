@@ -1779,10 +1779,10 @@ fn sort.vec_moved(
   where blo: 0 <= b, bhi: b < vec.len(v), Eq(i64, sort.other(i, j, a), b) {
   ghost let x: T = vec.at(T, v, i, ilo, ihi);
   ghost let y: T = vec.at(T, v, j, jlo, jhi);
-  ghost let w: vec.Vec(T) = vec.put(T, v, i, y, ilo, ihi);
+  ghost let w: vec.Vec(T) = vec.swap(T, v, i, y, ilo, ihi).rest;
   ghost let wl: Eq(i64, vec.len(w), vec.len(v)) = vec.len_put(T, v, i, y, ilo, ihi);
   ghost let jw: j < vec.len(w) = auto;
-  ghost let u: vec.Vec(T) = vec.put(T, w, j, x, jlo, jw);
+  ghost let u: vec.Vec(T) = vec.swap(T, w, j, x, jlo, jw).rest;
   ghost let ul: Eq(i64, vec.len(u), vec.len(w)) = vec.len_put(T, w, j, x, jlo, jw);
   ghost let iw: i < vec.len(w) = auto;
   ghost let ju: j < vec.len(u) = auto;

@@ -22,45 +22,6 @@ builtin fn Array.set(
 
 builtin fn Array.drop(ghost T: Type, ghost n: i64, a: Array(T, n)) -> Unit;
 
-// The runtime length is the length in the type.
-axiom Array.len_is:
-  (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> Eq(i64, Array.len(T, n, a), n);
-
-// Every array has a length of at least 0. The only way to make an `Array(T, n)` is
-// `Array.new`, which demands a proof of `0 <= n`; `Array.set` keeps the length; nothing
-// else makes an array (a program with an `extern proc` that returns one is not compiled,
-// E3014, and an `export` takes only `i64`, `f64` and `Bool`). So `Array(T, n)` is empty when `n < 0`.
-axiom Array.len_nonneg:
-  (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> Eq(Bool, 0 <= n, true);
-
-// The value read does not depend on which proofs of the bounds are given.
-axiom Array.get_irrel:
-  (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> (ghost i: i64)
-  -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true))
-  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
-  -> Eq(T, Array.get(T, n, a, i, lo1, hi1), Array.get(T, n, a, i, lo2, hi2));
-
-// Every element of a new array is the fill value.
-axiom Array.get_new:
-  (ghost T: Type) -> (ghost n: i64) -> (ghost fill: T) -> (ghost nonneg: Eq(Bool, 0 <= n, true))
-  -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> Eq(T, Array.get(T, n, Array.new(T, n, fill, nonneg), i, lo, hi), fill);
-
-// Reading the index just written gives the value written.
-axiom Array.get_set_same:
-  (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> (ghost i: i64) -> (ghost v: T)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
-  -> Eq(T, Array.get(T, n, Array.set(T, n, a, i, v, lo, hi), i, lo2, hi2), v);
-
-// Writing one index leaves every other index unchanged.
-axiom Array.get_set_other:
-  (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> (ghost i: i64) -> (ghost v: T)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true))
-  -> (ghost ne: Eq(Bool, i == j, false))
-  -> Eq(T, Array.get(T, n, Array.set(T, n, a, i, v, lo, hi), j, lo2, hi2), Array.get(T, n, a, j, lo2, hi2));
-
 // `n` bytes, one byte of memory each. It mirrors `Array`; a byte is an `i64` in `0..255`.
 builtin type Bytes(n: i64) : Own;
 
@@ -83,60 +44,6 @@ builtin fn Bytes.set(
 ) -> Bytes(n);
 
 builtin fn Bytes.drop(ghost n: i64, b: Bytes(n)) -> Unit;
-
-// The runtime length is the length in the type.
-axiom Bytes.len_is: (ghost n: i64) -> (ghost b: Bytes(n)) -> Eq(i64, Bytes.len(n, b), n);
-
-// Every buffer has a length of at least 0. A `Bytes(n)` comes from `Bytes.new`, which
-// demands a proof of `0 <= n`, or from `Str.to_bytes`, where `n` is the length of a string
-// (`Str.len_nonneg`); `Bytes.set` keeps the length. So `Bytes(n)` is empty when `n < 0`.
-axiom Bytes.len_nonneg: (ghost n: i64) -> (ghost b: Bytes(n)) -> Eq(Bool, 0 <= n, true);
-
-// A byte is at least 0: every value in a buffer was put there by `Bytes.new` or
-// `Bytes.set`, which demand a proof of it, or is a byte of a string. The read itself loads
-// one byte of memory, which it extends with zeros.
-axiom Bytes.get_lo:
-  (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> Eq(Bool, 0 <= Bytes.get(n, b, i, lo, hi), true);
-
-// A byte is below 256, for the same reasons.
-axiom Bytes.get_hi:
-  (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> Eq(Bool, Bytes.get(n, b, i, lo, hi) < 256, true);
-
-// The value read does not depend on which proofs of the bounds are given.
-axiom Bytes.get_irrel:
-  (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64)
-  -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true))
-  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
-  -> Eq(i64, Bytes.get(n, b, i, lo1, hi1), Bytes.get(n, b, i, lo2, hi2));
-
-// Every byte of a new buffer is the fill value: it is in `0..255`, so storing it in one
-// byte loses nothing.
-axiom Bytes.get_new:
-  (ghost n: i64) -> (ghost fill: i64) -> (ghost nonneg: Eq(Bool, 0 <= n, true))
-  -> (ghost flo: Eq(Bool, 0 <= fill, true)) -> (ghost fhi: Eq(Bool, fill < 256, true))
-  -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> Eq(i64, Bytes.get(n, Bytes.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill);
-
-// Reading the index just written gives the value written, which one byte holds.
-axiom Bytes.get_set_same:
-  (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost v: i64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> (ghost vlo: Eq(Bool, 0 <= v, true)) -> (ghost vhi: Eq(Bool, v < 256, true))
-  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
-  -> Eq(i64, Bytes.get(n, Bytes.set(n, b, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v);
-
-// Writing one index leaves every other index unchanged.
-axiom Bytes.get_set_other:
-  (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost v: i64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> (ghost vlo: Eq(Bool, 0 <= v, true)) -> (ghost vhi: Eq(Bool, v < 256, true))
-  -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true))
-  -> (ghost ne: Eq(Bool, i == j, false))
-  -> Eq(i64, Bytes.get(n, Bytes.set(n, b, i, v, lo, hi, vlo, vhi), j, lo2, hi2), Bytes.get(n, b, j, lo2, hi2));
 
 builtin type Str : Own;
 
@@ -161,56 +68,11 @@ builtin fn Str.drop(s: Str) -> Unit;
 
 builtin proc io.print_str(ref s: Str) -> Unit;
 
-// A length is never negative.
-axiom Str.len_nonneg: (ghost s: Str) -> Eq(Bool, 0 <= Str.len(s), true);
-
-// The length of a literal computes: `Str.len("abc")` is 3. A push makes a string longer by
-// one, and joining adds the lengths. A string is at most 2^63 - 1 bytes long, and what does
-// not fit is left out; no program gets there, for want of memory.
-axiom Str.len_push:
-  (ghost s: Str) -> (ghost b: i64) -> (ghost lo: Eq(Bool, 0 <= b, true)) -> (ghost hi: Eq(Bool, b < 256, true))
-  -> Eq(i64, Str.len(Str.push(s, b, lo, hi)),
-    if Str.len(s) < 9223372036854775807 { Str.len(s) + 1 } else { Str.len(s) });
-
-axiom Str.len_concat:
-  (ghost a: Str) -> (ghost b: Str)
-  -> Eq(i64, Str.len(Str.concat(a, b)),
-    if Str.len(b) <= 9223372036854775807 - Str.len(a) { Str.len(a) + Str.len(b) } else { 9223372036854775807 });
-
-// Every byte of a string is in `0..255`: `Str.push` demands a proof of it, and literals,
-// `Str.from_i64` and buffers have only such bytes.
-axiom Str.byte_lo:
-  (ghost s: Str) -> (ghost i: i64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true))
-  -> Eq(Bool, 0 <= Str.byte(s, i, lo, hi), true);
-
-axiom Str.byte_hi:
-  (ghost s: Str) -> (ghost i: i64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true))
-  -> Eq(Bool, Str.byte(s, i, lo, hi) < 256, true);
-
 // The string with the bytes of `b`, and the buffer with the bytes of `s`. Neither copies:
 // the block changes its type.
 builtin fn Bytes.to_str(ghost n: i64, b: Bytes(n)) -> Str;
 
 builtin fn Str.to_bytes(s: Str) -> Bytes(Str.len(s));
-
-// The conversions keep the length and every byte. (`Str.to_bytes` keeps the length by its
-// type.) A `Bytes(n)` exists only for `0 <= n`, so the first law agrees with
-// `Str.len_nonneg`.
-axiom Bytes.to_str_len: (ghost n: i64) -> (ghost b: Bytes(n)) -> Eq(i64, Str.len(Bytes.to_str(n, b)), n);
-
-axiom Bytes.to_str_byte:
-  (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < Str.len(Bytes.to_str(n, b)), true))
-  -> Eq(i64, Str.byte(Bytes.to_str(n, b), i, lo2, hi2), Bytes.get(n, b, i, lo, hi));
-
-axiom Str.to_bytes_get:
-  (ghost s: Str) -> (ghost i: i64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true))
-  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < Str.len(s), true))
-  -> Eq(i64, Bytes.get(Str.len(s), Str.to_bytes(s), i, lo2, hi2), Str.byte(s, i, lo, hi));
 
 // The high 64 bits of the product of `a` and `b` read as numbers without sign, from 0 to
 // 2^64 - 1; `a * b` is the low 64 bits. Like the functions on `f64` it never computes at
@@ -296,50 +158,6 @@ builtin fn I32s.set(
 
 builtin fn I32s.drop(ghost n: i64, a: I32s(n)) -> Unit;
 
-// The laws of `Bytes`, for the same reasons: `I32s.new` and `I32s.set` are all that puts a number
-// into an `I32s(n)`, both demand a proof that it is in range, and 4 bytes hold every
-// number in the range. The read extends them with the sign.
-axiom I32s.len_is: (ghost n: i64) -> (ghost a: I32s(n)) -> Eq(i64, I32s.len(n, a), n);
-
-axiom I32s.len_nonneg: (ghost n: i64) -> (ghost a: I32s(n)) -> Eq(Bool, 0 <= n, true);
-
-axiom I32s.get_lo:
-  (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> Eq(Bool, -2147483648 <= I32s.get(n, a, i, lo, hi), true);
-
-axiom I32s.get_hi:
-  (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> Eq(Bool, I32s.get(n, a, i, lo, hi) < 2147483648, true);
-
-axiom I32s.get_irrel:
-  (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64)
-  -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true))
-  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
-  -> Eq(i64, I32s.get(n, a, i, lo1, hi1), I32s.get(n, a, i, lo2, hi2));
-
-axiom I32s.get_new:
-  (ghost n: i64) -> (ghost fill: i64) -> (ghost nonneg: Eq(Bool, 0 <= n, true))
-  -> (ghost flo: Eq(Bool, -2147483648 <= fill, true)) -> (ghost fhi: Eq(Bool, fill < 2147483648, true))
-  -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> Eq(i64, I32s.get(n, I32s.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill);
-
-axiom I32s.get_set_same:
-  (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost v: i64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> (ghost vlo: Eq(Bool, -2147483648 <= v, true)) -> (ghost vhi: Eq(Bool, v < 2147483648, true))
-  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
-  -> Eq(i64, I32s.get(n, I32s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v);
-
-axiom I32s.get_set_other:
-  (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost v: i64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> (ghost vlo: Eq(Bool, -2147483648 <= v, true)) -> (ghost vhi: Eq(Bool, v < 2147483648, true))
-  -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true))
-  -> (ghost ne: Eq(Bool, i == j, false))
-  -> Eq(i64, I32s.get(n, I32s.set(n, a, i, v, lo, hi, vlo, vhi), j, lo2, hi2), I32s.get(n, a, j, lo2, hi2));
-
 // An element of `I16s(n)` is an `i64` in `-32768..32767`.
 builtin type I16s(n: i64) : Own;
 
@@ -362,50 +180,6 @@ builtin fn I16s.set(
 ) -> I16s(n);
 
 builtin fn I16s.drop(ghost n: i64, a: I16s(n)) -> Unit;
-
-// The laws of `Bytes`, for the same reasons: `I16s.new` and `I16s.set` are all that puts a number
-// into an `I16s(n)`, both demand a proof that it is in range, and 2 bytes hold every
-// number in the range. The read extends them with the sign.
-axiom I16s.len_is: (ghost n: i64) -> (ghost a: I16s(n)) -> Eq(i64, I16s.len(n, a), n);
-
-axiom I16s.len_nonneg: (ghost n: i64) -> (ghost a: I16s(n)) -> Eq(Bool, 0 <= n, true);
-
-axiom I16s.get_lo:
-  (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> Eq(Bool, -32768 <= I16s.get(n, a, i, lo, hi), true);
-
-axiom I16s.get_hi:
-  (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> Eq(Bool, I16s.get(n, a, i, lo, hi) < 32768, true);
-
-axiom I16s.get_irrel:
-  (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64)
-  -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true))
-  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
-  -> Eq(i64, I16s.get(n, a, i, lo1, hi1), I16s.get(n, a, i, lo2, hi2));
-
-axiom I16s.get_new:
-  (ghost n: i64) -> (ghost fill: i64) -> (ghost nonneg: Eq(Bool, 0 <= n, true))
-  -> (ghost flo: Eq(Bool, -32768 <= fill, true)) -> (ghost fhi: Eq(Bool, fill < 32768, true))
-  -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> Eq(i64, I16s.get(n, I16s.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill);
-
-axiom I16s.get_set_same:
-  (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost v: i64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> (ghost vlo: Eq(Bool, -32768 <= v, true)) -> (ghost vhi: Eq(Bool, v < 32768, true))
-  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
-  -> Eq(i64, I16s.get(n, I16s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v);
-
-axiom I16s.get_set_other:
-  (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost v: i64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> (ghost vlo: Eq(Bool, -32768 <= v, true)) -> (ghost vhi: Eq(Bool, v < 32768, true))
-  -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true))
-  -> (ghost ne: Eq(Bool, i == j, false))
-  -> Eq(i64, I16s.get(n, I16s.set(n, a, i, v, lo, hi, vlo, vhi), j, lo2, hi2), I16s.get(n, a, j, lo2, hi2));
 
 // `n` numbers of 4 bytes, IEEE 754 binary32. An element is read as the `f64` that is equal to it,
 // and `F32s.round` gives the binary32 number that is nearest to an `f64`, ties to even: an
@@ -432,42 +206,801 @@ builtin fn F32s.set(
 ) -> F32s(n);
 
 builtin fn F32s.drop(ghost n: i64, a: F32s(n)) -> Unit;
+// ----- What memory does -----
+//
+// All that is assumed about arrays, buffers and strings are the axioms of this part; the laws of each type
+// below follow from them. No axiom mentions `+` or `*` of numbers that a program gives.
 
-// The laws of `Array(f64, n)`, but that a number is rounded when it is stored. Nothing is said
-// about how far `F32s.round(x)` is from `x`; only that rounding twice is rounding once, and that
-// an element is a rounded number: so copying one from an array to another changes nothing.
-// (All NaNs are one value, so these hold for NaN, too.)
-axiom F32s.round_twice: (ghost x: f64) -> Eq(f64, F32s.round(F32s.round(x)), F32s.round(x));
+// The arrays of this file, by what one element is: a value of `T`, one byte without sign, 2 or 4 bytes with a sign,
+// binary32.
+type std.mem.Kind : Type(1) { any(T: Type), bytes, i16s, i32s, f32s }
 
-axiom F32s.len_is: (ghost n: i64) -> (ghost a: F32s(n)) -> Eq(i64, F32s.len(n, a), n);
+// An array of `n` elements, and the type that an element is read as.
+fn std.mem.Of(k: std.mem.Kind, n: i64) -> Own {
+  match k {
+    any(T) => Array(T, n),
+    bytes => Bytes(n),
+    i16s => I16s(n),
+    i32s => I32s(n),
+    f32s => F32s(n),
+  }
+}
 
-axiom F32s.len_nonneg: (ghost n: i64) -> (ghost a: F32s(n)) -> Eq(Bool, 0 <= n, true);
+fn std.mem.Element(k: std.mem.Kind) -> Type {
+  match k {
+    any(T) => T,
+    bytes => i64,
+    i16s => i64,
+    i32s => i64,
+    f32s => f64,
+  }
+}
 
-axiom F32s.get_rounded:
-  (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> Eq(f64, F32s.round(F32s.get(n, a, i, lo, hi)), F32s.get(n, a, i, lo, hi));
+// What an element holds after `x` was stored: as many of the low bits as it has.
+fn std.mem.kept(k: std.mem.Kind) -> (x: std.mem.Element(k)) -> std.mem.Element(k) {
+  match k as k returns (x: std.mem.Element(k)) -> std.mem.Element(k) {
+    any(T) => fn(x: T) => x,
+    bytes => fn(x: i64) => i64.and(x, 255),
+    i16s => fn(x: i64) => i64.shr_s(i64.shl(x, 48), 48),
+    i32s => fn(x: i64) => i64.shr_s(i64.shl(x, 32), 32),
+    f32s => fn(x: f64) => F32s.round(x),
+  }
+}
 
-axiom F32s.get_irrel:
-  (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64)
-  -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true))
-  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
-  -> Eq(f64, F32s.get(n, a, i, lo1, hi1), F32s.get(n, a, i, lo2, hi2));
+fn std.mem.len(k: std.mem.Kind, n: i64) -> (ref a: std.mem.Of(k, n)) -> i64 {
+  match k as k returns (ref a: std.mem.Of(k, n)) -> i64 {
+    any(T) => fn(ref a: Array(T, n)) => Array.len(T, n, a),
+    bytes => fn(ref a: Bytes(n)) => Bytes.len(n, a),
+    i16s => fn(ref a: I16s(n)) => I16s.len(n, a),
+    i32s => fn(ref a: I32s(n)) => I32s.len(n, a),
+    f32s => fn(ref a: F32s(n)) => F32s.len(n, a),
+  }
+}
 
-axiom F32s.get_new:
-  (ghost n: i64) -> (ghost fill: f64) -> (ghost nonneg: Eq(Bool, 0 <= n, true))
-  -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> Eq(f64, F32s.get(n, F32s.new(n, fill, nonneg), i, lo, hi), F32s.round(fill));
+fn std.mem.new(k: std.mem.Kind, n: i64, ghost nonneg: 0 <= n) -> (x: std.mem.Element(k))
+  -> std.mem.Of(k, n) {
+  match k as k returns (x: std.mem.Element(k)) -> std.mem.Of(k, n) {
+    any(T) => fn(x: T) => Array.new(T, n, x, nonneg),
+    bytes => fn(x: i64) => Bytes.new(n, std.mem.kept(std.mem.Kind.bytes)(x), nonneg, auto, auto),
+    i16s => fn(x: i64) => I16s.new(n, std.mem.kept(std.mem.Kind.i16s)(x), nonneg, auto, auto),
+    i32s => fn(x: i64) => I32s.new(n, std.mem.kept(std.mem.Kind.i32s)(x), nonneg, auto, auto),
+    f32s => fn(x: f64) => F32s.new(n, x, nonneg),
+  }
+}
 
-axiom F32s.get_set_same:
-  (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64) -> (ghost v: f64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
-  -> Eq(f64, F32s.get(n, F32s.set(n, a, i, v, lo, hi), i, lo2, hi2), F32s.round(v));
+fn std.mem.load(k: std.mem.Kind, n: i64, i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> (
+  ref a: std.mem.Of(k, n)
+) -> std.mem.Element(k) {
+  match k as k returns (ref a: std.mem.Of(k, n)) -> std.mem.Element(k) {
+    any(T) => fn(ref a: Array(T, n)) => Array.get(T, n, a, i, lo, hi),
+    bytes => fn(ref a: Bytes(n)) => Bytes.get(n, a, i, lo, hi),
+    i16s => fn(ref a: I16s(n)) => I16s.get(n, a, i, lo, hi),
+    i32s => fn(ref a: I32s(n)) => I32s.get(n, a, i, lo, hi),
+    f32s => fn(ref a: F32s(n)) => F32s.get(n, a, i, lo, hi),
+  }
+}
 
-axiom F32s.get_set_other:
-  (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64) -> (ghost v: f64)
-  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
-  -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true))
-  -> (ghost ne: Eq(Bool, i == j, false))
-  -> Eq(f64, F32s.get(n, F32s.set(n, a, i, v, lo, hi), j, lo2, hi2), F32s.get(n, a, j, lo2, hi2));
+fn std.mem.store(k: std.mem.Kind, n: i64, i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> (
+  a: std.mem.Of(k, n)
+) -> (x: std.mem.Element(k)) -> std.mem.Of(k, n) {
+  match k as k returns (a: std.mem.Of(k, n)) -> (x: std.mem.Element(k)) -> std.mem.Of(k, n) {
+    any(T) => fn(a: Array(T, n), x: T) => Array.set(T, n, a, i, x, lo, hi),
+    bytes => fn(a: Bytes(n), x: i64) => Bytes.set(
+      n, a, i, std.mem.kept(std.mem.Kind.bytes)(x), lo, hi, auto, auto
+    ),
+    i16s => fn(a: I16s(n), x: i64) => I16s.set(
+      n, a, i, std.mem.kept(std.mem.Kind.i16s)(x), lo, hi, auto, auto
+    ),
+    i32s => fn(a: I32s(n), x: i64) => I32s.set(
+      n, a, i, std.mem.kept(std.mem.Kind.i32s)(x), lo, hi, auto, auto
+    ),
+    f32s => fn(a: F32s(n), x: f64) => F32s.set(n, a, i, x, lo, hi),
+  }
+}
+
+// Every array has a length of at least 0. The only ways to make one are its `new`, which demands a proof of `0 <= n`,
+// and `Str.to_bytes`, where `n` is the length of a string; its `set` keeps the length; nothing else makes an array (a
+// program with an `extern proc` that returns one is not compiled, E3014, and an `export` takes only `i64`, `f64` and
+// `Bool`). So `Array(T, n)` is empty when `n < 0`.
+axiom std.mem.nonneg: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost a: std.mem.Of(k, n))
+  -> 0 <= n;
+
+// The runtime length is the length in the type.
+axiom std.mem.len_is: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost a: std.mem.Of(k, n))
+  -> Eq(i64, std.mem.len(k, n)(a), n);
+
+// What is read is something that an element can hold: a byte is in `0..255`, for storing it again changes nothing.
+axiom std.mem.load_kept: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost a: std.mem.Of(k, n))
+  -> (ghost i: i64) -> (ghost lo: 0 <= i) -> (ghost hi: i < n)
+  -> Eq(
+    std.mem.Element(k), std.mem.kept(k)(std.mem.load(k, n, i, lo, hi)(a)),
+    std.mem.load(k, n, i, lo, hi)(a)
+  );
+
+// Every element of a new array holds the value that it was filled with.
+axiom std.mem.load_new: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost nonneg: 0 <= n)
+  -> (ghost x: std.mem.Element(k)) -> (ghost i: i64) -> (ghost lo: 0 <= i) -> (ghost hi: i < n)
+  -> Eq(
+    std.mem.Element(k), std.mem.load(k, n, i, lo, hi)(std.mem.new(k, n, nonneg)(x)),
+    std.mem.kept(k)(x)
+  );
+
+// After a store at `i`, the element `i` holds the value, and every other what it held.
+axiom std.mem.load_store: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost a: std.mem.Of(k, n))
+  -> (ghost i: i64) -> (ghost lo: 0 <= i) -> (ghost hi: i < n) -> (ghost x: std.mem.Element(k))
+  -> (ghost j: i64) -> (ghost lo2: 0 <= j) -> (ghost hi2: j < n)
+  -> Eq(
+    std.mem.Element(k), std.mem.load(k, n, j, lo2, hi2)(std.mem.store(k, n, i, lo, hi)(a, x)),
+    if i == j { std.mem.kept(k)(x) } else { std.mem.load(k, n, j, lo2, hi2)(a) }
+  );
+
+// There is nothing in an array but its elements.
+axiom std.mem.ext: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost a: std.mem.Of(k, n))
+  -> (ghost b: std.mem.Of(k, n))
+  -> (
+    ghost same: (ghost i: i64) -> (ghost lo: 0 <= i) -> (ghost hi: i < n)
+      -> Eq(std.mem.Element(k), std.mem.load(k, n, i, lo, hi)(a), std.mem.load(k, n, i, lo, hi)(b))
+  ) -> Eq(std.mem.Of(k, n), a, b);
+
+// The byte at `i`, and -1 where there is none. One equation about `Str.at` says how long a string is and what its
+// bytes are.
+fn Str.at(ref s: Str, i: i64) -> i64 {
+  if 0 <= i && i < Str.len(s) with h { Str.byte(s, i, auto, auto) } else { -1 }
+}
+
+fn Bytes.at(n: i64, ref b: Bytes(n), i: i64) -> i64 {
+  if 0 <= i && i < n with h { Bytes.get(n, b, i, auto, auto) } else { -1 }
+}
+
+// A string is the sequence of its bytes.
+axiom Str.ext: (ghost a: Str) -> (ghost b: Str)
+  -> (ghost same: (ghost i: i64) -> Eq(i64, Str.at(a, i), Str.at(b, i))) -> Eq(Str, a, b);
+
+// The block of memory changes its type and keeps its bytes.
+axiom Str.at_to_str: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64)
+  -> Eq(i64, Str.at(Bytes.to_str(n, b), i), Bytes.at(n, b, i));
+
+axiom Bytes.at_to_bytes: (ghost s: Str) -> (ghost i: i64)
+  -> Eq(i64, Bytes.at(Str.len(s), Str.to_bytes(s), i), Str.at(s, i));
+
+// A string is at most 2^63 - 1 bytes long, and what does not fit is left out; no program gets there, for want of
+// memory.
+axiom Str.at_push: (ghost s: Str) -> (ghost b: i64) -> (ghost lo: 0 <= b) -> (ghost hi: b < 256)
+  -> (ghost i: i64)
+  -> Eq(
+    i64, Str.at(Str.push(s, b, lo, hi), i),
+    if i == Str.len(s) && i < 9223372036854775807 { b } else { Str.at(s, i) }
+  );
+
+axiom Str.at_concat: (ghost a: Str) -> (ghost b: Str) -> (ghost i: i64)
+  -> Eq(
+    i64, Str.at(Str.concat(a, b), i),
+    if i < Str.len(a) {
+      Str.at(a, i)
+    } else if i < 9223372036854775807 {
+      Str.at(b, i - Str.len(a))
+    } else {
+      -1
+    },
+  );
+
+axiom Str.clone_is: (ghost s: Str) -> Eq(Str, Str.clone(s), s);
+
+// What the answer `e` to "is `a` equal to `b`" says, and that the answer of `Str.eq` is right.
+fn Str.Answer(ghost a: Str, ghost b: Str, e: Bool) -> Type {
+  match e {
+    true => Eq(Str, a, b),
+    false => (ghost same: Eq(Str, a, b)) -> Eq(Bool, true, false),
+  }
+}
+
+axiom Str.eq_is: (ghost a: Str) -> (ghost b: Str) -> Str.Answer(a, b, Str.eq(a, b));
+
+// ----- The laws of arrays, buffers and strings, proved from the axioms -----
+
+// An equation of truth values has at most one proof, so it does not matter which one an operation was given.
+// `std.mem.Only(y, p)` says so of a proof `p` when `y` is `true`, in a form that `Eq.elim` can prove for every `y`.
+fn std.mem.Only(y: Bool, p: Eq(Bool, true, y)) -> Type {
+  match y with e returns Type {
+    true => Eq(
+      Eq(Bool, true, true),
+      Eq.elim(Bool, y, true, fn(z: Bool, _: Eq(Bool, y, z)) => Eq(Bool, true, z), e, p),
+      refl(Bool, true)
+    ),
+    false => Unit,
+  }
+}
+
+fn std.mem.only(ghost p: Eq(Bool, true, true)) -> Eq(Eq(Bool, true, true), p, refl(Bool, true)) {
+  Eq.elim(
+    Bool, true, true, fn(y: Bool, e: Eq(Bool, true, y)) => std.mem.Only(y, e), p,
+    refl(Eq(Bool, true, true), refl(Bool, true))
+  )
+}
+
+// What holds with the proof `p` holds with any other.
+fn std.mem.any_proof(
+  ghost b: Bool, ghost P: (ghost p: b) -> Type, ghost p: b, ghost q: b, h: P(p)
+) -> P(q) {
+  Eq.elim(
+    Bool, true, b,
+    fn(y: Bool, _: Eq(Bool, true, y)) => (ghost P: (ghost p: y) -> Type) -> (ghost p: y)
+      -> (ghost q: y) -> (h: P(p)) -> P(q),
+    Eq.elim(Bool, b, true, fn(y: Bool, _: Eq(Bool, b, y)) => Eq(Bool, y, b), p, refl(Bool, b)),
+    fn(ghost P: (ghost p: true) -> Type, ghost p: true, ghost q: true, h: P(p)) => Eq.elim(
+      Eq(Bool, true, true), refl(Bool, true), q,
+      fn(r: Eq(Bool, true, true), _: Eq(Eq(Bool, true, true), refl(Bool, true), r)) => P(r),
+      Eq.elim(
+        Eq(Bool, true, true), q, refl(Bool, true),
+        fn(r: Eq(Bool, true, true), _: Eq(Eq(Bool, true, true), q, r)) => Eq(
+          Eq(Bool, true, true), r, q
+        ),
+        std.mem.only(q), refl(Eq(Bool, true, true), q)
+      ),
+      Eq.elim(
+        Eq(Bool, true, true), p, refl(Bool, true),
+        fn(r: Eq(Bool, true, true), _: Eq(Eq(Bool, true, true), p, r)) => P(r), std.mem.only(p), h
+      ),
+    ),
+  )(P, p, q, h)
+}
+
+// What holds of `x` and the proofs that it is in a range holds of an equal `y` and any proofs.
+fn std.mem.in_range(
+  ghost lo: i64, ghost hi: i64,
+  ghost P: (z: i64) -> (ghost a: lo <= z) -> (ghost b: z < hi) -> Type, ghost x: i64, ghost y: i64,
+  ghost same: Eq(i64, x, y), ghost a: lo <= x, ghost b: x < hi, ghost a2: lo <= y, ghost b2: y < hi,
+  h: P(x, a, b)
+) -> P(y, a2, b2) {
+  Eq.elim(
+    i64, x, y,
+    fn(z: i64, _: Eq(i64, x, z)) => (ghost a2: lo <= z) -> (ghost b2: z < hi) -> P(z, a2, b2), same,
+    fn(ghost a2: lo <= x, ghost b2: x < hi) => std.mem.any_proof(
+      x < hi, fn(ghost b: x < hi) => P(x, a2, b), b, b2,
+      std.mem.any_proof(lo <= x, fn(ghost a: lo <= x) => P(x, a, b), a, a2, h)
+    ),
+  )(a2, b2)
+}
+
+fn std.mem.load_irrel(
+  ghost k: std.mem.Kind, ghost n: i64, ghost a: std.mem.Of(k, n), ghost i: i64, ghost lo1: 0 <= i,
+  ghost hi1: i < n, ghost lo2: 0 <= i, ghost hi2: i < n
+) -> Eq(
+  std.mem.Element(k), std.mem.load(k, n, i, lo1, hi1)(a), std.mem.load(k, n, i, lo2, hi2)(a)
+) {
+  std.mem.any_proof(
+    i < n,
+    fn(ghost p: i < n) => Eq(
+      std.mem.Element(k), std.mem.load(k, n, i, lo1, hi1)(a), std.mem.load(k, n, i, lo2, p)(a)
+    ),
+    hi1, hi2,
+    std.mem.any_proof(
+      0 <= i,
+      fn(ghost p: 0 <= i) => Eq(
+        std.mem.Element(k), std.mem.load(k, n, i, lo1, hi1)(a), std.mem.load(k, n, i, p, hi1)(a)
+      ),
+      lo1, lo2, refl(std.mem.Element(k), std.mem.load(k, n, i, lo1, hi1)(a))
+    ),
+  )
+}
+
+// The two cases of `std.mem.load_store`.
+fn std.mem.then(ghost A: Own, ghost c: Bool, ghost x: A, ghost y: A, ghost h: c) -> Eq(
+  A, if c { x } else { y }, x
+) {
+  Eq.elim(
+    Bool, true, c, fn(z: Bool, _: Eq(Bool, true, z)) => Eq(A, if z { x } else { y }, x),
+    Eq.elim(Bool, c, true, fn(z: Bool, _: Eq(Bool, c, z)) => Eq(Bool, z, c), h, refl(Bool, c)),
+    refl(A, x)
+  )
+}
+
+fn std.mem.other(
+  ghost A: Own, ghost c: Bool, ghost x: A, ghost y: A, ghost h: Eq(Bool, c, false)
+) -> Eq(A, if c { x } else { y }, y) {
+  Eq.elim(
+    Bool, false, c, fn(z: Bool, _: Eq(Bool, false, z)) => Eq(A, if z { x } else { y }, y),
+    Eq.elim(Bool, c, false, fn(z: Bool, _: Eq(Bool, c, z)) => Eq(Bool, z, c), h, refl(Bool, c)),
+    refl(A, y)
+  )
+}
+
+fn std.mem.eq_trans(
+  ghost A: Own, ghost a: A, ghost b: A, ghost c: A, h1: Eq(A, a, b), ghost h2: Eq(A, b, c)
+) -> Eq(A, a, c) {
+  Eq.elim(A, b, c, fn(y: A, _: Eq(A, b, y)) => Eq(A, a, y), h2, h1)
+}
+
+fn std.mem.load_same(
+  ghost k: std.mem.Kind, ghost n: i64, ghost a: std.mem.Of(k, n), ghost i: i64, ghost lo: 0 <= i,
+  ghost hi: i < n, ghost x: std.mem.Element(k), ghost lo2: 0 <= i, ghost hi2: i < n,
+  ghost y: std.mem.Element(k), ghost is: Eq(std.mem.Element(k), std.mem.kept(k)(x), y)
+) -> Eq(
+  std.mem.Element(k), std.mem.load(k, n, i, lo2, hi2)(std.mem.store(k, n, i, lo, hi)(a, x)), y
+) {
+  std.mem.eq_trans(
+    std.mem.Element(k), std.mem.load(k, n, i, lo2, hi2)(std.mem.store(k, n, i, lo, hi)(a, x)),
+    std.mem.kept(k)(x), y,
+    std.mem.eq_trans(
+      std.mem.Element(k), std.mem.load(k, n, i, lo2, hi2)(std.mem.store(k, n, i, lo, hi)(a, x)),
+      if i == i { std.mem.kept(k)(x) } else { std.mem.load(k, n, i, lo2, hi2)(a) },
+      std.mem.kept(k)(x), std.mem.load_store(k, n, a, i, lo, hi, x, i, lo2, hi2),
+      std.mem.then(
+        std.mem.Element(k), i == i, std.mem.kept(k)(x), std.mem.load(k, n, i, lo2, hi2)(a), auto
+      ),
+    ),
+    is
+  )
+}
+
+fn std.mem.load_other(
+  ghost k: std.mem.Kind, ghost n: i64, ghost a: std.mem.Of(k, n), ghost i: i64, ghost lo: 0 <= i,
+  ghost hi: i < n, ghost x: std.mem.Element(k), ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < n,
+  ghost ne: Eq(Bool, i == j, false)
+) -> Eq(
+  std.mem.Element(k), std.mem.load(k, n, j, lo2, hi2)(std.mem.store(k, n, i, lo, hi)(a, x)),
+  std.mem.load(k, n, j, lo2, hi2)(a)
+) {
+  std.mem.eq_trans(
+    std.mem.Element(k), std.mem.load(k, n, j, lo2, hi2)(std.mem.store(k, n, i, lo, hi)(a, x)),
+    if i == j { std.mem.kept(k)(x) } else { std.mem.load(k, n, j, lo2, hi2)(a) },
+    std.mem.load(k, n, j, lo2, hi2)(a), std.mem.load_store(k, n, a, i, lo, hi, x, j, lo2, hi2),
+    std.mem.other(
+      std.mem.Element(k), i == j, std.mem.kept(k)(x), std.mem.load(k, n, j, lo2, hi2)(a), ne
+    ),
+  )
+}
+
+fn Array.len_is(ghost T: Type, ghost n: i64, ghost a: Array(T, n)) -> Eq(
+  i64, Array.len(T, n, a), n
+) {
+  std.mem.len_is(std.mem.Kind.any(T), n, a)
+}
+
+fn Array.len_nonneg(ghost T: Type, ghost n: i64, ghost a: Array(T, n)) -> 0 <= n {
+  std.mem.nonneg(std.mem.Kind.any(T), n, a)
+}
+
+fn Array.get_irrel(
+  ghost T: Type, ghost n: i64, ghost a: Array(T, n), ghost i: i64, ghost lo1: 0 <= i,
+  ghost hi1: i < n, ghost lo2: 0 <= i, ghost hi2: i < n
+) -> Eq(T, Array.get(T, n, a, i, lo1, hi1), Array.get(T, n, a, i, lo2, hi2)) {
+  std.mem.load_irrel(std.mem.Kind.any(T), n, a, i, lo1, hi1, lo2, hi2)
+}
+
+fn Array.get_new(
+  ghost T: Type, ghost n: i64, ghost fill: T, ghost nonneg: 0 <= n, ghost i: i64, ghost lo: 0 <= i,
+  ghost hi: i < n
+) -> Eq(T, Array.get(T, n, Array.new(T, n, fill, nonneg), i, lo, hi), fill) {
+  std.mem.load_new(std.mem.Kind.any(T), n, nonneg, fill, i, lo, hi)
+}
+
+fn Array.get_set_same(
+  ghost T: Type, ghost n: i64, ghost a: Array(T, n), ghost i: i64, ghost v: T, ghost lo: 0 <= i,
+  ghost hi: i < n, ghost lo2: 0 <= i, ghost hi2: i < n
+) -> Eq(T, Array.get(T, n, Array.set(T, n, a, i, v, lo, hi), i, lo2, hi2), v) {
+  std.mem.load_same(std.mem.Kind.any(T), n, a, i, lo, hi, v, lo2, hi2, v, refl(T, v))
+}
+
+fn Array.get_set_other(
+  ghost T: Type, ghost n: i64, ghost a: Array(T, n), ghost i: i64, ghost v: T, ghost lo: 0 <= i,
+  ghost hi: i < n, ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < n,
+  ghost ne: Eq(Bool, i == j, false)
+) -> Eq(
+  T, Array.get(T, n, Array.set(T, n, a, i, v, lo, hi), j, lo2, hi2), Array.get(T, n, a, j, lo2, hi2)
+) {
+  std.mem.load_other(std.mem.Kind.any(T), n, a, i, lo, hi, v, j, lo2, hi2, ne)
+}
+
+fn Bytes.len_is(ghost n: i64, ghost b: Bytes(n)) -> Eq(i64, Bytes.len(n, b), n) {
+  std.mem.len_is(std.mem.Kind.bytes, n, b)
+}
+
+fn Bytes.len_nonneg(ghost n: i64, ghost b: Bytes(n)) -> 0 <= n {
+  std.mem.nonneg(std.mem.Kind.bytes, n, b)
+}
+
+fn Bytes.get_lo(
+  ghost n: i64, ghost b: Bytes(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n
+) -> 0 <= Bytes.get(n, b, i, lo, hi) {
+  ghost let _ = std.mem.load_kept(std.mem.Kind.bytes, n, b, i, lo, hi);
+  auto
+}
+
+fn Bytes.get_hi(
+  ghost n: i64, ghost b: Bytes(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n
+) -> Bytes.get(n, b, i, lo, hi) < 256 {
+  ghost let _ = std.mem.load_kept(std.mem.Kind.bytes, n, b, i, lo, hi);
+  auto
+}
+
+fn Bytes.get_irrel(
+  ghost n: i64, ghost b: Bytes(n), ghost i: i64, ghost lo1: 0 <= i, ghost hi1: i < n,
+  ghost lo2: 0 <= i, ghost hi2: i < n
+) -> Eq(i64, Bytes.get(n, b, i, lo1, hi1), Bytes.get(n, b, i, lo2, hi2)) {
+  std.mem.load_irrel(std.mem.Kind.bytes, n, b, i, lo1, hi1, lo2, hi2)
+}
+
+fn Bytes.get_new(
+  ghost n: i64, ghost fill: i64, ghost nonneg: 0 <= n, ghost flo: 0 <= fill, ghost fhi: fill < 256,
+  ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n
+) -> Eq(i64, Bytes.get(n, Bytes.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill) {
+  std.mem.in_range(
+    0, 256,
+    fn(x: i64, ghost p: 0 <= x, ghost q: x < 256) => Eq(
+      i64, Bytes.get(n, Bytes.new(n, x, nonneg, p, q), i, lo, hi), x
+    ),
+    i64.and(fill, 255), fill, auto, auto, auto, flo, fhi,
+    std.mem.load_new(std.mem.Kind.bytes, n, nonneg, fill, i, lo, hi)
+  )
+}
+
+fn Bytes.get_set_same(
+  ghost n: i64, ghost b: Bytes(n), ghost i: i64, ghost v: i64, ghost lo: 0 <= i, ghost hi: i < n,
+  ghost vlo: 0 <= v, ghost vhi: v < 256, ghost lo2: 0 <= i, ghost hi2: i < n
+) -> Eq(i64, Bytes.get(n, Bytes.set(n, b, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v) {
+  std.mem.in_range(
+    0, 256,
+    fn(x: i64, ghost p: 0 <= x, ghost q: x < 256) => Eq(
+      i64, Bytes.get(n, Bytes.set(n, b, i, x, lo, hi, p, q), i, lo2, hi2), x
+    ),
+    i64.and(v, 255), v, auto, auto, auto, vlo, vhi,
+    std.mem.load_same(
+      std.mem.Kind.bytes, n, b, i, lo, hi, v, lo2, hi2, i64.and(v, 255), refl(i64, i64.and(v, 255))
+    ),
+  )
+}
+
+fn Bytes.get_set_other(
+  ghost n: i64, ghost b: Bytes(n), ghost i: i64, ghost v: i64, ghost lo: 0 <= i, ghost hi: i < n,
+  ghost vlo: 0 <= v, ghost vhi: v < 256, ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < n,
+  ghost ne: Eq(Bool, i == j, false)
+) -> Eq(
+  i64, Bytes.get(n, Bytes.set(n, b, i, v, lo, hi, vlo, vhi), j, lo2, hi2),
+  Bytes.get(n, b, j, lo2, hi2)
+) {
+  std.mem.in_range(
+    0, 256,
+    fn(x: i64, ghost p: 0 <= x, ghost q: x < 256) => Eq(
+      i64, Bytes.get(n, Bytes.set(n, b, i, x, lo, hi, p, q), j, lo2, hi2),
+      Bytes.get(n, b, j, lo2, hi2)
+    ),
+    i64.and(v, 255), v, auto, auto, auto, vlo, vhi,
+    std.mem.load_other(std.mem.Kind.bytes, n, b, i, lo, hi, v, j, lo2, hi2, ne)
+  )
+}
+
+fn I32s.len_is(ghost n: i64, ghost a: I32s(n)) -> Eq(i64, I32s.len(n, a), n) {
+  std.mem.len_is(std.mem.Kind.i32s, n, a)
+}
+
+fn I32s.len_nonneg(ghost n: i64, ghost a: I32s(n)) -> 0 <= n {
+  std.mem.nonneg(std.mem.Kind.i32s, n, a)
+}
+
+fn I32s.get_lo(
+  ghost n: i64, ghost a: I32s(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n
+) -> -2147483648 <= I32s.get(n, a, i, lo, hi) {
+  ghost let _ = std.mem.load_kept(std.mem.Kind.i32s, n, a, i, lo, hi);
+  auto
+}
+
+fn I32s.get_hi(
+  ghost n: i64, ghost a: I32s(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n
+) -> I32s.get(n, a, i, lo, hi) < 2147483648 {
+  ghost let _ = std.mem.load_kept(std.mem.Kind.i32s, n, a, i, lo, hi);
+  auto
+}
+
+fn I32s.get_irrel(
+  ghost n: i64, ghost a: I32s(n), ghost i: i64, ghost lo1: 0 <= i, ghost hi1: i < n,
+  ghost lo2: 0 <= i, ghost hi2: i < n
+) -> Eq(i64, I32s.get(n, a, i, lo1, hi1), I32s.get(n, a, i, lo2, hi2)) {
+  std.mem.load_irrel(std.mem.Kind.i32s, n, a, i, lo1, hi1, lo2, hi2)
+}
+
+fn I32s.get_new(
+  ghost n: i64, ghost fill: i64, ghost nonneg: 0 <= n, ghost flo: -2147483648 <= fill,
+  ghost fhi: fill < 2147483648, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n
+) -> Eq(i64, I32s.get(n, I32s.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill) {
+  std.mem.in_range(
+    -2147483648, 2147483648,
+    fn(x: i64, ghost p: -2147483648 <= x, ghost q: x < 2147483648) => Eq(
+      i64, I32s.get(n, I32s.new(n, x, nonneg, p, q), i, lo, hi), x
+    ),
+    i64.shr_s(i64.shl(fill, 32), 32), fill, auto, auto, auto, flo, fhi,
+    std.mem.load_new(std.mem.Kind.i32s, n, nonneg, fill, i, lo, hi)
+  )
+}
+
+fn I32s.get_set_same(
+  ghost n: i64, ghost a: I32s(n), ghost i: i64, ghost v: i64, ghost lo: 0 <= i, ghost hi: i < n,
+  ghost vlo: -2147483648 <= v, ghost vhi: v < 2147483648, ghost lo2: 0 <= i, ghost hi2: i < n
+) -> Eq(i64, I32s.get(n, I32s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v) {
+  std.mem.in_range(
+    -2147483648, 2147483648,
+    fn(x: i64, ghost p: -2147483648 <= x, ghost q: x < 2147483648) => Eq(
+      i64, I32s.get(n, I32s.set(n, a, i, x, lo, hi, p, q), i, lo2, hi2), x
+    ),
+    i64.shr_s(i64.shl(v, 32), 32), v, auto, auto, auto, vlo, vhi,
+    std.mem.load_same(
+      std.mem.Kind.i32s, n, a, i, lo, hi, v, lo2, hi2, i64.shr_s(i64.shl(v, 32), 32),
+      refl(i64, i64.shr_s(i64.shl(v, 32), 32))
+    ),
+  )
+}
+
+fn I32s.get_set_other(
+  ghost n: i64, ghost a: I32s(n), ghost i: i64, ghost v: i64, ghost lo: 0 <= i, ghost hi: i < n,
+  ghost vlo: -2147483648 <= v, ghost vhi: v < 2147483648, ghost j: i64, ghost lo2: 0 <= j,
+  ghost hi2: j < n, ghost ne: Eq(Bool, i == j, false)
+) -> Eq(
+  i64, I32s.get(n, I32s.set(n, a, i, v, lo, hi, vlo, vhi), j, lo2, hi2), I32s.get(n, a, j, lo2, hi2)
+) {
+  std.mem.in_range(
+    -2147483648, 2147483648,
+    fn(x: i64, ghost p: -2147483648 <= x, ghost q: x < 2147483648) => Eq(
+      i64, I32s.get(n, I32s.set(n, a, i, x, lo, hi, p, q), j, lo2, hi2), I32s.get(n, a, j, lo2, hi2)
+    ),
+    i64.shr_s(i64.shl(v, 32), 32), v, auto, auto, auto, vlo, vhi,
+    std.mem.load_other(std.mem.Kind.i32s, n, a, i, lo, hi, v, j, lo2, hi2, ne)
+  )
+}
+
+fn I16s.len_is(ghost n: i64, ghost a: I16s(n)) -> Eq(i64, I16s.len(n, a), n) {
+  std.mem.len_is(std.mem.Kind.i16s, n, a)
+}
+
+fn I16s.len_nonneg(ghost n: i64, ghost a: I16s(n)) -> 0 <= n {
+  std.mem.nonneg(std.mem.Kind.i16s, n, a)
+}
+
+fn I16s.get_lo(
+  ghost n: i64, ghost a: I16s(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n
+) -> -32768 <= I16s.get(n, a, i, lo, hi) {
+  ghost let _ = std.mem.load_kept(std.mem.Kind.i16s, n, a, i, lo, hi);
+  auto
+}
+
+fn I16s.get_hi(
+  ghost n: i64, ghost a: I16s(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n
+) -> I16s.get(n, a, i, lo, hi) < 32768 {
+  ghost let _ = std.mem.load_kept(std.mem.Kind.i16s, n, a, i, lo, hi);
+  auto
+}
+
+fn I16s.get_irrel(
+  ghost n: i64, ghost a: I16s(n), ghost i: i64, ghost lo1: 0 <= i, ghost hi1: i < n,
+  ghost lo2: 0 <= i, ghost hi2: i < n
+) -> Eq(i64, I16s.get(n, a, i, lo1, hi1), I16s.get(n, a, i, lo2, hi2)) {
+  std.mem.load_irrel(std.mem.Kind.i16s, n, a, i, lo1, hi1, lo2, hi2)
+}
+
+fn I16s.get_new(
+  ghost n: i64, ghost fill: i64, ghost nonneg: 0 <= n, ghost flo: -32768 <= fill,
+  ghost fhi: fill < 32768, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n
+) -> Eq(i64, I16s.get(n, I16s.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill) {
+  std.mem.in_range(
+    -32768, 32768,
+    fn(x: i64, ghost p: -32768 <= x, ghost q: x < 32768) => Eq(
+      i64, I16s.get(n, I16s.new(n, x, nonneg, p, q), i, lo, hi), x
+    ),
+    i64.shr_s(i64.shl(fill, 48), 48), fill, auto, auto, auto, flo, fhi,
+    std.mem.load_new(std.mem.Kind.i16s, n, nonneg, fill, i, lo, hi)
+  )
+}
+
+fn I16s.get_set_same(
+  ghost n: i64, ghost a: I16s(n), ghost i: i64, ghost v: i64, ghost lo: 0 <= i, ghost hi: i < n,
+  ghost vlo: -32768 <= v, ghost vhi: v < 32768, ghost lo2: 0 <= i, ghost hi2: i < n
+) -> Eq(i64, I16s.get(n, I16s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v) {
+  std.mem.in_range(
+    -32768, 32768,
+    fn(x: i64, ghost p: -32768 <= x, ghost q: x < 32768) => Eq(
+      i64, I16s.get(n, I16s.set(n, a, i, x, lo, hi, p, q), i, lo2, hi2), x
+    ),
+    i64.shr_s(i64.shl(v, 48), 48), v, auto, auto, auto, vlo, vhi,
+    std.mem.load_same(
+      std.mem.Kind.i16s, n, a, i, lo, hi, v, lo2, hi2, i64.shr_s(i64.shl(v, 48), 48),
+      refl(i64, i64.shr_s(i64.shl(v, 48), 48))
+    ),
+  )
+}
+
+fn I16s.get_set_other(
+  ghost n: i64, ghost a: I16s(n), ghost i: i64, ghost v: i64, ghost lo: 0 <= i, ghost hi: i < n,
+  ghost vlo: -32768 <= v, ghost vhi: v < 32768, ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < n,
+  ghost ne: Eq(Bool, i == j, false)
+) -> Eq(
+  i64, I16s.get(n, I16s.set(n, a, i, v, lo, hi, vlo, vhi), j, lo2, hi2), I16s.get(n, a, j, lo2, hi2)
+) {
+  std.mem.in_range(
+    -32768, 32768,
+    fn(x: i64, ghost p: -32768 <= x, ghost q: x < 32768) => Eq(
+      i64, I16s.get(n, I16s.set(n, a, i, x, lo, hi, p, q), j, lo2, hi2), I16s.get(n, a, j, lo2, hi2)
+    ),
+    i64.shr_s(i64.shl(v, 48), 48), v, auto, auto, auto, vlo, vhi,
+    std.mem.load_other(std.mem.Kind.i16s, n, a, i, lo, hi, v, j, lo2, hi2, ne)
+  )
+}
+
+fn F32s.len_is(ghost n: i64, ghost a: F32s(n)) -> Eq(i64, F32s.len(n, a), n) {
+  std.mem.len_is(std.mem.Kind.f32s, n, a)
+}
+
+fn F32s.len_nonneg(ghost n: i64, ghost a: F32s(n)) -> 0 <= n {
+  std.mem.nonneg(std.mem.Kind.f32s, n, a)
+}
+
+fn F32s.get_rounded(
+  ghost n: i64, ghost a: F32s(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n
+) -> Eq(f64, F32s.round(F32s.get(n, a, i, lo, hi)), F32s.get(n, a, i, lo, hi)) {
+  std.mem.load_kept(std.mem.Kind.f32s, n, a, i, lo, hi)
+}
+
+fn F32s.get_irrel(
+  ghost n: i64, ghost a: F32s(n), ghost i: i64, ghost lo1: 0 <= i, ghost hi1: i < n,
+  ghost lo2: 0 <= i, ghost hi2: i < n
+) -> Eq(f64, F32s.get(n, a, i, lo1, hi1), F32s.get(n, a, i, lo2, hi2)) {
+  std.mem.load_irrel(std.mem.Kind.f32s, n, a, i, lo1, hi1, lo2, hi2)
+}
+
+fn F32s.get_new(
+  ghost n: i64, ghost fill: f64, ghost nonneg: 0 <= n, ghost i: i64, ghost lo: 0 <= i,
+  ghost hi: i < n
+) -> Eq(f64, F32s.get(n, F32s.new(n, fill, nonneg), i, lo, hi), F32s.round(fill)) {
+  std.mem.load_new(std.mem.Kind.f32s, n, nonneg, fill, i, lo, hi)
+}
+
+fn F32s.get_set_same(
+  ghost n: i64, ghost a: F32s(n), ghost i: i64, ghost v: f64, ghost lo: 0 <= i, ghost hi: i < n,
+  ghost lo2: 0 <= i, ghost hi2: i < n
+) -> Eq(f64, F32s.get(n, F32s.set(n, a, i, v, lo, hi), i, lo2, hi2), F32s.round(v)) {
+  std.mem.load_same(
+    std.mem.Kind.f32s, n, a, i, lo, hi, v, lo2, hi2, F32s.round(v), refl(f64, F32s.round(v))
+  )
+}
+
+fn F32s.get_set_other(
+  ghost n: i64, ghost a: F32s(n), ghost i: i64, ghost v: f64, ghost lo: 0 <= i, ghost hi: i < n,
+  ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < n, ghost ne: Eq(Bool, i == j, false)
+) -> Eq(f64, F32s.get(n, F32s.set(n, a, i, v, lo, hi), j, lo2, hi2), F32s.get(n, a, j, lo2, hi2)) {
+  std.mem.load_other(std.mem.Kind.f32s, n, a, i, lo, hi, v, j, lo2, hi2, ne)
+}
+
+fn F32s.round_twice(ghost x: f64) -> Eq(f64, F32s.round(F32s.round(x)), F32s.round(x)) {
+  ghost let _ = std.mem.load_new(std.mem.Kind.f32s, 1, auto, x, 0, auto, auto);
+  ghost let _ = std.mem.load_kept(std.mem.Kind.f32s, 1, F32s.new(1, x, auto), 0, auto, auto);
+  auto
+}
+
+fn Str.len_nonneg(ghost s: Str) -> 0 <= Str.len(s) {
+  ghost let _ = std.mem.nonneg(std.mem.Kind.bytes, Str.len(s), Str.to_bytes(s));
+  auto
+}
+
+fn Str.to_bytes_get(
+  ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < Str.len(s), ghost lo2: 0 <= i,
+  ghost hi2: i < Str.len(s)
+) -> Eq(i64, Bytes.get(Str.len(s), Str.to_bytes(s), i, lo2, hi2), Str.byte(s, i, lo, hi)) {
+  ghost let _ = Bytes.at_to_bytes(s, i);
+  auto
+}
+
+fn Str.byte_lo(ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < Str.len(s)) -> 0
+  <= Str.byte(s, i, lo, hi) {
+  ghost let _ = Str.to_bytes_get(s, i, lo, hi, lo, hi);
+  ghost let _ = Bytes.get_lo(Str.len(s), Str.to_bytes(s), i, lo, hi);
+  auto
+}
+
+fn Str.byte_hi(ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < Str.len(s)) -> Str.byte(
+  s, i, lo, hi
+) < 256 {
+  ghost let _ = Str.to_bytes_get(s, i, lo, hi, lo, hi);
+  ghost let _ = Bytes.get_hi(Str.len(s), Str.to_bytes(s), i, lo, hi);
+  auto
+}
+
+fn Bytes.at_in(ghost n: i64, ghost b: Bytes(n), ghost i: i64) -> Eq(
+  Bool, 0 <= Bytes.at(n, b, i), 0 <= i && i < n
+) {
+  auto
+}
+
+fn Str.at_in(ghost s: Str, ghost i: i64) -> Eq(Bool, 0 <= Str.at(s, i), 0 <= i && i < Str.len(s)) {
+  auto
+}
+
+// A string that has bytes at `0..n-1` and nowhere else has the length `n`.
+fn Str.counted(
+  ghost s: Str, ghost n: i64, ghost nonneg: 0 <= n,
+  ghost has: (ghost i: i64) -> Eq(Bool, 0 <= Str.at(s, i), 0 <= i && i < n)
+) -> Eq(i64, Str.len(s), n) {
+  ghost let _ = has(n - 1);
+  ghost let _ = has(Str.len(s) - 1);
+  ghost let _ = Str.at_in(s, n - 1);
+  ghost let _ = Str.at_in(s, Str.len(s) - 1);
+  auto
+}
+
+fn Str.len_push(ghost s: Str, ghost b: i64, ghost lo: 0 <= b, ghost hi: b < 256) -> Eq(
+  i64, Str.len(Str.push(s, b, lo, hi)),
+  if Str.len(s) < 9223372036854775807 { Str.len(s) + 1 } else { Str.len(s) }
+) {
+  Str.counted(
+    Str.push(s, b, lo, hi),
+    if Str.len(s) < 9223372036854775807 { Str.len(s) + 1 } else { Str.len(s) }, auto, fn(
+      ghost i
+    ) => {
+      ghost let _ = Str.at_push(s, b, lo, hi, i);
+      ghost let _ = Str.at_in(s, i);
+      auto
+    },
+  )
+}
+
+fn Str.len_concat(ghost a: Str, ghost b: Str) -> Eq(
+  i64, Str.len(Str.concat(a, b)),
+  if Str.len(b) <= 9223372036854775807 - Str.len(a) {
+    Str.len(a) + Str.len(b)
+  } else {
+    9223372036854775807
+  },
+) {
+  Str.counted(
+    Str.concat(a, b),
+    if Str.len(b) <= 9223372036854775807 - Str.len(a) {
+      Str.len(a) + Str.len(b)
+    } else {
+      9223372036854775807
+    },
+    auto, fn(ghost i) => {
+      ghost let _ = Str.at_concat(a, b, i);
+      ghost let _ = Str.at_in(a, i);
+      ghost let _ = Str.at_in(b, i - Str.len(a));
+      auto
+    },
+  )
+}
+
+fn Bytes.to_str_len(ghost n: i64, ghost b: Bytes(n)) -> Eq(i64, Str.len(Bytes.to_str(n, b)), n) {
+  Str.counted(Bytes.to_str(n, b), n, auto, fn(ghost i) => {
+    ghost let _ = Str.at_to_str(n, b, i);
+    ghost let _ = Bytes.at_in(n, b, i);
+    auto
+  })
+}
+
+fn Bytes.to_str_byte(
+  ghost n: i64, ghost b: Bytes(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n,
+  ghost lo2: 0 <= i, ghost hi2: i < Str.len(Bytes.to_str(n, b))
+) -> Eq(i64, Str.byte(Bytes.to_str(n, b), i, lo2, hi2), Bytes.get(n, b, i, lo, hi)) {
+  ghost let _ = Str.at_to_str(n, b, i);
+  auto
+}
+
+// `Str.eq(a, b)` proves that `a` is `b`, and a string is equal to itself.
+fn Str.eq_true(ghost a: Str, ghost b: Str, ghost h: Str.eq(a, b)) -> Eq(Str, a, b) {
+  ghost let is: Str.Answer(a, b, true) = Eq.elim(
+    Bool, Str.eq(a, b), true, fn(e: Bool, _: Eq(Bool, Str.eq(a, b), e)) => Str.Answer(a, b, e), h,
+    Str.eq_is(a, b)
+  );
+  auto
+}
+
+fn Str.eq_same(ghost s: Str) -> Str.eq(s, s) {
+  ghost let is: (ghost no: Eq(Bool, Str.eq(s, s), false))
+    -> Eq(Bool, true, false) = fn(ghost no) => Eq.elim(
+      Bool, Str.eq(s, s), false, fn(e: Bool, _: Eq(Bool, Str.eq(s, s), e)) => Str.Answer(s, s, e),
+      no, Str.eq_is(s, s)
+    )(refl(Str, s));
+  ghost let _: Str.eq(s, s) = match Str.eq(s, s) with h {
+    true => h,
+    false => {
+      ghost let _ = is(h);
+      auto
+    },
+  };
+  auto
+}
