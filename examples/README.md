@@ -83,7 +83,7 @@ vow run examples/webapp/main.vow -- out/crew out/jobs.json 8081    # then open h
 (cd examples/workspace && vow test)     # the tests of the application's package
 ```
 
-[`tools/`](tools/README.md) has two larger programs that are compared with the ones they are like: `vgrep`, a `grep` like ripgrep, and `vjq`, a `jq`.
+[`tools/`](../apps/README.md) has two larger programs that are compared with the ones they are like: `vgrep`, a `grep` like ripgrep, and `vjq`, a `jq`.
 
 [`ui/`](ui/) has interfaces made of the controls in `std/ui/` ([`docs/UI.md`](../docs/UI.md)): `gallery.vow` with all of them, `board.vow` with cards that are dragged or
 moved by keys, `mail.vow` with 100,000 messages, and `settings.vow`, a form that is saved only when it is right. Their tests need no browser:

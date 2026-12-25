@@ -1,0 +1,1909 @@
+// Runs the filters of filter.vow. A filter pushes its results on the stack of the memory; when it fails, the results before that
+// count, and `error` says why.
+import "filter.vow";
+
+// ----- The memory -----
+
+fn vjq.run.height(ref m: vjq.value.Memory) -> i64 { vec.len(m.stack) }
+
+fn vjq.run.get(ref m: vjq.value.Memory, i: i64) -> i64 { vjq.read.stacked(m.stack, i) }
+
+// Takes away the values on the stack from `base` up to `from`, and moves those above down.
+fn vjq.run.close_gap(v: vec.Vec(i64), to: i64, from: i64, left: i64) -> vec.Vec(i64)
+  decreases left {
+  if from < vec.len(v) && 0 < left {
+    let x = vjq.read.stacked(v, from);
+    vjq.run.close_gap(vjq.read.put(v, to, x), to + 1, from + 1, left - 1)
+  } else {
+    vjq.read.cut(v, to)
+  }
+}
+
+fn vjq.run.drop_under(m: vjq.value.Memory, base: i64, from: i64) -> vjq.value.Memory {
+  if from == base {
+    m
+  } else {
+    let memory(pool, tape, stack, error) = m;
+    let n = vec.len(stack);
+    vjq.value.Memory.memory(pool, tape, vjq.run.close_gap(stack, base, from, n), error)
+  }
+}
+
+fn vjq.run.with_error(m: vjq.value.Memory, e: i64) -> vjq.value.Memory {
+  let memory(pool, tape, stack, _) = m;
+  vjq.value.Memory.memory(pool, tape, stack, e)
+}
+
+proc vjq.run.fail(m: vjq.value.Memory, why: Str) -> vjq.value.Memory {
+  let made(m, e) = vjq.value.of_text(m, why);
+  vjq.run.with_error(m, e)
+}
+
+fn vjq.run.push_made(x: vjq.value.Made) -> vjq.value.Memory {
+  let made(m, v) = x;
+  vjq.read.push(m, v)
+}
+
+// ----- What is wrong -----
+
+// The first byte of the character that has the byte at `i`.
+fn vjq.run.character_start(ref s: Str, i: i64) -> i64 decreases i {
+  if 0 < i && text.is_tail(text.byte_at(s, i)) { vjq.run.character_start(s, i - 1) } else { i }
+}
+
+// A value with its kind, as far as it fits in a few bytes.
+proc vjq.run.described(ref src: Str, ref m: vjq.value.Memory, v: i64) -> Str {
+  let s = vjq.value.push("", src, m, v, false);
+  let s = if 14 < Str.len(s) {
+    // A character that is cut in two is replaced.
+    let k = if text.is_tail(text.byte_at(s, 11)) { vjq.run.character_start(s, 10) } else { 11 };
+    json.push_all(text.truncate(s, k), if k < 11 { "\u{fffd}..." } else { "..." })
+  } else {
+    s
+  };
+  let r = json.push_all(vjq.value.kind_name(v), " (");
+  Str.push(json.push_all(r, s), ')')
+}
+
+// `a (..) what`
+proc vjq.run.fail_one(ref src: Str, m: vjq.value.Memory, a: i64, what: Str) -> vjq.value.Memory {
+  let s = vjq.run.described(src, m, a);
+  vjq.run.fail(m, json.push_all(s, what))
+}
+
+// `a (..) and b (..) what`
+proc vjq.run.fail_two(
+  ref src: Str, m: vjq.value.Memory, a: i64, b: i64, what: Str
+) -> vjq.value.Memory {
+  let s = json.push_all(vjq.run.described(src, m, a), " and ");
+  let t = vjq.run.described(src, m, b);
+  vjq.run.fail(m, json.push_all(json.push_all(s, t), what))
+}
+
+proc vjq.run.fail_loop(ref src: Str, m: vjq.value.Memory, v: i64) -> vjq.value.Memory {
+  let s = vjq.run.described(src, m, v);
+  vjq.run.fail(m, json.push_all("Cannot iterate over ", s))
+}
+
+// ----- The order of values -----
+
+// The bits of the first seven bytes of a text.
+fn vjq.run.first_bytes(ref s: Str, i: i64, to: i64, left: i64, x: i64) -> i64 decreases left {
+  if 0 < left {
+    let b = if i < to { text.byte_at(s, i) } else { 0 };
+    vjq.run.first_bytes(s, i + 1, to, left - 1, 256 * x + b)
+  } else {
+    x
+  }
+}
+
+// A number that is less for a value that comes before another one, or the same: only then they are compared.
+fn vjq.run.rank(ref src: Str, ref m: vjq.value.Memory, v: i64) -> i64 {
+  let k = vjq.value.kind(v);
+  let low = if k == 3 {
+    let x = vjq.value.number(src, m, v);
+    // The bits of a float as a number, in the order of the values; 0 is only for what is not a number.
+    let b = if vjq.value.is_nan(x) {
+      0
+    } else {
+      let b = f64.to_bits(x +. 0.0);
+      if b < 0 { i64.xor(b, 9223372036854775807) + 1 } else { b }
+    };
+    if vjq.value.is_nan(x) { 0 } else { i64.shr_u(i64.xor(b, -9223372036854775807 - 1), 4) }
+  } else if k == 4 {
+    let p = vjq.value.span(m, v);
+    if p.pooled {
+      vjq.run.first_bytes(m.pool, p.from, p.to, 7, 0)
+    } else {
+      vjq.run.first_bytes(src, p.from, p.to, 7, 0)
+    }
+  } else {
+    0
+  };
+  i64.or(i64.shl(k, 60), low)
+}
+
+proc vjq.run.ranks(ref src: Str, ref m: vjq.value.Memory, ref keys: vec.Vec(i64)) -> vec.Vec(i64) {
+  let n = vec.len(keys);
+  loop (i: i64 = 0, r: vec.Vec(i64) = vec.with_capacity(n)) -> vec.Vec(i64) {
+    if i < n {
+      let x = vjq.run.rank(src, m, vjq.read.stacked(keys, i));
+      continue(i + 1, vec.push(r, x))
+    } else {
+      break(r)
+    }
+  }
+}
+
+fn vjq.run.numbers(v: vec.Vec(i64), i: i64, n: i64) -> vec.Vec(i64) decreases n - i {
+  if 0 <= i && i < n { vjq.run.numbers(vec.push(v, i), i + 1, n) } else { v }
+}
+
+// A name on the tape, and where its value is.
+fn vjq.run.names_of(
+  ref m: vjq.value.Memory, v: i64, i: i64, out: vec.Vec(i64), left: i64
+) -> vec.Vec(i64) decreases left {
+  if 0 < left {
+    let x = vjq.value.on_tape(m, i);
+    vjq.run.names_of(m, v, i + 2, vec.push(out, x), left - 1)
+  } else {
+    out
+  }
+}
+
+// How many elements or members an array or an object has.
+fn vjq.run.size(ref m: vjq.value.Memory, v: i64) -> i64 { vjq.value.on_tape(m, vjq.value.rest(v)) }
+
+fn vjq.run.element(ref m: vjq.value.Memory, v: i64, i: i64) -> i64 {
+  vjq.value.on_tape(m, vjq.value.rest(v) + 1 + i)
+}
+
+rec {
+  // Negative if `a` comes before `b`, 0 if they are equal, else positive.
+  proc vjq.run.compare(ref src: Str, ref m: vjq.value.Memory, a: i64, b: i64) -> i64 {
+    let k = vjq.value.kind(a);
+    if a == b && k != 3 {
+      0
+    } else if k != vjq.value.kind(b) {
+      k - vjq.value.kind(b)
+    } else if k < 3 {
+      0
+    } else if k == 3 {
+      vjq.value.compare_numbers(src, m, a, b)
+    } else if k == 4 {
+      let p = vjq.value.span(m, a);
+      let q = vjq.value.span(m, b);
+      vjq.value.compare_spans(src, m, p, q)
+    } else if k == 5 {
+      let n = vjq.run.size(m, a);
+      let l = vjq.run.size(m, b);
+      loop (i: i64 = 0) -> i64 {
+        if i < n && i < l {
+          let c = vjq.run.compare(src, m, vjq.run.element(m, a, i), vjq.run.element(m, b, i));
+          if c != 0 { break(c) } else { continue(i + 1) }
+        } else {
+          break(n - l)
+        }
+      }
+    } else {
+      // The names in their order, and then the values.
+      let n = vjq.run.size(m, a);
+      let l = vjq.run.size(m, b);
+      let x = vjq.run.names_of(m, a, vjq.value.rest(a) + 1, vec.with_capacity(n), n);
+      let y = vjq.run.names_of(m, b, vjq.value.rest(b) + 1, vec.with_capacity(l), l);
+      let p = vjq.run.order(src, m, x);
+      let q = vjq.run.order(src, m, y);
+      let c = loop (i: i64 = 0) -> i64 {
+        if i < n && i < l {
+          let c = vjq.run.compare(
+            src, m, vjq.read.stacked(x, vjq.read.stacked(p, i)),
+            vjq.read.stacked(y, vjq.read.stacked(q, i))
+          );
+          if c != 0 { break(c) } else { continue(i + 1) }
+        } else {
+          break(n - l)
+        }
+      };
+      let c = if c != 0 {
+        c
+      } else {
+        loop (i: i64 = 0) -> i64 {
+          if i < n {
+            let c = vjq.run.compare(
+              src, m, vjq.run.element(m, a, 2 * vjq.read.stacked(p, i) + 1),
+              vjq.run.element(m, b, 2 * vjq.read.stacked(q, i) + 1)
+            );
+            if c != 0 { break(c) } else { continue(i + 1) }
+          } else {
+            break(0)
+          }
+        }
+      };
+      vec.drop(x);
+      vec.drop(y);
+      vec.drop(p);
+      vec.drop(q);
+      c
+    }
+  }
+
+  // The numbers of `keys` in the order of their values; equal ones stay in the order in which they are.
+  proc vjq.run.order(ref src: Str, ref m: vjq.value.Memory, ref keys: vec.Vec(i64)) -> vec.Vec(
+    i64
+  ) {
+    let n = vec.len(keys);
+    let ranks = vjq.run.ranks(src, m, keys);
+    // Sorted pieces of `width` are merged two by two, from `v` to `w`.
+    let r = loop (
+      width: i64 = 1, v: vec.Vec(i64) = vjq.run.numbers(vec.with_capacity(n), 0, n),
+      w: vec.Vec(i64) = vec.with_capacity(n)
+    ) -> vec.Vec(i64) {
+      if n <= width {
+        vec.drop(w);
+        break(v)
+      } else {
+        let w = loop (lo: i64 = 0, w: vec.Vec(i64) = w) -> vec.Vec(i64) {
+          if n <= lo {
+            break(w)
+          } else {
+            let mid = if lo + width < n { lo + width } else { n };
+            let hi = if mid + width < n { mid + width } else { n };
+            let w = loop (i: i64 = lo, j: i64 = mid, w: vec.Vec(i64) = w) -> vec.Vec(i64) {
+              let x = vjq.read.stacked(v, i);
+              let y = vjq.read.stacked(v, j);
+              if i < mid && j < hi {
+                let p = vjq.read.stacked(ranks, x);
+                let q = vjq.read.stacked(ranks, y);
+                let first = if p != q {
+                  p < q
+                } else {
+                  vjq.run.compare(src, m, vjq.read.stacked(keys, x), vjq.read.stacked(keys, y)) <= 0
+                };
+                if first {
+                  continue(i + 1, j, vec.push(w, x))
+                } else {
+                  continue(i, j + 1, vec.push(w, y))
+                }
+              } else if i < mid {
+                continue(i + 1, j, vec.push(w, x))
+              } else if j < hi {
+                continue(i, j + 1, vec.push(w, y))
+              } else {
+                break(w)
+              }
+            };
+            continue(hi, w)
+          }
+        };
+        continue(2 * width, w, vjq.read.cut(v, 0))
+      }
+    };
+    vec.drop(ranks);
+    r
+  }
+}
+
+// ----- Parts of values -----
+
+// The number of characters from `i` to `to`.
+fn vjq.run.characters(ref s: Str, i: i64, to: i64, n: i64) -> i64 where 0 <= i decreases to - i {
+  if i < to && i < Str.len(s) {
+    vjq.run.characters(s, i + 1, to, if text.is_tail(s[i]) { n } else { n + 1 })
+  } else {
+    n
+  }
+}
+
+fn vjq.run.characters_of(ref src: Str, ref m: vjq.value.Memory, v: i64) -> i64 {
+  let p = vjq.value.span(m, v);
+  if p.from < 0 {
+    0
+  } else if p.pooled {
+    vjq.run.characters(m.pool, p.from, p.to, 0)
+  } else {
+    vjq.run.characters(src, p.from, p.to, 0)
+  }
+}
+
+// The place behind `n` characters from `i` on; not behind `to`.
+fn vjq.run.after_characters(ref s: Str, i: i64, to: i64, n: i64) -> i64
+  where 0 <= i decreases to - i {
+  if i < to && i < Str.len(s) {
+    if text.is_tail(s[i]) {
+      vjq.run.after_characters(s, i + 1, to, n)
+    } else if n <= 0 {
+      i
+    } else {
+      vjq.run.after_characters(s, i + 1, to, n - 1)
+    }
+  } else {
+    to
+  }
+}
+
+// The number of the member of the object `v` with this name, or -1.
+proc vjq.run.find(ref src: Str, ref m: vjq.value.Memory, v: i64, name: i64) -> i64 {
+  let n = vjq.run.size(m, v);
+  let at = vjq.value.rest(v) + 1;
+  loop (i: i64 = 0) -> i64 {
+    if i < n {
+      if vjq.value.same_string(src, m, vjq.value.on_tape(m, at + 2 * i), name) {
+        break(i)
+      } else {
+        continue(i + 1)
+      }
+    } else {
+      break(-1)
+    }
+  }
+}
+
+// `x` rounded down as a number with a limit: none of them is a place in an array.
+fn vjq.run.whole(x: f64) -> i64 {
+  if -4.0e18 <. x && x <. 4.0e18 {
+    f64.to_i64(f64.floor(x))
+  } else if x <. 0.0 {
+    -4000000000000000000
+  } else {
+    4000000000000000000
+  }
+}
+
+// `v[k]`
+proc vjq.run.index(ref src: Str, m: vjq.value.Memory, v: i64, k: i64) -> vjq.value.Made {
+  let t = vjq.value.kind(v);
+  let u = vjq.value.kind(k);
+  if t == 6 && u == 4 {
+    let i = vjq.run.find(src, m, v, k);
+    let r = if i < 0 { vjq.value.null() } else { vjq.run.element(m, v, 2 * i + 1) };
+    vjq.value.Made.made(m, r)
+  } else if t == 5 && u == 3 {
+    let x = vjq.value.number(src, m, k);
+    let n = vjq.run.size(m, v);
+    let i = vjq.run.whole(x);
+    let i = if i < 0 { i + n } else { i };
+    let r = if vjq.value.is_nan(x) || i < 0 || n <= i {
+      vjq.value.null()
+    } else {
+      vjq.run.element(m, v, i)
+    };
+    vjq.value.Made.made(m, r)
+  } else if t == 0 && (u == 4 || u == 3 || u == 0) {
+    vjq.value.Made.made(m, vjq.value.null())
+  } else {
+    let s = json.push_all(json.push_all("Cannot index ", vjq.value.kind_name(v)), " with ");
+    let s = json.push_all(s, vjq.value.kind_name(k));
+    let s = if u == 4 {
+      let s = json.push_all(s, " \"");
+      Str.push(vjq.value.push_span(s, src, m, vjq.value.span(m, k)), '"')
+    } else {
+      s
+    };
+    vjq.value.Made.made(vjq.run.fail(m, s), 0)
+  }
+}
+
+// A bound of a slice of `n`: `x`, or that from the end on.
+fn vjq.run.bound(x: f64, n: i64, up: Bool) -> i64 {
+  let x = if x <. 0.0 { x +. f64.from_i64(n) } else { x };
+  let i = vjq.run.whole(if up { f64.ceil(x) } else { x });
+  if i < 0 { 0 } else if n < i { n } else { i }
+}
+
+// `v[from:to]`
+proc vjq.run.slice(
+  ref src: Str, m: vjq.value.Memory, v: i64, from: i64, to: i64
+) -> vjq.value.Made {
+  let t = vjq.value.kind(v);
+  if t == 0 {
+    vjq.value.Made.made(m, vjq.value.null())
+  } else if t != 4 && t != 5 {
+    vjq.value.Made.made(
+      vjq.run.fail(
+        m, json.push_all(json.push_all("Cannot index ", vjq.value.kind_name(v)), " with object")
+      ),
+      0
+    )
+  } else if vjq.value.kind(from) != 0 && vjq.value.kind(from) != 3
+    || vjq.value.kind(to) != 0 && vjq.value.kind(to) != 3 {
+    vjq.value.Made.made(vjq.run.fail(m, "Array/string slice indices must be integers"), 0)
+  } else {
+    let n = if t == 4 { vjq.run.characters_of(src, m, v) } else { vjq.run.size(m, v) };
+    let i = if vjq.value.kind(from) == 0 {
+      0
+    } else {
+      vjq.run.bound(vjq.value.number(src, m, from), n, false)
+    };
+    let j = if vjq.value.kind(to) == 0 {
+      n
+    } else {
+      vjq.run.bound(vjq.value.number(src, m, to), n, true)
+    };
+    let j = if j < i { i } else { j };
+    if t == 4 {
+      let p = vjq.value.span(m, v);
+      let a = if p.from < 0 {
+        0
+      } else if p.pooled {
+        vjq.run.after_characters(m.pool, p.from, p.to, i)
+      } else {
+        vjq.run.after_characters(src, p.from, p.to, i)
+      };
+      let b = if a < 0 {
+        0
+      } else if p.pooled {
+        vjq.run.after_characters(m.pool, a, p.to, j - i)
+      } else {
+        vjq.run.after_characters(src, a, p.to, j - i)
+      };
+      // What is read is printed with the quotes around it, which a part does not have.
+      if i == 0 && j == n {
+        vjq.value.Made.made(m, v)
+      } else {
+        let start = vjq.value.pool_size(m);
+        vjq.value.string_from(
+          vjq.value.write_span(m, src, vjq.value.Span.span(p.pooled, a, b)), start
+        )
+      }
+    } else {
+      let base = vjq.run.height(m);
+      let m = loop (k: i64 = i, m: vjq.value.Memory = m) -> vjq.value.Memory {
+        if k < j {
+          let x = vjq.run.element(m, v, k);
+          continue(k + 1, vjq.read.push(m, x))
+        } else {
+          break(m)
+        }
+      };
+      vjq.read.pack(m, base, false)
+    }
+  }
+}
+
+// Pushes the elements of an array or the values of an object.
+proc vjq.run.push_each(ref src: Str, m: vjq.value.Memory, v: i64) -> vjq.value.Memory {
+  let t = vjq.value.kind(v);
+  if t < 5 {
+    vjq.run.fail_loop(src, m, v)
+  } else {
+    let n = vjq.run.size(m, v);
+    let at = vjq.value.rest(v) + 1;
+    loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+      if i < n {
+        let x = vjq.value.on_tape(m, if t == 5 { at + i } else { at + 2 * i + 1 });
+        continue(i + 1, vjq.read.push(m, x))
+      } else {
+        break(m)
+      }
+    }
+  }
+}
+
+// ----- Operators -----
+
+// The text of a value as `tostring` gives it: what is in a string, or JSON.
+proc vjq.run.write_text(
+  ref src: Str, m: vjq.value.Memory, v: i64, quoted: Bool
+) -> vjq.value.Memory {
+  if vjq.value.is_string(v) && !quoted {
+    let p = vjq.value.span(m, v);
+    vjq.value.write_span(m, src, p)
+  } else {
+    let s = vjq.value.push("", src, m, v, false);
+    vjq.value.write(m, s)
+  }
+}
+
+proc vjq.run.to_text(ref src: Str, m: vjq.value.Memory, v: i64, quoted: Bool) -> vjq.value.Made {
+  if vjq.value.is_string(v) && !quoted {
+    vjq.value.Made.made(m, v)
+  } else {
+    let start = vjq.value.pool_size(m);
+    vjq.value.string_from(vjq.run.write_text(src, m, v, quoted), start)
+  }
+}
+
+// Pushes the names and the values of an object.
+proc vjq.run.push_members(m: vjq.value.Memory, v: i64) -> vjq.value.Memory {
+  let end = 2 * vjq.run.size(m, v);
+  loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+    if i < end {
+      let x = vjq.run.element(m, v, i);
+      continue(i + 1, vjq.read.push(m, x))
+    } else {
+      break(m)
+    }
+  }
+}
+
+proc vjq.run.add(ref src: Str, m: vjq.value.Memory, a: i64, b: i64) -> vjq.value.Made {
+  let t = vjq.value.kind(a);
+  let u = vjq.value.kind(b);
+  if t == 0 {
+    vjq.value.Made.made(m, b)
+  } else if u == 0 {
+    vjq.value.Made.made(m, a)
+  } else if t != u || t < 3 {
+    vjq.value.Made.made(vjq.run.fail_two(src, m, a, b, " cannot be added"), 0)
+  } else if t == 3 {
+    let x = vjq.value.number(src, m, a) +. vjq.value.number(src, m, b);
+    vjq.value.of_float(m, x)
+  } else if t == 4 {
+    let start = vjq.value.pool_size(m);
+    vjq.value.string_from(
+      vjq.run.write_text(src, vjq.run.write_text(src, m, a, false), b, false), start
+    )
+  } else if t == 5 {
+    let base = vjq.run.height(m);
+    vjq.read.pack(vjq.run.push_each(src, vjq.run.push_each(src, m, a), b), base, false)
+  } else {
+    let base = vjq.run.height(m);
+    vjq.read.pack(
+      vjq.read.unique(src, vjq.run.push_members(vjq.run.push_members(m, a), b), base), base, true
+    )
+  }
+}
+
+proc vjq.run.subtract(ref src: Str, m: vjq.value.Memory, a: i64, b: i64) -> vjq.value.Made {
+  let t = vjq.value.kind(a);
+  if t != vjq.value.kind(b) || t != 3 && t != 5 {
+    vjq.value.Made.made(vjq.run.fail_two(src, m, a, b, " cannot be subtracted"), 0)
+  } else if t == 3 {
+    let x = vjq.value.number(src, m, a) -. vjq.value.number(src, m, b);
+    vjq.value.of_float(m, x)
+  } else {
+    let base = vjq.run.height(m);
+    let n = vjq.run.size(m, a);
+    let l = vjq.run.size(m, b);
+    let m = loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+      if n <= i {
+        break(m)
+      } else {
+        let x = vjq.run.element(m, a, i);
+        let there = loop (j: i64 = 0) -> Bool {
+          if l <= j {
+            break(false)
+          } else if vjq.run.compare(src, m, x, vjq.run.element(m, b, j)) == 0 {
+            break(true)
+          } else {
+            continue(j + 1)
+          }
+        };
+        continue(i + 1, if there { m } else { vjq.read.push(m, x) })
+      }
+    };
+    vjq.read.pack(m, base, false)
+  }
+}
+
+// The members of both, and of both values under a name if they are objects, too.
+proc vjq.run.merge(ref src: Str, m: vjq.value.Memory, a: i64, b: i64) -> vjq.value.Made {
+  let base = vjq.run.height(m);
+  let m = vjq.run.push_members(m, a);
+  let end = 2 * vjq.run.size(m, b);
+  let m = loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+    if i < end {
+      let name = vjq.run.element(m, b, i);
+      let y = vjq.run.element(m, b, i + 1);
+      let old = vjq.run.find(src, m, a, name);
+      let x = if old < 0 { 0 } else { vjq.run.element(m, a, 2 * old + 1) };
+      let made(m, y) = if vjq.value.kind(x) == 6 && vjq.value.kind(y) == 6 {
+        vjq.run.merge(src, m, x, y)
+      } else {
+        vjq.value.Made.made(m, y)
+      };
+      continue(i + 2, vjq.read.push(vjq.read.push(m, name), y))
+    } else {
+      break(m)
+    }
+  };
+  vjq.read.pack(vjq.read.unique(src, m, base), base, true)
+}
+
+proc vjq.run.multiply(ref src: Str, m: vjq.value.Memory, a: i64, b: i64) -> vjq.value.Made {
+  let t = vjq.value.kind(a);
+  let u = vjq.value.kind(b);
+  if t == 3 && u == 3 {
+    let x = vjq.value.number(src, m, a) *. vjq.value.number(src, m, b);
+    vjq.value.of_float(m, x)
+  } else if t == 4 && u == 3 || t == 3 && u == 4 {
+    let s = if t == 4 { a } else { b };
+    let x = vjq.value.number(src, m, if t == 4 { b } else { a });
+    if x <. 0.0 || vjq.value.is_nan(x) {
+      vjq.value.Made.made(m, vjq.value.null())
+    } else {
+      let p = vjq.value.span(m, s);
+      let n = vjq.run.whole(x);
+      let start = vjq.value.pool_size(m);
+      if p.to - p.from != 0 && i64.div(1000000000, p.to - p.from) < n {
+        vjq.value.Made.made(vjq.run.fail(m, "Repeat string result too long"), 0)
+      } else {
+        let m = loop (
+          i: i64 = if p.to == p.from { n } else { 0 }, m: vjq.value.Memory = m
+        ) -> vjq.value.Memory {
+          if i < n { continue(i + 1, vjq.value.write_span(m, src, p)) } else { break(m) }
+        };
+        vjq.value.string_from(m, start)
+      }
+    }
+  } else if t == 6 && u == 6 {
+    vjq.run.merge(src, m, a, b)
+  } else {
+    vjq.value.Made.made(vjq.run.fail_two(src, m, a, b, " cannot be multiplied"), 0)
+  }
+}
+
+fn vjq.run.starts(ref a: Str, i: i64, to: i64, ref b: Str, j: i64, end: i64) -> Bool {
+  if 0 <= i && i <= to && to <= Str.len(a) && 0 <= j && j <= end && end <= Str.len(b) {
+    let n = end - j;
+    if n <= to - i { text.common(a, i, b, j, n) == n } else { false }
+  } else {
+    false
+  }
+}
+
+// Whether the text of a string has that of another one from its byte `i` on.
+fn vjq.run.has_at(
+  ref src: Str, ref m: vjq.value.Memory, p: vjq.value.Span, i: i64, q: vjq.value.Span
+) -> Bool {
+  if p.pooled {
+    if q.pooled {
+      vjq.run.starts(m.pool, p.from + i, p.to, m.pool, q.from, q.to)
+    } else {
+      vjq.run.starts(m.pool, p.from + i, p.to, src, q.from, q.to)
+    }
+  } else if q.pooled {
+    vjq.run.starts(src, p.from + i, p.to, m.pool, q.from, q.to)
+  } else {
+    vjq.run.starts(src, p.from + i, p.to, src, q.from, q.to)
+  }
+}
+
+fn vjq.run.byte_of(ref src: Str, ref m: vjq.value.Memory, p: vjq.value.Span, i: i64) -> i64 {
+  if p.pooled { text.byte_at(m.pool, p.from + i) } else { text.byte_at(src, p.from + i) }
+}
+
+// Where the text at `q` is in that at `p`, from its byte `i` on; -1 if it is not.
+proc vjq.run.search(
+  ref src: Str, ref m: vjq.value.Memory, p: vjq.value.Span, i: i64, q: vjq.value.Span
+) -> i64 {
+  let last = p.to - p.from - (q.to - q.from);
+  let b = vjq.run.byte_of(src, m, q, 0);
+  loop (i: i64 = i) -> i64 {
+    if last < i {
+      break(-1)
+    } else if (q.to == q.from || vjq.run.byte_of(src, m, p, i) == b)
+      && vjq.run.has_at(src, m, p, i, q) {
+      break(i)
+    } else {
+      continue(i + 1)
+    }
+  }
+}
+
+proc vjq.run.push_part(
+  ref src: Str, m: vjq.value.Memory, p: vjq.value.Span, i: i64, to: i64
+) -> vjq.value.Memory {
+  let start = vjq.value.pool_size(m);
+  vjq.run.push_made(
+    vjq.value.string_from(
+      vjq.value.write_span(m, src, vjq.value.Span.span(p.pooled, p.from + i, p.from + to)), start
+    ),
+  )
+}
+
+// The parts of the string `a` between those that are `b`; its characters if `b` is empty.
+proc vjq.run.split(ref src: Str, m: vjq.value.Memory, a: i64, b: i64) -> vjq.value.Made {
+  let base = vjq.run.height(m);
+  let p = vjq.value.span(m, a);
+  let q = vjq.value.span(m, b);
+  let n = p.to - p.from;
+  let k = q.to - q.from;
+  let m = if n == 0 {
+    m
+  } else {
+    loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+      if k == 0 {
+        if i < n {
+          let size = if p.pooled {
+            text.utf8_at(m.pool, p.from + i)
+          } else {
+            text.utf8_at(src, p.from + i)
+          };
+          let size = if size < 1 { 1 } else { size };
+          continue(i + size, vjq.run.push_part(src, m, p, i, i + size))
+        } else {
+          break(m)
+        }
+      } else {
+        let end = vjq.run.search(src, m, p, i, q);
+        if end < 0 {
+          break(vjq.run.push_part(src, m, p, i, n))
+        } else {
+          continue(end + k, vjq.run.push_part(src, m, p, i, end))
+        }
+      }
+    }
+  };
+  vjq.read.pack(m, base, false)
+}
+
+proc vjq.run.divide(ref src: Str, m: vjq.value.Memory, a: i64, b: i64) -> vjq.value.Made {
+  let t = vjq.value.kind(a);
+  if t == vjq.value.kind(b) && t == 4 {
+    vjq.run.split(src, m, a, b)
+  } else if t != vjq.value.kind(b) || t != 3 {
+    vjq.value.Made.made(vjq.run.fail_two(src, m, a, b, " cannot be divided"), 0)
+  } else {
+    let x = vjq.value.number(src, m, a);
+    let y = vjq.value.number(src, m, b);
+    if y ==. 0.0 {
+      vjq.value.Made.made(
+        vjq.run.fail_two(src, m, a, b, " cannot be divided because the divisor is zero"), 0
+      )
+    } else {
+      vjq.value.of_float(m, x /. y)
+    }
+  }
+}
+
+// The whole part of a number, or the nearest that has 64 bits.
+fn vjq.run.integer(x: f64) -> i64 {
+  if x <=. -9223372036854775808.0 {
+    -9223372036854775807 - 1
+  } else if 9223372036854775807.0 <=. x {
+    9223372036854775807
+  } else {
+    f64.to_i64(x)
+  }
+}
+
+proc vjq.run.remainder(ref src: Str, m: vjq.value.Memory, a: i64, b: i64) -> vjq.value.Made {
+  if vjq.value.kind(a) != 3 || vjq.value.kind(b) != 3 {
+    vjq.value.Made.made(vjq.run.fail_two(src, m, a, b, " cannot be divided (remainder)"), 0)
+  } else {
+    let x = vjq.value.number(src, m, a);
+    let y = vjq.value.number(src, m, b);
+    if vjq.value.is_nan(x) || vjq.value.is_nan(y) {
+      vjq.value.of_float(m, vjq.value.nan())
+    } else {
+      let i = vjq.run.integer(x);
+      let j = vjq.run.integer(y);
+      if j == 0 {
+        vjq.value.Made.made(
+          vjq.run.fail_two(
+            src, m, a, b, " cannot be divided (remainder) because the divisor is zero"
+          ),
+          0
+        )
+      } else if j == -1 {
+        vjq.value.Made.made(m, vjq.value.of_i64(0))
+      } else {
+        vjq.value.of_float(m, f64.from_i64(i64.rem(i, j)))
+      }
+    }
+  }
+}
+
+proc vjq.run.binary(ref src: Str, m: vjq.value.Memory, op: i64, a: i64, b: i64) -> vjq.value.Made {
+  if op == '+' {
+    vjq.run.add(src, m, a, b)
+  } else if op == '-' {
+    vjq.run.subtract(src, m, a, b)
+  } else if op == '*' {
+    vjq.run.multiply(src, m, a, b)
+  } else if op == '/' {
+    vjq.run.divide(src, m, a, b)
+  } else if op == '%' {
+    vjq.run.remainder(src, m, a, b)
+  } else {
+    let c = vjq.run.compare(src, m, a, b);
+    let r = if op == '<' {
+      c < 0
+    } else if op == '>' {
+      0 < c
+    } else if op == vjq.filter.two('=', '=') {
+      c == 0
+    } else if op == vjq.filter.two('!', '=') {
+      c != 0
+    } else if op == vjq.filter.two('<', '=') {
+      c <= 0
+    } else {
+      0 <= c
+    };
+    vjq.value.Made.made(m, vjq.value.bool(r))
+  }
+}
+
+// ----- Functions -----
+
+// The sum of all elements.
+proc vjq.run.sum(ref src: Str, m: vjq.value.Memory, v: i64) -> vjq.value.Made {
+  let base = vjq.run.height(m);
+  let m = vjq.run.push_each(src, m, v);
+  let end = vjq.run.height(m);
+  let first = vjq.value.kind(vjq.run.get(m, base));
+  // Many strings, arrays or objects are put together at once.
+  let same = loop (i: i64 = base) -> Bool {
+    if end <= i {
+      break(true)
+    } else if vjq.value.kind(vjq.run.get(m, i)) != first {
+      break(false)
+    } else {
+      continue(i + 1)
+    }
+  };
+  if m.error != 0 || end == base {
+    vjq.value.Made.made(m, vjq.value.null())
+  } else if same && first == 4 {
+    let start = vjq.value.pool_size(m);
+    let m = loop (i: i64 = base, m: vjq.value.Memory = m) -> vjq.value.Memory {
+      if i < end {
+        let x = vjq.run.get(m, i);
+        continue(i + 1, vjq.run.write_text(src, m, x, false))
+      } else {
+        break(m)
+      }
+    };
+    vjq.value.string_from(vjq.read.cut_stack(m, base), start)
+  } else if same && 4 < first {
+    let m = loop (i: i64 = base, m: vjq.value.Memory = m) -> vjq.value.Memory {
+      if i < end {
+        let x = vjq.run.get(m, i);
+        continue(
+          i + 1, if first == 5 { vjq.run.push_each(src, m, x) } else { vjq.run.push_members(m, x) }
+        )
+      } else {
+        break(m)
+      }
+    };
+    let made(m, r) = vjq.read.pack(
+      if first == 5 { m } else { vjq.read.unique(src, m, end) }, end, first == 6
+    );
+    vjq.value.Made.made(vjq.read.cut_stack(m, base), r)
+  } else {
+    let made(m, r) = loop (
+      i: i64 = base, x: vjq.value.Made = vjq.value.Made.made(m, vjq.value.null())
+    ) -> vjq.value.Made {
+      let made(m, r) = x;
+      if i < end && m.error == 0 {
+        let y = vjq.run.get(m, i);
+        continue(i + 1, vjq.run.add(src, m, r, y))
+      } else {
+        break(vjq.value.Made.made(m, r))
+      }
+    };
+    vjq.value.Made.made(vjq.read.cut_stack(m, base), r)
+  }
+}
+
+// The names of an object in their order, or as they are, or the numbers of the elements of an array.
+proc vjq.run.keys(ref src: Str, m: vjq.value.Memory, v: i64, sorted: Bool) -> vjq.value.Made {
+  let t = vjq.value.kind(v);
+  if t < 5 {
+    vjq.value.Made.made(vjq.run.fail_one(src, m, v, " has no keys"), 0)
+  } else {
+    let n = vjq.run.size(m, v);
+    let base = vjq.run.height(m);
+    let names = if t == 5 {
+      vjq.run.numbers(vec.new(), 0, n)
+    } else {
+      vjq.run.names_of(m, v, vjq.value.rest(v) + 1, vec.with_capacity(n), n)
+    };
+    let order = if t == 6 && sorted {
+      vjq.run.order(src, m, names)
+    } else {
+      vjq.run.numbers(vec.new(), 0, n)
+    };
+    let m = loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+      if i < n {
+        let x = vjq.read.stacked(names, vjq.read.stacked(order, i));
+        continue(i + 1, vjq.read.push(m, if t == 5 { vjq.value.of_i64(x) } else { x }))
+      } else {
+        break(m)
+      }
+    };
+    vec.drop(names);
+    vec.drop(order);
+    vjq.read.pack(m, base, false)
+  }
+}
+
+proc vjq.run.to_entries(ref src: Str, m: vjq.value.Memory, v: i64) -> vjq.value.Made {
+  let t = vjq.value.kind(v);
+  if t < 5 {
+    vjq.value.Made.made(vjq.run.fail_one(src, m, v, " has no keys"), 0)
+  } else {
+    let n = vjq.run.size(m, v);
+    let base = vjq.run.height(m);
+    let made(m, key) = vjq.value.of_text(m, "key");
+    let made(m, val) = vjq.value.of_text(m, "value");
+    let m = loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+      if i < n {
+        let k = if t == 5 { vjq.value.of_i64(i) } else { vjq.run.element(m, v, 2 * i) };
+        let x = vjq.run.element(m, v, if t == 5 { i } else { 2 * i + 1 });
+        let at = vjq.run.height(m);
+        continue(
+          i + 1,
+          vjq.run.push_made(
+            vjq.read.pack(
+              vjq.read.push(vjq.read.push(vjq.read.push(vjq.read.push(m, key), k), val), x), at,
+              true
+            ),
+          ),
+        )
+      } else {
+        break(m)
+      }
+    };
+    vjq.read.pack(m, base, false)
+  }
+}
+
+// The value under a name that is written here.
+proc vjq.run.under(ref src: Str, m: vjq.value.Memory, v: i64, name: Str) -> vjq.value.Made {
+  let made(m, k) = vjq.value.of_text(m, name);
+  vjq.run.index(src, m, v, k)
+}
+
+// The first of these that is neither null nor false.
+proc vjq.run.or_under(ref src: Str, x: vjq.value.Made, v: i64, name: Str) -> vjq.value.Made {
+  let made(m, r) = x;
+  if vjq.value.truth(r) || m.error != 0 {
+    Str.drop(name);
+    vjq.value.Made.made(m, r)
+  } else {
+    vjq.run.under(src, m, v, name)
+  }
+}
+
+proc vjq.run.from_entries(ref src: Str, m: vjq.value.Memory, v: i64) -> vjq.value.Made {
+  let base = vjq.run.height(m);
+  let m = vjq.run.push_each(src, m, v);
+  let end = vjq.run.height(m);
+  let m = loop (i: i64 = base, m: vjq.value.Memory = m) -> vjq.value.Memory {
+    if end <= i || m.error != 0 {
+      break(m)
+    } else {
+      let x = vjq.run.get(m, i);
+      let made(m, k) = vjq.run.or_under(
+        src,
+        vjq.run.or_under(
+          src, vjq.run.or_under(src, vjq.run.under(src, m, x, "key"), x, "Key"), x, "Name"
+        ),
+        x, "name"
+      );
+      if m.error != 0 {
+        break(m)
+      } else {
+        let made(m, name) = vjq.value.of_text(m, "value");
+        let there = vjq.value.kind(x) == 6 && 0 <= vjq.run.find(src, m, x, name);
+        let made(m, y) = if there {
+          vjq.run.index(src, m, x, name)
+        } else {
+          vjq.run.under(src, m, x, "Value")
+        };
+        if vjq.value.is_string(k) {
+          continue(i + 1, vjq.read.push(vjq.read.push(m, k), y))
+        } else {
+          let k = if vjq.value.truth(k) { k } else { vjq.value.null() };
+          let s = vjq.run.described(src, m, k);
+          break(vjq.run.fail(m, json.push_all(json.push_all("Cannot use ", s), " as object key")))
+        }
+      }
+    }
+  };
+  if m.error != 0 {
+    vjq.value.Made.made(m, 0)
+  } else {
+    let made(m, r) = vjq.read.pack(vjq.read.unique(src, m, end), end, true);
+    vjq.value.Made.made(vjq.read.cut_stack(m, base), r)
+  }
+}
+
+proc vjq.run.length(ref src: Str, m: vjq.value.Memory, v: i64) -> vjq.value.Made {
+  match vjq.value.kind(v) {
+    0 => vjq.value.Made.made(m, vjq.value.of_i64(0)),
+    3 => {
+      let x = f64.abs(vjq.value.number(src, m, v));
+      vjq.value.of_float(m, x)
+    },
+    4 => {
+      let n = vjq.run.characters_of(src, m, v);
+      vjq.value.Made.made(m, vjq.value.of_i64(n))
+    },
+    5 => {
+      let n = vjq.run.size(m, v);
+      vjq.value.Made.made(m, vjq.value.of_i64(n))
+    },
+    6 => {
+      let n = vjq.run.size(m, v);
+      vjq.value.Made.made(m, vjq.value.of_i64(n))
+    },
+    _ => vjq.value.Made.made(vjq.run.fail_one(src, m, v, " has no length"), 0),
+  }
+}
+
+// The number that a string has between white space, as it is written there.
+proc vjq.run.to_number(ref src: Str, m: vjq.value.Memory, v: i64) -> vjq.value.Made {
+  if vjq.value.is_number(v) {
+    vjq.value.Made.made(m, v)
+  } else if !vjq.value.is_string(v) {
+    vjq.value.Made.made(vjq.run.fail_one(src, m, v, " cannot be parsed as a number"), 0)
+  } else {
+    let s = vjq.value.push_span("", src, m, vjq.value.span(m, v));
+    let from = vjq.read.blank(s, 0);
+    let start = vjq.value.pool_size(m);
+    let b = text.byte_at(s, from);
+    let step(m, r, at, wrong) = if b == '-' || text.is_digit(b) {
+      vjq.read.number(s, m, from)
+    } else {
+      vjq.read.wrong(s, m, from, 5)
+    };
+    let whole = wrong == 0 && vjq.read.blank(s, at) == Str.len(s);
+    let r = if whole && vjq.value.tag(r) == vjq.value.read_number() {
+      vjq.value.Made.made(
+        vjq.value.write(m, text.slice(s, from, at)),
+        vjq.value.of(vjq.value.made_number(), i64.or(i64.shl(start, 24), at - from))
+      )
+    } else if whole {
+      vjq.value.Made.made(m, r)
+    } else {
+      vjq.value.Made.made(vjq.run.fail_one(src, m, v, " cannot be parsed as a number"), 0)
+    };
+    Str.drop(s);
+    r
+  }
+}
+
+// The string with the letters of ASCII from `first` on as the others.
+proc vjq.run.letters(ref src: Str, m: vjq.value.Memory, v: i64, first: i64) -> vjq.value.Made {
+  if !vjq.value.is_string(v) {
+    vjq.value.Made.made(vjq.run.fail(m, "explode input must be a string"), 0)
+  } else {
+    let p = vjq.value.span(m, v);
+    let n = p.to - p.from;
+    let start = vjq.value.pool_size(m);
+    vjq.value.string_from(
+      loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+        if i < n {
+          let b = vjq.run.byte_of(src, m, p, i);
+          continue(
+            i + 1,
+            vjq.value.write_byte(m, if first <= b && b < first + 26 { i64.xor(b, 32) } else { b })
+          )
+        } else {
+          break(m)
+        }
+      },
+      start
+    )
+  }
+}
+
+proc vjq.run.call(ref src: Str, m: vjq.value.Memory, op: i64, x: i64) -> vjq.value.Memory {
+  // Those that have not always one result.
+  if op == 1 {
+    m
+  } else if op == 6 {
+    if x == vjq.value.null() { m } else { vjq.read.push(m, x) }
+  } else {
+    let base = vjq.run.height(m);
+    let made(m, r) = match op {
+      2 => vjq.value.Made.made(m, vjq.value.bool(!vjq.value.truth(x))),
+      3 => vjq.run.length(src, m, x),
+      4 => vjq.run.keys(src, m, x, true),
+      5 => vjq.run.keys(src, m, x, false),
+      7 => vjq.value.of_text(m, vjq.value.kind_name(x)),
+      8 => vjq.run.sum(src, m, x),
+      14 => vjq.run.index(src, m, x, vjq.value.of_i64(0)),
+      15 => vjq.run.index(src, m, x, vjq.value.of_i64(-1)),
+      16 => vjq.run.to_entries(src, m, x),
+      17 => vjq.run.from_entries(src, m, x),
+      18 => vjq.run.to_text(src, m, x, false),
+      19 => vjq.run.to_number(src, m, x),
+      20 => vjq.run.to_text(src, m, x, true),
+      21 => vjq.run.letters(src, m, x, 'A'),
+      _ => vjq.run.letters(src, m, x, 'a'),
+    };
+    if m.error != 0 { vjq.read.cut_stack(m, base) } else { vjq.read.push(m, r) }
+  }
+}
+
+// Whether `b` is in `a`: a part of a string, elements that are each in one of an array, members whose values are in those of an object.
+proc vjq.run.contains(ref src: Str, ref m: vjq.value.Memory, a: i64, b: i64) -> Bool {
+  let t = vjq.value.kind(a);
+  if t != vjq.value.kind(b) {
+    false
+  } else if t == 6 {
+    let n = vjq.run.size(m, b);
+    loop (i: i64 = 0) -> Bool {
+      if n <= i {
+        break(true)
+      } else {
+        let k = vjq.run.find(src, m, a, vjq.run.element(m, b, 2 * i));
+        let fits = if k < 0 {
+          false
+        } else {
+          vjq.run.contains(
+            src, m, vjq.run.element(m, a, 2 * k + 1), vjq.run.element(m, b, 2 * i + 1)
+          )
+        };
+        if fits { continue(i + 1) } else { break(false) }
+      }
+    }
+  } else if t == 5 {
+    let n = vjq.run.size(m, b);
+    let l = vjq.run.size(m, a);
+    loop (i: i64 = 0) -> Bool {
+      if n <= i {
+        break(true)
+      } else {
+        let fits = loop (j: i64 = 0) -> Bool {
+          if l <= j {
+            break(false)
+          } else if vjq.run.contains(src, m, vjq.run.element(m, a, j), vjq.run.element(m, b, i)) {
+            break(true)
+          } else {
+            continue(j + 1)
+          }
+        };
+        if fits { continue(i + 1) } else { break(false) }
+      }
+    }
+  } else if t == 4 {
+    let p = vjq.value.span(m, a);
+    let q = vjq.value.span(m, b);
+    0 <= vjq.run.search(src, m, p, 0, q)
+  } else {
+    vjq.run.compare(src, m, a, b) == 0
+  }
+}
+
+// `.[k]` is there.
+proc vjq.run.has(ref src: Str, m: vjq.value.Memory, x: i64, k: i64) -> vjq.value.Made {
+  if vjq.value.kind(x) == 0 {
+    vjq.value.Made.made(m, vjq.value.no())
+  } else if vjq.value.kind(x) == 6 && vjq.value.kind(k) == 4 {
+    let i = vjq.run.find(src, m, x, k);
+    vjq.value.Made.made(m, vjq.value.bool(0 <= i))
+  } else if vjq.value.kind(x) == 5 && vjq.value.kind(k) == 3 {
+    let i = vjq.value.number(src, m, k);
+    let n = f64.from_i64(vjq.run.size(m, x));
+    vjq.value.Made.made(m, vjq.value.bool(0.0 <=. i && i <. n))
+  } else {
+    let s = json.push_all(
+      json.push_all("Cannot check whether ", vjq.value.kind_name(x)), " has a "
+    );
+    vjq.value.Made.made(
+      vjq.run.fail(m, json.push_all(json.push_all(s, vjq.value.kind_name(k)), " key")), 0
+    )
+  }
+}
+
+// The elements as texts, null as nothing, with `by` between them.
+proc vjq.run.join(ref src: Str, m: vjq.value.Memory, v: i64, by: i64) -> vjq.value.Made {
+  let base = vjq.run.height(m);
+  let m = vjq.run.push_each(src, m, v);
+  let end = vjq.run.height(m);
+  let start = vjq.value.pool_size(m);
+  let m = loop (i: i64 = base, m: vjq.value.Memory = m) -> vjq.value.Memory {
+    if end <= i || m.error != 0 {
+      break(m)
+    } else if base < i && vjq.value.kind(by) != 0 && !vjq.value.is_string(by) {
+      let made(m, s) = vjq.value.string_from(m, start);
+      break(vjq.run.fail_two(src, m, s, by, " cannot be added"))
+    } else {
+      let m = if base < i && vjq.value.is_string(by) {
+        vjq.run.write_text(src, m, by, false)
+      } else {
+        m
+      };
+      let x = vjq.run.get(m, i);
+      if x == vjq.value.null() {
+        continue(i + 1, m)
+      } else if 4 < vjq.value.kind(x) {
+        let made(m, s) = vjq.value.string_from(m, start);
+        break(vjq.run.fail_two(src, m, s, x, " cannot be added"))
+      } else {
+        continue(i + 1, vjq.run.write_text(src, m, x, false))
+      }
+    }
+  };
+  if m.error != 0 {
+    vjq.value.Made.made(m, 0)
+  } else {
+    vjq.value.string_from(vjq.read.cut_stack(m, base), start)
+  }
+}
+
+proc vjq.run.with_value(
+  ref src: Str, m: vjq.value.Memory, op: i64, x: i64, y: i64
+) -> vjq.value.Made {
+  let texts = vjq.value.is_string(x) && vjq.value.is_string(y);
+  let p = vjq.value.span(m, x);
+  let q = vjq.value.span(m, y);
+  let n = p.to - p.from;
+  let k = q.to - q.from;
+  match op {
+    200 => vjq.run.has(src, m, x, y),
+    201 => if vjq.value.kind(x) != vjq.value.kind(y)
+      && !(vjq.value.kind(x) == 1 && vjq.value.kind(y) == 2)
+      && !(vjq.value.kind(x) == 2 && vjq.value.kind(y) == 1) {
+      vjq.value.Made.made(
+        vjq.run.fail_two(src, m, x, y, " cannot have their containment checked"), 0
+      )
+    } else {
+      let r = vjq.run.contains(src, m, x, y);
+      vjq.value.Made.made(m, vjq.value.bool(r))
+    },
+    202 => if !texts {
+      vjq.value.Made.made(vjq.run.fail(m, "startswith() requires string inputs"), 0)
+    } else {
+      let r = vjq.run.has_at(src, m, p, 0, q);
+      vjq.value.Made.made(m, vjq.value.bool(r))
+    },
+    203 => if !texts {
+      vjq.value.Made.made(vjq.run.fail(m, "endswith() requires string inputs"), 0)
+    } else {
+      let r = k <= n && vjq.run.has_at(src, m, p, n - k, q);
+      vjq.value.Made.made(m, vjq.value.bool(r))
+    },
+    204 => if texts && 0 < k && vjq.run.has_at(src, m, p, 0, q) {
+      let start = vjq.value.pool_size(m);
+      vjq.value.string_from(
+        vjq.value.write_span(m, src, vjq.value.Span.span(p.pooled, p.from + k, p.to)), start
+      )
+    } else {
+      vjq.value.Made.made(m, x)
+    },
+    205 => if texts && 0 < k && k <= n && vjq.run.has_at(src, m, p, n - k, q) {
+      let start = vjq.value.pool_size(m);
+      vjq.value.string_from(
+        vjq.value.write_span(m, src, vjq.value.Span.span(p.pooled, p.from, p.to - k)), start
+      )
+    } else {
+      vjq.value.Made.made(m, x)
+    },
+    206 => if !texts {
+      vjq.value.Made.made(vjq.run.fail(m, "split input and separator must be strings"), 0)
+    } else {
+      vjq.run.split(src, m, x, y)
+    },
+    _ => vjq.run.join(src, m, x, y),
+  }
+}
+
+// What `sort_by` and its like make of the elements on the stack from `base` to `end`, whose keys follow them.
+proc vjq.run.arrange(
+  ref src: Str, m: vjq.value.Memory, op: i64, base: i64, end: i64
+) -> vjq.value.Made {
+  let n = end - base;
+  let keys = loop (i: i64 = 0, v: vec.Vec(i64) = vec.with_capacity(n)) -> vec.Vec(i64) {
+    if i < n {
+      let x = vjq.run.get(m, end + i);
+      continue(i + 1, vec.push(v, x))
+    } else {
+      break(v)
+    }
+  };
+  let top = vjq.run.height(m);
+  let made(m, r) = if op == 106 || op == 107 {
+    // The first of the least, and the last of the greatest.
+    let best = loop (i: i64 = 1, best: i64 = 0) -> i64 {
+      if n <= i {
+        break(best)
+      } else {
+        let c = vjq.run.compare(src, m, vjq.read.stacked(keys, i), vjq.read.stacked(keys, best));
+        continue(i + 1, if op == 106 && c < 0 || op == 107 && 0 <= c { i } else { best })
+      }
+    };
+    let r = if n == 0 { vjq.value.null() } else { vjq.run.get(m, base + best) };
+    vjq.value.Made.made(m, r)
+  } else {
+    let order = vjq.run.order(src, m, keys);
+    // `from`: where the elements of the open group are.
+    let m = loop (i: i64 = 0, m: vjq.value.Memory = m, from: i64 = top) -> vjq.value.Memory {
+      if n <= i {
+        break(if op == 104 && 0 < n { vjq.run.push_made(vjq.read.pack(m, from, false)) } else { m })
+      } else {
+        let k = vjq.read.stacked(order, i);
+        let x = vjq.run.get(m, base + k);
+        let same = op != 103 && 0 < i
+          && vjq.run.compare(
+            src, m, vjq.read.stacked(keys, vjq.read.stacked(order, i - 1)),
+            vjq.read.stacked(keys, k)
+          ) == 0;
+        if op == 103 {
+          continue(i + 1, vjq.read.push(m, x), from)
+        } else if op == 105 {
+          continue(i + 1, if same { m } else { vjq.read.push(m, x) }, from)
+        } else if same || i == 0 {
+          continue(i + 1, vjq.read.push(m, x), from)
+        } else {
+          let m = vjq.run.push_made(vjq.read.pack(m, from, false));
+          let from = vjq.run.height(m);
+          continue(i + 1, vjq.read.push(m, x), from)
+        }
+      }
+    };
+    vec.drop(order);
+    vjq.read.pack(m, top, false)
+  };
+  vec.drop(keys);
+  vjq.value.Made.made(vjq.read.cut_stack(m, base), r)
+}
+
+// `sort`, `min` and `max`, whose keys are the elements themselves, and `reverse`.
+proc vjq.run.arranged(ref src: Str, m: vjq.value.Memory, op: i64, x: i64) -> vjq.value.Memory {
+  let base = vjq.run.height(m);
+  if op == 13 && x == vjq.value.null() {
+    vjq.run.push_made(vjq.read.pack(m, base, false))
+  } else if op == 13 && vjq.value.kind(x) != 5 {
+    let made(m, n) = vjq.run.length(src, m, x);
+    if m.error != 0 {
+      m
+    } else if vjq.value.number(src, m, n) ==. 0.0 {
+      vjq.run.push_made(vjq.read.pack(m, base, false))
+    } else {
+      let made(m, _) = vjq.run.index(src, m, x, vjq.value.of_i64(0));
+      m
+    }
+  } else if op == 11 && vjq.value.kind(x) != 5 {
+    vjq.run.fail_one(src, m, x, " cannot be sorted, as it is not an array")
+  } else if (op == 9 || op == 10) && vjq.value.kind(x) != 5 {
+    vjq.run.fail_two(src, m, x, x, " cannot be iterated over")
+  } else {
+    let m = vjq.run.push_each(src, m, x);
+    if m.error != 0 {
+      m
+    } else {
+      let end = vjq.run.height(m);
+      if op == 13 {
+        let m = loop (i: i64 = end - 1, m: vjq.value.Memory = m) -> vjq.value.Memory {
+          if base <= i {
+            let x = vjq.run.get(m, i);
+            continue(i - 1, vjq.read.push(m, x))
+          } else {
+            break(m)
+          }
+        };
+        let made(m, r) = vjq.read.pack(m, end, false);
+        vjq.read.push(vjq.read.cut_stack(m, base), r)
+      } else {
+        let m = loop (i: i64 = base, m: vjq.value.Memory = m) -> vjq.value.Memory {
+          if i < end {
+            let x = vjq.run.get(m, i);
+            continue(i + 1, vjq.read.push(m, x))
+          } else {
+            break(m)
+          }
+        };
+        vjq.run.push_made(
+          vjq.run.arrange(
+            src, m, if op == 9 { 106 } else if op == 10 { 107 } else { 103 }, base, end
+          ),
+        )
+      }
+    }
+  }
+}
+
+// Joins the texts of the values from `base` on.
+proc vjq.run.text_from(ref src: Str, m: vjq.value.Memory, base: i64, end: i64) -> vjq.value.Made {
+  let start = vjq.value.pool_size(m);
+  let m = loop (i: i64 = base, m: vjq.value.Memory = m) -> vjq.value.Memory {
+    if i < end {
+      let x = vjq.run.get(m, i);
+      continue(i + 1, vjq.run.write_text(src, m, x, false))
+    } else {
+      break(m)
+    }
+  };
+  vjq.value.string_from(m, start)
+}
+
+// ----- Filters -----
+
+// Puts `v[k]` in the place of each value `v` from `base` on; nothing where that fails if it is `soft`.
+proc vjq.run.index_all(
+  ref src: Str, m: vjq.value.Memory, base: i64, k: i64, soft: Bool
+) -> vjq.value.Memory {
+  let end = vjq.run.height(m);
+  let e = m.error;
+  loop (
+    i: i64 = base, to: i64 = base, m: vjq.value.Memory = vjq.run.with_error(m, 0)
+  ) -> vjq.value.Memory {
+    if end <= i {
+      break(vjq.run.with_error(if to < end { vjq.read.cut_stack(m, to) } else { m }, e))
+    } else {
+      let v = vjq.run.get(m, i);
+      let made(m, r) = vjq.run.index(src, m, v, k);
+      if m.error == 0 {
+        continue(i + 1, to + 1, vjq.read.set_stack(m, to, r))
+      } else if soft {
+        continue(i + 1, to, vjq.run.with_error(m, 0))
+      } else {
+        break(vjq.read.cut_stack(m, to))
+      }
+    }
+  }
+}
+
+// The same with `v[a:b]`.
+proc vjq.run.slice_all(
+  ref src: Str, m: vjq.value.Memory, base: i64, a: i64, b: i64, soft: Bool
+) -> vjq.value.Memory {
+  let end = vjq.run.height(m);
+  let e = m.error;
+  loop (
+    i: i64 = base, to: i64 = base, m: vjq.value.Memory = vjq.run.with_error(m, 0)
+  ) -> vjq.value.Memory {
+    if end <= i {
+      break(vjq.run.with_error(if to < end { vjq.read.cut_stack(m, to) } else { m }, e))
+    } else {
+      let v = vjq.run.get(m, i);
+      let made(m, r) = vjq.run.slice(src, m, v, a, b);
+      if m.error == 0 {
+        continue(i + 1, to + 1, vjq.read.set_stack(m, to, r))
+      } else if soft {
+        continue(i + 1, to, vjq.run.with_error(m, 0))
+      } else {
+        break(vjq.read.cut_stack(m, to))
+      }
+    }
+  }
+}
+
+fn vjq.run.reserve(m: vjq.value.Memory, n: i64) -> vjq.value.Memory decreases n {
+  if 0 < n { vjq.run.reserve(vjq.read.push(m, 0), n - 1) } else { m }
+}
+
+// The name at a place on the stack has to be a string.
+proc vjq.run.check_name(ref src: Str, m: vjq.value.Memory, at: i64) -> vjq.value.Memory {
+  let k = vjq.run.get(m, at);
+  if vjq.value.is_string(k) {
+    m
+  } else {
+    let s = vjq.run.described(src, m, k);
+    vjq.run.fail(m, json.push_all(json.push_all("Cannot use ", s), " as object key"))
+  }
+}
+
+// An object, or a text, of the `n` values from `base` on.
+proc vjq.run.put_together(
+  ref src: Str, m: vjq.value.Memory, base: i64, n: i64, object: Bool
+) -> vjq.value.Memory {
+  if object {
+    let at = vjq.run.height(m);
+    let m = loop (i: i64 = base, m: vjq.value.Memory = m) -> vjq.value.Memory {
+      if i < base + n {
+        let x = vjq.run.get(m, i);
+        continue(i + 1, vjq.read.push(m, x))
+      } else {
+        break(m)
+      }
+    };
+    vjq.run.push_made(vjq.read.pack(vjq.read.unique(src, m, at), at, true))
+  } else {
+    vjq.run.push_made(vjq.run.text_from(src, m, base, base + n))
+  }
+}
+
+rec {
+  // Pushes the results of `f` for `x`.
+  proc vjq.run.filter(
+    ref f: vjq.filter.Filter, ref src: Str, m: vjq.value.Memory, x: i64
+  ) -> vjq.value.Memory {
+    match f {
+      same => vjq.read.push(m, x),
+      literal(v) => vjq.read.push(m, v),
+      at(of, by) => vjq.run.at(of, by, src, m, x, false),
+      part(of, from, to) => vjq.run.part(of, from, to, src, m, x, false),
+      each(of) => vjq.run.each(of, src, m, x, false),
+      softly(f) => match f {
+        at(of, by) => vjq.run.at(of, by, src, m, x, true),
+        part(of, from, to) => vjq.run.part(of, from, to, src, m, x, true),
+        each(of) => vjq.run.each(of, src, m, x, true),
+        _ => vjq.run.with_error(vjq.run.filter(f, src, m, x), 0),
+      },
+      quiet(of) => vjq.run.with_error(vjq.run.filter(of, src, m, x), 0),
+      pipe(a, b) => {
+        let base = vjq.run.height(m);
+        let m = vjq.run.filter(a, src, m, x);
+        let mid = vjq.run.height(m);
+        if mid == base + 1 && m.error == 0 {
+          let y = vjq.run.get(m, base);
+          vjq.run.filter(b, src, vjq.read.cut_stack(m, base), y)
+        } else {
+          let e = m.error;
+          let m = loop (
+            i: i64 = base, m: vjq.value.Memory = vjq.run.with_error(m, 0)
+          ) -> vjq.value.Memory {
+            if mid <= i || m.error != 0 {
+              break(m)
+            } else {
+              let y = vjq.run.get(m, i);
+              continue(i + 1, vjq.run.filter(b, src, m, y))
+            }
+          };
+          vjq.run.drop_under(if m.error == 0 { vjq.run.with_error(m, e) } else { m }, base, mid)
+        }
+      },
+      both(a, b) => {
+        let m = vjq.run.filter(a, src, m, x);
+        if m.error != 0 { m } else { vjq.run.filter(b, src, m, x) }
+      },
+      list(of) => {
+        let base = vjq.run.height(m);
+        let m = vjq.run.filter(of, src, m, x);
+        if m.error != 0 {
+          vjq.read.cut_stack(m, base)
+        } else {
+          vjq.run.push_made(vjq.read.pack(m, base, false))
+        }
+      },
+      object(parts) => {
+        let base = vjq.run.height(m);
+        let n = vec.len(parts);
+        let m = vjq.run.product(parts, src, vjq.run.reserve(m, n), x, 0, base, true);
+        vjq.run.drop_under(m, base, base + n)
+      },
+      text(parts) => {
+        let base = vjq.run.height(m);
+        let n = vec.len(parts);
+        let m = vjq.run.product(parts, src, vjq.run.reserve(m, n), x, n - 1, base, false);
+        vjq.run.drop_under(m, base, base + n)
+      },
+      minus(of) => {
+        let base = vjq.run.height(m);
+        let m = vjq.run.filter(of, src, m, x);
+        let end = vjq.run.height(m);
+        loop (i: i64 = base, m: vjq.value.Memory = m) -> vjq.value.Memory {
+          if end <= i {
+            break(m)
+          } else {
+            let y = vjq.run.get(m, i);
+            if !vjq.value.is_number(y) {
+              break(vjq.run.fail_one(src, vjq.read.cut_stack(m, i), y, " cannot be negated"))
+            } else {
+              let z = f64.neg(vjq.value.number(src, m, y));
+              let made(m, r) = vjq.value.of_float(m, z);
+              continue(i + 1, vjq.read.set_stack(m, i, r))
+            }
+          }
+        }
+      },
+      binary(op, a, b) => {
+        // For each result of `b`, all of `a`.
+        let base = vjq.run.height(m);
+        let m = vjq.run.filter(b, src, m, x);
+        let mid = vjq.run.height(m);
+        let e = m.error;
+        let m = loop (
+          i: i64 = base, m: vjq.value.Memory = vjq.run.with_error(m, 0)
+        ) -> vjq.value.Memory {
+          if mid <= i || m.error != 0 {
+            break(m)
+          } else {
+            let y = vjq.run.get(m, i);
+            let from = vjq.run.height(m);
+            let m = vjq.run.filter(a, src, m, x);
+            let end = vjq.run.height(m);
+            continue(
+              i + 1, loop (j: i64 = from, m: vjq.value.Memory = m) -> vjq.value.Memory {
+                if end <= j {
+                  break(m)
+                } else {
+                  let z = vjq.run.get(m, j);
+                  let e = m.error;
+                  let made(m, r) = vjq.run.binary(src, vjq.run.with_error(m, 0), op, z, y);
+                  if m.error != 0 {
+                    break(vjq.read.cut_stack(m, j))
+                  } else {
+                    continue(j + 1, vjq.read.set_stack(vjq.run.with_error(m, e), j, r))
+                  }
+                }
+              },
+            )
+          }
+        };
+        vjq.run.drop_under(if m.error == 0 { vjq.run.with_error(m, e) } else { m }, base, mid)
+      },
+      and(a, b) => vjq.run.logic(a, b, src, m, x, false),
+      or(a, b) => vjq.run.logic(a, b, src, m, x, true),
+      otherwise(a, b) => {
+        let base = vjq.run.height(m);
+        let m = vjq.run.filter(a, src, m, x);
+        let end = vjq.run.height(m);
+        let m = loop (i: i64 = base, to: i64 = base, m: vjq.value.Memory = m) -> vjq.value.Memory {
+          if end <= i {
+            break(vjq.read.cut_stack(m, to))
+          } else {
+            let y = vjq.run.get(m, i);
+            if vjq.value.truth(y) {
+              continue(i + 1, to + 1, vjq.read.set_stack(m, to, y))
+            } else {
+              continue(i + 1, to, m)
+            }
+          }
+        };
+        if vjq.run.height(m) == base && m.error == 0 { vjq.run.filter(b, src, m, x) } else { m }
+      },
+      call(op) => if 9 <= op && op <= 13 {
+        vjq.run.arranged(src, m, op, x)
+      } else {
+        vjq.run.call(src, m, op, x)
+      },
+      by(op, of) => if op == 102 {
+        // `select`: `.` for each result that is neither null nor false.
+        let base = vjq.run.height(m);
+        let m = vjq.run.filter(of, src, m, x);
+        let end = vjq.run.height(m);
+        loop (i: i64 = base, to: i64 = base, m: vjq.value.Memory = m) -> vjq.value.Memory {
+          if end <= i {
+            break(vjq.read.cut_stack(m, to))
+          } else if vjq.value.truth(vjq.run.get(m, i)) {
+            continue(i + 1, to + 1, vjq.read.set_stack(m, to, x))
+          } else {
+            continue(i + 1, to, m)
+          }
+        }
+      } else {
+        let base = vjq.run.height(m);
+        let m = vjq.run.push_each(src, m, x);
+        if m.error != 0 {
+          m
+        } else {
+          let end = vjq.run.height(m);
+          // The keys, one for each element; when one of them is not one value, arrays of all of them.
+          let single = if vjq.value.kind(x) == 5 {
+            vjq.run.key_for_each(of, src, m, base, end, false)
+          } else {
+            m
+          };
+          let m = if vjq.run.height(single) == 2 * end - base || single.error != 0 {
+            single
+          } else {
+            vjq.run.key_for_each(of, src, vjq.read.cut_stack(single, end), base, end, true)
+          };
+          if m.error != 0 {
+            vjq.read.cut_stack(m, base)
+          } else if vjq.value.kind(x) != 5 {
+            let made(m, keys) = vjq.read.pack(m, end, false);
+            vjq.run.fail_two(
+              src, vjq.read.cut_stack(m, base), x, keys,
+              if op < 106 {
+                " cannot be sorted, as they are not both arrays"
+              } else {
+                " cannot be iterated over"
+              },
+            )
+          } else {
+            vjq.run.push_made(vjq.run.arrange(src, m, op, base, end))
+          }
+        }
+      },
+      with_value(op, of) => {
+        let base = vjq.run.height(m);
+        let m = vjq.run.filter(of, src, m, x);
+        let end = vjq.run.height(m);
+        loop (i: i64 = base, m: vjq.value.Memory = m) -> vjq.value.Memory {
+          if end <= i {
+            break(m)
+          } else {
+            let y = vjq.run.get(m, i);
+            let e = m.error;
+            let made(m, r) = vjq.run.with_value(src, vjq.run.with_error(m, 0), op, x, y);
+            if m.error != 0 {
+              break(vjq.read.cut_stack(m, i))
+            } else {
+              continue(i + 1, vjq.read.set_stack(vjq.run.with_error(m, e), i, r))
+            }
+          }
+        }
+      },
+    }
+  }
+
+  // `of[by]`. `soft`: nothing where the step fails.
+  proc vjq.run.at(
+    ref of: vjq.filter.Filter, ref by: vjq.filter.Filter, ref src: Str, m: vjq.value.Memory, x: i64,
+    soft: Bool
+  ) -> vjq.value.Memory {
+    let base = vjq.run.height(m);
+    let m = vjq.run.filter(by, src, m, x);
+    let mid = vjq.run.height(m);
+    // For each index, all that it is an index of.
+    if mid == base + 1 && m.error == 0 {
+      let k = vjq.run.get(m, base);
+      let m = vjq.run.filter(of, src, vjq.read.cut_stack(m, base), x);
+      vjq.run.index_all(src, m, base, k, soft)
+    } else {
+      let e = m.error;
+      let m = loop (
+        i: i64 = base, m: vjq.value.Memory = vjq.run.with_error(m, 0)
+      ) -> vjq.value.Memory {
+        if mid <= i || m.error != 0 {
+          break(m)
+        } else {
+          let k = vjq.run.get(m, i);
+          let from = vjq.run.height(m);
+          let m = vjq.run.filter(of, src, m, x);
+          continue(i + 1, vjq.run.index_all(src, m, from, k, soft))
+        }
+      };
+      vjq.run.drop_under(if m.error == 0 { vjq.run.with_error(m, e) } else { m }, base, mid)
+    }
+  }
+
+  proc vjq.run.part(
+    ref of: vjq.filter.Filter, ref from: vjq.filter.Filter, ref to: vjq.filter.Filter, ref src: Str,
+    m: vjq.value.Memory, x: i64, soft: Bool
+  ) -> vjq.value.Memory {
+    // The bounds first: for each beginning all ends, and for these all that is cut.
+    let base = vjq.run.height(m);
+    let m = vjq.run.filter(from, src, m, x);
+    let e = m.error;
+    let mid = vjq.run.height(m);
+    let m = loop (
+      i: i64 = base, m: vjq.value.Memory = vjq.run.with_error(m, 0)
+    ) -> vjq.value.Memory {
+      if mid <= i || m.error != 0 {
+        break(m)
+      } else {
+        let a = vjq.run.get(m, i);
+        let from = vjq.run.height(m);
+        let m = vjq.run.filter(to, src, m, x);
+        let e = m.error;
+        let end = vjq.run.height(m);
+        let m = loop (
+          j: i64 = from, m: vjq.value.Memory = vjq.run.with_error(m, 0)
+        ) -> vjq.value.Memory {
+          if end <= j || m.error != 0 {
+            break(m)
+          } else {
+            let b = vjq.run.get(m, j);
+            let top = vjq.run.height(m);
+            let m = vjq.run.filter(of, src, m, x);
+            continue(j + 1, vjq.run.slice_all(src, m, top, a, b, soft))
+          }
+        };
+        let m = if m.error == 0 { vjq.run.with_error(m, e) } else { m };
+        continue(i + 1, vjq.run.drop_under(m, from, end))
+      }
+    };
+    vjq.run.drop_under(if m.error == 0 { vjq.run.with_error(m, e) } else { m }, base, mid)
+  }
+
+  proc vjq.run.each(
+    ref of: vjq.filter.Filter, ref src: Str, m: vjq.value.Memory, x: i64, soft: Bool
+  ) -> vjq.value.Memory {
+    let base = vjq.run.height(m);
+    let m = vjq.run.filter(of, src, m, x);
+    let mid = vjq.run.height(m);
+    if mid == base + 1 && m.error == 0 {
+      let y = vjq.run.get(m, base);
+      let m = vjq.read.cut_stack(m, base);
+      if soft && vjq.value.kind(y) < 5 { m } else { vjq.run.push_each(src, m, y) }
+    } else {
+      let e = m.error;
+      let m = loop (
+        i: i64 = base, m: vjq.value.Memory = vjq.run.with_error(m, 0)
+      ) -> vjq.value.Memory {
+        if mid <= i || m.error != 0 {
+          break(m)
+        } else {
+          let y = vjq.run.get(m, i);
+          continue(
+            i + 1, if soft && vjq.value.kind(y) < 5 { m } else { vjq.run.push_each(src, m, y) }
+          )
+        }
+      };
+      vjq.run.drop_under(if m.error == 0 { vjq.run.with_error(m, e) } else { m }, base, mid)
+    }
+  }
+
+  // For all results of `a`: `done` if it is that already, else the truth of each result of `b`.
+  proc vjq.run.logic(
+    ref a: vjq.filter.Filter, ref b: vjq.filter.Filter, ref src: Str, m: vjq.value.Memory, x: i64,
+    done: Bool
+  ) -> vjq.value.Memory {
+    let base = vjq.run.height(m);
+    let m = vjq.run.filter(a, src, m, x);
+    let mid = vjq.run.height(m);
+    let e = m.error;
+    let m = loop (
+      i: i64 = base, m: vjq.value.Memory = vjq.run.with_error(m, 0)
+    ) -> vjq.value.Memory {
+      if mid <= i || m.error != 0 {
+        break(m)
+      } else if (
+        if done { vjq.value.truth(vjq.run.get(m, i)) } else { !vjq.value.truth(vjq.run.get(m, i)) }
+      ) {
+        continue(i + 1, vjq.read.push(m, vjq.value.bool(done)))
+      } else {
+        let from = vjq.run.height(m);
+        let m = vjq.run.filter(b, src, m, x);
+        let end = vjq.run.height(m);
+        continue(
+          i + 1, loop (j: i64 = from, m: vjq.value.Memory = m) -> vjq.value.Memory {
+            if end <= j {
+              break(m)
+            } else {
+              let t = vjq.value.bool(vjq.value.truth(vjq.run.get(m, j)));
+              continue(j + 1, vjq.read.set_stack(m, j, t))
+            }
+          },
+        )
+      }
+    };
+    vjq.run.drop_under(if m.error == 0 { vjq.run.with_error(m, e) } else { m }, base, mid)
+  }
+
+  // For all results of the filters from the `i`th on, put into the places from `slots` on, what they make together. The parts of an
+  // object are gone through from the first on, those of a text from the last.
+  proc vjq.run.product(
+    ref parts: vec.Vec(vjq.filter.Filter), ref src: Str, m: vjq.value.Memory, x: i64, i: i64,
+    slots: i64, object: Bool
+  ) -> vjq.value.Memory {
+    if 0 <= i && i < vec.len(parts) {
+      let from = vjq.run.height(m);
+      let m = vjq.run.filter(parts[i], src, m, x);
+      let end = vjq.run.height(m);
+      let next = if object { i + 1 } else { i - 1 };
+      let named = object && i64.and(i, 1) == 1;
+      if end == from + 1 && m.error == 0 {
+        let y = vjq.run.get(m, from);
+        let m = vjq.read.set_stack(vjq.read.cut_stack(m, from), slots + i, y);
+        let m = if named { vjq.run.check_name(src, m, slots + i - 1) } else { m };
+        if m.error != 0 { m } else { vjq.run.product(parts, src, m, x, next, slots, object) }
+      } else {
+        let e = m.error;
+        let m = loop (
+          j: i64 = from, m: vjq.value.Memory = vjq.run.with_error(m, 0)
+        ) -> vjq.value.Memory {
+          if end <= j || m.error != 0 {
+            break(m)
+          } else {
+            let y = vjq.run.get(m, j);
+            let m = vjq.read.set_stack(m, slots + i, y);
+            let m = if named { vjq.run.check_name(src, m, slots + i - 1) } else { m };
+            continue(
+              j + 1,
+              if m.error != 0 { m } else { vjq.run.product(parts, src, m, x, next, slots, object) }
+            )
+          }
+        };
+        vjq.run.drop_under(if m.error == 0 { vjq.run.with_error(m, e) } else { m }, from, end)
+      }
+    } else {
+      let n = vec.len(parts);
+      vjq.run.put_together(src, m, slots, n, object)
+    }
+  }
+
+  // The result of `f` for each value from `base` to `end`, as arrays if `packed`. If it has not one result for each, there are none behind `end`.
+  proc vjq.run.key_for_each(
+    ref f: vjq.filter.Filter, ref src: Str, m: vjq.value.Memory, base: i64, end: i64, packed: Bool
+  ) -> vjq.value.Memory {
+    loop (i: i64 = base, m: vjq.value.Memory = m) -> vjq.value.Memory {
+      if end <= i || m.error != 0 {
+        break(m)
+      } else {
+        let x = vjq.run.get(m, i);
+        let from = vjq.run.height(m);
+        let m = vjq.run.filter(f, src, m, x);
+        if m.error != 0 {
+          break(m)
+        } else if packed {
+          continue(i + 1, vjq.run.push_made(vjq.read.pack(m, from, false)))
+        } else if vjq.run.height(m) != from + 1 {
+          break(vjq.read.cut_stack(m, end))
+        } else {
+          continue(i + 1, m)
+        }
+      }
+    }
+  }
+}

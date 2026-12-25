@@ -1,0 +1,40 @@
+# Tools written in Vow
+
+Command line tools for daily work, each made after a well-known one. In the part that a tool has it prints the same bytes; what is different or missing
+stands in its README.
+
+| Tool | Like | For |
+|---|---|---|
+| [`vgrep`](vgrep/README.md) | ripgrep | finding lines in directories full of files |
+| [`vjq`](vjq/README.md) | jq | picking, changing and printing values of JSON |
+| [`vwc`](vwc/README.md) | GNU wc | counting lines, words, characters and bytes |
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh -s -- --tools      # vow and all of them
+vow build apps/vgrep/main.vow -o vgrep                                                           # one, from this directory
+```
+
+They are native programs for Linux (x86-64 and ARM64) and macOS (ARM64) without libraries of the system. What a tool can reach is in its `vow.pkg`:
+`vgrep` has `allow read-files environment arguments clock threads input output`, so the compiler refuses a version of it that writes files or opens connections.
+
+## The parts of a tool
+
+A directory in `apps/` with a `main.vow` is a tool, and there is no other list of them for the release, the tests and the measurements.
+
+| `apps/NAME/` | |
+|---|---|
+| `vow.pkg` | `package NAME` and an `allow` line with what it needs |
+| `main.vow` | the program; `vow build apps/NAME/main.vow` makes `NAME` |
+| `README.md` | what it has, what is different from the original, and how fast it is |
+| `cases.txt` | what the original printed for some hundred command lines; `python3 apps/cases.py NAME` asks it again |
+| `bench.py` | what is measured; `python3 apps/bench.py NAME` prints the table for the README |
+
+In a file beside `main.vow` every name begins with `NAME.`. `crates/cli/tests/apps/NAME.rs` runs the cases and holds what they cannot say, such as a full disk or
+a file that changes; a new tool also gets its `mod` line in `crates/cli/tests/apps/main.rs` and a row in the table above.
+
+```sh
+cargo test -p vow-cli --test apps vgrep            # the tests of one tool
+ci/package_tools.sh x86_64-unknown-linux-musl dist # the archive of a release with all of them
+```
+
+A directory without a `main.vow` is a package that tools share: `walk` has directories, globs and `.gitignore`.

@@ -666,6 +666,53 @@ fn sides_that_differ_in_a_vector() {
     compare_all(&programs);
 }
 
+/// Functions that compute each word of a vector from the same word of others and from numbers, which `--no-simd` does word by
+/// word: they call each other and functions of numbers, and choose by a number. The last one is none of them, as it
+/// looks at the lanes from a place that the vector decides.
+#[test]
+fn functions_that_work_word_by_word() {
+    let mut programs = Vec::new();
+    for wide in [false, true] {
+        let ty = if wide { Ty::V256 } else { Ty::V128 };
+        let v = move |op, lanes, args| simd(op, lanes, wide, args);
+        let mut pb = ProgramBuilder::new();
+        let eight = pb.func("eight", &[Ty::I64], Ty::I64, |_, p| mul(p[0].clone(), int(0x0101_0101_0101_0101)));
+        let all = pb.func("all", &[Ty::I64], ty, |_, p| v(SimdOp::Splat, Lanes::I64, vec![call(eight, vec![p[0].clone()])]));
+        let high = pb.func("high", &[ty, Ty::I64], ty, |fb, p| {
+            let sum = v(SimdOp::Add, Lanes::I64, vec![p[0].clone(), call(all, vec![p[1].clone()])]);
+            fb.let_(ty, sum, |_, sum| {
+                let less = v(SimdOp::Lt, Lanes::U8, vec![p[0].clone(), sum.clone()]);
+                v(SimdOp::Select, Lanes::U8, vec![less, v(SimdOp::ShrU, Lanes::I16, vec![sum.clone(), p[1].clone()]), sum])
+            })
+        });
+        let mixed = pb.func("mixed", &[Ty::I64, ty, ty], ty, |_, p| {
+            let one = call(high, vec![v(SimdOp::Xor, Lanes::I64, vec![p[1].clone(), p[2].clone()]), p[0].clone()]);
+            let two = v(SimdOp::SubSat, Lanes::U8, vec![call(high, vec![p[2].clone(), int(7)]), p[1].clone()]);
+            if_(lt(p[0].clone(), int(3)), one, two, ty)
+        });
+        let turned = pb.func("turned", &[ty, ty], ty, |_, p| {
+            let low = call(mixed, vec![int(1), p[0].clone(), p[1].clone()]);
+            v(SimdOp::Shuffle, Lanes::U8, vec![call(high, vec![low, int(2)]), v(SimdOp::ShrU, Lanes::U8, vec![p[1].clone(), int(4)])])
+        });
+        // The compiler knows neither the number nor the vectors.
+        let step = pb.declare("step", &[Ty::I64], Ty::I64);
+        pb.define(step, |fb, p| {
+            let from = |k: i64| v(SimdOp::Load, Lanes::I64, vec![add(int(AT + 40 * k), mul(p[0].clone(), int(8)))]);
+            let one = show(fb, call(mixed, vec![p[0].clone(), from(0), from(1)]), Lanes::I64, wide);
+            let two = show(fb, call(turned, vec![from(1), from(0)]), Lanes::I64, wide);
+            let both = fb.seq(one, two);
+            let next = fb.seq(both, call(step, vec![add(p[0].clone(), int(1))]));
+            if_(lt(p[0].clone(), int(9)), next, int(0), Ty::I64)
+        });
+        let main = pb.func("main", &[], Ty::I64, |_, _| call(step, vec![int(0)]));
+        let mut p = pb.finish(main);
+        let mut r = Rng(17);
+        p.data = vec![(AT, (0..32).flat_map(|_| edge(&mut r, Lanes::U8).wrapping_mul(0x0102_0408_1020_4081).to_le_bytes()).collect())];
+        programs.push((format!("wide: {wide}"), p));
+    }
+    compare_all(&programs);
+}
+
 /// 32 bytes that are loaded and never looked at.
 #[test]
 fn vectors_that_nobody_needs() {

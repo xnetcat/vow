@@ -2,6 +2,9 @@
 # Installs the `vow` command from the releases of https://github.com/xnetcat/vow.
 #
 #   curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh -s -- --tools
+#
+# With `--tools` it also installs the tools that are written in Vow: vgrep, vjq and the others of apps/.
 #
 # It downloads the archive for this system and SHA256SUMS, checks the sum and puts `vow` into
 # ~/.local/bin. It never uses sudo. The sums come from the same place as the archive: they
@@ -54,12 +57,44 @@ platform() {
   esac
 }
 
+# Downloads the archive $1, checks its sum and unpacks it into $work/$2.
+fetch() {
+  want=$(awk -v file="$1" '$2 == file || $2 == "*" file { print $1 }' "$work/SHA256SUMS")
+  [ -n "$want" ] || fail "this release has no $1; build from source: https://github.com/xnetcat/vow"
+  download "$base/$1" "$work/$1"
+  have=$(sha256 "$work/$1")
+  [ "$want" = "$have" ] || fail "the checksum of $1 is $have, not $want; nothing was installed"
+  mkdir "$work/$2"
+  tar -xzf "$work/$1" -C "$work/$2"
+}
+
+# Puts the program $1 into $dir. `$1 $2` has to work.
+place() {
+  name=${1##*/}
+  [ -f "$1" ] && [ ! -L "$1" ] || fail "the archive does not hold the file \`$name\`"
+  [ ! -d "$dir/$name" ] || fail "$dir/$name is a directory"
+  # Copied next to the target first and then renamed: a program that is running, or an
+  # install that is interrupted, never sees half of a file.
+  staged=$(mktemp "$dir/.vow.XXXXXX")
+  cp "$1" "$staged"
+  chmod 755 "$staged"
+  "$staged" "$2" >/dev/null 2>&1 || fail "the downloaded \`$name\` does not run on this system"
+  mv -f "$staged" "$dir/$name"
+  staged=
+}
+
 main() {
+  tools=
+  for option in "$@"; do
+    case "$option" in
+      --tools) tools=yes ;;
+      *) fail "there is no option $option, only --tools" ;;
+    esac
+  done
   need uname
   need tar
   need mktemp
   target=$(platform)
-  archive="vow-$target.tar.gz"
   if [ -n "${VOW_BASE_URL:-}" ]; then
     base=$VOW_BASE_URL
     VOW_HTTPS_ONLY=
@@ -80,26 +115,21 @@ main() {
   trap 'exit 1' HUP INT TERM
 
   download "$base/SHA256SUMS" "$work/SHA256SUMS"
-  want=$(awk -v file="$archive" '$2 == file || $2 == "*" file { print $1 }' "$work/SHA256SUMS")
-  [ -n "$want" ] || fail "this release has no $archive; build from source: https://github.com/xnetcat/vow"
-  download "$base/$archive" "$work/$archive"
-  have=$(sha256 "$work/$archive")
-  [ "$want" = "$have" ] || fail "the checksum of $archive is $have, not $want; nothing was installed"
-
-  tar -xzf "$work/$archive" -C "$work" vow
-  [ -f "$work/vow" ] && [ ! -L "$work/vow" ] || fail "$archive does not hold the file \`vow\`"
+  # Both are there and right before anything is installed.
+  fetch "vow-$target.tar.gz" vow
+  [ -z "$tools" ] || fetch "vow-tools-$target.tar.gz" tools
   mkdir -p "$dir"
-  # Copied next to the target first and then renamed: a `vow` that is running, or an
-  # install that is interrupted, never sees half of a file.
-  staged=$(mktemp "$dir/.vow.XXXXXX")
-  cp "$work/vow" "$staged"
-  chmod 755 "$staged"
-  "$staged" --version >/dev/null 2>&1 || fail "the downloaded \`vow\` does not run on this system"
-  [ ! -d "$dir/vow" ] || fail "$dir/vow is a directory"
-  mv -f "$staged" "$dir/vow"
-  staged=
-
+  place "$work/vow/vow" --version
   echo "installed $dir/vow"
+  if [ -n "$tools" ]; then
+    installed=
+    for program in "$work"/tools/*; do
+      [ "${program##*/}" != LICENSE ] || continue
+      place "$program" --help
+      installed="$installed ${program##*/}"
+    done
+    echo "installed$installed in $dir"
+  fi
   case ":${PATH:-}:" in
     *":$dir:"*) ;;
     *) echo "note: $dir is not in PATH" ;;

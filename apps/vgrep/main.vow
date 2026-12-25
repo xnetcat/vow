@@ -1,6 +1,6 @@
 // Searches files for a regular expression, and prints what ripgrep prints:
 //
-//   vow build examples/tools/vgrep/vgrep.vow -o vgrep
+//   vow build apps/vgrep/main.vow -o vgrep
 //   ./vgrep [-n] [-i] [-l | -c | --json] [-A N] [-B N] [-C N] EXPRESSION [PATH...]
 //
 // A directory is searched with all below it, on all processors, but for hidden files, files with a zero byte, and those that
@@ -10,7 +10,7 @@
 //
 // The words that every match must have are looked for with vectors in the whole text of a file (std/regex.vow); lines are
 // only made where a match is.
-import "ignore.vow";
+import "pkg:walk/ignore.vow";
 import "std/args.vow";
 import "std/encoding.vow";
 import "std/fs.vow";
@@ -495,8 +495,8 @@ proc vgrep.entries(ref path: Str) -> vgrep.Listed {
 
 // `rules` with those of the file `name` in `dir`, if it can be read.
 proc vgrep.more_rules(
-  v: vec.Vec(ignore.Rule), ref dir: Str, name: Str, base: i64, ref above: Str
-) -> vec.Vec(ignore.Rule) {
+  v: vec.Vec(walk.ignore.Rule), ref dir: Str, name: Str, base: i64, ref above: Str
+) -> vec.Vec(walk.ignore.Rule) {
   let path = fs.join(dir, name);
   Str.drop(name);
   let read = fs.read(path);
@@ -504,7 +504,7 @@ proc vgrep.more_rules(
   match read {
     error(_) => v,
     ok(s) => {
-      let v = ignore.add(v, s, 0, base, above);
+      let v = walk.ignore.add(v, s, 0, base, above);
       Str.drop(s);
       v
     },
@@ -512,8 +512,8 @@ proc vgrep.more_rules(
 }
 
 // The rules that git has for all repositories of a user.
-proc vgrep.user_rules(base: i64) -> vec.Vec(ignore.Rule) {
-  let v = vec.new(ignore.Rule);
+proc vgrep.user_rules(base: i64) -> vec.Vec(walk.ignore.Rule) {
+  let v = vec.new(walk.ignore.Rule);
   match env.var("XDG_CONFIG_HOME") {
     value(dir) => {
       let v = vgrep.more_rules(v, dir, "git/ignore", base, "");
@@ -536,16 +536,16 @@ proc vgrep.user_rules(base: i64) -> vec.Vec(ignore.Rule) {
 // The rules for what is in `dir`, whose names stand in paths from byte `base` on, after `above`. `git`: a repository begins here, and what
 // is said around it does not count.
 proc vgrep.rules_in(
-  r: ignore.Rules, ref dir: Str, base: i64, ref above: Str, git: Bool
-) -> ignore.Rules {
+  r: walk.ignore.Rules, ref dir: Str, base: i64, ref above: Str, git: Bool
+) -> walk.ignore.Rules {
   let rules(own, plain, old, repository) = r;
   let old = if git {
-    vec.free_all(old, ignore.free_rule);
+    vec.free_all(old, walk.ignore.free_rule);
     vgrep.more_rules(vgrep.user_rules(base), dir, ".git/info/exclude", base, above)
   } else {
     old
   };
-  ignore.Rules.rules(
+  walk.ignore.Rules.rules(
     vgrep.more_rules(own, dir, ".rgignore", base, above),
     vgrep.more_rules(plain, dir, ".ignore", base, above),
     vgrep.more_rules(old, dir, ".gitignore", base, above), repository || git
@@ -577,7 +577,7 @@ fn vgrep.base_of(ref dir: Str) -> i64 {
 rec {
   // Everything in the directory `path`, which is the current one if it is empty.
   proc vgrep.in_directory(
-    ref r: regex.Regex, o: vgrep.Options, ref rules: ignore.Rules, ref path: Str
+    ref r: regex.Regex, o: vgrep.Options, ref rules: walk.ignore.Rules, ref path: Str
   ) -> vgrep.Result {
     let place = if Str.len(path) == 0 { "." } else { Str.clone(path) };
     match vgrep.entries(place) {
@@ -590,9 +590,9 @@ rec {
         let git = vgrep.has_entry(v, ".git", 0);
         let x = if git || vgrep.has_entry(v, ".gitignore", 0) || vgrep.has_entry(v, ".ignore", 0)
           || vgrep.has_entry(v, ".rgignore", 0) {
-          let rules = vgrep.rules_in(ignore.copy(rules), place, vgrep.base_of(path), "", git);
+          let rules = vgrep.rules_in(walk.ignore.copy(rules), place, vgrep.base_of(path), "", git);
           let x = vgrep.in_entries(r, o, rules, path, v, 0, vec.len(v));
-          ignore.free(rules);
+          walk.ignore.free(rules);
           x
         } else {
           vgrep.in_entries(r, o, rules, path, v, 0, vec.len(v))
@@ -606,7 +606,7 @@ rec {
 
   // Those from `lo` up to `hi`, one half at the same time as the other.
   proc vgrep.in_entries(
-    ref r: regex.Regex, o: vgrep.Options, ref rules: ignore.Rules, ref path: Str,
+    ref r: regex.Regex, o: vgrep.Options, ref rules: walk.ignore.Rules, ref path: Str,
     ref v: vec.Vec(vgrep.Entry), lo: i64, hi: i64
   ) -> vgrep.Result {
     if par.whole(lo, hi, 1) {
@@ -624,7 +624,7 @@ rec {
   }
 
   proc vgrep.in_entry(
-    ref r: regex.Regex, o: vgrep.Options, ref rules: ignore.Rules, ref dir: Str, ref name: Str,
+    ref r: regex.Regex, o: vgrep.Options, ref rules: walk.ignore.Rules, ref dir: Str, ref name: Str,
     kind: i64
   ) -> vgrep.Result {
     let path = fs.join(dir, name);
@@ -637,7 +637,7 @@ rec {
       kind
     };
     let x = if kind != fs.file() && kind != fs.directory()
-      || ignore.leaves_out(rules, path, vgrep.base_of(dir), kind == fs.directory()) {
+      || walk.ignore.leaves_out(rules, path, vgrep.base_of(dir), kind == fs.directory()) {
       vgrep.empty()
     } else if kind == fs.file() {
       vgrep.in_file(r, o, path, false)
@@ -702,10 +702,10 @@ proc vgrep.absolute(ref path: Str) -> Str {
 }
 
 // The rules of the directories around `path`, from the outermost one on.
-proc vgrep.rules_around(ref path: Str) -> ignore.Rules {
+proc vgrep.rules_around(ref path: Str) -> walk.ignore.Rules {
   let full = vgrep.absolute(path);
   let base = vgrep.base_of(path);
-  let r = loop (i: i64 = 0, r: ignore.Rules = ignore.nothing()) -> ignore.Rules {
+  let r = loop (i: i64 = 0, r: walk.ignore.Rules = walk.ignore.nothing()) -> walk.ignore.Rules {
     if i < Str.len(full) {
       let dir = if i == 0 { "/" } else { text.slice(full, 0, i) };
       let above = Str.push(text.slice(full, i + 1, Str.len(full)), '/');
@@ -733,7 +733,7 @@ proc vgrep.rules_around(ref path: Str) -> ignore.Rules {
 proc vgrep.in_directory_at(ref r: regex.Regex, o: vgrep.Options, ref path: Str) -> vgrep.Result {
   let rules = vgrep.rules_around(path);
   let x = vgrep.in_directory(r, o, rules, path);
-  ignore.free(rules);
+  walk.ignore.free(rules);
   x
 }
 
