@@ -1,4 +1,7 @@
-# The cases for examples/tools/vjq. The output is that of jq: see cases.py.
+# The output is that of jq: see ../cases.py.
+
+like	jq	-M
+errors
 
 file	records.json	[\n {\n  "id": 1,\n  "type": "issue",\n  "who": {\n   "login": "ann",\n   "admin": true\n  },\n  "tags": [\n   "a",\n   "b"\n  ],\n  "score": 2.5\n },\n {\n  "id": 2,\n  "type": "push",\n  "who": {\n   "login": "bo",\n   "admin": false\n  },\n  "tags": [],\n  "score": -1\n },\n {\n  "id": 3,\n  "type": "issue",\n  "who": {\n   "login": "c\xc3\xa9",\n   "admin": false\n  },\n  "tags": [\n   "b"\n  ],\n  "score": null\n },\n {\n  "id": 4,\n  "type": "fork",\n  "who": {\n   "login": "ann",\n   "admin": true\n  },\n  "tags": [\n   "c",\n   "a",\n   "c"\n  ],\n  "score": 1000.0\n }\n]\n
 file	lines.json	{"id": 1, "type": "issue", "who": {"login": "ann", "admin": true}, "tags": ["a", "b"], "score": 2.5}\n{"id": 2, "type": "push", "who": {"login": "bo", "admin": false}, "tags": [], "score": -1}\n{"id": 3, "type": "issue", "who": {"login": "c\\u00e9", "admin": false}, "tags": ["b"], "score": null}\n{"id": 4, "type": "fork", "who": {"login": "ann", "admin": true}, "tags": ["c", "a", "c"], "score": 1000.0}\n

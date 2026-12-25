@@ -1,6 +1,6 @@
 // Picks, changes and prints values of JSON with the filters of `jq`:
 //
-//   vow build examples/tools/vjq/vjq.vow -o vjq
+//   vow build apps/vjq/main.vow -o vjq
 //   ./vjq [-r] [-c] FILTER [FILE...]
 //
 // It has a part of the language of `jq`, in which it prints what `jq` 1.7 prints:
@@ -96,12 +96,14 @@ fn vjq.placed(why: Str, ref src: Str, at: i64) -> Str {
   std.push_i64(json.push_all(s, ", column "), column)
 }
 
-proc vjq.print(o: vjq.Out, how: vjq.Options, ref src: Str, ref m: value.Memory, v: i64) -> vjq.Out {
+proc vjq.print(
+  o: vjq.Out, how: vjq.Options, ref src: Str, ref m: vjq.value.Memory, v: i64
+) -> vjq.Out {
   let out(s, errors, sink, status, feeds, counted, lost) = o;
-  let s = if how.raw && value.is_string(v) {
-    value.push_span(s, src, m, value.span(m, v))
+  let s = if how.raw && vjq.value.is_string(v) {
+    vjq.value.push_span(s, src, m, vjq.value.span(m, v))
   } else {
-    value.push(s, src, m, v, how.lines)
+    vjq.value.push(s, src, m, v, how.lines)
   };
   let s = Str.push(s, 10);
   let full = 65536 < Str.len(s);
@@ -111,17 +113,17 @@ proc vjq.print(o: vjq.Out, how: vjq.Options, ref src: Str, ref m: value.Memory, 
 
 // ----- Values -----
 
-type vjq.Both : Own { both(m: value.Memory, o: vjq.Out) }
+type vjq.Both : Own { both(m: vjq.value.Memory, o: vjq.Out) }
 
 // Forgets the text and the values that were made since the pool and the tape had these sizes.
-proc vjq.forget(m: value.Memory, pool: i64, tape: i64) -> value.Memory {
+proc vjq.forget(m: vjq.value.Memory, pool: i64, tape: i64) -> vjq.value.Memory {
   let memory(p, t, stack, error) = m;
-  value.Memory.memory(text.truncate(p, pool), read.cut(t, tape), stack, error)
+  vjq.value.Memory.memory(text.truncate(p, pool), vjq.read.cut(t, tape), stack, error)
 }
 
 // Prints the results of `f` for `x`. What the last filter of a pipe makes is only kept until it is printed.
 proc vjq.emit(
-  ref f: filter.Filter, ref src: Str, m: value.Memory, x: i64, o: vjq.Out, how: vjq.Options
+  ref f: vjq.filter.Filter, ref src: Str, m: vjq.value.Memory, x: i64, o: vjq.Out, how: vjq.Options
 ) -> vjq.Both {
   match f {
     both(a, b) => {
@@ -129,61 +131,63 @@ proc vjq.emit(
       if m.error != 0 { vjq.Both.both(m, o) } else { vjq.emit(b, src, m, x, o, how) }
     },
     pipe(a, b) => {
-      let base = run.height(m);
-      let m = run.filter(a, src, m, x);
+      let base = vjq.run.height(m);
+      let m = vjq.run.filter(a, src, m, x);
       let e = m.error;
-      let end = run.height(m);
+      let end = vjq.run.height(m);
       let both(m, o) = loop (
-        i: i64 = base, m: value.Memory = run.with_error(m, 0), o: vjq.Out = o
+        i: i64 = base, m: vjq.value.Memory = vjq.run.with_error(m, 0), o: vjq.Out = o
       ) -> vjq.Both {
         if end <= i || m.error != 0 {
           break(vjq.Both.both(m, o))
         } else {
-          let y = run.get(m, i);
-          let pool = value.pool_size(m);
-          let tape = value.tape_size(m);
+          let y = vjq.run.get(m, i);
+          let pool = vjq.value.pool_size(m);
+          let tape = vjq.value.tape_size(m);
           let both(m, o) = vjq.emit(b, src, m, y, o, how);
           continue(i + 1, if m.error == 0 { vjq.forget(m, pool, tape) } else { m }, o)
         }
       };
-      vjq.Both.both(read.cut_stack(if m.error == 0 { run.with_error(m, e) } else { m }, base), o)
+      vjq.Both.both(
+        vjq.read.cut_stack(if m.error == 0 { vjq.run.with_error(m, e) } else { m }, base), o
+      )
     },
     _ => {
-      let base = run.height(m);
-      let m = run.filter(f, src, m, x);
-      let end = run.height(m);
+      let base = vjq.run.height(m);
+      let m = vjq.run.filter(f, src, m, x);
+      let end = vjq.run.height(m);
       let o = loop (i: i64 = base, o: vjq.Out = o) -> vjq.Out {
         if i < end {
-          let v = run.get(m, i);
+          let v = vjq.run.get(m, i);
           continue(i + 1, vjq.print(o, how, src, m, v))
         } else {
           break(o)
         }
       };
-      vjq.Both.both(read.cut_stack(m, base), o)
+      vjq.Both.both(vjq.read.cut_stack(m, base), o)
     },
   }
 }
 
 // What was read of a text: up to `at`. `wrong`: that is not JSON.
-type vjq.Ran : Own { ran(m: value.Memory, o: vjq.Out, at: i64, wrong: Bool) }
+type vjq.Ran : Own { ran(m: vjq.value.Memory, o: vjq.Out, at: i64, wrong: Bool) }
 
 // Runs the filter for each value from `from` on that begins before `to`. If what is there is not JSON, it says so, unless it is only `tried`.
 proc vjq.run(
-  ref f: filter.Filter, how: vjq.Options, ref src: Str, ref name: Str, m: value.Memory, o: vjq.Out,
-  from: i64, to: i64, tried: Bool
+  ref f: vjq.filter.Filter, how: vjq.Options, ref src: Str, ref name: Str, m: vjq.value.Memory,
+  o: vjq.Out, from: i64, to: i64, tried: Bool
 ) -> vjq.Ran {
-  let pool = value.pool_size(m);
-  loop (i: i64 = read.blank(src, from), m: value.Memory = m, o: vjq.Out = o) -> vjq.Ran {
+  let pool = vjq.value.pool_size(m);
+  loop (i: i64 = vjq.read.blank(src, from), m: vjq.value.Memory = m, o: vjq.Out = o) -> vjq.Ran {
     if to <= i || o.lost != 0 {
       break(vjq.Ran.ran(m, o, i, false))
     } else {
-      let step(m, v, at, wrong) = read.value(src, m, i);
+      let step(m, v, at, wrong) = vjq.read.value(src, m, i);
       if wrong != 0 {
         let o = if tried {
           o
         } else {
-          let why = vjq.placed(read.reason(wrong), src, at);
+          let why = vjq.placed(vjq.read.reason(wrong), src, at);
           vjq.complain(o, src, name, at, why)
         };
         break(vjq.Ran.ran(m, o, at, true))
@@ -192,11 +196,11 @@ proc vjq.run(
         let o = if m.error == 0 {
           o
         } else {
-          let why = value.push_span("", src, m, value.span(m, m.error));
+          let why = vjq.value.push_span("", src, m, vjq.value.span(m, m.error));
           vjq.complain(o, src, name, at, why)
         };
-        let m = run.with_error(read.cut_stack(m, 0), 0);
-        continue(read.blank(src, at), vjq.forget(m, pool, 0), o)
+        let m = vjq.run.with_error(vjq.read.cut_stack(m, 0), 0);
+        continue(vjq.read.blank(src, at), vjq.forget(m, pool, 0), o)
       }
     }
   }
@@ -226,16 +230,16 @@ fn vjq.line_after(ref s: Str, i: i64) -> i64 {
 }
 
 proc vjq.try_piece(
-  ref f: filter.Filter, how: vjq.Options, ref src: Str, ref name: Str, ref pool: Str, from: i64,
+  ref f: vjq.filter.Filter, how: vjq.Options, ref src: Str, ref name: Str, ref pool: Str, from: i64,
   to: i64
 ) -> vjq.Piece {
   if to <= from {
     vjq.Piece.piece("", "", -1, true)
   } else {
     let ran(m, o, at, wrong) = vjq.run(
-      f, how, src, name, value.new(Str.clone(pool)), vjq.new_out(vjq.Sink.keep), from, to, true
+      f, how, src, name, vjq.value.new(Str.clone(pool)), vjq.new_out(vjq.Sink.keep), from, to, true
     );
-    value.free(m);
+    vjq.value.free(m);
     let out(s, errors, sink, status, _, _, _) = o;
     match sink {
       keep => Unit.unit,
@@ -244,7 +248,7 @@ proc vjq.try_piece(
       },
     }
     // Behind the last value there may be nothing but white space.
-    let next = read.blank(src, to);
+    let next = vjq.read.blank(src, to);
     vjq.Piece.piece(s, errors, status, !wrong && at == next)
   }
 }
@@ -253,8 +257,8 @@ type vjq.Pieces : Own { pieces(v: vec.Vec(vjq.Piece)) }
 
 // The pieces from `lo` up to `hi`, each of `size` bytes and up to the end of the line there, from `start` on.
 proc vjq.try_pieces(
-  ref f: filter.Filter, how: vjq.Options, ref src: Str, ref name: Str, ref pool: Str, start: i64,
-  size: i64, lo: i64, hi: i64
+  ref f: vjq.filter.Filter, how: vjq.Options, ref src: Str, ref name: Str, ref pool: Str,
+  start: i64, size: i64, lo: i64, hi: i64
 ) -> vec.Vec(vjq.Piece) {
   if par.whole(lo, hi, 1) {
     let from = if lo == 0 { start } else { vjq.line_after(src, start + lo * size) };
@@ -289,7 +293,8 @@ proc vjq.try_pieces(
 
 // All of a text.
 proc vjq.text(
-  ref f: filter.Filter, how: vjq.Options, ref src: Str, ref name: Str, m: value.Memory, o: vjq.Out
+  ref f: vjq.filter.Filter, how: vjq.Options, ref src: Str, ref name: Str, m: vjq.value.Memory,
+  o: vjq.Out
 ) -> vjq.Both {
   let n = Str.len(src);
   let first = if text.matches_at(src, "\u{feff}", 0) { 3 } else { 0 };
@@ -297,13 +302,13 @@ proc vjq.text(
   let count = 32;
   // `at`: all before is done.
   loop (
-    at: i64 = first, m: value.Memory = m, o: vjq.Out = o, pieces: Bool = 2 * size < n
+    at: i64 = first, m: vjq.value.Memory = m, o: vjq.Out = o, pieces: Bool = 2 * size < n
   ) -> vjq.Both {
     // One piece shows whether there are lines at all.
     let line = if pieces { vjq.line_after(src, at + 1) } else { 0 };
     let probe = if pieces && line < at + size {
-      let step(x, _, end, wrong) = read.value(src, value.new(""), read.blank(src, at));
-      value.free(x);
+      let step(x, _, end, wrong) = vjq.read.value(src, vjq.value.new(""), vjq.read.blank(src, at));
+      vjq.value.free(x);
       wrong == 0 && end <= line
     } else {
       false
@@ -343,7 +348,7 @@ proc vjq.text(
 // ----- Arguments -----
 
 proc vjq.file(
-  ref f: filter.Filter, how: vjq.Options, ref path: Str, m: value.Memory, o: vjq.Out
+  ref f: vjq.filter.Filter, how: vjq.Options, ref path: Str, m: vjq.value.Memory, o: vjq.Out
 ) -> vjq.Both {
   match fs.read(path) {
     error(code) => {
@@ -378,17 +383,17 @@ proc main() -> i64 {
       let s = args.or(a, program, "");
       let files = args.texts(a, files);
       args.free_result(a);
-      let got(m, f, at, wrong) = filter.parse(s, value.new(""));
+      let got(m, f, at, wrong) = vjq.filter.parse(s, vjq.value.new(""));
       let status = if 0 < Str.len(wrong) {
         let line = Str.push($"vjq: error in the filter at byte {at}", ':');
         io.eprint_line(Str.concat(Str.push(line, ' '), wrong));
-        value.free(m);
+        vjq.value.free(m);
         3
       } else {
         match io.stdout() {
           error(code) => {
             io.eprint_line(json.push_all("vjq: error: ", io.message(code)));
-            value.free(m);
+            vjq.value.free(m);
             2
           },
           ok(h) => {
@@ -424,7 +429,7 @@ proc main() -> i64 {
                 }
               }
             };
-            value.free(m);
+            vjq.value.free(m);
             let out(s, errors, sink, status, _, _, lost) = vjq.flush(o);
             Str.drop(s);
             Str.drop(errors);
@@ -446,7 +451,7 @@ proc main() -> i64 {
           },
         }
       };
-      filter.Filter.free(f);
+      vjq.filter.Filter.free(f);
       Str.drop(wrong);
       Str.drop(s);
       vec.free_all(files, fn(s) => Str.drop(s));

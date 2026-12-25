@@ -3,9 +3,9 @@ import "std/simd.vow";
 import "value.vow";
 
 // The value `v` and the place behind it; or the place of what is wrong, and a number for it.
-type read.Step : Own { step(m: value.Memory, v: i64, at: i64, wrong: i64) }
+type vjq.read.Step : Own { step(m: vjq.value.Memory, v: i64, at: i64, wrong: i64) }
 
-fn read.reason(wrong: i64) -> Str {
+fn vjq.read.reason(wrong: i64) -> Str {
   match wrong {
     1 => "the text ends in a value",
     2 => "a value is expected",
@@ -22,29 +22,29 @@ fn read.reason(wrong: i64) -> Str {
   }
 }
 
-fn read.wrong(ref src: Str, m: value.Memory, at: i64, wrong: i64) -> read.Step {
-  read.Step.step(m, 0, at, if Str.len(src) <= at { 1 } else { wrong })
+fn vjq.read.wrong(ref src: Str, m: vjq.value.Memory, at: i64, wrong: i64) -> vjq.read.Step {
+  vjq.read.Step.step(m, 0, at, if Str.len(src) <= at { 1 } else { wrong })
 }
 
 // ----- Bytes -----
 
-fn read.spaces(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+fn vjq.read.spaces(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
   if i <= Str.len(s) - 16 {
     let m = simd.u8x16.bits(simd.u8x16.eq(simd.u8x16.load_str(s, i), simd.u8x16.splat(32)));
-    if m == 65535 { read.spaces(s, i + 16) } else { i + i64.ctz(i64.xor(m, 65535)) }
+    if m == 65535 { vjq.read.spaces(s, i + 16) } else { i + i64.ctz(i64.xor(m, 65535)) }
   } else {
     i
   }
 }
 
 // The next place from `i` on without white space.
-proc read.blank(ref s: Str, i: i64) -> i64 {
+proc vjq.read.blank(ref s: Str, i: i64) -> i64 {
   loop (i: i64 = i) -> i64 {
     if 0 <= i && i < Str.len(s) {
       let b = s[i];
       // After a line feed there is often more.
       if b == 10 {
-        continue(read.spaces(s, i + 1))
+        continue(vjq.read.spaces(s, i + 1))
       } else if b == 32 || b == 13 || b == 9 {
         continue(i + 1)
       } else {
@@ -58,7 +58,7 @@ proc read.blank(ref s: Str, i: i64) -> i64 {
 
 // The first place from `i` on whose byte is a quote, a backslash, a control character or not of ASCII, or after which fewer
 // than 16 bytes are left.
-fn read.plain(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+fn vjq.read.plain(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
   if i <= Str.len(s) - 16 {
     let x = simd.u8x16.load_str(s, i);
     let marks = simd.u8x16.or(
@@ -70,7 +70,7 @@ fn read.plain(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
     );
     // The highest bit of `x` itself is that of a byte beyond ASCII.
     let m = simd.u8x16.bits(simd.u8x16.or(marks, x));
-    if m == 0 { read.plain(s, i + 16) } else { i + i64.ctz(m) }
+    if m == 0 { vjq.read.plain(s, i + 16) } else { i + i64.ctz(m) }
   } else {
     i
   }
@@ -78,27 +78,27 @@ fn read.plain(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
 
 // ----- Strings -----
 
-type read.Copied : Own { copied(pool: Str, at: i64, wrong: i64) }
+type vjq.read.Copied : Own { copied(pool: Str, at: i64, wrong: i64) }
 
 // Reads the rest of a string that begins at `from`, and is not kept as it is written, into the pool: `i` is the place of the
 // first byte that has to be looked at.
-proc read.decode(ref s: Str, m: value.Memory, from: i64, i: i64) -> read.Step {
-  let start = value.pool_size(m);
+proc vjq.read.decode(ref s: Str, m: vjq.value.Memory, from: i64, i: i64) -> vjq.read.Step {
+  let start = vjq.value.pool_size(m);
   let memory(pool, tape, stack, error) = m;
   let copied(pool, i, wrong) = loop (
     pool: Str = text.append_range(pool, s, from, i), i: i64 = i
-  ) -> read.Copied {
+  ) -> vjq.read.Copied {
     let b = text.byte_at(s, i);
     if b < 32 {
-      break(read.Copied.copied(pool, i, 4))
+      break(vjq.read.Copied.copied(pool, i, 4))
     } else if b == '"' {
-      break(read.Copied.copied(pool, i + 1, 0))
+      break(vjq.read.Copied.copied(pool, i + 1, 0))
     } else if b == '\\' {
       let e = text.byte_at(s, i + 1);
       if e == 'u' {
         let c = json.four(s, i + 2);
         if c < 0 {
-          break(read.Copied.copied(pool, i, 3))
+          break(vjq.read.Copied.copied(pool, i, 3))
         } else if c < 55296 || 57343 < c {
           continue(text.push_char(pool, c), i + 6)
         } else if 56319 < c {
@@ -112,13 +112,13 @@ proc read.decode(ref s: Str, m: value.Memory, from: i64, i: i64) -> read.Step {
           if 56320 <= low && low < 57344 {
             continue(text.push_char(pool, 65536 + (c - 55296) * 1024 + (low - 56320)), i + 12)
           } else {
-            break(read.Copied.copied(pool, i, 12))
+            break(vjq.read.Copied.copied(pool, i, 12))
           }
         }
       } else {
         let x = json.escape(e);
         if x < 0 {
-          break(read.Copied.copied(pool, i, 3))
+          break(vjq.read.Copied.copied(pool, i, 3))
         } else {
           continue(text.push_byte(pool, x), i + 2)
         }
@@ -130,27 +130,27 @@ proc read.decode(ref s: Str, m: value.Memory, from: i64, i: i64) -> read.Step {
       } else if n < 0 {
         continue(json.push_all(pool, "\u{fffd}"), i - n)
       } else {
-        break(read.Copied.copied(pool, i, 1))
+        break(vjq.read.Copied.copied(pool, i, 1))
       }
     } else {
-      let end = if 0 <= i && i < Str.len(s) { read.plain(s, i + 1) } else { i + 1 };
+      let end = if 0 <= i && i < Str.len(s) { vjq.read.plain(s, i + 1) } else { i + 1 };
       continue(text.append_range(pool, s, i, end), end)
     }
   };
-  let m = value.Memory.memory(pool, tape, stack, error);
+  let m = vjq.value.Memory.memory(pool, tape, stack, error);
   if wrong != 0 {
-    read.wrong(s, m, i, wrong)
+    vjq.read.wrong(s, m, i, wrong)
   } else {
-    let made(m, v) = value.string_from(m, start);
-    read.Step.step(m, v, i, 0)
+    let made(m, v) = vjq.value.string_from(m, start);
+    vjq.read.Step.step(m, v, i, 0)
   }
 }
 
 // The string whose first quote is before `from`.
-proc read.string(ref s: Str, m: value.Memory, from: i64) -> read.Step {
+proc vjq.read.string(ref s: Str, m: vjq.value.Memory, from: i64) -> vjq.read.Step {
   let end = loop (i: i64 = from) -> i64 {
     if 0 <= i && i < Str.len(s) {
-      let i = read.plain(s, i);
+      let i = vjq.read.plain(s, i);
       let b = text.byte_at(s, i);
       if 127 < b {
         let n = text.utf8_at(s, i);
@@ -165,56 +165,64 @@ proc read.string(ref s: Str, m: value.Memory, from: i64) -> read.Step {
     }
   };
   if text.byte_at(s, end) == '"' {
-    let made(m, v) = value.string(m, false, from, end);
-    read.Step.step(m, v, end + 1, 0)
+    let made(m, v) = vjq.value.string(m, false, from, end);
+    vjq.read.Step.step(m, v, end + 1, 0)
   } else {
-    read.decode(s, m, from, end)
+    vjq.read.decode(s, m, from, end)
   }
 }
 
 // ----- Numbers -----
 
-fn read.digits(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+fn vjq.read.digits(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
     let b = s[i];
-    if '0' <= b && b <= '9' { read.digits(s, i + 1) } else { i }
+    if '0' <= b && b <= '9' { vjq.read.digits(s, i + 1) } else { i }
   } else {
     i
   }
 }
 
-fn read.digits_from(ref s: Str, i: i64) -> i64 { if 0 <= i { read.digits(s, i) } else { i } }
+fn vjq.read.digits_from(ref s: Str, i: i64) -> i64 {
+  if 0 <= i { vjq.read.digits(s, i) } else { i }
+}
 
-proc read.number(ref s: Str, m: value.Memory, i: i64) -> read.Step {
+proc vjq.read.number(ref s: Str, m: vjq.value.Memory, i: i64) -> vjq.read.Step {
   let first = if text.byte_at(s, i) == '-' { i + 1 } else { i };
-  let whole = read.digits_from(s, first);
+  let whole = vjq.read.digits_from(s, first);
   let zero = text.byte_at(s, first) == '0';
   if whole == first || zero && first + 1 < whole {
-    read.wrong(s, m, first, 5)
+    vjq.read.wrong(s, m, first, 5)
   } else {
     let point = text.byte_at(s, whole) == '.';
-    let part = if point { read.digits_from(s, whole + 1) } else { whole };
+    let part = if point { vjq.read.digits_from(s, whole + 1) } else { whole };
     if point && part == whole + 1 {
-      read.wrong(s, m, part, 5)
+      vjq.read.wrong(s, m, part, 5)
     } else {
       let raised = i64.or(text.byte_at(s, part), 32) == 'e';
       let sign = text.byte_at(s, part + 1);
       let power = if sign == '+' || sign == '-' { part + 2 } else { part + 1 };
-      let end = if raised { read.digits_from(s, power) } else { part };
+      let end = if raised { vjq.read.digits_from(s, power) } else { part };
       if raised && end == power {
-        read.wrong(s, m, end, 5)
+        vjq.read.wrong(s, m, end, 5)
       } else if 16777215 < end - i || raised && 9 < end - power {
-        read.wrong(s, m, i, 11)
+        vjq.read.wrong(s, m, i, 11)
       } else {
         // As it is, unless it has an exponent, or needs one.
         if raised || point && zero && whole + 6 < part {
-          let start = value.pool_size(m);
+          let start = vjq.value.pool_size(m);
           let memory(pool, tape, stack, error) = m;
-          let m = value.Memory.memory(value.push_canonical(pool, s, i, end), tape, stack, error);
-          let n = value.pool_size(m) - start;
-          read.Step.step(m, value.of(value.made_number(), i64.or(i64.shl(start, 24), n)), end, 0)
+          let m = vjq.value.Memory.memory(
+            vjq.value.push_canonical(pool, s, i, end), tape, stack, error
+          );
+          let n = vjq.value.pool_size(m) - start;
+          vjq.read.Step.step(
+            m, vjq.value.of(vjq.value.made_number(), i64.or(i64.shl(start, 24), n)), end, 0
+          )
         } else {
-          read.Step.step(m, value.of(value.read_number(), i64.or(i64.shl(i, 24), end - i)), end, 0)
+          vjq.read.Step.step(
+            m, vjq.value.of(vjq.value.read_number(), i64.or(i64.shl(i, 24), end - i)), end, 0
+          )
         }
       }
     }
@@ -223,44 +231,46 @@ proc read.number(ref s: Str, m: value.Memory, i: i64) -> read.Step {
 
 // ----- Objects -----
 
-fn read.stacked(ref v: vec.Vec(i64), i: i64) -> i64 {
+fn vjq.read.stacked(ref v: vec.Vec(i64), i: i64) -> i64 {
   if 0 <= i && i < vec.len(v) { v[i] } else { 0 }
 }
 
-fn read.put(v: vec.Vec(i64), i: i64, x: i64) -> vec.Vec(i64) {
+fn vjq.read.put(v: vec.Vec(i64), i: i64, x: i64) -> vec.Vec(i64) {
   if 0 <= i && i < vec.len(v) { vec.set(v, i, x) } else { v }
 }
 
-fn read.cut(v: vec.Vec(i64), n: i64) -> vec.Vec(i64) { vec.truncate(v, n, fn(x) => Unit.unit) }
+fn vjq.read.cut(v: vec.Vec(i64), n: i64) -> vec.Vec(i64) { vec.truncate(v, n, fn(x) => Unit.unit) }
 
-fn read.hash_bytes(ref s: Str, i: i64, to: i64, h: i64) -> i64 where 0 <= i decreases to - i {
+fn vjq.read.hash_bytes(ref s: Str, i: i64, to: i64, h: i64) -> i64 where 0 <= i decreases to - i {
   if 8 <= to && i <= to - 8 && i <= Str.len(s) - 8 {
     let h = i64.xor(h, text.word(s, i)) * -7046029254386353131;
-    read.hash_bytes(s, i + 8, to, i64.xor(h, i64.shr_u(h, 32)))
+    vjq.read.hash_bytes(s, i + 8, to, i64.xor(h, i64.shr_u(h, 32)))
   } else if i < to && i < Str.len(s) {
     let h = i64.xor(h, s[i]) * -7046029254386353131;
-    read.hash_bytes(s, i + 1, to, i64.xor(h, i64.shr_u(h, 32)))
+    vjq.read.hash_bytes(s, i + 1, to, i64.xor(h, i64.shr_u(h, 32)))
   } else {
     h
   }
 }
 
-fn read.hash(ref src: Str, ref m: value.Memory, name: i64) -> i64 {
-  let p = value.span(m, name);
+fn vjq.read.hash(ref src: Str, ref m: vjq.value.Memory, name: i64) -> i64 {
+  let p = vjq.value.span(m, name);
   if p.from < 0 {
     0
   } else if p.pooled {
-    read.hash_bytes(m.pool, p.from, p.to, 0)
+    vjq.read.hash_bytes(m.pool, p.from, p.to, 0)
   } else {
-    read.hash_bytes(src, p.from, p.to, 0)
+    vjq.read.hash_bytes(src, p.from, p.to, 0)
   }
 }
 
 // The number of the member with this name among those that stand on the stack from `base` up to `end`, or -1.
-proc read.member_of(ref src: Str, ref m: value.Memory, base: i64, end: i64, name: i64) -> i64 {
+proc vjq.read.member_of(
+  ref src: Str, ref m: vjq.value.Memory, base: i64, end: i64, name: i64
+) -> i64 {
   loop (i: i64 = base) -> i64 {
     if i < end {
-      if value.same_string(src, m, read.stacked(m.stack, i), name) {
+      if vjq.value.same_string(src, m, vjq.read.stacked(m.stack, i), name) {
         break(i)
       } else {
         continue(i + 2)
@@ -271,90 +281,96 @@ proc read.member_of(ref src: Str, ref m: value.Memory, base: i64, end: i64, name
   }
 }
 
-fn read.set_stack(m: value.Memory, i: i64, x: i64) -> value.Memory {
+fn vjq.read.set_stack(m: vjq.value.Memory, i: i64, x: i64) -> vjq.value.Memory {
   let memory(pool, tape, stack, error) = m;
-  value.Memory.memory(pool, tape, read.put(stack, i, x), error)
+  vjq.value.Memory.memory(pool, tape, vjq.read.put(stack, i, x), error)
 }
 
-fn read.cut_stack(m: value.Memory, n: i64) -> value.Memory {
+fn vjq.read.cut_stack(m: vjq.value.Memory, n: i64) -> vjq.value.Memory {
   let memory(pool, tape, stack, error) = m;
-  value.Memory.memory(pool, tape, read.cut(stack, n), error)
+  vjq.value.Memory.memory(pool, tape, vjq.read.cut(stack, n), error)
 }
 
 // The size of a table for `n` names.
-fn read.size_for(n: i64, size: i64, left: i64) -> i64 decreases left {
-  if size < 2 * n && 0 < left { read.size_for(n, 2 * size, left - 1) } else { size }
+fn vjq.read.size_for(n: i64, size: i64, left: i64) -> i64 decreases left {
+  if size < 2 * n && 0 < left { vjq.read.size_for(n, 2 * size, left - 1) } else { size }
 }
 
-fn read.zeros(v: vec.Vec(i64), n: i64) -> vec.Vec(i64) decreases n {
-  if 0 < n { read.zeros(vec.push(v, 0), n - 1) } else { v }
+fn vjq.read.zeros(v: vec.Vec(i64), n: i64) -> vec.Vec(i64) decreases n {
+  if 0 < n { vjq.read.zeros(vec.push(v, 0), n - 1) } else { v }
 }
 
 // A place in a table, and the place of the name that is there, or -1.
-type read.Slot { slot(at: i64, place: i64) }
+type vjq.read.Slot { slot(at: i64, place: i64) }
 
 // Of members with the same name, on the stack from `base` on, the last value counts, at the place of the first.
-proc read.unique(ref src: Str, m: value.Memory, base: i64) -> value.Memory {
+proc vjq.read.unique(ref src: Str, m: vjq.value.Memory, base: i64) -> vjq.value.Memory {
   let n = vec.len(m.stack);
   let few = n - base <= 32;
-  let size = if few { 0 } else { read.size_for(i64.shr_s(n - base, 1), 64, 40) };
+  let size = if few { 0 } else { vjq.read.size_for(i64.shr_s(n - base, 1), 64, 40) };
   // The names are looked for in a table with more than 16 of them; with fewer, only when one with the same length and the same first byte was there.
   let r = loop (
-    m: value.Memory = m, table: vec.Vec(i64) = read.zeros(vec.with_capacity(size), size),
+    m: vjq.value.Memory = m, table: vec.Vec(i64) = vjq.read.zeros(vec.with_capacity(size), size),
     i: i64 = base, to: i64 = base, seen: i64 = 0
-  ) -> value.Memory {
+  ) -> vjq.value.Memory {
     if i < n {
-      let name = read.stacked(m.stack, i);
-      let x = read.stacked(m.stack, i + 1);
+      let name = vjq.read.stacked(m.stack, i);
+      let x = vjq.read.stacked(m.stack, i + 1);
       if few {
-        let p = value.span(m, name);
+        let p = vjq.value.span(m, name);
         let b = if p.pooled { text.byte_at(m.pool, p.from) } else { text.byte_at(src, p.from) };
         let bit = i64.shl(1, i64.and(7 * (p.to - p.from) + b, 63));
-        let old = if i64.and(seen, bit) == 0 { -1 } else { read.member_of(src, m, base, to, name) };
+        let old = if i64.and(seen, bit) == 0 {
+          -1
+        } else {
+          vjq.read.member_of(src, m, base, to, name)
+        };
         let seen = i64.or(seen, bit);
         if 0 <= old {
-          continue(read.set_stack(m, old + 1, x), table, i + 2, to, seen)
+          continue(vjq.read.set_stack(m, old + 1, x), table, i + 2, to, seen)
         } else if to == i {
           continue(m, table, i + 2, to + 2, seen)
         } else {
           continue(
-            read.set_stack(read.set_stack(m, to, name), to + 1, x), table, i + 2, to + 2, seen
+            vjq.read.set_stack(vjq.read.set_stack(m, to, name), to + 1, x), table, i + 2, to + 2,
+            seen
           )
         }
       } else {
-        let old = loop (k: i64 = i64.and(read.hash(src, m, name), size - 1)) -> read.Slot {
-          let j = read.stacked(table, k);
+        let old = loop (k: i64 = i64.and(vjq.read.hash(src, m, name), size - 1)) -> vjq.read.Slot {
+          let j = vjq.read.stacked(table, k);
           if j == 0 {
-            break(read.Slot.slot(k, -1))
-          } else if value.same_string(src, m, read.stacked(m.stack, j - 1), name) {
-            break(read.Slot.slot(k, j - 1))
+            break(vjq.read.Slot.slot(k, -1))
+          } else if vjq.value.same_string(src, m, vjq.read.stacked(m.stack, j - 1), name) {
+            break(vjq.read.Slot.slot(k, j - 1))
           } else {
             continue(i64.and(k + 1, size - 1))
           }
         };
         if 0 <= old.place {
-          continue(read.set_stack(m, old.place + 1, x), table, i + 2, to, seen)
+          continue(vjq.read.set_stack(m, old.place + 1, x), table, i + 2, to, seen)
         } else {
-          let table = read.put(table, old.at, to + 1);
+          let table = vjq.read.put(table, old.at, to + 1);
           if to == i {
             continue(m, table, i + 2, to + 2, seen)
           } else {
             continue(
-              read.set_stack(read.set_stack(m, to, name), to + 1, x), table, i + 2, to + 2, seen
+              vjq.read.set_stack(vjq.read.set_stack(m, to, name), to + 1, x), table, i + 2, to + 2,
+              seen
             )
           }
         }
       }
     } else {
       vec.drop(table);
-      break(if to < n { read.cut_stack(m, to) } else { m })
+      break(if to < n { vjq.read.cut_stack(m, to) } else { m })
     }
   };
   r
 }
 
 // Takes the values from `base` on from the stack to an array on the tape, or to an object if they are names and values.
-proc read.pack(m: value.Memory, base: i64, names: Bool) -> value.Made {
+proc vjq.read.pack(m: vjq.value.Memory, base: i64, names: Bool) -> vjq.value.Made {
   let memory(pool, tape, stack, error) = m;
   let at = vec.len(tape);
   let n = vec.len(stack);
@@ -369,27 +385,27 @@ proc read.pack(m: value.Memory, base: i64, names: Bool) -> value.Made {
       break(tape)
     }
   };
-  value.Made.made(
-    value.Memory.memory(pool, tape, read.cut(stack, base), error),
-    value.of(if names { value.object() } else { value.array() }, at)
+  vjq.value.Made.made(
+    vjq.value.Memory.memory(pool, tape, vjq.read.cut(stack, base), error),
+    vjq.value.of(if names { vjq.value.object() } else { vjq.value.array() }, at)
   )
 }
 
-fn read.push(m: value.Memory, v: i64) -> value.Memory {
+fn vjq.read.push(m: vjq.value.Memory, v: i64) -> vjq.value.Memory {
   let memory(pool, tape, stack, error) = m;
-  value.Memory.memory(pool, tape, vec.push(stack, v), error)
+  vjq.value.Memory.memory(pool, tape, vec.push(stack, v), error)
 }
 
 // ----- Values -----
 
 // Reads the value at `i`.
-proc read.value(ref src: Str, m: value.Memory, i: i64) -> read.Step {
+proc vjq.read.value(ref src: Str, m: vjq.value.Memory, i: i64) -> vjq.read.Step {
   // `above`: for each open array twice the place on the stack where its values begin, for an object plus 1. `state`: 0 a
   // value is expected, 1 a value or the end of an array, 2 a name, 3 a name or the end of an object, 4 what is behind a value.
   loop (
-    m: value.Memory = m, above: vec.Vec(i64) = vec.new(), i: i64 = i, state: i64 = 0
-  ) -> read.Step {
-    let i = read.blank(src, i);
+    m: vjq.value.Memory = m, above: vec.Vec(i64) = vec.new(), i: i64 = i, state: i64 = 0
+  ) -> vjq.read.Step {
+    let i = vjq.read.blank(src, i);
     let b = text.byte_at(src, i);
     if state == 4 {
       let depth = vec.len(above);
@@ -401,62 +417,62 @@ proc read.value(ref src: Str, m: value.Memory, i: i64) -> read.Step {
         } else if b == (if names { '}' } else { ']' }) {
           let taken(above, _) = vec.pop(above);
           let base = i64.shr_s(top, 1);
-          let made(m, v) = read.pack(
-            if names { read.unique(src, m, base) } else { m }, base, names
+          let made(m, v) = vjq.read.pack(
+            if names { vjq.read.unique(src, m, base) } else { m }, base, names
           );
           if vec.len(above) == 0 {
             vec.drop(above);
-            break(read.Step.step(m, v, i + 1, 0))
+            break(vjq.read.Step.step(m, v, i + 1, 0))
           } else {
-            continue(read.push(m, v), above, i + 1, 4)
+            continue(vjq.read.push(m, v), above, i + 1, 4)
           }
         } else {
           vec.drop(above);
-          break(read.wrong(src, m, i, if names { 7 } else { 6 }))
+          break(vjq.read.wrong(src, m, i, if names { 7 } else { 6 }))
         }
       } else {
         vec.drop(above);
-        break(read.wrong(src, m, i, 2))
+        break(vjq.read.wrong(src, m, i, 2))
       }
     } else if 2 <= state {
       if b == '"' {
-        let step(m, v, at, wrong) = read.string(src, m, i + 1);
+        let step(m, v, at, wrong) = vjq.read.string(src, m, i + 1);
         if wrong != 0 {
           vec.drop(above);
-          break(read.Step.step(m, v, at, wrong))
+          break(vjq.read.Step.step(m, v, at, wrong))
         } else {
-          let at = if text.byte_at(src, at) == ':' { at } else { read.blank(src, at) };
+          let at = if text.byte_at(src, at) == ':' { at } else { vjq.read.blank(src, at) };
           if text.byte_at(src, at) == ':' {
-            continue(read.push(m, v), above, at + 1, 0)
+            continue(vjq.read.push(m, v), above, at + 1, 0)
           } else {
             vec.drop(above);
-            break(read.wrong(src, m, at, 9))
+            break(vjq.read.wrong(src, m, at, 9))
           }
         }
       } else if b == '}' && state == 3 {
         let base = vec.len(m.stack);
-        let made(m, v) = read.pack(m, base, true);
+        let made(m, v) = vjq.read.pack(m, base, true);
         if 0 < vec.len(above) {
           let taken(above, _) = vec.pop(above);
           if vec.len(above) == 0 {
             vec.drop(above);
-            break(read.Step.step(m, v, i + 1, 0))
+            break(vjq.read.Step.step(m, v, i + 1, 0))
           } else {
-            continue(read.push(m, v), above, i + 1, 4)
+            continue(vjq.read.push(m, v), above, i + 1, 4)
           }
         } else {
           vec.drop(above);
-          break(read.Step.step(m, v, i + 1, 0))
+          break(vjq.read.Step.step(m, v, i + 1, 0))
         }
       } else {
         vec.drop(above);
-        break(read.wrong(src, m, i, 8))
+        break(vjq.read.wrong(src, m, i, 8))
       }
     } else if b == '{' || b == '[' {
       let base = vec.len(m.stack);
       if 9999 < vec.len(above) {
         vec.drop(above);
-        break(read.wrong(src, m, i, 10))
+        break(vjq.read.wrong(src, m, i, 10))
       } else {
         continue(
           m, vec.push(above, 2 * base + (if b == '{' { 1 } else { 0 })), i + 1,
@@ -465,38 +481,38 @@ proc read.value(ref src: Str, m: value.Memory, i: i64) -> read.Step {
       }
     } else if b == ']' && state == 1 {
       let base = vec.len(m.stack);
-      let made(m, v) = read.pack(m, base, false);
+      let made(m, v) = vjq.read.pack(m, base, false);
       if 0 < vec.len(above) {
         let taken(above, _) = vec.pop(above);
         if vec.len(above) == 0 {
           vec.drop(above);
-          break(read.Step.step(m, v, i + 1, 0))
+          break(vjq.read.Step.step(m, v, i + 1, 0))
         } else {
-          continue(read.push(m, v), above, i + 1, 4)
+          continue(vjq.read.push(m, v), above, i + 1, 4)
         }
       } else {
         vec.drop(above);
-        break(read.Step.step(m, v, i + 1, 0))
+        break(vjq.read.Step.step(m, v, i + 1, 0))
       }
     } else {
       let step(m, v, at, wrong) = if b == '"' {
-        read.string(src, m, i + 1)
+        vjq.read.string(src, m, i + 1)
       } else if b == '-' || '0' <= b && b <= '9' {
-        read.number(src, m, i)
+        vjq.read.number(src, m, i)
       } else if b == 't' && text.matches_at(src, "true", i) {
-        read.Step.step(m, value.yes(), i + 4, 0)
+        vjq.read.Step.step(m, vjq.value.yes(), i + 4, 0)
       } else if b == 'f' && text.matches_at(src, "false", i) {
-        read.Step.step(m, value.no(), i + 5, 0)
+        vjq.read.Step.step(m, vjq.value.no(), i + 5, 0)
       } else if b == 'n' && text.matches_at(src, "null", i) {
-        read.Step.step(m, value.null(), i + 4, 0)
+        vjq.read.Step.step(m, vjq.value.null(), i + 4, 0)
       } else {
-        read.wrong(src, m, i, 2)
+        vjq.read.wrong(src, m, i, 2)
       };
       if wrong != 0 || vec.len(above) == 0 {
         vec.drop(above);
-        break(read.Step.step(m, v, at, wrong))
+        break(vjq.read.Step.step(m, v, at, wrong))
       } else {
-        continue(read.push(m, v), above, at, 4)
+        continue(vjq.read.push(m, v), above, at, 4)
       }
     }
   }

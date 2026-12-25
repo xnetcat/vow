@@ -1,0 +1,433 @@
+// Counts the lines, words, characters and bytes of files, and prints what `wc` prints:
+//
+//   vow build apps/vwc/main.vow -o vwc
+//   ./vwc [-l] [-w] [-m] [-c] [-L] [--files0-from F] [--total WHEN] [FILE...]
+//
+// Several files, and the pieces of a large one, are counted at the same time.
+import "count.vow";
+import "std/args.vow";
+import "std/encoding.vow";
+import "std/fs.vow";
+import "std/par.vow";
+
+type vwc.Options { options(lines: Bool, words: Bool, chars: Bool, bytes: Bool, width: Bool) }
+
+// Whether counting lines and bytes is all that has to be done.
+fn vwc.simple(o: vwc.Options) -> Bool { !o.words && !o.chars }
+
+fn vwc.columns(o: vwc.Options) -> i64 {
+  let one = fn(b: Bool) => if b { 1 } else { 0 };
+  one(o.lines) + one(o.words) + one(o.chars) + one(o.bytes) + one(o.width)
+}
+
+// ----- A file -----
+
+// The first place from `i` on that is no tail of a character, but at most `left` further.
+fn vwc.after_tails(ref s: Str, i: i64, left: i64) -> i64 decreases left {
+  if 0 < left && 0 <= i && i < Str.len(s) {
+    if text.is_tail(s[i]) { vwc.after_tails(s, i + 1, left - 1) } else { i }
+  } else {
+    i
+  }
+}
+
+// The end of the last character of `s` that may be complete. `k`: how many bytes from the end the look goes back.
+fn vwc.whole_end(ref s: Str, k: i64) -> i64 decreases 4 - k {
+  let n = Str.len(s);
+  let b = text.byte_at(s, n - k);
+  if n <= k || 3 < k || b < 128 {
+    n
+  } else if text.is_tail(b) {
+    vwc.whole_end(s, k + 1)
+  } else {
+    let size = if b < 224 { 2 } else if b < 240 { 3 } else { 4 };
+    if k < size { n - k } else { n }
+  }
+}
+
+// `code`: why reading ended early, or 0.
+type vwc.Result { result(c: vwc.Count, code: i64) }
+
+// Counts what comes from `h`, at most `most` bytes, but whole characters. `skip`: whether bytes at the beginning belong to a character
+// in front of it.
+proc vwc.stream(ref h: io.Handle, o: vwc.Options, most: i64, skip: Bool) -> vwc.Result {
+  // The first byte of `s` stands for what was before; bytes of a character that is not complete stay for the next round.
+  loop (
+    s: Str = " ", c: vwc.Count = vwc.nothing(), left: i64 = most, skip: Bool = skip
+  ) -> vwc.Result {
+    let kept = Str.len(s);
+    let step = std.max(4, std.min(left, 131072));
+    match io.read_text_once(h, s, step) {
+      error(s, code) => {
+        if code == io.interrupted() {
+          continue(s, c, left, skip)
+        } else {
+          Str.drop(s);
+          break(vwc.Result.result(c, code))
+        }
+      },
+      ok(s, count) => {
+        let n = Str.len(s);
+        // The place where the next piece begins. Of what stands there it leaves out up to three bytes that can only end a character.
+        let stop = kept + left;
+        let last = count == 0 || stop <= n - 3;
+        if !last && stop <= n {
+          continue(s, c, stop - n, skip)
+        } else {
+          let from = std.max(1, if skip { vwc.after_tails(s, 1, 3) } else { 1 });
+          let end = if stop <= n {
+            vwc.after_tails(s, stop, 3)
+          } else if last {
+            n
+          } else {
+            vwc.whole_end(s, 1)
+          };
+          let c = if vwc.simple(o) {
+            let lines = c.lines + search.count(s, 10, from, end);
+            c with { lines = lines, bytes = c.bytes + end - from }
+          } else if encoding.utf8_end(s) < end {
+            vwc.slowly(s, from, end, c)
+          } else {
+            vwc.quickly(s, from, end, c, end)
+          };
+          let c = if o.width { vwc.measure(s, from, end, c) } else { c };
+          if last {
+            Str.drop(s);
+            break(vwc.Result.result(c, 0))
+          } else {
+            let rest = text.slice(s, end, n);
+            let s = Str.concat(
+              text.push_byte(text.clear(s), if c.ends == 1 { 'x' } else { ' ' }), rest
+            );
+            Str.drop(rest);
+            continue(s, c, left - count, false)
+          }
+        }
+      },
+    }
+  }
+}
+
+proc vwc.piece(ref path: Str, o: vwc.Options, from: i64, most: i64) -> vwc.Result {
+  match fs.open(path) {
+    error(code) => vwc.Result.result(vwc.nothing(), code),
+    ok(h) => {
+      let r = match if from == 0 { io.Value.ok(0) } else { fs.seek(h, from) } {
+        error(code) => vwc.Result.result(vwc.nothing(), code),
+        ok(_) => vwc.stream(h, o, most, 0 < from),
+      };
+      io.close(h);
+      r
+    },
+  }
+}
+
+fn vwc.join_results(a: vwc.Result, b: vwc.Result) -> vwc.Result {
+  vwc.Result.result(vwc.join(a.c, b.c), if a.code == 0 { b.code } else { a.code })
+}
+
+fn vwc.all() -> i64 { 4611686018427387904 }
+
+// How many bytes one processor counts.
+fn vwc.grain() -> i64 { 4194304 }
+
+// The last piece goes on to the end of the file, wherever that is by then.
+proc vwc.pieces(ref path: Str, o: vwc.Options, lo: i64, hi: i64, count: i64) -> vwc.Result {
+  if par.whole(lo, hi, 1) {
+    vwc.piece(path, o, lo * vwc.grain(), if hi == count { vwc.all() } else { vwc.grain() })
+  } else {
+    let mid = par.middle(lo, hi);
+    par let a = vwc.pieces(path, o, lo, mid, count), b = vwc.pieces(path, o, mid, hi, count);
+    vwc.join_results(a, b)
+  }
+}
+
+// The number of bytes alone, which the system knows for most files. Not for those that it makes when they are read: they say 0 or
+// a whole page.
+proc vwc.only_size(ref h: io.Handle, o: vwc.Options, size: i64) -> vwc.Result {
+  let at = match fs.position(h) {
+    ok(n) => n,
+    error(_) => 0,
+  };
+  let near = if i64.and(size, 4095) == 0 { size - 4096 } else { size };
+  if at < near {
+    match fs.seek(h, near) {
+      ok(_) => {
+        let r = vwc.stream(h, o, vwc.all(), false);
+        vwc.Result.result(r.c with { bytes = r.c.bytes + near - at }, r.code)
+      },
+      error(_) => vwc.stream(h, o, vwc.all(), false),
+    }
+  } else {
+    vwc.stream(h, o, vwc.all(), false)
+  }
+}
+
+// What there is about a file before it is read. `size`: 0 if it does not say.
+type vwc.File { file(kind: i64, size: i64, code: i64) }
+
+proc vwc.look(ref path: Str) -> vwc.File {
+  let r = if path == "-" {
+    match io.stdin() {
+      error(code) => fs.Metadata.error(code),
+      ok(h) => {
+        let r = fs.metadata_of_handle(h);
+        io.close(h);
+        r
+      },
+    }
+  } else {
+    fs.metadata(path)
+  };
+  match r {
+    ok(kind, size, _, _) => vwc.File.file(kind, size, 0),
+    error(code) => vwc.File.file(0, 0, code),
+  }
+}
+
+proc vwc.file(ref path: Str, o: vwc.Options, f: vwc.File) -> vwc.Result {
+  let plain = f.kind == fs.file();
+  let only = o.bytes && vwc.columns(o) == 1 && plain && 0 < f.size;
+  if path == "-" {
+    match io.stdin() {
+      error(code) => vwc.Result.result(vwc.nothing(), code),
+      ok(h) => {
+        let r = if only { vwc.only_size(h, o, f.size) } else { vwc.stream(h, o, vwc.all(), false) };
+        io.close(h);
+        r
+      },
+    }
+  } else if only {
+    match fs.open(path) {
+      error(code) => vwc.Result.result(vwc.nothing(), code),
+      ok(h) => {
+        let r = vwc.only_size(h, o, f.size);
+        io.close(h);
+        r
+      },
+    }
+  } else if plain && 2 * vwc.grain() <= f.size && !o.width {
+    let count = i64.div(f.size, vwc.grain());
+    vwc.pieces(path, o, 0, count, count)
+  } else {
+    vwc.piece(path, o, 0, vwc.all())
+  }
+}
+
+// ----- Output -----
+
+fn vwc.digits(n: i64, k: i64) -> i64 decreases n {
+  if 10 <= n { vwc.digits(i64.div(n, 10), k + 1) } else { k }
+}
+
+fn vwc.spaces(s: Str, n: i64) -> Str decreases n {
+  if 0 < n { vwc.spaces(Str.push(s, ' '), n - 1) } else { s }
+}
+
+fn vwc.column(s: Str, show: Bool, n: i64, width: i64) -> Str {
+  if show {
+    let s = if Str.len(s) == 0 { s } else { Str.push(s, ' ') };
+    std.push_i64(vwc.spaces(s, width - vwc.digits(n, 1)), n)
+  } else {
+    s
+  }
+}
+
+proc vwc.line(o: vwc.Options, c: vwc.Count, width: i64, ref name: Str) {
+  let s = vwc.column("", o.lines, c.lines, width);
+  let s = vwc.column(s, o.words, c.words, width);
+  let s = vwc.column(s, o.chars, c.chars, width);
+  let s = vwc.column(s, o.bytes, c.bytes, width);
+  let s = vwc.column(s, o.width, c.most, width);
+  let s = if Str.len(name) == 0 { s } else { Str.concat(Str.push(s, ' '), name) };
+  std.print_line(s);
+}
+
+// As wide as the size of all files together, so that the columns are straight before anything is counted.
+fn vwc.width(ref files: vec.Vec(vwc.File), i: i64, total: i64, least: i64) -> i64
+  where 0 <= i decreases vec.len(files) - i {
+  if i < vec.len(files) {
+    let f = files[i];
+    if f.code != 0 {
+      vwc.width(files, i + 1, total, least)
+    } else if f.kind == fs.file() {
+      vwc.width(files, i + 1, total + f.size, least)
+    } else {
+      vwc.width(files, i + 1, total, 7)
+    }
+  } else {
+    std.max(vwc.digits(total, 1), least)
+  }
+}
+
+proc vwc.all_files(
+  ref paths: vec.Vec(Str), ref files: vec.Vec(vwc.File), o: vwc.Options
+) -> vec.Vec(vwc.Result) {
+  par.blocks(
+    files, 0, vec.len(paths), 1, proc(ref files, lo, hi) => {
+      if 0 <= lo && lo < hi && lo < vec.len(paths) && lo < vec.len(files) {
+        let f = files[lo];
+        vec.push(vec.new(vwc.Result), vwc.file(paths[lo], o, f))
+      } else {
+        vec.new(vwc.Result)
+      }
+    },
+    proc(a, b) => {
+      let r = vec.fold(b, a, fn(a, x) => vec.push(a, x));
+      vec.drop(b);
+      r
+    },
+  )
+}
+
+// The names in a text, each with a zero byte behind it.
+proc vwc.names(ref s: Str) -> vec.Vec(Str) {
+  loop (i: i64 = 0, v: vec.Vec(Str) = vec.new()) -> vec.Vec(Str) {
+    if i < Str.len(s) {
+      let end = option.or(text.find_byte(s, 0, i), Str.len(s));
+      continue(end + 1, vec.push(v, text.slice(s, i, end)))
+    } else {
+      break(v)
+    }
+  }
+}
+
+proc vwc.complain(ref name: Str, code: i64) {
+  let why = io.message(code);
+  io.eprint_line($"vwc: {name}: {why}");
+  Str.drop(why);
+}
+
+// Counts the files and prints a line for each. `total`: 0 a line with the sums if there are more files, 1 always, 2 nothing else, 3 never. The status.
+proc vwc.report(ref paths: vec.Vec(Str), o: vwc.Options, total: i64, listed: Bool) -> i64 {
+  let n = vec.len(paths);
+  let files = loop (i: i64 = 0, v: vec.Vec(vwc.File) = vec.new()) -> vec.Vec(vwc.File)
+    where 0 <= i {
+    if i < vec.len(paths) { continue(i + 1, vec.push(v, vwc.look(paths[i]))) } else { break(v) }
+  };
+  let results = vwc.all_files(paths, files, o);
+  let width = if total == 2 || listed || n == 1 && vwc.columns(o) == 1 {
+    1
+  } else {
+    vwc.width(files, 0, 0, 1)
+  };
+  let r = loop (i: i64 = 0, all: vwc.Count = vwc.nothing(), bad: Bool = false) -> vwc.Result
+    where 0 <= i {
+    if i < vec.len(results) && i < vec.len(paths) {
+      let result(c, code) = results[i];
+      if code != 0 { vwc.complain(paths[i], code) }
+      // A directory can be opened and not read: that is worth a line, as in `wc`.
+      if total != 2 && (code == 0 || code == io.is_directory()) { vwc.line(o, c, width, paths[i]) }
+      continue(i + 1, vwc.sum(all, c), bad || code != 0)
+    } else {
+      break(vwc.Result.result(all, if bad { 1 } else { 0 }))
+    }
+  };
+  vec.drop(files);
+  vec.drop(results);
+  if total == 1 || total == 2 || total == 0 && 1 < n {
+    vwc.line(o, r.c, width, if total == 2 { "" } else { "total" })
+  }
+  r.code
+}
+
+// The standard input, which is printed without a name.
+proc vwc.unnamed(o: vwc.Options, total: i64) -> i64 {
+  let f = vwc.look("-");
+  let result(c, code) = vwc.file("-", o, f);
+  if code != 0 { vwc.complain("-", code) }
+  let width = if total == 2 || vwc.columns(o) == 1 {
+    1
+  } else if f.kind == fs.file() {
+    vwc.digits(f.size, 1)
+  } else {
+    7
+  };
+  if total != 2 { vwc.line(o, c, width, "") }
+  if total == 1 { vwc.line(o, c, width, "total") } else if total == 2 { vwc.line(o, c, width, "") }
+  if code == 0 { 0 } else { 1 }
+}
+
+fn vwc.when(ref s: Str) -> i64 {
+  match s {
+    "auto" => 0,
+    "always" => 1,
+    "only" => 2,
+    "never" => 3,
+    _ => -1,
+  }
+}
+
+proc main() -> i64 {
+  let p = args.program("vwc", "Counts lines, words and bytes of files.");
+  let added(p, lines) = args.flag(p, "lines", "l", "Prints the number of line feeds.");
+  let added(p, words) = args.flag(p, "words", "w", "Prints the number of words.");
+  let added(p, chars) = args.flag(p, "chars", "m", "Prints the number of characters of UTF-8.");
+  let added(p, bytes) = args.flag(p, "bytes", "c", "Prints the number of bytes.");
+  let added(p, longest) = args.flag(
+    p, "max-line-length", "L", "Prints how many columns the longest line takes."
+  );
+  let added(p, from) = args.option(
+    p, "files0-from", "", "F",
+    "Reads the names of the files from F, or from the standard input for -, each with a zero byte behind it.",
+  );
+  let added(p, total) = args.option(
+    p, "total", "", "WHEN", "Prints the sums: auto (for several files), always, only or never."
+  );
+  let p = args.preset(p, "auto");
+  let added(p, files) = args.positional(p, "FILE", "What to read; - is the standard input.");
+  match args.read(args.many(args.optional(p))) {
+    stop(status) => status,
+    ok(a) => {
+      let none = !args.has(a, lines) && !args.has(a, words) && !args.has(a, chars)
+        && !args.has(a, bytes) && !args.has(a, longest);
+      let o = vwc.Options.options(
+        none || args.has(a, lines), none || args.has(a, words), args.has(a, chars),
+        none || args.has(a, bytes), args.has(a, longest)
+      );
+      let how = args.or(a, total, "");
+      let when = vwc.when(how);
+      let list = args.get(a, from);
+      let paths = args.texts(a, files);
+      args.free_result(a);
+      let status = if when < 0 {
+        io.eprint_line($"vwc: --total is auto, always, only or never, not {how}");
+        option.free(list, Str.drop);
+        1
+      } else {
+        match list {
+          none => if vec.len(paths) == 0 {
+            vwc.unnamed(o, when)
+          } else {
+            vwc.report(paths, o, when, false)
+          },
+          some(name) => {
+            let r = if 0 < vec.len(paths) {
+              io.eprint_line("vwc: there can be no files beside --files0-from");
+              1
+            } else {
+              match if name == "-" { io.read_stdin() } else { fs.read(name) } {
+                error(code) => {
+                  vwc.complain(name, code);
+                  1
+                },
+                ok(s) => {
+                  let v = vwc.names(s);
+                  Str.drop(s);
+                  let r = vwc.report(v, o, when, name == "-");
+                  vec.free_all(v, Str.drop);
+                  r
+                },
+              }
+            };
+            Str.drop(name);
+            r
+          },
+        }
+      };
+      Str.drop(how);
+      vec.free_all(paths, Str.drop);
+      status
+    },
+  }
+}

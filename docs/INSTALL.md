@@ -14,6 +14,12 @@ If the second line says that there is no such command, `~/.local/bin` is not in 
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
+The [tools that are written in Vow](../apps/README.md), such as `vgrep` and `vjq`, come with
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh -s -- --tools
+```
+
 To try Vow without installing it, use the [playground](https://xnetcat.github.io/vow/play/).
 
 ## Which systems
@@ -34,7 +40,7 @@ To try Vow without installing it, use the [playground](https://xnetcat.github.io
 |---|---|
 | `VOW_VERSION` | the release to install, such as `v0.1.0` |
 | `VOW_INSTALL_DIR` | the directory for `vow` |
-| `VOW_BASE_URL` | the address of the archive and `SHA256SUMS` |
+| `VOW_BASE_URL` | the address of the archives and `SHA256SUMS` |
 
 **By hand.**
 
