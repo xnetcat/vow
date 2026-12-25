@@ -1,0 +1,137 @@
+// Classes of characters beyond ASCII, the same ones that `iswalpha` and its like of glibc have for UTF-8.
+import "classes.vow";
+import "std/intmap.vow";
+import "std/text.vow";
+import "std/unicode.vow";
+import "std/vec.vow";
+
+type posix.Range { range(lo: i64, hi: i64) }
+
+type posix.Number { number(n: i64, next: i64) }
+
+fn posix.number_in(ref s: Str, i: i64, n: i64, left: i64) -> posix.Number decreases left {
+  let b = text.byte_at(s, i);
+  if left <= 0 || b < 0 {
+    posix.Number.number(0, i + 1)
+  } else if b in 'A'..='Z' {
+    posix.Number.number(26 * n + (b - 'A'), i + 1)
+  } else {
+    posix.number_in(s, i + 1, 26 * n + (if b < 'A' { b - '0' } else { b - 'a' + 10 }), left - 1)
+  }
+}
+
+// Adds the ranges of a text of `classes.vow`; `turned`: those between them, up to the last character.
+proc posix.add_table(v: vec.Vec(posix.Range), ref s: Str, turned: Bool) -> vec.Vec(posix.Range) {
+  loop (i: i64 = 0, c: i64 = 128, v: vec.Vec(posix.Range) = v) -> vec.Vec(posix.Range) {
+    if i < Str.len(s) {
+      let gap = posix.number_in(s, i, 0, 8);
+      let size = posix.number_in(s, gap.next, 0, 8);
+      let lo = c + gap.n;
+      let hi = lo + size.n;
+      continue(size.next, hi, vec.push(v, if turned { posix.Range.range(c, lo - 1) } else { posix.Range.range(lo, hi - 1) }))
+    } else {
+      break(if turned { vec.push(v, posix.Range.range(c, 1114111)) } else { v })
+    }
+  }
+}
+
+// Whether `c`, from 128 on, is a letter or a digit.
+fn posix.alpha_from(c: i64, i: i64, at: i64, left: i64) -> Bool decreases left {
+  let gap = posix.number_in(posix.alpha, i, 0, 8);
+  let size = posix.number_in(posix.alpha, gap.next, 0, 8);
+  let lo = at + gap.n;
+  if left <= 0 || c < lo || Str.len(posix.alpha) <= i {
+    false
+  } else if c < lo + size.n {
+    true
+  } else {
+    posix.alpha_from(c, size.next, lo + size.n, left - 1)
+  }
+}
+
+fn posix.is_alpha(c: i64) -> Bool { posix.alpha_from(c, 0, 128, 2000) }
+
+fn posix.with_range_of(v: vec.Vec(posix.Range), lo: i64, hi: i64) -> vec.Vec(posix.Range) { vec.push(v, posix.Range.range(lo, hi)) }
+
+fn posix.add_spaces(v: vec.Vec(posix.Range)) -> vec.Vec(posix.Range) {
+  let add = posix.with_range_of;
+  add(add(add(add(add(v, 5760, 5760), 8192, 8198), 8200, 8202), 8287, 8287), 12288, 12288)
+}
+
+// The part of the range without space and control characters.
+proc posix.add_marks(v: vec.Vec(posix.Range), lo: i64, hi: i64) -> vec.Vec(posix.Range) {
+  loop (v: vec.Vec(posix.Range) = v, lo: i64 = lo) -> vec.Vec(posix.Range) {
+    let space = fn(c: i64) => c < 160 || c == 5760 || c in 8192..8203 && c != 8199 || c == 8232 || c == 8233 || c == 8287 || c == 12288;
+    // The next one that is left out.
+    let next = if lo <= 5760 {
+      5760
+    } else if lo <= 8198 {
+      std.max(lo, 8192)
+    } else if lo <= 8202 {
+      std.max(lo, 8200)
+    } else if lo <= 8233 {
+      std.max(lo, 8232)
+    } else if lo <= 8287 {
+      8287
+    } else if lo <= 12288 {
+      12288
+    } else {
+      1114112
+    };
+    if hi < lo {
+      break(v)
+    } else if space(lo) {
+      continue(v, if lo < 160 { 160 } else { lo + 1 })
+    } else if hi < next {
+      break(posix.with_range_of(v, lo, hi))
+    } else {
+      continue(posix.with_range_of(v, lo, next - 1), next)
+    }
+  }
+}
+
+// Adds the characters from 128 on that are in the class `[:NAME:]`. `w` is a letter, a digit or `_`. The second result: the ranges have to be
+// taken away from others.
+proc posix.add_wide(v: vec.Vec(posix.Range), ref name: Str) -> vec.Vec(posix.Range) {
+  let add = posix.with_range_of;
+  match name {
+    "alpha" => posix.add_table(v, posix.alpha, false),
+    "alnum" => posix.add_table(v, posix.alpha, false),
+    "w" => posix.add_table(v, posix.alpha, false),
+    "upper" => posix.add_table(v, posix.upper, false),
+    "lower" => posix.add_table(v, posix.lower, false),
+    "cntrl" => add(add(v, 128, 159), 8232, 8233),
+    "print" => add(add(v, 160, 8231), 8234, 1114111),
+    "space" => posix.add_spaces(add(v, 8232, 8233)),
+    "s" => posix.add_spaces(add(v, 8232, 8233)),
+    "blank" => posix.add_spaces(v),
+    "graph" => add(
+      add(add(add(add(add(add(add(v, 160, 5759), 5761, 8191), 8199, 8199), 8203, 8231), 8234, 8286), 8288, 12287), 12289, 1114111), 160, 160
+    ),
+    // What is neither a letter nor space nor a control character.
+    "punct" => {
+      let others = posix.add_table(vec.new(), posix.alpha, true);
+      let v = for x in others with v: vec.Vec(posix.Range) = v { posix.add_marks(v, x.lo, x.hi) };
+      vec.drop(others);
+      v
+    }
+    _ => v,
+  }
+}
+
+// Adds the characters beyond ASCII that differ from those of the range only in their size.
+proc posix.add_other_sizes(v: vec.Vec(posix.Range), lo: i64, hi: i64) -> vec.Vec(posix.Range) {
+  // The last one with two sizes is 125251, and there are none between 72000 and 93000 or among ideographs.
+  loop (c: i64 = lo, v: vec.Vec(posix.Range) = v) -> vec.Vec(posix.Range) {
+    if hi < c || 125251 < c {
+      break(v)
+    } else if c in 11600..42500 || c in 44032..64000 {
+      continue(if c < 42500 { 42500 } else { 64000 }, v)
+    } else {
+      let up = unicode.upper_char(c);
+      let low = unicode.lower_char(c);
+      let v = if up != c && 127 < up { posix.with_range_of(v, up, up) } else { v };
+      continue(c + 1, if low != c && 127 < low { posix.with_range_of(v, low, low) } else { v })
+    }
+  }
+}
