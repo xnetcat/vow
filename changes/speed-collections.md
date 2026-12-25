@@ -8,4 +8,4 @@
 - **Sorted maps** (`std/ordmap.vow`): a look-up in a map of a million keys takes 0.86 of the time, and small maps no more than before.
 - **`vjq`** (`examples/tools/vjq`): a file with one large value was read twice, once only to see whether there is a value on each line. It
   is read once now, names that are surely different are not compared, and long numbers are not written anew. On 30 MB,
-  `map(select(.public)) | length` takes 0.45 of the cycles, `.` 0.6, and JSON on lines 0.75.
+  `map(select(.public)) | length` takes 0.45 of the cycles, `.` 0.65, and JSON on lines 0.7 to 0.85.

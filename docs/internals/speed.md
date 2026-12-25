@@ -398,3 +398,57 @@ The optimiser and the allocator:
 - Two stores of 8 bytes that are read again as one pair: the processor waits 21 cycles until both are in the cache. The
   cost model does not count this; no program here does it in a loop.
 - `std/text.vow` on top of `std/sort.vow`: checking each program with text would take ten times as long.
+
+## 9. Large numbers, collections and `vjq`
+
+Measured on x86-64 with AVX2, in millions of cycles of the program (the least of several runs on a busy machine), against the same
+program in Rust. "Before" is the library of 25 December 2026.
+
+| | before | now | Rust |
+|---|---:|---:|---:|
+| `bigint`: 3,000 bits multiplied | 188 | 107 | 136 |
+| 300,000 bits multiplied | 269 | 153 | 127 |
+| 6,000 by 3,000 bits divided | 350 | 189 | 287 |
+| a power modulo 2,000 bits | 268 | 155 | 163 |
+| 9,500 digits printed | 133 | 67 | 82 |
+| 9,500 digits read | 67 | 40 | 41 |
+| 5,000,000 numbers, `sort.vec` | 1,729 | 1,464 | 1,053 |
+| the same, `sort.by_key` | | 1,180 | 1,053 |
+| `sorting`, 300,000 records | 368 | 362 | 380 |
+| `ordmap`, a million keys | 8,311 | 7,983 | 6,542 |
+
+A digit of `bigint` has 28 bits, so that its proofs are about products that fit into 64 bits. The rows of a product are added four at
+a time and the carry goes on only every 32 rows. Rust's crate `num-bigint` has digits of 64 bits and the instruction that
+multiplies them to 128, which is why it stays ahead for the longest numbers.
+
+What is still slower than Rust, and why:
+
+- **`sort.vec`**: Rust takes one element out of the vector and moves the others around the gap, one load and one store for each. Here all is
+  exchanges, two of each, because the proof that the result has the same elements is a list of exchanges.
+- **`ordmap`**: a node has its keys, values and children in three blocks and Rust has them in one. Each level costs two more reads that
+  wait for memory. One block needs an array with places that hold nothing, which a linear type cannot have.
+- **`heap`** (8.8 Gcycles against 6.8): four fifths of the time are one chain of cache misses, from an item to the two below it. A
+  quarter of these pairs lie across two lines of the cache, because the items of a vector begin 16 bytes behind its block. Rust moves a gap
+  down and writes each item once.
+- **`deque`** (1,280 against 1,070): the window that slides is level (800 against 810). In the plain queue the lengths of both vectors are in
+  memory and change at every step, 6 cycles for each step where Rust has them in registers and needs 3.
+- **`vjq`** reads all of a text into numbers on a tape. `bjq` keeps the places of values and looks inside of those that the filter asks for.
+  With 30 MB `vjq` takes 1.2 to 1.3 times its cycles for one large value and 1.8 to 2.6 times for a value on each line, half of them for
+  `select(.tags | contains(["story"]))`, and a fifth for `sort_by` and `group_by`.
+
+What is missing in the code generator:
+
+- `min(a, min(b, c) + 1)` in a loop where `c` is the result of the turn before. As `min(min(a, b + 1), c + 1)` the chain is two steps
+  shorter: `editdist` takes 435 million cycles instead of 708, and Rust 442. The two differ when `c + 1` wraps around, so the
+  optimiser needs to know a range for `c`.
+- A product of 64 bits in AVX2 by a factor that all elements share. `matmul` uses one more instruction for each four than clang does
+  with `-march=native` (387 against 346).
+- The length of a vector in a register while a loop pushes and pops. `deque` needs it, and so does every loop that appends.
+
+What was tried and left out:
+
+- Four exchanges in each turn when a queue turns its vector around: no difference, since the time goes to the lengths.
+- Halves alone in the nodes of `ordmap` with a branch or without: the compiler makes the same code of both. By eights first, the
+  processor guesses the way and reads the next line of the cache early; 0.86 of the cycles for look-ups in a million keys, and no more in maps with
+  5 to 5,000 keys, of numbers or strings.
+- Other limits in `sort.by_key` (parts of 128 to 8,192 elements left to `sort.quick`): within 5% of each other.
