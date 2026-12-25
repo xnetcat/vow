@@ -9,8 +9,9 @@ use vow_kernel::Env;
 use vow_recheck::Rechecker;
 use vow_syntax::{parse_file, Globals, ParseOptions};
 
-/// The declarations of `src` that the kernel accepts, all of which the second checker has to accept, and the codes for the others.
-fn check(src: &str) -> Vec<(String, Result<(), String>)> {
+/// The declarations of `src` that the kernel accepts, all of which the second checker has to accept, and for the others the code
+/// and the notes.
+fn check(src: &str) -> Vec<(String, Result<(), Vec<String>>)> {
     let mut files = std_sources();
     if let Some(rest) = src.strip_prefix("import \"std/vec.vow\";\n") {
         files.extend(["std/eq.vow", "std/vec.vow"].map(|f| (std::fs::read_to_string(common::repo().join(f)).expect(f), true)));
@@ -24,7 +25,7 @@ fn check(src: &str) -> Vec<(String, Result<(), String>)> {
         let opts = ParseOptions { allow_builtin: *builtin, visible: None };
         out.clear();
         for d in parse_file(&mut g, i as u32, s, &opts).unwrap_or_else(|e| panic!("{e:?}\n{s}")) {
-            let checked = env.check_decl(&d).map_err(|e| e[0].code.to_string());
+            let checked = env.check_decl(&d).map_err(|e| [vec![e[0].code.to_string()], e[0].notes.clone()].concat());
             if let Ok(d) = &checked {
                 rc.add(d).unwrap_or_else(|e| panic!("only the second checker rejects `{}`: {e:?}\n{}", d.name(), text(s, d)));
             }
@@ -51,9 +52,9 @@ fn programs(part: usize) {
             assert!(before.iter().all(|r| r.1.is_ok()), "{head}: {results:?}");
             match (&last.1, head.ends_with(" no")) {
                 (Ok(()), false) => {}
-                (Err(code), true) => assert!(code == "E2034" || code == "E2035", "{head}: {code}"),
+                (Err(e), true) => assert!(["E2034", "E2035"].contains(&&*e[0]), "{head}: {e:?}"),
                 (Ok(()), true) => panic!("{head} is false and was accepted"),
-                (Err(code), false) => panic!("{head} is not proved: {code}"),
+                (Err(e), false) => panic!("{head} is not proved: {e:?}"),
             }
         }
     });
@@ -77,6 +78,58 @@ fn programs_3() {
 #[test]
 fn programs_4() {
     programs(3);
+}
+
+// ----- Messages -----
+
+/// What the last declaration of `src` fails with.
+fn notes(src: &str) -> Vec<String> {
+    check(src).pop().and_then(|r| r.1.err()).unwrap_or_else(|| panic!("accepted:\n{src}"))
+}
+
+const LISTS: &str = "type L { nil, cons(n: i64, l: L) }
+fn len(l: L) -> i64 { match l { nil => 0, cons(n, r) => len(r) + 1 } }
+fn app(a: L, b: L) -> L { match a { nil => b, cons(n, r) => L.cons(n, app(r, b)) } }
+fn onto(l: L, on: L) -> L { match l { nil => on, cons(n, r) => onto(r, L.cons(n, on)) } }
+";
+
+/// A lemma that a message says `auto` proves and then uses does both.
+#[test]
+fn the_lemma_of_a_message_can_be_pasted() {
+    vow_kernel::with_big_stack(|| {
+        let need = "fn need(a: L, b: L, ghost h: Eq(i64, len(app(a, b)), len(a) + len(b))) -> i64 { 0 }\n";
+        let goals = [
+            "fn use(a: L, b: L, n: i64) -> i64 where 0 <= n { need(a, b, auto) }\n",
+            "fn use(a: L, b: L, c: L) -> i64 { ghost let _: Eq(L, app(app(a, b), c), app(a, app(b, c))) = auto; 0 }\n",
+        ];
+        for goal in goals {
+            let notes = notes(&format!("{LISTS}{need}{goal}"));
+            let hint =
+                notes.iter().find_map(|n| n.strip_prefix("hint: declare this lemma before, which `auto` proves and then uses here: `"));
+            let lemma = hint.and_then(|h| h.strip_suffix('`')).unwrap_or_else(|| panic!("{notes:?}"));
+            assert!(!notes.iter().any(|n| n.starts_with("the goal is false")), "it is true: {notes:?}");
+            let all = check(&format!("{LISTS}{need}{lemma}\n{goal}"));
+            assert!(all.iter().all(|r| r.1.is_ok()), "{lemma}: {all:?}");
+        }
+    });
+}
+
+#[test]
+fn a_message_has_the_case_that_is_left_or_values() {
+    vow_kernel::with_big_stack(|| {
+        // It takes a statement about every list to put `l` onto. The message says so by the one that is left.
+        let said = notes(&format!("{LISTS}fn len_back(l: L) -> Eq(i64, len(onto(l, L.nil)), len(l)) {{ auto }}")).join("\n");
+        assert!(
+            said.contains("left to prove when `l` is `L.cons(n, l1)`: Eq(i64, len(onto(l1, L.cons(n, L.nil))), len(l1) + 1)"),
+            "{said}"
+        );
+        assert!(said.contains("its proof has to be written: `fn len_onto(ghost n: i64, ghost l1: L) ->"), "{said}");
+        // Values are computed, so the goal is false for them.
+        let said = notes(&format!("{LISTS}fn f(a: L, b: L) -> Eq(L, app(a, b), app(b, a)) {{ auto }}")).join("\n");
+        assert!(said.contains("the goal is false when a = L.cons(") && !said.contains("hint"), "{said}");
+        let said = notes(&format!("{LISTS}fn f(a: L, i: i64) -> Eq(i64, len(L.cons(i, a)), 1) where 0 <= i {{ auto }}")).join("\n");
+        assert!(said.contains("the goal is false, and the facts hold, when a = L.cons("), "{said}");
+    });
 }
 
 // ----- Random equations -----
