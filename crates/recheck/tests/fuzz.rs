@@ -27,6 +27,7 @@ use std::rc::Rc;
 
 use common::terms::*;
 use common::*;
+use vow_core::builtins::REFINED;
 use vow_core::{Decl, Mult, Name, Span, Term, TermRef};
 use vow_kernel::Env;
 use vow_recheck::Rechecker;
@@ -386,8 +387,32 @@ fn mutate(rng: &mut Rng, d: &Decl, p: &Pools, op: &str) -> Option<Decl> {
 /// multiplicities, the recorded scrutinee type, and `auto`, elaborated to `refl` or to
 /// itself behind the facts of the laws it used, `let ghost _ : fact = law ..; auto` (8.1).
 /// The rechecker solves without looking for laws, so it can miss the first `auto`; it must
-/// accept the second one, which `campaign` asks it.
+/// accept the second one, which `campaign` asks it. The kernel also writes the steps between a
+/// refinement type and what it refines: `x.self` for `x`, and `T.of(x, proof)`.
 fn same_term(a: &TermRef, b: &TermRef) -> bool {
+    same_shape(a, b) || converted(b).is_some_and(|x| same_term(a, x))
+}
+
+/// The `x` in `x.self` and in `T.of(x, proof)`.
+fn converted(t: &TermRef) -> Option<&TermRef> {
+    match &**t {
+        Term::Match { scrut, eq_name: None, arms, .. } => match arms.as_slice() {
+            [arm] if &*arm.ctor == REFINED && arm.binders.len() == 2 => matches!(*arm.body, Term::Var { idx: 1, .. }).then_some(scrut),
+            _ => None,
+        },
+        Term::App { fun, .. } => {
+            let Term::App { fun: head, arg, .. } = &**fun else { return None };
+            let mut head = head;
+            while let Term::App { fun, .. } = &**head {
+                head = fun;
+            }
+            matches!(&**head, Term::Global { name, .. } if name.strip_suffix(REFINED).is_some_and(|t| t.ends_with('.'))).then_some(arg)
+        }
+        _ => None,
+    }
+}
+
+fn same_shape(a: &TermRef, b: &TermRef) -> bool {
     match (&**a, &**b) {
         (Term::Auto { .. }, Term::Refl { .. }) => true,
         (Term::Auto { .. }, Term::Let { mult: Mult::Ghost, body, .. }) => same_term(a, body),
@@ -586,6 +611,44 @@ fn print(rep: &Report) {
 fn unexplained(rep: &Report) -> Vec<String> {
     let known = ["kernel-recomputes", "kernel-proves", "ownership-only"];
     rep.classes.keys().filter(|c| !known.iter().any(|k| c.starts_with(k))).cloned().collect()
+}
+
+/// Another variable in a type can be a value of a refinement where a number was. The kernel takes
+/// the number out of it, and the rechecker accepts what it wrote.
+#[test]
+fn a_refinement_where_a_number_was() {
+    let programs: Vec<Program> = corpus().into_iter().filter(|p| p.name.ends_with("bank.vow")).collect();
+    let written = vow_kernel::with_big_stack(move || {
+        let e = elaborate(&programs[0]).expect("bank.vow is right");
+        let (mut env, mut rc) = (Env::new(), Rechecker::new());
+        let at = e.decls.iter().position(|d| &**d.name() == "Moved").expect("`Moved` of bank.vow");
+        for d in &e.decls[..at] {
+            env.check_decl(d).expect("the kernel accepts it");
+            rc.add(d).expect("the rechecker accepts it");
+        }
+        let mut written = 0;
+        for nth in 0.. {
+            let mut seen = 0;
+            let m = map_terms(&e.decls[at], &mut |t| {
+                rewrite(t, &mut |x| {
+                    let Term::Var { idx, span } = &**x else { return None };
+                    seen += 1;
+                    (seen == nth + 1).then(|| mk(Term::Var { idx: idx + 1, span: *span }))
+                })
+            });
+            if seen <= nth {
+                break;
+            }
+            let m = rename(&m, &format!("Moved~m{nth}"));
+            if let (Ok(elab), Err(_)) = (env.check_decl(&m), rc.add(&m)) {
+                assert!(same_modulo_annotations(&m, &elab), "{m:?}\n{elab:?}");
+                rc.add(&rename(&elab, &format!("Moved~e{nth}"))).expect("the rechecker accepts what the kernel wrote");
+                written += 1;
+            }
+        }
+        written
+    });
+    assert!(written > 0, "no variable of `Moved` became a value of a refinement");
 }
 
 #[test]

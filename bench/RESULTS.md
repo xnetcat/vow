@@ -677,6 +677,7 @@ both, but for 4% in `ordmap`; `heap` and `ordmap` wait for memory, and their cyc
 - `regex`, 1.9 times, and 3.7 for the dates in it: every search first reads the text from its end and notes a state for each byte. In the
   copy of this loop where most of the time goes, the allocator leaves the counter in memory, which is loaded four times for each byte; on
   x86-64, too. For whole lines with a word (`errors`), which is looked for with vectors first, Vow takes 0.36 of Rust's cycles.
+  [Since then](#the-library-on-x86-64-25-december-2026) it reads the text once.
 - `base64`, 1.6 times: it makes the letters by arithmetic, eight at a time, and asks for room in front of each word. Rust has tables
   and a buffer whose length is known.
 - Of the tuned ports, `nbody` takes 1.5 times what tuned C takes, though with named vectors 1.14, and `matmul` 1.17. In `nbody` every step stores
@@ -761,6 +762,55 @@ processors, so the numbers compare the columns here, not this table with the fir
 - `sums.array` of [`std/sums.vow`](../docs/LIBRARY.md#stdsumsvow) adds 4,096 floats in 0.13 of the cycles of a plain loop.
 - Checking and compiling the 41 sources in `bench/apps` takes 0 to 5% more instructions than before, and 10% for the tuned `trees`, the
   most.
+
+## The library on x86-64, 25 December 2026
+
+`std/encoding.vow`, `std/regex.vow`, `std/json.vow`, `std/float.vow`, `std/csv.vow` and `std/deque.vow` before and after, by the same compiler.
+User cycles, the least of 2 to 5 interleaved runs, with a load of 8 to 28 from other work: differences below a tenth mean nothing.
+All programs of a row print the same.
+
+The programs in `apps/`, in millions of cycles:
+
+| App | before | now | Rust | now / Rust |
+|---|---:|---:|---:|---:|
+| base64 | 1602 | 663 | 984 (`base64` 0.22) | 0.67 |
+| regex | 3101 | 1313 | 2043 (`regex` 1) | 0.64 |
+| deque | 1351 | 1403 | 1099 (`VecDeque`) | 1.28 |
+
+`deque` takes 17% fewer instructions and as many cycles. The other two in every mode, in parts of the cycles
+that they took before:
+
+| App | AVX2 | x86-64 without AVX2 | `--no-simd` | WebAssembly in Node |
+|---|---:|---:|---:|---:|
+| base64 | 0.41 | 0.63 | 0.90 | 0.62 |
+| regex | 0.42 | 0.55 | 0.60 | 0.59 |
+
+200 times 1 MB, with a sum over the results (about 129) in each number:
+
+| | before | now | crates |
+|---|---:|---:|---|
+| `encoding.base64` | 789 | 314 | `base64` 447, `base64-simd` 0.8 199 |
+| `encoding.unbase64` | 1088 | 383 | `base64` 418, `base64-simd` 187 |
+| `encoding.hex` | 708 | 266 | `faster-hex` 0.10 244, `hex` 0.4 3547 |
+| `encoding.unhex` | 705 | 328 | `faster-hex` 301, `hex` 7337 |
+| UTF-8, characters of 1 to 4 bytes | 1359 | 123 | `simdutf8` 0.1 46, Rust's own 1209 |
+| UTF-8, all ASCII | 44 | 16 | `simdutf8` 15 |
+
+Base64 with a table of 16 bytes (`shuffle`) took 183 and 168 with AVX2, but 2.5 times as many as before without it and 7 times with
+`--no-simd`. A program cannot see which it runs on, so the library has the one way that is no slower anywhere.
+
+Twenty times one document of 2.2 to 2.6 MB, against `serde_json` 1 with its `Value`:
+
+| | read: before | now | serde_json | write: before | now | serde_json |
+|---|---:|---:|---:|---:|---:|---:|
+| records, mostly text | 1047 | 905 | 1230 | 429 | 408 | 359 |
+| the same, indented | 946 | 939 | 1290 | 348 | 370 | 315 |
+| pairs of floats with 15 digits | 995 | 794 | 923 | 956 | 863 | 371 |
+| whole numbers | 531 | 329 | 274 | 421 | 245 | 169 |
+
+`simdjson`, `fast_float` and a crate for CSV were not on the machine, so nothing here says how Vow compares with them. Reading 6 MB of
+CSV ten times takes 670 (730 before), and 3407 with the module `csv` of Python, which is written in C.
+`maps` was level with C before and is as it was. [`docs/VECTORS.md`](../docs/VECTORS.md#what-it-brings) has the regular expressions.
 
 ## Machine
 

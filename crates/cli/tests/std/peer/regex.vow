@@ -15,14 +15,12 @@ fn push_numbers(r: Str, ref v: vec.Vec(i64)) -> Str {
 }
 
 fn push_texts(r: Str, ref v: vec.Vec(Str)) -> Str {
-  vec.fold(
-    Str, Str, v, r, fn(r: Str, ref x: Str) => {
-      let h = encoding.hex(x);
-      let s = Str.concat(Str.push(r, ' '), h);
-      let u = Str.drop(h);
-      s
-    },
-  )
+  vec.fold(Str, Str, v, r, fn(r: Str, ref x: Str) => {
+    let h = encoding.hex(x);
+    let s = Str.concat(Str.push(r, ' '), h);
+    let u = Str.drop(h);
+    s
+  })
 }
 
 fn freed(r: Str, v: vec.Vec(Str)) -> Str {
@@ -53,7 +51,12 @@ fn answer_to(ref op: Str, ref r: regex.Regex, ref s: Str) -> Str {
     freed(push_texts("", v), v)
   } else {
     let v = regex.find_all(r, s);
-    let a = push_spans("ok", v);
+    let first = match regex.find(r, s) {
+      none => vec.len(v) == 0 && !regex.is_match(r, s),
+      some(from, to) => 0 < vec.len(v) && v[0].from == from && v[0].to == to
+        && regex.is_match(r, s),
+    };
+    let a = push_spans(if first { "ok" } else { "find, find_all and is_match differ" }, v);
     let u = vec.drop(regex.Span, v);
     if Str.eq(op, "groups") {
       let v = regex.captures(r, s, 0);
