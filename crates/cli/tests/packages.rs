@@ -127,16 +127,32 @@ const MAIN_USES_A: &str = "import \"pkg:a/a.vow\";\nproc main() -> i64 { io.prin
 fn a_new_package_tells_agents_how_to_work_in_it() {
     let w = World::new("pkg-agents");
     w.ok(".", &["new", "app"]);
+    w.ok(".", &["new", "dep"]);
     // The line stands for the other file in Claude Code.
     assert_eq!(w.read("app/CLAUDE.md"), "@AGENTS.md\n");
     let text = w.read("app/AGENTS.md");
-    let rules = text.lines().filter(|l| l.starts_with(|c: char| c.is_ascii_digit())).count();
-    assert_eq!((rules, text.lines().count()), (10, 12));
+    assert!(text.lines().count() <= 60, "{} lines", text.lines().count());
     assert!(!text.contains("NAME") && !text.contains("MAIN"), "{text}");
-    let commands: Vec<&str> = text.split('`').skip(1).step_by(2).filter_map(|c| c.strip_prefix("vow ")).collect();
+    let commands: Vec<&str> = text.split("```sh\n").nth(1).expect("commands").split("```").next().unwrap().lines().collect();
     assert!(commands.len() >= 6, "{commands:?}");
-    for line in commands.into_iter().filter(|l| *l != "add") {
-        w.ok("app", &line.replace("7:3", "4:20").split_whitespace().collect::<Vec<_>>());
+    for line in commands {
+        let line = line.split(" #").next().unwrap().replace("OTHER", "dep").replace("DIR", "../dep").replace("7:3", "4:20");
+        let args: Vec<&str> = line.split_whitespace().skip(1).collect();
+        w.ok("app", &args);
+    }
+    for named in text.split("`vow guide ").skip(1) {
+        let args: Vec<&str> = std::iter::once("guide").chain(named.split('`').next().unwrap().split_whitespace()).collect();
+        w.ok("app", &args);
+    }
+    // The files are in the layout that they are to be kept in.
+    w.ok("app", &["fmt", "--check", "app.vow", "main.vow", "tests.vow"]);
+    // A package without a `main` has no command that runs it.
+    for (kind, runs) in [("--cli", 1), ("--lib", 0), ("--server", 1), ("--page", 1)] {
+        w.ok(".", &["new", kind, &kind[2..]]);
+        let text = w.read(&format!("{}/AGENTS.md", &kind[2..]));
+        assert_eq!(text.lines().filter(|l| l.starts_with("vow ") && l.contains("vow run ")).count(), runs, "{kind}: {text}");
+        assert_eq!(text.contains("vow run serve.vow"), kind == "--page");
+        assert!(!text.contains("NAME") && !text.contains("MAIN"), "{text}");
     }
 }
 

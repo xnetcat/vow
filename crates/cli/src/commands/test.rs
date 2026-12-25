@@ -36,6 +36,7 @@ struct Args {
     files: Vec<String>,
     json: bool,
     filter: Option<String>,
+    exact: bool,
     /// `--timeout`; without it a test with parameters gets less for each case than one without gets.
     seconds: Option<u64>,
     memory: u64,
@@ -74,12 +75,16 @@ fn choices_text(tape: &[u64]) -> String {
     }
 }
 
+/// What is wrong with `--exact` alone.
+pub(super) const EXACT_ALONE: &str = "--exact is about the name that --filter gives";
+
 fn parse(argv: &[String]) -> Result<Args, Failure> {
     let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
     let mut a = Args {
         files: Vec::new(),
         json: false,
         filter: None,
+        exact: false,
         seconds: None,
         memory: DEFAULT_MEMORY_MIB,
         jobs: cpus.clamp(1, 4),
@@ -113,6 +118,7 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
             "--no-opt" => a.no_opt = true,
             "--rerun" => a.rerun = true,
             "--filter" => a.filter = Some(value(&mut it, arg)?),
+            "--exact" => a.exact = true,
             "--timeout" => a.seconds = Some(number(&mut it, arg, 86_400)?),
             "--memory" => a.memory = number(&mut it, arg, 1 << 20)?,
             "--jobs" => a.jobs = number(&mut it, arg, 256)? as usize,
@@ -129,6 +135,9 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
             s if s.starts_with('-') => return Err(Failure::Usage(format!("unknown option `{s}`"))),
             s => a.files.push(s.to_string()),
         }
+    }
+    if a.exact && a.filter.is_none() {
+        return Err(Failure::Usage(EXACT_ALONE.into()));
     }
     Ok(a)
 }
@@ -438,7 +447,8 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
         let contents = Contents::new(&checked, &loaded);
         let effects = (args.schedules.is_some() || args.order.is_some()).then(|| Effects::new(&checked, &loaded));
         let mut waiting = Vec::new();
-        let exactly = (args.replay.is_some() || args.order.is_some()) && tests.iter().any(|t| Some(&t.name) == args.filter.as_ref());
+        let one = (args.replay.is_some() || args.order.is_some()) && tests.iter().any(|t| Some(&t.name) == args.filter.as_ref());
+        let exactly = args.exact || one;
         for Test { name, property } in tests {
             if args.filter.as_ref().is_some_and(|f| if exactly { name != *f } else { !name.contains(f.as_str()) }) {
                 filtered += 1;

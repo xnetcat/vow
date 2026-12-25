@@ -8,7 +8,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use vow_cli::commands::{guide, help};
+use vow_cli::commands::{guide, help, remote};
+use vow_cli::effects::Effects;
 use vow_cli::files::write_file;
 use vow_cli::json::Json;
 use vow_cli::{
@@ -225,7 +226,24 @@ fn run() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let loaded = match load::load(&args.file, None, FIRST_USER_FILE) {
+    // From the network, a program is a file only while it is loaded.
+    let far = if remote::is_url(&args.file) {
+        if args.cmd == Cmd::Build {
+            complain!("vow: `vow build` takes a file; `vow run` and `vow check` take an address");
+            return ExitCode::from(2);
+        }
+        match remote::program(&args.file) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                complain!("vow: {e}");
+                return ExitCode::from(if args.cmd == Cmd::Run { RUN_NOT_STARTED } else { 2 });
+            }
+        }
+    } else {
+        None
+    };
+    let file = far.as_ref().map_or(args.file.clone(), |p| p.path.display().to_string());
+    let loaded = match load::load(&file, None, FIRST_USER_FILE) {
         Ok(l) => l,
         Err(e) => {
             match e {
@@ -249,7 +267,12 @@ fn run() -> ExitCode {
             return ExitCode::from(2);
         }
     }
+    let digest = far.map(|p| p.digest);
     let checked = check_loaded(checker(&args), &loaded);
+    if let Some(digest) = digest.filter(|_| checked.ok()) {
+        let reached = Effects::new(&checked, &loaded).reach(&["main".into()], &|_, _| false);
+        complain!("vow: {} (SHA-256 {digest}) reaches: {}", args.file.split('#').next().unwrap_or_default(), reached.kinds().words());
+    }
     match args.cmd {
         Cmd::Check => {
             report(&args, &checked, &checked.diags);

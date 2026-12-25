@@ -47,6 +47,7 @@ struct Args {
     commands: Vec<Vec<String>>,
     json: bool,
     filter: Option<String>,
+    exact: bool,
     /// How exact the median is to be, as a part of it.
     within: f64,
     /// The time for each.
@@ -65,6 +66,7 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
         commands: Vec::new(),
         json: false,
         filter: None,
+        exact: false,
         within: 0.01,
         seconds: 3.0,
         save: None,
@@ -93,6 +95,7 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
             "--no-recheck" => a.no_recheck = true,
             "--no-opt" => a.no_opt = true,
             "--filter" => a.filter = Some(value()?),
+            "--exact" => a.exact = true,
             "--within" => a.within = number(value()?, 0.01, 100.0)? / 100.0,
             "--seconds" => a.seconds = number(value()?, 0.01, 86_400.0)?,
             "--save" => a.save = Some(value()?.into()),
@@ -100,6 +103,9 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
             s if s.starts_with('-') => return Err(Failure::Usage(format!("unknown option `{s}`"))),
             s => a.files.push(s.to_string()),
         }
+    }
+    if a.exact && a.filter.is_none() {
+        return Err(Failure::Usage(super::test::EXACT_ALONE.into()));
     }
     if !a.commands.is_empty() && !a.files.is_empty() {
         return Err(Failure::Usage("either files with `bench` blocks, or programs after `--`".into()));
@@ -690,7 +696,7 @@ pub fn bench(argv: &[String]) -> Result<u8, Failure> {
             }
             let mut diags = Vec::new();
             for name in benches_of(&checked) {
-                if args.filter.as_ref().is_some_and(|f| !name.contains(f.as_str())) {
+                if args.filter.as_ref().is_some_and(|f| if args.exact { name != *f } else { !name.contains(f.as_str()) }) {
                     filtered += 1;
                     continue;
                 }

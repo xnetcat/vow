@@ -5,6 +5,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod bench;
 #[cfg(not(target_arch = "wasm32"))]
+mod completions;
+#[cfg(not(target_arch = "wasm32"))]
 mod doc;
 #[cfg(not(target_arch = "wasm32"))]
 mod effects;
@@ -13,9 +15,9 @@ pub mod expand;
 mod fmt;
 pub mod guide;
 pub mod help;
+pub mod library;
 #[cfg(not(target_arch = "wasm32"))]
 mod lint;
-pub mod library;
 pub mod lsp;
 #[cfg(not(target_arch = "wasm32"))]
 mod orders;
@@ -26,7 +28,11 @@ mod project;
 #[cfg(not(target_arch = "wasm32"))]
 mod property;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod remote;
+#[cfg(not(target_arch = "wasm32"))]
 mod test;
+#[cfg(not(target_arch = "wasm32"))]
+mod update;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod watch;
 
@@ -37,8 +43,24 @@ use std::process::ExitCode;
 use crate::complain;
 
 /// The commands handled here.
-pub const NAMES: &[&str] =
-    &["new", "add", "fetch", "test", "fmt", "expand", "effects", "query", "guide", "lsp", "bench", "lint", "profile", "doc"];
+pub const NAMES: &[&str] = &[
+    "new",
+    "add",
+    "fetch",
+    "test",
+    "fmt",
+    "expand",
+    "effects",
+    "query",
+    "guide",
+    "lsp",
+    "bench",
+    "lint",
+    "profile",
+    "doc",
+    "update",
+    "completions",
+];
 
 /// Why a command did not succeed.
 pub enum Failure {
@@ -71,6 +93,8 @@ pub fn run(argv: &[String]) -> ExitCode {
         Some("query") => lsp::query(rest),
         Some("guide") => guide::guide(rest),
         Some("lsp") => lsp::lsp(rest),
+        Some("update") => update::update(rest),
+        Some("completions") => completions::completions(rest),
         Some("effects") => effects::effects(rest),
         _ => Err(Failure::Usage("unknown command".into())),
     };

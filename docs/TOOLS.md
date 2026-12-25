@@ -330,3 +330,37 @@ together with the changes, none is written.
 
 Trying takes time: 0.1 s for the file above, 2 s for `std/html.vow` with 1365 lines, and 48 s for `std/ui.vow` with 1219, where one long proc has conditions that `auto` needs seconds
 for (a machine with 8 threads, half of which `vow lint` uses, that had other work to do).
+
+## A program from an address
+
+```sh
+vow run https://example.org/count.vow -- notes.txt
+```
+
+`vow run` and `vow check` take the address of a program of one file, which may import the library and nothing else. It is checked and built
+like any other. Before it starts, a line on the standard error says what it can reach, in the words of `vow effects`:
+
+```text
+vow: https://example.org/count.vow (SHA-256 5d1e..) reaches: files arguments output
+```
+
+With `#sha256=` and the digest behind the address, a file that is another one is refused. An address begins with `https://`, also after a
+redirection; `http://` is for this machine alone. `curl` or `wget` does the download. Nothing is kept: the next run gets the file again.
+
+## The newest release
+
+`vow update` gets the newest release for this system, compares the archive with its line in `SHA256SUMS`, starts the new `vow` once, and puts it in the place
+of the one that runs. `vow update --check` changes nothing and exits with 1 when there is a newer one. No other command asks for releases.
+
+The sums come from the same place as the archive: they find a broken download, and not a release that somebody has tampered with. A `vow` that cargo
+built or installed is left alone. `VOW_BASE_URL` is a directory with the archive and `SHA256SUMS` to use instead of GitHub, as for `install.sh`.
+
+## Completion in a shell
+
+`vow completions bash`, `zsh` or `fish` prints what the shell needs to complete commands, options and `.vow` files:
+
+```sh
+vow completions bash > ~/.local/share/bash-completion/completions/vow
+vow completions fish > ~/.config/fish/completions/vow.fish
+vow completions zsh > ~/.zfunc/_vow     # a directory in $fpath
+```

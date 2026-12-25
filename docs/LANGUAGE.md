@@ -1788,11 +1788,11 @@ README lists all that is trusted.
 vow check FILE [--json] [--watch] [--no-cache] [--no-recheck]
 vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader] [--symbols] [--no-cache] [--no-recheck]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
-vow run FILE [--no-opt] [--no-simd] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
-vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
+vow run FILE|URL [--no-opt] [--no-simd] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
+vow test [FILE...] [--filter TEXT] [--exact] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
          [--cases N] [--seed N] [--shrink S] [--replay CHOICES] [--schedules N] [--order ORDER]
          [--watch] [--no-cache] [--no-recheck] [--no-opt]
-vow bench [FILE...] [--filter TEXT] [--within PERCENT] [--seconds S] [--save DIR] [--against DIR] [--json] [--no-cache] [--no-recheck] [--no-opt]
+vow bench [FILE...] [--filter TEXT] [--exact] [--within PERCENT] [--seconds S] [--save DIR] [--against DIR] [--json] [--no-cache] [--no-recheck] [--no-opt]
 vow bench [--within PERCENT] [--seconds S] [--json] -- CMD.. [-- CMD..]...
 vow lint [FILE...] [--fix] [--rule NAME[,NAME]...] [--json] [--watch] [--no-cache] | vow lint --rules [--json]
 vow doc [FILE...] [-o DIR] [--markdown] [--check] [--json] [--no-cache]
@@ -1806,6 +1806,8 @@ vow new NAME [--cli | --lib | --server | --page]
 vow add NAME (--path DIR | --git URL --rev HASH) | vow fetch
 vow guide [TOPIC... | CODE... | --list]
 vow help [COMMAND] | vow COMMAND --help
+vow completions bash|zsh|fish
+vow update [--check]
 vow --version
 ```
 

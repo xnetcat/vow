@@ -168,6 +168,21 @@ macro_rules! template {
     ($dir:literal: $($file:literal),+) => { &[$(($file, include_str!(concat!("new/", $dir, "/", $file)))),+] };
 }
 
+impl Kind {
+    /// AGENTS.md, with the commands that work in such a package.
+    fn notes(&self) -> String {
+        const RUN: &str = "vow run MAIN -- ARG         # check, build and run it\n";
+        const PAGE: &str = "vow build MAIN --target web -o out --style style.css && vow run serve.vow   # build the page and serve it\n";
+        let text = include_str!("new/AGENTS.md");
+        let text = match self.option {
+            Some("--lib") => text.replace(RUN, ""),
+            Some("--page") => text.replace(RUN, PAGE),
+            _ => text.to_string(),
+        };
+        text.replace("MAIN", self.main)
+    }
+}
+
 const KINDS: &[Kind] = &[
     Kind {
         option: None,
@@ -222,7 +237,7 @@ pub fn new(args: &[String]) -> Result<u8, Failure> {
         (LOCK.to_string(), Lock::default().to_text()),
         (".gitignore".to_string(), named(IGNORED)),
         // For coding agents: most read AGENTS.md, Claude Code reads CLAUDE.md, where this line stands for the other file.
-        ("AGENTS.md".to_string(), named(&include_str!("new/AGENTS.md").replace("MAIN", kind.main))),
+        ("AGENTS.md".to_string(), named(&kind.notes())),
         ("CLAUDE.md".to_string(), "@AGENTS.md\n".to_string()),
     ];
     for (file, text) in kind.files {

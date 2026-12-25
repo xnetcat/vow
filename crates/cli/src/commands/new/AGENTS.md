@@ -1,4 +1,4 @@
-This package is written in Vow, which looks like Rust and is not. Read `vow guide` once before you write any of it.
+# Working in this project
 
 It is written in Vow, a small language in which the compiler proves every index and that each owned value is freed exactly once. It looks like
 Rust and is not Rust. Before you write any of it, run `vow guide instead library`: what to write for what you know from other languages, and the signatures
@@ -15,7 +15,7 @@ vow guide vec               # the functions of a library module; `vow guide vec.
 vow guide E2035             # an error, with a program that has it and its repair
 vow guide --list            # the parts of the guide, such as `strings`, `files`, `http`, `tests`
 vow query MAIN --at 7:3 # type, goal and scope at a place
-vow add NAME --path DIR     # a dependency; vow.pkg and vow.lock are written for you
+vow add OTHER --path DIR    # a dependency; vow.pkg and vow.lock are written for you
 ```
 
 ## How to work

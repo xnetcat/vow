@@ -16,3 +16,16 @@
 - `vow build --symbols` writes executables for Linux with the names of their functions and the lines of the declarations, for `perf`, `gdb` and `addr2line`.
 - `vow doc` writes the documentation of a package or of the library as pages with a search, or as Markdown: signatures with links, comments, the laws that are proved about
   each function, its assumptions, and what it reaches of the system. Examples in comments are run; one that does not hold is `E5101`.
+- `vow lsp` shows what `vow lint` finds, with the fixes as actions, after a file is opened or saved; the types that nobody wrote as inlay hints; and buttons that run a test, a
+  benchmark or `main`, for which the extension for VS Code has the commands.
+- `vow test` and `vow bench` take `--exact`: `--filter` is then the whole name.
+- `vow run` and `vow check` take the address of a program of one file at `https://`, with `#sha256=` for the digest it must have. What it can reach is said before it starts.
+- `vow update` puts the newest release in the place of the `vow` that runs, and `vow update --check` only says whether there is one.
+- `vow completions bash`, `zsh` and `fish`.
+- `vow expand` gives a number to a variable that a later one of the same name hides. The later one keeps its name, so more of what it prints checks as it stands.
+
+### The standard library
+
+- `fake.survives` (`std/fake.vow`) tests that a save survives a disk that fails: with an error, a full disk or a crash at each of its operations in turn. A crash keeps what was
+  synced, or half, or all. It prints which fault at which operation leaves wrong files.
+- `fs.sync_path` is `fs.sync` by path, also for directories, and `fs.Files` has the operation `sync`. A `provide fs.Files { .. }` that lists the operations needs `sync` as well.
