@@ -1,0 +1,36 @@
+// `std/bloom.vow`: what was added is found. `ci/data_test.py bloom` counts how often others are.
+import "std/bloom.vow";
+
+proc all_there(ref b: bloom.Filter, n: i64) -> i64 {
+  for i in 0..n with found: i64 = 0 {
+    let s = $"text {i}";
+    let there = bloom.has(b, s);
+    Str.drop(s);
+    if there { found + 1 } else { found }
+  }
+}
+
+proc test.finds_all() -> Bool {
+  let b = for i in 0..500 with b: bloom.Filter = bloom.new(500, 0.01) {
+    let s = $"text {i}";
+    let b = bloom.add(b, s);
+    Str.drop(s);
+    b
+  };
+  let c = bloom.clone(b);
+  let empty = bloom.new(500, 0.01);
+  let more = all_there(b, 5000);
+  let good = all_there(c, 500) == 500 && more in 500..=600 && all_there(empty, 500) == 0;
+  bloom.free(b);
+  bloom.free(c);
+  bloom.free(empty);
+  good
+}
+
+// The bits are the same on every machine and in every run, so a filter can be saved.
+proc test.same_everywhere() -> Bool {
+  let b = bloom.add(bloom.of(vec.push(vec.new(i64), 0), 3, 7), "vow");
+  let word = if 0 < vec.len(b.bits) { b.bits[0] } else { 0 };
+  bloom.free(b);
+  word == 140737488621568
+}

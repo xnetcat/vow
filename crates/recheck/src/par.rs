@@ -1,12 +1,11 @@
 //! The marks on a `let` that say when it runs (docs/THREADS.md), from that text. What is here
 //! is looked at in runtime mode only.
 //!
-//! Checked: that a branch and what `spawn` starts are complete calls of a function, and that
-//! a spawned call is one of a proc that returns `Unit` and borrows nothing. That a branch
-//! does not depend on the result of an earlier one is part of the rule for `let`
-//! (`let_after` in check.rs), in every mode. Not checked: that no branch consumes what another
-//! borrows, which is a rule of ownership, and that the function is declared with a body,
-//! which lowering asks for.
+//! Checked: that a branch and what `spawn` starts are complete calls of a function that is
+//! declared with a body or is a variable, and that a spawned call is one of a proc that returns
+//! `Unit` and borrows nothing. That a branch does not depend on the result of an earlier one is
+//! part of the rule for `let` (`let_after` in check.rs), in every mode; that no branch consumes
+//! what another borrows is one of own.rs.
 
 use vow_core::builtins::UNIT;
 use vow_core::{Diag, Mult, Run, Term, TermRef};
@@ -63,9 +62,9 @@ impl Checker<'_> {
         let (head, args) = head_and_args(t);
         let (proc, mut ty) = match head {
             Term::Global { name, .. } => {
-                let Some(g) = self.m.g.get(&**name) else { return Ok(None) };
+                let Some(g) = self.m.g.get(name) else { return Ok(None) };
                 match g.kind {
-                    Kind::Proc { .. } => (true, g.ty.clone()),
+                    Kind::Proc { body: true, .. } => (true, g.ty.clone()),
                     Kind::Fn { .. } => (false, g.ty.clone()),
                     _ => return Ok(None),
                 }

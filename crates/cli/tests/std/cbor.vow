@@ -1,0 +1,59 @@
+// `std/cbor.vow`: types, the one form for signatures, tags, and what is no value. `ci/data_test.py cbor` compares all forms with a reader in Python.
+import "std/cbor.vow";
+import "std/encoding.vow";
+
+type Point : Own { point(x: i64, y: f64, name: option.Owned(Str)) } derive (free, eq, json)
+
+proc hex_is(s: Str, ref want: Str) -> Bool {
+  let hex = encoding.hex(s);
+  let good = Str.eq(hex, want);
+  Str.drop(s);
+  Str.drop(hex);
+  good
+}
+
+proc test.types() -> Bool {
+  let p = Point.point(500, 0.1, option.Owned.none());
+  let bytes = cbor.write(p, Point.to_json);
+  let good = match cbor.read(bytes, Point.from_json) {
+    ok(q) => {
+      let same = Point.eq(p, q);
+      Point.free(q);
+      same
+    },
+    error(why) => {
+      Str.drop(why);
+      false
+    },
+  };
+  Point.free(p);
+  hex_is(bytes, "a361781901f46179fb3fb999999999999a646e616d65f6") && good
+}
+
+// The bytes in `hex` read and written again in the one form.
+proc again(ref hex: Str, ref want: Str) -> Bool {
+  match encoding.unhex(hex) {
+    bad(_) => false,
+    ok(s) => {
+      let r = cbor.parse(s);
+      Str.drop(s);
+      match r {
+        ok(v) => hex_is(cbor.canonical(v), want),
+        error(e) => Str.len(want) == 0,
+      }
+    },
+  }
+}
+
+proc test.one_form() -> Bool {
+  // The keys "aa", "b" and 1.5, whose float becomes one of 16 bits; a map, a string and a list without a length; a tag; a tag without a value.
+  again("a362616101616202fb3ff800000000000003", "a361620262616101f93e0003")
+    && again("bf6161017f61626163ff9f0203ffff", "a2616101626263820203")
+    && again("d9d9f7c11a514b67b0", "d9d9f7c11a514b67b0") && again("c1", "")
+}
+
+// Each part of a text in parts is a text: the two bytes of an "ä" may not be in two of them.
+proc test.texts_in_parts() -> Bool {
+  again("7f62c3a46161ff", "63c3a461") && again("7f61c361a4ff", "") && again("7f61c3ff", "")
+    && again("5f41c341a4ff", "42c3a4")
+}

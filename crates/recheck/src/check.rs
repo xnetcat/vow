@@ -129,7 +129,7 @@ impl<'g> Checker<'g> {
         let w = self.m.whnf(ctx, ty)?;
         let (head, args) = spine(&w);
         let mut sort = match &*head {
-            Term::Global { name, .. } => self.m.g.get(&**name).map(|g| g.ty.clone()),
+            Term::Global { name, .. } => self.m.g.get(name).map(|g| g.ty.clone()),
             Term::Var { idx, .. } => match ctx.get(*idx).map(|e| e.ty.clone()) {
                 Some(t) => Some(self.m.shift(&t, idx.saturating_add(1))?),
                 None => None,
@@ -370,10 +370,10 @@ impl<'g> Checker<'g> {
         let mut rec_call = false;
         let mut fty = match &*head {
             Term::Global { name, span } => {
-                let Some(g) = self.m.g.get(&**name) else {
+                let Some(g) = self.m.g.get(name) else {
                     return err(E_UNKNOWN_GLOBAL, *span, format!("unknown global `{name}`"));
                 };
-                if let Kind::Proc { arity } = g.kind {
+                if let Kind::Proc { arity, .. } = g.kind {
                     if mode == Mode::Ghost {
                         return err(E_PROC_IN_GHOST, *span, format!("proc `{name}` in ghost code"));
                     }

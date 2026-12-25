@@ -570,7 +570,7 @@ impl<'g> Machine<'g> {
     /// Whether the value of a `let` makes it opaque: it calls a proc or runs a loop.
     pub fn opaque_value(&self, val: &Term) -> bool {
         any_node(val, &mut |n| match n {
-            Term::Global { name, .. } => matches!(self.g.get(&**name).map(|g| &g.kind), Some(Kind::Proc { .. })),
+            Term::Global { name, .. } => matches!(self.g.get(name).map(|g| &g.kind), Some(Kind::Proc { .. })),
             Term::Loop { .. } => true,
             _ => false,
         })
@@ -580,7 +580,7 @@ impl<'g> Machine<'g> {
     pub fn ctor_app(&self, t: &TermRef) -> Option<(Rc<vow_core::DataDecl>, usize, Vec<TermRef>)> {
         let (h, args) = spine(t);
         let Term::Global { name, .. } = &*h else { return None };
-        match &self.g.get(&**name)?.kind {
+        match &self.g.get(name)?.kind {
             Kind::Ctor { data, index } => {
                 let c = data.ctors.get(*index)?;
                 if args.len() == data.params.len() + c.fields.len() {
@@ -773,7 +773,7 @@ impl<'g> Machine<'g> {
     fn partial_fn(&self, t: &TermRef) -> bool {
         let (h, args) = spine(t);
         let Term::Global { name, .. } = &*h else { return false };
-        matches!(self.g.get(&**name).map(|g| &g.kind),
+        matches!(self.g.get(name).map(|g| &g.kind),
             Some(Kind::Fn { arity, body: Some(_), rec_arg: None, .. }) if args.len() < *arity)
     }
 

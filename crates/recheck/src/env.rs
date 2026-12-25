@@ -74,9 +74,11 @@ pub(crate) enum Kind {
     /// `builtin fn Str.len(ref s: Str) -> i64`: the number of bytes of a string literal, and
     /// stuck on anything else.
     Length,
-    /// A procedure (declared, builtin or extern): never unfolds, runtime only.
+    /// A procedure: never unfolds, runtime only. `body` says whether it is declared with one, and
+    /// not `builtin` or `extern`.
     Proc {
         arity: usize,
+        body: bool,
     },
     Prim(Prim),
     /// A `builtin type` (an opaque type constructor).
@@ -162,7 +164,7 @@ impl Stored {
         if cell.get().is_none() {
             if let Some(decl) = self.later.decl(place) {
                 let taking = brings(&decl).iter().filter_map(|n| self.later.place(n)).collect();
-                let known = [&self.known[..], &[own.clone()]].concat();
+                let known = [&self.known[..], std::slice::from_ref(own)].concat();
                 let around = Globals { own: Rc::default(), stored: Some(Stored { taking, known, ..self.clone() }) };
                 let taken = crate::assumed(around, &decl).map(|g| Rc::unwrap_or_clone(g.own));
                 for (name, g) in taken.unwrap_or_default() {

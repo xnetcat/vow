@@ -57,12 +57,12 @@ pub struct Passed {
 }
 
 /// Bytes with their length before them, so that no two lists of texts give the same bytes.
-fn put(out: &mut Vec<u8>, bytes: &[u8]) {
+pub(crate) fn put(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
     out.extend_from_slice(bytes);
 }
 
-fn take<'a>(from: &mut &'a [u8]) -> Option<&'a [u8]> {
+pub(crate) fn take<'a>(from: &mut &'a [u8]) -> Option<&'a [u8]> {
     let (n, rest) = from.split_first_chunk::<8>()?;
     let (bytes, rest) = rest.split_at_checked(usize::try_from(u64::from_le_bytes(*n)).ok()?)?;
     *from = rest;

@@ -1,0 +1,74 @@
+// Answers for `peer/unicode.mjs`, and for the test files of Unicode by `ci/data_test.py unicode`.
+import "cases.vow";
+import "std/unicode.vow";
+
+// All of a character: its category, whether it is part of a word, its digit, and its other forms.
+fn one(out: Str, c: i64) -> Str {
+  let category = unicode.Category.show(unicode.category(c));
+  let r = $"{out}{category} {unicode.is_word(c)} {unicode.is_space(c)} {unicode.digit(c)} {unicode.next_same(c)} {unicode.fold_char(c)} {unicode.columns(c)};";
+  let _ = Str.drop(out);
+  let _ = Str.drop(category);
+  r
+}
+
+fn some(out: Str, c: i64, n: i64) -> Str decreases n {
+  if 0 < n { some(one(out, c), c + 1, n - 1) } else { out }
+}
+
+fn joined(v: vec.Vec(Str), i: i64, out: Str) -> Str where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    let out = Str.push(Str.concat(out, v[i]), '|');
+    joined(v, i + 1, out)
+  } else {
+    let _ = vec.free_all(v, Str.drop);
+    out
+  }
+}
+
+// All pieces of the text, also those that are no words.
+fn pieces(ref s: Str, i: i64, v: vec.Vec(Str)) -> vec.Vec(Str)
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let end = unicode.word_end(s, i);
+    let v = vec.push(v, text.slice(s, i, end));
+    if i < end { if end <= Str.len(s) { pieces(s, end, v) } else { v } } else { v }
+  } else {
+    v
+  }
+}
+
+// Line ends would end the answer.
+fn hexed(s: Str) -> Str {
+  let r = encoding.hex(s);
+  let _ = Str.drop(s);
+  r
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let n = option.or(text.parse_i64(b), 0);
+  let r = match op {
+    "chars" => some("", option.or(text.parse_i64(a), 0), n),
+    "upper" => hexed(unicode.upper(a)),
+    "lower" => hexed(unicode.lower(a)),
+    "title" => hexed(unicode.title(a)),
+    "fold" => hexed(unicode.fold(a)),
+    "nfc" => hexed(unicode.nfc(a)),
+    "nfd" => hexed(unicode.nfd(a)),
+    "nfkc" => hexed(unicode.nfkc(a)),
+    "nfkd" => hexed(unicode.nfkd(a)),
+    "bare" => hexed(unicode.without_marks(a)),
+    "clusters" => hexed(joined(unicode.clusters(a), 0, "")),
+    "pieces" => hexed(joined(pieces(a, 0, vec.new()), 0, "")),
+    "words" => hexed(joined(unicode.words(a), 0, "")),
+    "start" => hexed(unicode.start(a, n)),
+    "pad" => hexed(unicode.pad(a, n)),
+    "sizes" => $"{unicode.count(a)} {unicode.width(a)} {unicode.is_nfc(a)}",
+    "same" => if unicode.same_ignoring_case(a, b) { "yes" } else { "no" },
+    _ => "what?",
+  };
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

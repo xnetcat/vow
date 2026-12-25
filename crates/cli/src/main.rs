@@ -387,6 +387,11 @@ fn summary(c: &Checked, (reused, rechecked): Counts) -> String {
     format!("ok: {} declarations, {reused} reused from cache, {second}; axioms used: {axioms}{laws}{packages}", c.declarations,)
 }
 
+/// The names, each with something about it that is called `key`.
+fn pairs(list: &[(String, String)], key: &'static str) -> Json {
+    Json::Arr(list.iter().map(|(name, s)| Json::Obj(vec![("name", Json::str(name.clone())), (key, Json::str(s.clone()))])).collect())
+}
+
 /// The diagnostics and the summary (text) or the JSON document, for standard output and standard error.
 fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts) -> (String, String) {
     if args.json {
@@ -397,6 +402,8 @@ fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts) -> (String, 
             ("reused", Json::Num(counts.0 as i64)),
             ("recheck", Json::Bool(counts.1.is_some())),
             ("rechecked", Json::Num(counts.1.unwrap_or(0) as i64)),
+            ("exports", pairs(&c.said.exports, "says")),
+            ("unread", pairs(&c.said.unread, "why")),
             ("axioms", Json::Arr(c.axioms.iter().map(|a| Json::str(a.clone())).collect())),
             ("laws", Json::Arr(c.laws.iter().map(|a| Json::str(a.clone())).collect())),
             (
@@ -425,7 +432,14 @@ fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts) -> (String, 
     if diags.is_empty() {
         // Beside what the program prints this would be noise, unless something was assumed.
         if args.cmd != Cmd::Run {
-            return (summary(c, counts), err);
+            let mut out = summary(c, counts);
+            for (_, says) in &c.said.exports {
+                out.push_str(&format!("\n{says}"));
+            }
+            for (name, what) in &c.said.unread {
+                out.push_str(&format!("\nnot compared with its file: `{name}` ({what})"));
+            }
+            return (out, err);
         }
         if !c.axioms.is_empty() || c.packages.iter().any(|p| !p.axioms.is_empty()) {
             err.push_str(&format!("{}\n", summary(c, counts)));

@@ -6,6 +6,8 @@ pub mod again;
 pub mod code;
 pub mod codes;
 pub mod commands;
+#[cfg(not(target_arch = "wasm32"))]
+mod compared;
 pub mod effects;
 pub mod files;
 pub mod fmt;
@@ -18,6 +20,7 @@ pub mod remember;
 pub mod render;
 pub mod say;
 pub mod shrink;
+pub mod statements;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod units;
 pub mod web;
@@ -130,6 +133,31 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("gen.vow", include_str!("../../../std/gen.vow")),
     ("model.vow", include_str!("../../../std/model.vow")),
     ("task.vow", include_str!("../../../std/task.vow")),
+    ("zone.vow", include_str!("../../../std/zone.vow")),
+    ("zones.vow", include_str!("../../../std/zones.vow")),
+    ("dates.vow", include_str!("../../../std/dates.vow")),
+    ("cron.vow", include_str!("../../../std/cron.vow")),
+    ("rrule.vow", include_str!("../../../std/rrule.vow")),
+    ("grammar.vow", include_str!("../../../std/grammar.vow")),
+    ("jsonrpc.vow", include_str!("../../../std/jsonrpc.vow")),
+    ("unicode.vow", include_str!("../../../std/unicode.vow")),
+    ("unitables.vow", include_str!("../../../std/unitables.vow")),
+    ("yaml.vow", include_str!("../../../std/yaml.vow")),
+    ("pack.vow", include_str!("../../../std/pack.vow")),
+    ("msgpack.vow", include_str!("../../../std/msgpack.vow")),
+    ("cbor.vow", include_str!("../../../std/cbor.vow")),
+    ("protobuf.vow", include_str!("../../../std/protobuf.vow")),
+    ("xml.vow", include_str!("../../../std/xml.vow")),
+    ("jwt.vow", include_str!("../../../std/jwt.vow")),
+    ("rational.vow", include_str!("../../../std/rational.vow")),
+    ("matrix.vow", include_str!("../../../std/matrix.vow")),
+    ("stats.vow", include_str!("../../../std/stats.vow")),
+    ("fft.vow", include_str!("../../../std/fft.vow")),
+    ("graph.vow", include_str!("../../../std/graph.vow")),
+    ("lru.vow", include_str!("../../../std/lru.vow")),
+    ("trie.vow", include_str!("../../../std/trie.vow")),
+    ("bloom.vow", include_str!("../../../std/bloom.vow")),
+    ("fuzzy.vow", include_str!("../../../std/fuzzy.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {
@@ -235,8 +263,8 @@ pub const DEFAULT_CACHE_DIR: &str = ".vow-cache";
 
 /// The checker to use. Every declaration the kernel accepts is re-verified by the
 /// independent second checker (`vow-recheck`) unless `recheck` is false; a declaration
-/// counts as verified only when both accept it (linear ownership is checked by the
-/// kernel's ownership checker alone). With `no_cache` nothing is read from or written to
+/// counts as verified only when both accept it, and each checks ownership on its own.
+/// With `no_cache` nothing is read from or written to
 /// disk. Otherwise successful checks are reused from the cache directory, which is
 /// trusted (see `vow-cache`); entries are keyed by whether the second checker ran, and
 /// by its version. A cache directory that cannot be opened is reported on standard error
@@ -297,6 +325,8 @@ pub struct Checked {
     pub derived: HashSet<vow_core::Name>,
     /// Where the code that is made of the program is kept, and looked for first.
     pub code: Option<code::Code>,
+    /// What the user's files say, read a second time. Empty when the second checker is off.
+    pub said: statements::Said,
 }
 
 /// The unchecked statements and host functions one dependency brings.
@@ -368,8 +398,11 @@ fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
     if diags.is_empty() {
         for (i, (_, text)) in STD_FILES.iter().enumerate() {
             let options = ParseOptions { allow_builtin: true, visible: None };
-            match parse_file(&mut globals, i as u32, text, &options) {
-                Ok(ds) => decls.extend(ds.into_iter().map(|d| (false, d))),
+            match parse_file_expanding(&mut globals, i as u32, text, &options) {
+                Ok((ds, texts)) => {
+                    derived.extend(texts);
+                    decls.extend(ds.into_iter().map(|d| (false, d)));
+                }
                 Err(ds) => diags.extend(ds),
             }
         }
@@ -431,7 +464,17 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
             checking.check(&mut *checker, *user, decl);
         }
     }
-    let Checking { mut diags, declarations, user_decls, made, .. } = checking;
+    let Checking { mut diags, declarations, user_decls, made, from: derived, .. } = checking;
+    // What was checked is compared with what the files say, also for what the cache knew: its key is
+    // of the parsed declaration.
+    let mut said = statements::Said::default();
+    if diags.is_empty() && checker.rechecked().is_some() {
+        let env = checker.env();
+        match statements::compare_all(&sources, derived.values(), &decls, &|n| env.decl(n)) {
+            Ok(all) => said = all,
+            Err(wrong) => diags = wrong,
+        }
+    }
     // The rules for `main` (LANGUAGE.md 9.1), if the file has one, and those of the host
     // interface (9.4) for every `extern` and `export`, reachable or not, so that a program
     // that checks is not refused for them by `build`.
@@ -440,7 +483,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     }
     let (axioms, laws) = axioms_used(checker.env(), &user_decls);
     let packages = packages.into_values().collect();
-    Checked { checker, sources, diags, declarations, axioms, laws, user_decls, packages, derived: made, code: None }
+    Checked { checker, sources, diags, declarations, axioms, laws, user_decls, packages, derived: made, code: None, said }
 }
 
 /// The declarations of a program that were checked so far, one after the other.

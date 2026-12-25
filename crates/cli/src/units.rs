@@ -21,7 +21,10 @@ use vow_syntax::{parse_file_expanding, Derived, Globals, ParseOptions};
 
 use crate::load::Loaded;
 use crate::remember::COMPILER;
-use crate::{assumption, outside_package, record_assumptions, Checked, Checking, PackageAssumptions, Source, STD_FILES, STD_PREFIX};
+use crate::statements::Said;
+use crate::{
+    assumption, compared, outside_package, record_assumptions, Checked, Checking, PackageAssumptions, Source, STD_FILES, STD_PREFIX,
+};
 
 type Hash = [u8; 32];
 
@@ -88,7 +91,11 @@ fn files(loaded: &Loaded) -> Vec<File<'_>> {
     out
 }
 
-impl Names<'_> {
+impl<'a> Names<'a> {
+    fn new(files: &'a [File<'a>]) -> Names<'a> {
+        Names { files, globals: Globals::with_builtins(), there: vec![false; files.len()] }
+    }
+
     /// All that the file `i` sees, itself left out, in the order of the program.
     fn seen_by(&self, i: usize) -> BTreeSet<usize> {
         let mut seen = BTreeSet::new();
@@ -177,7 +184,7 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
     let folder = Folder::open(dir).map_err(|_| NO_CACHE)?;
     let mut checker = if recheck { CachedEnv::with_recheck(Some(cache)) } else { CachedEnv::new(Some(cache)) };
     let files = files(loaded);
-    let mut names = Names { files: &files, globals: Globals::with_builtins(), there: vec![false; files.len()] };
+    let mut names = Names::new(&files);
 
     // What is known, and the names of what is not.
     let by_checkers = checker.unit_key();
@@ -211,6 +218,9 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
     }
 
     let mut checking = Checking::default();
+    // The units of the files that are checked now.
+    let mut fresh: Vec<Option<Unit>> = files.iter().map(|_| None).collect();
+    let mut taken = vec![None; files.len()];
     let mut packages: BTreeMap<String, PackageAssumptions> = BTreeMap::new();
     let mut laws = Laws { files: &files, units: units.clone(), now: HashMap::new() };
     let (mut axioms, mut library_axioms, mut used) = (Vec::new(), Vec::new(), HashSet::new());
@@ -221,6 +231,7 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         if let State::Unit(u) = known[i].is {
             let unit = units.unit(u);
             if checker.take_unit(u) {
+                taken[i] = Some(u);
                 checking.declarations += unit.declarations();
                 its_axioms.extend(unit.those(Is::Axiom).cloned());
                 if !f.library {
@@ -267,10 +278,28 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
             let contents = Contents { file: f.number, part: names.globals.part(f.number), taken, constants, decls: &checked };
             if let Some(unit) = checker.unit(&known[i].key, contents, before) {
                 folder.put(&known[i].key, &unit);
+                fresh[i] = Unit::read(unit, &known[i].key, f.number);
             }
         }
     }
-    let Checking { mut diags, declarations, user_decls, made, .. } = checking;
+    let Checking { mut diags, declarations, user_decls, made, from: derived, .. } = checking;
+    let mut sources: Vec<Source> = STD_FILES.iter().map(|(path, text)| Source { path: path.to_string(), text: text.to_string() }).collect();
+    sources.extend(loaded.files.iter().map(|f| Source { path: f.path.clone(), text: f.text.clone() }));
+    let mut said = Said::default();
+    if diags.is_empty() && recheck {
+        const NOT_COMPARED: &str = "a file is not known to say what was checked";
+        let of = |(i, f): (usize, &File)| {
+            let unit = fresh[i].as_ref().or_else(|| taken[i].map(|u| units.unit(u)))?;
+            Some(compared::Checked { number: f.number, user: !f.library, unit, parsed: fresh[i].is_some() })
+        };
+        let all = files.iter().enumerate().map(of);
+        let all: Vec<compared::Checked> = all.collect::<Option<_>>().ok_or(NOT_COMPARED)?;
+        // With names of its own: here all files are parsed, and one of the library would be told that its names are taken.
+        let part = |j: usize| units.unit(taken[j]?).part.clone();
+        let parse = |i: usize| Names::new(&files).parse(i, &part).map(|(_, derived)| derived);
+        let derived = compared::made(derived.values());
+        said = compared::compare(dir, &sources, &all, &units, checker.env(), derived, parse).ok_or(NOT_COMPARED)?;
+    }
     if diags.is_empty() {
         diags.extend(vow_lower::check_interface(checker.env()));
     }
@@ -278,8 +307,6 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         folder.forget(&d.unit);
         return Err(format!("what is kept of `{}` is damaged", d.name));
     }
-    let mut sources: Vec<Source> = STD_FILES.iter().map(|(path, text)| Source { path: path.to_string(), text: text.to_string() }).collect();
-    sources.extend(loaded.files.iter().map(|f| Source { path: f.path.clone(), text: f.text.clone() }));
     let text = |names: Vec<Name>| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
     library_axioms.retain(|a| used.contains(a));
     Ok(Checked {
@@ -293,6 +320,7 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         packages: packages.into_values().collect(),
         derived: made,
         code: None,
+        said,
     })
 }
 

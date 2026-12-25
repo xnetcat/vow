@@ -137,7 +137,9 @@ struct Known {
     sem: Hash,
     /// Which of [`Unit::laws`] it depends on.
     laws: Vec<u32>,
-    /// Where its elaborated form is, and the hash of that.
+    /// Its position. That of a group is not the one of its first member.
+    span: Span,
+    /// Where its elaborated form is, and the hash of that. The form has all positions relative to `span`.
     at: (usize, usize),
     sum: Hash,
 }
@@ -145,6 +147,8 @@ struct Known {
 /// What a program gets from a file, as a unit has it.
 pub struct Unit {
     key: Hash,
+    /// The checksum of the first part.
+    sum: Hash,
     file: u32,
     /// What the file adds to the names a parser knows (`vow_syntax::Globals::part`); `None` when that cannot be written down.
     pub part: Option<Vec<u8>>,
@@ -204,17 +208,37 @@ impl Unit {
             };
             let names = r.list(|r| Some((r.name()?, Span { file, start: r.u32()?, end: r.u32()? })))?;
             let named = r.u32()? as usize;
+            let span = Span { file, start: r.u32()?, end: r.u32()? };
             let sem = r.hash()?;
             let which = r.list(Reader::u32)?;
             let size = r.u32()? as usize;
-            let known = Known { is, named: named.min(names.len()), names, sem, laws: which, at: (at, size), sum: r.hash()? };
+            let known = Known { is, named: named.min(names.len()), names, sem, laws: which, span, at: (at, size), sum: r.hash()? };
             at = at.checked_add(size)?;
             Some(known)
         })?;
         if !r.0.is_empty() || decls.iter().any(|d| d.names.is_empty() || d.laws.iter().any(|l| *l as usize >= laws.len())) {
             return None;
         }
-        Some(Unit { key: *key, file, part, taken, constants, needs, found, frees, laws, decls, bytes })
+        Some(Unit { key: *key, sum, file, part, taken, constants, needs, found, frees, laws, decls, bytes })
+    }
+
+    pub fn key(&self) -> &[u8] {
+        &self.key
+    }
+
+    /// The hash of all that it says: of its declarations, elaborated, and of what they need.
+    pub fn sum(&self) -> &[u8] {
+        &self.sum
+    }
+
+    /// The names of its declarations in their order, of a group that of its first member.
+    pub fn declared(&self) -> impl Iterator<Item = &Name> {
+        self.decls.iter().map(|d| &d.names[0].0)
+    }
+
+    /// Each name with the hash of the elaborated declaration that brings it, names of variables and places in it included.
+    pub fn bodies(&self) -> impl Iterator<Item = (&Name, &Hash)> {
+        self.decls.iter().flat_map(|d| d.names.iter().map(|(n, _)| (n, &d.sum)))
     }
 
     /// The number of its declarations.
@@ -317,6 +341,16 @@ impl Units {
         Some((unit, &unit.decls[d]))
     }
 
+    /// Whether `unit` is one of these and counts.
+    pub fn counts(&self, unit: &Unit) -> bool {
+        self.counting().any(|u| std::ptr::eq(u, unit))
+    }
+
+    /// The number of the file that has `name`, and the hash of its elaborated declaration ([`Unit::bodies`]).
+    pub fn body(&self, name: &str) -> Option<(u32, &Hash)> {
+        self.known(name).map(|(unit, d)| (unit.file, &d.sum))
+    }
+
     /// The semantic hash of `name`.
     pub(crate) fn sem(&self, name: &str) -> Option<Hash> {
         self.known(name).map(|(_, d)| d.sem)
@@ -365,12 +399,9 @@ impl Units {
         if sha256(bytes) != known.sum {
             return None;
         }
-        let (base, resolve) = (known.names.first()?.1, |name: &str| self.span(name));
-        // A group is where it starts, which is not where its first member does.
-        let mut r = Reader(bytes);
-        let base = Span { start: r.u32()?, end: r.u32()?, ..base };
-        let decl = match ser::decode_decl(r.0, base, Some(&resolve), INLINE_DEPTH) {
-            Err(ser::Bad::TooDeep) => stack::on_big_stack(|| ser::decode_decl(r.0, base, Some(&resolve), ser::MAX_DEPTH)).ok()?,
+        let (base, resolve) = (known.span, |name: &str| self.span(name));
+        let decl = match ser::decode_decl(bytes, base, Some(&resolve), INLINE_DEPTH) {
+            Err(ser::Bad::TooDeep) => stack::on_big_stack(|| ser::decode_decl(bytes, base, Some(&resolve), ser::MAX_DEPTH)).ok()?,
             other => other.ok()?,
         };
         brings(&decl).iter().eq(known.names.iter().map(|(n, _)| n)).then_some(decl)
@@ -502,10 +533,7 @@ impl CachedEnv {
                 }
             }
             let anchor = |s: Span| self.anchor(s);
-            let mut body = Writer::default();
-            body.span(elab.span());
-            body.0.extend(on_stack_for(elab, || ser::encode_decl(elab, Some(&anchor))));
-            let body = body.0;
+            let body = on_stack_for(elab, || ser::encode_decl(elab, Some(&anchor)));
             decls.0.push(match Is::of(elab) {
                 Is::Axiom => 0,
                 Is::Extern => 1,
@@ -517,6 +545,7 @@ impl CachedEnv {
                 w.span(*s);
             });
             decls.u32(elab.names().count());
+            decls.span(elab.span());
             let sem = self.dep_hash(elab.name())?;
             decls.0.extend_from_slice(&sem);
             let which: Vec<usize> = depends.iter().filter_map(|n| laws.binary_search(n).ok()).collect();

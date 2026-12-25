@@ -233,6 +233,7 @@ impl Play {
             packages: Vec::new(),
             derived: Default::default(),
             code: None,
+            said: Default::default(),
         }
     }
 

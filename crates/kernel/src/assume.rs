@@ -105,7 +105,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
     }
     let mut own = BTreeSet::new();
     for n in decl.names() {
-        if env.globals.contains_key(&**n) || !own.insert(n.clone()) {
+        if env.globals.contains_key(n) || !own.insert(n.clone()) {
             return Err(redeclared(n, span));
         }
     }
@@ -161,7 +161,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             if f.decreases.is_some() && f.kind != FnKind::Total {
                 return Err(refuse(E_DECREASES, span, "only a fn may have a `decreases` measure"));
             }
-            if let Some(l) = lemma.as_ref().filter(|l| env.globals.contains_key(&***l)) {
+            if let Some(l) = lemma.as_ref().filter(|l| env.globals.contains_key(l)) {
                 return Err(redeclared(l, span));
             }
             let ty = eval_type(env, span, &pis(&f.params, false, f.ret.clone()))?;

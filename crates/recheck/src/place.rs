@@ -1,7 +1,7 @@
 //! The rules of docs/LANGUAGE.md on places (7.3) and on passing functions (5.5),
 //! from that text.
 //!
-//! What a borrowed part may be used for is checked by the ownership checker. Here: that no
+//! What a borrowed part may be used for is a rule of ownership (own.rs). Here: that no
 //! linear value is produced by a projection outside place position, and that the mark on a
 //! `match` that says whether it borrows agrees with what it looks at.
 
@@ -22,7 +22,7 @@ impl Checker<'_> {
     /// without parameters: a part of the program.
     fn projection_arity(&self, h: &Term) -> Option<usize> {
         let Term::Global { name, .. } = h else { return None };
-        match self.m.g.get(&**name)?.kind {
+        match self.m.g.get(name)?.kind {
             Kind::BuiltinFn { arity } if PROJECTIONS.contains(&&**name) => Some(arity),
             Kind::Fn { constant: true, .. } => Some(0),
             _ => None,

@@ -66,7 +66,7 @@ fn only_held(g: &Globals, field_ty: &TermRef, data: &str, np: usize, field: usiz
                 }
             }
             (Term::Global { name, .. }, _) => {
-                let holds: Rc<[bool]> = match g.get(&**name).map(|g| &g.kind) {
+                let holds: Rc<[bool]> = match g.get(name).map(|g| &g.kind) {
                     Some(Kind::BuiltinType) if HANDLES.contains(&&**name) => continue,
                     Some(Kind::BuiltinType) if **name == *VEC => Rc::new([true]),
                     Some(Kind::Data { held, .. }) => held.clone(),

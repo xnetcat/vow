@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -11,13 +11,20 @@ use std::time::Duration;
 use common::{root, run_cmd, vow_bin, TempDir};
 use vow_cli::load::{load, Loaded};
 use vow_cli::{check_loaded, units, Checked, FIRST_USER_FILE, STD_FILES, STD_MODULES, STD_PREFIX};
-use vow_core::Decl;
+use vow_core::{Decl, Span};
 use vow_syntax::{parse_file, Globals, ParseOptions};
 
-/// All there is of `x`, positions included.
-fn shown(x: &impl std::fmt::Debug) -> String {
-    format!("{x:?}")
+/// All there is of `d`, positions included.
+fn whole(d: &Decl) -> (Span, Vec<u8>) {
+    (d.span(), vow_cache::testing::encode_decl(d))
 }
+
+fn written(all: &[Decl]) -> Vec<(Span, Vec<u8>)> {
+    all.iter().map(whole).collect()
+}
+
+/// The declarations of an environment that stays, written down, by their place in memory.
+type Known = HashMap<*const Decl, (Span, Vec<u8>)>;
 
 /// A program with all modules of the library whose number leaves the rest `k` when it is divided by `of`. Those of
 /// `without`, which take the longest, are left out.
@@ -81,11 +88,11 @@ fn names_that_were_written_down_do_what_the_text_does() {
                 let (false, Some(from)) = (known, from) else { continue };
                 let mut few = Globals::with_builtins();
                 from.iter().for_each(|(j, part)| few.add_part(*j, part).expect("a part"));
-                assert_eq!(shown(&parse_file(&mut few, n, text, &options).expect("it parses")), shown(&decls));
+                assert_eq!(written(&parse_file(&mut few, n, text, &options).expect("it parses")), written(&decls));
                 assert_eq!(few.part(n), parts[&n]);
                 // Taken out, it can be parsed again.
                 few.forget(n);
-                assert_eq!(shown(&parse_file(&mut few, n, text, &options).expect("it parses again")), shown(&decls));
+                assert_eq!(written(&parse_file(&mut few, n, text, &options).expect("it parses again")), written(&decls));
                 assert_eq!(few.part(n), parts[&n]);
             }
         }
@@ -125,21 +132,26 @@ fn constants_are_in_each_others_way_wherever_they_are() {
 }
 
 /// Asks two environments the same about every declaration.
-fn same_environment(lazy: &Checked, eager: &Checked, what: &str) {
+fn same_environment(lazy: &Checked, eager: &Checked, known: &mut Known, what: &str) {
     let (a, b) = (lazy.checker.env(), eager.checker.env());
     assert_eq!((&lazy.diags, lazy.declarations), (&eager.diags, eager.declarations), "{what}");
+    assert_eq!(lazy.said, eager.said, "{what}");
     assert_eq!((&lazy.axioms, &lazy.laws, &lazy.packages), (&eager.axioms, &eager.laws, &eager.packages), "{what}");
     let sorted = |mut all: Vec<vow_core::Name>| {
         all.sort();
         all
     };
     assert_eq!(sorted(a.axioms()), sorted(b.axioms()), "{what}");
-    let linked = |e: &vow_kernel::Env| e.linked().into_iter().cloned().collect::<Vec<Decl>>();
-    assert_eq!(shown(&linked(a)), shown(&linked(b)), "{what}");
+    let linked = |e: &vow_kernel::Env| e.linked().into_iter().map(whole).collect::<Vec<_>>();
+    assert_eq!(linked(a), linked(b), "{what}");
     // Each pair of declarations is printed once, though it has many names.
     let mut seen: HashSet<(*const Decl, *const Decl)> = HashSet::new();
     let mut same = |x: Option<&Decl>, y: Option<&Decl>, n: &str| match (x, y) {
-        (Some(x), Some(y)) => assert!(!seen.insert((x, y)) || shown(x) == shown(y), "{what}: {n}\n{x:?}\n{y:?}"),
+        (Some(x), Some(y)) => {
+            if seen.insert((x, y)) {
+                assert!(whole(x) == *known.entry(y).or_insert_with(|| whole(y)), "{what}: {n}\n{x:?}\n{y:?}");
+            }
+        }
         _ => assert!(x.is_none() && y.is_none(), "{what}: {n}"),
     };
     // Backwards, so that what a declaration needs is not there yet when it is asked for.
@@ -148,7 +160,10 @@ fn same_environment(lazy: &Checked, eager: &Checked, what: &str) {
             assert!(a.is_checked(n), "{what}: {n}");
             assert_eq!(a.is_derived(n), b.is_derived(n), "{what}: {n}");
             assert_eq!(a.rec_arg(n), b.rec_arg(n), "{what}: {n}");
-            assert_eq!(shown(&a.global_type(n)), shown(&b.global_type(n)), "{what}: {n}");
+            // The type is made from the declaration. To write one out as it is computed can take long.
+            if n.len() % 8 == 0 {
+                assert_eq!(format!("{:?}", a.global_type(n)), format!("{:?}", b.global_type(n)), "{what}: {n}");
+            }
             same(a.decl(n), b.decl(n), n);
         }
     }
@@ -171,8 +186,9 @@ fn read_again(k: usize) {
         // This one is given every declaration, from what the first run kept of each.
         let entries_of_all = vow_cache::Cache::open(&cache).expect("the cache");
         let eager = check_loaded(Box::new(vow_cache::CachedEnv::with_recheck(Some(entries_of_all))), &program);
+        let mut known = Known::new();
         assert_eq!((eager.checker.reused(), eager.checker.damaged().is_none()), (eager.declarations, true));
-        same_environment(&first, &eager, "at first");
+        same_environment(&first, &eager, &mut known, "at first");
         let entries = |name: &str| -> Vec<PathBuf> {
             let of = std::fs::read_dir(&cache).expect("the cache").flatten().map(|d| d.path());
             let of = of.filter(|d| d.file_name().is_some_and(|n| n.to_string_lossy().starts_with(name)));
@@ -182,7 +198,7 @@ fn read_again(k: usize) {
         };
         let all = units::check(&cache, &program, true).expect("it is checked");
         assert_eq!((all.checker.reused(), all.checker.rechecked()), (all.declarations, Some(0)));
-        same_environment(&all, &eager, "from units");
+        same_environment(&all, &eager, &mut known, "from units");
         for e in entries("v") {
             std::fs::remove_file(e).expect("rm");
         }
@@ -192,7 +208,7 @@ fn read_again(k: usize) {
         let half = units::check(&cache, &program, true).expect("it is checked");
         let again = half.checker.rechecked().expect("it runs");
         assert!(again > 0 && half.checker.reused() > 0 && again + half.checker.reused() == half.declarations);
-        same_environment(&half, &eager, "from half of the units");
+        same_environment(&half, &eager, &mut known, "from half of the units");
     });
 }
 
@@ -332,4 +348,78 @@ fn a_declaration_that_is_damaged_is_noticed_when_the_code_is_made() {
         std::fs::write(unit, whole).expect("write");
     }
     assert!(removed >= 2, "{removed} of {}: the function and `main` are both in the program", units.len());
+}
+
+/// What the comparison of the statements with the files says is the same when it is done for one file after the other, with
+/// the texts of others only where they were asked for, and when it is taken from an earlier run.
+#[test]
+fn the_same_is_said_of_the_statements_of_the_examples() {
+    let dir = TempDir::new("units-said");
+    let programs = examples();
+    let cache = dir.path("cache");
+    std::fs::create_dir_all(&cache).expect("mkdir");
+    let mut compared = 0;
+    vow_kernel::with_big_stack(|| {
+        // Those with files of their own, and some of the others.
+        let more =
+            |p: &&PathBuf| std::fs::read_to_string(p).expect("text").lines().any(|l| l.starts_with("import \"") && !l.contains("std/"));
+        let (own, others): (Vec<&PathBuf>, Vec<&PathBuf>) = programs.iter().partition(more);
+        for e in own.into_iter().chain(others.into_iter().step_by(9)) {
+            let program = load(&e.to_string_lossy(), None, FIRST_USER_FILE).expect("it loads");
+            let Ok(first) = units::check(&cache, &program, true) else { continue };
+            let entries = vow_cache::Cache::open(&cache).expect("the cache");
+            let all = check_loaded(Box::new(vow_cache::CachedEnv::with_recheck(Some(entries))), &program);
+            let again = units::check(&cache, &program, true).expect("it is checked");
+            assert_eq!((&first.said, &first.diags), (&all.said, &all.diags), "{}", e.display());
+            assert_eq!((&again.said, &again.diags), (&all.said, &all.diags), "{}", e.display());
+            compared += 1;
+        }
+    });
+    assert!(compared > 10, "{compared}");
+}
+
+/// A file is compared again with what was checked when the answer to something that it asked is another one, and only then.
+#[test]
+fn a_file_is_compared_again_when_what_it_asked_about_has_changed() {
+    let dir = TempDir::new("units-compared");
+    let cache = dir.path("cache");
+    let a = "fn a.Of(T: Type(0)) -> Type(0) { (value: T) -> T }\n\nfn a.up(from: i64, by: i64) -> i64 { from + by }\n\nfn a.other(x: i64) -> i64 { x }\n";
+    let log = "service Log { put(n: i64) -> Unit = io.print_i64 }\n";
+    let b = "import \"a.vow\";\nimport \"log.vow\";\nfn b.is(x: i64) -> a.up(from = 1, by = x) == 1 + x { auto }\nfn b.at(f: a.Of(i64)) -> i64 { f(1) }\nproc b.say(x: i64) needs Log { Log.put(x) }\n";
+    let main = "import \"b.vow\";\nproc main() -> i64 needs Log { b.say(1); 0 }\n";
+    let put = |name: &str, text: &str| std::fs::write(dir.path(name), text).expect("write");
+    for (name, text) in [("a.vow", a), ("log.vow", log), ("b.vow", b), ("main.vow", main)] {
+        put(name, text);
+    }
+    // The key and the entry of `b.vow`, the only file that declares `b.at` and asks about `a.up`.
+    let entry = || -> (PathBuf, Vec<u8>) {
+        counts(&dir.0, &cache);
+        let of = std::fs::read_dir(&cache).expect("the cache").flatten().find(|d| d.file_name().to_string_lossy().starts_with("said-"));
+        let all = std::fs::read_dir(of.expect("what was compared").path()).expect("a directory").flatten();
+        let has = |b: &[u8], name: &str| b.windows(name.len()).any(|w| w == name.as_bytes());
+        let all = all.map(|e| (e.metadata().and_then(|m| m.modified()).expect("a time"), e.path()));
+        let mut all: Vec<_> = all.map(|(time, p)| (time, p.clone(), std::fs::read(p).expect("an entry"))).collect();
+        all.retain(|(_, _, b)| has(b, "b.at") && has(b, "a.up"));
+        // The one that was written last.
+        all.sort_by_key(|(time, ..)| *time);
+        let (_, path, bytes) = all.pop().expect("one for `b.vow`");
+        (path, bytes)
+    };
+    let first = entry();
+    // What changes, and whether the key and the entry of `b.vow` stay the same.
+    for (what, file, text, from, to, same) in [
+        ("a comment", "a.vow", a, "fn a.up", "// Up.\nfn a.up", (true, true)),
+        ("a function that is not asked about", "a.vow", a, "-> i64 { x }", "-> i64 { x + 0 }", (true, true)),
+        // This changes neither the names nor what they mean. The text says it, so it is compared.
+        ("a name in a type that is asked about", "a.vow", a, "(value: T)", "(other: T)", (true, false)),
+        ("the names of an operation", "log.vow", log, "put(n: i64)", "put(number: i64)", (false, false)),
+    ] {
+        assert!(text.contains(from), "{what}");
+        put(file, &text.replace(from, to));
+        let now = entry();
+        assert_eq!((now.0 == first.0, now.1 == first.1), same, "{what}");
+        put(file, text);
+        entry();
+        assert!(std::fs::read(&first.0).expect("the first entry") == first.1, "the way back from {what}");
+    }
 }

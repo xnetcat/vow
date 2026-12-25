@@ -25,6 +25,7 @@ mod closure;
 pub mod codes;
 mod globals;
 mod hash;
+mod hidden;
 mod laws;
 mod look;
 mod passing;
@@ -34,6 +35,7 @@ mod procs;
 mod proofs;
 mod refine;
 mod rest;
+mod returned;
 mod search;
 mod short;
 mod signature;
@@ -45,6 +47,7 @@ mod update;
 mod uses;
 mod value;
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -85,6 +88,8 @@ pub struct Env {
     watch: Option<Rc<look::Watch>>,
     /// Set only in the copy that `found` checks in.
     finds: Option<look::Finds>,
+    /// Set by [`Env::with_ownership_aside`]: what the ownership checker said, instead of a refusal.
+    ownership: Option<Rc<RefCell<Vec<Diag>>>>,
 }
 
 impl Default for Env {
@@ -201,17 +206,20 @@ impl vow_linear::Signatures for Sigs<'_> {
         self.env.param_mults(global)
     }
 
+    fn result(&self, global: &str) -> Option<TermRef> {
+        if *self.current.name == *global {
+            return Some(self.current.ret.clone());
+        }
+        match self.env.globals.get(global)?.decl.as_deref() {
+            Some(Decl::Fn(f)) if *f.name == *global => Some(f.ret.clone()),
+            _ => None,
+        }
+    }
+
     fn field(&self, ctor: &str, index: usize) -> Option<Param> {
         let g = self.env.globals.get(ctor)?;
         let (Kind::Ctor { bare, .. }, Some(Decl::Data(d))) = (&g.kind, g.decl.as_deref()) else { return None };
         d.ctors.iter().find(|c| c.name == *bare)?.fields.get(index).cloned()
-    }
-
-    fn result(&self, global: &str) -> Option<Term> {
-        match self.env.globals.get(global)?.decl.as_deref() {
-            Some(Decl::Fn(f)) if *f.name == *global => Some((*f.ret).clone()),
-            _ => None,
-        }
     }
 
     fn projection(&self, global: &str) -> bool {
@@ -285,6 +293,7 @@ impl Env {
             budget: Budget::new(STEP_LIMIT),
             watch: None,
             finds: None,
+            ownership: None,
         }
     }
 
@@ -368,7 +377,7 @@ impl Env {
         let r = if deepest > stack::MAX_NESTING {
             let msg = format!("terms nested {deepest} deep; the kernel supports {}", stack::MAX_NESTING);
             Err(vec![Diag::new(E_TOO_DEEP, decl.span(), msg)])
-        } else if self.globals.contains_key(&**decl.name()) {
+        } else if self.globals.contains_key(decl.name()) {
             Err(vec![redeclared(decl.name(), decl.span())])
         } else {
             match decl {
@@ -508,6 +517,14 @@ impl Env {
                 let c = d.ctors.iter().find(|c| c.name == *bare)?;
                 let mut out = vec![Mult::Ghost; *params];
                 out.extend(of(&c.fields));
+                Some(out)
+            }
+            (Kind::Axiom, Some(Decl::Axiom(a))) => {
+                let (mut ty, mut out) = (&a.ty, Vec::new());
+                while let Term::Pi { mult, cod, .. } = &**ty {
+                    out.push(*mult);
+                    ty = cod;
+                }
                 Some(out)
             }
             (Kind::Fn { arity, .. } | Kind::Proc { arity }, None) => pi_mults(&Ev::new(&self.globals), &g.ty, *arity),
@@ -706,6 +723,8 @@ impl Env {
     ) -> Result<(TermRef, Alive), Vec<Diag>> {
         let is_proc = f.kind == FnKind::Proc;
         let mut ck = Checker::with_budget(&self.globals, is_proc, how.budget);
+        // What a try says that fails is not kept.
+        ck.aside = self.ownership.as_ref().map(|_| Rc::default());
         ck.quiet = how.quiet;
         ck.in_constant = f.constant;
         ck.again = how.again;
@@ -725,9 +744,27 @@ impl Env {
         }
         ck.note_written(&ctx, &f.body, &ctx.env, &f.ret);
         match body {
-            Ok(body) if ck.diags.is_empty() => Ok((body, ck.passing.taken)),
+            Ok(body) if ck.diags.is_empty() => {
+                if let (Some(all), Some(aside)) = (&self.ownership, &ck.aside) {
+                    all.borrow_mut().append(&mut aside.borrow_mut());
+                }
+                Ok((body, ck.passing.taken))
+            }
             _ => Err(failed(ck.diags, f.span)),
         }
+    }
+
+    /// **For the tests that compare the two ownership checkers.** An environment that accepts what only the
+    /// ownership checker refuses, and gives its diagnostics to [`Env::take_ownership`]. What is in it is not
+    /// checked for memory safety.
+    pub fn with_ownership_aside(mut self) -> Env {
+        self.ownership = Some(Rc::default());
+        self
+    }
+
+    /// The diagnostics of the ownership checker since the last call. See [`Env::with_ownership_aside`].
+    pub fn take_ownership(&self) -> Vec<Diag> {
+        self.ownership.as_ref().map(|o| o.take()).unwrap_or_default()
     }
 
     /// Ownership (LANGUAGE.md 7.2).
@@ -735,7 +772,13 @@ impl Env {
         let own = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vow_linear::check_fn(elab, &Sigs { env: self, current: elab })));
         match own {
             Ok(diags) if diags.is_empty() => Ok(()),
-            Ok(diags) => Err(once(diags)),
+            Ok(diags) => match &self.ownership {
+                Some(aside) => {
+                    aside.borrow_mut().extend(once(diags));
+                    Ok(())
+                }
+                None => Err(once(diags)),
+            },
             Err(_) => Err(vec![Diag::new(E_INTERNAL, elab.span, "the ownership checker failed")]),
         }
     }
@@ -819,7 +862,7 @@ impl Env {
             return Err(vec![Diag::new(E_DECREASES, f.span, "only a fn may have a `decreases` measure")]);
         }
         let lemma = f.decreases.as_ref().map(|_| unfold_name(&f.name));
-        if let Some(l) = lemma.as_ref().filter(|l| self.globals.contains_key(&***l)) {
+        if let Some(l) = lemma.as_ref().filter(|l| self.globals.contains_key(l)) {
             return Err(vec![redeclared(l, f.span)]);
         }
         let signed = self.check_signature(f)?;
@@ -880,7 +923,7 @@ impl Env {
             if f.decreases.is_some() {
                 return Err(vec![Diag::new(E_DECREASES, f.span, "only a fn may have a `decreases` measure")]);
             }
-            if !names.insert(&f.name) || self.globals.contains_key(&*f.name) {
+            if !names.insert(&f.name) || self.globals.contains_key(&f.name) {
                 return Err(vec![redeclared(&f.name, f.span)]);
             }
         }

@@ -1,0 +1,349 @@
+// Fractions of whole numbers of any size, exact. `import "std/rational.vow";`
+//
+//   rational.of(1, 3)                      // 1/3; numbers are always in lowest terms, with the sign above
+//   rational.parse("-3/4"), rational.parse("1.25")
+//   rational.add(a, b), sub, mul, div, compare
+//   rational.to_f64(a), rational.of_f64(x) // the nearest float; exactly what a float is
+//
+// The functions lend their arguments (`ref`) and make a new number, but for `neg` and `abs`, which take theirs.
+
+import "std/bigint.vow";
+import "std/decimal.vow";
+import "std/math.vow";
+import "std/option.vow";
+
+// `den` is more than 0, and no number but 1 divides both.
+type rational.Rat : Own { rat(num: bigint.Int, den: bigint.Int) }
+
+fn rational.free(a: rational.Rat) -> Unit {
+  let rat(num, den) = a;
+  let _ = bigint.free(num);
+  bigint.free(den)
+}
+
+fn rational.clone(ref a: rational.Rat) -> rational.Rat {
+  rational.Rat.rat(bigint.clone(a.num), bigint.clone(a.den))
+}
+
+fn rational.is_one(ref a: bigint.Int) -> Bool { !a.negative && a.m.len == 1 && bigint.bits(a) == 1 }
+
+// `num / den` for a `den` that is not 0.
+fn rational.reduced(num: bigint.Int, den: bigint.Int) -> rational.Rat {
+  let turn = den.negative;
+  let num = if turn { bigint.neg(num) } else { num };
+  let den = if turn { bigint.neg(den) } else { den };
+  if rational.is_one(den) {
+    rational.Rat.rat(num, den)
+  } else {
+    let g = bigint.gcd(num, den);
+    if rational.is_one(g) {
+      let _ = bigint.free(g);
+      rational.Rat.rat(num, den)
+    } else {
+      let a = bigint.div(num, g);
+      let b = bigint.div(den, g);
+      let _ = bigint.free(num);
+      let _ = bigint.free(den);
+      let _ = bigint.free(g);
+      rational.Rat.rat(a, b)
+    }
+  }
+}
+
+// `num / den`; `none` if `den` is 0. Takes both.
+fn rational.make(num: bigint.Int, den: bigint.Int) -> option.Owned(rational.Rat) {
+  if bigint.is_zero(den) {
+    let _ = bigint.free(num);
+    let _ = bigint.free(den);
+    option.Owned.none()
+  } else {
+    option.Owned.some(rational.reduced(num, den))
+  }
+}
+
+fn rational.of_int(n: bigint.Int) -> rational.Rat { rational.Rat.rat(n, bigint.of(1)) }
+
+// `num / den`, where `den` is known not to be 0: `rational.of(1, 3)`.
+fn rational.of(num: i64, den: i64) -> rational.Rat where !(den == 0) {
+  rational.reduced(bigint.of(num), bigint.of(den))
+}
+
+// -1, 0 or 1.
+fn rational.sign(ref a: rational.Rat) -> i64 { bigint.sign(a.num) }
+
+fn rational.is_whole(ref a: rational.Rat) -> Bool { rational.is_one(a.den) }
+
+fn rational.neg(a: rational.Rat) -> rational.Rat {
+  let rat(num, den) = a;
+  rational.Rat.rat(bigint.neg(num), den)
+}
+
+fn rational.abs(a: rational.Rat) -> rational.Rat {
+  let rat(num, den) = a;
+  rational.Rat.rat(bigint.abs(num), den)
+}
+
+fn rational.sum(ref a: rational.Rat, ref b: rational.Rat, minus: Bool) -> rational.Rat {
+  let x = bigint.mul(a.num, b.den);
+  let y = bigint.mul(b.num, a.den);
+  let num = bigint.sum(x, y, minus);
+  let _ = bigint.free(x);
+  let _ = bigint.free(y);
+  rational.reduced(num, bigint.mul(a.den, b.den))
+}
+
+fn rational.add(ref a: rational.Rat, ref b: rational.Rat) -> rational.Rat {
+  rational.sum(a, b, false)
+}
+
+fn rational.sub(ref a: rational.Rat, ref b: rational.Rat) -> rational.Rat {
+  rational.sum(a, b, true)
+}
+
+fn rational.mul(ref a: rational.Rat, ref b: rational.Rat) -> rational.Rat {
+  rational.reduced(bigint.mul(a.num, b.num), bigint.mul(a.den, b.den))
+}
+
+// `none` if `b` is 0.
+fn rational.div(ref a: rational.Rat, ref b: rational.Rat) -> option.Owned(rational.Rat) {
+  rational.make(bigint.mul(a.num, b.den), bigint.mul(a.den, b.num))
+}
+
+// `a` to the power `n`, which may be negative; `none` for 0 to a negative power.
+fn rational.pow(ref a: rational.Rat, n: i64) -> option.Owned(rational.Rat) {
+  if 0 <= n {
+    option.Owned.some(rational.Rat.rat(bigint.pow(a.num, n), bigint.pow(a.den, n)))
+  } else if -9223372036854775807 <= n {
+    rational.make(bigint.pow(a.den, 0 - n), bigint.pow(a.num, 0 - n))
+  } else {
+    option.Owned.none()
+  }
+}
+
+// -1, 0 or 1, as `a` is less than `b`, equal or more.
+fn rational.compare(ref a: rational.Rat, ref b: rational.Rat) -> i64 {
+  let x = bigint.mul(a.num, b.den);
+  let y = bigint.mul(b.num, a.den);
+  let r = bigint.compare(x, y);
+  let _ = bigint.free(x);
+  let _ = bigint.free(y);
+  r
+}
+
+fn rational.eq(ref a: rational.Rat, ref b: rational.Rat) -> Bool {
+  bigint.eq(a.num, b.num) && bigint.eq(a.den, b.den)
+}
+
+// The whole number that `a` is rounded to.
+fn rational.round(ref a: rational.Rat, how: decimal.Rounding) -> bigint.Int {
+  decimal.quotient(a.num, a.den, how)
+}
+
+// `a` with `scale` digits after the point.
+fn rational.to_decimal(ref a: rational.Rat, scale: i64, how: decimal.Rounding) -> decimal.Dec
+  where 0 <= scale && scale <= 1000000000 {
+  let x = decimal.shifted(a.num, scale);
+  let r = decimal.of_int(decimal.quotient(x, a.den, how), scale);
+  let _ = bigint.free(x);
+  r
+}
+
+// ----- Text -----
+
+// `3/4`, and `3` for a whole number.
+fn rational.text(ref a: rational.Rat) -> Str {
+  let s = bigint.text(a.num);
+  if rational.is_whole(a) {
+    s
+  } else {
+    let t = bigint.text(a.den);
+    let s = Str.concat(Str.push(s, '/'), t);
+    let _ = Str.drop(t);
+    s
+  }
+}
+
+fn rational.parse_decimal(ref s: Str) -> option.Owned(rational.Rat) {
+  match decimal.parse_exp(s) {
+    none => option.Owned.none(),
+    some(d) => {
+      let dec(units, scale) = d;
+      let one = bigint.of(1);
+      let den = decimal.shifted(one, scale);
+      let _ = bigint.free(one);
+      option.Owned.some(rational.reduced(units, den))
+    },
+  }
+}
+
+// `-3/4`, or a decimal number: `1.25`, `2`, `1e-3`. `none` for anything else, and for a 0 below.
+fn rational.parse(ref s: Str) -> option.Owned(rational.Rat) {
+  match text.find_byte(s, '/', 0) {
+    none => rational.parse_decimal(s),
+    some(i) => if text.is_digit(text.byte_at(s, i + 1)) {
+      let t = text.slice(s, 0, i);
+      let u = text.slice(s, i + 1, Str.len(s));
+      let a = bigint.parse(t);
+      let b = bigint.parse(u);
+      let _ = Str.drop(t);
+      let _ = Str.drop(u);
+      match a {
+        none => {
+          let _ = option.free(b, bigint.free);
+          option.Owned.none()
+        },
+        some(a) => match b {
+          none => {
+            let _ = bigint.free(a);
+            option.Owned.none()
+          },
+          some(b) => rational.make(a, b),
+        },
+      }
+    } else {
+      option.Owned.none()
+    },
+  }
+}
+
+// ----- Floats -----
+
+fn rational.power_of_two(n: i64) -> bigint.Int {
+  let two = bigint.of(2);
+  let r = if 0 <= n { bigint.pow(two, n) } else { bigint.of(1) };
+  let _ = bigint.free(two);
+  r
+}
+
+fn rational.shifted(ref x: bigint.Int, n: i64) -> bigint.Int {
+  if n <= 0 {
+    bigint.clone(x)
+  } else {
+    let p = rational.power_of_two(n);
+    let r = bigint.mul(x, p);
+    let _ = bigint.free(p);
+    r
+  }
+}
+
+// Exactly what `x` is; `none` for infinity and NaN.
+fn rational.of_f64(x: f64) -> option.Owned(rational.Rat) {
+  if float.is_finite(x) {
+    let bits = f64.to_bits(x);
+    let exp = i64.and(i64.shr_u(bits, 52), 2047);
+    let low = i64.and(bits, 4503599627370495);
+    let m = if exp == 0 { low } else { low + 4503599627370496 };
+    let by = (if exp == 0 { 1 } else { exp }) - 1075;
+    let n = bigint.of(if bits < 0 { 0 - m } else { m });
+    let r = rational.reduced(rational.shifted(n, by), rational.power_of_two(0 - by));
+    let _ = bigint.free(n);
+    option.Owned.some(r)
+  } else {
+    option.Owned.none()
+  }
+}
+
+// The float that is nearest to `a`; of two that are as near, the even one. Infinity for what is too large.
+fn rational.to_f64(ref a: rational.Rat) -> f64 {
+  let size = bigint.bits(a.num) - bigint.bits(a.den);
+  if bigint.is_zero(a.num) || size < -1080 {
+    if a.num.negative { f64.neg(0.0) } else { 0.0 }
+  } else if 1030 < size {
+    if a.num.negative { 0.0 -. float.inf() } else { float.inf() }
+  } else {
+    // The quotient has 60 or 61 bits, less if the float will have less than 53: down there they end at 2^-1074.
+    let tiny = size < -1021;
+    let by = if tiny { 1076 } else { 60 - size };
+    let x = rational.shifted(a.num, by);
+    let y = rational.shifted(a.den, 0 - by);
+    let x = bigint.abs(x);
+    let divided(q, r) = bigint.div_rem(x, y);
+    // What is lost is told by the last bit, so that a number just above the middle is not taken for the middle.
+    let more = if bigint.is_zero(r) { 0 } else { 1 };
+    let n = i64.or(option.or(i64, bigint.to_i64(q), 0), more);
+    let _ = bigint.free(x);
+    let _ = bigint.free(y);
+    let _ = bigint.free(q);
+    let _ = bigint.free(r);
+    let r = if tiny {
+      // Two bits more than there will be: rounded by hand, to even.
+      let up = i64.and(n, 3) == 3 || i64.and(n, 7) == 6;
+      let k = i64.shr_u(n, 2) + (if up { 1 } else { 0 });
+      f64.from_bits(k)
+    } else {
+      math.scale(f64.from_i64(n), 0 - by)
+    };
+    if a.num.negative { f64.neg(r) } else { r }
+  }
+}
+
+// ----- Near and simple -----
+
+type rational.Pair : Own { pair(num: bigint.Int, den: bigint.Int) }
+
+// `a * k + b`; frees `b`.
+fn rational.next(ref a: bigint.Int, ref k: bigint.Int, b: bigint.Int) -> bigint.Int {
+  let x = bigint.mul(a, k);
+  let r = bigint.add(x, b);
+  let _ = bigint.free(x);
+  let _ = bigint.free(b);
+  r
+}
+
+// The continued fraction of n / d, step by step: p1/q1 is the last approximation and p0/q0 the one before.
+fn rational.nearer(
+  ref a: rational.Rat, ref most: bigint.Int, n: bigint.Int, d: bigint.Int, p0: bigint.Int,
+  q0: bigint.Int, p1: bigint.Int, q1: bigint.Int, left: i64
+) -> rational.Rat decreases left {
+  let k = decimal.quotient(n, d, decimal.Rounding.floor);
+  let q2 = rational.next(q1, k, bigint.clone(q0));
+  if left <= 0 || 0 < bigint.compare(q2, most) {
+    // The last one, or one between the two with the largest denominator that is allowed.
+    let room = bigint.sub(most, q0);
+    let k2 = decimal.quotient(room, q1, decimal.Rounding.floor);
+    let one = rational.Rat.rat(rational.next(p1, k2, p0), rational.next(q1, k2, q0));
+    let two = rational.Rat.rat(p1, q1);
+    let e1 = rational.abs(rational.sub(one, a));
+    let e2 = rational.abs(rational.sub(two, a));
+    let first = rational.compare(e1, e2) < 0;
+    let _ = rational.free(e1);
+    let _ = rational.free(e2);
+    let _ = bigint.free(room);
+    let _ = bigint.free(k2);
+    let _ = bigint.free(k);
+    let _ = bigint.free(q2);
+    let _ = bigint.free(n);
+    let _ = bigint.free(d);
+    if first {
+      let _ = rational.free(two);
+      one
+    } else {
+      let _ = rational.free(one);
+      two
+    }
+  } else {
+    let p2 = rational.next(p1, k, p0);
+    let x = bigint.mul(k, d);
+    let rest = bigint.sub(n, x);
+    let _ = bigint.free(x);
+    let _ = bigint.free(k);
+    let _ = bigint.free(n);
+    let _ = bigint.free(q0);
+    rational.nearer(a, most, d, rest, p1, q1, p2, q2, left - 1)
+  }
+}
+
+// The fraction nearest to `a` whose lower number is at most `most`, which is at least 1: 3.14159 is nearly 22/7.
+fn rational.limited(ref a: rational.Rat, most: i64) -> rational.Rat where 1 <= most {
+  let m = bigint.of(most);
+  let r = if bigint.compare(a.den, m) <= 0 {
+    rational.clone(a)
+  } else {
+    rational.nearer(
+      a, m, bigint.clone(a.num), bigint.clone(a.den), bigint.of(0), bigint.of(1), bigint.of(1),
+      bigint.of(0), 1000
+    )
+  };
+  let _ = bigint.free(m);
+  r
+}

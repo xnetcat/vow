@@ -4,12 +4,13 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 8,377 lines | accept a false proof, if the second checker does too |
+| `crates/kernel`, the type checker | 8,710 lines | accept a false proof, if the second checker does too |
 | the search for proofs, in `crates/kernel` too (not trusted) | 2,327 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 431 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
-| `crates/recheck`, the second checker | 3,305 lines | written separately; it checks every declaration that the first one accepts |
+| `crates/recheck`, the second checker | 6,349 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 3,380 lines | accept a false fact; both checkers use it |
-| `crates/linear`, ownership | 1,322 lines | use after free, double free, a leak; there is no second check |
+| `crates/linear`, ownership | 1,364 lines | use after free, double free, a leak, if the second ownership checker does too |
+| the second ownership checker, in `crates/recheck` too | 1,116 lines | nothing alone; both have to accept a program |
 | `axiom`s in `std/` | 69 | 46 on arrays, byte buffers and strings, 21 on vectors, 2 on `i64.ctz` |
 | trusted `builtin`s in `std/` | 444 functions, 26 types; 295 and 12 of them are vectors, about which nothing is stated | a signature that promises more than the code does |
 
@@ -18,7 +19,8 @@ a comparison, only the second checker would find it.
 
 Also trusted:
 
-- The parser and what it rewrites. Both checkers see its output, so a mistake there is a mistake for both.
+- The parser and what it rewrites, for the bodies of functions. Both checkers see its output, so a mistake there is a mistake for both. The
+  statement of each declaration is read again by a second parser and compared with what was checked ([Language](LANGUAGE.md#96-checking-and-trust)).
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds
   checks, so a mistake there can corrupt memory.
 - What `vow` remembers of earlier runs, in the directory `.vow-cache`: see below. `--no-cache` uses none of it.
@@ -27,16 +29,17 @@ Also trusted:
 
 ## What is remembered
 
-`vow check`, `vow build` and `vow run` keep four kinds of entries in `.vow-cache` (or `$VOW_CACHE_DIR`), so that a second run is short.
+`vow check`, `vow build` and `vow run` keep five kinds of entries in `.vow-cache` (or `$VOW_CACHE_DIR`), so that a second run is short.
 
 | Entry | What it is believed to say | When it counts |
 |---|---|---|
 | a declaration | both checkers accepted it, and this is its elaborated form | the same declaration, and everything it mentions means the same |
 | a file | the same of all its declarations | the same text and names from the files that it imports, and everything it mentions means the same |
+| a comparison | the second parser read the same in the file as was checked | the same file, and all that it asked about other files is answered the same |
 | code | this is what the code generator makes of the program | the same lowered program, target and options |
 | a run | what the command said and built | the same command and options in the same directory, and the same files at the same paths |
 
-- **Every entry belongs to one compiler.** The key has a hash of the sources of both checkers, and that of a file, code or a run a hash of the whole compiler with its library.
+- **Every entry belongs to one compiler.** The key has a hash of the sources of both checkers, and that of all others a hash of the whole compiler with its library.
 - **What a `proc` does is not part of its meaning.** A proc never computes in a type, so a declaration that calls one depends on its type only. Both checkers keep to that; if
   one did not, a change in the body of a proc could go unnoticed by its callers.
 - **Files are compared by their SHA-256**, not by their times. The hash is of the text that was checked, also when the file changes during the run.
@@ -45,7 +48,7 @@ Also trusted:
 - **The directory stays below 512 MiB.** What was not used for the longest time goes first.
 
 An entry of a file or a run is a shorter way to what the entries of the declarations said before. Neither makes something count that would not have counted declaration by
-declaration, but for a mistake in `crates/cache` or in `units.rs`, `code.rs` or `again.rs` of `crates/cli/src`. A release should be built with `--no-cache`.
+declaration, but for a mistake in `crates/cache` or in `units.rs`, `compared.rs`, `code.rs` or `again.rs` of `crates/cli/src`. A release should be built with `--no-cache`.
 
 ## What a check does not say
 
