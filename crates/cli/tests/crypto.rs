@@ -94,8 +94,14 @@ fn vectors_of_others() {
 /// Certificates that are good or wrong in one way each, and one with every third byte changed or missing.
 #[test]
 fn certificates() {
+    let asked = asked_of("certs.mjs", &[]);
     for target in TARGETS {
-        compare(target, "certificates", &asked_of("certs.mjs", &[]));
+        // In four processes: without optimisation one would take over a minute.
+        std::thread::scope(|scope| {
+            for part in asked.chunks(asked.len().div_ceil(4)) {
+                scope.spawn(move || compare(target, "certificates", part));
+            }
+        });
     }
 }
 

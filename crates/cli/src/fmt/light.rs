@@ -137,10 +137,14 @@ impl Before {
         Ok(text)
     }
 
-    /// `text`, one declaration, without a short form and without comments, and whether it means the
-    /// same: see [`Longer::text`]. `None` when it has no short form.
-    fn longer(&self, text: &str) -> Result<Option<(String, bool)>, Vec<Diag>> {
-        let text = &without_comments(text);
+    /// `text`, one declaration below the comment `above`, without a short form and without comments, and whether it
+    /// means the same: see [`Longer::text`]. `None` when it has no short form.
+    fn longer(&self, above: &str, text: &str) -> Result<Option<(String, bool)>, Vec<Diag>> {
+        let below = |text: &str| self.meaning(&format!("{above}{text}"));
+        let bare = without_comments(text);
+        // `derive (schema)` reads the comments of a type, which then stay.
+        let read = bare != text && text.starts_with("type") && below(&bare).ok() != below(text).ok();
+        let text = if read { text } else { &bare };
         let (decls, changes) = self.changes(text, Wanted::Full)?;
         if changes.is_empty() {
             return Ok(None);
@@ -154,7 +158,7 @@ impl Before {
         let all: Vec<&Change> = changes.iter().collect();
         let known = |at: Span, slot| found.iter().find(|f| f.at == at && f.slot == slot).map(|f| f.text.clone());
         let long = apply(text, whole(text, self.file), &all, &known).ok_or_else(Vec::new)?;
-        let exact = self.meaning(text).is_ok_and(|m| self.meaning(&long).is_ok_and(|n| m == n));
+        let exact = below(text).is_ok_and(|m| below(&long).is_ok_and(|n| m == n));
         Ok(Some((long, exact)))
     }
 }
@@ -162,12 +166,29 @@ impl Before {
 /// A declaration without its short forms.
 pub struct Longer {
     pub name: String,
-    /// The text without comments, and whether it means the same as the short one. It does not when
+    /// The text without comments, unless they are part of what it means, and whether it means the same as the short one. It does not when
     /// something it has to name is hidden by another variable of that name: then it has a number
     /// after its name. `None` when the declaration does not check.
     pub text: Option<(String, bool)>,
     /// The place in the file of what it is the text of.
     pub span: Span,
+}
+
+/// Where the lines of comment directly above the declaration at `at` begin, or `at`: `derive (schema)` reads them.
+fn with_comment(src: &str, at: usize) -> usize {
+    let line = |end: usize| src[..end].rfind('\n').map_or(0, |i| i + 1);
+    let mut from = line(at);
+    if !src[from..at].trim().is_empty() {
+        return at;
+    }
+    while from > 0 && src[line(from - 1)..from].trim_start().starts_with("//") {
+        from = line(from - 1);
+    }
+    if src[from..at].trim().is_empty() {
+        at
+    } else {
+        from
+    }
 }
 
 fn without_comments(text: &str) -> String {
@@ -217,10 +238,10 @@ pub fn lighten_from(start: Before, src: &str) -> Result<String, FormatError> {
     let mut out = String::with_capacity(src.len());
     let mut from = 0;
     for item in &items {
-        let (a, b) = (item.start as usize, item.end as usize);
+        let (a, b) = (with_comment(src, item.start as usize), item.end as usize);
         let text = &src[a..b];
         // A diagnostic is about a place in the declaration.
-        let moved = |ds: Vec<Diag>| FormatError::Syntax(ds.into_iter().map(|d| shifted(d, start.file, item.start)).collect());
+        let moved = |ds: Vec<Diag>| FormatError::Syntax(ds.into_iter().map(|d| shifted(d, start.file, a as u32)).collect());
         out.push_str(&src[from..a]);
         let mut after = before.clone();
         let meaning = after.add(text).map_err(moved)?;
@@ -255,9 +276,10 @@ fn shifted(mut d: Diag, file: u32, by: u32) -> Diag {
 pub fn in_full(mut before: Before, src: &str) -> Result<Vec<Longer>, Vec<Diag>> {
     let mut out = Vec::new();
     for item in item_spans(before.file, src)? {
-        let text = &src[item.start as usize..item.end as usize];
+        let (above, text) = src[with_comment(src, item.start as usize)..item.end as usize]
+            .split_at(item.start as usize - with_comment(src, item.start as usize));
         let name = || before.parse(text).ok().and_then(|d| d.first().map(|d| d.name().to_string())).unwrap_or_default();
-        match before.longer(text) {
+        match before.longer(above, text) {
             Ok(None) => {}
             Ok(text) => out.push(Longer { name: name(), text, span: item }),
             Err(_) => out.push(Longer { name: name(), text: None, span: item }),

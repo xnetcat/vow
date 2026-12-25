@@ -149,9 +149,22 @@ impl Notes<'_> {
 
     /// Adds `c` unless it would take a comment away.
     fn add(&mut self, c: Change) {
-        if !c.edits.iter().any(|e| self.of(e.span).contains("//")) {
+        if !c.edits.iter().any(|e| self.has_comment(e.span)) {
             self.changes.push(c);
         }
+    }
+
+    /// Whether a comment begins within `span`. `//` in a string, such as an address, is none: comments lie between tokens.
+    fn has_comment(&self, span: Span) -> bool {
+        if !self.of(span).contains("//") {
+            return false;
+        }
+        let mut end = 0;
+        crate::tokens(self.src).iter().any(|t| {
+            let (from, to) = (end.max(span.start), t.span.start.min(span.end));
+            end = t.span.end;
+            from < to && self.text(from, to).contains("//")
+        })
     }
 
     /// The byte after `(` or `,` and space from `at`, if one of `wanted` comes next.

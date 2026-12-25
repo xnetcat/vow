@@ -111,9 +111,10 @@ proc websocket.frame(kind: i64, last: Bool, mask: i64, ref s: Str) -> Str {
   if mask < 0 {
     Str.concat(f, s)
   } else {
-    let f = websocket.push_high(f, word.swap(i64.shl(mask, 32)), 4);
-    let from = Str.len(f);
-    Bytes.to_str(websocket.masked(Str.to_bytes(Str.concat(f, s)), from, mask))
+    let head = websocket.push_high(f, word.swap(i64.shl(mask, 32)), 4);
+    let from = Str.len(head);
+    let all = Str.concat(head, s);
+    Bytes.to_str(websocket.masked(Str.to_bytes(all), from, mask))
   }
 }
 

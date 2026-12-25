@@ -78,10 +78,10 @@ fn sha1.put(s: Str, x: i64) -> Str {
 proc sha1.of(ref s: Str) -> Str {
   let n = Str.len(s);
   // A 1, zeros, and the length in bits in the last eight bytes of a block.
-  let padded = loop (p: Str = text.push_byte(Str.clone(s), 128)) -> Str {
+  let filled = loop (p: Str = text.push_byte(Str.clone(s), 128)) -> Str {
     if i64.and(Str.len(p), 63) == 56 { break(p) } else { continue(text.push_byte(p, 0)) }
   };
-  let padded = sha1.put(sha1.put(padded, i64.shr_u(n, 29)), word.low32(i64.shl(n, 3)));
+  let padded = sha1.put(sha1.put(filled, i64.shr_u(n, 29)), word.low32(i64.shl(n, 3)));
   let size = Str.len(padded);
   let b = Str.to_bytes(padded);
   let r = loop (
