@@ -1,0 +1,83 @@
+// `std/rrule.vow`: examples of RFC 5545. `ci/data_test.py rrule` compares it with `dateutil`.
+import "std/rrule.vow";
+
+// The first `n` days of a rule that begins on 2 September 1997 at 9:00 in New York.
+proc days(ref rule: Str, n: i64) -> Str {
+  let r = match rrule.parse(rule) {
+    wrong(at) => $"wrong {at}",
+    ok(r) => {
+      let z = match zone.named("America/New_York") {
+        ok(z) => z,
+        missing => zone.utc(),
+        broken => zone.utc(),
+      };
+      let start = zone.pick(zone.at(z, calendar.Date.date(1997, 9, 2), 9, 0, 0));
+      let s = loop (w: rrule.Walk = rrule.start(r, z, start), i: i64 = 0, out: Str = "") -> Str {
+        match rrule.next(w) {
+          end => break(Str.push(out, '.')),
+          at(w, m) => {
+            let d = dates.format_in(z, m, if i == 0 { "%Y-%m-%d %H:%M" } else { ", %m-%d %H:%M" });
+            let out = std.append(out, d);
+            if i + 1 < n {
+              continue(w, i + 1, out)
+            } else {
+              rrule.free_walk(w);
+              break(out)
+            }
+          },
+        }
+      };
+      zone.free(z);
+      rrule.free(r);
+      s
+    },
+  };
+  r
+}
+
+proc is(ref rule: Str, n: i64, ref want: Str) -> Bool {
+  let s = days(rule, n);
+  let same = s == want;
+  if !same { print_line(s) }
+  Str.drop(s);
+  same
+}
+
+// It stays 9 o'clock when the clocks go back on 26 October.
+proc test.weekly() -> Bool {
+  is(
+    "FREQ=WEEKLY;UNTIL=19971224T000000Z;INTERVAL=2;WKST=SU;BYDAY=MO,WE,FR", 3,
+    "1997-09-03 09:00, 09-05 09:00, 09-15 09:00"
+  ) && is("FREQ=WEEKLY;INTERVAL=4;COUNT=3", 9, "1997-09-02 09:00, 09-30 09:00, 10-28 09:00.")
+}
+
+// The second to last weekday of the month, the Friday that is a 13th, and the day of elections in the United States.
+proc test.monthly_and_yearly() -> Bool {
+  is(
+    "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-2", 3, "1997-09-29 09:00, 10-30 09:00, 11-27 09:00"
+  )
+    && is(
+      "RRULE:FREQ=MONTHLY;BYDAY=FR;BYMONTHDAY=13", 3, "1998-02-13 09:00, 03-13 09:00, 11-13 09:00"
+    )
+    && is(
+      "FREQ=YEARLY;INTERVAL=4;BYMONTH=11;BYDAY=TU;BYMONTHDAY=2,3,4,5,6,7,8", 2,
+      "1997-11-04 09:00, 11-06 09:00"
+    ) && is("freq=yearly;byday=20mo", 2, "1998-05-18 09:00, 05-17 09:00")
+}
+
+// Plain and numbered days in one list are both meant.
+proc test.mixed_days() -> Bool {
+  is("FREQ=MONTHLY;BYDAY=MO,1TU", 4, "1997-09-02 09:00, 09-08 09:00, 09-15 09:00, 09-22 09:00")
+}
+
+proc test.never() -> Bool {
+  is("FREQ=SECONDLY;INTERVAL=60;BYSECOND=5", 1, ".")
+    && is("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30", 1, ".")
+    && is("FREQ=MINUTELY;BYMONTH=9;BYSETPOS=2", 1, ".")
+}
+
+proc test.refused() -> Bool {
+  is("FREQ=DAILY;COUNT=2;UNTIL=20300101", 1, "wrong 33")
+    && is("FREQ=DAILY;BYHOUR=1,24", 1, "wrong 20") && is("FREQ=OFTEN", 1, "wrong 5")
+    && is("FREQ=WEEKLY;BYMONTHDAY=1", 1, "wrong 24")
+}

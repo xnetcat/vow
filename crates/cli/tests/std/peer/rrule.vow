@@ -1,0 +1,52 @@
+// Answers for `ci/data_test.py rrule`: `a` is a rule, `b` the time of its start in seconds since 1970 and the name of a zone, or nothing for UTC.
+import "cases.vow";
+import "std/rrule.vow";
+
+proc times(ref r: rrule.Rule, ref z: zone.Zone, from: i64) -> Str {
+  loop (
+    w: rrule.Walk = rrule.start(r, z, calendar.Moment.moment(from, 0, 0)), n: i64 = 0, out: Str = ""
+  ) -> Str {
+    match rrule.next(w) {
+      end => break(out),
+      at(w, m) => {
+        let more = $"{out}{if n == 0 { "" } else { " " }}{m.seconds}";
+        Str.drop(out);
+        if n < 25 {
+          continue(w, n + 1, more)
+        } else {
+          rrule.free_walk(w);
+          break(more)
+        }
+      },
+    }
+  }
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let l = text.words(b);
+  Str.drop(b);
+  let t = text.nth(l, 0, "0");
+  let name = text.nth(l, 1, "UTC");
+  text.drop_list(l);
+  let from = option.or(i64, text.parse_i64(t), 0);
+  Str.drop(t);
+  let z = match zone.named(name) {
+    ok(z) => z,
+    missing => zone.utc(),
+    broken => zone.utc(),
+  };
+  Str.drop(name);
+  let r = match rrule.parse(a) {
+    wrong(at) => if op == "read" { "wrong" } else { $"wrong {at}" },
+    ok(r) => {
+      let s = if op == "read" { "ok" } else { times(r, z, from) };
+      rrule.free(r);
+      s
+    },
+  };
+  zone.free(z);
+  Str.drop(a);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

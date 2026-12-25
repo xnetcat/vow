@@ -1739,6 +1739,136 @@ def fuzzy(rnd):
         same("rank", q, "/".join(names), "".join(f"{k} " for k in order[:5]))
 
 
+# ----- std/rrule.vow -----
+
+def rrule(rnd):
+    import datetime
+    import signal
+    import zoneinfo
+    from dateutil import rrule as dr
+
+    def give_up(*_):
+        raise TimeoutError
+    signal.signal(signal.SIGALRM, give_up)
+    days = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+
+    def some(values, most=3):
+        return ",".join(map(str, rnd.sample(values, rnd.randrange(1, min(most, len(values)) + 1))))
+
+    def both(high, least=1):
+        return [n for n in range(-high, high + 1) if abs(n) >= least]
+    for _ in range(4000):
+        unit = rnd.choice(["YEARLY"] * 4 + ["MONTHLY"] * 4 + ["WEEKLY"] * 3 + ["DAILY"] * 2 + ["HOURLY", "MINUTELY", "SECONDLY"])
+        parts = []
+        long, short = unit in ("YEARLY", "MONTHLY"), unit in ("HOURLY", "MINUTELY", "SECONDLY")
+        if rnd.random() < .5:
+            parts.append(f"INTERVAL={rnd.choice([1, 2, 3, 5, 7, 12, 90])}")
+        week = rnd.random() < .3
+        start = rnd.choice(days)
+        if week:
+            parts.append(f"WKST={start}")
+        if rnd.random() < .3:
+            parts.append("BYMONTH=" + some(range(1, 13)))
+        weeks = unit == "YEARLY" and rnd.random() < .2
+        if weeks:
+            parts.append("BYWEEKNO=" + some([n for n in both(53) if n > -52]))
+        if (unit == "YEARLY" or short) and rnd.random() < .15:
+            parts.append("BYYEARDAY=" + some(both(366), 8))
+        if unit != "WEEKLY" and rnd.random() < .25:
+            parts.append("BYMONTHDAY=" + some(both(31), 5))
+        if rnd.random() < .5:
+            if long and not weeks and rnd.random() < .6:
+                # Plain and numbered days in one list are both allowed by the RFC; dateutil then finds none.
+                parts.append("BYDAY=" + ",".join(f"{rnd.choice(both(53 if unit == 'YEARLY' else 5))}{d}" for d in rnd.sample(days, rnd.randrange(1, 4))))
+            else:
+                parts.append("BYDAY=" + some(days, 5))
+        for name, high in ("BYHOUR", 24), ("BYMINUTE", 60), ("BYSECOND", 60):
+            if rnd.random() < .15:
+                parts.append(f"{name}=" + some(range(high)))
+        first = datetime.datetime(rnd.randrange(1950, 2090), rnd.randrange(1, 13), rnd.randrange(1, 29), rnd.randrange(24), rnd.randrange(60), rnd.randrange(60))
+        if not weeks and any(p.startswith("BY") for p in parts) and rnd.random() < .25:
+            parts.append("BYSETPOS=" + some(both(5)))
+            if unit == "WEEKLY":
+                # dateutil counts the places in the first week from the start on, not from its first day.
+                first -= datetime.timedelta(days=(first.weekday() - days.index(start if week else "MO")) % 7)
+                first = first.replace(hour=0, minute=0, second=0)
+        if not weeks and rnd.random() < .2:
+            parts.append(f"COUNT={rnd.randrange(1, 30)}")
+        elif rnd.random() < .2:
+            parts.append(f"UNTIL={first + datetime.timedelta(days=rnd.choice([1, 40, 800])):%Y%m%dT%H%M%S}")
+        rnd.shuffle(parts)
+        rule = ";".join([f"FREQ={unit}"] + parts)
+        if rnd.random() < .1:
+            rule = "RRULE:" + rule.lower()
+        # For a rule that never fits dateutil can search for hours, so it does not look far ahead, and what takes it 10 ms is left out.
+        end = first + datetime.timedelta(days=30 * 366 if long else 5 * 366 if unit in ("WEEKLY", "DAILY") else 60)
+        want = []
+        signal.setitimer(signal.ITIMER_REAL, .01)
+        try:
+            r = dr.rrulestr(rule.upper().removeprefix("RRULE:"), dtstart=first)
+            for t in r.replace(until=min(end, r._until or end), count=None):
+                if len(want) == min(25, r._count or 25):
+                    break
+                want.append(int(t.replace(tzinfo=datetime.timezone.utc).timestamp()))
+                if short and len(want) == 8:
+                    break
+        except (ValueError, TimeoutError, IndexError):
+            continue
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        begin = int(first.replace(tzinfo=datetime.timezone.utc).timestamp())
+
+        def new_year(t):
+            t = datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=t)
+            return t.month == 1 and t.day < 4
+        if weeks:
+            # dateutil has the first days of January in week 53 where they are in week 52, as in 2039; those are compared below.
+            want = [t for t in want if not new_year(t)]
+
+        def fits(answer, want=want, weeks=weeks, end=int(end.replace(tzinfo=datetime.timezone.utc).timestamp()), most=8 if short else 25):
+            got = [int(x) for x in answer.split() if x != "wrong"]
+            if weeks:
+                got = [t for t in got if not new_year(t)]
+                return "wrong" not in answer and all(a == b for a, b in zip(got, want)) and (len(got) > 8 or len(got) >= len(want))
+            return "wrong" not in answer and [t for t in got if t <= end][:most] == want[:most]
+        same("times", rule, str(begin), fits)
+    for _ in range(600):
+        weeks = rnd.sample(both(53), rnd.randrange(1, 4))
+        day = first = datetime.date(rnd.randrange(1900, 2100), rnd.randrange(1, 13), rnd.randrange(1, 29))
+        want = []
+        while len(want) < 26 and day.year < first.year + 60:
+            year, week, _ = day.isocalendar()
+            if week in weeks or week - datetime.date(year, 12, 28).isocalendar()[1] - 1 in weeks:
+                want.append((day - datetime.date(1970, 1, 1)).days * 86400)
+            day += datetime.timedelta(days=1)
+        same("times", "FREQ=YEARLY;BYWEEKNO=" + ",".join(map(str, weeks)), str((first - datetime.date(1970, 1, 1)).days * 86400), " ".join(map(str, want)))
+    # In zones whose clocks change: the same time on the wall, by zoneinfo.
+    for _ in range(800):
+        name = rnd.choice(["Europe/Berlin", "America/New_York", "Australia/Lord_Howe", "America/Sao_Paulo"])
+        z = zoneinfo.ZoneInfo(name)
+        first = datetime.datetime(rnd.randrange(1990, 2036), rnd.randrange(1, 13), rnd.randrange(1, 29), rnd.choice([0, 1, 2, 3, 12]), rnd.choice([0, 30, 59]))
+        if datetime.datetime.fromtimestamp(first.replace(tzinfo=z).timestamp(), z).replace(tzinfo=None) != first:
+            # No clock ever showed this, so nothing can begin there.
+            continue
+        unit, n = rnd.choice(["DAILY", "WEEKLY", "MONTHLY"]), rnd.randrange(1, 9)
+        want = []
+        for t in list(dr.rrulestr(f"FREQ={unit};INTERVAL={n};COUNT=25", dtstart=first)):
+            want.append(int(t.replace(tzinfo=z).timestamp()))
+        same("times", f"FREQ={unit};INTERVAL={n};COUNT=25", f"{want[0]} {name}", " ".join(map(str, want)))
+    # These never fit, and that has to be found out quickly.
+    for rule in ["FREQ=SECONDLY;INTERVAL=60;BYSECOND=5", "FREQ=MINUTELY;INTERVAL=1440;BYHOUR=5", "FREQ=HOURLY;INTERVAL=12;BYHOUR=1,2,3", "FREQ=SECONDLY;BYMONTH=1;BYSETPOS=2", "FREQ=MINUTELY;BYMONTH=2,3;BYSETPOS=3,-4", "FREQ=DAILY;BYHOUR=1,2;BYSETPOS=3",
+                 "FREQ=SECONDLY;BYMONTH=2;BYMONTHDAY=30", "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30", "FREQ=MONTHLY;BYMONTHDAY=31;BYMONTH=4,6", "FREQ=SECONDLY;INTERVAL=999999;BYMONTH=2;BYMONTHDAY=30"]:
+        same("times", rule, "0", "")
+    for bad in ["", "FREQ=", "FREQ=DAILY;", "INTERVAL=2", "FREQ=DAILY;FREQ=DAILY", "FREQ=DAILY;INTERVAL=0", "FREQ=DAILY;INTERVAL=1,2", "FREQ=DAILY;COUNT=2;UNTIL=20300101", "FREQ=WEEKLY;BYMONTHDAY=1", "FREQ=DAILY;BYYEARDAY=1",
+                "FREQ=MONTHLY;BYWEEKNO=1", "FREQ=DAILY;BYDAY=1MO", "FREQ=YEARLY;BYWEEKNO=1;BYDAY=1MO", "FREQ=DAILY;BYSETPOS=1", "FREQ=DAILY;BYHOUR=24", "FREQ=DAILY;BYDAY=MO,", "FREQ=DAILY;BYDAY=,MO", "FREQ=DAILY;BYDAY=XX", "FREQ=DAILY;X=1",
+                "FREQ=DAILY;UNTIL=20300230", "FREQ=DAILY;UNTIL=20300101T250000", "FREQ=DAILY;UNTIL=2030", "FREQ=DAILY;;COUNT=1", "FREQ=YEARLY;BYDAY=54MO", "FREQ=YEARLY;BYMONTH=-1", "FREQ=YEARLY;BYMONTH=1 ", "FREQ DAILY", "=", "FREQ=DAILY;WKST=1MO", "FREQ=YEARLY;BYMONTHDAY=0"]:
+        same("times", bad, "0", lambda answer, bad=bad: answer.startswith("wrong") and 0 <= int(answer.split()[1]) <= len(bad) if bad != "FREQ=DAILY;" else True)
+    for _ in range(4000):
+        # Any text is a rule or refused.
+        s = "".join(rnd.choice(["FREQ=", "DAILY", "WEEKLY", ";", ",", "=", "BYDAY=", "MO", "-1", "2", "COUNT=", "UNTIL=", "20300101", "T", "Z", "\u00e9", "BYHOUR=", "99999999999999999999"]) for _ in range(rnd.randrange(12)))
+        same("read", s, "", lambda answer: answer in ("ok", "wrong"))
+
+
 def main():
     rnd = random.Random(int(sys.argv[4]) if len(sys.argv) > 4 else 1)
     globals()[sys.argv[1]](rnd)

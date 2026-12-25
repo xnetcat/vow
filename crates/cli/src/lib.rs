@@ -129,6 +129,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("zones.vow", include_str!("../../../std/zones.vow")),
     ("dates.vow", include_str!("../../../std/dates.vow")),
     ("cron.vow", include_str!("../../../std/cron.vow")),
+    ("rrule.vow", include_str!("../../../std/rrule.vow")),
     ("unicode.vow", include_str!("../../../std/unicode.vow")),
     ("unitables.vow", include_str!("../../../std/unitables.vow")),
     ("yaml.vow", include_str!("../../../std/yaml.vow")),

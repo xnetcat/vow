@@ -114,6 +114,51 @@ proc main() -> i64 {
 }
 ```
 
+### `std/rrule.vow`
+
+Dates that come again, by the rules that calendars and iCalendar files have (`RRULE` in RFC 5545).
+
+| Function | What it does |
+|---|---|
+| `rrule.parse(s)` | `ok(rule)`, or `wrong(at)` with the byte where the error is. All parts of the RFC are read; what it does not allow together is refused. |
+| `rrule.start(rule, zone, moment)` | A walk through the times from this moment on. |
+| `rrule.next(w)` | `at(w, m)`, the next moment and the walk for the one after it; or `end`. |
+| `rrule.free(rule)`, `rrule.free_walk(w)` | |
+
+The times are those of a clock on the wall, so 9:00 stays 9:00 when clocks change. The moment of the start is only one of the times if it fits the rule. Exceptions (`EXDATE`, `RDATE`) are
+up to the program. A rule that never fits, such as every 30 February, is found out in less than a second.
+
+```vow
+import "std/rrule.vow";
+
+// prints: Fri 30 January
+// prints: Fri 27 February
+proc main() -> i64 {
+  let ok(rule) = rrule.parse("FREQ=MONTHLY;BYDAY=-1FR;COUNT=2") else {
+    wrong(at) => {
+      print_line($"error at byte {at}");
+      1
+    },
+  };
+  let z = zone.utc();
+  let start = calendar.at(calendar.Date.date(2026, 1, 1), 12, 0, 0, 0);
+  loop (w: rrule.Walk = rrule.start(rule, z, start)) -> Unit {
+    match rrule.next(w) {
+      end => break(Unit.unit),
+      at(w, m) => {
+        let s = dates.format(m, "%a %d %B");
+        print_line(s);
+        Str.drop(s);
+        continue(w)
+      },
+    }
+  };
+  zone.free(z);
+  rrule.free(rule);
+  0
+}
+```
+
 ## 2. Languages
 
 ### `std/unicode.vow`

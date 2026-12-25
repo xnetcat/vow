@@ -68,3 +68,4 @@ lru: Cache Found Taken each find free has len new pop put remove set
 trie: Longest Next Place Put Removed Trie Walk free free_walk from get has len longest new next place put remove set under
 bloom: Filter add clone free has new of
 fuzzy: Hit Match closest distance find free likeness rank typos
+rrule: Next Parsed Rule Unit Walk free free_walk next parse start

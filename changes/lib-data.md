@@ -20,3 +20,4 @@
 - `std/lru.vow`: a map with a limit, from which the entry that was not used for the longest time goes.
 - `std/trie.vow`: the longest known prefix of a text, and all keys with a prefix. `std/bloom.vow`: Bloom filters.
 - `std/fuzzy.vow`: distances between words, "did you mean", and search with a few letters as in an editor.
+- `std/rrule.vow`: the times of events that come again, by the `RRULE`s of calendars, in time zones.
