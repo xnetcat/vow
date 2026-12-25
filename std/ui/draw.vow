@@ -312,7 +312,7 @@ fn draw.look_mask(l: look.Look) -> i64 {
 
 // Whether a box with this role and this flow keeps something of its own.
 fn draw.keeps(role: i64, flow: i64) -> i64 {
-  if role == 9 || role == 31 || i64.and(flow, 3072) != 0 { 2 } else { 0 }
+  if role == 9 || role == 31 || role == 35 || i64.and(flow, 3072) != 0 { 2 } else { 0 }
 }
 
 // Begins a box that is a `role` and looks like `l`.
@@ -501,7 +501,7 @@ fn draw.beside(ghost M: Type, t: draw.Tag(M), side: draw.Side, along: i64, gap: 
 
 // 20: the arrow keys move the focus between the things in the box that can be used, of which Tab stops at one: 1 up and down,
 // 2 left and right, 3 both. Home and End lead to the first and the last, a letter to the next one that begins with it.
-fn draw.roam(ghost M: Type, t: draw.Tag(M), axis: i64) -> draw.Tag(M) { draw.fact_text(t, 20, axis, 0, "") }
+fn draw.roam(ghost M: Type, t: draw.Tag(M), axis: i64) -> draw.Tag(M) { draw.fact_text(draw.live_tag(t), 20, axis, 0, "") }
 
 // 21: the focus goes there when the box appears.
 fn draw.focused(ghost M: Type, t: draw.Tag(M)) -> draw.Tag(M) { draw.fact_text(draw.live_tag(t), 21, 0, 0, "") }
@@ -882,6 +882,8 @@ fn draw.restore(ghost M: Type, d: draw.Draw(M), kept: draw.Kept) -> draw.Draw(M)
         back(kids, locals, store, spare, gone, find, nums, theme) => {
           let nums = draw.set_num(draw.set_num(draw.set_num(draw.set_num(nums, 0, old), 1, at), 2, uses), 3, count);
           let nums = draw.set_num(draw.set_num(draw.set_num(nums, 4, first), 5, k), 6, l);
+          // A text in the part that ended is not the one before what comes next.
+          let nums = draw.set_num(nums, draw.TEXT(), -1);
           draw.Draw.draw(body, msgs, draw.Back.back(kids, locals, store, spare, gone, find, nums, theme))
         }
       }
@@ -924,45 +926,51 @@ fn draw.parts_frame(ghost M: Type, d: draw.Draw(M), n: i64) -> draw.Draw(M) {
       let first = vec.len(back.kids) - draw.num(back.nums, draw.KIDS());
       let at = Str.len(body);
       let body = text.push_word(text.push_word(body, i64.or(i64.shl(3, 56), 16)), i64.or(draw.low(first), i64.shl(n, 32)));
-      draw.put(draw.Draw.draw(body, msgs, back), draw.LIVE(), at + 1)
+      draw.put(draw.put(draw.Draw.draw(body, msgs, back), draw.LIVE(), at + 1), draw.TEXT(), -1)
     }
   }
 }
 
 // A part of the picture that is drawn anew only when `stamp` is another number than the last time: the hash of all that `inside` looks at
-// (`derive (hash)`). `key` tells it from the other parts next to it. It is one box; what else is drawn is put into one.
-fn draw.part(ghost M: Type, d: draw.Draw(M), key: i64, stamp: i64, inside: (d: draw.Draw(M)) -> draw.Draw(M)) -> draw.Draw(M) {
+// (`derive (hash)`). `name` tells it from the other parts and lists in the same part of the picture: with one name for two of them, one could show what
+// the other one drew from an equal stamp. It is one box; what else is drawn is put into one.
+fn draw.part(ghost M: Type, d: draw.Draw(M), name: Str, stamp: i64, inside: (d: draw.Draw(M)) -> draw.Draw(M)) -> draw.Draw(M) {
   let live = Str.len(d.body) + 1;
+  let key = table.hash_str(name);
+  Str.drop(name);
   draw.put(draw.kid(draw.parts_frame(d, 1), key, stamp, inside), draw.LIVE(), live)
 }
 
 fn draw.each_from(
-  ghost M: Type, ghost T: Own, d: draw.Draw(M), ref v: vec.Vec(T), i: i64, to: i64, key: (ref x: T) -> i64, stamp: (i: i64, ref x: T) -> i64,
+  ghost M: Type, ghost T: Own, d: draw.Draw(M), list: i64, ref v: vec.Vec(T), i: i64, to: i64, key: (ref x: T) -> i64, stamp: (i: i64, ref x: T) -> i64,
   inside: (d: draw.Draw(M), i: i64, ref x: T) -> draw.Draw(M)
 ) -> draw.Draw(M) decreases to - i {
   if 0 <= i && i < to && i < vec.len(v) {
-    draw.each_from(draw.kid(d, key(v[i]), stamp(i, v[i]), fn(d) => inside(d, i, v[i])), v, i + 1, to, key, stamp, inside)
+    draw.each_from(draw.kid(d, list + key(v[i]), stamp(i, v[i]), fn(d) => inside(d, i, v[i])), list, v, i + 1, to, key, stamp, inside)
   } else { d }
 }
 
 // A part for each element of `v` from `from` to `to`, side by side in the box around it. Each keeps its place on the screen, its focus and its
-// locals as long as its `key` stays, wherever it moves in the vector.
+// locals as long as its `key` stays, wherever it moves in the vector. `stamp` is the hash of all that `inside` looks at, and `name` tells the list from others,
+// as for `draw.part`.
 fn draw.each_in(
-  ghost M: Type, ghost T: Own, d: draw.Draw(M), ref v: vec.Vec(T), from: i64, to: i64, key: (ref x: T) -> i64, stamp: (i: i64, ref x: T) -> i64,
+  ghost M: Type, ghost T: Own, d: draw.Draw(M), name: Str, ref v: vec.Vec(T), from: i64, to: i64, key: (ref x: T) -> i64, stamp: (i: i64, ref x: T) -> i64,
   inside: (d: draw.Draw(M), i: i64, ref x: T) -> draw.Draw(M)
 ) -> draw.Draw(M) {
   let from = if from < 0 { 0 } else { from };
   let to = if vec.len(v) < to { vec.len(v) } else { to };
+  let list = table.hash_str(name);
+  Str.drop(name);
   if from < to {
     let live = Str.len(d.body) + 1;
-    draw.put(draw.each_from(draw.parts_frame(d, to - from), v, from, to, key, stamp, inside), draw.LIVE(), live)
+    draw.put(draw.each_from(draw.parts_frame(d, to - from), list, v, from, to, key, stamp, inside), draw.LIVE(), live)
   } else { d }
 }
 
 fn draw.each(
-  ghost M: Type, ghost T: Own, d: draw.Draw(M), ref v: vec.Vec(T), key: (ref x: T) -> i64, stamp: (i: i64, ref x: T) -> i64,
+  ghost M: Type, ghost T: Own, d: draw.Draw(M), name: Str, ref v: vec.Vec(T), key: (ref x: T) -> i64, stamp: (i: i64, ref x: T) -> i64,
   inside: (d: draw.Draw(M), i: i64, ref x: T) -> draw.Draw(M)
-) -> draw.Draw(M) { draw.each_in(d, v, 0, vec.len(v), key, stamp, inside) }
+) -> draw.Draw(M) { draw.each_in(d, name, v, 0, vec.len(v), key, stamp, inside) }
 
 // ----- A whole picture -----
 

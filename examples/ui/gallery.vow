@@ -317,7 +317,7 @@ fn list(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
   let id = "boats";
   let cols = columns();
   let d = kit.table(d, "boats", "Boats in the harbour", cols, x.sorted, fn(i) => Msg.sort(i), n, 38, look.px(420), x.chosen, fn(x) => Msg.shown(OnShown.choose(x.i)), fn(d, from, to) =>
-    draw.each_in(d, s.boats, from, to, fn(ref b) => b.id, fn(i, ref b) => i * 2 + (if i == x.chosen { 1 } else { 0 }), fn(d, i, ref b) =>
+    draw.each_in(d, "boats", s.boats, from, to, fn(ref b) => b.id, fn(i, ref b) => i * 2 + (if i == x.chosen { 1 } else { 0 }), fn(d, i, ref b) =>
       kit.row(d, id, cols, i, 38, i == x.chosen, Msg.shown(OnShown.choose(i)), fn(d, column) => boat_cell(d, b, column))));
   kit.free_columns(cols);
   Str.drop(id);
@@ -360,7 +360,7 @@ fn piers(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
 }
 
 fn toasts(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
-  kit.toasts(d, fn(d) => draw.each(d, s.toasts, fn(ref t) => t.key, fn(i, ref t) => 0, fn(d, i, ref t) => kit.toast(d, t.key, t.mood, Str.clone(t.words), Msg.gone(t.key))))
+  kit.toasts(d, fn(d) => draw.each(d, "toasts", s.toasts, fn(ref t) => t.key, fn(i, ref t) => 0, fn(d, i, ref t) => kit.toast(d, t.key, t.mood, Str.clone(t.words), Msg.gone(t.key))))
 }
 
 fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {

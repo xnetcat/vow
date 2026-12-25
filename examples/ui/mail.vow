@@ -150,7 +150,7 @@ fn list(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
   let d = draw.within(draw.on_key(draw.on_key(draw.open(d, draw.Role.none, look.fill(look.grow(look.col(0)), look.surface())), "e", Msg.away), "u", Msg.unread), fn(d) =>
     if n == 0 { draw.box(d, look.pad(look.plain(), 24), fn(d) => kit.prose(d, "No message has this in it. Try fewer letters.")) } else {
       kit.list(d, "mail", "Messages", n, 62, 0, s.chosen, fn(x) => Msg.choose(x.i), fn(d, from, to) => draw.each_in(
-        d, s.found, from, to, fn(ref m) => m, fn(i, ref m) => i * 4 + (if i == s.chosen { 2 } else { 0 }) + (if bit(s.read, m) { 1 } else { 0 }),
+        d, "messages", s.found, from, to, fn(ref m) => m, fn(i, ref m) => (i64.shl(n, 24) + i) * 4 + (if i == s.chosen { 2 } else { 0 }) + (if bit(s.read, m) { 1 } else { 0 }),
         fn(d, i, ref m) => line(d, id, i, n, m, i == s.chosen, bit(s.read, m))
       ))
     });

@@ -175,7 +175,7 @@ fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
       button(d, "swaprows", "Swap Rows", Msg.swap)
     });
     draw.within(draw.open(d, draw.Role.table, look.col(0)), fn(d) => draw.each(
-      d, s.rows, fn(ref r) => r.id, fn(i, ref r) => table.mix(r.id + Str.len(r.label) * 4294967296) + (if r.id == s.selected { 1 } else { 0 }),
+      d, "rows", s.rows, fn(ref r) => r.id, fn(i, ref r) => table.mix(r.id + Str.len(r.label) * 4294967296) + (if r.id == s.selected { 1 } else { 0 }),
       fn(d, i, ref r) => show_row(d, r, r.id == s.selected)
     ))
   })

@@ -350,15 +350,25 @@ proc dom.address(o: dom.Out, a: i64, ref s: Str, from: i64, to: i64, image: Bool
   o
 }
 
-// The size of the drawing whose facts are between `from` and `end`.
-proc dom.view_box(o: dom.Out, ref s: Str, from: i64, end: i64) -> dom.Out {
-  let w = draw.fact_number(s, draw.find_fact(s, from, end, 9, 10));
-  let h = draw.fact_number(s, draw.find_fact(s, from, end, 9, 9));
-  dom.op_str(o, 27, 47, dom.num(Str.push(dom.num("0 0 ", w), ' '), h))
+// Whether a fact is the width or height that the paths of a drawing count in. `dom.view_box` tells both together.
+fn dom.is_extent(role: i64, kind: i64, which: i64) -> Bool { role == 43 && kind == 9 && (which == 9 || which == 10) }
+
+fn dom.extent(ref s: Str, from: i64, end: i64, which: i64) -> i64 {
+  let at = draw.find_fact(s, from, end, 9, which);
+  if at < 0 { 0 } else { draw.fact_number(s, at) }
 }
 
-// Tells the fact at `at` of the open box, whose facts are between `from` and `end`. `new`: the box is new.
-proc dom.set_fact(o: dom.Out, role: i64, ref s: Str, at: i64, from: i64, end: i64, new: Bool) -> dom.Out {
+// The size of the open drawing, when it is another one than before.
+proc dom.view_box(o: dom.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64) -> dom.Out {
+  let w = dom.extent(b, j, je, 10);
+  let h = dom.extent(b, j, je, 9);
+  if w == dom.extent(a, i, ie, 10) && h == dom.extent(a, i, ie, 9) { o }
+  else if w <= 0 || h <= 0 { dom.op(o, 28, 47, 0) }
+  else { dom.op_str(o, 27, 47, dom.num(Str.push(dom.num("0 0 ", w), ' '), h)) }
+}
+
+// Tells the fact at `at` of the open box. `new`: the box is new.
+proc dom.set_fact(o: dom.Out, role: i64, ref s: Str, at: i64, new: Bool) -> dom.Out {
   let w = draw.word(s, at);
   let kind = draw.kind(w);
   let which = i64.and(i64.shr_u(w, 48), 255);
@@ -369,7 +379,7 @@ proc dom.set_fact(o: dom.Out, role: i64, ref s: Str, at: i64, from: i64, end: i6
   else if 0 <= a { dom.op_text(o, 27, a, s, at + 8, to) }
   else if kind == 8 { dom.set_is(o, role, which, small) }
   else if kind == 9 {
-    if role == 43 { dom.view_box(o, s, from, end) } else if which == 1 && role == 2 { o } else { dom.op_str(o, 27, which + 21, Str.from_i64(draw.word(s, at + 8))) }
+    if dom.is_extent(role, kind, which) || (which == 1 && role == 2) { o } else { dom.op_str(o, 27, which + 21, Str.from_i64(draw.word(s, at + 8))) }
   }
   else if kind == 11 { let o = dom.address(o, 33, s, at + 8, to, false); if small == 1 { dom.op_str(o, 27, 34, "_blank") } else { o } }
   else if kind == 17 { dom.address(o, 38, s, at + 8, to, true) }
@@ -400,10 +410,11 @@ proc dom.clear_fact(o: dom.Out, role: i64, ref s: Str, at: i64) -> dom.Out {
   let a = dom.text_attribute(kind, role);
   if 0 <= a { dom.op(o, 28, a, 0) }
   else if kind == 8 { dom.op(o, 28, dom.is_attribute(which, role), 0) }
-  else if kind == 9 { if role == 2 || role == 43 { o } else { dom.op(o, 28, which + 21, 0) } }
+  else if kind == 9 { if dom.is_extent(role, kind, which) || (which == 1 && role == 2) { o } else { dom.op(o, 28, which + 21, 0) } }
   else if kind == 11 { dom.op(dom.op(o, 28, 33, 0), 28, 34, 0) }
   else if kind == 14 { dom.op(o, 20, 1, 0) }
-  else if kind == 16 { dom.op(dom.op(o, 28, 36, 0), 28, 49, 0) }
+  else if kind == 16 { if which == 7 || which == 0 { o } else if which == 2 { dom.op(o, 28, 49, 0) } else { dom.op_str(o, 27, 36, "text") } }
+  else if kind == 12 { dom.op(o, 28, if which == 9 { 48 } else { 51 }, 0) }
   else if kind == 17 { dom.op(o, 28, 38, 0) }
   else if kind == 20 { dom.op(o, 28, 40, 0) }
   else if kind == 22 { dom.op(o, 28, 41, 0) }
@@ -442,12 +453,16 @@ proc dom.put(o: dom.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i6
 proc dom.facts(o: dom.Out, role: i64, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64, new: Bool) -> dom.Out {
   if ie - i == je - j && ui.same_bytes(a, i, b, j, ie - i) { o } else {
     let o = if 0 <= draw.find_kind(a, i, ie, 13) || 0 <= draw.find_kind(b, j, je, 13) { dom.put(o, a, i, ie, b, j, je) } else { o };
+    let o = if role == 43 { dom.view_box(o, a, i, ie, b, j, je) } else { o };
     let o = loop (o: dom.Out = o, at: i64 = i) -> dom.Out {
       if at < ie {
         let w = draw.word(a, at);
         let next = at + draw.fact_size(w);
         let kind = draw.kind(w);
-        let gone = kind != 12 && kind != 13 && draw.find_fact(b, j, je, kind, i64.and(i64.shr_u(w, 48), 255)) < 0;
+        let which = i64.and(i64.shr_u(w, 48), 255);
+        // Of what is done about events only that a box can be taken says something about the element.
+        let told = kind != 13 && (kind != 12 || which == 9 || which == 18);
+        let gone = told && draw.find_fact(b, j, je, kind, which) < 0;
         continue(if gone { dom.clear_fact(o, role, a, at) } else { o }, next)
       } else { break(o) }
     };
@@ -461,7 +476,9 @@ proc dom.facts(o: dom.Out, role: i64, ref a: Str, i: i64, ie: i64, ref b: Str, j
         let beside = i64.shr_u(v, 48) == i64.shr_u(w, 48);
         let old = if beside { p } else { draw.find_fact(a, i, ie, kind, i64.and(i64.shr_u(w, 48), 255)) };
         let same = kind == 13 || (0 <= old && (draw.word(a, old) == w && ui.same_bytes(a, old, b, at, n) || kind == 12));
-        let o = if same { o } else { dom.set_fact(o, role, b, at, j, je, new) };
+        // A link that led to a window of its own does so no more.
+        let o = if kind == 11 && 0 <= old && i64.and(i64.shr_u(draw.word(a, old), 32), 65535) == 1 && i64.and(i64.shr_u(w, 32), 65535) != 1 { dom.op(o, 28, 34, 0) } else { o };
+        let o = if same { o } else { dom.set_fact(o, role, b, at, new) };
         continue(o, at + n, if beside { p + draw.fact_size(v) } else { p })
       } else { break(o) }
     }

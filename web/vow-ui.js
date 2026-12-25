@@ -85,7 +85,7 @@ const ATTRIBUTES = ("aria-label aria-description id aria-labelledby aria-describ
   "aria-multiselectable aria-orientation aria-level aria-posinset aria-setsize aria-valuenow aria-valuemin aria-valuemax aria-rowindex aria-colindex " +
   "aria-rowcount aria-colcount aria-valuetext href target placeholder type rows src d data-roam data-target autocomplete for alt disabled readonly " +
   "viewBox data-grab inputmode tabindex data-lift").split(" ");
-const DIALOG = 31, CELL = 39;
+const DIALOG = 31, TABLE = 35, CELL = 39;
 // What can have the focus; and of that what the arrow keys lead to.
 const FOCUS = "button:not([disabled]),a[href],input:not([disabled]),textarea:not([disabled]),[tabindex]";
 const ENTRIES = "button,a[href],input,textarea,[role=slider],[role=option],[role=treeitem],[role=row][aria-selected],[role=cell],[role=gridcell]";
@@ -102,7 +102,7 @@ function kitOf(root, host) {
   const over = new AbortController();
   const models = []; // an empty element of each kind, to be copied
   const heard = new Set(); // the numbers of the events that the program wants to know
-  const grids = new WeakSet(), groups = new Set(), LAST = Symbol("last");
+  const tables = new Set(), grids = new WeakSet(), groups = new Set(), stops = new Map(), LAST = Symbol("last");
   let layers = []; // what lies above the page, the topmost last
   let hooks = [];
   let held = null; // what is dragged, or may be
@@ -131,15 +131,64 @@ function kitOf(root, host) {
     const e = cloneNode.call(models[kind] ?? model(kind), false);
     if (look) setAttribute.call(e, "class", `k${look}`);
     if (kind === DIALOG) hooks.push([2, e]);
-    else if (kind === CELL && (grids.has(parent) || above().some((n) => grids.has(n)))) setAttribute.call(e, "role", "gridcell");
+    else if (kind === TABLE) { tables.add(e); other = true; }
+    else if (kind === CELL) {
+      if (parent !== row) { row = parent; inGrid = grids.has(parent) || grids.has(above().findLast((n) => tables.has(n))); }
+      if (inGrid) setAttribute.call(e, "role", "gridcell");
+    }
     return e;
   }
 
-  /** What an attribute, of which `x` is the number, says about the role of an element. */
+  /** The role that the program gave an element. */
+  const roleOf = (e) => { const r = getAttribute.call(e, "role"); return r === "grid" ? "table" : r === "gridcell" ? "cell" : e.localName === "svg" || e.localName === "input" ? null : r; };
+
+  /** Makes an element that is there one like the new `e`, and gives the attributes that it may keep. What the program says about it follows. */
+  function adopt(old, e) {
+    const has = new Set([...e.attributes].map((a) => a.name.toLowerCase()));
+    if (layers.some((l) => l.e === old)) for (const n of ["style", "open", "popover"]) has.add(n);
+    else removeAttribute.call(old, "style");
+    if (!has.has("tabindex")) removeAttribute.call(old, "tabindex");
+    stops.delete(old);
+    if (getAttribute.call(e, "role") === "table") { tables.add(old); grids.delete(old); }
+    for (const { name, value } of e.attributes) setAttribute.call(old, name, value);
+    other = true;
+    return has;
+  }
+
+  /** What an attribute, of which `x` is the number, says about the role of an element. Gives what else it now has. */
   function also(x, e) {
-    if (x === 9 && e.localName === "input") { setAttribute.call(e, "role", "combobox"); setAttribute.call(e, "aria-autocomplete", "list"); }
-    else if ((x === 6 || x === 50) && getAttribute.call(e, "role") === "table") { grids.add(e); setAttribute.call(e, "role", "grid"); }
-    else if (x === 0 && e.localName === "svg") setAttribute.call(e, "role", "img");
+    if (x === 9 && e.localName === "input") { setAttribute.call(e, "role", "combobox"); setAttribute.call(e, "aria-autocomplete", "list"); return ["role", "aria-autocomplete"]; }
+    else if (x === 6 || x === 20 || x === 40) other = true;
+    else if (x === 50 && stops.has(e)) stops.set(e, "0");
+    else if (x === 0 && e.localName === "svg") { setAttribute.call(e, "role", "img"); return ["role"]; }
+    return [];
+  }
+
+  /** The element has the attribute no more. */
+  function without(x, e) {
+    if (x === 6 || x === 20 || x === 40) other = true;
+    else if (x === 50 && stops.has(e)) stops.set(e, null);
+    else if (x === 0 && e.localName === "svg") removeAttribute.call(e, "role");
+    else if (x === 9 && e.localName === "input") { removeAttribute.call(e, "role"); removeAttribute.call(e, "aria-autocomplete"); }
+  }
+
+  // Whether a table may have become a grid or the other way round; the row that the last new cell went into, and whether that is in a grid.
+  let other = false, row = null, inGrid = false;
+  /** A table in which something can be chosen or the arrow keys move the focus is a grid to those who cannot see it, and its cells are those of a grid. */
+  function regrid() {
+    row = null;
+    for (const g of groups) if (!isConnected.call(g)) other = true;
+    if (!other) return;
+    other = false;
+    const mine = (n, t) => closest.call(n, "[role=table],[role=grid]") === t;
+    for (const t of tables) {
+      if (!isConnected.call(t)) { tables.delete(t); continue; }
+      const is = ["aria-activedescendant", "aria-multiselectable", "data-roam"].some((n) => t.hasAttribute(n)) || [...t.querySelectorAll("[data-roam]")].some((n) => mine(n, t));
+      if (is === grids.has(t)) continue;
+      if (is) grids.add(t); else grids.delete(t);
+      setAttribute.call(t, "role", is ? "grid" : "table");
+      for (const c of t.querySelectorAll(is ? "[role=cell]" : "[role=gridcell]")) if (mine(c, t)) setAttribute.call(c, "role", is ? "gridcell" : "cell");
+    }
   }
 
   let left = 0; // the first half of a place
@@ -154,12 +203,8 @@ function kitOf(root, host) {
     else style.rotate = none ? "" : `${y / 10000}turn`;
   }
 
-  function hook(kind, e, y, above) {
-    if (kind === 7) {
-      groups.add(e);
-      const table = [...above(), e].findLast((n) => getAttribute.call(n, "role") === "table");
-      if (table) { grids.add(table); setAttribute.call(table, "role", "grid"); }
-    } else hooks.push([kind & 255, e, y, kind >>> 8]);
+  function hook(kind, e, y) {
+    if (kind === 7) { groups.add(e); other = true; } else hooks.push([kind & 255, e, y, kind >>> 8]);
   }
 
   // ----- Layers -----
@@ -232,6 +277,7 @@ function kitOf(root, host) {
       } else if (kind === 5) sizes.observe(e);
     }
     arrange();
+    regrid();
     tune();
     for (const [kind, e, y, z] of mine) {
       if (kind === 6) {
@@ -258,11 +304,19 @@ function kitOf(root, host) {
 
   /** In a box in which the arrow keys move the focus Tab stops once. */
   function tune() {
+    const now = new Set();
     for (const g of groups) {
-      if (!isConnected.call(g)) { groups.delete(g); continue; }
+      if (!isConnected.call(g) || !g.hasAttribute("data-roam")) { groups.delete(g); continue; }
       const all = entries(g), stop = all.find((e) => e === g[LAST]) ?? all.find((e) => marked(e, ["aria-selected", "aria-checked"])) ?? all.find((e) => marked(e, ["aria-current"])) ?? all[0];
-      for (const e of all) { const t = e === stop ? "0" : "-1"; if (getAttribute.call(e, "tabindex") !== t) setAttribute.call(e, "tabindex", t); }
+      for (const e of all) {
+        const t = e === stop ? "0" : "-1", is = getAttribute.call(e, "tabindex");
+        now.add(e);
+        if (!stops.has(e)) stops.set(e, is);
+        if (is !== t) setAttribute.call(e, "tabindex", t);
+      }
     }
+    // What is in no such box any more is as the program made it.
+    for (const [e, was] of stops) if (!now.has(e)) { stops.delete(e); if (was === null) removeAttribute.call(e, "tabindex"); else setAttribute.call(e, "tabindex", was); }
   }
 
   /** What the arrow keys do in a box with `draw.roam`. Whether they did something. */
@@ -501,7 +555,7 @@ function kitOf(root, host) {
     document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== theme && s !== looks);
   }
 
-  return { theme, looks, heard, make, place, also, hook, around, settle, screen, stop };
+  return { theme, looks, heard, make, roleOf, adopt, place, also, without, hook, around, settle, screen, stop };
 }
 
 // ----- A page -----
@@ -603,7 +657,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
           if (has) {
             if (nameOf.call(e) !== "textarea" && !(MARKUP in e)) while (c) { const n = c; c = nextOf.call(c); removeNode(n); }
             const attributes = attributesOf.call(e);
-            if (attributes.length !== has.size) for (const a of [...attributes]) if (!has.has(a.name.toLowerCase())) removeAttribute.call(e, a.name);
+            if (kit || attributes.length !== has.size) for (const a of [...attributes]) if (!has.has(a.name.toLowerCase())) removeAttribute.call(e, a.name);
             c = nextOf.call(outer.pop()); p = outer.pop();
           } else { c = outer.pop(); p = outer.pop(); insertBefore.call(p, e, c); }
           if (adopting) has = outer.pop();
@@ -662,7 +716,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
           const s = text(y);
           if (x === 1) { delete p[VALUE]; break; }
           p[VALUE] = s;
-          if (has && p.value !== s && p.value !== p.defaultValue) differing.push(p); else setValue(p, s);
+          if (has && !kit && p.value !== s && p.value !== p.defaultValue) differing.push(p); else setValue(p, s);
           if (has) has.add("value");
           break;
         }
@@ -677,14 +731,14 @@ export async function mount(root, module, { name = "page", effects = {}, imports
         // Pages of std/ui/dom.vow.
         case 22: kit.looks.insertRule(text(y), kit.looks.cssRules.length); break;
         case 23: if (x) removeAttribute.call(p, "class"); else setAttribute.call(p, "class", `k${y}`); break;
-        case 24: kit.place(p, x, y); break;
+        case 24: if (has) has.add("style"); kit.place(p, x, y); break;
         case 25: {
           const e = kit.make(y, x, p, above);
           if (adopting) {
             while (c && kindOf.call(c) === 8) { const n = c; c = nextOf.call(c); n.remove(); }
             outer.push(has);
-            if (c && kindOf.call(c) === 1 && nameOf.call(c) === nameOf.call(e) && getAttribute.call(c, "role") === getAttribute.call(e, "role")) {
-              outer.push(p, c); p = c; c = firstOf.call(p); has = new Set(["role", "type", "style", "tabindex", "open", "popover", "novalidate"]);
+            if (c && kindOf.call(c) === 1 && nameOf.call(c) === nameOf.call(e) && kit.roleOf(c) === kit.roleOf(e)) {
+              outer.push(p, c); p = c; c = firstOf.call(p); has = kit.adopt(p, e);
               if (x) { has.add("class"); setAttribute.call(p, "class", `k${x}`); }
               break;
             }
@@ -694,9 +748,9 @@ export async function mount(root, module, { name = "page", effects = {}, imports
           break;
         }
         case 26: kit.theme.replaceSync(text(y)); break;
-        case 27: { const key = ATTRIBUTES[x]; if (has) has.add(key.toLowerCase()); setAttribute.call(p, key, text(y)); kit.also(x, p); break; }
-        case 28: removeAttribute.call(p, ATTRIBUTES[x]); break;
-        case 29: kit.hook(x, p, y, above); break;
+        case 27: { const key = ATTRIBUTES[x]; if (has) has.add(key.toLowerCase()); setAttribute.call(p, key, text(y)); for (const n of kit.also(x, p)) has?.add(n); break; }
+        case 28: removeAttribute.call(p, ATTRIBUTES[x]); kit.without(x, p); break;
+        case 29: kit.hook(x, p, y); break;
         case 30: kit.heard.add(y); break;
         case 31: firstOf.call(c).data = text(y); c = nextOf.call(c); break;
       }

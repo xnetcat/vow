@@ -1,0 +1,118 @@
+// Random pictures for kit.mjs: each comes from a number, `n`, and the next one is a little different. A page that went from one to the next has to be the
+// same as one that began with it. The text of the page is the number that it begins with.
+import "std/ui/dom.vow";
+import "std/ui/draw.vow";
+
+type Model : Own { model(n: i64) }
+type Msg { next, pressed(id: i64) }
+
+// Not `table.mix`, which is another function in every run.
+fn stir(x: i64) -> i64 { let x = i64.xor(x, i64.shr_u(x, 31)) * 6364136223846793005; i64.xor(x, i64.shr_u(x, 29)) }
+fn mix(a: i64, b: i64) -> i64 { i64.shr_u(stir(a * 1442695040888963407 + b * 7046029254386353131 + 1), 1) }
+
+// What the box `id` is made from in the picture `n`: each box changes at times of its own.
+fn chance(n: i64, id: i64, what: i64) -> i64 {
+  let own = mix(id, what);
+  mix(own, i64.div(n + i64.rem(own, 7), 1 + i64.rem(i64.shr_u(own, 8), 9)))
+}
+fn one_of(n: i64, id: i64, what: i64, k: i64) -> i64 { if k <= 0 { 0 } else { i64.rem(i64.shr_u(chance(n, id, what), 5), k) } }
+
+fn some_text(x: i64) -> Str {
+  match x { 0 => "", 1 => "a", 2 => "<b>&amp;\"'", 3 => "é 中文 😀", 4 => "some more words", 5 => " ", _ => "0" }
+}
+
+fn role(x: i64) -> draw.Role {
+  match x {
+    0 => draw.Role.paragraph, 1 => draw.Role.heading, 2 => draw.Role.button, 3 => draw.Role.link, 4 => draw.Role.check, 5 => draw.Role.field, 6 => draw.Role.region,
+    7 => draw.Role.list, 8 => draw.Role.item, 9 => draw.Role.table, 10 => draw.Role.row, 11 => draw.Role.cell, 12 => draw.Role.picture, 13 => draw.Role.tree,
+    14 => draw.Role.branch, 15 => draw.Role.status, 16 => draw.Role.drawing, _ => draw.Role.none,
+  }
+}
+
+fn a_look(n: i64, id: i64) -> look.Look {
+  let l = match one_of(n, id, 1, 6) { 0 => look.row(4), 1 => look.col(2), 2 => look.stack(), 3 => look.grid(3, 5), 4 => look.tiles(100, 3), _ => look.plain() };
+  let l = match one_of(n, id, 2, 5) { 0 => look.pad(l, 3), 1 => look.fill(l, look.surface()), 2 => look.round(look.border(l, look.rule()), 2), 3 => look.scroll(look.tall(l, look.px(60))), _ => l };
+  match one_of(n, id, 3, 5) { 0 => look.colour(l, look.thin(look.accent(), 40)), 1 => look.hovered(l, look.sunk(), 0), 2 => look.strong(look.sized(l, 4)), 3 => look.width(l, 80), _ => l }
+}
+
+fn facts(t: draw.Tag(Msg), n: i64, id: i64, role: i64) -> draw.Tag(Msg) {
+  let t = match one_of(n, id, 4, 4) { 0 => draw.name(t, some_text(one_of(n, id, 5, 7))), 1 => draw.about(t, some_text(one_of(n, id, 5, 7))), _ => t };
+  let t = match one_of(n, id, 6, 9) {
+    0 => draw.is(t, draw.Is.checked, one_of(n, id, 7, 2) == 0), 1 => draw.is(t, draw.Is.chosen, one_of(n, id, 7, 2) == 0), 2 => draw.partly(t),
+    3 => draw.is(t, draw.Is.off, one_of(n, id, 7, 2) == 0), 4 => draw.is(t, draw.Is.open, one_of(n, id, 7, 2) == 0), 5 => draw.is(t, draw.Is.busy, true), _ => t,
+  };
+  let t = match one_of(n, id, 8, 7) { 0 => draw.has(t, draw.Has.level, 1 + one_of(n, id, 9, 5)), 3 => draw.has(draw.has(t, draw.Has.columns, 9), draw.Has.rows, 7 + one_of(n, id, 9, 3)), 4 => draw.has(t, draw.Has.row, 5), 1 => draw.has(t, if one_of(n, id, 9, 2) == 0 { draw.Has.rows } else { draw.Has.columns }, one_of(n, id, 9, 5)), 2 => draw.value_text(t, some_text(one_of(n, id, 9, 7))), _ => t };
+  let t = match one_of(n, id, 10, 9) {
+    0 => draw.at(t, draw.Put.x, f64.from_i64(one_of(n, id, 11, 9))), 1 => draw.at(t, draw.Put.width, f64.from_i64(50 + one_of(n, id, 11, 9))),
+    2 => draw.at(draw.at(t, draw.Put.scale, 0.5), draw.Put.y, 3.0), 3 => draw.at(t, draw.Put.seen, 0.25), _ => t,
+  };
+  let t = match one_of(n, id, 12, 6) { 0 => draw.on(t, draw.On.press, Msg.pressed(id)), 1 => match one_of(n, id, 13, 3) { 0 => draw.on(t, draw.On.grab, Msg.pressed(id)), 1 => draw.on(t, draw.On.lift, Msg.pressed(id)), _ => draw.target(t, one_of(n, id, 13, 50)) }, 2 => draw.stop(t), 3 => draw.roam(t, 1 + one_of(n, id, 13, 3)), _ => t };
+  match role {
+    3 => {
+      let to = match one_of(n, id, 14, 6) { 0 => "javascript:alert(1)", 1 => " JaVa\tScript:alert(1)", 2 => "/there?a=1&b=2", 3 => "data:text/html,<script>alert(1)</script>", _ => "#x" };
+      if one_of(n, id, 17, 3) == 0 { draw.leads_out(t, to) } else { draw.leads(t, to) }
+    },
+    5 => { let v = some_text(one_of(n, id, 14, 7)); let t = draw.hint(draw.value(t, v), some_text(one_of(n, id, 15, 7))); Str.drop(v);
+           match one_of(n, id, 16, 7) { 0 => draw.typed(t, draw.Typed.lines(3)), 1 => draw.typed(t, draw.Typed.lines(5)), 2 => draw.typed(t, draw.Typed.secret), 3 => draw.typed(t, draw.Typed.number), 4 => draw.typed(t, draw.Typed.mail), _ => t } },
+    12 => draw.source(t, if one_of(n, id, 14, 3) == 0 { "javascript:alert(1)" } else { "data:image/gif;base64,R0lGODlhAQABAAAAACw=" }),
+    _ => t,
+  }
+}
+
+// The numbers from 0 to 9 of which `n` lets some be there, in an order that changes. One may be there twice.
+fn keys(v: vec.Vec(i64), n: i64, id: i64, i: i64) -> vec.Vec(i64) decreases 9 - i {
+  if 0 <= i && i < 9 {
+    let k = if one_of(n, id, 30, 3) == 0 { i } else { 8 - i };
+    let k = if one_of(n, id, 31, 11) == 0 { one_of(n, id * 16 + i, 32, 9) } else { k };
+    keys(if one_of(n, id * 16 + k, 33, 3) == 0 { v } else { vec.push(v, k) }, n, id, i + 1)
+  } else { v }
+}
+
+// `count` boxes, of which box `i` has the number `up * 8 + i`.
+fn boxes(d: draw.Draw(Msg), n: i64, up: i64, i: i64, count: i64, deep: i64) -> draw.Draw(Msg) decreases 20 * deep + 10 - i {
+  if i < count && 0 <= i && i < 8 && 0 <= deep && deep < 9 {
+    let id = up * 8 + i;
+    let kind = one_of(n, id, 20, 10);
+    let d = if deep == 0 || kind < 2 { draw.text(d, some_text(one_of(n, id, 21, 7))) }
+    else if kind == 2 {
+      // A part that is drawn from a number of its own, and from nothing else.
+      let own = one_of(n, id, 22, 5);
+      draw.part(d, $"part {id}", own, fn(d) => boxes(d, own, id, 0, 1 + one_of(own, id, 23, 3), deep - 1))
+    } else if kind == 3 {
+      let v = keys(vec.new(), n, id, 0);
+      let d = draw.each(d, $"list {id}", v, fn(ref k) => k, fn(i, ref k) => one_of(n, id * 16 + k, 24, 3), fn(d, i, ref k) => {
+        let own = one_of(n, id * 16 + k, 24, 3);
+        boxes(d, own, id * 16 + k, 0, 1 + one_of(own, id * 16 + k, 23, 2), deep - 1)
+      });
+      vec.drop(v);
+      d
+    } else {
+      let r = one_of(n, id, 25, 22);
+      let t = facts(draw.open(d, role(r), a_look(n, id)), n, id, r);
+      let t = match one_of(n, id, 26, 6) { 0 => draw.key(t, id), 1 => draw.id(t, $"b{id}"), _ => t };
+      // A field and a picture have nothing in them, and no link or button is in another one.
+      let few = 2 <= r && r <= 4;
+      if r == 5 || r == 12 { draw.done(t) }
+      else if r == 16 { draw.within(t, fn(d) => draw.done(draw.along(draw.open(d, draw.Role.path, look.plain()), if one_of(n, id, 27, 2) == 0 { "M0 0L9 9" } else { "M0 9L9 0Z" }))) }
+      else { draw.within(t, fn(d) => boxes(d, n, id, 0, if few { 1 } else { one_of(n, id, 28, 5) }, if few { 0 } else { deep - 1 })) }
+    };
+    boxes(d, n, up, i + 1, count, deep)
+  } else { d }
+}
+
+proc start(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) { ui.done(Model.model(option.or(text.parse_i64(data), 0))) }
+
+proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  match s { model(n) => ui.done(Model.model(match m { next => n + 1, pressed(id) => n })) }
+}
+
+fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  let t = draw.on_key(draw.open(d, draw.Role.main, look.col(4)), "Ctrl+m", Msg.next);
+  draw.within(t, fn(d) => boxes(d, s.n, 1, 0, 6, 4))
+}
+
+export proc page.start(data: Str, url: Str) -> dom.Page(Model, Msg) { dom.start(data, url, start) }
+export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) { dom.step(p, event, update, show) }
+export proc page.stop(p: dom.Page(Model, Msg)) { dom.stop(p, fn(s) => match s { model(n) => Unit.unit }) }
+
+proc main() {}
