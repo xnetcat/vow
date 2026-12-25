@@ -188,6 +188,42 @@ fn a_window_shows_the_picture_of_its_program() {
     assert!(shown == std::fs::read(&drawn).expect("a picture"), "the window shows something else: see {}", png.display());
 }
 
+/// What AppKit gives to VoiceOver and others, asked for in the process itself; and what they do to a part.
+#[cfg(target_os = "macos")]
+#[test]
+fn those_who_do_not_see_the_screen() {
+    let Some(work) = Work::new("reader") else { return };
+    let (first, second, third) = (work.0.join("1.txt"), work.0.join("2.txt"), work.0.join("3.txt"));
+    let script = format!(
+        "built\nsize 420 400\ntree {}\nfill Address=høst\nfill Notes=x\ntree {}\nuse Ask\nwait 50\ntree {}\nuse Stay\npress 200 140\ntext y\nquit\n",
+        first.display(),
+        second.display(),
+        third.display()
+    );
+    let dir = work.run(&work.build(PROGRAM, native()), "a", &script);
+    let tree = |path: &Path| std::fs::read_to_string(path).expect("a tree");
+    assert_eq!(
+        tree(&first),
+        "AXStaticText = Address at 24 24, 47 by 18\n\
+         AXTextField Address at 24 46, 372 by 39\n\
+         AXStaticText = Notes at 24 101, 34 by 18\n\
+         AXTextField Notes at 24 123, 372 by 39\n\
+         AXButton Send at 24 178, 372 by 38\n\
+         AXButton Ask at 24 232, 372 by 38\n"
+    );
+    let later = tree(&second);
+    assert!(later.contains("AXTextField Address = høst at 24 46"), "{later}");
+    assert!(later.contains("AXTextField Notes = x (focus) at"), "{later}");
+    // While a question has to be answered, nothing else is there.
+    let asked = tree(&third);
+    assert!(
+        asked.starts_with("AXGroup/AXApplicationDialog Leave the harbour? at ") && asked.contains("AXButton Stay (focus) at"),
+        "{asked}"
+    );
+    assert!(!asked.contains("Address"), "{asked}");
+    assert_eq!((&*read(&dir, "typed"), &*read(&dir, "noted")), ("høst", "xy"));
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn an_intel_mac_does_the_same() {

@@ -38,6 +38,7 @@ pub const STD_FILES: &[(&str, &str)] = &[(STD_BUILTINS_PATH, STD_BUILTINS_SOURCE
 pub static WINDOW_MODULES: &[(&str, &str)] = &[
     ("ui/window.vow", include_str!("../../../std/ui/window.vow")),
     ("ui/macfonts.vow", include_str!("../../../std/ui/macfonts.vow")),
+    ("ui/macread.vow", include_str!("../../../std/ui/macread.vow")),
     ("ui/mac.vow", include_str!("../../../std/ui/mac.vow")),
     ("ui/wire.vow", include_str!("../../../std/ui/wire.vow")),
     ("ui/keys.vow", include_str!("../../../std/ui/keys.vow")),
@@ -89,6 +90,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("ui/picture.vow", include_str!("../../../std/ui/picture.vow")),
     ("ui/fonts.vow", include_str!("../../../std/ui/fonts.vow")),
     ("ui/shell.vow", include_str!("../../../std/ui/shell.vow")),
+    ("ui/reader.vow", include_str!("../../../std/ui/reader.vow")),
     ("ui/stage.vow", include_str!("../../../std/ui/stage.vow")),
     ("ui/dom.vow", include_str!("../../../std/ui/dom.vow")),
     ("json.vow", include_str!("../../../std/json.vow")),

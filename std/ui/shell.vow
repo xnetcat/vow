@@ -78,12 +78,12 @@ proc shell.event(kind: i64, time: i64, a: i64, b: i64, c: i64, d: i64, said: Str
 // `over`: the id of the box below it, or 0. `held`: what the button that is down does: 1 it presses the box with the id `hold`, 2 that box is grabbed, 3 it may be lifted, 4 it is lifted, 5 it chooses
 // text, 6 and 7 it moves the scroll bar down or sideways. `fromx`, `fromy`: where it went down, or how far from the beginning of the bar.
 // `ring`: the focus came by the keyboard. `focus`: the id of what has it. `blink`: since when the caret is there. `typed`: the text of the field changed since the program was told that it was left.
-// `fresh`: nothing of the canvas is right. `dirty`: there may be something else to show. `done`: something was done about the last event.
+// `fresh`: nothing of the canvas is right. `dirty`: there may be something else to show. `done`: something was done about the last event. `slid`: a box was scrolled, and nobody was told.
 type shell.At {
   at(
     width: i64, height: i64, scale: f64, screen: i64, mac: Bool, awake: Bool, x: i64, y: i64,
     inside: Bool, over: i64, held: i64, hold: i64, fromx: i64, fromy: i64, ring: Bool, focus: i64,
-    blink: i64, typed: Bool, fresh: Bool, dirty: Bool, done: Bool
+    blink: i64, typed: Bool, fresh: Bool, dirty: Bool, done: Bool, slid: Bool
   ),
 }
 
@@ -114,7 +114,8 @@ proc shell.start(
   shell.Shell.shell(
     s, view.new(face.new(letters, 1.0)), paint.canvas(1, 1, 255),
     shell.At.at(
-      1, 1, 1.0, 0, false, true, 0, 0, false, 0, 0, 0, 0, 0, false, 0, 0, false, true, true, false
+      1, 1, 1.0, 0, false, true, 0, 0, false, 0, 0, 0, 0, 0, false, 0, 0, false, true, true, false,
+      false
     ),
     vec.new(), vec.new(), vec.new(stage.Todo), vec.push(vec.new(Str), url), 0
   )
@@ -254,8 +255,11 @@ proc shell.edit(
           v.edits
         },
       };
-      shell.Shell.shell(
-        s, v, c, at with { blink = s.now, dirty = true }, told, hurt, orders, urls, url
+      // A field can be as high as its text.
+      shell.moved(
+        shell.Shell.shell(
+          s, v, c, at with { blink = s.now, dirty = true }, told, hurt, orders, urls, url
+        ),
       )
     },
   }
@@ -391,11 +395,10 @@ proc shell.fields(ghost M: Type, ref d: draw.Draw(M), v: view.View) -> view.View
   }
 }
 
-proc shell.arranged(ghost S: Own, ghost M: Type, p: shell.Shell(S, M)) -> shell.Shell(S, M) {
-  let now = shell.now(p);
+// Where everything is, for the stage.
+proc shell.placed(ghost S: Own, ghost M: Type, p: shell.Shell(S, M)) -> shell.Shell(S, M) {
   match p {
     shell(s, v, c, at, told, hurt, orders, urls, url) => {
-      let v = shell.fields(s.d, view.arrange(s.d, v, at.width, at.height, now));
       let side = fn(n: i64) => i64.and(i64.shr_s(n + 32, 6), 65535);
       let places = loop (
         i: i64 = 0, out: vec.Vec(i64) = vec.with_capacity(vec.len(v.nodes))
@@ -426,6 +429,16 @@ proc shell.arranged(ghost S: Own, ghost M: Type, p: shell.Shell(S, M)) -> shell.
   }
 }
 
+proc shell.arranged(ghost S: Own, ghost M: Type, p: shell.Shell(S, M)) -> shell.Shell(S, M) {
+  let now = shell.now(p);
+  match p {
+    shell(s, v, c, at, told, hurt, orders, urls, url) => {
+      let v = shell.fields(s.d, view.arrange(s.d, v, at.width, at.height, now));
+      shell.placed(shell.Shell.shell(s, v, c, at, told, hurt, orders, urls, url))
+    },
+  }
+}
+
 // Makes sure that it is known where everything is, and tells boxes how large they are and how far they are scrolled when that is not what they were told last.
 proc shell.laid(
   ghost S: Own, ghost M: Type, p: shell.Shell(S, M),
@@ -433,10 +446,12 @@ proc shell.laid(
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> shell.Shell(S, M) {
   loop (p: shell.Shell(S, M) = p, turns: i64 = 0) -> shell.Shell(S, M) {
-    if 0 < vec.len(p.s.more.places) {
+    let ready = 0 < vec.len(p.s.more.places);
+    if ready && !p.at.slid {
       break(p)
     } else {
-      let p = shell.arranged(p);
+      let p = if ready { p } else { shell.arranged(p) };
+      let p = p with { at = p.at with { slid = false } };
       let p = loop (
         p: shell.Shell(S, M) = p, i: i64 = 0, told: vec.Vec(shell.Told) = vec.new(shell.Told)
       ) -> shell.Shell(S, M) {
@@ -694,6 +709,10 @@ fn shell.room(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), i: i64, dow
   }
 }
 
+fn shell.moving(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M)) -> Bool {
+  draw.get(p.s.d, draw.MOVING()) == 1 || p.v.eases.moving
+}
+
 // Scrolls node `i` to a place.
 proc shell.scroll_to(
   ghost S: Own, ghost M: Type, p: shell.Shell(S, M), i: i64, x: i64, y: i64
@@ -702,11 +721,30 @@ proc shell.scroll_to(
   let s = view.scroll_of(p.v.scrolls, id, 0);
   let x = std.max(std.min(x, shell.room(p, i, false)), 0);
   let y = std.max(std.min(y, shell.room(p, i, true)), 0);
+  let s_x = s.x;
+  let s_y = s.y;
   if s.x == x && s.y == y {
     p
   } else {
     let new = view.Scroll.scroll(id, x, y, s.reach);
-    shell.moved(p with { v = p.v with { scrolls = view.set_scroll(p.v.scrolls, new, 0) } })
+    let p = p with { v = p.v with { scrolls = view.set_scroll(p.v.scrolls, new, 0) } };
+    if vec.len(p.s.more.places) == 0 || shell.moving(p) {
+      shell.moved(p)
+    } else {
+      let now = shell.now(p);
+      match p {
+        shell(s, v, c, at, told, hurt, orders, urls, url) => match view.slide(
+          v, i, s_x - x, s_y - y, now
+        ) {
+          slid(v, done) => {
+            let p = shell.Shell.shell(
+              s, v, c, at with { slid = at.slid || done }, told, hurt, orders, urls, url
+            );
+            if done { shell.placed(p) } else { shell.moved(p) }
+          },
+        },
+      }
+    }
   }
 }
 
@@ -1776,10 +1814,6 @@ proc shell.timers(
 // ----- Pictures -----
 
 // Something moves by itself, so that the next picture is another one.
-fn shell.moving(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M)) -> Bool {
-  draw.get(p.s.d, draw.MOVING()) == 1 || p.v.eases.moving
-}
-
 type shell.Drawn : Own { drawn(v: view.View, c: paint.Canvas, hurt: vec.Vec(paint.Area)) }
 
 // Paints what is different on the canvas.
@@ -1795,7 +1829,15 @@ proc shell.frame(
   let p = p with {
     s = p.s with { d = draw.ready(p.s.d, p.s.now, width, height, i64.and(screen, 7)) },
   };
-  let p = if anew { p with { s = stage.redraw(p.s, show) } } else { shell.moved(p) };
+  // What an event has laid out since the last picture is still right when nothing moves by itself.
+  let ready = 0 < vec.len(p.s.more.places) && vec.len(p.v.dress) == 0 && !p.v.eases.moving;
+  let p = if anew {
+    p with { s = stage.redraw(p.s, show) }
+  } else if ready {
+    p
+  } else {
+    shell.moved(p)
+  };
   let p = shell.hover(shell.work(p, update, show), update, show);
   let p = shell.laid(p, update, show);
   let now = shell.now(p);

@@ -24,6 +24,8 @@ import "std/ui/shell.vow";
 import "std/ui/window.vow";
 import "std/ui/face.vow";
 import "std/ui/macfonts.vow";
+import "std/ui/reader.vow";
+import "std/ui/macread.vow";
 
 // ----- C -----
 
@@ -412,6 +414,56 @@ extern "C" proc mac.method3(
   ref types: c.string
 ) -> c.bool = "objc" "class_addMethod";
 
+// ----- For those who do not see the screen -----
+
+extern "C" proc mac.getter(
+  class: c.address, sel: c.address,
+  code: proc(self: c.address, sel: c.address, x: c.address) -> c.address, ref types: c.string
+) -> c.bool = "objc" "class_addMethod";
+extern "C" proc mac.class_of(o: c.address) -> c.address = "objc" "object_getClass";
+extern "C" proc mac.arg_point(
+  i: c.address, x: c.out(mac.Point), at: c.long
+) = "Foundation" "-[NSInvocation getArgument:atIndex:]";
+extern "C" proc mac.count(l: c.address) -> c.ulong = "Foundation" "-[NSArray count]";
+extern "C" proc mac.at(
+  l: c.address, i: c.ulong
+) -> c.address = "Foundation" "-[NSArray objectAtIndex:]";
+extern "C" proc mac.long(x: c.address) -> c.long = "Foundation" "-[NSNumber longValue]";
+extern "C" proc mac.kids(
+  o: c.address
+) -> c.address = "AppKit" "-[NSAccessibilityElement accessibilityChildren]";
+extern "C" proc mac.part_frame(
+  o: c.address
+) -> mac.Rect = "AppKit" "-[NSAccessibilityElement accessibilityFrame]";
+extern "C" proc mac.part_role(
+  o: c.address
+) -> c.address = "AppKit" "-[NSAccessibilityElement accessibilityRole]";
+extern "C" proc mac.part_subrole(
+  o: c.address
+) -> c.address = "AppKit" "-[NSAccessibilityElement accessibilitySubrole]";
+extern "C" proc mac.part_label(
+  o: c.address
+) -> c.address = "AppKit" "-[NSAccessibilityElement accessibilityLabel]";
+extern "C" proc mac.part_value(
+  o: c.address
+) -> c.address = "AppKit" "-[NSAccessibilityElement accessibilityValue]";
+extern "C" proc mac.part_enabled(
+  o: c.address
+) -> c.bool = "AppKit" "-[NSAccessibilityElement isAccessibilityEnabled]";
+extern "C" proc mac.part_selected(
+  o: c.address
+) -> c.bool = "AppKit" "-[NSAccessibilityElement isAccessibilitySelected]";
+extern "C" proc mac.part_focused(
+  o: c.address
+) -> c.bool = "AppKit" "-[NSAccessibilityElement isAccessibilityFocused]";
+extern "C" proc mac.part_press(
+  o: c.address
+) -> c.bool = "AppKit" "-[NSAccessibilityElement accessibilityPerformPress]";
+extern "C" proc mac.part_fill(
+  o: c.address, x: c.address
+) = "AppKit" "-[NSAccessibilityElement setAccessibilityValue:]";
+extern "C" proc mac.words_of(o: c.address) -> c.address = "Foundation" "-[NSObject description]";
+
 proc mac.later(o: i64, name: Str) {
   mac.after(o, mac.sel(name), 0, 0.0);
   Str.drop(name)
@@ -436,6 +488,9 @@ fn mac.LINE() -> i64 { 107 } // the next line of the script
 fn mac.SAVE() -> i64 { 108 } // write the picture into the file
 
 fn mac.BUILT() -> i64 { 109 } // letters that are the same everywhere
+
+fn mac.READ() -> i64 { 110 } // somebody asks for the parts of the window
+fn mac.USE() -> i64 { 111 } // the id of a part, and what to do with it, as for `shell.USED`
 
 fn mac.NAME() -> Str { "VowHeard" }
 
@@ -586,6 +641,173 @@ proc mac.answer(d: i64) -> mac.Answer {
 }
 proc mac.ask(view: i64) -> mac.Answer { mac.answer(mac.tell(view, mac.ASK(), 0, 0, 0, 0, "")) }
 
+// The text that a method of an input method was given: it may come with colours.
+proc mac.said(x: i64) -> i64 {
+  if x != 0 && mac.can(x, mac.sel("string")) { mac.plain(x) } else { x }
+}
+
+// ----- For those who do not see the screen -----
+
+// The parts of the window. They are made when somebody asks for the first time.
+proc mac.on_parts(self: i64, sel: i64, x: i64) -> i64 {
+  let d = mac.tell(self, mac.READ(), 0, 0, 0, 0, "");
+  let top = mac.kept_with(self, mac.sel("vowTop"));
+  if top == 0 { mac.none() } else { top }
+}
+proc mac.on_focused_part(self: i64, sel: i64, x: i64) -> i64 {
+  let d = mac.tell(self, mac.READ(), 0, 0, 0, 0, "");
+  let focus = mac.kept_with(self, mac.sel("vowFocus"));
+  if focus == 0 { self } else { focus }
+}
+// The innermost part at a place of the screen.
+proc mac.part_at(self: i64, at: mac.Point) -> i64 {
+  loop (best: i64 = self, l: i64 = mac.on_parts(self, 0, 0), i: i64 = 0) -> i64 {
+    if i < 0 || l == 0 || mac.count(l) <= i {
+      break(best)
+    } else {
+      // Later parts lie above earlier ones.
+      let o = mac.at(l, std.max(mac.count(l) - 1 - i, 0));
+      let r = mac.part_frame(o);
+      let hit = r.at.x <=. at.x && at.x <. r.at.x +. r.size.w && r.at.y <=. at.y
+        && at.y <. r.at.y +. r.size.h;
+      if hit { continue(o, mac.kids(o), 0) } else { continue(best, l, i + 1) }
+    }
+  }
+}
+proc mac.part_view(part: i64) -> i64 {
+  let n = mac.kept_with(part, mac.sel("vowView"));
+  if n == 0 { 0 } else { mac.long(n) }
+}
+proc mac.part_can(part: i64, bit: i64) -> Bool {
+  let n = mac.kept_with(part, mac.sel("vowCan"));
+  n != 0 && i64.and(mac.long(n), bit) != 0
+}
+proc mac.use_part(part: i64, what: i64, said: Str) {
+  let node = mac.kept_with(part, mac.sel("vowNode"));
+  let id = if node == 0 { 0 } else { mac.long(node) };
+  let d = mac.tell(mac.part_view(part), mac.USE(), id, what, 0, 0, said);
+}
+proc mac.on_part_press(self: i64, sel: i64, x: i64) -> Bool {
+  let can = mac.part_can(self, 1);
+  if can { mac.use_part(self, 0, "") }
+  can
+}
+proc mac.on_part_focus(self: i64, sel: i64, x: i64) {
+  if i64.and(x, 255) != 0 && mac.part_can(self, 2) { mac.use_part(self, 1, "") }
+}
+proc mac.on_part_fill(self: i64, sel: i64, x: i64) {
+  if x != 0 && mac.part_can(self, 4) { mac.use_part(self, 2, mac.string(mac.said(x))) }
+}
+proc mac.on_part_value(self: i64, sel: i64, x: i64) -> i64 {
+  mac.kept_with(self, mac.sel("vowValue"))
+}
+proc mac.on_part_is_focused(self: i64, sel: i64, x: i64) -> Bool {
+  let view = mac.part_view(self);
+  view != 0 && mac.kept_with(self, mac.sel("vowHas")) != 0
+}
+// What a part has at all: a button has no value that could be set, and a text cannot be pressed.
+proc mac.on_part_allows(self: i64, sel: i64, x: i64) -> Bool {
+  let s = mac.sel_name(x);
+  let yes = match s {
+    "accessibilityPerformPress" => mac.part_can(self, 1),
+    "setAccessibilityFocused:" => mac.part_can(self, 2),
+    "setAccessibilityValue:" => mac.part_can(self, 4),
+    "isAccessibilityExpanded" => mac.part_can(self, 8),
+    "isAccessibilitySelected" => mac.part_can(self, 16),
+    _ => true,
+  };
+  Str.drop(s);
+  yes
+}
+proc mac.new_part_class() -> i64 {
+  let c = mac.new_class(mac.class("NSAccessibilityElement"), "VowPart");
+  let ok = mac.asked(c, mac.sel("accessibilityPerformPress"), mac.on_part_press, "B@:");
+  let ok = mac.asked(c, mac.sel("isAccessibilityFocused"), mac.on_part_is_focused, "B@:");
+  let ok = mac.asked(c, mac.sel("isAccessibilitySelectorAllowed:"), mac.on_part_allows, "B@::");
+  let ok = mac.method(c, mac.sel("setAccessibilityFocused:"), mac.on_part_focus, "v@:B");
+  let ok = mac.method(c, mac.sel("setAccessibilityValue:"), mac.on_part_fill, "v@:@");
+  let ok = mac.getter(c, mac.sel("accessibilityValue"), mac.on_part_value, "@@:");
+  mac.register(c);
+  c
+}
+
+// What an object says about itself, or "".
+proc mac.words(x: i64) -> Str { if x == 0 { "" } else { mac.string(mac.words_of(x)) } }
+
+// The first part with this name that can be used in this way, or 0.
+proc mac.part_named(l: i64, ref name: Str, can: i64, left: i64) -> i64 {
+  if l == 0 || left <= 0 {
+    0
+  } else {
+    loop (i: i64 = 0) -> i64 where 0 <= i {
+      if mac.count(l) <= i {
+        break(0)
+      } else {
+        let o = mac.at(l, i);
+        let label = mac.words(mac.part_label(o));
+        let value = mac.words(mac.part_value(o));
+        let same = (Str.eq(label, name) || Str.eq(value, name)) && mac.part_can(o, can);
+        Str.drop(label);
+        Str.drop(value);
+        let inside = if same { o } else { mac.part_named(mac.kids(o), name, can, left - 1) };
+        if inside != 0 { break(inside) } else { continue(i + 1) }
+      }
+    }
+  }
+}
+// The parts as AppKit gives them to others, one in each line: its role, its name, `= ` and its value, what it is, and where.
+proc mac.tree(out: Str, view: mac.Rect, l: i64, deep: i64, left: i64) -> Str {
+  if l == 0 || left <= 0 {
+    out
+  } else {
+    loop (out: Str = out, i: i64 = 0) -> Str where 0 <= i {
+      if mac.count(l) <= i {
+        break(out)
+      } else {
+        let o = mac.at(l, i);
+        let out = loop (out: Str = out, k: i64 = 0) -> Str {
+          if k < deep { continue(std.append(out, "  "), k + 1) } else { break(out) }
+        };
+        let add: proc(out: Str, before: Str, s: Str) -> Str = proc(out, before, s) => {
+          let some = Str.len(s) != 0;
+          let out = if some { Str.concat(out, before) } else { out };
+          Str.drop(before);
+          let out = Str.concat(out, s);
+          Str.drop(s);
+          out
+        };
+        let out = add(out, "", mac.words(mac.part_role(o)));
+        let out = add(out, "/", mac.words(mac.part_subrole(o)));
+        let out = add(out, " ", mac.words(mac.part_label(o)));
+        let out = add(out, " = ", mac.words(mac.part_value(o)));
+        let out = if mac.part_enabled(o) { out } else { std.append(out, " (off)") };
+        let out = if mac.part_selected(o) { std.append(out, " (chosen)") } else { out };
+        let out = if mac.part_focused(o) { std.append(out, " (focus)") } else { out };
+        let r = mac.part_frame(o);
+        let x = f64.to_i64(r.at.x -. view.at.x);
+        let y = f64.to_i64(view.at.y +. view.size.h -. r.at.y -. r.size.h);
+        let w = f64.to_i64(r.size.w);
+        let h = f64.to_i64(r.size.h);
+        let out = std.append(out, $" at {x} {y}, {w} by {h}\n");
+        continue(mac.tree(out, view, mac.kids(o), deep + 1, left - 1), i + 1)
+      }
+    }
+  }
+}
+proc mac.write_tree(view: i64, ref path: Str) {
+  let win = mac.window_of(view);
+  let s = mac.tree("", mac.to_screen(win, mac.frame(view)), mac.on_parts(view, 0, 0), 0, 100);
+  match fs.write(path, s) {
+    ok => Unit.unit,
+    error(code) => {
+      let why = io.message(code);
+      io.eprint_line($"cannot write {path}: {why}");
+      Str.drop(why)
+    },
+  }
+  Str.drop(s)
+}
+
 // ----- Scripts -----
 
 // With VOW_WINDOW=FILE a program is worked by the lines of FILE, for tests: its windows cannot be seen, never get the keyboard, and have a clipboard of their own.
@@ -597,6 +819,8 @@ proc mac.ask(view: i64) -> mac.Answer { mac.answer(mac.tell(view, mac.ASK(), 0, 
 //   size W H        gives the window another size
 //   wait N          N milliseconds
 //   stored KEY      waits until the program has stored something under KEY, for which there was nothing when it began
+//   tree FILE       writes what those are told who do not see the screen
+//   use NAME        presses the part with this name, as they do; fill NAME=TEXT gives a field another text
 //   built           draws the letters of std/ui/built.vow, which are the same everywhere
 //   picture FILE    writes what the window shows as a PNG
 //   quit            as at the end of the file
@@ -728,6 +952,31 @@ proc mac.script(view: i64) -> i64 {
       let d = mac.tell(view, mac.SAVE(), 0, 0, 0, 0, Str.clone(rest));
       0
     },
+    "tree" => {
+      mac.write_tree(view, rest);
+      0
+    },
+    "use" => {
+      let o = mac.part_named(mac.on_parts(view, 0, 0), rest, 1, 100);
+      if o == 0 || !mac.part_press(o) {
+        io.eprint_line($"nothing with this name can be used: {rest}")
+      }
+      0
+    },
+    "fill" => {
+      let end = option.or(text.find_byte(rest, 61, 0), Str.len(rest));
+      let name = text.slice(rest, 0, end);
+      let s = text.slice(rest, end + 1, Str.len(rest));
+      let o = mac.part_named(mac.on_parts(view, 0, 0), name, 4, 100);
+      if o == 0 {
+        io.eprint_line($"no field has this name: {name}")
+      } else {
+        mac.part_fill(o, mac.text(s))
+      }
+      Str.drop(name);
+      Str.drop(s);
+      0
+    },
     "" => 0,
     "stored" => 0,
     "quit" => {
@@ -837,11 +1086,6 @@ proc mac.on_other(self: i64, sel: i64, x: i64) {
 proc mac.yes(self: i64, sel: i64, x: i64) -> Bool { true }
 proc mac.is_working(self: i64, sel: i64, x: i64) -> Bool { 0 <= mac.ask(self).d }
 
-// The text that a method of an input method was given: it may come with colours.
-proc mac.said(x: i64) -> i64 {
-  if x != 0 && mac.can(x, mac.sel("string")) { mac.plain(x) } else { x }
-}
-
 // ----- Requests -----
 
 fn mac.MOST() -> i64 { 16777216 } // bytes of an answer
@@ -949,6 +1193,7 @@ proc mac.on_invocation(self: i64, sel: i64, i: i64) {
         i, mac.to_screen(mac.window_of(self), mac.Rect.rect(at, mac.Size.size(1.0, high)))
       )
     },
+    "accessibilityHitTest:" => mac.gives(i, mac.part_at(self, mac.arg_point(i, 2))),
     "validAttributesForMarkedText" => mac.gives(i, (mac.none())),
     "characterIndexForPoint:" => mac.gives(i, (mac.NOWHERE())),
     _ => mac.gives(i, (0)),
@@ -1069,8 +1314,19 @@ proc mac.showing(surface: i64, layer: i64, ref c: paint.Canvas, ref areas: vec.V
   }
 }
 
+// Gives those who do not see the screen what is on it now.
+proc mac.read_out(ghost S: Own, ghost M: Type, ref w: mac.Window(S, M)) {
+  let parts = reader.parts(w.p.s.d, w.p.v);
+  let class = mac.long(mac.kept_with(w.view, mac.sel("vowPartClass")));
+  let high = f64.to_i64(mac.frame(w.view).size.h);
+  macread.show(w.view, class, high, parts, w.p.at.focus);
+  vec.free_all(parts, reader.free)
+}
+
 // Gives the screen what is new on the canvas.
 proc mac.present(ghost S: Own, ghost M: Type, w: mac.Window(S, M)) -> mac.Window(S, M) {
+  // Somebody has asked for them before.
+  if mac.kept_with(w.view, mac.sel("vowTop")) != 0 { mac.read_out(w) }
   match w {
     window(
       view, win, layer, link, timer, soon, a, b, wide, high, turn, owea, oweb, work, faces, cursor,
@@ -1473,6 +1729,14 @@ proc mac.window_event(
         },
       }
     }
+  } else if kind == mac.READ() {
+    Str.drop(said);
+    mac.read_out(w);
+    w
+  } else if kind == mac.USE() {
+    let i = shell.node_of(w.p, a);
+    let w = w with { p = mac.step(app, w.p, mac.event(shell.USED(), i, b, 0, 0, said)) };
+    mac.settle(app, w, dir, test)
   } else if kind == mac.SAVE() {
     mac.save(w, said);
     Str.drop(said);
@@ -1549,6 +1813,7 @@ proc mac.new_window(
   mac.set_layer(view, layer);
   mac.want_layer(view, true);
   mac.set_view(win, view);
+  mac.keep_with(view, mac.sel("vowPartClass"), mac.number(mac.class("VowPart")));
   // The window keeps it from here on.
   mac.release(view);
   mac.set_delegate(win, view);
@@ -1731,6 +1996,8 @@ proc mac.new_view_class() -> i64 {
     let ok = mac.method(c, mac.sel(name), mac.on_other, "v@:@");
     Str.drop(name)
   };
+  let ok = mac.getter(c, mac.sel("accessibilityChildren"), mac.on_parts, "@@:");
+  let ok = mac.getter(c, mac.sel("accessibilityFocusedUIElement"), mac.on_focused_part, "@@:");
   other("vowTick:");
   other("vowTime:");
   other("vowScript:");
@@ -1773,9 +2040,11 @@ proc mac.new_view_class() -> i64 {
     "{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}"
   );
   forward("characterIndexForPoint:", "Q@:{CGPoint=dd}");
+  forward("accessibilityHitTest:", "@@:{CGPoint=dd}");
   let ok = mac.method3(c, mac.sel("URLSession:dataTask:didReceiveData:"), mac.on_data, "v@:@@@");
   let ok = mac.method3(c, mac.sel("URLSession:task:didCompleteWithError:"), mac.on_end, "v@:@@@");
   mac.register(c);
+  let parts = mac.new_part_class();
   c
 }
 

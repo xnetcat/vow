@@ -371,6 +371,7 @@ Windows exist on macOS and Linux, for ARM64 and x86-64.
 | Letters | those of the system, through CoreText, so all scripts. Emoji have no colours. | the TrueType typefaces (`.ttf`, `.ttc`) in `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.local/share/fonts` and `~/.fonts`; without any, that of the library. Arabic letters are not joined, and those of India not put together. |
 | Keys | the shortcuts of the program, and in fields those of macOS. Input methods write into the field and show there what they work on. | the shortcuts of the program, and in fields the usual ones with Ctrl. The layout is that of the system, with dead keys and AltGr. Input methods (IBus, Fcitx) do not work yet. |
 | Menus | About, Hide and Quit, New Window, Undo, Cut, Copy, Paste, Select All, and those of the windows. Each new window begins with the first state of the program. | none, and one window for each process |
+| Screen readers | VoiceOver and others get the roles, names, values and states, can press, fill and move the focus, and hear what `alert` and `status` say. The tests ask AppKit for it as they do; nobody has tried it with VoiceOver itself. | nothing (AT-SPI) |
 | `ui.store`, `ui.stored` | files in `~/Library/Application Support/NAME`, one for each key. NAME is that of the program's file without `.vow`. | files in `$XDG_DATA_HOME/NAME` or `~/.local/share/NAME` |
 | `ui.fetch` | addresses that begin with `https://` or `http://`. Cookies are forgotten when the window closes. An answer over 16 MiB fails. | the same. The certificates are those of the system. |
 | `ui.go`, `ui.back` | change the address that the program hears of; nothing shows it | the same |
@@ -379,6 +380,10 @@ Windows exist on macOS and Linux, for ARM64 and x86-64.
 
 On Linux the program speaks to the X server over its socket and needs no library but that of C (glibc). A desktop with Wayland runs it through XWayland. The
 server has to be on the same computer. The size of the letters follows `Xft.dpi`, and dark or light what the settings of GTK or KDE say when the window opens.
+
+A picture takes 0.4 ms while the 100,000 messages of `examples/ui/mail.vow` scroll, and 6 ms for 10,000 rows of two texts without
+`kit.list`, all of them in the tree (the median of 300 on an Apple M4, 2000 by 1440 pixels, by `std/ui/shell.vow` alone). A new picture of all 10,000 rows, after a
+message, takes 15 ms.
 
 Text can be selected in fields only, and pictures from an address (`draw.source`) stay empty.
 
@@ -404,6 +409,8 @@ quit
 | `size W H` | another size |
 | `wait N` | N milliseconds |
 | `stored KEY` | waits until the program has stored something under KEY |
+| `tree FILE` | writes what a screen reader is told, a part in each line (macOS) |
+| `use NAME`, `fill NAME=TEXT` | press the part with this name and put a text into it, as a screen reader does (macOS) |
 | `built` | draws the letters of `face.built()` |
 | `picture FILE` | writes what the window shows as a PNG |
 | `quit` | ends the program, as the end of the file does |

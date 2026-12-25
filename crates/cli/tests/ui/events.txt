@@ -1,4 +1,4 @@
-// Put after a program of `examples/ui/` by crates/cli/tests/view.rs: STEPS events made of the number SEED go into it, and after each fourth the canvas is compared with a new one.
+// Put after a program of `examples/ui/` by crates/cli/tests/view.rs: STEPS events made of the number SEED go into it, and after each fourth the canvas is compared with a new one, and the layout with a new one.
 
 proc ev(p: shell.Shell(Model, Msg), kind: i64, now: i64, a: i64, b: i64, c: i64, d: i64, s: Str) -> shell.Shell(Model, Msg) {
   shell.step(p, shell.event(kind, now, a, b, c, d, s), update, show)
@@ -14,6 +14,24 @@ proc same(p: shell.Shell(Model, Msg)) -> shell.Did(Model, Msg) {
       shell.Did.did(shell.Shell.shell(s, v, c, at, told, hurt, orders, urls, url), ok)
     } }
   } }
+}
+// A number made of where everything is, and of what of it can be seen.
+proc place_sum(ref p: shell.Shell(Model, Msg)) -> i64 {
+  loop (h: i64 = 0, i: i64 = 0) -> i64 {
+    if vec.len(p.v.nodes) <= i { break(h) } else {
+      let b = layout.get_box(p.v.w.boxes, i);
+      let c = layout.get_box(p.v.w.clips, i);
+      let g = table.mix(table.mix(table.mix(table.mix(h + b.x) + b.y) + b.w) + b.h);
+      continue(table.mix(table.mix(table.mix(table.mix(g + c.x) + c.y) + c.w) + c.h), i + 1)
+    }
+  }
+}
+// Whether everything is where a new layout puts it.
+proc laid(p: shell.Shell(Model, Msg)) -> shell.Did(Model, Msg) {
+  let before = place_sum(p);
+  let p = shell.arranged(p);
+  let ok = before == place_sum(p);
+  shell.Did.did(p, ok)
 }
 proc names(i: i64) -> Str {
   if i == 0 { "Tab" } else if i == 1 { "Shift+Tab" } else if i == 2 { "Enter" } else if i == 3 { " " } else if i == 4 { "ArrowDown" } else if i == 5 { "ArrowUp" }
@@ -53,9 +71,10 @@ proc main() -> i64 {
         else { ev(p, shell.USED(), now, i64.rem(z, 400), i64.rem(z, 3), 0, 0, "5") };
       let p = ev(p, shell.FRAME(), now + 1, 0, 0, 0, 0, "");
       if i64.rem(i, 4) == 0 {
-        match same(p) { did(p, ok) => {
+        match same(p) { did(p, ok) => match laid(p) { did(p, right) => {
           if !ok { print_line($"differs after {i}, event {k} {z}") }
-          continue(p, i + 1, r, now + 1, if ok { 0 } else { 1 }) } }
+          if !right { print_line($"is laid out in another way after {i}, event {k} {z}") }
+          continue(p, i + 1, r, now + 1, if ok && right { 0 } else { 1 }) } } }
       } else { continue(p, i + 1, r, now + 1, 0) }
     }
   }

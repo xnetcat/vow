@@ -1,0 +1,319 @@
+// The parts of `std/ui/reader.vow` for VoiceOver and the other assistive programs of macOS: each is an object of a class that is made from `NSAccessibilityElement`.
+// No program can import this module; `std/ui/mac.vow` uses it. Nothing is made until somebody asks for the parts.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/float.vow";
+import "std/ui/draw.vow";
+import "std/ui/layout.vow";
+import "std/ui/reader.vow";
+
+extern "C" type macread.Point { point(x: c.double, y: c.double) }
+extern "C" type macread.Size { size(w: c.double, h: c.double) }
+extern "C" type macread.Rect { rect(at: macread.Point, size: macread.Size) }
+
+extern "C" proc macread.sel(ref name: c.string) -> c.address = "objc" "sel_registerName";
+extern "C" proc macread.alloc(class: c.address) -> c.address = "objc" "objc_alloc";
+extern "C" proc macread.init(o: c.address) -> c.address = "Foundation" "-[NSObject init]";
+extern "C" proc macread.release(o: c.address) = "objc" "objc_release";
+extern "C" proc macread.keep(
+  o: c.address, key: c.address, x: c.address, how: c.is(1)
+) = "objc" "objc_setAssociatedObject";
+extern "C" proc macread.kept(
+  o: c.address, key: c.address
+) -> c.address = "objc" "objc_getAssociatedObject";
+extern "C" proc macread.text(
+  ref s: c.string
+) -> c.address = "Foundation" "+[NSString stringWithUTF8String:]";
+extern "C" proc macread.number(x: c.long) -> c.address = "Foundation" "+[NSNumber numberWithLong:]";
+extern "C" proc macread.long(x: c.address) -> c.long = "Foundation" "-[NSNumber longValue]";
+extern "C" proc macread.equal(
+  a: c.address, b: c.address
+) -> c.bool = "Foundation" "-[NSObject isEqual:]";
+extern "C" proc macread.objects() -> c.address = "Foundation" "+[NSMutableDictionary dictionary]";
+extern "C" proc macread.put(
+  d: c.address, x: c.address, key: c.address
+) = "Foundation" "-[NSMutableDictionary setObject:forKey:]";
+extern "C" proc macread.get(
+  d: c.address, key: c.address
+) -> c.address = "Foundation" "-[NSDictionary objectForKey:]";
+extern "C" proc macread.list() -> c.address = "Foundation" "+[NSMutableArray array]";
+extern "C" proc macread.add(
+  l: c.address, x: c.address
+) = "Foundation" "-[NSMutableArray addObject:]";
+
+// What a part says.
+extern "C" proc macread.set_role(
+  o: c.address, s: c.address
+) = "AppKit" "-[NSAccessibilityElement setAccessibilityRole:]";
+extern "C" proc macread.set_subrole(
+  o: c.address, s: c.address
+) = "AppKit" "-[NSAccessibilityElement setAccessibilitySubrole:]";
+extern "C" proc macread.set_label(
+  o: c.address, s: c.address
+) = "AppKit" "-[NSAccessibilityElement setAccessibilityLabel:]";
+extern "C" proc macread.set_help(
+  o: c.address, s: c.address
+) = "AppKit" "-[NSAccessibilityElement setAccessibilityHelp:]";
+extern "C" proc macread.set_hint(
+  o: c.address, s: c.address
+) = "AppKit" "-[NSAccessibilityElement setAccessibilityPlaceholderValue:]";
+extern "C" proc macread.set_words(
+  o: c.address, s: c.address
+) = "AppKit" "-[NSAccessibilityElement setAccessibilityValueDescription:]";
+extern "C" proc macread.set_least(
+  o: c.address, x: c.address
+) = "AppKit" "-[NSAccessibilityElement setAccessibilityMinValue:]";
+extern "C" proc macread.set_most(
+  o: c.address, x: c.address
+) = "AppKit" "-[NSAccessibilityElement setAccessibilityMaxValue:]";
+extern "C" proc macread.set_enabled(
+  o: c.address, on: c.bool
+) = "AppKit" "-[NSAccessibilityElement setAccessibilityEnabled:]";
+extern "C" proc macread.set_selected(
+  o: c.address, on: c.bool
+) = "AppKit" "-[NSAccessibilityElement setAccessibilitySelected:]";
+extern "C" proc macread.set_open(
+  o: c.address, on: c.bool
+) = "AppKit" "-[NSAccessibilityElement setAccessibilityExpanded:]";
+extern "C" proc macread.set_needed(
+  o: c.address, on: c.bool
+) = "AppKit" "-[NSAccessibilityElement setAccessibilityRequired:]";
+extern "C" proc macread.set_modal(
+  o: c.address, on: c.bool
+) = "AppKit" "-[NSAccessibilityElement setAccessibilityModal:]";
+extern "C" proc macread.set_level(
+  o: c.address, n: c.long
+) = "AppKit" "-[NSAccessibilityElement setAccessibilityDisclosureLevel:]";
+extern "C" proc macread.set_place(
+  o: c.address, r: macread.Rect
+) = "AppKit" "-[NSAccessibilityElement setAccessibilityFrameInParentSpace:]";
+extern "C" proc macread.set_parent(
+  o: c.address, x: c.address
+) = "AppKit" "-[NSAccessibilityElement setAccessibilityParent:]";
+extern "C" proc macread.set_children(
+  o: c.address, l: c.address
+) = "AppKit" "-[NSAccessibilityElement setAccessibilityChildren:]";
+extern "C" proc macread.set_rows(
+  o: c.address, l: c.address
+) = "AppKit" "-[NSAccessibilityElement setAccessibilityRows:]";
+
+extern "C" proc macread.post(
+  o: c.address, name: c.address
+) = "AppKit" "NSAccessibilityPostNotification";
+extern "C" proc macread.post_with(
+  o: c.address, name: c.address, info: c.address
+) = "AppKit" "NSAccessibilityPostNotificationWithUserInfo";
+
+// The role of AppKit and, after a space, what it is more exactly.
+fn macread.role(ref p: reader.Part) -> Str {
+  let r = p.role;
+  if r == 9 {
+    if p.kind == 1 {
+      "AXTextField AXSecureTextField"
+    } else if p.kind == 4 {
+      "AXTextField AXSearchField"
+    } else if p.kind == 7 {
+      "AXTextArea"
+    } else {
+      "AXTextField"
+    }
+  } else {
+    match r {
+      1 => "AXStaticText",
+      2 => "AXHeading",
+      3 => "AXButton",
+      4 => "AXLink",
+      5 => "AXCheckBox",
+      6 => "AXCheckBox AXSwitch",
+      7 => "AXRadioButton",
+      8 => "AXSlider",
+      10 => "AXGroup AXLandmarkMain",
+      11 => "AXGroup AXLandmarkNavigation",
+      12 => "AXGroup AXLandmarkBanner",
+      13 => "AXGroup AXLandmarkContentInfo",
+      14 => "AXGroup AXLandmarkRegion",
+      15 => "AXGroup AXDocumentArticle",
+      16 => "AXGroup AXLandmarkComplementary",
+      19 => "AXToolbar",
+      20 => "AXGroup AXLandmarkSearch",
+      21 => "AXList AXContentList",
+      23 => "AXList",
+      24 => "AXStaticText",
+      25 => "AXRadioGroup",
+      26 => "AXTabGroup",
+      27 => "AXRadioButton AXTabButton",
+      28 => "AXGroup AXTabPanel",
+      29 => "AXMenu",
+      30 => "AXMenuItem",
+      31 => "AXGroup AXApplicationDialog",
+      32 => "AXGroup AXApplicationAlert",
+      33 => "AXGroup AXApplicationStatus",
+      34 => "AXGroup AXUserInterfaceTooltip",
+      35 => "AXTable",
+      37 => "AXRow",
+      38 => "AXCell",
+      39 => "AXCell",
+      40 => "AXOutline",
+      41 => "AXRow AXOutlineRow",
+      42 => "AXImage",
+      43 => "AXImage",
+      45 => "AXProgressIndicator",
+      46 => "AXSplitter",
+      47 => "AXStaticText",
+      100 => "AXStaticText",
+      _ => "AXGroup",
+    }
+  }
+}
+// Whether the text of the part is its value, and it has no name.
+fn macread.is_text(role: i64) -> Bool { role == 1 || role == 24 || role == 47 || role == 100 }
+
+proc macread.string(ref s: Str) -> i64 { if Str.len(s) == 0 { 0 } else { macread.text(s) } }
+
+proc macread.value(ref p: reader.Part) -> i64 {
+  let r = p.role;
+  let state = fn(what: draw.Is) => std.max(reader.state(p, what), 0);
+  if r == 9 {
+    macread.text(p.value)
+  } else if macread.is_text(r) {
+    macread.text(p.name)
+  } else if r == 2 {
+    macread.number(p.level)
+  } else if 5 <= r && r <= 7 {
+    macread.number(state(draw.Is.checked))
+  } else if r == 27 {
+    macread.number(state(draw.Is.chosen))
+  } else if i64.and(p.can, 32) != 0 && (r == 8 || r == 45 || r == 46) {
+    macread.number(p.n)
+  } else {
+    0
+  }
+}
+
+// Keeps `x` with the object, and says whether it is another one than before.
+proc macread.changed(o: i64, key: i64, x: i64) -> Bool {
+  let old = macread.kept(o, key);
+  let same = old == x || (old != 0 && x != 0 && macread.equal(old, x));
+  if !same { macread.keep(o, key, x) }
+  !same
+}
+
+fn macread.mix(h: i64, x: i64) -> i64 { i64.and(h * 31 + x, 1152921504606846975) }
+
+// Gives the view its parts: those that were there keep their objects, so that a reader stays where it is. `class`: that of the parts; `high`: the height of the view; `focus`: the id of what has the focus.
+proc macread.show(view: i64, class: i64, high: i64, ref parts: vec.Vec(reader.Part), focus: i64) {
+  let known = macread.kept(view, macread.sel("vowParts"));
+  let all = macread.objects();
+  let top = macread.list();
+  let node = macread.sel("vowNode");
+  let can = macread.sel("vowCan");
+  let value = macread.sel("vowValue");
+  let home = macread.number(view);
+  let has = loop (
+    i: i64 = 0, has: i64 = 0, order: i64 = 7, objects: vec.Vec(i64) = vec.new(i64),
+    lists: vec.Vec(i64) = vec.new(i64)
+  ) -> i64 where 0 <= i {
+    if vec.len(parts) <= i {
+      let done = loop (k: i64 = 0) -> i64 where 0 <= k {
+        if vec.len(objects) <= k || vec.len(lists) <= k {
+          break(0)
+        } else {
+          macread.set_children(objects[k], lists[k]);
+          if k < vec.len(parts) && (parts[k].role == 35 || parts[k].role == 40) {
+            macread.set_rows(objects[k], lists[k])
+          }
+          continue(k + 1)
+        }
+      };
+      vec.drop(objects);
+      vec.drop(lists);
+      // A number in the place of the list of the last time.
+      if macread.changed(view, macread.sel("vowOrder"), macread.number(order)) && known != 0 {
+        macread.post(view, macread.text("AXLayoutChanged"))
+      }
+      break(has)
+    } else {
+      let id = parts[i].id;
+      let key = macread.number(id);
+      let old = if known == 0 { 0 } else { macread.get(known, key) };
+      let o = if old != 0 { old } else { macread.init(macread.alloc(class)) };
+      macread.put(all, o, key);
+      if old == 0 { macread.release(o) }
+      let names = macread.role(parts[i]);
+      let list = text.words(names);
+      let role = text.nth(list, 0, "");
+      let sub = text.nth(list, 1, "");
+      text.drop_list(list);
+      Str.drop(names);
+      macread.set_role(o, macread.text(role));
+      macread.set_subrole(o, macread.string(sub));
+      Str.drop(role);
+      Str.drop(sub);
+      let state = fn(what: draw.Is) => reader.state(parts[i], what);
+      let named = macread.string(parts[i].name);
+      macread.set_label(o, if macread.is_text(parts[i].role) { 0 } else { named });
+      macread.set_help(o, macread.string(parts[i].about));
+      macread.set_hint(o, macread.string(parts[i].hint));
+      if parts[i].role != 9 { macread.set_words(o, macread.string(parts[i].value)) }
+      if i64.and(parts[i].can, 32) != 0 {
+        macread.set_least(o, macread.number(parts[i].least));
+        macread.set_most(o, macread.number(parts[i].most))
+      }
+      macread.set_enabled(o, state(draw.Is.off) != 1);
+      macread.set_selected(o, state(draw.Is.chosen) == 1 || state(draw.Is.current) == 1);
+      macread.set_open(o, state(draw.Is.open) == 1);
+      macread.set_needed(o, state(draw.Is.needed) == 1);
+      macread.set_modal(o, state(draw.Is.modal) == 1);
+      macread.set_level(o, std.max(parts[i].level - 1, 0));
+      let up = parts[i].parent;
+      let inside = 0 <= up && up < vec.len(parts);
+      let around = if 0 <= up && up < vec.len(parts) {
+        parts[up].box
+      } else {
+        layout.Box.box(0, 0, 0, high * 64)
+      };
+      let px = fn(n: i64) => f64.from_i64(n) /. 64.0;
+      let b = parts[i].box;
+      // AppKit counts from the bottom.
+      macread.set_place(
+        o,
+        macread.Rect.rect(
+          macread.Point.point(px(b.x - around.x), px(around.y + around.h - b.y - b.h)),
+          macread.Size.size(px(b.w), px(b.h))
+        ),
+      );
+      let parent = if inside && up < vec.len(objects) && 0 <= up { objects[up] } else { view };
+      macread.set_parent(o, parent);
+      macread.add(if inside && up < vec.len(lists) && 0 <= up { lists[up] } else { top }, o);
+      macread.keep(o, node, key);
+      macread.keep(o, can, macread.number(parts[i].can));
+      macread.keep(o, macread.sel("vowView"), home);
+      macread.keep(o, macread.sel("vowHas"), if id == focus && focus != 0 { key } else { 0 });
+      if macread.changed(o, value, macread.value(parts[i])) && old != 0 {
+        macread.post(o, macread.text("AXValueChanged"))
+      }
+      // What a program says by itself.
+      let r = parts[i].role;
+      if r == 32 || r == 33 {
+        if macread.changed(o, macread.sel("vowSaid"), named) && known != 0 && named != 0 {
+          let info = macread.objects();
+          macread.put(info, named, macread.text("AXAnnouncementKey"));
+          macread.put(
+            info, macread.number(if r == 32 { 90 } else { 50 }), macread.text("AXPriorityKey")
+          );
+          macread.post_with(view, macread.text("AXAnnouncementRequested"), info)
+        }
+      }
+      continue(
+        i + 1, if id == focus { o } else { has }, macread.mix(macread.mix(order, id), up),
+        vec.push(objects, o), vec.push(lists, macread.list())
+      )
+    }
+  };
+  macread.keep(view, macread.sel("vowTop"), top);
+  macread.keep(view, macread.sel("vowParts"), all);
+  if macread.changed(view, macread.sel("vowFocus"), has) && has != 0 && known != 0 {
+    macread.post(has, macread.text("AXFocusedUIElementChanged"))
+  }
+}

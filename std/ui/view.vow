@@ -584,6 +584,74 @@ proc view.arrange(
   }
 }
 
+// Whether all in the box from `i` to `end` moves with it when it is scrolled: nothing is pinned or lies above the page, and no box in a line of text has more in it than can be seen.
+fn view.is_slidable(
+  ref w: layout.Work(face.Faces), ref nodes: vec.Vec(draw.Node), i: i64, end: i64
+) -> Bool decreases end - i {
+  if i < 0 || end <= i || vec.len(nodes) <= i {
+    true
+  } else {
+    let flow = layout.get_look(w.looks, i).flow;
+    let line = i64.and(layout.get_node(w.nodes, nodes[i].parent).fact, 2) != 0;
+    if i64.and(layout.get_node(w.nodes, i).fact, 1) == 1 || look.bits(flow, 21, 1) == 1
+      || (line && i64.and(flow, 7168) != 0) {
+      false
+    } else {
+      view.is_slidable(w, nodes, i + 1, end)
+    }
+  }
+}
+
+type view.Slid : Own { slid(v: view.View, done: Bool) }
+// Moves what is in the box `i`, which is laid out, by `dx` and `dy`, as laying it out again would do with another place of its scroll bar. Not when something moves by itself.
+proc view.slide(v: view.View, i: i64, dx: i64, dy: i64, now: view.Now) -> view.Slid {
+  let end = layout.next_of(v.nodes, i);
+  if i < 0 || v.eases.moving || !view.is_slidable(v.w, v.nodes, i + 1, end) {
+    view.Slid.slid(v, false)
+  } else {
+    match v {
+      view(
+        nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark, late
+      ) => {
+        let eases = if vec.len(dress) == 0 { view.again(eases) } else { view.next_eases(eases) };
+        vec.drop(dress);
+        match view.sized(ids, w, eases, now) {
+          sized(w, eases) => {
+            let w = loop (w: layout.Work(face.Faces) = w, k: i64 = i + 1) -> layout.Work(
+              face.Faces
+            ) {
+              if k < end && k < vec.len(nodes) && 0 <= k {
+                let b = layout.get_box(w.boxes, k);
+                let place = b with { x = b.x + dx, y = b.y + dy };
+                let clip = layout.get_box(w.clips, nodes[k].parent);
+                let cuts = i64.and(layout.get_look(w.looks, k).flow, 7168) != 0;
+                continue(
+                  w with {
+                    boxes = layout.set_box(w.boxes, k, place),
+                    clips = layout.set_box(
+                      w.clips, k, if cuts { layout.meet(clip, place) } else { clip }
+                    ),
+                  },
+                  k + 1
+                )
+              } else {
+                break(w)
+              }
+            };
+            view.Slid.slid(
+              view.View.view(
+                nodes, w, ids, tops, vec.new(), eases, ops, turns, was, scrolls, edits, text, dark,
+                late
+              ),
+              true
+            )
+          },
+        }
+      },
+    }
+  }
+}
+
 // ----- Colours -----
 
 // The colour `c` of a look; `ink`: the colour that text has there.

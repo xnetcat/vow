@@ -32,7 +32,7 @@ fn only_what_changed_is_drawn_and_nothing_is_forgotten() {
             s.spawn(move || {
                 let source = std::fs::read_to_string(root().join(format!("examples/ui/{name}.vow"))).expect("read");
                 let source = source.replace("proc main() {}\n", "").replace("\nexport ", "\n");
-                let more = ["ui/shell", "ui/picture", "ui/face", "ui/paint", "ui/view", "table", "vec"];
+                let more = ["ui/shell", "ui/picture", "ui/face", "ui/paint", "ui/view", "ui/layout", "table", "vec"];
                 let imports: String =
                     more.iter().map(|m| format!("import \"std/{m}.vow\";\n")).filter(|i| !source.contains(i.trim())).collect();
                 let file = dir.join(format!("{name}.vow"));
