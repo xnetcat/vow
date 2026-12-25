@@ -34,6 +34,9 @@ FORMS = {
     "update.rs": "`x with { f = e }`, as a `match` that builds the value again",
 }
 
+# Files of `crates/recheck/src` that check ownership a second time.
+OWNERSHIP = ("own.rs", "hidden.rs")
+
 
 def lines(crate, only=None, without=()):
     """The lines of a crate that do something: of the files `only` in its `src`, or of all but those in `without`."""
@@ -79,21 +82,25 @@ def main():
     axioms = declared("axiom")
     types = [line for _, line in declared("builtin type")]
     builtins = declared("builtin")
-    for name in [*SEARCH, *FORMS]:
-        if not (ROOT / "crates/kernel/src" / name).is_file():
-            sys.exit(f"SEARCH or FORMS: there is no crates/kernel/src/{name}")
-    sizes = {crate: f"{lines(crate, without={**SEARCH, **FORMS} if crate == 'kernel' else ()):,}" for crate in ("kernel", "recheck", "arith", "linear")}
+    apart = {"kernel": {**SEARCH, **FORMS}, "recheck": OWNERSHIP}
+    for crate, names in apart.items():
+        for name in names:
+            if not (ROOT / "crates" / crate / "src" / name).is_file():
+                sys.exit(f"there is no crates/{crate}/src/{name}")
+    sizes = {crate: f"{lines(crate, without=apart.get(crate, ())):,}" for crate in ("kernel", "recheck", "arith", "linear")}
     search, forms = (f"{lines('kernel', only=files):,}" for files in (SEARCH, FORMS))
+    ownership = f"{lines('recheck', only=OWNERSHIP):,}"
     by_file = {}
     for name, _ in axioms:
         by_file[name] = by_file.get(name, 0) + 1
-    print(f"lines: {sizes}, and {search} in the kernel that search for proofs, and {forms} that write out short forms")
+    print(f"lines: {sizes}, and {search} in the kernel that search for proofs, {forms} that write out short forms, {ownership} in the second checker for ownership")
     print(f"axioms: {len(axioms)} {by_file}")
     print(f"builtins: {len(builtins) - len(types)} functions, {len(types)} types")
     wanted = {
         "docs/TRUST.md": [(rf"(\| `crates/{crate}`[^|]*\| )[\d,]+( lines)", size) for crate, size in sizes.items()]
         + [(r"(\| the search for proofs[^|]*\| )[\d,]+( lines)", search)]
         + [(r"(\| what writes out [^|]*\| )[\d,]+( lines)", forms)]
+        + [(r"(\| the second ownership checker[^|]*\| )[\d,]+( lines)", ownership)]
         + [(r"(\| `axiom`s in `std/` \| )\d+( \|)", str(len(axioms)))]
         + [(r"(\| trusted `builtin`s in `std/` \| )\d+( functions)", str(len(builtins) - len(types)))]
         + [(r"(\| trusted `builtin`s in `std/` \| \d+ functions, )\d+( types)", str(len(types)))],
@@ -103,6 +110,7 @@ def main():
         ]
         + [(r"(<tr><th scope=\"row\">The search for proofs</th><td>)[\d,]+( lines)", search)]
         + [(r"(<tr><th scope=\"row\">Short forms</th><td>)[\d,]+( lines)", forms)]
+        + [(r"(<tr><th scope=\"row\">The second ownership checker</th><td>)[\d,]+( lines)", ownership)]
         + [(r"(<tr><th scope=\"row\">Laws of [^<]*</th><td>)\d+( axioms)", str(len(axioms)))],
     }
     wrong = 0
