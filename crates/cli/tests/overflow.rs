@@ -266,6 +266,7 @@ import "std/gen.vow";
 import "std/json.vow";
 import "std/math.vow";
 import "std/option.vow";
+import "std/protobuf.vow";
 import "std/semver.vow";
 import "std/text.vow";
 import "std/time.vow";
@@ -299,13 +300,16 @@ proc main() {
   match decimal.parse_exp("1.5e-9223372036854775807") { some(d) => { print_line("some"); decimal.free(d) }, none => print_line("none") };
   match uuid.parse("ffffffff-ffff-4fff-bfff-ffffffffffff") { some(id) => print_line(uuid.text(id)), none => print_line("none") };
   json_back("[9223372036854775807, -9223372036854775808, 1e-9223372036854775807]");
+  let most = protobuf.unsigned(-1);
+  print_line(json.push("", most));
+  json.free(most);
 }
 "#;
     let dir = files("overflow-library", &[("main.vow", main)]);
     let out = everywhere(&dir);
     let want =
         "9223372036854775807\n-9223372036854775808\nslept\n1677-09-21T00:12:43Z\n2262-04-11T23:47:16Z\n-0.8178819121159085\n20\nnone\n\
-                ffffffff-ffff-4fff-bfff-ffffffffffff\n[9223372036854775807,-9223372036854775808,0.0]\n";
+                ffffffff-ffff-4fff-bfff-ffffffffffff\n[9223372036854775807,-9223372036854775808,0.0]\n\"18446744073709551615\"\n";
     assert_eq!((out.stdout.as_str(), out.status), (want, Some(0)), "{}", out.stderr);
 }
 

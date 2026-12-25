@@ -202,8 +202,8 @@ mod tests {
     fn numbers_that_fit_with_a_constant() {
         let near = |x: i64| [x.checked_sub(1), Some(x), x.checked_add(1)].into_iter().flatten();
         let numbers: Vec<i64> = [i64::MIN, -(1 << 32), -10, -1, 0, 1, 3, 10, 1 << 32, i64::MAX].into_iter().flat_map(near).collect();
-        let ops: [(BinOp, fn(i64, i64) -> Option<i64>); 3] =
-            [(BinOp::Add, i64::checked_add), (BinOp::Sub, i64::checked_sub), (BinOp::Mul, i64::checked_mul)];
+        type Exact = fn(i64, i64) -> Option<i64>;
+        let ops: [(BinOp, Exact); 3] = [(BinOp::Add, i64::checked_add), (BinOp::Sub, i64::checked_sub), (BinOp::Mul, i64::checked_mul)];
         for (op, exact) in ops {
             for &k in &numbers {
                 let (lo, hi) = fitting(op, k);

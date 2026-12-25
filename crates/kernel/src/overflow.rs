@@ -39,7 +39,7 @@ impl Checker<'_> {
         }
         let (_, args) = spine(&plain);
         let [(a, _), (b, _)] = args[..] else { return Ok((plain, ty)) };
-        let values = vec![self.eval(ctx, a), self.eval(ctx, b)];
+        let values = [self.eval(ctx, a), self.eval(ctx, b)];
         let fits = self.ev.apply(&self.ev.apply(&vglobal(of.fits), values[0].clone()), values[1].clone());
         let goal: V = Rc::new(Val::Eq(vglobal(BOOL), fits, vglobal(BOOL_TRUE)));
         let end = Span::new(span.file, span.end, span.end);

@@ -3510,7 +3510,7 @@ fn join_checks(f: &mut Fun) {
             let Inst::Fits { op, a, b, text } = block.insts[k] else { continue };
             let same = |i: &Inst| match *i {
                 Inst::Bin { op: o, dst, a: x, b: y } if o == op && ((x, y) == (a, b) || op.commutes() && (y, x) == (a, b)) => {
-                    used[dst as usize].then_some(dst).filter(|d| sums.get(d).is_none())
+                    used[dst as usize].then_some(dst).filter(|d| !sums.contains_key(d))
                 }
                 _ => None,
             };
@@ -3519,7 +3519,7 @@ fn join_checks(f: &mut Fun) {
                 block.insts[k] = Inst::Exact { op, dst, a, b, text };
             }
         }
-        block.insts.retain(|i| !matches!(i, Inst::Bin { dst, .. } if sums.get(dst).is_some()));
+        block.insts.retain(|i| !matches!(i, Inst::Bin { dst, .. } if sums.contains_key(dst)));
     }
 }
 

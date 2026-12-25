@@ -252,9 +252,12 @@ enum From<'a> {
     Disk(Option<FilePackage>),
 }
 
-/// The name of the package at `dir`, what it says about overflow, what is allowed to it and to others and, when it has
-/// dependencies, its packages, resolved offline and matching `vow.lock`.
-fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<(String, Overflow, Vec<Limit>, Option<Graph>), Vec<Diag>> {
+/// The name of a package, what it says about overflow, what is allowed to it and to others and, when it has
+/// dependencies, its packages.
+type Resolved = (String, Overflow, Vec<Limit>, Option<Graph>);
+
+/// Reads the package at `dir`. Its dependencies are resolved offline and match `vow.lock`.
+fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<Resolved, Vec<Diag>> {
     let fail = |code, msg: String| vec![Diag::new(code, Span::NONE, msg)];
     let path = dir.join(MANIFEST);
     let text =

@@ -241,8 +241,9 @@ pub(crate) fn drop_checks(f: &mut Fun, written: bool) -> bool {
     if !tests(f) {
         return false;
     }
-    // With the intervals of the operands of a test that stays.
-    let mut found: Vec<(B, usize, Option<(Range, Range)>)> = Vec::new();
+    // `Some`: the intervals of the operands of a test that stays.
+    type Operands = Option<(Range, Range)>;
+    let mut found: Vec<(B, usize, Operands)> = Vec::new();
     let cfg = Cfg::new(f);
     let Some(mut w) = Walk::new(f, &cfg, 0) else { return false };
     let links = loops::find(&mut w);

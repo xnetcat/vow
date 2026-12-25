@@ -214,7 +214,9 @@ fn zeros_below_the_lowest_bit_are_what_both_compute() {
 fn what_fits_is_what_both_compute() {
     use kc::{ap, auto, bin, eq, func, gp, int, p, refl, x};
     const ENDS: [i64; 11] = [i64::MIN, i64::MIN + 1, -(1 << 32), -3037000500, -1, 0, 1, 3037000499, 1 << 31, i64::MAX - 1, i64::MAX];
-    let ops: [(&str, fn(i64, i64) -> Option<i64>, fn(i64, i64) -> i64); 3] = [
+    type Exact = fn(i64, i64) -> Option<i64>;
+    type Wraps = fn(i64, i64) -> i64;
+    let ops: [(&str, Exact, Wraps); 3] = [
         ("add", i64::checked_add, i64::wrapping_add),
         ("sub", i64::checked_sub, i64::wrapping_sub),
         ("mul", i64::checked_mul, i64::wrapping_mul),

@@ -1044,7 +1044,7 @@ fn protobuf.unsigned(n: i64) -> json.Value {
     json.Value.int(n)
   } else {
     let tenth = i64.div(i64.shr_u(n, 1), 5);
-    json.Value.text(std.push_i64(Str.from_i64(tenth), n - 10 * tenth))
+    json.Value.text(std.push_i64(Str.from_i64(tenth), n -% 10 *% tenth))
   }
 }
 
