@@ -156,11 +156,12 @@ proc desk.button(
 }
 
 // The key that types `name`, a sign or the name of a key or `#` and the number of a dead key, and whether Shift (1) or the third level (128) has to be held for it; the code is 0 when none does.
+// One of the number pad only when there is no other: with Shift its arrows type digits.
 type desk.Key { key(code: i64, state: i64) }
 proc desk.find_key(ref d: desk.Desk, ref name: Str) -> desk.Key {
-  loop (i: i64 = 0) -> desk.Key where 0 <= i {
+  loop (i: i64 = 0, pad: Bool = false) -> desk.Key where 0 <= i {
     if vec.len(d.keys) <= i {
-      break(desk.Key.key(0, 0))
+      if pad { break(desk.Key.key(0, 0)) } else { continue(0, true) }
     } else {
       let col = i64.rem(i, std.max(d.per, 1));
       let sym = d.keys[i];
@@ -172,13 +173,14 @@ proc desk.find_key(ref d: desk.Desk, ref name: Str) -> desk.Key {
         Str.drop(special);
         if keys.is_dead(sym) { $"#{sym}" } else if c == 0 { "" } else { text.push_char("", c) }
       };
-      let same = Str.eq(s, name) && (col < 2 || col == 4 || col == 5);
+      let same = Str.eq(s, name) && (col < 2 || col == 4 || col == 5)
+        && (65408 <= sym && sym <= 65469) == pad;
       Str.drop(s);
       if same {
         let state = (if i64.and(col, 1) == 1 { 1 } else { 0 }) + if 4 <= col { 128 } else { 0 };
         break(desk.Key.key(d.least + i64.div(i, std.max(d.per, 1)), state))
       } else {
-        continue(i + 1)
+        continue(i + 1, pad)
       }
     }
   }

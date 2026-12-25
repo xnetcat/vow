@@ -60,6 +60,14 @@ impl Work {
 
     /// Runs the program with the script in a home of its own, and returns the folder that it stored things in.
     fn run(&self, exe: &Path, home: &str, script: &str) -> PathBuf {
+        let (mut cmd, dir) = self.command(exe, home, script);
+        let res = run_cmd(&mut cmd, std::time::Duration::from_secs(60));
+        assert!(!res.timed_out, "the script did not end: {}{}", res.stdout, res.stderr);
+        assert_eq!((res.status, &*res.stdout, &*res.stderr), (Some(0), "", ""));
+        dir
+    }
+
+    fn command(&self, exe: &Path, home: &str, script: &str) -> (std::process::Command, PathBuf) {
         let home = self.0.join(home);
         std::fs::create_dir_all(&home).expect("create home");
         let file = home.join("script.txt");
@@ -69,10 +77,7 @@ impl Work {
         if let Some(screen) = &self.1 {
             cmd.env("DISPLAY", &screen.1).env_remove("XAUTHORITY").env_remove("WAYLAND_DISPLAY");
         }
-        let res = run_cmd(&mut cmd, std::time::Duration::from_secs(60));
-        assert!(!res.timed_out, "the script did not end: {}{}", res.stdout, res.stderr);
-        assert_eq!((res.status, &*res.stdout, &*res.stderr), (Some(0), "", ""));
-        home.join("vow-window")
+        (cmd, home.join("vow-window"))
     }
 }
 
@@ -235,6 +240,53 @@ fn an_intel_mac_does_the_same() {
     let dir =
         work.run(&exe, "a", "size 420 400\npress 200 65\nwork かん\ntext 漢字\nkey Meta+a\nkey Meta+c\nkey ArrowRight\nkey Meta+v\nquit\n");
     assert_eq!(read(&dir, "typed"), "漢字漢字");
+}
+
+/// Keys that are pressed while another program is slow to give its text are not lost, and the text comes whole.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_late_text_from_another_program() {
+    struct Program(std::process::Child, PathBuf);
+    impl Program {
+        fn waits_for(&mut self, text: &str) {
+            let start = std::time::Instant::now();
+            let now = || std::fs::read_to_string(self.1.join("typed.txt")).unwrap_or_default();
+            while now() != text {
+                assert!(start.elapsed().as_secs() < 30, "`{}` and not `{text}`", now());
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        fn signal(&self, name: &str) {
+            let sent = std::process::Command::new("kill").args([name, &self.0.id().to_string()]).status();
+            assert!(sent.expect("kill").success());
+        }
+        fn ends(&mut self) {
+            std::fs::write(self.1.join("go.txt"), "").expect("write");
+            assert!(self.0.wait().expect("an end").success());
+        }
+    }
+    impl Drop for Program {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let Some(work) = Work::new("late") else { return };
+    let exe = work.build(PROGRAM, native());
+    let start = |home: &str, keys: &str| {
+        let (mut cmd, dir) = work.command(&exe, home, &format!("size 420 400\npress 200 65\n{keys}stored go\ntext !\nquit\n"));
+        Program(cmd.spawn().expect("it starts"), dir)
+    };
+    let mut owner = start("owner", "text there\nkey Ctrl+a\nkey Ctrl+c\nkey ArrowRight\ntext .\n");
+    owner.waits_for("there.");
+    owner.signal("-STOP");
+    let mut other = start("other", "text abc\nkey Ctrl+v\nkey Shift+ArrowLeft\nkey Backspace\nkey x\n");
+    other.waits_for("abx");
+    owner.signal("-CONT");
+    other.waits_for("abxthere");
+    other.ends();
+    assert_eq!(read(&other.1, "typed"), "abxthere!");
+    owner.ends();
 }
 
 /// The German keyboard has dead keys and a third level.
