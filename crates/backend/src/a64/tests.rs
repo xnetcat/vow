@@ -778,9 +778,11 @@ fn shifts_and_lanes_of_vectors_are_encoded_as_clang_does() {
                 forms.push((shr(true, l, a, b, k + 1), format!("sshr {}, {}, #{}", to, from, k + 1)));
                 forms.push((shr(false, l, a, b, k + 1), format!("ushr {}, {}, #{}", to, from, k + 1)));
                 if l < 3 {
-                    forms
-                        .push((shr_narrow(false, l, a, b, k + 1), format!("shrn {}, {}, #{}", vt(a, l, true), vt(b, l + 1, false), k + 1)));
-                    forms.push((shr_narrow(true, l, a, b, k + 1), format!("shrn2 {}, {}, #{}", to, vt(b, l + 1, false), k + 1)));
+                    let (half, wide) = (vt(a, l, true), vt(b, l + 1, false));
+                    for (round, name) in [(false, "shrn"), (true, "rshrn")] {
+                        forms.push((shr_narrow(round, false, l, a, b, k + 1), format!("{name} {half}, {wide}, #{}", k + 1)));
+                        forms.push((shr_narrow(round, true, l, a, b, k + 1), format!("{name}2 {to}, {wide}, #{}", k + 1)));
+                    }
                 }
             }
             let name = ["b", "h", "s", "d"][l as usize];

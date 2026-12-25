@@ -265,10 +265,11 @@ pub(crate) fn shr(signed: bool, l: Lane, d: u8, n: u8, k: u8) -> u32 {
 }
 
 /// `shrn d.T, n.2T, #k`: the lower halves of the lanes of `n >> k`, in the lower half of `d`, or
-/// with `high` in the upper one, and then the lower stays. `l` is the narrow lane.
-pub(crate) fn shr_narrow(high: bool, l: Lane, d: u8, n: u8, k: u8) -> u32 {
+/// with `high` in the upper one, and then the lower stays. `l` is the narrow lane. With `round`, `rshrn`: half of `1 << k` is
+/// added first.
+pub(crate) fn shr_narrow(round: bool, high: bool, l: Lane, d: u8, n: u8, k: u8) -> u32 {
     assert!(l < 3 && (1..=8 << l).contains(&k), "a shift that does not fit");
-    0x0F00_8400 | if high { Q } else { 0 } | shift(l, (8 << l) - u32::from(k)) | v(n) << 5 | v(d)
+    0x0F00_8400 | u32::from(round) << 11 | if high { Q } else { 0 } | shift(l, (8 << l) - u32::from(k)) | v(n) << 5 | v(d)
 }
 
 /// `sshll` and `ushll`: the lanes of the lower half, or with `high` of the upper one, twice as wide

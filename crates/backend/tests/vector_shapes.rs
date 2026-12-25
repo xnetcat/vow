@@ -390,6 +390,21 @@ fn more_shapes() -> Vec<(String, Program)> {
             }));
         }
     }
+    // Shifts that round, and some that nearly do, on sums that may be greater than the wide lanes.
+    for e in INTS.into_iter().filter(|e| e.bytes() < 8) {
+        for k in [1, 3, 4, 8 * e.bytes() - 1, 8 * e.bytes()] {
+            for more in [-1, 0, 1] {
+                for op in [PrimOp::ShrS, PrimOp::ShrU] {
+                    let half = (1 << (k - 1)) + more;
+                    all.push(shape(&format!("(a b + b + half + {more}) {op:?} {k} {e:?}"), e.bytes(), (A, B), &[], |_, p| {
+                        let (x, y) = (load(e, &p[2], p[0].clone()), load(e, &p[3], p[0].clone()));
+                        let sum = add(add(mul(x, y.clone()), y), int(half));
+                        turn(vec![store(e, &int(C), p[0].clone(), prim(op, vec![sum, int(k)]))], vec![])
+                    }));
+                }
+            }
+        }
+    }
     // Conditions that the program keeps as the numbers 0 and 1.
     let number = |c: Expr| if_(c, int(1), int(0), Ty::I64);
     for e in INTS {

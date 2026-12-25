@@ -274,6 +274,12 @@ enum Vop {
     /// The lower halves of the lanes, moved down, in the low half; in the high half with `a` below.
     ShrNarrow(Lane, u8),
     ShrNarrowHigh(Lane, u8),
+    /// The same with half of `1 << k` added first (ARM64).
+    RoundNarrow {
+        lane: Lane,
+        k: u8,
+        high: bool,
+    },
     /// Down by so many bytes, zeros from above.
     ShrBytes(u8),
     /// `b` where `c` is all ones, else `a` (not SSE2).
@@ -361,7 +367,7 @@ enum Value {
 }
 
 /// The vector loop for one [`Isa`].
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Version {
     isa: Isa,
     /// Turns of the scalar loop that one round does.

@@ -442,6 +442,9 @@ pub(super) fn lower(b: &Body, plan: &Plan, places: &[Place], isa: Isa, copies: u
                 _ => {}
             }
             unused(&mut v);
+            if isa == Isa::Neon && unroll > 1 {
+                super::arm::apart(&mut v);
+            }
             Some(v)
         }
         None => {
@@ -1848,7 +1851,7 @@ fn is_mask(n: &Node) -> bool {
 }
 
 /// The low `w` bytes of `k` as often as they fit 64 bits.
-fn repeat(k: i64, w: u8) -> u64 {
+pub(super) fn repeat(k: i64, w: u8) -> u64 {
     match w {
         1 => u64::from(k as u8) * 0x0101_0101_0101_0101,
         2 => u64::from(k as u16) * 0x0001_0001_0001_0001,
