@@ -3,6 +3,7 @@
 
 pub mod codes;
 pub mod commands;
+pub mod derives;
 pub mod effects;
 pub mod files;
 pub mod fmt;
@@ -21,7 +22,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use vow_core::{Decl, Diag, Link, Span};
 use vow_kernel::Env;
-use vow_syntax::{derived_note, parse_file, parse_file_expanding, Derived, Globals, ParseOptions};
+use vow_syntax::{parse_file, parse_file_expanding, Derived, Globals, ParseOptions};
 
 /// The standard library's builtin declarations (LANGUAGE.md 5.6), file 0.
 pub const STD_BUILTINS_SOURCE: &str = include_str!("../../../std/builtins.vow");
@@ -168,6 +169,10 @@ pub trait DeclChecker {
     /// How many declarations the independent second checker re-verified, or `None` when
     /// it is off.
     fn rechecked(&self) -> Option<usize>;
+    /// The cache on disk that it uses, if any.
+    fn cache(&self) -> Option<vow_cache::Cache> {
+        None
+    }
 }
 
 impl DeclChecker for Env {
@@ -204,6 +209,10 @@ impl DeclChecker for vow_cache::CachedEnv {
     fn rechecked(&self) -> Option<usize> {
         self.rechecks().then(|| vow_cache::CachedEnv::rechecked(self))
     }
+
+    fn cache(&self) -> Option<vow_cache::Cache> {
+        vow_cache::CachedEnv::cache(self).cloned()
+    }
 }
 
 /// The environment variable naming the cache directory.
@@ -229,6 +238,11 @@ pub fn new_checker(no_cache: bool, recheck: bool) -> Box<dyn DeclChecker> {
 pub fn cache_dir() -> std::path::PathBuf {
     let set = std::env::var_os(CACHE_DIR_VAR).filter(|v| !v.is_empty());
     set.map_or_else(|| DEFAULT_CACHE_DIR.into(), std::path::PathBuf::from)
+}
+
+/// The cache in [`cache_dir`], if it can be used. Nothing is said when it cannot: [`new_checker`] does that.
+pub fn disk_cache() -> Option<vow_cache::Cache> {
+    vow_cache::Cache::open(&cache_dir()).ok()
 }
 
 /// [`new_checker`] with any second checker: the seam that lets tests substitute one.
@@ -329,12 +343,12 @@ pub struct Parsed {
 /// Parses the standard library and the loaded files. Nothing is parsed when loading reported
 /// an error.
 pub fn parse_loaded(loaded: &load::Loaded) -> Parsed {
-    parse_for(loaded, false)
+    parse_for(loaded, false, disk_cache())
 }
 
 /// The same, where `tests` says whether the tests with parameters in the first file get what
-/// runs them.
-fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
+/// runs them. What a `derive` of the program made is kept in `cache`.
+fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>) -> Parsed {
     let mut sources: Vec<Source> = STD_FILES.iter().map(|(path, text)| Source { path: path.to_string(), text: text.to_string() }).collect();
     sources.extend(loaded.files.iter().map(|f| Source { path: f.path.clone(), text: f.text.clone() }));
     let mut derived = Vec::new();
@@ -352,6 +366,7 @@ fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
         }
         // Every name under `std.` belongs to the standard library.
         globals.reserve_prefix(STD_PREFIX);
+        globals.run_derives_with(derives::Runner::of(loaded, cache));
         if tests {
             globals.run_tests_of(loaded.first_file);
         }
@@ -385,7 +400,8 @@ fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
 /// and `export`s are checked too (`E3002`, `E3014`, `E3015`), and what the packages of the program
 /// reach is compared with what their `vow.pkg`s allow (`E5050`).
 pub fn check_loaded(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
-    let mut checked = check_parsed(checker, parse_loaded(loaded));
+    let parsed = parse_for(loaded, false, checker.cache());
+    let mut checked = check_parsed(checker, parsed);
     if checked.ok() {
         checked.diags = effects::check_limits(&effects::Effects::new(&checked, loaded));
     }
@@ -396,7 +412,8 @@ pub fn check_loaded(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Che
 /// declarations that make values for the tests of the first file that have parameters
 /// ([`Globals::run_tests_of`]).
 pub fn check_tests(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
-    check_parsed(checker, parse_for(loaded, true))
+    let parsed = parse_for(loaded, true, checker.cache());
+    check_parsed(checker, parsed)
 }
 
 fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
@@ -422,10 +439,10 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
                     if let Decl::Data(d) = decl {
                         refused.insert(d.name.to_string());
                     }
-                    diags.extend(ds.into_iter().map(|d| match from {
-                        Some(from) => d.note(derived_note(&from.word)),
-                        None => d,
-                    }));
+                    diags.extend(match from {
+                        Some(from) => from.explained(decl, ds, |d| checker.check_decl(d).err().unwrap_or_default()),
+                        None => ds,
+                    });
                     decl.clone()
                 }
             };
@@ -509,7 +526,17 @@ fn module_of(name: &str) -> Option<(&str, &'static str)> {
 /// for a duplicate declaration, where the first one is. `file_of` gives the file that declares a
 /// name.
 fn explain(d: Diag, file_of: &dyn Fn(&str) -> Option<u32>, loaded: &load::Loaded) -> Diag {
-    use vow_syntax::codes::{DUPLICATE_DECL, NOT_VISIBLE, UNKNOWN_NAME};
+    use vow_syntax::codes::{DERIVE_WORD, DUPLICATE_DECL, NOT_VISIBLE, UNKNOWN_NAME};
+    if d.code == DERIVE_WORD {
+        let module = quoted_name(&d.message).map(vow_syntax::derive_function);
+        return match module.as_deref().and_then(module_of) {
+            Some((name, file)) => {
+                let note = format!("`{name}` is in the standard library; add `import \"std/{file}\";` to use it");
+                Diag { notes: vec![note], ..d }
+            }
+            None => d,
+        };
+    }
     if d.code == UNKNOWN_NAME {
         return match quoted_name(&d.message).and_then(module_of) {
             Some((name, file)) => {

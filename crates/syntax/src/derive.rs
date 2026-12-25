@@ -25,8 +25,10 @@ use crate::codes;
 use crate::lexer::{self, Tok};
 use crate::{Globals, Vis};
 
+mod given;
 mod making;
 mod property;
+pub(crate) use given::{given, place};
 pub(crate) use property::property;
 pub use property::CASE;
 
@@ -111,6 +113,13 @@ pub(crate) fn read_with<'a>(d: &ast::Decl, known: &dyn Fn(&str) -> Option<&'a Ty
 
 /// The words, in the order in which their declarations are written: `json` and `gen` use `free`.
 pub const WORDS: [&str; 8] = ["free", "clone", "eq", "cmp", "hash", "show", "json", "gen"];
+
+/// The options that the built-in word `word` reads.
+pub(crate) fn options(word: &str) -> &'static [&'static str] {
+    match word {
+        _ => &[],
+    }
+}
 
 /// What a refinement type has without a word, where the file sees `option.Option`.
 pub(crate) const CHECK: &str = "check";

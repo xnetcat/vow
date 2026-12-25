@@ -1167,6 +1167,8 @@ where
             }
             PrimOp::Fill64 => {
                 if b > 0 {
+                    // It takes as long as so many calls: what has a limit for these has to end.
+                    self.state.fuel = self.state.fuel.saturating_sub(b as u64 / 1024);
                     // Too many words for an `i64` of bytes are outside every memory.
                     let r = self.range(op, a, b.saturating_mul(8))?;
                     self.state.memory[r].as_chunks_mut::<8>().0.fill(c.to_le_bytes());

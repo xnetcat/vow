@@ -13,6 +13,7 @@ use crate::habits::instead_of_name;
 use crate::hoist;
 use crate::implied;
 use crate::lexer;
+use crate::made;
 use crate::notes::Noted;
 use crate::parser::{self, Header, HeaderKind, Item};
 use crate::rounds;
@@ -179,6 +180,13 @@ pub(crate) fn resolve_items(
             Item::Decl(mut d) => {
                 let before = diags.len();
                 let ty = derive::type_info(&d).map(|(n, i)| (n.to_string(), i));
+                // A `derive` of the program gets the type as it is written.
+                let written = match &*d {
+                    ast::Decl::Data { derives, attrs, .. } if !attrs.is_empty() || derives.iter().any(|w| !made::is_built_in(&w.name)) => {
+                        Some((d.clone(), derives.clone()))
+                    }
+                    _ => None,
+                };
                 let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), diags);
                 // Its conditions are known as such now.
                 let read_with = derive::read_with(&d, &|n| globals.type_info(n));
@@ -234,8 +242,22 @@ pub(crate) fn resolve_items(
                         };
                         out.extend(written_for(globals, &text, word.span, &word.name, file, diags));
                         if let ast::Decl::Data { name, .. } = &*d {
-                            derived.push(Derived { data: name.name.clone(), word: word.name.clone(), span: word.span, text });
+                            derived.push(Derived { data: name.name.clone(), word: word.name.clone(), span: word.span, text, made: None });
                         }
+                    }
+                }
+                if let Some((d, words)) = written.filter(|_| diags.len() == before) {
+                    let of = |w: &str| derive::options(w).iter().map(|o| (w.to_string(), o.to_string())).collect::<Vec<_>>();
+                    let mut read: Vec<(String, String)> = words.iter().flat_map(|w| of(&w.name)).collect();
+                    for word in words.iter().filter(|w| !made::is_built_in(&w.name)) {
+                        if let Some(m) = made::make(globals, &d, word, file, diags) {
+                            out.extend(m.decls);
+                            derived.push(m.derived);
+                            read.extend(m.options.into_iter().map(|o| (word.name.clone(), o)));
+                        }
+                    }
+                    if diags.len() == before {
+                        made::unread(&d, &read, diags);
                     }
                 }
             }
@@ -298,7 +320,7 @@ fn property(globals: &mut Globals, d: &ast::Decl, file: File, derived: &mut Vec<
             let of = globals.tested.take();
             let out = written_for(globals, &text, name.span, crate::TEST_WORD, file, diags);
             globals.tested = of;
-            derived.push(Derived { data, word: crate::TEST_WORD.into(), span: name.span, text });
+            derived.push(Derived { data, word: crate::TEST_WORD.into(), span: name.span, text, made: None });
             out
         }
     }
@@ -550,7 +572,7 @@ impl<'a> Resolver<'a> {
     /// caller drops it anyway when any error was reported.
     fn decl(&mut self, d: ast::Decl) -> Option<Decl> {
         match d {
-            ast::Decl::Data { name: id, params, sort, ctors, refines: _, derives: _, span } => {
+            ast::Decl::Data { name: id, params, sort, ctors, refines: _, derives: _, attrs: _, span } => {
                 let ok = self.decl_name_ok(&id);
                 let n_params = count(params.len());
                 if ok {

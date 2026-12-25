@@ -17,6 +17,7 @@ mod hoist;
 mod implied;
 mod lexer;
 mod lines;
+mod made;
 mod notes;
 mod par;
 mod parser;
@@ -42,6 +43,7 @@ use vow_core::{Decl, Diag};
 pub use depth::MAX_CORE_DEPTH;
 pub use derive::{CASE as PROPERTY, WORDS as DERIVE_WORDS};
 pub use lexer::{passes_on, Tok, Token};
+pub use made::{function as derive_function, not_one as not_a_derive, DeriveCall, Derives, InPlace, MADE_FILE, MOST_MADE};
 pub use notes::Wanted;
 pub use parser::{MAX_LEVEL, MAX_NESTING};
 
@@ -68,6 +70,12 @@ pub struct Globals {
     tested: Option<u32>,
     /// The files of the standard library.
     library: HashSet<u32>,
+    /// What runs a `derive` of the program.
+    derives: made::Runner,
+    /// The files that a file sees, for those that see `derive.Type`.
+    sees: HashMap<u32, Rc<HashSet<u32>>>,
+    /// What is resolved is what a `derive` of the program made.
+    making: bool,
 }
 
 impl Globals {
@@ -86,6 +94,9 @@ impl Globals {
             needs: HashMap::new(),
             tested: None,
             library: HashSet::new(),
+            derives: made::Runner::default(),
+            sees: HashMap::new(),
+            making: false,
         }
     }
 
@@ -94,6 +105,11 @@ impl Globals {
     /// docs/LANGUAGE.md, `vow test`).
     pub fn run_tests_of(&mut self, file: u32) {
         self.tested = Some(file);
+    }
+
+    /// From now on, words after `derive` that are not built in run with `runner`.
+    pub fn run_derives_with(&mut self, runner: Rc<dyn Derives>) {
+        self.derives.0 = Some(runner);
     }
 
     /// Reserves the first path segment `segment`: from now on, declaring `segment` or
@@ -284,7 +300,12 @@ pub struct Derived {
     /// The word in the source, which is also the position of all that was derived.
     pub span: Span,
     pub text: String,
+    /// The declarations, when a `derive` of the program made them.
+    pub made: Option<InPlace>,
 }
+
+/// What a `derive` of the program gets.
+const DERIVE_TYPE: &str = "derive.Type";
 
 /// The [`Derived::word`] of what runs a test with parameters.
 pub const TEST_WORD: &str = "test";
@@ -417,6 +438,9 @@ fn parse_file_noted(
         globals.library.remove(&file);
     }
     let vis = Vis { file, visible: options.visible };
+    if let Some(seen) = options.visible.filter(|_| globals.visible_kind(DERIVE_TYPE, vis).is_some()) {
+        globals.sees.insert(file, Rc::new(seen.clone()));
+    }
     let decls = resolve::resolve_items(
         globals,
         items,
