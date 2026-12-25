@@ -1,0 +1,617 @@
+// vdu: how much room files and directories take, as `du` of GNU says it, in the order of the names or of the sizes.
+import "pkg:posix/files.vow";
+import "pkg:posix/options.vow";
+import "pkg:walk/glob.vow";
+import "std/calendar.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/map.vow";
+import "std/option.vow";
+import "std/sort.vow";
+import "std/text.vow";
+import "std/time.vow";
+import "std/vec.vow";
+import "std/zone.vow";
+
+fn vdu.usage() -> Str { """
+  Usage: vdu [OPTION].. [FILE]..
+  Says how much room each directory takes with all that is in it, in blocks of 1024 bytes.
+
+    -a, --all              a line for each file, too
+    -s, --summarize        only a line for each argument
+    -d, --max-depth N      no lines for what is deeper than N directories
+    -c, --total            a line with the sum of all
+    -S, --separate-dirs    without the directories in a directory
+    -h, --human-readable   1K, 234M, 2G      --si   with powers of 1000
+    -b, --bytes            the sizes of the files in bytes, not the room on the disk
+        --apparent-size    the sizes of the files
+    -B, --block-size SIZE  -k, -m: blocks of 1K, 1M or SIZE
+        --inodes           how many files there are
+    -t, --threshold SIZE   nothing smaller than SIZE; -SIZE: nothing larger
+        --sort             the smallest first
+        --time[=WORD]      the last change below it (or atime, ctime)
+        --time-style WORD  long-iso, full-iso or iso
+    -l, --count-links      a file with two names counts twice
+    -L, --dereference      follows links; -D only those that are arguments
+    -x, --one-file-system  stays on one disk
+        --exclude PATTERN  not the names that match (-X FILE: patterns)
+        --files0-from FILE the names in FILE, with zero bytes between them
+    -0, --null             ends lines with a zero byte
+
+  The status is 0, or 1 if something could not be read.
+  """ }
+
+// ----- What a file is -----
+
+type vdu.File {
+  file(kind: i64, device: i64, number: i64, links: i64, size: i64, room: i64, time: i64),
+  error(code: i64),
+}
+
+// `clock`: the place of the time in what the system says: 72 for the last use, 88 for the last change, 104 for that of the state.
+proc vdu.file(ref path: Str, follow: Bool, clock: i64) -> vdu.File {
+  match fs.path(path) {
+    bad => vdu.File.error(io.invalid()),
+    ok(p, last, _, _) => {
+      let filled = if follow {
+        fs.stat_once(p, fs.stat_buffer(), last)
+      } else {
+        fs.lstat_once(p, fs.stat_buffer(), last)
+      };
+      Str.drop(p);
+      match filled {
+        error(b, code) => {
+          Bytes.drop(b);
+          vdu.File.error(code)
+        },
+        ok(b) => {
+          let kind = i64.and(i64.shr_u(fs.number(b, 24, 28, 0), 12), 15);
+          let time = if clock == 72 {
+            fs.number(b, 72, 80, 0)
+          } else if clock == 104 {
+            fs.number(b, 104, 112, 0)
+          } else {
+            fs.number(b, 88, 96, 0)
+          };
+          let r = vdu.File.file(
+            kind, fs.number(b, 0, 8, 0), fs.number(b, 8, 16, 0), fs.number(b, 16, 24, 0),
+            fs.number(b, 48, 56, 0), fs.number(b, 64, 72, 0) * 512, time
+          );
+          Bytes.drop(b);
+          r
+        },
+      }
+    },
+  }
+}
+
+// ----- Sizes as text -----
+
+// `block`: the size of one block. `power`: 1024 or 1000 for numbers with a letter behind them, or 0. `letter`: what stands behind each number, as with `-BM`.
+type vdu.Unit : Own { unit(block: i64, power: i64, letter: Str) } derive (free)
+
+// `n` in the largest unit below it, rounded up: one place after the point if the number is below 10.
+fn vdu.push_human(out: Str, n: i64, power: i64, unit: i64, k: i64) -> Str decreases 6 - k {
+  if 0 <= k && k < 6 && 0 < unit && power <= i64.div(n, unit) {
+    vdu.push_human(out, n, power, unit * power, k + 1)
+  } else if k == 0 || unit <= 0 {
+    std.push_i64(out, n)
+  } else {
+    let whole = i64.div(n, unit);
+    let rest = i64.rem(n, unit);
+    let tenths = i64.div(rest * 10 + unit - 1, unit);
+    let many = if rest == 0 { whole } else { whole + 1 };
+    let letter = if power == 1000 && k == 1 { 'k' } else { text.byte_at("BKMGTPE", k) };
+    let next = 0 < power && many == power && 9 < whole && k < 6;
+    let out = if next {
+      Str.concat(out, "1.0")
+    } else if whole < 9 || (whole == 9 && tenths <= 9) {
+      let w = if tenths == 10 { whole + 1 } else { whole };
+      std.push_i64(Str.push(std.push_i64(out, w), '.'), if tenths == 10 { 0 } else { tenths })
+    } else {
+      std.push_i64(out, many)
+    };
+    text.push_byte(out, if next { text.byte_at("BKMGTPE", k + 1) } else { letter })
+  }
+}
+
+fn vdu.push_size(out: Str, n: i64, ref u: vdu.Unit) -> Str {
+  if u.power != 0 {
+    if n < 0 {
+      vdu.push_human(Str.push(out, '-'), -n, u.power, 1, 0)
+    } else {
+      vdu.push_human(out, n, u.power, 1, 0)
+    }
+  } else {
+    let n = if 0 < u.block {
+      i64.div(n, u.block) + (if 0 < i64.rem(n, u.block) { 1 } else { 0 })
+    } else {
+      n
+    };
+    Str.concat(std.push_i64(out, n), u.letter)
+  }
+}
+
+// `512`, `4K`, `1MB`, `KiB`: how many bytes, or 0 if it is none. `alone`: there is no number before the letters.
+type vdu.Size { size(bytes: i64, alone: Bool) }
+
+fn vdu.multiplied(n: i64, by: i64, times: i64) -> i64 decreases times {
+  if 0 < times && 0 < by {
+    if n <= i64.div(9223372036854775807, by) {
+      vdu.multiplied(n * by, by, times - 1)
+    } else {
+      9223372036854775807
+    }
+  } else {
+    n
+  }
+}
+
+proc vdu.size_of(ref s: Str) -> vdu.Size {
+  let end = loop (i: i64 = 0) -> i64 {
+    if text.is_digit(text.byte_at(s, i)) { continue(i + 1) } else { break(i) }
+  };
+  let digits = text.slice(s, 0, end);
+  let n = if end == 0 { 1 } else { option.or(text.parse_i64(digits), 0) };
+  Str.drop(digits);
+  let letter = text.byte_at(s, end);
+  let letter = if 'a' <= letter { letter - 32 } else { letter };
+  let k = loop (k: i64 = 1) -> i64 {
+    if 6 < k {
+      break(0)
+    } else if text.byte_at("BKMGTPE", k) == letter {
+      break(k)
+    } else {
+      continue(k + 1)
+    }
+  };
+  let rest = text.slice(s, std.min(end + 1, Str.len(s)), Str.len(s));
+  let by = if Str.len(rest) == 0 || rest == "iB" { 1024 } else if rest == "B" { 1000 } else { 0 };
+  Str.drop(rest);
+  if Str.len(s) == 0 {
+    vdu.Size.size(0, false)
+  } else if end == Str.len(s) {
+    vdu.Size.size(n, false)
+  } else if k == 0 || by == 0 {
+    vdu.Size.size(0, false)
+  } else {
+    vdu.Size.size(vdu.multiplied(n, by, k), end == 0)
+  }
+}
+
+// The letters behind each number as they are written: a small `k` for 1000, and the others large.
+proc vdu.letters(ref s: Str) -> Str {
+  let first = text.byte_at(s, 0);
+  let first = if 'a' <= first { first - 32 } else { first };
+  let rest = text.slice(s, 1, Str.len(s));
+  let out = text.push_byte("", if first == 'K' && rest == "B" { 'k' } else { first });
+  let out = Str.concat(out, rest);
+  Str.drop(rest);
+  out
+}
+
+// ----- Going through -----
+
+type vdu.How : Own {
+  how(
+    unit: vdu.Unit, all: Bool, depth: i64, apart: Bool, apparent: Bool, inodes: Bool, least: i64,
+    most: i64, links: Bool, follow: Bool, first: Bool, one: Bool, zero: Bool, time: i64, style: i64,
+    sorted: Bool, many: Bool, exclude: vec.Vec(Str), zone: zone.Zone
+  ),
+}
+
+proc vdu.free_how(how: vdu.How) {
+  let how(unit, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, exclude, zone) = how;
+  vdu.Unit.free(unit);
+  vec.free_all(exclude, Str.drop);
+  zone.free(zone);
+}
+
+// A line that waits until all are there.
+type vdu.Line : Own { line(size: i64, s: Str) } derive (free)
+
+type vdu.State : Own {
+  state(out: posix.Sink, seen: map.Map(i64), lines: vec.Vec(vdu.Line), failed: Bool),
+}
+
+proc vdu.complain(s: Str) { io.eprint_line(std.append("vdu: ", s)) }
+
+proc vdu.failed(s: vdu.State, ref what: Str, ref path: Str, code: i64) -> vdu.State {
+  let state(out, seen, lines, _) = s;
+  let out = posix.flush(out);
+  let why = posix.error(code);
+  vdu.complain($"{what} '{path}': {why}");
+  Str.drop(why);
+  vdu.State.state(out, seen, lines, true)
+}
+
+proc vdu.push_time(out: Str, seconds: i64, ref how: vdu.How) -> Str {
+  let m = calendar.shown(zone.moment(how.zone, seconds, 0));
+  let out = calendar.push_date(out, calendar.Date.date(m.year, m.month, m.day));
+  let out = if how.style == 2 {
+    out
+  } else {
+    let out = time.push_padded(
+      Str.push(time.push_padded(Str.push(out, ' '), m.hour, 2), ':'), m.minute, 2
+    );
+    if how.style == 1 { time.push_padded(Str.push(out, ':'), m.second, 2) } else { out }
+  };
+  Str.push(out, '\t')
+}
+
+proc vdu.print(s: vdu.State, size: i64, newest: i64, ref path: Str, ref how: vdu.How) -> vdu.State {
+  if size < how.least || how.most < size {
+    s
+  } else {
+    let push: proc(out: Str) -> Str = proc(out: Str) => {
+      let out = Str.push(
+        if how.inodes && how.unit.power == 0 {
+          std.push_i64(out, size)
+        } else {
+          vdu.push_size(out, size, how.unit)
+        },
+        '\t'
+      );
+      let out = if how.time != 0 { vdu.push_time(out, newest, how) } else { out };
+      text.push_byte(Str.concat(out, path), if how.zero { 0 } else { '\n' })
+    };
+    let state(out, seen, lines, failed) = s;
+    if how.sorted {
+      vdu.State.state(out, seen, vec.push(lines, vdu.Line.line(size, push(""))), failed)
+    } else {
+      vdu.State.state(posix.ease(out with { held = push(out.held) }), seen, lines, failed)
+    }
+  }
+}
+
+// Whether a name is left out: a pattern fits the whole path, or what stands behind one of its slashes.
+proc vdu.excluded(ref path: Str, ref how: vdu.How) -> Bool {
+  if vec.len(how.exclude) == 0 {
+    false
+  } else {
+    loop (i: i64 = 0) -> Bool {
+      let tail = text.slice(path, i, Str.len(path));
+      let fits = for p in how.exclude with r: Bool = false { r || walk.glob.matches(p, tail) };
+      Str.drop(tail);
+      if fits {
+        break(true)
+      } else {
+        match text.find_byte(path, '/', i) {
+          some(k) => continue(k + 1),
+          none => break(false),
+        }
+      }
+    }
+  }
+}
+
+fn vdu.below(ref dir: Str, ref name: Str) -> Str {
+  let out = Str.clone(dir);
+  let out = if text.byte_at(dir, Str.len(dir) - 1) == '/' { out } else { Str.push(out, '/') };
+  Str.concat(out, name)
+}
+
+// The size of what is at a path, and the newest time in it. `own`: without the directories in it.
+type vdu.Found : Own { found(s: vdu.State, size: i64, newest: i64, counts: Bool, dir: Bool) }
+
+// What is in a directory: the sizes of its files, those of its directories, and the newest time.
+type vdu.Inside : Own { inside(s: vdu.State, files: i64, rest: i64, newest: i64) }
+
+rec {
+  proc vdu.visit(
+    s: vdu.State, ref path: Str, depth: i64, device: i64, ref how: vdu.How
+  ) -> vdu.Found {
+    if vdu.excluded(path, how) {
+      vdu.Found.found(s, 0, -9223372036854775808, false, false)
+    } else {
+      match vdu.file(
+        path, how.follow || (depth == 0 && how.first), if how.time == 0 { 88 } else { how.time }
+      ) {
+        error(code) => vdu.Found.found(
+          vdu.failed(s, "cannot access", path, code), 0, -9223372036854775808, false, false
+        ),
+        file(kind, dev, number, links, size, room, changed) => {
+          let dir = kind == fs.directory();
+          let state(out, seen, lines, failed) = s;
+          let known = !how.links && (dir || 1 < links || how.follow || how.many);
+          let key = if known { text.push_word(text.push_word("", dev), number) } else { "" };
+          let again = known && 0 <= map.get(seen, key, -1);
+          let seen = if known && !again { map.set(seen, key, 1) } else { seen };
+          Str.drop(key);
+          let s = vdu.State.state(out, seen, lines, failed);
+          if again || (how.one && 0 < depth && dev != device) {
+            vdu.Found.found(s, 0, -9223372036854775808, false, dir)
+          } else {
+            let own = if how.inodes {
+              1
+            } else if how.apparent {
+              if kind == fs.file() || kind == fs.link() { std.max(size, 0) } else { 0 }
+            } else {
+              room
+            };
+            if dir {
+              let r = vdu.inside(s, path, depth, if depth == 0 { dev } else { device }, how);
+              // `size` has what is in the directory, `rest` also what is in those below it.
+              let inside(s, files, rest, newest) = r;
+              let newest = std.max(newest, changed);
+              let s = if depth <= how.depth {
+                vdu.print(s, own + files + (if how.apart { 0 } else { rest }), newest, path, how)
+              } else {
+                s
+              };
+              vdu.Found.found(s, own + files + rest, newest, true, true)
+            } else {
+              let s = if depth == 0 || (how.all && depth <= how.depth) {
+                vdu.print(s, own, changed, path, how)
+              } else {
+                s
+              };
+              vdu.Found.found(s, own, changed, true, false)
+            }
+          }
+        },
+      }
+    }
+  }
+
+  proc vdu.inside(
+    s: vdu.State, ref path: Str, depth: i64, device: i64, ref how: vdu.How
+  ) -> vdu.Inside {
+    match fs.list(path) {
+      error(code) => vdu.Inside.inside(
+        vdu.failed(s, "cannot read directory", path, code), 0, 0, -9223372036854775808
+      ),
+      ok(names) => loop (
+        names: text.List = text.sort(names), s: vdu.State = s, files: i64 = 0, rest: i64 = 0,
+        newest: i64 = -9223372036854775808
+      ) -> vdu.Inside {
+        match names {
+          nil => break(vdu.Inside.inside(s, files, rest, newest)),
+          cons(name, names) => {
+            let below = vdu.below(path, name);
+            Str.drop(name);
+            let found(s, size, time, counts, dir) = vdu.visit(s, below, depth + 1, device, how);
+            Str.drop(below);
+            let size = if counts { size } else { 0 };
+            continue(
+              names, s, if dir { files } else { files + size },
+              if dir { rest + size } else { rest }, std.max(newest, time)
+            )
+          },
+        }
+      },
+    }
+  }
+}
+
+proc vdu.wrong_use(why: Str) -> i64 {
+  vdu.complain(why);
+  io.eprint_line("Try 'vdu --help' for more information.");
+  1
+}
+
+// What stands between the bytes `end` in a text; empty pieces are left out.
+proc vdu.pieces(v: vec.Vec(Str), ref all: Str, end: i64) -> vec.Vec(Str) {
+  loop (i: i64 = 0, v: vec.Vec(Str) = v) -> vec.Vec(Str) {
+    if Str.len(all) <= i {
+      break(v)
+    } else {
+      let next = option.or(text.find_byte(all, end, i), Str.len(all));
+      continue(next + 1, if i < next { vec.push(v, text.slice(all, i, next)) } else { v })
+    }
+  }
+}
+
+// The patterns of the command line and of the files that it names, and which of these files could not be read.
+type vdu.Patterns : Own { patterns(all: vec.Vec(Str), why: Str) }
+
+proc vdu.patterns(ref options: vec.Vec(posix.Option)) -> vdu.Patterns {
+  for x in options with r: vdu.Patterns = vdu.Patterns.patterns(vec.new(), "") {
+    match ref x.value {
+      none => r,
+      some(s) => if x.name == "exclude" {
+        r with { all = vec.push(r.all, Str.clone(s)) }
+      } else if x.name == "X" {
+        let patterns(all, why) = r;
+        match (if s == "-" { io.read_stdin() } else { fs.read(s) }) {
+          error(code) => {
+            Str.drop(why);
+            let error = posix.error(code);
+            let why = $"{s}: {error}";
+            Str.drop(error);
+            vdu.Patterns.patterns(all, why)
+          },
+          ok(more) => {
+            let all = vdu.pieces(all, more, '\n');
+            Str.drop(more);
+            vdu.Patterns.patterns(all, why)
+          },
+        }
+      } else {
+        r
+      },
+    }
+  }
+}
+
+proc vdu.start(options: vec.Vec(posix.Option), names: vec.Vec(Str)) -> i64 {
+  let has: proc(ref name: Str) -> Bool = proc(ref name: Str) => 0 < posix.given(options, name);
+  // The last option for blocks counts.
+  let unit = for x in options with u: vdu.Unit = vdu.Unit.unit(1024, 0, "") {
+    if x.name == "b" || x.name == "k" || x.name == "m" || x.name == "h" || x.name == "si"
+      || x.name == "B" {
+      vdu.Unit.free(u);
+      if x.name == "h" {
+        vdu.Unit.unit(1, 1024, "")
+      } else if x.name == "si" {
+        vdu.Unit.unit(1, 1000, "")
+      } else if x.name == "B" {
+        match ref x.value {
+          none => vdu.Unit.unit(0, 0, ""),
+          some(s) => {
+            let size(bytes, alone) = vdu.size_of(s);
+            vdu.Unit.unit(bytes, 0, if alone { vdu.letters(s) } else { "" })
+          },
+        }
+      } else {
+        vdu.Unit.unit(if x.name == "b" { 1 } else if x.name == "k" { 1024 } else { 1048576 }, 0, "")
+      }
+    } else {
+      u
+    }
+  };
+  let limit = posix.option(options, "t");
+  let minus = text.byte_at(limit, 0) == '-';
+  let digits = text.slice(limit, if minus { 1 } else { 0 }, Str.len(limit));
+  let bound = vdu.size_of(digits).bytes;
+  let bad_limit = has("t") && (bound == 0 && digits != "0" || minus && bound == 0);
+  Str.drop(digits);
+  Str.drop(limit);
+  let deep = posix.option(options, "d");
+  let depth = if has("d") { option.or(text.parse_i64(deep), -1) } else { 9223372036854775807 };
+  Str.drop(deep);
+  let word = posix.option(options, "time");
+  let time = if !has("time") {
+    0
+  } else if word == "" {
+    88
+  } else if word == "atime" || word == "access" || word == "use" {
+    72
+  } else if word == "ctime" || word == "status" {
+    104
+  } else {
+    -1
+  };
+  Str.drop(word);
+  let word = posix.option(options, "time-style");
+  let style = if word == "" || word == "long-iso" {
+    0
+  } else if word == "full-iso" {
+    1
+  } else if word == "iso" {
+    2
+  } else {
+    -1
+  };
+  Str.drop(word);
+  let patterns(patterns, unread) = vdu.patterns(options);
+  let why = if 0 < Str.len(unread) {
+    Str.clone(unread)
+  } else if unit.block == 0 {
+    "invalid block size: it is a number, a letter of KMGTPE or both"
+  } else if bad_limit {
+    "invalid argument for --threshold"
+  } else if depth < 0 {
+    "invalid maximum depth"
+  } else if has("s") && has("a") {
+    "cannot both summarize and show all entries"
+  } else if has("s") && has("d") && depth != 0 {
+    $"warning: summarizing conflicts with --max-depth={depth}"
+  } else if time < 0 {
+    "--time takes atime or ctime"
+  } else if style < 0 {
+    "--time-style takes long-iso, full-iso or iso"
+  } else {
+    ""
+  };
+  Str.drop(unread);
+  if 0 < Str.len(why) {
+    vec.free_all(patterns, Str.drop);
+    vdu.Unit.free(unit);
+    posix.free_given(options, names);
+    vdu.wrong_use(why)
+  } else {
+    Str.drop(why);
+    if has("s") && has("d") {
+      vdu.complain("warning: summarizing is the same as using --max-depth=0")
+    }
+    let how = vdu.How.how(
+      unit, has("a"), if has("s") { 0 } else { depth }, has("S"), has("apparent-size") || has("b"),
+      has("inodes"), if has("t") && !minus { bound } else { -9223372036854775808 },
+      if minus { bound } else { 9223372036854775807 }, has("l"), has("L"), has("D") || has("H"),
+      has("x"), has("0"), time, style, has("sort"), 1 < vec.len(names), patterns, zone.local()
+    );
+    let total = has("c");
+    vec.free_all(options, posix.Option.free);
+    let start = vdu.State.state(posix.standard(), map.new(i64), vec.new(), false);
+    let done = for name in names
+      with r: vdu.Found = vdu.Found.found(start, 0, -9223372036854775808, true, true) {
+      let found(s, sum, newest, _, _) = r;
+      let found(s, size, time, counts, _) = vdu.visit(s, name, 0, 0, how);
+      vdu.Found.found(s, if counts { sum + size } else { sum }, std.max(newest, time), true, true)
+    };
+    vec.free_all(names, Str.drop);
+    let found(s, sum, newest, _, _) = done;
+    let state(out, seen, lines, failed) = s;
+    map.free(seen, fn(n) => Unit.unit);
+    // The sum stands at the end, and no limit holds for it.
+    let lines = sort.stable(lines, fn(ref a, ref b) => a.size <= b.size);
+    let out = for x in lines with out: posix.Sink = out {
+      posix.ease(out with { held = Str.concat(out.held, x.s) })
+    };
+    vec.free_all(lines, vdu.Line.free);
+    let last = vdu.State.state(out, map.new(i64), vec.new(), failed);
+    let how = how with { sorted = false, least = -9223372036854775808, most = 9223372036854775807 };
+    let last = if total { vdu.print(last, sum, newest, "total", how) } else { last };
+    vdu.free_how(how);
+    let state(out, seen, lines, failed) = last;
+    map.free(seen, fn(n) => Unit.unit);
+    vec.free_all(lines, vdu.Line.free);
+    let code = posix.close_sink(out);
+    if code != 0 && code != io.broken_pipe() {
+      let why = posix.error(code);
+      vdu.complain($"write error: {why}");
+      Str.drop(why);
+    }
+    if failed || code != 0 { 1 } else { 0 }
+  }
+}
+
+proc main() -> i64 {
+  let ok(list) = env.args() else { error(_) => 1 };
+  let given = posix.options(
+    text.to_vec(list), "0aB:bcDHd:hkLlmPSst:xX:",
+    "null=0 all=a apparent-size=apparent-size block-size:=B bytes=b total=c dereference-args=D max-depth:=d files0-from:=files0-from human-readable=h inodes=inodes dereference=L count-links=l no-dereference=P separate-dirs=S si=si summarize=s threshold:=t time::=time time-style:=time-style exclude-from:=X exclude:=exclude one-file-system=x sort=sort help=help version=version",
+    true
+  );
+  match given {
+    wrong(why) => vdu.wrong_use(why),
+    ok(options, rest) => if 0 < posix.given(options, "help")
+      || 0 < posix.given(options, "version") {
+      let s = if 0 < posix.given(options, "help") {
+        vdu.usage()
+      } else {
+        "vdu 0.1.0, after du of GNU coreutils 9.4\n"
+      };
+      io.print_str(s);
+      Str.drop(s);
+      posix.free_given(options, rest);
+      0
+    } else if 0 < posix.given(options, "files0-from") {
+      let from = posix.option(options, "files0-from");
+      let r = if 0 < vec.len(rest) {
+        posix.free_given(options, rest);
+        vdu.wrong_use("file operands cannot be combined with --files0-from")
+      } else {
+        match (if from == "-" { io.read_stdin() } else { fs.read(from) }) {
+          error(code) => {
+            posix.free_given(options, rest);
+            let why = posix.error(code);
+            vdu.complain($"cannot open '{from}' for reading: {why}");
+            Str.drop(why);
+            1
+          },
+          ok(all) => {
+            let names = vdu.pieces(rest, all, 0);
+            Str.drop(all);
+            vdu.start(options, names)
+          },
+        }
+      };
+      Str.drop(from);
+      r
+    } else {
+      vdu.start(options, if vec.len(rest) == 0 { vec.push(rest, ".") } else { rest })
+    },
+  }
+}

@@ -8,6 +8,7 @@ The lines of `cases.txt` have fields with tabs between them, in which \\n, \\t, 
     like    PROGRAM ARG...   the program, with the options that it always gets
     errors                   what it prints about errors is written down and compared, too
     sorted                   its lines come in any order, and are sorted here; the tool prints them in this order
+    unordered                the same, and the tool has an order of its own: the tests sort its lines, too
     steady                   it sometimes prints the same in another order: it is asked until it said the same three times
     file    PATH  CONTENT    a file that is there for all cases
     dir     PATH             an empty directory
@@ -67,7 +68,7 @@ def main():
     source = open(path, "rb").read().split(b"\n")
     head = [line.split(b"\t") for line in source]
     program = [plain(f) for f in next(f for f in head if f[0] == b"like")[1:]]
-    errors, ordered, steady = [b"errors"] in head, [b"sorted"] in head, [b"steady"] in head
+    errors, ordered, steady = [b"errors"] in head, [b"sorted"] in head or [b"unordered"] in head, [b"steady"] in head
     out = []
     with tempfile.TemporaryDirectory() as top:
         root = os.path.join(top, "files")

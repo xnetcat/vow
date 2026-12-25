@@ -7,8 +7,10 @@ stands in its README.
 |---|---|---|
 | [`vawk`](vawk/README.md) | gawk | working on lines and their fields by a program |
 | [`vdiff`](vdiff/README.md) | GNU diff, patch | what two files or directories have different, and applying it |
+| [`vdu`](vdu/README.md) | GNU du | how much room files and directories take |
 | [`vfd`](vfd/README.md) | fd | finding files and directories by their names |
 | [`vgrep`](vgrep/README.md) | ripgrep | finding lines in directories full of files |
+| [`vhash`](vhash/README.md) | b3sum, sha256sum, cksum | checksums of files, and checking lists of them |
 | [`vjq`](vjq/README.md) | jq | picking, changing and printing values of JSON |
 | [`vsed`](vsed/README.md) | GNU sed | editing lines by a script |
 | [`vwc`](vwc/README.md) | GNU wc | counting lines, words, characters and bytes |

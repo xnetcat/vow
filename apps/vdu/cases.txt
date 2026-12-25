@@ -1,0 +1,1663 @@
+# The output is that of du of GNU coreutils 9.4 (see ../cases.py). Sizes on the disk depend on the file system: here are only those of the files.
+
+like	env	LC_ALL=C.UTF-8	du
+unordered
+dir	t/void
+file	t/a/f1	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+file	t/a/b/f2	yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy
+file	t/a/b/n\x0al	z
+file	t/s p/one	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+file	t/s p/two	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+file	t/.h/i	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+file	t/empty	
+file	t/c/deep/er/still/x.o	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+file	t/c/deep/y.o	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+file	one	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+file	pats	*.o\x0ab\x0a
+file	names	t/a\x00t/c\x00one\x00
+link	t/link	a/b
+link	t/dead	nowhere
+link	l	t/c
+
+run	-b	t
+out	0\tt/void
+out	10242\tt/a/b
+out	11023\tt/s p
+out	11267\tt/a
+out	27299\tt
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	4000\tt/c
+out	4000\tt/c/deep
+out	999\tt/.h
+status	0
+run	-b	-a	t
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/a/b/n
+out	1000\tt/c/deep/y.o
+out	1024\tt/s p/one
+out	10241\tt/a/b/f2
+out	10242\tt/a/b
+out	1025\tt/a/f1
+out	11023\tt/s p
+out	11267\tt/a
+out	27299\tt
+out	3\tt/link
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	3000\tt/c/deep/er/still/x.o
+out	4000\tt/c
+out	4000\tt/c/deep
+out	7\tt/dead
+out	999\tt/.h
+out	999\tt/.h/i
+out	9999\tt/s p/two
+out	l
+status	0
+run	-b	-s	t
+out	27299\tt
+status	0
+run	-b	-S	t
+out	0\tt/c
+out	0\tt/c/deep/er
+out	0\tt/void
+out	10\tt
+out	1000\tt/c/deep
+out	10242\tt/a/b
+out	1025\tt/a
+out	11023\tt/s p
+out	3000\tt/c/deep/er/still
+out	999\tt/.h
+status	0
+run	-b	-d1	t
+out	0\tt/void
+out	11023\tt/s p
+out	11267\tt/a
+out	27299\tt
+out	4000\tt/c
+out	999\tt/.h
+status	0
+run	-b	-c	t
+out	0\tt/void
+out	10242\tt/a/b
+out	11023\tt/s p
+out	11267\tt/a
+out	27299\tt
+out	27299\ttotal
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	4000\tt/c
+out	4000\tt/c/deep
+out	999\tt/.h
+status	0
+run	-b	-s	-0	t
+out-	27299\tt\x00
+status	0
+run	-b	-a	-d	2	t
+out	0\tt/empty
+out	0\tt/void
+out	1024\tt/s p/one
+out	10242\tt/a/b
+out	1025\tt/a/f1
+out	11023\tt/s p
+out	11267\tt/a
+out	27299\tt
+out	3\tt/link
+out	4000\tt/c
+out	4000\tt/c/deep
+out	7\tt/dead
+out	999\tt/.h
+out	999\tt/.h/i
+out	9999\tt/s p/two
+status	0
+run	-b	-l	-a	t
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/a/b/n
+out	1000\tt/c/deep/y.o
+out	1024\tt/s p/one
+out	10241\tt/a/b/f2
+out	10242\tt/a/b
+out	1025\tt/a/f1
+out	11023\tt/s p
+out	11267\tt/a
+out	27299\tt
+out	3\tt/link
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	3000\tt/c/deep/er/still/x.o
+out	4000\tt/c
+out	4000\tt/c/deep
+out	7\tt/dead
+out	999\tt/.h
+out	999\tt/.h/i
+out	9999\tt/s p/two
+out	l
+status	0
+run	-b	--exclude	b	t
+out	0\tt/void
+out	1025\tt/a
+out	11023\tt/s p
+out	17057\tt
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	4000\tt/c
+out	4000\tt/c/deep
+out	999\tt/.h
+status	0
+run	-b	-X	pats	-a	t
+out	0\tt/c
+out	0\tt/c/deep
+out	0\tt/c/deep/er
+out	0\tt/c/deep/er/still
+out	0\tt/empty
+out	0\tt/void
+out	1024\tt/s p/one
+out	1025\tt/a
+out	1025\tt/a/f1
+out	11023\tt/s p
+out	13057\tt
+out	3\tt/link
+out	7\tt/dead
+out	999\tt/.h
+out	999\tt/.h/i
+out	9999\tt/s p/two
+status	0
+run	--apparent-size	t
+out	0\tt/void
+out	1\tt/.h
+out	11\tt/a/b
+out	11\tt/s p
+out	12\tt/a
+out	27\tt
+out	3\tt/c/deep/er
+out	3\tt/c/deep/er/still
+out	4\tt/c
+out	4\tt/c/deep
+status	0
+run	--apparent-size	-a	t
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/.h
+out	1\tt/.h/i
+out	1\tt/a/b/n
+out	1\tt/c/deep/y.o
+out	1\tt/dead
+out	1\tt/link
+out	1\tt/s p/one
+out	10\tt/s p/two
+out	11\tt/a/b
+out	11\tt/a/b/f2
+out	11\tt/s p
+out	12\tt/a
+out	2\tt/a/f1
+out	27\tt
+out	3\tt/c/deep/er
+out	3\tt/c/deep/er/still
+out	3\tt/c/deep/er/still/x.o
+out	4\tt/c
+out	4\tt/c/deep
+out	l
+status	0
+run	--apparent-size	-s	t
+out	27\tt
+status	0
+run	--apparent-size	-S	t
+out	0\tt/c
+out	0\tt/c/deep/er
+out	0\tt/void
+out	1\tt
+out	1\tt/.h
+out	1\tt/c/deep
+out	11\tt/a/b
+out	11\tt/s p
+out	2\tt/a
+out	3\tt/c/deep/er/still
+status	0
+run	--apparent-size	-d1	t
+out	0\tt/void
+out	1\tt/.h
+out	11\tt/s p
+out	12\tt/a
+out	27\tt
+out	4\tt/c
+status	0
+run	--apparent-size	-c	t
+out	0\tt/void
+out	1\tt/.h
+out	11\tt/a/b
+out	11\tt/s p
+out	12\tt/a
+out	27\tt
+out	27\ttotal
+out	3\tt/c/deep/er
+out	3\tt/c/deep/er/still
+out	4\tt/c
+out	4\tt/c/deep
+status	0
+run	--apparent-size	-s	-0	t
+out-	27\tt\x00
+status	0
+run	--apparent-size	-a	-d	2	t
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/.h
+out	1\tt/.h/i
+out	1\tt/dead
+out	1\tt/link
+out	1\tt/s p/one
+out	10\tt/s p/two
+out	11\tt/a/b
+out	11\tt/s p
+out	12\tt/a
+out	2\tt/a/f1
+out	27\tt
+out	4\tt/c
+out	4\tt/c/deep
+status	0
+run	--apparent-size	-l	-a	t
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/.h
+out	1\tt/.h/i
+out	1\tt/a/b/n
+out	1\tt/c/deep/y.o
+out	1\tt/dead
+out	1\tt/link
+out	1\tt/s p/one
+out	10\tt/s p/two
+out	11\tt/a/b
+out	11\tt/a/b/f2
+out	11\tt/s p
+out	12\tt/a
+out	2\tt/a/f1
+out	27\tt
+out	3\tt/c/deep/er
+out	3\tt/c/deep/er/still
+out	3\tt/c/deep/er/still/x.o
+out	4\tt/c
+out	4\tt/c/deep
+out	l
+status	0
+run	--apparent-size	--exclude	b	t
+out	0\tt/void
+out	1\tt/.h
+out	11\tt/s p
+out	17\tt
+out	2\tt/a
+out	3\tt/c/deep/er
+out	3\tt/c/deep/er/still
+out	4\tt/c
+out	4\tt/c/deep
+status	0
+run	--apparent-size	-X	pats	-a	t
+out	0\tt/c
+out	0\tt/c/deep
+out	0\tt/c/deep/er
+out	0\tt/c/deep/er/still
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/.h
+out	1\tt/.h/i
+out	1\tt/dead
+out	1\tt/link
+out	1\tt/s p/one
+out	10\tt/s p/two
+out	11\tt/s p
+out	13\tt
+out	2\tt/a
+out	2\tt/a/f1
+status	0
+run	--apparent-size	-h	t
+out	0\tt/void
+out	11K\tt/a/b
+out	11K\tt/s p
+out	12K\tt/a
+out	27K\tt
+out	3.0K\tt/c/deep/er
+out	3.0K\tt/c/deep/er/still
+out	4.0K\tt/c
+out	4.0K\tt/c/deep
+out	999\tt/.h
+status	0
+run	--apparent-size	-h	-a	t
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/a/b/n
+out	1.0K\tt/s p/one
+out	1.1K\tt/a/f1
+out	1000\tt/c/deep/y.o
+out	11K\tt/a/b
+out	11K\tt/a/b/f2
+out	11K\tt/s p
+out	12K\tt/a
+out	27K\tt
+out	3\tt/link
+out	3.0K\tt/c/deep/er
+out	3.0K\tt/c/deep/er/still
+out	3.0K\tt/c/deep/er/still/x.o
+out	4.0K\tt/c
+out	4.0K\tt/c/deep
+out	7\tt/dead
+out	9.8K\tt/s p/two
+out	999\tt/.h
+out	999\tt/.h/i
+out	l
+status	0
+run	--apparent-size	-h	-s	t
+out	27K\tt
+status	0
+run	--apparent-size	-h	-S	t
+out	0\tt/c
+out	0\tt/c/deep/er
+out	0\tt/void
+out	1.1K\tt/a
+out	10\tt
+out	1000\tt/c/deep
+out	11K\tt/a/b
+out	11K\tt/s p
+out	3.0K\tt/c/deep/er/still
+out	999\tt/.h
+status	0
+run	--apparent-size	-h	-d1	t
+out	0\tt/void
+out	11K\tt/s p
+out	12K\tt/a
+out	27K\tt
+out	4.0K\tt/c
+out	999\tt/.h
+status	0
+run	--apparent-size	-h	-c	t
+out	0\tt/void
+out	11K\tt/a/b
+out	11K\tt/s p
+out	12K\tt/a
+out	27K\tt
+out	27K\ttotal
+out	3.0K\tt/c/deep/er
+out	3.0K\tt/c/deep/er/still
+out	4.0K\tt/c
+out	4.0K\tt/c/deep
+out	999\tt/.h
+status	0
+run	--apparent-size	-h	-s	-0	t
+out-	27K\tt\x00
+status	0
+run	--apparent-size	-h	-a	-d	2	t
+out	0\tt/empty
+out	0\tt/void
+out	1.0K\tt/s p/one
+out	1.1K\tt/a/f1
+out	11K\tt/a/b
+out	11K\tt/s p
+out	12K\tt/a
+out	27K\tt
+out	3\tt/link
+out	4.0K\tt/c
+out	4.0K\tt/c/deep
+out	7\tt/dead
+out	9.8K\tt/s p/two
+out	999\tt/.h
+out	999\tt/.h/i
+status	0
+run	--apparent-size	-h	-l	-a	t
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/a/b/n
+out	1.0K\tt/s p/one
+out	1.1K\tt/a/f1
+out	1000\tt/c/deep/y.o
+out	11K\tt/a/b
+out	11K\tt/a/b/f2
+out	11K\tt/s p
+out	12K\tt/a
+out	27K\tt
+out	3\tt/link
+out	3.0K\tt/c/deep/er
+out	3.0K\tt/c/deep/er/still
+out	3.0K\tt/c/deep/er/still/x.o
+out	4.0K\tt/c
+out	4.0K\tt/c/deep
+out	7\tt/dead
+out	9.8K\tt/s p/two
+out	999\tt/.h
+out	999\tt/.h/i
+out	l
+status	0
+run	--apparent-size	-h	--exclude	b	t
+out	0\tt/void
+out	1.1K\tt/a
+out	11K\tt/s p
+out	17K\tt
+out	3.0K\tt/c/deep/er
+out	3.0K\tt/c/deep/er/still
+out	4.0K\tt/c
+out	4.0K\tt/c/deep
+out	999\tt/.h
+status	0
+run	--apparent-size	-h	-X	pats	-a	t
+out	0\tt/c
+out	0\tt/c/deep
+out	0\tt/c/deep/er
+out	0\tt/c/deep/er/still
+out	0\tt/empty
+out	0\tt/void
+out	1.0K\tt/s p/one
+out	1.1K\tt/a
+out	1.1K\tt/a/f1
+out	11K\tt/s p
+out	13K\tt
+out	3\tt/link
+out	7\tt/dead
+out	9.8K\tt/s p/two
+out	999\tt/.h
+out	999\tt/.h/i
+status	0
+run	--apparent-size	--si	t
+out	0\tt/void
+out	11k\tt/a/b
+out	12k\tt/a
+out	12k\tt/s p
+out	28k\tt
+out	3.0k\tt/c/deep/er
+out	3.0k\tt/c/deep/er/still
+out	4.0k\tt/c
+out	4.0k\tt/c/deep
+out	999\tt/.h
+status	0
+run	--apparent-size	--si	-a	t
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/a/b/n
+out	1.0k\tt/c/deep/y.o
+out	1.1k\tt/a/f1
+out	1.1k\tt/s p/one
+out	10k\tt/s p/two
+out	11k\tt/a/b
+out	11k\tt/a/b/f2
+out	12k\tt/a
+out	12k\tt/s p
+out	28k\tt
+out	3\tt/link
+out	3.0k\tt/c/deep/er
+out	3.0k\tt/c/deep/er/still
+out	3.0k\tt/c/deep/er/still/x.o
+out	4.0k\tt/c
+out	4.0k\tt/c/deep
+out	7\tt/dead
+out	999\tt/.h
+out	999\tt/.h/i
+out	l
+status	0
+run	--apparent-size	--si	-s	t
+out	28k\tt
+status	0
+run	--apparent-size	--si	-S	t
+out	0\tt/c
+out	0\tt/c/deep/er
+out	0\tt/void
+out	1.0k\tt/c/deep
+out	1.1k\tt/a
+out	10\tt
+out	11k\tt/a/b
+out	12k\tt/s p
+out	3.0k\tt/c/deep/er/still
+out	999\tt/.h
+status	0
+run	--apparent-size	--si	-d1	t
+out	0\tt/void
+out	12k\tt/a
+out	12k\tt/s p
+out	28k\tt
+out	4.0k\tt/c
+out	999\tt/.h
+status	0
+run	--apparent-size	--si	-c	t
+out	0\tt/void
+out	11k\tt/a/b
+out	12k\tt/a
+out	12k\tt/s p
+out	28k\tt
+out	28k\ttotal
+out	3.0k\tt/c/deep/er
+out	3.0k\tt/c/deep/er/still
+out	4.0k\tt/c
+out	4.0k\tt/c/deep
+out	999\tt/.h
+status	0
+run	--apparent-size	--si	-s	-0	t
+out-	28k\tt\x00
+status	0
+run	--apparent-size	--si	-a	-d	2	t
+out	0\tt/empty
+out	0\tt/void
+out	1.1k\tt/a/f1
+out	1.1k\tt/s p/one
+out	10k\tt/s p/two
+out	11k\tt/a/b
+out	12k\tt/a
+out	12k\tt/s p
+out	28k\tt
+out	3\tt/link
+out	4.0k\tt/c
+out	4.0k\tt/c/deep
+out	7\tt/dead
+out	999\tt/.h
+out	999\tt/.h/i
+status	0
+run	--apparent-size	--si	-l	-a	t
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/a/b/n
+out	1.0k\tt/c/deep/y.o
+out	1.1k\tt/a/f1
+out	1.1k\tt/s p/one
+out	10k\tt/s p/two
+out	11k\tt/a/b
+out	11k\tt/a/b/f2
+out	12k\tt/a
+out	12k\tt/s p
+out	28k\tt
+out	3\tt/link
+out	3.0k\tt/c/deep/er
+out	3.0k\tt/c/deep/er/still
+out	3.0k\tt/c/deep/er/still/x.o
+out	4.0k\tt/c
+out	4.0k\tt/c/deep
+out	7\tt/dead
+out	999\tt/.h
+out	999\tt/.h/i
+out	l
+status	0
+run	--apparent-size	--si	--exclude	b	t
+out	0\tt/void
+out	1.1k\tt/a
+out	12k\tt/s p
+out	18k\tt
+out	3.0k\tt/c/deep/er
+out	3.0k\tt/c/deep/er/still
+out	4.0k\tt/c
+out	4.0k\tt/c/deep
+out	999\tt/.h
+status	0
+run	--apparent-size	--si	-X	pats	-a	t
+out	0\tt/c
+out	0\tt/c/deep
+out	0\tt/c/deep/er
+out	0\tt/c/deep/er/still
+out	0\tt/empty
+out	0\tt/void
+out	1.1k\tt/a
+out	1.1k\tt/a/f1
+out	1.1k\tt/s p/one
+out	10k\tt/s p/two
+out	12k\tt/s p
+out	14k\tt
+out	3\tt/link
+out	7\tt/dead
+out	999\tt/.h
+out	999\tt/.h/i
+status	0
+run	--apparent-size	-B	KB	t
+out	0kB\tt/void
+out	11kB\tt/a/b
+out	12kB\tt/a
+out	12kB\tt/s p
+out	1kB\tt/.h
+out	28kB\tt
+out	3kB\tt/c/deep/er
+out	3kB\tt/c/deep/er/still
+out	4kB\tt/c
+out	4kB\tt/c/deep
+status	0
+run	--apparent-size	-B	KB	-a	t
+out	0kB\tt/empty
+out	0kB\tt/void
+out	10kB\tt/s p/two
+out	11kB\tt/a/b
+out	11kB\tt/a/b/f2
+out	12kB\tt/a
+out	12kB\tt/s p
+out	1kB\tt/.h
+out	1kB\tt/.h/i
+out	1kB\tt/a/b/n
+out	1kB\tt/c/deep/y.o
+out	1kB\tt/dead
+out	1kB\tt/link
+out	28kB\tt
+out	2kB\tt/a/f1
+out	2kB\tt/s p/one
+out	3kB\tt/c/deep/er
+out	3kB\tt/c/deep/er/still
+out	3kB\tt/c/deep/er/still/x.o
+out	4kB\tt/c
+out	4kB\tt/c/deep
+out	l
+status	0
+run	--apparent-size	-B	KB	-s	t
+out	28kB\tt
+status	0
+run	--apparent-size	-B	KB	-S	t
+out	0kB\tt/c
+out	0kB\tt/c/deep/er
+out	0kB\tt/void
+out	11kB\tt/a/b
+out	12kB\tt/s p
+out	1kB\tt
+out	1kB\tt/.h
+out	1kB\tt/c/deep
+out	2kB\tt/a
+out	3kB\tt/c/deep/er/still
+status	0
+run	--apparent-size	-B	KB	-d1	t
+out	0kB\tt/void
+out	12kB\tt/a
+out	12kB\tt/s p
+out	1kB\tt/.h
+out	28kB\tt
+out	4kB\tt/c
+status	0
+run	--apparent-size	-B	KB	-c	t
+out	0kB\tt/void
+out	11kB\tt/a/b
+out	12kB\tt/a
+out	12kB\tt/s p
+out	1kB\tt/.h
+out	28kB\tt
+out	28kB\ttotal
+out	3kB\tt/c/deep/er
+out	3kB\tt/c/deep/er/still
+out	4kB\tt/c
+out	4kB\tt/c/deep
+status	0
+run	--apparent-size	-B	KB	-s	-0	t
+out-	28kB\tt\x00
+status	0
+run	--apparent-size	-B	KB	-a	-d	2	t
+out	0kB\tt/empty
+out	0kB\tt/void
+out	10kB\tt/s p/two
+out	11kB\tt/a/b
+out	12kB\tt/a
+out	12kB\tt/s p
+out	1kB\tt/.h
+out	1kB\tt/.h/i
+out	1kB\tt/dead
+out	1kB\tt/link
+out	28kB\tt
+out	2kB\tt/a/f1
+out	2kB\tt/s p/one
+out	4kB\tt/c
+out	4kB\tt/c/deep
+status	0
+run	--apparent-size	-B	KB	-l	-a	t
+out	0kB\tt/empty
+out	0kB\tt/void
+out	10kB\tt/s p/two
+out	11kB\tt/a/b
+out	11kB\tt/a/b/f2
+out	12kB\tt/a
+out	12kB\tt/s p
+out	1kB\tt/.h
+out	1kB\tt/.h/i
+out	1kB\tt/a/b/n
+out	1kB\tt/c/deep/y.o
+out	1kB\tt/dead
+out	1kB\tt/link
+out	28kB\tt
+out	2kB\tt/a/f1
+out	2kB\tt/s p/one
+out	3kB\tt/c/deep/er
+out	3kB\tt/c/deep/er/still
+out	3kB\tt/c/deep/er/still/x.o
+out	4kB\tt/c
+out	4kB\tt/c/deep
+out	l
+status	0
+run	--apparent-size	-B	KB	--exclude	b	t
+out	0kB\tt/void
+out	12kB\tt/s p
+out	18kB\tt
+out	1kB\tt/.h
+out	2kB\tt/a
+out	3kB\tt/c/deep/er
+out	3kB\tt/c/deep/er/still
+out	4kB\tt/c
+out	4kB\tt/c/deep
+status	0
+run	--apparent-size	-B	KB	-X	pats	-a	t
+out	0kB\tt/c
+out	0kB\tt/c/deep
+out	0kB\tt/c/deep/er
+out	0kB\tt/c/deep/er/still
+out	0kB\tt/empty
+out	0kB\tt/void
+out	10kB\tt/s p/two
+out	12kB\tt/s p
+out	14kB\tt
+out	1kB\tt/.h
+out	1kB\tt/.h/i
+out	1kB\tt/dead
+out	1kB\tt/link
+out	2kB\tt/a
+out	2kB\tt/a/f1
+out	2kB\tt/s p/one
+status	0
+run	--apparent-size	-B	100	t
+out	0\tt/void
+out	10\tt/.h
+out	103\tt/a/b
+out	111\tt/s p
+out	113\tt/a
+out	273\tt
+out	30\tt/c/deep/er
+out	30\tt/c/deep/er/still
+out	40\tt/c
+out	40\tt/c/deep
+status	0
+run	--apparent-size	-B	100	-a	t
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/a/b/n
+out	1\tt/dead
+out	1\tt/link
+out	10\tt/.h
+out	10\tt/.h/i
+out	10\tt/c/deep/y.o
+out	100\tt/s p/two
+out	103\tt/a/b
+out	103\tt/a/b/f2
+out	11\tt/a/f1
+out	11\tt/s p/one
+out	111\tt/s p
+out	113\tt/a
+out	273\tt
+out	30\tt/c/deep/er
+out	30\tt/c/deep/er/still
+out	30\tt/c/deep/er/still/x.o
+out	40\tt/c
+out	40\tt/c/deep
+out	l
+status	0
+run	--apparent-size	-B	100	-s	t
+out	273\tt
+status	0
+run	--apparent-size	-B	100	-S	t
+out	0\tt/c
+out	0\tt/c/deep/er
+out	0\tt/void
+out	1\tt
+out	10\tt/.h
+out	10\tt/c/deep
+out	103\tt/a/b
+out	11\tt/a
+out	111\tt/s p
+out	30\tt/c/deep/er/still
+status	0
+run	--apparent-size	-B	100	-d1	t
+out	0\tt/void
+out	10\tt/.h
+out	111\tt/s p
+out	113\tt/a
+out	273\tt
+out	40\tt/c
+status	0
+run	--apparent-size	-B	100	-c	t
+out	0\tt/void
+out	10\tt/.h
+out	103\tt/a/b
+out	111\tt/s p
+out	113\tt/a
+out	273\tt
+out	273\ttotal
+out	30\tt/c/deep/er
+out	30\tt/c/deep/er/still
+out	40\tt/c
+out	40\tt/c/deep
+status	0
+run	--apparent-size	-B	100	-s	-0	t
+out-	273\tt\x00
+status	0
+run	--apparent-size	-B	100	-a	-d	2	t
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/dead
+out	1\tt/link
+out	10\tt/.h
+out	10\tt/.h/i
+out	100\tt/s p/two
+out	103\tt/a/b
+out	11\tt/a/f1
+out	11\tt/s p/one
+out	111\tt/s p
+out	113\tt/a
+out	273\tt
+out	40\tt/c
+out	40\tt/c/deep
+status	0
+run	--apparent-size	-B	100	-l	-a	t
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/a/b/n
+out	1\tt/dead
+out	1\tt/link
+out	10\tt/.h
+out	10\tt/.h/i
+out	10\tt/c/deep/y.o
+out	100\tt/s p/two
+out	103\tt/a/b
+out	103\tt/a/b/f2
+out	11\tt/a/f1
+out	11\tt/s p/one
+out	111\tt/s p
+out	113\tt/a
+out	273\tt
+out	30\tt/c/deep/er
+out	30\tt/c/deep/er/still
+out	30\tt/c/deep/er/still/x.o
+out	40\tt/c
+out	40\tt/c/deep
+out	l
+status	0
+run	--apparent-size	-B	100	--exclude	b	t
+out	0\tt/void
+out	10\tt/.h
+out	11\tt/a
+out	111\tt/s p
+out	171\tt
+out	30\tt/c/deep/er
+out	30\tt/c/deep/er/still
+out	40\tt/c
+out	40\tt/c/deep
+status	0
+run	--apparent-size	-B	100	-X	pats	-a	t
+out	0\tt/c
+out	0\tt/c/deep
+out	0\tt/c/deep/er
+out	0\tt/c/deep/er/still
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/dead
+out	1\tt/link
+out	10\tt/.h
+out	10\tt/.h/i
+out	100\tt/s p/two
+out	11\tt/a
+out	11\tt/a/f1
+out	11\tt/s p/one
+out	111\tt/s p
+out	131\tt
+status	0
+run	--apparent-size	-BKiB	t
+out	0KiB\tt/void
+out	11KiB\tt/a/b
+out	11KiB\tt/s p
+out	12KiB\tt/a
+out	1KiB\tt/.h
+out	27KiB\tt
+out	3KiB\tt/c/deep/er
+out	3KiB\tt/c/deep/er/still
+out	4KiB\tt/c
+out	4KiB\tt/c/deep
+status	0
+run	--apparent-size	-BKiB	-a	t
+out	0KiB\tt/empty
+out	0KiB\tt/void
+out	10KiB\tt/s p/two
+out	11KiB\tt/a/b
+out	11KiB\tt/a/b/f2
+out	11KiB\tt/s p
+out	12KiB\tt/a
+out	1KiB\tt/.h
+out	1KiB\tt/.h/i
+out	1KiB\tt/a/b/n
+out	1KiB\tt/c/deep/y.o
+out	1KiB\tt/dead
+out	1KiB\tt/link
+out	1KiB\tt/s p/one
+out	27KiB\tt
+out	2KiB\tt/a/f1
+out	3KiB\tt/c/deep/er
+out	3KiB\tt/c/deep/er/still
+out	3KiB\tt/c/deep/er/still/x.o
+out	4KiB\tt/c
+out	4KiB\tt/c/deep
+out	l
+status	0
+run	--apparent-size	-BKiB	-s	t
+out	27KiB\tt
+status	0
+run	--apparent-size	-BKiB	-S	t
+out	0KiB\tt/c
+out	0KiB\tt/c/deep/er
+out	0KiB\tt/void
+out	11KiB\tt/a/b
+out	11KiB\tt/s p
+out	1KiB\tt
+out	1KiB\tt/.h
+out	1KiB\tt/c/deep
+out	2KiB\tt/a
+out	3KiB\tt/c/deep/er/still
+status	0
+run	--apparent-size	-BKiB	-d1	t
+out	0KiB\tt/void
+out	11KiB\tt/s p
+out	12KiB\tt/a
+out	1KiB\tt/.h
+out	27KiB\tt
+out	4KiB\tt/c
+status	0
+run	--apparent-size	-BKiB	-c	t
+out	0KiB\tt/void
+out	11KiB\tt/a/b
+out	11KiB\tt/s p
+out	12KiB\tt/a
+out	1KiB\tt/.h
+out	27KiB\tt
+out	27KiB\ttotal
+out	3KiB\tt/c/deep/er
+out	3KiB\tt/c/deep/er/still
+out	4KiB\tt/c
+out	4KiB\tt/c/deep
+status	0
+run	--apparent-size	-BKiB	-s	-0	t
+out-	27KiB\tt\x00
+status	0
+run	--apparent-size	-BKiB	-a	-d	2	t
+out	0KiB\tt/empty
+out	0KiB\tt/void
+out	10KiB\tt/s p/two
+out	11KiB\tt/a/b
+out	11KiB\tt/s p
+out	12KiB\tt/a
+out	1KiB\tt/.h
+out	1KiB\tt/.h/i
+out	1KiB\tt/dead
+out	1KiB\tt/link
+out	1KiB\tt/s p/one
+out	27KiB\tt
+out	2KiB\tt/a/f1
+out	4KiB\tt/c
+out	4KiB\tt/c/deep
+status	0
+run	--apparent-size	-BKiB	-l	-a	t
+out	0KiB\tt/empty
+out	0KiB\tt/void
+out	10KiB\tt/s p/two
+out	11KiB\tt/a/b
+out	11KiB\tt/a/b/f2
+out	11KiB\tt/s p
+out	12KiB\tt/a
+out	1KiB\tt/.h
+out	1KiB\tt/.h/i
+out	1KiB\tt/a/b/n
+out	1KiB\tt/c/deep/y.o
+out	1KiB\tt/dead
+out	1KiB\tt/link
+out	1KiB\tt/s p/one
+out	27KiB\tt
+out	2KiB\tt/a/f1
+out	3KiB\tt/c/deep/er
+out	3KiB\tt/c/deep/er/still
+out	3KiB\tt/c/deep/er/still/x.o
+out	4KiB\tt/c
+out	4KiB\tt/c/deep
+out	l
+status	0
+run	--apparent-size	-BKiB	--exclude	b	t
+out	0KiB\tt/void
+out	11KiB\tt/s p
+out	17KiB\tt
+out	1KiB\tt/.h
+out	2KiB\tt/a
+out	3KiB\tt/c/deep/er
+out	3KiB\tt/c/deep/er/still
+out	4KiB\tt/c
+out	4KiB\tt/c/deep
+status	0
+run	--apparent-size	-BKiB	-X	pats	-a	t
+out	0KiB\tt/c
+out	0KiB\tt/c/deep
+out	0KiB\tt/c/deep/er
+out	0KiB\tt/c/deep/er/still
+out	0KiB\tt/empty
+out	0KiB\tt/void
+out	10KiB\tt/s p/two
+out	11KiB\tt/s p
+out	13KiB\tt
+out	1KiB\tt/.h
+out	1KiB\tt/.h/i
+out	1KiB\tt/dead
+out	1KiB\tt/link
+out	1KiB\tt/s p/one
+out	2KiB\tt/a
+out	2KiB\tt/a/f1
+status	0
+run	--inodes	t
+out	1\tt/void
+out	2\tt/.h
+out	2\tt/c/deep/er/still
+out	21\tt
+out	3\tt/a/b
+out	3\tt/c/deep/er
+out	3\tt/s p
+out	5\tt/a
+out	5\tt/c/deep
+out	6\tt/c
+status	0
+run	--inodes	-a	t
+out	1\tt/.h/i
+out	1\tt/a/b/f2
+out	1\tt/a/b/n
+out	1\tt/a/f1
+out	1\tt/c/deep/er/still/x.o
+out	1\tt/c/deep/y.o
+out	1\tt/dead
+out	1\tt/empty
+out	1\tt/link
+out	1\tt/s p/one
+out	1\tt/s p/two
+out	1\tt/void
+out	2\tt/.h
+out	2\tt/c/deep/er/still
+out	21\tt
+out	3\tt/a/b
+out	3\tt/c/deep/er
+out	3\tt/s p
+out	5\tt/a
+out	5\tt/c/deep
+out	6\tt/c
+out	l
+status	0
+run	--inodes	-s	t
+out	21\tt
+status	0
+run	--inodes	-S	t
+out	1\tt/c
+out	1\tt/c/deep/er
+out	1\tt/void
+out	2\tt/.h
+out	2\tt/a
+out	2\tt/c/deep
+out	2\tt/c/deep/er/still
+out	3\tt/a/b
+out	3\tt/s p
+out	4\tt
+status	0
+run	--inodes	-d1	t
+out	1\tt/void
+out	2\tt/.h
+out	21\tt
+out	3\tt/s p
+out	5\tt/a
+out	6\tt/c
+status	0
+run	--inodes	-c	t
+out	1\tt/void
+out	2\tt/.h
+out	2\tt/c/deep/er/still
+out	21\tt
+out	21\ttotal
+out	3\tt/a/b
+out	3\tt/c/deep/er
+out	3\tt/s p
+out	5\tt/a
+out	5\tt/c/deep
+out	6\tt/c
+status	0
+run	--inodes	-s	-0	t
+out-	21\tt\x00
+status	0
+run	--inodes	-a	-d	2	t
+out	1\tt/.h/i
+out	1\tt/a/f1
+out	1\tt/dead
+out	1\tt/empty
+out	1\tt/link
+out	1\tt/s p/one
+out	1\tt/s p/two
+out	1\tt/void
+out	2\tt/.h
+out	21\tt
+out	3\tt/a/b
+out	3\tt/s p
+out	5\tt/a
+out	5\tt/c/deep
+out	6\tt/c
+status	0
+run	--inodes	-l	-a	t
+out	1\tt/.h/i
+out	1\tt/a/b/f2
+out	1\tt/a/b/n
+out	1\tt/a/f1
+out	1\tt/c/deep/er/still/x.o
+out	1\tt/c/deep/y.o
+out	1\tt/dead
+out	1\tt/empty
+out	1\tt/link
+out	1\tt/s p/one
+out	1\tt/s p/two
+out	1\tt/void
+out	2\tt/.h
+out	2\tt/c/deep/er/still
+out	21\tt
+out	3\tt/a/b
+out	3\tt/c/deep/er
+out	3\tt/s p
+out	5\tt/a
+out	5\tt/c/deep
+out	6\tt/c
+out	l
+status	0
+run	--inodes	--exclude	b	t
+out	1\tt/void
+out	18\tt
+out	2\tt/.h
+out	2\tt/a
+out	2\tt/c/deep/er/still
+out	3\tt/c/deep/er
+out	3\tt/s p
+out	5\tt/c/deep
+out	6\tt/c
+status	0
+run	--inodes	-X	pats	-a	t
+out	1\tt/.h/i
+out	1\tt/a/f1
+out	1\tt/c/deep/er/still
+out	1\tt/dead
+out	1\tt/empty
+out	1\tt/link
+out	1\tt/s p/one
+out	1\tt/s p/two
+out	1\tt/void
+out	16\tt
+out	2\tt/.h
+out	2\tt/a
+out	2\tt/c/deep/er
+out	3\tt/c/deep
+out	3\tt/s p
+out	4\tt/c
+status	0
+run	-b
+out	0\t./t/void
+out	10242\t./t/a/b
+out	11023\t./t/s p
+out	11267\t./t/a
+out	27299\t./t
+out	28343\t.
+out	3000\t./t/c/deep/er
+out	3000\t./t/c/deep/er/still
+out	4000\t./t/c
+out	4000\t./t/c/deep
+out	999\t./t/.h
+status	0
+run	-b	.
+out	0\t./t/void
+out	10242\t./t/a/b
+out	11023\t./t/s p
+out	11267\t./t/a
+out	27299\t./t
+out	28343\t.
+out	3000\t./t/c/deep/er
+out	3000\t./t/c/deep/er/still
+out	4000\t./t/c
+out	4000\t./t/c/deep
+out	999\t./t/.h
+status	0
+run	-b	./
+out	0\t./t/void
+out	10242\t./t/a/b
+out	11023\t./t/s p
+out	11267\t./t/a
+out	27299\t./t
+out	28343\t./
+out	3000\t./t/c/deep/er
+out	3000\t./t/c/deep/er/still
+out	4000\t./t/c
+out	4000\t./t/c/deep
+out	999\t./t/.h
+status	0
+run	-b	t/
+out	0\tt/void
+out	10242\tt/a/b
+out	11023\tt/s p
+out	11267\tt/a
+out	27299\tt/
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	4000\tt/c
+out	4000\tt/c/deep
+out	999\tt/.h
+status	0
+run	-b	one
+out	1023\tone
+status	0
+run	-b	one	t/c
+out	1023\tone
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	4000\tt/c
+out	4000\tt/c/deep
+status	0
+run	-b	t/c	t	-c
+out	0\tt/void
+out	10242\tt/a/b
+out	11023\tt/s p
+out	11267\tt/a
+out	23299\tt
+out	27299\ttotal
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	4000\tt/c
+out	4000\tt/c/deep
+out	999\tt/.h
+status	0
+run	-b	t	t
+out	0\tt/void
+out	10242\tt/a/b
+out	11023\tt/s p
+out	11267\tt/a
+out	27299\tt
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	4000\tt/c
+out	4000\tt/c/deep
+out	999\tt/.h
+status	0
+run	-b	l
+out	3\tl
+status	0
+run	-b	-D	l
+out	3000\tl/deep/er
+out	3000\tl/deep/er/still
+out	4000\tl
+out	4000\tl/deep
+status	0
+run	-b	-H	l
+out	3000\tl/deep/er
+out	3000\tl/deep/er/still
+out	4000\tl
+out	4000\tl/deep
+status	0
+run	-b	-L	l
+out	3000\tl/deep/er
+out	3000\tl/deep/er/still
+out	4000\tl
+out	4000\tl/deep
+status	0
+run	-b	l/
+out	3000\tl/deep/er
+out	3000\tl/deep/er/still
+out	4000\tl/
+out	4000\tl/deep
+status	0
+run	-b	nope
+status	1
+run	-b	nope	one	-c
+out	1023\tone
+out	1023\ttotal
+status	1
+run	-b	-t	5000	t
+out	10242\tt/a/b
+out	11023\tt/s p
+out	11267\tt/a
+out	27299\tt
+status	0
+run	-b	-t	-5000	t	-a
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/a/b/n
+out	1000\tt/c/deep/y.o
+out	1024\tt/s p/one
+out	1025\tt/a/f1
+out	3\tt/link
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	3000\tt/c/deep/er/still/x.o
+out	4000\tt/c
+out	4000\tt/c/deep
+out	7\tt/dead
+out	999\tt/.h
+out	999\tt/.h/i
+out	l
+status	0
+run	-b	-t	4K	-a	t
+out	10241\tt/a/b/f2
+out	10242\tt/a/b
+out	11023\tt/s p
+out	11267\tt/a
+out	27299\tt
+out	9999\tt/s p/two
+status	0
+run	-b	--exclude=*.o	-a	t
+out	0\tt/c
+out	0\tt/c/deep
+out	0\tt/c/deep/er
+out	0\tt/c/deep/er/still
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/a/b/n
+out	1024\tt/s p/one
+out	10241\tt/a/b/f2
+out	10242\tt/a/b
+out	1025\tt/a/f1
+out	11023\tt/s p
+out	11267\tt/a
+out	23299\tt
+out	3\tt/link
+out	7\tt/dead
+out	999\tt/.h
+out	999\tt/.h/i
+out	9999\tt/s p/two
+out	l
+status	0
+run	-b	--exclude=t/c	-a	t
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/a/b/n
+out	1024\tt/s p/one
+out	10241\tt/a/b/f2
+out	10242\tt/a/b
+out	1025\tt/a/f1
+out	11023\tt/s p
+out	11267\tt/a
+out	23299\tt
+out	3\tt/link
+out	7\tt/dead
+out	999\tt/.h
+out	999\tt/.h/i
+out	9999\tt/s p/two
+out	l
+status	0
+run	-b	--exclude=[ab]	-a	t
+out	0\tt/empty
+out	0\tt/void
+out	1000\tt/c/deep/y.o
+out	1024\tt/s p/one
+out	11023\tt/s p
+out	16032\tt
+out	3\tt/link
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	3000\tt/c/deep/er/still/x.o
+out	4000\tt/c
+out	4000\tt/c/deep
+out	7\tt/dead
+out	999\tt/.h
+out	999\tt/.h/i
+out	9999\tt/s p/two
+status	0
+run	-b	--exclude=deep/er	-a	t
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/a/b/n
+out	1000\tt/c
+out	1000\tt/c/deep
+out	1000\tt/c/deep/y.o
+out	1024\tt/s p/one
+out	10241\tt/a/b/f2
+out	10242\tt/a/b
+out	1025\tt/a/f1
+out	11023\tt/s p
+out	11267\tt/a
+out	24299\tt
+out	3\tt/link
+out	7\tt/dead
+out	999\tt/.h
+out	999\tt/.h/i
+out	9999\tt/s p/two
+out	l
+status	0
+run	-b	-x	t
+out	0\tt/void
+out	10242\tt/a/b
+out	11023\tt/s p
+out	11267\tt/a
+out	27299\tt
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	4000\tt/c
+out	4000\tt/c/deep
+out	999\tt/.h
+status	0
+run	-b	-L	t
+out	0\tt/void
+out	10242\tt/a/b
+out	11023\tt/s p
+out	11267\tt/a
+out	27289\tt
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	4000\tt/c
+out	4000\tt/c/deep
+out	999\tt/.h
+status	1
+run	-b	-ahL	t
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/a/b/n
+out	1.0K\tt/s p/one
+out	1.1K\tt/a/f1
+out	1000\tt/c/deep/y.o
+out	11K\tt/a/b
+out	11K\tt/a/b/f2
+out	11K\tt/s p
+out	12K\tt/a
+out	27K\tt
+out	3.0K\tt/c/deep/er
+out	3.0K\tt/c/deep/er/still
+out	3.0K\tt/c/deep/er/still/x.o
+out	4.0K\tt/c
+out	4.0K\tt/c/deep
+out	9.8K\tt/s p/two
+out	999\tt/.h
+out	999\tt/.h/i
+out	l
+status	1
+run	-b	-X	gone	t
+status	1
+run	-b	-sc	t/a	t/s p
+out	11023\tt/s p
+out	11267\tt/a
+out	22290\ttotal
+status	0
+run	-b	--files0-from=names
+out	1023\tone
+out	10242\tt/a/b
+out	11267\tt/a
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	4000\tt/c
+out	4000\tt/c/deep
+status	0
+run	-b	-c	--files0-from	names
+out	1023\tone
+out	10242\tt/a/b
+out	11267\tt/a
+out	16290\ttotal
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	4000\tt/c
+out	4000\tt/c/deep
+status	0
+run	-b	-d0	t
+out	27299\tt
+status	0
+run	-b	-k	t
+out	0\tt/void
+out	1\tt/.h
+out	11\tt/a/b
+out	11\tt/s p
+out	12\tt/a
+out	27\tt
+out	3\tt/c/deep/er
+out	3\tt/c/deep/er/still
+out	4\tt/c
+out	4\tt/c/deep
+status	0
+run	-b	-m	t
+out	0\tt/void
+out	1\tt
+out	1\tt/.h
+out	1\tt/a
+out	1\tt/a/b
+out	1\tt/c
+out	1\tt/c/deep
+out	1\tt/c/deep/er
+out	1\tt/c/deep/er/still
+out	1\tt/s p
+status	0
+run	-b	-kb	t
+out	0\tt/void
+out	10242\tt/a/b
+out	11023\tt/s p
+out	11267\tt/a
+out	27299\tt
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	4000\tt/c
+out	4000\tt/c/deep
+out	999\tt/.h
+status	0
+run	-b	-bk	t
+out	0\tt/void
+out	1\tt/.h
+out	11\tt/a/b
+out	11\tt/s p
+out	12\tt/a
+out	27\tt
+out	3\tt/c/deep/er
+out	3\tt/c/deep/er/still
+out	4\tt/c
+out	4\tt/c/deep
+status	0
+run	-b	--max-depth=3	-a	t
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/a/b/n
+out	1000\tt/c/deep/y.o
+out	1024\tt/s p/one
+out	10241\tt/a/b/f2
+out	10242\tt/a/b
+out	1025\tt/a/f1
+out	11023\tt/s p
+out	11267\tt/a
+out	27299\tt
+out	3\tt/link
+out	3000\tt/c/deep/er
+out	4000\tt/c
+out	4000\tt/c/deep
+out	7\tt/dead
+out	999\tt/.h
+out	999\tt/.h/i
+out	9999\tt/s p/two
+out	l
+status	0
+run	-b	-P	l
+out	3\tl
+status	0
+run	-b	-sh	t	l	one
+out	1023\tone
+out	27K\tt
+out	3\tl
+status	0
+run	-b	--files0-from=-
+in	t/c\x00t/a\x00
+out	10242\tt/a/b
+out	11267\tt/a
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	4000\tt/c
+out	4000\tt/c/deep
+status	0
+# ours
+run	-ab	t
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/a/b/n
+out	1000\tt/c/deep/y.o
+out	1024\tt/s p/one
+out	10241\tt/a/b/f2
+out	10242\tt/a/b
+out	1025\tt/a/f1
+out	11023\tt/s p
+out	11267\tt/a
+out	27299\tt
+out	3\tt/link
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	3000\tt/c/deep/er/still/x.o
+out	4000\tt/c
+out	4000\tt/c/deep
+out	7\tt/dead
+out	999\tt/.h
+out	999\tt/.h/i
+out	9999\tt/s p/two
+out	l
+status	0
+# ours
+run	-ab	--sort	t
+out	0\tt/empty
+out	0\tt/void
+out	1\tt/a/b/n
+out	1000\tt/c/deep/y.o
+out	1024\tt/s p/one
+out	10241\tt/a/b/f2
+out	10242\tt/a/b
+out	1025\tt/a/f1
+out	11023\tt/s p
+out	11267\tt/a
+out	27299\tt
+out	3\tt/link
+out	3000\tt/c/deep/er
+out	3000\tt/c/deep/er/still
+out	3000\tt/c/deep/er/still/x.o
+out	4000\tt/c
+out	4000\tt/c/deep
+out	7\tt/dead
+out	999\tt/.h
+out	999\tt/.h/i
+out	9999\tt/s p/two
+out	l
+status	0
+# ours
+run	-b	--sort	-c	-d1	t
+out	0\tt/void
+out	11023\tt/s p
+out	11267\tt/a
+out	27299\tt
+out	27299\ttotal
+out	4000\tt/c
+out	999\tt/.h
+status	0
+# ours
+run	-sd1	t
+status	1
+# ours
+run	-as	t
+status	1
+# ours
+run	-B	x	t
+status	1
+# ours
+run	-t	x	t
+status	1
+# ours
+run	-d	x	t
+status	1
+# ours
+run	-d	-1	t
+status	1
+# ours
+run	--time=never	t
+status	1
+# ours
+run	--nope
+status	1
+# ours
+run	-b	-X	gone	one
+status	1
+# ours
+run	--files0-from=names	t
+status	1
