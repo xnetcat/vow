@@ -230,6 +230,14 @@ pub(crate) fn enc(a: &mut impl Code, w: bool, byte_regs: bool, opcode: &[u8], re
     modrm(a, reg, rm);
 }
 
+/// `mov r, [r + disp]`, where `r` is a pointer. The only one that the code of a function has is that to the block of its
+/// thread, and a library has no threads.
+pub(crate) fn follow(a: &mut impl Code, r: u8, disp: i32) {
+    assert!(!a.gs(), "a pointer in a library");
+    a.put(&[0x48 | (r >> 3) << 2 | r >> 3, 0x8B]);
+    modrm(a, r, based(r, disp));
+}
+
 /// `modrm [sib] [disp]`
 fn modrm(a: &mut impl Code, reg: u8, rm: Rm) {
     let reg = (reg & 7) << 3;
@@ -2868,6 +2876,7 @@ mod tests {
         );
         // lea rcx, [rbp + 0]  (rbp needs a displacement)
         assert_eq!(bytes(|a| enc(a, true, false, &[LEA], RCX, based(RBP, 0))), [0x48, 0x8D, 0x4D, 0x00]);
+        assert_eq!(bytes(|a| follow(a, R9, 8)), [0x4D, 0x8B, 0x49, 0x08]);
         // lea rcx, [r12 + 4]  (r12 needs a SIB)
         assert_eq!(bytes(|a| enc(a, true, false, &[LEA], RCX, based(R12, 4))), [0x49, 0x8D, 0x4C, 0x24, 0x04]);
         // mov [abs 0x1FFFF000], rbx

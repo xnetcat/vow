@@ -377,7 +377,7 @@ pub(crate) fn load_block(asm: &mut impl crate::x86opt::Code, mac: bool, r: u8, a
     if mac {
         x86mac::load_block(asm, r);
         return if at != SELF {
-            mov_r_rm(asm, r, based(r, at))
+            crate::x86opt::follow(asm, r, at)
         };
     }
     asm.put(&[0x64]);
