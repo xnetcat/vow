@@ -125,6 +125,9 @@ pub struct FnDecl {
     pub body: TermRef,
     /// `export`: callable by the host (LANGUAGE.md 9.4).
     pub export: bool,
+    /// `const`: no parameters, total, and the value belongs to the program, so that a linear one
+    /// is only lent (LANGUAGE.md 3.7).
+    pub constant: bool,
     /// `decreases m`, in scope of the parameters; only on a `Total` function
     /// (LANGUAGE.md 8.1).
     pub decreases: Option<TermRef>,

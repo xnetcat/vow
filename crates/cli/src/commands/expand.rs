@@ -76,14 +76,7 @@ pub fn written(loaded: &load::Loaded, shown: &str, checker: impl FnOnce() -> Box
     let derived = parsed.derived.iter().filter(|d| d.span.file == loaded.first_file);
     texts.extend(derived.map(|d| (d.span.start, format!("// `{}` of `{}`\n{}", d.word, d.data, d.text))));
     for (at, text) in texts {
-        let text = format(&text).map_err(|e| {
-            let why = match e {
-                FormatError::Syntax(diags) => diags.first().map(|d| d.message.clone()).unwrap_or_default(),
-                FormatError::Unfaithful(why) => why,
-            };
-            Refused::Layout(format!("what a short form stands for cannot be laid out: {why} (a bug in vow)"))
-        })?;
-        found.push((at, text));
+        found.push((at, laid_out(text)));
     }
     // What is written for one type keeps its order.
     found.sort_by_key(|f| f.0);
@@ -96,6 +89,16 @@ pub fn written(loaded: &load::Loaded, shown: &str, checker: impl FnOnce() -> Box
         out.push('\n');
     }
     Ok(out)
+}
+
+/// `text` in the one layout. Where that is not possible it is shown as it is, and what else there is to show stays.
+fn laid_out(text: String) -> String {
+    let why = match format(&text) {
+        Ok(text) => return text,
+        Err(FormatError::Syntax(diags)) => diags.first().map(|d| d.message.clone()).unwrap_or_default(),
+        Err(FormatError::Unfaithful(why)) => why,
+    };
+    format!("// This is not laid out: {why} (a bug in vow)\n{text}")
 }
 
 /// The parameters that `needs` adds to each proc of `file`, as comments.
@@ -141,4 +144,17 @@ fn passed(
         checker.check_decl(d)?;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::laid_out;
+
+    /// One text that cannot be laid out took all the others with it.
+    #[test]
+    fn a_text_that_cannot_be_laid_out_is_shown() {
+        assert_eq!(laid_out("fn f( ) -> i64 {1}\n".into()), "fn f() -> i64 { 1 }\n");
+        let shown = laid_out("fn f( -> i64 {1}\n".into());
+        assert!(shown.starts_with("// This is not laid out: ") && shown.ends_with(" (a bug in vow)\nfn f( -> i64 {1}\n"), "{shown}");
+    }
 }

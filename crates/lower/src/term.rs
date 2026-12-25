@@ -123,16 +123,21 @@ pub(crate) fn is_closed(t: &Term) -> bool {
 /// Rebuilds `t`, replacing each variable free at depth `k` by `f(idx - k, k)`, which
 /// must return a term valid under `k` more binders than its own context.
 pub(crate) fn map_free(t: &TermRef, k: u32, f: &mut dyn FnMut(u32, u32) -> TermRef) -> TermRef {
-    let go = |t: &TermRef, k: u32, f: &mut dyn FnMut(u32, u32) -> TermRef| map_free(t, k, f);
+    map_terms(t, k, &mut |t, k| match &**t {
+        Term::Var { idx, .. } if *idx >= k => Some(f(idx - k, k)),
+        _ => None,
+    })
+}
+
+/// Rebuilds `t` with `f(x, k)` in the place of every part `x`, below `k` binders, for which that is something.
+pub(crate) fn map_terms(t: &TermRef, k: u32, f: &mut dyn FnMut(&TermRef, u32) -> Option<TermRef>) -> TermRef {
+    if let Some(new) = f(t, k) {
+        return new;
+    }
+    let go = |t: &TermRef, k: u32, f: &mut dyn FnMut(&TermRef, u32) -> Option<TermRef>| map_terms(t, k, f);
     match &**t {
-        Term::Var { idx, .. } => {
-            if *idx >= k {
-                f(idx - k, k)
-            } else {
-                t.clone()
-            }
-        }
-        Term::Global { .. }
+        Term::Var { .. }
+        | Term::Global { .. }
         | Term::Type { .. }
         | Term::Int { .. }
         | Term::Hole { .. }
