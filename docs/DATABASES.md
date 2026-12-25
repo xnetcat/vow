@@ -37,6 +37,7 @@ proc work(ref c: sql.Conn) -> sql.Done {
   sql.Done.ok
 }
 
+// prints: 1: Ada
 proc main() -> i64 {
   let c = sqlite.memory();                   // sqlite.open("shop.db") gives `ok(c)` or `error(e)`
   let r = work(c);
@@ -53,7 +54,7 @@ proc main() -> i64 {
 }
 ```
 
-It prints `1: Ada`. A value is a `sql.Value`: `null`, `int`, `real`, `text` or `blob`. Values are parameters, `?` or `?1`, and never become part of the text of a
+A value is a `sql.Value`: `null`, `int`, `real`, `text` or `blob`. Values are parameters, `?` or `?1`, and never become part of the text of a
 query. A name that a program chooses, such as that of a table, goes through `sql.quoted`.
 
 A type is a row when it has `T.columns`, `T.to_row` and `T.of_row`, as the first lines of `std/sql.vow` describe. The columns of a query are found by their names,
