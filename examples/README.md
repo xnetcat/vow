@@ -5,7 +5,9 @@ output it prints and, last, `main: N` with `main`'s result. The end-to-end tests
 `crates/cli/tests/e2e.rs` compare the WebAssembly output (under Node), the native
 executable (both optimised and with `--no-opt`) and the reference interpreter against
 these files, and fail if a heap block is still allocated when `main` returns. A
-directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
+directory `DIR/` is a multi-file program whose root is `DIR/main.vow`. The programs that
+call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names, and
+`library/` has no `main`: programs in other languages call it.
 
 | File | Shows |
 |---|---|

@@ -2859,6 +2859,7 @@ mod tests {
                 io: Labels::new(&mut asm, false),
                 prints: false,
                 mac: false,
+                library: false,
                 grow: asm.label(),
                 fill: asm.label(),
                 fault: asm.label(),

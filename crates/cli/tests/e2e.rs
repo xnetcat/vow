@@ -17,14 +17,15 @@ fn fixtures() -> PathBuf {
 }
 
 /// The multi-file examples: `examples/DIR/main.vow` for every directory except `web`
-/// (owned by the browser demo), `tools` (whose programs `tools.rs` runs) and `rejected`.
+/// (owned by the browser demo), `tools` (whose programs `tools.rs` runs) and `rejected`. The root of
+/// `library`, which has no `main` and which `library.rs` calls from C, is `series.vow`.
 fn example_projects() -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(examples())
         .expect("examples")
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|d| d.is_dir() && !d.ends_with("web") && !d.ends_with("tools") && !d.ends_with("rejected"))
         .filter(|d| !d.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
-        .map(|d| d.join("main.vow"))
+        .map(|d| d.join(if d.ends_with("library") { "series.vow" } else { "main.vow" }))
         .collect();
     v.sort();
     for p in &v {
@@ -163,11 +164,17 @@ fn every_lowering_code_has_a_rejected_program() {
         let tmp = TempDir::new("rejected");
         for (target, _) in vow_cli::Target::ALL {
             let out_file = tmp.path("out");
-            // Only a page must not wait: everywhere else the program builds.
-            let target = if code == "E3060" {
+            // Only a page must not wait, and only an export of WebAssembly cannot test every condition:
+            // everywhere else the program builds.
+            let only = match code.as_str() {
+                "E3060" => Some("web"),
+                "E4048" => Some("wasm"),
+                _ => None,
+            };
+            let target = if let Some(only) = only.filter(|only| *only != target) {
                 let b = vow(&["build", s(p), "--target", target, "-o", s(&tmp.path("fine"))]);
                 assert_eq!(b.status, Some(0), "{}: {}", p.display(), b.stderr);
-                "web"
+                only
             } else {
                 target
             };
@@ -182,8 +189,8 @@ fn every_lowering_code_has_a_rejected_program() {
             assert!(h.stderr.contains(&format!("error[{code}]")), "{}", h.stderr);
             assert!(!out_file.exists());
         }
-        // It is no page.
-        if code == "E3060" {
+        // It is neither a page nor WebAssembly.
+        if ["E3060", "E4048"].contains(&code.as_str()) {
             assert_eq!(vow(&["run", s(p)]).status, Some(0), "{}", p.display());
             covered.insert(code);
             continue;
