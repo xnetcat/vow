@@ -11,7 +11,8 @@
 //! Imported functions come first: the builtin host functions the program uses, in the
 //! order `vow.print_i64: (i64) -> ()`, `vow.print_bytes: (i32 addr, i32 len) -> ()` and
 //! `vow.abort: (i64) -> ()` (also used by `MemGrow`, which can fail) and `vow.sys: (i64
-//! number, i64 x 6) -> i64` (every operation of the outside world), then every program
+//! number, i64 x 6) -> i64` (every operation of the outside world), then `vow.tick: () -> ()` in a module
+//! that its host can end while it computes (`Options::stoppable`, and all with threads), then every program
 //! import in `ImportId` order, each parameter an `i64` and the result an `i64` or nothing.
 //! IR function `f` is Wasm function `imports + f`; after them comes the `MemGrow` helper
 //! when the program uses `MemGrow`, the `Fill64` helper when it uses that, then one entry function for each distinct exported
@@ -26,6 +27,8 @@
 //! `vow.sys` receives the Linux number of an operation and its operands, followed by zeros.
 //! An operand that is an address is one in the module's memory; the host reads and writes
 //! only the ranges `SYS_TABLE` in `vow-ir` names, checking them.
+//!
+//! `vow.tick` is called every few milliseconds, or more often. It returns, or throws to end the program.
 //!
 //! `vow.secret0` to `vow.secret4` are immutable globals of type `i64`, the words of `PrimOp::Secret`: random
 //! numbers that the host draws for each instance. Only those the program uses are imported.
@@ -79,6 +82,7 @@ use crate::layout::Layout;
 use crate::limits::{MAX_WASM_FUNCTION_BYTES, MAX_WASM_MEMORY};
 use crate::middle::in_func;
 use crate::resources::Resources;
+use crate::wasmopt::turns;
 use crate::wasmpar::{self, atomic, Part, Threads};
 use crate::x86par::{Records, Routine, CODE, THIEF, VALUES};
 use crate::BackendError;
@@ -335,9 +339,24 @@ pub(crate) struct Indices {
     /// The global with the memory's size, in a module without threads.
     pub(crate) size: u32,
     pub(crate) threads: Option<Threads>,
+    /// What counts, in a module that its host can end.
+    pub(crate) turns: Option<Counting>,
+}
+
+/// See `wasmopt/turns.rs`.
+#[derive(Clone, Copy)]
+pub(crate) struct Counting {
+    /// The function that counts one.
+    pub(crate) function: u32,
+    /// The global with what is left, an `i64`.
+    pub(crate) fuel: u32,
 }
 
 impl Indices {
+    pub(crate) fn turns(&self) -> Counting {
+        self.turns.expect("a module that counts")
+    }
+
     /// The global of word `k` of the secret.
     pub(crate) fn secret(&self, k: u8) -> u32 {
         (self.secrets & ((1 << k) - 1)).count_ones()
@@ -417,6 +436,8 @@ pub(crate) fn assemble(
         t.seen = t.me + 1;
         first_global = t.seen + u32::from(uses.grow);
     }
+    let fuel = first_global;
+    first_global += u32::from(uses.turns);
     let mut shared = Shared { first_global, ..Shared::default() };
     let types = &mut shared.types;
 
@@ -434,6 +455,7 @@ pub(crate) fn assemble(
     let print_bytes = builtin(uses.print_bytes, "print_bytes", vec![op::I32, op::I32], vec![], &mut imports);
     let abort = builtin(uses.abort || uses.grow, "abort", vec![op::I64], vec![], &mut imports);
     let sys = builtin(uses.sys != 0, "sys", vec![op::I64; 1 + MAX_SYS_ARGS], vec![op::I64], &mut imports);
+    let tick = builtin(uses.turns, "tick", vec![], vec![], &mut imports);
     if let Some(t) = &mut threads {
         t.abort = abort;
         t.cannot = builtin(true, "cannot", vec![op::I32], vec![], &mut imports);
@@ -456,13 +478,16 @@ pub(crate) fn assemble(
     }
     let grow = first + order.len() as u32;
     let fill = grow + u32::from(uses.grow);
-    let mut extra = fill + u32::from(uses.fill);
+    let turn = fill + u32::from(uses.fill);
+    let mut extra = turn + u32::from(uses.turns);
     if let Some(t) = &mut threads {
         t.first = extra;
         t.run = funcs[program.funcs.len()];
         extra += t.count();
     }
-    let idx = Indices { print_i64, print_bytes, abort, sys, user_imports, funcs, grow, fill, extra, secrets: uses.secret, size, threads };
+    let turns = uses.turns.then_some(Counting { function: turn, fuel });
+    let idx =
+        Indices { print_i64, print_bytes, abort, sys, user_imports, funcs, grow, fill, extra, secrets: uses.secret, size, threads, turns };
 
     let slots = |tys: &[Ty]| tys.iter().flat_map(|t| values(layout, *t)).collect::<Vec<u8>>();
     let mut func_types: Vec<u32> = order
@@ -496,6 +521,10 @@ pub(crate) fn assemble(
     if uses.fill {
         func_types.push(types.index(3, 0));
         bodies.push(fill_helper(idx.base()));
+    }
+    if uses.turns {
+        func_types.push(types.index(0, 0));
+        bodies.push(turn_helper(fuel, tick));
     }
     if let Some(t) = &idx.threads {
         for (params, results, body) in t.functions(program) {
@@ -592,9 +621,9 @@ pub(crate) fn assemble(
         Some(t) => &[op::I64, op::I32, op::I32][..2 + usize::from(t.grows)],
         None => &[],
     };
-    if own_memory || !of_thread.is_empty() || !globals.is_empty() {
+    if own_memory || !of_thread.is_empty() || uses.turns || !globals.is_empty() {
         let mut sec = Vec::new();
-        uleb(&mut sec, u64::from(own_memory) + of_thread.len() as u64 + globals.len() as u64);
+        uleb(&mut sec, u64::from(own_memory) + of_thread.len() as u64 + u64::from(uses.turns) + globals.len() as u64);
         let mut global = |ty: u8, value: i64| {
             sec.extend_from_slice(&[ty, 0x01]);
             match ty {
@@ -619,6 +648,9 @@ pub(crate) fn assemble(
             global(op::I64, program.initial_memory());
         }
         of_thread.iter().for_each(|ty| global(*ty, 0));
+        if uses.turns {
+            global(op::I64, turns::FUEL);
+        }
         globals.iter().for_each(|ty| global(*ty, 0));
         section(&mut module, 6, &sec);
     }
@@ -802,6 +834,26 @@ fn fill_helper(base: u32) -> Vec<u8> {
     c
 }
 
+/// `turn()`, which counts: `fuel -= BLOCK_FUEL; if fuel < 0 { fuel = FUEL; tick() }`.
+fn turn_helper(fuel: u32, tick: u32) -> Vec<u8> {
+    let mut c = vec![0];
+    let global = |c: &mut Vec<u8>, op: u8| {
+        c.push(op);
+        uleb(c, u64::from(fuel));
+    };
+    global(&mut c, op::GLOBAL_GET);
+    c.extend_from_slice(&[op::I64_CONST, turns::BLOCK_FUEL as u8, op::I64_SUB]);
+    global(&mut c, op::GLOBAL_SET);
+    global(&mut c, op::GLOBAL_GET);
+    c.extend_from_slice(&[op::I64_CONST, 0, op::I64_LT_S, op::IF, op::BLOCK_EMPTY, op::I64_CONST]);
+    sleb(&mut c, turns::FUEL);
+    global(&mut c, op::GLOBAL_SET);
+    c.push(op::CALL);
+    uleb(&mut c, u64::from(tick));
+    c.extend_from_slice(&[op::END, op::END]);
+    c
+}
+
 /// `grow(n: i64) -> i64`, the `MemGrow` helper: returns the old logical size and grows it
 /// by `n`, committing whole pages; `n == 0` changes nothing; `n < 0` or growth beyond
 /// `MAX_WASM_MEMORY` or beyond what the engine grants calls `vow.abort(134)`.
@@ -909,6 +961,9 @@ impl<'a> FuncGen<'a> {
         let ret = values(self.layout, self.func.ret);
         self.code.push(op::LOOP);
         self.types.block_type(&mut self.code, &ret);
+        if let Some(turns) = self.idx.turns {
+            self.call(turns.function);
+        }
         self.expr(&self.func.body, true, 0)?;
         self.code.push(op::END);
         self.code.push(op::END);

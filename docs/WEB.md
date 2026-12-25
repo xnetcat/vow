@@ -877,6 +877,22 @@ type Tally : Own { tally(words: Str) }
 export fn both(a: Tally, ref b: Tally) -> Tally { a }
 ```
 
+## Programs that never end
+
+A page whose program computes for more than ten seconds without coming back is ended: it stays as it is, the tab goes on, and the error, whose name is
+`VowPatience`, is given to `failed` or written to the console. `patience` in the options of `mount` is another limit, in milliseconds.
+
+A module that is loaded with `loadVow` is asked to go on for ever, unless it is given a limit. It has to be built for that:
+
+```sh
+vow build prog.vow --target wasm --stoppable --loader
+```
+
+```text
+const app = await loadVow(fetch("prog.wasm"), { patience: 200 });
+app.exports.search("text");       // throws after 200 ms, and then every call does
+```
+
 ## Threads
 
 A module with threads ([`THREADS.md`](THREADS.md), section 5) is loaded like any other. `vow-threads.js` and `vow-worker.js` have to be beside `web/vow.js`; `--target web`
@@ -896,6 +912,7 @@ app.stop();                             // ends all threads; also when nothing g
 - **The end.** When `main` returns, the program is over, whatever its threads do. When a thread aborts, overflows its stack or finds no memory, or an
   `extern proc` throws, each `app.call` and `app.main` that has not returned fails with the error; if there is none, the function `ended` is told. After the
   end every call is an error.
+- **`app.stop()`** also ends threads that compute, in browsers, Node, Bun and Deno.
 - **Workers** are used again for later threads and calls, and do not keep a process of Node, Bun or Deno from ending.
 - `app.threads` says whether the program can have threads, the option `processors` how many a `par let` may use, and `app.live()` is exact only when no
   thread runs.
@@ -904,6 +921,7 @@ app.stop();                             // ends all threads; also when nothing g
 
 - `view` runs from the beginning for every frame in which something changed: about 3 milliseconds for a table of 1,000 rows. `bench/WEB.md` compares it with
   other ways. `std/ui/draw.vow` skips parts that did not change ([`UI.md`](UI.md)).
+- `--small` makes the module of a page smaller, and its program slower ([`internals/wasm.md`](internals/wasm.md)).
 - An element that moves to another parent is made anew.
 - A page may have 4 GiB of HTML and 16777215 handlers.
 - An SVG or MathML element is one inside of `svg` or `math`.

@@ -107,20 +107,26 @@ struct Point {
 fn choose(f: &Fun, cfg: &Cfg) -> Vec<(B, Option<(V, i64)>)> {
     let mut leaf = vec![true; cfg.loops.len()];
     cfg.loops.iter().filter(|l| l.parent != NONE).for_each(|l| leaf[l.parent as usize] = false);
+    let sums = sums(f);
+    let mut points = Vec::new();
+    for (l, inner) in cfg.loops.iter().zip(leaf) {
+        let counter = if inner { counter(f, cfg, &sums, l.header) } else { None };
+        if l.parent == NONE && points.len() < MAX_POINTS && !counter.as_ref().is_some_and(|c| c.most.is_some()) {
+            points.push((l.header, counter.map(|c| (c.v, c.mask))));
+        }
+    }
+    points
+}
+
+/// The values that are another one and a constant.
+pub(super) fn sums(f: &Fun) -> Map<V, (V, i64)> {
     let mut sums = Map::default();
     for i in f.blocks.iter().flat_map(|b| &b.insts) {
         if let Inst::Bin { op: BinOp::Add, dst, a: Op::V(a), b: Op::I(n) } = i {
             sums.insert(*dst, (*a, *n));
         }
     }
-    let mut points = Vec::new();
-    for (l, inner) in cfg.loops.iter().zip(leaf) {
-        let counter = if inner { counter(f, cfg, &sums, l.header) } else { None };
-        if l.parent == NONE && points.len() < MAX_POINTS && !counter.as_ref().is_some_and(|c| c.short) {
-            points.push((l.header, counter.map(|c| (c.v, c.mask))));
-        }
-    }
-    points
+    sums
 }
 
 /// The blocks from which the loop with this header starts again.
@@ -129,12 +135,12 @@ fn back(cfg: &Cfg, h: B) -> impl Iterator<Item = B> + '_ {
 }
 
 /// A variable of a loop to which each turn adds the same number.
-struct Counter {
-    v: V,
+pub(super) struct Counter {
+    pub(super) v: V,
     /// The bits of it that are all 0 once in [`BLOCK`] turns.
-    mask: i64,
-    /// Whether the loop is known to end within that many turns.
-    short: bool,
+    pub(super) mask: i64,
+    /// The most turns the loop makes, if that is known and below [`BLOCK`].
+    pub(super) most: Option<u64>,
 }
 
 fn constant(o: Op) -> Option<i64> {
@@ -144,7 +150,7 @@ fn constant(o: Op) -> Option<i64> {
     }
 }
 
-fn counter(f: &Fun, cfg: &Cfg, sums: &Map<V, (V, i64)>, h: B) -> Option<Counter> {
+pub(super) fn counter(f: &Fun, cfg: &Cfg, sums: &Map<V, (V, i64)>, h: B) -> Option<Counter> {
     let args = |b: B, k: usize| f.blocks[b as usize].term.edges().filter(move |e| e.to == h).map(move |e| e.args[k]);
     f.blocks[h as usize].params.iter().enumerate().find_map(|(k, &p)| {
         let by = |o: Op| match o {
@@ -166,9 +172,9 @@ fn counter(f: &Fun, cfg: &Cfg, sums: &Map<V, (V, i64)>, h: B) -> Option<Counter>
         });
         let first = first.map(constant).collect::<Option<Vec<i64>>>().and_then(|all| all.into_iter().min());
         let last = last.collect::<Option<Vec<i64>>>().and_then(|all| all.into_iter().max());
-        let short = step > 0
-            && matches!((first, last), (Some(a), Some(b)) if (i128::from(b) - i128::from(a)) / i128::from(step) < i128::from(BLOCK));
-        Some(Counter { v: p, mask: i64::from(BLOCK - 1) << low, short })
+        let most = first.zip(last).filter(|_| step > 0).map(|(a, b)| (i128::from(b) - i128::from(a)).max(0) / i128::from(step) + 1);
+        let most = most.filter(|n| *n <= i128::from(BLOCK)).map(|n| n as u64);
+        Some(Counter { v: p, mask: i64::from(BLOCK - 1) << low, most })
     })
 }
 
@@ -500,6 +506,7 @@ mod tests {
             secrets: 0,
             size: 0,
             threads: None,
+            turns: None,
         };
         let (nodes, mut ty) =
             select(f, &cfg, &Options::default(), &idx, &super::super::Kernels::default(), |b| negate[plan.home(b) as usize]);

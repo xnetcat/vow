@@ -124,7 +124,7 @@ pub fn bundle(checked: &Checked, options: &vow_backend::Options, site: &Site) ->
     Ok(files(page(checked, options, site.script.is_some())?, site))
 }
 
-/// The module of a page (std/ui.vow). `script` says whether something gives the program's own `extern proc`s.
+/// The module of a page (std/ui.vow), which its host can always end. `script` says whether something gives the program's own `extern proc`s.
 pub fn page(checked: &Checked, options: &vow_backend::Options, script: bool) -> Result<Vec<u8>, Vec<Diag>> {
     if !checked.ok() {
         return Err(checked.diags.clone());
@@ -138,7 +138,8 @@ pub fn page(checked: &Checked, options: &vow_backend::Options, script: bool) -> 
     if !problems.is_empty() {
         return Err(problems);
     }
-    let mut module = crate::emit(checked, &program, Target::Wasm, options)?;
+    let options = vow_backend::Options { stoppable: true, ..options.clone() };
+    let mut module = crate::emit(checked, &program, Target::Wasm, &options)?;
     describe_exports(&mut module, &interface);
     Ok(module)
 }

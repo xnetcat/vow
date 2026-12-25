@@ -8,6 +8,7 @@
  *     imports: { .. },                                  // for `extern` procs of the program, as in vow.js
  *     failed: (error) => {},                            // the program ended: the page stays as it is
  *     processors: 4,                                    // for a program with threads, as in vow.js
+ *     patience: 10000,                                  // a program that computes longer than this in one go is ended
  *   });
  *   page.stop();
  *
@@ -565,7 +566,7 @@ function kitOf(root, host) {
 
 // ----- A page -----
 
-export async function mount(root, module, { name = "page", effects = {}, imports = {}, failed, processors } = {}) {
+export async function mount(root, module, { name = "page", effects = {}, imports = {}, failed, processors, patience = 10000 } = {}) {
   const encoder = new TextEncoder(), decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   let page = null; // the handle of the program's state
   let applying = false, frame = 0, stopped = false;
@@ -983,6 +984,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
 
   const app = await loadVow(module, {
     processors,
+    patience,
     ended: (error) => attempt(() => { throw error; }), // by one of its threads
     imports: {
       ...imports,

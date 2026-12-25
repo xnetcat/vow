@@ -54,6 +54,7 @@ mod locals;
 mod resume;
 mod shape;
 mod stack;
+pub(crate) mod turns;
 
 use crate::check::Validated;
 use crate::limits::{MAX_FRAME_SLOTS, MAX_PROGRAM_BYTES, MAX_WASM_FUNCTION_BYTES, MAX_WASM_MEMORY};
@@ -71,6 +72,7 @@ use crate::{BackendError, Options, Vectors};
 use address::{Addresses, Known, Part, Step, NOWHERE};
 use shape::{End, Item};
 use stack::{Ins, Uses};
+use turns::Turns;
 use vow_ir::{Program, MAX_SYS_ARGS};
 
 /// A value type; the number is its encoding.
@@ -203,7 +205,7 @@ struct Node {
 pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) -> Result<Vec<u8>, BackendError> {
     mopt::start_checks();
     let vectors = options.vectors != Vectors::Off && !options.bounds_checks;
-    let traits = Traits { pairs: vectors, ..Traits::wasm() };
+    let traits = Traits { pairs: vectors, ..if options.small { Traits::wasm_small() } else { Traits::wasm() } };
     let mut roots = vec![program.main.0];
     roots.extend(program.exports.iter().map(|e| e.func.0));
     let records = Records::for_wasm(program, &validated.layout);
@@ -212,11 +214,12 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
         // `run`. A thread of its own is as rare as the one of `main`.
         roots.push(program.funcs.len() as u32);
     }
-    if vectors {
+    if vectors && !options.small {
         vector::run(&mut module, &[Isa::Wasm]);
     }
     let order = std::mem::take(&mut module.order);
-    let rare = rare(&module.funs, &order, &roots);
+    // The smallest module only has ways out of the loops that `main` runs: an export is called again soon.
+    let rare = rare(&module.funs, &order, if options.small { &roots[..1] } else { &roots });
     let layout = &validated.layout;
     let slots = |ty| (0..layout.slots(ty)).map(|s| Vt::of(layout.class(ty, s))).collect();
     let mut results: Vec<Vec<Vt>> = program.funcs.iter().map(|f| slots(f.ret)).collect();
@@ -228,10 +231,14 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
             }
         }
     }
+    let mut turns = validated.uses.turns.then(|| Turns::new(&module.funs, options.small));
     let (mut total, mut kernels) = (0, Kernels::default());
     wasm::assemble(program, validated, &records, &order, |i, shared, idx| {
         let mut f = module.funs[i].take().expect("reached functions are kept");
         mopt::finish(&mut f, &module.effects, &traits);
+        if let Some(t) = &mut turns {
+            t.count(&mut f, i);
+        }
         let vectors =
             f.blocks.iter().flat_map(|b| &b.insts).filter_map(|i| if let Inst::Vector { kernel, .. } = i { Some(kernel) } else { None });
         vectors.for_each(|k| kernels.add(k, idx.extra, idx.base(), shared));
@@ -989,6 +996,13 @@ impl Select<'_> {
                 self.addresses.call();
             }
             Inst::Rt { f: RtFn::Thread(r), args, ret } => self.thread(*r, args, *ret),
+            Inst::Rt { f: RtFn::Fuel, args, ret } => {
+                let left = self.idx.turns();
+                let (before, after) = (self.fresh(Vt::I64), ret.expect("what is left"));
+                self.put(Code::GlobalGet(left.fuel), Order::Read, vec![], vec![before]);
+                self.put(Code::Num(op::I64_SUB), Order::Pure, vec![Arg::V(before), self.wide(args[0])], vec![after]);
+                self.put(Code::GlobalSet(left.fuel), Order::Effect, vec![Arg::V(after)], vec![]);
+            }
             Inst::Rt { f, args, ret } => {
                 let args = match f {
                     RtFn::PrintBytes => args.iter().map(|a| self.host_address(*a)).collect(),
@@ -1007,7 +1021,8 @@ impl Select<'_> {
                     RtFn::Fill => self.idx.fill,
                     RtFn::Host(i) => self.idx.user_imports + i,
                     RtFn::Sys(_) => self.idx.sys,
-                    RtFn::Thread(_) => unreachable!("handled above"),
+                    RtFn::Turn => self.idx.turns().function,
+                    RtFn::Thread(_) | RtFn::Fuel => unreachable!("handled above"),
                 };
                 self.put(Code::Call(f), Order::Effect, args, ret.iter().copied().collect());
                 self.addresses.call();

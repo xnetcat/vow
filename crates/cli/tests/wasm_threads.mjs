@@ -41,12 +41,8 @@ async function until(f, what) {
   for (let i = 0; i < 12000; i++) { if (f()) return; await sleep(5); }
   assert.fail(`never: ${what}`);
 }
-let loops = 0; // workers that Bun and Deno cannot end before the process does, because they are in a loop
-/** Every worker is gone, but for `more` that were in a loop. */
-function gone(more = 0) {
-  if (engine !== "node") loops += more;
-  return until(() => workers.now <= loops, `${loops} workers are left`);
-}
+/** Every worker is gone. */
+const gone = () => until(() => workers.now === 0, `${workers.now} workers are left`);
 /** The threads of this process, or 0 where that is not known. */
 const threads = () => {
   if (existsSync("/proc/self/task")) return readdirSync("/proc/self/task").length;
@@ -68,7 +64,7 @@ const cases = {
     await assert.rejects(app.main(), /has stopped/);
     await assert.rejects(app.call("plain", 1, 2), /has stopped/);
     assert.throws(() => app.exports.plain(1, 2), (e) => /has stopped/.test(e.message) && /`main` has returned/.test(e.cause.message));
-    await gone(1);
+    await gone();
   },
 
   // A thread keeps a state that JavaScript has a handle of.
@@ -182,7 +178,7 @@ const cases = {
       const whole = then.filter((n) => n !== `${total(10)}`.length);
       assert.equal(whole.pop(), 0);
       assert(whole.length >= 3 && whole.every((n) => n === text.length - 1), `${whole}`);
-      await gone(loops);
+      await gone();
       assert.deepEqual(lines, then);
     }
   },
@@ -290,7 +286,7 @@ const cases = {
         // The call from the import starts the thread; `main` may be done before it falls.
         const s = await app.main();
         assert(s === status ? seen.errors === says : s === 51 && seen.errors === "", `${s} ${seen.errors}`);
-        await gone(1);
+        await gone();
       }
     } finally { WebAssembly.Memory = Memory; }
   },
@@ -329,7 +325,13 @@ const cases = {
     app.exports.busy();
     await sleep(50);
     await app.stop();
-    await gone(1);
+    await gone();
+    // Deno says that a worker has ended while it still computes.
+    const used = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1000; };
+    const from = performance.now(), before = used();
+    await sleep(500);
+    const part = (used() - before) / (performance.now() - from);
+    assert(part < 0.4, `${part} processors are in use after the end`);
   },
 
   // A thread that is done is used for the next `spawn`, and a worker for the next call.
@@ -385,7 +387,7 @@ const cases = {
     assert.equal(seen.out, `${total(10)}\n`);
     await assert.rejects(app.main(), /has stopped/);
     assert.deepEqual(seen.ended, []);
-    await gone(1);
+    await gone();
   },
 
   // The thread that loaded the program waits for the lock of its memory, and makes room for output then. It must not call

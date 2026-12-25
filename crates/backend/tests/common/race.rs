@@ -1514,6 +1514,7 @@ impl<'m> Machine<'m> {
                 1 => return trap("would sleep"),
                 _ => return trap("no thread"),
             },
+            "vow.tick" => {}
             "vow.sleeping" => self.threads[t].about = Some(args[0] as u32 as u64),
             "vow.sys" if args[0] == 1 && args[1] == 1 => {
                 self.print(t, args[2], args[3])?;

@@ -31,6 +31,12 @@ const OPTIONS: &[(&str, &str)] = &[
               Such a module shares its memory, which a browser allows only on a page that is served
               with two headers (docs/WEB.md)",
     ),
+    ("--small", "--small       for WebAssembly: the smallest module instead of the fastest. Loops over many numbers are much slower"),
+    (
+        "--stoppable",
+        "--stoppable   with --target wasm: the module asks its host now and then whether to go on, so that vow.js can end it
+              after some time (`patience`). Pages and modules with threads always do",
+    ),
     (
         "--loader",
         "--loader      with --target wasm: also write vow.js beside the module, which runs it in Node, Bun, Deno or a page
@@ -77,11 +83,11 @@ Exit status: 0 it is right, 1 diagnostics, 2 usage or IO error.",
     },
     Command {
         name: "build",
-        usage: "  vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader]
+        usage: "  vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader]
   vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]",
         about: "Checks a program and writes an executable, a WebAssembly module or a page.
 Exit status: 0 written, 1 diagnostics, 2 usage or IO error.",
-        options: &["--target", "-o", "web", "--loader", "--threads", "--no-opt", "--no-simd", "--cpu", "--json", "--no-cache", "--no-recheck"],
+        options: &["--target", "-o", "web", "--loader", "--threads", "--small", "--stoppable", "--no-opt", "--no-simd", "--cpu", "--json", "--no-cache", "--no-recheck"],
         example: "vow build prog.vow -o prog",
     },
     Command {

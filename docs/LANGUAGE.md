@@ -1988,7 +1988,8 @@ demands of every program for ARM64; a changed byte in it makes the system refuse
 ([`WEB.md`](WEB.md)). A WebAssembly module needs an engine with multi-value functions, saturating
 conversions, bulk memory and, unless built with `--no-simd`, `simd128`. Only a program that reaches a `spawn` or
 a channel, or a `par let` and is built with `--threads`, needs shared memory and atomic instructions, too
-([`THREADS.md`](THREADS.md), section 5).
+([`THREADS.md`](THREADS.md), section 5). `--small` makes a module for size instead of speed, and `--stoppable` one that its host can end
+while it computes; a page and a module with threads always are that ([`WEB.md`](WEB.md)).
 
 `vow build` optimises by default; `--no-opt` turns it off. As long as the stack and the memory are
 enough, optimisation never changes what a program prints, what `main` returns, or whether it ends:
@@ -2014,8 +2015,8 @@ README lists all that is trusted.
 
 ```sh
 vow check FILE [--json] [--no-cache] [--no-recheck]
-vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader] [--no-cache] [--no-recheck]
-vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
+vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--no-cache] [--no-recheck]
+vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads] [--small]
 vow run FILE [--no-opt] [--no-simd] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
          [--cases N] [--seed N] [--shrink S] [--replay CHOICES] [--schedules N] [--order ORDER]

@@ -186,7 +186,7 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
     all.clear();
     calls.clear();
     idle.length = 0;
-    // Bun and Deno do not end a worker that is in a loop of WebAssembly before the process ends, so nobody waits for that.
+    // A thread that computes ends itself: the module calls `tick` now and then. Bun and Deno could not end it.
     let late;
     const time = new Promise((resolve) => { late = setTimeout(resolve, 1000); });
     const wake = () => { for (const w of workers) w.wake(); };

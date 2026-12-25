@@ -48,6 +48,10 @@ struct Args {
     no_simd: bool,
     cpu: Option<Cpu>,
     threads: bool,
+    /// For `--target wasm` and `web`: the smallest module.
+    small: bool,
+    /// For `--target wasm`: the host can end the program while it computes. A page always can.
+    stoppable: bool,
     /// For `--target wasm`: also write the scripts that load the module.
     loader: bool,
     target: Option<Target>,
@@ -95,6 +99,8 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         no_simd: false,
         cpu: None,
         threads: false,
+        small: false,
+        stoppable: false,
         loader: false,
         target: None,
         out: None,
@@ -123,6 +129,8 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             }
             "--threads" if cmd == Cmd::Build => args.threads = true,
             "--loader" if cmd == Cmd::Build => args.loader = true,
+            "--small" if cmd == Cmd::Build => args.small = true,
+            "--stoppable" if cmd == Cmd::Build => args.stoppable = true,
             "--target" if cmd == Cmd::Build => {
                 let target = it.next().map(String::as_str);
                 web = target == Some("web");
@@ -174,6 +182,15 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     }
     if args.threads && args.target != Some(Target::Wasm) {
         return Err("--threads is an option of --target wasm and web; a native program uses threads without it".into());
+    }
+    if args.small && args.target != Some(Target::Wasm) {
+        return Err("--small is an option of --target wasm and web".into());
+    }
+    if args.small && args.no_opt {
+        return Err("--small asks for a small module, and --no-opt for one that is not optimised".into());
+    }
+    if args.stoppable && (web || args.target != Some(Target::Wasm)) {
+        return Err("--stoppable is an option of --target wasm; a page of --target web can always be stopped".into());
     }
     if args.loader && (web || args.target != Some(Target::Wasm)) {
         return Err("--loader is an option of --target wasm; --target web writes what loads the page itself".into());
@@ -383,7 +400,8 @@ fn options(args: &Args) -> vow_backend::Options {
         Some(Cpu::Native) if this_has_avx2() => vow_backend::Vectors::Avx2,
         _ => vow_backend::Vectors::Auto,
     };
-    vow_backend::Options { optimize: !args.no_opt, vectors, threads: args.threads, ..Default::default() }
+    let (threads, small, stoppable) = (args.threads, args.small, args.stoppable);
+    vow_backend::Options { optimize: !args.no_opt, vectors, threads, small, stoppable, ..Default::default() }
 }
 
 fn compile(c: &Checked, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {

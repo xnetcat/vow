@@ -399,6 +399,11 @@ pub(crate) enum RtFn {
     Sys(SysOp),
     /// Threads (`x86par.rs`).
     Thread(Routine),
+    /// Counting for `Options::stoppable`, in Wasm only (`wasmopt/turns.rs`): counts as many as its operand says, and the
+    /// result is less than 0 when it is time to call the host;
+    Fuel,
+    /// counts, and calls it if it is.
+    Turn,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

@@ -86,6 +86,7 @@ mod ra;
 mod range;
 mod recent;
 mod resources;
+mod same;
 pub mod schedule;
 mod simd;
 mod slp;
@@ -270,6 +271,12 @@ pub struct Options {
     /// (`wasmpar.rs`), so nobody gets one who did not ask for it. (A program with `Spawn` or an
     /// operation that synchronises needs such a host in any case.)
     pub threads: bool,
+    /// In WebAssembly, the program counts what it does, and calls the import `vow.tick` now and then, which can
+    /// end it (`wasmopt/turns.rs`): nothing else can, on the thread where it runs. Always so in a module with threads.
+    pub stoppable: bool,
+    /// In WebAssembly, the smallest module instead of the fastest: no copies of loops, no loops in vector
+    /// instructions, and few functions inlined.
+    pub small: bool,
 }
 
 /// Which vector instructions there are.
@@ -292,7 +299,16 @@ pub enum Vectors {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { optimize: true, bounds_checks: false, vectors: Vectors::Auto, most_memory: None, deletes_itself: false, threads: false }
+        Options {
+            optimize: true,
+            bounds_checks: false,
+            vectors: Vectors::Auto,
+            most_memory: None,
+            deletes_itself: false,
+            threads: false,
+            stoppable: false,
+            small: false,
+        }
     }
 }
 
@@ -362,9 +378,11 @@ pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, Backen
         if in_halves.is_some() {
             validated = check::validate_for(program, Target::Wasm)?;
         }
-        if validated.uses.threads() || validated.uses.sync {
+        let threads = validated.uses.threads() || validated.uses.sync;
+        if threads {
             check::names_for_threads(program)?;
         }
+        validated.uses.turns = options.stoppable || threads;
         if options.optimize {
             match optimizing_wasm(program, &validated, options, wasm::emit) {
                 // As on x86-64: the plain emitter's bounds were checked by `validate`.
@@ -384,7 +402,7 @@ fn optimizing_wasm(
     options: &Options,
     instead: impl FnOnce(&Program, &check::Validated) -> Result<Vec<u8>, BackendError>,
 ) -> Result<Vec<u8>, BackendError> {
-    let Some((optimized, mut v)) = optimized(program, validated, Target::Wasm)? else {
+    let Some((optimized, mut v)) = optimized(program, validated, Target::Wasm, options.small)? else {
         return wasmopt::emit(program, validated, options);
     };
     // The module keeps the interface of the program as written: the builtin imports and the
@@ -400,12 +418,18 @@ fn optimizing_wasm(
 /// emitter. For tests: a program that is not optimised is slow, not wrong.
 #[doc(hidden)]
 pub fn optimized_wasm(program: &Program, bounds_checks: bool) -> Result<Vec<u8>, BackendError> {
+    optimized_wasm_with(program, &Options { bounds_checks, ..Options::default() })
+}
+
+/// The same with other options.
+#[doc(hidden)]
+pub fn optimized_wasm_with(program: &Program, options: &Options) -> Result<Vec<u8>, BackendError> {
     on_big_stack(|| {
         let in_halves = wide::in_halves(program);
         let program = in_halves.as_ref().unwrap_or(program);
-        let validated = check::validate_for(program, Target::Wasm)?;
-        let options = Options { optimize: true, bounds_checks, ..Options::default() };
-        optimizing_wasm(program, &validated, &options, |_, _| Err(BackendError::limit("no other emitter")))
+        let mut validated = check::validate_for(program, Target::Wasm)?;
+        validated.uses.turns = options.stoppable;
+        optimizing_wasm(program, &validated, options, |_, _| Err(BackendError::limit("no other emitter")))
     })
 }
 
@@ -445,7 +469,7 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
             validated = check::validate_for(program, target)?;
         }
         if options.optimize {
-            let result = match optimized(program, &validated, target)? {
+            let result = match optimized(program, &validated, target, false)? {
                 Some((optimized, v)) => a64opt::emit(&optimized, &v, options, way),
                 None => a64opt::emit(program, &validated, options, way),
             };
@@ -484,7 +508,7 @@ pub fn emit_elf_x86_64(program: &Program, options: &Options) -> Result<Vec<u8>, 
             validated = check::validate_for(program, Target::X86_64Linux)?;
         }
         if options.optimize {
-            let result = match optimized(program, &validated, Target::X86_64Linux)? {
+            let result = match optimized(program, &validated, Target::X86_64Linux, false)? {
                 Some((optimized, v)) => x86opt::emit(&optimized, &v, options),
                 None => x86opt::emit(program, &validated, options),
             };
@@ -518,7 +542,11 @@ fn without_vectors(
     emit: impl FnOnce(&Program, &check::Validated) -> Result<Vec<u8>, BackendError>,
 ) -> Result<Vec<u8>, BackendError> {
     match if validated.uses.simd { simd::scalar::scalar(program) } else { None } {
-        Some(plain) => emit(&plain, &check::validate_for(&plain, target)?),
+        Some(plain) => {
+            let mut v = check::validate_for(&plain, target)?;
+            v.uses.turns = validated.uses.turns;
+            emit(&plain, &v)
+        }
         None => emit(program, validated),
     }
 }
@@ -528,8 +556,14 @@ fn without_vectors(
 /// code); the caller then uses `program` itself. An invalid result is an optimiser bug and
 /// always an internal error: an optimiser that produced one invalid program cannot be
 /// trusted on the next, so it is never hidden behind the unoptimised path.
-fn optimized(program: &Program, validated: &check::Validated, target: Target) -> Result<Option<(Program, check::Validated)>, BackendError> {
+fn optimized(
+    program: &Program,
+    validated: &check::Validated,
+    target: Target,
+    small: bool,
+) -> Result<Option<(Program, check::Validated)>, BackendError> {
     let small = match target {
+        Target::Wasm if small => opt::INLINE_SMALLEST,
         Target::Wasm => opt::INLINE_SMALL_WASM,
         Target::X86_64Linux | Target::Arm64Linux | Target::Arm64Macos => opt::INLINE_SMALL,
     };

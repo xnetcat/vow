@@ -51,7 +51,7 @@ import { systemCalls } from "./vow.js";
   const OVER_NOW = Symbol("over");
   /** Thrown in a thread that ends the program, with the reason. */
   class End { constructor(why) { this.why = why; } }
-  /** Before this thread sleeps. Whoever ends the program wakes it, and it comes here again. */
+  /** Before this thread sleeps, and now and then while it computes. Whoever ends the program wakes it, and it comes here again. */
   const stay = () => { if (Atomics.load(common, CLOSED) !== 0) throw OVER_NOW; };
 
   // ----- Output -----
@@ -174,13 +174,12 @@ import { systemCalls } from "./vow.js";
         },
         print_i64: (v) => print(1, new TextEncoder().encode(`${v}\n`)),
         print_bytes: (addr, len) => print(1, bytesAt(addr >>> 0, len >>> 0)),
+        tick: stay,
         abort: (code) => { throw new End({ abort: String(code) }); },
         sys: (number, ...operands) => {
           const own = HERE.has(number), done = own ? 0 : ask("sys", [number, ...operands]);
-          const result = own ? here(number, ...operands) : done === 1 ? word()
+          return own ? here(number, ...operands) : done === 1 ? word()
             : here.on(done === 2 ? { kind: "stdin" } : { kind: "file", fd: Number(word()) }, number, operands[1], operands[2]);
-          stay(); // it may have been woken
-          return result;
         },
       },
       wasi: {

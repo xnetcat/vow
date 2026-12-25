@@ -728,3 +728,88 @@ fn a_module_comes_with_what_loads_it() {
     let out = vow(&["build", s(&file), "--loader"]);
     assert!(out.status == Some(2) && out.stderr.contains("--loader is an option of --target wasm"), "{}", out.stderr);
 }
+
+/// Programs that do not end, each in another way: nothing but the counting stops them.
+const ENDLESS: &str = r#"
+export proc turns(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == n - 1 { break(i) } else { continue(i64.xor(i * 3, 5)) } } }
+
+export proc counted(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { if i == -1 { break(n) } else { continue(i + 2) } } }
+
+// Loops of 1000 turns in each other, none of which counts for itself.
+proc inner(n: i64) -> i64 { for i in 0..1000 with s: i64 = n { i64.xor(s * 31, i) } }
+
+proc middle(n: i64) -> i64 { for i in 0..1000 with s: i64 = n { s + inner(s) } }
+
+export proc nested(n: i64) -> i64 {
+  for i in 0..1000 with s: i64 = n { for j in 0..1000 with s: i64 = s { s + middle(s) } }
+}
+
+fn fib(n: i64) -> i64 decreases n { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+
+export proc calls(n: i64) -> i64 { fib(n) }
+
+rec {
+  proc even(n: i64, left: i64) -> i64 { if left == 0 { n } else { odd(n * 3 + 1, left - 1) + odd(n, left - 1) } }
+
+  proc odd(n: i64, left: i64) -> i64 { if left == 0 { n } else { even(n * 5, left - 1) + even(n - 7, left - 1) } }
+}
+
+export proc circle(n: i64) -> i64 { even(n, 90) }
+
+proc nothing(n: i64) -> i64 { n - n }
+
+export proc fine(n: i64) -> i64 { nothing(inner(n)) }
+DOUBLING
+proc main() {}
+"#;
+
+#[test]
+fn a_program_that_never_ends_is_stopped() {
+    let dir = work_dir("endless");
+    // No loop and no recursion, but every function calls the one before it twice.
+    let mut doubling = String::from("proc d0(n: i64) -> i64 { i64.xor(i64.div(n, 3) * 7, i64.rem(n, 11)) }\n");
+    for i in 1..70 {
+        let turns = if i % 9 == 0 { "for i in 0..3 with n: i64 = n { i64.xor(n, i64.div(n, 5 + i64.and(i, 7))) }" } else { "n + 1" };
+        doubling += &format!("proc d{i}(n: i64) -> i64 {{ let a = d{}(n); d{}(i64.xor(a, {turns})) }}\n", i - 1, i - 1);
+    }
+    doubling += "export proc doubling(n: i64) -> i64 { d69(n) }\n";
+    let source = dir.join("endless.vow");
+    std::fs::write(&source, ENDLESS.replace("DOUBLING", &doubling)).unwrap();
+    for options in [&["--stoppable"][..], &["--stoppable", "--small"], &["--stoppable", "--no-opt"], &["--stoppable", "--no-simd"]] {
+        let name = format!("endless{}", options.concat());
+        let out = dir.join(format!("{name}.wasm"));
+        let mut args = vec!["build", source.to_str().unwrap(), "--target", "wasm", "-o", out.to_str().unwrap()];
+        args.extend(options);
+        let res = vow(&args);
+        assert_eq!(res.status, Some(0), "{options:?}:\n{}{}", res.stdout, res.stderr);
+        node(
+            &dir,
+            &name,
+            &format!(
+                r#"const bytes = readFileSync({out:?});
+                for (const [name, n] of [["turns", 1], ["counted", 0], ["nested", 1], ["calls", 90], ["circle", 1], ["doubling", 1000003]]) {{
+                  const app = await loadVow(bytes, {{ patience: 200 }});
+                  assert.equal(app.exports.fine(n), 0);
+                  const from = performance.now();
+                  assert.throws(() => app.exports[name](n), {{ name: "VowPatience", message: /did not end within 200 milliseconds/ }}, name);
+                  const took = performance.now() - from;
+                  assert(took >= 195 && took < 4000, `${{name}} was stopped after ${{took}} ms`);
+                  assert.throws(() => app.exports.fine(1), /has stopped/);
+                }}
+                // Only time without a pause counts.
+                const app = await loadVow(bytes, {{ patience: 200 }});
+                for (const from = performance.now(); performance.now() - from < 400; await new Promise((r) => setTimeout(r))) {{
+                  for (let i = 0; i < 100; i++) assert.equal(app.exports.fine(i), 0);
+                }}
+                assert.equal(await app.main(), 0);"#
+            ),
+        );
+    }
+    let without = build_wasm(&source, &dir, "without");
+    node(&dir, "without", &format!("assert(!readFileSync({without:?}).includes('tick'));"));
+    for args in ["wasm --small --no-opt", "macos-arm64 --small", "linux-x86_64 --stoppable", "web --stoppable"] {
+        let args: Vec<&str> = ["build", source.to_str().unwrap(), "--target"].into_iter().chain(args.split(' ')).collect();
+        let res = vow(&args);
+        assert!(res.status == Some(2) && res.stderr.contains(args[4]), "{args:?}: {:?} {}", res.status, res.stderr);
+    }
+}

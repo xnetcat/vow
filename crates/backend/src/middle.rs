@@ -7,7 +7,7 @@ use crate::mir::{self, Fun, Inst, Term};
 use crate::mopt::{self, Effects, Inliner, Traits};
 use crate::simd::lanewise::fuse;
 use crate::x86par::Records;
-use crate::{opt, range, thin, BackendError};
+use crate::{opt, range, same, thin, BackendError};
 use vow_ir::{FuncId, Program};
 
 /// The simplified and inlined functions, `None` for those no longer called, and the order
@@ -81,6 +81,7 @@ pub(crate) fn middle(
         calls,
         recursive,
         budget: [4 * total + 4_000, total + 4_000],
+        small: traits.inline_small,
         in_loop: traits.inline_in_loop,
         roots: is_root,
     };
@@ -101,7 +102,9 @@ pub(crate) fn middle(
         inl.bodies[i] = Some(f);
     }
     let mut funs = inl.bodies;
-    inline_in_cycles(&mut funs, &effects, total);
+    if !traits.small {
+        inline_in_cycles(&mut funs, &effects, total);
+    }
     let reached = reached(&funs, &roots);
     for (f, r) in funs.iter_mut().zip(&reached) {
         if !r {
@@ -109,8 +112,13 @@ pub(crate) fn middle(
         }
     }
     thin::thin(&mut funs, &roots, &effects);
+    let mut kept = reached;
+    if traits.merge {
+        same::merge(&mut funs, &roots);
+        kept = self::reached(&funs, &roots);
+    }
     range::calls::find(&mut funs, &roots, &order);
-    Ok(Module { funs, order: order.into_iter().filter(|i| reached[*i]).collect(), effects })
+    Ok(Module { funs, order: order.into_iter().filter(|i| kept[*i]).collect(), effects })
 }
 
 /// What the roots call, themselves or through others.

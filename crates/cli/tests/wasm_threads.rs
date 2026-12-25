@@ -152,7 +152,7 @@ fn what_the_host_does_is_needed() {
         ("threads", "      while (!held && Atomics.load(common, CLOSED) === 0 && Atomics.compareExchange(common, LOCK, 0, 1) !== 0 && waits()) drain();\n", "", "the_end_cuts_no_text"),
         ("threads", "for (const w of workers) w.wake();", "", "a_hundred_programs_leave_no_worker"),
         ("worker", "          stay();\n        },\n        print_i64", "        },\n        print_i64", "a_hundred_programs_leave_no_worker"),
-        ("worker", "          stay(); // it may have been woken\n", "", "a_hundred_programs_leave_no_worker"),
+        ("worker", "tick: stay,", "tick: () => {},", "a_busy_thread_is_ended"),
         ("vow", "    if (team?.runs()) ", "    if (false) ", "one_main"),
         ("threads", "    take();\n    if (pieces", "    drain();\n    if (pieces", "no_code_of_the_page_inside_the_runtime"),
         ("threads", "      deliver();\n      return f();", "      return f();", "output_calls_the_program_before_the_next_text"),
@@ -182,7 +182,7 @@ fn what_the_host_does_is_needed() {
                     // Bun asks a worker to leave, which has to come out of its loop for that.
                     let engine = if case.starts_with("a_hundred") {
                         "deno"
-                    } else if from.contains("Atomics.wait(words") {
+                    } else if from.contains("Atomics.wait(words") || from.contains("tick") {
                         "bun"
                     } else {
                         "node"

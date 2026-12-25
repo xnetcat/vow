@@ -83,6 +83,12 @@
  * In a page the memory can be shared only when the server sends `Cross-Origin-Opener-Policy: same-origin` and
  * `Cross-Origin-Embedder-Policy: require-corp` with it; loading fails with an error that says so.
  *
+ * Programs that never end. A module of a page, one with threads and one built with `--stoppable` asks now and then whether
+ * to go on, while it computes:
+ *   patience: ms          an option: how long the program may keep this thread without giving it back, before it is ended
+ *                         with an error whose name is "VowPatience". For ever when it is not given; `mount` gives 10000.
+ * `app.stop()` ends all threads of a program within some milliseconds, also those that compute, in every engine.
+ *
  * Loading fails with a LinkError-style Error, before the program runs, when: the module imports
  * something you did not declare; you declare an import it does not have, or one twice; a dotted key
  * fits two imports; a declared export is missing or takes a different number of parameters; a type
@@ -97,7 +103,7 @@
  */
 
 const MAX = BigInt(Number.MAX_SAFE_INTEGER);
-const BUILTIN = new Set(["print_i64", "print_bytes", "abort", "sys"]);
+const BUILTIN = new Set(["print_i64", "print_bytes", "abort", "sys", "tick"]);
 const SECRETS = 5; // vow.secret0 to vow.secret4
 const SECRET = /^secret[0-4]$/;
 const TYPES = new Set(["i64", "big", "bool", "str", "unit", "f64", "bytes", "view", "handle"]);
@@ -363,6 +369,24 @@ function nativeEnd(error) {
   if (error?.name === "VowNoThread") return [OUT_OF_MEMORY, "cannot start a thread\n"];
   if (error instanceof WebAssembly.RuntimeError) return [132, `${error.message}\n`];
   throw error;
+}
+
+/**
+ * The import `vow.tick`, which a module calls every few milliseconds while it computes: throws when this thread has not
+ * been back in its event loop for `patience` milliseconds.
+ */
+function ticking(patience, state) {
+  let since = null;
+  return () => {
+    if (state.over) throw state.over.error;
+    if (patience === undefined) return;
+    if (since === null) {
+      since = performance.now();
+      setTimeout(() => { since = null; });
+    } else if (performance.now() - since > patience) {
+      throw Object.assign(new Error(`the program did not end within ${patience} milliseconds, and was stopped`), { name: "VowPatience" });
+    }
+  };
 }
 
 // What a program prints, when nobody asked for it.
@@ -653,7 +677,7 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
 const threads = () => import("./vow-threads.js");
 
 export async function loadVow(source, options = {}) {
-  const { imports = {}, exports: exportSigs = {}, stdout = print, output, stdin, args, env: environment, processors, ended } = options;
+  const { imports = {}, exports: exportSigs = {}, stdout = print, output, stdin, args, env: environment, processors, ended, patience } = options;
   let bytes = await source;
   if (typeof Response !== "undefined" && bytes instanceof Response) {
     if (!bytes.ok) fail(`could not fetch the module: HTTP ${bytes.status}`);
@@ -721,6 +745,7 @@ export async function loadVow(source, options = {}) {
       print_bytes: (addr, len) => written(() => put(1, at(addr >>> 0, len >>> 0).slice())),
       abort: (code) => { throw new VowAbort(fromWasm.i64(code)); },
       sys: system,
+      tick: ticking(patience, state),
       ...secretWords,
       ...team?.imports,
     },

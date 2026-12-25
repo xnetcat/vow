@@ -70,6 +70,21 @@ fn a_stack_overflow_ends_a_program_as_natively() {
     let _ = std::fs::remove_file(wasm);
 }
 
+#[test]
+fn a_page_that_never_ends_does_not_stop_its_tab() {
+    let dir = work_dir("endless-site");
+    let (site, module, small) = (dir.join("site"), dir.join("app.wasm"), dir.join("small"));
+    let source = root().join("crates/cli/tests/browser/endless.vow");
+    for (out, more) in [(&site, &[][..]), (&small, &["--small"])] {
+        let res = build_site(&source, out, more);
+        assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    }
+    let wasm = names(&small).into_iter().find(|n| n.ends_with(".wasm")).expect("a module");
+    std::fs::copy(small.join(wasm), &module).unwrap();
+    script("endless", &[&site, &module], 120);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Of the browser that these tests drive nothing is left when it was closed.
 #[test]
 fn a_closed_browser_leaves_no_process() {
