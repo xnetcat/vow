@@ -41,7 +41,8 @@ type layout.Box {
     parent: i64, next: i64, role: i64, kind: i64, l: look.Look, lo: i64, hi: i64, x: i64, y: i64,
     w: i64, h: i64, top: i64, right: i64, bottom: i64, left: i64, lines: i64, tall: i64, gap: i64,
     between: i64, on: i64, ink: i64, marks: i64, words: i64, x0: i64, y0: i64, x1: i64, y1: i64,
-    layer: i64, id: i64, scrolled: i64, most: i64, part: i64, must: i64, up: i64, inner: i64, unit: i64, per: i64
+    layer: i64, id: i64, scrolled: i64, most: i64, part: i64, must: i64, up: i64, inner: i64,
+    unit: i64, per: i64
   ),
 }
 
@@ -139,7 +140,9 @@ fn layout.squeeze(out: Str, ref s: Str, i: i64, end: i64) -> Str
 }
 
 proc layout.skip_spaces(ref s: Str, from: i64) -> i64 {
-  loop (i: i64 = std.max(0, from)) -> i64 { if text.byte_at(s, i) == 32 { continue(i + 1) } else { break(i) } }
+  loop (i: i64 = std.max(0, from)) -> i64 {
+    if text.byte_at(s, i) == 32 { continue(i + 1) } else { break(i) }
+  }
 }
 
 fn layout.trim_end(ref s: Str, from: i64, end: i64) -> i64 where 0 <= from decreases end - from {
@@ -156,7 +159,8 @@ type layout.Line { line(end: i64, next: i64) }
 // The line of `s` that begins at `from` and has room for `width` columns. `kept`: spaces and line ends stay. It is broken after a space, a hyphen or a
 // wide character, and in a word only when the word alone is too long.
 proc layout.line_from(ref s: Str, from: i64, width: i64, kept: Bool) -> layout.Line {
-  loop (i: i64 = std.max(0, from), n: i64 = 0, end: i64 = -1, next: i64 = -1) -> layout.Line where 0 <= i {
+  loop (i: i64 = std.max(0, from), n: i64 = 0, end: i64 = -1, next: i64 = -1) -> layout.Line
+    where 0 <= i {
     if i < Str.len(s) {
       let b = s[i];
       let to = if layout.is_plain(s, i) { i + 1 } else { unicode.cluster_end(s, i) };
@@ -225,7 +229,11 @@ proc layout.widths_of(ref s: Str, one: Bool, kept: Bool) -> layout.Widths {
       where 0 <= i {
       if i < n {
         let b = s[i];
-        let to = if b < 128 && text.byte_at(s, i + 1) < 128 { i + 1 } else { unicode.cluster_end(s, i) };
+        let to = if b < 128 && text.byte_at(s, i + 1) < 128 {
+          i + 1
+        } else {
+          unicode.cluster_end(s, i)
+        };
         if b == 10 && kept {
           continue(i + 1, 0, std.max(lo, word), 0, std.max(hi, line))
         } else if b == 32 {
@@ -234,7 +242,10 @@ proc layout.widths_of(ref s: Str, one: Bool, kept: Bool) -> layout.Widths {
           break(layout.Widths.widths(std.max(lo, word), std.max(hi, line)))
         } else {
           let w = cells.width(s, i, to);
-          continue(to, if w == 2 { 0 } else { word + w }, std.max(lo, std.max(word + w, w)), line + w, std.max(hi, line + w))
+          continue(
+            to, if w == 2 { 0 } else { word + w }, std.max(lo, std.max(word + w, w)), line + w,
+            std.max(hi, line + w)
+          )
         }
       } else {
         break(layout.Widths.widths(std.max(lo, word), hi))
@@ -252,10 +263,14 @@ fn layout.most_lines(words: i64) -> i64 { look.bits(words, 19, 4) }
 // The number `k` of the look of the box at `at`, or 0.
 fn layout.look_at(ref body: Str, at: i64) -> look.Look {
   let mask = look.bits(draw.word(body, at + 8), 32, 16);
-  let n = fn(k: i64) => if look.bits(mask, k, 1) == 0 { 0 } else {
+  let n = fn(k: i64) => if look.bits(mask, k, 1) == 0 {
+    0
+  } else {
     draw.word(body, at + 16 + 8 * draw.ones(look.bits(mask, 0, k), 16))
   };
-  look.Look.look(n(0), n(1), n(2), n(3), n(4), n(5), n(6), n(7), n(8), n(9), n(10), n(11), n(12), n(13))
+  look.Look.look(
+    n(0), n(1), n(2), n(3), n(4), n(5), n(6), n(7), n(8), n(9), n(10), n(11), n(12), n(13)
+  )
 }
 
 fn layout.mode(l: look.Look) -> i64 { look.bits(l.flow, 0, 3) }
@@ -291,7 +306,9 @@ proc layout.has_box(ref v: vec.Vec(draw.Node), i: i64) -> Bool {
   }
 }
 
-proc layout.kind_of(ref v: vec.Vec(draw.Node), i: i64, n: draw.Node, p: layout.Box, l: look.Look, layer: i64) -> i64 {
+proc layout.kind_of(
+  ref v: vec.Vec(draw.Node), i: i64, n: draw.Node, p: layout.Box, l: look.Look, layer: i64
+) -> i64 {
   let role = n.role;
   let in_check = p.role in 5..8;
   if layer != 0 {
@@ -317,7 +334,11 @@ proc layout.kind_of(ref v: vec.Vec(draw.Node), i: i64, n: draw.Node, p: layout.B
   } else if in_check && !layout.has_text(v, i) {
     layout.MARK
   } else {
-    if (role == 1 || role == 2) && layout.mode(l) == 0 && layout.has_box(v, i) { layout.WORDS } else { layout.BOX }
+    if (role == 1 || role == 2) && layout.mode(l) == 0 && layout.has_box(v, i) {
+      layout.WORDS
+    } else {
+      layout.BOX
+    }
   }
 }
 
@@ -332,7 +353,9 @@ fn layout.colour(ref t: look.Theme, dark: Bool, c: i64, paper: Bool, other: i64)
     let x = look.resolve(t, dark, c);
     let part = look.bits(x, 0, 8);
     let below = look.resolve(t, dark, look.ground());
-    let mix = fn(at: i64) => i64.div(look.bits(x, at, 8) * part + look.bits(below, at, 8) * (255 - part), 255);
+    let mix = fn(at: i64) => i64.div(
+      look.bits(x, at, 8) * part + look.bits(below, at, 8) * (255 - part), 255
+    );
     if part == 0 { other } else { cells.rgb(mix(24), mix(16), mix(8)) }
   }
 }
@@ -346,13 +369,18 @@ fn layout.weigh(old: i64, new: i64, at: i64, n: i64) -> i64 {
 fn layout.words_in(old: i64, new: i64) -> i64 {
   let w = layout.weigh(layout.weigh(layout.weigh(old, new, 0, 5), new, 5, 10), new, 15, 2);
   let w = layout.weigh(layout.weigh(layout.weigh(w, new, 17, 2), new, 19, 4), new, 23, 1);
-  layout.weigh(layout.weigh(layout.weigh(layout.weigh(w, new, 25, 1), new, 26, 1), new, 27, 1), new, 28, 1)
+  layout.weigh(
+    layout.weigh(layout.weigh(layout.weigh(w, new, 25, 1), new, 26, 1), new, 27, 1), new, 28, 1
+  )
 }
 
 fn layout.marks_of(words: i64, role: i64, before: i64) -> i64 {
   let bold = 550 <= look.bits(words, 5, 10) || role == 2;
   let on = fn(bit: i64, mark: i64) => if look.bits(words, bit, 1) == 1 { mark } else { 0 };
-  let marks = i64.or(if bold { cells.BOLD } else { 0 }, i64.or(on(25, cells.UNDERLINED), i64.or(on(26, cells.STRUCK), on(27, cells.SLANTED))));
+  let marks = i64.or(
+    if bold { cells.BOLD } else { 0 },
+    i64.or(on(25, cells.UNDERLINED), i64.or(on(26, cells.STRUCK), on(27, cells.SLANTED)))
+  );
   i64.or(marks, i64.and(before, cells.DIM))
 }
 
@@ -366,10 +394,14 @@ fn layout.hash(ref s: Str, i: i64, h: i64) -> i64 where 0 <= i decreases Str.len
 }
 
 // A fact about where a box is or how large, in thousandths, or `other`.
-proc layout.put_at(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, which: i64, other: i64) -> i64 {
+proc layout.put_at(
+  ghost M: Type, ref d: draw.Draw(M), n: draw.Node, which: i64, other: i64
+) -> i64 {
   if n.kind == 2 && 0 <= n.scope && n.scope < vec.len(d.back.store) {
     let at = draw.fact_of(d.back.store[n.scope].body, n.at, 13, which);
-    if at < 0 { other } else {
+    if at < 0 {
+      other
+    } else {
       f64.to_i64(1000.0 *. f64.from_bits(draw.fact_number(d.back.store[n.scope].body, at)))
     }
   } else {
@@ -379,12 +411,16 @@ proc layout.put_at(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, which: i64,
 
 // The same in whole pixels.
 proc layout.px_at(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, which: i64, other: i64) -> i64 {
-  i64.div(cells.between(-1000000000000, layout.put_at(d, n, which, other * 1000), 1000000000000), 1000)
+  i64.div(
+    cells.between(-1000000000000, layout.put_at(d, n, which, other * 1000), 1000000000000), 1000
+  )
 }
 
 // How high a line is in the numbers of a box that shows only a part of a long list (`draw.long`), or 0.
 proc layout.unit_of(ghost M: Type, ref d: draw.Draw(M), n: draw.Node) -> i64 {
-  if !(0 <= n.scope && n.scope < vec.len(d.back.store)) { 0 } else {
+  if !(0 <= n.scope && n.scope < vec.len(d.back.store)) {
+    0
+  } else {
     let at = draw.fact_of(d.back.store[n.scope].body, n.at, 12, 12);
     let does = draw.fact_small(d.back.store[n.scope].body, at);
     let by = if at < 0 || i64.and(does, 4) == 0 {
@@ -398,16 +434,25 @@ proc layout.unit_of(ghost M: Type, ref d: draw.Draw(M), n: draw.Node) -> i64 {
 
 // Node `i` before anything is known about its size. Everything before it is done.
 proc layout.begun(
-  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref done: vec.Vec(layout.Box), i: i64, dark: Bool
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref done: vec.Vec(layout.Box),
+  i: i64, dark: Bool
 ) -> layout.Box {
   let none = layout.nothing();
-  if !(0 <= i && i < vec.len(v)) { none } else {
+  if !(0 <= i && i < vec.len(v)) {
+    none
+  } else {
     let n = v[i];
     let p = layout.at(done, n.parent);
     if n.kind == 1 {
       let kind = layout.kind_of(v, i, n, p, look.plain(), 0);
       none with {
-        parent = n.parent, next = n.next, kind = kind, ink = p.ink, marks = p.marks, words = p.words, part = p.part,
+        parent = n.parent,
+        next = n.next,
+        kind = kind,
+        ink = p.ink,
+        marks = p.marks,
+        words = p.words,
+        part = p.part,
         id = layout.mix(p.id, n.index),
       }
     } else if !(0 <= n.scope && n.scope < vec.len(d.back.store)) {
@@ -426,7 +471,9 @@ proc layout.begun(
       let words = layout.words_in(p.words, l.words);
       let key = stage.number_or(d, n, 24, 0, n.index);
       let name = stage.fact(d, n, 3, 0);
-      let id = layout.hash(name, 0, layout.mix(layout.mix(p.id, if Str.len(name) == 0 { key } else { 0 }), role));
+      let id = layout.hash(
+        name, 0, layout.mix(layout.mix(p.id, if Str.len(name) == 0 { key } else { 0 }), role)
+      );
       Str.drop(name);
       let ink = layout.colour(d.back.theme, dark, look.bits(l.paint, 32, 32), false, p.ink);
       let faded = look.bits(l.shape, 20, 8);
@@ -434,18 +481,26 @@ proc layout.begun(
       let part = if faded == 0 { 100 } else { faded - 1 };
       let part = i64.div(part * seen, 1000);
       let marks = layout.marks_of(words, role, p.marks);
-      let marks = if part < 70 || stage.is(d, n, draw.Is.off) == 1 { i64.or(marks, cells.DIM) } else { marks };
+      let marks = if part < 70 || stage.is(d, n, draw.Is.off) == 1 {
+        i64.or(marks, cells.DIM)
+      } else {
+        marks
+      };
       let space = d.back.theme.space;
       let px = fn(w: i64, at: i64, bits: i64) => i64.div(look.bits(w, at, bits) * space, 100);
       // A line around a box is one of characters, when there is room for it: not around what is one row high.
       let edge = fn(k: i64) => look.bits(l.edge, 32 + 4 * k, 4) != 0;
-      let sides = (if edge(0) { 1 } else { 0 }) + (if edge(1) { 2 } else { 0 }) + (if edge(2) { 4 } else { 0 })
-        + (if edge(3) { 8 } else { 0 });
+      let sides = (if edge(0) { 1 } else { 0 }) + (if edge(1) { 2 } else { 0 })
+        + (if edge(2) { 4 } else { 0 }) + (if edge(3) { 8 } else { 0 });
       let tall = layout.length(look.bits(l.size, 32, 32), -1, 100, true);
-      let line_ink = layout.colour(d.back.theme, dark, look.bits(l.edge, 0, 32), false, if look.bits(l.edge, 0, 32) == 0 { -1 } else { -2 });
+      let line_ink = layout.colour(
+        d.back.theme, dark, look.bits(l.edge, 0, 32), false,
+        if look.bits(l.edge, 0, 32) == 0 { -1 } else { -2 }
+      );
       let lines = if layer == 3 {
         15
-      } else if line_ink == -1 || kind != layout.BOX || layout.is_control(role) || layout.is_one_of(role) || tall in 0..3 {
+      } else if line_ink == -1 || kind != layout.BOX || layout.is_control(role)
+        || layout.is_one_of(role) || tall in 0..3 {
         0
       } else {
         sides
@@ -463,10 +518,26 @@ proc layout.begun(
       let gap = if mode == 1 { layout.room(px(l.flow, 24, 12)) } else { wide_gap(24) };
       let between = layout.room(px(l.flow, if own { 36 } else { 24 }, 12));
       none with {
-        parent = n.parent, next = n.next, role = role, kind = kind, l = l, id = id,
-        top = above + line(1), right = layout.across(px(l.pad, 16, 16)) + line(2) + (if layout.scrolls(l) && kind == layout.BOX { 1 } else { 0 }),
-        bottom = below + line(4), left = layout.across(px(l.pad, 48, 16)) + line(8), lines = lines, gap = gap,
-        between = between, unit = layout.unit_of(d, n), ink = ink, marks = marks, words = words, layer = layer, part = i64.div(p.part * part, 100),
+        parent = n.parent,
+        next = n.next,
+        role = role,
+        kind = kind,
+        l = l,
+        id = id,
+        top = above + line(1),
+        right = layout.across(px(l.pad, 16, 16)) + line(2)
+          + (if layout.scrolls(l) && kind == layout.BOX { 1 } else { 0 }),
+        bottom = below + line(4),
+        left = layout.across(px(l.pad, 48, 16)) + line(8),
+        lines = lines,
+        gap = gap,
+        between = between,
+        unit = layout.unit_of(d, n),
+        ink = ink,
+        marks = marks,
+        words = words,
+        layer = layer,
+        part = i64.div(p.part * part, 100),
       }
     }
   }
@@ -482,10 +553,22 @@ fn layout.stands(b: layout.Box) -> Bool {
 // The least and the largest width of a box, and the width that its look or its facts say: -1 when they do not.
 type layout.Wide { wide(is: i64, least: i64, most: i64) }
 
-fn layout.wide_of(ref w: vec.Vec(i64), i: i64, b: layout.Box, around: i64, window: i64) -> layout.Wide {
+fn layout.wide_of(
+  ref w: vec.Vec(i64), i: i64, b: layout.Box, around: i64, window: i64
+) -> layout.Wide {
   let own = cells.get(w, 2 * i);
-  let is = if own < 0 { layout.length(look.bits(b.l.size, 0, 32), around, window, false) } else { own };
-  let is = if b.kind == layout.MARK { 3 } else if 0 <= is && 4 < b.kind { std.max(1, is) } else { is };
+  let is = if own < 0 {
+    layout.length(look.bits(b.l.size, 0, 32), around, window, false)
+  } else {
+    own
+  };
+  let is = if b.kind == layout.MARK {
+    3
+  } else if 0 <= is && 4 < b.kind {
+    std.max(1, is)
+  } else {
+    is
+  };
   let least = layout.length(look.bits(b.l.wide, 0, 32), around, window, false);
   let most = layout.length(look.bits(b.l.wide, 32, 32), around, window, false);
   layout.Wide.wide(is, std.max(0, least), if most < 0 { 1000000 } else { most })
@@ -512,7 +595,9 @@ proc layout.wants(
     11 => texts,
     12 => layout.Widths.widths(1, 1),
     2 => {
-      let all = loop (j: i64 = i + 1, lo: i64 = 0, hi: i64 = 0, n: i64 = 0, one: i64 = 0) -> layout.Wide {
+      let all = loop (
+        j: i64 = i + 1, lo: i64 = 0, hi: i64 = 0, n: i64 = 0, one: i64 = 0
+      ) -> layout.Wide {
         if j < me.next && i < j {
           let c = layout.at(b, j);
           let next = std.max(j + 1, c.next);
@@ -532,16 +617,25 @@ proc layout.wants(
       };
       let gaps = if all.is < 2 { 0 } else { (all.is - 1) * me.gap };
       if mode == 2 {
-        layout.Widths.widths(all.least + (if look.bits(me.l.flow, 9, 1) == 1 { 0 } else { gaps }), all.most + gaps)
+        layout.Widths.widths(
+          all.least + (if look.bits(me.l.flow, 9, 1) == 1 { 0 } else { gaps }), all.most + gaps
+        )
       } else if mode == 4 {
         let least = layout.across(look.bits(me.l.area, 0, 16));
-        let k = if 0 < least { std.max(1, all.is) } else { std.max(1, look.bits(me.l.flow, 48, 8)) };
+        let k = if 0 < least {
+          std.max(1, all.is)
+        } else {
+          std.max(1, look.bits(me.l.flow, 48, 8))
+        };
         let one = std.max(least, all.most);
-        layout.Widths.widths(if 0 < least { std.max(least, all.least) } else { k * all.least + (k - 1) * me.gap }, k * one + (k - 1) * me.gap)
+        layout.Widths.widths(
+          if 0 < least { std.max(least, all.least) } else { k * all.least + (k - 1) * me.gap },
+          k * one + (k - 1) * me.gap
+        )
       } else {
         layout.Widths.widths(all.least, all.most)
       }
-    }
+    },
     _ => layout.Widths.widths(0, 0),
   };
   let lo = if layout.cuts(me.l) { 0 } else { inside.lo };
@@ -565,7 +659,9 @@ fn layout.stretches(me: layout.Box, c: layout.Box) -> Bool {
 }
 
 // The width of `c`, which stands in `room` columns with nothing beside it.
-fn layout.alone(ref own: vec.Vec(i64), j: i64, me: layout.Box, c: layout.Box, room: i64, window: i64) -> i64 {
+fn layout.alone(
+  ref own: vec.Vec(i64), j: i64, me: layout.Box, c: layout.Box, room: i64, window: i64
+) -> i64 {
   let w = layout.wide_of(own, j, c, room, window);
   let n = if 0 <= w.is {
     w.is
@@ -590,7 +686,9 @@ fn layout.floor(c: layout.Box, w: layout.Wide, base: i64) -> i64 {
 type layout.Sum { sum(wide: i64, n: i64, shares: i64, slack: i64) }
 
 // The columns of the children on line `k` of the row `i`, what they share, and how much narrower they can be.
-proc layout.line_sum(ref b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, k: i64, room: i64, window: i64) -> layout.Sum {
+proc layout.line_sum(
+  ref b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, k: i64, room: i64, window: i64
+) -> layout.Sum {
   let me = layout.at(b, i);
   loop (j: i64 = i + 1, s: layout.Sum = layout.Sum.sum(0, 0, 0, 0)) -> layout.Sum {
     if j < me.next && i < j {
@@ -600,7 +698,10 @@ proc layout.line_sum(ref b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, 
         let w = layout.wide_of(own, j, c, room, window);
         continue(
           next,
-          layout.Sum.sum(s.wide + c.w, s.n + 1, s.shares + layout.share(c.l), s.slack + c.w - layout.floor(c, w, c.w))
+          layout.Sum.sum(
+            s.wide + c.w, s.n + 1, s.shares + layout.share(c.l),
+            s.slack + c.w - layout.floor(c, w, c.w)
+          ),
         )
       } else {
         continue(next, s)
@@ -612,18 +713,26 @@ proc layout.line_sum(ref b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, 
 }
 
 // Gives the children of a row their widths.
-proc layout.row_widths(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, window: i64) -> vec.Vec(layout.Box) {
+proc layout.row_widths(
+  b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, window: i64
+) -> vec.Vec(layout.Box) {
   let me = layout.at(b, i);
   let room = std.max(0, me.w - me.left - me.right);
   let wraps = look.bits(me.l.flow, 9, 1) == 1;
   // What each wants, and its line.
-  let b = loop (b: vec.Vec(layout.Box) = b, j: i64 = i + 1, at: i64 = 0, k: i64 = 0) -> vec.Vec(layout.Box) {
+  let b = loop (b: vec.Vec(layout.Box) = b, j: i64 = i + 1, at: i64 = 0, k: i64 = 0) -> vec.Vec(
+    layout.Box
+  ) {
     if j < me.next && i < j {
       let c = layout.at(b, j);
       let next = std.max(j + 1, c.next);
       if layout.stands(c) {
         let w = layout.wide_of(own, j, c, room, window);
-        let n = if 0 <= w.is { w.is } else { if layout.share(c.l) != 0 { if wraps { c.lo } else { 0 } } else { c.hi } };
+        let n = if 0 <= w.is {
+          w.is
+        } else {
+          if layout.share(c.l) != 0 { if wraps { c.lo } else { 0 } } else { c.hi }
+        };
         let n = layout.clamp(w, n);
         let over = wraps && 0 < at && room < at + me.gap + n;
         let c = c with { w = n, on = if over { k + 1 } else { k } };
@@ -642,7 +751,9 @@ proc layout.row_widths(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, wi
       break(b)
     } else {
       let free = room - s.wide - (s.n - 1) * me.gap;
-      let b = loop (b: vec.Vec(layout.Box) = b, j: i64 = i + 1, done: i64 = 0) -> vec.Vec(layout.Box) {
+      let b = loop (b: vec.Vec(layout.Box) = b, j: i64 = i + 1, done: i64 = 0) -> vec.Vec(
+        layout.Box
+      ) {
         if j < me.next && i < j && free != 0 {
           let c = layout.at(b, j);
           let next = std.max(j + 1, c.next);
@@ -650,13 +761,19 @@ proc layout.row_widths(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, wi
             if 0 < free {
               let part = layout.share(c.l);
               let to = layout.div(free * (done + part), s.shares);
-              let w = layout.clamp(layout.wide_of(own, j, c, room, window), c.w + to - layout.div(free * done, s.shares));
+              let w = layout.clamp(
+                layout.wide_of(own, j, c, room, window),
+                c.w + to - layout.div(free * done, s.shares)
+              );
               continue(layout.put(b, j, c with { w = w }), next, done + part)
             } else {
               let cut = std.min(0 - free, s.slack);
               let part = c.w - layout.floor(c, layout.wide_of(own, j, c, room, window), c.w);
               let to = layout.div(cut * (done + part), s.slack);
-              continue(layout.put(b, j, c with { w = c.w - to + layout.div(cut * done, s.slack) }), next, done + part)
+              continue(
+                layout.put(b, j, c with { w = c.w - to + layout.div(cut * done, s.slack) }), next,
+                done + part
+              )
             }
           } else {
             continue(b, next, done)
@@ -672,7 +789,11 @@ proc layout.row_widths(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, wi
 
 fn layout.grid_columns(me: layout.Box, room: i64) -> i64 {
   let least = layout.across(look.bits(me.l.area, 0, 16));
-  if 0 < least { std.max(1, layout.div(room + me.gap, least + me.gap)) } else { std.max(1, look.bits(me.l.flow, 48, 8)) }
+  if 0 < least {
+    std.max(1, layout.div(room + me.gap, least + me.gap))
+  } else {
+    std.max(1, look.bits(me.l.flow, 48, 8))
+  }
 }
 
 // Where column `k` of `n` begins in `room` columns.
@@ -681,20 +802,26 @@ fn layout.grid_at(room: i64, gap: i64, n: i64, k: i64) -> i64 {
 }
 
 // The width of child `c`, which is number `k`, of a box that is no row; -1 when somebody else gives it one.
-fn layout.width_in(ref own: vec.Vec(i64), j: i64, me: layout.Box, c: layout.Box, k: i64, window: i64) -> i64 {
+fn layout.width_in(
+  ref own: vec.Vec(i64), j: i64, me: layout.Box, c: layout.Box, k: i64, window: i64
+) -> i64 {
   let mode = layout.mode(me.l);
   let room = std.max(0, me.w - me.left - me.right);
   let around = if c.layer == 0 { room } else { window };
   let w = layout.wide_of(own, j, c, around, window);
   if c.layer != 0 {
     let n = layout.clamp(w, if 0 <= w.is { w.is } else { c.hi });
-    std.min(window, if c.layer == 1 && cells.get(own, 2 * j + 1) >= 48 { std.max(n, me.w) } else { n })
+    std.min(
+      window, if c.layer == 1 && cells.get(own, 2 * j + 1) >= 48 { std.max(n, me.w) } else { n }
+    )
   } else if !layout.stands(c) || me.kind != layout.BOX || mode == 2 {
     -1
   } else if mode == 4 {
     let n = layout.grid_columns(me, room);
     let at = i64.rem(k, std.max(1, n));
-    let wide = std.max(1, layout.grid_at(room, me.gap, n, at + 1) - layout.grid_at(room, me.gap, n, at) - me.gap);
+    let wide = std.max(
+      1, layout.grid_at(room, me.gap, n, at + 1) - layout.grid_at(room, me.gap, n, at) - me.gap
+    );
     std.min(wide, layout.alone(own, j, me, c, wide, window))
   } else if mode == 3 {
     let placed = look.bits(c.l.area, 58, 1) == 1 && look.bits(c.l.area, 60, 2) != 0;
@@ -705,10 +832,16 @@ fn layout.width_in(ref own: vec.Vec(i64), j: i64, me: layout.Box, c: layout.Box,
 }
 
 // Gives everything directly in box `i` its width.
-proc layout.widths(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, window: i64) -> vec.Vec(layout.Box) {
+proc layout.widths(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, window: i64) -> vec.Vec(
+  layout.Box
+) {
   let me = layout.at(b, i);
   let row = me.kind == layout.BOX && layout.mode(me.l) == 2;
-  let columns = if layout.mode(me.l) == 4 { layout.grid_columns(me, me.w - me.left - me.right) } else { 0 };
+  let columns = if layout.mode(me.l) == 4 {
+    layout.grid_columns(me, me.w - me.left - me.right)
+  } else {
+    0
+  };
   let b = if row { layout.row_widths(b, own, i, window) } else { b };
   loop (b: vec.Vec(layout.Box) = b, j: i64 = i + 1, k: i64 = 0) -> vec.Vec(layout.Box) {
     if j < me.next && i < j {
@@ -716,7 +849,8 @@ proc layout.widths(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, window
       let w = layout.width_in(own, j, me, c, k, window);
       let on = if 0 < columns { layout.div(k, columns) } else { c.on };
       continue(
-        layout.put(b, j, c with { w = if w < 0 { c.w } else { w }, on = on }), std.max(j + 1, c.next), if layout.stands(c) { k + 1 } else { k }
+        layout.put(b, j, c with { w = if w < 0 { c.w } else { w }, on = on }),
+        std.max(j + 1, c.next), if layout.stands(c) { k + 1 } else { k }
       )
     } else {
       break(b)
@@ -726,16 +860,31 @@ proc layout.widths(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, window
 
 // ----- How high -----
 
-fn layout.tall_of(ref own: vec.Vec(i64), i: i64, c: layout.Box, around: i64, window: i64) -> layout.Wide {
+fn layout.tall_of(
+  ref own: vec.Vec(i64), i: i64, c: layout.Box, around: i64, window: i64
+) -> layout.Wide {
   let put = cells.get(own, 2 * i + 1);
   let own_height = if 1000 <= put { put - 1000 } else { -1 };
-  let is = if own_height < 0 { layout.length(look.bits(c.l.size, 32, 32), around, window, true) } else { own_height };
+  let is = if own_height < 0 {
+    layout.length(look.bits(c.l.size, 32, 32), around, window, true)
+  } else {
+    own_height
+  };
   // What is shown as one sign or line needs a row, however thin it is in a page.
   let is = if 0 <= is && 4 < c.kind { std.max(1, is) } else { is };
-  let is = if 0 <= c.must { c.must } else if layout.is_control(c.role) || c.kind == layout.MARK || look.bits(c.l.flow, 21, 1) == 1 { -1 } else { is };
+  let is = if 0 <= c.must {
+    c.must
+  } else if layout.is_control(c.role) || c.kind == layout.MARK || look.bits(c.l.flow, 21, 1) == 1 {
+    -1
+  } else {
+    is
+  };
   let least = layout.length(look.bits(c.l.tall, 0, 32), around, window, true);
   let most = layout.length(look.bits(c.l.tall, 32, 32), around, window, true);
-  layout.Wide.wide(is, if layout.is_control(c.role) || 0 <= c.must { 0 } else { std.max(0, least) }, if most < 0 || 0 <= c.must { 1000000000 } else { std.max(1, most) })
+  layout.Wide.wide(
+    is, if layout.is_control(c.role) || 0 <= c.must { 0 } else { std.max(0, least) },
+    if most < 0 || 0 <= c.must { 1000000000 } else { std.max(1, most) }
+  )
 }
 
 // How many boxes stand directly in box `i`.
@@ -774,18 +923,26 @@ proc layout.long(b: vec.Vec(layout.Box), i: i64, high: i64, top: i64) -> vec.Vec
     }
   };
   let n = layout.div(high, p.unit);
-  let b = layout.put(b, i + 1, lines with { up = layout.div(top, p.unit) * per, tall = per * layout.count(b, i + 1) });
+  let b = layout.put(
+    b, i + 1, lines with { up = layout.div(top, p.unit) * per, tall = per * layout.count(b, i + 1) }
+  );
   let b = layout.put(b, i, me with { must = n * per, tall = n * per });
   layout.put(b, me.parent, layout.at(b, me.parent) with { per = per })
 }
 
 // The height that box `i` wants, now that its width and the heights of all in it are known.
-proc layout.high(ref b: vec.Vec(layout.Box), ref own: vec.Vec(i64), ref texts: vec.Vec(Str), i: i64, field_lines: i64, window: i64) -> i64 {
+proc layout.high(
+  ref b: vec.Vec(layout.Box), ref own: vec.Vec(i64), ref texts: vec.Vec(Str), i: i64,
+  field_lines: i64, window: i64
+) -> i64 {
   let me = layout.at(b, i);
   let mode = layout.mode(me.l);
   let inside = if me.kind == layout.TEXT || me.kind == layout.WORDS {
     if 0 <= i && i < vec.len(texts) {
-      let v = layout.broken(texts[i], me.w - me.left - me.right, layout.is_one(me.words), layout.is_kept(me.words), layout.most_lines(me.words));
+      let v = layout.broken(
+        texts[i], me.w - me.left - me.right, layout.is_one(me.words), layout.is_kept(me.words),
+        layout.most_lines(me.words)
+      );
       let n = i64.div(vec.len(v), 2);
       vec.drop(v);
       n
@@ -829,13 +986,23 @@ proc layout.high(ref b: vec.Vec(layout.Box), ref own: vec.Vec(i64), ref texts: v
 
 // Where something of `size` begins in `room`. `how`: 0 and 1 at the start, 2 in the middle, 3 at the end.
 fn layout.begins(room: i64, size: i64, how: i64) -> i64 {
-  match how { 2 => std.max(0, i64.div(room - size, 2)), 3 => std.max(0, room - size), _ => 0 }
+  match how {
+    2 => std.max(0, i64.div(room - size, 2)),
+    3 => std.max(0, room - size),
+    _ => 0,
+  }
 }
 
 // Stands `c` at a place in the box around it, and says what of the screen it can cover.
 fn layout.stand(me: layout.Box, c: layout.Box, x: i64, y: i64, w: i64, h: i64) -> layout.Box {
   c with {
-    x = x, y = y, w = w, h = h, x0 = std.max(me.x0, me.x), y0 = std.max(me.y0, me.y), x1 = std.min(me.x1, me.x + me.w),
+    x = x,
+    y = y,
+    w = w,
+    h = h,
+    x0 = std.max(me.x0, me.x),
+    y0 = std.max(me.y0, me.y),
+    x1 = std.min(me.x1, me.x + me.w),
     y1 = std.min(me.y1, me.y + me.h),
   }
 }
@@ -844,7 +1011,11 @@ type layout.Column { column(fixed: i64, n: i64, shares: i64, wants: i64, slack: 
 
 // Whether a box in a column gives way when there is not room for all.
 fn layout.gives_way(c: layout.Box) -> Bool {
-  look.bits(c.l.flow, 17, 1) == 0 && (layout.scrolls(c.l) || look.bits(c.l.flow, 12, 1) == 1 || layout.share(c.l) != 0 || c.kind == layout.DRAWING)
+  look.bits(c.l.flow, 17, 1) == 0
+    && (
+      layout.scrolls(c.l) || look.bits(c.l.flow, 12, 1) == 1 || layout.share(c.l) != 0
+        || c.kind == layout.DRAWING
+    )
 }
 
 // How high `c` is in a box with `room` rows, by what it says or by its content.
@@ -853,13 +1024,17 @@ fn layout.height_of(ref own: vec.Vec(i64), j: i64, c: layout.Box, room: i64, win
   layout.clamp(w, if w.is < 0 { c.tall } else { w.is })
 }
 
-proc layout.stand_column(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, window: i64) -> vec.Vec(layout.Box) {
+proc layout.stand_column(
+  b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, window: i64
+) -> vec.Vec(layout.Box) {
   let me = layout.at(b, i);
   let flows = layout.mode(me.l) == 0;
   let gap = if flows { 0 } else { me.gap };
   let wide = std.max(0, me.w - me.left - me.right);
   let room = std.max(0, me.h - me.top - me.bottom);
-  let s = loop (j: i64 = i + 1, s: layout.Column = layout.Column.column(0, 0, 0, 0, 0)) -> layout.Column {
+  let s = loop (
+    j: i64 = i + 1, s: layout.Column = layout.Column.column(0, 0, 0, 0, 0)
+  ) -> layout.Column {
     if j < me.next && i < j {
       let c = layout.at(b, j);
       let next = std.max(j + 1, c.next);
@@ -871,7 +1046,7 @@ proc layout.stand_column(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, 
           layout.Column.column(
             if share == 0 { s.fixed + h } else { s.fixed }, s.n + 1, s.shares + share, s.wants + h,
             if share == 0 && layout.gives_way(c) { s.slack + h } else { s.slack }
-          )
+          ),
         )
       } else {
         continue(next, s)
@@ -887,14 +1062,27 @@ proc layout.stand_column(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, 
   let short = if free < 0 && !scrolls && !flows { std.min(0 - free, s.slack) } else { 0 };
   let used = gaps + (if 0 < s.shares { room - gaps } else { s.wants - short });
   let along = look.bits(me.l.flow, 6, 3);
-  let begin = if 0 < s.shares || flows { 0 } else if along == 1 { layout.begins(room, used, 2) } else { layout.begins(room, used, if along == 2 { 3 } else { 0 }) };
-  let apart = if along == 3 && 0 == s.shares && 1 < s.n && !flows { std.max(0, room - used) } else { 0 };
+  let begin = if 0 < s.shares || flows {
+    0
+  } else if along == 1 {
+    layout.begins(room, used, 2)
+  } else {
+    layout.begins(room, used, if along == 2 { 3 } else { 0 })
+  };
+  let apart = if along == 3 && 0 == s.shares && 1 < s.n && !flows {
+    std.max(0, room - used)
+  } else {
+    0
+  };
   let content = if 0 < s.shares && !scrolls { room } else { gaps + s.wants };
   let most = if scrolls || me.parent < 0 { std.max(0, content - room) } else { 0 };
   let me = me with { most = most, scrolled = cells.between(0, me.scrolled, most) };
   let b = layout.put(b, i, me);
   let top = me.y + me.top;
-  loop (b: vec.Vec(layout.Box) = b, j: i64 = i + 1, y: i64 = top + begin - me.scrolled, k: i64 = 0, shared: i64 = 0, given: i64 = 0) -> vec.Vec(layout.Box) {
+  loop (
+    b: vec.Vec(layout.Box) = b, j: i64 = i + 1, y: i64 = top + begin - me.scrolled, k: i64 = 0,
+    shared: i64 = 0, given: i64 = 0
+  ) -> vec.Vec(layout.Box) {
     if j < me.next && i < j {
       let c = layout.at(b, j);
       let next = std.max(j + 1, c.next);
@@ -910,9 +1098,19 @@ proc layout.stand_column(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, 
           let free = std.max(0, free);
           layout.div(free * (shared + share), s.shares) - layout.div(free * shared, s.shares)
         };
-        let how = if look.bits(c.l.flow, 18, 3) in 1..4 { look.bits(c.l.flow, 18, 3) } else if flows { 0 } else { look.bits(me.l.flow, 3, 3) };
+        let how = if look.bits(c.l.flow, 18, 3) in 1..4 {
+          look.bits(c.l.flow, 18, 3)
+        } else if flows {
+          0
+        } else {
+          look.bits(me.l.flow, 3, 3)
+        };
         let x = me.x + me.left + layout.begins(wide, c.w, how);
-        let space = if 0 < apart { layout.div(apart * (k + 1), s.n - 1) - layout.div(apart * k, s.n - 1) } else { 0 };
+        let space = if 0 < apart {
+          layout.div(apart * (k + 1), s.n - 1) - layout.div(apart * k, s.n - 1)
+        } else {
+          0
+        };
         // What stays at the top of what scrolls.
         let at = if look.bits(c.l.flow, 21, 1) == 1 && scrolls { std.max(y, top) } else { y };
         let b = layout.put(b, j, layout.stand(me, c, x, at, c.w, h));
@@ -927,7 +1125,9 @@ proc layout.stand_column(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, 
 }
 
 // The height of line `k` of a row or a grid.
-proc layout.line_height(ref b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, k: i64, room: i64, window: i64) -> i64 {
+proc layout.line_height(
+  ref b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, k: i64, room: i64, window: i64
+) -> i64 {
   let me = layout.at(b, i);
   loop (j: i64 = i + 1, h: i64 = -1) -> i64 {
     if j < me.next && i < j {
@@ -945,7 +1145,9 @@ proc layout.line_height(ref b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i6
   }
 }
 
-proc layout.stand_lines(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, window: i64) -> vec.Vec(layout.Box) {
+proc layout.stand_lines(
+  b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, window: i64
+) -> vec.Vec(layout.Box) {
   let me = layout.at(b, i);
   let grid = layout.mode(me.l) == 4;
   let wide = std.max(0, me.w - me.left - me.right);
@@ -963,8 +1165,18 @@ proc layout.stand_lines(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, w
       let s = layout.line_sum(b, own, i, k, wide, window);
       let used = s.wide + (s.n - 1) * me.gap;
       let left = std.max(0, wide - used);
-      let begin = if grid { 0 } else if along == 1 { i64.div(left, 2) } else if along == 2 { left } else { 0 };
-      let b = loop (b: vec.Vec(layout.Box) = b, j: i64 = i + 1, x: i64 = begin, at: i64 = 0) -> vec.Vec(layout.Box) {
+      let begin = if grid {
+        0
+      } else if along == 1 {
+        i64.div(left, 2)
+      } else if along == 2 {
+        left
+      } else {
+        0
+      };
+      let b = loop (
+        b: vec.Vec(layout.Box) = b, j: i64 = i + 1, x: i64 = begin, at: i64 = 0
+      ) -> vec.Vec(layout.Box) {
         if j < me.next && i < j {
           let c = layout.at(b, j);
           let next = std.max(j + 1, c.next);
@@ -973,12 +1185,27 @@ proc layout.stand_lines(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, w
             let own_place = look.bits(c.l.flow, 18, 3);
             let how = if own_place == 0 { across } else { own_place };
             let fits = 0 <= w.is || (how in 1..5);
-            let h = layout.clamp(w, if 0 <= w.is { w.is } else { if fits { std.min(c.tall, std.max(high, 1)) } else { high } });
-            let h = if layout.is_control(c.role) || c.kind == layout.MARK || c.kind == layout.ICON { std.min(h, std.max(1, c.tall)) } else { h };
+            let h = layout.clamp(
+              w,
+              if 0 <= w.is {
+                w.is
+              } else {
+                if fits { std.min(c.tall, std.max(high, 1)) } else { high }
+              },
+            );
+            let h = if layout.is_control(c.role) || c.kind == layout.MARK || c.kind == layout.ICON {
+              std.min(h, std.max(1, c.tall))
+            } else {
+              h
+            };
             let down = layout.begins(high, h, if how == 4 { 0 } else { how });
             let x = if grid { layout.grid_at(wide, me.gap, n, at) } else { x };
             let b = layout.put(b, j, layout.stand(me, c, me.x + me.left + x, y + down, c.w, h));
-            let space = if along == 3 && 1 < s.n && !grid { layout.div(left * (at + 1), s.n - 1) - layout.div(left * at, s.n - 1) } else { 0 };
+            let space = if along == 3 && 1 < s.n && !grid {
+              layout.div(left * (at + 1), s.n - 1) - layout.div(left * at, s.n - 1)
+            } else {
+              0
+            };
             continue(b, next, x + c.w + me.gap + space, at + 1)
           } else {
             continue(b, next, x, at)
@@ -992,7 +1219,9 @@ proc layout.stand_lines(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, w
   }
 }
 
-proc layout.stand_stack(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, window: i64) -> vec.Vec(layout.Box) {
+proc layout.stand_stack(
+  b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, window: i64
+) -> vec.Vec(layout.Box) {
   let me = layout.at(b, i);
   let wide = std.max(0, me.w - me.left - me.right);
   let room = std.max(0, me.h - me.top - me.bottom);
@@ -1007,7 +1236,14 @@ proc layout.stand_stack(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, w
         let dx = if placed { look.bits(c.l.area, 16, 16) - 32768 } else { 0 };
         let dy = if placed { look.bits(c.l.area, 32, 16) - 32768 } else { 0 };
         let w = layout.tall_of(own, j, c, room, window);
-        let h = layout.clamp(w, if 0 <= w.is { w.is } else { if down == 0 { room } else { std.min(c.tall, std.max(room, c.tall)) } });
+        let h = layout.clamp(
+          w,
+          if 0 <= w.is {
+            w.is
+          } else {
+            if down == 0 { room } else { std.min(c.tall, std.max(room, c.tall)) }
+          },
+        );
         let x = me.x + me.left + layout.begins(wide, c.w, across) + layout.across(dx);
         let y = me.y + me.top + layout.begins(room, h, down) + layout.down(dy);
         continue(layout.put(b, j, layout.stand(me, c, x, y, c.w, h)), next)
@@ -1021,18 +1257,30 @@ proc layout.stand_stack(b: vec.Vec(layout.Box), ref own: vec.Vec(i64), i: i64, w
 }
 
 // Stands a layer: beside the box around it, on the other side when there is no room; or above everything.
-fn layout.stand_layer(me: layout.Box, c: layout.Box, facts: i64, columns: i64, rows: i64) -> layout.Box {
+fn layout.stand_layer(
+  me: layout.Box, c: layout.Box, facts: i64, columns: i64, rows: i64
+) -> layout.Box {
   let h = std.min(c.tall, rows);
   let w = std.min(c.w, columns);
   let x = if c.layer == 1 {
     let side = i64.and(facts, 15);
     let along = i64.and(i64.shr_u(facts, 4), 3);
     if side < 2 {
-      if along == 1 { me.x + i64.div(me.w - w, 2) } else if along == 2 { me.x + me.w - w } else { me.x }
+      if along == 1 {
+        me.x + i64.div(me.w - w, 2)
+      } else if along == 2 {
+        me.x + me.w - w
+      } else {
+        me.x
+      }
     } else {
       let right = me.x + me.w;
       let left = me.x - w;
-      if side == 2 { if columns < right + w && 0 <= left { left } else { right } } else { if left < 0 { right } else { left } }
+      if side == 2 {
+        if columns < right + w && 0 <= left { left } else { right }
+      } else {
+        if left < 0 { right } else { left }
+      }
     }
   } else if c.layer == 2 {
     layout.begins(columns, w, i64.and(facts, 3))
@@ -1044,7 +1292,11 @@ fn layout.stand_layer(me: layout.Box, c: layout.Box, facts: i64, columns: i64, r
     if side < 2 {
       let below = me.y + me.h;
       let above = me.y - h;
-      if side == 0 { if rows < below + h && 0 <= above { above } else { below } } else { if above < 0 { below } else { above } }
+      if side == 0 {
+        if rows < below + h && 0 <= above { above } else { below }
+      } else {
+        if above < 0 { below } else { above }
+      }
     } else {
       me.y
     }
@@ -1053,7 +1305,16 @@ fn layout.stand_layer(me: layout.Box, c: layout.Box, facts: i64, columns: i64, r
   } else {
     layout.begins(rows, h, 2)
   };
-  c with { x = cells.between(0, x, columns - w), y = cells.between(0, y, rows - h), w = w, h = h, x0 = 0, y0 = 0, x1 = columns, y1 = rows }
+  c with {
+    x = cells.between(0, x, columns - w),
+    y = cells.between(0, y, rows - h),
+    w = w,
+    h = h,
+    x0 = 0,
+    y0 = 0,
+    x1 = columns,
+    y1 = rows,
+  }
 }
 
 // ----- All of it -----
@@ -1065,14 +1326,21 @@ proc layout.moved(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, b: layout.Bo
   if dx == 0 && dy == 0 { b } else { b with { x = b.x + dx, y = b.y + dy } }
 }
 
-fn layout.scroll_of(ref v: vec.Vec(layout.Scroll), id: i64, i: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
-  if i < vec.len(v) { if v[i].id == id { v[i].rows } else { layout.scroll_of(v, id, i + 1) } } else { 0 }
+fn layout.scroll_of(ref v: vec.Vec(layout.Scroll), id: i64, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if v[i].id == id { v[i].rows } else { layout.scroll_of(v, id, i + 1) }
+  } else {
+    0
+  }
 }
 
 // The texts of a paragraph with boxes in it, one after the other; each is told where its own begins and ends.
 type layout.Written : Own { written(b: vec.Vec(layout.Box), s: Str) }
 
-proc layout.body_text(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, out: Str, kept: Bool) -> Str {
+proc layout.body_text(
+  ghost M: Type, ref d: draw.Draw(M), n: draw.Node, out: Str, kept: Bool
+) -> Str {
   if n.kind == 1 && 0 <= n.scope && n.scope < vec.len(d.back.store) {
     let end = n.at + draw.size(draw.word(d.back.store[n.scope].body, n.at));
     if kept {
@@ -1087,9 +1355,12 @@ proc layout.body_text(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, out: Str
   }
 }
 
-proc layout.write(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), b: vec.Vec(layout.Box), i: i64) -> layout.Written {
+proc layout.write(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), b: vec.Vec(layout.Box), i: i64
+) -> layout.Written {
   let me = layout.at(b, i);
-  if !(0 <= i && i < vec.len(v)) || !(me.kind == layout.TEXT || me.kind == layout.WORDS || me.kind == layout.PICTURE) {
+  if !(0 <= i && i < vec.len(v))
+    || !(me.kind == layout.TEXT || me.kind == layout.WORDS || me.kind == layout.PICTURE) {
     layout.Written.written(b, "")
   } else if me.kind == layout.TEXT {
     layout.Written.written(b, layout.body_text(d, v[i], "", layout.is_kept(me.words)))
@@ -1114,7 +1385,9 @@ proc layout.write(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node),
 }
 
 // What the facts of a box say about its size: for each box its width or -1, and its height + 1000, or for a layer where it stands, or 0.
-proc layout.own_sizes(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref b: vec.Vec(layout.Box)) -> vec.Vec(i64) {
+proc layout.own_sizes(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref b: vec.Vec(layout.Box)
+) -> vec.Vec(i64) {
   for i in 0..vec.len(v) with out: vec.Vec(i64) = vec.with_capacity(2 * vec.len(v)) {
     let n = v[i];
     if n.kind != 2 {
@@ -1123,7 +1396,13 @@ proc layout.own_sizes(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.No
       let w = layout.px_at(d, n, 1, -1);
       let h = layout.px_at(d, n, 2, -1);
       let layer = layout.at(b, i).layer;
-      let other = if layer == 1 { stage.which_of(d, n, 19) } else if layer == 2 { stage.which_of(d, n, 26) } else { 0 };
+      let other = if layer == 1 {
+        stage.which_of(d, n, 19)
+      } else if layer == 2 {
+        stage.which_of(d, n, 26)
+      } else {
+        0
+      };
       let out = vec.push(out, if w < 0 { -1 } else { layout.across(w) });
       vec.push(out, if h < 0 { other } else { 1000 + layout.down(h) })
     }
@@ -1132,7 +1411,8 @@ proc layout.own_sizes(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.No
 
 // Lays out the picture for a screen of this size.
 proc layout.plan(
-  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref scrolls: vec.Vec(layout.Scroll), columns: i64, rows: i64
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node),
+  ref scrolls: vec.Vec(layout.Scroll), columns: i64, rows: i64
 ) -> layout.Plan {
   let n = vec.len(v);
   let dark = draw.in_dark(d);
@@ -1142,7 +1422,8 @@ proc layout.plan(
     vec.push(b, x with { scrolled = rows })
   };
   let own = layout.own_sizes(d, v, b);
-  let made = for i in 0..n with made: layout.Plan = layout.Plan.plan(b, vec.with_capacity(n), columns, rows) {
+  let made = for i in 0..n
+    with made: layout.Plan = layout.Plan.plan(b, vec.with_capacity(n), columns, rows) {
     let plan(b, texts, columns, rows) = made;
     let written(b, s) = layout.write(d, v, b, i);
     layout.Plan.plan(b, vec.push(texts, s), columns, rows)
@@ -1151,12 +1432,15 @@ proc layout.plan(
   let b = for k in 0..n with b: vec.Vec(layout.Box) = b {
     let i = n - 1 - k;
     let me = layout.at(b, i);
-    let w = if 0 <= i && i < vec.len(texts) && (me.kind == layout.TEXT || me.kind == layout.WORDS || me.kind == layout.PICTURE) {
+    let w = if 0 <= i && i < vec.len(texts)
+      && (me.kind == layout.TEXT || me.kind == layout.WORDS || me.kind == layout.PICTURE) {
       layout.widths_of(texts[i], layout.is_one(me.words), layout.is_kept(me.words))
     } else {
       layout.Widths.widths(0, 0)
     };
-    if me.kind == layout.INSIDE || me.kind == layout.GONE { b } else {
+    if me.kind == layout.INSIDE || me.kind == layout.GONE {
+      b
+    } else {
       let x = layout.wants(b, own, i, w, columns);
       layout.put(b, i, x)
     }
@@ -1166,11 +1450,17 @@ proc layout.plan(
   let b = for i in 0..n with b: vec.Vec(layout.Box) = b { layout.widths(b, own, i, columns) };
   let b = for k in 0..n with b: vec.Vec(layout.Box) = b {
     let i = n - 1 - k;
-    let lines = if layout.at(b, i).kind == layout.FIELD && 0 <= i && i < vec.len(v) { stage.field_lines(d, v[i]) } else { 1 };
+    let lines = if layout.at(b, i).kind == layout.FIELD && 0 <= i && i < vec.len(v) {
+      stage.field_lines(d, v[i])
+    } else {
+      1
+    };
     let h = layout.high(b, own, texts, i, lines, rows);
     let x = layout.at(b, i);
     let w = layout.tall_of(own, i, x, -1, rows);
-    let b = layout.put(b, i, x with { inner = h, tall = layout.clamp(w, if w.is < 0 { h } else { w.is }) });
+    let b = layout.put(
+      b, i, x with { inner = h, tall = layout.clamp(w, if w.is < 0 { h } else { w.is }) }
+    );
     let p = layout.at(b, x.parent);
     let long = 0 < p.unit && layout.scrolls(p.l) && layout.mode(x.l) == 3 && i + 1 < x.next;
     if !(long && 0 <= i && i + 1 < vec.len(v)) {
@@ -1183,10 +1473,16 @@ proc layout.plan(
   let b = layout.put(b, 0, root with { h = rows, x1 = columns, y1 = rows });
   let b = for i in 0..n with b: vec.Vec(layout.Box) = b {
     let me = layout.at(b, i);
-    let me = if me.layer != 0 { layout.stand_layer(layout.at(b, me.parent), me, cells.get(own, 2 * i + 1), columns, rows) } else { me };
+    let me = if me.layer != 0 {
+      layout.stand_layer(layout.at(b, me.parent), me, cells.get(own, 2 * i + 1), columns, rows)
+    } else {
+      me
+    };
     let me = if 0 <= i && i < vec.len(v) { layout.moved(d, v[i], me) } else { me };
     let b = layout.put(b, i, me);
-    if me.kind != layout.BOX { b } else {
+    if me.kind != layout.BOX {
+      b
+    } else {
       match layout.mode(me.l) {
         2 => layout.stand_lines(b, own, i, rows),
         3 => layout.stand_stack(b, own, i, rows),

@@ -556,7 +556,7 @@ pub(crate) fn emit_hold(rt: &mut Runtime, asm: &mut Asm, release: Label) {
 fn attributes(rt: &mut Runtime, asm: &mut Asm, file: To, set: bool, at: i64) {
     match (rt.linux(), set) {
         (true, false) => call(rt, asm, 29, "", &[file, N(0x5401), A(at)]), // TCGETS
-        (true, true) => call(rt, asm, 29, "", &[file, N(0x5402), A(at)]), // TCSETS
+        (true, true) => call(rt, asm, 29, "", &[file, N(0x5402), A(at)]),  // TCSETS
         (false, false) => call(rt, asm, 0, "_tcgetattr", &[file, A(at)]),
         (false, true) => call(rt, asm, 0, "_tcsetattr", &[file, N(0), A(at)]), // TCSANOW
     }

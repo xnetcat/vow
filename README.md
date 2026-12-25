@@ -68,6 +68,7 @@ For a huge `len` the sum `from + len` wraps around to a negative number and pass
 | [Files and network](docs/IO.md) | files, TCP, UDP, [TLS 1.3](docs/TLS.md), an HTTP/1.1 server and client |
 | [Web pages](docs/WEB.md) | a page and its server in one program |
 | [Interfaces](docs/UI.md) | forms, tables, dialogs, dates and charts for pages, and tests of them without a browser |
+| [The terminal](docs/TERMINAL.md) | the same controls in a terminal, questions of scripts, starting other programs |
 | [Library](docs/LIBRARY.md) | vectors, maps, sorting, JSON, CSV, TOML, Markdown, regular expressions, dates, large numbers, gzip |
 | [Tests](docs/TESTING.md) | made-up values that shrink when a test fails, a clock and files that a test sets, every order of threads |
 | [Tools](docs/LANGUAGE.md#10-tools) | formatter, packages, [language server](docs/EDITORS.md), and for [agents](docs/AGENT_SETUP.md) a guide in the compiler and a skill |

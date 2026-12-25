@@ -101,7 +101,8 @@ proc vt.swap(s: vt.Screen, second: Bool) -> vt.Screen {
         now, away, pen, a, b, top, bottom, modes, tabs, title, reply, held, skips, last, keys, bells
       ) => {
         vt.Screen.screen(
-          away, now, pen, other, saved, top, bottom, modes, tabs, title, reply, held, skips, last, keys, bells
+          away, now, pen, other, saved, top, bottom, modes, tabs, title, reply, held, skips, last,
+          keys, bells
         )
       },
     }
@@ -168,7 +169,11 @@ proc vt.set_mode(s: vt.Screen, mode: i64, on: Bool) -> vt.Screen {
     },
     47 => vt.swap(s, on),
     1047 => {
-      let s = if !on && vt.mode(s, 1049) { vt.erase(s, 0, 0, s.now.columns, s.now.rows) } else { s };
+      let s = if !on && vt.mode(s, 1049) {
+        vt.erase(s, 0, 0, s.now.columns, s.now.rows)
+      } else {
+        s
+      };
       vt.swap(s, on)
     },
     1048 => if on { vt.save(s) } else { vt.restore(s) },
@@ -233,7 +238,11 @@ proc vt.next_tab(ref s: vt.Screen, x: i64) -> i64 {
 
 proc vt.last_tab(ref s: vt.Screen, x: i64) -> i64 {
   loop (x: i64 = x - 1) -> i64 {
-    if 0 < x { if cells.get(s.tabs, x) == 1 { break(x) } else { continue(x - 1) } } else { break(0) }
+    if 0 < x {
+      if cells.get(s.tabs, x) == 1 { break(x) } else { continue(x - 1) }
+    } else {
+      break(0)
+    }
   }
 }
 
@@ -241,8 +250,8 @@ proc vt.last_tab(ref s: vt.Screen, x: i64) -> i64 {
 
 // The set of characters for lines that `\x1b(0` turns on, for '`' to '~'.
 const vt.LINES: vec.Table(i64, 31) = [
-  9670, 9618, 9225, 9228, 9229, 9226, 176, 177, 9252, 9227, 9496, 9488, 9484, 9492, 9532, 9146, 9147,
-  9472, 9148, 9149, 9500, 9508, 9524, 9516, 9474, 8804, 8805, 960, 8800, 163, 183
+  9670, 9618, 9225, 9228, 9229, 9226, 176, 177, 9252, 9227, 9496, 9488, 9484, 9492, 9532, 9146,
+  9147, 9472, 9148, 9149, 9500, 9508, 9524, 9516, 9474, 8804, 8805, 960, 8800, 163, 183
 ];
 
 fn vt.drawn(d: i64, c: i64) -> i64 {
@@ -291,7 +300,8 @@ proc vt.print(s: vt.Screen, ref b: Str, i: i64, end: i64, c: i64, whole: Bool) -
     vt.join(s, b, i, end)
   } else {
     let columns = s.now.columns;
-    let s = if vt.mode(s, 7) && (s.pen.full || (width == 2 && s.pen.x + 1 == columns && 1 < columns)) {
+    let s = if vt.mode(s, 7)
+      && (s.pen.full || (width == 2 && s.pen.x + 1 == columns && 1 < columns)) {
       let p = s.pen;
       vt.line_down(s with { pen = p with { x = 0, full = false } })
     } else {
@@ -304,14 +314,18 @@ proc vt.print(s: vt.Screen, ref b: Str, i: i64, end: i64, c: i64, whole: Bool) -
       s
     };
     let next = p.x + width;
-    let pen = if next < columns { p with { x = next, full = false } } else {
+    let pen = if next < columns {
+      p with { x = next, full = false }
+    } else {
       p with { x = columns - 1, full = true }
     };
     let s = s with { pen = pen, last = if whole { c } else { s.last } };
     if whole {
       s with { now = cells.put(s.now, p.x, p.y, cells.safe(c), width, p.look) }
     } else {
-      s with { now = vt.tidy(cells.put_char(s.now, p.x, p.y, b, i, end, width, p.look, 0, columns)) }
+      s with {
+        now = vt.tidy(cells.put_char(s.now, p.x, p.y, b, i, end, width, p.look, 0, columns)),
+      }
     }
   }
 }
@@ -372,7 +386,7 @@ proc vt.new_look(l: cells.Look, ref b: Str, from: i64, end: i64) -> cells.Look w
         4 => {
           let on = cells.param(b, from, end, k, 1, 1) != 0;
           continue(vt.marked(l, if on { cells.UNDERLINED } else { 0 }, cells.UNDERLINED), next)
-        }
+        },
         5 => continue(vt.marked(l, cells.BLINKING, 0), next),
         7 => continue(vt.marked(l, cells.REVERSED, 0), next),
         8 => continue(vt.marked(l, cells.HIDDEN, 0), next),
@@ -388,18 +402,18 @@ proc vt.new_look(l: cells.Look, ref b: Str, from: i64, end: i64) -> cells.Look w
         38 => {
           let colour(c, next) = vt.colour(b, from, end, k, l.ink);
           continue(l with { ink = c }, next)
-        }
+        },
         39 => continue(l with { ink = 0 }, next),
         48 => {
           let colour(c, next) = vt.colour(b, from, end, k, l.paper);
           continue(l with { paper = c }, next)
-        }
+        },
         49 => continue(l with { paper = 0 }, next),
         // The colour of an underline, which is not kept.
         58 => {
           let colour(c, next) = vt.colour(b, from, end, k, 0);
           continue(l, next)
-        }
+        },
         _ => {
           let l = if n in 30..38 {
             l with { ink = cells.number(n - 30) }
@@ -451,11 +465,11 @@ proc vt.clear(s: vt.Screen, how: i64) -> vt.Screen {
     0 => {
       let s = vt.erase(s, p.x, p.y, columns, 1);
       vt.erase(s, 0, p.y + 1, columns, rows)
-    }
+    },
     1 => {
       let s = vt.erase(s, 0, 0, columns, p.y);
       vt.erase(s, 0, p.y, p.x + 1, 1)
-    }
+    },
     2 => vt.erase(s, 0, 0, columns, rows),
     _ => s,
   }
@@ -521,8 +535,16 @@ proc vt.control(s: vt.Screen, ref b: Str, from: i64, end: i64) -> vt.Screen wher
       'C' => vt.at(s, p.x + one, p.y),
       'a' => vt.at(s, p.x + one, p.y),
       'D' => vt.at(s, p.x - one, p.y),
-      'E' => { let s = vt.up_down(s, one); let y = s.pen.y; vt.at(s, 0, y) }
-      'F' => { let s = vt.up_down(s, 0 - one); let y = s.pen.y; vt.at(s, 0, y) }
+      'E' => {
+        let s = vt.up_down(s, one);
+        let y = s.pen.y;
+        vt.at(s, 0, y)
+      },
+      'F' => {
+        let s = vt.up_down(s, 0 - one);
+        let y = s.pen.y;
+        vt.at(s, 0, y)
+      },
       'G' => vt.at(s, one - 1, p.y),
       '`' => vt.at(s, one - 1, p.y),
       'd' => vt.go(s, p.x, one - 1),
@@ -531,11 +553,11 @@ proc vt.control(s: vt.Screen, ref b: Str, from: i64, end: i64) -> vt.Screen wher
       'I' => {
         let x = for i in 0..std.min(one, columns) with x: i64 = p.x { vt.next_tab(s, x) };
         vt.at(s, x, p.y)
-      }
+      },
       'Z' => {
         let x = for i in 0..std.min(one, columns) with x: i64 = p.x { vt.last_tab(s, x) };
         vt.at(s, x, p.y)
-      }
+      },
       'J' => vt.clear(s, n(0, 0)),
       'K' => vt.clear_line(s, n(0, 0)),
       'L' => if s.top <= p.y && p.y < s.bottom {
@@ -550,10 +572,22 @@ proc vt.control(s: vt.Screen, ref b: Str, from: i64, end: i64) -> vt.Screen wher
       } else {
         s
       },
-      'S' => { let top = s.top; vt.scroll(s, top, one) }
-      'T' => { let top = s.top; vt.scroll(s, top, 0 - one) }
-      '@' => { let l = vt.blank(s); s with { now = cells.shift(s.now, p.x, p.y, one, l) } }
-      'P' => { let l = vt.blank(s); s with { now = cells.shift(s.now, p.x, p.y, 0 - one, l) } }
+      'S' => {
+        let top = s.top;
+        vt.scroll(s, top, one)
+      },
+      'T' => {
+        let top = s.top;
+        vt.scroll(s, top, 0 - one)
+      },
+      '@' => {
+        let l = vt.blank(s);
+        s with { now = cells.shift(s.now, p.x, p.y, one, l) }
+      },
+      'P' => {
+        let l = vt.blank(s);
+        s with { now = cells.shift(s.now, p.x, p.y, 0 - one, l) }
+      },
       'X' => vt.erase(s, p.x, p.y, std.min(one, columns), 1),
       'b' => {
         let c = s.last;
@@ -563,9 +597,14 @@ proc vt.control(s: vt.Screen, ref b: Str, from: i64, end: i64) -> vt.Screen wher
         };
         Str.drop(one_text);
         s
-      }
+      },
       'g' => if n(0, 0) == 3 {
-        s with { tabs = { vec.drop(s.tabs); vec.new() } }
+        s with {
+          tabs = {
+            vec.drop(s.tabs);
+            vec.new()
+          },
+        }
       } else {
         s with { tabs = cells.set(s.tabs, p.x, 0) }
       },
@@ -574,7 +613,7 @@ proc vt.control(s: vt.Screen, ref b: Str, from: i64, end: i64) -> vt.Screen wher
       'm' => {
         let l = vt.new_look(p.look, b, from, end);
         s with { pen = p with { look = l } }
-      }
+      },
       'n' => match n(0, 0) {
         5 => vt.say(s, "\x1b[0n"),
         6 => {
@@ -583,14 +622,14 @@ proc vt.control(s: vt.Screen, ref b: Str, from: i64, end: i64) -> vt.Screen wher
           let s = vt.say(s, r);
           Str.drop(r);
           s
-        }
+        },
         _ => s,
       },
       'r' => {
         let top = one - 1;
         let bottom = std.min(rows, if n(1, 0) <= 0 { rows } else { n(1, rows) });
         if top + 1 < bottom { vt.go(s with { top = top, bottom = bottom }, 0, 0) } else { s }
-      }
+      },
       's' => vt.save(s),
       'u' => vt.restore(s),
       'c' => vt.say(s, "\x1b[?62;22c"),
@@ -624,17 +663,17 @@ proc vt.escape(s: vt.Screen, ref b: Str, from: i64, end: i64) -> vt.Screen {
       let rows = s.now.rows;
       vt.Screen.free(s);
       vt.new(columns, rows)
-    }
+    },
     '=' => vt.with_mode(s, 66, true),
     '>' => vt.with_mode(s, 66, false),
     '(' => {
       let d = i64.or(i64.and(p.drawing, 6), if next == '0' { 1 } else { 0 });
       s with { pen = p with { drawing = d } }
-    }
+    },
     ')' => {
       let d = i64.or(i64.and(p.drawing, 5), if next == '0' { 2 } else { 0 });
       s with { pen = p with { drawing = d } }
-    }
+    },
     '#' => if next == '8' {
       let columns = s.now.columns;
       let rows = s.now.rows;
@@ -647,11 +686,16 @@ proc vt.escape(s: vt.Screen, ref b: Str, from: i64, end: i64) -> vt.Screen {
       if (kind == 0 || kind == 2) && next in '0'..='9' {
         let last = if text.byte_at(b, end - 1) == 7 { end - 1 } else { end - 2 };
         let title = text.slice(b, from + 3, last);
-        s with { title = { Str.drop(s.title); title } }
+        s with {
+          title = {
+            Str.drop(s.title);
+            title
+          },
+        }
       } else {
         s
       }
-    }
+    },
     _ => s,
   }
 }
@@ -661,7 +705,10 @@ proc vt.control_byte(s: vt.Screen, b: i64) -> vt.Screen {
   match b {
     7 => s with { bells = s.bells + 1 },
     8 => vt.at(s, p.x - 1, p.y),
-    9 => { let x = vt.next_tab(s, p.x); vt.at(s, x, p.y) }
+    9 => {
+      let x = vt.next_tab(s, p.x);
+      vt.at(s, x, p.y)
+    },
     13 => vt.at(s, 0, p.y),
     14 => s with { pen = p with { drawing = i64.or(p.drawing, 4) } },
     15 => s with { pen = p with { drawing = i64.and(p.drawing, 3) } },
@@ -682,7 +729,12 @@ proc vt.feed(s: vt.Screen, ref more: Str) -> vt.Screen {
   let b = Str.concat(Str.clone(s.held), more);
   // What was looked at before. The character before may be half of the end of a text.
   let known = Str.len(s.held) - 1;
-  let s = s with { held = { Str.drop(s.held); "" } };
+  let s = s with {
+    held = {
+      Str.drop(s.held);
+      ""
+    },
+  };
   let n = Str.len(b);
   let s = loop (s: vt.Screen = s, i: i64 = 0) -> vt.Screen where 0 <= i {
     if i < n && i < Str.len(b) {
@@ -692,8 +744,15 @@ proc vt.feed(s: vt.Screen, ref more: Str) -> vt.Screen {
           more => {
             // An escape character at the end may be half of the end.
             let held = if text.byte_at(b, n - 1) == 27 { "\x1b" } else { "" };
-            break(s with { held = { Str.drop(s.held); held } })
-          }
+            break(
+              s with {
+                held = {
+                  Str.drop(s.held);
+                  held
+                },
+              }
+            )
+          },
           whole(end) => if i < end { continue(s with { skips = false }, end) } else { break(s) },
           broken(end) => {
             let s = s with { skips = false };
@@ -703,7 +762,14 @@ proc vt.feed(s: vt.Screen, ref more: Str) -> vt.Screen {
       } else if c == 27 {
         match cells.sequence(b, i, known) {
           more => if n - i <= vt.MOST {
-            break(s with { held = { Str.drop(s.held); text.slice(b, i, n) } })
+            break(
+              s with {
+                held = {
+                  Str.drop(s.held);
+                  text.slice(b, i, n)
+                },
+              }
+            )
           } else if text.byte_at(b, i + 1) == '[' {
             // No order is so long.
             continue(s, i + 2)
@@ -726,7 +792,14 @@ proc vt.feed(s: vt.Screen, ref more: Str) -> vt.Screen {
         let c = vt.drawn(s.pen.drawing, c);
         continue(vt.print(s, b, i, i + 1, c, true), i + 1)
       } else if cells.is_begun(b, i) {
-        break(s with { held = { Str.drop(s.held); text.slice(b, i, n) } })
+        break(
+          s with {
+            held = {
+              Str.drop(s.held);
+              text.slice(b, i, n)
+            },
+          }
+        )
       } else {
         let char(c, next) = unicode.at(b, i);
         // Bytes 128 to 159 as characters are orders of a kind that nobody uses in UTF-8.
@@ -756,7 +829,10 @@ proc vt.show(ref s: vt.Screen) -> Str { cells.show(s.now) }
 
 // Whether `what` is to be seen, on one row.
 proc vt.has(ref s: vt.Screen, ref what: Str) -> Bool {
-  match cells.find(s.now, what) { none => false, at(x, y) => true }
+  match cells.find(s.now, what) {
+    none => false,
+    at(x, y) => true,
+  }
 }
 
 // What the terminal has answered since this was called the last time. A program gets it as input.
@@ -764,7 +840,15 @@ type vt.Answers : Own { answers(screen: vt.Screen, text: Str) }
 
 fn vt.answers(s: vt.Screen) -> vt.Answers {
   let r = Str.clone(s.reply);
-  vt.Answers.answers(s with { reply = { Str.drop(s.reply); "" } }, r)
+  vt.Answers.answers(
+    s with {
+      reply = {
+        Str.drop(s.reply);
+        ""
+      },
+    },
+    r
+  )
 }
 
 // The window has another size. On the first screen the row of the cursor stays in it.
@@ -779,7 +863,10 @@ proc vt.resize(s: vt.Screen, columns: i64, rows: i64) -> vt.Screen {
   let s = s with {
     now = cells.resized(s.now, columns, rows, up, cells.plain()),
     other = cells.resized(s.other, columns, rows, up_other, cells.plain()),
-    tabs = { vec.drop(s.tabs); vt.stops(columns) },
+    tabs = {
+      vec.drop(s.tabs);
+      vt.stops(columns)
+    },
     top = 0,
     bottom = rows,
     pen = p with { y = p.y - up, full = false },
@@ -809,7 +896,9 @@ proc vt.mods_of(ref name: Str) -> vt.Mods {
       };
       let long = option.or(text.find_byte(rest, '+', 0), 0);
       Str.drop(rest);
-      if bit != 0 && 0 < long && long < 10 { continue(std.max(0, from + long + 1), i64.or(bits, bit)) } else {
+      if bit != 0 && 0 < long && long < 10 {
+        continue(std.max(0, from + long + 1), i64.or(bits, bit))
+      } else {
         break(vt.Mods.mods(bits, from))
       }
     } else {
@@ -873,7 +962,11 @@ proc vt.key(ref s: vt.Screen, ref name: Str) -> Str {
         $"\x1b[{c};{bits + 1}u"
       } else {
         let out = if i64.and(bits, 2) == 0 { "" } else { "\x1b" };
-        if i64.and(bits, 4) != 0 && c in 64..127 { text.push_byte(out, i64.and(c, 31)) } else { Str.concat(out, key) }
+        if i64.and(bits, 4) != 0 && c in 64..127 {
+          text.push_byte(out, i64.and(c, 31))
+        } else {
+          Str.concat(out, key)
+        }
       }
     },
   };

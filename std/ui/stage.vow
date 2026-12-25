@@ -548,7 +548,9 @@ proc stage.without(ghost M: Type, v: vec.Vec(stage.Wait(M)), ref name: Str) -> v
 proc stage.keep_rest(
   ghost M: Type, rest: vec.Vec(ui.Effect(M)), effects: vec.Vec(ui.Effect(M))
 ) -> vec.Vec(ui.Effect(M)) {
-  loop (v: vec.Vec(ui.Effect(M)) = effects, rest: vec.Vec(ui.Effect(M)) = rest) -> vec.Vec(ui.Effect(M)) {
+  loop (v: vec.Vec(ui.Effect(M)) = effects, rest: vec.Vec(ui.Effect(M)) = rest) -> vec.Vec(
+    ui.Effect(M)
+  ) {
     if 0 < vec.len(v) {
       let removed(v, e) = vec.remove(v, 0);
       if option.is_some(e.answer) || e.kind == 7 || (e.kind == 16 && e.number == 0) {
@@ -603,7 +605,9 @@ proc stage.effects(
                   i + 1,
                   vec.push(
                     waits,
-                    stage.Wait.wait(kind, Str.clone(effects[i].name), a, b, c, due, every, ok, failed)
+                    stage.Wait.wait(
+                      kind, Str.clone(effects[i].name), a, b, c, due, every, ok, failed
+                    ),
                   ),
                 )
               },
@@ -1596,8 +1600,8 @@ fn stage.fire(ghost M: Type, v: vec.Vec(stage.Wait(M)), i: i64, good: Bool) -> s
           if every == 0 && kind != 4 {
             Str.drop(name);
             Str.drop(a);
-      Str.drop(b);
-      Str.drop(c);
+            Str.drop(b);
+            Str.drop(c);
             stage.Fired.fired(v, m, due)
           } else {
             stage.Fired.fired(
@@ -1624,7 +1628,9 @@ proc stage.finish(
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> stage.Stage(S, M) {
   match s {
-    stage(state, d, was, waits, focus, backs, wanted, rest, trouble) => match stage.fire(waits, i, good) {
+    stage(state, d, was, waits, focus, backs, wanted, rest, trouble) => match stage.fire(
+      waits, i, good
+    ) {
       fired(waits, m, at) => stage.send(
         stage.Stage.stage(state, d, now, waits, focus, backs, wanted, rest, trouble), m,
         stage.input(answer, 0, 0, 0, -1, now), update, show
@@ -1751,8 +1757,8 @@ proc stage.act(
           let screen = draw.get(d, draw.SCREEN());
           stage.redraw(
             stage.Stage.stage(
-              state, draw.ready(d, now, width, height, screen), now, waits, focus, backs, wanted, rest,
-              trouble
+              state, draw.ready(d, now, width, height, screen), now, waits, focus, backs, wanted,
+              rest, trouble
             ),
             show
           )

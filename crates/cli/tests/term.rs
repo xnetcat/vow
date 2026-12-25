@@ -4,7 +4,8 @@
 mod outside;
 
 use outside::*;
-use std::process::Stdio;
+use std::path::Path;
+use std::process::{Command, Stdio};
 
 const NATIVE: [Target; 2] = [Target::Native, Target::Plain];
 
@@ -106,14 +107,200 @@ fn elsewhere_it_is_an_error() {
     let want = "error(38)\n38\nfalse\n";
     let (mut it, _) = p.interpret(|_| {});
     assert_eq!(String::from_utf8_lossy(&it.take_output()), want);
-    let ran = run(&mut p.command(Target::Wasm), b"");
+    // `std/process.vow` feeds and reads a program from two threads.
+    let ran = run(Command::new("node").arg(root().join("crates/cli/tests/program.mjs")).arg(p.build(Target::Wasm)), b"");
     assert_eq!((ran.text(), ran.status), (want, Some(0)), "{}", String::from_utf8_lossy(&ran.stderr));
     // A session of its own has no terminal, whatever this test has.
     for target in NATIVE {
         let held = program("crates/cli/tests/outside/held.vow").build(target);
-        let text = "import \"std/process.vow\";\nproc main() -> i64 { match process.output(process.session(process.shell(\"exec $HELD\"))) {\
+        let text =
+            "import \"std/process.vow\";\nproc main() -> i64 { match process.output(process.session(process.shell(\"exec $HELD\"))) {\
              ok(end, out, errors) => { print_line(end); std.print(out); Str.drop(errors) } error(code) => print_line(code) }; 0 }\n";
         let ran = run(source("session.vow", text).command(target).env("HELD", held).stderr(Stdio::null()), b"");
         assert_eq!((ran.text(), ran.status), ("exited(3)\nno terminal: 25\n", Some(0)), "{target:?}");
     }
+}
+
+/// Runs `program` in a terminal of 60 columns and 14 rows, unless `size` says something else, and does `steps` (`outside/drive.vow`).
+fn driven(size: &str, steps: &[&str], program: &Path, args: &[&str], dir: &Path) -> String {
+    let mut drive = self::program("crates/cli/tests/outside/drive.vow").command(Target::Native);
+    let ran = run(
+        drive.arg(size).args(steps).arg("--").arg(program).args(args).env("TERM", "xterm-256color").env_remove("NO_COLOR").current_dir(dir),
+        b"",
+    );
+    assert_eq!(ran.status, Some(0), "{steps:?}: {}{}", ran.text(), String::from_utf8_lossy(&ran.stderr));
+    ran.text().to_string()
+}
+
+const AS_BEFORE: &str = "screen false, mouse false, cursor true, wraps true\n";
+
+/// A directory of its own for the files of a test.
+fn folder(name: &str) -> std::path::PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("term-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("directory");
+    dir
+}
+
+/// `std/prompt.vow` with a person at a terminal, and with a pipe.
+#[test]
+fn questions_of_a_script() {
+    for target in NATIVE {
+        let asks = program("crates/cli/tests/outside/prompt.vow").build(target);
+        let ran = run(Command::new(&asks).arg("drive").arg(&asks), b"");
+        let text = ran.text();
+        assert!(ran.status == Some(0) && text.ends_with("exited(0)\n"), "{text}");
+        assert!(!text.contains("geheim"), "a secret is not shown:\n{text}");
+        for want in ["said Ada", "said Köln", "true", "Built", "Not sent"] {
+            assert!(text.contains(want), "{want}:\n{text}");
+        }
+        let ran = run(&mut Command::new(&asks), b"Bob\n\nsecret\nno\ngreen\n4\n");
+        assert!(ran.status == Some(0) && ran.text().contains("said Bob"), "{}", ran.text());
+        // Nobody answers: every question ends.
+        let ran = run(&mut Command::new(&asks), b"");
+        assert!(ran.status == Some(0) && ran.text().contains("nothing\n"), "{}", ran.text());
+    }
+}
+
+/// Killed, told to end, and with other sizes while it draws, a program of `std/tui.vow` leaves the terminal as it was.
+#[test]
+fn an_interface_that_is_disturbed() {
+    let dir = folder("disturbed");
+    for i in 0..300 {
+        std::fs::write(dir.join(format!("file{i}")), "x\n".repeat(200)).expect("write");
+    }
+    let files = program("examples/tui/files.vow").build(Target::Native);
+    let at = dir.to_str().expect("a path");
+    for (signal, end) in [("!9", "killed(9)\n"), ("!15", "killed(15)\n"), ("!1", "killed(1)\n")] {
+        assert_eq!(driven("60x14", &["+file0", signal], &files, &[at], &dir), format!("{AS_BEFORE}{end}"));
+    }
+    let mut steps = vec!["+file0"];
+    for size in ["%1x1", "%200x60", "%2x1", "%1x40", "%61x3", "%9x9", "%300x100", "%30x5"] {
+        steps.extend([size, "ArrowDown", "PageDown"]);
+    }
+    steps.extend(["%1x1", "quiet", "ArrowDown", "@0,0", "quiet", "%60x14", "Home", "+file0 ", "Ctrl+c"]);
+    assert_eq!(driven("60x14", &steps, &files, &[at], &dir), format!("{AS_BEFORE}exited(0)\n"));
+    std::fs::remove_dir_all(dir).expect("remove");
+}
+
+/// `examples/tui/files.vow`: a folder is made and removed, a file gets another name but not one that is taken, and orders for the terminal in a name are shown.
+#[test]
+fn the_example_with_files() {
+    let dir = folder("files");
+    std::fs::write(dir.join("a.txt"), "first\n\x1b[2Jsecond \x1b]0;title\x07").expect("write");
+    std::fs::write(dir.join("b.txt"), "other").expect("write");
+    std::fs::write(dir.join("c\x1b[31md"), b"no\0text").expect("write");
+    let files = program("examples/tui/files.vow").build(Target::Native);
+    let steps = [
+        "+a.txt",
+        "+first",
+        "ArrowDown",
+        "+other",
+        "r",
+        "+Another name",
+        "Ctrl+a",
+        "Delete",
+        "Delete",
+        "Delete",
+        "Delete",
+        "Delete",
+        "=a.txt",
+        "Enter",
+        "+this name is taken",
+        "Home",
+        "Delete",
+        "=e",
+        "Enter",
+        "-Another name",
+        "+e.txt",
+        "n",
+        "+A new folder",
+        "=new",
+        "Enter",
+        "-A new folder",
+        "+(Enter opens this folder.)",
+        "Enter",
+        "+files/new",
+        "Backspace",
+        "-files/new",
+        "+folder",
+        "Delete",
+        "+Remove new?",
+        "Tab",
+        "Enter",
+        "-folder",
+        "Home",
+        "ArrowDown",
+        "+This is no text",
+        "show",
+        "q",
+    ];
+    let shown = driven("80x20", &steps, &files, &[dir.to_str().expect("a path")], &dir);
+    assert!(shown.ends_with(&format!("{AS_BEFORE}exited(0)\n")) && !shown.contains('\x1b'), "{shown}");
+    let mut names: Vec<String> =
+        std::fs::read_dir(&dir).expect("read").map(|e| e.expect("entry").file_name().into_string().expect("text")).collect();
+    names.sort();
+    assert_eq!(names, ["a.txt", "c\x1b[31md", "e.txt"], "{shown}");
+    assert_eq!(std::fs::read(dir.join("e.txt")).expect("read"), b"other");
+    std::fs::remove_dir_all(dir).expect("remove");
+}
+
+/// `examples/tui/chat.vow`: two people, and somebody who writes orders for the terminal into the room.
+#[test]
+fn the_example_with_two_people() {
+    let dir = folder("chat");
+    let room = dir.join("room");
+    std::fs::write(&room, "Eve\t\x1b[2J\x1b[1;1Hgone\x07 \u{202e}olleh\nhalf a li").expect("write");
+    let chat = program("examples/tui/chat.vow").build(Target::Native);
+    std::thread::scope(|s| {
+        let ada = s.spawn(|| {
+            driven(
+                "60x12",
+                &["+Eve", "+Say something", "quiet", "=Hello, Bob", "Enter", "+Hello, Ada", "show", "Ctrl+c"],
+                &chat,
+                &["Ada", "room"],
+                &dir,
+            )
+        });
+        let bob = s
+            .spawn(|| driven("40x9", &["+Hello, Bob", "=Hello, Ada", "Enter", "+Bob Hello, Ada", "Ctrl+c"], &chat, &["Bob", "room"], &dir));
+        assert_eq!(bob.join().expect("Bob"), format!("{AS_BEFORE}exited(0)\n"));
+        let shown = ada.join().expect("Ada");
+        assert!(shown.contains("Eve") && shown.contains("gone") && !shown.contains(['\x1b', '\x07', '\u{202e}']), "{shown}");
+    });
+    assert!(std::fs::read_to_string(&room).expect("read").ends_with("half a liAda\tHello, Bob\nBob\tHello, Ada\n"));
+    std::fs::remove_dir_all(dir).expect("remove");
+}
+
+/// `examples/tui/processes.vow` finds a program that this test has started, and stops it.
+#[test]
+fn the_example_that_stops_a_program() {
+    let dir = folder("processes");
+    let name = format!("nap{}", std::process::id());
+    let sleeps = source("nap.vow", "import \"std/time.vow\";\nproc main() -> i64 { time.sleep(300000000000); 0 }\n").build(Target::Native);
+    std::os::unix::fs::symlink(sleeps, dir.join(&name)).expect("link");
+    let mut child = Command::new(dir.join(&name)).spawn().expect("start");
+    let processes = program("examples/tui/processes.vow").build(Target::Native);
+    let (search, asks) = (format!("={name}"), format!("+Stop {name}?"));
+    let steps = [
+        "+programs",
+        "/",
+        &search,
+        "+1 programs",
+        "Tab",
+        "ArrowDown",
+        "+Delete stops it",
+        "Delete",
+        &asks,
+        "Tab",
+        "Enter",
+        "+was asked to end",
+        "q",
+    ];
+    let shown = driven("90x20", &steps, &processes, &[], &dir);
+    let _ = child.kill();
+    let end = child.wait().expect("wait");
+    assert_eq!(shown, format!("{AS_BEFORE}exited(0)\n"));
+    assert_eq!(std::os::unix::process::ExitStatusExt::signal(&end), Some(15));
+    std::fs::remove_dir_all(dir).expect("remove");
 }

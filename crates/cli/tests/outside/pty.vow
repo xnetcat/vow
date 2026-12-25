@@ -20,7 +20,10 @@ proc show(ref p: pty.Pty) {
 proc sh(script: Str, held: Str) -> pty.Pty {
   match pty.start(process.arg(process.shell(script), held), 60, 20) {
     ok(p) => p,
-    error(code) => { print_line($"error {code}"); process.exit(pty.Pty, 1) }
+    error(code) => {
+      print_line($"error {code}");
+      process.exit(pty.Pty, 1)
+    },
   }
 }
 
@@ -87,7 +90,10 @@ proc small(ref held: Str) {
     error(code) => print_line(code),
     ok(p) => {
       let p = pty.settle(p, 300000000);
-      pty.write(p, "\x1b[\x1b]\x1b[999999999999999999999;;;:::~\x1b[<9999999999999999;-1;M\x00\xff\xfe\x1b[M\x1b[200~never\x1b\x1b\x1b[A\x1bO");
+      pty.write(
+        p,
+        "\x1b[\x1b]\x1b[999999999999999999999;;;:::~\x1b[<9999999999999999;-1;M\x00\xff\xfe\x1b[M\x1b[200~never\x1b\x1b\x1b[A\x1bO",
+      );
       let p = pty.settle(p, 1500000000);
       let p = pty.resize(p, 100, 30);
       let p = pty.wait_text(p, "size", LONG);
@@ -111,8 +117,11 @@ proc gone(ref held: Str) {
       match process.wait_until(child, s) {
         // Whoever begins a session is told with a signal, others by reading.
         ended(e) => print_line(e == process.End.killed(1) || e == process.End.exited(4)),
-        running(c) => { print_line("still there"); process.stop(c, 1); }
-      };
+        running(c) => {
+          print_line("still there");
+          process.stop(c, 1);
+        },
+      }
       task.drop(s)
     },
   }
@@ -130,10 +139,10 @@ proc main() -> i64 {
           "gone" => gone(v[1]),
           _ => Unit.unit,
         }
-      };
+      }
       vec.free_all(v, Str.drop)
-    }
+    },
     error(code) => Unit.unit,
-  };
+  }
   0
 }

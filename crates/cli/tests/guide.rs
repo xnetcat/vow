@@ -576,6 +576,28 @@ fn the_text_on_tls_checks_and_names_what_is_there() {
     assert!(seen >= 20, "{seen} names");
 }
 
+/// The samples of docs/TERMINAL.md, and every name of a function that it gives in code font.
+#[test]
+fn the_text_on_terminals_checks_and_names_what_is_there() {
+    let text = doc("TERMINAL.md");
+    let (good, _) = check_samples("terminal-doc", &text);
+    assert!(good >= 5, "{good} samples");
+    let modules = ["process", "prompt", "term", "tui", "pty", "vt", "cells"];
+    let source = |m: &str| std::fs::read_to_string(root().join(format!("std/{m}.vow"))).expect("module");
+    let names: Vec<String> = modules.iter().flat_map(|m| declarations(&source(m))).map(|(name, _)| name).collect();
+    let mut seen = 0;
+    let prose: String = text.split("```").step_by(2).collect();
+    for code in prose.split('`').skip(1).step_by(2) {
+        let name = code.split('(').next().unwrap_or(code);
+        let Some((module, rest)) = name.split_once('.') else { continue };
+        if modules.contains(&module) && !["vow", "rs"].contains(&rest) {
+            assert!(names.iter().any(|n| n == name), "docs/TERMINAL.md names `{name}`, which is not declared");
+            seen += 1;
+        }
+    }
+    assert!(seen >= 40, "{seen} names");
+}
+
 /// Every `module.name` that docs/IO.md gives in code font is declared, and it says how
 /// many declarations are trusted.
 #[test]

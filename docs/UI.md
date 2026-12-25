@@ -436,4 +436,4 @@ A list of 100,000 messages has about 230 elements on the page.
 - `draw.each` keeps a line only in its own list. One that moves to another list is made anew.
 - There is no field for formatted text and none for files.
 - The controls speak English where they have words of their own: the names of months and "The month before", "Keep it".
-- Windows outside of a browser do not exist yet. [`internals/ui.md`](internals/ui.md) says what a screen has to do.
+- There are two screens, the browser and the terminal ([`TERMINAL.md`](TERMINAL.md#programs-that-fill-the-terminal)), and no windows of an operating system. [`internals/ui.md`](internals/ui.md) says what a screen has to do.

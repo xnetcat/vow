@@ -699,7 +699,7 @@ impl World {
             // There are no other programs, and no terminals.
             SysOp::Spawn | SysOp::Pty => Err(38),
             SysOp::Wait => Err(10), // ECHILD
-            SysOp::Kill => Err(3), // ESRCH
+            SysOp::Kill => Err(3),  // ESRCH
             SysOp::Getpid => Ok(1),
             SysOp::Screen | SysOp::Hold => self.kind(a[0]).and(Err(25)), // ENOTTY
             SysOp::Release => Ok(0),

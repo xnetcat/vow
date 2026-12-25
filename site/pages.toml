@@ -114,6 +114,14 @@ from = ["docs/UI.md"]
 
 [[page]]
 group = "Guide"
+title = "Programs and terminals"
+url = "terminal"
+about = "Starting other programs, questions of scripts, and interfaces that fill the terminal, with tests."
+when = "you start a program, ask the user something, or draw in a terminal"
+from = ["docs/TERMINAL.md"]
+
+[[page]]
+group = "Guide"
 title = "Requests, timers, storage"
 url = "web-effects"
 about = "What a page does besides drawing, and work in the background."

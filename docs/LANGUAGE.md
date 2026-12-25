@@ -18,6 +18,7 @@ own document:
 | [`VECTORS.md`](VECTORS.md) | which loops become vector loops, arrays of narrow numbers |
 | [`WEB.md`](WEB.md) | pages in the browser, JSON, the server's part |
 | [`UI.md`](UI.md) | interfaces from controls, and tests of them |
+| [`TERMINAL.md`](TERMINAL.md) | starting programs, questions of a script, programs that fill the terminal |
 | [`internals/`](internals/) | how threads share the runtime, the vector pass, the Wasm emitter, speed of the library |
 
 The declarations of the builtins and `std/std.vow` are listed at the [end](#reference-every-operator-builtin-and-form).
@@ -544,7 +545,7 @@ The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, 
 ([`LIBRARY.md`](LIBRARY.md)), `zone`, `dates`, `cron`, `unicode`, `yaml`, `pack`, `msgpack`, `cbor`, `protobuf`, `xml`, `jwt`, `rational`, `matrix`, `stats`, `fft`, `graph`, `lru`, `trie`, `bloom`, `fuzzy`, `rrule`, `grammar`, `jsonrpc`
 ([`DATA.md`](DATA.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
 ([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
-([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), and those in the directory `ui` ([`UI.md`](UI.md)).
+([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), those in the directory `ui` ([`UI.md`](UI.md)), and `process`, `prompt`, `term`, `tui` with its directory, `pty`, `vt`, `cells` ([`TERMINAL.md`](TERMINAL.md)).
 
 ### 4.3 Packages
 
@@ -614,8 +615,9 @@ A proc can reach the system it runs on only through procs of the library, an `ex
 | `threads` | `par let`, `spawn` |
 | `input`, `output` | opens the standard input; prints, or opens the standard output or error |
 | `host` | calls an `extern proc`, which can do anything |
+| `programs` | starts other programs, which can do anything, or sends them signals |
 
-A program in Vow cannot start other processes. A proc reaches what every proc reaches that its text mentions: called, given to
+A proc reaches what every proc reaches that its text mentions: called, given to
 another proc or stored, also in a branch that is never taken. So the answer can say too much, but never too little. A proc that
 comes in as an argument counts where it is mentioned, not where it is called. A file or connection counts where it is opened, not
 where it is used; `fs.open_with` with flags that are not a number in the call counts as reading and writing. The secret of the maps (`std/table.vow`),

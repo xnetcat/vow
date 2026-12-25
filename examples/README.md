@@ -56,6 +56,9 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `fetch.vow` | fetches an `http://` or `https://` address to a file, and checks the server's certificate |
 | `crawl.vow` | finds the broken links of a site, several pages at a time, with a time limit and an end at Ctrl-C (`std/task.vow`); without an address it serves a small site itself |
 | `webapp/` | a task list for a crew: one program for the server and one for the browser, which share the jobs, their rules and the view; the first page is HTML, the browser goes on with it; adding, changing, ordering, filtering, dragging, work without a connection |
+| `tui/processes.vow` | in the terminal: the programs that run, sorted and searched, with a chart, and a way to stop one |
+| `tui/files.vow` | in the terminal: a folder and what is in the chosen file, new folders, other names, removing |
+| `tui/chat.vow` | in the terminal: a chat through a file that several people have open |
 | `times.vow` | arguments declared and read with `std/args.vow`: a flag, options with text and with a number, `--help`, and what is said when they are wrong |
 | `links.vow` | regular expressions with `std/regex.vow`: the links and the headings of a Markdown text, and the text as HTML |
 | `pages.vow` | a small site from Markdown files with `std/md.vow`: links between the files, a table of contents, headings that link to themselves |

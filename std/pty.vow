@@ -27,7 +27,10 @@ type pty.Pair : Own { ok(outside: io.Handle, inside: io.Handle), error(code: i64
 
 proc pty.open(columns: i64, rows: i64) -> pty.Pair {
   match pty.open_once(Bytes.new(8, 0)) {
-    error(b, code) => { Bytes.drop(b); pty.Pair.error(code) }
+    error(b, code) => {
+      Bytes.drop(b);
+      pty.Pair.error(code)
+    },
     ok(b, outside, inside) => {
       Bytes.drop(b);
       term.resize(outside, columns, rows);
@@ -36,9 +39,7 @@ proc pty.open(columns: i64, rows: i64) -> pty.Pair {
   }
 }
 
-type pty.Pty : Own {
-  pty(outside: io.Handle, child: process.Child, screen: vt.Screen, over: Bool),
-}
+type pty.Pty : Own { pty(outside: io.Handle, child: process.Child, screen: vt.Screen, over: Bool) }
 
 type pty.Started : Own { ok(p: pty.Pty), error(code: i64) }
 
@@ -46,7 +47,10 @@ type pty.Started : Own { ok(p: pty.Pty), error(code: i64) }
 // unless the command says another one after this.
 proc pty.start(c: process.Command, columns: i64, rows: i64) -> pty.Started {
   match pty.open(columns, rows) {
-    error(code) => { process.free(c); pty.Started.error(code) }
+    error(code) => {
+      process.free(c);
+      pty.Started.error(code)
+    },
     ok(outside, inside) => {
       let own = !process.is_set(c.settings, 0, "TERM=");
       let c = if own { process.env(c, "TERM", "xterm-256color") } else { c };
@@ -63,7 +67,10 @@ proc pty.start(c: process.Command, columns: i64, rows: i64) -> pty.Started {
           // A session, whose terminal is the input.
           let c = process.with_how(process.errors_to(c, process.Stream.with_output), 5);
           match process.start(c) {
-            error(code) => { io.close(outside); pty.Started.error(code) }
+            error(code) => {
+              io.close(outside);
+              pty.Started.error(code)
+            },
             ok(child) => pty.Started.ok(pty.Pty.pty(outside, child, vt.new(columns, rows), false)),
           }
         },
@@ -103,7 +110,9 @@ proc pty.paste(ref p: pty.Pty, ref what: Str) -> io.Done {
 proc pty.answer(p: pty.Pty) -> pty.Pty {
   let pty(outside, child, screen, over) = p;
   let answers(screen, s) = vt.answers(screen);
-  if Str.len(s) != 0 { io.write_all(outside, s); }
+  if Str.len(s) != 0 {
+    io.write_all(outside, s);
+  }
   Str.drop(s);
   pty.Pty.pty(outside, child, screen, over)
 }
@@ -145,7 +154,11 @@ proc pty.wait_text(p: pty.Pty, ref what: Str, ns: i64) -> pty.Pty {
   let end = task.in_ns(ns);
   loop (p: pty.Pty = p) -> pty.Pty {
     let left = end - time.monotonic();
-    if vt.has(p.screen, what) || p.over || left <= 0 { break(p) } else { continue(pty.step(p, left)) }
+    if vt.has(p.screen, what) || p.over || left <= 0 {
+      break(p)
+    } else {
+      continue(pty.step(p, left))
+    }
   }
 }
 

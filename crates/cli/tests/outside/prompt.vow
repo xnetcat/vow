@@ -7,11 +7,23 @@ import "std/time.vow";
 const LONG: i64 = 20000000000;
 
 proc options() -> vec.Vec(Str) {
-  vec.push(vec.push(vec.push(vec.push(vec.new(Str), "red"), "green\x1b[2J"), "blue, 日本語 and more words than fit into the line"), "black")
+  vec.push(
+    vec.push(
+      vec.push(vec.push(vec.new(Str), "red"), "green\x1b[2J"),
+      "blue, 日本語 and more words than fit into the line"
+    ),
+    "black"
+  )
 }
 
 proc said(a: prompt.Answer) {
-  match a { said(s) => { print_line($"said {s}"); Str.drop(s) } nothing => std.print("nothing\n") }
+  match a {
+    said(s) => {
+      print_line($"said {s}");
+      Str.drop(s)
+    },
+    nothing => std.print("nothing\n"),
+  }
 }
 
 proc asks() {
@@ -30,7 +42,11 @@ proc asks() {
   prompt.failed(s, "Not sent")
 }
 
-proc show(ref p: pty.Pty) { let s = vt.show(p.screen); std.print($"{s}-----\n"); Str.drop(s) }
+proc show(ref p: pty.Pty) {
+  let s = vt.show(p.screen);
+  std.print($"{s}-----\n");
+  Str.drop(s)
+}
 
 proc drives(path: Str) {
   match pty.start(process.command(path), 40, 12) {
@@ -70,7 +86,10 @@ proc drives(path: Str) {
 
 proc main() -> i64 {
   match env.args() {
-    error(code) => { asks(); 0 }
+    error(code) => {
+      asks();
+      0
+    },
     ok(names) => {
       let v = text.to_vec(names);
       if 1 < vec.len(v) { drives(Str.clone(v[1])) } else { asks() }

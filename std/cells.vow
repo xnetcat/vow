@@ -185,7 +185,8 @@ const cells.LONGEST: i64 = 64;
 // The character of `s` from `i` to `end` at `x`, if it lies from column `from` on and before column `to`. Of a wide one that does not, the
 // half that does is a space.
 proc cells.put_char(
-  g: cells.Grid, x: i64, y: i64, ref s: Str, i: i64, end: i64, width: i64, l: cells.Look, from: i64, to: i64
+  g: cells.Grid, x: i64, y: i64, ref s: Str, i: i64, end: i64, width: i64, l: cells.Look, from: i64,
+  to: i64
 ) -> cells.Grid {
   if width <= 0 || x + width <= from || to <= x || !(0 <= i && i < Str.len(s)) {
     g
@@ -287,7 +288,7 @@ proc cells.shade(
         let paint = cells.paint(
           cells.Look.look(
             if ink < 0 { ink0 } else { ink }, if paper < 0 { paper0 } else { paper }, 0
-          )
+          ),
         );
         let c = cells.get(g.chars, i);
         continue(cells.raw(g, i, c, paint, i64.or(marks0, marks)), x + 1, y)
@@ -391,7 +392,9 @@ proc cells.resized(g: cells.Grid, columns: i64, rows: i64, up: i64, l: cells.Loo
           let c = cells.get(g.chars, j);
           // The first half of a wide character that loses the second one.
           let whole = x + 1 < columns || !(x + 1 < g.columns && cells.get(g.chars, j + 1) == -1);
-          cells.raw(r, i, if whole { c } else { ' ' }, cells.get(g.paints, j), cells.get(g.marks, j))
+          cells.raw(
+            r, i, if whole { c } else { ' ' }, cells.get(g.paints, j), cells.get(g.marks, j)
+          )
         } else {
           cells.raw(r, i, ' ', paint, l.marks)
         };
@@ -407,14 +410,21 @@ proc cells.resized(g: cells.Grid, columns: i64, rows: i64, up: i64, l: cells.Loo
   vec.drop(chars);
   vec.drop(paints);
   vec.drop(marks);
-  r with { more = { vec.free_all(r.more, Str.drop); more } }
+  r with {
+    more = {
+      vec.free_all(r.more, Str.drop);
+      more
+    },
+  }
 }
 
 // Forgets the texts that no cell has any more.
 proc cells.tidy(g: cells.Grid) -> cells.Grid {
   let grid(columns, rows, chars, paints, marks, more) = g;
   let n = vec.len(chars);
-  let g = loop (chars: vec.Vec(i64) = chars, kept: vec.Vec(Str) = vec.new(), i: i64 = 0) -> cells.Grid {
+  let g = loop (
+    chars: vec.Vec(i64) = chars, kept: vec.Vec(Str) = vec.new(), i: i64 = 0
+  ) -> cells.Grid {
     if i < n {
       let k = -2 - cells.get(chars, i);
       if 0 <= k && k < vec.len(more) {
@@ -429,7 +439,16 @@ proc cells.tidy(g: cells.Grid) -> cells.Grid {
     }
   };
   vec.free_all(more, Str.drop);
-  g with { paints = { vec.drop(g.paints); paints }, marks = { vec.drop(g.marks); marks } }
+  g with {
+    paints = {
+      vec.drop(g.paints);
+      paints
+    },
+    marks = {
+      vec.drop(g.marks);
+      marks
+    },
+  }
 }
 
 // ----- Orders for a terminal, and its answers -----
@@ -461,7 +480,11 @@ fn cells.string_end(ref s: Str, i: i64) -> cells.Sequence where 0 <= i decreases
       cells.Sequence.broken(i + 1)
     } else if b == 27 {
       if i + 1 < Str.len(s) {
-        if text.byte_at(s, i + 1) == '\\' { cells.Sequence.whole(i + 2) } else { cells.Sequence.broken(i) }
+        if text.byte_at(s, i + 1) == '\\' {
+          cells.Sequence.whole(i + 2)
+        } else {
+          cells.Sequence.broken(i)
+        }
       } else {
         cells.Sequence.more
       }
@@ -504,7 +527,11 @@ fn cells.is_begun(ref b: Str, i: i64) -> Bool {
   let n = Str.len(b) - i;
   let a = text.byte_at(b, i);
   let tail = fn(k: i64) => n <= k || i64.and(text.byte_at(b, i + k), 192) == 128;
-  n < 4 && ((a in 194..224 && n < 2) || (a in 224..240 && n < 3 && tail(1)) || (a in 240..245 && tail(1) && tail(2)))
+  n < 4
+    && (
+      (a in 194..224 && n < 2) || (a in 224..240 && n < 3 && tail(1))
+        || (a in 240..245 && tail(1) && tail(2))
+    )
 }
 
 // The number at `i`. One that is very large is 99999.
@@ -588,7 +615,10 @@ proc cells.find(ref g: cells.Grid, ref what: Str) -> cells.Place {
       let row = cells.row_text(g, y);
       let at = text.find(row, what, 0);
       match at {
-        none => { Str.drop(row); continue(y + 1) }
+        none => {
+          Str.drop(row);
+          continue(y + 1)
+        },
         some(i) => {
           let before = text.slice(row, 0, i);
           Str.drop(row);
@@ -627,7 +657,11 @@ const cells.SIXTEEN: vec.Table(i64, 16) = [
 fn cells.nearest(colour: i64, i: i64, best: i64, least: i64) -> i64 where 0 <= i decreases 16 - i {
   if i < 16 {
     let d = cells.distance(colour, cells.SIXTEEN[i]);
-    if d < least { cells.nearest(colour, i + 1, i, d) } else { cells.nearest(colour, i + 1, best, least) }
+    if d < least {
+      cells.nearest(colour, i + 1, i, d)
+    } else {
+      cells.nearest(colour, i + 1, best, least)
+    }
   } else {
     best
   }
@@ -660,8 +694,8 @@ fn cells.of_many(n: i64) -> i64 {
   } else {
     let c = if n < 232 {
       let k = n - 16;
-      i64.shl(cells.level(i64.div(k, 36)), 16)
-        + i64.shl(cells.level(i64.rem(i64.div(k, 6), 6)), 8) + cells.level(i64.rem(k, 6))
+      i64.shl(cells.level(i64.div(k, 36)), 16) + i64.shl(cells.level(i64.rem(i64.div(k, 6), 6)), 8)
+        + cells.level(i64.rem(k, 6))
     } else {
       (8 + 10 * (n - 232)) * 65793
     };
@@ -681,7 +715,9 @@ fn cells.push_colour(out: Str, colour: i64, base: i64, have: cells.Colours) -> S
   } else {
     match have {
       none => out,
-      few => few(out, if kind == 1 { cells.of_many(n) } else { cells.nearest(n, 0, 0, 1000000000) }),
+      few => few(
+        out, if kind == 1 { cells.of_many(n) } else { cells.nearest(n, 0, 0, 1000000000) }
+      ),
       many => if kind == 1 && n < 16 {
         few(out, n)
       } else {
@@ -704,7 +740,9 @@ fn cells.push_colour(out: Str, colour: i64, base: i64, have: cells.Colours) -> S
 
 // Has what is written from now on look like this, and like nothing before.
 fn cells.push_look(out: Str, l: cells.Look, have: cells.Colours) -> Str {
-  let add = fn(out: Str, mark: i64, ref code: Str) => if i64.and(l.marks, mark) == 0 { out } else {
+  let add = fn(out: Str, mark: i64, ref code: Str) => if i64.and(l.marks, mark) == 0 {
+    out
+  } else {
     Str.concat(out, code)
   };
   let out = Str.concat(out, "\x1b[0");
@@ -790,7 +828,9 @@ proc cells.changes(
             let out = if px == x && py == y { out } else { cells.push_move(out, x, y) };
             let p = cells.get(new.paints, i);
             let m = cells.get(new.marks, i);
-            let out = if p == paint && m == marks { out } else {
+            let out = if p == paint && m == marks {
+              out
+            } else {
               cells.push_look(out, cells.look(new, x, y), have)
             };
             let out = cells.push_char(out, new, c);

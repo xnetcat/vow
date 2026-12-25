@@ -42,7 +42,10 @@ type term.Size { size(columns: i64, rows: i64), unknown } derive (eq, show)
 // The size of the terminal behind `h`; `unknown` when there is none, or when it does not know.
 proc term.size_of(ref h: io.Handle) -> term.Size {
   match term.screen_once(h, Bytes.new(8, 0), 0) {
-    error(b, code) => { Bytes.drop(b); term.Size.unknown }
+    error(b, code) => {
+      Bytes.drop(b);
+      term.Size.unknown
+    },
     ok(b) => {
       let rows = b[0] + 256 * b[1];
       let columns = b[2] + 256 * b[3];
@@ -59,22 +62,38 @@ proc term.resize(ref h: io.Handle, columns: i64, rows: i64) -> io.Done {
   let b = Bytes.set(Bytes.set(Bytes.new(8, 0), 0, i64.and(r, 255)), 1, i64.shr_u(r, 8));
   let b = Bytes.set(Bytes.set(b, 2, i64.and(c, 255)), 3, i64.shr_u(c, 8));
   match term.screen_once(h, b, 1) {
-    ok(b) => { Bytes.drop(b); io.Done.ok }
-    error(b, code) => { Bytes.drop(b); io.Done.error(code) }
+    ok(b) => {
+      Bytes.drop(b);
+      io.Done.ok
+    },
+    error(b, code) => {
+      Bytes.drop(b);
+      io.Done.error(code)
+    },
   }
 }
 
 proc term.is_terminal(ref h: io.Handle) -> Bool {
   match term.screen_once(h, Bytes.new(8, 0), 0) {
-    ok(b) => { Bytes.drop(b); true }
-    error(b, code) => { Bytes.drop(b); false }
+    ok(b) => {
+      Bytes.drop(b);
+      true
+    },
+    error(b, code) => {
+      Bytes.drop(b);
+      false
+    },
   }
 }
 
 // Whether what this program prints goes to a terminal, and not to a file or another program.
 proc term.shows() -> Bool {
   match io.stdout() {
-    ok(h) => { let r = term.is_terminal(h); io.close(h); r }
+    ok(h) => {
+      let r = term.is_terminal(h);
+      io.close(h);
+      r
+    },
     error(code) => false,
   }
 }
@@ -85,8 +104,8 @@ fn term.colours_of(ref no_color: Str, ref colorterm: Str, ref name: Str) -> cell
     cells.Colours.none
   } else if colorterm == "truecolor" || colorterm == "24bit" || text.ends_with(name, "-direct") {
     cells.Colours.all
-  } else if name == "xterm-kitty" || name == "xterm-ghostty" || name == "alacritty" || name == "wezterm"
-    || text.starts_with(name, "foot") {
+  } else if name == "xterm-kitty" || name == "xterm-ghostty" || name == "alacritty"
+    || name == "wezterm" || text.starts_with(name, "foot") {
     cells.Colours.all
   } else {
     if text.contains(name, "256color") { cells.Colours.many } else { cells.Colours.few }
@@ -94,7 +113,11 @@ fn term.colours_of(ref no_color: Str, ref colorterm: Str, ref name: Str) -> cell
 }
 
 proc term.var(ref name: Str) -> Str {
-  match env.var(name) { value(s) => s, missing => "", error(code) => "" }
+  match env.var(name) {
+    value(s) => s,
+    missing => "",
+    error(code) => "",
+  }
 }
 
 proc term.colours() -> cells.Colours {
@@ -155,13 +178,20 @@ type term.Event : Own {
 
 // Whether it is this key: `term.is(e, "Ctrl+c")`.
 fn term.is(ref e: term.Event, ref key: Str) -> Bool {
-  match e { key(name, text) => name == key, _ => false }
+  match e {
+    key(name, text) => name == key,
+    _ => false,
+  }
 }
 
 type term.Decoded : Own { more, event(e: term.Event, next: i64), nothing(next: i64) }
 
 fn term.with_keys(bits: i64, ref name: Str) -> Str {
-  let add = fn(s: Str, bit: i64, ref what: Str) => if i64.and(bits, bit) == 0 { s } else { Str.concat(s, what) };
+  let add = fn(s: Str, bit: i64, ref what: Str) => if i64.and(bits, bit) == 0 {
+    s
+  } else {
+    Str.concat(s, what)
+  };
   let s = add(add(add(add("", 4, "Ctrl+"), 2, "Alt+"), 1, "Shift+"), 40, "Meta+");
   Str.concat(s, name)
 }
@@ -196,8 +226,9 @@ fn term.typed(bits: i64, c: i64, next: i64) -> term.Decoded {
 }
 
 const term.PAD: vec.Table(Str, 28) = [
-  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "/", "*", "-", "+", "Enter", "=", ",", "ArrowLeft",
-  "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", "Insert", "Delete"
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "/", "*", "-", "+", "Enter", "=", ",",
+  "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", "Insert",
+  "Delete"
 ];
 
 // A key of the kitty protocol: a character, or one of its own numbers.
@@ -285,13 +316,16 @@ fn term.mouse_event(ref s: Str, i: i64, end: i64) -> term.Decoded
     if text.byte_at(s, end - 1) == 'm' { term.Mouse.up } else { term.Mouse.down }
   };
   // The keys at the side of a mouse.
-  if 128 <= b { term.Decoded.nothing(end) } else {
+  if 128 <= b {
+    term.Decoded.nothing(end)
+  } else {
     term.Decoded.event(term.Event.mouse(what, button, x, y, keys), end)
   }
 }
 
 // `\x1b[` and what follows it up to `end`.
-fn term.control(ref s: Str, i: i64, end: i64) -> term.Decoded where 0 <= i, i < 9223372036854775800 {
+fn term.control(ref s: Str, i: i64, end: i64) -> term.Decoded
+  where 0 <= i, i < 9223372036854775800 {
   let first = text.byte_at(s, i + 2);
   let last = text.byte_at(s, end - 1);
   let n = fn(k: i64, part: i64, other: i64) => cells.param(s, i + 2, end - 1, k, part, other);
@@ -312,7 +346,10 @@ fn term.control(ref s: Str, i: i64, end: i64) -> term.Decoded where 0 <= i, i < 
       term.typed(bits, n(2, 0, 0), end)
     } else {
       let name = term.numbered(n(0, 0, 0));
-      if Str.len(name) == 0 { Str.drop(name); term.unknown(s, i, end) } else {
+      if Str.len(name) == 0 {
+        Str.drop(name);
+        term.unknown(s, i, end)
+      } else {
         term.named(bits, name, end)
       }
     }
@@ -396,12 +433,19 @@ fn term.decode_key(ref s: Str, i: i64, over: Bool) -> term.Decoded
       broken(end) => if i < end { term.unknown(s, i, end) } else { term.unknown(s, i, i + 1) },
       whole(end) => if c == '[' {
         // The mouse as terminals told of it at first: three bytes more.
-        if text.byte_at(s, i + 2) == 'M' && end == i + 3 && i + 6 <= n { term.unknown(s, i, i + 6) } else {
+        if text.byte_at(s, i + 2) == 'M' && end == i + 3 && i + 6 <= n {
+          term.unknown(s, i, i + 6)
+        } else {
           term.control(s, i, end)
         }
       } else if c == 'O' {
         let name = term.lettered(text.byte_at(s, i + 2));
-        if Str.len(name) == 0 { Str.drop(name); term.unknown(s, i, end) } else { term.named(0, name, end) }
+        if Str.len(name) == 0 {
+          Str.drop(name);
+          term.unknown(s, i, end)
+        } else {
+          term.named(0, name, end)
+        }
       } else {
         term.unknown(s, i, end)
       },
@@ -423,7 +467,9 @@ proc term.decode(ref s: Str, i: i64, known: i64, over: Bool) -> term.Decoded
         if over { term.named(0, "Escape", n) } else { term.Decoded.more }
       } else if term.is_paste(s, i) {
         match text.find(s, "\x1b[201~", std.max(i + 6, known - 5)) {
-          some(end) => term.Decoded.event(term.Event.paste(term.pasted_from("", s, i + 6, end)), end + 6),
+          some(end) => term.Decoded.event(
+            term.Event.paste(term.pasted_from("", s, i + 6, end)), end + 6
+          ),
           none => if over {
             term.Decoded.event(term.Event.paste(term.pasted_from("", s, i + 6, n)), n)
           } else {
@@ -516,7 +562,10 @@ proc term.stream(which: i64) -> io.Open where 0 <= which, which < 3 {
       let path = "/dev/tty";
       let r = fs.open_with(path, 2, 0);
       Str.drop(path);
-      match r { ok(h) => io.Open.ok(h), error(other) => io.Open.error(code) }
+      match r {
+        ok(h) => io.Open.ok(h),
+        error(other) => io.Open.error(code),
+      }
     },
   }
 }
@@ -525,7 +574,11 @@ fn term.entering(how: i64) -> Str {
   let has = fn(bit: i64) => i64.and(how, bit) != 0;
   let s = if has(term.SCREEN) { Str.clone("\x1b[?1049h\x1b[2J\x1b[H\x1b[?7l") } else { "" };
   let s = if has(term.CURSOR) { s } else { Str.concat(s, "\x1b[?25l") };
-  let s = if has(term.MOUSE) { Str.concat(s, "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h") } else { s };
+  let s = if has(term.MOUSE) {
+    Str.concat(s, "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h")
+  } else {
+    s
+  };
   // Pasted text is marked, the focus of the window, keys that differ are told apart, and whether it tells of its size.
   Str.concat(s, "\x1b[?2004h\x1b[?1004h\x1b[>1u\x1b[?2048$p")
 }
@@ -533,7 +586,11 @@ fn term.entering(how: i64) -> Str {
 fn term.leaving(how: i64) -> Str {
   let has = fn(bit: i64) => i64.and(how, bit) != 0;
   let s = "\x1b[?2026l\x1b[?2048l\x1b[<u\x1b[?1004l\x1b[?2004l";
-  let s = if has(term.MOUSE) { Str.concat(s, "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l") } else { s };
+  let s = if has(term.MOUSE) {
+    Str.concat(s, "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l")
+  } else {
+    s
+  };
   let s = Str.concat(s, "\x1b[0m\x1b[?7h\x1b[?25h");
   if has(term.SCREEN) { Str.concat(s, "\x1b[?1049l") } else { s }
 }
@@ -557,7 +614,11 @@ proc term.open_on(input: io.Handle, output: io.Handle, how: i64) -> term.Opened 
   let held = term.hold(input, term.RAW, undo, output);
   Str.drop(undo);
   match held {
-    error(code) => { io.close(input); io.close(output); term.Opened.error(code) }
+    error(code) => {
+      io.close(input);
+      io.close(output);
+      term.Opened.error(code)
+    },
     ok => {
       let first = term.entering(how);
       let r = io.write_all(output, first);
@@ -571,8 +632,14 @@ proc term.open_on(input: io.Handle, output: io.Handle, how: i64) -> term.Opened 
         },
         ok => {
           let size = term.size_of(output);
-          let columns = match size { size(columns, rows) => columns, unknown => 80 };
-          let rows = match size { size(columns, rows) => rows, unknown => 24 };
+          let columns = match size {
+            size(columns, rows) => columns,
+            unknown => 80,
+          };
+          let rows = match size {
+            size(columns, rows) => rows,
+            unknown => 24,
+          };
           term.Opened.ok(
             term.Term.term(input, output, "", 0, 0, columns, rows, false, how, 0, task.new())
           )
@@ -587,7 +654,10 @@ proc term.open(how: i64) -> term.Opened {
   let input = term.stream(0)?;
   match term.stream(1) {
     ok(output) => term.open_on(input, output, how),
-    error(code) => { io.close(input); term.Opened.error(code) }
+    error(code) => {
+      io.close(input);
+      term.Opened.error(code)
+    },
   }
 }
 
@@ -621,7 +691,10 @@ proc term.write(ref t: term.Term, ref s: Str) -> io.Done {
           continue(from)
         } else if code == io.timed_out() {
           // Another program has set the terminal so that nothing waits for it.
-          match task.ready(t.stop, t.output, true, 0) { ok => continue(from), error(code) => break(io.Done.error(code)) }
+          match task.ready(t.stop, t.output, true, 0) {
+            ok => continue(from),
+            error(code) => break(io.Done.error(code)),
+          }
         } else {
           break(io.Done.error(code))
         },
@@ -639,10 +712,24 @@ proc term.read(t: term.Term) -> term.Read {
   let known = Str.len(t.held);
   // What was used is not kept for ever.
   let t = if t.at == known {
-    t with { held = { Str.drop(t.held); "" }, at = 0, known = 0 }
+    t with {
+      held = {
+        Str.drop(t.held);
+        ""
+      },
+      at = 0,
+      known = 0,
+    }
   } else if 65536 < t.at {
     let rest = text.slice(t.held, t.at, known);
-    t with { known = known - t.at, at = 0, held = { Str.drop(t.held); rest } }
+    t with {
+      known = known - t.at,
+      at = 0,
+      held = {
+        Str.drop(t.held);
+        rest
+      },
+    }
   } else {
     t with { known = known }
   };
@@ -650,7 +737,11 @@ proc term.read(t: term.Term) -> term.Read {
   let ok(held, count) = io.read_text_once(input, held, 4096) else {
     error(held, code) => {
       let t = term.Term.term(input, output, held, at, known, columns, rows, told, how, since, stop);
-      if code == io.interrupted() || code == io.timed_out() { term.Read.ok(t) } else { term.Read.over(t) }
+      if code == io.interrupted() || code == io.timed_out() {
+        term.Read.ok(t)
+      } else {
+        term.Read.over(t)
+      }
     },
   };
   let t = term.Term.term(input, output, held, at, known, columns, rows, told, how, since, stop);
@@ -675,13 +766,17 @@ proc term.take(t: term.Term, over: Bool) -> term.Taken {
             size(columns, rows) => {
               let same = t.columns == columns && t.rows == rows;
               let t = t with { told = true, columns = columns, rows = rows };
-              if same { continue(t) } else {
+              if same {
+                continue(t)
+              } else {
                 break(term.Taken.event(t, term.Event.size(columns, rows)))
               }
             },
             other(s) => if text.starts_with(s, "\x1b[?2048;") {
               // It tells of its size, once it is asked to.
-              if s == "\x1b[?2048;2$y" { term.write(t, "\x1b[?2048h"); }
+              if s == "\x1b[?2048;2$y" {
+                term.write(t, "\x1b[?2048h");
+              }
               Str.drop(s);
               continue(t)
             } else {
@@ -707,7 +802,9 @@ proc term.next_until(t: term.Term, ns: i64, ref s: task.Stop) -> term.Next {
         let left = if end == task.never() { end } else { std.max(0, end - now) };
         // How long the rest of something may take to come, and how often to look at the size.
         let pause = if begun {
-          std.max(1, t.since - now + (if term.is_paste(t.held, t.at) { 1000000000 } else { 25000000 }))
+          std.max(
+            1, t.since - now + (if term.is_paste(t.held, t.at) { 1000000000 } else { 25000000 })
+          )
         } else {
           if t.told { task.never() } else { 100000000 }
         };

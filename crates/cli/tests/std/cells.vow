@@ -11,7 +11,9 @@ fn is(s: Str, ref want: Str) -> Bool {
 proc shows(g: cells.Grid, ref want: Str) -> Bool {
   let s = cells.show(g);
   let r = Str.eq(s, want);
-  if !r { io.print_str(s); }
+  if !r {
+    io.print_str(s);
+  }
   Str.drop(s);
   cells.Grid.free(g);
   r
@@ -88,22 +90,25 @@ proc lines() -> cells.Grid {
 
 proc test.rows_move_inside_of_a_region() -> Bool {
   let l = cells.plain();
-  shows(cells.scroll(lines(), 0, 4, 1, l), "bb\ncc\ndd\n") && shows(cells.scroll(lines(), 1, 3, 1, l), "aa\ncc\n\ndd\n")
+  shows(cells.scroll(lines(), 0, 4, 1, l), "bb\ncc\ndd\n")
+    && shows(cells.scroll(lines(), 1, 3, 1, l), "aa\ncc\n\ndd\n")
     && shows(cells.scroll(lines(), 0, 4, 0 - 1, l), "\naa\nbb\ncc\n")
     && shows(cells.scroll(lines(), 1, 4, 0 - 9, l), "aa\n")
 }
 
 proc test.a_field_takes_another_size() -> Bool {
   let l = cells.plain();
-  shows(cells.resized(lines(), 1, 2, 1, l), "b\nc\n") && shows(cells.resized(put(6, 0, "a日本"), 4, 1, 0, l), "a日\n")
+  shows(cells.resized(lines(), 1, 2, 1, l), "b\nc\n")
+    && shows(cells.resized(put(6, 0, "a日本"), 4, 1, 0, l), "a日\n")
 }
 
 proc test.colours_that_a_terminal_lacks_are_replaced_by_near_ones() -> Bool {
   let red = cells.rgb(250, 10, 10);
   let say = fn(colour: i64, have: cells.Colours) => cells.push_colour("", colour, 30, have);
-  is(say(red, cells.Colours.all), ";38;2;250;10;10") && is(say(red, cells.Colours.many), ";38;5;196")
-    && is(say(red, cells.Colours.few), ";91") && is(say(red, cells.Colours.none), "")
-    && is(say(cells.number(3), cells.Colours.all), ";33") && is(say(cells.number(200), cells.Colours.many), ";38;5;200")
+  is(say(red, cells.Colours.all), ";38;2;250;10;10")
+    && is(say(red, cells.Colours.many), ";38;5;196") && is(say(red, cells.Colours.few), ";91")
+    && is(say(red, cells.Colours.none), "") && is(say(cells.number(3), cells.Colours.all), ";33")
+    && is(say(cells.number(200), cells.Colours.many), ";38;5;200")
 }
 
 // ----- Changes: a terminal that gets them shows the new field -----
@@ -130,7 +135,11 @@ proc drawn(g: cells.Grid, seed: i64, n: i64) -> cells.Grid {
 
 proc same_cells(ref a: cells.Grid, ref b: cells.Grid) -> Bool {
   loop (i: i64 = 0) -> Bool {
-    if i < a.columns * a.rows { if cells.same(a, b, i) { continue(i + 1) } else { break(false) } } else { break(true) }
+    if i < a.columns * a.rows {
+      if cells.same(a, b, i) { continue(i + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
   }
 }
 
@@ -140,13 +149,19 @@ proc agrees(columns: i64, rows: i64, seed: i64) -> Bool {
   // Drawn one over the other, so that most cells stay what they are.
   loop (old: cells.Grid = start, s: vt.Screen = s, round: i64 = 0) -> Bool {
     if round < 12 {
-      let fresh = if i64.rem(round, 4) == 3 { cells.new(columns, rows) } else { cells.Grid.clone(old) };
+      let fresh = if i64.rem(round, 4) == 3 {
+        cells.new(columns, rows)
+      } else {
+        cells.Grid.clone(old)
+      };
       let new = drawn(fresh, seed + round, 5);
       let out = cells.changes(old, new, round == 7, cells.Colours.all);
       cells.Grid.free(old);
       let s = vt.feed(s, out);
       Str.drop(out);
-      if same_cells(s.now, new) { continue(new, s, round + 1) } else {
+      if same_cells(s.now, new) {
+        continue(new, s, round + 1)
+      } else {
         let a = cells.show(new);
         let b = vt.show(s);
         std.print_line($"{columns}x{rows}, {seed}, {round}: wanted\n{a}shown\n{b}");

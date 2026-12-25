@@ -1,7 +1,7 @@
 # What a screen has to do
 
 `std/ui/draw.vow` describes an interface as a tree of boxes and knows nothing about any screen. This is the contract for whoever puts that tree
-on one. `std/ui/dom.vow` does it for pages. `std/ui/stage.vow` is a screen for tests that shows nothing. A window that draws its own pixels
+on one. `std/ui/dom.vow` does it for pages and `std/tui.vow` for terminals. `std/ui/stage.vow` is a screen for tests that shows nothing. A window that draws its own pixels
 reads the same tree. How to write an interface is in [`docs/UI.md`](../UI.md).
 
 ## One round
@@ -149,6 +149,16 @@ Escape sends `dismiss` to the topmost layer, then to the one below it, until one
 
 `motion.at(run, now)` is the only place where something is, on every screen. `draw.moving` draws with it and sets `MOVING`. What a look says about motion (`eased`, `arriving`) the screen does by itself, with the same function (`motion.after`), without asking the program. When the user
 wants no motion, things are at their goal at once.
+
+## In the terminal
+
+`std/tui.vow` is a `stage.Stage`, which has the state, the focus, the keyboard, the layers and the timers, with a layout, a painter and the events of a terminal around it.
+
+- A column is 9 pixels and a row is 18. `std/tui/layout.vow` goes over the boxes four times: widths from the leaves up, widths from the window down, heights up, places down. The edge of a box is a line of its own
+  only when it has one on every side or below, and what a page would show as a shadow or a rounded corner is left out. A row that says that it is 40 pixels high gets the rows that its text needs.
+- The painter fills a `cells.Grid` and writes for each cell which box is on top there; the pointer is looked up in that. `cells.changes` compares the grid with the last one that was written.
+- An effect with an answer runs on its own thread and puts the answer into a `shared.Cell`. A `task.Stop` in the cell wakes the wait for the next event.
+- After a new size the whole grid is written, because terminals move lines around when they get narrower.
 
 ## What the tests check
 

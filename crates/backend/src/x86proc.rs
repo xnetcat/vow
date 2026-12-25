@@ -401,7 +401,7 @@ pub(crate) fn emit_hold(asm: &mut Asm, place: Place, release: Label) {
     asm.bind(child);
     let [closed, close, wait, over, restore, same, end] = std::array::from_fn(|_| asm.label());
     call(asm, 112, &[]); // setsid
-    // The files of the caller have numbers from 3 on, so none is lost here.
+                         // The files of the caller have numbers from 3 on, so none is lost here.
     half(asm, RDI, stack(PIPES));
     call(asm, 33, &[R(RDI), N(1)]); // dup2
     call(asm, 33, &[R(R9), N(2)]);
@@ -445,7 +445,7 @@ pub(crate) fn emit_hold(asm: &mut Asm, place: Place, release: Label) {
     asm.jmp(wait);
     asm.bind(restore);
     call(asm, 1, &[N(2), A(stack(TEXT)), R(RBP)]); // write
-    // It ended before it sent anything: then nobody else can have set the terminal.
+                                                   // It ended before it sent anything: then nobody else can have set the terminal.
     alu_imm(asm, 7, Rm::R(R12), SENT as i32);
     asm.jcc(CC_NE, same);
     call(asm, 16, &[N(0), N(0x5401), A(stack(NOW))]);
