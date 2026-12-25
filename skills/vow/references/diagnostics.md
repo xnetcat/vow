@@ -12,5 +12,5 @@ E2001, E2002, E2011, E2012, E2014, E2035, E2037, E2050, E2070 and E2501 to E2509
 | E2029 | `ref` on a type that is copied | leave the `ref` out |
 | E2038, E2691 | a function too large to check | split it |
 | E2061, E2062 | `?` without a place for the error, or before something that has no `free` | the `let .. else` of the message |
-| E2081 | `_` stands for a constructor with an owned field | write those arms out |
+| E2081 | `_` stands for a constructor with an owned field | write those arms out, or `other => ..` and use `other` up |
 | E3060 | a page's own thread would wait | `spawn`, and `work.receive` |

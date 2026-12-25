@@ -1,0 +1,122 @@
+// A set that takes little memory and is sometimes wrong: a Bloom filter. `import "std/bloom.vow";`
+//
+//   let b = bloom.new(1000000, 0.01);    // 1.2 MB for a million texts, however long they are
+//   let b = bloom.add(b, s);
+//   bloom.has(b, s)                      // `false`: it was never added. `true`: it was, or this is the one time in a hundred
+//
+// It is for asking first, before a file or another machine is asked. Nothing can be taken out again.
+//
+// Proved: that no place is out of bounds. Tested: that all that was added is found, and that about as many others are as `new` was told.
+
+import "std/math.vow";
+import "std/table.vow";
+import "std/vec.vow";
+
+// `hashes` bits stand for each text. `seed` changes which, for texts that somebody chooses who should not know them.
+type bloom.Filter : Own {
+  filter(bits: vec.Vec(i64), hashes: i64, seed: i64) where 0 < vec.len(bits),
+}
+
+fn bloom.zeros(v: vec.Vec(i64), n: i64) -> vec.Vec(i64) decreases n {
+  if 0 < n { bloom.zeros(vec.push(v, 0), n - 1) } else { v }
+}
+
+// A filter with the bits, the number of hashes and the seed of another one, for one that was saved.
+fn bloom.of(bits: vec.Vec(i64), hashes: i64, seed: i64) -> bloom.Filter {
+  if 0 < vec.len(bits) {
+    bloom.Filter.filter(bits, hashes, seed)
+  } else {
+    bloom.Filter.filter(vec.push(bits, 0), hashes, seed)
+  }
+}
+
+// An empty filter that gives a wrong `true` for the part `wrong` of all texts, once `count` were added.
+fn bloom.new(count: i64, wrong: f64) -> bloom.Filter {
+  let part = if wrong >. 1.0e-15 && wrong <. 0.5 {
+    wrong
+  } else if wrong >=. 0.5 {
+    0.5
+  } else {
+    1.0e-15
+  };
+  let each = f64.neg(math.log2(part)) *. 1.4426950408889634;
+  let words = f64.to_i64(f64.ceil(each *. f64.from_i64(std.max(count, 1)) /. 64.0));
+  let hashes = std.max(f64.to_i64(f64.round(each *. 0.6931471805599453)), 1);
+  bloom.of(bloom.zeros(vec.new(), words), hashes, 0)
+}
+
+fn bloom.free(b: bloom.Filter) -> Unit {
+  let filter(bits, _, _) = b;
+  vec.drop(bits)
+}
+
+fn bloom.clone(ref b: bloom.Filter) -> bloom.Filter {
+  bloom.of(vec.clone(b.bits, fn(x) => x), b.hashes, b.seed)
+}
+
+// Spreads the bits of a number, as SplitMix64 does. `table.mix` has a secret in it that is another one in each run.
+fn bloom.mix(x: i64) -> i64 {
+  let x = i64.xor(x, i64.shr_u(x, 30)) *% -4658895280553007687;
+  let x = i64.xor(x, i64.shr_u(x, 27)) *% -7723592293110705685;
+  i64.xor(x, i64.shr_u(x, 31))
+}
+
+// Two hashes in one, by SipHash with the seed as its key. They are the same on every machine.
+type bloom.Hash { hash(first: i64, step: i64) }
+
+fn bloom.hash(ref s: Str, seed: i64) -> bloom.Hash {
+  let key = bloom.mix(seed);
+  let h = table.Sip.sip(
+    i64.xor(seed, 8317987319222330741), i64.xor(key, 7237128888997146477),
+    i64.xor(seed, 7816392313619706465), i64.xor(key, 8387220255154660723)
+  );
+  let h = table.sip_word(table.sip_words(s, 0, h), table.tail(s));
+  let sip(a, b, c, d) = table.sip_round(
+    table.sip_round(table.sip_round(h with { c = i64.xor(h.c, 255) }))
+  );
+  let first = i64.xor(i64.xor(a, b), i64.xor(c, d));
+  // An odd step comes to different words, whatever their number is.
+  bloom.Hash.hash(first, i64.or(bloom.mix(first), 1))
+}
+
+// The place of a bit in a filter of `n` words.
+fn bloom.word(h: i64, n: i64) -> i64 where 0 < n { i64.rem(i64.shr_u(h, 7), n) }
+
+fn bloom.bit(h: i64) -> i64 { i64.shl(1, i64.and(h, 63)) }
+
+// The filter with one more bit.
+fn bloom.put(b: bloom.Filter, h: i64) -> bloom.Filter {
+  let filter(bits, hashes, seed) = b;
+  let i = bloom.word(h, vec.len(bits));
+  let x = i64.or(bits[i], bloom.bit(h));
+  bloom.Filter.filter(vec.set(bits, i, x), hashes, seed)
+}
+
+fn bloom.mark(b: bloom.Filter, h: i64, step: i64, left: i64) -> bloom.Filter decreases left {
+  if 0 < left { bloom.mark(bloom.put(b, h), h +% step, step, left - 1) } else { b }
+}
+
+fn bloom.add(b: bloom.Filter, ref s: Str) -> bloom.Filter {
+  let h = bloom.hash(s, b.seed);
+  let n = b.hashes;
+  bloom.mark(b, h.first, h.step, n)
+}
+
+// Whether the bit for `h` is there.
+fn bloom.test(ref b: bloom.Filter, h: i64) -> Bool {
+  i64.and(b.bits[bloom.word(h, vec.len(b.bits))], bloom.bit(h)) != 0
+}
+
+fn bloom.marked(ref b: bloom.Filter, h: i64, step: i64, left: i64) -> Bool decreases left {
+  if 0 < left {
+    if bloom.test(b, h) { bloom.marked(b, h +% step, step, left - 1) } else { false }
+  } else {
+    true
+  }
+}
+
+// `false` if `s` was never added.
+fn bloom.has(ref b: bloom.Filter, ref s: Str) -> Bool {
+  let h = bloom.hash(s, b.seed);
+  bloom.marked(b, h.first, h.step, b.hashes)
+}

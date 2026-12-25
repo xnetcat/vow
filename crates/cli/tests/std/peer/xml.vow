@@ -1,0 +1,108 @@
+// Answers for `ci/data_test.py xml`: what `a` is, in one line; the same after writing it, on one line or on many; and with namespaces.
+import "cases.vow";
+import "std/xml.vow";
+
+proc hex(out: Str, ref s: Str) -> Str {
+  let h = encoding.hex(s);
+  let out = Str.concat(out, h);
+  Str.drop(h);
+  out
+}
+
+proc shown(out: Str, ref x: xml.Node) -> Str {
+  match x {
+    text(s) => Str.push(hex(Str.concat(out, "t"), s), ';'),
+    comment(s) => Str.push(hex(Str.concat(out, "c"), s), ';'),
+    instruction(name, s) => Str.push(hex(Str.push(hex(Str.concat(out, "i"), name), ','), s), ';'),
+    element(name, attributes, children) => {
+      let out = hex(Str.concat(out, "e"), name);
+      let out = loop (out: Str = out, i: i64 = 0) -> Str {
+        if 0 <= i && i < vec.len(attributes) {
+          let out = hex(Str.push(out, ','), attributes[i].name);
+          continue(hex(Str.push(out, '='), attributes[i].value), i + 1)
+        } else {
+          break(out)
+        }
+      };
+      let out = loop (out: Str = Str.push(out, '['), i: i64 = 0) -> Str {
+        if 0 <= i && i < vec.len(children) {
+          continue(shown(out, children[i]), i + 1)
+        } else {
+          break(out)
+        }
+      };
+      Str.push(out, ']')
+    },
+  }
+}
+
+proc read(s: Str, full: Bool) -> Str {
+  let r = match xml.parse(s) {
+    error(e) => {
+      let why = xml.message(s, e);
+      let r = $"no {why}";
+      Str.drop(why);
+      r
+    },
+    ok(x) => if full {
+      match xml.with_namespaces(x) {
+        none => "no",
+        some(x) => {
+          let r = shown("", x);
+          xml.Node.free(x);
+          r
+        },
+      }
+    } else {
+      let r = shown("", x);
+      xml.Node.free(x);
+      r
+    },
+  };
+  Str.drop(s);
+  r
+}
+
+proc written(s: Str, pretty: Bool) -> Str {
+  let r = match xml.parse(s) {
+    error(e) => "",
+    ok(x) => {
+      let r = if pretty { xml.pretty(x) } else { xml.to_str(x) };
+      xml.Node.free(x);
+      r
+    },
+  };
+  Str.drop(s);
+  r
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let r = if Str.eq(op, "again") {
+    read(written(a, false), false)
+  } else if Str.eq(op, "pretty") {
+    let s = written(a, true);
+    let r = hex("", s);
+    Str.drop(s);
+    r
+  } else if Str.eq(op, "first") {
+    let r = match xml.parse(a) {
+      error(_) => "none",
+      ok(x) => {
+        let r = match xml.first(x, Str.clone(b)) {
+          none => "none",
+          some(s) => s,
+        };
+        xml.Node.free(x);
+        r
+      },
+    };
+    Str.drop(a);
+    r
+  } else {
+    read(a, Str.eq(op, "full"))
+  };
+  Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

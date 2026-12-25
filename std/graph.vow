@@ -1,0 +1,573 @@
+// Graphs: nodes 0 to n - 1 and edges with weights. `import "std/graph.vow";`
+//
+//   let g = graph.of(n, edges);      // or `graph.both(n, edges)`, where each edge can be walked in both directions
+//   graph.steps(g, a)                // how many edges away each node is
+//   graph.paths(g, a)                // the shortest paths by weight, and `graph.path(p, b)` for one of them
+//   graph.order(g)                   // an order in which each edge leads forward, or a cycle
+//   graph.groups(g)                  // which nodes can reach each other
+//   graph.tree(n, edges)             // the cheapest edges that hold everything together
+//
+// An edge is a `graph.Edge(n)`: that both ends are nodes and that the weight is not negative is known when the program is checked.
+//
+// Proved: that all places are in bounds and that everything ends. No function calls itself for a deeper node, so a long chain
+// does not use up the stack. That the answers are right is tested against slow and simple versions in Python.
+
+import "std/heap.vow";
+import "std/option.vow";
+import "std/sort.vow";
+import "std/vec.vow";
+
+type graph.Edge(n: i64) {
+  edge(from: i64, to: i64, weight: i64) where from in 0..n && to in 0..n && 0 <= weight,
+}
+
+// The edges from node `i` are those from place `ends[i - 1]`, or 0, to place `ends[i]`.
+type graph.Graph(n: i64) : Own { graph(ends: Array(i64, n), edges: vec.Vec(graph.Edge(n))) }
+
+fn graph.free(ghost n: i64, g: graph.Graph(n)) -> Unit {
+  let graph(ends, edges) = g;
+  let _ = Array.drop(ends);
+  vec.drop(edges)
+}
+
+// ----- Making -----
+
+fn graph.count(
+  n: i64, ref edges: vec.Vec(graph.Edge(n)), i: i64, counts: Array(i64, n)
+) -> Array(i64, n)
+  where 0 <= i decreases vec.len(edges) - i {
+  if i < vec.len(edges) {
+    let a = edges[i].from;
+    let c = counts[a] + 1;
+    graph.count(n, edges, i + 1, Array.set(counts, a, c))
+  } else {
+    counts
+  }
+}
+
+// From the counts to where each node starts.
+fn graph.add_up(n: i64, counts: Array(i64, n), i: i64, sum: i64) -> Array(i64, n)
+  where 0 <= i decreases n - i {
+  if i < n {
+    let c = counts[i];
+    graph.add_up(n, Array.set(counts, i, sum), i + 1, sum + c)
+  } else {
+    counts
+  }
+}
+
+type graph.Places(n: i64) : Own { places(next: Array(i64, n), out: vec.Vec(graph.Edge(n))) }
+
+// Puts each edge at the next free place of its node.
+fn graph.spread(
+  n: i64, ref edges: vec.Vec(graph.Edge(n)), i: i64, p: graph.Places(n)
+) -> graph.Places(n)
+  where 0 <= i decreases vec.len(edges) - i {
+  if i < vec.len(edges) {
+    let e = edges[i];
+    let places(next, out) = p;
+    let at = next[e.from];
+    let next = Array.set(next, e.from, at + 1);
+    let out = if at in 0..vec.len(out) { vec.set(out, at, e) } else { out };
+    graph.spread(n, edges, i + 1, graph.Places.places(next, out))
+  } else {
+    p
+  }
+}
+
+// The graph with these edges, which are kept in their order. Edges can be there twice, and lead to where they come from.
+fn graph.of(n: i64, edges: vec.Vec(graph.Edge(n))) -> graph.Graph(n) where 0 <= n {
+  let starts = graph.add_up(n, graph.count(n, edges, 0, Array.new(n, 0)), 0, 0);
+  let places(ends, out) = graph.spread(
+    n, edges, 0, graph.Places.places(starts, vec.clone(edges, fn(e) => e))
+  );
+  let _ = vec.drop(edges);
+  graph.Graph.graph(ends, out)
+}
+
+fn graph.with_back(ghost n: i64, edges: vec.Vec(graph.Edge(n)), i: i64) -> vec.Vec(graph.Edge(n))
+  where 0 <= i decreases i {
+  if 0 < i && i <= vec.len(edges) {
+    let e = edges[i - 1];
+    graph.with_back(n, vec.push(edges, graph.Edge.edge(e.to, e.from, e.weight)), i - 1)
+  } else {
+    edges
+  }
+}
+
+// The same, but each edge also leads back.
+fn graph.both(n: i64, edges: vec.Vec(graph.Edge(n))) -> graph.Graph(n) where 0 <= n {
+  let count = vec.len(edges);
+  graph.of(n, graph.with_back(n, edges, count))
+}
+
+// The place of the first edge of node `i`.
+fn graph.start(n: i64, ref g: graph.Graph(n), i: i64) -> i64 where i in 0..n {
+  if 0 < i { g.ends[i - 1] } else { 0 }
+}
+
+// How many edges leave node `i`.
+fn graph.degree(n: i64, ref g: graph.Graph(n), i: i64) -> i64 where i in 0..n {
+  g.ends[i] - graph.start(n, g, i)
+}
+
+fn graph.turned(
+  ghost n: i64, ref edges: vec.Vec(graph.Edge(n)), i: i64, out: vec.Vec(graph.Edge(n))
+) -> vec.Vec(graph.Edge(n))
+  where 0 <= i decreases vec.len(edges) - i {
+  if i < vec.len(edges) {
+    let e = edges[i];
+    graph.turned(n, edges, i + 1, vec.push(out, graph.Edge.edge(e.to, e.from, e.weight)))
+  } else {
+    out
+  }
+}
+
+// The graph with every edge the other way round.
+fn graph.reversed(n: i64, ref g: graph.Graph(n)) -> graph.Graph(n) where 0 <= n {
+  graph.of(n, graph.turned(n, g.edges, 0, vec.new()))
+}
+
+// ----- By the number of edges -----
+
+// `tail` nodes were found and stand in `queue`.
+type graph.Wave(n: i64) : Own {
+  wave(steps: Array(i64, n), queue: Array(i64, n), tail: i64) where 0 <= tail && tail <= n,
+}
+
+// Adds the nodes at the ends of the edges `i` to `end` that were not found yet.
+fn graph.look(
+  n: i64, ref g: graph.Graph(n), i: i64, end: i64, step: i64, w: graph.Wave(n)
+) -> graph.Wave(n)
+  where 0 <= i decreases vec.len(g.edges) - i {
+  if i < end && i < vec.len(g.edges) {
+    let to = g.edges[i].to;
+    if w.steps[to] < 0 && w.tail < n {
+      let wave(steps, queue, tail) = w;
+      let next = graph.Wave.wave(Array.set(steps, to, step), Array.set(queue, tail, to), tail + 1);
+      graph.look(n, g, i + 1, end, step, next)
+    } else {
+      graph.look(n, g, i + 1, end, step, w)
+    }
+  } else {
+    w
+  }
+}
+
+fn graph.spread_out(n: i64, ref g: graph.Graph(n), head: i64, w: graph.Wave(n)) -> graph.Wave(n)
+  where 0 <= head decreases n - head {
+  if head < w.tail {
+    let a = w.queue[head];
+    if a in 0..n {
+      graph.spread_out(
+        n, g, head + 1,
+        graph.look(n, g, std.max(graph.start(n, g, a), 0), g.ends[a], w.steps[a] + 1, w)
+      )
+    } else {
+      w
+    }
+  } else {
+    w
+  }
+}
+
+// For each node, over how many edges the shortest way from `from` leads; -1 where there is none.
+fn graph.steps(n: i64, ref g: graph.Graph(n), from: i64) -> Array(i64, n) where from in 0..n {
+  let w = graph.Wave.wave(
+    Array.set(Array.new(n, -1), from, 0), Array.set(Array.new(n, 0), 0, from), 1
+  );
+  let wave(steps, queue, _) = graph.spread_out(n, g, 0, w);
+  let _ = Array.drop(queue);
+  steps
+}
+
+// ----- By weight -----
+
+type graph.Reached { reached(distance: i64, node: i64) }
+
+fn graph.nearer(a: graph.Reached, b: graph.Reached) -> Bool { a.distance <= b.distance }
+
+// For each node the length of the shortest way, -1 where there is none, and the node before it on that way, -1 for the first one. The greatest `i64` stands
+// for that length and all that are greater: then there is a way, but it need not be the shortest.
+type graph.Paths(n: i64) : Own { paths(distance: Array(i64, n), before: Array(i64, n)) }
+
+fn graph.free_paths(ghost n: i64, p: graph.Paths(n)) -> Unit {
+  let paths(distance, before) = p;
+  let _ = Array.drop(distance);
+  Array.drop(before)
+}
+
+type graph.Search(n: i64) : Own {
+  search(p: graph.Paths(n), open: heap.Heap(graph.Reached, graph.nearer)),
+}
+
+// Goes along the edges `i` to `end` from node `a`, which is `distance` away.
+fn graph.relax(
+  n: i64, ref g: graph.Graph(n), i: i64, end: i64, distance: i64, s: graph.Search(n)
+) -> graph.Search(n)
+  where 0 <= i decreases vec.len(g.edges) - i {
+  if i < end && i < vec.len(g.edges) {
+    let e = g.edges[i];
+    let far = std.sat_add(distance, e.weight);
+    let known = s.p.distance[e.to];
+    if known < 0 || far < known {
+      let search(p, open) = s;
+      let paths(distances, before) = p;
+      let p = graph.Paths.paths(Array.set(distances, e.to, far), Array.set(before, e.to, e.from));
+      graph.relax(
+        n, g, i + 1, end, distance,
+        graph.Search.search(
+          p, heap.push(graph.Reached, graph.nearer, open, graph.Reached.reached(far, e.to))
+        ),
+      )
+    } else {
+      graph.relax(n, g, i + 1, end, distance, s)
+    }
+  } else {
+    s
+  }
+}
+
+// `left` is more than the number of nodes that will be taken out of the heap: each edge puts in one at most.
+fn graph.nearest(n: i64, ref g: graph.Graph(n), s: graph.Search(n), left: i64) -> graph.Search(n)
+  decreases left {
+  if 0 < left && 0 < heap.len(graph.Reached, graph.nearer, s.open) {
+    let search(p, open) = s;
+    let popped(open, next) = heap.pop(graph.Reached, graph.nearer, open);
+    let a = next.node;
+    // One with a greater distance is from before a shorter way was found.
+    if a in 0..n {
+      if p.distance[a] == next.distance {
+        let from = std.max(graph.start(n, g, a), 0);
+        graph.nearest(
+          n, g, graph.relax(n, g, from, g.ends[a], next.distance, graph.Search.search(p, open)),
+          left - 1
+        )
+      } else {
+        graph.nearest(n, g, graph.Search.search(p, open), left - 1)
+      }
+    } else {
+      graph.nearest(n, g, graph.Search.search(p, open), left - 1)
+    }
+  } else {
+    s
+  }
+}
+
+// The shortest ways by weight from `from` to all nodes (Dijkstra).
+fn graph.paths(n: i64, ref g: graph.Graph(n), from: i64) -> graph.Paths(n) where from in 0..n {
+  let p = graph.Paths.paths(Array.set(Array.new(n, -1), from, 0), Array.new(n, -1));
+  let open = heap.push(
+    graph.Reached, graph.nearer, heap.new(graph.nearer), graph.Reached.reached(0, from)
+  );
+  let search(p, open) = graph.nearest(n, g, graph.Search.search(p, open), vec.len(g.edges) + 2);
+  let _ = heap.free(graph.Reached, graph.nearer, open, fn(_) => Unit.unit);
+  p
+}
+
+fn graph.back(n: i64, ref p: graph.Paths(n), at: i64, left: i64, v: vec.Vec(i64)) -> vec.Vec(i64)
+  decreases left {
+  if 0 < left && at in 0..n { graph.back(n, p, p.before[at], left - 1, vec.push(v, at)) } else { v }
+}
+
+fn graph.flip(v: vec.Vec(i64), i: i64) -> vec.Vec(i64) where 0 <= i decreases vec.len(v) - i {
+  let j = vec.len(v) - 1 - i;
+  if i < j { graph.flip(vec.exchange(v, i, j), i + 1) } else { v }
+}
+
+// The nodes on the shortest way to `to`, both ends included; empty if there is none.
+fn graph.path(n: i64, ref p: graph.Paths(n), to: i64) -> vec.Vec(i64) where to in 0..n {
+  if p.distance[to] < 0 { vec.new() } else { graph.flip(graph.back(n, p, to, n, vec.new()), 0) }
+}
+
+// ----- What comes first -----
+
+// Every node after all from which an edge leads to it; or nodes that lead to each other in a circle, each to the next one and the last to the
+// first.
+type graph.Order : Own { order(nodes: vec.Vec(i64)), cycle(nodes: vec.Vec(i64)) }
+
+fn graph.free_order(o: graph.Order) -> Unit {
+  match o {
+    order(v) => vec.drop(v),
+    cycle(v) => vec.drop(v),
+  }
+}
+
+fn graph.incoming(
+  n: i64, ref edges: vec.Vec(graph.Edge(n)), i: i64, counts: Array(i64, n)
+) -> Array(i64, n)
+  where 0 <= i decreases vec.len(edges) - i {
+  if i < vec.len(edges) {
+    let a = edges[i].to;
+    let c = counts[a] + 1;
+    graph.incoming(n, edges, i + 1, Array.set(counts, a, c))
+  } else {
+    counts
+  }
+}
+
+type graph.Ready(n: i64) : Own { ready(open: Array(i64, n), v: vec.Vec(i64)) }
+
+fn graph.first_ones(n: i64, i: i64, r: graph.Ready(n)) -> graph.Ready(n)
+  where 0 <= i decreases n - i {
+  if i < n {
+    let ready(open, v) = r;
+    let v = if open[i] == 0 { vec.push(v, i) } else { v };
+    graph.first_ones(n, i + 1, graph.Ready.ready(open, v))
+  } else {
+    r
+  }
+}
+
+fn graph.release(
+  n: i64, ref g: graph.Graph(n), i: i64, end: i64, r: graph.Ready(n)
+) -> graph.Ready(n)
+  where 0 <= i decreases vec.len(g.edges) - i {
+  if i < end && i < vec.len(g.edges) {
+    let to = g.edges[i].to;
+    let ready(open, v) = r;
+    let c = open[to] - 1;
+    let v = if c == 0 { vec.push(v, to) } else { v };
+    graph.release(n, g, i + 1, end, graph.Ready.ready(Array.set(open, to, c), v))
+  } else {
+    r
+  }
+}
+
+fn graph.in_turn(n: i64, ref g: graph.Graph(n), i: i64, r: graph.Ready(n)) -> graph.Ready(n)
+  where 0 <= i decreases n - i {
+  if i < n && i < vec.len(r.v) {
+    let a = r.v[i];
+    if a in 0..n {
+      graph.in_turn(
+        n, g, i + 1, graph.release(n, g, std.max(graph.start(n, g, a), 0), g.ends[a], r)
+      )
+    } else {
+      r
+    }
+  } else {
+    r
+  }
+}
+
+// For each node that still waits one for which it waits.
+fn graph.awaited(
+  n: i64, ref edges: vec.Vec(graph.Edge(n)), ref open: Array(i64, n), i: i64, d: Array(i64, n)
+) -> Array(i64, n)
+  where 0 <= i decreases vec.len(edges) - i {
+  if i < vec.len(edges) {
+    let e = edges[i];
+    let d = if 0 < open[e.from] && 0 < open[e.to] { Array.set(d, e.to, e.from) } else { d };
+    graph.awaited(n, edges, open, i + 1, d)
+  } else {
+    d
+  }
+}
+
+fn graph.waiting(n: i64, ref open: Array(i64, n), i: i64) -> i64 where 0 <= i decreases n - i {
+  if i < n && open[i] <= 0 { graph.waiting(n, open, i + 1) } else { i }
+}
+
+fn graph.follow(n: i64, ref d: Array(i64, n), at: i64, left: i64) -> i64 decreases left {
+  if 0 < left && at in 0..n { graph.follow(n, d, d[at], left - 1) } else { at }
+}
+
+fn graph.around(
+  n: i64, ref d: Array(i64, n), at: i64, end: i64, left: i64, v: vec.Vec(i64)
+) -> vec.Vec(i64) decreases left {
+  if 0 < left && at in 0..n {
+    let v = vec.push(v, at);
+    if d[at] == end { v } else { graph.around(n, d, d[at], end, left - 1, v) }
+  } else {
+    v
+  }
+}
+
+// An order in which every edge leads forward, as for tasks that wait for others; or a cycle, which is why there is none. Among nodes that are free
+// at the same time the lower number is first.
+fn graph.order(n: i64, ref g: graph.Graph(n)) -> graph.Order where 0 <= n {
+  let open = graph.incoming(n, g.edges, 0, Array.new(n, 0));
+  let ready(open, v) = graph.in_turn(
+    n, g, 0, graph.first_ones(n, 0, graph.Ready.ready(open, vec.new()))
+  );
+  if n <= vec.len(v) {
+    let _ = Array.drop(open);
+    graph.Order.order(v)
+  } else {
+    // Backwards from a node that waits, always to one that waits too, until all that is left is the circle.
+    let d = graph.awaited(n, g.edges, open, 0, Array.new(n, -1));
+    let at = graph.follow(n, d, graph.waiting(n, open, 0), n);
+    let _ = vec.drop(v);
+    let _ = Array.drop(open);
+    let circle = graph.flip(graph.around(n, d, at, at, n, vec.new()), 0);
+    let _ = Array.drop(d);
+    graph.Order.cycle(circle)
+  }
+}
+
+// ----- Who can reach whom -----
+
+// A walk into the depth. `at[i]` is the next edge of node `i` to look at, -1 before the node is found; `stack` is the way to where it is, and `out`
+// the nodes that are done.
+type graph.Depth(n: i64) : Own { depth(at: Array(i64, n), stack: vec.Vec(i64), out: vec.Vec(i64)) }
+
+fn graph.deeper(n: i64, ref g: graph.Graph(n), w: graph.Depth(n), left: i64) -> graph.Depth(n)
+  decreases left {
+  let height = vec.len(w.stack);
+  if 0 < left && 0 < height {
+    let a = w.stack[height - 1];
+    if a in 0..n {
+      let i = w.at[a];
+      let depth(at, stack, out) = w;
+      if i in 0..vec.len(g.edges) && i < g.ends[a] {
+        let to = g.edges[i].to;
+        let at = Array.set(at, a, i + 1);
+        if at[to] < 0 {
+          let at = Array.set(at, to, graph.start(n, g, to));
+          graph.deeper(n, g, graph.Depth.depth(at, vec.push(stack, to), out), left - 1)
+        } else {
+          graph.deeper(n, g, graph.Depth.depth(at, stack, out), left - 1)
+        }
+      } else {
+        let taken(stack, _) = vec.pop(stack);
+        graph.deeper(n, g, graph.Depth.depth(at, stack, vec.push(out, a)), left - 1)
+      }
+    } else {
+      w
+    }
+  } else {
+    w
+  }
+}
+
+fn graph.enter(n: i64, ref g: graph.Graph(n), a: i64, w: graph.Depth(n)) -> graph.Depth(n)
+  where a in 0..n {
+  if w.at[a] < 0 {
+    let depth(at, stack, out) = w;
+    let at = Array.set(at, a, graph.start(n, g, a));
+    // Each edge is looked at once, and each node entered and left once.
+    graph.deeper(n, g, graph.Depth.depth(at, vec.push(stack, a), out), vec.len(g.edges) + 2 * n + 1)
+  } else {
+    w
+  }
+}
+
+fn graph.all_done(n: i64, ref g: graph.Graph(n), i: i64, w: graph.Depth(n)) -> graph.Depth(n)
+  where 0 <= i decreases n - i {
+  if i < n { graph.all_done(n, g, i + 1, graph.enter(n, g, i, w)) } else { w }
+}
+
+// Which group each node is in, and how many there are.
+type graph.Groups(n: i64) : Own { groups(of: Array(i64, n), count: i64) }
+
+fn graph.free_groups(ghost n: i64, x: graph.Groups(n)) -> Unit {
+  let groups(d, _) = x;
+  Array.drop(d)
+}
+
+fn graph.mark(n: i64, ref v: vec.Vec(i64), i: i64, number: i64, d: Array(i64, n)) -> Array(i64, n)
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    let a = v[i];
+    graph.mark(n, v, i + 1, number, if a in 0..n { Array.set(d, a, number) } else { d })
+  } else {
+    d
+  }
+}
+
+// Goes through the nodes of `last` from the end on: what each can reach backwards and is in no group yet is one.
+fn graph.gather(
+  n: i64, ref back: graph.Graph(n), ref last: vec.Vec(i64), i: i64, w: graph.Depth(n),
+  x: graph.Groups(n)
+) -> graph.Groups(n) decreases i {
+  if 0 < i && i <= vec.len(last) {
+    let a = last[i - 1];
+    let done = vec.len(w.out);
+    if a in 0..n {
+      let w = graph.enter(n, back, a, w);
+      if 0 <= done && done < vec.len(w.out) {
+        let groups(d, count) = x;
+        let d = graph.mark(n, w.out, done, count, d);
+        graph.gather(n, back, last, i - 1, w, graph.Groups.groups(d, count + 1))
+      } else {
+        graph.gather(n, back, last, i - 1, w, x)
+      }
+    } else {
+      graph.gather(n, back, last, i - 1, w, x)
+    }
+  } else {
+    let depth(at, stack, out) = w;
+    let _ = Array.drop(at);
+    let _ = vec.drop(stack);
+    let _ = vec.drop(out);
+    x
+  }
+}
+
+fn graph.fresh(n: i64) -> graph.Depth(n) where 0 <= n {
+  graph.Depth.depth(Array.new(n, -1), vec.new(), vec.new())
+}
+
+// Two nodes are in the same group if each can be reached from the other. In a graph made with `both` these are its connected parts. No edge leads
+// to a group with a lower number.
+fn graph.groups(n: i64, ref g: graph.Graph(n)) -> graph.Groups(n) where 0 <= n {
+  let depth(at, stack, last) = graph.all_done(n, g, 0, graph.fresh(n));
+  let _ = Array.drop(at);
+  let _ = vec.drop(stack);
+  let back = graph.reversed(n, g);
+  let r = graph.gather(
+    n, back, last, vec.len(last), graph.fresh(n), graph.Groups.groups(Array.new(n, 0), 0)
+  );
+  let _ = graph.free(back);
+  let _ = vec.drop(last);
+  r
+}
+
+// ----- Holding all together -----
+
+// Follows `d` from `a` to the node that stands for its part. A node that stands for one has -1.
+fn graph.root(n: i64, ref d: Array(i64, n), a: i64, left: i64) -> i64
+  where a in 0..n decreases left {
+  let up = d[a];
+  if 0 < left && up in 0..n { graph.root(n, d, up, left - 1) } else { a }
+}
+
+// Lets all on the way from `a` point to `root`.
+fn graph.shorter(n: i64, d: Array(i64, n), a: i64, root: i64, left: i64) -> Array(i64, n)
+  where a in 0..n decreases left {
+  let up = d[a];
+  if 0 < left && up in 0..n && up != root {
+    graph.shorter(n, Array.set(d, a, root), up, root, left - 1)
+  } else {
+    d
+  }
+}
+
+fn graph.choose(
+  n: i64, ref edges: vec.Vec(graph.Edge(n)), i: i64, d: Array(i64, n), out: vec.Vec(graph.Edge(n))
+) -> vec.Vec(graph.Edge(n))
+  where 0 <= i decreases vec.len(edges) - i {
+  if i < vec.len(edges) {
+    let e = edges[i];
+    let a = graph.root(n, d, e.from, n);
+    let b = graph.root(n, d, e.to, n);
+    let d = graph.shorter(n, graph.shorter(n, d, e.from, a, n), e.to, b, n);
+    if a != b && a in 0..n && b in 0..n {
+      graph.choose(n, edges, i + 1, Array.set(d, a, b), vec.push(out, e))
+    } else {
+      graph.choose(n, edges, i + 1, d, out)
+    }
+  } else {
+    let _ = Array.drop(d);
+    out
+  }
+}
+
+// Those of the edges, taken as ways in both directions, that connect all that they all connect and whose weights have the least sum (Kruskal). The
+// cheapest is first.
+fn graph.tree(n: i64, edges: vec.Vec(graph.Edge(n))) -> vec.Vec(graph.Edge(n)) where 0 <= n {
+  let edges = sort.vec(edges, fn(a, b) => a.weight <= b.weight);
+  let out = graph.choose(n, edges, 0, Array.new(n, -1), vec.new());
+  let _ = vec.drop(edges);
+  out
+}

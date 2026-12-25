@@ -74,10 +74,17 @@ fn calculated(ref op: Str, ref a: decimal.Dec, ref b: Str) -> Str {
 }
 
 fn answer(ref op: Str, a: Str, b: Str) -> Str {
-  let r = match decimal.parse(a) {
+  let exp = Str.eq(op, "exp");
+  let r = match if exp { decimal.parse_exp(a) } else { decimal.parse(a) } {
     none => "none",
     some(x) => {
-      let r = if Str.eq(op, "parse") { decimal.text(x) } else { calculated(op, x, b) };
+      let r = if exp || Str.eq(op, "parse") {
+        decimal.text(x)
+      } else if Str.eq(op, "show") {
+        decimal.text_exp(x)
+      } else {
+        calculated(op, x, b)
+      };
       let _ = decimal.free(x);
       r
     },

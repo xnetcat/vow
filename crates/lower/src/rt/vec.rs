@@ -17,7 +17,7 @@ const FIRST_CAP: i64 = 4;
 const UNROLLED: i64 = 16;
 
 /// The bytes from one element to the next.
-pub(super) fn vec_stride(types: &Types, elem: Ty) -> i64 {
+pub(crate) fn vec_stride(types: &Types, elem: Ty) -> i64 {
     8 * slots(types, elem).max(1)
 }
 

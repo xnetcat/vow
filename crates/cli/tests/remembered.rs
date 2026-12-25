@@ -571,6 +571,13 @@ fn hashes_do_not_leave_the_library_unseen() {
     // text, and `dom` finds the class of a look by one; both only compare them, and who opens one of `HOLDERS` is noticed.
     let ui = ["dom.class", "dom.grown", "draw.each_in", "draw.fill_index", "draw.local", "draw.look_up", "draw.part"];
     let others = ["fake.env.var", "fake.files.read", "json.of_map", "md.link_node", "md.size_of", "ui.look_up", "ui.plan"];
-    let seen = [&ui[..], &others[..]].concat();
+    // `lru` is a map with a list through its entries. `each` goes along the list, from the entry used last to the oldest. `find` gives the number of an
+    // entry, which is that of its turn, and `take` looks for a slot to give it to `table.take`. `put` changes the value of an entry by its number.
+    let lru = ["lru.each", "lru.find", "lru.put", "lru.take"];
+    // This hash is seen, but it has no secret: it takes the rounds of `table.sip` with the seed of the filter as the key, as a filter can be
+    // saved. `test.same_everywhere` in `std/bloom.vow` has the bits of one.
+    let bloom = ["bloom.hash"];
+    let mut seen = [&ui[..], &others[..], &lru[..], &bloom[..]].concat();
+    seen.sort_unstable();
     assert_eq!(using.iter().map(String::as_str).collect::<Vec<_>>(), seen);
 }

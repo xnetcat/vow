@@ -29,8 +29,8 @@ Do not get rid of an error by weakening what is proved: no `axiom`, no test remo
 
 ## Ten rules that save the most turns
 
-1. There is no assignment and no `return` or `while`. `for i in 0..n { .. }` and `for x in v { .. }` count; other state goes in the variables of a `loop`,
-   which ends by `break`.
+1. There is no assignment and no `return` or `while`. `for i in 0..n { .. }` and `for x in v { .. }` count, and
+   `with s: T = e` after them carries a value from round to round. For anything else there is `loop`, which ends by `break`.
 2. Declare before use. An `import` comes first in the file and adds no name in front. In a file that others import every name starts with that of the
    package: `fn NAME.parse(..)`, not `fn parse(..)`.
 3. `fn` is pure and ends; it has no loop and calls no `proc`. Whatever loops, prints or reads is a `proc`.
@@ -42,7 +42,7 @@ Do not get rid of an error by weakening what is proved: no `axiom`, no test remo
    A sum that is no `i64` ends the program; `a +% b` wraps around, for hashes, and `option.try_add(a, b)` gives an `Option`.
 8. Do not write proofs of bounds. When `auto` fails, test the condition with an `if`, or demand it from the
    caller: `fn at(..) -> i64 where 0 <= i, i < n { .. }`.
-9. A loop forgets every fact but those after its `where`: `loop (i: i64 = 0) -> R where 0 <= i { .. }` for an index.
+9. `for i in 0..n` knows `0 <= i` and `i < n`. A `loop` forgets every fact but those after its `where`: `loop (i: i64 = 0) -> R where 0 <= i { .. }`.
 10. Do not write `free`, `clone`, `eq`, `show` or JSON by hand: `derive (free, clone, eq, show, json)` after the type.
 
 Reference and library, as Markdown: https://xnetcat.github.io/vow/llms.txt

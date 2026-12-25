@@ -416,8 +416,8 @@ fn bigint.turned(k: i64, q: I32s(k), i: i64, c: i64) -> I32s(k) where 0 <= i dec
   }
 }
 
-// `a` divided by `b`, which is not 0.
-fn bigint.divide_nat(ref a: bigint.Nat, ref b: bigint.Nat) -> bigint.Shares {
+// The time for this is that of `b.len` times the digits of the quotient.
+fn bigint.divide_short(ref a: bigint.Nat, ref b: bigint.Nat) -> bigint.Shares {
   let m = b.len;
   if bigint.compare_nat(a, b) < 0 {
     bigint.Shares.shares(bigint.zero(), bigint.copy(a))
@@ -438,6 +438,109 @@ fn bigint.divide_nat(ref a: bigint.Nat, ref b: bigint.Nat) -> bigint.Shares {
     let _ = Array.drop(r);
     bigint.Shares.shares(bigint.nat(bigint.turned(q, 0, more)), bigint.nat(rest))
   }
+}
+
+// `d[at + i] = a[from + i]` for `i < len`.
+fn bigint.moved(
+  ghost m: i64, ref a: I32s(m), from: i64, len: i64, ghost n: i64, d: I32s(n), at: i64, i: i64
+) -> I32s(n)
+  where 0 <= i && 0 <= at && 0 <= from && at <= n - len && from <= m - len decreases len - i {
+  if i < len {
+    bigint.moved(a, from, len, n, I32s.set(d, at + i, a[from + i]), at, i + 1)
+  } else {
+    d
+  }
+}
+
+// `a` without its last `s` digits.
+fn bigint.high(ref a: bigint.Nat, s: i64) -> bigint.Nat {
+  if 0 <= s && s < a.len {
+    let k = a.len - s;
+    bigint.nat(bigint.moved(a.d, s, k, k, I32s.new(k, 0), 0, 0))
+  } else {
+    bigint.zero()
+  }
+}
+
+// `x` with the last `s` digits of `a` after it.
+fn bigint.joined(ref x: bigint.Nat, ref a: bigint.Nat, s: i64) -> bigint.Nat {
+  if 0 <= s && s <= 1099511627776 {
+    let k = x.len + s;
+    let d = bigint.moved(x.d, 0, x.len, k, I32s.new(k, 0), s, 0);
+    bigint.nat(bigint.moved(a.d, 0, bigint.least(s, a.len), k, d, 0, 0))
+  } else {
+    bigint.zero()
+  }
+}
+
+// The quotient and remainder of `a` by `b` when `q` is a little too large: `rest` is `a - q * b + less`.
+fn bigint.lowered(
+  ref a: bigint.Nat, ref b: bigint.Nat, q: bigint.Nat, rest: bigint.Nat, ref less: bigint.Nat,
+  left: i64
+) -> bigint.Shares decreases left {
+  if 0 <= bigint.compare_nat(rest, less) {
+    let r = bigint.sub_nat(rest, less);
+    let _ = bigint.free_nat(rest);
+    bigint.Shares.shares(q, r)
+  } else if left <= 0 || q.len == 0 {
+    let _ = bigint.free_nat(q);
+    let _ = bigint.free_nat(rest);
+    bigint.divide_short(a, b)
+  } else {
+    let one = bigint.small(1);
+    let x = bigint.sub_nat(q, one);
+    let more = bigint.add_nat(false, rest, b);
+    let _ = bigint.free_nat(one);
+    let _ = bigint.free_nat(q);
+    let _ = bigint.free_nat(rest);
+    bigint.lowered(a, b, x, more, less, left - 1)
+  }
+}
+
+// Long numbers are divided by products of half the length, as Burnikel and Ziegler do. Digits of `b` that say little about the
+// quotient are left out at first: with two digits more than the quotient has, that makes it too large by 2 at most, and
+// their product with the quotient is taken off afterwards. Else the quotient is found in two halves.
+fn bigint.divide_in(ref a: bigint.Nat, ref b: bigint.Nat, left: i64) -> bigint.Shares
+  decreases left {
+  let k = a.len - b.len + 1;
+  let s = b.len - k - 2;
+  if left <= 0 || k < 500 || b.len < 500 {
+    bigint.divide_short(a, b)
+  } else if 0 < s {
+    let x = bigint.high(a, s);
+    let y = bigint.high(b, s);
+    let shares(q, r) = bigint.divide_in(x, y, left - 1);
+    let _ = bigint.free_nat(x);
+    let _ = bigint.free_nat(y);
+    let rest = bigint.joined(r, a, s);
+    let _ = bigint.free_nat(r);
+    let none = bigint.zero();
+    let low = bigint.joined(none, b, s);
+    let _ = bigint.free_nat(none);
+    let less = bigint.mul_nat(false, q, low);
+    let _ = bigint.free_nat(low);
+    let z = bigint.lowered(a, b, q, rest, less, 4);
+    let _ = bigint.free_nat(less);
+    z
+  } else {
+    let h = i64.shr_u(k, 1);
+    let x = bigint.high(a, h);
+    let shares(p, r) = bigint.divide_in(x, b, left - 1);
+    let _ = bigint.free_nat(x);
+    let y = bigint.joined(r, a, h);
+    let _ = bigint.free_nat(r);
+    let shares(q, rest) = bigint.divide_in(y, b, left - 1);
+    let _ = bigint.free_nat(y);
+    let whole = bigint.joined(p, q, h);
+    let _ = bigint.free_nat(p);
+    let _ = bigint.free_nat(q);
+    bigint.Shares.shares(whole, rest)
+  }
+}
+
+// `a` divided by `b`, which is not 0.
+fn bigint.divide_nat(ref a: bigint.Nat, ref b: bigint.Nat) -> bigint.Shares {
+  bigint.divide_in(a, b, 100)
 }
 
 fn bigint.rest_nat(ref a: bigint.Nat, ref b: bigint.Nat) -> bigint.Nat {

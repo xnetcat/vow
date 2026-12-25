@@ -197,6 +197,9 @@ result.
 
 Of these variables the compiler knows only what stands after `where`. It proves it at the start and at each `continue`.
 
+Most loops go through numbers or elements. These have a shorter form, `for`, which knows its bounds and so needs no `where`. The body of `count` above can be
+`for b in s with n: i64 = 0 { if b == byte { n + 1 } else { n } }`: `b` is each byte in turn, and the body gives the next `n`. For numbers it is `for i in 0..10 { print(i) }`.
+
 ## 7. Errors
 
 ```vow

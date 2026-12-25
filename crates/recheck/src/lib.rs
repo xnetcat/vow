@@ -52,14 +52,14 @@
 //! - The marks of `par let` and `spawn` (docs/THREADS.md): complete calls, a spawned proc
 //!   that owns its arguments (`E2538`). A branch is checked in the context without the
 //!   results of the branches before it.
+//! - Ownership (7.2 to 7.4 and docs/THREADS.md 1 and 2; own.rs, `E41xx`): what is linear is
+//!   consumed once on every path, what is borrowed is not consumed, a borrow does not outlive
+//!   what it borrows, and nothing is borrowed and consumed by one call or `par let`.
 //! - Holes are rejected; `builtin`/`extern` declarations and axioms are accepted as
 //!   assumptions and listed by [`Rechecker::assumptions`]; `extern fn` is rejected.
 //!
 //! # What is not re-checked
 //!
-//! - Linear ownership (7.2): consumption, borrowing and the other ownership rules have
-//!   their own reference implementation (`vow-linear`). So is that no branch of a `par let`
-//!   consumes what another one borrows (`E2532`).
 //! - Which file a `builtin` declaration comes from (only the standard library may write
 //!   them), `export` signatures (9.4), and every lowering/runtime rule (E3xxx).
 //! - Anything that runs out of the reduction budget or the nesting limit: that is
@@ -73,13 +73,19 @@
 
 mod check;
 pub mod codes;
+mod computed;
 mod env;
 mod facts;
+mod hidden;
 mod machine;
+mod own;
 mod par;
 mod place;
 mod procs;
+mod read;
+pub mod statement;
 mod termination;
+mod text;
 
 use std::rc::Rc;
 
@@ -314,7 +320,7 @@ fn extern_kind(e: &ExternDecl) -> Kind {
     let is = |t: &TermRef, name: &str| matches!(&**t, Term::Global { name: n, .. } if **n == *name);
     let arity = e.params.len();
     match (e.kind, &e.params[..]) {
-        (FnKind::Proc, _) => Kind::Proc { arity },
+        (FnKind::Proc, _) => Kind::Proc { arity, body: false },
         (_, [s]) if &*e.name == STR_LEN && e.link == Link::Builtin && is(&s.ty, STR) && is(&e.ret, I64) => Kind::Length,
         _ => Kind::BuiltinFn { arity },
     }
@@ -381,7 +387,7 @@ impl Core {
             rc.globals.insert(name.into(), Global { ty, kind: Kind::Prim(op) });
         }
         let print = pi(Mult::Many, i64t(), global(UNIT));
-        rc.globals.insert(IO_PRINT_I64.into(), Global { ty: print, kind: Kind::Proc { arity: 1 } });
+        rc.globals.insert(IO_PRINT_I64.into(), Global { ty: print, kind: Kind::Proc { arity: 1, body: false } });
         rc
     }
 
@@ -527,7 +533,7 @@ impl Core {
                 if f.decreases.is_none() && termination::mentions(&f.body, &f.name) {
                     // As in `check_fn`: declared, but not unfoldable, while the decreasing
                     // parameter is found.
-                    let kind = Kind::Fn { arity, body: None, rec_arg: None };
+                    let kind = Kind::Fn { arity, body: None, rec_arg: None, constant: false };
                     self.globals.insert(f.name.clone(), Global { ty: ty.clone(), kind });
                     let found = termination::rec_arg(&Machine::new(&self.globals, FUEL, f.span), &f.name, arity, &f.body);
                     rec_arg = match found {
@@ -544,7 +550,7 @@ impl Core {
                     };
                 }
                 let body = if f.decreases.is_some() { None } else { Some(f.body.clone()) };
-                self.globals.insert(f.name.clone(), Global { ty, kind: Kind::Fn { arity, body, rec_arg } });
+                self.globals.insert(f.name.clone(), Global { ty, kind: Kind::Fn { arity, body, rec_arg, constant: f.constant } });
                 if f.decreases.is_some() {
                     let lemma = format!("{}{}", f.name, UNFOLD_SUFFIX);
                     self.globals.insert(lemma.into(), Global { ty: unfold_lemma(f), kind: Kind::Opaque });
@@ -621,7 +627,7 @@ impl Core {
     }
 
     fn declare_proc(&mut self, f: &FnDecl) {
-        let kind = Kind::Proc { arity: f.params.len() };
+        let kind = Kind::Proc { arity: f.params.len(), body: true };
         self.globals.insert(f.name.clone(), Global { ty: pis(&f.params, false, f.ret.clone()), kind });
     }
 
@@ -638,7 +644,10 @@ impl Core {
         }
         r.members().try_for_each(|f| self.check_signature(f))?;
         r.members().for_each(|f| self.declare_proc(f));
-        let bodies = r.members().try_for_each(|f| self.check_fn_body(f, true).map(|_| ()));
+        let bodies = r.members().try_for_each(|f| {
+            self.check_fn_body(f, true)?;
+            own::check(&self.globals, f)
+        });
         if bodies.is_err() {
             r.members().for_each(|f| {
                 self.globals.remove(&f.name);
@@ -652,6 +661,9 @@ impl Core {
         if f.decreases.is_some() && is_proc {
             return err(E_DECREASES, f.span, "only a fn may have a `decreases` measure");
         }
+        if f.constant && (is_proc || !f.params.is_empty()) {
+            return err(E_PROJECTION, f.span, format!("the constant `{}` is a proc or has parameters", f.name));
+        }
         let lemma_name: Option<String> = f.decreases.as_ref().map(|_| format!("{}{}", f.name, UNFOLD_SUFFIX));
         if let Some(l) = &lemma_name {
             if self.globals.contains_key(l.as_str()) {
@@ -660,9 +672,9 @@ impl Core {
         }
         self.check_signature(f)?;
         let arity = f.params.len();
-        let kind = if is_proc { Kind::Proc { arity } } else { Kind::Fn { arity, body: None, rec_arg: None } };
+        let kind = if is_proc { Kind::Proc { arity, body: true } } else { Kind::Fn { arity, body: None, rec_arg: None, constant: false } };
         self.globals.insert(f.name.clone(), Global { ty: pis(&f.params, false, f.ret.clone()), kind });
-        let r = self.check_fn_body(f, is_proc);
+        let r = self.check_fn_body(f, is_proc).and_then(|found| own::check(&self.globals, f).map(|()| found));
         let (rec_arg, lemma) = match r {
             Ok(x) => x,
             Err(e) => {
@@ -673,7 +685,7 @@ impl Core {
         if let Some(g) = self.globals.get_mut(&f.name) {
             if !is_proc {
                 let body = if f.decreases.is_some() { None } else { Some(f.body.clone()) };
-                g.kind = Kind::Fn { arity, body, rec_arg };
+                g.kind = Kind::Fn { arity, body, rec_arg, constant: f.constant };
             }
         }
         if let (Some(l), Some(ty)) = (lemma_name, lemma) {
