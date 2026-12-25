@@ -10,7 +10,11 @@
 // reading a digit or a character of base64 gives back what was written (`encoding.nibble_back`,
 // `encoding.sextet_back`). That decoding a whole text gives back the bytes is tested. The time depends
 // on what is decoded: for keys, `std/crypto` has a decoder of its own.
+//
+// Hexadecimal digits, base64 and the check for UTF-8 take 32 bytes in one step, and what is left one by one.
 
+import "std/simd.vow";
+import "std/simd32.vow";
 import "std/text.vow";
 import "std/vec.vow";
 
@@ -29,28 +33,34 @@ fn encoding.wrong(s: Str, at: i64) -> encoding.Decoded {
   encoding.Decoded.bad(at)
 }
 
-// `s`, which has `n` bytes. That is asked once, at run time, instead of being proved for each byte.
-fn encoding.sized(s: Str, n: i64) -> encoding.Text(n) {
-  if n < 0 || Str.len(s) == n {
-    encoding.Text.text(s)
-  } else {
-    // It does not come to this.
-    let u = Str.drop(s);
-    encoding.Text.text(Bytes.to_str(Bytes.new(n, 0)))
-  }
+// ----- 32 bytes at once -----
+
+// The same 16 lanes in both halves: the bytes of `a` and then those of `b`, the lowest first.
+fn encoding.twice(a: i64, b: i64) -> simd32.u8x32 {
+  let v = simd.i64x2.bytes(simd.i64x2.make(a, b));
+  simd32.u8x32.join(v, v)
 }
 
-// ----- Eight bytes at once -----
-//
-// A number holds eight characters, the first one in its lowest byte. As long as every byte stays below
-// 256, sums and differences of such numbers are those of their bytes.
+// `d` in each lane where `x` is at least `k`, else 0.
+fn encoding.at_least(x: simd32.u8x32, k: i64, d: i64) -> simd32.u8x32 {
+  let yes = simd32.u8x32.eq(simd32.u8x32.max(x, simd32.u8x32.splat(k)), x);
+  simd32.u8x32.and(yes, simd32.u8x32.splat(d))
+}
 
-// Eight times the byte `b`.
-fn encoding.all(b: i64) -> i64 { b * 72340172838076673 }
+// The bits of `m` in each of the eight numbers.
+fn encoding.part(v: simd32.i32x8, m: i64) -> simd32.i32x8 {
+  simd32.i32x8.and(v, simd32.i32x8.splat(m))
+}
 
-// 1 in each byte of `x` that is at least `k`, else 0, for bytes and `k` up to 128.
-fn encoding.at_least(x: i64, k: i64) -> i64 {
-  i64.and(i64.shr_u(x + encoding.all(128 - k), 7), 72340172838076673)
+// `r` with the low byte of `x` at `o`, if that is a place in it.
+fn encoding.put(ghost n: i64, r: Bytes(n), o: i64, x: i64) -> Bytes(n) where 0 <= o {
+  if o < Bytes.len(r) { Bytes.set(r, o, i64.and(x, 255)) } else { r }
+}
+
+// A buffer that is thrown away because of what stands at `at`.
+fn encoding.refused(ghost n: i64, r: Bytes(n), at: i64) -> encoding.Decoded {
+  let u = Bytes.drop(r);
+  encoding.Decoded.bad(at)
 }
 
 // ----- Hexadecimal digits -----
@@ -76,102 +86,103 @@ fn encoding.nibble_back(n: i64) -> Eq(i64, encoding.nibble_value(encoding.nibble
   auto
 }
 
-// The digits for eight numbers from 0 to 15.
-fn encoding.nibbles(x: i64) -> i64 { x + encoding.all(48) + encoding.at_least(x, 10) * 39 }
-
-// The eight digits of the four low bytes of `x`.
-fn encoding.hex_word(x: i64) -> i64 {
-  let x = i64.and(i64.or(x, i64.shl(x, 16)), 281470681808895);
-  let x = i64.and(i64.or(x, i64.shl(x, 8)), 71777214294589695);
-  encoding.nibbles(
-    i64.or(i64.and(i64.shr_u(x, 4), 4222189076152335), i64.shl(i64.and(x, 4222189076152335), 8))
-  )
+// The digits of the 16 bytes of `v`.
+fn encoding.digits(v: simd.u8x16) -> simd32.u8x32 {
+  let x = simd32.i16x16.join(simd.i16x8.widen_lo(v), simd.i16x8.widen_hi(v));
+  let x = simd32.i16x16.or(simd32.i16x16.shr_u(x, 4), simd32.i16x16.shl(x, 8));
+  let x = simd32.u8x32.and(simd32.i16x16.bytes(x), simd32.u8x32.splat(15));
+  simd32.u8x32.add(simd32.u8x32.add(x, simd32.u8x32.splat(48)), encoding.at_least(x, 10, 39))
 }
 
-fn encoding.hex_rest(ref s: Str, i: i64, r: Str) -> Str where 0 <= i decreases Str.len(s) - i {
-  if i < Str.len(s) {
+fn encoding.hex_rest(ghost n: i64, ref s: Str, i: i64, r: Bytes(n), o: i64) -> Bytes(n)
+  where 0 <= i, 0 <= o decreases Str.len(s) - i {
+  if i < Str.len(s) && o < Bytes.len(r) - 1 {
     let b = s[i];
-    let r = text.push_byte(r, encoding.nibble(i64.shr_u(b, 4)));
-    encoding.hex_rest(s, i + 1, text.push_byte(r, encoding.nibble(i64.and(b, 15))))
+    let r = encoding.put(r, o, encoding.nibble(i64.shr_u(b, 4)));
+    let r = encoding.put(r, o + 1, encoding.nibble(i64.and(b, 15)));
+    encoding.hex_rest(s, i + 1, r, o + 2)
   } else {
     r
   }
 }
 
-fn encoding.hex_from(ref s: Str, i: i64, r: Str) -> Str where 0 <= i decreases Str.len(s) - i {
-  if i <= Str.len(s) - 8 {
-    let x = text.word(s, i);
-    let r = text.push_word(r, encoding.hex_word(i64.and(x, 4294967295)));
-    encoding.hex_from(s, i + 8, text.push_word(r, encoding.hex_word(i64.shr_u(x, 32))))
+fn encoding.hex_from(ghost n: i64, ref s: Str, i: i64, r: Bytes(n), o: i64) -> Bytes(n)
+  where 0 <= i, 0 <= o decreases Str.len(s) - i {
+  if i <= Str.len(s) - 16 && o <= Bytes.len(r) - 32 {
+    let r = simd32.u8x32.store(r, o, encoding.digits(simd.u8x16.load_str(s, i)));
+    encoding.hex_from(s, i + 16, r, o + 32)
   } else {
-    encoding.hex_rest(s, i, r)
+    encoding.hex_rest(s, i, r, o)
+  }
+}
+
+// The same with its length.
+fn encoding.hex_sized(ref s: Str) -> encoding.Text(Str.len(s) * 2) {
+  let n = Str.len(s) * 2;
+  if 0 <= n {
+    encoding.Text.text(Bytes.to_str(encoding.hex_from(s, 0, Bytes.new(n, 0), 0)))
+  } else {
+    encoding.Text.text("")
   }
 }
 
 // The bytes of `s` as hexadecimal digits, two for each, in small letters.
-fn encoding.hex(ref s: Str) -> Str { encoding.hex_from(s, 0, text.with_capacity(Str.len(s) * 2)) }
-
-// The same with its length.
-fn encoding.hex_sized(ref s: Str) -> encoding.Text(Str.len(s) * 2) {
-  encoding.sized(encoding.hex(s), Str.len(s) * 2)
+fn encoding.hex(ref s: Str) -> Str {
+  let text(r) = encoding.hex_sized(s);
+  r
 }
 
-fn encoding.unhex_rest(ref s: Str, i: i64, r: Str) -> encoding.Decoded
-  where 0 <= i decreases Str.len(s) - i {
+fn encoding.unhex_rest(ghost n: i64, ref s: Str, i: i64, r: Bytes(n), o: i64) -> encoding.Decoded
+  where 0 <= i, 0 <= o decreases Str.len(s) - i {
   if i < Str.len(s) {
     let high = encoding.nibble_value(s[i]);
     if high < 0 {
-      encoding.wrong(r, i)
+      encoding.refused(r, i)
     } else if i < Str.len(s) - 1 {
       let low = encoding.nibble_value(s[i + 1]);
       if low < 0 {
-        encoding.wrong(r, i + 1)
+        encoding.refused(r, i + 1)
+      } else if o < Bytes.len(r) {
+        encoding.unhex_rest(s, i + 2, encoding.put(r, o, high * 16 + low), o + 1)
       } else {
-        encoding.unhex_rest(s, i + 2, text.push_byte(r, high * 16 + low))
+        encoding.refused(r, i)
       }
     } else {
-      encoding.wrong(r, i + 1)
+      encoding.refused(r, i + 1)
     }
   } else {
-    encoding.Decoded.ok(r)
+    encoding.Decoded.ok(Bytes.to_str(r))
   }
 }
 
-// The four bytes that eight digits stand for, or -1. The digits of the result are those that were read,
-// or there was one that is none.
-fn encoding.unhex_word(c: i64) -> i64 {
-  let letters = i64.and(i64.shr_u(c, 6), 72340172838076673);
-  let x = i64.and(c, 1085102592571150095) + letters * 9;
-  if i64.and(x, -1085102592571150096) != 0
-    || encoding.nibbles(x) != i64.or(c, i64.shl(letters, 5)) {
-    -1
-  } else {
-    let x = i64.or(
-      i64.shl(i64.and(x, 4222189076152335), 4), i64.and(i64.shr_u(x, 8), 4222189076152335)
-    );
-    let x = i64.and(i64.or(x, i64.shr_u(x, 8)), 281470681808895);
-    i64.and(i64.or(x, i64.shr_u(x, 16)), 4294967295)
-  }
-}
-
-fn encoding.unhex_from(ref s: Str, i: i64, r: Str) -> encoding.Decoded
-  where 0 <= i decreases Str.len(s) - i {
-  if i <= Str.len(s) - 16 {
-    let a = encoding.unhex_word(text.word(s, i));
-    let b = encoding.unhex_word(text.word(s, i + 8));
-    if a < 0 || b < 0 {
-      encoding.unhex_rest(s, i, r)
+fn encoding.unhex_from(ghost n: i64, ref s: Str, i: i64, r: Bytes(n), o: i64) -> encoding.Decoded
+  where 0 <= i, 0 <= o decreases Str.len(s) - i {
+  if i <= Str.len(s) - 32 && o <= Bytes.len(r) - 16 {
+    let c = simd32.u8x32.load_str(s, i);
+    // What is left of `0` is no digit, nor is what comes after `9`; and the same for the letters, large and small.
+    let d = simd32.u8x32.sub(c, simd32.u8x32.splat(48));
+    let digit = simd32.u8x32.lt(d, simd32.u8x32.splat(10));
+    let l = simd32.u8x32.sub(simd32.u8x32.or(c, simd32.u8x32.splat(32)), simd32.u8x32.splat(97));
+    let letter = simd32.u8x32.lt(l, simd32.u8x32.splat(6));
+    if simd32.u8x32.bits(simd32.u8x32.or(digit, letter)) == 4294967295 {
+      let x = simd32.u8x32.select(digit, d, simd32.u8x32.add(l, simd32.u8x32.splat(10)));
+      // Of two digits the first one is in the low byte.
+      let x = simd32.i16x16.of_bytes(x);
+      let x = simd32.i16x16.or(simd32.i16x16.shl(x, 4), simd32.i16x16.shr_u(x, 8));
+      let x = simd32.i16x16.and(x, simd32.i16x16.splat(255));
+      let b = simd.u8x16.narrow(simd32.i16x16.lo(x), simd32.i16x16.hi(x));
+      encoding.unhex_from(s, i + 32, simd.u8x16.store(r, o, b), o + 16)
     } else {
-      encoding.unhex_from(s, i + 16, text.push_word(r, i64.or(a, i64.shl(b, 32))))
+      encoding.unhex_rest(s, i, r, o)
     }
   } else {
-    encoding.unhex_rest(s, i, r)
+    encoding.unhex_rest(s, i, r, o)
   }
 }
 
 // The bytes that the hexadecimal digits of `s` stand for, two for each.
 fn encoding.unhex(ref s: Str) -> encoding.Decoded {
-  encoding.unhex_from(s, 0, text.with_capacity(i64.shr_u(Str.len(s), 1)))
+  encoding.unhex_from(s, 0, Bytes.new(i64.shr_u(Str.len(s), 1), 0), 0)
 }
 
 // ----- Base64 -----
@@ -219,26 +230,24 @@ fn encoding.sextet_back(
   auto
 }
 
-// The characters for eight sextets.
-fn encoding.sextets(x: i64, web: Bool) -> i64 {
-  let y = x + encoding.all(65) + encoding.at_least(x, 26) * 6 - encoding.at_least(x, 52) * 75;
-  if web {
-    y - encoding.at_least(x, 62) * 13 + encoding.at_least(x, 63) * 49
-  } else {
-    y - encoding.at_least(x, 62) * 15 + encoding.at_least(x, 63) * 3
-  }
-}
-
-// The eight sextets of the six low bytes of `x`.
-fn encoding.spread(x: i64) -> i64 {
-  let x = i64.or(i64.and(x, 16777215), i64.shl(i64.and(i64.shr_u(x, 24), 16777215), 32));
-  i64.or(
-    i64.or(i64.and(i64.shr_u(x, 2), 270582939711), i64.and(i64.shl(x, 8), 4539628425446424576)),
-    i64.or(
-      i64.or(i64.and(i64.shl(x, 12), 52776558145536), i64.and(i64.shr_u(x, 4), 16492674420480)),
-      i64.or(i64.and(i64.shl(x, 10), 16888498606571520), i64.and(i64.shr_u(x, 6), 844424930328576))
-    ),
-  )
+// The characters for the 24 bytes of `s` from `i` on. `table` has what to add to a sextet, from lane 1 on for the ten
+// digits, then for the two signs; for capital letters in lane 13 and for small ones in lane 0.
+fn encoding.sextets(ref s: Str, i: i64, order: simd32.u8x32, table: simd32.u8x32) -> simd32.u8x32
+  where 0 <= i, i <= Str.len(s) - 28 {
+  let x = simd32.u8x32.join(simd.u8x16.load_str(s, i), simd.u8x16.load_str(s, i + 12));
+  // Three bytes in each number of 32 bits, the first one highest, and then its sextets, the first one lowest.
+  let v = simd32.i32x8.of_bytes(simd32.u8x32.shuffle(x, order));
+  let a = simd32.i32x8.or(
+    simd32.i32x8.shr_u(v, 18), encoding.part(simd32.i32x8.shr_u(v, 4), 16128)
+  );
+  let b = simd32.i32x8.or(
+    encoding.part(simd32.i32x8.shl(v, 10), 4128768), simd32.i32x8.shr_u(simd32.i32x8.shl(v, 26), 2)
+  );
+  let x = simd32.i32x8.bytes(simd32.i32x8.or(a, b));
+  let k = simd32.u8x32.sub_sat(x, simd32.u8x32.splat(51));
+  let capital = simd32.u8x32.eq(simd32.u8x32.min(x, simd32.u8x32.splat(25)), x);
+  let k = simd32.u8x32.or(k, simd32.u8x32.and(capital, simd32.u8x32.splat(13)));
+  simd32.u8x32.add(x, simd32.u8x32.shuffle(table, k))
 }
 
 // The length of `n` bytes in base64, with `=` at the end or without.
@@ -247,49 +256,76 @@ fn encoding.base64_len(n: i64, pad: Bool) -> i64 {
   i64.div(n, 3) * 4 + (if rest == 0 { 0 } else if pad { 4 } else { rest + 1 })
 }
 
-fn encoding.base64_rest(ref s: Str, i: i64, r: Str, web: Bool, pad: Bool) -> Str
-  where 0 <= i decreases Str.len(s) - i {
-  if i < Str.len(s) {
+fn encoding.base64_rest(
+  ghost n: i64, ref s: Str, i: i64, r: Bytes(n), o: i64, web: Bool, pad: Bool
+) -> Bytes(n)
+  where 0 <= i, 0 <= o decreases Str.len(s) - i {
+  if i < Str.len(s) && o < Bytes.len(r) - 1 {
     let left = Str.len(s) - i;
     let a = s[i];
     let b = if 1 < left { s[i + 1] } else { 0 };
     let c = if 2 < left { s[i + 2] } else { 0 };
-    let r = text.push_byte(r, encoding.sextet(i64.shr_u(a, 2), web));
-    let r = text.push_byte(
-      r, encoding.sextet(i64.or(i64.shl(i64.and(a, 3), 4), i64.shr_u(b, 4)), web)
+    let r = encoding.put(r, o, encoding.sextet(i64.shr_u(a, 2), web));
+    let r = encoding.put(
+      r, o + 1, encoding.sextet(i64.or(i64.shl(i64.and(a, 3), 4), i64.shr_u(b, 4)), web)
     );
-    let r = if 1 < left {
-      text.push_byte(r, encoding.sextet(i64.or(i64.shl(i64.and(b, 15), 2), i64.shr_u(c, 6)), web))
-    } else if pad {
-      text.push_byte(r, '=')
+    if o < Bytes.len(r) - 3 {
+      let r = encoding.put(
+        r, o + 2,
+        if 1 < left {
+          encoding.sextet(i64.or(i64.shl(i64.and(b, 15), 2), i64.shr_u(c, 6)), web)
+        } else {
+          '='
+        },
+      );
+      let r = encoding.put(
+        r, o + 3, if 2 < left { encoding.sextet(i64.and(c, 63), web) } else { '=' }
+      );
+      if 3 < left { encoding.base64_rest(s, i + 3, r, o + 4, web, pad) } else { r }
+    } else if 1 < left && o < Bytes.len(r) - 2 {
+      encoding.put(r, o + 2, encoding.sextet(i64.shl(i64.and(b, 15), 2), web))
     } else {
       r
-    };
-    let r = if 2 < left {
-      text.push_byte(r, encoding.sextet(i64.and(c, 63), web))
-    } else if pad {
-      text.push_byte(r, '=')
-    } else {
-      r
-    };
-    if 3 < left { encoding.base64_rest(s, i + 3, r, web, pad) } else { r }
+    }
   } else {
     r
   }
 }
 
-fn encoding.base64_from(ref s: Str, i: i64, r: Str, web: Bool, pad: Bool) -> Str
-  where 0 <= i decreases Str.len(s) - i {
-  if i <= Str.len(s) - 8 {
-    let r = text.push_word(r, encoding.sextets(encoding.spread(text.word(s, i)), web));
-    encoding.base64_from(s, i + 6, r, web, pad)
+fn encoding.base64_from(
+  ghost n: i64, ref s: Str, i: i64, r: Bytes(n), o: i64, web: Bool, pad: Bool, order: simd32.u8x32,
+  table: simd32.u8x32
+) -> Bytes(n)
+  where 0 <= i, 0 <= o decreases Str.len(s) - i {
+  if i <= Str.len(s) - 28 && o <= Bytes.len(r) - 32 {
+    let r = simd32.u8x32.store(r, o, encoding.sextets(s, i, order, table));
+    encoding.base64_from(s, i + 24, r, o + 32, web, pad, order, table)
   } else {
-    encoding.base64_rest(s, i, r, web, pad)
+    encoding.base64_rest(s, i, r, o, web, pad)
+  }
+}
+
+// Base64 with its length.
+fn encoding.base64_sized(ref s: Str, web: Bool, pad: Bool) -> encoding.Text(
+  encoding.base64_len(Str.len(s), pad)
+) {
+  let n = encoding.base64_len(Str.len(s), pad);
+  if 0 <= n {
+    let order = encoding.twice(-9222523190255812350, -9220827717555583224);
+    let table = encoding.twice(
+      -217020518514230201, if web { 71609721093372 } else { 72503040736508 }
+    );
+    encoding.Text.text(
+      Bytes.to_str(encoding.base64_from(s, 0, Bytes.new(n, 0), 0, web, pad, order, table))
+    )
+  } else {
+    encoding.Text.text("")
   }
 }
 
 fn encoding.base64_as(ref s: Str, web: Bool, pad: Bool) -> Str {
-  encoding.base64_from(s, 0, text.with_capacity(encoding.base64_len(Str.len(s), pad)), web, pad)
+  let text(r) = encoding.base64_sized(s, web, pad);
+  r
 }
 
 // The bytes of `s` in base64 with the alphabet `A-Z a-z 0-9 + /` and `=` at the end (RFC 4648, 4).
@@ -299,51 +335,11 @@ fn encoding.base64(ref s: Str) -> Str { encoding.base64_as(s, false, true) }
 // the end if `pad`.
 fn encoding.base64url(ref s: Str, pad: Bool) -> Str { encoding.base64_as(s, true, pad) }
 
-// Base64 with its length.
-fn encoding.base64_sized(ref s: Str, web: Bool, pad: Bool) -> encoding.Text(
-  encoding.base64_len(Str.len(s), pad)
-) {
-  encoding.sized(encoding.base64_as(s, web, pad), encoding.base64_len(Str.len(s), pad))
-}
-
-// The sextets of eight characters, or a negative number when one of them is none. Each byte of the
-// result is what its character would stand for if it were one, so that the characters for the result
-// are those that were read, or one was wrong.
-fn encoding.sextet_word(c: i64, web: Bool) -> i64 {
-  let ones = 72340172838076673;
-  let b6 = i64.and(i64.shr_u(c, 6), ones);
-  let b5 = i64.and(i64.shr_u(c, 5), ones);
-  // Neither a letter nor a digit: `+`, `-`, `/`.
-  let sign = i64.and(i64.xor(i64.or(b6, i64.and(i64.shr_u(c, 4), ones)), ones), ones);
-  let x = c + encoding.all(4) + b6 * 59 - i64.and(b6, b5) * 6;
-  let x = if web {
-    // `-` is 45 and has to become 62; `_` is 95 and gets 158, which has to be 191.
-    let low = encoding.all(127);
-    let y = i64.xor(c, encoding.all(95));
-    let line = i64.and(i64.xor(i64.shr_u(i64.or(i64.and(y, low) + low, y), 7), -1), ones);
-    x + sign * 13 + line * 33
-  } else {
-    x + sign * 15 - i64.and(i64.and(i64.shr_u(c, 2), ones), sign) * 3
-  };
-  let x = i64.and(x, encoding.all(63));
-  if encoding.sextets(x, web) == c { x } else { -1 }
-}
-
-// The six bytes of eight sextets, as a number.
-fn encoding.pack(x: i64) -> i64 {
-  let y = i64.or(
-    i64.or(
-      i64.or(i64.and(i64.shl(x, 2), 1082331758844), i64.and(i64.shr_u(x, 12), 12884901891)),
-      i64.or(i64.and(i64.shl(x, 4), 263882790727680), i64.and(i64.shr_u(x, 10), 16492674420480))
-    ),
-    i64.or(i64.and(i64.shl(x, 6), 54043195541028864), i64.and(i64.shr_u(x, 8), 17732923536900096))
-  );
-  i64.or(i64.and(y, 16777215), i64.shl(i64.shr_u(y, 32), 24))
-}
-
 // The last characters, from `i` on up to `end`, where the `=` begin.
-fn encoding.unbase64_rest(ref s: Str, i: i64, end: i64, r: Str, web: Bool) -> encoding.Decoded
-  where 0 <= i, end <= Str.len(s) decreases end - i {
+fn encoding.unbase64_rest(
+  ghost n: i64, ref s: Str, i: i64, end: i64, r: Bytes(n), o: i64, web: Bool
+) -> encoding.Decoded
+  where 0 <= i, 0 <= o, end <= Str.len(s) decreases end - i {
   if i < end {
     let left = end - i;
     let a = encoding.sextet_value(s[i], web);
@@ -352,48 +348,96 @@ fn encoding.unbase64_rest(ref s: Str, i: i64, end: i64, r: Str, web: Bool) -> en
     let d = if 3 < left { encoding.sextet_value(s[i + 3], web) } else { 0 };
     // The bits that a missing character would continue are 0.
     if a < 0 {
-      encoding.wrong(r, i)
+      encoding.refused(r, i)
     } else if left == 1 {
-      encoding.wrong(r, i + 1)
+      encoding.refused(r, i + 1)
     } else if b < 0 || (left == 2 && i64.and(b, 15) != 0) {
-      encoding.wrong(r, i + 1)
+      encoding.refused(r, i + 1)
     } else if c < 0 || (left == 3 && i64.and(c, 3) != 0) {
-      encoding.wrong(r, i + 2)
+      encoding.refused(r, i + 2)
     } else if d < 0 {
-      encoding.wrong(r, i + 3)
+      encoding.refused(r, i + 3)
     } else {
-      let r = text.push_byte(r, i64.or(i64.shl(a, 2), i64.shr_u(b, 4)));
-      let r = if 2 < left { text.push_byte(r, i64.or(i64.shl(b, 4), i64.shr_u(c, 2))) } else { r };
-      if 3 < left {
-        encoding.unbase64_rest(s, i + 4, end, text.push_byte(r, i64.or(i64.shl(c, 6), d)), web)
+      let r = encoding.put(r, o, i64.or(i64.shl(a, 2), i64.shr_u(b, 4)));
+      if o < Bytes.len(r) - 2 && 3 < left {
+        let r = encoding.put(r, o + 1, i64.or(i64.shl(b, 4), i64.shr_u(c, 2)));
+        let r = encoding.put(r, o + 2, i64.or(i64.shl(c, 6), d));
+        encoding.unbase64_rest(s, i + 4, end, r, o + 3, web)
+      } else if o < Bytes.len(r) - 1 && 2 < left {
+        encoding.Decoded.ok(
+          Bytes.to_str(encoding.put(r, o + 1, i64.or(i64.shl(b, 4), i64.shr_u(c, 2))))
+        )
       } else {
-        encoding.Decoded.ok(r)
+        encoding.Decoded.ok(Bytes.to_str(r))
       }
     }
   } else {
-    encoding.Decoded.ok(r)
+    encoding.Decoded.ok(Bytes.to_str(r))
   }
 }
 
-fn encoding.unbase64_from(ref s: Str, i: i64, end: i64, r: Str, web: Bool) -> encoding.Decoded
-  where 0 <= i, end <= Str.len(s) decreases end - i {
-  if 32 <= end && i <= end - 32 {
-    let a = encoding.sextet_word(text.word(s, i), web);
-    let b = encoding.sextet_word(text.word(s, i + 8), web);
-    let c = encoding.sextet_word(text.word(s, i + 16), web);
-    let d = encoding.sextet_word(text.word(s, i + 24), web);
-    if i64.or(i64.or(a, b), i64.or(c, d)) < 0 {
-      encoding.unbase64_rest(s, i, end, r, web)
+// Tables with which `encoding.unbase64_from` reads one of the two alphabets.
+type encoding.Reading {
+  reading(
+    // A character is one of the alphabet if the lane of `low` for its low four bits and the lane of `high` for its
+    // high four bits have no bit in common.
+    low: simd32.u8x32,
+    high: simd32.u8x32,
+    // What to add to a character, by its high four bits, and what to add in addition to `last`, the one for 63.
+    add: simd32.u8x32,
+    last: simd32.u8x32, more: simd32.u8x32, order: simd32.u8x32
+  ),
+}
+
+fn encoding.reading(web: Bool) -> encoding.Reading {
+  let order = encoding.twice(651337515730469122, -9187201952389460472);
+  if web {
+    encoding.Reading.reading(
+      encoding.twice(217020518514230027, 2825785802460955395),
+      encoding.twice(2308112435640402177, 72340172838076673),
+      encoding.twice(-5063805478873530368, 0), simd32.u8x32.splat('_'), simd32.u8x32.splat(33),
+      order
+    )
+  } else {
+    encoding.Reading.reading(
+      encoding.twice(217020518514230027, 1519708787165299459),
+      encoding.twice(1155190931033555201, 72340172838076673),
+      encoding.twice(-5063805478873399296, 0), simd32.u8x32.splat('/'), simd32.u8x32.splat(-3),
+      order
+    )
+  }
+}
+
+fn encoding.unbase64_from(
+  ghost n: i64, ref s: Str, i: i64, end: i64, r: Bytes(n), o: i64, web: Bool, t: encoding.Reading
+) -> encoding.Decoded
+  where 0 <= i, 0 <= o, end <= Str.len(s) decreases end - i {
+  if 32 <= end && i <= end - 32 && o <= Bytes.len(r) - 28 {
+    let c = simd32.u8x32.load_str(s, i);
+    let low = simd32.u8x32.and(c, simd32.u8x32.splat(15));
+    let high = simd32.u8x32.shr_u(c, 4);
+    let wrong = simd32.u8x32.and(
+      simd32.u8x32.shuffle(t.low, low), simd32.u8x32.shuffle(t.high, high)
+    );
+    if simd32.u8x32.bits(simd32.u8x32.eq(wrong, simd32.u8x32.splat(0))) == 4294967295 {
+      let more = simd32.u8x32.and(simd32.u8x32.eq(c, t.last), t.more);
+      let x = simd32.u8x32.add(simd32.u8x32.add(c, simd32.u8x32.shuffle(t.add, high)), more);
+      // Four sextets in each number of 32 bits, the first one lowest, become 24 bits, the first one highest.
+      let x = simd32.i32x8.of_bytes(x);
+      let x = simd32.i32x8.or(
+        encoding.part(simd32.i32x8.shl(x, 6), 264245184),
+        encoding.part(simd32.i32x8.shr_u(x, 8), 4128831)
+      );
+      let x = simd32.i32x8.or(simd32.i32x8.shl(x, 12), simd32.i32x8.shr_u(x, 16));
+      let x = simd32.u8x32.shuffle(simd32.i32x8.bytes(x), t.order);
+      let r = simd.u8x16.store(r, o, simd32.u8x32.lo(x));
+      let r = simd.u8x16.store(r, o + 12, simd32.u8x32.hi(x));
+      encoding.unbase64_from(s, i + 32, end, r, o + 24, web, t)
     } else {
-      let b = encoding.pack(b);
-      let c = encoding.pack(c);
-      let r = text.push_word(r, i64.or(encoding.pack(a), i64.shl(b, 48)));
-      let r = text.push_word(r, i64.or(i64.shr_u(b, 16), i64.shl(c, 32)));
-      let r = text.push_word(r, i64.or(i64.shr_u(c, 32), i64.shl(encoding.pack(d), 16)));
-      encoding.unbase64_from(s, i + 32, end, r, web)
+      encoding.unbase64_rest(s, i, end, r, o, web)
     }
   } else {
-    encoding.unbase64_rest(s, i, end, r, web)
+    encoding.unbase64_rest(s, i, end, r, o, web)
   }
 }
 
@@ -408,9 +452,13 @@ fn encoding.unbase64_as(ref s: Str, web: Bool, pad: Bool) -> encoding.Decoded {
   };
   // How many characters come before the `=`, which fill up the last four. Without `pad` a `=` is wrong
   // where it stands.
-  let end = if pad && i64.rem(n, 4) == 0 { n - fill } else { n };
-  let r = encoding.unbase64_from(s, 0, end, text.with_capacity(i64.div(n, 4) * 3 + 3), web);
-  if pad && i64.rem(n, 4) != 0 {
+  let whole = i64.rem(n, 4) == 0;
+  let end = if pad && whole { n - fill } else { n };
+  let size = i64.shr_u(end, 2) * 3 + i64.shr_u(i64.and(end, 3) * 3, 2);
+  let r = encoding.unbase64_from(
+    s, 0, end, Bytes.new(if 0 <= size { size } else { 0 }, 0), 0, web, encoding.reading(web)
+  );
+  if pad && !whole {
     match r {
       ok(t) => encoding.wrong(t, n),
       bad(at) => encoding.Decoded.bad(at),
@@ -594,9 +642,91 @@ fn encoding.char_at(ref s: Str, i: i64) -> encoding.Char(Str.len(s) - i) where 0
   }
 }
 
+// Where the character starts that is not at its end before `i`, or `i`.
+fn encoding.start_before(ref s: Str, i: i64) -> i64 where 0 <= i, i <= Str.len(s) {
+  if 1 <= i && 192 <= s[i - 1] {
+    i - 1
+  } else if 2 <= i && 224 <= s[i - 2] {
+    i - 2
+  } else if 3 <= i && 240 <= s[i - 3] {
+    i - 3
+  } else {
+    i
+  }
+}
+
+fn encoding.utf8_rest(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  match encoding.char_at(s, i) {
+    char(_, size) => encoding.utf8_rest(s, i + size),
+    bad(_) => i,
+    done => i,
+  }
+}
+
+// Tables for two bytes in a row: what can be wrong with them, one bit for each fault, by the high four bits of the
+// first one, its low four bits, and the high four bits of the second one. It is wrong if all three say so. The highest
+// bit is set for the third and the fourth byte of a character, which have to be there exactly behind `E0` to `F7`.
+// (Keiser and Lemire, "Validating UTF-8 in less than one instruction per byte", 2020.)
+type encoding.Faults { faults(high: simd32.u8x32, low: simd32.u8x32, next: simd32.u8x32) }
+
+fn encoding.faults() -> encoding.Faults {
+  encoding.Faults.faults(
+    encoding.twice(144680345676153346, 5266116582681116800),
+    encoding.twice(-3761689263670582297, -3761671395393942581),
+    encoding.twice(72340172838076673, 72340175954030310)
+  )
+}
+
+// Whether no two bytes in a row, of which the second one is one of the 32 from `i` on, are wrong.
+fn encoding.flawless(ref s: Str, i: i64, x: simd32.u8x32, t: encoding.Faults) -> Bool
+  where 3 <= i, i <= Str.len(s) - 32 {
+  let b = simd32.u8x32.load_str(s, i - 1);
+  let faults = simd32.u8x32.and(
+    simd32.u8x32.and(
+      simd32.u8x32.shuffle(t.high, simd32.u8x32.shr_u(b, 4)),
+      simd32.u8x32.shuffle(t.low, simd32.u8x32.and(b, simd32.u8x32.splat(15)))
+    ),
+    simd32.u8x32.shuffle(t.next, simd32.u8x32.shr_u(x, 4))
+  );
+  let third = simd32.u8x32.sub_sat(simd32.u8x32.load_str(s, i - 2), simd32.u8x32.splat(96));
+  let fourth = simd32.u8x32.sub_sat(simd32.u8x32.load_str(s, i - 3), simd32.u8x32.splat(112));
+  let far = simd32.u8x32.and(simd32.u8x32.or(third, fourth), simd32.u8x32.splat(128));
+  simd32.u8x32.bits(simd32.u8x32.eq(far, faults)) == 4294967295
+}
+
+// Whether 128 bytes are ASCII.
+fn encoding.plain(ref s: Str, i: i64) -> Bool where 0 <= i, i <= Str.len(s) - 128 {
+  let a = simd32.u8x32.or(simd32.u8x32.load_str(s, i), simd32.u8x32.load_str(s, i + 32));
+  let b = simd32.u8x32.or(simd32.u8x32.load_str(s, i + 64), simd32.u8x32.load_str(s, i + 96));
+  simd32.u8x32.bits(simd32.u8x32.or(a, b)) == 0
+}
+
+// `open`: whether the last character before `i` may lack bytes.
+fn encoding.utf8_blocks(ref s: Str, i: i64, open: Bool, t: encoding.Faults) -> i64
+  where 3 <= i decreases Str.len(s) - i {
+  if !open && i <= Str.len(s) - 128 && encoding.plain(s, i) {
+    encoding.utf8_blocks(s, i + 128, false, t)
+  } else if i <= Str.len(s) - 32 {
+    let x = simd32.u8x32.load_str(s, i);
+    if simd32.u8x32.bits(x) == 0 {
+      if open && encoding.start_before(s, i) != i {
+        encoding.start_before(s, i)
+      } else {
+        encoding.utf8_blocks(s, i + 32, false, t)
+      }
+    } else if encoding.flawless(s, i, x, t) {
+      encoding.utf8_blocks(s, i + 32, true, t)
+    } else {
+      encoding.utf8_rest(s, encoding.start_before(s, i))
+    }
+  } else {
+    encoding.utf8_rest(s, if i <= Str.len(s) { encoding.start_before(s, i) } else { i })
+  }
+}
+
 fn encoding.utf8_from(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
-  if i <= Str.len(s) - 8 && i64.and(text.word(s, i), -9187201950435737472) == 0 {
-    encoding.utf8_from(s, i + 8)
+  if 3 <= i {
+    encoding.utf8_blocks(s, i, false, encoding.faults())
   } else {
     match encoding.char_at(s, i) {
       char(_, size) => encoding.utf8_from(s, i + size),
@@ -606,8 +736,7 @@ fn encoding.utf8_from(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(
   }
 }
 
-// The position of the first byte that is not UTF-8, or the length of `s`. Eight bytes at a time where
-// all are ASCII.
+// The position of the first byte that is not UTF-8, or the length of `s`.
 fn encoding.utf8_end(ref s: Str) -> i64 { encoding.utf8_from(s, 0) }
 
 // Is all of `s` UTF-8?
@@ -632,8 +761,39 @@ fn encoding.chars(ref s: Str) -> vec.Vec(i64) {
   encoding.fold(vec.Vec(i64), s, vec.new(), fn(v, c) => vec.push(v, c))
 }
 
-// How many characters `s` has.
-fn encoding.count(ref s: Str) -> i64 { encoding.fold(s, 0, fn(n, _) => n + 1) }
+fn encoding.sum(v: simd32.u8x32, k: i64, n: i64) -> i64 where 0 <= k decreases 32 - k {
+  if k < 32 { encoding.sum(v, k + 1, n + simd32.u8x32.lane(v, k)) } else { n }
+}
+
+// `n` and the number of bytes from `i` on that begin a character, in a text of UTF-8. Each lane of `v` counts them in
+// `turns` steps, of which it can hold 255.
+fn encoding.starts(ref s: Str, i: i64, v: simd32.u8x32, turns: i64, n: i64) -> i64
+  where 0 <= i decreases Str.len(s) - i {
+  if i <= Str.len(s) - 32 {
+    // The others are `80` to `BF`.
+    let x = simd32.u8x32.xor(simd32.u8x32.load_str(s, i), simd32.u8x32.splat(128));
+    let v = simd32.u8x32.add(v, encoding.at_least(x, 64, 1));
+    if turns < 254 {
+      encoding.starts(s, i + 32, v, turns + 1, n)
+    } else {
+      encoding.starts(s, i + 32, simd32.u8x32.splat(0), 0, encoding.sum(v, 0, n))
+    }
+  } else if i < Str.len(s) {
+    let b = s[i];
+    encoding.starts(s, i + 1, v, turns, if b < 128 || 192 <= b { n + 1 } else { n })
+  } else {
+    encoding.sum(v, 0, n)
+  }
+}
+
+// How many characters `s` has. What is not UTF-8 counts as in `encoding.chars`.
+fn encoding.count(ref s: Str) -> i64 {
+  if encoding.is_utf8(s) {
+    encoding.starts(s, 0, simd32.u8x32.splat(0), 0, 0)
+  } else {
+    encoding.fold(s, 0, fn(n, _) => n + 1)
+  }
+}
 
 // `s` in UTF-8: itself, but with U+FFFD for what was not.
 fn encoding.repaired(s: Str) -> Str {
