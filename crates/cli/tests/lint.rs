@@ -394,20 +394,28 @@ fn a_fix_captures_nothing() {
     });
 }
 
-/// Examples with procs whose names hide each other and that have something for every rule: after `--fix` they print the same. `SEED` is
-/// for others than these.
+/// Examples and the test programs of the library, with procs whose names hide each other and that have something for every rule: after
+/// `--fix` they print the same, and the tests pass. `SEED` is for others than these.
 #[test]
 fn random_programs_do_the_same_after_a_fix() {
-    let examples =
-        ["prices", "seats", "wrap", "word_index", "generic", "records", "run_length", "strings", "links", "tokens", "gate", "inventory"];
+    let mut programs: Vec<String> =
+        ["prices", "seats", "wrap", "word_index", "generic", "records", "run_length", "strings", "links", "tokens", "gate", "inventory"]
+            .map(|name| format!("examples/{name}.vow"))
+            .into();
+    programs.extend(
+        ["sums", "deque", "trie", "intset", "path", "semver", "lru", "diff"].map(|name| format!("crates/cli/tests/std/{name}.vow")),
+    );
     let first: u64 = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     let fixed = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|s| {
         for part in 0..4 {
-            let fixed = &fixed;
+            let (fixed, programs) = (&fixed, &programs);
             s.spawn(move || {
-                for (n, name) in examples.iter().enumerate().skip(part).step_by(4) {
-                    let text = std::fs::read_to_string(root().join(format!("examples/{name}.vow"))).expect("read");
+                for (n, name) in programs.iter().enumerate().skip(part).step_by(4) {
+                    let text = std::fs::read_to_string(root().join(name)).expect("read");
+                    // Those of the library have only tests.
+                    let tested = !text.contains("proc main()");
+                    let text = if tested { text + "\nproc main() {}\n" } else { text };
                     let (procs, calls) = random::Maker::new(first + n as u64).procs(3);
                     let at = text.find("proc main()").and_then(|i| Some(i + text[i..].find('{')? + 1)).expect("a `main`");
                     let dir = TempDir::new(&format!("lint-random-{n}"));
@@ -421,12 +429,16 @@ fn random_programs_do_the_same_after_a_fix() {
                     fixed.fetch_add(count.unwrap_or(0), std::sync::atomic::Ordering::SeqCst);
                     let now = std::fs::read_to_string(dir.path("a.vow")).expect("read");
                     assert!(printed(&dir) == before, "{name}, seed {first} + {n}:\n{whole}\nis now\n{now}");
+                    if tested {
+                        let out = ran(&["test", "a.vow"], &dir.0);
+                        assert!(out.code == Some(0), "{name}, seed {first} + {n}: {out:?}\n{now}");
+                    }
                 }
             });
         }
     });
     let fixed = fixed.into_inner();
-    println!("{fixed} fixes in {} programs", examples.len());
+    println!("{fixed} fixes in {} programs", programs.len());
     assert!(fixed > 100, "{fixed}");
 }
 
