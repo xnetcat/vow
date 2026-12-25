@@ -673,9 +673,6 @@ impl Decoder<'_, '_> {
             0x6E | 0x2A => {
                 self.read(rm, if self.p.w { 8 } else { 4 });
                 if op == 0x2A {
-                    if !x.legacy {
-                        self.s.read(XMM + x.v);
-                    }
                     self.wide_write(reg, x, |_| Item::Unknown);
                 } else {
                     let from = if self.p.w { Self::slot(rm) } else { Item::Unknown };
@@ -736,12 +733,10 @@ impl Decoder<'_, '_> {
                     let narrow = matches!(op, 0x12 | 0x16) || matches!(op, 0x51..=0x5F) && matches!(x.pp, 2 | 3) || op == 0x5A && x.pp == 0;
                     self.wide_read(rm, if narrow { one(8, x.pp).max(if op == 0x12 { 8 } else { 4 }) } else { all });
                 }
-                // What such an instruction leaves of its result counts as read, but for scalars that take one operand.
-                if !alone {
-                    let scalar = x.legacy && matches!(op, 0x51 | 0x5A) && matches!(x.pp, 2 | 3);
-                    if !scalar {
-                        self.s.read(XMM + if x.legacy { reg } else { x.v });
-                    }
+                // What such an instruction leaves of its result counts as read, but for scalars that take one operand: they
+                // compute the lowest number only, and what is above it is that of some register or other.
+                if !alone && !(matches!(op, 0x51 | 0x5A) && matches!(x.pp, 2 | 3)) {
+                    self.s.read(XMM + if x.legacy { reg } else { x.v });
                 }
                 self.wide_write(reg, x, |_| Item::Unknown);
             }

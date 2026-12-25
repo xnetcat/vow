@@ -246,6 +246,68 @@ fn each_turn_of_a_loop_begins_with_the_same_places() {
     fails(turns("48 01 f6 48 83 ef 01 48 89 fe", [RSI, RDI]), "is v3, which is not in rsi");
 }
 
+/// `loop(a, b)` that begins with `x` for both: turns of `b = a + b` until `a` is 0, and then `b`, which `last` moves to rax.
+fn apart(last: &str) -> Result<Report, Fault> {
+    // mov rsi, rdi; head: test rdi, rdi; je out; add rsi, rdi; jmp head; out: <last>; ret
+    let bytes = hex(&format!("48 89 fe 48 85 ff 74 05 48 01 fe eb f6 {last} c3"));
+    let [head, turn, jump, out] = [3, 8, 11, 13].map(|k| ORIGIN + k);
+    let v = Arg::Value;
+    let edge = |to, args| Edge { to, args };
+    let source = Function {
+        name: "apart".into(),
+        words: vec![1; 4],
+        params: vec![0],
+        blocks: vec![
+            block(vec![], End::Jump(edge(1, vec![v(0), v(0)]))),
+            Block {
+                params: vec![1, 2],
+                insts: vec![],
+                end: End::Branch { args: vec![v(1), Arg::Const(0)], edges: [edge(3, vec![]), edge(2, vec![])], known: false },
+            },
+            block(vec![inst(Does::Compute, &[2, 1], &[3])], End::Jump(edge(1, vec![v(1), v(3)]))),
+            block(vec![], End::Ret(vec![v(2)])),
+        ],
+    };
+    let point = |block, first, from, to, args, results| Point { block, first, count: 1, from, to, args, results };
+    let points = vec![
+        point(0, 0, head, head, vec![], vec![]),
+        point(1, 0, head, turn, vec![Place::Reg(RDI), Place::Const([0, 0])], vec![]),
+        point(2, 0, turn, jump, reg(&[RSI, RDI]), reg(&[RSI])),
+        point(2, 1, jump, out, vec![], vec![]),
+        point(3, 0, out + 3, out + 4, vec![], vec![]),
+    ];
+    let blocks = vec![Some(ORIGIN), Some(head), Some(turn), Some(out)];
+    let f = Compiled { number: 0, start: ORIGIN, params: reg(&[RDI]), results: Some(reg(&[RAX])), blocks, points, source };
+    check(&image(Arch::X86_64, &bytes, vec![f]))
+}
+
+#[test]
+fn values_that_are_the_same_at_first_only_are_told_apart() {
+    // mov rax, rsi
+    apart("48 89 f0").unwrap();
+    // mov rax, rdi, which is right as long as the loop has not turned.
+    fails(apart("48 89 f8"), "is v2, which is not in rax");
+}
+
+/// `f(x)`, one instruction from xmm0 to xmm15.
+fn alone(text: &str) -> Result<Report, Fault> {
+    let c = code(ORIGIN, &[(text, true), ("c3", true)]);
+    let blocks = vec![block(vec![inst(Does::Compute, &[0], &[1])], End::Ret(vec![Arg::Value(1)]))];
+    let source = Function { name: "alone".into(), words: vec![1; 2], params: vec![0], blocks };
+    let f = simple(0, ORIGIN, &c, source, [reg(&[16]), reg(&[31])], vec![[reg(&[16]), reg(&[31])], [vec![], vec![]]]);
+    check(&image(Arch::X86_64, &c.bytes, vec![f]))
+}
+
+#[test]
+fn a_scalar_with_one_operand_reads_one_register() {
+    // cvtsd2ss xmm15, xmm0, and with VEX, where a third register gives the bits above the result; the same for sqrtsd.
+    for text in ["f2 44 0f 5a f8", "c5 03 5a f8", "f2 44 0f 51 f8", "c5 03 51 f8"] {
+        alone(text).unwrap();
+    }
+    // vaddsd xmm15, xmm15, xmm0
+    fails(alone("c5 03 58 f8"), "it reads xmm15, where no operand is");
+}
+
 #[test]
 fn what_nobody_knows_is_an_error() {
     // cpuid, which no code of the compiler for a function has.

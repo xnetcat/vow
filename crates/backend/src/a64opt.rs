@@ -646,7 +646,7 @@ impl Gen<'_> {
 
     /// Where instruction `i` finds its operands, and where its results go.
     fn places(&self, i: &Inst) -> (Vec<vow_validate::Place>, Vec<vow_validate::Place>) {
-        let args = told::operands(i).into_iter().map(|o| told_place(self.src(o))).collect();
+        let args = told::operands(i, |o| told_place(self.src(o)));
         let result = |v| self.dst(v).map_or(vow_validate::Place::Nowhere, vow_validate::Place::Reg);
         (args, i.dst().into_iter().map(result).collect())
     }

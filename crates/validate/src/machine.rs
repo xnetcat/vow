@@ -4,7 +4,8 @@
 //! What a register or a place on the stack holds is a [`Token`]. Two places with the same token hold the same
 //! word. A computation makes a new token, a move copies one.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 /// A register: those for integers from 0 on, then those for floats (x86-64: from 16, ARM64: from 32).
 pub type Reg = u8;
@@ -197,20 +198,64 @@ pub(crate) enum Kind {
     Xor(Token, Token),
 }
 
+/// For tables that are asked for each instruction, with keys that the compiler makes itself.
+#[derive(Default)]
+pub(crate) struct Mix(u64);
+
+impl Hasher for Mix {
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|b| self.write_u64(u64::from(*b)));
+    }
+
+    fn write_u64(&mut self, k: u64) {
+        let x = (self.0 ^ k).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = x ^ x >> 32;
+    }
+
+    fn write_u32(&mut self, k: u32) {
+        self.write_u64(u64::from(k));
+    }
+
+    fn write_u8(&mut self, k: u8) {
+        self.write_u64(u64::from(k));
+    }
+
+    fn write_usize(&mut self, k: usize) {
+        self.write_u64(k as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+pub(crate) type Table<K, V> = HashMap<K, V, BuildHasherDefault<Mix>>;
+
 /// All tokens of a function.
 pub(crate) struct Tokens {
     kinds: Vec<Kind>,
-    known: HashMap<Kind, Token>,
+    known: Table<Kind, Token>,
 }
 
 impl Tokens {
     pub(crate) fn new() -> Tokens {
-        Tokens { kinds: Vec::new(), known: HashMap::new() }
+        Tokens { kinds: Vec::new(), known: Table::default() }
     }
 
     pub(crate) fn fresh(&mut self) -> Token {
         self.kinds.push(Kind::Fresh);
         self.kinds.len() as Token - 1
+    }
+
+    /// The first of `n` new ones.
+    pub(crate) fn some(&mut self, n: usize) -> Token {
+        let first = self.count();
+        self.kinds.resize(first + n, Kind::Fresh);
+        first as Token
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.kinds.len()
     }
 
     /// The token that is always the same for `k`.
@@ -279,12 +324,46 @@ impl Around<'_> {
     }
 }
 
+/// The words of the stack of which something is known, in the order of their addresses, which are relative to the
+/// stack pointer at the start of the function.
+#[derive(Debug, Default)]
+pub(crate) struct Stack(Vec<(i64, Token)>);
+
+impl Stack {
+    pub(crate) fn get(&self, at: i64) -> Option<Token> {
+        self.0.binary_search_by_key(&at, |x| x.0).ok().map(|k| self.0[k].1)
+    }
+
+    pub(crate) fn insert(&mut self, at: i64, t: Token) {
+        match self.0.binary_search_by_key(&at, |x| x.0) {
+            Ok(k) => self.0[k].1 = t,
+            Err(k) => self.0.insert(k, (at, t)),
+        }
+    }
+
+    /// The words of which any byte is from `from` to `to`.
+    fn remove(&mut self, from: i64, to: i64) {
+        let place = |end: i64| self.0.partition_point(|x| x.0 < end);
+        let gone = place(from - 7)..place(to);
+        self.0.drain(gone);
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &(i64, Token)> {
+        self.0.iter()
+    }
+
+    /// Only these are known now, which are in order.
+    pub(crate) fn set(&mut self, all: impl Iterator<Item = (i64, Token)>) {
+        self.0.clear();
+        self.0.extend(all);
+    }
+}
+
 /// What the registers and the stack hold.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct State {
     pub(crate) regs: Vec<Token>,
-    /// By the address relative to the stack pointer at the start of the function.
-    pub(crate) stack: BTreeMap<i64, Token>,
+    pub(crate) stack: Stack,
     pub(crate) sp: i64,
     /// The words that the flags are about.
     pub(crate) flags: Vec<Token>,
@@ -305,7 +384,7 @@ pub(crate) enum Where {
 
 impl State {
     pub(crate) fn new() -> State {
-        State { regs: vec![0; REGS * LANES], stack: BTreeMap::new(), sp: 0, flags: Vec::new() }
+        State { regs: vec![0; REGS * LANES], stack: Stack::default(), sp: 0, flags: Vec::new() }
     }
 
     pub(crate) fn reg(&self, r: Reg, lane: u8) -> Token {
@@ -345,7 +424,7 @@ impl State {
             }
         }
         match self.locate(a, tokens) {
-            Where::Stack(at) => self.stack.get(&at).copied(),
+            Where::Stack(at) => self.stack.get(at),
             Where::Fixed(at) => around.word(at).map(|k| tokens.of(Kind::Const(k))),
             _ => None,
         }
@@ -392,10 +471,9 @@ impl State {
 
     /// Nobody knows any longer what is in these bytes of the stack.
     pub(crate) fn forget(&mut self, from: i64, to: i64) {
-        let gone: Vec<i64> = self.stack.range(from - 7..to).map(|(at, _)| *at).collect();
-        gone.iter().for_each(|at| {
-            self.stack.remove(at);
-        });
+        if from < to {
+            self.stack.remove(from, to);
+        }
     }
 
     /// Whether the function may write to this part of the stack.
@@ -424,7 +502,7 @@ impl State {
         // Half a word that joins the other half.
         if let (4, Item::Const(k)) = (bytes, from) {
             let (word, upper) = (at & !7, at & 7 == 4);
-            let other = self.stack.get(&word).map(|t| tokens.kind(*t));
+            let other = self.stack.get(word).map(|t| tokens.kind(t));
             self.forget(at, end);
             let k = k as u32;
             let kind = match other {

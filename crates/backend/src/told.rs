@@ -46,11 +46,11 @@ fn does(i: &Inst) -> Does {
     }
 }
 
-/// The operands of `i`, in the order in which their places are told.
-pub(crate) fn operands(i: &Inst) -> Vec<Op> {
-    let mut all = Vec::new();
+/// What `one` makes of the operands of `i`, in the order in which their places are told.
+pub(crate) fn operands<T>(i: &Inst, mut one: impl FnMut(Op) -> T) -> Vec<T> {
+    let mut all = Vec::with_capacity(3);
     if !only_moves(i) || matches!(i, Inst::Copy { .. }) {
-        i.operands(|o, _, _| all.push(o));
+        i.operands(|o, _, _| all.push(one(o)));
     }
     all
 }
@@ -86,7 +86,7 @@ fn function(f: &Fun, cfg: &Cfg, m: &Machine, name: String) -> Function {
             let mut results: Vec<Value> = Vec::new();
             i.defs(|v| results.push(v));
             let compares = matches!(i, Inst::Set { .. } | Inst::Select { .. } | Inst::Arm { op: ArmOp::Choose { .. }, .. });
-            vow_validate::Inst { does: does(i), args: args(&operands(i)), results, compares }
+            vow_validate::Inst { does: does(i), args: operands(i, arg), results, compares }
         });
         blocks[b as usize] = Block { params: from.params.clone(), insts: insts.collect(), end: end(&from.term, known) };
     }

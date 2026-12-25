@@ -6,6 +6,7 @@ use common::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use vow_backend::Vectors;
 
 /// The examples whose output is known.
 fn examples() -> Vec<PathBuf> {
@@ -52,14 +53,20 @@ fn real_programs_pass_for_every_target_and_the_check_changes_no_byte() {
     in_parallel(&programs, |path| {
         let program = lowered(path);
         for target in vow_backend::Target::NATIVE {
-            for optimize in [true, false] {
+            for (optimize, vectors) in [(true, Vectors::Auto), (false, Vectors::Auto), (true, Vectors::Avx2)] {
                 let make = |validate| {
-                    let options = vow_backend::Options { optimize, validate, ..Default::default() };
+                    let options = vow_backend::Options { optimize, vectors, validate, ..Default::default() };
                     vow_backend::emit_native(&program, &options, target)
                         .unwrap_or_else(|e| panic!("{} for {target:?}: {e}", path.display()))
                 };
                 assert!(make(true) == make(false), "{} for {target:?}", path.display());
             }
+        }
+        // ARM64 writes branches that go far in another way. No program here is long enough for them.
+        for optimize in [true, false] {
+            let options = vow_backend::Options { optimize, ..Default::default() };
+            let made = vow_backend::emit_arm64_with_long_branches(&program, &options, vow_backend::Target::Arm64Linux);
+            made.unwrap_or_else(|e| panic!("{} with long branches: {e}", path.display()));
         }
     });
 }

@@ -12,6 +12,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// A word of a register, from [`FIRST`] on by its number, or of the stack, by its address.
 type Cell = i64;
 const FIRST: Cell = i64::MIN;
+/// Those from here on are on the stack.
+const STACK: Cell = FIRST + (REGS * LANES) as i64;
 
 /// Bytes that a call puts on the stack.
 fn pushed(arch: Arch) -> i64 {
@@ -128,14 +130,17 @@ struct Counter {
     body: std::ops::Range<u64>,
 }
 
-/// What is known at the start of a block.
+/// What is known at the start of a block: which words of values, registers and words of the stack hold the same. Those
+/// that do are a class.
 struct Entry {
     sp: i64,
-    /// Where something is that means the same everywhere, in order.
-    fixed: Vec<(Cell, Token)>,
-    /// The places of each word of the values in [`Follower::live`], in order.
-    values: Vec<Vec<Cell>>,
-    /// Which of these words the flags are about, by their numbers in the list.
+    /// The class of each word of the values in [`Follower::live`].
+    words: Vec<u32>,
+    /// The class of what is in a register or on the stack, in order. One that is not here holds something else.
+    cells: Vec<(Cell, u32)>,
+    /// For each class what it holds, if that means the same everywhere.
+    fixed: Vec<Option<Token>>,
+    /// The classes that the flags are about.
     flags: Vec<u32>,
 }
 
@@ -158,11 +163,14 @@ struct Follower<'a> {
     env: Vec<Token>,
     state: State,
     entries: Vec<Option<Entry>>,
+    /// For each token its class in the entry that is made at the moment, and the number of that entry.
+    classes: Vec<(u32, u32)>,
+    made: u32,
     work: BTreeSet<u32>,
     /// The points of each block.
     points: Vec<Vec<&'a Point>>,
-    /// The addresses at which a block starts.
-    starts: HashSet<u64>,
+    /// The addresses at which a block starts, in order.
+    starts: Vec<u64>,
     kept: Kept,
     /// The bytes of the stack, from the stack pointer, that hold the operands of the instruction.
     ranges: Vec<(i64, i64)>,
@@ -188,6 +196,8 @@ impl<'a> Follower<'a> {
             first.push(n);
             n += u32::from(*w);
         }
+        let mut starts: Vec<u64> = f.blocks.iter().flatten().copied().collect();
+        starts.sort_unstable();
         let wide = f.source.words.contains(&4);
         let (ints, floats, lanes) = match image.arch {
             Arch::X86_64 => (0..16, 16..32, if wide { 4 } else { 2 }),
@@ -215,9 +225,11 @@ impl<'a> Follower<'a> {
             env: vec![0; n as usize],
             state: State::new(),
             entries: f.source.blocks.iter().map(|_| None).collect(),
+            classes: Vec::new(),
+            made: 0,
             work: BTreeSet::new(),
             points: vec![Vec::new(); f.source.blocks.len()],
-            starts: f.blocks.iter().flatten().copied().collect(),
+            starts,
             kept: Kept::ALL,
             ranges: Vec::new(),
             operands: Vec::new(),
@@ -345,7 +357,7 @@ impl<'a> Follower<'a> {
     fn found(&mut self, p: Place, lane: u8, sp: i64) -> Option<Token> {
         let kind = match p {
             Place::Reg(r) => return Some(self.state.reg(r, lane)),
-            Place::Stack(at) => return self.state.stack.get(&(sp + at + 8 * i64::from(lane))).copied(),
+            Place::Stack(at) => return self.state.stack.get(sp + at + 8 * i64::from(lane)),
             Place::Const(k) => Kind::Const(*k.get(lane as usize)?),
             Place::Secret(k) if lane == 0 => Kind::Secret(k),
             Place::Secret(_) | Place::Nowhere => return None,
@@ -496,112 +508,133 @@ impl<'a> Follower<'a> {
         self.arrive(0)
     }
 
+    /// What the words of the values are now that are needed from block `b` on.
+    fn needed(&self, b: u32) -> impl Iterator<Item = Token> + '_ {
+        self.live[b as usize].iter().flat_map(|v| {
+            let first = self.first[*v as usize] as usize;
+            self.env[first..first + self.f.source.words[*v as usize] as usize].iter().copied()
+        })
+    }
+
     /// Block `b` may begin with what is known now.
     fn arrive(&mut self, b: u32) -> Result<(), String> {
-        let mut places: Vec<(Token, Cell)> = self.cells.iter().map(|c| (self.state.regs[*c as usize], FIRST + i64::from(*c))).collect();
-        places.extend(self.state.stack.iter().map(|(at, t)| (*t, *at)));
-        let mut fixed: Vec<(Cell, Token)> = places.iter().filter(|(t, _)| self.tokens.stable(*t)).map(|(t, c)| (*c, *t)).collect();
-        fixed.sort_unstable();
-        places.sort_unstable();
-        let mut values = Vec::with_capacity(self.live[b as usize].len());
-        let mut flags = Vec::new();
-        for v in &self.live[b as usize] {
-            for lane in 0..u32::from(self.f.source.words[*v as usize]) {
-                let t = self.env[(self.first[*v as usize] + lane) as usize];
-                if self.state.flags.contains(&t) {
-                    flags.push(values.len() as u32);
-                }
-                let from = places.partition_point(|p| p.0 < t);
-                values.push(places[from..].iter().take_while(|p| p.0 == t).map(|p| p.1).collect::<Vec<Cell>>());
+        let less = match self.entries[b as usize].take() {
+            None => {
+                self.entries[b as usize] = Some(self.first_way(b));
+                true
             }
-        }
-        let sp = self.state.sp;
-        match &mut self.entries[b as usize] {
-            none @ None => *none = Some(Entry { sp, fixed, values, flags }),
-            Some(e) => {
-                if e.sp != sp {
-                    return Err(format!("block {b} begins with the stack pointer at {} or at {sp}", e.sp));
-                }
-                let mut less = false;
-                let mut both = |old: &mut Vec<Cell>, new: &[Cell]| {
-                    let n = old.len();
-                    old.retain(|c| new.binary_search(c).is_ok());
-                    less |= old.len() != n;
-                };
-                e.values.iter_mut().zip(&values).for_each(|(old, new)| both(old, new));
-                let n = e.flags.len();
-                e.flags.retain(|k| flags.contains(k));
-                less |= e.flags.len() != n;
-                let n = e.fixed.len();
-                e.fixed.retain(|x| fixed.binary_search(x).is_ok());
-                if !less && e.fixed.len() == n {
-                    return Ok(());
-                }
+            Some(e) if e.sp != self.state.sp => {
+                return Err(format!("block {b} begins with the stack pointer at {} or at {}", e.sp, self.state.sp));
             }
+            Some(mut e) => {
+                let less = self.another_way(b, &mut e);
+                self.entries[b as usize] = Some(e);
+                less
+            }
+        };
+        if less {
+            self.work.insert(b);
         }
-        self.work.insert(b);
         Ok(())
+    }
+
+    fn first_way(&mut self, b: u32) -> Entry {
+        self.made += 1;
+        let (made, tokens) = (self.made, &self.tokens);
+        let mut classes = std::mem::take(&mut self.classes);
+        classes.resize(tokens.count(), (0, 0));
+        let mut fixed = Vec::new();
+        // The class of a token, a new one if it has none and `add`.
+        let mut class = |t: Token, add: bool| {
+            let c = &mut classes[t as usize];
+            if c.1 != made {
+                if !add {
+                    return None;
+                }
+                *c = (fixed.len() as u32, made);
+                fixed.push(tokens.stable(t).then_some(t));
+            }
+            Some(c.0)
+        };
+        let words = self.needed(b).filter_map(|t| class(t, true)).collect();
+        // What no value is in and what means nothing elsewhere is left out.
+        let registers = self.cells.iter().map(|c| (FIRST + i64::from(*c), self.state.regs[*c as usize]));
+        let all = registers.chain(self.state.stack.iter().copied());
+        let cells = all.filter_map(|(cell, t)| Some((cell, class(t, tokens.stable(t))?))).collect();
+        let mut flags: Vec<u32> = self.state.flags.iter().filter_map(|t| class(*t, false)).collect();
+        flags.sort_unstable();
+        flags.dedup();
+        self.classes = classes;
+        Entry { sp: self.state.sp, words, cells, fixed, flags }
+    }
+
+    /// Leaves in `e` only what holds on this way, too. Whether that is less than before.
+    fn another_way(&self, b: u32, e: &mut Entry) -> bool {
+        const NONE: Token = Token::MAX;
+        let mut less = false;
+        // What each class holds on this way. Words that were the same and are not any longer make new classes: of the
+        // old one what they hold now, and its number.
+        let mut holds: Vec<Token> = e.fixed.iter().map(|t| t.unwrap_or(NONE)).collect();
+        let mut new: Vec<(u32, Token, u32)> = Vec::new();
+        let other = |new: &[(u32, Token, u32)], c: u32, t: Token| new.iter().find(|n| (n.0, n.1) == (c, t)).map(|n| n.2);
+        for (c, t) in e.words.iter_mut().zip(self.needed(b)) {
+            let held = &mut holds[*c as usize];
+            if *held == NONE {
+                *held = t;
+            } else if *held != t {
+                *c = other(&new, *c, t).unwrap_or_else(|| {
+                    let n = e.fixed.len() as u32;
+                    e.fixed.push(None);
+                    new.push((*c, t, n));
+                    n
+                });
+            }
+        }
+        less |= !new.is_empty();
+        e.cells.retain_mut(|(cell, c)| {
+            let t = match *cell < STACK {
+                true => Some(self.state.regs[(*cell - FIRST) as usize]),
+                false => self.state.stack.get(*cell),
+            };
+            if t == Some(holds[*c as usize]) {
+                return true;
+            }
+            let to = t.and_then(|t| other(&new, *c, t));
+            less |= to.is_none();
+            *c = to.unwrap_or(*c);
+            to.is_some()
+        });
+        let about = |t: Token| self.state.flags.contains(&t);
+        let more: Vec<u32> = new.iter().filter(|n| e.flags.contains(&n.0) && about(n.1)).map(|n| n.2).collect();
+        let n = e.flags.len();
+        e.flags.retain(|c| about(holds[*c as usize]));
+        less |= e.flags.len() != n;
+        e.flags.extend(more);
+        less
     }
 
     /// What is known at the start of block `b`, as tokens.
     fn enter(&mut self, b: u32) {
         let e = self.entries[b as usize].take().expect("a block that something goes to");
-        for c in &self.cells {
-            self.state.regs[*c as usize] = self.tokens.fresh();
+        let first = self.tokens.some(self.cells.len());
+        for (c, t) in self.cells.iter().zip(first..) {
+            self.state.regs[*c as usize] = t;
         }
-        self.state.stack.clear();
+        let holds: Vec<Token> = e.fixed.iter().map(|t| t.unwrap_or_else(|| self.tokens.fresh())).collect();
+        let of = |c: &u32| holds[*c as usize];
+        let registers = e.cells.partition_point(|(c, _)| *c < STACK);
+        for (cell, c) in &e.cells[..registers] {
+            self.state.regs[(cell - FIRST) as usize] = of(c);
+        }
+        self.state.stack.set(e.cells[registers..].iter().map(|(at, c)| (*at, of(c))));
         self.state.sp = e.sp;
-        let set = |state: &mut State, c: Cell, t: Token| {
-            if c < FIRST + (REGS * LANES) as i64 {
-                state.regs[(c - FIRST) as usize] = t;
-            } else {
-                state.stack.insert(c, t);
-            }
-        };
-        let mut given: HashMap<Cell, Token> = HashMap::with_capacity(e.fixed.len() + e.values.len());
-        for (c, t) in &e.fixed {
-            set(&mut self.state, *c, *t);
-            given.insert(*c, *t);
-        }
-        // Two values that are in one place are the same, and so is what is in any place of either.
-        let mut same: HashMap<Token, Token> = HashMap::new();
-        fn last(same: &HashMap<Token, Token>, mut t: Token) -> Token {
-            while let Some(x) = same.get(&t) {
-                t = *x;
-            }
-            t
-        }
-        let mut words: Vec<(usize, Token)> = Vec::with_capacity(e.values.len());
-        let mut lists = e.values.iter();
-        for v in &self.live[b as usize] {
-            for lane in 0..u32::from(self.f.source.words[*v as usize]) {
-                let cells = lists.next().expect("one list for each word");
-                let mut t = self.tokens.fresh();
-                for c in cells {
-                    if let Some(x) = given.get(c) {
-                        let x = last(&same, *x);
-                        if x != t {
-                            // The one that means the same everywhere stays.
-                            let (from, to) = if self.tokens.stable(t) { (x, t) } else { (t, x) };
-                            same.insert(from, to);
-                            t = to;
-                        }
-                    }
-                }
-                for c in cells {
-                    given.insert(*c, t);
-                }
-                words.push(((self.first[*v as usize] + lane) as usize, t));
-            }
-        }
-        for (c, t) in &given {
-            set(&mut self.state, *c, last(&same, *t));
-        }
         self.state.flags.clear();
-        for (k, (w, t)) in (0..).zip(words) {
-            self.env[w] = last(&same, t);
-            if e.flags.contains(&k) {
-                self.state.flags.push(self.env[w]);
+        self.state.flags.extend(e.flags.iter().map(of));
+        let mut words = e.words.iter();
+        for v in &self.live[b as usize] {
+            let first = self.first[*v as usize] as usize;
+            for (to, c) in self.env[first..first + self.f.source.words[*v as usize] as usize].iter_mut().zip(&mut words) {
+                *to = of(c);
             }
         }
         self.entries[b as usize] = Some(e);
@@ -669,11 +702,12 @@ impl<'a> Follower<'a> {
             }
         }
         // The bytes of the stack that the code may read.
-        let ranges = insts.iter().flat_map(|i| &i.args).zip(&p.args).filter_map(|(a, place)| match place {
-            Place::Stack(at) => Some((*at, at + 8 * i64::from(self.words(*a)))),
-            _ => None,
-        });
-        self.ranges = ranges.collect();
+        self.ranges.clear();
+        for (a, place) in insts.iter().flat_map(|i| &i.args).zip(&p.args) {
+            if let Place::Stack(at) = place {
+                self.ranges.push((*at, at + 8 * i64::from(self.words(*a))));
+            }
+        }
         let compared = insts.iter().find(|i| i.compares).map(|i| [i.args[0], i.args[1]]);
         let call = insts.iter().map(|i| i.does).find(|d| matches!(d, Does::Call(_) | Does::Routine));
         let written = self.region(call, compared, p)?;
@@ -704,7 +738,7 @@ impl<'a> Follower<'a> {
         let mut written = 0;
         let mut called = false;
         let mut at = p.from;
-        self.operands = self.held(p);
+        self.hold(p);
         self.gone = 0;
         self.compared = compared;
         let mut read = 0;
@@ -764,15 +798,14 @@ impl<'a> Follower<'a> {
     }
 
     /// The operands that are in registers, with what is in them.
-    fn held(&self, p: &Point) -> Vec<Held> {
-        let mut all = Vec::new();
+    fn hold(&mut self, p: &Point) {
+        self.operands.clear();
         for a in &p.args {
             if let Place::Reg(reg) = *a {
                 let lanes = if self.ints().contains(&reg) { 1 } else { 2 };
-                all.extend((0..lanes).map(|lane| Held { reg, lane, token: self.state.reg(reg, lane), moved: false }));
+                self.operands.extend((0..lanes).map(|lane| Held { reg, lane, token: self.state.reg(reg, lane), moved: false }));
             }
         }
-        all
     }
 
     fn ints(&self) -> std::ops::Range<Reg> {
@@ -862,7 +895,7 @@ impl<'a> Follower<'a> {
                 Flow::Stop => {}
                 _ => return Err("an instruction goes somewhere else".into()),
             }
-            if self.starts.contains(&at) && !(p.from..p.to).contains(&at) {
+            if self.starts.binary_search(&at).is_ok() && !(p.from..p.to).contains(&at) {
                 return Err("an instruction goes to another block".into());
             }
         }
@@ -1174,7 +1207,7 @@ impl<'a> Follower<'a> {
             return Err(format!("it returns with the stack pointer moved by {}", self.state.sp));
         }
         let back = match self.p.image.arch {
-            Arch::X86_64 => self.state.stack.get(&0).is_some_and(|t| self.tokens.kind(*t) == Kind::Return),
+            Arch::X86_64 => self.state.stack.get(0).is_some_and(|t| self.tokens.kind(t) == Kind::Return),
             Arch::Arm64 => self.tokens.kind(self.state.reg(arm64::LR, 0)) == Kind::Entry(u16::from(arm64::LR) * LANES as u16),
         };
         if !back {
