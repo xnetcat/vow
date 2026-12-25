@@ -91,24 +91,24 @@ Below 1 is faster than C.
 
 | program | cycles | instructions | why |
 |---|---:|---:|---|
-| `sieve` | 1.09 | 1.38 | clang writes the loop that strikes numbers out four times |
-| `blur` | 1.07 | 1.10 | NEON in both |
+| `sieve` | 1.11 | 1.38 | clang writes the loop that strikes numbers out four times |
 | `matmul` | 1.07 | 1.27 | both do several turns at once in general registers: NEON has no product of 64 bits |
-| `wordcount` | 1.07 | 1.13 | |
+| `wordcount` | 1.06 | 1.13 | |
 | `mandelbrot` | 1.07 | 1.08 | |
 | `saxpy` | 1.03 | 1.05 | NEON in both |
-| `editdist` | 0.99 | 1.07 | |
+| `blur` | 1.01 | 1.07 | NEON in both |
+| `editdist` | 1.00 | 1.07 | |
 | `queens` | 0.99 | 0.99 | |
-| `maps` | 0.97 | 1.72 | |
-| `json` | 0.95 | 0.92 | |
+| `maps` | 0.96 | 1.72 | |
+| `json` | 0.95 | 0.94 | |
 | `path` | 0.94 | 1.10 | both take the smaller child in the heap with `csel` |
 | `nbody` | 0.88 | 0.95 | both compute two coordinates at once |
-| `sorting` | 0.76 | 1.07 | |
-| `vm` | 0.59 | 1.34 | Vow puts a copy of the dispatch behind each instruction of the machine; clang goes back to one |
-| `wc` | 0.39 | 0.38 | NEON in Vow |
-| `trees` | 0.27 | 0.18 | the program takes blocks from lists of its own; C calls `malloc` and `free` for each node |
+| `sorting` | 0.75 | 1.07 | |
+| `vm` | 0.60 | 1.34 | Vow puts a copy of the dispatch behind each instruction of the machine; clang goes back to one |
+| `wc` | 0.31 | 0.26 | NEON in Vow |
+| `trees` | 0.26 | 0.18 | the program takes blocks from lists of its own; C calls `malloc` and `free` for each node |
 | `life` | 0.09 | 0.13 | NEON in Vow |
-| geometric mean | 0.73 | 0.84 | before pairs and saves 0.74 and 0.89, before there were vector loops 1.24 and 1.48 |
+| geometric mean | 0.71 | 0.82 | before narrow sums 0.73 and 0.84, before pairs and saves 0.74 and 0.89, before there were vector loops 1.24 and 1.48 |
 
 `bench/results/arm64.json` has the numbers, also of the tuned ports and of Rust, and [`bench/RESULTS.md`](../../bench/RESULTS.md#arm64-24-december-2026)
 shows them. They include the kernel's share of each process, unlike those from Linux.

@@ -626,61 +626,95 @@ the text.
 ## ARM64, 24 December 2026
 
 The same programs on an Apple M4 with the power adapter connected and no other work but that of an idle desktop: millions of cycles, the least of 11
-interleaved runs, one at a time (`results/arm64.json`). They include the kernel's share of each process, unlike those from Linux. "-" is
+interleaved runs, one at a time (`results/arm64.json`), measured again on 25 December. They include the kernel's share of each process, unlike those from Linux. "-" is
 where there is no such port; the mean counts the plain one there.
 
 | App | Vow, plain | Vow, tuned | Vow, named vectors | clang -O2 | clang -O3 | tuned C | Rust | tuned Rust |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| sieve | 118 | 35 | - | 108 | 109 | 36 | 122 | 41 |
-| matmul | 313 | 82 | - | 292 | 293 | 58 | 290 | 68 |
-| json | 342 | 268 | 366 | 360 | 361 | 294 | 348 | 288 |
+| sieve | 124 | 35 | - | 112 | 112 | 36 | 129 | 41 |
+| matmul | 313 | 68 | - | 293 | 293 | 58 | 290 | 68 |
+| json | 347 | 267 | 368 | 361 | 366 | 294 | 348 | 287 |
 | wordcount | 128 | 95 | - | 120 | 120 | 97 | 119 | 96 |
-| vm | 288 | 265 | - | 497 | 486 | 238 | 526 | 535 |
-| trees | 212 | 204 | - | 807 | 798 | 845 | 919 | - |
-| queens | 773 | 116 | - | 772 | 781 | 107 | 758 | 108 |
-| life | 37 | 22 | - | 426 | 426 | 22 | 628 | 21 |
-| editdist | 506 | 31 | - | 505 | 509 | 30 | 506 | 29 |
-| path | 295 | 277 | - | 312 | 314 | 280 | 350 | 284 |
-| nbody | 523 | 701 | 530 | 650 | 592 | 467 | 770 | 697 |
-| mandelbrot | 530 | 145 | 144 | 496 | 496 | 147 | 528 | 136 |
-| wc | 59 | 69 | - | 153 | 153 | 41 | 403 | 50 |
-| maps | 409 | - | - | 421 | 421 | - | 325 | - |
-| sorting | 124 | - | - | 162 | 163 | - | 89 | - |
-| blur | 71 | 60 | - | 66 | 66 | 51 | 56 | 49 |
+| vm | 290 | 265 | - | 486 | 484 | 239 | 528 | 537 |
+| trees | 212 | 205 | - | 806 | 801 | 842 | 920 | - |
+| queens | 774 | 116 | - | 773 | 781 | 106 | 758 | 108 |
+| life | 37 | 21 | - | 426 | 426 | 22 | 628 | 21 |
+| editdist | 509 | 31 | - | 505 | 509 | 30 | 506 | 29 |
+| path | 297 | 278 | - | 313 | 315 | 282 | 351 | 285 |
+| nbody | 523 | 701 | 530 | 651 | 592 | 465 | 771 | 698 |
+| mandelbrot | 530 | 145 | 145 | 497 | 497 | 148 | 528 | 136 |
+| wc | 49 | 50 | - | 158 | 158 | 46 | 408 | 56 |
+| maps | 406 | - | - | 422 | 421 | - | 326 | - |
+| sorting | 123 | - | - | 163 | 163 | - | 90 | - |
+| blur | 67 | 52 | - | 66 | 66 | 51 | 56 | 49 |
 | saxpy | 162 | - | - | 157 | 157 | - | 158 | - |
-| mean, of clang -O3 | 0.73 | 0.41 | 0.68 | 1.01 | 1.00 | 0.42 | 1.06 | 0.44 |
+| mean, of clang -O3 | 0.71 | 0.40 | 0.66 | 1.00 | 1.00 | 0.42 | 1.06 | 0.44 |
 
-Over the 14 programs that have a tuned port in Vow, the tuned ones take 0.35 of the cycles of plain C, in Vow as in C, and 0.39 in Rust.
-Two thirds of the executables stay within 3% from run to run. Those of `sieve` wait for memory, and take up to twice as long in a bad one.
+Over the 14 programs that have a tuned port in Vow, the tuned ones take 0.33 of the cycles of plain C in Vow, 0.35 in C and 0.39 in Rust.
+Two thirds of the executables stay within 3% from run to run. Those of `sieve` wait for memory, and take up to twice as long in a bad one;
+`wc` reads a file of 100 MiB, and its cycles changed by a tenth between two sets of runs, in C as in Vow.
 [`arm64.md`](../docs/internals/arm64.md#speed) says where the differences between plain Vow and clang come from.
 
 The programs for one module of the library each, against the crates that people use for it or Rust's own library, measured in the same
-way (`results/arm64_library.json`):
+way (`results/arm64_library.json`; Vow on 25 December, Rust the day before, when the compiler of that day gave the same numbers for Vow on
+both, but for 4% in `ordmap`):
 
 | App | Vow | Rust | Vow / Rust | instructions | memory, MiB |
 |---|---:|---:|---:|---:|---:|
-| base64 | 929 | 596 | 1.56 | 1.64 | 5 and 5 |
-| regex | 2099 | 1137 | 1.85 | 1.82 | 28 and 77 |
-| gzip | 3524 | 2837 | 1.24 | 0.94 | 12 and 63 |
-| bigint | 1180 | 987 | 1.20 | 1.30 | 2 and 6 |
-| heap | 1558 | 1622 | 0.96 | 1.60 | 24 and 27 |
-| ordmap | 1743 | 1620 | 1.08 | 1.21 | 27 and 27 |
-| deque | 1564 | 779 | 2.01 | 2.05 | 17 and 10 |
+| base64 | 937 | 596 | 1.57 | 1.63 | 5 and 5 |
+| regex | 2114 | 1137 | 1.86 | 1.83 | 28 and 77 |
+| gzip | 3642 | 2837 | 1.28 | 0.96 | 10 and 63 |
+| bigint | 1135 | 987 | 1.15 | 1.12 | 2 and 6 |
+| heap | 1577 | 1622 | 0.97 | 1.60 | 24 and 27 |
+| ordmap | 1778 | 1620 | 1.10 | 1.21 | 27 and 27 |
+| deque | 1564 | 779 | 2.01 | 2.04 | 17 and 10 |
 | geometric mean | | | 1.37 | | |
 
 **Where Vow is behind most.**
 
 - `deque`, 2.0 times Rust: `std/deque.vow` is two vectors back to back, so a value that goes in at one end and out at the other is moved
   from one to the other in between, one at a time, with both lengths written back. Rust has a ring.
-- `regex`, 1.8 times, and 3.7 for the dates in it: every search first reads the text from its end and notes a state for each byte. In the
+- `regex`, 1.9 times, and 3.7 for the dates in it: every search first reads the text from its end and notes a state for each byte. In the
   copy of this loop where most of the time goes, the allocator leaves the counter in memory, which is loaded four times for each byte; on
   x86-64, too. For whole lines with a word (`errors`), which is looked for with vectors first, Vow takes 0.36 of Rust's cycles.
 - `base64`, 1.6 times: it makes the letters by arithmetic, eight at a time, and asks for room in front of each word. Rust has tables
   and a buffer whose length is known.
-- Of the tuned ports, `wc` takes 1.7 times and `nbody` 1.5 times what tuned C takes, though with named vectors `nbody` takes 1.13, and plain `wc` 1.44;
-  `matmul` takes 1.4 times. Nobody has looked for the reasons.
+- Of the tuned ports, `nbody` takes 1.5 times what tuned C takes, though with named vectors 1.14, and `matmul` 1.17. In `nbody` every step stores
+  the positions and loads them again, because the vectors that hold them could overlap for all the compiler knows; with that knowledge
+  given to it by hand it gained at most 9%.
+- `gzip` takes 3% more cycles than the day before. The threads' allocator is larger, and the budget for inlining is one for the whole program.
 
 None of the first three is special to ARM64: the library and the allocator are the same everywhere.
+
+**What changed on 25 December**, in 41 interleaved runs of the compiler before and after (the least, in millions of cycles). The others moved by
+less than 2%, but for `sieve`, whose runs differ by more than that.
+
+| App | before | after | why |
+|---|---:|---:|---|
+| `wc` | 59.6 | 46.3 | counts of bytes are added in bytes, and widened after some rounds |
+| `wc`, tuned | 69.0 | 47.8 | the same |
+| `matmul`, tuned | 81.7 | 67.7 | products are added in one instruction, and pairs of words loaded as one register |
+| `blur` | 70.6 | 66.8 | shifts that round, in one instruction |
+| `blur`, tuned | 59.7 | 51.9 | the same |
+| `bigint` | 1,178 | 1,136 | came with the change for `wc`; by which part of it was not examined |
+| `gzip` | 3,522 | 3,640 | see above |
+
+**Threads** (the programs of `bench/threads/`, with the number of threads written into the source, as macOS cannot take processors away from a process).
+The best wall time of 13 interleaved runs, in milliseconds, at a load of 4 on 10 processors, 4 of them fast ones. `blocks` allocates and frees
+blocks of 1 to 32 KB, `trees` small ones.
+
+| | | 1 thread | 2 | 4 | 8 |
+|---|---|---:|---:|---:|---:|
+| `blocks` | Vow, before | 126.9 | 234.9 | 257.4 | 379.0 |
+|  | Vow | 20.9 | 12.7 | 8.4 | 8.7 |
+|  | C | 70.8 | 90.9 | 90.4 | 62.5 |
+|  | C with jemalloc | 50.2 | 27.5 | 16.1 | 13.2 |
+|  | Rust | 75.1 | 96.4 | 88.9 | 63.0 |
+| `trees` | Vow, before | 249.5 | 133.0 | 72.4 | 61.6 |
+|  | Vow | 252.0 | 132.3 | 72.4 | 61.1 |
+|  | C | 797.3 | 464.6 | 250.5 | 229.0 |
+|  | C with jemalloc | 774.5 | 384.7 | 195.6 | 133.4 |
+|  | Rust | 903.8 | 528.8 | 338.8 | 250.6 |
 
 ## Machine
 
