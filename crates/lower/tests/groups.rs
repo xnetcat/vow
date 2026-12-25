@@ -53,8 +53,8 @@ rec {
   fn odd(n: i64) -> Bool decreases n { if n <= 0 { false } else { even(n - 1) } }
 }
 rec {
-  fn eat(s: Str, n: i64) -> Str decreases 2 * n where n < 1000 { if n <= 0 { s } else { let k = look(s, n - 1); Str.push(s, k) } }
-  fn look(ref s: Str, n: i64) -> i64 decreases 2 * n + 1 where n < 1000 {
+  fn eat(s: Str, n: i64) -> Str where n < 1000 decreases 2 * n { if n <= 0 { s } else { let k = look(s, n - 1); if k in 0..256 { Str.push(s, k) } else { s } } }
+  fn look(ref s: Str, n: i64) -> i64 where n < 1000 decreases 2 * n + 1 {
     if n <= 0 { 'x' } else { let t = eat(Str.clone(s), n); let k = 48 + Str.len(t); Str.drop(t); k }
   }
 }

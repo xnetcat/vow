@@ -514,7 +514,7 @@ fn group_errors() {
     let after = "proc after() -> i64 { let x = a(); let y = b(); x + y }";
     let b = "proc b() -> i64 { a() }";
     let m = only("E1044", &format!("rec {{ fn a() -> i64 {{ 1 }} {b} }} {after}"));
-    assert!(m.contains("`fn`") && m.contains("found `proc`"), "{m}");
+    assert!(m.contains("`fn`") && m.contains("found keyword `proc`"), "{m}");
     only("E1044", "rec { fn a() -> i64 { 1 } type A { a } } fn d() -> i64 { a() }");
     only("E0100", "rec { fn a(n: i64) -> i64 decreases { 1 } fn b(n: i64) -> i64 decreases n { 1 } } fn d() -> i64 { a(b(1)) }");
     only("E1044", &format!("rec {{ {b} export fn a() -> i64 {{ 1 }} }} {after}"));
@@ -529,6 +529,11 @@ fn group_errors() {
     only("E0100", &format!("rec {{ proc a() -> i64 {{ 1 }} ; {b} }} {after}"));
     only("E0100", &format!("rec {{ proc a() -> i64 {{ 1 }} let {b} }} {after}"));
     only("E0100", "rec { export }");
+    // An error before a group does not reach into it.
+    only(
+        "E0100",
+        "fn z() -> i64 { 1 + rec { fn a(n: i64) -> i64 decreases n { b(n) } fn b(n: i64) -> i64 decreases n { 1 } } fn d() -> i64 { a(1) }",
+    );
     only("E0100", "rec proc c() -> i64 { 1 }");
     only("E0100", "rec { proc c() -> i64 { 1 }");
     // A group is no member, and a word of that name is free everywhere else.

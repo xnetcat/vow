@@ -668,6 +668,10 @@ mod tests {
         let whole = closed(text, text.find("o.x").unwrap_or_default() + 1, true);
         assert_eq!(whole, "rec {\n  proc a(n: i64) -> i64 { let o = c(n); o } export proc c(n: i64) -> P { ? } }");
         assert!(vow_syntax::tree_text(&whole).is_ok());
+        let text = "rec {\n  fn a(n: i64) -> i64 decreases n { let o = c(n); o.x\n  }\n  fn c(n: i64) -> P decreases n { a(n) }\n}\nfn d() -> i64 { 1 }";
+        let whole = closed(text, text.find("o.x").unwrap_or_default() + 1, true);
+        assert_eq!(whole, "rec {\n  fn a(n: i64) -> i64 decreases n { let o = c(n); o } fn c(n: i64) -> P decreases n { ? } }");
+        assert!(vow_syntax::tree_text(&whole).is_ok());
     }
 
     #[test]

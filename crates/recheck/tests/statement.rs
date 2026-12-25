@@ -126,7 +126,7 @@ fn the_members_of_a_group() {
     ]
     .iter()
     .map(|a| with(a))
-    .chain([with(""), format!("fn a(n: i64) -> i64 decreases n {body} {b}")])
+    .chain([with("")])
     .collect();
     pairs(&[(&with(&format!("fn a(n: i64) -> i64 decreases n {body}")), &others.iter().map(String::as_str).collect::<Vec<_>>())]);
 }

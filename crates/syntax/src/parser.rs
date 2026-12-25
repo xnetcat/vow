@@ -438,10 +438,10 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether a group `rec { proc NAME ..` starts here. `rec` alone may be a variable, as in
+    /// Whether a group `rec { proc NAME ..` or `rec { fn NAME ..` starts here. `rec` alone may be a variable, as in
     /// `match rec { .. }`.
     fn at_group(&self) -> bool {
-        let member = matches!((self.peek(2), self.peek(3)), (Tok::Export, _) | (Tok::Proc, Tok::Ident(_)));
+        let member = matches!((self.peek(2), self.peek(3)), (Tok::Export, _) | (Tok::Proc | Tok::Fn, Tok::Ident(_)));
         self.at_word("rec") && *self.peek(1) == Tok::LBrace && member
     }
 
